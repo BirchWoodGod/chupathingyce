@@ -985,9 +985,17 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 					for (k = 0; k < 3; k++)
 						d[k] /= length;
 					zenith = acosf(d[2] < -1.0f ? -1.0f : d[2] > 1.0f ? 1.0f : d[2]);
-					r = zenith / 3.14159265f;   /* 0.5 at the horizon */
-					if (r > 0.49f)
-						r = 0.49f;
+					/* (low reflections - most of what the sea shows - from the
+					dome's cloud band, not its hazy rim: the horizon at 0.4 of
+					the dome's radius, the zenith its middle; below the horizon
+					as the horizon) */
+					{
+						float elevation = 1.5707963f - zenith;
+
+						if (elevation < 0.0f)
+							elevation = 0.0f;
+						r = 0.4f * powf(1.0f - elevation / 1.5707963f, 0.7f);
+					}
 					if (dome)
 					{
 						float horizontal = sqrtf(d[0] * d[0] + d[1] * d[1]);
@@ -1011,7 +1019,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 						the Halo 3 Zanzibar's reflection, which works; B G R) */
 						static float const sea[3] = { 0.30f, 0.24f, 0.06f };
 						static float const tint[3] = { 0.84f, 0.86f, 0.62f };
-						float share = getenv("HALO_H2_WATER_SKY_SHARE") ? (float)atof(getenv("HALO_H2_WATER_SKY_SHARE")) : 0.35f;
+						float share = getenv("HALO_H2_WATER_SKY_SHARE") ? (float)atof(getenv("HALO_H2_WATER_SKY_SHARE")) : 0.8f;
 
 						for (k = 0; k < 3; k++)
 							linear[4 * (y * FACE + x) + k] = (unsigned char)((sea[k] + (c[k] / 255.0f * tint[k] - sea[k]) * share) *
@@ -3537,12 +3545,77 @@ H2_ALIGN static boolean level_gather(struct build *build)
 from the first of the player's Halo campaign maps there is */
 static char const h2_kit_recipe[] =
 	"pack h2kit\n"
-	"map a10 a30 a50 b30 b40 c10 c20 c40 d20 d40\n"
+	"map bloodgulch\n"
 	"globals\n"
 	"tag matg globals\\globals\n"
 	"tag weap weapons\\assault rifle\\assault rifle\n"
 	"tag weap weapons\\pistol\\pistol\n"
-	"tag sky  sky\\space\\space\n";
+	"tag weap weapons\\shotgun\\shotgun\n"
+	"tag weap weapons\\plasma rifle\\plasma rifle\n"
+	"tag weap weapons\\rocket launcher\\rocket launcher\n"
+	"tag weap weapons\\sniper rifle\\sniper rifle\n"
+	"tag weap weapons\\plasma pistol\\plasma pistol\n"
+	"tag weap weapons\\needler\\needler\n"
+	"tag weap weapons\\flag\\flag\n"
+	"tag weap weapons\\ball\\ball\n"
+	"tag eqip weapons\\frag grenade\\frag grenade\n"
+	"tag eqip weapons\\plasma grenade\\plasma grenade\n"
+	"tag eqip powerups\\active camouflage\n"
+	"tag eqip powerups\\over shield\n"
+	"tag eqip powerups\\rocket launcher ammo\\rocket launcher ammo\n"
+	"tag vehi vehicles\\warthog\\warthog\n"
+	"tag vehi vehicles\\ghost\\ghost_mp\n"
+	"tag vehi vehicles\\scorpion\\scorpion_mp\n";
+
+/* Halo 2's netgame items (its item and vehicle collections, by their
+names) as this engine's: the player's Halo's multiplayer weapons, powerups
+and vehicles in the kit, stand-ins until Halo 2's own are converted
+(stand_ins.md) */
+static struct
+{
+	char const *h2;         /* in the collection's name */
+	unsigned long group;    /* the kit's tag's */
+	char const *ce;
+} const netgame_stand_ins[] =
+{
+	{ "battle_rifle", 'weap', "weapons\\pistol\\pistol" },
+	{ "smg", 'weap', "weapons\\assault rifle\\assault rifle" },
+	{ "plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "brute_plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "plasma_pistol", 'weap', "weapons\\plasma pistol\\plasma pistol" },
+	{ "needler", 'weap', "weapons\\needler\\needler" },
+	{ "shotgun", 'weap', "weapons\\shotgun\\shotgun" },
+	{ "sniper_rifle", 'weap', "weapons\\sniper rifle\\sniper rifle" },
+	{ "beam_rifle", 'weap', "weapons\\sniper rifle\\sniper rifle" },
+	{ "ammo_rocket", 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo" },
+	{ "rocket_launcher", 'weap', "weapons\\rocket launcher\\rocket launcher" },
+	{ "brute_shot", 'weap', "weapons\\rocket launcher\\rocket launcher" },
+	{ "energy_sword", 'weap', "weapons\\plasma pistol\\plasma pistol" },
+	{ "magnum", 'weap', "weapons\\pistol\\pistol" },
+	{ "carbine", 'weap', "weapons\\pistol\\pistol" },
+	{ "frag", 'eqip', "weapons\\frag grenade\\frag grenade" },
+	{ "plasma_grenade", 'eqip', "weapons\\plasma grenade\\plasma grenade" },
+	{ "invisibility", 'eqip', "powerups\\active camouflage" },
+	{ "overshield", 'eqip', "powerups\\over shield" },
+	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
+	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
+	{ "scorpion", 'vehi', "vehicles\\scorpion\\scorpion_mp" },
+	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
+	{ "spectre", 'vehi', "vehicles\\warthog\\warthog" },
+};
+
+/* the stand-in a Halo 2 collection's name has, NONE if none */
+static long netgame_stand_in(char const *name)
+{
+	long i;
+
+	for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])); i++)
+	{
+		if (strstr(name, netgame_stand_ins[i].h2))
+			return i;
+	}
+	return NONE;
+}
 
 /* the pack's pointers (moved to where it was loaded, from to from + size)
 moved to link, the tags' walk by their layouts (tag_relocate.h) */
@@ -3881,6 +3954,11 @@ H2_ALIGN boolean h2_level_build(
 	/* (the scenario's objects: model shaders, models, objects, gears'
 	animation graphs) */
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
+	/* (the netgame items' collections: one a stand-in item used) */
+	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
+	long netgame_count = 0;
+	unsigned long netgame_items = 0;
+	boolean multiplayer = FALSE;
 	short *shader_soso = NULL, *soso_shader = NULL, *object_graph = NULL;
 	long sky = NONE;
 	unsigned long lightmap_file_offset;
@@ -4191,7 +4269,30 @@ H2_ALIGN boolean h2_level_build(
 	model_first = soso_first + soso_count;
 	object_first = model_first + build->model_count;
 	graph_first = object_first + build->object_count;
-	tag_count = graph_first + graph_count;
+	itmc_first = graph_first + graph_count;
+	/* (the netgame items: a collection for each stand-in item used; a
+	multiplayer map if it has any - Halo 2's at 0x120, 0x90 each, the
+	collection at 0x58) */
+	for (i = 0; i < (long)(sizeof(stand_in_itmc) / sizeof(stand_in_itmc[0])); i++)
+		stand_in_itmc[i] = stand_in_kit[i] = NONE;
+	{
+		struct h2_cache_tag scenario;
+
+		if (h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario) &&
+			h2_cache_block(build->cache, scenario.address + 0x120, 0x90, &netgame_count, &netgame_items))
+		{
+			multiplayer = netgame_count > 0;
+			for (i = 0; i < netgame_count; i++)
+			{
+				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
+				long n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+
+				if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
+					stand_in_itmc[n] = itmc_count++;
+			}
+		}
+	}
+	tag_count = itmc_first + itmc_count;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -4206,6 +4307,12 @@ H2_ALIGN boolean h2_level_build(
 		in the table, linked where it lies in the tag data */
 		sky = scene_pack_find(kit, 'sky ', "sky\\space\\space");
 		ar = scene_pack_find(kit, 'weap', "weapons\\assault rifle\\assault rifle");
+		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])); i++)
+		{
+			stand_in_kit[i] = scene_pack_find(kit, netgame_stand_ins[i].group, netgame_stand_ins[i].ce);
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: stand-in %s: %s %ld\n", netgame_stand_ins[i].h2, netgame_stand_ins[i].ce, stand_in_kit[i]);
+		}
 		pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
 		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
 		kit_offset = region_alloc(&tags, kit_info.tags_size);
@@ -4261,8 +4368,17 @@ H2_ALIGN boolean h2_level_build(
 			else if (i < graph_first)
 				group = build->objects[i - object_first].group,
 					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
-			else
+			else if (i < itmc_first)
 				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
+			else
+			{
+				long n;
+
+				for (n = 0; n < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])) && stand_in_itmc[n] != i - itmc_first; n++)
+					;
+				group = 'itmc', snprintf(text, sizeof(text), "h2\\items\\%s", n < (long)(sizeof(netgame_stand_ins) /
+					sizeof(netgame_stand_ins[0])) ? netgame_stand_ins[n].h2 : "item");
+			}
 			size = (long)strlen(text) + 1;
 			name_offset = region_alloc(&tags, (unsigned long)size);
 			if (tags.b.failed)
@@ -4324,18 +4440,29 @@ H2_ALIGN boolean h2_level_build(
 			region_reference(&tags, bsps + 0x10, 'sbsp', tag_id(sbsp_index));
 			h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario);
 			h2_cache_block(build->cache, scenario.address + 0x100, 0x34, &start_count, &h2_starts);
-			if (start_count > 16)
-				start_count = 16;
+			if (start_count > 64)
+				start_count = 64;
 			starts = region_block(&tags, scenario_root + 0x354, start_count ? start_count : 1, 52);
 			for (count = 0; count < (start_count ? start_count : 1) && !tags.b.failed; count++)
 			{
 				unsigned char *o = region_at(&tags, starts + 52 * count);
 
 				if (start_count)
-					memcpy(o, h2_cache_at(build->cache, h2_starts + 0x34 * count, 16), 16);
+				{
+					unsigned char const *h = h2_cache_at(build->cache, h2_starts + 0x34 * count, 0x34);
+
+					memcpy(o, h, 16);
+					/* (its team (Halo 2's at 0x10), every game type: all games, 12) */
+					write16(o + 0x10, multiplayer ? read16(h + 0x10) : 0);
+					write16(o + 0x12, 0);
+					write16(o + 0x14, multiplayer ? 12 : 0);
+				}
 				else
 					writef(o + 8, 1.0f);
 			}
+			/* a multiplayer scenario (its type at 0x3C) */
+			if (multiplayer)
+				write16(region_at(&tags, scenario_root + 0x3C), 1);
 			profiles = region_block(&tags, scenario_root + 0x348, 1, 104);
 			if (!tags.b.failed)
 			{
@@ -4354,6 +4481,95 @@ H2_ALIGN boolean h2_level_build(
 				write16(o + 0x4E, 48);
 				o[0x50] = 2;
 			}
+		}
+
+		/* the netgame items (Halo 2's netgame equipment, its item and vehicle
+		collections): items as netgame equipment of this engine's (a
+		collection of the stand-in item, its place, facing, spawn time; every
+		game type), vehicles as the scenario's vehicles (every game type's
+		default) - and the collections */
+		if (multiplayer && !tags.b.failed)
+		{
+			long items = 0, vehicles = 0, vehicle_kinds = 0, done_items = 0, done_vehicles = 0, n;
+			long vehicle_slot[64];
+			unsigned long equipment, vehicle_palette, vehicle_placements;
+
+			for (n = 0; n < 64; n++)
+				vehicle_slot[n] = NONE;
+			for (i = 0; i < netgame_count; i++)
+			{
+				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
+
+				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				if (n == NONE || stand_in_kit[n] == NONE)
+					continue;
+				if (netgame_stand_ins[n].group == 'vehi')
+				{
+					vehicles++;
+					if (vehicle_slot[n] == NONE)
+						vehicle_slot[n] = vehicle_kinds++;
+				}
+				else
+					items++;
+			}
+			equipment = region_block(&tags, scenario_root + 0x384, items, 144);
+			vehicle_palette = region_block(&tags, scenario_root + 0x24C, vehicle_kinds, 48);
+			vehicle_placements = region_block(&tags, scenario_root + 0x240, vehicles, 120);
+			for (n = 0; n < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])) && !tags.b.failed; n++)
+			{
+				if (vehicle_slot[n] != NONE)
+					region_reference(&tags, vehicle_palette + 48 * vehicle_slot[n], 'vehi',
+						read32(region_at(&tags, instances + 32 * stand_in_kit[n] + 12)));
+			}
+			for (i = 0; i < netgame_count && !tags.b.failed; i++)
+			{
+				unsigned char const *h = h2_cache_at(build->cache, netgame_items + 0x90 * i, 0x90);
+				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
+				unsigned char *o;
+
+				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				if (!h || n == NONE || stand_in_kit[n] == NONE)
+					continue;
+				if (netgame_stand_ins[n].group == 'vehi')
+				{
+					o = region_at(&tags, vehicle_placements + 120 * done_vehicles++);
+					write16(o, (short)vehicle_slot[n]);
+					write16(o + 2, -1);
+					write16(o + 6, -1);
+					memcpy(o + 8, h + 0x40, 12);
+					memcpy(o + 0x14, h + 0x4C, 12);
+					o[0x24] = 0xFF;
+					writef(o + 0x48, 1.0f);
+					o[0x56] = 0;
+					write16(o + 0x58, 0x0F0F);   /* every game type's default and allowed */
+				}
+				else
+				{
+					o = region_at(&tags, equipment + 144 * done_items++);
+					write16(o + 4, 12);          /* all games */
+					write16(o + 0xC, -1);
+					write16(o + 0xE, read16(h + 0xE));
+					memcpy(o + 0x40, h + 0x40, 12);
+					memcpy(o + 0x4C, h + 0x4C, 4);
+					region_reference(&tags, equipment + 144 * (done_items - 1) + 0x50, 'itmc',
+						tag_id(itmc_first + stand_in_itmc[n]));
+				}
+			}
+		}
+		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])) && !tags.b.failed; i++)
+		{
+			unsigned long root, permutations;
+
+			if (stand_in_itmc[i] == NONE)
+				continue;
+			root = region_alloc(&tags, 92);
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (itmc_first + stand_in_itmc[i]) + 20), tags.link + root);
+			permutations = region_block(&tags, root, 1, 84);
+			if (tags.b.failed)
+				break;
+			writef(region_at(&tags, permutations + 0x20), 1.0f);
+			region_reference(&tags, permutations + 0x24, stand_in_kit[i] != NONE ? netgame_stand_ins[i].group : 0,
+				stand_in_kit[i] != NONE ? read32(region_at(&tags, instances + 32 * stand_in_kit[i] + 12)) : 0xFFFFFFFFUL);
 		}
 
 		/* the sky (the player's Halo map's), the instanced geometry's
@@ -4963,7 +5179,7 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x14, tags.b.size);
 		strncpy((char *)header + 0x20, name, 31);
 		strncpy((char *)header + 0x40, "01.10.12.2276", 31);
-		write16(header + 0x60, 0);   /* campaign */
+		write16(header + 0x60, multiplayer ? 1 : 0);   /* multiplayer, campaign */
 		write32(header + 0x64, 0xFFFFFFFFUL);
 		/* (this builder's: whose file it is, h2_level_cache_path) */
 		write32(header + 0x700, 'h2lv');
