@@ -221,6 +221,8 @@ struct build
 	long placed_count, placed_capacity;
 	float lightmap_scale;
 	long lightmap_shift;
+	float lightmap_gamma;       /* (the response: scale * light^gamma) */
+	float lightmap_saturation;  /* (its colour away from grey, 1 as it is) */
 
 	long cluster_count;
 	short *leaf_cluster;
@@ -784,7 +786,18 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 	times the base map with the output mapped times two: 4 for a surface
 	facing its light) */
 	build->lightmap_scale = scale ? (float)atof(scale) : 4.0f;
+	/* (MCC's pages are 32-bit colour, not the Xbox's palettes: their light
+	times 4 is mostly white - flat. A response like this engine's own
+	levels (warm sun, readable shadows), chosen against MCC Blood Gulch:
+	times 3 of the light to the 1.6, its colour 1.3 times as strong.
+	HALO_H2_LIGHTMAP_SCALE/_GAMMA/_SATURATION/_SHIFT set any) */
+	if (!scale && h2_cache_is_mcc(build->cache))
+		build->lightmap_scale = 3.0f;
 	build->lightmap_shift = getenv("HALO_H2_LIGHTMAP_SHIFT") ? atol(getenv("HALO_H2_LIGHTMAP_SHIFT")) : 1;
+	build->lightmap_gamma = getenv("HALO_H2_LIGHTMAP_GAMMA") ? (float)atof(getenv("HALO_H2_LIGHTMAP_GAMMA")) :
+		h2_cache_is_mcc(build->cache) ? 1.6f : 1.0f;
+	build->lightmap_saturation = getenv("HALO_H2_LIGHTMAP_SATURATION") ?
+		(float)atof(getenv("HALO_H2_LIGHTMAP_SATURATION")) : h2_cache_is_mcc(build->cache) ? 1.3f : 1.0f;
 	if (build->lightmap_shift < 0 || build->lightmap_shift > 3)
 		build->lightmap_shift = 1;
 	if (!build->lightmap ||
@@ -986,14 +999,27 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 				unsigned char *out = build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x + u);
 				int k;
 
+				float *texel = light + 3 * (v * sw + u);
+				float grey;
+
 				for (k = 0; k < 3; k++)
 				{
-					/* Halo 2's light: the palette's colour times the scale;
-					this engine's lightmap pass squares its texel (white is
-					white, 0.11 comes out 0.012: measured), so the texel is
-					its square root */
-					float value = light[3 * (v * sw + u) + k] / (float)(1 << (2 * shift)) * build->lightmap_scale;
+					texel[k] /= (float)(1 << (2 * shift));
+					if (build->lightmap_gamma != 1.0f)
+						texel[k] = powf(texel[k], build->lightmap_gamma);
+				}
+				grey = 0.299f * texel[0] + 0.587f * texel[1] + 0.114f * texel[2];
+				for (k = 0; k < 3; k++)
+				{
+					/* Halo 2's light: the palette's colour (its response:
+					gamma, saturation) times the scale; this engine's
+					lightmap pass squares its texel (white is white, 0.11
+					comes out 0.012: measured), so the texel is its square
+					root */
+					float value = (grey + (texel[k] - grey) * build->lightmap_saturation) * build->lightmap_scale;
 
+					if (value < 0.0f)
+						value = 0.0f;
 					if (value > 1.0f)
 						value = 1.0f;
 					out[k] = (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
