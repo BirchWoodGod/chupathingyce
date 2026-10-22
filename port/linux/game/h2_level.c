@@ -161,6 +161,8 @@ struct bitmap
 	unsigned long reference;
 	unsigned long size;
 	unsigned long file_offset;  /* in the cache file */
+	unsigned short tint;        /* (water's) its colours this one, R5G6B5; 0 none */
+	unsigned char alpha;        /* (water's) its alpha this one; 0 its own */
 };
 
 /* a CE lightmap material being built */
@@ -665,7 +667,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	/* (a sky's: its base map its postprocess definition's (0x20, 0x7C
 	each) first bitmap (0x04, 0xC each, the tag's handle first) that is not a
 	default one) */
-	if (strstr(template_name, "\\sky_") && diffuse == NONE)
+	if ((strstr(template_name, "\\sky_") || strstr(template_name, "\\water\\") ||
+			strstr(template_name, "\\transparent\\")) && diffuse == NONE)
 	{
 		long definition_count, bitmap_count;
 		unsigned long definitions, bitmaps;
@@ -673,13 +676,27 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) &&
 			definition_count > 0 && h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
 		{
+			/* (the one named as the shader is first, else the first) */
+			char const *own = tag_short_name(h2_cache_tag_name(build->cache, tag));
+			long first = NONE;
+
 			for (i = 0; i < bitmap_count && diffuse == NONE; i++)
 			{
 				long bitmap = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * i));
+				char const *name = bitmap != NONE ? h2_cache_tag_name(build->cache, bitmap) : "";
 
-				if (bitmap != NONE && !strstr(h2_cache_tag_name(build->cache, bitmap), "\\default_"))
+				if (bitmap == NONE || strstr(name, "\\default_") || strstr(name, "\\color_") ||
+					bitmap_for(build, bitmap) == NONE)
+				{
+					continue;
+				}
+				if (first == NONE)
+					first = bitmap;
+				if (!strcmp(tag_short_name(name), own))
 					diffuse = bitmap;
 			}
+			if (diffuse == NONE)
+				diffuse = first;
 		}
 	}
 	if (strstr(template_name, "\\sky_") && diffuse != NONE)
@@ -692,6 +709,22 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		s->blend = (s->bitmap != NONE && (build->bitmaps[s->bitmap].format == 10 ||
 			build->bitmaps[s->bitmap].format == 14) ? 3 : 0) | 0x100;
 	}
+	else if (strstr(template_name, "\\water\\") && diffuse != NONE)
+	{
+		/* water: its map blended over what is under it, as a CE map's
+		shallow water (shader_transparent_chicago: alpha blend) */
+		s->bitmap = bitmap_for(build, diffuse);
+		s->group = 'schi';
+		s->blend = 0 | 0x100;
+		/* (its map is a fade, white: sea green, its alpha kept) */
+		if (s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
+		{
+			build->bitmaps[s->bitmap].tint = (unsigned short)(((38 >> 3) << 11) | ((86 >> 2) << 5) | (92 >> 3));
+			/* (the open water's, not the shore's fade: three quarters) */
+			if (!strstr(template_name, "edge"))
+				build->bitmaps[s->bitmap].alpha = 190;
+		}
+	}
 	else if (strstr(template_name, "\\transparent\\"))
 	{
 		/* a transparent one: its translucent map (glass, multiplied over
@@ -702,6 +735,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		boolean additive = strstr(template_name, "_add") != NULL || translucent == NONE;
 		long map = additive ? emissive : translucent;
 
+		if (map == NONE)
+			map = diffuse;   /* (its postprocess bitmap, above) */
 		if (map != NONE)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
@@ -2041,6 +2076,105 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	free(shaders);
 }
 
+/* the structure's water (its water definitions at 0x214, 0xAC each: the
+shader, then the geometry as a cluster's at 0x10 - positions and indices,
+a list), in cluster: a plane drawn in its shader's map, tinted as water */
+H2_ALIGN static void water_add(struct build *build, short cluster, float const *bounds)
+{
+	struct h2_cache *cache = build->cache;
+	long count, i;
+	unsigned long waters;
+
+	if (cluster < 0 || !h2_cache_block(cache, build->sbsp + 0x214, 0xAC, &count, &waters))
+		return;
+	for (i = 0; i < count; i++)
+	{
+		/* (its own geometry is a grid about the camera, drawn where the
+		camera is: here a plane at its height (0x84), over the level and
+		300 further each way, 24 by 24 quads) */
+		enum { GRID = 24 };
+		struct section s;
+		struct section_part part;
+		short shader = shader_for(build, h2_cache_reference(cache, waters + 0xAC * i));
+		short saved_shader[1];
+		short *saved_shaders = build->material_shader;
+		long saved_count = build->material_count;
+		unsigned char const *height_at = h2_cache_at(cache, waters + 0xAC * i + 0x84, 4);
+		float height, up[3] = { 0.0f, 0.0f, 1.0f }, x_axis[3] = { 1.0f, 0.0f, 0.0f }, y_axis[3] = { 0.0f, 1.0f, 0.0f };
+		float x0 = bounds[0] - 300.0f, x1 = bounds[1] + 300.0f, y0 = bounds[2] - 300.0f, y1 = bounds[3] + 300.0f;
+		long u, v, n = 0;
+
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: water %ld: shader %d\n", i, shader);
+		if (shader == NONE || !height_at)
+			continue;
+		memcpy(&height, height_at, 4);
+		if (!(height > -1000.0f && height < 1000.0f))
+			continue;
+		/* (a little over the shore's fade, which is at it) */
+		height += 0.1f;
+		if (getenv("HALO_H2_WATER_HEIGHT"))
+			height = (float)atof(getenv("HALO_H2_WATER_HEIGHT"));
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: water %ld: at %.2f\n", i, height);
+		memset(&s, 0, sizeof(s));
+		s.vertex_count = (GRID + 1) * (GRID + 1);
+		s.positions = malloc(s.vertex_count * 12);
+		s.coordinates = malloc(s.vertex_count * 8);
+		s.packed = malloc(s.vertex_count * 12);
+		s.index_count = GRID * GRID * 6;
+		s.indices = malloc(s.index_count * 2);
+		if (!s.positions || !s.coordinates || !s.packed || !s.indices)
+		{
+			section_free(&s);
+			continue;
+		}
+		for (v = 0; v <= GRID; v++)
+		{
+			for (u = 0; u <= GRID; u++, n++)
+			{
+				s.positions[3 * n] = x0 + (x1 - x0) * u / GRID;
+				s.positions[3 * n + 1] = y0 + (y1 - y0) * v / GRID;
+				s.positions[3 * n + 2] = height;
+				s.coordinates[2 * n] = s.positions[3 * n] / 40.0f;
+				s.coordinates[2 * n + 1] = s.positions[3 * n + 1] / 40.0f;
+				s.packed[3 * n] = pack_vector(up);
+				s.packed[3 * n + 1] = pack_vector(x_axis);
+				s.packed[3 * n + 2] = pack_vector(y_axis);
+			}
+		}
+		n = 0;
+		for (v = 0; v < GRID; v++)
+		{
+			for (u = 0; u < GRID; u++)
+			{
+				unsigned short a = (unsigned short)(v * (GRID + 1) + u), b = (unsigned short)(a + 1);
+				unsigned short c = (unsigned short)(a + GRID + 1), d = (unsigned short)(c + 1);
+
+				s.indices[n++] = a; s.indices[n++] = b; s.indices[n++] = d;
+				s.indices[n++] = a; s.indices[n++] = d; s.indices[n++] = c;
+			}
+		}
+		part.type = 4;
+		part.material = 0;
+		part.first = 0;
+		part.count = s.index_count;
+		s.parts = malloc(sizeof(part));
+		if (s.parts)
+		{
+			*s.parts = part;
+			s.part_count = 1;
+			saved_shader[0] = shader;
+			build->material_shader = saved_shader;
+			build->material_count = 1;
+			geometry_add(build, &s, cluster, NULL, page_neutral(build));
+			build->material_shader = saved_shaders;
+			build->material_count = saved_count;
+		}
+		section_free(&s);
+	}
+}
+
 H2_ALIGN static boolean level_gather(struct build *build)
 {
 	struct h2_cache *cache = build->cache;
@@ -2146,6 +2280,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			long before = build->ce_material_count;
 
 			sky_add(build, sky_cluster, bounds);
+			if (!getenv("HALO_H2_NO_WATER"))
+				water_add(build, sky_cluster, bounds);
 			build->own_sky = TRUE;
 			(void)before;
 		}
@@ -2809,6 +2945,23 @@ H2_ALIGN boolean h2_level_build(
 					free(p);
 					p = swizzled;
 					got = w * h * bpp;
+				}
+			}
+		}
+		/* (a tinted DXT5's colour blocks: both ends the tint) */
+		if (b->tint && b->format == 16)
+		{
+			unsigned long k;
+
+			for (k = 0; k + 16 <= got; k += 16)
+			{
+				write16(p + k + 8, b->tint);
+				write16(p + k + 10, b->tint);
+				write32(p + k + 12, 0);
+				if (b->alpha)
+				{
+					memset(p + k, 0, 8);
+					p[k] = p[k + 1] = b->alpha;
 				}
 			}
 		}
