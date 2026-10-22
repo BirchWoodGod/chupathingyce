@@ -37,7 +37,7 @@ against the owner's 01a_tutorial.map; the cache itself: h2_cache.c):
 A lightmap texel's colour is its palette's entry, its channels in 0..1:
 halo2-decomp src/bitmap.c h2_bitmap_lightmap_rgb (the retail XBE's scale
 there is 1/255); the scale the environment shaders give it on top is the
-lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 16: lightmaps_begin).
+lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 */
 
 /* ---------- headers */
@@ -638,13 +638,11 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 	struct h2_cache_tag t;
 
 	/* (Halo 2's lightmap passes, shaders\shader_passes\lightmap\lightmap_tex
-	and its kin in the map: their register combiners, decoded, scale the
-	lightmap's colour by two at several stages on its way to the base map's
-	multiply; this engine's environment shader does base times lightmap.
-	16 matches the frames by eye (8 is too dark, 50 saturates); the exact
-	chain is not yet read stage by stage. The soft knee keeps the bright
-	in 8 bits, where Halo 2's combiners had headroom) */
-	build->lightmap_scale = scale ? (float)atof(scale) : 16.0f;
+	in the map, register combiners decoded: the lightmap's colour times one
+	plus the vertex's incident intensity (its v1 alpha, about one), then
+	times the base map with the output mapped times two: 4 for a surface
+	facing its light) */
+	build->lightmap_scale = scale ? (float)atof(scale) : 4.0f;
 	if (!build->lightmap ||
 		!h2_cache_block(build->cache, build->lightmap + 0x80, 0x68, &count, &group) || count < 1)
 	{
@@ -808,14 +806,15 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 
 					for (k = 0; k < 3; k++)
 					{
-						/* the palette's colour times the scale, a soft knee from
-						0.75 up so that the brightest keep their shape in 8 bits
-						where Halo 2's combiners had headroom */
+						/* Halo 2's light: the palette's colour times the scale;
+						this engine's lightmap pass squares its texel (white is
+						white, 0.11 comes out 0.012: measured), so the texel is
+						its square root */
 						float value = (float)c[2 - k] / 255.0f * build->lightmap_scale;
 
-						if (value > 0.75f)
-							value = 0.75f + 0.25f * (1.0f - expf(-(value - 0.75f) * 4.0f));
-						out[k] = (unsigned char)(value * 255.0f + 0.5f);
+						if (value > 1.0f)
+							value = 1.0f;
+						out[k] = (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
 					}
 				}
 			}
@@ -1004,7 +1003,27 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 					lu = lv = 0.5f;
 				lu = (page->x + lu * page->w) / (float)LIGHTMAP_ATLAS;
 				lv = (page->y + lv * page->h) / (float)LIGHTMAP_ATLAS;
-				write32(lo, packed[0]);
+				/* the incident light's direction (this engine's lightmap pass takes
+				its dot product with the bump map's normal): the normal, its sign
+				HALO_H2_INCIDENT_SIGN's (a test) */
+				{
+					static int sign;
+
+					if (!sign)
+						sign = getenv("HALO_H2_INCIDENT_SIGN") && atoi(getenv("HALO_H2_INCIDENT_SIGN")) < 0 ? -1 : 1;
+					if (sign < 0)
+					{
+						float incident[3];
+
+						unpack_vector(packed[0], incident);
+						incident[0] = -incident[0];
+						incident[1] = -incident[1];
+						incident[2] = -incident[2];
+						write32(lo, pack_vector(incident));
+					}
+					else
+						write32(lo, packed[0]);
+				}
 				write16(lo + 4, (long)(lu * 32767.0f + 0.5f));
 				write16(lo + 6, (long)(lv * 32767.0f + 0.5f));
 			}
@@ -2608,7 +2627,8 @@ H2_ALIGN boolean h2_level_build(
 			unsigned long root = region_alloc(&tags, 836);
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), tags.link + root);
-			shader_write(&tags, root, build->shaders[i].bitmap != NONE ? tag_id(bitmap_first + build->shaders[i].bitmap) : 0xFFFFFFFFUL);
+			shader_write(&tags, root, build->shaders[i].bitmap != NONE && !getenv("HALO_H2_NO_BASE_MAPS") ?
+				tag_id(bitmap_first + build->shaders[i].bitmap) : 0xFFFFFFFFUL);
 		}
 		for (i = 0; i < build->bitmap_count && !tags.b.failed; i++)
 		{

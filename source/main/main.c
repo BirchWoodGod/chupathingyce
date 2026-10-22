@@ -4487,6 +4487,7 @@ char halo_screenshot_name[64];
 static void main_test_camera(char const *arguments);
 static void main_test_field_of_view(void);
 static void main_test_trigger_volume(char const *name);
+static void main_test_goto(char const *command);
 static void main_test_bsp_switch_trigger(char const *arguments);
 /* damage.c's */
 void damage_kill_object_for_player(long object_index, long player_index);
@@ -4833,6 +4834,10 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@tv ", 4))
 			main_test_trigger_volume(commands[index].command + 4);
+		/* "@goto x y z" puts every player's unit there, "@pos" logs where
+		they are (the Halo 2 levels' walking tests: h2_level.c) */
+		else if (!strncmp(commands[index].command, "@goto ", 6) || !strcmp(commands[index].command, "@pos"))
+			main_test_goto(commands[index].command);
 		/* network co-op (port/linux/game/network_coop.c): "@vote" is this
 		machine's press of skip in a cinematic; "@bsp P K" stands player P
 		(its absolute index, -1 every player) in the Kth of the loaded BSP's
@@ -5040,6 +5045,32 @@ static void main_test_trigger_volume(
 		return;
 	}
 	platform_log("test command: no trigger volume %s", name);
+}
+
+static void main_test_goto(
+	char const *command)
+{
+	real_point3d point;
+	struct data_iterator iterator;
+	struct player_datum *player;
+	boolean go = command[1] == 'g' &&
+		sscanf(command + 6, "%f %f %f", &point.x, &point.y, &point.z) == 3;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (player->unit_index == NONE)
+			continue;
+		if (go)
+			object_set_position(player->unit_index, &point, NULL, NULL);
+		else
+		{
+			real_point3d where;
+
+			object_get_origin(player->unit_index, &where);
+			platform_log("test command: @pos %.2f %.2f %.2f", where.x, where.y, where.z);
+		}
+	}
 }
 
 /* "@bsp P K": player P (-1 every player) stands in the middle of the Kth
