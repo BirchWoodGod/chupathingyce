@@ -193,6 +193,7 @@ struct build
 	unsigned long lightmap_group;
 
 	long material_count;        /* the H2 BSP's materials */
+	boolean own_sky;            /* the sky made from the level's geometry */
 	short *material_shader;     /* each one's shader, or NONE */
 	struct shader shaders[MAXIMUM_SHADERS];
 	long shader_count;
@@ -661,7 +662,37 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	if (h2_cache_block(build->cache, t.address + 0x0C, 0x50, &count, &properties) && count > 0)
 		diffuse = h2_cache_reference(build->cache, properties);
 	s->group = 'senv';
-	if (strstr(template_name, "\\transparent\\"))
+	/* (a sky's: its base map its postprocess definition's (0x20, 0x7C
+	each) first bitmap (0x04, 0xC each, the tag's handle first) that is not a
+	default one) */
+	if (strstr(template_name, "\\sky_") && diffuse == NONE)
+	{
+		long definition_count, bitmap_count;
+		unsigned long definitions, bitmaps;
+
+		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) &&
+			definition_count > 0 && h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+		{
+			for (i = 0; i < bitmap_count && diffuse == NONE; i++)
+			{
+				long bitmap = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * i));
+
+				if (bitmap != NONE && !strstr(h2_cache_tag_name(build->cache, bitmap), "\\default_"))
+					diffuse = bitmap;
+			}
+		}
+	}
+	if (strstr(template_name, "\\sky_") && diffuse != NONE)
+	{
+		/* a sky's (drawn as part of the level, far off): its base map, over
+		the black behind it - added when it has no alpha (the dome),
+		blended by its alpha when it has (clouds, moons) */
+		s->bitmap = bitmap_for(build, diffuse);
+		s->group = getenv("HALO_H2_SKY_OPAQUE") ? 'senv' : 'schi';
+		s->blend = (s->bitmap != NONE && (build->bitmaps[s->bitmap].format == 10 ||
+			build->bitmaps[s->bitmap].format == 14) ? 3 : 0) | 0x100;
+	}
+	else if (strstr(template_name, "\\transparent\\"))
 	{
 		/* a transparent one: its translucent map (glass, multiplied over
 		what is behind it, tinted as its smudges are) or else its emissive
@@ -1677,7 +1708,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			free(all);
 		}
 	}
-	/* cluster portals: Halo 2's back/front are this engine's back/front */
+	/* cluster portals */
 	if (h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTER_PORTALS, H2_PORTAL_SIZE, &count, &elements))
 	{
 		field = region_block(r, root + 0x154, count, 64);
@@ -1688,8 +1719,10 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			long vertex_count;
 			unsigned long vertices, out;
 
-			write16(o, read16(p + 2));
-			write16(o + 2, read16(p));
+			/* (the back cluster on the plane's negative side, as this
+			engine's traversal takes it: Halo 2's back and front kept) */
+			write16(o, read16(p));
+			write16(o + 2, read16(p + 2));
 			memcpy(o + 4, p + 4, 20);
 			write32(o + 0x18, read32(p + 0x18) & 3);
 			if (h2_cache_block(cache, elements + H2_PORTAL_SIZE * i + 0x1C, 12, &vertex_count, &vertices))
@@ -1796,7 +1829,10 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
-	write16(region_at(r, root + 0x2C), blend);
+	write16(region_at(r, root + 0x2C), blend & 0xFF);
+	/* (a sky's: two-sided, 0x28's bit 2) */
+	if (blend & 0x100)
+		write16(region_at(r, root + 0x28), 1 << 2);
 	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
 	maps = region_block(r, root + 0x54, 1, 220);
 	if (r->b.failed)
@@ -1847,6 +1883,164 @@ H2_ALIGN static void bitmap_write(struct region *r, unsigned long root, unsigned
 
 /* ---------- private code: the level's geometry gathered */
 
+
+/* the scenario's sky (its first): its render model's sections added to
+the level's geometry in cluster, scaled by 0.2 (inside the far clip) about
+the middle of the level - the engine's sky drawn from the level's own
+geometry (no sky tag: what is behind it black) */
+enum
+{
+	H2_SCENARIO_SKIES = 0x08,
+	H2_RENDER_MODEL_COMPRESSION = 0x14,
+	H2_RENDER_MODEL_SECTIONS = 0x24,
+	H2_RENDER_MODEL_SECTION_SIZE = 0x5C,
+	H2_RENDER_MODEL_MATERIALS = 0x60,
+	H2_RENDER_MODEL_MATERIAL_SIZE = 0x20,
+};
+
+H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario, sky, model;
+	long count, i, k, material_count;
+	unsigned long skies, sections, materials, compression;
+	unsigned char const *c;
+	short *shaders, *saved_shaders;
+	long saved_count;
+	float matrix[13];
+
+	if (cluster < 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1 ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, skies), &sky) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, sky.address), &model) ||
+		!h2_cache_block(cache, model.address + H2_RENDER_MODEL_SECTIONS, H2_RENDER_MODEL_SECTION_SIZE, &count,
+			&sections) ||
+		!h2_cache_block(cache, model.address + H2_RENDER_MODEL_MATERIALS, H2_RENDER_MODEL_MATERIAL_SIZE,
+			&material_count, &materials))
+	{
+		return;
+	}
+	shaders = malloc((material_count + 1) * sizeof(short));
+	if (!shaders)
+		return;
+	for (i = 0; i < material_count; i++)
+		shaders[i] = shader_for(build, h2_cache_reference(cache, materials + H2_RENDER_MODEL_MATERIAL_SIZE * i + 8));
+	memset(matrix, 0, sizeof(matrix));
+	matrix[0] = matrix[4] = matrix[8] = 1.0f;
+	matrix[9] = 0.5f * (bounds[0] + bounds[1]);
+	matrix[10] = 0.5f * (bounds[2] + bounds[3]);
+	matrix[11] = 0.0f;
+	matrix[12] = getenv("HALO_H2_SKY_SCALE") ? (float)atof(getenv("HALO_H2_SKY_SCALE")) : 0.2f;
+	saved_shaders = build->material_shader;
+	saved_count = build->material_count;
+	build->material_shader = shaders;
+	build->material_count = material_count;
+	for (i = 0; i < count; i++)
+	{
+		unsigned long section = sections + H2_RENDER_MODEL_SECTION_SIZE * i;
+		unsigned char const *header = h2_cache_at(cache, section, H2_RENDER_MODEL_SECTION_SIZE);
+		struct section s;
+		unsigned short *list;
+		long p, n;
+		float position_bounds[6] = { -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f };
+		float coordinate_bounds[4] = { -1.0f, 1.0f, -1.0f, 1.0f };
+		long compression_count;
+
+		/* (its geometry as a cluster's is, 0x10 further on) */
+		if (!header || !section_read(build, section + 0x10, &s))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: sky section %ld: not read\n", i);
+			continue;
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: sky section %ld: %ld vertices %ld indices %ld parts, shader %d, cluster %d\n", i,
+				s.vertex_count, s.index_count, s.part_count, s.part_count ? shaders[s.parts[0].material] : -9, cluster);
+		/* compressed positions and coordinates: -1..1 over its bounds */
+		if (((h2_cache_block(cache, section + 0x1C, 0x38, &compression_count, &compression) && compression_count > 0) ||
+				(h2_cache_block(cache, model.address + H2_RENDER_MODEL_COMPRESSION, 0x38, &compression_count, &compression) &&
+					compression_count > 0)) &&
+			(c = h2_cache_at(cache, compression, 0x38)) != NULL)
+		{
+			for (k = 0; k < 6; k++)
+				memcpy(&position_bounds[k], c + 4 * k, 4);
+			for (k = 0; k < 4; k++)
+				memcpy(&coordinate_bounds[k], c + 0x18 + 4 * k, 4);
+		}
+		for (n = 0; n < s.vertex_count && s.positions && s.coordinates; n++)
+		{
+			for (k = 0; k < 3; k++)
+				s.positions[3 * n + k] = position_bounds[2 * k] +
+					0.5f * (s.positions[3 * n + k] + 1.0f) * (position_bounds[2 * k + 1] - position_bounds[2 * k]);
+			for (k = 0; k < 2; k++)
+				s.coordinates[2 * n + k] = coordinate_bounds[2 * k] +
+					0.5f * (s.coordinates[2 * n + k] + 1.0f) * (coordinate_bounds[2 * k + 1] - coordinate_bounds[2 * k]);
+		}
+		/* the first section (the dome) added over the black, the others
+		blended by their base map's alpha, left out when it has none (cloud
+		layers whose alpha is a second map) */
+		if (s.part_count > 0 && s.parts[0].material >= 0 && s.parts[0].material < material_count &&
+			shaders[s.parts[0].material] != NONE)
+		{
+			struct shader *shader = &build->shaders[shaders[s.parts[0].material]];
+			short format = shader->bitmap != NONE ? (short)build->bitmaps[shader->bitmap].format : -1;
+
+			if (i == 0)
+				shader->blend = 3 | 0x100;
+			else if (format == 11 || format == 15 || format == 16)
+				shader->blend = 0 | 0x100;
+			else
+			{
+				section_free(&s);
+				continue;
+			}
+		}
+		/* its parts' strips as lists (degenerate triangles left out) */
+		list = malloc((s.index_count * 3 + 3) * sizeof(unsigned short));
+		if (list && s.positions && s.coordinates && s.packed)
+		{
+			long used = 0;
+
+			for (p = 0; p < s.part_count; p++)
+			{
+				long first = s.parts[p].first, strip = s.parts[p].count, start = used;
+
+				if (first < 0 || strip < 3 || first > s.index_count || strip > s.index_count - first)
+				{
+					s.parts[p].count = 0;
+					continue;
+				}
+				for (n = 0; n + 2 < strip; n++)
+				{
+					unsigned short a = s.indices[first + n], b = s.indices[first + n + 1], d = s.indices[first + n + 2];
+
+					if (a == b || b == d || a == d)
+						continue;
+					list[used++] = a;
+					list[used++] = (n & 1) ? d : b;
+					list[used++] = (n & 1) ? b : d;
+				}
+				s.parts[p].first = start;
+				s.parts[p].count = used - start;
+				s.parts[p].type = 4;
+			}
+			free(s.indices);
+			s.indices = list;
+			s.index_count = used;
+			list = NULL;
+			if (getenv("HALO_H2_DEBUG") && s.vertex_count)
+				fprintf(stderr, "h2 level: sky section %ld: %ld list indices, vertex 0 %.1f %.1f %.1f uv %.2f %.2f\n", i, used,
+					s.positions[0], s.positions[1], s.positions[2], s.coordinates[0], s.coordinates[1]);
+			geometry_add(build, &s, cluster, matrix, page_neutral(build));
+		}
+		free(list);
+		section_free(&s);
+	}
+	build->material_shader = saved_shaders;
+	build->material_count = saved_count;
+	free(shaders);
+}
+
 H2_ALIGN static boolean level_gather(struct build *build)
 {
 	struct h2_cache *cache = build->cache;
@@ -1857,6 +2051,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	long cluster_info_count = 0, instance_info_count = 0;
 	struct section *definition_sections;
 	boolean *definition_read;
+	short sky_cluster = NONE;
+	long sky_cluster_vertices = 0;
 
 	/* the BSP's materials' shaders */
 	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_MATERIALS, H2_MATERIAL_SIZE, &count, &elements))
@@ -1924,6 +2120,11 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		}
 		if (section_read(build, clusters + H2_CLUSTER_SIZE * i, &s))
 		{
+			if (s.vertex_count > sky_cluster_vertices)
+			{
+				sky_cluster_vertices = s.vertex_count;
+				sky_cluster = (short)i;
+			}
 			if (getenv("HALO_H2_DEBUG"))
 				fprintf(stderr, "h2 level: cluster %ld: %ld vertices, %ld indices, %ld parts\n", (long)i, s.vertex_count, s.index_count, s.part_count);
 			geometry_add(build, &s, (short)i, NULL, page);
@@ -1931,6 +2132,23 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		}
 		else if (getenv("HALO_H2_DEBUG"))
 			fprintf(stderr, "h2 level: cluster %ld: not read\n", (long)i);
+	}
+
+	/* the sky, in the largest cluster (the outdoors) */
+	if (!build->result->why[0] && !getenv("HALO_H2_NO_SKY"))
+	{
+		unsigned char const *b = h2_cache_at(cache, build->sbsp + 0x34, 24);
+		float bounds[6];
+
+		if (b)
+		{
+			memcpy(bounds, b, sizeof(bounds));
+			long before = build->ce_material_count;
+
+			sky_add(build, sky_cluster, bounds);
+			build->own_sky = TRUE;
+			(void)before;
+		}
 	}
 
 	/* instanced geometry: each instance's definition's geometry, where it
@@ -2516,8 +2734,57 @@ H2_ALIGN boolean h2_level_build(
 		}
 		if (h2_cache_is_mcc(build->cache))
 		{
-			/* (MCC: its top mip alone, linear: the uncompressed ones
-			swizzled as this engine's Xbox textures are) */
+			/* (MCC: its top mip alone - the first that fits 512 a side, the
+			entry holding its mips largest first - linear: the uncompressed
+			ones swizzled as this engine's Xbox textures are) */
+			{
+				char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
+				unsigned long limit = limit_text ? (unsigned long)atol(limit_text) : 512;
+				unsigned long skip = 0;
+
+				while ((b->width > limit || b->height > limit) && b->width > 4 && b->height > 4)
+				{
+					unsigned long w = b->width, h = b->height;
+					unsigned long bytes = b->format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 :
+						b->format == 15 || b->format == 16 ? ((w + 3) / 4) * ((h + 3) / 4) * 16 :
+						b->format == 10 || b->format == 11 ? w * h * 4 :
+						b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ? w * h * 2 : w * h;
+
+					if (skip + bytes >= got)
+						break;
+					skip += bytes;
+					b->width = (unsigned short)(w / 2);
+					b->height = (unsigned short)(h / 2);
+				}
+				if (skip)
+				{
+					memmove(p, p + skip, got - skip);
+					got -= skip;
+				}
+				/* (no smaller mip there: 32-bit ones halved, 2x2 averaged) */
+				while ((b->width > limit || b->height > limit) && (b->format == 10 || b->format == 11) &&
+					b->width >= 2 && b->height >= 2 && got >= (unsigned long)b->width * b->height * 4)
+				{
+					unsigned long w = b->width, h = b->height, x, y, c;
+
+					for (y = 0; y < h / 2; y++)
+					{
+						for (x = 0; x < w / 2; x++)
+						{
+							for (c = 0; c < 4; c++)
+							{
+								unsigned long sum = p[4 * ((2 * y) * w + 2 * x) + c] + p[4 * ((2 * y) * w + 2 * x + 1) + c] +
+									p[4 * ((2 * y + 1) * w + 2 * x) + c] + p[4 * ((2 * y + 1) * w + 2 * x + 1) + c];
+
+								p[4 * (y * (w / 2) + x) + c] = (unsigned char)((sum + 2) / 4);
+							}
+						}
+					}
+					b->width = (unsigned short)(w / 2);
+					b->height = (unsigned short)(h / 2);
+					got = (w / 2) * (h / 2) * 4;
+				}
+			}
 			b->mipmaps = 0;
 			if (!(b->format >= 14 && b->format <= 16))
 			{
@@ -2752,7 +3019,7 @@ H2_ALIGN boolean h2_level_build(
 
 		/* the sky (the player's Halo map's), the instanced geometry's
 		sceneries and where each instance is */
-		if (sky != NONE)
+		if (sky != NONE && !build->own_sky)
 		{
 			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
 
@@ -3003,7 +3270,7 @@ H2_ALIGN boolean h2_level_build(
 		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size;
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
-		ids.sky = sky != NONE ? 0 : 0xFFFFFFFFUL;
+		ids.sky = sky != NONE && !build->own_sky ? 0 : 0xFFFFFFFFUL;
 		HEAP_SAMPLE();
 		if (!bsp_write(build, &bsp, &ids))
 			goto done;

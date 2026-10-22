@@ -185,7 +185,7 @@ symbols in this file:
 #include "cache/cache_files.h"
 #include "cache/cache_files_decompress_windows.h"
 #ifdef HALO_LINUX
-#include "h2_level.h"
+#include "map_loaders.h"
 #endif
 #include "cache/texture_cache.h"
 #include "interface/ui_widget.h"
@@ -2262,17 +2262,26 @@ static void cache_file_get_map_path(
 	names and refuses; every caller's path holds 256 characters
 	(port/linux/game/custom_edition_cache.c) */
 	opensauce_cache_path_find(path, 256);
-	/* or, for a Halo 2 map of that name (the player's own retail Xbox
-	01a_tutorial.map...), the cache file made from it on this machine, made
-	now if it is not there (port/linux/game/h2_level.c) */
-	if (path[0] && h2_level_is_halo2_map(cache_files_map_directory(), map_name))
+	/* or, for a map of another game of that name (MCC's Halo 2 or Halo 3,
+	the Xbox's Halo 2), the cache file its loader makes from it on this
+	machine, made now if it is not there: one way for every format, the
+	loader told by the file's header (port/linux/game/map_loaders.c) */
+	if (path[0])
 	{
-		struct h2_level_build_result result;
+		char file[300];
+		short format;
 
-		if (!h2_level_cache_path(cache_files_map_directory(), map_name, path, 256, &result))
+		snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), map_name);
+		format = map_format_of_file(file);
+		if (format != _map_format_unknown && format != _map_format_halo1)
 		{
-			error(_error_silent, "the Halo 2 map '%.64s' could not be made playable: %s", map_name, result.why);
-			path[0] = 0;
+			char why[MAP_LOADER_WHY_SIZE];
+
+			if (!map_loaders_resolve(cache_files_map_directory(), map_name, path, 256, why, sizeof(why)))
+			{
+				error(_error_silent, "the map '%.64s' could not be made playable: %s", map_name, why);
+				path[0] = 0;
+			}
 		}
 	}
 #else
