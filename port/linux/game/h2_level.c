@@ -144,6 +144,11 @@ struct shader
 {
 	long h2_tag;
 	long bitmap;        /* index into the bitmaps, or NONE */
+	/* this engine's group: 'senv' (an environment shader, alpha tested or
+	not), 'schi' (a transparent one: glass, holograms) and its blend */
+	unsigned long group;
+	boolean alpha_tested;
+	short blend;
 	boolean rendered;
 	char path[256];
 };
@@ -617,10 +622,28 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	the first reference) */
 	if (h2_cache_block(build->cache, t.address + 0x0C, 0x50, &count, &properties) && count > 0)
 		diffuse = h2_cache_reference(build->cache, properties);
-	if (diffuse != NONE)
+	s->group = 'senv';
+	if (strstr(template_name, "\\transparent\\"))
+	{
+		/* a transparent one: its translucent map (glass, multiplied over
+		what is behind it, tinted as its smudges are) or else its emissive
+		map (holograms and lit panels, added) - shader_transparent_chicago */
+		long translucent = count > 0 ? h2_cache_reference(build->cache, properties + 0x34) : NONE;
+		long emissive = count > 0 ? h2_cache_reference(build->cache, properties + 0x08) : NONE;
+		boolean additive = strstr(template_name, "_add") != NULL || translucent == NONE;
+		long map = additive ? emissive : translucent;
+
+		if (map != NONE)
+			s->bitmap = bitmap_for(build, map);
+		s->group = 'schi';
+		s->blend = additive ? 3 : 1;   /* add, multiply */
+	}
+	else if (diffuse != NONE)
+	{
 		s->bitmap = bitmap_for(build, diffuse);
-	/* the transparent ones are left for later (glass, holograms) */
-	s->rendered = s->bitmap != NONE && !strstr(template_name, "\\transparent\\");
+		s->alpha_tested = strstr(template_name, "alpha_test") != NULL;
+	}
+	s->rendered = s->bitmap != NONE;
 	snprintf(s->path, sizeof(s->path), "h2\\shaders\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
 	build->shader_count++;
 
@@ -1322,7 +1345,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		shader = shader_index(build, shader_tag);
 		if (shader == NONE)
 			shader = 0;
-		region_reference(r, field + 20 * i, 'senv', ids->first_shader + ((unsigned long)shader << 16) + shader);
+		region_reference(r, field + 20 * i, build->shaders[shader].group, ids->first_shader + ((unsigned long)shader << 16) + shader);
 	}
 
 	/* the collision BSP */
@@ -1393,7 +1416,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				unsigned char *o = region_at(r, materials + 256 * (n - i));
 				unsigned long data;
 
-				region_reference(r, materials + 256 * (n - i), 'senv',
+				region_reference(r, materials + 256 * (n - i), build->shaders[m->shader].group,
 					ids->first_shader + ((unsigned long)m->shader << 16) + m->shader);
 				o = region_at(r, materials + 256 * (n - i));
 				write32(o + 0x14, material_first[n]);
@@ -1672,6 +1695,32 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 	writef(o + 0x2B4, 0.243f); writef(o + 0x2B8, 0.294f); writef(o + 0x2BC, 0.302f);
 }
 
+/* a transparent shader (shader_transparent_chicago) of one map, blended
+over what is behind it as blend says (FramebufferBlendFunction) */
+H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, short blend)
+{
+	unsigned long maps;
+	unsigned char *o;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
+	write16(region_at(r, root + 0x2C), blend);
+	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
+	maps = region_block(r, root + 0x54, 1, 220);
+	if (r->b.failed)
+		return;
+	o = region_at(r, maps);
+	writef(o + 0x54, 1.0f);
+	writef(o + 0x58, 1.0f);
+	writef(o + 0xA8, 1.0f);
+	writef(o + 0xB0, 1.0f);
+	writef(o + 0xB8, 1.0f);
+	writef(o + 0xC0, 1.0f);
+	writef(o + 0xC8, 1.0f);
+	writef(o + 0xD0, 1.0f);
+	region_reference(r, maps + 0x6C, 'bitm', bitmap_id);
+}
+
 /* a bitmap tag of one 2D image whose pixels are in the cache file */
 H2_ALIGN static void bitmap_write(struct region *r, unsigned long root, unsigned long id, unsigned short width,
 	unsigned short height, unsigned short format, unsigned short flags, unsigned short mipmaps,
@@ -1803,9 +1852,9 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	build->definition_scenery = malloc((definition_count + 1) * sizeof(short));
 	if (build->definition_scenery)
 	{
-		/* a scenery for each definition with a collision BSP, the most
-		placed first, as many as a scenario's scenery palette holds (100):
-		the rest (the least placed) have no collision */
+		/* an object for each definition with a collision BSP, the most
+		placed first: sceneries as many as a scenario's scenery palette holds
+		(100), then machines (another 100) */
 		long *uses = calloc(definition_count + 1, sizeof(long));
 
 		for (i = 0; i < definition_count; i++)
@@ -1817,7 +1866,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			if (d >= 0 && d < definition_count)
 				uses[d]++;
 		}
-		while (uses && build->scenery_count < 100)
+		while (uses && build->scenery_count < 200)
 		{
 			long best = NONE;
 
@@ -2378,13 +2427,13 @@ H2_ALIGN boolean h2_level_build(
 			else if (i == lightmap_index)
 				group = 'bitm', snprintf(text, sizeof(text), "h2\\%s_lightmaps", h2_cache_name(build->cache));
 			else if (i < bitmap_first)
-				group = 'senv', snprintf(text, sizeof(text), "%s", build->shaders[i - shader_first].path);
+				group = build->shaders[i - shader_first].group, snprintf(text, sizeof(text), "%s", build->shaders[i - shader_first].path);
 			else if (i < collision_first)
 				group = 'bitm', snprintf(text, sizeof(text), "%s", build->bitmaps[i - bitmap_first].path);
 			else if (i < scenery_first)
 				group = 'coll', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - collision_first);
 			else
-				group = 'scen', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - scenery_first);
+				group = i - scenery_first < 100 ? 'scen' : 'mach', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - scenery_first);
 			size = (long)strlen(text) + 1;
 			name_offset = region_alloc(&tags, (unsigned long)size);
 			if (tags.b.failed)
@@ -2394,8 +2443,9 @@ H2_ALIGN boolean h2_level_build(
 				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 
 				write32(instance, group);
-				write32(instance + 4, group == 'senv' ? 'shdr' : group == 'scen' ? 'obje' : 0xFFFFFFFFUL);
-				write32(instance + 8, 0xFFFFFFFFUL);
+				write32(instance + 4, group == 'senv' || group == 'schi' ? 'shdr' : group == 'scen' ? 'obje' :
+					group == 'mach' ? 'devi' : 0xFFFFFFFFUL);
+				write32(instance + 8, group == 'mach' ? 'obje' : 0xFFFFFFFFUL);
 				write32(instance + 12, tag_id(i));
 				write32(instance + 16, tags.link + name_offset);
 				if (reference_names)
@@ -2488,34 +2538,43 @@ H2_ALIGN boolean h2_level_build(
 		}
 		if (build->scenery_count)
 		{
-			unsigned long palette = region_block(&tags, scenario_root + 0x21C, build->scenery_count, 48);
-			long placed = 0;
-			unsigned long placements;
+			short sceneries = build->scenery_count < 100 ? build->scenery_count : 100;
+			short machines = build->scenery_count - sceneries;
+			unsigned long palette = region_block(&tags, scenario_root + 0x21C, sceneries, 48);
+			unsigned long machine_palette = region_block(&tags, scenario_root + 0x2A0, machines, 48);
+			long placed[2] = { 0, 0 }, done[2] = { 0, 0 };
+			unsigned long placements[2];
 
-			for (i = 0; i < build->scenery_count && !tags.b.failed; i++)
+			for (i = 0; i < sceneries && !tags.b.failed; i++)
 				region_reference(&tags, palette + 48 * i, 'scen', tag_id(scenery_first + i));
+			for (i = 0; i < machines && !tags.b.failed; i++)
+				region_reference(&tags, machine_palette + 48 * i, 'mach', tag_id(scenery_first + 100 + i));
 			for (i = 0; i < build->instance_count; i++)
 			{
 				short d = build->instances[i].definition;
 
 				if (d >= 0 && d < build->definition_count && build->definition_scenery[d] != NONE)
-					placed++;
+					placed[build->definition_scenery[d] >= 100]++;
 			}
-			placements = region_block(&tags, scenario_root + 0x210, placed, 72);
-			for (i = 0, count = 0; i < build->instance_count && !tags.b.failed; i++)
+			placements[0] = region_block(&tags, scenario_root + 0x210, placed[0], 72);
+			placements[1] = region_block(&tags, scenario_root + 0x294, placed[1], 64);
+			for (i = 0; i < build->instance_count && !tags.b.failed; i++)
 			{
 				struct instance const *instance = &build->instances[i];
 				float const *f = instance->matrix, *l = instance->matrix + 3;
 				unsigned char *o;
 				float yaw, pitch, roll, left0[3], up0[3];
+				short n, machine;
 
 				if (instance->definition < 0 || instance->definition >= build->definition_count ||
 					build->definition_scenery[instance->definition] == NONE)
 				{
 					continue;
 				}
-				o = region_at(&tags, placements + 72 * count++);
-				write16(o, build->definition_scenery[instance->definition]);
+				n = build->definition_scenery[instance->definition];
+				machine = n >= 100;
+				o = region_at(&tags, placements[machine] + (machine ? 64 : 72) * done[machine]++);
+				write16(o, machine ? n - 100 : n);
 				write16(o + 2, -1);
 				write16(o + 6, -1);
 				writef(o + 8, instance->matrix[9]);
@@ -2532,8 +2591,18 @@ H2_ALIGN boolean h2_level_build(
 				writef(o + 0x14, yaw);
 				writef(o + 0x18, pitch);
 				writef(o + 0x1C, roll);
-				write16(o + 0x20, 1);
-				o[0x24] = 0xFF;
+				if (machine)
+				{
+					/* (a machine: no power or position group) */
+					o[0x24] = 0xFF;
+					write16(o + 0x28, -1);
+					write16(o + 0x2A, -1);
+				}
+				else
+				{
+					write16(o + 0x20, 1);
+					o[0x24] = 0xFF;
+				}
 			}
 		}
 
@@ -2608,13 +2677,26 @@ H2_ALIGN boolean h2_level_build(
 				build_fail(build, "an instance's collision BSP is damaged");
 				break;
 			}
-			/* the scenery: no model (its look is the structure's), that collision */
-			root = region_alloc(&tags, 508);
+			/* the scenery (or machine, past the scenery palette's 100): no
+			model (its look is the structure's), that collision */
+			root = region_alloc(&tags, n < 100 ? 508 : 804);
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (scenery_first + n) + 20), tags.link + root);
 			for (k = 0; k < (long)(sizeof(scenery_nulls) / sizeof(scenery_nulls[0])); k++)
 				region_reference(&tags, root + scenery_nulls[k], 0, 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x70, 'coll', tag_id(collision_first + n));
-			write16(region_at(&tags, root), 6);   /* scenery */
+			write16(region_at(&tags, root), n < 100 ? 6 : 7);   /* scenery, device machine */
+			if (n >= 100)
+			{
+				static unsigned long const machine_nulls[] = { 0x1A0, 0x1B0, 0x1C0, 0x1D0, 0x1E0, 0x1F0, 0x20C };
+				static unsigned long const ones[] = { 0x180, 0x184, 0x188, 0x18C, 0x190, 0x194,
+					0x274, 0x278, 0x27C, 0x280, 0x284, 0x288 };
+
+				for (k = 0; k < (long)(sizeof(machine_nulls) / sizeof(machine_nulls[0])); k++)
+					region_reference(&tags, root + machine_nulls[k], 0, 0xFFFFFFFFUL);
+				for (k = 0; k < (long)(sizeof(ones) / sizeof(ones[0])); k++)
+					writef(region_at(&tags, root + ones[k]), 1.0f);
+				write16(region_at(&tags, root + 0x2EA), -1);
+			}
 			writef(region_at(&tags, root + 4), radius + 0.1f);
 			writef(region_at(&tags, root + 0x104), radius + 0.1f);
 			write16(region_at(&tags, root + 0x13C), -1);
@@ -2624,11 +2706,20 @@ H2_ALIGN boolean h2_level_build(
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
 		{
-			unsigned long root = region_alloc(&tags, 836);
+			unsigned long root = region_alloc(&tags, build->shaders[i].group == 'schi' ? 108 : 836);
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), tags.link + root);
-			shader_write(&tags, root, build->shaders[i].bitmap != NONE && !getenv("HALO_H2_NO_BASE_MAPS") ?
-				tag_id(bitmap_first + build->shaders[i].bitmap) : 0xFFFFFFFFUL);
+			unsigned long bitmap = build->shaders[i].bitmap != NONE && !getenv("HALO_H2_NO_BASE_MAPS") ?
+				tag_id(bitmap_first + build->shaders[i].bitmap) : 0xFFFFFFFFUL;
+
+			if (build->shaders[i].group == 'schi')
+			{
+				transparent_shader_write(&tags, root, bitmap, build->shaders[i].blend);
+				continue;
+			}
+			shader_write(&tags, root, bitmap);
+			if (build->shaders[i].alpha_tested)
+				write16(region_at(&tags, root + 0x28), 1);
 		}
 		for (i = 0; i < build->bitmap_count && !tags.b.failed; i++)
 		{
