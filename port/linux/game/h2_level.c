@@ -133,6 +133,7 @@ struct section
 	struct section_part
 	{
 		short type;
+		short flags;
 		short material;
 		long first;
 		long count;
@@ -196,6 +197,51 @@ struct atlas
 	long x, y, row;
 };
 
+/* a model made from a Halo 2 render model: its parts, one a shader,
+compressed model vertices and a strip each */
+struct model_part_made
+{
+	short shader;
+	long vertex_count;
+	long triangle_count;
+	unsigned char *vertices;
+	unsigned long vertex_bytes;
+	unsigned char *strip;
+	unsigned long strip_bytes;
+	float centroid[3];
+};
+
+struct model_made
+{
+	long part_count;
+	struct model_part_made *parts;
+	float scale;        /* its texture coordinates' (base map scale) */
+	float radius;
+	float extent[6];    /* its vertices' bounds: x, y, z low and high */
+};
+
+/* one of the scenario's objects' definitions (scenery, crates, machines,
+controls): this engine's scenery or machine, its model; a gear's turn */
+struct object_made
+{
+	long h2_tag;
+	unsigned long group;    /* 'scen', 'mach' */
+	long model;             /* NONE: none */
+	boolean gear;
+	float axis[3];
+	float velocity;         /* turns a second */
+	float center[3];        /* (a gear's) its model moved by this, its turn's middle */
+	char name[64];
+};
+
+/* where one is */
+struct object_placed
+{
+	short object;
+	float position[3];
+	float rotation[3];      /* yaw, pitch, roll (radians) */
+};
+
 struct build
 {
 	struct h2_cache *cache;
@@ -205,6 +251,12 @@ struct build
 	unsigned long lightmap_group;
 
 	long material_count;        /* the H2 BSP's materials */
+	struct model_made *models;
+	long model_count;
+	struct object_made *objects;
+	long object_count;
+	struct object_placed *object_placements;
+	long placed_object_count;
 	boolean own_sky;            /* the sky made from the level's geometry */
 	long water_ripple_bitmap, water_reflection_bitmap;
 	boolean water_ce;           /* (the sea is this engine's water shader) */   /* (water_maps: index + 1, 0 not yet) */
@@ -465,7 +517,22 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 
 		if (!b)
 			continue;
-		if (type == 0x01)
+		if (type == 0x02 && !s->positions)
+		{
+			/* (skinned: its position, then its nodes and weights - 16 bytes) */
+			long k;
+
+			n = (long)(bs / 16);
+			if (!s->vertex_count)
+				s->vertex_count = n;
+			if (n == s->vertex_count && (s->positions = malloc((unsigned long)n * 12)) != NULL)
+			{
+				for (k = 0; k < n; k++)
+					memcpy(s->positions + 3 * k, b + 16 * k, 12);
+				buffer_sizes[0] = (unsigned long)n * 12;
+			}
+		}
+		else if (type == 0x01)
 		{
 			n = (long)(bs / 12);
 			if (!s->vertex_count)
@@ -561,6 +628,7 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		unsigned char const *p = parts + H2_PART_SIZE * i;
 
 		s->parts[i].type = read16(p);
+		s->parts[i].flags = read16(p + 2);
 		s->parts[i].material = read16(p + 4);
 		s->parts[i].first = (unsigned short)read16(p + 6);
 		s->parts[i].count = (unsigned short)read16(p + 8);
@@ -2553,6 +2621,540 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	free(shaders);
 }
 
+/* ---------- private code: the scenario's objects */
+
+/* (rasterizer_geometry.c's compress_real_vector3d_to_int32_clamp) */
+H2_ALIGN static unsigned long compress_model_vector(float const *vector)
+{
+	float i = vector[0] < -1.f ? -1.f : vector[0] > 1.f ? 1.f : vector[0];
+	float j = vector[1] < -1.f ? -1.f : vector[1] > 1.f ? 1.f : vector[1];
+	float k = vector[2] < -1.f ? -1.f : vector[2] > 1.f ? 1.f : vector[2];
+	long ci = (long)floor((double)i * 1023.5f) & 0x7FF;
+	long cj = (long)floor((double)j * 1023.5f) & 0x7FF;
+	long ck = (long)floor((double)k * 511.5f) & 0x3FF;
+
+	return (unsigned long)((((ck << 11) | cj) << 11) | ci);
+}
+
+H2_ALIGN static short compress_model_real(float value)
+{
+	float clamped = value < -1.f ? -1.f : value > 1.f ? 1.f : value;
+
+	return (short)(long)floor((double)clamped * 32767.5f);
+}
+
+/* a strip's next triangle (a, b, c counter-clockwise, Halo 2's): joined to
+what is there by repeated indices, given clockwise (this engine's) -
+h3_level.c's, scene_pack_blocks.c's strip_triangle */
+H2_ALIGN static void strip_triangle(unsigned short *strip, long *count, unsigned short a, unsigned short b, unsigned short c)
+{
+	unsigned short swap = b;
+
+	b = c;
+	c = swap;
+	if (*count)
+	{
+		unsigned short last = strip[*count - 1];
+
+		strip[(*count)++] = last;
+		strip[(*count)++] = a;
+		if ((*count) & 1)
+			strip[(*count)++] = a;
+	}
+	strip[(*count)++] = a;
+	strip[(*count)++] = b;
+	strip[(*count)++] = c;
+}
+
+/* a render model section's positions and coordinates decompressed (-1..1
+over the section's or else the model's compression bounds), placed by its
+rigid node's default transform, its strips made lists (degenerate
+triangles left out) */
+H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned long model, unsigned long section, struct section *s)
+{
+	struct h2_cache *cache = build->cache;
+	long compression_count, n, k, p, node_count;
+	unsigned long compression, nodes;
+	unsigned char const *c;
+	float position_bounds[6] = { -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f };
+	float coordinate_bounds[4] = { -1.0f, 1.0f, -1.0f, 1.0f };
+	unsigned short flags = (unsigned short)read16((unsigned char const *)h2_cache_at(cache, section + 0x1A, 2));
+	short rigid = read16((unsigned char const *)h2_cache_at(cache, section + 0x2C, 2));
+	unsigned short *list;
+	long used = 0;
+
+	if (((h2_cache_block(cache, section + 0x1C, 0x38, &compression_count, &compression) && compression_count > 0) ||
+			(h2_cache_block(cache, model + 0x14, 0x38, &compression_count, &compression) && compression_count > 0)) &&
+		(c = h2_cache_at(cache, compression, 0x38)) != NULL)
+	{
+		for (k = 0; k < 6; k++)
+			memcpy(&position_bounds[k], c + 4 * k, 4);
+		for (k = 0; k < 4; k++)
+			memcpy(&coordinate_bounds[k], c + 0x18 + 4 * k, 4);
+	}
+	for (n = 0; n < s->vertex_count; n++)
+	{
+		if (flags & 1)
+		{
+			for (k = 0; k < 3; k++)
+				s->positions[3 * n + k] = position_bounds[2 * k] +
+					0.5f * (s->positions[3 * n + k] + 1.0f) * (position_bounds[2 * k + 1] - position_bounds[2 * k]);
+		}
+		if (flags & 2)
+		{
+			for (k = 0; k < 2; k++)
+				s->coordinates[2 * n + k] = coordinate_bounds[2 * k] +
+					0.5f * (s->coordinates[2 * n + k] + 1.0f) * (coordinate_bounds[2 * k + 1] - coordinate_bounds[2 * k]);
+		}
+	}
+	/* (a rigid section's vertices are its node's: placed by the node's
+	default transform, the inverse of its inverse - nodes at 0x48, 0x60
+	each, the inverse forward, left, up and position at 0x2C) */
+	if (rigid >= 0 && h2_cache_block(cache, model + 0x48, 0x60, &node_count, &nodes) && rigid < node_count &&
+		(c = h2_cache_at(cache, nodes + 0x60 * rigid, 0x60)) != NULL)
+	{
+		float m[12], t[3];
+
+		memcpy(m, c + 0x2C, 48);
+		/* (the inverse's rows are the node's axes' columns: the node's
+		transform is the transpose, its position minus the transposed
+		position) */
+		for (k = 0; k < 3; k++)
+			t[k] = -(m[k] * m[9] + m[3 + k] * m[10] + m[6 + k] * m[11]);
+		for (n = 0; n < s->vertex_count; n++)
+		{
+			float *v = s->positions + 3 * n, w[3];
+			int a;
+
+			for (a = 0; a < 3; a++)
+				w[a] = m[a] * v[0] + m[3 + a] * v[1] + m[6 + a] * v[2] + t[a];
+			if (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8]) > 0.5f)
+				memcpy(v, w, sizeof(w));
+		}
+	}
+	/* strips to lists */
+	list = malloc((s->index_count * 3 + 3) * sizeof(unsigned short));
+	if (!list)
+		return FALSE;
+	for (p = 0; p < s->part_count; p++)
+	{
+		long first = s->parts[p].first, strip = s->parts[p].count, start = used;
+
+		if (first < 0 || strip < 3 || first > s->index_count || strip > s->index_count - first)
+		{
+			s->parts[p].count = 0;
+			continue;
+		}
+		/* (flags bit 3: a triangle list already) */
+		for (n = 0; n + 2 < strip; n += (s->parts[p].flags & 8) ? 3 : 1)
+		{
+			unsigned short a = s->indices[first + n], b = s->indices[first + n + 1], d = s->indices[first + n + 2];
+			boolean odd = !(s->parts[p].flags & 8) && (n & 1);
+
+			if (a == b || b == d || a == d || a >= s->vertex_count || b >= s->vertex_count || d >= s->vertex_count)
+				continue;
+			list[used++] = a;
+			list[used++] = odd ? d : b;
+			list[used++] = odd ? b : d;
+		}
+		s->parts[p].first = start;
+		s->parts[p].count = used - start;
+	}
+	free(s->indices);
+	s->indices = list;
+	s->index_count = used;
+	return TRUE;
+}
+
+/* a section's parts added to a model (its shaders by build->material_shader,
+the render model's materials'), compressed model vertices */
+H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model)
+{
+	long p, n;
+	long *remap = malloc((s->vertex_count + 1) * sizeof(long));
+
+	if (!remap)
+		return;
+	for (p = 0; p < s->part_count; p++)
+	{
+		short shader = s->parts[p].material >= 0 && s->parts[p].material < build->material_count ?
+			build->material_shader[s->parts[p].material] : NONE;
+		long first = s->parts[p].first, count = s->parts[p].count - s->parts[p].count % 3, t, used = 0;
+		struct model_part_made *part, *grown;
+		unsigned short *strip;
+		double centroid[3] = { 0.0, 0.0, 0.0 };
+
+		if (shader == NONE || count < 3)
+			continue;
+		grown = realloc(model->parts, (model->part_count + 1) * sizeof(*grown));
+		if (!grown)
+			break;
+		model->parts = grown;
+		for (n = 0; n < s->vertex_count; n++)
+			remap[n] = -1;
+		for (t = 0; t < count; t++)
+		{
+			long v = s->indices[first + t];
+
+			if (remap[v] < 0)
+				remap[v] = used++;
+		}
+		part = &model->parts[model->part_count];
+		memset(part, 0, sizeof(*part));
+		part->shader = shader;
+		part->vertices = malloc((unsigned long)used * 32);
+		strip = malloc((unsigned long)count * 2 * sizeof(unsigned short) + 8);
+		if (!part->vertices || !strip)
+		{
+			free(part->vertices);
+			free(strip);
+			continue;
+		}
+		for (n = 0; n < s->vertex_count; n++)
+		{
+			unsigned char *out;
+			float normal[3], binormal[3], tangent[3];
+			int k;
+
+			if (remap[n] < 0)
+				continue;
+			out = part->vertices + 32 * remap[n];
+			for (k = 0; k < 3; k++)
+			{
+				float v = s->positions[3 * n + k];
+
+				writef(out + 4 * k, v);
+				centroid[k] += v;
+				if (v < model->extent[2 * k])
+					model->extent[2 * k] = v;
+				if (v > model->extent[2 * k + 1])
+					model->extent[2 * k + 1] = v;
+			}
+			{
+				float d = sqrtf(s->positions[3 * n] * s->positions[3 * n] + s->positions[3 * n + 1] * s->positions[3 * n + 1] +
+					s->positions[3 * n + 2] * s->positions[3 * n + 2]);
+
+				if (d > model->radius)
+					model->radius = d;
+			}
+			unpack_vector(s->packed[3 * n], normal);
+			unpack_vector(s->packed[3 * n + 1], binormal);
+			unpack_vector(s->packed[3 * n + 2], tangent);
+			write32(out + 12, compress_model_vector(normal));
+			write32(out + 16, compress_model_vector(binormal));
+			write32(out + 20, compress_model_vector(tangent));
+			/* (texture coordinates over the model's scale, set later: kept
+			as floats now in the place of the compressed ones) */
+			writef(out + 24, s->coordinates[2 * n]);
+			writef(out + 28, s->coordinates[2 * n + 1]);
+		}
+		{
+			long indices = 0;
+
+			for (t = 0; t + 2 < count; t += 3)
+			{
+				strip_triangle(strip, &indices, (unsigned short)remap[s->indices[first + t]],
+					(unsigned short)remap[s->indices[first + t + 1]], (unsigned short)remap[s->indices[first + t + 2]]);
+			}
+			part->strip = (unsigned char *)strip;
+			part->strip_bytes = (unsigned long)indices * 2;
+			part->triangle_count = indices - 2;
+		}
+		part->vertex_count = used;
+		part->vertex_bytes = (unsigned long)used * 32;
+		for (n = 0; n < 3; n++)
+			part->centroid[n] = used ? (float)(centroid[n] / used) : 0.0f;
+		model->part_count++;
+	}
+	free(remap);
+}
+
+/* a model's texture coordinates compressed (its scale a power of two over
+their largest), each vertex's node 0 */
+H2_ALIGN static void model_finish(struct model_made *model)
+{
+	long p, n;
+	float largest = 0.0f;
+
+	for (p = 0; p < model->part_count; p++)
+	{
+		for (n = 0; n < model->parts[p].vertex_count; n++)
+		{
+			unsigned char *v = model->parts[p].vertices + 32 * n;
+			float u = fabsf(readf(v + 24)), w = fabsf(readf(v + 28));
+
+			largest = u > largest ? u : largest;
+			largest = w > largest ? w : largest;
+		}
+	}
+	for (model->scale = 1.0f; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
+		;
+	for (p = 0; p < model->part_count; p++)
+	{
+		for (n = 0; n < model->parts[p].vertex_count; n++)
+		{
+			unsigned char *v = model->parts[p].vertices + 32 * n;
+			float u = readf(v + 24), w = readf(v + 28);
+
+			write16(v + 24, compress_model_real(u / model->scale));
+			write16(v + 26, compress_model_real(w / model->scale));
+			v[28] = 0;
+			v[29] = 0;
+			write16(v + 30, compress_model_real(1.0f));
+		}
+	}
+}
+
+/* a Halo 2 render model (mode) made a model: each region's first
+permutation at its highest detail (regions at 0x1C, 0x10 each, their
+permutations at 8, 0x10 each, the section at 0xE), its sections at 0x24
+(0x5C each, the geometry 0x10 in), its materials' shaders (0x60, 0x20
+each, the shader at 8); NONE if nothing drawn */
+H2_ALIGN static long model_from_render_model(struct build *build, long tag)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long region_count, section_count, material_count, i;
+	unsigned long regions, sections, materials;
+	short *shaders, *saved_shaders;
+	long saved_count;
+	struct model_made model, *grown;
+	unsigned char *done;
+
+	if (!h2_cache_tag_get(cache, tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x1C, 0x10, &region_count, &regions) ||
+		!h2_cache_block(cache, t.address + 0x24, 0x5C, &section_count, &sections) || section_count < 1 ||
+		!h2_cache_block(cache, t.address + 0x60, 0x20, &material_count, &materials))
+	{
+		return NONE;
+	}
+	memset(&model, 0, sizeof(model));
+	model.extent[0] = model.extent[2] = model.extent[4] = 1e30f;
+	model.extent[1] = model.extent[3] = model.extent[5] = -1e30f;
+	shaders = malloc((material_count + 1) * sizeof(short));
+	done = calloc(section_count + 1, 1);
+	if (!shaders || !done)
+	{
+		free(shaders);
+		free(done);
+		return NONE;
+	}
+	for (i = 0; i < material_count; i++)
+	{
+		long shader = h2_cache_reference(cache, materials + 0x20 * i + 8);
+
+		shaders[i] = shader_for(build, shader != NONE ? shader : h2_cache_reference(cache, materials + 0x20 * i));
+	}
+	saved_shaders = build->material_shader;
+	saved_count = build->material_count;
+	build->material_shader = shaders;
+	build->material_count = material_count;
+	for (i = 0; i < region_count; i++)
+	{
+		long permutation_count;
+		unsigned long permutations;
+		short section;
+		struct section s;
+
+		if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
+			continue;
+		section = read16((unsigned char const *)h2_cache_at(cache, permutations + 0xE, 2));
+		if (section < 0 || section >= section_count || done[section])
+			continue;
+		done[section] = 1;
+		if (!section_read(build, sections + 0x5C * section + 0x10, &s))
+			continue;
+		if (render_section_prepare(build, t.address, sections + 0x5C * section, &s))
+			model_add_section(build, &s, &model);
+		section_free(&s);
+	}
+	build->material_shader = saved_shaders;
+	build->material_count = saved_count;
+	free(shaders);
+	free(done);
+	if (!model.part_count)
+	{
+		free(model.parts);
+		return NONE;
+	}
+	model_finish(&model);
+	grown = realloc(build->models, (build->model_count + 1) * sizeof(*grown));
+	if (!grown)
+	{
+		long p;
+
+		for (p = 0; p < model.part_count; p++)
+		{
+			free(model.parts[p].vertices);
+			free(model.parts[p].strip);
+		}
+		free(model.parts);
+		return NONE;
+	}
+	build->models = grown;
+	build->models[build->model_count] = model;
+	return build->model_count++;
+}
+
+/* the object an object tag is (made the first time: its model's - object
+at 0x34, hlmt, its render model at 0 - its kind, a gear machine's turn:
+machine type 2 at 0x11C, its turns a second at 0xC8, its axis its model's
+thinnest side); NONE if it has no model drawn */
+H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t, model_tag;
+	struct object_made *o, *grown;
+	long i, model;
+
+	for (i = 0; i < build->object_count; i++)
+	{
+		if (build->objects[i].h2_tag == tag)
+			return (short)i;
+	}
+	if (build->object_count >= 99 || !h2_cache_tag_get(cache, tag, &t) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
+	{
+		return NONE;
+	}
+	model = model_from_render_model(build, h2_cache_reference(cache, model_tag.address));
+	if (model == NONE)
+		return NONE;
+	grown = realloc(build->objects, (build->object_count + 1) * sizeof(*grown));
+	if (!grown)
+		return NONE;
+	build->objects = grown;
+	o = &build->objects[build->object_count];
+	memset(o, 0, sizeof(*o));
+	o->h2_tag = tag;
+	o->group = machine ? 'mach' : 'scen';
+	o->model = model;
+	snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	if (machine && read16((unsigned char const *)h2_cache_at(cache, t.address + 0x11C, 2)) == 2)
+	{
+		struct model_made const *m = &build->models[model];
+		float size[3];
+		int k, thinnest = 0;
+
+		o->gear = TRUE;
+		o->velocity = readf((unsigned char const *)h2_cache_at(cache, t.address + 0xC8, 4));
+		if (!(o->velocity > 0.0001f && o->velocity < 10.0f))
+			o->velocity = 0.05f;
+		for (k = 0; k < 3; k++)
+			size[k] = m->extent[2 * k + 1] - m->extent[2 * k];
+		for (k = 1; k < 3; k++)
+			thinnest = size[k] < size[thinnest] ? k : thinnest;
+		o->axis[thinnest] = 1.0f;
+		/* (it turns about its node's origin: the model moved so its middle
+		is there, the placements moved back - objects_gather) */
+		for (k = 0; k < 3; k++)
+			o->center[k] = k == thinnest ? 0.0f : 0.5f * (m->extent[2 * k] + m->extent[2 * k + 1]);
+		{
+			long p, n;
+
+			for (p = 0; p < m->part_count; p++)
+			{
+				for (n = 0; n < m->parts[p].vertex_count; n++)
+				{
+					unsigned char *v = m->parts[p].vertices + 32 * n;
+
+					for (k = 0; k < 3; k++)
+						writef(v + 4 * k, readf(v + 4 * k) - o->center[k]);
+				}
+				for (k = 0; k < 3; k++)
+					m->parts[p].centroid[k] -= o->center[k];
+			}
+			build->models[model].radius = 0.5f * sqrtf(size[0] * size[0] + size[1] * size[1] + size[2] * size[2]);
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: gear %s: %.3f turns a second about axis %d (size %.2f %.2f %.2f)\n", o->name, o->velocity,
+				thinnest, size[0], size[1], size[2]);
+	}
+	return (short)build->object_count++;
+}
+
+/* the scenario's objects: its scenery (0x50, 0x5C each; palette 0x58),
+crates (0x328, 0x4C; 0x330), machines (0xA8, 0x48; 0xB0) and controls
+(0xB8, 0x44; 0xC0) - each its palette entry at 0, position at 8,
+rotation (radians) at 0x14; palettes 0x28 each, the object at 0 */
+H2_ALIGN static void objects_gather(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	static struct { unsigned long placements, size, palette; boolean machine; } const kinds[] =
+	{
+		{ 0x50, 0x5C, 0x58, FALSE },
+		{ 0x328, 0x4C, 0x330, FALSE },
+		{ 0xA8, 0x48, 0xB0, TRUE },
+		{ 0xB8, 0x44, 0xC0, TRUE },
+	};
+	int k;
+
+	if (getenv("HALO_H2_NO_OBJECTS") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario))
+		return;
+	for (k = 0; k < (int)(sizeof(kinds) / sizeof(kinds[0])); k++)
+	{
+		long count, palette_count, i;
+		unsigned long placements, palette;
+
+		if (!h2_cache_block(cache, scenario.address + kinds[k].placements, kinds[k].size, &count, &placements) ||
+			!h2_cache_block(cache, scenario.address + kinds[k].palette, 0x28, &palette_count, &palette))
+		{
+			continue;
+		}
+		for (i = 0; i < count; i++)
+		{
+			unsigned char const *p = h2_cache_at(cache, placements + kinds[k].size * i, 0x20);
+			short entry = p ? read16(p) : -1;
+			short object;
+			struct object_placed *grown;
+
+			if (entry < 0 || entry >= palette_count)
+				continue;
+			object = object_for(build, h2_cache_reference(cache, palette + 0x28 * entry), kinds[k].machine);
+			if (object == NONE)
+				continue;
+			grown = realloc(build->object_placements, (build->placed_object_count + 1) * sizeof(*grown));
+			if (!grown)
+				return;
+			build->object_placements = grown;
+			grown = &build->object_placements[build->placed_object_count++];
+			grown->object = object;
+			memcpy(grown->position, p + 8, 12);
+			memcpy(grown->rotation, p + 0x14, 12);
+			/* (a gear's model moved: its place moved as it is turned) */
+			{
+				float const *c = build->objects[object].center;
+
+				if (c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f)
+				{
+					float cy = cosf(grown->rotation[0]), sy = sinf(grown->rotation[0]);
+					float cp = cosf(grown->rotation[1]), sp = sinf(grown->rotation[1]);
+					float cr = cosf(grown->rotation[2]), sr = sinf(grown->rotation[2]);
+					float f[3], l0[3], u0[3], l[3], u[3];
+					int a;
+
+					f[0] = cy * cp; f[1] = sy * cp; f[2] = sp;
+					l0[0] = -sy; l0[1] = cy; l0[2] = 0.0f;
+					u0[0] = f[1] * l0[2] - f[2] * l0[1];
+					u0[1] = f[2] * l0[0] - f[0] * l0[2];
+					u0[2] = f[0] * l0[1] - f[1] * l0[0];
+					for (a = 0; a < 3; a++)
+						l[a] = cr * l0[a] + sr * u0[a];
+					u[0] = f[1] * l[2] - f[2] * l[1];
+					u[1] = f[2] * l[0] - f[0] * l[2];
+					u[2] = f[0] * l[1] - f[1] * l[0];
+					for (a = 0; a < 3; a++)
+						grown->position[a] += c[0] * f[a] + c[1] * l[a] + c[2] * u[a];
+				}
+			}
+		}
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: objects: %ld kinds, %ld placed, %ld models\n", build->object_count,
+			build->placed_object_count, build->model_count);
+}
+
 /* the structure's water (its water definitions at 0x214, 0xAC each: the
 shader, then the geometry as a cluster's at 0x10 - positions and indices,
 a list), in cluster: a plane drawn in its shader's map, tinted as water */
@@ -3267,6 +3869,10 @@ H2_ALIGN boolean h2_level_build(
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
 	long h2_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, scenery_first;
+	/* (the scenario's objects: model shaders, models, objects, gears'
+	animation graphs) */
+	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
+	short *shader_soso = NULL, *soso_shader = NULL, *object_graph = NULL;
 	long sky = NONE;
 	unsigned long lightmap_file_offset;
 	unsigned long scenario_root, sbsp_instance;
@@ -3292,6 +3898,7 @@ H2_ALIGN boolean h2_level_build(
 	}
 	if (!level_gather(build))
 		goto done;
+	objects_gather(build);
 	HEAP_SAMPLE();
 
 	/* the player's things */
@@ -3543,7 +4150,39 @@ H2_ALIGN boolean h2_level_build(
 	bitmap_first = shader_first + build->shader_count;
 	collision_first = bitmap_first + build->bitmap_count;
 	scenery_first = collision_first + build->scenery_count;
-	tag_count = scenery_first + build->scenery_count;
+	/* (a model shader for each environment shader a model draws with) */
+	shader_soso = malloc((build->shader_count + 1) * sizeof(short));
+	soso_shader = malloc((build->shader_count + 1) * sizeof(short));
+	object_graph = malloc((build->object_count + 1) * sizeof(short));
+	if (!shader_soso || !soso_shader || !object_graph)
+	{
+		build_fail(build, "out of memory");
+		goto done;
+	}
+	for (i = 0; i < build->shader_count; i++)
+		shader_soso[i] = NONE;
+	for (i = 0; i < build->model_count; i++)
+	{
+		long p;
+
+		for (p = 0; p < build->models[i].part_count; p++)
+		{
+			short sh = build->models[i].parts[p].shader;
+
+			if (build->shaders[sh].group == 'senv' && shader_soso[sh] == NONE)
+			{
+				shader_soso[sh] = (short)soso_count;
+				soso_shader[soso_count++] = sh;
+			}
+		}
+	}
+	for (i = 0; i < build->object_count; i++)
+		object_graph[i] = build->objects[i].gear ? (short)graph_count++ : NONE;
+	soso_first = scenery_first + build->scenery_count;
+	model_first = soso_first + soso_count;
+	object_first = model_first + build->model_count;
+	graph_first = object_first + build->object_count;
+	tag_count = graph_first + graph_count;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -3604,8 +4243,17 @@ H2_ALIGN boolean h2_level_build(
 				group = 'bitm', snprintf(text, sizeof(text), "%s", build->bitmaps[i - bitmap_first].path);
 			else if (i < scenery_first)
 				group = 'coll', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - collision_first);
-			else
+			else if (i < soso_first)
 				group = i - scenery_first < 100 ? 'scen' : 'mach', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - scenery_first);
+			else if (i < model_first)
+				group = 'soso', snprintf(text, sizeof(text), "%s model", build->shaders[soso_shader[i - soso_first]].path);
+			else if (i < object_first)
+				group = 'mode', snprintf(text, sizeof(text), "h2\\models\\%ld", i - model_first);
+			else if (i < graph_first)
+				group = build->objects[i - object_first].group,
+					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
+			else
+				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
 			size = (long)strlen(text) + 1;
 			name_offset = region_alloc(&tags, (unsigned long)size);
 			if (tags.b.failed)
@@ -3615,7 +4263,7 @@ H2_ALIGN boolean h2_level_build(
 				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 
 				write32(instance, group);
-				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' ? 'shdr' : group == 'scen' ? 'obje' :
+				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' ? 'shdr' : group == 'scen' ? 'obje' :
 					group == 'mach' ? 'devi' : 0xFFFFFFFFUL);
 				write32(instance + 8, group == 'mach' ? 'obje' : 0xFFFFFFFFUL);
 				write32(instance + 12, tag_id(i));
@@ -3708,19 +4356,36 @@ H2_ALIGN boolean h2_level_build(
 			if (!tags.b.failed)
 				region_reference(&tags, skies, 'sky ', read32(region_at(&tags, instances + 32 * sky + 12)));
 		}
-		if (build->scenery_count)
+		if (build->scenery_count || build->object_count)
 		{
 			short sceneries = build->scenery_count < 100 ? build->scenery_count : 100;
 			short machines = build->scenery_count - sceneries;
-			unsigned long palette = region_block(&tags, scenario_root + 0x21C, sceneries, 48);
-			unsigned long machine_palette = region_block(&tags, scenario_root + 0x2A0, machines, 48);
+			long object_kinds[2] = { 0, 0 }, object_slot[100];
+			unsigned long palette, machine_palette;
 			long placed[2] = { 0, 0 }, done[2] = { 0, 0 };
 			unsigned long placements[2];
 
+			/* (the scenario's objects after the instances' sceneries and
+			machines: each object's place in its palette) */
+			for (i = 0; i < build->object_count && i < 100; i++)
+			{
+				boolean machine = build->objects[i].group == 'mach';
+
+				object_slot[i] = (machine ? machines : sceneries) + object_kinds[machine]++;
+			}
+			palette = region_block(&tags, scenario_root + 0x21C, sceneries + object_kinds[0], 48);
+			machine_palette = region_block(&tags, scenario_root + 0x2A0, machines + object_kinds[1], 48);
 			for (i = 0; i < sceneries && !tags.b.failed; i++)
 				region_reference(&tags, palette + 48 * i, 'scen', tag_id(scenery_first + i));
 			for (i = 0; i < machines && !tags.b.failed; i++)
 				region_reference(&tags, machine_palette + 48 * i, 'mach', tag_id(scenery_first + 100 + i));
+			for (i = 0; i < build->object_count && i < 100 && !tags.b.failed; i++)
+			{
+				boolean machine = build->objects[i].group == 'mach';
+
+				region_reference(&tags, (machine ? machine_palette : palette) + 48 * object_slot[i], build->objects[i].group,
+					tag_id(object_first + i));
+			}
 			for (i = 0; i < build->instance_count; i++)
 			{
 				short d = build->instances[i].definition;
@@ -3728,6 +4393,8 @@ H2_ALIGN boolean h2_level_build(
 				if (d >= 0 && d < build->definition_count && build->definition_scenery[d] != NONE)
 					placed[build->definition_scenery[d] >= 100]++;
 			}
+			for (i = 0; i < build->placed_object_count; i++)
+				placed[build->objects[build->object_placements[i].object].group == 'mach']++;
 			placements[0] = region_block(&tags, scenario_root + 0x210, placed[0], 72);
 			placements[1] = region_block(&tags, scenario_root + 0x294, placed[1], 64);
 			for (i = 0; i < build->instance_count && !tags.b.failed; i++)
@@ -3766,6 +4433,37 @@ H2_ALIGN boolean h2_level_build(
 				if (machine)
 				{
 					/* (a machine: no power or position group) */
+					o[0x24] = 0xFF;
+					write16(o + 0x28, -1);
+					write16(o + 0x2A, -1);
+				}
+				else
+				{
+					write16(o + 0x20, 1);
+					o[0x24] = 0xFF;
+				}
+			}
+			/* the scenario's objects where Halo 2 has them */
+			for (i = 0; i < build->placed_object_count && !tags.b.failed; i++)
+			{
+				struct object_placed const *p = &build->object_placements[i];
+				boolean machine = build->objects[p->object].group == 'mach';
+				unsigned char *o;
+
+				if (p->object >= 100)
+					continue;
+				o = region_at(&tags, placements[machine] + (machine ? 64 : 72) * done[machine]++);
+				write16(o, (short)object_slot[p->object]);
+				write16(o + 2, -1);
+				write16(o + 6, -1);
+				writef(o + 8, p->position[0]);
+				writef(o + 12, p->position[1]);
+				writef(o + 16, p->position[2]);
+				writef(o + 0x14, p->rotation[0]);
+				writef(o + 0x18, p->rotation[1]);
+				writef(o + 0x1C, p->rotation[2]);
+				if (machine)
+				{
 					o[0x24] = 0xFF;
 					write16(o + 0x28, -1);
 					write16(o + 0x2A, -1);
@@ -3873,6 +4571,247 @@ H2_ALIGN boolean h2_level_build(
 			writef(region_at(&tags, root + 0x104), radius + 0.1f);
 			write16(region_at(&tags, root + 0x13C), -1);
 			write16(region_at(&tags, root + 0x13E), -1);
+		}
+
+		/* the scenario's objects: their models' shaders (shader_model: the
+		environment shader's base map; alpha tested as it was), their models
+		(vertices and strips in the tag data, a buffer each added to the
+		header's tables, the kit's first), the objects (scenery, machines:
+		a gear turns its device position, a turn its animation's loop) and
+		the gears' animation graphs (one node, one overlay animation of 64
+		frames turning a whole turn about its axis) - h3_level.c's */
+		for (i = 0; i < soso_count && !tags.b.failed; i++)
+		{
+			struct shader const *sh = &build->shaders[soso_shader[i]];
+			unsigned long root = region_alloc(&tags, 0x1B8);
+			unsigned char *o;
+
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (soso_first + i) + 20), tags.link + root);
+			region_reference(&tags, root + 0xA4, 'bitm', sh->bitmap != NONE ? tag_id(bitmap_first + sh->bitmap) : 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0xBC, 'bitm', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0xDC, 'bitm', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0x164, 'bitm', 0xFFFFFFFFUL);
+			o = region_at(&tags, root);
+			write16(o + 0x22, 7);
+			write16(o + 0x24, 4);
+			write16(o + 0x28, sh->alpha_tested ? 0 : 1 << 2);
+			writef(o + 0x74, 1.0f);
+			writef(o + 0x9C, 1.0f);
+			writef(o + 0xA0, 1.0f);
+			writef(o + 0xD8, 1.0f);
+			writef(o + 0xEC, 1.0f);
+		}
+		if (build->model_count && !tags.b.failed)
+		{
+			long total = 0, kit_vertex_count = (long)read32(region_at(&tags, header + 16));
+			long kit_index_count = (long)read32(region_at(&tags, header + 24));
+			unsigned long kit_vertex_table = read32(region_at(&tags, header + 20)), kit_index_table = read32(region_at(&tags, header + 28));
+			unsigned long vertex_table, index_table;
+			long next = 0, k;
+
+			for (i = 0; i < build->model_count; i++)
+				total += build->models[i].part_count;
+			vertex_table = region_alloc(&tags, 12UL * (kit_vertex_count + total));
+			index_table = region_alloc(&tags, 12UL * (kit_index_count + total));
+			if (tags.b.failed)
+			{
+				build_fail(build, "out of memory");
+				goto done;
+			}
+			if (kit_vertex_count && kit_vertex_table)
+				memcpy(region_at(&tags, vertex_table), region_at(&tags, kit_vertex_table - tags.link), 12UL * kit_vertex_count);
+			if (kit_index_count && kit_index_table)
+				memcpy(region_at(&tags, index_table), region_at(&tags, kit_index_table - tags.link), 12UL * kit_index_count);
+			/* (the kit's parts' pointers to its entries moved to their copies) */
+			{
+				unsigned long at, end = kit_offset + kit_info.tags_size;
+
+				for (at = kit_offset; at + 4 <= end; at += 4)
+				{
+					unsigned long v = read32(region_at(&tags, at));
+
+					if (kit_vertex_count && v >= kit_vertex_table && v < kit_vertex_table + 12UL * kit_vertex_count &&
+						(v - kit_vertex_table) % 12 == 0)
+					{
+						write32(region_at(&tags, at), tags.link + vertex_table + (v - kit_vertex_table));
+					}
+					else if (kit_index_count && v >= kit_index_table && v < kit_index_table + 12UL * kit_index_count &&
+						(v - kit_index_table) % 12 == 0)
+					{
+						write32(region_at(&tags, at), tags.link + index_table + (v - kit_index_table));
+					}
+				}
+			}
+			write32(region_at(&tags, header + 16), kit_vertex_count + total);
+			write32(region_at(&tags, header + 20), tags.link + vertex_table);
+			write32(region_at(&tags, header + 24), kit_index_count + total);
+			write32(region_at(&tags, header + 28), tags.link + index_table);
+			for (i = 0; i < build->model_count && !tags.b.failed; i++)
+			{
+				struct model_made *model = &build->models[i];
+				unsigned long root = region_alloc(&tags, 0xE8), node, region, permutation, geometry, parts, shaders;
+
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (model_first + i) + 20), tags.link + root);
+				writef(region_at(&tags, root + 0x30), model->scale);
+				writef(region_at(&tags, root + 0x34), model->scale);
+				node = region_block(&tags, root + 0xB8, 1, 0x9C);
+				region = region_block(&tags, root + 0xC4, 1, 0x4C);
+				if (tags.b.failed)
+					break;
+				memcpy(region_at(&tags, node), "frame", 6);
+				write16(region_at(&tags, node + 0x20), -1);
+				write16(region_at(&tags, node + 0x22), -1);
+				write16(region_at(&tags, node + 0x24), -1);
+				writef(region_at(&tags, node + 0x34 + 12), 1.0f);
+				writef(region_at(&tags, node + 0x68), 1.0f);
+				writef(region_at(&tags, node + 0x68 + 4), 1.0f);
+				writef(region_at(&tags, node + 0x68 + 20), 1.0f);
+				writef(region_at(&tags, node + 0x68 + 36), 1.0f);
+				memcpy(region_at(&tags, region), "base", 5);
+				permutation = region_block(&tags, region + 0x40, 1, 0x58);
+				if (tags.b.failed)
+					break;
+				memcpy(region_at(&tags, permutation), "base", 5);
+				geometry = region_block(&tags, root + 0xD0, 1, 0x30);
+				if (tags.b.failed)
+					break;
+				parts = region_block(&tags, geometry + 0x24, model->part_count, 0x68);
+				shaders = region_block(&tags, root + 0xDC, model->part_count, 0x20);
+				for (k = 0; k < model->part_count && !tags.b.failed; k++)
+				{
+					struct model_part_made *part = &model->parts[k];
+					struct shader const *sh = &build->shaders[part->shader];
+					unsigned long vertices = region_alloc(&tags, part->vertex_bytes);
+					unsigned long strip = region_alloc(&tags, part->strip_bytes);
+					unsigned char *o;
+					long vb = kit_vertex_count + next, ib = kit_index_count + next, c;
+
+					if (tags.b.failed)
+						break;
+					next++;
+					memcpy(region_at(&tags, vertices), part->vertices, part->vertex_bytes);
+					memcpy(region_at(&tags, strip), part->strip, part->strip_bytes);
+					write32(region_at(&tags, vertex_table + 12 * vb + 4), tags.link + vertices);
+					write32(region_at(&tags, index_table + 12 * ib + 4), tags.link + strip);
+					o = region_at(&tags, parts + 0x68 * k);
+					write16(o + 0x04, (short)k);
+					o[6] = 0xFF;
+					o[7] = 0xFF;
+					writef(o + 0x0C, 1.0f);
+					for (c = 0; c < 3; c++)
+						writef(o + 0x14 + 4 * c, part->centroid[c]);
+					write16(o + 0x44, 1);   /* a strip */
+					write32(o + 0x48, (unsigned long)part->triangle_count);
+					write32(o + 0x4C, tags.link + strip);
+					write32(o + 0x50, tags.link + index_table + 12 * ib);
+					write16(o + 0x54, 5);   /* compressed model vertices */
+					write32(o + 0x58, (unsigned long)part->vertex_count);
+					write32(o + 0x60, tags.link + vertices);
+					write32(o + 0x64, tags.link + vertex_table + 12 * vb);
+					if (sh->group == 'senv' && shader_soso[part->shader] != NONE)
+						region_reference(&tags, shaders + 0x20 * k, 'soso', tag_id(soso_first + shader_soso[part->shader]));
+					else
+						region_reference(&tags, shaders + 0x20 * k, sh->group, tag_id(shader_first + part->shader));
+				}
+			}
+		}
+		for (i = 0; i < build->object_count && !tags.b.failed; i++)
+		{
+			struct object_made const *object = &build->objects[i];
+			boolean machine = object->group == 'mach';
+			unsigned long root = region_alloc(&tags, machine ? 0x324 : 0x1FC);
+			float radius = build->models[object->model].radius;
+			static unsigned long const object_nulls[] = { 0x28, 0x38, 0x70, 0x80, 0x90, 0xA0 };
+			long k;
+
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (object_first + i) + 20), tags.link + root);
+			for (k = 0; k < (long)(sizeof(object_nulls) / sizeof(object_nulls[0])); k++)
+				region_reference(&tags, root + object_nulls[k], 0, 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0x28, 'mode', tag_id(model_first + object->model));
+			if (object_graph[i] != NONE)
+				region_reference(&tags, root + 0x38, 'antr', tag_id(graph_first + object_graph[i]));
+			write16(region_at(&tags, root), machine ? 7 : 6);
+			writef(region_at(&tags, root + 4), radius + 0.5f);
+			writef(region_at(&tags, root + 0x20), 1.0f);
+			writef(region_at(&tags, root + 0x104), radius + 0.5f);
+			write16(region_at(&tags, root + 0x13C), -1);
+			write16(region_at(&tags, root + 0x13E), -1);
+			if (machine)
+			{
+				static unsigned long const device_nulls[] = { 0x1A0, 0x1B0, 0x1C0, 0x1D0, 0x1E0, 0x1F0, 0x20C };
+				static unsigned long const ones[] = { 0x180, 0x184, 0x188, 0x18C, 0x190, 0x194, 0x274, 0x278, 0x27C, 0x284 };
+
+				for (k = 0; k < (long)(sizeof(device_nulls) / sizeof(device_nulls[0])); k++)
+					region_reference(&tags, root + device_nulls[k], 0, 0xFFFFFFFFUL);
+				for (k = 0; k < (long)(sizeof(ones) / sizeof(ones[0])); k++)
+					writef(region_at(&tags, root + ones[k]), 1.0f);
+				write16(region_at(&tags, root + 0x2EA), -1);
+				if (object->gear)
+				{
+					float tick_velocity = object->velocity / 30.0f;
+
+					write32(region_at(&tags, root + 0x17C), 1);   /* its position loops */
+					writef(region_at(&tags, root + 0x280), tick_velocity);
+					writef(region_at(&tags, root + 0x288), tick_velocity);
+					write16(region_at(&tags, root + 0x290), 2);   /* gear */
+				}
+			}
+		}
+		for (i = 0; i < build->object_count && !tags.b.failed; i++)
+		{
+			enum { GEAR_FRAMES = 64 };
+			struct object_made const *object = &build->objects[i];
+			unsigned long graph, devices, nodes, animations, indices;
+			unsigned char frames[8 * GEAR_FRAMES], defaults[16];
+			long k;
+
+			if (object_graph[i] == NONE)
+				continue;
+			graph = region_alloc(&tags, 0x80);
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (graph_first + object_graph[i]) + 20), tags.link + graph);
+			devices = region_block(&tags, graph + 0x30, 1, 0x60);
+			nodes = region_block(&tags, graph + 0x68, 1, 0x40);
+			animations = region_block(&tags, graph + 0x74, 1, 0xB4);
+			if (tags.b.failed)
+				break;
+			indices = region_block(&tags, devices + 0x54, 2, 2);
+			write16(region_at(&tags, indices), 0);
+			write16(region_at(&tags, indices + 2), -1);
+			memcpy(region_at(&tags, nodes), "frame", 6);
+			write16(region_at(&tags, nodes + 0x20), -1);
+			write16(region_at(&tags, nodes + 0x22), -1);
+			write16(region_at(&tags, nodes + 0x24), -1);
+			for (k = 0; k < GEAR_FRAMES; k++)
+			{
+				float half = 3.14159265f * (float)k / (float)GEAR_FRAMES;
+				float q[4];
+				int c;
+
+				for (c = 0; c < 3; c++)
+					q[c] = object->axis[c] * sinf(half);
+				q[3] = cosf(half);
+				for (c = 0; c < 4; c++)
+					write16(frames + 8 * k + 2 * c, (long)floorf(q[c] * 32767.0f + 0.5f));
+			}
+			memset(defaults, 0, sizeof(defaults));
+			writef(defaults + 12, 1.0f);
+			{
+				unsigned char *o = region_at(&tags, animations);
+
+				memcpy(o, "device position", 16);
+				write16(o + 0x20, 1);              /* overlay */
+				write16(o + 0x22, GEAR_FRAMES);
+				write16(o + 0x24, 8);
+				write16(o + 0x2C, 1);
+				writef(o + 0x30, 1.0f);
+				write16(o + 0x38, -1);
+				write16(o + 0x3C, -1);
+				o[0x40] = o[0x41] = 0xFF;
+				writef(o + 0x44, 1.0f);
+				write32(o + 0x6C, 1);              /* its node's rotation */
+			}
+			region_data(&tags, animations + 0x8C, defaults, sizeof(defaults));
+			region_data(&tags, animations + 0xA0, frames, sizeof(frames));
 		}
 
 		/* shaders and bitmaps */
@@ -4068,6 +5007,23 @@ done:
 	for (i = 0; i < build->atlas_count; i++)
 		free(build->atlases[i].rgb);
 	free(build->placed);
+	free(shader_soso);
+	free(soso_shader);
+	free(object_graph);
+	for (i = 0; i < build->model_count; i++)
+	{
+		long p;
+
+		for (p = 0; p < build->models[i].part_count; p++)
+		{
+			free(build->models[i].parts[p].vertices);
+			free(build->models[i].parts[p].strip);
+		}
+		free(build->models[i].parts);
+	}
+	free(build->models);
+	free(build->objects);
+	free(build->object_placements);
 	free(build->bitmaps);
 	free(build->material_shader);
 	free(build->leaf_cluster);
