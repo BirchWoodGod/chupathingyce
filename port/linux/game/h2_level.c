@@ -464,6 +464,33 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		}
 		else if (type == 0x1B && (s->packed = malloc(bs)) != NULL)
 			memcpy(s->packed, b, bs);
+		/* (MCC's: texture coordinates 0x17, normal, binormal and tangent as
+		floats 0x19, lightmap coordinates as floats 0x1D) */
+		else if (type == 0x17 && (s->coordinates = malloc(bs)) != NULL)
+		{
+			memcpy(s->coordinates, b, bs);
+			if (bs / 8 < (unsigned long)s->vertex_count || !s->vertex_count)
+				s->vertex_count = (long)(bs / 8);
+		}
+		else if (type == 0x19 && (s->packed = malloc(bs / 36 * 12)) != NULL)
+		{
+			long k;
+
+			for (k = 0; k < (long)(bs / 36); k++)
+			{
+				int axis;
+
+				for (axis = 0; axis < 3; axis++)
+				{
+					float v[3];
+
+					memcpy(v, b + 36 * k + 12 * axis, 12);
+					s->packed[3 * k + axis] = pack_vector(v);
+				}
+			}
+		}
+		else if (type == 0x1D && (s->lightmap_coordinates = malloc(bs)) != NULL)
+			memcpy(s->lightmap_coordinates, b, bs);
 		else if (type == 0x1F && (s->lightmap_coordinates = malloc(bs / 4 * 8)) != NULL)
 		{
 			long k;
@@ -490,8 +517,9 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		{
 			unsigned char type = descriptors[32 * k];
 
-			if ((type == 0x18 && buffer_sizes[k] / 8 < (unsigned long)s->vertex_count) ||
+			if (((type == 0x18 || type == 0x17 || type == 0x1D) && buffer_sizes[k] / 8 < (unsigned long)s->vertex_count) ||
 				(type == 0x1B && buffer_sizes[k] / 12 < (unsigned long)s->vertex_count) ||
+				(type == 0x19 && buffer_sizes[k] / 36 < (unsigned long)s->vertex_count) ||
 				(type == 0x1F && buffer_sizes[k] / 4 < (unsigned long)s->vertex_count))
 			{
 				free(raw);
@@ -527,6 +555,13 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 
 /* ---------- private code: shaders and bitmaps */
 
+/* a bitmap tag's image (its block at 0x44): the Xbox's are 0x74 bytes,
+the pixels' reference at 0x1C and size at 0x34; MCC's 0xA8, at 0x38 and
+0x50 (textures.dat's) */
+#define IMAGE_SIZE(build) (h2_cache_is_mcc((build)->cache) ? 0xA8 : 0x74)
+#define IMAGE_REFERENCE(build) (h2_cache_is_mcc((build)->cache) ? 0x38 : 0x1C)
+#define IMAGE_BYTES(build) (h2_cache_is_mcc((build)->cache) ? 0x50 : 0x34)
+
 H2_ALIGN static char const *tag_short_name(char const *path)
 {
 	char const *slash = strrchr(path, '\\');
@@ -551,11 +586,11 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 			return i;
 	}
 	if (!h2_cache_tag_get(build->cache, tag, &t) ||
-		!h2_cache_block(build->cache, t.address + 0x44, 0x74, &count, &images) || count < 1)
+		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 1)
 	{
 		return NONE;
 	}
-	image = h2_cache_at(build->cache, images, 0x74);
+	image = h2_cache_at(build->cache, images, IMAGE_SIZE(build));
 	b = realloc(build->bitmaps, (build->bitmap_count + 1) * sizeof(*b));
 	if (!b)
 		return NONE;
@@ -568,8 +603,8 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 	b->format = (unsigned short)read16(image + 0xC);
 	b->flags = (unsigned short)read16(image + 0xE);
 	b->mipmaps = (unsigned short)read16(image + 0x14);
-	b->reference = read32(image + 0x1C);
-	b->size = read32(image + 0x34);
+	b->reference = read32(image + IMAGE_REFERENCE(build));
+	b->size = read32(image + IMAGE_BYTES(build));
 	/* a 2D image whose pixels are there, in a format this engine draws */
 	if (read16(image + 0xA) != 0 || !b->size || b->reference == 0xFFFFFFFFUL || b->size > 16 * 1024 * 1024 ||
 		b->width == 0 || b->height == 0 || b->width > 4096 || b->height > 4096 ||
@@ -682,7 +717,7 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 		return FALSE;
 	bitmap_tag = h2_cache_reference(build->cache, group + 0x18);
 	if (!h2_cache_tag_get(build->cache, bitmap_tag, &t) ||
-		!h2_cache_block(build->cache, t.address + 0x44, 0x74, &build->page_count, &build->pages))
+		!h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &build->page_count, &build->pages))
 	{
 		return FALSE;
 	}
@@ -794,20 +829,38 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		if (build->placed[i].page == page && build->placed[i].palette == palette)
 			return &build->placed[i];
 	}
-	image = h2_cache_at(build->cache, build->pages + 0x74 * page, 0x74);
+	image = h2_cache_at(build->cache, build->pages + IMAGE_SIZE(build) * page, IMAGE_SIZE(build));
 	colors = h2_cache_at(build->cache, build->palettes + 0x400 * palette, 0x400);
 	w = (unsigned short)read16(image + 4);
 	h = (unsigned short)read16(image + 6);
-	if (!colors || read16(image + 0xC) != 18 || w <= 0 || h <= 0 || w > LIGHTMAP_ATLAS || h > LIGHTMAP_ATLAS ||
-		(w & (w - 1)) || (h & (h - 1)))
-	{
+	if (w <= 0 || h <= 0 || w > LIGHTMAP_ATLAS || h > LIGHTMAP_ATLAS || (w & (w - 1)) || (h & (h - 1)))
 		return page_neutral(build);
+	if (h2_cache_is_mcc(build->cache))
+	{
+		/* (MCC: the page is 32-bit, linear: its colours themselves, BGRA;
+		the indices are made up as an identity over a palette of them) */
+		unsigned long got;
+		unsigned char *bgra = read16(image + 0xC) == 11 ? h2_cache_texture_read(build->cache,
+			read32(image + IMAGE_REFERENCE(build)), read32(image + IMAGE_BYTES(build)), &got) : NULL;
+
+		if (!bgra || got < (unsigned long)w * h * 4)
+		{
+			free(bgra);
+			return page_neutral(build);
+		}
+		indices = bgra;
+		colors = NULL;
 	}
-	indices = malloc((unsigned long)w * h);
-	if (!indices || !h2_cache_resource_read(build->cache, read32(image + 0x1C), indices, (unsigned long)w * h))
+	else
 	{
-		free(indices);
-		return page_neutral(build);
+		if (!colors || read16(image + 0xC) != 18)
+			return page_neutral(build);
+		indices = malloc((unsigned long)w * h);
+		if (!indices || !h2_cache_resource_read(build->cache, read32(image + 0x1C), indices, (unsigned long)w * h))
+		{
+			free(indices);
+			return page_neutral(build);
+		}
 	}
 	{
 		/* the page at 1 / 2^shift of its size (HALO_H2_LIGHTMAP_SHIFT, 1 by
@@ -838,7 +891,7 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 				/* the Xbox's swizzle: square tiles of the smaller side, each in
 				Morton order (x in the even bits), laid out one after another */
 				unsigned long index = (unsigned long)(u / m + (v / m) * (w / m)) * m * m + morton(u % m, v % m);
-				unsigned char const *c = colors + 4 * indices[index];
+				unsigned char const *c = colors ? colors + 4 * indices[index] : indices + 4 * ((unsigned long)v * w + u);
 				float *out = light + 3 * ((v >> shift) * sw + (u >> shift));
 				int k;
 
@@ -957,7 +1010,11 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		if (shader == NONE)
 			continue;
 		if (first < 0 || count < 3 || first > s->index_count || count > s->index_count - first)
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: cluster %d part %ld: indices %ld+%ld past %ld\n", cluster, p, first, count, s->index_count);
 			continue;
+		}
 		count -= count % 3;
 		remap = malloc(s->vertex_count * sizeof(long));
 		if (!remap)
@@ -975,6 +1032,8 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		}
 		if (t < count)
 		{
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: cluster %d part %ld: index %ld past %ld vertices\n", cluster, p, s->indices[first + t], s->vertex_count);
 			free(remap);
 			continue;
 		}
@@ -1865,9 +1924,13 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		}
 		if (section_read(build, clusters + H2_CLUSTER_SIZE * i, &s))
 		{
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: cluster %ld: %ld vertices, %ld indices, %ld parts\n", (long)i, s.vertex_count, s.index_count, s.part_count);
 			geometry_add(build, &s, (short)i, NULL, page);
 			section_free(&s);
 		}
+		else if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: cluster %ld: not read\n", (long)i);
 	}
 
 	/* instanced geometry: each instance's definition's geometry, where it
@@ -2441,19 +2504,51 @@ H2_ALIGN boolean h2_level_build(
 	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
 		struct bitmap *b = &build->bitmaps[i];
-		unsigned char *p = malloc(b->size);
+		unsigned long got;
+		unsigned char *p = h2_cache_texture_read(build->cache, b->reference, b->size, &got);
 
 		stream_pad(stream, 0x80);
 		b->file_offset = stream_offset(stream);
-		if (!p || !h2_cache_resource_read(build->cache, b->reference, p, b->size))
+		if (!p)
 		{
-			free(p);
 			build_fail(build, "a bitmap's pixels cannot be read");
 			goto done;
 		}
-		stream_put(stream, p, b->size);
+		if (h2_cache_is_mcc(build->cache))
+		{
+			/* (MCC: its top mip alone, linear: the uncompressed ones
+			swizzled as this engine's Xbox textures are) */
+			b->mipmaps = 0;
+			if (!(b->format >= 14 && b->format <= 16))
+			{
+				unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
+					b->format == 8 || b->format == 9 ? 2 : 1;
+				unsigned long w = b->width, h = b->height, x, y;
+				unsigned char *swizzled = (w & (w - 1)) || (h & (h - 1)) || got < w * h * bpp ? NULL : malloc(w * h * bpp);
+
+				if (swizzled)
+				{
+					unsigned long m = w < h ? w : h;
+
+					for (y = 0; y < h; y++)
+					{
+						for (x = 0; x < w; x++)
+						{
+							unsigned long index = (x / m + (y / m) * (w / m)) * m * m + morton(x % m, y % m);
+
+							memcpy(swizzled + bpp * index, p + bpp * (y * w + x), bpp);
+						}
+					}
+					free(p);
+					p = swizzled;
+					got = w * h * bpp;
+				}
+			}
+		}
+		b->size = got;
+		stream_put(stream, p, got);
 		free(p);
-		result->bitmap_bytes += b->size;
+		result->bitmap_bytes += got;
 	}
 	stream_pad(stream, 0x80);
 	lightmap_file_offset = stream_offset(stream);

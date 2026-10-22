@@ -126,4 +126,17 @@ boolean h2_cache_resource_read(
 	void *out,
 	unsigned long size);
 
+/* whether it is MCC's (PC) Halo 2 map rather than the Xbox's */
+boolean h2_cache_is_mcc(
+	struct h2_cache const *cache);
+
+/* a bitmap's pixels at an image's reference (size its stored bytes):
+the Xbox's resource as it is, MCC's textures.dat entry decompressed (the
+top mip); the caller frees; NULL if not */
+void *h2_cache_texture_read(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	unsigned long *out_size);
+
 #endif
