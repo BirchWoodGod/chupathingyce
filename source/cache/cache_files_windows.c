@@ -184,6 +184,9 @@ symbols in this file:
 #include "cseries/errors.h"
 #include "cache/cache_files.h"
 #include "cache/cache_files_decompress_windows.h"
+#ifdef HALO_LINUX
+#include "h2_level.h"
+#endif
 #include "cache/texture_cache.h"
 #include "interface/ui_widget.h"
 #include "tag_files/files.h"
@@ -2259,6 +2262,19 @@ static void cache_file_get_map_path(
 	names and refuses; every caller's path holds 256 characters
 	(port/linux/game/custom_edition_cache.c) */
 	opensauce_cache_path_find(path, 256);
+	/* or, for a Halo 2 map of that name (the player's own retail Xbox
+	01a_tutorial.map...), the cache file made from it on this machine, made
+	now if it is not there (port/linux/game/h2_level.c) */
+	if (path[0] && h2_level_is_halo2_map(cache_files_map_directory(), map_name))
+	{
+		struct h2_level_build_result result;
+
+		if (!h2_level_cache_path(cache_files_map_directory(), map_name, path, 256, &result))
+		{
+			error(_error_silent, "the Halo 2 map '%.64s' could not be made playable: %s", map_name, result.why);
+			path[0] = 0;
+		}
+	}
 #else
 	sprintf(path, "%s%s.map", cache_files_map_directory(), map_name);
 #endif

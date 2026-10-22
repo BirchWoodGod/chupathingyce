@@ -736,6 +736,11 @@ boolean scene_pack_recipe_parse(
 		{
 			recipe->blocks = TRUE;
 		}
+		/* (a Halo 2 level's: its game's globals, h2_level.c) */
+		else if (!strcmp(word, "globals") && !*rest)
+		{
+			recipe->globals = TRUE;
+		}
 		else if (!strcmp(word, "unit") && !strcmp(rest, "multiplayer") && recipe->root_count < SCENE_PACK_MAXIMUM_ROOTS)
 		{
 			recipe->roots[recipe->root_count].group_tag = 'unit';
@@ -930,6 +935,8 @@ boolean scene_pack_recipe_parse(
 		hash = fnv_bytes(hash, "|", 1);
 		hash = fnv_bytes(hash, recipe->keeps[index].animation, strlen(recipe->keeps[index].animation) + 1);
 	}
+	if (recipe->globals)
+		hash = fnv_bytes(hash, "globals", 8);
 	/* (the blocks' generator's version: blocks made otherwise are a pack
 	made again) */
 	if (recipe->blocks)
@@ -1499,7 +1506,7 @@ static long pack_tag_add(struct build_state *state, long index)
 	}
 	group = schema_group_get(group_tag);
 	if (!group || !group->definition || halo_tag_layout_root(group_tag) == HALO_TAG_LAYOUT_UNKNOWN ||
-		group_tag == 'scnr' || group_tag == 'sbsp' || group_tag == 'matg')
+		group_tag == 'scnr' || group_tag == 'sbsp' || (group_tag == 'matg' && !state->recipe->globals))
 	{
 		/* (a group a pack cannot hold: as if stripped) */
 		state->pack_index[index] = -2;

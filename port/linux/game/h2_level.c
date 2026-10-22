@@ -1,0 +1,2615 @@
+/*
+H2_LEVEL.C
+
+A Halo 2 level made into a cache file of this engine's (h2_level.h).
+
+What a Halo 2 structure BSP holds and how it is read (the layouts checked
+against the owner's 01a_tutorial.map; the cache itself: h2_cache.c):
+- its tag (0x23C bytes): collision materials at 0x0C (0x14 each: old
+  shader reference, then the shader at 0x0C), the collision BSP at 0x14,
+  vehicle floor and ceiling at 0x1C/0x20, leaves at 0x2C (8 bytes: cluster,
+  surface reference count, first), world bounds at 0x34, cluster portals at
+  0x5C (0x24 each: back and front cluster, plane, centroid, radius, flags,
+  vertices), clusters at 0x9C (0xB0 each), materials at 0xA4 (0x20 each:
+  old shader at 0, shader at 8), instanced geometry definitions at 0x138
+  (0xC8 each) and instances at 0x140 (0x58 each: scale, forward, left, up,
+  position, definition index at 0x34);
+- a cluster's or a definition's render geometry: a resource block (its
+  file reference at 0x28, size 0x2C, section size 0x30, resources at 0x38:
+  type, locators, element size or buffer index, size, offset): 'blkh' and a
+  size, the section (parts at +0, strip indices at +0x20, vertex buffers'
+  descriptors at +0x38 - a type and a stride each), then the resources'
+  data; parts are 0x48 bytes (type, flags, material, index start and count:
+  triangle lists, counter-clockwise), vertex buffer type 0x01 positions
+  (3 floats), 0x18 texture coordinates (2 floats), 0x1B normal, binormal
+  and tangent (three 11:11:10 words, the Xbox's packing and this engine's
+  own), 0x1F lightmap coordinates (two signed 16-bit fractions);
+- a collision BSP (0x40 bytes: eight blocks): 3D nodes of 8 bytes (a plane,
+  then the back and front children as 24-bit indices, a leaf's with the top
+  bit, 0xFFFFFF none - halo2-decomp src/collision.c h2_collision_leaf),
+  planes, leaves of 4 bytes, 2D references and nodes, surfaces of 8 bytes,
+  edges of 12, vertices of 16: this engine's, with 16-bit indices whose top
+  bit is the flag this engine keeps in its 32-bit indices' top bit;
+- the lightmap tag: its group (0x80) has 256-colour palettes (0x08, 1 KB
+  each, BGRA), its bitmap (0x18), each cluster's page and palette (0x28,
+  4 bytes each) and each instance's (0x48); a page is P8, swizzled as the
+  Xbox swizzles.
+A lightmap texel's colour is its palette's entry, its channels in 0..1:
+halo2-decomp src/bitmap.c h2_bitmap_lightmap_rgb (the retail XBE's scale
+there is 1/255); the scale the environment shaders give it on top is the
+lightmap scale below (HALO_H2_LIGHTMAP_SCALE).
+*/
+
+/* ---------- headers */
+
+#include "cseries.h"
+#include "cseries_windows.h"
+#include "h2_level.h"
+#include "h2_cache.h"
+#include "scene_pack.h"
+#include "tag_schema.h"
+
+#include "tag_relocate.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* (the C library's allocator, not cseries.h's debug one, whose free takes
+no NULL and which calloc is not: this file's memory is all its own) */
+#undef malloc
+#undef free
+#undef realloc
+
+/* (the game's callers' stacks are aligned to 4 bytes, as the Xbox's were;
+this file's SSE moves want 16: every function realigns its own) */
+#define H2_ALIGN __attribute__((force_align_arg_pointer))
+
+void platform_log(char const *format, ...);
+
+/* ---------- constants */
+
+enum
+{
+	/* the Halo 2 structure BSP tag's fields (above) */
+	H2_SBSP_COLLISION_MATERIALS = 0x0C,
+	H2_SBSP_COLLISION_BSP = 0x14,
+	H2_SBSP_VEHICLE_FLOOR = 0x1C,
+	H2_SBSP_LEAVES = 0x2C,
+	H2_SBSP_WORLD_BOUNDS = 0x34,
+	H2_SBSP_CLUSTER_PORTALS = 0x5C,
+	H2_SBSP_CLUSTERS = 0x9C,
+	H2_SBSP_MATERIALS = 0xA4,
+	H2_SBSP_INSTANCE_DEFINITIONS = 0x138,
+	H2_SBSP_INSTANCES = 0x140,
+	H2_CLUSTER_SIZE = 0xB0,
+	H2_INSTANCE_DEFINITION_SIZE = 0xC8,
+	H2_INSTANCE_SIZE = 0x58,
+	H2_PORTAL_SIZE = 0x24,
+	H2_PART_SIZE = 0x48,
+	H2_MATERIAL_SIZE = 0x20,
+	H2_COLLISION_MATERIAL_SIZE = 0x14,
+	H2_SECTION_MAXIMUM_BYTES = 16 * 1024 * 1024,
+
+	/* this engine's (the Xbox cache's) */
+	XBOX_TAG_CACHE_ADDRESS = 0x803A6000UL,
+	XBOX_TAG_CACHE_SIZE = 0x01600000UL,
+	XBOX_TAG_HEADER_SIZE = 0x24,
+	XBOX_TAG_INSTANCE_SIZE = 0x20,
+	CACHE_HEADER_SIZE = 0x800,
+	MAXIMUM_MATERIAL_VERTICES = 32000,
+	MAXIMUM_MATERIAL_SURFACES = 20000,
+	MAXIMUM_SUBCLUSTER_SURFACES = 128,
+	LIGHTMAP_ATLAS = 1024,
+	COMPRESSED_VERTEX_SIZE = 32,
+	COMPRESSED_LIGHTMAP_VERTEX_SIZE = 8,
+	MAXIMUM_SHADERS = 1024,
+	MAXIMUM_ATLASES = 32,
+};
+
+/* ---------- structures */
+
+/* a growing buffer */
+struct bytes
+{
+	unsigned char *data;
+	unsigned long size;
+	unsigned long capacity;
+	boolean failed;
+};
+
+/* a cluster's or an instance's render geometry, decoded */
+struct section
+{
+	long vertex_count;
+	float *positions;            /* 3 each */
+	float *coordinates;          /* 2 each */
+	unsigned long *packed;       /* normal, binormal, tangent each */
+	float *lightmap_coordinates; /* 2 each, or NULL */
+	long index_count;
+	unsigned short *indices;
+	long part_count;
+	struct section_part
+	{
+		short type;
+		short material;
+		long first;
+		long count;
+	} *parts;
+};
+
+/* a converted shader: the H2 shader tag, its CE path, its base bitmap */
+struct shader
+{
+	long h2_tag;
+	long bitmap;        /* index into the bitmaps, or NONE */
+	boolean rendered;
+	char path[256];
+};
+
+struct bitmap
+{
+	long h2_tag;
+	char path[256];
+	unsigned short width, height, mipmaps, format, flags;
+	unsigned long reference;
+	unsigned long size;
+	unsigned long file_offset;  /* in the cache file */
+};
+
+/* a CE lightmap material being built */
+struct material
+{
+	short shader;
+	short atlas;
+	struct bytes vertices;          /* compressed, 32 bytes each */
+	struct bytes lightmap_vertices; /* compressed, 8 each */
+	struct bytes triangles;         /* 3 words each */
+	struct bytes clusters;          /* a short each, per triangle */
+	struct bytes bounds;            /* 6 floats per triangle */
+	long vertex_count;
+	long triangle_count;
+	double centroid[3];
+};
+
+struct atlas
+{
+	unsigned char *rgb;   /* LIGHTMAP_ATLAS^2 * 3 */
+	long x, y, row;
+};
+
+struct build
+{
+	struct h2_cache *cache;
+	struct h2_level_build_result *result;
+	unsigned long sbsp;
+	unsigned long lightmap;
+	unsigned long lightmap_group;
+
+	long material_count;        /* the H2 BSP's materials */
+	short *material_shader;     /* each one's shader, or NONE */
+	struct shader shaders[MAXIMUM_SHADERS];
+	long shader_count;
+	struct bitmap *bitmaps;
+	long bitmap_count;
+
+	struct material *materials;
+	long ce_material_count;
+	long ce_material_capacity;
+
+	struct atlas atlases[MAXIMUM_ATLASES];
+	short atlas_count;
+	long lightmap_page_count;
+	unsigned long palette_count;
+	unsigned long palettes;
+	unsigned long pages;
+	long page_count;
+	struct placed_page { long page, palette; short atlas; long x, y, w, h; } *placed;
+	long placed_count, placed_capacity;
+	float lightmap_scale;
+
+	long cluster_count;
+	short *leaf_cluster;
+	long leaf_count;
+};
+
+/* ---------- private code: buffers */
+
+H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
+{
+	if (b->failed)
+		return NULL;
+	if (b->size + size > b->capacity)
+	{
+		unsigned long capacity = b->capacity ? b->capacity : 4096;
+		unsigned char *data;
+
+		while (capacity < b->size + size)
+			capacity *= 2;
+		data = realloc(b->data, capacity);
+		if (!data)
+		{
+			b->failed = TRUE;
+			return NULL;
+		}
+		b->data = data;
+		b->capacity = capacity;
+	}
+	b->size += size;
+
+	return b->data + b->size - size;
+}
+
+H2_ALIGN static boolean bytes_put(struct bytes *b, void const *data, unsigned long size)
+{
+	void *p = bytes_grow(b, size);
+
+	if (p)
+		memcpy(p, data, size);
+	return p != NULL;
+}
+
+H2_ALIGN static void bytes_free(struct bytes *b)
+{
+	free(b->data);
+	memset(b, 0, sizeof(*b));
+}
+
+H2_ALIGN static unsigned long read32(void const *p)
+{
+	unsigned char const *b = p;
+
+	return (unsigned long)b[0] | ((unsigned long)b[1] << 8) | ((unsigned long)b[2] << 16) | ((unsigned long)b[3] << 24);
+}
+
+H2_ALIGN static short read16(void const *p)
+{
+	unsigned char const *b = p;
+
+	return (short)(b[0] | (b[1] << 8));
+}
+
+H2_ALIGN static float readf(void const *p)
+{
+	float f;
+
+	memcpy(&f, p, 4);
+	return f;
+}
+
+H2_ALIGN static void write32(void *p, unsigned long v)
+{
+	unsigned char *b = p;
+
+	b[0] = (unsigned char)v;
+	b[1] = (unsigned char)(v >> 8);
+	b[2] = (unsigned char)(v >> 16);
+	b[3] = (unsigned char)(v >> 24);
+}
+
+H2_ALIGN static void write16(void *p, long v)
+{
+	unsigned char *b = p;
+
+	b[0] = (unsigned char)v;
+	b[1] = (unsigned char)(v >> 8);
+}
+
+H2_ALIGN static void writef(void *p, float f)
+{
+	memcpy(p, &f, 4);
+}
+
+H2_ALIGN static void build_fail(struct build *build, char const *why)
+{
+	if (!build->result->why[0])
+		snprintf(build->result->why, sizeof(build->result->why), "%s", why);
+}
+
+/* ---------- private code: vectors */
+
+/* this engine's 11:11:10 packing (the Xbox's NORMPACKED3) */
+H2_ALIGN static float unpack_component(unsigned long v, int bits)
+{
+	unsigned long sign = 1UL << (bits - 1);
+	unsigned long mask = sign - 1;
+	long value = (long)(v & (sign | mask));
+
+	if (value & sign)
+		value -= (long)(sign << 1);
+	return (float)value / (float)mask;
+}
+
+H2_ALIGN static void unpack_vector(unsigned long v, float out[3])
+{
+	out[0] = unpack_component(v, 11);
+	out[1] = unpack_component(v >> 11, 11);
+	out[2] = unpack_component(v >> 22, 10);
+}
+
+H2_ALIGN static unsigned long pack_component(float f, int bits)
+{
+	unsigned long sign = 1UL << (bits - 1);
+	unsigned long mask = sign - 1;
+
+	if (f > 1.0f)
+		f = 1.0f;
+	if (f < -1.0f)
+		f = -1.0f;
+	if (f >= 0.0f)
+		return (unsigned long)(f * mask + 0.5f);
+	return ((unsigned long)((1.0f + f) * mask + 0.5f)) | sign;
+}
+
+H2_ALIGN static unsigned long pack_vector(float const v[3])
+{
+	return pack_component(v[0], 11) | (pack_component(v[1], 11) << 11) | (pack_component(v[2], 10) << 22);
+}
+
+/* ---------- private code: sections */
+
+H2_ALIGN static void section_free(struct section *s)
+{
+	free(s->positions);
+	free(s->coordinates);
+	free(s->packed);
+	free(s->lightmap_coordinates);
+	free(s->indices);
+	free(s->parts);
+	memset(s, 0, sizeof(*s));
+}
+
+/* a cluster's or instance definition's render geometry (geometry: its
+address, laid out as a cluster's from 0 to 0x40): FALSE if it has none
+or it cannot be read */
+H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry, struct section *s)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned char const *g = h2_cache_at(cache, geometry, 0x40);
+	unsigned long reference, size, section_size;
+	long resource_count, i;
+	unsigned long resources;
+	unsigned char *raw;
+	unsigned long data;
+	unsigned char const *parts = NULL, *strips = NULL, *descriptors = NULL;
+	unsigned long parts_size = 0, strips_size = 0, descriptors_size = 0;
+	unsigned char const *buffers[8] = { 0 };
+	unsigned long buffer_sizes[8] = { 0 };
+
+	memset(s, 0, sizeof(*s));
+	if (!g)
+		return FALSE;
+	reference = read32(g + 0x28);
+	size = read32(g + 0x2C);
+	section_size = read32(g + 0x30);
+	if (!size || reference == 0xFFFFFFFFUL || size > H2_SECTION_MAXIMUM_BYTES || section_size > size ||
+		!h2_cache_block(cache, geometry + 0x38, 16, &resource_count, &resources))
+	{
+		return FALSE;
+	}
+	raw = malloc(size);
+	if (!raw || !h2_cache_resource_read(cache, reference, raw, size) || memcmp(raw, "hklb", 4) != 0 ||
+		8 + section_size > size)
+	{
+		free(raw);
+		return FALSE;
+	}
+	data = 8 + section_size;
+	for (i = 0; i < resource_count; i++)
+	{
+		unsigned char const *r = h2_cache_at(cache, resources + 16 * i, 16);
+		unsigned char type = r[0];
+		unsigned short primary = (unsigned short)read16(r + 2);
+		short element = read16(r + 6);
+		unsigned long rsize = read32(r + 8);
+		unsigned long roffset = read32(r + 12);
+
+		if (roffset > size - data || rsize > size - data - roffset)
+			continue;
+		if (type == 0 && primary == 0)
+			parts = raw + data + roffset, parts_size = rsize;
+		else if (type == 0 && primary == 0x20)
+			strips = raw + data + roffset, strips_size = rsize;
+		else if (type == 0 && primary == 0x38)
+			descriptors = raw + data + roffset, descriptors_size = rsize;
+		else if (type == 2 && element >= 0 && element < 8)
+			buffers[element] = raw + data + roffset, buffer_sizes[element] = rsize;
+	}
+	if (!parts || !strips || !descriptors)
+	{
+		free(raw);
+		return FALSE;
+	}
+	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+	{
+		unsigned char type = descriptors[32 * i];
+		unsigned char const *b = buffers[i];
+		unsigned long bs = buffer_sizes[i];
+		long n;
+
+		if (!b)
+			continue;
+		if (type == 0x01)
+		{
+			n = (long)(bs / 12);
+			if (!s->vertex_count)
+				s->vertex_count = n;
+			if (n == s->vertex_count && (s->positions = malloc(bs)) != NULL)
+				memcpy(s->positions, b, bs);
+		}
+		else if (type == 0x18 && (s->coordinates = malloc(bs)) != NULL)
+		{
+			memcpy(s->coordinates, b, bs);
+			if (bs / 8 < (unsigned long)s->vertex_count || !s->vertex_count)
+				s->vertex_count = (long)(bs / 8);
+		}
+		else if (type == 0x1B && (s->packed = malloc(bs)) != NULL)
+			memcpy(s->packed, b, bs);
+		else if (type == 0x1F && (s->lightmap_coordinates = malloc(bs / 4 * 8)) != NULL)
+		{
+			long k;
+
+			for (k = 0; k < (long)(bs / 4); k++)
+			{
+				s->lightmap_coordinates[2 * k] = (float)read16(b + 4 * k) / 32767.0f;
+				s->lightmap_coordinates[2 * k + 1] = (float)read16(b + 4 * k + 2) / 32767.0f;
+			}
+		}
+	}
+	/* every buffer as long as the positions' */
+	if (!s->positions || !s->coordinates || !s->packed || s->vertex_count <= 0 ||
+		buffer_sizes[0] / 12 != (unsigned long)s->vertex_count)
+	{
+		free(raw);
+		section_free(s);
+		return FALSE;
+	}
+	{
+		long k;
+
+		for (k = 0; k < (long)(descriptors_size / 32) && k < 8; k++)
+		{
+			unsigned char type = descriptors[32 * k];
+
+			if ((type == 0x18 && buffer_sizes[k] / 8 < (unsigned long)s->vertex_count) ||
+				(type == 0x1B && buffer_sizes[k] / 12 < (unsigned long)s->vertex_count) ||
+				(type == 0x1F && buffer_sizes[k] / 4 < (unsigned long)s->vertex_count))
+			{
+				free(raw);
+				section_free(s);
+				return FALSE;
+			}
+		}
+	}
+	s->index_count = (long)(strips_size / 2);
+	s->indices = malloc(strips_size + 2);
+	s->part_count = (long)(parts_size / H2_PART_SIZE);
+	s->parts = calloc(s->part_count + 1, sizeof(*s->parts));
+	if (!s->indices || !s->parts)
+	{
+		free(raw);
+		section_free(s);
+		return FALSE;
+	}
+	memcpy(s->indices, strips, strips_size);
+	for (i = 0; i < s->part_count; i++)
+	{
+		unsigned char const *p = parts + H2_PART_SIZE * i;
+
+		s->parts[i].type = read16(p);
+		s->parts[i].material = read16(p + 4);
+		s->parts[i].first = (unsigned short)read16(p + 6);
+		s->parts[i].count = (unsigned short)read16(p + 8);
+	}
+	free(raw);
+
+	return TRUE;
+}
+
+/* ---------- private code: shaders and bitmaps */
+
+H2_ALIGN static char const *tag_short_name(char const *path)
+{
+	char const *slash = strrchr(path, '\\');
+
+	return slash ? slash + 1 : path;
+}
+
+/* the bitmap of an H2 bitmap tag (its first image), NONE if none can be
+used: a 2D DXT or Xbox-swizzled texture, whose pixels go as they are */
+H2_ALIGN static long bitmap_for(struct build *build, long tag)
+{
+	struct h2_cache_tag t;
+	long count, i;
+	unsigned long images;
+	unsigned char const *image;
+	struct bitmap *b;
+	char path[256];
+
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		if (build->bitmaps[i].h2_tag == tag)
+			return i;
+	}
+	if (!h2_cache_tag_get(build->cache, tag, &t) ||
+		!h2_cache_block(build->cache, t.address + 0x44, 0x74, &count, &images) || count < 1)
+	{
+		return NONE;
+	}
+	image = h2_cache_at(build->cache, images, 0x74);
+	b = realloc(build->bitmaps, (build->bitmap_count + 1) * sizeof(*b));
+	if (!b)
+		return NONE;
+	build->bitmaps = b;
+	b = &build->bitmaps[build->bitmap_count];
+	memset(b, 0, sizeof(*b));
+	b->h2_tag = tag;
+	b->width = (unsigned short)read16(image + 4);
+	b->height = (unsigned short)read16(image + 6);
+	b->format = (unsigned short)read16(image + 0xC);
+	b->flags = (unsigned short)read16(image + 0xE);
+	b->mipmaps = (unsigned short)read16(image + 0x14);
+	b->reference = read32(image + 0x1C);
+	b->size = read32(image + 0x34);
+	/* a 2D image whose pixels are there, in a format this engine draws */
+	if (read16(image + 0xA) != 0 || !b->size || b->reference == 0xFFFFFFFFUL || b->size > 16 * 1024 * 1024 ||
+		b->width == 0 || b->height == 0 || b->width > 4096 || b->height > 4096 ||
+		!(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 0 || b->format == 1 ||
+			b->format == 2 || b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ||
+			b->format == 10 || b->format == 11))
+	{
+		return NONE;
+	}
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	snprintf(b->path, sizeof(b->path), "%s", path);
+
+	return build->bitmap_count++;
+}
+
+/* the shader an H2 shader tag is (its index, whether drawn or not), NONE
+if none */
+static short shader_index(struct build *build, long tag);
+
+/* the shader an H2 BSP material draws with (its index), NONE if none */
+H2_ALIGN static short shader_for(struct build *build, long tag)
+{
+	short index = shader_index(build, tag);
+
+	return index != NONE && build->shaders[index].rendered ? index : NONE;
+}
+
+H2_ALIGN static short shader_index(struct build *build, long tag)
+{
+	struct h2_cache_tag t;
+	struct shader *s;
+	long i, count;
+	unsigned long properties;
+	long template_tag, diffuse = NONE;
+	char const *template_name;
+
+	if (tag == NONE)
+		return NONE;
+	for (i = 0; i < build->shader_count; i++)
+	{
+		if (build->shaders[i].h2_tag == tag)
+			return (short)i;
+	}
+	if (build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(build->cache, tag, &t))
+		return NONE;
+	s = &build->shaders[build->shader_count];
+	memset(s, 0, sizeof(*s));
+	s->h2_tag = tag;
+	s->bitmap = NONE;
+	template_tag = h2_cache_reference(build->cache, t.address);
+	template_name = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
+	/* (shad: the runtime properties at 0x0C, 0x50 each, their diffuse map
+	the first reference) */
+	if (h2_cache_block(build->cache, t.address + 0x0C, 0x50, &count, &properties) && count > 0)
+		diffuse = h2_cache_reference(build->cache, properties);
+	if (diffuse != NONE)
+		s->bitmap = bitmap_for(build, diffuse);
+	/* the transparent ones are left for later (glass, holograms) */
+	s->rendered = s->bitmap != NONE && !strstr(template_name, "\\transparent\\");
+	snprintf(s->path, sizeof(s->path), "h2\\shaders\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	build->shader_count++;
+
+	return (short)(build->shader_count - 1);
+}
+
+/* ---------- private code: lightmaps */
+
+H2_ALIGN static boolean lightmaps_begin(struct build *build)
+{
+	long count;
+	unsigned long group;
+	char const *scale = getenv("HALO_H2_LIGHTMAP_SCALE");
+	long bitmap_tag;
+	struct h2_cache_tag t;
+
+	build->lightmap_scale = scale ? (float)atof(scale) : 2.0f;
+	if (!build->lightmap ||
+		!h2_cache_block(build->cache, build->lightmap + 0x80, 0x68, &count, &group) || count < 1)
+	{
+		return FALSE;
+	}
+	build->lightmap_group = group;
+	if (!h2_cache_block(build->cache, group + 0x08, 0x400, (long *)&build->palette_count, &build->palettes))
+		return FALSE;
+	bitmap_tag = h2_cache_reference(build->cache, group + 0x18);
+	if (!h2_cache_tag_get(build->cache, bitmap_tag, &t) ||
+		!h2_cache_block(build->cache, t.address + 0x44, 0x74, &build->page_count, &build->pages))
+	{
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+H2_ALIGN static struct atlas *atlas_new(struct build *build)
+{
+	struct atlas *a;
+
+	if (build->atlas_count >= MAXIMUM_ATLASES)
+		return NULL;
+	a = &build->atlases[build->atlas_count];
+	a->rgb = calloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS, 3);
+	if (!a->rgb)
+		return NULL;
+	a->x = a->y = a->row = 0;
+	build->atlas_count++;
+
+	return a;
+}
+
+/* room for w x h in the last atlas (a new one if it is full) */
+H2_ALIGN static short atlas_place(struct build *build, long w, long h, long *x, long *y)
+{
+	struct atlas *a = build->atlas_count ? &build->atlases[build->atlas_count - 1] : atlas_new(build);
+
+	if (!a || w > LIGHTMAP_ATLAS || h > LIGHTMAP_ATLAS)
+		return NONE;
+	if (a->x + w > LIGHTMAP_ATLAS)
+	{
+		a->x = 0;
+		a->y += a->row;
+		a->row = 0;
+	}
+	if (a->y + h > LIGHTMAP_ATLAS)
+	{
+		a = atlas_new(build);
+		if (!a)
+			return NONE;
+	}
+	*x = a->x;
+	*y = a->y;
+	a->x += w;
+	if (h > a->row)
+		a->row = h;
+
+	return (short)(build->atlas_count - 1);
+}
+
+H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
+{
+	unsigned long r = 0;
+	int i;
+
+	for (i = 0; i < 16; i++)
+		r |= ((x >> i) & 1) << (2 * i) | ((y >> i) & 1) << (2 * i + 1);
+	return r;
+}
+
+/* the neutral patch (a lit grey, for what has no lightmap) */
+H2_ALIGN static struct placed_page *page_neutral(struct build *build)
+{
+	static struct placed_page neutral;
+	static struct build *made_for;
+
+	if (made_for != build)
+	{
+		long x, y, i, j;
+		short a = atlas_place(build, 8, 8, &x, &y);
+
+		neutral.atlas = a;
+		neutral.x = x;
+		neutral.y = y;
+		neutral.w = neutral.h = 8;
+		neutral.page = -1;
+		if (a != NONE)
+		{
+			for (j = 0; j < 8; j++)
+			{
+				for (i = 0; i < 8; i++)
+					memset(build->atlases[a].rgb + 3 * ((y + j) * LIGHTMAP_ATLAS + x + i), 128, 3);
+			}
+		}
+		made_for = build;
+	}
+
+	return &neutral;
+}
+
+/* an H2 page in its palette, placed in an atlas (scaled), or the neutral
+patch */
+H2_ALIGN static struct placed_page *page_place(struct build *build, long page, long palette)
+{
+	long i, x, y, w, h;
+	unsigned char const *image;
+	unsigned char const *colors;
+	unsigned char *indices;
+	struct placed_page *p;
+	short a;
+
+	if (page < 0 || page >= build->page_count)
+		return page_neutral(build);
+	if (palette < 0 || (unsigned long)palette >= build->palette_count)
+		palette = 0;
+	for (i = 0; i < build->placed_count; i++)
+	{
+		if (build->placed[i].page == page && build->placed[i].palette == palette)
+			return &build->placed[i];
+	}
+	image = h2_cache_at(build->cache, build->pages + 0x74 * page, 0x74);
+	colors = h2_cache_at(build->cache, build->palettes + 0x400 * palette, 0x400);
+	w = (unsigned short)read16(image + 4);
+	h = (unsigned short)read16(image + 6);
+	if (!colors || read16(image + 0xC) != 18 || w <= 0 || h <= 0 || w > LIGHTMAP_ATLAS || h > LIGHTMAP_ATLAS ||
+		(w & (w - 1)) || (h & (h - 1)))
+	{
+		return page_neutral(build);
+	}
+	indices = malloc((unsigned long)w * h);
+	if (!indices || !h2_cache_resource_read(build->cache, read32(image + 0x1C), indices, (unsigned long)w * h))
+	{
+		free(indices);
+		return page_neutral(build);
+	}
+	a = atlas_place(build, w, h, &x, &y);
+	if (a == NONE)
+	{
+		free(indices);
+		return page_neutral(build);
+	}
+	{
+		long m = w < h ? w : h;
+		long tx, ty, u, v;
+
+		for (v = 0; v < h; v++)
+		{
+			for (u = 0; u < w; u++)
+			{
+				/* the Xbox's swizzle: square tiles of the smaller side, each in
+				Morton order (x in the even bits), laid out one after another */
+				tx = u / m;
+				ty = v / m;
+				{
+					unsigned long index = (unsigned long)(tx + ty * (w / m)) * m * m + morton(u % m, v % m);
+					unsigned char const *c = colors + 4 * indices[index];
+					unsigned char *out = build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x + u);
+					int k;
+
+					for (k = 0; k < 3; k++)
+					{
+						float value = (float)c[2 - k] * build->lightmap_scale;
+
+						out[k] = (unsigned char)(value > 255.0f ? 255 : value);
+					}
+				}
+			}
+		}
+	}
+	free(indices);
+	if (build->placed_count >= build->placed_capacity)
+	{
+		long capacity = build->placed_capacity ? build->placed_capacity * 2 : 64;
+		struct placed_page *grown = realloc(build->placed, capacity * sizeof(*grown));
+
+		if (!grown)
+			return page_neutral(build);
+		build->placed = grown;
+		build->placed_capacity = capacity;
+	}
+	p = &build->placed[build->placed_count++];
+	p->page = page;
+	p->palette = palette;
+	p->atlas = a;
+	p->x = x;
+	p->y = y;
+	p->w = w;
+	p->h = h;
+	build->lightmap_page_count++;
+
+	return p;
+}
+
+/* ---------- private code: render geometry */
+
+H2_ALIGN static struct material *material_for(struct build *build, short shader, short atlas, long vertices, long triangles)
+{
+	long i;
+	struct material *m;
+
+	/* the last one of that shader and atlas, if the section fits */
+	for (i = build->ce_material_count - 1; i >= 0; i--)
+	{
+		m = &build->materials[i];
+		if (m->shader == shader && m->atlas == atlas)
+		{
+			if (m->vertex_count + vertices <= MAXIMUM_MATERIAL_VERTICES &&
+				m->triangle_count + triangles <= MAXIMUM_MATERIAL_SURFACES)
+			{
+				return m;
+			}
+			break;
+		}
+	}
+	if (build->ce_material_count >= build->ce_material_capacity)
+	{
+		long capacity = build->ce_material_capacity ? build->ce_material_capacity * 2 : 64;
+		struct material *grown = realloc(build->materials, capacity * sizeof(*grown));
+
+		if (!grown)
+			return NULL;
+		build->materials = grown;
+		build->ce_material_capacity = capacity;
+	}
+	m = &build->materials[build->ce_material_count++];
+	memset(m, 0, sizeof(*m));
+	m->shader = shader;
+	m->atlas = atlas;
+
+	return m;
+}
+
+/* a section's parts added to the materials, in cluster, transformed by
+matrix (forward, left, up, position, scale) when it is an instance's */
+H2_ALIGN static void geometry_add(struct build *build, struct section const *s, short cluster, float const *matrix,
+	struct placed_page const *page)
+{
+	long p;
+
+	for (p = 0; p < s->part_count; p++)
+	{
+		struct section_part const *part = &s->parts[p];
+		short shader;
+		long first = part->first, count = part->count, t, n;
+		long *remap;
+		struct material *m;
+		long used = 0;
+
+		/* opaque parts (2, 3) and transparent ones of shaders drawn so */
+		if (part->type < 2 || part->type > 4 || part->material < 0 || part->material >= build->material_count)
+			continue;
+		shader = build->material_shader[part->material];
+		if (shader == NONE)
+			continue;
+		if (first < 0 || count < 3 || first > s->index_count || count > s->index_count - first)
+			continue;
+		count -= count % 3;
+		remap = malloc(s->vertex_count * sizeof(long));
+		if (!remap)
+			continue;
+		for (n = 0; n < s->vertex_count; n++)
+			remap[n] = -1;
+		for (t = 0; t < count; t++)
+		{
+			long v = s->indices[first + t];
+
+			if (v >= s->vertex_count)
+				break;
+			if (remap[v] < 0)
+				remap[v] = used++;
+		}
+		if (t < count)
+		{
+			free(remap);
+			continue;
+		}
+		m = material_for(build, shader, page->atlas, used, count / 3);
+		if (!m)
+		{
+			free(remap);
+			build_fail(build, "out of memory");
+			return;
+		}
+		/* the vertices, in the material's numbering */
+		{
+			long base = m->vertex_count;
+			unsigned char *out = bytes_grow(&m->vertices, (unsigned long)used * COMPRESSED_VERTEX_SIZE);
+			unsigned char *lightmap_out = bytes_grow(&m->lightmap_vertices,
+				(unsigned long)used * COMPRESSED_LIGHTMAP_VERTEX_SIZE);
+
+			if (!out || !lightmap_out)
+			{
+				free(remap);
+				build_fail(build, "out of memory");
+				return;
+			}
+			for (n = 0; n < s->vertex_count; n++)
+			{
+				unsigned char *o;
+				unsigned char *lo;
+				float position[3];
+				unsigned long packed[3];
+				float lu, lv;
+				int k;
+
+				if (remap[n] < 0)
+					continue;
+				o = out + remap[n] * COMPRESSED_VERTEX_SIZE;
+				lo = lightmap_out + remap[n] * COMPRESSED_LIGHTMAP_VERTEX_SIZE;
+				for (k = 0; k < 3; k++)
+				{
+					position[k] = s->positions[3 * n + k];
+					packed[k] = s->packed[3 * n + k];
+				}
+				if (matrix)
+				{
+					float world[3], vector[3], turned[3];
+					int axis;
+
+					for (k = 0; k < 3; k++)
+					{
+						world[k] = matrix[9 + k] + matrix[12] *
+							(position[0] * matrix[k] + position[1] * matrix[3 + k] + position[2] * matrix[6 + k]);
+					}
+					memcpy(position, world, sizeof(world));
+					for (axis = 0; axis < 3; axis++)
+					{
+						unpack_vector(packed[axis], vector);
+						for (k = 0; k < 3; k++)
+							turned[k] = vector[0] * matrix[k] + vector[1] * matrix[3 + k] + vector[2] * matrix[6 + k];
+						packed[axis] = pack_vector(turned);
+					}
+				}
+				for (k = 0; k < 3; k++)
+				{
+					writef(o + 4 * k, position[k]);
+					write32(o + 12 + 4 * k, packed[k]);
+					m->centroid[k] += position[k];
+				}
+				writef(o + 24, s->coordinates[2 * n]);
+				writef(o + 28, s->coordinates[2 * n + 1]);
+				/* the lightmap vertex: the normal, the atlas coordinates */
+				lu = s->lightmap_coordinates ? s->lightmap_coordinates[2 * n] : 0.5f;
+				lv = s->lightmap_coordinates ? s->lightmap_coordinates[2 * n + 1] : 0.5f;
+				if (lu < 0.0f) lu = 0.0f;
+				if (lu > 1.0f) lu = 1.0f;
+				if (lv < 0.0f) lv = 0.0f;
+				if (lv > 1.0f) lv = 1.0f;
+				if (page->page < 0)
+					lu = lv = 0.5f;
+				lu = (page->x + lu * page->w) / (float)LIGHTMAP_ATLAS;
+				lv = (page->y + lv * page->h) / (float)LIGHTMAP_ATLAS;
+				write32(lo, packed[0]);
+				write16(lo + 4, (long)(lu * 32767.0f + 0.5f));
+				write16(lo + 6, (long)(lv * 32767.0f + 0.5f));
+			}
+			/* the triangles: Halo 2's counter-clockwise, this engine's clockwise */
+			for (t = 0; t < count; t += 3)
+			{
+				unsigned char triangle[6];
+				long a = remap[s->indices[first + t]];
+				long b = remap[s->indices[first + t + 1]];
+				long c = remap[s->indices[first + t + 2]];
+				float bounds[6];
+				int k;
+
+				if (a == b || b == c || a == c)
+					continue;
+				write16(triangle, base + a);
+				write16(triangle + 2, base + c);
+				write16(triangle + 4, base + b);
+				bytes_put(&m->triangles, triangle, 6);
+				bytes_put(&m->clusters, &cluster, sizeof(cluster));
+				for (k = 0; k < 3; k++)
+				{
+					float pa = readf(out + a * COMPRESSED_VERTEX_SIZE + 4 * k);
+					float pb = readf(out + b * COMPRESSED_VERTEX_SIZE + 4 * k);
+					float pc = readf(out + c * COMPRESSED_VERTEX_SIZE + 4 * k);
+
+					bounds[k] = fminf(pa, fminf(pb, pc));
+					bounds[3 + k] = fmaxf(pa, fmaxf(pb, pc));
+				}
+				bytes_put(&m->bounds, bounds, sizeof(bounds));
+				m->triangle_count++;
+			}
+			m->vertex_count += used;
+		}
+		free(remap);
+	}
+}
+
+/* ---------- private code: laying tags out */
+
+/* bytes laid out at a link address (the cache's): an offset in it is
+link + offset */
+struct region
+{
+	struct bytes b;
+	unsigned long link;
+};
+
+H2_ALIGN static unsigned long region_alloc(struct region *r, unsigned long size)
+{
+	unsigned long offset;
+
+	while (r->b.size & 3)
+		bytes_grow(&r->b, 1), r->b.data[r->b.size - 1] = 0;
+	offset = r->b.size;
+	if (bytes_grow(&r->b, size))
+		memset(r->b.data + offset, 0, size);
+
+	return offset;
+}
+
+H2_ALIGN static unsigned char *region_at(struct region *r, unsigned long offset)
+{
+	return r->b.data + offset;
+}
+
+/* a tag block at field (an offset of r): count elements of size, their
+offset returned */
+H2_ALIGN static unsigned long region_block(struct region *r, unsigned long field, long count, unsigned long size)
+{
+	unsigned long offset = count ? region_alloc(r, (unsigned long)count * size) : 0;
+
+	if (r->b.failed)
+		return 0;
+	write32(region_at(r, field), (unsigned long)count);
+	write32(region_at(r, field + 4), count ? r->link + offset : 0);
+	write32(region_at(r, field + 8), 0);
+
+	return offset;
+}
+
+/* a tag data field: its bytes copied in */
+H2_ALIGN static void region_data(struct region *r, unsigned long field, void const *data, unsigned long size)
+{
+	unsigned long offset = size ? region_alloc(r, size) : 0;
+
+	if (r->b.failed)
+		return;
+	if (size)
+		memcpy(region_at(r, offset), data, size);
+	write32(region_at(r, field), size);
+	write32(region_at(r, field + 4), 0);
+	write32(region_at(r, field + 8), 0);
+	write32(region_at(r, field + 12), size ? r->link + offset : 0);
+	write32(region_at(r, field + 16), 0);
+}
+
+/* the tags' names' addresses (the tag data's), for references to name */
+static unsigned long *reference_names;
+static long reference_name_count;
+
+/* a tag reference: group, the tag's name and tag id; none: -1 */
+H2_ALIGN static void region_reference(struct region *r, unsigned long field, unsigned long group, unsigned long id)
+{
+	unsigned char *p = region_at(r, field);
+	long index = (long)(id & 0xFFFF);
+
+	write32(p, id == 0xFFFFFFFFUL ? 0xFFFFFFFFUL : group);
+	write32(p + 4, id != 0xFFFFFFFFUL && index < reference_name_count ? reference_names[index] : 0);
+	write32(p + 8, 0);
+	write32(p + 12, id);
+}
+
+/* ---------- private code: the structure BSP */
+
+/* this engine's collision BSP (ModelCollisionGeometryBSP, 0x60 bytes) at
+field from Halo 2's at h2 (0x40 bytes) */
+H2_ALIGN static boolean collision_convert(struct build *build, struct region *r, unsigned long field, unsigned long h2)
+{
+	struct h2_cache *cache = build->cache;
+	long counts[8];
+	unsigned long addresses[8];
+	static unsigned long const h2_sizes[8] = { 8, 16, 4, 4, 16, 8, 12, 16 };
+	static unsigned long const ce_sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
+	unsigned long out[8];
+	long i, k;
+
+	for (k = 0; k < 8; k++)
+	{
+		if (!h2_cache_block(cache, h2 + 8 * k, h2_sizes[k], &counts[k], &addresses[k]))
+			return FALSE;
+	}
+	for (k = 0; k < 8; k++)
+		out[k] = region_block(r, field + 12 * k, counts[k], ce_sizes[k]);
+	if (r->b.failed)
+		return FALSE;
+#define H2_AT(k, i) ((unsigned char const *)h2_cache_at(cache, addresses[k] + h2_sizes[k] * (i), h2_sizes[k]))
+#define CE_AT(k, i) (region_at(r, out[k] + ce_sizes[k] * (i)))
+/* a 16-bit index whose top bit is a flag: the flag on the 32-bit index's top */
+#define FLAG16(v) (((unsigned long)(v) & 0x8000) ? (0x80000000UL | ((unsigned long)(v) & 0x7FFF)) : ((unsigned long)(v) & 0x7FFF))
+/* a 16-bit index, -1 none */
+#define INDEX16(v) ((short)(v) < 0 ? 0xFFFFFFFFUL : (unsigned long)(unsigned short)(v))
+	for (i = 0; i < counts[0]; i++)
+	{
+		unsigned char const *n = H2_AT(0, i);
+		unsigned long back = n[2] | (n[3] << 8) | ((unsigned long)n[4] << 16);
+		unsigned long front = n[5] | (n[6] << 8) | ((unsigned long)n[7] << 16);
+		unsigned char *o = CE_AT(0, i);
+
+		write32(o, INDEX16(read16(n)));
+		write32(o + 4, back == 0xFFFFFF ? 0xFFFFFFFFUL : (back & 0x800000) ? (0x80000000UL | (back & 0x7FFFFF)) : back);
+		write32(o + 8, front == 0xFFFFFF ? 0xFFFFFFFFUL : (front & 0x800000) ? (0x80000000UL | (front & 0x7FFFFF)) : front);
+	}
+	for (i = 0; i < counts[1]; i++)
+		memcpy(CE_AT(1, i), H2_AT(1, i), 16);
+	for (i = 0; i < counts[2]; i++)
+	{
+		unsigned char const *l = H2_AT(2, i);
+		unsigned char *o = CE_AT(2, i);
+
+		write16(o, l[0] & 1);
+		write16(o + 2, l[1]);
+		write32(o + 4, INDEX16(read16(l + 2)));
+	}
+	for (i = 0; i < counts[3]; i++)
+	{
+		unsigned char const *f = H2_AT(3, i);
+		unsigned char *o = CE_AT(3, i);
+
+		write32(o, FLAG16(read16(f)));
+		write32(o + 4, FLAG16(read16(f + 2)));
+	}
+	for (i = 0; i < counts[4]; i++)
+	{
+		unsigned char const *n = H2_AT(4, i);
+		unsigned char *o = CE_AT(4, i);
+
+		memcpy(o, n, 12);
+		write32(o + 12, FLAG16(read16(n + 12)));
+		write32(o + 16, FLAG16(read16(n + 14)));
+	}
+	for (i = 0; i < counts[5]; i++)
+	{
+		unsigned char const *s = H2_AT(5, i);
+		unsigned char *o = CE_AT(5, i);
+
+		write32(o, FLAG16(read16(s)));
+		write32(o + 4, INDEX16(read16(s + 2)));
+		o[8] = s[4] & 0x0F;
+		o[9] = s[5] == 0xFF ? 0xFF : s[5];
+		write16(o + 10, read16(s + 6));
+	}
+	for (i = 0; i < counts[6]; i++)
+	{
+		unsigned char const *e = H2_AT(6, i);
+		unsigned char *o = CE_AT(6, i);
+
+		for (k = 0; k < 6; k++)
+			write32(o + 4 * k, INDEX16(read16(e + 2 * k)));
+	}
+	for (i = 0; i < counts[7]; i++)
+	{
+		unsigned char const *v = H2_AT(7, i);
+		unsigned char *o = CE_AT(7, i);
+
+		memcpy(o, v, 12);
+		write32(o + 12, INDEX16(read16(v + 12)));
+	}
+#undef H2_AT
+#undef CE_AT
+#undef FLAG16
+#undef INDEX16
+
+	return TRUE;
+}
+
+struct surface_ref
+{
+	long surface;
+	float center;
+	float bounds[6];
+};
+
+H2_ALIGN static int surface_ref_compare(void const *a, void const *b)
+{
+	float x = ((struct surface_ref const *)a)->center, y = ((struct surface_ref const *)b)->center;
+
+	return x < y ? -1 : x > y ? 1 : 0;
+}
+
+H2_ALIGN static int material_compare(void const *a, void const *b)
+{
+	struct material const *x = a, *y = b;
+
+	return x->atlas != y->atlas ? x->atlas - y->atlas : x->shader - y->shader;
+}
+
+/* the ids the structure BSP names */
+struct tag_ids
+{
+	unsigned long lightmap_bitmap;
+	unsigned long first_shader;
+	unsigned long sky;
+};
+
+/* the structure BSP laid out in r (linked where it loads): its header
+first, the tag after it (FALSE: why in the result) */
+H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned long header = region_alloc(r, 0x18);
+	unsigned long root = region_alloc(r, 0x288);
+	unsigned long field;
+	long i, k, count;
+	unsigned long elements;
+	long total_surfaces = 0, total_vertices = 0;
+	short lightmap_count = 0;
+	long *material_first;
+	struct surface_ref **cluster_surfaces;
+	long *cluster_surface_counts;
+
+	/* the tag's own fields */
+	region_reference(r, root + 0x00, 'bitm', ids->lightmap_bitmap);
+	memcpy(region_at(r, root + 0x10), h2_cache_at(cache, build->sbsp + H2_SBSP_VEHICLE_FLOOR, 8), 8);
+	{
+		static float const lighting[] = {
+			0.2f, 0.2f, 0.2f, 0.0f,                         /* ambient (+ pad) */
+			1.0f, 1.0f, 1.0f, -0.577f, -0.577f, -0.577f,    /* distant light 0 */
+			0.4f, 0.4f, 0.5f, 1.0f, 0.0f, 0.0f,             /* distant light 1 */
+		};
+		for (k = 0; k < 3; k++)
+			writef(region_at(r, root + 0x2C + 4 * k), lighting[k]);
+		for (k = 0; k < 12; k++)
+			writef(region_at(r, root + 0x3C + 4 * k), lighting[4 + k]);
+		writef(region_at(r, root + 0x78), 0.5f);
+		writef(region_at(r, root + 0x7C), 1.0f);
+		writef(region_at(r, root + 0x80), 1.0f);
+		writef(region_at(r, root + 0x84), 1.0f);
+		writef(region_at(r, root + 0x90), -1.0f);
+	}
+	memcpy(region_at(r, root + 0xC8), h2_cache_at(cache, build->sbsp + H2_SBSP_WORLD_BOUNDS, 24), 24);
+
+	/* collision materials: the shader each one's surfaces sound and splash as
+	(this engine's: its environment shaders' material types) */
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_COLLISION_MATERIALS, H2_COLLISION_MATERIAL_SIZE, &count, &elements))
+		return build_fail(build, "its collision materials are damaged"), FALSE;
+	field = region_block(r, root + 0xA4, count, 20);
+	for (i = 0; i < count; i++)
+	{
+		long shader_tag = h2_cache_reference(cache, elements + H2_COLLISION_MATERIAL_SIZE * i + 0x0C);
+		short shader;
+
+		if (shader_tag == NONE)
+			shader_tag = h2_cache_reference(cache, elements + H2_COLLISION_MATERIAL_SIZE * i);
+		shader = shader_index(build, shader_tag);
+		if (shader == NONE)
+			shader = 0;
+		region_reference(r, field + 20 * i, 'senv', ids->first_shader + ((unsigned long)shader << 16) + shader);
+	}
+
+	/* the collision BSP */
+	field = region_block(r, root + 0xB0, 1, 0x60);
+	if (r->b.failed || !collision_convert(build, r, field, h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4)))
+		return build_fail(build, "its collision BSP is damaged"), FALSE;
+	{
+		long node_count = (long)read32(region_at(r, field));
+
+		field = region_block(r, root + 0xBC, node_count, 6);
+		for (i = 0; i < node_count; i++)
+		{
+			unsigned char *n = region_at(r, field + 6 * i);
+
+			n[1] = n[3] = n[5] = 255;
+		}
+	}
+
+	/* leaves: each one's cluster */
+	field = region_block(r, root + 0xE0, build->leaf_count, 16);
+	for (i = 0; i < build->leaf_count; i++)
+	{
+		unsigned char *l = region_at(r, field + 16 * i);
+
+		l[1] = l[3] = l[5] = 255;
+		write16(l + 8, build->leaf_cluster[i]);
+	}
+
+	/* surfaces and lightmaps: the materials in atlas order */
+	qsort(build->materials, build->ce_material_count, sizeof(*build->materials), material_compare);
+	material_first = calloc(build->ce_material_count + 1, sizeof(long));
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		material_first[i] = total_surfaces;
+		total_surfaces += build->materials[i].triangle_count;
+		total_vertices += build->materials[i].vertex_count;
+	}
+	field = region_block(r, root + 0xF8, total_surfaces, 6);
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		if (build->materials[i].triangle_count)
+			memcpy(region_at(r, field + 6 * material_first[i]), build->materials[i].triangles.data,
+				(unsigned long)build->materials[i].triangle_count * 6);
+	}
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		if (i == 0 || build->materials[i].atlas != build->materials[i - 1].atlas)
+			lightmap_count++;
+	}
+	{
+		unsigned long lightmaps = region_block(r, root + 0x104, lightmap_count, 32);
+		short lightmap = -1;
+		long first = 0;
+
+		for (i = 0; i < build->ce_material_count; i = first)
+		{
+			long n;
+			unsigned long materials;
+
+			lightmap++;
+			for (first = i; first < build->ce_material_count && build->materials[first].atlas == build->materials[i].atlas; first++)
+				;
+			write16(region_at(r, lightmaps + 32 * lightmap), build->materials[i].atlas);
+			materials = region_block(r, lightmaps + 32 * lightmap + 0x14, first - i, 256);
+			for (n = i; n < first; n++)
+			{
+				struct material *m = &build->materials[n];
+				unsigned char *o = region_at(r, materials + 256 * (n - i));
+				unsigned long data;
+
+				region_reference(r, materials + 256 * (n - i), 'senv',
+					ids->first_shader + ((unsigned long)m->shader << 16) + m->shader);
+				o = region_at(r, materials + 256 * (n - i));
+				write32(o + 0x14, material_first[n]);
+				write32(o + 0x18, m->triangle_count);
+				for (k = 0; k < 3; k++)
+					writef(o + 0x1C + 4 * k, m->vertex_count ? (float)(m->centroid[k] / m->vertex_count) : 0.0f);
+				writef(o + 0x28, 0.2f); writef(o + 0x2C, 0.2f); writef(o + 0x30, 0.2f);
+				write16(o + 0x34, 2);
+				writef(o + 0x38, 1.0f); writef(o + 0x3C, 1.0f); writef(o + 0x40, 1.0f);
+				writef(o + 0x44, -0.577f); writef(o + 0x48, -0.577f); writef(o + 0x4C, -0.577f);
+				writef(o + 0x50, 0.4f); writef(o + 0x54, 0.4f); writef(o + 0x58, 0.5f);
+				writef(o + 0x5C, 1.0f);
+				writef(o + 0x74, 0.5f); writef(o + 0x78, 1.0f); writef(o + 0x7C, 1.0f); writef(o + 0x80, 1.0f);
+				writef(o + 0x8C, -1.0f);
+				write16(o + 0xAC, -1);
+				write16(o + 0xB0, 1);   /* environment, compressed */
+				write32(o + 0xB4, m->vertex_count);
+				write16(o + 0xC4, 3);   /* environment lightmap, compressed */
+				write32(o + 0xC8, m->vertex_count);
+				/* the compressed vertices, then the lightmap vertices */
+				data = region_alloc(r, m->vertices.size + m->lightmap_vertices.size);
+				if (r->b.failed)
+					break;
+				memcpy(region_at(r, data), m->vertices.data, m->vertices.size);
+				memcpy(region_at(r, data + m->vertices.size), m->lightmap_vertices.data, m->lightmap_vertices.size);
+				o = region_at(r, materials + 256 * (n - i));
+				write32(o + 0xB8, m->vertices.size);
+				write32(o + 0xEC, m->vertices.size + m->lightmap_vertices.size);
+				write32(o + 0xEC + 12, r->link + data);
+			}
+		}
+	}
+
+	/* clusters: their surfaces in subclusters of 128 (sorted along the
+	cluster's longest side), their portals, a sky where Halo 2 has one */
+	cluster_surfaces = calloc(build->cluster_count + 1, sizeof(*cluster_surfaces));
+	cluster_surface_counts = calloc(build->cluster_count + 1, sizeof(long));
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		struct material *m = &build->materials[i];
+		short const *clusters = (short const *)m->clusters.data;
+
+		for (k = 0; k < m->triangle_count; k++)
+		{
+			short c = clusters[k];
+
+			if (c >= 0 && c < build->cluster_count)
+				cluster_surface_counts[c]++;
+		}
+	}
+	for (i = 0; i < build->cluster_count; i++)
+	{
+		cluster_surfaces[i] = malloc((cluster_surface_counts[i] + 1) * sizeof(struct surface_ref));
+		cluster_surface_counts[i] = 0;
+	}
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		struct material *m = &build->materials[i];
+		short const *clusters = (short const *)m->clusters.data;
+		float const *bounds = (float const *)m->bounds.data;
+
+		for (k = 0; k < m->triangle_count; k++)
+		{
+			short c = clusters[k];
+			struct surface_ref *s;
+
+			if (c < 0 || c >= build->cluster_count || !cluster_surfaces[c])
+				continue;
+			s = &cluster_surfaces[c][cluster_surface_counts[c]++];
+			s->surface = material_first[i] + k;
+			memcpy(s->bounds, bounds + 6 * k, sizeof(s->bounds));
+		}
+	}
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &count, &elements))
+		count = 0;
+	field = region_block(r, root + 0x134, build->cluster_count, 104);
+	for (i = 0; i < build->cluster_count; i++)
+	{
+		unsigned char const *h2 = h2_cache_at(cache, elements + H2_CLUSTER_SIZE * i, H2_CLUSTER_SIZE);
+		unsigned char *o = region_at(r, field + 104 * i);
+		struct surface_ref *s = cluster_surfaces[i];
+		long n = cluster_surface_counts[i];
+		float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+		int axis = 0;
+		long portal_count;
+		unsigned long portals;
+		unsigned long subclusters;
+
+		write16(o + 0, (h2 && ((signed char)h2[0x6C] >= 0 || (signed char)h2[0x6E] >= 0) && ids->sky != 0xFFFFFFFFUL) ? 0 : -1);
+		write16(o + 2, -1);
+		write16(o + 4, -1);
+		write16(o + 6, -1);
+		write16(o + 8, -1);
+		for (k = 0; k < n && s; k++)
+		{
+			int j;
+
+			for (j = 0; j < 3; j++)
+			{
+				float c = 0.5f * (s[k].bounds[j] + s[k].bounds[3 + j]);
+
+				lo[j] = fminf(lo[j], c);
+				hi[j] = fmaxf(hi[j], c);
+			}
+		}
+		if (hi[1] - lo[1] > hi[axis] - lo[axis])
+			axis = 1;
+		if (hi[2] - lo[2] > hi[axis] - lo[axis])
+			axis = 2;
+		for (k = 0; k < n && s; k++)
+			s[k].center = 0.5f * (s[k].bounds[axis] + s[k].bounds[3 + axis]);
+		if (n && s)
+			qsort(s, n, sizeof(*s), surface_ref_compare);
+		subclusters = region_block(r, field + 104 * i + 0x34, (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES, 36);
+		for (k = 0; k < n && !r->b.failed; k += MAXIMUM_SUBCLUSTER_SURFACES)
+		{
+			long sub = k / MAXIMUM_SUBCLUSTER_SURFACES;
+			long m = n - k < MAXIMUM_SUBCLUSTER_SURFACES ? n - k : MAXIMUM_SUBCLUSTER_SURFACES;
+			float blo[3] = { 1e30f, 1e30f, 1e30f }, bhi[3] = { -1e30f, -1e30f, -1e30f };
+			unsigned long indices;
+			long j;
+			int c;
+
+			for (j = 0; j < m; j++)
+			{
+				for (c = 0; c < 3; c++)
+				{
+					blo[c] = fminf(blo[c], s[k + j].bounds[c]);
+					bhi[c] = fmaxf(bhi[c], s[k + j].bounds[3 + c]);
+				}
+			}
+			for (c = 0; c < 3; c++)
+			{
+				writef(region_at(r, subclusters + 36 * sub + 8 * c), blo[c]);
+				writef(region_at(r, subclusters + 36 * sub + 8 * c + 4), bhi[c]);
+			}
+			indices = region_block(r, subclusters + 36 * sub + 0x18, m, 4);
+			for (j = 0; j < m && !r->b.failed; j++)
+				write32(region_at(r, indices + 4 * j), s[k + j].surface);
+		}
+		/* its portals (a word each) */
+		if (h2 && h2_cache_block(cache, elements + H2_CLUSTER_SIZE * i + 0x8C, 2, &portal_count, &portals))
+		{
+			unsigned long out = region_block(r, field + 104 * i + 0x5C, portal_count, 2);
+
+			for (k = 0; k < portal_count && !r->b.failed; k++)
+				write16(region_at(r, out + 2 * k), read16(h2_cache_at(cache, portals + 2 * k, 2)));
+		}
+	}
+	for (i = 0; i < build->cluster_count; i++)
+		free(cluster_surfaces[i]);
+	free(cluster_surfaces);
+	free(cluster_surface_counts);
+	free(material_first);
+
+	/* every cluster sees every other (the portals cull) */
+	{
+		long words = (build->cluster_count + 31) / 32;
+		unsigned long size = (unsigned long)build->cluster_count * words * 4;
+		unsigned char *all = malloc(size + 1);
+
+		if (all)
+		{
+			memset(all, 0xFF, size);
+			region_data(r, root + 0x140, all, size);
+			free(all);
+		}
+	}
+	/* cluster portals: Halo 2's back/front are this engine's back/front */
+	if (h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTER_PORTALS, H2_PORTAL_SIZE, &count, &elements))
+	{
+		field = region_block(r, root + 0x154, count, 64);
+		for (i = 0; i < count && !r->b.failed; i++)
+		{
+			unsigned char const *p = h2_cache_at(cache, elements + H2_PORTAL_SIZE * i, H2_PORTAL_SIZE);
+			unsigned char *o = region_at(r, field + 64 * i);
+			long vertex_count;
+			unsigned long vertices, out;
+
+			write16(o, read16(p + 2));
+			write16(o + 2, read16(p));
+			memcpy(o + 4, p + 4, 20);
+			write32(o + 0x18, read32(p + 0x18) & 3);
+			if (h2_cache_block(cache, elements + H2_PORTAL_SIZE * i + 0x1C, 12, &vertex_count, &vertices))
+			{
+				out = region_block(r, field + 64 * i + 0x34, vertex_count, 12);
+				for (k = 0; k < vertex_count && !r->b.failed; k++)
+					memcpy(region_at(r, out + 12 * k), h2_cache_at(cache, vertices + 12 * k, 12), 12);
+			}
+		}
+	}
+	/* (the sound data the engine wants: one byte a pair of clusters) */
+	{
+		unsigned long size = (unsigned long)build->cluster_count * (build->cluster_count - 1) / 2 + 4;
+		unsigned char *zeros = calloc(size, 1);
+
+		if (zeros)
+		{
+			region_data(r, root + 0x214, zeros, size);
+			free(zeros);
+		}
+	}
+
+	/* the header: the BSP, then each material's vertex and lightmap vertex
+	buffers (Common, Data, Lock: the lightmap's data after the vertices) */
+	{
+		unsigned long vertex_buffers = region_alloc(r, 12UL * build->ce_material_count);
+		unsigned long lightmap_buffers = region_alloc(r, 12UL * build->ce_material_count);
+		unsigned long lightmaps = read32(region_at(r, root + 0x104 + 4)) - r->link;
+		long material = 0;
+
+		if (r->b.failed)
+			return build_fail(build, "out of memory"), FALSE;
+		for (i = 0; i < lightmap_count; i++)
+		{
+			long n = (long)read32(region_at(r, lightmaps + 32 * i + 0x14));
+			unsigned long materials = read32(region_at(r, lightmaps + 32 * i + 0x18)) - r->link;
+
+			for (k = 0; k < n; k++, material++)
+			{
+				unsigned char *o = region_at(r, materials + 256 * k);
+				unsigned long data = read32(o + 0xEC + 12);
+				unsigned long vertices_size = read32(o + 0xB8);
+
+				write32(region_at(r, vertex_buffers + 12 * material + 4), data);
+				write32(region_at(r, lightmap_buffers + 12 * material + 4), data + vertices_size);
+				write32(o + 0xB8, 0);
+				write32(o + 0xC0, r->link + vertex_buffers + 12 * material);
+				write32(o + 0xD4, r->link + lightmap_buffers + 12 * material);
+			}
+		}
+		write32(region_at(r, header), r->link + root);
+		write32(region_at(r, header + 4), build->ce_material_count);
+		write32(region_at(r, header + 8), r->link + vertex_buffers);
+		write32(region_at(r, header + 12), build->ce_material_count);
+		write32(region_at(r, header + 16), r->link + lightmap_buffers);
+		write32(region_at(r, header + 20), 'sbsp');
+	}
+	build->result->surfaces = total_surfaces;
+	build->result->vertices = total_vertices;
+	build->result->materials = build->ce_material_count;
+	build->result->clusters = build->cluster_count;
+
+	return !r->b.failed;
+}
+
+/* ---------- private code: the other tags */
+
+/* an environment shader of the base map bitmap_id (bitmap_id none: grey) */
+H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned long bitmap_id)
+{
+	unsigned char *o = region_at(r, root);
+	static unsigned long const one_offsets[] = {
+		0xB4, 0xC8, 0xF8, 0x154, 0x158, 0x160, 0x164, 0x1B8, 0x1F4, 0x230, 0x250,
+	};
+	int k;
+
+	write16(o + 0x02, 2);           /* detail level: low */
+	write16(o + 0x22, 7);           /* material type: metal (hard) */
+	write16(o + 0x24, 3);           /* shader type: environment */
+	write16(o + 0x28, 0);
+	write16(o + 0x2A, 0);           /* normal */
+	region_reference(r, root + 0x30, 'lens', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x88, 'bitm', bitmap_id);
+	region_reference(r, root + 0xB8, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0xCC, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0xFC, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x128, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x254, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x324, 'bitm', 0xFFFFFFFFUL);
+	o = region_at(r, root);
+	for (k = 0; k < (int)(sizeof(one_offsets) / sizeof(one_offsets[0])); k++)
+		writef(o + one_offsets[k], 1.0f);
+	writef(o + 0x10C, 1.0f); writef(o + 0x110, 1.0f); writef(o + 0x114, 1.0f);
+	writef(o + 0x2A8, 0.447f); writef(o + 0x2AC, 0.455f); writef(o + 0x2B0, 0.553f);
+	writef(o + 0x2B4, 0.243f); writef(o + 0x2B8, 0.294f); writef(o + 0x2BC, 0.302f);
+}
+
+/* a bitmap tag of one 2D image whose pixels are in the cache file */
+H2_ALIGN static void bitmap_write(struct region *r, unsigned long root, unsigned long id, unsigned short width,
+	unsigned short height, unsigned short format, unsigned short flags, unsigned short mipmaps,
+	unsigned long file_offset, unsigned long size, unsigned short usage)
+{
+	unsigned long sequence, data;
+	unsigned char *o;
+
+	write16(region_at(r, root + 0x04), usage);
+	write16(region_at(r, root + 0x4C), mipmaps);
+	sequence = region_block(r, root + 0x54, 1, 64);
+	data = region_block(r, root + 0x60, 1, 48);
+	if (r->b.failed)
+		return;
+	write16(region_at(r, sequence + 0x22), 1);
+	o = region_at(r, data);
+	write32(o, 'bitm');
+	write16(o + 4, width);
+	write16(o + 6, height);
+	write16(o + 8, 1);
+	write16(o + 0xA, 0);
+	write16(o + 0xC, format);
+	write16(o + 0xE, flags);
+	write16(o + 0x10, width / 2);
+	write16(o + 0x12, height / 2);
+	write16(o + 0x14, mipmaps);
+	write32(o + 0x18, file_offset);
+	write32(o + 0x1C, size);
+	write32(o + 0x20, id);
+	write32(o + 0x24, 0xFFFFFFFFUL);
+}
+
+/* ---------- private code: the level's geometry gathered */
+
+H2_ALIGN static boolean level_gather(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	long count, i;
+	unsigned long elements, clusters, definitions, instances;
+	long definition_count, instance_count;
+	unsigned long cluster_info = 0, instance_info = 0;
+	long cluster_info_count = 0, instance_info_count = 0;
+	struct section *definition_sections;
+	boolean *definition_read;
+
+	/* the BSP's materials' shaders */
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_MATERIALS, H2_MATERIAL_SIZE, &count, &elements))
+		return build_fail(build, "its materials are damaged"), FALSE;
+	build->material_count = count;
+	build->material_shader = malloc((count + 1) * sizeof(short));
+	if (!build->material_shader)
+		return build_fail(build, "out of memory"), FALSE;
+	for (i = 0; i < count; i++)
+	{
+		long shader = h2_cache_reference(cache, elements + H2_MATERIAL_SIZE * i + 8);
+
+		if (shader == NONE)
+			shader = h2_cache_reference(cache, elements + H2_MATERIAL_SIZE * i);
+		build->material_shader[i] = shader_for(build, shader);
+	}
+
+	/* the collision materials' shaders too (before any is numbered) */
+	if (h2_cache_block(cache, build->sbsp + H2_SBSP_COLLISION_MATERIALS, H2_COLLISION_MATERIAL_SIZE, &count, &elements))
+	{
+		for (i = 0; i < count; i++)
+		{
+			long shader = h2_cache_reference(cache, elements + H2_COLLISION_MATERIAL_SIZE * i + 0x0C);
+
+			if (shader == NONE)
+				shader = h2_cache_reference(cache, elements + H2_COLLISION_MATERIAL_SIZE * i);
+			shader_index(build, shader);
+		}
+	}
+	if (!build->shader_count)
+		return build_fail(build, "it has no shaders"), FALSE;
+
+	/* leaves' clusters */
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_LEAVES, 8, &build->leaf_count, &elements))
+		return build_fail(build, "its leaves are damaged"), FALSE;
+	build->leaf_cluster = malloc((build->leaf_count + 1) * sizeof(short));
+	if (!build->leaf_cluster)
+		return build_fail(build, "out of memory"), FALSE;
+	for (i = 0; i < build->leaf_count; i++)
+		build->leaf_cluster[i] = read16(h2_cache_at(cache, elements + 8 * i, 2));
+
+	/* the lightmap's pages for clusters and instances */
+	if (lightmaps_begin(build))
+	{
+		h2_cache_block(cache, build->lightmap_group + 0x28, 4, &cluster_info_count, &cluster_info);
+		h2_cache_block(cache, build->lightmap_group + 0x48, 4, &instance_info_count, &instance_info);
+	}
+
+	/* clusters */
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &build->cluster_count, &clusters) ||
+		build->cluster_count > 512)
+	{
+		return build_fail(build, "its clusters are damaged or too many"), FALSE;
+	}
+	for (i = 0; i < build->cluster_count && !build->result->why[0]; i++)
+	{
+		struct section s;
+		struct placed_page *page = page_neutral(build);
+
+		if (i < cluster_info_count)
+		{
+			unsigned char const *info = h2_cache_at(cache, cluster_info + 4 * i, 4);
+
+			page = page_place(build, read16(info), (signed char)info[2]);
+		}
+		if (section_read(build, clusters + H2_CLUSTER_SIZE * i, &s))
+		{
+			geometry_add(build, &s, (short)i, NULL, page);
+			section_free(&s);
+		}
+	}
+
+	/* instanced geometry: each instance's definition's geometry, where it
+	is, in the cluster that holds its centre (its leaf's, else the nearest
+	cluster whose bounds hold it) */
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_INSTANCE_DEFINITIONS, H2_INSTANCE_DEFINITION_SIZE,
+			&definition_count, &definitions) ||
+		!h2_cache_block(cache, build->sbsp + H2_SBSP_INSTANCES, H2_INSTANCE_SIZE, &instance_count, &instances))
+	{
+		definition_count = instance_count = 0;
+	}
+	definition_sections = calloc(definition_count + 1, sizeof(*definition_sections));
+	definition_read = calloc(definition_count + 1, sizeof(*definition_read));
+	for (i = 0; i < instance_count && definition_sections && definition_read && !build->result->why[0]; i++)
+	{
+		unsigned char const *instance = h2_cache_at(cache, instances + H2_INSTANCE_SIZE * i, H2_INSTANCE_SIZE);
+		short definition = read16(instance + 0x34);
+		float matrix[13];
+		struct section *s;
+		struct placed_page *page = page_neutral(build);
+		short cluster = NONE;
+		int k;
+
+		if (definition < 0 || definition >= definition_count)
+			continue;
+		s = &definition_sections[definition];
+		if (!definition_read[definition])
+		{
+			definition_read[definition] = TRUE;
+			section_read(build, definitions + H2_INSTANCE_DEFINITION_SIZE * definition, s);
+		}
+		if (!s->vertex_count)
+			continue;
+		for (k = 0; k < 12; k++)
+			matrix[k] = readf(instance + 4 + 4 * k);
+		matrix[12] = readf(instance);
+		/* its centre, and the cluster around it */
+		{
+			float centre[3] = { 0, 0, 0 };
+			long v, j;
+
+			for (v = 0; v < s->vertex_count; v++)
+			{
+				for (k = 0; k < 3; k++)
+				{
+					centre[k] += matrix[9 + k] + matrix[12] * (s->positions[3 * v] * matrix[k] +
+						s->positions[3 * v + 1] * matrix[3 + k] + s->positions[3 * v + 2] * matrix[6 + k]);
+				}
+			}
+			for (k = 0; k < 3; k++)
+				centre[k] /= (float)s->vertex_count;
+			{
+				float best = 1e30f;
+
+				for (j = 0; j < build->cluster_count; j++)
+				{
+					float const *b = h2_cache_at(cache, clusters + H2_CLUSTER_SIZE * j + 0x54, 24);
+					float d = 0.0f;
+
+					for (k = 0; k < 3; k++)
+					{
+						float lo = b[2 * k], hi = b[2 * k + 1];
+
+						if (centre[k] < lo)
+							d += (lo - centre[k]) * (lo - centre[k]);
+						else if (centre[k] > hi)
+							d += (centre[k] - hi) * (centre[k] - hi);
+					}
+					/* (the smallest cluster that holds it; the nearest if none does) */
+					if (d == 0.0f)
+						d = -1.0f / (1.0f + (b[1] - b[0]) * (b[3] - b[2]) * (b[5] - b[4]));
+					if (d < best)
+					{
+						best = d;
+						cluster = (short)j;
+					}
+				}
+			}
+		}
+		if (i < instance_info_count)
+		{
+			unsigned char const *info = h2_cache_at(cache, instance_info + 4 * i, 4);
+
+			page = page_place(build, read16(info), (signed char)info[2]);
+		}
+		geometry_add(build, s, cluster, matrix, page);
+		build->result->instances++;
+	}
+	for (i = 0; i < definition_count && definition_sections; i++)
+		section_free(&definition_sections[i]);
+	free(definition_sections);
+	free(definition_read);
+
+	return !build->result->why[0];
+}
+
+/* ---------- private code: the player's things (a scene pack) */
+
+/* the scene pack of the game's globals, the player's weapons and a sky,
+from the first of the player's Halo campaign maps there is */
+static char const h2_kit_recipe[] =
+	"pack h2kit\n"
+	"map a10 a30 a50 b30 b40 c10 c20 c40 d20 d40\n"
+	"globals\n"
+	"tag matg globals\\globals\n"
+	"tag weap weapons\\assault rifle\\assault rifle\n"
+	"tag weap weapons\\pistol\\pistol\n";
+
+/* the pack's pointers (moved to where it was loaded, from to from + size)
+moved to link, the tags' walk by their layouts (tag_relocate.h) */
+struct relink
+{
+	unsigned char *base;
+	unsigned long size;
+	unsigned long link;
+	unsigned char *done;   /* a bit a word */
+};
+
+H2_ALIGN static void relink_word(struct relink *r, unsigned char *word)
+{
+	unsigned long offset = (unsigned long)(word - r->base);
+	unsigned long value;
+
+	if (offset + 4 > r->size || (offset & 3))
+		return;
+	if (r->done[offset / 32] & (1 << ((offset / 4) & 7)))
+		return;
+	value = read32(word);
+	if (value >= (unsigned long)r->base && value - (unsigned long)r->base < r->size)
+	{
+		write32(word, value - (unsigned long)r->base + r->link);
+		r->done[offset / 32] |= (unsigned char)(1 << ((offset / 4) & 7));
+	}
+}
+
+/* where a (live) pointer in the pack points, if it does */
+H2_ALIGN static unsigned char *relink_target(struct relink *r, unsigned char const *word, unsigned long size)
+{
+	unsigned long value = read32(word);
+
+	if (value < (unsigned long)r->base || value - (unsigned long)r->base >= r->size ||
+		size > r->size - (value - (unsigned long)r->base))
+	{
+		return NULL;
+	}
+
+	return (unsigned char *)value;
+}
+
+H2_ALIGN static void relink_walk(struct relink *r, unsigned short layout, unsigned char *at, int depth)
+{
+	long count = halo_tag_layout_field_count(layout);
+	long i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 32)
+		return;
+	for (i = 0; i < count; i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned char *f;
+
+		if (!halo_tag_layout_field(layout, i, &field))
+			continue;
+		f = at + field.offset;
+		if ((unsigned long)(f - r->base) + 4 > r->size)
+			continue;
+		switch (field.kind)
+		{
+			case HALO_TAG_LAYOUT_FIELD_BLOCK:
+			{
+				long n = (long)read32(f);
+				unsigned char *elements = n > 0 && field.child_size ? relink_target(r, f + 4, (unsigned long)n * field.child_size) : NULL;
+				long e;
+
+				if (elements && field.child != HALO_TAG_LAYOUT_NONE)
+				{
+					for (e = 0; e < n; e++)
+						relink_walk(r, field.child, elements + field.child_size * e, depth + 1);
+				}
+				relink_word(r, f + 4);
+				break;
+			}
+			case HALO_TAG_LAYOUT_FIELD_DATA:
+				relink_word(r, f + 12);
+				break;
+			case HALO_TAG_LAYOUT_FIELD_REFERENCE:
+				relink_word(r, f + 4);
+				break;
+			case HALO_TAG_LAYOUT_FIELD_POINTER:
+				relink_word(r, f);
+				break;
+			case HALO_TAG_LAYOUT_FIELD_STRUCT:
+				relink_walk(r, field.child, f, depth + 1);
+				break;
+		}
+	}
+}
+
+/* the loaded pack (tags, size) relinked to link: its tags, its table,
+its buffers */
+H2_ALIGN static boolean kit_relink(unsigned char *tags, unsigned long size, unsigned long link)
+{
+	struct relink r;
+	long count, i;
+	unsigned char *instances;
+
+	r.base = tags;
+	r.size = size;
+	r.link = link;
+	r.done = calloc(size / 32 + 1, 1);
+	if (!r.done)
+		return FALSE;
+	instances = relink_target(&r, tags, 0);
+	count = (long)read32(tags + 12);
+	if (!instances || count < 0 || (unsigned long)count * XBOX_TAG_INSTANCE_SIZE > size)
+	{
+		free(r.done);
+		return FALSE;
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned char *instance = instances + XBOX_TAG_INSTANCE_SIZE * i;
+		unsigned char *root = relink_target(&r, instance + 20, 4);
+
+		if (root)
+			relink_walk(&r, halo_tag_layout_root(read32(instance)), root, 0);
+		relink_word(&r, instance + 16);
+		relink_word(&r, instance + 20);
+	}
+	/* the vertex and index buffers (Common, Data, Lock) */
+	{
+		long vertex_count = (long)read32(tags + 16), index_count = (long)read32(tags + 24);
+		unsigned char *vertex_buffers = vertex_count > 0 ? relink_target(&r, tags + 20, (unsigned long)vertex_count * 12) : NULL;
+		unsigned char *index_buffers = index_count > 0 ? relink_target(&r, tags + 28, (unsigned long)index_count * 12) : NULL;
+
+		for (i = 0; vertex_buffers && i < vertex_count; i++)
+			relink_word(&r, vertex_buffers + 12 * i + 4);
+		for (i = 0; index_buffers && i < index_count; i++)
+			relink_word(&r, index_buffers + 12 * i + 4);
+		relink_word(&r, tags + 20);
+		relink_word(&r, tags + 28);
+	}
+	relink_word(&r, tags);
+	free(r.done);
+
+	return TRUE;
+}
+
+/* the kit built (if it must be) and loaded: its tags (at their place in
+memory), their size, its data's offset and size in its file, the file */
+H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_directory, struct scene_pack_info *info,
+	FILE **file)
+{
+	struct scene_pack_recipe *recipe = malloc(scene_pack_recipe_size());
+	struct scene_pack_build_result result;
+	char why[SCENE_PACK_WHY_SIZE];
+	char path[256];
+	unsigned char *tags = NULL;
+
+	*file = NULL;
+	if (!recipe)
+		return NULL;
+	snprintf(path, sizeof(path), "%s\\h2kit.pack", H2_LEVEL_FOLDER);
+	if (!scene_pack_recipe_parse(h2_kit_recipe, (long)strlen(h2_kit_recipe), recipe, why, sizeof(why)))
+	{
+		build_fail(build, why);
+		free(recipe);
+		return NULL;
+	}
+	memset(&result, 0, sizeof(result));
+	*file = fopen(path, "rb");
+	if (*file && (!scene_pack_open_file(*file, info, why, sizeof(why)) || info->recipe_hash != recipe->hash))
+	{
+		fclose(*file);
+		*file = NULL;
+	}
+	if (!*file)
+	{
+		if (!scene_pack_build(recipe, maps_directory, path, NULL, 0, NULL, &result))
+		{
+			char text[H2_LEVEL_WHY_SIZE];
+
+			snprintf(text, sizeof(text), "the player's Halo map could not give the game's globals: %s", result.why);
+			build_fail(build, text);
+			free(recipe);
+			return NULL;
+		}
+		*file = fopen(path, "rb");
+		if (!*file || !scene_pack_open_file(*file, info, why, sizeof(why)))
+		{
+			build_fail(build, "the globals' pack cannot be read");
+			free(recipe);
+			return NULL;
+		}
+	}
+	free(recipe);
+	tags = malloc(info->tags_size);
+	tag_validate_pack_allow_globals(TRUE);
+	if (!tags || !scene_pack_load_file(*file, info, tags, why, sizeof(why)))
+	{
+		tag_validate_pack_allow_globals(FALSE);
+		free(tags);
+		build_fail(build, why);
+		return NULL;
+	}
+	tag_validate_pack_allow_globals(FALSE);
+
+	return tags;
+}
+
+/* ---------- private code: the file */
+
+/* a zlib stream of stored blocks (the port's zlib only inflates: the maps
+it reads are compressed, this one need not be) */
+H2_ALIGN static boolean zlib_stored_write(FILE *file, unsigned char const *data, unsigned long size)
+{
+	unsigned long a = 1, b = 0, offset = 0, i;
+	unsigned char head[2] = { 0x78, 0x01 };
+	unsigned char tail[4];
+
+	if (fwrite(head, 1, 2, file) != 2)
+		return FALSE;
+	do
+	{
+		unsigned long n = size - offset > 0xFFFF ? 0xFFFF : size - offset;
+		unsigned char block[5];
+
+		block[0] = offset + n >= size ? 1 : 0;
+		block[1] = (unsigned char)n;
+		block[2] = (unsigned char)(n >> 8);
+		block[3] = (unsigned char)~n;
+		block[4] = (unsigned char)(~n >> 8);
+		if (fwrite(block, 1, 5, file) != 5 || (n && fwrite(data + offset, 1, n, file) != n))
+			return FALSE;
+		offset += n;
+	} while (offset < size);
+	for (i = 0; i < size; i++)
+	{
+		a = (a + data[i]) % 65521;
+		b = (b + a) % 65521;
+	}
+	tail[0] = (unsigned char)(b >> 8);
+	tail[1] = (unsigned char)b;
+	tail[2] = (unsigned char)(a >> 8);
+	tail[3] = (unsigned char)a;
+
+	return fwrite(tail, 1, 4, file) == 4;
+}
+
+H2_ALIGN static unsigned long tag_id(long index)
+{
+	return ((unsigned long)(0xE174 + index) << 16) | (unsigned long)index;
+}
+
+unsigned long long vita_host_time_us(void);
+
+H2_ALIGN static unsigned long long microseconds_now(void)
+{
+	return vita_host_time_us();
+}
+
+/* ---------- public code */
+
+H2_ALIGN boolean h2_level_is_halo2_map(
+	char const *maps_directory,
+	char const *name)
+{
+	char path[512];
+
+	snprintf(path, sizeof(path), "%s%s.map", maps_directory, name);
+	return h2_cache_file_is_halo2(path);
+}
+
+H2_ALIGN boolean h2_level_build(
+	char const *maps_directory,
+	char const *name,
+	char const *output_path,
+	struct h2_level_build_result *result)
+{
+	struct build *build = calloc(1, sizeof(*build));
+	unsigned long long started = microseconds_now();
+	struct scene_pack_info kit_info;
+	FILE *kit_file = NULL;
+	unsigned char *kit = NULL;
+	long kit_count = 0;
+	struct bytes body = { 0 };      /* the file after its header: raw data, bsp, tags */
+	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
+	struct region bsp = { { 0 }, 0 };
+	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
+	long h2_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
+	unsigned long lightmap_file_offset;
+	unsigned long scenario_root, sbsp_instance;
+	boolean ok = FALSE;
+	long i;
+	char why[H2_CACHE_WHY_SIZE];
+
+	memset(result, 0, sizeof(*result));
+	if (!build)
+		return FALSE;
+	build->result = result;
+	build->cache = h2_cache_open(maps_directory, name, why, sizeof(why));
+	if (!build->cache)
+	{
+		build_fail(build, why);
+		goto done;
+	}
+	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
+	{
+		build_fail(build, why);
+		goto done;
+	}
+	if (!level_gather(build))
+		goto done;
+
+	/* the player's things */
+	kit = kit_load(build, maps_directory, &kit_info, &kit_file);
+	if (!kit)
+		goto done;
+	scene_pack_instances(kit, &kit_count);
+	result->kit_tag_count = kit_count;
+
+	/* the body: the kit's pixels and samples, the bitmaps', the lightmaps' */
+	kit_data_offset = CACHE_HEADER_SIZE;
+	if (!bytes_grow(&body, kit_info.data_size) ||
+		fseek(kit_file, (long)kit_info.data_offset, SEEK_SET) != 0 ||
+		fread(body.data, 1, kit_info.data_size, kit_file) != kit_info.data_size)
+	{
+		build_fail(build, "the globals' pack's data cannot be read");
+		goto done;
+	}
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		struct bitmap *b = &build->bitmaps[i];
+		unsigned char *p;
+
+		while (body.size & 0x7F)
+			bytes_grow(&body, 1), body.data[body.size - 1] = 0;
+		b->file_offset = CACHE_HEADER_SIZE + body.size;
+		p = bytes_grow(&body, b->size);
+		if (!p || !h2_cache_resource_read(build->cache, b->reference, p, b->size))
+		{
+			build_fail(build, "a bitmap's pixels cannot be read");
+			goto done;
+		}
+		result->bitmap_bytes += b->size;
+	}
+	while (body.size & 0x7F)
+		bytes_grow(&body, 1), body.data[body.size - 1] = 0;
+	lightmap_file_offset = CACHE_HEADER_SIZE + body.size;
+	for (i = 0; i < build->atlas_count; i++)
+	{
+		unsigned char *p = bytes_grow(&body, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+		long x, y;
+
+		if (!p)
+		{
+			build_fail(build, "out of memory");
+			goto done;
+		}
+		/* r5g6b5, swizzled as the Xbox's power-of-two textures are */
+		for (y = 0; y < LIGHTMAP_ATLAS; y++)
+		{
+			for (x = 0; x < LIGHTMAP_ATLAS; x++)
+			{
+				unsigned char const *c = build->atlases[i].rgb + 3 * (y * LIGHTMAP_ATLAS + x);
+				unsigned long v = ((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3);
+
+				write16(p + 2 * morton(x, y), (long)v);
+			}
+		}
+		result->lightmap_bytes += LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2;
+	}
+
+	/* the tag data: header, table, names, the kit, the level's tags */
+	h2_first = kit_count;
+	scenario_index = h2_first;
+	sbsp_index = h2_first + 1;
+	lightmap_index = h2_first + 2;
+	shader_first = h2_first + 3;
+	bitmap_first = shader_first + build->shader_count;
+	tag_count = bitmap_first + build->bitmap_count;
+	result->tag_count = tag_count;
+	{
+		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
+		unsigned long instances = region_alloc(&tags, XBOX_TAG_INSTANCE_SIZE * (unsigned long)tag_count);
+		unsigned long kit_offset;
+		unsigned char *kit_instances;
+		long count;
+
+		long ar, pistol;
+
+		/* the kit: its file offsets after this file's header, its tags first
+		in the table, linked where it lies in the tag data */
+		ar = scene_pack_find(kit, 'weap', "weapons\\assault rifle\\assault rifle");
+		pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
+		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
+		kit_offset = region_alloc(&tags, kit_info.tags_size);
+		if (tags.b.failed || !kit_relink(kit, kit_info.tags_size, tags.link + kit_offset))
+		{
+			build_fail(build, "the globals' pack cannot be placed");
+			goto done;
+		}
+		memcpy(region_at(&tags, kit_offset), kit, kit_info.tags_size);
+		kit_instances = region_at(&tags, read32(kit) - tags.link);
+		count = (long)read32(kit + 12);
+		memcpy(region_at(&tags, instances), kit_instances, XBOX_TAG_INSTANCE_SIZE * (unsigned long)count);
+		/* the header (the scenario's id, the kit's buffers) */
+		write32(region_at(&tags, header), tags.link + instances);
+		write32(region_at(&tags, header + 4), tag_id(scenario_index));
+		write32(region_at(&tags, header + 8), 0);
+		write32(region_at(&tags, header + 12), tag_count);
+		memcpy(region_at(&tags, header + 16), kit + 16, 16);
+		write32(region_at(&tags, header + 32), 'tags');
+
+		/* every tag's name's address, for the references made below */
+		free(reference_names);
+		reference_names = calloc(tag_count + 1, sizeof(unsigned long));
+		reference_name_count = reference_names ? tag_count : 0;
+		for (i = 0; i < count && reference_names; i++)
+			reference_names[i] = read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i + 16));
+
+		/* the level's tags: their instances and names */
+		for (i = h2_first; i < tag_count; i++)
+		{
+			char text[300];
+			unsigned long group = 0, name_offset;
+			long size;
+
+			if (i == scenario_index)
+				group = 'scnr', snprintf(text, sizeof(text), "h2\\%s", h2_cache_name(build->cache));
+			else if (i == sbsp_index)
+				group = 'sbsp', snprintf(text, sizeof(text), "h2\\%s_bsp", h2_cache_name(build->cache));
+			else if (i == lightmap_index)
+				group = 'bitm', snprintf(text, sizeof(text), "h2\\%s_lightmaps", h2_cache_name(build->cache));
+			else if (i < bitmap_first)
+				group = 'senv', snprintf(text, sizeof(text), "%s", build->shaders[i - shader_first].path);
+			else
+				group = 'bitm', snprintf(text, sizeof(text), "%s", build->bitmaps[i - bitmap_first].path);
+			size = (long)strlen(text) + 1;
+			name_offset = region_alloc(&tags, (unsigned long)size);
+			if (tags.b.failed)
+				break;
+			memcpy(region_at(&tags, name_offset), text, size);
+			{
+				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
+
+				write32(instance, group);
+				write32(instance + 4, group == 'senv' ? 'shdr' : 0xFFFFFFFFUL);
+				write32(instance + 8, 0xFFFFFFFFUL);
+				write32(instance + 12, tag_id(i));
+				write32(instance + 16, tags.link + name_offset);
+				if (reference_names)
+					reference_names[i] = tags.link + name_offset;
+			}
+		}
+
+		/* the scenario: its BSP (patched below), the player's start and
+		weapons, the kit's sky */
+		scenario_root = region_alloc(&tags, 1456);
+		write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * scenario_index + 20), tags.link + scenario_root);
+		{
+			unsigned long bsps = region_block(&tags, scenario_root + 0x5A4, 1, 32);
+			unsigned long starts;
+			unsigned long profiles;
+			long start_count = 0;
+			unsigned long h2_starts = 0;
+			struct h2_cache_tag scenario;
+
+			static unsigned long const null_references[] = { 0x0, 0x10, 0x20, 0x574, 0x584, 0x594 };
+			int r;
+
+			for (r = 0; r < (int)(sizeof(null_references) / sizeof(null_references[0])); r++)
+				region_reference(&tags, scenario_root + null_references[r], 0, 0xFFFFFFFFUL);
+			/* no scripts: an empty script node array (the data array of 19001
+			nodes of 20 bytes the scenario's scripts would be) and its strings */
+			{
+				unsigned long nodes = 19001, size = 0x38 + nodes * 20;
+				unsigned char *syntax = calloc(size, 1);
+				unsigned char *strings = calloc(0x400, 1);
+
+				if (syntax && strings)
+				{
+					memcpy(syntax, "script node", 12);
+					write16(syntax + 0x20, (long)nodes);
+					write16(syntax + 0x22, 20);
+					syntax[0x24] = 1;
+					write32(syntax + 0x28, 0x64407440UL);   /* d@t@ */
+					write16(syntax + 0x32, 0xE373);
+					region_data(&tags, scenario_root + 0x474, syntax, size);
+					region_data(&tags, scenario_root + 0x488, strings, 0x400);
+				}
+				free(syntax);
+				free(strings);
+			}
+			bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
+			region_reference(&tags, bsps + 0x10, 'sbsp', tag_id(sbsp_index));
+			h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario);
+			h2_cache_block(build->cache, scenario.address + 0x100, 0x34, &start_count, &h2_starts);
+			if (start_count > 16)
+				start_count = 16;
+			starts = region_block(&tags, scenario_root + 0x354, start_count ? start_count : 1, 52);
+			for (count = 0; count < (start_count ? start_count : 1) && !tags.b.failed; count++)
+			{
+				unsigned char *o = region_at(&tags, starts + 52 * count);
+
+				if (start_count)
+					memcpy(o, h2_cache_at(build->cache, h2_starts + 0x34 * count, 16), 16);
+				else
+					writef(o + 8, 1.0f);
+			}
+			profiles = region_block(&tags, scenario_root + 0x348, 1, 104);
+			if (!tags.b.failed)
+			{
+				unsigned char *o = region_at(&tags, profiles);
+
+				memcpy(o, "h2_start", 9);
+				writef(o + 0x20, 1.0f);
+				writef(o + 0x24, 1.0f);
+				region_reference(&tags, profiles + 0x28, 'weap', ar != NONE ? read32(region_at(&tags, instances + 32 * ar + 12)) : 0xFFFFFFFFUL);
+				o = region_at(&tags, profiles);
+				write16(o + 0x38, 60);
+				write16(o + 0x3A, 240);
+				region_reference(&tags, profiles + 0x3C, 'weap', pistol != NONE ? read32(region_at(&tags, instances + 32 * pistol + 12)) : 0xFFFFFFFFUL);
+				o = region_at(&tags, profiles);
+				write16(o + 0x4C, 12);
+				write16(o + 0x4E, 48);
+				o[0x50] = 2;
+			}
+		}
+
+		/* shaders and bitmaps */
+		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
+		{
+			unsigned long root = region_alloc(&tags, 836);
+
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), tags.link + root);
+			shader_write(&tags, root, build->shaders[i].bitmap != NONE ? tag_id(bitmap_first + build->shaders[i].bitmap) : 0xFFFFFFFFUL);
+		}
+		for (i = 0; i < build->bitmap_count && !tags.b.failed; i++)
+		{
+			struct bitmap *b = &build->bitmaps[i];
+			unsigned long root = region_alloc(&tags, 108);
+			/* (DXT: compressed; the others swizzled, as Halo 2 has them) */
+			unsigned short flags = b->format >= 14 && b->format <= 16 ? 0x83 : 0x89;
+
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (bitmap_first + i) + 20), tags.link + root);
+			bitmap_write(&tags, root, tag_id(bitmap_first + i), b->width, b->height, b->format, flags,
+				b->mipmaps, b->file_offset, b->size, 0);
+		}
+		/* the lightmaps' bitmap: an image an atlas */
+		{
+			unsigned long root = region_alloc(&tags, 108);
+			unsigned long sequences, data;
+			short a;
+
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * lightmap_index + 20), tags.link + root);
+			write16(region_at(&tags, root + 0x04), 4);   /* light map */
+			sequences = region_block(&tags, root + 0x54, build->atlas_count, 64);
+			data = region_block(&tags, root + 0x60, build->atlas_count, 48);
+			for (a = 0; a < build->atlas_count && !tags.b.failed; a++)
+			{
+				unsigned char *o = region_at(&tags, data + 48 * a);
+
+				write16(region_at(&tags, sequences + 64 * a + 0x20), a);
+				write16(region_at(&tags, sequences + 64 * a + 0x22), 1);
+				o = region_at(&tags, data + 48 * a);
+				write32(o, 'bitm');
+				write16(o + 4, LIGHTMAP_ATLAS);
+				write16(o + 6, LIGHTMAP_ATLAS);
+				write16(o + 8, 1);
+				write16(o + 0xC, 6);        /* r5g6b5 */
+				write16(o + 0xE, 0x89);     /* power of two, swizzled */
+				write16(o + 0x10, LIGHTMAP_ATLAS / 2);
+				write16(o + 0x12, LIGHTMAP_ATLAS / 2);
+				write32(o + 0x18, lightmap_file_offset + (unsigned long)a * LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+				write32(o + 0x1C, LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+				write32(o + 0x20, tag_id(lightmap_index));
+				write32(o + 0x24, 0xFFFFFFFFUL);
+			}
+		}
+		sbsp_instance = instances + XBOX_TAG_INSTANCE_SIZE * sbsp_index;
+	}
+	if (tags.b.failed)
+	{
+		build_fail(build, "out of memory");
+		goto done;
+	}
+
+	/* the structure BSP, linked after the tag data (where it loads) */
+	{
+		struct tag_ids ids;
+
+		while (tags.b.size & 0xFFF)
+			bytes_grow(&tags.b, 1), tags.b.data[tags.b.size - 1] = 0;
+		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size;
+		ids.lightmap_bitmap = tag_id(lightmap_index);
+		ids.first_shader = tag_id(shader_first);
+		ids.sky = 0xFFFFFFFFUL;
+		if (!bsp_write(build, &bsp, &ids))
+			goto done;
+		while (bsp.b.size & 0xFFF)
+			bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
+		result->bsp_bytes = (long)bsp.b.size;
+		result->tag_bytes = (long)tags.b.size;
+		if (tags.b.size + bsp.b.size > XBOX_TAG_CACHE_SIZE)
+		{
+			char text[H2_LEVEL_WHY_SIZE];
+
+			snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags and %lu KB of BSP, %lu KB room)",
+				tags.b.size / 1024, bsp.b.size / 1024, (unsigned long)XBOX_TAG_CACHE_SIZE / 1024);
+			build_fail(build, text);
+			goto done;
+		}
+		/* the sbsp's instance: no address (it is loaded later) */
+		write32(region_at(&tags, sbsp_instance + 20), 0);
+	}
+	while (body.size & 0x7FF)
+		bytes_grow(&body, 1), body.data[body.size - 1] = 0;
+	bsp_file_offset = CACHE_HEADER_SIZE + body.size;
+	if (!bytes_put(&body, bsp.b.data, bsp.b.size))
+	{
+		build_fail(build, "out of memory");
+		goto done;
+	}
+	tag_file_offset = CACHE_HEADER_SIZE + body.size;
+	/* the scenario's BSP: its file range and address */
+	{
+		unsigned long bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
+
+		write32(region_at(&tags, bsps), bsp_file_offset);
+		write32(region_at(&tags, bsps + 4), bsp.b.size);
+		write32(region_at(&tags, bsps + 8), bsp.link);
+	}
+	if (!bytes_put(&body, tags.b.data, tags.b.size))
+	{
+		build_fail(build, "out of memory");
+		goto done;
+	}
+
+	/* the file: the header, then the body as a zlib stream */
+	{
+		unsigned char header[CACHE_HEADER_SIZE];
+		char temporary[600];
+		FILE *out;
+
+		memset(header, 0, sizeof(header));
+		write32(header, 'head');
+		write32(header + 4, 5);
+		write32(header + 8, CACHE_HEADER_SIZE + body.size);
+		write32(header + 0x10, tag_file_offset);
+		write32(header + 0x14, tags.b.size);
+		strncpy((char *)header + 0x20, name, 31);
+		strncpy((char *)header + 0x40, "01.10.12.2276", 31);
+		write16(header + 0x60, 0);   /* campaign */
+		write32(header + 0x64, 0xFFFFFFFFUL);
+		/* (this builder's: whose file it is, h2_level_cache_path) */
+		write32(header + 0x700, 'h2lv');
+		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION);
+		write32(header + 0x7FC, 'foot');
+		snprintf(temporary, sizeof(temporary), "%s.tmp", output_path);
+		out = fopen(temporary, "wb");
+		if (!out || fwrite(header, 1, sizeof(header), out) != sizeof(header) ||
+			!zlib_stored_write(out, body.data, body.size))
+		{
+			if (out)
+				fclose(out);
+			remove(temporary);
+			build_fail(build, "the level's file cannot be written");
+			goto done;
+		}
+		fclose(out);
+		remove(output_path);
+		if (rename(temporary, output_path) != 0)
+		{
+			build_fail(build, "the level's file cannot be put in place");
+			goto done;
+		}
+	}
+	ok = TRUE;
+
+done:
+	result->microseconds = microseconds_now() - started;
+	if (kit_file)
+		fclose(kit_file);
+	free(kit);
+	bytes_free(&body);
+	bytes_free(&tags.b);
+	bytes_free(&bsp.b);
+	if (build->cache)
+		h2_cache_close(build->cache);
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		bytes_free(&build->materials[i].vertices);
+		bytes_free(&build->materials[i].lightmap_vertices);
+		bytes_free(&build->materials[i].triangles);
+		bytes_free(&build->materials[i].clusters);
+		bytes_free(&build->materials[i].bounds);
+	}
+	free(build->materials);
+	for (i = 0; i < build->atlas_count; i++)
+		free(build->atlases[i].rgb);
+	free(build->placed);
+	free(build->bitmaps);
+	free(build->material_shader);
+	free(build->leaf_cluster);
+	free(build);
+	platform_log("h2 level: %s %s in %.1f s: %ld tags (%ld the globals' pack's), BSP %ld KB, tags %ld KB, "
+		"bitmaps %ld KB, lightmaps %ld KB, %ld surfaces, %ld vertices, %ld materials, %ld clusters, %ld instances%s%s",
+		name, ok ? "made" : "not made", result->microseconds / 1e6, result->tag_count, result->kit_tag_count,
+		result->bsp_bytes / 1024, result->tag_bytes / 1024, result->bitmap_bytes / 1024, result->lightmap_bytes / 1024,
+		result->surfaces, result->vertices, result->materials, result->clusters, result->instances,
+		ok ? "" : ": ", ok ? "" : result->why);
+
+	return ok;
+}
+
+H2_ALIGN boolean h2_level_cache_path(
+	char const *maps_directory,
+	char const *name,
+	char *path,
+	long path_size,
+	struct h2_level_build_result *result)
+{
+	unsigned char header[CACHE_HEADER_SIZE];
+	FILE *file;
+	boolean current = FALSE;
+	char source[512];
+	unsigned long source_size = 0;
+
+	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
+	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
+	file = fopen(source, "rb");
+	if (file)
+	{
+		fseek(file, 0, SEEK_END);
+		source_size = (unsigned long)ftell(file);
+		fclose(file);
+	}
+	/* made by this builder from a map of that size */
+	file = fopen(path, "rb");
+	if (file)
+	{
+		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
+			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION &&
+			read32(header + 0x708) == source_size;
+		fclose(file);
+	}
+	if (current)
+	{
+		memset(result, 0, sizeof(*result));
+		return TRUE;
+	}
+	if (!h2_level_build(maps_directory, name, path, result))
+		return FALSE;
+	/* (the source's size, in the header the game reads past) */
+	file = fopen(path, "r+b");
+	if (file)
+	{
+		unsigned char word[4];
+
+		write32(word, source_size);
+		fseek(file, 0x708, SEEK_SET);
+		fwrite(word, 1, 4, file);
+		fclose(file);
+	}
+
+	return TRUE;
+}

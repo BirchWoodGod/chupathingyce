@@ -1,0 +1,76 @@
+/*
+H2_LEVEL.H
+
+A Halo 2 level played by this engine (h2_level.c): the player's own retail
+Xbox Halo 2 map (01a_tutorial.map, with shared.map and
+single_player_shared.map beside it) made, on the player's machine, into a
+cache file of this engine's own kind - its structure BSP's render geometry
+and collision (the instanced geometry's too), its lightmaps, its bitmaps,
+its shaders as environment shaders, a sky - with the player, his weapons
+and the game's globals taken from the player's own Halo campaign map
+(a10.map) by a scene pack (scene_pack.h). The engine then loads that file
+as any map. Nothing of either game is shipped: the file is made from the
+player's files, in t:\h2, and made again when they change.
+*/
+
+#ifndef __H2_LEVEL_H
+#define __H2_LEVEL_H
+
+#include "cseries.h"
+
+/* ---------- constants */
+
+enum
+{
+	H2_LEVEL_WHY_SIZE = 192,
+	/* the builder's version: a file made by another is made again */
+	H2_LEVEL_BUILDER_VERSION = 1,
+};
+
+#define H2_LEVEL_FOLDER "t:\\h2"
+
+/* ---------- structures */
+
+struct h2_level_build_result
+{
+	long tag_count;
+	long kit_tag_count;
+	long bsp_bytes;
+	long tag_bytes;
+	long bitmap_bytes;
+	long lightmap_bytes;
+	long surfaces;
+	long vertices;
+	long materials;
+	long clusters;
+	long instances;
+	long instance_surfaces;
+	unsigned long long microseconds;
+	char why[H2_LEVEL_WHY_SIZE];
+};
+
+/* ---------- prototypes/H2_LEVEL.C */
+
+/* whether maps_directory/name.map is a Halo 2 map (the maps folder's) */
+boolean h2_level_is_halo2_map(
+	char const *maps_directory,
+	char const *name);
+
+/* the cache file made from it, path (path_size bytes) its place: made if it
+is not there or is of another map or builder; FALSE (and why) if it cannot
+be */
+boolean h2_level_cache_path(
+	char const *maps_directory,
+	char const *name,
+	char *path,
+	long path_size,
+	struct h2_level_build_result *result);
+
+/* made, whatever is there (tools and tests) */
+boolean h2_level_build(
+	char const *maps_directory,
+	char const *name,
+	char const *output_path,
+	struct h2_level_build_result *result);
+
+#endif

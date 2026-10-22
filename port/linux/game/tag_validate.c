@@ -1667,6 +1667,16 @@ range, and nothing more trusted: a tag header whose scenario is none, every
 tag of a group the schema knows, none a scenario, structure bsp or globals.
 The map's check (its globals: the structure bsps' loads go on from them) is
 kept as it was */
+/* (port) whether a pack may hold the game's globals: a Halo 2 level's
+(h2_level.c, whose map is checked whole again once it is made) */
+static boolean tag_validate_pack_globals_allowed;
+
+void tag_validate_pack_allow_globals(
+	boolean allowed)
+{
+	tag_validate_pack_globals_allowed = allowed;
+}
+
 static boolean validate_pack_tags_in(
 	void *tag_header,
 	long size,
@@ -1708,7 +1718,7 @@ static boolean validate_pack_tags_in(
 
 		validation.tag_index = header->instances[absolute_index].tag_index;
 		if (!group || !group->definition || group_tag == 'scnr' || group_tag == STRUCTURE_BSP_GROUP_TAG ||
-			group_tag == 'matg')
+			(group_tag == 'matg' && !tag_validate_pack_globals_allowed))
 		{
 			tag_validate_refuse(&validation, "has a tag of the group '%s', which a pack may not have",
 				tag_to_text(group_tag, text));

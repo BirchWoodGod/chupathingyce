@@ -338,6 +338,11 @@ pixels and samples at file_offset..file_offset + file_size of the pack's
 file range: FALSE if they cannot be used (a pack has no scenario, structure
 bsp or globals, and every tag's group has a schema). The map's own check is
 kept as it was; corrections (if not NULL) says how many were made */
+/* (port) whether the packs checked from now may hold the game's globals
+(a Halo 2 level's, h2_level.c) */
+void tag_validate_pack_allow_globals(
+	boolean allowed);
+
 boolean tag_validate_pack_tags(
 	void *tag_header,
 	long size,

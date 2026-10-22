@@ -1,0 +1,129 @@
+/*
+H2_CACHE.H
+
+A retail Xbox Halo 2 cache file (version 8), read for the game: its header,
+its tag index and names, its tags' data and its structure BSP's, and the
+resources it keeps in itself or in the shared maps (shared.map,
+single_player_shared.map, mainmenu.map) beside it. Read only, every count,
+offset and address checked against what was read: the file is anyone's.
+
+Layouts: the halo2-decomp project (~/github/vitaprojects/halo2/halo2-decomp,
+include/halo2/cache_layout.h, docs/CACHE-MAPS.md and docs/TAGS-OBJECTS.md:
+the header, the index, the tag entries, the structure descriptors and the
+resource selectors), and for the structure BSP's blocks the layouts checked
+against the owner's 01a_tutorial.map (h2_level.c says which).
+*/
+
+#ifndef __H2_CACHE_H
+#define __H2_CACHE_H
+
+#include "cseries.h"
+
+/* ---------- constants */
+
+enum
+{
+	H2_CACHE_HEADER_SIZE = 0x800,
+	H2_CACHE_VERSION = 8,
+	/* the address the tag index is read to (every retail map's) */
+	H2_CACHE_BASE_ADDRESS = 0x80061000UL,
+	H2_CACHE_NAME_SIZE = 256,
+	H2_CACHE_WHY_SIZE = 160,
+};
+
+/* ---------- structures */
+
+struct h2_cache;
+
+struct h2_cache_tag
+{
+	unsigned long group_tag;
+	unsigned long handle;
+	unsigned long address;
+	unsigned long size;
+};
+
+/* ---------- prototypes/H2_CACHE.C */
+
+/* whether the file at path begins as a Halo 2 Xbox cache does */
+boolean h2_cache_file_is_halo2(
+	char const *path);
+
+/* maps_directory/name.map opened, its index and tag data read; NULL and
+why if not */
+struct h2_cache *h2_cache_open(
+	char const *maps_directory,
+	char const *name,
+	char *why,
+	long why_size);
+
+void h2_cache_close(
+	struct h2_cache *cache);
+
+/* its name and its scenario's path, as its header says */
+char const *h2_cache_name(
+	struct h2_cache const *cache);
+char const *h2_cache_scenario_path(
+	struct h2_cache const *cache);
+
+long h2_cache_tag_count(
+	struct h2_cache const *cache);
+boolean h2_cache_tag_get(
+	struct h2_cache const *cache,
+	long index,
+	struct h2_cache_tag *tag);
+/* a tag's name, or "" */
+char const *h2_cache_tag_name(
+	struct h2_cache const *cache,
+	long index);
+/* the tag a salted handle names (NONE: none) */
+long h2_cache_tag_from_handle(
+	struct h2_cache const *cache,
+	unsigned long handle);
+/* the scenario's tag */
+long h2_cache_scenario_tag(
+	struct h2_cache const *cache);
+
+/* size bytes at an address of the tag data (or of the structure BSP
+loaded by h2_cache_structure_load), or NULL if they are not all there */
+void const *h2_cache_at(
+	struct h2_cache const *cache,
+	unsigned long address,
+	unsigned long size);
+/* a tag block at address: its count and elements, every element of
+element_size bytes there (FALSE: not) */
+boolean h2_cache_block(
+	struct h2_cache const *cache,
+	unsigned long address,
+	unsigned long element_size,
+	long *count,
+	unsigned long *elements);
+/* a tag reference at address: the tag it names (NONE: none or not one) */
+long h2_cache_reference(
+	struct h2_cache const *cache,
+	unsigned long address);
+unsigned long h2_cache_read32(
+	struct h2_cache const *cache,
+	unsigned long address);
+
+/* the scenario's structure BSPs: how many; one loaded (its block read),
+its structure BSP tag's address and its lightmap tag's (0: none) */
+long h2_cache_structure_count(
+	struct h2_cache const *cache);
+boolean h2_cache_structure_load(
+	struct h2_cache *cache,
+	long index,
+	unsigned long *structure_bsp,
+	unsigned long *lightmap,
+	char *why,
+	long why_size);
+
+/* an encoded resource reference's size bytes (the top two bits pick the
+map: this one, mainmenu, shared, single player shared) read to out */
+boolean h2_cache_resource_read(
+	struct h2_cache *cache,
+	unsigned long reference,
+	void *out,
+	unsigned long size);
+
+#endif

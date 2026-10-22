@@ -191,6 +191,9 @@ struct scene_pack_recipe
 	} keeps[SCENE_PACK_MAXIMUM_KEEPS];
 	/* (a blocks line) Forge's building blocks made into it */
 	boolean blocks;
+	/* (a globals line: a Halo 2 level's pack, h2_level.c) the game's globals
+	may be one of its tags */
+	boolean globals;
 };
 
 /* what a pack file's header says, once checked (scene_pack_open) */
