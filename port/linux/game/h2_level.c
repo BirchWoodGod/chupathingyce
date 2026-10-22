@@ -150,6 +150,10 @@ struct shader
 	boolean alpha_tested;
 	short blend;
 	boolean rendered;
+	/* (schi) its map scrolled: seconds a repeat along u and v, 0 still */
+	float scroll_u, scroll_v;
+	/* (a sky's) a map of its with alpha (a cloud layer's mask), or NONE */
+	long alpha_bitmap;
 	char path[256];
 };
 
@@ -611,7 +615,7 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 	/* a 2D image whose pixels are there, in a format this engine draws */
 	if (read16(image + 0xA) != 0 || !b->size || b->reference == 0xFFFFFFFFUL || b->size > 16 * 1024 * 1024 ||
 		b->width == 0 || b->height == 0 || b->width > 4096 || b->height > 4096 ||
-		!(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 0 || b->format == 1 ||
+		!(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 0 || b->format == 1 || b->format == 22 ||
 			b->format == 2 || b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ||
 			b->format == 10 || b->format == 11))
 	{
@@ -657,6 +661,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	memset(s, 0, sizeof(*s));
 	s->h2_tag = tag;
 	s->bitmap = NONE;
+	s->alpha_bitmap = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 	/* (shad: the runtime properties at 0x0C, 0x50 each, their diffuse map
@@ -692,6 +697,13 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 				if (first == NONE)
 					first = bitmap;
+				{
+					long b = bitmap_for(build, bitmap);
+					unsigned short f = build->bitmaps[b].format;
+
+					if (s->alpha_bitmap == NONE && (f == 11 || f == 15 || f == 16))
+						s->alpha_bitmap = b;
+				}
 				if (!strcmp(tag_short_name(name), own))
 					diffuse = bitmap;
 			}
@@ -716,6 +728,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		s->bitmap = bitmap_for(build, diffuse);
 		s->group = 'schi';
 		s->blend = 0 | 0x100;
+		s->scroll_u = 23.0f;
+		s->scroll_v = 37.0f;
 		/* (its map is a fade, white: sea green, its alpha kept) */
 		if (s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
 		{
@@ -1857,7 +1871,8 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 
 /* a transparent shader (shader_transparent_chicago) of one map, blended
 over what is behind it as blend says (FramebufferBlendFunction) */
-H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, short blend)
+H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, short blend,
+	float scroll_u, float scroll_v)
 {
 	unsigned long maps;
 	unsigned char *o;
@@ -1882,6 +1897,17 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 	writef(o + 0xC8, 1.0f);
 	writef(o + 0xD0, 1.0f);
 	region_reference(r, maps + 0x6C, 'bitm', bitmap_id);
+	/* (scrolled: u and v slid (wave function 6) a repeat each period) */
+	if (scroll_u > 0.0f)
+	{
+		write16(o + 0xA6, 6);
+		writef(o + 0xA8, scroll_u);
+	}
+	if (scroll_v > 0.0f)
+	{
+		write16(o + 0xB6, 6);
+		writef(o + 0xB8, scroll_v);
+	}
 }
 
 /* a bitmap tag of one 2D image whose pixels are in the cache file */
@@ -1966,6 +1992,26 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	matrix[10] = 0.5f * (bounds[2] + bounds[3]);
 	matrix[11] = 0.0f;
 	matrix[12] = getenv("HALO_H2_SKY_SCALE") ? (float)atof(getenv("HALO_H2_SKY_SCALE")) : 0.2f;
+	/* (its lowest point at the water's height, or the level's floor: the
+	dome is never drawn below the sea, which writes no depth) */
+	{
+		long compression_count, waters_count;
+		unsigned long model_compression, waters;
+		float bottom = 0.0f, floor_height = bounds[4];
+		unsigned char const *p;
+
+		if (h2_cache_block(cache, model.address + H2_RENDER_MODEL_COMPRESSION, 0x38, &compression_count,
+				&model_compression) && compression_count > 0 && (p = h2_cache_at(cache, model_compression + 0x10, 4)) != NULL)
+		{
+			memcpy(&bottom, p, 4);
+		}
+		if (h2_cache_block(cache, build->sbsp + 0x214, 0xAC, &waters_count, &waters) && waters_count > 0 &&
+			(p = h2_cache_at(cache, waters + 0x84, 4)) != NULL)
+		{
+			memcpy(&floor_height, p, 4);
+		}
+		matrix[11] = floor_height - matrix[12] * bottom;
+	}
 	saved_shaders = build->material_shader;
 	saved_count = build->material_count;
 	build->material_shader = shaders;
@@ -2024,6 +2070,14 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 				shader->blend = 3 | 0x100;
 			else if (format == 11 || format == 15 || format == 16)
 				shader->blend = 0 | 0x100;
+			else if (shader->alpha_bitmap != NONE)
+			{
+				/* (a cloud layer: its mask, which has the alpha, drawn
+				blended, drifting) */
+				shader->bitmap = shader->alpha_bitmap;
+				shader->blend = 0 | 0x100;
+				shader->scroll_u = 600.0f;
+			}
 			else
 			{
 				section_free(&s);
@@ -2092,7 +2146,8 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 		/* (its own geometry is a grid about the camera, drawn where the
 		camera is: here a plane at its height (0x84), over the level and
 		300 further each way, 24 by 24 quads) */
-		enum { GRID = 24 };
+		enum { GRID = 32 };
+		long grid = getenv("HALO_H2_WATER_GRID") ? atol(getenv("HALO_H2_WATER_GRID")) : GRID;
 		struct section s;
 		struct section_part part;
 		short shader = shader_for(build, h2_cache_reference(cache, waters + 0xAC * i));
@@ -2101,7 +2156,7 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 		long saved_count = build->material_count;
 		unsigned char const *height_at = h2_cache_at(cache, waters + 0xAC * i + 0x84, 4);
 		float height, up[3] = { 0.0f, 0.0f, 1.0f }, x_axis[3] = { 1.0f, 0.0f, 0.0f }, y_axis[3] = { 0.0f, 1.0f, 0.0f };
-		float x0 = bounds[0] - 300.0f, x1 = bounds[1] + 300.0f, y0 = bounds[2] - 300.0f, y1 = bounds[3] + 300.0f;
+		float x0 = bounds[0] - 600.0f, x1 = bounds[1] + 600.0f, y0 = bounds[2] - 600.0f, y1 = bounds[3] + 600.0f;
 		long u, v, n = 0;
 
 		if (getenv("HALO_H2_DEBUG"))
@@ -2118,38 +2173,39 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 		if (getenv("HALO_H2_DEBUG"))
 			fprintf(stderr, "h2 level: water %ld: at %.2f\n", i, height);
 		memset(&s, 0, sizeof(s));
-		s.vertex_count = (GRID + 1) * (GRID + 1);
+		s.vertex_count = (grid + 1) * (grid + 1);
 		s.positions = malloc(s.vertex_count * 12);
 		s.coordinates = malloc(s.vertex_count * 8);
 		s.packed = malloc(s.vertex_count * 12);
-		s.index_count = GRID * GRID * 6;
+		s.index_count = grid * grid * 6;
 		s.indices = malloc(s.index_count * 2);
 		if (!s.positions || !s.coordinates || !s.packed || !s.indices)
 		{
 			section_free(&s);
 			continue;
 		}
-		for (v = 0; v <= GRID; v++)
+		for (v = 0; v <= grid; v++)
 		{
-			for (u = 0; u <= GRID; u++, n++)
+			for (u = 0; u <= grid; u++, n++)
 			{
-				s.positions[3 * n] = x0 + (x1 - x0) * u / GRID;
-				s.positions[3 * n + 1] = y0 + (y1 - y0) * v / GRID;
+				s.positions[3 * n] = x0 + (x1 - x0) * u / grid;
+				s.positions[3 * n + 1] = y0 + (y1 - y0) * v / grid;
 				s.positions[3 * n + 2] = height;
-				s.coordinates[2 * n] = s.positions[3 * n] / 40.0f;
-				s.coordinates[2 * n + 1] = s.positions[3 * n + 1] / 40.0f;
+				/* (its ripple map, a repeat each 12 units) */
+				s.coordinates[2 * n] = s.positions[3 * n] / 12.0f;
+				s.coordinates[2 * n + 1] = s.positions[3 * n + 1] / 12.0f;
 				s.packed[3 * n] = pack_vector(up);
 				s.packed[3 * n + 1] = pack_vector(x_axis);
 				s.packed[3 * n + 2] = pack_vector(y_axis);
 			}
 		}
 		n = 0;
-		for (v = 0; v < GRID; v++)
+		for (v = 0; v < grid; v++)
 		{
-			for (u = 0; u < GRID; u++)
+			for (u = 0; u < grid; u++)
 			{
-				unsigned short a = (unsigned short)(v * (GRID + 1) + u), b = (unsigned short)(a + 1);
-				unsigned short c = (unsigned short)(a + GRID + 1), d = (unsigned short)(c + 1);
+				unsigned short a = (unsigned short)(v * (grid + 1) + u), b = (unsigned short)(a + 1);
+				unsigned short c = (unsigned short)(a + grid + 1), d = (unsigned short)(c + 1);
 
 				s.indices[n++] = a; s.indices[n++] = b; s.indices[n++] = d;
 				s.indices[n++] = a; s.indices[n++] = d; s.indices[n++] = c;
@@ -2269,7 +2325,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	}
 
 	/* the sky, in the largest cluster (the outdoors) */
-	if (!build->result->why[0] && !getenv("HALO_H2_NO_SKY"))
+	if (!build->result->why[0])
 	{
 		unsigned char const *b = h2_cache_at(cache, build->sbsp + 0x34, 24);
 		float bounds[6];
@@ -2277,13 +2333,13 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		if (b)
 		{
 			memcpy(bounds, b, sizeof(bounds));
-			long before = build->ce_material_count;
-
-			sky_add(build, sky_cluster, bounds);
+			if (!getenv("HALO_H2_NO_SKY"))
+			{
+				sky_add(build, sky_cluster, bounds);
+				build->own_sky = TRUE;
+			}
 			if (!getenv("HALO_H2_NO_WATER"))
 				water_add(build, sky_cluster, bounds);
-			build->own_sky = TRUE;
-			(void)before;
 		}
 	}
 
@@ -2922,6 +2978,37 @@ H2_ALIGN boolean h2_level_build(
 				}
 			}
 			b->mipmaps = 0;
+			/* (a V8U8 ripple map, which this engine does not draw: the sea's
+			colour shaded by its slopes, A8R8G8B8) */
+			if (b->format == 22 && got >= (unsigned long)b->width * b->height * 2)
+			{
+				unsigned long k, n = (unsigned long)b->width * b->height;
+				unsigned char *argb = malloc(n * 4);
+
+				if (argb)
+				{
+					for (k = 0; k < n; k++)
+					{
+						float du = (float)(signed char)p[2 * k] / 127.0f, dv = (float)(signed char)p[2 * k + 1] / 127.0f;
+						float shade = 0.82f + 0.30f * du + 0.18f * dv;
+						float glint = du + dv > 0.9f ? (du + dv - 0.9f) * 0.8f : 0.0f;
+						int c;
+						static float const sea[3] = { 108.0f, 84.0f, 32.0f };   /* B, G, R */
+
+						for (c = 0; c < 3; c++)
+						{
+							float value = sea[c] * shade + 255.0f * glint;
+
+							argb[4 * k + c] = (unsigned char)(value < 0.0f ? 0 : value > 255.0f ? 255 : value);
+						}
+						argb[4 * k + 3] = 235;
+					}
+					free(p);
+					p = argb;
+					got = n * 4;
+					b->format = 11;
+				}
+			}
 			if (!(b->format >= 14 && b->format <= 16))
 			{
 				unsigned long bpp = b->format == 10 || b->format == 11 ? 4 : b->format == 3 || b->format == 6 ||
@@ -3357,7 +3444,8 @@ H2_ALIGN boolean h2_level_build(
 
 			if (build->shaders[i].group == 'schi')
 			{
-				transparent_shader_write(&tags, root, bitmap, build->shaders[i].blend);
+				transparent_shader_write(&tags, root, bitmap, build->shaders[i].blend,
+					build->shaders[i].scroll_u, build->shaders[i].scroll_v);
 				continue;
 			}
 			shader_write(&tags, root, bitmap);
