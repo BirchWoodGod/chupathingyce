@@ -104,6 +104,17 @@ struct h2_cache
 	struct h2_cache *shared[H2_RESOURCE_FILES];
 	boolean shared_tried[H2_RESOURCE_FILES];
 	FILE *textures;
+	unsigned char *touched;     /* (HALO_H2_DEBUG: the chunks read, a byte each) */
+	/* (MCC: the decompressed file read lazily - its header, its chunks'
+	table; segments of whole chunks inflated when first touched, kept for
+	the cache's life so what h2_cache_at gave stays) */
+	unsigned char header_bytes[H2_MCC_HEADER_SIZE];
+	unsigned long chunk_count;
+	unsigned long *chunk_sizes, *chunk_offsets;
+	struct mcc_segment { unsigned long start, size; unsigned char *data; } *segments;
+	unsigned long index_offset;
+	long segment_count, segment_capacity;
+	unsigned char *compressed;  /* a chunk's compressed bytes, read */
 };
 
 /* ---------- private code */
@@ -266,56 +277,202 @@ failed:
 H2_ALIGN static struct h2_cache *mcc_open(char const *maps_directory, char const *name, boolean shared_maps,
 	char *why, long why_size);
 
+/* chunk k inflated into out (H2_MCC_CHUNK_SIZE bytes at most), how many */
+H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned long k, unsigned char *out, unsigned long room)
+{
+	unsigned long csize = cache->chunk_sizes[k];
+	z_stream stream;
+	int status;
+	unsigned long done;
+
+	if (csize < 2 || csize > H2_MCC_CHUNK_SIZE * 2 || !file_read_at(cache->files[0], cache->chunk_offsets[k], cache->compressed, csize))
+		return 0;
+	memset(&stream, 0, sizeof(stream));
+	if (inflateInit2(&stream, -15) != Z_OK)
+		return 0;
+	stream.next_in = cache->compressed + 2;
+	stream.avail_in = (uInt)(csize - 2);
+	stream.next_out = out;
+	stream.avail_out = (uInt)room;
+	status = inflate(&stream, Z_FINISH);
+	done = stream.total_out;
+	inflateEnd(&stream);
+	return status == Z_STREAM_END || status == Z_BUF_ERROR ? done : 0;
+}
+
+/* size bytes of the decompressed file at offset, where they lie in a
+segment (made now - whole chunks - if none holds them); NULL if not */
+H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long offset, unsigned long size)
+{
+	long i;
+	unsigned long start, end, at;
+	struct mcc_segment *segment;
+
+	if (offset > cache->whole_size || size > cache->whole_size - offset)
+		return NULL;
+	for (i = cache->segment_count - 1; i >= 0; i--)
+	{
+		segment = &cache->segments[i];
+		if (offset >= segment->start && offset + size <= segment->start + segment->size)
+			return segment->data + (offset - segment->start);
+	}
+	/* (whole chunks: the header its own piece before them) */
+	start = offset < H2_MCC_HEADER_SIZE ? 0 :
+		H2_MCC_HEADER_SIZE + (offset - H2_MCC_HEADER_SIZE) / H2_MCC_CHUNK_SIZE * H2_MCC_CHUNK_SIZE;
+	end = offset + (size ? size : 1);
+	end = end <= H2_MCC_HEADER_SIZE ? H2_MCC_HEADER_SIZE :
+		H2_MCC_HEADER_SIZE + (end - H2_MCC_HEADER_SIZE + H2_MCC_CHUNK_SIZE - 1) / H2_MCC_CHUNK_SIZE * H2_MCC_CHUNK_SIZE;
+	if (end > cache->whole_size)
+		end = cache->whole_size;
+	if (cache->segment_count >= cache->segment_capacity)
+	{
+		long grown_capacity = cache->segment_capacity ? cache->segment_capacity * 2 : 64;
+		struct mcc_segment *grown = realloc(cache->segments, grown_capacity * sizeof(*grown));
+
+		if (!grown)
+			return NULL;
+		cache->segments = grown;
+		cache->segment_capacity = grown_capacity;
+	}
+	segment = &cache->segments[cache->segment_count];
+	segment->start = start;
+	segment->size = end - start;
+	segment->data = malloc(segment->size ? segment->size : 1);
+	if (!segment->data)
+		return NULL;
+	for (at = start; at < end; )
+	{
+		if (at < H2_MCC_HEADER_SIZE)
+		{
+			unsigned long n = (end < H2_MCC_HEADER_SIZE ? end : H2_MCC_HEADER_SIZE) - at;
+
+			memcpy(segment->data + (at - start), cache->header_bytes + at, n);
+			at += n;
+		}
+		else
+		{
+			unsigned long k = (at - H2_MCC_HEADER_SIZE) / H2_MCC_CHUNK_SIZE;
+			unsigned long room = end - at < H2_MCC_CHUNK_SIZE ? end - at : H2_MCC_CHUNK_SIZE;
+			long j;
+			boolean copied = FALSE;
+
+			/* (a chunk another segment holds whole: copied, not inflated again) */
+			for (j = 0; j < cache->segment_count && !copied; j++)
+			{
+				struct mcc_segment const *other = &cache->segments[j];
+
+				if (at >= other->start && at + room <= other->start + other->size)
+				{
+					memcpy(segment->data + (at - start), other->data + (at - other->start), room);
+					copied = TRUE;
+				}
+			}
+			if (!copied && (k >= cache->chunk_count || mcc_inflate_chunk(cache, k, segment->data + (at - start), room) != room))
+			{
+				free(segment->data);
+				return NULL;
+			}
+			if (cache->touched)
+				cache->touched[k] = 1;
+			at += room;
+		}
+	}
+	cache->segment_count++;
+	return segment->data + (offset - start);
+}
+
 H2_ALIGN static boolean mcc_load(struct h2_cache *cache, boolean shared_maps, char *why, long why_size)
 {
-	unsigned char *d;
-	unsigned long n, index_offset, mask, name_count, name_data, name_bytes, name_offsets, tags, count, i;
+	unsigned char *p;
+	unsigned long n, index_offset, mask, name_count, name_data, name_bytes, name_offsets, tags, count, i, table;
 
 	cache->mcc = TRUE;
-	cache->whole = mcc_decompress(cache->files[0], cache->file_sizes[0], &cache->whole_size);
-	if (!cache->whole)
+	if (!file_read_at(cache->files[0], 0, cache->header_bytes, H2_MCC_HEADER_SIZE))
+	{
+		why_set(why, why_size, "its header cannot be read");
+		return FALSE;
+	}
+	n = cache->whole_size = read_le32(cache->header_bytes + 8);
+	table = read_le32(cache->header_bytes + 0x310);
+	cache->chunk_count = read_le32(cache->header_bytes + 0x314);
+	if (n < H2_MCC_HEADER_SIZE || n > H2_MCC_MAXIMUM_BYTES || table > cache->file_sizes[0] ||
+		cache->chunk_count > cache->file_sizes[0] / 8 || cache->chunk_count * 8 > cache->file_sizes[0] - table)
 	{
 		why_set(why, why_size, "its compressed data cannot be read");
 		return FALSE;
 	}
-	d = cache->whole;
-	n = cache->whole_size;
-	memcpy(cache->name, d + 0xB0, sizeof(cache->name) - 1);
-	memcpy(cache->scenario, d + 0xD0, sizeof(cache->scenario) - 1);
-	index_offset = read_le32(d + 0x10);
-	mask = read_le32(d + 0x2D0);
-	name_count = read_le32(d + 0x20);
-	name_data = read_le32(d + 0x24);
-	name_bytes = read_le32(d + 0x28);
-	name_offsets = read_le32(d + 0x2C);
+	cache->chunk_sizes = malloc((cache->chunk_count + 1) * sizeof(unsigned long));
+	cache->chunk_offsets = malloc((cache->chunk_count + 1) * sizeof(unsigned long));
+	cache->compressed = malloc(H2_MCC_CHUNK_SIZE * 2);
+	if (!cache->chunk_sizes || !cache->chunk_offsets || !cache->compressed)
+	{
+		why_set(why, why_size, "out of memory");
+		return FALSE;
+	}
+	for (i = 0; i < cache->chunk_count; i++)
+	{
+		unsigned char entry[8];
+
+		if (!file_read_at(cache->files[0], table + 8 * i, entry, 8))
+		{
+			why_set(why, why_size, "its compressed data cannot be read");
+			return FALSE;
+		}
+		cache->chunk_sizes[i] = read_le32(entry);
+		cache->chunk_offsets[i] = read_le32(entry + 4);
+		if (cache->chunk_offsets[i] > cache->file_sizes[0] || cache->chunk_sizes[i] > cache->file_sizes[0] - cache->chunk_offsets[i])
+		{
+			why_set(why, why_size, "its compressed data cannot be read");
+			return FALSE;
+		}
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		cache->touched = calloc(n / H2_MCC_CHUNK_SIZE + 2, 1);
+	p = cache->header_bytes;
+	memcpy(cache->name, p + 0xB0, sizeof(cache->name) - 1);
+	memcpy(cache->scenario, p + 0xD0, sizeof(cache->scenario) - 1);
+	index_offset = read_le32(p + 0x10);
+	mask = read_le32(p + 0x2D0);
+	name_count = read_le32(p + 0x20);
+	name_data = read_le32(p + 0x24);
+	name_bytes = read_le32(p + 0x28);
+	name_offsets = read_le32(p + 0x2C);
 	if (index_offset > n || n - index_offset < 32 || name_count > H2_MAXIMUM_TAGS || name_data > n ||
 		name_bytes > n - name_data || name_offsets > n || name_count * 4 > n - name_offsets)
 	{
 		why_set(why, why_size, "its header's sizes are not the file's");
 		return FALSE;
 	}
-	cache->index = d + index_offset;
-	cache->index_size = n - index_offset;
-	cache->tag_data = d;
+	cache->index_offset = index_offset;
 	cache->tag_data_size = n;
 	cache->tag_data_address = mask - index_offset;
 	cache->names = malloc(name_bytes + 1);
 	cache->name_offsets = malloc((name_count ? name_count : 1) * sizeof(unsigned long));
-	if (!cache->names || !cache->name_offsets)
+	if (!cache->names || !cache->name_offsets || !(p = mcc_bytes(cache, name_data, name_bytes)))
 	{
 		why_set(why, why_size, "out of memory");
 		return FALSE;
 	}
-	memcpy(cache->names, d + name_data, name_bytes);
+	memcpy(cache->names, p, name_bytes);
 	cache->names[name_bytes] = 0;
 	cache->names_size = name_bytes;
+	if (!(p = mcc_bytes(cache, name_offsets, name_count * 4)))
+	{
+		why_set(why, why_size, "its names cannot be read");
+		return FALSE;
+	}
 	for (i = 0; i < name_count; i++)
-		cache->name_offsets[i] = read_le32(d + name_offsets + 4 * i);
-	tags = read_le32(cache->index + 8);
-	cache->scenario_handle = read_le32(cache->index + 12);
-	count = read_le32(cache->index + 0x18);
-	if (read_le32(cache->index + 0x1C) != H2_TAGS_SIGNATURE || count > H2_MAXIMUM_TAGS || count != name_count ||
-		tags > cache->index_size || count * 16 > cache->index_size - tags)
+		cache->name_offsets[i] = read_le32(p + 4 * i);
+	if (!(p = mcc_bytes(cache, index_offset, 0x20)))
+	{
+		why_set(why, why_size, "its tag index cannot be read");
+		return FALSE;
+	}
+	tags = read_le32(p + 8);
+	cache->scenario_handle = read_le32(p + 12);
+	count = read_le32(p + 0x18);
+	if (read_le32(p + 0x1C) != H2_TAGS_SIGNATURE || count > H2_MAXIMUM_TAGS || count != name_count ||
+		tags > n - index_offset || count * 16 > n - index_offset - tags)
 	{
 		why_set(why, why_size, "its tag index is damaged");
 		return FALSE;
@@ -506,12 +663,30 @@ H2_ALIGN void h2_cache_close(
 		if (cache->files[i])
 			fclose(cache->files[i]);
 	}
+	if (cache->touched)
+	{
+		unsigned long k, touched = 0, chunks = cache->whole_size / H2_MCC_CHUNK_SIZE + 1;
+
+		for (k = 0; k < chunks; k++)
+			touched += cache->touched[k];
+		fprintf(stderr, "h2 cache: %s: %lu of %lu chunks of 256 KB read\n", cache->name, touched, chunks);
+		free(cache->touched);
+	}
+	for (i = 0; i < cache->segment_count; i++)
+		free(cache->segments[i].data);
+	free(cache->segments);
+	free(cache->chunk_sizes);
+	free(cache->chunk_offsets);
+	free(cache->compressed);
 	if (cache->whole)
 		free(cache->whole);
 	else
 	{
-		free(cache->index);
-		free(cache->tag_data);
+		if (!cache->mcc)
+		{
+			free(cache->index);
+			free(cache->tag_data);
+		}
 	}
 	for (i = 0; i < H2_RESOURCE_FILES; i++)
 	{
@@ -553,7 +728,11 @@ H2_ALIGN boolean h2_cache_tag_get(
 
 	if (index < 0 || index >= cache->tag_count)
 		return FALSE;
-	entry = cache->index + (cache->tags_address - H2_CACHE_BASE_ADDRESS) + 16 * index;
+	entry = cache->mcc ?
+		mcc_bytes((struct h2_cache *)cache, cache->index_offset + (cache->tags_address - H2_CACHE_BASE_ADDRESS) + 16 * index, 16) :
+		cache->index + (cache->tags_address - H2_CACHE_BASE_ADDRESS) + 16 * index;
+	if (!entry)
+		return FALSE;
 	tag->group_tag = read_le32(entry);
 	tag->handle = read_le32(entry + 4);
 	tag->address = read_le32(entry + 8);
@@ -620,10 +799,27 @@ H2_ALIGN void const *h2_cache_at(
 		return cache->bsp + (address - cache->bsp_address);
 	}
 	/* (MCC's base, its mask less the index's offset, may be below zero -
-the shared map's mask is 0: the difference taken modulo 2^32) */
-	if ((cache->mcc || address >= cache->tag_data_address) && address - cache->tag_data_address <= cache->tag_data_size &&
+the shared map's mask is 0: the difference taken modulo 2^32; its bytes
+inflated as they are first wanted) */
+	if (cache->mcc && address - cache->tag_data_address <= cache->tag_data_size &&
 		size <= cache->tag_data_size - (address - cache->tag_data_address))
 	{
+		void const *p = mcc_bytes((struct h2_cache *)cache, address - cache->tag_data_address, size);
+
+		if (p)
+			return p;
+	}
+	if (!cache->mcc && address >= cache->tag_data_address && address - cache->tag_data_address <= cache->tag_data_size &&
+		size <= cache->tag_data_size - (address - cache->tag_data_address))
+	{
+		if (cache->touched)
+		{
+			unsigned long first = (address - cache->tag_data_address) / H2_MCC_CHUNK_SIZE;
+			unsigned long last = (address - cache->tag_data_address + (size ? size - 1 : 0)) / H2_MCC_CHUNK_SIZE;
+
+			for (; first <= last; first++)
+				((struct h2_cache *)cache)->touched[first] = 1;
+		}
 		return cache->tag_data + (address - cache->tag_data_address);
 	}
 	if (address >= H2_CACHE_BASE_ADDRESS && address - H2_CACHE_BASE_ADDRESS <= cache->index_size &&
@@ -816,9 +1012,20 @@ H2_ALIGN boolean h2_cache_resource_read(
 			source = cache->shared[selector] = mcc_open(cache->directory,
 				selector == 2 ? "shared" : "single_player_shared", FALSE, NULL, 0);
 		}
-		if (!source || !source->whole || offset > source->whole_size || size > source->whole_size - offset)
-			return FALSE;
-		memcpy(out, source->whole + offset, size);
+		{
+			unsigned char const *p = source ? mcc_bytes(source, offset, size) : NULL;
+
+			if (!p)
+				return FALSE;
+			memcpy(out, p, size);
+		}
+		if (source->touched)
+		{
+			unsigned long first = offset / H2_MCC_CHUNK_SIZE, last = (offset + (size ? size - 1 : 0)) / H2_MCC_CHUNK_SIZE;
+
+			for (; first <= last; first++)
+				source->touched[first] = 1;
+		}
 		return TRUE;
 	}
 	file = resource_file(cache, selector);
