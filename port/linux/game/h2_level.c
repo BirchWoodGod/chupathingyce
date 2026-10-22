@@ -37,7 +37,7 @@ against the owner's 01a_tutorial.map; the cache itself: h2_cache.c):
 A lightmap texel's colour is its palette's entry, its channels in 0..1:
 halo2-decomp src/bitmap.c h2_bitmap_lightmap_rgb (the retail XBE's scale
 there is 1/255); the scale the environment shaders give it on top is the
-lightmap scale below (HALO_H2_LIGHTMAP_SCALE).
+lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 16: lightmaps_begin).
 */
 
 /* ---------- headers */
@@ -212,6 +212,16 @@ struct build
 	long cluster_count;
 	short *leaf_cluster;
 	long leaf_count;
+
+	/* the instanced geometry: each instance's definition and matrix
+	(forward, left, up, position, scale), each definition's scenery (its
+	collision model's and scenery's index among them, NONE: none) */
+	long instance_count;
+	struct instance { short definition; float matrix[13]; } *instances;
+	long definition_count;
+	unsigned long definitions;
+	short *definition_scenery;
+	short scenery_count;
 };
 
 /* ---------- private code: buffers */
@@ -627,7 +637,14 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 	long bitmap_tag;
 	struct h2_cache_tag t;
 
-	build->lightmap_scale = scale ? (float)atof(scale) : 2.0f;
+	/* (Halo 2's lightmap passes, shaders\shader_passes\lightmap\lightmap_tex
+	and its kin in the map: their register combiners, decoded, scale the
+	lightmap's colour by two at several stages on its way to the base map's
+	multiply; this engine's environment shader does base times lightmap.
+	16 matches the frames by eye (8 is too dark, 50 saturates); the exact
+	chain is not yet read stage by stage. The soft knee keeps the bright
+	in 8 bits, where Halo 2's combiners had headroom) */
+	build->lightmap_scale = scale ? (float)atof(scale) : 16.0f;
 	if (!build->lightmap ||
 		!h2_cache_block(build->cache, build->lightmap + 0x80, 0x68, &count, &group) || count < 1)
 	{
@@ -791,9 +808,14 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 
 					for (k = 0; k < 3; k++)
 					{
-						float value = (float)c[2 - k] * build->lightmap_scale;
+						/* the palette's colour times the scale, a soft knee from
+						0.75 up so that the brightest keep their shape in 8 bits
+						where Halo 2's combiners had headroom */
+						float value = (float)c[2 - k] / 255.0f * build->lightmap_scale;
 
-						out[k] = (unsigned char)(value > 255.0f ? 255 : value);
+						if (value > 0.75f)
+							value = 0.75f + 0.25f * (1.0f - expf(-(value - 0.75f) * 4.0f));
+						out[k] = (unsigned char)(value * 255.0f + 0.5f);
 					}
 				}
 			}
@@ -1100,7 +1122,8 @@ H2_ALIGN static void region_reference(struct region *r, unsigned long field, uns
 
 /* this engine's collision BSP (ModelCollisionGeometryBSP, 0x60 bytes) at
 field from Halo 2's at h2 (0x40 bytes) */
-H2_ALIGN static boolean collision_convert(struct build *build, struct region *r, unsigned long field, unsigned long h2)
+H2_ALIGN static boolean collision_convert(struct build *build, struct region *r, unsigned long field, unsigned long h2,
+	short material)
 {
 	struct h2_cache *cache = build->cache;
 	long counts[8];
@@ -1173,7 +1196,7 @@ H2_ALIGN static boolean collision_convert(struct build *build, struct region *r,
 		write32(o + 4, INDEX16(read16(s + 2)));
 		o[8] = s[4] & 0x0F;
 		o[9] = s[5] == 0xFF ? 0xFF : s[5];
-		write16(o + 10, read16(s + 6));
+		write16(o + 10, material != NONE ? material : read16(s + 6));
 	}
 	for (i = 0; i < counts[6]; i++)
 	{
@@ -1285,7 +1308,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 	/* the collision BSP */
 	field = region_block(r, root + 0xB0, 1, 0x60);
-	if (r->b.failed || !collision_convert(build, r, field, h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4)))
+	if (r->b.failed || !collision_convert(build, r, field, h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4), NONE))
 		return build_fail(build, "its collision BSP is damaged"), FALSE;
 	{
 		long node_count = (long)read32(region_at(r, field));
@@ -1755,6 +1778,49 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	{
 		definition_count = instance_count = 0;
 	}
+	build->instances = calloc(instance_count + 1, sizeof(*build->instances));
+	build->definition_count = definition_count;
+	build->definitions = definitions;
+	build->definition_scenery = malloc((definition_count + 1) * sizeof(short));
+	if (build->definition_scenery)
+	{
+		/* a scenery for each definition with a collision BSP, the most
+		placed first, as many as a scenario's scenery palette holds (100):
+		the rest (the least placed) have no collision */
+		long *uses = calloc(definition_count + 1, sizeof(long));
+
+		for (i = 0; i < definition_count; i++)
+			build->definition_scenery[i] = NONE;
+		for (i = 0; uses && i < instance_count; i++)
+		{
+			short d = read16(h2_cache_at(cache, instances + H2_INSTANCE_SIZE * i + 0x34, 2));
+
+			if (d >= 0 && d < definition_count)
+				uses[d]++;
+		}
+		while (uses && build->scenery_count < 100)
+		{
+			long best = NONE;
+
+			for (i = 0; i < definition_count; i++)
+			{
+				long nodes;
+				unsigned long elements_unused;
+
+				if (build->definition_scenery[i] == NONE && uses[i] > 0 &&
+					(best == NONE || uses[i] > uses[best]) &&
+					h2_cache_block(cache, definitions + H2_INSTANCE_DEFINITION_SIZE * i + 0x70, 8, &nodes, &elements_unused) &&
+					nodes > 0)
+				{
+					best = i;
+				}
+			}
+			if (best == NONE)
+				break;
+			build->definition_scenery[best] = build->scenery_count++;
+		}
+		free(uses);
+	}
 	definition_sections = calloc(definition_count + 1, sizeof(*definition_sections));
 	definition_read = calloc(definition_count + 1, sizeof(*definition_read));
 	for (i = 0; i < instance_count && definition_sections && definition_read && !build->result->why[0]; i++)
@@ -1831,6 +1897,14 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		}
 		geometry_add(build, s, cluster, matrix, page);
 		build->result->instances++;
+		/* (and its collision: a scenery of its definition's collision model) */
+		if (build->instances)
+		{
+			struct instance *instance_out = &build->instances[build->instance_count++];
+
+			instance_out->definition = definition;
+			memcpy(instance_out->matrix, matrix, sizeof(matrix));
+		}
 	}
 	for (i = 0; i < definition_count && definition_sections; i++)
 		section_free(&definition_sections[i]);
@@ -1850,7 +1924,8 @@ static char const h2_kit_recipe[] =
 	"globals\n"
 	"tag matg globals\\globals\n"
 	"tag weap weapons\\assault rifle\\assault rifle\n"
-	"tag weap weapons\\pistol\\pistol\n";
+	"tag weap weapons\\pistol\\pistol\n"
+	"tag sky  sky\\space\\space\n";
 
 /* the pack's pointers (moved to where it was loaded, from to from + size)
 moved to link, the tags' walk by their layouts (tag_relocate.h) */
@@ -2134,6 +2209,8 @@ H2_ALIGN boolean h2_level_build(
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
 	long h2_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
+	long collision_first, scenery_first;
+	long sky = NONE;
 	unsigned long lightmap_file_offset;
 	unsigned long scenario_root, sbsp_instance;
 	boolean ok = FALSE;
@@ -2224,7 +2301,9 @@ H2_ALIGN boolean h2_level_build(
 	lightmap_index = h2_first + 2;
 	shader_first = h2_first + 3;
 	bitmap_first = shader_first + build->shader_count;
-	tag_count = bitmap_first + build->bitmap_count;
+	collision_first = bitmap_first + build->bitmap_count;
+	scenery_first = collision_first + build->scenery_count;
+	tag_count = scenery_first + build->scenery_count;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -2237,6 +2316,7 @@ H2_ALIGN boolean h2_level_build(
 
 		/* the kit: its file offsets after this file's header, its tags first
 		in the table, linked where it lies in the tag data */
+		sky = scene_pack_find(kit, 'sky ', "sky\\space\\space");
 		ar = scene_pack_find(kit, 'weap', "weapons\\assault rifle\\assault rifle");
 		pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
 		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
@@ -2280,8 +2360,12 @@ H2_ALIGN boolean h2_level_build(
 				group = 'bitm', snprintf(text, sizeof(text), "h2\\%s_lightmaps", h2_cache_name(build->cache));
 			else if (i < bitmap_first)
 				group = 'senv', snprintf(text, sizeof(text), "%s", build->shaders[i - shader_first].path);
-			else
+			else if (i < collision_first)
 				group = 'bitm', snprintf(text, sizeof(text), "%s", build->bitmaps[i - bitmap_first].path);
+			else if (i < scenery_first)
+				group = 'coll', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - collision_first);
+			else
+				group = 'scen', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - scenery_first);
 			size = (long)strlen(text) + 1;
 			name_offset = region_alloc(&tags, (unsigned long)size);
 			if (tags.b.failed)
@@ -2291,7 +2375,7 @@ H2_ALIGN boolean h2_level_build(
 				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 
 				write32(instance, group);
-				write32(instance + 4, group == 'senv' ? 'shdr' : 0xFFFFFFFFUL);
+				write32(instance + 4, group == 'senv' ? 'shdr' : group == 'scen' ? 'obje' : 0xFFFFFFFFUL);
 				write32(instance + 8, 0xFFFFFFFFUL);
 				write32(instance + 12, tag_id(i));
 				write32(instance + 16, tags.link + name_offset);
@@ -2374,6 +2458,150 @@ H2_ALIGN boolean h2_level_build(
 			}
 		}
 
+		/* the sky (the player's Halo map's), the instanced geometry's
+		sceneries and where each instance is */
+		if (sky != NONE)
+		{
+			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
+
+			if (!tags.b.failed)
+				region_reference(&tags, skies, 'sky ', read32(region_at(&tags, instances + 32 * sky + 12)));
+		}
+		if (build->scenery_count)
+		{
+			unsigned long palette = region_block(&tags, scenario_root + 0x21C, build->scenery_count, 48);
+			long placed = 0;
+			unsigned long placements;
+
+			for (i = 0; i < build->scenery_count && !tags.b.failed; i++)
+				region_reference(&tags, palette + 48 * i, 'scen', tag_id(scenery_first + i));
+			for (i = 0; i < build->instance_count; i++)
+			{
+				short d = build->instances[i].definition;
+
+				if (d >= 0 && d < build->definition_count && build->definition_scenery[d] != NONE)
+					placed++;
+			}
+			placements = region_block(&tags, scenario_root + 0x210, placed, 72);
+			for (i = 0, count = 0; i < build->instance_count && !tags.b.failed; i++)
+			{
+				struct instance const *instance = &build->instances[i];
+				float const *f = instance->matrix, *l = instance->matrix + 3;
+				unsigned char *o;
+				float yaw, pitch, roll, left0[3], up0[3];
+
+				if (instance->definition < 0 || instance->definition >= build->definition_count ||
+					build->definition_scenery[instance->definition] == NONE)
+				{
+					continue;
+				}
+				o = region_at(&tags, placements + 72 * count++);
+				write16(o, build->definition_scenery[instance->definition]);
+				write16(o + 2, -1);
+				write16(o + 6, -1);
+				writef(o + 8, instance->matrix[9]);
+				writef(o + 12, instance->matrix[10]);
+				writef(o + 16, instance->matrix[11]);
+				/* its forward, left, up as yaw, pitch, roll */
+				yaw = atan2f(f[1], f[0]);
+				pitch = asinf(f[2] > 1.0f ? 1.0f : f[2] < -1.0f ? -1.0f : f[2]);
+				left0[0] = -sinf(yaw); left0[1] = cosf(yaw); left0[2] = 0.0f;
+				up0[0] = f[1] * left0[2] - f[2] * left0[1];
+				up0[1] = f[2] * left0[0] - f[0] * left0[2];
+				up0[2] = f[0] * left0[1] - f[1] * left0[0];
+				roll = atan2f(l[0] * up0[0] + l[1] * up0[1] + l[2] * up0[2], l[0] * left0[0] + l[1] * left0[1] + l[2] * left0[2]);
+				writef(o + 0x14, yaw);
+				writef(o + 0x18, pitch);
+				writef(o + 0x1C, roll);
+				write16(o + 0x20, 1);
+				o[0x24] = 0xFF;
+			}
+		}
+
+		/* the instanced geometry's collision models and sceneries */
+		for (i = 0; i < build->definition_count && !tags.b.failed; i++)
+		{
+			short n = build->definition_scenery[i];
+			unsigned long definition = build->definitions + H2_INSTANCE_DEFINITION_SIZE * i;
+			unsigned long root, field, nodes;
+			float radius = 0.0f;
+			long vertex_count, materials, k;
+			unsigned long vertices, h2_materials;
+			static unsigned long const collision_nulls[] = { 0x70, 0x84, 0x98, 0xA8, 0xBC, 0x188, 0x198, 0x1A8 };
+			static unsigned long const scenery_nulls[] = { 0x28, 0x38, 0x80, 0x90, 0xA0 };
+
+			if (n == NONE)
+				continue;
+			/* its size */
+			if (h2_cache_block(build->cache, definition + 0xA8, 16, &vertex_count, &vertices))
+			{
+				for (k = 0; k < vertex_count; k++)
+				{
+					float const *v = h2_cache_at(build->cache, vertices + 16 * k, 12);
+					float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+
+					if (d > radius)
+						radius = d;
+				}
+			}
+			/* the collision model: one node, region and permutation, its BSP
+			Halo 2's, its materials the structure's */
+			root = region_alloc(&tags, 664);
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (collision_first + n) + 20), tags.link + root);
+			for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
+				region_reference(&tags, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
+			writef(region_at(&tags, root + 0x08), 1.0f);
+			/* (one material: its surfaces are all of it) */
+			materials = 1;
+			(void)h2_materials;
+			field = region_block(&tags, root + 0x234, materials, 72);
+			for (k = 0; k < materials && !tags.b.failed; k++)
+			{
+				unsigned char *o = region_at(&tags, field + 72 * k);
+
+				memcpy(o, "default", 8);
+				write16(o + 0x24, 7);
+				writef(o + 0x2C, 1.0f);
+				writef(o + 0x3C, 1.0f);
+			}
+			field = region_block(&tags, root + 0x240, 1, 84);
+			if (tags.b.failed)
+				break;
+			memcpy(region_at(&tags, field), "default", 8);
+			region_reference(&tags, field + 0x38, 0, 0xFFFFFFFFUL);
+			{
+				unsigned long permutation = region_block(&tags, field + 0x48, 1, 32);
+
+				if (!tags.b.failed)
+					memcpy(region_at(&tags, permutation), "__base", 7);
+			}
+			nodes = region_block(&tags, root + 0x28C, 1, 64);
+			if (tags.b.failed)
+				break;
+			memcpy(region_at(&tags, nodes), "frame", 6);
+			write16(region_at(&tags, nodes + 0x20), 0);
+			write16(region_at(&tags, nodes + 0x22), -1);
+			write16(region_at(&tags, nodes + 0x24), -1);
+			write16(region_at(&tags, nodes + 0x26), -1);
+			field = region_block(&tags, nodes + 0x34, 1, 0x60);
+			if (tags.b.failed || !collision_convert(build, &tags, field, definition + 0x70, 0))
+			{
+				build_fail(build, "an instance's collision BSP is damaged");
+				break;
+			}
+			/* the scenery: no model (its look is the structure's), that collision */
+			root = region_alloc(&tags, 508);
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (scenery_first + n) + 20), tags.link + root);
+			for (k = 0; k < (long)(sizeof(scenery_nulls) / sizeof(scenery_nulls[0])); k++)
+				region_reference(&tags, root + scenery_nulls[k], 0, 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0x70, 'coll', tag_id(collision_first + n));
+			write16(region_at(&tags, root), 6);   /* scenery */
+			writef(region_at(&tags, root + 4), radius + 0.1f);
+			writef(region_at(&tags, root + 0x104), radius + 0.1f);
+			write16(region_at(&tags, root + 0x13C), -1);
+			write16(region_at(&tags, root + 0x13E), -1);
+		}
+
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
 		{
@@ -2441,7 +2669,7 @@ H2_ALIGN boolean h2_level_build(
 		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size;
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
-		ids.sky = 0xFFFFFFFFUL;
+		ids.sky = sky != NONE ? 0 : 0xFFFFFFFFUL;
 		if (!bsp_write(build, &bsp, &ids))
 			goto done;
 		while (bsp.b.size & 0xFFF)
@@ -2549,6 +2777,8 @@ done:
 	free(build->bitmaps);
 	free(build->material_shader);
 	free(build->leaf_cluster);
+	free(build->instances);
+	free(build->definition_scenery);
 	free(build);
 	platform_log("h2 level: %s %s in %.1f s: %ld tags (%ld the globals' pack's), BSP %ld KB, tags %ld KB, "
 		"bitmaps %ld KB, lightmaps %ld KB, %ld surfaces, %ld vertices, %ld materials, %ld clusters, %ld instances%s%s",
