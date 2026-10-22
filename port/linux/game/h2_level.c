@@ -469,6 +469,9 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		return FALSE;
 	reference = read32(g + 0x28);
 	size = read32(g + 0x2C);
+	/* (a shared map's tag's raw data is in that map) */
+	if (h2_cache_is_mcc(cache) && reference != 0xFFFFFFFFUL && !(reference >> 30))
+		reference |= (unsigned long)h2_cache_address_source(cache, geometry) << 30;
 	section_size = read32(g + 0x30);
 	if (!size || reference == 0xFFFFFFFFUL || size > H2_SECTION_MAXIMUM_BYTES || section_size > size ||
 		!h2_cache_block(cache, geometry + 0x38, 16, &resource_count, &resources))
@@ -3015,11 +3018,17 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	if (build->object_count >= 99 || !h2_cache_tag_get(cache, tag, &t) ||
 		!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
 	{
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: object %s: no model tag\n", tag != NONE ? h2_cache_tag_name(cache, tag) : "(none)");
 		return NONE;
 	}
 	model = model_from_render_model(build, h2_cache_reference(cache, model_tag.address));
 	if (model == NONE)
+	{
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: object %s: no model drawn\n", h2_cache_tag_name(cache, tag));
 		return NONE;
+	}
 	grown = realloc(build->objects, (build->object_count + 1) * sizeof(*grown));
 	if (!grown)
 		return NONE;

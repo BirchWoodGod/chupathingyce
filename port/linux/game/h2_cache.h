@@ -126,6 +126,13 @@ boolean h2_cache_resource_read(
 	void *out,
 	unsigned long size);
 
+/* (MCC) which file the data at an address is in: 0 the map, 2 shared.map,
+3 single_player_shared.map - a resource reference of its with no file
+(selector 0) is that file's */
+short h2_cache_address_source(
+	struct h2_cache const *cache,
+	unsigned long address);
+
 /* whether it is MCC's (PC) Halo 2 map rather than the Xbox's */
 boolean h2_cache_is_mcc(
 	struct h2_cache const *cache);

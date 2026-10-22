@@ -619,7 +619,9 @@ H2_ALIGN void const *h2_cache_at(
 	{
 		return cache->bsp + (address - cache->bsp_address);
 	}
-	if (address >= cache->tag_data_address && address - cache->tag_data_address <= cache->tag_data_size &&
+	/* (MCC's base, its mask less the index's offset, may be below zero -
+the shared map's mask is 0: the difference taken modulo 2^32) */
+	if ((cache->mcc || address >= cache->tag_data_address) && address - cache->tag_data_address <= cache->tag_data_size &&
 		size <= cache->tag_data_size - (address - cache->tag_data_address))
 	{
 		return cache->tag_data + (address - cache->tag_data_address);
@@ -940,4 +942,20 @@ H2_ALIGN void *h2_cache_texture_read(
 		*out_size = done;
 		return out;
 	}
+}
+
+H2_ALIGN short h2_cache_address_source(
+	struct h2_cache const *cache,
+	unsigned long address)
+{
+	short i;
+
+	if (!cache->mcc || address - cache->tag_data_address < cache->tag_data_size)
+		return 0;
+	for (i = 1; i < H2_RESOURCE_FILES; i++)
+	{
+		if (cache->shared[i] && address - cache->shared[i]->tag_data_address < cache->shared[i]->tag_data_size)
+			return i;
+	}
+	return 0;
 }
