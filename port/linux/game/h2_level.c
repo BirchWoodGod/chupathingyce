@@ -170,6 +170,7 @@ struct bitmap
 	unsigned short tint;        /* (water's) its colours this one, R5G6B5; 0 none */
 	unsigned char alpha;        /* (water's) its alpha this one; 0 its own */
 	short type;                 /* 0 2D, 2 cube */
+	unsigned short ce_flags;    /* (made ones) the bitmap's flags, 0 as made */
 	unsigned char *pixels;      /* (made here, not Halo 2's: written as they are) */
 	unsigned long pixels_size;
 };
@@ -205,7 +206,8 @@ struct build
 
 	long material_count;        /* the H2 BSP's materials */
 	boolean own_sky;            /* the sky made from the level's geometry */
-	long water_ripple_bitmap, water_reflection_bitmap;   /* (water_maps: index + 1, 0 not yet) */
+	long water_ripple_bitmap, water_reflection_bitmap;
+	boolean water_ce;           /* (the sea is this engine's water shader) */   /* (water_maps: index + 1, 0 not yet) */
 	short *material_shader;     /* each one's shader, or NONE */
 	struct shader shaders[MAXIMUM_SHADERS];
 	long shader_count;
@@ -763,6 +765,44 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 		*reflection = build->water_reflection_bitmap - 1;
 		return;
 	}
+	/* (a test: another water's ripple map and cube, their pixels as a
+	cache file has them - HALO_H2_WATER_TEST_DIR/ripple.raw (P8 bump, 256,
+	8 mips) and cube.raw (DXT1 cube, 64, 6 mips)) */
+	if (getenv("HALO_H2_WATER_TEST_DIR"))
+	{
+		char path[512];
+		FILE *file;
+		unsigned char *data;
+		long size;
+		int which;
+
+		for (which = 0; which < 2; which++)
+		{
+			snprintf(path, sizeof(path), "%s/%s", getenv("HALO_H2_WATER_TEST_DIR"), which ? "cube.raw" : "ripple.raw");
+			file = fopen(path, "rb");
+			if (!file)
+				continue;
+			fseek(file, 0, SEEK_END);
+			size = ftell(file);
+			fseek(file, 0, SEEK_SET);
+			data = malloc(size);
+			if (data && fread(data, 1, size, file) == (size_t)size)
+			{
+				long index = which ? bitmap_made(build, "h2\\bitmaps\\water reflection", 64, 64, 14, 6, 2, data, size) :
+					bitmap_made(build, "h2\\bitmaps\\water ripples", 256, 256, 17, 8, 0, data, size);
+
+				if (index != NONE)
+					build->bitmaps[index].ce_flags = which ? 0x83 : 0x8D;
+				*(which ? reflection : ripple) = index;
+			}
+			else
+				free(data);
+			fclose(file);
+		}
+		build->water_ripple_bitmap = *ripple + 1;
+		build->water_reflection_bitmap = *reflection + 1;
+		return;
+	}
 	/* the ripples */
 	{
 		long count, i, definitions_count;
@@ -896,18 +936,15 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 					/* (the sea's reflection is the sky seen in green-blue
 					water: tinted so, B G R) */
 					{
-						/* (as this engine's own sea reflections (b30's) are:
-						dark teal, the sky's brightest parts its highlights -
-						the sky's light to the 2.2, tinted) */
-						static float const sea_tint[3] = { 0.62f, 0.52f, 0.26f };
+						/* (the sky a third, the rest the sea's own colour - as
+						the Halo 3 Zanzibar's reflection, which works; B G R) */
+						static float const sea[3] = { 0.30f, 0.24f, 0.06f };
+						static float const tint[3] = { 0.84f, 0.86f, 0.62f };
+						float share = getenv("HALO_H2_WATER_SKY_SHARE") ? (float)atof(getenv("HALO_H2_WATER_SKY_SHARE")) : 0.35f;
 
 						for (k = 0; k < 3; k++)
-						{
-							float light = powf(c[k] / 255.0f, 2.2f);
-
-							linear[4 * (y * FACE + x) + k] = (unsigned char)(255.0f * (0.10f * sea_tint[k] + 0.95f * light *
-								sea_tint[k] / 0.62f > 1.0f ? 1.0f : 0.10f * sea_tint[k] + 0.95f * light * sea_tint[k] / 0.62f));
-						}
+							linear[4 * (y * FACE + x) + k] = (unsigned char)((sea[k] + (c[k] / 255.0f * tint[k] - sea[k]) * share) *
+								255.0f);
 					}
 					linear[4 * (y * FACE + x) + 3] = 255;
 				}
@@ -1022,6 +1059,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			water_maps(build, t.address, &s->ripple_bitmap, &s->reflection_bitmap);
 			s->bitmap = s->ripple_bitmap;
 			s->group = 'swat';
+			build->water_ce = TRUE;
 		}
 	}
 	else if (strstr(template_name, "\\water\\") && diffuse != NONE)
@@ -1925,6 +1963,14 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				writef(o + 0x5C, 1.0f);
 				writef(o + 0x74, 0.5f); writef(o + 0x78, 1.0f); writef(o + 0x7C, 1.0f); writef(o + 0x80, 1.0f);
 				writef(o + 0x8C, -1.0f);
+				/* (water: its plane, which this engine's water reflects about -
+				coplanar, flags bit 0: the sea is flat, up, at its centroid) */
+				if (build->shaders[m->shader].group == 'swat')
+				{
+					write16(o + 0x12, 1);
+					writef(o + 0x9C, 0.0f); writef(o + 0xA0, 0.0f); writef(o + 0xA4, 1.0f);
+					writef(o + 0xA8, m->vertex_count ? (float)(m->centroid[2] / m->vertex_count) : 0.0f);
+				}
 				write16(o + 0xAC, -1);
 				write16(o + 0xB0, 1);   /* environment, compressed */
 				write32(o + 0xB4, m->vertex_count);
@@ -2215,19 +2261,19 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x22), 0x13);   /* material: water */
 	write16(region_at(r, root + 0x24), 7);      /* shader type: transparent water */
-	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) : 0);
+	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) : 1 << 2);
 	region_reference(r, root + 0x4C, 'bitm', 0xFFFFFFFFUL);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
 	o = region_at(r, root);
 	/* (looking down: dim, the sea's blue-green; along it: bright, white) */
-	writef(o + 0x6C, getenv("HALO_H2_WATER_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_WATER_PERPENDICULAR")) : 0.1f);
+	writef(o + 0x6C, getenv("HALO_H2_WATER_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_WATER_PERPENDICULAR")) : 0.55f);
 	writef(o + 0x70, 0.30f); writef(o + 0x74, 0.51f); writef(o + 0x78, 0.49f);
-	writef(o + 0x7C, 1.0f);
+	writef(o + 0x7C, getenv("HALO_H2_WATER_PARALLEL") ? (float)atof(getenv("HALO_H2_WATER_PARALLEL")) : 1.0f);
 	writef(o + 0x80, 1.0f); writef(o + 0x84, 1.0f); writef(o + 0x88, 1.0f);
 	writef(o + 0xBC, 4.712389f);   /* ripple animation angle */
 	writef(o + 0xC0, 0.03f);       /* its velocity */
-	writef(o + 0xC4, getenv("HALO_H2_WATER_RIPPLE_SCALE") ? (float)atof(getenv("HALO_H2_WATER_RIPPLE_SCALE")) : 50.0f);
+	writef(o + 0xC4, getenv("HALO_H2_WATER_RIPPLE_SCALE") ? (float)atof(getenv("HALO_H2_WATER_RIPPLE_SCALE")) : 16.0f);
 	write16(o + 0xD8, 4);          /* ripple mipmap levels */
 	writef(o + 0xDC, 0.9f);
 	writef(o + 0xE0, 0.6f);
@@ -2568,12 +2614,21 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 				s.positions[3 * n] = x0 + (x1 - x0) * u / grid;
 				s.positions[3 * n + 1] = y0 + (y1 - y0) * v / grid;
 				s.positions[3 * n + 2] = height;
-				/* (its ripple map, a repeat each 12 units) */
-				s.coordinates[2 * n] = s.positions[3 * n] / 12.0f;
-				s.coordinates[2 * n + 1] = s.positions[3 * n + 1] / 12.0f;
+				/* (the scrolling ripple map: a repeat each 12 units; this
+				engine's water: one unit each 400, its ripple scale the
+				repeats) */
+				{
+					float unit = build->water_ce ? (getenv("HALO_H2_WATER_UV") ? (float)atof(getenv("HALO_H2_WATER_UV")) : 400.0f) :
+						12.0f;
+
+					s.coordinates[2 * n] = s.positions[3 * n] / unit;
+					s.coordinates[2 * n + 1] = s.positions[3 * n + 1] / unit;
+				}
 				s.packed[3 * n] = pack_vector(up);
-				s.packed[3 * n + 1] = pack_vector(x_axis);
-				s.packed[3 * n + 2] = pack_vector(y_axis);
+				/* (normal up, binormal +y, tangent +x: as this engine's water
+				reads its frame) */
+				s.packed[3 * n + 1] = pack_vector(y_axis);
+				s.packed[3 * n + 2] = pack_vector(x_axis);
 			}
 		}
 		n = 0;
@@ -3851,7 +3906,7 @@ H2_ALIGN boolean h2_level_build(
 			struct bitmap *b = &build->bitmaps[i];
 			unsigned long root = region_alloc(&tags, 108);
 			/* (DXT: compressed; the others swizzled, as Halo 2 has them) */
-			unsigned short flags = b->format >= 14 && b->format <= 16 ? 0x83 : 0x89;
+			unsigned short flags = b->ce_flags ? b->ce_flags : b->format >= 14 && b->format <= 16 ? 0x83 : 0x89;
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (bitmap_first + i) + 20), tags.link + root);
 			bitmap_write(&tags, root, tag_id(bitmap_first + i), b->width, b->height, b->format, flags,
