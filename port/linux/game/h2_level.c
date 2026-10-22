@@ -213,6 +213,7 @@ struct build
 	struct placed_page { long page, palette; short atlas; long x, y, w, h; } *placed;
 	long placed_count, placed_capacity;
 	float lightmap_scale;
+	long lightmap_shift;
 
 	long cluster_count;
 	short *leaf_cluster;
@@ -240,8 +241,10 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 		unsigned long capacity = b->capacity ? b->capacity : 4096;
 		unsigned char *data;
 
+		/* (doubling while small, a quarter more once big: a build's
+		buffers stay near their size) */
 		while (capacity < b->size + size)
-			capacity *= 2;
+			capacity = capacity < 4 * 1024 * 1024 ? capacity * 2 : capacity + capacity / 4;
 		data = realloc(b->data, capacity);
 		if (!data)
 		{
@@ -666,6 +669,9 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 	times the base map with the output mapped times two: 4 for a surface
 	facing its light) */
 	build->lightmap_scale = scale ? (float)atof(scale) : 4.0f;
+	build->lightmap_shift = getenv("HALO_H2_LIGHTMAP_SHIFT") ? atol(getenv("HALO_H2_LIGHTMAP_SHIFT")) : 1;
+	if (build->lightmap_shift < 0 || build->lightmap_shift > 3)
+		build->lightmap_shift = 1;
 	if (!build->lightmap ||
 		!h2_cache_block(build->cache, build->lightmap + 0x80, 0x68, &count, &group) || count < 1)
 	{
@@ -803,45 +809,67 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		free(indices);
 		return page_neutral(build);
 	}
-	a = atlas_place(build, w, h, &x, &y);
-	if (a == NONE)
 	{
-		free(indices);
-		return page_neutral(build);
-	}
-	{
+		/* the page at 1 / 2^shift of its size (HALO_H2_LIGHTMAP_SHIFT, 1 by
+		default: a quarter of the texels, what the Vita's texture memory
+		holds), each texel the average of the light of the square it covers */
+		long shift = build->lightmap_shift;
+		long sw = w >> shift, sh = h >> shift;
 		long m = w < h ? w : h;
-		long tx, ty, u, v;
+		long u, v;
+		float *light;
 
+		if (sw < 1)
+			sw = 1;
+		if (sh < 1)
+			sh = 1;
+		light = calloc((unsigned long)sw * sh * 3, sizeof(float));
+		a = light ? atlas_place(build, sw, sh, &x, &y) : NONE;
+		if (a == NONE)
+		{
+			free(light);
+			free(indices);
+			return page_neutral(build);
+		}
 		for (v = 0; v < h; v++)
 		{
 			for (u = 0; u < w; u++)
 			{
 				/* the Xbox's swizzle: square tiles of the smaller side, each in
 				Morton order (x in the even bits), laid out one after another */
-				tx = u / m;
-				ty = v / m;
+				unsigned long index = (unsigned long)(u / m + (v / m) * (w / m)) * m * m + morton(u % m, v % m);
+				unsigned char const *c = colors + 4 * indices[index];
+				float *out = light + 3 * ((v >> shift) * sw + (u >> shift));
+				int k;
+
+				for (k = 0; k < 3; k++)
+					out[k] += (float)c[2 - k] / 255.0f;
+			}
+		}
+		for (v = 0; v < sh; v++)
+		{
+			for (u = 0; u < sw; u++)
+			{
+				unsigned char *out = build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x + u);
+				int k;
+
+				for (k = 0; k < 3; k++)
 				{
-					unsigned long index = (unsigned long)(tx + ty * (w / m)) * m * m + morton(u % m, v % m);
-					unsigned char const *c = colors + 4 * indices[index];
-					unsigned char *out = build->atlases[a].rgb + 3 * ((y + v) * LIGHTMAP_ATLAS + x + u);
-					int k;
+					/* Halo 2's light: the palette's colour times the scale;
+					this engine's lightmap pass squares its texel (white is
+					white, 0.11 comes out 0.012: measured), so the texel is
+					its square root */
+					float value = light[3 * (v * sw + u) + k] / (float)(1 << (2 * shift)) * build->lightmap_scale;
 
-					for (k = 0; k < 3; k++)
-					{
-						/* Halo 2's light: the palette's colour times the scale;
-						this engine's lightmap pass squares its texel (white is
-						white, 0.11 comes out 0.012: measured), so the texel is
-						its square root */
-						float value = (float)c[2 - k] / 255.0f * build->lightmap_scale;
-
-						if (value > 1.0f)
-							value = 1.0f;
-						out[k] = (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
-					}
+					if (value > 1.0f)
+						value = 1.0f;
+					out[k] = (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
 				}
 			}
 		}
+		free(light);
+		w = sw;
+		h = sh;
 	}
 	free(indices);
 	if (build->placed_count >= build->placed_capacity)
@@ -1442,6 +1470,11 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 					break;
 				memcpy(region_at(r, data), m->vertices.data, m->vertices.size);
 				memcpy(region_at(r, data + m->vertices.size), m->lightmap_vertices.data, m->lightmap_vertices.size);
+				/* (the material's own copies are not needed again) */
+				free(m->vertices.data);
+				free(m->lightmap_vertices.data);
+				m->vertices.data = m->lightmap_vertices.data = NULL;
+				m->vertices.capacity = m->lightmap_vertices.capacity = 0;
 				o = region_at(r, materials + 256 * (n - i));
 				write32(o + 0xB8, m->vertices.size);
 				write32(o + 0xEC, m->vertices.size + m->lightmap_vertices.size);
@@ -2199,42 +2232,92 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 
 /* ---------- private code: the file */
 
-/* a zlib stream of stored blocks (the port's zlib only inflates: the maps
-it reads are compressed, this one need not be) */
-H2_ALIGN static boolean zlib_stored_write(FILE *file, unsigned char const *data, unsigned long size)
+/* the file after its header, written as it is made: a zlib stream of
+stored blocks (the port's zlib only inflates), never all in memory */
+struct stream
 {
-	unsigned long a = 1, b = 0, offset = 0, i;
-	unsigned char head[2] = { 0x78, 0x01 };
-	unsigned char tail[4];
+	FILE *file;
+	unsigned char block[0xFFFF];
+	unsigned long fill;
+	unsigned long a, b;      /* Adler-32 */
+	unsigned long total;
+	boolean failed;
+};
 
-	if (fwrite(head, 1, 2, file) != 2)
-		return FALSE;
-	do
-	{
-		unsigned long n = size - offset > 0xFFFF ? 0xFFFF : size - offset;
-		unsigned char block[5];
+H2_ALIGN static boolean stream_flush(struct stream *s, boolean last)
+{
+	unsigned char head[5];
 
-		block[0] = offset + n >= size ? 1 : 0;
-		block[1] = (unsigned char)n;
-		block[2] = (unsigned char)(n >> 8);
-		block[3] = (unsigned char)~n;
-		block[4] = (unsigned char)(~n >> 8);
-		if (fwrite(block, 1, 5, file) != 5 || (n && fwrite(data + offset, 1, n, file) != n))
-			return FALSE;
-		offset += n;
-	} while (offset < size);
-	for (i = 0; i < size; i++)
-	{
-		a = (a + data[i]) % 65521;
-		b = (b + a) % 65521;
-	}
-	tail[0] = (unsigned char)(b >> 8);
-	tail[1] = (unsigned char)b;
-	tail[2] = (unsigned char)(a >> 8);
-	tail[3] = (unsigned char)a;
-
-	return fwrite(tail, 1, 4, file) == 4;
+	head[0] = last ? 1 : 0;
+	head[1] = (unsigned char)s->fill;
+	head[2] = (unsigned char)(s->fill >> 8);
+	head[3] = (unsigned char)~s->fill;
+	head[4] = (unsigned char)(~s->fill >> 8);
+	if (fwrite(head, 1, 5, s->file) != 5 || (s->fill && fwrite(s->block, 1, s->fill, s->file) != s->fill))
+		s->failed = TRUE;
+	s->fill = 0;
+	return !s->failed;
 }
+
+H2_ALIGN static void stream_put(struct stream *s, void const *data, unsigned long size)
+{
+	unsigned char const *p = data;
+
+	while (size && !s->failed)
+	{
+		unsigned long n = sizeof(s->block) - s->fill;
+		unsigned long i;
+
+		if (n > size)
+			n = size;
+		for (i = 0; i < n; i++)
+		{
+			s->a = (s->a + (p ? p[i] : 0)) % 65521;
+			s->b = (s->b + s->a) % 65521;
+			s->block[s->fill + i] = p ? p[i] : 0;
+		}
+		s->fill += n;
+		s->total += n;
+		if (p)
+			p += n;
+		size -= n;
+		if (s->fill == sizeof(s->block))
+			stream_flush(s, FALSE);
+	}
+}
+
+H2_ALIGN static void stream_pad(struct stream *s, unsigned long alignment)
+{
+	while (((CACHE_HEADER_SIZE + s->total) & (alignment - 1)) && !s->failed)
+		stream_put(s, NULL, 1);
+}
+
+/* where the next byte goes in the cache file */
+H2_ALIGN static unsigned long stream_offset(struct stream const *s)
+{
+	return CACHE_HEADER_SIZE + s->total;
+}
+
+/* (Linux) the C library heap's bytes in use, sampled through the build:
+what it costs (the most of the samples, less what was in use before) */
+#if defined(__GLIBC__) && !defined(HALO_VITA)
+/* (glibc's mallinfo2, which the build's strict ANSI mode hides) */
+struct h2_mallinfo2 { size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost; };
+extern struct h2_mallinfo2 h2_mallinfo2(void) __asm__("mallinfo2");
+static unsigned long heap_in_use(void)
+{
+	struct h2_mallinfo2 info = h2_mallinfo2();
+
+	return (unsigned long)(info.uordblks + info.hblkhd);
+}
+#else
+static unsigned long heap_in_use(void)
+{
+	return 0;
+}
+#endif
+static unsigned long heap_base, heap_peak;
+#define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
 {
@@ -2272,7 +2355,8 @@ H2_ALIGN boolean h2_level_build(
 	FILE *kit_file = NULL;
 	unsigned char *kit = NULL;
 	long kit_count = 0;
-	struct bytes body = { 0 };      /* the file after its header: raw data, bsp, tags */
+	struct stream *stream = NULL;
+	char temporary[600];
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
@@ -2286,6 +2370,7 @@ H2_ALIGN boolean h2_level_build(
 	char why[H2_CACHE_WHY_SIZE];
 
 	memset(result, 0, sizeof(*result));
+	heap_base = heap_peak = heap_in_use();
 	if (!build)
 		return FALSE;
 	build->result = result;
@@ -2302,64 +2387,107 @@ H2_ALIGN boolean h2_level_build(
 	}
 	if (!level_gather(build))
 		goto done;
+	HEAP_SAMPLE();
 
 	/* the player's things */
 	kit = kit_load(build, maps_directory, &kit_info, &kit_file);
 	if (!kit)
 		goto done;
 	scene_pack_instances(kit, &kit_count);
+	HEAP_SAMPLE();
 	result->kit_tag_count = kit_count;
 
-	/* the body: the kit's pixels and samples, the bitmaps', the lightmaps' */
-	kit_data_offset = CACHE_HEADER_SIZE;
-	if (!bytes_grow(&body, kit_info.data_size) ||
-		fseek(kit_file, (long)kit_info.data_offset, SEEK_SET) != 0 ||
-		fread(body.data, 1, kit_info.data_size, kit_file) != kit_info.data_size)
+	/* the file: its header (written last), then as they are made the kit's
+	pixels and samples, the bitmaps', the lightmaps', the BSP, the tags */
+	snprintf(temporary, sizeof(temporary), "%s.tmp", output_path);
+	stream = calloc(1, sizeof(*stream));
+	if (stream)
 	{
-		build_fail(build, "the globals' pack's data cannot be read");
+		static unsigned char const zlib_head[2] = { 0x78, 0x01 };
+		unsigned char header[CACHE_HEADER_SIZE];
+
+		stream->a = 1;
+		stream->file = fopen(temporary, "wb");
+		memset(header, 0, sizeof(header));
+		if (!stream->file || fwrite(header, 1, sizeof(header), stream->file) != sizeof(header) ||
+			fwrite(zlib_head, 1, 2, stream->file) != 2)
+		{
+			stream->failed = TRUE;
+		}
+	}
+	if (!stream || stream->failed)
+	{
+		build_fail(build, "the level's file cannot be written");
 		goto done;
 	}
-	for (i = 0; i < build->bitmap_count; i++)
+	kit_data_offset = stream_offset(stream);
+	{
+		unsigned long left = kit_info.data_size;
+		unsigned char *chunk = malloc(0x10000);
+
+		if (!chunk || fseek(kit_file, (long)kit_info.data_offset, SEEK_SET) != 0)
+			left = 0, stream->failed = TRUE;
+		while (left && !stream->failed)
+		{
+			unsigned long n = left > 0x10000 ? 0x10000 : left;
+
+			if (fread(chunk, 1, n, kit_file) != n)
+				stream->failed = TRUE;
+			stream_put(stream, chunk, n);
+			left -= n;
+		}
+		free(chunk);
+	}
+	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
 		struct bitmap *b = &build->bitmaps[i];
-		unsigned char *p;
+		unsigned char *p = malloc(b->size);
 
-		while (body.size & 0x7F)
-			bytes_grow(&body, 1), body.data[body.size - 1] = 0;
-		b->file_offset = CACHE_HEADER_SIZE + body.size;
-		p = bytes_grow(&body, b->size);
+		stream_pad(stream, 0x80);
+		b->file_offset = stream_offset(stream);
 		if (!p || !h2_cache_resource_read(build->cache, b->reference, p, b->size))
 		{
+			free(p);
 			build_fail(build, "a bitmap's pixels cannot be read");
 			goto done;
 		}
+		stream_put(stream, p, b->size);
+		free(p);
 		result->bitmap_bytes += b->size;
 	}
-	while (body.size & 0x7F)
-		bytes_grow(&body, 1), body.data[body.size - 1] = 0;
-	lightmap_file_offset = CACHE_HEADER_SIZE + body.size;
-	for (i = 0; i < build->atlas_count; i++)
+	stream_pad(stream, 0x80);
+	lightmap_file_offset = stream_offset(stream);
 	{
-		unsigned char *p = bytes_grow(&body, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
-		long x, y;
+		unsigned char *p = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
 
-		if (!p)
+		for (i = 0; p && i < build->atlas_count; i++)
 		{
-			build_fail(build, "out of memory");
-			goto done;
-		}
-		/* r5g6b5, swizzled as the Xbox's power-of-two textures are */
-		for (y = 0; y < LIGHTMAP_ATLAS; y++)
-		{
-			for (x = 0; x < LIGHTMAP_ATLAS; x++)
+			long x, y;
+
+			/* r5g6b5, swizzled as the Xbox's power-of-two textures are */
+			for (y = 0; y < LIGHTMAP_ATLAS; y++)
 			{
-				unsigned char const *c = build->atlases[i].rgb + 3 * (y * LIGHTMAP_ATLAS + x);
-				unsigned long v = ((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3);
+				for (x = 0; x < LIGHTMAP_ATLAS; x++)
+				{
+					unsigned char const *c = build->atlases[i].rgb + 3 * (y * LIGHTMAP_ATLAS + x);
+					unsigned long v = ((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3);
 
-				write16(p + 2 * morton(x, y), (long)v);
+					write16(p + 2 * morton(x, y), (long)v);
+				}
 			}
+			stream_put(stream, p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+			free(build->atlases[i].rgb);
+			build->atlases[i].rgb = NULL;
+			result->lightmap_bytes += LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2;
 		}
-		result->lightmap_bytes += LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2;
+		if (!p)
+			stream->failed = TRUE;
+		free(p);
+	}
+	if (stream->failed)
+	{
+		build_fail(build, "the level's file cannot be written");
+		goto done;
 	}
 
 	/* the tag data: header, table, names, the kit, the level's tags */
@@ -2781,8 +2909,10 @@ H2_ALIGN boolean h2_level_build(
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = sky != NONE ? 0 : 0xFFFFFFFFUL;
+		HEAP_SAMPLE();
 		if (!bsp_write(build, &bsp, &ids))
 			goto done;
+		HEAP_SAMPLE();
 		while (bsp.b.size & 0xFFF)
 			bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
 		result->bsp_bytes = (long)bsp.b.size;
@@ -2799,39 +2929,36 @@ H2_ALIGN boolean h2_level_build(
 		/* the sbsp's instance: no address (it is loaded later) */
 		write32(region_at(&tags, sbsp_instance + 20), 0);
 	}
-	while (body.size & 0x7FF)
-		bytes_grow(&body, 1), body.data[body.size - 1] = 0;
-	bsp_file_offset = CACHE_HEADER_SIZE + body.size;
-	if (!bytes_put(&body, bsp.b.data, bsp.b.size))
-	{
-		build_fail(build, "out of memory");
-		goto done;
-	}
-	tag_file_offset = CACHE_HEADER_SIZE + body.size;
+	stream_pad(stream, 0x800);
+	HEAP_SAMPLE();
+	bsp_file_offset = stream_offset(stream);
+	stream_put(stream, bsp.b.data, bsp.b.size);
+	bytes_free(&bsp.b);
+	tag_file_offset = stream_offset(stream);
 	/* the scenario's BSP: its file range and address */
 	{
 		unsigned long bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
 
 		write32(region_at(&tags, bsps), bsp_file_offset);
-		write32(region_at(&tags, bsps + 4), bsp.b.size);
+		write32(region_at(&tags, bsps + 4), (unsigned long)result->bsp_bytes);
 		write32(region_at(&tags, bsps + 8), bsp.link);
 	}
-	if (!bytes_put(&body, tags.b.data, tags.b.size))
-	{
-		build_fail(build, "out of memory");
-		goto done;
-	}
-
-	/* the file: the header, then the body as a zlib stream */
+	stream_put(stream, tags.b.data, tags.b.size);
+	HEAP_SAMPLE();
+	/* the end: the last block, the checksum, then the header */
 	{
 		unsigned char header[CACHE_HEADER_SIZE];
-		char temporary[600];
-		FILE *out;
+		unsigned char tail[4];
 
+		stream_flush(stream, TRUE);
+		tail[0] = (unsigned char)(stream->b >> 8);
+		tail[1] = (unsigned char)stream->b;
+		tail[2] = (unsigned char)(stream->a >> 8);
+		tail[3] = (unsigned char)stream->a;
 		memset(header, 0, sizeof(header));
 		write32(header, 'head');
 		write32(header + 4, 5);
-		write32(header + 8, CACHE_HEADER_SIZE + body.size);
+		write32(header + 8, stream_offset(stream));
 		write32(header + 0x10, tag_file_offset);
 		write32(header + 0x14, tags.b.size);
 		strncpy((char *)header + 0x20, name, 31);
@@ -2842,18 +2969,14 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x700, 'h2lv');
 		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION);
 		write32(header + 0x7FC, 'foot');
-		snprintf(temporary, sizeof(temporary), "%s.tmp", output_path);
-		out = fopen(temporary, "wb");
-		if (!out || fwrite(header, 1, sizeof(header), out) != sizeof(header) ||
-			!zlib_stored_write(out, body.data, body.size))
+		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
+			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
 		{
-			if (out)
-				fclose(out);
-			remove(temporary);
 			build_fail(build, "the level's file cannot be written");
 			goto done;
 		}
-		fclose(out);
+		fclose(stream->file);
+		stream->file = NULL;
 		remove(output_path);
 		if (rename(temporary, output_path) != 0)
 		{
@@ -2868,7 +2991,15 @@ done:
 	if (kit_file)
 		fclose(kit_file);
 	free(kit);
-	bytes_free(&body);
+	if (stream)
+	{
+		if (stream->file)
+		{
+			fclose(stream->file);
+			remove(temporary);
+		}
+		free(stream);
+	}
 	bytes_free(&tags.b);
 	bytes_free(&bsp.b);
 	if (build->cache)
@@ -2891,6 +3022,8 @@ done:
 	free(build->instances);
 	free(build->definition_scenery);
 	free(build);
+	platform_log("h2 level: memory: the build's heap peak about %lu KB (the samples' most less the %lu KB before)",
+		(heap_peak - heap_base) / 1024, heap_base / 1024);
 	platform_log("h2 level: %s %s in %.1f s: %ld tags (%ld the globals' pack's), BSP %ld KB, tags %ld KB, "
 		"bitmaps %ld KB, lightmaps %ld KB, %ld surfaces, %ld vertices, %ld materials, %ld clusters, %ld instances%s%s",
 		name, ok ? "made" : "not made", result->microseconds / 1e6, result->tag_count, result->kit_tag_count,
