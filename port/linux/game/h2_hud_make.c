@@ -162,12 +162,11 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 				light = alpha ? (b * 255) / (alpha > b ? alpha : b) : 0;
 			}
 			(void)r;
-			/* (the panel's blue, to the marks' light blue) */
 			/* (premultiplied: this engine's HUD adds the colour over what is
 			under its alpha's share) */
-			p[2] = (unsigned char)((40 + (150 - 40) * light / 255) * alpha / 255);
-			p[1] = (unsigned char)((100 + (210 - 100) * light / 255) * alpha / 255);
-			p[0] = (unsigned char)((200 + (255 - 200) * light / 255) * alpha / 255);
+			/* (grey: the HUD's colour - the player's species', Spartan blue,
+			Elite purple - is given as it is drawn, h2_hud.c) */
+			p[0] = p[1] = p[2] = (unsigned char)((200 + (255 - 200) * light / 255) * alpha / 255);
 			p[3] = (unsigned char)alpha;
 		}
 	}
@@ -176,7 +175,10 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	size, and the cache file's room; drawn twice as big for each halving,
 	*shift) */
 	*shift = 0;
-	while (w > (kind == H2_HUD_SHADER_SCOPE ? 256UL : 128UL) || h > (kind == H2_HUD_SHADER_SCOPE ? 256UL : 128UL))
+	/* (a meter's marks - a magazine's rounds - are a texel or two apart:
+	kept to 256) */
+	while (w > (kind == H2_HUD_SHADER_SCOPE || kind == H2_HUD_SHADER_METER ? 256UL : 128UL) ||
+		h > (kind == H2_HUD_SHADER_SCOPE || kind == H2_HUD_SHADER_METER ? 256UL : 128UL))
 	{
 		if (kind != H2_HUD_SHADER_SCOPE)
 			(*shift)++;

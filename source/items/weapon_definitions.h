@@ -240,7 +240,10 @@ struct _weapon_definition
 	real age_rate_of_fire_penalty;
 	real age_misfire_start;
 	real age_misfire_chance;
-	real age_unused[3];
+	/* port: (Halo 2's weapons, h2_weapons.c) the first-person weapon's place
+	off the view - forward, left, up (Halo 2's "first person weapon offset",
+	first_person_weapons.c) - in what were unused words */
+	real port_first_person_offset[3];
 	struct weapon_interface_definition interface_definition;
 	struct tag_reference pickup_sound;
 	struct tag_reference zoom_in_sound;

@@ -47,6 +47,11 @@ enum
 
 /* ---------- prototypes */
 
+/* network_game_globals.c's: a distributed game's client (the host decides
+pickups and drops) */
+boolean network_game_distributed_client(void);
+/* bots.c's */
+int bots_player_is_bot(long player_index);
 /* units.c's: an item the unit holds thrown down */
 void unit_drop_weapon_item(long unit_index, long item_index);
 void player_control_unzoom(long unit_index);
@@ -177,6 +182,12 @@ void dual_wield_drop_left(long unit_index)
 
 	if (weapon_index == NONE)
 		return;
+	/* (a client: only let go; the host drops it and says where it is) */
+	if (network_game_distributed_client())
+	{
+		dual_wield_network_set(unit_index, NONE);
+		return;
+	}
 	dual_wield_units[DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index)].unit_index = NONE;
 	dual_wield_units[DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index)].weapon_index = NONE;
 	object_set_visibility(weapon_index, TRUE);
@@ -193,6 +204,11 @@ void dual_wield_delete_left(long unit_index)
 
 	if (weapon_index == NONE)
 		return;
+	if (network_game_distributed_client())
+	{
+		dual_wield_network_set(unit_index, NONE);
+		return;
+	}
 	dual_wield_units[DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index)].unit_index = NONE;
 	dual_wield_units[DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index)].weapon_index = NONE;
 	object_delete(weapon_index);
@@ -220,8 +236,8 @@ void dual_wield_unit_update(long unit_index)
 	/* (its pair gone: the right weapon changed, put away, one that cannot be
 	dual wielded) */
 	current_weapon_index = unit_get_current_weapon_index(unit_index);
-	if (current_weapon_index == NONE || unit->unit.current_weapon_index != unit->unit.desired_weapon_index ||
-		!dual_wield_weapon_pairs(current_weapon_index))
+	if ((current_weapon_index == NONE || unit->unit.current_weapon_index != unit->unit.desired_weapon_index ||
+		!dual_wield_weapon_pairs(current_weapon_index)) && !network_game_distributed_client())
 	{
 		if (dual_wield_log())
 			platform_log("dual wield: unit %08lx's right weapon %08lx (slot %d, desired %d) does not pair", (unsigned long)unit_index,
@@ -230,6 +246,12 @@ void dual_wield_unit_update(long unit_index)
 		return;
 	}
 	trigger = TEST_FLAG(unit->unit.control_flags, _unit_control_throw_grenade_bit);
+	/* (a bot fires both as one) */
+	if (unit->unit.player_index != NONE && bots_player_is_bot(unit->unit.player_index) &&
+		TEST_FLAG(unit->unit.control_flags, _unit_control_weapon_primary_trigger_bit))
+	{
+		trigger = TRUE;
+	}
 	if (trigger)
 		SET_FLAG(flags, _weapon_control_primary_trigger_bit, TRUE);
 	if (TEST_FLAG(unit->unit.control_flags, _unit_control_weapon_reload_bit))
@@ -243,6 +265,31 @@ void dual_wield_unit_update(long unit_index)
 
 		platform_log("dual wield: unit %08lx left trigger, rounds %d/%d", (unsigned long)unit_index,
 			(int)weapon->weapon.magazines[0].rounds_loaded, (int)weapon->weapon.magazines[0].rounds_total);
+	}
+}
+
+void dual_wield_network_set(long unit_index, long weapon_index)
+{
+	long absolute_index = unit_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index) : NONE;
+	long held = dual_wield_left_weapon(unit_index);
+
+	if (absolute_index == NONE || absolute_index >= DUAL_WIELD_MAXIMUM_UNITS || held == weapon_index)
+		return;
+	/* (the one held let go: the host's word on it - where it lies - follows) */
+	if (held != NONE)
+	{
+		object_detach(held);
+		item_in_unit_inventory(held, NONE);
+		dual_wield_units[absolute_index].unit_index = NONE;
+		dual_wield_units[absolute_index].weapon_index = NONE;
+	}
+	if (weapon_index != NONE && weapon_try_and_get(weapon_index))
+	{
+		item_in_unit_inventory(weapon_index, unit_index);
+		object_set_visibility(weapon_index, TRUE);
+		object_attach_to_marker(unit_index, "left hand", weapon_index, "");
+		dual_wield_units[absolute_index].weapon_index = weapon_index;
+		dual_wield_units[absolute_index].unit_index = unit_index;
 	}
 }
 

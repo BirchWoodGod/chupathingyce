@@ -1729,6 +1729,26 @@ static void first_person_weapon_build_node_matrices(
 			(short)MIN(animation_graph->nodes.count, MAXIMUM_NODES_PER_ANIMATION),
 			&render.camera);
 #endif
+		/* port: Halo 2's first-person weapon offset (forward, left, up of
+		the view; a Custom Edition weapon's none) */
+		if (weapon_definition->weapon.port_first_person_offset[0] != 0.0f ||
+			weapon_definition->weapon.port_first_person_offset[1] != 0.0f ||
+			weapon_definition->weapon.port_first_person_offset[2] != 0.0f)
+		{
+			real const *o= weapon_definition->weapon.port_first_person_offset;
+			real_vector3d left;
+			short node_index;
+
+			cross_product3d(&render.camera.up, &render.camera.forward, &left);
+			for (node_index= 0; node_index<MIN(animation_graph->nodes.count, MAXIMUM_NODES_PER_ANIMATION); node_index++)
+			{
+				struct real_matrix4x3 *matrix= &first_person_weapon->node_matrices[node_index];
+
+				matrix->position.x+= o[0]*render.camera.forward.i+o[1]*left.i+o[2]*render.camera.up.i;
+				matrix->position.y+= o[0]*render.camera.forward.j+o[1]*left.j+o[2]*render.camera.up.j;
+				matrix->position.z+= o[0]*render.camera.forward.k+o[1]*left.k+o[2]*render.camera.up.k;
+			}
+		}
 		/* port: dual wielded (Halo 2's), each hand's model is drawn without
 		its left arm (the other hand's weapon's arm is there): its nodes
 		folded away */

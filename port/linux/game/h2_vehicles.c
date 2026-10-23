@@ -168,7 +168,8 @@ static struct
 {
 	long count;
 	struct h2v_vehicle *vehicles[H2V_MAXIMUM_VEHICLES];
-	long kit_rocket;            /* (the gauss cannon's bolt's stand-in: its detonation, smoke) */
+	long kit_rocket;            /* (the gauss cannon's bolt's stand-in: its detonation) */
+	long kit_bolt;              /* (its look: the plasma rifle's charged bolt's attachments - its glow, its light) */
 } h2v;
 
 /* ---------- private code */
@@ -350,7 +351,7 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 	long k;
 
 	h2v.count = 0;
-	h2v.kit_rocket = NONE;
+	h2v.kit_rocket = h2v.kit_bolt = NONE;
 	if (getenv("HALO_H2_NO_VEHICLES"))
 		return;
 	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
@@ -401,6 +402,7 @@ H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
 	for (i = 0; i < h2v.count; i++)
 		h2v.vehicles[i]->base_vehicle = scene_pack_find(kit, 'vehi', h2v_kinds[h2v.vehicles[i]->kind].base);
 	h2v.kit_rocket = scene_pack_find(kit, 'proj', "weapons\\rocket launcher\\rocket");
+	h2v.kit_bolt = scene_pack_find(kit, 'proj', "weapons\\plasma rifle\\charged bolt");
 }
 
 /* the kit's recipe's strips for the made vehicles (text, its length):
@@ -536,6 +538,23 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					if (base_projectile == h2v.kit_rocket)
 					{
 						region_reference(r, projectile_root + offsetof(struct projectile_definition, object.model), 'mode', NONE);
+						/* (seen as a blue bolt: the charged plasma bolt's
+						attachments in place of the rocket's smoke) */
+						if (h2v.kit_bolt != NONE && h2w_root(r, instances, h2v.kit_bolt))
+						{
+							unsigned long bolt = h2w_root(r, instances, h2v.kit_bolt);
+							long count = (long)read32(region_at(r, bolt + offsetof(struct projectile_definition, object.attachments)));
+							unsigned long from = read32(region_at(r, bolt + offsetof(struct projectile_definition, object.attachments) + 4));
+
+							if (count > 0 && from)
+							{
+								unsigned long to = region_block(r, projectile_root + offsetof(struct projectile_definition, object.attachments),
+									count, sizeof(struct object_attachment_definition));
+
+								if (!r->b.failed)
+									memcpy(region_at(r, to), region_at(r, from - r->link), (unsigned long)count * sizeof(struct object_attachment_definition));
+							}
+						}
 						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_gravity_scale)), 0.0f);
 						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.guided_angular_velocity)), 0.0f);
 					}

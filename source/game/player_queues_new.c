@@ -1087,7 +1087,8 @@ static boolean distributed_action_valid(
 flags (players.c hands a player's on to unit_control as they are, which
 holds them to these): any other bit (a modified or fuzzed peer's) is
 dropped, never passed on (crossfuzzhost found one halting a debug host) */
-#define DISTRIBUTED_CONTROL_FLAGS_MASK ((1UL << NUMBER_OF_UNIT_CONTROL_FLAGS) - 1)
+/* (and _unit_control_dual_wield_bit, an action's only) */
+#define DISTRIBUTED_CONTROL_FLAGS_MASK ((1UL << (NUMBER_OF_UNIT_CONTROL_FLAGS + 1)) - 1)
 
 /* the buttons of the ticks after last up to tick (control_flags newest
 first), added to pending; FALSE for a tick already had */

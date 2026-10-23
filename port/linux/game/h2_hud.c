@@ -185,6 +185,32 @@ struct h2_hud_state
 	boolean weapon_hud;
 };
 
+/* the HUD's colour, the local player's species' (Halo 2's: the Spartan's
+blue, the Elite's purple): its panels' and its marks' (light) */
+static real h2_hud_tint[2][3];
+
+static void h2_hud_tint_for(long unit_index)
+{
+	static real const spartan[2][3] = { { 0.30f, 0.62f, 1.00f }, { 0.62f, 0.82f, 1.00f } };
+	static real const elite[2][3] = { { 0.70f, 0.42f, 1.00f }, { 0.86f, 0.64f, 1.00f } };
+	struct unit_datum *unit = unit_index != NONE ? unit_try_and_get(unit_index) : NULL;
+	char const *name = unit ? tag_get_name(unit->definition_index) : "";
+	boolean is_elite = (name && (strstr(name, "elite") || strstr(name, "dervish"))) || getenv("HALO_H2_HUD_ELITE");
+
+	memcpy(h2_hud_tint, is_elite ? elite : spartan, sizeof(h2_hud_tint));
+}
+
+/* a colour (its alpha kept) times the HUD's tint (light: its marks') */
+static pixel32 h2_hud_tinted(pixel32 color, int light)
+{
+	unsigned long r = (color >> 16) & 255, g = (color >> 8) & 255, b = color & 255;
+
+	r = (unsigned long)(r * h2_hud_tint[light][0]);
+	g = (unsigned long)(g * h2_hud_tint[light][1]);
+	b = (unsigned long)(b * h2_hud_tint[light][2]);
+	return (color & 0xFF000000UL) | (r << 16) | (g << 8) | b;
+}
+
 static boolean h2_hud_shown(struct h2_hud_file_widget const *widget, struct h2_hud_state const *state)
 {
 	unsigned char const *f = widget->draw_flags;
@@ -305,6 +331,7 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	real scale, u1, v1;
 	real_rectangle2d clip;
 	pixel32 color = 0xFFFFFFFF;
+	boolean flashing = FALSE;
 
 	if (widget->bitmap_tag == NONE || !f->canvas_width || !f->canvas_height ||
 		!(bitmap = bitmap_group_get_bitmap_from_sequence(widget->bitmap_tag, 0, 0)))
@@ -373,13 +400,17 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		boolean shield = f->shader == H2_HUD_SHADER_SHIELD || f->special == 5;
 
 		if (shield && state->shield_flash == 1)
-			color = (fmod(t * 6.0f, 1.0f) < 0.5f) ? 0xFFFF6060 : 0xFFFFA0A0;
+			color = (fmod(t * 6.0f, 1.0f) < 0.5f) ? 0xFFFF6060 : 0xFFFFA0A0, flashing = TRUE;
 		else if (shield && state->shield_flash == 2)
 			color = 0xFF000000 | (0x010101 * (unsigned long)(0xC0 + 0x3F * (0.5f + 0.5f * (real)sin(t * 12.0f))));
 		else if (state->weapon_hud && (state->weapon & (1 << 4)) && !(state->weapon & (1 << 7)) &&
 			(strstr(f->name, "background") || strstr(f->name, "meter")) && fmod(t * 3.0f, 1.0f) < 0.5f)
-			color = 0xFFFF7070;
+			color = 0xFFFF7070, flashing = TRUE;
 	}
+	/* (the species' colour; the marks - meters, the motion sensor's, the
+	scope's - its light one) */
+	if (!flashing)
+		color = h2_hud_tinted(color, f->shader == H2_HUD_SHADER_METER || f->shader == H2_HUD_SHADER_LIGHT ? 1 : 0);
 	/* (the registration point: its place in the bitmap) */
 	point.x = (short)(point.x - f->registration[0] * f->width * scale);
 	point.y = (short)(point.y - f->registration[1] * f->height * scale);
@@ -453,9 +484,9 @@ static void h2_hud_draw_string(short local_player_index, struct h2_hud_file_widg
 	else
 		bounds.x0 = point.x;
 	color.alpha = 1.0f;
-	color.red = 0.62f;
-	color.green = 0.80f;
-	color.blue = 1.0f;
+	color.red = h2_hud_tint[1][0];
+	color.green = h2_hud_tint[1][1];
+	color.blue = h2_hud_tint[1][2];
 	draw_string_set_draw_mode(hud_get_font_index(), NONE,
 		f->justification == 1 || f->justification == 2 ? H2_HUD_JUSTIFY_RIGHT : H2_HUD_JUSTIFY_LEFT, 0, &color);
 	rasterizer_draw_string(&bounds, NULL, NULL, 0, text);
@@ -500,7 +531,7 @@ static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget cons
 		cursor.x = (short)(point.x - width * n);
 	else if (f->justification == 2)
 		cursor.x = (short)(point.x - width * n * 0.5f);
-	color = f->shader == H2_HUD_SHADER_DIM ? 0x80507090UL : 0xFFA0D0FFUL;
+	color = h2_hud_tinted(f->shader == H2_HUD_SHADER_DIM ? 0x80808080UL : 0xFFFFFFFFUL, 1);
 	for (k = 0; k < n; k++)
 	{
 		struct bitmap_data const *bitmap = NULL;
@@ -661,6 +692,7 @@ int h2_hud_draw(
 	if (left_weapon_index != NONE)
 		state.unit = (unsigned short)((state.unit & ~(1 << 4)) | (1 << 5));
 	/* the unit's HUD, then its weapons' */
+	h2_hud_tint_for(unit_index);
 	state.weapon_hud = FALSE;
 	h2_hud_draw_huds(local_player_index, &state, NONE, TRUE);
 	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE);

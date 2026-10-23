@@ -4200,7 +4200,14 @@ static void player_examine_nearby_item(
 		/* port: Halo 2's dual wielding: a weapon the left hand could take
 		(the switch button held takes it, player_control.c) */
 		if (dual_wield_can_pick_up(player->unit_index, weapon_item_index))
+		{
+			extern int bots_player_is_bot(long player_index);
+
 			dual_wield_set_candidate(player_index, weapon_item_index);
+			/* (a bot takes it) */
+			if (bots_player_is_bot(player_index))
+				player_dual_wield_pick_up(player_index);
+		}
 
 		weapon_definition = weapon_definition_get(weapon->definition_index);
 		weapon_trigger_active =
@@ -4839,6 +4846,14 @@ void players_update_before_game(
 						action->desired_weapon_index = unit->unit.current_weapon_index;
 					}
 
+					/* port: Halo 2's dual wielding: the player's action takes
+					the weapon nearby in its left hand (its bit is no unit
+					control's) */
+					if (TEST_FLAG(action->control_flags, _unit_control_dual_wield_bit))
+					{
+						player_dual_wield_pick_up(iterator.datum_index);
+						action->control_flags &= ~FLAG(_unit_control_dual_wield_bit);
+					}
 					control_data.control_flags = (word)action->control_flags;
 					player_aiming_vector_from_facing(
 						iterator.datum_index,

@@ -65,6 +65,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "objects/damage_effect_definitions.h"
 #include "units/unit_definitions.h"
 #include "effects/effect_definitions.h"
+#include "objects/object_definitions.h"
 #include "sound/sound_definitions.h"
 #undef tag_id
 
@@ -74,7 +75,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 30,
+	H2_WEAPONS_BUILDER_VERSION = 35,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -666,29 +667,31 @@ H2_ALIGN static boolean h2w_section_read(struct build *build, unsigned long mode
 /* the stand-in for Halo 2's plasma shaders (a sword's blade, a plasma
 weapon's current: drawn by Halo 2 from noise and masks this engine has no
 shader for) - its glow, a light blue added; NONE */
-H2_ALIGN static short h2w_plasma_shader(struct build *build)
+H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 {
-	static long made_for = NONE;
-	static short shader = NONE;
+	static long made_for[2] = { NONE, NONE };
+	static short shaders[2] = { NONE, NONE };
 	struct shader *sh;
 	unsigned char *pixels;
 	long b, k;
 
-	/* (once a build: the bitmaps and shaders are the build's) */
-	if (made_for == (long)(unsigned long)build && shader != NONE)
-		return shader;
-	made_for = (long)(unsigned long)build;
-	shader = NONE;
+	/* (once a build: the bitmaps and shaders are the build's; the needler's
+	crystals pink, the others' light blue, as Halo 2's are) */
+	pink = pink ? 1 : 0;
+	if (made_for[pink] == (long)(unsigned long)build && shaders[pink] != NONE)
+		return shaders[pink];
+	made_for[pink] = (long)(unsigned long)build;
+	shaders[pink] = NONE;
 	if (build->shader_count >= MAXIMUM_SHADERS || !(pixels = malloc(8 * 8 * 4)))
 		return NONE;
 	for (k = 0; k < 64; k++)
 	{
-		pixels[4 * k] = 255;      /* B */
-		pixels[4 * k + 1] = 190;  /* G */
-		pixels[4 * k + 2] = 110;  /* R */
+		pixels[4 * k] = 255;                        /* B */
+		pixels[4 * k + 1] = pink ? 90 : 190;        /* G */
+		pixels[4 * k + 2] = pink ? 230 : 110;       /* R */
 		pixels[4 * k + 3] = 255;
 	}
-	b = bitmap_made(build, "h2\\bitmaps\\plasma glow", 8, 8, 11, 0, 0, pixels, 8 * 8 * 4);
+	b = bitmap_made(build, pink ? "h2\\bitmaps\\plasma glow pink" : "h2\\bitmaps\\plasma glow", 8, 8, 11, 0, 0, pixels, 8 * 8 * 4);
 	if (b == NONE)
 		return NONE;
 	sh = &build->shaders[build->shader_count];
@@ -699,9 +702,9 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build)
 	sh->group = 'schi';
 	sh->blend = 3;          /* added */
 	sh->rendered = TRUE;
-	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\plasma glow");
-	shader = (short)build->shader_count++;
-	return shader;
+	snprintf(sh->path, sizeof(sh->path), pink ? "h2\\shaders\\plasma glow pink" : "h2\\shaders\\plasma glow");
+	shaders[pink] = (short)build->shader_count++;
+	return shaders[pink];
 }
 
 /* the model's node of that name, NONE if none */
@@ -1005,7 +1008,7 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\meter"))
 				shaders[i] = NONE;
 			else if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\plasma"))
-				shaders[i] = h2w_plasma_shader(build);
+				shaders[i] = h2w_plasma_shader(build, strstr(name, "needle") != NULL);
 		}
 	}
 	for (i = 0; i < region_count; i++)
@@ -2954,6 +2957,13 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			if ((w->h2_flags & (1UL << 22)) && w->graph->dual)
 				flags |= FLAG(_weapon_can_be_dual_wielded_bit);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags);
+		}
+		/* (Halo 2's first-person weapon offset: forward, left, up) */
+		{
+			int c;
+
+			for (c = 0; c < 3; c++)
+				writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_first_person_offset) + 4 * c), w->first_person_offset[c]);
 		}
 		if (w->zoom_levels > 0)
 		{

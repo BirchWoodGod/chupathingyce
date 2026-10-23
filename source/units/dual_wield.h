@@ -37,6 +37,10 @@ void dual_wield_delete_left(long unit_index);
 left weapon's controls: its trigger the unit's grenade trigger */
 void dual_wield_unit_update(long unit_index);
 
+/* (network_objects.c, a client) the unit's left weapon made the host's
+word on it: the weapon (NONE: none) attached without the rules */
+void dual_wield_network_set(long unit_index, long weapon_index);
+
 /* (players.c) the weapon the player could take in its left hand this tick
 (player_examine_nearby_item), and the one it could */
 void dual_wield_set_candidate(long player_index, long weapon_index);
