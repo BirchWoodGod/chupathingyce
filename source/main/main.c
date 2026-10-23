@@ -392,6 +392,7 @@ void platform_log(const char *format, ...);
 #include "camera/director.h"
 #include "camera/observer.h"
 #include "objects/objects.h"
+#include "devices/devices.h" /* port: @where logs the devices */
 #ifdef HALO_LINUX
 /* (@seat) */
 #include "units/units.h"
@@ -4721,11 +4722,19 @@ static void main_test_commands_update(
 			struct object_iterator iterator;
 			struct object_datum *object;
 
-			object_iterator_new(&iterator, _object_mask_vehicle | _object_mask_scenery, 0);
+			object_iterator_new(&iterator, _object_mask_vehicle | _object_mask_scenery | _object_mask_device, 0);
 			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
 				platform_log("where %lx %s at %.2f %.2f %.2f", (unsigned long)iterator.index,
 					tag_get_name(object->definition_index), object->object.position.x, object->object.position.y,
 					object->object.position.z);
+				/* (a device: its position and power, the Halo 2 machines' tests) */
+				if (TEST_FLAG(_object_mask_device, object->object.type))
+					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d", (unsigned long)iterator.index,
+						device_get_position(iterator.index), device_get_power(iterator.index),
+						TEST_FLAG(object_header_get(iterator.index)->flags, _object_header_active_bit) ? "active" : "inactive",
+						(int)object_header_get(iterator.index)->cluster_index);
+			}
 		}
 		/* (@seat: each player's unit's vehicle and seat, or on foot, in
 		the log: run_seat_race_test.sh sees its unit get in and out) */
