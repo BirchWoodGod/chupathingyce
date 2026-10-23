@@ -255,6 +255,7 @@ struct model_part_made
 
 enum
 {
+	MAXIMUM_MODEL_SHADER_ENTRIES = 32,  /* (MAXIMUM_SHADERS_PER_MODEL) */
 	MODEL_MAXIMUM_REGIONS = 8,          /* an object's (MAXIMUM_REGIONS_PER_OBJECT) */
 	MODEL_MAXIMUM_PERMUTATIONS = 8,
 	MODEL_PERMUTATION_ALL = 0xFF
@@ -1762,6 +1763,20 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 	platform_log("h2 level: model reflection masks: %ld", made);
 }
 
+/* (the PC's game.h2_blue_windshield, HALO_H2_BLUE_WINDSHIELD: a vehicle's
+glass as it was drawn before - its reflection cube added, a blue-violet
+sheet - not Halo 2's tinted glass; the level is made again to change it) */
+int config_boolean(const char *name);
+
+H2_ALIGN static int h2_level_blue_windshield(void)
+{
+	char const *setting = getenv("HALO_H2_BLUE_WINDSHIELD");
+
+	if (setting && *setting)
+		return atoi(setting) != 0;
+	return config_boolean("game.h2_blue_windshield");
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -1930,16 +1945,55 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
-		/* (an environment mapped transparent whose map is its cube - the
-		vehicles' glass, Halo 2's two_alpha_env_multichannel: its cube is no
-		base map (added, it was an opaque blue sheet over the Warthog's hood)
-		and this engine's chicago cannot reflect it on a model; not drawn -
-		in MCC the glass shows only at a glance: stand_ins.md.
-		HALO_H2_MATERIALS_OLD: drawn as before) */
-		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 2 && strstr(template_name, "env") &&
-			!getenv("HALO_H2_MATERIALS_OLD"))
+		/* (glass - a vehicle's windshield, two_alpha_env_multichannel: no
+		translucent map, its first map a reflection cube, which drawn flat and
+		added was a saturated blue-violet slab: a sheet of its tint, Halo 2's
+		first pixel constant, blended at about a third, as its frames show the
+		hood through it) */
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 level: transparent %s (%s): map %s type %d, blend %d", h2_cache_tag_name(build->cache, tag), template_name,
+				map != NONE ? h2_cache_tag_name(build->cache, map) : "-", s->bitmap != NONE ? build->bitmaps[s->bitmap].type : -1, s->blend);
+		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 2)
 		{
-			s->bitmap = NONE;
+			long definition_count, constant_count;
+			unsigned long definitions, constants, colour = 0x4A4A4FUL;
+			char path[256];
+			unsigned char *pixels = malloc(4 * 4 * 2);
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+			{
+				colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
+			}
+			/* (game.h2_blue_windshield: the earlier builds' look - the glass
+			drawn with the hull's shader's reflection, a deep blue-violet,
+			nearly opaque) */
+			boolean blue = !strstr(template_name, "_add") && strstr(h2_cache_tag_name(build->cache, tag), "\\glass") &&
+				h2_level_blue_windshield();
+
+			if (blue)
+				colour = 0x27005DUL;
+			if (pixels)
+			{
+				unsigned short texel = (unsigned short)(((blue ? 0xDU : 0x6U) << 12) | (((colour >> 20) & 0xF) << 8) | (((colour >> 12) & 0xF) << 4) |
+					((colour >> 4) & 0xF));
+				long k;
+
+				for (k = 0; k < 16; k++)
+				{
+					pixels[2 * k] = (unsigned char)(texel & 0xFF);
+					pixels[2 * k + 1] = (unsigned char)(texel >> 8);
+				}
+				snprintf(path, sizeof(path), "h2\\bitmaps\\%s glass", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+				s->bitmap = bitmap_made(build, path, 4, 4, 9, 0, 0, pixels, 4 * 4 * 2);
+				s->blend = 0;
+				/* (a lit one - the headlights' and tail lights' glass,
+				two_add_env_illum: its colour added, a glow) */
+				if (strstr(template_name, "_add"))
+					s->blend = 3;
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 level: %s: glass tint %06lx, bitmap %ld", h2_cache_tag_name(build->cache, tag), colour, (long)s->bitmap);
+			}
 		}
 		/* (the foam's own alpha is its shape; Halo 2 has a mask over it as
 		well: three quarters of it, HALO_H2_FOAM_ALPHA - a quarter (the milky
@@ -8449,6 +8503,8 @@ H2_ALIGN boolean h2_level_build(
 			for (i = 0; i < build->model_count && !tags.b.failed; i++)
 			{
 				struct model_made *model = &build->models[i];
+				short unique_shaders[MAXIMUM_MODEL_SHADER_ENTRIES];
+				long unique_count = 0, entry;
 				unsigned long root = region_alloc(&tags, 0xE8), node, region, permutation, geometry, parts, shaders;
 
 				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (model_first + i) + 20), tags.link + root);
@@ -8503,7 +8559,26 @@ H2_ALIGN boolean h2_level_build(
 						break;
 					parts = region_block(&tags, geometry + 0x24, model->part_count, 0x68);
 				}
-				shaders = region_block(&tags, root + 0xDC, model->part_count, 0x20);
+				/* (the model's shaders: one entry each, its parts their index -
+				this engine's models have 32 at most (MAXIMUM_SHADERS_PER_MODEL);
+				an entry a part was past them, its part drawn with the first, the
+				Warthog's windshield, wheels, turret as its metal) */
+				{
+					long q;
+
+					unique_count = 0;
+					for (k = 0; k < model->part_count; k++)
+					{
+						for (q = 0; q < unique_count && unique_shaders[q] != model->parts[k].shader; q++)
+							;
+						if (q == unique_count && unique_count < MAXIMUM_MODEL_SHADER_ENTRIES)
+							unique_shaders[unique_count++] = model->parts[k].shader;
+					}
+				}
+				if (getenv("HALO_H2_DEBUG") && model->part_count > MAXIMUM_MODEL_SHADER_ENTRIES)
+					platform_log("h2 level: model %ld: %ld parts, %ld shaders (past 32 parts: its parts' shaders were the first's before)",
+						i, model->part_count, unique_count);
+				shaders = region_block(&tags, root + 0xDC, unique_count, 0x20);
 				for (k = 0; k < model->part_count && !tags.b.failed; k++)
 				{
 					struct model_part_made *part = &model->parts[k];
@@ -8520,8 +8595,17 @@ H2_ALIGN boolean h2_level_build(
 					memcpy(region_at(&tags, strip), part->strip, part->strip_bytes);
 					write32(region_at(&tags, vertex_table + 12 * vb + 4), tags.link + vertices);
 					write32(region_at(&tags, index_table + 12 * ib + 4), tags.link + strip);
+					if (model->regions && getenv("HALO_H2_DEBUG"))
+						platform_log("h2 level: model %ld part %ld: region %s permutation %d shader %d %s (%.4s)", i, k,
+							model->regions->names[part->region], part->permutation, part->shader,
+							build->shaders[part->shader].h2_tag != NONE ? h2_cache_tag_name(build->cache, build->shaders[part->shader].h2_tag) : "-",
+							(char const *)&build->shaders[part->shader].group);
+					for (entry = 0; entry < unique_count && unique_shaders[entry] != part->shader; entry++)
+						;
+					if (entry == unique_count)
+						entry = 0;
 					o = region_at(&tags, model->regions ? model_regions_part(&tags, root, model, k, 0) : parts + 0x68 * k);
-					write16(o + 0x04, (short)k);
+					write16(o + 0x04, (short)entry);
 					o[6] = 0xFF;
 					o[7] = 0xFF;
 					writef(o + 0x0C, 1.0f);
@@ -8546,9 +8630,33 @@ H2_ALIGN boolean h2_level_build(
 							memcpy(region_at(&tags, other), o, 0x68);
 					}
 					if (sh->group == 'senv' && shader_soso[part->shader] != NONE)
-						region_reference(&tags, shaders + 0x20 * k, 'soso', tag_id(soso_first + shader_soso[part->shader]));
+						region_reference(&tags, shaders + 0x20 * entry, 'soso', tag_id(soso_first + shader_soso[part->shader]));
 					else
-						region_reference(&tags, shaders + 0x20 * k, sh->group, tag_id(shader_first + part->shader));
+						region_reference(&tags, shaders + 0x20 * entry, sh->group, tag_id(shader_first + part->shader));
+				}
+			}
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				for (i = 0; i < build->model_count && !tags.b.failed; i++)
+				{
+					unsigned long root = read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (model_first + i) + 20)) - tags.link;
+					long gc = (long)read32(region_at(&tags, root + 0xD0)), g;
+					unsigned long geometries = read32(region_at(&tags, root + 0xD0 + 4)) - tags.link;
+
+					if (!build->models[i].regions)
+						continue;
+					for (g = 0; g < gc; g++)
+					{
+						long pc = (long)read32(region_at(&tags, geometries + 0x30 * g + 0x24)), q;
+						unsigned long ps = read32(region_at(&tags, geometries + 0x30 * g + 0x24 + 4)) - tags.link;
+						char line[512];
+						int at = 0;
+
+						for (q = 0; q < pc && at < 480; q++)
+							at += snprintf(line + at, sizeof(line) - at, " %d", (short)read16(region_at(&tags, ps + 0x68 * q + 4)));
+						line[at] = 0;
+						platform_log("h2 level: model %ld geometry %ld: %ld parts, shaders%s", i, g, pc, line);
+					}
 				}
 			}
 			/* (the player models' parts' entries after these) */
