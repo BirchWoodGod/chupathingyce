@@ -340,7 +340,10 @@ static char const model_pass_vertex_source[] =
 	"	xL0 = vec3(dot(l0, T), dot(l0, B), dot(l0, N));\n"
 	"	xL1 = vec3(dot(l1, T), dot(l1, B), dot(l1, N));\n"
 	"	xE = vec3(dot(e, T), dot(e, B), dot(e, N));\n"
-	"	xT0 = vec4(v4_in.xy * c[12].xy, 0.0, 1.0);\n"
+	/* (the base map's coordinates as the model's own pass makes them: its
+	texture transform, registers 13 and 14 - 12 is the detail map's scale) */
+	"	vec4 uv = vec4(v4_in.xy, 0.0, 1.0);\n"
+	"	xT0 = vec4(dot(uv, c[13]), dot(uv, c[14]), 0.0, 1.0);\n"
 	"	vec4 o = vec4(dot(p, c[0].xyz) + c[0].w, dot(p, c[1].xyz) + c[1].w, dot(p, c[2].xyz) + c[2].w, dot(p, c[3].xyz) + c[3].w);\n"
 	"	float rw = 1.0 / o.w;\n"
 	"	o.xyz = o.xyz * c[58].xyz * rw + c[59].xyz;\n"
@@ -383,7 +386,8 @@ static char const model_pass_fragment_source[] =
 	"		vec3 flat_ = h2u[4].rgb + h2u[1].rgb * max(l0.z, 0.0) + h2u[3].rgb * max(l1.z, 0.0);\n"
 	"		vec3 floor_ = vec3(h2u[9].x * dot(h2u[4].rgb + h2u[1].rgb + h2u[3].rgb, vec3(0.299, 0.587, 0.114)) + 0.01);\n"
 	"		vec3 relief = clamp(mix(vec3(1.0), (bumped + floor_) / (flat_ + floor_), h2u[9].y), h2u[9].z, h2u[9].w);\n"
-	"		fragment_color = h2u[8].w > 0.5 ? vec4(n * 0.5 + 0.5, 1.0) : vec4(relief * 0.5, 1.0);\n"
+	"		fragment_color = h2u[8].w > 1.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).rgb, 1.0) :\n"
+	"			h2u[8].w > 0.5 ? vec4(n * 0.5 + 0.5, 1.0) : vec4(relief * 0.5, 1.0);\n"
 	"	}\n"
 	"	else\n"
 	"	{\n"
@@ -493,7 +497,7 @@ void h2_material_model_pass_program(
 
 		if (debug < 0.0f)
 		{
-			debug = getenv("HALO_H2_MODEL_DEBUG") ? 1.0f : 0.0f;
+			debug = getenv("HALO_H2_MODEL_DEBUG") ? (atoi(getenv("HALO_H2_MODEL_DEBUG")) == 2 ? 2.0f : 1.0f) : 0.0f;
 			relief_floor = getenv("HALO_H2_MODEL_RELIEF_FLOOR") ? (float)atof(getenv("HALO_H2_MODEL_RELIEF_FLOOR")) : 0.08f;
 		}
 		uniforms[8][3] = debug;
