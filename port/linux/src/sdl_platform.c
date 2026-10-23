@@ -470,7 +470,12 @@ BOOL platform_screen_mode(long *width, long *height)
 {
 	SDL_DisplayID display;
 	const SDL_DisplayMode *mode;
+	/* (tests: HALO_TEST_DISPLAY=WxH draws at that size, as a fullscreen
+	display of it would - headless screenshots above 640x480) */
+	const char *test = getenv("HALO_TEST_DISPLAY");
 
+	if (test && sscanf(test, "%ldx%ld", width, height) == 2 && *width > 0 && *height > 0)
+		return TRUE;
 	if (platform_window ? !(SDL_GetWindowFlags(platform_window) & SDL_WINDOW_FULLSCREEN) :
 		!platform_fullscreen_setting() || !platform_sdl_initialize())
 	{
