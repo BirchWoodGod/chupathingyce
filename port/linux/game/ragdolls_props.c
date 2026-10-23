@@ -1203,6 +1203,7 @@ static void props_push(
 {
 	real_point3d middle;
 	real_vector3d omega = { 0.f, 0.f, 0.f };
+	real_vector3d limited;
 	real dv_length = props_length(dv);
 	short index;
 
@@ -1219,7 +1220,30 @@ static void props_push(
 		return;
 	}
 	props_stats.pushes++;
-	props_middle(prop, &middle, NULL);
+	/* (no faster than the most in all: a frag and the fusion coils it sets
+	off throw a tire once, not three times over) */
+	{
+		real_vector3d velocity, wanted;
+		real speed;
+
+		props_middle(prop, &middle, &velocity);
+		wanted.i = velocity.i + dv->i;
+		wanted.j = velocity.j + dv->j;
+		wanted.k = velocity.k + dv->k;
+		speed = props_length(&wanted);
+		if (speed > PROPS_MAXIMUM_SPEED)
+		{
+			limited.i = wanted.i * PROPS_MAXIMUM_SPEED / speed - velocity.i;
+			limited.j = wanted.j * PROPS_MAXIMUM_SPEED / speed - velocity.j;
+			limited.k = wanted.k * PROPS_MAXIMUM_SPEED / speed - velocity.k;
+			if (props_dot(&limited, dv) <= 0.f)
+				return;
+			dv = &limited;
+			dv_length = props_length(dv);
+			if (!(dv_length > 1e-6f))
+				return;
+		}
+	}
 	if (point)
 	{
 		/* (the inertia of the particles about the middle, its inverse) */
