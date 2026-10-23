@@ -61,6 +61,13 @@ struct converter
 	/* the ratio in lowest terms, the kernel's taps (even) and its phases */
 	uint32_t in;
 	uint32_t out;
+	/* the next output frame's place: the input frame it lies at or after, and
+	its phase (in 1/out of an input frame), and what each output frame adds
+	to them (no division in the loop) */
+	uint64_t position;
+	uint32_t phase;
+	uint32_t step_whole;
+	uint32_t step_phase;
 	int taps;
 	int half;
 	int pass_through;
@@ -166,6 +173,8 @@ static int converter_begin(struct work *work, long input_rate, long output_rate)
 	memset(converter, 0, sizeof(*converter));
 	converter->in = (uint32_t)input_rate / g;
 	converter->out = (uint32_t)output_rate / g;
+	converter->step_whole = converter->in / converter->out;
+	converter->step_phase = converter->in % converter->out;
 	if (converter->in == converter->out)
 	{
 		converter->pass_through = 1;
@@ -220,34 +229,50 @@ static void converter_emit(struct output *output, int flush)
 
 	while (output->produced < output->target && !output->encoder.full && !output->encoder.stopped)
 	{
-		uint64_t numerator = converter->next * (uint64_t)converter->in;
-		uint64_t n = numerator / converter->out;
-		uint32_t phase = (uint32_t)(numerator % converter->out);
+		uint64_t n = converter->position;
 		int64_t first = (int64_t)n - converter->half + 1;
-		float const *kernel = work->table + (size_t)phase * (size_t)converter->taps;
-		double sum = 0.0;
+		float const *kernel = work->table + (size_t)converter->phase * (size_t)converter->taps;
+		float sum = 0.f;
 		int k;
 
 		/* (the last input frame it needs is n + half) */
 		if (!flush && n + (uint64_t)converter->half >= converter->given)
 			break;
-		for (k = 0; k < converter->taps; k++)
+		if (first >= (int64_t)converter->base && n + (uint64_t)converter->half < converter->given &&
+			(uint64_t)first + (uint64_t)converter->taps - converter->base <= converter->length)
 		{
-			int64_t m = first + k;
+			/* (all of it in the history) */
+			float const *source = work->history + ((uint64_t)first - converter->base);
 
-			if (m < 0 || (uint64_t)m >= converter->given)
-				continue;
-			if ((uint64_t)m < converter->base || (uint64_t)m - converter->base >= converter->length)
-				continue;
-			sum += (double)kernel[k] * (double)work->history[(uint64_t)m - converter->base];
+			for (k = 0; k < converter->taps; k++)
+				sum += kernel[k] * source[k];
 		}
-		output_frame(output, (int)lrint(sum));
+		else
+		{
+			for (k = 0; k < converter->taps; k++)
+			{
+				int64_t m = first + k;
+
+				if (m < 0 || (uint64_t)m >= converter->given)
+					continue;
+				if ((uint64_t)m < converter->base || (uint64_t)m - converter->base >= converter->length)
+					continue;
+				sum += kernel[k] * work->history[(uint64_t)m - converter->base];
+			}
+		}
+		output_frame(output, (int)lrintf(sum));
 		converter->next++;
+		converter->position += converter->step_whole;
+		converter->phase += converter->step_phase;
+		if (converter->phase >= converter->out)
+		{
+			converter->phase -= converter->out;
+			converter->position++;
+		}
 	}
 	/* (what the next output frame needs is kept) */
 	{
-		uint64_t numerator = converter->next * (uint64_t)converter->in;
-		int64_t keep_from = (int64_t)(numerator / converter->out) - converter->half + 1;
+		int64_t keep_from = (int64_t)converter->position - converter->half + 1;
 
 		if (keep_from > (int64_t)converter->base)
 		{

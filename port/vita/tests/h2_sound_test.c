@@ -522,7 +522,7 @@ static void maps_test(char const *folder, char const *reference)
 	char path[600];
 	long name_index, c;
 	unsigned long permutations_tested = 0, bytes_decoded = 0;
-	double audio_seconds = 0, decode_seconds = 0;
+	double audio_seconds = 0, decode_seconds = 0, transcode_seconds = 0;
 	unsigned long compared = 0, mismatched = 0, exact_checks = 0;
 	FILE *index = NULL;
 
@@ -728,7 +728,10 @@ static void maps_test(char const *folder, char const *reference)
 					double rms = 0;
 					uint32_t q;
 
+					double transcode_started = now_seconds();
+
 					transcode(&stream, &memory, 22050, out_bytes, 0, &made);
+					transcode_seconds += now_seconds() - transcode_started;
 					CHECK(made.status == _h2_sound_codec_ok, "%s %ld transcoded: %s", probe_names[name_index], n,
 						h2_sound_codec_status_describe(made.status));
 					CHECK(made.adpcm_bytes == out_bytes && made.result.frames_decoded == out_frames,
@@ -746,9 +749,11 @@ static void maps_test(char const *folder, char const *reference)
 		}
 		CHECK(n > 0, "%s has no permutations", probe_names[name_index]);
 	}
-	printf("maps: %lu permutations of %zu sounds, %.1f s of audio decoded in %.3f s (%.0f times real time per core), %lu KB of "
-		"decoded PCM%s\n", permutations_tested, sizeof(probe_names) / sizeof(probe_names[0]), audio_seconds, decode_seconds,
-		decode_seconds > 0 ? audio_seconds / decode_seconds : 0.0, bytes_decoded / 1024, reference ? "" : " (no reference)");
+	printf("maps: %lu permutations of %zu sounds, %.1f s of audio decoded in %.3f s (%.0f times real time per core), then made "
+		"22.05 kHz mono Xbox ADPCM in %.3f s (%.0f times real time), %lu KB of decoded PCM%s\n", permutations_tested,
+		sizeof(probe_names) / sizeof(probe_names[0]), audio_seconds, decode_seconds,
+		decode_seconds > 0 ? audio_seconds / decode_seconds : 0.0, transcode_seconds,
+		transcode_seconds > 0 ? audio_seconds / transcode_seconds : 0.0, bytes_decoded / 1024, reference ? "" : " (no reference)");
 	if (reference)
 		printf("maps: %lu permutations compared with the reference, %lu samples, %lu different\n", exact_checks, compared, mismatched);
 	if (index)

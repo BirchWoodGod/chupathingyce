@@ -1502,12 +1502,27 @@ static void h2_decode(struct decoding *decoding)
 		custom_edition_sounds_globals.decoded_microseconds += took;
 	}
 	if (status == _h2_sound_codec_ok && !made.stopped && !decoding->interrupted && !copy)
+	{
 		decoding_keep(decoding);
+		if (trace_enabled() && sound->entry != NONE && !custom_edition_sounds_globals.entries[sound->entry].data_offset)
+		{
+			platform_log("h2 sound: %.32s of %s made but not kept (entry %ld, writing %d, dat %lu, offset %lu, bytes %lu)",
+				sound->permutation->name, tag_get_name((long)sound->permutation->unknown3), sound->entry, (int)decoding->writing,
+				(unsigned long)sound->h2_dat, (unsigned long)sound->file_offset, (unsigned long)sound->file_bytes);
+		}
+	}
 	else if (status != _h2_sound_codec_ok && !made.stopped && !decoding->interrupted && sound->entry != NONE &&
 		!custom_edition_sounds_globals.stopping)
 		custom_edition_sounds_globals.entries[sound->entry].failed = TRUE;
 	if (!decoding->background || (status == _h2_sound_codec_ok && !decoding->interrupted))
 		sound_decode_report(sound, &result, took, decoding);
+	else if (status != _h2_sound_codec_ok && !decoding->interrupted && !made.stopped)
+	{
+		platform_log("h2 sound (background): %.32s of %s: %s (%lu frames of %d ch %ld Hz made of %lu bytes at %lu of dat %lu)",
+			sound->permutation->name, tag_get_name((long)sound->permutation->unknown3), h2_sound_codec_status_describe(status),
+			(unsigned long)made.source_frames, have_stream ? stream.channels : 0, have_stream ? stream.rate : 0,
+			(unsigned long)sound->file_bytes, (unsigned long)sound->file_offset, (unsigned long)sound->h2_dat);
+	}
 }
 
 /* an Ogg Vorbis permutation made Xbox ADPCM, into its block (while it is
@@ -1657,6 +1672,12 @@ static boolean background_next(struct waiting_sound *sound)
 		long index = custom_edition_sounds_globals.background_order[custom_edition_sounds_globals.background_cursor];
 		struct sound_cache_entry const *entry = &custom_edition_sounds_globals.entries[index];
 
+		if (entry->failed && trace_enabled())
+		{
+			platform_log("sound cache: entry %ld (source %lu, %lu bytes, ADPCM %lu, format %lX) failed and is left empty", index,
+				(unsigned long)entry->source_offset, (unsigned long)entry->source_bytes, (unsigned long)entry->adpcm_bytes,
+				(unsigned long)entry->format);
+		}
 		if (entry->data_offset || entry->failed || !entry->permutation)
 		{
 			custom_edition_sounds_globals.background_cursor++;

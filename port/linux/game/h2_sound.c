@@ -208,66 +208,68 @@ static int dat_read(unsigned long dat, unsigned long offset, unsigned long size,
 	return ok;
 }
 
-/* whether a chunk's first packets (or blocks) are what its codec's are in
-dat `dat`: Opus packets of a 16-bit length (the last of the chunk negated)
-and a CELT TOC byte; Xbox ADPCM blocks with an index of 88 at most and a zero
-pad byte */
+/* whether a whole chunk is what its codec's is in dat `dat`: a run of Opus
+packets of a 16-bit length and a CELT TOC byte, the last one's length negated
+and ending exactly at the chunk's end; or whole Xbox ADPCM blocks with an
+index of 88 at most and a zero pad byte. The dialogue of the language dats is
+at offsets where sounds_neutral.dat holds other sounds' chunks, which a look
+at a chunk's first packet would take for it. */
 static boolean chunk_plausible(unsigned long dat, boolean opus, int channels, unsigned long offset, unsigned long bytes)
 {
 	unsigned char buffer[PLAUSIBLE_BYTES];
-	unsigned long size = bytes < sizeof(buffer) ? bytes : sizeof(buffer);
 	unsigned long p = 0;
-	int packets = 0;
+	unsigned long window = 0, window_bytes = 0;
+	unsigned long block_bytes = (unsigned long)XBOX_ADPCM_BLOCK_BYTES * (unsigned long)channels;
 
-	if (!dat_read(dat, offset, size, buffer))
+	if (!bytes)
 		return FALSE;
-	if (opus)
+	if (!opus && bytes % block_bytes)
+		return FALSE;
+	while (p < bytes)
 	{
-		while (p < size && packets < PLAUSIBLE_PACKETS)
+		unsigned long need = opus ? 2 + 4096 : block_bytes;
+		unsigned char const *at;
+
+		if (need > bytes - p)
+			need = bytes - p;
+		if (!window_bytes || p < window || p + need > window + window_bytes)
+		{
+			window = p;
+			window_bytes = bytes - p < sizeof(buffer) ? bytes - p : sizeof(buffer);
+			if (!dat_read(dat, offset + p, window_bytes, buffer))
+				return FALSE;
+		}
+		at = buffer + (p - window);
+		if (opus)
 		{
 			unsigned long length;
 			int last;
 
-			if (p + 3 > size)
-				return size < bytes ? TRUE : FALSE;
-			length = (unsigned long)buffer[p] | (unsigned long)buffer[p + 1] << 8;
+			if (need < 3)
+				return FALSE;
+			length = (unsigned long)at[0] | (unsigned long)at[1] << 8;
 			last = length >= 0x8000;
 			if (last)
 				length = 65536 - length;
-			if (!length || p + 2 + length > bytes)
-				return FALSE;
-			if (p + 2 + length > size)
-				return TRUE;
-			if ((buffer[p + 2] & 0xF8) != 0xE8)
+			if (!length || length > 4096 || p + 2 + length > bytes || (at[2] & 0xF8) != 0xE8)
 				return FALSE;
 			p += 2 + length;
-			packets++;
 			if (last)
-				return TRUE;
+				return p == bytes;
 		}
-		return TRUE;
-	}
-	else
-	{
-		unsigned long block_bytes = (unsigned long)XBOX_ADPCM_BLOCK_BYTES * (unsigned long)channels;
-		unsigned long k;
-
-		if (size < block_bytes)
-			return FALSE;
-		for (k = 0; k < 16 && (k + 1) * block_bytes <= size; k++)
+		else
 		{
 			int c;
 
 			for (c = 0; c < channels; c++)
 			{
-				unsigned char const *header = buffer + k * block_bytes + 4 * (unsigned long)c;
-
-				if (header[2] > 88 || header[3] != 0)
+				if (at[4 * c + 2] > 88 || at[4 * c + 3] != 0)
 					return FALSE;
 			}
+			p += block_bytes;
 		}
-		return TRUE;
 	}
+	return !opus;
 }
 
 /* the sound tags of the maps by name: each map's own (a map lists the
