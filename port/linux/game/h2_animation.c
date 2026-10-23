@@ -682,6 +682,19 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 			}
 		}
 	}
+	if (getenv("HALO_H2_DEBUG_ROOT"))
+	{
+		struct h2_animation_pose const *p0 = &out->poses[0];
+		char text[96];
+
+		text[0] = 0;
+		h2_cache_string(cache, out->name_id, text, sizeof(text));
+		if (strstr(text, getenv("HALO_H2_DEBUG_ROOT")))
+
+		platform_log("h2 animation: root: %s type %d frames %d info %d: node 0 at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f (graph node 0 is the model's %d)",
+			text, (int)out->type, (int)out->frame_count, (int)out->frame_info_type, p0->translation[0], p0->translation[1], p0->translation[2],
+			p0->rotation[0], p0->rotation[1], p0->rotation[2], p0->rotation[3], (int)j->node_to_model[0]);
+	}
 	return TRUE;
 }
 

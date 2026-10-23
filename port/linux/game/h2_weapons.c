@@ -76,10 +76,10 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 54,
+	H2_WEAPONS_BUILDER_VERSION = 55,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
-	H2W_MAXIMUM_MARKERS = 96,
+	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
 	H2W_MAXIMUM_ANIMATIONS = 64,
 	H2W_MAXIMUM_GRAPH_NODES = 64,
 	H2W_FIRST_PERSON_SLOTS = 28,
@@ -1504,6 +1504,21 @@ H2_ALIGN static boolean h2w_model_finish(struct build *build, struct h2w_model *
 	return TRUE;
 }
 
+/* (h2w_model_write's markers' names: models.c's model_find_marker's order,
+_stricmp's) */
+H2_ALIGN static int h2w_marker_name_compare(void const *a, void const *b)
+{
+	char const *x = (char const *)a, *y = (char const *)b;
+
+	for (;; x++, y++)
+	{
+		int cx = *x >= 'A' && *x <= 'Z' ? *x - 'A' + 'a' : *x, cy = *y >= 'A' && *y <= 'Z' ? *y - 'A' + 'a' : *y;
+
+		if (cx != cy || !cx)
+			return cx - cy;
+	}
+}
+
 /* the model's tag (its root at root, an offset of r) given its nodes and
 markers, after h2_level_build wrote it with one node */
 H2_ALIGN static void h2w_model_write(struct region *r, unsigned long root, struct h2w_model const *m)
@@ -1560,6 +1575,10 @@ H2_ALIGN static void h2w_model_write(struct region *r, unsigned long root, struc
 		if (k == name_count)
 			snprintf(names[name_count++], 32, "%s", m->markers[i].name);
 	}
+	/* (sorted as models.c's model_find_marker searches them - a binary
+	search, _stricmp: unsorted, a name was found or not by chance - the
+	Warthog's "gunner" was not, its gunner seated at the hull's origin) */
+	qsort(names, (size_t)name_count, sizeof(names[0]), h2w_marker_name_compare);
 	markers = region_block(r, root + offsetof(struct model, markers), name_count, sizeof(struct model_marker));
 	for (k = 0; k < name_count && !r->b.failed; k++)
 	{
