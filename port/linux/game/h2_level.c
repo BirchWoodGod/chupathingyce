@@ -51,6 +51,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "scene_pack.h"
 #include "tag_schema.h"
 #include "h2_sound.h"
+#include "h2_materials.h"
 
 #include "tag_relocate.h"
 
@@ -131,6 +132,7 @@ struct section
 	float *coordinates;          /* 2 each */
 	unsigned long *packed;       /* normal, binormal, tangent each */
 	float *lightmap_coordinates; /* 2 each, or NULL */
+	float *incident;             /* (MCC) the lightmap's incident direction, 3 each (its length the light's directionality), or NULL */
 	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
 	long index_count;
 	unsigned short *indices;
@@ -168,6 +170,10 @@ struct shader
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
 	float cube_tint[2][3], illum_color[3];
+	/* (senv) Halo 2's material as its template lays it out (h2_materials.c):
+	its blended details, specular, the extension written */
+	struct h2_material material;
+	boolean in_bsp;     /* (the level's structure draws with it: its bump map made) */
 	char path[256];
 };
 
@@ -326,6 +332,8 @@ struct build
 	unsigned long definitions;
 	short *definition_scenery;
 	short scenery_count;
+
+	unsigned long bump_bytes;   /* (the bump maps made: their P8 bytes, against HALO_H2_BUMP_BUDGET) */
 };
 
 /* ---------- private code: buffers */
@@ -546,6 +554,7 @@ H2_ALIGN static void section_free(struct section *s)
 	free(s->coordinates);
 	free(s->packed);
 	free(s->lightmap_coordinates);
+	free(s->incident);
 	free(s->nodes);
 	free(s->indices);
 	free(s->parts);
@@ -568,6 +577,7 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 	unsigned long parts_size = 0, strips_size = 0, descriptors_size = 0, node_map_size = 0;
 	unsigned char const *buffers[8] = { 0 };
 	unsigned long buffer_sizes[8] = { 0 };
+	unsigned long incident_size = 0;
 
 	memset(s, 0, sizeof(*s));
 	if (!g)
@@ -692,6 +702,13 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		}
 		else if (type == 0x1D && (s->lightmap_coordinates = malloc(bs)) != NULL)
 			memcpy(s->lightmap_coordinates, b, bs);
+		/* (MCC's: the lightmap's incident direction, 3 floats - h2_materials.h's
+		lightmap pass takes the bump map's dot product with it) */
+		else if (type == 0x2F && !s->incident && (s->incident = malloc(bs)) != NULL)
+		{
+			memcpy(s->incident, b, bs);
+			incident_size = bs;
+		}
 		else if (type == 0x1F && (s->lightmap_coordinates = malloc(bs / 4 * 8)) != NULL)
 		{
 			long k;
@@ -702,6 +719,12 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 				s->lightmap_coordinates[2 * k + 1] = (float)read16(b + 4 * k + 2) / 32767.0f;
 			}
 		}
+	}
+	/* (an incident buffer shorter than the positions: none) */
+	if (s->incident && incident_size / 12 < (unsigned long)s->vertex_count)
+	{
+		free(s->incident);
+		s->incident = NULL;
 	}
 	/* every buffer as long as the positions' */
 	if (!s->positions || !s->coordinates || !s->packed || s->vertex_count <= 0 ||
@@ -1410,6 +1433,98 @@ H2_ALIGN static long multipurpose_from_glow(struct build *build, long tag)
 	return bitmap_made(build, path, w, h, 11, 0, 0, out, n * 4);
 }
 
+/* a shader's maps as its Halo 2 material has them (h2_material_read): the
+details (blended: this engine's primary the one shown where the base's
+alpha is 1, Halo 2's secondary), their u scales (their v scales the
+extension's aspects), the bump map while the budget has room (32-bit ones:
+made P8, 1 byte a texel) */
+H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s)
+{
+	struct h2_material *m = &s->material;
+	boolean swap = m->blended && getenv("HALO_H2_BLEND_SWAP") != NULL;
+	long primary = m->blended ? (swap ? m->detail_tag : m->secondary_tag) : m->detail_tag;
+	long secondary = m->blended ? (swap ? m->secondary_tag : m->detail_tag) : NONE;
+	long d;
+
+	s->detail_bitmap[0] = s->detail_bitmap[1] = NONE;
+	if (primary != NONE && (d = bitmap_for(build, primary)) != NONE)
+	{
+		build->bitmaps[d].neutral = TRUE;
+		s->detail_bitmap[0] = d;
+		s->detail_scale[0] = m->blended ? m->secondary_scale[0] : m->detail_scale[0];
+	}
+	if (secondary != NONE && (d = bitmap_for(build, secondary)) != NONE)
+	{
+		build->bitmaps[d].neutral = TRUE;
+		s->detail_bitmap[1] = d;
+		s->detail_scale[1] = m->detail_scale[0];
+	}
+	/* (a blend missing one map: the other alone) */
+	if (m->blended && (s->detail_bitmap[0] == NONE || s->detail_bitmap[1] == NONE))
+	{
+		if (s->detail_bitmap[0] == NONE)
+		{
+			s->detail_bitmap[0] = s->detail_bitmap[1];
+			s->detail_scale[0] = s->detail_scale[1];
+		}
+		s->detail_bitmap[1] = NONE;
+		m->blended = FALSE;
+	}
+	/* (the bump map: made once the level's structure is gathered, for the
+	shaders it draws with - shader_bumps_make) */
+	s->bump_bitmap = NONE;
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 materials: %s: %s detail %s x%.0f/%.0f%s%s bump %s x%.0f/%.0f specular %06lx/%06lx\n",
+			h2_cache_tag_name(build->cache, s->h2_tag), m->blended ? "blended" : "normal",
+			s->detail_bitmap[0] != NONE ? build->bitmaps[s->detail_bitmap[0]].path : "-",
+			m->blended ? m->secondary_scale[0] : m->detail_scale[0], m->blended ? m->secondary_scale[1] : m->detail_scale[1],
+			s->detail_bitmap[1] != NONE ? " + " : "", s->detail_bitmap[1] != NONE ? build->bitmaps[s->detail_bitmap[1]].path : "",
+			m->bump_tag != NONE ? h2_cache_tag_name(build->cache, m->bump_tag) : "-", m->bump_scale[0], m->bump_scale[1],
+			m->specular_color, m->specular_glancing_color);
+}
+
+/* the bump maps of the shaders the level's structure draws with (their
+Halo 2 material's: 32-bit ones, made P8, 1 byte a texel, with mips) while
+the budget has room (HALO_H2_BUMP_BUDGET bytes, 8 MB; Zanzibar's are
+4.7 MB): the models' shaders (shader_model) have no bump map */
+H2_ALIGN static void shader_bumps_make(struct build *build)
+{
+	unsigned long budget = getenv("HALO_H2_BUMP_BUDGET") ? (unsigned long)atol(getenv("HALO_H2_BUMP_BUDGET")) : 8UL << 20;
+	long i, made = 0;
+
+	if (getenv("HALO_H2_NO_BUMP") || getenv("HALO_H2_MATERIALS_OLD"))
+		return;
+	for (i = 0; i < build->shader_count; i++)
+	{
+		struct shader *s = &build->shaders[i];
+		long d;
+		unsigned long bytes;
+
+		if (getenv("HALO_H2_DEBUG") && s->in_bsp && !s->material.known)
+			fprintf(stderr, "h2 materials: %s (%c%c%c%c): its template not read\n", h2_cache_tag_name(build->cache, s->h2_tag),
+				(int)(s->group >> 24), (int)(s->group >> 16 & 255), (int)(s->group >> 8 & 255), (int)(s->group & 255));
+		if (!s->material.known || !s->in_bsp || s->group != 'senv' || s->material.bump_tag == NONE ||
+			(d = bitmap_for(build, s->material.bump_tag)) == NONE)
+		{
+			continue;
+		}
+		if (build->bitmaps[d].format != 11 || build->bitmaps[d].type != 0)
+			continue;
+		bytes = (unsigned long)build->bitmaps[d].width * build->bitmaps[d].height * 4 / 3;
+		if (build->bitmaps[d].usage != 5)
+		{
+			if (build->bump_bytes + bytes > budget)
+				continue;
+			build->bump_bytes += bytes;
+			build->bitmaps[d].usage = 5;
+		}
+		s->bump_bitmap = d;
+		s->bump_scale = s->material.bump_scale[0];
+		made++;
+	}
+	platform_log("h2 level: bump maps: %ld shaders, %lu KB", made, build->bump_bytes / 1024);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -1649,7 +1764,13 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 			}
 		}
-		if (!getenv("HALO_H2_NO_DETAIL"))
+		/* (Halo 2's opaque templates read as they lay their maps out: the
+		blend templates' two details (the beach's sand and weeds), the bump
+		map in multiplayer too, the scales' two axes, the specular colours -
+		h2_materials.c; HALO_H2_MATERIALS_OLD keeps the guesses below) */
+		if (!getenv("HALO_H2_MATERIALS_OLD"))
+			h2_material_read(build->cache, t.address, template_name, &s->material);
+		if (!getenv("HALO_H2_NO_DETAIL") && !s->material.known)
 		{
 			long definition_count, bitmap_count, constant_count, k, details = 0;
 			unsigned long definitions, bitmaps, constants;
@@ -1713,6 +1834,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 			}
 		}
+		if (s->material.known)
+			shader_material_apply(build, s);
 	}
 	s->rendered = s->bitmap != NONE;
 	if (getenv("HALO_H2_DEBUG") && s->group == 'senv' && s->bitmap != NONE)
@@ -2078,6 +2201,7 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		shader = build->material_shader[part->material];
 		if (shader == NONE)
 			continue;
+		build->shaders[shader].in_bsp = TRUE;
 		if (first < 0 || count < 3 || first > s->index_count || count > s->index_count - first)
 		{
 			if (getenv("HALO_H2_DEBUG"))
@@ -2185,8 +2309,44 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 				lu = (page->x + lu * page->w) / (float)LIGHTMAP_ATLAS;
 				lv = (page->y + lv * page->h) / (float)LIGHTMAP_ATLAS;
 				/* the incident light's direction (this engine's lightmap pass takes
-				its dot product with the bump map's normal): the normal, its sign
-				HALO_H2_INCIDENT_SIGN's (a test) */
+				its dot product with the bump map's normal): Halo 2's own where the
+				section has it (MCC: its length the light's directionality a, written
+				as the square root of a - the pass's vertex shader gives it squared -
+				h2_materials.h); else the normal, its sign HALO_H2_INCIDENT_SIGN's
+				(a test) */
+				if (s->incident && !getenv("HALO_H2_INCIDENT_NORMAL"))
+				{
+					float incident[3], length, normal[3];
+
+					for (k = 0; k < 3; k++)
+						incident[k] = s->incident[3 * n + k];
+					if (matrix)
+					{
+						float turned[3];
+
+						for (k = 0; k < 3; k++)
+							turned[k] = incident[0] * matrix[k] + incident[1] * matrix[3 + k] + incident[2] * matrix[6 + k];
+						memcpy(incident, turned, sizeof(turned));
+					}
+					length = (float)sqrt(incident[0] * incident[0] + incident[1] * incident[1] + incident[2] * incident[2]);
+					if (length > 1.0f / 256.0f)
+					{
+						float a = length > 1.0f ? 1.0f : length;
+						float scale = (float)sqrt(a) / length;
+
+						for (k = 0; k < 3; k++)
+							incident[k] *= scale;
+					}
+					else
+					{
+						/* (no direction: the normal, its length nearly none) */
+						unpack_vector(packed[0], normal);
+						for (k = 0; k < 3; k++)
+							incident[k] = normal[k] * (1.0f / 64.0f);
+					}
+					write32(lo, pack_vector(incident));
+				}
+				else
 				{
 					static int sign;
 
@@ -5847,6 +6007,7 @@ H2_ALIGN boolean h2_level_build(
 	}
 	if (!level_gather(build))
 		goto done;
+	shader_bumps_make(build);
 	{
 		struct h2_cache_tag scenario;
 		long netgame = 0;
@@ -6426,6 +6587,22 @@ H2_ALIGN boolean h2_level_build(
 			}
 		}
 		b->size = got;
+		/* (a test: HALO_H2_DUMP_BITMAPS=1 writes each bitmap's pixels as the
+		file has them to t:\h2\dump, named format_width_height_name.raw) */
+		if (getenv("HALO_H2_DUMP_BITMAPS"))
+		{
+			char dump[512];
+			FILE *file;
+
+			CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+			snprintf(dump, sizeof(dump), "%s\\dump\\%d_%d_%d_%s.raw", H2_LEVEL_FOLDER, b->format, b->width,
+				b->height, tag_short_name(b->path));
+			if ((file = fopen(dump, "wb")) != NULL)
+			{
+				fwrite(p, 1, got, file);
+				fclose(file);
+			}
+		}
 		stream_put(stream, p, got);
 		window_free(p, 0);
 		result->bitmap_bytes += got;
@@ -7595,6 +7772,9 @@ H2_ALIGN boolean h2_level_build(
 					sh->cube_bitmap != NONE ? tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL,
 					(float const (*)[3])sh->cube_tint,
 					sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color);
+				/* (Halo 2's material: blended details, bump scales, the
+				extension the renderer reads - h2_materials.h) */
+				h2_material_shader_write(region_at(&tags, root), &sh->material, sh->bump_bitmap != NONE);
 			}
 			if (build->shaders[i].alpha_tested)
 				write16(region_at(&tags, root + 0x28), 1);
@@ -7720,6 +7900,7 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x700, 'h2lv');
 		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
 		write32(header + 0x70C, kit_sound_dats(maps_directory));
+		write32(header + 0x710, H2_MATERIALS_BUILDER_VERSION);
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -7848,7 +8029,8 @@ H2_ALIGN boolean h2_level_cache_path(
 	{
 		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
 			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
-			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory);
+			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory) &&
+			read32(header + 0x710) == H2_MATERIALS_BUILDER_VERSION;
 		fclose(file);
 	}
 	if (current)

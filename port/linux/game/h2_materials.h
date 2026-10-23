@@ -1,0 +1,164 @@
+/*
+H2_MATERIALS.H
+
+(port) Halo 2's materials on this engine's environment shaders: how a Halo 2
+level's surfaces answer the light as Halo 2's do.
+
+A Halo 2 level (h2_level.c) is made into this engine's own cache file, its
+structure's shaders environment shaders (shader_environment). Most of a
+Halo 2 material fits one: its base map, its detail map (two of them blended by
+the base map's alpha: CE's "blended" type), its bump map. What does not fit,
+the converter (h2_materials.c) writes into an extension block in the
+environment shader's diffuse properties' reserved bytes (0x18 bytes at the
+shader's 0x70, zero in every Halo CE shader), marked 'h2mt'; the renderer
+(h2_materials_render.c, called from rasterizer_xbox_environment.c) reads it:
+
+- the lightmap pass with Halo 2's bump response, the lightmap times
+  1 + a(N.L - Lz) (H2EK shaders\shader_passes\lightmap\lightmap_tex_detail:
+  a flat surface keeps its lightmap whatever the light's direction; CE's own
+  pass darkens it by 1 - a + a(N.L));
+- the specular lightmap pass as Halo 2's: the lightmap tinted by the
+  material's specular colour, Halo 2's 2(N.L)(N.E) - L.E to the 8th (4th
+  dull, the shiny curve), masked by the diffuse pass's alpha;
+- the detail maps' scales along v apart from u (Halo 2's scales are two:
+  the beach's sand 128 x 64).
+
+Nothing of this reaches a Halo CE map: no Halo CE shader carries the mark.
+The quality tier (HALO_H2_MATERIALS, config.toml's graphics.h2_materials:
+"full" the desktop's default, "cheap" the Vita's) chooses at draw time; the
+file made is the same on every machine (the tier changes no tag).
+*/
+
+#ifndef __H2_MATERIALS_H
+#define __H2_MATERIALS_H
+#pragma once
+
+#include "cseries/cseries.h"
+
+/* ---------- constants */
+
+enum
+{
+	H2_MATERIAL_MAGIC = 0x68326D74, /* 'h2mt' */
+	H2_MATERIAL_VERSION = 1,
+	/* the extension's place in a shader_environment tag (its diffuse
+	properties' reserved04), its size */
+	H2_MATERIAL_EXTENSION_OFFSET = 0x70,
+	H2_MATERIAL_EXTENSION_SIZE = 0x18,
+	/* the materials' part of the level builder's version (the level file's
+	header 0x710): a file made by another is made again */
+	H2_MATERIALS_BUILDER_VERSION = 1,
+};
+
+/* the extension's flags */
+enum
+{
+	/* the lightmap pass as Halo 2's (its bump relative to the flat surface) */
+	_h2_material_relative_bump_bit = 0x0001,
+	/* Halo 2's specular from the lightmap */
+	_h2_material_specular_bit = 0x0002,
+	/* the detail maps' v scales: their u scales times detail_aspect */
+	_h2_material_detail_aspect_bit = 0x0004,
+};
+
+/* Halo 2's lightmap types (the passes' $lightmap_type) */
+enum
+{
+	_h2_lightmap_type_none = 0,
+	_h2_lightmap_type_default,
+	_h2_lightmap_type_dull,
+	_h2_lightmap_type_shiny,
+};
+
+enum h2_materials_tier
+{
+	/* the Vita's default: base, details, the lightmap without bump; no
+	specular pass */
+	_h2_materials_cheap = 0,
+	/* the desktop's: bump, Halo 2's lightmap and specular passes */
+	_h2_materials_full,
+};
+
+/* ---------- structures */
+
+/* in the tag (little endian, as the cache file) */
+struct h2_material_extension
+{
+	unsigned long magic;            /* H2_MATERIAL_MAGIC */
+	unsigned char version;
+	unsigned char lightmap_type;    /* _h2_lightmap_type_* */
+	unsigned short flags;
+	float detail_aspect[2];         /* primary, secondary: v scale / u scale */
+	unsigned long specular_color;   /* X8R8G8B8, perpendicular */
+	unsigned long specular_glancing_color;
+};
+
+typedef char h2_material_extension_size_assert[sizeof(struct h2_material_extension) == H2_MATERIAL_EXTENSION_SIZE ? 1 : -1];
+
+/* a Halo 2 shader as read from its map (h2_material_read) */
+struct h2_material
+{
+	boolean known;              /* its template is one this file reads */
+	long bump_tag;              /* Halo 2 bitmap tags, NONE none */
+	long base_tag;
+	long detail_tag;            /* shows where the base's alpha is 0 */
+	long secondary_tag;         /* (blended) where it is 1 */
+	float bump_scale[2];
+	float detail_scale[2];
+	float secondary_scale[2];
+	boolean blended;
+	unsigned long specular_color, specular_glancing_color;
+	unsigned char lightmap_type;
+};
+
+/* ---------- prototypes/H2_MATERIALS.C */
+
+struct h2_cache;
+
+/* the shader tag at shader_address (its template's name template_name):
+its maps, scales and specular, as its template lays them out; FALSE (and
+known FALSE) when the template is not one of the table's */
+boolean h2_material_read(
+	struct h2_cache *cache,
+	unsigned long shader_address,
+	char const *template_name,
+	struct h2_material *material);
+
+/* the extension and the fields it changes written into a shader_environment
+being made (shader its first byte): the type (blended), the bump map's
+runtime scale, the extension block */
+void h2_material_shader_write(
+	unsigned char *shader,
+	struct h2_material const *material,
+	boolean bumped);
+
+/* ---------- prototypes/H2_MATERIALS_RENDER.C */
+
+/* the tier chosen (HALO_H2_MATERIALS, graphics.h2_materials; it can change
+between frames) */
+enum h2_materials_tier h2_materials_tier(void);
+
+/* a shader_environment's extension (shader_environment its tag data,
+struct shader first), NULL when it has none: every Halo CE shader */
+struct h2_material_extension const *h2_material_extension_get(
+	void const *shader_environment);
+
+/* the environment lightmap pass's program for a shader with an extension
+(lightmap present, no self-illumination; pixel_shader a struct
+pixel_shader_definition), material_color its final constant: TRUE when
+written (the cheap tier: the lightmap without bump) */
+boolean h2_material_lightmap_program(
+	struct h2_material_extension const *extension,
+	void *pixel_shader,
+	unsigned long material_color,
+	boolean alpha_tested);
+
+/* whether the specular lightmap pass draws Halo 2's specular for it (the
+full tier, a specular colour), and its program */
+boolean h2_material_specular_wanted(
+	struct h2_material_extension const *extension);
+void h2_material_specular_program(
+	struct h2_material_extension const *extension,
+	void *pixel_shader);
+
+#endif
