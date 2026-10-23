@@ -182,6 +182,7 @@ struct shader
 	struct h2_material material;
 	boolean in_bsp;     /* (the level's structure draws with it: its bump map made) */
 	long specular_multipurpose; /* (a model's) its base map's alpha as a multipurpose map's red (the reflection's mask), or NONE */
+	boolean change_colour;      /* (a model's) its multipurpose map's blue and alpha Halo 2's change colour masks */
 	char path[256];
 };
 
@@ -1750,6 +1751,41 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			{
 				linear[2 * k] = 0;
 				linear[2 * k + 1] = (unsigned char)(mask[k] >> 4);  /* A4R4G4B4: red the mask */
+			}
+			/* (a change colour template's: blue its primary colour's mask, alpha
+			its secondary's - the object's change colour C tints the plates, the
+			Spartan's arms olive as its armour, not the white of the base map) */
+			if (s->material.change_colour_tag != NONE)
+			{
+				unsigned short cw, ch, cformat;
+				unsigned long csize;
+				unsigned char *cc = image_pixels(build, s->material.change_colour_tag, &cw, &ch, &cformat, &csize);
+				unsigned char *argb = cc && cformat == 14 && !(cw & 3) && !(ch & 3) && csize >= (unsigned long)cw * ch / 2 ?
+					malloc((unsigned long)cw * ch * 4) : NULL;
+
+				if (argb)
+				{
+					unsigned long x, y;
+
+					dxt1_decode(cc, cw, ch, argb);
+					for (y = 0; y < side; y++)
+					{
+						for (x = 0; x < side; x++)
+						{
+							unsigned char const *t = argb + 4 * ((y * ch / side) * cw + x * cw / side);   /* B G R A */
+
+							/* (A4R4G4B4, little endian: the low byte G B, the high A R) */
+							linear[2 * (y * side + x)] = (unsigned char)(t[2] >> 4);
+							linear[2 * (y * side + x) + 1] = (unsigned char)((linear[2 * (y * side + x) + 1] & 0x0F) | ((t[1] >> 4) << 4));
+						}
+					}
+					free(argb);
+					s->change_colour = TRUE;
+					if (getenv("HALO_H2_DEBUG"))
+						fprintf(stderr, "h2 materials: %s: change colour masks from %s\n", h2_cache_tag_name(build->cache, s->h2_tag),
+							h2_cache_tag_name(build->cache, s->material.change_colour_tag));
+				}
+				free(cc);
 			}
 			swizzle_into(out, linear, side, side, 2);
 			free(linear);
@@ -8436,6 +8472,10 @@ H2_ALIGN boolean h2_level_build(
 				}
 				h2_material_model_shader_write(region_at(&tags, root), m,
 					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL);
+				/* (the plates' colour: the object's change colour C, the player's -
+				as the biped's armour has it) */
+				if (sh->change_colour && sh->multipurpose_bitmap == NONE && !getenv("HALO_H2_BIPED_NO_COLOUR"))
+					write16(region_at(&tags, root + 0x4C), 3);
 				if (m->has_env && sh->cube_bitmap != NONE && (sh->specular_multipurpose != NONE || sh->multipurpose_bitmap != NONE))
 				{
 					int c;

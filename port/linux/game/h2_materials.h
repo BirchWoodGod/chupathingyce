@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 3,
+	H2_MATERIALS_BUILDER_VERSION = 4,
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -135,6 +135,7 @@ struct h2_material
 	/* (environment mapped templates) the cube, its tints and brightnesses,
 	looking along the surface (glancing) and into it */
 	long cube_tag;
+	long change_colour_tag;     /* (change colour templates) its mask map: red the primary colour's, green the secondary's; NONE */
 	boolean has_env;
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;

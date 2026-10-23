@@ -1886,6 +1886,12 @@ static void rasterizer_model_h2_pass(
 			pass == _h2_model_pass_relief ? D3DBLEND_DESTCOLOR : D3DBLEND_ONE);
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND,
 			pass == _h2_model_pass_relief ? D3DBLEND_SRCCOLOR : D3DBLEND_ONE);
+		/* (HALO_H2_MODEL_DEBUG: the bump normals drawn as they are) */
+		if (pass == _h2_model_pass_relief && getenv("HALO_H2_MODEL_DEBUG"))
+		{
+			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_ONE);
+			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);
+		}
 		h2_material_model_pass_program(extension, (float const (*)[3])directions, (float const (*)[3])colors,
 			light_count, ambient, camera, pass, uniforms[pass]);
 		rasterizer_draw(
