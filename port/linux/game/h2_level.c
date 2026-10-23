@@ -176,6 +176,7 @@ struct shader
 	float detail_scale[2], bump_scale;
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
+	short fade_source;          /* (schi) its framebuffer fade source: 3 the object's C out (the Ghost's boost glow) */
 	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
 	float cube_tint[2][3], illum_color[3];
 	/* (senv) Halo 2's material as its template lays it out (h2_materials.c):
@@ -1985,6 +1986,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (the Ghost's plasma vents - its blue glow panels - lit only as it boosts:
+		faded by the vehicle's C out, h2_vehicles.c) */
+		if (strstr(h2_cache_tag_name(build->cache, tag), "\\ghost\\shaders\\plasma_vent") && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
+			s->fade_source = 3;
 		/* (glass - a vehicle's windshield, two_alpha_env_multichannel: no
 		translucent map, its first map a reflection cube, which drawn flat and
 		added was a saturated blue-violet slab: a sheet of its tint, Halo 2's
@@ -4259,7 +4264,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 }
 
 H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, short blend,
-	float scroll_u, float scroll_v)
+	float scroll_u, float scroll_v, short fade_source)
 {
 	unsigned long maps;
 	unsigned char *o;
@@ -4267,6 +4272,9 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
 	write16(region_at(r, root + 0x2C), blend & 0xFF);
+	/* (faded by an object function's output: shader_transparent's framebuffer fade source) */
+	if (fade_source)
+		write16(region_at(r, root + 0x30), fade_source);
 	/* (a sky's: two-sided, 0x28's bit 2) */
 	if (blend & 0x100)
 		write16(region_at(r, root + 0x28), 1 << 2);
@@ -9103,7 +9111,7 @@ H2_ALIGN boolean h2_level_build(
 			if (build->shaders[i].group == 'schi')
 			{
 				transparent_shader_write(&tags, root, bitmap, build->shaders[i].blend,
-					build->shaders[i].scroll_u, build->shaders[i].scroll_v);
+					build->shaders[i].scroll_u, build->shaders[i].scroll_v, build->shaders[i].fade_source);
 				continue;
 			}
 			{

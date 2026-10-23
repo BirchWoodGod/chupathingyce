@@ -199,6 +199,9 @@ real h2_vehicle_boost_value(long vehicle_index)
 {
 	long slot;
 
+	/* (a test's: HALO_H2_BOOST_SHOW 0..1 the glow's power whatever the driver does) */
+	if (getenv("HALO_H2_BOOST_SHOW"))
+		return (real)atof(getenv("HALO_H2_BOOST_SHOW"));
 	if (!h2vb.halo2 || h2vb.scenario != global_scenario_index || (slot = h2vb_slot(vehicle_index, FALSE)) == NONE)
 		return 0.0f;
 	return h2vb.vehicles[slot].power;

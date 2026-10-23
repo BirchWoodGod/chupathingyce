@@ -624,6 +624,48 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 4), 'unit');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 8), 'obje');
 		region_reference(r, root + offsetof(struct unit_definition, object.model), 'mode', tag_id(model_first + v->model.model));
+		/* the Ghost's glow panels (its plasma vent shader) follow its boost: Halo 2
+		lights them only while it boosts. The vehicle's third function input (C) is
+		the boost power (vehicles.c: mode 13, the one the enum leaves free), a third function
+		passes it out (c_out) beside the kit's two, and the shader fades by c_out
+		(h2_level.c); HALO_H2_GHOST_GLOW_ALWAYS keeps the old steady glow */
+		if (!strncmp(v->name, "ghost", 5) && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
+		{
+			unsigned long old = read32(region_at(r, root + offsetof(struct unit_definition, object.functions) + 4));
+			long count = (long)read32(region_at(r, root + offsetof(struct unit_definition, object.functions)));
+
+			if (count == 2 && old && read16(region_at(r, root + 0x320)) == 0)
+			{
+				unsigned long from = old - r->link;
+				unsigned long to = region_block(r, root + offsetof(struct unit_definition, object.functions), 3,
+					sizeof(struct object_function_definition));
+
+				if (r->b.failed)
+					break;
+				memcpy(region_at(r, to), region_at(r, from), 2 * sizeof(struct object_function_definition));
+				memcpy(region_at(r, to + 2 * sizeof(struct object_function_definition)), region_at(r, from), sizeof(struct object_function_definition));
+				{
+					unsigned long f = to + 2 * sizeof(struct object_function_definition);
+
+					write32(region_at(r, f + offsetof(struct object_function_definition, flags)), 0);
+					write16(region_at(r, f + offsetof(struct object_function_definition, scale_period_by_function_index)), 0);
+					write16(region_at(r, f + offsetof(struct object_function_definition, function_type)), 0);
+					write16(region_at(r, f + offsetof(struct object_function_definition, scale_function_by_function_index)), 3);
+					write16(region_at(r, f + offsetof(struct object_function_definition, add_function_index)), 0);
+					write16(region_at(r, f + offsetof(struct object_function_definition, scale_result_by_function_index)), 0);
+					write16(region_at(r, f + offsetof(struct object_function_definition, bounds_mode)), 0);
+					writef(region_at(r, f + offsetof(struct object_function_definition, lower_bound)), 0.0f);
+					writef(region_at(r, f + offsetof(struct object_function_definition, upper_bound)), 1.0f);
+					writef(region_at(r, f + offsetof(struct object_function_definition, scale_by)), 0.0f);
+					write16(region_at(r, f + offsetof(struct object_function_definition, turn_off_with_function_index)), (unsigned short)-1);
+					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_reciprocal_bounds_range)), 1.0f);
+					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_reciprocal_sawtooth_count)), 0.0f);
+					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_reciprocal_step_count)), 0.0f);
+					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_one_over_period)), 1.0f);
+				}
+				write16(region_at(r, root + 0x320), 13);        /* (vehicle function C in: the boost, vehicles.c) */
+			}
+		}
 		/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
 		(a hover vehicle's turns are its aim's: only its speeds) */
 		if (v->has_driving)
