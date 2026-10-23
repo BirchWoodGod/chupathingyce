@@ -1320,8 +1320,8 @@ static void channel_queue_sound(
 		if (trace < 0)
 			trace = getenv("HALO_SOUND_TRACE") ? atoi(getenv("HALO_SOUND_TRACE")) : 0;
 		if (trace)
-			platform_log("sound trace: channel %d queue %.32s (next %d, %lu bytes) playing %.32s queued %.32s thread %d",
-				channel_index, permutation->name, permutation->next_permutation_index,
+			platform_log("sound trace: channel %d queue %.32s of %s (next %d, %lu bytes) playing %.32s queued %.32s thread %d",
+				channel_index, permutation->name, tag_get_name((long)permutation->unknown3), permutation->next_permutation_index,
 				(unsigned long)permutation->samples.size,
 				channel->playing_permutation ? channel->playing_permutation->name : "-",
 				channel->queued_permutation ? channel->queued_permutation->name : "-",

@@ -533,7 +533,7 @@ void vita_movie_copy(void *destination, long pitch, unsigned long width, unsigne
 		}
 		if (dump_at >= 0 && copies++ == dump_at)
 		{
-			FILE *file = fopen("ux0:data/haloce-vita/movie_nv12.raw", "wb");
+			FILE *file = fopen(HALO_VITA_DATA_DIRECTORY "/movie_nv12.raw", "wb");
 
 			if (file)
 			{
@@ -728,7 +728,7 @@ void vita_movie_copy(void *destination, long pitch, unsigned long width, unsigne
 	}
 	if (dump_pending)
 	{
-		FILE *file = fopen("ux0:data/haloce-vita/movie_rgb.raw", "wb");
+		FILE *file = fopen(HALO_VITA_DATA_DIRECTORY "/movie_rgb.raw", "wb");
 
 		dump_pending = 0;
 		if (file)

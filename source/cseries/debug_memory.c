@@ -690,9 +690,21 @@ void *debug_realloc(
 		old_size = header->size;
 	}
 
-	header = system_realloc(
-		header,
-		size == 0 && pointer != NULL ? 0 : allocation_size);
+	{
+		struct debug_memory_header *old_header = header;
+
+		header = system_realloc(
+			header,
+			size == 0 && pointer != NULL ? 0 : allocation_size);
+		/* (port) a failed realloc leaves the old block where it was, still
+		the caller's: tracked again, not left marked disposed (a later
+		free of it was taken for a second free) */
+		if (header == NULL && old_header != NULL && size != 0)
+		{
+			old_header->signature = debug_memory_allocated_signature;
+			debug_memory_add_pointer(old_header);
+		}
+	}
 	if (header != NULL)
 	{
 		header->signature = debug_memory_allocated_signature;

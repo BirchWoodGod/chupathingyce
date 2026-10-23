@@ -624,6 +624,15 @@ void scenario_tags_unload(
 	cache_files_loaded_map[0] = 0;
 #endif
 	sound_cache_close();
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's sound tables go, its decoding stopped
+	(port/linux/game/h2_sound.c), after the sound cache and before the tags */
+	{
+		extern void h2_sounds_unloaded(void);
+
+		h2_sounds_unloaded();
+	}
+#endif
 	texture_cache_close();
 #ifdef HALO_LINUX
 	/* port: the scene packs loaded beside the map go, their table before
@@ -1727,6 +1736,13 @@ long scenario_tags_load(
 				extern void player_models_map_loaded(long scenario_index);
 
 				player_models_map_loaded(result);
+			}
+			/* port: a Halo 2 level's stand-in sounds given Halo 2's own,
+			from the player's sounds_neutral.dat (port/linux/game/h2_sound.c) */
+			{
+				extern void h2_sounds_map_loaded(char const *map_name);
+
+				h2_sounds_map_loaded(stripped_scenario_name);
 			}
 #endif
 		}

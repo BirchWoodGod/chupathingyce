@@ -1771,6 +1771,13 @@ static void game_engine_rasterize_in_game_score(
 
 #ifdef HALO_LINUX
 	game_engine_in_game_score_draws++;
+	/* port: a Halo 2 level's as Halo 2's (port/linux/game/h2_hud.c) */
+	{
+		extern int h2_hud_draw_scores(long player_index, real alpha);
+
+		if (h2_hud_draw_scores(player_index, alpha))
+			return;
+	}
 #endif
 	game_engine_generate_title_string(title_string, player_index);
 	/* port: not the players who quit (from OpenCE) */
@@ -3097,6 +3104,13 @@ static void game_engine_update_purge(
 			}
 		}
 	}
+	/* port: a Halo 2 level's wrecks removed and their vehicles back
+	(port/linux/game/h2_vehicle_wrecks.c) */
+	{
+		extern void h2_vehicle_wrecks_respawn(void);
+
+		h2_vehicle_wrecks_respawn();
+	}
 
 	return;
 }
@@ -3975,12 +3989,91 @@ static void game_engine_update_teleporter(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: Halo 2's announcer for what this engine's multiplayer information has
+no line for: the lead (gained, lost, tied) of the first local player, and the
+game's time left at 30, 15 and 5 minutes, 1 minute, 30 and 10 seconds
+(port/linux/game/h2_sound.c has the sounds; the lines wait in the announcer's
+queue by their priority). Looked at once a second. */
+static void game_engine_update_h2_announcer(
+	void)
+{
+	extern void game_engine_play_h2_announcement(char const *h2_name);
+	static long lead_state = -1;
+	static long time_lines_said = 0;
+	long now = game_time_get();
+	long player_index;
+
+	if (now < 2)
+	{
+		lead_state = -1;
+		time_lines_said = 0;
+	}
+	if (now % TICKS_PER_SECOND || game_engine_globals.postgame_state != game_engine_mode_active)
+		return;
+	player_index = local_player_get_player_index(0);
+	if (player_index != NONE && player_try_and_get(player_index) && game_engine->get_player_score)
+	{
+		enum get_score_type type = game_engine_has_teams() ? _get_score_team : _get_score_individual;
+		long score = game_engine->get_player_score(player_index, type);
+		struct game_engine_place place = game_engine_get_place(player_index, type);
+		boolean tied = TEST_FLAG(place.flags, _place_tied) != 0;
+		long state = place.place == 0 && score > 0 ? (tied ? 2 : 1) : 0;
+
+		if (score > 0 && lead_state >= 0 && state != lead_state && !TEST_FLAG(place.flags, _place_all_tied))
+		{
+			if (state == 1)
+				game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\gained_the_lead");
+			else if (state == 2)
+				game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\tied_the_leader");
+			else
+				game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\lost_the_lead");
+		}
+		if (score > 0 || lead_state < 0)
+			lead_state = score > 0 ? state : 0;
+	}
+	if (game_variant_options_get()->time_limit > 0)
+	{
+		static struct
+		{
+			long seconds;
+			char const *name;
+		} const lines[] =
+		{
+			{ 30 * 60, "dialog\\multiplayer\\general\\countdown\\thirty_mins_remaining" },
+			{ 15 * 60, "dialog\\multiplayer\\general\\countdown\\fifteen_mins_remaining" },
+			{ 5 * 60, "dialog\\multiplayer\\general\\countdown\\five_mins_remaining" },
+			{ 60, "dialog\\multiplayer\\general\\countdown\\one_min_remaining" },
+			{ 30, "dialog\\multiplayer\\general\\countdown\\thirty_secs_remaining" },
+			{ 10, "dialog\\multiplayer\\general\\countdown\\ten_secs_remaining" },
+		};
+		long left = game_variant_options_get()->time_limit * 60L - now / TICKS_PER_SECOND;
+		long i;
+
+		for (i = 0; i < (long)NUMBEROF(lines); i++)
+		{
+			/* (said when the time left passes it from above, not at the start of a game shorter than it) */
+			if (left == lines[i].seconds && !(time_lines_said & (1L << i)))
+			{
+				time_lines_said |= 1L << i;
+				game_engine_play_h2_announcement(lines[i].name);
+			}
+		}
+	}
+
+	return;
+}
+#endif
+
 void game_engine_update(
 	void)
 {
 	if (game_engine)
 	{
 		game_engine_update_multiplayer_sound();
+#ifdef HALO_LINUX
+		game_engine_update_h2_announcer();
+#endif
 		game_engine_update_purge();
 		game_engine_update_weapons();
 		game_engine_update_item_spawn();
@@ -4241,6 +4334,28 @@ void game_engine_player_killed(
 			message =
 				_game_engine_message_killed_by_player + (friendly_fire != FALSE);
 
+#ifdef HALO_LINUX
+		/* port: Halo 2's announcer says it to a local player who killed a
+		teammate, was killed by one, or killed himself (port/linux/game/h2_sound.c) */
+		{
+			extern void game_engine_play_h2_announcement(char const *h2_name);
+			short local;
+
+			for (local = 0; local < 4; local++)
+			{
+				long local_index = local_player_get_player_index(local);
+
+				if (local_index == NONE)
+					continue;
+				if (message == _game_engine_message_killed_by_self && local_index == dead_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\suicide");
+				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == killing_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayal");
+				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == dead_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayed");
+			}
+		}
+#endif
 		game_show_score_extended(
 			dead_player_index,
 			message,
@@ -6836,6 +6951,14 @@ boolean game_engine_vehicle_placement_allowed(
 	never gets here (custom_edition_vehicles_by_placement) */
 	if (custom_edition_vehicles_every_type())
 		return TRUE;
+	/* port: a Halo 2 level (port/linux/game/h2_level.c: its scenario named
+	"h2\..."): every vehicle it places, as Halo 2's own game types place
+	the map's vehicles (the Xbox Slayer's set is Warthogs alone) */
+	if (global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+	{
+		return TRUE;
+	}
 #endif
 	side = global_variant.universal_variant.teams ? game_engine_nearest_team(&placement->position) : 0;
 	set = options->vehicle_set[side];
@@ -6873,6 +6996,13 @@ long game_engine_remap_vehicle(
 		return result;
 	}
 #endif
+	/* port: a Halo 2 level's, every one it places
+	(game_engine_vehicle_placement_allowed) */
+	if (game_engine && global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+	{
+		return result;
+	}
 	/* port: and the PC vehicle set's are every one the map places
 	(game_engine_vehicle_placement_allowed; OpenCE's) */
 	if (game_engine && (game_variant_options_get()->vehicle_set[0] == VARIANT_VEHICLE_SET_PC ||

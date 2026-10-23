@@ -1037,9 +1037,21 @@ void unit_dialogue_update(
 
 				if (unit->unit.speech.current.sound_definition_index != NONE)
 				{
+					long sound_definition_index = unit->unit.speech.current.sound_definition_index;
+
+#ifdef HALO_LINUX
+					/* port: a Halo 2 Elite's pain and death are its own voice, not the Spartan's
+					(port/linux/game/h2_sound.c) */
+					{
+						extern long h2_sound_voice(char const *unit_definition_name, short vocalization_type, long sound_definition_index);
+
+						sound_definition_index = h2_sound_voice(tag_get_name(object_get(unit_index)->definition_index),
+							(short)unit->unit.speech.current.vocalization_type, sound_definition_index);
+					}
+#endif
 					unit->unit.speech.impulse_sound_index = object_impulse_sound_new(
 						unit_index,
-						unit->unit.speech.current.sound_definition_index,
+						sound_definition_index,
 						node_index,
 						&position,
 						&forward,

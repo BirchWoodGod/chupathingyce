@@ -165,6 +165,11 @@ static const struct config_setting config_settings[] =
 		"Scorpions it places; \"pc\" every vehicle it places, as Halo PC does\n"
 		"(Banshees, Rocket Warthogs, gun turrets); \"all\" every one it allows in\n"
 		"the game type too (Blood Gulch's Banshees). Network games keep \"xbox\"." },
+	/* (port/linux/game/h2_player_models.c; the Vita's settings panel's
+	Halo 2 species row. The next spawn) */
+	{ "game.h2_species", _config_string, "\"spartan\"", "HALO_H2_PLAYER_SPECIES", _environment_value, _platform_all,
+		"On a Halo 2 level: \"spartan\" plays Halo 2's multiplayer Spartan, \"elite\"\n"
+		"its Elite (its model, animations, camera, collision and HUD colour)." },
 
 	{ "game.language", _config_string, "\"\"", "HALO_LANGUAGE", _environment_value, _platform_all,
 		"The language the game asks the Xbox for: \"ja\", \"de\", \"fr\", \"es\" or \"it\";\n"

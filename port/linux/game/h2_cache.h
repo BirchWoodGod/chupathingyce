@@ -150,5 +150,50 @@ void *h2_cache_texture_read(
 	unsigned long reference,
 	unsigned long size,
 	unsigned long *out_size);
+/* (the level builder) as h2_cache_texture_read, its buffers where the
+segments come from (h2_cache_segment_memory: the memory window); let go
+with h2_cache_texture_free. options (NULL: none): its first skip
+decompressed bytes not kept (the levels too big to be kept: inflated and
+dropped); reduce_log2 > 0 (a single level, 4 bytes a texel, width x
+height): averaged 2^k x 2^k as it is inflated, never whole in memory;
+expected (0: unknown): the bytes it will be, its buffer made once */
+struct h2_cache_texture_options
+{
+	unsigned long skip;
+	int reduce_log2;
+	unsigned long width, height;
+	unsigned long expected;
+};
+void *h2_cache_texture_read_window(
+	struct h2_cache *cache,
+	unsigned long reference,
+	unsigned long size,
+	struct h2_cache_texture_options const *options,
+	unsigned long *out_size);
+/* (h2_cache_texture_read_window's pixels let go) */
+void h2_cache_texture_free(
+	struct h2_cache *cache,
+	void *pixels);
+
+/* (player models, h2_biped.c) a string id's text (MCC's maps: FALSE and ""
+for the Xbox's), and a tag by group and name (NONE: none) */
+boolean h2_cache_string(
+	struct h2_cache *cache,
+	unsigned long id,
+	char *out,
+	long out_size);
+long h2_cache_tag_find(
+	struct h2_cache const *cache,
+	unsigned long group_tag,
+	char const *name);
+
+/* (the level builder) where an MCC cache's inflated segments come from
+(and its shared maps', now and when opened): segment_alloc may give NULL
+(then the C heap); segment_free gets back what it gave, with its size.
+Set before the first read; the segments are freed where they came from. */
+void h2_cache_segment_memory(
+	struct h2_cache *cache,
+	void *(*segment_alloc)(unsigned long size),
+	void (*segment_free)(void *data, unsigned long size));
 
 #endif

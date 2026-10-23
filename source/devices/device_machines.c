@@ -36,12 +36,15 @@ symbols in this file:
 #ifdef HALO_LINUX
 #include "game/players.h"
 #include "network_wire.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #endif
 #ifdef HALO_LINUX
 /* port/linux/game/network_coop.c: a group's value changed (the co-op host lists the groups again) */
 void network_coop_note_device_group(short group_index);
+/* (network_coop.c) the game time a network game's machines agree on */
+long network_shared_game_time(void);
 #endif
 
 /* ---------- constants */
@@ -461,6 +464,19 @@ boolean machine_update(
 	definition = machine_definition_get(machine->definition_index);
 	if (definition->machine.type == _machine_type_platform)
 	{
+#ifdef HALO_LINUX
+		/* (port: a fully powered one's position from the game time every
+		machine of a network game agrees on, so all show it turned alike,
+		however long each had it inactive - Halo 2's gears turn from the
+		map's start the same way; the same as adding the velocity each tick
+		for one never deactivated) */
+		if (machine->device.power == 1.0f && definition->device.runtime_maximum_powered_position_velocity > 0.0f)
+		{
+			machine->device.position = (real)fmod(
+				(double)network_shared_game_time() * (double)definition->device.runtime_maximum_powered_position_velocity, 1.0);
+		}
+		else
+#endif
 		machine->device.position +=
 			(1.0f - machine->device.power) * definition->device.runtime_maximum_depowered_position_velocity +
 			machine->device.power * definition->device.runtime_maximum_powered_position_velocity;

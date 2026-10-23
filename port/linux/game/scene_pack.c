@@ -301,6 +301,8 @@ struct build_state
 	unsigned char *blob;
 	unsigned long blob_size;
 	unsigned long blob_capacity;
+	boolean blob_big;   /* (scene_pack_big_alloc's) */
+	void (*blob_free)(void *data, unsigned long size);   /* (its own: the hook's when it was made) */
 
 	struct build_extent *extents;
 	long extent_count;
@@ -1356,6 +1358,22 @@ static void build_fail(struct build_state *state, char const *format, char const
 }
 
 /* the pack's tag data grown by size bytes (4-aligned, zeroed): their offset */
+/* (thread-local: the H2 level builder's thread's alone - the menus' packs
+build on threads of their own at the same time) */
+__thread void *(*scene_pack_big_alloc)(unsigned long size);
+__thread void (*scene_pack_big_free)(void *data, unsigned long size);
+
+/* the blob let go, where it came from */
+static void blob_release(struct build_state *state)
+{
+	if (state->blob && state->blob_big && state->blob_free)
+		state->blob_free(state->blob, state->blob_capacity);
+	else if (state->blob)
+		free(state->blob);
+	state->blob = NULL;
+	state->blob_big = FALSE;
+}
+
 static unsigned long blob_alloc(struct build_state *state, unsigned long size)
 {
 	unsigned long offset = (state->blob_size + 3) & ~3UL;
@@ -1375,7 +1393,26 @@ static unsigned long blob_alloc(struct build_state *state, unsigned long size)
 			capacity *= 2;
 		if (capacity > SCENE_PACK_MAXIMUM_TAG_BYTES)
 			capacity = SCENE_PACK_MAXIMUM_TAG_BYTES;
-		grown = realloc(state->blob, capacity);
+		grown = scene_pack_big_alloc ? scene_pack_big_alloc(capacity) : NULL;
+		if (grown)
+		{
+			if (state->blob)
+				memcpy(grown, state->blob, state->blob_capacity);
+			blob_release(state);
+			state->blob_big = TRUE;
+			state->blob_free = scene_pack_big_free;
+		}
+		else if (state->blob_big)
+		{
+			grown = malloc(capacity);
+			if (grown)
+			{
+				memcpy(grown, state->blob, state->blob_capacity);
+				blob_release(state);
+			}
+		}
+		else
+			grown = realloc(state->blob, capacity);
 		if (!grown)
 		{
 			build_fail(state, "there is no memory for the pack%s", NULL);
@@ -2551,8 +2588,7 @@ static void build_state_free(struct build_state *state, void *scratch)
 		free(state->pack_index);
 	if (state->pack_tags)
 		free(state->pack_tags);
-	if (state->blob)
-		free(state->blob);
+	blob_release(state);
 	if (state->extents)
 		free(state->extents);
 	if (state->buffers)
@@ -4134,6 +4170,69 @@ void scene_pack_rebase_again(
 		unsigned char *instance = instances + index * TAG_INSTANCE_SIZE;
 
 		write_u32(instance + 12, rebased(&rebase, read_u32(instance + 12)));
+	}
+}
+
+struct file_data_walk
+{
+	scene_pack_file_data_proc visit;
+	void *context;
+	long tag_index;
+	unsigned long group_tag;
+};
+
+static void file_data_visit(void *context, struct tag_schema_field const *field, unsigned long address)
+{
+	struct file_data_walk const *walk = context;
+	struct tag_data *data = (struct tag_data *)address;
+
+	if (field->type == _tag_schema_file_data && data->size > 0)
+		walk->visit(walk->context, walk->tag_index, walk->group_tag, &data->file_offset, data->size, data, FALSE);
+}
+
+void scene_pack_file_data_each(
+	void *tags,
+	scene_pack_file_data_proc visit,
+	void *context)
+{
+	long count;
+	unsigned char *instances = scene_pack_instances(tags, &count);
+	long index;
+
+	for (index = 0; index < count; index++)
+	{
+		unsigned char *instance = instances + index * TAG_INSTANCE_SIZE;
+		unsigned long group_tag = read_u32(instance);
+		struct tag_schema_group const *group = schema_group_get(group_tag);
+		unsigned long base = read_u32(instance + 20);
+		struct file_data_walk data;
+		struct schema_walk walk;
+
+		if (!base)
+			continue;
+		data.visit = visit;
+		data.context = context;
+		data.tag_index = index;
+		data.group_tag = group_tag;
+		memset(&walk, 0, sizeof(walk));
+		walk.context = &data;
+		walk.resolve = loaded_resolve;
+		walk.visit = file_data_visit;
+		if (group && group->definition)
+			schema_walk_element(&walk, group->definition, base, 0);
+		if (group_tag == BITMAP_GROUP_TAG)
+		{
+			struct bitmap_group *bitmaps = (struct bitmap_group *)base;
+			long bitmap_index;
+
+			for (bitmap_index = 0; bitmap_index < bitmaps->bitmaps.count; bitmap_index++)
+			{
+				struct bitmap_data *bitmap = (struct bitmap_data *)bitmaps->bitmaps.address + bitmap_index;
+
+				if (bitmap->pixels_size > 0)
+					visit(context, index, group_tag, &bitmap->pixels_offset, bitmap->pixels_size, bitmap, TRUE);
+			}
+		}
 	}
 }
 

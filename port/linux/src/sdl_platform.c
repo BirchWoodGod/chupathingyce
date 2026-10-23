@@ -10,6 +10,7 @@ and the debug keyboard that the game's console reads.
 */
 
 #include "platform.h"
+#include "halo_vita_paths.h"
 #include "sdl_platform.h"
 #include "gl.h"
 #include "port_config.h"
@@ -858,7 +859,7 @@ static void platform_invite_clipboard(BOOL look)
 		char path[512];
 		FILE *file;
 
-		snprintf(path, sizeof(path), "ux0:data/haloce-vita/host_invite.txt");
+		snprintf(path, sizeof(path), HALO_VITA_DATA_DIRECTORY "/host_invite.txt");
 		file = fopen(path, "w");
 		if (file)
 		{

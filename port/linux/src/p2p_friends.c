@@ -34,6 +34,7 @@ steps, comma-separated (test_steps below); everything is logged as
 */
 
 #include "platform.h"
+#include "halo_vita_paths.h"
 #include "posix.h"
 #include "port_config.h"
 #include "p2p_internal.h"
@@ -1038,7 +1039,7 @@ static void identity_from_seed(void)
 static int friends_folder(char *path, int size)
 {
 #if defined(HALO_VITA) && !defined(P2P_FRIENDS_TEST)
-	return snprintf(path, (size_t)size, "ux0:data/haloce-vita/friends") < size;
+	return snprintf(path, (size_t)size, HALO_VITA_DATA_DIRECTORY "/friends") < size;
 #else
 	return snprintf(path, (size_t)size, "%s/friends", platform_save_root()) < size;
 #endif

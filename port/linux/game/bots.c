@@ -2791,6 +2791,8 @@ void bots_initialize_for_new_map(void)
 	bots_helper.helper_us = 0;
 	/* port: (the routes, vantage points and roles: bots_tactics.h) */
 	bots_tactics_initialize_for_new_map();
+	/* (the metrics: what frame times are measured with) */
+	platform_log("bots: %ld asked for (bots.count, HALO_BOTS)", bots_wanted_count());
 }
 
 void bots_dispose_from_old_map(void)

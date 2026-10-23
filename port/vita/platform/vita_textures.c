@@ -23,6 +23,7 @@ memory_watch.c detects that by write-protecting the pages.
 */
 
 #include "vita_xgpu.h"
+#include "../../linux/src/halo_vita_paths.h"
 #include "vita_gxm.h"
 #include "port_config.h"
 #include "../../linux/game/cache_file_formats.h"
@@ -1322,7 +1323,7 @@ static BOOL texture_decode(struct texture_build *build)
 		}
 		if (dump_width > 0 && (long)width == dump_width && ++dumps == 60)
 		{
-			FILE *file = fopen("ux0:data/haloce-vita/tex_dump.raw", "wb");
+			FILE *file = fopen(HALO_VITA_DATA_DIRECTORY "/tex_dump.raw", "wb");
 
 			if (file)
 			{

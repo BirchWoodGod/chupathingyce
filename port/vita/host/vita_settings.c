@@ -270,7 +270,7 @@ Multiplayer tab's way.
 nonzero on the crossplay wire (a PC's game, or one hosted for Vitas and PC) */
 int network_wire_crossplay(void);
 
-#define DATA_DIRECTORY "ux0:data/haloce-vita"
+#define DATA_DIRECTORY HALO_VITA_DATA_DIRECTORY
 #define SETTINGS_FILE DATA_DIRECTORY "/settings.txt"
 /* settings.txt's last line (save_lines): the file was written whole */
 #define SETTINGS_END "HALO_SETTINGS_END"
@@ -614,6 +614,11 @@ static struct setting settings[] = {
 	choices. Shown while the maps folder has one) */
 	{ "Player model", "HALO_PLAYER_MODEL", 0, 1, { "0" }, { "Spartan" },
 		"Offline: you, or a Custom Edition map's player", 0, TAB_GAME },
+	/* (port/linux/game/h2_player_models.c: on a Halo 2 level, Halo 2's
+	Spartan or Elite - its model, animations, camera, collision and HUD
+	colour; the next spawn) */
+	{ "Halo 2 species", "HALO_H2_PLAYER_SPECIES", 0, 2, { "spartan", "elite" }, { "Spartan", "Elite" },
+		"Halo 2 levels: play as a Spartan or an Elite (next spawn)", 0, TAB_GAME },
 	/* (port/linux/src/p2p_flame.inc: the tester's blue flaming helmet,
 	shown only while this Vita's friend identity is on the owner's signed
 	tester list, p2p_flame_listed; CUSTOMIZATION has it too. The next game
@@ -1346,6 +1351,7 @@ static const char *const stock_maps[] = {
 name, the first local player's profile's choice; and the choice made (the
 game takes it at the top of a frame, for that profile) */
 int player_models_panel_count(void);
+int h2_player_models_species_offered(void);
 const char *player_models_panel_name(int index);
 int player_models_panel_chosen(void);
 void player_models_panel_choose(int index);
@@ -1673,6 +1679,10 @@ static int setting_shown(const struct setting *setting)
 		return choice_of("HALO_CUSTOM_EDITION") || choice_of("HALO_PC_MAP_VEHICLES");
 	if (setting->variable && !strcmp(setting->variable, "HALO_PLAYER_MODEL"))
 		return setting->count > 1;
+	/* (Halo 2's species: while a Halo 2 level is loaded, or Elite is
+	chosen - h2_player_models.c) */
+	if (setting->variable && !strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES"))
+		return h2_player_models_species_offered() || choice_of("HALO_H2_PLAYER_SPECIES");
 	/* (the tester's flaming helmet: a listed tester's alone) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_FLAMING_HELMET"))
 		return p2p_flame_listed();
@@ -6571,7 +6581,7 @@ static void friend_backup_input(unsigned long pressed)
 		{
 			char said[192];
 
-			snprintf(said, sizeof(said), "%s\nux0:data/haloce-vita/\n%s.hfb\n%s", T("Backup saved to"),
+			snprintf(said, sizeof(said), "%s\n" HALO_VITA_DATA_DIRECTORY "/\n%s.hfb\n%s", T("Backup saved to"),
 				friend_backup.name, T("Keep it and its password safe."));
 			friend_backup_finish(said);
 		}

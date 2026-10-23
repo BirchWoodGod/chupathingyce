@@ -138,6 +138,8 @@ extern unsigned long platform_contiguous_base;
 void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 	unsigned long physical_address, DWORD protect);
 void platform_contiguous_free(void *address);
+/* the bytes of the block that starts at address (0: none) */
+unsigned long platform_contiguous_block_size(const void *address);
 BOOL platform_is_contiguous(const void *address);
 #ifdef HALO_VITA
 #define PLATFORM_PHYSICAL_TO_VIRTUAL(physical) ((void *)((unsigned long)(physical) + PLATFORM_CONTIGUOUS_BASE))

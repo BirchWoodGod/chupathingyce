@@ -235,6 +235,7 @@ symbols in this file:
 #include "ai/ai_scenario_definitions.h"
 #include "camera/observer.h"
 #include "data.h"
+#include "units/dual_wield.h" /* port: Halo 2's dual wielding */
 #include "devices/devices.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "../../port/linux/src/lang.h" /* port: port/linux/src/lang.c */
@@ -3655,6 +3656,25 @@ static void player_reset_action_result(
 	return;
 }
 
+/* port: (player_control.c) the weapon nearby the player's left hand can
+take, taken (Halo 2's dual wielding, units/dual_wield.h) */
+void player_dual_wield_pick_up(
+	long player_index)
+{
+	struct player_datum *player = player_get(player_index);
+	long weapon_index = dual_wield_candidate(player_index);
+
+	if (weapon_index == NONE || !players_decide_pickups())
+		return;
+	if (dual_wield_pick_up(player->unit_index, weapon_index))
+	{
+		struct weapon_datum *weapon = weapon_get(weapon_index);
+
+		hud_picked_up_weapon(player->local_player_index, weapon->definition_index);
+		player_network_picked_up(player, player_index, _network_pickup_weapon, weapon->definition_index, 0);
+	}
+}
+
 static boolean player_handle_weapon_swap(
 	long player_index)
 {
@@ -4176,6 +4196,17 @@ static void player_examine_nearby_item(
 		if (!weapon || !unit_can_use_weapon(player->unit_index, weapon_item_index))
 		{
 			return;
+		}
+		/* port: Halo 2's dual wielding: a weapon the left hand could take
+		(the switch button held takes it, player_control.c) */
+		if (dual_wield_can_pick_up(player->unit_index, weapon_item_index))
+		{
+			extern int bots_player_is_bot(long player_index);
+
+			dual_wield_set_candidate(player_index, weapon_item_index);
+			/* (a bot takes it) */
+			if (bots_player_is_bot(player_index))
+				player_dual_wield_pick_up(player_index);
 		}
 
 		weapon_definition = weapon_definition_get(weapon->definition_index);
@@ -4815,6 +4846,14 @@ void players_update_before_game(
 						action->desired_weapon_index = unit->unit.current_weapon_index;
 					}
 
+					/* port: Halo 2's dual wielding: the player's action takes
+					the weapon nearby in its left hand (its bit is no unit
+					control's) */
+					if (TEST_FLAG(action->control_flags, _unit_control_dual_wield_bit))
+					{
+						player_dual_wield_pick_up(iterator.datum_index);
+						action->control_flags &= ~FLAG(_unit_control_dual_wield_bit);
+					}
 					control_data.control_flags = (word)action->control_flags;
 					player_aiming_vector_from_facing(
 						iterator.datum_index,

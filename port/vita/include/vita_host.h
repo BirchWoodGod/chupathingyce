@@ -23,6 +23,8 @@ void vita_host_block_free(int uid);
 caches removes files only while the game reads none) */
 void vita_host_file_read_note(void);
 
+#include "halo_vita_paths.h"
+
 /* one line to ux0:data/haloce-vita/log.txt and the debug output */
 void vita_host_log(const char *line);
 

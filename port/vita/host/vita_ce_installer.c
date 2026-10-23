@@ -30,7 +30,7 @@ game restarts itself when the main menu is up and no network game holds it
 #include "lang.h"
 #include "vita_host.h"
 
-#define DATA_DIRECTORY "ux0:data/haloce-vita"
+#define DATA_DIRECTORY HALO_VITA_DATA_DIRECTORY
 /* (each message in the language chosen: lang.c) */
 #define TITLE T("Halo CE: PC map files")
 /* what the three need, and a margin */

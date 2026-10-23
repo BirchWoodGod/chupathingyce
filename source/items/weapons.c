@@ -202,6 +202,7 @@ symbols in this file:
 
 #include "cseries.h"
 #include "weapons.h"
+#include "units/dual_wield.h" /* port: Halo 2's dual wielding */
 
 #include "equipment.h"
 #include "weapon_datum_flags.h"
@@ -250,6 +251,11 @@ enum weapon_trigger_flags
 	_weapon_trigger_blurred_bit,
 	_weapon_trigger_fired_before_charging_bit,
 	NUMBER_OF_WEAPON_TRIGGER_DATUM_FLAGS,
+
+	/* port: (a Halo 2 weapon's burst) the shots left in the burst under
+	way, four bits from this one (weapon_trigger_burst_after_shot) */
+	_weapon_trigger_burst_shots_left_first_bit = 8,
+	WEAPON_TRIGGER_BURST_SHOTS_LEFT_MASK = 0xF,
 };
 
 enum
@@ -492,6 +498,9 @@ static void weapon_trigger_begin_firing(
 	long weapon_index,
 	short trigger_index,
 	boolean force);
+static boolean weapon_trigger_burst_after_shot(
+	long weapon_index,
+	short trigger_index);
 static void weapon_trigger_overload(
 	long weapon_index,
 	long trigger_index);
@@ -1093,7 +1102,11 @@ boolean weapon_handle_potential_inventory_item(
 					if (weapon_definition->weapon.pickup_sound.index!=NONE && local_player_index!=NONE)
 						unspatialized_impulse_sound_new(weapon_definition->weapon.pickup_sound.index, 1.0f);
 
-					if (item_magazine->rounds_total==0)
+					/* port: one that can be dual wielded stays, its loaded
+					rounds in it, for a left hand to take (Halo 2's dual
+					wielding, units/dual_wield.h) */
+					if (item_magazine->rounds_total==0 &&
+						(!dual_wield_weapon_pairs(item_object_index) || !item_magazine->rounds_loaded))
 						object_delete(item_object_index);
 				}
 
@@ -2832,6 +2845,11 @@ static void weapon_trigger_fire(
 		{
 			weapon_trigger_change_state(weapon_index, trigger_index, _trigger_tracking, NONE);
 		}
+		/* port: a burst's shot: the next at the rate of fire, or after the
+		last the burst's recovery */
+		else if (!misfired && weapon_trigger_burst_after_shot(weapon_index, trigger_index))
+		{
+		}
 		else
 		{
 			weapon_trigger_recover(weapon_index, trigger_index);
@@ -2842,6 +2860,63 @@ static void weapon_trigger_fire(
 	weapon_effect_new(weapon_index, effect_index, effect_scale, effect_error);
 
 	return;
+}
+
+/* port: (Halo 2's weapons) after a shot of a trigger with a burst
+(weapon_trigger_definition's port fields): the burst's next shot at the
+trigger's rate of fire, or, after its last, its recovery; FALSE if the
+trigger has no burst */
+static boolean weapon_trigger_burst_after_shot(
+	long weapon_index,
+	short trigger_index)
+{
+	struct weapon_datum *weapon= weapon_get(weapon_index);
+	struct weapon_trigger *trigger= weapon_trigger_get(weapon, trigger_index);
+	struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
+	struct weapon_trigger_definition *trigger_definition= TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.triggers, trigger_index, struct weapon_trigger_definition);
+	unsigned long shots_left;
+	real rate_of_fire;
+	short ticks;
+
+	if (!trigger || !trigger_definition ||
+		trigger_definition->port_burst_tag!=WEAPON_TRIGGER_BURST_TAG ||
+		trigger_definition->burst_shots<2)
+	{
+		return FALSE;
+	}
+	shots_left= (trigger->flags >> _weapon_trigger_burst_shots_left_first_bit) & WEAPON_TRIGGER_BURST_SHOTS_LEFT_MASK;
+	/* (none left: this shot began a burst) */
+	shots_left= shots_left ? shots_left-1 : (unsigned long)MIN(trigger_definition->burst_shots, MAXIMUM_WEAPON_TRIGGER_BURST_SHOTS)-1;
+	trigger->flags= (trigger->flags & ~(WEAPON_TRIGGER_BURST_SHOTS_LEFT_MASK << _weapon_trigger_burst_shots_left_first_bit)) |
+		(shots_left << _weapon_trigger_burst_shots_left_first_bit);
+	if (shots_left)
+	{
+		rate_of_fire= MAX(trigger_definition->initial_rate_of_fire, trigger_definition->final_rate_of_fire);
+		ticks= rate_of_fire>0.0001f ? (short)(TICKS_PER_SECOND/rate_of_fire+0.5f) : 1;
+	}
+	else
+	{
+		ticks= (short)(trigger_definition->burst_recovery_time*TICKS_PER_SECOND+0.5f);
+	}
+	trigger->idle_ticks= 0;
+	weapon_trigger_change_state(weapon_index, trigger_index, _trigger_recovering, MAX(ticks, 1));
+#ifdef HALO_LINUX
+	{
+		static int log_bursts= -1;
+
+		if (log_bursts<0)
+			log_bursts= getenv("HALO_LOG_BURSTS") && atoi(getenv("HALO_LOG_BURSTS"));
+		if (log_bursts)
+		{
+			void platform_log(char const *format, ...);
+
+			platform_log("burst: weapon %08lx tick %ld: %lu shots left, next in %d ticks, %d rounds loaded", (unsigned long)weapon_index,
+				(long)game_time_get(), shots_left, (int)MAX(ticks, 1), (int)weapon->weapon.magazines[0].rounds_loaded);
+		}
+	}
+#endif
+
+	return TRUE;
 }
 
 static void weapon_trigger_begin_firing(
@@ -3365,7 +3440,23 @@ boolean weapon_update(
 			break;
 
 		case _trigger_recovering:
-			if (!trigger->state_timer)
+			/* port: a burst under way fires its next shot, held or not; one
+			that cannot (no rounds, a reload) ends it */
+			if (!trigger->state_timer &&
+				((trigger->flags >> _weapon_trigger_burst_shots_left_first_bit) & WEAPON_TRIGGER_BURST_SHOTS_LEFT_MASK))
+			{
+				weapon_trigger_begin_firing(weapon_index, trigger_index, TRUE);
+				if (trigger->state==_trigger_recovering && !trigger->state_timer)
+				{
+					trigger->flags&= ~(WEAPON_TRIGGER_BURST_SHOTS_LEFT_MASK << _weapon_trigger_burst_shots_left_first_bit);
+					weapon_trigger_idle(weapon_index, trigger_index);
+				}
+				else if (trigger->state!=_trigger_recovering)
+				{
+					trigger->flags&= ~(WEAPON_TRIGGER_BURST_SHOTS_LEFT_MASK << _weapon_trigger_burst_shots_left_first_bit);
+				}
+			}
+			else if (!trigger->state_timer)
 			{
 				if (TEST_FLAG(trigger_definition->flags, _weapon_trigger_latched_bit) &&
 					TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) &&

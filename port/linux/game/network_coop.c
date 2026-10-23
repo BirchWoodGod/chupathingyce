@@ -643,6 +643,22 @@ static boolean coop_client(
 	return game_connection() == _game_connection_network_client && coop_game();
 }
 
+/* (any other network game - Slayer, CTF...: the scenario's device groups go
+from the host to the clients as co-op's do, the host's the true ones - a
+Halo 2 map's gate opened by its keypad, h2_objanim.c; a device's own
+runtime groups, which only co-op's census lists, stay each machine's) */
+static boolean devices_host(
+	void)
+{
+	return game_connection() == _game_connection_network_server && (coop_game() || game_engine_running());
+}
+
+static boolean devices_client(
+	void)
+{
+	return game_connection() == _game_connection_network_client && (coop_game() || game_engine_running());
+}
+
 /* host: sends count entries of entry_size in message to every client */
 static void send_to_clients(
 	void *message,
@@ -2381,6 +2397,24 @@ boolean network_coop_devices_remote(
 	return coop_client();
 }
 
+/* the game time every machine of a network game agrees on: a client's the
+host's latest, carried on by the time since it came (device_machines.c:
+gears turned from it show the same on every machine) */
+long network_shared_game_time(
+	void)
+{
+	long host_time;
+	long age_ms;
+
+	if (game_connection() != _game_connection_network_client ||
+		(host_time = distributed_latest_host_time()) == NONE ||
+		(age_ms = distributed_latest_host_time_age_ms()) == NONE || age_ms < 0 || age_ms > 5000)
+	{
+		return game_time_get();
+	}
+	return host_time + age_ms * TICKS_PER_SECOND / 1000;
+}
+
 /* units.c: a vehicle left the vehicle carrying it. When a Pelican drops a
 Warthog in a larger game, the host drops more beside it, so every player has
 a ride: one Warthog for every four players, at most five. They go side by
@@ -2489,7 +2523,7 @@ void network_coop_note_object_new(
 void network_coop_note_device_snap(
 	short group_index)
 {
-	if (coop_host() && group_index >= 0 && group_index < MAXIMUM_DEVICE_GROUPS)
+	if (devices_host() && group_index >= 0 && group_index < MAXIMUM_DEVICE_GROUPS)
 		host_devices.snap_counts[group_index]++;
 	network_coop_note_device_group(group_index);
 }
@@ -3155,7 +3189,12 @@ void network_coop_host_tick(
 	struct distributed_coop_presentation_message message;
 
 	if (!coop_game())
+	{
+		/* (a multiplayer game: the scenario's device groups only) */
+		if (devices_host())
+			COOP_DETAIL("coop:device_groups", host_send_device_groups());
 		return;
+	}
 	COOP_DETAIL("coop:resend", host_resend_update());
 	COOP_DETAIL("coop:vitality", players_vitality_keep());
 	COOP_DETAIL("coop:enemies", coop_enemies_update());
@@ -3394,7 +3433,7 @@ void network_coop_handle_device_groups(
 	struct distributed_coop_device_group const *groups = entries;
 	short index;
 
-	if (!coop_client())
+	if (!devices_client())
 		return;
 	for (index = 0; index < count; index++)
 	{

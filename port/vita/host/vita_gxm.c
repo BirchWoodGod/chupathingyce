@@ -66,7 +66,7 @@ first asks for it (vgxm_display_buffering) */
 #define WORKER_RING_SIZE (2 * 1024 * 1024)
 #define PATCHER_BUFFER_SIZE (6 * 1024 * 1024)
 #define PATCHER_USSE_SIZE (4 * 1024 * 1024)
-#define SHADER_PARENT "ux0:data/haloce-vita"
+#define SHADER_PARENT HALO_VITA_DATA_DIRECTORY
 #define SHADER_NAME "shaders"
 #define SHADER_DIRECTORY SHADER_PARENT "/" SHADER_NAME
 /* the GPU's cores, each counting a visibility test's samples into its own

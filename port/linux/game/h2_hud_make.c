@@ -1,0 +1,447 @@
+/*
+H2_HUD_MAKE.C
+
+Halo 2's HUD of a Halo 2 level, made with the level (a part of h2_level.c,
+through h2_weapons.c; built alone it is empty): the Master Chief's HUD
+(ui\hud\masterchief: grenades, shield meter, motion sensor) and each made
+weapon's and vehicle's (its new HUD interface, nhdt: its panel, ammunition
+meter and count, reticles, scope), as Halo 2 lays them out. Each widget's
+bitmap (the image its sequence names) is made a bitmap tag of the level
+("h2\hud\<bitmap>#<image>", DXT5 on a power-of-two canvas, its own size the
+corner of it); the widgets are written to the level's HUD file (t:\h2\
+<map>.h2hud, h2_hud.h), which the game's Halo 2 HUD (h2_hud.c) draws.
+
+An nhdt (0x28 bytes): its bitmap widgets at 0x8 (0x64 each: name, four
+inputs, the "draw if" and "don't draw if" flags of the unit, extras, weapon
+and game engine at 0x8..0x15, cutoffs, anchor at 0x1C - 0 top right, 1 top
+left, 2 bottom left, 3 bottom right, 4 the centre -, flags, bitmap at 0x20,
+shader at 0x28, sequence at 0x30, offset at 0x34, registration point at
+0x40, special type at 0x60), its text widgets at 0x10 (0x54: the same to
+0x1F, shader at 0x20, string at 0x28, justification, offset at 0x40), its
+low clip and low ammo cutoffs at 0x18 (Assembly's Halo 2 nhdt plugin,
+checked against the owner's shared.map). A bitmap's sequences at 0x3C
+(0x3C each: first image at 0x20, count at 0x22), images at 0x44.
+*/
+
+#ifdef H2_LEVEL_INTERNAL
+
+#include "h2_hud.h"
+
+enum
+{
+	H2H_MAXIMUM_IMAGES = 96,
+	H2H_MAXIMUM_HUDS = 24,
+};
+
+static struct
+{
+	long count;
+	struct h2h_image { long bitmap_tag; short image; unsigned char kind; unsigned char shift; long made; unsigned short width, height, canvas_width, canvas_height; } images[H2H_MAXIMUM_IMAGES];
+	long hud_count;
+	struct h2h_made_hud { long nhdt; char owner[64]; } huds[H2H_MAXIMUM_HUDS];
+} h2h;
+
+/* a texel block (16 B8G8R8A8 texels) as DXT5: its alpha (8 levels between
+its lowest and highest) and its colour (DXT1's four) */
+H2_ALIGN static void h2h_dxt5_block(unsigned char const *texels, unsigned char *out)
+{
+	int lo = 255, hi = 0, k;
+	unsigned long long bits = 0;
+
+	for (k = 0; k < 16; k++)
+	{
+		int a = texels[4 * k + 3];
+
+		lo = a < lo ? a : lo;
+		hi = a > hi ? a : hi;
+	}
+	out[0] = (unsigned char)hi;
+	out[1] = (unsigned char)lo;
+	for (k = 0; k < 16; k++)
+	{
+		int a = texels[4 * k + 3], code;
+
+		if (hi == lo)
+			code = 0;
+		else
+		{
+			/* (palette: 0 hi, 1 lo, 2..7 hi to lo) */
+			int step = (int)(((float)(hi - a) / (float)(hi - lo)) * 7.0f + 0.5f);
+
+			code = step == 0 ? 0 : step == 7 ? 1 : step + 1;
+		}
+		bits |= (unsigned long long)code << (3 * k);
+	}
+	for (k = 0; k < 6; k++)
+		out[2 + k] = (unsigned char)(bits >> (8 * k));
+	h2w_dxt1_block(texels, out + 8);
+}
+
+/* the bitmap of an image of a Halo 2 bitmap (made once): its index among
+the build's bitmaps, NONE */
+H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image, unsigned char kind, unsigned short *width,
+	unsigned short *height, unsigned short *canvas_width, unsigned short *canvas_height, unsigned char *shift)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long count, i;
+	unsigned long images;
+	unsigned char const *header;
+	unsigned long reference, size, got = 0, w, h, cw, ch, x, y;
+	unsigned short format;
+	unsigned char *pixels, *canvas, *out;
+	char path[256];
+	long made;
+
+	for (i = 0; i < h2h.count; i++)
+	{
+		if (h2h.images[i].bitmap_tag == bitmap_tag && h2h.images[i].image == image && h2h.images[i].kind == kind)
+		{
+			*width = h2h.images[i].width, *height = h2h.images[i].height;
+			*canvas_width = h2h.images[i].canvas_width, *canvas_height = h2h.images[i].canvas_height;
+			*shift = h2h.images[i].shift;
+			return h2h.images[i].made;
+		}
+	}
+	if (h2h.count >= H2H_MAXIMUM_IMAGES || !h2_cache_tag_get(cache, bitmap_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || image < 0 || image >= count ||
+		!(header = h2_cache_at(cache, images + IMAGE_SIZE(build) * image, IMAGE_SIZE(build))))
+	{
+		return NONE;
+	}
+	w = (unsigned short)read16(header + 4);
+	h = (unsigned short)read16(header + 6);
+	format = (unsigned short)read16(header + 0xC);
+	reference = read32(header + IMAGE_REFERENCE(build));
+	size = read32(header + IMAGE_BYTES(build));
+	if (!w || !h || w > 1024 || h > 1024 || !(format == 10 || format == 11) ||
+		!(pixels = h2_cache_texture_read(cache, reference, size, &got)) || got < w * h * 4)
+	{
+		return NONE;
+	}
+	/* its channels made the colour drawn (Halo 2's HUD shaders' work,
+	approximated: they pick a bitmap's channels - a panel's fill its alpha,
+	its outline and icon blue, a meter's lit marks green, the motion
+	sensor's disc its alpha and its ring and sweep blue - and tint them the
+	HUD's blue) */
+	{
+		unsigned long k;
+
+		for (k = 0; k < w * h; k++)
+		{
+			unsigned char *p = pixels + 4 * k;   /* B, G, R, A */
+			int r = p[2], g = p[1], b = p[0], a = format == 10 ? 255 : p[3];
+			int alpha, light;
+
+			if (kind == H2_HUD_SHADER_SCOPE)
+			{
+				p[0] = p[1] = p[2] = 0;
+				p[3] = (unsigned char)a;
+				continue;
+			}
+			if (kind == H2_HUD_SHADER_LIGHT)
+			{
+				alpha = a > b ? a : b;
+				alpha = g > alpha ? g : alpha;
+				light = 255;
+			}
+			else if (kind == H2_HUD_SHADER_METER)
+			{
+				alpha = g ? g : a;
+				light = 255;
+			}
+			else if (kind == H2_HUD_SHADER_SHIELD)
+			{
+				alpha = a;
+				light = 200;
+			}
+			else
+			{
+				alpha = (a * 140) / 255;
+				alpha = b > alpha ? b : alpha;
+				light = alpha ? (b * 255) / (alpha > b ? alpha : b) : 0;
+			}
+			(void)r;
+			/* (premultiplied: this engine's HUD adds the colour over what is
+			under its alpha's share) */
+			/* (grey: the HUD's colour - the player's species', Spartan blue,
+			Elite purple - is given as it is drawn, h2_hud.c) */
+			p[0] = p[1] = p[2] = (unsigned char)((200 + (255 - 200) * light / 255) * alpha / 255);
+			p[3] = (unsigned char)alpha;
+		}
+	}
+	/* (halved past 128 texels a side, a scope's mask - drawn stretched over
+	the screen - past 256: the HUD is drawn at 0.6 of Halo 2's 640x480
+	size, and the cache file's room; drawn twice as big for each halving,
+	*shift) */
+	*shift = 0;
+	/* (a meter's marks - a magazine's rounds - are a texel or two apart:
+	kept to 256) */
+	while (w > (kind == H2_HUD_SHADER_SCOPE || kind == H2_HUD_SHADER_METER ? 256UL : 128UL) ||
+		h > (kind == H2_HUD_SHADER_SCOPE || kind == H2_HUD_SHADER_METER ? 256UL : 128UL))
+	{
+		(*shift)++;
+		unsigned long nw = w / 2, nh = h / 2, x2, y2, c;
+
+		for (y2 = 0; y2 < nh; y2++)
+		{
+			for (x2 = 0; x2 < nw; x2++)
+			{
+				for (c = 0; c < 4; c++)
+					pixels[4 * (y2 * nw + x2) + c] = (unsigned char)((pixels[4 * ((2 * y2) * w + 2 * x2) + c] +
+						pixels[4 * ((2 * y2) * w + 2 * x2 + 1) + c] + pixels[4 * ((2 * y2 + 1) * w + 2 * x2) + c] +
+						pixels[4 * ((2 * y2 + 1) * w + 2 * x2 + 1) + c] + 2) / 4);
+			}
+		}
+		w = nw;
+		h = nh;
+	}
+	for (cw = 4; cw < w; cw *= 2)
+		;
+	for (ch = 4; ch < h; ch *= 2)
+		;
+	canvas = calloc(cw * ch * 4, 1);
+	out = malloc(cw * ch);   /* (DXT5: a byte a texel) */
+	if (!canvas || !out)
+	{
+		free(pixels);
+		free(canvas);
+		free(out);
+		return NONE;
+	}
+	for (y = 0; y < h; y++)
+	{
+		memcpy(canvas + 4 * (y * cw), pixels + 4 * (y * w), 4 * w);
+
+	}
+	free(pixels);
+	for (y = 0; y < ch; y += 4)
+	{
+		for (x = 0; x < cw; x += 4)
+		{
+			unsigned char texels[64];
+			int k;
+
+			for (k = 0; k < 16; k++)
+				memcpy(texels + 4 * k, canvas + 4 * ((y + (k >> 2)) * cw + x + (k & 3)), 4);
+			h2h_dxt5_block(texels, out + (y / 4) * (cw / 4) * 16 + (x / 4) * 16);
+		}
+	}
+	free(canvas);
+	snprintf(path, sizeof(path), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap_tag)), image, kind);
+	made = bitmap_made(build, path, (unsigned short)cw, (unsigned short)ch, 16, 0, 0, out, cw * ch);
+	if (made == NONE)
+		return NONE;
+	h2h.images[h2h.count].bitmap_tag = bitmap_tag;
+	h2h.images[h2h.count].image = image;
+	h2h.images[h2h.count].kind = kind;
+	h2h.images[h2h.count].made = made;
+	h2h.images[h2h.count].shift = *shift;
+	*width = h2h.images[h2h.count].width = (unsigned short)w;
+	*height = h2h.images[h2h.count].height = (unsigned short)h;
+	*canvas_width = h2h.images[h2h.count].canvas_width = (unsigned short)cw;
+	*canvas_height = h2h.images[h2h.count].canvas_height = (unsigned short)ch;
+	h2h.count++;
+	return made;
+}
+
+/* a widget's shader's kind, by its name */
+H2_ALIGN static unsigned char h2h_shader_kind(char const *name)
+{
+	if (strstr(name, "scope"))
+		return H2_HUD_SHADER_SCOPE;
+	if (strstr(name, "shield"))
+		return H2_HUD_SHADER_SHIELD;
+	if (strstr(name, "meter"))
+		return H2_HUD_SHADER_METER;
+	if (strstr(name, "dim"))
+		return H2_HUD_SHADER_DIM;
+	if (strstr(name, "red"))
+		return H2_HUD_SHADER_RED;
+	if (strstr(name, "green"))
+		return H2_HUD_SHADER_GREEN;
+	return H2_HUD_SHADER_NORMAL;
+}
+
+/* an nhdt's widgets written (owner: whose HUD it is - "" the unit's, else
+a made weapon's or vehicle's tag name) */
+H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, char const *owner)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long bitmap_count = 0, text_count = 0, i;
+	unsigned long bitmaps = 0, texts = 0;
+	struct h2_hud_file_hud hud;
+
+	if (!h2_cache_tag_get(cache, nhdt, &t))
+		return;
+	h2_cache_block(cache, t.address + 0x8, 0x64, &bitmap_count, &bitmaps);
+	h2_cache_block(cache, t.address + 0x10, 0x54, &text_count, &texts);
+	memset(&hud, 0, sizeof(hud));
+	snprintf(hud.owner, sizeof(hud.owner), "%s", owner);
+	hud.low_clip = h2w_read_short(cache, t.address + 0x18);
+	hud.low_total = h2w_read_short(cache, t.address + 0x1A);
+	hud.widget_count = (short)(bitmap_count + text_count);
+	fwrite(&hud, sizeof(hud), 1, file);
+	for (i = 0; i < bitmap_count + text_count; i++)
+	{
+		boolean text = i >= bitmap_count;
+		unsigned long b = text ? texts + 0x54 * (i - bitmap_count) : bitmaps + 0x64 * i;
+		unsigned char const *c = h2_cache_at(cache, b, text ? 0x54 : 0x64);
+		struct h2_hud_file_widget wd;
+		long shader;
+		char name[64];
+
+		memset(&wd, 0, sizeof(wd));
+		if (!c)
+		{
+			fwrite(&wd, sizeof(wd), 1, file);
+			continue;
+		}
+		h2_cache_string(cache, read32(c), wd.name, sizeof(wd.name));
+		wd.type = text ? H2_HUD_WIDGET_TEXT : H2_HUD_WIDGET_BITMAP;
+		memcpy(wd.inputs, c + 4, 4);
+		memcpy(wd.draw_flags, c + 8, sizeof(wd.draw_flags));
+		/* (the widgets of what this build has not: the backpack,
+		binoculars, the weak-spot and friendly reticles - not drawn, their
+		bitmaps not carried) */
+		if (strstr(wd.name, "backpack") || strstr(wd.name, "binocular") ||
+			strstr(wd.name, "emblem") || strstr(wd.name, "bomb") || strstr(wd.name, "territory") ||
+			strstr(wd.name, "talking") || strstr(wd.name, "text_chat") ||
+			strstr(wd.name, "weakspot") || strstr(wd.name, "headshot") || strstr(wd.name, "friend") ||
+			strstr(wd.name, "plasma_tracking"))
+		{
+			wd.type = 0xFF;
+			fwrite(&wd, sizeof(wd), 1, file);
+			continue;
+		}
+		wd.cutoffs[0] = read16(c + 0x16);
+		wd.cutoffs[1] = read16(c + 0x18);
+		wd.cutoffs[2] = read16(c + 0x1A);
+		wd.anchor = (unsigned char)read16(c + 0x1C);
+		wd.flags = (unsigned char)read16(c + 0x1E);
+		shader = h2_cache_reference(cache, b + (text ? 0x20 : 0x28));
+		snprintf(name, sizeof(name), "%s", shader != NONE ? tag_short_name(h2_cache_tag_name(cache, shader)) : "");
+		wd.shader = h2h_shader_kind(name);
+		/* (a scope's marks - its shader the scope's, not stretched over the
+		screen - drawn light) */
+		if (wd.shader == H2_HUD_SHADER_SCOPE && !(read16(c + 0x1E) & 0x10))
+			wd.shader = H2_HUD_SHADER_LIGHT;
+		if (text)
+		{
+			char string[64];
+
+			h2_cache_string(cache, read32(c + 0x28), string, sizeof(string));
+			/* (hud_input1..4: which input's value it shows) */
+			wd.text_input = !strncmp(string, "hud_input", 9) ? (unsigned char)(string[9] - '0') : 0;
+			/* (the scoreboard's: h2_hud.h's H2_HUD_TEXT_...) */
+			if (!strcmp(string, "scoreboard_playerscore"))
+				wd.text_input = H2_HUD_TEXT_PLAYER_SCORE;
+			else if (!strcmp(string, "scoreboard_otherplayerscore"))
+				wd.text_input = H2_HUD_TEXT_OTHER_SCORE;
+			else if (!strcmp(string, "scoreboard_variantname"))
+				wd.text_input = H2_HUD_TEXT_VARIANT_NAME;
+			else if (!strcmp(string, "scoreboard_timeleft"))
+				wd.text_input = H2_HUD_TEXT_TIME_LEFT;
+			wd.justification = (unsigned char)read16(c + 0x2C);
+			wd.offset[0] = read16(c + 0x40);
+			wd.offset[1] = read16(c + 0x42);
+		}
+		else
+		{
+			long bitmap = h2_cache_reference(cache, b + 0x20);
+			unsigned char sequence = c[0x30];
+			long sequence_count;
+			unsigned long sequences;
+			struct h2_cache_tag bt;
+			short image = sequence;
+
+			wd.offset[0] = read16(c + 0x34);
+			wd.offset[1] = read16(c + 0x36);
+			memcpy(wd.registration, c + 0x40, 8);
+			wd.special = (long)read32(c + 0x60);
+			/* the sequence's first image */
+			if (bitmap != NONE && h2_cache_tag_get(cache, bitmap, &bt) &&
+				h2_cache_block(cache, bt.address + 0x3C, 0x3C, &sequence_count, &sequences) && sequence < sequence_count)
+			{
+				image = h2w_read_short(cache, sequences + 0x3C * sequence + 0x20);
+			}
+			if (bitmap != NONE && h2h_image(build, bitmap, image, wd.shader, &wd.width, &wd.height, &wd.canvas_width, &wd.canvas_height, &wd.unused[0]) != NONE)
+				snprintf(wd.bitmap, sizeof(wd.bitmap), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)), image, wd.shader);
+		}
+		fwrite(&wd, sizeof(wd), 1, file);
+	}
+}
+
+/* the HUDs made: the unit's, the made weapons' and vehicles', their file
+written (its bitmaps made now: before the build's bitmaps are written) */
+H2_ALIGN static void h2_hud_make(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	char path[256];
+	FILE *file;
+	struct h2_hud_file_header header;
+	long i, unit_hud;
+
+	h2h.count = 0;
+	h2h.hud_count = 0;
+	if (getenv("HALO_H2_NO_HUD") || !h2_cache_is_mcc(cache))
+		return;
+	unit_hud = h2v_tag_named(cache, 'nhdt', "ui\\hud\\masterchief");
+	if (unit_hud == NONE)
+		return;
+	h2h.huds[h2h.hud_count].nhdt = unit_hud;
+	h2h.huds[h2h.hud_count++].owner[0] = 0;
+	/* (a multiplayer game's scoreboard: the unit's too) */
+	{
+		long scoreboard = h2v_tag_named(cache, 'nhdt', "ui\\hud\\scoreboard");
+
+		if (scoreboard != NONE && build->multiplayer)
+		{
+			h2h.huds[h2h.hud_count].nhdt = scoreboard;
+			h2h.huds[h2h.hud_count++].owner[0] = 0;
+		}
+	}
+	for (i = 0; i < h2w.count && h2h.hud_count < H2H_MAXIMUM_HUDS; i++)
+	{
+		struct h2_cache_tag t;
+		long nhdt;
+
+		if (!h2_cache_tag_get(cache, h2w.weapons[i]->h2_tag, &t) || (nhdt = h2_cache_reference(cache, t.address + 0x2B0)) == NONE)
+			continue;
+		h2h.huds[h2h.hud_count].nhdt = nhdt;
+		snprintf(h2h.huds[h2h.hud_count++].owner, 64, "h2\\weapons\\%s", h2w.weapons[i]->name);
+	}
+	/* (a white texel's bitmap: the scoreboard's rows' backgrounds, h2_hud.c) */
+	{
+		unsigned char texels[64], *out = malloc(16);
+
+		memset(texels, 255, sizeof(texels));
+		if (out)
+		{
+			h2h_dxt5_block(texels, out);
+			bitmap_made(build, "h2\\hud\\white", 4, 4, 16, 0, 0, out, 16);
+		}
+	}
+	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(cache));
+	file = fopen(path, "wb");
+	if (!file)
+		return;
+	memset(&header, 0, sizeof(header));
+	header.signature = H2_HUD_FILE_SIGNATURE;
+	header.version = H2_HUD_FILE_VERSION;
+	header.hud_count = h2h.hud_count;
+	fwrite(&header, sizeof(header), 1, file);
+	for (i = 0; i < h2h.hud_count; i++)
+		h2h_write_hud(build, file, h2h.huds[i].nhdt, h2h.huds[i].owner);
+	fclose(file);
+	platform_log("h2 hud: %ld HUDs, %ld bitmaps made (%s)", h2h.hud_count, h2h.count, path);
+}
+
+#else
+
+/* (built alone: nothing - h2_level.c compiles it, through h2_weapons.c) */
+typedef int h2_hud_make_compiled_in_h2_level;
+
+#endif

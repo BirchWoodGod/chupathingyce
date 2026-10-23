@@ -21,7 +21,7 @@ from .ninja_syntax import Writer
 from .vita_shader_generator_id import SOURCES as SHADER_GENERATOR_NAMES
 from .linux_build import (version_defines, MBEDTLS_DIR, GAME_FLAGS, PLATFORM_FLAGS, XDK_INCLUDE, TOML_DIR, KCP_DIR, ZLIB_DIR, ZLIB_SOURCES,
                           ZLIB_DEFINES, MONOCYPHER_DIR, MONOCYPHER_SOURCES, EXPAT_DIR, EXPAT_SOURCES, musl_math_sources,
-                          LIBOGG_INCLUDE, ogg_sound_sources, PROFILE_USE_FLAGS,
+                          LIBOGG_INCLUDE, OPUS_DEFINES, OPUS_INCLUDES, ogg_sound_sources, PROFILE_USE_FLAGS,
                           MUSL_MATH_DIR, LIBMSPACK_DIR, LIBMSPACK_SOURCES, LIBMSPACK_FLAGS,
                           ANDROID_VARIADIC_PROTOTYPE_FILES, xdk_headers, _quote)
 
@@ -35,6 +35,14 @@ SHADER_GENERATOR_SOURCES = [Path(name) for name in SHADER_GENERATOR_NAMES]
 
 TITLE_ID = "HCEV00001"
 TITLE = "Halo CE"
+# (configure.py --vita-variant h2preview) the Halo 2 preview test app: its own
+# title id and name, its own data folder (HALO_VITA_H2_PREVIEW:
+# port/vita/include/vita_host.h), its bubble's icon from sce_sys_h2preview
+VARIANTS = {
+    "halo-ce": {"title_id": TITLE_ID, "title": TITLE, "defines": [], "sce_sys_override": None},
+    "h2preview": {"title_id": "HCEV00H2P", "title": "Halo 2 Preview (test)", "defines": ["-DHALO_VITA_H2_PREVIEW=1"],
+                  "sce_sys_override": Path("port/vita/sce_sys_h2preview")},
+}
 # the release's version (port/vita/include/vita_version.h, its one place):
 # APP_VER, "XX.YY", what the LiveArea and the system show
 VERSION_HEADER = Path("port/vita/include/vita_version.h")
@@ -248,9 +256,12 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     )
     n.rule(name="vita_velf", command="$vita_sdk_bin/vita-elf-create $in $out", description="VITA VELF $out")
     n.rule(name="vita_eboot", command="$vita_sdk_bin/vita-make-fself -s -c $in $out", description="VITA EBOOT $out")
+    variant = VARIANTS[getattr(sln, "vita_variant", "halo-ce") or "halo-ce"]
+    if variant["defines"]:
+        n.comment(f"the {variant['title']} app ({variant['title_id']}): " + " ".join(variant["defines"]))
     n.rule(
         name="vita_sfo",
-        command=f'$vita_sdk_bin/vita-mksfoex -s TITLE_ID={TITLE_ID} -s APP_VER={APP_VERSION} -d ATTRIBUTE2=12 "{TITLE}" $out',
+        command=f'$vita_sdk_bin/vita-mksfoex -s TITLE_ID={variant["title_id"]} -s APP_VER={APP_VERSION} -d ATTRIBUTE2=12 "{variant["title"]}" $out',
         description="VITA SFO $out",
     )
     n.rule(
@@ -270,7 +281,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
                    (["-DHALO_RELEASE"] if getattr(sln, "port_release", False) else []) +
                    (["-flto"] if lto else []) +
                    ([f"-fprofile-use={_quote(profile.resolve())}", *PROFILE_USE_FLAGS] if profile else []) +
-                   test_defines +
+                   test_defines + variant["defines"] +
                    # (configure.py --vita-version: the version this build
                    # says it is, the PC builds' alike)
                    version_defines(sln))
@@ -351,7 +362,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     # host's TLSF (above), in their own word-aligned loads as monocypher's
     for source in ogg_sound_sources(tlsf=False):
         add(source, "vita_cc", " ".join([abi.replace("-fmax-type-align=1", ""), "-std=gnu11", "-O2", LIBOGG_INCLUDE,
-                                          "-DNDEBUG", "-w"]))
+                                          *OPUS_DEFINES, *OPUS_INCLUDES, "-DNDEBUG", "-w"]))
     for source in musl_math_sources():
         add(source, "vita_cc", " ".join([abi, "-std=gnu11", "-w", f"-I{MUSL_MATH_DIR}/include",
                                           f"-include {MUSL_MATH_DIR}/include/libm.h"]))
@@ -366,7 +377,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
 
     # the Vita side, with the SDK's ABI
     host_cflags = " ".join(HOST_FLAGS + [f"-I{platform_dir}", f"-I{vita_include}", f"-I{generator_header.parent}",
-                                         f"-I{TLSF_DIR}"] + test_defines)
+                                         f"-I{TLSF_DIR}"] + test_defines + variant["defines"])
     # (the updater's checks: Monocypher's Ed25519 and SHA-512, built above)
     updater_cflags = " ".join([host_cflags, f"-I{MONOCYPHER_DIR}"])
     for source in sorted((VITA_DIR / "host").glob("*.c")):
@@ -407,9 +418,14 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     assets = []
     # (the LiveArea's and the bubble's images: the VPK made again when one changes)
     sce_sys_files = []
+    override = variant["sce_sys_override"]
     for asset in sorted((VITA_DIR / "sce_sys").rglob("*")) if (VITA_DIR / "sce_sys").is_dir() else []:
         if asset.is_file():
-            assets.append(f"-a {_quote(asset)}={_quote(asset.relative_to(VITA_DIR))}")
+            relative = asset.relative_to(VITA_DIR / "sce_sys")
+            # (a variant's own picture in place of the same-named one)
+            if override is not None and (override / relative).is_file():
+                asset = override / relative
+            assets.append(f"-a {_quote(asset)}=sce_sys/{_quote(relative)}")
             sce_sys_files.append(asset)
     # files at the root of app0: (the shipped shader programs, port/vita/app0/shaders.pak:
     # tools/vita_shader_pack.py)
