@@ -682,6 +682,30 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 			}
 		}
 	}
+	if (getenv("HALO_H2_DEBUG_ROOT"))
+	{
+		struct h2_animation_pose const *p0 = &out->poses[0];
+		char text[96];
+
+		text[0] = 0;
+		h2_cache_string(cache, out->name_id, text, sizeof(text));
+		if (strstr(text, getenv("HALO_H2_DEBUG_ROOT")))
+
+		platform_log("h2 animation: root: %s type %d frames %d info %d: node 0 at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f (graph node 0 is the model's %d)",
+			text, (int)out->type, (int)out->frame_count, (int)out->frame_info_type, p0->translation[0], p0->translation[1], p0->translation[2],
+			p0->rotation[0], p0->rotation[1], p0->rotation[2], p0->rotation[3], (int)j->node_to_model[0]);
+		if (strstr(text, getenv("HALO_H2_DEBUG_ROOT")) && out->frame_count <= 4)
+		{
+			for (f = 0; f < out->frame_count; f++)
+			{
+				struct h2_animation_pose const *q = &out->poses[f * out->node_count];
+
+				platform_log("h2 animation: root: %s frame %ld: node 0 at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f, node 1 rot %.3f %.3f %.3f %.3f sets %d",
+					text, f, q->translation[0], q->translation[1], q->translation[2], q->rotation[0], q->rotation[1], q->rotation[2], q->rotation[3],
+					q[1].rotation[0], q[1].rotation[1], q[1].rotation[2], q[1].rotation[3], (int)out->sets[0]);
+			}
+		}
+	}
 	return TRUE;
 }
 
@@ -1852,24 +1876,12 @@ H2_ALIGN static short source_make_one(struct h2_graph *graph, short graph_index,
 	if (!decode(graph, graph_index, index, &d))
 		return NONE;
 	string(graph, d.name_id, name, sizeof(name));
-	/* (a seat's acceleration overlays, Halo 2's three frames - the most one
-	way, at rest, the most the other way - made this engine's: at rest
-	first, then the most (units.c plays frame (count - 1) x the seat's
-	acceleration, 0 at rest; Halo 2's first frame there bent the rider
-	double whatever the vehicle did). The other way is dropped: this
-	engine shows the acceleration's size alone (the frame's absolute
-	value) */
-	if (h2_caps_seat_fixes() && d.type == ANIMATION_OVERLAY && d.frame_count == 3 && strlen(name) >= 14 &&
-		(!strcmp(name + strlen(name) - 14, "acc_front_back") || !strcmp(name + strlen(name) - 14, "acc_left_right") ||
-		!strcmp(name + strlen(name) - 11, "acc_up_down")))
-	{
-		memmove(d.poses, d.poses + d.node_count, sizeof(*d.poses) * 2 * d.node_count);
-		if (d.frame_info)
-			memmove(d.frame_info, d.frame_info + 4, sizeof(*d.frame_info) * 4 * 2);
-		d.frame_count = 2;
-		d.loop_frame = 0;
-		d.key_frame = d.second_key_frame = NONE;
-	}
+	/* (a seat's acceleration overlays are kept as Halo 2 has them, three
+	frames - the most one way, at rest, the most the other way: this
+	engine's own layout, units.c's unit_seat_update setting a seat's
+	acceleration to 0.5 at rest, 0..1 - so the middle frame is played when
+	the vehicle is still; made the at-rest frame and the most, a still
+	rider was held halfway to the most, hunched forward) */
 	memset(&base, 0, sizeof(base));
 	type = d.type;
 	if ((make == _make_base && d.type != ANIMATION_BASE) || (make == _make_replacement && d.type == ANIMATION_OVERLAY))
@@ -2220,6 +2232,7 @@ H2_ALIGN unsigned long h2_graph_write(
 	void *c = host->context;
 	unsigned long root = host->alloc(c, 0x80), seats, nodes, animations;
 	long i;
+	short *parents;
 	unsigned long *seat_offsets = calloc(MAXIMUM_SEATS, sizeof(unsigned long));
 
 	if (!seat_offsets || host->failed(c))
@@ -2292,6 +2305,23 @@ H2_ALIGN unsigned long h2_graph_write(
 	writef(host->at(c, root + 0x60), 0.06f);
 	/* the animations */
 	animations = host->block(c, root + 0x74, graph->animation_count, CE_ANIMATION_SIZE);
+	/* (each one's runtime parent: the first of its permutations - Halo 2's
+	variants, linked by next - which model_animations.c's animation_advance
+	starts again from when an animation that does not loop ends; the tool
+	writes it: none here sent such an animation's unit to no animation at
+	all, its model's bind pose - a rider stood up out of the Ghost's seat
+	once its idle had played) */
+	parents = calloc((unsigned long)graph->animation_count + 1, sizeof(*parents));
+	for (i = 0; parents && i < graph->animation_count; i++)
+		parents[i] = (short)i;
+	for (i = 0; parents && i < graph->animation_count; i++)
+	{
+		short next = graph->animations[i].next;
+
+		/* (variants are made after their first: a link forward alone) */
+		if (next > i && next < graph->animation_count)
+			parents[next] = parents[i];
+	}
 	for (i = 0; i < graph->animation_count && !host->failed(c); i++)
 	{
 		struct ce_animation const *a = &graph->animations[i];
@@ -2316,7 +2346,7 @@ H2_ALIGN unsigned long h2_graph_write(
 		write16(o + 0x3E, -1);
 		o[0x40] = (unsigned char)(a->left_foot >= 0 && a->left_foot < 255 ? a->left_foot : 0xFF);
 		o[0x41] = (unsigned char)(a->right_foot >= 0 && a->right_foot < 255 ? a->right_foot : 0xFF);
-		write16(o + 0x42, -1);
+		write16(o + 0x42, parents ? parents[i] : (short)i);
 		writef(o + 0x44, a->normalized_weight);
 		for (k = 0; k < 2; k++)
 		{
@@ -2333,6 +2363,7 @@ H2_ALIGN unsigned long h2_graph_write(
 		host->data(c, at + 0xA0, a->data, (unsigned long)a->data_size);
 	}
 	free(seat_offsets);
+	free(parents);
 	return host->failed(c) ? 0 : root;
 }
 

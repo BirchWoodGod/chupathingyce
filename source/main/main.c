@@ -4828,9 +4828,52 @@ static void main_test_commands_update(
 				else if (unit->object.parent_object_index == NONE)
 					platform_log("seat: player %ld on foot", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index));
 				else
+				{
+					long vehicle_index = unit->object.parent_object_index;
+					struct object_datum *vehicle = object_get(vehicle_index);
+					struct unit_definition const *definition = (struct unit_definition const *)tag_get('unit', vehicle->definition_index);
+					short seat_index = ((struct unit_datum *)unit)->unit.parent_seat_index;
+					real_matrix4x3 *frame = object_get_node_matrix(vehicle_index, 0);
+					real_matrix4x3 inverse;
+					real_point3d local;
+					short node, node_count = 3;
+
 					platform_log("seat: player %ld in %lx seat %d", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index),
-						(unsigned long)unit->object.parent_object_index,
-						(int)((struct unit_datum *)unit)->unit.parent_seat_index);
+						(unsigned long)vehicle_index, (int)seat_index);
+					/* (in the vehicle's root node's frame: its seat's marker, the
+					unit's origin and its nodes) */
+					matrix4x3_inverse(frame, &inverse);
+					if (definition && seat_index >= 0 && seat_index < definition->unit.seats.count)
+					{
+						struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat);
+						struct object_marker marker;
+						short found = object_get_marker_by_name(vehicle_index, seat->marker_name, &marker, 1);
+
+						matrix4x3_transform_point(&inverse, &marker.matrix.position, &local);
+						platform_log("seat: seat '%s' marker '%s'%s node %d at %.3f %.3f %.3f (in the vehicle's node 0)", seat->label, seat->marker_name,
+							found ? "" : " (not found)", (int)marker.node_index, local.x, local.y, local.z);
+					}
+					matrix4x3_transform_point(&inverse, &unit->object.position, &local);
+					platform_log("seat: unit origin at %.3f %.3f %.3f; seat acceleration %.3f %.3f %.3f (desired %.3f %.3f %.3f), animation flags %lx", local.x, local.y, local.z,
+						((struct unit_datum *)unit)->unit.seat_acceleration.i, ((struct unit_datum *)unit)->unit.seat_acceleration.j,
+						((struct unit_datum *)unit)->unit.seat_acceleration.k, ((struct unit_datum *)unit)->unit.seat_desired_acceleration.i,
+						((struct unit_datum *)unit)->unit.seat_desired_acceleration.j, ((struct unit_datum *)unit)->unit.seat_desired_acceleration.k,
+						(unsigned long)((struct unit_datum *)unit)->unit.animation.flags);
+					{
+						struct unit_animation const *a = &((struct unit_datum *)unit)->unit.animation;
+
+						platform_log("seat: animations: base %d frame %d, action %d frame %d, overlay action %d frame %d, soft ping %d, aiming screen %d, looking screen %d, emotion %d, state %d action %d",
+							(int)unit->object.animation.state.index, (int)unit->object.animation.state.frame_index, (int)a->action_animation.index,
+							(int)a->action_animation.frame_index, (int)a->overlay_action_animation.index, (int)a->overlay_action_animation.frame_index,
+							(int)a->soft_ping_animation.index, (int)a->aiming_screen_index, (int)a->looking_screen_index, (int)a->emotion_index,
+							(int)a->state, (int)a->action);
+					}
+					for (node = 0; node < node_count && node < 4; node++)
+					{
+						matrix4x3_transform_point(&inverse, &object_get_node_matrix(player->unit_index, node)->position, &local);
+						platform_log("seat: unit node %d at %.3f %.3f %.3f", (int)node, local.x, local.y, local.z);
+					}
+				}
 			}
 		}
 		else if (!strncmp(commands[index].command, "@set ", 5))
