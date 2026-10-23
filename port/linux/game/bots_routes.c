@@ -54,6 +54,7 @@ surfaces, a line each, for a picture of them.
 #include "game/game_engine.h"
 #include "game/players.h"
 #include "objects/objects.h"
+#include "devices/device_definitions.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "structures/structure_bsp_definitions.h"
@@ -405,6 +406,13 @@ static void bots_routes_find_machines(void)
 
 		if (!object_try_and_get_and_verify_type(iterator.index, _object_mask_machine) && (!name || !strstr(name, "door")))
 			continue;
+		/* (a gear turns in place - a windmill's blades, a flywheel, Halo 2
+		Zanzibar's: the ground under it is not in the way) */
+		if (object_try_and_get_and_verify_type(iterator.index, _object_mask_machine) &&
+			machine_definition_get(object->definition_index)->machine.type == 2)
+		{
+			continue;
+		}
 		bots_routes.machine_centers[bots_routes.machine_count] = object->object.bounding_sphere_center;
 		bots_routes.machine_radii[bots_routes.machine_count] = object->object.bounding_sphere_radius;
 		bots_routes.machine_count++;

@@ -242,6 +242,8 @@ struct object_made
 	float velocity;         /* turns a second */
 	float center[3];        /* (a gear's) its model moved by this, its turn's middle */
 	char name[64];
+	long collision;         /* Halo 2's collision model tag, NONE: none */
+	long render_model;      /* Halo 2's render model tag (its nodes) */
 };
 
 /* where one is */
@@ -2268,6 +2270,186 @@ H2_ALIGN static boolean collision_convert(struct build *build, struct region *r,
 	return TRUE;
 }
 
+/* a converted collision BSP (this engine's, at field of r) moved by t:
+its planes, vertices and its 2D BSPs' lines (each in its reference
+plane's projection: real_math.c's mappings) */
+H2_ALIGN static void collision_translate(struct region *r, unsigned long field, float const t[3])
+{
+	static short const mappings[3][2][2] = { { { 2, 1 }, { 1, 2 } }, { { 0, 2 }, { 2, 0 } }, { { 1, 0 }, { 0, 1 } } };
+	long counts[8], i, k;
+	unsigned long at[8];
+	unsigned char *visited;
+
+	for (k = 0; k < 8; k++)
+	{
+		counts[k] = (long)read32(region_at(r, field + 12 * k));
+		at[k] = counts[k] ? read32(region_at(r, field + 12 * k + 4)) - r->link : 0;
+	}
+	for (i = 0; i < counts[1]; i++)
+	{
+		unsigned char *p = region_at(r, at[1] + 16 * i);
+
+		writef(p + 12, readf(p + 12) + readf(p) * t[0] + readf(p + 4) * t[1] + readf(p + 8) * t[2]);
+	}
+	for (i = 0; i < counts[7]; i++)
+	{
+		unsigned char *v = region_at(r, at[7] + 16 * i);
+
+		for (k = 0; k < 3; k++)
+			writef(v + 4 * k, readf(v + 4 * k) + t[k]);
+	}
+	visited = counts[4] ? calloc((size_t)counts[4], 1) : NULL;
+	if (counts[4] && !visited)
+		return;
+	for (i = 0; i < counts[3]; i++)
+	{
+		unsigned char const *reference = region_at(r, at[3] + 8 * i);
+		unsigned long designator = read32(reference), root = read32(reference + 4);
+		unsigned long plane = designator & 0x7FFFFFFFUL;
+		long stack[64], depth = 0;
+		float n[3], t2[2];
+		short projection;
+		int sign;
+
+		if ((long)plane >= counts[1] || (root & 0x80000000UL))
+			continue;
+		for (k = 0; k < 3; k++)
+			n[k] = readf(region_at(r, at[1] + 16 * plane + 4 * k));
+		projection = fabsf(n[2]) >= fabsf(n[1]) && fabsf(n[2]) >= fabsf(n[0]) ? 2 : fabsf(n[1]) >= fabsf(n[0]) ? 1 : 0;
+		sign = (n[projection] > 0.0f) != ((designator & 0x80000000UL) != 0);
+		t2[0] = t[mappings[projection][sign][0]];
+		t2[1] = t[mappings[projection][sign][1]];
+		stack[depth++] = (long)root;
+		while (depth > 0)
+		{
+			long node = stack[--depth];
+			unsigned char *p;
+
+			if (node < 0 || node >= counts[4] || visited[node])
+				continue;
+			visited[node] = 1;
+			p = region_at(r, at[4] + 20 * node);
+			writef(p + 8, readf(p + 8) + readf(p) * t2[0] + readf(p + 4) * t2[1]);
+			for (k = 0; k < 2; k++)
+			{
+				unsigned long child = read32(p + 12 + 4 * k);
+
+				if (!(child & 0x80000000UL) && depth < 64)
+					stack[depth++] = (long)child;
+			}
+		}
+	}
+	free(visited);
+}
+
+/* a scenario object's collision model (r at root, 664 bytes) from Halo 2's
+(regions 0x1C, 0xC each; permutations at 4, 0x14; BSPs at 4, 0x44: node
+at 0, the BSP at 4): one node, region and permutation holding the first
+permutation's BSPs of each region; a BSP of a node Halo 2 rotates from
+the object's frame left out (its 2D BSPs would not hold), one it moves
+moved (the render model's node, the inverse of its inverse at 0x2C) */
+H2_ALIGN static boolean object_collision_write(struct build *build, struct region *r, unsigned long root,
+	struct object_made const *object)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t, model;
+	static unsigned long const collision_nulls[] = { 0x70, 0x84, 0x98, 0xA8, 0xBC, 0x188, 0x198, 0x1A8 };
+	long region_count, node_count = 0, kept = 0, left_out = 0, i, k, n;
+	unsigned long regions, nodes = 0, field, out_nodes, bsps;
+	long bsp_count[64];
+	unsigned long bsp_first[64];
+
+	if (!h2_cache_tag_get(cache, object->collision, &t) ||
+		!h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions))
+		return FALSE;
+	if (h2_cache_tag_get(cache, object->render_model, &model))
+		h2_cache_block(cache, model.address + 0x48, 0x60, &node_count, &nodes);
+	for (i = 0; i < region_count && i < 64; i++)
+	{
+		long permutations;
+		unsigned long permutation;
+
+		bsp_count[i] = 0;
+		if (h2_cache_block(cache, regions + 0xC * i + 4, 0x14, &permutations, &permutation) && permutations > 0)
+			h2_cache_block(cache, permutation + 4, 0x44, &bsp_count[i], &bsp_first[i]);
+	}
+	for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
+		region_reference(r, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
+	writef(region_at(r, root + 0x08), 1.0f);
+	field = region_block(r, root + 0x234, 1, 72);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, field), "default", 8);
+	write16(region_at(r, field + 0x24), 7);
+	writef(region_at(r, field + 0x2C), 1.0f);
+	writef(region_at(r, field + 0x3C), 1.0f);
+	field = region_block(r, root + 0x240, 1, 84);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, field), "default", 8);
+	region_reference(r, field + 0x38, 0, 0xFFFFFFFFUL);
+	field = region_block(r, field + 0x48, 1, 32);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, field), "__base", 7);
+	out_nodes = region_block(r, root + 0x28C, 1, 64);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, out_nodes), "frame", 6);
+	write16(region_at(r, out_nodes + 0x20), 0);
+	write16(region_at(r, out_nodes + 0x22), -1);
+	write16(region_at(r, out_nodes + 0x24), -1);
+	write16(region_at(r, out_nodes + 0x26), -1);
+	/* (which BSPs are kept: each its offset) */
+	{
+		float offsets[256][3];
+		unsigned long h2_bsps[256];
+		long count = 0;
+
+		for (i = 0; i < region_count && i < 64; i++)
+		{
+			for (n = 0; n < bsp_count[i] && count < 256; n++)
+			{
+				unsigned long bsp = bsp_first[i] + 0x44 * n;
+				short node = read16((unsigned char const *)h2_cache_at(cache, bsp, 2));
+				float offset[3] = { 0.0f, 0.0f, 0.0f };
+				unsigned char const *c = node >= 0 && node < node_count ? h2_cache_at(cache, nodes + 0x60 * node, 0x60) : NULL;
+
+				if (c)
+				{
+					float m[12];
+
+					memcpy(m, c + 0x2C, 48);
+					if (fabsf(m[0] - 1.0f) > 0.001f || fabsf(m[4] - 1.0f) > 0.001f || fabsf(m[8] - 1.0f) > 0.001f)
+					{
+						left_out++;
+						continue;
+					}
+					for (k = 0; k < 3; k++)
+						offset[k] = -m[9 + k];
+				}
+				for (k = 0; k < 3; k++)
+					offsets[count][k] = offset[k] - object->center[k];
+				h2_bsps[count++] = bsp;
+			}
+		}
+		bsps = region_block(r, out_nodes + 0x34, count, 0x60);
+		if (r->b.failed)
+			return FALSE;
+		for (i = 0; i < count; i++)
+		{
+			if (!collision_convert(build, r, bsps + 0x60 * i, h2_bsps[i] + 4, 0))
+				return FALSE;
+			if (offsets[i][0] != 0.0f || offsets[i][1] != 0.0f || offsets[i][2] != 0.0f)
+				collision_translate(r, bsps + 0x60 * i, offsets[i]);
+		}
+		kept = count;
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: collision of %s: %ld BSPs, %ld left out (their nodes turned)\n", object->name, kept, left_out);
+	return !r->b.failed;
+}
+
 struct surface_ref
 {
 	long surface;
@@ -2357,6 +2539,194 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	field = region_block(r, root + 0xB0, 1, 0x60);
 	if (r->b.failed || !collision_convert(build, r, field, h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4), NONE))
 		return build_fail(build, "its collision BSP is damaged"), FALSE;
+	/* the pathfinding surfaces (a byte each collision surface: bit 6
+	walkable - the AI's and the bots' searches, bots_routes.c's lanes):
+	a surface facing up (its plane, flipped by the index's top bit, within
+	about 46 degrees of up) that is not invisible */
+	if (!getenv("HALO_H2_NO_PATHFINDING"))
+	{
+		long surface_count = (long)read32(region_at(r, field + 12 * 5));
+		long plane_count = (long)read32(region_at(r, field + 12 * 1));
+		unsigned long surfaces = surface_count ? read32(region_at(r, field + 12 * 5 + 4)) - r->link : 0;
+		unsigned long planes = plane_count ? read32(region_at(r, field + 12 * 1 + 4)) - r->link : 0;
+		unsigned long collision_field = field, flags = region_block(r, root + 0x1E4, surface_count, 1);
+		long walkable = 0, risers = 0;
+		long edge_count = (long)read32(region_at(r, field + 12 * 6)), vertex_count = (long)read32(region_at(r, field + 12 * 7));
+		unsigned long edges = edge_count ? read32(region_at(r, field + 12 * 6 + 4)) - r->link : 0;
+		unsigned long vertices = vertex_count ? read32(region_at(r, field + 12 * 7 + 4)) - r->link : 0;
+
+		if (r->b.failed)
+			return build_fail(build, "out of memory"), FALSE;
+		for (i = 0; i < surface_count; i++)
+		{
+			unsigned char const *surface = region_at(r, surfaces + 12 * i);
+			unsigned long designator = read32(surface);
+			long plane = (long)(designator & 0x7FFFFFFFUL);
+			float up;
+
+			if (plane >= plane_count || (surface[8] & 2))
+				continue;
+			up = readf(region_at(r, planes + 16 * plane + 8));
+			if (designator & 0x80000000UL)
+				up = -up;
+			/* (a step's riser - steep, a short way from bottom to top -
+			walkable too: the treads either side joined, as Halo 2's bipeds
+			step up them) */
+			if (up <= 0.7f && up > -0.2f && edge_count > 0)
+			{
+				unsigned long first = read32(surface + 4), edge = first;
+				float low = 1e30f, high = -1e30f;
+				int corners = 0;
+
+				do
+				{
+					unsigned char const *e;
+					int right;
+					unsigned long vertex;
+
+					if (edge >= (unsigned long)edge_count)
+					{
+						corners = 0;
+						break;
+					}
+					e = region_at(r, edges + 24 * edge);
+					right = read32(e + 20) == (unsigned long)i;
+					vertex = read32(e + 4 * right);
+					if (vertex >= (unsigned long)vertex_count)
+					{
+						corners = 0;
+						break;
+					}
+					{
+						float z = readf(region_at(r, vertices + 16 * vertex + 8));
+
+						low = z < low ? z : low;
+						high = z > high ? z : high;
+					}
+					edge = read32(e + 8 + 4 * right);
+				} while (edge != first && ++corners < 16);
+				if (corners >= 2 && high - low <= 0.35f)
+					up = 1.0f, risers++;
+			}
+			if (up > 0.7f)
+			{
+				region_at(r, flags)[i] = 1 << 6;
+				walkable++;
+			}
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: pathfinding: %ld of %ld surfaces walkable (%ld steps' risers)\n", walkable, surface_count, risers);
+		/* (debug) the walkable surfaces' pieces (joined across shared edges):
+		the largest, and the piece of the walkable surface nearest each
+		point of HALO_H2_PATH_POINTS "x y z x y z ..." */
+		if (getenv("HALO_H2_PATH_DEBUG") && surface_count > 0)
+		{
+			long *parent = malloc(sizeof(long) * (size_t)surface_count), *size = calloc((size_t)surface_count, sizeof(long));
+			float *middle = calloc((size_t)surface_count * 3, sizeof(float));
+			unsigned char const *walk = region_at(r, flags);
+
+			if (parent && size && middle)
+			{
+				long e2, a, b, best[5] = { -1, -1, -1, -1, -1 };
+				char const *points = getenv("HALO_H2_PATH_POINTS");
+
+				for (a = 0; a < surface_count; a++)
+					parent[a] = a;
+#define PATH_ROOT(x) do { while (parent[x] != x) x = parent[x] = parent[parent[x]]; } while (0)
+				for (e2 = 0; e2 < edge_count; e2++)
+				{
+					unsigned char const *e = region_at(r, edges + 24 * e2);
+					unsigned long sa = read32(e + 16), sb = read32(e + 20);
+					int k2;
+
+					for (k2 = 0; k2 < 2; k2++)
+					{
+						unsigned long sv = k2 ? sb : sa, vertex = read32(e + 4 * k2);
+
+						if (sv < (unsigned long)surface_count && vertex < (unsigned long)vertex_count)
+						{
+							middle[3 * sv] += readf(region_at(r, vertices + 16 * vertex));
+							middle[3 * sv + 1] += readf(region_at(r, vertices + 16 * vertex + 4));
+							middle[3 * sv + 2] += readf(region_at(r, vertices + 16 * vertex + 8));
+							size[sv]++;
+						}
+					}
+					if (sa >= (unsigned long)surface_count || sb >= (unsigned long)surface_count || !walk[sa] || !walk[sb])
+						continue;
+					a = (long)sa;
+					b = (long)sb;
+					PATH_ROOT(a);
+					PATH_ROOT(b);
+					if (a != b)
+						parent[a] = b;
+				}
+				for (a = 0; a < surface_count; a++)
+				{
+					if (size[a])
+						middle[3 * a] /= size[a], middle[3 * a + 1] /= size[a], middle[3 * a + 2] /= size[a];
+					size[a] = 0;
+				}
+				for (a = 0; a < surface_count; a++)
+				{
+					if (walk[a])
+					{
+						b = a;
+						PATH_ROOT(b);
+						size[b]++;
+					}
+				}
+				for (a = 0; a < surface_count; a++)
+				{
+					int k2, j2;
+
+					for (k2 = 0; k2 < 5 && best[k2] >= 0 && size[best[k2]] >= size[a]; k2++)
+						;
+					if (k2 < 5 && size[a] > 0)
+					{
+						for (j2 = 4; j2 > k2; j2--)
+							best[j2] = best[j2 - 1];
+						best[k2] = a;
+					}
+				}
+				for (a = 0; a < 5 && best[a] >= 0; a++)
+					fprintf(stderr, "h2 level: path piece %ld: %ld surfaces (one at %.1f %.1f %.1f)\n", best[a], size[best[a]],
+						middle[3 * best[a]], middle[3 * best[a] + 1], middle[3 * best[a] + 2]);
+				while (points && *points)
+				{
+					float p[3], nearest = 1e30f;
+					long found = -1;
+					int used = 0;
+
+					if (sscanf(points, "%f %f %f%n", &p[0], &p[1], &p[2], &used) != 3)
+						break;
+					points += used;
+					for (a = 0; a < surface_count; a++)
+					{
+						float d;
+
+						if (!walk[a])
+							continue;
+						d = (middle[3 * a] - p[0]) * (middle[3 * a] - p[0]) + (middle[3 * a + 1] - p[1]) * (middle[3 * a + 1] - p[1]) +
+							4.0f * (middle[3 * a + 2] - p[2]) * (middle[3 * a + 2] - p[2]);
+						if (d < nearest)
+							nearest = d, found = a;
+					}
+					if (found >= 0)
+					{
+						b = found;
+						PATH_ROOT(b);
+						fprintf(stderr, "h2 level: path point %.1f %.1f %.1f: surface %ld, piece %ld (%ld surfaces)\n", p[0], p[1], p[2],
+							found, b, size[b]);
+					}
+				}
+#undef PATH_ROOT
+			}
+			free(parent);
+			free(size);
+			free(middle);
+		}
+		field = collision_field;
+	}
 	{
 		long node_count = (long)read32(region_at(r, field));
 
@@ -3535,6 +3905,9 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	o->group = machine ? 'mach' : 'scen';
 	o->model = model;
 	snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	/* (its collision: the model's (hlmt) collision model at 8) */
+	o->render_model = h2_cache_reference(cache, model_tag.address);
+	o->collision = getenv("HALO_H2_NO_OBJECT_COLLISION") ? NONE : h2_cache_reference(cache, model_tag.address + 8);
 	if (machine && read16((unsigned char const *)h2_cache_at(cache, t.address + 0x11C, 2)) == 2)
 	{
 		struct model_made const *m = &build->models[model];
@@ -3616,6 +3989,19 @@ H2_ALIGN static void objects_gather(struct build *build)
 
 			if (entry < 0 || entry >= palette_count)
 				continue;
+			/* (debug) HALO_H2_SKIP_OBJECTS "name,name": those left out */
+			if (getenv("HALO_H2_SKIP_OBJECTS"))
+			{
+				long skip_tag = h2_cache_reference(cache, palette + 0x28 * entry);
+				char const *skip_name = skip_tag != NONE ? tag_short_name(h2_cache_tag_name(cache, skip_tag)) : "";
+				char list[256], *word;
+
+				snprintf(list, sizeof(list), "%s", getenv("HALO_H2_SKIP_OBJECTS"));
+				for (word = strtok(list, ","); word && strcmp(word, skip_name); word = strtok(NULL, ","))
+					;
+				if (word)
+					continue;
+			}
 			object = object_for(build, h2_cache_reference(cache, palette + 0x28 * entry), kinds[k].machine);
 			if (object == NONE)
 				continue;
@@ -4540,6 +4926,7 @@ H2_ALIGN boolean h2_level_build(
 	animation graphs) */
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
+	long object_collision_first, object_collision_count = 0, object_collision[100];
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
@@ -5132,7 +5519,10 @@ H2_ALIGN boolean h2_level_build(
 	model_first = soso_first + soso_count;
 	object_first = model_first + build->model_count;
 	graph_first = object_first + build->object_count;
-	itmc_first = graph_first + graph_count;
+	object_collision_first = graph_first + graph_count;
+	for (i = 0; i < build->object_count && i < 100; i++)
+		object_collision[i] = build->objects[i].collision != NONE ? object_collision_count++ : NONE;
+	itmc_first = object_collision_first + object_collision_count;
 	/* (the netgame items: a collection for each stand-in item used; a
 	multiplayer map if it has any - Halo 2's at 0x120, 0x90 each, the
 	collection at 0x58) */
@@ -5232,8 +5622,16 @@ H2_ALIGN boolean h2_level_build(
 			else if (i < graph_first)
 				group = build->objects[i - object_first].group,
 					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
-			else if (i < itmc_first)
+			else if (i < object_collision_first)
 				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
+			else if (i < itmc_first)
+			{
+				long n;
+
+				for (n = 0; n < build->object_count && object_collision[n] != i - object_collision_first; n++)
+					;
+				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%s collision", n < build->object_count ? build->objects[n].name : "object");
+			}
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else
@@ -5852,6 +6250,19 @@ H2_ALIGN boolean h2_level_build(
 			for (k = 0; k < (long)(sizeof(object_nulls) / sizeof(object_nulls[0])); k++)
 				region_reference(&tags, root + object_nulls[k], 0, 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x28, 'mode', tag_id(model_first + object->model));
+			if (i < 100 && object_collision[i] != NONE)
+			{
+				unsigned long collision = region_alloc(&tags, 664);
+
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (object_collision_first + object_collision[i]) + 20),
+					tags.link + collision);
+				if (!object_collision_write(build, &tags, collision, object))
+				{
+					build_fail(build, "an object's collision model is damaged");
+					break;
+				}
+				region_reference(&tags, root + 0x70, 'coll', tag_id(object_collision_first + object_collision[i]));
+			}
 			if (object_graph[i] != NONE)
 				region_reference(&tags, root + 0x38, 'antr', tag_id(graph_first + object_graph[i]));
 			write16(region_at(&tags, root), machine ? 7 : 6);
