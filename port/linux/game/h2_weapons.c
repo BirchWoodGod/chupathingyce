@@ -74,7 +74,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 29,
+	H2_WEAPONS_BUILDER_VERSION = 30,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -2754,6 +2754,8 @@ H2_ALIGN static void h2w_sounds_write(struct region *r, unsigned long instances,
 		memset(region_at(r, permutations + offsetof(struct sound_permutation, mouth_data)), 0, sizeof(struct tag_data));
 		memset(region_at(r, permutations + offsetof(struct sound_permutation, subtitle_data)), 0, sizeof(struct tag_data));
 		write32(region_at(r, permutations + offsetof(struct sound_permutation, sample_buffer_size)), 0);
+		/* (a permutation names its tag) */
+		write32(region_at(r, permutations + offsetof(struct sound_permutation, unknown3)), tag_id(first + i));
 	}
 }
 
