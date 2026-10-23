@@ -473,6 +473,11 @@ struct h2_hud_digits
 	long unused[19];
 };
 
+/* (rasterizer's) */
+void rasterizer_draw_unicode_string(rectangle2d const *bounds, rectangle2d const *clip, point2d *cursor_reference, short height_adjust,
+	wchar_t const *string);
+/* (game_engine.c's: the score held open, its title) */
+
 /* (hud_messaging.c's) */
 long hud_get_font_index(void);
 extern struct game_variant global_variant;
@@ -740,5 +745,125 @@ int h2_hud_draw(
 	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE);
 	if (left_weapon_index != NONE)
 		h2_hud_draw_huds(local_player_index, &state, left_weapon_index, FALSE);
+	return TRUE;
+}
+
+
+/* (game_engine.c, a Halo 2 level's) the score held open as Halo 2 lays it
+out: "Winning with N of M" (or the leader) over a list - a header bar,
+Name and Score, a row each, the player's own brighter - in the HUD's
+colour, at Halo 2's place (the owner's MCC frames: its left 0.48 of the
+view's height left of the middle, 0.8 of it wide); TRUE if drawn */
+int h2_hud_draw_scores(long player_index, real alpha)
+{
+	struct { long player; long score; } rows[16];
+	long count = 0, i, k, white, limit;
+	struct data_iterator iterator;
+	struct player_datum *player;
+	rectangle2d window = render.camera.window_bounds;
+	real height = (real)(window.y1 - window.y0), x0, x1, y, row;
+	real cx = (real)(window.x0 - render.camera.viewport_bounds.x0) + 0.5f * (real)(window.x1 - window.x0);
+	real top = (real)(window.y0 - render.camera.viewport_bounds.y0);
+	struct bitmap_data *bitmap;
+	real_argb_color color;
+	char title[96];
+	wchar_t wide[96];
+	rectangle2d bounds;
+	boolean teams = game_engine_has_teams();
+
+	h2_hud_load();
+	draw_string_set_tab_stops(NULL, 0);
+	if (!h2_hud.loaded || !game_engine || (white = tag_loaded('bitm', "h2\\hud\\white")) == NONE ||
+		!(bitmap = bitmap_group_get_bitmap_from_sequence(white, 0, 0)))
+	{
+		return FALSE;
+	}
+	h2_hud_tint_for(player_index != NONE && player_try_and_get(player_index) ? player_get(player_index)->unit_index : NONE);
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL && count < (long)NUMBEROF(rows))
+	{
+		if (player->quit_out_of_game)
+			continue;
+		rows[count].player = iterator.datum_index;
+		rows[count].score = teams ? game_engine_get_team_score(player->team_index) :
+			game_engine->get_player_score(iterator.datum_index, _get_score_individual);
+		count++;
+	}
+	/* (highest first) */
+	for (i = 1; i < count; i++)
+	{
+		for (k = i; k > 0 && rows[k].score > rows[k - 1].score; k--)
+		{
+			long p = rows[k].player, sc = rows[k].score;
+
+			rows[k].player = rows[k - 1].player, rows[k].score = rows[k - 1].score;
+			rows[k - 1].player = p, rows[k - 1].score = sc;
+		}
+	}
+	x0 = cx - 0.48f * height;
+	x1 = cx + 0.32f * height;
+	row = 0.036f * height;
+	y = top + 0.05f * height;
+	limit = global_variant.universal_variant.score_to_win;
+	if (count > 0)
+	{
+		struct player_datum *leader = player_get(rows[0].player);
+		boolean self = rows[0].player == player_index;
+
+		if (self)
+			snprintf(title, sizeof(title), "Winning with %ld of %ld", rows[0].score, limit);
+		else
+		{
+			long n;
+
+			for (n = 0; n < 31 && leader->name[n]; n++)
+				title[n] = leader->name[n] < 0x80 ? (char)leader->name[n] : '?';
+			snprintf(title + n, sizeof(title) - n, " leads with %ld of %ld", rows[0].score, limit);
+		}
+		for (i = 0; title[i] && i < (long)NUMBEROF(wide) - 1; i++)
+			wide[i] = (wchar_t)title[i];
+		wide[i] = 0;
+		color.alpha = alpha;
+		color.red = h2_hud_tint[1][0], color.green = h2_hud_tint[1][1], color.blue = h2_hud_tint[1][2];
+		bounds.x0 = (short)x0, bounds.x1 = (short)x1, bounds.y0 = (short)(y - 2.0f), bounds.y1 = (short)(y + row + 24.0f);
+		draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_LEFT, 0, &color);
+		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, wide);
+	}
+	y += row;
+	/* the header: a bar, Name and Score */
+	h2_hud_quad(bitmap, x0, y, x1, y + row, 0.0f, 0.0f, 0.0f, 0.0f, ((unsigned long)(alpha * 0xD0) << 24) | 0x080808UL);
+	color.alpha = alpha;
+	color.red = color.green = color.blue = 0.85f;
+	bounds.x0 = (short)(x0 + 0.02f * height), bounds.x1 = (short)(x1 - 0.02f * height), bounds.y0 = (short)(y - 2.0f), bounds.y1 = (short)(y + row + 24.0f);
+	draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_LEFT, 0, &color);
+	rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, L"Name");
+	draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_RIGHT, 0, &color);
+	rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, L"Score");
+	y += row;
+	for (i = 0; i < count && i < 8; i++)
+	{
+		struct player_datum *p = player_get(rows[i].player);
+		boolean self = rows[i].player == player_index;
+		wchar_t score[16];
+
+		h2_hud_quad(bitmap, x0, y, x1, y + row - 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+			((unsigned long)(alpha * (self ? 0xA0 : 0x80)) << 24) | (self ? 0x404040UL : 0x282828UL));
+		color.alpha = alpha;
+		if (teams)
+		{
+			color.red = p->team_index == 0 ? 0.9f : 0.45f;
+			color.green = 0.45f;
+			color.blue = p->team_index == 0 ? 0.45f : 0.95f;
+		}
+		else
+			color.red = color.green = color.blue = self ? 1.0f : 0.8f;
+		bounds.x0 = (short)(x0 + 0.02f * height), bounds.x1 = (short)(x1 - 0.02f * height), bounds.y0 = (short)(y - 2.0f), bounds.y1 = (short)(y + row + 24.0f);
+		draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_LEFT, 0, &color);
+		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, p->name);
+		usnprintf(score, NUMBEROF(score), L"%ld", rows[i].score);
+		draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_RIGHT, 0, &color);
+		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, score);
+		y += row;
+	}
 	return TRUE;
 }

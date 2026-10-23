@@ -412,6 +412,17 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 		h2h.huds[h2h.hud_count].nhdt = nhdt;
 		snprintf(h2h.huds[h2h.hud_count++].owner, 64, "h2\\weapons\\%s", h2w.weapons[i]->name);
 	}
+	/* (a white texel's bitmap: the scoreboard's rows' backgrounds, h2_hud.c) */
+	{
+		unsigned char texels[64], *out = malloc(16);
+
+		memset(texels, 255, sizeof(texels));
+		if (out)
+		{
+			h2h_dxt5_block(texels, out);
+			bitmap_made(build, "h2\\hud\\white", 4, 4, 16, 0, 0, out, 16);
+		}
+	}
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 	snprintf(path, sizeof(path), "%s\\%s.h2hud", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	file = fopen(path, "wb");

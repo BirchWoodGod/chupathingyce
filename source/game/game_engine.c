@@ -1771,6 +1771,13 @@ static void game_engine_rasterize_in_game_score(
 
 #ifdef HALO_LINUX
 	game_engine_in_game_score_draws++;
+	/* port: a Halo 2 level's as Halo 2's (port/linux/game/h2_hud.c) */
+	{
+		extern int h2_hud_draw_scores(long player_index, real alpha);
+
+		if (h2_hud_draw_scores(player_index, alpha))
+			return;
+	}
 #endif
 	game_engine_generate_title_string(title_string, player_index);
 	/* port: not the players who quit (from OpenCE) */
