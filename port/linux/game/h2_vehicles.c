@@ -379,6 +379,30 @@ H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
 		h2v.vehicles[i]->base_vehicle = scene_pack_find(kit, 'vehi', h2v_kinds[h2v.vehicles[i]->kind].base);
 }
 
+/* the kit's recipe's strips for the made vehicles (text, its length):
+their stand-ins' models (Halo 2's are drawn), and the globals' Scorpion (no
+Halo 2 multiplayer map here has one); its new length */
+H2_ALIGN static long h2_vehicles_kit_strips(char *text, long size, long length)
+{
+	long k;
+
+	if (!h2v.count)
+		return length;
+	for (k = 0; k < h2v.count && length < size; k++)
+	{
+		char const *base = h2v_kinds[h2v.vehicles[k]->kind].base;
+		char const *model = !strcmp(base, "vehicles\\ghost\\ghost_mp") ? "vehicles\\ghost\\ghost" : base;
+		char line[300];
+
+		snprintf(line, sizeof(line), "strip mode %s\n", model);
+		if (!strstr(text, line))
+			length += snprintf(text + length, size - length, "%s", line);
+	}
+	if (length < size)
+		length += snprintf(text + length, size - length, "strip vehi vehicles\\scorpion\\scorpion_mp\n");
+	return length;
+}
+
 /* the made vehicle a netgame collection's name stands for (its tag index
 from the vehicles' first), NONE if none */
 H2_ALIGN static long h2_vehicles_for(char const *collection)

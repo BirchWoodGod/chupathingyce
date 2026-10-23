@@ -72,7 +72,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 19,
+	H2_WEAPONS_BUILDER_VERSION = 20,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -299,6 +299,7 @@ static void h2_vehicles_kit_find(unsigned char *kit);
 static long h2_vehicles_for(char const *collection);
 static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first);
 static void h2_vehicles_dispose(void);
+static long h2_vehicles_kit_strips(char *text, long size, long length);
 /* (h2_hud_make.c, at this file's end) */
 static void h2_hud_make(struct build *build);
 
@@ -2164,6 +2165,7 @@ H2_ALIGN static char const *h2_weapons_kit_recipe(char const *recipe)
 		if (h2w.grenades[k].model != NONE)
 			length += snprintf(text + length, sizeof(text) - length, "strip mode %s\n", h2w_grenades[k].ce);
 	}
+	length = h2_vehicles_kit_strips(text, (long)sizeof(text), length);
 	for (i = 0; i < h2w.count; i++)
 	{
 		char const *base = h2w_kinds[h2w.weapons[i]->kind].base;
