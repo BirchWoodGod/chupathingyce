@@ -127,6 +127,13 @@ static const struct config_setting config_settings[] =
 		"keyboard and mouse's keys while you play with them and a gamepad's\n"
 		"buttons once you use one (a PlayStation pad's, its own);\n"
 		"\"keyboard\", \"xbox\" or \"playstation\" always shows those." },
+	/* (port/linux/game/h2_lighting.c; read as a Halo 2 level is built:
+	a change rebuilds it) */
+	{ "display.h2_lighting", _config_string, "\"h2\"", "HALO_H2_LIGHTING", _environment_value, _platform_desktop,
+		"A Halo 2 level's light: \"h2\" as Halo 2 lights it (its lightmap's light at\n"
+		"its own scale - shadows and sun as dark and bright as Halo 2's - its\n"
+		"incident directions for objects' light and shadows); \"classic\" the\n"
+		"first preview's softer response. Halo CE maps are never changed." },
 	/* (port/linux/game/particle_budget.c; the Vita's settings panel's
 	Particles row, Reduced in all three of its profiles) */
 	{ "graphics.particles", _config_string, "\"full\"", "HALO_PARTICLE_BUDGET", _environment_value, _platform_all,

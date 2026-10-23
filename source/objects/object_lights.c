@@ -144,6 +144,9 @@ symbols in this file:
    path (see OBJECTS_H_FILE in objects.h) */
 #define OBJECTS_H_FILE "c:\\halo\\source\\objects\\objects.h"
 
+#ifdef HALO_LINUX
+#include "h2_lighting.h"
+#endif
 #include "cseries/cseries.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
@@ -3036,6 +3039,11 @@ boolean lights_distant_lighting_at_point(
 							s,
 							t,
 							&lightmap_color);
+#ifdef HALO_LINUX
+						/* (port) a Halo 2 level's texel is half its light
+						(h2_lighting.h) */
+						h2_lighting_object_lightmap_color(lightmap_color.n);
+#endif
 						environment_vertex_compressed_get_normal(
 							structure_material_get_vertex(material, surface->vertex_indices[0]),
 							&normals[0]);
