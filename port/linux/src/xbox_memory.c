@@ -508,6 +508,20 @@ void *platform_contiguous_alloc(unsigned long size, unsigned long alignment,
 	return address;
 }
 
+/* the bytes of the block that starts at address (0: none) */
+unsigned long platform_contiguous_block_size(const void *address)
+{
+	unsigned long first, count;
+
+	if (!platform_is_contiguous(address))
+		return 0;
+	first = ((unsigned long)address - PLATFORM_CONTIGUOUS_BASE) / PAGE_SIZE_BYTES;
+	pthread_mutex_lock(&arena_lock);
+	count = block_page_count[first];
+	pthread_mutex_unlock(&arena_lock);
+	return count * PAGE_SIZE_BYTES;
+}
+
 void platform_contiguous_free(void *address)
 {
 	unsigned long first, count, page;

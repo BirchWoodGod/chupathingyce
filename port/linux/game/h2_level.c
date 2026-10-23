@@ -330,6 +330,63 @@ struct build
 
 /* ---------- private code: buffers */
 
+/* (the Vita) a buffer past BYTES_WINDOW_MINIMUM lives in the memory window
+(platform_contiguous_alloc: the physical memory the game's caches come
+from), not the C heap the system's libraries share (48 MB, 18-25 MB of it
+free with the menus resident): a level's tag data (10 MB), its BSP, the
+materials' vertices. Grown by moving to a bigger block; the C heap when the
+window has no room (HALO_H2_HEAP_ONLY=1: always) */
+enum
+{
+	BYTES_WINDOW_MINIMUM = 256 * 1024,
+	BYTES_WINDOW_PAGE = 4096
+};
+
+void *platform_contiguous_alloc(unsigned long size, unsigned long alignment, unsigned long physical_address, unsigned long protect);
+void platform_contiguous_free(void *address);
+int platform_is_contiguous(const void *address);   /* (BOOL: int) */
+unsigned long platform_contiguous_block_size(const void *address);
+
+static unsigned long bytes_window_in_use, bytes_window_peak;
+
+H2_ALIGN static void *window_alloc(unsigned long size)
+{
+	static int heap_only = -1;
+	void *p;
+
+	if (heap_only < 0)
+		heap_only = getenv("HALO_H2_HEAP_ONLY") != NULL;
+	if (heap_only || size < BYTES_WINDOW_MINIMUM)
+		return NULL;
+	size = (size + BYTES_WINDOW_PAGE - 1) & ~(unsigned long)(BYTES_WINDOW_PAGE - 1);
+	/* (harness) HALO_H2_WINDOW_LIMIT_KB: the window's room as the Vita's
+	(about 32 MB free with the menus resident): past it, the C heap */
+	if (getenv("HALO_H2_WINDOW_LIMIT_KB") && bytes_window_in_use + size > (unsigned long)atol(getenv("HALO_H2_WINDOW_LIMIT_KB")) * 1024)
+		return NULL;
+	/* (0xFFFFFFFF: anywhere; 4: PAGE_READWRITE) */
+	p = platform_contiguous_alloc(size, BYTES_WINDOW_PAGE, 0xFFFFFFFFUL, 4);
+	if (p)
+	{
+		bytes_window_in_use += size;
+		if (bytes_window_in_use > bytes_window_peak)
+			bytes_window_peak = bytes_window_in_use;
+	}
+	return p;
+}
+
+H2_ALIGN static void window_free(void *p, unsigned long size)
+{
+	if (p && platform_is_contiguous(p))
+	{
+		/* (the block's own size: a caller may not know it) */
+		size = platform_contiguous_block_size(p);
+		platform_contiguous_free(p);
+		bytes_window_in_use = bytes_window_in_use > size ? bytes_window_in_use - size : 0;
+	}
+	else
+		free(p);
+}
+
 H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
 	if (b->failed)
@@ -343,7 +400,25 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 		buffers stay near their size) */
 		while (capacity < b->size + size)
 			capacity = capacity < 4 * 1024 * 1024 ? capacity * 2 : capacity + capacity / 4;
-		data = realloc(b->data, capacity);
+		data = window_alloc(capacity);
+		if (data)
+		{
+			if (b->size)
+				memcpy(data, b->data, b->size);
+			window_free(b->data, b->capacity);
+		}
+		else if (b->data && platform_is_contiguous(b->data))
+		{
+			/* (out of the window: on to the C heap) */
+			data = malloc(capacity);
+			if (data)
+			{
+				memcpy(data, b->data, b->size);
+				window_free(b->data, b->capacity);
+			}
+		}
+		else
+			data = realloc(b->data, capacity);
 		if (!data)
 		{
 			b->failed = TRUE;
@@ -368,7 +443,7 @@ H2_ALIGN static boolean bytes_put(struct bytes *b, void const *data, unsigned lo
 
 H2_ALIGN static void bytes_free(struct bytes *b)
 {
-	free(b->data);
+	window_free(b->data, b->capacity);
 	memset(b, 0, sizeof(*b));
 }
 
@@ -1709,7 +1784,10 @@ H2_ALIGN static struct atlas *atlas_new(struct build *build)
 	if (build->atlas_count >= MAXIMUM_ATLASES)
 		return NULL;
 	a = &build->atlases[build->atlas_count];
-	a->rgb = calloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS, 3);
+	/* (the window's pages come zeroed) */
+	a->rgb = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+	if (!a->rgb)
+		a->rgb = calloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS, 3);
 	if (!a->rgb)
 		return NULL;
 	a->x = a->y = a->row = 0;
@@ -2965,8 +3043,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				memcpy(region_at(r, data), m->vertices.data, m->vertices.size);
 				memcpy(region_at(r, data + m->vertices.size), m->lightmap_vertices.data, m->lightmap_vertices.size);
 				/* (the material's own copies are not needed again) */
-				free(m->vertices.data);
-				free(m->lightmap_vertices.data);
+				window_free(m->vertices.data, m->vertices.capacity);
+				window_free(m->lightmap_vertices.data, m->lightmap_vertices.capacity);
 				m->vertices.data = m->lightmap_vertices.data = NULL;
 				m->vertices.capacity = m->lightmap_vertices.capacity = 0;
 				o = region_at(r, materials + 256 * (n - i));
@@ -4999,7 +5077,36 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	}
 	if (!*file)
 	{
-		if (!scene_pack_build(recipe, maps_directory, path, NULL, 0, NULL, &result))
+		/* (the source map's tag data read into the memory window, not the
+		C heap: at most a tag cache's size) */
+		unsigned long scratch_size = 0x1600000;
+		void *scratch;
+		boolean built;
+		FILE *source;
+		char source_path[512];
+
+		/* (as big as the source map's tag data: its header's at 0x14) */
+		snprintf(source_path, sizeof(source_path), "%sbloodgulch.map", maps_directory);
+		if ((source = fopen(source_path, "rb")) != NULL)
+		{
+			unsigned char header[0x18];
+
+			if (fread(header, 1, sizeof(header), source) == sizeof(header) && read32(header + 0x14) &&
+				read32(header + 0x14) < scratch_size)
+			{
+				scratch_size = (read32(header + 0x14) + 0xFFFF) & ~0xFFFFUL;
+			}
+			fclose(source);
+		}
+		scratch = window_alloc(scratch_size);
+
+		scene_pack_big_alloc = window_alloc;
+		scene_pack_big_free = window_free;
+		built = scene_pack_build(recipe, maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
+		scene_pack_big_alloc = NULL;
+		scene_pack_big_free = NULL;
+		window_free(scratch, scratch_size);
+		if (!built)
 		{
 			char text[H2_LEVEL_WHY_SIZE];
 
@@ -5017,12 +5124,15 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 		}
 	}
 	free(recipe);
-	tags = malloc(info->tags_size);
+	/* (in the memory window when it has room: window_alloc) */
+	tags = window_alloc(info->tags_size);
+	if (!tags)
+		tags = malloc(info->tags_size);
 	tag_validate_pack_allow_globals(TRUE);
 	if (!tags || !scene_pack_load_file(*file, info, tags, why, sizeof(why)))
 	{
 		tag_validate_pack_allow_globals(FALSE);
-		free(tags);
+		window_free(tags, info->tags_size);
 		build_fail(build, why);
 		return NULL;
 	}
@@ -5119,7 +5229,7 @@ static unsigned long heap_in_use(void)
 #endif
 static unsigned long heap_base, heap_peak;
 #define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; \
-	if (getenv("HALO_H2_DEBUG")) fprintf(stderr, "h2 level: heap at line %d: %lu KB\n", __LINE__, (in_use_ - heap_base) / 1024); } while (0)
+	if (getenv("HALO_H2_DEBUG")) fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB)\n", __LINE__, (in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024); } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
 {
@@ -5683,6 +5793,7 @@ H2_ALIGN boolean h2_level_build(
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
 	struct kit_compact compact;
+	boolean reduced = FALSE;   /* (a bitmap read averaged down: one level) */
 	long h2_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, scenery_first;
 	/* (the scenario's objects: model shaders, models, objects, gears'
@@ -5717,6 +5828,7 @@ H2_ALIGN boolean h2_level_build(
 	memset(result, 0, sizeof(*result));
 	memset(&biped_context, 0, sizeof(biped_context));
 	heap_base = heap_peak = heap_in_use();
+	bytes_window_peak = bytes_window_in_use;
 	if (!build)
 		return FALSE;
 	build->result = result;
@@ -5726,6 +5838,8 @@ H2_ALIGN boolean h2_level_build(
 		build_fail(build, why);
 		goto done;
 	}
+	/* (its inflated chunks in the memory window, not the C heap) */
+	h2_cache_segment_memory(build->cache, window_alloc, window_free);
 	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
 	{
 		build_fail(build, why);
@@ -5743,6 +5857,11 @@ H2_ALIGN boolean h2_level_build(
 			build->multiplayer = netgame > 0;
 	}
 	objects_gather(build);
+	HEAP_SAMPLE();
+	/* (the objects' chunks dropped before the weapons' are read) */
+	if (!getenv("HALO_H2_NO_TRIM"))
+		h2_cache_trim(build->cache);
+	HEAP_SAMPLE();
 	h2_weapons_gather(build);
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
@@ -5789,6 +5908,14 @@ H2_ALIGN boolean h2_level_build(
 	{
 		build_fail(build, "the level's file cannot be written");
 		goto done;
+	}
+	/* (harness) HALO_H2_CENSUS=1 with HALO_HEAP_CENSUS=1: who holds the C heap
+	as the file's data begins */
+	if (getenv("HALO_H2_CENSUS"))
+	{
+		void platform_heap_census_log(const char *when);
+
+		platform_heap_census_log("h2 level build");
 	}
 	kit_data_offset = stream_offset(stream);
 	{
@@ -5855,9 +5982,54 @@ H2_ALIGN boolean h2_level_build(
 			b->pixels = NULL;
 			continue;
 		}
-		p = h2_cache_texture_read(build->cache, b->reference, b->size, &got);
+		/* (in the memory window: window_free lets go of either; an MCC
+		texture's levels bigger than the level keeps - below - not kept:
+		inflated and dropped, as many as its mips are; a single 32-bit level
+		too big averaged down as it is inflated - never whole in memory) */
+		reduced = FALSE;
+		{
+			struct h2_cache_texture_options options;
+
+			memset(&options, 0, sizeof(options));
+			if (h2_cache_is_mcc(build->cache) && b->type != 2 && !getenv("HALO_H2_NO_PRESKIP"))
+			{
+				char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
+				unsigned long limit = limit_text ? (unsigned long)atol(limit_text) : build->multiplayer ? 256 : 512;
+
+				while ((b->width > limit || b->height > limit) && b->width > 4 && b->height > 4 && b->mipmaps > 0)
+				{
+					unsigned long w = b->width, h = b->height;
+
+					options.skip += b->format == 14 ? ((w + 3) / 4) * ((h + 3) / 4) * 8 :
+						b->format == 15 || b->format == 16 ? ((w + 3) / 4) * ((h + 3) / 4) * 16 :
+						b->format == 10 || b->format == 11 ? w * h * 4 :
+						b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ? w * h * 2 : w * h;
+					b->width = (unsigned short)(w / 2);
+					b->height = (unsigned short)(h / 2);
+					b->mipmaps--;
+				}
+				if ((b->width > limit || b->height > limit) && b->mipmaps == 0 && (b->format == 10 || b->format == 11) &&
+					!((b->width | b->height) & 1))
+				{
+					options.width = b->width;
+					options.height = b->height;
+					while ((b->width > limit || b->height > limit) && b->width >= 2 && b->height >= 2 &&
+						!(options.width & ((2UL << options.reduce_log2) - 1)) && !(options.height & ((2UL << options.reduce_log2) - 1)))
+					{
+						options.reduce_log2++;
+						b->width = (unsigned short)(b->width / 2);
+						b->height = (unsigned short)(b->height / 2);
+					}
+					options.expected = (unsigned long)b->width * b->height * 4;
+					reduced = options.reduce_log2 > 0;
+				}
+			}
+			p = h2_cache_texture_read_window(build->cache, b->reference, b->size, &options, &got);
+		}
 		if (!p)
 		{
+			platform_log("h2 level: bitmap %ld (%s, %ux%u format %d, %lu bytes in textures.dat) cannot be read; memory window %lu KB in use",
+				i, b->path, (unsigned)b->width, (unsigned)b->height, (int)b->format, (unsigned long)b->size, bytes_window_in_use / 1024);
 			build_fail(build, "a bitmap's pixels cannot be read");
 			goto done;
 		}
@@ -5911,7 +6083,7 @@ H2_ALIGN boolean h2_level_build(
 						from += 6 * level_bytes[l];
 					}
 				}
-				free(p);
+				window_free(p, 0);
 				p = out;
 				got = 6 * face_bytes;
 				b->mipmaps = (unsigned short)(levels - 1);
@@ -5924,7 +6096,7 @@ H2_ALIGN boolean h2_level_build(
 			/* (MCC: its mips from the first that fits 512 a side (the entry
 			holds them largest first) - linear: the uncompressed ones swizzled
 			level by level as this engine's Xbox textures are) */
-			boolean single = getenv("HALO_H2_NO_MIPS") != NULL;   /* (only one level made: halved or converted) */
+			boolean single = getenv("HALO_H2_NO_MIPS") != NULL || reduced;   /* (only one level made: halved or converted) */
 
 			{
 				char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
@@ -6003,7 +6175,7 @@ H2_ALIGN boolean h2_level_build(
 						}
 						argb[4 * k + 3] = (unsigned char)(getenv("HALO_H2_WATER_OPACITY") ? atoi(getenv("HALO_H2_WATER_OPACITY")) : 205);
 					}
-					free(p);
+					window_free(p, 0);
 					p = argb;
 					got = n * 4;
 					b->format = 11;
@@ -6030,7 +6202,7 @@ H2_ALIGN boolean h2_level_build(
 							memcpy(swizzled + bpp * index, p + bpp * (y * w + x), bpp);
 						}
 					}
-					free(p);
+					window_free(p, 0);
 					p = swizzled;
 					got = w * h * bpp;
 				}
@@ -6097,7 +6269,7 @@ H2_ALIGN boolean h2_level_build(
 				free(linear);
 				if (levels > 0)
 				{
-					free(p);
+					window_free(p, 0);
 					p = out;
 					got = out_at;
 					b->format = 17;
@@ -6149,7 +6321,7 @@ H2_ALIGN boolean h2_level_build(
 				{
 					if (out)
 					{
-						free(p);
+						window_free(p, 0);
 						p = out;
 					}
 					got = at;
@@ -6255,13 +6427,16 @@ H2_ALIGN boolean h2_level_build(
 		}
 		b->size = got;
 		stream_put(stream, p, got);
-		free(p);
+		window_free(p, 0);
 		result->bitmap_bytes += got;
 	}
 	stream_pad(stream, 0x80);
 	lightmap_file_offset = stream_offset(stream);
 	{
-		unsigned char *p = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+		unsigned char *p = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+
+		if (!p)
+			p = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
 
 		for (i = 0; p && i < build->atlas_count; i++)
 		{
@@ -6279,13 +6454,13 @@ H2_ALIGN boolean h2_level_build(
 				}
 			}
 			stream_put(stream, p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
-			free(build->atlases[i].rgb);
+			window_free(build->atlases[i].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
 			build->atlases[i].rgb = NULL;
 			result->lightmap_bytes += LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2;
 		}
 		if (!p)
 			stream->failed = TRUE;
-		free(p);
+		window_free(p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
 	}
 	if (stream->failed)
 	{
@@ -6293,6 +6468,7 @@ H2_ALIGN boolean h2_level_build(
 		goto done;
 	}
 
+	HEAP_SAMPLE();
 	/* the tag data: header, table, names, the kit, the level's tags */
 	h2_first = kit_count;
 	scenario_index = h2_first;
@@ -6411,6 +6587,9 @@ H2_ALIGN boolean h2_level_build(
 		write32(region_at(&tags, header + 12), tag_count);
 		memcpy(region_at(&tags, header + 16), kit + 16, 16);
 		write32(region_at(&tags, header + 32), 'tags');
+		/* (the kit's own copy not needed again: its room for the level's tags) */
+		window_free(kit, kit_info.tags_size);
+		kit = NULL;
 
 		/* every tag's name's address, for the references made below */
 		free(reference_names);
@@ -7347,8 +7526,15 @@ H2_ALIGN boolean h2_level_build(
 			}
 		}
 
+		HEAP_SAMPLE();
 		/* the weapons made (their models' nodes, their tags) */
+		if (!getenv("HALO_H2_NO_TRIM"))
+			h2_cache_trim(build->cache);
 		h2_weapons_write(build, &tags, instances, h2w_first, model_first, scenario_root);
+		HEAP_SAMPLE();
+		/* (each part's chunks dropped once it is written: the window's room) */
+		if (!getenv("HALO_H2_NO_TRIM"))
+			h2_cache_trim(build->cache);
 
 		/* Halo 2's player models (h2_biped.c): their tags; the game's
 		multiplayer unit the Spartan */
@@ -7372,7 +7558,11 @@ H2_ALIGN boolean h2_level_build(
 				goto done;
 			}
 		}
+		HEAP_SAMPLE();
+		if (!getenv("HALO_H2_NO_TRIM"))
+			h2_cache_trim(build->cache);
 
+		HEAP_SAMPLE();
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
 		{
@@ -7552,7 +7742,7 @@ done:
 	result->microseconds = microseconds_now() - started;
 	if (kit_file)
 		fclose(kit_file);
-	free(kit);
+	window_free(kit, kit_info.tags_size);
 	if (stream)
 	{
 		if (stream->file)
@@ -7576,7 +7766,7 @@ done:
 	}
 	free(build->materials);
 	for (i = 0; i < build->atlas_count; i++)
-		free(build->atlases[i].rgb);
+		window_free(build->atlases[i].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
 	free(build->placed);
 	free(shader_soso);
 	free(soso_shader);
@@ -7606,8 +7796,9 @@ done:
 	free(build->definition_scenery);
 	free(build);
 	h2_weapons_dispose();
-	platform_log("h2 level: memory: the build's heap peak about %lu KB (the samples' most less the %lu KB before)",
-		(heap_peak - heap_base) / 1024, heap_base / 1024);
+	platform_log("h2 level: memory: the build's heap peak about %lu KB (the samples' most less the %lu KB before); "
+		"memory window %lu KB at most (%lu KB still held)", (heap_peak - heap_base) / 1024, heap_base / 1024,
+		bytes_window_peak / 1024, bytes_window_in_use / 1024);
 	platform_log("h2 level: %s %s in %.1f s: %ld tags (%ld the globals' pack's), BSP %ld KB, tags %ld KB, "
 		"bitmaps %ld KB, lightmaps %ld KB, %ld surfaces, %ld vertices, %ld materials, %ld clusters, %ld instances%s%s",
 		name, ok ? "made" : "not made", result->microseconds / 1e6, result->tag_count, result->kit_tag_count,

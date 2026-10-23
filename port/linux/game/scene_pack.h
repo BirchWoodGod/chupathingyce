@@ -440,6 +440,12 @@ void scene_pack_file_data_each(
 	scene_pack_file_data_proc visit,
 	void *context);
 
+/* (the H2 level builder, while it builds its globals' pack) where a pack
+build's big blob (its tags, up to 8 MB) comes from: NULL the C heap; the
+alloc may give NULL (then the C heap). Zeroed memory is not assumed. */
+extern void *(*scene_pack_big_alloc)(unsigned long size);
+extern void (*scene_pack_big_free)(void *data, unsigned long size);
+
 /* a pack given its tag indices once (scene_pack_rebase, its first tag at
 old_first_index) given others: first_index, first_salt, and its file
 offsets moved by file_delta more */

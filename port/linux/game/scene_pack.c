@@ -301,6 +301,7 @@ struct build_state
 	unsigned char *blob;
 	unsigned long blob_size;
 	unsigned long blob_capacity;
+	boolean blob_big;   /* (scene_pack_big_alloc's) */
 
 	struct build_extent *extents;
 	long extent_count;
@@ -1356,6 +1357,20 @@ static void build_fail(struct build_state *state, char const *format, char const
 }
 
 /* the pack's tag data grown by size bytes (4-aligned, zeroed): their offset */
+void *(*scene_pack_big_alloc)(unsigned long size);
+void (*scene_pack_big_free)(void *data, unsigned long size);
+
+/* the blob let go, where it came from */
+static void blob_release(struct build_state *state)
+{
+	if (state->blob && state->blob_big && scene_pack_big_free)
+		scene_pack_big_free(state->blob, state->blob_capacity);
+	else if (state->blob)
+		free(state->blob);
+	state->blob = NULL;
+	state->blob_big = FALSE;
+}
+
 static unsigned long blob_alloc(struct build_state *state, unsigned long size)
 {
 	unsigned long offset = (state->blob_size + 3) & ~3UL;
@@ -1375,7 +1390,25 @@ static unsigned long blob_alloc(struct build_state *state, unsigned long size)
 			capacity *= 2;
 		if (capacity > SCENE_PACK_MAXIMUM_TAG_BYTES)
 			capacity = SCENE_PACK_MAXIMUM_TAG_BYTES;
-		grown = realloc(state->blob, capacity);
+		grown = scene_pack_big_alloc ? scene_pack_big_alloc(capacity) : NULL;
+		if (grown)
+		{
+			if (state->blob)
+				memcpy(grown, state->blob, state->blob_capacity);
+			blob_release(state);
+			state->blob_big = TRUE;
+		}
+		else if (state->blob_big)
+		{
+			grown = malloc(capacity);
+			if (grown)
+			{
+				memcpy(grown, state->blob, state->blob_capacity);
+				blob_release(state);
+			}
+		}
+		else
+			grown = realloc(state->blob, capacity);
 		if (!grown)
 		{
 			build_fail(state, "there is no memory for the pack%s", NULL);
@@ -2551,8 +2584,7 @@ static void build_state_free(struct build_state *state, void *scratch)
 		free(state->pack_index);
 	if (state->pack_tags)
 		free(state->pack_tags);
-	if (state->blob)
-		free(state->blob);
+	blob_release(state);
 	if (state->extents)
 		free(state->extents);
 	if (state->buffers)
