@@ -61,7 +61,7 @@ long h2_caps_class_types(void)
 
 unsigned long h2_caps_level_word(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430004UL : 0;   /* ('PC', the PC tier's caps and fixes: 4 the seats' hovering and flying; the acceleration overlays Halo 2's again) */
+	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430005UL : 0;   /* ('PC', the PC tier's caps and fixes: 4 the seats' hovering and flying, the acceleration overlays Halo 2's again; 5 a vehicle seat's aiming its own or none) */
 }
 
 int h2_caps_seat_fixes(void)
