@@ -426,6 +426,20 @@ void scene_pack_rebase(
 	long first_salt,
 	long file_delta);
 
+/* (a loaded pack, before scene_pack_rebase) each place its tags point into
+its data (its pixels and samples): every file data field of the schema's
+(a sound's samples...) and every bitmap's pixels, given to visit with the
+tag's index, its group, the field's file offset (the pack's own:
+SCENE_PACK_FILE_BASE + the place in its data) to read or change, its size,
+and the field (pixels FALSE: a struct tag_data; TRUE: a bitmap's struct
+bitmap_data) */
+typedef void (*scene_pack_file_data_proc)(void *context, long tag_index, unsigned long group_tag,
+	long *file_offset, long size, void *field, boolean pixels);
+void scene_pack_file_data_each(
+	void *tags,
+	scene_pack_file_data_proc visit,
+	void *context);
+
 /* a pack given its tag indices once (scene_pack_rebase, its first tag at
 old_first_index) given others: first_index, first_salt, and its file
 offsets moved by file_delta more */

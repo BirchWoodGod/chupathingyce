@@ -652,6 +652,7 @@ symbols in this file:
 #include "units.h"
 
 #include "bipeds.h"
+#include "dual_wield.h" /* port: Halo 2's dual wielding */
 #include "biped_definitions.h"
 #include "dialogue_definitions.h"
 #include "unit_definitions.h"
@@ -1941,6 +1942,9 @@ void unit_delete_all_weapons(
 	struct unit_datum *unit = unit_get(unit_index);
 	short weapon_index;
 
+	/* port: the left weapon too (Halo 2's dual wielding) */
+	dual_wield_delete_left(unit_index);
+
 	for (weapon_index = 0; weapon_index<MAXIMUM_WEAPONS_PER_UNIT; ++weapon_index)
 	{
 		if (unit->unit.weapon_object_indices[weapon_index]!=NONE && weapon_index!=unit->unit.current_weapon_index)
@@ -2787,6 +2791,8 @@ static void unit_drop_inventory_weapons(
 	long weapon_index;
 	short inventory_index;
 
+	/* port: the left weapon too (Halo 2's dual wielding) */
+	dual_wield_drop_left(unit_index);
 	unit = unit_get(unit_index);
 	inventory_index = 0;
 	weapon_object_index = unit->unit.weapon_object_indices;
@@ -5470,6 +5476,13 @@ boolean unit_update(
 	profile_enter(unit_update_section);
 
 	unit_verify_vectors(unit_index, "unit-update-begin");
+	/* port: a Halo 2 level's hurt and destroyed vehicles smoke and burn
+	(port/linux/game/h2_vehicle_wrecks.c) */
+	{
+		extern void h2_vehicle_wreck_update(long unit_index);
+
+		h2_vehicle_wreck_update(unit_index);
+	}
 
 	++unit->unit.timer;
 
@@ -5933,7 +5946,10 @@ boolean unit_update(
 
 		if (!jetpack_cheat_active)
 		{
-			boolean throw_grenade = TEST_FLAG(unit->unit.control_flags, _unit_control_throw_grenade_bit);
+			/* port: not with a left weapon, which the grenade trigger fires
+			(Halo 2's dual wielding) */
+			boolean throw_grenade = TEST_FLAG(unit->unit.control_flags, _unit_control_throw_grenade_bit) &&
+				dual_wield_left_weapon(unit_index) == NONE;
 
 			switch (unit->unit.grenade_throw_state)
 			{
@@ -6021,6 +6037,8 @@ boolean unit_update(
 
 			weapon_owner_update(unit_get_current_weapon_index(unit_index), flags, primary_trigger);
 		}
+		/* port: a left weapon's (Halo 2's dual wielding) */
+		dual_wield_unit_update(unit_index);
 	}
 
 
@@ -11698,6 +11716,14 @@ static long unit_get_weapon(
 	}
 
 	return result;
+}
+
+/* port: (port/linux/game/dual_wield.c) an item the unit holds thrown down */
+void unit_drop_weapon_item(
+	long unit_index,
+	long item_index)
+{
+	unit_drop_item(unit_index, item_index);
 }
 
 static void unit_drop_item(

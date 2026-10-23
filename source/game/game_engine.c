@@ -1771,6 +1771,13 @@ static void game_engine_rasterize_in_game_score(
 
 #ifdef HALO_LINUX
 	game_engine_in_game_score_draws++;
+	/* port: a Halo 2 level's as Halo 2's (port/linux/game/h2_hud.c) */
+	{
+		extern int h2_hud_draw_scores(long player_index, real alpha);
+
+		if (h2_hud_draw_scores(player_index, alpha))
+			return;
+	}
 #endif
 	game_engine_generate_title_string(title_string, player_index);
 	/* port: not the players who quit (from OpenCE) */
@@ -3097,6 +3104,13 @@ static void game_engine_update_purge(
 			}
 		}
 	}
+	/* port: a Halo 2 level's wrecks removed and their vehicles back
+	(port/linux/game/h2_vehicle_wrecks.c) */
+	{
+		extern void h2_vehicle_wrecks_respawn(void);
+
+		h2_vehicle_wrecks_respawn();
+	}
 
 	return;
 }
@@ -4241,6 +4255,28 @@ void game_engine_player_killed(
 			message =
 				_game_engine_message_killed_by_player + (friendly_fire != FALSE);
 
+#ifdef HALO_LINUX
+		/* port: Halo 2's announcer says it to a local player who killed a
+		teammate, was killed by one, or killed himself (port/linux/game/h2_sound.c) */
+		{
+			extern void game_engine_play_h2_announcement(char const *h2_name);
+			short local;
+
+			for (local = 0; local < 4; local++)
+			{
+				long local_index = local_player_get_player_index(local);
+
+				if (local_index == NONE)
+					continue;
+				if (message == _game_engine_message_killed_by_self && local_index == dead_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\suicide");
+				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == killing_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayal");
+				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == dead_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayed");
+			}
+		}
+#endif
 		game_show_score_extended(
 			dead_player_index,
 			message,
@@ -6836,6 +6872,14 @@ boolean game_engine_vehicle_placement_allowed(
 	never gets here (custom_edition_vehicles_by_placement) */
 	if (custom_edition_vehicles_every_type())
 		return TRUE;
+	/* port: a Halo 2 level (port/linux/game/h2_level.c: its scenario named
+	"h2\..."): every vehicle it places, as Halo 2's own game types place
+	the map's vehicles (the Xbox Slayer's set is Warthogs alone) */
+	if (global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+	{
+		return TRUE;
+	}
 #endif
 	side = global_variant.universal_variant.teams ? game_engine_nearest_team(&placement->position) : 0;
 	set = options->vehicle_set[side];
@@ -6873,6 +6917,13 @@ long game_engine_remap_vehicle(
 		return result;
 	}
 #endif
+	/* port: a Halo 2 level's, every one it places
+	(game_engine_vehicle_placement_allowed) */
+	if (game_engine && global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+	{
+		return result;
+	}
 	/* port: and the PC vehicle set's are every one the map places
 	(game_engine_vehicle_placement_allowed; OpenCE's) */
 	if (game_engine && (game_variant_options_get()->vehicle_set[0] == VARIANT_VEHICLE_SET_PC ||

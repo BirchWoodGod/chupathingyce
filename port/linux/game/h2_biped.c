@@ -1,0 +1,2306 @@
+/*
+H2_BIPED.C
+
+Halo 2's multiplayer player models made this engine's bipeds (h2_biped.h
+says what is made and how h2_level.c calls this).
+
+What a Halo 2 render model holds and how it is read (MCC's, checked against
+the owner's shared.map; Assembly's Halo 2 plugins as a guide):
+- its tag: regions at 0x1C (0x10 each: name, permutations at 8 - 0x10
+  each: name, the section of each level of detail L1..L6 at 4..0xE),
+  sections at 0x24 (0x5C each), compression bounds at 0x14 (0x38 each:
+  position x y z ranges, texture coordinate u v ranges), nodes at 0x48
+  (0x60 each: name, parent, first child, next sibling, default translation
+  0x0C, rotation 0x18, inverse scale 0x28, inverse forward, left, up and
+  position 0x2C..0x5C, distance from parent 0x5C), marker groups at 0x58
+  (0x0C each: name, markers at 4 - 0x24 each: region, permutation, node,
+  translation 4, rotation 0x10, scale 0x20), materials at 0x60 (0x20
+  each: the shader at 8);
+- a section: its vertex and part counts at 4, compression flags at 0x1A
+  (bit 0 positions, bit 1 texture coordinates within the bounds), its rigid
+  node at 0x2C (rigid sections: every vertex that node's), its own
+  compression bounds at 0x1C, its resource at 0x38 ('blkh', the section,
+  then the resources the block at 0x48 lists: parts (type 0, 0x00), strip
+  indices (0x20), vertex buffers' descriptors (0x38), the node map (0x68:
+  a byte a section node, the model's node), the buffers (type 2, by
+  index));
+- vertex buffers: positions 0x01 (3 floats), 0x02 (3 floats and a node
+  byte: rigid boned), 0x04 and 0x06 (3 floats, 4 node bytes, 4 weight bytes:
+  skinned), texture coordinates 0x17 (2 floats), normal, binormal and
+  tangent 0x19 (9 floats) - positions in the model's space (its bind pose),
+  nodes the section's node map's.
+- quaternions are Halo 2's (a standard rotation), this engine's
+  conjugated: checked by composing the nodes' defaults with this engine's
+  matrix4x3_from_orientation and getting Halo 2's inverse matrices back.
+*/
+
+/* ---------- headers */
+
+#include "cseries.h"
+#include "h2_biped.h"
+#include "h2_animation.h"
+#include "h2_cache.h"
+#include "tag_relocate.h"
+
+#include "game/game_globals.h"
+#include "objects/object_definitions.h"
+#include "units/unit_definitions.h"
+#include "units/biped_definitions.h"
+#include "scenario/scenario_definitions.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#undef malloc
+#undef free
+#undef realloc
+
+#define H2_ALIGN __attribute__((force_align_arg_pointer))
+
+void platform_log(char const *format, ...);
+
+/* ---------- constants */
+
+enum
+{
+	H2_MODE_REGIONS = 0x1C,
+	H2_MODE_SECTIONS = 0x24,
+	H2_MODE_SECTION_SIZE = 0x5C,
+	H2_MODE_COMPRESSION = 0x14,
+	H2_MODE_NODES = 0x48,
+	H2_MODE_NODE_SIZE = 0x60,
+	H2_MODE_MARKER_GROUPS = 0x58,
+	H2_MODE_MATERIALS = 0x60,
+	H2_PART_SIZE = 0x48,
+	H2_SECTION_MAXIMUM_BYTES = 8 * 1024 * 1024,
+
+	MAXIMUM_NODES = 64,
+	MAXIMUM_SECTIONS = 64,
+	MAXIMUM_MARKERS = 64,
+	MAXIMUM_MATERIALS = 32,
+	MAXIMUM_PARTS = 32,
+	/* this engine's renderer skins this many nodes at once (rasterizer.h's
+	RASTERIZER_MAXIMUM_NODES_PER_MODEL less one) */
+	RENDERER_NODES = 43,
+
+	CE_MODEL_SIZE = 0xE8,
+	CE_MODEL_NODE_SIZE = 0x9C,
+	CE_MODEL_MARKER_SIZE = 0x40,
+	CE_MODEL_MARKER_INSTANCE_SIZE = 0x20,
+	CE_MODEL_REGION_SIZE = 0x4C,
+	CE_MODEL_PERMUTATION_SIZE = 0x58,
+	CE_MODEL_GEOMETRY_SIZE = 0x30,
+	CE_MODEL_PART_SIZE = 0x68,
+	CE_MODEL_SHADER_SIZE = 0x20,
+	CE_SHADER_MODEL_SIZE = 0x1B8,
+	CE_COLLISION_SIZE = 0x298,
+	CE_COLLISION_NODE_SIZE = 0x40,
+	CE_COLLISION_BSP_SIZE = 0x60,
+	CE_PATHFINDING_SPHERE_SIZE = 0x20,
+	VERTEX_SIZE = 32,
+
+	/* multipurpose maps made: this side, A4R4G4B4 */
+	MULTIPURPOSE_SIZE = 128,
+};
+
+/* ---------- structures */
+
+struct made_part
+{
+	short shader;           /* the model's shader block index */
+	long vertex_count;
+	unsigned char *vertices;    /* VERTEX_SIZE each, this engine's compressed */
+	long strip_count;
+	unsigned short *strip;
+	float centroid[3];
+	short centroid_node;
+};
+
+struct made_geometry
+{
+	short section;          /* Halo 2's */
+	long part_count;
+	struct made_part parts[MAXIMUM_PARTS];
+	long triangles;
+	long vertices;
+};
+
+struct made_shader
+{
+	long h2_shader;
+	long base_bitmap;           /* the level's bitmap, NONE */
+	long multipurpose_bitmap;   /* made, NONE */
+	boolean change_colour;
+	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
+	char name[64];
+};
+
+struct made_marker
+{
+	char name[32];
+	long instance_count;
+	struct { unsigned char region, permutation, node; float translation[3], rotation[4]; } instances[8];
+};
+
+struct made_region
+{
+	char name[32];
+	long permutation_count;
+	struct { char name[32]; short geometry[H2_BIPED_DETAIL_LEVELS]; } permutations[H2_BIPED_MAXIMUM_PERMUTATIONS];
+};
+
+struct made_biped
+{
+	boolean made;
+	char name[H2_BIPED_NAME_SIZE];
+	char h2_biped[128];
+	long h2_biped_tag;
+	long h2_model_tag;
+	long h2_coll_tag;
+	long h2_jmad_tag;
+
+	/* the model */
+	short node_count;
+	char node_names[MAXIMUM_NODES][32];
+	short node_parent[MAXIMUM_NODES], node_child[MAXIMUM_NODES], node_sibling[MAXIMUM_NODES];
+	/* Halo 2's nodes: the model's each is (a node left out: its nearest
+	kept ancestor's - node_collapse) */
+	short h2_node_count;
+	short node_remap[MAXIMUM_NODES];
+	char h2_node_names[MAXIMUM_NODES][32];
+	long h2_hlmt_tag;
+	struct h2_animation_pose node_default[MAXIMUM_NODES];    /* this engine's convention */
+	float node_distance[MAXIMUM_NODES];
+	float node_inverse[MAXIMUM_NODES][13];      /* scale, forward, left, up, position */
+	long marker_count;
+	struct made_marker markers[MAXIMUM_MARKERS];
+	long region_count;
+	struct made_region regions[H2_BIPED_MAXIMUM_REGIONS];
+	long geometry_count;
+	struct made_geometry *geometries;
+	long shader_count;
+	struct made_shader shaders[MAXIMUM_MATERIALS];
+	short material_shader[MAXIMUM_MATERIALS];   /* Halo 2's materials: this model's shaders */
+	float radius;
+	float uv_scale;
+
+	struct h2_graph *graph;
+
+	/* where its tags are, from the first (written) */
+	long first_tag;
+	struct h2_biped_report report;
+};
+
+struct h2_bipeds
+{
+	struct h2_cache *cache;
+	struct made_biped bipeds[NUMBER_OF_H2_BIPEDS];
+	long tag_count;
+};
+
+/* which tags of a biped (its first's offset) */
+enum
+{
+	_tag_biped = 0,
+	_tag_model,
+	_tag_graph,
+	_tag_collision,
+	_tag_shaders,       /* and one a shader after it */
+};
+
+static struct
+{
+	char const *name;
+	char const *biped;
+} const biped_sources[NUMBER_OF_H2_BIPEDS] =
+{
+	{ "spartan", "objects\\characters\\masterchief\\masterchief_mp" },
+	{ "elite", "objects\\characters\\elite\\elite_mp" },
+};
+
+/* ---------- private code: bytes */
+
+H2_ALIGN static unsigned long read32(void const *p)
+{
+	unsigned char const *b = p;
+
+	return (unsigned long)b[0] | ((unsigned long)b[1] << 8) | ((unsigned long)b[2] << 16) | ((unsigned long)b[3] << 24);
+}
+
+H2_ALIGN static short read16(void const *p)
+{
+	unsigned char const *b = p;
+
+	return (short)(b[0] | (b[1] << 8));
+}
+
+H2_ALIGN static float readf(void const *p)
+{
+	float f;
+
+	memcpy(&f, p, 4);
+	return f;
+}
+
+H2_ALIGN static void write32(void *p, unsigned long v)
+{
+	unsigned char *b = p;
+
+	b[0] = (unsigned char)v;
+	b[1] = (unsigned char)(v >> 8);
+	b[2] = (unsigned char)(v >> 16);
+	b[3] = (unsigned char)(v >> 24);
+}
+
+H2_ALIGN static void write16(void *p, long v)
+{
+	unsigned char *b = p;
+
+	b[0] = (unsigned char)v;
+	b[1] = (unsigned char)(v >> 8);
+}
+
+H2_ALIGN static void writef(void *p, float f)
+{
+	memcpy(p, &f, 4);
+}
+
+/* rasterizer_geometry.c's compress_real_vector3d_to_int32_clamp */
+H2_ALIGN static unsigned long compress_vector(float const *vector)
+{
+	float i = vector[0] < -1.f ? -1.f : vector[0] > 1.f ? 1.f : vector[0];
+	float j = vector[1] < -1.f ? -1.f : vector[1] > 1.f ? 1.f : vector[1];
+	float k = vector[2] < -1.f ? -1.f : vector[2] > 1.f ? 1.f : vector[2];
+	long ci = (long)floor((double)i * 1023.5f) & 0x7FF;
+	long cj = (long)floor((double)j * 1023.5f) & 0x7FF;
+	long ck = (long)floor((double)k * 511.5f) & 0x3FF;
+
+	return (unsigned long)((((ck << 11) | cj) << 11) | ci);
+}
+
+H2_ALIGN static short compress_real(float value)
+{
+	float clamped = value < -1.f ? -1.f : value > 1.f ? 1.f : value;
+
+	return (short)(long)floor((double)clamped * 32767.5f);
+}
+
+H2_ALIGN static void name_of(struct h2_cache *cache, unsigned long id, char *out, long size)
+{
+	if (!h2_cache_string(cache, id, out, size))
+		snprintf(out, (size_t)size, "%s", "");
+}
+
+H2_ALIGN static char const *short_name(char const *path)
+{
+	char const *slash = strrchr(path, '\\');
+
+	return slash ? slash + 1 : path;
+}
+
+/* ---------- private code: pixels */
+
+H2_ALIGN static unsigned long morton(unsigned long x, unsigned long y)
+{
+	unsigned long result = 0, bit;
+
+	for (bit = 0; bit < 16; bit++)
+		result |= ((x >> bit) & 1) << (2 * bit) | ((y >> bit) & 1) << (2 * bit + 1);
+	return result;
+}
+
+/* a DXT1/3/5 image (Halo 2's formats 14, 15, 16) decoded: w x h, R G B A
+bytes */
+H2_ALIGN static boolean dxt_decode(unsigned short format, unsigned char const *in, unsigned long in_size,
+	unsigned long w, unsigned long h, unsigned char *out)
+{
+	unsigned long bx, by, block_size = format == 14 ? 8 : 16;
+	unsigned long blocks_wide = (w + 3) / 4;
+
+	if (in_size < blocks_wide * ((h + 3) / 4) * block_size)
+		return FALSE;
+	for (by = 0; by < (h + 3) / 4; by++)
+	{
+		for (bx = 0; bx < blocks_wide; bx++)
+		{
+			unsigned char const *block = in + block_size * (by * blocks_wide + bx);
+			unsigned char const *colour = format == 14 ? block : block + 8;
+			unsigned int c0 = colour[0] | (colour[1] << 8), c1 = colour[2] | (colour[3] << 8);
+			unsigned long bits = read32(colour + 4);
+			unsigned char palette[4][3], alpha[16];
+			int k, i;
+
+			palette[0][0] = (unsigned char)((c0 >> 11) * 255 / 31);
+			palette[0][1] = (unsigned char)(((c0 >> 5) & 63) * 255 / 63);
+			palette[0][2] = (unsigned char)((c0 & 31) * 255 / 31);
+			palette[1][0] = (unsigned char)((c1 >> 11) * 255 / 31);
+			palette[1][1] = (unsigned char)(((c1 >> 5) & 63) * 255 / 63);
+			palette[1][2] = (unsigned char)((c1 & 31) * 255 / 31);
+			for (k = 0; k < 3; k++)
+			{
+				if (c0 > c1 || format != 14)
+				{
+					palette[2][k] = (unsigned char)((2 * palette[0][k] + palette[1][k]) / 3);
+					palette[3][k] = (unsigned char)((palette[0][k] + 2 * palette[1][k]) / 3);
+				}
+				else
+				{
+					palette[2][k] = (unsigned char)((palette[0][k] + palette[1][k]) / 2);
+					palette[3][k] = 0;
+				}
+			}
+			for (i = 0; i < 16; i++)
+				alpha[i] = 255;
+			if (format == 15)
+			{
+				for (i = 0; i < 16; i++)
+					alpha[i] = (unsigned char)(((block[i / 2] >> (4 * (i & 1))) & 15) * 17);
+			}
+			else if (format == 16)
+			{
+				unsigned char a[8];
+				unsigned long long ab = 0;
+
+				a[0] = block[0];
+				a[1] = block[1];
+				for (k = 0; k < 6; k++)
+					ab |= (unsigned long long)block[2 + k] << (8 * k);
+				if (a[0] > a[1])
+				{
+					for (k = 1; k < 7; k++)
+						a[k + 1] = (unsigned char)((a[0] * (7 - k) + a[1] * k) / 7);
+				}
+				else
+				{
+					for (k = 1; k < 5; k++)
+						a[k + 1] = (unsigned char)((a[0] * (5 - k) + a[1] * k) / 5);
+					a[6] = 0;
+					a[7] = 255;
+				}
+				for (i = 0; i < 16; i++)
+					alpha[i] = a[(ab >> (3 * i)) & 7];
+			}
+			for (i = 0; i < 16; i++)
+			{
+				unsigned long x = 4 * bx + (i & 3), y = 4 * by + (i >> 2);
+				int index = (int)((bits >> (2 * i)) & 3);
+
+				if (x >= w || y >= h)
+					continue;
+				for (k = 0; k < 3; k++)
+					out[4 * (y * w + x) + k] = palette[index][k];
+				out[4 * (y * w + x) + 3] = alpha[i];
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* a bitmap tag's first image (its top level) as R G B A bytes, its size;
+NULL if it cannot be read or is not DXT or 32-bit */
+H2_ALIGN static unsigned char *bitmap_rgba(struct h2_cache *cache, long tag, unsigned long *w, unsigned long *h)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images, got = 0;
+	unsigned char const *image;
+	unsigned char *pixels, *out;
+	unsigned short format;
+
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !h2_cache_is_mcc(cache) ||
+		!h2_cache_block(cache, t.address + 0x44, 0xA8, &count, &images) || count < 1 ||
+		!(image = h2_cache_at(cache, images, 0xA8)))
+	{
+		return NULL;
+	}
+	*w = (unsigned short)read16(image + 4);
+	*h = (unsigned short)read16(image + 6);
+	format = (unsigned short)read16(image + 0xC);
+	if (!*w || !*h || *w > 2048 || *h > 2048 || read16(image + 0xA) != 0)
+		return NULL;
+	pixels = h2_cache_texture_read(cache, read32(image + 0x38), read32(image + 0x50), &got);
+	if (!pixels)
+		return NULL;
+	out = malloc(*w * *h * 4);
+	if (out && (format == 14 || format == 15 || format == 16))
+	{
+		if (!dxt_decode(format, pixels, got, *w, *h, out))
+		{
+			free(out);
+			out = NULL;
+		}
+	}
+	else if (out && (format == 10 || format == 11) && got >= *w * *h * 4)
+	{
+		unsigned long i;
+
+		/* (B G R A) */
+		for (i = 0; i < *w * *h; i++)
+		{
+			out[4 * i] = pixels[4 * i + 2];
+			out[4 * i + 1] = pixels[4 * i + 1];
+			out[4 * i + 2] = pixels[4 * i];
+			out[4 * i + 3] = format == 11 ? pixels[4 * i + 3] : 255;
+		}
+	}
+	else
+	{
+		free(out);
+		out = NULL;
+	}
+	free(pixels);
+	return out;
+}
+
+/* a model shader's multipurpose map (this engine's order: red specular,
+green self-illumination, blue colour change, alpha the auxiliary mask) made
+from Halo 2's change colour map (red the primary colour's mask, green the
+secondary's) and the base map's alpha (its specular): MULTIPURPOSE_SIZE a
+side, A4R4G4B4, swizzled - given to the level as a bitmap (its index) */
+H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
+	long base_tag)
+{
+	unsigned long cw = 0, ch = 0, bw = 0, bh = 0, x, y;
+	unsigned char *cc = bitmap_rgba(host->cache, change_colour_tag, &cw, &ch);
+	unsigned char *base = base_tag != NONE ? bitmap_rgba(host->cache, base_tag, &bw, &bh) : NULL;
+	unsigned long side = MULTIPURPOSE_SIZE;
+	unsigned char *out;
+	char path[256];
+
+	if (!cc)
+	{
+		free(base);
+		return NONE;
+	}
+	out = malloc(side * side * 2);
+	if (!out)
+	{
+		free(cc);
+		free(base);
+		return NONE;
+	}
+	for (y = 0; y < side; y++)
+	{
+		for (x = 0; x < side; x++)
+		{
+			/* (the texels of the source under this one, averaged) */
+			unsigned long sum[4] = { 0, 0, 0, 0 }, n = 0, sx, sy;
+			unsigned long x0 = x * cw / side, x1 = (x + 1) * cw / side, y0 = y * ch / side, y1 = (y + 1) * ch / side;
+			unsigned long specular = 0, a, r, g, b;
+
+			if (x1 <= x0)
+				x1 = x0 + 1;
+			if (y1 <= y0)
+				y1 = y0 + 1;
+			for (sy = y0; sy < y1 && sy < ch; sy++)
+			{
+				for (sx = x0; sx < x1 && sx < cw; sx++)
+				{
+					sum[0] += cc[4 * (sy * cw + sx)];
+					sum[1] += cc[4 * (sy * cw + sx) + 1];
+					n++;
+				}
+			}
+			if (base)
+				specular = base[4 * ((y * bh / side) * bw + x * bw / side) + 3];
+			n = n ? n : 1;
+			r = specular >> 4;
+			g = 0;
+			b = (sum[0] / n) >> 4;
+			a = (sum[1] / n) >> 4;
+			write16(out + 2 * morton(x, y), (long)((a << 12) | (r << 8) | (g << 4) | b));
+		}
+	}
+	free(cc);
+	free(base);
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
+	return host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
+}
+
+/* ---------- private code: the render model */
+
+/* a section's raw resource read: its parts, strips, descriptors, buffers
+and node map (pointers into raw, which the caller frees) */
+struct section_raw
+{
+	unsigned char *raw;
+	unsigned char const *parts, *strips, *descriptors, *node_map;
+	unsigned long parts_size, strips_size, descriptors_size, node_map_size;
+	unsigned char const *buffers[8];
+	unsigned long buffer_sizes[8];
+};
+
+H2_ALIGN static boolean section_raw_read(struct h2_cache *cache, unsigned long section, struct section_raw *s)
+{
+	unsigned char const *g = h2_cache_at(cache, section, H2_MODE_SECTION_SIZE);
+	unsigned long reference, size, section_size, resources, data;
+	long resource_count, i;
+
+	memset(s, 0, sizeof(*s));
+	if (!g)
+		return FALSE;
+	reference = read32(g + 0x38);
+	size = read32(g + 0x3C);
+	section_size = read32(g + 0x40);
+	if (h2_cache_is_mcc(cache) && reference != 0xFFFFFFFFUL && !(reference >> 30))
+		reference |= (unsigned long)h2_cache_address_source(cache, section) << 30;
+	if (!size || reference == 0xFFFFFFFFUL || size > H2_SECTION_MAXIMUM_BYTES || section_size > size ||
+		!h2_cache_block(cache, section + 0x48, 16, &resource_count, &resources))
+	{
+		return FALSE;
+	}
+	s->raw = malloc(size);
+	if (!s->raw || !h2_cache_resource_read(cache, reference, s->raw, size) || memcmp(s->raw, "hklb", 4) != 0 ||
+		8 + section_size > size)
+	{
+		free(s->raw);
+		s->raw = NULL;
+		return FALSE;
+	}
+	data = 8 + section_size;
+	for (i = 0; i < resource_count; i++)
+	{
+		unsigned char const *r = h2_cache_at(cache, resources + 16 * i, 16);
+		unsigned char type = r ? r[0] : 0xFF;
+		unsigned short primary = r ? (unsigned short)read16(r + 2) : 0;
+		short element = r ? read16(r + 6) : -1;
+		unsigned long rsize = r ? read32(r + 8) : 0, roffset = r ? read32(r + 12) : 0;
+		unsigned char const *p = s->raw + data + roffset;
+
+		if (!r || roffset > size - data || rsize > size - data - roffset)
+			continue;
+		if (type == 0 && primary == 0)
+			s->parts = p, s->parts_size = rsize;
+		else if (type == 0 && primary == 0x20)
+			s->strips = p, s->strips_size = rsize;
+		else if (type == 0 && primary == 0x38)
+			s->descriptors = p, s->descriptors_size = rsize;
+		else if (type == 0 && primary == 0x68)
+			s->node_map = p, s->node_map_size = rsize;
+		else if (type == 2 && element >= 0 && element < 8)
+			s->buffers[element] = p, s->buffer_sizes[element] = rsize;
+	}
+	return s->parts && s->strips && s->descriptors;
+}
+
+/* a vertex decoded */
+struct vertex
+{
+	float position[3];
+	float uv[2];
+	float normal[3], binormal[3], tangent[3];
+	unsigned char nodes[2];
+	float weight;
+};
+
+/* (the strip of a part: Halo 2's counter-clockwise triangles given
+clockwise, joined by repeated indices - h2_level.c's strip_triangle) */
+H2_ALIGN static void strip_triangle(unsigned short *strip, long *count, unsigned short a, unsigned short b, unsigned short c)
+{
+	unsigned short swap = b;
+
+	b = c;
+	c = swap;
+	if (*count)
+	{
+		unsigned short last = strip[*count - 1];
+
+		strip[(*count)++] = last;
+		strip[(*count)++] = a;
+		if ((*count) & 1)
+			strip[(*count)++] = a;
+	}
+	strip[(*count)++] = a;
+	strip[(*count)++] = b;
+	strip[(*count)++] = c;
+}
+
+/* a section made a geometry of this engine's (its parts by the model's
+shaders, vertices skinned to two nodes at most) */
+H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped *biped, unsigned long model,
+	short section_index, struct made_geometry *geometry)
+{
+	unsigned long section = 0;
+	long section_count;
+	unsigned long sections;
+	unsigned char const *header;
+	struct section_raw s;
+	struct vertex *vertices = NULL;
+	long vertex_count, i, k;
+	unsigned short flags;
+	short rigid;
+	float position_bounds[6] = { -1, 1, -1, 1, -1, 1 }, uv_bounds[4] = { -1, 1, -1, 1 };
+	boolean ok = FALSE;
+
+	memset(geometry, 0, sizeof(*geometry));
+	geometry->section = section_index;
+	if (!h2_cache_block(cache, model + H2_MODE_SECTIONS, H2_MODE_SECTION_SIZE, &section_count, &sections) ||
+		section_index < 0 || section_index >= section_count)
+	{
+		return FALSE;
+	}
+	section = sections + H2_MODE_SECTION_SIZE * section_index;
+	header = h2_cache_at(cache, section, H2_MODE_SECTION_SIZE);
+	if (!header || !section_raw_read(cache, section, &s))
+		return FALSE;
+	vertex_count = (unsigned short)read16(header + 4);
+	flags = (unsigned short)read16(header + 0x1A);
+	rigid = read16(header + 0x2C);
+	{
+		long count;
+		unsigned long compression;
+		unsigned char const *c;
+
+		if (((h2_cache_block(cache, section + 0x1C, 0x38, &count, &compression) && count > 0) ||
+				(h2_cache_block(cache, model + H2_MODE_COMPRESSION, 0x38, &count, &compression) && count > 0)) &&
+			(c = h2_cache_at(cache, compression, 0x38)) != NULL)
+		{
+			for (k = 0; k < 6; k++)
+				position_bounds[k] = readf(c + 4 * k);
+			for (k = 0; k < 4; k++)
+				uv_bounds[k] = readf(c + 0x18 + 4 * k);
+		}
+	}
+	vertices = calloc((unsigned long)vertex_count + 1, sizeof(*vertices));
+	if (!vertices || vertex_count < 1)
+		goto done;
+	/* the buffers */
+	{
+		boolean have_position = FALSE, have_uv = FALSE, have_frame = FALSE;
+
+		for (i = 0; i < (long)(s.descriptors_size / 32) && i < 8; i++)
+		{
+			unsigned char type = s.descriptors[32 * i];
+			unsigned char const *b = s.buffers[i];
+			unsigned long bs = s.buffer_sizes[i], stride;
+
+			if (!b)
+				continue;
+			stride = bs / (unsigned long)vertex_count;
+			if (type == 0x01 || type == 0x02 || type == 0x04 || type == 0x06)
+			{
+				if (stride < 12 || (type != 0x01 && stride < 16) || ((type == 0x04 || type == 0x06) && stride < 20))
+					goto done;
+				for (k = 0; k < vertex_count; k++)
+				{
+					unsigned char const *v = b + stride * k;
+					struct vertex *o = &vertices[k];
+					int c;
+
+					for (c = 0; c < 3; c++)
+					{
+						o->position[c] = readf(v + 4 * c);
+						if (flags & 1)
+							o->position[c] = position_bounds[2 * c] + 0.5f * (o->position[c] + 1.0f) * (position_bounds[2 * c + 1] - position_bounds[2 * c]);
+					}
+					/* its nodes: the section's node map's (the model's) */
+					if (type == 0x01)
+					{
+						o->nodes[0] = o->nodes[1] = (unsigned char)(rigid >= 0 && rigid < biped->h2_node_count ? biped->node_remap[rigid] : 0);
+						o->weight = 1.0f;
+					}
+					else
+					{
+						int count = type == 0x02 ? 1 : 4, best = 0, second = -1;
+						unsigned char local[4];
+						float weights[4];
+
+						for (c = 0; c < count; c++)
+						{
+							local[c] = v[12 + c];
+							weights[c] = type == 0x02 ? 1.0f : v[16 + c] / 255.0f;
+						}
+						for (c = 1; c < count; c++)
+						{
+							if (weights[c] > weights[best])
+								best = c;
+						}
+						for (c = 0; c < count; c++)
+						{
+							if (c != best && weights[c] > 0.0f && (second < 0 || weights[c] > weights[second]))
+								second = c;
+						}
+						for (c = 0; c < 2; c++)
+						{
+							int which = c == 0 ? best : second;
+							unsigned char node = which >= 0 ? local[which] : local[best];
+
+							if (s.node_map && node < s.node_map_size)
+								node = s.node_map[node];
+							o->nodes[c] = (unsigned char)(node < biped->h2_node_count ? biped->node_remap[node] : 0);
+						}
+						o->weight = second >= 0 && weights[best] + weights[second] > 0.0f ?
+							weights[best] / (weights[best] + weights[second]) : 1.0f;
+					}
+				}
+				have_position = TRUE;
+			}
+			else if (type == 0x17 && stride >= 8)
+			{
+				for (k = 0; k < vertex_count; k++)
+				{
+					int c;
+
+					for (c = 0; c < 2; c++)
+					{
+						float u = readf(b + stride * k + 4 * c);
+
+						if (flags & 2)
+							u = uv_bounds[2 * c] + 0.5f * (u + 1.0f) * (uv_bounds[2 * c + 1] - uv_bounds[2 * c]);
+						vertices[k].uv[c] = u;
+					}
+				}
+				have_uv = TRUE;
+			}
+			else if (type == 0x19 && stride >= 36)
+			{
+				for (k = 0; k < vertex_count; k++)
+				{
+					memcpy(vertices[k].normal, b + stride * k, 12);
+					memcpy(vertices[k].binormal, b + stride * k + 12, 12);
+					memcpy(vertices[k].tangent, b + stride * k + 24, 12);
+				}
+				have_frame = TRUE;
+			}
+		}
+		if (!have_position || !have_uv || !have_frame)
+			goto done;
+	}
+	/* the parts: strips (or lists, flag bit 3) made this engine's strips,
+	a part each material */
+	for (i = 0; i < (long)(s.parts_size / H2_PART_SIZE) && geometry->part_count < MAXIMUM_PARTS; i++)
+	{
+		unsigned char const *p = s.parts + H2_PART_SIZE * i;
+		short part_flags = read16(p + 2), material = read16(p + 4);
+		long first = (unsigned short)read16(p + 6), count = (unsigned short)read16(p + 8);
+		unsigned short const *indices = (unsigned short const *)s.strips;
+		long index_count = (long)(s.strips_size / 2), n, used = 0, strip_count = 0;
+		long *remap;
+		unsigned short *strip;
+		struct made_part *part;
+		short shader;
+		long node_votes[MAXIMUM_NODES];
+		double centroid[3] = { 0, 0, 0 };
+
+		if (material < 0 || material >= MAXIMUM_MATERIALS || (shader = biped->material_shader[material]) == NONE ||
+			biped->shaders[shader].skipped || first > index_count || count > index_count - first || count < 3)
+		{
+			continue;
+		}
+		remap = malloc((unsigned long)vertex_count * sizeof(long));
+		strip = malloc((unsigned long)count * 6 * sizeof(unsigned short) + 16);
+		if (!remap || !strip)
+		{
+			free(remap);
+			free(strip);
+			goto done;
+		}
+		for (n = 0; n < vertex_count; n++)
+			remap[n] = -1;
+		memset(node_votes, 0, sizeof(node_votes));
+		part = &geometry->parts[geometry->part_count];
+		memset(part, 0, sizeof(*part));
+		part->vertices = malloc((unsigned long)vertex_count * VERTEX_SIZE);
+		if (!part->vertices)
+		{
+			free(remap);
+			free(strip);
+			goto done;
+		}
+		for (n = 0; n + 2 < count; n += (part_flags & 8) ? 3 : 1)
+		{
+			unsigned short a = indices[first + n], b = indices[first + n + 1], c = indices[first + n + 2];
+			boolean odd = !(part_flags & 8) && (n & 1);
+			unsigned short corners[3];
+			int q;
+
+			if (a == b || b == c || a == c || a >= vertex_count || b >= vertex_count || c >= vertex_count)
+				continue;
+			corners[0] = a;
+			corners[1] = odd ? c : b;
+			corners[2] = odd ? b : c;
+			for (q = 0; q < 3; q++)
+			{
+				long v = corners[q];
+
+				if (remap[v] < 0)
+				{
+					struct vertex const *in = &vertices[v];
+					unsigned char *o = part->vertices + VERTEX_SIZE * used;
+					int c2;
+
+					remap[v] = used++;
+					for (c2 = 0; c2 < 3; c2++)
+					{
+						writef(o + 4 * c2, in->position[c2]);
+						centroid[c2] += in->position[c2];
+					}
+					write32(o + 12, compress_vector(in->normal));
+					write32(o + 16, compress_vector(in->binormal));
+					write32(o + 20, compress_vector(in->tangent));
+					writef(o + 24, in->uv[0]);      /* (floats until the scale is known) */
+					writef(o + 28, in->uv[1]);
+					node_votes[in->nodes[0]]++;
+					{
+						float d = sqrtf(in->position[0] * in->position[0] + in->position[1] * in->position[1] +
+							in->position[2] * in->position[2]);
+
+						if (d > biped->radius)
+							biped->radius = d;
+					}
+				}
+				corners[q] = (unsigned short)remap[v];
+			}
+			if (getenv("HALO_H2_BIPED_FLIP"))
+				strip_triangle(strip, &strip_count, corners[0], corners[2], corners[1]);
+			else
+				strip_triangle(strip, &strip_count, corners[0], corners[1], corners[2]);
+			geometry->triangles++;
+		}
+		if (!used || strip_count < 3)
+		{
+			free(part->vertices);
+			free(remap);
+			free(strip);
+			continue;
+		}
+		/* the nodes and weights, in a table after the vertices (moved in by
+		vertices_finish) - a copy as long as they are */
+		{
+			unsigned char *grown = malloc((unsigned long)used * VERTEX_SIZE + (unsigned long)used * 8);
+
+			if (!grown)
+			{
+				free(part->vertices);
+				free(remap);
+				free(strip);
+				goto done;
+			}
+			memcpy(grown, part->vertices, (unsigned long)used * VERTEX_SIZE);
+			free(part->vertices);
+			part->vertices = grown;
+			for (n = 0; n < vertex_count; n++)
+			{
+				if (remap[n] >= 0)
+				{
+					unsigned char *side = part->vertices + (unsigned long)used * VERTEX_SIZE + 8 * remap[n];
+
+					side[0] = vertices[n].nodes[0];
+					side[1] = vertices[n].nodes[1];
+					writef(side + 4, vertices[n].weight);
+				}
+			}
+		}
+		part->shader = shader;
+		part->vertex_count = used;
+		/* (the strip as long as it is: it was made room for the worst) */
+		{
+			unsigned short *fitted = malloc((unsigned long)strip_count * sizeof(unsigned short) + 2);
+
+			if (fitted)
+			{
+				memcpy(fitted, strip, (unsigned long)strip_count * sizeof(unsigned short));
+				free(strip);
+				strip = fitted;
+			}
+		}
+		part->strip = strip;
+		part->strip_count = strip_count;
+		for (k = 0; k < 3; k++)
+			part->centroid[k] = (float)(centroid[k] / used);
+		part->centroid_node = 0;
+		for (k = 1; k < biped->node_count; k++)
+		{
+			if (node_votes[k] > node_votes[part->centroid_node])
+				part->centroid_node = (short)k;
+		}
+		geometry->vertices += used;
+		geometry->part_count++;
+		free(remap);
+	}
+	ok = geometry->part_count > 0;
+
+done:
+	free(vertices);
+	free(s.raw);
+	return ok;
+}
+
+/* the texture coordinates compressed (the model's scale: a power of two
+over the largest) and the nodes put in */
+H2_ALIGN static void vertices_finish(struct made_biped *biped)
+{
+	long g, p, n;
+	float largest = 0.0f;
+
+	for (g = 0; g < biped->geometry_count; g++)
+	{
+		for (p = 0; p < biped->geometries[g].part_count; p++)
+		{
+			struct made_part *part = &biped->geometries[g].parts[p];
+
+			for (n = 0; n < part->vertex_count; n++)
+			{
+				unsigned char const *v = part->vertices + VERTEX_SIZE * n;
+				float u = fabsf(readf(v + 24)), w = fabsf(readf(v + 28));
+
+				largest = u > largest ? u : largest;
+				largest = w > largest ? w : largest;
+			}
+		}
+	}
+	for (biped->uv_scale = 1.0f; biped->uv_scale < largest && biped->uv_scale < 65536.0f; biped->uv_scale *= 2.0f)
+		;
+	for (g = 0; g < biped->geometry_count; g++)
+	{
+		for (p = 0; p < biped->geometries[g].part_count; p++)
+		{
+			struct made_part *part = &biped->geometries[g].parts[p];
+			unsigned char *side = part->vertices + (unsigned long)part->vertex_count * VERTEX_SIZE;
+
+			for (n = 0; n < part->vertex_count; n++)
+			{
+				unsigned char *v = part->vertices + VERTEX_SIZE * n;
+				float u = readf(v + 24), w = readf(v + 28), weight = readf(side + 8 * n + 4);
+
+				write16(v + 24, compress_real(u / biped->uv_scale));
+				write16(v + 26, compress_real(w / biped->uv_scale));
+				/* (the Xbox's: node indices times three, the first's weight) */
+				{
+					/* (HALO_H2_BIPED_NODE_LIMIT=n, tests: nodes past n skinned to
+					their nearest ancestor below it) */
+					long limit = getenv("HALO_H2_BIPED_NODE_LIMIT") ? atol(getenv("HALO_H2_BIPED_NODE_LIMIT")) : 0;
+					int k;
+
+					for (k = 0; k < 2 && limit > 0; k++)
+					{
+						short node = side[8 * n + k];
+
+						while (node >= limit && node >= 0 && node < biped->node_count)
+							node = biped->node_parent[node];
+						side[8 * n + k] = (unsigned char)(node >= 0 ? node : 0);
+					}
+				}
+				v[28] = (unsigned char)(3 * side[8 * n]);
+				v[29] = (unsigned char)(3 * side[8 * n + 1]);
+				write16(v + 30, compress_real(weight));
+			}
+		}
+	}
+}
+
+/* the model's shader for a Halo 2 material's shader (made once) */
+H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_biped *biped, long h2_shader)
+{
+	struct h2_cache *cache = host->cache;
+	struct h2_cache_tag t;
+	struct made_shader *s;
+	long i, count;
+	unsigned long properties, definitions;
+	long diffuse = NONE, change_colour = NONE, template_tag;
+	char const *template_name;
+
+	for (i = 0; i < biped->shader_count; i++)
+	{
+		if (biped->shaders[i].h2_shader == h2_shader)
+			return (short)i;
+	}
+	if (biped->shader_count >= MAXIMUM_MATERIALS || h2_shader == NONE || !h2_cache_tag_get(cache, h2_shader, &t))
+		return NONE;
+	s = &biped->shaders[biped->shader_count];
+	memset(s, 0, sizeof(*s));
+	s->h2_shader = h2_shader;
+	s->base_bitmap = s->multipurpose_bitmap = NONE;
+	snprintf(s->name, sizeof(s->name), "%s", short_name(h2_cache_tag_name(cache, h2_shader)));
+	template_tag = h2_cache_reference(cache, t.address);
+	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
+	/* (an emblem: drawn by Halo 2 from the player's emblem; none here -
+	and transparent ones, the Spec Ops Elite's eye glow: stand_ins.md) */
+	if (strstr(template_name, "emblem") || strstr(template_name, "\\transparent\\"))
+	{
+		s->skipped = TRUE;
+		return (short)biped->shader_count++;
+	}
+	/* its diffuse map (the runtime properties' first reference, 0x0C) and
+	its change colour map (a postprocess bitmap - 0x20, 0x7C each, bitmaps
+	at 4, 0xC each - named as one) */
+	if (h2_cache_block(cache, t.address + 0x0C, 0x50, &count, &properties) && count > 0)
+		diffuse = h2_cache_reference(cache, properties);
+	if (h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
+	{
+		long bitmap_count;
+		unsigned long bitmaps;
+
+		if (h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+		{
+			for (i = 0; i < bitmap_count; i++)
+			{
+				long bitmap = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
+				char const *name = bitmap != NONE ? h2_cache_tag_name(cache, bitmap) : "";
+				size_t length = strlen(name);
+
+				if (bitmap == NONE)
+					continue;
+				if (change_colour == NONE && (strstr(name, "change_color") || strstr(name, "chg_color") ||
+					strstr(name, "color_change") || (length > 3 && !strcmp(name + length - 3, "_cc"))))
+				{
+					change_colour = bitmap;
+				}
+				if (diffuse == NONE && !strstr(name, "default_") && !strstr(name, "_bump") && !strstr(name, "detail") &&
+					!strstr(name, "reflection") && !strstr(name, "rasterizer"))
+				{
+					diffuse = bitmap;
+				}
+			}
+		}
+	}
+	if (diffuse != NONE)
+		s->base_bitmap = host->bitmap_for(host->context, diffuse);
+	if (change_colour != NONE && strstr(template_name, "change_color"))
+	{
+		s->multipurpose_bitmap = multipurpose_make(host, s->name, change_colour, diffuse);
+		s->change_colour = s->multipurpose_bitmap != NONE;
+	}
+	if (s->base_bitmap == NONE)
+		s->skipped = TRUE;
+	return (short)biped->shader_count++;
+}
+
+H2_ALIGN static int marker_compare(void const *a, void const *b)
+{
+	char const *x = ((struct made_marker const *)a)->name, *y = ((struct made_marker const *)b)->name;
+
+	/* (models.c's model_find_marker: a binary search, _stricmp) */
+	for (;; x++, y++)
+	{
+		int cx = *x >= 'A' && *x <= 'Z' ? *x - 'A' + 'a' : *x, cy = *y >= 'A' && *y <= 'Z' ? *y - 'A' + 'a' : *y;
+
+		if (cx != cy || !cx)
+			return cx - cy;
+	}
+}
+
+/* the nodes' first children and next siblings from their parents (in the
+nodes' order) */
+H2_ALIGN static void node_links(short const *parents, short count, short *children, short *siblings)
+{
+	short n, m;
+
+	for (n = 0; n < count; n++)
+		children[n] = siblings[n] = NONE;
+	for (n = 0; n < count; n++)
+	{
+		for (m = n + 1; m < count && parents[n] != NONE; m++)
+		{
+			if (parents[m] == parents[n])
+			{
+				siblings[n] = m;
+				break;
+			}
+		}
+		for (m = 0; m < count; m++)
+		{
+			if (parents[m] == n)
+			{
+				children[n] = m;
+				break;
+			}
+		}
+	}
+}
+
+/* a skeleton of more nodes than this engine's renderer skins at once
+(RENDERER_NODES) made one it does: leaf nodes of the face (eyes, brows,
+lips, throat: the Elite's, animated in cinematics, not multiplayer) and
+physics helpers left out, their vertices their parents' (stand_ins.md) */
+H2_ALIGN static void node_collapse(struct made_biped *biped)
+{
+	short n, kept = 0, remap[MAXIMUM_NODES];
+	short count = biped->node_count;
+
+	for (n = 0; n < count; n++)
+		remap[n] = n;
+	if (count > RENDERER_NODES)
+	{
+		for (n = 0; n < count; n++)
+		{
+			char const *name = biped->node_names[n];
+			boolean leaf = biped->node_child[n] == NONE;
+
+			remap[n] = (leaf && n > 0 && (!strncmp(name, "f_", 2) || !strncmp(name, "eye_", 4) || !strcmp(name, "physics_control"))) ?
+				NONE : kept++;
+		}
+	}
+	if (kept == 0 || kept == count || kept > RENDERER_NODES)
+	{
+		for (n = 0; n < count; n++)
+			biped->node_remap[n] = n;
+		return;
+	}
+	/* (each left out: its nearest kept ancestor) */
+	for (n = 0; n < count; n++)
+	{
+		short a = n;
+
+		while (a != NONE && remap[a] == NONE)
+			a = biped->node_parent[a];
+		biped->node_remap[n] = a != NONE ? remap[a] : 0;
+	}
+	for (n = 0; n < count; n++)
+	{
+		short to = remap[n];
+
+		if (to == NONE)
+			continue;
+		memmove(biped->node_names[to], biped->node_names[n], 32);
+		biped->node_parent[to] = biped->node_parent[n] != NONE ? biped->node_remap[biped->node_parent[n]] : NONE;
+		biped->node_default[to] = biped->node_default[n];
+		memmove(biped->node_inverse[to], biped->node_inverse[n], sizeof(biped->node_inverse[n]));
+		biped->node_distance[to] = biped->node_distance[n];
+	}
+	biped->node_count = kept;
+	node_links(biped->node_parent, biped->node_count, biped->node_child, biped->node_sibling);
+	platform_log("h2 bipeds: %s: %d nodes of Halo 2's %d (the face's and physics' leaves left out)", biped->name,
+		(int)kept, (int)count);
+}
+
+/* (the model's variant "default" - else its first: hlmt 0x50, 0x38 each:
+its regions at 0x14, 0x14 each, their permutations at 8, 0x20 each) the
+permutation a region shows: its name (an empty one: none), FALSE if the
+variant does not name the region */
+H2_ALIGN static boolean variant_permutation(struct h2_cache *cache, long hlmt_tag, char const *region, char *permutation,
+	long size)
+{
+	struct h2_cache_tag t;
+	long variant_count, region_count, i, chosen = 0;
+	unsigned long variants, regions;
+
+	if (hlmt_tag == NONE || !h2_cache_tag_get(cache, hlmt_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
+	{
+		return FALSE;
+	}
+	for (i = 0; i < variant_count; i++)
+	{
+		char name[64];
+
+		name_of(cache, h2_cache_read32(cache, variants + 0x38 * i), name, sizeof(name));
+		if (!strcmp(name, "default"))
+			chosen = i;
+	}
+	if (!h2_cache_block(cache, variants + 0x38 * chosen + 0x14, 0x14, &region_count, &regions))
+		return FALSE;
+	for (i = 0; i < region_count; i++)
+	{
+		char name[64];
+		long permutation_count;
+		unsigned long permutations;
+
+		name_of(cache, h2_cache_read32(cache, regions + 0x14 * i), name, sizeof(name));
+		if (strcmp(name, region))
+			continue;
+		permutation[0] = 0;
+		if (h2_cache_block(cache, regions + 0x14 * i + 8, 0x20, &permutation_count, &permutations) && permutation_count > 0)
+			name_of(cache, h2_cache_read32(cache, permutations), permutation, size);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* a render model read and made (its nodes, markers, regions, shaders and
+geometries) */
+H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made_biped *biped, long model_tag)
+{
+	struct h2_cache *cache = host->cache;
+	struct h2_cache_tag t;
+	long count, i, j;
+	unsigned long nodes, regions, groups, materials;
+	short section_geometry[MAXIMUM_SECTIONS];
+
+	if (!h2_cache_tag_get(cache, model_tag, &t) || t.group_tag != 'mode' ||
+		!h2_cache_block(cache, t.address + H2_MODE_NODES, H2_MODE_NODE_SIZE, &count, &nodes) || count < 1 || count > MAXIMUM_NODES)
+	{
+		return FALSE;
+	}
+	/* nodes */
+	biped->node_count = (short)count;
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *n = h2_cache_at(cache, nodes + H2_MODE_NODE_SIZE * i, H2_MODE_NODE_SIZE);
+		struct h2_animation_pose *d = &biped->node_default[i];
+
+		if (!n)
+			return FALSE;
+		name_of(cache, read32(n), biped->node_names[i], 32);
+		biped->node_parent[i] = read16(n + 4);
+		biped->node_child[i] = read16(n + 6);
+		biped->node_sibling[i] = read16(n + 8);
+		memcpy(d->translation, n + 0x0C, 12);
+		memcpy(d->rotation, n + 0x18, 16);
+		/* (this engine's convention: conjugated) */
+		d->rotation[0] = -d->rotation[0];
+		d->rotation[1] = -d->rotation[1];
+		d->rotation[2] = -d->rotation[2];
+		d->scale = 1.0f;
+		memcpy(biped->node_inverse[i], n + 0x28, 52);
+		biped->node_distance[i] = readf(n + 0x5C);
+		memcpy(biped->h2_node_names[i], biped->node_names[i], 32);
+	}
+	biped->h2_node_count = biped->node_count;
+	node_links(biped->node_parent, biped->node_count, biped->node_child, biped->node_sibling);
+	node_collapse(biped);
+	/* shaders, by material */
+	for (i = 0; i < MAXIMUM_MATERIALS; i++)
+		biped->material_shader[i] = NONE;
+	if (h2_cache_block(cache, t.address + H2_MODE_MATERIALS, 0x20, &count, &materials))
+	{
+		for (i = 0; i < count && i < MAXIMUM_MATERIALS; i++)
+		{
+			long shader = h2_cache_reference(cache, materials + 0x20 * i + 8);
+
+			if (shader == NONE)
+				shader = h2_cache_reference(cache, materials + 0x20 * i);
+			biped->material_shader[i] = shader_make(host, biped, shader);
+		}
+	}
+	/* regions, their permutations and their sections' geometries */
+	for (i = 0; i < MAXIMUM_SECTIONS; i++)
+		section_geometry[i] = NONE;
+	biped->geometries = calloc(MAXIMUM_SECTIONS, sizeof(*biped->geometries));
+	if (!biped->geometries || !h2_cache_block(cache, t.address + H2_MODE_REGIONS, 0x10, &count, &regions))
+		return FALSE;
+	for (i = 0; i < count && biped->region_count < H2_BIPED_MAXIMUM_REGIONS; i++)
+	{
+		struct made_region *region = &biped->regions[biped->region_count];
+		long permutation_count;
+		unsigned long permutations;
+
+		memset(region, 0, sizeof(*region));
+		name_of(cache, h2_cache_read32(cache, regions + 0x10 * i), region->name, sizeof(region->name));
+		if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations))
+			continue;
+		for (j = 0; j < permutation_count && region->permutation_count < H2_BIPED_MAXIMUM_PERMUTATIONS; j++)
+		{
+			unsigned char const *p = h2_cache_at(cache, permutations + 0x10 * j, 0x10);
+			int level;
+
+			if (!p)
+				continue;
+			name_of(cache, read32(p), region->permutations[region->permutation_count].name, 32);
+			/* (this engine's five levels: Halo 2's L1..L5; L6 is
+			cinematics') */
+			for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+			{
+				short section = read16(p + 4 + 2 * level);
+				short geometry = NONE;
+
+				if (section >= 0 && section < MAXIMUM_SECTIONS)
+				{
+					if (section_geometry[section] == NONE &&
+						geometry_make(cache, biped, t.address, section, &biped->geometries[biped->geometry_count]))
+					{
+						section_geometry[section] = (short)biped->geometry_count++;
+					}
+					geometry = section_geometry[section];
+				}
+				region->permutations[region->permutation_count].geometry[level] = geometry;
+			}
+			/* (a level missing: the next finer one's, else coarser) */
+			for (level = H2_BIPED_DETAIL_LEVELS - 2; level >= 0; level--)
+			{
+				if (region->permutations[region->permutation_count].geometry[level] == NONE)
+					region->permutations[region->permutation_count].geometry[level] =
+						region->permutations[region->permutation_count].geometry[level + 1];
+			}
+			for (level = 1; level < H2_BIPED_DETAIL_LEVELS; level++)
+			{
+				if (region->permutations[region->permutation_count].geometry[level] == NONE)
+					region->permutations[region->permutation_count].geometry[level] =
+						region->permutations[region->permutation_count].geometry[level - 1];
+			}
+			if (region->permutations[region->permutation_count].geometry[H2_BIPED_DETAIL_LEVELS - 1] != NONE)
+				region->permutation_count++;
+		}
+		/* (the model's default variant's permutation first - the one an
+		object shows unless chosen; none named: an empty permutation, the
+		region hidden, as Halo 2's multiplayer Elite's honour guard armour) */
+		{
+			char wanted[32];
+
+			if (region->permutation_count && variant_permutation(cache, biped->h2_hlmt_tag, region->name, wanted, sizeof(wanted)))
+			{
+				long k, found = NONE;
+
+				for (k = 0; k < region->permutation_count; k++)
+				{
+					if (!strcmp(region->permutations[k].name, wanted))
+						found = k;
+				}
+				if (found > 0)
+				{
+					struct made_region copy = *region;
+
+					region->permutations[0] = copy.permutations[found];
+					for (k = 0, j = 1; k < copy.permutation_count; k++)
+					{
+						if (k != found)
+							region->permutations[j++] = copy.permutations[k];
+					}
+				}
+				else if (found == NONE && region->permutation_count < H2_BIPED_MAXIMUM_PERMUTATIONS)
+				{
+					int level;
+
+					memmove(&region->permutations[1], &region->permutations[0],
+						(unsigned long)region->permutation_count * sizeof(region->permutations[0]));
+					snprintf(region->permutations[0].name, sizeof(region->permutations[0].name), "%s", "none");
+					for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+						region->permutations[0].geometry[level] = NONE;
+					region->permutation_count++;
+				}
+			}
+		}
+		if (region->permutation_count)
+			biped->region_count++;
+	}
+	if (!biped->region_count || !biped->geometry_count)
+		return FALSE;
+	vertices_finish(biped);
+	/* markers: Halo 2's names with spaces for underscores (this engine's
+	"right hand"), sorted as model_find_marker searches them; one on every
+	region (-1) put on the first region's permutations */
+	if (h2_cache_block(cache, t.address + H2_MODE_MARKER_GROUPS, 0xC, &count, &groups))
+	{
+		for (i = 0; i < count && biped->marker_count < MAXIMUM_MARKERS; i++)
+		{
+			struct made_marker *marker = &biped->markers[biped->marker_count];
+			long marker_count;
+			unsigned long markers;
+			char *c;
+
+			memset(marker, 0, sizeof(*marker));
+			name_of(cache, h2_cache_read32(cache, groups + 0xC * i), marker->name, sizeof(marker->name));
+			for (c = marker->name; *c; c++)
+			{
+				if (*c == '_')
+					*c = ' ';
+			}
+			if (!marker->name[0] || !h2_cache_block(cache, groups + 0xC * i + 4, 0x24, &marker_count, &markers))
+				continue;
+			for (j = 0; j < marker_count; j++)
+			{
+				unsigned char const *m = h2_cache_at(cache, markers + 0x24 * j, 0x24);
+				signed char region = m ? (signed char)m[0] : -1, permutation = m ? (signed char)m[1] : -1;
+				long r, p;
+
+				if (!m || m[2] >= biped->h2_node_count)
+					continue;
+				for (r = region < 0 ? 0 : region; r <= (region < 0 ? 0 : region) && r < biped->region_count; r++)
+				{
+					for (p = permutation < 0 ? 0 : permutation;
+						p < (permutation < 0 ? biped->regions[r].permutation_count : permutation + 1) && marker->instance_count < 8; p++)
+					{
+						int k;
+
+						marker->instances[marker->instance_count].region = (unsigned char)r;
+						marker->instances[marker->instance_count].permutation = (unsigned char)p;
+						marker->instances[marker->instance_count].node = (unsigned char)biped->node_remap[m[2]];
+						memcpy(marker->instances[marker->instance_count].translation, m + 4, 12);
+						memcpy(marker->instances[marker->instance_count].rotation, m + 0x10, 16);
+						for (k = 0; k < 3; k++)
+							marker->instances[marker->instance_count].rotation[k] = -marker->instances[marker->instance_count].rotation[k];
+						marker->instance_count++;
+					}
+				}
+			}
+			if (marker->instance_count)
+				biped->marker_count++;
+		}
+		/* (the Elite's hands are "right_hand_elite" and "left_hand_elite",
+		where its weapons go: this engine's units hold theirs at "right
+		hand" - an alias of each where the model has no marker so named) */
+		{
+			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" } };
+			long a, k;
+
+			for (a = 0; a < (long)(sizeof(aliases) / sizeof(aliases[0])) && biped->marker_count < MAXIMUM_MARKERS; a++)
+			{
+				boolean have = FALSE;
+				long found = NONE;
+
+				for (k = 0; k < biped->marker_count; k++)
+				{
+					if (!strcmp(biped->markers[k].name, aliases[a][1]))
+						have = TRUE;
+					if (!strcmp(biped->markers[k].name, aliases[a][0]))
+						found = k;
+				}
+				if (!have && found != NONE)
+				{
+					biped->markers[biped->marker_count] = biped->markers[found];
+					snprintf(biped->markers[biped->marker_count].name, sizeof(biped->markers[0].name), "%s", aliases[a][1]);
+					biped->marker_count++;
+				}
+			}
+		}
+		qsort(biped->markers, (size_t)biped->marker_count, sizeof(biped->markers[0]), marker_compare);
+	}
+	return TRUE;
+}
+
+H2_ALIGN static void biped_free(struct made_biped *biped)
+{
+	long g, p;
+
+	for (g = 0; g < biped->geometry_count; g++)
+	{
+		for (p = 0; p < biped->geometries[g].part_count; p++)
+		{
+			free(biped->geometries[g].parts[p].vertices);
+			free(biped->geometries[g].parts[p].strip);
+		}
+	}
+	free(biped->geometries);
+	h2_graph_free(biped->graph);
+	memset(biped, 0, sizeof(*biped));
+}
+
+/* ---------- private code: writing */
+
+/* a tag's struct at at (an offset of the tag data) given blocks and data
+of its own: each block and data field it points to copied (and theirs, by
+the tags' layouts - tag_relocate.h), so that nothing is shared with the
+tag it was copied from (the tag check refuses blocks that overlap) */
+H2_ALIGN static void deep_copy(struct h2_biped_host const *host, unsigned short layout, unsigned long at, int depth)
+{
+	void *c = host->context;
+	long count = halo_tag_layout_field_count(layout), i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 16)
+		return;
+	for (i = 0; i < count && !host->failed(c); i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned long f;
+
+		if (!halo_tag_layout_field(layout, i, &field))
+			continue;
+		f = at + field.offset;
+		if (field.kind == HALO_TAG_LAYOUT_FIELD_BLOCK)
+		{
+			long n = (long)read32(host->at(c, f));
+			unsigned long address = read32(host->at(c, f + 4)), copy, bytes;
+			long e;
+
+			if (n <= 0 || !field.child_size || address < host->link)
+				continue;
+			bytes = (unsigned long)n * field.child_size;
+			copy = host->alloc(c, bytes);
+			if (host->failed(c))
+				return;
+			memmove(host->at(c, copy), host->at(c, address - host->link), bytes);
+			write32(host->at(c, f + 4), host->link + copy);
+			for (e = 0; e < n && field.child != HALO_TAG_LAYOUT_NONE; e++)
+				deep_copy(host, field.child, copy + field.child_size * e, depth + 1);
+		}
+		else if (field.kind == HALO_TAG_LAYOUT_FIELD_DATA)
+		{
+			unsigned long size = read32(host->at(c, f)), address = read32(host->at(c, f + 12)), copy;
+
+			if (!size || address < host->link)
+				continue;
+			copy = host->alloc(c, size);
+			if (host->failed(c))
+				return;
+			memmove(host->at(c, copy), host->at(c, address - host->link), size);
+			write32(host->at(c, f + 12), host->link + copy);
+		}
+		else if (field.kind == HALO_TAG_LAYOUT_FIELD_STRUCT)
+			deep_copy(host, field.child, f, depth + 1);
+	}
+}
+
+H2_ALIGN static void name_copy(unsigned char *field, char const *name)
+{
+	memset(field, 0, 32);
+	memcpy(field, name, strlen(name) < 31 ? strlen(name) : 31);
+}
+
+/* the model shaders (shader_model: base map, multipurpose map, colour
+change from the object's change colour C - the player's) */
+H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made_biped *biped)
+{
+	void *c = host->context;
+	long i;
+
+	for (i = 0; i < biped->shader_count && !host->failed(c); i++)
+	{
+		struct made_shader const *s = &biped->shaders[i];
+		unsigned long root = host->alloc(c, CE_SHADER_MODEL_SIZE);
+		unsigned char *o;
+
+		host->set_root(c, biped->first_tag + _tag_shaders + i, root);
+		host->reference(c, root + 0xA4, 'bitm', s->base_bitmap != NONE ? host->bitmap_tag_id(c, s->base_bitmap) : 0xFFFFFFFFUL);
+		host->reference(c, root + 0xBC, 'bitm',
+			s->multipurpose_bitmap != NONE ? host->bitmap_tag_id(c, s->multipurpose_bitmap) : 0xFFFFFFFFUL);
+		host->reference(c, root + 0xDC, 'bitm', 0xFFFFFFFFUL);
+		host->reference(c, root + 0x164, 'bitm', 0xFFFFFFFFUL);
+		o = host->at(c, root);
+		write16(o + 0x22, 7);
+		write16(o + 0x24, 4);
+		write16(o + 0x28, 1 << 2);         /* not alpha tested */
+		/* (colour change: the object's third change colour, C - the
+		player's colour as players.c gives it every one, which the stock
+		biped's change colours leave as it is: A it darkens with the
+		shields, B it scales - as the stock armor's shader does) */
+		if (s->change_colour && !getenv("HALO_H2_BIPED_NO_COLOUR"))
+			write16(o + 0x4C, 3);
+		writef(o + 0x74, 1.0f);
+		writef(o + 0x9C, 1.0f);
+		writef(o + 0xA0, 1.0f);
+		writef(o + 0xD8, 1.0f);
+		writef(o + 0xEC, 1.0f);
+	}
+}
+
+H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct made_biped *biped)
+{
+	void *c = host->context;
+	unsigned long root = host->alloc(c, CE_MODEL_SIZE), nodes, markers, regions, geometries, shaders;
+	long i, j, used_shaders = 0, next_buffer = 0;
+	short shader_slot[MAXIMUM_MATERIALS];
+
+	if (host->failed(c))
+		return FALSE;
+	host->set_root(c, biped->first_tag + _tag_model, root);
+	{
+		unsigned char *o = host->at(c, root);
+		/* (the stock cyborg's cutoffs, pixels, as models.c reads them: by
+		level, super low first - the least a model is drawn at, then the
+		least each finer level is - so a player 150 pixels tall draws L3) */
+		static float const cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
+
+		for (i = 0; i < 5; i++)
+		{
+			writef(o + 0x08 + 4 * i, cutoffs[i]);
+			write16(o + 0x1C + 2 * i, biped->node_count);
+		}
+		writef(o + 0x30, biped->uv_scale);
+		writef(o + 0x34, biped->uv_scale);
+	}
+	/* nodes */
+	nodes = host->block(c, root + 0xB8, biped->node_count, CE_MODEL_NODE_SIZE);
+	for (i = 0; i < biped->node_count && !host->failed(c); i++)
+	{
+		unsigned char *o = host->at(c, nodes + CE_MODEL_NODE_SIZE * i);
+
+		name_copy(o, biped->node_names[i]);
+		write16(o + 0x20, biped->node_sibling[i]);
+		write16(o + 0x22, biped->node_child[i]);
+		write16(o + 0x24, biped->node_parent[i]);
+		memcpy(o + 0x28, biped->node_default[i].translation, 12);
+		memcpy(o + 0x34, biped->node_default[i].rotation, 16);
+		writef(o + 0x44, biped->node_distance[i]);
+		memcpy(o + 0x68, biped->node_inverse[i], 52);
+	}
+	/* markers */
+	markers = host->block(c, root + 0xAC, biped->marker_count, CE_MODEL_MARKER_SIZE);
+	for (i = 0; i < biped->marker_count && !host->failed(c); i++)
+	{
+		struct made_marker const *m = &biped->markers[i];
+		unsigned long instances;
+
+		name_copy(host->at(c, markers + CE_MODEL_MARKER_SIZE * i), m->name);
+		instances = host->block(c, markers + CE_MODEL_MARKER_SIZE * i + 0x34, m->instance_count, CE_MODEL_MARKER_INSTANCE_SIZE);
+		for (j = 0; j < m->instance_count && !host->failed(c); j++)
+		{
+			unsigned char *o = host->at(c, instances + CE_MODEL_MARKER_INSTANCE_SIZE * j);
+
+			o[0] = m->instances[j].region;
+			o[1] = m->instances[j].permutation;
+			o[2] = m->instances[j].node;
+			memcpy(o + 4, m->instances[j].translation, 12);
+			memcpy(o + 0x10, m->instances[j].rotation, 16);
+		}
+	}
+	/* regions and permutations (all but the first "cannot be chosen
+	randomly": a player's are chosen - h2_player_models) */
+	regions = host->block(c, root + 0xC4, biped->region_count, CE_MODEL_REGION_SIZE);
+	for (i = 0; i < biped->region_count && !host->failed(c); i++)
+	{
+		struct made_region const *r = &biped->regions[i];
+		unsigned long permutations;
+
+		name_copy(host->at(c, regions + CE_MODEL_REGION_SIZE * i), r->name);
+		permutations = host->block(c, regions + CE_MODEL_REGION_SIZE * i + 0x40, r->permutation_count, CE_MODEL_PERMUTATION_SIZE);
+		for (j = 0; j < r->permutation_count && !host->failed(c); j++)
+		{
+			unsigned char *o = host->at(c, permutations + CE_MODEL_PERMUTATION_SIZE * j);
+			int level;
+
+			name_copy(o, r->permutations[j].name);
+			if (j > 0)
+				write32(o + 0x20, 1);
+			for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+				write16(o + 0x40 + 2 * level, getenv("HALO_H2_BIPED_ONE_LOD") ?
+					r->permutations[j].geometry[H2_BIPED_DETAIL_LEVELS - 1] : r->permutations[j].geometry[level]);
+			host->block(c, permutations + CE_MODEL_PERMUTATION_SIZE * j + 0x4C, 0, 0x50);
+		}
+	}
+	/* the shader block: each shader a part draws with */
+	for (i = 0; i < MAXIMUM_MATERIALS; i++)
+		shader_slot[i] = NONE;
+	for (i = 0; i < biped->geometry_count; i++)
+	{
+		for (j = 0; j < biped->geometries[i].part_count; j++)
+		{
+			short s = biped->geometries[i].parts[j].shader;
+
+			if (shader_slot[s] == NONE)
+				shader_slot[s] = (short)used_shaders++;
+		}
+	}
+	shaders = host->block(c, root + 0xDC, used_shaders, CE_MODEL_SHADER_SIZE);
+	for (i = 0; i < biped->shader_count && !host->failed(c); i++)
+	{
+		if (shader_slot[i] != NONE)
+			host->reference(c, shaders + CE_MODEL_SHADER_SIZE * shader_slot[i], 'soso', host->tag_id(c, biped->first_tag + _tag_shaders + i));
+	}
+	/* geometries: parts, their vertices and strips in the tag data, a
+	buffer table entry each */
+	geometries = host->block(c, root + 0xD0, biped->geometry_count, CE_MODEL_GEOMETRY_SIZE);
+	for (i = 0; i < biped->geometry_count && !host->failed(c); i++)
+	{
+		struct made_geometry const *g = &biped->geometries[i];
+		unsigned long parts = host->block(c, geometries + CE_MODEL_GEOMETRY_SIZE * i + 0x24, g->part_count, CE_MODEL_PART_SIZE);
+
+		for (j = 0; j < g->part_count && !host->failed(c); j++)
+		{
+			struct made_part const *part = &g->parts[j];
+			unsigned long vertices = host->alloc(c, (unsigned long)part->vertex_count * VERTEX_SIZE);
+			unsigned long strip = host->alloc(c, (unsigned long)part->strip_count * 2);
+			long vb = host->first_buffer + next_buffer, ib = host->first_index_buffer + next_buffer;
+			unsigned char *o;
+			int k;
+
+			if (host->failed(c))
+				break;
+			next_buffer++;
+			memcpy(host->at(c, vertices), part->vertices, (unsigned long)part->vertex_count * VERTEX_SIZE);
+			memcpy(host->at(c, strip), part->strip, (unsigned long)part->strip_count * 2);
+			write32(host->at(c, host->vertex_table + 12 * vb + 4), host->link + vertices);
+			write32(host->at(c, host->index_table + 12 * ib + 4), host->link + strip);
+			o = host->at(c, parts + CE_MODEL_PART_SIZE * j);
+			write16(o + 0x04, shader_slot[part->shader]);
+			o[6] = 0xFF;
+			o[7] = 0xFF;
+			write16(o + 0x08, part->centroid_node);
+			write16(o + 0x0A, part->centroid_node);
+			writef(o + 0x0C, 1.0f);
+			for (k = 0; k < 3; k++)
+				writef(o + 0x14 + 4 * k, part->centroid[k]);
+			write16(o + 0x44, 1);       /* a strip */
+			write32(o + 0x48, (unsigned long)(part->strip_count - 2));
+			write32(o + 0x4C, host->link + strip);
+			write32(o + 0x50, host->link + host->index_table + 12 * ib);
+			write16(o + 0x54, 5);       /* compressed model vertices */
+			write32(o + 0x58, (unsigned long)part->vertex_count);
+			write32(o + 0x60, host->link + vertices);
+			write32(o + 0x64, host->link + host->vertex_table + 12 * vb);
+		}
+	}
+	biped->report.model_bytes = 0;
+	for (i = 0; i < biped->geometry_count; i++)
+	{
+		for (j = 0; j < biped->geometries[i].part_count; j++)
+			biped->report.model_bytes += biped->geometries[i].parts[j].vertex_count * VERTEX_SIZE +
+				biped->geometries[i].parts[j].strip_count * 2 + CE_MODEL_PART_SIZE;
+	}
+	return !host->failed(c);
+}
+
+/* the collision model: the stock biped's (its vitality, shields, materials
+and region), its nodes Halo 2's with Halo 2's collision BSPs on them (their
+surfaces' materials the stock one's of the same name: head, else body) */
+H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct made_biped *biped, long kit_collision)
+{
+	void *c = host->context;
+	struct h2_cache *cache = host->cache;
+	struct h2_cache_tag t;
+	unsigned long kit_root = kit_collision != NONE ? host->root_of(c, kit_collision) : 0;
+	unsigned long root, nodes, spheres;
+	long region_count, i, j, k, material_count;
+	unsigned long regions, h2_materials;
+	short material_map[MAXIMUM_MATERIALS];
+	long node_bsps[MAXIMUM_NODES];
+	short coll_node[MAXIMUM_NODES];
+
+	if (!kit_root || biped->h2_coll_tag == NONE || !h2_cache_tag_get(cache, biped->h2_coll_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions))
+	{
+		return FALSE;
+	}
+	root = host->alloc(c, CE_COLLISION_SIZE);
+	if (host->failed(c))
+		return FALSE;
+	memcpy(host->at(c, root), host->at(c, kit_root), CE_COLLISION_SIZE);
+	/* (its own copies of the stock one's blocks; not its nodes and
+	pathfinding spheres, made below) */
+	memset(host->at(c, root + 0x280), 0, 12);
+	memset(host->at(c, root + 0x28C), 0, 12);
+	deep_copy(host, halo_tag_layout_root('coll'), root, 0);
+	host->set_root(c, biped->first_tag + _tag_collision, root);
+	/* Halo 2's materials: the stock model's by name */
+	for (i = 0; i < MAXIMUM_MATERIALS; i++)
+		material_map[i] = 1;
+	if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
+	{
+		for (i = 0; i < material_count && i < MAXIMUM_MATERIALS; i++)
+		{
+			char name[64];
+
+			name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
+			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
+		}
+	}
+	/* (the collision model's nodes: the model's of the same names - a node
+	the model left out, its ancestor's) */
+	{
+		long coll_count, k2;
+		unsigned long coll_nodes;
+
+		for (i = 0; i < MAXIMUM_NODES; i++)
+			coll_node[i] = NONE;
+		if (h2_cache_block(cache, t.address + 0x2C, 0xC, &coll_count, &coll_nodes))
+		{
+			for (i = 0; i < coll_count && i < MAXIMUM_NODES; i++)
+			{
+				char name[64];
+
+				name_of(cache, h2_cache_read32(cache, coll_nodes + 0xC * i), name, sizeof(name));
+				for (k2 = 0; k2 < biped->h2_node_count; k2++)
+				{
+					if (!strcmp(biped->h2_node_names[k2], name))
+						coll_node[i] = biped->node_remap[k2];
+				}
+			}
+		}
+	}
+#define COLL_NODE(index) ((index) >= 0 && (index) < MAXIMUM_NODES ? coll_node[(index)] : NONE)
+	/* (how many collision BSPs each node has: its region's base
+	permutation's) */
+	memset(node_bsps, 0, sizeof(node_bsps));
+	for (i = 0; i < region_count; i++)
+	{
+		long permutation_count, bsp_count;
+		unsigned long permutations, bsps;
+
+		if (!h2_cache_block(cache, regions + 0xC * i + 4, 0x14, &permutation_count, &permutations) || permutation_count < 1 ||
+			!h2_cache_block(cache, permutations + 4, 0x44, &bsp_count, &bsps))
+		{
+			continue;
+		}
+		for (j = 0; j < bsp_count; j++)
+		{
+			short node = COLL_NODE(read16(h2_cache_at(cache, bsps + 0x44 * j, 2)));
+
+			if (node >= 0 && node < biped->node_count)
+				node_bsps[node]++;
+		}
+	}
+	nodes = host->block(c, root + 0x28C, biped->node_count, CE_COLLISION_NODE_SIZE);
+	for (i = 0; i < biped->node_count && !host->failed(c); i++)
+	{
+		unsigned char *o = host->at(c, nodes + CE_COLLISION_NODE_SIZE * i);
+
+		name_copy(o, biped->node_names[i]);
+		write16(o + 0x20, node_bsps[i] ? 0 : -1);
+		write16(o + 0x22, biped->node_parent[i]);
+		write16(o + 0x24, biped->node_sibling[i]);
+		write16(o + 0x26, biped->node_child[i]);
+		host->block(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x34, 0, CE_COLLISION_BSP_SIZE);
+	}
+	for (i = 0; i < biped->node_count && !host->failed(c); i++)
+	{
+		unsigned long bsps_out;
+		long written = 0, r;
+
+		if (!node_bsps[i])
+			continue;
+		bsps_out = host->block(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x34, node_bsps[i], CE_COLLISION_BSP_SIZE);
+		for (r = 0; r < region_count && !host->failed(c); r++)
+		{
+			long permutation_count, bsp_count;
+			unsigned long permutations, bsps;
+
+			if (!h2_cache_block(cache, regions + 0xC * r + 4, 0x14, &permutation_count, &permutations) || permutation_count < 1 ||
+				!h2_cache_block(cache, permutations + 4, 0x44, &bsp_count, &bsps))
+			{
+				continue;
+			}
+			for (j = 0; j < bsp_count && written < node_bsps[i]; j++)
+			{
+				if (COLL_NODE(read16(h2_cache_at(cache, bsps + 0x44 * j, 2))) != i)
+					continue;
+				if (!host->collision_convert(c, bsps_out + CE_COLLISION_BSP_SIZE * written, bsps + 0x44 * j + 4, NONE))
+					return FALSE;
+				/* (the surfaces' materials: the stock model's) */
+				{
+					unsigned char *b = host->at(c, bsps_out + CE_COLLISION_BSP_SIZE * written);
+					long surface_count = (long)read32(b + 12 * 5);
+					unsigned long surfaces = read32(b + 12 * 5 + 4) - host->link;
+
+					for (k = 0; k < surface_count; k++)
+					{
+						unsigned char *s = host->at(c, surfaces + 12 * k);
+						short material = read16(s + 10);
+
+						write16(s + 10, material >= 0 && material < MAXIMUM_MATERIALS ? material_map[material] : 1);
+					}
+				}
+				written++;
+			}
+		}
+	}
+	/* pathfinding spheres: Halo 2's (0x24, 0x14 each: node, flags,
+	centre, radius) */
+	{
+		long sphere_count;
+		unsigned long h2_spheres;
+
+		if (h2_cache_block(cache, t.address + 0x24, 0x14, &sphere_count, &h2_spheres))
+		{
+			spheres = host->block(c, root + 0x280, sphere_count, CE_PATHFINDING_SPHERE_SIZE);
+			for (i = 0; i < sphere_count && !host->failed(c); i++)
+			{
+				unsigned char const *h = h2_cache_at(cache, h2_spheres + 0x14 * i, 0x14);
+				unsigned char *o = host->at(c, spheres + CE_PATHFINDING_SPHERE_SIZE * i);
+
+				if (!h)
+					continue;
+				write16(o, COLL_NODE(read16(h)) != NONE ? COLL_NODE(read16(h)) : 0);
+				memcpy(o + 0x10, h + 4, 16);
+			}
+		}
+	}
+#undef COLL_NODE
+	return !host->failed(c);
+}
+
+/* the biped: the stock multiplayer biped's root, its model, graph and
+collision model these, its nodes' places in them */
+H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct made_biped *biped, long kit_biped,
+	boolean collision_made)
+{
+	void *c = host->context;
+	unsigned long kit_root = kit_biped != NONE ? host->root_of(c, kit_biped) : 0;
+	unsigned long root;
+	unsigned char *o;
+	short n;
+
+	if (!kit_root)
+		return FALSE;
+	root = host->alloc(c, sizeof(struct biped_definition));
+	if (host->failed(c))
+		return FALSE;
+	memcpy(host->at(c, root), host->at(c, kit_root), sizeof(struct biped_definition));
+	deep_copy(host, halo_tag_layout_root('bipd'), root, 0);
+	host->set_root(c, biped->first_tag + _tag_biped, root);
+	host->reference(c, root + offsetof(struct biped_definition, object.model), 'mode', host->tag_id(c, biped->first_tag + _tag_model));
+	host->reference(c, root + offsetof(struct biped_definition, object.animation_graph), 'antr',
+		host->tag_id(c, biped->first_tag + _tag_graph));
+	if (collision_made)
+		host->reference(c, root + offsetof(struct biped_definition, object.collision_model), 'coll',
+			host->tag_id(c, biped->first_tag + _tag_collision));
+	o = host->at(c, root);
+	/* Halo 2's own shape (its biped tag: MCC's as the Xbox's - the
+	camera's heights at 0x218 and 0x21C, the collision pill's heights and
+	radius at 0x268..0x270, the object's bounding radius at 4); the rest -
+	speeds, jumps, landing, turning, autoaim - this engine's, as the stock
+	multiplayer biped's (stand_ins.md) */
+	{
+		struct h2_cache_tag t;
+		unsigned char const *h;
+
+		if (biped->h2_biped_tag != NONE && h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) && t.size >= 0x274 &&
+			(h = h2_cache_at(host->cache, t.address, 0x274)) != NULL)
+		{
+			float standing = readf(h + 0x268), crouching = readf(h + 0x26C), radius = readf(h + 0x270);
+			float camera_standing = readf(h + 0x218), camera_crouching = readf(h + 0x21C), bounding = readf(h + 4);
+
+			if (standing > 0.2f && standing < 2.0f && crouching > 0.1f && crouching <= standing && radius > 0.05f && radius < 1.0f)
+			{
+				writef(o + offsetof(struct biped_definition, biped.collision_height_standing), standing);
+				writef(o + offsetof(struct biped_definition, biped.collision_height_crouching), crouching);
+				writef(o + offsetof(struct biped_definition, biped.collision_radius), radius);
+			}
+			if (camera_standing > 0.2f && camera_standing < 2.0f && camera_crouching > 0.1f && camera_crouching <= camera_standing)
+			{
+				writef(o + offsetof(struct biped_definition, biped.standing_camera_height), camera_standing);
+				writef(o + offsetof(struct biped_definition, biped.crouching_camera_height), camera_crouching);
+			}
+			if (bounding > 0.1f && bounding < 4.0f)
+				writef(o + offsetof(struct biped_definition, object.bounding_radius), bounding);
+		}
+	}
+	/* (its pelvis and head among its nodes) */
+	write16(o + offsetof(struct biped_definition, biped.runtime_pelvis_node_index), 0);
+	write16(o + offsetof(struct biped_definition, biped.runtime_head_node_index), 0);
+	for (n = 0; n < biped->node_count; n++)
+	{
+		if (!strcmp(biped->node_names[n], "pelvis"))
+			write16(o + offsetof(struct biped_definition, biped.runtime_pelvis_node_index), n);
+		if (!strcmp(biped->node_names[n], "head"))
+			write16(o + offsetof(struct biped_definition, biped.runtime_head_node_index), n);
+	}
+	return !host->failed(c);
+}
+
+/* (HALO_H2_DEBUG, Linux) the C library heap's bytes in use: what the
+gathering costs */
+#if defined(__GLIBC__) && !defined(HALO_VITA)
+struct h2_biped_mallinfo2 { size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost; };
+extern struct h2_biped_mallinfo2 h2_biped_mallinfo2(void) __asm__("mallinfo2");
+static unsigned long heap_in_use(void)
+{
+	struct h2_biped_mallinfo2 info = h2_biped_mallinfo2();
+
+	return (unsigned long)(info.uordblks + info.hblkhd);
+}
+#else
+static unsigned long heap_in_use(void)
+{
+	return 0;
+}
+#endif
+
+/* ---------- public code */
+
+H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
+	struct h2_biped_host const *host)
+{
+	struct h2_bipeds *bipeds;
+	short b;
+	long tags = 0;
+	unsigned long heap_before = heap_in_use();
+
+	if (getenv("HALO_H2_NO_BIPEDS") || !h2_cache_is_mcc(host->cache))
+		return NULL;
+	bipeds = calloc(1, sizeof(*bipeds));
+	if (!bipeds)
+		return NULL;
+	bipeds->cache = host->cache;
+	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		struct made_biped *biped = &bipeds->bipeds[b];
+		struct h2_cache_tag t, hlmt;
+		long hlmt_tag;
+		char why[160];
+
+		snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
+		snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", biped_sources[b].biped);
+		if (getenv("HALO_H2_BIPEDS") && !strstr(getenv("HALO_H2_BIPEDS"), biped->name))
+			continue;
+		biped->h2_biped_tag = h2_cache_tag_find(host->cache, 'bipd', biped_sources[b].biped);
+		if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) ||
+			(hlmt_tag = h2_cache_reference(host->cache, t.address + 0x34)) == NONE ||
+			!h2_cache_tag_get(host->cache, hlmt_tag, &hlmt))
+		{
+			platform_log("h2 bipeds: %s: no %s", biped->name, biped_sources[b].biped);
+			continue;
+		}
+		biped->h2_hlmt_tag = hlmt_tag;
+		biped->h2_model_tag = h2_cache_reference(host->cache, hlmt.address);
+		biped->h2_coll_tag = h2_cache_reference(host->cache, hlmt.address + 0x08);
+		biped->h2_jmad_tag = h2_cache_reference(host->cache, hlmt.address + 0x10);
+		if (!model_make(host, biped, biped->h2_model_tag))
+		{
+			platform_log("h2 bipeds: %s: its render model %s could not be made", biped->name,
+				biped->h2_model_tag != NONE ? h2_cache_tag_name(host->cache, biped->h2_model_tag) : "(none)");
+			biped_free(biped);
+			continue;
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: its model made: the heap %ld KB more than before", biped->name,
+				((long)heap_in_use() - (long)heap_before) / 1024);
+		if (biped->node_count > RENDERER_NODES)
+		{
+			/* (stand_ins.md: a model of more nodes than the renderer skins at
+			once needs part palettes for this engine's models first) */
+			platform_log("h2 bipeds: %s: %d nodes, more than the renderer skins (%d): not yet", biped->name,
+				(int)biped->node_count, RENDERER_NODES);
+			biped_free(biped);
+			continue;
+		}
+		biped->graph = h2_graph_make(host->cache, biped->h2_jmad_tag, (char const (*)[32])biped->node_names, biped->node_default,
+			biped->node_parent, biped->node_count, why, sizeof(why));
+		if (!biped->graph)
+		{
+			platform_log("h2 bipeds: %s: its animation graph: %s", biped->name, why);
+			biped_free(biped);
+			continue;
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: its graph made: the heap %ld KB more than before", biped->name,
+				((long)heap_in_use() - (long)heap_before) / 1024);
+		biped->made = TRUE;
+		biped->first_tag = tags;
+		tags += _tag_shaders + biped->shader_count;
+		/* the report */
+		{
+			struct h2_biped_report *r = &biped->report;
+			struct h2_graph_report graph;
+			long i, level;
+
+			snprintf(r->name, sizeof(r->name), "%s", biped->name);
+			r->nodes = biped->node_count;
+			r->markers = biped->marker_count;
+			r->regions = biped->region_count;
+			for (i = 0; i < biped->region_count; i++)
+			{
+				r->permutations += biped->regions[i].permutation_count;
+				for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+				{
+					short g = biped->regions[i].permutations[0].geometry[level];
+
+					if (g != NONE)
+					{
+						r->triangles[level] += biped->geometries[g].triangles;
+						r->vertices[level] += biped->geometries[g].vertices;
+					}
+				}
+			}
+			h2_graph_report(biped->graph, &graph);
+			r->animations = graph.animations;
+			r->animation_bytes = graph.bytes;
+			r->made = TRUE;
+			platform_log("h2 bipeds: %s: %ld nodes, %ld markers, %ld regions (%ld permutations), triangles by level %ld %ld %ld %ld %ld, "
+				"%ld animations (%ld KB), %ld shaders",
+				biped->name, r->nodes, r->markers, r->regions, r->permutations, r->triangles[0], r->triangles[1], r->triangles[2],
+				r->triangles[3], r->triangles[4], r->animations, r->animation_bytes / 1024, biped->shader_count);
+		}
+	}
+	bipeds->tag_count = tags;
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 bipeds: gathered: the heap %ld KB more than before", ((long)heap_in_use() - (long)heap_before) / 1024);
+	if (!tags)
+	{
+		h2_bipeds_free(bipeds);
+		return NULL;
+	}
+	return bipeds;
+}
+
+H2_ALIGN void h2_bipeds_free(
+	struct h2_bipeds *bipeds)
+{
+	short b;
+
+	if (!bipeds)
+		return;
+	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+		biped_free(&bipeds->bipeds[b]);
+	free(bipeds);
+}
+
+H2_ALIGN long h2_bipeds_tag_count(
+	struct h2_bipeds const *bipeds)
+{
+	return bipeds ? bipeds->tag_count : 0;
+}
+
+H2_ALIGN boolean h2_bipeds_tag_describe(
+	struct h2_bipeds const *bipeds,
+	long index,
+	unsigned long *group,
+	char *name,
+	long name_size)
+{
+	short b;
+
+	for (b = 0; bipeds && b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		struct made_biped const *biped = &bipeds->bipeds[b];
+		long local = index - biped->first_tag;
+
+		if (!biped->made || local < 0 || local >= _tag_shaders + biped->shader_count)
+			continue;
+		switch (local)
+		{
+		case _tag_biped:
+			*group = 'bipd';
+			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\%s_mp", biped->name, biped->name);
+			break;
+		case _tag_model:
+			*group = 'mode';
+			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\%s", biped->name, biped->name);
+			break;
+		case _tag_graph:
+			*group = 'antr';
+			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\%s", biped->name, biped->name);
+			break;
+		case _tag_collision:
+			*group = 'coll';
+			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\%s", biped->name, biped->name);
+			break;
+		default:
+			*group = 'soso';
+			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\shaders\\%s", biped->name, biped->shaders[local - _tag_shaders].name);
+			break;
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
+H2_ALIGN long h2_bipeds_buffer_count(
+	struct h2_bipeds const *bipeds)
+{
+	long count = 0, g;
+	short b;
+
+	for (b = 0; bipeds && b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		if (!bipeds->bipeds[b].made)
+			continue;
+		for (g = 0; g < bipeds->bipeds[b].geometry_count; g++)
+			count += bipeds->bipeds[b].geometries[g].part_count;
+	}
+	return count;
+}
+
+H2_ALIGN boolean h2_bipeds_write(
+	struct h2_bipeds *bipeds,
+	struct h2_biped_host const *host,
+	long first_tag)
+{
+	void *c = host->context;
+	struct h2_biped_host local = *host;
+	long kit_globals = host->kit_find(c, 'matg', "globals\\globals");
+	long kit_biped = host->kit_find(c, 'bipd', "characters\\cyborg_mp\\cyborg_mp");
+	long kit_collision = NONE;
+	short b;
+	boolean spartan = FALSE;
+
+	if (!bipeds)
+		return TRUE;
+	/* (the stock biped's collision model: its reference's tag id) */
+	if (kit_biped != NONE && host->root_of(c, kit_biped))
+	{
+		unsigned long id = read32(host->at(c, host->root_of(c, kit_biped) + offsetof(struct biped_definition, object.collision_model) + 12));
+
+		kit_collision = id != 0xFFFFFFFFUL ? (long)(id & 0xFFFF) : NONE;
+	}
+	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+	{
+		struct made_biped *biped = &bipeds->bipeds[b];
+		unsigned long graph;
+		boolean collision;
+
+		if (!biped->made)
+			continue;
+		biped->first_tag += first_tag;
+		shaders_write(&local, biped);
+		if (!model_write(&local, biped))
+			return FALSE;
+		/* (the model's parts took this many buffer entries) */
+		{
+			long g;
+
+			for (g = 0; g < biped->geometry_count; g++)
+			{
+				local.first_buffer += biped->geometries[g].part_count;
+				local.first_index_buffer += biped->geometries[g].part_count;
+			}
+		}
+		graph = h2_graph_write(biped->graph, &local);
+		if (!graph)
+			return FALSE;
+		host->set_root(c, biped->first_tag + _tag_graph, graph);
+		collision = collision_write(&local, biped, kit_collision);
+		if (!collision)
+		{
+			/* (stand_ins.md: the stock biped's collision model) */
+			platform_log("h2 bipeds: %s: its collision model not made: the stock one's", biped->name);
+			host->set_root(c, biped->first_tag + _tag_collision, host->root_of(c, kit_collision));
+		}
+		if (!biped_write(&local, biped, kit_biped, collision))
+			return FALSE;
+		if (b == H2_BIPED_SPARTAN)
+			spartan = TRUE;
+	}
+	/* (tests: HALO_H2_BIPED_SHOWCASE="x,y,z,yaw": each biped made placed in
+	the scenario there, side by side, coloured - a still model to look at,
+	where players come and go) */
+	if (getenv("HALO_H2_BIPED_SHOWCASE") && host->scenario_root)
+	{
+		float x, y, z, yaw;
+
+		if (sscanf(getenv("HALO_H2_BIPED_SHOWCASE"), "%f,%f,%f,%f", &x, &y, &z, &yaw) == 4)
+		{
+			long count = 0, slot = 0;
+			unsigned long palette, placements;
+			static unsigned long const colours[4] = { 0xFFC02020UL, 0xFF2040C0UL, 0xFFE0E0E0UL, 0xFF20A040UL };
+			float radians = yaw * 3.14159265f / 180.0f;
+
+			for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
+				count += bipeds->bipeds[b].made;
+			palette = host->block(c, host->scenario_root + offsetof(struct scenario, biped_palette), count, 0x30);
+			placements = host->block(c, host->scenario_root + offsetof(struct scenario, bipeds), 2 * count, 0x78);
+			for (b = 0; b < NUMBER_OF_H2_BIPEDS && !host->failed(c); b++)
+			{
+				int k;
+
+				if (!bipeds->bipeds[b].made)
+					continue;
+				host->reference(c, palette + 0x30 * slot, 'bipd', host->tag_id(c, bipeds->bipeds[b].first_tag + _tag_biped));
+				for (k = 0; k < 2; k++)
+				{
+					unsigned char *o = host->at(c, placements + 0x78 * (2 * slot + k));
+					float side = (float)(2 * slot + k) * 0.9f;
+
+					write16(o, slot);
+					write16(o + 2, -1);
+					writef(o + 8, x - side * sinf(radians));
+					writef(o + 12, y + side * cosf(radians));
+					writef(o + 16, z);
+					writef(o + 0x14, radians);
+					o[0x24] = 0xFF;
+					write32(o + 0x28 + 8, colours[(2 * slot + k) & 3]);      /* change colour C */
+					writef(o + 0x48, 1.0f);
+				}
+				slot++;
+			}
+			platform_log("h2 bipeds: showcase: %ld bipeds placed at %.2f %.2f %.2f facing %.0f", 2 * count, x, y, z, yaw);
+		}
+	}
+	/* the game's multiplayer unit: the Spartan */
+	if (spartan && kit_globals != NONE && !getenv("HALO_H2_STOCK_PLAYER"))
+	{
+		unsigned long globals = host->root_of(c, kit_globals);
+		unsigned long field = globals + offsetof(struct game_globals, multiplayer_information);
+		long count = (long)read32(host->at(c, field));
+		unsigned long information = read32(host->at(c, field + 4));
+
+		if (count > 0 && information >= host->link)
+		{
+			host->reference(c, information - host->link + offsetof(struct game_globals_multiplayer_information, unit), 'bipd',
+				host->tag_id(c, bipeds->bipeds[H2_BIPED_SPARTAN].first_tag + _tag_biped));
+			platform_log("h2 bipeds: the multiplayer unit is Halo 2's Spartan");
+		}
+	}
+	return !host->failed(c);
+}
+
+H2_ALIGN boolean h2_bipeds_report(
+	struct h2_bipeds const *bipeds,
+	short biped,
+	struct h2_biped_report *report)
+{
+	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !bipeds->bipeds[biped].made)
+		return FALSE;
+	*report = bipeds->bipeds[biped].report;
+	return TRUE;
+}

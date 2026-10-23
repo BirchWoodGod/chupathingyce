@@ -185,6 +185,7 @@ symbols in this file:
 #include "game/game.h"
 #undef limit2d
 #include "game/player_control.h"
+#include "units/dual_wield.h"
 #include "game/player_control_runtime.h"
 #include "players.h"
 #include "player_queues_new.h"
@@ -1640,10 +1641,32 @@ static void get_local_player_input_blob(
 					input->unit_control_flags,
 					_unit_control_use_equipment_bit,
 					effective_buttons[_button_melee_attack]);
-				SET_FLAG(
-					input->player_control_flags,
-					_player_control_rotate_weapons_bit,
-					effective_buttons[_button_switch_weapon] == TRUE);
+				/* port: Halo 2's dual wielding (units/dual_wield.h): held
+				over a weapon the left hand can take, the switch button
+				takes it; pressed while two are held, it drops the left one
+				and switches on */
+				{
+					extern boolean network_game_distributed_client(void);
+					boolean rotate, pick_up;
+
+					dual_wield_switch_button(player_index, local_player_index,
+						effective_buttons[_button_switch_weapon], constants->minimum_weapon_swap_ticks,
+						&rotate, &pick_up);
+					/* (taken where pickups are decided - the host -, the
+					action's dual wield bit carrying it there; dropped
+					there as the switch goes on, dual_wield_unit_update) */
+					if (pick_up)
+						SET_FLAG(input->unit_control_flags, _unit_control_dual_wield_bit, TRUE);
+					if (rotate && player->unit_index != NONE && dual_wield_left_weapon(player->unit_index) != NONE &&
+						!network_game_distributed_client())
+					{
+						dual_wield_drop_left(player->unit_index);
+					}
+					SET_FLAG(
+						input->player_control_flags,
+						_player_control_rotate_weapons_bit,
+						rotate);
+				}
 				SET_FLAG(
 					input->player_control_flags,
 					_player_control_rotate_grenades_bit,

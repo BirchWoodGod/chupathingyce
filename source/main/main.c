@@ -392,6 +392,7 @@ void platform_log(const char *format, ...);
 #include "camera/director.h"
 #include "camera/observer.h"
 #include "objects/objects.h"
+#include "devices/devices.h" /* port: @where logs the devices */
 #ifdef HALO_LINUX
 /* (@seat) */
 #include "units/units.h"
@@ -4472,7 +4473,12 @@ bringto) as the Vita's Play page does (main_request_host_command),
 "@sound tag [n]" plays that sound tag (the nth so named) as
 sound_impulse_start does with no object, and "@weapon P name" takes
 player P's weapons and gives it one of the first weapon tag with name in
-its name. In a desktop test build "@mouse dx dy" and "@key name" push a
+its name ("@front P Q distance [side [height]]" stands player Q's unit in
+front of player P's, facing it, "@orbit P distance yaw pitch" puts the debug
+camera on player P's unit, "@anim P name [frame]" plays an animation of its
+graph on player P's unit and "@marker P name" logs where one of its markers
+is: the player models' tests). In a desktop test
+build "@mouse dx dy" and "@key name" push a
 motion of the mouse or a key's press into SDL's queue, as the real ones
 arrive (sdl_platform.c; "@aim angles" logs the facing). Each runs once,
 at the first frame whose game time has reached its tick. */
@@ -4716,11 +4722,19 @@ static void main_test_commands_update(
 			struct object_iterator iterator;
 			struct object_datum *object;
 
-			object_iterator_new(&iterator, _object_mask_vehicle | _object_mask_scenery, 0);
+			object_iterator_new(&iterator, _object_mask_vehicle | _object_mask_scenery | _object_mask_device, 0);
 			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
 				platform_log("where %lx %s at %.2f %.2f %.2f", (unsigned long)iterator.index,
 					tag_get_name(object->definition_index), object->object.position.x, object->object.position.y,
 					object->object.position.z);
+				/* (a device: its position and power, the Halo 2 machines' tests) */
+				if (TEST_FLAG(_object_mask_device, object->object.type))
+					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d", (unsigned long)iterator.index,
+						device_get_position(iterator.index), device_get_power(iterator.index),
+						TEST_FLAG(object_header_get(iterator.index)->flags, _object_header_active_bit) ? "active" : "inactive",
+						(int)object_header_get(iterator.index)->cluster_index);
+			}
 		}
 		/* (@seat: each player's unit's vehicle and seat, or on foot, in
 		the log: run_seat_race_test.sh sees its unit get in and out) */
@@ -4875,6 +4889,157 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@orbit P distance yaw pitch": the debug camera on player P's
+		unit (a bot's: the local player's own is not drawn while its view
+		is first person), distance away at yaw degrees from the way it faces
+		(0 in front of it) and pitch degrees up, aimed at its middle - the
+		player models' tests (port/linux/game/h2_biped.c) */
+		else if (!strncmp(commands[index].command, "@orbit ", 7))
+		{
+			long player_absolute_index = NONE;
+			float distance, yaw, pitch;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			if (sscanf(commands[index].command + 7, "%ld %f %f %f", &player_absolute_index, &distance, &yaw, &pitch) == 4)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+						player->unit_index != NONE)
+					{
+						struct object_datum *object = object_get(player->unit_index);
+						real_point3d center = object->object.bounding_sphere_center;
+						real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+						real up = DEGREES_TO_RADIANS(pitch);
+						char text[160];
+
+						snprintf(text, sizeof(text), "%f %f %f %f %f",
+							center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+							center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+						platform_log("orbit: player %ld (%s) at %.2f %.2f %.2f (centre %.2f %.2f %.2f) facing %.0f: camera %s",
+							player_absolute_index, player->local_player_index != NONE ? "local" : "not local",
+							object->object.position.x, object->object.position.y, object->object.position.z, center.x, center.y,
+							center.z, RADIANS_TO_DEGREES(facing) - yaw, text);
+						main_test_camera(text);
+					}
+				}
+			}
+		}
+		/* "@front P Q distance [side [height]]": player Q's unit stands
+		distance in front of player P's (side to its left, height above),
+		turned to face it - a model to look at in P's own view (the player
+		models' tests) */
+		else if (!strncmp(commands[index].command, "@front ", 7))
+		{
+			long viewer = NONE, subject = NONE;
+			float distance, side = 0.0f, height = 0.0f;
+			struct data_iterator iterator;
+			struct player_datum *player;
+			long viewer_unit = NONE, subject_unit = NONE;
+
+			if (sscanf(commands[index].command + 7, "%ld %ld %f %f %f", &viewer, &subject, &distance, &side, &height) >= 3)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == viewer)
+						viewer_unit = player->unit_index;
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == subject)
+						subject_unit = player->unit_index;
+				}
+				if (viewer_unit != NONE && subject_unit != NONE)
+				{
+					struct object_datum *object = object_get(viewer_unit);
+					real_point3d position = object->object.position;
+					real_vector3d forward = object->object.forward, facing;
+
+					position.x += distance * forward.i - side * forward.j;
+					position.y += distance * forward.j + side * forward.i;
+					position.z += height;
+					facing.i = -forward.i;
+					facing.j = -forward.j;
+					facing.k = 0.0f;
+					normalize3d(&facing);
+					object_set_position(subject_unit, &position, &facing, NULL);
+				}
+			}
+		}
+		/* "@anim P name [frame]": player P's unit plays its own graph's
+		animation of that name (as custom_animation does; at that frame,
+		held, given one) - the player models' tests */
+		else if (!strncmp(commands[index].command, "@anim ", 6))
+		{
+			long player_absolute_index = NONE;
+			char name[64];
+			int frame = -1;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			if (sscanf(commands[index].command + 6, "%ld %63s %d", &player_absolute_index, name, &frame) >= 2)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+						player->unit_index != NONE)
+					{
+						struct object_datum *object = object_get(player->unit_index);
+						long graph = object_definition_get(object->definition_index)->object.animation_graph.index;
+						boolean played = frame >= 0 ?
+							unit_custom_animation_at_frame(player->unit_index, graph, name, FALSE, (short)frame) :
+							unit_start_user_animation(player->unit_index, graph, name, FALSE);
+
+						platform_log("anim: player %ld plays '%s'%s", player_absolute_index, name, played ? "" : ": not found");
+					}
+				}
+			}
+		}
+		/* "@marker P name": where player P's unit's marker of that name is
+		(its position, forward and up), and its weapon's (the player models'
+		tests) */
+		else if (!strncmp(commands[index].command, "@marker ", 8))
+		{
+			long player_absolute_index = NONE;
+			char name[64];
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			if (sscanf(commands[index].command + 8, "%ld %63[^\n]", &player_absolute_index, name) == 2)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+						player->unit_index != NONE)
+					{
+						struct object_marker marker;
+						struct object_datum *object = object_get(player->unit_index);
+
+						if (object_get_marker_by_name(player->unit_index, name, &marker, 1) > 0)
+						{
+							platform_log("marker: player %ld '%s' node %d at %.3f %.3f %.3f forward %.2f %.2f %.2f up %.2f %.2f %.2f (unit at %.3f %.3f %.3f forward %.2f %.2f %.2f)",
+								player_absolute_index, name, (int)marker.node_index, marker.matrix.position.x, marker.matrix.position.y,
+								marker.matrix.position.z, marker.matrix.forward.i, marker.matrix.forward.j, marker.matrix.forward.k,
+								marker.matrix.up.i, marker.matrix.up.j, marker.matrix.up.k, object->object.position.x, object->object.position.y,
+								object->object.position.z, object->object.forward.i, object->object.forward.j, object->object.forward.k);
+						}
+						else
+							platform_log("marker: player %ld has no '%s'", player_absolute_index, name);
+						if (object->object.first_child_object_index != NONE)
+						{
+							struct object_datum *child = object_get(object->object.first_child_object_index);
+
+							platform_log("marker: its child %s at %.3f %.3f %.3f forward %.2f %.2f %.2f up %.2f %.2f %.2f",
+								tag_name_strip_path(tag_get_name(child->definition_index)), child->object.position.x,
+								child->object.position.y, child->object.position.z, child->object.forward.i, child->object.forward.j,
+								child->object.forward.k, child->object.up.i, child->object.up.j, child->object.up.k);
+						}
+					}
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@kill ", 6))
 		{
 			long player_absolute_index = atol(commands[index].command + 6);
@@ -4950,6 +5115,91 @@ static void main_test_commands_update(
 			}
 			if (definition_index == NONE)
 				platform_log("test command: no weapon named %s", name);
+		}
+		/* "@hurt N name": every vehicle damaged N times by the first damage
+		effect tag whose name has `name` in it (vehicles' damage and death,
+		Halo 2's levels' tests) */
+		else if (!strncmp(commands[index].command, "@hurt ", 6))
+		{
+			extern void hs_damage_object(long damage_effect_index, long object_index);
+			long times = 0, definition_index = NONE, tag_index, hurt = 0;
+			char name[64];
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 6, "%ld %63[^;]", &times, name) == 2)
+			{
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				long k;
+
+				/* (HALO_TEST_HURT_ONLY: the vehicles whose tag names have it) */
+				if (getenv("HALO_TEST_HURT_ONLY") && !strstr(tag_get_name(object->definition_index), getenv("HALO_TEST_HURT_ONLY")))
+					continue;
+
+				for (k = 0; k < times; k++)
+					hs_damage_object(definition_index, iterator.index);
+				platform_log("test command: vehicle %s at %.1f %.1f %.1f facing %.2f %.2f %.2f body %.3f (of %.1f) shield %.3f flags %04x", tag_get_name(object->definition_index),
+					object->object.position.x, object->object.position.y, object->object.position.z,
+					object->object.forward.i, object->object.forward.j, object->object.forward.k,
+					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
+					(unsigned)object->object.damage_flags);
+				hurt++;
+			}
+			platform_log("test command: %ld vehicles hurt %ld times by %s", hurt, times,
+				definition_index != NONE ? tag_get_name(definition_index) : "(none)");
+		}
+		/* "@dual P name": a new weapon of the first weapon tag whose name has
+		`name` in it in player P's left hand (Halo 2's dual wielding,
+		units/dual_wield.h; the weapon in its right hand one that pairs) */
+		else if (!strncmp(commands[index].command, "@dual ", 6))
+		{
+			extern boolean dual_wield_pick_up(long unit_index, long weapon_index);
+			long player_absolute_index = NONE;
+			char name[64];
+			long definition_index = NONE;
+			struct tag_iterator tags;
+			long tag_index;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 6, "%ld %63[^;]", &player_absolute_index, name) == 2)
+			{
+				tag_iterator_new(&tags, 'weap');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			data_iterator_new(&iterator, player_data);
+			while (definition_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+					player->unit_index != NONE)
+				{
+					struct object_placement_data placement;
+					long weapon_index;
+
+					object_placement_data_new(&placement, definition_index, NONE);
+					placement.position = object_get(player->unit_index)->object.position;
+					weapon_index = object_new(&placement);
+					platform_log("test command: player %ld's left hand given %s: %s", player_absolute_index,
+						tag_get_name(definition_index),
+						weapon_index != NONE && dual_wield_pick_up(player->unit_index, weapon_index) ? "held" : "not taken");
+				}
+			}
 		}
 		/* (@host <command>: asked for as the settings panel asks,
 		main_request_host_command: run at the next frame's top) */

@@ -68,6 +68,7 @@ same datum index (identifier and all), so that any message can name one:
 #include "network_anticheat.h"
 #include "network_wire.h"
 #include "forge.h"
+#include "units/dual_wield.h"
 
 #include <math.h>
 
@@ -295,6 +296,8 @@ struct distributed_inventory
 	long unit_index;
 	char grenade_counts[NUMBER_OF_UNIT_GRENADE_TYPES];
 	char current_weapon_index;
+	/* (pad: 1 - Halo 2's dual wielding - the last slot is the unit's left
+	weapon, units/dual_wield.h; a unit carries no more than two) */
 	byte pad;
 	long weapon_indices[MAXIMUM_WEAPONS_PER_UNIT];
 	/* each weapon's magazines */
@@ -1616,6 +1619,23 @@ static void distributed_inventory_from_unit(
 			}
 		}
 	}
+	/* (a left weapon in the last slot, an empty one) */
+	{
+		long left = dual_wield_left_weapon(unit_index);
+		struct weapon_datum *weapon = left != NONE ? weapon_try_and_get(left) : NULL;
+		short last = MAXIMUM_WEAPONS_PER_UNIT - 1, magazine;
+
+		if (weapon && inventory->weapon_indices[last] == NONE)
+		{
+			inventory->pad = 1;
+			inventory->weapon_indices[last] = left;
+			for (magazine = 0; magazine < 2; magazine++)
+			{
+				inventory->rounds_total[last][magazine] = weapon->weapon.magazines[magazine].rounds_total;
+				inventory->rounds_loaded[last][magazine] = weapon->weapon.magazines[magazine].rounds_loaded;
+			}
+		}
+	}
 }
 
 /* the bytes' checksum (FNV-1a) */
@@ -2850,6 +2870,9 @@ static void distributed_client_apply_inventory(
 		long wanted_index = inventory->weapon_indices[weapon_slot];
 		long weapon_index = unit->unit.weapon_object_indices[weapon_slot];
 
+		/* (the last slot the left weapon's: below) */
+		if ((inventory->pad & 1) && weapon_slot == MAXIMUM_WEAPONS_PER_UNIT - 1)
+			continue;
 		if (weapon_index == wanted_index)
 			continue;
 		/* (not here yet: as it is, until it is) */
@@ -2864,6 +2887,32 @@ static void distributed_client_apply_inventory(
 		{
 			distributed_client_release_item(wanted_index, FALSE);
 			unit_network_add_weapon(inventory->unit_index, wanted_index, weapon_slot);
+		}
+	}
+	/* Halo 2's dual wielding: the left weapon the host's (its ammunition
+	with it) */
+	{
+		short last = MAXIMUM_WEAPONS_PER_UNIT - 1;
+		long left = (inventory->pad & 1) ? inventory->weapon_indices[last] : NONE;
+
+		if (left != NONE && (!network_objects_client_has(left) || !object_try_and_get_and_verify_type(left, _object_mask_weapon)))
+			left = dual_wield_left_weapon(inventory->unit_index);
+		else
+		{
+			if (left != NONE)
+				distributed_client_release_item(left, FALSE);
+			dual_wield_network_set(inventory->unit_index, left);
+		}
+		if (left != NONE && left == inventory->weapon_indices[last] && weapon_try_and_get(left) && !own)
+		{
+			struct weapon_datum *weapon = weapon_get(left);
+			short magazine;
+
+			for (magazine = 0; magazine < 2; magazine++)
+			{
+				weapon->weapon.magazines[magazine].rounds_total = MAX(inventory->rounds_total[last][magazine], 0);
+				weapon->weapon.magazines[magazine].rounds_loaded = MAX(inventory->rounds_loaded[last][magazine], 0);
+			}
 		}
 	}
 	/* the weapon in hand: a client's own player chooses its own, unless its
@@ -2886,6 +2935,8 @@ static void distributed_client_apply_inventory(
 		struct weapon_definition *definition;
 		short magazine;
 
+		if ((inventory->pad & 1) && weapon_slot == MAXIMUM_WEAPONS_PER_UNIT - 1)
+			continue;
 		if (!weapon || weapon_index != inventory->weapon_indices[weapon_slot])
 			continue;
 		if (own && own->weapon_indices[weapon_slot] == weapon_index &&

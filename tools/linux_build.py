@@ -136,20 +136,32 @@ TREMOR_SOURCES = ("block.c", "codebook.c", "floor0.c", "floor1.c", "info.c", "ma
                   "res012.c", "sharedbook.c", "synthesis.c", "window.c")
 LIBOGG_DIR = Path("port/third_party/libogg")
 LIBOGG_SOURCES = ("src/framing.c", "src/bitwise.c")
-LIBOGG_INCLUDE = f"-I{LIBOGG_DIR / 'include'}"
+# (and Opus's public header, for port/linux/src/h2_sound_codec.c)
+OPUS_DIR = Path("port/third_party/opus")
+LIBOGG_INCLUDE = f"-I{LIBOGG_DIR / 'include'} -I{OPUS_DIR / 'include'}"
 TLSF_DIR = Path("port/third_party/tlsf")
+# Halo 2 (MCC)'s sound effects (port/linux/src/h2_sound_codec.c): Opus's
+# decoder, the floating-point library in plain C, its files as sources.txt
+# lists them
+OPUS_DEFINES = ("-DOPUS_BUILD", "-DVAR_ARRAYS", "-DHAVE_LRINTF", "-DHAVE_LRINT")
+OPUS_INCLUDES = tuple(f"-I{OPUS_DIR / name}" for name in ("include", "celt", "silk"))
+
+
+def opus_sources() -> List[Path]:
+    """Opus's decoder sources (port/third_party/opus/sources.txt)"""
+    return [OPUS_DIR / line.strip() for line in (OPUS_DIR / "sources.txt").read_text().splitlines() if line.strip()]
 
 
 def ogg_sound_sources(tlsf: bool = True) -> List[Path]:
-    """Tremor's and libogg's sources, and TLSF's unless the build has it
-    already (the Vita's host layer)"""
+    """The sound decoders' sources: Tremor's and libogg's, Opus's, and TLSF's
+    unless the build has it already (the Vita's host layer)"""
     sources = [TREMOR_DIR / name for name in TREMOR_SOURCES] + [LIBOGG_DIR / name for name in LIBOGG_SOURCES]
-    return sources + ([TLSF_DIR / "tlsf.c"] if tlsf else [])
+    return sources + opus_sources() + ([TLSF_DIR / "tlsf.c"] if tlsf else [])
 
 
 def ogg_sound_cflags(abi: str) -> str:
-    """the decoder's flags: its own, with the platform's ABI"""
-    return " ".join([abi, "-std=gnu11", "-O2", LIBOGG_INCLUDE, "-DNDEBUG", "-w"])
+    """the decoders' flags: their own, with the platform's ABI"""
+    return " ".join([abi, "-std=gnu11", "-O2", LIBOGG_INCLUDE, *OPUS_DEFINES, *OPUS_INCLUDES, "-DNDEBUG", "-w"])
 # the self-updater's TLS (port/linux/src/posix_update.c) and the update
 # check's (posix_https.c)
 MBEDTLS_DIR = Path("port/third_party/mbedtls")

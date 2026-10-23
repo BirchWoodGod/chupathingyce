@@ -335,8 +335,12 @@ void render_particles(
 			particle_index = data_next_index(particle_data, particle_index))
 		{
 			struct particle_datum *particle = particle_get(particle_index);
+			/* port: or by its left hand's weapon (Halo 2's dual wielding:
+			first_person_weapon_get_local_index's local player + 8) */
 			boolean owned_by_local_player =
-				particle->local_player_index == local_player_index;
+				particle->local_player_index == local_player_index ||
+				(local_player_index < MAXIMUM_LOCAL_PLAYERS &&
+				particle->local_player_index == local_player_index + 2 * MAXIMUM_LOCAL_PLAYERS);
 
 			if (render_location_visible(&particle->location) &&
 				(!TEST_FLAG(

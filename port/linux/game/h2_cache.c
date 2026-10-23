@@ -1232,3 +1232,60 @@ H2_ALIGN void h2_cache_trim(
 			h2_cache_trim(cache->shared[k]);
 	}
 }
+
+
+
+
+
+
+/* (player models, h2_biped.c) a string id's text: MCC's string table, its
+count, data, size and offsets at the header's +0x30..+0x3C (the low 24 bits
+of an id its index); FALSE and "" if there is none */
+H2_ALIGN boolean h2_cache_string(
+	struct h2_cache *cache,
+	unsigned long id,
+	char *out,
+	long out_size)
+{
+	unsigned long count, data, size, offsets, index = id & 0xFFFFFFUL, at, n;
+	unsigned char const *p;
+
+	if (out_size < 1)
+		return FALSE;
+	out[0] = 0;
+	if (!cache->mcc || !id || id == 0xFFFFFFFFUL)
+		return FALSE;
+	count = read_le32(cache->header_bytes + 0x30);
+	data = read_le32(cache->header_bytes + 0x34);
+	size = read_le32(cache->header_bytes + 0x38);
+	offsets = read_le32(cache->header_bytes + 0x3C);
+	if (index >= count || !(p = mcc_bytes(cache, offsets + 4 * index, 4)))
+		return FALSE;
+	at = read_le32(p);
+	if (at >= size)
+		return FALSE;
+	n = size - at < (unsigned long)out_size - 1 ? size - at : (unsigned long)out_size - 1;
+	if (!(p = mcc_bytes(cache, data + at, n)))
+		return FALSE;
+	memcpy(out, p, n);
+	out[n] = 0;
+	return out[0] != 0;
+}
+
+/* (player models) a tag by its group and name, NONE if the map has none */
+H2_ALIGN long h2_cache_tag_find(
+	struct h2_cache const *cache,
+	unsigned long group_tag,
+	char const *name)
+{
+	long i;
+
+	for (i = 0; i < cache->tag_count; i++)
+	{
+		struct h2_cache_tag tag;
+
+		if (h2_cache_tag_get(cache, i, &tag) && tag.group_tag == group_tag && !strcmp(h2_cache_tag_name(cache, i), name))
+			return i;
+	}
+	return NONE;
+}

@@ -95,12 +95,13 @@ struct queued_multiplayer_sound
 {
 	long sound_index;
 	long delay_ticks;
-};
-
-struct multiplayer_sound_queue
-{
-	long count;
-	struct queued_multiplayer_sound sounds[MAXIMUM_QUEUED_MULTIPLAYER_SOUNDS];
+	/* port: a line of the announcer is queued by its priority, and a
+	waiting one that has waited too long is let go; a line that is not one
+	of the multiplayer information's (Halo 2's betrayal, suicide, ...) is
+	named by its sound tag instead */
+	long tag_index;
+	short priority;
+	long waited_ticks;
 };
 
 struct game_globals_multiplayer_sound_view
@@ -109,7 +110,6 @@ struct game_globals_multiplayer_sound_view
 	struct tag_block multiplayer_information;
 };
 
-typedef char verify_multiplayer_sound_queue_size[sizeof(struct multiplayer_sound_queue) == 0x2C ? 1 : -1];
 typedef char verify_game_globals_multiplayer_information_offset[
 	offsetof(struct game_globals_multiplayer_sound_view, multiplayer_information) == 0x164 ? 1 : -1];
 
@@ -119,9 +119,18 @@ typedef char verify_game_globals_multiplayer_information_offset[
 static void _game_engine_play_multiplayer_sound(
 	long sound_index);
 /* game_engine_queue_multiplayer_sound */
+static void play_queued_sound(
+	struct queued_multiplayer_sound const *queued);
+static void push_queued_priority_sound(
+	long sound_index,
+	long tag_index,
+	long delay_ticks,
+	short priority);
 static void push_queued_sound(
 	long sound_index,
 	long delay_ticks);
+static short multiplayer_sound_priority(
+	long sound_index);
 /* game_engine_get_multiplayer_sound_duration */
 static long get_sound_length_in_ticks(
 	long sound_index);
@@ -171,16 +180,98 @@ static void _game_engine_play_multiplayer_sound(
 	return;
 }
 
+/* port: how much a line matters when several wait (the first of the
+queue is the one playing): the game's end, a win coming, flags and hills, the
+kills in a row, then the names of the games and the rest */
+static short multiplayer_sound_priority(
+	long sound_index)
+{
+	switch (sound_index)
+	{
+	case _multiplayer_sound_game_over:
+		return 100;
+	case _multiplayer_sound_one_minute_to_win:
+	case _multiplayer_sound_30_seconds_to_win:
+	case _multiplayer_sound_red_team_minute_to_win:
+	case _multiplayer_sound_red_team_30_seconds_to_win:
+	case _multiplayer_sound_blue_team_minute_to_win:
+	case _multiplayer_sound_blue_team_30_seconds_to_win:
+		return 80;
+	case _multiplayer_sound_blue_team_has_the_flag:
+	case _multiplayer_sound_blue_team_flag_returned:
+	case _multiplayer_sound_blue_team_score:
+	case _multiplayer_sound_red_team_has_the_flag:
+	case _multiplayer_sound_red_team_flag_returned:
+	case _multiplayer_sound_red_team_score:
+		return 60;
+	case _multiplayer_sound_hill_contested:
+	case _multiplayer_sound_hill_controlled:
+	case _multiplayer_sound_hill_occupied:
+		return 50;
+	case _multiplayer_sound_double_kill:
+	case _multiplayer_sound_triple_kill:
+	case _multiplayer_sound_killtacular:
+	case _multiplayer_sound_running_riot:
+	case _multiplayer_sound_killing_spree:
+		return 40;
+	case _multiplayer_sound_play_ball:
+		return 30;
+	}
+
+	return 20;
+}
+
 static void push_queued_sound(
 	long sound_index,
 	long delay_ticks)
 {
-	if (mp_sound_queue_count < MAXIMUM_QUEUED_MULTIPLAYER_SOUNDS)
+	push_queued_priority_sound(sound_index, NONE, delay_ticks, multiplayer_sound_priority(sound_index));
+
+	return;
+}
+
+/* port: queued after the lines of its priority or more and before the
+lower ones; the queue full, the lowest priority waiting goes if the new line
+is above it, else the new one does */
+static void push_queued_priority_sound(
+	long sound_index,
+	long tag_index,
+	long delay_ticks,
+	short priority)
+{
+	long position = mp_sound_queue_count;
+
+	while (position > 1 && mp_sound_queue[position - 1].priority < priority)
+		position--;
+	if (mp_sound_queue_count >= MAXIMUM_QUEUED_MULTIPLAYER_SOUNDS)
 	{
-		mp_sound_queue[mp_sound_queue_count].sound_index = sound_index;
-		mp_sound_queue[mp_sound_queue_count].delay_ticks = delay_ticks;
-		mp_sound_queue_count++;
+		if (position >= mp_sound_queue_count)
+			return;
+		mp_sound_queue_count--;
 	}
+	{
+		long i;
+
+		for (i = mp_sound_queue_count; i > position; i--)
+			mp_sound_queue[i] = mp_sound_queue[i - 1];
+	}
+	mp_sound_queue[position].sound_index = sound_index;
+	mp_sound_queue[position].tag_index = tag_index;
+	mp_sound_queue[position].delay_ticks = delay_ticks;
+	mp_sound_queue[position].priority = priority;
+	mp_sound_queue[position].waited_ticks = 0;
+	mp_sound_queue_count++;
+
+	return;
+}
+
+static void play_queued_sound(
+	struct queued_multiplayer_sound const *queued)
+{
+	if (queued->tag_index != NONE)
+		unspatialized_impulse_sound_new(queued->tag_index, 1.0f);
+	else
+		_game_engine_play_multiplayer_sound(queued->sound_index);
 
 	return;
 }
@@ -190,13 +281,26 @@ void game_engine_update_multiplayer_sound(
 {
 	long i;
 
+	/* port: a line that has waited 8 seconds is let go unless it is one that must be heard */
+	for (i = 1; i < mp_sound_queue_count; i++)
+	{
+		if (++mp_sound_queue[i].waited_ticks > 8 * TICKS_PER_SECOND && mp_sound_queue[i].priority < 60)
+		{
+			long j;
+
+			for (j = i + 1; j < mp_sound_queue_count; j++)
+				mp_sound_queue[j - 1] = mp_sound_queue[j];
+			mp_sound_queue_count--;
+			i--;
+		}
+	}
 	if (mp_sound_queue_count && --mp_sound_queue[0].delay_ticks == 0)
 	{
 		for (i = 1; i < mp_sound_queue_count; i++)
 			mp_sound_queue[i - 1] = mp_sound_queue[i];
 
 		if (--mp_sound_queue_count)
-			_game_engine_play_multiplayer_sound(mp_sound_queue[0].sound_index);
+			play_queued_sound(&mp_sound_queue[0]);
 	}
 
 	return;
@@ -237,10 +341,12 @@ void game_engine_play_multiplayer_sound(
 {
 	if (sound_is_queueable[sound_index])
 	{
+		long before = mp_sound_queue_count;
+
 		push_queued_sound(
 			sound_index,
 			get_sound_length_in_ticks(sound_index) + 5);
-		if (mp_sound_queue_count == 1)
+		if (before == 0 && mp_sound_queue_count == 1)
 			_game_engine_play_multiplayer_sound(sound_index);
 	}
 	else
@@ -250,6 +356,42 @@ void game_engine_play_multiplayer_sound(
 
 	return;
 }
+
+#ifdef HALO_LINUX
+/* port: a line of Halo 2's announcer that this engine's multiplayer
+information has no sound for (betrayal, suicide, the lead changing, sudden
+death...), queued with the rest by its priority: `h2_name` as the Halo 2 maps
+name it (port/linux/game/h2_sound.h); nothing if the level has not the sound */
+void game_engine_play_h2_announcement(
+	char const *h2_name)
+{
+	extern long h2_sound_vessel(char const *h2_name);
+	long tag_index = h2_sound_vessel(h2_name);
+	short priority = 35;
+	long ticks;
+
+	if (tag_index == NONE)
+		return;
+	if (strstr(h2_name, "game_over"))
+		priority = 100;
+	else if (strstr(h2_name, "sudden_death") || strstr(h2_name, "round_over"))
+		priority = 90;
+	else if (strstr(h2_name, "betray") || strstr(h2_name, "suicide"))
+		priority = 45;
+	else if (strstr(h2_name, "team_change"))
+		priority = 20;
+	ticks = (long)(sound_definition_get(tag_index)->longest_permutation_length * TICKS_PER_SECOND) / 1000 + 5;
+	{
+		long before = mp_sound_queue_count;
+
+		push_queued_priority_sound(NONE, tag_index, ticks, priority);
+		if (before == 0 && mp_sound_queue_count == 1)
+			unspatialized_impulse_sound_new(tag_index, 1.0f);
+	}
+
+	return;
+}
+#endif
 
 void game_engine_intialize_queued_sounds(
 	void)

@@ -62,6 +62,7 @@ is left out: its maps have no tag cache to spare for a pack (Forge design,
 #include "scene_pack_ce.h"
 #include "scene_packs.h"
 #include "player_models.h"
+#include "h2_player_models.h"
 #include "../src/posix.h"
 
 #include <stdio.h>
@@ -648,6 +649,8 @@ long player_models_unit(
 {
 	struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
 
+	/* (a Halo 2 level's: Halo 2's Spartan or Elite - h2_player_models.c) */
+	unit_definition_index = h2_player_models_unit(player_index, unit_definition_index);
 	if (player_models.unit_tag_index == NONE || !player || player->local_player_index != 0 ||
 		game_connection() != _game_connection_local || !scene_packs_owner(player_models.unit_tag_index))
 	{
@@ -695,6 +698,7 @@ void player_models_update(
 {
 	int request = player_models.panel_request;
 
+	h2_player_models_update();
 	if (!player_models.scanned)
 	{
 		player_models_scan(FALSE);
@@ -714,6 +718,11 @@ boolean player_models_command(
 	int index = 0;
 
 	word[0] = 0;
+	/* ("models h2 ...": Halo 2's player models - h2_player_models.c) */
+	while (*arguments == ' ' || *arguments == '\t')
+		arguments++;
+	if (!strncmp(arguments, "h2 ", 3))
+		return h2_player_models_command(arguments + 3);
 	if (sscanf(arguments, "%15s %d", word, &index) < 1)
 		return FALSE;
 	if (!strcmp(word, "scan"))
