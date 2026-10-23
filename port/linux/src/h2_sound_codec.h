@@ -5,9 +5,9 @@ Halo 2 (MCC)'s sound effects made Xbox ADPCM, the format the game's sound
 cache, its channels and the mixer play (h2_sound_codec.c): the chunks of a
 sound permutation in sounds_neutral.dat - Opus packets (libopus, BSD
 3-Clause: port/third_party/opus) or the original Xbox ADPCM - decoded,
-mixed to mono, taken to the rate asked for with a windowed-sinc converter
-and encoded (xbox_adpcm_encoder.h). A mono Xbox ADPCM stream already at the
-rate asked for is copied as it is.
+mixed to mono (or kept stereo), taken to the rate asked for with a
+windowed-sinc converter and encoded (xbox_adpcm_encoder.h). An Xbox ADPCM
+stream already at the channels and rate asked for is copied as it is.
 */
 
 #ifndef __HALO_LINUX_H2_SOUND_CODEC_H
