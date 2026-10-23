@@ -47,6 +47,10 @@ enum
 	first-person model has its own arms, which its first-person animations
 	move: the globals' hands are not drawn with it */
 	_weapon_first_person_model_has_hands_bit = 30,
+	/* port: (Halo 2's sword) its melee lunges at an enemy in range
+	(port_lunge_range, port_lunge_angle) and its primary trigger melees
+	(units/bipeds.c) */
+	_weapon_melee_lunges_bit = 29,
 };
 
 enum
@@ -239,7 +243,11 @@ struct _weapon_definition
 	struct tag_block unused_block;
 	real active_camo_ding;
 	real active_camo_regrowth_rate;
-	long unused4[3];
+	/* port: (_weapon_melee_lunges_bit) how far an enemy a melee lunges at
+	may be, and how far off the aim (radians) - in what were unused words */
+	real port_lunge_range;
+	real port_lunge_angle;
+	long unused4[1];
 	short unused5;
 	short weapon_type;
 	struct tag_block predicted_resources;
