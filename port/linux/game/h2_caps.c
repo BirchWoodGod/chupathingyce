@@ -81,7 +81,7 @@ int h2_caps_level_lifted(void const *header)
 {
 	unsigned char const *b = header;
 
-	/* (h2_level.c's file: 'h2lv' at 0x700, its tier at 0x710) */
-	return H2_CAPS_PC_BUILD && b && read32_le(b + 0x700) == 0x68326C76UL && read32_le(b + 0x710) != 0 &&
-		read32_le(b + 0x710) == h2_caps_level_word();
+	/* (h2_level.c's file: 'h2lv' at 0x700, its tier at 0x71C) */
+	return H2_CAPS_PC_BUILD && b && read32_le(b + 0x700) == 0x68326C76UL && read32_le(b + 0x71C) != 0 &&
+		read32_le(b + 0x71C) == h2_caps_level_word();
 }
