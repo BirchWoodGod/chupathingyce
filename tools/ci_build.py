@@ -108,6 +108,9 @@ def main() -> int:
     # in every build, whose BSD licenses ask the same
     shutil.copy2(ROOT / "port/third_party/tremor/COPYING", dist / "tremor-COPYING.txt")
     shutil.copy2(ROOT / "port/third_party/libogg/COPYING", dist / "libogg-COPYING.txt")
+    # Halo 2 (MCC)'s Opus sound effects (port/third_party/opus), in every
+    # build, whose BSD license asks the same
+    shutil.copy2(ROOT / "port/third_party/opus/COPYING", dist / "opus-COPYING.txt")
     return 0
 
 

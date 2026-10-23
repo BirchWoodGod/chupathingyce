@@ -142,6 +142,8 @@ as silence.
 #include "cache_file_formats.h"
 #include "../src/ogg_sound.h"
 #include "../src/xbox_adpcm_encoder.h"
+#include "../src/h2_sound_codec.h"
+#include "h2_sound.h"
 #include "../src/port_config.h"
 
 #include <pthread.h>
@@ -218,6 +220,9 @@ enum
 	/* the sound cache file (the description above): its header, its
 	entries, and the most entries */
 	SOUND_CACHE_FILE_VERSION = 1,
+	/* a Halo 2 sound cache file's converter (h2_sound_codec.c): another
+	version's entries are made again */
+	H2_SOUND_TRANSCODER_VERSION = 0x48320001,
 	SOUND_CACHE_FILE_HEADER_BYTES = 128,
 	SOUND_CACHE_FILE_ENTRY_BYTES = 32,
 	SOUND_CACHE_MAXIMUM_ENTRIES = 16384,
@@ -267,7 +272,10 @@ enum transcoding
 	_transcoding_pcm,
 	/* (a 44 kHz mono sound's, made 22 kHz: CUSTOM_EDITION_PERMUTATION_*_HALVED) */
 	_transcoding_pcm_halved,
-	_transcoding_adpcm_halved
+	_transcoding_adpcm_halved,
+	/* (a Halo 2 sound's permutation: its chunks in sounds_neutral.dat, h2_sound.c,
+	Opus or Xbox ADPCM made mono 22 kHz Xbox ADPCM) */
+	_transcoding_h2
 };
 
 struct waiting_sound
@@ -296,6 +304,8 @@ struct waiting_sound
 	long link_index;
 	long link_count;
 	boolean stream_link;
+	/* a Halo 2 permutation's dat (h2_sound.c) */
+	uint32_t h2_dat;
 };
 
 /* a permutation's entry in the sound cache file (the description above) */
@@ -316,6 +326,8 @@ struct sound_cache_entry
 	did not decode (not tried again) */
 	struct sound_permutation const *permutation;
 	boolean failed;
+	/* how the background makes it (Ogg Vorbis, or a Halo 2 one) */
+	enum transcoding transcoding;
 };
 
 enum sound_cache_state
@@ -509,6 +521,8 @@ ADPCM here */
 static enum transcoding permutation_transcoding(
 	struct sound_permutation const *permutation)
 {
+	if (h2_sound_permutation_is_h2(permutation))
+		return _transcoding_h2;
 	if (!custom_edition_cache_tags_loaded())
 		return _transcoding_none;
 	if (permutation->compression == SOUND_PERMUTATION_COMPRESSION_OGG_VORBIS)
@@ -689,6 +703,20 @@ before the stream's end did not read it all); FALSE when it cannot be */
 static boolean stream_crc_finish(struct decoding *decoding)
 {
 	struct waiting_sound const *sound = decoding->sound;
+
+	if (sound->transcoding == _transcoding_h2)
+	{
+		/* (a Halo 2 permutation's stream: its chunks in the dat, all of them read) */
+		unsigned long crc;
+
+		if (decoding->source_crc_bytes >= sound->file_bytes)
+			return TRUE;
+		if (!decoding_continues(decoding) || !h2_sound_source_crc(sound->h2_dat, sound->file_offset, sound->file_bytes, &crc))
+			return FALSE;
+		decoding->source_crc = (uint32_t)crc;
+		decoding->source_crc_bytes = sound->file_bytes;
+		return TRUE;
+	}
 
 	while (decoding->source_crc_bytes < sound->file_bytes)
 	{
@@ -1004,13 +1032,17 @@ static long entry_find(struct waiting_sound const *sound)
 	long low = 0;
 	long high = custom_edition_sounds_globals.entry_count;
 
-	if (!custom_edition_sounds_globals.entries || sound->transcoding != _transcoding_ogg_vorbis)
+	if (!custom_edition_sounds_globals.entries ||
+		(sound->transcoding != _transcoding_ogg_vorbis && sound->transcoding != _transcoding_h2))
+	{
 		return NONE;
+	}
 	while (low < high)
 	{
 		long middle = low + (high - low) / 2;
 		int order = entry_compare((uint32_t)sound->file_offset, sound->file_bytes, sound->destination_bytes,
-			(uint32_t)sound->channels | (uint32_t)sound->rate << 8, &custom_edition_sounds_globals.entries[middle]);
+			(uint32_t)sound->channels | (uint32_t)sound->rate << 8 | sound->h2_dat << 24,
+			&custom_edition_sounds_globals.entries[middle]);
 
 		if (!order)
 			return middle;
@@ -1056,6 +1088,7 @@ static void sound_decode_report(
 
 	boolean pcm = sound->transcoding == _transcoding_pcm || sound->transcoding == _transcoding_pcm_halved;
 	boolean adpcm = sound->transcoding == _transcoding_adpcm_halved;
+	boolean h2 = sound->transcoding == _transcoding_h2;
 
 	if (trace_enabled())
 	{
@@ -1075,7 +1108,7 @@ static void sound_decode_report(
 		}
 		platform_log("%s sound%s: %.32s of %s: %s, %lu frames %d ch %ld Hz%s (+%lu silent%s), rms %.0f peak %d, "
 			"%.2f ms, %lu KB working, adpcm %lu bytes at %p%s",
-			pcm ? "pcm" : adpcm ? "adpcm" : "ogg", background ? " (background)" : "", sound->permutation->name,
+			h2 ? "h2" : pcm ? "pcm" : adpcm ? "adpcm" : "ogg", background ? " (background)" : "", sound->permutation->name,
 			tag_get_name((long)sound->permutation->unknown3),
 			ogg_sound_status_describe(result->status), (unsigned long)result->frames_decoded,
 			result->stream_channels, result->stream_rate, result->halved ? " halved" : "",
@@ -1094,7 +1127,7 @@ static void sound_decode_report(
 			failure_reported[index] = TRUE;
 			/* (platform_log: error() is the game thread's) */
 			platform_log("custom edition: %s sound of %s (%.32s) does not decode: %s; it is silent",
-				pcm ? "a 16-bit PCM" : adpcm ? "a 44 kHz Xbox ADPCM" : "an Ogg Vorbis", tag_get_name((long)sound->permutation->unknown3),
+				h2 ? "a Halo 2" : pcm ? "a 16-bit PCM" : adpcm ? "a 44 kHz Xbox ADPCM" : "an Ogg Vorbis", tag_get_name((long)sound->permutation->unknown3),
 				sound->permutation->name, ogg_sound_status_describe(result->status));
 		}
 	}
@@ -1387,6 +1420,96 @@ static byte *stream_decoder(struct waiting_sound const *sound)
 	return custom_edition_sounds_globals.stream_working[chosen];
 }
 
+/* (the codec's reads of the dat) stops once the decoding is not to go on */
+static int h2_codec_read(void *context, uint32_t offset, uint32_t size, void *buffer)
+{
+	struct decoding *decoding = (struct decoding *)context;
+
+	decode_slowdown_pace();
+	if (!decoding_continues(decoding))
+	{
+		decoding->interrupted = TRUE;
+		return 0;
+	}
+	return h2_sound_read(decoding->sound->h2_dat, offset, size, buffer);
+}
+
+/* a Halo 2 permutation made mono Xbox ADPCM (h2_sound_codec.c), into its
+block and the sound cache file as an Ogg Vorbis one is: read from the file
+when the entry holds it, else made (an Xbox ADPCM stream at the right format
+is copied from the dat as it lies, and kept in no file) */
+static void h2_decode(struct decoding *decoding)
+{
+	struct waiting_sound *sound = decoding->sound;
+	struct h2_sound_codec_stream stream;
+	struct h2_sound_codec_result made;
+	struct ogg_sound_result result;
+	unsigned long long started = vita_host_time_us();
+	unsigned long long took;
+	unsigned long work_bytes = 0;
+	void *work = h2_sound_work(&work_bytes);
+	enum h2_sound_codec_status status = _h2_sound_codec_bad_arguments;
+	boolean copy = FALSE;
+	boolean have_stream = sound->permutation && h2_sound_stream(sound->permutation, &stream);
+
+	if (have_stream)
+		copy = h2_sound_codec_is_copy(stream.kind, stream.channels, stream.rate, sound->rate);
+	if (!copy && !decoding->background && sound_read_cached(decoding))
+		return;
+	decoding->source_crc = 0;
+	decoding->source_crc_bytes = 0;
+	decoding->writing = !copy && decoding_writes(sound);
+	decoding->data_offset = custom_edition_sounds_globals.data_end;
+	decoding->adpcm_crc = 0;
+	memset(&made, 0, sizeof(made));
+	if (have_stream && work)
+	{
+		status = h2_sound_codec_transcode(&stream, h2_codec_read, decoding, work, work_bytes, sound->rate, staging,
+			sizeof(staging), sound->destination_bytes, decoding_sink, decoding, &made);
+	}
+	else
+	{
+		/* (no stream or working memory: the block is silence) */
+		struct xbox_adpcm_encoder encoder;
+
+		decoding->writing = FALSE;
+		xbox_adpcm_encoder_begin_sink(&encoder, staging, sizeof(staging), sound->destination_bytes, sound->channels,
+			decoding_sink, decoding);
+		xbox_adpcm_encoder_finish(&encoder);
+		status = _h2_sound_codec_unsupported;
+	}
+	took = vita_host_time_us() - started;
+	memset(&result, 0, sizeof(result));
+	result.status = status == _h2_sound_codec_ok ? _ogg_sound_ok :
+		status == _h2_sound_codec_read_failed ? _ogg_sound_read_failed :
+		status == _h2_sound_codec_unsupported ? _ogg_sound_unsupported_format :
+		status == _h2_sound_codec_bad_arguments ? _ogg_sound_bad_arguments : _ogg_sound_not_vorbis;
+	result.stream_channels = have_stream ? stream.channels : 0;
+	result.stream_rate = have_stream ? stream.rate : 0;
+	result.frames_decoded = made.frames_decoded;
+	result.frames_padded = made.frames_padded;
+	result.stopped = made.stopped;
+	result.sum_of_squares = made.sum_of_squares;
+	result.peak = made.peak;
+	if (decoding->background)
+	{
+		custom_edition_sounds_globals.background_count++;
+		custom_edition_sounds_globals.background_microseconds += took;
+	}
+	else
+	{
+		custom_edition_sounds_globals.decoded_count++;
+		custom_edition_sounds_globals.decoded_microseconds += took;
+	}
+	if (status == _h2_sound_codec_ok && !made.stopped && !decoding->interrupted && !copy)
+		decoding_keep(decoding);
+	else if (status != _h2_sound_codec_ok && !made.stopped && !decoding->interrupted && sound->entry != NONE &&
+		!custom_edition_sounds_globals.stopping)
+		custom_edition_sounds_globals.entries[sound->entry].failed = TRUE;
+	if (!decoding->background || (status == _h2_sound_codec_ok && !decoding->interrupted))
+		sound_decode_report(sound, &result, took, decoding);
+}
+
 /* an Ogg Vorbis permutation made Xbox ADPCM, into its block (while it is
 the decoding's) and into the sound cache file when its entry is empty: read
 from the file when the entry holds it, else decoded */
@@ -1402,6 +1525,11 @@ static void sound_decode(struct decoding *decoding)
 		custom_edition_sounds_globals.link_decoded_count++;
 	/* (HALO_OGG_DECODE_SLOWDOWN: the time from here to the first piece) */
 	decode_slowdown_piece_started = started;
+	if (sound->transcoding == _transcoding_h2)
+	{
+		h2_decode(decoding);
+		return;
+	}
 	if (sound->transcoding != _transcoding_ogg_vorbis)
 	{
 		pcm_encode(decoding);
@@ -1535,12 +1663,13 @@ static boolean background_next(struct waiting_sound *sound)
 			continue;
 		}
 		memset(sound, 0, sizeof(*sound));
-		sound->transcoding = _transcoding_ogg_vorbis;
+		sound->transcoding = entry->transcoding;
 		sound->file_offset = entry->source_offset;
 		sound->file_bytes = entry->source_bytes;
 		sound->destination_bytes = entry->adpcm_bytes;
 		sound->channels = (int)(entry->format & 0xFF);
-		sound->rate = (long)(entry->format >> 8);
+		sound->rate = (long)(entry->format >> 8 & 0xFFFF);
+		sound->h2_dat = entry->format >> 24;
 		sound->entry = index;
 		sound->permutation = entry->permutation;
 		/* (the file full: no more) */
@@ -1801,6 +1930,7 @@ static void sound_cache_map_loaded(
 							(uint32_t)(definition->sample_rate == 1 ? 44100 : 22050) << 8;
 						entries[count].data_offset = 0;
 						entries[count].failed = FALSE;
+						entries[count].transcoding = _transcoding_ogg_vorbis;
 						entries[count].permutation = permutation;
 					}
 					count++;
@@ -1882,6 +2012,104 @@ static void sound_cache_map_loaded(
 		custom_edition_sounds_globals.cache_state = _sound_cache_failed;
 	pthread_mutex_unlock(&custom_edition_sounds_globals.lock);
 	return;
+}
+
+/* a Halo 2 level's streams (h2_sound.c) listed for its sound cache file,
+and the file opened on the decoding thread: the streams that are made, not
+copied as they lie in the dat, in the order of their dat offsets */
+void custom_edition_sounds_h2_loaded(void)
+{
+	char stem[CUSTOM_EDITION_SOUND_CACHE_NAME_BYTES];
+	unsigned long map_bytes, map_crc, dat_bytes;
+	long total = h2_sound_source_count();
+	long count = 0;
+	long index;
+	unsigned long table_bytes;
+	byte *memory;
+	uint32_t list_crc = 0;
+	byte version[4];
+	struct h2_sound_source_info info;
+
+	if (!setting_get("HALO_SOUND_CACHE", 1) || !config_boolean("audio.enabled") ||
+		!h2_sound_cache_source(stem, sizeof(stem), &map_bytes, &map_crc, &dat_bytes))
+	{
+		return;
+	}
+	for (index = 0; index < total; index++)
+	{
+		if (h2_sound_source_get(index, &info) && !info.copied && info.permutation)
+			count++;
+	}
+	if (!count || count > SOUND_CACHE_MAXIMUM_ENTRIES)
+		return;
+	table_bytes = (unsigned long)count * (sizeof(struct sound_cache_entry) + sizeof(uint16_t));
+	pthread_mutex_lock(&custom_edition_sounds_globals.lock);
+	memory = custom_edition_sounds_globals.memory ? NULL : (byte *)halo_custom_edition_memory_alloc(table_bytes);
+	if (memory)
+	{
+		memset(memory, 0, table_bytes);
+		custom_edition_sounds_globals.memory = memory;
+		custom_edition_sounds_globals.entries = (struct sound_cache_entry *)memory;
+		custom_edition_sounds_globals.background_order = (uint16_t *)(custom_edition_sounds_globals.entries + count);
+		custom_edition_sounds_globals.entry_count = count;
+	}
+	pthread_mutex_unlock(&custom_edition_sounds_globals.lock);
+	if (!memory)
+		return;
+	/* (the converter's version first: another makes another list) */
+	write_u32_le(version, H2_SOUND_TRANSCODER_VERSION);
+	list_crc = cache_file_crc32_update(0, version, sizeof(version));
+	for (index = 0, count = 0; index < total; index++)
+	{
+		struct sound_cache_entry *entry = &custom_edition_sounds_globals.entries[count];
+		byte bytes[16];
+
+		if (!h2_sound_source_get(index, &info) || info.copied || !info.permutation)
+			continue;
+		entry->source_offset = (uint32_t)info.dat_offset;
+		entry->source_bytes = (uint32_t)info.raw_bytes;
+		entry->adpcm_bytes = (uint32_t)info.adpcm_bytes;
+		entry->format = 1U | (uint32_t)H2_SOUND_OUTPUT_RATE << 8 | (uint32_t)info.dat << 24;
+		entry->data_offset = 0;
+		entry->failed = FALSE;
+		entry->permutation = info.permutation;
+		entry->transcoding = _transcoding_h2;
+		write_u32_le(bytes, entry->source_offset);
+		write_u32_le(bytes + 4, entry->source_bytes);
+		write_u32_le(bytes + 8, entry->adpcm_bytes);
+		write_u32_le(bytes + 12, entry->format);
+		list_crc = cache_file_crc32_update(list_crc, bytes, sizeof(bytes));
+		custom_edition_sounds_globals.background_order[count] = (uint16_t)count;
+		count++;
+	}
+	pthread_mutex_lock(&custom_edition_sounds_globals.lock);
+	custom_edition_sounds_globals.entry_count = count;
+	qsort(custom_edition_sounds_globals.background_order, (size_t)count, sizeof(uint16_t), background_sort_compare);
+	custom_edition_sounds_globals.background_cursor = 0;
+	custom_edition_sounds_globals.list_crc = list_crc;
+	memset(&custom_edition_sounds_globals.source, 0, sizeof(custom_edition_sounds_globals.source));
+	memcpy(custom_edition_sounds_globals.source.name, stem, strlen(stem) < sizeof(custom_edition_sounds_globals.source.name) ?
+		strlen(stem) : sizeof(custom_edition_sounds_globals.source.name) - 1);
+	custom_edition_sounds_globals.source.map_bytes = map_bytes;
+	custom_edition_sounds_globals.source.map_header_crc = map_crc;
+	custom_edition_sounds_globals.source.sounds_bytes = dat_bytes;
+	snprintf(custom_edition_sounds_globals.directory, sizeof(custom_edition_sounds_globals.directory), "%s",
+		CUSTOM_EDITION_SOUND_CACHE_DIRECTORY);
+	snprintf(custom_edition_sounds_globals.path, sizeof(custom_edition_sounds_globals.path), "%s\\%s%s",
+		CUSTOM_EDITION_SOUND_CACHE_DIRECTORY, stem, CUSTOM_EDITION_SOUND_CACHE_EXTENSION);
+	custom_edition_sounds_globals.data_start = SOUND_CACHE_FILE_HEADER_BYTES + (uint32_t)count * SOUND_CACHE_FILE_ENTRY_BYTES;
+	custom_edition_sounds_globals.data_end = custom_edition_sounds_globals.data_start;
+	{
+		unsigned long long limit = (unsigned long long)setting_get("HALO_SOUND_CACHE_MB", SOUND_CACHE_DEFAULT_MEGABYTES) << 20;
+
+		custom_edition_sounds_globals.file_limit = limit > 0xFFF00000ull ? 0xFFF00000UL : (uint32_t)limit;
+	}
+	custom_edition_sounds_globals.cache_state = _sound_cache_opening;
+	if (decoder_thread_start())
+		pthread_cond_signal(&custom_edition_sounds_globals.wake);
+	else
+		custom_edition_sounds_globals.cache_state = _sound_cache_failed;
+	pthread_mutex_unlock(&custom_edition_sounds_globals.lock);
 }
 
 boolean custom_edition_sound_is_transcoded(
@@ -2264,6 +2492,7 @@ boolean custom_edition_sound_load(
 		sound->link = chain_link(permutation, &sound->first_frame);
 		sound->link_index = sound->link ? custom_edition_sounds_globals.chain_link_indices[chain_index(permutation)] : 0;
 		sound->link_count = sound->link ? custom_edition_sounds_globals.chain_link_counts[chain_index(permutation)] : 0;
+		sound->h2_dat = transcoding == _transcoding_h2 ? (uint32_t)h2_sound_permutation_dat(permutation) : 0;
 		sound->stream_link = sound->link && transcoding == _transcoding_ogg_vorbis;
 		/* (a link has no entry in the sound cache file: its ADPCM is a piece
 		of a long sound's, made as it loads) */
