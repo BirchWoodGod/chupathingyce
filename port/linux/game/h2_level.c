@@ -5725,6 +5725,10 @@ H2_ALIGN boolean h2_level_build(
 	biped_host_make(&biped_host, &biped_context);
 	bipeds = h2_bipeds_gather(&biped_host);
 	HEAP_SAMPLE();
+	/* (the player models' shared.map chunks dropped as the weapons' were) */
+	if (!getenv("HALO_H2_NO_TRIM"))
+		h2_cache_trim(build->cache);
+	HEAP_SAMPLE();
 
 	/* the player's things */
 	kit = kit_load(build, maps_directory, &kit_info, &kit_file);
