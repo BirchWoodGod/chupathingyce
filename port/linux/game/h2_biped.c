@@ -459,28 +459,16 @@ green self-illumination, blue colour change, alpha the auxiliary mask) made
 from Halo 2's change colour map (red the primary colour's mask, green the
 secondary's) and the base map's alpha (its specular): MULTIPURPOSE_SIZE a
 side, A4R4G4B4, swizzled - given to the level as a bitmap (its index) */
-H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
-	long base_tag)
+/* its pixels at side a side (the change colour map's texels under each
+averaged) */
+H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsigned long cw, unsigned long ch,
+	unsigned char const *base, unsigned long bw, unsigned long bh, unsigned long side)
 {
-	unsigned long cw = 0, ch = 0, bw = 0, bh = 0, x, y;
-	unsigned char *cc = bitmap_rgba(host->cache, change_colour_tag, &cw, &ch);
-	unsigned char *base = base_tag != NONE ? bitmap_rgba(host->cache, base_tag, &bw, &bh) : NULL;
-	unsigned long side = MULTIPURPOSE_SIZE;
-	unsigned char *out;
-	char path[256];
+	unsigned char *out = malloc(side * side * 2);
+	unsigned long x, y;
 
-	if (!cc)
-	{
-		free(base);
-		return NONE;
-	}
-	out = malloc(side * side * 2);
 	if (!out)
-	{
-		free(cc);
-		free(base);
-		return NONE;
-	}
+		return NULL;
 	for (y = 0; y < side; y++)
 	{
 		for (x = 0; x < side; x++)
@@ -513,10 +501,48 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 			write16(out + 2 * morton(x, y), (long)((a << 12) | (r << 8) | (g << 4) | b));
 		}
 	}
+	return out;
+}
+
+H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
+	long base_tag)
+{
+	unsigned long cw = 0, ch = 0, bw = 0, bh = 0;
+	unsigned char *cc = bitmap_rgba(host->cache, change_colour_tag, &cw, &ch);
+	unsigned char *base = base_tag != NONE ? bitmap_rgba(host->cache, base_tag, &bw, &bh) : NULL;
+	unsigned long side = MULTIPURPOSE_SIZE, full = 1;
+	unsigned char *out;
+	char path[256];
+	long made;
+
+	if (!cc)
+	{
+		free(base);
+		return NONE;
+	}
+	out = multipurpose_pixels(cc, cw, ch, base, bw, bh, side);
+	if (!out)
+	{
+		free(cc);
+		free(base);
+		return NONE;
+	}
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
+	made = host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
+	/* (the PC tier's: the change colour map's own size, up to 1024, in the
+	level's sidecar - h2_texture_sidecar.h) */
+	while (full * 2 <= (cw > ch ? cw : ch) && full < 1024)
+		full *= 2;
+	if (made != NONE && host->sidecar_made && full > side)
+	{
+		unsigned char *large = multipurpose_pixels(cc, cw, ch, base, bw, bh, full);
+
+		if (large)
+			host->sidecar_made(host->context, made, (unsigned short)full, (unsigned short)full, large, full * full * 2);
+	}
 	free(cc);
 	free(base);
-	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
-	return host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
+	return made;
 }
 
 /* ---------- private code: the render model */

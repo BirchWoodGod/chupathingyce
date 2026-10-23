@@ -5247,7 +5247,10 @@ static void main_test_commands_update(
 						definition_index = tag_index;
 				}
 			}
-			object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+			/* (HALO_TEST_HURT_SCENERY=1: the scenery too - Halo 2's explosive
+			fusion coils) */
+			object_iterator_new(&iterator, FLAG(_object_type_vehicle) |
+				(getenv("HALO_TEST_HURT_SCENERY") ? FLAG(_object_type_scenery) : 0), 0);
 			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 			{
 				long k;
@@ -5263,6 +5266,14 @@ static void main_test_commands_update(
 					object->object.forward.i, object->object.forward.j, object->object.forward.k,
 					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
 					(unsigned)object->object.damage_flags);
+				{
+					struct object_definition *definition = object_definition_get(object->definition_index);
+
+					platform_log("test command:   change colour A %.2f %.2f %.2f, A in %.2f (its definition: %ld change colours, A in mode %d)",
+						object->object.outgoing_change_colors[0].red, object->object.outgoing_change_colors[0].green,
+						object->object.outgoing_change_colors[0].blue, object->object.incoming_function_values[0],
+						definition->object.change_colors.count, definition->object.function_modes[0]);
+				}
 				hurt++;
 			}
 			platform_log("test command: %ld vehicles hurt %ld times by %s", hurt, times,

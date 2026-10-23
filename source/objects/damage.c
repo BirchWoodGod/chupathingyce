@@ -1874,6 +1874,15 @@ void object_cause_damage(
 						&body_damage,
 						&body_damage_multiplier,
 						total_damage);
+#ifdef HALO_LINUX
+					/* (port: a damaged scenery's glow, objects.c) */
+					if (!(being_damaged_flags & FLAG(_object_being_damaged_body_destroyed_bit)))
+					{
+						extern void object_refresh_scaled_change_colors_after_damage(long object_index);
+
+						object_refresh_scaled_change_colors_after_damage(current_object_index);
+					}
+#endif
 					damaged_object_count = 0;
 				}
 

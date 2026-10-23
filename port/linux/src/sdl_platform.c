@@ -471,6 +471,20 @@ BOOL platform_screen_mode(long *width, long *height)
 	SDL_DisplayID display;
 	const SDL_DisplayMode *mode;
 
+	/* (test) HALO_TEST_SCREEN=WxH: drawn as on a display of that size (the
+	offscreen tests' screenshots at 1280x720 and up) */
+	{
+		const char *test = getenv("HALO_TEST_SCREEN");
+		long w = 0, h = 0;
+
+		if (test && sscanf(test, "%ldx%ld", &w, &h) == 2 && w >= 640 && h >= 480)
+		{
+			*width = w;
+			*height = h;
+			return TRUE;
+		}
+	}
+
 	if (platform_window ? !(SDL_GetWindowFlags(platform_window) & SDL_WINDOW_FULLSCREEN) :
 		!platform_fullscreen_setting() || !platform_sdl_initialize())
 	{

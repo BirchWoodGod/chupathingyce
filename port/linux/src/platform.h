@@ -130,7 +130,13 @@ extern unsigned long platform_contiguous_base;
 #define PLATFORM_CONTIGUOUS_SIZE 0x07000000UL /* 112 MB */
 #else
 #define PLATFORM_CONTIGUOUS_BASE 0x80000000UL
+#if defined(HALO_ANDROID) || defined(HALO_DEDICATED_SERVER) || defined(HALO_GXM_NULL)
 #define PLATFORM_CONTIGUOUS_SIZE 0x08000000UL /* a 128 MB development kit */
+#else
+/* (the PC quality tier: 256 MB - the texture cache 96 MB of it,
+source/cache/physical_memory_map.h; reserved, not committed, until used) */
+#define PLATFORM_CONTIGUOUS_SIZE 0x10000000UL
+#endif
 #endif
 #define PLATFORM_ANY_PHYSICAL_ADDRESS 0xffffffffUL
 
