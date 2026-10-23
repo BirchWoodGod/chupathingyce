@@ -3926,6 +3926,9 @@ H2_ALIGN static boolean kit_relink(unsigned char *tags, unsigned long size, unsi
 	return TRUE;
 }
 
+/* (h2_weapons.c) the kit's recipe less what the weapons made replace */
+static char const *h2_weapons_kit_recipe(char const *recipe);
+
 /* the kit built (if it must be) and loaded: its tags (at their place in
 memory), their size, its data's offset and size in its file, the file */
 H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_directory, struct scene_pack_info *info,
@@ -3941,7 +3944,8 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	if (!recipe)
 		return NULL;
 	snprintf(path, sizeof(path), "%s\\h2kit.pack", H2_LEVEL_FOLDER);
-	if (!scene_pack_recipe_parse(h2_kit_recipe, (long)strlen(h2_kit_recipe), recipe, why, sizeof(why)))
+	if (!scene_pack_recipe_parse(h2_weapons_kit_recipe(h2_kit_recipe), (long)strlen(h2_weapons_kit_recipe(h2_kit_recipe)), recipe,
+		why, sizeof(why)))
 	{
 		build_fail(build, why);
 		free(recipe);
