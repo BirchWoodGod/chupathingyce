@@ -3796,9 +3796,31 @@ boolean server_has_enough_machines(
 	return has_enough_machines;
 }
 
+#if defined(HALO_LINUX) && !defined(HALO_PORT_VITA_NETWORK)
+/* (port, desktop) HALO_LOCAL_SOLO=1: a local game starts with one player,
+as the Vita's does (one controller, no bots: the Halo 2 preview's solo
+play); without it Halo CE's split screen wants two */
+static int network_local_solo(void)
+{
+	static int solo = -1;
+
+	if (solo < 0)
+	{
+		char const *setting = getenv("HALO_LOCAL_SOLO");
+
+		solo = setting && atoi(setting) != 0;
+	}
+	return solo;
+}
+#endif
+
 static long server_minimum_players(
 	struct network_game_server *server)
 {
+#if defined(HALO_LINUX) && !defined(HALO_PORT_VITA_NETWORK)
+	if (network_local_solo() && network_game_is_splitscreen_local())
+		return 1;
+#endif
 #ifdef HALO_PORT_VITA_NETWORK
 	/* (port) the Vita has one controller: a local game starts with one
 	player */
@@ -5852,6 +5874,10 @@ static boolean network_game_server_setup_game_from_playlist(
 		the game settings, and with 2 it kept "Waiting for another player"
 		over the countdown */
 		if (network_game_is_splitscreen_local())
+			server->game.minimum_players = 1;
+#endif
+#if defined(HALO_LINUX) && !defined(HALO_PORT_VITA_NETWORK)
+		if (network_local_solo() && network_game_is_splitscreen_local())
 			server->game.minimum_players = 1;
 #endif
 #ifdef HALO_LINUX
