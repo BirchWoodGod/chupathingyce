@@ -324,6 +324,16 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 		h2_texture_sidecar.bytes_given += entry->size;
 	}
 	free(raw);
+#ifdef HALO_PC_TEXTURE_TIER
+	/* (the PC tier: the level's textures sampled with anisotropy, 8 -
+	HALO_H2_ANISOTROPY; d3d8_gl.c) */
+	{
+		extern int halo_texture_anisotropy_floor;
+		char const *anisotropy = getenv("HALO_H2_ANISOTROPY");
+
+		halo_texture_anisotropy_floor = h2_texture_sidecar.given ? (anisotropy ? atoi(anisotropy) : 8) : 0;
+	}
+#endif
 	platform_log("h2 textures: %s: %ld of %ld bitmaps full size from the sidecar (%lu KB; %ld shaders given bump maps; "
 		"%ld not in the level, %ld already read)", map_name, h2_texture_sidecar.given, (long)count,
 		h2_texture_sidecar.bytes_given / 1024, bumps, missing, kept);
@@ -331,6 +341,13 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 
 void h2_texture_sidecar_unloaded(void)
 {
+#ifdef HALO_PC_TEXTURE_TIER
+	{
+		extern int halo_texture_anisotropy_floor;
+
+		halo_texture_anisotropy_floor = 0;
+	}
+#endif
 	lock();
 	if (h2_texture_sidecar.file)
 		fclose(h2_texture_sidecar.file);

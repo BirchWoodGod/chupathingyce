@@ -2151,10 +2151,16 @@ static GLenum address_mode(DWORD mode)
 	}
 }
 
+/* the least anisotropy a mipmapped, linearly filtered texture is sampled
+with (0, 1: as the game asks): the PC quality tier's, while a Halo 2 level
+whose full-size textures are its sidecar's is loaded
+(port/linux/game/h2_texture_sidecar.c); never on the Vita (GXM) */
+int halo_texture_anisotropy_floor;
+
 static void configure_sampler(int stage, BOOL mipmapped)
 {
 	/* the texture stage state each sampler was last configured from */
-	static DWORD configured[D3DTSS_MAXSTAGES][10];
+	static DWORD configured[D3DTSS_MAXSTAGES][11];
 	static BOOL configured_valid[D3DTSS_MAXSTAGES];
 	GLuint sampler = device.samplers[stage];
 	DWORD *state = D3D__TextureState[stage];
@@ -2162,7 +2168,7 @@ static void configure_sampler(int stage, BOOL mipmapped)
 	DWORD mip_filter = mipmapped ? state[D3DTSS_MIPFILTER] : D3DTEXF_NONE;
 	GLenum minification;
 	float border[4];
-	DWORD inputs[10];
+	DWORD inputs[11];
 
 	inputs[0] = min_filter;
 	inputs[1] = mip_filter;
@@ -2174,6 +2180,7 @@ static void configure_sampler(int stage, BOOL mipmapped)
 	inputs[7] = state[D3DTSS_MAXMIPLEVEL];
 	inputs[8] = state[D3DTSS_MAXANISOTROPY];
 	inputs[9] = state[D3DTSS_BORDERCOLOR];
+	inputs[10] = (DWORD)halo_texture_anisotropy_floor;
 	if (configured_valid[stage] && !memcmp(configured[stage], inputs, sizeof(inputs)))
 		return;
 	memcpy(configured[stage], inputs, sizeof(inputs));
@@ -2205,8 +2212,14 @@ static void configure_sampler(int stage, BOOL mipmapped)
 #else
 	glSamplerParameterf(sampler, GL_TEXTURE_LOD_BIAS, dword_to_float(state[D3DTSS_MIPMAPLODBIAS]));
 	glSamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, (float)state[D3DTSS_MAXMIPLEVEL]);
-	glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY,
-		(min_filter == D3DTEXF_ANISOTROPIC && state[D3DTSS_MAXANISOTROPY] > 1) ? (float)state[D3DTSS_MAXANISOTROPY] : 1.0f);
+	{
+		float anisotropy = (min_filter == D3DTEXF_ANISOTROPIC && state[D3DTSS_MAXANISOTROPY] > 1) ?
+			(float)state[D3DTSS_MAXANISOTROPY] : 1.0f;
+
+		if (halo_texture_anisotropy_floor > anisotropy && min_filter != D3DTEXF_POINT && mip_filter == D3DTEXF_LINEAR)
+			anisotropy = (float)halo_texture_anisotropy_floor;
+		glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY, anisotropy);
+	}
 	color_to_vec4(state[D3DTSS_BORDERCOLOR], border);
 	glSamplerParameterfv(sampler, GL_TEXTURE_BORDER_COLOR, border);
 #endif
