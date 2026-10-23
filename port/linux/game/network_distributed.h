@@ -73,6 +73,12 @@ enum
 	_distributed_message_forge_updates,
 	_distributed_message_forge_palette,
 	_distributed_message_forge_layout,
+	/* where the host's physics props are (a Halo 2 level's crates: drums,
+	tires, fusion coils...), as they move and every two seconds
+	(ragdolls_props.c); a number of its own between network Forge's and
+	actor_states, clear of upstream's (78-86), OpenCE's chat (87-89) and
+	aim assist (90): a build without it drops it as a kind it does not know */
+	_distributed_message_props_states = 50,
 	/* the host's actors' units: their control and state (network_actors.c).
 	A number of its own, clear of the kinds upstream adds: a build without
 	it drops the message as a kind it does not know, so the network version
@@ -114,10 +120,6 @@ enum
 	/* co-op: where the host's devices are (doors, elevators), when they move
 	(network_coop.c) */
 	_distributed_message_coop_device_states = 77,
-	/* where the host's physics props are (a Halo 2 level's crates: drums,
-	tires, fusion coils...), as they move and every two seconds
-	(ragdolls_props.c); a number clear of upstream's 78-86 and OpenCE's 90 */
-	_distributed_message_props_states = 88,
 
 	NUMBER_OF_DISTRIBUTED_MESSAGES
 };
