@@ -17,7 +17,7 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 3,
+	H2_HUD_FILE_VERSION = 5,
 
 	H2_HUD_WIDGET_BITMAP = 0,
 	H2_HUD_WIDGET_TEXT,
@@ -30,6 +30,8 @@ enum
 	H2_HUD_SHADER_SHIELD,
 	H2_HUD_SHADER_SCOPE,
 	H2_HUD_SHADER_LIGHT,
+	/* (made, not read: the foreground pass of a panel's image) */
+	H2_HUD_SHADER_FOREGROUND,
 
 	/* a text's input beyond hud_input1..4: the scoreboard's */
 	H2_HUD_TEXT_PLAYER_SCORE = 5,
@@ -89,6 +91,15 @@ struct h2_hud_file_widget
 	/* (a bitmap's) unused[0]: its image halved that many times (drawn as
 	many times twice as big) */
 	unsigned char unused[2];
+	/* (a bitmap's) its foreground image's tag's name (outline, icons: the
+	panel's second pass; "" none) */
+	char bitmap_fg[64];
+	/* (the Elite's own image of a sequence with two - its panels' corners
+	rounded -, the image after the first: its tag's name, foreground's, size,
+	canvas and halvings; "" none) */
+	char bitmap_alt[64], bitmap_alt_fg[64];
+	unsigned short alt_width, alt_height, alt_canvas_width, alt_canvas_height;
+	unsigned char alt_shift, alt_unused[3];
 };
 
 /* ---------- prototypes/H2_HUD.C */
