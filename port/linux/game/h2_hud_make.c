@@ -180,8 +180,7 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	while (w > (kind == H2_HUD_SHADER_SCOPE || kind == H2_HUD_SHADER_METER ? 256UL : 128UL) ||
 		h > (kind == H2_HUD_SHADER_SCOPE || kind == H2_HUD_SHADER_METER ? 256UL : 128UL))
 	{
-		if (kind != H2_HUD_SHADER_SCOPE)
-			(*shift)++;
+		(*shift)++;
 		unsigned long nw = w / 2, nh = h / 2, x2, y2, c;
 
 		for (y2 = 0; y2 < nh; y2++)

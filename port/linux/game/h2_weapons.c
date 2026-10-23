@@ -75,7 +75,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 35,
+	H2_WEAPONS_BUILDER_VERSION = 37,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -669,15 +669,18 @@ weapon's current: drawn by Halo 2 from noise and masks this engine has no
 shader for) - its glow, a light blue added; NONE */
 H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 {
-	static long made_for[2] = { NONE, NONE };
-	static short shaders[2] = { NONE, NONE };
+	static long made_for[3] = { NONE, NONE, NONE };
+	static short shaders[3] = { NONE, NONE, NONE };
+	static unsigned char const colours[3][3] = { { 110, 190, 255 }, { 230, 90, 255 }, { 70, 82, 90 } };   /* R G B */
+	static char const *const names[3] = { "plasma glow", "plasma glow pink", "scope screen" };
+	char path[64];
 	struct shader *sh;
 	unsigned char *pixels;
 	long b, k;
 
 	/* (once a build: the bitmaps and shaders are the build's; the needler's
 	crystals pink, the others' light blue, as Halo 2's are) */
-	pink = pink ? 1 : 0;
+	pink = pink < 0 || pink > 2 ? 0 : pink;
 	if (made_for[pink] == (long)(unsigned long)build && shaders[pink] != NONE)
 		return shaders[pink];
 	made_for[pink] = (long)(unsigned long)build;
@@ -686,12 +689,13 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 		return NONE;
 	for (k = 0; k < 64; k++)
 	{
-		pixels[4 * k] = 255;                        /* B */
-		pixels[4 * k + 1] = pink ? 90 : 190;        /* G */
-		pixels[4 * k + 2] = pink ? 230 : 110;       /* R */
+		pixels[4 * k] = colours[pink][2];
+		pixels[4 * k + 1] = colours[pink][1];
+		pixels[4 * k + 2] = colours[pink][0];
 		pixels[4 * k + 3] = 255;
 	}
-	b = bitmap_made(build, pink ? "h2\\bitmaps\\plasma glow pink" : "h2\\bitmaps\\plasma glow", 8, 8, 11, 0, 0, pixels, 8 * 8 * 4);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s", names[pink]);
+	b = bitmap_made(build, path, 8, 8, 11, 0, 0, pixels, 8 * 8 * 4);
 	if (b == NONE)
 		return NONE;
 	sh = &build->shaders[build->shader_count];
@@ -702,7 +706,7 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 	sh->group = 'schi';
 	sh->blend = 3;          /* added */
 	sh->rendered = TRUE;
-	snprintf(sh->path, sizeof(sh->path), pink ? "h2\\shaders\\plasma glow pink" : "h2\\shaders\\plasma glow");
+	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s", names[pink]);
 	shaders[pink] = (short)build->shader_count++;
 	return shaders[pink];
 }
@@ -1009,6 +1013,10 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 				shaders[i] = NONE;
 			else if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\plasma"))
 				shaders[i] = h2w_plasma_shader(build, strstr(name, "needle") != NULL);
+			/* (a scope's screen - Halo 2 draws the zoomed view in it - a dim
+			lit glass) */
+			else if (strstr(name, "_screen"))
+				shaders[i] = h2w_plasma_shader(build, 2);
 		}
 	}
 	for (i = 0; i < region_count; i++)

@@ -342,20 +342,51 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	v1 = (real)f->height / (real)f->canvas_height;
 	if (f->shader == H2_HUD_SHADER_SCOPE)
 	{
-		/* the scope's mask: its quarter stretched over each quarter of the
-		screen, mirrored about the middle */
+		/* the scope's mask: its quarter (registered at its far corner) at
+		the middle of the screen, mirrored about it into the four quarters,
+		its outermost texel stretched over the rest of the screen (Halo 2's
+		"scope stretch"); drawn at about 0.885 of the HUD's size (the owner's
+		MCC frames: the 5x mark 154 of 480 lines off the middle) */
 		rectangle2d window = render.camera.window_bounds;
-		real x0 = (real)(window.x0 - render.camera.viewport_bounds.x0), y0 = (real)(window.y0 - render.camera.viewport_bounds.y0);
-		real x1 = x0 + (real)(window.x1 - window.x0), y1 = y0 + (real)(window.y1 - window.y0);
-		real cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
+		/* (the whole view, past the window's safe area) */
+		real x0 = 0.0f, y0 = 0.0f;
+		real x1 = (real)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
+		real y1 = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+		real cx = (real)(window.x0 - render.camera.viewport_bounds.x0) + 0.5f * (real)(window.x1 - window.x0);
+		real cy = (real)(window.y0 - render.camera.viewport_bounds.y0) + 0.5f * (real)(window.y1 - window.y0);
+		real w, h, e = 0.5f / (real)f->canvas_width, ev = 0.5f / (real)f->canvas_height;
 
-		h2_hud_quad(bitmap, x0, y0, cx, cy, 0.0f, 0.0f, u1, v1, color);
-		h2_hud_quad(bitmap, cx, y0, x1, cy, u1, 0.0f, 0.0f, v1, color);
-		h2_hud_quad(bitmap, x0, cy, cx, y1, 0.0f, v1, u1, 0.0f, color);
-		h2_hud_quad(bitmap, cx, cy, x1, y1, u1, v1, 0.0f, 0.0f, color);
+		h2_hud_point(local_player_index, f, &point, &scale);
+		scale *= 0.885f * (real)(1 << (f->unused[0] < 4 ? f->unused[0] : 0));
+		w = (real)f->width * scale;
+		h = (real)f->height * scale;
+		h2_hud_quad(bitmap, cx - w, cy - h, cx, cy, 0.0f, 0.0f, u1, v1, color);
+		h2_hud_quad(bitmap, cx, cy - h, cx + w, cy, u1, 0.0f, 0.0f, v1, color);
+		h2_hud_quad(bitmap, cx - w, cy, cx, cy + h, 0.0f, v1, u1, 0.0f, color);
+		h2_hud_quad(bitmap, cx, cy, cx + w, cy + h, u1, v1, 0.0f, 0.0f, color);
+		if (cy - h > y0)
+			h2_hud_quad(bitmap, x0, y0, x1, cy - h, e, ev, e, ev, color);
+		if (cy + h < y1)
+			h2_hud_quad(bitmap, x0, cy + h, x1, y1, e, ev, e, ev, color);
+		if (cx - w > x0)
+			h2_hud_quad(bitmap, x0, cy - h, cx - w, cy + h, e, ev, e, ev, color);
+		if (cx + w < x1)
+			h2_hud_quad(bitmap, cx + w, cy - h, x1, cy + h, e, ev, e, ev, color);
 		return;
 	}
 	h2_hud_point(local_player_index, f, &point, &scale);
+	/* (a scope's marks - its mask's image's other sequences - at its mask's
+	size: about the middle, 0.885 of the HUD's) */
+	if (strstr(f->bitmap, "scope_mask") && f->anchor == H2_HUD_ANCHOR_CENTER)
+	{
+		rectangle2d window = render.camera.window_bounds;
+		real cx = (real)(window.x0 - render.camera.viewport_bounds.x0) + 0.5f * (real)(window.x1 - window.x0);
+		real cy = (real)(window.y0 - render.camera.viewport_bounds.y0) + 0.5f * (real)(window.y1 - window.y0);
+
+		point.x = (short)(cx + ((real)point.x - cx) * 0.885f);
+		point.y = (short)(cy + ((real)point.y - cy) * 0.885f);
+		scale *= 0.885f;
+	}
 	/* (its image halved: drawn bigger) */
 	if (f->unused[0] && f->unused[0] < 4)
 		scale *= (real)(1 << f->unused[0]);
@@ -414,6 +445,17 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	/* (the registration point: its place in the bitmap) */
 	point.x = (short)(point.x - f->registration[0] * f->width * scale);
 	point.y = (short)(point.y - f->registration[1] * f->height * scale);
+	/* (flipped: this engine's HUD bitmap draws no reversed rectangle - its
+	own quad; a scope's crosshairs beside the scope's mask its size too) */
+	if (f->flags & 3)
+	{
+		real px = (real)point.x, py = (real)point.y;
+		real wide = (real)fabs(clip.x1 - clip.x0) * (real)f->canvas_width * scale;
+		real high = (real)fabs(clip.y1 - clip.y0) * (real)f->canvas_height * scale;
+
+		h2_hud_quad(bitmap, px, py, px + wide, py + high, clip.x0, clip.y0, clip.x1, clip.y1, color);
+		return;
+	}
 	hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &point, &clip, scale, 0.0f, color, FALSE);
 }
 
