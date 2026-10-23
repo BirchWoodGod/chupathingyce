@@ -1509,6 +1509,12 @@ void hud_messaging_update(
 			local_player_count() > 1,
 			0.0f,
 			&screen_point);
+		/* port: a Halo 2 level's messages stand where Halo 2's do (h2_hud.c) */
+		{
+			extern int h2_hud_message_point(point2d *point);
+
+			h2_hud_message_point(&screen_point);
+		}
 		line_top = screen_point.y;
 		font = font_definition_get(font_index);
 		if (split_screen)
