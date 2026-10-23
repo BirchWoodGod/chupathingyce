@@ -220,6 +220,12 @@ static volatile int cache_request_claim_lock;
 its tag (NONE: an Xbox map's read; CACHE_REQUEST_SCENE_PACK: a scene pack's
 bitmap, port/linux/game/scene_packs.c) and unrounded size, by request slot */
 #define CACHE_REQUEST_SCENE_PACK (-2)
+/* (port) a Halo 2 level's bitmap the PC tier's sidecar holds
+(port/linux/game/h2_texture_sidecar.h): CACHE_REQUEST_H2_SIDECAR less its
+tag's absolute index */
+#define CACHE_REQUEST_H2_SIDECAR (-16)
+int h2_texture_sidecar_owns(long tag_index);
+int h2_texture_sidecar_read(long tag_index, long size, void *buffer);
 static struct
 {
 	long tag_index;
@@ -1647,6 +1653,16 @@ short cache_file_read(
 			return cache_request_next_free_index();
 		}
 	}
+	/* (a Halo 2 level's full-size bitmap: from its sidecar, at once if
+	blocking, else on the cache file thread) */
+	boolean h2_sidecar = bitmap && !custom_edition && !pack_read && h2_texture_sidecar_owns(tag_index);
+
+	if (h2_sidecar && (blocking || size < 0))
+	{
+		*completion_flag_reference = h2_texture_sidecar_read(tag_index, size, buffer) ? TRUE : _cache_file_read_failed;
+
+		return cache_request_next_free_index();
+	}
 	if (custom_edition && (!bitmap || !custom_edition_reads_on_thread()))
 	{
 		custom_edition_cache_read(tag_index, offset, size, buffer);
@@ -1718,8 +1734,8 @@ short cache_file_read(
 	/* (a Custom Edition map's bitmap: read by the cache file thread from
 	the map's own files, at its own size; a scene pack's, from its file) */
 	cache_request_custom_edition[request_index].tag_index = custom_edition ? tag_index :
-		pack_read ? CACHE_REQUEST_SCENE_PACK : NONE;
-	cache_request_custom_edition[request_index].size = custom_edition || pack_read ? request_size : 0;
+		pack_read ? CACHE_REQUEST_SCENE_PACK : h2_sidecar ? CACHE_REQUEST_H2_SIDECAR - (tag_index & 0xFFFF) : NONE;
+	cache_request_custom_edition[request_index].size = custom_edition || pack_read || h2_sidecar ? request_size : 0;
 	/* (the request is filled in before the cache file thread can see it
 	pending: on the Vita's cores it could see the flag before the fields
 	and read with the slot's last offset, size and completion flag) */
@@ -2177,6 +2193,9 @@ static void cache_file_windows_thread_proc(
 					if (cache_request_custom_edition[index].tag_index == CACHE_REQUEST_SCENE_PACK)
 						scene_packs_read((long)best_request->overlapped.Offset, cache_request_custom_edition[index].size,
 							best_request->buffer);
+					else if (cache_request_custom_edition[index].tag_index <= CACHE_REQUEST_H2_SIDECAR)
+						h2_texture_sidecar_read(CACHE_REQUEST_H2_SIDECAR - cache_request_custom_edition[index].tag_index,
+							cache_request_custom_edition[index].size, best_request->buffer);
 					else
 						custom_edition_cache_read(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size,
