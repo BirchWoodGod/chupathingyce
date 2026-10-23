@@ -1636,9 +1636,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
 		/* (the foam's own alpha is its shape; Halo 2 has a mask over it as
-		well: about a third of it, HALO_H2_FOAM_ALPHA) */
+		well: three quarters of it, HALO_H2_FOAM_ALPHA - a quarter (the milky
+		beach fix) left the shore's white bands all but gone, the owner's
+		real shots have them plain) */
 		if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
-			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.25f;
+			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
 	}
 	else if (diffuse != NONE)
 	{
