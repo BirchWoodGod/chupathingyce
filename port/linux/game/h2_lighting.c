@@ -1,0 +1,325 @@
+/*
+H2_LIGHTING.C
+
+Halo 2's lighting on a converted Halo 2 level (h2_lighting.h).
+*/
+
+/* ---------- headers */
+
+#include "cseries.h"
+#include "h2_lighting.h"
+#include "h2_cache.h"
+#include "scenario/scenario.h"
+#include "tag_files/tag_files.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* (the C library's allocator, as h2_level.c's: what this file allocates
+h2_level.c frees) */
+#undef malloc
+#undef free
+#undef realloc
+
+void platform_log(char const *format, ...);
+
+/* ---------- globals */
+
+unsigned char halo_blend_alpha_single;
+
+static struct
+{
+	char level[64];
+	unsigned long build_key;
+	long scenario_index;      /* the scenario last looked at (NONE: none) */
+	boolean overbright;
+} h2_lighting_globals = { "", 0, NONE, FALSE };
+
+/* ---------- private code */
+
+static float setting_real(char const *name, float fallback)
+{
+	char const *value = getenv(name);
+
+	return value && *value ? (float)atof(value) : fallback;
+}
+
+/* ---------- public code */
+
+short h2_lighting_tier(void)
+{
+	char const *setting = getenv("HALO_H2_LIGHTING");
+
+	if (setting && !strcmp(setting, "classic"))
+		return _h2_lighting_tier_classic;
+	if (setting && !strcmp(setting, "h2"))
+		return _h2_lighting_tier_h2;
+	/* (the GL renderer's alone keeps the overbright pass's specular mask:
+	the Vita's GXM, its null build's and Android's GLES take classic until
+	theirs do and are seen) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_ANDROID)
+	return _h2_lighting_tier_classic;
+#else
+	return _h2_lighting_tier_h2;
+#endif
+}
+
+unsigned long h2_lighting_build_key(void)
+{
+	/* (the tier, the atlas's texels, a version of this file's baked
+	response; the exposure's own settings are a test's, not keyed. The
+	classic tier's 0: the files made before this module still current) */
+	if (h2_lighting_tier() == _h2_lighting_tier_classic)
+		return 0;
+	return 0x4C000000UL | (unsigned long)h2_lighting_atlas_32bit() << 16 | (unsigned long)h2_lighting_tier() << 8 | 3;
+}
+
+boolean h2_lighting_atlas_32bit(void)
+{
+	/* (opt-in: +2 MB a Zanzibar, whose multiplayer map cache - 49,283,072
+	bytes - the other Halo 2 branches fill too) */
+	return h2_lighting_tier() == _h2_lighting_tier_h2 && getenv("HALO_H2_LIGHTMAP_32BIT") && atoi(getenv("HALO_H2_LIGHTMAP_32BIT"));
+}
+
+long h2_lighting_lightmap_shift(void)
+{
+	/* (half each way in both tiers: Halo 2's pages whole are 3 atlases,
+	12 MB at 32 bits - past the multiplayer map cache (49,283,072 bytes)
+	on Zanzibar; HALO_H2_LIGHTMAP_SHIFT=0 has them whole where they fit) */
+	return 1;
+}
+
+boolean h2_lighting_incident_directions(void)
+{
+	return h2_lighting_tier() == _h2_lighting_tier_h2 && !getenv("HALO_H2_NO_INCIDENT");
+}
+
+boolean h2_lighting_encode(float const light[3], unsigned char out[3])
+{
+	static int constant = -2;
+	float exposure, gamma, saturation, grey, value[3];
+	int k;
+
+	if (h2_lighting_tier() != _h2_lighting_tier_h2)
+		return FALSE;
+	if (constant == -2)
+		constant = getenv("HALO_H2_LIGHTMAP_CONSTANT") ? atoi(getenv("HALO_H2_LIGHTMAP_CONSTANT")) : -1;
+	if (constant >= 0)
+	{
+		out[0] = out[1] = out[2] = (unsigned char)(constant > 255 ? 255 : constant);
+		return TRUE;
+	}
+	/* (the texel holds half the light: the texture pass doubles it) */
+	exposure = setting_real("HALO_H2_LIGHTMAP_EXPOSURE", 2.0f) * 0.5f;
+	gamma = setting_real("HALO_H2_LIGHTMAP_GAMMA", 1.0f);
+	saturation = setting_real("HALO_H2_LIGHTMAP_SATURATION", 1.0f);
+	for (k = 0; k < 3; k++)
+		value[k] = powf(light[k] > 0.0f ? light[k] : 0.0f, gamma);
+	grey = 0.299f * value[0] + 0.587f * value[1] + 0.114f * value[2];
+	for (k = 0; k < 3; k++)
+	{
+		float v = (grey + (value[k] - grey) * saturation) * exposure;
+
+		if (v < 0.0f)
+			v = 0.0f;
+		if (v > 1.0f)
+			v = 1.0f;
+		out[k] = (unsigned char)(v * 255.0f + 0.5f);
+	}
+
+	return TRUE;
+}
+
+void h2_lighting_level_resolved(char const *name, unsigned long build_key)
+{
+	snprintf(h2_lighting_globals.level, sizeof(h2_lighting_globals.level), "%s", name ? name : "");
+	h2_lighting_globals.build_key = build_key;
+	h2_lighting_globals.scenario_index = NONE;
+}
+
+boolean h2_lighting_overbright(void)
+{
+	if (h2_lighting_globals.scenario_index != global_scenario_index)
+	{
+		char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+		char const *leaf = scenario ? strrchr(scenario, '\\') : NULL;
+
+		h2_lighting_globals.scenario_index = global_scenario_index;
+		/* (a converted level's scenario is h2\<name>...: h2_level.c) */
+		h2_lighting_globals.overbright = scenario && !strncmp(scenario, "h2\\", 3) && leaf &&
+			!strcmp(leaf + 1, h2_lighting_globals.level) &&
+			(h2_lighting_globals.build_key >> 8 & 0xFF) == _h2_lighting_tier_h2;
+		if (scenario && !strncmp(scenario, "h2\\", 3))
+			platform_log("h2 lighting: %s: %s", scenario, h2_lighting_globals.overbright ? "Halo 2 tier (overbright lightmap)" : "classic tier");
+	}
+	return h2_lighting_globals.overbright;
+}
+
+void h2_lighting_object_lightmap_color(float color[3])
+{
+	if (h2_lighting_overbright())
+	{
+		color[0] *= 2.0f;
+		color[1] *= 2.0f;
+		color[2] *= 2.0f;
+	}
+}
+
+/* ---------- instance incident directions (the lightmap's geometry buckets) */
+
+static unsigned long le32(unsigned char const *p) { return p[0] | (unsigned long)p[1] << 8 | (unsigned long)p[2] << 16 | (unsigned long)p[3] << 24; }
+static short le16(unsigned char const *p) { return (short)(p[0] | p[1] << 8); }
+
+/* a bucket's incident-direction buffer (and its vertex count): its
+resource read whole, as a section's is (h2_level.c section_read: 'blkh',
+the section, then the resources' data); NULL if it has none */
+static float *bucket_incident(struct h2_cache *cache, unsigned long bucket, long *vertex_count)
+{
+	unsigned char const *g = h2_cache_at(cache, bucket, 0x24);
+	unsigned long reference, size, section_size, resources, data;
+	long resource_count, i;
+	unsigned char *raw;
+	unsigned char const *descriptors = NULL;
+	unsigned long descriptors_size = 0;
+	unsigned char const *buffers[8] = { 0 };
+	unsigned long buffer_sizes[8] = { 0 };
+	float *incident = NULL;
+
+	*vertex_count = 0;
+	if (!g)
+		return NULL;
+	reference = le32(g + 0x0C);
+	size = le32(g + 0x10);
+	section_size = le32(g + 0x14);
+	if (h2_cache_is_mcc(cache) && reference != 0xFFFFFFFFUL && !(reference >> 30))
+		reference |= (unsigned long)h2_cache_address_source(cache, bucket) << 30;
+	if (!size || reference == 0xFFFFFFFFUL || size > 16 * 1024 * 1024 || section_size > size ||
+		!h2_cache_block(cache, bucket + 0x1C, 16, &resource_count, &resources))
+	{
+		return NULL;
+	}
+	raw = malloc(size);
+	if (!raw || !h2_cache_resource_read(cache, reference, raw, size) || memcmp(raw, "hklb", 4) || 8 + section_size > size)
+	{
+		free(raw);
+		return NULL;
+	}
+	data = 8 + section_size;
+	for (i = 0; i < resource_count; i++)
+	{
+		unsigned char const *r = h2_cache_at(cache, resources + 16 * i, 16);
+		unsigned short primary = (unsigned short)le16(r + 2);
+		short element = le16(r + 6);
+		unsigned long rsize = le32(r + 8), roffset = le32(r + 12);
+
+		if (getenv("HALO_H2_BUCKET_DEBUG"))
+			fprintf(stderr, "h2 lighting: bucket %lx resource %ld type %d primary %x element %d size %lu offset %lu\n",
+				bucket, i, r[0], primary, element, rsize, roffset);
+		if (roffset > size - data || rsize > size - data - roffset)
+			continue;
+		if (r[0] == 0 && descriptors == NULL && rsize % 32 == 0)
+			descriptors = raw + data + roffset, descriptors_size = rsize;
+		else if (r[0] == 2 && element >= 0 && element < 8)
+			buffers[element] = raw + data + roffset, buffer_sizes[element] = rsize;
+	}
+	for (i = 0; descriptors && i < (long)(descriptors_size / 32) && i < 8; i++)
+	{
+		if (getenv("HALO_H2_BUCKET_DEBUG"))
+			fprintf(stderr, "h2 lighting: bucket %lx buffer %ld type %02x stride %d size %lu\n", bucket, i,
+				descriptors[32 * i], descriptors[32 * i + 1], buffer_sizes[i]);
+		if (descriptors[32 * i] == 0x2F && buffers[i] && !incident && (incident = malloc(buffer_sizes[i])) != NULL)
+		{
+			memcpy(incident, buffers[i], buffer_sizes[i]);
+			*vertex_count = (long)(buffer_sizes[i] / 12);
+		}
+	}
+	free(raw);
+
+	return incident;
+}
+
+float *h2_lighting_instance_incident(struct h2_cache *cache, unsigned long lightmap_group, long instance, long vertex_count)
+{
+	long ref_count, bucket_count, offsets_count, bucket_vertices;
+	unsigned long refs, buckets, offsets;
+	unsigned char const *ref;
+	short bucket_index, offset;
+	float *all, *out;
+
+	if (!h2_lighting_incident_directions() || getenv("HALO_H2_NO_INSTANCE_INCIDENT") || !lightmap_group || vertex_count <= 0 ||
+		!h2_cache_block(cache, lightmap_group + 0x50, 12, &ref_count, &refs) || instance < 0 || instance >= ref_count ||
+		!h2_cache_block(cache, lightmap_group + 0x40, 0x38, &bucket_count, &buckets))
+	{
+		return NULL;
+	}
+	ref = h2_cache_at(cache, refs + 12 * instance, 12);
+	bucket_index = ref ? le16(ref + 2) : -1;
+	if (!ref || bucket_index < 0 || bucket_index >= bucket_count ||
+		!h2_cache_block(cache, refs + 12 * instance + 4, 2, &offsets_count, &offsets) || offsets_count < 1)
+	{
+		return NULL;
+	}
+	offset = le16(h2_cache_at(cache, offsets, 2));
+	all = bucket_incident(cache, buckets + 0x38 * bucket_index, &bucket_vertices);
+	if (getenv("HALO_H2_BUCKET_DEBUG"))
+		fprintf(stderr, "h2 lighting: instance %ld bucket %d offset %d: %ld of the bucket's %ld vertices\n",
+			instance, bucket_index, offset, vertex_count, bucket_vertices);
+	if (!all || offset < 0 || offset + vertex_count > bucket_vertices || (out = malloc(vertex_count * 12)) == NULL)
+	{
+		free(all);
+		return NULL;
+	}
+	memcpy(out, all + 3 * offset, vertex_count * 12);
+	free(all);
+
+	return out;
+}
+
+void h2_lighting_atlas_dither_565(unsigned char *rgb, long size)
+{
+	/* (Floyd-Steinberg, a row at a time, each channel to its 565 levels:
+	what the >> 3 / >> 2 of the 16-bit writer then keeps exactly) */
+	float *error;
+	long x, y;
+	int k;
+
+	if (h2_lighting_tier() != _h2_lighting_tier_h2 || h2_lighting_atlas_32bit() || getenv("HALO_H2_NO_DITHER") ||
+		(error = calloc((unsigned long)(size + 2) * 2 * 3, sizeof(float))) == NULL)
+	{
+		return;
+	}
+	for (y = 0; y < size; y++)
+	{
+		float *row = error + (y & 1) * (size + 2) * 3, *next = error + ((y + 1) & 1) * (size + 2) * 3;
+
+		memset(next, 0, (unsigned long)(size + 2) * 3 * sizeof(float));
+		for (x = 0; x < size; x++)
+		{
+			unsigned char *c = rgb + 3 * (y * size + x);
+
+			for (k = 0; k < 3; k++)
+			{
+				int bits = k == 1 ? 6 : 5;
+				float levels = (float)((1 << bits) - 1);
+				float want = (float)c[k] / 255.0f * levels + row[3 * (x + 1) + k];
+				long level = (long)floorf(want + 0.5f);
+				float e;
+
+				if (level < 0)
+					level = 0;
+				if (level > (long)levels)
+					level = (long)levels;
+				e = want - (float)level;
+				/* (the 8-bit value whose top bits are the level) */
+				c[k] = (unsigned char)(level << (8 - bits) | level >> (2 * bits - 8));
+				row[3 * (x + 2) + k] += e * 7.0f / 16.0f;
+				next[3 * x + k] += e * 3.0f / 16.0f;
+				next[3 * (x + 1) + k] += e * 5.0f / 16.0f;
+				next[3 * (x + 2) + k] += e * 1.0f / 16.0f;
+			}
+		}
+	}
+	free(error);
+}

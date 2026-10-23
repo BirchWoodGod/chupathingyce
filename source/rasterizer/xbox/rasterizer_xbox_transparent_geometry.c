@@ -1809,6 +1809,18 @@ void rasterizer_transparent_geometry_group_draw(
 									combiner_index = 1;
 								}
 
+#ifdef HALO_LINUX
+								/* (port) a Halo 2 particle drawn additively: its map's
+								alpha masks its colour (shader flag 15, set only by the
+								Halo 2 level builder: h2_effects.c) */
+								if (TEST_FLAG(shader_effect->flags, 15))
+								{
+									pixel_shader.rgb_inputs[combiner_index] = 0x0C180000;
+									pixel_shader.rgb_outputs[combiner_index] = 0x000000C0;
+									combiner_index++;
+								}
+#endif
+
 								if (secondary_map_active)
 								{
 									pixel_shader.alpha_inputs[combiner_index] = 0x1C190000;

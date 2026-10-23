@@ -14,6 +14,19 @@ header included in hcex build.
 structure bsps against (cache_files.c) */
 #define TAG_CACHE_SIZE 0x1600000
 
+/* port: the texture cache's pages of 16 KB - the Xbox's 1408 (22 MB) on the
+Vita, Android and the servers; the desktop's PC quality tier 6144 (96 MB),
+room for Halo 2 levels' full-size textures (h2_texture_sidecar.h). Nothing
+of the cache is in a save or on the network */
+#if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_ANDROID) && !defined(HALO_DEDICATED_SERVER) && \
+	!defined(HALO_GXM_NULL)
+#define TEXTURE_CACHE_PAGES 0x1800
+#define HALO_PC_TEXTURE_TIER 1
+#else
+#define TEXTURE_CACHE_PAGES 0x580
+#endif
+#define TEXTURE_CACHE_BYTES ((unsigned long)TEXTURE_CACHE_PAGES << 14)
+
 /* ---------- macros */
 
 /* ---------- structures */

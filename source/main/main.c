@@ -347,6 +347,7 @@ symbols in this file:
 void platform_log(const char *format, ...);
 #endif
 #include "real_math.h"
+#include <math.h>
 #include "game.h"
 #include "game_engine.h"
 #include "game/cheats.h"
@@ -400,6 +401,7 @@ void platform_log(const char *format, ...);
 #endif
 #include "cutscene/cinematics.h"
 #include "effects/player_effects.h"
+#include "effects/effects.h"
 #include "physics/collision_usage.h"
 #include "physics/collision_debug.h"
 #include "hs/hs.h"
@@ -5133,6 +5135,17 @@ static void main_test_commands_update(
 			name[0] = '\0';
 			if (sscanf(commands[index].command + 8, "%ld %63[^;]", &player_absolute_index, name) == 2)
 			{
+				char *slash;
+
+				/* ('/' for a backslash: "h2/weapons/needler") */
+				for (slash = name; *slash; slash++)
+				{
+					if (*slash == '/')
+						*slash = '\\';
+				}
+			}
+			if (name[0])
+			{
 				tag_iterator_new(&tags, 'weap');
 				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
 				{
@@ -5175,9 +5188,100 @@ static void main_test_commands_update(
 			if (definition_index == NONE)
 				platform_log("test command: no weapon named %s", name);
 		}
+		/* "@effect name x y z [yaw pitch]": the first effect tag whose name
+		has `name` ('+' a space) in it started there, its markers facing yaw/pitch
+		(degrees; Halo 2's effects' tests, h2_effects.c) */
+		else if (!strncmp(commands[index].command, "@effect ", 8))
+		{
+			char name[96];
+			float x, y, z, yaw = 0.0f, pitch = 90.0f;
+			long tag_index, definition_index = NONE;
+			struct tag_iterator tags;
+
+			if (sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
+			{
+				char *plus;
+
+				/* ('+' for a space: "h2\weapons\smg+fire") */
+				for (plus = name; *plus; plus++)
+				{
+					if (*plus == '+')
+						*plus = ' ';
+				}
+				tag_iterator_new(&tags, 'effe');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			if (definition_index != NONE)
+			{
+				char const *names[1] = { "" };
+				real_point3d point;
+				real_vector3d forward;
+
+				point.x = x, point.y = y, point.z = z;
+				forward.i = (real)(cos(yaw * 0.0174533) * cos(pitch * 0.0174533));
+				forward.j = (real)(sin(yaw * 0.0174533) * cos(pitch * 0.0174533));
+				forward.k = (real)sin(pitch * 0.0174533);
+				effect_new_unattached_from_markers(definition_index, NONE, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
+			}
+			platform_log("test command: effect %s at %.1f %.1f %.1f", definition_index != NONE ? tag_get_name(definition_index) : "(none)", x, y, z);
+		}
 		/* "@hurt N name": every vehicle damaged N times by the first damage
 		effect tag whose name has `name` in it (vehicles' damage and death,
 		Halo 2's levels' tests) */
+		/* @hit N name forward left up: each vehicle (HALO_TEST_HURT_ONLY's)
+		damaged N times by the damage effect whose name has `name` in it, at
+		that point of its model's (Halo 2's vehicles' damage sections) */
+		/* @items: each weapon and equipment lying in the level logged (where
+		it is, its drawn scale) */
+		else if (!strcmp(commands[index].command, "@items"))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, FLAG(_object_type_weapon) | FLAG(_object_type_equipment), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				if (object->object.parent_object_index == NONE)
+					platform_log("test command: item %s at %.2f %.2f %.2f scale %.2f", tag_get_name(object->definition_index),
+						object->object.position.x, object->object.position.y, object->object.position.z, object->object.scale);
+			}
+		}
+		else if (!strncmp(commands[index].command, "@hit ", 5))
+		{
+			extern void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index, real const *at);
+			long times = 0, definition_index = NONE, tag_index;
+			char name[64];
+			real at[3] = { 0.0f, 0.0f, 0.0f };
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 5, "%ld %63s %f %f %f", &times, name, &at[0], &at[1], &at[2]) == 5)
+			{
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				long k;
+
+				if (getenv("HALO_TEST_HURT_ONLY") && !strstr(tag_get_name(object->definition_index), getenv("HALO_TEST_HURT_ONLY")))
+					continue;
+				for (k = 0; k < times; k++)
+					h2_vehicle_damage_test_hit(iterator.index, definition_index, at);
+				platform_log("test command: vehicle %s hit at %.2f %.2f %.2f: body %.3f", tag_get_name(object->definition_index),
+					at[0], at[1], at[2], object->object.body_vitality);
+			}
+		}
 		else if (!strncmp(commands[index].command, "@hurt ", 6))
 		{
 			extern void hs_damage_object(long damage_effect_index, long object_index);
@@ -5197,7 +5301,10 @@ static void main_test_commands_update(
 						definition_index = tag_index;
 				}
 			}
-			object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+			/* (HALO_TEST_HURT_SCENERY=1: the scenery too - Halo 2's explosive
+			fusion coils) */
+			object_iterator_new(&iterator, FLAG(_object_type_vehicle) |
+				(getenv("HALO_TEST_HURT_SCENERY") ? FLAG(_object_type_scenery) : 0), 0);
 			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 			{
 				long k;
@@ -5213,6 +5320,14 @@ static void main_test_commands_update(
 					object->object.forward.i, object->object.forward.j, object->object.forward.k,
 					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
 					(unsigned)object->object.damage_flags);
+				{
+					struct object_definition *definition = object_definition_get(object->definition_index);
+
+					platform_log("test command:   change colour A %.2f %.2f %.2f, A in %.2f (its definition: %ld change colours, A in mode %d)",
+						object->object.outgoing_change_colors[0].red, object->object.outgoing_change_colors[0].green,
+						object->object.outgoing_change_colors[0].blue, object->object.incoming_function_values[0],
+						definition->object.change_colors.count, definition->object.function_modes[0]);
+				}
 				hurt++;
 			}
 			platform_log("test command: %ld vehicles hurt %ld times by %s", hurt, times,

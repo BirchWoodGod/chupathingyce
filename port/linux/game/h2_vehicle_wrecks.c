@@ -22,6 +22,11 @@ units' update:
 Particles only, the kit's (no tags of its own, nothing new drawn): a wreck's
 are about 25 flames and 12 smoke puffs alive at once (each lives ~1-1.5 s), at
 most H2_WRECKS_BURNING wrecks burn at once. HALO_H2_NO_WRECKS: none of it.
+With Halo 2's effects made (h2_effects.c: the level has
+h2\effects\objects\vehicles\warthog\looping_engine_smoke and ..._universal_smoke)
+those instead of the kit's particles: Halo 2's own burning engine (fire,
+fiery smoke, dark smoke) and hurt smoke, an effect every
+H2_WRECK_EFFECT_PERIOD ticks (each emits for its event's 2 s) at the engine.
 */
 
 #include "cseries.h"
@@ -49,7 +54,8 @@ enum
 	H2_WRECK_FIRE_PERIOD = 3,        /* ticks between a wreck's flames */
 	H2_WRECK_SOOT_PERIOD = 5,        /* ticks between a wreck's smoke puffs */
 	H2_WRECK_BURN_TICKS = 20 * 30,   /* a wreck's flames: 20 seconds */
-	H2_WRECK_RESPAWN_TICKS = 30 * 30 /* a new vehicle: 30 seconds after one died */
+	H2_WRECK_RESPAWN_TICKS = 30 * 30, /* a new vehicle: 30 seconds after one died */
+	H2_WRECK_EFFECT_PERIOD = 60       /* (Halo 2's effects) ticks between a wreck's burning effects: their event's length */
 };
 
 /* ---------- globals */
@@ -73,6 +79,7 @@ static struct
 	long scenario;                  /* (the level the particles were found in) */
 	boolean halo2;
 	long smoke, fire, soot, debris;
+	long h2_burn, h2_smoke;         /* (Halo 2's effects, h2_effects.c; NONE: the kit's particles) */
 	unsigned long seed;
 	struct h2_wreck wrecks[H2_WRECKS_MAXIMUM];
 	struct h2_wreck_spawn spawns[H2_WRECKS_MAXIMUM];
@@ -112,6 +119,8 @@ static void h2_wrecks_level(void)
 	h2_wrecks.fire = h2_wrecks_tag('part', fire);
 	h2_wrecks.soot = h2_wrecks_tag('part', soot);
 	h2_wrecks.debris = h2_wrecks_tag('part', debris);
+	h2_wrecks.h2_burn = tag_loaded('effe', "h2\\effects\\objects\\vehicles\\warthog\\looping_engine_smoke");
+	h2_wrecks.h2_smoke = tag_loaded('effe', "h2\\effects\\objects\\vehicles\\warthog\\looping_universal_smoke");
 	for (i = 0; i < H2_WRECKS_MAXIMUM; i++)
 		h2_wrecks.wrecks[i].vehicle = h2_wrecks.spawns[i].vehicle = NONE;
 	if (h2_wrecks.halo2)
@@ -149,6 +158,21 @@ static void h2_wrecks_smoke(long object_index)
 
 	point.z += 0.3f;
 	effect_new_unattached_from_markers(h2_wrecks.smoke, object_index, NULL, 1, names, &point, &up, 1.0f, 1.0f, NULL, NULL, FALSE);
+}
+
+/* (Halo 2's effects) one at the vehicle's engine (Halo 2's marker
+"replace": the hood, facing the vehicle's way) */
+static void h2_wrecks_effect(long definition, long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+	char const *names[1] = { "replace" };
+	real_point3d point = object->object.position;
+	real_vector3d forward = object->object.forward;
+
+	point.x += 0.55f*forward.i + 0.35f*object->object.up.i;
+	point.y += 0.55f*forward.j + 0.35f*object->object.up.j;
+	point.z += 0.55f*forward.k + 0.35f*object->object.up.k;
+	effect_new_unattached_from_markers(definition, object_index, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
 }
 
 /* 0..1, the wrecks' own (their particles are only drawn: nothing the game
@@ -254,8 +278,15 @@ void h2_vehicle_wreck_update(long unit_index)
 		{
 			static real_argb_color const grey = { 0.8f, 0.3f, 0.29f, 0.28f };
 
-			/* (grey smoke from the engine, the kit's smoke particle; else
-			the frag grenade's smoke effect) */
+			/* (Halo 2's hurt smoke, its effect a while; else grey smoke
+			from the engine, the kit's smoke particle; else the frag grenade's
+			smoke effect) */
+			if (h2_wrecks.h2_smoke != NONE)
+			{
+				h2_wrecks_effect(h2_wrecks.h2_smoke, unit_index);
+				wreck->next_smoke = now + H2_WRECK_EFFECT_PERIOD;
+				return;
+			}
 			if (h2_wrecks.soot != NONE)
 				h2_wrecks_particle(h2_wrecks.soot, object, 0.5f, 0.6f, 0.9f, 1.0f, &grey);
 			else if (h2_wrecks.smoke != NONE)
@@ -270,8 +301,9 @@ void h2_vehicle_wreck_update(long unit_index)
 	if (wreck->died == NONE)
 	{
 		wreck->died = now;
-		/* (as it blows up, a few bits of metal thrown off it) */
-		if (h2_wrecks.debris != NONE)
+		/* (as it blows up, a few bits of metal thrown off it: Halo 2's
+		explosion has its own) */
+		if (h2_wrecks.debris != NONE && h2_wrecks.h2_burn == NONE)
 		{
 			static real_argb_color const metal = { 1.0f, 0.35f, 0.37f, 0.3f };
 
@@ -284,6 +316,19 @@ void h2_vehicle_wreck_update(long unit_index)
 		if (i != slot && h2_wrecks.wrecks[i].vehicle != NONE && h2_wrecks.wrecks[i].died != NONE &&
 			now - h2_wrecks.wrecks[i].died < H2_WRECK_BURN_TICKS && h2_wrecks.wrecks[i].died <= wreck->died)
 			burning++;
+	}
+	/* (Halo 2's burning engine, its effect again and again; then its smoke) */
+	if (h2_wrecks.h2_burn != NONE)
+	{
+		if (now >= wreck->next_fire)
+		{
+			boolean flames = now - wreck->died < H2_WRECK_BURN_TICKS && burning < H2_WRECKS_BURNING;
+
+			if (flames || h2_wrecks.h2_smoke != NONE)
+				h2_wrecks_effect(flames ? h2_wrecks.h2_burn : h2_wrecks.h2_smoke, unit_index);
+			wreck->next_fire = now + (flames ? H2_WRECK_EFFECT_PERIOD : 2 * H2_WRECK_EFFECT_PERIOD);
+		}
+		return;
 	}
 	if (h2_wrecks.fire != NONE && now >= wreck->next_fire && now - wreck->died < H2_WRECK_BURN_TICKS && burning < H2_WRECKS_BURNING)
 	{

@@ -464,28 +464,16 @@ green self-illumination, blue colour change, alpha the auxiliary mask) made
 from Halo 2's change colour map (red the primary colour's mask, green the
 secondary's) and the base map's alpha (its specular): MULTIPURPOSE_SIZE a
 side, A4R4G4B4, swizzled - given to the level as a bitmap (its index) */
-H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
-	long base_tag)
+/* its pixels at side a side (the change colour map's texels under each
+averaged) */
+H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsigned long cw, unsigned long ch,
+	unsigned char const *base, unsigned long bw, unsigned long bh, unsigned long side)
 {
-	unsigned long cw = 0, ch = 0, bw = 0, bh = 0, x, y;
-	unsigned char *cc = bitmap_rgba(host->cache, change_colour_tag, &cw, &ch);
-	unsigned char *base = base_tag != NONE ? bitmap_rgba(host->cache, base_tag, &bw, &bh) : NULL;
-	unsigned long side = MULTIPURPOSE_SIZE;
-	unsigned char *out;
-	char path[256];
+	unsigned char *out = malloc(side * side * 2);
+	unsigned long x, y;
 
-	if (!cc)
-	{
-		free(base);
-		return NONE;
-	}
-	out = malloc(side * side * 2);
 	if (!out)
-	{
-		free(cc);
-		free(base);
-		return NONE;
-	}
+		return NULL;
 	for (y = 0; y < side; y++)
 	{
 		for (x = 0; x < side; x++)
@@ -518,10 +506,48 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 			write16(out + 2 * morton(x, y), (long)((a << 12) | (r << 8) | (g << 4) | b));
 		}
 	}
+	return out;
+}
+
+H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
+	long base_tag)
+{
+	unsigned long cw = 0, ch = 0, bw = 0, bh = 0;
+	unsigned char *cc = bitmap_rgba(host->cache, change_colour_tag, &cw, &ch);
+	unsigned char *base = base_tag != NONE ? bitmap_rgba(host->cache, base_tag, &bw, &bh) : NULL;
+	unsigned long side = MULTIPURPOSE_SIZE, full = 1;
+	unsigned char *out;
+	char path[256];
+	long made;
+
+	if (!cc)
+	{
+		free(base);
+		return NONE;
+	}
+	out = multipurpose_pixels(cc, cw, ch, base, bw, bh, side);
+	if (!out)
+	{
+		free(cc);
+		free(base);
+		return NONE;
+	}
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
+	made = host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
+	/* (the PC tier's: the change colour map's own size, up to 1024, in the
+	level's sidecar - h2_texture_sidecar.h) */
+	while (full * 2 <= (cw > ch ? cw : ch) && full < 1024)
+		full *= 2;
+	if (made != NONE && host->sidecar_made && full > side)
+	{
+		unsigned char *large = multipurpose_pixels(cc, cw, ch, base, bw, bh, full);
+
+		if (large)
+			host->sidecar_made(host->context, made, (unsigned short)full, (unsigned short)full, large, full * full * 2);
+	}
 	free(cc);
 	free(base);
-	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
-	return host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
+	return made;
 }
 
 /* ---------- private code: the render model */
@@ -1633,7 +1659,17 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 		/* (the stock cyborg's cutoffs, pixels, as models.c reads them: by
 		level, super low first - the least a model is drawn at, then the
 		least each finer level is - so a player 150 pixels tall draws L3) */
+#ifdef HALO_VITA
 		static float const cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
+#else
+		/* (a PC's: Halo 2's finest - L5, 2814 to 3086 triangles - from 80
+		pixels tall, as MCC draws a player across the map; the stock ones
+		kept it to L3, 738, below 250) */
+		static float const pc_cutoffs[5] = { 2.0f, 12.0f, 25.0f, 45.0f, 80.0f };
+		static float const stock_cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
+		/* (HALO_H2_BIPED_STOCK_LOD: the Vita's, a test's) */
+		float const *cutoffs = getenv("HALO_H2_BIPED_STOCK_LOD") ? stock_cutoffs : pc_cutoffs;
+#endif
 
 		for (i = 0; i < 5; i++)
 		{
@@ -2000,6 +2036,39 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 				platform_log("h2 bipeds: %s: collision %.3f/%.3f radius %.3f, camera %.3f/%.3f, bounding %.3f", biped->name,
 					standing, crouching, radius, camera_standing, camera_crouching, bounding);
 		}
+	}
+	/* (its change colours' defaults - the ones a unit no player colours
+keeps (a level loaded with no game, a biped placed): A and B white, C
+Halo 2's default armour, olive (the stock multiplayer biped's left C
+black: a black Spartan) - change colour block (0x2C each) with one
+permutation (0x1C: weight, lower, upper) each) */
+	if (!getenv("HALO_H2_BIPED_STOCK_COLOURS"))
+	{
+		static float const defaults[3][3] = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 0.36f, 0.40f, 0.22f } };
+		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), 3, 0x2C);
+		int k, j;
+
+		for (k = 0; k < 3 && !host->failed(c); k++)
+		{
+			unsigned long permutation = host->block(c, colours + 0x2C * k + 0x20, 1, 0x1C);
+
+			if (host->failed(c))
+				break;
+			o = host->at(c, colours + 0x2C * k);
+			for (j = 0; j < 3; j++)
+			{
+				writef(o + 8 + 4 * j, defaults[k][j]);
+				writef(o + 0x14 + 4 * j, defaults[k][j]);
+			}
+			o = host->at(c, permutation);
+			writef(o, 1.0f);
+			for (j = 0; j < 3; j++)
+			{
+				writef(o + 4 + 4 * j, defaults[k][j]);
+				writef(o + 0x10 + 4 * j, defaults[k][j]);
+			}
+		}
+		o = host->at(c, root);
 	}
 	/* (its pelvis and head among its nodes) */
 	write16(o + offsetof(struct biped_definition, biped.runtime_pelvis_node_index), 0);

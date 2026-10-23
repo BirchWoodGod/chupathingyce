@@ -27,6 +27,12 @@ enum build_sprite_flags
 	_build_sprite_viewer_space_bit = 0,
 	_build_sprite_u_mirror_bit,
 	_build_sprite_v_mirror_bit,
+#ifdef HALO_LINUX
+	/* (port) its sprite's height in its bitmap's rows, not its width's
+	units: a Halo 2 particle's sheet may not be square (h2_particle_styles.h);
+	never set for a Halo CE particle */
+	_build_sprite_true_aspect_bit,
+#endif
 	NUMBER_OF_BUILD_SPRITE_FLAGS,
 };
 

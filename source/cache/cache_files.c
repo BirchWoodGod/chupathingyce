@@ -635,6 +635,13 @@ void scenario_tags_unload(
 #endif
 	texture_cache_close();
 #ifdef HALO_LINUX
+	/* port: the Halo 2 level's sidecar closed, after the texture cache that
+	read from it (port/linux/game/h2_texture_sidecar.c) */
+	{
+		extern void h2_texture_sidecar_unloaded(void);
+
+		h2_texture_sidecar_unloaded();
+	}
 	/* port: the scene packs loaded beside the map go, their table before
 	them back (port/linux/game/scene_packs.c), before the menus' */
 	{
@@ -1743,6 +1750,13 @@ long scenario_tags_load(
 				extern void h2_sounds_map_loaded(char const *map_name);
 
 				h2_sounds_map_loaded(stripped_scenario_name);
+			}
+			/* port: a Halo 2 level's bitmaps full size on the PC, from the
+			sidecar beside its file (port/linux/game/h2_texture_sidecar.c) */
+			{
+				extern void h2_texture_sidecar_map_loaded(char const *map_name);
+
+				h2_texture_sidecar_map_loaded(stripped_scenario_name);
 			}
 #endif
 		}

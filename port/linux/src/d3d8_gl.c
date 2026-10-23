@@ -26,11 +26,16 @@ Conventions carried over from the Xbox:
 #include "halo_ui_pointer.h"
 #include "port_config.h"
 
+/* (h2_lighting.c) the modulate-2x blend's alpha a single multiply */
+extern unsigned char halo_blend_alpha_single;
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
+#include "../../third_party/zlib/zlib_prefixed.h"
 #ifdef HALO_VITA
 #include "vita_compat.h"
 #endif
@@ -161,10 +166,27 @@ static void screen_mode_choose(long *width, float scale[2])
 	scale[0] = scale[1] = 1.0f;
 #else
 	long display_width, display_height;
+	const char *forced = getenv("HALO_DEBUG_SCREEN_SIZE");
+
+	const char *test_mode = getenv("HALO_TEST_SCREEN_MODE");
 
 	*width = 640;
 	scale[0] = scale[1] = 1.0f;
-	if (platform_screen_mode(&display_width, &display_height) && display_width > 0 && display_height > 0)
+	/* (debug) HALO_TEST_SCREEN_MODE=WxH: drawn as on a display that size,
+	whatever the window (headless screenshots at 1280x720 and up) */
+	if (test_mode && sscanf(test_mode, "%ldx%ld", &display_width, &display_height) == 2 && display_width > 0 && display_height > 0)
+	{
+		long wanted = (SCREEN_HEIGHT * display_width + display_height / 2) / display_height;
+
+		*width = wanted < 640 ? 640 : wanted > SCREEN_MAXIMUM_WIDTH ? SCREEN_MAXIMUM_WIDTH : wanted & ~1L;
+		scale[0] = (float)display_width / (float)*width;
+		scale[1] = (float)display_height / (float)SCREEN_HEIGHT;
+	}
+	/* (debug) HALO_DEBUG_SCREEN_SIZE=WxH: drawn as on a display that size
+	(headless comparison shots at 1280x720 and up: the offscreen driver has
+	no display) */
+	else if (((forced && sscanf(forced, "%ldx%ld", &display_width, &display_height) == 2) ||
+		platform_screen_mode(&display_width, &display_height)) && display_width > 0 && display_height > 0)
 	{
 		long wanted = (SCREEN_HEIGHT * display_width + display_height / 2) / display_height;
 
@@ -175,6 +197,26 @@ static void screen_mode_choose(long *width, float scale[2])
 		keeps its shape and the display blit letterboxes it */
 		if (*width != wanted && *width != (wanted & ~1L))
 			scale[0] = scale[1] = scale[0] < scale[1] ? scale[0] : scale[1];
+	}
+	/* port: a window (display.fullscreen false) draws its own shape at its
+	own resolution, as a display does - a maximized 16:9 window a 16:9
+	picture, not 640x480 letterboxed in it (halo_screen_commit takes up a
+	resize between frames); display.window_aspect false: 640x480 */
+	else if (platform_window_active() && config_boolean("display.window_aspect"))
+	{
+		int window_width = 0, window_height = 0;
+
+		platform_video_drawable_size(&window_width, &window_height);
+		if (window_width > 0 && window_height > 0)
+		{
+			long wanted = (SCREEN_HEIGHT * (long)window_width + window_height / 2) / window_height;
+
+			*width = wanted < 640 ? 640 : wanted > SCREEN_MAXIMUM_WIDTH ? SCREEN_MAXIMUM_WIDTH : wanted & ~1L;
+			scale[0] = (float)window_width / (float)*width;
+			scale[1] = (float)window_height / (float)SCREEN_HEIGHT;
+			if (*width != wanted && *width != (wanted & ~1L))
+				scale[0] = scale[1] = scale[0] < scale[1] ? scale[0] : scale[1];
+		}
 	}
 #endif
 }
@@ -2187,10 +2229,16 @@ static GLenum address_mode(DWORD mode)
 	}
 }
 
+/* the least anisotropy a mipmapped, linearly filtered texture is sampled
+with (0, 1: as the game asks): the PC quality tier's, while a Halo 2 level
+whose full-size textures are its sidecar's is loaded
+(port/linux/game/h2_texture_sidecar.c); never on the Vita (GXM) */
+int halo_texture_anisotropy_floor;
+
 static void configure_sampler(int stage, BOOL mipmapped)
 {
 	/* the texture stage state each sampler was last configured from */
-	static DWORD configured[D3DTSS_MAXSTAGES][10];
+	static DWORD configured[D3DTSS_MAXSTAGES][11];
 	static BOOL configured_valid[D3DTSS_MAXSTAGES];
 	GLuint sampler = device.samplers[stage];
 	DWORD *state = D3D__TextureState[stage];
@@ -2198,7 +2246,7 @@ static void configure_sampler(int stage, BOOL mipmapped)
 	DWORD mip_filter = mipmapped ? state[D3DTSS_MIPFILTER] : D3DTEXF_NONE;
 	GLenum minification;
 	float border[4];
-	DWORD inputs[10];
+	DWORD inputs[11];
 
 	inputs[0] = min_filter;
 	inputs[1] = mip_filter;
@@ -2210,6 +2258,7 @@ static void configure_sampler(int stage, BOOL mipmapped)
 	inputs[7] = state[D3DTSS_MAXMIPLEVEL];
 	inputs[8] = state[D3DTSS_MAXANISOTROPY];
 	inputs[9] = state[D3DTSS_BORDERCOLOR];
+	inputs[10] = (DWORD)halo_texture_anisotropy_floor;
 	if (configured_valid[stage] && !memcmp(configured[stage], inputs, sizeof(inputs)))
 		return;
 	memcpy(configured[stage], inputs, sizeof(inputs));
@@ -2241,8 +2290,14 @@ static void configure_sampler(int stage, BOOL mipmapped)
 #else
 	glSamplerParameterf(sampler, GL_TEXTURE_LOD_BIAS, dword_to_float(state[D3DTSS_MIPMAPLODBIAS]));
 	glSamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, (float)state[D3DTSS_MAXMIPLEVEL]);
-	glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY,
-		(min_filter == D3DTEXF_ANISOTROPIC && state[D3DTSS_MAXANISOTROPY] > 1) ? (float)state[D3DTSS_MAXANISOTROPY] : 1.0f);
+	{
+		float anisotropy = (min_filter == D3DTEXF_ANISOTROPIC && state[D3DTSS_MAXANISOTROPY] > 1) ?
+			(float)state[D3DTSS_MAXANISOTROPY] : 1.0f;
+
+		if (halo_texture_anisotropy_floor > anisotropy && min_filter != D3DTEXF_POINT && mip_filter == D3DTEXF_LINEAR)
+			anisotropy = (float)halo_texture_anisotropy_floor;
+		glSamplerParameterf(sampler, GL_TEXTURE_MAX_ANISOTROPY, anisotropy);
+	}
 	color_to_vec4(state[D3DTSS_BORDERCOLOR], border);
 	glSamplerParameterfv(sampler, GL_TEXTURE_BORDER_COLOR, border);
 #endif
@@ -2526,6 +2581,22 @@ static void apply_raster_state(BOOL has_depth)
 		GLenum equation = blend_equation(rs[D3DRS_BLENDOP]);
 		float blend_color[4];
 
+#ifndef HALO_ANDROID
+		/* (a Halo 2 level's overbright texture pass, h2_lighting.h: colour
+		doubled, src * dst + dst * src; its alpha - the specular mask -
+		multiplied once, as the plain pass's. Kept apart from the cached
+		pair: the double-multiply decals' same pair keeps its own alpha) */
+		if (halo_blend_alpha_single && rs[D3DRS_SRCBLEND] == GL_DST_COLOR && rs[D3DRS_DESTBLEND] == GL_SRC_COLOR)
+		{
+			if (gl_state.blend_source != GL_DST_COLOR || gl_state.blend_destination != 0xFFFF)
+			{
+				glBlendFuncSeparate(GL_DST_COLOR, GL_SRC_COLOR, GL_DST_ALPHA, GL_ZERO);
+				gl_state.blend_source = GL_DST_COLOR;
+				gl_state.blend_destination = 0xFFFF;
+			}
+		}
+		else
+#endif
 		if (gl_state.blend_source != (GLenum)rs[D3DRS_SRCBLEND] ||
 			gl_state.blend_destination != (GLenum)rs[D3DRS_DESTBLEND])
 		{
@@ -3997,10 +4068,181 @@ void WINAPI D3DDevice_Clear(DWORD count, CONST D3DRECT *rectangles, DWORD flags,
 /* (main.c, HALO_TEST_COMMANDS @shot) the next frame's screenshot name */
 extern char halo_screenshot_name[64];
 
+/* ---------- the screenshot key (F10, desktop): the frame as a PNG */
+
+#ifndef HALO_NOT_DESKTOP
+/* (the port's sys/stat.h is the guest's, without it) */
+extern int mkdir(const char *path, unsigned int mode);
+static volatile int screenshot_key_pending;
+#define screenshot_key_wanted() (screenshot_key_pending)
+
+/* (sdl_platform.c, on F10) one shot per half second */
+void d3d8_gl_screenshot_request(void)
+{
+	static struct timespec last;
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (last.tv_sec && (now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000 < 500)
+		return;
+	last = now;
+	screenshot_key_pending = 1;
+}
+
+static void png_chunk(FILE *file, const char *type, const unsigned char *data, unsigned long size)
+{
+	unsigned char head[8] = { (unsigned char)(size >> 24), (unsigned char)(size >> 16), (unsigned char)(size >> 8),
+		(unsigned char)size, (unsigned char)type[0], (unsigned char)type[1], (unsigned char)type[2], (unsigned char)type[3] };
+	unsigned long crc = z_crc32(0, (const Bytef *)head + 4, 4);
+	unsigned char tail[4];
+
+	if (size)
+		crc = z_crc32(crc, data, (uInt)size);
+	tail[0] = (unsigned char)(crc >> 24);
+	tail[1] = (unsigned char)(crc >> 16);
+	tail[2] = (unsigned char)(crc >> 8);
+	tail[3] = (unsigned char)crc;
+	fwrite(head, 1, 8, file);
+	if (size)
+		fwrite(data, 1, size, file);
+	fwrite(tail, 1, 4, file);
+}
+
+/* an RGB PNG of top-down BGRA pixels; the zlib stream is stored blocks (the
+port's zlib has no deflate), so the file is the size of the raw picture */
+static BOOL png_write(const char *path, const unsigned char *bgra, unsigned long width, unsigned long height)
+{
+	static const unsigned char signature[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+	unsigned long row_size = 1 + width * 3, raw_size = row_size * height;
+	unsigned long blocks = (raw_size + 65534) / 65535;
+	unsigned char *raw = malloc(raw_size);
+	unsigned char *stream = malloc(2 + raw_size + blocks * 5 + 4);
+	unsigned char header[13];
+	unsigned long x, y, offset, adler;
+	FILE *file;
+	BOOL ok;
+
+	if (!raw || !stream || !(file = fopen(path, "wb")))
+	{
+		free(raw);
+		free(stream);
+		return FALSE;
+	}
+	for (y = 0; y < height; y++)
+	{
+		unsigned char *out = raw + y * row_size;
+		const unsigned char *in = bgra + y * width * 4;
+
+		*out++ = 0;
+		for (x = 0; x < width; x++, in += 4, out += 3)
+		{
+			out[0] = in[2];
+			out[1] = in[1];
+			out[2] = in[0];
+		}
+	}
+	header[0] = (unsigned char)(width >> 24); header[1] = (unsigned char)(width >> 16);
+	header[2] = (unsigned char)(width >> 8); header[3] = (unsigned char)width;
+	header[4] = (unsigned char)(height >> 24); header[5] = (unsigned char)(height >> 16);
+	header[6] = (unsigned char)(height >> 8); header[7] = (unsigned char)height;
+	header[8] = 8; header[9] = 2; header[10] = 0; header[11] = 0; header[12] = 0;
+	stream[0] = 0x78;
+	stream[1] = 0x01;
+	offset = 2;
+	for (y = 0; y < raw_size; y += 65535)
+	{
+		unsigned long n = raw_size - y > 65535 ? 65535 : raw_size - y;
+
+		stream[offset++] = y + n >= raw_size;
+		stream[offset++] = (unsigned char)n;
+		stream[offset++] = (unsigned char)(n >> 8);
+		stream[offset++] = (unsigned char)~n;
+		stream[offset++] = (unsigned char)(~n >> 8);
+		memcpy(stream + offset, raw + y, n);
+		offset += n;
+	}
+	adler = z_adler32(1, raw, (uInt)raw_size);
+	stream[offset++] = (unsigned char)(adler >> 24);
+	stream[offset++] = (unsigned char)(adler >> 16);
+	stream[offset++] = (unsigned char)(adler >> 8);
+	stream[offset++] = (unsigned char)adler;
+	fwrite(signature, 1, 8, file);
+	png_chunk(file, "IHDR", header, 13);
+	png_chunk(file, "IDAT", stream, offset);
+	png_chunk(file, "IEND", NULL, 0);
+	ok = !ferror(file);
+	ok = fclose(file) == 0 && ok;
+	free(raw);
+	free(stream);
+	return ok;
+}
+
+/* halo_YYYYMMDD_HHMMSS_N.png in HALO_SCREENSHOT_DIR or <save root>/screenshots,
+the folder made on demand; an N that is free, so nothing is overwritten */
+static void screenshot_key_save(const unsigned char *bgra, unsigned long width, unsigned long height)
+{
+	const char *directory = *config_string("debug.screenshot_directory") ?
+		config_string("debug.screenshot_directory") : NULL;
+	char folder[512], path[640], stamp[32];
+	time_t now = time(NULL);
+	struct tm local;
+	int number;
+
+	if (!directory)
+	{
+		snprintf(folder, sizeof(folder), "%s/screenshots", platform_save_root());
+		directory = folder;
+	}
+	if (mkdir(directory, 0755) != 0 && errno != EEXIST)
+	{
+		platform_log("screenshot: cannot make %s: %s", directory, strerror(errno));
+		return;
+	}
+	localtime_r(&now, &local);
+	strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
+	for (number = 1; number < 1000; number++)
+	{
+		FILE *probe;
+
+		snprintf(path, sizeof(path), "%s/halo_%s_%d.png", directory, stamp, number);
+		probe = fopen(path, "rb");
+		if (!probe)
+			break;
+		fclose(probe);
+	}
+	if (png_write(path, bgra, width, height))
+		platform_log("screenshot: saved %s", path);
+	else
+	{
+		platform_log("screenshot: could not write %s: %s", path, strerror(errno));
+		remove(path);
+	}
+}
+#else
+#define screenshot_key_wanted() (0)
+#endif
+
 static void write_screenshot_texture(GLuint texture, unsigned long width, unsigned long height)
 {
 	const char *directory = *config_string("debug.screenshot_directory") ?
 		config_string("debug.screenshot_directory") : NULL;
+#ifndef HALO_NOT_DESKTOP
+	if (screenshot_key_pending)
+	{
+		unsigned char *frame = malloc(width * height * 4);
+
+		screenshot_key_pending = 0;
+		if (frame)
+		{
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(texture, 0));
+			glReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_BGRA, GL_UNSIGNED_BYTE, frame);
+			screenshot_key_save(frame, width, height);
+			free(frame);
+		}
+		if (!halo_screenshot_name[0] && !config_integer("debug.screenshot_every"))
+			return;
+	}
+#endif
 	unsigned char *pixels;
 	char path[512];
 	FILE *file;
@@ -4117,7 +4359,8 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 			/* (the Vita's display, shown and saved) */
 			GLuint display = vita_preview_display(back_buffer);
 
-			if ((screenshot_every > 0 && device.frame % (unsigned long)screenshot_every == 0) || halo_screenshot_name[0])
+			if ((screenshot_every > 0 && device.frame % (unsigned long)screenshot_every == 0) || halo_screenshot_name[0] ||
+				screenshot_key_wanted())
 				write_screenshot_texture(display, VITA_DISPLAY_WIDTH, VITA_DISPLAY_HEIGHT);
 			vita_interface.active = FALSE;
 			platform_video_drawable_size(&window_width, &window_height);
@@ -4138,7 +4381,8 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 				GL_COLOR_BUFFER_BIT, GL_LINEAR);
 			goto presented;
 		}
-		if ((screenshot_every > 0 && device.frame % (unsigned long)screenshot_every == 0) || halo_screenshot_name[0])
+		if ((screenshot_every > 0 && device.frame % (unsigned long)screenshot_every == 0) || halo_screenshot_name[0] ||
+				screenshot_key_wanted())
 			write_screenshot(back_buffer);
 
 		platform_video_drawable_size(&window_width, &window_height);

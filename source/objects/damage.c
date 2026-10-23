@@ -633,12 +633,30 @@ static void object_destroy_notify_children(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) the objects being destroyed now, outermost first: a destroyed
+object's effect whose area damage reaches the object itself (Halo 2's
+explosive fusion coils, the kit's frag explosion on them) destroyed it
+again and again until the effects ran out (effects.c: effect_index!=NONE) */
+static long object_destroy_nesting[16];
+static short object_destroy_depth;
+#endif
+
 void object_destroy(
 	long object_index)
 {
 	struct object_datum *object;
 	struct object_definition *definition;
 	long collision_model_index;
+#ifdef HALO_LINUX
+	short nesting;
+
+	for (nesting = 0; nesting < object_destroy_depth; nesting++)
+	{
+		if (object_destroy_nesting[nesting] == object_index)
+			return;
+	}
+#endif
 
 	object = object_get(object_index);
 	definition = object_definition_get(object->definition_index);
@@ -651,9 +669,17 @@ void object_destroy(
 		struct collision_model *collision_model;
 
 		collision_model = collision_model_definition_get(collision_model_index);
+#ifdef HALO_LINUX
+		if (object_destroy_depth < (short)NUMBEROF(object_destroy_nesting))
+			object_destroy_nesting[object_destroy_depth++] = object_index;
+#endif
 		damage_effect_new_on_object(
 			collision_model->resistance.body_destroyed_effect.index,
 			object_index);
+#ifdef HALO_LINUX
+		if (object_destroy_depth > 0 && object_destroy_nesting[object_destroy_depth - 1] == object_index)
+			object_destroy_depth--;
+#endif
 	}
 
 	object_destroy_notify_children(object_index);
@@ -1277,6 +1303,16 @@ static void object_damage_body(
 		}
 
 		object->object.body_vitality -= actual_damage;
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's vehicle's damage sections - its model's
+		regions dented, torn, thrown off (port/linux/game/h2_vehicle_damage.c) */
+		if (object->object.type == _object_type_vehicle)
+		{
+			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point);
+
+			h2_vehicle_damage_body(object_index, actual_damage, &damage->epicenter);
+		}
+#endif
 	}
 
 	/* port: only a region the resistance has and the object holds damage for
@@ -1864,6 +1900,15 @@ void object_cause_damage(
 						&body_damage,
 						&body_damage_multiplier,
 						total_damage);
+#ifdef HALO_LINUX
+					/* (port: a damaged scenery's glow, objects.c) */
+					if (!(being_damaged_flags & FLAG(_object_being_damaged_body_destroyed_bit)))
+					{
+						extern void object_refresh_scaled_change_colors_after_damage(long object_index);
+
+						object_refresh_scaled_change_colors_after_damage(current_object_index);
+					}
+#endif
 					damaged_object_count = 0;
 				}
 
