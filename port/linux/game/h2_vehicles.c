@@ -25,6 +25,7 @@ rate of fire, projectile speed and damage).
 enum
 {
 	H2V_MAXIMUM_VEHICLES = 8,
+	H2V_MAXIMUM_DEBRIS = 16,
 	H2V_GUN_TAGS = 3,                  /* (a vehicle with a gun of its own) its gun, the gun's projectile and damage */
 	H2V_MAXIMUM_PIECES = 3,
 	H2V_MAXIMUM_SKELETON = 24,
@@ -165,6 +166,36 @@ struct h2v_vehicle
 	float vitality;             /* (Halo 2's model's damage info's maximum vitality) */
 };
 
+/* the pieces a vehicle's damage throws off (Halo 2's garbage, h2v_debris_names):
+this engine's garbage, which goes after 10 to 20 seconds; the port's vehicle
+damage (h2_vehicle_wrecks.c) throws them, by name, h2\\vehicles\\debris\\<name> */
+struct h2v_debris
+{
+	char name[32];
+	struct h2w_model model;
+};
+
+static char const *const h2v_debris_names[][2] =
+{
+	{ "tire", "objects\\vehicles\\warthog\\garbage\\tire\\tire" },
+	{ "hubcap", "objects\\vehicles\\warthog\\garbage\\hubcap\\hubcap" },
+	{ "lf fender", "objects\\vehicles\\warthog\\garbage\\lf_fender\\lf_fender" },
+	{ "rf fender", "objects\\vehicles\\warthog\\garbage\\rf_fender\\rf_fender" },
+	{ "lb fender", "objects\\vehicles\\warthog\\garbage\\lb_fender\\lb_fender" },
+	{ "rb fender", "objects\\vehicles\\warthog\\garbage\\rb_fender\\rb_fender" },
+	{ "bumper", "objects\\vehicles\\warthog\\garbage\\bumper\\bumper" },
+	{ "sailpanel", "objects\\vehicles\\warthog\\garbage\\sailpanel\\sailpanel" },
+	{ "winch", "objects\\vehicles\\warthog\\garbage\\winch\\winch" },
+	{ "seat", "objects\\vehicles\\ghost\\garbage\\seat\\seat" },
+	{ "hull shell", "objects\\vehicles\\ghost\\garbage\\hull_shell\\hull_shell" },
+	{ "l wing shell", "objects\\vehicles\\ghost\\garbage\\l_wing_shell\\l_wing_shell" },
+	{ "r wing shell", "objects\\vehicles\\ghost\\garbage\\r_wing_shell\\r_wing_shell" },
+};
+
+/* (a vehicle's model) Halo 2's regions made one: a Warthog's sides (this
+engine's objects have 8 regions, its has 9) */
+static char const *const h2v_region_merge[] = { "l hull", "sides", "r hull", "sides", NULL, NULL };
+
 static struct
 {
 	long count;
@@ -172,6 +203,9 @@ static struct
 	long kit_rocket;            /* (the gauss cannon's bolt's stand-in: its detonation) */
 	long kit_bolt;              /* (its look: the plasma rifle's charged bolt's attachments - its glow, its light) */
 	long kit_smoke, kit_fire_explosion;   /* (a vehicle's damage smoke, its death: the frag grenade's) */
+	long kit_item;              /* (the debris' item fields: the assault rifle's - its bounce sound, its material effects) */
+	long debris_count;
+	struct h2v_debris *debris[H2V_MAXIMUM_DEBRIS];
 } h2v;
 
 /* ---------- private code */
@@ -273,9 +307,15 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	v->base_vehicle = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
 	h2w_model_begin(&v->model);
+	/* (its regions kept, each with its damage states - h2_vehicle_wrecks.c
+	sets them - its turret drawn in each of its hull's) */
+	v->model.regioned = !getenv("HALO_H2_NO_VEHICLE_REGIONS");
+	v->model.merge = h2v_region_merge;
 	for (p = 0; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model; p++)
 	{
 		long tag = h2v_tag_named(cache, 'mode', k->pieces[p].render_model);
+
+		v->model.piece_region = p ? "hull" : NULL;
 
 		if (tag != NONE && h2w_model_add_renamed(build, &v->model, tag, NULL, 2, FALSE, k->names, k->pieces[p].offset))
 			piece_count++;
@@ -376,6 +416,21 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 			h2v.vehicles[h2v.count++] = v;
 		}
 	}
+	h2v.debris_count = 0;
+	for (k = 0; k < (long)(sizeof(h2v_debris_names) / sizeof(h2v_debris_names[0])) && h2v.count && !getenv("HALO_H2_NO_DEBRIS"); k++)
+	{
+		long tag = h2v_tag_named(build->cache, 'mode', h2v_debris_names[k][1]);
+		struct h2v_debris *d = tag != NONE ? calloc(1, sizeof(*d)) : NULL;
+
+		if (!d)
+			continue;
+		snprintf(d->name, sizeof(d->name), "%s", h2v_debris_names[k][0]);
+		h2w_model_begin(&d->model);
+		if (h2w_model_add(build, &d->model, tag, NULL, 2, FALSE) && h2w_model_finish(build, &d->model))
+			h2v.debris[h2v.debris_count++] = d;
+		else
+			free(d);
+	}
 }
 
 H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
@@ -389,7 +444,13 @@ H2_ALIGN static long h2_vehicles_tag_count(void)
 
 	for (i = 0; i < h2v.count; i++)
 		count += h2v_tags(h2v.vehicles[i]);
-	return count;
+	return count + h2v.debris_count;
+}
+
+/* the debris' first tag (from the vehicles' first) */
+H2_ALIGN static long h2v_debris_first(void)
+{
+	return h2_vehicles_tag_count() - h2v.debris_count;
 }
 
 H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char *text, long size)
@@ -398,6 +459,12 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	static char const *const kinds[1 + H2V_GUN_TAGS] = { "", " gun", " gun bolt", " gun damage" };
 	long i;
 
+	if (index >= h2v_debris_first())
+	{
+		*group = 'garb';
+		snprintf(text, size, "h2\\vehicles\\debris\\%s", h2v.debris[index - h2v_debris_first()]->name);
+		return;
+	}
 	for (i = 0; i + 1 < h2v.count && index >= h2v.vehicles[i + 1]->tag; i++)
 		;
 	*group = groups[index - h2v.vehicles[i]->tag];
@@ -415,6 +482,7 @@ H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
 		h2v.vehicles[i]->base_vehicle = scene_pack_find(kit, 'vehi', h2v_kinds[h2v.vehicles[i]->kind].base);
 	h2v.kit_rocket = scene_pack_find(kit, 'proj', "weapons\\rocket launcher\\rocket");
 	h2v.kit_bolt = scene_pack_find(kit, 'proj', "weapons\\plasma rifle\\charged bolt");
+	h2v.kit_item = scene_pack_find(kit, 'weap', "weapons\\assault rifle\\assault rifle");
 	h2v.kit_smoke = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\smoke");
 	h2v.kit_fire_explosion = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\fire explosion");
 	if (h2v.kit_fire_explosion == NONE)
@@ -457,6 +525,49 @@ H2_ALIGN static long h2_vehicles_for(char const *collection)
 			return h2v.vehicles[i]->tag;
 	}
 	return NONE;
+}
+
+/* the debris' tags: garbage, the kit's assault rifle's item fields (its
+bounce sound and material effects), Halo 2's piece's model, no collision
+model (an item rolls on its bounding sphere) */
+H2_ALIGN static void h2v_debris_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first)
+{
+	unsigned long base_root = h2v.kit_item != NONE ? h2w_root(r, instances, h2v.kit_item) : 0;
+	long i;
+
+	for (i = 0; i < h2v.debris_count && !r->b.failed; i++)
+	{
+		struct h2v_debris *d = h2v.debris[i];
+		long index = first + h2v_debris_first() + i;
+		unsigned long root;
+		float radius = build->models[d->model.model].radius;
+		static unsigned long const blocks[] = { offsetof(struct item_definition, object.attachments), offsetof(struct item_definition, object.widgets),
+			offsetof(struct item_definition, object.functions), offsetof(struct item_definition, object.change_colors),
+			offsetof(struct item_definition, object.predicted_resources) };
+		int b;
+
+		h2w_model_write(r, h2w_root(r, instances, model_first + d->model.model), &d->model);
+		root = base_root ? h2w_tag_copy(r, base_root, sizeof(struct item_definition), 'garb') : region_alloc(r, sizeof(struct item_definition));
+		if (r->b.failed)
+			break;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 20), r->link + root);
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 4), 'item');
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 8), 'obje');
+		write16(region_at(r, root + offsetof(struct item_definition, object.type)), 4);   /* (garbage) */
+		writef(region_at(r, root + offsetof(struct item_definition, object.bounding_radius)), radius > 0.05f ? radius : 0.05f);
+		writef(region_at(r, root + offsetof(struct item_definition, object.render_bounding_radius)), radius > 0.05f ? radius : 0.05f);
+		region_reference(r, root + offsetof(struct item_definition, object.model), 'mode', tag_id(model_first + d->model.model));
+		region_reference(r, root + offsetof(struct item_definition, object.animation_graph), 0, 0xFFFFFFFFUL);
+		region_reference(r, root + offsetof(struct item_definition, object.collision_model), 0, 0xFFFFFFFFUL);
+		region_reference(r, root + offsetof(struct item_definition, object.physics), 0, 0xFFFFFFFFUL);
+		region_reference(r, root + offsetof(struct item_definition, object.modifier_shader), 0, 0xFFFFFFFFUL);
+		region_reference(r, root + offsetof(struct item_definition, object.creation_effect), 0, 0xFFFFFFFFUL);
+		region_reference(r, root + offsetof(struct item_definition, item.detonating_effect), 0, 0xFFFFFFFFUL);
+		region_reference(r, root + offsetof(struct item_definition, item.detonation_effect), 0, 0xFFFFFFFFUL);
+		for (b = 0; b < (int)(sizeof(blocks) / sizeof(blocks[0])); b++)
+			region_block(r, root + blocks[b], 0, 4);
+		write16(region_at(r, root + offsetof(struct item_definition, item.hud_message_index)), -1);
+	}
 }
 
 /* the vehicles' tags (first: the vehicles' first tag index) */
@@ -663,9 +774,11 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				}
 			}
 		}
-		platform_log("h2 vehicles: %s made: %ld nodes, %ld parts%s", v->name, v->model.node_count,
-			build->models[v->model.model].part_count, h2v_kinds[v->kind].gun ? ", its gun Halo 2's gauss cannon" : "");
+		platform_log("h2 vehicles: %s made: %ld nodes, %ld parts, %ld regions%s", v->name, v->model.node_count,
+			build->models[v->model.model].part_count, build->models[v->model.model].regions ? build->models[v->model.model].regions->count : 1L,
+			h2v_kinds[v->kind].gun ? ", its gun Halo 2's gauss cannon" : "");
 	}
+	h2v_debris_write(build, r, instances, first, model_first);
 }
 
 H2_ALIGN static void h2_vehicles_dispose(void)
@@ -675,6 +788,9 @@ H2_ALIGN static void h2_vehicles_dispose(void)
 	for (i = 0; i < h2v.count; i++)
 		free(h2v.vehicles[i]);
 	h2v.count = 0;
+	for (i = 0; i < h2v.debris_count; i++)
+		free(h2v.debris[i]);
+	h2v.debris_count = 0;
 	h2v.kit_rocket = NONE;
 }
 
