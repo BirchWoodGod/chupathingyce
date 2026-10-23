@@ -6836,6 +6836,14 @@ boolean game_engine_vehicle_placement_allowed(
 	never gets here (custom_edition_vehicles_by_placement) */
 	if (custom_edition_vehicles_every_type())
 		return TRUE;
+	/* port: a Halo 2 level (port/linux/game/h2_level.c: its scenario named
+	"h2\..."): every vehicle it places, as Halo 2's own game types place
+	the map's vehicles (the Xbox Slayer's set is Warthogs alone) */
+	if (global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+	{
+		return TRUE;
+	}
 #endif
 	side = global_variant.universal_variant.teams ? game_engine_nearest_team(&placement->position) : 0;
 	set = options->vehicle_set[side];
@@ -6873,6 +6881,13 @@ long game_engine_remap_vehicle(
 		return result;
 	}
 #endif
+	/* port: a Halo 2 level's, every one it places
+	(game_engine_vehicle_placement_allowed) */
+	if (game_engine && global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+	{
+		return result;
+	}
 	/* port: and the PC vehicle set's are every one the map places
 	(game_engine_vehicle_placement_allowed; OpenCE's) */
 	if (game_engine && (game_variant_options_get()->vehicle_set[0] == VARIANT_VEHICLE_SET_PC ||

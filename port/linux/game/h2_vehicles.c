@@ -1,0 +1,498 @@
+/*
+H2_VEHICLES.C
+
+Halo 2's vehicles made into this engine's (a part of h2_level.c, through
+h2_weapons.c, whose model, graph and tag code it uses; built alone it is
+empty).
+
+Halo 2's Warthog and Ghost are Halo 1's rigs: the same nodes at the same
+places (the Warthog's hull, suspensions, engines, tires and steering wheel;
+its turret's mount, chain, gun and barrels, Halo 2's separate turret object
+seated where Halo 1's gun mount is; the Ghost's hull, guns, flaps and
+seat). So each is made as this engine's vehicle its kit stand-in is - its
+physics, seats, animation graph (suspension, steering, wheels' spin, the
+gun's aim and fire), weapon, sounds and effects - with Halo 2's render
+models skinned to the stand-in's own node list, in its order (the graph's
+nodes are the model's by index). The Gauss Warthog is the Warthog with
+Halo 2's gauss turret and its stand-in gun made the gauss cannon (Halo 2's
+rate of fire, projectile speed and damage).
+*/
+
+#ifdef H2_LEVEL_INTERNAL
+
+/* ---------- constants */
+
+enum
+{
+	H2V_MAXIMUM_VEHICLES = 8,
+	H2V_GUN_TAGS = 3,                  /* (a vehicle with a gun of its own) its gun, the gun's projectile and damage */
+	H2V_MAXIMUM_PIECES = 3,
+	H2V_MAXIMUM_SKELETON = 24,
+};
+
+/* ---------- structures */
+
+/* a node of a stand-in's skeleton (in its order): its name, its parent's
+place in the list, its default translation from the parent */
+struct h2v_skeleton_node
+{
+	char const *name;
+	short parent;
+	float translation[3];
+};
+
+/* a Halo 2 node's name (its '_' made ' ') and the skeleton node it is */
+struct h2v_rename
+{
+	char const *h2;
+	char const *ce;
+};
+
+struct h2v_piece
+{
+	char const *render_model;
+	float offset[3];            /* where its origin is in the vehicle */
+};
+
+static struct h2v_skeleton_node const h2v_warthog_skeleton[] =
+{
+	{ "frame hull", -1, { 0.0f, 0.0f, 0.42f } },
+	{ "frame gun mount base", 0, { -0.5f, 0.0f, 0.019f } },
+	{ "frame left back suspension", 0, { -0.393f, 0.1106f, -0.1899f } },
+	{ "frame left front suspension", 0, { 0.4283f, 0.1106f, -0.1948f } },
+	{ "frame right back suspension", 0, { -0.393f, -0.1085f, -0.1899f } },
+	{ "frame right front suspension", 0, { 0.4283f, -0.1085f, -0.1948f } },
+	{ "frame steering wheel", 0, { 0.1473f, 0.1696f, 0.1209f } },
+	{ "frame chain", 1, { 0.1769f, 0.1348f, 0.3095f } },
+	{ "frame gun", 1, { 0.2797f, 0.0f, 0.3803f } },
+	{ "frame left back engine", 2, { -0.237f, 0.0894f, -0.0401f } },
+	{ "frame left front engine", 3, { 0.2417f, 0.0894f, -0.0352f } },
+	{ "frame right back engine", 4, { -0.237f, -0.0915f, -0.0401f } },
+	{ "frame right front engine", 5, { 0.2417f, -0.0915f, -0.0352f } },
+	{ "frame barrels", 8, { 0.0792f, 0.0f, 0.0961f } },
+	{ "frame left back tire", 9, { 0.0f, 0.18f, 0.0f } },
+	{ "frame left front tire", 10, { 0.0f, 0.18f, 0.0f } },
+	{ "frame right back tire", 11, { 0.0f, -0.18f, 0.0f } },
+	{ "frame right front tire", 12, { 0.0f, -0.18f, 0.0f } },
+};
+
+static struct h2v_rename const h2v_warthog_names[] =
+{
+	{ "hull", "frame hull" }, { "bumper", "frame hull" }, { "stationary mount", "frame hull" },
+	{ "lb suspension", "frame left back suspension" }, { "lf suspension", "frame left front suspension" },
+	{ "rb suspension", "frame right back suspension" }, { "rf suspension", "frame right front suspension" },
+	{ "steering wheel", "frame steering wheel" },
+	{ "lb engine", "frame left back engine" }, { "lf engine", "frame left front engine" },
+	{ "rb engine", "frame right back engine" }, { "rf engine", "frame right front engine" },
+	{ "lb tire", "frame left back tire" }, { "lf tire", "frame left front tire" },
+	{ "rb tire", "frame right back tire" }, { "rf tire", "frame right front tire" },
+	{ "gun mount base", "frame gun mount base" }, { "chain", "frame chain" }, { "gun", "frame gun" },
+	{ "barrels", "frame barrels" }, { "cable", "frame gun" }, { "cable end", "frame gun" },
+	{ "gauss rifle ammo", "frame gun" },
+	{ NULL, NULL },
+};
+
+static struct h2v_skeleton_node const h2v_ghost_skeleton[] =
+{
+	{ "frame hull", -1, { 0.3928f, 0.0f, 0.1711f } },
+	{ "frame guns", 0, { 0.3558f, -0.0006f, -0.1231f } },
+	{ "frame left flap", 0, { 0.1635f, 0.3425f, -0.0765f } },
+	{ "frame right flap", 0, { 0.1635f, -0.3442f, -0.0765f } },
+	{ "frame seat", 0, { -0.2091f, 0.0f, -0.071f } },
+};
+
+static struct h2v_rename const h2v_ghost_names[] =
+{
+	{ "hull", "frame hull" }, { "guns", "frame guns" }, { "left flap", "frame left flap" },
+	{ "right flap", "frame right flap" }, { "seat", "frame seat" },
+	{ NULL, NULL },
+};
+
+/* the vehicles converted: the netgame collection's name, the kit's
+vehicle it is made from, its skeleton and Halo 2's names for it, its
+pieces, and (a Gauss Warthog's) Halo 2's weapon its gun becomes */
+static struct h2v_kind
+{
+	char const *collection;
+	char const *base;
+	struct h2v_skeleton_node const *skeleton;
+	long skeleton_count;
+	struct h2v_rename const *names;
+	struct h2v_piece pieces[H2V_MAXIMUM_PIECES];
+	char const *gun;
+} const h2v_kinds[] =
+{
+	{
+		"warthog_gauss", "vehicles\\warthog\\warthog", h2v_warthog_skeleton, 18, h2v_warthog_names,
+		{
+			{ "objects\\vehicles\\warthog\\warthog", { 0.0f, 0.0f, 0.0f } },
+			{ "objects\\vehicles\\warthog\\turrets\\gauss\\gauss", { -0.5f, 0.0f, 0.439f } },
+		},
+		"objects\\vehicles\\warthog\\turrets\\gauss\\weapon\\gauss_turret",
+	},
+	{
+		"warthog", "vehicles\\warthog\\warthog", h2v_warthog_skeleton, 18, h2v_warthog_names,
+		{
+			{ "objects\\vehicles\\warthog\\warthog", { 0.0f, 0.0f, 0.0f } },
+			{ "objects\\vehicles\\warthog\\turrets\\chaingun\\chaingun", { -0.5f, 0.0f, 0.439f } },
+		},
+		NULL,
+	},
+	{
+		"ghost", "vehicles\\ghost\\ghost_mp", h2v_ghost_skeleton, 5, h2v_ghost_names,
+		{
+			{ "objects\\vehicles\\ghost\\ghost", { 0.0f, 0.0f, 0.0f } },
+		},
+		NULL,
+	},
+};
+
+struct h2v_vehicle
+{
+	long kind;
+	char name[64];
+	struct h2w_model model;
+	long base_vehicle;          /* the kit's */
+	long tag;                   /* its tags' first (from the vehicles' first), 1 or 1 + H2V_GUN_TAGS of them */
+	/* (a Gauss Warthog's) Halo 2's gun's fields */
+	float gun_rounds_per_second;
+	float gun_velocity;
+	float gun_damage[3];
+	float gun_radius[2];
+};
+
+static struct
+{
+	long count;
+	struct h2v_vehicle *vehicles[H2V_MAXIMUM_VEHICLES];
+} h2v;
+
+/* ---------- private code */
+
+static long h2v_tags(struct h2v_vehicle const *v);
+
+H2_ALIGN static long h2v_tag_named(struct h2_cache *cache, unsigned long group, char const *name)
+{
+	long i;
+
+	for (i = 0; i < h2_cache_tag_count(cache); i++)
+	{
+		struct h2_cache_tag c;
+
+		if (h2_cache_tag_get(cache, i, &c) && c.group_tag == group && !strcmp(h2_cache_tag_name(cache, i), name))
+			return i;
+	}
+	return NONE;
+}
+
+/* the model's nodes put in the skeleton's order (those it lacks made, with
+the skeleton's defaults and no vertices), its vertices' nodes and markers
+moved with them; FALSE if a node of the model is not the skeleton's */
+H2_ALIGN static boolean h2v_model_reorder(struct h2w_model *m, struct h2v_skeleton_node const *skeleton, long count)
+{
+	struct h2w_node nodes[H2W_MAXIMUM_NODES];
+	short map[H2W_MAXIMUM_NODES];
+	float world[H2V_MAXIMUM_SKELETON][3];
+	long i, k, p;
+
+	if (count > H2V_MAXIMUM_SKELETON || count > H2W_MAXIMUM_NODES)
+		return FALSE;
+	for (i = 0; i < m->node_count; i++)
+	{
+		map[i] = NONE;
+		for (k = 0; k < count; k++)
+		{
+			if (!strcmp(m->nodes[i].name, skeleton[k].name))
+				map[i] = (short)k;
+		}
+		if (map[i] == NONE)
+			return FALSE;
+	}
+	for (k = 0; k < count; k++)
+	{
+		struct h2w_node *n = &nodes[k];
+		int c;
+
+		for (c = 0; c < 3; c++)
+			world[k][c] = skeleton[k].translation[c] + (skeleton[k].parent >= 0 ? world[skeleton[k].parent][c] : 0.0f);
+		for (i = 0; i < m->node_count && map[i] != k; i++)
+			;
+		if (i < m->node_count)
+			*n = m->nodes[i];
+		else
+		{
+			/* (one the pieces lack: the skeleton's, unturned) */
+			memset(n, 0, sizeof(*n));
+			snprintf(n->name, sizeof(n->name), "%s", skeleton[k].name);
+			n->rotation[3] = 1.0f;
+			n->scale = 1.0f;
+			n->inverse[0] = n->inverse[4] = n->inverse[8] = 1.0f;
+			for (c = 0; c < 3; c++)
+				n->inverse[9 + c] = -world[k][c];
+		}
+		n->parent = skeleton[k].parent;
+		memcpy(n->translation, skeleton[k].translation, sizeof(n->translation));
+	}
+	memcpy(m->nodes, nodes, sizeof(nodes[0]) * count);
+	m->node_count = count;
+	for (i = 0; i < m->marker_count; i++)
+		m->markers[i].node = map[m->markers[i].node];
+	for (p = 0; p < m->made.part_count; p++)
+	{
+		struct model_part_made *part = &m->made.parts[p];
+		unsigned char *side = part->vertices + (unsigned long)part->vertex_count * 32;
+
+		for (i = 0; i < part->vertex_count; i++)
+		{
+			side[4 * i] = (unsigned char)map[side[4 * i]];
+			side[4 * i + 1] = (unsigned char)map[side[4 * i + 1]];
+		}
+	}
+	return TRUE;
+}
+
+/* a vehicle of a kind made; NULL if it cannot be */
+H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long kind)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2v_kind const *k = &h2v_kinds[kind];
+	struct h2v_vehicle *v = calloc(1, sizeof(*v));
+	long p, piece_count = 0;
+
+	if (!v)
+		return NULL;
+	v->kind = kind;
+	v->base_vehicle = NONE;
+	snprintf(v->name, sizeof(v->name), "%s", k->collection);
+	h2w_model_begin(&v->model);
+	for (p = 0; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model; p++)
+	{
+		long tag = h2v_tag_named(cache, 'mode', k->pieces[p].render_model);
+
+		if (tag != NONE && h2w_model_add_renamed(build, &v->model, tag, NULL, 2, FALSE, k->names, k->pieces[p].offset))
+			piece_count++;
+	}
+	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count) || !h2w_model_finish(build, &v->model))
+	{
+		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
+		free(v);
+		return NULL;
+	}
+	/* (a Gauss Warthog's gun: Halo 2's barrel - rounds a second, its
+	projectile's speed and damage) */
+	if (k->gun)
+	{
+		long gun = h2v_tag_named(cache, 'weap', k->gun);
+		struct h2_cache_tag t, projectile_tag, damage_tag;
+		long count;
+		unsigned long block;
+
+		if (gun != NONE && h2_cache_tag_get(cache, gun, &t) &&
+			h2_cache_block(cache, t.address + 0x2D0, 0xEC, &count, &block) && count > 0)
+		{
+			long projectile = h2_cache_reference(cache, block + 0x8C);
+
+			v->gun_rounds_per_second = h2w_read_real(cache, block + 4);
+			if (projectile != NONE && h2_cache_tag_get(cache, projectile, &projectile_tag))
+			{
+				long damage = h2_cache_reference(cache, projectile_tag.address + 0x148);
+
+				if (damage == NONE)
+					damage = h2_cache_reference(cache, projectile_tag.address + 0x100);
+				v->gun_velocity = h2w_read_real(cache, projectile_tag.address + 0x17C);
+				if (damage != NONE && h2_cache_tag_get(cache, damage, &damage_tag))
+				{
+					v->gun_radius[0] = h2w_read_real(cache, damage_tag.address);
+					v->gun_radius[1] = h2w_read_real(cache, damage_tag.address + 4);
+					v->gun_damage[0] = h2w_read_real(cache, damage_tag.address + 0x1C);
+					v->gun_damage[1] = h2w_read_real(cache, damage_tag.address + 0x20);
+					v->gun_damage[2] = h2w_read_real(cache, damage_tag.address + 0x24);
+				}
+			}
+		}
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 vehicles: %s: model %ld (%ld nodes, %ld markers, %ld parts)%s gun %.1f/s %.0f wu/s damage %.0f..%.0f radius %.1f\n",
+			v->name, v->model.model, v->model.node_count, v->model.marker_count, build->models[v->model.model].part_count,
+			k->gun ? "," : "", v->gun_rounds_per_second, v->gun_velocity, v->gun_damage[0], v->gun_damage[2], v->gun_radius[1]);
+	return v;
+}
+
+/* ---------- private code: h2_weapons.c's hooks' */
+
+H2_ALIGN static void h2_vehicles_gather(struct build *build)
+{
+	long k;
+
+	h2v.count = 0;
+	if (getenv("HALO_H2_NO_VEHICLES"))
+		return;
+	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
+	{
+		struct h2v_vehicle *v = h2v_vehicle_make(build, k);
+
+		if (v)
+		{
+			v->tag = h2_vehicles_tag_count();
+			h2v.vehicles[h2v.count++] = v;
+		}
+	}
+}
+
+H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
+{
+	return h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1;
+}
+
+H2_ALIGN static long h2_vehicles_tag_count(void)
+{
+	long i, count = 0;
+
+	for (i = 0; i < h2v.count; i++)
+		count += h2v_tags(h2v.vehicles[i]);
+	return count;
+}
+
+H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char *text, long size)
+{
+	static unsigned long const groups[1 + H2V_GUN_TAGS] = { 'vehi', 'weap', 'proj', 'jpt!' };
+	static char const *const kinds[1 + H2V_GUN_TAGS] = { "", " gun", " gun bolt", " gun damage" };
+	long i;
+
+	for (i = 0; i + 1 < h2v.count && index >= h2v.vehicles[i + 1]->tag; i++)
+		;
+	*group = groups[index - h2v.vehicles[i]->tag];
+	snprintf(text, size, "h2\\vehicles\\%s%s", h2v.vehicles[i]->name, kinds[index - h2v.vehicles[i]->tag]);
+}
+
+/* the kit's vehicles the made ones come from, and the recipe's strips of
+their models (none: a vehicle's stand-in's model is still the kit's - its
+pixels are, until every one is made) */
+H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
+{
+	long i;
+
+	for (i = 0; i < h2v.count; i++)
+		h2v.vehicles[i]->base_vehicle = scene_pack_find(kit, 'vehi', h2v_kinds[h2v.vehicles[i]->kind].base);
+}
+
+/* the made vehicle a netgame collection's name stands for (its tag index
+from the vehicles' first), NONE if none */
+H2_ALIGN static long h2_vehicles_for(char const *collection)
+{
+	long i;
+
+	for (i = 0; i < h2v.count; i++)
+	{
+		if (!strcmp(collection, h2v_kinds[h2v.vehicles[i]->kind].collection))
+			return h2v.vehicles[i]->tag;
+	}
+	return NONE;
+}
+
+/* the vehicles' tags (first: the vehicles' first tag index) */
+H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first)
+{
+	long i;
+
+	for (i = 0; i < h2v.count && !r->b.failed; i++)
+	{
+		struct h2v_vehicle *v = h2v.vehicles[i];
+		long index = first + v->tag, gun = NONE;
+		unsigned long base_root = v->base_vehicle != NONE ? h2w_root(r, instances, v->base_vehicle) : 0;
+		unsigned long root, gun_root = 0, projectile_root = 0, damage_root = 0;
+
+		h2w_model_write(r, h2w_root(r, instances, model_first + v->model.model), &v->model);
+		if (!base_root)
+		{
+			platform_log("h2 vehicles: %s: the kit has no %s", v->name, h2v_kinds[v->kind].base);
+			continue;
+		}
+		root = h2w_tag_copy(r, base_root, 0x3F0, 'vehi');
+		if (r->b.failed)
+			break;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 20), r->link + root);
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 4), 'unit');
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 8), 'obje');
+		region_reference(r, root + offsetof(struct unit_definition, object.model), 'mode', tag_id(model_first + v->model.model));
+		/* its gun: the stand-in's, or (a Gauss Warthog) one made from it */
+		{
+			long weapon_count = (long)read32(region_at(r, root + offsetof(struct unit_definition, unit.initial_weapons)));
+			unsigned long weapons = read32(region_at(r, root + offsetof(struct unit_definition, unit.initial_weapons) + 4));
+
+			if (weapon_count > 0 && weapons)
+				gun = (short)read16(region_at(r, weapons - r->link + 12));
+			if (h2v_kinds[v->kind].gun && gun >= 0 && (gun_root = h2w_root(r, instances, gun)) != 0)
+			{
+				unsigned long triggers;
+				long base_projectile;
+
+				gun_root = h2w_tag_copy(r, gun_root, sizeof(struct weapon_definition), 'weap');
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 1) + 20), r->link + gun_root);
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 1) + 4), 'item');
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 1) + 8), 'obje');
+				region_reference(r, weapons - r->link, 'weap', tag_id(index + 1));
+				triggers = h2w_block_copy(r, gun_root + offsetof(struct weapon_definition, weapon.triggers), sizeof(struct weapon_trigger_definition));
+				base_projectile = triggers ? (short)read16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile) + 12)) : NONE;
+				if (triggers && v->gun_rounds_per_second > 0.0f)
+				{
+					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, initial_rate_of_fire)), v->gun_rounds_per_second);
+					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, final_rate_of_fire)), v->gun_rounds_per_second);
+					write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectiles_per_shot)), 1);
+				}
+				if (base_projectile >= 0 && h2w_root(r, instances, base_projectile))
+				{
+					long base_damage;
+
+					projectile_root = h2w_tag_copy(r, h2w_root(r, instances, base_projectile), sizeof(struct projectile_definition), 'proj');
+					write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 2) + 20), r->link + projectile_root);
+					write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 2) + 4), 'obje');
+					region_reference(r, triggers + offsetof(struct weapon_trigger_definition, projectile), 'proj', tag_id(index + 2));
+					if (v->gun_velocity > 0.0f)
+					{
+						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity)), v->gun_velocity / 30.0f);
+						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.final_velocity)), v->gun_velocity / 30.0f);
+					}
+					base_damage = (short)read16(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage) + 12));
+					if (base_damage >= 0 && h2w_root(r, instances, base_damage))
+					{
+						float scale = 75.0f / 70.0f;
+
+						damage_root = h2w_tag_copy(r, h2w_root(r, instances, base_damage), sizeof(struct damage_effect_definition), 'jpt!');
+						write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 3) + 20), r->link + damage_root);
+						if (v->gun_damage[2] > 0.0f)
+						{
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), v->gun_damage[0] * scale);
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), v->gun_damage[2] * scale);
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), v->gun_damage[0] * scale);
+						}
+						if (v->gun_radius[1] > 0.0f)
+						{
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, falloff_radius)), v->gun_radius[0]);
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, cutoff_radius)), v->gun_radius[1]);
+						}
+						region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!', tag_id(index + 3));
+					}
+				}
+			}
+		}
+		platform_log("h2 vehicles: %s made: %ld nodes, %ld parts%s", v->name, v->model.node_count,
+			build->models[v->model.model].part_count, h2v_kinds[v->kind].gun ? ", its gun Halo 2's gauss cannon" : "");
+	}
+}
+
+H2_ALIGN static void h2_vehicles_dispose(void)
+{
+	long i;
+
+	for (i = 0; i < h2v.count; i++)
+		free(h2v.vehicles[i]);
+	h2v.count = 0;
+}
+
+#else
+
+/* (built alone: nothing - h2_level.c compiles it, through h2_weapons.c) */
+typedef int h2_vehicles_compiled_in_h2_level;
+
+#endif

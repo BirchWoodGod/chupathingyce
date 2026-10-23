@@ -3767,6 +3767,9 @@ static struct
 	{ "plasma_grenade", 'eqip', "weapons\\plasma grenade\\plasma grenade" },
 	{ "invisibility", 'eqip', "powerups\\active camouflage" },
 	{ "overshield", 'eqip', "powerups\\over shield" },
+	{ "warthog_gauss", 'vehi', "vehicles\\warthog\\warthog" },
+	/* (no stand-in: placed when h2_vehicles.c makes it) */
+	{ "h_turret_ap", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },

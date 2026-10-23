@@ -63,6 +63,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
 #include "objects/damage_effect_definitions.h"
+#include "units/unit_definitions.h"
 #undef tag_id
 
 /* ---------- constants */
@@ -71,10 +72,10 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 11,
+	H2_WEAPONS_BUILDER_VERSION = 13,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
-	H2W_MAXIMUM_MARKERS = 48,
+	H2W_MAXIMUM_MARKERS = 96,
 	H2W_MAXIMUM_ANIMATIONS = 64,
 	H2W_MAXIMUM_GRAPH_NODES = 64,
 	H2W_FIRST_PERSON_SLOTS = 28,
@@ -288,6 +289,15 @@ static struct
 	struct h2w_model grenades[H2W_GRENADE_COUNT];
 	long grenade_equipment[H2W_GRENADE_COUNT], grenade_projectile[H2W_GRENADE_COUNT];
 } h2w;
+
+/* (h2_vehicles.c, at this file's end) */
+static void h2_vehicles_gather(struct build *build);
+static long h2_vehicles_tag_count(void);
+static void h2_vehicles_tag_name(long index, unsigned long *group, char *text, long size);
+static void h2_vehicles_kit_find(unsigned char *kit);
+static long h2_vehicles_for(char const *collection);
+static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first);
+static void h2_vehicles_dispose(void);
 
 /* ---------- private code: helpers */
 
@@ -573,33 +583,9 @@ H2_ALIGN static boolean h2w_section_read(struct build *build, unsigned long mode
 					0.5f * (s->coordinates[2 * i + k] + 1.0f) * (coordinate_bounds[2 * k + 1] - coordinate_bounds[2 * k]);
 		}
 	}
-	/* (a rigid section's vertices are its node's: placed by its default,
-	render_section_prepare's) */
-	{
-		long node_count;
-		unsigned long nodes;
-		unsigned char const *c;
-
-		if (rigid >= 0 && descriptors[0] == 0x01 && h2_cache_block(cache, model + 0x48, 0x60, &node_count, &nodes) &&
-			rigid < node_count && (c = h2_cache_at(cache, nodes + 0x60 * rigid, 0x60)) != NULL)
-		{
-			float m[12], t[3];
-
-			memcpy(m, c + 0x2C, 48);
-			for (k = 0; k < 3; k++)
-				t[k] = -(m[k] * m[9] + m[3 + k] * m[10] + m[6 + k] * m[11]);
-			for (i = 0; i < s->vertex_count; i++)
-			{
-				float *v = s->positions + 3 * i, w[3];
-				int a;
-
-				for (a = 0; a < 3; a++)
-					w[a] = m[a] * v[0] + m[3 + a] * v[1] + m[6 + a] * v[2] + t[a];
-				if (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8]) > 0.5f)
-					memcpy(v, w, sizeof(w));
-			}
-		}
-	}
+	/* (a rigid section's vertices are in the model's space already, as the
+	skinned ones are: its node is only their node - Halo 2's Warthog hull,
+	at its node's height, shows it) */
 	/* strips to lists (render_section_prepare's) */
 	{
 		unsigned short *list = malloc((s->index_count * 3 + 3) * sizeof(unsigned short));
@@ -830,8 +816,21 @@ H2_ALIGN static void h2w_model_add_section(struct h2w_model *m, struct h2w_secti
 is shared), markers, and each region's first permutation's section of that
 detail (0 super low to 5 the highest); FALSE if it has none drawn. skip: a
 material's shader name part not drawn (NULL none) */
+/* (h2w_model_add with its nodes renamed - names, NULL-ended, Halo 2's
+name (its '_' made ' ') then the model's - and its vertices moved by offset,
+which places its nodes' inverses with them: a piece seated in another's
+skeleton, h2_vehicles.c) */
+H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_model *m, long tag, char const *skip, short detail,
+	boolean fold_tips, void const *names, float const *offset);
+
 H2_ALIGN static boolean h2w_model_add(struct build *build, struct h2w_model *m, long tag, char const *skip, short detail,
 	boolean fold_tips)
+{
+	return h2w_model_add_renamed(build, m, tag, skip, detail, fold_tips, NULL, NULL);
+}
+
+H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_model *m, long tag, char const *skip, short detail,
+	boolean fold_tips, void const *names, float const *offset)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -861,6 +860,15 @@ H2_ALIGN static boolean h2w_model_add(struct build *build, struct h2w_model *m, 
 		if (!c)
 			continue;
 		h2w_name(cache, read32(c), name, sizeof(name));
+		if (names)
+		{
+			struct { char const *h2, *ce; } const *rename = names;
+
+			for (; rename->h2 && strcmp(rename->h2, name); rename++)
+				;
+			if (rename->h2)
+				snprintf(name, sizeof(name), "%s", rename->ce);
+		}
 		n = h2w_model_node(m, name);
 		/* (the arms' fingertips move with their fingers' middles: ten nodes
 		fewer for the weapon's own - this engine skins 43 at most) */
@@ -881,6 +889,15 @@ H2_ALIGN static boolean h2w_model_add(struct build *build, struct h2w_model *m, 
 			memcpy(o->rotation, c + 0x18, 16);
 			memcpy(&o->scale, c + 0x28, 4);
 			memcpy(o->inverse, c + 0x2C, 48);
+			/* (moved with its vertices: the inverse's position less the
+			offset taken through its axes) */
+			if (offset)
+			{
+				int a;
+
+				for (a = 0; a < 3; a++)
+					o->inverse[9 + a] -= o->inverse[a] * offset[0] + o->inverse[3 + a] * offset[1] + o->inverse[6 + a] * offset[2];
+			}
 			n = (short)m->node_count++;
 		}
 		node_map[i] = n;
@@ -970,6 +987,17 @@ H2_ALIGN static boolean h2w_model_add(struct build *build, struct h2w_model *m, 
 		done[section] = 1;
 		if (!h2w_section_read(build, t.address, sections + 0x5C * section, &s))
 			continue;
+		if (offset)
+		{
+			long v;
+
+			for (v = 0; v < s.vertex_count; v++)
+			{
+				s.positions[3 * v] += offset[0];
+				s.positions[3 * v + 1] += offset[1];
+				s.positions[3 * v + 2] += offset[2];
+			}
+		}
 		h2w_model_add_section(m, &s, shaders, material_count, node_map, node_count < 256 ? node_count : 256);
 		h2w_section_free(&s);
 	}
@@ -2086,19 +2114,27 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		if (tag != NONE && h2w_model_add(build, &h2w.grenades[k], tag, NULL, 5, FALSE))
 			h2w_model_finish(build, &h2w.grenades[k]);
 	}
+	h2_vehicles_gather(build);
 	/* (their textures DXT1, 256 a side: the multiplayer cache's room) */
 	h2w_textures_compress(build, first_bitmap, 256);
 }
 
 H2_ALIGN static long h2_weapons_tag_count(void)
 {
-	return h2w.count * H2W_TAGS_PER_WEAPON;
+	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count();
 }
 
 /* the tags' groups and names (index from the weapons' first) */
 H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char *text, long size)
 {
-	struct h2w_weapon const *w = h2w.weapons[index / H2W_TAGS_PER_WEAPON];
+	struct h2w_weapon const *w;
+
+	if (index >= h2w.count * H2W_TAGS_PER_WEAPON)
+	{
+		h2_vehicles_tag_name(index - h2w.count * H2W_TAGS_PER_WEAPON, group, text, size);
+		return;
+	}
+	w = h2w.weapons[index / H2W_TAGS_PER_WEAPON];
 	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!' };
 	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage" };
 
@@ -2153,6 +2189,7 @@ H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
 
 	for (i = 0; i < h2w.count; i++)
 		h2w.weapons[i]->base_weapon = scene_pack_find(kit, 'weap', h2w_kinds[h2w.weapons[i]->kind].base);
+	h2_vehicles_kit_find(kit);
 	for (i = 0; i < H2W_GRENADE_COUNT; i++)
 	{
 		h2w.grenade_equipment[i] = scene_pack_find(kit, 'eqip', h2w_grenades[i].ce);
@@ -2171,7 +2208,8 @@ H2_ALIGN static long h2_weapons_for(char const *collection)
 		if (!strcmp(collection, h2w_kinds[h2w.weapons[i]->kind].collection))
 			return i * H2W_TAGS_PER_WEAPON;
 	}
-	return NONE;
+	i = h2_vehicles_for(collection);
+	return i != NONE ? h2w.count * H2W_TAGS_PER_WEAPON + i : NONE;
 }
 
 /* a tag's root (an offset of r) by its index; 0 if none */
@@ -2280,8 +2318,37 @@ H2_ALIGN static void h2w_debug_model(struct region *r, unsigned long instances, 
 	elements = read32(region_at(r, root + offsetof(struct model, nodes) + 4));
 	fprintf(stderr, "; %ld nodes:", count);
 	for (i = 0; i < count && elements; i++)
-		fprintf(stderr, " '%s'", (char const *)region_at(r, elements - r->link + sizeof(struct model_node) * i));
+	{
+		unsigned char const *n = region_at(r, elements - r->link + sizeof(struct model_node) * i);
+
+		fprintf(stderr, " '%s'(parent %d at %.3f %.3f %.3f)", (char const *)n, read16(n + offsetof(struct model_node, parent_node_index)),
+			readf(n + offsetof(struct model_node, default_translation)), readf(n + offsetof(struct model_node, default_translation) + 4),
+			readf(n + offsetof(struct model_node, default_translation) + 8));
+	}
 	fprintf(stderr, "\n");
+}
+
+/* (HALO_H2_DEBUG) a kit graph's animations logged */
+H2_ALIGN static void h2w_debug_graph(struct region *r, unsigned long instances, long index, char const *what)
+{
+	unsigned long root, elements;
+	long count, i;
+
+	if (!getenv("HALO_H2_DEBUG") || index < 0 || !(root = h2w_root(r, instances, index)))
+		return;
+	count = (long)read32(region_at(r, root + offsetof(struct animation_graph, animations)));
+	elements = read32(region_at(r, root + offsetof(struct animation_graph, animations) + 4));
+	fprintf(stderr, "h2 weapons: %s: %ld animations:", what, count);
+	for (i = 0; i < count && elements; i++)
+	{
+		unsigned char const *a = region_at(r, elements - r->link + sizeof(struct animation) * i);
+
+		fprintf(stderr, " '%s'(%d,%d frames,rot %lx trans %lx)", (char const *)a, read16(a + offsetof(struct animation, type)),
+			read16(a + offsetof(struct animation, frame_count)), read32(a + offsetof(struct animation, nodes_with_rotation_flags)),
+			read32(a + offsetof(struct animation, nodes_with_translation_flags)));
+	}
+	count = (long)read32(region_at(r, root + offsetof(struct animation_graph, vehicle_animations)));
+	fprintf(stderr, "; vehicle animations blocks %ld\n", count);
 }
 
 /* a kit projectile's tag index (the first), for a slot that needs a
@@ -2306,6 +2373,22 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 {
 	long i;
 
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		long g;
+
+		for (g = 0; g < first; g++)
+		{
+			unsigned long group = read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * g));
+			unsigned long root = h2w_root(r, instances, g);
+
+			if (group == 'vehi' && root)
+			{
+				h2w_debug_model(r, instances, (short)read16(region_at(r, root + offsetof(struct object_definition, object.model) + 12)), "kit vehicle model");
+				h2w_debug_graph(r, instances, (short)read16(region_at(r, root + offsetof(struct object_definition, object.animation_graph) + 12)), "kit vehicle graph");
+			}
+		}
+	}
 	/* the grenades: Halo 2's models on the kit's */
 	for (i = 0; i < H2W_GRENADE_COUNT; i++)
 	{
@@ -2612,12 +2695,15 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			w->name, build->models[w->world.model].part_count, w->first_person.node_count,
 			build->models[w->first_person.model].part_count, w->graph->animation_count);
 	}
+	/* the vehicles' tags after the weapons' */
+	h2_vehicles_write(build, r, instances, first + h2w.count * H2W_TAGS_PER_WEAPON, model_first);
 }
 
 H2_ALIGN static void h2_weapons_dispose(void)
 {
 	long i;
 
+	h2_vehicles_dispose();
 	for (i = 0; i < h2w.count; i++)
 	{
 		h2w_graph_free(h2w.weapons[i]->graph);
@@ -2625,6 +2711,9 @@ H2_ALIGN static void h2_weapons_dispose(void)
 	}
 	h2w.count = 0;
 }
+
+/* the vehicles (h2_vehicles.c: its code uses this file's) */
+#include "h2_vehicles.c"
 
 #else
 
