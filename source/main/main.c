@@ -5135,6 +5135,17 @@ static void main_test_commands_update(
 			name[0] = '\0';
 			if (sscanf(commands[index].command + 8, "%ld %63[^;]", &player_absolute_index, name) == 2)
 			{
+				char *slash;
+
+				/* ('/' for a backslash: "h2/weapons/needler") */
+				for (slash = name; *slash; slash++)
+				{
+					if (*slash == '/')
+						*slash = '\\';
+				}
+			}
+			if (name[0])
+			{
 				tag_iterator_new(&tags, 'weap');
 				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
 				{
@@ -5178,7 +5189,7 @@ static void main_test_commands_update(
 				platform_log("test command: no weapon named %s", name);
 		}
 		/* "@effect name x y z [yaw pitch]": the first effect tag whose name
-		has `name` in it started there, its markers facing yaw/pitch
+		has `name` ('+' a space) in it started there, its markers facing yaw/pitch
 		(degrees; Halo 2's effects' tests, h2_effects.c) */
 		else if (!strncmp(commands[index].command, "@effect ", 8))
 		{
@@ -5189,6 +5200,14 @@ static void main_test_commands_update(
 
 			if (sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
 			{
+				char *plus;
+
+				/* ('+' for a space: "h2\weapons\smg+fire") */
+				for (plus = name; *plus; plus++)
+				{
+					if (*plus == '+')
+						*plus = ' ';
+				}
 				tag_iterator_new(&tags, 'effe');
 				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
 				{
