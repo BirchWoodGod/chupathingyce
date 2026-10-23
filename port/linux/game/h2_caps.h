@@ -25,7 +25,7 @@ A PC-tier level differs from a Vita-tier one (more animations in the
 player graphs): two machines of different tiers must not play one Halo 2
 level together. They cannot today (a Halo 2 level is not joinable over
 the network yet); when it is, the join's map check has to compare the tier
-(h2_caps_level_word, in the level's header at 0x710).
+(h2_caps_level_word, in the level's header at 0x71C).
 
 HALO_H2_CAPS=vita on a PC build gives the Vita tier (to check the Vita's
 output on a desktop); HALO_H2_CAPS=pc on a Vita-tier build does nothing.
