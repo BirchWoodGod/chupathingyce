@@ -2100,6 +2100,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						s->illum_bitmap = made;
 						for (c = 0; c < 3; c++)
 							s->illum_color[c] = ((colour >> (16 - 8 * c)) & 255) / 255.0f;
+						/* (a glow whose colour Halo 2 animates by the object's health -
+						the fusion coils' amber, whole, which the map's constants hold
+						only one end of - h2_materials.c's table) */
+						h2_material_glow_colour(h2_cache_tag_name(build->cache, tag), s->illum_color);
 						s->multipurpose_bitmap = multipurpose_from_glow(build, b);
 					}
 				}
@@ -2303,6 +2307,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			shader_material_apply(build, s);
 	}
 	s->rendered = s->bitmap != NONE;
+	/* (a glow's bloom shell Halo 2 fades by the object's health - the fusion
+	coils': not drawn, it was a white halo round the whole coil; MCC shows
+	none on a whole one - h2_materials.c) */
+	if (h2_material_shell_hidden(h2_cache_tag_name(build->cache, tag)) && !getenv("HALO_H2_MATERIALS_OLD"))
+		s->rendered = FALSE;
 	/* (a test: HALO_H2_TEST_HIDE=name - the shaders with it in their name
 	not drawn) */
 	if (getenv("HALO_H2_TEST_HIDE") && strstr(h2_cache_tag_name(build->cache, tag), getenv("HALO_H2_TEST_HIDE")))
@@ -8392,6 +8401,16 @@ H2_ALIGN boolean h2_level_build(
 						glow->glow_by_object = TRUE;
 						memcpy(object->glow_color, glow->illum_color, sizeof(object->glow_color));
 					}
+				}
+				/* (a test's look at a hurt one: HALO_H2_GLOW_TEST its vitality,
+				0..1, both ends of its change colour as the engine mixes them) */
+				if (getenv("HALO_H2_GLOW_TEST"))
+				{
+					float health = (float)atof(getenv("HALO_H2_GLOW_TEST"));
+					int c;
+
+					for (c = 0; c < 3; c++)
+						object->glow_color[c] = 1.0f + (object->glow_color[c] - 1.0f) * health;
 				}
 				if (getenv("HALO_H2_DEBUG"))
 					fprintf(stderr, "h2 level: explosive %s: vitality %.1f, glow %.2f %.2f %.2f, explosion %08lx\n", object->name,
