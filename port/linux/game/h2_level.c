@@ -734,6 +734,19 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 	return build->bitmap_count++;
 }
 
+/* whether a bitmap tag's first image is a cube map (type 2) */
+H2_ALIGN static boolean bitmap_tag_is_cube(struct build *build, long tag)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images;
+	unsigned char const *image;
+
+	return h2_cache_tag_get(build->cache, tag, &t) &&
+		h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) && count > 0 &&
+		(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))) != NULL && read16(image + 0xA) == 2;
+}
+
 /* the shader an H2 shader tag is (its index, whether drawn or not), NONE
 if none */
 static short shader_index(struct build *build, long tag);
@@ -1512,8 +1525,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 
 					if (b == NONE || strstr(name, "\\default_"))
 						continue;
+					/* (a cube map only: the template's other maps - its bump map,
+					its active camouflage's - are not made, which took their
+					room in the cache file for nothing) */
 					if (strstr(template_name, "env") && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
-						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
+						bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
 					{
 						int c;
 
@@ -4635,6 +4651,9 @@ static struct
 	{ "plasma_grenade", 'eqip', "weapons\\plasma grenade\\plasma grenade" },
 	{ "invisibility", 'eqip', "powerups\\active camouflage" },
 	{ "overshield", 'eqip', "powerups\\over shield" },
+	{ "warthog_gauss", 'vehi', "vehicles\\warthog\\warthog" },
+	/* (no stand-in: placed when h2_vehicles.c makes it) */
+	{ "h_turret_ap", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
@@ -4794,6 +4813,9 @@ H2_ALIGN static boolean kit_relink(unsigned char *tags, unsigned long size, unsi
 	return TRUE;
 }
 
+/* (h2_weapons.c) the kit's recipe less what the weapons made replace */
+static char const *h2_weapons_kit_recipe(char const *recipe);
+
 /* the kit built (if it must be) and loaded: its tags (at their place in
 memory), their size, its data's offset and size in its file, the file */
 H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_directory, struct scene_pack_info *info,
@@ -4809,7 +4831,8 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 	if (!recipe)
 		return NULL;
 	snprintf(path, sizeof(path), "%s\\h2kit.pack", H2_LEVEL_FOLDER);
-	if (!scene_pack_recipe_parse(h2_kit_recipe, (long)strlen(h2_kit_recipe), recipe, why, sizeof(why)))
+	if (!scene_pack_recipe_parse(h2_weapons_kit_recipe(h2_kit_recipe), (long)strlen(h2_weapons_kit_recipe(h2_kit_recipe)), recipe,
+		why, sizeof(why)))
 	{
 		build_fail(build, why);
 		free(recipe);
@@ -4958,6 +4981,10 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 	return vita_host_time_us();
 }
 
+/* the weapons (h2_weapons.c: a part of this file) */
+#define H2_LEVEL_INTERNAL
+#include "h2_weapons.c"
+
 /* ---------- public code */
 
 H2_ALIGN boolean h2_level_is_halo2_map(
@@ -4996,6 +5023,7 @@ H2_ALIGN boolean h2_level_build(
 	long object_collision_first, object_collision_count = 0, object_collision[100];
 	long haze_index = NONE;
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
+	long h2w_first;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	boolean multiplayer = FALSE;
@@ -5035,6 +5063,7 @@ H2_ALIGN boolean h2_level_build(
 			build->multiplayer = netgame > 0;
 	}
 	objects_gather(build);
+	h2_weapons_gather(build);
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
 	before the kit and the file are made - the build's peak) */
@@ -5615,7 +5644,8 @@ H2_ALIGN boolean h2_level_build(
 	}
 	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
 	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) : NONE;
-	tag_count = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
+	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
+	tag_count = h2w_first + h2_weapons_tag_count();
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -5637,6 +5667,7 @@ H2_ALIGN boolean h2_level_build(
 				fprintf(stderr, "h2 level: stand-in %s: %s %ld\n", netgame_stand_ins[i].h2, netgame_stand_ins[i].ce, stand_in_kit[i]);
 		}
 		pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
+		h2_weapons_kit_find(kit);
 		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
 		kit_offset = region_alloc(&tags, kit_info.tags_size);
 		if (tags.b.failed || !kit_relink(kit, kit_info.tags_size, tags.link + kit_offset))
@@ -5705,6 +5736,8 @@ H2_ALIGN boolean h2_level_build(
 				group = 'sky ', snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
+			else if (i >= h2w_first)
+				h2_weapons_tag_name(i - h2w_first, &group, text, sizeof(text));
 			else
 			{
 				long n;
@@ -5731,6 +5764,15 @@ H2_ALIGN boolean h2_level_build(
 				if (reference_names)
 					reference_names[i] = tags.link + name_offset;
 			}
+		}
+
+		/* (Halo 2's own weapons where they are made, for their stand-ins) */
+		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])); i++)
+		{
+			long made = h2_weapons_for(netgame_stand_ins[i].h2);
+
+			if (made != NONE)
+				stand_in_kit[i] = h2w_first + made;
 		}
 
 		/* the scenario: its BSP (patched below), the player's start and
@@ -6450,6 +6492,9 @@ H2_ALIGN boolean h2_level_build(
 			region_data(&tags, animations + 0xA0, frames, sizeof(frames));
 		}
 
+		/* the weapons made (their models' nodes, their tags) */
+		h2_weapons_write(build, &tags, instances, h2w_first, model_first, scenario_root);
+
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
 		{
@@ -6605,7 +6650,7 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x64, 0xFFFFFFFFUL);
 		/* (this builder's: whose file it is, h2_level_cache_path) */
 		write32(header + 0x700, 'h2lv');
-		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION);
+		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION);
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -6677,6 +6722,7 @@ done:
 	free(build->instances);
 	free(build->definition_scenery);
 	free(build);
+	h2_weapons_dispose();
 	platform_log("h2 level: memory: the build's heap peak about %lu KB (the samples' most less the %lu KB before)",
 		(heap_peak - heap_base) / 1024, heap_base / 1024);
 	platform_log("h2 level: %s %s in %.1f s: %ld tags (%ld the globals' pack's), BSP %ld KB, tags %ld KB, "
@@ -6717,7 +6763,7 @@ H2_ALIGN boolean h2_level_cache_path(
 	if (file)
 	{
 		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
-			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION &&
+			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION &&
 			read32(header + 0x708) == source_size;
 		fclose(file);
 	}

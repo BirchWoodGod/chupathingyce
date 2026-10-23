@@ -1232,3 +1232,43 @@ H2_ALIGN void h2_cache_trim(
 			h2_cache_trim(cache->shared[k]);
 	}
 }
+
+H2_ALIGN boolean h2_cache_string(
+	struct h2_cache *cache,
+	unsigned long id,
+	char *out,
+	long size)
+{
+	unsigned long index = id & 0xFFFFFFUL;
+	unsigned long count, data, bytes, offsets, offset;
+	unsigned char const *p;
+	long i;
+
+	if (size < 1)
+		return FALSE;
+	out[0] = 0;
+	if (!cache->mcc || !id || id == 0xFFFFFFFFUL)
+		return FALSE;
+	count = read_le32(cache->header_bytes + 0x30);
+	data = read_le32(cache->header_bytes + 0x34);
+	bytes = read_le32(cache->header_bytes + 0x38);
+	offsets = read_le32(cache->header_bytes + 0x3C);
+	if (index >= count || data > cache->whole_size || bytes > cache->whole_size - data ||
+		offsets > cache->whole_size || count > (cache->whole_size - offsets) / 4 ||
+		!(p = mcc_bytes(cache, offsets + 4 * index, 4)))
+	{
+		return FALSE;
+	}
+	offset = read_le32(p);
+	if (offset >= bytes)
+		return FALSE;
+	for (i = 0; i < size - 1 && offset + (unsigned long)i < bytes; i++)
+	{
+		if (!(p = mcc_bytes(cache, data + offset + (unsigned long)i, 1)) || !*p)
+			break;
+		out[i] = (char)*p;
+	}
+	out[i] = 0;
+
+	return i > 0;
+}

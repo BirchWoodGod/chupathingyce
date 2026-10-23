@@ -42,6 +42,27 @@ enum
 	_weapon_enables_unit_integrated_night_vision_bit,
 	_weapon_non_players_use_melee_damage_bit,
 	NUMBER_OF_WEAPON_DEFINITION_FLAGS,
+
+	/* port: (Halo 2's weapons, port/linux/game/h2_weapons.c) its
+	first-person model has its own arms, which its first-person animations
+	move: the globals' hands are not drawn with it */
+	_weapon_first_person_model_has_hands_bit = 30,
+	/* port: (Halo 2's sword) its melee lunges at an enemy in range
+	(port_lunge_range, port_lunge_angle) and its primary trigger melees
+	(units/bipeds.c) */
+	_weapon_melee_lunges_bit = 29,
+	/* port: (Halo 2's SMG, magnum, plasma rifle, plasma pistol, needler) it
+	can be held in the left hand beside another (units/dual_wield.c); its
+	first-person graph's second set of first-person animations its
+	dual-wielded ones */
+	_weapon_can_be_dual_wielded_bit = 28,
+};
+
+enum
+{
+	/* port: a trigger's burst (its port_burst_tag when it has one) */
+	WEAPON_TRIGGER_BURST_TAG = 'brst',
+	MAXIMUM_WEAPON_TRIGGER_BURST_SHOTS = 15,
 };
 
 enum weapon_trigger_definition_flags
@@ -154,7 +175,16 @@ struct weapon_trigger_definition
 	real heat_unused[1];
 	real overloading_time;
 	long overloading_unused[2];
-	long unused[8];
+	/* port: (Halo 2's weapons, port/linux/game/h2_weapons.c) a burst, when
+	port_burst_tag is WEAPON_TRIGGER_BURST_TAG: a pull fires burst_shots
+	shots at the trigger's rate of fire, then the trigger recovers for
+	burst_recovery_time seconds (items/weapons.c) - in what were unused
+	words */
+	unsigned long port_burst_tag;
+	short burst_shots;
+	word burst_pad;
+	real burst_recovery_time;
+	long unused[5];
 	real runtime_illumination_recovery_time;
 	real runtime_ejection_port_recovery_time;
 	real runtime_rate_of_fire_acceleration_time;
@@ -218,7 +248,11 @@ struct _weapon_definition
 	struct tag_block unused_block;
 	real active_camo_ding;
 	real active_camo_regrowth_rate;
-	long unused4[3];
+	/* port: (_weapon_melee_lunges_bit) how far an enemy a melee lunges at
+	may be, and how far off the aim (radians) - in what were unused words */
+	real port_lunge_range;
+	real port_lunge_angle;
+	long unused4[1];
 	short unused5;
 	short weapon_type;
 	struct tag_block predicted_resources;

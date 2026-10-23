@@ -645,6 +645,11 @@ typedef char verify_shader_model_reflection_cube_map_offset[
 		struct shader_model_definition,
 		model.reflection_cube_map.index) == 0x170 ? 1 : -1];
 
+/* port: (first_person_weapons.c) a mirrored model is drawn (Halo 2's
+dual-wielded left weapon): its triangles wind the other way */
+extern boolean rasterizer_model_mirrored;
+#define RASTERIZER_MODEL_CULL(cull) (rasterizer_model_mirrored ? ((cull)==D3DCULL_CCW ? D3DCULL_CW : D3DCULL_CCW) : (cull))
+
 /* ---------- globals */
 
 extern struct rasterizer_debug_options rasterizer_debug_options;
@@ -705,6 +710,17 @@ boolean rasterizer_debug_model_vertices_on(void);
 #endif
 
 /* ---------- public code */
+
+#ifdef HALO_LINUX
+/* port: (first_person_weapons.c) the next part sets every state (the
+culling of a mirrored model's) */
+void rasterizer_model_invalidate_states(
+	void)
+{
+	local_part_state_valid = FALSE;
+	local_static_states_valid = FALSE;
+}
+#endif
 
 void rasterizer_model_ambient_reflection_tint(
 	real alpha,
@@ -1342,7 +1358,7 @@ void rasterizer_model_draw_environment_shader(
 		IDirect3DDevice8_SetRenderState(
 			global_d3d_device,
 			D3DRS_CULLMODE,
-			D3DCULL_CCW);
+			RASTERIZER_MODEL_CULL(D3DCULL_CCW));
 		IDirect3DDevice8_SetRenderState(
 			global_d3d_device,
 			D3DRS_COLORWRITEENABLE,
@@ -1719,7 +1735,7 @@ void rasterizer_model_draw_environment_shader(
 		IDirect3DDevice8_SetRenderState(
 			global_d3d_device,
 			D3DRS_CULLMODE,
-			D3DCULL_CCW);
+			RASTERIZER_MODEL_CULL(D3DCULL_CCW));
 		IDirect3DDevice8_SetRenderState(
 			global_d3d_device,
 			D3DRS_PSRGBINPUTS0,
@@ -2055,7 +2071,7 @@ void _rasterizer_model_draw(
 				IDirect3DDevice8_SetRenderState(
 					global_d3d_device,
 					D3DRS_CULLMODE,
-					D3DCULL_CCW);
+					RASTERIZER_MODEL_CULL(D3DCULL_CCW));
 				MODEL_STATIC_STATE
 				IDirect3DDevice8_SetRenderState(
 					global_d3d_device,
@@ -2655,7 +2671,7 @@ void _rasterizer_model_draw(
 				IDirect3DDevice8_SetRenderState(
 					global_d3d_device,
 					D3DRS_CULLMODE,
-					D3DCULL_CCW);
+					RASTERIZER_MODEL_CULL(D3DCULL_CCW));
 
 #ifdef HALO_LINUX
 				local_static_states_serial = halo_d3d_state_serial();
@@ -2734,7 +2750,7 @@ void _rasterizer_model_draw(
 						-84,
 						vertex_constants,
 						3);
-					SetRenderStateSmart(D3DRS_CULLMODE, D3DCULL_CW);
+					SetRenderStateSmart(D3DRS_CULLMODE, RASTERIZER_MODEL_CULL(D3DCULL_CW));
 
 #ifdef HALO_LINUX
 					MODEL_PART_ADD(3, part_from);
