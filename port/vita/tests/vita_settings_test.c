@@ -3378,6 +3378,7 @@ static void test_tab_layouts(void)
 		{ PAGE_GRAPHICS_DETAIL, "Particles", "HALO_PARTICLE_BUDGET", "full|reduced|low", 0, "reduced" },
 		{ PAGE_GRAPHICS_DETAIL, "Particle density", "HALO_PARTICLE_RENDER_DIVISOR", "1|2|3|4", 0, "1" },
 		{ PAGE_GRAPHICS_DETAIL, "Ragdolls", "HALO_RAGDOLLS", "0|1", 0, "1" },
+		{ PAGE_GRAPHICS_DETAIL, "HUD size", "HALO_HUD_SCALE", "0.75|0.875|1.0|1.25|1.5", 0, "1.0" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Scenery updates", "HALO_SCENERY_UPDATE_DIVISOR", "1|2|4", 0, "4" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "Object lighting", "HALO_LIGHTING_REFRESH_DIVISOR", "1|2|3", 0, "3" },
 		{ PAGE_GRAPHICS_PERFORMANCE, "AI think rate", "HALO_AI_THINK_DIVISOR", "1|0|2|3", 0, "0" },
@@ -3630,7 +3631,7 @@ static void test_variables_kept(void)
 		"HALO_VITA_SHADOWS", "HALO_MAX_SCENE_LIGHTS", "HALO_VITA_EFFECTS_QUALITY", "HALO_PARTICLE_RENDER_DIVISOR",
 		"HALO_AI_THINK_DIVISOR", "HALO_SOUND_MANAGER_DIVISOR", "HALO_INTERPOLATION", "HALO_LATENCY_METER", "HALO_BOTS", "HALO_BOT_SKILL", "HALO_BOT_TEAMS",
 		"HALO_BOT_VEHICLES", "HALO_BOT_ROUTES", "HALO_BOT_PLAYLIST", "HALO_NET_COOP_PLAYERS", "HALO_NET_REMOTE_LOD",
-		"HALO_LANGUAGE", "HALO_UPDATE_CHANNEL", "HALO_PARTICLE_BUDGET", "HALO_FIRST_PERSON_LEGS", "HALO_RAGDOLLS",
+		"HALO_LANGUAGE", "HALO_UPDATE_CHANNEL", "HALO_PARTICLE_BUDGET", "HALO_FIRST_PERSON_LEGS", "HALO_RAGDOLLS", "HALO_HUD_SCALE",
 		"HALO_MCC_MODS", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_H2_PLAYER_SPECIES", "HALO_FRIENDS_APPEAR_OFFLINE",
 		"HALO_FRIENDS_JOIN", "HALO_NET_BLOCK_MOUSE_AIM_ASSIST", "HALO_NET_ANTICHEAT",
 		"HALO_INFECTION_ZOMBIES", "HALO_INFECTION_SPEED", "HALO_INFECTION_TIME", "HALO_INFECTION_RESPAWN",
@@ -5415,10 +5416,11 @@ int main(void)
 		!strcmp(menu_line(9, line, sizeof(line)), "Particles\x02< Reduced >") &&
 		!strcmp(menu_line(10, line, sizeof(line)), "Particle density\x02  Full >") &&
 		!strcmp(menu_line(11, line, sizeof(line)), "Ragdolls\x02< On  ") &&
-		!strncmp(menu_line(12, line, sizeof(line)), "\x05Level of detail", 16) && menu_rows() == 10 && menu_fits() &&
+		!strcmp(menu_line(12, line, sizeof(line)), "HUD size\x02< 100% (Halo 2) >") &&
+		!strncmp(menu_line(13, line, sizeof(line)), "\x05Level of detail", 16) && menu_rows() == 11 && menu_fits() &&
 		menu_height_fits() && !strstr(menu, "*\x02"),
 		"Video, Detail: model detail (Medium), distant objects (Small), shadows (Off), lights (4), effects (Full), "
-		"sun rays (Off), tiny decals (Shown), Particles (Reduced), particle density (Full), Ragdolls (On); all live; "
+		"sun rays (Off), tiny decals (Shown), Particles (Reduced), particle density (Full), Ragdolls (On), HUD size (100%); all live; "
 		"no headings on a page");
 	press(VITA_BUTTON_LEFT);
 	check(!strcmp(getenv("HALO_MODEL_LOD_SCALE"), "1") && !strcmp(settings[0].names[settings[0].choice], "Custom"),

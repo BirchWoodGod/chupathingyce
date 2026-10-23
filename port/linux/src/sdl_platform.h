@@ -38,6 +38,7 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height);
 #ifndef HALO_ANDROID
 BOOL platform_screen_mode(long *width, long *height);
 #endif
+BOOL platform_window_active(void);
 void platform_video_drawable_size(int *width, int *height);
 void platform_video_swap(void);
 /* frames between the 30 Hz ticks at the display's refresh rate, unless

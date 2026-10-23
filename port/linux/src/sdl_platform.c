@@ -559,6 +559,21 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	false, where the game draws the display's shape at its resolution
 	(d3d8_gl.c); the window size is the windowed mode F11 switches to and
 	from, where it draws 640x480 */
+	/* (a window: the desktop's shape, display.window_aspect - a 16:9
+	desktop's window 16:9, the game drawing its shape, d3d8_gl.c) */
+	if (!platform_fullscreen_setting() && config_boolean("display.window_aspect"))
+	{
+		SDL_DisplayID display = SDL_GetPrimaryDisplay();
+		const SDL_DisplayMode *mode = display ? SDL_GetDesktopDisplayMode(display) : NULL;
+
+		if (mode && mode->w > 0 && mode->h > 0)
+		{
+			width = (unsigned long)((height * (unsigned long)mode->w + (unsigned long)mode->h / 2) / (unsigned long)mode->h);
+			/* (within the desktop: a scale that fits it) */
+			while (scale > 1 && ((int)(height * scale) > mode->h * 9 / 10 || (int)(width * scale) > mode->w))
+				scale--;
+		}
+	}
 	platform_window = SDL_CreateWindow(PLATFORM_WINDOW_TITLE, (int)(width * scale), (int)(height * scale),
 		SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
 		(config_boolean("debug.hidden_window") ? SDL_WINDOW_HIDDEN : 0) |
@@ -595,6 +610,12 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	platform_mouse_capture(TRUE);
 #endif
 	return TRUE;
+}
+
+/* (d3d8_gl.c's screen mode: a window to take the shape of) */
+BOOL platform_window_active(void)
+{
+	return platform_window != NULL;
 }
 
 void platform_video_drawable_size(int *width, int *height)
@@ -1242,8 +1263,8 @@ static BOOL text_entry_key(const SDL_KeyboardEvent *key)
 	}
 	if (!pc_text_entry_active())
 		return keys_taken[key->scancode] != 0;
-	/* (F11 and F12 stay the window's and the mouse's) */
-	if (key->scancode == SDL_SCANCODE_F11 || key->scancode == SDL_SCANCODE_F12)
+	/* (F10, F11 and F12 stay the screenshot's, the window's and the mouse's) */
+	if (key->scancode == SDL_SCANCODE_F10 || key->scancode == SDL_SCANCODE_F11 || key->scancode == SDL_SCANCODE_F12)
 		return FALSE;
 	keys_taken[key->scancode] = 1;
 	switch (key->scancode)
@@ -1498,6 +1519,13 @@ void platform_pump_events(void)
 				platform_mouse_capture(!input_state.mouse_released && !input_state.ui_pointer);
 			}
 #ifndef HALO_NOT_DESKTOP
+			/* F10 saves the frame as a PNG (d3d8_gl.c) */
+			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F10)
+			{
+				extern void d3d8_gl_screenshot_request(void);
+
+				d3d8_gl_screenshot_request();
+			}
 			/* F11 switches between fullscreen and the window (SDL keeps the
 			window's size and place while fullscreen) */
 			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F11)

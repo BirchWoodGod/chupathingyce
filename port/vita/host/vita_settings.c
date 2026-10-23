@@ -541,6 +541,10 @@ static struct setting settings[] = {
 	default and in every profile. Live) */
 	{ "Ragdolls", "HALO_RAGDOLLS", 0, 2, { "0", "1" }, { "Off", "On" },
 		"Dead bodies fall limp where they land", 1, PAGE_GRAPHICS_DETAIL },
+	/* (port/linux/game/h2_hud.c: a Halo 2 level's HUD, 100% Halo 2's own
+	size - its 1080p frames' proportions. Live) */
+	{ "HUD size", "HALO_HUD_SCALE", 0, 5, { "0.75", "0.875", "1.0", "1.25", "1.5" },
+		{ "75%", "88%", "100% (Halo 2)", "125%", "150%" }, "The Halo 2 HUD's size on the screen", 2, PAGE_GRAPHICS_DETAIL },
 	{ "Scenery updates", "HALO_SCENERY_UPDATE_DIVISOR", 0, 3, { "1", "2", "4" },
 		{ "Every tick", "Half", "Quarter" }, "How often static props are updated", 2, PAGE_GRAPHICS_PERFORMANCE },
 	{ "Object lighting", "HALO_LIGHTING_REFRESH_DIVISOR", 0, 3, { "1", "2", "3" },

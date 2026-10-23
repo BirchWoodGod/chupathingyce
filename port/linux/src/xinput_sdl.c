@@ -16,6 +16,8 @@ Keyboard and mouse (port 0):
 	Q                white               X                black
 	left ctrl, C     left stick click    Z, middle button right stick click
 	escape           start               F1               back
+	F10              save a screenshot (PNG, <save root>/screenshots)
+	F11              fullscreen or window
 	F12              release or recapture the mouse
 
 In the menus the mouse is free and drives a pointer instead

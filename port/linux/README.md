@@ -197,6 +197,8 @@ the setting for one start of the game. It has priority over the file.
 | --- | --- | --- | --- |
 | `display.fullscreen` | `true` | `HALO_FULLSCREEN` | `true`: fullscreen at the resolution of the display. The picture has 480 lines of the game and the width of the display. `false`: a window with the 640x480 picture of the Xbox. F11 changes between the two. |
 | `display.window_scale` | `2` | `HALO_WINDOW_SCALE` | The size of the window, as a multiple of 640x480. You can change the size of the window. |
+| `display.window_aspect` | `true` | `HALO_WINDOW_ASPECT` | A window takes the desktop's shape and the game draws the window's shape at its resolution (a 16:9 window: a 16:9 picture); `false` draws 640x480. |
+| `display.hud_scale` | `1.0` | `HALO_HUD_SCALE` | The Halo 2 HUD's size: 1.0 is Halo 2's own; 0.75 to 1.5. |
 | `display.vsync` | `true` | `HALO_NO_VSYNC=1` sets `false` | `true`: each frame waits for the display. |
 | `display.interpolation` | `true` | `HALO_INTERPOLATION` | `true`: one frame for each refresh of the display. `false`: 30 frames each second, as on the Xbox. Refer to "Frame rate". |
 | `display.first_person_legs` | `false` | `HALO_FIRST_PERSON_LEGS` | `true`: in first person, your own body is drawn from the waist down, so you see your legs when you look down, moving as everyone else sees them. Not in a vehicle, zoomed, in a cutscene or in third person. Only the picture changes: hit boxes, the camera and the network are as before. From OpenCE. |

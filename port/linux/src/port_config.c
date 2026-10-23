@@ -100,9 +100,15 @@ static const struct config_setting config_settings[] =
 {
 	{ "display.fullscreen", _config_boolean, "true", "HALO_FULLSCREEN", _environment_value, _platform_desktop,
 		"Start fullscreen, drawing at the display's resolution and shape; false\n"
-		"starts in a window, which draws the Xbox's 640x480. F11 switches." },
+		"starts in a window (display.window_aspect: the window's shape). F11 switches." },
 	{ "display.window_scale", _config_integer, "2", "HALO_WINDOW_SCALE", _environment_value, _platform_desktop,
 		"The window's size as a multiple of 640x480 (it can be resized)." },
+	{ "display.window_aspect", _config_boolean, "true", "HALO_WINDOW_ASPECT", _environment_value, _platform_desktop,
+		"A window has the desktop's shape and the game draws the window's shape\n"
+		"at its resolution (a 16:9 window: a 16:9 picture); false draws 640x480." },
+	{ "display.hud_scale", _config_real, "1.0", "HALO_HUD_SCALE", _environment_value, _platform_all,
+		"The Halo 2 HUD's size: 1.0 is Halo 2's own (its 1080p proportions);\n"
+		"0.75 to 1.5 smaller or larger." },
 	{ "display.screen_width", _config_integer, "0", "HALO_SCREEN_WIDTH", _environment_value, _platform_android,
 		"Columns of the 480-line picture: 0 for the display's shape, 640 for the\n"
 		"Xbox's 4:3." },

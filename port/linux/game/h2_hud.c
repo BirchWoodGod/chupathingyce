@@ -275,6 +275,28 @@ static short h2_hud_corner(unsigned char anchor)
 corner) and the HUD's scale: Halo 2's 640x480 layout over the screen's
 height, its corners a small margin in from the screen's (Halo 2's own,
 narrower than this engine's title-safe one) */
+double config_real(const char *name);
+extern volatile unsigned long halo_settings_generation;
+
+/* the player's HUD size (display.hud_scale, HALO_HUD_SCALE: 1 Halo 2's own,
+0.75 to 1.5), read again as the settings change */
+static real h2_hud_user_scale(void)
+{
+	static real value = -1.0f;
+	static unsigned long settings_seen;
+
+	if (value < 0.0f || settings_seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_HUD_SCALE");
+
+		settings_seen = halo_settings_generation;
+		value = setting && *setting ? (real)atof(setting) : (real)config_real("display.hud_scale");
+		if (!(value >= 0.5f && value <= 2.0f))
+			value = 1.0f;
+	}
+	return value;
+}
+
 static void h2_hud_point(short local_player_index, struct h2_hud_file_widget const *widget, point2d *point, real *scale)
 {
 	/* (the whole view, not this engine's title-safe window: Halo 2's HUD
@@ -285,7 +307,7 @@ static void h2_hud_point(short local_player_index, struct h2_hud_file_widget con
 	real height = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
 	/* (MCC's classic HUD: Halo 2's layout at 0.52 of the view's height over
 	480 - the owner's frames' sizes: the weapon panel 115 of 544 lines wide) */
-	real s = 0.52f * height / 480.0f, margin = 0.05f * height, x, y;
+	real s = 0.52f * height / 480.0f * h2_hud_user_scale(), margin = 0.05f * height, x, y;
 
 	(void)local_player_index;
 	switch (widget->anchor)
@@ -329,6 +351,16 @@ static void h2_hud_quad(struct bitmap_data *bitmap, real x0, real y0, real x1, r
 	rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
 }
 
+/* this engine's HUD bitmap draws a bitmap's texels at the scale: an image
+the PC tier's sidecar made full size (h2_texture_sidecar.c: its canvas the
+file's times its halvings) has more texels than the widget's canvas - drawn
+at the canvas' size, not twice or four times it */
+static real h2_hud_texel_scale(struct h2_hud_file_widget const *f, struct bitmap_data const *bitmap)
+{
+	return bitmap->width > 0 && f->canvas_width > 0 && bitmap->width != f->canvas_width ?
+		(real)f->canvas_width / (real)bitmap->width : 1.0f;
+}
+
 static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget const *widget, struct h2_hud_state const *state)
 {
 	struct h2_hud_file_widget const *f = &widget->file;
@@ -346,6 +378,15 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	}
 	u1 = (real)f->width / (real)f->canvas_width;
 	v1 = (real)f->height / (real)f->canvas_height;
+	if (getenv("HALO_H2_HUD_LOG"))
+	{
+		static int logged;
+
+		if (logged++ < 40)
+			platform_log("h2 hud: %s: %dx%d of %dx%d, shift %d, anchor %d, offset %d %d; bitmap %dx%d", f->bitmap, (int)f->width, (int)f->height,
+				(int)f->canvas_width, (int)f->canvas_height, (int)f->unused[0], (int)f->anchor, (int)f->offset[0], (int)f->offset[1],
+				(int)bitmap->width, (int)bitmap->height);
+	}
 	if (f->shader == H2_HUD_SHADER_SCOPE)
 	{
 		/* the scope's mask: its quarter (registered at its far corner) at
@@ -425,7 +466,7 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 
 			at.x = (short)(at.x - f->registration[0] * f->width * scale);
 			at.y = (short)(at.y - f->registration[1] * f->height * scale);
-			hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &at, &clip, scale, 0.0f, 0x30303030, FALSE);
+			hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &at, &clip, scale * h2_hud_texel_scale(f, bitmap), 0.0f, 0x30303030, FALSE);
 		}
 		if (fraction <= 0.0f)
 			return;
@@ -466,7 +507,7 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		h2_hud_quad(bitmap, px, py, px + wide, py + high, clip.x0, clip.y0, clip.x1, clip.y1, color);
 		return;
 	}
-	hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &point, &clip, scale, 0.0f, color, FALSE);
+	hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &point, &clip, scale * h2_hud_texel_scale(f, bitmap), 0.0f, color, FALSE);
 }
 
 /* (this engine's HUD digits: hud_draw.c's struct) */
