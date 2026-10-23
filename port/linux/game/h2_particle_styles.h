@@ -1,0 +1,79 @@
+/*
+H2_PARTICLE_STYLES.H
+
+(port) Halo 2's particles' looks over their lives, which this engine's
+particle tags have no fields for: their size, alpha and colour sampled at
+H2_PARTICLE_STYLE_SAMPLES points of their lives, kept in the particle tag's
+reserved bytes (a 'h2fx' mark at 0x6C - no Halo CE tag has one, so every CE
+particle draws exactly as before). Written by the Halo 2 level builder
+(h2_effects.c), read by the renderer (render_particles.c) for each particle
+it draws. Only drawing: nothing the game state, the network or a save
+sees.
+
+The quality tier (HALO_H2_EFFECTS: "full", "capped", "off"; the Vita
+capped, the desktop full): capped draws a Halo 2 particle no bigger than
+H2_PARTICLE_STYLE_CAPPED_SCREEN of the screen's height across (the
+overdraw of a big smoke cloud close up) and the level builder caps each
+emitter's count and its sprite sheets' size (h2_effects.c).
+*/
+
+#ifndef __H2_PARTICLE_STYLES_H
+#define __H2_PARTICLE_STYLES_H
+#pragma once
+
+/* ---------- constants */
+
+enum
+{
+	H2_PARTICLE_STYLE_SAMPLES = 8,
+
+	H2_PARTICLE_STYLE_SCALE = 1 << 0,     /* its size over its life */
+	H2_PARTICLE_STYLE_ALPHA = 1 << 1,     /* its alpha over its life */
+	H2_PARTICLE_STYLE_COLOR = 1 << 2,     /* its colour over its life */
+	H2_PARTICLE_STYLE_MOTION = 1 << 3,    /* Halo 2's particle physics: gravity and drag (not the point physics') */
+
+	H2_PARTICLE_STYLE_TIER_FULL = 0,
+	H2_PARTICLE_STYLE_TIER_CAPPED,
+};
+
+/* (capped: the largest a Halo 2 particle is drawn, a fraction of the
+screen's height) */
+#define H2_PARTICLE_STYLE_CAPPED_SCREEN 0.6f
+
+/* ---------- structures */
+
+struct h2_particle_style
+{
+	unsigned long flags;
+	float scale[H2_PARTICLE_STYLE_SAMPLES];     /* of its radius, 0..1 */
+	float alpha[H2_PARTICLE_STYLE_SAMPLES];     /* 0..1 */
+	float color[H2_PARTICLE_STYLE_SAMPLES][3];  /* 0..1, times its tint */
+	float gravity;                              /* (motion) of the world's: 1 falls, -0.3 rises */
+	float drag;                                 /* (motion) its velocity's loss a second */
+};
+
+/* ---------- prototypes */
+
+/* the style packed into a particle tag's reserved bytes (definition: a
+struct particle_definition, 0x164 bytes) */
+void h2_particle_style_write(void *definition, struct h2_particle_style const *style);
+
+/* whether the particle tag has a style; then its scale, fade and colour
+for a particle at age_fraction (0..1) of its life: scale and fade
+multiplied, colour (in, the particle's) multiplied. pixels: its drawn
+diameter in pixels (the cap's), screen_height the view's */
+int h2_particle_style_apply(void const *definition, float age_fraction, float *scale, float *fade,
+	float color_rgb[3], float pixels, float screen_height);
+
+/* (particles.c, a free particle's physics) a Halo 2 particle's own
+movement: its velocity (world units a second) changed for dt seconds;
+FALSE for a particle without (this engine's point physics alone) */
+int h2_particle_style_motion(void const *definition, float velocity[3], float dt);
+
+/* the quality tier (HALO_H2_EFFECTS; the platform's) */
+short h2_particle_style_tier(void);
+
+/* (HALO_H2_EFFECTS_SIZE, tests) Halo 2's sizes times this, 1 */
+float h2_particle_style_size_scale(void);
+
+#endif /* __H2_PARTICLE_STYLES_H */

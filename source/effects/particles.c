@@ -96,6 +96,7 @@ symbols in this file:
 #include "sound/sound_definitions.h"
 #ifdef HALO_LINUX
 #include "particle_budget.h"
+#include "h2_particle_styles.h"
 #include "point_leaf_cache.h"
 #endif
 
@@ -725,6 +726,12 @@ static boolean particle_update_physics(
 			real_vector3d collision_normal;
 			short collision_material_type;
 			unsigned long collision_flags;
+
+#ifdef HALO_LINUX
+			/* (port) a Halo 2 particle's own gravity and drag (its tag's
+			mark only: h2_particle_styles.h; its point physics then moves it) */
+			h2_particle_style_motion(definition, &particle->translational_velocity.i, dt);
+#endif
 
 #ifdef HALO_LINUX
 			/* (port) the particle names its cell (point_leaf_cache.c) */
