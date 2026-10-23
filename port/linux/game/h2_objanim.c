@@ -1466,9 +1466,11 @@ void h2_objanim_device_event(
 	name = tag_get_name(object->definition_index);
 	if (!name || strncmp(name, prefix, sizeof(prefix) - 1) != 0)
 		return;
-	played = h2_objanim_sound_hook && h2_objanim_sound_hook(name + sizeof(prefix) - 1, event, &object->object.position);
+	/* (its middle: a machine's origin can be in the floor, outside the
+	structure's clusters, where a sound is not heard) */
+	played = h2_objanim_sound_hook && h2_objanim_sound_hook(name + sizeof(prefix) - 1, event, &object->object.bounding_sphere_center);
 	if (debug)
 		platform_log("h2 objanim: %s: event %d at %.2f %.2f %.2f: %s", name + sizeof(prefix) - 1, (int)event,
-			object->object.position.x, object->object.position.y, object->object.position.z,
+			object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z,
 			!h2_objanim_sound_hook ? "no sound hook" : played ? "sound played" : "no sound");
 }
