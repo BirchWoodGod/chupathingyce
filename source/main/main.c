@@ -5143,10 +5143,15 @@ static void main_test_commands_update(
 			{
 				long k;
 
+				/* (HALO_TEST_HURT_ONLY: the vehicles whose tag names have it) */
+				if (getenv("HALO_TEST_HURT_ONLY") && !strstr(tag_get_name(object->definition_index), getenv("HALO_TEST_HURT_ONLY")))
+					continue;
+
 				for (k = 0; k < times; k++)
 					hs_damage_object(definition_index, iterator.index);
-				platform_log("test command: vehicle %s at %.1f %.1f %.1f body %.3f (of %.1f) shield %.3f flags %04x", tag_get_name(object->definition_index),
+				platform_log("test command: vehicle %s at %.1f %.1f %.1f facing %.2f %.2f %.2f body %.3f (of %.1f) shield %.3f flags %04x", tag_get_name(object->definition_index),
 					object->object.position.x, object->object.position.y, object->object.position.z,
+					object->object.forward.i, object->object.forward.j, object->object.forward.k,
 					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
 					(unsigned)object->object.damage_flags);
 				hurt++;

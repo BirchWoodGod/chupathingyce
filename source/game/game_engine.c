@@ -3104,6 +3104,13 @@ static void game_engine_update_purge(
 			}
 		}
 	}
+	/* port: a Halo 2 level's wrecks removed and their vehicles back
+	(port/linux/game/h2_vehicle_wrecks.c) */
+	{
+		extern void h2_vehicle_wrecks_respawn(void);
+
+		h2_vehicle_wrecks_respawn();
+	}
 
 	return;
 }

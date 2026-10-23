@@ -5476,6 +5476,13 @@ boolean unit_update(
 	profile_enter(unit_update_section);
 
 	unit_verify_vectors(unit_index, "unit-update-begin");
+	/* port: a Halo 2 level's hurt and destroyed vehicles smoke and burn
+	(port/linux/game/h2_vehicle_wrecks.c) */
+	{
+		extern void h2_vehicle_wreck_update(long unit_index);
+
+		h2_vehicle_wreck_update(unit_index);
+	}
 
 	++unit->unit.timer;
 
