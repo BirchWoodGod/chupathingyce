@@ -428,7 +428,15 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 		snprintf(d->name, sizeof(d->name), "%s", h2v_debris_names[k][0]);
 		h2w_model_begin(&d->model);
 		if (h2w_model_add(build, &d->model, tag, NULL, h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT), FALSE) && h2w_model_finish(build, &d->model))
+		{
+			struct model_made const *made = &build->models[d->model.model];
+
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 vehicles: debris %s: %ld nodes, %ld parts, radius %.3f, extents %.3f..%.3f %.3f..%.3f %.3f..%.3f, node 0 scale %.3f",
+					d->name, d->model.node_count, made->part_count, made->radius, made->extent[0], made->extent[1], made->extent[2],
+					made->extent[3], made->extent[4], made->extent[5], d->model.node_count ? d->model.nodes[0].scale : 0.0f);
 			h2v.debris[h2v.debris_count++] = d;
+		}
 		else
 			free(d);
 	}
@@ -568,6 +576,13 @@ H2_ALIGN static void h2v_debris_write(struct build *build, struct region *r, uns
 		for (b = 0; b < (int)(sizeof(blocks) / sizeof(blocks[0])); b++)
 			region_block(r, root + blocks[b], 0, 4);
 		write16(region_at(r, root + offsetof(struct item_definition, item.hud_message_index)), -1);
+		/* (its own size: the game engine draws an item lying in a multiplayer
+		game at its item scale - the assault rifle's made the tires huge) */
+		if (getenv("HALO_H2_DEBRIS_KIT_SCALE"))
+			platform_log("h2 vehicles: debris %s keeps the kit's item scale %.2f (a test's)", d->name,
+				readf(region_at(r, root + offsetof(struct item_definition, item.scale))));
+		else
+			writef(region_at(r, root + offsetof(struct item_definition, item.scale)), 1.0f);
 	}
 }
 
