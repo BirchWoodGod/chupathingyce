@@ -64,6 +64,9 @@ struct h2_biped_host
 	long (*bitmap_for)(void *context, long h2_tag);
 	long (*bitmap_made)(void *context, char const *path, unsigned short width, unsigned short height,
 		unsigned short format, unsigned short mipmaps, unsigned char *pixels, unsigned long size);
+	/* (h2_materials.h) a Halo 2 bump map as this engine's (P8), within the
+	level's bump budget, or NONE */
+	long (*bump_for)(void *context, long h2_tag);
 
 	/* (writing) the tag data: size bytes zeroed (their offset); where an
 	offset is now; a block at a field (its elements' offset); a data field;

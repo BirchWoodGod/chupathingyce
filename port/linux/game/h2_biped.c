@@ -139,7 +139,7 @@ struct made_shader
 	/* (Halo 2's material, h2_materials.c: its detail map and environment
 	cube, the level's bitmaps, NONE) */
 	struct h2_material material;
-	long detail_bitmap, cube_bitmap;
+	long detail_bitmap, cube_bitmap, bump_bitmap;
 };
 
 struct made_marker
@@ -1018,7 +1018,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	memset(s, 0, sizeof(*s));
 	s->h2_shader = h2_shader;
 	s->base_bitmap = s->multipurpose_bitmap = NONE;
-	s->detail_bitmap = s->cube_bitmap = NONE;
+	s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
 	snprintf(s->name, sizeof(s->name), "%s", short_name(h2_cache_tag_name(cache, h2_shader)));
 	template_tag = h2_cache_reference(cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
@@ -1073,11 +1073,13 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		s->skipped = TRUE;
 	/* (its detail map and environment cube - the armour's metal - as
 	h2_materials.c reads its template; HALO_H2_MATERIALS_OLD: neither) */
-	s->detail_bitmap = s->cube_bitmap = NONE;
+	s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
 	if (!s->skipped && !getenv("HALO_H2_MATERIALS_OLD") && h2_material_read(cache, t.address, template_name, &s->material))
 	{
 		if (s->material.detail_tag != NONE && !getenv("HALO_H2_NO_DETAIL"))
 			s->detail_bitmap = host->bitmap_for(host->context, s->material.detail_tag);
+		if (host->bump_for)
+			s->bump_bitmap = host->bump_for(host->context, s->material.bump_tag);
 		if (s->material.has_env && s->multipurpose_bitmap != NONE && !getenv("HALO_H2_NO_ENV"))
 			s->cube_bitmap = host->bitmap_for(host->context, s->material.cube_tag);
 	}
@@ -1593,6 +1595,11 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 			write16(o + 0xD6, 0);   /* everywhere */
 			writef(o + 0xD8, s->material.detail_scale[0]);
 			writef(o + 0xEC, s->material.detail_scale[0] > 0.0f ? s->material.detail_scale[1] / s->material.detail_scale[0] : 1.0f);
+		}
+		if (s->material.known && !s->skipped)
+		{
+			h2_material_model_shader_write(host->at(c, root), &s->material,
+				s->bump_bitmap != NONE ? host->bitmap_tag_id(c, s->bump_bitmap) : 0xFFFFFFFFUL);
 		}
 		if (s->cube_bitmap != NONE)
 		{

@@ -462,3 +462,22 @@ H2_ALIGN unsigned char *h2_material_alpha_mask(
 	free(blocks);
 	return out;
 }
+
+H2_ALIGN void h2_material_model_shader_write(
+	unsigned char *shader,
+	struct h2_material const *material,
+	unsigned long bump_map)
+{
+	unsigned char *extension = shader + H2_MODEL_MATERIAL_EXTENSION_OFFSET;
+
+	if (!material->known)
+		return;
+	memset(extension, 0, H2_MODEL_MATERIAL_EXTENSION_SIZE);
+	write_long(extension, H2_MODEL_MATERIAL_MAGIC);
+	write_long(extension + 4, bump_map);
+	write_float(extension + 8, material->bump_scale[0]);
+	write_float(extension + 12, material->bump_scale[1]);
+	write_long(extension + 16, material->specular_color);
+	write_long(extension + 20, material->specular_glancing_color);
+	extension[24] = material->lightmap_type;
+}

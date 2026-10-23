@@ -1500,9 +1500,30 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 Halo 2 material's: 32-bit ones, made P8, 1 byte a texel, with mips) while
 the budget has room (HALO_H2_BUMP_BUDGET bytes, 8 MB; Zanzibar's are
 4.7 MB): the models' shaders (shader_model) have no bump map */
-H2_ALIGN static void shader_bumps_make(struct build *build)
+H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 {
 	unsigned long budget = getenv("HALO_H2_BUMP_BUDGET") ? (unsigned long)atol(getenv("HALO_H2_BUMP_BUDGET")) : 8UL << 20;
+	unsigned long bytes;
+	long d;
+
+	if (tag == NONE || getenv("HALO_H2_NO_BUMP") || getenv("HALO_H2_MATERIALS_OLD") || (d = bitmap_for(build, tag)) == NONE ||
+		build->bitmaps[d].format != 11 || build->bitmaps[d].type != 0)
+	{
+		return NONE;
+	}
+	bytes = (unsigned long)build->bitmaps[d].width * build->bitmaps[d].height * 4 / 3;
+	if (build->bitmaps[d].usage != 5)
+	{
+		if (build->bump_bytes + bytes > budget)
+			return NONE;
+		build->bump_bytes += bytes;
+		build->bitmaps[d].usage = 5;
+	}
+	return d;
+}
+
+H2_ALIGN static void shader_bumps_make(struct build *build)
+{
 	long i, made = 0;
 
 	if (getenv("HALO_H2_NO_BUMP") || getenv("HALO_H2_MATERIALS_OLD"))
@@ -1511,25 +1532,14 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 	{
 		struct shader *s = &build->shaders[i];
 		long d;
-		unsigned long bytes;
 
 		if (getenv("HALO_H2_DEBUG") && s->in_bsp && !s->material.known)
 			fprintf(stderr, "h2 materials: %s (%c%c%c%c): its template not read\n", h2_cache_tag_name(build->cache, s->h2_tag),
 				(int)(s->group >> 24), (int)(s->group >> 16 & 255), (int)(s->group >> 8 & 255), (int)(s->group & 255));
-		if (!s->material.known || !s->in_bsp || s->group != 'senv' || s->material.bump_tag == NONE ||
-			(d = bitmap_for(build, s->material.bump_tag)) == NONE)
+		if (!s->material.known || !s->in_bsp || s->group != 'senv' ||
+			(d = bump_bitmap_make(build, s->material.bump_tag)) == NONE)
 		{
 			continue;
-		}
-		if (build->bitmaps[d].format != 11 || build->bitmaps[d].type != 0)
-			continue;
-		bytes = (unsigned long)build->bitmaps[d].width * build->bitmaps[d].height * 4 / 3;
-		if (build->bitmaps[d].usage != 5)
-		{
-			if (build->bump_bytes + bytes > budget)
-				continue;
-			build->bump_bytes += bytes;
-			build->bitmaps[d].usage = 5;
 		}
 		s->bump_bitmap = d;
 		s->bump_scale = s->material.bump_scale[0];
@@ -1558,6 +1568,9 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			unsigned char *pixels, *mask, *linear, *out;
 			char path[256];
 
+			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
+			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
+				s->bump_bitmap = bump_bitmap_make(build, s->material.bump_tag);
 			if (s->group != 'senv' || !s->material.known || !s->material.has_env || s->cube_bitmap == NONE ||
 				s->multipurpose_bitmap != NONE || s->specular_multipurpose != NONE || s->material.base_tag == NONE)
 			{
@@ -5583,6 +5596,11 @@ H2_ALIGN static boolean biped_host_collision_convert(void *context, unsigned lon
 	return collision_convert(c->build, c->tags, field, h2, material);
 }
 
+H2_ALIGN static long biped_host_bump_for(void *context, long h2_tag)
+{
+	return bump_bitmap_make(((struct biped_host_context *)context)->build, h2_tag);
+}
+
 H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_host_context *context)
 {
 	memset(host, 0, sizeof(*host));
@@ -5590,6 +5608,7 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->cache = context->build->cache;
 	host->bitmap_for = biped_host_bitmap_for;
 	host->bitmap_made = biped_host_bitmap_made;
+	host->bump_for = biped_host_bump_for;
 	host->alloc = biped_host_alloc;
 	host->at = biped_host_at;
 	host->block = biped_host_block;
@@ -7478,6 +7497,8 @@ H2_ALIGN boolean h2_level_build(
 					writef(o + 0xD8, m->detail_scale[0]);
 					writef(o + 0xEC, m->detail_scale[0] > 0.0f ? m->detail_scale[1] / m->detail_scale[0] : 1.0f);
 				}
+				h2_material_model_shader_write(region_at(&tags, root), m,
+					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL);
 				if (m->has_env && sh->cube_bitmap != NONE && (sh->specular_multipurpose != NONE || sh->multipurpose_bitmap != NONE))
 				{
 					int c;

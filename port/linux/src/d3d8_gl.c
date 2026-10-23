@@ -274,6 +274,9 @@ struct program_entry
 	GLint bump_matrix, bump_luminance, texture_scale;
 	GLint texture_lod_bias;
 	GLint screen_offset;
+	/* (a program of the caller's own: custom_program_set) its uniform
+	array h2u */
+	GLint custom_uniforms;
 
 	/* the vertex constants c[0..constant_count) the program uses; with
 	consecutive locations, a changed range is uploaded by itself */
@@ -292,6 +295,21 @@ struct program_entry
 
 static struct fragment_entry *fragment_buckets[FRAGMENT_BUCKETS];
 static struct program_entry *program_buckets[PROGRAM_BUCKETS];
+
+/* (port/linux/game/h2_materials_render.c, the desktop's: a Halo 2
+material's per-pixel pass on models) the draws while it is set use the
+caller's own GLSL program instead of the translated ones - the vertex
+inputs, c[], viewport, texture_scale and tex0-3 as a translated program has
+them, plus a uniform array of its own (h2u) - every other state the
+device's. NULL sources: back to the translated programs */
+static struct
+{
+	const char *vertex_source, *fragment_source;
+	const char *compiled_vertex_source, *compiled_fragment_source;
+	GLuint vertex, fragment;
+	const float *uniforms;
+	int uniform_count;
+} custom_program;
 
 /* ---------- render targets */
 
@@ -1136,6 +1154,20 @@ static void viewport_update_constants(void)
 	}
 }
 
+static void custom_program_set(const char *vertex_source, const char *fragment_source, const float *uniforms,
+	int vec4_count)
+{
+	custom_program.vertex_source = vertex_source && fragment_source ? vertex_source : NULL;
+	custom_program.fragment_source = custom_program.vertex_source ? fragment_source : NULL;
+	custom_program.uniforms = uniforms;
+	custom_program.uniform_count = vec4_count;
+}
+
+/* (port/linux/game/h2_materials_render.c: set here, where there is GLSL
+to run - not on the Vita, nor in OpenGL ES) */
+extern void (*h2_materials_custom_program)(const char *vertex_source, const char *fragment_source,
+	const float *uniforms, int vec4_count);
+
 HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void *unused, DWORD behavior_flags,
 	D3DPRESENT_PARAMETERS *presentation_parameters, D3DDevice **returned_device)
 {
@@ -1146,6 +1178,9 @@ HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void 
 	(void)device_type;
 	(void)unused;
 	(void)behavior_flags;
+#ifndef HALO_ANDROID
+	h2_materials_custom_program = custom_program_set;
+#endif
 	if (!device.created)
 	{
 		memset(&device, 0, sizeof(device));
@@ -2117,6 +2152,7 @@ static struct program_entry *program_get(GLuint vertex_shader, GLuint fragment_s
 	entry->texture_scale = glGetUniformLocation(entry->program, "texture_scale");
 	entry->texture_lod_bias = glGetUniformLocation(entry->program, "texture_lod_bias");
 	entry->screen_offset = glGetUniformLocation(entry->program, "screen_offset");
+	entry->custom_uniforms = glGetUniformLocation(entry->program, "h2u");
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
 		char name[8];
@@ -2676,7 +2712,23 @@ static struct program_entry *prepare_draw(BOOL immediate)
 	key.count_samples = device.visibility_test_active && xgpu_capabilities.atomic_counters;
 #endif
 
-	entry = program_get(vertex_shader_get(program, immediate), fragment_shader_get(&key));
+	if (custom_program.vertex_source)
+	{
+		/* (compiled once for each pair of sources the caller has) */
+		if (custom_program.compiled_vertex_source != custom_program.vertex_source)
+		{
+			custom_program.compiled_vertex_source = custom_program.vertex_source;
+			custom_program.vertex = compile_shader(GL_VERTEX_SHADER, custom_program.vertex_source, "custom vertex");
+		}
+		if (custom_program.compiled_fragment_source != custom_program.fragment_source)
+		{
+			custom_program.compiled_fragment_source = custom_program.fragment_source;
+			custom_program.fragment = compile_shader(GL_FRAGMENT_SHADER, custom_program.fragment_source, "custom pixel");
+		}
+		entry = program_get(custom_program.vertex, custom_program.fragment);
+	}
+	else
+		entry = program_get(vertex_shader_get(program, immediate), fragment_shader_get(&key));
 	if (!entry)
 	{
 		stats.skipped_link++;
@@ -2735,6 +2787,9 @@ static struct program_entry *prepare_draw(BOOL immediate)
 		}
 		entry->constants_serial = constants_serial;
 	}
+
+	if (custom_program.vertex_source && entry->custom_uniforms >= 0 && custom_program.uniform_count > 0)
+		glUniform4fv(entry->custom_uniforms, custom_program.uniform_count, custom_program.uniforms);
 
 	/* the state the other uniforms come from: most draws share it with the
 	draw before them, and so share its uniforms */
