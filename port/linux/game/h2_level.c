@@ -160,6 +160,9 @@ struct shader
 	/* (senv) Halo 2's detail maps and bump map, their scales over the base */
 	long detail_bitmap[2], bump_bitmap;
 	float detail_scale[2], bump_scale;
+	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
+	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
+	float cube_tint[2][3], illum_color[3];
 	char path[256];
 };
 
@@ -705,7 +708,13 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 	b->reference = read32(image + IMAGE_REFERENCE(build));
 	b->size = read32(image + IMAGE_BYTES(build));
 	/* a 2D image whose pixels are there, in a format this engine draws */
-	if (read16(image + 0xA) != 0 || !b->size || b->reference == 0xFFFFFFFFUL || b->size > 16 * 1024 * 1024 ||
+	/* (cube maps (type 2): MCC's, DXT1/3/5 or 32-bit, for environment maps) */
+	if (read16(image + 0xA) == 2 && h2_cache_is_mcc(build->cache) &&
+		(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 10 || b->format == 11))
+	{
+		b->type = 2;
+	}
+	else if (read16(image + 0xA) != 0 || !b->size || b->reference == 0xFFFFFFFFUL || b->size > 16 * 1024 * 1024 ||
 		b->width == 0 || b->height == 0 || b->width > 4096 || b->height > 4096 ||
 		!(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 0 || b->format == 1 || b->format == 22 ||
 			b->format == 2 || b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ||
@@ -1188,6 +1197,71 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 	build->water_reflection_bitmap = *reflection + 1;
 }
 
+/* a model shader's multipurpose map made from a glow map (its brightness
+in green: this engine's model shaders' self-illumination mask), 32-bit,
+swizzled; NONE if not */
+H2_ALIGN static long multipurpose_from_glow(struct build *build, long tag)
+{
+	unsigned short w, h, format;
+	unsigned long size, n, k;
+	unsigned char *p = image_pixels(build, tag, &w, &h, &format, &size), *argb, *out;
+	char path[256];
+
+	if (!p || (w & (w - 1)) || (h & (h - 1)) || w > 256 || h > 256)
+	{
+		free(p);
+		return NONE;
+	}
+	n = (unsigned long)w * h;
+	argb = malloc(n * 4);
+	out = malloc(n * 4);
+	if (!argb || !out)
+	{
+		free(p);
+		free(argb);
+		free(out);
+		return NONE;
+	}
+	if (format == 14 && size >= n / 2)
+		dxt1_decode(p, w, h, argb);
+	else if ((format == 15 || format == 16) && size >= n)
+	{
+		/* (DXT3/5: the colour block of each 16) */
+		unsigned char *colour_only = malloc(n / 2);
+
+		if (colour_only)
+		{
+			for (k = 0; k < n / 16; k++)
+				memcpy(colour_only + 8 * k, p + 16 * k + 8, 8);
+			dxt1_decode(colour_only, w, h, argb);
+			free(colour_only);
+		}
+	}
+	else if ((format == 10 || format == 11) && size >= n * 4)
+		memcpy(argb, p, n * 4);
+	else
+	{
+		free(p);
+		free(argb);
+		free(out);
+		return NONE;
+	}
+	free(p);
+	for (k = 0; k < n; k++)
+	{
+		unsigned long lum = (argb[4 * k] * 29 + argb[4 * k + 1] * 150 + argb[4 * k + 2] * 77) >> 8;
+
+		argb[4 * k + 0] = 0;
+		argb[4 * k + 1] = (unsigned char)lum;
+		argb[4 * k + 2] = 0;
+		argb[4 * k + 3] = 0;
+	}
+	swizzle_into(out, argb, w, h, 4);
+	free(argb);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s multipurpose", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	return bitmap_made(build, path, w, h, 11, 0, 0, out, n * 4);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -1213,6 +1287,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->alpha_bitmap = NONE;
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
 	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
+	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 	/* (shad: the runtime properties at 0x0C, 0x50 each, their diffuse map
@@ -1368,6 +1443,61 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		bump map (named so), the base, then detail maps; their scales the
 		vertex constants' first (0x14, 0x10 each: x y the texture's scale) -
 		a detail map's the largest of them, as CE's over the base) */
+		/* (environment templates: their cube (a type 2 map) and their first
+		two pixel constants (0x0C, 4 each: X8R8G8B8) its tints; illum
+		templates: the fourth map their glow, the third constant (the
+		first, plasma ones) its colour) */
+		if (strstr(template_name, "env") || strstr(template_name, "illum"))
+		{
+			long definition_count, bitmap_count, constant_count, k;
+			unsigned long definitions, bitmaps, constants;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				unsigned long colours[8];
+				long colour_count = 0;
+
+				if (h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants))
+				{
+					for (k = 0; k < constant_count && colour_count < 8; k++)
+						colours[colour_count++] = h2_cache_read32(build->cache, constants + 4 * k);
+				}
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+					long made;
+
+					if (b == NONE || strstr(name, "\\default_"))
+						continue;
+					if (strstr(template_name, "env") && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
+						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
+					{
+						int c;
+
+						s->cube_bitmap = made;
+						for (c = 0; c < 3; c++)
+						{
+							s->cube_tint[0][c] = colour_count > 0 ? ((colours[0] >> (16 - 8 * c)) & 255) / 255.0f : 1.0f;
+							s->cube_tint[1][c] = colour_count > 1 ? ((colours[1] >> (16 - 8 * c)) & 255) / 255.0f : 0.5f;
+						}
+					}
+					else if (strstr(template_name, "illum") && k == 3 && s->illum_bitmap == NONE && !getenv("HALO_H2_NO_ILLUM") &&
+						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
+					{
+						unsigned long colour = strstr(template_name, "plasma") ? (colour_count > 0 ? colours[0] : 0xFFFFFF) :
+							(colour_count > 2 ? colours[2] : 0xFFFFFF);
+						int c;
+
+						s->illum_bitmap = made;
+						for (c = 0; c < 3; c++)
+							s->illum_color[c] = ((colour >> (16 - 8 * c)) & 255) / 255.0f;
+						s->multipurpose_bitmap = multipurpose_from_glow(build, b);
+					}
+				}
+			}
+		}
 		if (!getenv("HALO_H2_NO_DETAIL"))
 		{
 			long definition_count, bitmap_count, constant_count, k, details = 0;
@@ -2587,7 +2717,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 /* an environment shader of the base map bitmap_id (bitmap_id none: grey) */
 H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, unsigned long detail_id,
-	float detail_scale, unsigned long detail2_id, float detail2_scale, unsigned long bump_id, float bump_scale)
+	float detail_scale, unsigned long detail2_id, float detail2_scale, unsigned long bump_id, float bump_scale,
+	unsigned long cube_id, float const (*cube_tint)[3], unsigned long illum_id, float const *illum_color)
 {
 	unsigned char *o = region_at(r, root);
 	static unsigned long const one_offsets[] = {
@@ -2623,6 +2754,47 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 		writef(o + 0xC8, detail2_scale);
 	if (bump_id != 0xFFFFFFFFUL)
 		writef(o + 0x124, bump_scale);
+	/* (Halo 2's environment map: this engine's reflection - a flat cube map
+	(type 1), its perpendicular and parallel tints Halo 2's two, its
+	brightness the parallel tint's) */
+	if (cube_id != 0xFFFFFFFFUL)
+	{
+		int c;
+		float parallel = 0.0f;
+
+		region_reference(r, root + 0x324, 'bitm', cube_id);
+		o = region_at(r, root);
+		write16(o + 0x2D2, 1);
+		writef(o + 0x2D4, 1.0f);
+		for (c = 0; c < 3; c++)
+		{
+			writef(o + 0x2A8 + 4 * c, cube_tint[1][c]);
+			writef(o + 0x2B4 + 4 * c, cube_tint[0][c]);
+			parallel += cube_tint[0][c] / 3.0f;
+		}
+		writef(o + 0x290, 1.0f);
+		writef(o + 0x2F4, 0.25f * parallel);
+		writef(o + 0x2F8, 0.5f * parallel);
+	}
+	/* (Halo 2's glow map: this engine's self-illumination map, its colour
+	the three channels' on and off colours shared) */
+	if (illum_id != 0xFFFFFFFFUL)
+	{
+		int c;
+
+		region_reference(r, root + 0x254, 'bitm', illum_id);
+		o = region_at(r, root);
+		writef(o + 0x250, 1.0f);
+		for (c = 0; c < 3; c++)
+		{
+			writef(o + 0x19C + 4 * c, illum_color[c] * 0.5f);
+			writef(o + 0x1A8 + 4 * c, illum_color[c] * 0.5f);
+			writef(o + 0x1D8 + 4 * c, illum_color[c] * 0.25f);
+			writef(o + 0x1E4 + 4 * c, illum_color[c] * 0.25f);
+			writef(o + 0x214 + 4 * c, illum_color[c] * 0.25f);
+			writef(o + 0x220 + 4 * c, illum_color[c] * 0.25f);
+		}
+	}
 }
 
 /* a transparent shader (shader_transparent_chicago) of one map, blended
@@ -4487,7 +4659,65 @@ H2_ALIGN boolean h2_level_build(
 			build_fail(build, "a bitmap's pixels cannot be read");
 			goto done;
 		}
-		if (h2_cache_is_mcc(build->cache))
+		if (h2_cache_is_mcc(build->cache) && b->type == 2)
+		{
+			/* (an MCC cube: its levels largest first, each level the six
+			faces; this engine's: each face its levels, 128 bytes aligned) */
+			unsigned long level_bytes[16], face_bytes = 0, at, k;
+			long levels = 0, f, l;
+			unsigned long lw = b->width, lh = b->height;
+			unsigned char *out;
+			boolean dxt = b->format >= 14 && b->format <= 16;
+
+			at = 0;
+			while (levels < 16)
+			{
+				unsigned long bytes = b->format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 :
+					dxt ? ((lw + 3) / 4) * ((lh + 3) / 4) * 16 : lw * lh * 4;
+
+				if (at + 6 * bytes > got)
+					break;
+				level_bytes[levels++] = bytes;
+				at += 6 * bytes;
+				face_bytes += bytes;
+				if (lw <= (dxt ? 4UL : 1UL) && lh <= (dxt ? 4UL : 1UL))
+					break;
+				lw = lw > 1 ? lw / 2 : 1;
+				lh = lh > 1 ? lh / 2 : 1;
+			}
+			face_bytes = (face_bytes + 0x7F) & ~0x7FUL;
+			out = levels ? calloc(6, face_bytes) : NULL;
+			if (out)
+			{
+				for (f = 0; f < 6; f++)
+				{
+					unsigned long from = 0, to = (unsigned long)f * face_bytes;
+
+					for (l = 0; l < levels; l++)
+					{
+						unsigned long src = from + (unsigned long)f * level_bytes[l];
+
+						if (dxt)
+							memcpy(out + to, p + src, level_bytes[l]);
+						else
+						{
+							unsigned long w2 = b->width >> l ? b->width >> l : 1, h2 = b->height >> l ? b->height >> l : 1;
+
+							swizzle_into(out + to, p + src, w2, h2, 4);
+						}
+						to += level_bytes[l];
+						from += 6 * level_bytes[l];
+					}
+				}
+				free(p);
+				p = out;
+				got = 6 * face_bytes;
+				b->mipmaps = (unsigned short)(levels - 1);
+				b->ce_flags = dxt ? 0x83 : 0x89;
+			}
+			(void)k;
+		}
+		else if (h2_cache_is_mcc(build->cache))
 		{
 			/* (MCC: its mips from the first that fits 512 a side (the entry
 			holds them largest first) - linear: the uncompressed ones swizzled
@@ -5469,10 +5699,23 @@ H2_ALIGN boolean h2_level_build(
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (soso_first + i) + 20), tags.link + root);
 			region_reference(&tags, root + 0xA4, 'bitm', sh->bitmap != NONE ? tag_id(bitmap_first + sh->bitmap) : 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0xBC, 'bitm', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0xBC, 'bitm', sh->multipurpose_bitmap != NONE ?
+				tag_id(bitmap_first + sh->multipurpose_bitmap) : 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0xDC, 'bitm', 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x164, 'bitm', 0xFFFFFFFFUL);
 			o = region_at(&tags, root);
+			/* (Halo 2's glow: the self-illumination colour, steady) */
+			if (sh->multipurpose_bitmap != NONE)
+			{
+				int c;
+
+				writef(o + 0x74, 1.0f);
+				for (c = 0; c < 3; c++)
+				{
+					writef(o + 0x78 + 4 * c, sh->illum_color[c]);
+					writef(o + 0x84 + 4 * c, sh->illum_color[c]);
+				}
+			}
 			write16(o + 0x22, 7);
 			write16(o + 0x24, 4);
 			write16(o + 0x28, sh->alpha_tested ? 0 : 1 << 2);
@@ -5723,7 +5966,10 @@ H2_ALIGN boolean h2_level_build(
 				shader_write(&tags, root, bitmap,
 					sh->detail_bitmap[0] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[0]) : 0xFFFFFFFFUL, sh->detail_scale[0],
 					sh->detail_bitmap[1] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[1]) : 0xFFFFFFFFUL, sh->detail_scale[1],
-					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL, sh->bump_scale);
+					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL, sh->bump_scale,
+					sh->cube_bitmap != NONE ? tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL,
+					(float const (*)[3])sh->cube_tint,
+					sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color);
 			}
 			if (build->shaders[i].alpha_tested)
 				write16(region_at(&tags, root + 0x28), 1);
