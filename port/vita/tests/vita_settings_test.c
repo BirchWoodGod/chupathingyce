@@ -186,6 +186,7 @@ test says so - and the profile's choice, as the game keeps it) */
 static int test_model_count = 1, test_model_chosen, test_model_choice = -2;
 static const char *const test_model_names[3] = { "Spartan", "Spartan (Extinction)", "Covenant V Marines Beta 5" };
 int player_models_panel_count(void) { return test_model_count; }
+int h2_player_models_species_offered(void) { return 0; }
 const char *player_models_panel_name(int index) { return index >= 0 && index < 3 ? test_model_names[index] : "Spartan"; }
 int player_models_panel_chosen(void) { return test_model_chosen; }
 void player_models_panel_choose(int index) { test_model_choice = test_model_chosen = index; }
@@ -3334,6 +3335,8 @@ static void test_tab_layouts(void)
 		{ TAB_GAME, "First-person legs", "HALO_FIRST_PERSON_LEGS", "0|1", 0, "1" },
 		/* (shown while the maps folder has a Custom Edition player model) */
 		{ TAB_GAME, "Player model", "HALO_PLAYER_MODEL", "0", 0, "0" },
+		/* (shown while a Halo 2 level is loaded) */
+		{ TAB_GAME, "Halo 2 species", "HALO_H2_PLAYER_SPECIES", "spartan|elite", 0, "spartan" },
 		/* (shown to a listed tester alone: p2p_flame_listed) */
 		{ TAB_GAME, "Flaming helmet", "HALO_FLAMING_HELMET", "false|true", 0, "true" },
 		{ TAB_GAME, "Smooth weapon motion", "HALO_INTERPOLATE_FIRST_PERSON", "1|0", 0, "1" },
@@ -3628,7 +3631,7 @@ static void test_variables_kept(void)
 		"HALO_AI_THINK_DIVISOR", "HALO_SOUND_MANAGER_DIVISOR", "HALO_INTERPOLATION", "HALO_LATENCY_METER", "HALO_BOTS", "HALO_BOT_SKILL", "HALO_BOT_TEAMS",
 		"HALO_BOT_VEHICLES", "HALO_BOT_ROUTES", "HALO_BOT_PLAYLIST", "HALO_NET_COOP_PLAYERS", "HALO_NET_REMOTE_LOD",
 		"HALO_LANGUAGE", "HALO_UPDATE_CHANNEL", "HALO_PARTICLE_BUDGET", "HALO_FIRST_PERSON_LEGS", "HALO_RAGDOLLS",
-		"HALO_MCC_MODS", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_FRIENDS_APPEAR_OFFLINE",
+		"HALO_MCC_MODS", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_H2_PLAYER_SPECIES", "HALO_FRIENDS_APPEAR_OFFLINE",
 		"HALO_FRIENDS_JOIN", "HALO_NET_BLOCK_MOUSE_AIM_ASSIST", "HALO_NET_ANTICHEAT",
 		"HALO_INFECTION_ZOMBIES", "HALO_INFECTION_SPEED", "HALO_INFECTION_TIME", "HALO_INFECTION_RESPAWN",
 		"HALO_INFECTION_SHIELDS", "HALO_INFECTION_TOUGH",

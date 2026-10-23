@@ -99,17 +99,27 @@ static long model_tag(short model)
 	return definition ? definition->object.model.index : NONE;
 }
 
-/* the species a player plays without a look of its own: HALO_H2_SPECIES
-("spartan", "elite", "mixed": bots alternate by their place) */
+/* the species the player chose (the settings panel's "Halo 2 species",
+HALO_H2_PLAYER_SPECIES: "spartan", the default, or "elite") */
+static short chosen_model(void)
+{
+	char const *setting = getenv("HALO_H2_PLAYER_SPECIES");
+
+	return setting && !strcmp(setting, "elite") ? H2_PLAYER_MODEL_ELITE : H2_PLAYER_MODEL_SPARTAN;
+}
+
+/* the species a player plays without a look of its own: a local player
+the chosen one; HALO_H2_SPECIES ("spartan", "elite": everyone else;
+"mixed", the default: bots alternate by their place) */
 static short default_model(long player_index, boolean local)
 {
 	char const *setting = getenv("HALO_H2_SPECIES");
 
+	if (local)
+		return chosen_model();
 	if (setting && !strcmp(setting, "elite"))
 		return H2_PLAYER_MODEL_ELITE;
 	if (setting && !strcmp(setting, "spartan"))
-		return H2_PLAYER_MODEL_SPARTAN;
-	if (local)
 		return H2_PLAYER_MODEL_SPARTAN;
 	return (DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) & 1) ? H2_PLAYER_MODEL_ELITE : H2_PLAYER_MODEL_SPARTAN;
 }
@@ -294,6 +304,60 @@ film, the map's unit) */
 	return biped != NONE ? biped : unit_definition_index;
 }
 
+int h2_player_models_species_offered(
+	void)
+{
+	return h2_player_models_biped(H2_PLAYER_MODEL_SPARTAN) != NONE;
+}
+
+short h2_player_models_local_species(
+	short local_player_index)
+{
+	long player_index;
+	struct player_datum *player;
+	struct object_datum *object;
+	short model;
+
+	if (h2_player_models_biped(H2_PLAYER_MODEL_SPARTAN) == NONE)
+		return NONE;
+	/* (the unit it plays now, if it is one of the table's) */
+	if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_LOOKS &&
+		(player_index = local_player_get_player_index(local_player_index)) != NONE &&
+		(player = player_get(player_index)) != NULL && player->unit_index != NONE &&
+		(object = object_try_and_get(player->unit_index)) != NULL)
+	{
+		for (model = 0; model < NUMBER_OF_H2_PLAYER_MODELS; model++)
+			if (object->definition_index == h2_player_models_biped(model))
+				return model;
+	}
+	/* (else - dead, between spawns - the one it spawns as next) */
+	if (local_player_index >= 0 && local_player_index < MAXIMUM_LOCAL_LOOKS && h2_player_models.set[local_player_index])
+		return h2_player_models.looks[local_player_index].model;
+	return chosen_model();
+}
+
+boolean h2_player_models_hud_colour(
+	short local_player_index,
+	float colour[3])
+{
+	/* (Halo 2's: the Elite's violet sampled from the owner's MCC
+	screenshots, Oct 23 2026; the Spartan's blue an estimate - no
+	reference yet: stand_ins.md) */
+	static float const colours[NUMBER_OF_H2_PLAYER_MODELS][3] =
+	{
+		{ 0.45f, 0.66f, 0.96f },
+		{ 0.78f, 0.53f, 0.86f },
+	};
+	short model = h2_player_models_local_species(local_player_index);
+
+	if (model == NONE)
+		return FALSE;
+	colour[0] = colours[model][0];
+	colour[1] = colours[model][1];
+	colour[2] = colours[model][2];
+	return TRUE;
+}
+
 void h2_player_models_update(
 	void)
 {
@@ -426,6 +490,17 @@ boolean h2_player_models_command(
 				platform_log("h2 player models:   %s: %s", regions[r], line);
 			}
 		}
+		return TRUE;
+	}
+	if (!strcmp(word, "species"))
+	{
+		char species[16];
+
+		species[0] = 0;
+		if (sscanf(arguments, "%*s %15s", species) == 1 && (!strcmp(species, "spartan") || !strcmp(species, "elite")))
+			setenv("HALO_H2_PLAYER_SPECIES", species, 1);
+		platform_log("h2 player models: the chosen species: %s (local player 0 plays the %s)",
+			h2_player_models_name(chosen_model()), h2_player_models_name(h2_player_models_local_species(0)));
 		return TRUE;
 	}
 	if (!strcmp(word, "look"))
