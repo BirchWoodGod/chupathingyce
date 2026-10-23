@@ -5178,6 +5178,41 @@ static void main_test_commands_update(
 		/* "@hurt N name": every vehicle damaged N times by the first damage
 		effect tag whose name has `name` in it (vehicles' damage and death,
 		Halo 2's levels' tests) */
+		/* @hit N name forward left up: each vehicle (HALO_TEST_HURT_ONLY's)
+		damaged N times by the damage effect whose name has `name` in it, at
+		that point of its model's (Halo 2's vehicles' damage sections) */
+		else if (!strncmp(commands[index].command, "@hit ", 5))
+		{
+			extern void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index, real const *at);
+			long times = 0, definition_index = NONE, tag_index;
+			char name[64];
+			real at[3] = { 0.0f, 0.0f, 0.0f };
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 5, "%ld %63s %f %f %f", &times, name, &at[0], &at[1], &at[2]) == 5)
+			{
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				long k;
+
+				if (getenv("HALO_TEST_HURT_ONLY") && !strstr(tag_get_name(object->definition_index), getenv("HALO_TEST_HURT_ONLY")))
+					continue;
+				for (k = 0; k < times; k++)
+					h2_vehicle_damage_test_hit(iterator.index, definition_index, at);
+				platform_log("test command: vehicle %s hit at %.2f %.2f %.2f: body %.3f", tag_get_name(object->definition_index),
+					at[0], at[1], at[2], object->object.body_vitality);
+			}
+		}
 		else if (!strncmp(commands[index].command, "@hurt ", 6))
 		{
 			extern void hs_damage_object(long damage_effect_index, long object_index);

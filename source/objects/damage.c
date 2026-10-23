@@ -1277,6 +1277,16 @@ static void object_damage_body(
 		}
 
 		object->object.body_vitality -= actual_damage;
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's vehicle's damage sections - its model's
+		regions dented, torn, thrown off (port/linux/game/h2_vehicle_damage.c) */
+		if (object->object.type == _object_type_vehicle)
+		{
+			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point);
+
+			h2_vehicle_damage_body(object_index, actual_damage, &damage->epicenter);
+		}
+#endif
 	}
 
 	/* port: only a region the resistance has and the object holds damage for

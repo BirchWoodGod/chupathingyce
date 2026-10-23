@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 47,
+	H2_WEAPONS_BUILDER_VERSION = 48,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -122,6 +122,13 @@ struct h2w_model
 	long marker_count;
 	struct h2w_marker markers[H2W_MAXIMUM_MARKERS];
 	struct model_made made;
+	/* (a vehicle's, h2_vehicles.c) its Halo 2 regions kept, each with its
+	permutations - its damage states - but blurred wheels; merge: Halo 2's
+	region names made another's (pairs, NULL-ended), piece_region: the
+	piece being added one region of that name drawn in every permutation */
+	boolean regioned;
+	char const *const *merge;
+	char const *piece_region;
 };
 
 /* a render model section's vertices, skinned */
@@ -963,6 +970,132 @@ H2_ALIGN static void h2w_model_add_section(struct h2w_model *m, struct h2w_secti
 	free(remap);
 }
 
+/* (a vehicle's model, m->regioned) the region of m's regions named name,
+added (its first permutation "base") if new; NONE if there is no room */
+H2_ALIGN static long h2w_model_region(struct h2w_model *m, char const *name)
+{
+	struct model_regions_made *regions = m->made.regions;
+	long i;
+
+	if (!regions && !(regions = m->made.regions = calloc(1, sizeof(*regions))))
+		return NONE;
+	for (i = 0; i < regions->count && strcmp(regions->names[i], name); i++)
+		;
+	if (i == regions->count)
+	{
+		if (i >= MODEL_MAXIMUM_REGIONS)
+			return NONE;
+		snprintf(regions->names[i], 32, "%s", name);
+		snprintf(regions->permutation_names[i][0], 32, "base");
+		regions->permutation_count[i] = 1;
+		regions->count++;
+	}
+	return i;
+}
+
+/* (a vehicle's model) region r's permutation named name, added if new;
+NONE if there is no room */
+H2_ALIGN static long h2w_model_permutation(struct h2w_model *m, long r, char const *name)
+{
+	struct model_regions_made *regions = m->made.regions;
+	long p;
+
+	for (p = 0; p < regions->permutation_count[r] && strcmp(regions->permutation_names[r][p], name); p++)
+		;
+	if (p == regions->permutation_count[r])
+	{
+		if (p >= MODEL_MAXIMUM_PERMUTATIONS)
+			return NONE;
+		snprintf(regions->permutation_names[r][p], 32, "%s", name);
+		regions->permutation_count[r]++;
+	}
+	return p;
+}
+
+/* (a vehicle's model) the render model's regions added as m's: each of
+their permutations (Halo 2's damage states; not the blurred wheels'), a
+section of that detail each, its parts that region's and permutation's;
+the piece's (m->piece_region) all one region's, in each of its
+permutations; and every region a permutation "gone" of nothing (a part
+come off) */
+H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model *m, struct h2_cache_tag const *t, unsigned long regions,
+	long region_count, unsigned long sections, long section_count, short const *shaders, long material_count, short const *node_map,
+	long node_count, short detail, float const *offset)
+{
+	struct h2_cache *cache = build->cache;
+	long i, j;
+
+	for (i = 0; i < region_count; i++)
+	{
+		long permutation_count, r;
+		unsigned long permutations;
+		char name[32];
+		boolean whole;
+
+		h2w_name(cache, h2_cache_read32(cache, regions + 0x10 * i), name, sizeof(name));
+		if (m->merge)
+		{
+			char const *const *merge;
+
+			for (merge = m->merge; merge[0] && strcmp(merge[0], name); merge += 2)
+				;
+			if (merge[0])
+				snprintf(name, sizeof(name), "%s", merge[1]);
+		}
+		whole = m->piece_region != NULL;
+		r = h2w_model_region(m, m->piece_region ? m->piece_region : name);
+		/* (past an object's regions: the first's, as it is) */
+		if (r == NONE && m->made.regions && m->made.regions->count)
+		{
+			r = 0;
+			whole = TRUE;
+		}
+		if (r == NONE || !h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations))
+			continue;
+		for (j = 0; j < permutation_count; j++)
+		{
+			char permutation_name[32];
+			short section;
+			long p, before = m->made.part_count, k;
+			struct h2w_section s;
+
+			h2w_name(cache, h2_cache_read32(cache, permutations + 0x10 * j), permutation_name, sizeof(permutation_name));
+			if (strstr(permutation_name, "blur") || (whole && j))
+				continue;
+			p = whole ? MODEL_PERMUTATION_ALL : h2w_model_permutation(m, r, permutation_name);
+			section = read16((unsigned char const *)h2_cache_at(cache, permutations + 0x10 * j + 4 + 2 * detail, 2));
+			if (p == NONE || section < 0 || section >= section_count ||
+				!h2w_section_read(build, t->address, sections + 0x5C * section, &s))
+			{
+				continue;
+			}
+			if (offset)
+			{
+				long v;
+
+				for (v = 0; v < s.vertex_count; v++)
+				{
+					s.positions[3 * v] += offset[0];
+					s.positions[3 * v + 1] += offset[1];
+					s.positions[3 * v + 2] += offset[2];
+				}
+			}
+			h2w_model_add_section(m, &s, shaders, material_count, node_map, node_count < 256 ? node_count : 256);
+			h2w_section_free(&s);
+			for (k = before; k < m->made.part_count; k++)
+			{
+				m->made.parts[k].region = (unsigned char)r;
+				m->made.parts[k].permutation = (unsigned char)p;
+			}
+		}
+	}
+	if (m->made.regions)
+	{
+		for (i = 0; i < m->made.regions->count; i++)
+			h2w_model_permutation(m, i, "gone");
+	}
+}
+
 /* a Halo 2 render model added to m: its nodes (by name: one already there
 is shared), markers, and each region's first permutation's section of that
 detail (0 super low to 5 the highest); FALSE if it has none drawn. skip: a
@@ -1131,6 +1264,12 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			else if (strstr(name, "_screen"))
 				shaders[i] = h2w_plasma_shader(build, 2);
 		}
+	}
+	if (m->regioned)
+	{
+		h2w_model_add_regions(build, m, &t, regions, region_count, sections, section_count, shaders, material_count, node_map,
+			node_count, detail, offset);
+		region_count = 0;
 	}
 	for (i = 0; i < region_count; i++)
 	{

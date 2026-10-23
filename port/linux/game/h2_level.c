@@ -225,6 +225,28 @@ struct model_part_made
 	unsigned long strip_bytes;
 	float centroid[3];
 	unsigned char *nodes;   /* each vertex's model node (h2_objanim.c's models), or NULL */
+	/* (a model of regions, model_made's regions) its region and
+	permutation; MODEL_PERMUTATION_ALL: every permutation of its region */
+	unsigned char region, permutation;
+};
+
+enum
+{
+	MODEL_MAXIMUM_REGIONS = 8,          /* an object's (MAXIMUM_REGIONS_PER_OBJECT) */
+	MODEL_MAXIMUM_PERMUTATIONS = 8,
+	MODEL_PERMUTATION_ALL = 0xFF
+};
+
+/* a model's regions and their permutations (port: a Halo 2 vehicle's
+damage states, h2_weapons.c), each permutation its own geometry; the first
+of each region is the one an object starts with, the rest are not chosen at
+random */
+struct model_regions_made
+{
+	long count;
+	char names[MODEL_MAXIMUM_REGIONS][32];
+	long permutation_count[MODEL_MAXIMUM_REGIONS];
+	char permutation_names[MODEL_MAXIMUM_REGIONS][MODEL_MAXIMUM_PERMUTATIONS][32];
 };
 
 struct model_made
@@ -235,6 +257,7 @@ struct model_made
 	float radius;
 	float extent[6];    /* its vertices' bounds: x, y, z low and high */
 	struct h2_objanim const *anim;  /* (an animated object's: its nodes, h2_objanim.c) */
+	struct model_regions_made *regions;     /* NULL: one region, one permutation */
 };
 
 /* one of the scenario's objects' definitions (scenery, crates, machines,
@@ -2284,6 +2307,130 @@ H2_ALIGN static unsigned long region_block(struct region *r, unsigned long field
 	write32(region_at(r, field + 8), 0);
 
 	return offset;
+}
+
+/* (a model of regions) the first geometry of its region r: the
+permutations of the regions before it each have one */
+H2_ALIGN static long model_regions_first_geometry(struct model_made const *model, long r)
+{
+	long i, g = 0;
+
+	for (i = 0; i < r; i++)
+		g += model->regions->permutation_count[i];
+	return g;
+}
+
+/* (a model of regions) whether part k is drawn in permutation p of its
+region */
+H2_ALIGN static boolean model_regions_part_in(struct model_made const *model, long k, long r, long p)
+{
+	struct model_part_made const *part = &model->parts[k];
+
+	return part->region == r && (part->permutation == MODEL_PERMUTATION_ALL || part->permutation == p);
+}
+
+/* (a model of regions, written by model_regions_write) the parts entry
+of part k's copy-th geometry (a part in every permutation has one in each,
+the rest one); 0 past them */
+H2_ALIGN static unsigned long model_regions_part(struct region *r, unsigned long root, struct model_made const *model, long k, long copy)
+{
+	struct model_part_made const *part = &model->parts[k];
+	long p, g, slot = 0, j;
+	unsigned long geometries, parts;
+
+	if (part->permutation == MODEL_PERMUTATION_ALL)
+	{
+		if (copy >= model->regions->permutation_count[part->region])
+			return 0;
+		p = copy;
+	}
+	else
+	{
+		if (copy)
+			return 0;
+		p = part->permutation;
+	}
+	g = model_regions_first_geometry(model, part->region) + p;
+	for (j = 0; j < k; j++)
+		slot += model_regions_part_in(model, j, part->region, p);
+	geometries = read32(region_at(r, root + 0xD0 + 4)) - r->link;
+	parts = read32(region_at(r, geometries + 0x30 * g + 0x24 + 4)) - r->link;
+	return parts + 0x68 * slot;
+}
+
+/* (a model of regions) its regions (their block at region, an offset of
+r), permutations and geometries written, the parts' entries left for the
+caller; each region's middle and radius (its first permutation's) in its
+region's unused fields - 0x20, 0x2C - for the port's vehicle damage
+(h2_vehicle_wrecks.c); FALSE if the tags ran out */
+H2_ALIGN static boolean model_regions_write(struct region *r, unsigned long root, unsigned long region, struct model_made const *model)
+{
+	struct model_regions_made const *regions = model->regions;
+	long i, p, k, total = 0;
+	unsigned long geometry;
+
+	for (i = 0; i < regions->count; i++)
+		total += regions->permutation_count[i];
+	geometry = region_block(r, root + 0xD0, total, 0x30);
+	for (i = 0; i < regions->count && !r->b.failed; i++)
+	{
+		unsigned long o = region + 0x4C * i, permutations;
+		double sum[3] = { 0.0, 0.0, 0.0 }, weight = 0.0;
+		float center[3] = { 0.0f, 0.0f, 0.0f }, radius = 0.0f;
+		long g = model_regions_first_geometry(model, i);
+
+		memcpy(region_at(r, o), regions->names[i], strlen(regions->names[i]) + 1);
+		for (k = 0; k < model->part_count; k++)
+		{
+			if (model_regions_part_in(model, k, i, 0))
+			{
+				int c;
+
+				for (c = 0; c < 3; c++)
+					sum[c] += (double)model->parts[k].centroid[c] * model->parts[k].vertex_count;
+				weight += model->parts[k].vertex_count;
+			}
+		}
+		if (weight > 0.0)
+		{
+			for (k = 0; k < 3; k++)
+				center[k] = (float)(sum[k] / weight);
+		}
+		for (k = 0; k < model->part_count; k++)
+		{
+			long n;
+
+			if (!model_regions_part_in(model, k, i, 0))
+				continue;
+			for (n = 0; n < model->parts[k].vertex_count; n++)
+			{
+				unsigned char const *v = model->parts[k].vertices + 32 * n;
+				float dx = readf(v) - center[0], dy = readf(v + 4) - center[1], dz = readf(v + 8) - center[2];
+				float d = sqrtf(dx * dx + dy * dy + dz * dz);
+
+				radius = d > radius ? d : radius;
+			}
+		}
+		for (k = 0; k < 3; k++)
+			writef(region_at(r, o + 0x20 + 4 * k), center[k]);
+		writef(region_at(r, o + 0x2C), radius);
+		permutations = region_block(r, o + 0x40, regions->permutation_count[i], 0x58);
+		for (p = 0; p < regions->permutation_count[i] && !r->b.failed; p++)
+		{
+			unsigned long e = permutations + 0x58 * p;
+			long count = 0, c;
+
+			memcpy(region_at(r, e), regions->permutation_names[i][p], strlen(regions->permutation_names[i][p]) + 1);
+			/* (a damage state: never one an object starts with) */
+			write32(region_at(r, e + 0x20), p ? 1UL : 0UL);
+			for (c = 0; c < 5; c++)
+				write16(region_at(r, e + 0x40 + 2 * c), (short)(g + p));
+			for (k = 0; k < model->part_count; k++)
+				count += model_regions_part_in(model, k, i, p);
+			region_block(r, geometry + 0x30 * (g + p) + 0x24, count, 0x68);
+		}
+	}
+	return !r->b.failed;
 }
 
 /* a tag data field: its bytes copied in */
@@ -7286,7 +7433,7 @@ H2_ALIGN boolean h2_level_build(
 				else
 				{
 					node = region_block(&tags, root + 0xB8, 1, 0x9C);
-					region = region_block(&tags, root + 0xC4, 1, 0x4C);
+					region = region_block(&tags, root + 0xC4, model->regions ? model->regions->count : 1, 0x4C);
 					if (tags.b.failed)
 						break;
 					memcpy(region_at(&tags, node), "frame", 6);
@@ -7299,15 +7446,25 @@ H2_ALIGN boolean h2_level_build(
 					writef(region_at(&tags, node + 0x68 + 20), 1.0f);
 					writef(region_at(&tags, node + 0x68 + 36), 1.0f);
 				}
-				memcpy(region_at(&tags, region), "base", 5);
-				permutation = region_block(&tags, region + 0x40, 1, 0x58);
-				if (tags.b.failed)
-					break;
-				memcpy(region_at(&tags, permutation), "base", 5);
-				geometry = region_block(&tags, root + 0xD0, 1, 0x30);
-				if (tags.b.failed)
-					break;
-				parts = region_block(&tags, geometry + 0x24, model->part_count, 0x68);
+				if (model->regions)
+				{
+					if (!model_regions_write(&tags, root, region, model))
+						break;
+					geometry = 0;
+					parts = 0;
+				}
+				else
+				{
+					memcpy(region_at(&tags, region), "base", 5);
+					permutation = region_block(&tags, region + 0x40, 1, 0x58);
+					if (tags.b.failed)
+						break;
+					memcpy(region_at(&tags, permutation), "base", 5);
+					geometry = region_block(&tags, root + 0xD0, 1, 0x30);
+					if (tags.b.failed)
+						break;
+					parts = region_block(&tags, geometry + 0x24, model->part_count, 0x68);
+				}
 				shaders = region_block(&tags, root + 0xDC, model->part_count, 0x20);
 				for (k = 0; k < model->part_count && !tags.b.failed; k++)
 				{
@@ -7325,7 +7482,7 @@ H2_ALIGN boolean h2_level_build(
 					memcpy(region_at(&tags, strip), part->strip, part->strip_bytes);
 					write32(region_at(&tags, vertex_table + 12 * vb + 4), tags.link + vertices);
 					write32(region_at(&tags, index_table + 12 * ib + 4), tags.link + strip);
-					o = region_at(&tags, parts + 0x68 * k);
+					o = region_at(&tags, model->regions ? model_regions_part(&tags, root, model, k, 0) : parts + 0x68 * k);
 					write16(o + 0x04, (short)k);
 					o[6] = 0xFF;
 					o[7] = 0xFF;
@@ -7340,6 +7497,16 @@ H2_ALIGN boolean h2_level_build(
 					write32(o + 0x58, (unsigned long)part->vertex_count);
 					write32(o + 0x60, tags.link + vertices);
 					write32(o + 0x64, tags.link + vertex_table + 12 * vb);
+					/* (a part in every permutation of its region: the same in
+					each of their geometries) */
+					if (model->regions)
+					{
+						unsigned long other;
+						long copy;
+
+						for (copy = 1; (other = model_regions_part(&tags, root, model, k, copy)) != 0; copy++)
+							memcpy(region_at(&tags, other), o, 0x68);
+					}
 					if (sh->group == 'senv' && shader_soso[part->shader] != NONE)
 						region_reference(&tags, shaders + 0x20 * k, 'soso', tag_id(soso_first + shader_soso[part->shader]));
 					else
@@ -7782,6 +7949,7 @@ done:
 			free(build->models[i].parts[p].nodes);
 		}
 		free(build->models[i].parts);
+		free(build->models[i].regions);
 	}
 	free(build->models);
 	h2_bipeds_free(bipeds);
