@@ -198,6 +198,26 @@ static void screen_mode_choose(long *width, float scale[2])
 		if (*width != wanted && *width != (wanted & ~1L))
 			scale[0] = scale[1] = scale[0] < scale[1] ? scale[0] : scale[1];
 	}
+	/* port: a window (display.fullscreen false) draws its own shape at its
+	own resolution, as a display does - a maximized 16:9 window a 16:9
+	picture, not 640x480 letterboxed in it (halo_screen_commit takes up a
+	resize between frames); display.window_aspect false: 640x480 */
+	else if (platform_window_active() && config_boolean("display.window_aspect"))
+	{
+		int window_width = 0, window_height = 0;
+
+		platform_video_drawable_size(&window_width, &window_height);
+		if (window_width > 0 && window_height > 0)
+		{
+			long wanted = (SCREEN_HEIGHT * (long)window_width + window_height / 2) / window_height;
+
+			*width = wanted < 640 ? 640 : wanted > SCREEN_MAXIMUM_WIDTH ? SCREEN_MAXIMUM_WIDTH : wanted & ~1L;
+			scale[0] = (float)window_width / (float)*width;
+			scale[1] = (float)window_height / (float)SCREEN_HEIGHT;
+			if (*width != wanted && *width != (wanted & ~1L))
+				scale[0] = scale[1] = scale[0] < scale[1] ? scale[0] : scale[1];
+		}
+	}
 #endif
 }
 
