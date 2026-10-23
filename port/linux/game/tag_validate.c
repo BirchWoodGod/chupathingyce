@@ -209,12 +209,18 @@ static struct
 	struct tag_validate_file_range file_ranges[MAXIMUM_TAG_VALIDATE_FILE_RANGES];
 	short file_range_count;
 	boolean custom_edition;
+	/* (port) the Custom Edition tools' block maximums, not being a Custom
+	Edition map (tag_validate_allow_tool_maximums) */
+	boolean tool_maximums;
 	char map_name[64];
 	long corrections;
 	/* (port) the last check was refused for want of working memory, not
 	for its tags (tag_validate_out_of_memory) */
 	boolean out_of_memory;
 } tag_validate_globals;
+
+/* (tag_validate_allow_tool_maximums) */
+static boolean tag_validate_tool_maximums_allowed;
 
 /* (port) a bit for each byte of what is being checked (the tags, or a
 structure bsp) that a tag's root, block or data holds, from claims_base on.
@@ -693,7 +699,8 @@ static void validate_block_extent(
 		return;
 	}
 	if (field->maximum > 0 && block->count > field->maximum &&
-		!(tag_validate_globals.custom_edition && TEST_FLAG(field->flags, _tag_schema_tool_maximum_bit)))
+		!((tag_validate_globals.custom_edition || tag_validate_globals.tool_maximums) &&
+			TEST_FLAG(field->flags, _tag_schema_tool_maximum_bit)))
 	{
 		tag_validate_correct(validation, "has %ld elements, more than the game's %ld: cut to %ld",
 			block->count, field->maximum, field->maximum);
@@ -1361,6 +1368,7 @@ static void validation_begin(
 	tag_validate_globals.tag_data_size = tag_data_size;
 	tag_validate_globals.tag_cache_size = tag_cache_size;
 	tag_validate_globals.custom_edition = custom_edition;
+	tag_validate_globals.tool_maximums = tag_validate_tool_maximums_allowed;
 	snprintf(tag_validate_globals.map_name, sizeof(tag_validate_globals.map_name), "%s", map_name);
 	validation_new(validation, tag_header, (unsigned long)tag_data_size);
 
@@ -1671,6 +1679,15 @@ kept as it was */
 (h2_level.c, whose map is checked whole again once it is made) */
 static boolean tag_validate_pack_globals_allowed;
 
+/* (port, h2_caps.h) the next tags checked may have the Custom Edition
+tools' block maximums, as a Custom Edition map's: a Halo 2 level this
+machine made at the PC tier (cache_files.c) */
+void tag_validate_allow_tool_maximums(
+	boolean allowed)
+{
+	tag_validate_tool_maximums_allowed = allowed;
+}
+
 void tag_validate_pack_allow_globals(
 	boolean allowed)
 {
@@ -1962,6 +1979,14 @@ void *tag_validate_root(
 	struct tag_validation *validation)
 {
 	return validation->depth > 0 ? validation->frames[0].base : NULL;
+}
+
+boolean tag_validate_tool_maximums(
+	struct tag_validation *validation)
+{
+	(void)validation;
+
+	return tag_validate_globals.custom_edition || tag_validate_globals.tool_maximums;
 }
 
 boolean tag_validate_custom_edition(

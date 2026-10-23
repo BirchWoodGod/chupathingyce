@@ -10172,6 +10172,31 @@ static void unit_set_animation(
 	unit->object.animation.state.index = animation_index;
 	unit->object.animation.state.frame_index = 0;
 
+#ifdef HALO_LINUX
+	{
+		/* port: (debug) HALO_LOG_UNIT_ANIMATIONS=1: a player's unit's
+		animations as they start, by name, with its seat and weapon labels */
+		static int log = -1;
+		void platform_log(char const *format, ...);
+
+		if (log < 0)
+			log = getenv("HALO_LOG_UNIT_ANIMATIONS") != NULL;
+		if (log && unit->unit.player_index != NONE && animation_graph_index != NONE)
+		{
+			struct animation_graph *graph = animation_graph_definition_get(animation_graph_index);
+			struct animation_graph_unit_seat *seat = VALID_INDEX(unit->unit.animation.seat_index, graph->unit_seats.count) ?
+				TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat) : NULL;
+
+			platform_log("unit animation: unit %08lx (forward %.2f %.2f %.2f up %.2f %.2f %.2f) plays %d '%s' (seat '%s', class %d, type %d, state %d)",
+				(unsigned long)unit_index, unit->object.forward.i, unit->object.forward.j, unit->object.forward.k,
+				unit->object.up.i, unit->object.up.j, unit->object.up.k,
+				(int)animation_index, VALID_INDEX(animation_index, graph->animations.count) ?
+					TAG_BLOCK_GET_ELEMENT(&graph->animations, animation_index, struct animation)->name : "<none>",
+				seat ? seat->label : "<none>", (int)unit->unit.animation.weapon_index, (int)unit->unit.animation.weapon_type_index,
+				(int)unit->unit.animation.state);
+		}
+	}
+#endif
 	if (debug_unit_all_animations)
 	{
 		char const *animation_name = "<none>";
@@ -10888,6 +10913,26 @@ static boolean unit_animation_set_state(
 				weapon_animation_name);
 		}
 
+#ifdef HALO_LINUX
+		/* port: (HALO_LOG_UNIT_ANIMATIONS) a state a player's unit enters without an animation */
+		if (animation_index == NONE && getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
+		{
+			void platform_log(char const *format, ...);
+
+			platform_log("unit animation: unit %08lx state %d has none (seat '%s' of %d animations, class '%s' of %d, class slot %d, seat slot %d)",
+				(unsigned long)unit_index, (int)new_state, unit_seat->label, (int)unit_seat->animations.count, weapon_class->label,
+				(int)weapon_class->animations.count, (int)weapon_class_animation_index, (int)unit_seat_animation_index);
+			if (getenv("HALO_LOG_UNIT_ANIMATIONS")[0] == '2')
+			{
+				short k;
+
+				for (k = 0; k < weapon_class->animations.count && k < 12; k++)
+					platform_log("unit animation:   class slot %d: %d", (int)k,
+						(int)animation_graph_animation_index_get(&weapon_class->animations)[k].animation_index);
+				platform_log("unit animation:   graph has %d animations", (int)animation_graph->animations.count);
+			}
+		}
+#endif
 		if (animation_index == NONE)
 		{
 			if (!unit_animation_state_can_be_entered_without_animation(new_state))

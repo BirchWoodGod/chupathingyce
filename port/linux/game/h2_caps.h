@@ -42,6 +42,13 @@ output on a desktop); HALO_H2_CAPS=pc on a Vita-tier build does nothing.
 #define H2_CAPS_PC_BUILD 0
 #else
 #define H2_CAPS_PC_BUILD 1
+/* whether a map file's header (its 0x800 bytes) is a Halo 2 level this
+machine made at the PC tier: its tags are checked with the engine's own
+block maximums (the Custom Edition tools', as a Custom Edition map's are)
+rather than the Xbox's (cache_files.c, tag_validate_allow_tool_maximums):
+the Xbox's 256 animations a graph cut the PC tier's graphs */
+int h2_caps_level_lifted(void const *header);
+
 #endif
 
 enum
@@ -82,6 +89,13 @@ enum
 	H2_CAPS_MAXIMUM_SEAT_CLASSES = 12,
 	H2_CAPS_MAXIMUM_CLASS_TYPES = 16,
 };
+/* whether a map file's header (its 0x800 bytes) is a Halo 2 level this
+machine made at the PC tier: its tags are checked with the engine's own
+block maximums (the Custom Edition tools', as a Custom Edition map's are)
+rather than the Xbox's (cache_files.c, tag_validate_allow_tool_maximums):
+the Xbox's 256 animations a graph cut the PC tier's graphs */
+int h2_caps_level_lifted(void const *header);
+
 #endif
 
 /* ---------- prototypes/H2_CAPS.C */
@@ -96,9 +110,23 @@ long h2_caps_graph_seats(void);
 long h2_caps_seat_classes(void);
 long h2_caps_class_types(void);
 
+/* (not a cap) whether the vehicle seats' fixes are made (h2_animation.c):
+the acceleration overlays this engine's way (at rest first; Halo 2's first
+frame, the most one way, bent every rider double) and a seat's hovering
+and flying animations its idle (a Ghost's rider had none: the bind pose,
+standing on it) */
+int h2_caps_seat_fixes(void);
+
 /* what the level's header records of the tier (a level made by the other
 tier is made again): 0 for the Vita tier, which every level made before
 this file also has there */
 unsigned long h2_caps_level_word(void);
+
+/* whether a map file's header (its 0x800 bytes) is a Halo 2 level this
+machine made at the PC tier: its tags are checked with the engine's own
+block maximums (the Custom Edition tools', as a Custom Edition map's are)
+rather than the Xbox's (cache_files.c, tag_validate_allow_tool_maximums):
+the Xbox's 256 animations a graph cut the PC tier's graphs */
+int h2_caps_level_lifted(void const *header);
 
 #endif

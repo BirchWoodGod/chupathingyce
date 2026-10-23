@@ -430,6 +430,15 @@ void *tag_validate_root(
 /* whether the tags being checked are a Custom Edition map's */
 boolean tag_validate_custom_edition(
 	struct tag_validation *validation);
+/* (port) whether they may have the Custom Edition tools' block maximums:
+a Custom Edition map's, or a Halo 2 level this machine made at the PC
+tier (tag_validate_allow_tool_maximums, h2_caps.h) */
+boolean tag_validate_tool_maximums(
+	struct tag_validation *validation);
+/* (port) the next tags checked (tag_validate_tags) may have them: set
+around one check, then FALSE again (cache_files.c) */
+void tag_validate_allow_tool_maximums(
+	boolean allowed);
 /* (port) whether the Custom Edition map's structure bsps keep their
 vertices in its file rather than in each bsp, as a Halo: CE Anniversary
 map's do (custom_edition_geometry.c reads them as the bsp loads): its
