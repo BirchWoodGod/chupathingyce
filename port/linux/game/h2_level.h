@@ -24,7 +24,7 @@ enum
 {
 	H2_LEVEL_WHY_SIZE = 192,
 	/* the builder's version: a file made by another is made again */
-	H2_LEVEL_BUILDER_VERSION = 73 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded) */
+	H2_LEVEL_BUILDER_VERSION = 74 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded; 74: neutralized DXT1 blocks kept four-colour) */
 };
 
 #define H2_LEVEL_FOLDER "t:\\h2"

@@ -6618,6 +6618,28 @@ H2_ALIGN boolean h2_level_is_halo2_map(
 	return h2_cache_file_is_halo2(path);
 }
 
+/* a DXT1 block that was a four-colour one (its first end the greater) and
+whose ends were changed: kept four-colour - ends fallen equal, every texel
+the first (indices 0); their order turned, swapped and the indices with
+them (0 and 1, 2 and 3). Left as it was, its texels of index 3 are black */
+H2_ALIGN static void dxt1_keep_four_colours(unsigned char *block)
+{
+	unsigned int after0 = block[0] | (block[1] << 8), after1 = block[2] | (block[3] << 8);
+
+	if (after0 == after1)
+		memset(block + 4, 0, 4);
+	else if (after0 < after1)
+	{
+		unsigned long bits = read32(block + 4);
+
+		block[0] = (unsigned char)(after1 & 255);
+		block[1] = (unsigned char)(after1 >> 8);
+		block[2] = (unsigned char)(after0 & 255);
+		block[3] = (unsigned char)(after0 >> 8);
+		write32(block + 4, bits ^ 0x55555555UL);
+	}
+}
+
 /* a bitmap's pixels as this engine draws them, from its textures.dat
 entry (MCC) or the Xbox map: its levels from the first no more than limit
 a side (b's size, levels and format changed to theirs), in *pixels (the
@@ -7001,6 +7023,8 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 				for (k = 0; k + stride <= got; k += stride)
 				{
 					int e;
+					unsigned int before0 = p[k + colour] | (p[k + colour + 1] << 8);
+					unsigned int before1 = p[k + colour + 2] | (p[k + colour + 3] << 8);
 
 					for (e = 0; e < 2; e++)
 					{
@@ -7012,6 +7036,13 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 						p[k + colour + 2 * e] = (unsigned char)(c & 255);
 						p[k + colour + 2 * e + 1] = (unsigned char)(c >> 8);
 					}
+					/* (a DXT1 block keeps its four colours: ends rounded equal
+					or turned would make it a three-colour block, its texels of
+					index 3 black - the black dots in a grid that the seawall's
+					concrete_bubble showed from a distance, its small levels' -
+					dxt1_keep_four_colours) */
+					if (stride == 8 && before0 > before1)
+						dxt1_keep_four_colours(p + k);
 				}
 			}
 			/* (a detail map's smaller levels faded to the neutral grey -
@@ -7077,22 +7108,7 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 							texel the first; their order turned, swapped and the
 							indices with them (0 and 1, 2 and 3)) */
 							if (stride == 8 && before0 > before1)
-							{
-								unsigned int after0 = p[k] | (p[k + 1] << 8), after1 = p[k + 2] | (p[k + 3] << 8);
-
-								if (after0 == after1)
-									memset(p + k + 4, 0, 4);
-								else if (after0 < after1)
-								{
-									unsigned long bits = read32(p + k + 4);
-
-									p[k] = (unsigned char)(after1 & 255);
-									p[k + 1] = (unsigned char)(after1 >> 8);
-									p[k + 2] = (unsigned char)(after0 & 255);
-									p[k + 3] = (unsigned char)(after0 >> 8);
-									write32(p + k + 4, bits ^ 0x55555555UL);
-								}
-							}
+								dxt1_keep_four_colours(p + k);
 						}
 					}
 					at = end;
