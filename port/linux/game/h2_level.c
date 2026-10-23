@@ -270,6 +270,10 @@ struct build
 	struct object_placed *object_placements;
 	long placed_object_count;
 	boolean own_sky;            /* the sky made from the level's geometry */
+	boolean has_haze;           /* the horizon's haze colour found (the sky dome's rim) */
+	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
+	long sky_model_plus1;       /* that model's index + 1; 0 none */
+	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
 	boolean water_ce;           /* (the sea is this engine's water shader) */
 	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
@@ -1088,6 +1092,41 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 		{
 			free(dome);
 			dome = NULL;
+		}
+		/* (the horizon's haze: the dome's hazy rim, past its cloud band, its
+		colour the average about it - the generated sky's fog) */
+		if (dome && !getenv("HALO_H2_NO_HAZE"))
+		{
+			double sum[3] = { 0.0, 0.0, 0.0 };
+			long samples = 0, a2;
+			float ring;
+
+			for (ring = 0.44f; ring < 0.495f; ring += 0.01f)
+			{
+				for (a2 = 0; a2 < 256; a2++)
+				{
+					float angle = 6.2831853f * (float)a2 / 256.0f;
+					unsigned long px = (unsigned long)((0.5f + ring * cosf(angle)) * (w - 1));
+					unsigned long py = (unsigned long)((0.5f + ring * sinf(angle)) * (h - 1));
+					unsigned char const *texel = dome + 4 * (py * w + px);
+
+					sum[0] += texel[2];
+					sum[1] += texel[1];
+					sum[2] += texel[0];
+					samples++;
+				}
+			}
+			if (samples)
+			{
+				int k2;
+
+				for (k2 = 0; k2 < 3; k2++)
+					build->haze_color[k2] = (float)(sum[k2] / samples / 255.0);
+				build->has_haze = TRUE;
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: haze colour %.3f %.3f %.3f (the sky dome's rim)\n", build->haze_color[0],
+						build->haze_color[1], build->haze_color[2]);
+			}
 		}
 		for (face = 0; faces && linear && face < 6; face++)
 		{
@@ -3319,6 +3358,9 @@ enum
 	H2_RENDER_MODEL_MATERIAL_SIZE = 0x20,
 };
 
+H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model);
+H2_ALIGN static void model_finish(struct model_made *model);
+
 H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds)
 {
 	struct h2_cache *cache = build->cache;
@@ -3329,7 +3371,11 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	short *shaders, *saved_shaders;
 	long saved_count;
 	float matrix[13];
+	struct model_made sky_model;
 
+	memset(&sky_model, 0, sizeof(sky_model));
+	sky_model.extent[0] = sky_model.extent[2] = sky_model.extent[4] = 1e30f;
+	sky_model.extent[1] = sky_model.extent[3] = sky_model.extent[5] = -1e30f;
 	if (cluster < 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
 		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1 ||
 		!h2_cache_tag_get(cache, h2_cache_reference(cache, skies), &sky) ||
@@ -3426,8 +3472,10 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 			struct shader *shader = &build->shaders[shaders[s.parts[0].material]];
 			short format = shader->bitmap != NONE ? (short)build->bitmaps[shader->bitmap].format : -1;
 
+			/* (as a model the dome is drawn over the sky's fog colour, which
+			this engine clears to: blended by its alpha, not added) */
 			if (i == 0)
-				shader->blend = 3 | 0x100;
+				shader->blend = (build->sky_as_model ? 0 : 3) | 0x100;
 			else if (format == 11 || format == 15 || format == 16)
 				shader->blend = 0 | 0x100;
 			else if (shader->alpha_bitmap != NONE)
@@ -3480,7 +3528,10 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 			if (getenv("HALO_H2_DEBUG") && s.vertex_count)
 				fprintf(stderr, "h2 level: sky section %ld: %ld list indices, vertex 0 %.1f %.1f %.1f uv %.2f %.2f\n", i, used,
 					s.positions[0], s.positions[1], s.positions[2], s.coordinates[0], s.coordinates[1]);
-			geometry_add(build, &s, cluster, matrix, page_neutral(build));
+			if (build->sky_as_model)
+				model_add_section(build, &s, &sky_model);
+			else
+				geometry_add(build, &s, cluster, matrix, page_neutral(build));
 		}
 		free(list);
 		section_free(&s);
@@ -3488,6 +3539,21 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	build->material_shader = saved_shaders;
 	build->material_count = saved_count;
 	free(shaders);
+	/* (the sky as a model: drawn about the camera as this engine's skies
+	are, Halo 2's own units - no fog reaches it) */
+	if (build->sky_as_model && sky_model.part_count)
+	{
+		struct model_made *grown;
+
+		model_finish(&sky_model);
+		grown = realloc(build->models, (build->model_count + 1) * sizeof(*grown));
+		if (grown)
+		{
+			build->models = grown;
+			build->models[build->model_count] = sky_model;
+			build->sky_model_plus1 = ++build->model_count;
+		}
+	}
 }
 
 /* ---------- private code: the scenario's objects */
@@ -4358,6 +4424,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			memcpy(bounds, b, sizeof(bounds));
 			if (!getenv("HALO_H2_NO_SKY"))
 			{
+				build->sky_as_model = !getenv("HALO_H2_SKY_IN_BSP");
 				sky_add(build, sky_cluster, bounds);
 				build->own_sky = TRUE;
 			}
@@ -4927,6 +4994,7 @@ H2_ALIGN boolean h2_level_build(
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
 	long object_collision_first, object_collision_count = 0, object_collision[100];
+	long haze_index = NONE;
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
@@ -5546,7 +5614,8 @@ H2_ALIGN boolean h2_level_build(
 		}
 	}
 	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
-	tag_count = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0);
+	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) : NONE;
+	tag_count = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -5632,6 +5701,8 @@ H2_ALIGN boolean h2_level_build(
 					;
 				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%s collision", n < build->object_count ? build->objects[n].name : "object");
 			}
+			else if (i == haze_index)
+				group = 'sky ', snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else
@@ -5858,6 +5929,36 @@ H2_ALIGN boolean h2_level_build(
 
 		/* the sky (the player's Halo map's), the instanced geometry's
 		sceneries and where each instance is */
+		/* (the level's own sky: the sky dome as its model (drawn about the
+		camera, out of the fog's reach), its outdoor fog the dome's rim colour,
+		thin near, at most a share far - the horizon's haze) */
+		if (haze_index != NONE && !tags.b.failed)
+		{
+			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
+			unsigned long root = region_alloc(&tags, 0xD0);
+
+			if (!tags.b.failed)
+			{
+				unsigned char *o;
+				int c;
+
+				region_reference(&tags, skies, 'sky ', tag_id(haze_index));
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * haze_index + 20), tags.link + root);
+				region_reference(&tags, root + 0x00, 'mode', build->sky_model_plus1 ?
+					tag_id(model_first + build->sky_model_plus1 - 1) : 0xFFFFFFFFUL);
+				region_reference(&tags, root + 0x10, 'antr', 0xFFFFFFFFUL);
+				region_reference(&tags, root + 0x98, 'fog ', 0xFFFFFFFFUL);
+				o = region_at(&tags, root);
+				if (build->has_haze)
+				{
+					for (c = 0; c < 3; c++)
+						writef(o + 0x58 + 4 * c, build->haze_color[c]);
+					writef(o + 0x6C, getenv("HALO_H2_HAZE_DENSITY") ? (float)atof(getenv("HALO_H2_HAZE_DENSITY")) : 0.5f);
+					writef(o + 0x70, getenv("HALO_H2_HAZE_START") ? (float)atof(getenv("HALO_H2_HAZE_START")) : 40.0f);
+					writef(o + 0x74, getenv("HALO_H2_HAZE_OPAQUE") ? (float)atof(getenv("HALO_H2_HAZE_OPAQUE")) : 300.0f);
+				}
+			}
+		}
 		if (sky != NONE && !build->own_sky)
 		{
 			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
@@ -6444,7 +6545,7 @@ H2_ALIGN boolean h2_level_build(
 		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size;
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
-		ids.sky = sky != NONE && !build->own_sky ? 0 : 0xFFFFFFFFUL;
+		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
 		ids.fog = fog_index != NONE ? tag_id(fog_index) : 0xFFFFFFFFUL;
 		HEAP_SAMPLE();
 		if (!bsp_write(build, &bsp, &ids))
