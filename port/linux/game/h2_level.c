@@ -50,6 +50,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_objanim.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
+#include "h2_sound.h"
 
 #include "tag_relocate.h"
 
@@ -5236,6 +5237,393 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 		host->link = context->tags->link;
 }
 
+/* ---------- private code: the kit's data, only what the level plays */
+
+/* The globals' pack (the kit) brings the Custom Edition stand-ins' pixels and
+samples whole. Two kinds of them the level never shows or plays:
+- a stand-in sound the sound table gives Halo 2's sounds (h2_sound.c: a plain
+  row) when the dats are beside the map: Halo 2's play as it, its own
+  samples are never read;
+- a bitmap no tag of the kit references (only an object's predicted
+  resources name it: the stand-ins' models the weapons and vehicles replace
+  are left out of the kit, their bitmaps are not).
+Those are left out of the level's file: a sound's permutations get a block
+of silence, a bitmap 4x4 black pixels (each a few bytes shared by all), so
+every tag stays whole. HALO_H2_KIT_WHOLE=1 keeps the kit as it is. */
+
+enum
+{
+	KIT_SHARED_BYTES = 512,
+	KIT_SILENT_ADPCM_BLOCK = 36,
+	KIT_SILENT_SAMPLES_BYTES = 128,
+	KIT_PACK_FORMAT_DXT1 = 14,
+	KIT_PACK_FORMAT_DXT5 = 16
+};
+
+struct kit_item
+{
+	long *file_offset;
+	long size;
+	void *field;
+	long tag_index;
+	boolean pixels;
+	boolean drop;
+};
+
+struct kit_range
+{
+	unsigned long start, end;   /* in the pack's data */
+	unsigned long to;           /* in the level's kit data */
+};
+
+struct kit_compact
+{
+	struct kit_item *items;
+	long item_count, item_capacity;
+	struct kit_range *ranges;
+	long range_count;
+	unsigned long data_size;     /* the level's kit data: the ranges, then the shared bytes */
+	unsigned long shared;        /* the shared bytes' place in it */
+	unsigned char *dropped_tag;  /* a byte a kit tag: 1 a bitmap left out, 2 a sound's samples */
+	void **samples;              /* the dropped sounds' permutations' samples fields */
+	long sample_count, sample_capacity;
+	unsigned long dropped_bytes, dropped_bitmap_bytes, dropped_sound_bytes;
+	long dropped_bitmaps, dropped_sounds;
+	boolean failed;
+};
+
+H2_ALIGN static void kit_compact_item(void *context, long tag_index, unsigned long group_tag, long *file_offset, long size,
+	void *field, boolean pixels)
+{
+	struct kit_compact *c = context;
+
+	(void)group_tag;
+	if (c->failed)
+		return;
+	if (c->item_count >= c->item_capacity)
+	{
+		long capacity = c->item_capacity ? 2 * c->item_capacity : 1024;
+		struct kit_item *items = realloc(c->items, sizeof(*items) * (unsigned long)capacity);
+
+		if (!items)
+		{
+			c->failed = TRUE;
+			return;
+		}
+		c->items = items;
+		c->item_capacity = capacity;
+	}
+	c->items[c->item_count].file_offset = file_offset;
+	c->items[c->item_count].size = size;
+	c->items[c->item_count].field = field;
+	c->items[c->item_count].tag_index = tag_index;
+	c->items[c->item_count].pixels = pixels;
+	c->items[c->item_count].drop = FALSE;
+	c->item_count++;
+}
+
+/* the kit's references (the layouts' reference fields: not the predicted
+resources' tag indices), marked in referenced (a byte a tag) */
+H2_ALIGN static void kit_references_walk(unsigned char *base, unsigned long size, long count, unsigned char *referenced,
+	unsigned short layout, unsigned char *at, int depth)
+{
+	long field_count = halo_tag_layout_field_count(layout);
+	long i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 32)
+		return;
+	for (i = 0; i < field_count; i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned char *f;
+
+		if (!halo_tag_layout_field(layout, i, &field))
+			continue;
+		f = at + field.offset;
+		if (f < base || (unsigned long)(f - base) + 16 > size)
+			continue;
+		switch (field.kind)
+		{
+			case HALO_TAG_LAYOUT_FIELD_BLOCK:
+			{
+				long n = (long)read32(f);
+				unsigned long address = read32(f + 4);
+				long e;
+
+				if (n > 0 && field.child_size && field.child != HALO_TAG_LAYOUT_NONE &&
+					address >= (unsigned long)base && address - (unsigned long)base < size &&
+					(unsigned long)n * field.child_size <= size - (address - (unsigned long)base))
+				{
+					for (e = 0; e < n; e++)
+						kit_references_walk(base, size, count, referenced, field.child,
+							(unsigned char *)address + field.child_size * e, depth + 1);
+				}
+				break;
+			}
+			case HALO_TAG_LAYOUT_FIELD_REFERENCE:
+			{
+				unsigned long id = read32(f + 12);
+
+				if (id != 0xFFFFFFFFUL && (long)(id & 0xFFFF) < count)
+					referenced[id & 0xFFFF] = 1;
+				break;
+			}
+			case HALO_TAG_LAYOUT_FIELD_STRUCT:
+				kit_references_walk(base, size, count, referenced, field.child, f, depth + 1);
+				break;
+		}
+	}
+}
+
+H2_ALIGN static int kit_item_compare(void const *a, void const *b)
+{
+	long x = *((struct kit_item const *)a)->file_offset, y = *((struct kit_item const *)b)->file_offset;
+
+	return x < y ? -1 : x > y;
+}
+
+/* the bytes a 4x4 (or smaller) top level of the format takes */
+H2_ALIGN static long kit_tiny_bytes(short format, short width, short height)
+{
+	long w = width < 4 ? (width > 0 ? width : 1) : 4, h = height < 4 ? (height > 0 ? height : 1) : 4;
+
+	if (format == KIT_PACK_FORMAT_DXT1)
+		return 8;
+	if (format > KIT_PACK_FORMAT_DXT1 && format <= KIT_PACK_FORMAT_DXT5)
+		return 16;
+	if (format <= 2 || format == 17)
+		return w * h;
+	if (format == 3 || format == 6 || format == 8 || format == 9)
+		return 2 * w * h;
+	return 4 * w * h;
+}
+
+/* (the level's file records it: made again when it changes) which of
+Halo 2's sound dats are beside the map: 1 sounds_neutral.dat (and Halo 2's
+sound not turned off), 2 a language's */
+H2_ALIGN static unsigned long kit_sound_dats(char const *maps_directory)
+{
+	static char const *const languages[5] = { "en", "sp", "de", "fr", "it" };
+	unsigned long dats = 0;
+	char path[512];
+	FILE *file;
+	long k;
+
+	snprintf(path, sizeof(path), "%ssounds_neutral.dat", maps_directory);
+	if ((file = fopen(path, "rb")) != NULL)
+		dats |= 1, fclose(file);
+	for (k = 0; k < 5 && !(dats & 2); k++)
+	{
+		snprintf(path, sizeof(path), "%ssounds_%s.dat", maps_directory, languages[k]);
+		if ((file = fopen(path, "rb")) != NULL)
+			dats |= 2, fclose(file);
+	}
+	if (getenv("HALO_H2_SOUND") && atoi(getenv("HALO_H2_SOUND")) == 0)
+		dats &= ~1UL;
+	if (getenv("HALO_H2_KIT_WHOLE"))
+		dats |= 4;
+	return dats;
+}
+
+/* the plan: which of the kit's pixels and samples the level keeps, and where
+they go (the kit not yet rebased: its file offsets are its own) */
+H2_ALIGN static boolean kit_compact_plan(struct kit_compact *c, unsigned char *kit, struct scene_pack_info const *info,
+	char const *maps_directory)
+{
+	long count, i, k;
+	unsigned char *instances = scene_pack_instances(kit, &count);
+	unsigned char *referenced;
+	unsigned long dats = kit_sound_dats(maps_directory);
+	boolean language = (dats & 2) != 0, sounds = (dats & 1) != 0;
+
+	memset(c, 0, sizeof(*c));
+	if (count <= 0 || !instances)
+		return FALSE;
+	referenced = calloc((unsigned long)count, 1);
+	c->dropped_tag = calloc((unsigned long)count, 1);
+	if (!referenced || !c->dropped_tag)
+	{
+		free(referenced);
+		return FALSE;
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned char *instance = instances + XBOX_TAG_INSTANCE_SIZE * i;
+		unsigned long root = read32(instance + 20);
+
+		if (root >= (unsigned long)kit && root - (unsigned long)kit < info->tags_size)
+			kit_references_walk(kit, info->tags_size, count, referenced, halo_tag_layout_root(read32(instance)), (unsigned char *)root, 0);
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned char *instance = instances + XBOX_TAG_INSTANCE_SIZE * i;
+		unsigned long group = read32(instance), root = read32(instance + 20);
+		char const *name = (char const *)read32(instance + 16);
+		boolean dialogue;
+
+		if (!root || !name)
+			continue;
+		if (group == 'bitm' && !referenced[i] && strcmp(name, "ui\\shell\\bitmaps\\white"))
+			c->dropped_tag[i] = 1, c->dropped_bitmaps++;
+		else if (group == 'snd!' && sounds && h2_sound_table_replaces(name, &dialogue) && (!dialogue || language))
+		{
+			unsigned char *definition = (unsigned char *)root;
+			long ranges = (long)read32(definition + 0x98);
+			unsigned char *range = (unsigned char *)read32(definition + 0x9C);
+			long r, p;
+
+			/* (Xbox ADPCM only: a block of it is the silence) */
+			if (read16(definition + 0x6E) != 1)
+				continue;
+			/* (2 mono, 3 stereo) */
+			c->dropped_tag[i] = read16(definition + 0x6C) == 1 ? 3 : 2;
+			c->dropped_sounds++;
+			for (r = 0; r < ranges && range; r++)
+			{
+				long permutations = (long)read32(range + 0x48 * r + 0x3C);
+				unsigned char *permutation = (unsigned char *)read32(range + 0x48 * r + 0x40);
+
+				for (p = 0; p < permutations && permutation; p++)
+				{
+					if (c->sample_count >= c->sample_capacity)
+					{
+						long capacity = c->sample_capacity ? 2 * c->sample_capacity : 512;
+						void **samples = realloc(c->samples, sizeof(*samples) * (unsigned long)capacity);
+
+						if (!samples)
+						{
+							free(referenced);
+							return FALSE;
+						}
+						c->samples = samples;
+						c->sample_capacity = capacity;
+					}
+					c->samples[c->sample_count++] = permutation + 0x7C * p + 0x40;
+				}
+			}
+		}
+	}
+	free(referenced);
+	scene_pack_file_data_each(kit, kit_compact_item, c);
+	if (c->failed || !c->item_count)
+		return FALSE;
+	/* which are left out */
+	for (i = 0; i < c->item_count; i++)
+	{
+		struct kit_item *item = &c->items[i];
+		unsigned char why = c->dropped_tag[item->tag_index];
+
+		if (why == 1)
+			item->drop = TRUE;
+		else if (why >= 2 && !item->pixels)
+		{
+			for (k = 0; k < c->sample_count && c->samples[k] != item->field; k++)
+				;
+			item->drop = k < c->sample_count;
+		}
+	}
+	/* the kept ones' bytes, in order, overlapping ones merged */
+	qsort(c->items, (size_t)c->item_count, sizeof(*c->items), kit_item_compare);
+	c->ranges = malloc(sizeof(*c->ranges) * (unsigned long)c->item_count);
+	if (!c->ranges)
+		return FALSE;
+	for (i = 0; i < c->item_count; i++)
+	{
+		struct kit_item const *item = &c->items[i];
+		unsigned long start = (unsigned long)*item->file_offset - SCENE_PACK_FILE_BASE, end = start + (unsigned long)item->size;
+
+		if (*item->file_offset < (long)SCENE_PACK_FILE_BASE || end > info->data_size || end < start)
+			return FALSE;
+		if (item->drop)
+			continue;
+		if (c->range_count && start <= c->ranges[c->range_count - 1].end)
+		{
+			if (end > c->ranges[c->range_count - 1].end)
+				c->ranges[c->range_count - 1].end = end;
+		}
+		else
+		{
+			c->ranges[c->range_count].start = start;
+			c->ranges[c->range_count].end = end;
+			c->range_count++;
+		}
+	}
+	for (i = 0; i < c->range_count; i++)
+	{
+		c->ranges[i].to = c->data_size;
+		c->data_size += c->ranges[i].end - c->ranges[i].start;
+	}
+	c->shared = c->data_size;
+	c->data_size += KIT_SHARED_BYTES;
+	return TRUE;
+}
+
+/* the kit's fields moved to the level's kit data (the plan's) */
+H2_ALIGN static void kit_compact_apply(struct kit_compact *c)
+{
+	long i, r = 0;
+
+	for (i = 0; i < c->item_count; i++)
+	{
+		struct kit_item *item = &c->items[i];
+		unsigned long start = (unsigned long)*item->file_offset - SCENE_PACK_FILE_BASE;
+
+		if (item->drop)
+		{
+			c->dropped_bytes += (unsigned long)item->size;
+			if (item->pixels)
+			{
+				/* (bitmap_group.h's struct bitmap_data: a 4x4 top level, no
+				more levels, its pixels the shared zeros) */
+				unsigned char *b = item->field;
+				short width = (short)read16(b + 4), height = (short)read16(b + 6), format = (short)read16(b + 12);
+				long bytes = kit_tiny_bytes(format, width, height) * (read16(b + 10) == 2 ? 6 : 1);
+
+				write16(b + 4, width < 4 ? width : 4);
+				write16(b + 6, height < 4 ? height : 4);
+				write16(b + 8, 1);
+				write16(b + 20, 0);
+				write32(b + 28, (unsigned long)bytes);
+				c->dropped_bitmap_bytes += (unsigned long)item->size;
+			}
+			else if (c->dropped_tag[item->tag_index] >= 2)
+			{
+				/* (a permutation's samples: one block of Xbox ADPCM silence a
+				channel; its sample buffer size what that decodes to) */
+				struct tag_data *data = item->field;
+				unsigned char *permutation = (unsigned char *)item->field - 0x40;
+				unsigned long channels = c->dropped_tag[item->tag_index] == 3 ? 2 : 1;
+
+				data->size = (long)(KIT_SILENT_ADPCM_BLOCK * channels);
+				write32(permutation + 0x38, KIT_SILENT_SAMPLES_BYTES * channels);
+				c->dropped_sound_bytes += (unsigned long)item->size;
+			}
+			else
+			{
+				struct tag_data *data = item->field;
+
+				if (data->size > KIT_SHARED_BYTES)
+					data->size = KIT_SHARED_BYTES;
+			}
+			*item->file_offset = (long)(SCENE_PACK_FILE_BASE + c->shared);
+			continue;
+		}
+		while (r < c->range_count && start >= c->ranges[r].end)
+			r++;
+		if (r < c->range_count && start >= c->ranges[r].start)
+			*item->file_offset = (long)(SCENE_PACK_FILE_BASE + c->ranges[r].to + (start - c->ranges[r].start));
+	}
+}
+
+H2_ALIGN static void kit_compact_free(struct kit_compact *c)
+{
+	free(c->items);
+	free(c->ranges);
+	free(c->dropped_tag);
+	free(c->samples);
+	memset(c, 0, sizeof(*c));
+}
+
 /* ---------- public code */
 
 H2_ALIGN boolean h2_level_is_halo2_map(
@@ -5265,6 +5653,7 @@ H2_ALIGN boolean h2_level_build(
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
+	struct kit_compact compact;
 	long h2_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, scenery_first;
 	/* (the scenario's objects: model shaders, models, objects, gears'
@@ -5370,21 +5759,51 @@ H2_ALIGN boolean h2_level_build(
 	}
 	kit_data_offset = stream_offset(stream);
 	{
-		unsigned long left = kit_info.data_size;
+		/* (the kit's data: only what the level shows and plays, kit_compact_plan) */
+		struct kit_range whole;
+		struct kit_range const *ranges = &whole;
+		long range_count = 1, r;
 		unsigned char *chunk = malloc(0x10000);
 
-		if (!chunk || fseek(kit_file, (long)kit_info.data_offset, SEEK_SET) != 0)
-			left = 0, stream->failed = TRUE;
-		while (left && !stream->failed)
+		memset(&compact, 0, sizeof(compact));
+		whole.start = 0, whole.end = kit_info.data_size, whole.to = 0;
+		if (!getenv("HALO_H2_KIT_WHOLE") && kit_compact_plan(&compact, kit, &kit_info, maps_directory))
 		{
-			unsigned long n = left > 0x10000 ? 0x10000 : left;
+			kit_compact_apply(&compact);
+			ranges = compact.ranges;
+			range_count = compact.range_count;
+			platform_log("h2 level: the kit's data %lu -> %lu bytes: %ld stand-in sounds' samples (%lu bytes) Halo 2's play as, "
+				"%ld bitmaps nothing shows (%lu bytes) left out", kit_info.data_size, compact.data_size, compact.dropped_sounds,
+				compact.dropped_sound_bytes, compact.dropped_bitmaps, compact.dropped_bitmap_bytes);
+		}
+		else
+			kit_compact_free(&compact);
+		for (r = 0; r < range_count && chunk && !stream->failed; r++)
+		{
+			unsigned long left = ranges[r].end - ranges[r].start;
 
-			if (fread(chunk, 1, n, kit_file) != n)
+			if (fseek(kit_file, (long)(kit_info.data_offset + ranges[r].start), SEEK_SET) != 0)
 				stream->failed = TRUE;
-			stream_put(stream, chunk, n);
-			left -= n;
+			while (left && !stream->failed)
+			{
+				unsigned long n = left > 0x10000 ? 0x10000 : left;
+
+				if (fread(chunk, 1, n, kit_file) != n)
+					stream->failed = TRUE;
+				stream_put(stream, chunk, n);
+				left -= n;
+			}
+		}
+		if (!chunk)
+			stream->failed = TRUE;
+		else if (compact.ranges)
+		{
+			/* (the shared zeros: the silence and the black pixels) */
+			memset(chunk, 0, KIT_SHARED_BYTES);
+			stream_put(stream, chunk, KIT_SHARED_BYTES);
 		}
 		free(chunk);
+		kit_compact_free(&compact);
 	}
 	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
@@ -7077,6 +7496,7 @@ H2_ALIGN boolean h2_level_build(
 		/* (this builder's: whose file it is, h2_level_cache_path) */
 		write32(header + 0x700, 'h2lv');
 		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
+		write32(header + 0x70C, kit_sound_dats(maps_directory));
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -7194,7 +7614,7 @@ H2_ALIGN boolean h2_level_cache_path(
 	{
 		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
 			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
-			read32(header + 0x708) == source_size;
+			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory);
 		fclose(file);
 	}
 	if (current)

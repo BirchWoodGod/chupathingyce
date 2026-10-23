@@ -4137,6 +4137,69 @@ void scene_pack_rebase_again(
 	}
 }
 
+struct file_data_walk
+{
+	scene_pack_file_data_proc visit;
+	void *context;
+	long tag_index;
+	unsigned long group_tag;
+};
+
+static void file_data_visit(void *context, struct tag_schema_field const *field, unsigned long address)
+{
+	struct file_data_walk const *walk = context;
+	struct tag_data *data = (struct tag_data *)address;
+
+	if (field->type == _tag_schema_file_data && data->size > 0)
+		walk->visit(walk->context, walk->tag_index, walk->group_tag, &data->file_offset, data->size, data, FALSE);
+}
+
+void scene_pack_file_data_each(
+	void *tags,
+	scene_pack_file_data_proc visit,
+	void *context)
+{
+	long count;
+	unsigned char *instances = scene_pack_instances(tags, &count);
+	long index;
+
+	for (index = 0; index < count; index++)
+	{
+		unsigned char *instance = instances + index * TAG_INSTANCE_SIZE;
+		unsigned long group_tag = read_u32(instance);
+		struct tag_schema_group const *group = schema_group_get(group_tag);
+		unsigned long base = read_u32(instance + 20);
+		struct file_data_walk data;
+		struct schema_walk walk;
+
+		if (!base)
+			continue;
+		data.visit = visit;
+		data.context = context;
+		data.tag_index = index;
+		data.group_tag = group_tag;
+		memset(&walk, 0, sizeof(walk));
+		walk.context = &data;
+		walk.resolve = loaded_resolve;
+		walk.visit = file_data_visit;
+		if (group && group->definition)
+			schema_walk_element(&walk, group->definition, base, 0);
+		if (group_tag == BITMAP_GROUP_TAG)
+		{
+			struct bitmap_group *bitmaps = (struct bitmap_group *)base;
+			long bitmap_index;
+
+			for (bitmap_index = 0; bitmap_index < bitmaps->bitmaps.count; bitmap_index++)
+			{
+				struct bitmap_data *bitmap = (struct bitmap_data *)bitmaps->bitmaps.address + bitmap_index;
+
+				if (bitmap->pixels_size > 0)
+					visit(context, index, group_tag, &bitmap->pixels_offset, bitmap->pixels_size, bitmap, TRUE);
+			}
+		}
+	}
+}
+
 void *scene_pack_instances(
 	void *tags,
 	long *count)

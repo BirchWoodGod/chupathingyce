@@ -108,6 +108,17 @@ started as they end */
 void h2_sounds_update(
 	real dt);
 
+/* ---------- the level builder's (h2_level.c) */
+
+/* TRUE if the table gives this stand-in sound (a tag name of the globals'
+pack's) Halo 2's sounds in place of its own (a plain row: not the pool's);
+*dialogue (if not NULL) TRUE if those are dialogue, read from the language
+dats. The builder leaves such a stand-in's samples out of the level when
+the dats are there: Halo 2's play as it. */
+boolean h2_sound_table_replaces(
+	char const *ce_name,
+	boolean *dialogue);
+
 /* ---------- the sound cache's (custom_edition_sounds.c) */
 
 boolean h2_sound_permutation_is_h2(
