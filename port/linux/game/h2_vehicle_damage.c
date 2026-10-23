@@ -107,8 +107,11 @@ static struct h2vd_kind const h2vd_kinds[] =
 		},
 		{
 			{ 0.0f, "windshield", "medium", NULL }, { 0.0f, "hull", "destroyed", NULL }, { 0.0f, "sides", "major", NULL },
-			{ 0.0f, "lf wheel", "destroyed", "tire" }, { 0.0f, "rb wheel", "destroyed", "tire" },
-			{ 0.0f, "rf wheel", "destroyed", NULL }, { 0.0f, "lb wheel", "destroyed", NULL },
+			/* (Halo 2's main section takes the wheels to "destroyed" - bare
+			rims - but its wrecks sit on their tires, dented: the owner's
+			frames; "major", the wheel sections' worst, kept) */
+			{ 0.0f, "lf wheel", "major", NULL }, { 0.0f, "rb wheel", "major", NULL },
+			{ 0.0f, "rf wheel", "major", NULL }, { 0.0f, "lb wheel", "major", NULL },
 		},
 	},
 	{

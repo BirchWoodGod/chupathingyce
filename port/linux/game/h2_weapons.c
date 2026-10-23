@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 50,
+	H2_WEAPONS_BUILDER_VERSION = 52,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -3104,6 +3104,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 
 			if (root)
 				region_reference(r, root + offsetof(struct object_definition, object.model), 'mode', tag_id(model_first + h2w.grenades[i].model));
+			/* (lying in a multiplayer game at its own size: Halo 2 does not
+			draw items larger, the kit's equipment's item scale would) */
+			if (root && k == 0 && !getenv("HALO_H2_ITEM_KIT_SCALE"))
+				writef(region_at(r, root + offsetof(struct item_definition, item.scale)), 1.0f);
 		}
 	}
 	/* the globals' multiplayer weapons (the list the game engines start
@@ -3223,6 +3227,11 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		root = h2w_tag_copy(r, base_root, sizeof(struct weapon_definition), 'weap');
 		if (r->b.failed)
 			break;
+		/* (lying in a multiplayer game at its own size: the game engine
+		draws an item there at its item scale, the kit's 1.8 - Halo 2 does
+		not; HALO_H2_ITEM_KIT_SCALE keeps it, a test's) */
+		if (!getenv("HALO_H2_ITEM_KIT_SCALE"))
+			writef(region_at(r, root + offsetof(struct weapon_definition, item.scale)), 1.0f);
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 20), r->link + root);
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 4), 'item');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 8), 'obje');
