@@ -317,7 +317,8 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 
 		v->model.piece_region = p ? "hull" : NULL;
 
-		if (tag != NONE && h2w_model_add_renamed(build, &v->model, tag, NULL, 2, FALSE, k->names, k->pieces[p].offset))
+		if (tag != NONE && h2w_model_add_renamed(build, &v->model, tag, NULL, h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT), FALSE, k->names,
+			k->pieces[p].offset))
 			piece_count++;
 	}
 	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count) || !h2w_model_finish(build, &v->model))
@@ -426,7 +427,7 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 			continue;
 		snprintf(d->name, sizeof(d->name), "%s", h2v_debris_names[k][0]);
 		h2w_model_begin(&d->model);
-		if (h2w_model_add(build, &d->model, tag, NULL, 2, FALSE) && h2w_model_finish(build, &d->model))
+		if (h2w_model_add(build, &d->model, tag, NULL, h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT), FALSE) && h2w_model_finish(build, &d->model))
 			h2v.debris[h2v.debris_count++] = d;
 		else
 			free(d);
