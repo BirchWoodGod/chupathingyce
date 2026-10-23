@@ -151,12 +151,16 @@ void *h2_cache_texture_read(
 	unsigned long size,
 	unsigned long *out_size);
 
-/* (MCC) a string id's text, as the map's string table has it (the shared
-maps' tags' ids are the same table's); FALSE and "" if none */
+/* (player models, h2_biped.c) a string id's text (MCC's maps: FALSE and ""
+for the Xbox's), and a tag by group and name (NONE: none) */
 boolean h2_cache_string(
 	struct h2_cache *cache,
 	unsigned long id,
 	char *out,
-	long size);
+	long out_size);
+long h2_cache_tag_find(
+	struct h2_cache const *cache,
+	unsigned long group_tag,
+	char const *name);
 
 #endif

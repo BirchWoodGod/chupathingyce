@@ -1,0 +1,162 @@
+/*
+H2_SOUND.H
+
+Halo 2 (MCC)'s own sound effects in a Halo 2 level played by this engine
+(h2_sound.c): its weapons', vehicles', footsteps', materials', grenades',
+melee, the players' foley, grunts and deaths, the shields', read from the
+player's sounds_neutral.dat through the sound gestalt of the maps beside the
+level's file (zanzibar.map and shared.map, h2_gestalt.c).
+
+The level's cache file (h2_level.c) carries this engine's stand-in sounds,
+the Custom Edition ones of the globals' pack; nothing of Halo 2's sound is in
+it (its 49 MB limit is the tag cache's, and the sound cache is another). As
+the level loads, each stand-in sound named in the table (h2_sound_table.inc)
+is given Halo 2's: its pitch range's permutations made of the Halo 2 sound's,
+their samples the chunks in the dat - no byte of them copied - and its
+gain, distances, random pitch and skip fraction Halo 2's where it sets them.
+The sound cache makes the Xbox ADPCM the mixer plays as it loads a
+permutation, on the sound decoding thread (custom_edition_sounds.c): Opus
+decoded, mixed to mono, taken to 22.05 kHz and encoded, and the result kept
+in a sound cache file (d:\sound_cache\h2_<map>.sndcache, CRC-32 checked) that
+the thread fills in the background, the shortest first; Xbox ADPCM at the
+right format is copied as it lies in the dat.
+
+The tags are changed in memory, so nothing about them is in a cache file that
+another branch's converter makes, and a stand-in sound with no row is left
+alone.
+*/
+
+#ifndef __H2_SOUND_H
+#define __H2_SOUND_H
+
+#include "cseries.h"
+#include "math/real_math.h"
+
+/* ---------- constants */
+
+enum
+{
+	/* the compression a permutation of Halo 2's has here (a sound cache
+	source: custom_edition_sounds.c makes it Xbox ADPCM) */
+	H2_SOUND_PERMUTATION_COMPRESSION = 0x4832,
+	H2_SOUND_OUTPUT_RATE = 22050,
+	/* the most permutations a pitch range gets (the played mask is 32 bits) */
+	H2_SOUND_RANGE_PERMUTATIONS = 32,
+	/* the events of a machine (h2_sound_machine_event) */
+	H2_SOUND_MACHINE_OPEN = 1,
+	H2_SOUND_MACHINE_OPENED,
+	H2_SOUND_MACHINE_PRESSED,
+	H2_SOUND_MACHINE_COLLIDE
+};
+
+/* ---------- structures */
+
+struct sound_permutation;
+struct h2_sound_codec_stream;
+
+/* a source (a permutation's stream) of the sound cache */
+struct h2_sound_source_info
+{
+	unsigned long dat;
+	/* the permutation's samples' pad: its dat, channels and rate, which tell
+	streams of the same bytes made in two formats apart */
+	unsigned long pad;
+	int channels;
+	long rate;
+	unsigned long dat_offset;
+	unsigned long raw_bytes;
+	unsigned long adpcm_bytes;
+	/* nonzero: copied as it lies, needing no entry in the sound cache file */
+	int copied;
+	struct sound_permutation const *permutation;
+};
+
+/* ---------- prototypes/H2_SOUND.C */
+
+/* A level just loaded: if it is a Halo 2 one (its cache file is made by
+h2_level.c), its stand-in sounds in the table are given Halo 2's, and the
+sound cache file opened. Nothing happens without audio, without the dat or
+for another map. */
+void h2_sounds_map_loaded(
+	char const *map_name);
+/* The level goes: the sound decoding stopped, the tables freed. */
+void h2_sounds_unloaded(void);
+
+/* ---------- the hooks: Halo 2's ambience, machines and announcer lines */
+
+/* The sound tag (a pool sound of the level, given the Halo 2 sound) of a Halo
+2 sound named as the maps name it without "sound\\" (e.g.
+"dialog\\multiplayer\\general\\misc\\betrayal"); NONE if the level has none: the
+table's H2_SOUND_VESSEL rows and the scenario's scenery and machines are
+there. Played with sound_new_impulse and the rest of the engine's calls. */
+long h2_sound_vessel(
+	char const *h2_name);
+/* a Halo 2 sound (as above) played once at a place; FALSE if there is none or
+it is out of hearing */
+boolean h2_sound_play_at(
+	char const *h2_name,
+	real_point3d const *position);
+/* what a machine of the level (the name of its definition tag, e.g.
+"house_gate") does when it opens, has opened, is pressed or collides: its
+sound, at `position`. For the code that animates the machines. */
+boolean h2_sound_machine_event(
+	char const *machine,
+	int event,
+	real_point3d const *position);
+/* every frame of the game: the scenery, machines' loops and the ambience bed
+started as they end */
+void h2_sounds_update(
+	real dt);
+
+/* ---------- the level builder's (h2_level.c) */
+
+/* TRUE if the table gives this stand-in sound (a tag name of the globals'
+pack's) Halo 2's sounds in place of its own (a plain row: not the pool's);
+*dialogue (if not NULL) TRUE if those are dialogue, read from the language
+dats. The builder leaves such a stand-in's samples out of the level when
+the dats are there: Halo 2's play as it. */
+boolean h2_sound_table_replaces(
+	char const *ce_name,
+	boolean *dialogue);
+
+/* ---------- the sound cache's (custom_edition_sounds.c) */
+
+boolean h2_sound_permutation_is_h2(
+	struct sound_permutation const *permutation);
+/* the Halo 2 stream a permutation is: its chunks live as long as the level */
+boolean h2_sound_stream(
+	struct sound_permutation const *permutation,
+	struct h2_sound_codec_stream *stream);
+/* the dat (0: sounds_neutral.dat, then the languages') a permutation's
+stream is in */
+unsigned long h2_sound_permutation_dat(
+	struct sound_permutation const *permutation);
+/* reads `size` bytes of dat `dat` at `offset`; nonzero on success */
+int h2_sound_read(
+	unsigned long dat,
+	unsigned long offset,
+	unsigned long size,
+	void *buffer);
+/* the CRC-32 of the stream's raw bytes (all its chunks); FALSE if unreadable */
+boolean h2_sound_source_crc(
+	unsigned long pad,
+	unsigned long dat_offset,
+	unsigned long raw_bytes,
+	unsigned long *crc);
+/* the sources, sorted by their dat offset */
+long h2_sound_source_count(void);
+boolean h2_sound_source_get(
+	long index,
+	struct h2_sound_source_info *info);
+/* what the sound cache file is for: the map's name, its files' sizes */
+boolean h2_sound_cache_source(
+	char *name,
+	long name_size,
+	unsigned long *map_bytes,
+	unsigned long *map_crc,
+	unsigned long *dat_bytes);
+/* working memory for the decoding thread (aligned to 16), NULL if none */
+void *h2_sound_work(
+	unsigned long *bytes);
+
+#endif

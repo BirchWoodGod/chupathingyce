@@ -46,8 +46,11 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cseries_windows.h"
 #include "h2_level.h"
 #include "h2_cache.h"
+#include "h2_biped.h"
+#include "h2_objanim.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
+#include "h2_sound.h"
 
 #include "tag_relocate.h"
 
@@ -127,6 +130,7 @@ struct section
 	float *coordinates;          /* 2 each */
 	unsigned long *packed;       /* normal, binormal, tangent each */
 	float *lightmap_coordinates; /* 2 each, or NULL */
+	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
 	long index_count;
 	unsigned short *indices;
 	long part_count;
@@ -219,6 +223,7 @@ struct model_part_made
 	unsigned char *strip;
 	unsigned long strip_bytes;
 	float centroid[3];
+	unsigned char *nodes;   /* each vertex's model node (h2_objanim.c's models), or NULL */
 };
 
 struct model_made
@@ -228,6 +233,7 @@ struct model_made
 	float scale;        /* its texture coordinates' (base map scale) */
 	float radius;
 	float extent[6];    /* its vertices' bounds: x, y, z low and high */
+	struct h2_objanim const *anim;  /* (an animated object's: its nodes, h2_objanim.c) */
 };
 
 /* one of the scenario's objects' definitions (scenery, crates, machines,
@@ -244,6 +250,7 @@ struct object_made
 	char name[64];
 	long collision;         /* Halo 2's collision model tag, NONE: none */
 	long render_model;      /* Halo 2's render model tag (its nodes) */
+	struct h2_objanim *anim;    /* (a machine or control: Halo 2's device, nodes, animation, collision) */
 };
 
 /* where one is */
@@ -252,6 +259,7 @@ struct object_placed
 	short object;
 	float position[3];
 	float rotation[3];      /* yaw, pitch, roll (radians) */
+	struct h2_objanim_placement device;   /* (a machine's or control's groups) */
 };
 
 struct build
@@ -270,6 +278,10 @@ struct build
 	struct object_placed *object_placements;
 	long placed_object_count;
 	boolean own_sky;            /* the sky made from the level's geometry */
+	boolean has_haze;           /* the horizon's haze colour found (the sky dome's rim) */
+	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
+	long sky_model_plus1;       /* that model's index + 1; 0 none */
+	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
 	boolean water_ce;           /* (the sea is this engine's water shader) */
 	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
@@ -458,6 +470,7 @@ H2_ALIGN static void section_free(struct section *s)
 	free(s->coordinates);
 	free(s->packed);
 	free(s->lightmap_coordinates);
+	free(s->nodes);
 	free(s->indices);
 	free(s->parts);
 	memset(s, 0, sizeof(*s));
@@ -475,8 +488,8 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 	unsigned long resources;
 	unsigned char *raw;
 	unsigned long data;
-	unsigned char const *parts = NULL, *strips = NULL, *descriptors = NULL;
-	unsigned long parts_size = 0, strips_size = 0, descriptors_size = 0;
+	unsigned char const *parts = NULL, *strips = NULL, *descriptors = NULL, *node_map = NULL;
+	unsigned long parts_size = 0, strips_size = 0, descriptors_size = 0, node_map_size = 0;
 	unsigned char const *buffers[8] = { 0 };
 	unsigned long buffer_sizes[8] = { 0 };
 
@@ -519,6 +532,9 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 			strips = raw + data + roffset, strips_size = rsize;
 		else if (type == 0 && primary == 0x38)
 			descriptors = raw + data + roffset, descriptors_size = rsize;
+		/* (the node map: a byte a section node, the model's node) */
+		else if (type == 0 && primary == 0x68)
+			node_map = raw + data + roffset, node_map_size = rsize;
 		else if (type == 2 && element >= 0 && element < 8)
 			buffers[element] = raw + data + roffset, buffer_sizes[element] = rsize;
 	}
@@ -549,6 +565,12 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 				for (k = 0; k < n; k++)
 					memcpy(s->positions + 3 * k, b + 16 * k, 12);
 				buffer_sizes[0] = (unsigned long)n * 12;
+				/* (rigid boned: each vertex's node, the node map's) */
+				if ((s->nodes = malloc((unsigned long)n + 1)) != NULL)
+				{
+					for (k = 0; k < n; k++)
+						s->nodes[k] = node_map && b[16 * k + 12] < node_map_size ? node_map[b[16 * k + 12]] : b[16 * k + 12];
+				}
 			}
 		}
 		else if (type == 0x01)
@@ -1101,6 +1123,41 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 		{
 			free(dome);
 			dome = NULL;
+		}
+		/* (the horizon's haze: the dome's hazy rim, past its cloud band, its
+		colour the average about it - the generated sky's fog) */
+		if (dome && !getenv("HALO_H2_NO_HAZE"))
+		{
+			double sum[3] = { 0.0, 0.0, 0.0 };
+			long samples = 0, a2;
+			float ring;
+
+			for (ring = 0.44f; ring < 0.495f; ring += 0.01f)
+			{
+				for (a2 = 0; a2 < 256; a2++)
+				{
+					float angle = 6.2831853f * (float)a2 / 256.0f;
+					unsigned long px = (unsigned long)((0.5f + ring * cosf(angle)) * (w - 1));
+					unsigned long py = (unsigned long)((0.5f + ring * sinf(angle)) * (h - 1));
+					unsigned char const *texel = dome + 4 * (py * w + px);
+
+					sum[0] += texel[2];
+					sum[1] += texel[1];
+					sum[2] += texel[0];
+					samples++;
+				}
+			}
+			if (samples)
+			{
+				int k2;
+
+				for (k2 = 0; k2 < 3; k2++)
+					build->haze_color[k2] = (float)(sum[k2] / samples / 255.0);
+				build->has_haze = TRUE;
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: haze colour %.3f %.3f %.3f (the sky dome's rim)\n", build->haze_color[0],
+						build->haze_color[1], build->haze_color[2]);
+			}
 		}
 		for (face = 0; faces && linear && face < 6; face++)
 		{
@@ -2466,6 +2523,66 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 	return !r->b.failed;
 }
 
+/* ---------- private code: the animated objects' host (h2_objanim.h) */
+
+struct objanim_host_context
+{
+	struct build *build;
+	struct region *tags;
+};
+
+H2_ALIGN static unsigned long objanim_host_alloc(void *context, unsigned long size)
+{
+	return region_alloc(((struct objanim_host_context *)context)->tags, size);
+}
+
+H2_ALIGN static unsigned char *objanim_host_at(void *context, unsigned long offset)
+{
+	return region_at(((struct objanim_host_context *)context)->tags, offset);
+}
+
+H2_ALIGN static unsigned long objanim_host_block(void *context, unsigned long field, long count, unsigned long size)
+{
+	return region_block(((struct objanim_host_context *)context)->tags, field, count, size);
+}
+
+H2_ALIGN static void objanim_host_data(void *context, unsigned long field, void const *bytes, unsigned long size)
+{
+	region_data(((struct objanim_host_context *)context)->tags, field, bytes, size);
+}
+
+H2_ALIGN static void objanim_host_reference(void *context, unsigned long field, unsigned long group, unsigned long id)
+{
+	region_reference(((struct objanim_host_context *)context)->tags, field, group, id);
+}
+
+H2_ALIGN static boolean objanim_host_failed(void *context)
+{
+	return ((struct objanim_host_context *)context)->tags->b.failed;
+}
+
+H2_ALIGN static boolean objanim_host_collision_convert(void *context, unsigned long field, unsigned long h2, short material)
+{
+	struct objanim_host_context *c = context;
+
+	return collision_convert(c->build, c->tags, field, h2, material);
+}
+
+H2_ALIGN static void objanim_host_make(struct h2_objanim_host *host, struct objanim_host_context *context)
+{
+	memset(host, 0, sizeof(*host));
+	host->context = context;
+	host->alloc = objanim_host_alloc;
+	host->at = objanim_host_at;
+	host->block = objanim_host_block;
+	host->data = objanim_host_data;
+	host->reference = objanim_host_reference;
+	host->failed = objanim_host_failed;
+	host->collision_convert = objanim_host_collision_convert;
+	/* (effect_for_sound: the device sounds' agent's) */
+	host->link = context->tags->link;
+}
+
 struct surface_ref
 {
 	long surface;
@@ -3335,6 +3452,9 @@ enum
 	H2_RENDER_MODEL_MATERIAL_SIZE = 0x20,
 };
 
+H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model);
+H2_ALIGN static void model_finish(struct model_made *model);
+
 H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds)
 {
 	struct h2_cache *cache = build->cache;
@@ -3345,7 +3465,11 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	short *shaders, *saved_shaders;
 	long saved_count;
 	float matrix[13];
+	struct model_made sky_model;
 
+	memset(&sky_model, 0, sizeof(sky_model));
+	sky_model.extent[0] = sky_model.extent[2] = sky_model.extent[4] = 1e30f;
+	sky_model.extent[1] = sky_model.extent[3] = sky_model.extent[5] = -1e30f;
 	if (cluster < 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
 		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1 ||
 		!h2_cache_tag_get(cache, h2_cache_reference(cache, skies), &sky) ||
@@ -3442,8 +3566,10 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 			struct shader *shader = &build->shaders[shaders[s.parts[0].material]];
 			short format = shader->bitmap != NONE ? (short)build->bitmaps[shader->bitmap].format : -1;
 
+			/* (as a model the dome is drawn over the sky's fog colour, which
+			this engine clears to: blended by its alpha, not added) */
 			if (i == 0)
-				shader->blend = 3 | 0x100;
+				shader->blend = (build->sky_as_model ? 0 : 3) | 0x100;
 			else if (format == 11 || format == 15 || format == 16)
 				shader->blend = 0 | 0x100;
 			else if (shader->alpha_bitmap != NONE)
@@ -3496,7 +3622,10 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 			if (getenv("HALO_H2_DEBUG") && s.vertex_count)
 				fprintf(stderr, "h2 level: sky section %ld: %ld list indices, vertex 0 %.1f %.1f %.1f uv %.2f %.2f\n", i, used,
 					s.positions[0], s.positions[1], s.positions[2], s.coordinates[0], s.coordinates[1]);
-			geometry_add(build, &s, cluster, matrix, page_neutral(build));
+			if (build->sky_as_model)
+				model_add_section(build, &s, &sky_model);
+			else
+				geometry_add(build, &s, cluster, matrix, page_neutral(build));
 		}
 		free(list);
 		section_free(&s);
@@ -3504,6 +3633,21 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	build->material_shader = saved_shaders;
 	build->material_count = saved_count;
 	free(shaders);
+	/* (the sky as a model: drawn about the camera as this engine's skies
+	are, Halo 2's own units - no fog reaches it) */
+	if (build->sky_as_model && sky_model.part_count)
+	{
+		struct model_made *grown;
+
+		model_finish(&sky_model);
+		grown = realloc(build->models, (build->model_count + 1) * sizeof(*grown));
+		if (grown)
+		{
+			build->models = grown;
+			build->models[build->model_count] = sky_model;
+			build->sky_model_plus1 = ++build->model_count;
+		}
+	}
 }
 
 /* ---------- private code: the scenario's objects */
@@ -3617,6 +3761,9 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 				memcpy(v, w, sizeof(w));
 		}
 	}
+	/* (and a rigid section's vertices its node's: h2_objanim.c's models) */
+	if (rigid >= 0 && rigid < 256 && !s->nodes && (s->nodes = malloc((unsigned long)s->vertex_count + 1)) != NULL)
+		memset(s->nodes, rigid, (size_t)s->vertex_count);
 	/* strips to lists */
 	list = malloc((s->index_count * 3 + 3) * sizeof(unsigned short));
 	if (!list)
@@ -3687,11 +3834,13 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 		part = &model->parts[model->part_count];
 		memset(part, 0, sizeof(*part));
 		part->shader = shader;
+		part->nodes = s->nodes ? malloc((unsigned long)used + 1) : NULL;
 		part->vertices = malloc((unsigned long)used * 32);
 		strip = malloc((unsigned long)count * 2 * sizeof(unsigned short) + 8);
 		if (!part->vertices || !strip)
 		{
 			free(part->vertices);
+			free(part->nodes);
 			free(strip);
 			continue;
 		}
@@ -3704,6 +3853,8 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 			if (remap[n] < 0)
 				continue;
 			out = part->vertices + 32 * remap[n];
+			if (part->nodes)
+				part->nodes[remap[n]] = s->nodes[n];
 			for (k = 0; k < 3; k++)
 			{
 				float v = s->positions[3 * n + k];
@@ -3872,6 +4023,7 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag)
 		{
 			free(model.parts[p].vertices);
 			free(model.parts[p].strip);
+			free(model.parts[p].nodes);
 		}
 		free(model.parts);
 		return NONE;
@@ -3924,7 +4076,40 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	/* (its collision: the model's (hlmt) collision model at 8) */
 	o->render_model = h2_cache_reference(cache, model_tag.address);
 	o->collision = getenv("HALO_H2_NO_OBJECT_COLLISION") ? NONE : h2_cache_reference(cache, model_tag.address + 8);
-	if (machine && read16((unsigned char const *)h2_cache_at(cache, t.address + 0x11C, 2)) == 2)
+	/* (a machine or control: Halo 2's own device, nodes, position
+	animation and collision - h2_objanim.c - its vertices their nodes') */
+	if (machine && !getenv("HALO_H2_NO_OBJANIM"))
+	{
+		char why[160];
+
+		o->anim = h2_objanim_make(cache, tag, why, sizeof(why));
+		if (o->anim)
+		{
+			struct model_made *m = &build->models[model];
+			short node_count = h2_objanim_node_count(o->anim);
+			long p, n;
+
+			o->group = h2_objanim_group(o->anim);
+			m->anim = o->anim;
+			for (p = 0; p < m->part_count; p++)
+			{
+				for (n = 0; n < m->parts[p].vertex_count; n++)
+				{
+					unsigned char *v = m->parts[p].vertices + 32 * n;
+					unsigned char node = m->parts[p].nodes && m->parts[p].nodes[n] < node_count ? m->parts[p].nodes[n] : 0;
+
+					v[28] = v[29] = (unsigned char)(3 * node);
+				}
+			}
+		}
+		else if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: object %s: %s\n", o->name, why);
+	}
+	/* (an animation's collision, node by node, in place of the static one) */
+	if (o->anim && h2_objanim_has_collision(o->anim))
+		o->collision = NONE;
+	if (machine && !(o->anim && h2_objanim_has_graph(o->anim)) &&
+		read16((unsigned char const *)h2_cache_at(cache, t.address + 0x11C, 2)) == 2)
 	{
 		struct model_made const *m = &build->models[model];
 		float size[3];
@@ -4029,6 +4214,10 @@ H2_ALIGN static void objects_gather(struct build *build)
 			grown->object = object;
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
+			/* (a machine's or control's power and position groups) */
+			memset(&grown->device, 0, sizeof(grown->device));
+			if (build->objects[object].anim)
+				h2_objanim_placement_read(cache, placements + kinds[k].size * i, &grown->device);
 			/* (a gear's model moved: its place moved as it is turned) */
 			{
 				float const *c = build->objects[object].center;
@@ -4374,6 +4563,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			memcpy(bounds, b, sizeof(bounds));
 			if (!getenv("HALO_H2_NO_SKY"))
 			{
+				build->sky_as_model = !getenv("HALO_H2_SKY_IN_BSP");
 				sky_add(build, sky_cluster, bounds);
 				build->own_sky = TRUE;
 			}
@@ -4918,6 +5108,522 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 #define H2_LEVEL_INTERNAL
 #include "h2_weapons.c"
 
+/* ---------- private code: the player models' host (h2_biped.h) */
+
+struct biped_host_context
+{
+	struct build *build;
+	struct region *tags;
+	unsigned long instances;
+	long kit_count;
+	long bitmap_first;
+};
+
+H2_ALIGN static long biped_host_bitmap_for(void *context, long h2_tag)
+{
+	return bitmap_for(((struct biped_host_context *)context)->build, h2_tag);
+}
+
+H2_ALIGN static long biped_host_bitmap_made(void *context, char const *path, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, unsigned char *pixels, unsigned long size)
+{
+	return bitmap_made(((struct biped_host_context *)context)->build, path, width, height, format, mipmaps, 0, pixels, size);
+}
+
+H2_ALIGN static unsigned long biped_host_alloc(void *context, unsigned long size)
+{
+	return region_alloc(((struct biped_host_context *)context)->tags, size);
+}
+
+H2_ALIGN static unsigned char *biped_host_at(void *context, unsigned long offset)
+{
+	return region_at(((struct biped_host_context *)context)->tags, offset);
+}
+
+H2_ALIGN static unsigned long biped_host_block(void *context, unsigned long field, long count, unsigned long size)
+{
+	return region_block(((struct biped_host_context *)context)->tags, field, count, size);
+}
+
+H2_ALIGN static void biped_host_data(void *context, unsigned long field, void const *bytes, unsigned long size)
+{
+	region_data(((struct biped_host_context *)context)->tags, field, bytes, size);
+}
+
+H2_ALIGN static void biped_host_reference(void *context, unsigned long field, unsigned long group, unsigned long id)
+{
+	region_reference(((struct biped_host_context *)context)->tags, field, group, id);
+}
+
+H2_ALIGN static boolean biped_host_failed(void *context)
+{
+	return ((struct biped_host_context *)context)->tags->b.failed;
+}
+
+H2_ALIGN static unsigned long biped_host_tag_id(void *context, long index)
+{
+	(void)context;
+	return tag_id(index);
+}
+
+H2_ALIGN static unsigned long biped_host_root_of(void *context, long index)
+{
+	struct biped_host_context *c = context;
+	unsigned long root = read32(region_at(c->tags, c->instances + XBOX_TAG_INSTANCE_SIZE * index + 20));
+
+	return root >= c->tags->link ? root - c->tags->link : 0;
+}
+
+H2_ALIGN static void biped_host_set_root(void *context, long index, unsigned long offset)
+{
+	struct biped_host_context *c = context;
+
+	write32(region_at(c->tags, c->instances + XBOX_TAG_INSTANCE_SIZE * index + 20), offset ? c->tags->link + offset : 0);
+}
+
+H2_ALIGN static unsigned long biped_host_bitmap_tag_id(void *context, long bitmap)
+{
+	return tag_id(((struct biped_host_context *)context)->bitmap_first + bitmap);
+}
+
+/* (the kit's tags are the table's first: by group and name) */
+H2_ALIGN static long biped_host_kit_find(void *context, unsigned long group, char const *name)
+{
+	struct biped_host_context *c = context;
+	long i;
+
+	for (i = 0; i < c->kit_count; i++)
+	{
+		unsigned char const *instance = region_at(c->tags, c->instances + XBOX_TAG_INSTANCE_SIZE * i);
+		unsigned long name_address = read32(instance + 16);
+
+		if (read32(instance) == group && name_address >= c->tags->link &&
+			name_address - c->tags->link < c->tags->b.size &&
+			!strcmp((char const *)region_at(c->tags, name_address - c->tags->link), name))
+		{
+			return i;
+		}
+	}
+	return NONE;
+}
+
+H2_ALIGN static boolean biped_host_collision_convert(void *context, unsigned long field, unsigned long h2, short material)
+{
+	struct biped_host_context *c = context;
+
+	return collision_convert(c->build, c->tags, field, h2, material);
+}
+
+H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_host_context *context)
+{
+	memset(host, 0, sizeof(*host));
+	host->context = context;
+	host->cache = context->build->cache;
+	host->bitmap_for = biped_host_bitmap_for;
+	host->bitmap_made = biped_host_bitmap_made;
+	host->alloc = biped_host_alloc;
+	host->at = biped_host_at;
+	host->block = biped_host_block;
+	host->data = biped_host_data;
+	host->reference = biped_host_reference;
+	host->failed = biped_host_failed;
+	host->tag_id = biped_host_tag_id;
+	host->root_of = biped_host_root_of;
+	host->set_root = biped_host_set_root;
+	host->bitmap_tag_id = biped_host_bitmap_tag_id;
+	host->kit_find = biped_host_kit_find;
+	host->collision_convert = biped_host_collision_convert;
+	if (context->tags)
+		host->link = context->tags->link;
+}
+
+/* ---------- private code: the kit's data, only what the level plays */
+
+/* The globals' pack (the kit) brings the Custom Edition stand-ins' pixels and
+samples whole. Two kinds of them the level never shows or plays:
+- a stand-in sound the sound table gives Halo 2's sounds (h2_sound.c: a plain
+  row) when the dats are beside the map: Halo 2's play as it, its own
+  samples are never read;
+- a bitmap no tag of the kit references (only an object's predicted
+  resources name it: the stand-ins' models the weapons and vehicles replace
+  are left out of the kit, their bitmaps are not).
+Those are left out of the level's file: a sound's permutations get a block
+of silence, a bitmap 4x4 black pixels (each a few bytes shared by all), so
+every tag stays whole. HALO_H2_KIT_WHOLE=1 keeps the kit as it is. */
+
+enum
+{
+	KIT_SHARED_BYTES = 512,
+	KIT_SILENT_ADPCM_BLOCK = 36,
+	KIT_SILENT_SAMPLES_BYTES = 128,
+	KIT_PACK_FORMAT_DXT1 = 14,
+	KIT_PACK_FORMAT_DXT5 = 16
+};
+
+struct kit_item
+{
+	long *file_offset;
+	long size;
+	void *field;
+	long tag_index;
+	boolean pixels;
+	boolean drop;
+};
+
+struct kit_range
+{
+	unsigned long start, end;   /* in the pack's data */
+	unsigned long to;           /* in the level's kit data */
+};
+
+struct kit_compact
+{
+	struct kit_item *items;
+	long item_count, item_capacity;
+	struct kit_range *ranges;
+	long range_count;
+	unsigned long data_size;     /* the level's kit data: the ranges, then the shared bytes */
+	unsigned long shared;        /* the shared bytes' place in it */
+	unsigned char *dropped_tag;  /* a byte a kit tag: 1 a bitmap left out, 2 a sound's samples */
+	void **samples;              /* the dropped sounds' permutations' samples fields */
+	long sample_count, sample_capacity;
+	unsigned long dropped_bytes, dropped_bitmap_bytes, dropped_sound_bytes;
+	long dropped_bitmaps, dropped_sounds;
+	boolean failed;
+};
+
+H2_ALIGN static void kit_compact_item(void *context, long tag_index, unsigned long group_tag, long *file_offset, long size,
+	void *field, boolean pixels)
+{
+	struct kit_compact *c = context;
+
+	(void)group_tag;
+	if (c->failed)
+		return;
+	if (c->item_count >= c->item_capacity)
+	{
+		long capacity = c->item_capacity ? 2 * c->item_capacity : 1024;
+		struct kit_item *items = realloc(c->items, sizeof(*items) * (unsigned long)capacity);
+
+		if (!items)
+		{
+			c->failed = TRUE;
+			return;
+		}
+		c->items = items;
+		c->item_capacity = capacity;
+	}
+	c->items[c->item_count].file_offset = file_offset;
+	c->items[c->item_count].size = size;
+	c->items[c->item_count].field = field;
+	c->items[c->item_count].tag_index = tag_index;
+	c->items[c->item_count].pixels = pixels;
+	c->items[c->item_count].drop = FALSE;
+	c->item_count++;
+}
+
+/* the kit's references (the layouts' reference fields: not the predicted
+resources' tag indices), marked in referenced (a byte a tag) */
+H2_ALIGN static void kit_references_walk(unsigned char *base, unsigned long size, long count, unsigned char *referenced,
+	unsigned short layout, unsigned char *at, int depth)
+{
+	long field_count = halo_tag_layout_field_count(layout);
+	long i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 32)
+		return;
+	for (i = 0; i < field_count; i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned char *f;
+
+		if (!halo_tag_layout_field(layout, i, &field))
+			continue;
+		f = at + field.offset;
+		if (f < base || (unsigned long)(f - base) + 16 > size)
+			continue;
+		switch (field.kind)
+		{
+			case HALO_TAG_LAYOUT_FIELD_BLOCK:
+			{
+				long n = (long)read32(f);
+				unsigned long address = read32(f + 4);
+				long e;
+
+				if (n > 0 && field.child_size && field.child != HALO_TAG_LAYOUT_NONE &&
+					address >= (unsigned long)base && address - (unsigned long)base < size &&
+					(unsigned long)n * field.child_size <= size - (address - (unsigned long)base))
+				{
+					for (e = 0; e < n; e++)
+						kit_references_walk(base, size, count, referenced, field.child,
+							(unsigned char *)address + field.child_size * e, depth + 1);
+				}
+				break;
+			}
+			case HALO_TAG_LAYOUT_FIELD_REFERENCE:
+			{
+				unsigned long id = read32(f + 12);
+
+				if (id != 0xFFFFFFFFUL && (long)(id & 0xFFFF) < count)
+					referenced[id & 0xFFFF] = 1;
+				break;
+			}
+			case HALO_TAG_LAYOUT_FIELD_STRUCT:
+				kit_references_walk(base, size, count, referenced, field.child, f, depth + 1);
+				break;
+		}
+	}
+}
+
+H2_ALIGN static int kit_item_compare(void const *a, void const *b)
+{
+	long x = *((struct kit_item const *)a)->file_offset, y = *((struct kit_item const *)b)->file_offset;
+
+	return x < y ? -1 : x > y;
+}
+
+/* the bytes a 4x4 (or smaller) top level of the format takes */
+H2_ALIGN static long kit_tiny_bytes(short format, short width, short height)
+{
+	long w = width < 4 ? (width > 0 ? width : 1) : 4, h = height < 4 ? (height > 0 ? height : 1) : 4;
+
+	if (format == KIT_PACK_FORMAT_DXT1)
+		return 8;
+	if (format > KIT_PACK_FORMAT_DXT1 && format <= KIT_PACK_FORMAT_DXT5)
+		return 16;
+	if (format <= 2 || format == 17)
+		return w * h;
+	if (format == 3 || format == 6 || format == 8 || format == 9)
+		return 2 * w * h;
+	return 4 * w * h;
+}
+
+/* (the level's file records it: made again when it changes) which of
+Halo 2's sound dats are beside the map: 1 sounds_neutral.dat (and Halo 2's
+sound not turned off), 2 a language's */
+H2_ALIGN static unsigned long kit_sound_dats(char const *maps_directory)
+{
+	static char const *const languages[5] = { "en", "sp", "de", "fr", "it" };
+	unsigned long dats = 0;
+	char path[512];
+	FILE *file;
+	long k;
+
+	snprintf(path, sizeof(path), "%ssounds_neutral.dat", maps_directory);
+	if ((file = fopen(path, "rb")) != NULL)
+		dats |= 1, fclose(file);
+	for (k = 0; k < 5 && !(dats & 2); k++)
+	{
+		snprintf(path, sizeof(path), "%ssounds_%s.dat", maps_directory, languages[k]);
+		if ((file = fopen(path, "rb")) != NULL)
+			dats |= 2, fclose(file);
+	}
+	if (getenv("HALO_H2_SOUND") && atoi(getenv("HALO_H2_SOUND")) == 0)
+		dats &= ~1UL;
+	if (getenv("HALO_H2_KIT_WHOLE"))
+		dats |= 4;
+	return dats;
+}
+
+/* the plan: which of the kit's pixels and samples the level keeps, and where
+they go (the kit not yet rebased: its file offsets are its own) */
+H2_ALIGN static boolean kit_compact_plan(struct kit_compact *c, unsigned char *kit, struct scene_pack_info const *info,
+	char const *maps_directory)
+{
+	long count, i, k;
+	unsigned char *instances = scene_pack_instances(kit, &count);
+	unsigned char *referenced;
+	unsigned long dats = kit_sound_dats(maps_directory);
+	boolean language = (dats & 2) != 0, sounds = (dats & 1) != 0;
+
+	memset(c, 0, sizeof(*c));
+	if (count <= 0 || !instances)
+		return FALSE;
+	referenced = calloc((unsigned long)count, 1);
+	c->dropped_tag = calloc((unsigned long)count, 1);
+	if (!referenced || !c->dropped_tag)
+	{
+		free(referenced);
+		return FALSE;
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned char *instance = instances + XBOX_TAG_INSTANCE_SIZE * i;
+		unsigned long root = read32(instance + 20);
+
+		if (root >= (unsigned long)kit && root - (unsigned long)kit < info->tags_size)
+			kit_references_walk(kit, info->tags_size, count, referenced, halo_tag_layout_root(read32(instance)), (unsigned char *)root, 0);
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned char *instance = instances + XBOX_TAG_INSTANCE_SIZE * i;
+		unsigned long group = read32(instance), root = read32(instance + 20);
+		char const *name = (char const *)read32(instance + 16);
+		boolean dialogue;
+
+		if (!root || !name)
+			continue;
+		if (group == 'bitm' && !referenced[i] && strcmp(name, "ui\\shell\\bitmaps\\white"))
+			c->dropped_tag[i] = 1, c->dropped_bitmaps++;
+		else if (group == 'snd!' && sounds && h2_sound_table_replaces(name, &dialogue) && (!dialogue || language))
+		{
+			unsigned char *definition = (unsigned char *)root;
+			long ranges = (long)read32(definition + 0x98);
+			unsigned char *range = (unsigned char *)read32(definition + 0x9C);
+			long r, p;
+
+			/* (Xbox ADPCM only: a block of it is the silence) */
+			if (read16(definition + 0x6E) != 1)
+				continue;
+			/* (2 mono, 3 stereo) */
+			c->dropped_tag[i] = read16(definition + 0x6C) == 1 ? 3 : 2;
+			c->dropped_sounds++;
+			for (r = 0; r < ranges && range; r++)
+			{
+				long permutations = (long)read32(range + 0x48 * r + 0x3C);
+				unsigned char *permutation = (unsigned char *)read32(range + 0x48 * r + 0x40);
+
+				for (p = 0; p < permutations && permutation; p++)
+				{
+					if (c->sample_count >= c->sample_capacity)
+					{
+						long capacity = c->sample_capacity ? 2 * c->sample_capacity : 512;
+						void **samples = realloc(c->samples, sizeof(*samples) * (unsigned long)capacity);
+
+						if (!samples)
+						{
+							free(referenced);
+							return FALSE;
+						}
+						c->samples = samples;
+						c->sample_capacity = capacity;
+					}
+					c->samples[c->sample_count++] = permutation + 0x7C * p + 0x40;
+				}
+			}
+		}
+	}
+	free(referenced);
+	scene_pack_file_data_each(kit, kit_compact_item, c);
+	if (c->failed || !c->item_count)
+		return FALSE;
+	/* which are left out */
+	for (i = 0; i < c->item_count; i++)
+	{
+		struct kit_item *item = &c->items[i];
+		unsigned char why = c->dropped_tag[item->tag_index];
+
+		if (why == 1)
+			item->drop = TRUE;
+		else if (why >= 2 && !item->pixels)
+		{
+			for (k = 0; k < c->sample_count && c->samples[k] != item->field; k++)
+				;
+			item->drop = k < c->sample_count;
+		}
+	}
+	/* the kept ones' bytes, in order, overlapping ones merged */
+	qsort(c->items, (size_t)c->item_count, sizeof(*c->items), kit_item_compare);
+	c->ranges = malloc(sizeof(*c->ranges) * (unsigned long)c->item_count);
+	if (!c->ranges)
+		return FALSE;
+	for (i = 0; i < c->item_count; i++)
+	{
+		struct kit_item const *item = &c->items[i];
+		unsigned long start = (unsigned long)*item->file_offset - SCENE_PACK_FILE_BASE, end = start + (unsigned long)item->size;
+
+		if (*item->file_offset < (long)SCENE_PACK_FILE_BASE || end > info->data_size || end < start)
+			return FALSE;
+		if (item->drop)
+			continue;
+		if (c->range_count && start <= c->ranges[c->range_count - 1].end)
+		{
+			if (end > c->ranges[c->range_count - 1].end)
+				c->ranges[c->range_count - 1].end = end;
+		}
+		else
+		{
+			c->ranges[c->range_count].start = start;
+			c->ranges[c->range_count].end = end;
+			c->range_count++;
+		}
+	}
+	for (i = 0; i < c->range_count; i++)
+	{
+		c->ranges[i].to = c->data_size;
+		c->data_size += c->ranges[i].end - c->ranges[i].start;
+	}
+	c->shared = c->data_size;
+	c->data_size += KIT_SHARED_BYTES;
+	return TRUE;
+}
+
+/* the kit's fields moved to the level's kit data (the plan's) */
+H2_ALIGN static void kit_compact_apply(struct kit_compact *c)
+{
+	long i, r = 0;
+
+	for (i = 0; i < c->item_count; i++)
+	{
+		struct kit_item *item = &c->items[i];
+		unsigned long start = (unsigned long)*item->file_offset - SCENE_PACK_FILE_BASE;
+
+		if (item->drop)
+		{
+			c->dropped_bytes += (unsigned long)item->size;
+			if (item->pixels)
+			{
+				/* (bitmap_group.h's struct bitmap_data: a 4x4 top level, no
+				more levels, its pixels the shared zeros) */
+				unsigned char *b = item->field;
+				short width = (short)read16(b + 4), height = (short)read16(b + 6), format = (short)read16(b + 12);
+				long bytes = kit_tiny_bytes(format, width, height) * (read16(b + 10) == 2 ? 6 : 1);
+
+				write16(b + 4, width < 4 ? width : 4);
+				write16(b + 6, height < 4 ? height : 4);
+				write16(b + 8, 1);
+				write16(b + 20, 0);
+				write32(b + 28, (unsigned long)bytes);
+				c->dropped_bitmap_bytes += (unsigned long)item->size;
+			}
+			else if (c->dropped_tag[item->tag_index] >= 2)
+			{
+				/* (a permutation's samples: one block of Xbox ADPCM silence a
+				channel; its sample buffer size what that decodes to) */
+				struct tag_data *data = item->field;
+				unsigned char *permutation = (unsigned char *)item->field - 0x40;
+				unsigned long channels = c->dropped_tag[item->tag_index] == 3 ? 2 : 1;
+
+				data->size = (long)(KIT_SILENT_ADPCM_BLOCK * channels);
+				write32(permutation + 0x38, KIT_SILENT_SAMPLES_BYTES * channels);
+				c->dropped_sound_bytes += (unsigned long)item->size;
+			}
+			else
+			{
+				struct tag_data *data = item->field;
+
+				if (data->size > KIT_SHARED_BYTES)
+					data->size = KIT_SHARED_BYTES;
+			}
+			*item->file_offset = (long)(SCENE_PACK_FILE_BASE + c->shared);
+			continue;
+		}
+		while (r < c->range_count && start >= c->ranges[r].end)
+			r++;
+		if (r < c->range_count && start >= c->ranges[r].start)
+			*item->file_offset = (long)(SCENE_PACK_FILE_BASE + c->ranges[r].to + (start - c->ranges[r].start));
+	}
+}
+
+H2_ALIGN static void kit_compact_free(struct kit_compact *c)
+{
+	free(c->items);
+	free(c->ranges);
+	free(c->dropped_tag);
+	free(c->samples);
+	memset(c, 0, sizeof(*c));
+}
+
 /* ---------- public code */
 
 H2_ALIGN boolean h2_level_is_halo2_map(
@@ -4947,6 +5653,7 @@ H2_ALIGN boolean h2_level_build(
 	struct region tags = { { 0 }, XBOX_TAG_CACHE_ADDRESS };
 	struct region bsp = { { 0 }, 0 };
 	unsigned long kit_data_offset, bsp_file_offset, tag_file_offset;
+	struct kit_compact compact;
 	long h2_first, scenario_index, sbsp_index, lightmap_index, shader_first, bitmap_first, tag_count;
 	long collision_first, scenery_first;
 	/* (the scenario's objects: model shaders, models, objects, gears'
@@ -4954,20 +5661,32 @@ H2_ALIGN boolean h2_level_build(
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
 	long object_collision_first, object_collision_count = 0, object_collision[100];
+	long haze_index = NONE;
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	long h2w_first;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	boolean multiplayer = FALSE;
 	short *shader_soso = NULL, *soso_shader = NULL, *object_graph = NULL;
+	/* (the animated objects' collision models, h2_objanim.c: one an object) */
+	long objcoll_first, objcoll_count = 0;
+	short object_coll[100];
+	/* (the controls' prompts, h2_objanim.c: one string list, NONE none) */
+	long object_names_index = NONE;
 	long sky = NONE;
 	unsigned long lightmap_file_offset;
 	unsigned long scenario_root, sbsp_instance;
 	boolean ok = FALSE;
 	long i;
 	char why[H2_CACHE_WHY_SIZE];
+	/* (Halo 2's player models: h2_biped.c) */
+	struct h2_bipeds *bipeds = NULL;
+	struct biped_host_context biped_context;
+	struct h2_biped_host biped_host;
+	long biped_first = 0;
 
 	memset(result, 0, sizeof(*result));
+	memset(&biped_context, 0, sizeof(biped_context));
 	heap_base = heap_peak = heap_in_use();
 	if (!build)
 		return FALSE;
@@ -4999,6 +5718,14 @@ H2_ALIGN boolean h2_level_build(
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
 	before the kit and the file are made - the build's peak) */
+	if (!getenv("HALO_H2_NO_TRIM"))
+		h2_cache_trim(build->cache);
+	HEAP_SAMPLE();
+	biped_context.build = build;
+	biped_host_make(&biped_host, &biped_context);
+	bipeds = h2_bipeds_gather(&biped_host);
+	HEAP_SAMPLE();
+	/* (the player models' shared.map chunks dropped as the weapons' were) */
 	if (!getenv("HALO_H2_NO_TRIM"))
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
@@ -5036,21 +5763,51 @@ H2_ALIGN boolean h2_level_build(
 	}
 	kit_data_offset = stream_offset(stream);
 	{
-		unsigned long left = kit_info.data_size;
+		/* (the kit's data: only what the level shows and plays, kit_compact_plan) */
+		struct kit_range whole;
+		struct kit_range const *ranges = &whole;
+		long range_count = 1, r;
 		unsigned char *chunk = malloc(0x10000);
 
-		if (!chunk || fseek(kit_file, (long)kit_info.data_offset, SEEK_SET) != 0)
-			left = 0, stream->failed = TRUE;
-		while (left && !stream->failed)
+		memset(&compact, 0, sizeof(compact));
+		whole.start = 0, whole.end = kit_info.data_size, whole.to = 0;
+		if (!getenv("HALO_H2_KIT_WHOLE") && kit_compact_plan(&compact, kit, &kit_info, maps_directory))
 		{
-			unsigned long n = left > 0x10000 ? 0x10000 : left;
+			kit_compact_apply(&compact);
+			ranges = compact.ranges;
+			range_count = compact.range_count;
+			platform_log("h2 level: the kit's data %lu -> %lu bytes: %ld stand-in sounds' samples (%lu bytes) Halo 2's play as, "
+				"%ld bitmaps nothing shows (%lu bytes) left out", kit_info.data_size, compact.data_size, compact.dropped_sounds,
+				compact.dropped_sound_bytes, compact.dropped_bitmaps, compact.dropped_bitmap_bytes);
+		}
+		else
+			kit_compact_free(&compact);
+		for (r = 0; r < range_count && chunk && !stream->failed; r++)
+		{
+			unsigned long left = ranges[r].end - ranges[r].start;
 
-			if (fread(chunk, 1, n, kit_file) != n)
+			if (fseek(kit_file, (long)(kit_info.data_offset + ranges[r].start), SEEK_SET) != 0)
 				stream->failed = TRUE;
-			stream_put(stream, chunk, n);
-			left -= n;
+			while (left && !stream->failed)
+			{
+				unsigned long n = left > 0x10000 ? 0x10000 : left;
+
+				if (fread(chunk, 1, n, kit_file) != n)
+					stream->failed = TRUE;
+				stream_put(stream, chunk, n);
+				left -= n;
+			}
+		}
+		if (!chunk)
+			stream->failed = TRUE;
+		else if (compact.ranges)
+		{
+			/* (the shared zeros: the silence and the black pixels) */
+			memset(chunk, 0, KIT_SHARED_BYTES);
+			stream_put(stream, chunk, KIT_SHARED_BYTES);
 		}
 		free(chunk);
+		kit_compact_free(&compact);
 	}
 	for (i = 0; i < build->bitmap_count && !stream->failed; i++)
 	{
@@ -5543,7 +6300,12 @@ H2_ALIGN boolean h2_level_build(
 		}
 	}
 	for (i = 0; i < build->object_count; i++)
-		object_graph[i] = build->objects[i].gear ? (short)graph_count++ : NONE;
+	{
+		struct h2_objanim const *anim = build->objects[i].anim;
+
+		object_graph[i] = build->objects[i].gear || (anim && h2_objanim_has_graph(anim)) ? (short)graph_count++ : NONE;
+		object_coll[i] = i < 100 && anim && h2_objanim_has_collision(anim) ? (short)objcoll_count++ : NONE;
+	}
 	soso_first = scenery_first + build->scenery_count;
 	model_first = soso_first + soso_count;
 	object_first = model_first + build->model_count;
@@ -5551,7 +6313,8 @@ H2_ALIGN boolean h2_level_build(
 	object_collision_first = graph_first + graph_count;
 	for (i = 0; i < build->object_count && i < 100; i++)
 		object_collision[i] = build->objects[i].collision != NONE ? object_collision_count++ : NONE;
-	itmc_first = object_collision_first + object_collision_count;
+	objcoll_first = object_collision_first + object_collision_count;
+	itmc_first = objcoll_first + objcoll_count;
 	/* (the netgame items: a collection for each stand-in item used; a
 	multiplayer map if it has any - Halo 2's at 0x120, 0x90 each, the
 	collection at 0x58) */
@@ -5575,8 +6338,10 @@ H2_ALIGN boolean h2_level_build(
 		}
 	}
 	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
-	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0);
-	tag_count = h2w_first + h2_weapons_tag_count();
+	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) : NONE;
+	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
+	biped_first = h2w_first + h2_weapons_tag_count();
+	tag_count = biped_first + h2_bipeds_tag_count(bipeds);
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -5655,7 +6420,7 @@ H2_ALIGN boolean h2_level_build(
 					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
 			else if (i < object_collision_first)
 				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
-			else if (i < itmc_first)
+			else if (i < objcoll_first)
 			{
 				long n;
 
@@ -5663,8 +6428,16 @@ H2_ALIGN boolean h2_level_build(
 					;
 				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%s collision", n < build->object_count ? build->objects[n].name : "object");
 			}
+			else if (i == object_names_index)
+				group = 'ustr', snprintf(text, sizeof(text), "h2\\%s_object_names", h2_cache_name(build->cache));
+			else if (i < itmc_first)
+				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%ld collision", i - objcoll_first);
+			else if (i == haze_index)
+				group = 'sky ', snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
+			else if (i >= biped_first)
+				h2_bipeds_tag_describe(bipeds, i - biped_first, &group, text, sizeof(text));
 			else if (i >= h2w_first)
 				h2_weapons_tag_name(i - h2w_first, &group, text, sizeof(text));
 			else
@@ -5686,8 +6459,8 @@ H2_ALIGN boolean h2_level_build(
 
 				write32(instance, group);
 				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' ? 'shdr' : group == 'scen' ? 'obje' :
-					group == 'mach' ? 'devi' : 0xFFFFFFFFUL);
-				write32(instance + 8, group == 'mach' ? 'obje' : 0xFFFFFFFFUL);
+					group == 'mach' || group == 'ctrl' ? 'devi' : group == 'bipd' ? 'unit' : 0xFFFFFFFFUL);
+				write32(instance + 8, group == 'mach' || group == 'ctrl' || group == 'bipd' ? 'obje' : 0xFFFFFFFFUL);
 				write32(instance + 12, tag_id(i));
 				write32(instance + 16, tags.link + name_offset);
 				if (reference_names)
@@ -5900,6 +6673,36 @@ H2_ALIGN boolean h2_level_build(
 
 		/* the sky (the player's Halo map's), the instanced geometry's
 		sceneries and where each instance is */
+		/* (the level's own sky: the sky dome as its model (drawn about the
+		camera, out of the fog's reach), its outdoor fog the dome's rim colour,
+		thin near, at most a share far - the horizon's haze) */
+		if (haze_index != NONE && !tags.b.failed)
+		{
+			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
+			unsigned long root = region_alloc(&tags, 0xD0);
+
+			if (!tags.b.failed)
+			{
+				unsigned char *o;
+				int c;
+
+				region_reference(&tags, skies, 'sky ', tag_id(haze_index));
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * haze_index + 20), tags.link + root);
+				region_reference(&tags, root + 0x00, 'mode', build->sky_model_plus1 ?
+					tag_id(model_first + build->sky_model_plus1 - 1) : 0xFFFFFFFFUL);
+				region_reference(&tags, root + 0x10, 'antr', 0xFFFFFFFFUL);
+				region_reference(&tags, root + 0x98, 'fog ', 0xFFFFFFFFUL);
+				o = region_at(&tags, root);
+				if (build->has_haze)
+				{
+					for (c = 0; c < 3; c++)
+						writef(o + 0x58 + 4 * c, build->haze_color[c]);
+					writef(o + 0x6C, getenv("HALO_H2_HAZE_DENSITY") ? (float)atof(getenv("HALO_H2_HAZE_DENSITY")) : 0.5f);
+					writef(o + 0x70, getenv("HALO_H2_HAZE_START") ? (float)atof(getenv("HALO_H2_HAZE_START")) : 40.0f);
+					writef(o + 0x74, getenv("HALO_H2_HAZE_OPAQUE") ? (float)atof(getenv("HALO_H2_HAZE_OPAQUE")) : 300.0f);
+				}
+			}
+		}
 		if (sky != NONE && !build->own_sky)
 		{
 			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
@@ -5911,31 +6714,58 @@ H2_ALIGN boolean h2_level_build(
 		{
 			short sceneries = build->scenery_count < 100 ? build->scenery_count : 100;
 			short machines = build->scenery_count - sceneries;
-			long object_kinds[2] = { 0, 0 }, object_slot[100];
-			unsigned long palette, machine_palette;
-			long placed[2] = { 0, 0 }, done[2] = { 0, 0 };
-			unsigned long placements[2];
+			long object_kinds[3] = { 0, 0, 0 }, object_slot[100];
+			unsigned long palette, machine_palette, control_palette = 0;
+			long placed[3] = { 0, 0, 0 }, done[3] = { 0, 0, 0 };
+			unsigned long placements[3];
+			struct objanim_host_context objanim_context;
+			struct h2_objanim_host objanim_host;
+/* (an object's kind: 0 scenery, 1 machine, 2 control) */
+#define OBJECT_KIND(o) ((o)->group == 'mach' ? 1 : (o)->group == 'ctrl' ? 2 : 0)
 
 			/* (the scenario's objects after the instances' sceneries and
 			machines: each object's place in its palette) */
 			for (i = 0; i < build->object_count && i < 100; i++)
 			{
-				boolean machine = build->objects[i].group == 'mach';
+				int kind = OBJECT_KIND(&build->objects[i]);
 
-				object_slot[i] = (machine ? machines : sceneries) + object_kinds[machine]++;
+				object_slot[i] = (kind == 0 ? sceneries : kind == 1 ? machines : 0) + object_kinds[kind]++;
 			}
 			palette = region_block(&tags, scenario_root + 0x21C, sceneries + object_kinds[0], 48);
 			machine_palette = region_block(&tags, scenario_root + 0x2A0, machines + object_kinds[1], 48);
+			if (object_kinds[2])
+				control_palette = region_block(&tags, scenario_root + 0x2B8, object_kinds[2], 48);
 			for (i = 0; i < sceneries && !tags.b.failed; i++)
 				region_reference(&tags, palette + 48 * i, 'scen', tag_id(scenery_first + i));
 			for (i = 0; i < machines && !tags.b.failed; i++)
 				region_reference(&tags, machine_palette + 48 * i, 'mach', tag_id(scenery_first + 100 + i));
 			for (i = 0; i < build->object_count && i < 100 && !tags.b.failed; i++)
 			{
-				boolean machine = build->objects[i].group == 'mach';
+				int kind = OBJECT_KIND(&build->objects[i]);
 
-				region_reference(&tags, (machine ? machine_palette : palette) + 48 * object_slot[i], build->objects[i].group,
-					tag_id(object_first + i));
+				region_reference(&tags, (kind == 0 ? palette : kind == 1 ? machine_palette : control_palette) + 48 * object_slot[i],
+					build->objects[i].group, tag_id(object_first + i));
+			}
+			/* (Halo 2's device groups, in its order: its placements' groups
+			name them by index) */
+			objanim_context.build = build;
+			objanim_context.tags = &tags;
+			objanim_host_make(&objanim_host, &objanim_context);
+			h2_objanim_write_device_groups(build->cache, &objanim_host, scenario_root + 0x288);
+			/* (the controls' prompts: the scenario's custom object names) */
+			if (object_names_index != NONE)
+			{
+				struct h2_objanim const *anims[100];
+				unsigned long names;
+
+				for (i = 0; i < build->object_count && i < 100; i++)
+					anims[i] = build->objects[i].anim;
+				names = h2_objanim_write_action_texts(anims, i, &objanim_host);
+				if (names)
+				{
+					write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * object_names_index + 20), tags.link + names);
+					region_reference(&tags, scenario_root + 0x574, 'ustr', tag_id(object_names_index));
+				}
 			}
 			for (i = 0; i < build->instance_count; i++)
 			{
@@ -5945,9 +6775,10 @@ H2_ALIGN boolean h2_level_build(
 					placed[build->definition_scenery[d] >= 100]++;
 			}
 			for (i = 0; i < build->placed_object_count; i++)
-				placed[build->objects[build->object_placements[i].object].group == 'mach']++;
+				placed[OBJECT_KIND(&build->objects[build->object_placements[i].object])]++;
 			placements[0] = region_block(&tags, scenario_root + 0x210, placed[0], 72);
 			placements[1] = region_block(&tags, scenario_root + 0x294, placed[1], 64);
+			placements[2] = placed[2] ? region_block(&tags, scenario_root + 0x2AC, placed[2], H2_OBJANIM_CE_PLACEMENT_SIZE) : 0;
 			for (i = 0; i < build->instance_count && !tags.b.failed; i++)
 			{
 				struct instance const *instance = &build->instances[i];
@@ -5998,12 +6829,13 @@ H2_ALIGN boolean h2_level_build(
 			for (i = 0; i < build->placed_object_count && !tags.b.failed; i++)
 			{
 				struct object_placed const *p = &build->object_placements[i];
-				boolean machine = build->objects[p->object].group == 'mach';
+				int kind = OBJECT_KIND(&build->objects[p->object]);
+				boolean machine = kind != 0;
 				unsigned char *o;
 
 				if (p->object >= 100)
 					continue;
-				o = region_at(&tags, placements[machine] + (machine ? 64 : 72) * done[machine]++);
+				o = region_at(&tags, placements[kind] + (machine ? 64 : 72) * done[kind]++);
 				write16(o, (short)object_slot[p->object]);
 				write16(o + 2, -1);
 				write16(o + 6, -1);
@@ -6016,8 +6848,17 @@ H2_ALIGN boolean h2_level_build(
 				if (machine)
 				{
 					o[0x24] = 0xFF;
-					write16(o + 0x28, -1);
-					write16(o + 0x2A, -1);
+					/* (a machine's or control's groups: Halo 2's, h2_objanim.c) */
+					h2_objanim_placement_write(&p->device, kind == 2, o);
+					/* (a control's prompt: its string in the custom object names, + 1) */
+					if (kind == 2 && h2_objanim_has_action_text(build->objects[p->object].anim))
+					{
+						short name = 0, k;
+
+						for (k = 0; k < p->object; k++)
+							name += build->objects[k].anim && h2_objanim_has_action_text(build->objects[k].anim) ? 1 : 0;
+						write16(o + 0x34, name + 1);
+					}
 				}
 				else
 				{
@@ -6025,6 +6866,7 @@ H2_ALIGN boolean h2_level_build(
 					o[0x24] = 0xFF;
 				}
 			}
+#undef OBJECT_KIND
 		}
 
 		/* the instanced geometry's collision models and sceneries */
@@ -6165,7 +7007,7 @@ H2_ALIGN boolean h2_level_build(
 			writef(o + 0xD8, 1.0f);
 			writef(o + 0xEC, 1.0f);
 		}
-		if (build->model_count && !tags.b.failed)
+		if ((build->model_count || h2_bipeds_buffer_count(bipeds)) && !tags.b.failed)
 		{
 			long total = 0, kit_vertex_count = (long)read32(region_at(&tags, header + 16));
 			long kit_index_count = (long)read32(region_at(&tags, header + 24));
@@ -6175,6 +7017,7 @@ H2_ALIGN boolean h2_level_build(
 
 			for (i = 0; i < build->model_count; i++)
 				total += build->models[i].part_count;
+			total += h2_bipeds_buffer_count(bipeds);
 			vertex_table = region_alloc(&tags, 12UL * (kit_vertex_count + total));
 			index_table = region_alloc(&tags, 12UL * (kit_index_count + total));
 			if (tags.b.failed)
@@ -6218,19 +7061,36 @@ H2_ALIGN boolean h2_level_build(
 				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (model_first + i) + 20), tags.link + root);
 				writef(region_at(&tags, root + 0x30), model->scale);
 				writef(region_at(&tags, root + 0x34), model->scale);
-				node = region_block(&tags, root + 0xB8, 1, 0x9C);
-				region = region_block(&tags, root + 0xC4, 1, 0x4C);
-				if (tags.b.failed)
-					break;
-				memcpy(region_at(&tags, node), "frame", 6);
-				write16(region_at(&tags, node + 0x20), -1);
-				write16(region_at(&tags, node + 0x22), -1);
-				write16(region_at(&tags, node + 0x24), -1);
-				writef(region_at(&tags, node + 0x34 + 12), 1.0f);
-				writef(region_at(&tags, node + 0x68), 1.0f);
-				writef(region_at(&tags, node + 0x68 + 4), 1.0f);
-				writef(region_at(&tags, node + 0x68 + 20), 1.0f);
-				writef(region_at(&tags, node + 0x68 + 36), 1.0f);
+				/* (an animated object's model: Halo 2's nodes, h2_objanim.c) */
+				if (model->anim)
+				{
+					struct objanim_host_context objanim_context;
+					struct h2_objanim_host objanim_host;
+
+					objanim_context.build = build;
+					objanim_context.tags = &tags;
+					objanim_host_make(&objanim_host, &objanim_context);
+					h2_objanim_write_model_nodes(model->anim, &objanim_host, root);
+					region = region_block(&tags, root + 0xC4, 1, 0x4C);
+					if (tags.b.failed)
+						break;
+				}
+				else
+				{
+					node = region_block(&tags, root + 0xB8, 1, 0x9C);
+					region = region_block(&tags, root + 0xC4, 1, 0x4C);
+					if (tags.b.failed)
+						break;
+					memcpy(region_at(&tags, node), "frame", 6);
+					write16(region_at(&tags, node + 0x20), -1);
+					write16(region_at(&tags, node + 0x22), -1);
+					write16(region_at(&tags, node + 0x24), -1);
+					writef(region_at(&tags, node + 0x34 + 12), 1.0f);
+					writef(region_at(&tags, node + 0x68), 1.0f);
+					writef(region_at(&tags, node + 0x68 + 4), 1.0f);
+					writef(region_at(&tags, node + 0x68 + 20), 1.0f);
+					writef(region_at(&tags, node + 0x68 + 36), 1.0f);
+				}
 				memcpy(region_at(&tags, region), "base", 5);
 				permutation = region_block(&tags, region + 0x40, 1, 0x58);
 				if (tags.b.failed)
@@ -6278,12 +7138,17 @@ H2_ALIGN boolean h2_level_build(
 						region_reference(&tags, shaders + 0x20 * k, sh->group, tag_id(shader_first + part->shader));
 				}
 			}
+			/* (the player models' parts' entries after these) */
+			biped_host.vertex_table = vertex_table;
+			biped_host.index_table = index_table;
+			biped_host.first_buffer = kit_vertex_count + next;
+			biped_host.first_index_buffer = kit_index_count + next;
 		}
 		for (i = 0; i < build->object_count && !tags.b.failed; i++)
 		{
 			struct object_made const *object = &build->objects[i];
-			boolean machine = object->group == 'mach';
-			unsigned long root = region_alloc(&tags, machine ? 0x324 : 0x1FC);
+			boolean machine = object->group == 'mach' || object->group == 'ctrl';
+			unsigned long root = region_alloc(&tags, object->group == 'ctrl' ? H2_OBJANIM_CE_CONTROL_SIZE : machine ? 0x324 : 0x1FC);
 			float radius = build->models[object->model].radius;
 			static unsigned long const object_nulls[] = { 0x28, 0x38, 0x70, 0x80, 0x90, 0xA0 };
 			long k;
@@ -6307,7 +7172,9 @@ H2_ALIGN boolean h2_level_build(
 			}
 			if (object_graph[i] != NONE)
 				region_reference(&tags, root + 0x38, 'antr', tag_id(graph_first + object_graph[i]));
-			write16(region_at(&tags, root), machine ? 7 : 6);
+			write16(region_at(&tags, root), object->anim ? h2_objanim_object_type(object->anim) : machine ? 7 : 6);
+			if (object_coll[i] != NONE)
+				region_reference(&tags, root + 0x70, 'coll', tag_id(objcoll_first + object_coll[i]));
 			writef(region_at(&tags, root + 4), radius + 0.5f);
 			writef(region_at(&tags, root + 0x20), 1.0f);
 			writef(region_at(&tags, root + 0x104), radius + 0.5f);
@@ -6323,7 +7190,18 @@ H2_ALIGN boolean h2_level_build(
 				for (k = 0; k < (long)(sizeof(ones) / sizeof(ones[0])); k++)
 					writef(region_at(&tags, root + ones[k]), 1.0f);
 				write16(region_at(&tags, root + 0x2EA), -1);
-				if (object->gear)
+				/* (Halo 2's own device, machine or control: h2_objanim.c) */
+				if (object->anim)
+				{
+					struct objanim_host_context objanim_context;
+					struct h2_objanim_host objanim_host;
+
+					objanim_context.build = build;
+					objanim_context.tags = &tags;
+					objanim_host_make(&objanim_host, &objanim_context);
+					h2_objanim_write_device(object->anim, &objanim_host, root);
+				}
+				else if (object->gear)
 				{
 					float tick_velocity = object->velocity / 30.0f;
 
@@ -6344,6 +7222,24 @@ H2_ALIGN boolean h2_level_build(
 
 			if (object_graph[i] == NONE)
 				continue;
+			/* (Halo 2's own position animation: h2_objanim.c) */
+			if (object->anim && h2_objanim_has_graph(object->anim))
+			{
+				struct objanim_host_context objanim_context;
+				struct h2_objanim_host objanim_host;
+
+				objanim_context.build = build;
+				objanim_context.tags = &tags;
+				objanim_host_make(&objanim_host, &objanim_context);
+				graph = h2_objanim_write_graph(object->anim, &objanim_host);
+				if (!graph)
+				{
+					build_fail(build, "an object's animation graph cannot be written");
+					break;
+				}
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (graph_first + object_graph[i]) + 20), tags.link + graph);
+				continue;
+			}
 			graph = region_alloc(&tags, 0x80);
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (graph_first + object_graph[i]) + 20), tags.link + graph);
 			devices = region_block(&tags, graph + 0x30, 1, 0x60);
@@ -6390,9 +7286,63 @@ H2_ALIGN boolean h2_level_build(
 			region_data(&tags, animations + 0x8C, defaults, sizeof(defaults));
 			region_data(&tags, animations + 0xA0, frames, sizeof(frames));
 		}
+		/* the animated objects' collision models: Halo 2's, node by node
+		(h2_objanim.c) */
+		for (i = 0; i < build->object_count && i < 100 && !tags.b.failed; i++)
+		{
+			struct objanim_host_context objanim_context;
+			struct h2_objanim_host objanim_host;
+			unsigned long root;
+
+			if (object_coll[i] == NONE)
+				continue;
+			objanim_context.build = build;
+			objanim_context.tags = &tags;
+			objanim_host_make(&objanim_host, &objanim_context);
+			root = h2_objanim_write_collision(build->objects[i].anim, &objanim_host);
+			if (!root)
+			{
+				build_fail(build, "an object's collision model cannot be written");
+				break;
+			}
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (objcoll_first + object_coll[i]) + 20), tags.link + root);
+			if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_OBJANIM_DEBUG"))
+			{
+				struct h2_objanim_report report;
+
+				h2_objanim_report(build->objects[i].anim, &report);
+				platform_log("h2 level: object %s: %d nodes, %d of %d frames (codec %d, %d rotated, %d moved), %ld animation bytes, "
+					"collision on %d nodes (%d left out)", build->objects[i].name, report.node_count, report.frame_count,
+					report.h2_frame_count, report.codec, report.rotated, report.translated, report.animation_bytes,
+					report.collision_nodes, report.collision_dropped);
+			}
+		}
 
 		/* the weapons made (their models' nodes, their tags) */
 		h2_weapons_write(build, &tags, instances, h2w_first, model_first, scenario_root);
+
+		/* Halo 2's player models (h2_biped.c): their tags; the game's
+		multiplayer unit the Spartan */
+		if (bipeds && !tags.b.failed)
+		{
+			struct h2_biped_host written;
+
+			biped_context.tags = &tags;
+			biped_context.instances = instances;
+			biped_context.kit_count = kit_count;
+			biped_context.bitmap_first = bitmap_first;
+			biped_host_make(&written, &biped_context);
+			written.vertex_table = biped_host.vertex_table;
+			written.index_table = biped_host.index_table;
+			written.first_buffer = biped_host.first_buffer;
+			written.first_index_buffer = biped_host.first_index_buffer;
+			written.scenario_root = scenario_root;
+			if (!h2_bipeds_write(bipeds, &written, biped_first))
+			{
+				build_fail(build, "Halo 2's player models could not be written");
+				goto done;
+			}
+		}
 
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
@@ -6489,7 +7439,7 @@ H2_ALIGN boolean h2_level_build(
 		bsp.link = XBOX_TAG_CACHE_ADDRESS + tags.b.size;
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
-		ids.sky = sky != NONE && !build->own_sky ? 0 : 0xFFFFFFFFUL;
+		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
 		ids.fog = fog_index != NONE ? tag_id(fog_index) : 0xFFFFFFFFUL;
 		HEAP_SAMPLE();
 		if (!bsp_write(build, &bsp, &ids))
@@ -6549,7 +7499,8 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x64, 0xFFFFFFFFUL);
 		/* (this builder's: whose file it is, h2_level_cache_path) */
 		write32(header + 0x700, 'h2lv');
-		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION);
+		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
+		write32(header + 0x70C, kit_sound_dats(maps_directory));
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -6609,10 +7560,14 @@ done:
 		{
 			free(build->models[i].parts[p].vertices);
 			free(build->models[i].parts[p].strip);
+			free(build->models[i].parts[p].nodes);
 		}
 		free(build->models[i].parts);
 	}
 	free(build->models);
+	h2_bipeds_free(bipeds);
+	for (i = 0; i < build->object_count; i++)
+		h2_objanim_free(build->objects[i].anim);
 	free(build->objects);
 	free(build->object_placements);
 	free(build->bitmaps);
@@ -6662,8 +7617,8 @@ H2_ALIGN boolean h2_level_cache_path(
 	if (file)
 	{
 		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
-			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION &&
-			read32(header + 0x708) == source_size;
+			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
+			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory);
 		fclose(file);
 	}
 	if (current)

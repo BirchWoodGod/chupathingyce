@@ -1,0 +1,120 @@
+/*
+H2_ANIMATION.H
+
+Halo 2's animation graphs (model_animation_graph, 'jmad') made this engine's
+(model_animations, 'antr') for the player models (h2_animation.c), read from
+the player's own MCC maps.
+
+How MCC's Halo 2 keeps an animation (read from the owner's shared.map and
+checked frame by frame against the H2EK's source animations of the same
+names - the uncompressed codecs exactly, the keyframed ones at their keys):
+its tag data (its animation entry's data field, 0x28) holds a static codec
+block (dd bytes, the entry's 0x36: the nodes that do not move), then an
+animated codec block (the entry's 0x3C bytes), then the static nodes' flags
+and the animated ones' (0x30 and 0x31 bytes: rotation, translation, scale,
+64 bits each), then the movement (0x32 bytes: dx dy [dz] [dyaw] a frame).
+A codec block begins with its codec, its rotated, translated and scaled
+node counts, an error and a compression rate; codec 1 (static) and 3
+(8-byte quaternions, float translations and scales, a node's frames
+together) and 8 (the same with float quaternions) give their offsets and
+strides; 4 and 6 (byte frame numbers) and 5 and 7 (word) keep keyframes - a
+32-bit definition a node (12 bits its count, 20 its first key), the frame
+numbers, then the values - interpolated linearly between keys. Rotations
+are Halo 2's quaternions, this engine's conjugated; an overlay's frames are
+the change from its base (Halo 2: frame = base x change), this engine's
+the same change conjugated, applied first.
+
+The graph: Halo 2's modes (combat, crouch, vehicles' seats), weapon classes
+and weapon types (each with actions, overlays and deaths) are this engine's
+unit seats, weapon classes and weapon types, each animation put where this
+engine's units look for it by name (stand-in tables in h2_animation.c).
+Animations are written compressed (this engine's keyframed form: 6-byte
+quaternions, keys where linear interpolation misses), which keeps a graph
+near the size Halo 2's is.
+*/
+
+#ifndef __H2_ANIMATION_H
+#define __H2_ANIMATION_H
+
+#include "cseries.h"
+
+struct h2_cache;
+struct h2_biped_host;
+
+/* ---------- constants */
+
+enum
+{
+	H2_ANIMATION_MAXIMUM_NODES = 64,
+};
+
+/* ---------- structures */
+
+/* a node's place: its rotation (this engine's convention once converted),
+translation and scale */
+struct h2_animation_pose
+{
+	float rotation[4];
+	float translation[3];
+	float scale;
+};
+
+/* a graph made */
+struct h2_graph;
+
+/* what was made of it */
+struct h2_graph_report
+{
+	long animations;            /* this engine's, written */
+	long h2_animations;         /* Halo 2's used */
+	long seats;
+	long classes;
+	long bytes;                 /* the animations' data */
+	long keys;
+	long codec_counts[9];       /* Halo 2's codecs decoded */
+	long missing;               /* slots with no Halo 2 animation */
+};
+
+/* ---------- prototypes/H2_ANIMATION.C */
+
+/* the graph of a jmad tag (its index) made for a model of node_count
+nodes (their names, default places in this engine's convention and
+parents): NULL and why if it cannot be. The graph's nodes are the model's
+(Halo 2's by name; ones the model left out are not animated) */
+struct h2_graph *h2_graph_make(
+	struct h2_cache *cache,
+	long jmad_tag,
+	char const (*node_names)[32],
+	struct h2_animation_pose const *node_defaults,
+	short const *node_parents,
+	short node_count,
+	char *why,
+	long why_size);
+
+void h2_graph_free(
+	struct h2_graph *graph);
+
+/* written as an antr tag's root (its offset; 0 if not) */
+unsigned long h2_graph_write(
+	struct h2_graph *graph,
+	struct h2_biped_host const *host);
+
+void h2_graph_report(
+	struct h2_graph const *graph,
+	struct h2_graph_report *report);
+
+/* one Halo 2 animation decoded (for tests: tools/h2_animation_test.c):
+frame_count * node_count poses, Halo 2's convention, the nodes it sets
+(bit 0 rotation, 1 translation, 2 scale), its type and frame count; FALSE
+if it cannot be */
+boolean h2_animation_decode_raw(
+	struct h2_cache *cache,
+	long jmad_tag,
+	long animation_index,
+	struct h2_animation_pose **poses,
+	unsigned char **node_sets,
+	short *node_count,
+	short *frame_count,
+	short *type);
+
+#endif

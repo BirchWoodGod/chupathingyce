@@ -859,6 +859,16 @@ void game_sound_update(
 	sound_manager_set_sound_environment(sound_environment);
 	compute_combined_pas();
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's ambience (its sound scenery, machines' loops and
+	bed) started as each ends (port/linux/game/h2_sound.c) */
+	{
+		extern void h2_sounds_update(real dt);
+
+		h2_sounds_update(dt);
+	}
+#endif
+
 	if (background_sound_definition_index == NONE)
 	{
 		if (game_sound_globals->music_looping_sound_index != NONE)

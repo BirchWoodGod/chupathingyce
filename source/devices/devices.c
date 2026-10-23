@@ -99,6 +99,7 @@ symbols in this file:
 #include "sound/game_sound.h"
 #include "sound/sound_definitions.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "h2_objanim.h" /* port: Halo 2 machines' sounds, port/linux/game/h2_objanim.c */
 
 /* ---------- constants */
 
@@ -511,6 +512,8 @@ boolean device_update(
 						: definition->device.negative_stop_effect.index;
 
 					device_effect_new(device_index, effect_index);
+					/* port: a Halo 2 machine's sound (its "opened") */
+					h2_objanim_device_event(device_index, moving_forward ? H2_OBJANIM_EVENT_OPENED : H2_OBJANIM_EVENT_CLOSED);
 				}
 				else
 				{
@@ -522,6 +525,9 @@ boolean device_update(
 							: definition->device.negative_start_effect.index;
 
 						device_effect_new(device_index, effect_index);
+						/* port: a Halo 2 machine's sound (its "open") */
+						h2_objanim_device_event(device_index, device->device.position_velocity > old_velocity ?
+							H2_OBJANIM_EVENT_OPEN : H2_OBJANIM_EVENT_CLOSE);
 					}
 					changed = TRUE;
 				}
