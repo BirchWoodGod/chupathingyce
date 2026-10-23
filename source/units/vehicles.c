@@ -786,6 +786,20 @@ void vehicle_export_function_values(
 					break;
 				}
 
+#ifdef HALO_LINUX
+				/* port: Halo 2's boost power (0 none .. 1 full,
+				port/linux/game/h2_vehicle_boost.c) in the mode a Halo 2 level's Ghost
+				is given (h2_vehicles.c; the one no stand-in uses, the tag's enum
+				has no room past boost): the glow panels' fade */
+				case _vehicle_function_unused13:
+				{
+					extern real h2_vehicle_boost_value(long vehicle_index);
+
+					result = h2_vehicle_boost_value(vehicle_index);
+					break;
+				}
+#endif
+
 				case _vehicle_function_boost:
 					result = magnitude3d(&vehicle->object.translational_velocity)/
 						definition->unknown2f8;
