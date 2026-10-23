@@ -1012,12 +1012,60 @@ H2_ALIGN boolean h2_cache_resource_read(
 			source = cache->shared[selector] = mcc_open(cache->directory,
 				selector == 2 ? "shared" : "single_player_shared", FALSE, NULL, 0);
 		}
+		/* (copied out: a segment holding it used, else its chunks inflated
+		one at a time into a scratch chunk, not kept - raw resources are read
+		once, so they do not hold memory for the build) */
+		if (!source || offset > source->whole_size || size > source->whole_size - offset)
+			return FALSE;
 		{
-			unsigned char const *p = source ? mcc_bytes(source, offset, size) : NULL;
+			long i;
 
-			if (!p)
+			for (i = source->segment_count - 1; i >= 0; i--)
+			{
+				struct mcc_segment const *segment = &source->segments[i];
+
+				if (offset >= segment->start && offset + size <= segment->start + segment->size)
+				{
+					memcpy(out, segment->data + (offset - segment->start), size);
+					return TRUE;
+				}
+			}
+		}
+		{
+			unsigned char *chunk = malloc(H2_MCC_CHUNK_SIZE);
+			unsigned long at = offset, done = 0;
+
+			if (!chunk)
 				return FALSE;
-			memcpy(out, p, size);
+			while (done < size)
+			{
+				unsigned long piece;
+
+				if (at < H2_MCC_HEADER_SIZE)
+				{
+					piece = H2_MCC_HEADER_SIZE - at < size - done ? H2_MCC_HEADER_SIZE - at : size - done;
+					memcpy((unsigned char *)out + done, source->header_bytes + at, piece);
+				}
+				else
+				{
+					unsigned long k = (at - H2_MCC_HEADER_SIZE) / H2_MCC_CHUNK_SIZE;
+					unsigned long within = (at - H2_MCC_HEADER_SIZE) % H2_MCC_CHUNK_SIZE;
+					unsigned long got = k < source->chunk_count ? mcc_inflate_chunk(source, k, chunk, H2_MCC_CHUNK_SIZE) : 0;
+
+					if (got <= within)
+					{
+						free(chunk);
+						return FALSE;
+					}
+					piece = got - within < size - done ? got - within : size - done;
+					memcpy((unsigned char *)out + done, chunk + within, piece);
+					if (source->touched)
+						source->touched[k] = 1;
+				}
+				at += piece;
+				done += piece;
+			}
+			free(chunk);
 		}
 		if (source->touched)
 		{
@@ -1165,6 +1213,24 @@ H2_ALIGN short h2_cache_address_source(
 			return i;
 	}
 	return 0;
+}
+
+H2_ALIGN void h2_cache_trim(
+	struct h2_cache *cache)
+{
+	long i;
+	short k;
+
+	if (!cache || !cache->mcc)
+		return;
+	for (i = 0; i < cache->segment_count; i++)
+		free(cache->segments[i].data);
+	cache->segment_count = 0;
+	for (k = 0; k < H2_RESOURCE_FILES; k++)
+	{
+		if (cache->shared[k])
+			h2_cache_trim(cache->shared[k]);
+	}
 }
 
 H2_ALIGN boolean h2_cache_string(

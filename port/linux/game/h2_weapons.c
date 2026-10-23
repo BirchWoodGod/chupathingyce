@@ -2260,6 +2260,15 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 	h2_hud_make(build);
 	/* (their textures DXT1, 256 a side: the multiplayer cache's room) */
 	h2w_textures_compress(build, first_bitmap, 256);
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		long i;
+
+		for (i = first_bitmap; i < build->bitmap_count; i++)
+			fprintf(stderr, "h2 weapons: bitmap %s %dx%d format %d mips %d size %lu%s\n", build->bitmaps[i].path,
+				build->bitmaps[i].width, build->bitmaps[i].height, build->bitmaps[i].format, build->bitmaps[i].mipmaps,
+				build->bitmaps[i].pixels ? build->bitmaps[i].pixels_size : build->bitmaps[i].size, build->bitmaps[i].pixels ? " made" : "");
+	}
 }
 
 H2_ALIGN static long h2_weapons_tag_count(void)

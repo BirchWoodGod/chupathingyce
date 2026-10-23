@@ -133,6 +133,11 @@ short h2_cache_address_source(
 	struct h2_cache const *cache,
 	unsigned long address);
 
+/* (MCC) the inflated data dropped: what h2_cache_at gave before is no
+longer valid; later reads inflate again what they want */
+void h2_cache_trim(
+	struct h2_cache *cache);
+
 /* whether it is MCC's (PC) Halo 2 map rather than the Xbox's */
 boolean h2_cache_is_mcc(
 	struct h2_cache const *cache);

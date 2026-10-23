@@ -157,6 +157,12 @@ struct shader
 	long alpha_bitmap;
 	/* (swat: shader_transparent_water) its ripple and reflection maps */
 	long ripple_bitmap, reflection_bitmap;
+	/* (senv) Halo 2's detail maps and bump map, their scales over the base */
+	long detail_bitmap[2], bump_bitmap;
+	float detail_scale[2], bump_scale;
+	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
+	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
+	float cube_tint[2][3], illum_color[3];
 	char path[256];
 };
 
@@ -170,8 +176,11 @@ struct bitmap
 	unsigned long file_offset;  /* in the cache file */
 	unsigned short tint;        /* (water's) its colours this one, R5G6B5; 0 none */
 	unsigned char alpha;        /* (water's) its alpha this one; 0 its own */
+	float alpha_scale;          /* (DXT5) its alpha times this; 0 as it is */
+	boolean neutral;            /* (a detail map) its colours scaled to average a half */
 	short type;                 /* 0 2D, 2 cube */
 	unsigned short ce_flags;    /* (made ones) the bitmap's flags, 0 as made */
+	unsigned short usage;       /* this engine's usage (5: a bump map, vector map); 0 default */
 	unsigned char *pixels;      /* (made here, not Halo 2's: written as they are) */
 	unsigned long pixels_size;
 };
@@ -189,6 +198,7 @@ struct material
 	long vertex_count;
 	long triangle_count;
 	double centroid[3];
+	float lowest;                   /* its vertices' lowest z (1e30 none yet) */
 };
 
 struct atlas
@@ -232,6 +242,8 @@ struct object_made
 	float velocity;         /* turns a second */
 	float center[3];        /* (a gear's) its model moved by this, its turn's middle */
 	char name[64];
+	long collision;         /* Halo 2's collision model tag, NONE: none */
+	long render_model;      /* Halo 2's render model tag (its nodes) */
 };
 
 /* where one is */
@@ -260,7 +272,10 @@ struct build
 	boolean own_sky;            /* the sky made from the level's geometry */
 	long water_ripple_bitmap, water_reflection_bitmap;
 	boolean water_ce;           /* (the sea is this engine's water shader) */
-	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */   /* (water_maps: index + 1, 0 not yet) */
+	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
+	boolean has_water;          /* (the sea: its height, its fog's colour) */
+	float water_height;
+	float water_fog_color[3];   /* (water_maps: index + 1, 0 not yet) */
 	short *material_shader;     /* each one's shader, or NONE */
 	struct shader shaders[MAXIMUM_SHADERS];
 	long shader_count;
@@ -695,7 +710,13 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 	b->reference = read32(image + IMAGE_REFERENCE(build));
 	b->size = read32(image + IMAGE_BYTES(build));
 	/* a 2D image whose pixels are there, in a format this engine draws */
-	if (read16(image + 0xA) != 0 || !b->size || b->reference == 0xFFFFFFFFUL || b->size > 16 * 1024 * 1024 ||
+	/* (cube maps (type 2): MCC's, DXT1/3/5 or 32-bit, for environment maps) */
+	if (read16(image + 0xA) == 2 && h2_cache_is_mcc(build->cache) &&
+		(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 10 || b->format == 11))
+	{
+		b->type = 2;
+	}
+	else if (read16(image + 0xA) != 0 || !b->size || b->reference == 0xFFFFFFFFUL || b->size > 16 * 1024 * 1024 ||
 		b->width == 0 || b->height == 0 || b->width > 4096 || b->height > 4096 ||
 		!(b->format == 14 || b->format == 15 || b->format == 16 || b->format == 0 || b->format == 1 || b->format == 22 ||
 			b->format == 2 || b->format == 3 || b->format == 6 || b->format == 8 || b->format == 9 ||
@@ -707,6 +728,19 @@ H2_ALIGN static long bitmap_for(struct build *build, long tag)
 	snprintf(b->path, sizeof(b->path), "%s", path);
 
 	return build->bitmap_count++;
+}
+
+/* whether a bitmap tag's first image is a cube map (type 2) */
+H2_ALIGN static boolean bitmap_tag_is_cube(struct build *build, long tag)
+{
+	struct h2_cache_tag t;
+	long count;
+	unsigned long images;
+	unsigned char const *image;
+
+	return h2_cache_tag_get(build->cache, tag, &t) &&
+		h2_cache_block(build->cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) && count > 0 &&
+		(image = h2_cache_at(build->cache, images, IMAGE_SIZE(build))) != NULL && read16(image + 0xA) == 2;
 }
 
 /* the shader an H2 shader tag is (its index, whether drawn or not), NONE
@@ -1033,7 +1067,7 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 			long count, definitions_count, k2;
 			unsigned long definitions, bitmaps;
 
-			if (!getenv("HALO_H2_WATER_DOME") &&
+			if (getenv("HALO_H2_WATER_SKY_00") &&
 				h2_cache_block(build->cache, shader_address + 0x20, 0x7C, &definitions_count, &definitions) &&
 				definitions_count > 0 && h2_cache_block(build->cache, definitions + 4, 0xC, &count, &bitmaps))
 			{
@@ -1140,15 +1174,17 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 					/* (the sea's reflection is the sky seen in green-blue
 					water: tinted so, B G R) */
 					{
-						/* (the sky a third, the rest the sea's own colour - as
-						the Halo 3 Zanzibar's reflection, which works; B G R) */
-						static float const sea[3] = { 0.30f, 0.24f, 0.06f };
-						static float const tint[3] = { 0.84f, 0.86f, 0.62f };
-						float share = getenv("HALO_H2_WATER_SKY_SHARE") ? (float)atof(getenv("HALO_H2_WATER_SKY_SHARE")) : 0.8f;
+						/* (the sky as it is: Halo 2's water reflects it untinted -
+						its colour is what is under it and the fog's) */
+						float share = getenv("HALO_H2_WATER_SKY_SHARE") ? (float)atof(getenv("HALO_H2_WATER_SKY_SHARE")) : 0.7f;
+						static float const sea[3] = { 0.39f, 0.36f, 0.28f };
 
 						for (k = 0; k < 3; k++)
-							linear[4 * (y * FACE + x) + k] = (unsigned char)((sea[k] + (c[k] / 255.0f * tint[k] - sea[k]) * share) *
-								255.0f);
+						{
+							float value = sea[k] + (c[k] / 255.0f - sea[k]) * share;
+
+							linear[4 * (y * FACE + x) + k] = (unsigned char)(255.0f * (value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value));
+						}
 					}
 					linear[4 * (y * FACE + x) + 3] = 255;
 					/* (a test: each face its own colour, a grid on it) */
@@ -1176,6 +1212,71 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 	build->water_reflection_bitmap = *reflection + 1;
 }
 
+/* a model shader's multipurpose map made from a glow map (its brightness
+in green: this engine's model shaders' self-illumination mask), 32-bit,
+swizzled; NONE if not */
+H2_ALIGN static long multipurpose_from_glow(struct build *build, long tag)
+{
+	unsigned short w, h, format;
+	unsigned long size, n, k;
+	unsigned char *p = image_pixels(build, tag, &w, &h, &format, &size), *argb, *out;
+	char path[256];
+
+	if (!p || (w & (w - 1)) || (h & (h - 1)) || w > 256 || h > 256)
+	{
+		free(p);
+		return NONE;
+	}
+	n = (unsigned long)w * h;
+	argb = malloc(n * 4);
+	out = malloc(n * 4);
+	if (!argb || !out)
+	{
+		free(p);
+		free(argb);
+		free(out);
+		return NONE;
+	}
+	if (format == 14 && size >= n / 2)
+		dxt1_decode(p, w, h, argb);
+	else if ((format == 15 || format == 16) && size >= n)
+	{
+		/* (DXT3/5: the colour block of each 16) */
+		unsigned char *colour_only = malloc(n / 2);
+
+		if (colour_only)
+		{
+			for (k = 0; k < n / 16; k++)
+				memcpy(colour_only + 8 * k, p + 16 * k + 8, 8);
+			dxt1_decode(colour_only, w, h, argb);
+			free(colour_only);
+		}
+	}
+	else if ((format == 10 || format == 11) && size >= n * 4)
+		memcpy(argb, p, n * 4);
+	else
+	{
+		free(p);
+		free(argb);
+		free(out);
+		return NONE;
+	}
+	free(p);
+	for (k = 0; k < n; k++)
+	{
+		unsigned long lum = (argb[4 * k] * 29 + argb[4 * k + 1] * 150 + argb[4 * k + 2] * 77) >> 8;
+
+		argb[4 * k + 0] = 0;
+		argb[4 * k + 1] = (unsigned char)lum;
+		argb[4 * k + 2] = 0;
+		argb[4 * k + 3] = 0;
+	}
+	swizzle_into(out, argb, w, h, 4);
+	free(argb);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s multipurpose", tag_short_name(h2_cache_tag_name(build->cache, tag)));
+	return bitmap_made(build, path, w, h, 11, 0, 0, out, n * 4);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -1200,6 +1301,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->bitmap = NONE;
 	s->alpha_bitmap = NONE;
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
+	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
+	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 	/* (shad: the runtime properties at 0x0C, 0x50 each, their diffuse map
@@ -1303,20 +1406,190 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		long emissive = count > 0 ? h2_cache_reference(build->cache, properties + 0x08) : NONE;
 		boolean additive = strstr(template_name, "_add") != NULL || translucent == NONE;
 		long map = additive ? emissive : translucent;
+		boolean foam = FALSE;
 
 		if (map == NONE)
 			map = diffuse;   /* (its postprocess bitmap, above) */
+		/* (two-map layers that are not the sky's - the shore's wave bands: its
+		first map (the foam, its alpha the bands) blended by its alpha) */
+		if (strstr(template_name, "two_alpha") && !strstr(template_name, "sky") && count > 0)
+		{
+			long definition_count, bitmap_count, k;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					/* (the mask: its alpha is the bands' shape; the foam map's own
+					alpha covers the shallows whole) */
+					if (b != NONE && strstr(name, getenv("HALO_H2_FOAM_MAP") ? getenv("HALO_H2_FOAM_MAP") : "mask") &&
+						!strstr(name, "\\color_") && !strstr(name, "\\default_") && bitmap_for(build, b) != NONE)
+					{
+						map = b;
+						foam = TRUE;
+						break;
+					}
+				}
+			}
+		}
+		/* (the shore's wave bands drift in, as Halo 2's do) */
+		if (strstr(h2_cache_tag_name(build->cache, tag), "wave"))
+			s->scroll_v = 9.0f;
 		if (map != NONE)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
-		s->blend = additive ? 3 : 1;   /* add, multiply */
+		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (the foam's own alpha is its shape; Halo 2 has a mask over it as
+		well: about a third of it, HALO_H2_FOAM_ALPHA) */
+		if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
+			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.25f;
 	}
 	else if (diffuse != NONE)
 	{
 		s->bitmap = bitmap_for(build, diffuse);
 		s->alpha_tested = strstr(template_name, "alpha_test") != NULL;
+		/* (Halo 2's other maps, from its postprocess definition (0x20, 0x7C
+		each): its bitmaps (0x04, 0xC each) in the template's order - the
+		bump map (named so), the base, then detail maps; their scales the
+		vertex constants' first (0x14, 0x10 each: x y the texture's scale) -
+		a detail map's the largest of them, as CE's over the base) */
+		/* (environment templates: their cube (a type 2 map) and their first
+		two pixel constants (0x0C, 4 each: X8R8G8B8) its tints; illum
+		templates: the fourth map their glow, the third constant (the
+		first, plasma ones) its colour) */
+		if (strstr(template_name, "env") || strstr(template_name, "illum"))
+		{
+			long definition_count, bitmap_count, constant_count, k;
+			unsigned long definitions, bitmaps, constants;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				unsigned long colours[8];
+				long colour_count = 0;
+
+				if (h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants))
+				{
+					for (k = 0; k < constant_count && colour_count < 8; k++)
+						colours[colour_count++] = h2_cache_read32(build->cache, constants + 4 * k);
+				}
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+					long made;
+
+					if (b == NONE || strstr(name, "\\default_"))
+						continue;
+					/* (a cube map only: the template's other maps - its bump map,
+					its active camouflage's - are not made, which took their
+					room in the cache file for nothing) */
+					if (strstr(template_name, "env") && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
+						bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
+					{
+						int c;
+
+						s->cube_bitmap = made;
+						for (c = 0; c < 3; c++)
+						{
+							s->cube_tint[0][c] = colour_count > 0 ? ((colours[0] >> (16 - 8 * c)) & 255) / 255.0f : 1.0f;
+							s->cube_tint[1][c] = colour_count > 1 ? ((colours[1] >> (16 - 8 * c)) & 255) / 255.0f : 0.5f;
+						}
+					}
+					else if (strstr(template_name, "illum") && k == 3 && s->illum_bitmap == NONE && !getenv("HALO_H2_NO_ILLUM") &&
+						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
+					{
+						unsigned long colour = strstr(template_name, "plasma") ? (colour_count > 0 ? colours[0] : 0xFFFFFF) :
+							(colour_count > 2 ? colours[2] : 0xFFFFFF);
+						int c;
+
+						s->illum_bitmap = made;
+						for (c = 0; c < 3; c++)
+							s->illum_color[c] = ((colour >> (16 - 8 * c)) & 255) / 255.0f;
+						s->multipurpose_bitmap = multipurpose_from_glow(build, b);
+					}
+				}
+			}
+		}
+		if (!getenv("HALO_H2_NO_DETAIL"))
+		{
+			long definition_count, bitmap_count, constant_count, k, details = 0;
+			unsigned long definitions, bitmaps, constants;
+			float largest = 1.0f, first = 1.0f;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				if (h2_cache_block(build->cache, definitions + 0x14, 0x10, &constant_count, &constants))
+				{
+					for (k = 0; k < constant_count && k < 4; k++)
+					{
+						unsigned char const *c = h2_cache_at(build->cache, constants + 0x10 * k, 16);
+						float x = c ? readf(c) : 0.0f, y = c ? readf(c + 4) : 0.0f, z = c ? readf(c + 8) : 1.0f;
+
+						if (!(x > 0.0f && x == y && z == 0.0f))
+							break;
+						if (k == 0)
+							first = x;
+						if (x > largest)
+							largest = x;
+					}
+				}
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b == NONE || b == diffuse || strstr(name, "\\default_") || strstr(name, "\\color_") ||
+						strstr(name, "corner_fade") || strstr(name, "gradient"))
+					{
+						continue;
+					}
+					if ((strstr(name, "bump") || strstr(name, "_bmp")) && s->bump_bitmap == NONE)
+					{
+						/* (bump maps: single player maps; a multiplayer map's share
+						of the engine's multiplayer cache has no room - HALO_H2_BUMP) */
+						s->bump_bitmap = getenv("HALO_H2_BUMP") || (!build->multiplayer && !getenv("HALO_H2_NO_BUMP")) ?
+							bitmap_for(build, b) : NONE;
+						s->bump_scale = first;
+						if (s->bump_bitmap != NONE)
+							build->bitmaps[s->bump_bitmap].usage = 5;
+					}
+					/* (a detail multiplied in: not a blend template's overlay
+					(weeds over concrete, blended by an alpha), not an
+					environment template's maps) */
+					else if (details < 1 && !strstr(template_name, "blend") && !strstr(template_name, "env") &&
+						!strstr(template_name, "illum") && !strstr(template_name, "plasma") && !strstr(name, "alpha") &&
+						!strstr(name, "bump") && !strstr(name, "cube") && !strstr(name, "spec"))
+					{
+						long d = bitmap_for(build, b);
+
+						if (d != NONE)
+						{
+							build->bitmaps[d].neutral = TRUE;
+							s->detail_bitmap[details] = d;
+							s->detail_scale[details] = largest;
+							details++;
+						}
+					}
+				}
+			}
+		}
 	}
 	s->rendered = s->bitmap != NONE;
+	if (getenv("HALO_H2_DEBUG") && s->group == 'senv' && s->bitmap != NONE)
+		fprintf(stderr, "h2 level: senv %s (%s): base %s detail %s x%.1f\n", h2_cache_tag_name(build->cache, tag), template_name,
+			build->bitmaps[s->bitmap].path, s->detail_bitmap[0] != NONE ? build->bitmaps[s->detail_bitmap[0]].path : "-",
+			s->detail_scale[0]);
+	if (getenv("HALO_H2_DEBUG") && s->group != 'senv')
+		fprintf(stderr, "h2 level: shader %s: %c%c%c%c blend %d bitmap %ld (%s)\n", h2_cache_tag_name(build->cache, tag),
+			(int)(s->group >> 24), (int)(s->group >> 16 & 255), (int)(s->group >> 8 & 255), (int)(s->group & 255), s->blend,
+			s->bitmap, s->bitmap != NONE ? build->bitmaps[s->bitmap].path : "-");
 	snprintf(s->path, sizeof(s->path), "h2\\shaders\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
 	build->shader_count++;
 
@@ -1640,6 +1913,7 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 	}
 	m = &build->materials[build->ce_material_count++];
 	memset(m, 0, sizeof(*m));
+	m->lowest = 1e30f;
 	m->shader = shader;
 	m->atlas = atlas;
 
@@ -1758,6 +2032,8 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 					writef(o + 4 * k, position[k]);
 					write32(o + 12 + 4 * k, packed[k]);
 					m->centroid[k] += position[k];
+				if (position[2] < m->lowest)
+					m->lowest = position[2];
 				}
 				writef(o + 24, s->coordinates[2 * n]);
 				writef(o + 28, s->coordinates[2 * n + 1]);
@@ -2010,6 +2286,186 @@ H2_ALIGN static boolean collision_convert(struct build *build, struct region *r,
 	return TRUE;
 }
 
+/* a converted collision BSP (this engine's, at field of r) moved by t:
+its planes, vertices and its 2D BSPs' lines (each in its reference
+plane's projection: real_math.c's mappings) */
+H2_ALIGN static void collision_translate(struct region *r, unsigned long field, float const t[3])
+{
+	static short const mappings[3][2][2] = { { { 2, 1 }, { 1, 2 } }, { { 0, 2 }, { 2, 0 } }, { { 1, 0 }, { 0, 1 } } };
+	long counts[8], i, k;
+	unsigned long at[8];
+	unsigned char *visited;
+
+	for (k = 0; k < 8; k++)
+	{
+		counts[k] = (long)read32(region_at(r, field + 12 * k));
+		at[k] = counts[k] ? read32(region_at(r, field + 12 * k + 4)) - r->link : 0;
+	}
+	for (i = 0; i < counts[1]; i++)
+	{
+		unsigned char *p = region_at(r, at[1] + 16 * i);
+
+		writef(p + 12, readf(p + 12) + readf(p) * t[0] + readf(p + 4) * t[1] + readf(p + 8) * t[2]);
+	}
+	for (i = 0; i < counts[7]; i++)
+	{
+		unsigned char *v = region_at(r, at[7] + 16 * i);
+
+		for (k = 0; k < 3; k++)
+			writef(v + 4 * k, readf(v + 4 * k) + t[k]);
+	}
+	visited = counts[4] ? calloc((size_t)counts[4], 1) : NULL;
+	if (counts[4] && !visited)
+		return;
+	for (i = 0; i < counts[3]; i++)
+	{
+		unsigned char const *reference = region_at(r, at[3] + 8 * i);
+		unsigned long designator = read32(reference), root = read32(reference + 4);
+		unsigned long plane = designator & 0x7FFFFFFFUL;
+		long stack[64], depth = 0;
+		float n[3], t2[2];
+		short projection;
+		int sign;
+
+		if ((long)plane >= counts[1] || (root & 0x80000000UL))
+			continue;
+		for (k = 0; k < 3; k++)
+			n[k] = readf(region_at(r, at[1] + 16 * plane + 4 * k));
+		projection = fabsf(n[2]) >= fabsf(n[1]) && fabsf(n[2]) >= fabsf(n[0]) ? 2 : fabsf(n[1]) >= fabsf(n[0]) ? 1 : 0;
+		sign = (n[projection] > 0.0f) != ((designator & 0x80000000UL) != 0);
+		t2[0] = t[mappings[projection][sign][0]];
+		t2[1] = t[mappings[projection][sign][1]];
+		stack[depth++] = (long)root;
+		while (depth > 0)
+		{
+			long node = stack[--depth];
+			unsigned char *p;
+
+			if (node < 0 || node >= counts[4] || visited[node])
+				continue;
+			visited[node] = 1;
+			p = region_at(r, at[4] + 20 * node);
+			writef(p + 8, readf(p + 8) + readf(p) * t2[0] + readf(p + 4) * t2[1]);
+			for (k = 0; k < 2; k++)
+			{
+				unsigned long child = read32(p + 12 + 4 * k);
+
+				if (!(child & 0x80000000UL) && depth < 64)
+					stack[depth++] = (long)child;
+			}
+		}
+	}
+	free(visited);
+}
+
+/* a scenario object's collision model (r at root, 664 bytes) from Halo 2's
+(regions 0x1C, 0xC each; permutations at 4, 0x14; BSPs at 4, 0x44: node
+at 0, the BSP at 4): one node, region and permutation holding the first
+permutation's BSPs of each region; a BSP of a node Halo 2 rotates from
+the object's frame left out (its 2D BSPs would not hold), one it moves
+moved (the render model's node, the inverse of its inverse at 0x2C) */
+H2_ALIGN static boolean object_collision_write(struct build *build, struct region *r, unsigned long root,
+	struct object_made const *object)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t, model;
+	static unsigned long const collision_nulls[] = { 0x70, 0x84, 0x98, 0xA8, 0xBC, 0x188, 0x198, 0x1A8 };
+	long region_count, node_count = 0, kept = 0, left_out = 0, i, k, n;
+	unsigned long regions, nodes = 0, field, out_nodes, bsps;
+	long bsp_count[64];
+	unsigned long bsp_first[64];
+
+	if (!h2_cache_tag_get(cache, object->collision, &t) ||
+		!h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions))
+		return FALSE;
+	if (h2_cache_tag_get(cache, object->render_model, &model))
+		h2_cache_block(cache, model.address + 0x48, 0x60, &node_count, &nodes);
+	for (i = 0; i < region_count && i < 64; i++)
+	{
+		long permutations;
+		unsigned long permutation;
+
+		bsp_count[i] = 0;
+		if (h2_cache_block(cache, regions + 0xC * i + 4, 0x14, &permutations, &permutation) && permutations > 0)
+			h2_cache_block(cache, permutation + 4, 0x44, &bsp_count[i], &bsp_first[i]);
+	}
+	for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
+		region_reference(r, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
+	writef(region_at(r, root + 0x08), 1.0f);
+	field = region_block(r, root + 0x234, 1, 72);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, field), "default", 8);
+	write16(region_at(r, field + 0x24), 7);
+	writef(region_at(r, field + 0x2C), 1.0f);
+	writef(region_at(r, field + 0x3C), 1.0f);
+	field = region_block(r, root + 0x240, 1, 84);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, field), "default", 8);
+	region_reference(r, field + 0x38, 0, 0xFFFFFFFFUL);
+	field = region_block(r, field + 0x48, 1, 32);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, field), "__base", 7);
+	out_nodes = region_block(r, root + 0x28C, 1, 64);
+	if (r->b.failed)
+		return FALSE;
+	memcpy(region_at(r, out_nodes), "frame", 6);
+	write16(region_at(r, out_nodes + 0x20), 0);
+	write16(region_at(r, out_nodes + 0x22), -1);
+	write16(region_at(r, out_nodes + 0x24), -1);
+	write16(region_at(r, out_nodes + 0x26), -1);
+	/* (which BSPs are kept: each its offset) */
+	{
+		float offsets[256][3];
+		unsigned long h2_bsps[256];
+		long count = 0;
+
+		for (i = 0; i < region_count && i < 64; i++)
+		{
+			for (n = 0; n < bsp_count[i] && count < 256; n++)
+			{
+				unsigned long bsp = bsp_first[i] + 0x44 * n;
+				short node = read16((unsigned char const *)h2_cache_at(cache, bsp, 2));
+				float offset[3] = { 0.0f, 0.0f, 0.0f };
+				unsigned char const *c = node >= 0 && node < node_count ? h2_cache_at(cache, nodes + 0x60 * node, 0x60) : NULL;
+
+				if (c)
+				{
+					float m[12];
+
+					memcpy(m, c + 0x2C, 48);
+					if (fabsf(m[0] - 1.0f) > 0.001f || fabsf(m[4] - 1.0f) > 0.001f || fabsf(m[8] - 1.0f) > 0.001f)
+					{
+						left_out++;
+						continue;
+					}
+					for (k = 0; k < 3; k++)
+						offset[k] = -m[9 + k];
+				}
+				for (k = 0; k < 3; k++)
+					offsets[count][k] = offset[k] - object->center[k];
+				h2_bsps[count++] = bsp;
+			}
+		}
+		bsps = region_block(r, out_nodes + 0x34, count, 0x60);
+		if (r->b.failed)
+			return FALSE;
+		for (i = 0; i < count; i++)
+		{
+			if (!collision_convert(build, r, bsps + 0x60 * i, h2_bsps[i] + 4, 0))
+				return FALSE;
+			if (offsets[i][0] != 0.0f || offsets[i][1] != 0.0f || offsets[i][2] != 0.0f)
+				collision_translate(r, bsps + 0x60 * i, offsets[i]);
+		}
+		kept = count;
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: collision of %s: %ld BSPs, %ld left out (their nodes turned)\n", object->name, kept, left_out);
+	return !r->b.failed;
+}
+
 struct surface_ref
 {
 	long surface;
@@ -2037,6 +2493,7 @@ struct tag_ids
 	unsigned long lightmap_bitmap;
 	unsigned long first_shader;
 	unsigned long sky;
+	unsigned long fog;          /* (the water's planar fog tag, 0xFFFFFFFF none) */
 };
 
 /* the structure BSP laid out in r (linked where it loads): its header
@@ -2098,6 +2555,194 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	field = region_block(r, root + 0xB0, 1, 0x60);
 	if (r->b.failed || !collision_convert(build, r, field, h2_cache_read32(cache, build->sbsp + H2_SBSP_COLLISION_BSP + 4), NONE))
 		return build_fail(build, "its collision BSP is damaged"), FALSE;
+	/* the pathfinding surfaces (a byte each collision surface: bit 6
+	walkable - the AI's and the bots' searches, bots_routes.c's lanes):
+	a surface facing up (its plane, flipped by the index's top bit, within
+	about 46 degrees of up) that is not invisible */
+	if (!getenv("HALO_H2_NO_PATHFINDING"))
+	{
+		long surface_count = (long)read32(region_at(r, field + 12 * 5));
+		long plane_count = (long)read32(region_at(r, field + 12 * 1));
+		unsigned long surfaces = surface_count ? read32(region_at(r, field + 12 * 5 + 4)) - r->link : 0;
+		unsigned long planes = plane_count ? read32(region_at(r, field + 12 * 1 + 4)) - r->link : 0;
+		unsigned long collision_field = field, flags = region_block(r, root + 0x1E4, surface_count, 1);
+		long walkable = 0, risers = 0;
+		long edge_count = (long)read32(region_at(r, field + 12 * 6)), vertex_count = (long)read32(region_at(r, field + 12 * 7));
+		unsigned long edges = edge_count ? read32(region_at(r, field + 12 * 6 + 4)) - r->link : 0;
+		unsigned long vertices = vertex_count ? read32(region_at(r, field + 12 * 7 + 4)) - r->link : 0;
+
+		if (r->b.failed)
+			return build_fail(build, "out of memory"), FALSE;
+		for (i = 0; i < surface_count; i++)
+		{
+			unsigned char const *surface = region_at(r, surfaces + 12 * i);
+			unsigned long designator = read32(surface);
+			long plane = (long)(designator & 0x7FFFFFFFUL);
+			float up;
+
+			if (plane >= plane_count || (surface[8] & 2))
+				continue;
+			up = readf(region_at(r, planes + 16 * plane + 8));
+			if (designator & 0x80000000UL)
+				up = -up;
+			/* (a step's riser - steep, a short way from bottom to top -
+			walkable too: the treads either side joined, as Halo 2's bipeds
+			step up them) */
+			if (up <= 0.7f && up > -0.2f && edge_count > 0)
+			{
+				unsigned long first = read32(surface + 4), edge = first;
+				float low = 1e30f, high = -1e30f;
+				int corners = 0;
+
+				do
+				{
+					unsigned char const *e;
+					int right;
+					unsigned long vertex;
+
+					if (edge >= (unsigned long)edge_count)
+					{
+						corners = 0;
+						break;
+					}
+					e = region_at(r, edges + 24 * edge);
+					right = read32(e + 20) == (unsigned long)i;
+					vertex = read32(e + 4 * right);
+					if (vertex >= (unsigned long)vertex_count)
+					{
+						corners = 0;
+						break;
+					}
+					{
+						float z = readf(region_at(r, vertices + 16 * vertex + 8));
+
+						low = z < low ? z : low;
+						high = z > high ? z : high;
+					}
+					edge = read32(e + 8 + 4 * right);
+				} while (edge != first && ++corners < 16);
+				if (corners >= 2 && high - low <= 0.35f)
+					up = 1.0f, risers++;
+			}
+			if (up > 0.7f)
+			{
+				region_at(r, flags)[i] = 1 << 6;
+				walkable++;
+			}
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: pathfinding: %ld of %ld surfaces walkable (%ld steps' risers)\n", walkable, surface_count, risers);
+		/* (debug) the walkable surfaces' pieces (joined across shared edges):
+		the largest, and the piece of the walkable surface nearest each
+		point of HALO_H2_PATH_POINTS "x y z x y z ..." */
+		if (getenv("HALO_H2_PATH_DEBUG") && surface_count > 0)
+		{
+			long *parent = malloc(sizeof(long) * (size_t)surface_count), *size = calloc((size_t)surface_count, sizeof(long));
+			float *middle = calloc((size_t)surface_count * 3, sizeof(float));
+			unsigned char const *walk = region_at(r, flags);
+
+			if (parent && size && middle)
+			{
+				long e2, a, b, best[5] = { -1, -1, -1, -1, -1 };
+				char const *points = getenv("HALO_H2_PATH_POINTS");
+
+				for (a = 0; a < surface_count; a++)
+					parent[a] = a;
+#define PATH_ROOT(x) do { while (parent[x] != x) x = parent[x] = parent[parent[x]]; } while (0)
+				for (e2 = 0; e2 < edge_count; e2++)
+				{
+					unsigned char const *e = region_at(r, edges + 24 * e2);
+					unsigned long sa = read32(e + 16), sb = read32(e + 20);
+					int k2;
+
+					for (k2 = 0; k2 < 2; k2++)
+					{
+						unsigned long sv = k2 ? sb : sa, vertex = read32(e + 4 * k2);
+
+						if (sv < (unsigned long)surface_count && vertex < (unsigned long)vertex_count)
+						{
+							middle[3 * sv] += readf(region_at(r, vertices + 16 * vertex));
+							middle[3 * sv + 1] += readf(region_at(r, vertices + 16 * vertex + 4));
+							middle[3 * sv + 2] += readf(region_at(r, vertices + 16 * vertex + 8));
+							size[sv]++;
+						}
+					}
+					if (sa >= (unsigned long)surface_count || sb >= (unsigned long)surface_count || !walk[sa] || !walk[sb])
+						continue;
+					a = (long)sa;
+					b = (long)sb;
+					PATH_ROOT(a);
+					PATH_ROOT(b);
+					if (a != b)
+						parent[a] = b;
+				}
+				for (a = 0; a < surface_count; a++)
+				{
+					if (size[a])
+						middle[3 * a] /= size[a], middle[3 * a + 1] /= size[a], middle[3 * a + 2] /= size[a];
+					size[a] = 0;
+				}
+				for (a = 0; a < surface_count; a++)
+				{
+					if (walk[a])
+					{
+						b = a;
+						PATH_ROOT(b);
+						size[b]++;
+					}
+				}
+				for (a = 0; a < surface_count; a++)
+				{
+					int k2, j2;
+
+					for (k2 = 0; k2 < 5 && best[k2] >= 0 && size[best[k2]] >= size[a]; k2++)
+						;
+					if (k2 < 5 && size[a] > 0)
+					{
+						for (j2 = 4; j2 > k2; j2--)
+							best[j2] = best[j2 - 1];
+						best[k2] = a;
+					}
+				}
+				for (a = 0; a < 5 && best[a] >= 0; a++)
+					fprintf(stderr, "h2 level: path piece %ld: %ld surfaces (one at %.1f %.1f %.1f)\n", best[a], size[best[a]],
+						middle[3 * best[a]], middle[3 * best[a] + 1], middle[3 * best[a] + 2]);
+				while (points && *points)
+				{
+					float p[3], nearest = 1e30f;
+					long found = -1;
+					int used = 0;
+
+					if (sscanf(points, "%f %f %f%n", &p[0], &p[1], &p[2], &used) != 3)
+						break;
+					points += used;
+					for (a = 0; a < surface_count; a++)
+					{
+						float d;
+
+						if (!walk[a])
+							continue;
+						d = (middle[3 * a] - p[0]) * (middle[3 * a] - p[0]) + (middle[3 * a + 1] - p[1]) * (middle[3 * a + 1] - p[1]) +
+							4.0f * (middle[3 * a + 2] - p[2]) * (middle[3 * a + 2] - p[2]);
+						if (d < nearest)
+							nearest = d, found = a;
+					}
+					if (found >= 0)
+					{
+						b = found;
+						PATH_ROOT(b);
+						fprintf(stderr, "h2 level: path point %.1f %.1f %.1f: surface %ld, piece %ld (%ld surfaces)\n", p[0], p[1], p[2],
+							found, b, size[b]);
+					}
+				}
+#undef PATH_ROOT
+			}
+			free(parent);
+			free(size);
+			free(middle);
+		}
+		field = collision_field;
+	}
 	{
 		long node_count = (long)read32(region_at(r, field));
 
@@ -2177,6 +2822,10 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				writef(o + 0x5C, 1.0f);
 				writef(o + 0x74, 0.5f); writef(o + 0x78, 1.0f); writef(o + 0x7C, 1.0f); writef(o + 0x80, 1.0f);
 				writef(o + 0x8C, -1.0f);
+				/* (under the water's fog plane: fogged by it - flags bit 1) */
+				if (ids->fog != 0xFFFFFFFFUL && build->shaders[m->shader].group != 'swat' && m->lowest < build->water_height &&
+					getenv("HALO_H2_FOG_MATERIALS"))
+					write16(o + 0x12, 2);
 				/* (water: its plane, which this engine's water reflects about -
 				coplanar, flags bit 0: the sea is flat, up, at its centroid) */
 				if (build->shaders[m->shader].group == 'swat')
@@ -2265,7 +2914,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		unsigned long subclusters;
 
 		write16(o + 0, (h2 && ((signed char)h2[0x6C] >= 0 || (signed char)h2[0x6E] >= 0) && ids->sky != 0xFFFFFFFFUL) ? 0 : -1);
-		write16(o + 2, -1);
+		/* (under the water's fog plane: geometry below it fogged as seen
+		from here - the plane's index with the top bit) */
+		write16(o + 2, ids->fog != 0xFFFFFFFFUL ? (short)0x8000 : -1);
 		write16(o + 4, -1);
 		write16(o + 6, -1);
 		write16(o + 8, -1);
@@ -2369,6 +3020,30 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			}
 		}
 	}
+	/* the water's planar fog: a plane at its height (up), its region, the
+	palette's fog (Halo 2's underwater fog: what is under the sea fades
+	to its colour with depth) */
+	if (ids->fog != 0xFFFFFFFFUL)
+	{
+		unsigned long planes = region_block(r, root + 0x178, 1, 0x20);
+		unsigned long regions = region_block(r, root + 0x184, 1, 0x28);
+		unsigned long palette = region_block(r, root + 0x190, 1, 0x88);
+
+		if (!r->b.failed)
+		{
+			unsigned char *o = region_at(r, planes);
+
+			write16(o, 0);
+			write16(o + 2, -1);
+			writef(o + 4, 0.0f); writef(o + 8, 0.0f); writef(o + 12, 1.0f);
+			writef(o + 16, build->water_height);
+			o = region_at(r, regions);
+			write16(o + 0x24, 0);
+			write16(o + 0x26, -1);
+			memcpy(region_at(r, palette), "water", 6);
+			region_reference(r, palette + 0x20, 'fog ', ids->fog);
+		}
+	}
 	/* (the sound data the engine wants: one byte a pair of clusters) */
 	{
 		unsigned long size = (unsigned long)build->cluster_count * (build->cluster_count - 1) / 2 + 4;
@@ -2427,7 +3102,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 /* ---------- private code: the other tags */
 
 /* an environment shader of the base map bitmap_id (bitmap_id none: grey) */
-H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned long bitmap_id)
+H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, unsigned long detail_id,
+	float detail_scale, unsigned long detail2_id, float detail2_scale, unsigned long bump_id, float bump_scale,
+	unsigned long cube_id, float const (*cube_tint)[3], unsigned long illum_id, float const *illum_color)
 {
 	unsigned char *o = region_at(r, root);
 	static unsigned long const one_offsets[] = {
@@ -2442,10 +3119,10 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 	write16(o + 0x2A, 0);           /* normal */
 	region_reference(r, root + 0x30, 'lens', 0xFFFFFFFFUL);
 	region_reference(r, root + 0x88, 'bitm', bitmap_id);
-	region_reference(r, root + 0xB8, 'bitm', 0xFFFFFFFFUL);
-	region_reference(r, root + 0xCC, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0xB8, 'bitm', detail_id);
+	region_reference(r, root + 0xCC, 'bitm', detail2_id);
 	region_reference(r, root + 0xFC, 'bitm', 0xFFFFFFFFUL);
-	region_reference(r, root + 0x128, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x128, 'bitm', bump_id);
 	region_reference(r, root + 0x254, 'bitm', 0xFFFFFFFFUL);
 	region_reference(r, root + 0x324, 'bitm', 0xFFFFFFFFUL);
 	o = region_at(r, root);
@@ -2454,6 +3131,56 @@ H2_ALIGN static void shader_write(struct region *r, unsigned long root, unsigned
 	writef(o + 0x10C, 1.0f); writef(o + 0x110, 1.0f); writef(o + 0x114, 1.0f);
 	writef(o + 0x2A8, 0.447f); writef(o + 0x2AC, 0.455f); writef(o + 0x2B0, 0.553f);
 	writef(o + 0x2B4, 0.243f); writef(o + 0x2B8, 0.294f); writef(o + 0x2BC, 0.302f);
+	/* (Halo 2's details: biased multiply (0), their scales; the bump map's) */
+	o = region_at(r, root);
+	write16(o + 0xB0, 0);
+	if (detail_id != 0xFFFFFFFFUL)
+		writef(o + 0xB4, detail_scale);
+	if (detail2_id != 0xFFFFFFFFUL)
+		writef(o + 0xC8, detail2_scale);
+	if (bump_id != 0xFFFFFFFFUL)
+		writef(o + 0x124, bump_scale);
+	/* (Halo 2's environment map: this engine's reflection - a flat cube map
+	(type 1), its perpendicular and parallel tints Halo 2's two, its
+	brightness the parallel tint's) */
+	if (cube_id != 0xFFFFFFFFUL)
+	{
+		int c;
+		float parallel = 0.0f;
+
+		region_reference(r, root + 0x324, 'bitm', cube_id);
+		o = region_at(r, root);
+		write16(o + 0x2D2, 1);
+		writef(o + 0x2D4, 1.0f);
+		for (c = 0; c < 3; c++)
+		{
+			writef(o + 0x2A8 + 4 * c, cube_tint[1][c]);
+			writef(o + 0x2B4 + 4 * c, cube_tint[0][c]);
+			parallel += cube_tint[0][c] / 3.0f;
+		}
+		writef(o + 0x290, 1.0f);
+		writef(o + 0x2F4, 0.25f * parallel);
+		writef(o + 0x2F8, 0.5f * parallel);
+	}
+	/* (Halo 2's glow map: this engine's self-illumination map, its colour
+	the three channels' on and off colours shared) */
+	if (illum_id != 0xFFFFFFFFUL)
+	{
+		int c;
+
+		region_reference(r, root + 0x254, 'bitm', illum_id);
+		o = region_at(r, root);
+		writef(o + 0x250, 1.0f);
+		for (c = 0; c < 3; c++)
+		{
+			writef(o + 0x19C + 4 * c, illum_color[c] * 0.5f);
+			writef(o + 0x1A8 + 4 * c, illum_color[c] * 0.5f);
+			writef(o + 0x1D8 + 4 * c, illum_color[c] * 0.25f);
+			writef(o + 0x1E4 + 4 * c, illum_color[c] * 0.25f);
+			writef(o + 0x214 + 4 * c, illum_color[c] * 0.25f);
+			writef(o + 0x220 + 4 * c, illum_color[c] * 0.25f);
+		}
+	}
 }
 
 /* a transparent shader (shader_transparent_chicago) of one map, blended
@@ -2467,8 +3194,11 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 {
 	unsigned long ripples;
 	unsigned char *o;
-	static float const angles[4] = { 0.0f, 2.0944f, 1.5708f, -1.5708f };
-	static float const speeds[4] = { 0.03f, 0.02f, 0.05f, 0.025f };
+	/* (Halo 2's water_static: its bump map scrolled 0.2 along x and 0.5
+	along y (the H2EK tag's bump_map animations), tiled about 17 times: two
+	layers each way, the second half the speed against it) */
+	static float const angles[4] = { 0.0f, 1.5708f, 3.1416f, -1.5708f };
+	static float const speeds[4] = { 0.02f, 0.05f, 0.01f, 0.025f };
 	static float const offsets[4][2] = { { 0.0f, 0.0f }, { 0.0f, 0.5f }, { 0.5f, 0.0f }, { 0.25f, 0.25f } };
 	int k;
 
@@ -2481,13 +3211,22 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
 	o = region_at(r, root);
 	/* (looking down: dim, the sea's blue-green; along it: bright, white) */
-	writef(o + 0x6C, getenv("HALO_H2_WATER_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_WATER_PERPENDICULAR")) : 0.55f);
-	writef(o + 0x70, 0.30f); writef(o + 0x74, 0.51f); writef(o + 0x78, 0.49f);
-	writef(o + 0x7C, getenv("HALO_H2_WATER_PARALLEL") ? (float)atof(getenv("HALO_H2_WATER_PARALLEL")) : 1.0f);
-	writef(o + 0x80, 1.0f); writef(o + 0x84, 1.0f); writef(o + 0x88, 1.0f);
+	/* (Halo 2's fresnel map: no reflection looking straight down, three
+	quarters and more along the water; its reflection untinted) */
+	writef(o + 0x6C, getenv("HALO_H2_WATER_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_WATER_PERPENDICULAR")) : 0.08f);
+	writef(o + 0x70, 0.80f); writef(o + 0x74, 0.82f); writef(o + 0x78, 0.80f);
+	writef(o + 0x7C, getenv("HALO_H2_WATER_PARALLEL") ? (float)atof(getenv("HALO_H2_WATER_PARALLEL")) : 0.85f);
+	{
+		float strength = getenv("HALO_H2_WATER_REFLECTION") ? (float)atof(getenv("HALO_H2_WATER_REFLECTION")) : 0.5f;
+
+		/* (along the water the sky's reflection near whole, looking down
+		faint) */
+		writef(o + 0x80, 0.55f); writef(o + 0x84, 0.55f); writef(o + 0x88, 0.54f);
+		writef(o + 0x70, 0.80f * strength); writef(o + 0x74, 0.82f * strength); writef(o + 0x78, 0.80f * strength);
+	}
 	writef(o + 0xBC, 4.712389f);   /* ripple animation angle */
 	writef(o + 0xC0, 0.03f);       /* its velocity */
-	writef(o + 0xC4, getenv("HALO_H2_WATER_RIPPLE_SCALE") ? (float)atof(getenv("HALO_H2_WATER_RIPPLE_SCALE")) : 16.0f);
+	writef(o + 0xC4, getenv("HALO_H2_WATER_RIPPLE_SCALE") ? (float)atof(getenv("HALO_H2_WATER_RIPPLE_SCALE")) : 48.0f);
 	write16(o + 0xD8, 4);          /* ripple mipmap levels */
 	writef(o + 0xDC, 0.9f);
 	writef(o + 0xE0, 0.6f);
@@ -2497,7 +3236,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	for (k = 0; k < 4; k++)
 	{
 		o = region_at(r, ripples + 0x4C * k);
-		writef(o + 0x04, 0.3f);
+		writef(o + 0x04, getenv("HALO_H2_WATER_RIPPLE_CONTRIBUTION") ? (float)atof(getenv("HALO_H2_WATER_RIPPLE_CONTRIBUTION")) : 0.15f);
 		writef(o + 0x28, angles[k]);
 		writef(o + 0x2C, speeds[k]);
 		writef(o + 0x30, offsets[k][0]);
@@ -3182,6 +3921,9 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	o->group = machine ? 'mach' : 'scen';
 	o->model = model;
 	snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	/* (its collision: the model's (hlmt) collision model at 8) */
+	o->render_model = h2_cache_reference(cache, model_tag.address);
+	o->collision = getenv("HALO_H2_NO_OBJECT_COLLISION") ? NONE : h2_cache_reference(cache, model_tag.address + 8);
 	if (machine && read16((unsigned char const *)h2_cache_at(cache, t.address + 0x11C, 2)) == 2)
 	{
 		struct model_made const *m = &build->models[model];
@@ -3263,6 +4005,19 @@ H2_ALIGN static void objects_gather(struct build *build)
 
 			if (entry < 0 || entry >= palette_count)
 				continue;
+			/* (debug) HALO_H2_SKIP_OBJECTS "name,name": those left out */
+			if (getenv("HALO_H2_SKIP_OBJECTS"))
+			{
+				long skip_tag = h2_cache_reference(cache, palette + 0x28 * entry);
+				char const *skip_name = skip_tag != NONE ? tag_short_name(h2_cache_tag_name(cache, skip_tag)) : "";
+				char list[256], *word;
+
+				snprintf(list, sizeof(list), "%s", getenv("HALO_H2_SKIP_OBJECTS"));
+				for (word = strtok(list, ","); word && strcmp(word, skip_name); word = strtok(NULL, ","))
+					;
+				if (word)
+					continue;
+			}
 			object = object_for(build, h2_cache_reference(cache, palette + 0x28 * entry), kinds[k].machine);
 			if (object == NONE)
 				continue;
@@ -3323,25 +4078,46 @@ H2_ALIGN static void plane_add(struct build *build, short cluster, float x0, flo
 	long saved_count = build->material_count;
 	float up[3] = { 0.0f, 0.0f, 1.0f }, x_axis[3] = { 1.0f, 0.0f, 0.0f }, y_axis[3] = { 0.0f, 1.0f, 0.0f };
 	long u, v, n = 0;
+	/* (its rows and columns: fine over the level (a grid'th of it each),
+	four wide steps out to the edges - this engine's water works out its
+	fresnel at the vertices) */
+	float xs[256], ys[256];
+	long columns = 0, rows = 0, k;
+	unsigned char const *b = h2_cache_at(build->cache, build->sbsp + 0x34, 24);
+	float bounds[6];
+
+	if (b)
+		memcpy(bounds, b, sizeof(bounds));
+	else
+		bounds[0] = x0, bounds[1] = x1, bounds[2] = y0, bounds[3] = y1;
+	for (k = 0; k < 4; k++)
+		xs[columns++] = x0 + (bounds[0] - 20.0f - x0) * k / 4, ys[rows++] = y0 + (bounds[2] - 20.0f - y0) * k / 4;
+	for (k = 0; k <= grid; k++)
+	{
+		xs[columns++] = bounds[0] - 20.0f + (bounds[1] - bounds[0] + 40.0f) * k / grid;
+		ys[rows++] = bounds[2] - 20.0f + (bounds[3] - bounds[2] + 40.0f) * k / grid;
+	}
+	for (k = 1; k <= 4; k++)
+		xs[columns++] = bounds[1] + 20.0f + (x1 - bounds[1] - 20.0f) * k / 4, ys[rows++] = bounds[3] + 20.0f + (y1 - bounds[3] - 20.0f) * k / 4;
 
 	memset(&s, 0, sizeof(s));
-	s.vertex_count = (grid + 1) * (grid + 1);
+	s.vertex_count = columns * rows;
 	s.positions = malloc(s.vertex_count * 12);
 	s.coordinates = malloc(s.vertex_count * 8);
 	s.packed = malloc(s.vertex_count * 12);
-	s.index_count = grid * grid * 6;
+	s.index_count = (columns - 1) * (rows - 1) * 6;
 	s.indices = malloc(s.index_count * 2);
 	if (!s.positions || !s.coordinates || !s.packed || !s.indices)
 	{
 		section_free(&s);
 		return;
 	}
-	for (v = 0; v <= grid; v++)
+	for (v = 0; v < rows; v++)
 	{
-		for (u = 0; u <= grid; u++, n++)
+		for (u = 0; u < columns; u++, n++)
 		{
-			s.positions[3 * n] = x0 + (x1 - x0) * u / grid;
-			s.positions[3 * n + 1] = y0 + (y1 - y0) * v / grid;
+			s.positions[3 * n] = xs[u];
+			s.positions[3 * n + 1] = ys[v];
 			s.positions[3 * n + 2] = height;
 			s.coordinates[2 * n] = s.positions[3 * n] / unit;
 			s.coordinates[2 * n + 1] = s.positions[3 * n + 1] / unit;
@@ -3351,12 +4127,12 @@ H2_ALIGN static void plane_add(struct build *build, short cluster, float x0, flo
 		}
 	}
 	n = 0;
-	for (v = 0; v < grid; v++)
+	for (v = 0; v + 1 < rows; v++)
 	{
-		for (u = 0; u < grid; u++)
+		for (u = 0; u + 1 < columns; u++)
 		{
-			unsigned short a = (unsigned short)(v * (grid + 1) + u), b = (unsigned short)(a + 1);
-			unsigned short c = (unsigned short)(a + grid + 1), d = (unsigned short)(c + 1);
+			unsigned short a = (unsigned short)(v * columns + u), b = (unsigned short)(a + 1);
+			unsigned short c = (unsigned short)(a + columns), d = (unsigned short)(c + 1);
 
 			s.indices[n++] = a; s.indices[n++] = b; s.indices[n++] = d;
 			s.indices[n++] = a; s.indices[n++] = d; s.indices[n++] = c;
@@ -3386,19 +4162,39 @@ H2_ALIGN static void plane_add(struct build *build, short cluster, float x0, flo
 NONE */
 H2_ALIGN static short sea_floor_shader(struct build *build)
 {
-	static char const *const names[] = { "beach_deep", "deep", "seabed", "sea_floor", "ground_beach" };
-	int k;
-	long i;
+	/* (the deep water's floor: one colour, the deep sand seen through the
+	water and its fog - Halo 2's underwater fog's colour) - a made 8x8
+	map, an environment shader of it */
+	struct shader *s;
+	unsigned char *pixels;
+	long bitmap, k;
+	float colour[3];
 
-	for (k = 0; k < (int)(sizeof(names) / sizeof(names[0])); k++)
+	if (build->shader_count >= MAXIMUM_SHADERS || !(pixels = malloc(8 * 8 * 4)))
+		return NONE;
+	for (k = 0; k < 3; k++)
+		colour[k] = 0.35f * build->water_fog_color[k] + 0.65f * (k == 0 ? 0.56f : k == 1 ? 0.51f : 0.40f);
+	if (getenv("HALO_H2_SEA_FLOOR_RGB"))
+		sscanf(getenv("HALO_H2_SEA_FLOOR_RGB"), "%f %f %f", &colour[0], &colour[1], &colour[2]);
+	for (k = 0; k < 64; k++)
 	{
-		for (i = 0; i < build->shader_count; i++)
-		{
-			if (build->shaders[i].group == 'senv' && build->shaders[i].rendered && strstr(build->shaders[i].path, names[k]))
-				return (short)i;
-		}
+		pixels[4 * k + 0] = (unsigned char)(colour[2] * 255.0f);
+		pixels[4 * k + 1] = (unsigned char)(colour[1] * 255.0f);
+		pixels[4 * k + 2] = (unsigned char)(colour[0] * 255.0f);
+		pixels[4 * k + 3] = 255;
 	}
-	return NONE;
+	bitmap = bitmap_made(build, "h2\\bitmaps\\sea floor", 8, 8, 11, 0, 0, pixels, 8 * 8 * 4);
+	if (bitmap == NONE)
+		return NONE;
+	s = &build->shaders[build->shader_count];
+	memset(s, 0, sizeof(*s));
+	s->h2_tag = NONE;
+	s->bitmap = bitmap;
+	s->alpha_bitmap = s->ripple_bitmap = s->reflection_bitmap = NONE;
+	s->group = 'senv';
+	s->rendered = TRUE;
+	snprintf(s->path, sizeof(s->path), "h2\\shaders\\sea floor");
+	return (short)build->shader_count++;
 }
 
 H2_ALIGN static void water_add(struct build *build, short cluster, float const *bounds)
@@ -3414,7 +4210,7 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 		/* (its own geometry is a grid about the camera, drawn where the
 		camera is: here a plane at its height (0x84), over the level and
 		300 further each way, 24 by 24 quads) */
-		enum { GRID = 32 };
+		enum { GRID = 16 };   /* (this engine draws 4096 level surfaces a frame at most: the sea's few) */
 		long grid = getenv("HALO_H2_WATER_GRID") ? atol(getenv("HALO_H2_WATER_GRID")) : GRID;
 		struct section s;
 		struct section_part part;
@@ -3434,8 +4230,28 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 		memcpy(&height, height_at, 4);
 		if (!(height > -1000.0f && height < 1000.0f))
 			continue;
-		/* (a little over the shore's fade, which is at it) */
-		height += 0.03f;
+		if (!build->has_water)
+		{
+			long t;
+
+			build->has_water = TRUE;
+			build->water_height = height;
+			/* (its fog: the map's underwater planar fog's colour, at 0x24) */
+			build->water_fog_color[0] = 0.278f, build->water_fog_color[1] = 0.357f, build->water_fog_color[2] = 0.388f;
+			for (t = 0; t < h2_cache_tag_count(cache); t++)
+			{
+				struct h2_cache_tag fog;
+				unsigned char const *c;
+
+				if (h2_cache_tag_get(cache, t, &fog) && fog.group_tag == 'fog ' && fog.address &&
+					strstr(h2_cache_tag_name(cache, t), "underwater") && (c = h2_cache_at(cache, fog.address + 0x24, 12)) != NULL)
+				{
+					memcpy(build->water_fog_color, c, 12);
+					break;
+				}
+			}
+		}
+		/* (at its height: the shore's foam bands, a little above, drawn over it) */
 		if (getenv("HALO_H2_WATER_HEIGHT"))
 			height = (float)atof(getenv("HALO_H2_WATER_HEIGHT"));
 		if (getenv("HALO_H2_DEBUG"))
@@ -3447,8 +4263,9 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 			plane_add(build, cluster, x0, x1, y0, y1, height, shader, unit, grid);
 			/* (under this engine's water, which shows what is under it: a sea
 			floor everywhere, so the open sea is not black below) */
-			if (build->water_ce && floor_shader != NONE && getenv("HALO_H2_SEA_FLOOR"))
-				plane_add(build, cluster, x0, x1, y0, y1, height - 7.0f, floor_shader, 8.0f, grid);
+			if (build->water_ce && floor_shader != NONE && !getenv("HALO_H2_NO_SEA_FLOOR"))
+				plane_add(build, cluster, x0, x1, y0, y1, height - (getenv("HALO_H2_SEA_FLOOR_DEPTH") ?
+					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f), floor_shader, 8.0f, 1);
 		}
 	}
 }
@@ -4082,7 +4899,8 @@ static unsigned long heap_in_use(void)
 }
 #endif
 static unsigned long heap_base, heap_peak;
-#define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; } while (0)
+#define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; \
+	if (getenv("HALO_H2_DEBUG")) fprintf(stderr, "h2 level: heap at line %d: %lu KB\n", __LINE__, (in_use_ - heap_base) / 1024); } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
 {
@@ -4135,9 +4953,10 @@ H2_ALIGN boolean h2_level_build(
 	animation graphs) */
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
+	long object_collision_first, object_collision_count = 0, object_collision[100];
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	long h2w_first;
-	long netgame_count = 0;
+	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	boolean multiplayer = FALSE;
 	short *shader_soso = NULL, *soso_shader = NULL, *object_graph = NULL;
@@ -4177,6 +4996,11 @@ H2_ALIGN boolean h2_level_build(
 	}
 	objects_gather(build);
 	h2_weapons_gather(build);
+	HEAP_SAMPLE();
+	/* (what was gathered is copied out: the map's inflated chunks dropped
+	before the kit and the file are made - the build's peak) */
+	if (!getenv("HALO_H2_NO_TRIM"))
+		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
 
 	/* the player's things */
@@ -4251,12 +5075,70 @@ H2_ALIGN boolean h2_level_build(
 			build_fail(build, "a bitmap's pixels cannot be read");
 			goto done;
 		}
-		if (h2_cache_is_mcc(build->cache))
+		if (h2_cache_is_mcc(build->cache) && b->type == 2)
+		{
+			/* (an MCC cube: its levels largest first, each level the six
+			faces; this engine's: each face its levels, 128 bytes aligned) */
+			unsigned long level_bytes[16], face_bytes = 0, at, k;
+			long levels = 0, f, l;
+			unsigned long lw = b->width, lh = b->height;
+			unsigned char *out;
+			boolean dxt = b->format >= 14 && b->format <= 16;
+
+			at = 0;
+			while (levels < 16)
+			{
+				unsigned long bytes = b->format == 14 ? ((lw + 3) / 4) * ((lh + 3) / 4) * 8 :
+					dxt ? ((lw + 3) / 4) * ((lh + 3) / 4) * 16 : lw * lh * 4;
+
+				if (at + 6 * bytes > got)
+					break;
+				level_bytes[levels++] = bytes;
+				at += 6 * bytes;
+				face_bytes += bytes;
+				if (lw <= (dxt ? 4UL : 1UL) && lh <= (dxt ? 4UL : 1UL))
+					break;
+				lw = lw > 1 ? lw / 2 : 1;
+				lh = lh > 1 ? lh / 2 : 1;
+			}
+			face_bytes = (face_bytes + 0x7F) & ~0x7FUL;
+			out = levels ? calloc(6, face_bytes) : NULL;
+			if (out)
+			{
+				for (f = 0; f < 6; f++)
+				{
+					unsigned long from = 0, to = (unsigned long)f * face_bytes;
+
+					for (l = 0; l < levels; l++)
+					{
+						unsigned long src = from + (unsigned long)f * level_bytes[l];
+
+						if (dxt)
+							memcpy(out + to, p + src, level_bytes[l]);
+						else
+						{
+							unsigned long w2 = b->width >> l ? b->width >> l : 1, h2 = b->height >> l ? b->height >> l : 1;
+
+							swizzle_into(out + to, p + src, w2, h2, 4);
+						}
+						to += level_bytes[l];
+						from += 6 * level_bytes[l];
+					}
+				}
+				free(p);
+				p = out;
+				got = 6 * face_bytes;
+				b->mipmaps = (unsigned short)(levels - 1);
+				b->ce_flags = dxt ? 0x83 : 0x89;
+			}
+			(void)k;
+		}
+		else if (h2_cache_is_mcc(build->cache))
 		{
 			/* (MCC: its mips from the first that fits 512 a side (the entry
 			holds them largest first) - linear: the uncompressed ones swizzled
 			level by level as this engine's Xbox textures are) */
-			boolean single = FALSE;   /* (only one level made: halved or converted) */
+			boolean single = getenv("HALO_H2_NO_MIPS") != NULL;   /* (only one level made: halved or converted) */
 
 			{
 				char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
@@ -4367,6 +5249,78 @@ H2_ALIGN boolean h2_level_build(
 					got = w * h * bpp;
 				}
 			}
+			else if (!single && b->usage == 5 && b->format == 11)
+			{
+				/* (a bump map, a normal map in 32 bits: this engine's own
+				format for one, P8 bump - each texel the nearest of the
+				engine's vector palette (bitmaps.c), a byte - every level,
+				swizzled each) */
+				extern unsigned long global_vector_palette[];
+				static unsigned char lookup[32][32][32];
+				static boolean lookup_made;
+				unsigned long lw = b->width, lh = b->height, at = 0, out_at = 0, n;
+				long levels = 0;
+				unsigned char *out = malloc(got / 4 + 16), *linear = malloc((unsigned long)b->width * b->height);
+
+				if (!lookup_made)
+				{
+					int r, g, bl;
+
+					for (r = 0; r < 32; r++)
+						for (g = 0; g < 32; g++)
+							for (bl = 0; bl < 32; bl++)
+							{
+								long best = 0, k2;
+								unsigned long best_distance = 0xFFFFFFFFUL;
+
+								for (k2 = 0; k2 < 256; k2++)
+								{
+									long dr = (long)((global_vector_palette[k2] >> 16) & 255) - (r * 8 + 4);
+									long dg = (long)((global_vector_palette[k2] >> 8) & 255) - (g * 8 + 4);
+									long db = (long)(global_vector_palette[k2] & 255) - (bl * 8 + 4);
+									unsigned long distance = (unsigned long)(dr * dr + dg * dg + db * db);
+
+									if (distance < best_distance)
+										best_distance = distance, best = k2;
+								}
+								lookup[r][g][bl] = (unsigned char)best;
+							}
+					lookup_made = TRUE;
+				}
+				while (out && linear && at + lw * lh * 4 <= got && !((lw & (lw - 1)) || (lh & (lh - 1))))
+				{
+					unsigned long m = lw < lh ? lw : lh, x, y;
+
+					for (n = 0; n < lw * lh; n++)
+					{
+						unsigned char const *t = p + at + 4 * n;   /* B G R A */
+
+						linear[n] = lookup[t[2] >> 3][t[1] >> 3][t[0] >> 3];
+					}
+					for (y = 0; y < lh; y++)
+						for (x = 0; x < lw; x++)
+							out[out_at + (x / m + (y / m) * (lw / m)) * m * m + morton(x % m, y % m)] = linear[y * lw + x];
+					at += lw * lh * 4;
+					out_at += lw * lh;
+					levels++;
+					if (lw == 1 && lh == 1)
+						break;
+					lw = lw > 1 ? lw / 2 : 1;
+					lh = lh > 1 ? lh / 2 : 1;
+				}
+				free(linear);
+				if (levels > 0)
+				{
+					free(p);
+					p = out;
+					got = out_at;
+					b->format = 17;
+					b->mipmaps = (unsigned short)(levels - 1);
+					b->ce_flags = 0x8D;
+				}
+				else
+					free(out);
+			}
 			else if (!single)
 			{
 				/* (the mip chain the entry has: each level's size, the levels
@@ -4417,6 +5371,83 @@ H2_ALIGN boolean h2_level_build(
 				}
 				else
 					free(out);
+			}
+		}
+		/* (a detail map: this engine doubles a detail (biased multiply), Halo
+		2's average a half - its colours scaled so they average a half: each
+		DXT block's two colour ends; 32-bit texels each) */
+		if (b->neutral && !getenv("HALO_H2_DETAIL_AS_IS"))
+		{
+			unsigned long k, stride = b->format == 14 ? 8 : (b->format == 15 || b->format == 16) ? 16 : 0, colour = stride == 16 ? 8 : 0;
+			double sum = 0.0;
+			unsigned long samples = 0;
+
+			if (stride)
+			{
+				for (k = 0; k + stride <= got; k += stride)
+				{
+					int e;
+
+					for (e = 0; e < 2; e++)
+					{
+						unsigned int c = p[k + colour + 2 * e] | (p[k + colour + 2 * e + 1] << 8);
+
+						sum += ((c >> 11) / 31.0 * 0.299 + ((c >> 5) & 63) / 63.0 * 0.587 + (c & 31) / 31.0 * 0.114);
+						samples++;
+					}
+				}
+				if (samples && sum > 0.0)
+				{
+					double factor = 0.5 / (sum / samples);
+
+					for (k = 0; k + stride <= got; k += stride)
+					{
+						int e;
+
+						for (e = 0; e < 2; e++)
+						{
+							unsigned int c = p[k + colour + 2 * e] | (p[k + colour + 2 * e + 1] << 8);
+							long r = (long)((c >> 11) * factor + 0.5), g = (long)(((c >> 5) & 63) * factor + 0.5), bl = (long)((c & 31) * factor + 0.5);
+
+							r = r > 31 ? 31 : r; g = g > 63 ? 63 : g; bl = bl > 31 ? 31 : bl;
+							c = (unsigned int)((r << 11) | (g << 5) | bl);
+							p[k + colour + 2 * e] = (unsigned char)(c & 255);
+							p[k + colour + 2 * e + 1] = (unsigned char)(c >> 8);
+						}
+					}
+				}
+			}
+			else if (b->format == 10 || b->format == 11)
+			{
+				for (k = 0; k + 4 <= got; k += 4)
+					sum += (p[k] * 0.114 + p[k + 1] * 0.587 + p[k + 2] * 0.299) / 255.0, samples++;
+				if (samples && sum > 0.0)
+				{
+					double factor = 0.5 / (sum / samples);
+
+					for (k = 0; k + 4 <= got; k += 4)
+					{
+						int c;
+
+						for (c = 0; c < 3; c++)
+						{
+							double v = p[k + c] * factor;
+
+							p[k + c] = (unsigned char)(v > 255.0 ? 255.0 : v);
+						}
+					}
+				}
+			}
+		}
+		/* (a DXT5's alpha scaled: both ends of each block's alpha) */
+		if (b->alpha_scale > 0.0f && b->format == 16)
+		{
+			unsigned long k;
+
+			for (k = 0; k + 16 <= got; k += 16)
+			{
+				p[k] = (unsigned char)(p[k] * b->alpha_scale);
+				p[k + 1] = (unsigned char)(p[k + 1] * b->alpha_scale);
 			}
 		}
 		/* (a tinted DXT5's colour blocks: both ends the tint) */
@@ -4517,7 +5548,10 @@ H2_ALIGN boolean h2_level_build(
 	model_first = soso_first + soso_count;
 	object_first = model_first + build->model_count;
 	graph_first = object_first + build->object_count;
-	itmc_first = graph_first + graph_count;
+	object_collision_first = graph_first + graph_count;
+	for (i = 0; i < build->object_count && i < 100; i++)
+		object_collision[i] = build->objects[i].collision != NONE ? object_collision_count++ : NONE;
+	itmc_first = object_collision_first + object_collision_count;
 	/* (the netgame items: a collection for each stand-in item used; a
 	multiplayer map if it has any - Halo 2's at 0x120, 0x90 each, the
 	collection at 0x58) */
@@ -4540,7 +5574,8 @@ H2_ALIGN boolean h2_level_build(
 			}
 		}
 	}
-	h2w_first = itmc_first + itmc_count;
+	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
+	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0);
 	tag_count = h2w_first + h2_weapons_tag_count();
 	result->tag_count = tag_count;
 	{
@@ -4618,8 +5653,18 @@ H2_ALIGN boolean h2_level_build(
 			else if (i < graph_first)
 				group = build->objects[i - object_first].group,
 					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
-			else if (i < itmc_first)
+			else if (i < object_collision_first)
 				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
+			else if (i < itmc_first)
+			{
+				long n;
+
+				for (n = 0; n < build->object_count && object_collision[n] != i - object_collision_first; n++)
+					;
+				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%s collision", n < build->object_count ? build->objects[n].name : "object");
+			}
+			else if (i == fog_index)
+				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else if (i >= h2w_first)
 				h2_weapons_tag_name(i - h2w_first, &group, text, sizeof(text));
 			else
@@ -4816,6 +5861,26 @@ H2_ALIGN boolean h2_level_build(
 						tag_id(itmc_first + stand_in_itmc[n]));
 				}
 			}
+		}
+		/* the water's fog (this engine's fog: is water, opaque at its depth;
+		Halo 2's underwater fog's colour) */
+		if (fog_index != NONE && !tags.b.failed)
+		{
+			unsigned long root = region_alloc(&tags, 0x18C);
+			unsigned char *o;
+
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * fog_index + 20), tags.link + root);
+			region_reference(&tags, root + 0xBC, 'bitm', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0xF4, 'lsnd', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0x104, 'snde', 0xFFFFFFFFUL);
+			o = region_at(&tags, root);
+			write16(o, 1);                            /* is water */
+			writef(o + 0x58, 1.0f);                   /* maximum density */
+			writef(o + 0x60, getenv("HALO_H2_WATER_FOG_DISTANCE") ? (float)atof(getenv("HALO_H2_WATER_FOG_DISTANCE")) : 25.0f);
+			writef(o + 0x68, getenv("HALO_H2_WATER_FOG_DEPTH") ? (float)atof(getenv("HALO_H2_WATER_FOG_DEPTH")) : 0.7f);
+			writef(o + 0x78, getenv("HALO_H2_WATER_FOG_RED") ? 1.0f : build->water_fog_color[0]);
+			writef(o + 0x7C, getenv("HALO_H2_WATER_FOG_RED") ? 0.0f : build->water_fog_color[1]);
+			writef(o + 0x80, getenv("HALO_H2_WATER_FOG_RED") ? 0.0f : build->water_fog_color[2]);
 		}
 		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])) && !tags.b.failed; i++)
 		{
@@ -5074,10 +6139,23 @@ H2_ALIGN boolean h2_level_build(
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (soso_first + i) + 20), tags.link + root);
 			region_reference(&tags, root + 0xA4, 'bitm', sh->bitmap != NONE ? tag_id(bitmap_first + sh->bitmap) : 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0xBC, 'bitm', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0xBC, 'bitm', sh->multipurpose_bitmap != NONE ?
+				tag_id(bitmap_first + sh->multipurpose_bitmap) : 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0xDC, 'bitm', 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x164, 'bitm', 0xFFFFFFFFUL);
 			o = region_at(&tags, root);
+			/* (Halo 2's glow: the self-illumination colour, steady) */
+			if (sh->multipurpose_bitmap != NONE)
+			{
+				int c;
+
+				writef(o + 0x74, 1.0f);
+				for (c = 0; c < 3; c++)
+				{
+					writef(o + 0x78 + 4 * c, sh->illum_color[c]);
+					writef(o + 0x84 + 4 * c, sh->illum_color[c]);
+				}
+			}
 			write16(o + 0x22, 7);
 			write16(o + 0x24, 4);
 			write16(o + 0x28, sh->alpha_tested ? 0 : 1 << 2);
@@ -5214,6 +6292,19 @@ H2_ALIGN boolean h2_level_build(
 			for (k = 0; k < (long)(sizeof(object_nulls) / sizeof(object_nulls[0])); k++)
 				region_reference(&tags, root + object_nulls[k], 0, 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x28, 'mode', tag_id(model_first + object->model));
+			if (i < 100 && object_collision[i] != NONE)
+			{
+				unsigned long collision = region_alloc(&tags, 664);
+
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (object_collision_first + object_collision[i]) + 20),
+					tags.link + collision);
+				if (!object_collision_write(build, &tags, collision, object))
+				{
+					build_fail(build, "an object's collision model is damaged");
+					break;
+				}
+				region_reference(&tags, root + 0x70, 'coll', tag_id(object_collision_first + object_collision[i]));
+			}
 			if (object_graph[i] != NONE)
 				region_reference(&tags, root + 0x38, 'antr', tag_id(graph_first + object_graph[i]));
 			write16(region_at(&tags, root), machine ? 7 : 6);
@@ -5325,7 +6416,17 @@ H2_ALIGN boolean h2_level_build(
 					build->shaders[i].scroll_u, build->shaders[i].scroll_v);
 				continue;
 			}
-			shader_write(&tags, root, bitmap);
+			{
+				struct shader const *sh = &build->shaders[i];
+
+				shader_write(&tags, root, bitmap,
+					sh->detail_bitmap[0] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[0]) : 0xFFFFFFFFUL, sh->detail_scale[0],
+					sh->detail_bitmap[1] != NONE ? tag_id(bitmap_first + sh->detail_bitmap[1]) : 0xFFFFFFFFUL, sh->detail_scale[1],
+					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL, sh->bump_scale,
+					sh->cube_bitmap != NONE ? tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL,
+					(float const (*)[3])sh->cube_tint,
+					sh->illum_bitmap != NONE ? tag_id(bitmap_first + sh->illum_bitmap) : 0xFFFFFFFFUL, sh->illum_color);
+			}
 			if (build->shaders[i].alpha_tested)
 				write16(region_at(&tags, root + 0x28), 1);
 		}
@@ -5338,7 +6439,7 @@ H2_ALIGN boolean h2_level_build(
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (bitmap_first + i) + 20), tags.link + root);
 			bitmap_write(&tags, root, tag_id(bitmap_first + i), b->width, b->height, b->format, flags,
-				b->mipmaps, b->file_offset, b->size, (unsigned short)(b->type << 8));
+				b->mipmaps, b->file_offset, b->size, (unsigned short)((b->type << 8) | b->usage));
 		}
 		/* the lightmaps' bitmap: an image an atlas */
 		{
@@ -5389,6 +6490,7 @@ H2_ALIGN boolean h2_level_build(
 		ids.lightmap_bitmap = tag_id(lightmap_index);
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = sky != NONE && !build->own_sky ? 0 : 0xFFFFFFFFUL;
+		ids.fog = fog_index != NONE ? tag_id(fog_index) : 0xFFFFFFFFUL;
 		HEAP_SAMPLE();
 		if (!bsp_write(build, &bsp, &ids))
 			goto done;
