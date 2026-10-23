@@ -3082,6 +3082,10 @@ boolean unit_has_animation_to_enter_seat(
 	return has_animation;
 }
 
+void platform_log(char const *format, ...);
+boolean network_game_distributed_client(void);
+boolean unit_boarding_allowed(long unit_index, long occupant_index);
+
 /* port: (Halo 2's boarding) set while a unit enters a seat whatever enemies
 ride the vehicle (unit_enter_seat_ignoring_enemies) */
 static boolean unit_entering_ignores_enemies = FALSE;
@@ -5269,6 +5273,23 @@ short unit_find_nearby_seat(
 					&unit->object.bounding_sphere_center);
 				real distance = MIN(entrance_distance, seat_distance);
 
+#ifdef HALO_LINUX
+				if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
+				{
+					long occupant_debug = unit_seat_occupant(target_unit_index, seat_index);
+
+					short boarding_debug = unit_seat_boarding_seat(target_unit_index, seat_index);
+
+					platform_log("boarding: unit %08lx seat %d '%s' distance %.2f occupant %08lx enemy %d boarding seat %d allowed %d label %d animation %d can enter %d teams %d/%d",
+						(unsigned long)unit_index, (int)seat_index, seat->label, distance, (unsigned long)occupant_debug,
+						occupant_debug != NONE ? (int)game_team_is_enemy(unit->object.owner_team_index, object_get(occupant_debug)->object.owner_team_index) : -1,
+						(int)boarding_debug, (int)unit_boarding_allowed(unit_index, occupant_debug),
+						(int)unit_set_or_test_seat_and_weapon_label(unit_index, seat->label, NULL, FALSE),
+						boarding_debug != NONE ? (int)unit_has_animation_to_enter_seat(unit_index, target_unit_index, boarding_debug) : -1,
+						boarding_debug != NONE ? (int)unit_can_enter_seat(unit_index, target_unit_index, boarding_debug, NULL) : -1,
+						(int)unit->object.owner_team_index, occupant_debug != NONE ? (int)object_get(occupant_debug)->object.owner_team_index : -1);
+				}
+#endif
 				if (distance < 1.f &&
 					(!TEST_FLAG(seat->flags, _unit_seat_requires_driver_bit) ||
 						target_unit->unit.driver_object_index != NONE) &&
@@ -5349,6 +5370,11 @@ short unit_find_nearby_seat(
 		4088,
 		parent_seat_index != NULL);
 	*parent_seat_index = best_seat_index;
+#ifdef HALO_LINUX
+	if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
+		platform_log("boarding: unit %08lx nearby seat of %08lx: state %d seat %d", (unsigned long)unit_index, (unsigned long)target_unit_index,
+			(int)best_state, (int)best_seat_index);
+#endif
 
 	return best_state;
 }

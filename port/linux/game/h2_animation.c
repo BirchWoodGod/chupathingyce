@@ -1163,6 +1163,10 @@ static struct
 	short make;
 } const class_names[] =
 {
+	/* (a boarding mode's - warthog_b_d... -: its board its idle, which the
+	boarder plays in the boarding seat once it has entered, units.c; before
+	"idle": the Elite's boarding modes have an idle of their own too) */
+	{ 0, "board", _make_base },
 	{ 0, "idle", _make_base },
 	{ 2, "turn_left", _make_base },
 	{ 3, "turn_right", _make_base },
@@ -1204,9 +1208,6 @@ static struct
 	{ 34, "warn", _make_base },
 	{ 40, "celebrate", _make_base },
 	{ 41, "panic", _make_base },
-	/* (a boarding mode's - warthog_b_d... -: its board its idle, which the
-	boarder plays in the boarding seat once it has entered; units.c) */
-	{ 0, "board", _make_base },
 };
 
 /* weapon type animations */
@@ -1500,6 +1501,10 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 	long type_count, t, k;
 	short idle_graph = NONE, idle_index = NONE;
 
+	/* (a boarding mode with no classes - the Elite's: its board in the mode's
+	"any" - its "unarmed" made from that) */
+	if (!class_address && !strcmp(class_name, "unarmed") && strstr(mode_labels[seat->mode_label].h2, "_b_"))
+		class_address = class_named(graph, seat->mode, "any");
 	if (!class_address || seat->class_count >= CLASSES_LIMIT)
 		return;
 	for (k = 0; k < seat->class_count; k++)
@@ -1834,6 +1839,13 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 					graph->report.missing++;
 			}
 		}
+	}
+	/* (boarding, h2_caps_boarding: a boarding seat with no class - the
+	Elite's boarding modes have none but "any" - its "unarmed" from that) */
+	for (s = 0; h2_caps_boarding() && s < graph->seat_count; s++)
+	{
+		if (!graph->seats[s].alias && graph->seats[s].class_count == 0 && strstr(mode_labels[graph->seats[s].mode_label].h2, "_b_"))
+			class_fill(graph, &graph->seats[s], "unarmed");
 	}
 	/* (the fixes, h2_caps_seat_fixes: a vehicle seat's hovering and flying
 	animations - this engine's units play them while their vehicle hovers
