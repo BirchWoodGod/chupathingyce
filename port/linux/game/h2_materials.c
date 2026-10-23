@@ -498,3 +498,45 @@ H2_ALIGN void h2_material_model_shader_write(
 	write_long(extension + 20, material->specular_glancing_color);
 	extension[24] = material->lightmap_type;
 }
+
+/* the glows Halo 2 colours by an animated function of the object's health
+(H2EK: its channel colours' functions of "health" - the map keeps one end):
+their colour whole, the amber of the fusion coils' channel B at full health
+(the owner's frames: amber H panels; whiter as they are hurt - the object's
+change colour A, h2_level.c) */
+static struct
+{
+	char const *name;
+	float colour[3];
+} const glow_colours[] =
+{
+	{ "\\fusion_coil_core", { 1.0f, 0.56f, 0.17f } },
+	{ "\\fusion_bolt", { 1.0f, 0.56f, 0.17f } },
+};
+
+H2_ALIGN boolean h2_material_glow_colour(
+	char const *shader_name,
+	float *colour)
+{
+	long i;
+
+	if (!shader_name || getenv("HALO_H2_MATERIALS_OLD"))
+		return FALSE;
+	for (i = 0; i < (long)(sizeof(glow_colours) / sizeof(glow_colours[0])); i++)
+	{
+		char const *at = strstr(shader_name, glow_colours[i].name);
+
+		if (at && !at[strlen(glow_colours[i].name)])
+		{
+			memcpy(colour, glow_colours[i].colour, sizeof(glow_colours[i].colour));
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+H2_ALIGN boolean h2_material_shell_hidden(
+	char const *shader_name)
+{
+	return shader_name && strstr(shader_name, "\\fusion_coil_bloom") != NULL;
+}

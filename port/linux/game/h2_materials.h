@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 4,
+	H2_MATERIALS_BUILDER_VERSION = 5,
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -179,6 +179,14 @@ void h2_material_model_shader_write(
 	unsigned char *shader,
 	struct h2_material const *material,
 	unsigned long bump_map);
+
+/* a glow Halo 2 colours by the object's health: its colour whole (colour,
+3 floats) - TRUE if the shader is one; a bloom shell not drawn */
+boolean h2_material_glow_colour(
+	char const *shader_name,
+	float *colour);
+boolean h2_material_shell_hidden(
+	char const *shader_name);
 
 /* ---------- prototypes/H2_MATERIALS_RENDER.C */
 
