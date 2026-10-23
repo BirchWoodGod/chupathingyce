@@ -849,8 +849,9 @@ H2_ALIGN static short h2w_digit_shader(struct build *build, long shader_tag, int
 
 /* a Halo 2 plasma shader's glow made from its mask (the shader's first
 bitmap named "mask": its brightness the glow's, times the colour - kind 0
-light blue, 1 the needler's pink): a 32-bit bitmap and an added
-shader_transparent_chicago; NONE if it cannot be (then the flat glow) */
+light blue, 1 the needler's pink, 2 a sword's blade, blue to white): a
+32-bit bitmap and an added shader_transparent_chicago; NONE if it cannot be
+(then the flat glow) */
 H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, int kind)
 {
 	static struct { long build; long shader_tag; short shader; } made[16];
@@ -922,6 +923,28 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		int light = p[0] > p[1] ? p[0] : p[1];
 
 		light = p[2] > light ? p[2] : light;
+		if (kind == 2)
+		{
+			/* (a sword's blade: its mask's outline the plasma's edges, black
+			about it - nothing drawn past the blade's shape - blue where
+			faint, a sky blue where bright, white at the hottest: the owner's
+			MCC frames) */
+			float l = light / 255.0f, white = l > 0.55f ? (l - 0.55f) / 0.45f : 0.0f;
+			float r = 70.0f * l * 1.6f, g = 190.0f * l * 1.6f, bl = 255.0f * l * 1.8f;
+			int c;
+			float rgb[3];
+
+			rgb[0] = r + (225.0f - r) * white;
+			rgb[1] = g + (250.0f - g) * white;
+			rgb[2] = bl + (255.0f - bl) * white;
+			for (c = 0; c < 3; c++)
+				rgb[c] = rgb[c] > 255.0f ? 255.0f : rgb[c];
+			p[0] = (unsigned char)rgb[2];
+			p[1] = (unsigned char)rgb[1];
+			p[2] = (unsigned char)rgb[0];
+			p[3] = 255;
+			continue;
+		}
 		/* (a third of the colour throughout, the mask's light over it: the
 		crystals lit as Halo 2's are, their tips brighter) */
 		light = 90 + light * (255 - 90) / 255;
@@ -930,6 +953,15 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		p[2] = (unsigned char)(colours[kind][0] * light / 255);
 		p[3] = 255;
 	}
+	/* (swizzled, as the cache file has a 32-bit map: decoded in rows, the
+	mask's shape came out in stripes - the sword's blade a striped card) */
+	if (!(pixels = malloc((unsigned long)w * h * 4)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	swizzle_into(pixels, rgba, w, h, 4);
+	free(rgba);
 	snprintf(path, sizeof(path), "h2\\bitmaps\\%s glow", tag_short_name(h2_cache_tag_name(cache, mask)));
 	b = bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
 	if (b == NONE)
@@ -943,6 +975,106 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	sh->blend = 3;          /* added */
 	sh->rendered = TRUE;
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s glow", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	made[made_count].build = (long)(unsigned long)build;
+	made[made_count].shader_tag = shader_tag;
+	made[made_count].shader = (short)build->shader_count++;
+	return made[made_count++].shader;
+}
+
+/* Halo 2's crystal shell (the needler's needles: one_alpha_env - a
+reflection cube, a specular mask and a colour map that Halo 2 draws glassy,
+each facet its own shade, the edges brightest) as a model shader, lit: a
+magenta base (Halo 2's needles as the owner's MCC frames show them, its own
+colour map a dark gradient for its blend), part of it glowing (the
+multipurpose map's green: the side away from the light still pink, the lit
+side paler), the cube over every facet (red: the reflection's mask) faint
+looked into and bright along the facets - the crystal's edges; NONE if it
+cannot be made */
+H2_ALIGN static short h2w_crystal_shader(struct build *build, long shader_tag)
+{
+	static struct { long build; long shader_tag; short shader; } made[8];
+	static long made_count;
+	static float const glow[3] = { 0.9f, 0.25f, 1.0f };            /* R G B: magenta, a little blue */
+	static unsigned char const colour[3] = { 219, 92, 242 };      /* R G B */
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, k, cube = NONE, base, multipurpose;
+	unsigned long definitions, bitmaps;
+	unsigned char *pixels;
+	struct shader *sh;
+	int c;
+
+	for (k = 0; k < made_count; k++)
+	{
+		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
+			return made[k].shader;
+	}
+	if (made_count >= 8 || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+	{
+		return NONE;
+	}
+	/* (its cube) */
+	for (k = 0; k < bitmap_count && cube == NONE; k++)
+	{
+		long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+
+		if (b != NONE && !strstr(h2_cache_tag_name(cache, b), "\\default_") && bitmap_tag_is_cube(build, b))
+			cube = b;
+	}
+	/* (its base and multipurpose maps: one colour each, small; B G R A) */
+	if (!(pixels = malloc(8 * 8 * 4)))
+		return NONE;
+	for (k = 0; k < 64; k++)
+	{
+		pixels[4 * k] = colour[2];
+		pixels[4 * k + 1] = colour[1];
+		pixels[4 * k + 2] = colour[0];
+		pixels[4 * k + 3] = 255;
+	}
+	if ((base = bitmap_made(build, "h2\\bitmaps\\crystal colour", 8, 8, 11, 0, 0, pixels, 8 * 8 * 4)) == NONE ||
+		!(pixels = malloc(8 * 8 * 4)))
+	{
+		return NONE;
+	}
+	for (k = 0; k < 64; k++)
+	{
+		pixels[4 * k] = 0;          /* B: no change colour */
+		pixels[4 * k + 1] = 110;    /* G: the glow */
+		pixels[4 * k + 2] = 255;    /* R: the reflection's mask */
+		pixels[4 * k + 3] = 0;      /* A: auxiliary */
+	}
+	if ((multipurpose = bitmap_made(build, "h2\\bitmaps\\crystal multipurpose", 8, 8, 11, 0, 0, pixels, 8 * 8 * 4)) == NONE)
+		return NONE;
+	sh = &build->shaders[build->shader_count];
+	memset(sh, 0, sizeof(*sh));
+	sh->h2_tag = NONE;
+	sh->group = 'senv';
+	sh->rendered = TRUE;
+	sh->bitmap = base;
+	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	sh->detail_bitmap[0] = sh->detail_bitmap[1] = sh->bump_bitmap = NONE;
+	sh->cube_bitmap = sh->illum_bitmap = NONE;
+	sh->specular_multipurpose = NONE;
+	sh->multipurpose_bitmap = multipurpose;
+	if (cube != NONE)
+	{
+		long made_cube = bitmap_for(build, cube);
+
+		if (made_cube != NONE && build->bitmaps[made_cube].type == 2)
+		{
+			sh->cube_bitmap = made_cube;
+			for (c = 0; c < 3; c++)
+			{
+				sh->cube_tint[0][c] = 0.9f + 0.1f * glow[c];    /* along the surface: the edges */
+				sh->cube_tint[1][c] = 0.05f * glow[c];          /* looked into */
+			}
+		}
+	}
+	for (c = 0; c < 3; c++)
+		sh->illum_color[c] = glow[c];
+	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s crystal", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
 	made[made_count].build = (long)(unsigned long)build;
 	made[made_count].shader_tag = shader_tag;
 	made[made_count].shader = (short)build->shader_count++;
@@ -1219,6 +1351,57 @@ H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model
 	}
 }
 
+/* (fold_tips: 1 the arms' fingertips move with their fingers' middles; 2
+the little fingers' middles too, with their lowest joints; 3 the ring
+fingers' as well - for a gun of many nodes (the needler's sixteen crystals),
+which this engine's 43 would not hold) */
+H2_ALIGN static boolean h2w_node_folds(char const *name, int fold)
+{
+	static char const *const ends[] = { " tip", " pinky mid", " ring mid" };
+	unsigned long length = strlen(name);
+	int k;
+
+	for (k = 0; k < fold && k < 3; k++)
+	{
+		unsigned long end = strlen(ends[k]);
+
+		if (length > end && !strcmp(name + length - end, ends[k]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* how far a first-person arms' nodes fold (h2w_node_folds) to leave the gun
+(render model tag gun) room among this engine's nodes: the arms' tag arms */
+H2_ALIGN static int h2w_arms_fold(struct h2_cache *cache, long arms, long gun)
+{
+	struct h2_cache_tag t;
+	long arms_count = 0, gun_count = 0, i;
+	unsigned long nodes, gun_nodes;
+	int fold;
+
+	if (!h2_cache_tag_get(cache, arms, &t) || !h2_cache_block(cache, t.address + 0x48, 0x60, &arms_count, &nodes) ||
+		!h2_cache_tag_get(cache, gun, &t) || !h2_cache_block(cache, t.address + 0x48, 0x60, &gun_count, &gun_nodes))
+	{
+		return 1;
+	}
+	for (fold = 1; fold < 3; fold++)
+	{
+		long kept = 0;
+
+		for (i = 0; i < arms_count; i++)
+		{
+			char name[32];
+
+			h2w_name(cache, h2_cache_read32(cache, nodes + 0x60 * i), name, sizeof(name));
+			kept += !h2w_node_folds(name, fold);
+		}
+		if (kept + gun_count <= H2W_MAXIMUM_NODES)
+			break;
+	}
+	return fold;
+}
+
 /* a Halo 2 render model added to m: its nodes (by name: one already there
 is shared), markers, and each region's first permutation's section of that
 detail (0 super low to 5 the highest); FALSE if it has none drawn. skip: a
@@ -1279,7 +1462,7 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 		n = h2w_model_node(m, name);
 		/* (the arms' fingertips move with their fingers' middles: ten nodes
 		fewer for the weapon's own - this engine skins 43 at most) */
-		if (n == NONE && fold_tips && strlen(name) > 4 && !strcmp(name + strlen(name) - 4, " tip") &&
+		if (n == NONE && fold_tips && h2w_node_folds(name, fold_tips) &&
 			read16(c + 4) >= 0 && read16(c + 4) < i && node_map[read16(c + 4)] != NONE)
 		{
 			n = node_map[read16(c + 4)];
@@ -1392,9 +1575,21 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			else if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\plasma"))
 			{
 				/* (its mask's glow, else the flat one) */
-				shaders[i] = h2w_plasma_masked(build, shader, strstr(name, "needle") != NULL);
+				shaders[i] = h2w_plasma_masked(build, shader, strstr(name, "needle") ? 1 : strstr(name, "blade") ? 2 : 0);
 				if (shaders[i] == NONE)
 					shaders[i] = h2w_plasma_shader(build, strstr(name, "needle") != NULL);
+			}
+			/* (a crystal - the needler's needles, one_alpha_env: drawn glassy
+			by Halo 2, a flat white multiply here, which left only their
+			plasma cores, two crossed cards each; the world model's, an
+			illum template, a dark gradient unlit - both the crystal) */
+			else if (strstr(name, "needle") && ((template_tag != NONE &&
+				strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\one_alpha_env")) || strstr(name, "luminous")))
+			{
+				short crystal = h2w_crystal_shader(build, shader);
+
+				if (crystal != NONE)
+					shaders[i] = crystal;
 			}
 			/* (a scope's screen - Halo 2 draws the zoomed view in it - a dim
 			lit glass) */
@@ -1865,6 +2060,115 @@ H2_ALIGN static void h2w_put_rotation(unsigned char *p, float const *q)
 	}
 }
 
+/* Halo 2's ammunition animation (a replacement: the needler's crystals,
+each drawn back into the gun as its rounds go - Halo 2 plays it by the
+rounds loaded) as this engine's ammunition overlay, whose frame is the
+rounds loaded (first_person_weapons.c): rounds + 1 frames, each its nodes'
+pose less their default (the model's node), rounds' frame the full gun; its
+nodes that do not move (the arms, the gun) left out. FALSE if it cannot be */
+H2_ALIGN static boolean h2w_replacement_to_overlay(struct h2w_samples *s, struct h2w_graph const *graph,
+	struct h2w_model const *model, short rounds)
+{
+	struct h2w_samples out;
+	long n, f, frames = s->frames;
+	float near_first = 0.0f, near_last = 0.0f;
+	boolean full_first;
+
+	if (rounds < 1 || rounds > 255 || frames < 2)
+		return FALSE;
+	/* (which end is the full gun: the one nearer the nodes' defaults) */
+	for (n = 0; n < graph->node_count; n++)
+	{
+		short m = h2w_model_node(model, graph->nodes[n].name);
+		int k;
+
+		if (m == NONE || !s->translation[n] || !s->translation_animated[n])
+			continue;
+		for (k = 0; k < 3; k++)
+		{
+			near_first += fabsf(s->translation[n][k] - model->nodes[m].translation[k]);
+			near_last += fabsf(s->translation[n][3 * (frames - 1) + k] - model->nodes[m].translation[k]);
+		}
+	}
+	for (n = 0; n < graph->node_count; n++)
+	{
+		short m = h2w_model_node(model, graph->nodes[n].name);
+
+		if (m == NONE || !s->scale[n] || !s->scale_animated[n])
+			continue;
+		near_first += fabsf(s->scale[n][0] - model->nodes[m].scale);
+		near_last += fabsf(s->scale[n][frames - 1] - model->nodes[m].scale);
+	}
+	full_first = near_first <= near_last;
+	memset(&out, 0, sizeof(out));
+	out.frames = rounds + 1;
+	for (n = 0; n < graph->node_count; n++)
+	{
+		short m = h2w_model_node(model, graph->nodes[n].name);
+		boolean r = s->rotation[n] && s->rotation_animated[n], t = s->translation[n] && s->translation_animated[n];
+		boolean c = s->scale[n] && s->scale_animated[n];
+
+		if (m == NONE || (!r && !t && !c))
+			continue;
+		if ((r && !(out.rotation[n] = malloc(out.frames * 4 * sizeof(float)))) ||
+			(t && !(out.translation[n] = malloc(out.frames * 3 * sizeof(float)))) ||
+			(c && !(out.scale[n] = malloc(out.frames * sizeof(float)))))
+		{
+			h2w_samples_free(&out);
+			return FALSE;
+		}
+		out.rotation_animated[n] = r;
+		out.translation_animated[n] = t;
+		out.scale_animated[n] = c;
+		for (f = 0; f < out.frames; f++)
+		{
+			/* (rounds f of rounds: its place along Halo 2's frames) */
+			float at = (full_first ? (float)(rounds - f) : (float)f) * (float)(frames - 1) / (float)rounds;
+			long a = (long)at, b = a + 1 < frames ? a + 1 : a;
+			float u = at - (float)a;
+			int k;
+
+			if (t)
+			{
+				for (k = 0; k < 3; k++)
+				{
+					out.translation[n][3 * f + k] = s->translation[n][3 * a + k] + (s->translation[n][3 * b + k] - s->translation[n][3 * a + k]) * u -
+						model->nodes[m].translation[k];
+				}
+			}
+			if (c)
+			{
+				float v = s->scale[n][a] + (s->scale[n][b] - s->scale[n][a]) * u;
+
+				out.scale[n][f] = model->nodes[m].scale > 0.0f ? v / model->nodes[m].scale : v;
+			}
+			if (r)
+			{
+				float q[4], length = 0.0f, dot = 0.0f;
+				float const *p = s->rotation[n] + 4 * a, *p2 = s->rotation[n] + 4 * b, *d = model->nodes[m].rotation;
+				float *o = out.rotation[n] + 4 * f;
+
+				for (k = 0; k < 4; k++)
+					dot += p[k] * p2[k];
+				for (k = 0; k < 4; k++)
+					q[k] = p[k] + ((dot < 0.0f ? -p2[k] : p2[k]) - p[k]) * u, length += q[k] * q[k];
+				length = length > 0.0f ? 1.0f / sqrtf(length) : 1.0f;
+				for (k = 0; k < 4; k++)
+					q[k] *= length;
+				/* (the default's conjugate times the pose: this engine's overlay
+				turns the pose it is laid on by it) */
+				o[3] = d[3] * q[3] + d[0] * q[0] + d[1] * q[1] + d[2] * q[2];
+				o[0] = d[3] * q[0] - d[0] * q[3] - d[1] * q[2] + d[2] * q[1];
+				o[1] = d[3] * q[1] + d[0] * q[2] - d[1] * q[3] - d[2] * q[0];
+				o[2] = d[3] * q[2] - d[0] * q[1] + d[1] * q[0] - d[2] * q[3];
+			}
+		}
+	}
+	h2w_samples_free(s);
+	*s = out;
+	return TRUE;
+}
+
 /* the graph's animation for one of Halo 2's (decoded samples): this
 engine's frames (animated values) and defaults (the others: Halo 2's
 static values, else the model's node's default, else none moved) */
@@ -2031,7 +2335,7 @@ H2_ALIGN static short h2w_effect_sound(struct h2_cache *cache, long effect)
 	return NONE;
 }
 
-H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad, struct h2w_model const *model)
+H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad, struct h2w_model const *model, short rounds)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -2106,6 +2410,7 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		char name[64], state[64];
 		char const *colon;
 		short slot = NONE, type;
+		boolean replacement = FALSE;
 		struct h2w_samples s;
 		struct h2w_animation *a;
 		short set = 0;
@@ -2115,7 +2420,7 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		h2_cache_string(cache, read32(e), name, sizeof(name));
 		type = e[0x10];
 		/* first_person:[dual:]<state>[:var<n>] */
-		if (strncmp(name, "first_person:", 13) || (type != 0 && type != 1))
+		if (strncmp(name, "first_person:", 13) || type < 0 || type > 2)
 			continue;
 		if (!strncmp(name + 13, "dual:", 5))
 			set = 1;
@@ -2132,8 +2437,13 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		}
 		if (slot == NONE)
 			continue;
-		/* (this engine's kind: an overlay's slots are overlays) */
-		if ((slot == 3 || slot == 4 || slot == 15 || slot == 17) != (type == 1))
+		/* (this engine's kind: an overlay's slots are overlays; Halo 2's
+		ammunition a replacement, made one - h2w_replacement_to_overlay) */
+		if (type == 2 && slot != 17)
+			continue;
+		if (slot == 17 && type == 2)
+			replacement = TRUE;
+		else if ((slot == 3 || slot == 4 || slot == 15 || slot == 17) != (type == 1))
 			continue;
 		if (!h2w_animation_decode(build, animations + 0x60 * i, node_count, &s))
 		{
@@ -2161,6 +2471,15 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			}
 			h2w_samples_free(&s);
 			s = kept;
+		}
+		if (replacement)
+		{
+			if (!h2w_replacement_to_overlay(&s, graph, model, rounds))
+			{
+				h2w_samples_free(&s);
+				continue;
+			}
+			type = 1;
 		}
 		a = &graph->animations[graph->animation_count];
 		if (!h2w_animation_make(graph, model, &s, type == 1 ? _animation_overlay : _animation_base, name, a))
@@ -2421,11 +2740,17 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 				arms = i;
 			}
 		}
+		/* (its magazine's rounds: the ammunition animation's frames) */
+		long magazine_count;
+		unsigned long magazines;
+		short rounds = h2_cache_block(cache, t.address + 0x2C0, 0x5C, &magazine_count, &magazines) && magazine_count > 0 ?
+			h2w_read_short(cache, magazines + 0xA) : 0;
+
 		if (arms != NONE && first_person_model != NONE && jmad != NONE &&
-			h2w_model_add(build, &w->first_person, arms, NULL, 5, TRUE) &&
+			h2w_model_add(build, &w->first_person, arms, NULL, 5, h2w_arms_fold(cache, arms, first_person_model)) &&
 			h2w_model_add(build, &w->first_person, first_person_model, "tens ones", 5, FALSE))
 		{
-			w->graph = h2w_graph_make(build, jmad, &w->first_person);
+			w->graph = h2w_graph_make(build, jmad, &w->first_person, rounds);
 			if (w->graph)
 				h2w_model_finish(build, &w->first_person);
 		}
@@ -2439,10 +2764,10 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			long elite_arms = h2v_tag_named(cache, 'mode', "objects\\characters\\dervish\\fp\\fp");
 
 			if (elite_arms != NONE && elite_model != NONE && elite_jmad != NONE &&
-				h2w_model_add(build, &w->first_person_elite, elite_arms, NULL, 5, TRUE) &&
+				h2w_model_add(build, &w->first_person_elite, elite_arms, NULL, 5, h2w_arms_fold(cache, elite_arms, elite_model)) &&
 				h2w_model_add(build, &w->first_person_elite, elite_model, "tens ones", 5, FALSE))
 			{
-				w->graph_elite = h2w_graph_make(build, elite_jmad, &w->first_person_elite);
+				w->graph_elite = h2w_graph_make(build, elite_jmad, &w->first_person_elite, rounds);
 				if (w->graph_elite)
 					h2w_model_finish(build, &w->first_person_elite);
 				else
