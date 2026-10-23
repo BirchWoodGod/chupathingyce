@@ -5444,7 +5444,7 @@ static void unit_boarding_eject(
 		away = vehicle->object.forward;
 	occupant->object.translational_velocity.i = vehicle->object.translational_velocity.i + away.i * 0.08f;
 	occupant->object.translational_velocity.j = vehicle->object.translational_velocity.j + away.j * 0.08f;
-	occupant->object.translational_velocity.k = vehicle->object.translational_velocity.k + 0.06f;
+	occupant->object.translational_velocity.k = vehicle->object.translational_velocity.k + 0.03f;
 	if (ejection[0])
 		unit_start_user_animation(occupant_index, graph_index, ejection, FALSE);
 	platform_log_boarding("boarding: unit %08lx thrown out of '%s' of %08lx%s%s", (unsigned long)occupant_index, seat_label,
