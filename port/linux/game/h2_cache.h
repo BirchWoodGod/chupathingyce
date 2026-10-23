@@ -146,4 +146,12 @@ void *h2_cache_texture_read(
 	unsigned long size,
 	unsigned long *out_size);
 
+/* (MCC) a string id's text, as the map's string table has it (the shared
+maps' tags' ids are the same table's); FALSE and "" if none */
+boolean h2_cache_string(
+	struct h2_cache *cache,
+	unsigned long id,
+	char *out,
+	long size);
+
 #endif

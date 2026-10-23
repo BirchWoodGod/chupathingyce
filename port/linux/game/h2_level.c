@@ -4089,6 +4089,10 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 	return vita_host_time_us();
 }
 
+/* the weapons (h2_weapons.c: a part of this file) */
+#define H2_LEVEL_INTERNAL
+#include "h2_weapons.c"
+
 /* ---------- public code */
 
 H2_ALIGN boolean h2_level_is_halo2_map(
@@ -4125,6 +4129,7 @@ H2_ALIGN boolean h2_level_build(
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
+	long h2w_first;
 	long netgame_count = 0;
 	unsigned long netgame_items = 0;
 	boolean multiplayer = FALSE;
@@ -4164,6 +4169,7 @@ H2_ALIGN boolean h2_level_build(
 			build->multiplayer = netgame > 0;
 	}
 	objects_gather(build);
+	h2_weapons_gather(build);
 	HEAP_SAMPLE();
 
 	/* the player's things */
@@ -4527,7 +4533,8 @@ H2_ALIGN boolean h2_level_build(
 			}
 		}
 	}
-	tag_count = itmc_first + itmc_count;
+	h2w_first = itmc_first + itmc_count;
+	tag_count = h2w_first + h2_weapons_tag_count();
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -4549,6 +4556,7 @@ H2_ALIGN boolean h2_level_build(
 				fprintf(stderr, "h2 level: stand-in %s: %s %ld\n", netgame_stand_ins[i].h2, netgame_stand_ins[i].ce, stand_in_kit[i]);
 		}
 		pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
+		h2_weapons_kit_find(kit);
 		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
 		kit_offset = region_alloc(&tags, kit_info.tags_size);
 		if (tags.b.failed || !kit_relink(kit, kit_info.tags_size, tags.link + kit_offset))
@@ -4605,6 +4613,8 @@ H2_ALIGN boolean h2_level_build(
 					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
 			else if (i < itmc_first)
 				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
+			else if (i >= h2w_first)
+				h2_weapons_tag_name(i - h2w_first, &group, text, sizeof(text));
 			else
 			{
 				long n;
@@ -4631,6 +4641,15 @@ H2_ALIGN boolean h2_level_build(
 				if (reference_names)
 					reference_names[i] = tags.link + name_offset;
 			}
+		}
+
+		/* (Halo 2's own weapons where they are made, for their stand-ins) */
+		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])); i++)
+		{
+			long made = h2_weapons_for(netgame_stand_ins[i].h2);
+
+			if (made != NONE)
+				stand_in_kit[i] = h2w_first + made;
 		}
 
 		/* the scenario: its BSP (patched below), the player's start and
@@ -5274,6 +5293,9 @@ H2_ALIGN boolean h2_level_build(
 			region_data(&tags, animations + 0xA0, frames, sizeof(frames));
 		}
 
+		/* the weapons made (their models' nodes, their tags) */
+		h2_weapons_write(build, &tags, instances, h2w_first, model_first, scenario_root);
+
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
 		{
@@ -5418,7 +5440,7 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x64, 0xFFFFFFFFUL);
 		/* (this builder's: whose file it is, h2_level_cache_path) */
 		write32(header + 0x700, 'h2lv');
-		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION);
+		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION);
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -5490,6 +5512,7 @@ done:
 	free(build->instances);
 	free(build->definition_scenery);
 	free(build);
+	h2_weapons_dispose();
 	platform_log("h2 level: memory: the build's heap peak about %lu KB (the samples' most less the %lu KB before)",
 		(heap_peak - heap_base) / 1024, heap_base / 1024);
 	platform_log("h2 level: %s %s in %.1f s: %ld tags (%ld the globals' pack's), BSP %ld KB, tags %ld KB, "
@@ -5530,7 +5553,7 @@ H2_ALIGN boolean h2_level_cache_path(
 	if (file)
 	{
 		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
-			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION &&
+			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION &&
 			read32(header + 0x708) == source_size;
 		fclose(file);
 	}

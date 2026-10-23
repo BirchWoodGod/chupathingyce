@@ -1,0 +1,2102 @@
+/*
+H2_WEAPONS.C
+
+Halo 2's weapons made into this engine's, as a Halo 2 level is made
+(h2_level.c, which compiles this file as a part of itself: it uses the
+level build's buffers, shaders and tag writing; built alone it is empty).
+
+What a weapon is made of, each from the player's own MCC shared.map:
+- its world model and its first-person model: Halo 2 render models (mode)
+  with their nodes and markers, skinned (h2w_model_*); the first-person
+  model is the Master Chief's arms (objects\characters\masterchief\fp\fp)
+  and the weapon's own first-person model as one, so its animations move
+  both (the weapon's flag _weapon_first_person_model_has_hands: the globals'
+  hands are not drawn with it);
+- its first-person animations: the Master Chief's graph for the weapon
+  (jmad), each animation decoded (h2w_animation_decode: Halo 2's codecs, a
+  static block and an animated one) into this engine's uncompressed frames
+  (h2w_graph_*);
+- the weapon itself: this engine's weapon its kit stand-in is (third-person
+  animations, HUD, effects, sounds), with Halo 2's fields where they map:
+  magazine, rate of fire, burst (the trigger's port fields: shots a burst
+  and the recovery after it - items/weapons.c), error, zoom, aim assist,
+  movement penalties; its projectile and that projectile's damage made from
+  the stand-in's with Halo 2's speed, range and damage.
+
+Layouts: Assembly's Halo 2 plugins (read only) checked against the owner's
+shared.map; the codecs from reading its animations (decoded, drawn and
+compared, ~/halo-test-out/h2port/wv) with the halo2-decompiled samplers
+(src/unknown_28c510.cpp, unknown_2c4d60.cpp) as a guide:
+- a jmad's skeleton nodes at 0xC (0x20 each: name, sibling, child, parent),
+  its animations at 0x2C (0x60 each: name, type at 0x10, node count 0x13,
+  frame count 0x14, data size and address at 0x28/0x2C, the data's sizes
+  at 0x30 - static flag bytes, animated flag bytes, static data size (a
+  word at 0x36)); the data: the static codec block, the animated one, then
+  the flags (static rotation, translation, scale; animated the same), each a
+  node bit;
+- a codec block: its codec, its rotation, translation and scale counts,
+  then by codec: 1 static (one value each: rotations from 0x20 as four
+  shorts, translations and scales at the offsets at 0xC/0x10), 3 animated
+  (every frame, node by node: the offsets, then the strides at 0x14..),
+  4-7 keyframed (0x30 a word a node - its key count, its first key from
+  bit 12 -, then the offsets at 0xC: translation and scale words, rotation,
+  translation and scale keys - a byte each for 4 and 6, a word for 5 and
+  7 -, rotation, translation and scale values), 8 a blend screen (not used);
+- a render model's nodes at 0x48 (0x60: name, parent, child, sibling,
+  default translation, rotation, scale, the inverse of its default as
+  forward, left, up, position), marker groups at 0x58 (0xC: name, markers
+  0x24 each: region, permutation, node, translation, rotation), regions at
+  0x1C, sections at 0x24 (vertex types 1 positions, 2 positions and a node
+  - 16 bytes -, 4/6 positions and four nodes and weights - 20 bytes; the
+  node map resource 0x68 its nodes), materials at 0x60.
+Halo 2's quaternions turn the other way to this engine's
+(matrix4x3_rotation_from_quaternion): each is conjugated.
+*/
+
+#ifdef H2_LEVEL_INTERNAL
+
+/* (the engine's headers' tag_id is not h2_level.c's) */
+#define tag_id h2w_engine_tag_id
+#include "game/game_globals.h"
+#include "items/projectile_definitions.h"
+#include "items/weapon_definitions.h"
+#include "models/model_animation_definitions.h"
+#include "models/model_definitions.h"
+#include "objects/damage_effect_definitions.h"
+#undef tag_id
+
+/* ---------- constants */
+
+enum
+{
+	/* (the made levels' files are made again when it changes: their
+	header's builder version is h2_level.h's plus a thousand times it) */
+	H2_WEAPONS_BUILDER_VERSION = 1,
+
+	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
+	H2W_MAXIMUM_MARKERS = 48,
+	H2W_MAXIMUM_ANIMATIONS = 64,
+	H2W_MAXIMUM_GRAPH_NODES = 64,
+	H2W_FIRST_PERSON_SLOTS = 28,
+	H2W_MAXIMUM_WEAPONS = 16,
+	H2W_TAGS_PER_WEAPON = 4,            /* weapon, graph, projectile, damage */
+};
+
+/* ---------- structures */
+
+struct h2w_node
+{
+	char name[32];
+	short parent;
+	float translation[3];
+	float rotation[4];          /* (Halo 2's) */
+	float scale;
+	float inverse[12];          /* the inverse of its default: forward, left, up, position */
+};
+
+struct h2w_marker
+{
+	char name[32];
+	short node;
+	float translation[3];
+	float rotation[4];          /* (Halo 2's) */
+};
+
+/* a model made of Halo 2 render models, with nodes */
+struct h2w_model
+{
+	long model;                 /* build->models' (NONE: none) */
+	long node_count;
+	struct h2w_node nodes[H2W_MAXIMUM_NODES];
+	long marker_count;
+	struct h2w_marker markers[H2W_MAXIMUM_MARKERS];
+	struct model_made made;
+};
+
+/* a render model section's vertices, skinned */
+struct h2w_section
+{
+	long vertex_count;
+	float *positions;           /* 3 each, the model's space */
+	float *coordinates;         /* 2 each */
+	unsigned long *packed;      /* normal, binormal, tangent */
+	unsigned char *nodes;       /* 4 each, the render model's */
+	unsigned char *weights;     /* 4 each, of 255 */
+	long index_count;
+	unsigned short *indices;
+	long part_count;
+	struct section_part *parts;
+};
+
+/* an animation in this engine's uncompressed form */
+struct h2w_animation
+{
+	char name[32];
+	short type;
+	short frame_count;
+	short frame_size;
+	short node_count;
+	unsigned long translation_flags[2], rotation_flags[2], scale_flags[2];
+	unsigned char *defaults;
+	unsigned long default_size;
+	unsigned char *frames;
+	unsigned long frame_bytes;
+	short next;
+	float weight;
+	float normalized_weight;
+	short parent;
+	short key_frame;
+	short slot;
+};
+
+struct h2w_graph
+{
+	long node_count;
+	struct h2w_graph_node { char name[32]; short parent, child, sibling; } nodes[H2W_MAXIMUM_GRAPH_NODES];
+	long animation_count;
+	struct h2w_animation animations[H2W_MAXIMUM_ANIMATIONS];
+	short slots[H2W_FIRST_PERSON_SLOTS];
+};
+
+/* a Halo 2 weapon made */
+struct h2w_weapon
+{
+	long kind;                  /* h2w_kinds' */
+	long h2_tag;
+	char name[64];
+	struct h2w_model world;
+	struct h2w_model first_person;
+	struct h2w_graph *graph;
+	/* Halo 2's fields */
+	short rounds_initial, rounds_maximum, rounds_loaded;
+	float rounds_per_second;
+	short burst_shots;
+	float burst_recovery;
+	unsigned long barrel_flags;
+	short trigger_behavior;
+	float error_angle[2];
+	short projectiles_per_shot;
+	float distribution_angle;
+	short zoom_levels;
+	float zoom[2];
+	float autoaim[2], magnetism[2], deviation;
+	short movement_penalized;
+	float movement_penalty[2];
+	float first_person_offset[3];
+	float projectile_velocity[2];
+	float projectile_range;
+	float projectile_gravity;
+	float damage[3];            /* lower, upper (min, max) */
+	float damage_acceleration;
+	/* the kit's tags it is made from */
+	long base_weapon;
+};
+
+/* the weapons converted: the netgame collection's name (as h2_level.c's
+netgame_stand_ins name it), Halo 2's weapon, the kit's weapon it is made
+from */
+static struct
+{
+	char const *collection;
+	char const *h2;
+	char const *base;
+	/* (it takes the stand-in's place in the globals' multiplayer weapons:
+	what players start with, what weapon sets choose) */
+	boolean replaces_base;
+} const h2w_kinds[] =
+{
+	{ "battle_rifle", "objects\\weapons\\rifle\\battle_rifle\\battle_rifle", "weapons\\assault rifle\\assault rifle", TRUE },
+};
+
+/* the first-person animations' names (Halo 2's state, this engine's slot) */
+static struct
+{
+	char const *state;
+	short slot;
+} const h2w_first_person_states[] =
+{
+	{ "idle", 0 },
+	{ "posing", 1 },
+	{ "fire_1", 2 },
+	{ "moving", 3 },
+	{ "overlays", 4 },
+	{ "reload_empty", 7 },
+	{ "reload_full", 8 },
+	{ "overheated", 9 },
+	{ "ready", 10 },
+	{ "put_away", 11 },
+	{ "overcharged", 12 },
+	{ "melee_strike_1", 13 },
+	{ "melee_strike_2", 13 },
+	{ "melee", 13 },
+	{ "fire_2", 14 },
+	{ "throw_grenade", 16 },
+	{ "misfire_1", 18 },
+	{ "misfire_2", 19 },
+	{ "overheating", 21 },
+};
+
+static struct
+{
+	long count;
+	struct h2w_weapon *weapons[H2W_MAXIMUM_WEAPONS];
+} h2w;
+
+/* ---------- private code: helpers */
+
+H2_ALIGN static void h2w_name(struct h2_cache *cache, unsigned long id, char *out, long size)
+{
+	char *p;
+
+	if (!h2_cache_string(cache, id, out, size))
+		snprintf(out, size, "node %lu", id & 0xFFFF);
+	/* (this engine's markers are named with spaces) */
+	for (p = out; *p; p++)
+	{
+		if (*p == '_')
+			*p = ' ';
+	}
+}
+
+H2_ALIGN static void h2w_quaternion_matrix(float const q[4], float m[9])
+{
+	float x = q[0], y = q[1], z = q[2], w = q[3];
+
+	/* columns forward, left, up (Halo 2's turn) */
+	m[0] = 1 - 2 * (y * y + z * z); m[1] = 2 * (x * y + z * w); m[2] = 2 * (x * z - y * w);
+	m[3] = 2 * (x * y - z * w); m[4] = 1 - 2 * (x * x + z * z); m[5] = 2 * (y * z + x * w);
+	m[6] = 2 * (x * z + y * w); m[7] = 2 * (y * z - x * w); m[8] = 1 - 2 * (x * x + y * y);
+}
+
+H2_ALIGN static void h2w_normalize4(float q[4])
+{
+	float n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+	int k;
+
+	if (n < 1e-6f)
+	{
+		q[0] = q[1] = q[2] = 0.0f;
+		q[3] = 1.0f;
+		return;
+	}
+	for (k = 0; k < 4; k++)
+		q[k] /= n;
+}
+
+/* ---------- private code: render models with nodes */
+
+H2_ALIGN static void h2w_section_free(struct h2w_section *s)
+{
+	free(s->positions);
+	free(s->coordinates);
+	free(s->packed);
+	free(s->nodes);
+	free(s->weights);
+	free(s->indices);
+	free(s->parts);
+	memset(s, 0, sizeof(*s));
+}
+
+/* a render model's section (its entry at section, the model at model):
+positions and coordinates decompressed, every vertex's nodes and weights
+(a rigid section's its node's, placed in the model as section_read's
+callers place it), its strips made lists; FALSE if it cannot be read */
+H2_ALIGN static boolean h2w_section_read(struct build *build, unsigned long model, unsigned long section, struct h2w_section *s)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned long geometry = section + 0x10;
+	unsigned char const *g = h2_cache_at(cache, geometry, 0x40);
+	unsigned long reference, size, section_size, resources, data;
+	long resource_count, i, k;
+	unsigned char *raw;
+	unsigned char const *parts = NULL, *strips = NULL, *descriptors = NULL, *node_map = NULL;
+	unsigned long parts_size = 0, strips_size = 0, descriptors_size = 0, node_map_size = 0;
+	unsigned char const *buffers[8] = { 0 };
+	unsigned long buffer_sizes[8] = { 0 };
+	float position_bounds[6] = { -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f };
+	float coordinate_bounds[4] = { -1.0f, 1.0f, -1.0f, 1.0f };
+	unsigned short flags;
+	short rigid;
+	long compression_count;
+	unsigned long compression;
+
+	memset(s, 0, sizeof(*s));
+	if (!g)
+		return FALSE;
+	flags = (unsigned short)read16((unsigned char const *)h2_cache_at(cache, section + 0x1A, 2));
+	rigid = read16((unsigned char const *)h2_cache_at(cache, section + 0x2C, 2));
+	reference = read32(g + 0x28);
+	size = read32(g + 0x2C);
+	if (h2_cache_is_mcc(cache) && reference != 0xFFFFFFFFUL && !(reference >> 30))
+		reference |= (unsigned long)h2_cache_address_source(cache, geometry) << 30;
+	section_size = read32(g + 0x30);
+	if (!size || reference == 0xFFFFFFFFUL || size > H2_SECTION_MAXIMUM_BYTES || section_size > size ||
+		!h2_cache_block(cache, geometry + 0x38, 16, &resource_count, &resources))
+	{
+		return FALSE;
+	}
+	raw = malloc(size);
+	if (!raw || !h2_cache_resource_read(cache, reference, raw, size) || memcmp(raw, "hklb", 4) != 0 ||
+		8 + section_size > size)
+	{
+		free(raw);
+		return FALSE;
+	}
+	data = 8 + section_size;
+	for (i = 0; i < resource_count; i++)
+	{
+		unsigned char const *r = h2_cache_at(cache, resources + 16 * i, 16);
+		unsigned char type = r[0];
+		unsigned short primary = (unsigned short)read16(r + 2);
+		short element = read16(r + 6);
+		unsigned long rsize = read32(r + 8);
+		unsigned long roffset = read32(r + 12);
+
+		if (roffset > size - data || rsize > size - data - roffset)
+			continue;
+		if (type == 0 && primary == 0)
+			parts = raw + data + roffset, parts_size = rsize;
+		else if (type == 0 && primary == 0x20)
+			strips = raw + data + roffset, strips_size = rsize;
+		else if (type == 0 && primary == 0x38)
+			descriptors = raw + data + roffset, descriptors_size = rsize;
+		else if (type == 0 && primary == 0x68)
+			node_map = raw + data + roffset, node_map_size = rsize;
+		else if (type == 2 && element >= 0 && element < 8)
+			buffers[element] = raw + data + roffset, buffer_sizes[element] = rsize;
+	}
+	if (!parts || !strips || !descriptors)
+	{
+		free(raw);
+		return FALSE;
+	}
+	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+	{
+		unsigned char type = descriptors[32 * i];
+		unsigned long stride = descriptors[32 * i + 1];
+		unsigned char const *b = buffers[i];
+		unsigned long bs = buffer_sizes[i];
+		long n;
+
+		if (!b)
+			continue;
+		if ((type == 0x01 || type == 0x02 || type == 0x03 || type == 0x04 || type == 0x05 || type == 0x06) && !s->positions &&
+			stride >= 12)
+		{
+			n = (long)(bs / stride);
+			s->vertex_count = n;
+			s->positions = malloc((unsigned long)n * 12 + 12);
+			s->nodes = calloc((unsigned long)n * 4 + 4, 1);
+			s->weights = calloc((unsigned long)n * 4 + 4, 1);
+			if (!s->positions || !s->nodes || !s->weights)
+				break;
+			for (k = 0; k < n; k++)
+			{
+				unsigned char const *v = b + stride * k;
+
+				memcpy(s->positions + 3 * k, v, 12);
+				if (stride >= 20)
+				{
+					memcpy(s->nodes + 4 * k, v + 12, 4);
+					memcpy(s->weights + 4 * k, v + 16, 4);
+				}
+				else if (stride >= 16)
+				{
+					s->nodes[4 * k] = v[12];
+					s->weights[4 * k] = 255;
+				}
+				else
+				{
+					s->nodes[4 * k] = (unsigned char)(rigid >= 0 ? rigid : 0);
+					s->weights[4 * k] = 255;
+				}
+			}
+			/* (the node map: a skinned section's node numbers its own) */
+			if (stride >= 16 && node_map)
+			{
+				for (k = 0; k < 4 * n; k++)
+				{
+					if (s->weights[k] && s->nodes[k] < node_map_size)
+						s->nodes[k] = node_map[s->nodes[k]];
+				}
+			}
+		}
+		else if ((type == 0x17 || type == 0x18) && !s->coordinates && (s->coordinates = malloc(bs + 8)) != NULL)
+			memcpy(s->coordinates, b, bs);
+		else if (type == 0x19 && !s->packed && (s->packed = malloc(bs / 36 * 12 + 12)) != NULL)
+		{
+			for (k = 0; k < (long)(bs / 36); k++)
+			{
+				int axis;
+
+				for (axis = 0; axis < 3; axis++)
+				{
+					float v[3];
+
+					memcpy(v, b + 36 * k + 12 * axis, 12);
+					s->packed[3 * k + axis] = pack_vector(v);
+				}
+			}
+		}
+		else if (type == 0x1B && !s->packed && (s->packed = malloc(bs + 12)) != NULL)
+			memcpy(s->packed, b, bs);
+	}
+	if (!s->positions || !s->coordinates || !s->packed || s->vertex_count <= 0)
+	{
+		free(raw);
+		h2w_section_free(s);
+		return FALSE;
+	}
+	for (i = 0; i < (long)(descriptors_size / 32) && i < 8; i++)
+	{
+		unsigned char type = descriptors[32 * i];
+
+		if (((type == 0x17 || type == 0x18) && buffer_sizes[i] / 8 < (unsigned long)s->vertex_count) ||
+			(type == 0x19 && buffer_sizes[i] / 36 < (unsigned long)s->vertex_count) ||
+			(type == 0x1B && buffer_sizes[i] / 12 < (unsigned long)s->vertex_count))
+		{
+			free(raw);
+			h2w_section_free(s);
+			return FALSE;
+		}
+	}
+	s->index_count = (long)(strips_size / 2);
+	s->indices = malloc(strips_size + 2);
+	s->part_count = (long)(parts_size / H2_PART_SIZE);
+	s->parts = calloc(s->part_count + 1, sizeof(*s->parts));
+	if (!s->indices || !s->parts)
+	{
+		free(raw);
+		h2w_section_free(s);
+		return FALSE;
+	}
+	memcpy(s->indices, strips, strips_size);
+	for (i = 0; i < s->part_count; i++)
+	{
+		unsigned char const *p = parts + H2_PART_SIZE * i;
+
+		s->parts[i].type = read16(p);
+		s->parts[i].flags = read16(p + 2);
+		s->parts[i].material = read16(p + 4);
+		s->parts[i].first = (unsigned short)read16(p + 6);
+		s->parts[i].count = (unsigned short)read16(p + 8);
+	}
+	free(raw);
+
+	/* decompressed (the section's bounds, else the model's) */
+	{
+		unsigned char const *c;
+
+		if (((h2_cache_block(cache, section + 0x1C, 0x38, &compression_count, &compression) && compression_count > 0) ||
+				(h2_cache_block(cache, model + 0x14, 0x38, &compression_count, &compression) && compression_count > 0)) &&
+			(c = h2_cache_at(cache, compression, 0x38)) != NULL)
+		{
+			for (k = 0; k < 6; k++)
+				memcpy(&position_bounds[k], c + 4 * k, 4);
+			for (k = 0; k < 4; k++)
+				memcpy(&coordinate_bounds[k], c + 0x18 + 4 * k, 4);
+		}
+	}
+	for (i = 0; i < s->vertex_count; i++)
+	{
+		if (flags & 1)
+		{
+			for (k = 0; k < 3; k++)
+				s->positions[3 * i + k] = position_bounds[2 * k] +
+					0.5f * (s->positions[3 * i + k] + 1.0f) * (position_bounds[2 * k + 1] - position_bounds[2 * k]);
+		}
+		if (flags & 2)
+		{
+			for (k = 0; k < 2; k++)
+				s->coordinates[2 * i + k] = coordinate_bounds[2 * k] +
+					0.5f * (s->coordinates[2 * i + k] + 1.0f) * (coordinate_bounds[2 * k + 1] - coordinate_bounds[2 * k]);
+		}
+	}
+	/* (a rigid section's vertices are its node's: placed by its default,
+	render_section_prepare's) */
+	{
+		long node_count;
+		unsigned long nodes;
+		unsigned char const *c;
+
+		if (rigid >= 0 && descriptors[0] == 0x01 && h2_cache_block(cache, model + 0x48, 0x60, &node_count, &nodes) &&
+			rigid < node_count && (c = h2_cache_at(cache, nodes + 0x60 * rigid, 0x60)) != NULL)
+		{
+			float m[12], t[3];
+
+			memcpy(m, c + 0x2C, 48);
+			for (k = 0; k < 3; k++)
+				t[k] = -(m[k] * m[9] + m[3 + k] * m[10] + m[6 + k] * m[11]);
+			for (i = 0; i < s->vertex_count; i++)
+			{
+				float *v = s->positions + 3 * i, w[3];
+				int a;
+
+				for (a = 0; a < 3; a++)
+					w[a] = m[a] * v[0] + m[3 + a] * v[1] + m[6 + a] * v[2] + t[a];
+				if (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8]) > 0.5f)
+					memcpy(v, w, sizeof(w));
+			}
+		}
+	}
+	/* strips to lists (render_section_prepare's) */
+	{
+		unsigned short *list = malloc((s->index_count * 3 + 3) * sizeof(unsigned short));
+		long used = 0, p, n;
+
+		if (!list)
+		{
+			h2w_section_free(s);
+			return FALSE;
+		}
+		for (p = 0; p < s->part_count; p++)
+		{
+			long first = s->parts[p].first, strip = s->parts[p].count, start = used;
+
+			if (first < 0 || strip < 3 || first > s->index_count || strip > s->index_count - first)
+			{
+				s->parts[p].count = 0;
+				continue;
+			}
+			for (n = 0; n + 2 < strip; n += (s->parts[p].flags & 8) ? 3 : 1)
+			{
+				unsigned short a = s->indices[first + n], b = s->indices[first + n + 1], d = s->indices[first + n + 2];
+				boolean odd = !(s->parts[p].flags & 8) && (n & 1);
+
+				if (a == b || b == d || a == d || a >= s->vertex_count || b >= s->vertex_count || d >= s->vertex_count)
+					continue;
+				list[used++] = a;
+				list[used++] = odd ? d : b;
+				list[used++] = odd ? b : d;
+			}
+			s->parts[p].first = start;
+			s->parts[p].count = used - start;
+		}
+		free(s->indices);
+		s->indices = list;
+		s->index_count = used;
+	}
+
+	return TRUE;
+}
+
+/* the model's node of that name, NONE if none */
+H2_ALIGN static short h2w_model_node(struct h2w_model const *m, char const *name)
+{
+	long i;
+
+	for (i = 0; i < m->node_count; i++)
+	{
+		if (!strcmp(m->nodes[i].name, name))
+			return (short)i;
+	}
+	return NONE;
+}
+
+/* a section's parts added (the render model's node numbers mapped to the
+model's by node_map), compressed model vertices; each vertex's two nodes
+and weight kept after the part's vertices (4 bytes each) until
+h2w_model_finish puts them in place */
+H2_ALIGN static void h2w_model_add_section(struct h2w_model *m, struct h2w_section const *s,
+	short const *materials, long material_count, short const *node_map, long node_map_count)
+{
+	long p, n;
+	long *remap = malloc((s->vertex_count + 1) * sizeof(long));
+	struct model_made *model = &m->made;
+
+	if (!remap)
+		return;
+	for (p = 0; p < s->part_count; p++)
+	{
+		short shader = s->parts[p].material >= 0 && s->parts[p].material < material_count ? materials[s->parts[p].material] : NONE;
+		long first = s->parts[p].first, count = s->parts[p].count - s->parts[p].count % 3, t, used = 0;
+		struct model_part_made *part, *grown;
+		unsigned short *strip;
+		double centroid[3] = { 0.0, 0.0, 0.0 };
+
+		if (shader == NONE || count < 3)
+			continue;
+		grown = realloc(model->parts, (model->part_count + 1) * sizeof(*grown));
+		if (!grown)
+			break;
+		model->parts = grown;
+		for (n = 0; n < s->vertex_count; n++)
+			remap[n] = -1;
+		for (t = 0; t < count; t++)
+		{
+			long v = s->indices[first + t];
+
+			if (remap[v] < 0)
+				remap[v] = used++;
+		}
+		part = &model->parts[model->part_count];
+		memset(part, 0, sizeof(*part));
+		part->shader = shader;
+		part->vertices = malloc((unsigned long)used * 36);
+		strip = malloc((unsigned long)count * 2 * sizeof(unsigned short) + 8);
+		if (!part->vertices || !strip)
+		{
+			free(part->vertices);
+			free(strip);
+			continue;
+		}
+		for (n = 0; n < s->vertex_count; n++)
+		{
+			unsigned char *out, *side;
+			float normal[3], binormal[3], tangent[3];
+			int k, best[2] = { -1, -1 };
+			short node0, node1;
+			float w0, w1, weight;
+
+			if (remap[n] < 0)
+				continue;
+			out = part->vertices + 32 * remap[n];
+			side = part->vertices + (unsigned long)used * 32 + 4 * remap[n];
+			for (k = 0; k < 3; k++)
+			{
+				float v = s->positions[3 * n + k];
+
+				writef(out + 4 * k, v);
+				centroid[k] += v;
+				if (v < model->extent[2 * k])
+					model->extent[2 * k] = v;
+				if (v > model->extent[2 * k + 1])
+					model->extent[2 * k + 1] = v;
+			}
+			{
+				float d = sqrtf(s->positions[3 * n] * s->positions[3 * n] + s->positions[3 * n + 1] * s->positions[3 * n + 1] +
+					s->positions[3 * n + 2] * s->positions[3 * n + 2]);
+
+				if (d > model->radius)
+					model->radius = d;
+			}
+			unpack_vector(s->packed[3 * n], normal);
+			unpack_vector(s->packed[3 * n + 1], binormal);
+			unpack_vector(s->packed[3 * n + 2], tangent);
+			write32(out + 12, compress_model_vector(normal));
+			write32(out + 16, compress_model_vector(binormal));
+			write32(out + 20, compress_model_vector(tangent));
+			writef(out + 24, s->coordinates[2 * n]);
+			writef(out + 28, s->coordinates[2 * n + 1]);
+			/* its two heaviest nodes (this engine skins two) */
+			for (k = 0; k < 4; k++)
+			{
+				unsigned char w = s->weights[4 * n + k];
+
+				if (!w)
+					continue;
+				if (best[0] < 0 || w > s->weights[4 * n + best[0]])
+					best[1] = best[0], best[0] = k;
+				else if (best[1] < 0 || w > s->weights[4 * n + best[1]])
+					best[1] = k;
+			}
+			node0 = best[0] >= 0 && s->nodes[4 * n + best[0]] < node_map_count ? node_map[s->nodes[4 * n + best[0]]] : 0;
+			node1 = best[1] >= 0 && s->nodes[4 * n + best[1]] < node_map_count ? node_map[s->nodes[4 * n + best[1]]] : node0;
+			w0 = best[0] >= 0 ? (float)s->weights[4 * n + best[0]] : 1.0f;
+			w1 = best[1] >= 0 ? (float)s->weights[4 * n + best[1]] : 0.0f;
+			if (node0 < 0)
+				node0 = 0;
+			if (node1 < 0)
+				node1 = node0;
+			weight = w0 + w1 > 0.0f ? w0 / (w0 + w1) : 1.0f;
+			side[0] = (unsigned char)node0;
+			side[1] = (unsigned char)node1;
+			write16(side + 2, (long)(weight * 32767.0f + 0.5f));
+		}
+		{
+			long indices = 0;
+
+			for (t = 0; t + 2 < count; t += 3)
+			{
+				strip_triangle(strip, &indices, (unsigned short)remap[s->indices[first + t]],
+					(unsigned short)remap[s->indices[first + t + 1]], (unsigned short)remap[s->indices[first + t + 2]]);
+			}
+			part->strip = (unsigned char *)strip;
+			part->strip_bytes = (unsigned long)indices * 2;
+			part->triangle_count = indices - 2;
+		}
+		part->vertex_count = used;
+		part->vertex_bytes = (unsigned long)used * 32;
+		for (n = 0; n < 3; n++)
+			part->centroid[n] = used ? (float)(centroid[n] / used) : 0.0f;
+		model->part_count++;
+	}
+	free(remap);
+}
+
+/* a Halo 2 render model added to m: its nodes (by name: one already there
+is shared), markers, and each region's first permutation's highest detail
+section; FALSE if it has none drawn. skip: a material's shader name part
+not drawn (NULL none) */
+H2_ALIGN static boolean h2w_model_add(struct build *build, struct h2w_model *m, long tag, char const *skip)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long region_count, section_count, material_count, node_count, group_count, i;
+	unsigned long regions, sections, materials, nodes, groups;
+	short node_map[256];
+	short *shaders;
+	unsigned char *done;
+	long parts_before = m->made.part_count;
+
+	if (!h2_cache_tag_get(cache, tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x1C, 0x10, &region_count, &regions) ||
+		!h2_cache_block(cache, t.address + 0x24, 0x5C, &section_count, &sections) || section_count < 1 ||
+		!h2_cache_block(cache, t.address + 0x60, 0x20, &material_count, &materials) ||
+		!h2_cache_block(cache, t.address + 0x48, 0x60, &node_count, &nodes))
+	{
+		return FALSE;
+	}
+	/* nodes */
+	for (i = 0; i < node_count && i < 256; i++)
+	{
+		unsigned char const *c = h2_cache_at(cache, nodes + 0x60 * i, 0x60);
+		char name[32];
+		short n;
+
+		node_map[i] = NONE;
+		if (!c)
+			continue;
+		h2w_name(cache, read32(c), name, sizeof(name));
+		n = h2w_model_node(m, name);
+		if (n == NONE && m->node_count < H2W_MAXIMUM_NODES)
+		{
+			struct h2w_node *o = &m->nodes[m->node_count];
+			short parent = read16(c + 4);
+
+			memset(o, 0, sizeof(*o));
+			snprintf(o->name, sizeof(o->name), "%s", name);
+			o->parent = parent >= 0 && parent < i ? node_map[parent] : NONE;
+			memcpy(o->translation, c + 0xC, 12);
+			memcpy(o->rotation, c + 0x18, 16);
+			memcpy(&o->scale, c + 0x28, 4);
+			memcpy(o->inverse, c + 0x2C, 48);
+			n = (short)m->node_count++;
+		}
+		node_map[i] = n;
+	}
+	for (; i < 256; i++)
+		node_map[i] = NONE;
+	/* markers */
+	if (h2_cache_block(cache, t.address + 0x58, 0xC, &group_count, &groups))
+	{
+		for (i = 0; i < group_count; i++)
+		{
+			long marker_count, k;
+			unsigned long markers;
+			char name[32];
+
+			h2w_name(cache, h2_cache_read32(cache, groups + 0xC * i), name, sizeof(name));
+			if (!h2_cache_block(cache, groups + 0xC * i + 4, 0x24, &marker_count, &markers))
+				continue;
+			for (k = 0; k < marker_count && m->marker_count < H2W_MAXIMUM_MARKERS; k++)
+			{
+				unsigned char const *c = h2_cache_at(cache, markers + 0x24 * k, 0x24);
+				struct h2w_marker *o = &m->markers[m->marker_count];
+				signed char node = c ? (signed char)c[2] : -1;
+
+				if (!c || node < 0 || node >= node_count || node_map[(int)node] == NONE)
+					continue;
+				snprintf(o->name, sizeof(o->name), "%s", name);
+				o->node = node_map[(int)node];
+				memcpy(o->translation, c + 4, 12);
+				memcpy(o->rotation, c + 0x10, 16);
+				m->marker_count++;
+				/* (this engine's names for a Halo 2 marker: the hand a biped's
+				left hand takes) */
+				if (!strcmp(name, "left hand") && m->marker_count + 1 < H2W_MAXIMUM_MARKERS)
+				{
+					m->markers[m->marker_count] = *o;
+					snprintf(m->markers[m->marker_count++].name, 32, "left hand cyborg");
+					m->markers[m->marker_count] = *o;
+					snprintf(m->markers[m->marker_count++].name, 32, "left hand marine");
+				}
+			}
+		}
+	}
+	/* sections */
+	shaders = malloc((material_count + 1) * sizeof(short));
+	done = calloc(section_count + 1, 1);
+	if (!shaders || !done)
+	{
+		free(shaders);
+		free(done);
+		return FALSE;
+	}
+	for (i = 0; i < material_count; i++)
+	{
+		long shader = h2_cache_reference(cache, materials + 0x20 * i + 8);
+		char const *name;
+
+		if (shader == NONE)
+			shader = h2_cache_reference(cache, materials + 0x20 * i);
+		name = shader != NONE ? tag_short_name(h2_cache_tag_name(cache, shader)) : "";
+		shaders[i] = skip && strstr(skip, name) && name[0] ? NONE : shader_for(build, shader);
+	}
+	for (i = 0; i < region_count; i++)
+	{
+		long permutation_count;
+		unsigned long permutations;
+		short section;
+		struct h2w_section s;
+
+		if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
+			continue;
+		section = read16((unsigned char const *)h2_cache_at(cache, permutations + 0xE, 2));
+		if (section < 0 || section >= section_count || done[section])
+			continue;
+		done[section] = 1;
+		if (!h2w_section_read(build, t.address, sections + 0x5C * section, &s))
+			continue;
+		h2w_model_add_section(m, &s, shaders, material_count, node_map, node_count < 256 ? node_count : 256);
+		h2w_section_free(&s);
+	}
+	free(shaders);
+	free(done);
+
+	return m->made.part_count > parts_before;
+}
+
+H2_ALIGN static void h2w_model_begin(struct h2w_model *m)
+{
+	memset(m, 0, sizeof(*m));
+	m->model = NONE;
+	m->made.extent[0] = m->made.extent[2] = m->made.extent[4] = 1e30f;
+	m->made.extent[1] = m->made.extent[3] = m->made.extent[5] = -1e30f;
+}
+
+/* the model finished (its coordinates compressed over its scale, each
+vertex's nodes and weight in place: model_finish's, keeping the nodes) and
+added to the build's models */
+H2_ALIGN static boolean h2w_model_finish(struct build *build, struct h2w_model *m)
+{
+	struct model_made *model = &m->made, *grown;
+	long p, n;
+	float largest = 0.0f;
+
+	if (!model->part_count)
+		return FALSE;
+	for (p = 0; p < model->part_count; p++)
+	{
+		for (n = 0; n < model->parts[p].vertex_count; n++)
+		{
+			unsigned char *v = model->parts[p].vertices + 32 * n;
+			float u = fabsf(readf(v + 24)), w = fabsf(readf(v + 28));
+
+			largest = u > largest ? u : largest;
+			largest = w > largest ? w : largest;
+		}
+	}
+	for (model->scale = 1.0f; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
+		;
+	for (p = 0; p < model->part_count; p++)
+	{
+		struct model_part_made *part = &model->parts[p];
+		unsigned char const *side = part->vertices + (unsigned long)part->vertex_count * 32;
+
+		for (n = 0; n < part->vertex_count; n++)
+		{
+			unsigned char *v = part->vertices + 32 * n;
+			float u = readf(v + 24), w = readf(v + 28);
+
+			write16(v + 24, compress_model_real(u / model->scale));
+			write16(v + 26, compress_model_real(w / model->scale));
+			v[28] = (unsigned char)(3 * side[4 * n]);
+			v[29] = (unsigned char)(3 * side[4 * n + 1]);
+			v[30] = side[4 * n + 2];
+			v[31] = side[4 * n + 3];
+		}
+	}
+	grown = realloc(build->models, (build->model_count + 1) * sizeof(*grown));
+	if (!grown)
+		return FALSE;
+	build->models = grown;
+	build->models[build->model_count] = *model;
+	memset(model, 0, sizeof(*model));
+	m->model = build->model_count++;
+
+	return TRUE;
+}
+
+/* the model's tag (its root at root, an offset of r) given its nodes and
+markers, after h2_level_build wrote it with one node */
+H2_ALIGN static void h2w_model_write(struct region *r, unsigned long root, struct h2w_model const *m)
+{
+	unsigned long nodes, markers;
+	long i, k;
+	char names[H2W_MAXIMUM_MARKERS][32];
+	long name_count = 0;
+
+	if (!m->node_count)
+		return;
+	nodes = region_block(r, root + offsetof(struct model, nodes), m->node_count, sizeof(struct model_node));
+	for (i = 0; i < m->node_count && !r->b.failed; i++)
+	{
+		struct h2w_node const *n = &m->nodes[i];
+		unsigned long o = nodes + sizeof(struct model_node) * i;
+		short child = NONE, sibling = NONE;
+		float d;
+
+		for (k = 0; k < m->node_count; k++)
+		{
+			if (m->nodes[k].parent == i && child == NONE)
+				child = (short)k;
+		}
+		for (k = i + 1; k < m->node_count; k++)
+		{
+			if (m->nodes[k].parent == n->parent)
+			{
+				sibling = (short)k;
+				break;
+			}
+		}
+		memcpy(region_at(r, o), n->name, strlen(n->name) + 1);
+		write16(region_at(r, o + offsetof(struct model_node, next_sibling_node_index)), sibling);
+		write16(region_at(r, o + offsetof(struct model_node, first_child_node_index)), child);
+		write16(region_at(r, o + offsetof(struct model_node, parent_node_index)), n->parent);
+		for (k = 0; k < 3; k++)
+			writef(region_at(r, o + offsetof(struct model_node, default_translation) + 4 * k), n->translation[k]);
+		/* (conjugated: this engine's turn) */
+		for (k = 0; k < 3; k++)
+			writef(region_at(r, o + offsetof(struct model_node, default_rotation) + 4 * k), -n->rotation[k]);
+		writef(region_at(r, o + offsetof(struct model_node, default_rotation) + 12), n->rotation[3]);
+		d = sqrtf(n->translation[0] * n->translation[0] + n->translation[1] * n->translation[1] + n->translation[2] * n->translation[2]);
+		writef(region_at(r, o + offsetof(struct model_node, node_distance_from_parent)), d);
+		writef(region_at(r, o + offsetof(struct model_node, runtime_default_inverse_matrix)), 1.0f);
+		for (k = 0; k < 12; k++)
+			writef(region_at(r, o + offsetof(struct model_node, runtime_default_inverse_matrix) + 4 + 4 * k), n->inverse[k]);
+	}
+	/* markers: one a name, an instance each */
+	for (i = 0; i < m->marker_count; i++)
+	{
+		for (k = 0; k < name_count && strcmp(names[k], m->markers[i].name); k++)
+			;
+		if (k == name_count)
+			snprintf(names[name_count++], 32, "%s", m->markers[i].name);
+	}
+	markers = region_block(r, root + offsetof(struct model, markers), name_count, sizeof(struct model_marker));
+	for (k = 0; k < name_count && !r->b.failed; k++)
+	{
+		unsigned long instances;
+		long count = 0, done = 0;
+
+		memcpy(region_at(r, markers + sizeof(struct model_marker) * k), names[k], strlen(names[k]) + 1);
+		for (i = 0; i < m->marker_count; i++)
+			count += !strcmp(m->markers[i].name, names[k]);
+		instances = region_block(r, markers + sizeof(struct model_marker) * k + offsetof(struct model_marker, instances),
+			count, sizeof(struct model_marker_instance));
+		for (i = 0; i < m->marker_count && !r->b.failed; i++)
+		{
+			struct h2w_marker const *mk = &m->markers[i];
+			unsigned long o = instances + sizeof(struct model_marker_instance) * done;
+			int c;
+
+			if (strcmp(mk->name, names[k]))
+				continue;
+			done++;
+			region_at(r, o)[0] = 0;
+			region_at(r, o)[1] = 0;
+			region_at(r, o)[2] = (unsigned char)mk->node;
+			for (c = 0; c < 3; c++)
+				writef(region_at(r, o + offsetof(struct model_marker_instance, translation) + 4 * c), mk->translation[c]);
+			for (c = 0; c < 3; c++)
+				writef(region_at(r, o + offsetof(struct model_marker_instance, rotation) + 4 * c), -mk->rotation[c]);
+			writef(region_at(r, o + offsetof(struct model_marker_instance, rotation) + 12), mk->rotation[3]);
+		}
+	}
+}
+
+/* ---------- private code: animations */
+
+struct h2w_samples
+{
+	long frames;
+	float *rotation[H2W_MAXIMUM_GRAPH_NODES];      /* 4 a frame */
+	float *translation[H2W_MAXIMUM_GRAPH_NODES];   /* 3 a frame */
+	float *scale[H2W_MAXIMUM_GRAPH_NODES];         /* 1 a frame */
+	boolean rotation_animated[H2W_MAXIMUM_GRAPH_NODES];
+	boolean translation_animated[H2W_MAXIMUM_GRAPH_NODES];
+	boolean scale_animated[H2W_MAXIMUM_GRAPH_NODES];
+};
+
+H2_ALIGN static void h2w_samples_free(struct h2w_samples *s)
+{
+	long i;
+
+	for (i = 0; i < H2W_MAXIMUM_GRAPH_NODES; i++)
+	{
+		free(s->rotation[i]);
+		free(s->translation[i]);
+		free(s->scale[i]);
+	}
+	memset(s, 0, sizeof(*s));
+}
+
+/* the nth set bit of flags (bytes), its node; NONE */
+H2_ALIGN static short h2w_flag_node(unsigned char const *flags, long bytes, long n)
+{
+	long bit;
+
+	for (bit = 0; bit < 8 * bytes && bit < H2W_MAXIMUM_GRAPH_NODES; bit++)
+	{
+		if (flags[bit >> 3] & (1 << (bit & 7)))
+		{
+			if (!n--)
+				return (short)bit;
+		}
+	}
+	return NONE;
+}
+
+/* one value read: component 0 rotation (four shorts), 1 translation (three
+floats), 2 scale (a float) */
+H2_ALIGN static void h2w_value(unsigned char const *p, int component, float *out)
+{
+	int k;
+
+	if (component == 0)
+	{
+		for (k = 0; k < 4; k++)
+			out[k] = (float)read16(p + 2 * k) / 32767.0f;
+		h2w_normalize4(out);
+	}
+	else if (component == 1)
+	{
+		for (k = 0; k < 3; k++)
+			out[k] = readf(p + 4 * k);
+	}
+	else
+		out[0] = readf(p);
+}
+
+/* a codec block (at d + offset, in the data of size bytes) read into the
+samples of the nodes flags (three sets: rotation, translation, scale) set:
+static (frames 1, every frame the value) or animated; FALSE if it cannot */
+H2_ALIGN static boolean h2w_codec_read(unsigned char const *d, unsigned long size, unsigned long offset,
+	unsigned char const *flags, long flag_bytes, boolean animated, struct h2w_samples *s)
+{
+	static int const widths[3] = { 4, 3, 1 };
+	static int const sizes[3] = { 8, 12, 4 };
+	unsigned char const *b = d + offset;
+	int codec, component;
+	long counts[3], frames = s->frames;
+
+	if (offset + 0x30 > size)
+		return FALSE;
+	codec = b[0];
+	counts[0] = b[1];
+	counts[1] = b[2];
+	counts[2] = b[3];
+	for (component = 0; component < 3; component++)
+	{
+		long i;
+
+		for (i = 0; i < counts[component]; i++)
+		{
+			short node = h2w_flag_node(flags + component * flag_bytes, flag_bytes, i);
+			float *out;
+			long f;
+
+			if (node == NONE)
+				return FALSE;
+			out = malloc((unsigned long)frames * widths[component] * sizeof(float) + 16);
+			if (!out)
+				return FALSE;
+			if (component == 0)
+				free(s->rotation[node]), s->rotation[node] = out, s->rotation_animated[node] = animated;
+			else if (component == 1)
+				free(s->translation[node]), s->translation[node] = out, s->translation_animated[node] = animated;
+			else
+				free(s->scale[node]), s->scale[node] = out, s->scale_animated[node] = animated;
+			if (codec == 1)
+			{
+				/* static: one value */
+				unsigned long at = component == 0 ? 0x20 + 8 * i : read32(b + (component == 1 ? 0xC : 0x10)) + sizes[component] * i;
+
+				if (offset + at + sizes[component] > size)
+					return FALSE;
+				h2w_value(b + at, component, out);
+				for (f = 1; f < frames; f++)
+					memcpy(out + widths[component] * f, out, widths[component] * sizeof(float));
+			}
+			else if (codec == 2 || codec == 3)
+			{
+				/* every frame, node by node */
+				unsigned long base = component == 0 ? 0x20 : read32(b + (component == 1 ? 0xC : 0x10));
+				unsigned long stride = read32(b + 0x14 + 4 * component);
+
+				for (f = 0; f < frames; f++)
+				{
+					unsigned long at = base + stride * i + sizes[component] * f;
+
+					if (offset + at + sizes[component] > size)
+						return FALSE;
+					h2w_value(b + at, component, out + widths[component] * f);
+				}
+			}
+			else if (codec >= 4 && codec <= 7)
+			{
+				/* keyframed: the node's keys (a byte or a word each), its
+				values, the frames between them linear */
+				unsigned long headers = component == 0 ? 0x30 : read32(b + 0xC + 4 * (component - 1));
+				unsigned long keys = read32(b + 0x14 + 4 * component);
+				unsigned long values = read32(b + 0x20 + 4 * component);
+				int key_size = codec == 4 || codec == 6 ? 1 : 2;
+				unsigned long header, count, first_key;
+				long k = 0;
+
+				if (offset + headers + 4 * i + 4 > size)
+					return FALSE;
+				header = read32(b + headers + 4 * i);
+				count = header & 0xFFF;
+				first_key = header >> 12;
+				if (!count || offset + keys + key_size * (first_key + count) > size ||
+					offset + values + sizes[component] * (first_key + count) > size)
+				{
+					return FALSE;
+				}
+				for (f = 0; f < frames; f++)
+				{
+					long key_frame, next_frame;
+					float a[4], c[4];
+					int w;
+
+					while (k + 1 < (long)count)
+					{
+						next_frame = key_size == 1 ? b[keys + first_key + k + 1] : (unsigned short)read16(b + keys + 2 * (first_key + k + 1));
+						if (next_frame > f)
+							break;
+						k++;
+					}
+					key_frame = key_size == 1 ? b[keys + first_key + k] : (unsigned short)read16(b + keys + 2 * (first_key + k));
+					h2w_value(b + values + sizes[component] * (first_key + k), component, a);
+					if (k + 1 < (long)count)
+					{
+						float fraction;
+
+						next_frame = key_size == 1 ? b[keys + first_key + k + 1] : (unsigned short)read16(b + keys + 2 * (first_key + k + 1));
+						h2w_value(b + values + sizes[component] * (first_key + k + 1), component, c);
+						fraction = next_frame > key_frame ? (float)(f - key_frame) / (float)(next_frame - key_frame) : 0.0f;
+						if (fraction < 0.0f)
+							fraction = 0.0f;
+						if (component == 0 && a[0] * c[0] + a[1] * c[1] + a[2] * c[2] + a[3] * c[3] < 0.0f)
+						{
+							for (w = 0; w < 4; w++)
+								c[w] = -c[w];
+						}
+						for (w = 0; w < widths[component]; w++)
+							a[w] += (c[w] - a[w]) * fraction;
+						if (component == 0)
+							h2w_normalize4(a);
+					}
+					memcpy(out + widths[component] * f, a, widths[component] * sizeof(float));
+				}
+			}
+			else
+				return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* a jmad's animation (its entry at entry) decoded; FALSE if it cannot be */
+H2_ALIGN static boolean h2w_animation_decode(struct build *build, unsigned long entry, long node_count, struct h2w_samples *s)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned char const *e = h2_cache_at(cache, entry, 0x60);
+	unsigned long size, address, static_size;
+	unsigned char const *d;
+	long static_flag_bytes, animated_flag_bytes;
+
+	memset(s, 0, sizeof(*s));
+	if (!e)
+		return FALSE;
+	s->frames = read16(e + 0x14);
+	size = read32(e + 0x28);
+	address = read32(e + 0x2C);
+	static_flag_bytes = e[0x30];
+	animated_flag_bytes = e[0x31];
+	static_size = (unsigned short)read16(e + 0x36);
+	if (s->frames < 1 || s->frames > 2048 || !size || size > 4 * 1024 * 1024 || node_count > H2W_MAXIMUM_GRAPH_NODES ||
+		(static_flag_bytes % 3) || (animated_flag_bytes % 3) || (unsigned long)(static_flag_bytes + animated_flag_bytes) > size ||
+		static_size > size || !(d = h2_cache_at(cache, address, size)))
+	{
+		return FALSE;
+	}
+	{
+		unsigned char const *flags = d + size - static_flag_bytes - animated_flag_bytes;
+
+		if (static_size && static_flag_bytes &&
+			!h2w_codec_read(d, size, 0, flags, static_flag_bytes / 3, FALSE, s))
+		{
+			h2w_samples_free(s);
+			return FALSE;
+		}
+		if (animated_flag_bytes &&
+			!h2w_codec_read(d, size, static_size, flags + static_flag_bytes, animated_flag_bytes / 3, TRUE, s))
+		{
+			h2w_samples_free(s);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* a quaternion as this engine stores it (conjugated, 8 bytes) */
+H2_ALIGN static void h2w_put_rotation(unsigned char *p, float const *q)
+{
+	float v[4];
+	int k;
+
+	v[0] = -q[0];
+	v[1] = -q[1];
+	v[2] = -q[2];
+	v[3] = q[3];
+	for (k = 0; k < 4; k++)
+	{
+		float c = v[k] < -1.0f ? -1.0f : v[k] > 1.0f ? 1.0f : v[k];
+
+		write16(p + 2 * k, (long)floorf(c * 32767.0f + 0.5f));
+	}
+}
+
+/* the graph's animation for one of Halo 2's (decoded samples): this
+engine's frames (animated values) and defaults (the others: Halo 2's
+static values, else the model's node's default, else none moved) */
+H2_ALIGN static boolean h2w_animation_make(struct h2w_graph *graph, struct h2w_model const *model, struct h2w_samples const *s,
+	short type, char const *name, struct h2w_animation *a)
+{
+	long n, f;
+	unsigned long default_size = 0, frame_size = 0;
+	unsigned char *p;
+
+	memset(a, 0, sizeof(*a));
+	snprintf(a->name, sizeof(a->name), "%s", name);
+	a->type = type;
+	a->frame_count = (short)s->frames;
+	a->node_count = (short)graph->node_count;
+	a->next = NONE;
+	a->parent = NONE;
+	a->weight = 1.0f;
+	a->normalized_weight = 1.0f;
+	for (n = 0; n < graph->node_count; n++)
+	{
+		boolean r = s->rotation[n] && (s->rotation_animated[n] || type != _animation_base);
+		boolean t = s->translation[n] && (s->translation_animated[n] || type != _animation_base);
+		boolean c = s->scale[n] && (s->scale_animated[n] || type != _animation_base);
+
+		if (r)
+			a->rotation_flags[n >> 5] |= 1UL << (n & 31), frame_size += 8;
+		else if (type == _animation_base)
+			default_size += 8;
+		if (t)
+			a->translation_flags[n >> 5] |= 1UL << (n & 31), frame_size += 12;
+		else if (type == _animation_base)
+			default_size += 12;
+		if (c)
+			a->scale_flags[n >> 5] |= 1UL << (n & 31), frame_size += 4;
+		else if (type == _animation_base)
+			default_size += 4;
+	}
+	a->frame_size = (short)frame_size;
+	a->default_size = default_size;
+	a->frame_bytes = frame_size * (unsigned long)s->frames;
+	a->defaults = default_size ? malloc(default_size) : NULL;
+	a->frames = a->frame_bytes ? malloc(a->frame_bytes) : NULL;
+	if ((default_size && !a->defaults) || (a->frame_bytes && !a->frames))
+		return FALSE;
+	/* defaults, node by node */
+	p = a->defaults;
+	for (n = 0; n < graph->node_count && type == _animation_base; n++)
+	{
+		short m = h2w_model_node(model, graph->nodes[n].name);
+		float identity[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		float zero[3] = { 0.0f, 0.0f, 0.0f };
+
+		if (!(a->rotation_flags[n >> 5] & (1UL << (n & 31))))
+		{
+			h2w_put_rotation(p, s->rotation[n] ? s->rotation[n] : m != NONE ? model->nodes[m].rotation : identity);
+			p += 8;
+		}
+		if (!(a->translation_flags[n >> 5] & (1UL << (n & 31))))
+		{
+			float const *v = s->translation[n] ? s->translation[n] : m != NONE ? model->nodes[m].translation : zero;
+			int k;
+
+			for (k = 0; k < 3; k++)
+				writef(p + 4 * k, v[k]);
+			p += 12;
+		}
+		if (!(a->scale_flags[n >> 5] & (1UL << (n & 31))))
+		{
+			writef(p, s->scale[n] ? s->scale[n][0] : m != NONE && model->nodes[m].scale > 0.0f ? model->nodes[m].scale : 1.0f);
+			p += 4;
+		}
+	}
+	/* frames */
+	p = a->frames;
+	for (f = 0; f < s->frames; f++)
+	{
+		for (n = 0; n < graph->node_count; n++)
+		{
+			if (a->rotation_flags[n >> 5] & (1UL << (n & 31)))
+			{
+				h2w_put_rotation(p, s->rotation[n] + 4 * f);
+				p += 8;
+			}
+			if (a->translation_flags[n >> 5] & (1UL << (n & 31)))
+			{
+				int k;
+
+				for (k = 0; k < 3; k++)
+					writef(p + 4 * k, s->translation[n][3 * f + k]);
+				p += 12;
+			}
+			if (a->scale_flags[n >> 5] & (1UL << (n & 31)))
+			{
+				writef(p, s->scale[n][f]);
+				p += 4;
+			}
+		}
+	}
+	return TRUE;
+}
+
+H2_ALIGN static void h2w_graph_free(struct h2w_graph *graph)
+{
+	long i;
+
+	if (!graph)
+		return;
+	for (i = 0; i < graph->animation_count; i++)
+	{
+		free(graph->animations[i].defaults);
+		free(graph->animations[i].frames);
+	}
+	free(graph);
+}
+
+/* a weapon's first-person graph from Halo 2's (jmad), its nodes the
+model's; NULL if it cannot be made */
+H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad, struct h2w_model const *model)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	struct h2w_graph *graph;
+	long node_count, animation_count, i, k;
+	unsigned long nodes, animations;
+
+	if (!h2_cache_tag_get(cache, jmad, &t) ||
+		!h2_cache_block(cache, t.address + 0xC, 0x20, &node_count, &nodes) ||
+		!h2_cache_block(cache, t.address + 0x2C, 0x60, &animation_count, &animations) ||
+		node_count < 1 || node_count > H2W_MAXIMUM_GRAPH_NODES || !(graph = calloc(1, sizeof(*graph))))
+	{
+		return NULL;
+	}
+	graph->node_count = node_count;
+	for (i = 0; i < node_count; i++)
+	{
+		unsigned char const *c = h2_cache_at(cache, nodes + 0x20 * i, 0x20);
+
+		h2w_name(cache, read32(c), graph->nodes[i].name, sizeof(graph->nodes[i].name));
+		graph->nodes[i].sibling = read16(c + 4);
+		graph->nodes[i].child = read16(c + 6);
+		graph->nodes[i].parent = read16(c + 8);
+	}
+	for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
+		graph->slots[k] = NONE;
+	for (i = 0; i < animation_count && graph->animation_count < H2W_MAXIMUM_ANIMATIONS; i++)
+	{
+		unsigned char const *e = h2_cache_at(cache, animations + 0x60 * i, 0x60);
+		char name[64], state[64];
+		char const *colon;
+		short slot = NONE, type;
+		struct h2w_samples s;
+		struct h2w_animation *a;
+
+		if (!e)
+			continue;
+		h2_cache_string(cache, read32(e), name, sizeof(name));
+		type = e[0x10];
+		/* first_person:<state>[:var<n>] */
+		if (strncmp(name, "first_person:", 13) || (type != 0 && type != 1))
+			continue;
+		snprintf(state, sizeof(state), "%s", name + 13);
+		if ((colon = strchr(state, ':')) != NULL)
+			state[colon - state] = 0;
+		for (k = 0; k < (long)(sizeof(h2w_first_person_states) / sizeof(h2w_first_person_states[0])); k++)
+		{
+			if (!strcmp(state, h2w_first_person_states[k].state))
+			{
+				slot = h2w_first_person_states[k].slot;
+				break;
+			}
+		}
+		if (slot == NONE)
+			continue;
+		/* (this engine's kind: an overlay's slots are overlays) */
+		if ((slot == 3 || slot == 4 || slot == 15 || slot == 17) != (type == 1))
+			continue;
+		if (!h2w_animation_decode(build, animations + 0x60 * i, node_count, &s))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 weapons: animation %s not decoded\n", name);
+			continue;
+		}
+		a = &graph->animations[graph->animation_count];
+		if (!h2w_animation_make(graph, model, &s, type == 1 ? _animation_overlay : _animation_base, name, a))
+		{
+			h2w_samples_free(&s);
+			continue;
+		}
+		h2w_samples_free(&s);
+		a->slot = slot;
+		/* (a variant: the slot's list, its weights shared) */
+		if (graph->slots[slot] == NONE)
+			graph->slots[slot] = (short)graph->animation_count;
+		else
+		{
+			short last = graph->slots[slot];
+
+			while (graph->animations[last].next != NONE)
+				last = graph->animations[last].next;
+			graph->animations[last].next = (short)graph->animation_count;
+		}
+		graph->animation_count++;
+	}
+	/* the variants' normalized weights (their sums so far) and parents */
+	for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
+	{
+		short a = graph->slots[k];
+		long count = 0, done = 0;
+
+		for (; a != NONE; a = graph->animations[a].next)
+			count++;
+		for (a = graph->slots[k]; a != NONE; a = graph->animations[a].next)
+		{
+			done++;
+			graph->animations[a].normalized_weight = (float)done / (float)count;
+			graph->animations[a].parent = graph->slots[k];
+		}
+	}
+	/* (a weapon with no idle has none drawn) */
+	if (graph->slots[0] == NONE)
+	{
+		h2w_graph_free(graph);
+		return NULL;
+	}
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		fprintf(stderr, "h2 weapons: graph %s: %ld nodes, %ld animations:", h2_cache_tag_name(cache, jmad), graph->node_count,
+			graph->animation_count);
+		for (i = 0; i < graph->animation_count; i++)
+			fprintf(stderr, " %s(%d,%d frames)", graph->animations[i].name, graph->animations[i].slot, graph->animations[i].frame_count);
+		fprintf(stderr, "\n");
+	}
+	return graph;
+}
+
+/* the graph's tag (root at root) */
+H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struct h2w_graph const *graph)
+{
+	unsigned long first_person, slots, nodes, animations;
+	long i, k;
+
+	first_person = region_block(r, root + offsetof(struct animation_graph, first_person_weapon_animations), 1, 0x1C);
+	slots = region_block(r, first_person + 0x10, H2W_FIRST_PERSON_SLOTS, 2);
+	for (k = 0; k < H2W_FIRST_PERSON_SLOTS && !r->b.failed; k++)
+		write16(region_at(r, slots + 2 * k), graph->slots[k]);
+	nodes = region_block(r, root + offsetof(struct animation_graph, nodes), graph->node_count, 0x40);
+	for (i = 0; i < graph->node_count && !r->b.failed; i++)
+	{
+		unsigned char *o = region_at(r, nodes + 0x40 * i);
+
+		memcpy(o, graph->nodes[i].name, strlen(graph->nodes[i].name) + 1);
+		write16(o + 0x20, graph->nodes[i].sibling);
+		write16(o + 0x22, graph->nodes[i].child);
+		write16(o + 0x24, graph->nodes[i].parent);
+	}
+	animations = region_block(r, root + offsetof(struct animation_graph, animations), graph->animation_count, sizeof(struct animation));
+	for (i = 0; i < graph->animation_count && !r->b.failed; i++)
+	{
+		struct h2w_animation const *a = &graph->animations[i];
+		unsigned long o = animations + sizeof(struct animation) * i;
+		int w;
+
+		memcpy(region_at(r, o), a->name, strlen(a->name) + 1);
+		write16(region_at(r, o + offsetof(struct animation, type)), a->type);
+		write16(region_at(r, o + offsetof(struct animation, frame_count)), a->frame_count);
+		write16(region_at(r, o + offsetof(struct animation, frame_size)), a->frame_size);
+		write16(region_at(r, o + offsetof(struct animation, node_count)), a->node_count);
+		write16(region_at(r, o + offsetof(struct animation, private_loop_frame_index)), 0);
+		writef(region_at(r, o + offsetof(struct animation, weight)), a->weight);
+		write16(region_at(r, o + offsetof(struct animation, private_key_frame_index)), a->key_frame);
+		write16(region_at(r, o + offsetof(struct animation, private_second_key_frame_index)), NONE);
+		write16(region_at(r, o + offsetof(struct animation, next_animation_index)), a->next);
+		write16(region_at(r, o + offsetof(struct animation, sound_index)), NONE);
+		write16(region_at(r, o + offsetof(struct animation, private_sound_frame_index)), NONE);
+		region_at(r, o + offsetof(struct animation, private_left_foot_frame_index))[0] = 0xFF;
+		region_at(r, o + offsetof(struct animation, private_right_foot_frame_index))[0] = 0xFF;
+		write16(region_at(r, o + offsetof(struct animation, runtime_parent_animation_index)), a->parent);
+		writef(region_at(r, o + offsetof(struct animation, runtime_normalized_weight)), a->normalized_weight);
+		for (w = 0; w < 2; w++)
+		{
+			write32(region_at(r, o + offsetof(struct animation, nodes_with_translation_flags) + 4 * w), a->translation_flags[w]);
+			write32(region_at(r, o + offsetof(struct animation, nodes_with_rotation_flags) + 4 * w), a->rotation_flags[w]);
+			write32(region_at(r, o + offsetof(struct animation, nodes_with_scale_flags) + 4 * w), a->scale_flags[w]);
+		}
+		if (a->default_size)
+			region_data(r, o + offsetof(struct animation, default_data), a->defaults, a->default_size);
+		if (a->frame_bytes)
+			region_data(r, o + offsetof(struct animation, data), a->frames, a->frame_bytes);
+	}
+}
+
+/* ---------- private code: the weapons */
+
+H2_ALIGN static float h2w_read_real(struct h2_cache *cache, unsigned long address)
+{
+	unsigned char const *p = h2_cache_at(cache, address, 4);
+
+	return p ? readf(p) : 0.0f;
+}
+
+H2_ALIGN static short h2w_read_short(struct h2_cache *cache, unsigned long address)
+{
+	unsigned char const *p = h2_cache_at(cache, address, 2);
+
+	return p ? read16(p) : 0;
+}
+
+/* Halo 2's weapon of a kind made; NULL if it cannot be */
+H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kind)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t, model_tag;
+	struct h2w_weapon *w;
+	long tag = NONE, i, count;
+	unsigned long block;
+
+	for (i = 0; i < h2_cache_tag_count(cache); i++)
+	{
+		struct h2_cache_tag c;
+
+		if (h2_cache_tag_get(cache, i, &c) && c.group_tag == 'weap' && !strcmp(h2_cache_tag_name(cache, i), h2w_kinds[kind].h2))
+		{
+			tag = i;
+			break;
+		}
+	}
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !(w = calloc(1, sizeof(*w))))
+		return NULL;
+	w->kind = kind;
+	w->h2_tag = tag;
+	w->base_weapon = NONE;
+	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
+	h2w_model_begin(&w->world);
+	h2w_model_begin(&w->first_person);
+	/* the world model (object 0x34: its hlmt, the render model first) */
+	if (h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
+	{
+		if (h2w_model_add(build, &w->world, h2_cache_reference(cache, model_tag.address), "tens ones"))
+			h2w_model_finish(build, &w->world);
+	}
+	/* the first-person model and graph (0x2A8: the Master Chief's first) */
+	if (h2_cache_block(cache, t.address + 0x2A8, 0x10, &count, &block) && count > 0)
+	{
+		long first_person_model = h2_cache_reference(cache, block);
+		long jmad = h2_cache_reference(cache, block + 8);
+		long arms = NONE;
+
+		for (i = 0; i < h2_cache_tag_count(cache) && arms == NONE; i++)
+		{
+			struct h2_cache_tag c;
+
+			if (h2_cache_tag_get(cache, i, &c) && c.group_tag == 'mode' &&
+				!strcmp(h2_cache_tag_name(cache, i), "objects\\characters\\masterchief\\fp\\fp"))
+			{
+				arms = i;
+			}
+		}
+		if (arms != NONE && first_person_model != NONE && jmad != NONE &&
+			h2w_model_add(build, &w->first_person, arms, NULL) &&
+			h2w_model_add(build, &w->first_person, first_person_model, "tens ones"))
+		{
+			w->graph = h2w_graph_make(build, jmad, &w->first_person);
+			if (w->graph)
+				h2w_model_finish(build, &w->first_person);
+		}
+	}
+	/* its fields: magazine (0x2C0), trigger (0x2C8), barrel (0x2D0) */
+	if (h2_cache_block(cache, t.address + 0x2C0, 0x5C, &count, &block) && count > 0)
+	{
+		w->rounds_initial = h2w_read_short(cache, block + 6);
+		w->rounds_maximum = h2w_read_short(cache, block + 8);
+		w->rounds_loaded = h2w_read_short(cache, block + 0xA);
+	}
+	if (h2_cache_block(cache, t.address + 0x2C8, 0x40, &count, &block) && count > 0)
+		w->trigger_behavior = h2w_read_short(cache, block + 6);
+	if (h2_cache_block(cache, t.address + 0x2D0, 0xEC, &count, &block) && count > 0)
+	{
+		long projectile;
+
+		w->barrel_flags = h2_cache_read32(cache, block);
+		w->rounds_per_second = h2w_read_real(cache, block + 4);
+		w->burst_shots = h2w_read_short(cache, block + 0x1C);
+		w->burst_recovery = h2w_read_real(cache, block + 0x20);
+		w->error_angle[0] = h2w_read_real(cache, block + 0x74);
+		w->error_angle[1] = h2w_read_real(cache, block + 0x78);
+		w->projectiles_per_shot = h2w_read_short(cache, block + 0x6A);
+		w->distribution_angle = h2w_read_real(cache, block + 0x6C);
+		projectile = h2_cache_reference(cache, block + 0x8C);
+		if (projectile != NONE && h2_cache_tag_get(cache, projectile, &model_tag))
+		{
+			long damage = h2_cache_reference(cache, model_tag.address + 0x148);
+			struct h2_cache_tag d;
+
+			w->projectile_range = h2w_read_real(cache, model_tag.address + 0xE0);
+			w->projectile_gravity = h2w_read_real(cache, model_tag.address + 0x164);
+			w->projectile_velocity[0] = h2w_read_real(cache, model_tag.address + 0x17C);
+			w->projectile_velocity[1] = h2w_read_real(cache, model_tag.address + 0x180);
+			if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
+			{
+				w->damage[0] = h2w_read_real(cache, d.address + 0x1C);
+				w->damage[1] = h2w_read_real(cache, d.address + 0x20);
+				w->damage[2] = h2w_read_real(cache, d.address + 0x24);
+				w->damage_acceleration = h2w_read_real(cache, d.address + 0x40);
+			}
+		}
+	}
+	w->zoom_levels = h2w_read_short(cache, t.address + 0x1FE);
+	w->zoom[0] = h2w_read_real(cache, t.address + 0x200);
+	w->zoom[1] = h2w_read_real(cache, t.address + 0x204);
+	w->autoaim[0] = h2w_read_real(cache, t.address + 0x208);
+	w->autoaim[1] = h2w_read_real(cache, t.address + 0x20C);
+	w->magnetism[0] = h2w_read_real(cache, t.address + 0x210);
+	w->magnetism[1] = h2w_read_real(cache, t.address + 0x214);
+	w->deviation = h2w_read_real(cache, t.address + 0x218);
+	w->movement_penalized = h2w_read_short(cache, t.address + 0x22C);
+	w->movement_penalty[0] = h2w_read_real(cache, t.address + 0x230);
+	w->movement_penalty[1] = h2w_read_real(cache, t.address + 0x234);
+	for (i = 0; i < 3; i++)
+		w->first_person_offset[i] = h2w_read_real(cache, t.address + 0x308 + 4 * i);
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		fprintf(stderr, "h2 weapons: %s: world model %ld (%ld nodes, %ld markers), first person %ld (%ld nodes, %ld markers), "
+			"graph %s; magazine %d/%d/%d, %.1f rounds a second, bursts of %d (%.2f s), behavior %d, zoom %d x%.1f, "
+			"projectile %.0f..%.0f, damage %.1f..%.1f\n", w->name, w->world.model, w->world.node_count, w->world.marker_count,
+			w->first_person.model, w->first_person.node_count, w->first_person.marker_count, w->graph ? "made" : "none",
+			w->rounds_loaded, w->rounds_initial, w->rounds_maximum, w->rounds_per_second, w->burst_shots, w->burst_recovery,
+			w->trigger_behavior, w->zoom_levels, w->zoom[1], w->projectile_velocity[0], w->projectile_velocity[1],
+			w->damage[0], w->damage[2]);
+	}
+	return w;
+}
+
+/* ---------- private code: h2_level_build's hooks */
+
+/* the weapons made (after the scenario's objects: their models join the
+build's) */
+H2_ALIGN static void h2_weapons_gather(struct build *build)
+{
+	long k;
+
+	h2w.count = 0;
+	if (getenv("HALO_H2_NO_WEAPONS") || !h2_cache_is_mcc(build->cache))
+		return;
+	for (k = 0; k < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && h2w.count < H2W_MAXIMUM_WEAPONS; k++)
+	{
+		struct h2w_weapon *w = h2w_weapon_make(build, k);
+
+		/* (one with a world model and its first-person model and animations
+		only: else the stand-in stays) */
+		if (w && w->world.model != NONE && w->first_person.model != NONE && w->graph)
+			h2w.weapons[h2w.count++] = w;
+		else if (w)
+		{
+			platform_log("h2 weapons: %s not made (its models or animations could not be read): the stand-in stays",
+				h2w_kinds[k].h2);
+			h2w_graph_free(w->graph);
+			free(w);
+		}
+	}
+}
+
+H2_ALIGN static long h2_weapons_tag_count(void)
+{
+	return h2w.count * H2W_TAGS_PER_WEAPON;
+}
+
+/* the tags' groups and names (index from the weapons' first) */
+H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char *text, long size)
+{
+	struct h2w_weapon const *w = h2w.weapons[index / H2W_TAGS_PER_WEAPON];
+	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!' };
+	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage" };
+
+	*group = groups[index % H2W_TAGS_PER_WEAPON];
+	snprintf(text, size, "h2\\weapons\\%s%s", w->name, kinds[index % H2W_TAGS_PER_WEAPON]);
+}
+
+/* the kit's weapons the made ones come from (before the kit is moved) */
+H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
+{
+	long i;
+
+	for (i = 0; i < h2w.count; i++)
+		h2w.weapons[i]->base_weapon = scene_pack_find(kit, 'weap', h2w_kinds[h2w.weapons[i]->kind].base);
+}
+
+/* the made weapon a netgame collection's name stands for (its tag index
+from the weapons' first), NONE if none */
+H2_ALIGN static long h2_weapons_for(char const *collection)
+{
+	long i;
+
+	for (i = 0; i < h2w.count; i++)
+	{
+		if (!strcmp(collection, h2w_kinds[h2w.weapons[i]->kind].collection))
+			return i * H2W_TAGS_PER_WEAPON;
+	}
+	return NONE;
+}
+
+/* a tag's root (an offset of r) by its index; 0 if none */
+H2_ALIGN static unsigned long h2w_root(struct region *r, unsigned long instances, long index)
+{
+	unsigned long address = read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 20));
+
+	return address ? address - r->link : 0;
+}
+
+/* a cloned tag's blocks and data given storage of their own (the tag
+check refuses two tags' blocks in one place): its layout's walk */
+H2_ALIGN static void h2w_copy_walk(struct region *r, unsigned short layout, unsigned long at, int depth)
+{
+	long count = halo_tag_layout_field_count(layout), i;
+
+	if (layout == HALO_TAG_LAYOUT_NONE || layout == HALO_TAG_LAYOUT_UNKNOWN || depth > 32)
+		return;
+	for (i = 0; i < count && !r->b.failed; i++)
+	{
+		struct halo_tag_layout_field field;
+		unsigned long f;
+
+		if (!halo_tag_layout_field(layout, i, &field))
+			continue;
+		f = at + field.offset;
+		switch (field.kind)
+		{
+			case HALO_TAG_LAYOUT_FIELD_BLOCK:
+			{
+				long n = (long)read32(region_at(r, f));
+				unsigned long address = read32(region_at(r, f + 4)), to, e;
+
+				if (n <= 0 || !address || !field.child_size || address - r->link >= r->b.size)
+					break;
+				to = region_alloc(r, (unsigned long)n * field.child_size);
+				if (r->b.failed)
+					return;
+				memcpy(region_at(r, to), region_at(r, address - r->link), (unsigned long)n * field.child_size);
+				write32(region_at(r, f + 4), r->link + to);
+				if (field.child != HALO_TAG_LAYOUT_NONE)
+				{
+					for (e = 0; e < (unsigned long)n; e++)
+						h2w_copy_walk(r, field.child, to + field.child_size * e, depth + 1);
+				}
+				break;
+			}
+			case HALO_TAG_LAYOUT_FIELD_DATA:
+			{
+				unsigned long size = read32(region_at(r, f)), address = read32(region_at(r, f + 12)), to;
+
+				if (!size || !address || address - r->link >= r->b.size)
+					break;
+				to = region_alloc(r, size);
+				if (r->b.failed)
+					return;
+				memcpy(region_at(r, to), region_at(r, address - r->link), size);
+				write32(region_at(r, f + 12), r->link + to);
+				break;
+			}
+			case HALO_TAG_LAYOUT_FIELD_STRUCT:
+				h2w_copy_walk(r, field.child, f, depth + 1);
+				break;
+		}
+	}
+}
+
+/* a copy of the tag at from (an offset of r, size bytes, group), its own
+blocks; its offset */
+H2_ALIGN static unsigned long h2w_tag_copy(struct region *r, unsigned long from, unsigned long size, unsigned long group)
+{
+	unsigned long to = region_alloc(r, size);
+
+	if (r->b.failed)
+		return to;
+	memcpy(region_at(r, to), region_at(r, from), size);
+	h2w_copy_walk(r, halo_tag_layout_root(group), to, 0);
+	return to;
+}
+
+/* a block's elements (an offset of r), 0 if none */
+H2_ALIGN static unsigned long h2w_block_copy(struct region *r, unsigned long field, unsigned long size)
+{
+	long count = (long)read32(region_at(r, field));
+	unsigned long address = read32(region_at(r, field + 4));
+
+	(void)size;
+	return count > 0 && address ? address - r->link : 0;
+}
+
+/* (HALO_H2_DEBUG) a kit model's markers and nodes logged */
+H2_ALIGN static void h2w_debug_model(struct region *r, unsigned long instances, long index, char const *what)
+{
+	unsigned long root;
+	long count, i;
+	unsigned long elements;
+
+	if (!getenv("HALO_H2_DEBUG") || index < 0 || !(root = h2w_root(r, instances, index)))
+		return;
+	count = (long)read32(region_at(r, root + offsetof(struct model, markers)));
+	elements = read32(region_at(r, root + offsetof(struct model, markers) + 4));
+	fprintf(stderr, "h2 weapons: %s: %ld markers:", what, count);
+	for (i = 0; i < count && elements; i++)
+		fprintf(stderr, " '%s'", (char const *)region_at(r, elements - r->link + sizeof(struct model_marker) * i));
+	count = (long)read32(region_at(r, root + offsetof(struct model, nodes)));
+	elements = read32(region_at(r, root + offsetof(struct model, nodes) + 4));
+	fprintf(stderr, "; %ld nodes:", count);
+	for (i = 0; i < count && elements; i++)
+		fprintf(stderr, " '%s'", (char const *)region_at(r, elements - r->link + sizeof(struct model_node) * i));
+	fprintf(stderr, "\n");
+}
+
+/* the made weapons' tags written (their models are written: given their
+nodes; the weapon, its graph, projectile and damage) - first the tag
+index of the weapons' first, the models' first */
+H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first,
+	unsigned long scenario_root)
+{
+	long i;
+
+	/* the globals' multiplayer weapons (the list the game engines start
+	players with and weapon sets choose from, the assault rifle first): each
+	made weapon in its stand-in's place */
+	{
+		long g, k;
+		unsigned long globals = 0;
+
+		for (g = 0; g < first && !globals; g++)
+		{
+			if (read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * g)) == 'matg')
+				globals = h2w_root(r, instances, g);
+		}
+		if (globals)
+		{
+			long count = (long)read32(region_at(r, globals + offsetof(struct game_globals, weapon_list)));
+			unsigned long list = read32(region_at(r, globals + offsetof(struct game_globals, weapon_list) + 4));
+
+			for (k = 0; k < count && list; k++)
+			{
+				unsigned long entry = list - r->link + 16 * k;
+				long index = (short)read16(region_at(r, entry + 12));
+
+				for (i = 0; i < h2w.count; i++)
+				{
+					if (index >= 0 && index == h2w.weapons[i]->base_weapon && h2w_kinds[h2w.weapons[i]->kind].replaces_base)
+						region_reference(r, entry, 'weap', tag_id(first + H2W_TAGS_PER_WEAPON * i));
+				}
+			}
+		}
+	}
+	/* the players' starting weapon: Halo 2's battle rifle (its multiplayer
+	games' start) where it is made */
+	{
+		long made = h2_weapons_for("battle_rifle");
+		unsigned long profiles = read32(region_at(r, scenario_root + 0x348 + 4));
+
+		if (made != NONE && profiles && read32(region_at(r, scenario_root + 0x348)))
+		{
+			struct h2w_weapon const *w = h2w.weapons[made / H2W_TAGS_PER_WEAPON];
+
+			region_reference(r, profiles - r->link + 0x28, 'weap', tag_id(first + made));
+			write16(region_at(r, profiles - r->link + 0x38), w->rounds_loaded);
+			write16(region_at(r, profiles - r->link + 0x3A), w->rounds_initial);
+		}
+	}
+
+	for (i = 0; i < h2w.count && !r->b.failed; i++)
+	{
+		struct h2w_weapon *w = h2w.weapons[i];
+		long weapon_index = first + H2W_TAGS_PER_WEAPON * i;
+		unsigned long base_root = w->base_weapon != NONE ? h2w_root(r, instances, w->base_weapon) : 0;
+		unsigned long root, graph_root, projectile_root, damage_root, triggers, magazines;
+		unsigned long base_projectile_root = 0, base_damage_root = 0;
+		long base_projectile = NONE, base_damage = NONE;
+		long k;
+
+		/* the models' nodes and markers */
+		h2w_model_write(r, h2w_root(r, instances, model_first + w->world.model), &w->world);
+		h2w_model_write(r, h2w_root(r, instances, model_first + w->first_person.model), &w->first_person);
+		if (!base_root)
+		{
+			platform_log("h2 weapons: %s: the kit has no %s", w->name, h2w_kinds[w->kind].base);
+			continue;
+		}
+		h2w_debug_model(r, instances, (short)read16(region_at(r, base_root + offsetof(struct weapon_definition, object.model) + 12)),
+			"stand-in world model");
+		h2w_debug_model(r, instances, (short)read16(region_at(r, base_root +
+			offsetof(struct weapon_definition, weapon.interface_definition.first_person_model) + 12)), "stand-in first-person model");
+		/* the weapon: the stand-in's, its fields Halo 2's */
+		root = h2w_tag_copy(r, base_root, sizeof(struct weapon_definition), 'weap');
+		if (r->b.failed)
+			break;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 20), r->link + root);
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 4), 'item');
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 8), 'obje');
+		region_reference(r, root + offsetof(struct weapon_definition, object.model), 'mode', tag_id(model_first + w->world.model));
+		writef(region_at(r, root + offsetof(struct weapon_definition, object.bounding_radius)),
+			build->models[w->world.model].radius + 0.05f);
+		region_reference(r, root + offsetof(struct weapon_definition, weapon.interface_definition.first_person_model), 'mode',
+			tag_id(model_first + w->first_person.model));
+		region_reference(r, root + offsetof(struct weapon_definition, weapon.interface_definition.first_person_animations), 'antr',
+			tag_id(weapon_index + 1));
+		{
+			unsigned long flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
+
+			flags |= FLAG(_weapon_first_person_model_has_hands_bit);
+			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags);
+		}
+		if (w->zoom_levels > 0)
+		{
+			write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels);
+			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_minimum)), w->zoom[0]);
+			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_maximum)), w->zoom[1]);
+		}
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.autoaim_angle)), w->autoaim[0]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.autoaim_distance)), w->autoaim[1]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_angle)), w->magnetism[0]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.magnetism_distance)), w->magnetism[1]);
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.aim_assist_parameters.deviation_angle)), w->deviation);
+		/* magazine */
+		magazines = h2w_block_copy(r, root + offsetof(struct weapon_definition, weapon.magazines), sizeof(struct weapon_magazine_definition));
+		if (magazines && w->rounds_loaded > 0)
+		{
+			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_total_initial)), w->rounds_initial);
+			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_total_maximum)), w->rounds_maximum);
+			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_loaded_maximum)), w->rounds_loaded);
+			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_reloaded)), w->rounds_loaded);
+		}
+		/* the trigger: rate, burst, error, the projectile */
+		triggers = h2w_block_copy(r, root + offsetof(struct weapon_definition, weapon.triggers), sizeof(struct weapon_trigger_definition));
+		if (triggers)
+		{
+			unsigned long flags = read32(region_at(r, triggers));
+			static int const barrel_bits[8] = { 0, 1, 2, 5, 7, 10, 11, 12 };
+
+			base_projectile = (short)read16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile) + 12));
+			flags &= FLAG(_weapon_trigger_latched_bit) | FLAG(_weapon_trigger_toggles_bit) | FLAG(_weapon_trigger_sticks_when_dropped_bit) |
+				FLAG(_weapon_trigger_discharging_spews_bit) | FLAG(_weapon_trigger_analog_rate_of_fire_bit);
+			for (k = 0; k < 8; k++)
+			{
+				if (w->barrel_flags & (1UL << k))
+					flags |= 1UL << barrel_bits[k];
+			}
+			/* (Halo 2's latch: one shot a pull) */
+			if (w->trigger_behavior == 1 || w->trigger_behavior == 5)
+				flags |= FLAG(_weapon_trigger_latched_bit);
+			else
+				flags &= ~FLAG(_weapon_trigger_latched_bit);
+			write32(region_at(r, triggers), flags);
+			if (w->rounds_per_second > 0.0f)
+			{
+				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, initial_rate_of_fire)), w->rounds_per_second);
+				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, final_rate_of_fire)), w->rounds_per_second);
+			}
+			write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, rounds_per_shot)), 1);
+			write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectiles_per_shot)),
+				w->projectiles_per_shot > 0 ? w->projectiles_per_shot : 1);
+			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_distribution_angle)), w->distribution_angle);
+			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_error_angle_lower_bound)), w->error_angle[0]);
+			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_error_angle_upper_bound)), w->error_angle[1]);
+			if (w->burst_shots > 1)
+			{
+				write32(region_at(r, triggers + offsetof(struct weapon_trigger_definition, port_burst_tag)), WEAPON_TRIGGER_BURST_TAG);
+				write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, burst_shots)), w->burst_shots);
+				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, burst_recovery_time)), w->burst_recovery);
+			}
+			region_reference(r, triggers + offsetof(struct weapon_trigger_definition, projectile), 'proj', tag_id(weapon_index + 2));
+		}
+		/* the graph */
+		graph_root = region_alloc(r, sizeof(struct animation_graph));
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
+		h2w_graph_write(r, graph_root, w->graph);
+		/* the projectile and its damage: the stand-in's, Halo 2's speed,
+		range and damage */
+		base_projectile_root = base_projectile >= 0 ? h2w_root(r, instances, base_projectile) : 0;
+		projectile_root = base_projectile_root ? h2w_tag_copy(r, base_projectile_root, sizeof(struct projectile_definition), 'proj') :
+			region_alloc(r, sizeof(struct projectile_definition));
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 2) + 20), r->link + projectile_root);
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 2) + 4), 'obje');
+		if (base_projectile_root)
+		{
+			base_damage = (short)read16(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage) + 12));
+			base_damage_root = base_damage >= 0 ? h2w_root(r, instances, base_damage) : 0;
+			if (w->projectile_velocity[0] > 0.0f)
+			{
+				/* (world units a second: this engine's projectiles are in units a tick) */
+				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity)),
+					w->projectile_velocity[0] / 30.0f);
+				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.final_velocity)),
+					w->projectile_velocity[1] / 30.0f);
+			}
+			if (w->projectile_range > 0.0f)
+			{
+				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.maximum_range)), w->projectile_range);
+				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_damage_range_upper_bound)),
+					w->projectile_range);
+			}
+			writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_gravity_scale)), w->projectile_gravity);
+		}
+		damage_root = base_damage_root ? h2w_tag_copy(r, base_damage_root, sizeof(struct damage_effect_definition), 'jpt!') :
+			region_alloc(r, sizeof(struct damage_effect_definition));
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 3) + 20), r->link + damage_root);
+		if (base_damage_root)
+		{
+			if (w->damage[2] > 0.0f)
+			{
+				/* (Halo 2's damage over Halo 2's Spartan's to this engine's
+				cyborg's: shields 70 there, 75 here) */
+				float scale = 75.0f / 70.0f;
+
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->damage[0] * scale);
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->damage[2] * scale);
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->damage[0] * scale);
+			}
+			region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!',
+				tag_id(weapon_index + 3));
+		}
+		platform_log("h2 weapons: %s made: world model %ld parts, first person %ld nodes %ld parts, %ld animations",
+			w->name, build->models[w->world.model].part_count, w->first_person.node_count,
+			build->models[w->first_person.model].part_count, w->graph->animation_count);
+	}
+}
+
+H2_ALIGN static void h2_weapons_dispose(void)
+{
+	long i;
+
+	for (i = 0; i < h2w.count; i++)
+	{
+		h2w_graph_free(h2w.weapons[i]->graph);
+		free(h2w.weapons[i]);
+	}
+	h2w.count = 0;
+}
+
+#else
+
+/* (built alone: nothing - h2_level.c compiles it) */
+typedef int h2_weapons_compiled_in_h2_level;
+
+#endif

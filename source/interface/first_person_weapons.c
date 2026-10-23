@@ -1748,7 +1748,13 @@ static void first_person_weapon_switch_weapons(
 							&scenario_get_game_globals()->first_person_interface,
 							0,
 							struct game_globals_first_person_interface);
-						if (first_person_interface->hands.index!=NONE)
+						/* port: a first-person model with its own arms (Halo 2's
+						weapons): no hands drawn with it */
+						if (TEST_FLAG(weapon_definition->weapon.flags, _weapon_first_person_model_has_hands_bit))
+						{
+							first_person_weapon->hands_node_remapping_table_valid= FALSE;
+						}
+						else if (first_person_interface->hands.index!=NONE)
 						{
 							first_person_weapon->hands_node_remapping_table_valid=
 								model_build_remapping_table_for_animation_graph(
@@ -1763,7 +1769,8 @@ static void first_person_weapon_switch_weapons(
 								first_person_weapon->weapon_node_remapping_table);
 
 						if (first_person_weapon->weapon_node_remapping_table_valid &&
-							first_person_weapon->hands_node_remapping_table_valid)
+							(first_person_weapon->hands_node_remapping_table_valid ||
+								TEST_FLAG(weapon_definition->weapon.flags, _weapon_first_person_model_has_hands_bit)))
 						{
 							first_person_weapon->weapon_index= weapon_index;
 							first_person_weapon->state= NONE;
