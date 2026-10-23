@@ -1,0 +1,104 @@
+/*
+H2_CAPS.H
+
+The limits the Halo 2 / Halo 3 converters (h2_*.c) apply to what they
+make, by platform tier (owner, Oct 23 2026: "lift any caps on PC, then
+we'll optimize for the Vita").
+
+- the Vita tier: the values the converters had before this file, kept
+  exactly (the Vita, the Linux builds that stand for it - gxm-null, the
+  Vita-on-the-net and dedicated server builds - and Android, whose phones
+  have the Vita's kind of memory);
+- the PC tier (the desktop builds: Linux, Windows): the converters' own
+  caps lifted to what the engine itself takes (a short animation index, a
+  Custom Edition graph's most).
+
+What a cap changes is only what the converter writes into this machine's
+own level file (t:\h2\<map>.map, made from the player's MCC maps): never
+the game state's layout, a saved game's, the netcode's or the map-share
+protocol's, nor the multiplayer cache slot (0x02F00000: a converted
+multiplayer level still has to fit it, which bounds what the PC tier may
+add). The tier is recorded in the level's header, so a level made by the
+other tier is made again (h2_level_cache_path).
+
+A PC-tier level differs from a Vita-tier one (more animations in the
+player graphs): two machines of different tiers must not play one Halo 2
+level together. They cannot today (a Halo 2 level is not joinable over
+the network yet); when it is, the join's map check has to compare the tier
+(h2_caps_level_word, in the level's header at 0x710).
+
+HALO_H2_CAPS=vita on a PC build gives the Vita tier (to check the Vita's
+output on a desktop); HALO_H2_CAPS=pc on a Vita-tier build does nothing.
+*/
+
+#ifndef __H2_CAPS_H
+#define __H2_CAPS_H
+
+/* ---------- constants */
+
+/* (compile time) whether this build may use the PC tier */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_NET_AS_VITA) || defined(HALO_DEDICATED_SERVER) || \
+	defined(__ANDROID__)
+#define H2_CAPS_PC_BUILD 0
+#else
+#define H2_CAPS_PC_BUILD 1
+#endif
+
+enum
+{
+	_h2_caps_tier_vita = 0,
+	_h2_caps_tier_pc = 1,
+};
+
+/* the most of each cap this build's tiers use (array sizes); each tier's
+value is the function below. A Vita-tier build's are the Vita's own, so
+its converters' structures (and so its heap, whose addresses a level file
+shows in its tag references' unused name fields) are as before. */
+#if H2_CAPS_PC_BUILD
+enum
+{
+	/* animations a converted animation graph (h2_animation.c): the engine
+	indexes them with a short, a Custom Edition graph holds up to SHORT_MAX
+	(tag_schema_models.c); Vita 256 (the Xbox graph's maximum) */
+	H2_CAPS_MAXIMUM_GRAPH_ANIMATIONS = 2048,
+	/* an animation's variants made (Halo 2's next-variant siblings, this
+	engine's permutations); Vita 2 */
+	H2_CAPS_MAXIMUM_ANIMATION_VARIANTS = 6,
+	/* unit seats a graph (Halo 2's modes and the stock vehicles' labels for
+	them); Vita 32 */
+	H2_CAPS_MAXIMUM_GRAPH_SEATS = 64,
+	/* weapon classes a seat; Vita 12 */
+	H2_CAPS_MAXIMUM_SEAT_CLASSES = 16,
+	/* weapon types a class (Halo 2's, with the stock weapons' labels beside
+	them); Vita 16 */
+	H2_CAPS_MAXIMUM_CLASS_TYPES = 32,
+};
+#else
+enum
+{
+	H2_CAPS_MAXIMUM_GRAPH_ANIMATIONS = 256,
+	H2_CAPS_MAXIMUM_ANIMATION_VARIANTS = 2,
+	H2_CAPS_MAXIMUM_GRAPH_SEATS = 32,
+	H2_CAPS_MAXIMUM_SEAT_CLASSES = 12,
+	H2_CAPS_MAXIMUM_CLASS_TYPES = 16,
+};
+#endif
+
+/* ---------- prototypes/H2_CAPS.C */
+
+/* this machine's tier (_h2_caps_tier_*) */
+int h2_caps_tier(void);
+
+/* each cap at this machine's tier */
+long h2_caps_graph_animations(void);
+long h2_caps_animation_variants(void);
+long h2_caps_graph_seats(void);
+long h2_caps_seat_classes(void);
+long h2_caps_class_types(void);
+
+/* what the level's header records of the tier (a level made by the other
+tier is made again): 0 for the Vita tier, which every level made before
+this file also has there */
+unsigned long h2_caps_level_word(void);
+
+#endif
