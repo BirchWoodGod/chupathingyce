@@ -235,6 +235,7 @@ the setting for one start of the game. It has priority over the file.
 | `debug.update_answer` | `""` | `HALO_UPDATE_ANSWER` | The answer to the update question, for automatic tests: `yes`, `no` or `never`. Empty: the game asks. |
 | `debug.exit_after` | `0.0` | `HALO_EXIT_AFTER` | The game stops after this number of seconds. `0`: never. |
 | (none) | | `HALO_MENUS_DUMP` | A screen's tag path (`ui\shell\main_menu\main_menu`): its widget tree as ui.map has it is logged when it opens (types, places, pictures, text, data inputs, what each button runs and opens, children). What a screen of the menus' XML standing for it must do. |
+| (none, not in release builds) | | `HALO_DEBUG_SCREEN_SIZE` | `WxH`: drawn as on a display that size (headless comparison shots at 1280x720 and up: the offscreen video driver has no display mode). |
 | (none, not in release builds) | | `HALO_TEST_BROWSER_GAMES` | `N`: N made-up games after the server browser's own (not joinable), for the browser's tests. |
 | (none, not in release builds) | | `HALO_TEST_BROWSER_PC` | `1`: with `HALO_TEST_BROWSER_GAMES`, every second made-up game a PC game and every third, from the third, with a password (both platforms' badges, the password screen). |
 | (none, not in release builds) | | `HALO_TEST_TAPS` | `ms:x,y ...`: taps (the pointer there and a click, as the Vita's touch screen's) at those places of the menus' 640x480, that many milliseconds after the menus first ask. |

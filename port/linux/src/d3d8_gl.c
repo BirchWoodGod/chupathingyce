@@ -161,10 +161,15 @@ static void screen_mode_choose(long *width, float scale[2])
 	scale[0] = scale[1] = 1.0f;
 #else
 	long display_width, display_height;
+	const char *forced = getenv("HALO_DEBUG_SCREEN_SIZE");
 
 	*width = 640;
 	scale[0] = scale[1] = 1.0f;
-	if (platform_screen_mode(&display_width, &display_height) && display_width > 0 && display_height > 0)
+	/* (debug) HALO_DEBUG_SCREEN_SIZE=WxH: drawn as on a display that size
+	(headless comparison shots at 1280x720 and up: the offscreen driver has
+	no display) */
+	if (((forced && sscanf(forced, "%ldx%ld", &display_width, &display_height) == 2) ||
+		platform_screen_mode(&display_width, &display_height)) && display_width > 0 && display_height > 0)
 	{
 		long wanted = (SCREEN_HEIGHT * display_width + display_height / 2) / display_height;
 
