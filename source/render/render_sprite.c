@@ -706,8 +706,14 @@ void build_sprite(
 						real v = (vertex&2) ? sprite->bounds.y0 : sprite->bounds.y1;
 						real offset_x = u - (sprite->bounds.x0 + sprite->registration_point.x);
 						real offset_y = (sprite->registration_point.y + sprite->bounds.y0) - v;
-						real x = offset_x*rotation_cosine - offset_y*rotation_sine;
-						real y = offset_y*rotation_cosine + offset_x*rotation_sine;
+						real x, y;
+
+#ifdef HALO_LINUX
+						if (TEST_FLAG(flags, _build_sprite_true_aspect_bit) && bitmap->width > 0)
+							offset_y *= (real)bitmap->height / (real)bitmap->width;
+#endif
+						x = offset_x*rotation_cosine - offset_y*rotation_sine;
+						y = offset_y*rotation_cosine + offset_x*rotation_sine;
 
 						if (TEST_FLAG(flags, _build_sprite_u_mirror_bit))
 							x = -x;
@@ -857,8 +863,14 @@ void build_sprite(
 										real v = points[point_index].y;
 										real offset_x = u - (sprite->bounds.x0 + sprite->registration_point.x);
 										real offset_y = (sprite->registration_point.y + sprite->bounds.y0) - v;
-										real x = offset_x*rotation_cosine - offset_y*rotation_sine;
-										real y = offset_y*rotation_cosine + offset_x*rotation_sine;
+										real x, y;
+
+#ifdef HALO_LINUX
+										if (TEST_FLAG(flags, _build_sprite_true_aspect_bit) && bitmap->width > 0)
+											offset_y *= (real)bitmap->height / (real)bitmap->width;
+#endif
+										x = offset_x*rotation_cosine - offset_y*rotation_sine;
+										y = offset_y*rotation_cosine + offset_x*rotation_sine;
 
 										if (TEST_FLAG(flags, _build_sprite_u_mirror_bit))
 											x = -x;

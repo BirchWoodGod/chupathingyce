@@ -5649,6 +5649,8 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 /* the weapons (h2_weapons.c: a part of this file) */
 #define H2_LEVEL_INTERNAL
 #include "h2_weapons.c"
+/* Halo 2's effects (h2_effects.c: a part of this file too) */
+#include "h2_effects.c"
 
 /* ---------- private code: the player models' host (h2_biped.h) */
 
@@ -6945,7 +6947,7 @@ H2_ALIGN boolean h2_level_build(
 	long haze_index = NONE;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
-	long h2w_first;
+	long h2w_first, fx_first;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	boolean multiplayer = FALSE;
@@ -7005,6 +7007,7 @@ H2_ALIGN boolean h2_level_build(
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
 	h2_weapons_gather(build);
+	h2_effects_gather(build);
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
 	before the kit and the file are made - the build's peak) */
@@ -7282,7 +7285,8 @@ H2_ALIGN boolean h2_level_build(
 	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) : NONE;
 	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
-	tag_count = biped_first + h2_bipeds_tag_count(bipeds);
+	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
+	tag_count = fx_first + h2_effects_tag_count();
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -7381,6 +7385,8 @@ H2_ALIGN boolean h2_level_build(
 				group = 'sky ', snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
+			else if (i >= fx_first)
+				h2_effects_tag_name(i - fx_first, &group, text, sizeof(text));
 			else if (i >= biped_first)
 				h2_bipeds_tag_describe(bipeds, i - biped_first, &group, text, sizeof(text));
 			else if (i >= h2w_first)
@@ -8369,6 +8375,8 @@ H2_ALIGN boolean h2_level_build(
 		HEAP_SAMPLE();
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
+		/* Halo 2's effects (h2_effects.c): their tags, in their places */
+		h2_effects_write(build, &tags, instances, fx_first, tag_count, bitmap_first);
 
 		HEAP_SAMPLE();
 		/* shaders and bitmaps */
@@ -8419,6 +8427,8 @@ H2_ALIGN boolean h2_level_build(
 			bitmap_write(&tags, root, tag_id(bitmap_first + i), b->width, b->height, b->format, flags,
 				b->mipmaps, b->file_offset, b->size, (unsigned short)((b->type << 8) | b->usage));
 		}
+		/* (the effects' sprite sheets: their sequences and images) */
+		h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
 		/* the lightmaps' bitmap: an image an atlas */
 		{
 			unsigned long root = region_alloc(&tags, 108);
@@ -8535,6 +8545,7 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
 		write32(header + 0x70C, kit_sound_dats(maps_directory));
 		write32(header + 0x710, h2_lighting_build_key());
+		write32(header + 0x718, h2_effects_signature());
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -8620,6 +8631,7 @@ done:
 	free(build->definition_scenery);
 	free(build);
 	h2_weapons_dispose();
+	h2_effects_dispose();
 	if (getenv("HALO_H2_CENSUS"))
 	{
 		void platform_heap_census_log(const char *when);
@@ -8685,7 +8697,8 @@ H2_ALIGN boolean h2_level_cache_path(
 		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
 			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
 			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory) &&
-			read32(header + 0x710) == h2_lighting_build_key();
+			read32(header + 0x710) == h2_lighting_build_key() &&
+			read32(header + 0x718) == h2_effects_signature();
 		fclose(file);
 	}
 	/* (the level's lighting tier, for the renderer: h2_lighting.h) */

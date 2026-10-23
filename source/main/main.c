@@ -347,6 +347,7 @@ symbols in this file:
 void platform_log(const char *format, ...);
 #endif
 #include "real_math.h"
+#include <math.h>
 #include "game.h"
 #include "game_engine.h"
 #include "game/cheats.h"
@@ -400,6 +401,7 @@ void platform_log(const char *format, ...);
 #endif
 #include "cutscene/cinematics.h"
 #include "effects/player_effects.h"
+#include "effects/effects.h"
 #include "physics/collision_usage.h"
 #include "physics/collision_debug.h"
 #include "hs/hs.h"
@@ -5174,6 +5176,39 @@ static void main_test_commands_update(
 			}
 			if (definition_index == NONE)
 				platform_log("test command: no weapon named %s", name);
+		}
+		/* "@effect name x y z [yaw pitch]": the first effect tag whose name
+		has `name` in it started there, its markers facing yaw/pitch
+		(degrees; Halo 2's effects' tests, h2_effects.c) */
+		else if (!strncmp(commands[index].command, "@effect ", 8))
+		{
+			char name[96];
+			float x, y, z, yaw = 0.0f, pitch = 90.0f;
+			long tag_index, definition_index = NONE;
+			struct tag_iterator tags;
+
+			if (sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
+			{
+				tag_iterator_new(&tags, 'effe');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			if (definition_index != NONE)
+			{
+				char const *names[1] = { "" };
+				real_point3d point;
+				real_vector3d forward;
+
+				point.x = x, point.y = y, point.z = z;
+				forward.i = (real)(cos(yaw * 0.0174533) * cos(pitch * 0.0174533));
+				forward.j = (real)(sin(yaw * 0.0174533) * cos(pitch * 0.0174533));
+				forward.k = (real)sin(pitch * 0.0174533);
+				effect_new_unattached_from_markers(definition_index, NONE, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
+			}
+			platform_log("test command: effect %s at %.1f %.1f %.1f", definition_index != NONE ? tag_get_name(definition_index) : "(none)", x, y, z);
 		}
 		/* "@hurt N name": every vehicle damaged N times by the first damage
 		effect tag whose name has `name` in it (vehicles' damage and death,
