@@ -694,15 +694,15 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 		platform_log("h2 animation: root: %s type %d frames %d info %d: node 0 at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f (graph node 0 is the model's %d)",
 			text, (int)out->type, (int)out->frame_count, (int)out->frame_info_type, p0->translation[0], p0->translation[1], p0->translation[2],
 			p0->rotation[0], p0->rotation[1], p0->rotation[2], p0->rotation[3], (int)j->node_to_model[0]);
-		if (strstr(text, getenv("HALO_H2_DEBUG_ROOT")) && out->frame_count <= 4)
+		if (strstr(text, getenv("HALO_H2_DEBUG_ROOT")) && (out->frame_count <= 4 || getenv("HALO_H2_DEBUG_ROOT_FRAMES")))
 		{
-			for (f = 0; f < out->frame_count; f++)
+			for (f = 0; f < out->frame_count; f += out->frame_count <= 4 ? 1 : 8)
 			{
 				struct h2_animation_pose const *q = &out->poses[f * out->node_count];
 
-				platform_log("h2 animation: root: %s frame %ld: node 0 at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f, node 1 rot %.3f %.3f %.3f %.3f sets %d",
+				platform_log("h2 animation: root: %s frame %ld: node 0 at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f, node 1 rot %.3f %.3f %.3f %.3f sets %d (graph %d, %d nodes)",
 					text, f, q->translation[0], q->translation[1], q->translation[2], q->rotation[0], q->rotation[1], q->rotation[2], q->rotation[3],
-					q[1].rotation[0], q[1].rotation[1], q[1].rotation[2], q[1].rotation[3], (int)out->sets[0]);
+					q[1].rotation[0], q[1].rotation[1], q[1].rotation[2], q[1].rotation[3], (int)out->sets[0], (int)graph_index, (int)j->node_count);
 			}
 		}
 	}

@@ -6215,6 +6215,20 @@ static void bots_bot_ride(struct bots_bot *bot, struct bots_tick *tick, long veh
 	boolean gunner = vehicle->unit.gunner_object_index == unit_index;
 	short exit = _bots_exit_none;
 
+	/* (debug) HALO_BOT_STILL=1: a riding bot does nothing (the boarding
+	tests' still vehicle) */
+	{
+		static int still = -1;
+
+		if (still < 0)
+			still = getenv("HALO_BOT_STILL") && atoi(getenv("HALO_BOT_STILL")) ? 1 : 0;
+		if (still)
+		{
+			tick->moving = FALSE;
+			return;
+		}
+	}
+
 	if (bot->ride_vehicle_index != vehicle_index)
 	{
 		bot->ride_vehicle_index = vehicle_index;
