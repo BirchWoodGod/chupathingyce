@@ -4494,6 +4494,8 @@ H2_ALIGN boolean h2_level_build(
 	/* (the animated objects' collision models, h2_objanim.c: one an object) */
 	long objcoll_first, objcoll_count = 0;
 	short object_coll[100];
+	/* (the controls' prompts, h2_objanim.c: one string list, NONE none) */
+	long object_names_index = NONE;
 	long sky = NONE;
 	unsigned long lightmap_file_offset;
 	unsigned long scenario_root, sbsp_instance;
@@ -5030,6 +5032,11 @@ H2_ALIGN boolean h2_level_build(
 	graph_first = object_first + build->object_count;
 	objcoll_first = graph_first + graph_count;
 	itmc_first = objcoll_first + objcoll_count;
+	for (i = 0; i < build->object_count && object_names_index == NONE; i++)
+	{
+		if (build->objects[i].anim && h2_objanim_has_action_text(build->objects[i].anim))
+			object_names_index = itmc_first++;
+	}
 	/* (the netgame items: a collection for each stand-in item used; a
 	multiplayer map if it has any - Halo 2's at 0x120, 0x90 each, the
 	collection at 0x58) */
@@ -5131,6 +5138,8 @@ H2_ALIGN boolean h2_level_build(
 					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
 			else if (i < objcoll_first)
 				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
+			else if (i == object_names_index)
+				group = 'ustr', snprintf(text, sizeof(text), "h2\\%s_object_names", h2_cache_name(build->cache));
 			else if (i < itmc_first)
 				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%ld collision", i - objcoll_first);
 			else if (i == fog_index)
@@ -5408,6 +5417,21 @@ H2_ALIGN boolean h2_level_build(
 			objanim_context.tags = &tags;
 			objanim_host_make(&objanim_host, &objanim_context);
 			h2_objanim_write_device_groups(build->cache, &objanim_host, scenario_root + 0x288);
+			/* (the controls' prompts: the scenario's custom object names) */
+			if (object_names_index != NONE)
+			{
+				struct h2_objanim const *anims[100];
+				unsigned long names;
+
+				for (i = 0; i < build->object_count && i < 100; i++)
+					anims[i] = build->objects[i].anim;
+				names = h2_objanim_write_action_texts(anims, i, &objanim_host);
+				if (names)
+				{
+					write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * object_names_index + 20), tags.link + names);
+					region_reference(&tags, scenario_root + 0x574, 'ustr', tag_id(object_names_index));
+				}
+			}
 			for (i = 0; i < build->instance_count; i++)
 			{
 				short d = build->instances[i].definition;
@@ -5491,6 +5515,15 @@ H2_ALIGN boolean h2_level_build(
 					o[0x24] = 0xFF;
 					/* (a machine's or control's groups: Halo 2's, h2_objanim.c) */
 					h2_objanim_placement_write(&p->device, kind == 2, o);
+					/* (a control's prompt: its string in the custom object names, + 1) */
+					if (kind == 2 && h2_objanim_has_action_text(build->objects[p->object].anim))
+					{
+						short name = 0, k;
+
+						for (k = 0; k < p->object; k++)
+							name += build->objects[k].anim && h2_objanim_has_action_text(build->objects[k].anim) ? 1 : 0;
+						write16(o + 0x34, name + 1);
+					}
 				}
 				else
 				{

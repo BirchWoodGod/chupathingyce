@@ -35,6 +35,7 @@ symbols in this file:
 #include "device_controls.h"
 #include "memory/data.h"
 #include "scenario/scenario_definitions.h"
+#include "h2_objanim.h" /* port */
 
 /* ---------- constants */
 
@@ -214,6 +215,8 @@ static void code_00083e30(
 				effect_index= definition->control.off_effect.index;
 
 			device_effect_new(control_index, effect_index);
+			/* port: a Halo 2 control's sound (pressed, port/linux/game/h2_objanim.c) */
+			h2_objanim_device_event(control_index, H2_OBJANIM_EVENT_PRESSED);
 		}
 		else
 		{

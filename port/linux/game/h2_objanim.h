@@ -46,6 +46,7 @@ with 32-bit node flags for graphs of up to 32 nodes):
 #define __H2_OBJANIM_H
 
 #include "cseries.h"
+#include "math/real_math.h"
 
 struct h2_cache;
 
@@ -54,10 +55,11 @@ struct h2_cache;
 enum
 {
 	/* (part of the level cache's builder version: h2_level.c) */
-	H2_OBJANIM_BUILDER_VERSION = 1,
+	H2_OBJANIM_BUILDER_VERSION = 2,
 
 	H2_OBJANIM_MAXIMUM_NODES = 32,
 	H2_OBJANIM_NAME_SIZE = 32,
+	H2_OBJANIM_ACTION_TEXT_SIZE = 64,
 
 	/* a device's sounds, Halo 2's order (open, close, opened, closed,
 	depowered, repowered) then a control's (on, off, deny) */
@@ -71,6 +73,16 @@ enum
 	H2_OBJANIM_SOUND_OFF,
 	H2_OBJANIM_SOUND_DENY,
 	NUMBER_OF_H2_OBJANIM_SOUNDS,
+
+	/* (runtime) what a machine or control does, the values of the device
+	sounds' h2_sound.h H2_SOUND_MACHINE_* (open, opened, pressed, collide),
+	then closing ones of its own */
+	H2_OBJANIM_EVENT_OPEN = 1,
+	H2_OBJANIM_EVENT_OPENED,
+	H2_OBJANIM_EVENT_PRESSED,
+	H2_OBJANIM_EVENT_COLLIDE,
+	H2_OBJANIM_EVENT_CLOSE,
+	H2_OBJANIM_EVENT_CLOSED,
 
 	/* this engine's definitions' sizes (Xbox) */
 	H2_OBJANIM_CE_MACHINE_SIZE = 0x324,
@@ -222,5 +234,33 @@ long h2_objanim_write_device_groups(
 	struct h2_cache *cache,
 	struct h2_objanim_host const *host,
 	unsigned long field);
+
+/* ---------- (runtime) the devices' sounds
+
+The device code (devices.c, device_controls.c) tells each machine's
+start and stop and each control's press; a device made of a Halo 2 one
+(its definition named h2\objects\NAME, NAME Halo 2's tag's) is passed on
+to h2_objanim_sound_hook as NAME, the event and where it is. The hook is
+the device sounds' (h2engine/sound: h2_sound_machine_event, the same
+signature), NULL until they are merged in. */
+extern boolean (*h2_objanim_sound_hook)(char const *machine, int event, real_point3d const *position);
+
+void h2_objanim_device_event(
+	long device_index,
+	short event);
+
+/* a control's prompt text (Halo 2's action string's English: this
+engine's "Press [action] to ..." custom device message's part) */
+boolean h2_objanim_has_action_text(
+	struct h2_objanim const *anim);
+
+/* (writing) the controls' prompt texts as a unicode string list (ustr),
+in their order (those with none left out): the root's offset, 0 if not -
+the scenario's custom object names; a control's placement names its
+string by index + 1 */
+unsigned long h2_objanim_write_action_texts(
+	struct h2_objanim const *const *anims,
+	long count,
+	struct h2_objanim_host const *host);
 
 #endif

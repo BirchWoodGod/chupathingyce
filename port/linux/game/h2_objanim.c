@@ -38,6 +38,8 @@ How each piece becomes this engine's:
 #include "cseries.h"
 #include "h2_objanim.h"
 #include "h2_cache.h"
+#include "objects/objects.h"
+#include "tag_files/tag_groups.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -77,6 +79,7 @@ enum
 	CONTROL_TYPE = 0x11C,
 	CONTROL_TRIGGERS_WHEN = 0x11E,
 	CONTROL_CALL_VALUE = 0x120,
+	CONTROL_ACTION_STRING = 0x124,
 	CONTROL_SOUNDS = 0x128,
 	MINIMUM_DEVICE_SIZE = 0x140,
 
@@ -100,6 +103,12 @@ enum
 	COLL_NODES = 0x2C,
 	COLL_NODE_SIZE = 0x0C,
 
+	/* the globals' English strings (count, data size, index and data
+	references: 8-byte entries, a string id and its text's offset) */
+	GLOBALS_ENGLISH_LOCALE = 0x190,
+	MAXIMUM_LOCALE_STRINGS = 65536,
+	MAXIMUM_LOCALE_BYTES = 4 * 1024 * 1024,
+
 	SCENARIO_DEVICE_GROUPS = 0xA0,
 	SCENARIO_DEVICE_GROUP_SIZE = 0x28,
 	PLACEMENT_POWER_GROUP = 0x34,
@@ -120,6 +129,8 @@ enum
 	CE_GRAPH_NODE_SIZE = 0x40,
 	CE_DEVICE_ANIMATIONS_SIZE = 0x60,
 	CE_ANIMATION_SIZE = 0xB4,
+	CE_STRING_LIST_SIZE = 12,
+	CE_STRING_SIZE = 20,
 	CE_COLLISION_SIZE = 664,
 	CE_COLLISION_MATERIAL_SIZE = 72,
 	CE_COLLISION_REGION_SIZE = 84,
@@ -185,6 +196,9 @@ struct h2_objanim
 	short collision_response, elevator_node;
 	short control_type, triggers_when;
 	float call_value;
+	/* (a control) its action's text, this engine's prompt's part after
+	"Press [action] to": Halo 2's English, its button icons left out */
+	unsigned short action_text[H2_OBJANIM_ACTION_TEXT_SIZE];
 	long sounds[NUMBER_OF_H2_OBJANIM_SOUNDS];
 
 	/* the collision: each node's Halo 2 BSP (its 8 blocks' address), 0 none */
@@ -239,7 +253,7 @@ H2_ALIGN static void writef(void *p, float f)
 	memcpy(p, &f, 4);
 }
 
-H2_ALIGN static void quaternion_normalize(float *q)
+H2_ALIGN static void h2q_normalize(float *q)
 {
 	float m = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
 
@@ -258,7 +272,7 @@ H2_ALIGN static void quaternion_normalize(float *q)
 }
 
 /* a x b (Hamilton) */
-H2_ALIGN static void quaternion_multiply(float const *a, float const *b, float *out)
+H2_ALIGN static void h2q_multiply(float const *a, float const *b, float *out)
 {
 	float r[4];
 
@@ -270,7 +284,7 @@ H2_ALIGN static void quaternion_multiply(float const *a, float const *b, float *
 }
 
 /* (this engine's quaternions_interpolate_and_normalize) */
-H2_ALIGN static void quaternion_lerp(float const *a, float const *b, float t, float *out)
+H2_ALIGN static void h2q_lerp(float const *a, float const *b, float t, float *out)
 {
 	float v = 1.0f - t;
 	int k;
@@ -279,7 +293,7 @@ H2_ALIGN static void quaternion_lerp(float const *a, float const *b, float t, fl
 		t = -t;
 	for (k = 0; k < 4; k++)
 		out[k] = a[k] * v + b[k] * t;
-	quaternion_normalize(out);
+	h2q_normalize(out);
 }
 
 H2_ALIGN static short compress_component(float v)
@@ -360,7 +374,7 @@ H2_ALIGN static boolean codec_decode(struct pose *poses, unsigned char *sets, sh
 
 				for (k = 0; k < 4; k++)
 					q[k] = codec == 8 ? readf(v + 4 * k) : read16(v + 2 * k) / 32767.0f;
-				quaternion_normalize(q);
+				h2q_normalize(q);
 			}
 			if (node != NONE)
 				sets[node] |= 1;
@@ -452,7 +466,7 @@ H2_ALIGN static boolean codec_decode(struct pose *poses, unsigned char *sets, sh
 							qa[c] = read16(d + values + 8 * (first + a) + 2 * c) / 32767.0f;
 							qb[c] = read16(d + values + 8 * (first + b) + 2 * c) / 32767.0f;
 						}
-						quaternion_lerp(qa, qb, t, pose->rotation);
+						h2q_lerp(qa, qb, t, pose->rotation);
 					}
 					else if (kind == 1)
 					{
@@ -517,7 +531,7 @@ H2_ALIGN static boolean nodes_read(struct h2_objanim *anim, struct h2_cache *cac
 		o->rotation[0] = -o->rotation[0];
 		o->rotation[1] = -o->rotation[1];
 		o->rotation[2] = -o->rotation[2];
-		quaternion_normalize(o->rotation);
+		h2q_normalize(o->rotation);
 		memcpy(o->inverse, n + 0x28, 52);
 		o->distance = readf(n + 0x5C);
 	}
@@ -654,7 +668,7 @@ H2_ALIGN static boolean animation_make(struct h2_objanim *anim, struct h2_cache 
 				base[1] = anim->nodes[n].rotation[1];
 				base[2] = anim->nodes[n].rotation[2];
 				base[3] = anim->nodes[n].rotation[3];
-				quaternion_multiply(base, p->rotation, q);
+				h2q_multiply(base, p->rotation, q);
 				memcpy(p->rotation, q, 16);
 				for (k = 0; k < 3; k++)
 					p->translation[k] -= anim->nodes[n].translation[k];
@@ -863,6 +877,77 @@ H2_ALIGN static void collision_gather(struct h2_objanim *anim, struct h2_cache *
 	}
 }
 
+/* a string id's English text (the globals' locale table: shared.map's
+on MCC) as this engine's prompt part: UTF-16, the private-use characters
+(Halo 2's button and hold icons) and a leading "to " left out; FALSE if
+there is none */
+H2_ALIGN static boolean action_text(struct h2_cache *cache, unsigned long id, unsigned short *out, long size)
+{
+	long matg = h2_cache_tag_find(cache, 'matg', "globals\\globals");
+	struct h2_cache_tag t;
+	unsigned char const *g;
+	unsigned long count, bytes, index_reference, data_reference, i;
+	unsigned char *index = NULL, *data = NULL;
+	long used = 0;
+	boolean found = FALSE;
+
+	out[0] = 0;
+	if (matg == NONE || !h2_cache_tag_get(cache, matg, &t) || !(g = h2_cache_at(cache, t.address + GLOBALS_ENGLISH_LOCALE, 16)))
+		return FALSE;
+	count = read32(g);
+	bytes = read32(g + 4);
+	index_reference = read32(g + 8);
+	data_reference = read32(g + 12);
+	if (!count || count > MAXIMUM_LOCALE_STRINGS || !bytes || bytes > MAXIMUM_LOCALE_BYTES ||
+		!(index = malloc(count * 8)) || !(data = malloc(bytes + 1)) ||
+		!h2_cache_resource_read(cache, index_reference, index, count * 8) ||
+		!h2_cache_resource_read(cache, data_reference, data, bytes))
+	{
+		free(index);
+		free(data);
+		return FALSE;
+	}
+	data[bytes] = 0;
+	for (i = 0; i < count && !found; i++)
+	{
+		unsigned long offset = read32(index + 8 * i + 4);
+		unsigned char const *c;
+
+		if (read32(index + 8 * i) != id || offset >= bytes)
+			continue;
+		found = TRUE;
+		/* (UTF-8 to UTF-16, the Basic Multilingual Plane's) */
+		for (c = data + offset; *c && used < size - 1; )
+		{
+			unsigned long code;
+
+			if (c[0] < 0x80)
+				code = c[0], c += 1;
+			else if ((c[0] & 0xE0) == 0xC0 && c[1])
+				code = ((c[0] & 0x1FUL) << 6) | (c[1] & 0x3F), c += 2;
+			else if ((c[0] & 0xF0) == 0xE0 && c[1] && c[2])
+				code = ((c[0] & 0x0FUL) << 12) | ((c[1] & 0x3FUL) << 6) | (c[2] & 0x3F), c += 3;
+			else
+			{
+				c++;
+				continue;
+			}
+			if (code >= 0xE000 && code <= 0xF8FF)
+				continue;
+			if (code == ' ' && used == 0)
+				continue;
+			out[used++] = (unsigned short)code;
+		}
+	}
+	out[used] = 0;
+	/* ("to open the gate": this engine's message says "to") */
+	if (used > 3 && out[0] == 't' && out[1] == 'o' && out[2] == ' ')
+		memmove(out, out + 3, (size_t)(used - 2) * sizeof(*out));
+	free(index);
+	free(data);
+	return found && out[0] != 0;
+}
+
 /* ---------- public code */
 
 H2_ALIGN struct h2_objanim *h2_objanim_make(
@@ -925,6 +1010,15 @@ H2_ALIGN struct h2_objanim *h2_objanim_make(
 		anim->call_value = readf(p + CONTROL_CALL_VALUE);
 		for (k = 0; k < 3; k++)
 			anim->sounds[H2_OBJANIM_SOUND_ON + k] = h2_cache_reference(cache, t.address + CONTROL_SOUNDS + 8 * k);
+		if (action_text(cache, read32(p + CONTROL_ACTION_STRING), anim->action_text, H2_OBJANIM_ACTION_TEXT_SIZE) &&
+			(getenv("HALO_H2_DEBUG") || getenv("HALO_H2_OBJANIM_DEBUG")))
+		{
+			char ascii[H2_OBJANIM_ACTION_TEXT_SIZE];
+
+			for (k = 0; k < H2_OBJANIM_ACTION_TEXT_SIZE; k++)
+				ascii[k] = anim->action_text[k] < 0x80 ? (char)anim->action_text[k] : '?';
+			platform_log("h2 objanim: %s: its prompt \"%s\"", anim->name, ascii);
+		}
 	}
 	/* its model's nodes, graph and collision */
 	render_model = h2_cache_reference(cache, model.address + HLMT_RENDER_MODEL);
@@ -1310,4 +1404,71 @@ H2_ALIGN long h2_objanim_write_device_groups(
 		write32(o + 0x24, read32(g + 0x24) & 1);    /* can change only once */
 	}
 	return count;
+}
+
+H2_ALIGN boolean h2_objanim_has_action_text(
+	struct h2_objanim const *anim)
+{
+	return anim->group == 'ctrl' && anim->action_text[0] != 0;
+}
+
+H2_ALIGN unsigned long h2_objanim_write_action_texts(
+	struct h2_objanim const *const *anims,
+	long count,
+	struct h2_objanim_host const *host)
+{
+	unsigned long root = host->alloc(host->context, CE_STRING_LIST_SIZE), strings;
+	long i, n = 0;
+
+	for (i = 0; i < count; i++)
+		n += anims[i] && h2_objanim_has_action_text(anims[i]) ? 1 : 0;
+	strings = host->block(host->context, root, n, CE_STRING_SIZE);
+	for (i = 0, n = 0; i < count && !host->failed(host->context); i++)
+	{
+		unsigned char bytes[2 * H2_OBJANIM_ACTION_TEXT_SIZE];
+		long length, k;
+
+		if (!anims[i] || !h2_objanim_has_action_text(anims[i]))
+			continue;
+		for (length = 0; anims[i]->action_text[length]; length++)
+			;
+		/* (UTF-16, its terminator too) */
+		for (k = 0; k <= length; k++)
+			write16(bytes + 2 * k, anims[i]->action_text[k]);
+		host->data(host->context, strings + CE_STRING_SIZE * n++, bytes, (unsigned long)(2 * (length + 1)));
+	}
+	return host->failed(host->context) ? 0 : root;
+}
+
+/* ---------- (runtime) the devices' sounds */
+
+boolean (*h2_objanim_sound_hook)(char const *machine, int event, real_point3d const *position);
+
+void h2_objanim_device_event(
+	long device_index,
+	short event)
+{
+	struct object_datum *object;
+	char const *name;
+	static char const prefix[] = "h2\\objects\\";
+
+	static int debug = -1;
+	boolean played;
+
+	if (debug < 0)
+		debug = getenv("HALO_H2_OBJANIM_DEBUG") != NULL;
+	if ((!h2_objanim_sound_hook && !debug) || device_index == NONE || !(object = object_try_and_get(device_index)))
+		return;
+	/* (a control's own position follows its group as the machines' do: its
+	sound is its press alone) */
+	if (object->object.type == _object_type_control && event != H2_OBJANIM_EVENT_PRESSED)
+		return;
+	name = tag_get_name(object->definition_index);
+	if (!name || strncmp(name, prefix, sizeof(prefix) - 1) != 0)
+		return;
+	played = h2_objanim_sound_hook && h2_objanim_sound_hook(name + sizeof(prefix) - 1, event, &object->object.position);
+	if (debug)
+		platform_log("h2 objanim: %s: event %d at %.2f %.2f %.2f: %s", name + sizeof(prefix) - 1, (int)event,
+			object->object.position.x, object->object.position.y, object->object.position.z,
+			!h2_objanim_sound_hook ? "no sound hook" : played ? "sound played" : "no sound");
 }
