@@ -38,6 +38,7 @@ How each piece becomes this engine's:
 #include "cseries.h"
 #include "h2_objanim.h"
 #include "h2_cache.h"
+#include "h2_sound.h"
 #include "objects/objects.h"
 #include "tag_files/tag_groups.h"
 
@@ -1442,7 +1443,7 @@ H2_ALIGN unsigned long h2_objanim_write_action_texts(
 
 /* ---------- (runtime) the devices' sounds */
 
-boolean (*h2_objanim_sound_hook)(char const *machine, int event, real_point3d const *position);
+boolean (*h2_objanim_sound_hook)(char const *machine, int event, real_point3d const *position) = h2_sound_machine_event;
 
 void h2_objanim_device_event(
 	long device_index,

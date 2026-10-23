@@ -142,6 +142,7 @@ static struct
 	{ "house_gate", H2_SOUND_MACHINE_OPEN, "ambience\\device_machines\\zanzibar_house_gate\\house_gate_open" },
 	{ "house_gate", H2_SOUND_MACHINE_OPENED, "ambience\\device_machines\\zanzibar_house_gate\\house_gate_opened" },
 	{ "gate_button", H2_SOUND_MACHINE_PRESSED, "ambience\\device_machines\\zanzibar_gate_button\\button_push" },
+	{ "house_gate_control", H2_SOUND_MACHINE_PRESSED, "ambience\\device_machines\\zanzibar_gate_button\\button_push" },
 	{ "main_crane", H2_SOUND_MACHINE_COLLIDE, "ambience\\device_machines\\zanzibar_main_crane\\main_crane_collide" },
 	{ NULL, 0, NULL }
 };
