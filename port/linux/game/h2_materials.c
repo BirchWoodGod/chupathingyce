@@ -234,7 +234,7 @@ H2_ALIGN boolean h2_material_read(
 	unsigned long colour_values[MAXIMUM_CONSTANTS];
 
 	memset(material, 0, sizeof(*material));
-	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = NONE;
+	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = material->change_colour_tag = NONE;
 	material->bump_scale[0] = material->bump_scale[1] = 1.0f;
 	material->detail_scale[0] = material->detail_scale[1] = 1.0f;
 	material->secondary_scale[0] = material->secondary_scale[1] = 1.0f;
@@ -280,6 +280,23 @@ H2_ALIGN boolean h2_material_read(
 	material->detail_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_detail);
 	material->secondary_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_secondary);
 	material->cube_tag = t->map_cube >= 0 && t->map_cube < bitmap_count ? bitmap_tags[t->map_cube] : NONE;
+	/* (a change colour template's mask: the bitmap named as one - _cc,
+	change_color, color_change - as h2_biped.c finds the armour's) */
+	if (strstr(template_name, "change_color"))
+	{
+		for (k = 0; k < bitmap_count; k++)
+		{
+			char const *name = bitmap_tags[k] != NONE ? h2_cache_tag_name(cache, bitmap_tags[k]) : NULL;
+			size_t length = name ? strlen(name) : 0;
+
+			if (name && (strstr(name, "change_color") || strstr(name, "chg_color") || strstr(name, "color_change") ||
+				(length > 3 && !strcmp(name + length - 3, "_cc"))))
+			{
+				material->change_colour_tag = bitmap_tags[k];
+				break;
+			}
+		}
+	}
 	material_scale((float const (*)[4])scales, constant_count, t->scale_bump, material->bump_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_detail, material->detail_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_secondary, material->secondary_scale);

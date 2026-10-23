@@ -34,6 +34,7 @@ the specular pass a fifth full-screen-ish pass of 7 stages, 4 reads.
 #include "cseries.h"
 #include "h2_materials.h"
 #include "rasterizer/xbox/rasterizer_xbox_pixel_shader.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -83,6 +84,15 @@ enum
 /* Halo 2's $lightmap_specular_brightness (an extern of its passes, not in
 any tag the H2EK has): chosen against MCC's Zanzibar (HALO_H2_SPECULAR) */
 #define H2_SPECULAR_BRIGHTNESS 0.12f
+
+/* the models' specular: Halo 2's dynamic pass is 4 times the light's
+specular colour, but the objects' light here is already doubled (the
+lighting's, h2_lighting.c) and Halo 2's mask is the base's alpha times the
+detail's; and their environment maps' gain (HALO_H2_MODEL_SPECULAR,
+HALO_H2_MODEL_ENV; chosen against the owner's MCC frames: dark rusted
+gates, olive arms with mild highlights) */
+#define H2_MODEL_SPECULAR_BRIGHTNESS 1.0f
+#define H2_MODEL_ENVIRONMENT_GAIN 1.0f
 
 /* ---------- private code */
 
@@ -372,7 +382,7 @@ static char const model_pass_fragment_source[] =
 	"		vec3 bumped = h2u[4].rgb * max(n.z, 0.0) + h2u[1].rgb * max(dot(n, l0), 0.0) + h2u[3].rgb * max(dot(n, l1), 0.0);\n"
 	"		vec3 flat_ = h2u[4].rgb + h2u[1].rgb * max(l0.z, 0.0) + h2u[3].rgb * max(l1.z, 0.0);\n"
 	"		vec3 floor_ = vec3(h2u[9].x * dot(h2u[4].rgb + h2u[1].rgb + h2u[3].rgb, vec3(0.299, 0.587, 0.114)) + 0.01);\n"
-	"		vec3 relief = clamp((bumped + floor_) / (flat_ + floor_), 0.0, 2.0);\n"
+	"		vec3 relief = clamp(mix(vec3(1.0), (bumped + floor_) / (flat_ + floor_), h2u[9].y), h2u[9].z, h2u[9].w);\n"
 	"		fragment_color = h2u[8].w > 0.5 ? vec4(n * 0.5 + 0.5, 1.0) : vec4(relief * 0.5, 1.0);\n"
 	"	}\n"
 	"	else\n"
@@ -443,11 +453,17 @@ void h2_material_model_pass_program(
 		h2_materials_custom_program(NULL, NULL, NULL, 0);
 		return;
 	}
-	if (brightness < 0.0f)
 	{
-		char const *setting = getenv("HALO_H2_MODEL_SPECULAR");
+		extern volatile unsigned long halo_settings_generation;
+		static unsigned long settings_seen;
 
-		brightness = setting ? (float)atof(setting) : 4.0f;
+		if (brightness < 0.0f || settings_seen != halo_settings_generation)
+		{
+			char const *setting = getenv("HALO_H2_MODEL_SPECULAR");
+
+			settings_seen = halo_settings_generation;
+			brightness = setting ? (float)atof(setting) : H2_MODEL_SPECULAR_BRIGHTNESS;
+		}
 	}
 	memset(uniforms, 0, sizeof(float) * 4 * H2_MODEL_PASS_UNIFORMS);
 	for (k = 0; k < 2; k++)
@@ -482,6 +498,24 @@ void h2_material_model_pass_program(
 		}
 		uniforms[8][3] = debug;
 		uniforms[9][0] = relief_floor;
+		/* (the relief's strength and its bounds - its brightening most: a
+		bump's side turned to a grazing light would double, crinkled tinfoil
+		on the gate's bars; HALO_H2_MODEL_RELIEF="strength low high") */
+		{
+			static float relief[3] = { -1.0f, 0.0f, 0.0f };
+
+			if (relief[0] < 0.0f)
+			{
+				char const *setting = getenv("HALO_H2_MODEL_RELIEF");
+
+				relief[0] = 0.6f, relief[1] = 0.55f, relief[2] = 1.2f;
+				if (setting)
+					sscanf(setting, "%f %f %f", &relief[0], &relief[1], &relief[2]);
+			}
+			uniforms[9][1] = relief[0];
+			uniforms[9][2] = relief[1];
+			uniforms[9][3] = relief[2];
+		}
 	}
 	h2_materials_custom_program(model_pass_vertex_source, model_pass_fragment_source, &uniforms[0][0],
 		H2_MODEL_PASS_UNIFORMS);
@@ -490,15 +524,18 @@ void h2_material_model_pass_program(
 float h2_material_model_environment_gain(
 	struct h2_model_material_extension const *extension)
 {
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen;
 	static float gain = -1.0f;
 
 	if (!extension || h2_materials_tier() != _h2_materials_full)
 		return 1.0f;
-	if (gain < 0.0f)
+	if (gain < 0.0f || settings_seen != halo_settings_generation)
 	{
 		char const *setting = getenv("HALO_H2_MODEL_ENV");
 
-		gain = setting ? (float)atof(setting) : 2.0f;
+		settings_seen = halo_settings_generation;
+		gain = setting ? (float)atof(setting) : H2_MODEL_ENVIRONMENT_GAIN;
 	}
 	return gain;
 }
