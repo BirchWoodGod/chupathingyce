@@ -293,6 +293,9 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			long projectile = h2_cache_reference(cache, block + 0x8C);
 
 			v->gun_rounds_per_second = h2w_read_real(cache, block + 4);
+			/* (a single shot's: its recovery its time) */
+			if (v->gun_rounds_per_second <= 0.0f && h2w_read_real(cache, block + 0x20) > 0.0f)
+				v->gun_rounds_per_second = 1.0f / h2w_read_real(cache, block + 0x20);
 			if (projectile != NONE && h2_cache_tag_get(cache, projectile, &projectile_tag))
 			{
 				long damage = h2_cache_reference(cache, projectile_tag.address + 0x148);

@@ -72,7 +72,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 13,
+	H2_WEAPONS_BUILDER_VERSION = 15,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -189,6 +189,7 @@ struct h2w_weapon
 	float projectile_gravity;
 	float damage[3];            /* lower, upper (min, max) */
 	float damage_acceleration;
+	unsigned long damage_flags;
 	float melee_damage[3];
 	float lunge_range, lunge_angle;
 	float heat[6];              /* recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination */
@@ -1827,6 +1828,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 				w->damage[1] = h2w_read_real(cache, d.address + 0x20);
 				w->damage[2] = h2w_read_real(cache, d.address + 0x24);
 				w->damage_acceleration = h2w_read_real(cache, d.address + 0x40);
+				w->damage_flags = h2_cache_read32(cache, d.address + 0x14);
 			}
 		}
 	}
@@ -2620,6 +2622,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			else
 				flags &= ~FLAG(_weapon_trigger_latched_bit);
 			write32(region_at(r, triggers), flags);
+			/* (Halo 2's single shots: no rate, the shot's recovery its time) */
+			if (w->rounds_per_second <= 0.0f && w->burst_shots <= 1 && w->burst_recovery > 0.0f)
+				w->rounds_per_second = w->rounds_per_second_maximum = 1.0f / w->burst_recovery;
 			if (w->rounds_per_second > 0.0f)
 			{
 				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, initial_rate_of_fire)), w->rounds_per_second);
@@ -2668,8 +2673,6 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			if (w->projectile_range > 0.0f)
 			{
 				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.maximum_range)), w->projectile_range);
-				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_damage_range_upper_bound)),
-					w->projectile_range);
 			}
 			writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_gravity_scale)), w->projectile_gravity);
 		}
@@ -2678,6 +2681,13 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 3) + 20), r->link + damage_root);
 		if (base_damage_root)
 		{
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 weapons: %s: stand-in damage min %.2f lower %.2f upper %.2f, velocity %.3f, range %.1f\n", w->name,
+					readf(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum))),
+					readf(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound))),
+					readf(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound))),
+					readf(region_at(r, base_projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity))),
+					readf(region_at(r, base_projectile_root + offsetof(struct projectile_definition, projectile.maximum_range))));
 			if (w->damage[2] > 0.0f)
 			{
 				/* (Halo 2's damage over Halo 2's Spartan's to this engine's
@@ -2687,6 +2697,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->damage[0] * scale);
 				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->damage[2] * scale);
 				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->damage[0] * scale);
+				/* its flags: Halo 2's first ten are this engine's; its headshots
+				are this engine's multiplayer ones too (bit 11) */
+				write32(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.flags)),
+					(w->damage_flags & 0x3FF) | ((w->damage_flags & 2) ? 1UL << 11 : 0));
 			}
 			region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!',
 				tag_id(weapon_index + 3));
