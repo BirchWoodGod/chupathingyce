@@ -1487,6 +1487,17 @@ static void first_person_weapon_build_node_matrices(
 						state_animation,
 						first_person_weapon->state_animation.frame_index,
 						first_person_weapon->node_orientations);
+#ifdef HALO_LINUX
+					{
+						static int dual_log= -1;
+
+						if (dual_log<0)
+							dual_log= getenv("HALO_LOG_DUAL_WIELD")!=NULL;
+						if (dual_log && (render_interpolation_drawn_tick()%60)==0)
+							platform_log("first person: hand %d plays %s (set %d)", first_person_hand, state_animation->name,
+								first_person_weapon_animation_set(first_person_weapon, animation_graph));
+					}
+#endif
 				}
 				else
 				{
