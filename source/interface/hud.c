@@ -909,6 +909,32 @@ void hud_picked_up_weapon(
 	return;
 }
 
+/* port: the icon a weapon's prompts show for it (its HUD interface's
+messaging icon; NULL: it has none) - hud_messaging.c's dual wield prompt's
+(struct icon_hud_element_definition) */
+void const *hud_weapon_messaging_icon(
+	long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+
+	if (weapon)
+	{
+		long hud_interface_index = weapon_definition_get(
+			weapon->definition_index)->weapon.interface_definition.hud_interface.index;
+
+		if (hud_interface_index != NONE)
+		{
+			struct icon_hud_element_definition const *icon =
+				&weapon_hud_interface_definition_get(hud_interface_index)->messaging_icon;
+
+			if (icon->sequence_index != NONE)
+				return icon;
+		}
+	}
+
+	return NULL;
+}
+
 void hud_picked_up_powerup(
 	short local_player_index,
 	long powerup_definition_index)
