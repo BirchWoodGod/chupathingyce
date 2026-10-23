@@ -71,6 +71,9 @@ struct h2_biped_host
 	PC tier's sidecar (h2_texture_sidecar.h): given to the level */
 	void (*sidecar_made)(void *context, long bitmap, unsigned short width, unsigned short height, unsigned char *pixels,
 		unsigned long size);
+	/* (optional) a Halo 2 bitmap's mean alpha, 0..1, < 0 unknown (a
+	material's detail map: a part of the specular mask) */
+	float (*mean_alpha)(void *context, long h2_tag);
 
 	/* (writing) the tag data: size bytes zeroed (their offset); where an
 	offset is now; a block at a field (its elements' offset); a data field;
