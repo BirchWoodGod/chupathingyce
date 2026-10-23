@@ -2184,6 +2184,17 @@ static void update_alien_scout_physics(
 				maximum_speed *= 0.8f;
 
 			maximum_acceleration = definition->unknown300;
+#ifdef HALO_LINUX
+			/* port: Halo 2's boost (port/linux/game/h2_vehicle_boost.c): its
+			top speed and push that many times */
+			{
+				extern real h2_vehicle_boost_scale(long vehicle_index);
+				real boost = h2_vehicle_boost_scale(vehicle_index);
+
+				maximum_speed *= boost;
+				maximum_acceleration *= boost;
+			}
+#endif
 
 			target_velocity.i = maximum_speed*vehicle->unit.throttle.i;
 			target_velocity.j = maximum_speed*vehicle->unit.throttle.j;
@@ -2562,6 +2573,16 @@ boolean vehicle_update(
 
 	SET_FLAG(vehicle->vehicle.flags, 2,
 		TEST_FLAG(vehicle->unit.control_flags, _unit_control_crouch_modifier_bit));
+#ifdef HALO_LINUX
+	/* port: a Halo 2 vehicle that boosts - its crouch its boost, not its
+	hover lowered (port/linux/game/h2_vehicle_boost.c) */
+	{
+		extern boolean h2_vehicle_boost_capable(long vehicle_index);
+
+		if (h2_vehicle_boost_capable(vehicle_index))
+			SET_FLAG(vehicle->vehicle.flags, 2, FALSE);
+	}
+#endif
 
 	SET_FLAG(vehicle->vehicle.flags, 3,
 		TEST_FLAG(vehicle->unit.control_flags, _unit_control_jump_bit) ||
@@ -2657,8 +2678,23 @@ boolean vehicle_update(
 		}
 		else
 		{
+#ifdef HALO_LINUX
+			/* port: Halo 2's boost (port/linux/game/h2_vehicle_boost.c):
+			its maximum speed and acceleration that many times */
+			{
+				extern real h2_vehicle_boost_scale(long vehicle_index);
+
+				physics_variable_speed_update_seek(
+					&vehicle->vehicle.speed, speed_parameters, vehicle->unit.throttle.i * h2_vehicle_boost_scale(vehicle_index),
+					h2_vehicle_boost_scale(vehicle_index));
+				if (getenv("HALO_H2_BOOST_LOG") && h2_vehicle_boost_scale(vehicle_index) > 1.0f && (game_time_get() % 15) == 0)
+					platform_log("h2 boost: %08lx vehicle speed %.4f (of %.4f x %.2f), thrust %.2f", (unsigned long)vehicle_index,
+						vehicle->vehicle.speed, definition->unknown2f8, h2_vehicle_boost_scale(vehicle_index), vehicle->vehicle.thrust);
+			}
+#else
 			physics_variable_speed_update_seek(
 				&vehicle->vehicle.speed, speed_parameters, vehicle->unit.throttle.i, 1.0f);
+#endif
 			physics_variable_speed_update_seek(
 				&vehicle->vehicle.slide,
 				(struct physics_variable_speed_parameters *)&definition->unknown330,

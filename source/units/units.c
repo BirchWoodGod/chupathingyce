@@ -5483,8 +5483,13 @@ boolean unit_update(
 	(port/linux/game/h2_vehicle_wrecks.c) */
 	{
 		extern void h2_vehicle_wreck_update(long unit_index);
+		extern void h2_vehicle_boost_update(long unit_index);
+		extern void h2_vehicle_boost_local_update(long unit_index);
 
 		h2_vehicle_wreck_update(unit_index);
+		/* (port/linux/game/h2_vehicle_boost.c: Halo 2's Ghost boost) */
+		h2_vehicle_boost_update(unit_index);
+		h2_vehicle_boost_local_update(unit_index);
 	}
 
 	++unit->unit.timer;
