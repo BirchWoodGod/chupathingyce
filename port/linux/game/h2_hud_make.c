@@ -297,6 +297,8 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 		binoculars, the weak-spot and friendly reticles - not drawn, their
 		bitmaps not carried) */
 		if (strstr(wd.name, "backpack") || strstr(wd.name, "binocular") ||
+			strstr(wd.name, "emblem") || strstr(wd.name, "bomb") || strstr(wd.name, "territory") ||
+			strstr(wd.name, "talking") || strstr(wd.name, "text_chat") ||
 			strstr(wd.name, "weakspot") || strstr(wd.name, "headshot") || strstr(wd.name, "friend") ||
 			strstr(wd.name, "plasma_tracking"))
 		{
@@ -323,6 +325,15 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 			h2_cache_string(cache, read32(c + 0x28), string, sizeof(string));
 			/* (hud_input1..4: which input's value it shows) */
 			wd.text_input = !strncmp(string, "hud_input", 9) ? (unsigned char)(string[9] - '0') : 0;
+			/* (the scoreboard's: h2_hud.h's H2_HUD_TEXT_...) */
+			if (!strcmp(string, "scoreboard_playerscore"))
+				wd.text_input = H2_HUD_TEXT_PLAYER_SCORE;
+			else if (!strcmp(string, "scoreboard_otherplayerscore"))
+				wd.text_input = H2_HUD_TEXT_OTHER_SCORE;
+			else if (!strcmp(string, "scoreboard_variantname"))
+				wd.text_input = H2_HUD_TEXT_VARIANT_NAME;
+			else if (!strcmp(string, "scoreboard_timeleft"))
+				wd.text_input = H2_HUD_TEXT_TIME_LEFT;
 			wd.justification = (unsigned char)read16(c + 0x2C);
 			wd.offset[0] = read16(c + 0x40);
 			wd.offset[1] = read16(c + 0x42);
@@ -372,6 +383,16 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 		return;
 	h2h.huds[h2h.hud_count].nhdt = unit_hud;
 	h2h.huds[h2h.hud_count++].owner[0] = 0;
+	/* (a multiplayer game's scoreboard: the unit's too) */
+	{
+		long scoreboard = h2v_tag_named(cache, 'nhdt', "ui\\hud\\scoreboard");
+
+		if (scoreboard != NONE && build->multiplayer)
+		{
+			h2h.huds[h2h.hud_count].nhdt = scoreboard;
+			h2h.huds[h2h.hud_count++].owner[0] = 0;
+		}
+	}
 	for (i = 0; i < h2w.count && h2h.hud_count < H2H_MAXIMUM_HUDS; i++)
 	{
 		struct h2_cache_tag t;

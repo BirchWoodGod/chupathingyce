@@ -31,6 +31,12 @@ enum
 	H2_HUD_SHADER_SCOPE,
 	H2_HUD_SHADER_LIGHT,
 
+	/* a text's input beyond hud_input1..4: the scoreboard's */
+	H2_HUD_TEXT_PLAYER_SCORE = 5,
+	H2_HUD_TEXT_OTHER_SCORE,
+	H2_HUD_TEXT_VARIANT_NAME,
+	H2_HUD_TEXT_TIME_LEFT,
+
 	/* Halo 2's anchors */
 	H2_HUD_ANCHOR_TOP_RIGHT = 0,
 	H2_HUD_ANCHOR_TOP_LEFT,
@@ -76,7 +82,8 @@ struct h2_hud_file_widget
 	/* (a bitmap's) its image's tag's name and size, its canvas's */
 	char bitmap[64];
 	unsigned short width, height, canvas_width, canvas_height;
-	/* (a text's) which input it shows (1..4), its justification */
+	/* (a text's) which input it shows (1..4; H2_HUD_TEXT_...), its
+	justification */
 	unsigned char text_input;
 	unsigned char justification;
 	unsigned char unused[2];
