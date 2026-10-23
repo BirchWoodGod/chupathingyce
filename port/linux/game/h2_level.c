@@ -9376,6 +9376,15 @@ H2_ALIGN static boolean source_is_mcc(char const *path)
 	return mcc;
 }
 
+/* the maps folder the last level was asked for from (h2_hud.c finds the
+player's own files beside it) */
+static char h2_level_last_maps_directory[512];
+
+char const *h2_level_maps_directory(void)
+{
+	return h2_level_last_maps_directory;
+}
+
 H2_ALIGN boolean h2_level_cache_path(
 	char const *maps_directory,
 	char const *name,
@@ -9389,6 +9398,7 @@ H2_ALIGN boolean h2_level_cache_path(
 	char source[512];
 	unsigned long source_size = 0;
 
+	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
 	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);

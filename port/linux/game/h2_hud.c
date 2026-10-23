@@ -16,6 +16,7 @@ the screen in four mirrored quarters, dim, red).
 #include "cseries.h"
 #include "h2_hud.h"
 #include "h2_player_models.h"
+#include "h2_level.h"
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
@@ -807,6 +808,143 @@ int h2_hud_message_point(point2d *point)
 	point->y = (short)(H2_HUD_MESSAGE_TOP / 1080.0f * height + 0.5f);
 	return TRUE;
 }
+
+/* the words of Halo 2's dual wield prompt after its button ("Hold [Y] to
+dual-wield"), read from the player's own Halo: The Master Chief Collection
+files each run (Data/UI/Localization/EN_Halo2.bin beside the maps' folder;
+its prompts are a button glyph or two and a line, and the second line of the
+swap prompt is the one: "<glyphs> <words>"), as nothing of Halo 2's text is
+kept here; our own words when the file is not there or has no such line.
+(hud_messaging.c: the second line of a pickup prompt) */
+#ifdef __linux__
+char *realpath(char const *path, char *resolved);
+#endif
+void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
+
+/* the collection's folder three names up from a file in its maps folder
+(maps folder/file <- halo2 <- the collection): its localization file's path */
+static boolean h2_hud_localization_path(char *file, char *path, long path_size)
+{
+	char *slash = strrchr(file, '/');
+	long up;
+
+	for (up = 0; up < 3 && slash; up++)
+	{
+		*slash = 0;
+		slash = strrchr(file, '/');
+	}
+	if (up < 3)
+		return FALSE;
+	snprintf(path, (size_t)path_size, "%s/Data/UI/Localization/EN_Halo2.bin", file);
+	return TRUE;
+}
+
+/* (the collection's files are the host's: fopen here is the host's, not the
+game's d:\ files') */
+#pragma push_macro("fopen")
+#undef fopen
+
+wchar_t const *h2_hud_dual_wield_words(void)
+{
+	static wchar_t words[48];
+	static boolean tried = FALSE;
+
+	if (!tried)
+	{
+		char path[1100];
+		char const *maps = h2_level_maps_directory();
+		char const *override = getenv("HALO_H2_LOCALIZATION");
+		FILE *file = NULL;
+		long attempt;
+
+		tried = TRUE;
+		{
+			/* (ours) */
+			char const *own = "to dual wield";
+			long i;
+
+			for (i = 0; own[i]; i++)
+				words[i] = (wchar_t)own[i];
+			words[i] = 0;
+		}
+		for (attempt = 0; attempt < 3 && !file; attempt++)
+		{
+			char host[1024];
+
+			path[0] = 0;
+			if (attempt == 0 && override)
+				snprintf(path, sizeof(path), "%s", override);
+			else if (attempt >= 1 && maps[0])
+			{
+				char guest[600];
+
+				snprintf(guest, sizeof(guest), "%sshared.map", maps);
+				host[0] = 0;
+				platform_translate_path(guest, host, sizeof(host));
+				if (host[0])
+				{
+					char resolved[1024];
+
+					/* (attempt 2: the file the maps folder links to) */
+#ifdef __linux__
+					if (attempt == 2 && realpath(host, resolved))
+						h2_hud_localization_path(resolved, path, sizeof(path));
+					else
+#endif
+					if (attempt == 1)
+						h2_hud_localization_path(host, path, sizeof(path));
+				}
+			}
+			if (path[0])
+				file = fopen(path, "rb");
+			if (getenv("HALO_LOG_DUAL_WIELD") && path[0])
+				platform_log("dual wield prompt: wording from %s: %s", path, file ? "opened" : "no");
+		}
+		if (file)
+		{
+			long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : 0;
+			unsigned char *data = size > 0 && size < 8 * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0 ? malloc((size_t)size + 1) : NULL;
+
+			if (data && fread(data, 1, (size_t)size, file) == (size_t)size)
+			{
+				long at;
+				boolean found = FALSE;
+
+				data[size] = 0;
+				for (at = 2; at + 12 < size && !found; at++)
+				{
+					/* (a line after a line break: glyphs and spaces, then words
+					with the word "dual" in them, then the string's end) */
+					if (data[at - 2] == '\r' && data[at - 1] == '\n')
+					{
+						long from = at, length;
+
+						while (from < size && (data[from] == 0xEE || data[from] == ' '))
+							from += data[from] == 0xEE ? 3 : 1;
+						length = (long)strlen((char const *)data + from);
+						if (from > at && length > 0 && length < 40 && strstr((char const *)data + from, "dual"))
+						{
+							long i;
+
+							for (i = 0; i < length && data[from + i] >= ' ' && data[from + i] < 0x7F; i++)
+								words[i] = (wchar_t)data[from + i];
+							if (i == length)
+							{
+								words[length] = 0;
+								found = TRUE;
+							}
+						}
+					}
+				}
+			}
+			free(data);
+			fclose(file);
+		}
+	}
+	return words;
+}
+
+#pragma pop_macro("fopen")
 
 
 /* the HUDs of the unit (unit TRUE) or of the weapon: a weapon's state its

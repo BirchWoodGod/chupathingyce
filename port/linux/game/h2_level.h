@@ -66,6 +66,9 @@ boolean h2_level_cache_path(
 	long path_size,
 	struct h2_level_build_result *result);
 
+/* the maps folder the last level was asked for from ("" before one) */
+char const *h2_level_maps_directory(void);
+
 /* made, whatever is there (tools and tests) */
 boolean h2_level_build(
 	char const *maps_directory,

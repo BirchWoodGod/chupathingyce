@@ -4478,7 +4478,8 @@ bringto) as the Vita's Play page does (main_request_host_command),
 "@sound tag [n]" plays that sound tag (the nth so named) as
 sound_impulse_start does with no object, and "@weapon P name" takes
 player P's weapons and gives it one of the first weapon tag with name in
-its name ("@front P Q distance [side [height]]" stands player Q's unit in
+its name ("@ground P name" puts one on the ground under player P's unit,
+where its pickup prompt shows), ("@front P Q distance [side [height]]" stands player Q's unit in
 front of player P's, facing it, "@orbit P distance yaw pitch" puts the debug
 camera on player P's unit, "@anim P name [frame]" plays an animation of its
 graph on player P's unit, "@marker P name" logs where one of its markers
@@ -5419,6 +5420,52 @@ static void main_test_commands_update(
 		/* "@dual P name": a new weapon of the first weapon tag whose name has
 		`name` in it in player P's left hand (Halo 2's dual wielding,
 		units/dual_wield.h; the weapon in its right hand one that pairs) */
+		/* "@ground P name": a weapon (the first weapon tag with `name` in its
+		name, '/' for a backslash) put on the ground under player P's unit, where
+		its pickup prompt shows (the Halo 2 dual wield prompt's tests) */
+		else if (!strncmp(commands[index].command, "@ground ", 8))
+		{
+			long player_absolute_index = NONE;
+			char name[64];
+			long definition_index = NONE;
+			struct tag_iterator tags;
+			long tag_index;
+			struct data_iterator iterator;
+			struct player_datum *player;
+			char *slash;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 8, "%ld %63[^;]", &player_absolute_index, name) == 2)
+			{
+				for (slash = name; *slash; slash++)
+				{
+					if (*slash == '/')
+						*slash = '\\';
+				}
+				tag_iterator_new(&tags, 'weap');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			data_iterator_new(&iterator, player_data);
+			while (definition_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+					player->unit_index != NONE)
+				{
+					struct object_placement_data placement;
+
+					object_placement_data_new(&placement, definition_index, NONE);
+					placement.position = object_get(player->unit_index)->object.position;
+					platform_log("test command: %s put under player %ld: %s", tag_get_name(definition_index),
+						player_absolute_index, object_new(&placement) != NONE ? "yes" : "no");
+				}
+			}
+			if (definition_index == NONE)
+				platform_log("test command: no weapon named %s", name);
+		}
 		else if (!strncmp(commands[index].command, "@dual ", 6))
 		{
 			extern boolean dual_wield_pick_up(long unit_index, long weapon_index);
