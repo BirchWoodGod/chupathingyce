@@ -96,6 +96,14 @@ the cheap tier */
 #define H2_MATERIALS_DEFAULT "\"full\""
 #endif
 
+/* Halo 2 levels' objects' shadows (port/linux/game/h2_shadows.h): the
+desktop's GL renderer alone draws them so far */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_ANDROID)
+#define H2_SHADOWS_DEFAULT "\"off\""
+#else
+#define H2_SHADOWS_DEFAULT "\"full\""
+#endif
+
 static const struct config_setting config_settings[] =
 {
 	{ "display.fullscreen", _config_boolean, "true", "HALO_FULLSCREEN", _environment_value, _platform_desktop,
@@ -163,6 +171,13 @@ static const struct config_setting config_settings[] =
 		"How a Halo 2 level's surfaces answer the light: \"full\" as Halo 2's (bump\n"
 		"maps, its lightmap and specular passes), \"cheap\" the base and detail\n"
 		"maps over the lightmap (no bump, no specular: faster)." },
+
+	/* (port/linux/game/h2_shadows.c: Halo 2 levels only; Halo CE's maps
+	keep their own. Live) */
+	{ "graphics.h2_shadows", _config_string, H2_SHADOWS_DEFAULT, "HALO_H2_SHADOWS", _environment_value, _platform_all,
+		"Objects' shadows on a Halo 2 level: \"full\" as Halo 2 casts them (from\n"
+		"the sun, as long as its height makes them), \"cheap\" Halo CE's own (the\n"
+		"lightmap's direction, short), \"off\" none." },
 
 	{ "audio.enabled", _config_boolean, "true", "HALO_NO_AUDIO", _environment_set_is_false, _platform_all,
 		"Play sound." },

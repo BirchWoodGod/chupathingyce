@@ -86,6 +86,9 @@ symbols in this file:
 #include <xtl.h>
 #include "rasterizer/xbox/rasterizer_xbox.h"
 #include "rasterizer/xbox/rasterizer_xbox_draw_primitives.h"
+#ifdef HALO_LINUX
+#include "h2_shadows.h"
+#endif
 
 /* ---------- constants */
 
@@ -496,6 +499,17 @@ void _rasterizer_environment_shadow_model_draw(
 				vertex_buffer->type,
 				0);
 
+#ifdef HALO_LINUX
+			/* (port) a Halo 2 level's object (h2_shadows.h): its shaders are
+			not alpha tested, and with no texture read the pixel's alpha is 0
+			- the alpha test the shadow texture keeps (begin: over 0x7F)
+			dropped every one; the test is off for them, on for the rest */
+			if (h2_shadows_active() != _h2_shadows_off)
+			{
+				IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHATESTENABLE,
+					!TEST_FLAG(model->flags, _shader_model_not_alpha_tested_bit));
+			}
+#endif
 			if (TEST_FLAG(model->flags, _shader_model_not_alpha_tested_bit))
 			{
 				IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_PSTEXTUREMODES, 0);

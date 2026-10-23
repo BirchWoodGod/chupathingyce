@@ -110,6 +110,7 @@ symbols in this file:
 #include "saved games/game_state.h"
 #ifdef HALO_LINUX
 #include "render_epoch.h"
+#include "h2_shadows.h"
 #endif
 
 /* ---------- constants */
@@ -567,7 +568,9 @@ void render_object_shadows(
 	profile_enter(render_object_shadows_section);
 
 #ifdef HALO_LINUX
-	if (render_shadows && render_object_shadow_quality() > 0)
+	/* (and on a Halo 2 level, its own setting: h2_shadows.h) */
+	if (render_shadows && render_object_shadow_quality() > 0 &&
+		(!h2_shadows_level() || h2_shadows_tier() != _h2_shadows_off))
 #else
 	if (render_shadows)
 #endif
@@ -1353,6 +1356,24 @@ static boolean render_object_shadow_begin(
 	object_get_bounding_sphere(data->object_index, &center, &radius);
 #endif
 
+#ifdef HALO_LINUX
+	/* (port) on a Halo 2 level, its full tier: from the level's sun, as
+	long as its height makes the shadow (h2_shadows.h); the lighting's
+	own shadow vector kept for the object's light */
+	{
+		real_vector3d shadow_vector = data->lighting->shadow_vector;
+
+		shadow_color = data->lighting->shadow_color;
+		h2_shadows_object(shadow_vector.n, shadow_color.n);
+		perpendicular3d(&shadow_vector, &shadow_right);
+		normalize3d(&shadow_right);
+		matrix4x3_from_point_and_vectors(
+			&data->shadow_matrix,
+			&center,
+			&shadow_right,
+			&shadow_vector);
+	}
+#else
 	perpendicular3d(&data->lighting->shadow_vector, &shadow_right);
 	normalize3d(&shadow_right);
 	matrix4x3_from_point_and_vectors(
@@ -1362,6 +1383,7 @@ static boolean render_object_shadow_begin(
 		&data->lighting->shadow_vector);
 
 	shadow_color = data->lighting->shadow_color;
+#endif
 
 	object = object_get(data->object_index);
 	if (TEST_FLAG(_object_mask_unit, object->object.type))

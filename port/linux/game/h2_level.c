@@ -57,6 +57,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cache/physical_memory_map.h"
 #include <zlib.h>
 #include "h2_materials.h"
+#include "h2_shadows.h"
 
 #include "tag_relocate.h"
 
@@ -9215,6 +9216,15 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x710, h2_lighting_build_key());
 		write32(header + 0x718, h2_effects_signature());
 		write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
+		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
+		{
+			float yaw = 0.0f, pitch = 0.0f;
+			boolean sun = h2_shadows_sun_from_cache(build->cache, &yaw, &pitch);
+
+			write32(header + H2_SHADOWS_HEADER_SUN, sun ? 'sun ' : 'none');
+			memcpy(header + H2_SHADOWS_HEADER_YAW, &yaw, 4);
+			memcpy(header + H2_SHADOWS_HEADER_PITCH, &pitch, 4);
+		}
 		write32(header + 0x714, H2_MATERIALS_BUILDER_VERSION);
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
@@ -9384,10 +9394,13 @@ H2_ALIGN boolean h2_level_cache_path(
 	if (current)
 	{
 		memset(result, 0, sizeof(*result));
+		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
+		h2_shadows_level_resolved(maps_directory, name, path);
 		return TRUE;
 	}
 	if (!h2_level_build(maps_directory, name, path, result))
 		return FALSE;
+	h2_shadows_level_resolved(maps_directory, name, path);
 	/* (the source's size, in the header the game reads past) */
 	file = fopen(path, "r+b");
 	if (file)
