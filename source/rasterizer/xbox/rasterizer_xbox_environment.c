@@ -540,6 +540,8 @@ struct shader_environment_definition
 	struct shader_environment_properties environment;
 };
 
+#include "h2_materials.h"
+
 struct shader_transparent_water_definition
 {
 	struct shader shader;
@@ -988,6 +990,25 @@ void _rasterizer_environment_lightmap_draw(
 		}
 		pixel_shader.final_combiner_constant_0 =
 			real_rgb_color_to_pixel32(&shader_environment->environment.diffuse.material_color);
+		/* (port: a Halo 2 level's material, its lightmap as Halo 2's - its bump
+		relative to the flat surface; the cheap tier without bump -
+		port/linux/game/h2_materials.h. Halo CE's shaders have no extension) */
+		/* (with a self-illumination map: the lightmap unbumped - this engine's
+		pass would darken it, its incident directions Halo 2's) */
+		if (illumination->map.index != NONE && h2_material_extension_get(shader_environment))
+			pixel_shader.alpha_inputs[4] = 0x20200000;
+		if (illumination->map.index == NONE &&
+			!rasterizer_environment_globals.lightmap_missing &&
+			rasterizer_globals.lightmap_mode == _rasterizer_lightmap_mode_normal &&
+			rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_normal &&
+			rasterizer_debug_options.lightmap_bump_enabled)
+		{
+			h2_material_lightmap_program(
+				h2_material_extension_get(shader_environment),
+				&pixel_shader,
+				pixel_shader.final_combiner_constant_0,
+				TEST_FLAG(shader_environment->environment.flags, _shader_environment_alpha_tested_bit));
+		}
 
 		if (rasterizer_globals.lightmap_mode == _rasterizer_lightmap_mode_no_lightmap)
 		{
@@ -1748,6 +1769,18 @@ void _rasterizer_environment_diffuse_texture_draw(
 			texture_transform_constants[2].k =
 				micro_detail_map_scale.j * shader_environment->environment.diffuse.micro_detail_map_scale;
 			texture_transform_constants[2].l = 0.0f;
+			/* (port: a Halo 2 material's detail maps scaled along v apart
+			from u - h2_materials.h) */
+			{
+				struct h2_material_extension const *h2_extension =
+					h2_material_extension_get(shader_environment);
+
+				if (h2_extension && (h2_extension->flags & _h2_material_detail_aspect_bit))
+				{
+					texture_transform_constants[0].j *= h2_extension->detail_aspect[0];
+					texture_transform_constants[0].l *= h2_extension->detail_aspect[1];
+				}
+			}
 			shader_environment_texture_animation_evaluate(
 				shader,
 				global_frame_parameters.game_time_sec,
@@ -2346,6 +2379,64 @@ void _rasterizer_environment_specular_lightmap_begin(
 	return;
 }
 
+/* (port) a Halo 2 material's specular lightmap pass (h2_materials.h): the
+textures and vertex shader the pass's own, Halo 2's program; the pass's
+program (lightmaps_begin's) back for the next shader */
+static void rasterizer_environment_h2_specular_lightmap_draw(
+	struct shader const *shader,
+	struct shader_environment_definition const *shader_environment,
+	short bitmap_index,
+	long dynamic_triangle_buffer_index,
+	long first_triangle_index,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer)
+{
+	struct h2_material_extension const *extension = h2_material_extension_get(shader_environment);
+	struct pixel_shader_definition saved = pixel_shader;
+	real_vector4d texture_transform_constants[3];
+
+	if (!h2_material_specular_wanted(extension) ||
+		shader_environment->environment.diffuse.bump_map.index == NONE)
+	{
+		return;
+	}
+	rasterizer_set_vertex_shader_permutation(21, vertex_buffer->type, 2);
+	rasterizer_set_texture(0, 0, 3, shader_environment->environment.diffuse.bump_map.index, bitmap_index);
+	D3DDevice_SetTextureState_Deferred(0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	D3DDevice_SetTextureState_Deferred(0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	D3DDevice_SetTextureState_Deferred(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	D3DDevice_SetTextureState_Deferred(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	D3DDevice_SetTextureState_Deferred(0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+	texture_transform_constants[0].i = shader_environment->environment.diffuse.runtime_bump_map_scale.i;
+	texture_transform_constants[0].j = shader_environment->environment.diffuse.runtime_bump_map_scale.j;
+	texture_transform_constants[0].k = 1.0f;
+	texture_transform_constants[0].l = 1.0f;
+	texture_transform_constants[1].i = 1.0f;
+	texture_transform_constants[1].j = 0.0f;
+	texture_transform_constants[1].k = 0.0f;
+	texture_transform_constants[1].l = 0.0f;
+	texture_transform_constants[2].i = 0.0f;
+	texture_transform_constants[2].j = 1.0f;
+	texture_transform_constants[2].k = 0.0f;
+	texture_transform_constants[2].l = 0.0f;
+	shader_environment_texture_animation_evaluate(
+		shader,
+		global_frame_parameters.game_time_sec,
+		&texture_transform_constants[1].l,
+		&texture_transform_constants[2].l);
+	D3DDevice_SetVertexShaderConstant(-84, texture_transform_constants, 3);
+	h2_material_specular_program(extension, &pixel_shader);
+	rasterizer_set_pixel_shader(&pixel_shader);
+	rasterizer_draw_dynamic_triangles_static_vertices2(
+		dynamic_triangle_buffer_index,
+		first_triangle_index,
+		triangle_count,
+		vertex_buffer,
+		vertex_buffer + 1);
+	pixel_shader = saved;
+	rasterizer_set_pixel_shader(&pixel_shader);
+}
+
 void _rasterizer_environment_specular_lightmap_draw(
 	struct shader const *shader,
 	short bitmap_index,
@@ -2373,7 +2464,20 @@ void _rasterizer_environment_specular_lightmap_draw(
 		shader_environment = (struct shader_environment_definition *)
 			shader_get_and_verify_type((struct shader *)shader, _shader_type_environment);
 
-		if (shader_environment->environment.specular.brightness > 0.0f &&
+		/* (port: a Halo 2 level's material, its specular as Halo 2's lightmap
+		pass draws it - h2_materials.h) */
+		if (h2_material_extension_get(shader_environment))
+		{
+			rasterizer_environment_h2_specular_lightmap_draw(
+				shader,
+				shader_environment,
+				bitmap_index,
+				dynamic_triangle_buffer_index,
+				first_triangle_index,
+				triangle_count,
+				vertex_buffer);
+		}
+		else if (shader_environment->environment.specular.brightness > 0.0f &&
 			TEST_FLAG(
 				shader_environment->environment.specular.flags,
 				_shader_environment_specular_lightmap_bit))

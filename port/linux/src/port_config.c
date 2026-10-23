@@ -88,6 +88,14 @@ no extra enemies */
 #define COOP_ENEMIES_MODE_DEFAULT "\"per_player\""
 #endif
 
+/* Halo 2 levels' materials (port/linux/game/h2_materials.h): the Vita draws
+the cheap tier */
+#ifdef HALO_VITA
+#define H2_MATERIALS_DEFAULT "\"cheap\""
+#else
+#define H2_MATERIALS_DEFAULT "\"full\""
+#endif
+
 static const struct config_setting config_settings[] =
 {
 	{ "display.fullscreen", _config_boolean, "true", "HALO_FULLSCREEN", _environment_value, _platform_desktop,
@@ -133,6 +141,12 @@ static const struct config_setting config_settings[] =
 		"The particles a fight's effects make: \"full\" (the Xbox's), \"reduced\" or\n"
 		"\"low\": fewer sparks, smoke, dust and debris, gone sooner; muzzle\n"
 		"flashes, flashes and scripted effects kept." },
+	/* (port/linux/game/h2_materials_render.c: Halo 2 levels only; Halo CE's
+	maps draw as they always have. Live) */
+	{ "graphics.h2_materials", _config_string, H2_MATERIALS_DEFAULT, "HALO_H2_MATERIALS", _environment_value, _platform_all,
+		"How a Halo 2 level's surfaces answer the light: \"full\" as Halo 2's (bump\n"
+		"maps, its lightmap and specular passes), \"cheap\" the base and detail\n"
+		"maps over the lightmap (no bump, no specular: faster)." },
 
 	{ "audio.enabled", _config_boolean, "true", "HALO_NO_AUDIO", _environment_set_is_false, _platform_all,
 		"Play sound." },
