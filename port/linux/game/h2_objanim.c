@@ -951,6 +951,77 @@ H2_ALIGN static boolean action_text(struct h2_cache *cache, unsigned long id, un
 
 /* ---------- public code */
 
+/* (Halo 2's physics model: an object's model (hlmt) at 0x34, its physics
+model at 0x20, the physics model's limited hinges at 0xE8 and ragdoll
+constraints at 0xF0 - ragdolls_props.c reads them) */
+H2_ALIGN boolean h2_objanim_swings(
+	struct h2_cache *cache,
+	long object_tag)
+{
+	struct h2_cache_tag t, model, physics;
+	long count;
+	unsigned long elements;
+
+	if (getenv("HALO_H2_NO_SWINGS") || !h2_cache_tag_get(cache, object_tag, &t) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + OBJECT_MODEL), &model) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, model.address + 0x20), &physics))
+	{
+		return FALSE;
+	}
+	if (h2_cache_block(cache, physics.address + 0xE8, 0x84, &count, &elements) && count > 0)
+		return TRUE;
+	return h2_cache_block(cache, physics.address + 0xF0, 0xA0, &count, &elements) && count > 0;
+}
+
+/* a crate whose parts swing (the main crane, a hinge light, an awning):
+its model's nodes and its collision node by node, a machine with no
+device of its own (no power, no position, no graph): its parts are turned
+only by the physics props' picture (ragdolls_props.c) */
+H2_ALIGN static struct h2_objanim *objanim_make_swinging(
+	struct h2_cache *cache,
+	long object_tag,
+	char *why,
+	long why_size)
+{
+	struct h2_cache_tag t, model;
+	struct h2_objanim *anim;
+	long render_model, collision;
+	int k;
+
+	if (!h2_cache_tag_get(cache, object_tag, &t) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + OBJECT_MODEL), &model))
+	{
+		snprintf(why, (size_t)why_size, "it has no model");
+		return NULL;
+	}
+	anim = calloc(1, sizeof(*anim));
+	if (!anim)
+		return NULL;
+	anim->tag = object_tag;
+	anim->group = 'mach';
+	snprintf(anim->name, sizeof(anim->name), "%s", strrchr(h2_cache_tag_name(cache, object_tag), '\\') ?
+		strrchr(h2_cache_tag_name(cache, object_tag), '\\') + 1 : h2_cache_tag_name(cache, object_tag));
+	for (k = 0; k < NUMBER_OF_H2_OBJANIM_SOUNDS; k++)
+		anim->sounds[k] = NONE;
+	anim->elevator_node = -1;
+	render_model = h2_cache_reference(cache, model.address + HLMT_RENDER_MODEL);
+	collision = h2_cache_reference(cache, model.address + HLMT_COLLISION_MODEL);
+	if (render_model == NONE || !nodes_read(anim, cache, render_model))
+	{
+		snprintf(why, (size_t)why_size, "its render model's nodes cannot be read");
+		h2_objanim_free(anim);
+		return NULL;
+	}
+	if (collision != NONE)
+		collision_gather(anim, cache, collision);
+	if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_OBJANIM_DEBUG"))
+	{
+		platform_log("h2 objanim: %s (swinging crate): %d nodes, collision %d nodes (%d dropped)", anim->name,
+			anim->node_count, anim->collision_nodes, anim->collision_dropped);
+	}
+	return anim;
+}
+
 H2_ALIGN struct h2_objanim *h2_objanim_make(
 	struct h2_cache *cache,
 	long object_tag,
@@ -964,6 +1035,9 @@ H2_ALIGN struct h2_objanim *h2_objanim_make(
 	int k;
 
 	why[0] = 0;
+	/* (a crate whose parts swing: a machine of its nodes, not animated) */
+	if (h2_cache_tag_get(cache, object_tag, &t) && t.group_tag == 'bloc' && h2_objanim_swings(cache, object_tag))
+		return objanim_make_swinging(cache, object_tag, why, why_size);
 	if (!h2_cache_tag_get(cache, object_tag, &t) || (t.group_tag != 'mach' && t.group_tag != 'ctrl'))
 	{
 		snprintf(why, (size_t)why_size, "not a machine or control");

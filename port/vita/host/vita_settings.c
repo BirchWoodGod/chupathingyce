@@ -541,6 +541,11 @@ static struct setting settings[] = {
 	default and in every profile. Live) */
 	{ "Ragdolls", "HALO_RAGDOLLS", 0, 2, { "0", "1" }, { "Off", "On" },
 		"Dead bodies fall limp where they land", 1, PAGE_GRAPHICS_DETAIL },
+	/* (port/linux/game/ragdolls_props.c: a Halo 2 level's crates moved by
+	blasts and pushes, its crane and lights swinging; Reduced moves six at
+	once. The host's decides a network game. Live) */
+	{ "Physics props", "HALO_H2_PHYSICS", 0, 3, { "full", "reduced", "off" }, { "Full", "Reduced", "Off" },
+		"Halo 2 maps: crates, drums and lights move", 1, PAGE_GRAPHICS_DETAIL },
 	/* (port/linux/game/h2_hud.c: a Halo 2 level's HUD, 100% Halo 2's own
 	size - its 1080p frames' proportions. Live) */
 	{ "HUD size", "HALO_HUD_SCALE", 0, 5, { "0.75", "0.875", "1.0", "1.25", "1.5" },

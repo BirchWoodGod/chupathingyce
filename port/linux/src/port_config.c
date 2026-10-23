@@ -95,6 +95,13 @@ the cheap tier */
 #else
 #define H2_MATERIALS_DEFAULT "\"full\""
 #endif
+/* Halo 2 levels' physics props (port/linux/game/ragdolls_props.c): the
+Vita moves fewer at once */
+#ifdef HALO_VITA
+#define H2_PHYSICS_DEFAULT "\"reduced\""
+#else
+#define H2_PHYSICS_DEFAULT "\"full\""
+#endif
 
 static const struct config_setting config_settings[] =
 {
@@ -163,6 +170,13 @@ static const struct config_setting config_settings[] =
 		"How a Halo 2 level's surfaces answer the light: \"full\" as Halo 2's (bump\n"
 		"maps, its lightmap and specular passes), \"cheap\" the base and detail\n"
 		"maps over the lightmap (no bump, no specular: faster)." },
+	/* (port/linux/game/ragdolls_props.c: Halo 2 levels only; the host's
+	setting decides a network game's, its clients follow it. Live) */
+	{ "graphics.h2_physics", _config_string, H2_PHYSICS_DEFAULT, "HALO_H2_PHYSICS", _environment_value, _platform_all,
+		"Physics props on a Halo 2 level: its drums, tires, crates and fusion\n"
+		"coils knocked by blasts, shots, players and vehicles, its crane and\n"
+		"lights swinging. \"full\", \"reduced\" (fewer moving at once: the\n"
+		"Vita's) or \"off\" (they stay where the level put them)." },
 
 	{ "audio.enabled", _config_boolean, "true", "HALO_NO_AUDIO", _environment_set_is_false, _platform_all,
 		"Play sound." },

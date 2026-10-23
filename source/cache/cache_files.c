@@ -1766,6 +1766,13 @@ long scenario_tags_load(
 
 				h2_texture_sidecar_map_loaded(stripped_scenario_name);
 			}
+			/* port: a Halo 2 level's crates' physics, from its Halo 2 map
+			(port/linux/game/ragdolls_props.c) */
+			{
+				extern void ragdolls_props_map_loaded(char const *map_name);
+
+				ragdolls_props_map_loaded(stripped_scenario_name);
+			}
 #endif
 		}
 		/* port: a map refused is closed for the next to open */

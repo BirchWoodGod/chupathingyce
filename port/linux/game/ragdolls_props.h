@@ -1,0 +1,54 @@
+/*
+RAGDOLLS_PROPS.H
+
+Physics props (ragdolls_props.c; graphics.h2_physics, HALO_H2_PHYSICS): a
+Halo 2 level's loose objects - its crates (Halo 2's 'bloc' objects: drums,
+tires, pallets, packing crates, the dumpster, concrete chunks, fusion
+coils) - move as rigid bodies, knocked by explosions, shots, players and
+vehicles, and come to rest; its hinged ones (the main crane's arm and
+link, the hinge lights, the awnings) swing when struck and settle. The
+ragdolls' solver (ragdolls_solver.h) moves them.
+
+The loose ones are the game's: the machine that runs the game (the host,
+or a game played alone) moves them, as game state, and tells a network
+game's clients where they are (_distributed_message_props_states); a
+client never moves its own. The hinged ones are only the picture, each
+machine's own, as the ragdolls are.
+*/
+
+#ifndef __RAGDOLLS_PROPS_H
+#define __RAGDOLLS_PROPS_H
+
+#include "cseries.h"
+#include "real_math.h"
+
+struct damage_data;
+
+/* (cache_files.c) a map loaded: a Halo 2 level's crates' physics read from
+its Halo 2 map (nothing for any other) */
+void ragdolls_props_map_loaded(char const *map_name);
+/* (ragdolls_reset) none left: a new map, a revert */
+void ragdolls_props_reset(void);
+/* (game_time.c) after each game tick, before its poses are copied */
+void ragdolls_props_tick(void);
+/* (ragdolls_note_damage) a blow to an object */
+void ragdolls_props_note_damage(long object_index, struct damage_data const *damage);
+
+/* the render's: the object is a prop that moves now (its poses copied each
+tick, ragdolls_object_has_pose) */
+boolean ragdolls_props_object_moving(long object_index);
+/* ... a hinged prop's pose over the game's (its swing); FALSE: none */
+boolean ragdolls_props_pose_override(long object_index, real_matrix4x3 *matrices, short node_count);
+/* ... the pose with no tick running, or NULL */
+real_matrix4x3 *ragdolls_props_live_node_matrices(long object_index);
+
+/* (network_distributed.c) the host, each tick: where its props are, to
+its clients; a client: the host's word */
+void ragdolls_props_network_host_tick(void);
+word ragdolls_props_network_entry_size(void);
+void ragdolls_props_network_handle_states(void const *entries, short count);
+
+/* (main.c's "@props ...") tests */
+void ragdolls_props_test_command(char const *arguments);
+
+#endif // __RAGDOLLS_PROPS_H
