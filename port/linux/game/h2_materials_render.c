@@ -348,7 +348,9 @@ map's z as Halo 2's is, a floor of a part of the light under both - half of
 it: the blend is the 2x
 modulate, DESTCOLOR SRCCOLOR); the main light's specular (Halo 2's
 2(N.L)(N.E) - L.E to its power, its colour from the specular towards the
-glancing as N.E falls), masked by the base map's alpha (tex0)
+glancing as N.E falls - linearly, Halo 2's dynamic lightmap pass's), 4 times
+(its two doublings: "to emulate stupid bug that the artists like"), masked
+by the base map's alpha (tex0)
 (_h2_model_pass_specular, added) */
 static char const model_pass_fragment_source[] =
 	"#version 450 core\n"
@@ -377,9 +379,11 @@ static char const model_pass_fragment_source[] =
 	"	{\n"
 	"		vec3 e = normalize(xE);\n"
 	"		float r = max(2.0 * dot(n, l0) * dot(n, e) - dot(l0, e), 0.0);\n"
-	"		float s = pow(r, h2u[7].a) * step(0.0, dot(n, l0));\n"
-	"		float fresnel = 1.0 - max(dot(n, e), 0.0);\n"
-	"		vec3 tint = mix(h2u[6].rgb, h2u[7].rgb, fresnel * fresnel);\n"
+	"		float r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;\n"
+	"		float s = h2u[7].a < 1.5 ? r8 : h2u[7].a < 2.5 ? r4 : clamp(4.0 * r8 - 3.0, 0.0, 1.0);\n"
+	"		s *= step(0.0, dot(n, l0));\n"
+	"		float facing = max(dot(n, e), 0.0);\n"
+	"		vec3 tint = facing * h2u[6].rgb + (1.0 - facing) * h2u[7].rgb;\n"
 	"		float mask = texture(tex0, xT0.xy * texture_scale[0].xy).a;\n"
 	"		fragment_color = vec4(h2u[1].rgb * tint * (s * mask * h2u[6].a), 1.0);\n"
 	"	}\n"
@@ -443,7 +447,7 @@ void h2_material_model_pass_program(
 	{
 		char const *setting = getenv("HALO_H2_MODEL_SPECULAR");
 
-		brightness = setting ? (float)atof(setting) : 1.0f;
+		brightness = setting ? (float)atof(setting) : 4.0f;
 	}
 	memset(uniforms, 0, sizeof(float) * 4 * H2_MODEL_PASS_UNIFORMS);
 	for (k = 0; k < 2; k++)
@@ -462,8 +466,7 @@ void h2_material_model_pass_program(
 		uniforms[7][c] = ((extension->specular_glancing_color >> (16 - 8 * c)) & 255) / 255.0f;
 	}
 	uniforms[6][3] = brightness;
-	uniforms[7][3] = extension->lightmap_type == _h2_lightmap_type_dull ? 4.0f :
-		extension->lightmap_type == _h2_lightmap_type_shiny ? 16.0f : 8.0f;
+	uniforms[7][3] = (float)(extension->lightmap_type == _h2_lightmap_type_none ? _h2_lightmap_type_default : extension->lightmap_type);
 	memcpy(&uniforms[8][0], &extension->bump_scale[0], sizeof(float));
 	memcpy(&uniforms[8][1], &extension->bump_scale[1], sizeof(float));
 	uniforms[8][2] = (float)mode;
