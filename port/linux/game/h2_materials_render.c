@@ -104,6 +104,8 @@ of the factor not found, the factor chosen against those frames (1 plain,
 
 #define H2_MODEL_SPECULAR_BRIGHTNESS 6.0f
 #define H2_MODEL_SPECULAR_SKY 1.0f
+/* (an environment mapped template's specular share: Halo 2's env pass is half the shiny pass; its masks run near whole (no detail map) and the Ghost read hot pink at half - 0.15 matches the owner's frames) */
+#define H2_MODEL_ENV_SPECULAR 0.15f
 #define H2_MODEL_ENVIRONMENT_GAIN 1.0f
 
 /* ---------- private code */
@@ -414,13 +416,20 @@ static char const model_pass_fragment_source[] =
 	"		vec3 flat_ = h2u[4].rgb + h2u[1].rgb * max(l0.z, 0.0) + h2u[3].rgb * max(l1.z, 0.0);\n"
 	"		vec3 floor_ = vec3(h2u[9].x * dot(h2u[4].rgb + h2u[1].rgb + h2u[3].rgb, vec3(0.299, 0.587, 0.114)) + 0.01);\n"
 	"		vec3 relief = clamp(mix(vec3(1.0), (bumped + floor_) / (flat_ + floor_), h2u[9].y), h2u[9].z, h2u[9].w);\n"
-	"		fragment_color = h2u[8].w > 2.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).aaa, 1.0) :\n"
+	"		vec3 dbg_e = normalize(xE);\n"
+	"		float dbg_r = clamp(2.0 * dot(n, l0) * dot(n, dbg_e) - dot(l0, dbg_e), 0.0, 1.0);\n"
+	"		fragment_color = h2u[8].w > 4.5 ? vec4(max(dot(n, l0), 0.0), max(dot(n, dbg_e), 0.0), max(-dot(l0, dbg_e), 0.0), 1.0) :\n"
+	"			h2u[8].w > 3.5 ? vec4(vec3(pow(dbg_r, 8.0)), 1.0) :\n"
+	"			h2u[8].w > 2.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).aaa, 1.0) :\n"
 	"			h2u[8].w > 1.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).rgb, 1.0) :\n"
 	"			h2u[8].w > 0.5 ? vec4(n * 0.5 + 0.5, 1.0) : vec4(relief * 0.5, 1.0);\n"
 	"	}\n"
 	"	else\n"
 	"	{\n"
 	"		vec3 e = normalize(xE);\n"
+	/* (the reflection term clamped to 1 as Halo 2's combiners hold it: lit
+	from behind - the light facing the camera - 2(N.L)(N.E) - L.E passes 1
+	and its eighth power ran away, the Ghosts hot pink in its glancing tint) */
 	/* (Halo 2's specular light: the lightmap's dominant incident direction
 	and colour - here the sun's and the sky's lights, each by its strength,
 	the sky's share h2u[2].w) */
@@ -428,7 +437,7 @@ static char const model_pass_fragment_source[] =
 	"		float w0 = dot(h2u[1].rgb, luma), w1 = dot(h2u[3].rgb, luma) * h2u[2].w;\n"
 	"		vec3 ls = normalize(l0 * w0 + l1 * w1 + vec3(0.0, 0.0, 1e-4));\n"
 	"		vec3 cs = h2u[1].rgb + h2u[3].rgb * h2u[2].w;\n"
-	"		float r = max(2.0 * dot(n, ls) * dot(n, e) - dot(ls, e), 0.0);\n"
+	"		float r = clamp(2.0 * dot(n, ls) * dot(n, e) - dot(ls, e), 0.0, 1.0);\n"
 	"		float r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;\n"
 	"		float s = h2u[7].a < 1.5 ? r8 : h2u[7].a < 2.5 ? r4 : clamp(4.0 * r8 - 3.0, 0.0, 1.0);\n"
 	"		s *= step(0.0, dot(n, ls));\n"
@@ -483,7 +492,7 @@ void h2_material_model_pass_program(
 	int mode,
 	float (*uniforms)[4])
 {
-	static float brightness = -1.0f;
+	static float brightness = -1.0f, env_specular = -1.0f;
 	int k, c;
 
 	if (!h2_materials_custom_program)
@@ -505,6 +514,21 @@ void h2_material_model_pass_program(
 			brightness = setting ? (float)atof(setting) : H2_MODEL_SPECULAR_BRIGHTNESS;
 		}
 	}
+	/* (an environment mapped template's specular: Halo 2's lightmap_tex_env
+	pass tints the light without the shiny pass's 2x - HALO_H2_MODEL_ENV_SPECULAR,
+	live, its share) */
+	{
+		extern volatile unsigned long halo_settings_generation;
+		static unsigned long env_seen;
+
+		if (env_specular < 0.0f || env_seen != halo_settings_generation)
+		{
+			char const *setting = getenv("HALO_H2_MODEL_ENV_SPECULAR");
+
+			env_seen = halo_settings_generation;
+			env_specular = setting ? (float)atof(setting) : H2_MODEL_ENV_SPECULAR;
+		}
+	}
 	memset(uniforms, 0, sizeof(float) * 4 * H2_MODEL_PASS_UNIFORMS);
 	for (k = 0; k < 2; k++)
 	{
@@ -521,7 +545,8 @@ void h2_material_model_pass_program(
 		uniforms[6][c] = ((extension->specular_color >> (16 - 8 * c)) & 255) / 255.0f;
 		uniforms[7][c] = ((extension->specular_glancing_color >> (16 - 8 * c)) & 255) / 255.0f;
 	}
-	uniforms[6][3] = brightness * (extension->detail_alpha ? extension->detail_alpha / 65535.0f : 1.0f);
+	uniforms[6][3] = brightness * (extension->detail_alpha ? extension->detail_alpha / 65535.0f : 1.0f) *
+		((extension->flags & _h2_model_material_env_specular_bit) ? env_specular : 1.0f);
 	/* (the sky light's share of the specular light - HALO_H2_MODEL_SPECULAR_SKY,
 	live) */
 	{

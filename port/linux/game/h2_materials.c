@@ -497,6 +497,7 @@ H2_ALIGN void h2_material_model_shader_write(
 	write_long(extension + 16, material->specular_color);
 	write_long(extension + 20, material->specular_glancing_color);
 	extension[24] = material->lightmap_type;
+	extension[25] = material->has_env ? _h2_model_material_env_specular_bit : 0;
 }
 
 H2_ALIGN void h2_material_model_detail_alpha_write(

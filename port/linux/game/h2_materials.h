@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 6,
+	H2_MATERIALS_BUILDER_VERSION = 7,
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -64,6 +64,14 @@ enum
 	_h2_material_specular_bit = 0x0002,
 	/* the detail maps' v scales: their u scales times detail_aspect */
 	_h2_material_detail_aspect_bit = 0x0004,
+};
+
+/* the model extension's flags */
+enum
+{
+	/* (an environment mapped template's) Halo 2's lightmap_tex_env pass:
+	its specular light half the shiny pass's (no 2x on the tinted light) */
+	_h2_model_material_env_specular_bit = 0x01,
 };
 
 /* Halo 2's lightmap types (the passes' $lightmap_type) */
