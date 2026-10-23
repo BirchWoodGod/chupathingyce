@@ -2201,6 +2201,47 @@ static void props_swings_find(
 				body = &nodes[joint->node];
 				props_matrix_point(body, &k->pivot, &joint->pivot);
 				props_matrix_point(body, &k->center_of_mass, &com);
+				/* (the centre from the body's own collision, where it is: its
+				node's BSPs' vertices' middle, in the world - Halo 2's centre
+				of mass is in a frame this engine's nodes need not share) */
+				if (definition->object.collision_model.index != NONE)
+				{
+					struct collision_model const *collision =
+						collision_model_definition_get(definition->object.collision_model.index);
+
+					if (collision->nodes.count == node_count)
+					{
+						struct collision_node const *cnode =
+							TAG_BLOCK_GET_ELEMENT(&collision->nodes, joint->node, struct collision_node);
+						real_point3d low = { 1e9f, 1e9f, 1e9f }, high = { -1e9f, -1e9f, -1e9f };
+						long vertex_count = 0;
+						short b;
+
+						for (b = 0; b < cnode->bsps.count; b++)
+						{
+							struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&cnode->bsps, b, struct collision_bsp);
+							long v;
+
+							for (v = 0; v < bsp->vertices.count; v++)
+							{
+								real_point3d world;
+
+								props_matrix_point(body, (real_point3d const *)TAG_BLOCK_GET_ELEMENT(&bsp->vertices, v,
+									struct collision_vertex), &world);
+								low.x = MIN(low.x, world.x); high.x = MAX(high.x, world.x);
+								low.y = MIN(low.y, world.y); high.y = MAX(high.y, world.y);
+								low.z = MIN(low.z, world.z); high.z = MAX(high.z, world.z);
+								vertex_count++;
+							}
+						}
+						if (vertex_count >= 4)
+						{
+							com.x = 0.5f * (low.x + high.x);
+							com.y = 0.5f * (low.y + high.y);
+							com.z = 0.5f * (low.z + high.z);
+						}
+					}
+				}
 				props_between(&joint->pivot, &com, &joint->arm);
 				reach = props_length(&joint->arm);
 				if (k->type == _props_joint_hinge)
@@ -2426,6 +2467,13 @@ static void props_swing_step(
 			}
 			most = MAX(most, fabsf(*velocity));
 		}
+	}
+	if (props_log_level() >= 3)
+	{
+		platform_log("h2 physics: swing %08lx angles %.4f/%.4f %.4f/%.4f velocities %.5f/%.5f %.5f/%.5f",
+			(unsigned long)swing->object_index, (double)swing->joints[0].angle[0], (double)swing->joints[0].angle[1],
+			(double)swing->joints[1].angle[0], (double)swing->joints[1].angle[1], (double)swing->joints[0].velocity[0],
+			(double)swing->joints[0].velocity[1], (double)swing->joints[1].velocity[0], (double)swing->joints[1].velocity[1]);
 	}
 	props_swing_pose(swing);
 	props_swings.steps++;
@@ -2695,19 +2743,19 @@ along (dx dy dz), speed m/s; look swing|prop n distance yaw pitch: the
 debug camera that far from it, looking at it) */
 	if (!strcmp(word, "swing"))
 	{
-		int which = 0;
+		int which = 0, part = -1;
 		float speed = 3.f, dx = 1.f, dy = 0.f, dz = 0.f;
 		struct props_swing *swing;
 		real_point3d centre;
 		real_vector3d direction;
 
-		sscanf(arguments, " %31s %d %f %f %f %f", word, &which, &speed, &dx, &dy, &dz);
+		sscanf(arguments, " %31s %d %f %f %f %f %d", word, &which, &speed, &dx, &dy, &dz, &part);
 		if (which < 0 || which >= props_swings.count || (swing = &props_swings.swings[which])->object_index == NONE)
 		{
 			platform_log("props test: no swing %d", which);
 			return;
 		}
-		props_swing_centre(swing, (short)(swing->joint_count - 1), &centre);
+		props_swing_centre(swing, (short)(part >= 0 && part < swing->joint_count ? part : swing->joint_count - 1), &centre);
 		direction.i = dx;
 		direction.j = dy;
 		direction.k = dz;
@@ -2727,7 +2775,7 @@ debug camera that far from it, looking at it) */
 
 		sscanf(arguments, " %31s %15s %d %f %f %f", word, what, &which, &distance, &yaw, &pitch);
 		if (!strcmp(what, "swing") && which >= 0 && which < props_swings.count)
-			props_swing_centre(&props_swings.swings[which], 0, &centre);
+			props_swing_centre(&props_swings.swings[which], (short)(props_swings.swings[which].joint_count - 1), &centre);
 		else if (!strcmp(what, "prop") && which >= 0 && which < props.count && object_try_and_get(props.props[which].object_index))
 			centre = object_try_and_get(props.props[which].object_index)->object.bounding_sphere_center;
 		else
