@@ -37,7 +37,10 @@ output on a desktop); HALO_H2_CAPS=pc on a Vita-tier build does nothing.
 /* ---------- constants */
 
 /* (compile time) whether this build may use the PC tier */
-#if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_NET_AS_VITA) || defined(HALO_DEDICATED_SERVER) || \
+/* (HALO_VITA_H2_PC_CAPS: a Vita benchmark build with the PC tier's caps -
+the owner's "as it was on the PC" test, Oct 23) */
+#define HALO_VITA_H2_PC_CAPS 1
+#if (defined(HALO_VITA) && !defined(HALO_VITA_H2_PC_CAPS)) || defined(HALO_GXM_NULL) || defined(HALO_NET_AS_VITA) || defined(HALO_DEDICATED_SERVER) || \
 	defined(__ANDROID__)
 #define H2_CAPS_PC_BUILD 0
 #else
