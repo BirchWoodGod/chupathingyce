@@ -396,6 +396,7 @@ void platform_log(const char *format, ...);
 #ifdef HALO_LINUX
 /* (@seat) */
 #include "units/units.h"
+#include "units/unit_definitions.h"
 #endif
 #include "cutscene/cinematics.h"
 #include "effects/player_effects.h"
@@ -4476,8 +4477,9 @@ player P's weapons and gives it one of the first weapon tag with name in
 its name ("@front P Q distance [side [height]]" stands player Q's unit in
 front of player P's, facing it, "@orbit P distance yaw pitch" puts the debug
 camera on player P's unit, "@anim P name [frame]" plays an animation of its
-graph on player P's unit and "@marker P name" logs where one of its markers
-is: the player models' tests). In a desktop test
+graph on player P's unit, "@marker P name" logs where one of its markers
+is and "@enter P name seat" seats it in the nearest vehicle so named: the
+player models' tests). In a desktop test
 build "@mouse dx dy" and "@key name" push a
 motion of the mouse or a key's press into SDL's queue, as the real ones
 arrive (sdl_platform.c; "@aim angles" logs the facing). Each runs once,
@@ -4992,6 +4994,63 @@ static void main_test_commands_update(
 							unit_start_user_animation(player->unit_index, graph, name, FALSE);
 
 						platform_log("anim: player %ld plays '%s'%s", player_absolute_index, name, played ? "" : ": not found");
+					}
+				}
+			}
+		}
+		/* "@enter P name seat": player P's unit put in seat `seat` of the
+		nearest vehicle whose tag's name has `name` in it (the player models'
+		seated poses) */
+		else if (!strncmp(commands[index].command, "@enter ", 7))
+		{
+			long player_absolute_index = NONE;
+			char name[64];
+			int seat = 0;
+			struct data_iterator players;
+			struct player_datum *player;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 7, "%ld %63s %d", &player_absolute_index, name, &seat) == 3)
+			{
+				data_iterator_new(&players, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&players)) != NULL)
+				{
+					struct object_datum *unit;
+					struct object_iterator iterator;
+					struct object_datum *object;
+					long best = NONE;
+					float best_distance = 1e30f;
+
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(players.datum_index) != player_absolute_index ||
+						player->unit_index == NONE || !(unit = object_try_and_get(player->unit_index)))
+					{
+						continue;
+					}
+					object_iterator_new(&iterator, _object_mask_vehicle, 0);
+					while ((object = object_iterator_next(&iterator)) != NULL)
+					{
+						float dx = object->object.position.x - unit->object.position.x;
+						float dy = object->object.position.y - unit->object.position.y;
+						float dz = object->object.position.z - unit->object.position.z;
+						float distance = dx * dx + dy * dy + dz * dz;
+
+						if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
+						{
+							best = iterator.index;
+							best_distance = distance;
+						}
+					}
+					/* (on foot, into a seat its vehicle has) */
+					{
+						struct object_datum *vehicle = best != NONE ? object_try_and_get(best) : NULL;
+						struct unit_definition const *definition = vehicle ?
+							(struct unit_definition const *)tag_get('vehi', vehicle->definition_index) : NULL;
+						boolean entered = definition && unit->object.parent_object_index == NONE &&
+							seat >= 0 && seat < definition->unit.seats.count &&
+							unit_enter_seat(player->unit_index, best, (short)seat);
+
+						platform_log("enter: player %ld into %lx seat %d of %ld: %s", player_absolute_index, (unsigned long)best, seat,
+							definition ? (long)definition->unit.seats.count : 0L, entered ? "in" : "not in");
 					}
 				}
 			}

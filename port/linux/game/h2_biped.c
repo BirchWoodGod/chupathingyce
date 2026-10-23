@@ -1943,6 +1943,9 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 			}
 			if (bounding > 0.1f && bounding < 4.0f)
 				writef(o + offsetof(struct biped_definition, object.bounding_radius), bounding);
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 bipeds: %s: collision %.3f/%.3f radius %.3f, camera %.3f/%.3f, bounding %.3f", biped->name,
+					standing, crouching, radius, camera_standing, camera_crouching, bounding);
 		}
 	}
 	/* (its pelvis and head among its nodes) */

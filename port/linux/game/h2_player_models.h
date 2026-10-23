@@ -96,13 +96,33 @@ boolean h2_player_models_remote_identity(
 
 /* (players.c through player_models_unit) the unit a player spawns as, on
 the machine that decides (a local game's, a network game's host - whose
-units the clients are sent as they are): a local player's look's model; a
+units the clients are sent as they are): a local player's look's model,
+else its chosen species (h2_player_models_local_species); a
 remote player's as its identity named it (h2_player_models_remote_identity);
 a bot's by its place (HALO_H2_SPECIES: "spartan", "elite", "mixed" - bots
 alternate - the default); else unit_definition_index */
 long h2_player_models_unit(
 	long player_index,
 	long unit_definition_index);
+
+/* a local player's species (H2_PLAYER_MODEL_SPARTAN or _ELITE): the unit
+it plays now, else the one it spawns as next (its look, else the settings
+panel's "Halo 2 species", HALO_H2_PLAYER_SPECIES); NONE on a level that is
+not Halo 2's. For the HUD (Elite violet, Spartan blue) and the first-person
+arms (the weapons' branch) */
+short h2_player_models_local_species(
+	short local_player_index);
+
+/* (the settings panel's "Halo 2 species" row: shown) a Halo 2 level is
+loaded */
+int h2_player_models_species_offered(
+	void);
+
+/* a local player's HUD colour by its species (0..1 RGB): FALSE (colour
+untouched) on a level that is not Halo 2's */
+boolean h2_player_models_hud_colour(
+	short local_player_index,
+	float colour[3]);
 
 /* (the top of a frame, through player_models_update) each local player's
 unit given its look's permutations */
@@ -111,7 +131,8 @@ void h2_player_models_update(
 
 /* (the console's "models h2 ...", player_models_command) "list": the
 models, their identities, regions and permutations; "look <local player>
-<spartan|elite> [region=permutation...]": a local player's look. TRUE if
+<spartan|elite> [region=permutation...]": a local player's look; "species
+<spartan|elite>": the chosen species, as the settings panel sets it. TRUE if
 understood */
 boolean h2_player_models_command(
 	char const *arguments);
