@@ -302,6 +302,11 @@ struct props_prop
 	set: every machine decides it alike, from the vehicles near) */
 	short passable_ticks;
 	short passable_age;
+	/* settled as the map began (each is woken once to come to rest where
+	the level put it: Halo 2's Havok settles its crates as a map loads -
+	the owner's MCC frames show pallets flat and tires lying where the
+	scenario has them tilted or a little above the ground) */
+	boolean settled;
 };
 
 /* one prop's place on the wire (36 bytes) */
@@ -350,6 +355,8 @@ static struct
 	unsigned long ticks;
 	unsigned long sequence;
 	short refresh_cursor;
+	/* the props still to settle as the map began */
+	short unsettled;
 } props;
 
 static struct
@@ -996,6 +1003,7 @@ static void props_release_all(
 	memset(props.props, 0, sizeof(props.props));
 	props.count = 0;
 	props.found = FALSE;
+	props.unsettled = 0;
 }
 
 /* the level's loose crates, as it placed them (each asleep) */
@@ -1052,6 +1060,9 @@ static void props_find(
 		if (!props_shape(prop, object))
 			continue;
 		props.slot_by_object[absolute_index] = (unsigned char)(props.count + 1);
+		prop->settled = getenv("HALO_H2_PHYSICS_NO_SETTLE") != NULL;
+		if (!prop->settled)
+			props.unsettled++;
 		if (props_log_level() >= 2)
 		{
 			platform_log("h2 physics: prop %d %08lx %s at %.2f %.2f %.2f: %d particles, radius %.2f, mass %.0f",
@@ -1124,6 +1135,39 @@ static boolean props_wake(
 	if (awake >= props_active_cap() && oldest != NONE)
 		props_sleep(&props.props[oldest], "made room");
 	props_object_axes(&object->object.forward, &object->object.up, axes);
+	/* (placed partly in solid structure - two of Zanzibar's fusion coils
+	sink into the floor -: lifted out a little at a time, else left as it
+	is: a particle that starts in solid structure meets nothing and falls
+	through the world) */
+	{
+		real_point3d origin = object->object.position;
+		short lift;
+
+		for (lift = 0; lift <= 10; lift++)
+		{
+			boolean solid = FALSE;
+
+			for (index = 0; index < prop->particle_count && !solid; index++)
+			{
+				real_point3d p;
+
+				props_local_to_world(&origin, axes, object->object.scale, &prop->local[index], &p);
+				solid = collision_test_point(FLAG(_collision_test_structure_bit), &p, NONE);
+			}
+			if (!solid)
+				break;
+			origin.z += 0.05f;
+		}
+		if (lift > 10)
+		{
+			if (props_log_level())
+				platform_log("h2 physics: %s %08lx not woken (%s): it stands in solid structure", props.kinds[prop->kind].name,
+					(unsigned long)prop->object_index, why);
+			return FALSE;
+		}
+		if (lift > 0)
+			object_set_position(prop->object_index, &origin, NULL, NULL);
+	}
 	props_local_to_world(&object->object.position, axes, object->object.scale, &prop->local_middle, &middle);
 	for (index = 0; index < prop->particle_count; index++)
 	{
@@ -1798,7 +1842,7 @@ static void props_step(
 
 		if (most >= 0.f)
 			props_middle(prop, &middle, NULL);
-		if (most < 0.f || props_distance(&middle, &prop->placed) > PROPS_LOST_DISTANCE)
+		if (most < 0.f || props_distance(&middle, &prop->placed) > PROPS_LOST_DISTANCE || middle.z < prop->placed.z - 30.f)
 		{
 			props_stats.lost++;
 			platform_log("h2 physics: %s %08lx lost: put back where it was placed", kind->name,
@@ -1859,6 +1903,26 @@ void ragdolls_props_tick(
 	/* (a client follows its host) */
 	if (!props_authority())
 		return;
+	/* (as the map began: the props not settled yet woken, as many as there
+	is room for among the awake, each to come to rest) */
+	if (props.unsettled > 0)
+	{
+		short awake_now = 0;
+
+		for (index = 0; index < props.count; index++)
+			awake_now += props.props[index].state == _prop_awake;
+		for (index = 0; index < props.count && awake_now < props_active_cap() && props.unsettled > 0; index++)
+		{
+			struct props_prop *prop = &props.props[index];
+
+			if (prop->settled || prop->state != _prop_asleep)
+				continue;
+			prop->settled = TRUE;
+			props.unsettled--;
+			if (props_wake(prop, "settling as the map begins"))
+				awake_now++;
+		}
+	}
 	props_unit_contacts();
 	for (index = 0; index < props.count; index++)
 	{
