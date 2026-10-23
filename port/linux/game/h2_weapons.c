@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 52,
+	H2_WEAPONS_BUILDER_VERSION = 54,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -746,6 +746,107 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 	return shaders[pink];
 }
 
+/* a weapon's counter's digits (Halo 2's illum_detail shaders 'tens' and
+'ones': its numbers bitmap's ten images, the one shown picked by the
+weapon's rounds - its shader's animated bitmap index, input
+primary_ammunition_tens/ones - glowing its colour, the first pixel constant):
+twenty added shaders, the tens' 0..9 then the ones' 0..9, consecutive (their
+tags too: models.c draws a part of the first with the one its weapon's
+rounds pick, h2_weapon_counter.c); the first's index, place 0 the tens' and
+1 the ones', NONE if they cannot be made */
+H2_ALIGN static short h2w_digit_shader(struct build *build, long shader_tag, int place)
+{
+	static long made_for = NONE;
+	static short first = NONE;
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, constant_count, numbers = NONE, count, d, k;
+	unsigned long definitions, bitmaps, constants, images, colour = 0x8EE0F4UL;
+	int p;
+
+	if (made_for == (long)(unsigned long)build)
+		return first == NONE ? NONE : (short)(first + 10 * place);
+	made_for = (long)(unsigned long)build;
+	first = NONE;
+	if (getenv("HALO_H2_NO_WEAPON_COUNTERS") || build->shader_count + 20 > MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 1)
+	{
+		return NONE;
+	}
+	numbers = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps));
+	if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+		colour = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+	if (numbers == NONE || !h2_cache_tag_get(cache, numbers, &t) ||
+		!h2_cache_block(cache, t.address + 0x44, IMAGE_SIZE(build), &count, &images) || count < 10)
+	{
+		return NONE;
+	}
+	for (p = 0; p < 2; p++)
+	{
+		for (d = 0; d < 10; d++)
+		{
+			unsigned char const *header = h2_cache_at(cache, images + IMAGE_SIZE(build) * d, IMAGE_SIZE(build));
+			unsigned long w = header ? read16(header + 4) : 0, h = header ? read16(header + 6) : 0, got = 0, n;
+			unsigned short format = header ? read16(header + 0xC) : 0;
+			unsigned char *raw = header && w && h && w <= 256 && h <= 256 ?
+				h2_cache_texture_read(cache, read32(header + IMAGE_REFERENCE(build)), read32(header + IMAGE_BYTES(build)), &got) : NULL;
+			unsigned char *argb, *swizzled;
+			char path[64];
+			struct shader *sh;
+			long b;
+
+			n = w * h;
+			argb = raw ? malloc(n * 4) : NULL;
+			swizzled = raw ? malloc(n * 4) : NULL;
+			if (!argb || !swizzled)
+			{
+				free(raw);
+				free(argb);
+				free(swizzled);
+				return NONE;
+			}
+			if (format == 14 && got >= n / 2)
+				dxt1_decode(raw, w, h, argb);
+			else if ((format == 10 || format == 11) && got >= n * 4)
+				memcpy(argb, raw, n * 4);
+			else
+				memset(argb, 0, n * 4);
+			free(raw);
+			/* (its brightness the glow's, times the colour) */
+			for (k = 0; k < (long)n; k++)
+			{
+				unsigned char *q = argb + 4 * k;
+				unsigned long light = (q[0] + 2UL * q[1] + q[2]) / 4;
+
+				q[0] = (unsigned char)((colour & 0xFF) * light / 255);
+				q[1] = (unsigned char)(((colour >> 8) & 0xFF) * light / 255);
+				q[2] = (unsigned char)(((colour >> 16) & 0xFF) * light / 255);
+				q[3] = 255;
+			}
+			swizzle_into(swizzled, argb, w, h, 4);
+			free(argb);
+			snprintf(path, sizeof(path), "h2\\bitmaps\\digits %s %ld", p ? "ones" : "tens", d);
+			b = bitmap_made(build, path, (unsigned short)w, (unsigned short)h, 11, 0, 0, swizzled, n * 4);
+			if (b == NONE)
+				return NONE;
+			sh = &build->shaders[build->shader_count];
+			memset(sh, 0, sizeof(*sh));
+			sh->h2_tag = NONE;
+			sh->bitmap = b;
+			sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+			sh->group = 'schi';
+			sh->blend = 3;          /* added */
+			sh->rendered = TRUE;
+			snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\digits %s %ld", p ? "ones" : "tens", d);
+			if (first == NONE)
+				first = (short)build->shader_count;
+			build->shader_count++;
+		}
+	}
+	return (short)(first + 10 * place);
+}
+
 /* a Halo 2 plasma shader's glow made from its mask (the shader's first
 bitmap named "mask": its brightness the glow's, times the colour - kind 0
 light blue, 1 the needler's pink): a 32-bit bitmap and an added
@@ -1265,6 +1366,20 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			shader = h2_cache_reference(cache, materials + 0x20 * i);
 		name = shader != NONE ? tag_short_name(h2_cache_tag_name(cache, shader)) : "";
 		shaders[i] = skip && strstr(skip, name) && name[0] ? NONE : shader_for(build, shader);
+		/* (a counter's digits: the weapon's rounds' - h2w_digit_shader) */
+		if (shader != NONE && (!strcmp(name, "tens") || !strcmp(name, "ones")))
+		{
+			struct h2_cache_tag shader_tag;
+			long template_tag = h2_cache_tag_get(cache, shader, &shader_tag) ? h2_cache_reference(cache, shader_tag.address) : NONE;
+
+			if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "illum_detail"))
+			{
+				short digit = h2w_digit_shader(build, shader, !strcmp(name, "ones"));
+
+				if (digit != NONE)
+					shaders[i] = digit;
+			}
+		}
 		/* (Halo 2's meters - a weapon's charge or heat gauge, drawn by its
 		value - are not this engine's shaders: not drawn) */
 		if (shader != NONE)

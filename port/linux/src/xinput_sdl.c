@@ -332,6 +332,14 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 		pad->wButtons |= XINPUT_GAMEPAD_START;
 	if (k[SDL_SCANCODE_F1]) pad->wButtons |= XINPUT_GAMEPAD_BACK;
 	if (k[SDL_SCANCODE_LCTRL] || k[SDL_SCANCODE_C]) pad->wButtons |= XINPUT_GAMEPAD_LEFT_THUMB;
+	/* (Halo 2's PC boost: Left Shift while driving a Ghost - the crouch a
+	driver's boost is, port/linux/game/h2_vehicle_boost.c) */
+	{
+		extern int h2_vehicle_boost_local_driving(void);
+
+		if (k[SDL_SCANCODE_LSHIFT] && h2_vehicle_boost_local_driving())
+			pad->wButtons |= XINPUT_GAMEPAD_LEFT_THUMB;
+	}
 	if (k[SDL_SCANCODE_Z] || (mouse && m[SDL_BUTTON_MIDDLE])) pad->wButtons |= XINPUT_GAMEPAD_RIGHT_THUMB;
 
 	pad->bAnalogButtons[XINPUT_GAMEPAD_A] |= analog((k[SDL_SCANCODE_SPACE] && !space_in_menus) || k[SDL_SCANCODE_RETURN] ||

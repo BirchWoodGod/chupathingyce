@@ -609,7 +609,17 @@ static void render_model_parts(
 							&model->shaders,
 							part->shader_index,
 							struct model_shader_reference);
+#ifdef HALO_LINUX
+						/* port: a Halo 2 weapon's counter's digit, its rounds'
+						(port/linux/game/h2_weapon_counter.c) */
+						{
+							extern long h2_weapon_counter_shader(long object_index, long shader);
+
+							shader = shader_definition_get(h2_weapon_counter_shader(object_index, shader_reference->shader.index));
+						}
+#else
 						shader = shader_definition_get(shader_reference->shader.index);
+#endif
 
 #ifdef HALO_LINUX
 						if (pass == _render_model_pass_solid && shader_type_is_valid_for_model(shader->base.type) &&

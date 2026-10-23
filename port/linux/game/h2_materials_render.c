@@ -34,6 +34,7 @@ the specular pass a fifth full-screen-ish pass of 7 stages, 4 reads.
 #include "cseries.h"
 #include "h2_materials.h"
 #include "rasterizer/xbox/rasterizer_xbox_pixel_shader.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -83,6 +84,15 @@ enum
 /* Halo 2's $lightmap_specular_brightness (an extern of its passes, not in
 any tag the H2EK has): chosen against MCC's Zanzibar (HALO_H2_SPECULAR) */
 #define H2_SPECULAR_BRIGHTNESS 0.12f
+
+/* the models' specular: Halo 2's dynamic pass is 4 times the light's
+specular colour, but the objects' light here is already doubled (the
+lighting's, h2_lighting.c) and Halo 2's mask is the base's alpha times the
+detail's; and their environment maps' gain (HALO_H2_MODEL_SPECULAR,
+HALO_H2_MODEL_ENV; chosen against the owner's MCC frames: dark rusted
+gates, olive arms with mild highlights) */
+#define H2_MODEL_SPECULAR_BRIGHTNESS 1.0f
+#define H2_MODEL_ENVIRONMENT_GAIN 1.0f
 
 /* ---------- private code */
 
@@ -272,4 +282,264 @@ void h2_material_specular_program(
 	ps->final_combiner_inputs_abcd = INPUTS(IN_R0, IN_C0, IN_ZERO, IN_ZERO);
 	ps->final_combiner_inputs_efg = INPUTS(IN_ZERO, IN_ZERO, IN_R1 | IN_ALPHA, IN_ZERO);
 	ps->final_combiner_constant_0 = grey_pixel32(brightness);
+}
+
+/* ---------- models: the per-pixel pass */
+
+void (*h2_materials_custom_program)(const char *vertex_source, const char *fragment_source,
+	const float *uniforms, int vec4_count) = NULL;
+
+/* the pass's vertex program: compressed model vertices (their position,
+normal, binormal, tangent, texture coordinate, two nodes and a weight)
+skinned by the node matrices the model's own vertex programs read (c[60 +
+3 node], the node index scale c[7].w), placed as they place it (c[0-3], the
+screen's c[58], c[59], the viewport undone as nv2a_vsh.c does); out: the
+base map's coordinates, and the lights' and eye's directions in the
+surface's tangent space (x the tangent, y the binormal, z the normal - the
+environment lightmap program's) */
+static char const model_pass_vertex_source[] =
+	"#version 450 core\n"
+	"uniform vec4 c[192];\n"
+	"uniform vec4 viewport_scale;\n"
+	"uniform vec4 viewport_offset;\n"
+	"uniform float screen_offset;\n"
+	"uniform vec4 h2u[10];\n"
+	"out vec4 xT0;\n"
+	"out vec3 xL0;\n"
+	"out vec3 xL1;\n"
+	"out vec3 xE;\n"
+	"invariant gl_Position;\n"
+	"layout(location = 0) in vec4 v0_in;\n"
+	"layout(location = 1) in uint v1_packed;\n"
+	"layout(location = 2) in uint v2_packed;\n"
+	"layout(location = 3) in uint v3_packed;\n"
+	"layout(location = 4) in vec4 v4_in;\n"
+	"layout(location = 5) in vec4 v5_in;\n"
+	"layout(location = 6) in vec4 v6_in;\n"
+	"vec3 unpack_normpacked3(uint p)\n"
+	"{\n"
+	"	int x = int(p << 21) >> 21;\n"
+	"	int y = int(p << 10) >> 21;\n"
+	"	int z = int(p) >> 22;\n"
+	"	return vec3(float(x) / 1023.0, float(y) / 1023.0, float(z) / 511.0);\n"
+	"}\n"
+	"void main()\n"
+	"{\n"
+	"	int i0 = int(floor(v5_in.x * c[7].w + 0.001));\n"
+	"	int i1 = int(floor(v5_in.y * c[7].w + 0.001));\n"
+	"	float w0 = v6_in.x, w1 = v6_in.w - v6_in.x;\n"
+	"	vec4 r4 = w0 * c[clamp(i0 + 60, 0, 191)] + w1 * c[clamp(i1 + 60, 0, 191)];\n"
+	"	vec4 r5 = w0 * c[clamp(i0 + 61, 0, 191)] + w1 * c[clamp(i1 + 61, 0, 191)];\n"
+	"	vec4 r6 = w0 * c[clamp(i0 + 62, 0, 191)] + w1 * c[clamp(i1 + 62, 0, 191)];\n"
+	"	vec3 p = vec3(dot(v0_in.xyz, r4.xyz) + r4.w, dot(v0_in.xyz, r5.xyz) + r5.w, dot(v0_in.xyz, r6.xyz) + r6.w);\n"
+	"	vec3 n = unpack_normpacked3(v1_packed), b = unpack_normpacked3(v2_packed), t = unpack_normpacked3(v3_packed);\n"
+	"	vec3 N = normalize(vec3(dot(n, r4.xyz), dot(n, r5.xyz), dot(n, r6.xyz)));\n"
+	"	vec3 B = normalize(vec3(dot(b, r4.xyz), dot(b, r5.xyz), dot(b, r6.xyz)));\n"
+	"	vec3 T = normalize(vec3(dot(t, r4.xyz), dot(t, r5.xyz), dot(t, r6.xyz)));\n"
+	"	vec3 l0 = -h2u[0].xyz, l1 = -h2u[2].xyz, e = h2u[5].xyz - p;\n"
+	"	xL0 = vec3(dot(l0, T), dot(l0, B), dot(l0, N));\n"
+	"	xL1 = vec3(dot(l1, T), dot(l1, B), dot(l1, N));\n"
+	"	xE = vec3(dot(e, T), dot(e, B), dot(e, N));\n"
+	/* (the base map's coordinates as the model's own pass makes them: its
+	texture transform, registers 13 and 14 - 12 is the detail map's scale) */
+	"	vec4 uv = vec4(v4_in.xy, 0.0, 1.0);\n"
+	"	xT0 = vec4(dot(uv, c[13]), dot(uv, c[14]), 0.0, 1.0);\n"
+	"	vec4 o = vec4(dot(p, c[0].xyz) + c[0].w, dot(p, c[1].xyz) + c[1].w, dot(p, c[2].xyz) + c[2].w, dot(p, c[3].xyz) + c[3].w);\n"
+	"	float rw = 1.0 / o.w;\n"
+	"	o.xyz = o.xyz * c[58].xyz * rw + c[59].xyz;\n"
+	"	vec3 scale = vec3(viewport_scale.x != 0.0 ? viewport_scale.x : 1.0,\n"
+	"		viewport_scale.y != 0.0 ? viewport_scale.y : 1.0,\n"
+	"		viewport_scale.z != 0.0 ? viewport_scale.z : 1.0);\n"
+	"	vec3 ndc = (vec3(o.xy + vec2(0.5 + screen_offset, 0.5), o.z) - viewport_offset.xyz) / scale;\n"
+	"	gl_Position = vec4(ndc * o.w, o.w);\n"
+	"}\n";
+
+/* its pixel program: the bump map's normal (tex1) lit as Halo 2's dynamic
+lightmap lights a surface, over the model's own per-vertex light
+(_h2_model_pass_relief: their ratio - the ambient light lit by the bump
+map's z as Halo 2's is, a floor of a part of the light under both - half of
+it: the blend is the 2x
+modulate, DESTCOLOR SRCCOLOR); the main light's specular (Halo 2's
+2(N.L)(N.E) - L.E to its power, its colour from the specular towards the
+glancing as N.E falls - linearly, Halo 2's dynamic lightmap pass's), 4 times
+(its two doublings: "to emulate stupid bug that the artists like"), masked
+by the base map's alpha (tex0)
+(_h2_model_pass_specular, added) */
+static char const model_pass_fragment_source[] =
+	"#version 450 core\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 h2u[10];\n"
+	"in vec4 xT0;\n"
+	"in vec3 xL0;\n"
+	"in vec3 xL1;\n"
+	"in vec3 xE;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"void main()\n"
+	"{\n"
+	"	vec3 n = normalize(texture(tex1, xT0.xy * h2u[8].xy * texture_scale[1].xy).rgb * 2.0 - 1.0);\n"
+	"	vec3 l0 = normalize(xL0), l1 = normalize(xL1);\n"
+	"	if (h2u[8].z < 0.5)\n"
+	"	{\n"
+	"		vec3 bumped = h2u[4].rgb * max(n.z, 0.0) + h2u[1].rgb * max(dot(n, l0), 0.0) + h2u[3].rgb * max(dot(n, l1), 0.0);\n"
+	"		vec3 flat_ = h2u[4].rgb + h2u[1].rgb * max(l0.z, 0.0) + h2u[3].rgb * max(l1.z, 0.0);\n"
+	"		vec3 floor_ = vec3(h2u[9].x * dot(h2u[4].rgb + h2u[1].rgb + h2u[3].rgb, vec3(0.299, 0.587, 0.114)) + 0.01);\n"
+	"		vec3 relief = clamp(mix(vec3(1.0), (bumped + floor_) / (flat_ + floor_), h2u[9].y), h2u[9].z, h2u[9].w);\n"
+	"		fragment_color = h2u[8].w > 1.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).rgb, 1.0) :\n"
+	"			h2u[8].w > 0.5 ? vec4(n * 0.5 + 0.5, 1.0) : vec4(relief * 0.5, 1.0);\n"
+	"	}\n"
+	"	else\n"
+	"	{\n"
+	"		vec3 e = normalize(xE);\n"
+	"		float r = max(2.0 * dot(n, l0) * dot(n, e) - dot(l0, e), 0.0);\n"
+	"		float r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;\n"
+	"		float s = h2u[7].a < 1.5 ? r8 : h2u[7].a < 2.5 ? r4 : clamp(4.0 * r8 - 3.0, 0.0, 1.0);\n"
+	"		s *= step(0.0, dot(n, l0));\n"
+	"		float facing = max(dot(n, e), 0.0);\n"
+	"		vec3 tint = facing * h2u[6].rgb + (1.0 - facing) * h2u[7].rgb;\n"
+	"		float mask = texture(tex0, xT0.xy * texture_scale[0].xy).a;\n"
+	"		fragment_color = vec4(h2u[1].rgb * tint * (s * mask * h2u[6].a), 1.0);\n"
+	"	}\n"
+	"}\n";
+
+struct h2_model_material_extension const *h2_material_model_extension_get(
+	void const *shader_model)
+{
+	struct h2_model_material_extension const *extension;
+	unsigned long magic;
+
+	if (!shader_model)
+		return NULL;
+	extension = (struct h2_model_material_extension const *)
+		((unsigned char const *)shader_model + H2_MODEL_MATERIAL_EXTENSION_OFFSET);
+	memcpy(&magic, &extension->magic, sizeof(magic));
+	return magic == H2_MODEL_MATERIAL_MAGIC ? extension : NULL;
+}
+
+boolean h2_material_model_pass_wanted(
+	struct h2_model_material_extension const *extension,
+	boolean compressed_vertices)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen;
+	static int disabled = -1;
+
+	/* (HALO_H2_NO_MODEL_PASS=1: none - live, @set in tests) */
+	if (disabled < 0 || settings_seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_H2_NO_MODEL_PASS");
+
+		settings_seen = halo_settings_generation;
+		disabled = setting && *setting && strcmp(setting, "0");
+	}
+	return extension && !disabled && h2_materials_custom_program && extension->bump_map != 0xFFFFFFFFUL &&
+		compressed_vertices && h2_materials_tier() == _h2_materials_full;
+}
+
+void h2_material_model_pass_program(
+	struct h2_model_material_extension const *extension,
+	float const (*light_directions)[3],
+	float const (*light_colors)[3],
+	short light_count,
+	float const *ambient_color,
+	float const *camera_position,
+	int mode,
+	float (*uniforms)[4])
+{
+	static float brightness = -1.0f;
+	int k, c;
+
+	if (!h2_materials_custom_program)
+		return;
+	if (!uniforms)
+	{
+		h2_materials_custom_program(NULL, NULL, NULL, 0);
+		return;
+	}
+	{
+		extern volatile unsigned long halo_settings_generation;
+		static unsigned long settings_seen;
+
+		if (brightness < 0.0f || settings_seen != halo_settings_generation)
+		{
+			char const *setting = getenv("HALO_H2_MODEL_SPECULAR");
+
+			settings_seen = halo_settings_generation;
+			brightness = setting ? (float)atof(setting) : H2_MODEL_SPECULAR_BRIGHTNESS;
+		}
+	}
+	memset(uniforms, 0, sizeof(float) * 4 * H2_MODEL_PASS_UNIFORMS);
+	for (k = 0; k < 2; k++)
+	{
+		for (c = 0; c < 3; c++)
+		{
+			uniforms[2 * k][c] = k < light_count ? light_directions[k][c] : 0.0f;
+			uniforms[2 * k + 1][c] = k < light_count ? light_colors[k][c] : 0.0f;
+		}
+	}
+	for (c = 0; c < 3; c++)
+	{
+		uniforms[4][c] = ambient_color[c];
+		uniforms[5][c] = camera_position[c];
+		uniforms[6][c] = ((extension->specular_color >> (16 - 8 * c)) & 255) / 255.0f;
+		uniforms[7][c] = ((extension->specular_glancing_color >> (16 - 8 * c)) & 255) / 255.0f;
+	}
+	uniforms[6][3] = brightness;
+	uniforms[7][3] = (float)(extension->lightmap_type == _h2_lightmap_type_none ? _h2_lightmap_type_default : extension->lightmap_type);
+	memcpy(&uniforms[8][0], &extension->bump_scale[0], sizeof(float));
+	memcpy(&uniforms[8][1], &extension->bump_scale[1], sizeof(float));
+	uniforms[8][2] = (float)mode;
+	/* (tests: HALO_H2_MODEL_DEBUG=1 draws the bump map's normal; the relief's
+	floor, a part of the light: HALO_H2_MODEL_RELIEF_FLOOR) */
+	{
+		static float debug = -1.0f, relief_floor = -1.0f;
+
+		if (debug < 0.0f)
+		{
+			debug = getenv("HALO_H2_MODEL_DEBUG") ? (atoi(getenv("HALO_H2_MODEL_DEBUG")) == 2 ? 2.0f : 1.0f) : 0.0f;
+			relief_floor = getenv("HALO_H2_MODEL_RELIEF_FLOOR") ? (float)atof(getenv("HALO_H2_MODEL_RELIEF_FLOOR")) : 0.08f;
+		}
+		uniforms[8][3] = debug;
+		uniforms[9][0] = relief_floor;
+		/* (the relief's strength and its bounds - its brightening most: a
+		bump's side turned to a grazing light would double, crinkled tinfoil
+		on the gate's bars; HALO_H2_MODEL_RELIEF="strength low high") */
+		{
+			static float relief[3] = { -1.0f, 0.0f, 0.0f };
+
+			if (relief[0] < 0.0f)
+			{
+				char const *setting = getenv("HALO_H2_MODEL_RELIEF");
+
+				relief[0] = 0.6f, relief[1] = 0.55f, relief[2] = 1.2f;
+				if (setting)
+					sscanf(setting, "%f %f %f", &relief[0], &relief[1], &relief[2]);
+			}
+			uniforms[9][1] = relief[0];
+			uniforms[9][2] = relief[1];
+			uniforms[9][3] = relief[2];
+		}
+	}
+	h2_materials_custom_program(model_pass_vertex_source, model_pass_fragment_source, &uniforms[0][0],
+		H2_MODEL_PASS_UNIFORMS);
+}
+
+float h2_material_model_environment_gain(
+	struct h2_model_material_extension const *extension)
+{
+	extern volatile unsigned long halo_settings_generation;
+	static unsigned long settings_seen;
+	static float gain = -1.0f;
+
+	if (!extension || h2_materials_tier() != _h2_materials_full)
+		return 1.0f;
+	if (gain < 0.0f || settings_seen != halo_settings_generation)
+	{
+		char const *setting = getenv("HALO_H2_MODEL_ENV");
+
+		settings_seen = halo_settings_generation;
+		gain = setting ? (float)atof(setting) : H2_MODEL_ENVIRONMENT_GAIN;
+	}
+	return gain;
 }

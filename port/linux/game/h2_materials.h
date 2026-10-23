@@ -47,7 +47,12 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 1,
+	H2_MATERIALS_BUILDER_VERSION = 5,
+	/* a model shader's (shader_model) extension: in its reserved bytes after
+	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
+	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
+	H2_MODEL_MATERIAL_EXTENSION_OFFSET = 0x50,
+	H2_MODEL_MATERIAL_EXTENSION_SIZE = 0x1C,
 };
 
 /* the extension's flags */
@@ -95,6 +100,24 @@ struct h2_material_extension
 
 typedef char h2_material_extension_size_assert[sizeof(struct h2_material_extension) == H2_MATERIAL_EXTENSION_SIZE ? 1 : -1];
 
+/* a model shader's: its bump map (a bitmap tag's datum index) and its
+scales, its specular colours - for the per-pixel pass (the desktop's full
+tier: h2_materials_render.c, rasterizer_xbox_models.c) */
+struct h2_model_material_extension
+{
+	unsigned long magic;            /* H2_MODEL_MATERIAL_MAGIC */
+	unsigned long bump_map;         /* datum index, 0xFFFFFFFF none */
+	float bump_scale[2];
+	unsigned long specular_color;   /* X8R8G8B8 */
+	unsigned long specular_glancing_color;
+	unsigned char lightmap_type;    /* _h2_lightmap_type_* */
+	unsigned char flags;
+	unsigned short pad;
+};
+
+typedef char h2_model_material_extension_size_assert[
+	sizeof(struct h2_model_material_extension) == H2_MODEL_MATERIAL_EXTENSION_SIZE ? 1 : -1];
+
 /* a Halo 2 shader as read from its map (h2_material_read) */
 struct h2_material
 {
@@ -112,6 +135,7 @@ struct h2_material
 	/* (environment mapped templates) the cube, its tints and brightnesses,
 	looking along the surface (glancing) and into it */
 	long cube_tag;
+	long change_colour_tag;     /* (change colour templates) its mask map: red the primary colour's, green the secondary's; NONE */
 	boolean has_env;
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;
@@ -149,7 +173,70 @@ unsigned char *h2_material_alpha_mask(
 	unsigned short format,
 	unsigned long side);
 
+/* a model shader's extension written (shader its first byte), bump_map the
+bump bitmap's tag datum (0xFFFFFFFF none) */
+void h2_material_model_shader_write(
+	unsigned char *shader,
+	struct h2_material const *material,
+	unsigned long bump_map);
+
+/* a glow Halo 2 colours by the object's health: its colour whole (colour,
+3 floats) - TRUE if the shader is one; a bloom shell not drawn */
+boolean h2_material_glow_colour(
+	char const *shader_name,
+	float *colour);
+boolean h2_material_shell_hidden(
+	char const *shader_name);
+
 /* ---------- prototypes/H2_MATERIALS_RENDER.C */
+
+/* (the desktop's OpenGL device sets it: d3d8_gl.c) the next draws with
+these GLSL sources and uniform array h2u, NULL sources: the translated
+programs again */
+extern void (*h2_materials_custom_program)(
+	const char *vertex_source,
+	const char *fragment_source,
+	const float *uniforms,
+	int vec4_count);
+
+/* a shader_model's extension, NULL none (every Halo CE shader) */
+struct h2_model_material_extension const *h2_material_model_extension_get(
+	void const *shader_model);
+
+/* whether a model part with it gets the per-pixel pass (the full tier, the
+device able to, a bump map; compressed model vertices, the pass's own
+vertex program's) */
+boolean h2_material_model_pass_wanted(
+	struct h2_model_material_extension const *extension,
+	boolean compressed_vertices);
+
+enum
+{
+	H2_MODEL_PASS_UNIFORMS = 10,
+	_h2_model_pass_relief = 0,
+	_h2_model_pass_specular,
+};
+
+/* the gain on a model shader's environment map's brightness (1 for none
+or the cheap tier; HALO_H2_MODEL_ENV, 2: Halo 2's envmap pass doubles it) */
+float h2_material_model_environment_gain(
+	struct h2_model_material_extension const *extension);
+
+/* the pass's uniforms (H2_MODEL_PASS_UNIFORMS vec4s): the lights (distant
+ones: their directions, the way the light goes, and colours; up to two),
+the ambient colour, the camera's position, the material's specular; and
+the program set (h2_materials_custom_program) for that mode, NULL
+uniforms: back to the translated programs */
+void h2_material_model_pass_program(
+	struct h2_model_material_extension const *extension,
+	float const (*light_directions)[3],
+	float const (*light_colors)[3],
+	short light_count,
+	float const *ambient_color,
+	float const *camera_position,
+	int mode,
+	float (*uniforms)[4]);
+
 
 /* the tier chosen (HALO_H2_MATERIALS, graphics.h2_materials; it can change
 between frames) */

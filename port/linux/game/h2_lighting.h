@@ -39,7 +39,10 @@ in zanzibar.map, disassembled (D3DDisassemble):
   direction) - the materials' (h2engine/materials).
 Objects take their light from the lightmap below them, its incident
 direction the sun's side (this engine's lights_distant_lighting_at_point
-does the same with the lightmap vertex's incident vector).
+does the same with the lightmap vertex's incident vector - once it finds
+the surface: a converted level's collision leaves carry no render
+surfaces, h2_object_lighting.c finds it), and a sky light the same in sun
+and shade (Halo 2's lighting environments; h2_lighting_object_terms).
 
 How it is carried (this file, by tier: h2_lighting_tier):
 - classic: as the preview did (h2_level.c's x3, gamma 1.6, saturation
@@ -127,6 +130,21 @@ boolean h2_lighting_overbright(void);
 /* (object_lights.c) a lightmap colour sampled for an object's light, as
 the light it stands for */
 void h2_lighting_object_lightmap_color(float color[3]);
+
+/* (object_lights.c, a Halo 2 level in the h2 tier) an object's lights
+from the (doubled) lightmap light below it, its incident direction's
+accuracy (length) and the ground's colour: the ambient, the directed
+(sun's) and the bounced light's colours and the shadow it casts; FALSE
+elsewhere (this engine's own) */
+boolean h2_lighting_object_terms(float const light[3], float accuracy, float const diffuse[3],
+	float ambient[3], float direct[3], float bounce[3], float shadow[3]);
+
+/* (structures.c, a leaf with no surface references on a Halo 2 level in
+the h2 tier: h2_object_lighting.c) the lightmapped render surface under a
+point - its lightmap, material, surface and its s, t in it; FALSE if none */
+union real_point3d;
+boolean h2_lighting_surface_at_point(union real_point3d const *point, short *lightmap_index, short *material_index,
+	long *surface_index, float *s, float *t);
 
 /* (the GL renderer, d3d8_gl.c) the modulate-2x blend's alpha multiplied
 once (set around the overbright texture pass) */

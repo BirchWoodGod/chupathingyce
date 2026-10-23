@@ -64,6 +64,9 @@ struct h2_biped_host
 	long (*bitmap_for)(void *context, long h2_tag);
 	long (*bitmap_made)(void *context, char const *path, unsigned short width, unsigned short height,
 		unsigned short format, unsigned short mipmaps, unsigned char *pixels, unsigned long size);
+	/* (h2_materials.h) a Halo 2 bump map as this engine's (P8), within the
+	level's bump budget, or NONE */
+	long (*bump_for)(void *context, long h2_tag);
 	/* (optional) a made bitmap's full-size pixels (the same format) for the
 	PC tier's sidecar (h2_texture_sidecar.h): given to the level */
 	void (*sidecar_made)(void *context, long bitmap, unsigned short width, unsigned short height, unsigned char *pixels,

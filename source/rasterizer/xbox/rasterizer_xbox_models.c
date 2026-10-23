@@ -127,6 +127,7 @@ and render states, the shader choice and constant arithmetic, the constant
 uploads, the state before the draw, and the draw itself (models.c reports
 it with render_model's split), in the frames fine_profile.h picks */
 #include "fine_profile.h"
+#include "h2_materials.h"
 void platform_log(const char *format, ...);
 static int model_part_profile_on = -1;
 static unsigned long long model_part_profile_us[5];
@@ -1811,6 +1812,107 @@ void rasterizer_model_draw_environment_shader(
 	return;
 }
 
+/* (port) a Halo 2 material's per-pixel pass over a model part just drawn
+(port/linux/game/h2_materials.h; the desktop's full tier): the bump map lit
+by the model's lights as a 2x modulate of what was drawn, then the main
+light's specular added - the device's own GLSL program for both
+(h2_materials_custom_program). The states it sets are the part's next time
+(the pixel shader and the part's states marked to be set again) */
+static void rasterizer_model_h2_pass(
+	struct shader_model_definition const *shader_model,
+	short shader_permutation_index,
+	struct triangle_buffer const *triangle_buffer,
+	long dynamic_triangle_buffer_index,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer,
+	long dynamic_vertex_buffer_index)
+{
+	struct h2_model_material_extension const *extension = h2_material_model_extension_get(shader_model);
+	struct render_lighting const *lighting = &local_parameters->lighting;
+	static float uniforms[2][H2_MODEL_PASS_UNIFORMS][4];
+	float directions[2][3], colors[2][3], ambient[3], camera[3];
+	short light_count = lighting->distant_light_count > 2 ? 2 : lighting->distant_light_count;
+	short light_index;
+	int pass;
+
+	for (light_index = 0; light_index < light_count; light_index++)
+	{
+		directions[light_index][0] = lighting->distant_lights[light_index].direction.i;
+		directions[light_index][1] = lighting->distant_lights[light_index].direction.j;
+		directions[light_index][2] = lighting->distant_lights[light_index].direction.k;
+		colors[light_index][0] = lighting->distant_lights[light_index].color.red;
+		colors[light_index][1] = lighting->distant_lights[light_index].color.green;
+		colors[light_index][2] = lighting->distant_lights[light_index].color.blue;
+	}
+	ambient[0] = lighting->ambient_color.red;
+	ambient[1] = lighting->ambient_color.green;
+	ambient[2] = lighting->ambient_color.blue;
+	camera[0] = global_window_parameters.camera.position.x;
+	camera[1] = global_window_parameters.camera.position.y;
+	camera[2] = global_window_parameters.camera.position.z;
+
+	rasterizer_set_texture(0, 0, 1, shader_model->model.base_map.index, shader_permutation_index);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+	rasterizer_set_texture(1, 0, 3, (long)extension->bump_map, shader_permutation_index);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 1, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+	/* (the texture stages read: 2D maps on 0 and 1 - the program is the
+	pass's own) */
+	csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+	pixel_shader.texture_modes = PS_TEXTUREMODES(PS_TEXTUREMODES_PROJECT2D, PS_TEXTUREMODES_PROJECT2D,
+		PS_TEXTUREMODES_NONE, PS_TEXTUREMODES_NONE);
+	pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
+	rasterizer_set_pixel_shader(&pixel_shader);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHATESTENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, TRUE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_BLENDOP, D3DBLENDOP_ADD);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 1);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+	for (pass = _h2_model_pass_relief; pass <= _h2_model_pass_specular; pass++)
+	{
+		if (pass == _h2_model_pass_specular && !(extension->specular_color & 0xFFFFFF))
+			break;
+		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND,
+			pass == _h2_model_pass_relief ? D3DBLEND_DESTCOLOR : D3DBLEND_ONE);
+		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND,
+			pass == _h2_model_pass_relief ? D3DBLEND_SRCCOLOR : D3DBLEND_ONE);
+		/* (HALO_H2_MODEL_DEBUG: the bump normals drawn as they are) */
+		if (pass == _h2_model_pass_relief && getenv("HALO_H2_MODEL_DEBUG"))
+		{
+			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_ONE);
+			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);
+		}
+		h2_material_model_pass_program(extension, (float const (*)[3])directions, (float const (*)[3])colors,
+			light_count, ambient, camera, pass, uniforms[pass]);
+		rasterizer_draw(
+			triangle_buffer,
+			dynamic_triangle_buffer_index,
+			0,
+			triangle_count,
+			vertex_buffer,
+			dynamic_vertex_buffer_index);
+	}
+	h2_material_model_pass_program(extension, NULL, NULL, 0, NULL, NULL, 0, NULL);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, TRUE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 0);
+	local_pixel_shader_dirty_flag = TRUE;
+#ifdef HALO_LINUX
+	local_part_state_valid = FALSE;
+	local_static_states_valid = FALSE;
+#endif
+}
+
 void _rasterizer_model_draw(
 	struct shader *shader,
 	short shader_permutation_index,
@@ -2418,6 +2520,15 @@ void _rasterizer_model_draw(
 				parallel.blue =
 					shader_model->model.parallel_tint_color.blue*
 					local_parameters->lighting.reflection_tint_color.blue;
+				/* (port: a Halo 2 material's environment map, as bright as Halo 2
+				draws it - its envmap pass doubles the lit brightness: the full
+				tier's gain, h2_materials.h) */
+				{
+					real gain = h2_material_model_environment_gain(h2_material_model_extension_get(shader_model));
+
+					perpendicular.alpha = PIN(perpendicular.alpha * gain, 0.0f, 1.0f);
+					parallel.alpha = PIN(parallel.alpha * gain, 0.0f, 1.0f);
+				}
 
 				vertex_constants[0].n[0] = shader_model->model.detail_map_scale;
 				vertex_constants[0].n[1] = shader_model->model.detail_map_scale*
@@ -2794,6 +2905,23 @@ void _rasterizer_model_draw(
 				}
 			part_drawn:;
 #endif
+				/* (port: a Halo 2 material's per-pixel pass - h2_materials.h) */
+				if (h2_material_model_pass_wanted(
+					h2_material_model_extension_get(shader_model),
+					(vertex_buffer ? vertex_buffer->type : rasterizer_dynamic_vertices_get_type(dynamic_vertex_buffer_index)) ==
+						_rasterizer_vertex_type_model_compressed) &&
+					TEST_FLAG(shader_model->model.flags, _shader_model_not_alpha_tested_bit) &&
+					!alpha_blended_decal)
+				{
+					rasterizer_model_h2_pass(
+						shader_model,
+						shader_permutation_index,
+						triangle_buffer,
+						dynamic_triangle_buffer_index,
+						triangle_count,
+						vertex_buffer,
+						dynamic_vertex_buffer_index);
+				}
 			}
 
 			if (local_environment_fog_screen_flag)

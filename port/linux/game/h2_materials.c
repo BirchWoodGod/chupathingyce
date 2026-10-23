@@ -234,7 +234,7 @@ H2_ALIGN boolean h2_material_read(
 	unsigned long colour_values[MAXIMUM_CONSTANTS];
 
 	memset(material, 0, sizeof(*material));
-	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = NONE;
+	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = material->change_colour_tag = NONE;
 	material->bump_scale[0] = material->bump_scale[1] = 1.0f;
 	material->detail_scale[0] = material->detail_scale[1] = 1.0f;
 	material->secondary_scale[0] = material->secondary_scale[1] = 1.0f;
@@ -280,6 +280,23 @@ H2_ALIGN boolean h2_material_read(
 	material->detail_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_detail);
 	material->secondary_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_secondary);
 	material->cube_tag = t->map_cube >= 0 && t->map_cube < bitmap_count ? bitmap_tags[t->map_cube] : NONE;
+	/* (a change colour template's mask: the bitmap named as one - _cc,
+	change_color, color_change - as h2_biped.c finds the armour's) */
+	if (strstr(template_name, "change_color"))
+	{
+		for (k = 0; k < bitmap_count; k++)
+		{
+			char const *name = bitmap_tags[k] != NONE ? h2_cache_tag_name(cache, bitmap_tags[k]) : NULL;
+			size_t length = name ? strlen(name) : 0;
+
+			if (name && (strstr(name, "change_color") || strstr(name, "chg_color") || strstr(name, "color_change") ||
+				(length > 3 && !strcmp(name + length - 3, "_cc"))))
+			{
+				material->change_colour_tag = bitmap_tags[k];
+				break;
+			}
+		}
+	}
 	material_scale((float const (*)[4])scales, constant_count, t->scale_bump, material->bump_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_detail, material->detail_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_secondary, material->secondary_scale);
@@ -461,4 +478,65 @@ H2_ALIGN unsigned char *h2_material_alpha_mask(
 	}
 	free(blocks);
 	return out;
+}
+
+H2_ALIGN void h2_material_model_shader_write(
+	unsigned char *shader,
+	struct h2_material const *material,
+	unsigned long bump_map)
+{
+	unsigned char *extension = shader + H2_MODEL_MATERIAL_EXTENSION_OFFSET;
+
+	if (!material->known)
+		return;
+	memset(extension, 0, H2_MODEL_MATERIAL_EXTENSION_SIZE);
+	write_long(extension, H2_MODEL_MATERIAL_MAGIC);
+	write_long(extension + 4, bump_map);
+	write_float(extension + 8, material->bump_scale[0]);
+	write_float(extension + 12, material->bump_scale[1]);
+	write_long(extension + 16, material->specular_color);
+	write_long(extension + 20, material->specular_glancing_color);
+	extension[24] = material->lightmap_type;
+}
+
+/* the glows Halo 2 colours by an animated function of the object's health
+(H2EK: its channel colours' functions of "health" - the map keeps one end):
+their colour whole, the amber of the fusion coils' channel B at full health
+(the owner's frames: amber H panels; whiter as they are hurt - the object's
+change colour A, h2_level.c) */
+static struct
+{
+	char const *name;
+	float colour[3];
+} const glow_colours[] =
+{
+	{ "\\fusion_coil_core", { 1.0f, 0.56f, 0.17f } },
+	{ "\\fusion_bolt", { 1.0f, 0.56f, 0.17f } },
+};
+
+H2_ALIGN boolean h2_material_glow_colour(
+	char const *shader_name,
+	float *colour)
+{
+	long i;
+
+	if (!shader_name || getenv("HALO_H2_MATERIALS_OLD"))
+		return FALSE;
+	for (i = 0; i < (long)(sizeof(glow_colours) / sizeof(glow_colours[0])); i++)
+	{
+		char const *at = strstr(shader_name, glow_colours[i].name);
+
+		if (at && !at[strlen(glow_colours[i].name)])
+		{
+			memcpy(colour, glow_colours[i].colour, sizeof(glow_colours[i].colour));
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+H2_ALIGN boolean h2_material_shell_hidden(
+	char const *shader_name)
+{
+	return shader_name && strstr(shader_name, "\\fusion_coil_bloom") != NULL;
 }

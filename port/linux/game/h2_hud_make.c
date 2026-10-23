@@ -29,7 +29,7 @@ checked against the owner's shared.map). A bitmap's sequences at 0x3C
 
 enum
 {
-	H2H_MAXIMUM_IMAGES = 96,
+	H2H_MAXIMUM_IMAGES = 256,
 	H2H_MAXIMUM_HUDS = 24,
 };
 
@@ -127,6 +127,7 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	HUD's blue) */
 	{
 		unsigned long k;
+		boolean motion_sensor = strstr(tag_short_name(h2_cache_tag_name(cache, bitmap_tag)), "motion_sensor") != NULL;
 
 		for (k = 0; k < w * h; k++)
 		{
@@ -140,7 +141,23 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 				p[3] = (unsigned char)a;
 				continue;
 			}
-			if (kind == H2_HUD_SHADER_LIGHT)
+			/* (straight colour, alpha blended: the colour a species' tint
+			multiplies, h2_hud.c; a panel's image in two passes - its fill,
+			the green channel's gradient under the alpha channel's shape,
+			then its foreground, the blue channel: outline and icons) */
+			if (kind == H2_HUD_SHADER_FOREGROUND)
+			{
+				alpha = b;
+				light = 255;
+			}
+			else if (kind == H2_HUD_SHADER_NORMAL)
+			{
+				/* (the motion sensor's disc: its alpha channel's 0.14 is
+				drawn about 0.5 over the view) */
+				alpha = motion_sensor ? (a * 7 / 2 > 128 ? 128 : a * 7 / 2) : a;
+				light = 158 + (97 * g) / 255;
+			}
+			else if (kind == H2_HUD_SHADER_LIGHT)
 			{
 				alpha = a > b ? a : b;
 				alpha = g > alpha ? g : alpha;
@@ -154,20 +171,15 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 			else if (kind == H2_HUD_SHADER_SHIELD)
 			{
 				alpha = a;
-				light = 200;
+				light = 255;
 			}
 			else
 			{
-				alpha = (a * 140) / 255;
-				alpha = b > alpha ? b : alpha;
-				light = alpha ? (b * 255) / (alpha > b ? alpha : b) : 0;
+				alpha = a;
+				light = 255;
 			}
 			(void)r;
-			/* (premultiplied: this engine's HUD adds the colour over what is
-			under its alpha's share) */
-			/* (grey: the HUD's colour - the player's species', Spartan blue,
-			Elite purple - is given as it is drawn, h2_hud.c) */
-			p[0] = p[1] = p[2] = (unsigned char)((200 + (255 - 200) * light / 255) * alpha / 255);
+			p[0] = p[1] = p[2] = (unsigned char)light;
 			p[3] = (unsigned char)alpha;
 		}
 	}
@@ -397,7 +409,7 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 			long sequence_count;
 			unsigned long sequences;
 			struct h2_cache_tag bt;
-			short image = sequence;
+			short image = sequence, image_count = 1;
 
 			wd.offset[0] = read16(c + 0x34);
 			wd.offset[1] = read16(c + 0x36);
@@ -408,9 +420,39 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 				h2_cache_block(cache, bt.address + 0x3C, 0x3C, &sequence_count, &sequences) && sequence < sequence_count)
 			{
 				image = h2w_read_short(cache, sequences + 0x3C * sequence + 0x20);
+				image_count = h2w_read_short(cache, sequences + 0x3C * sequence + 0x22);
 			}
 			if (bitmap != NONE && h2h_image(build, bitmap, image, wd.shader, &wd.width, &wd.height, &wd.canvas_width, &wd.canvas_height, &wd.unused[0]) != NONE)
+			{
 				snprintf(wd.bitmap, sizeof(wd.bitmap), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)), image, wd.shader);
+				if (wd.shader == H2_HUD_SHADER_NORMAL)
+				{
+					unsigned short fw, fh, fcw, fch;
+					unsigned char fshift;
+
+					if (h2h_image(build, bitmap, image, H2_HUD_SHADER_FOREGROUND, &fw, &fh, &fcw, &fch, &fshift) != NONE)
+						snprintf(wd.bitmap_fg, sizeof(wd.bitmap_fg), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)), image, H2_HUD_SHADER_FOREGROUND);
+				}
+				/* (the Elite's: the sequence's second image) */
+				if (image_count == 2)
+				{
+					unsigned char alt_shift;
+
+					if (h2h_image(build, bitmap, image + 1, wd.shader, &wd.alt_width, &wd.alt_height, &wd.alt_canvas_width, &wd.alt_canvas_height, &alt_shift) != NONE)
+					{
+						wd.alt_shift = alt_shift;
+						snprintf(wd.bitmap_alt, sizeof(wd.bitmap_alt), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)), image + 1, wd.shader);
+						if (wd.shader == H2_HUD_SHADER_NORMAL)
+						{
+							unsigned short fw, fh, fcw, fch;
+							unsigned char fshift;
+
+							if (h2h_image(build, bitmap, image + 1, H2_HUD_SHADER_FOREGROUND, &fw, &fh, &fcw, &fch, &fshift) != NONE)
+								snprintf(wd.bitmap_alt_fg, sizeof(wd.bitmap_alt_fg), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)), image + 1, H2_HUD_SHADER_FOREGROUND);
+						}
+					}
+				}
+			}
 		}
 		fwrite(&wd, sizeof(wd), 1, file);
 	}

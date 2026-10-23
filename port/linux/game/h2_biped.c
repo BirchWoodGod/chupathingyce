@@ -139,7 +139,7 @@ struct made_shader
 	/* (Halo 2's material, h2_materials.c: its detail map and environment
 	cube, the level's bitmaps, NONE) */
 	struct h2_material material;
-	long detail_bitmap, cube_bitmap;
+	long detail_bitmap, cube_bitmap, bump_bitmap;
 };
 
 struct made_marker
@@ -1044,7 +1044,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	memset(s, 0, sizeof(*s));
 	s->h2_shader = h2_shader;
 	s->base_bitmap = s->multipurpose_bitmap = NONE;
-	s->detail_bitmap = s->cube_bitmap = NONE;
+	s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
 	snprintf(s->name, sizeof(s->name), "%s", short_name(h2_cache_tag_name(cache, h2_shader)));
 	template_tag = h2_cache_reference(cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
@@ -1099,11 +1099,13 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		s->skipped = TRUE;
 	/* (its detail map and environment cube - the armour's metal - as
 	h2_materials.c reads its template; HALO_H2_MATERIALS_OLD: neither) */
-	s->detail_bitmap = s->cube_bitmap = NONE;
+	s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
 	if (!s->skipped && !getenv("HALO_H2_MATERIALS_OLD") && h2_material_read(cache, t.address, template_name, &s->material))
 	{
 		if (s->material.detail_tag != NONE && !getenv("HALO_H2_NO_DETAIL"))
 			s->detail_bitmap = host->bitmap_for(host->context, s->material.detail_tag);
+		if (host->bump_for)
+			s->bump_bitmap = host->bump_for(host->context, s->material.bump_tag);
 		if (s->material.has_env && s->multipurpose_bitmap != NONE && !getenv("HALO_H2_NO_ENV"))
 			s->cube_bitmap = host->bitmap_for(host->context, s->material.cube_tag);
 	}
@@ -1620,6 +1622,11 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 			writef(o + 0xD8, s->material.detail_scale[0]);
 			writef(o + 0xEC, s->material.detail_scale[0] > 0.0f ? s->material.detail_scale[1] / s->material.detail_scale[0] : 1.0f);
 		}
+		if (s->material.known && !s->skipped)
+		{
+			h2_material_model_shader_write(host->at(c, root), &s->material,
+				s->bump_bitmap != NONE ? host->bitmap_tag_id(c, s->bump_bitmap) : 0xFFFFFFFFUL);
+		}
 		if (s->cube_bitmap != NONE)
 		{
 			int k;
@@ -2029,6 +2036,39 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 				platform_log("h2 bipeds: %s: collision %.3f/%.3f radius %.3f, camera %.3f/%.3f, bounding %.3f", biped->name,
 					standing, crouching, radius, camera_standing, camera_crouching, bounding);
 		}
+	}
+	/* (its change colours' defaults - the ones a unit no player colours
+keeps (a level loaded with no game, a biped placed): A and B white, C
+Halo 2's default armour, olive (the stock multiplayer biped's left C
+black: a black Spartan) - change colour block (0x2C each) with one
+permutation (0x1C: weight, lower, upper) each) */
+	if (!getenv("HALO_H2_BIPED_STOCK_COLOURS"))
+	{
+		static float const defaults[3][3] = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 0.36f, 0.40f, 0.22f } };
+		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), 3, 0x2C);
+		int k, j;
+
+		for (k = 0; k < 3 && !host->failed(c); k++)
+		{
+			unsigned long permutation = host->block(c, colours + 0x2C * k + 0x20, 1, 0x1C);
+
+			if (host->failed(c))
+				break;
+			o = host->at(c, colours + 0x2C * k);
+			for (j = 0; j < 3; j++)
+			{
+				writef(o + 8 + 4 * j, defaults[k][j]);
+				writef(o + 0x14 + 4 * j, defaults[k][j]);
+			}
+			o = host->at(c, permutation);
+			writef(o, 1.0f);
+			for (j = 0; j < 3; j++)
+			{
+				writef(o + 4 + 4 * j, defaults[k][j]);
+				writef(o + 0x10 + 4 * j, defaults[k][j]);
+			}
+		}
+		o = host->at(c, root);
 	}
 	/* (its pelvis and head among its nodes) */
 	write16(o + offsetof(struct biped_definition, biped.runtime_pelvis_node_index), 0);

@@ -559,6 +559,21 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	false, where the game draws the display's shape at its resolution
 	(d3d8_gl.c); the window size is the windowed mode F11 switches to and
 	from, where it draws 640x480 */
+	/* (a window: the desktop's shape, display.window_aspect - a 16:9
+	desktop's window 16:9, the game drawing its shape, d3d8_gl.c) */
+	if (!platform_fullscreen_setting() && config_boolean("display.window_aspect"))
+	{
+		SDL_DisplayID display = SDL_GetPrimaryDisplay();
+		const SDL_DisplayMode *mode = display ? SDL_GetDesktopDisplayMode(display) : NULL;
+
+		if (mode && mode->w > 0 && mode->h > 0)
+		{
+			width = (unsigned long)((height * (unsigned long)mode->w + (unsigned long)mode->h / 2) / (unsigned long)mode->h);
+			/* (within the desktop: a scale that fits it) */
+			while (scale > 1 && ((int)(height * scale) > mode->h * 9 / 10 || (int)(width * scale) > mode->w))
+				scale--;
+		}
+	}
 	platform_window = SDL_CreateWindow(PLATFORM_WINDOW_TITLE, (int)(width * scale), (int)(height * scale),
 		SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
 		(config_boolean("debug.hidden_window") ? SDL_WINDOW_HIDDEN : 0) |
@@ -595,6 +610,12 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	platform_mouse_capture(TRUE);
 #endif
 	return TRUE;
+}
+
+/* (d3d8_gl.c's screen mode: a window to take the shape of) */
+BOOL platform_window_active(void)
+{
+	return platform_window != NULL;
 }
 
 void platform_video_drawable_size(int *width, int *height)

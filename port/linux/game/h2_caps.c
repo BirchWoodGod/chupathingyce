@@ -61,5 +61,27 @@ long h2_caps_class_types(void)
 
 unsigned long h2_caps_level_word(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430001UL : 0;   /* ('PC', the PC tier's first set of caps) */
+	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430003UL : 0;   /* ('PC', the PC tier's caps and fixes: 3 the seats' acceleration overlays, hovering and flying) */
+}
+
+int h2_caps_seat_fixes(void)
+{
+	/* (a fix rather than a cap: the PC tier's for now - the Vita's level
+	file stays as it was until the owner takes it there; make this 1 for
+	both tiers then) */
+	return h2_caps_tier() == _h2_caps_tier_pc;
+}
+
+static unsigned long read32_le(unsigned char const *b)
+{
+	return (unsigned long)b[0] | (unsigned long)b[1] << 8 | (unsigned long)b[2] << 16 | (unsigned long)b[3] << 24;
+}
+
+int h2_caps_level_lifted(void const *header)
+{
+	unsigned char const *b = header;
+
+	/* (h2_level.c's file: 'h2lv' at 0x700, its tier at 0x710) */
+	return H2_CAPS_PC_BUILD && b && read32_le(b + 0x700) == 0x68326C76UL && read32_le(b + 0x710) != 0 &&
+		read32_le(b + 0x710) == h2_caps_level_word();
 }
