@@ -483,3 +483,19 @@ void h2_material_model_pass_program(
 	h2_materials_custom_program(model_pass_vertex_source, model_pass_fragment_source, &uniforms[0][0],
 		H2_MODEL_PASS_UNIFORMS);
 }
+
+float h2_material_model_environment_gain(
+	struct h2_model_material_extension const *extension)
+{
+	static float gain = -1.0f;
+
+	if (!extension || h2_materials_tier() != _h2_materials_full)
+		return 1.0f;
+	if (gain < 0.0f)
+	{
+		char const *setting = getenv("HALO_H2_MODEL_ENV");
+
+		gain = setting ? (float)atof(setting) : 2.0f;
+	}
+	return gain;
+}

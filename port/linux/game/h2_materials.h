@@ -208,6 +208,11 @@ enum
 	_h2_model_pass_specular,
 };
 
+/* the gain on a model shader's environment map's brightness (1 for none
+or the cheap tier; HALO_H2_MODEL_ENV, 2: Halo 2's envmap pass doubles it) */
+float h2_material_model_environment_gain(
+	struct h2_model_material_extension const *extension);
+
 /* the pass's uniforms (H2_MODEL_PASS_UNIFORMS vec4s): the lights (distant
 ones: their directions, the way the light goes, and colours; up to two),
 the ambient colour, the camera's position, the material's specular; and

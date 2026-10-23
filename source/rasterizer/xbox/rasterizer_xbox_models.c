@@ -2514,6 +2514,15 @@ void _rasterizer_model_draw(
 				parallel.blue =
 					shader_model->model.parallel_tint_color.blue*
 					local_parameters->lighting.reflection_tint_color.blue;
+				/* (port: a Halo 2 material's environment map, as bright as Halo 2
+				draws it - its envmap pass doubles the lit brightness: the full
+				tier's gain, h2_materials.h) */
+				{
+					real gain = h2_material_model_environment_gain(h2_material_model_extension_get(shader_model));
+
+					perpendicular.alpha = PIN(perpendicular.alpha * gain, 0.0f, 1.0f);
+					parallel.alpha = PIN(parallel.alpha * gain, 0.0f, 1.0f);
+				}
 
 				vertex_constants[0].n[0] = shader_model->model.detail_map_scale;
 				vertex_constants[0].n[1] = shader_model->model.detail_map_scale*

@@ -197,6 +197,7 @@ struct bitmap
 	unsigned char alpha;        /* (water's) its alpha this one; 0 its own */
 	float alpha_scale;          /* (DXT5) its alpha times this; 0 as it is */
 	boolean neutral;            /* (a detail map) its colours scaled to average a half */
+	float colour_scale;         /* its colours times this; 0 as they are */
 	short type;                 /* 0 2D, 2 cube */
 	unsigned short ce_flags;    /* (made ones) the bitmap's flags, 0 as made */
 	unsigned short usage;       /* this engine's usage (5: a bump map, vector map); 0 default */
@@ -1929,6 +1930,17 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (an environment mapped transparent whose map is its cube - the
+		vehicles' glass, Halo 2's two_alpha_env_multichannel: its cube is no
+		base map (added, it was an opaque blue sheet over the Warthog's hood)
+		and this engine's chicago cannot reflect it on a model; not drawn -
+		in MCC the glass shows only at a glance: stand_ins.md.
+		HALO_H2_MATERIALS_OLD: drawn as before) */
+		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 2 && strstr(template_name, "env") &&
+			!getenv("HALO_H2_MATERIALS_OLD"))
+		{
+			s->bitmap = NONE;
+		}
 		/* (the foam's own alpha is its shape; Halo 2 has a mask over it as
 		well: three quarters of it, HALO_H2_FOAM_ALPHA - a quarter (the milky
 		beach fix) left the shore's white bands all but gone, the owner's
@@ -2201,6 +2213,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			shader_material_apply(build, s);
 	}
 	s->rendered = s->bitmap != NONE;
+	/* (a test: HALO_H2_TEST_HIDE=name - the shaders with it in their name
+	not drawn) */
+	if (getenv("HALO_H2_TEST_HIDE") && strstr(h2_cache_tag_name(build->cache, tag), getenv("HALO_H2_TEST_HIDE")))
+		s->rendered = FALSE;
 	if (getenv("HALO_H2_DEBUG") && s->group == 'senv' && s->bitmap != NONE)
 		fprintf(stderr, "h2 level: senv %s (%s): base %s detail %s x%.1f, %s x%.1f%s\n", h2_cache_tag_name(build->cache, tag),
 			template_name, build->bitmaps[s->bitmap].path,
@@ -6856,7 +6872,7 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 	/* (a detail map: this engine doubles a detail (biased multiply), Halo
 	2's average a half - its colours scaled so they average a half: each
 	DXT block's two colour ends; 32-bit texels each) */
-	if (b->neutral && !getenv("HALO_H2_DETAIL_AS_IS"))
+	if ((b->neutral && !getenv("HALO_H2_DETAIL_AS_IS")) || b->colour_scale > 0.0f)
 	{
 		unsigned long k, stride = b->format == 14 ? 8 : (b->format == 15 || b->format == 16) ? 16 : 0, colour = stride == 16 ? 8 : 0;
 		double sum = 0.0;
@@ -6878,7 +6894,7 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 			}
 			if (samples && sum > 0.0)
 			{
-				double factor = 0.5 / (sum / samples);
+				double factor = b->colour_scale > 0.0f ? b->colour_scale : 0.5 / (sum / samples);
 
 				for (k = 0; k + stride <= got; k += stride)
 				{
@@ -6903,7 +6919,7 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 				sum += (p[k] * 0.114 + p[k + 1] * 0.587 + p[k + 2] * 0.299) / 255.0, samples++;
 			if (samples && sum > 0.0)
 			{
-				double factor = 0.5 / (sum / samples);
+				double factor = b->colour_scale > 0.0f ? b->colour_scale : 0.5 / (sum / samples);
 
 				for (k = 0; k + 4 <= got; k += 4)
 				{
