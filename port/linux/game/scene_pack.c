@@ -302,6 +302,7 @@ struct build_state
 	unsigned long blob_size;
 	unsigned long blob_capacity;
 	boolean blob_big;   /* (scene_pack_big_alloc's) */
+	void (*blob_free)(void *data, unsigned long size);   /* (its own: the hook's when it was made) */
 
 	struct build_extent *extents;
 	long extent_count;
@@ -1357,14 +1358,16 @@ static void build_fail(struct build_state *state, char const *format, char const
 }
 
 /* the pack's tag data grown by size bytes (4-aligned, zeroed): their offset */
-void *(*scene_pack_big_alloc)(unsigned long size);
-void (*scene_pack_big_free)(void *data, unsigned long size);
+/* (thread-local: the H2 level builder's thread's alone - the menus' packs
+build on threads of their own at the same time) */
+__thread void *(*scene_pack_big_alloc)(unsigned long size);
+__thread void (*scene_pack_big_free)(void *data, unsigned long size);
 
 /* the blob let go, where it came from */
 static void blob_release(struct build_state *state)
 {
-	if (state->blob && state->blob_big && scene_pack_big_free)
-		scene_pack_big_free(state->blob, state->blob_capacity);
+	if (state->blob && state->blob_big && state->blob_free)
+		state->blob_free(state->blob, state->blob_capacity);
 	else if (state->blob)
 		free(state->blob);
 	state->blob = NULL;
@@ -1397,6 +1400,7 @@ static unsigned long blob_alloc(struct build_state *state, unsigned long size)
 				memcpy(grown, state->blob, state->blob_capacity);
 			blob_release(state);
 			state->blob_big = TRUE;
+			state->blob_free = scene_pack_big_free;
 		}
 		else if (state->blob_big)
 		{
