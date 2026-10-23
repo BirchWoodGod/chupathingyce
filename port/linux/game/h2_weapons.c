@@ -64,6 +64,8 @@ Halo 2's quaternions turn the other way to this engine's
 #include "models/model_definitions.h"
 #include "objects/damage_effect_definitions.h"
 #include "units/unit_definitions.h"
+#include "effects/effect_definitions.h"
+#include "sound/sound_definitions.h"
 #undef tag_id
 
 /* ---------- constants */
@@ -72,7 +74,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 28,
+	H2_WEAPONS_BUILDER_VERSION = 29,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -80,7 +82,13 @@ enum
 	H2W_MAXIMUM_GRAPH_NODES = 64,
 	H2W_FIRST_PERSON_SLOTS = 28,
 	H2W_MAXIMUM_WEAPONS = 16,
-	H2W_TAGS_PER_WEAPON = 4,            /* weapon, graph, projectile, damage */
+	H2W_TAGS_PER_WEAPON = 6,            /* weapon, graph, projectile, damage, two firing effects */
+	H2W_MAXIMUM_SOUNDS = 128,
+	H2W_FIRING_EFFECTS = 2,
+	/* (a trigger's firing effect, items/weapons.c's: shot bounds, 32 bytes,
+	three effects, three damages) */
+	H2W_FIRING_EFFECT_SIZE = 0x84,
+	H2W_FIRING_EFFECT_EFFECT = 0x24,
 };
 
 /* ---------- structures */
@@ -149,6 +157,9 @@ struct h2w_animation
 	short key_frame;
 	short slot;
 	short set;
+	short sound;                /* (h2w.sounds') its first sound event's, NONE none */
+	short sound_frame;
+	short graph_sound;          /* (its graph's sound references') */
 };
 
 struct h2w_graph
@@ -163,6 +174,9 @@ struct h2w_graph
 	mirrored, as Halo 2 draws them) */
 	short slots[2][H2W_FIRST_PERSON_SLOTS];
 	boolean dual;
+	/* its sound references (h2w.sounds') */
+	long sound_count;
+	short sounds[32];
 };
 
 /* a Halo 2 weapon made */
@@ -201,6 +215,10 @@ struct h2w_weapon
 	float heat[6];              /* recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination */
 	float heat_per_round;
 	unsigned long h2_flags;
+	/* Halo 2's firing effects' sounds (h2w.sounds', NONE none): its first
+	barrel's firing effects, at most two */
+	long firing_effect_count;
+	short firing_sounds[H2W_FIRING_EFFECTS];
 	/* the kit's tags it is made from */
 	long base_weapon;
 };
@@ -296,6 +314,13 @@ static struct
 	equipment and projectile */
 	struct h2w_model grenades[H2W_GRENADE_COUNT];
 	long grenade_equipment[H2W_GRENADE_COUNT], grenade_projectile[H2W_GRENADE_COUNT];
+	/* the weapons' sounds: tags of their own named sound\h2\<Halo 2's
+	sound's name> (h2_sound.c gives each that sound), made from the kit's
+	template sound with no samples of their own; their names (Halo 2's, less
+	"sound\") */
+	long sound_count;
+	char sounds[H2W_MAXIMUM_SOUNDS][96];
+	long kit_sound;
 } h2w;
 
 /* (h2_vehicles.c, at this file's end) */
@@ -1539,6 +1564,54 @@ H2_ALIGN static void h2w_graph_free(struct h2w_graph *graph)
 
 /* a weapon's first-person graph from Halo 2's (jmad), its nodes the
 model's; NULL if it cannot be made */
+/* a Halo 2 sound tag's (its tag index) place among the weapons' sounds,
+added if new; NONE if it is not one of Halo 2's own ("sound\\...": not
+MCC's remastered ones) or there is no room */
+H2_ALIGN static short h2w_sound(struct h2_cache *cache, long tag)
+{
+	char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
+	long i;
+
+	if (!name || strncmp(name, "sound\\", 6) || strlen(name + 6) >= sizeof(h2w.sounds[0]))
+		return NONE;
+	for (i = 0; i < h2w.sound_count; i++)
+	{
+		if (!strcmp(h2w.sounds[i], name + 6))
+			return (short)i;
+	}
+	if (h2w.sound_count >= H2W_MAXIMUM_SOUNDS)
+		return NONE;
+	snprintf(h2w.sounds[h2w.sound_count], sizeof(h2w.sounds[0]), "%s", name + 6);
+	return (short)h2w.sound_count++;
+}
+
+/* an effect's (Halo 2's effe: events at 0x14, 0x38 each; their parts at
+0x18, 0x38 each, the part's type a reference at 0xC) first sound part's
+sound, NONE if none */
+H2_ALIGN static short h2w_effect_sound(struct h2_cache *cache, long effect)
+{
+	struct h2_cache_tag t;
+	long event_count, e, part_count, p;
+	unsigned long events, parts;
+
+	if (effect == NONE || !h2_cache_tag_get(cache, effect, &t) || !h2_cache_block(cache, t.address + 0x14, 0x38, &event_count, &events))
+		return NONE;
+	for (e = 0; e < event_count; e++)
+	{
+		if (!h2_cache_block(cache, events + 0x38 * e + 0x18, 0x38, &part_count, &parts))
+			continue;
+		for (p = 0; p < part_count; p++)
+		{
+			unsigned char const *q = h2_cache_at(cache, parts + 0x38 * p + 0xC, 8);
+			short sound;
+
+			if (q && read32(q) == 'snd!' && (sound = h2w_sound(cache, h2_cache_tag_from_handle(cache, read32(q + 4)))) != NONE)
+				return sound;
+		}
+	}
+	return NONE;
+}
+
 H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad, struct h2w_model const *model)
 {
 	struct h2_cache *cache = build->cache;
@@ -1679,6 +1752,35 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		h2w_samples_free(&s);
 		a->slot = slot;
 		a->set = set;
+		/* its first sound event (0x48, 8 bytes each: the jmad's sound
+		reference, the frame), its sound one of the weapons' */
+		a->sound = a->graph_sound = NONE;
+		{
+			long event_count, sound_count;
+			unsigned long events, sound_references;
+
+			if (h2_cache_block(cache, animations + 0x60 * i + 0x48, 8, &event_count, &events) && event_count > 0 &&
+				h2_cache_block(cache, t.address + 0x14, 0xC, &sound_count, &sound_references))
+			{
+				short reference = h2w_read_short(cache, events);
+				unsigned char const *q = reference >= 0 && reference < sound_count ?
+					h2_cache_at(cache, sound_references + 0xC * reference, 8) : NULL;
+
+				a->sound_frame = h2w_read_short(cache, events + 2);
+				if (q)
+					a->sound = h2w_sound(cache, h2_cache_tag_from_handle(cache, read32(q + 4)));
+				if (a->sound != NONE)
+				{
+					long k2;
+
+					for (k2 = 0; k2 < graph->sound_count && graph->sounds[k2] != a->sound; k2++)
+						;
+					if (k2 == graph->sound_count && graph->sound_count < (long)(sizeof(graph->sounds) / sizeof(graph->sounds[0])))
+						graph->sounds[graph->sound_count++] = a->sound;
+					a->graph_sound = k2 < graph->sound_count ? (short)k2 : NONE;
+				}
+			}
+		}
 		/* its primary key frame (frame events at 0x40, 4 bytes each: type 0) -
 		a melee's strike */
 		{
@@ -1762,7 +1864,7 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 }
 
 /* the graph's tag (root at root) */
-H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struct h2w_graph const *graph)
+H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struct h2w_graph const *graph, long sound_first)
 {
 	unsigned long first_person, slots, nodes, animations;
 	long i, k;
@@ -1785,6 +1887,15 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 		write16(o + 0x22, graph->nodes[i].child);
 		write16(o + 0x24, graph->nodes[i].parent);
 	}
+	/* its sounds: the weapons' own sound tags */
+	if (sound_first != NONE && graph->sound_count > 0)
+	{
+		unsigned long references = region_block(r, root + offsetof(struct animation_graph, sound_references), graph->sound_count,
+			0x14);
+
+		for (i = 0; i < graph->sound_count && !r->b.failed; i++)
+			region_reference(r, references + 0x14 * i, 'snd!', tag_id(sound_first + graph->sounds[i]));
+	}
 	animations = region_block(r, root + offsetof(struct animation_graph, animations), graph->animation_count, sizeof(struct animation));
 	for (i = 0; i < graph->animation_count && !r->b.failed; i++)
 	{
@@ -1802,8 +1913,9 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 		write16(region_at(r, o + offsetof(struct animation, private_key_frame_index)), a->key_frame);
 		write16(region_at(r, o + offsetof(struct animation, private_second_key_frame_index)), NONE);
 		write16(region_at(r, o + offsetof(struct animation, next_animation_index)), a->next);
-		write16(region_at(r, o + offsetof(struct animation, sound_index)), NONE);
-		write16(region_at(r, o + offsetof(struct animation, private_sound_frame_index)), NONE);
+		write16(region_at(r, o + offsetof(struct animation, sound_index)), sound_first != NONE && a->graph_sound != NONE ? a->graph_sound : NONE);
+		write16(region_at(r, o + offsetof(struct animation, private_sound_frame_index)),
+			sound_first != NONE && a->graph_sound != NONE ? (a->sound_frame >= 0 && a->sound_frame < a->frame_count ? a->sound_frame : 0) : NONE);
 		region_at(r, o + offsetof(struct animation, private_left_foot_frame_index))[0] = 0xFF;
 		region_at(r, o + offsetof(struct animation, private_right_foot_frame_index))[0] = 0xFF;
 		write16(region_at(r, o + offsetof(struct animation, runtime_parent_animation_index)), a->parent);
@@ -1951,6 +2063,25 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		unsigned char const *f = h2_cache_at(cache, t.address + 0x12C, 4);
 
 		w->h2_flags = f ? read32(f) : 0;
+	}
+	/* its firing effects' sounds (its first barrel's firing effects, 0xE4
+	of the barrel, 0x34 each, the firing effect a reference at 4) */
+	{
+		long barrel_count, effect_count, k;
+		unsigned long barrels, effects;
+
+		w->firing_effect_count = 0;
+		w->firing_sounds[0] = w->firing_sounds[1] = NONE;
+		if (h2_cache_block(cache, t.address + 0x2D0, 0xEC, &barrel_count, &barrels) && barrel_count > 0 &&
+			h2_cache_block(cache, barrels + 0xE4, 0x34, &effect_count, &effects))
+		{
+			for (k = 0; k < effect_count && w->firing_effect_count < H2W_FIRING_EFFECTS; k++)
+			{
+				unsigned char const *q = h2_cache_at(cache, effects + 0x34 * k + 4, 8);
+
+				w->firing_sounds[w->firing_effect_count++] = q ? h2w_effect_sound(cache, h2_cache_tag_from_handle(cache, read32(q + 4))) : NONE;
+			}
+		}
 	}
 	w->zoom[0] = h2w_read_real(cache, t.address + 0x200);
 	w->zoom[1] = h2w_read_real(cache, t.address + 0x204);
@@ -2212,6 +2343,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 	long first_bitmap = build->bitmap_count;
 
 	h2w.count = 0;
+	h2w.sound_count = 0;
 	if (getenv("HALO_H2_NO_WEAPONS") || !h2_cache_is_mcc(build->cache))
 		return;
 	for (k = 0; k < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && h2w.count < H2W_MAXIMUM_WEAPONS; k++)
@@ -2273,6 +2405,12 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 
 H2_ALIGN static long h2_weapons_tag_count(void)
 {
+	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count() + h2w.sound_count;
+}
+
+/* the weapons' sounds' first tag (from the weapons' first) */
+H2_ALIGN static long h2w_sound_first(void)
+{
 	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count();
 }
 
@@ -2281,14 +2419,20 @@ H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char 
 {
 	struct h2w_weapon const *w;
 
+	if (index >= h2w_sound_first())
+	{
+		*group = 'snd!';
+		snprintf(text, size, "sound\\h2\\%s", h2w.sounds[index - h2w_sound_first()]);
+		return;
+	}
 	if (index >= h2w.count * H2W_TAGS_PER_WEAPON)
 	{
 		h2_vehicles_tag_name(index - h2w.count * H2W_TAGS_PER_WEAPON, group, text, size);
 		return;
 	}
 	w = h2w.weapons[index / H2W_TAGS_PER_WEAPON];
-	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!' };
-	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage" };
+	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!', 'effe', 'effe' };
+	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage", " fire", " fire 2" };
 
 	*group = groups[index % H2W_TAGS_PER_WEAPON];
 	snprintf(text, size, "h2\\weapons\\%s%s", w->name, kinds[index % H2W_TAGS_PER_WEAPON]);
@@ -2312,6 +2456,16 @@ H2_ALIGN static char const *h2_weapons_kit_recipe(char const *recipe)
 			length += snprintf(text + length, sizeof(text) - length, "strip mode %s\n", h2w_grenades[k].ce);
 	}
 	length = h2_vehicles_kit_strips(text, (long)sizeof(text), length);
+	/* (HALO_H2_KIT_EXTRA: recipe lines of the player's own, ';' between them - tests) */
+	if (getenv("HALO_H2_KIT_EXTRA") && length < (long)sizeof(text))
+	{
+		char const *c;
+
+		for (c = getenv("HALO_H2_KIT_EXTRA"); *c && length < (long)sizeof(text) - 2; c++)
+			text[length++] = *c == ';' ? '\n' : *c;
+		text[length++] = '\n';
+		text[length] = 0;
+	}
 	for (i = 0; i < h2w.count; i++)
 	{
 		char const *base = h2w_kinds[h2w.weapons[i]->kind].base;
@@ -2343,6 +2497,8 @@ H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
 	for (i = 0; i < h2w.count; i++)
 		h2w.weapons[i]->base_weapon = scene_pack_find(kit, 'weap', h2w_kinds[h2w.weapons[i]->kind].base);
 	h2_vehicles_kit_find(kit);
+	/* (the weapons' sounds' template: a sound of the kit's, its fields) */
+	h2w.kit_sound = scene_pack_find(kit, 'snd!', "sound\\sfx\\weapons\\pistol\\fire");
 	for (i = 0; i < H2W_GRENADE_COUNT; i++)
 	{
 		h2w.grenade_equipment[i] = scene_pack_find(kit, 'eqip', h2w_grenades[i].ce);
@@ -2521,6 +2677,86 @@ H2_ALIGN static long h2w_any_projectile(struct region *r, unsigned long instance
 /* the made weapons' tags written (their models are written: given their
 nodes; the weapon, its graph, projectile and damage) - first the tag
 index of the weapons' first, the models' first */
+/* the effect (a tag index of r) copied into the tag at slot, its sound
+parts playing the sound (h2w.sounds', its tag sound_first + it) - the first
+of them; the others, or all when the sound is NONE, silent */
+H2_ALIGN static void h2w_effect_make(struct region *r, unsigned long instances, long effect, long slot, short sound, long sound_first)
+{
+	unsigned long from = effect >= 0 ? h2w_root(r, instances, effect) : 0, root, events;
+	long event_count, e;
+	boolean placed = FALSE;
+
+	root = from ? h2w_tag_copy(r, from, sizeof(struct effect_definition), 'effe') : region_alloc(r, sizeof(struct effect_definition));
+	if (r->b.failed)
+		return;
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 20), r->link + root);
+	event_count = (long)read32(region_at(r, root + offsetof(struct effect_definition, events)));
+	events = read32(region_at(r, root + offsetof(struct effect_definition, events) + 4));
+	for (e = 0; e < event_count && events && !r->b.failed; e++)
+	{
+		unsigned long event = events - r->link + sizeof(struct effect_event_definition) * e;
+		long part_count = (long)read32(region_at(r, event + offsetof(struct effect_event_definition, parts))), p;
+		unsigned long parts = read32(region_at(r, event + offsetof(struct effect_event_definition, parts) + 4));
+
+		for (p = 0; p < part_count && parts; p++)
+		{
+			unsigned long reference = parts - r->link + sizeof(struct effect_part_definition) * p +
+				offsetof(struct effect_part_definition, reference);
+
+			if (read32(region_at(r, reference)) != 'snd!')
+				continue;
+			if (sound != NONE && !placed)
+			{
+				region_reference(r, reference, 'snd!', tag_id(sound_first + sound));
+				placed = TRUE;
+			}
+			else
+				region_reference(r, reference, 0, 0xFFFFFFFFUL);
+		}
+	}
+}
+
+/* the weapons' sound tags (their first: first), each the kit's template
+sound with one pitch range and one permutation, no samples of its own: the
+Halo 2 sound its name names is given it as the level loads (h2_sound.c) */
+H2_ALIGN static void h2w_sounds_write(struct region *r, unsigned long instances, long first)
+{
+	unsigned long template_root = h2w.kit_sound != NONE ? h2w_root(r, instances, h2w.kit_sound) : 0;
+	long i;
+
+	for (i = 0; i < h2w.sound_count && !r->b.failed; i++)
+	{
+		unsigned long root, ranges, permutations;
+
+		if (!template_root)
+		{
+			root = region_alloc(r, sizeof(struct sound_definition));
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + i) + 20), r->link + root);
+			continue;
+		}
+		root = h2w_tag_copy(r, template_root, sizeof(struct sound_definition), 'snd!');
+		if (r->b.failed)
+			return;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + i) + 20), r->link + root);
+		ranges = read32(region_at(r, root + offsetof(struct sound_definition, pitch_ranges) + 4));
+		if (!read32(region_at(r, root + offsetof(struct sound_definition, pitch_ranges))) || !ranges)
+			continue;
+		write32(region_at(r, root + offsetof(struct sound_definition, pitch_ranges)), 1);
+		ranges -= r->link;
+		permutations = read32(region_at(r, ranges + offsetof(struct sound_pitch_range, permutations) + 4));
+		if (!read32(region_at(r, ranges + offsetof(struct sound_pitch_range, permutations))) || !permutations)
+			continue;
+		write32(region_at(r, ranges + offsetof(struct sound_pitch_range, permutations)), 1);
+		write16(region_at(r, ranges + offsetof(struct sound_pitch_range, actual_permutation_count)), 1);
+		permutations -= r->link;
+		write16(region_at(r, permutations + offsetof(struct sound_permutation, next_permutation_index)), NONE);
+		memset(region_at(r, permutations + offsetof(struct sound_permutation, samples)), 0, sizeof(struct tag_data));
+		memset(region_at(r, permutations + offsetof(struct sound_permutation, mouth_data)), 0, sizeof(struct tag_data));
+		memset(region_at(r, permutations + offsetof(struct sound_permutation, subtitle_data)), 0, sizeof(struct tag_data));
+		write32(region_at(r, permutations + offsetof(struct sound_permutation, sample_buffer_size)), 0);
+	}
+}
+
 H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first,
 	unsigned long scenario_root)
 {
@@ -2678,6 +2914,29 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 20), r->link + root);
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 4), 'item');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 8), 'obje');
+		/* its firing effects: the stand-in's first trigger's firing effect
+		copied twice, with Halo 2's firing sounds (a burst's second silent:
+		Halo 2 plays a burst's sound once) */
+		{
+			unsigned long stand_in_triggers = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers) + 4));
+			unsigned long stand_in_effects = 0;
+			long stand_in_effect = NONE, k;
+
+			if (read32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers))) && stand_in_triggers)
+			{
+				unsigned long field = stand_in_triggers - r->link + offsetof(struct weapon_trigger_definition, firing_effects);
+
+				if (read32(region_at(r, field)) && (stand_in_effects = read32(region_at(r, field + 4))) != 0)
+					stand_in_effect = (short)read16(region_at(r, stand_in_effects - r->link + H2W_FIRING_EFFECT_EFFECT + 12));
+			}
+			for (k = 0; k < H2W_FIRING_EFFECTS; k++)
+			{
+				short sound = w->burst_shots > 1 ? (k == 0 ? w->firing_sounds[0] : NONE) :
+					k < w->firing_effect_count ? w->firing_sounds[k] : w->firing_sounds[0];
+
+				h2w_effect_make(r, instances, stand_in_effect, weapon_index + 4 + k, sound, first + h2w_sound_first());
+			}
+		}
 		region_reference(r, root + offsetof(struct weapon_definition, object.model), 'mode', tag_id(model_first + w->world.model));
 		writef(region_at(r, root + offsetof(struct weapon_definition, object.bounding_radius)),
 			build->models[w->world.model].radius + 0.05f);
@@ -2741,7 +3000,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.magazines) + 4), 0);
 			graph_root = region_alloc(r, sizeof(struct animation_graph));
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
-			h2w_graph_write(r, graph_root, w->graph);
+			h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
 			/* (the projectile slot: the stand-in's own projectile, unused) */
 			projectile_root = h2w_tag_copy(r, h2w_root(r, instances, h2w_any_projectile(r, instances, first)), sizeof(struct projectile_definition), 'proj');
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 2) + 20), r->link + projectile_root);
@@ -2764,6 +3023,37 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		}
 		/* the trigger: rate, burst, error, the projectile */
 		triggers = h2w_block_copy(r, root + offsetof(struct weapon_definition, weapon.triggers), sizeof(struct weapon_trigger_definition));
+		/* (its firing effects: the two made - a burst's first shot's and the
+		rest's, or Halo 2's two barrels' firing effects, or the one) */
+		if (triggers)
+		{
+			unsigned long field = triggers + offsetof(struct weapon_trigger_definition, firing_effects);
+			unsigned long elements = read32(region_at(r, field + 4));
+
+			if (read32(region_at(r, field)) && elements)
+			{
+				unsigned char element[H2W_FIRING_EFFECT_SIZE];
+				long want = w->burst_shots > 1 || w->firing_effect_count > 1 ? 2 : 1, k;
+				unsigned long block;
+
+				memcpy(element, region_at(r, elements - r->link), sizeof(element));
+				block = region_block(r, field, want, H2W_FIRING_EFFECT_SIZE);
+				for (k = 0; k < want && !r->b.failed; k++)
+				{
+					unsigned long at = block + H2W_FIRING_EFFECT_SIZE * k;
+
+					memcpy(region_at(r, at), element, sizeof(element));
+					region_reference(r, at + H2W_FIRING_EFFECT_EFFECT, 'effe', tag_id(weapon_index + 4 + k));
+					if (want == 2)
+					{
+						short shots = w->burst_shots > 1 && k == 1 ? (short)(w->burst_shots - 1) : 1;
+
+						write16(region_at(r, at), shots);
+						write16(region_at(r, at + 2), shots);
+					}
+				}
+			}
+		}
 		if (triggers)
 		{
 			unsigned long flags = read32(region_at(r, triggers));
@@ -2811,7 +3101,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		/* the graph */
 		graph_root = region_alloc(r, sizeof(struct animation_graph));
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
-		h2w_graph_write(r, graph_root, w->graph);
+		h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
 		/* the projectile and its damage: the stand-in's, Halo 2's speed,
 		range and damage */
 		base_projectile_root = base_projectile >= 0 ? h2w_root(r, instances, base_projectile) : 0;
@@ -2872,6 +3162,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 	}
 	/* the vehicles' tags after the weapons' */
 	h2_vehicles_write(build, r, instances, first + h2w.count * H2W_TAGS_PER_WEAPON, model_first);
+	h2w_sounds_write(r, instances, first + h2w_sound_first());
 }
 
 H2_ALIGN static void h2_weapons_dispose(void)
