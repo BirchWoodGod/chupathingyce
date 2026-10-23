@@ -396,6 +396,10 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	/* (its image halved: drawn bigger) */
 	if (f->unused[0] && f->unused[0] < 4)
 		scale *= (real)(1 << f->unused[0]);
+	/* (its image full size from the PC tier's sidecar - its canvas the
+	file's times the halvings': drawn smaller by as much, the same size) */
+	if (bitmap->width > f->canvas_width && f->canvas_width > 0)
+		scale *= (real)f->canvas_width / (real)bitmap->width;
 	clip.x0 = 0.0f;
 	clip.x1 = u1;
 	clip.y0 = 0.0f;

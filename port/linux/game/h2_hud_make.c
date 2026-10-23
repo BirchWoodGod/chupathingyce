@@ -89,7 +89,8 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	unsigned char const *header;
 	unsigned long reference, size, got = 0, w, h, cw, ch, x, y;
 	unsigned short format;
-	unsigned char *pixels, *canvas, *out;
+	unsigned char *pixels, *canvas, *out, *full_pixels = NULL;
+	unsigned long full_w = 0, full_h = 0;
 	char path[256];
 	long made;
 
@@ -175,6 +176,13 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	size, and the cache file's room; drawn twice as big for each halving,
 	*shift) */
 	*shift = 0;
+	/* (the PC tier: the image as it is, for the level's sidecar - its
+	canvas the file's times the halvings', so its frames' fractions hold) */
+	full_w = w;
+	full_h = h;
+	full_pixels = h2_texture_sidecar_enabled() ? malloc(w * h * 4) : NULL;
+	if (full_pixels)
+		memcpy(full_pixels, pixels, w * h * 4);
 	/* (a meter's marks - a magazine's rounds - are a texel or two apart:
 	kept to 256) */
 	while (w > (kind == H2_HUD_SHADER_SCOPE || kind == H2_HUD_SHADER_METER ? 256UL : 128UL) ||
@@ -207,6 +215,7 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 		free(pixels);
 		free(canvas);
 		free(out);
+		free(full_pixels);
 		return NONE;
 	}
 	for (y = 0; y < h; y++)
@@ -231,7 +240,41 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	snprintf(path, sizeof(path), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap_tag)), image, kind);
 	made = bitmap_made(build, path, (unsigned short)cw, (unsigned short)ch, 16, 0, 0, out, cw * ch);
 	if (made == NONE)
+	{
+		free(full_pixels);
 		return NONE;
+	}
+	if (full_pixels && *shift > 0)
+	{
+		unsigned long fcw = cw << *shift, fch = ch << *shift, fx, fy;
+		unsigned char *full_canvas = calloc(fcw * fch * 4, 1), *full_out = malloc(fcw * fch);
+
+		if (full_canvas && full_out)
+		{
+			for (fy = 0; fy < full_h && fy < fch; fy++)
+				memcpy(full_canvas + 4 * (fy * fcw), full_pixels + 4 * (fy * full_w), 4 * (full_w < fcw ? full_w : fcw));
+			for (fy = 0; fy < fch; fy += 4)
+			{
+				for (fx = 0; fx < fcw; fx += 4)
+				{
+					unsigned char texels[64];
+					int k;
+
+					for (k = 0; k < 16; k++)
+						memcpy(texels + 4 * k, full_canvas + 4 * ((fy + (k >> 2)) * fcw + fx + (k & 3)), 4);
+					h2h_dxt5_block(texels, full_out + (fy / 4) * (fcw / 4) * 16 + (fx / 4) * 16);
+				}
+			}
+			build->bitmaps[made].sidecar_pixels = full_out;
+			build->bitmaps[made].sidecar_size = fcw * fch;
+			build->bitmaps[made].sidecar_width = (unsigned short)fcw;
+			build->bitmaps[made].sidecar_height = (unsigned short)fch;
+			full_out = NULL;
+		}
+		free(full_canvas);
+		free(full_out);
+	}
+	free(full_pixels);
 	h2h.images[h2h.count].bitmap_tag = bitmap_tag;
 	h2h.images[h2h.count].image = image;
 	h2h.images[h2h.count].kind = kind;

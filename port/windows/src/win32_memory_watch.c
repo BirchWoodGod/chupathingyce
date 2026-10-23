@@ -17,7 +17,11 @@ This file also reports crashes, which the game's own __try handler cannot
 
 /* the Xbox memory window (port/linux/src/platform.h) */
 #define PLATFORM_CONTIGUOUS_BASE 0x80000000UL
+#if defined(HALO_DEDICATED_SERVER)
 #define PLATFORM_CONTIGUOUS_SIZE 0x08000000UL
+#else
+#define PLATFORM_CONTIGUOUS_SIZE 0x10000000UL   /* (the PC tier's 256 MB: platform.h) */
+#endif
 
 #define WATCH_PAGE_SIZE 0x1000UL
 #define WATCH_PAGE_COUNT (PLATFORM_CONTIGUOUS_SIZE / WATCH_PAGE_SIZE)

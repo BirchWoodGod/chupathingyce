@@ -6188,6 +6188,28 @@ static void object_compute_function_values(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) a scenery object just damaged whose change colours its functions
+scale (Halo 2 levels' explosive fusion coils: their glow whitens as their
+body vitality falls - h2_level.c): its functions and change colours again,
+as an updated object's are; scenery is not updated each tick. Render
+only: nothing of it is in the game's state that the network compares */
+void object_refresh_scaled_change_colors_after_damage(
+	long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+	struct object_definition *object_definition = object_definition_get(object->definition_index);
+
+	if (object->object.type == _object_type_scenery &&
+		TEST_FLAG(object_definition->object.runtime_flags, _object_runtime_scaled_change_colors_bit))
+	{
+		object_type_export_function_values(object_index);
+		object_compute_function_values(object_index);
+		object_compute_change_colors(object_index);
+	}
+}
+#endif
+
 static void object_compute_change_colors(
 	long object_index)
 {

@@ -2491,6 +2491,79 @@ H2_ALIGN static void h2w_dxt1_block(unsigned char const *texels, unsigned char *
 /* the build's 32-bit textures from first on (the weapons' and vehicles'
 own, made Halo 2's A8R8G8B8: four times DXT1's bytes) made DXT1 here, at
 most limit a side, with their mips */
+/* a 32-bit image (linear, w x h; halved in place as its levels are made)
+as a DXT1 mip chain: *out (malloc'd), *total bytes, *levels; FALSE if not */
+H2_ALIGN static boolean h2w_dxt1_chain(unsigned char *p, unsigned long w, unsigned long h, unsigned char **out,
+	unsigned long *total, long *levels)
+{
+	unsigned long lw = w, lh = h, at = 0, x, y;
+	long level;
+
+	*total = 0;
+	*levels = 0;
+	for (;;)
+	{
+		*total += ((lw + 3) / 4) * ((lh + 3) / 4) * 8;
+		(*levels)++;
+		if (lw == 1 && lh == 1)
+			break;
+		lw = lw > 1 ? lw / 2 : 1;
+		lh = lh > 1 ? lh / 2 : 1;
+	}
+	*out = malloc(*total);
+	if (!*out)
+		return FALSE;
+	lw = w;
+	lh = h;
+	for (level = 0; level < *levels; level++)
+	{
+		unsigned long bx, by;
+
+		for (by = 0; by < (lh + 3) / 4; by++)
+		{
+			for (bx = 0; bx < (lw + 3) / 4; bx++)
+			{
+				unsigned char texels[64];
+				int k;
+
+				for (k = 0; k < 16; k++)
+				{
+					unsigned long tx = bx * 4 + (k & 3), ty = by * 4 + (k >> 2);
+
+					tx = tx < lw ? tx : lw - 1;
+					ty = ty < lh ? ty : lh - 1;
+					memcpy(texels + 4 * k, p + 4 * (ty * lw + tx), 4);
+				}
+				h2w_dxt1_block(texels, *out + at);
+				at += 8;
+			}
+		}
+		/* the next level, halved in place */
+		if (lw > 1 || lh > 1)
+		{
+			unsigned long nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1, c;
+
+			for (y = 0; y < nh; y++)
+			{
+				for (x = 0; x < nw; x++)
+				{
+					unsigned long x0 = 2 * x < lw ? 2 * x : lw - 1, x1 = 2 * x + 1 < lw ? 2 * x + 1 : lw - 1;
+					unsigned long y0 = 2 * y < lh ? 2 * y : lh - 1, y1 = 2 * y + 1 < lh ? 2 * y + 1 : lh - 1;
+
+					for (c = 0; c < 4; c++)
+					{
+						p[4 * (y * nw + x) + c] = (unsigned char)((p[4 * (y0 * lw + x0) + c] + p[4 * (y0 * lw + x1) + c] +
+							p[4 * (y1 * lw + x0) + c] + p[4 * (y1 * lw + x1) + c] + 2) / 4);
+					}
+				}
+			}
+			lw = nw;
+			lh = nh;
+		}
+	}
+	return TRUE;
+}
+
 H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsigned long limit)
 {
 	long i;
@@ -2498,7 +2571,7 @@ H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsi
 	for (i = first; i < build->bitmap_count; i++)
 	{
 		struct bitmap *b = &build->bitmaps[i];
-		unsigned long got = 0, w = b->width, h = b->height, total = 0, at = 0, x, y;
+		unsigned long got = 0, w = b->width, h = b->height, total = 0, x, y;
 		unsigned char *p, *out;
 		long levels = 0;
 
@@ -2509,6 +2582,28 @@ H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsi
 		{
 			free(p);
 			continue;
+		}
+		/* (the PC tier: the image at its own size too, for the level's
+		sidecar - h2_texture_sidecar.h; the file's as before) */
+		if ((w > limit || h > limit) && h2_texture_sidecar_enabled() && !b->sidecar_pixels)
+		{
+			unsigned char *copy = malloc(w * h * 4), *full;
+			unsigned long full_total;
+			long full_levels;
+
+			if (copy)
+			{
+				memcpy(copy, p, w * h * 4);
+				if (h2w_dxt1_chain(copy, w, h, &full, &full_total, &full_levels))
+				{
+					b->sidecar_pixels = full;
+					b->sidecar_size = full_total;
+					b->sidecar_width = (unsigned short)w;
+					b->sidecar_height = (unsigned short)h;
+					b->sidecar_mipmaps = (unsigned short)(full_levels - 1);
+				}
+				free(copy);
+			}
 		}
 		/* halved (2x2 averaged) to the limit */
 		while ((w > limit || h > limit) && w >= 8 && h >= 8)
@@ -2529,75 +2624,10 @@ H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsi
 			w /= 2;
 			h /= 2;
 		}
-		{
-			unsigned long lw = w, lh = h;
-
-			for (;;)
-			{
-				total += ((lw + 3) / 4) * ((lh + 3) / 4) * 8;
-				levels++;
-				if (lw == 1 && lh == 1)
-					break;
-				lw = lw > 1 ? lw / 2 : 1;
-				lh = lh > 1 ? lh / 2 : 1;
-			}
-		}
-		out = malloc(total);
-		if (!out)
+		if (!h2w_dxt1_chain(p, w, h, &out, &total, &levels))
 		{
 			free(p);
 			continue;
-		}
-		{
-			unsigned long lw = w, lh = h;
-			long level;
-
-			for (level = 0; level < levels; level++)
-			{
-				unsigned long bx, by;
-
-				for (by = 0; by < (lh + 3) / 4; by++)
-				{
-					for (bx = 0; bx < (lw + 3) / 4; bx++)
-					{
-						unsigned char texels[64];
-						int k;
-
-						for (k = 0; k < 16; k++)
-						{
-							unsigned long tx = bx * 4 + (k & 3), ty = by * 4 + (k >> 2);
-
-							tx = tx < lw ? tx : lw - 1;
-							ty = ty < lh ? ty : lh - 1;
-							memcpy(texels + 4 * k, p + 4 * (ty * lw + tx), 4);
-						}
-						h2w_dxt1_block(texels, out + at);
-						at += 8;
-					}
-				}
-				/* the next level, halved in place */
-				if (lw > 1 || lh > 1)
-				{
-					unsigned long nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1, c;
-
-					for (y = 0; y < nh; y++)
-					{
-						for (x = 0; x < nw; x++)
-						{
-							unsigned long x0 = 2 * x < lw ? 2 * x : lw - 1, x1 = 2 * x + 1 < lw ? 2 * x + 1 : lw - 1;
-							unsigned long y0 = 2 * y < lh ? 2 * y : lh - 1, y1 = 2 * y + 1 < lh ? 2 * y + 1 : lh - 1;
-
-							for (c = 0; c < 4; c++)
-							{
-								p[4 * (y * nw + x) + c] = (unsigned char)((p[4 * (y0 * lw + x0) + c] + p[4 * (y0 * lw + x1) + c] +
-									p[4 * (y1 * lw + x0) + c] + p[4 * (y1 * lw + x1) + c] + 2) / 4);
-							}
-						}
-					}
-					lw = nw;
-					lh = nh;
-				}
-			}
 		}
 		free(p);
 		b->width = (unsigned short)w;
