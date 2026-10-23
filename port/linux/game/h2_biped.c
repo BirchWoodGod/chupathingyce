@@ -79,7 +79,7 @@ enum
 	MAXIMUM_NODES = 64,
 	MAXIMUM_SECTIONS = 64,
 	MAXIMUM_MARKERS = 64,
-	MAXIMUM_MATERIALS = 16,
+	MAXIMUM_MATERIALS = 32,
 	MAXIMUM_PARTS = 32,
 	/* this engine's renderer skins this many nodes at once (rasterizer.h's
 	RASTERIZER_MAXIMUM_NODES_PER_MODEL less one) */
@@ -165,6 +165,12 @@ struct made_biped
 	short node_count;
 	char node_names[MAXIMUM_NODES][32];
 	short node_parent[MAXIMUM_NODES], node_child[MAXIMUM_NODES], node_sibling[MAXIMUM_NODES];
+	/* Halo 2's nodes: the model's each is (a node left out: its nearest
+	kept ancestor's - node_collapse) */
+	short h2_node_count;
+	short node_remap[MAXIMUM_NODES];
+	char h2_node_names[MAXIMUM_NODES][32];
+	long h2_hlmt_tag;
 	struct h2_animation_pose node_default[MAXIMUM_NODES];    /* this engine's convention */
 	float node_distance[MAXIMUM_NODES];
 	float node_inverse[MAXIMUM_NODES][13];      /* scale, forward, left, up, position */
@@ -692,7 +698,7 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 					/* its nodes: the section's node map's (the model's) */
 					if (type == 0x01)
 					{
-						o->nodes[0] = o->nodes[1] = (unsigned char)(rigid >= 0 ? rigid : 0);
+						o->nodes[0] = o->nodes[1] = (unsigned char)(rigid >= 0 && rigid < biped->h2_node_count ? biped->node_remap[rigid] : 0);
 						o->weight = 1.0f;
 					}
 					else
@@ -723,7 +729,7 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 
 							if (s.node_map && node < s.node_map_size)
 								node = s.node_map[node];
-							o->nodes[c] = node < biped->node_count ? node : 0;
+							o->nodes[c] = (unsigned char)(node < biped->h2_node_count ? biped->node_remap[node] : 0);
 						}
 						o->weight = second >= 0 && weights[best] + weights[second] > 0.0f ?
 							weights[best] / (weights[best] + weights[second]) : 1.0f;
@@ -997,8 +1003,9 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	snprintf(s->name, sizeof(s->name), "%s", short_name(h2_cache_tag_name(cache, h2_shader)));
 	template_tag = h2_cache_reference(cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
-	/* (an emblem: drawn by Halo 2 from the player's emblem; none here) */
-	if (strstr(template_name, "emblem"))
+	/* (an emblem: drawn by Halo 2 from the player's emblem; none here -
+	and transparent ones, the Spec Ops Elite's eye glow: stand_ins.md) */
+	if (strstr(template_name, "emblem") || strstr(template_name, "\\transparent\\"))
 	{
 		s->skipped = TRUE;
 		return (short)biped->shader_count++;
@@ -1062,6 +1069,133 @@ H2_ALIGN static int marker_compare(void const *a, void const *b)
 	}
 }
 
+/* the nodes' first children and next siblings from their parents (in the
+nodes' order) */
+H2_ALIGN static void node_links(short const *parents, short count, short *children, short *siblings)
+{
+	short n, m;
+
+	for (n = 0; n < count; n++)
+		children[n] = siblings[n] = NONE;
+	for (n = 0; n < count; n++)
+	{
+		for (m = n + 1; m < count && parents[n] != NONE; m++)
+		{
+			if (parents[m] == parents[n])
+			{
+				siblings[n] = m;
+				break;
+			}
+		}
+		for (m = 0; m < count; m++)
+		{
+			if (parents[m] == n)
+			{
+				children[n] = m;
+				break;
+			}
+		}
+	}
+}
+
+/* a skeleton of more nodes than this engine's renderer skins at once
+(RENDERER_NODES) made one it does: leaf nodes of the face (eyes, brows,
+lips, throat: the Elite's, animated in cinematics, not multiplayer) and
+physics helpers left out, their vertices their parents' (stand_ins.md) */
+H2_ALIGN static void node_collapse(struct made_biped *biped)
+{
+	short n, kept = 0, remap[MAXIMUM_NODES];
+	short count = biped->node_count;
+
+	for (n = 0; n < count; n++)
+		remap[n] = n;
+	if (count > RENDERER_NODES)
+	{
+		for (n = 0; n < count; n++)
+		{
+			char const *name = biped->node_names[n];
+			boolean leaf = biped->node_child[n] == NONE;
+
+			remap[n] = (leaf && n > 0 && (!strncmp(name, "f_", 2) || !strncmp(name, "eye_", 4) || !strcmp(name, "physics_control"))) ?
+				NONE : kept++;
+		}
+	}
+	if (kept == 0 || kept == count || kept > RENDERER_NODES)
+	{
+		for (n = 0; n < count; n++)
+			biped->node_remap[n] = n;
+		return;
+	}
+	/* (each left out: its nearest kept ancestor) */
+	for (n = 0; n < count; n++)
+	{
+		short a = n;
+
+		while (a != NONE && remap[a] == NONE)
+			a = biped->node_parent[a];
+		biped->node_remap[n] = a != NONE ? remap[a] : 0;
+	}
+	for (n = 0; n < count; n++)
+	{
+		short to = remap[n];
+
+		if (to == NONE)
+			continue;
+		memmove(biped->node_names[to], biped->node_names[n], 32);
+		biped->node_parent[to] = biped->node_parent[n] != NONE ? biped->node_remap[biped->node_parent[n]] : NONE;
+		biped->node_default[to] = biped->node_default[n];
+		memmove(biped->node_inverse[to], biped->node_inverse[n], sizeof(biped->node_inverse[n]));
+		biped->node_distance[to] = biped->node_distance[n];
+	}
+	biped->node_count = kept;
+	node_links(biped->node_parent, biped->node_count, biped->node_child, biped->node_sibling);
+	platform_log("h2 bipeds: %s: %d nodes of Halo 2's %d (the face's and physics' leaves left out)", biped->name,
+		(int)kept, (int)count);
+}
+
+/* (the model's variant "default" - else its first: hlmt 0x50, 0x38 each:
+its regions at 0x14, 0x14 each, their permutations at 8, 0x20 each) the
+permutation a region shows: its name (an empty one: none), FALSE if the
+variant does not name the region */
+H2_ALIGN static boolean variant_permutation(struct h2_cache *cache, long hlmt_tag, char const *region, char *permutation,
+	long size)
+{
+	struct h2_cache_tag t;
+	long variant_count, region_count, i, chosen = 0;
+	unsigned long variants, regions;
+
+	if (hlmt_tag == NONE || !h2_cache_tag_get(cache, hlmt_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
+	{
+		return FALSE;
+	}
+	for (i = 0; i < variant_count; i++)
+	{
+		char name[64];
+
+		name_of(cache, h2_cache_read32(cache, variants + 0x38 * i), name, sizeof(name));
+		if (!strcmp(name, "default"))
+			chosen = i;
+	}
+	if (!h2_cache_block(cache, variants + 0x38 * chosen + 0x14, 0x14, &region_count, &regions))
+		return FALSE;
+	for (i = 0; i < region_count; i++)
+	{
+		char name[64];
+		long permutation_count;
+		unsigned long permutations;
+
+		name_of(cache, h2_cache_read32(cache, regions + 0x14 * i), name, sizeof(name));
+		if (strcmp(name, region))
+			continue;
+		permutation[0] = 0;
+		if (h2_cache_block(cache, regions + 0x14 * i + 8, 0x20, &permutation_count, &permutations) && permutation_count > 0)
+			name_of(cache, h2_cache_read32(cache, permutations), permutation, size);
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* a render model read and made (its nodes, markers, regions, shaders and
 geometries) */
 H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made_biped *biped, long model_tag)
@@ -1099,7 +1233,11 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 		d->scale = 1.0f;
 		memcpy(biped->node_inverse[i], n + 0x28, 52);
 		biped->node_distance[i] = readf(n + 0x5C);
+		memcpy(biped->h2_node_names[i], biped->node_names[i], 32);
 	}
+	biped->h2_node_count = biped->node_count;
+	node_links(biped->node_parent, biped->node_count, biped->node_child, biped->node_sibling);
+	node_collapse(biped);
 	/* shaders, by material */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		biped->material_shader[i] = NONE;
@@ -1172,6 +1310,45 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 			if (region->permutations[region->permutation_count].geometry[H2_BIPED_DETAIL_LEVELS - 1] != NONE)
 				region->permutation_count++;
 		}
+		/* (the model's default variant's permutation first - the one an
+		object shows unless chosen; none named: an empty permutation, the
+		region hidden, as Halo 2's multiplayer Elite's honour guard armour) */
+		{
+			char wanted[32];
+
+			if (region->permutation_count && variant_permutation(cache, biped->h2_hlmt_tag, region->name, wanted, sizeof(wanted)))
+			{
+				long k, found = NONE;
+
+				for (k = 0; k < region->permutation_count; k++)
+				{
+					if (!strcmp(region->permutations[k].name, wanted))
+						found = k;
+				}
+				if (found > 0)
+				{
+					struct made_region copy = *region;
+
+					region->permutations[0] = copy.permutations[found];
+					for (k = 0, j = 1; k < copy.permutation_count; k++)
+					{
+						if (k != found)
+							region->permutations[j++] = copy.permutations[k];
+					}
+				}
+				else if (found == NONE && region->permutation_count < H2_BIPED_MAXIMUM_PERMUTATIONS)
+				{
+					int level;
+
+					memmove(&region->permutations[1], &region->permutations[0],
+						(unsigned long)region->permutation_count * sizeof(region->permutations[0]));
+					snprintf(region->permutations[0].name, sizeof(region->permutations[0].name), "%s", "none");
+					for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+						region->permutations[0].geometry[level] = NONE;
+					region->permutation_count++;
+				}
+			}
+		}
 		if (region->permutation_count)
 			biped->region_count++;
 	}
@@ -1205,7 +1382,7 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 				signed char region = m ? (signed char)m[0] : -1, permutation = m ? (signed char)m[1] : -1;
 				long r, p;
 
-				if (!m || m[2] >= biped->node_count)
+				if (!m || m[2] >= biped->h2_node_count)
 					continue;
 				for (r = region < 0 ? 0 : region; r <= (region < 0 ? 0 : region) && r < biped->region_count; r++)
 				{
@@ -1216,7 +1393,7 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 
 						marker->instances[marker->instance_count].region = (unsigned char)r;
 						marker->instances[marker->instance_count].permutation = (unsigned char)p;
-						marker->instances[marker->instance_count].node = m[2];
+						marker->instances[marker->instance_count].node = (unsigned char)biped->node_remap[m[2]];
 						memcpy(marker->instances[marker->instance_count].translation, m + 4, 12);
 						memcpy(marker->instances[marker->instance_count].rotation, m + 0x10, 16);
 						for (k = 0; k < 3; k++)
@@ -1227,6 +1404,33 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 			}
 			if (marker->instance_count)
 				biped->marker_count++;
+		}
+		/* (the Elite's hands are "right_hand_elite" and "left_hand_elite",
+		where its weapons go: this engine's units hold theirs at "right
+		hand" - an alias of each where the model has no marker so named) */
+		{
+			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" } };
+			long a, k;
+
+			for (a = 0; a < (long)(sizeof(aliases) / sizeof(aliases[0])) && biped->marker_count < MAXIMUM_MARKERS; a++)
+			{
+				boolean have = FALSE;
+				long found = NONE;
+
+				for (k = 0; k < biped->marker_count; k++)
+				{
+					if (!strcmp(biped->markers[k].name, aliases[a][1]))
+						have = TRUE;
+					if (!strcmp(biped->markers[k].name, aliases[a][0]))
+						found = k;
+				}
+				if (!have && found != NONE)
+				{
+					biped->markers[biped->marker_count] = biped->markers[found];
+					snprintf(biped->markers[biped->marker_count].name, sizeof(biped->markers[0].name), "%s", aliases[a][1]);
+					biped->marker_count++;
+				}
+			}
 		}
 		qsort(biped->markers, (size_t)biped->marker_count, sizeof(biped->markers[0]), marker_compare);
 	}
@@ -1516,8 +1720,9 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	unsigned long root, nodes, spheres;
 	long region_count, i, j, k, material_count;
 	unsigned long regions, h2_materials;
-	short material_map[16];
+	short material_map[MAXIMUM_MATERIALS];
 	long node_bsps[MAXIMUM_NODES];
+	short coll_node[MAXIMUM_NODES];
 
 	if (!kit_root || biped->h2_coll_tag == NONE || !h2_cache_tag_get(cache, biped->h2_coll_tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions))
@@ -1535,11 +1740,11 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	deep_copy(host, halo_tag_layout_root('coll'), root, 0);
 	host->set_root(c, biped->first_tag + _tag_collision, root);
 	/* Halo 2's materials: the stock model's by name */
-	for (i = 0; i < 16; i++)
+	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;
 	if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
 	{
-		for (i = 0; i < material_count && i < 16; i++)
+		for (i = 0; i < material_count && i < MAXIMUM_MATERIALS; i++)
 		{
 			char name[64];
 
@@ -1547,6 +1752,30 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
 		}
 	}
+	/* (the collision model's nodes: the model's of the same names - a node
+	the model left out, its ancestor's) */
+	{
+		long coll_count, k2;
+		unsigned long coll_nodes;
+
+		for (i = 0; i < MAXIMUM_NODES; i++)
+			coll_node[i] = NONE;
+		if (h2_cache_block(cache, t.address + 0x2C, 0xC, &coll_count, &coll_nodes))
+		{
+			for (i = 0; i < coll_count && i < MAXIMUM_NODES; i++)
+			{
+				char name[64];
+
+				name_of(cache, h2_cache_read32(cache, coll_nodes + 0xC * i), name, sizeof(name));
+				for (k2 = 0; k2 < biped->h2_node_count; k2++)
+				{
+					if (!strcmp(biped->h2_node_names[k2], name))
+						coll_node[i] = biped->node_remap[k2];
+				}
+			}
+		}
+	}
+#define COLL_NODE(index) ((index) >= 0 && (index) < MAXIMUM_NODES ? coll_node[(index)] : NONE)
 	/* (how many collision BSPs each node has: its region's base
 	permutation's) */
 	memset(node_bsps, 0, sizeof(node_bsps));
@@ -1562,7 +1791,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 		}
 		for (j = 0; j < bsp_count; j++)
 		{
-			short node = read16(h2_cache_at(cache, bsps + 0x44 * j, 2));
+			short node = COLL_NODE(read16(h2_cache_at(cache, bsps + 0x44 * j, 2)));
 
 			if (node >= 0 && node < biped->node_count)
 				node_bsps[node]++;
@@ -1600,7 +1829,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 			}
 			for (j = 0; j < bsp_count && written < node_bsps[i]; j++)
 			{
-				if (read16(h2_cache_at(cache, bsps + 0x44 * j, 2)) != i)
+				if (COLL_NODE(read16(h2_cache_at(cache, bsps + 0x44 * j, 2))) != i)
 					continue;
 				if (!host->collision_convert(c, bsps_out + CE_COLLISION_BSP_SIZE * written, bsps + 0x44 * j + 4, NONE))
 					return FALSE;
@@ -1615,7 +1844,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 						unsigned char *s = host->at(c, surfaces + 12 * k);
 						short material = read16(s + 10);
 
-						write16(s + 10, material >= 0 && material < 16 ? material_map[material] : 1);
+						write16(s + 10, material >= 0 && material < MAXIMUM_MATERIALS ? material_map[material] : 1);
 					}
 				}
 				written++;
@@ -1638,11 +1867,12 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 
 				if (!h)
 					continue;
-				write16(o, read16(h) >= 0 && read16(h) < biped->node_count ? read16(h) : 0);
+				write16(o, COLL_NODE(read16(h)) != NONE ? COLL_NODE(read16(h)) : 0);
 				memcpy(o + 0x10, h + 4, 16);
 			}
 		}
 	}
+#undef COLL_NODE
 	return !host->failed(c);
 }
 
@@ -1672,6 +1902,36 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 		host->reference(c, root + offsetof(struct biped_definition, object.collision_model), 'coll',
 			host->tag_id(c, biped->first_tag + _tag_collision));
 	o = host->at(c, root);
+	/* Halo 2's own shape (its biped tag: MCC's as the Xbox's - the
+	camera's heights at 0x218 and 0x21C, the collision pill's heights and
+	radius at 0x268..0x270, the object's bounding radius at 4); the rest -
+	speeds, jumps, landing, turning, autoaim - this engine's, as the stock
+	multiplayer biped's (stand_ins.md) */
+	{
+		struct h2_cache_tag t;
+		unsigned char const *h;
+
+		if (biped->h2_biped_tag != NONE && h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) && t.size >= 0x274 &&
+			(h = h2_cache_at(host->cache, t.address, 0x274)) != NULL)
+		{
+			float standing = readf(h + 0x268), crouching = readf(h + 0x26C), radius = readf(h + 0x270);
+			float camera_standing = readf(h + 0x218), camera_crouching = readf(h + 0x21C), bounding = readf(h + 4);
+
+			if (standing > 0.2f && standing < 2.0f && crouching > 0.1f && crouching <= standing && radius > 0.05f && radius < 1.0f)
+			{
+				writef(o + offsetof(struct biped_definition, biped.collision_height_standing), standing);
+				writef(o + offsetof(struct biped_definition, biped.collision_height_crouching), crouching);
+				writef(o + offsetof(struct biped_definition, biped.collision_radius), radius);
+			}
+			if (camera_standing > 0.2f && camera_standing < 2.0f && camera_crouching > 0.1f && camera_crouching <= camera_standing)
+			{
+				writef(o + offsetof(struct biped_definition, biped.standing_camera_height), camera_standing);
+				writef(o + offsetof(struct biped_definition, biped.crouching_camera_height), camera_crouching);
+			}
+			if (bounding > 0.1f && bounding < 4.0f)
+				writef(o + offsetof(struct biped_definition, object.bounding_radius), bounding);
+		}
+	}
 	/* (its pelvis and head among its nodes) */
 	write16(o + offsetof(struct biped_definition, biped.runtime_pelvis_node_index), 0);
 	write16(o + offsetof(struct biped_definition, biped.runtime_head_node_index), 0);
@@ -1719,6 +1979,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			platform_log("h2 bipeds: %s: no %s", biped->name, biped_sources[b].biped);
 			continue;
 		}
+		biped->h2_hlmt_tag = hlmt_tag;
 		biped->h2_model_tag = h2_cache_reference(host->cache, hlmt.address);
 		biped->h2_coll_tag = h2_cache_reference(host->cache, hlmt.address + 0x08);
 		biped->h2_jmad_tag = h2_cache_reference(host->cache, hlmt.address + 0x10);
@@ -1739,7 +2000,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			continue;
 		}
 		biped->graph = h2_graph_make(host->cache, biped->h2_jmad_tag, (char const (*)[32])biped->node_names, biped->node_default,
-			biped->node_count, why, sizeof(why));
+			biped->node_parent, biped->node_count, why, sizeof(why));
 		if (!biped->graph)
 		{
 			platform_log("h2 bipeds: %s: its animation graph: %s", biped->name, why);

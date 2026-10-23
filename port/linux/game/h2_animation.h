@@ -78,13 +78,15 @@ struct h2_graph_report
 /* ---------- prototypes/H2_ANIMATION.C */
 
 /* the graph of a jmad tag (its index) made for a model of node_count
-nodes (their names and default places, in this engine's convention): NULL
-and why if it cannot be */
+nodes (their names, default places in this engine's convention and
+parents): NULL and why if it cannot be. The graph's nodes are the model's
+(Halo 2's by name; ones the model left out are not animated) */
 struct h2_graph *h2_graph_make(
 	struct h2_cache *cache,
 	long jmad_tag,
 	char const (*node_names)[32],
 	struct h2_animation_pose const *node_defaults,
+	short const *node_parents,
 	short node_count,
 	char *why,
 	long why_size);

@@ -1921,6 +1921,7 @@ H2_ALIGN struct h2_graph *h2_graph_make(
 	long jmad_tag,
 	char const (*node_names)[32],
 	struct h2_animation_pose const *node_defaults,
+	short const *node_parents,
 	short node_count,
 	char *why,
 	long why_size)
@@ -1959,22 +1960,28 @@ H2_ALIGN struct h2_graph *h2_graph_make(
 		return NULL;
 	}
 	graph->graph_count = 1;
-	/* the graph's own nodes' links (the model's order is the graph's) */
+	/* the nodes' links: the model's (its order is the graph's) */
 	for (i = 0; i < node_count; i++)
-		graph->parents[i] = graph->first_children[i] = graph->next_siblings[i] = NONE;
-	if (h2_cache_block(cache, graph->graphs[0].address + JMAD_NODES, JMAD_NODE_SIZE, &count, &nodes))
 	{
-		for (i = 0; i < count; i++)
-		{
-			unsigned char const *e = h2_cache_at(cache, nodes + JMAD_NODE_SIZE * i, JMAD_NODE_SIZE);
-			short n = graph->graphs[0].node_to_model[i];
-			short sibling = e ? read16(e + 4) : NONE, child = e ? read16(e + 6) : NONE, parent = e ? read16(e + 8) : NONE;
+		short m;
 
-			if (n == NONE || !e)
-				continue;
-			graph->next_siblings[n] = sibling >= 0 && sibling < count ? graph->graphs[0].node_to_model[sibling] : NONE;
-			graph->first_children[n] = child >= 0 && child < count ? graph->graphs[0].node_to_model[child] : NONE;
-			graph->parents[n] = parent >= 0 && parent < count ? graph->graphs[0].node_to_model[parent] : NONE;
+		graph->parents[i] = node_parents[i];
+		graph->first_children[i] = graph->next_siblings[i] = NONE;
+		for (m = (short)(i + 1); m < node_count && node_parents[i] != NONE; m++)
+		{
+			if (node_parents[m] == node_parents[i])
+			{
+				graph->next_siblings[i] = m;
+				break;
+			}
+		}
+		for (m = 0; m < node_count; m++)
+		{
+			if (node_parents[m] == i)
+			{
+				graph->first_children[i] = m;
+				break;
+			}
 		}
 	}
 	/* the graphs it inherits (their nodes the model's by name) */
