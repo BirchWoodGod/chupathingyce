@@ -87,6 +87,7 @@ enum
 	H2_SBSP_INSTANCE_DEFINITIONS = 0x138,
 	H2_SBSP_INSTANCES = 0x140,
 	H2_CLUSTER_SIZE = 0xB0,
+	H2_SBSP_BACKGROUND_PALETTE = 0xD4,
 	H2_INSTANCE_DEFINITION_SIZE = 0xC8,
 	H2_INSTANCE_SIZE = 0x58,
 	H2_PORTAL_SIZE = 0x24,
@@ -2621,6 +2622,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	unsigned long header = region_alloc(r, 0x18);
 	unsigned long root = region_alloc(r, 0x288);
 	unsigned long field;
+	long background_palette_count = 0;
 	long i, k, count;
 	unsigned long elements;
 	long total_surfaces = 0, total_vertices = 0;
@@ -3017,6 +3019,29 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	}
 	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &count, &elements))
 		count = 0;
+	/* the background sound palette: Halo 2's entries' names (their sounds are
+	not tags of this level: port/linux/game/h2_sound.c plays the ambience for the
+	name of the entry the listener's cluster has) */
+	{
+		long palette_count = 0;
+		unsigned long palette_elements = 0;
+
+		if (h2_cache_block(cache, build->sbsp + H2_SBSP_BACKGROUND_PALETTE, 0x64, &palette_count, &palette_elements) &&
+			palette_count > 0 && palette_count <= 64)
+		{
+			unsigned long palette = region_block(r, root + 0x1FC, palette_count, 0x74);
+
+			for (k = 0; k < palette_count && !r->b.failed; k++)
+			{
+				void const *name = h2_cache_at(cache, palette_elements + 0x64UL * (unsigned long)k, 0x20);
+
+				if (name)
+					memcpy(region_at(r, palette + 0x74UL * (unsigned long)k), name, 0x20);
+				region_reference(r, palette + 0x74UL * (unsigned long)k + 0x20, 'lsnd', 0xFFFFFFFFUL);
+			}
+			background_palette_count = palette_count;
+		}
+	}
 	field = region_block(r, root + 0x134, build->cluster_count, 104);
 	for (i = 0; i < build->cluster_count; i++)
 	{
@@ -3034,7 +3059,11 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		/* (under the water's fog plane: geometry below it fogged as seen
 		from here - the plane's index with the top bit) */
 		write16(o + 2, ids->fog != 0xFFFFFFFFUL ? (short)0x8000 : -1);
-		write16(o + 4, -1);
+		{
+			short sound = h2 ? (short)(h2[0x72] | h2[0x73] << 8) : -1;
+
+			write16(o + 4, sound >= 0 && sound < background_palette_count ? sound : -1);
+		}
 		write16(o + 6, -1);
 		write16(o + 8, -1);
 		for (k = 0; k < n && s; k++)

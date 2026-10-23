@@ -59,6 +59,9 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include "sound/sound_classes.h"
 #include "sound/game_sound.h"
 #include "scenario/scenario.h"
+#include "structures/structure_bsp_definitions.h"
+#include "game/players.h"
+#include "camera/observer.h"
 #include "h2_sound.h"
 #include "h2_gestalt.h"
 #include "h2_cache.h"
@@ -139,11 +142,11 @@ static struct
 	char const *sound;
 } const machine_events[] =
 {
+	{ "house_gate_control", H2_SOUND_MACHINE_PRESSED, "ambience\\device_machines\\zanzibar_gate_button\\button_push" },
+	{ "house_gate", H2_SOUND_MACHINE_CLOSE, "ambience\\device_machines\\zanzibar_house_gate\\house_gate_open" },
 	{ "house_gate", H2_SOUND_MACHINE_OPEN, "ambience\\device_machines\\zanzibar_house_gate\\house_gate_open" },
 	{ "house_gate", H2_SOUND_MACHINE_OPENED, "ambience\\device_machines\\zanzibar_house_gate\\house_gate_opened" },
 	{ "gate_button", H2_SOUND_MACHINE_PRESSED, "ambience\\device_machines\\zanzibar_gate_button\\button_push" },
-	{ "house_gate_control", H2_SOUND_MACHINE_PRESSED, "ambience\\device_machines\\zanzibar_gate_button\\button_push" },
-	{ "main_crane", H2_SOUND_MACHINE_COLLIDE, "ambience\\device_machines\\zanzibar_main_crane\\main_crane_collide" },
 	{ NULL, 0, NULL }
 };
 
@@ -247,6 +250,8 @@ struct emitter
 	boolean unspatialized;
 	real period_minimum;
 	real period_maximum;
+	/* the ambience bed: 1 heard outside, 2 inside */
+	int bed_side;
 	double next_time;
 };
 
@@ -283,6 +288,8 @@ static struct
 	struct emitter emitters[MAXIMUM_EMITTERS];
 	long emitter_count;
 	double time;
+	char ambience_name[40];
+	boolean inside;
 	unsigned long random;
 	/* a pool sound's sound tags handed out so far */
 	long pool_used;
@@ -787,6 +794,8 @@ struct emitter_plan
 	boolean unspatialized;
 	real period_minimum;
 	real period_maximum;
+	/* the ambience bed: 1 heard outside, 2 inside */
+	int bed_side;
 };
 
 /* the tags of `group` a tag refers to (references are a group and a handle, found by scanning its bytes) */
@@ -836,10 +845,19 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 		snprintf(plans[count].name, sizeof(plans[count].name), "S:%s", bed_names[b]);
 		plans[count].loop = TRUE;
 		plans[count].unspatialized = TRUE;
+		plans[count].bed_side = 1;
 		plans[count].period_minimum = plans[count].period_maximum = 0;
 		memset(&plans[count].position, 0, sizeof(plans[count].position));
 		count++;
 	}
+	/* (and the inside's: the in-building hum, where the background sound says the listener is inside) */
+	snprintf(plans[count].name, sizeof(plans[count].name), "S:%s", "ambience\\device_machines\\zanzibar_inbuilding\\inbuilding\\loop");
+	plans[count].loop = TRUE;
+	plans[count].unspatialized = TRUE;
+	plans[count].bed_side = 2;
+	plans[count].period_minimum = plans[count].period_maximum = 0;
+	memset(&plans[count].position, 0, sizeof(plans[count].position));
+	count++;
 	/* the sound scenery: placements (position at +8) of palette entries (a tag reference at +0) */
 	if (h2_cache_block(cache, scenario.address + 0xE0, 0x28, &palette_count, &palette) &&
 		h2_cache_block(cache, scenario.address + 0xD8, 0x50, &n, &elements))
@@ -892,9 +910,12 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 						(unsigned long)bytes[o + 11] << 24;
 					hi.bits = (unsigned long)bytes[o + 12] | (unsigned long)bytes[o + 13] << 8 | (unsigned long)bytes[o + 14] << 16 |
 						(unsigned long)bytes[o + 15] << 24;
+					if (strstr(name, "inbuilding"))
+						continue;
 					snprintf(plans[count].name, sizeof(plans[count].name), "%s", name + 6);
 					memcpy(&plans[count].position, p + 8, 12);
 					plans[count].unspatialized = FALSE;
+					plans[count].bed_side = 0;
 					plans[count].loop = strstr(name, "\\loop") != NULL;
 					if (plans[count].loop)
 					{
@@ -947,6 +968,7 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 						snprintf(plans[count].name, sizeof(plans[count].name), "%s", machine_loops[m].loop);
 						memcpy(&plans[count].position, p + 8, 12);
 						plans[count].loop = TRUE;
+						plans[count].bed_side = 0;
 						plans[count].unspatialized = FALSE;
 						plans[count].period_minimum = plans[count].period_maximum = 0;
 						count++;
@@ -1334,6 +1356,8 @@ void h2_sounds_map_loaded(
 
 			snprintf(v->name, sizeof(v->name), "%s", bare(row->h2));
 			v->tag_index = tag_index;
+			if (dump)
+				platform_log("h2 sound: %s is carried by %s", v->name, tag_get_name(tag_index));
 		}
 		pending_count++;
 	}
@@ -1532,6 +1556,7 @@ void h2_sounds_map_loaded(
 					e->position = plans[p].position;
 					e->loop = plans[p].loop;
 					e->unspatialized = plans[p].unspatialized;
+					e->bed_side = plans[p].bed_side;
 					e->period_minimum = plans[p].period_minimum;
 					e->period_maximum = plans[p].period_maximum;
 					/* (spread: the scenery does not all start at once) */
@@ -1694,6 +1719,26 @@ static double vessel_fire(long tag_index, real_point3d const *position, boolean 
 	return permutation_seconds(d, k);
 }
 
+/* the name of the background sound palette entry of the first local player's cluster ("" if none) */
+static char const *listener_ambience(void)
+{
+	struct structure_bsp *bsp = global_structure_bsp_get();
+	long player = local_player_get_player_index(0);
+	struct observer_result const *camera;
+	struct structure_cluster *cluster;
+
+	if (player == NONE || !bsp)
+		return "";
+	camera = observer_get_camera(0);
+	if (camera->location.cluster_index == NONE || camera->location.cluster_index >= bsp->clusters.count)
+		return "";
+	cluster = TAG_BLOCK_GET_ELEMENT(&bsp->clusters, camera->location.cluster_index, struct structure_cluster);
+	if (cluster->background_sound_palette_index < 0 || cluster->background_sound_palette_index >= bsp->background_sound_palette.count)
+		return "";
+	return (char const *)TAG_BLOCK_GET_ELEMENT(&bsp->background_sound_palette, cluster->background_sound_palette_index,
+		struct structure_background_sound_palette_entry);
+}
+
 void h2_sounds_update(
 	real dt)
 {
@@ -1702,6 +1747,18 @@ void h2_sounds_update(
 	if (!h2_sound_globals.loaded || !h2_sound_globals.emitter_count || global_structure_bsp_tag_index_get() == NONE)
 		return;
 	h2_sound_globals.time += (double)dt;
+	{
+		char const *name = listener_ambience();
+		int inside = strstr(name, "inside") != NULL || strstr(name, "indoor") != NULL;
+
+		if (strncmp(name, h2_sound_globals.ambience_name, sizeof(h2_sound_globals.ambience_name) - 1))
+		{
+			snprintf(h2_sound_globals.ambience_name, sizeof(h2_sound_globals.ambience_name), "%s", name);
+			if (setting("HALO_H2_SOUND_DUMP", 0))
+				platform_log("h2 sound: the listener's background sound is \"%s\" (%s)", name, inside ? "inside" : "outside");
+		}
+		h2_sound_globals.inside = inside;
+	}
 	for (i = 0; i < h2_sound_globals.emitter_count; i++)
 	{
 		struct emitter *e = &h2_sound_globals.emitters[i];
@@ -1709,6 +1766,12 @@ void h2_sounds_update(
 
 		if (h2_sound_globals.time < e->next_time)
 			continue;
+		/* (the bed has an outside and an inside: the other is not started) */
+		if (e->bed_side && e->bed_side != (h2_sound_globals.inside ? 2 : 1))
+		{
+			e->next_time = h2_sound_globals.time + 0.25;
+			continue;
+		}
 		length = vessel_fire(h2_sound_globals.vessels[e->vessel].tag_index, &e->position, e->unspatialized);
 		if (length <= 0.0)
 		{
@@ -1752,6 +1815,31 @@ boolean h2_sound_machine_event(
 			return h2_sound_play_at(machine_events[m].sound, position);
 	}
 	return FALSE;
+}
+
+/* A unit's pain or death sound: a Halo 2 Elite's (the unit's definition tag has "elite" in its name) is
+the Elite's own voice, the sound the unit would have otherwise for all else. */
+long h2_sound_voice(
+	char const *unit_definition_name,
+	short vocalization_type,
+	long sound_definition_index)
+{
+	char const *name;
+	long tag_index;
+
+	if (!h2_sound_globals.loaded || !unit_definition_name || !strstr(unit_definition_name, "elite"))
+		return sound_definition_index;
+	/* (the vocalization types: 6-13 pains and screams, 14-19 deaths, 16 falling) */
+	if (vocalization_type >= 6 && vocalization_type <= 13)
+		name = "dialog\\combat\\elite_mp\\elite_pain";
+	else if (vocalization_type == 16)
+		name = "dialog\\combat\\elite_mp\\elite_deathfall";
+	else if (vocalization_type >= 14 && vocalization_type <= 19)
+		name = "dialog\\combat\\elite_mp\\elite_death";
+	else
+		return sound_definition_index;
+	tag_index = h2_sound_vessel(name);
+	return tag_index != NONE ? tag_index : sound_definition_index;
 }
 
 boolean h2_sound_table_replaces(
