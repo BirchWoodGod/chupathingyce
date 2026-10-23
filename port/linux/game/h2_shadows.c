@@ -410,9 +410,3 @@ float h2_shadows_darkness(
 	}
 	return darkness;
 }
-
-float h2_shadows_length_radii(
-	void)
-{
-	return 4.0f;
-}

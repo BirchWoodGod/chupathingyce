@@ -54,9 +54,8 @@ boolean h2_shadows_level(void);
 short h2_shadows_active(void);
 
 /* (render_objects.c, full tier) an object's shadow: its direction (unit,
-down) and its colour, from its lighting's (shadow_vector, shadow_color, the
-lightmap's under it) and the accuracy of the incident direction there;
-FALSE: left as they are */
+down) and its colour, given its lighting's (shadow_vector, shadow_color:
+the lightmap's light under it); FALSE: left as they are */
 boolean h2_shadows_object(float shadow_vector[3], float shadow_color[3]);
 
 /* (h2_level.c, as a level is built) the level's sun from its Halo 2 map:
@@ -87,9 +86,5 @@ float h2_shadows_softness(void);
 darkening scaled (HALO_H2_SHADOW_DARKNESS, 1.35 the default) */
 float h2_shadows_darkness(void);
 
-/* (render_objects.c, full tier) how far the shadow texture reaches past
-the object's bounding sphere along the sun (its length: 4 radii in this
-engine's) */
-float h2_shadows_length_radii(void);
 
 #endif
