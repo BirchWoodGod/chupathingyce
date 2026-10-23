@@ -1859,6 +1859,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					}
 					else if (detail_blend && !getenv("HALO_H2_NO_DETAIL_BLEND"))
 					{
+						/* (this engine's blended: base alpha x primary (stage 1)
+						+ (1 - alpha) x secondary (stage 2) -
+						rasterizer_xbox_environment.c; HALO_H2_BLEND_SWAP the
+						other way, HALO_H2_FORCE_ALPHA a test) */
 						int swap = getenv("HALO_H2_BLEND_SWAP") != NULL;
 
 						use[0] = roles[swap ? 0 : 1];
@@ -6607,6 +6611,23 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 			{
 				memset(p + k, 0, 8);
 				p[k] = p[k + 1] = b->alpha;
+			}
+		}
+	}
+	/* (debug) HALO_H2_FORCE_ALPHA="name,value": that DXT5 bitmap's alpha all value */
+	if (getenv("HALO_H2_FORCE_ALPHA") && b->format == 16)
+	{
+		char name[128];
+		int value = 0;
+
+		if (sscanf(getenv("HALO_H2_FORCE_ALPHA"), "%127[^,],%d", name, &value) == 2 && strstr(b->path, name))
+		{
+			unsigned long k;
+
+			for (k = 0; k + 16 <= got; k += 16)
+			{
+				p[k] = p[k + 1] = (unsigned char)value;
+				memset(p + k + 2, 0, 6);
 			}
 		}
 	}
