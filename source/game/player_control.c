@@ -1590,10 +1590,20 @@ static void get_local_player_input_blob(
 				{
 					struct biped_datum *biped = biped_try_and_get(player->unit_index);
 
+#ifdef HALO_LINUX
+					/* port: a Halo 2 Ghost's driver's crouch is its boost, held at
+					full stick (port/linux/game/h2_vehicle_boost.c) */
+					extern boolean h2_vehicle_boost_capable(long vehicle_index);
+#endif
+
 					if (biped &&
 						(controls_enable_crouch ||
 						TEST_FLAG(biped->biped.flags, _biped_airborne_bit) ||
-						magnitude_squared2d(&input->throttle) < 0.98f * 0.98f))
+						magnitude_squared2d(&input->throttle) < 0.98f * 0.98f
+#ifdef HALO_LINUX
+						|| h2_vehicle_boost_capable(biped->object.parent_object_index)
+#endif
+						))
 					{
 						SET_FLAG(
 							input->unit_control_flags,
