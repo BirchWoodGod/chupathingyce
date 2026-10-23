@@ -664,7 +664,12 @@ static void first_person_weapon_draw_hand(
 							0.0f,
 							model_node_matrices,
 							NULL,
-							weapon->object.outgoing_change_colors,
+							/* port: a first-person model with its own arms (Halo 2's
+							weapons): the arms' plates the unit's colours, as
+							the hands' are - the weapon's left them white */
+							TEST_FLAG(weapon_definition->weapon.flags, _weapon_first_person_model_has_hands_bit) ?
+								unit->object.outgoing_change_colors :
+								weapon->object.outgoing_change_colors,
 							weapon->object.outgoing_function_values,
 							lighting,
 							&render.camera.position,
