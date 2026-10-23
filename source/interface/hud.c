@@ -1311,10 +1311,17 @@ void hud_draw_screen(
 				perspective != _director_perspective_scripted &&
 				player->unit_index != NONE)
 			{
-				hud_render_weapon_interface(player);
+				/* port: a Halo 2 level's own HUD (port/linux/game/h2_hud.c) in
+				place of this engine's unit and weapon HUD */
+				extern int h2_hud_draw(short local_player_index, long unit_index);
+				boolean halo2_hud = h2_hud_draw(render.local_player_index, player->unit_index);
+
+				if (!halo2_hud)
+					hud_render_weapon_interface(player);
 				hud_show_action_response(player_index);
 				hud_play_unit_sounds_from_render(player, hud_scripted_globals->show_hud);
-				hud_render_unit_interface(player);
+				if (!halo2_hud)
+					hud_render_unit_interface(player);
 				hud_render_nav_points(render.local_player_index);
 				hud_render_damage_indicators(render.local_player_index);
 			}

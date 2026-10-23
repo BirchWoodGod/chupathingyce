@@ -1,0 +1,493 @@
+/*
+H2_HUD.C
+
+Halo 2's HUD drawn on a Halo 2 level (h2_hud.h): its widgets, as the
+level's HUD file has them (h2_hud_make.c), drawn with this engine's HUD
+drawing (hud_draw.c: the HUD's 640x480 placement, its corners and scale) in
+place of this engine's unit and weapon HUD: the grenades (top left), the
+weapon's panel, ammunition meter and count (top right), the shield meter
+over the motion sensor (bottom left; this engine's blips on it), the
+reticle and scope. A widget is drawn when Halo 2's "draw if" flags hold of
+the player's state and its "don't draw if" flags do not; its shader's kind
+decides how (a meter filled by its input, the scope's mask stretched over
+the screen in four mirrored quarters, dim, red).
+*/
+
+#include "cseries.h"
+#include "h2_hud.h"
+#include "game/game.h"
+#include "game/game_engine.h"
+#include "game/players.h"
+#include "interface/hud_definitions.h"
+#include "interface/interface.h"
+#include "interface/hud_draw.h"
+#include "interface/motion_sensor.h"
+#include "items/weapon_definitions.h"
+#include "items/weapons.h"
+#include "shaders/shader_definitions.h"
+#include "rasterizer/rasterizer.h"
+#include "render/render.h"
+#include "scenario/scenario.h"
+#include "tag_files/tag_groups.h"
+#include "units/units.h"
+#include "bitmaps/bitmap_group.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- constants */
+
+enum
+{
+	H2_HUD_MAXIMUM_HUDS = 24,
+	H2_HUD_MAXIMUM_WIDGETS = 640,
+	/* (a text's digits: this engine's HUD digits) */
+	H2_HUD_TEXT_DIGITS = 3,
+};
+
+/* ---------- structures */
+
+struct h2_hud_widget
+{
+	struct h2_hud_file_widget file;
+	long bitmap_tag;            /* the image's bitmap tag (NONE: none) */
+};
+
+struct h2_hud_loaded
+{
+	char owner[64];
+	long owner_tag;             /* (a weapon's) its tag (NONE: the unit's) */
+	short low_clip, low_total;
+	long first, count;          /* its widgets */
+};
+
+/* (this engine's, hud_nav_points.c's: a number element of a HUD) */
+struct h2_hud_number_element
+{
+	struct hud_placement_definition placement;
+	struct hud_color_definition colors;
+	byte digits;
+	byte number_flags;
+	byte fractional_digits;
+	byte pad;
+	long unused[3];
+};
+
+/* ---------- globals */
+
+static struct
+{
+	char level[64];             /* the level loaded ("" none tried) */
+	long scenario_index;
+	boolean loaded;
+	long hud_count;
+	struct h2_hud_loaded huds[H2_HUD_MAXIMUM_HUDS];
+	long widget_count;
+	struct h2_hud_widget widgets[H2_HUD_MAXIMUM_WIDGETS];
+} h2_hud;
+
+void platform_log(char const *format, ...);
+
+/* ---------- private code */
+
+/* the level's HUD file read (once a level) */
+static void h2_hud_load(void)
+{
+	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	char path[256];
+	FILE *file;
+	struct h2_hud_file_header header;
+	long h;
+
+	if (!scenario || strncmp(scenario, "h2\\", 3))
+	{
+		h2_hud.loaded = FALSE;
+		h2_hud.level[0] = 0;
+		return;
+	}
+	if (h2_hud.scenario_index == global_scenario_index && !strcmp(h2_hud.level, scenario + 3))
+		return;
+	h2_hud.scenario_index = global_scenario_index;
+	snprintf(h2_hud.level, sizeof(h2_hud.level), "%s", scenario + 3);
+	h2_hud.loaded = FALSE;
+	h2_hud.hud_count = 0;
+	h2_hud.widget_count = 0;
+	snprintf(path, sizeof(path), "t:\\h2\\%s.h2hud", h2_hud.level);
+	file = fopen(path, "rb");
+	if (!file)
+		return;
+	if (fread(&header, sizeof(header), 1, file) != 1 || header.signature != H2_HUD_FILE_SIGNATURE ||
+		header.version != H2_HUD_FILE_VERSION || header.hud_count < 1 || header.hud_count > H2_HUD_MAXIMUM_HUDS)
+	{
+		fclose(file);
+		return;
+	}
+	for (h = 0; h < header.hud_count; h++)
+	{
+		struct h2_hud_file_hud hud;
+		struct h2_hud_loaded *loaded = &h2_hud.huds[h2_hud.hud_count];
+		long w;
+
+		if (fread(&hud, sizeof(hud), 1, file) != 1 || hud.widget_count < 0 ||
+			h2_hud.widget_count + hud.widget_count > H2_HUD_MAXIMUM_WIDGETS)
+		{
+			break;
+		}
+		hud.owner[sizeof(hud.owner) - 1] = 0;
+		snprintf(loaded->owner, sizeof(loaded->owner), "%s", hud.owner);
+		loaded->owner_tag = hud.owner[0] ? tag_loaded('weap', hud.owner) : NONE;
+		loaded->low_clip = hud.low_clip;
+		loaded->low_total = hud.low_total;
+		loaded->first = h2_hud.widget_count;
+		loaded->count = 0;
+		for (w = 0; w < hud.widget_count; w++)
+		{
+			struct h2_hud_widget *widget = &h2_hud.widgets[h2_hud.widget_count];
+
+			if (fread(&widget->file, sizeof(widget->file), 1, file) != 1)
+				break;
+			widget->file.bitmap[sizeof(widget->file.bitmap) - 1] = 0;
+			widget->bitmap_tag = widget->file.bitmap[0] ? tag_loaded('bitm', widget->file.bitmap) : NONE;
+			h2_hud.widget_count++;
+			loaded->count++;
+		}
+		h2_hud.hud_count++;
+	}
+	fclose(file);
+	h2_hud.loaded = h2_hud.hud_count > 0;
+	platform_log("h2 hud: %s: %ld HUDs, %ld widgets", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count);
+}
+
+/* the player's state, as Halo 2's flags have it */
+struct h2_hud_state
+{
+	unsigned short unit;        /* draw flags' unit bits */
+	unsigned char extra;
+	unsigned short weapon;
+	unsigned short engine;
+	real shield, body;
+	short frag_count, plasma_count;
+	short clip, total, clip_maximum;
+	real heat, battery;
+};
+
+static boolean h2_hud_shown(struct h2_hud_file_widget const *widget, struct h2_hud_state const *state)
+{
+	unsigned char const *f = widget->draw_flags;
+	unsigned short do_unit = (unsigned short)(f[0] | (f[1] << 8));
+	unsigned short do_extra = (unsigned short)(f[2] | (f[3] << 8));
+	unsigned short do_weapon = (unsigned short)(f[4] | (f[5] << 8));
+	unsigned short do_engine = (unsigned short)(f[6] | (f[7] << 8));
+	unsigned short dont_unit = (unsigned short)(f[8] | (f[9] << 8));
+	unsigned short dont_extra = (unsigned short)(f[10] | (f[11] << 8));
+	unsigned short dont_weapon = (unsigned short)(f[12] | (f[13] << 8));
+	unsigned short dont_engine = (unsigned short)(f[14] | (f[15] << 8));
+
+	if ((do_unit && !(do_unit & state->unit)) || (do_extra && !(do_extra & state->extra)) ||
+		(do_weapon && !(do_weapon & state->weapon)) || (do_engine && !(do_engine & state->engine)))
+	{
+		return FALSE;
+	}
+	return !(dont_unit & state->unit) && !(dont_extra & state->extra) && !(dont_weapon & state->weapon) &&
+		!(dont_engine & state->engine);
+}
+
+/* an input's value (Halo 2's input numbers as its HUD files use them) */
+static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
+{
+	switch (input)
+	{
+		case 0x01: return 1.0f;
+		case 0x10: case 0x16: return state->shield;
+		case 0x11: return state->body;
+		case 0x14: return (real)state->frag_count;
+		case 0x15: return (real)state->plasma_count;
+		case 0x31: return (real)state->clip;
+		case 0x33: return (real)state->total;
+		case 0x34: return (real)state->total;
+		case 0x28: case 0x35: return state->heat;
+		case 0x36: return state->clip_maximum > 0 ? (real)state->clip / (real)state->clip_maximum : 0.0f;
+		case 0x38: return state->battery;
+		default: return 0.0f;
+	}
+}
+
+/* this engine's corner of one of Halo 2's anchors, and the placement of
+an offset from it */
+static short h2_hud_corner(unsigned char anchor)
+{
+	switch (anchor)
+	{
+		case H2_HUD_ANCHOR_TOP_RIGHT: return _hud_anchor_top_right;
+		case H2_HUD_ANCHOR_TOP_LEFT: return _hud_anchor_top_left;
+		case H2_HUD_ANCHOR_BOTTOM_LEFT: return _hud_anchor_bottom_left;
+		case H2_HUD_ANCHOR_BOTTOM_RIGHT: return _hud_anchor_bottom_right;
+		default: return _hud_anchor_center;
+	}
+}
+
+/* a widget's anchor point on the screen (the viewport's pixels from its
+corner) and the HUD's scale: Halo 2's 640x480 layout over the screen's
+height, its corners a small margin in from the screen's (Halo 2's own,
+narrower than this engine's title-safe one) */
+static void h2_hud_point(short local_player_index, struct h2_hud_file_widget const *widget, point2d *point, real *scale)
+{
+	rectangle2d window = render.camera.window_bounds;
+	real x0 = (real)(window.x0 - render.camera.viewport_bounds.x0), y0 = (real)(window.y0 - render.camera.viewport_bounds.y0);
+	real width = (real)(window.x1 - window.x0), height = (real)(window.y1 - window.y0);
+	/* (MCC's classic HUD: Halo 2's layout at 0.6 of the screen's height over
+	480 - the owner's Zanzibar screenshot's sizes -, 5% in from the edges) */
+	real s = 0.6f * height / 480.0f, margin = 0.05f * height, x, y;
+
+	(void)local_player_index;
+	switch (widget->anchor)
+	{
+		case H2_HUD_ANCHOR_TOP_RIGHT: x = x0 + width - margin; y = y0 + margin; break;
+		case H2_HUD_ANCHOR_TOP_LEFT: x = x0 + margin; y = y0 + margin; break;
+		case H2_HUD_ANCHOR_BOTTOM_LEFT: x = x0 + margin; y = y0 + height - margin; break;
+		case H2_HUD_ANCHOR_BOTTOM_RIGHT: x = x0 + width - margin; y = y0 + height - margin; break;
+		default: x = x0 + 0.5f * width; y = y0 + 0.5f * height; break;
+	}
+	point->x = (short)(x + widget->offset[0] * s);
+	point->y = (short)(y + widget->offset[1] * s);
+	*scale = s;
+}
+
+/* a bitmap's rectangle (texture coordinates u0..u1, v0..v1: reversed ones
+mirror it) drawn over the screen's x0..x1, y0..y1 (hud_draw.c's
+hud_draw_bitmap_internal, with any texture rectangle) */
+static void h2_hud_quad(struct bitmap_data *bitmap, real x0, real y0, real x1, real y1, real u0, real v0, real u1, real v1,
+	pixel32 color)
+{
+	struct dynamic_screen_vertex vertices[4];
+	struct rasterizer_dynamic_screen_geometry_parameters parameters;
+	short k;
+
+	for (k = 0; k < 4; k++)
+	{
+		boolean right = ((k + 1) & 2) != 0, bottom = k > 1;
+
+		vertices[k].position.x = right ? x1 : x0;
+		vertices[k].position.y = bottom ? y1 : y0;
+		vertices[k].texture_coordinates.x = right ? u1 : u0;
+		vertices[k].texture_coordinates.y = bottom ? v1 : v0;
+		vertices[k].color = color;
+	}
+	csmemset(&parameters, 0, sizeof(parameters));
+	parameters.map_texture_scale[0].i = parameters.map_texture_scale[0].j = 1.0f;
+	parameters.map_scale[0].i = parameters.map_scale[0].j = 1.0f;
+	parameters.framebuffer_blend_function = 7; /* (alpha multiply add: hud_draw.c's) */
+	parameters.map[0] = bitmap;
+	rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
+}
+
+static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget const *widget, struct h2_hud_state const *state)
+{
+	struct h2_hud_file_widget const *f = &widget->file;
+	struct bitmap_data *bitmap;
+	point2d point;
+	real scale, u1, v1;
+	real_rectangle2d clip;
+	pixel32 color = 0xFFFFFFFF;
+
+	if (widget->bitmap_tag == NONE || !f->canvas_width || !f->canvas_height ||
+		!(bitmap = bitmap_group_get_bitmap_from_sequence(widget->bitmap_tag, 0, 0)))
+	{
+		return;
+	}
+	u1 = (real)f->width / (real)f->canvas_width;
+	v1 = (real)f->height / (real)f->canvas_height;
+	if (f->shader == H2_HUD_SHADER_SCOPE)
+	{
+		/* the scope's mask: its quarter stretched over each quarter of the
+		screen, mirrored about the middle */
+		rectangle2d window = render.camera.window_bounds;
+		real x0 = (real)(window.x0 - render.camera.viewport_bounds.x0), y0 = (real)(window.y0 - render.camera.viewport_bounds.y0);
+		real x1 = x0 + (real)(window.x1 - window.x0), y1 = y0 + (real)(window.y1 - window.y0);
+		real cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
+
+		h2_hud_quad(bitmap, x0, y0, cx, cy, 0.0f, 0.0f, u1, v1, color);
+		h2_hud_quad(bitmap, cx, y0, x1, cy, u1, 0.0f, 0.0f, v1, color);
+		h2_hud_quad(bitmap, x0, cy, cx, y1, 0.0f, v1, u1, 0.0f, color);
+		h2_hud_quad(bitmap, cx, cy, x1, y1, u1, v1, 0.0f, 0.0f, color);
+		return;
+	}
+	h2_hud_point(local_player_index, f, &point, &scale);
+	clip.x0 = 0.0f;
+	clip.x1 = u1;
+	clip.y0 = 0.0f;
+	clip.y1 = v1;
+	/* flips */
+	if (f->flags & 1)
+		clip.x0 = u1, clip.x1 = 0.0f;
+	if (f->flags & 2)
+		clip.y0 = v1, clip.y1 = 0.0f;
+	/* a meter: filled by its input from the left */
+	if (f->shader == H2_HUD_SHADER_METER || f->shader == H2_HUD_SHADER_SHIELD || f->special == 5)
+	{
+		real fraction = f->special == 5 || f->shader == H2_HUD_SHADER_SHIELD ? state->shield : h2_hud_input(f->inputs[0], state);
+
+		if (fraction < 0.0f)
+			fraction = 0.0f;
+		if (fraction > 1.0f)
+			fraction = 1.0f;
+		if (fraction <= 0.0f)
+			return;
+		clip.x1 = clip.x0 + (clip.x1 - clip.x0) * fraction;
+	}
+	if (f->shader == H2_HUD_SHADER_DIM)
+		color = 0x80FFFFFF;
+	/* (the registration point: its place in the bitmap) */
+	point.x = (short)(point.x - f->registration[0] * f->width * scale);
+	point.y = (short)(point.y - f->registration[1] * f->height * scale);
+	hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &point, &clip, scale, 0.0f, color, FALSE);
+}
+
+/* (this engine's HUD digits: hud_draw.c's struct) */
+struct h2_hud_digits
+{
+	struct tag_reference number_bitmap;
+	char character_width;
+	char screen_width;
+	char x_offset;
+	char y_offset;
+	char decimal_point_width;
+	char colon_width;
+	short pad;
+	long unused[19];
+};
+
+static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget const *widget, struct h2_hud_state const *state)
+{
+	struct h2_hud_file_widget const *f = &widget->file;
+	long digits_index = interface_get_tag_index(_interface_hud_digits);
+	struct h2_hud_digits const *digits;
+	point2d point, cursor;
+	real scale, digit_scale, width;
+	char text[8];
+	long value, n, k;
+	pixel32 color;
+
+	if (!f->text_input || f->text_input > 4 || digits_index == NONE)
+		return;
+	digits = (struct h2_hud_digits const *)tag_get('hud#', digits_index);
+	if (!digits || digits->number_bitmap.index == NONE)
+		return;
+	value = (long)h2_hud_input(f->inputs[f->text_input - 1], state);
+	if (value < 0)
+		value = 0;
+	n = (long)snprintf(text, sizeof(text), "%ld", value);
+	h2_hud_point(local_player_index, f, &point, &scale);
+	/* (Halo 2's font is about twice this engine's digits' height) */
+	digit_scale = 2.4f * scale;
+	width = (real)digits->screen_width * digit_scale;
+	/* its justification: 0 left, 1 right, 2 centred */
+	cursor = point;
+	if (f->justification == 1)
+		cursor.x = (short)(point.x - width * n);
+	else if (f->justification == 2)
+		cursor.x = (short)(point.x - width * n * 0.5f);
+	color = f->shader == H2_HUD_SHADER_DIM ? 0x80507090UL : 0xFFA0D0FFUL;
+	for (k = 0; k < n; k++)
+	{
+		struct bitmap_data const *bitmap = NULL;
+		real_rectangle2d const *clip = NULL;
+
+		hud_retrieve_bitmap_and_bounding_rect(digits->number_bitmap.index, 0, (short)(text[k] - '0'), &bitmap, &clip);
+		if (bitmap && clip)
+			hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &cursor, clip, digit_scale, 0.0f, color,
+				bitmap_group_get(digits->number_bitmap.index)->type == 4 /* interface bitmaps */);
+		cursor.x = (short)(cursor.x + width);
+	}
+}
+
+/* ---------- public code */
+
+int h2_hud_draw(
+	short local_player_index,
+	long unit_index)
+{
+	struct unit_datum *unit;
+	struct h2_hud_state state;
+	long weapon_index = NONE, weapon_definition_index = NONE;
+	long h, w;
+
+	h2_hud_load();
+	if (!h2_hud.loaded || unit_index == NONE || !(unit = unit_try_and_get(unit_index)))
+		return FALSE;
+	/* the player's state */
+	csmemset(&state, 0, sizeof(state));
+	state.unit = (1 << 0) | (1 << 4) | (1 << 11) | (1 << 12);
+	state.unit |= unit->unit.current_zoom_level == NONE ? 1 << 6 : unit->unit.current_zoom_level == 0 ? 1 << 7 : 1 << 8;
+	state.frag_count = unit->unit.grenade_counts[0];
+	state.plasma_count = unit->unit.grenade_counts[1];
+	state.unit |= unit->unit.current_grenade_index == 0 ? 1 << 2 : unit->unit.current_grenade_index == 1 ? 1 << 3 : 1 << 1;
+	state.shield = unit->object.shield_vitality;
+	state.body = unit->object.body_vitality;
+	state.engine = game_engine_has_teams() ? 1 << 3 : 1 << 2;
+	state.engine |= 1 << 7;
+	if (unit->unit.current_weapon_index != NONE)
+		weapon_index = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
+	if (weapon_index != NONE && weapon_try_and_get(weapon_index))
+	{
+		struct weapon_datum *weapon = weapon_get(weapon_index);
+		struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
+
+		weapon_definition_index = weapon->definition_index;
+		state.weapon = 1 << 0;
+		state.clip = weapon->weapon.magazines[0].rounds_loaded;
+		state.total = weapon->weapon.magazines[0].rounds_total;
+		if (definition->weapon.magazines.count > 0)
+			state.clip_maximum = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition)->rounds_loaded_maximum;
+		state.heat = weapon->weapon.heat;
+		state.battery = 1.0f - weapon->weapon.age;
+		if (TEST_FLAG(weapon->weapon.flags, 0))
+			state.weapon |= 1 << 6;
+		if (!state.clip && !state.total && definition->weapon.magazines.count > 0)
+			state.weapon |= 1 << 7;
+	}
+	/* the unit's HUD, then its weapon's */
+	for (h = 0; h < h2_hud.hud_count; h++)
+	{
+		struct h2_hud_loaded const *hud = &h2_hud.huds[h];
+
+		if (hud->owner[0] && (hud->owner_tag == NONE || hud->owner_tag != weapon_definition_index))
+			continue;
+		if (hud->owner[0])
+		{
+			state.weapon &= ~((1 << 4) | (1 << 5));
+			if (hud->low_clip > 0 && state.clip < hud->low_clip)
+				state.weapon |= 1 << 4;
+			if (hud->low_total > 0 && state.total < hud->low_total)
+				state.weapon |= 1 << 5;
+		}
+		for (w = hud->first; w < hud->first + hud->count; w++)
+		{
+			struct h2_hud_widget const *widget = &h2_hud.widgets[w];
+
+			if (!h2_hud_shown(&widget->file, &state))
+				continue;
+			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 10) == 0)
+				platform_log("h2 hud: %s drawn (unit %04x weapon %04x)", widget->file.name, state.unit, state.weapon);
+			if (widget->file.type == H2_HUD_WIDGET_TEXT)
+				h2_hud_draw_text(local_player_index, widget, &state);
+			else
+			{
+				h2_hud_draw_bitmap(local_player_index, widget, &state);
+				/* this engine's blips on Halo 2's motion sensor (its middle) */
+				if (!hud->owner[0] && !strcmp(widget->file.name, "motion_tracker_background") && game_engine_running())
+				{
+					point2d point;
+					real scale;
+
+					h2_hud_point(local_player_index, &widget->file, &point, &scale);
+					point.x = (short)(point.x + 0.5f * widget->file.width * scale);
+					point.y = (short)(point.y + 0.5f * widget->file.height * scale);
+					motion_sensor_draw_screen(local_player_index, local_player_count() > 1, &point);
+				}
+			}
+		}
+	}
+	return TRUE;
+}
