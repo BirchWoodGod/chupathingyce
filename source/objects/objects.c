@@ -6241,7 +6241,15 @@ static void object_compute_change_colors(
 					change_color->scale_flags,
 					&change_color->color_lower_bound,
 					&change_color->color_upper_bound,
+#ifdef HALO_LINUX
+					/* port: a function's value held to 0..1 (a Halo 2 fusion
+					coil's glow scaled by its body vitality, below 0 once an
+					explosion has used it up, made a colour of 7.6 and 13.45
+					and failed rgb_colors_interpolate's check) */
+					PIN(OBJECT_INCOMING_FUNCTION_GET_VALUE(object, change_color->scaled_by), 0.f, 1.f));
+#else
 					OBJECT_INCOMING_FUNCTION_GET_VALUE(object, change_color->scaled_by));
+#endif
 			}
 
 			if (change_color->darken_by)
