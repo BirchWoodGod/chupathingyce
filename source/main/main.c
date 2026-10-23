@@ -393,6 +393,8 @@ void platform_log(const char *format, ...);
 #include "camera/director.h"
 #include "camera/observer.h"
 #include "objects/objects.h"
+#include "models/model_definitions.h"
+#include "objects/object_definitions.h"
 #include "devices/devices.h" /* port: @where logs the devices */
 #ifdef HALO_LINUX
 /* (@seat) */
@@ -5280,6 +5282,44 @@ static void main_test_commands_update(
 					h2_vehicle_damage_test_hit(iterator.index, definition_index, at);
 				platform_log("test command: vehicle %s hit at %.2f %.2f %.2f: body %.3f", tag_get_name(object->definition_index),
 					at[0], at[1], at[2], object->object.body_vitality);
+			}
+		}
+		/* @modelshaders NAME: each vehicle (tag name has NAME) model's regions,
+		their first permutation's parts and the shader each draws with */
+		else if (!strncmp(commands[index].command, "@modelshaders ", 14))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				struct object_definition *definition = object_definition_get(object->definition_index);
+				struct model *model;
+				short r;
+
+				if (!strstr(tag_get_name(object->definition_index), commands[index].command + 14) || definition->object.model.index == NONE)
+					continue;
+				model = model_definition_get(definition->object.model.index);
+				for (r = 0; r < model->regions.count; r++)
+				{
+					struct model_region *region = TAG_BLOCK_GET_ELEMENT(&model->regions, r, struct model_region);
+					struct model_region_permutation *permutation = TAG_BLOCK_GET_ELEMENT(&region->permutations, 0, struct model_region_permutation);
+					short g = permutation->geometry_indices[4];
+					char *geometry = (char *)model->geometries.address + 0x30 * g;
+					struct tag_block *parts = (struct tag_block *)(geometry + 0x24);
+					long k;
+
+					for (k = 0; k < parts->count; k++)
+					{
+						short shader = *(short *)((char *)parts->address + 0x68 * k + 4);
+						struct tag_reference *reference = (struct tag_reference *)((char *)model->shaders.address + 0x20 * shader);
+
+						platform_log("test command: %s region %s part %ld shader %d %.4s %s", tag_get_name(object->definition_index), region->name, k,
+							shader, (char const *)&reference->group_tag, reference->index != NONE ? tag_get_name(reference->index) : "-");
+					}
+				}
+				break;
 			}
 		}
 		else if (!strncmp(commands[index].command, "@hurt ", 6))
