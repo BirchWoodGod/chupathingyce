@@ -7789,6 +7789,10 @@ done:
 		h2_objanim_free(build->objects[i].anim);
 	free(build->objects);
 	free(build->object_placements);
+	/* (a build that failed before the file's pixels were written: the
+	bitmaps it made still hold theirs) */
+	for (i = 0; build->bitmaps && i < build->bitmap_count; i++)
+		free(build->bitmaps[i].pixels);
 	free(build->bitmaps);
 	free(build->material_shader);
 	free(build->leaf_cluster);
@@ -7796,6 +7800,12 @@ done:
 	free(build->definition_scenery);
 	free(build);
 	h2_weapons_dispose();
+	if (getenv("HALO_H2_CENSUS"))
+	{
+		void platform_heap_census_log(const char *when);
+
+		platform_heap_census_log("h2 level build end");
+	}
 	platform_log("h2 level: memory: the build's heap peak about %lu KB (the samples' most less the %lu KB before); "
 		"memory window %lu KB at most (%lu KB still held)", (heap_peak - heap_base) / 1024, heap_base / 1024,
 		bytes_window_peak / 1024, bytes_window_in_use / 1024);
