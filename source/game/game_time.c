@@ -614,6 +614,16 @@ void game_time_update(
 						game_tick();
 #endif
 						HALO_RUN_MARK(_run_game_ticks);
+#ifdef HALO_LINUX
+						/* port: a Halo 2 level's physics props a tick on
+						(port/linux/game/ragdolls_props.c: the host's game
+						state, moved before the tick's poses are copied) */
+						{
+							void ragdolls_props_tick(void);
+
+							ragdolls_props_tick();
+						}
+#endif
 						render_interpolation_tick();
 #ifdef HALO_LINUX
 						/* port: the dead bodies' ragdolls a tick on, after the

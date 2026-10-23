@@ -1434,7 +1434,8 @@ static void tick_poses_capture(int which)
 			continue;
 		}
 		if (header->type == _object_type_scenery && object->object.animation.animation_graph_index == NONE &&
-			object->object.parent_object_index == NONE && object->object.first_child_object_index == NONE)
+			object->object.parent_object_index == NONE && object->object.first_child_object_index == NONE &&
+			!ragdolls_object_has_pose(iterator.index))
 		{
 			continue;
 		}

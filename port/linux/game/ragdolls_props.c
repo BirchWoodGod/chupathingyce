@@ -69,6 +69,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "real_math.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#include "game/game_globals.h"
 #include "objects/damage.h"
 #include "objects/damage_effect_definitions.h"
 #include "units/units.h"
@@ -80,9 +81,10 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "scenario/scenario.h"
 #include "game/game.h"
 #include "game/players.h"
-#include "game/game_time.h"
+#include "game/game_globals.h"
 #include "tag_files/tag_files.h"
 #include "tag_files/tag_groups.h"
+#include "cache/cache_files.h"
 #include "render_epoch.h"
 #include "network_distributed.h"
 #include "network_wire.h"
@@ -115,6 +117,7 @@ float sinf(float x);
 float cosf(float x);
 float fabsf(float x);
 float atan2f(float y, float x);
+float floorf(float x);
 float acosf(float x);
 
 /* ---------- constants */
@@ -1999,6 +2002,27 @@ void ragdolls_props_test_command(
 	float a = 0.f, b = 0.f, c = 0.f;
 
 	sscanf(arguments, " %31s %63s %d %f %f %f", word, name, &nth, &a, &b, &c);
+	/* (boomat x y z: a frag grenade's explosion there, props or none) */
+	if (!strcmp(word, "boomat"))
+	{
+		long effect = props_test_effect("frag grenade\\explosion", TRUE);
+		struct damage_data damage;
+
+		sscanf(arguments, " %31s %f %f %f", word, &a, &b, &c);
+		if (effect == NONE)
+			return;
+		damage_data_new(&damage, effect);
+		damage.origin.x = a;
+		damage.origin.y = b;
+		damage.origin.z = c;
+		damage.epicenter = damage.origin;
+		damage.direction = *global_down3d;
+		scenario_location_from_point(&damage.location, &damage.origin);
+		damage.scale = 1.f;
+		platform_log("props test: %s at %.2f %.2f %.2f", tag_get_name(effect), (double)a, (double)b, (double)c);
+		area_of_effect_cause_damage(&damage, NONE);
+		return;
+	}
 	if (!strcmp(word, "list") || !strcmp(word, "hash"))
 	{
 		short moved;

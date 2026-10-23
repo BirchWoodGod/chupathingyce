@@ -154,6 +154,7 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 
 #include "ragdolls.h"
 #include "ragdolls_solver.h"
+#include "ragdolls_props.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -2445,6 +2446,7 @@ static short ragdoll_room(
 void ragdolls_reset(
 	void)
 {
+	ragdolls_props_reset();
 	short slot;
 
 	for (slot = 0; slot < RAGDOLL_SLOTS; slot++)
@@ -2496,6 +2498,8 @@ void ragdolls_note_damage(
 	struct ragdoll *ragdoll;
 	short index;
 
+	/* (a Halo 2 level's physics props: their own setting, ragdolls_props.c) */
+	ragdolls_props_note_damage(object_index, damage);
 	if (!damage || damage->definition_index == NONE || !ragdolls_enabled())
 		return;
 	object = object_try_and_get(object_index);
@@ -2733,7 +2737,8 @@ void ragdolls_tick(
 boolean ragdolls_object_has_pose(
 	long object_index)
 {
-	return ragdoll_of_object(object_index) != NULL;
+	/* (a moving physics prop too: its poses copied, ragdolls_props.c) */
+	return ragdoll_of_object(object_index) != NULL || ragdolls_props_object_moving(object_index);
 }
 
 boolean ragdolls_pose_override(
@@ -2745,7 +2750,9 @@ boolean ragdolls_pose_override(
 {
 	struct ragdoll const *ragdoll = ragdoll_of_object(object_index);
 
-	if (!ragdoll || ragdoll->node_count != node_count)
+	if (!ragdoll)
+		return ragdolls_props_pose_override(object_index, matrices, node_count);
+	if (ragdoll->node_count != node_count)
 		return FALSE;
 	ragdoll_stats.copied++;
 	memcpy(matrices, ragdoll->pose, node_count * sizeof(real_matrix4x3));
@@ -2762,7 +2769,7 @@ real_matrix4x3 *ragdolls_live_node_matrices(
 	struct ragdoll *ragdoll = ragdoll_of_object(object_index);
 
 	if (!ragdoll)
-		return NULL;
+		return ragdolls_props_live_node_matrices(object_index);
 	ragdoll_stats.read_live++;
 	return ragdoll->pose;
 }
@@ -2970,6 +2977,12 @@ void ragdolls_test_command(
 	if (!arguments)
 		return;
 	sscanf(arguments, " %15s %d %f", word, &count, &range);
+	/* ("@ragdoll props ...": the physics props', ragdolls_props.c) */
+	if (!strcmp(word, "props"))
+	{
+		ragdolls_props_test_command(strstr(arguments, "props") + 5);
+		return;
+	}
 	if (!strcmp(word, "stats"))
 	{
 		short slot, kept = 0, awake = 0;

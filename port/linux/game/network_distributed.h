@@ -114,6 +114,10 @@ enum
 	/* co-op: where the host's devices are (doors, elevators), when they move
 	(network_coop.c) */
 	_distributed_message_coop_device_states = 77,
+	/* where the host's physics props are (a Halo 2 level's crates: drums,
+	tires, fusion coils...), as they move and every two seconds
+	(ragdolls_props.c); a number clear of upstream's 78-86 and OpenCE's 90 */
+	_distributed_message_props_states = 88,
 
 	NUMBER_OF_DISTRIBUTED_MESSAGES
 };
