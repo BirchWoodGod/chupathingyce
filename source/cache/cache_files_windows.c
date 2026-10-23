@@ -1657,6 +1657,10 @@ short cache_file_read(
 	blocking, else on the cache file thread) */
 	boolean h2_sidecar = bitmap && !custom_edition && !pack_read && h2_texture_sidecar_owns(tag_index);
 
+	if (bitmap && !h2_sidecar && h2_texture_sidecar_owns(tag_index) && getenv("HALO_H2_SIDECAR_DEBUG"))
+		platform_log("h2 textures: tag %08lx's read not the sidecar's (custom edition %d, pack %d)", (unsigned long)tag_index,
+			(int)custom_edition, (int)pack_read);
+
 	if (h2_sidecar && (blocking || size < 0))
 	{
 		*completion_flag_reference = h2_texture_sidecar_read(tag_index, size, buffer) ? TRUE : _cache_file_read_failed;

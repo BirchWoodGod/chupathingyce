@@ -384,9 +384,30 @@ int h2_texture_sidecar_read(long tag_index, long size, void *buffer)
 			&h2_texture_sidecar.entries[h2_texture_sidecar.entry_of_tag[tag_index & (MAXIMUM_TAGS - 1)] - 1];
 		unsigned long n = size >= 0 && (unsigned long)size < entry->size ? (unsigned long)size : entry->size;
 
-		ok = fseek(h2_texture_sidecar.file, (long)entry->offset, SEEK_SET) == 0 &&
-			fread(buffer, 1, n, h2_texture_sidecar.file) == n;
+		/* (through a scratch buffer, a megabyte at a time: the texture
+		cache's pages the renderer watches are read-only until written by
+		the program, which its fault handler sees - a read() into them
+		fails instead (EFAULT), as the sky dome's did in a network game) */
+		unsigned char *scratch = malloc(1 << 20);
+		unsigned long done = 0;
+
+		ok = scratch && fseek(h2_texture_sidecar.file, (long)entry->offset, SEEK_SET) == 0;
+		while (ok && done < n)
+		{
+			unsigned long piece = n - done < (1UL << 20) ? n - done : (1UL << 20);
+
+			ok = fread(scratch, 1, piece, h2_texture_sidecar.file) == piece;
+			if (ok)
+				memcpy((unsigned char *)buffer + done, scratch, piece);
+			done += piece;
+		}
+		if (scratch)
+			free(scratch);
+		if (getenv("HALO_H2_SIDECAR_DEBUG"))
+			platform_log("h2 textures: read %s %lu of %lu bytes (asked %ld): %s", entry->name, n, entry->size, size, ok ? "ok" : "FAILED");
 	}
+	else if (getenv("HALO_H2_SIDECAR_DEBUG"))
+		platform_log("h2 textures: read of tag %08lx: not the sidecar's now", (unsigned long)tag_index);
 	unlock();
 	return ok;
 }

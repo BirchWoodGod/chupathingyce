@@ -195,7 +195,7 @@ struct bitmap
 	unsigned long pixels_size;
 	unsigned char *sidecar_pixels;   /* (made ones) full-size pixels for the PC tier's sidecar, the same format */
 	unsigned long sidecar_size;
-	unsigned short sidecar_width, sidecar_height;
+	unsigned short sidecar_width, sidecar_height, sidecar_mipmaps;
 	long sidecar_bump_plus1;    /* (a placeholder bump map) the Halo 2 bump map whose pixels the PC
 	                            tier's sidecar holds for it, + 1; 0 none */
 	float sidecar_bump_scale;
@@ -7095,6 +7095,7 @@ H2_ALIGN boolean h2_level_build(
 
 				full.width = b->sidecar_width;
 				full.height = b->sidecar_height;
+				full.mipmaps = b->sidecar_mipmaps;
 				sidecar_entry(build, b->path, &full, H2_TEXTURE_SIDECAR_FULL_SIZE, b->sidecar_pixels, b->sidecar_size);
 				free(b->sidecar_pixels);
 				b->sidecar_pixels = NULL;
