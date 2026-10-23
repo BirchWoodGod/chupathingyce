@@ -274,12 +274,15 @@ height, its corners a small margin in from the screen's (Halo 2's own,
 narrower than this engine's title-safe one) */
 static void h2_hud_point(short local_player_index, struct h2_hud_file_widget const *widget, point2d *point, real *scale)
 {
-	rectangle2d window = render.camera.window_bounds;
-	real x0 = (real)(window.x0 - render.camera.viewport_bounds.x0), y0 = (real)(window.y0 - render.camera.viewport_bounds.y0);
-	real width = (real)(window.x1 - window.x0), height = (real)(window.y1 - window.y0);
-	/* (MCC's classic HUD: Halo 2's layout at 0.6 of the screen's height over
-	480 - the owner's Zanzibar screenshot's sizes -, 5% in from the edges) */
-	real s = 0.6f * height / 480.0f, margin = 0.05f * height, x, y;
+	/* (the whole view, not this engine's title-safe window: Halo 2's HUD
+	sits about 5% of the view's height in from its edges, at any shape -
+	the owner's MCC frames, 16:9 and 4:3 alike) */
+	real x0 = 0.0f, y0 = 0.0f;
+	real width = (real)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
+	real height = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+	/* (MCC's classic HUD: Halo 2's layout at 0.52 of the view's height over
+	480 - the owner's frames' sizes: the weapon panel 115 of 544 lines wide) */
+	real s = 0.52f * height / 480.0f, margin = 0.05f * height, x, y;
 
 	(void)local_player_index;
 	switch (widget->anchor)
@@ -415,14 +418,14 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 
 			at.x = (short)(at.x - f->registration[0] * f->width * scale);
 			at.y = (short)(at.y - f->registration[1] * f->height * scale);
-			hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &at, &clip, scale, 0.0f, 0x30FFFFFF, FALSE);
+			hud_draw_bitmap_direct(bitmap, _hud_anchor_top_left, &at, &clip, scale, 0.0f, 0x30303030, FALSE);
 		}
 		if (fraction <= 0.0f)
 			return;
 		clip.x1 = clip.x0 + (clip.x1 - clip.x0) * fraction;
 	}
 	if (f->shader == H2_HUD_SHADER_DIM)
-		color = 0x80FFFFFF;
+		color = 0x80808080;   /* (premultiplied: half) */
 	/* the flashes (Halo 2's HUD shaders' flash colours, approximated): the
 	shield meter red while it is hit, brightening as it recharges; a weapon's
 	panel and meter blinking red with its clip low */
@@ -569,8 +572,11 @@ static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget cons
 		value = 0;
 	n = (long)snprintf(text, sizeof(text), "%ld", value);
 	h2_hud_point(local_player_index, f, &point, &scale);
-	/* (Halo 2's font is about twice this engine's digits' height) */
-	digit_scale = 2.4f * scale;
+	/* (Halo 2's digits about 12 lines of 544 tall: 2.3 of this engine's
+	digits at the HUD's scale; set down a little into the panel - the owner's
+	MCC frames) */
+	digit_scale = 2.3f * scale;
+	point.y = (short)(point.y + 3.0f * scale);
 	width = (real)digits->screen_width * digit_scale;
 	/* its justification: 0 left, 1 right, 2 centred */
 	cursor = point;

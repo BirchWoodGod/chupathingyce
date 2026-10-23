@@ -5116,6 +5116,43 @@ static void main_test_commands_update(
 			if (definition_index == NONE)
 				platform_log("test command: no weapon named %s", name);
 		}
+		/* "@hurt N name": every vehicle damaged N times by the first damage
+		effect tag whose name has `name` in it (vehicles' damage and death,
+		Halo 2's levels' tests) */
+		else if (!strncmp(commands[index].command, "@hurt ", 6))
+		{
+			extern void hs_damage_object(long damage_effect_index, long object_index);
+			long times = 0, definition_index = NONE, tag_index, hurt = 0;
+			char name[64];
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 6, "%ld %63[^;]", &times, name) == 2)
+			{
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				long k;
+
+				for (k = 0; k < times; k++)
+					hs_damage_object(definition_index, iterator.index);
+				platform_log("test command: vehicle %s body %.3f (of %.1f) shield %.3f flags %04x", tag_get_name(object->definition_index),
+					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
+					(unsigned)object->object.damage_flags);
+				hurt++;
+			}
+			platform_log("test command: %ld vehicles hurt %ld times by %s", hurt, times,
+				definition_index != NONE ? tag_get_name(definition_index) : "(none)");
+		}
 		/* "@dual P name": a new weapon of the first weapon tag whose name has
 		`name` in it in player P's left hand (Halo 2's dual wielding,
 		units/dual_wield.h; the weapon in its right hand one that pairs) */

@@ -162,6 +162,7 @@ struct h2v_vehicle
 	/* Halo 2's driving (h2v_vehicle_make) */
 	float driving[9];
 	boolean has_driving;
+	float vitality;             /* (Halo 2's model's damage info's maximum vitality) */
 };
 
 static struct
@@ -170,6 +171,7 @@ static struct
 	struct h2v_vehicle *vehicles[H2V_MAXIMUM_VEHICLES];
 	long kit_rocket;            /* (the gauss cannon's bolt's stand-in: its detonation) */
 	long kit_bolt;              /* (its look: the plasma rifle's charged bolt's attachments - its glow, its light) */
+	long kit_smoke, kit_fire_explosion;   /* (a vehicle's damage smoke, its death: the frag grenade's) */
 } h2v;
 
 /* ---------- private code */
@@ -301,6 +303,16 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			v->has_driving = v->driving[0] > 0.0f;
 		}
 	}
+	/* Halo 2's vehicle's vitality (its hlmt's damage info, 0x60: 0xF8 each,
+	the maximum vitality at 0x28) */
+	{
+		long hlmt = h2v_tag_named(cache, 'hlmt', k->pieces[0].render_model), count;
+		struct h2_cache_tag t;
+		unsigned long info;
+
+		if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &t) && h2_cache_block(cache, t.address + 0x60, 0xF8, &count, &info) && count > 0)
+			v->vitality = h2w_read_real(cache, info + 0x28);
+	}
 	/* (a Gauss Warthog's gun: Halo 2's barrel - rounds a second, its
 	projectile's speed and damage) */
 	if (k->gun)
@@ -351,7 +363,7 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 	long k;
 
 	h2v.count = 0;
-	h2v.kit_rocket = h2v.kit_bolt = NONE;
+	h2v.kit_rocket = h2v.kit_bolt = h2v.kit_smoke = h2v.kit_fire_explosion = NONE;
 	if (getenv("HALO_H2_NO_VEHICLES"))
 		return;
 	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
@@ -403,6 +415,10 @@ H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
 		h2v.vehicles[i]->base_vehicle = scene_pack_find(kit, 'vehi', h2v_kinds[h2v.vehicles[i]->kind].base);
 	h2v.kit_rocket = scene_pack_find(kit, 'proj', "weapons\\rocket launcher\\rocket");
 	h2v.kit_bolt = scene_pack_find(kit, 'proj', "weapons\\plasma rifle\\charged bolt");
+	h2v.kit_smoke = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\smoke");
+	h2v.kit_fire_explosion = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\fire explosion");
+	if (h2v.kit_fire_explosion == NONE)
+		h2v.kit_fire_explosion = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\explosion");
 }
 
 /* the kit's recipe's strips for the made vehicles (text, its length):
@@ -484,6 +500,60 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				for (q = 4; q < 8; q++)
 					writef(region_at(r, root + 0x2F8 + 4 * q), v->driving[q]);
 				writef(region_at(r, root + 0x318), v->driving[8] / 30.0f);
+			}
+		}
+		/* its collision model's damage (the stand-in's, this level's copy):
+		Halo 2's vehicles smoke when hurt and blow up in fire when killed
+		(the owner's MCC frames) - the frag grenade's smoke and fire
+		explosion as its damaged and destroyed effects */
+		{
+			long coll = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12));
+			unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
+
+			if (getenv("HALO_H2_DEBUG") && coll_root)
+				fprintf(stderr, "h2 vehicles: %s collision flags %08lx body %.1f damaged %.2f (%d) depleted (%d) destroyed %.2f (%d)\n", v->name,
+					(unsigned long)read32(region_at(r, coll_root + offsetof(struct damage_resistance, flags))),
+					readf(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_body_vitality))),
+					readf(region_at(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect_threshold))),
+					(short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect) + 12)),
+					(short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, body_depleted_effect) + 12)),
+					readf(region_at(r, coll_root + offsetof(struct damage_resistance, body_destroyed_threshold))),
+					(short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, body_destroyed_effect) + 12)));
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 vehicles: %s vitality %.1f smoke %ld fire %ld\n", v->name, v->vitality, h2v.kit_smoke, h2v.kit_fire_explosion);
+			if (coll_root && !getenv("HALO_H2_VEHICLE_DAMAGE_AS_IS"))
+			{
+				if (h2v.kit_smoke != NONE)
+				{
+					region_reference(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect), 'effe', tag_id(h2v.kit_smoke));
+					writef(region_at(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect_threshold)), 0.5f);
+				}
+				if (h2v.kit_fire_explosion != NONE)
+					region_reference(r, coll_root + offsetof(struct damage_resistance, body_depleted_effect), 'effe', tag_id(h2v.kit_fire_explosion));
+				/* (Halo 2's vehicles die: their vitality, as the players' -
+				Halo 2's damage times 75/70 -, hurt by any weapon) */
+				if (v->vitality > 0.0f)
+				{
+					writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_body_vitality)), v->vitality * 75.0f / 70.0f);
+					write32(region_at(r, coll_root + offsetof(struct damage_resistance, flags)),
+						read32(region_at(r, coll_root + offsetof(struct damage_resistance, flags))) & ~(1UL << 5));
+					/* (the stand-in's materials take no body damage: they do) */
+					{
+						long m, count = (long)read32(region_at(r, coll_root + offsetof(struct damage_resistance, materials)));
+						unsigned long materials = read32(region_at(r, coll_root + offsetof(struct damage_resistance, materials) + 4));
+
+						for (m = 0; m < count && materials; m++)
+						{
+							unsigned long at = materials - r->link + sizeof(struct damage_resistance_material) * m +
+								offsetof(struct damage_resistance_material, body_damage_multiplier);
+
+							if (readf(region_at(r, at)) <= 0.0f)
+								writef(region_at(r, at), 1.0f);
+						}
+						if (getenv("HALO_H2_DEBUG"))
+							fprintf(stderr, "h2 vehicles: %s collision materials %ld\n", v->name, count);
+					}
+				}
 			}
 		}
 		if (getenv("HALO_H2_DEBUG"))

@@ -63,6 +63,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
 #include "objects/damage_effect_definitions.h"
+#include "objects/damage_resistances.h"
 #include "units/unit_definitions.h"
 #include "effects/effect_definitions.h"
 #include "objects/object_definitions.h"
@@ -75,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 39,
+	H2_WEAPONS_BUILDER_VERSION = 44,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
