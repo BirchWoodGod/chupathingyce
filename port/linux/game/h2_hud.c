@@ -329,6 +329,9 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		return;
 	}
 	h2_hud_point(local_player_index, f, &point, &scale);
+	/* (its image halved: drawn bigger) */
+	if (f->unused[0] && f->unused[0] < 4)
+		scale *= (real)(1 << f->unused[0]);
 	clip.x0 = 0.0f;
 	clip.x1 = u1;
 	clip.y0 = 0.0f;
@@ -579,6 +582,8 @@ static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *stat
 					real scale;
 
 					h2_hud_point(local_player_index, &widget->file, &point, &scale);
+					if (widget->file.unused[0] && widget->file.unused[0] < 4)
+						scale *= (real)(1 << widget->file.unused[0]);
 					point.x = (short)(point.x + 0.5f * widget->file.width * scale);
 					point.y = (short)(point.y + 0.5f * widget->file.height * scale);
 					motion_sensor_draw_screen(local_player_index, local_player_count() > 1, &point);

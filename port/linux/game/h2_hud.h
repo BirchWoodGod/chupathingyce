@@ -17,7 +17,7 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 2,
+	H2_HUD_FILE_VERSION = 3,
 
 	H2_HUD_WIDGET_BITMAP = 0,
 	H2_HUD_WIDGET_TEXT,
@@ -86,6 +86,8 @@ struct h2_hud_file_widget
 	justification */
 	unsigned char text_input;
 	unsigned char justification;
+	/* (a bitmap's) unused[0]: its image halved that many times (drawn as
+	many times twice as big) */
 	unsigned char unused[2];
 };
 

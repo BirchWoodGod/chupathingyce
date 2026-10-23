@@ -36,7 +36,7 @@ enum
 static struct
 {
 	long count;
-	struct h2h_image { long bitmap_tag; short image; unsigned char kind; long made; unsigned short width, height, canvas_width, canvas_height; } images[H2H_MAXIMUM_IMAGES];
+	struct h2h_image { long bitmap_tag; short image; unsigned char kind; unsigned char shift; long made; unsigned short width, height, canvas_width, canvas_height; } images[H2H_MAXIMUM_IMAGES];
 	long hud_count;
 	struct h2h_made_hud { long nhdt; char owner[64]; } huds[H2H_MAXIMUM_HUDS];
 } h2h;
@@ -80,7 +80,7 @@ H2_ALIGN static void h2h_dxt5_block(unsigned char const *texels, unsigned char *
 /* the bitmap of an image of a Halo 2 bitmap (made once): its index among
 the build's bitmaps, NONE */
 H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image, unsigned char kind, unsigned short *width,
-	unsigned short *height, unsigned short *canvas_width, unsigned short *canvas_height)
+	unsigned short *height, unsigned short *canvas_width, unsigned short *canvas_height, unsigned char *shift)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -99,6 +99,7 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 		{
 			*width = h2h.images[i].width, *height = h2h.images[i].height;
 			*canvas_width = h2h.images[i].canvas_width, *canvas_height = h2h.images[i].canvas_height;
+			*shift = h2h.images[i].shift;
 			return h2h.images[i].made;
 		}
 	}
@@ -170,9 +171,15 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 			p[3] = (unsigned char)alpha;
 		}
 	}
-	/* (a big one - a scope's mask, drawn stretched - halved) */
-	while (w > 256 || h > 256)
+	/* (halved past 128 texels a side, a scope's mask - drawn stretched over
+	the screen - past 256: the HUD is drawn at 0.6 of Halo 2's 640x480
+	size, and the cache file's room; drawn twice as big for each halving,
+	*shift) */
+	*shift = 0;
+	while (w > (kind == H2_HUD_SHADER_SCOPE ? 256UL : 128UL) || h > (kind == H2_HUD_SHADER_SCOPE ? 256UL : 128UL))
 	{
+		if (kind != H2_HUD_SHADER_SCOPE)
+			(*shift)++;
 		unsigned long nw = w / 2, nh = h / 2, x2, y2, c;
 
 		for (y2 = 0; y2 < nh; y2++)
@@ -228,6 +235,7 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	h2h.images[h2h.count].image = image;
 	h2h.images[h2h.count].kind = kind;
 	h2h.images[h2h.count].made = made;
+	h2h.images[h2h.count].shift = *shift;
 	*width = h2h.images[h2h.count].width = (unsigned short)w;
 	*height = h2h.images[h2h.count].height = (unsigned short)h;
 	*canvas_width = h2h.images[h2h.count].canvas_width = (unsigned short)cw;
@@ -357,7 +365,7 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 			{
 				image = h2w_read_short(cache, sequences + 0x3C * sequence + 0x20);
 			}
-			if (bitmap != NONE && h2h_image(build, bitmap, image, wd.shader, &wd.width, &wd.height, &wd.canvas_width, &wd.canvas_height) != NONE)
+			if (bitmap != NONE && h2h_image(build, bitmap, image, wd.shader, &wd.width, &wd.height, &wd.canvas_width, &wd.canvas_height, &wd.unused[0]) != NONE)
 				snprintf(wd.bitmap, sizeof(wd.bitmap), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)), image, wd.shader);
 		}
 		fwrite(&wd, sizeof(wd), 1, file);
