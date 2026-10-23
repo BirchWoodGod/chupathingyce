@@ -5121,7 +5121,12 @@ H2_ALIGN static void objects_gather(struct build *build)
 				if (word)
 					continue;
 			}
-			object = object_for(build, h2_cache_reference(cache, palette + 0x28 * entry), kinds[k].machine);
+			/* (a crate whose parts swing - the main crane, the hinge lights,
+			the awnings -: a machine of its nodes, h2_objanim.c, which the
+			physics props turn, ragdolls_props.c) */
+			object = object_for(build, h2_cache_reference(cache, palette + 0x28 * entry), kinds[k].machine ||
+				(k == 1 && !getenv("HALO_H2_NO_OBJANIM") &&
+					h2_objanim_swings(cache, h2_cache_reference(cache, palette + 0x28 * entry))));
 			if (object == NONE)
 				continue;
 			grown = realloc(build->object_placements, (build->placed_object_count + 1) * sizeof(*grown));
@@ -5134,7 +5139,7 @@ H2_ALIGN static void objects_gather(struct build *build)
 			memcpy(grown->rotation, p + 0x14, 12);
 			/* (a machine's or control's power and position groups) */
 			memset(&grown->device, 0, sizeof(grown->device));
-			if (build->objects[object].anim)
+			if (build->objects[object].anim && kinds[k].machine)
 				h2_objanim_placement_read(cache, placements + kinds[k].size * i, &grown->device);
 			/* (a gear's model moved: its place moved as it is turned) */
 			{
@@ -8774,6 +8779,24 @@ H2_ALIGN boolean h2_level_build(
 			if (object_coll[i] != NONE)
 				region_reference(&tags, root + 0x70, 'coll', tag_id(objcoll_first + object_coll[i]));
 			writef(region_at(&tags, root + 4), radius + 0.5f);
+			/* (its bounding sphere about its vertices' middle, not its origin:
+			the engine finds an object's place in the map by the sphere's
+			centre, and Halo 2 puts some origins in solid structure - two of
+			Zanzibar's hinge lights hang from origins inside the ceiling beam,
+			left outside the map, inactive and never drawn) */
+			if (!getenv("HALO_H2_ORIGIN_SPHERES"))
+			{
+				struct model_made const *m = &build->models[object->model];
+				int c;
+
+				for (c = 0; c < 3; c++)
+				{
+					/* (a gear's vertices were moved by its centre, its bounds not) */
+					float middle = 0.5f * (m->extent[2 * c] + m->extent[2 * c + 1]) - (object->gear ? object->center[c] : 0.0f);
+
+					writef(region_at(&tags, root + 8 + 4 * c), m->extent[2 * c] <= m->extent[2 * c + 1] ? middle : 0.0f);
+				}
+			}
 			writef(region_at(&tags, root + 0x20), 1.0f);
 			writef(region_at(&tags, root + 0x104), radius + 0.5f);
 			write16(region_at(&tags, root + 0x13C), -1);

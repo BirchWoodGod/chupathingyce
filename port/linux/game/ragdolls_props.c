@@ -72,6 +72,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "game/game_globals.h"
 #include "objects/damage.h"
 #include "objects/damage_effect_definitions.h"
+#include "models/model_definitions.h"
 #include "units/units.h"
 #include "units/bipeds.h"
 #include "units/biped_definitions.h"
@@ -247,6 +248,10 @@ struct props_joint
 	real inertia;               /* about the axis */
 	real damping;
 	char node_name[32];
+	/* the body's node and its parent body's among the render model's (this
+	engine's model's) nodes: NONE not found / the world */
+	short render_node;
+	short render_parent;
 };
 
 /* a Halo 2 crate's physics (its phmo), by its name */
@@ -323,6 +328,10 @@ enum
 {
 	_props_network_state_at_rest_bit = 0,
 };
+
+/* (the swinging props, later in the file) */
+static void props_swing_note_damage(long object_index, struct damage_data const *damage);
+static boolean props_swing_posed(long object_index);
 
 /* ---------- globals */
 
@@ -608,8 +617,8 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 	struct h2_cache_tag t, model, physics;
 	char const *name = h2_cache_tag_name(cache, crate_tag);
 	char const *slash = name ? strrchr(name, '\\') : NULL;
-	unsigned long bodies, hinges, ragdolls, nodes;
-	long body_count = 0, hinge_count = 0, ragdoll_count = 0, node_count = 0, index;
+	unsigned long bodies, hinges, ragdolls, nodes, render_nodes = 0;
+	long body_count = 0, hinge_count = 0, ragdoll_count = 0, node_count = 0, render_node_count = 0, index;
 
 	memset(kind, 0, sizeof(*kind));
 	snprintf(kind->name, sizeof(kind->name), "%s", slash ? slash + 1 : name ? name : "");
@@ -626,6 +635,15 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 	h2_cache_block(cache, physics.address + H2_PHMO_HINGES, H2_PHMO_HINGE_SIZE, &hinge_count, &hinges);
 	h2_cache_block(cache, physics.address + H2_PHMO_RAGDOLLS, H2_PHMO_RAGDOLL_SIZE, &ragdoll_count, &ragdolls);
 	h2_cache_block(cache, physics.address + H2_PHMO_NODES, H2_PHMO_NODE_SIZE, &node_count, &nodes);
+	/* (the render model's nodes, by their names' string ids: a physics
+	model's node is the render model's node of its name) */
+	{
+		struct h2_cache_tag render;
+
+		render_node_count = 0;
+		if (h2_cache_tag_get(cache, h2_cache_reference(cache, model.address), &render))
+			h2_cache_block(cache, render.address + 0x48, 0x60, &render_node_count, &render_nodes);
+	}
 	kind->body_count = (short)body_count;
 	if (body_count > 0)
 	{
@@ -676,11 +694,33 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		}
 		if (!(joint->maximum >= joint->minimum))
 			joint->minimum = joint->maximum = 0.f;
-		if (joint->node >= 0 && joint->node < node_count)
+		joint->render_node = joint->render_parent = NONE;
 		{
-			unsigned long sid = h2_cache_read32(cache, nodes + H2_PHMO_NODE_SIZE * joint->node);
+			short which;
 
-			snprintf(joint->node_name, sizeof(joint->node_name), "%08lx", sid);
+			for (which = 0; which < 2; which++)
+			{
+				short node = which ? joint->parent : joint->node;
+				unsigned long sid;
+				long r;
+
+				if (node < 0 || node >= node_count)
+					continue;
+				sid = h2_cache_read32(cache, nodes + H2_PHMO_NODE_SIZE * node);
+				if (!which)
+					snprintf(joint->node_name, sizeof(joint->node_name), "%08lx", sid);
+				for (r = 0; r < render_node_count; r++)
+				{
+					if (h2_cache_read32(cache, render_nodes + 0x60 * r) == sid)
+					{
+						if (which)
+							joint->render_parent = (short)r;
+						else
+							joint->render_node = (short)r;
+						break;
+					}
+				}
+			}
 		}
 		props_joint_body(cache, bodies, body_count, joint);
 		kind->joint_count++;
@@ -764,8 +804,9 @@ void ragdolls_props_map_loaded(
 				{
 					struct props_joint const *joint = &kind->joints[j];
 
-					platform_log("h2 physics:   joint %d: %s node %d from %d, pivot %.3f %.3f %.3f, axis %.3f %.3f %.3f, "
-						"%.1f..%.1f degrees, mass %.1f, centre %.3f %.3f %.3f, inertia %.2f", (int)j,
+					platform_log("h2 physics:   joint %d (render node %d from %d): %s node %d from %d, pivot %.3f %.3f %.3f, axis %.3f %.3f %.3f, "
+						"%.1f..%.1f degrees, mass %.1f, centre %.3f %.3f %.3f, inertia %.2f", (int)j, (int)joint->render_node,
+						(int)joint->render_parent,
 						joint->type == _props_joint_hinge ? "hinge" : "ball", (int)joint->node, (int)joint->parent,
 						(double)joint->pivot.x, (double)joint->pivot.y, (double)joint->pivot.z, (double)joint->axis.i,
 						(double)joint->axis.j, (double)joint->axis.k, (double)(joint->minimum * 57.29578f),
@@ -967,6 +1008,22 @@ static void props_find(
 	props_release_all();
 	props.found = TRUE;
 	props.map_generation = halo_map_generation;
+	if (props_log_level() >= 2)
+	{
+		struct object_iterator all;
+		struct object_datum *o;
+
+		object_iterator_new(&all, _object_mask_all, 0);
+		while ((o = (struct object_datum *)object_iterator_next(&all)) != NULL)
+		{
+			if (TEST_FLAG(o->object.flags, _object_outside_of_map_bit) && o->object.parent_object_index == NONE)
+			{
+				platform_log("h2 physics: outside the map: %08lx %s at %.2f %.2f %.2f", (unsigned long)all.index,
+					tag_get_name(o->definition_index), (double)o->object.position.x, (double)o->object.position.y,
+					(double)o->object.position.z);
+			}
+		}
+	}
 	if (!props.kind_count || props_tier() == _props_tier_off)
 		return;
 	object_iterator_new(&iterator, _object_mask_scenery, 0);
@@ -1261,7 +1318,11 @@ void ragdolls_props_note_damage(
 	boolean explosion, melee;
 	short index;
 
-	if (!damage || damage->definition_index == NONE || !props_authority() || props_tier() == _props_tier_off)
+	if (!damage || damage->definition_index == NONE || props_tier() == _props_tier_off)
+		return;
+	/* (a swinging prop: each machine's own picture) */
+	props_swing_note_damage(object_index, damage);
+	if (!props_authority())
 		return;
 	prop = props_of_object(object_index);
 	if (!prop || !object_try_and_get(object_index))
@@ -1833,7 +1894,7 @@ boolean ragdolls_props_object_moving(
 	struct props_prop const *prop = props_of_object(object_index);
 
 	if (!prop)
-		return FALSE;
+		return props_swing_posed(object_index);
 	if (prop->state == _prop_awake || prop->moved)
 		return TRUE;
 	/* (a client's copy the host moved lately; asleep a moment: its last
@@ -1972,24 +2033,33 @@ level's placement - its collision as Halo 2's at rest. */
 
 struct props_swing_joint
 {
+	short kind_joint;
+	short node;                 /* this engine's model's node */
+	short axes;                 /* 1 a hinge, 2 a ball (two horizontal axes) */
+	real_point3d pivot;         /* in the world, at rest */
+	real_vector3d axis[2];      /* in the world, at rest */
+	real_vector3d arm;          /* pivot to centre of mass, in the world, at rest */
+	real inertia;
+	real minimum, maximum;
+	real damping;
 	real angle[2];
 	real velocity[2];
+	unsigned long subtree;      /* the nodes it carries (bits) */
 };
 
 struct props_swing
 {
 	long object_index;
+	long definition_index;
 	short kind;
 	short node_count;
+	short joint_count;
 	boolean awake;
-	short still_ticks;
-	/* each joint's Halo 2 node's index among the model's nodes (NONE:
-	not found), and the model's nodes' parents */
-	short joint_node[PROPS_MAXIMUM_JOINTS];
-	short parent_joint[PROPS_MAXIMUM_JOINTS];
-	struct props_swing_joint joints[PROPS_MAXIMUM_JOINTS];
-	real_matrix4x3 pose[PROPS_SWING_NODES];
 	boolean posed;
+	short still_ticks;
+	struct props_swing_joint joints[PROPS_MAXIMUM_JOINTS];
+	real_matrix4x3 rest[PROPS_SWING_NODES];
+	real_matrix4x3 pose[PROPS_SWING_NODES];
 };
 
 static struct
@@ -1998,7 +2068,16 @@ static struct
 	boolean found;
 	short count;
 	struct props_swing swings[PROPS_MAXIMUM_SWINGS];
+	unsigned long woken, steps;
 } props_swings;
+
+/* still: no joint turning faster than this (radians a tick: 0.02 degrees) */
+#define PROPS_SWING_STILL 0.00035f
+#define PROPS_SWING_SLEEP_TICKS 30
+/* what a stop gives back of the motion into it */
+#define PROPS_SWING_RESTITUTION 0.25f
+/* the fastest a blow turns a part (radians a tick) */
+#define PROPS_SWING_MOST 0.25f
 
 static void props_swings_reset(
 	void)
@@ -2011,6 +2090,8 @@ static struct props_swing *props_swing_of_object(
 {
 	short index;
 
+	if (object_index == NONE)
+		return NULL;
 	for (index = 0; index < props_swings.count; index++)
 	{
 		if (props_swings.swings[index].object_index == object_index)
@@ -2019,10 +2100,463 @@ static struct props_swing *props_swing_of_object(
 	return NULL;
 }
 
+/* a vector turned by angle about a unit axis (Rodrigues) */
+static void props_turn(real_vector3d const *v, real_vector3d const *axis, real angle, real_vector3d *result)
+{
+	real c = cosf(angle), s = sinf(angle);
+	real_vector3d k_cross_v;
+	real k_dot_v = props_dot(axis, v);
+
+	props_cross(axis, v, &k_cross_v);
+	result->i = v->i * c + k_cross_v.i * s + axis->i * k_dot_v * (1.f - c);
+	result->j = v->j * c + k_cross_v.j * s + axis->j * k_dot_v * (1.f - c);
+	result->k = v->k * c + k_cross_v.k * s + axis->k * k_dot_v * (1.f - c);
+}
+
+/* a joint's turn (its angles) applied to a vector */
+static void props_joint_turn(struct props_swing_joint const *joint, real_vector3d const *v, real_vector3d *result)
+{
+	real_vector3d t = *v;
+	short k;
+
+	for (k = 0; k < joint->axes; k++)
+		props_turn(&t, &joint->axis[k], joint->angle[k], &t);
+	*result = t;
+}
+
+static void props_matrix_point(real_matrix4x3 const *m, real_point3d const *local, real_point3d *world)
+{
+	world->x = m->position.x + m->scale * (m->forward.i * local->x + m->left.i * local->y + m->up.i * local->z);
+	world->y = m->position.y + m->scale * (m->forward.j * local->x + m->left.j * local->y + m->up.j * local->z);
+	world->z = m->position.z + m->scale * (m->forward.k * local->x + m->left.k * local->y + m->up.k * local->z);
+}
+
+static void props_matrix_vector(real_matrix4x3 const *m, real_vector3d const *local, real_vector3d *world)
+{
+	world->i = m->forward.i * local->i + m->left.i * local->j + m->up.i * local->k;
+	world->j = m->forward.j * local->i + m->left.j * local->j + m->up.j * local->k;
+	world->k = m->forward.k * local->i + m->left.k * local->j + m->up.k * local->k;
+}
+
+/* the level's swinging crates (machines of their nodes, h2_objanim.c),
+each at rest as the level placed it */
+static void props_swings_find(
+	void)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+
+	props_swings_reset();
+	props_swings.found = TRUE;
+	props_swings.map_generation = halo_map_generation;
+	if (!props.kind_count || props_tier() == _props_tier_off)
+		return;
+	object_iterator_new(&iterator, _object_mask_machine, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL &&
+		props_swings.count < PROPS_MAXIMUM_SWINGS)
+	{
+		short kind_index = props_kind_of_definition(object->definition_index);
+		struct props_kind const *kind = kind_index != NONE ? &props.kinds[kind_index] : NULL;
+		struct props_swing *swing = &props_swings.swings[props_swings.count];
+		real_matrix4x3 const *nodes;
+		short node_count, j, n;
+
+		if (!kind || !kind->joint_count)
+			continue;
+		node_count = (short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3));
+		if (node_count < 2 || node_count > PROPS_SWING_NODES)
+			continue;
+		nodes = (real_matrix4x3 const *)object_header_block_get(iterator.index, &object->object.node_matrices);
+		memset(swing, 0, sizeof(*swing));
+		swing->object_index = iterator.index;
+		swing->definition_index = object->definition_index;
+		swing->kind = kind_index;
+		swing->node_count = node_count;
+		memcpy(swing->rest, nodes, node_count * sizeof(real_matrix4x3));
+		memcpy(swing->pose, nodes, node_count * sizeof(real_matrix4x3));
+		/* (the model's node tree: each node's parent) */
+		{
+			struct object_definition const *definition = object_definition_get(object->definition_index);
+			struct model const *model = definition->object.model.index != NONE ?
+				model_definition_get(definition->object.model.index) : NULL;
+			short parents[PROPS_SWING_NODES];
+
+			if (!model || model->nodes.count != node_count)
+				continue;
+			for (n = 0; n < node_count; n++)
+				parents[n] = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node)->parent_node_index;
+			for (j = 0; j < kind->joint_count; j++)
+			{
+				struct props_joint const *k = &kind->joints[j];
+				struct props_swing_joint *joint = &swing->joints[swing->joint_count];
+				real_matrix4x3 const *body;
+				real_point3d com;
+				real reach;
+
+				if (k->render_node < 0 || k->render_node >= node_count)
+					continue;
+				memset(joint, 0, sizeof(*joint));
+				joint->kind_joint = j;
+				joint->node = k->render_node;
+				body = &nodes[joint->node];
+				props_matrix_point(body, &k->pivot, &joint->pivot);
+				props_matrix_point(body, &k->center_of_mass, &com);
+				props_between(&joint->pivot, &com, &joint->arm);
+				reach = props_length(&joint->arm);
+				if (k->type == _props_joint_hinge)
+				{
+					joint->axes = 1;
+					props_matrix_vector(body, &k->axis, &joint->axis[0]);
+					props_normalize(&joint->axis[0]);
+				}
+				else
+				{
+					/* (a ball: about two level axes square to its hang) */
+					joint->axes = 2;
+					joint->axis[0] = *global_forward3d;
+					joint->axis[1] = *global_left3d;
+				}
+				joint->minimum = k->minimum;
+				joint->maximum = k->maximum;
+				joint->inertia = MAX(k->inertia, k->mass * reach * reach + 0.05f * k->mass);
+				joint->damping = PIN(k->damping, 0.02f, 2.f);
+				/* (the nodes it carries: its node and every node below it) */
+				for (n = 0; n < node_count; n++)
+				{
+					short up = n;
+
+					while (up != NONE && up != joint->node && up >= 0 && up < node_count)
+						up = parents[up];
+					if (up == joint->node)
+						joint->subtree |= 1UL << n;
+				}
+				swing->joint_count++;
+			}
+		}
+		if (!swing->joint_count)
+			continue;
+		if (props_log_level() >= 2)
+		{
+			for (j = 0; j < swing->joint_count; j++)
+			{
+				struct props_swing_joint const *joint = &swing->joints[j];
+
+				platform_log("h2 physics: swing %08lx at %.2f %.2f %.2f (cluster %d, %s, sphere %.2f %.2f %.2f r %.2f, header %08lx): "
+					"node %d at %.2f %.2f %.2f", (unsigned long)iterator.index,
+					(double)object->object.position.x, (double)object->object.position.y, (double)object->object.position.z,
+					(int)object->object.location.cluster_index,
+					TEST_FLAG(object->object.flags, _object_outside_of_map_bit) ? "outside the map" : "inside",
+					(double)object->object.bounding_sphere_center.x, (double)object->object.bounding_sphere_center.y,
+					(double)object->object.bounding_sphere_center.z, (double)object->object.bounding_sphere_radius,
+					(unsigned long)object_header_get(iterator.index)->flags,
+					(int)joint->node, (double)nodes[joint->node].position.x, (double)nodes[joint->node].position.y,
+					(double)nodes[joint->node].position.z);
+				platform_log("h2 physics: swing %08lx %s joint %d node %d: pivot %.2f %.2f %.2f axis %.2f %.2f %.2f arm %.2f "
+					"%.2f %.2f, inertia %.1f, nodes %08lx", (unsigned long)iterator.index, kind->name, (int)j,
+					(int)joint->node, (double)joint->pivot.x, (double)joint->pivot.y, (double)joint->pivot.z,
+					(double)joint->axis[0].i, (double)joint->axis[0].j, (double)joint->axis[0].k, (double)joint->arm.i,
+					(double)joint->arm.j, (double)joint->arm.k, (double)joint->inertia, joint->subtree);
+			}
+		}
+		props_swings.count++;
+	}
+	platform_log("h2 physics: %d swinging props on %s", (int)props_swings.count, props.map_name);
+}
+
+/* the pose: each node turned by the joints that carry it, the deepest
+first, each about its pivot at rest */
+static void props_swing_pose(
+	struct props_swing *swing)
+{
+	short n, j;
+
+	for (n = 0; n < swing->node_count; n++)
+	{
+		real_matrix4x3 m = swing->rest[n];
+
+		for (j = swing->joint_count - 1; j >= 0; j--)
+		{
+			struct props_swing_joint const *joint = &swing->joints[j];
+			real_vector3d offset;
+
+			if (!(joint->subtree & (1UL << n)))
+				continue;
+			props_joint_turn(joint, &m.forward, &m.forward);
+			props_joint_turn(joint, &m.left, &m.left);
+			props_joint_turn(joint, &m.up, &m.up);
+			props_between(&joint->pivot, &m.position, &offset);
+			props_joint_turn(joint, &offset, &offset);
+			m.position = joint->pivot;
+			props_move(&m.position, &offset, 1.f);
+		}
+		swing->pose[n] = m;
+	}
+	swing->posed = TRUE;
+}
+
+/* a joint's centre of mass now, in the world (its parents' turns too) */
+static void props_swing_centre(
+	struct props_swing const *swing,
+	short j,
+	real_point3d *centre)
+{
+	real_point3d p = swing->joints[j].pivot;
+	short k;
+
+	props_move(&p, &swing->joints[j].arm, 1.f);
+	for (k = j; k >= 0; k--)
+	{
+		struct props_swing_joint const *joint = &swing->joints[k];
+		real_vector3d offset;
+
+		if (k != j && !(joint->subtree & (1UL << swing->joints[j].node)))
+			continue;
+		props_between(&joint->pivot, &p, &offset);
+		props_joint_turn(joint, &offset, &offset);
+		p = joint->pivot;
+		props_move(&p, &offset, 1.f);
+	}
+	*centre = p;
+}
+
+/* a push to a swing: the part nearest the point turned as a point mass
+there given speed along direction */
+static void props_swing_push(
+	struct props_swing *swing,
+	real_point3d const *point,
+	real_vector3d const *direction,
+	real speed)
+{
+	short j, nearest = NONE;
+	real nearest_distance = 1e9f;
+
+	for (j = 0; j < swing->joint_count; j++)
+	{
+		real_point3d centre;
+		real distance;
+
+		props_swing_centre(swing, j, &centre);
+		distance = props_distance(&centre, point);
+		if (distance < nearest_distance)
+		{
+			nearest_distance = distance;
+			nearest = j;
+		}
+	}
+	if (nearest == NONE)
+		return;
+	{
+		struct props_swing_joint *joint = &swing->joints[nearest];
+		struct props_kind const *kind = &props.kinds[swing->kind];
+		real_point3d centre;
+		real_vector3d r, r_cross_d;
+		real r2;
+		short k;
+
+		props_swing_centre(swing, nearest, &centre);
+		props_between(&joint->pivot, &centre, &r);
+		r2 = MAX(props_dot(&r, &r), 0.05f);
+		props_cross(&r, direction, &r_cross_d);
+		/* (a heavy part turned less: the crane's arm barely, a light swung
+		hard) */
+		speed *= PIN(sqrtf(PROPS_REFERENCE_MASS / MAX(1.f, kind->joints[joint->kind_joint].mass)), 0.05f, 2.f);
+		for (k = 0; k < joint->axes; k++)
+		{
+			real change = speed * props_dot(&joint->axis[k], &r_cross_d) / r2;
+
+			joint->velocity[k] = PIN(joint->velocity[k] + change, -PROPS_SWING_MOST, PROPS_SWING_MOST);
+		}
+	}
+	if (!swing->awake)
+	{
+		swing->awake = TRUE;
+		props_swings.woken++;
+		if (props_log_level())
+		{
+			platform_log("h2 physics: swing %08lx %s struck (%.2f m/s)", (unsigned long)swing->object_index,
+				props.kinds[swing->kind].name, (double)(speed * 3.048f * TICKS_PER_SECOND));
+		}
+	}
+	swing->still_ticks = 0;
+}
+
+/* a tick of a swing: each angle a pendulum's - gravity on its centre of
+mass about its axis, its damping, its stops */
+static void props_swing_step(
+	struct props_swing *swing)
+{
+	real_vector3d gravity = { 0.f, 0.f, -global_gravity };
+	real most = 0.f;
+	short j, k;
+
+	for (j = 0; j < swing->joint_count; j++)
+	{
+		struct props_swing_joint *joint = &swing->joints[j];
+		struct props_kind const *kind = &props.kinds[swing->kind];
+		real mass = kind->joints[joint->kind_joint].mass;
+		real_vector3d arm, torque;
+
+		props_joint_turn(joint, &joint->arm, &arm);
+		props_cross(&arm, &gravity, &torque);
+		for (k = 0; k < joint->axes; k++)
+		{
+			real acceleration = mass * props_dot(&joint->axis[k], &torque) / joint->inertia;
+			real *angle = &joint->angle[k], *velocity = &joint->velocity[k];
+
+			*velocity += acceleration;
+			*velocity *= 1.f - MIN(0.5f, joint->damping / TICKS_PER_SECOND) - 0.002f;
+			*angle += *velocity;
+			if (*angle < joint->minimum)
+			{
+				*angle = joint->minimum;
+				if (*velocity < 0.f)
+					*velocity = -*velocity * PROPS_SWING_RESTITUTION;
+			}
+			else if (*angle > joint->maximum)
+			{
+				*angle = joint->maximum;
+				if (*velocity > 0.f)
+					*velocity = -*velocity * PROPS_SWING_RESTITUTION;
+			}
+			/* (at a stop and held there by its weight: still) */
+			if ((*angle <= joint->minimum && acceleration < 0.f) || (*angle >= joint->maximum && acceleration > 0.f))
+			{
+				if (fabsf(*velocity) < 2.f * fabsf(acceleration) + PROPS_SWING_STILL)
+					*velocity = 0.f;
+			}
+			most = MAX(most, fabsf(*velocity));
+		}
+	}
+	props_swing_pose(swing);
+	props_swings.steps++;
+	swing->still_ticks = most < PROPS_SWING_STILL ? swing->still_ticks + 1 : 0;
+	if (swing->still_ticks >= PROPS_SWING_SLEEP_TICKS)
+	{
+		swing->awake = FALSE;
+		if (props_log_level())
+			platform_log("h2 physics: swing %08lx %s at rest", (unsigned long)swing->object_index, props.kinds[swing->kind].name);
+	}
+}
+
+/* the units brushing the swinging parts (a hinge light walked into) */
+static void props_swing_unit_contacts(
+	struct props_swing *swing)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	short j;
+
+	object_iterator_new(&iterator, _object_mask_unit, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		real speed = props_length(&object->object.translational_velocity);
+
+		if (object->object.parent_object_index != NONE || speed < 0.01f)
+			continue;
+		for (j = 0; j < swing->joint_count; j++)
+		{
+			real_point3d centre;
+			real reach = 0.5f * object->object.bounding_sphere_radius + 0.25f;
+
+			props_swing_centre(swing, j, &centre);
+			if (props_distance(&centre, &object->object.bounding_sphere_center) < reach)
+			{
+				real_vector3d direction = object->object.translational_velocity;
+
+				props_normalize(&direction);
+				props_swing_push(swing, &centre, &direction, speed * 0.5f);
+			}
+		}
+	}
+}
+
 static void props_swings_tick(
 	void)
 {
-	(void)props_swing_of_object;
+	short index;
+
+	if (!props_swings.found || props_swings.map_generation != halo_map_generation)
+		props_swings_find();
+	if (props_tier() == _props_tier_off)
+		return;
+	for (index = 0; index < props_swings.count; index++)
+	{
+		struct props_swing *swing = &props_swings.swings[index];
+		struct object_datum *object = object_try_and_get(swing->object_index);
+
+		if (!object || object->definition_index != swing->definition_index)
+		{
+			swing->object_index = NONE;
+			swing->awake = swing->posed = FALSE;
+			continue;
+		}
+		props_swing_unit_contacts(swing);
+		if (swing->awake)
+			props_swing_step(swing);
+	}
+}
+
+/* (ragdolls_props_note_damage) a blow to a swing: each machine's own */
+static void props_swing_note_damage(
+	long object_index,
+	struct damage_data const *damage)
+{
+	struct props_swing *swing = props_swing_of_object(object_index);
+	struct damage_effect_definition const *effect;
+	real_vector3d direction;
+	real_point3d at;
+	real speed;
+	boolean explosion, melee;
+
+	if (!swing || props_tier() == _props_tier_off ||
+		!(effect = damage_effect_definition_get(damage->definition_index)))
+	{
+		return;
+	}
+	melee = effect->damage.category == 6;
+	explosion = !melee && effect->cutoff_radius > 0.f;
+	if (explosion)
+	{
+		short j;
+		real nearest = 1e9f;
+
+		at = damage->epicenter;
+		/* (at the part nearest the blast, away from it) */
+		for (j = 0; j < swing->joint_count; j++)
+		{
+			real_point3d centre;
+
+			props_swing_centre(swing, j, &centre);
+			if (props_distance(&centre, &damage->epicenter) < nearest)
+			{
+				nearest = props_distance(&centre, &damage->epicenter);
+				at = centre;
+			}
+		}
+		props_between(&damage->epicenter, &at, &direction);
+		if (props_normalize(&direction) < 1e-4f)
+			direction = *global_up3d;
+		speed = MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND * PROPS_EXPLOSION_SHARE *
+			PIN(damage->scale, 0.f, 1.f);
+	}
+	else
+	{
+		direction = damage->direction;
+		if (props_normalize(&direction) < 1e-4f)
+			direction = *global_forward3d;
+		at = damage->origin;
+		speed = melee ? PROPS_MELEE_SPEED : MAX(PROPS_SHOT_SPEED,
+			MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND);
+	}
+	props_swing_push(swing, &at, &direction, speed);
+}
+
+static boolean props_swing_posed(
+	long object_index)
+{
+	struct props_swing const *swing = props_swing_of_object(object_index);
+
+	return swing && swing->posed;
 }
 
 boolean ragdolls_props_pose_override(
@@ -2154,6 +2688,69 @@ void ragdolls_props_test_command(
 		damage.scale = 1.f;
 		platform_log("props test: %s at %.2f %.2f %.2f", tag_get_name(effect), (double)a, (double)b, (double)c);
 		area_of_effect_cause_damage(&damage, NONE);
+		return;
+	}
+	/* (swing n speed [dx dy dz]: swinging prop n struck at its part's centre
+along (dx dy dz), speed m/s; look swing|prop n distance yaw pitch: the
+debug camera that far from it, looking at it) */
+	if (!strcmp(word, "swing"))
+	{
+		int which = 0;
+		float speed = 3.f, dx = 1.f, dy = 0.f, dz = 0.f;
+		struct props_swing *swing;
+		real_point3d centre;
+		real_vector3d direction;
+
+		sscanf(arguments, " %31s %d %f %f %f %f", word, &which, &speed, &dx, &dy, &dz);
+		if (which < 0 || which >= props_swings.count || (swing = &props_swings.swings[which])->object_index == NONE)
+		{
+			platform_log("props test: no swing %d", which);
+			return;
+		}
+		props_swing_centre(swing, (short)(swing->joint_count - 1), &centre);
+		direction.i = dx;
+		direction.j = dy;
+		direction.k = dz;
+		props_normalize(&direction);
+		props_swing_push(swing, &centre, &direction, PROPS_SPEED(speed));
+		platform_log("props test: swing %d (%s) struck at %.2f %.2f %.2f", which, props.kinds[swing->kind].name,
+			(double)centre.x, (double)centre.y, (double)centre.z);
+		return;
+	}
+	if (!strcmp(word, "look"))
+	{
+		char what[16] = "";
+		int which = 0;
+		float distance = 4.f, yaw = 0.f, pitch = 0.f;
+		real_point3d centre;
+		FILE *file;
+
+		sscanf(arguments, " %31s %15s %d %f %f %f", word, what, &which, &distance, &yaw, &pitch);
+		if (!strcmp(what, "swing") && which >= 0 && which < props_swings.count)
+			props_swing_centre(&props_swings.swings[which], 0, &centre);
+		else if (!strcmp(what, "prop") && which >= 0 && which < props.count && object_try_and_get(props.props[which].object_index))
+			centre = object_try_and_get(props.props[which].object_index)->object.bounding_sphere_center;
+		else
+			return;
+		{
+			real y = yaw * 0.017453292f, p = pitch * 0.017453292f;
+			real_vector3d forward;
+
+			forward.i = cosf(y) * cosf(p);
+			forward.j = sinf(y) * cosf(p);
+			forward.k = sinf(p);
+			if ((file = fopen("d:\\camera.txt", "w")) != NULL)
+			{
+				extern void director_load_camera(void);
+
+				fprintf(file, "%f %f %f\n%f %f %f\n%f %f %f\n%f\n", (double)(centre.x - forward.i * distance),
+					(double)(centre.y - forward.j * distance), (double)(centre.z - forward.k * distance), (double)forward.i,
+					(double)forward.j, (double)forward.k, (double)(-cosf(y) * sinf(p)), (double)(-sinf(y) * sinf(p)),
+					(double)cosf(p), 1.2217305);
+				fclose(file);
+				director_load_camera();
+			}
+		}
 		return;
 	}
 	/* (ground x0 y0 x1 y1: the ground's height at ten points along a line) */

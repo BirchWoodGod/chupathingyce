@@ -55,7 +55,7 @@ struct h2_cache;
 enum
 {
 	/* (part of the level cache's builder version: h2_level.c) */
-	H2_OBJANIM_BUILDER_VERSION = 2,
+	H2_OBJANIM_BUILDER_VERSION = 4,
 
 	H2_OBJANIM_MAXIMUM_NODES = 32,
 	H2_OBJANIM_NAME_SIZE = 32,
@@ -158,6 +158,14 @@ struct h2_objanim *h2_objanim_make(
 
 void h2_objanim_free(
 	struct h2_objanim *anim);
+
+/* whether a Halo 2 crate (bloc) has parts that swing (its physics model's
+hinges or ragdoll constraints): h2_objanim_make makes it a machine of its
+nodes, not animated, its collision node by node (the physics props turn
+its parts in the picture, ragdolls_props.c) */
+boolean h2_objanim_swings(
+	struct h2_cache *cache,
+	long object_tag);
 
 /* this engine's object type of it (7 machine, 8 control), its group
 ('mach', 'ctrl') */
