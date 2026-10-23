@@ -188,4 +188,6 @@ decompilation and the OpenCE port this builds on are CC0
 ([LICENSES/CC0-1.0.txt](LICENSES/CC0-1.0.txt)); bundled libraries keep
 their own licenses. No game content is included: Halo's and Halo 2's maps
 and other content belong to their owners. Not affiliated with or endorsed
-by Microsoft, Bungie or 343 Industries.
+by Microsoft, Bungie or 343 Industries. See [LEGAL.md](LEGAL.md) for the project's
+research purpose, copyright notice and how rights holders can send a
+takedown request.
