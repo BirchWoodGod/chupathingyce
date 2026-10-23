@@ -5093,6 +5093,18 @@ static void main_test_commands_update(
 					}
 					if (best != NONE && unit_get_seat_entrance_point(player->unit_index, best, (short)seat, &entrance, &seat_point, NULL))
 					{
+						/* (a little further out than the entrance, level: not into
+						the vehicle's side, which knocked it away) */
+						struct object_datum *vehicle = object_get(best);
+						real dx = entrance.x - vehicle->object.position.x, dy = entrance.y - vehicle->object.position.y;
+						real length = (real)sqrt(dx * dx + dy * dy);
+
+						if (length > 0.01f)
+						{
+							entrance.x += dx / length * 0.25f;
+							entrance.y += dy / length * 0.25f;
+						}
+						entrance.z += 0.05f;
 						object_set_position(player->unit_index, &entrance, NULL, NULL);
 						platform_log("stand: player %ld at seat %d's entrance of %lx", player_absolute_index, seat, (unsigned long)best);
 					}
