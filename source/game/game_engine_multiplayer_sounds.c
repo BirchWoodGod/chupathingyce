@@ -372,7 +372,9 @@ void game_engine_play_h2_announcement(
 
 	if (tag_index == NONE)
 		return;
-	if (strstr(h2_name, "game_over"))
+	if (strstr(h2_name, "countdown"))
+		priority = 80;
+	else if (strstr(h2_name, "game_over"))
 		priority = 100;
 	else if (strstr(h2_name, "sudden_death") || strstr(h2_name, "round_over"))
 		priority = 90;

@@ -24,7 +24,7 @@ enum
 {
 	H2_LEVEL_WHY_SIZE = 192,
 	/* the builder's version: a file made by another is made again */
-	H2_LEVEL_BUILDER_VERSION = 64,
+	H2_LEVEL_BUILDER_VERSION = 65,
 };
 
 #define H2_LEVEL_FOLDER "t:\\h2"

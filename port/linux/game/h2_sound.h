@@ -46,7 +46,9 @@ enum
 	H2_SOUND_MACHINE_OPEN = 1,
 	H2_SOUND_MACHINE_OPENED,
 	H2_SOUND_MACHINE_PRESSED,
-	H2_SOUND_MACHINE_COLLIDE
+	H2_SOUND_MACHINE_COLLIDE,
+	H2_SOUND_MACHINE_CLOSE,
+	H2_SOUND_MACHINE_CLOSED
 };
 
 /* ---------- structures */
@@ -103,6 +105,12 @@ boolean h2_sound_machine_event(
 	char const *machine,
 	int event,
 	real_point3d const *position);
+/* a unit's pain or death sound as its voice: a Halo 2 Elite's own (the unit's definition tag has "elite" in its
+name), else `sound_definition_index` (unit_dialogue.c) */
+long h2_sound_voice(
+	char const *unit_definition_name,
+	short vocalization_type,
+	long sound_definition_index);
 /* every frame of the game: the scenery, machines' loops and the ambience bed
 started as they end */
 void h2_sounds_update(

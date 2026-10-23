@@ -111,7 +111,6 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | **bullets: impacts and ricochets (material effects of the stand-in weapons)** | |
 | `sound\sfx\impulse\material_effects\impacts_dirt` | `weapons\impacts_riccs\bullet_impact_dirt` |
 | `sound\sfx\impulse\material_effects\impacts_concrete` | `weapons\impacts_riccs\bullet_impact_stone` |
-| `sound\sfx\impulse\material_effects\impacts_snow` | `weapons\impacts_riccs\bullet_impact_dirt` |
 | `sound\sfx\impulse\material_effects\impacts_wood` | `weapons\impacts_riccs\bullet_impact_wood` |
 | `sound\sfx\impulse\material_effects\impacts_grating` | `weapons\impacts_riccs\bullet_impact_metal_thin` |
 | `sound\sfx\impulse\material_effects\impacts_metal` | `weapons\impacts_riccs\bullet_impact_metal_thick`, `weapons\impacts_riccs\bullet_impact_metal_thick_r`, `weapons\impacts_riccs\bullet_impact_metal_thin` |
@@ -124,7 +123,6 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | `sound\sfx\impulse\impacts\granhit` | `weapons\impacts_riccs\bullet_impact_stone` |
 | `sound\sfx\impulse\impacts\dirthits` | `weapons\impacts_riccs\bullet_impact_dirt` |
 | `sound\sfx\impulse\impacts\med_dirthits` | `weapons\impacts_riccs\bullet_impact_dirt` |
-| `sound\sfx\impulse\impacts\snow_hits` | `weapons\impacts_riccs\bullet_impact_dirt` |
 | `sound\sfx\impulse\impacts\glass_hits` | `weapons\impacts_riccs\bullet_impact_glass` |
 | `sound\sfx\impulse\impacts\ice_hits` | `weapons\impacts_riccs\bullet_impact_stone` |
 | `sound\sfx\impulse\impacts\woodhit` | `weapons\impacts_riccs\bullet_impact_wood` |
@@ -154,7 +152,6 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | **melee: hits by surface** | |
 | `sound\sfx\impulse\melee\melee_dirt` | `materials\tough\terrain_dirt\dirt_med` |
 | `sound\sfx\impulse\melee\melee_concrete` | `materials\hard\terrain_concrete\concrete_small` |
-| `sound\sfx\impulse\melee\melee_snow` | `materials\soft\terrain_snow\snow_medium` |
 | `sound\sfx\impulse\melee\melee_wood` | `materials\tough\organic_wood\wood_med` |
 | `sound\sfx\impulse\melee\melee_grating` | `materials\hard\metal_thin\metal_thin_med` |
 | `sound\sfx\impulse\melee\melee_metal` | `materials\hard\metal_thin\human_weap_melee`, `materials\hard\metal_thin\cov_weap_melee` |
@@ -196,11 +193,6 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | `sound\sfx\impulse\footsteps\cyborg\grtcement\shuffle` | `characters\footsteps\chief\grtcement\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\grtcement\jump` | `characters\footsteps\chief\grtcement\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\grtcement\jump_up` | `characters\footsteps\chief\grtcement\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\snow\walk` | `characters\footsteps\chief\snow\walk` |
-| `sound\sfx\impulse\footsteps\cyborg\snow\run` | `characters\footsteps\chief\snow\run` |
-| `sound\sfx\impulse\footsteps\cyborg\snow\shuffle` | `characters\footsteps\chief\snow\shuffle` |
-| `sound\sfx\impulse\footsteps\cyborg\snow\jump` | `characters\footsteps\chief\snow\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\snow\jump_up` | `characters\footsteps\chief\snow\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\wood\walk` | `characters\footsteps\chief\wood\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\wood\run` | `characters\footsteps\chief\wood\run` |
 | `sound\sfx\impulse\footsteps\cyborg\wood\shuffle` | `characters\footsteps\chief\wood\shuffle` |
@@ -335,6 +327,14 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | `sound\sfx\impulse\melee\needle_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
 | `sound\sfx\impulse\melee\plasma_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
 | `sound\sfx\weapons\weapon_anims\pistol_posing` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\melee_snow` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\material_effects\impacts_snow` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\impacts\snow_hits` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\footsteps\cyborg\snow\walk` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\footsteps\cyborg\snow\run` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\footsteps\cyborg\snow\shuffle` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\footsteps\cyborg\snow\jump` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\footsteps\cyborg\snow\jump_up` | (pool: carries a Halo 2 sound that has no stand-in) |
 | `sound\dialog\multiplayer1\race` | (pool: carries a Halo 2 sound that has no stand-in) |
 | `sound\dialog\multiplayer1\team_race` | (pool: carries a Halo 2 sound that has no stand-in) |
 | `sound\dialog\multiplayer1\warthog` | (pool: carries a Halo 2 sound that has no stand-in) |
@@ -345,13 +345,18 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | (vessel) | `S:dialog\multiplayer\general\misc\betrayal` |
 | (vessel) | `S:dialog\multiplayer\general\misc\betrayed` |
 | (vessel) | `S:dialog\multiplayer\general\misc\suicide` |
-| (vessel) | `S:dialog\multiplayer\general\misc\sudden_death` |
-| (vessel) | `S:dialog\multiplayer\general\misc\round_over` |
 | (vessel) | `S:dialog\multiplayer\general\misc\gained_the_lead` |
 | (vessel) | `S:dialog\multiplayer\general\misc\lost_the_lead` |
 | (vessel) | `S:dialog\multiplayer\general\misc\tied_the_leader` |
-| (vessel) | `S:dialog\multiplayer\general\misc\team_change` |
 | (vessel) | `ambience\device_machines\zanzibar_house_gate\house_gate_open` |
 | (vessel) | `ambience\device_machines\zanzibar_house_gate\house_gate_opened` |
 | (vessel) | `ambience\device_machines\zanzibar_gate_button\button_push` |
-| (vessel) | `ambience\device_machines\zanzibar_main_crane\main_crane_collide` |
+| (vessel) | `S:dialog\multiplayer\general\countdown\thirty_mins_remaining` |
+| (vessel) | `S:dialog\multiplayer\general\countdown\fifteen_mins_remaining` |
+| (vessel) | `S:dialog\multiplayer\general\countdown\five_mins_remaining` |
+| (vessel) | `S:dialog\multiplayer\general\countdown\one_min_remaining` |
+| (vessel) | `S:dialog\multiplayer\general\countdown\thirty_secs_remaining` |
+| (vessel) | `S:dialog\multiplayer\general\countdown\ten_secs_remaining` |
+| (vessel) | `dialog\combat\elite_mp\elite_pain` |
+| (vessel) | `dialog\combat\elite_mp\elite_death` |
+| (vessel) | `dialog\combat\elite_mp\elite_deathfall` |
