@@ -5485,6 +5485,39 @@ Warthog's driver's seat by their worth, a gunner's seat before a
 passenger's, as the campaign's AI weighs them
 (action_vehicle_evaluate_seat). The walk there given up on after 25 s, or
 longer for one far (bots_vehicle_approach) */
+/* port: (Halo 2's boarding, a made Halo 2 level's vehicles) a bot on foot
+beside an enemy's vehicle boards it as a player does: the seat search
+(unit_find_nearby_seat) gives the enemy's seat's boarding seat, which it
+enters (units.c throws the rider out); looked at every few ticks, not by a
+peaceful bot */
+static void bots_board_consider(struct bots_bot *bot, struct bots_tick *tick)
+{
+	struct object_iterator iterator;
+	long unit_index = tick->player->unit_index;
+
+	if (bots_peaceful() || (tick->now % 5) != 0 || tick->object->object.parent_object_index != NONE)
+		return;
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while (object_iterator_next(&iterator))
+	{
+		struct object_datum *vehicle = object_get(iterator.index);
+		short seat_index = NONE;
+
+		if (bots_distance3d(&vehicle->object.position, &tick->position) > 3.0f ||
+			TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit))
+		{
+			continue;
+		}
+		if (unit_find_nearby_seat(unit_index, iterator.index, &seat_index) == _unit_nearby_seat_occupied &&
+			seat_index != NONE && unit_seat_boarding_target(iterator.index, seat_index) != NONE &&
+			unit_enter_seat(unit_index, iterator.index, seat_index))
+		{
+			platform_log("bots: bot %ld boards %s", (long)(bot - bots_globals.bots) + 1, tag_get_name(vehicle->definition_index));
+			return;
+		}
+	}
+}
+
 static void bots_vehicle_consider(struct bots_bot *bot, struct bots_tick *tick)
 {
 	struct object_iterator iterator;
@@ -6780,6 +6813,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 			bots_powerup_goal(bot, tick.unit, &tick.position, TRUE);
 		bots_vehicle_consider(bot, &tick);
 		bots_turret_consider(bot, &tick);
+		bots_board_consider(bot, &tick);
 		bots_profile_part(_bots_part_goal, &started);
 		bots_search_take(bot, TRUE);
 		/* port: (its teleporter shortcut: in time, or failed) */
