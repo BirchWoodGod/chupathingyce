@@ -364,8 +364,51 @@ boolean h2_shadows_object(
 	shadow_vector[0] = down.i;
 	shadow_vector[1] = down.j;
 	shadow_vector[2] = down.k;
-	(void)shadow_color;
+	/* (darker than this engine's, as Halo 2's are: a shadow in the sun
+	keeps about a quarter of the ground's light - the owner's MCC frames,
+	a Ghost's on Zanzibar's sand - where this engine's kept nearly half;
+	one in shade, where the light under the object is less directed, a
+	little more than before) */
+	{
+		float darkness = h2_shadows_darkness();
+		int k;
+
+		for (k = 0; k < 3; k++)
+		{
+			float value = 1.0f - (1.0f - shadow_color[k]) * darkness;
+
+			shadow_color[k] = value < 0.12f ? 0.12f : value > 1.0f ? 1.0f : value;
+		}
+	}
 	return TRUE;
+}
+
+float h2_shadows_softness(
+	void)
+{
+	static float softness = -1.0f;
+
+	if (softness < 0.0f)
+	{
+		char const *setting = getenv("HALO_H2_SHADOW_SOFTNESS");
+
+		softness = setting && atof(setting) >= 0.0 ? (float)atof(setting) : 1.0f;
+	}
+	return softness;
+}
+
+float h2_shadows_darkness(
+	void)
+{
+	static float darkness = -1.0f;
+
+	if (darkness < 0.0f)
+	{
+		char const *setting = getenv("HALO_H2_SHADOW_DARKNESS");
+
+		darkness = setting && atof(setting) > 0.0 ? (float)atof(setting) : 1.35f;
+	}
+	return darkness;
 }
 
 float h2_shadows_length_radii(

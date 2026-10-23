@@ -79,6 +79,14 @@ enum
 level's sun, read from the cache's header (or its map, then kept there) */
 void h2_shadows_level_resolved(char const *maps_directory, char const *name, char const *level_path);
 
+/* (rasterizer_xbox_shadows.c, full tier) the softening's width, a scale
+of its own (HALO_H2_SHADOW_SOFTNESS, 1 the default) */
+float h2_shadows_softness(void);
+
+/* (full tier) how much darker than this engine's a shadow is: its colour's
+darkening scaled (HALO_H2_SHADOW_DARKNESS, 1.35 the default) */
+float h2_shadows_darkness(void);
+
 /* (render_objects.c, full tier) how far the shadow texture reaches past
 the object's bounding sphere along the sun (its length: 4 radii in this
 engine's) */

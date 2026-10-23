@@ -100,6 +100,7 @@ symbols in this file:
 #include "objects/widgets/widgets.h"
 #include "units/units.h"
 #include "models/models.h"
+#include "models/model_definitions.h"
 #include "shaders/shader_definitions.h"
 #include "shaders/shaders.h"
 #include "game/players.h"
@@ -1339,6 +1340,43 @@ static void interpolate_normal(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port: render_object_shadow_begin) an object's radius for its shadow:
+its own, or as far as its nodes reach from the centre and a share past
+them (a node is a joint: the body around it, a helmet over the head's, a
+bumper past the wheels'), the object's children's (a held weapon, a rider)
+not counted - theirs are their own shadows */
+static real render_object_shadow_radius(
+	long object_index,
+	real_point3d const *center,
+	real radius)
+{
+	struct object_datum *object = object_get(object_index);
+	struct object_definition *definition = object_definition_get(object->definition_index);
+	real_matrix4x3 const *node_matrices = object_get_node_matrices(object_index);
+	struct model *model;
+	real farthest = 0.0f;
+	short node_index;
+
+	if (!node_matrices || definition->object.model.index == NONE)
+	{
+		return radius;
+	}
+	model = model_definition_get(definition->object.model.index);
+	for (node_index = 0; node_index < model->nodes.count && node_index < MAXIMUM_NODES_PER_MODEL; node_index++)
+	{
+		real distance = distance3d(center, &node_matrices[node_index].position);
+
+		if (distance > farthest)
+		{
+			farthest = distance;
+		}
+	}
+	farthest = farthest * 1.15f + 0.2f;
+	return farthest > radius ? farthest : radius;
+}
+#endif
+
 static boolean render_object_shadow_begin(
 	struct object_render_data *data,
 	real level_of_detail)
@@ -1352,6 +1390,15 @@ static boolean render_object_shadow_begin(
 
 #ifdef HALO_LINUX
 	render_object_get_bounding_sphere(data->object_index, &center, &radius);
+	/* (port) a Halo 2 level's object: its tag's bounding radius is short
+	of its model (a Spartan's 0.25-0.45 for a body near 2 high, a
+	Warthog's 1.1): the shadow texture, the object seen along the sun
+	within the radius, held only its middle. The radius reaches its nodes'
+	farthest, and past it (h2_shadows.h) */
+	if (h2_shadows_active() != _h2_shadows_off)
+	{
+		radius = render_object_shadow_radius(data->object_index, &center, radius);
+	}
 #else
 	object_get_bounding_sphere(data->object_index, &center, &radius);
 #endif
