@@ -1614,6 +1614,32 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		slots_fill(graph, type_any, 0, type->animations, CE_TYPE_ANIMATIONS, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
 	}
+	/* (the PC tier: the dual class's types labelled "dual <type>", which a
+	unit holding a left weapon looks for - units.c unit_dual_wield_label -
+	so that they are not the single weapons' of the same names, found
+	first; the Vita tier's graphs have no room for the class) */
+	if (!strcmp(class_name, "dual") && h2_caps_tier() == _h2_caps_tier_pc)
+	{
+		for (t = 0; t < class->type_count; t++)
+		{
+			char label[sizeof(class->types[t].label)];
+
+			snprintf(label, sizeof(label), "dual %s", class->types[t].label);
+			memcpy(class->types[t].label, label, sizeof(label));
+		}
+		/* (the SMG is the assault rifle's stand-in, its label the stand-in's
+		"ar": the type_aliases' rifle row) */
+		for (t = 0; t < class->type_count && class->type_count < TYPES_LIMIT; t++)
+		{
+			if (!strcmp(class->types[t].label, "dual smg"))
+			{
+				class->types[class->type_count] = class->types[t];
+				snprintf(class->types[class->type_count].label, sizeof(class->types[0].label), "dual ar");
+				class->type_count++;
+				break;
+			}
+		}
+	}
 	graph->report.classes++;
 	if (getenv("HALO_H2_DEBUG"))
 	{
