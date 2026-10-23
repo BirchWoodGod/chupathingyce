@@ -224,8 +224,15 @@ void h2_texture_sidecar_map_loaded(char const *map_name)
 		return;
 	}
 	raw = malloc(count * H2_TEXTURE_SIDECAR_ENTRY_SIZE);
-	h2_texture_sidecar.entries = calloc(count, sizeof(struct sidecar_entry));
-	h2_texture_sidecar.entry_of_tag = calloc(MAXIMUM_TAGS, sizeof(unsigned short));
+	/* (malloc and memset, not calloc: cseries.h sends malloc and free to
+	debug_memory.c's, and its free refuses a block the C library's calloc
+	gave - the crash at map unload) */
+	h2_texture_sidecar.entries = malloc(count * sizeof(struct sidecar_entry));
+	h2_texture_sidecar.entry_of_tag = malloc(MAXIMUM_TAGS * sizeof(unsigned short));
+	if (h2_texture_sidecar.entries)
+		memset(h2_texture_sidecar.entries, 0, count * sizeof(struct sidecar_entry));
+	if (h2_texture_sidecar.entry_of_tag)
+		memset(h2_texture_sidecar.entry_of_tag, 0, MAXIMUM_TAGS * sizeof(unsigned short));
 	if (!raw || !h2_texture_sidecar.entries || !h2_texture_sidecar.entry_of_tag || fseek(file, (long)entries_offset, SEEK_SET) != 0 ||
 		fread(raw, H2_TEXTURE_SIDECAR_ENTRY_SIZE, count, file) != count)
 	{
