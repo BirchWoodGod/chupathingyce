@@ -41,6 +41,16 @@ void platform_log(const char *format, ...) __attribute__((format(printf, 1, 2)))
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef HALO_NOT_DESKTOP
+/* (the Vita's build links posix_files.c, whose halo_file_identity - the
+scene packs' - names a file by its Xbox path through xbox_files.c's
+translation: not in this test, which never calls it) */
+void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size)
+{
+	snprintf(host_path, host_path_size, "%s", xbox_path);
+}
+#endif
+
 static char folder[800], config_file[900], fixture[1024];
 static char log_text[65536];
 static int failures;
