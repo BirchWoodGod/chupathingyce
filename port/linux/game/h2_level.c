@@ -177,6 +177,7 @@ struct shader
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
 	short fade_source;          /* (schi) its framebuffer fade source: 3 the object's C out (the Ghost's boost glow) */
+	float detail_alpha;         /* (a model's material) its detail map's mean alpha - the specular mask's part; < 0 unknown */
 	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
 	float cube_tint[2][3], illum_color[3];
 	/* (senv) Halo 2's material as its template lays it out (h2_materials.c):
@@ -1710,6 +1711,28 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 	platform_log("h2 level: bump maps: %ld shaders, %lu KB", made, build->bump_bytes / 1024);
 }
 
+/* a Halo 2 bitmap's mean alpha, 0..1 (its first image), < 0 unknown or
+none (Halo 2's specular mask: the base map's alpha times the detail map's) */
+H2_ALIGN static float image_mean_alpha(struct build *build, long tag)
+{
+	unsigned short w, h, format;
+	unsigned long size, k, total = 0;
+	unsigned char *pixels = image_pixels(build, tag, &w, &h, &format, &size), *mask;
+
+	if (!pixels)
+		return -1.0f;
+	mask = h2_material_alpha_mask(pixels, size, w, h, format, 16);
+	free(pixels);
+	if (!mask)
+		return -1.0f;
+	for (k = 0; k < 16 * 16; k++)
+		total += mask[k];
+	free(mask);
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: mean alpha %s: %.2f\n", h2_cache_tag_name(build->cache, tag), total / (255.0f * 16 * 16));
+	return total / (255.0f * 16 * 16);
+}
+
 /* the models' shaders' maps a model shader (shader_model) needs beyond
 the base map: an environment mapped Halo 2 material's reflection mask, its
 base map's alpha (a multipurpose map's red, A4R4G4B4, 128 a side, 32 KB) -
@@ -1733,6 +1756,10 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
 				s->bump_bitmap = bump_bitmap_make(build, s->material.bump_tag);
+			/* (its detail map's mean alpha: Halo 2's specular mask is the base
+			map's alpha times the detail map's - the tyres' rubber matte) */
+			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->detail_alpha == 0.0f)
+				s->detail_alpha = s->material.detail_tag != NONE ? image_mean_alpha(build, s->material.detail_tag) : -1.0f;
 			if (s->group != 'senv' || !s->material.known || !s->material.has_env || s->cube_bitmap == NONE ||
 				s->multipurpose_bitmap != NONE || s->specular_multipurpose != NONE || s->material.base_tag == NONE)
 			{
@@ -6192,6 +6219,11 @@ H2_ALIGN static long biped_host_bump_for(void *context, long h2_tag)
 	return bump_bitmap_make(((struct biped_host_context *)context)->build, h2_tag);
 }
 
+H2_ALIGN static float biped_host_mean_alpha(void *context, long h2_tag)
+{
+	return image_mean_alpha(((struct biped_host_context *)context)->build, h2_tag);
+}
+
 H2_ALIGN static void biped_host_sidecar_made(void *context, long bitmap, unsigned short width, unsigned short height,
 	unsigned char *pixels, unsigned long size)
 {
@@ -6217,6 +6249,7 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->bitmap_made = biped_host_bitmap_made;
 	host->bump_for = biped_host_bump_for;
 	host->sidecar_made = biped_host_sidecar_made;
+	host->mean_alpha = biped_host_mean_alpha;
 	host->alloc = biped_host_alloc;
 	host->at = biped_host_at;
 	host->block = biped_host_block;
@@ -8610,6 +8643,8 @@ H2_ALIGN boolean h2_level_build(
 				}
 				h2_material_model_shader_write(region_at(&tags, root), m,
 					sh->bump_bitmap != NONE ? tag_id(bitmap_first + sh->bump_bitmap) : 0xFFFFFFFFUL);
+				if (sh->detail_alpha >= 0.0f && !getenv("HALO_H2_NO_DETAIL_MASK"))
+					h2_material_model_detail_alpha_write(region_at(&tags, root), sh->detail_alpha);
 				/* (the plates' colour: the object's change colour C, the player's -
 				as the biped's armour has it) */
 				if (sh->change_colour && sh->multipurpose_bitmap == NONE && !getenv("HALO_H2_BIPED_NO_COLOUR"))

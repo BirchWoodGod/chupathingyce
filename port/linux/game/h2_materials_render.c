@@ -102,7 +102,8 @@ of the factor not found, the factor chosen against those frames (1 plain,
 4 too black). The full tier only: the cheap tier's pass has no relief */
 #define H2_LEVEL_RELIEF 2
 
-#define H2_MODEL_SPECULAR_BRIGHTNESS 1.0f
+#define H2_MODEL_SPECULAR_BRIGHTNESS 6.0f
+#define H2_MODEL_SPECULAR_SKY 1.0f
 #define H2_MODEL_ENVIRONMENT_GAIN 1.0f
 
 /* ---------- private code */
@@ -413,20 +414,28 @@ static char const model_pass_fragment_source[] =
 	"		vec3 flat_ = h2u[4].rgb + h2u[1].rgb * max(l0.z, 0.0) + h2u[3].rgb * max(l1.z, 0.0);\n"
 	"		vec3 floor_ = vec3(h2u[9].x * dot(h2u[4].rgb + h2u[1].rgb + h2u[3].rgb, vec3(0.299, 0.587, 0.114)) + 0.01);\n"
 	"		vec3 relief = clamp(mix(vec3(1.0), (bumped + floor_) / (flat_ + floor_), h2u[9].y), h2u[9].z, h2u[9].w);\n"
-	"		fragment_color = h2u[8].w > 1.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).rgb, 1.0) :\n"
+	"		fragment_color = h2u[8].w > 2.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).aaa, 1.0) :\n"
+	"			h2u[8].w > 1.5 ? vec4(texture(tex0, xT0.xy * texture_scale[0].xy).rgb, 1.0) :\n"
 	"			h2u[8].w > 0.5 ? vec4(n * 0.5 + 0.5, 1.0) : vec4(relief * 0.5, 1.0);\n"
 	"	}\n"
 	"	else\n"
 	"	{\n"
 	"		vec3 e = normalize(xE);\n"
-	"		float r = max(2.0 * dot(n, l0) * dot(n, e) - dot(l0, e), 0.0);\n"
+	/* (Halo 2's specular light: the lightmap's dominant incident direction
+	and colour - here the sun's and the sky's lights, each by its strength,
+	the sky's share h2u[2].w) */
+	"		const vec3 luma = vec3(0.299, 0.587, 0.114);\n"
+	"		float w0 = dot(h2u[1].rgb, luma), w1 = dot(h2u[3].rgb, luma) * h2u[2].w;\n"
+	"		vec3 ls = normalize(l0 * w0 + l1 * w1 + vec3(0.0, 0.0, 1e-4));\n"
+	"		vec3 cs = h2u[1].rgb + h2u[3].rgb * h2u[2].w;\n"
+	"		float r = max(2.0 * dot(n, ls) * dot(n, e) - dot(ls, e), 0.0);\n"
 	"		float r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;\n"
 	"		float s = h2u[7].a < 1.5 ? r8 : h2u[7].a < 2.5 ? r4 : clamp(4.0 * r8 - 3.0, 0.0, 1.0);\n"
-	"		s *= step(0.0, dot(n, l0));\n"
+	"		s *= step(0.0, dot(n, ls));\n"
 	"		float facing = max(dot(n, e), 0.0);\n"
 	"		vec3 tint = facing * h2u[6].rgb + (1.0 - facing) * h2u[7].rgb;\n"
 	"		float mask = texture(tex0, xT0.xy * texture_scale[0].xy).a;\n"
-	"		fragment_color = vec4(h2u[1].rgb * tint * (s * mask * h2u[6].a), 1.0);\n"
+	"		fragment_color = vec4(cs * tint * (s * mask * h2u[6].a), 1.0);\n"
 	"	}\n"
 	"}\n";
 
@@ -512,7 +521,23 @@ void h2_material_model_pass_program(
 		uniforms[6][c] = ((extension->specular_color >> (16 - 8 * c)) & 255) / 255.0f;
 		uniforms[7][c] = ((extension->specular_glancing_color >> (16 - 8 * c)) & 255) / 255.0f;
 	}
-	uniforms[6][3] = brightness;
+	uniforms[6][3] = brightness * (extension->detail_alpha ? extension->detail_alpha / 65535.0f : 1.0f);
+	/* (the sky light's share of the specular light - HALO_H2_MODEL_SPECULAR_SKY,
+	live) */
+	{
+		extern volatile unsigned long halo_settings_generation;
+		static unsigned long sky_seen;
+		static float sky = -1.0f;
+
+		if (sky < 0.0f || sky_seen != halo_settings_generation)
+		{
+			char const *setting = getenv("HALO_H2_MODEL_SPECULAR_SKY");
+
+			sky_seen = halo_settings_generation;
+			sky = setting ? (float)atof(setting) : H2_MODEL_SPECULAR_SKY;
+		}
+		uniforms[2][3] = sky;
+	}
 	uniforms[7][3] = (float)(extension->lightmap_type == _h2_lightmap_type_none ? _h2_lightmap_type_default : extension->lightmap_type);
 	memcpy(&uniforms[8][0], &extension->bump_scale[0], sizeof(float));
 	memcpy(&uniforms[8][1], &extension->bump_scale[1], sizeof(float));
@@ -524,7 +549,7 @@ void h2_material_model_pass_program(
 
 		if (debug < 0.0f)
 		{
-			debug = getenv("HALO_H2_MODEL_DEBUG") ? (atoi(getenv("HALO_H2_MODEL_DEBUG")) == 2 ? 2.0f : 1.0f) : 0.0f;
+			debug = getenv("HALO_H2_MODEL_DEBUG") ? (atoi(getenv("HALO_H2_MODEL_DEBUG")) >= 2 ? (float)atoi(getenv("HALO_H2_MODEL_DEBUG")) : 1.0f) : 0.0f;
 			relief_floor = getenv("HALO_H2_MODEL_RELIEF_FLOOR") ? (float)atof(getenv("HALO_H2_MODEL_RELIEF_FLOOR")) : 0.08f;
 		}
 		uniforms[8][3] = debug;

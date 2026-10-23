@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 5,
+	H2_MATERIALS_BUILDER_VERSION = 6,
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -112,7 +112,7 @@ struct h2_model_material_extension
 	unsigned long specular_glancing_color;
 	unsigned char lightmap_type;    /* _h2_lightmap_type_* */
 	unsigned char flags;
-	unsigned short pad;
+	unsigned short detail_alpha;    /* its detail map's mean alpha, a part of the specular mask (65535 whole); 0 unknown, whole */
 };
 
 typedef char h2_model_material_extension_size_assert[
@@ -179,6 +179,12 @@ void h2_material_model_shader_write(
 	unsigned char *shader,
 	struct h2_material const *material,
 	unsigned long bump_map);
+
+/* a model shader's extension given its detail map's mean alpha (0..1):
+Halo 2's specular mask is the base map's alpha times the detail map's */
+void h2_material_model_detail_alpha_write(
+	unsigned char *shader,
+	float alpha);
 
 /* a glow Halo 2 colours by the object's health: its colour whole (colour,
 3 floats) - TRUE if the shader is one; a bloom shell not drawn */

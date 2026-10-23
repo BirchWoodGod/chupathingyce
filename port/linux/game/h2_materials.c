@@ -499,6 +499,21 @@ H2_ALIGN void h2_material_model_shader_write(
 	extension[24] = material->lightmap_type;
 }
 
+H2_ALIGN void h2_material_model_detail_alpha_write(
+	unsigned char *shader,
+	float alpha)
+{
+	unsigned char *extension = shader + H2_MODEL_MATERIAL_EXTENSION_OFFSET;
+	long value = (long)(alpha * 65535.0f + 0.5f);
+
+	if (value < 1)
+		value = 1;
+	if (value > 65535)
+		value = 65535;
+	extension[26] = (unsigned char)(value & 255);
+	extension[27] = (unsigned char)(value >> 8);
+}
+
 /* the glows Halo 2 colours by an animated function of the object's health
 (H2EK: its channel colours' functions of "health" - the map keeps one end):
 their colour whole, the amber of the fusion coils' channel B at full health
