@@ -2016,6 +2016,16 @@ static boolean player_handle_action(
 	{
 		long nearby_unit_index;
 
+#ifdef HALO_LINUX
+		if (getenv("HALO_LOG_BOARDING"))
+		{
+			void platform_log(char const *format, ...);
+
+			platform_log("boarding: player %ld action %d on %lx seat %d (can enter %d)", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index),
+				(int)player->action_result, (unsigned long)player->action_object_index, (int)player->action_seat_index,
+				(int)unit_can_enter_seat(player->unit_index, player->action_object_index, player->action_seat_index, NULL));
+		}
+#endif
 		if (unit_can_enter_seat(
 			player->unit_index,
 			player->action_object_index,
@@ -4014,6 +4024,24 @@ static void player_examine_nearby_vehicle(
 			if (!unit_overcharged(player->unit_index))
 			{
 				unit = unit_get(player->unit_index);
+				/* port: (Halo 2's boarding) a vehicle on the move, or a
+				player on the move, is boarded still: its enemy's seat
+				(unit_find_nearby_seat gives the boarding seat), nothing else */
+				if (magnitude_squared3d(&unit->object.translational_velocity) >= 0.01f ||
+					magnitude_squared3d(&((struct players_vehicle_datum *)vehicle_get(vehicle_index))->object.angular_velocity) >= 0.01f)
+				{
+					short seat_index = NONE;
+
+					if (unit_find_nearby_seat(player->unit_index, vehicle_index, &seat_index) == _unit_nearby_seat_occupied &&
+						seat_index != NONE && unit_seat_boarding_target(vehicle_index, seat_index) != NONE)
+					{
+						player_set_action_result(
+							player_index,
+							_player_action_result_evict_from_vehicle,
+							vehicle_index,
+							seat_index);
+					}
+				}
 				if (magnitude_squared3d(&unit->object.translational_velocity) < 0.01f)
 				{
 					if (magnitude_squared3d(

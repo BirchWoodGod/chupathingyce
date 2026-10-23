@@ -608,6 +608,9 @@ void game_tick(
 	tick_phase_begin();
 #endif
 	objects_update();
+	/* port: Halo 2's boarders thrown riders out and took their seats
+	(units.c, the host's) */
+	units_boarding_update();
 #ifdef HALO_LINUX
 	tick_phase_end(9, "objects_update");
 #endif

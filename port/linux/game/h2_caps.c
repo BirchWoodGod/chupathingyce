@@ -61,7 +61,7 @@ long h2_caps_class_types(void)
 
 unsigned long h2_caps_level_word(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430005UL : 0;   /* ('PC', the PC tier's caps and fixes: 4 the seats' hovering and flying, the acceleration overlays Halo 2's again; 5 a vehicle seat's aiming its own or none) */
+	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430006UL : 0;   /* ('PC', the PC tier's caps and fixes: 4 the seats' hovering and flying, the acceleration overlays Halo 2's again; 5 a vehicle seat's aiming its own or none; 6 boarding, the Warthog's passenger third person) */
 }
 
 int h2_caps_seat_fixes(void)
@@ -69,6 +69,13 @@ int h2_caps_seat_fixes(void)
 	/* (a fix rather than a cap: the PC tier's for now - the Vita's level
 	file stays as it was until the owner takes it there; make this 1 for
 	both tiers then) */
+	return h2_caps_tier() == _h2_caps_tier_pc;
+}
+
+int h2_caps_boarding(void)
+{
+	/* (the PC tier's: its graphs' boarding seats and the vehicles' boarding
+	seats - the Vita's graphs have no room for them) */
 	return h2_caps_tier() == _h2_caps_tier_pc;
 }
 

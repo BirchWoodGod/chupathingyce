@@ -3047,7 +3047,9 @@ void network_objects_set_seat(
 	unit_can_enter_seat(unit_index, vehicle_index, seat_index, &occupant_index);
 	if (occupant_index != NONE && occupant_index != unit_index)
 		unit_exit_seat_end(occupant_index);
-	unit_enter_seat(unit_index, vehicle_index, seat_index);
+	/* (beside whatever enemies ride it: the host's seats are so - a Halo 2
+	boarder's, units.c - and the host's are the game's) */
+	unit_enter_seat_ignoring_enemies(unit_index, vehicle_index, seat_index);
 }
 
 /* the vehicles its own players drive, to the host, with this tick (which

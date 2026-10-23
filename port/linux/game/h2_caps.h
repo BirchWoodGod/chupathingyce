@@ -116,6 +116,13 @@ none: the bind pose, standing on it). (The acceleration overlays are
 Halo 2's three frames again: units.c plays the middle one at rest) */
 int h2_caps_seat_fixes(void);
 
+/* (not a cap) whether Halo 2's boarding is made: the graphs' boarding modes
+(warthog_b_d...: their enter, board and the seats' ejection animations) and
+the vehicles' boarding seats at Halo 2's boarding markers (h2_vehicles.c,
+units.c's unit_seat_boarding_target), the Warthog's passenger seen in third
+person as Halo 2 has it */
+int h2_caps_boarding(void);
+
 /* what the level's header records of the tier (a level made by the other
 tier is made again): 0 for the Vita tier, which every level made before
 this file also has there */

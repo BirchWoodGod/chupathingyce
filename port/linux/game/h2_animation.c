@@ -1163,6 +1163,10 @@ static struct
 	short make;
 } const class_names[] =
 {
+	/* (a boarding mode's - warthog_b_d... -: its board its idle, which the
+	boarder plays in the boarding seat once it has entered, units.c; before
+	"idle": the Elite's boarding modes have an idle of their own too) */
+	{ 0, "board", _make_base },
 	{ 0, "idle", _make_base },
 	{ 2, "turn_left", _make_base },
 	{ 3, "turn_right", _make_base },
@@ -1274,6 +1278,11 @@ static struct
 	{ "creep_d", { "creep_d", NULL } },
 	{ "creep_g", { "creep_g", NULL } },
 	{ "mongoose_d", { "mongoose_d", NULL } },
+	/* (boarding, h2_caps_boarding: the vehicles' boarding seats' labels) */
+	{ "warthog_b_d", { "warthog_b_d", NULL } },
+	{ "warthog_b_p", { "warthog_b_p", NULL } },
+	{ "warthog_b_g", { "warthog_b_g", NULL } },
+	{ "ghost_b_b", { "ghost_b_b", NULL } },
 };
 
 /* the stock weapons' types (their labels: this engine's weapons' label
@@ -1441,6 +1450,15 @@ H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, un
 	any_type = any_class ? type_named(graph, any_class, "any") : 0;
 	slots_fill(graph, any_type, 0, seat->animations, CE_SEAT_ANIMATIONS, seat_names,
 		(long)(sizeof(seat_names) / sizeof(seat_names[0])), NONE, NONE);
+	/* (boarding, h2_caps_boarding: the seat's ejection - its rider thrown
+	out by a boarder, units.c - in user0, which this engine never plays
+	itself: units.c finds it there) */
+	if (h2_caps_boarding())
+	{
+		static struct { short slot; char const *h2; short make; } const ejection[] = { { 13, "ejection", _make_base } };
+
+		slots_fill(graph, any_type, 0, seat->animations, CE_SEAT_ANIMATIONS, ejection, 1, NONE, NONE);
+	}
 	if (combat && combat != mode)
 	{
 		unsigned long combat_any = class_named(graph, combat, "any");
@@ -1483,6 +1501,10 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 	long type_count, t, k;
 	short idle_graph = NONE, idle_index = NONE;
 
+	/* (a boarding mode with no classes - the Elite's: its board in the mode's
+	"any" - its "unarmed" made from that) */
+	if (!class_address && !strcmp(class_name, "unarmed") && strstr(mode_labels[seat->mode_label].h2, "_b_"))
+		class_address = class_named(graph, seat->mode, "any");
 	if (!class_address || seat->class_count >= CLASSES_LIMIT)
 		return;
 	for (k = 0; k < seat->class_count; k++)
@@ -1759,6 +1781,9 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 		}
 		if (!strcmp(mode_labels[i].h2, "combat"))
 			combat = mode_addresses[i];
+		/* (boarding's modes: the PC tier's) */
+		if (strstr(mode_labels[i].h2, "_b_") && !h2_caps_boarding())
+			mode_addresses[i] = 0;
 	}
 	/* the essential seats (the stances, the stock vehicles') */
 	for (i = 0; i < ESSENTIAL_MODES && i < (long)(sizeof(mode_labels) / sizeof(mode_labels[0])); i++)
@@ -1814,6 +1839,13 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 					graph->report.missing++;
 			}
 		}
+	}
+	/* (boarding, h2_caps_boarding: a boarding seat with no class - the
+	Elite's boarding modes have none but "any" - its "unarmed" from that) */
+	for (s = 0; h2_caps_boarding() && s < graph->seat_count; s++)
+	{
+		if (!graph->seats[s].alias && graph->seats[s].class_count == 0 && strstr(mode_labels[graph->seats[s].mode_label].h2, "_b_"))
+			class_fill(graph, &graph->seats[s], "unarmed");
 	}
 	/* (the fixes, h2_caps_seat_fixes: a vehicle seat's hovering and flying
 	animations - this engine's units play them while their vehicle hovers

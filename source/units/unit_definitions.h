@@ -113,6 +113,11 @@ struct unit_seat
 	long unused3[5];
 };
 
+/* port: (Halo 2's boarding, a made Halo 2 level's vehicles) a boarding seat:
+its unused[0] this and the seat it boards (its index, the low byte);
+units.c's unit_seat_boarding_target */
+#define UNIT_SEAT_BOARDING_MAGIC 0x42524400UL
+
 struct powered_seat_definition
 {
 	long pad;

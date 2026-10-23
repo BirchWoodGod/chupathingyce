@@ -321,6 +321,37 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			k->pieces[p].offset))
 			piece_count++;
 	}
+	/* (boarding, h2_caps_boarding: each boarding marker - "warthog b d
+	enter"... - again as "<name> board", its turn Halo 2's own: the
+	boarding seats' markers, h2v_seats_write. h2w_model_write conjugates a
+	marker's turn as it does a node's; a boarder at the conjugate stood in
+	the floor of the Warthog's cab, its legs under the chassis, at Halo 2's
+	on the side step leaning in over the driver - the screenshots,
+	HALO_H2_BOARD_MARKER=as-is for the other. The other markers keep the
+	conjugate: a seat's are unturned, and the weapons' were never seen to
+	need it - worth a look) */
+	if (h2_caps_boarding())
+	{
+		long i, count = v->model.marker_count;
+		boolean as_is = getenv("HALO_H2_BOARD_MARKER") && !strcmp(getenv("HALO_H2_BOARD_MARKER"), "as-is");
+
+		for (i = 0; i < count && v->model.marker_count < H2W_MAXIMUM_MARKERS; i++)
+		{
+			struct h2w_marker *mk = &v->model.markers[i];
+			size_t length = strlen(mk->name);
+
+			if (length > 12 && !strcmp(mk->name + length - 6, " enter") && (strstr(mk->name, " b ") != NULL))
+			{
+				struct h2w_marker *copy = &v->model.markers[v->model.marker_count++];
+				int c;
+
+				*copy = *mk;
+				snprintf(copy->name, sizeof(copy->name), "%.24s board", mk->name);
+				for (c = 0; c < 3 && !as_is; c++)
+					copy->rotation[c] = -copy->rotation[c];
+			}
+		}
+	}
 	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count) || !h2w_model_finish(build, &v->model))
 	{
 		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
@@ -599,6 +630,110 @@ H2_ALIGN static void h2v_debris_write(struct build *build, struct region *r, uns
 	}
 }
 
+/* (h2_caps_boarding) a vehicle's seats made Halo 2's: the stand-in's, the
+Warthog's passenger seen in third person (Halo 2 has no first person in a
+vehicle), and a boarding seat for each seat Halo 2 boards - at its boarding
+marker, labelled as the players' graphs' boarding mode (h2_animation.c:
+its enter, then its board as its idle), no driver's or gunner's, unused[0]
+the seat it boards (units.c's unit_seat_boarding_target). The seats are
+this level's own block: the kit's stand-in keeps its */
+static struct
+{
+	char const *collection_prefix;  /* (the made vehicle's netgame name begins so) */
+	char const *seat;               /* the seat boarded (its label) */
+	char const *label;              /* the boarding seat's */
+	char const *marker;
+} const h2v_boarding_seats[] =
+{
+	{ "warthog", "W-driver", "warthog_b_d", "warthog b d enter board" },
+	{ "warthog", "W-passenger", "warthog_b_p", "warthog b p enter board" },
+	{ "warthog", "W-gunner", "warthog_b_g", "warthog b g enter board" },
+	{ "ghost", "G-driver", "ghost_b_b", "ghost b b enter board" },
+};
+
+H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v)
+{
+	enum { MAXIMUM_BOARDED_SEATS = 8 };
+	unsigned long field = root + offsetof(struct unit_definition, unit.seats);
+	long count = (long)read32(region_at(r, field)), boarded = 0, i, k;
+	unsigned long from = read32(region_at(r, field + 4)), to;
+	short targets[MAXIMUM_BOARDED_SEATS];
+	short kinds[MAXIMUM_BOARDED_SEATS];
+	struct unit_seat *seats;
+
+	if (count <= 0 || count > 16 || !from)
+		return;
+	seats = malloc(sizeof(*seats) * (unsigned long)(count + MAXIMUM_BOARDED_SEATS));
+	if (!seats)
+		return;
+	memcpy(seats, region_at(r, from - r->link), sizeof(*seats) * (unsigned long)count);
+	for (k = 0; k < (long)(sizeof(h2v_boarding_seats) / sizeof(h2v_boarding_seats[0])) && boarded < MAXIMUM_BOARDED_SEATS; k++)
+	{
+		if (strncmp(v->name, h2v_boarding_seats[k].collection_prefix, strlen(h2v_boarding_seats[k].collection_prefix)))
+			continue;
+		for (i = 0; i < count; i++)
+		{
+			if (!strcmp(seats[i].label, h2v_boarding_seats[k].seat))
+			{
+				targets[boarded] = (short)i;
+				kinds[boarded++] = (short)k;
+				break;
+			}
+		}
+	}
+	for (i = 0; i < count; i++)
+	{
+		/* (Halo 2's passenger: third person) */
+		if (!strcmp(seats[i].label, "W-passenger"))
+		{
+			seats[i].flags |= 1UL << _unit_seat_third_person_camera_bit;
+			seats[i].flags &= ~(1UL << _unit_seat_first_person_camera_bit);
+		}
+	}
+	for (i = 0; i < boarded; i++)
+	{
+		struct unit_seat *b = &seats[count + i];
+
+		*b = seats[targets[i]];
+		snprintf(b->label, sizeof(b->label), "%s", h2v_boarding_seats[kinds[i]].label);
+		snprintf(b->marker_name, sizeof(b->marker_name), "%s", h2v_boarding_seats[kinds[i]].marker);
+		b->flags &= ~((1UL << _unit_seat_driver_bit) | (1UL << _unit_seat_gunner_bit) | (1UL << _unit_seat_first_person_camera_bit));
+		b->flags |= 1UL << _unit_seat_third_person_camera_bit;
+		b->unused[0] = (long)(UNIT_SEAT_BOARDING_MAGIC | (unsigned long)targets[i]);
+		/* (no seat huds, no built-in actor) */
+		b->seat_huds.count = 0;
+		b->seat_huds.address = 0;
+		b->built_in_actor_reference.index = NONE;
+	}
+	to = region_block(r, field, count + boarded, sizeof(*seats));
+	if (!r->b.failed)
+		memcpy(region_at(r, to), seats, sizeof(*seats) * (unsigned long)(count + boarded));
+	/* (a boarding seat's camera tracks its own copy: the tag check refuses
+	two blocks over the same elements) */
+	for (i = 0; i < boarded && !r->b.failed; i++)
+	{
+		unsigned long seat = to + sizeof(*seats) * (unsigned long)(count + i);
+		unsigned long tracks_field = seat + offsetof(struct unit_seat, camera.unit_camera_tracks);
+		long track_count = (long)read32(region_at(r, tracks_field));
+		unsigned long tracks_from = read32(region_at(r, tracks_field + 4));
+		unsigned long element = 28, copy;
+		unsigned char saved[28 * 8];
+
+		if (track_count <= 0 || track_count > 8 || !tracks_from)
+		{
+			region_block(r, tracks_field, 0, element);
+			continue;
+		}
+		memcpy(saved, region_at(r, tracks_from - r->link), element * (unsigned long)track_count);
+		copy = region_block(r, tracks_field, track_count, element);
+		if (!r->b.failed)
+			memcpy(region_at(r, copy), saved, element * (unsigned long)track_count);
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 vehicles: %s: %ld seats, %ld boarding seats", v->name, count, boarded);
+	free(seats);
+}
+
 /* the vehicles' tags (first: the vehicles' first tag index) */
 H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first)
 {
@@ -666,6 +801,8 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				write16(region_at(r, root + 0x320), 13);        /* (vehicle function C in: the boost, vehicles.c) */
 			}
 		}
+		if (h2_caps_boarding())
+			h2v_seats_write(r, root, v);
 		/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
 		(a hover vehicle's turns are its aim's: only its speeds) */
 		if (v->has_driving)
