@@ -63,6 +63,7 @@ in lines of about 20 characters.
 #include "network_game_record.h"
 #include "cache_file_formats.h"
 #include "custom_edition_mods.h"
+#include "map_loaders.h"
 #include "text/unicode.h"
 #include "../src/lang.h"
 
@@ -1238,6 +1239,22 @@ unsigned long custom_edition_maps_network_identity(
 	return custom_edition_cache_map_identity(name);
 }
 
+/* whether the maps folder's name.map is a map of another game (MCC's Halo
+2 or Halo 3, the Xbox's Halo 2), which its loader makes playable here from
+the player's own file (map_loaders.c, cache_files_windows.c) */
+static boolean other_game_map(
+	char const *name)
+{
+	char file[300];
+	short format;
+
+	if (!name || !name[0])
+		return FALSE;
+	snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), name);
+	format = map_format_of_file(file);
+	return format != _map_format_unknown && format != _map_format_halo1;
+}
+
 boolean custom_edition_maps_host_copy_matches(
 	char const *level_name,
 	unsigned long host_identity,
@@ -1259,6 +1276,15 @@ boolean custom_edition_maps_host_copy_matches(
 	if (xbox_level_stock(name))
 	{
 		identity = custom_edition_cache_map_identity(name);
+	}
+	/* (a map of another game this machine has - MCC's Halo 2 or Halo 3, the
+	Xbox's Halo 2 -, which its loader makes playable here from the
+	player's own file, as the host's did from its: map_loaders.c. Its
+	copies are not compared: played as this machine's) */
+	if (!identity && other_game_map(name))
+	{
+		error(_error_silent, "custom maps: the host plays '%s', this machine's map of another game: playing this machine's", name);
+		return TRUE;
 	}
 	if (!identity)
 	{
@@ -1302,6 +1328,11 @@ short custom_edition_maps_loadable(
 	custom_edition_maps_stock_problem; or a Halo PC map of that name, which
 	loads as the Custom Edition maps below do) */
 	if (xbox_level_stock(name) && !custom_edition_cache_is_custom_edition(name))
+	{
+		return _custom_edition_maps_loadable;
+	}
+	/* (a map of another game: its loader's, as the host's) */
+	if (other_game_map(name))
 	{
 		return _custom_edition_maps_loadable;
 	}

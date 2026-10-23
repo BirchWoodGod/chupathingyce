@@ -52,6 +52,8 @@ OpenCE's, 62fa7e13) */
 boolean network_coop_player_collisions(void);
 /* whether this machine is a co-op client, whose devices only the host moves */
 boolean network_coop_devices_remote(void);
+/* the game time a network game's machines agree on (the host's on a client) */
+long network_shared_game_time(void);
 /* devices.c: a group's devices were set straight to its value */
 void network_coop_note_device_snap(short group_index);
 /* devices.c: a group's value or flags changed, or a group was made (the host lists the groups again) */
