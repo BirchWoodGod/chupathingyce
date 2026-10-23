@@ -202,6 +202,7 @@ symbols in this file:
 
 #include "cseries.h"
 #include "weapons.h"
+#include "units/dual_wield.h" /* port: Halo 2's dual wielding */
 
 #include "equipment.h"
 #include "weapon_datum_flags.h"
@@ -1101,7 +1102,11 @@ boolean weapon_handle_potential_inventory_item(
 					if (weapon_definition->weapon.pickup_sound.index!=NONE && local_player_index!=NONE)
 						unspatialized_impulse_sound_new(weapon_definition->weapon.pickup_sound.index, 1.0f);
 
-					if (item_magazine->rounds_total==0)
+					/* port: one that can be dual wielded stays, its loaded
+					rounds in it, for a left hand to take (Halo 2's dual
+					wielding, units/dual_wield.h) */
+					if (item_magazine->rounds_total==0 &&
+						(!dual_wield_weapon_pairs(item_object_index) || !item_magazine->rounds_loaded))
 						object_delete(item_object_index);
 				}
 

@@ -51,6 +51,11 @@ enum
 	(port_lunge_range, port_lunge_angle) and its primary trigger melees
 	(units/bipeds.c) */
 	_weapon_melee_lunges_bit = 29,
+	/* port: (Halo 2's SMG, magnum, plasma rifle, plasma pistol, needler) it
+	can be held in the left hand beside another (units/dual_wield.c); its
+	first-person graph's second set of first-person animations its
+	dual-wielded ones */
+	_weapon_can_be_dual_wielded_bit = 28,
 };
 
 enum

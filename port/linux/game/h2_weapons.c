@@ -72,7 +72,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 22,
+	H2_WEAPONS_BUILDER_VERSION = 24,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -148,6 +148,7 @@ struct h2w_animation
 	short parent;
 	short key_frame;
 	short slot;
+	short set;
 };
 
 struct h2w_graph
@@ -157,7 +158,11 @@ struct h2w_graph
 	long source_count;          /* (the jmad's nodes, of which nodes are those the model has, and their parents) */
 	long animation_count;
 	struct h2w_animation animations[H2W_MAXIMUM_ANIMATIONS];
-	short slots[H2W_FIRST_PERSON_SLOTS];
+	/* the first-person animations' slots: held alone [0], dual wielded [1]
+	(Halo 2's "first_person:dual:..."; the left hand's are the right's,
+	mirrored, as Halo 2 draws them) */
+	short slots[2][H2W_FIRST_PERSON_SLOTS];
+	boolean dual;
 };
 
 /* a Halo 2 weapon made */
@@ -195,6 +200,7 @@ struct h2w_weapon
 	float lunge_range, lunge_angle;
 	float heat[6];              /* recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination */
 	float heat_per_round;
+	unsigned long h2_flags;
 	/* the kit's tags it is made from */
 	long base_weapon;
 };
@@ -1601,7 +1607,7 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		graph->source_count = node_count;
 	}
 	for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
-		graph->slots[k] = NONE;
+		graph->slots[0][k] = graph->slots[1][k] = NONE;
 	for (i = 0; i < animation_count && graph->animation_count < H2W_MAXIMUM_ANIMATIONS; i++)
 	{
 		unsigned char const *e = h2_cache_at(cache, animations + 0x60 * i, 0x60);
@@ -1610,15 +1616,18 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		short slot = NONE, type;
 		struct h2w_samples s;
 		struct h2w_animation *a;
+		short set = 0;
 
 		if (!e)
 			continue;
 		h2_cache_string(cache, read32(e), name, sizeof(name));
 		type = e[0x10];
-		/* first_person:<state>[:var<n>] */
+		/* first_person:[dual:]<state>[:var<n>] */
 		if (strncmp(name, "first_person:", 13) || (type != 0 && type != 1))
 			continue;
-		snprintf(state, sizeof(state), "%s", name + 13);
+		if (!strncmp(name + 13, "dual:", 5))
+			set = 1;
+		snprintf(state, sizeof(state), "%s", name + 13 + 5 * set);
 		if ((colon = strchr(state, ':')) != NULL)
 			state[colon - state] = 0;
 		for (k = 0; k < (long)(sizeof(h2w_first_person_states) / sizeof(h2w_first_person_states[0])); k++)
@@ -1669,6 +1678,7 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		}
 		h2w_samples_free(&s);
 		a->slot = slot;
+		a->set = set;
 		/* its primary key frame (frame events at 0x40, 4 bytes each: type 0) -
 		a melee's strike */
 		{
@@ -1688,11 +1698,11 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			}
 		}
 		/* (a variant: the slot's list, its weights shared) */
-		if (graph->slots[slot] == NONE)
-			graph->slots[slot] = (short)graph->animation_count;
+		if (graph->slots[set][slot] == NONE)
+			graph->slots[set][slot] = (short)graph->animation_count;
 		else
 		{
-			short last = graph->slots[slot];
+			short last = graph->slots[set][slot];
 
 			while (graph->animations[last].next != NONE)
 				last = graph->animations[last].next;
@@ -1701,27 +1711,41 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		graph->animation_count++;
 	}
 	/* the variants' normalized weights (their sums so far) and parents */
-	for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
+	for (i = 0; i < 2; i++)
 	{
-		short a = graph->slots[k];
-		long count = 0, done = 0;
-
-		for (; a != NONE; a = graph->animations[a].next)
-			count++;
-		for (a = graph->slots[k]; a != NONE; a = graph->animations[a].next)
+		for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
 		{
-			done++;
-			graph->animations[a].normalized_weight = (float)done / (float)count;
-			graph->animations[a].parent = graph->slots[k];
+			short a = graph->slots[i][k];
+			long count = 0, done = 0;
+
+			for (; a != NONE; a = graph->animations[a].next)
+				count++;
+			for (a = graph->slots[i][k]; a != NONE; a = graph->animations[a].next)
+			{
+				done++;
+				graph->animations[a].normalized_weight = (float)done / (float)count;
+				graph->animations[a].parent = graph->slots[i][k];
+			}
+		}
+		for (k = 0; k < (long)(sizeof(h2w_slot_aliases) / sizeof(h2w_slot_aliases[0])); k++)
+		{
+			if (graph->slots[i][h2w_slot_aliases[k][0]] == NONE)
+				graph->slots[i][h2w_slot_aliases[k][0]] = graph->slots[i][h2w_slot_aliases[k][1]];
 		}
 	}
-	for (k = 0; k < (long)(sizeof(h2w_slot_aliases) / sizeof(h2w_slot_aliases[0])); k++)
+	/* (dual wielded: its own idle, or none; a slot it lacks the single
+	one's - a melee, a grenade throw) */
+	graph->dual = graph->slots[1][0] != NONE;
+	if (graph->dual)
 	{
-		if (graph->slots[h2w_slot_aliases[k][0]] == NONE)
-			graph->slots[h2w_slot_aliases[k][0]] = graph->slots[h2w_slot_aliases[k][1]];
+		for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
+		{
+			if (graph->slots[1][k] == NONE)
+				graph->slots[1][k] = graph->slots[0][k];
+		}
 	}
 	/* (a weapon with no idle has none drawn) */
-	if (graph->slots[0] == NONE)
+	if (graph->slots[0][0] == NONE)
 	{
 		h2w_graph_free(graph);
 		return NULL;
@@ -1743,10 +1767,14 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 	unsigned long first_person, slots, nodes, animations;
 	long i, k;
 
-	first_person = region_block(r, root + offsetof(struct animation_graph, first_person_weapon_animations), 1, 0x1C);
-	slots = region_block(r, first_person + 0x10, H2W_FIRST_PERSON_SLOTS, 2);
-	for (k = 0; k < H2W_FIRST_PERSON_SLOTS && !r->b.failed; k++)
-		write16(region_at(r, slots + 2 * k), graph->slots[k]);
+	/* (a second set of slots: dual wielded - first_person_weapons.c) */
+	first_person = region_block(r, root + offsetof(struct animation_graph, first_person_weapon_animations), graph->dual ? 2 : 1, 0x1C);
+	for (i = 0; i < (graph->dual ? 2 : 1) && !r->b.failed; i++)
+	{
+		slots = region_block(r, first_person + 0x1C * i + 0x10, H2W_FIRST_PERSON_SLOTS, 2);
+		for (k = 0; k < H2W_FIRST_PERSON_SLOTS && !r->b.failed; k++)
+			write16(region_at(r, slots + 2 * k), graph->slots[i][k]);
+	}
 	nodes = region_block(r, root + offsetof(struct animation_graph, nodes), graph->node_count, 0x40);
 	for (i = 0; i < graph->node_count && !r->b.failed; i++)
 	{
@@ -1918,6 +1946,12 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		w->lunge_range = 0.5f * h2w_read_real(cache, t.address + 0x20C);
 	}
 	w->zoom_levels = h2w_read_short(cache, t.address + 0x1FE);
+	/* (Halo 2's weapon flags: "can be dual wielded" bit 22) */
+	{
+		unsigned char const *f = h2_cache_at(cache, t.address + 0x12C, 4);
+
+		w->h2_flags = f ? read32(f) : 0;
+	}
 	w->zoom[0] = h2w_read_real(cache, t.address + 0x200);
 	w->zoom[1] = h2w_read_real(cache, t.address + 0x204);
 	w->autoaim[0] = h2w_read_real(cache, t.address + 0x208);
@@ -2646,6 +2680,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			unsigned long flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
 
 			flags |= FLAG(_weapon_first_person_model_has_hands_bit);
+			/* (dual wielded - with its graph's dual-wielded animations) */
+			if ((w->h2_flags & (1UL << 22)) && w->graph->dual)
+				flags |= FLAG(_weapon_can_be_dual_wielded_bit);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags);
 		}
 		if (w->zoom_levels > 0)

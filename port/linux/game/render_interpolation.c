@@ -161,7 +161,9 @@ struct interpolated_object
 /* ---------- globals */
 
 static struct interpolated_camera interpolated_cameras[MAXIMUM_LOCAL_PLAYERS];
-static struct interpolated_first_person interpolated_first_person[MAXIMUM_LOCAL_PLAYERS];
+/* (a local player's, then the left hands' - Halo 2's dual wielding: the
+local player's index + MAXIMUM_LOCAL_PLAYERS) */
+static struct interpolated_first_person interpolated_first_person[2 * MAXIMUM_LOCAL_PLAYERS];
 /* the ticks run (the tick thread's count: the snapshots' times) */
 static long interpolation_tick;
 static long interpolation_frame;
@@ -541,7 +543,7 @@ void render_interpolation_reset(void)
 			object_corrections[index].object_index = NONE;
 	memset(camera_corrections, 0, sizeof(camera_corrections));
 	memset(interpolated_cameras, 0, sizeof(interpolated_cameras));
-	for (index = 0; index < MAXIMUM_LOCAL_PLAYERS; index++)
+	for (index = 0; index < 2 * MAXIMUM_LOCAL_PLAYERS; index++)
 	{
 		interpolated_first_person[index].node_count = 0;
 		interpolated_first_person[index].has_previous = FALSE;
@@ -618,7 +620,7 @@ void render_interpolation_frame_begin(void)
 		/* (a revert or a saved game: no camera or pose of before it) */
 		interpolation_snapshots_generation = halo_map_generation;
 		memset(interpolated_cameras, 0, sizeof(interpolated_cameras));
-		for (index = 0; index < MAXIMUM_LOCAL_PLAYERS; index++)
+		for (index = 0; index < 2 * MAXIMUM_LOCAL_PLAYERS; index++)
 			interpolated_first_person[index].has_previous = FALSE;
 	}
 	if (interpolation_rendering)
@@ -835,7 +837,7 @@ void render_interpolation_first_person(
 	real t;
 
 	if (!first_person_rendering ||
-		local_player_index < 0 || local_player_index >= MAXIMUM_LOCAL_PLAYERS ||
+		local_player_index < 0 || local_player_index >= 2 * MAXIMUM_LOCAL_PLAYERS ||
 		node_count <= 0 || node_count > MAXIMUM_INTERPOLATED_NODES)
 	{
 		return;

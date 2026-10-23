@@ -30,6 +30,7 @@ the screen in four mirrored quarters, dim, red).
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
+#include "units/dual_wield.h"
 #include "bitmaps/bitmap_group.h"
 
 #include <stdio.h>
@@ -404,14 +405,87 @@ static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget cons
 
 /* ---------- public code */
 
+/* the HUDs of the unit (unit TRUE) or of the weapon: a weapon's state its
+own, the primary weapon's if it is the unit's right weapon, the
+secondary's if its left */
+static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *state, long weapon_index, boolean unit)
+{
+	long weapon_definition_index = NONE;
+	long h, w;
+
+	if (!unit)
+	{
+		struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+		struct weapon_definition *definition;
+
+		if (!weapon)
+			return;
+		definition = weapon_definition_get(weapon->definition_index);
+		weapon_definition_index = weapon->definition_index;
+		state->weapon = (unsigned short)(weapon->object.parent_object_index != NONE &&
+			dual_wield_left_weapon(weapon->object.parent_object_index) == weapon_index ? 1 << 1 : 1 << 0);
+		state->clip = weapon->weapon.magazines[0].rounds_loaded;
+		state->total = weapon->weapon.magazines[0].rounds_total;
+		state->clip_maximum = 0;
+		if (definition->weapon.magazines.count > 0)
+			state->clip_maximum = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition)->rounds_loaded_maximum;
+		state->heat = weapon->weapon.heat;
+		state->battery = 1.0f - weapon->weapon.age;
+		if (TEST_FLAG(weapon->weapon.flags, 0))
+			state->weapon |= 1 << 6;
+		if (!state->clip && !state->total && definition->weapon.magazines.count > 0)
+			state->weapon |= 1 << 7;
+	}
+	for (h = 0; h < h2_hud.hud_count; h++)
+	{
+		struct h2_hud_loaded const *hud = &h2_hud.huds[h];
+
+		if (unit ? hud->owner[0] != 0 : (!hud->owner[0] || hud->owner_tag == NONE || hud->owner_tag != weapon_definition_index))
+			continue;
+		if (hud->owner[0])
+		{
+			state->weapon &= ~((1 << 4) | (1 << 5));
+			if (hud->low_clip > 0 && state->clip < hud->low_clip)
+				state->weapon |= 1 << 4;
+			if (hud->low_total > 0 && state->total < hud->low_total)
+				state->weapon |= 1 << 5;
+		}
+		for (w = hud->first; w < hud->first + hud->count; w++)
+		{
+			struct h2_hud_widget const *widget = &h2_hud.widgets[w];
+
+			if (!h2_hud_shown(&widget->file, state))
+				continue;
+			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 10) == 0)
+				platform_log("h2 hud: %s drawn (unit %04x weapon %04x)", widget->file.name, state->unit, state->weapon);
+			if (widget->file.type == H2_HUD_WIDGET_TEXT)
+				h2_hud_draw_text(local_player_index, widget, state);
+			else
+			{
+				h2_hud_draw_bitmap(local_player_index, widget, state);
+				/* this engine's blips on Halo 2's motion sensor (its middle) */
+				if (!hud->owner[0] && !strcmp(widget->file.name, "motion_tracker_background") && game_engine_running())
+				{
+					point2d point;
+					real scale;
+
+					h2_hud_point(local_player_index, &widget->file, &point, &scale);
+					point.x = (short)(point.x + 0.5f * widget->file.width * scale);
+					point.y = (short)(point.y + 0.5f * widget->file.height * scale);
+					motion_sensor_draw_screen(local_player_index, local_player_count() > 1, &point);
+				}
+			}
+		}
+	}
+}
+
 int h2_hud_draw(
 	short local_player_index,
 	long unit_index)
 {
 	struct unit_datum *unit;
 	struct h2_hud_state state;
-	long weapon_index = NONE, weapon_definition_index = NONE;
-	long h, w;
+	long weapon_index = NONE, left_weapon_index;
 
 	h2_hud_load();
 	if (!h2_hud.loaded || unit_index == NONE || !(unit = unit_try_and_get(unit_index)))
@@ -429,65 +503,15 @@ int h2_hud_draw(
 	state.engine |= 1 << 7;
 	if (unit->unit.current_weapon_index != NONE)
 		weapon_index = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
-	if (weapon_index != NONE && weapon_try_and_get(weapon_index))
-	{
-		struct weapon_datum *weapon = weapon_get(weapon_index);
-		struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
-
-		weapon_definition_index = weapon->definition_index;
-		state.weapon = 1 << 0;
-		state.clip = weapon->weapon.magazines[0].rounds_loaded;
-		state.total = weapon->weapon.magazines[0].rounds_total;
-		if (definition->weapon.magazines.count > 0)
-			state.clip_maximum = TAG_BLOCK_GET_ELEMENT(&definition->weapon.magazines, 0, struct weapon_magazine_definition)->rounds_loaded_maximum;
-		state.heat = weapon->weapon.heat;
-		state.battery = 1.0f - weapon->weapon.age;
-		if (TEST_FLAG(weapon->weapon.flags, 0))
-			state.weapon |= 1 << 6;
-		if (!state.clip && !state.total && definition->weapon.magazines.count > 0)
-			state.weapon |= 1 << 7;
-	}
-	/* the unit's HUD, then its weapon's */
-	for (h = 0; h < h2_hud.hud_count; h++)
-	{
-		struct h2_hud_loaded const *hud = &h2_hud.huds[h];
-
-		if (hud->owner[0] && (hud->owner_tag == NONE || hud->owner_tag != weapon_definition_index))
-			continue;
-		if (hud->owner[0])
-		{
-			state.weapon &= ~((1 << 4) | (1 << 5));
-			if (hud->low_clip > 0 && state.clip < hud->low_clip)
-				state.weapon |= 1 << 4;
-			if (hud->low_total > 0 && state.total < hud->low_total)
-				state.weapon |= 1 << 5;
-		}
-		for (w = hud->first; w < hud->first + hud->count; w++)
-		{
-			struct h2_hud_widget const *widget = &h2_hud.widgets[w];
-
-			if (!h2_hud_shown(&widget->file, &state))
-				continue;
-			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 10) == 0)
-				platform_log("h2 hud: %s drawn (unit %04x weapon %04x)", widget->file.name, state.unit, state.weapon);
-			if (widget->file.type == H2_HUD_WIDGET_TEXT)
-				h2_hud_draw_text(local_player_index, widget, &state);
-			else
-			{
-				h2_hud_draw_bitmap(local_player_index, widget, &state);
-				/* this engine's blips on Halo 2's motion sensor (its middle) */
-				if (!hud->owner[0] && !strcmp(widget->file.name, "motion_tracker_background") && game_engine_running())
-				{
-					point2d point;
-					real scale;
-
-					h2_hud_point(local_player_index, &widget->file, &point, &scale);
-					point.x = (short)(point.x + 0.5f * widget->file.width * scale);
-					point.y = (short)(point.y + 0.5f * widget->file.height * scale);
-					motion_sensor_draw_screen(local_player_index, local_player_count() > 1, &point);
-				}
-			}
-		}
-	}
+	/* (dual wielding, units/dual_wield.h: the right weapon's HUD as the
+	primary weapon's, the left's as the secondary's) */
+	left_weapon_index = dual_wield_left_weapon(unit_index);
+	if (left_weapon_index != NONE)
+		state.unit = (unsigned short)((state.unit & ~(1 << 4)) | (1 << 5));
+	/* the unit's HUD, then its weapons' */
+	h2_hud_draw_huds(local_player_index, &state, NONE, TRUE);
+	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE);
+	if (left_weapon_index != NONE)
+		h2_hud_draw_huds(local_player_index, &state, left_weapon_index, FALSE);
 	return TRUE;
 }
