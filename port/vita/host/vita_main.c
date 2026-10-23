@@ -40,7 +40,7 @@ ux0:data/haloce-vita/log.txt (stderr).
 #include "vita_update.h"
 #include "vita_version.h"
 
-#define VITA_DATA_DIRECTORY "ux0:data/haloce-vita"
+#define VITA_DATA_DIRECTORY HALO_VITA_DATA_DIRECTORY
 /* the game's own files (settings, log, init.txt); the maps go in
 ux0:data/haloce-vita/maps, or are shared with the ones Xita's installer
 put on the card */
@@ -404,7 +404,7 @@ static void show_missing_data(void)
 		N_("Copy the maps folder of your"),
 		N_("Xbox Halo: Combat Evolved to"),
 		"",
-		"  ux0:data/haloce-vita/maps/",
+		"  " HALO_VITA_DATA_DIRECTORY "/maps/",
 		"",
 		N_("(ui.map, bloodgulch.map ...)"),
 		"",
@@ -887,7 +887,12 @@ int main(int argc, char **argv)
 		SceIoStat stat;
 
 		int own = sceIoGetstat(VITA_DEFAULT_MAPS_ROOT "/ui.map", &stat) >= 0;
+#ifdef HALO_VITA_H2_PREVIEW
+		/* (the preview: its own maps folder only) */
+		int xita = 0;
+#else
 		int xita = !own && sceIoGetstat(VITA_XITA_MAPS_ROOT "/ui.map", &stat) >= 0;
+#endif
 
 		setenv("HALO_MAPS_ROOT", xita ? VITA_XITA_MAPS_ROOT : VITA_DEFAULT_MAPS_ROOT, 0);
 		if (!own && !xita)
@@ -899,6 +904,13 @@ int main(int argc, char **argv)
 	3D view and centres the menus) */
 	setenv("HALO_DISPLAY_WIDTH", "848", 0);
 	setenv("HALO_UPDATE_AUTO", "false", 0);
+#ifdef HALO_VITA_H2_PREVIEW
+	/* (the Halo 2 preview: its halo.log measures - frame timings every 300
+	frames, the level build's memory, "bots: N asked for" as each map
+	loads; an env.txt line changes them) */
+	setenv("HALO_FRAME_TIMING", "300", 0);
+	vita_host_log("vita: Halo 2 preview (test) build, data in " HALO_VITA_DATA_DIRECTORY);
+#endif
 	read_environment_file();
 	vita_settings_load();
 	movie_placeholders();

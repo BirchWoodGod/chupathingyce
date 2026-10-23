@@ -37,7 +37,7 @@ release build downloads from BirchWoodGod/halo-ce-vita alone.
 #include "vita_update_download.h"
 #include "vita_version.h"
 
-#define DATA_DIRECTORY "ux0:data/haloce-vita"
+#define DATA_DIRECTORY HALO_VITA_DATA_DIRECTORY
 #define TITLE T("Halo CE: update")
 
 void vita_settings_progress(const char *title, const char *text);

@@ -274,6 +274,12 @@ int update_check_request(void)
 	pthread_attr_t attributes;
 	int started;
 
+#ifdef HALO_VITA_H2_PREVIEW
+	/* (the Halo 2 preview: never offers Halo CE's releases) */
+	(void)channel; (void)cache; (void)now; (void)thread; (void)attributes; (void)started;
+	platform_log("update: the Halo 2 preview does not look for updates");
+	return UPDATE_STATUS_NONE;
+#endif
 	pthread_mutex_lock(&update_lock);
 	if (update_running)
 	{

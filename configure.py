@@ -122,6 +122,14 @@ parser.add_argument(
     "render path measured on any Linux machine, such as an ARM board, without the hardware)",
 )
 parser.add_argument(
+    "--vita-variant",
+    choices=["halo-ce", "h2preview"],
+    default="halo-ce",
+    help="the Vita app built: halo-ce (the default, HCEV00001) or h2preview (the Halo 2 preview test app: "
+    "HCEV00H2P, 'Halo 2 Preview (test)', its own data folder ux0:data/haloce-vita-h2, no update checks: "
+    "HALO_VITA_H2_PREVIEW)",
+)
+parser.add_argument(
     "--linux-net-vita",
     action="store_true",
     help="the PC build (Linux, and Windows) plays online on the Vitas' side (HALO_NET_AS_VITA), as the released "
@@ -243,6 +251,7 @@ sln.ml_path = args.ml
 sln.linux_cc = args.linux_cc
 sln.linux_d3d = args.linux_d3d
 sln.linux_net_vita = args.linux_net_vita
+sln.vita_variant = args.vita_variant
 sln.compiler_launcher = args.compiler_launcher
 sln.port_release = args.release
 sln.port_lto = args.lto

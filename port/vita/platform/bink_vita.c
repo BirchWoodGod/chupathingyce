@@ -131,7 +131,7 @@ HBINK __stdcall BinkOpen(const char *name, unsigned long flags)
 	length = dot ? (size_t)(dot - base) : strlen(base);
 	if (length > 64)
 		length = 64;
-	snprintf(path, sizeof(path), "ux0:data/haloce-vita/movies/%.*s.mp4", (int)length, base);
+	snprintf(path, sizeof(path), HALO_VITA_DATA_DIRECTORY "/movies/%.*s.mp4", (int)length, base);
 	if (vita_movie_open(path, &width, &height) != 0)
 	{
 		open_failed_for_now = vita_movie_open_failed_for_now();

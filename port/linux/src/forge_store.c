@@ -23,6 +23,7 @@ write stops half way, as on a full card (run_forge_test.sh).
 */
 
 #include "platform.h"
+#include "halo_vita_paths.h"
 #include "posix.h"
 #include "lang.h"
 #include "forge_store.h"
@@ -44,7 +45,7 @@ write stops half way, as on a full card (run_forge_test.sh).
 #define FORGE_STORE_MAXIMUM_NUMBER 999
 
 #ifdef HALO_VITA
-#define FORGE_STORE_ROOT "ux0:data/haloce-vita/forge"
+#define FORGE_STORE_ROOT HALO_VITA_DATA_DIRECTORY "/forge"
 #endif
 
 /* ---------- private code */

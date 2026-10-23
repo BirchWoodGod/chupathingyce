@@ -270,7 +270,7 @@ Multiplayer tab's way.
 nonzero on the crossplay wire (a PC's game, or one hosted for Vitas and PC) */
 int network_wire_crossplay(void);
 
-#define DATA_DIRECTORY "ux0:data/haloce-vita"
+#define DATA_DIRECTORY HALO_VITA_DATA_DIRECTORY
 #define SETTINGS_FILE DATA_DIRECTORY "/settings.txt"
 /* settings.txt's last line (save_lines): the file was written whole */
 #define SETTINGS_END "HALO_SETTINGS_END"
@@ -6581,7 +6581,7 @@ static void friend_backup_input(unsigned long pressed)
 		{
 			char said[192];
 
-			snprintf(said, sizeof(said), "%s\nux0:data/haloce-vita/\n%s.hfb\n%s", T("Backup saved to"),
+			snprintf(said, sizeof(said), "%s\n" HALO_VITA_DATA_DIRECTORY "/\n%s.hfb\n%s", T("Backup saved to"),
 				friend_backup.name, T("Keep it and its password safe."));
 			friend_backup_finish(said);
 		}
