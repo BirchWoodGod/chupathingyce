@@ -7920,8 +7920,27 @@ H2_ALIGN boolean h2_level_build(
 			region_reference(&tags, root + 0xBC, 'bitm', sh->multipurpose_bitmap != NONE ?
 				tag_id(bitmap_first + sh->multipurpose_bitmap) : 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0xDC, 'bitm', 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0x164, 'bitm', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0x164, 'bitm', sh->cube_bitmap != NONE && !getenv("HALO_H2_NO_MODEL_ENV") ?
+				tag_id(bitmap_first + sh->cube_bitmap) : 0xFFFFFFFFUL);
 			o = region_at(&tags, root);
+			/* (Halo 2's environment map on a model - the Ghost's carapace
+			sheen: this engine's model reflection, its perpendicular and
+			parallel tints Halo 2's two, at half and full of the parallel's
+			brightness, as the senv's) */
+			if (sh->cube_bitmap != NONE && !getenv("HALO_H2_NO_MODEL_ENV"))
+			{
+				int c;
+				float parallel = 0.0f;
+
+				for (c = 0; c < 3; c++)
+				{
+					writef(o + 0x148 + 4 * c, sh->cube_tint[1][c]);
+					writef(o + 0x158 + 4 * c, sh->cube_tint[0][c]);
+					parallel += sh->cube_tint[0][c] / 3.0f;
+				}
+				writef(o + 0x144, 0.5f * parallel);
+				writef(o + 0x154, parallel);
+			}
 			/* (Halo 2's glow: the self-illumination colour, steady) */
 			if (sh->multipurpose_bitmap != NONE)
 			{

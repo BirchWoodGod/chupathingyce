@@ -1984,6 +1984,39 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 					standing, crouching, radius, camera_standing, camera_crouching, bounding);
 		}
 	}
+	/* (its change colours' defaults - the ones a unit no player colours
+keeps (a level loaded with no game, a biped placed): A and B white, C
+Halo 2's default armour, olive (the stock multiplayer biped's left C
+black: a black Spartan) - change colour block (0x2C each) with one
+permutation (0x1C: weight, lower, upper) each) */
+	if (!getenv("HALO_H2_BIPED_STOCK_COLOURS"))
+	{
+		static float const defaults[3][3] = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 0.36f, 0.40f, 0.22f } };
+		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), 3, 0x2C);
+		int k, j;
+
+		for (k = 0; k < 3 && !host->failed(c); k++)
+		{
+			unsigned long permutation = host->block(c, colours + 0x2C * k + 0x20, 1, 0x1C);
+
+			if (host->failed(c))
+				break;
+			o = host->at(c, colours + 0x2C * k);
+			for (j = 0; j < 3; j++)
+			{
+				writef(o + 8 + 4 * j, defaults[k][j]);
+				writef(o + 0x14 + 4 * j, defaults[k][j]);
+			}
+			o = host->at(c, permutation);
+			writef(o, 1.0f);
+			for (j = 0; j < 3; j++)
+			{
+				writef(o + 4 + 4 * j, defaults[k][j]);
+				writef(o + 0x10 + 4 * j, defaults[k][j]);
+			}
+		}
+		o = host->at(c, root);
+	}
 	/* (its pelvis and head among its nodes) */
 	write16(o + offsetof(struct biped_definition, biped.runtime_pelvis_node_index), 0);
 	write16(o + offsetof(struct biped_definition, biped.runtime_head_node_index), 0);
