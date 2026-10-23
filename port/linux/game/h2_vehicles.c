@@ -394,6 +394,19 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 		fprintf(stderr, "h2 vehicles: %s: model %ld (%ld nodes, %ld markers, %ld parts)%s gun %.1f/s %.0f wu/s damage %.0f..%.0f radius %.1f\n",
 			v->name, v->model.model, v->model.node_count, v->model.marker_count, build->models[v->model.model].part_count,
 			k->gun ? "," : "", v->gun_rounds_per_second, v->gun_velocity, v->gun_damage[0], v->gun_damage[2], v->gun_radius[1]);
+	if (getenv("HALO_H2_DEBUG_MARKERS"))
+	{
+		long i;
+
+		for (i = 0; i < v->model.marker_count; i++)
+		{
+			struct h2w_marker const *mk = &v->model.markers[i];
+
+			fprintf(stderr, "h2 vehicles: %s marker '%s' node %d (%s) at %.3f %.3f %.3f rot %.3f %.3f %.3f %.3f\n", v->name, mk->name, mk->node,
+				mk->node >= 0 && mk->node < v->model.node_count ? v->model.nodes[mk->node].name : "?",
+				mk->translation[0], mk->translation[1], mk->translation[2], mk->rotation[0], mk->rotation[1], mk->rotation[2], mk->rotation[3]);
+		}
+	}
 	return v;
 }
 
