@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 48,
+	H2_WEAPONS_BUILDER_VERSION = 49,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -92,6 +92,28 @@ enum
 	H2W_FIRING_EFFECT_SIZE = 0x84,
 	H2W_FIRING_EFFECT_EFFECT = 0x24,
 };
+
+/* Halo 2's render models' levels of detail taken (0 L1, the least, to 5
+L6, the most; this engine's model gets the one): the Vita's, for its memory
+and its frame, the vehicles' L3 and the weapons' L2 - a Warthog 506
+triangles of 2394, a Ghost 214 of 1302, a battle rifle 366 of 1118; a PC's
+their most. HALO_H2_VEHICLE_DETAIL, HALO_H2_WEAPON_DETAIL=<0..5>: that one
+(a test's) */
+#ifdef HALO_VITA
+#define H2W_VEHICLE_DETAIL_DEFAULT 2
+#define H2W_WORLD_DETAIL_DEFAULT 1
+#else
+#define H2W_VEHICLE_DETAIL_DEFAULT 5
+#define H2W_WORLD_DETAIL_DEFAULT 5
+#endif
+
+static short h2w_detail(char const *name, short fallback)
+{
+	char const *setting = getenv(name);
+
+	return setting && *setting >= '0' && *setting <= '5' ? (short)(*setting - '0') : fallback;
+}
+
 
 /* ---------- structures */
 
@@ -2230,7 +2252,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	{
 		/* (the world model at Halo 2's low detail: a weapon held or lying is
 		small on the Vita's screen) */
-		if (h2w_model_add(build, &w->world, h2_cache_reference(cache, model_tag.address), "tens ones", 1, FALSE))
+		if (h2w_model_add(build, &w->world, h2_cache_reference(cache, model_tag.address), "tens ones", h2w_detail("HALO_H2_WEAPON_DETAIL", H2W_WORLD_DETAIL_DEFAULT), FALSE))
 			h2w_model_finish(build, &w->world);
 	}
 	/* the first-person model and graph (0x2A8: the Master Chief's first) */

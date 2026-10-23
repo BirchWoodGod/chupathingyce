@@ -1606,7 +1606,17 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 		/* (the stock cyborg's cutoffs, pixels, as models.c reads them: by
 		level, super low first - the least a model is drawn at, then the
 		least each finer level is - so a player 150 pixels tall draws L3) */
+#ifdef HALO_VITA
 		static float const cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
+#else
+		/* (a PC's: Halo 2's finest - L5, 2814 to 3086 triangles - from 80
+		pixels tall, as MCC draws a player across the map; the stock ones
+		kept it to L3, 738, below 250) */
+		static float const pc_cutoffs[5] = { 2.0f, 12.0f, 25.0f, 45.0f, 80.0f };
+		static float const stock_cutoffs[5] = { 5.0f, 50.0f, 120.0f, 250.0f, 400.0f };
+		/* (HALO_H2_BIPED_STOCK_LOD: the Vita's, a test's) */
+		float const *cutoffs = getenv("HALO_H2_BIPED_STOCK_LOD") ? stock_cutoffs : pc_cutoffs;
+#endif
 
 		for (i = 0; i < 5; i++)
 		{
