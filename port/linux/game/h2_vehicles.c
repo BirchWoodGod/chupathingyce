@@ -159,12 +159,16 @@ struct h2v_vehicle
 	float gun_velocity;
 	float gun_damage[3];
 	float gun_radius[2];
+	/* Halo 2's driving (h2v_vehicle_make) */
+	float driving[9];
+	boolean has_driving;
 };
 
 static struct
 {
 	long count;
 	struct h2v_vehicle *vehicles[H2V_MAXIMUM_VEHICLES];
+	long kit_rocket;            /* (the gauss cannon's bolt's stand-in: its detonation, smoke) */
 } h2v;
 
 /* ---------- private code */
@@ -258,6 +262,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	struct h2v_kind const *k = &h2v_kinds[kind];
 	struct h2v_vehicle *v = calloc(1, sizeof(*v));
 	long p, piece_count = 0;
+	long h2_vehicle;
 
 	if (!v)
 		return NULL;
@@ -277,6 +282,23 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
 		free(v);
 		return NULL;
+	}
+	/* Halo 2's driving (its vehicle's 0x1F4..0x214: maximum forward and
+	reverse speed, acceleration, deceleration, maximum left and right turn,
+	wheel circumference, turn rate, blur speed - this engine's same nine,
+	a second's where its are a tick's) */
+	h2_vehicle = h2v_tag_named(cache, 'vehi', k->pieces[0].render_model);
+	if (h2_vehicle != NONE)
+	{
+		struct h2_cache_tag t;
+		int q;
+
+		if (h2_cache_tag_get(cache, h2_vehicle, &t))
+		{
+			for (q = 0; q < 9; q++)
+				v->driving[q] = h2w_read_real(cache, t.address + 0x1F4 + 4 * q);
+			v->has_driving = v->driving[0] > 0.0f;
+		}
 	}
 	/* (a Gauss Warthog's gun: Halo 2's barrel - rounds a second, its
 	projectile's speed and damage) */
@@ -328,6 +350,7 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 	long k;
 
 	h2v.count = 0;
+	h2v.kit_rocket = NONE;
 	if (getenv("HALO_H2_NO_VEHICLES"))
 		return;
 	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
@@ -377,6 +400,7 @@ H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
 
 	for (i = 0; i < h2v.count; i++)
 		h2v.vehicles[i]->base_vehicle = scene_pack_find(kit, 'vehi', h2v_kinds[h2v.vehicles[i]->kind].base);
+	h2v.kit_rocket = scene_pack_find(kit, 'proj', "weapons\\rocket launcher\\rocket");
 }
 
 /* the kit's recipe's strips for the made vehicles (text, its length):
@@ -442,6 +466,33 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 4), 'unit');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 8), 'obje');
 		region_reference(r, root + offsetof(struct unit_definition, object.model), 'mode', tag_id(model_first + v->model.model));
+		/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
+		(a hover vehicle's turns are its aim's: only its speeds) */
+		if (v->has_driving)
+		{
+			short type = (short)read16(region_at(r, root + 0x2F4));
+			int q;
+
+			writef(region_at(r, root + 0x2F8), v->driving[0] / 30.0f);
+			writef(region_at(r, root + 0x2FC), v->driving[1] / 30.0f);
+			writef(region_at(r, root + 0x300), v->driving[2] / 900.0f);
+			writef(region_at(r, root + 0x304), v->driving[3] / 900.0f);
+			if (type == 1)  /* (a jeep's) */
+			{
+				for (q = 4; q < 8; q++)
+					writef(region_at(r, root + 0x2F8 + 4 * q), v->driving[q]);
+				writef(region_at(r, root + 0x318), v->driving[8] / 30.0f);
+			}
+		}
+		if (getenv("HALO_H2_DEBUG"))
+		{
+			int q;
+
+			fprintf(stderr, "h2 vehicles: %s stand-in type %d speeds:", v->name, (int)(short)read16(region_at(r, root + 0x2F4)));
+			for (q = 0; q < 9; q++)
+				fprintf(stderr, " %.3f", readf(region_at(r, root + 0x2F8 + 4 * q)));
+			fprintf(stderr, "\n");
+		}
 		/* its gun: the stand-in's, or (a Gauss Warthog) one made from it */
 		{
 			long weapon_count = (long)read32(region_at(r, root + offsetof(struct unit_definition, unit.initial_weapons)));
@@ -452,7 +503,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			if (h2v_kinds[v->kind].gun && gun >= 0 && (gun_root = h2w_root(r, instances, gun)) != 0)
 			{
 				unsigned long triggers;
-				long base_projectile;
+				long base_projectile, stand_in_damage = NONE;
 
 				gun_root = h2w_tag_copy(r, gun_root, sizeof(struct weapon_definition), 'weap');
 				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 1) + 20), r->link + gun_root);
@@ -461,6 +512,13 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				region_reference(r, weapons - r->link, 'weap', tag_id(index + 1));
 				triggers = h2w_block_copy(r, gun_root + offsetof(struct weapon_definition, weapon.triggers), sizeof(struct weapon_trigger_definition));
 				base_projectile = triggers ? (short)read16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile) + 12)) : NONE;
+				/* (the gauss cannon's bolt: the kit's rocket's - its
+				detonation, its smoke -, unseen, straight) */
+				if (base_projectile >= 0 && h2w_root(r, instances, base_projectile))
+					stand_in_damage = (short)read16(region_at(r, h2w_root(r, instances, base_projectile) +
+						offsetof(struct projectile_definition, projectile.impact_damage) + 12));
+				if (h2v.kit_rocket != NONE)
+					base_projectile = h2v.kit_rocket;
 				if (triggers && v->gun_rounds_per_second > 0.0f)
 				{
 					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, initial_rate_of_fire)), v->gun_rounds_per_second);
@@ -475,12 +533,21 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 2) + 20), r->link + projectile_root);
 					write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 2) + 4), 'obje');
 					region_reference(r, triggers + offsetof(struct weapon_trigger_definition, projectile), 'proj', tag_id(index + 2));
+					if (base_projectile == h2v.kit_rocket)
+					{
+						region_reference(r, projectile_root + offsetof(struct projectile_definition, object.model), 'mode', NONE);
+						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_gravity_scale)), 0.0f);
+						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.guided_angular_velocity)), 0.0f);
+					}
 					if (v->gun_velocity > 0.0f)
 					{
 						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity)), v->gun_velocity / 30.0f);
 						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.final_velocity)), v->gun_velocity / 30.0f);
 					}
 					base_damage = (short)read16(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage) + 12));
+					/* (a rocket has none: the stand-in gun's bullet's, made Halo 2's) */
+					if (base_damage < 0)
+						base_damage = stand_in_damage;
 					if (base_damage >= 0 && h2w_root(r, instances, base_damage))
 					{
 						float scale = 75.0f / 70.0f;
@@ -515,6 +582,7 @@ H2_ALIGN static void h2_vehicles_dispose(void)
 	for (i = 0; i < h2v.count; i++)
 		free(h2v.vehicles[i]);
 	h2v.count = 0;
+	h2v.kit_rocket = NONE;
 }
 
 #else
