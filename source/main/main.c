@@ -4854,7 +4854,20 @@ static void main_test_commands_update(
 							found ? "" : " (not found)", (int)marker.node_index, local.x, local.y, local.z);
 					}
 					matrix4x3_transform_point(&inverse, &unit->object.position, &local);
-					platform_log("seat: unit origin at %.3f %.3f %.3f", local.x, local.y, local.z);
+					platform_log("seat: unit origin at %.3f %.3f %.3f; seat acceleration %.3f %.3f %.3f (desired %.3f %.3f %.3f), animation flags %lx", local.x, local.y, local.z,
+						((struct unit_datum *)unit)->unit.seat_acceleration.i, ((struct unit_datum *)unit)->unit.seat_acceleration.j,
+						((struct unit_datum *)unit)->unit.seat_acceleration.k, ((struct unit_datum *)unit)->unit.seat_desired_acceleration.i,
+						((struct unit_datum *)unit)->unit.seat_desired_acceleration.j, ((struct unit_datum *)unit)->unit.seat_desired_acceleration.k,
+						(unsigned long)((struct unit_datum *)unit)->unit.animation.flags);
+					{
+						struct unit_animation const *a = &((struct unit_datum *)unit)->unit.animation;
+
+						platform_log("seat: animations: base %d frame %d, action %d frame %d, overlay action %d frame %d, soft ping %d, aiming screen %d, looking screen %d, emotion %d, state %d action %d",
+							(int)unit->object.animation.state.index, (int)unit->object.animation.state.frame_index, (int)a->action_animation.index,
+							(int)a->action_animation.frame_index, (int)a->overlay_action_animation.index, (int)a->overlay_action_animation.frame_index,
+							(int)a->soft_ping_animation.index, (int)a->aiming_screen_index, (int)a->looking_screen_index, (int)a->emotion_index,
+							(int)a->state, (int)a->action);
+					}
 					for (node = 0; node < node_count && node < 4; node++)
 					{
 						matrix4x3_transform_point(&inverse, &object_get_node_matrix(player->unit_index, node)->position, &local);

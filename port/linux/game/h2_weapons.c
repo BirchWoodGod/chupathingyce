@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 55,
+	H2_WEAPONS_BUILDER_VERSION = 56,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -2287,6 +2287,7 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 {
 	unsigned long first_person, slots, nodes, animations;
 	long i, k;
+	short parents[H2W_MAXIMUM_ANIMATIONS];
 
 	/* (a second set of slots: dual wielded - first_person_weapons.c) */
 	first_person = region_block(r, root + offsetof(struct animation_graph, first_person_weapon_animations), graph->dual ? 2 : 1, 0x1C);
@@ -2316,6 +2317,19 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 			region_reference(r, references + 0x14 * i, 'snd!', tag_id(sound_first + graph->sounds[i]));
 	}
 	animations = region_block(r, root + offsetof(struct animation_graph, animations), graph->animation_count, sizeof(struct animation));
+	/* (each one's runtime parent: the first of its permutations, which
+	model_animations.c's animation_advance starts again from when one that
+	does not loop ends - none left the weapon with no animation) */
+	for (i = 0; i < graph->animation_count && i < H2W_MAXIMUM_ANIMATIONS; i++)
+		parents[i] = (short)i;
+	for (i = 0; i < graph->animation_count && i < H2W_MAXIMUM_ANIMATIONS; i++)
+	{
+		if (graph->animations[i].next > i && graph->animations[i].next < graph->animation_count &&
+			graph->animations[i].next < H2W_MAXIMUM_ANIMATIONS)
+		{
+			parents[graph->animations[i].next] = parents[i];
+		}
+	}
 	for (i = 0; i < graph->animation_count && !r->b.failed; i++)
 	{
 		struct h2w_animation const *a = &graph->animations[i];
@@ -2337,7 +2351,8 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 			sound_first != NONE && a->graph_sound != NONE ? (a->sound_frame >= 0 && a->sound_frame < a->frame_count ? a->sound_frame : 0) : NONE);
 		region_at(r, o + offsetof(struct animation, private_left_foot_frame_index))[0] = 0xFF;
 		region_at(r, o + offsetof(struct animation, private_right_foot_frame_index))[0] = 0xFF;
-		write16(region_at(r, o + offsetof(struct animation, runtime_parent_animation_index)), a->parent);
+		write16(region_at(r, o + offsetof(struct animation, runtime_parent_animation_index)),
+			a->parent != NONE ? a->parent : i < H2W_MAXIMUM_ANIMATIONS ? parents[i] : (short)i);
 		writef(region_at(r, o + offsetof(struct animation, runtime_normalized_weight)), a->normalized_weight);
 		for (w = 0; w < 2; w++)
 		{

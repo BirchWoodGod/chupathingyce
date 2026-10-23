@@ -111,10 +111,9 @@ long h2_caps_seat_classes(void);
 long h2_caps_class_types(void);
 
 /* (not a cap) whether the vehicle seats' fixes are made (h2_animation.c):
-the acceleration overlays this engine's way (at rest first; Halo 2's first
-frame, the most one way, bent every rider double) and a seat's hovering
-and flying animations its idle (a Ghost's rider had none: the bind pose,
-standing on it) */
+a seat's hovering and flying animations its idle (a Ghost's rider had
+none: the bind pose, standing on it). (The acceleration overlays are
+Halo 2's three frames again: units.c plays the middle one at rest) */
 int h2_caps_seat_fixes(void);
 
 /* what the level's header records of the tier (a level made by the other
