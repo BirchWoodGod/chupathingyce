@@ -153,6 +153,7 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 #include "render_epoch.h"
 
 #include "ragdolls.h"
+#include "ragdolls_solver.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -194,7 +195,7 @@ enum
 	RAGDOLL_CLUSTER_MEMBERS = 6,
 	/* the particles of the rigid part above a joint its cone is kept from */
 	RAGDOLL_MAXIMUM_SHELL = 4,
-	RAGDOLL_PLANES = 2,
+	RAGDOLL_PLANES = RAGDOLLS_SOLVER_PLANES,
 	RAGDOLL_PENDING = 16,
 	RAGDOLL_DAMAGE_NOTES = 16,
 	RAGDOLL_SUBSTEPS = 2,
@@ -226,7 +227,7 @@ enum
 	the shot's knock back shows) */
 	RAGDOLL_FOLLOW_TICKS = 4,
 	/* a remembered plane, kept this many ticks without touching it */
-	RAGDOLL_PLANE_TICKS = 20,
+	RAGDOLL_PLANE_TICKS = RAGDOLLS_SOLVER_PLANE_TICKS,
 	/* kept, not drawn for this many frames: let go first */
 	RAGDOLL_UNSEEN_FRAMES = 30,
 };
@@ -351,61 +352,7 @@ struct ragdoll_graph_node
 	long pad1;
 };
 
-/* a rotation: the images of the three axes */
-struct ragdoll_rotation
-{
-	real_vector3d axes[3];
-};
-
-/* a surface a particle met, kept to without a test a while */
-struct ragdoll_plane
-{
-	real_vector3d normal;
-	real d;
-	real_point3d at;
-	short ticks;
-};
-
-struct ragdoll_particle
-{
-	real_point3d position;
-	real_point3d previous;
-	/* where it stood at the tick's start (the collision test's start) */
-	real_point3d start;
-	/* (following the death animation) where the animation had its node
-	at the tick's start */
-	real_point3d animated;
-	real inverse_mass;
-	real radius;
-	short node_index;
-	/* its parent particle (NONE: the root), its one child (a bone: NONE
-	when it has none or more than one), how many it has, the cluster it is
-	the centre of (NONE: none) */
-	short parent;
-	short child;
-	short child_count;
-	short cluster;
-	/* a knee or an elbow: it bends one way only, about this axis (as it
-	stood at the death, carried by its parent's turn), its child on the
-	side cross(parent to it, it to its child) . axis > 0 */
-	boolean hinge;
-	real_vector3d hinge_axis;
-	/* how far the step's rounds pushed it out of the planes it touches
-	(its friction's measure, ragdoll_plane_keep) */
-	real pushed;
-	/* its turn is wanted while stepping (a hinge's parent, and theirs up
-	to a rigid part's centre) */
-	boolean turned;
-	/* it meets the world with a vector each tick it moves (one near the
-	centre of its rigid part only once its centre has gone into solid
-	structure: the centre's sphere stands for it) */
-	boolean collides;
-	/* toward its child at the death (a bone) */
-	real_vector3d handoff_direction;
-	/* the turn since the death */
-	struct ragdoll_rotation delta;
-	struct ragdoll_plane planes[RAGDOLL_PLANES];
-};
+/* (struct ragdoll_rotation, ragdoll_plane, ragdoll_particle: ragdolls_solver.h) */
 
 /* two particles' distance kept between minimum and maximum */
 struct ragdoll_constraint
@@ -1911,10 +1858,12 @@ into it, and along it Coulomb's friction as position-based dynamics has it
 (Macklin et al. 2014: a slide shorter than the static share of how far it
 was pushed out is undone, a longer one shortened by the kinetic share);
 TRUE: touching it */
-static boolean ragdoll_plane_keep(
+static boolean ragdoll_plane_keep_with(
 	struct ragdoll_particle *particle,
 	real_vector3d const *normal,
-	real d)
+	real d,
+	real static_friction,
+	real kinetic_friction)
 {
 	real distance = ragdoll_dot(normal, (real_vector3d const *)&particle->position) - d;
 	real_vector3d motion, along;
@@ -1937,7 +1886,7 @@ static boolean ragdoll_plane_keep(
 	along.j = motion.j - normal->j * into;
 	along.k = motion.k - normal->k * into;
 	slide = ragdoll_length(&along);
-	if (slide <= RAGDOLL_STATIC_FRICTION * depth)
+	if (slide <= static_friction * depth)
 	{
 		/* (it sticks) */
 		ragdoll_move(&particle->position, &along, -1.f);
@@ -1945,7 +1894,7 @@ static boolean ragdoll_plane_keep(
 	}
 	else
 	{
-		real kept = 1.f - MIN(1.f, RAGDOLL_KINETIC_FRICTION * depth / slide);
+		real kept = 1.f - MIN(1.f, kinetic_friction * depth / slide);
 
 		ragdoll_move(&particle->position, &along, kept - 1.f);
 		along.i *= kept;
@@ -1957,6 +1906,15 @@ static boolean ragdoll_plane_keep(
 	particle->previous.y = particle->position.y - along.j - normal->j * away;
 	particle->previous.z = particle->position.z - along.k - normal->k * away;
 	return TRUE;
+}
+
+/* (the ragdolls' own friction) */
+static boolean ragdoll_plane_keep(
+	struct ragdoll_particle *particle,
+	real_vector3d const *normal,
+	real d)
+{
+	return ragdoll_plane_keep_with(particle, normal, d, RAGDOLL_STATIC_FRICTION, RAGDOLL_KINETIC_FRICTION);
 }
 
 static void ragdoll_plane_remember(
@@ -1985,6 +1943,91 @@ static void ragdoll_plane_remember(
 	particle->planes[chosen].ticks = RAGDOLL_PLANE_TICKS;
 }
 
+/* a particle moved this tick met with the world (flags: the vector's
+surfaces; ignore_object's own not): one vector from where it stood to where
+it ends, its radius further; the object it met in object_met (NONE: the
+structure or nothing); TRUE: it met something */
+static boolean ragdoll_collide_particle(
+	struct ragdoll_particle *particle,
+	unsigned long flags,
+	long ignore_object,
+	real static_friction,
+	real kinetic_friction,
+	long *object_met)
+{
+	struct collision_result collision;
+	real_vector3d move, vector;
+	real length;
+	boolean resting = FALSE;
+	short plane;
+
+	if (object_met)
+		*object_met = NONE;
+	for (plane = 0; plane < RAGDOLL_PLANES; plane++)
+	{
+		if (particle->planes[plane].ticks > 0)
+		{
+			resting = TRUE;
+			if (--particle->planes[plane].ticks <= 0 ||
+				ragdoll_distance(&particle->planes[plane].at, &particle->position) > RAGDOLL_PLANE_REACH)
+			{
+				particle->planes[plane].ticks = 0;
+			}
+		}
+	}
+	ragdoll_between(&particle->start, &particle->position, &move);
+	length = ragdoll_length(&move);
+	if (resting && length < RAGDOLL_RESTING)
+		return FALSE;
+	/* (one its rigid part's centre stands for: only a point test, the
+	vector only when it went into solid structure all the same) */
+	if (!particle->collides)
+	{
+		ragdoll_stats.point_tests++;
+		if (!collision_test_point(RAGDOLL_SOLID_FLAGS, &particle->position, NONE))
+			return FALSE;
+	}
+	if (length > 1e-6f)
+	{
+		vector = move;
+		ragdoll_move((real_point3d *)&vector, &move, particle->radius / length);
+	}
+	else
+	{
+		vector.i = vector.j = 0.f;
+		vector.k = -particle->radius - 0.01f;
+	}
+	ragdoll_stats.rays++;
+	if (collision_test_vector(flags, &particle->start, &vector, ignore_object, &collision))
+	{
+		real_vector3d normal = collision.plane.n;
+
+		if (object_met)
+			*object_met = collision.object_index;
+		if (ragdoll_dot(&normal, &vector) > 0.f)
+		{
+			normal.i = -normal.i;
+			normal.j = -normal.j;
+			normal.k = -normal.k;
+		}
+		ragdoll_plane_remember(particle, &normal, &collision.point);
+		ragdoll_plane_keep_with(particle, &normal, ragdoll_dot(&normal, (real_vector3d const *)&collision.point),
+			static_friction, kinetic_friction);
+		/* (never left in solid structure - put out of one surface into
+		another, in a corner -: back where it stood; a vector that met
+		nothing ends where it started, in the open) */
+		ragdoll_stats.point_tests++;
+		if (collision_test_point(RAGDOLL_SOLID_FLAGS, &particle->position, NONE))
+		{
+			particle->position = particle->start;
+			particle->previous = particle->start;
+			ragdoll_stats.solid_reverts++;
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* the particles moved this tick met with the structure: one vector from
 where each stood to where it ends, its radius further */
 static void ragdoll_collide(
@@ -1994,72 +2037,8 @@ static void ragdoll_collide(
 
 	for (index = 0; index < ragdoll->particle_count; index++)
 	{
-		struct ragdoll_particle *particle = &ragdoll->particles[index];
-		struct collision_result collision;
-		real_vector3d move, vector;
-		real length;
-		boolean resting = FALSE;
-		short plane;
-
-		for (plane = 0; plane < RAGDOLL_PLANES; plane++)
-		{
-			if (particle->planes[plane].ticks > 0)
-			{
-				resting = TRUE;
-				if (--particle->planes[plane].ticks <= 0 ||
-					ragdoll_distance(&particle->planes[plane].at, &particle->position) > RAGDOLL_PLANE_REACH)
-				{
-					particle->planes[plane].ticks = 0;
-				}
-			}
-		}
-		ragdoll_between(&particle->start, &particle->position, &move);
-		length = ragdoll_length(&move);
-		if (resting && length < RAGDOLL_RESTING)
-			continue;
-		/* (one its rigid part's centre stands for: only a point test, the
-		vector only when it went into solid structure all the same) */
-		if (!particle->collides)
-		{
-			ragdoll_stats.point_tests++;
-			if (!collision_test_point(RAGDOLL_SOLID_FLAGS, &particle->position, NONE))
-				continue;
-		}
-		if (length > 1e-6f)
-		{
-			vector = move;
-			ragdoll_move((real_point3d *)&vector, &move, particle->radius / length);
-		}
-		else
-		{
-			vector.i = vector.j = 0.f;
-			vector.k = -particle->radius - 0.01f;
-		}
-		ragdoll_stats.rays++;
-		if (collision_test_vector(RAGDOLL_COLLISION_FLAGS, &particle->start, &vector, ragdoll->object_index,
-			&collision))
-		{
-			real_vector3d normal = collision.plane.n;
-
-			if (ragdoll_dot(&normal, &vector) > 0.f)
-			{
-				normal.i = -normal.i;
-				normal.j = -normal.j;
-				normal.k = -normal.k;
-			}
-			ragdoll_plane_remember(particle, &normal, &collision.point);
-			ragdoll_plane_keep(particle, &normal, ragdoll_dot(&normal, (real_vector3d const *)&collision.point));
-			/* (never left in solid structure - put out of one surface into
-			another, in a corner -: back where it stood; a vector that met
-			nothing ends where it started, in the open) */
-			ragdoll_stats.point_tests++;
-			if (collision_test_point(RAGDOLL_SOLID_FLAGS, &particle->position, NONE))
-			{
-				particle->position = particle->start;
-				particle->previous = particle->start;
-				ragdoll_stats.solid_reverts++;
-			}
-		}
+		ragdoll_collide_particle(&ragdoll->particles[index], RAGDOLL_COLLISION_FLAGS, ragdoll->object_index,
+			RAGDOLL_STATIC_FRICTION, RAGDOLL_KINETIC_FRICTION, NULL);
 	}
 }
 
@@ -3216,4 +3195,89 @@ void ragdolls_test_command(
 	}
 	else
 		platform_log("ragdolls test: unknown \"%s\" (boom, punch, kill, stats, check, where)", arguments);
+}
+
+/* ---------- the solver lent to the physics props (ragdolls_solver.h,
+ragdolls_props.c): the same particles, planes and rigid fit as the
+ragdolls', each caller's own state */
+
+void ragdolls_solver_extract_rotation(
+	real_vector3d const a[3],
+	real q[4],
+	short iterations)
+{
+	ragdoll_extract_rotation(a, q, iterations);
+}
+
+void ragdolls_solver_rotation_from_quaternion(
+	real const q[4],
+	struct ragdoll_rotation *r)
+{
+	ragdoll_rotation_from_quaternion(q, r);
+}
+
+void ragdolls_solver_rotate(
+	struct ragdoll_rotation const *r,
+	real_vector3d const *v,
+	real_vector3d *result)
+{
+	ragdoll_rotate(r, v, result);
+}
+
+boolean ragdolls_solver_plane_keep(
+	struct ragdoll_particle *particle,
+	real_vector3d const *normal,
+	real d,
+	struct ragdolls_solver_friction const *friction)
+{
+	return ragdoll_plane_keep_with(particle, normal, d, friction->static_share, friction->kinetic_share);
+}
+
+void ragdolls_solver_keep_planes(
+	struct ragdoll_particle *particle,
+	struct ragdolls_solver_friction const *friction)
+{
+	short plane;
+
+	for (plane = 0; plane < RAGDOLL_PLANES; plane++)
+	{
+		if (particle->planes[plane].ticks > 0 &&
+			ragdoll_plane_keep_with(particle, &particle->planes[plane].normal, particle->planes[plane].d,
+				friction->static_share, friction->kinetic_share))
+		{
+			particle->planes[plane].ticks = RAGDOLL_PLANE_TICKS;
+		}
+	}
+}
+
+void ragdolls_solver_solve_planes(
+	struct ragdoll_particle *particle)
+{
+	short plane;
+
+	for (plane = 0; plane < RAGDOLL_PLANES; plane++)
+	{
+		struct ragdoll_plane const *touched = &particle->planes[plane];
+		real distance;
+
+		if (touched->ticks <= 0)
+			continue;
+		distance = ragdoll_dot(&touched->normal, (real_vector3d const *)&particle->position) - touched->d;
+		if (distance < particle->radius)
+		{
+			ragdoll_move(&particle->position, &touched->normal, particle->radius - distance);
+			particle->pushed += particle->radius - distance;
+		}
+	}
+}
+
+boolean ragdolls_solver_collide_particle(
+	struct ragdoll_particle *particle,
+	unsigned long flags,
+	long ignore_object,
+	struct ragdolls_solver_friction const *friction,
+	long *object_met)
+{
+	return ragdoll_collide_particle(particle, flags, ignore_object, friction->static_share, friction->kinetic_share,
+		object_met);
 }
