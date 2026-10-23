@@ -72,7 +72,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 21,
+	H2_WEAPONS_BUILDER_VERSION = 22,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -2142,6 +2142,35 @@ H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsi
 
 /* the weapons made (after the scenario's objects: their models join the
 build's) */
+/* whether one of the level's item collections (itmc: its permutations, 16
+bytes each - weight, item reference) hands out the weapon named */
+H2_ALIGN static boolean h2w_level_uses(struct h2_cache *cache, char const *weapon)
+{
+	long i;
+
+	for (i = 0; i < h2_cache_tag_count(cache); i++)
+	{
+		struct h2_cache_tag c;
+		long count, k;
+		unsigned long block;
+
+		if (!h2_cache_tag_get(cache, i, &c) || c.group_tag != 'itmc' ||
+			!h2_cache_block(cache, c.address, 16, &count, &block))
+		{
+			continue;
+		}
+		for (k = 0; k < count; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, block + 16 * k, 16);
+			long item = p ? h2_cache_tag_from_handle(cache, read32(p + 8)) : NONE;
+
+			if (item != NONE && !strcmp(h2_cache_tag_name(cache, item), weapon))
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 H2_ALIGN static void h2_weapons_gather(struct build *build)
 {
 	long k;
@@ -2153,7 +2182,17 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		return;
 	for (k = 0; k < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && h2w.count < H2W_MAXIMUM_WEAPONS; k++)
 	{
-		struct h2w_weapon *w = h2w_weapon_make(build, k);
+		struct h2w_weapon *w;
+
+		/* (only the weapons the level can hand out: its item collections',
+		and the multiplayer start's - the cache file's room) */
+		if (!h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
+			strcmp(h2w_kinds[k].collection, "battle_rifle") && strcmp(h2w_kinds[k].collection, "smg") &&
+			!getenv("HALO_H2_ALL_WEAPONS"))
+		{
+			continue;
+		}
+		w = h2w_weapon_make(build, k);
 
 		/* (one with a world model and its first-person model and animations
 		only: else the stand-in stays) */
@@ -2544,19 +2583,26 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			}
 		}
 	}
-	/* the players' starting weapon: Halo 2's battle rifle (its multiplayer
-	games' start) where it is made */
+	/* the players' starting weapons: Halo 2's battle rifle and SMG (its
+	multiplayer games' default start) where they are made */
 	{
-		long made = h2_weapons_for("battle_rifle");
+		static char const *const start[2] = { "battle_rifle", "smg" };
+		long k;
 		unsigned long profiles = read32(region_at(r, scenario_root + 0x348 + 4));
 
-		if (made != NONE && profiles && read32(region_at(r, scenario_root + 0x348)))
+		for (k = 0; k < 2; k++)
 		{
-			struct h2w_weapon const *w = h2w.weapons[made / H2W_TAGS_PER_WEAPON];
+			long made = h2_weapons_for(start[k]);
 
-			region_reference(r, profiles - r->link + 0x28, 'weap', tag_id(first + made));
-			write16(region_at(r, profiles - r->link + 0x38), w->rounds_loaded);
-			write16(region_at(r, profiles - r->link + 0x3A), w->rounds_initial);
+			if (made != NONE && profiles && read32(region_at(r, scenario_root + 0x348)))
+			{
+				struct h2w_weapon const *w = h2w.weapons[made / H2W_TAGS_PER_WEAPON];
+				unsigned long at = profiles - r->link + (k ? 0x3C : 0x28);
+
+				region_reference(r, at, 'weap', tag_id(first + made));
+				write16(region_at(r, at + 0x10), w->rounds_loaded);
+				write16(region_at(r, at + 0x12), w->rounds_initial);
+			}
 		}
 	}
 
