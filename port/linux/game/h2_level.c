@@ -51,6 +51,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "scene_pack.h"
 #include "tag_schema.h"
 #include "h2_sound.h"
+#include "h2_lighting.h"
 
 #include "tag_relocate.h"
 
@@ -131,6 +132,7 @@ struct section
 	float *coordinates;          /* 2 each */
 	unsigned long *packed;       /* normal, binormal, tangent each */
 	float *lightmap_coordinates; /* 2 each, or NULL */
+	float *incident;             /* (MCC 0x2F) 3 each: toward the light, or NULL (h2_lighting.h) */
 	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
 	long index_count;
 	unsigned short *indices;
@@ -312,6 +314,7 @@ struct build
 	long lightmap_shift;
 	float lightmap_gamma;       /* (the response: scale * light^gamma) */
 	float lightmap_saturation;  /* (its colour away from grey, 1 as it is) */
+	float *instance_incident;   /* (h2_lighting.h) the instance being added's incident directions, or NULL */
 
 	long cluster_count;
 	short *leaf_cluster;
@@ -546,6 +549,7 @@ H2_ALIGN static void section_free(struct section *s)
 	free(s->coordinates);
 	free(s->packed);
 	free(s->lightmap_coordinates);
+	free(s->incident);
 	free(s->nodes);
 	free(s->indices);
 	free(s->parts);
@@ -568,6 +572,7 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 	unsigned long parts_size = 0, strips_size = 0, descriptors_size = 0, node_map_size = 0;
 	unsigned char const *buffers[8] = { 0 };
 	unsigned long buffer_sizes[8] = { 0 };
+	unsigned long incident_size = 0;
 
 	memset(s, 0, sizeof(*s));
 	if (!g)
@@ -692,6 +697,12 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		}
 		else if (type == 0x1D && (s->lightmap_coordinates = malloc(bs)) != NULL)
 			memcpy(s->lightmap_coordinates, b, bs);
+		/* (MCC: each vertex's incident radiance direction, 3 floats) */
+		else if (type == 0x2F && (s->incident = malloc(bs)) != NULL)
+		{
+			memcpy(s->incident, b, bs);
+			incident_size = bs;
+		}
 		else if (type == 0x1F && (s->lightmap_coordinates = malloc(bs / 4 * 8)) != NULL)
 		{
 			long k;
@@ -702,6 +713,11 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 				s->lightmap_coordinates[2 * k + 1] = (float)read16(b + 4 * k + 2) / 32767.0f;
 			}
 		}
+	}
+	if (s->incident && incident_size / 12 < (unsigned long)s->vertex_count)
+	{
+		free(s->incident);
+		s->incident = NULL;
 	}
 	/* every buffer as long as the positions' */
 	if (!s->positions || !s->coordinates || !s->packed || s->vertex_count <= 0 ||
@@ -1752,7 +1768,8 @@ H2_ALIGN static boolean lightmaps_begin(struct build *build)
 	HALO_H2_LIGHTMAP_SCALE/_GAMMA/_SATURATION/_SHIFT set any) */
 	if (!scale && h2_cache_is_mcc(build->cache))
 		build->lightmap_scale = 3.0f;
-	build->lightmap_shift = getenv("HALO_H2_LIGHTMAP_SHIFT") ? atol(getenv("HALO_H2_LIGHTMAP_SHIFT")) : 1;
+	build->lightmap_shift = getenv("HALO_H2_LIGHTMAP_SHIFT") ? atol(getenv("HALO_H2_LIGHTMAP_SHIFT")) :
+		h2_lighting_lightmap_shift();
 	build->lightmap_gamma = getenv("HALO_H2_LIGHTMAP_GAMMA") ? (float)atof(getenv("HALO_H2_LIGHTMAP_GAMMA")) :
 		h2_cache_is_mcc(build->cache) ? 1.6f : 1.0f;
 	build->lightmap_saturation = getenv("HALO_H2_LIGHTMAP_SATURATION") ?
@@ -1965,8 +1982,12 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 				float grey;
 
 				for (k = 0; k < 3; k++)
-				{
 					texel[k] /= (float)(1 << (2 * shift));
+				/* (h2_lighting.c's response, in its tier) */
+				if (h2_lighting_encode(texel, out))
+					continue;
+				for (k = 0; k < 3; k++)
+				{
 					if (build->lightmap_gamma != 1.0f)
 						texel[k] = powf(texel[k], build->lightmap_gamma);
 				}
@@ -2192,7 +2213,14 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 
 					if (!sign)
 						sign = getenv("HALO_H2_INCIDENT_SIGN") && atoi(getenv("HALO_H2_INCIDENT_SIGN")) < 0 ? -1 : 1;
-					if (sign < 0)
+					/* (h2_lighting.h: Halo 2's own incident direction - a
+					cluster's and an instance's bucket's both in the world's
+					space, as the lightmapper saw each placement) */
+					float const *incidents = build->instance_incident ? build->instance_incident : s->incident;
+
+					if (incidents && page->page >= 0 && h2_lighting_incident_directions())
+						write32(lo, pack_vector(incidents + 3 * n));
+					else if (sign < 0)
 					{
 						float incident[3];
 
@@ -4805,7 +4833,11 @@ H2_ALIGN static boolean level_gather(struct build *build)
 
 			page = page_place(build, read16(info), (signed char)info[2]);
 		}
+		build->instance_incident = page->page >= 0 ?
+			h2_lighting_instance_incident(cache, build->lightmap_group, i, s->vertex_count) : NULL;
 		geometry_add(build, s, cluster, matrix, page);
+		free(build->instance_incident);
+		build->instance_incident = NULL;
 		build->result->instances++;
 		/* (and its collision: a scenery of its definition's collision model) */
 		if (build->instances)
@@ -6433,16 +6465,20 @@ H2_ALIGN boolean h2_level_build(
 	stream_pad(stream, 0x80);
 	lightmap_file_offset = stream_offset(stream);
 	{
-		unsigned char *p = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+		/* (h2_lighting.h: 32-bit texels in its tier, 16-bit as before) */
+		unsigned long texel_bytes = h2_lighting_atlas_32bit() ? 4 : 2;
+		unsigned char *p = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
 
 		if (!p)
-			p = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+			p = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
 
 		for (i = 0; p && i < build->atlas_count; i++)
 		{
 			long x, y;
 
 			/* r5g6b5, swizzled as the Xbox's power-of-two textures are */
+			if (texel_bytes == 2)
+				h2_lighting_atlas_dither_565(build->atlases[i].rgb, LIGHTMAP_ATLAS);
 			for (y = 0; y < LIGHTMAP_ATLAS; y++)
 			{
 				for (x = 0; x < LIGHTMAP_ATLAS; x++)
@@ -6450,17 +6486,20 @@ H2_ALIGN boolean h2_level_build(
 					unsigned char const *c = build->atlases[i].rgb + 3 * (y * LIGHTMAP_ATLAS + x);
 					unsigned long v = ((unsigned long)(c[0] >> 3) << 11) | ((unsigned long)(c[1] >> 2) << 5) | (c[2] >> 3);
 
-					write16(p + 2 * morton(x, y), (long)v);
+					if (texel_bytes == 4)
+						write32(p + 4 * morton(x, y), 0xFF000000UL | (unsigned long)c[0] << 16 | (unsigned long)c[1] << 8 | c[2]);
+					else
+						write16(p + 2 * morton(x, y), (long)v);
 				}
 			}
-			stream_put(stream, p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+			stream_put(stream, p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
 			window_free(build->atlases[i].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
 			build->atlases[i].rgb = NULL;
-			result->lightmap_bytes += LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2;
+			result->lightmap_bytes += LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes;
 		}
 		if (!p)
 			stream->failed = TRUE;
-		window_free(p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+		window_free(p, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
 	}
 	if (stream->failed)
 	{
@@ -7631,12 +7670,17 @@ H2_ALIGN boolean h2_level_build(
 				write16(o + 4, LIGHTMAP_ATLAS);
 				write16(o + 6, LIGHTMAP_ATLAS);
 				write16(o + 8, 1);
-				write16(o + 0xC, 6);        /* r5g6b5 */
-				write16(o + 0xE, 0x89);     /* power of two, swizzled */
-				write16(o + 0x10, LIGHTMAP_ATLAS / 2);
-				write16(o + 0x12, LIGHTMAP_ATLAS / 2);
-				write32(o + 0x18, lightmap_file_offset + (unsigned long)a * LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
-				write32(o + 0x1C, LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 2);
+				{
+					/* (r5g6b5; a8r8g8b8 in h2_lighting.h's tier) */
+					unsigned long texel_bytes = h2_lighting_atlas_32bit() ? 4 : 2;
+
+					write16(o + 0xC, texel_bytes == 4 ? 11 : 6);
+					write16(o + 0xE, 0x89);     /* power of two, swizzled */
+					write16(o + 0x10, LIGHTMAP_ATLAS / 2);
+					write16(o + 0x12, LIGHTMAP_ATLAS / 2);
+					write32(o + 0x18, lightmap_file_offset + (unsigned long)a * LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
+					write32(o + 0x1C, LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * texel_bytes);
+				}
 				write32(o + 0x20, tag_id(lightmap_index));
 				write32(o + 0x24, 0xFFFFFFFFUL);
 			}
@@ -7720,6 +7764,7 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x700, 'h2lv');
 		write32(header + 0x704, H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION);
 		write32(header + 0x70C, kit_sound_dats(maps_directory));
+		write32(header + 0x710, h2_lighting_build_key());
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -7848,9 +7893,12 @@ H2_ALIGN boolean h2_level_cache_path(
 	{
 		current = fread(header, 1, sizeof(header), file) == sizeof(header) &&
 			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
-			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory);
+			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory) &&
+			read32(header + 0x710) == h2_lighting_build_key();
 		fclose(file);
 	}
+	/* (the level's lighting tier, for the renderer: h2_lighting.h) */
+	h2_lighting_level_resolved(name, h2_lighting_build_key());
 	if (current)
 	{
 		memset(result, 0, sizeof(*result));
