@@ -550,6 +550,10 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 							if (readf(region_at(r, at)) <= 0.0f)
 								writef(region_at(r, at), 1.0f);
 						}
+						/* (area damage - explosions - takes the indirect
+						material: none was named, which takes no body damage) */
+						if (count > 0 && (short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, indirect_damage_material_index))) < 0)
+							write16(region_at(r, coll_root + offsetof(struct damage_resistance, indirect_damage_material_index)), 0);
 						if (getenv("HALO_H2_DEBUG"))
 							fprintf(stderr, "h2 vehicles: %s collision materials %ld\n", v->name, count);
 					}

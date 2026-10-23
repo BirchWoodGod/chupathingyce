@@ -5145,7 +5145,8 @@ static void main_test_commands_update(
 
 				for (k = 0; k < times; k++)
 					hs_damage_object(definition_index, iterator.index);
-				platform_log("test command: vehicle %s body %.3f (of %.1f) shield %.3f flags %04x", tag_get_name(object->definition_index),
+				platform_log("test command: vehicle %s at %.1f %.1f %.1f body %.3f (of %.1f) shield %.3f flags %04x", tag_get_name(object->definition_index),
+					object->object.position.x, object->object.position.y, object->object.position.z,
 					object->object.body_vitality, object->object.maximum_body_vitality, object->object.shield_vitality,
 					(unsigned)object->object.damage_flags);
 				hurt++;
