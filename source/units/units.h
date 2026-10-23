@@ -830,6 +830,14 @@ short unit_get_animation_frames_remaining(
 	short *animation_state);
 boolean unit_overcharged(
 	long unit_index);
+/* port: (Halo 2's boarding: units.c) */
+short unit_seat_boarding_target(long vehicle_index, short seat_index);
+short unit_seat_boarding_seat(long vehicle_index, short seat_index);
+long unit_seat_occupant(long vehicle_index, short seat_index);
+boolean unit_enter_seat_ignoring_enemies(long unit_index, long target_unit_index, short seat_index);
+boolean unit_boarding_allowed(long unit_index, long occupant_index);
+void units_boarding_update(void);
+
 short unit_find_nearby_seat(
 	long unit_index,
 	long target_unit_index,

@@ -1204,6 +1204,9 @@ static struct
 	{ 34, "warn", _make_base },
 	{ 40, "celebrate", _make_base },
 	{ 41, "panic", _make_base },
+	/* (a boarding mode's - warthog_b_d... -: its board its idle, which the
+	boarder plays in the boarding seat once it has entered; units.c) */
+	{ 0, "board", _make_base },
 };
 
 /* weapon type animations */
@@ -1274,6 +1277,11 @@ static struct
 	{ "creep_d", { "creep_d", NULL } },
 	{ "creep_g", { "creep_g", NULL } },
 	{ "mongoose_d", { "mongoose_d", NULL } },
+	/* (boarding, h2_caps_boarding: the vehicles' boarding seats' labels) */
+	{ "warthog_b_d", { "warthog_b_d", NULL } },
+	{ "warthog_b_p", { "warthog_b_p", NULL } },
+	{ "warthog_b_g", { "warthog_b_g", NULL } },
+	{ "ghost_b_b", { "ghost_b_b", NULL } },
 };
 
 /* the stock weapons' types (their labels: this engine's weapons' label
@@ -1441,6 +1449,15 @@ H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, un
 	any_type = any_class ? type_named(graph, any_class, "any") : 0;
 	slots_fill(graph, any_type, 0, seat->animations, CE_SEAT_ANIMATIONS, seat_names,
 		(long)(sizeof(seat_names) / sizeof(seat_names[0])), NONE, NONE);
+	/* (boarding, h2_caps_boarding: the seat's ejection - its rider thrown
+	out by a boarder, units.c - in user0, which this engine never plays
+	itself: units.c finds it there) */
+	if (h2_caps_boarding())
+	{
+		static struct { short slot; char const *h2; short make; } const ejection[] = { { 13, "ejection", _make_base } };
+
+		slots_fill(graph, any_type, 0, seat->animations, CE_SEAT_ANIMATIONS, ejection, 1, NONE, NONE);
+	}
 	if (combat && combat != mode)
 	{
 		unsigned long combat_any = class_named(graph, combat, "any");
@@ -1747,6 +1764,9 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 		}
 		if (!strcmp(mode_labels[i].h2, "combat"))
 			combat = mode_addresses[i];
+		/* (boarding's modes: the PC tier's) */
+		if (strstr(mode_labels[i].h2, "_b_") && !h2_caps_boarding())
+			mode_addresses[i] = 0;
 	}
 	/* the essential seats (the stances, the stock vehicles') */
 	for (i = 0; i < ESSENTIAL_MODES && i < (long)(sizeof(mode_labels) / sizeof(mode_labels[0])); i++)

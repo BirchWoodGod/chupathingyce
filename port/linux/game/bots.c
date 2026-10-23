@@ -5562,6 +5562,10 @@ static void bots_vehicle_consider(struct bots_bot *bot, struct bots_tick *tick)
 			real score = distance;
 			struct bots_bot *claimer;
 
+			/* (a Halo 2 vehicle's boarding seat is no seat to ride: units.c) */
+			if (unit_seat_boarding_target(iterator.index, seat_index) != NONE)
+				continue;
+
 			if (seat_kind == _bots_seat_driver)
 			{
 				if (vehicle->unit.driver_object_index != NONE || speed > 0.03f)

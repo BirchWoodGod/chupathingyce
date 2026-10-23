@@ -5045,6 +5045,67 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@board P name seat": player P's unit stood at the entrance of seat
+		`seat` of the nearest vehicle whose tag's name has `name` in it, and
+		its action's seat search made there (unit_find_nearby_seat): an
+		enemy's seat is boarded (Halo 2's boarding: units.c) as players.c's
+		evict action does */
+		else if (!strncmp(commands[index].command, "@board ", 7))
+		{
+			long player_absolute_index = NONE;
+			char name[64];
+			int seat = 0;
+			struct data_iterator players;
+			struct player_datum *player;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 7, "%ld %63s %d", &player_absolute_index, name, &seat) == 3)
+			{
+				data_iterator_new(&players, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&players)) != NULL)
+				{
+					struct object_datum *unit;
+					struct object_iterator iterator;
+					struct object_datum *object;
+					long best = NONE;
+					float best_distance = 1e30f;
+					real_point3d entrance, seat_point;
+					short found = NONE, state;
+
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(players.datum_index) != player_absolute_index ||
+						player->unit_index == NONE || !(unit = object_try_and_get(player->unit_index)) ||
+						unit->object.parent_object_index != NONE)
+					{
+						continue;
+					}
+					object_iterator_new(&iterator, _object_mask_vehicle, 0);
+					while ((object = object_iterator_next(&iterator)) != NULL)
+					{
+						float dx = object->object.position.x - unit->object.position.x;
+						float dy = object->object.position.y - unit->object.position.y;
+						float dz = object->object.position.z - unit->object.position.z;
+						float distance = dx * dx + dy * dy + dz * dz;
+
+						if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
+						{
+							best = iterator.index;
+							best_distance = distance;
+						}
+					}
+					if (best == NONE || !unit_get_seat_entrance_point(player->unit_index, best, (short)seat, &entrance, &seat_point, NULL))
+					{
+						platform_log("board: player %ld: no %s seat %d", player_absolute_index, name, seat);
+						continue;
+					}
+					object_set_position(player->unit_index, &entrance, NULL, NULL);
+					state = unit_find_nearby_seat(player->unit_index, best, &found);
+					platform_log("board: player %ld at seat %d's entrance of %lx: state %d seat %d (boards %d)%s", player_absolute_index, seat,
+						(unsigned long)best, (int)state, (int)found, found != NONE ? (int)unit_seat_boarding_target(best, found) : -1,
+						state == _unit_nearby_seat_occupied && found != NONE && unit_seat_boarding_target(best, found) != NONE &&
+						unit_enter_seat(player->unit_index, best, found) ? ": boarding" : "");
+				}
+			}
+		}
 		/* "@enter P name seat": player P's unit put in seat `seat` of the
 		nearest vehicle whose tag's name has `name` in it (the player models'
 		seated poses) */
