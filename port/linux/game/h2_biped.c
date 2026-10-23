@@ -40,6 +40,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "h2_biped.h"
 #include "h2_animation.h"
 #include "h2_cache.h"
+#include "h2_materials.h"
 #include "tag_relocate.h"
 
 #include "game/game_globals.h"
@@ -135,6 +136,10 @@ struct made_shader
 	boolean change_colour;
 	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
 	char name[64];
+	/* (Halo 2's material, h2_materials.c: its detail map and environment
+	cube, the level's bitmaps, NONE) */
+	struct h2_material material;
+	long detail_bitmap, cube_bitmap;
 };
 
 struct made_marker
@@ -1013,6 +1018,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	memset(s, 0, sizeof(*s));
 	s->h2_shader = h2_shader;
 	s->base_bitmap = s->multipurpose_bitmap = NONE;
+	s->detail_bitmap = s->cube_bitmap = NONE;
 	snprintf(s->name, sizeof(s->name), "%s", short_name(h2_cache_tag_name(cache, h2_shader)));
 	template_tag = h2_cache_reference(cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
@@ -1065,6 +1071,16 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	}
 	if (s->base_bitmap == NONE)
 		s->skipped = TRUE;
+	/* (its detail map and environment cube - the armour's metal - as
+	h2_materials.c reads its template; HALO_H2_MATERIALS_OLD: neither) */
+	s->detail_bitmap = s->cube_bitmap = NONE;
+	if (!s->skipped && !getenv("HALO_H2_MATERIALS_OLD") && h2_material_read(cache, t.address, template_name, &s->material))
+	{
+		if (s->material.detail_tag != NONE && !getenv("HALO_H2_NO_DETAIL"))
+			s->detail_bitmap = host->bitmap_for(host->context, s->material.detail_tag);
+		if (s->material.has_env && s->multipurpose_bitmap != NONE && !getenv("HALO_H2_NO_ENV"))
+			s->cube_bitmap = host->bitmap_for(host->context, s->material.cube_tag);
+	}
 	return (short)biped->shader_count++;
 }
 
@@ -1562,6 +1578,36 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		writef(o + 0xA0, 1.0f);
 		writef(o + 0xD8, 1.0f);
 		writef(o + 0xEC, 1.0f);
+		/* (Halo 2's material: the detail map, biased multiply everywhere;
+		the environment cube, its tints and brightnesses, masked by the
+		multipurpose map's red - the base map's alpha, Halo 2's mask) */
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 bipeds: shader %s: base %ld detail %ld (%08lx) cube %ld multipurpose %ld\n", s->name, s->base_bitmap,
+				s->detail_bitmap, s->detail_bitmap != NONE ? host->bitmap_tag_id(c, s->detail_bitmap) : 0UL, s->cube_bitmap,
+				s->multipurpose_bitmap);
+		if (s->detail_bitmap != NONE)
+		{
+			host->reference(c, root + 0xDC, 'bitm', host->bitmap_tag_id(c, s->detail_bitmap));
+			o = host->at(c, root);
+			write16(o + 0xD4, 0);   /* biased multiply */
+			write16(o + 0xD6, 0);   /* everywhere */
+			writef(o + 0xD8, s->material.detail_scale[0]);
+			writef(o + 0xEC, s->material.detail_scale[0] > 0.0f ? s->material.detail_scale[1] / s->material.detail_scale[0] : 1.0f);
+		}
+		if (s->cube_bitmap != NONE)
+		{
+			int k;
+
+			host->reference(c, root + 0x164, 'bitm', host->bitmap_tag_id(c, s->cube_bitmap));
+			o = host->at(c, root);
+			writef(o + 0x144, s->material.env_brightness);
+			writef(o + 0x154, s->material.env_glancing_brightness);
+			for (k = 0; k < 3; k++)
+			{
+				writef(o + 0x148 + 4 * k, s->material.env_tint[k]);
+				writef(o + 0x158 + 4 * k, s->material.env_glancing_tint[k]);
+			}
+		}
 	}
 }
 

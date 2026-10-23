@@ -38,7 +38,11 @@ written as the primary.
 #include "cseries.h"
 #include "h2_materials.h"
 #include "h2_cache.h"
+#include <stdlib.h>
 #include <string.h>
+
+#undef malloc
+#undef free
 
 /* (see h2_level.c: this file's SSE moves want a 16 byte stack) */
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
@@ -56,27 +60,55 @@ enum
 struct material_template
 {
 	char const *name;           /* the template's name after its folder */
-	signed char map_bump, map_base, map_detail, map_secondary;
-	signed char scale_bump, scale_detail, scale_secondary;
-	signed char colour_specular, colour_glancing;
+	signed char map_bump, map_base, map_detail, map_secondary, map_cube;
+	signed char scale_bump, scale_detail, scale_secondary;     /* vertex constants */
+	signed char specular, glancing;                             /* colours (C_PC, C_VC) */
+	signed char env_tint, env_glancing_tint;                    /* colours */
+	signed char env_brightness, env_glancing_brightness;        /* values (V_PC, V_VC) */
 	unsigned char lightmap_type;
 	boolean blended;
 };
 
+/* a constant: a pixel constant (its rgb; a value its alpha) or a vertex
+constant (its xyz; a value one component) */
+#define C_PC(k) (k)
+#define C_VC(k) (64 + (k))
+#define V_PC(k) (k)
+#define V_VC(k, c) (64 + 4 * (k) + (c))
+#define ENV_NONE -1, -1, -1, -1
+
 /* ---------- globals */
 
+/* (pcmap.py and scalemap.py, ~/halo-test-out/h2materials/tools: each H2EK
+shader's parameters matched with the MCC map's constants, every shader of
+Zanzibar and shared.map the H2EK has) */
 static struct material_template const material_templates[] =
 {
-	{ "tex_bump", 0, 2, 3, -1, 0, 2, -1, 0, 1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_no_alpha", 0, 2, 3, -1, 0, 2, -1, 0, 1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_shiny", 0, 2, 3, -1, 0, 2, -1, 0, 1, _h2_lightmap_type_shiny, FALSE },
-	{ "tex_bump_alpha_test", 0, 2, 3, -1, 0, 2, -1, 0, 1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_alpha_test_single_pass", 0, 2, 3, -1, 0, 2, -1, 0, 1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_alpha_test_clamped_single_pass", 0, 2, 3, -1, 0, 2, -1, 0, 1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_detail_keep", 0, 1, 2, -1, 0, 2, -1, 0, 1, _h2_lightmap_type_default, FALSE },
-	{ "tex_bump_detail_blend", 0, 1, 2, 3, 3, 0, 1, 2, 3, _h2_lightmap_type_default, TRUE },
-	{ "tex_bump_detail_keep_blend", 0, 1, 2, 3, 0, 2, 3, 2, 3, _h2_lightmap_type_default, TRUE },
-	{ "tex_bump_env_combined", 0, 2, 3, -1, 0, 2, -1, 4, 5, _h2_lightmap_type_default, FALSE },
+	/* the structure's: bump, lightmap alpha test, base, detail */
+	{ "tex_bump", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_no_alpha", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_shiny", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_shiny, FALSE },
+	{ "tex_bump_alpha_test", 0, 3, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_alpha_test_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_alpha_test_clamped_single_pass", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_detail_keep", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* blends: bump, base, detail, secondary; colours diffuse, offset,
+	specular, glancing */
+	{ "tex_bump_detail_blend", 0, 1, 2, 3, -1, 3, 0, 1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	{ "tex_bump_detail_keep_blend", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	/* environment mapped: bump, active camouflage bump, base, detail, cube */
+	{ "tex_bump_env", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_clamped", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_no_detail", 0, 2, -1, -1, 3, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_combined", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test", 0, 3, 4, -1, 5, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_dprs_env", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
+	/* change colours: bump, camouflage bump, base, detail, change colour, cube */
+	{ "tex_bump_env_four_change_color", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_two_change_color", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(5), C_PC(6), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_3_channel", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(10), C_PC(11), V_PC(12), V_PC(13), _h2_lightmap_type_default, FALSE },
+	{ "tex_env", -1, 0, 1, -1, 2, -1, 0, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 };
 
 /* ---------- private code */
@@ -144,6 +176,48 @@ H2_ALIGN static void material_scale(float const (*constants)[4], long count, int
 	}
 }
 
+/* a colour constant (C_PC, C_VC; -1 none: black, or white into rgb):
+X8R8G8B8, and as floats into rgb when it is given */
+H2_ALIGN static unsigned long material_colour(unsigned long const *colours, long colour_count,
+	float const (*constants)[4], long constant_count, int which, float *rgb)
+{
+	unsigned long packed = 0;
+	int c;
+
+	if (which >= 0 && which < 64 && which < colour_count)
+		packed = colours[which] & 0xFFFFFF;
+	else if (which >= 64 && which - 64 < constant_count)
+	{
+		for (c = 0; c < 3; c++)
+		{
+			float f = constants[which - 64][c];
+			long v = (long)((f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f) * 255.0f + 0.5f);
+
+			packed |= (unsigned long)v << (16 - 8 * c);
+		}
+	}
+	else
+		packed = rgb ? 0xFFFFFF : 0;
+	if (rgb)
+	{
+		for (c = 0; c < 3; c++)
+			rgb[c] = ((packed >> (16 - 8 * c)) & 255) / 255.0f;
+	}
+	return packed;
+}
+
+/* a value constant (V_PC: a pixel constant's alpha, V_VC: a vertex
+constant's component; -1 none: 1) */
+H2_ALIGN static float material_value(unsigned long const *colours, long colour_count,
+	float const (*constants)[4], long constant_count, int which)
+{
+	if (which >= 0 && which < 64 && which < colour_count)
+		return (colours[which] >> 24) / 255.0f;
+	if (which >= 64 && (which - 64) / 4 < constant_count)
+		return constants[(which - 64) / 4][(which - 64) % 4];
+	return 1.0f;
+}
+
 /* ---------- public code */
 
 H2_ALIGN boolean h2_material_read(
@@ -160,7 +234,7 @@ H2_ALIGN boolean h2_material_read(
 	unsigned long colour_values[MAXIMUM_CONSTANTS];
 
 	memset(material, 0, sizeof(*material));
-	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = NONE;
+	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = NONE;
 	material->bump_scale[0] = material->bump_scale[1] = 1.0f;
 	material->detail_scale[0] = material->detail_scale[1] = 1.0f;
 	material->secondary_scale[0] = material->secondary_scale[1] = 1.0f;
@@ -205,13 +279,26 @@ H2_ALIGN boolean h2_material_read(
 	material->base_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_base);
 	material->detail_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_detail);
 	material->secondary_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_secondary);
+	material->cube_tag = t->map_cube >= 0 && t->map_cube < bitmap_count ? bitmap_tags[t->map_cube] : NONE;
 	material_scale((float const (*)[4])scales, constant_count, t->scale_bump, material->bump_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_detail, material->detail_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_secondary, material->secondary_scale);
-	if (t->colour_specular >= 0 && t->colour_specular < colour_count)
-		material->specular_color = colour_values[t->colour_specular] & 0xFFFFFF;
-	if (t->colour_glancing >= 0 && t->colour_glancing < colour_count)
-		material->specular_glancing_color = colour_values[t->colour_glancing] & 0xFFFFFF;
+	material->specular_color = material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count,
+		t->specular, NULL);
+	material->specular_glancing_color = material_colour(colour_values, colour_count, (float const (*)[4])scales,
+		constant_count, t->glancing, NULL);
+	if (material->cube_tag != NONE)
+	{
+		material->has_env = TRUE;
+		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_tint,
+			material->env_tint);
+		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_glancing_tint,
+			material->env_glancing_tint);
+		material->env_brightness = material_value(colour_values, colour_count, (float const (*)[4])scales,
+			constant_count, t->env_brightness);
+		material->env_glancing_brightness = material_value(colour_values, colour_count, (float const (*)[4])scales,
+			constant_count, t->env_glancing_brightness);
+	}
 	/* (a blend whose two maps are one: a single detail) */
 	if (material->blended && (material->secondary_tag == NONE || material->secondary_tag == material->detail_tag))
 	{
@@ -279,4 +366,99 @@ H2_ALIGN void h2_material_shader_write(
 	write_float(extension + 12, secondary_aspect);
 	write_long(extension + 16, material->specular_color);
 	write_long(extension + 20, material->specular_glancing_color);
+}
+
+H2_ALIGN unsigned char *h2_material_alpha_mask(
+	unsigned char const *pixels,
+	unsigned long size,
+	unsigned long width,
+	unsigned long height,
+	unsigned short format,
+	unsigned long side)
+{
+	unsigned long bw = (width + 3) / 4, bh = (height + 3) / 4, x, y;
+	unsigned char *blocks, *out;
+
+	if (!pixels || !width || !height || !side)
+		return NULL;
+	if (format == 10 || format == 11)
+	{
+		bw = width;
+		bh = height;
+	}
+	else if (format != 15 && format != 16)
+		return NULL;
+	if ((format == 15 || format == 16) && size < bw * bh * 16)
+		return NULL;
+	if ((format == 10 || format == 11) && size < width * height * 4)
+		return NULL;
+	blocks = malloc(bw * bh);
+	out = malloc(side * side);
+	if (!blocks || !out)
+	{
+		free(blocks);
+		free(out);
+		return NULL;
+	}
+	/* (each 4x4 block's average alpha; a 32-bit map's alpha as it is) */
+	for (y = 0; y < bh; y++)
+	{
+		for (x = 0; x < bw; x++)
+		{
+			unsigned char const *b = format == 10 || format == 11 ? pixels + 4 * (y * width + x) : pixels + 16 * (y * bw + x);
+			unsigned long sum = 0;
+			int i;
+
+			if (format == 10)
+				sum = 255 * 16;
+			else if (format == 11)
+				sum = (unsigned long)b[3] * 16;
+			else if (format == 15)
+			{
+				for (i = 0; i < 16; i++)
+					sum += ((b[i / 2] >> (4 * (i & 1))) & 15) * 17;
+			}
+			else
+			{
+				unsigned long a0 = b[0], a1 = b[1], palette[8];
+				unsigned long long bits = 0;
+
+				for (i = 0; i < 6; i++)
+					bits |= (unsigned long long)b[2 + i] << (8 * i);
+				palette[0] = a0;
+				palette[1] = a1;
+				for (i = 0; i < 6; i++)
+					palette[2 + i] = a0 > a1 ? ((6 - i) * a0 + (1 + i) * a1) / 7 : i < 4 ? ((4 - i) * a0 + (1 + i) * a1) / 5 :
+						i == 4 ? 0 : 255;
+				for (i = 0; i < 16; i++)
+					sum += palette[(bits >> (3 * i)) & 7];
+			}
+			blocks[y * bw + x] = (unsigned char)(sum / 16);
+		}
+	}
+	/* (the blocks under each texel of the mask, averaged) */
+	for (y = 0; y < side; y++)
+	{
+		for (x = 0; x < side; x++)
+		{
+			unsigned long x0 = x * bw / side, x1 = (x + 1) * bw / side, y0 = y * bh / side, y1 = (y + 1) * bh / side;
+			unsigned long sum = 0, n = 0, sx, sy;
+
+			if (x1 <= x0)
+				x1 = x0 + 1;
+			if (y1 <= y0)
+				y1 = y0 + 1;
+			for (sy = y0; sy < y1 && sy < bh; sy++)
+			{
+				for (sx = x0; sx < x1 && sx < bw; sx++)
+				{
+					sum += blocks[sy * bw + sx];
+					n++;
+				}
+			}
+			out[y * side + x] = (unsigned char)(n ? sum / n : 0);
+		}
+	}
+	free(blocks);
+	return out;
 }

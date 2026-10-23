@@ -109,6 +109,12 @@ struct h2_material
 	boolean blended;
 	unsigned long specular_color, specular_glancing_color;
 	unsigned char lightmap_type;
+	/* (environment mapped templates) the cube, its tints and brightnesses,
+	looking along the surface (glancing) and into it */
+	long cube_tag;
+	boolean has_env;
+	float env_tint[3], env_glancing_tint[3];
+	float env_brightness, env_glancing_brightness;
 };
 
 /* ---------- prototypes/H2_MATERIALS.C */
@@ -131,6 +137,17 @@ void h2_material_shader_write(
 	unsigned char *shader,
 	struct h2_material const *material,
 	boolean bumped);
+
+/* a map's alpha (DXT3, DXT5, 32-bit: Halo 2's specular masks) as a
+side x side mask, a byte a texel, row by row (the caller frees); NULL for a
+format without alpha */
+unsigned char *h2_material_alpha_mask(
+	unsigned char const *pixels,
+	unsigned long size,
+	unsigned long width,
+	unsigned long height,
+	unsigned short format,
+	unsigned long side);
 
 /* ---------- prototypes/H2_MATERIALS_RENDER.C */
 

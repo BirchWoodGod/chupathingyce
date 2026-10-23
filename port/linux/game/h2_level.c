@@ -174,6 +174,7 @@ struct shader
 	its blended details, specular, the extension written */
 	struct h2_material material;
 	boolean in_bsp;     /* (the level's structure draws with it: its bump map made) */
+	long specular_multipurpose; /* (a model's) its base map's alpha as a multipurpose map's red (the reflection's mask), or NONE */
 	char path[256];
 };
 
@@ -1470,6 +1471,18 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 		s->detail_bitmap[1] = NONE;
 		m->blended = FALSE;
 	}
+	/* (an environment map's tints: Halo 2's, looking into the surface (this
+	engine's perpendicular) and along it (parallel), times their brightnesses) */
+	if (m->has_env && s->cube_bitmap != NONE)
+	{
+		int c;
+
+		for (c = 0; c < 3; c++)
+		{
+			s->cube_tint[0][c] = m->env_glancing_tint[c] * m->env_glancing_brightness;
+			s->cube_tint[1][c] = m->env_tint[c] * m->env_brightness;
+		}
+	}
 	/* (the bump map: made once the level's structure is gathered, for the
 	shaders it draws with - shader_bumps_make) */
 	s->bump_bitmap = NONE;
@@ -1525,6 +1538,62 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 	platform_log("h2 level: bump maps: %ld shaders, %lu KB", made, build->bump_bytes / 1024);
 }
 
+/* the models' shaders' maps a model shader (shader_model) needs beyond
+the base map: an environment mapped Halo 2 material's reflection mask, its
+base map's alpha (a multipurpose map's red, A4R4G4B4, 128 a side, 32 KB) -
+not for one with a glow's multipurpose map */
+H2_ALIGN static void shader_model_maps_make(struct build *build)
+{
+	long i, p, made = 0;
+
+	if (getenv("HALO_H2_MATERIALS_OLD"))
+		return;
+	for (i = 0; i < build->model_count; i++)
+	{
+		for (p = 0; p < build->models[i].part_count; p++)
+		{
+			struct shader *s = &build->shaders[build->models[i].parts[p].shader];
+			unsigned short w, h, format;
+			unsigned long size, side = 128, k;
+			unsigned char *pixels, *mask, *linear, *out;
+			char path[256];
+
+			if (s->group != 'senv' || !s->material.known || !s->material.has_env || s->cube_bitmap == NONE ||
+				s->multipurpose_bitmap != NONE || s->specular_multipurpose != NONE || s->material.base_tag == NONE)
+			{
+				continue;
+			}
+			pixels = image_pixels(build, s->material.base_tag, &w, &h, &format, &size);
+			mask = h2_material_alpha_mask(pixels, size, w, h, format, side);
+			free(pixels);
+			if (!mask)
+				continue;
+			linear = malloc(side * side * 2);
+			out = malloc(side * side * 2);
+			if (!linear || !out)
+			{
+				free(mask);
+				free(linear);
+				free(out);
+				continue;
+			}
+			for (k = 0; k < side * side; k++)
+			{
+				linear[2 * k] = 0;
+				linear[2 * k + 1] = (unsigned char)(mask[k] >> 4);  /* A4R4G4B4: red the mask */
+			}
+			swizzle_into(out, linear, side, side, 2);
+			free(linear);
+			free(mask);
+			snprintf(path, sizeof(path), "h2\\bitmaps\\%s specular", tag_short_name(h2_cache_tag_name(build->cache, s->h2_tag)));
+			s->specular_multipurpose = bitmap_made(build, path, (unsigned short)side, (unsigned short)side, 9, 0, 0, out,
+				side * side * 2);
+			made += s->specular_multipurpose != NONE;
+		}
+	}
+	platform_log("h2 level: model reflection masks: %ld", made);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -1551,6 +1620,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
 	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
 	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
+	s->specular_multipurpose = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 	/* (shad: the runtime properties at 0x0C, 0x50 each, their diffuse map
@@ -6024,6 +6094,7 @@ H2_ALIGN boolean h2_level_build(
 		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
 	h2_weapons_gather(build);
+	shader_model_maps_make(build);
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
 	before the kit and the file are made - the build's peak) */
@@ -7391,6 +7462,39 @@ H2_ALIGN boolean h2_level_build(
 			writef(o + 0xA0, 1.0f);
 			writef(o + 0xD8, 1.0f);
 			writef(o + 0xEC, 1.0f);
+			/* (Halo 2's material: its detail map; an environment mapped one's
+			cube, tints and brightnesses, its base map's alpha the mask -
+			h2_materials.h) */
+			if (sh->material.known && !getenv("HALO_H2_MATERIALS_OLD"))
+			{
+				struct h2_material const *m = &sh->material;
+
+				if (sh->detail_bitmap[0] != NONE && !m->blended)
+				{
+					region_reference(&tags, root + 0xDC, 'bitm', tag_id(bitmap_first + sh->detail_bitmap[0]));
+					o = region_at(&tags, root);
+					write16(o + 0xD4, 0);   /* biased multiply */
+					write16(o + 0xD6, 0);   /* everywhere */
+					writef(o + 0xD8, m->detail_scale[0]);
+					writef(o + 0xEC, m->detail_scale[0] > 0.0f ? m->detail_scale[1] / m->detail_scale[0] : 1.0f);
+				}
+				if (m->has_env && sh->cube_bitmap != NONE && (sh->specular_multipurpose != NONE || sh->multipurpose_bitmap != NONE))
+				{
+					int c;
+
+					region_reference(&tags, root + 0x164, 'bitm', tag_id(bitmap_first + sh->cube_bitmap));
+					if (sh->multipurpose_bitmap == NONE)
+						region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->specular_multipurpose));
+					o = region_at(&tags, root);
+					writef(o + 0x144, m->env_brightness);
+					writef(o + 0x154, m->env_glancing_brightness);
+					for (c = 0; c < 3; c++)
+					{
+						writef(o + 0x148 + 4 * c, m->env_tint[c]);
+						writef(o + 0x158 + 4 * c, m->env_glancing_tint[c]);
+					}
+				}
+			}
 		}
 		if ((build->model_count || h2_bipeds_buffer_count(bipeds)) && !tags.b.failed)
 		{
