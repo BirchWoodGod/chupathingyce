@@ -5424,9 +5424,69 @@ static struct
 	boolean struck;     /* (the rider thrown out already) */
 } unit_boarders[MAXIMUM_OBJECTS_PER_MAP];
 
-/* port: the rider of a seat thrown out by a boarder: out of the seat, pushed
-away from the vehicle's side, playing its seat's ejection (Halo 2's, in the
-seat's user0: h2_animation.c) */
+/* port: (Halo 2's boarding) a boarder now riding the seat it boarded faces
+the way the vehicle does: a Ghost turns to where its driver looks, and the
+boarder's look was wherever it had been before it jumped on - the Ghost spun
+round under it. A local player's view is turned (the machine whose player it
+is: the host's own, a client's as the host's seats reach it,
+network_objects_set_seat) */
+void player_control_set_facing(short local_player_index, real_vector3d const *facing_direction);
+
+void unit_boarding_face_vehicle(
+	long unit_index,
+	long vehicle_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct object_datum *vehicle = object_get(vehicle_index);
+	real_vector3d forward = vehicle->object.forward;
+
+	unit->unit.aiming_vector = forward;
+	unit->unit.looking_vector = forward;
+	if (unit->unit.player_index != NONE)
+	{
+		struct player_datum *player = player_try_and_get(unit->unit.player_index);
+
+		if (player && player->local_player_index != NONE)
+			player_control_set_facing(player->local_player_index, &forward);
+	}
+}
+
+/* port: the riders being thrown out (Halo 2's ejection played in the seat,
+then out of it: unit_boarding_victims_update) */
+enum { UNIT_BOARDING_MAXIMUM_VICTIMS = 16 };
+static struct
+{
+	long unit_index;
+	long vehicle_index;
+	long out_tick;
+} unit_boarding_victims[UNIT_BOARDING_MAXIMUM_VICTIMS];
+
+/* port: a thrown-out rider out of its seat, pushed a little away from the
+vehicle's side and up, with the vehicle's speed: it lands on its feet beside
+the vehicle (no push on the vehicle: the rider leaves it, as any exit does) */
+static void unit_boarding_victim_out(
+	long occupant_index,
+	long vehicle_index)
+{
+	struct unit_datum *occupant;
+	struct object_datum *vehicle = object_get(vehicle_index);
+	real_vector3d away;
+
+	unit_exit_seat_end(occupant_index);
+	occupant = unit_get(occupant_index);
+	vector_from_points3d(&vehicle->object.position, &occupant->object.position, &away);
+	away.k = 0.f;
+	if (normalize3d(&away) == 0.f)
+		away = vehicle->object.forward;
+	occupant->object.translational_velocity.i = vehicle->object.translational_velocity.i + away.i * 0.04f;
+	occupant->object.translational_velocity.j = vehicle->object.translational_velocity.j + away.j * 0.04f;
+	occupant->object.translational_velocity.k = vehicle->object.translational_velocity.k + 0.02f;
+	platform_log_boarding("boarding: unit %08lx out of %08lx", (unsigned long)occupant_index, (unsigned long)vehicle_index);
+}
+
+/* port: the rider of a seat thrown out by a boarder: Halo 2's ejection of its
+seat (in the seat's user0: h2_animation.c) played where it sits, then out
+(unit_boarding_victims_update); without one, out at once */
 static void unit_boarding_eject(
 	long occupant_index,
 	long vehicle_index,
@@ -5435,8 +5495,8 @@ static void unit_boarding_eject(
 	struct unit_datum *occupant = unit_get(occupant_index);
 	long graph_index = unit_definition_get(occupant->definition_index)->object.animation_graph.index;
 	char ejection[TAG_STRING_LENGTH + 1];
-	struct object_datum *vehicle = object_get(vehicle_index);
-	real_vector3d away;
+	short frames = 0;
+	long k;
 
 	ejection[0] = 0;
 	if (graph_index != NONE)
@@ -5455,27 +5515,58 @@ static void unit_boarding_eject(
 					short animation_index = animation_graph_animation_index_get(&seat->animations)[_unit_seat_animation_user0].animation_index;
 
 					if (VALID_INDEX(animation_index, graph->animations.count))
-						csstrncpy(ejection, TAG_BLOCK_GET_ELEMENT(&graph->animations, animation_index, struct animation)->name, TAG_STRING_LENGTH);
+					{
+						struct animation *animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, animation_index, struct animation);
+
+						csstrncpy(ejection, animation->name, TAG_STRING_LENGTH);
+						frames = animation->frame_count;
+					}
 					ejection[TAG_STRING_LENGTH] = 0;
 				}
 				break;
 			}
 		}
 	}
-	unit_exit_seat_end(occupant_index);
-	occupant = unit_get(occupant_index);
-	/* (away from the vehicle's middle, a little up, with its speed) */
-	vector_from_points3d(&vehicle->object.position, &occupant->object.position, &away);
-	away.k = 0.f;
-	if (normalize3d(&away) == 0.f)
-		away = vehicle->object.forward;
-	occupant->object.translational_velocity.i = vehicle->object.translational_velocity.i + away.i * 0.08f;
-	occupant->object.translational_velocity.j = vehicle->object.translational_velocity.j + away.j * 0.08f;
-	occupant->object.translational_velocity.k = vehicle->object.translational_velocity.k + 0.03f;
-	if (ejection[0])
-		unit_start_user_animation(occupant_index, graph_index, ejection, FALSE);
+	for (k = 0; k < UNIT_BOARDING_MAXIMUM_VICTIMS && unit_boarding_victims[k].unit_index != NONE &&
+		unit_boarding_victims[k].unit_index != occupant_index && unit_boarding_victims[k].unit_index != 0; k++)
+		;
+	if (ejection[0] && k < UNIT_BOARDING_MAXIMUM_VICTIMS && unit_start_user_animation(occupant_index, graph_index, ejection, FALSE))
+	{
+		unit_boarding_victims[k].unit_index = occupant_index;
+		unit_boarding_victims[k].vehicle_index = vehicle_index;
+		unit_boarding_victims[k].out_tick = game_time_get() + frames;
+	}
+	else
+		unit_boarding_victim_out(occupant_index, vehicle_index);
 	platform_log_boarding("boarding: unit %08lx thrown out of '%s' of %08lx%s%s", (unsigned long)occupant_index, seat_label,
 		(unsigned long)vehicle_index, ejection[0] ? ", playing " : "", ejection);
+}
+
+/* port: the riders whose ejection has played: out of their seats */
+static void unit_boarding_victims_update(
+	void)
+{
+	long k, now = game_time_get();
+
+	for (k = 0; k < UNIT_BOARDING_MAXIMUM_VICTIMS; k++)
+	{
+		long unit_index = unit_boarding_victims[k].unit_index;
+		struct unit_datum *unit;
+
+		if (unit_index == NONE || unit_index == 0)
+			continue;
+		unit = (struct unit_datum *)object_try_and_get_and_verify_type(unit_index, _object_mask_unit);
+		if (!unit || unit->object.parent_object_index != unit_boarding_victims[k].vehicle_index || unit->unit.parent_seat_index == NONE)
+		{
+			unit_boarding_victims[k].unit_index = NONE;
+			continue;
+		}
+		if (now >= unit_boarding_victims[k].out_tick)
+		{
+			unit_boarding_victims[k].unit_index = NONE;
+			unit_boarding_victim_out(unit_index, unit_boarding_victims[k].vehicle_index);
+		}
+	}
 }
 
 /* port: (Halo 2's boarding, the host's) each boarder in a boarding seat,
@@ -5493,6 +5584,7 @@ void units_boarding_update(
 
 	if (network_game_distributed_client())
 		return;
+	unit_boarding_victims_update();
 	object_iterator_new(&iterator, _object_mask_biped, 0);
 	while ((unit = (struct unit_datum *)object_iterator_next(&iterator)) != NULL)
 	{
@@ -5566,15 +5658,36 @@ void units_boarding_update(
 					(unsigned long)vehicle_index);
 				continue;
 			}
-			if (occupant_index != NONE)
+			/* (no key frame struck: the rider thrown out now) */
+			if (occupant_index != NONE && !unit_boarders[absolute].struck)
+			{
+				unit_boarders[absolute].struck = TRUE;
 				unit_boarding_eject(occupant_index, vehicle_index, seat_label);
+				occupant_index = unit_seat_occupant(vehicle_index, target);
+			}
+			/* (a rider still playing its ejection: the boarder waits for the
+			seat, a little) */
+			if (occupant_index != NONE && now - unit_boarders[absolute].since < UNIT_BOARDING_MAXIMUM_TICKS + 30)
+			{
+				long k;
+				boolean ejecting = FALSE;
+
+				for (k = 0; k < UNIT_BOARDING_MAXIMUM_VICTIMS; k++)
+					ejecting |= unit_boarding_victims[k].unit_index == occupant_index;
+				if (ejecting)
+				{
+					unit_boarders[absolute].unit_index = unit_index;
+					continue;
+				}
+			}
+			if (occupant_index != NONE)
+				unit_boarding_victim_out(occupant_index, vehicle_index);
 			unit_exit_seat_end(unit_index);
 			if (unit_enter_seat_ignoring_enemies(unit_index, vehicle_index, target))
 			{
-				/* (already in the seat, the board's end: the seat's idle, not
-				its enter from outside the vehicle) */
-				if (unit_get(unit_index)->unit.animation.state == _unit_state_entering_seat)
-					unit_get(unit_index)->unit.animation.state = NONE;
+				unit_boarding_face_vehicle(unit_index, vehicle_index);
+				/* (the seat's enter played from there: Halo 2's board ends
+				with the boarder standing at the seat's door) */
 				platform_log_boarding("boarding: unit %08lx boards '%s' of %08lx", (unsigned long)unit_index, seat_label, (unsigned long)vehicle_index);
 			}
 		}

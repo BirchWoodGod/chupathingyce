@@ -837,6 +837,7 @@ long unit_seat_occupant(long vehicle_index, short seat_index);
 boolean unit_enter_seat_ignoring_enemies(long unit_index, long target_unit_index, short seat_index);
 boolean unit_boarding_allowed(long unit_index, long occupant_index);
 void units_boarding_update(void);
+void unit_boarding_face_vehicle(long unit_index, long vehicle_index);
 
 short unit_find_nearby_seat(
 	long unit_index,

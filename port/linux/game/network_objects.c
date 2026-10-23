@@ -3039,10 +3039,25 @@ void network_objects_set_seat(
 			}
 		}
 	}
-	if (unit->object.parent_object_index != NONE && unit->unit.parent_seat_index != NONE)
-		unit_exit_seat_end(unit_index);
-	if (vehicle_index == NONE || unit->object.parent_object_index != NONE)
+	/* (a boarder moved from its boarding seat into the seat it boarded: it
+	faces the way the vehicle does, as on the host - units.c) */
+	{
+		boolean boarded = vehicle_index != NONE && unit->object.parent_object_index == vehicle_index &&
+			unit->unit.parent_seat_index != NONE &&
+			unit_seat_boarding_target(vehicle_index, unit->unit.parent_seat_index) == seat_index;
+
+		if (unit->object.parent_object_index != NONE && unit->unit.parent_seat_index != NONE)
+			unit_exit_seat_end(unit_index);
+		if (vehicle_index == NONE || unit->object.parent_object_index != NONE)
+			return;
+		/* (whoever this machine still has in the seat: out) */
+		unit_can_enter_seat(unit_index, vehicle_index, seat_index, &occupant_index);
+		if (occupant_index != NONE && occupant_index != unit_index)
+			unit_exit_seat_end(occupant_index);
+		if (unit_enter_seat_ignoring_enemies(unit_index, vehicle_index, seat_index) && boarded)
+			unit_boarding_face_vehicle(unit_index, vehicle_index);
 		return;
+	}
 	/* (whoever this machine still has in the seat: out) */
 	unit_can_enter_seat(unit_index, vehicle_index, seat_index, &occupant_index);
 	if (occupant_index != NONE && occupant_index != unit_index)

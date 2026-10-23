@@ -5179,6 +5179,19 @@ static void main_test_commands_update(
 						platform_log("board: player %ld: no %s seat %d", player_absolute_index, name, seat);
 						continue;
 					}
+					/* (a little outside the entrance: not into the vehicle) */
+					{
+						struct object_datum *vehicle = object_get(best);
+						real dx = entrance.x - vehicle->object.position.x, dy = entrance.y - vehicle->object.position.y;
+						real length = (real)sqrt(dx * dx + dy * dy);
+
+						if (length > 0.01f)
+						{
+							entrance.x += dx / length * 0.25f;
+							entrance.y += dy / length * 0.25f;
+						}
+						entrance.z += 0.05f;
+					}
 					object_set_position(player->unit_index, &entrance, NULL, NULL);
 					state = unit_find_nearby_seat(player->unit_index, best, &found);
 					platform_log("board: player %ld at seat %d's entrance of %lx: state %d seat %d (boards %d)%s", player_absolute_index, seat,
