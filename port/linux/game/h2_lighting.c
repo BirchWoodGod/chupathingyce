@@ -323,3 +323,83 @@ void h2_lighting_atlas_dither_565(unsigned char *rgb, long size)
 	}
 	free(error);
 }
+
+/* ---------- objects' light (object_lights.c build_distant_lights) */
+
+boolean h2_lighting_object_terms(
+	float const light[3],
+	float accuracy,
+	float const diffuse[3],
+	float ambient[3],
+	float direct[3],
+	float bounce[3],
+	float shadow[3])
+{
+	static float terms[8] = { -1.0f };
+	float brightness, half[3], a = accuracy < 0.0f ? 0.0f : accuracy > 1.0f ? 1.0f : accuracy;
+	int k;
+
+	if (!h2_lighting_overbright())
+		return FALSE;
+	if (terms[0] < 0.0f)
+	{
+		/* (HALO_H2_OBJECT_LIGHT="ambient direct bounce sky_r sky_g sky_b":
+		the light under the object - Halo 2's 2 L - a part of it everywhere
+		(ambient) and its directed part from its incident direction (the
+		sun's, in sun), the ground's colour bounced up, and the level's sky
+		light, the same in sun and shade - Halo 2's lighting environments,
+		Zanzibar's two: incoming intensity 0.29-0.30, a little blue. Tuned
+		to the owner's MCC frames: a Warthog in shade keeps about 0.55 of its
+		sunlit brightness (owner/20261023063742 vs owner2/20261023065220),
+		where the ground keeps 0.15) */
+		char const *setting = getenv("HALO_H2_OBJECT_LIGHT");
+
+		terms[0] = 0.2f, terms[1] = 0.5f, terms[2] = 0.3f;
+		terms[3] = 0.23f, terms[4] = 0.24f, terms[5] = 0.26f;
+		if (setting)
+			sscanf(setting, "%f%*[ ,]%f%*[ ,]%f%*[ ,]%f%*[ ,]%f%*[ ,]%f", &terms[0], &terms[1], &terms[2], &terms[3], &terms[4], &terms[5]);
+	}
+	/* (a test: HALO_H2_OBJECT_LIGHT_FORCE="r g b accuracy" every object's
+	light as if it stood there - a shade's on the beach's Warthog) */
+	{
+		static float force[4] = { -2.0f };
+		static float forced[3];
+
+		if (force[0] == -2.0f)
+		{
+			force[0] = -1.0f;
+			if (getenv("HALO_H2_OBJECT_LIGHT_FORCE"))
+				sscanf(getenv("HALO_H2_OBJECT_LIGHT_FORCE"), "%f%*[ ,]%f%*[ ,]%f%*[ ,]%f", &force[0], &force[1], &force[2], &force[3]);
+		}
+		if (force[0] >= 0.0f)
+		{
+			memcpy(forced, force, sizeof(forced));
+			light = forced;
+			a = force[3];
+		}
+	}
+	brightness = (light[0] + light[1] + light[2]) / 3.0f;
+	for (k = 0; k < 3; k++)
+	{
+		ambient[k] = light[k] * terms[0] + terms[3 + k];
+		direct[k] = light[k] * terms[1] * a;
+		bounce[k] = diffuse[k] * brightness * terms[2];
+		/* (the shadow under it as the classic light's: from the texel's own
+		half, not the doubled light - else black) */
+		half[k] = light[k] * 0.5f;
+		shadow[k] = 1.0f - half[k] * 1.3f + (1.0f - a) * 0.5f;
+		if (shadow[k] < 0.03f)
+			shadow[k] = 0.03f;
+		if (shadow[k] > 1.0f)
+			shadow[k] = 1.0f;
+	}
+	if (getenv("HALO_H2_OBJECT_LIGHT_LOG"))
+	{
+		static int count;
+
+		if ((count++ & 15) == 0)
+			platform_log("h2 lighting: object light %.2f %.2f %.2f accuracy %.2f: ambient %.2f direct %.2f bounce %.2f",
+				light[0], light[1], light[2], a, ambient[1], direct[1], bounce[1]);
+	}
+	return TRUE;
+}

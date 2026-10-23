@@ -2917,6 +2917,22 @@ static void build_distant_lights(
 		object_light_ambient_base, 1.0f);
 	lighting->shadow_color.blue = PIN(1.0f - lighting->distant_lights[0].color.blue * 1.3f + ambient,
 		object_light_ambient_base, 1.0f);
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's object: Halo 2's light under it shared out
+	as ambient, sun and bounce (h2_lighting.h) */
+	{
+		real_rgb_color terms[4];
+
+		if (h2_lighting_object_terms(lightmap_color->n, radiosity_accuracy, diffuse_color->n,
+			terms[0].n, terms[1].n, terms[2].n, terms[3].n))
+		{
+			lighting->ambient_color = terms[0];
+			lighting->distant_lights[0].color = terms[1];
+			lighting->distant_lights[1].color = terms[2];
+			lighting->shadow_color = terms[3];
+		}
+	}
+#endif
 	if (TEST_FLAG(flags, _distant_lighting_brighten_bit))
 	{
 		brighten_real_rgb_color(&lighting->ambient_color, 0.2f);

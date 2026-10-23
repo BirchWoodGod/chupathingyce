@@ -78,6 +78,9 @@ symbols in this file:
 #include "structure_bsp_definitions.h"
 #include "structure_vector_tests.h"
 #include "structures.h"
+#ifdef HALO_LINUX
+#include "h2_lighting.h"
+#endif
 
 /* ---------- constants */
 
@@ -632,6 +635,16 @@ boolean structure_render_surface_from_point_and_leaf(
 			}
 		}
 	}
+#ifdef HALO_LINUX
+	/* (port) a converted Halo 2 level's leaves have no surface references:
+	its render surface under the point found in its lightmap materials
+	(h2_object_lighting.c; the h2 tier's alone) */
+	if (!found && leaf->surface_reference_count == 0 &&
+		h2_lighting_surface_at_point(point, lightmap_index, material_index, surface_index, s, t))
+	{
+		found = TRUE;
+	}
+#endif
 
 	return found;
 }
