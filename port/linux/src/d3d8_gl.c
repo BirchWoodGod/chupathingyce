@@ -162,9 +162,21 @@ static void screen_mode_choose(long *width, float scale[2])
 #else
 	long display_width, display_height;
 
+	const char *test_mode = getenv("HALO_TEST_SCREEN_MODE");
+
 	*width = 640;
 	scale[0] = scale[1] = 1.0f;
-	if (platform_screen_mode(&display_width, &display_height) && display_width > 0 && display_height > 0)
+	/* (debug) HALO_TEST_SCREEN_MODE=WxH: drawn as on a display that size,
+	whatever the window (headless screenshots at 1280x720 and up) */
+	if (test_mode && sscanf(test_mode, "%ldx%ld", &display_width, &display_height) == 2 && display_width > 0 && display_height > 0)
+	{
+		long wanted = (SCREEN_HEIGHT * display_width + display_height / 2) / display_height;
+
+		*width = wanted < 640 ? 640 : wanted > SCREEN_MAXIMUM_WIDTH ? SCREEN_MAXIMUM_WIDTH : wanted & ~1L;
+		scale[0] = (float)display_width / (float)*width;
+		scale[1] = (float)display_height / (float)SCREEN_HEIGHT;
+	}
+	else if (platform_screen_mode(&display_width, &display_height) && display_width > 0 && display_height > 0)
 	{
 		long wanted = (SCREEN_HEIGHT * display_width + display_height / 2) / display_height;
 
