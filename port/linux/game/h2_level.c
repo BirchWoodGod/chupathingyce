@@ -4318,7 +4318,8 @@ static unsigned long heap_in_use(void)
 }
 #endif
 static unsigned long heap_base, heap_peak;
-#define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; } while (0)
+#define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; \
+	if (getenv("HALO_H2_DEBUG")) fprintf(stderr, "h2 level: heap at line %d: %lu KB\n", __LINE__, (in_use_ - heap_base) / 1024); } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
 {
@@ -4407,6 +4408,11 @@ H2_ALIGN boolean h2_level_build(
 			build->multiplayer = netgame > 0;
 	}
 	objects_gather(build);
+	HEAP_SAMPLE();
+	/* (what was gathered is copied out: the map's inflated chunks dropped
+	before the kit and the file are made - the build's peak) */
+	if (!getenv("HALO_H2_NO_TRIM"))
+		h2_cache_trim(build->cache);
 	HEAP_SAMPLE();
 
 	/* the player's things */
