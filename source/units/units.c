@@ -5421,6 +5421,7 @@ static struct
 {
 	long unit_index;
 	long since;
+	boolean struck;     /* (the rider thrown out already) */
 } unit_boarders[MAXIMUM_OBJECTS_PER_MAP];
 
 /* port: the rider of a seat thrown out by a boarder: out of the seat, pushed
@@ -5510,6 +5511,7 @@ void units_boarding_update(
 		{
 			unit_boarders[absolute].unit_index = unit_index;
 			unit_boarders[absolute].since = now;
+			unit_boarders[absolute].struck = FALSE;
 		}
 		if (unit->unit.animation.state != _unit_state_entering_seat)
 		{
@@ -5523,9 +5525,27 @@ void units_boarding_update(
 					animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->object.animation.state.index, struct animation);
 			}
 
-			struck = !animation ||
-				(animation->private_key_frame_index > 0 ? unit->object.animation.state.frame_index >= animation->private_key_frame_index :
-					unit->object.animation.state.frame_index + 1 >= animation->frame_count);
+			/* (the rider thrown out at the board's key frame, the boarder
+			in the seat at its end) */
+			if (animation && !unit_boarders[absolute].struck && animation->private_key_frame_index > 0 &&
+				unit->object.animation.state.frame_index >= animation->private_key_frame_index)
+			{
+				long occupant_index = unit_seat_occupant(vehicle_index, target);
+
+				unit_boarders[absolute].struck = TRUE;
+				if (occupant_index != NONE &&
+					game_team_is_enemy(unit->object.owner_team_index, object_get(occupant_index)->object.owner_team_index))
+				{
+					struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&unit_definition_get(object_get(vehicle_index)->definition_index)->unit.seats,
+						target, struct unit_seat);
+					char seat_label[TAG_STRING_LENGTH + 1];
+
+					csstrncpy(seat_label, seat->label, TAG_STRING_LENGTH);
+					seat_label[TAG_STRING_LENGTH] = 0;
+					unit_boarding_eject(occupant_index, vehicle_index, seat_label);
+				}
+			}
+			struck = !animation || unit->object.animation.state.frame_index + 1 >= animation->frame_count;
 		}
 		if (!struck && now - unit_boarders[absolute].since < UNIT_BOARDING_MAXIMUM_TICKS)
 			continue;
@@ -5550,7 +5570,13 @@ void units_boarding_update(
 				unit_boarding_eject(occupant_index, vehicle_index, seat_label);
 			unit_exit_seat_end(unit_index);
 			if (unit_enter_seat_ignoring_enemies(unit_index, vehicle_index, target))
+			{
+				/* (already in the seat, the board's end: the seat's idle, not
+				its enter from outside the vehicle) */
+				if (unit_get(unit_index)->unit.animation.state == _unit_state_entering_seat)
+					unit_get(unit_index)->unit.animation.state = NONE;
 				platform_log_boarding("boarding: unit %08lx boards '%s' of %08lx", (unsigned long)unit_index, seat_label, (unsigned long)vehicle_index);
+			}
 		}
 	}
 }

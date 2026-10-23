@@ -321,6 +321,37 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			k->pieces[p].offset))
 			piece_count++;
 	}
+	/* (boarding, h2_caps_boarding: each boarding marker - "warthog b d
+	enter"... - again as "<name> board", its turn Halo 2's own: the
+	boarding seats' markers, h2v_seats_write. h2w_model_write conjugates a
+	marker's turn as it does a node's; a boarder at the conjugate stood in
+	the floor of the Warthog's cab, its legs under the chassis, at Halo 2's
+	on the side step leaning in over the driver - the screenshots,
+	HALO_H2_BOARD_MARKER=as-is for the other. The other markers keep the
+	conjugate: a seat's are unturned, and the weapons' were never seen to
+	need it - worth a look) */
+	if (h2_caps_boarding())
+	{
+		long i, count = v->model.marker_count;
+		boolean as_is = getenv("HALO_H2_BOARD_MARKER") && !strcmp(getenv("HALO_H2_BOARD_MARKER"), "as-is");
+
+		for (i = 0; i < count && v->model.marker_count < H2W_MAXIMUM_MARKERS; i++)
+		{
+			struct h2w_marker *mk = &v->model.markers[i];
+			size_t length = strlen(mk->name);
+
+			if (length > 12 && !strcmp(mk->name + length - 6, " enter") && (strstr(mk->name, " b ") != NULL))
+			{
+				struct h2w_marker *copy = &v->model.markers[v->model.marker_count++];
+				int c;
+
+				*copy = *mk;
+				snprintf(copy->name, sizeof(copy->name), "%.24s board", mk->name);
+				for (c = 0; c < 3 && !as_is; c++)
+					copy->rotation[c] = -copy->rotation[c];
+			}
+		}
+	}
 	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count) || !h2w_model_finish(build, &v->model))
 	{
 		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
@@ -614,10 +645,10 @@ static struct
 	char const *marker;
 } const h2v_boarding_seats[] =
 {
-	{ "warthog", "W-driver", "warthog_b_d", "warthog b d enter" },
-	{ "warthog", "W-passenger", "warthog_b_p", "warthog b p enter" },
-	{ "warthog", "W-gunner", "warthog_b_g", "warthog b g enter" },
-	{ "ghost", "G-driver", "ghost_b_b", "ghost b b enter" },
+	{ "warthog", "W-driver", "warthog_b_d", "warthog b d enter board" },
+	{ "warthog", "W-passenger", "warthog_b_p", "warthog b p enter board" },
+	{ "warthog", "W-gunner", "warthog_b_g", "warthog b g enter board" },
+	{ "ghost", "G-driver", "ghost_b_b", "ghost b b enter board" },
 };
 
 H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v)
