@@ -24,7 +24,7 @@ enum
 {
 	H2_LEVEL_WHY_SIZE = 192,
 	/* the builder's version: a file made by another is made again */
-	H2_LEVEL_BUILDER_VERSION = 41,
+	H2_LEVEL_BUILDER_VERSION = 41 + 1000,   /* (+1000: Halo 2's player models in it - h2engine/player-models) */
 };
 
 #define H2_LEVEL_FOLDER "t:\\h2"

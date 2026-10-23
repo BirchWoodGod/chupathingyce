@@ -4472,7 +4472,10 @@ bringto) as the Vita's Play page does (main_request_host_command),
 "@sound tag [n]" plays that sound tag (the nth so named) as
 sound_impulse_start does with no object, and "@weapon P name" takes
 player P's weapons and gives it one of the first weapon tag with name in
-its name. In a desktop test build "@mouse dx dy" and "@key name" push a
+its name ("@front P Q distance [side]" stands player Q's unit in front of
+player P's, facing it, and "@orbit P distance yaw pitch" puts the debug
+camera on player P's unit: the player models' tests). In a desktop test
+build "@mouse dx dy" and "@key name" push a
 motion of the mouse or a key's press into SDL's queue, as the real ones
 arrive (sdl_platform.c; "@aim angles" logs the facing). Each runs once,
 at the first frame whose game time has reached its tick. */
@@ -4872,6 +4875,81 @@ static void main_test_commands_update(
 					{
 						object_set_position(player->unit_index, &position, NULL, NULL);
 					}
+				}
+			}
+		}
+		/* "@orbit P distance yaw pitch": the debug camera on player P's
+		unit (a bot's: the local player's own is not drawn while its view
+		is first person), distance away at yaw degrees from the way it faces
+		(0 in front of it) and pitch degrees up, aimed at its middle - the
+		player models' tests (port/linux/game/h2_biped.c) */
+		else if (!strncmp(commands[index].command, "@orbit ", 7))
+		{
+			long player_absolute_index = NONE;
+			float distance, yaw, pitch;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			if (sscanf(commands[index].command + 7, "%ld %f %f %f", &player_absolute_index, &distance, &yaw, &pitch) == 4)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+						player->unit_index != NONE)
+					{
+						struct object_datum *object = object_get(player->unit_index);
+						real_point3d center = object->object.bounding_sphere_center;
+						real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+						real up = DEGREES_TO_RADIANS(pitch);
+						char text[160];
+
+						snprintf(text, sizeof(text), "%f %f %f %f %f",
+							center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+							center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+						platform_log("orbit: player %ld (%s) at %.2f %.2f %.2f (centre %.2f %.2f %.2f) facing %.0f: camera %s",
+							player_absolute_index, player->local_player_index != NONE ? "local" : "not local",
+							object->object.position.x, object->object.position.y, object->object.position.z, center.x, center.y,
+							center.z, RADIANS_TO_DEGREES(facing) - yaw, text);
+						main_test_camera(text);
+					}
+				}
+			}
+		}
+		/* "@front P Q distance [side]": player Q's unit stands distance in
+		front of player P's (side to its left), turned to face it - a model
+		to look at in P's own view (the player models' tests) */
+		else if (!strncmp(commands[index].command, "@front ", 7))
+		{
+			long viewer = NONE, subject = NONE;
+			float distance, side = 0.0f;
+			struct data_iterator iterator;
+			struct player_datum *player;
+			long viewer_unit = NONE, subject_unit = NONE;
+
+			if (sscanf(commands[index].command + 7, "%ld %ld %f %f", &viewer, &subject, &distance, &side) >= 3)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == viewer)
+						viewer_unit = player->unit_index;
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == subject)
+						subject_unit = player->unit_index;
+				}
+				if (viewer_unit != NONE && subject_unit != NONE)
+				{
+					struct object_datum *object = object_get(viewer_unit);
+					real_point3d position = object->object.position;
+					real_vector3d forward = object->object.forward, facing;
+
+					position.x += distance * forward.i - side * forward.j;
+					position.y += distance * forward.j + side * forward.i;
+					facing.i = -forward.i;
+					facing.j = -forward.j;
+					facing.k = 0.0f;
+					normalize3d(&facing);
+					object_set_position(subject_unit, &position, &facing, NULL);
 				}
 			}
 		}

@@ -46,6 +46,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cseries_windows.h"
 #include "h2_level.h"
 #include "h2_cache.h"
+#include "h2_biped.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
 
@@ -4089,6 +4090,135 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 	return vita_host_time_us();
 }
 
+/* ---------- private code: the player models' host (h2_biped.h) */
+
+struct biped_host_context
+{
+	struct build *build;
+	struct region *tags;
+	unsigned long instances;
+	long kit_count;
+	long bitmap_first;
+};
+
+H2_ALIGN static long biped_host_bitmap_for(void *context, long h2_tag)
+{
+	return bitmap_for(((struct biped_host_context *)context)->build, h2_tag);
+}
+
+H2_ALIGN static long biped_host_bitmap_made(void *context, char const *path, unsigned short width, unsigned short height,
+	unsigned short format, unsigned short mipmaps, unsigned char *pixels, unsigned long size)
+{
+	return bitmap_made(((struct biped_host_context *)context)->build, path, width, height, format, mipmaps, 0, pixels, size);
+}
+
+H2_ALIGN static unsigned long biped_host_alloc(void *context, unsigned long size)
+{
+	return region_alloc(((struct biped_host_context *)context)->tags, size);
+}
+
+H2_ALIGN static unsigned char *biped_host_at(void *context, unsigned long offset)
+{
+	return region_at(((struct biped_host_context *)context)->tags, offset);
+}
+
+H2_ALIGN static unsigned long biped_host_block(void *context, unsigned long field, long count, unsigned long size)
+{
+	return region_block(((struct biped_host_context *)context)->tags, field, count, size);
+}
+
+H2_ALIGN static void biped_host_data(void *context, unsigned long field, void const *bytes, unsigned long size)
+{
+	region_data(((struct biped_host_context *)context)->tags, field, bytes, size);
+}
+
+H2_ALIGN static void biped_host_reference(void *context, unsigned long field, unsigned long group, unsigned long id)
+{
+	region_reference(((struct biped_host_context *)context)->tags, field, group, id);
+}
+
+H2_ALIGN static boolean biped_host_failed(void *context)
+{
+	return ((struct biped_host_context *)context)->tags->b.failed;
+}
+
+H2_ALIGN static unsigned long biped_host_tag_id(void *context, long index)
+{
+	(void)context;
+	return tag_id(index);
+}
+
+H2_ALIGN static unsigned long biped_host_root_of(void *context, long index)
+{
+	struct biped_host_context *c = context;
+	unsigned long root = read32(region_at(c->tags, c->instances + XBOX_TAG_INSTANCE_SIZE * index + 20));
+
+	return root >= c->tags->link ? root - c->tags->link : 0;
+}
+
+H2_ALIGN static void biped_host_set_root(void *context, long index, unsigned long offset)
+{
+	struct biped_host_context *c = context;
+
+	write32(region_at(c->tags, c->instances + XBOX_TAG_INSTANCE_SIZE * index + 20), offset ? c->tags->link + offset : 0);
+}
+
+H2_ALIGN static unsigned long biped_host_bitmap_tag_id(void *context, long bitmap)
+{
+	return tag_id(((struct biped_host_context *)context)->bitmap_first + bitmap);
+}
+
+/* (the kit's tags are the table's first: by group and name) */
+H2_ALIGN static long biped_host_kit_find(void *context, unsigned long group, char const *name)
+{
+	struct biped_host_context *c = context;
+	long i;
+
+	for (i = 0; i < c->kit_count; i++)
+	{
+		unsigned char const *instance = region_at(c->tags, c->instances + XBOX_TAG_INSTANCE_SIZE * i);
+		unsigned long name_address = read32(instance + 16);
+
+		if (read32(instance) == group && name_address >= c->tags->link &&
+			name_address - c->tags->link < c->tags->b.size &&
+			!strcmp((char const *)region_at(c->tags, name_address - c->tags->link), name))
+		{
+			return i;
+		}
+	}
+	return NONE;
+}
+
+H2_ALIGN static boolean biped_host_collision_convert(void *context, unsigned long field, unsigned long h2, short material)
+{
+	struct biped_host_context *c = context;
+
+	return collision_convert(c->build, c->tags, field, h2, material);
+}
+
+H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_host_context *context)
+{
+	memset(host, 0, sizeof(*host));
+	host->context = context;
+	host->cache = context->build->cache;
+	host->bitmap_for = biped_host_bitmap_for;
+	host->bitmap_made = biped_host_bitmap_made;
+	host->alloc = biped_host_alloc;
+	host->at = biped_host_at;
+	host->block = biped_host_block;
+	host->data = biped_host_data;
+	host->reference = biped_host_reference;
+	host->failed = biped_host_failed;
+	host->tag_id = biped_host_tag_id;
+	host->root_of = biped_host_root_of;
+	host->set_root = biped_host_set_root;
+	host->bitmap_tag_id = biped_host_bitmap_tag_id;
+	host->kit_find = biped_host_kit_find;
+	host->collision_convert = biped_host_collision_convert;
+	if (context->tags)
+		host->link = context->tags->link;
+}
+
 /* ---------- public code */
 
 H2_ALIGN boolean h2_level_is_halo2_map(
@@ -4135,8 +4265,14 @@ H2_ALIGN boolean h2_level_build(
 	boolean ok = FALSE;
 	long i;
 	char why[H2_CACHE_WHY_SIZE];
+	/* (Halo 2's player models: h2_biped.c) */
+	struct h2_bipeds *bipeds = NULL;
+	struct biped_host_context biped_context;
+	struct h2_biped_host biped_host;
+	long biped_first = 0;
 
 	memset(result, 0, sizeof(*result));
+	memset(&biped_context, 0, sizeof(biped_context));
 	heap_base = heap_peak = heap_in_use();
 	if (!build)
 		return FALSE;
@@ -4164,6 +4300,10 @@ H2_ALIGN boolean h2_level_build(
 			build->multiplayer = netgame > 0;
 	}
 	objects_gather(build);
+	HEAP_SAMPLE();
+	biped_context.build = build;
+	biped_host_make(&biped_host, &biped_context);
+	bipeds = h2_bipeds_gather(&biped_host);
 	HEAP_SAMPLE();
 
 	/* the player's things */
@@ -4527,7 +4667,8 @@ H2_ALIGN boolean h2_level_build(
 			}
 		}
 	}
-	tag_count = itmc_first + itmc_count;
+	biped_first = itmc_first + itmc_count;
+	tag_count = biped_first + h2_bipeds_tag_count(bipeds);
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -4605,6 +4746,8 @@ H2_ALIGN boolean h2_level_build(
 					snprintf(text, sizeof(text), "h2\\objects\\%s", build->objects[i - object_first].name);
 			else if (i < itmc_first)
 				group = 'antr', snprintf(text, sizeof(text), "h2\\objects\\%ld spin", i - graph_first);
+			else if (i >= biped_first)
+				h2_bipeds_tag_describe(bipeds, i - biped_first, &group, text, sizeof(text));
 			else
 			{
 				long n;
@@ -4624,8 +4767,8 @@ H2_ALIGN boolean h2_level_build(
 
 				write32(instance, group);
 				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' ? 'shdr' : group == 'scen' ? 'obje' :
-					group == 'mach' ? 'devi' : 0xFFFFFFFFUL);
-				write32(instance + 8, group == 'mach' ? 'obje' : 0xFFFFFFFFUL);
+					group == 'mach' ? 'devi' : group == 'bipd' ? 'unit' : 0xFFFFFFFFUL);
+				write32(instance + 8, group == 'mach' || group == 'bipd' ? 'obje' : 0xFFFFFFFFUL);
 				write32(instance + 12, tag_id(i));
 				write32(instance + 16, tags.link + name_offset);
 				if (reference_names)
@@ -5061,7 +5204,7 @@ H2_ALIGN boolean h2_level_build(
 			writef(o + 0xD8, 1.0f);
 			writef(o + 0xEC, 1.0f);
 		}
-		if (build->model_count && !tags.b.failed)
+		if ((build->model_count || h2_bipeds_buffer_count(bipeds)) && !tags.b.failed)
 		{
 			long total = 0, kit_vertex_count = (long)read32(region_at(&tags, header + 16));
 			long kit_index_count = (long)read32(region_at(&tags, header + 24));
@@ -5071,6 +5214,7 @@ H2_ALIGN boolean h2_level_build(
 
 			for (i = 0; i < build->model_count; i++)
 				total += build->models[i].part_count;
+			total += h2_bipeds_buffer_count(bipeds);
 			vertex_table = region_alloc(&tags, 12UL * (kit_vertex_count + total));
 			index_table = region_alloc(&tags, 12UL * (kit_index_count + total));
 			if (tags.b.failed)
@@ -5174,6 +5318,11 @@ H2_ALIGN boolean h2_level_build(
 						region_reference(&tags, shaders + 0x20 * k, sh->group, tag_id(shader_first + part->shader));
 				}
 			}
+			/* (the player models' parts' entries after these) */
+			biped_host.vertex_table = vertex_table;
+			biped_host.index_table = index_table;
+			biped_host.first_buffer = kit_vertex_count + next;
+			biped_host.first_index_buffer = kit_index_count + next;
 		}
 		for (i = 0; i < build->object_count && !tags.b.failed; i++)
 		{
@@ -5272,6 +5421,29 @@ H2_ALIGN boolean h2_level_build(
 			}
 			region_data(&tags, animations + 0x8C, defaults, sizeof(defaults));
 			region_data(&tags, animations + 0xA0, frames, sizeof(frames));
+		}
+
+		/* Halo 2's player models (h2_biped.c): their tags; the game's
+		multiplayer unit the Spartan */
+		if (bipeds && !tags.b.failed)
+		{
+			struct h2_biped_host written;
+
+			biped_context.tags = &tags;
+			biped_context.instances = instances;
+			biped_context.kit_count = kit_count;
+			biped_context.bitmap_first = bitmap_first;
+			biped_host_make(&written, &biped_context);
+			written.vertex_table = biped_host.vertex_table;
+			written.index_table = biped_host.index_table;
+			written.first_buffer = biped_host.first_buffer;
+			written.first_index_buffer = biped_host.first_index_buffer;
+			written.scenario_root = scenario_root;
+			if (!h2_bipeds_write(bipeds, &written, biped_first))
+			{
+				build_fail(build, "Halo 2's player models could not be written");
+				goto done;
+			}
 		}
 
 		/* shaders and bitmaps */
@@ -5482,6 +5654,7 @@ done:
 		free(build->models[i].parts);
 	}
 	free(build->models);
+	h2_bipeds_free(bipeds);
 	free(build->objects);
 	free(build->object_placements);
 	free(build->bitmaps);
