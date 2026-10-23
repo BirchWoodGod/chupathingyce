@@ -47,6 +47,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_level.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
+#include "h2_caps.h"
 #include "h2_objanim.h"
 #include "scene_pack.h"
 #include "tag_schema.h"
@@ -8546,6 +8547,7 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x70C, kit_sound_dats(maps_directory));
 		write32(header + 0x710, h2_lighting_build_key());
 		write32(header + 0x718, h2_effects_signature());
+		write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
 		write32(header + 0x7FC, 'foot');
 		if (stream->failed || fwrite(tail, 1, 4, stream->file) != 4 || fseek(stream->file, 0, SEEK_SET) != 0 ||
 			fwrite(header, 1, sizeof(header), stream->file) != sizeof(header))
@@ -8698,7 +8700,8 @@ H2_ALIGN boolean h2_level_cache_path(
 			read32(header + 0x700) == 'h2lv' && read32(header + 0x704) == H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION &&
 			read32(header + 0x708) == source_size && read32(header + 0x70C) == kit_sound_dats(maps_directory) &&
 			read32(header + 0x710) == h2_lighting_build_key() &&
-			read32(header + 0x718) == h2_effects_signature();
+			read32(header + 0x718) == h2_effects_signature() &&
+			read32(header + 0x71C) == h2_caps_level_word();
 		fclose(file);
 	}
 	/* (the level's lighting tier, for the renderer: h2_lighting.h) */
