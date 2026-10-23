@@ -1538,8 +1538,8 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		memcpy(class->types, stand->types, sizeof(class->types));
 		graph->report.classes++;
 		if (getenv("HALO_H2_DEBUG"))
-			platform_log("h2 animation: seat %s class %s (the standing one's beside): %ld animations so far", seat->label,
-				class_name, graph->animation_count);
+			platform_log("h2 animation: seat %s class %s (the standing one's beside): %ld animations so far; idle %d", seat->label,
+				class_name, graph->animation_count, (int)class->animations[0]);
 		return;
 	}
 	if (!h2_cache_block(cache, class_address + 4, TYPE_SIZE, &type_count, &types))
@@ -1779,6 +1779,30 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 			}
 		}
 	}
+	/* (the fixes, h2_caps_seat_fixes: a vehicle seat's hovering and flying
+	animations - this engine's units play them while their vehicle hovers
+	or flies, the Ghost's and Banshee's riders - its first class's idle,
+	which Halo 2 plays there) */
+	for (s = 0; h2_caps_seat_fixes() && s < graph->seat_count; s++)
+	{
+		struct ce_seat *seat = &graph->seats[s];
+		static short const slots[] = { 23, 24, 25, 26, 29 };
+		short idle = NONE;
+		long c, k;
+
+		if (seat->alias || !strcmp(mode_labels[seat->mode_label].h2, "combat") ||
+			!strcmp(mode_labels[seat->mode_label].h2, "crouch"))
+		{
+			continue;
+		}
+		for (c = 0; c < seat->class_count && idle == NONE; c++)
+			idle = seat->classes[c].animations[0];
+		for (k = 0; idle != NONE && k < (long)(sizeof(slots) / sizeof(slots[0])); k++)
+		{
+			if (seat->animations[slots[k]] == NONE)
+				seat->animations[slots[k]] = idle;
+		}
+	}
 	/* (the same seats by the stock vehicles' labels) */
 	for (s = 0, i = graph->seat_count; s < i && graph->seat_count < SEATS_LIMIT; s++)
 	{
@@ -1827,6 +1851,25 @@ H2_ALIGN static short source_make_one(struct h2_graph *graph, short graph_index,
 
 	if (!decode(graph, graph_index, index, &d))
 		return NONE;
+	string(graph, d.name_id, name, sizeof(name));
+	/* (a seat's acceleration overlays, Halo 2's three frames - the most one
+	way, at rest, the most the other way - made this engine's: at rest
+	first, then the most (units.c plays frame (count - 1) x the seat's
+	acceleration, 0 at rest; Halo 2's first frame there bent the rider
+	double whatever the vehicle did). The other way is dropped: this
+	engine shows the acceleration's size alone (the frame's absolute
+	value) */
+	if (h2_caps_seat_fixes() && d.type == ANIMATION_OVERLAY && d.frame_count == 3 && strlen(name) >= 14 &&
+		(!strcmp(name + strlen(name) - 14, "acc_front_back") || !strcmp(name + strlen(name) - 14, "acc_left_right") ||
+		!strcmp(name + strlen(name) - 11, "acc_up_down")))
+	{
+		memmove(d.poses, d.poses + d.node_count, sizeof(*d.poses) * 2 * d.node_count);
+		if (d.frame_info)
+			memmove(d.frame_info, d.frame_info + 4, sizeof(*d.frame_info) * 4 * 2);
+		d.frame_count = 2;
+		d.loop_frame = 0;
+		d.key_frame = d.second_key_frame = NONE;
+	}
 	memset(&base, 0, sizeof(base));
 	type = d.type;
 	if ((make == _make_base && d.type != ANIMATION_BASE) || (make == _make_replacement && d.type == ANIMATION_OVERLAY))
