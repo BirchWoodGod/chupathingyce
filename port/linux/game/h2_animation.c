@@ -28,6 +28,7 @@ Variants (Halo 2's next variant sibling) are this engine's permutations.
 #include "h2_animation.h"
 #include "h2_biped.h"
 #include "h2_cache.h"
+#include "h2_caps.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -74,15 +75,14 @@ enum
 	CE_CLASS_ANIMATIONS = 55,
 	CE_TYPE_ANIMATIONS = 10,
 	CE_DAMAGE_ANIMATIONS = 4 * 4 * 11,
-	MAXIMUM_SEATS = 32,
-	MAXIMUM_CLASSES = 12,
-	MAXIMUM_TYPES = 16,
-	MAXIMUM_CE_ANIMATIONS = 256,
+	/* (the arrays' sizes: the most of any tier; each tier's own limits are
+	h2_caps.h's, below as SEATS_LIMIT... - the Vita's 32 seats, 12 classes,
+	16 types and 256 animations, the PC's more) */
+	MAXIMUM_SEATS = H2_CAPS_MAXIMUM_GRAPH_SEATS,
+	MAXIMUM_CLASSES = H2_CAPS_MAXIMUM_SEAT_CLASSES,
+	MAXIMUM_TYPES = H2_CAPS_MAXIMUM_CLASS_TYPES,
 	/* (mode_labels' first: combat, crouch, the stock vehicles' seats) */
 	ESSENTIAL_MODES = 6,
-	/* an animation's variants made (Halo 2's next variant siblings): this
-	engine's 256 animations a graph go further with two */
-	MAXIMUM_VARIANTS = 2,
 
 	/* (a slot left out on purpose: slots_fill fills NONE slots alone) */
 	SLOT_SKIPPED = -2,
@@ -91,6 +91,15 @@ enum
 	ANIMATION_OVERLAY = 1,
 	ANIMATION_REPLACEMENT = 2,
 };
+
+/* each tier's limits (h2_caps.h): the animations a graph (the Vita's 256,
+the Xbox graph's most), an animation's variants made (Halo 2's next variant
+siblings: the Vita's two), the seats, a seat's classes, a class's types */
+#define MAXIMUM_CE_ANIMATIONS h2_caps_graph_animations()
+#define MAXIMUM_VARIANTS h2_caps_animation_variants()
+#define SEATS_LIMIT h2_caps_graph_seats()
+#define CLASSES_LIMIT h2_caps_seat_classes()
+#define TYPES_LIMIT h2_caps_class_types()
 
 /* how a Halo 2 animation is made for a slot */
 enum
@@ -1259,6 +1268,38 @@ static struct
 	{ "fc", "missile", "fc" },
 };
 
+/* (the PC tier) the animations `more` leads made more variants of those
+`first` leads (this engine's permutations: chosen at random, their chances
+even), unless they are already */
+H2_ALIGN static void variants_append(struct h2_graph *graph, short first, short more)
+{
+	short a, last = NONE;
+	long count = 0, k;
+
+	if (first == NONE || more == NONE || first == more)
+		return;
+	for (a = first; a != NONE && count < graph->animation_count; a = graph->animations[a].next, count++)
+	{
+		if (a == more)
+			return;
+		last = a;
+	}
+	for (a = more, k = 0; a != NONE && k < graph->animation_count; a = graph->animations[a].next, k++)
+	{
+		if (a == first)
+			return;
+	}
+	if (last == NONE)
+		return;
+	graph->animations[last].next = more;
+	count += k;
+	for (a = first, k = 0; a != NONE && k < count; a = graph->animations[a].next, k++)
+	{
+		graph->animations[a].weight = 1.0f;
+		graph->animations[a].normalized_weight = (float)(k + 1) / (float)count;
+	}
+}
+
 H2_ALIGN static void slots_fill(struct h2_graph *graph, unsigned long type_any, unsigned long type,
 	short *slots, long slot_count, void const *names, long name_count, short idle_graph, short idle_index)
 {
@@ -1278,6 +1319,18 @@ H2_ALIGN static void slots_fill(struct h2_graph *graph, unsigned long type_any, 
 		if (!where || !type_find(graph, where, table[i].h2, &g, &index))
 			continue;
 		slots[table[i].slot] = source_make(graph, g, index, table[i].make, idle_graph, idle_index);
+		/* (the PC tier: Halo 2's other strikes of a melee its variants) */
+		if (h2_caps_tier() == _h2_caps_tier_pc && slots[table[i].slot] != NONE && !strcmp(table[i].h2, "melee_strike_1"))
+		{
+			static char const *const others[] = { "melee_strike_2", "melee_strike_3" };
+			long k;
+
+			for (k = 0; k < (long)(sizeof(others) / sizeof(others[0])); k++)
+			{
+				if (type_find(graph, where, others[k], &g, &index))
+					variants_append(graph, slots[table[i].slot], source_make(graph, g, index, table[i].make, idle_graph, idle_index));
+			}
+		}
 	}
 }
 
@@ -1344,7 +1397,7 @@ H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, un
 	unsigned long any_class, any_type;
 	long c;
 
-	if (graph->seat_count >= MAXIMUM_SEATS)
+	if (graph->seat_count >= SEATS_LIMIT)
 		return NULL;
 	seat = &graph->seats[graph->seat_count++];
 	memset(seat, 0, sizeof(*seat));
@@ -1406,7 +1459,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 	long type_count, t, k;
 	short idle_graph = NONE, idle_index = NONE;
 
-	if (!class_address || seat->class_count >= MAXIMUM_CLASSES)
+	if (!class_address || seat->class_count >= CLASSES_LIMIT)
 		return;
 	for (k = 0; k < seat->class_count; k++)
 	{
@@ -1491,7 +1544,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 	}
 	if (!h2_cache_block(cache, class_address + 4, TYPE_SIZE, &type_count, &types))
 		type_count = 0;
-	for (t = 0; t < type_count && class->type_count < MAXIMUM_TYPES; t++)
+	for (t = 0; t < type_count && class->type_count < TYPES_LIMIT; t++)
 	{
 		char type_name[64];
 		struct ce_type *type;
@@ -1508,7 +1561,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		slots_fill(graph, type_any, 0, type->animations, CE_TYPE_ANIMATIONS, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
 	}
-	for (k = 0; k < (long)(sizeof(type_aliases) / sizeof(type_aliases[0])) && class->type_count < MAXIMUM_TYPES; k++)
+	for (k = 0; k < (long)(sizeof(type_aliases) / sizeof(type_aliases[0])) && class->type_count < TYPES_LIMIT; k++)
 	{
 		struct ce_type *type;
 		unsigned long source = 0;
@@ -1550,7 +1603,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 	}
 	/* (no type: the class's own, its label empty - what an unarmed unit's
 	weapon label finds - or the class's name) */
-	if ((!strcmp(class_name, "unarmed") || class->type_count == 0) && class->type_count < MAXIMUM_TYPES)
+	if ((!strcmp(class_name, "unarmed") || class->type_count == 0) && class->type_count < TYPES_LIMIT)
 	{
 		struct ce_type *type = &class->types[class->type_count++];
 		long u;
@@ -1561,9 +1614,44 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		slots_fill(graph, type_any, 0, type->animations, CE_TYPE_ANIMATIONS, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
 	}
+	/* (the PC tier: the dual class's types labelled "dual <type>", which a
+	unit holding a left weapon looks for - units.c unit_dual_wield_label -
+	so that they are not the single weapons' of the same names, found
+	first; the Vita tier's graphs have no room for the class) */
+	if (!strcmp(class_name, "dual") && h2_caps_tier() == _h2_caps_tier_pc)
+	{
+		for (t = 0; t < class->type_count; t++)
+		{
+			char label[sizeof(class->types[t].label)];
+
+			snprintf(label, sizeof(label), "dual %s", class->types[t].label);
+			memcpy(class->types[t].label, label, sizeof(label));
+		}
+		/* (the SMG is the assault rifle's stand-in, its label the stand-in's
+		"ar": the type_aliases' rifle row) */
+		for (t = 0; t < class->type_count && class->type_count < TYPES_LIMIT; t++)
+		{
+			if (!strcmp(class->types[t].label, "dual smg"))
+			{
+				class->types[class->type_count] = class->types[t];
+				snprintf(class->types[class->type_count].label, sizeof(class->types[0].label), "dual ar");
+				class->type_count++;
+				break;
+			}
+		}
+	}
 	graph->report.classes++;
 	if (getenv("HALO_H2_DEBUG"))
-		platform_log("h2 animation: seat %s class %s: %ld animations so far", seat->label, class_name, graph->animation_count);
+	{
+		char labels[512];
+		size_t used = 0;
+
+		labels[0] = 0;
+		for (t = 0; t < class->type_count && used + 40 < sizeof(labels); t++)
+			used += (size_t)snprintf(labels + used, sizeof(labels) - used, " '%s'", class->types[t].label);
+		platform_log("h2 animation: seat %s class %s: %ld animations so far; types%s", seat->label, class_name,
+			graph->animation_count, labels);
+	}
 }
 
 /* what is made first while this engine's 256 animations a graph last:
@@ -1600,6 +1688,24 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 
 	for (i = 0; i < CE_DAMAGE_ANIMATIONS; i++)
 		graph->damage[i] = NONE;
+	/* (HALO_H2_DEBUG=3: every Halo 2 animation of the graph and those it
+	inherits, by name - what a graph made leaves out) */
+	if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 3)
+	{
+		long g;
+
+		for (g = 0; g < graph->graph_count; g++)
+		{
+			for (i = 0; i < graph->graphs[g].animation_count; i++)
+			{
+				unsigned char const *e = h2_cache_at(cache, graph->graphs[g].animations + JMAD_ANIMATION_SIZE * i, JMAD_ANIMATION_SIZE);
+				char name[64];
+
+				if (e)
+					platform_log("h2 animation: all %ld %ld '%s'", g, i, string(graph, read32(e), name, sizeof(name)));
+			}
+		}
+	}
 	if (!h2_cache_block(cache, graph->graphs[0].address + JMAD_MODES, MODE_SIZE, &mode_count, &modes))
 		return;
 	damage_fill(graph, modes, mode_count);
@@ -1674,11 +1780,11 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 		}
 	}
 	/* (the same seats by the stock vehicles' labels) */
-	for (s = 0, i = graph->seat_count; s < i && graph->seat_count < MAXIMUM_SEATS; s++)
+	for (s = 0, i = graph->seat_count; s < i && graph->seat_count < SEATS_LIMIT; s++)
 	{
 		int l;
 
-		for (l = 1; l < 4 && mode_labels[graph->seats[s].mode_label].labels[l] && graph->seat_count < MAXIMUM_SEATS; l++)
+		for (l = 1; l < 4 && mode_labels[graph->seats[s].mode_label].labels[l] && graph->seat_count < SEATS_LIMIT; l++)
 		{
 			struct ce_seat *alias = &graph->seats[graph->seat_count++];
 
@@ -1793,6 +1899,8 @@ H2_ALIGN static short source_make_one(struct h2_graph *graph, short graph_index,
 	string(graph, d.name_id, name, sizeof(name));
 	/* (this engine's names: 31 characters) */
 	snprintf(a->name, sizeof(a->name), "%.31s", name);
+	if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 2)
+		platform_log("h2 animation: %d '%s' (Halo 2's %s, made %d)", (int)result, a->name, name, (int)make);
 	a->type = type;
 	a->frame_count = d.frame_count;
 	a->frame_info_type = d.frame_info_type;

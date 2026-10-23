@@ -1041,6 +1041,9 @@ boolean network_objects_creating_host_object(void);
 void network_damage_note_grenade(long unit_index, short grenade_type);
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
+/* port: (Halo 2's dual wielding) a left weapon's third-person poses */
+static char const *unit_dual_wield_label(long unit_index, char const *weapon_label);
+static void unit_dual_wield_label_update(long unit_index);
 #endif
 static void unit_drop_grenades(
 	long unit_index);
@@ -6039,6 +6042,7 @@ boolean unit_update(
 		}
 		/* port: a left weapon's (Halo 2's dual wielding) */
 		dual_wield_unit_update(unit_index);
+		unit_dual_wield_label_update(unit_index);
 	}
 
 
@@ -10238,10 +10242,90 @@ static char const *unit_get_current_weapon_label(
 	else
 	{
 		weapon_label = weapon_get_label(weapon_index);
+#ifdef HALO_LINUX
+		weapon_label = unit_dual_wield_label(unit_index, weapon_label);
+#endif
 	}
 
 	return weapon_label;
 }
+
+#ifdef HALO_LINUX
+/* port: Halo 2's dual wielding (dual_wield.c) in the third person. A unit
+holding a left weapon takes its graph's "dual <label>" weapon type (the
+right weapon's label), when the graph has one: the PC tier's Halo 2 player
+graphs do (h2_animation.c, h2_caps.h); no other graph has such a label, so
+every other unit - every unit on the Vita - is as before. */
+static char const *unit_dual_wield_label(
+	long unit_index,
+	char const *weapon_label)
+{
+	static char dual_label[40];
+
+	if (!weapon_label || !weapon_label[0] || dual_wield_left_weapon(unit_index) == NONE)
+		return weapon_label;
+	if (strlen(weapon_label) + 6 > sizeof(dual_label))
+		return weapon_label;
+	csprintf(dual_label, "dual %s", weapon_label);
+	if (unit_set_or_test_seat_and_weapon_label(unit_index, NULL, dual_label, FALSE))
+		return dual_label;
+	{
+		/* (HALO_LOG_DUAL_WIELD=1: a left weapon's label the graph lacks) */
+		static int log = -1;
+		void platform_log(char const *format, ...);
+
+		if (log < 0)
+			log = getenv("HALO_LOG_DUAL_WIELD") != NULL;
+		if (log)
+			platform_log("dual wield: unit %08lx's graph has no '%s'", (unsigned long)unit_index, dual_label);
+	}
+	return weapon_label;
+}
+
+/* (unit_update, each tick of a unit's control) the unit's weapon type made
+its "dual" one as a left weapon is taken, and its own again as it goes:
+only for a unit whose weapon type is a "dual" one or could be */
+static void unit_dual_wield_label_update(
+	long unit_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+	struct animation_graph *graph;
+	struct animation_graph_unit_seat *seat;
+	struct animation_graph_weapon_class *weapon_class;
+	struct animation_graph_weapon_type *weapon_type;
+	boolean dual_now, dual_wanted;
+	char const *weapon_label;
+
+	if (unit_definition->object.animation_graph.index == NONE || unit->unit.animation.seat_index == NONE ||
+		unit->unit.animation.weapon_index == NONE || unit->unit.animation.weapon_type_index == NONE ||
+		unit->unit.animation.state == _unit_state_user_animation)
+	{
+		return;
+	}
+	graph = animation_graph_definition_get(unit_definition->object.animation_graph.index);
+	if (!VALID_INDEX(unit->unit.animation.seat_index, graph->unit_seats.count))
+		return;
+	seat = TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat);
+	if (!VALID_INDEX(unit->unit.animation.weapon_index, seat->weapon_classes.count))
+		return;
+	weapon_class = TAG_BLOCK_GET_ELEMENT(&seat->weapon_classes, unit->unit.animation.weapon_index,
+		struct animation_graph_weapon_class);
+	if (!VALID_INDEX(unit->unit.animation.weapon_type_index, weapon_class->weapon_types.count))
+		return;
+	weapon_type = TAG_BLOCK_GET_ELEMENT(&weapon_class->weapon_types, unit->unit.animation.weapon_type_index,
+		struct animation_graph_weapon_type);
+	dual_now = !strncmp(weapon_type->label, "dual ", 5);
+	dual_wanted = dual_wield_left_weapon(unit_index) != NONE;
+	if (dual_now == dual_wanted)
+		return;
+	/* (wanted, but the graph has none: nothing to change) */
+	weapon_label = unit_get_current_weapon_label(unit_index);
+	if (dual_wanted && strncmp(weapon_label, "dual ", 5))
+		return;
+	unit_set_or_test_seat_and_weapon_label(unit_index, seat->label, weapon_label, TRUE);
+}
+#endif
 
 short unit_update_animation(
 	long unit_index,
