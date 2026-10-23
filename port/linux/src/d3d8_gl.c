@@ -26,6 +26,9 @@ Conventions carried over from the Xbox:
 #include "halo_ui_pointer.h"
 #include "port_config.h"
 
+/* (h2_lighting.c) the modulate-2x blend's alpha a single multiply */
+extern unsigned char halo_blend_alpha_single;
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2495,6 +2498,22 @@ static void apply_raster_state(BOOL has_depth)
 		GLenum equation = blend_equation(rs[D3DRS_BLENDOP]);
 		float blend_color[4];
 
+#ifndef HALO_ANDROID
+		/* (a Halo 2 level's overbright texture pass, h2_lighting.h: colour
+		doubled, src * dst + dst * src; its alpha - the specular mask -
+		multiplied once, as the plain pass's. Kept apart from the cached
+		pair: the double-multiply decals' same pair keeps its own alpha) */
+		if (halo_blend_alpha_single && rs[D3DRS_SRCBLEND] == GL_DST_COLOR && rs[D3DRS_DESTBLEND] == GL_SRC_COLOR)
+		{
+			if (gl_state.blend_source != GL_DST_COLOR || gl_state.blend_destination != 0xFFFF)
+			{
+				glBlendFuncSeparate(GL_DST_COLOR, GL_SRC_COLOR, GL_DST_ALPHA, GL_ZERO);
+				gl_state.blend_source = GL_DST_COLOR;
+				gl_state.blend_destination = 0xFFFF;
+			}
+		}
+		else
+#endif
 		if (gl_state.blend_source != (GLenum)rs[D3DRS_SRCBLEND] ||
 			gl_state.blend_destination != (GLenum)rs[D3DRS_DESTBLEND])
 		{

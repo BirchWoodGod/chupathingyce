@@ -152,6 +152,9 @@ symbols in this file:
 #undef REAL_MATH_EXTERNAL_POINT_FROM_LINE3D
 #undef REAL_MATH_EXTERNAL_SCALE_VECTOR3D
 #include "rasterizer/rasterizer.h"
+#ifdef HALO_LINUX
+#include "h2_lighting.h"
+#endif
 #include "rasterizer/rasterizer_environment.h"
 #include "rasterizer/common/rasterizer_common.h"
 #include "rasterizer/rasterizer_frame_statistics.h"
@@ -1558,6 +1561,9 @@ void _rasterizer_environment_diffuse_lights_end(
 void _rasterizer_environment_diffuse_textures_end(
 	void)
 {
+#ifdef HALO_LINUX
+	halo_blend_alpha_single = FALSE;
+#endif
 	rasterizer_set_stencil_mode(2);
 	rasterizer_profile_end(_rasterizer_profile_environment_textures);
 	return;
@@ -1598,6 +1604,15 @@ void _rasterizer_environment_diffuse_textures_begin(
 		D3DDevice_SetRenderState(
 			D3DRS_DESTBLEND,
 			rasterizer_debug_options.drawing_mode == _rasterizer_drawing_mode_overdraw);
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 level's lightmap holds half its light: the
+		texture pass doubles it (h2_lighting.h) */
+		if (rasterizer_debug_options.drawing_mode != _rasterizer_drawing_mode_overdraw && h2_lighting_overbright())
+		{
+			D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_SRCCOLOR);
+			halo_blend_alpha_single = TRUE;
+		}
+#endif
 		D3DDevice_SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
 		D3DDevice_SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
 		D3DDevice_SetRenderState(
