@@ -116,6 +116,8 @@ started as they end */
 void h2_sounds_update(
 	real dt);
 
+/* ---------- the level builder's (h2_level.c) */
+
 /* TRUE if the table gives this stand-in sound (a tag name of the globals'
 pack's) Halo 2's sounds in place of its own (a plain row: not the pool's);
 *dialogue (if not NULL) TRUE if those are dialogue, read from the language
