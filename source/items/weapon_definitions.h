@@ -214,7 +214,12 @@ struct _weapon_definition
 	struct tag_reference detonation_effect;
 	struct tag_reference melee_attack_damage;
 	struct tag_reference melee_attack_response;
-	unsigned long unused_sabine_women[2];
+	/* port: (Halo 2's weapons, h2_weapons.c) the first-person model and
+	animation graph an Elite holds it with (Halo 2's dervish set; tag
+	indices, 0 or NONE: none - first_person_weapons.c) - in what were unused
+	words */
+	long port_elite_first_person_model;
+	long port_elite_first_person_animations;
 	struct tag_reference ai_firing_parameters;
 	real near_reticle_range;
 	real far_reticle_range;

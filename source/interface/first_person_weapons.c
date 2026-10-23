@@ -416,6 +416,31 @@ thread's: the tick's and the render's are their own) */
 static struct first_person_weapon first_person_left_weapons[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
 #define FIRST_PERSON_LEFT_HAND_INDEX (2*MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
 static __thread short first_person_hand;
+/* port: the local player whose first-person weapon the code below works on
+is an Elite (Halo 2's species: its weapons' Elite first-person sets, the
+weapon's port_elite_first_person_*), this thread's */
+static __thread boolean first_person_elite;
+#define FIRST_PERSON_ELITE_SET(index) ((index) != 0 && (index) != NONE)
+#define FIRST_PERSON_MODEL(definition) (first_person_elite && \
+	FIRST_PERSON_ELITE_SET((definition)->weapon.port_elite_first_person_model) && \
+	FIRST_PERSON_ELITE_SET((definition)->weapon.port_elite_first_person_animations) ? \
+	(definition)->weapon.port_elite_first_person_model : (definition)->weapon.interface_definition.first_person_model.index)
+#define FIRST_PERSON_ANIMATIONS(definition) (first_person_elite && \
+	FIRST_PERSON_ELITE_SET((definition)->weapon.port_elite_first_person_model) && \
+	FIRST_PERSON_ELITE_SET((definition)->weapon.port_elite_first_person_animations) ? \
+	(definition)->weapon.port_elite_first_person_animations : (definition)->weapon.interface_definition.first_person_animations.index)
+
+/* whether the local player plays an Elite (its unit's tag named so) */
+static boolean first_person_local_player_elite(short local_player_index)
+{
+	long player_index= local_player_index>=0 && local_player_index<MAXIMUM_NUMBER_OF_LOCAL_PLAYERS ?
+		local_player_get_player_index(local_player_index) : NONE;
+	struct player_datum *player= player_index!=NONE ? player_try_and_get(player_index) : NULL;
+	struct unit_datum *unit= player && player->unit_index!=NONE ? unit_try_and_get(player->unit_index) : NULL;
+	char const *name= unit ? tag_get_name(unit->definition_index) : NULL;
+
+	return name && (strstr(name, "elite") || strstr(name, "dervish"));
+}
 static boolean first_person_dual_wielding[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
 boolean rasterizer_model_mirrored;
 
@@ -525,6 +550,7 @@ static void first_person_weapon_draw_hand(
 void first_person_weapon_draw(
 	void)
 {
+	first_person_elite= first_person_local_player_elite(render.local_player_index);
 	first_person_weapon_draw_hand();
 	/* port: the left hand's (Halo 2's dual wielding): mirrored, its
 	triangles' winding the other way */
@@ -585,7 +611,7 @@ static void first_person_weapon_draw_hand(
 				struct weapon_datum *weapon= weapon_get(weapon_index);
 				struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 
-				if (weapon_definition->weapon.interface_definition.first_person_animations.index!=NONE)
+				if (FIRST_PERSON_ANIMATIONS(weapon_definition)!=NONE)
 				{
 					struct real_matrix4x3 model_node_matrices[MAXIMUM_NODES_PER_ANIMATION];
 					struct render_model_effect model_effect;
@@ -595,7 +621,7 @@ static void first_person_weapon_draw_hand(
 							0,
 							struct game_globals_first_person_interface);
 					struct animation_graph *animation_graph= animation_graph_definition_get(
-						weapon_definition->weapon.interface_definition.first_person_animations.index);
+						FIRST_PERSON_ANIMATIONS(weapon_definition));
 					struct render_lighting *lighting= object_get_cached_render_lighting(unit_index, FLT_MAX);
 
 					model_effect.modifier_shader= NULL;
@@ -614,16 +640,16 @@ static void first_person_weapon_draw_hand(
 					}
 
 					if (first_person_weapon->weapon_node_remapping_table_valid &&
-						weapon_definition->weapon.interface_definition.first_person_model.index!=NONE)
+						FIRST_PERSON_MODEL(weapon_definition)!=NONE)
 					{
 						model_remap_node_matrices_to_match_animation_graph(
-							weapon_definition->weapon.interface_definition.first_person_model.index,
+							FIRST_PERSON_MODEL(weapon_definition),
 							model_node_matrices,
-							weapon_definition->weapon.interface_definition.first_person_animations.index,
+							FIRST_PERSON_ANIMATIONS(weapon_definition),
 							first_person_weapon->node_matrices,
 							first_person_weapon->weapon_node_remapping_table);
 						render_model(
-							weapon_definition->weapon.interface_definition.first_person_model.index,
+							FIRST_PERSON_MODEL(weapon_definition),
 							0.0f,
 							model_node_matrices,
 							NULL,
@@ -644,7 +670,7 @@ static void first_person_weapon_draw_hand(
 						model_remap_node_matrices_to_match_animation_graph(
 							first_person_interface->hands.index,
 							model_node_matrices,
-							weapon_definition->weapon.interface_definition.first_person_animations.index,
+							FIRST_PERSON_ANIMATIONS(weapon_definition),
 							first_person_weapon->node_matrices,
 							first_person_weapon->hands_node_remapping_table);
 						render_model(
@@ -685,8 +711,10 @@ short first_person_weapon_get_marker_by_name(
 		short hand;
 		short local_player_index= first_person_weapon_index_and_hand_from_weapon_index(weapon_index, &hand);
 		short hand_was= first_person_hand;
+		boolean elite_was= first_person_elite;
 
 		first_person_hand= hand;
+		first_person_elite= first_person_local_player_elite(local_player_index);
 		if (local_player_index!=NONE &&
 			director_get_perspective(local_player_index)==_director_perspective_first_person)
 		{
@@ -694,16 +722,16 @@ short first_person_weapon_get_marker_by_name(
 			struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 
 			if (first_person_weapon->weapon_node_remapping_table_valid &&
-				weapon_definition->weapon.interface_definition.first_person_model.index!=NONE &&
-				weapon_definition->weapon.interface_definition.first_person_animations.index!=NONE)
+				FIRST_PERSON_MODEL(weapon_definition)!=NONE &&
+				FIRST_PERSON_ANIMATIONS(weapon_definition)!=NONE)
 			{
 				marker_count= model_get_marker_by_name(
-					weapon_definition->weapon.interface_definition.first_person_model.index,
+					FIRST_PERSON_MODEL(weapon_definition),
 					name,
 					NULL,
 					first_person_weapon->weapon_node_remapping_table,
 					(short)animation_graph_definition_get(
-						weapon_definition->weapon.interface_definition.first_person_animations.index)->nodes.count,
+						FIRST_PERSON_ANIMATIONS(weapon_definition))->nodes.count,
 					first_person_weapon->node_matrices,
 					FALSE,
 					markers,
@@ -711,6 +739,7 @@ short first_person_weapon_get_marker_by_name(
 			}
 		}
 		first_person_hand= hand_was;
+		first_person_elite= elite_was;
 	}
 
 	return marker_count;
@@ -779,6 +808,7 @@ static boolean first_person_weapon_defer_visibility(
 void first_person_weapon_render_update(
 	void)
 {
+	first_person_elite= first_person_local_player_elite(render.local_player_index);
 	if (render.local_player_index!=NONE)
 	{
 		struct first_person_weapon *first_person_weapon= first_person_weapon_get(render.local_player_index);
@@ -927,6 +957,7 @@ void first_person_weapon_message_from_unit(
 {
 	short local_player_index= first_person_weapon_index_from_unit_index(unit_index);
 
+	first_person_elite= first_person_local_player_elite(local_player_index);
 	first_person_weapon_message(local_player_index, message_type);
 	if (local_player_index==NONE)
 	{
@@ -955,6 +986,7 @@ void first_person_weapon_message_from_weapon(
 	short local_player_index= first_person_weapon_index_and_hand_from_weapon_index(weapon_index, &hand);
 
 	first_person_hand= hand;
+	first_person_elite= first_person_local_player_elite(local_player_index);
 	first_person_weapon_message(local_player_index, message_type);
 	first_person_hand= 0;
 	if (local_player_index==NONE)
@@ -999,7 +1031,7 @@ struct real_matrix4x3 *first_person_weapon_get_node_matrix(
 	}
 	weapon_definition = weapon_definition_get(weapon->definition_index);
 	animation_graph = animation_graph_definition_get(
-		weapon_definition->weapon.interface_definition.first_person_animations.index);
+		FIRST_PERSON_ANIMATIONS(weapon_definition));
 	match_assert(
 		"c:\\halo\\SOURCE\\interface\\first_person_weapons.c",
 		718,
@@ -1062,7 +1094,17 @@ void first_person_weapons_update(
 		{
 			struct first_person_weapon *first_person_weapon= first_person_weapon_get(local_player_index);
 			long unit_index= player_get(player_index)->unit_index;
+			/* port: (Halo 2's species) the Elite's first-person sets: a
+			change of species takes the weapons again */
+			static boolean elite_was[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
 
+			first_person_elite= first_person_local_player_elite(local_player_index);
+			if (first_person_elite!=elite_was[local_player_index])
+			{
+				elite_was[local_player_index]= first_person_elite;
+				first_person_weapon->weapon_index= NONE;
+				first_person_left_weapons[local_player_index].weapon_index= NONE;
+			}
 			if (first_person_weapon->unit_index!=unit_index)
 			{
 				first_person_weapon_new_unit(local_player_index, unit_index);
@@ -1188,7 +1230,7 @@ static void first_person_weapon_start_interpolation(
 	struct weapon_datum *weapon= weapon_get(first_person_weapon->weapon_index);
 	struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 	struct animation_graph *animation_graph= animation_graph_definition_get(
-		weapon_definition->weapon.interface_definition.first_person_animations.index);
+		FIRST_PERSON_ANIMATIONS(weapon_definition));
 
 	/* port: no more nodes than the weapon's orientations hold (a map's count) */
 	csmemcpy(
@@ -1317,7 +1359,7 @@ static void first_person_weapon_set_state(
 			struct weapon_datum *weapon= weapon_get(first_person_weapon->weapon_index);
 			struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 			struct animation_graph *animation_graph= animation_graph_definition_get(
-				weapon_definition->weapon.interface_definition.first_person_animations.index);
+				FIRST_PERSON_ANIMATIONS(weapon_definition));
 
 			if (animation_graph->first_person_weapon_animations.count)
 			{
@@ -1458,9 +1500,9 @@ static void first_person_weapon_build_node_matrices(
 		struct weapon_datum *weapon= weapon_get(weapon_index);
 		struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 		struct model *model= model_definition_get(
-			weapon_definition->weapon.interface_definition.first_person_model.index);
+			FIRST_PERSON_MODEL(weapon_definition));
 		struct animation_graph *animation_graph= animation_graph_definition_get(
-			weapon_definition->weapon.interface_definition.first_person_animations.index);
+			FIRST_PERSON_ANIMATIONS(weapon_definition));
 
 		if (animation_graph->first_person_weapon_animations.count)
 		{
@@ -1714,7 +1756,7 @@ static void first_person_weapon_build_node_matrices(
 		}
 
 		animation_graph_node_matrices_from_orientations(
-			weapon_definition->weapon.interface_definition.first_person_animations.index,
+			FIRST_PERSON_ANIMATIONS(weapon_definition),
 			first_person_weapon->node_matrices,
 			first_person_weapon->node_orientations,
 			&render.camera.position,
@@ -1951,11 +1993,11 @@ static void first_person_weapon_switch_weapons(
 			struct weapon_datum *weapon= weapon_get(weapon_index);
 			struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 
-			if (weapon_definition->weapon.interface_definition.first_person_model.index!=NONE &&
-				weapon_definition->weapon.interface_definition.first_person_animations.index!=NONE)
+			if (FIRST_PERSON_MODEL(weapon_definition)!=NONE &&
+				FIRST_PERSON_ANIMATIONS(weapon_definition)!=NONE)
 			{
 				struct animation_graph *animation_graph= animation_graph_definition_get(
-					weapon_definition->weapon.interface_definition.first_person_animations.index);
+					FIRST_PERSON_ANIMATIONS(weapon_definition));
 
 				if (animation_graph->first_person_weapon_animations.count)
 				{
@@ -2004,13 +2046,13 @@ static void first_person_weapon_switch_weapons(
 							first_person_weapon->hands_node_remapping_table_valid=
 								model_build_remapping_table_for_animation_graph(
 									first_person_interface->hands.index,
-									weapon_definition->weapon.interface_definition.first_person_animations.index,
+									FIRST_PERSON_ANIMATIONS(weapon_definition),
 									first_person_weapon->hands_node_remapping_table);
 						}
 						first_person_weapon->weapon_node_remapping_table_valid=
 							model_build_remapping_table_for_animation_graph(
-								weapon_definition->weapon.interface_definition.first_person_model.index,
-								weapon_definition->weapon.interface_definition.first_person_animations.index,
+								FIRST_PERSON_MODEL(weapon_definition),
+								FIRST_PERSON_ANIMATIONS(weapon_definition),
 								first_person_weapon->weapon_node_remapping_table);
 
 						if (first_person_weapon->weapon_node_remapping_table_valid &&
@@ -2176,9 +2218,9 @@ static void first_person_weapon_update(
 		short animation_update_result;
 		boolean moving;
 
-		model_definition_get(weapon_definition->weapon.interface_definition.first_person_model.index);
+		model_definition_get(FIRST_PERSON_MODEL(weapon_definition));
 		animation_graph= animation_graph_definition_get(
-			weapon_definition->weapon.interface_definition.first_person_animations.index);
+			FIRST_PERSON_ANIMATIONS(weapon_definition));
 
 		if (first_person_weapon->state==_first_person_weapon_state_overheated ||
 			first_person_weapon->state==_first_person_weapon_state_overheating)
@@ -2203,7 +2245,7 @@ static void first_person_weapon_update(
 		/* port: a PAL map's first-person animation at the NTSC maps' pace,
 		which the weapon's timing keeps (port/linux/game/pal_tags.c) */
 		if (!pal_tags_first_person_advance(local_player_index,
-			weapon_definition->weapon.interface_definition.first_person_animations.index,
+			FIRST_PERSON_ANIMATIONS(weapon_definition),
 			first_person_weapon->state_animation.index, first_person_weapon->state_animation.frame_index))
 		{
 			animation_update_result= _animation_no_key_frame;
@@ -2212,7 +2254,7 @@ static void first_person_weapon_update(
 		else
 #endif
 		animation_update_result= animation_update_render_only(
-			weapon_definition->weapon.interface_definition.first_person_animations.index,
+			FIRST_PERSON_ANIMATIONS(weapon_definition),
 			&first_person_weapon->state_animation,
 			&sound_definition_index);
 		if (animation_update_result==_animation_key_frame)
@@ -2246,7 +2288,7 @@ static void first_person_weapon_update(
 		if (first_person_weapon->moving_animation.index!=NONE)
 		{
 			animation_update_render_only(
-				weapon_definition->weapon.interface_definition.first_person_animations.index,
+				FIRST_PERSON_ANIMATIONS(weapon_definition),
 				&first_person_weapon->moving_animation,
 				NULL);
 			if (!moving)
@@ -2519,7 +2561,7 @@ static void weapon_play_first_person_weapon_sound(
 		struct weapon_datum *weapon= weapon_get(weapon_index);
 		struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 
-		if (weapon_definition->weapon.interface_definition.first_person_animations.index!=NONE)
+		if (FIRST_PERSON_ANIMATIONS(weapon_definition)!=NONE)
 		{
 			short state= (short)first_person_weapon_state_from_weapon_message(message_type);
 
@@ -2530,7 +2572,7 @@ static void weapon_play_first_person_weapon_sound(
 				if (animation_type!=NONE)
 				{
 					struct animation_graph *animation_graph= animation_graph_definition_get(
-						weapon_definition->weapon.interface_definition.first_person_animations.index);
+						FIRST_PERSON_ANIMATIONS(weapon_definition));
 					struct animation_graph_first_person_weapon_animations *first_person_weapon_animations=
 						!animation_graph->first_person_weapon_animations.count ?
 							NULL :

@@ -75,7 +75,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 38,
+	H2_WEAPONS_BUILDER_VERSION = 39,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -83,7 +83,7 @@ enum
 	H2W_MAXIMUM_GRAPH_NODES = 64,
 	H2W_FIRST_PERSON_SLOTS = 28,
 	H2W_MAXIMUM_WEAPONS = 16,
-	H2W_TAGS_PER_WEAPON = 6,            /* weapon, graph, projectile, damage, two firing effects */
+	H2W_TAGS_PER_WEAPON = 7,            /* weapon, graph, projectile, damage, two firing effects, the Elite's graph */
 	H2W_MAXIMUM_SOUNDS = 128,
 	H2W_FIRING_EFFECTS = 2,
 	/* (a trigger's firing effect, items/weapons.c's: shot bounds, 32 bytes,
@@ -189,6 +189,10 @@ struct h2w_weapon
 	struct h2w_model world;
 	struct h2w_model first_person;
 	struct h2w_graph *graph;
+	/* the Elite's (Halo 2's dervish set: its arms, the same gun) - its model
+	NONE, graph NULL if not made */
+	struct h2w_model first_person_elite;
+	struct h2w_graph *graph_elite;
 	/* Halo 2's fields */
 	short rounds_initial, rounds_maximum, rounds_loaded;
 	float rounds_per_second, rounds_per_second_maximum;
@@ -332,6 +336,7 @@ static void h2_vehicles_kit_find(unsigned char *kit);
 static long h2_vehicles_for(char const *collection);
 static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first);
 static void h2_vehicles_dispose(void);
+static long h2v_tag_named(struct h2_cache *cache, unsigned long group, char const *name);
 static long h2_vehicles_kit_strips(char *text, long size, long length);
 /* (h2_hud_make.c, at this file's end) */
 static void h2_hud_make(struct build *build);
@@ -2006,6 +2011,28 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			if (w->graph)
 				h2w_model_finish(build, &w->first_person);
 		}
+		/* the Elite's (the second entry: the dervish's arms, the same gun,
+		the dervish's animations) */
+		h2w_model_begin(&w->first_person_elite);
+		if (count > 1 && w->graph && !getenv("HALO_H2_NO_ELITE_ARMS"))
+		{
+			long elite_model = h2_cache_reference(cache, block + 0x10);
+			long elite_jmad = h2_cache_reference(cache, block + 0x10 + 8);
+			long elite_arms = h2v_tag_named(cache, 'mode', "objects\\characters\\dervish\\fp\\fp");
+
+			if (elite_arms != NONE && elite_model != NONE && elite_jmad != NONE &&
+				h2w_model_add(build, &w->first_person_elite, elite_arms, NULL, 5, TRUE) &&
+				h2w_model_add(build, &w->first_person_elite, elite_model, "tens ones", 5, FALSE))
+			{
+				w->graph_elite = h2w_graph_make(build, elite_jmad, &w->first_person_elite);
+				if (w->graph_elite)
+					h2w_model_finish(build, &w->first_person_elite);
+				else
+					w->first_person_elite.model = NONE;
+			}
+			else
+				w->first_person_elite.model = NONE;
+		}
 	}
 	/* its fields: magazine (0x2C0), trigger (0x2C8), barrel (0x2D0) */
 	if (h2_cache_block(cache, t.address + 0x2C0, 0x5C, &count, &block) && count > 0)
@@ -2442,8 +2469,9 @@ H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char 
 		return;
 	}
 	w = h2w.weapons[index / H2W_TAGS_PER_WEAPON];
-	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!', 'effe', 'effe' };
-	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage", " fire", " fire 2" };
+	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!', 'effe', 'effe', 'antr' };
+	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage", " fire", " fire 2",
+		" first person elite" };
 
 	*group = groups[index % H2W_TAGS_PER_WEAPON];
 	snprintf(text, size, "h2\\weapons\\%s%s", w->name, kinds[index % H2W_TAGS_PER_WEAPON]);
@@ -2911,6 +2939,8 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		/* the models' nodes and markers */
 		h2w_model_write(r, h2w_root(r, instances, model_first + w->world.model), &w->world);
 		h2w_model_write(r, h2w_root(r, instances, model_first + w->first_person.model), &w->first_person);
+		if (w->first_person_elite.model != NONE)
+			h2w_model_write(r, h2w_root(r, instances, model_first + w->first_person_elite.model), &w->first_person_elite);
 		if (!base_root)
 		{
 			platform_log("h2 weapons: %s: the kit has no %s", w->name, h2w_kinds[w->kind].base);
@@ -2951,6 +2981,19 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			}
 		}
 		region_reference(r, root + offsetof(struct weapon_definition, object.model), 'mode', tag_id(model_first + w->world.model));
+		/* the Elite's first-person set (its graph the weapon's seventh tag;
+		none made: the Master Chief's graph again, unused) */
+		{
+			unsigned long elite_root = region_alloc(r, sizeof(struct animation_graph));
+			boolean elite = w->first_person_elite.model != NONE && w->graph_elite;
+
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 6) + 20), r->link + elite_root);
+			h2w_graph_write(r, elite_root, elite ? w->graph_elite : w->graph, first + h2w_sound_first());
+			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.port_elite_first_person_model)),
+				elite ? tag_id(model_first + w->first_person_elite.model) : 0xFFFFFFFFUL);
+			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.port_elite_first_person_animations)),
+				elite ? tag_id(weapon_index + 6) : 0xFFFFFFFFUL);
+		}
 		writef(region_at(r, root + offsetof(struct weapon_definition, object.bounding_radius)),
 			build->models[w->world.model].radius + 0.05f);
 		region_reference(r, root + offsetof(struct weapon_definition, weapon.interface_definition.first_person_model), 'mode',
@@ -3193,6 +3236,7 @@ H2_ALIGN static void h2_weapons_dispose(void)
 	for (i = 0; i < h2w.count; i++)
 	{
 		h2w_graph_free(h2w.weapons[i]->graph);
+		h2w_graph_free(h2w.weapons[i]->graph_elite);
 		free(h2w.weapons[i]);
 	}
 	h2w.count = 0;
