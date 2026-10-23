@@ -170,6 +170,7 @@ struct bitmap
 	unsigned long file_offset;  /* in the cache file */
 	unsigned short tint;        /* (water's) its colours this one, R5G6B5; 0 none */
 	unsigned char alpha;        /* (water's) its alpha this one; 0 its own */
+	float alpha_scale;          /* (DXT5) its alpha times this; 0 as it is */
 	short type;                 /* 0 2D, 2 cube */
 	unsigned short ce_flags;    /* (made ones) the bitmap's flags, 0 as made */
 	unsigned char *pixels;      /* (made here, not Halo 2's: written as they are) */
@@ -1309,16 +1310,46 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		long emissive = count > 0 ? h2_cache_reference(build->cache, properties + 0x08) : NONE;
 		boolean additive = strstr(template_name, "_add") != NULL || translucent == NONE;
 		long map = additive ? emissive : translucent;
+		boolean foam = FALSE;
 
 		if (map == NONE)
 			map = diffuse;   /* (its postprocess bitmap, above) */
+		/* (two-map layers that are not the sky's - the shore's wave bands: its
+		first map (the foam, its alpha the bands) blended by its alpha) */
+		if (strstr(template_name, "two_alpha") && !strstr(template_name, "sky") && count > 0)
+		{
+			long definition_count, bitmap_count, k;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b != NONE && !strstr(name, "mask") && !strstr(name, "\\color_") && !strstr(name, "\\default_") &&
+						bitmap_for(build, b) != NONE)
+					{
+						map = b;
+						foam = TRUE;
+						break;
+					}
+				}
+			}
+		}
 		/* (the shore's wave bands drift in, as Halo 2's do) */
 		if (strstr(h2_cache_tag_name(build->cache, tag), "wave"))
 			s->scroll_v = 9.0f;
 		if (map != NONE)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
-		s->blend = additive ? 3 : 1;   /* add, multiply */
+		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (the foam's own alpha is its shape; Halo 2 has a mask over it as
+		well: about a third of it, HALO_H2_FOAM_ALPHA) */
+		if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
+			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.35f;
 	}
 	else if (diffuse != NONE)
 	{
@@ -1326,6 +1357,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		s->alpha_tested = strstr(template_name, "alpha_test") != NULL;
 	}
 	s->rendered = s->bitmap != NONE;
+	if (getenv("HALO_H2_DEBUG") && s->group != 'senv')
+		fprintf(stderr, "h2 level: shader %s: %c%c%c%c blend %d bitmap %ld (%s)\n", h2_cache_tag_name(build->cache, tag),
+			(int)(s->group >> 24), (int)(s->group >> 16 & 255), (int)(s->group >> 8 & 255), (int)(s->group & 255), s->blend,
+			s->bitmap, s->bitmap != NONE ? build->bitmaps[s->bitmap].path : "-");
 	snprintf(s->path, sizeof(s->path), "h2\\shaders\\%s", tag_short_name(h2_cache_tag_name(build->cache, tag)));
 	build->shader_count++;
 
@@ -2284,7 +2319,6 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		/* (under the water's fog plane: geometry below it fogged as seen
 		from here - the plane's index with the top bit) */
 		write16(o + 2, ids->fog != 0xFFFFFFFFUL ? (short)0x8000 : -1);
-		write16(o + 2, -1);
 		write16(o + 4, -1);
 		write16(o + 6, -1);
 		write16(o + 8, -1);
@@ -2510,8 +2544,11 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 {
 	unsigned long ripples;
 	unsigned char *o;
-	static float const angles[4] = { 0.0f, 2.0944f, 1.5708f, -1.5708f };
-	static float const speeds[4] = { 0.03f, 0.02f, 0.05f, 0.025f };
+	/* (Halo 2's water_static: its bump map scrolled 0.2 along x and 0.5
+	along y (the H2EK tag's bump_map animations), tiled about 17 times: two
+	layers each way, the second half the speed against it) */
+	static float const angles[4] = { 0.0f, 1.5708f, 3.1416f, -1.5708f };
+	static float const speeds[4] = { 0.02f, 0.05f, 0.01f, 0.025f };
 	static float const offsets[4][2] = { { 0.0f, 0.0f }, { 0.0f, 0.5f }, { 0.5f, 0.0f }, { 0.25f, 0.25f } };
 	int k;
 
@@ -3562,7 +3599,7 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 			floor everywhere, so the open sea is not black below) */
 			if (build->water_ce && floor_shader != NONE && !getenv("HALO_H2_NO_SEA_FLOOR"))
 				plane_add(build, cluster, x0, x1, y0, y1, height - (getenv("HALO_H2_SEA_FLOOR_DEPTH") ?
-					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 1.0f), floor_shader, 8.0f, grid);
+					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f), floor_shader, 8.0f, grid);
 		}
 	}
 }
@@ -4520,6 +4557,17 @@ H2_ALIGN boolean h2_level_build(
 					free(out);
 			}
 		}
+		/* (a DXT5's alpha scaled: both ends of each block's alpha) */
+		if (b->alpha_scale > 0.0f && b->format == 16)
+		{
+			unsigned long k;
+
+			for (k = 0; k + 16 <= got; k += 16)
+			{
+				p[k] = (unsigned char)(p[k] * b->alpha_scale);
+				p[k + 1] = (unsigned char)(p[k + 1] * b->alpha_scale);
+			}
+		}
 		/* (a tinted DXT5's colour blocks: both ends the tint) */
 		if (b->tint && b->format == 16)
 		{
@@ -4641,7 +4689,7 @@ H2_ALIGN boolean h2_level_build(
 			}
 		}
 	}
-	fog_index = build->has_water && build->water_ce && getenv("HALO_H2_WATER_FOG") ? itmc_first + itmc_count : NONE;
+	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
 	tag_count = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0);
 	result->tag_count = tag_count;
 	{
@@ -4916,14 +4964,14 @@ H2_ALIGN boolean h2_level_build(
 			unsigned char *o;
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * fog_index + 20), tags.link + root);
-			region_reference(&tags, root + 0xB0, 'bitm', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0xBC, 'bitm', 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0xF4, 'lsnd', 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x104, 'snde', 0xFFFFFFFFUL);
 			o = region_at(&tags, root);
 			write16(o, 1);                            /* is water */
 			writef(o + 0x58, 1.0f);                   /* maximum density */
-			writef(o + 0x60, getenv("HALO_H2_WATER_FOG_DISTANCE") ? (float)atof(getenv("HALO_H2_WATER_FOG_DISTANCE")) : 40.0f);
-			writef(o + 0x68, getenv("HALO_H2_WATER_FOG_DEPTH") ? (float)atof(getenv("HALO_H2_WATER_FOG_DEPTH")) : 4.0f);
+			writef(o + 0x60, getenv("HALO_H2_WATER_FOG_DISTANCE") ? (float)atof(getenv("HALO_H2_WATER_FOG_DISTANCE")) : 25.0f);
+			writef(o + 0x68, getenv("HALO_H2_WATER_FOG_DEPTH") ? (float)atof(getenv("HALO_H2_WATER_FOG_DEPTH")) : 0.7f);
 			writef(o + 0x78, getenv("HALO_H2_WATER_FOG_RED") ? 1.0f : build->water_fog_color[0]);
 			writef(o + 0x7C, getenv("HALO_H2_WATER_FOG_RED") ? 0.0f : build->water_fog_color[1]);
 			writef(o + 0x80, getenv("HALO_H2_WATER_FOG_RED") ? 0.0f : build->water_fog_color[2]);
