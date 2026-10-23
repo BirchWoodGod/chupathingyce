@@ -71,7 +71,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 8,
+	H2_WEAPONS_BUILDER_VERSION = 11,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 48,
@@ -266,10 +266,27 @@ static short const h2w_slot_aliases[][2] =
 	{ 8, 7 }, { 7, 8 }, { 25, 24 }, { 22, 21 },
 };
 
+/* the grenades: Halo 2's model on the kit's grenade (its equipment and
+projectile keep this engine's behaviour) */
+static struct
+{
+	char const *h2_model;
+	char const *ce;            /* the kit's equipment's, projectile's and model's path */
+} const h2w_grenades[] =
+{
+	{ "objects\\weapons\\grenade\\frag_grenade\\frag_grenade", "weapons\\frag grenade\\frag grenade" },
+	{ "objects\\weapons\\grenade\\plasma_grenade\\plasma_grenade", "weapons\\plasma grenade\\plasma grenade" },
+};
+#define H2W_GRENADE_COUNT ((long)(sizeof(h2w_grenades) / sizeof(h2w_grenades[0])))
+
 static struct
 {
 	long count;
 	struct h2w_weapon *weapons[H2W_MAXIMUM_WEAPONS];
+	/* the grenades' models (build->models', NONE: not made) and the kit's
+	equipment and projectile */
+	struct h2w_model grenades[H2W_GRENADE_COUNT];
+	long grenade_equipment[H2W_GRENADE_COUNT], grenade_projectile[H2W_GRENADE_COUNT];
 } h2w;
 
 /* ---------- private code: helpers */
@@ -2053,6 +2070,22 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 			free(w);
 		}
 	}
+	/* the grenades' models */
+	for (k = 0; k < H2W_GRENADE_COUNT; k++)
+	{
+		long i, tag = NONE;
+
+		h2w_model_begin(&h2w.grenades[k]);
+		for (i = 0; i < h2_cache_tag_count(build->cache) && tag == NONE; i++)
+		{
+			struct h2_cache_tag c;
+
+			if (h2_cache_tag_get(build->cache, i, &c) && c.group_tag == 'mode' && !strcmp(h2_cache_tag_name(build->cache, i), h2w_grenades[k].h2_model))
+				tag = i;
+		}
+		if (tag != NONE && h2w_model_add(build, &h2w.grenades[k], tag, NULL, 5, FALSE))
+			h2w_model_finish(build, &h2w.grenades[k]);
+	}
 	/* (their textures DXT1, 256 a side: the multiplayer cache's room) */
 	h2w_textures_compress(build, first_bitmap, 256);
 }
@@ -2085,6 +2118,11 @@ H2_ALIGN static char const *h2_weapons_kit_recipe(char const *recipe)
 
 	snprintf(text, sizeof(text), "%s", recipe);
 	length = (long)strlen(text);
+	for (k = 0; k < H2W_GRENADE_COUNT; k++)
+	{
+		if (h2w.grenades[k].model != NONE)
+			length += snprintf(text + length, sizeof(text) - length, "strip mode %s\n", h2w_grenades[k].ce);
+	}
 	for (i = 0; i < h2w.count; i++)
 	{
 		char const *base = h2w_kinds[h2w.weapons[i]->kind].base;
@@ -2115,6 +2153,11 @@ H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
 
 	for (i = 0; i < h2w.count; i++)
 		h2w.weapons[i]->base_weapon = scene_pack_find(kit, 'weap', h2w_kinds[h2w.weapons[i]->kind].base);
+	for (i = 0; i < H2W_GRENADE_COUNT; i++)
+	{
+		h2w.grenade_equipment[i] = scene_pack_find(kit, 'eqip', h2w_grenades[i].ce);
+		h2w.grenade_projectile[i] = scene_pack_find(kit, 'proj', h2w_grenades[i].ce);
+	}
 }
 
 /* the made weapon a netgame collection's name stands for (its tag index
@@ -2263,6 +2306,24 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 {
 	long i;
 
+	/* the grenades: Halo 2's models on the kit's */
+	for (i = 0; i < H2W_GRENADE_COUNT; i++)
+	{
+		long objects[2], k;
+
+		if (h2w.grenades[i].model == NONE)
+			continue;
+		h2w_model_write(r, h2w_root(r, instances, model_first + h2w.grenades[i].model), &h2w.grenades[i]);
+		objects[0] = h2w.grenade_equipment[i];
+		objects[1] = h2w.grenade_projectile[i];
+		for (k = 0; k < 2; k++)
+		{
+			unsigned long root = objects[k] >= 0 ? h2w_root(r, instances, objects[k]) : 0;
+
+			if (root)
+				region_reference(r, root + offsetof(struct object_definition, object.model), 'mode', tag_id(model_first + h2w.grenades[i].model));
+		}
+	}
 	/* the globals' multiplayer weapons (the list the game engines start
 	players with and weapon sets choose from, the assault rifle first): each
 	made weapon in its stand-in's place */
@@ -2285,10 +2346,46 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				unsigned long entry = list - r->link + 16 * k;
 				long index = (short)read16(region_at(r, entry + 12));
 
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 weapons: globals weapon %ld: %08lx tag %ld\n", k, read32(region_at(r, entry)), index);
+
 				for (i = 0; i < h2w.count; i++)
 				{
 					if (index >= 0 && index == h2w.weapons[i]->base_weapon && h2w_kinds[h2w.weapons[i]->kind].replaces_base)
 						region_reference(r, entry, 'weap', tag_id(first + H2W_TAGS_PER_WEAPON * i));
+				}
+			}
+		}
+	}
+	/* every other weapon reference to a stand-in a made weapon replaces
+	(the multiplayer cyborg's own starting weapons, the profiles'...): the
+	made weapon */
+	{
+		unsigned long at;
+
+		unsigned long table_end = instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)(first + h2_weapons_tag_count());
+
+		for (at = 0; at + 16 <= r->b.size; at += 4)
+		{
+			unsigned char *p = region_at(r, at);
+			long index;
+
+			/* (not the tag table's own entries) */
+			if (at >= instances && at < table_end)
+				continue;
+			if (read32(p) != 'weap' || read32(p + 12) == 0xFFFFFFFFUL)
+				continue;
+			index = (long)(read32(p + 12) & 0xFFFF);
+			for (i = 0; i < h2w.count; i++)
+			{
+				if (index == h2w.weapons[i]->base_weapon && h2w_kinds[h2w.weapons[i]->kind].replaces_base &&
+					read32(p + 12) == read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 12)))
+				{
+					region_reference(r, at, 'weap', tag_id(first + H2W_TAGS_PER_WEAPON * i));
+					if (getenv("HALO_H2_DEBUG"))
+						fprintf(stderr, "h2 weapons: a reference to %s at %08lx made %s's\n", h2w_kinds[h2w.weapons[i]->kind].base,
+							r->link + at, h2w.weapons[i]->name);
+					break;
 				}
 			}
 		}
