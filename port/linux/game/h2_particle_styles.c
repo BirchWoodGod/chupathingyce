@@ -1,0 +1,176 @@
+/*
+H2_PARTICLE_STYLES.C
+
+(port) Halo 2's particles' size, alpha and colour over their lives, in
+their tags' reserved bytes: h2_particle_styles.h. The layout (offsets of
+the particle tag, struct particle_definition):
+0x6C  'h2fx'
+0x70  flags (H2_PARTICLE_STYLE_*), a byte; then 3 zero bytes
+0xA0  scale samples, a byte each (255: 1)        (reservedA0[2])
+0xE0  colour samples, red, green, blue a byte    (its shader's reserved bytes before the secondary map)
+0x150 alpha samples, a byte each                 (its shader's reserved bytes after the zsprite scale)
+*/
+
+#include "h2_particle_styles.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- constants */
+
+enum
+{
+	STYLE_MARK = 0x6C,
+	STYLE_FLAGS = 0x70,
+	STYLE_SCALE = 0xA0,
+	STYLE_COLOR = 0xE0,
+	STYLE_ALPHA = 0x150,
+	STYLE_GRAVITY = 0x7C,   /* (reserved7C) */
+	STYLE_DRAG = 0x94,      /* (reserved94) */
+	STYLE_MARK_VALUE = ('h' << 24) | ('2' << 16) | ('f' << 8) | 'x',
+};
+
+/* ---------- private code */
+
+static unsigned char style_byte(float value)
+{
+	return (unsigned char)(value <= 0.0f ? 0 : value >= 1.0f ? 255 : (int)(value * 255.0f + 0.5f));
+}
+
+/* a sample's value at fraction (0..1) of the samples, linear between */
+static float style_sample(unsigned char const *samples, int stride, float fraction, int channel)
+{
+	float at = fraction * (float)(H2_PARTICLE_STYLE_SAMPLES - 1);
+	int k;
+	float a, b;
+
+	if (!(at > 0.0f))
+		at = 0.0f;
+	if (at >= (float)(H2_PARTICLE_STYLE_SAMPLES - 1))
+		at = (float)(H2_PARTICLE_STYLE_SAMPLES - 1) - 0.0001f;
+	k = (int)at;
+	a = samples[k * stride + channel] / 255.0f;
+	b = samples[(k + 1) * stride + channel] / 255.0f;
+	return a + (b - a) * (at - (float)k);
+}
+
+/* ---------- public code */
+
+void h2_particle_style_write(void *definition, struct h2_particle_style const *style)
+{
+	unsigned char *p = (unsigned char *)definition;
+	unsigned long mark = STYLE_MARK_VALUE;
+	int s, c;
+
+	memcpy(p + STYLE_MARK, &mark, 4);
+	p[STYLE_FLAGS] = (unsigned char)style->flags;
+	p[STYLE_FLAGS + 1] = p[STYLE_FLAGS + 2] = p[STYLE_FLAGS + 3] = 0;
+	for (s = 0; s < H2_PARTICLE_STYLE_SAMPLES; s++)
+	{
+		p[STYLE_SCALE + s] = style_byte(style->scale[s]);
+		p[STYLE_ALPHA + s] = style_byte(style->alpha[s]);
+		for (c = 0; c < 3; c++)
+			p[STYLE_COLOR + 3 * s + c] = style_byte(style->color[s][c]);
+	}
+	memcpy(p + STYLE_GRAVITY, &style->gravity, 4);
+	memcpy(p + STYLE_DRAG, &style->drag, 4);
+}
+
+int h2_particle_style_motion(void const *definition, float velocity[3], float dt)
+{
+	unsigned char const *p = (unsigned char const *)definition;
+	unsigned long mark;
+	float gravity, drag, keep;
+
+	memcpy(&mark, p + STYLE_MARK, 4);
+	if (mark != STYLE_MARK_VALUE || !(p[STYLE_FLAGS] & H2_PARTICLE_STYLE_MOTION))
+		return 0;
+	memcpy(&gravity, p + STYLE_GRAVITY, 4);
+	memcpy(&drag, p + STYLE_DRAG, 4);
+	/* (the world's gravity, this engine's: 0.0035651792 a tick squared) */
+	velocity[2] -= gravity * 3.2086613f * dt;
+	keep = 1.0f - drag * dt;
+	if (keep < 0.0f)
+		keep = 0.0f;
+	if (keep < 1.0f)
+	{
+		velocity[0] *= keep;
+		velocity[1] *= keep;
+		velocity[2] *= keep;
+	}
+	return 1;
+}
+
+int h2_particle_style_apply(void const *definition, float age_fraction, float *scale, float *fade,
+	float color_rgb[3], float pixels, float screen_height)
+{
+	unsigned char const *p = (unsigned char const *)definition;
+	unsigned long mark;
+	unsigned char flags;
+
+	static int disabled = -1;
+
+	memcpy(&mark, p + STYLE_MARK, 4);
+	if (mark != STYLE_MARK_VALUE)
+		return 0;
+	/* (HALO_H2_NO_STYLES: as this engine draws them, tests) */
+	if (disabled < 0)
+		disabled = getenv("HALO_H2_NO_STYLES") != NULL;
+	if (disabled)
+		return 0;
+	flags = p[STYLE_FLAGS];
+	if (!(age_fraction >= 0.0f))
+		age_fraction = 0.0f;
+	if (age_fraction > 1.0f)
+		age_fraction = 1.0f;
+	if (flags & H2_PARTICLE_STYLE_SCALE)
+		*scale *= style_sample(p + STYLE_SCALE, 1, age_fraction, 0);
+	if (flags & H2_PARTICLE_STYLE_ALPHA)
+		*fade *= style_sample(p + STYLE_ALPHA, 1, age_fraction, 0);
+	if (flags & H2_PARTICLE_STYLE_COLOR)
+	{
+		int c;
+
+		for (c = 0; c < 3; c++)
+			color_rgb[c] *= style_sample(p + STYLE_COLOR, 3, age_fraction, c);
+	}
+	/* (capped: no bigger than a share of the screen - the overdraw) */
+	if (h2_particle_style_tier() == H2_PARTICLE_STYLE_TIER_CAPPED && screen_height > 0.0f && pixels > 0.0f)
+	{
+		float limit = H2_PARTICLE_STYLE_CAPPED_SCREEN * screen_height;
+		float drawn = pixels * ((flags & H2_PARTICLE_STYLE_SCALE) ? style_sample(p + STYLE_SCALE, 1, age_fraction, 0) : 1.0f);
+
+		if (drawn > limit)
+			*scale *= limit / drawn;
+	}
+	return 1;
+}
+
+short h2_particle_style_tier(void)
+{
+	static short tier = -1;
+
+	if (tier < 0)
+	{
+		char const *setting = getenv("HALO_H2_EFFECTS");
+
+#if defined(HALO_VITA)
+		tier = H2_PARTICLE_STYLE_TIER_CAPPED;
+#else
+		tier = H2_PARTICLE_STYLE_TIER_FULL;
+#endif
+		if (setting && !strcmp(setting, "capped"))
+			tier = H2_PARTICLE_STYLE_TIER_CAPPED;
+		else if (setting && !strcmp(setting, "full"))
+			tier = H2_PARTICLE_STYLE_TIER_FULL;
+	}
+	return tier;
+}
+
+float h2_particle_style_size_scale(void)
+{
+	char const *setting = getenv("HALO_H2_EFFECTS_SIZE");
+	float scale = setting ? (float)atof(setting) : 1.0f;
+
+	return scale > 0.0f ? scale : 1.0f;
+}

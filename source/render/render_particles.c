@@ -31,6 +31,7 @@ symbols in this file:
 #include "units/units.h"
 #ifdef HALO_LINUX
 #include "particle_budget.h"
+#include "h2_particle_styles.h"
 #include "render_epoch.h"
 #endif
 
@@ -546,6 +547,10 @@ void render_particles(
 								real remaining_life;
 								unsigned long flags;
 								word particle_flags;
+#ifdef HALO_LINUX
+								real_argb_color styled_color = particle->color;
+								real_argb_color const *color = &particle->color;
+#endif
 
 #ifdef HALO_LINUX
 								/* (HALO_PARTICLE_RENDER_DIVISOR, above: the
@@ -615,6 +620,18 @@ void render_particles(
 									if (particle->sequence_index < 0 || particle->frame_index < 0)
 										effect_stats_undrawn++;
 								}
+								/* (port) a Halo 2 particle's size, alpha and colour over
+								its life (h2_particle_styles.h: by its tag's mark only;
+								a Halo CE particle draws as it did) */
+								if (h2_particle_style_apply(definition,
+									particle->lifespan > 0.0f ? particle->age / particle->lifespan : 0.0f,
+									&scale, &fade, &styled_color.rgb.red, diameter,
+									(real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0)))
+								{
+									styled_color.alpha = particle->color.alpha;
+									color = &styled_color;
+									SET_FLAG(flags, _build_sprite_true_aspect_bit, TRUE);
+								}
 								/* (port) the particle's frame is the tick's, read
 								mid-change once: not drawn this frame (render_epoch.h) */
 								if (particle->sequence_index >= 0 && particle->frame_index >= 0)
@@ -628,7 +645,11 @@ void render_particles(
 									&direction,
 									particle->rotation,
 									scale,
+#ifdef HALO_LINUX
+									color,
+#else
 									&particle->color,
+#endif
 									fade,
 									flags);
 
