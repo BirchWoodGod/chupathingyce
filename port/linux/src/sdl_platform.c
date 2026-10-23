@@ -1242,8 +1242,8 @@ static BOOL text_entry_key(const SDL_KeyboardEvent *key)
 	}
 	if (!pc_text_entry_active())
 		return keys_taken[key->scancode] != 0;
-	/* (F11 and F12 stay the window's and the mouse's) */
-	if (key->scancode == SDL_SCANCODE_F11 || key->scancode == SDL_SCANCODE_F12)
+	/* (F10, F11 and F12 stay the screenshot's, the window's and the mouse's) */
+	if (key->scancode == SDL_SCANCODE_F10 || key->scancode == SDL_SCANCODE_F11 || key->scancode == SDL_SCANCODE_F12)
 		return FALSE;
 	keys_taken[key->scancode] = 1;
 	switch (key->scancode)
@@ -1498,6 +1498,13 @@ void platform_pump_events(void)
 				platform_mouse_capture(!input_state.mouse_released && !input_state.ui_pointer);
 			}
 #ifndef HALO_NOT_DESKTOP
+			/* F10 saves the frame as a PNG (d3d8_gl.c) */
+			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F10)
+			{
+				extern void d3d8_gl_screenshot_request(void);
+
+				d3d8_gl_screenshot_request();
+			}
 			/* F11 switches between fullscreen and the window (SDL keeps the
 			window's size and place while fullscreen) */
 			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F11)
