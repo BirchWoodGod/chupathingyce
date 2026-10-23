@@ -71,7 +71,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 1,
+	H2_EFFECTS_BUILDER_VERSION = 2,
 
 	H2FX_MAXIMUM_EFFECTS = 160,
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -319,11 +319,33 @@ static struct
 	struct h2fx_sheet *sheets;
 	long target_count;
 	struct h2fx_target *targets;
+	long effect_capacity, emitter_capacity, sheet_capacity, target_capacity;
 	long left_out_beams, left_out_distortion, left_out_systems, left_out_emitters;
 	/* (h2_effects_write) the kit's tags the particles copy and move with */
 	long kit_particle;
 	long kit_physics[NUMBER_OF_H2FX_PHYSICS];
 } h2fx;
+
+/* ---------- private code: room */
+
+/* room for one more element of an array grown as it fills (by step); FALSE
+when full (maximum) or out of memory */
+H2_ALIGN static boolean h2fx_room(void **array, long *capacity, long count, long step, long maximum, unsigned long size)
+{
+	void *grown;
+
+	if (count < *capacity)
+		return TRUE;
+	if (count >= maximum)
+		return FALSE;
+	grown = realloc(*array, (unsigned long)(*capacity + step) * size);
+	if (!grown)
+		return FALSE;
+	memset((char *)grown + (unsigned long)*capacity * size, 0, (unsigned long)step * size);
+	*array = grown;
+	*capacity += step;
+	return TRUE;
+}
 
 /* ---------- private code: reading */
 
@@ -704,7 +726,8 @@ H2_ALIGN static short h2fx_sheet_for(struct build *build, long tag)
 		if (h2fx.sheets[i].h2_tag == tag)
 			return (short)i;
 	}
-	if (h2fx.sheet_count >= H2FX_MAXIMUM_SHEETS || !h2_cache_tag_get(cache, tag, &t) ||
+	if (!h2fx_room((void **)&h2fx.sheets, &h2fx.sheet_capacity, h2fx.sheet_count, 8, H2FX_MAXIMUM_SHEETS, sizeof(*h2fx.sheets)) ||
+		!h2_cache_tag_get(cache, tag, &t) ||
 		!h2_cache_block(cache, t.address + 0x44, IMAGE_SIZE(build), &image_count, &images) || image_count < 1)
 	{
 		return NONE;
@@ -936,7 +959,8 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	short shape;
 	float bounds[2];
 
-	if (h2fx.emitter_count >= H2FX_MAXIMUM_EMITTERS || prt3 == NONE || !h2_cache_tag_get(cache, prt3, &p))
+	if (prt3 == NONE || !h2_cache_tag_get(cache, prt3, &p) ||
+		!h2fx_room((void **)&h2fx.emitters, &h2fx.emitter_capacity, h2fx.emitter_count, 64, H2FX_MAXIMUM_EMITTERS, sizeof(*h2fx.emitters)))
 		return FALSE;
 	m = &h2fx.emitters[h2fx.emitter_count];
 	memset(m, 0, sizeof(*m));
@@ -1300,7 +1324,7 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 			return (short)i;
 		}
 	}
-	if (h2fx.effect_count >= H2FX_MAXIMUM_EFFECTS)
+	if (!h2fx_room((void **)&h2fx.effects, &h2fx.effect_capacity, h2fx.effect_count, 16, H2FX_MAXIMUM_EFFECTS, sizeof(*h2fx.effects)))
 		return NONE;
 	e = &h2fx.effects[h2fx.effect_count];
 	memset(e, 0, sizeof(*e));
@@ -1442,7 +1466,8 @@ H2_ALIGN static void h2fx_target_add(short kind, short material, char const *nam
 {
 	struct h2fx_target *t;
 
-	if (effect == NONE || h2fx.target_count >= H2FX_MAXIMUM_TARGETS)
+	if (effect == NONE ||
+		!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
 		return;
 	t = &h2fx.targets[h2fx.target_count++];
 	t->kind = kind;
@@ -1558,6 +1583,20 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, h2_cache_reference(cache, effects + 4), NONE));
 			}
 		}
+		if (getenv("HALO_H2_DEBUG"))
+		{
+			long m;
+
+			fprintf(stderr, "h2 effects: %s first person markers:", w->name);
+			for (m = 0; m < w->first_person.marker_count; m++)
+				fprintf(stderr, " '%s'(%d %s)", w->first_person.markers[m].name, w->first_person.markers[m].node,
+					w->first_person.markers[m].node >= 0 && w->first_person.markers[m].node < w->first_person.node_count ?
+						w->first_person.nodes[w->first_person.markers[m].node].name : "?");
+			fprintf(stderr, "; world:");
+			for (m = 0; m < w->world.marker_count; m++)
+				fprintf(stderr, " '%s'", w->world.markers[m].name);
+			fprintf(stderr, "\n");
+		}
 		snprintf(name, sizeof(name), "h2\\weapons\\%s bullet", w->name);
 		h2fx_projectile_purposes(build, h2_cache_reference(cache, barrels + 0x8C), name);
 	}
@@ -1605,6 +1644,13 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\warthog\\looping_engine_smoke"), NONE));
 	h2fx_target_add(_h2fx_target_named, 0, "", 0,
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\warthog\\looping_universal_smoke"), NONE));
+	/* (the fusion coils' (Zanzibar's explosive canisters): their damaged
+	sparks and their blast, by name for the object conversion - h2\\effects\\
+	objects\\gear\\human\\military\\fusion_coil_major and _destroyed) */
+	h2fx_target_add(_h2fx_target_named, 0, "", 0,
+		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\gear\\human\\military\\fusion_coil_major"), NONE));
+	h2fx_target_add(_h2fx_target_named, 0, "", 0,
+		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\gear\\human\\military\\fusion_coil_destroyed"), NONE));
 }
 
 /* ---------- private code: gathered */
@@ -1622,15 +1668,6 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 	h2fx.tier = h2_particle_style_tier();
 	if (getenv("HALO_H2_NO_EFFECTS") || (setting && !strcmp(setting, "off")) || !h2_cache_is_mcc(build->cache))
 		return;
-	h2fx.effects = calloc(H2FX_MAXIMUM_EFFECTS, sizeof(*h2fx.effects));
-	h2fx.emitters = calloc(H2FX_MAXIMUM_EMITTERS, sizeof(*h2fx.emitters));
-	h2fx.sheets = calloc(H2FX_MAXIMUM_SHEETS, sizeof(*h2fx.sheets));
-	h2fx.targets = calloc(H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets));
-	if (!h2fx.effects || !h2fx.emitters || !h2fx.sheets || !h2fx.targets)
-	{
-		platform_log("h2 effects: out of memory: the stand-ins stay");
-		return;
-	}
 	h2fx.enabled = TRUE;
 	h2fx_purposes_gather(build);
 	{
@@ -1958,11 +1995,11 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 			o = region_at(r, entry);
 			write16(o + 0, m->environment);
 			write16(o + 2, m->disposition);
-			write16(o + 4, m->camera_mode);
+			write16(o + 4, getenv("HALO_H2_FX_TEST_CAMERA") ? (short)atoi(getenv("HALO_H2_FX_TEST_CAMERA")) : m->camera_mode);
 			write16(o + 8, m->location < e->location_count ? m->location : 0);
 			writef(o + 0xC, yaw);
 			writef(o + 0x10, pitch);
-			writef(o + 0x14, m->offset[0]);
+			writef(o + 0x14, m->offset[0] + (getenv("HALO_H2_FX_TEST_FORWARD") ? (float)atof(getenv("HALO_H2_FX_TEST_FORWARD")) : 0.0f));
 			writef(o + 0x18, m->offset[1]);
 			writef(o + 0x1C, m->offset[2]);
 			writef(o + 0x20, cosf(yaw) * cosf(pitch));
@@ -2111,6 +2148,23 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 			unsigned long made = h2fx_effect_write(r, t->effect, root, particle_first, FALSE);
 
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)target_tag + 20), r->link + made);
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				long ev, events_n = (long)read32(region_at(r, made + H2FX_EFFECT_EVENTS)), locs = (long)read32(region_at(r, made + H2FX_EFFECT_LOCATIONS));
+				unsigned long evs = read32(region_at(r, made + H2FX_EFFECT_EVENTS + 4)), la = read32(region_at(r, made + H2FX_EFFECT_LOCATIONS + 4));
+
+				fprintf(stderr, "h2 effects: %s made again as %s (%ld emitters): %ld events, %ld locations:", t->name, h2fx.effects[t->effect].name,
+					h2fx.effects[t->effect].emitter_count, events_n, locs);
+				for (ev = 0; ev < locs; ev++)
+					fprintf(stderr, " '%s'", (char const *)region_at(r, la - r->link + 32 * (unsigned long)ev));
+				for (ev = 0; ev < events_n; ev++)
+				{
+					unsigned long e0 = evs - r->link + H2FX_EVENT_SIZE * (unsigned long)ev;
+					fprintf(stderr, " | event %ld delay %.2f dur %.2f parts %ld particles %ld", ev, readf(region_at(r, e0 + 8)), readf(region_at(r, e0 + 0x14)),
+						(long)read32(region_at(r, e0 + H2FX_EVENT_PARTS)), (long)read32(region_at(r, e0 + H2FX_EVENT_PARTICLES)));
+				}
+				fprintf(stderr, "\n");
+			}
 		}
 		else
 			platform_log("h2 effects: %s: no effect %s here", h2fx.effects[t->effect].name, t->name);
@@ -2160,6 +2214,8 @@ H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, uns
 	free(keys);
 }
 
+H2_ALIGN static void h2_effects_surfaces_write(struct build *build, struct region *r, unsigned long instances, long bitmap_first);
+
 /* (after the bitmaps are written) the sprite sheets' bitmaps: their
 sequences and sprites, Halo 2's, and all their images */
 H2_ALIGN static void h2_effects_bitmaps_write(struct build *build, struct region *r, unsigned long instances, long bitmap_first)
@@ -2168,6 +2224,7 @@ H2_ALIGN static void h2_effects_bitmaps_write(struct build *build, struct region
 
 	if (!h2fx.enabled)
 		return;
+	h2_effects_surfaces_write(build, r, instances, bitmap_first);
 	for (i = 0; i < h2fx.sheet_count && !r->b.failed; i++)
 	{
 		struct h2fx_sheet const *s = &h2fx.sheets[i];
@@ -2229,7 +2286,56 @@ H2_ALIGN static void h2_effects_bitmaps_write(struct build *build, struct region
 			}
 		}
 	}
-	(void)build;
+}
+
+/* this engine's material type of a Halo 2 shader's material name (what
+an impact, a footstep and a bounce on its surfaces play); NONE: as it is */
+H2_ALIGN static short h2fx_surface_material(char const *name)
+{
+	static struct { char const *h2; short ce; } const names[] =
+	{
+		{ "sand", 1 }, { "snow", 3 }, { "ice", 31 }, { "dirt", 0 }, { "mud", 0 }, { "gravel", 0 }, { "grass", 0 },
+		{ "stone", 2 }, { "concrete", 2 }, { "terrain", 2 }, { "wood", 4 }, { "leafy", 29 }, { "plant", 29 },
+		{ "glass", 9 }, { "liquid", 28 }, { "water", 28 }, { "rubber", 8 }, { "plastic", 27 },
+		{ "metal_thin", 6 }, { "grating", 6 }, { "metal", 7 }, { "energy", 10 },
+	};
+	long i;
+
+	for (i = 0; i < (long)(sizeof(names) / sizeof(names[0])); i++)
+	{
+		if (strstr(name, names[i].h2))
+			return names[i].ce;
+	}
+	return NONE;
+}
+
+/* (after the shaders are written) the level's environment shaders' material
+types from Halo 2's shaders' material names (h2_level.c writes every one
+metal: impacts on sand threw sparks); HALO_H2_NO_SURFACE_MATERIALS: as made */
+H2_ALIGN static void h2_effects_surfaces_write(struct build *build, struct region *r, unsigned long instances, long bitmap_first)
+{
+	long shader_first = bitmap_first - build->shader_count, i, changed = 0;
+
+	if (!h2fx.enabled || getenv("HALO_H2_NO_SURFACE_MATERIALS"))
+		return;
+	for (i = 0; i < build->shader_count; i++)
+	{
+		struct h2_cache_tag t;
+		unsigned long root;
+		char name[64];
+		short type;
+
+		if (build->shaders[i].group != 'senv' || build->shaders[i].h2_tag == NONE ||
+			!h2_cache_tag_get(build->cache, build->shaders[i].h2_tag, &t) ||
+			!h2_cache_string(build->cache, h2_cache_read32(build->cache, t.address + 8), name, sizeof(name)) ||
+			(type = h2fx_surface_material(name)) == NONE || !(root = h2w_root(r, instances, shader_first + i)))
+		{
+			continue;
+		}
+		write16(region_at(r, root + 0x22), type);
+		changed++;
+	}
+	platform_log("h2 effects: %ld of %ld shaders given their Halo 2 material's type", changed, build->shader_count);
 }
 
 H2_ALIGN static void h2_effects_dispose(void)
