@@ -91,6 +91,17 @@ lighting's, h2_lighting.c) and Halo 2's mask is the base's alpha times the
 detail's; and their environment maps' gain (HALO_H2_MODEL_SPECULAR,
 HALO_H2_MODEL_ENV; chosen against the owner's MCC frames: dark rusted
 gates, olive arms with mild highlights) */
+/* the level's lightmap relief (its bump map's directional term) twice the
+pass's formula: Halo 2's term as disassembled (h2_lighting.h) drawn here
+measured weaker than MCC's - the owner's Zanzibar frames' cliffs (the dome,
+the seawall's rocks) dark-streaked along their stretch where ours were pale
+and smooth - with the incident directions Halo 2's (lengths 0.9..1, the
+accuracy a 1 at the combiner: forcing it changed nothing), the bump maps'
+normals MCC's (P8 nearest of the vector palette, its tilts kept); the cause
+of the factor not found, the factor chosen against those frames (1 plain,
+4 too black). The full tier only: the cheap tier's pass has no relief */
+#define H2_LEVEL_RELIEF 2
+
 #define H2_MODEL_SPECULAR_BRIGHTNESS 1.0f
 #define H2_MODEL_ENVIRONMENT_GAIN 1.0f
 
@@ -204,6 +215,22 @@ boolean h2_material_lightmap_program(
 	/* r1.a = a(N.L - Lz) */
 	ps->alpha_inputs[2] = INPUTS(IN_V0 | IN_ALPHA, IN_R1 | IN_ALPHA | MAP_SIGNED, IN_ZERO, IN_ZERO);
 	ps->alpha_outputs[2] = OUT_AB(IN_R1);
+	/* (the relief's strength: times H2_LEVEL_RELIEF, the combiner's output
+	scale - HALO_H2_LEVEL_RELIEF 1, 2 or 4) */
+	{
+		static int relief = -1;
+
+		if (relief < 0)
+		{
+			char const *setting = getenv("HALO_H2_LEVEL_RELIEF");
+
+			relief = setting ? atoi(setting) : H2_LEVEL_RELIEF;
+		}
+		if (relief >= 4)
+			ps->alpha_outputs[2] |= OUT_SCALE_4;
+		else if (relief >= 2)
+			ps->alpha_outputs[2] |= OUT_SCALE_2;
+	}
 	/* r0 = c + c a(N.L - Lz) */
 	ps->rgb_inputs[3] = INPUTS(IN_T2, IN_ONE, IN_T2, IN_R1 | IN_ALPHA | MAP_SIGNED);
 	ps->rgb_outputs[3] = OUT_SUM(IN_R0);
