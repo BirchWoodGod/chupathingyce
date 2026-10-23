@@ -1268,6 +1268,38 @@ static struct
 	{ "fc", "missile", "fc" },
 };
 
+/* (the PC tier) the animations `more` leads made more variants of those
+`first` leads (this engine's permutations: chosen at random, their chances
+even), unless they are already */
+H2_ALIGN static void variants_append(struct h2_graph *graph, short first, short more)
+{
+	short a, last = NONE;
+	long count = 0, k;
+
+	if (first == NONE || more == NONE || first == more)
+		return;
+	for (a = first; a != NONE && count < graph->animation_count; a = graph->animations[a].next, count++)
+	{
+		if (a == more)
+			return;
+		last = a;
+	}
+	for (a = more, k = 0; a != NONE && k < graph->animation_count; a = graph->animations[a].next, k++)
+	{
+		if (a == first)
+			return;
+	}
+	if (last == NONE)
+		return;
+	graph->animations[last].next = more;
+	count += k;
+	for (a = first, k = 0; a != NONE && k < count; a = graph->animations[a].next, k++)
+	{
+		graph->animations[a].weight = 1.0f;
+		graph->animations[a].normalized_weight = (float)(k + 1) / (float)count;
+	}
+}
+
 H2_ALIGN static void slots_fill(struct h2_graph *graph, unsigned long type_any, unsigned long type,
 	short *slots, long slot_count, void const *names, long name_count, short idle_graph, short idle_index)
 {
@@ -1287,6 +1319,18 @@ H2_ALIGN static void slots_fill(struct h2_graph *graph, unsigned long type_any, 
 		if (!where || !type_find(graph, where, table[i].h2, &g, &index))
 			continue;
 		slots[table[i].slot] = source_make(graph, g, index, table[i].make, idle_graph, idle_index);
+		/* (the PC tier: Halo 2's other strikes of a melee its variants) */
+		if (h2_caps_tier() == _h2_caps_tier_pc && slots[table[i].slot] != NONE && !strcmp(table[i].h2, "melee_strike_1"))
+		{
+			static char const *const others[] = { "melee_strike_2", "melee_strike_3" };
+			long k;
+
+			for (k = 0; k < (long)(sizeof(others) / sizeof(others[0])); k++)
+			{
+				if (type_find(graph, where, others[k], &g, &index))
+					variants_append(graph, slots[table[i].slot], source_make(graph, g, index, table[i].make, idle_graph, idle_index));
+			}
+		}
 	}
 }
 
