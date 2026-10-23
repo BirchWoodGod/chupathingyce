@@ -72,7 +72,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 20,
+	H2_WEAPONS_BUILDER_VERSION = 21,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -153,7 +153,8 @@ struct h2w_animation
 struct h2w_graph
 {
 	long node_count;
-	struct h2w_graph_node { char name[32]; short parent, child, sibling; } nodes[H2W_MAXIMUM_GRAPH_NODES];
+	struct h2w_graph_node { char name[32]; short parent, child, sibling; short source; } nodes[H2W_MAXIMUM_GRAPH_NODES];
+	long source_count;          /* (the jmad's nodes, of which nodes are those the model has, and their parents) */
 	long animation_count;
 	struct h2w_animation animations[H2W_MAXIMUM_ANIMATIONS];
 	short slots[H2W_FIRST_PERSON_SLOTS];
@@ -1547,15 +1548,57 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 	{
 		return NULL;
 	}
-	graph->node_count = node_count;
-	for (i = 0; i < node_count; i++)
+	/* the graph's nodes: the jmad's the model has, and their parents (the
+	fingertips, folded into the model's fingers, and the camera's control
+	are left out: their frames are not carried) */
 	{
-		unsigned char const *c = h2_cache_at(cache, nodes + 0x20 * i, 0x20);
+		struct h2w_graph_node all[H2W_MAXIMUM_GRAPH_NODES];
+		boolean keep[H2W_MAXIMUM_GRAPH_NODES];
+		short map[H2W_MAXIMUM_GRAPH_NODES];
 
-		h2w_name(cache, read32(c), graph->nodes[i].name, sizeof(graph->nodes[i].name));
-		graph->nodes[i].sibling = read16(c + 4);
-		graph->nodes[i].child = read16(c + 6);
-		graph->nodes[i].parent = read16(c + 8);
+		for (i = 0; i < node_count; i++)
+		{
+			unsigned char const *c = h2_cache_at(cache, nodes + 0x20 * i, 0x20);
+
+			h2w_name(cache, read32(c), all[i].name, sizeof(all[i].name));
+			all[i].parent = read16(c + 8);
+			keep[i] = h2w_model_node(model, all[i].name) != NONE;
+		}
+		for (i = node_count - 1; i >= 0; i--)
+		{
+			if (keep[i] && all[i].parent >= 0 && all[i].parent < node_count)
+				keep[all[i].parent] = TRUE;
+		}
+		/* (a parent comes before its children in a jmad: kept in order) */
+		for (i = 0; i < node_count; i++)
+		{
+			map[i] = NONE;
+			if (!keep[i])
+				continue;
+			map[i] = (short)graph->node_count;
+			graph->nodes[graph->node_count] = all[i];
+			graph->nodes[graph->node_count].source = (short)i;
+			graph->nodes[graph->node_count].parent = all[i].parent >= 0 && all[i].parent < node_count ? map[all[i].parent] : NONE;
+			graph->node_count++;
+		}
+		for (i = 0; i < graph->node_count; i++)
+		{
+			graph->nodes[i].child = graph->nodes[i].sibling = NONE;
+			for (k = 0; k < graph->node_count && graph->nodes[i].child == NONE; k++)
+			{
+				if (graph->nodes[k].parent == i)
+					graph->nodes[i].child = (short)k;
+			}
+			for (k = i + 1; k < graph->node_count; k++)
+			{
+				if (graph->nodes[k].parent == graph->nodes[i].parent)
+				{
+					graph->nodes[i].sibling = (short)k;
+					break;
+				}
+			}
+		}
+		graph->source_count = node_count;
 	}
 	for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
 		graph->slots[k] = NONE;
@@ -1596,6 +1639,27 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			if (getenv("HALO_H2_DEBUG"))
 				fprintf(stderr, "h2 weapons: animation %s not decoded\n", name);
 			continue;
+		}
+		/* (the samples of the graph's nodes, in its order) */
+		{
+			struct h2w_samples kept;
+			long n;
+
+			memset(&kept, 0, sizeof(kept));
+			kept.frames = s.frames;
+			for (n = 0; n < graph->node_count; n++)
+			{
+				short from = graph->nodes[n].source;
+
+				kept.rotation[n] = s.rotation[from], s.rotation[from] = NULL;
+				kept.translation[n] = s.translation[from], s.translation[from] = NULL;
+				kept.scale[n] = s.scale[from], s.scale[from] = NULL;
+				kept.rotation_animated[n] = s.rotation_animated[from];
+				kept.translation_animated[n] = s.translation_animated[from];
+				kept.scale_animated[n] = s.scale_animated[from];
+			}
+			h2w_samples_free(&s);
+			s = kept;
 		}
 		a = &graph->animations[graph->animation_count];
 		if (!h2w_animation_make(graph, model, &s, type == 1 ? _animation_overlay : _animation_base, name, a))
