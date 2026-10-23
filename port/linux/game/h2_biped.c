@@ -867,9 +867,9 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 			continue;
 		}
 		/* the nodes and weights, in a table after the vertices (moved in by
-		vertices_finish) */
+		vertices_finish) - a copy as long as they are */
 		{
-			unsigned char *grown = realloc(part->vertices, (unsigned long)used * VERTEX_SIZE + (unsigned long)used * 8);
+			unsigned char *grown = malloc((unsigned long)used * VERTEX_SIZE + (unsigned long)used * 8);
 
 			if (!grown)
 			{
@@ -878,6 +878,8 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 				free(strip);
 				goto done;
 			}
+			memcpy(grown, part->vertices, (unsigned long)used * VERTEX_SIZE);
+			free(part->vertices);
 			part->vertices = grown;
 			for (n = 0; n < vertex_count; n++)
 			{
@@ -893,6 +895,17 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 		}
 		part->shader = shader;
 		part->vertex_count = used;
+		/* (the strip as long as it is: it was made room for the worst) */
+		{
+			unsigned short *fitted = malloc((unsigned long)strip_count * sizeof(unsigned short) + 2);
+
+			if (fitted)
+			{
+				memcpy(fitted, strip, (unsigned long)strip_count * sizeof(unsigned short));
+				free(strip);
+				strip = fitted;
+			}
+		}
 		part->strip = strip;
 		part->strip_count = strip_count;
 		for (k = 0; k < 3; k++)
@@ -1945,6 +1958,24 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 	return !host->failed(c);
 }
 
+/* (HALO_H2_DEBUG, Linux) the C library heap's bytes in use: what the
+gathering costs */
+#if defined(__GLIBC__) && !defined(HALO_VITA)
+struct h2_biped_mallinfo2 { size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost; };
+extern struct h2_biped_mallinfo2 h2_biped_mallinfo2(void) __asm__("mallinfo2");
+static unsigned long heap_in_use(void)
+{
+	struct h2_biped_mallinfo2 info = h2_biped_mallinfo2();
+
+	return (unsigned long)(info.uordblks + info.hblkhd);
+}
+#else
+static unsigned long heap_in_use(void)
+{
+	return 0;
+}
+#endif
+
 /* ---------- public code */
 
 H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
@@ -1953,6 +1984,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 	struct h2_bipeds *bipeds;
 	short b;
 	long tags = 0;
+	unsigned long heap_before = heap_in_use();
 
 	if (getenv("HALO_H2_NO_BIPEDS") || !h2_cache_is_mcc(host->cache))
 		return NULL;
@@ -1990,6 +2022,9 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			biped_free(biped);
 			continue;
 		}
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: its model made: the heap %ld KB more than before", biped->name,
+				((long)heap_in_use() - (long)heap_before) / 1024);
 		if (biped->node_count > RENDERER_NODES)
 		{
 			/* (stand_ins.md: a model of more nodes than the renderer skins at
@@ -2007,6 +2042,9 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			biped_free(biped);
 			continue;
 		}
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: its graph made: the heap %ld KB more than before", biped->name,
+				((long)heap_in_use() - (long)heap_before) / 1024);
 		biped->made = TRUE;
 		biped->first_tag = tags;
 		tags += _tag_shaders + biped->shader_count;
@@ -2045,6 +2083,8 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		}
 	}
 	bipeds->tag_count = tags;
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 bipeds: gathered: the heap %ld KB more than before", ((long)heap_in_use() - (long)heap_before) / 1024);
 	if (!tags)
 	{
 		h2_bipeds_free(bipeds);
