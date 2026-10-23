@@ -1558,6 +1558,9 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 	long d;
 
 	s->detail_bitmap[0] = s->detail_bitmap[1] = NONE;
+	/* (debug) HALO_H2_NO_DETAIL_ON=name: those shaders' details left out */
+	if (getenv("HALO_H2_NO_DETAIL_ON") && strstr(h2_cache_tag_name(build->cache, s->h2_tag), getenv("HALO_H2_NO_DETAIL_ON")))
+		primary = secondary = NONE;
 	if (primary != NONE && (d = bitmap_for(build, primary)) != NONE)
 	{
 		build->bitmaps[d].neutral = TRUE;
@@ -7009,6 +7012,92 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 						p[k + colour + 2 * e] = (unsigned char)(c & 255);
 						p[k + colour + 2 * e + 1] = (unsigned char)(c >> 8);
 					}
+				}
+			}
+			/* (a detail map's smaller levels faded to the neutral grey -
+			HALO_H2_DETAIL_FADE, each level's share of its contrast, 1 0.5
+			0.25 0.1 0 by default: whole up close, gone from a distance, where a
+			detail tiled 32 times a base map (the cliffs' slate) reads as a
+			grid over the rock) */
+			if (b->neutral && !getenv("HALO_H2_DETAIL_AS_IS"))
+			{
+				float fade[16] = { 1.0f, 0.5f, 0.25f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+				char const *text = getenv("HALO_H2_DETAIL_FADE");
+				unsigned long lw = b->width, lh = b->height, at = 0;
+				int level;
+
+				if (text)
+				{
+					char const *q = text;
+
+					for (level = 0; level < 16 && *q; level++)
+					{
+						fade[level] = (float)atof(q);
+						while (*q && *q != ',')
+							q++;
+						if (*q == ',')
+							q++;
+						if (!*q)
+						{
+							for (k = (unsigned long)level + 1; k < 16; k++)
+								fade[k] = fade[level];
+						}
+					}
+				}
+				for (level = 0; level < 16 && level <= (int)b->mipmaps; level++)
+				{
+					unsigned long bytes = ((lw + 3) / 4) * ((lh + 3) / 4) * stride, end = at + bytes;
+
+					if (end > got)
+						break;
+					if (fade[level] < 0.999f)
+					{
+						for (k = at; k + stride <= end; k += stride)
+						{
+							int e;
+							unsigned int before0 = p[k + colour] | (p[k + colour + 1] << 8);
+							unsigned int before1 = p[k + colour + 2] | (p[k + colour + 3] << 8);
+
+							for (e = 0; e < 2; e++)
+							{
+								unsigned int c = p[k + colour + 2 * e] | (p[k + colour + 2 * e + 1] << 8);
+								long r = (long)(15.5f + ((float)(c >> 11) - 15.5f) * fade[level] + 0.5f);
+								long g = (long)(31.5f + ((float)((c >> 5) & 63) - 31.5f) * fade[level] + 0.5f);
+								long bl = (long)(15.5f + ((float)(c & 31) - 15.5f) * fade[level] + 0.5f);
+
+								r = r < 0 ? 0 : r > 31 ? 31 : r;
+								g = g < 0 ? 0 : g > 63 ? 63 : g;
+								bl = bl < 0 ? 0 : bl > 31 ? 31 : bl;
+								c = (unsigned int)((r << 11) | (g << 5) | bl);
+								p[k + colour + 2 * e] = (unsigned char)(c & 255);
+								p[k + colour + 2 * e + 1] = (unsigned char)(c >> 8);
+							}
+							/* (a DXT1 block keeps its mode: four colours when its
+							first end was the greater - ends fallen equal, every
+							texel the first; their order turned, swapped and the
+							indices with them (0 and 1, 2 and 3)) */
+							if (stride == 8 && before0 > before1)
+							{
+								unsigned int after0 = p[k] | (p[k + 1] << 8), after1 = p[k + 2] | (p[k + 3] << 8);
+
+								if (after0 == after1)
+									memset(p + k + 4, 0, 4);
+								else if (after0 < after1)
+								{
+									unsigned long bits = read32(p + k + 4);
+
+									p[k] = (unsigned char)(after1 & 255);
+									p[k + 1] = (unsigned char)(after1 >> 8);
+									p[k + 2] = (unsigned char)(after0 & 255);
+									p[k + 3] = (unsigned char)(after0 >> 8);
+									write32(p + k + 4, bits ^ 0x55555555UL);
+								}
+							}
+						}
+					}
+					at = end;
+					lw = lw > 1 ? lw / 2 : 1;
+					lh = lh > 1 ? lh / 2 : 1;
 				}
 			}
 		}
