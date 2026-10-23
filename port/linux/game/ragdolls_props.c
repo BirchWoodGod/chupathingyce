@@ -198,7 +198,7 @@ objects one stands on or against */
 #define PROPS_SPEED(metres_per_second) ((metres_per_second) / 3.048f / TICKS_PER_SECOND)
 /* the fastest a blow or a push throws a prop, and the most it turns one a
 tick (radians) */
-#define PROPS_MAXIMUM_SPEED PROPS_SPEED(14.0f)
+#define PROPS_MAXIMUM_SPEED PROPS_SPEED(9.0f)
 #define PROPS_MAXIMUM_TURN 0.5f
 /* the mass of a biped and of a vehicle pushing (Halo 2's: a Spartan's
 phmo, a Warthog's, kilograms), and the most of a unit's speed a prop is
@@ -206,13 +206,22 @@ given (a light one bounces ahead of a vehicle) */
 #define PROPS_BIPED_MASS 110.0f
 #define PROPS_VEHICLE_MASS 1500.0f
 #define PROPS_PUSH_MOST 1.25f
+/* lighter than this, a prop a moving vehicle is about to strike is let
+through (it would stop a Warthog dead, as a wall: CE's vehicles meet
+scenery so) and knocked ahead of it; the vehicle's body taken as this share
+of its bounding sphere, looked ahead this many ticks; let through at most
+this long */
+#define PROPS_VEHICLE_PASS_MASS 1200.0f
+#define PROPS_VEHICLE_BODY_SHARE 0.6f
+#define PROPS_VEHICLE_LOOK_TICKS 4.0f
+#define PROPS_PASSABLE_MOST_TICKS 90
 /* a biped standing against a prop, meaning to go into it: how fast it
 pushes (a walk, 2 m/s) */
 #define PROPS_BIPED_PUSH_SPEED PROPS_SPEED(2.0f)
 /* the explosion's throw: its acceleration's share given a prop of the
 reference mass, scaled by the square root of its mass against it */
 #define PROPS_REFERENCE_MASS 186.0f
-#define PROPS_EXPLOSION_SHARE 0.55f
+#define PROPS_EXPLOSION_SHARE 0.45f
 /* a shot's least push (1 m/s for the reference mass) and a melee blow's
 (4 m/s) */
 #define PROPS_SHOT_SPEED PROPS_SPEED(1.0f)
@@ -284,6 +293,10 @@ struct props_prop
 	boolean ever_moved;
 	long rest_ticks;
 	long client_moved_time;
+	/* let through by vehicles this many ticks more (_object_no_collisions_bit
+	set: every machine decides it alike, from the vehicles near) */
+	short passable_ticks;
+	short passable_age;
 };
 
 /* one prop's place on the wire (36 bytes) */
@@ -1259,7 +1272,9 @@ void ragdolls_props_note_damage(
 	kind = &props.kinds[prop->kind];
 	melee = effect->damage.category == 6;
 	explosion = !melee && effect->cutoff_radius > 0.f;
-	mass_scale = sqrtf(PROPS_REFERENCE_MASS / MAX(1.f, kind->mass));
+	/* (a light one thrown harder, a heavy one less: no more than 1.4 times
+	the reference's - a tire flies some metres, not across the map) */
+	mass_scale = PIN(sqrtf(PROPS_REFERENCE_MASS / MAX(1.f, kind->mass)), 0.1f, 1.4f);
 	if (!props_wake(prop, explosion ? "an explosion" : melee ? "a melee blow" : "a shot"))
 		return;
 	props_stats.blows++;
@@ -1320,9 +1335,121 @@ void ragdolls_props_note_damage(
 	props_push(prop, &at, &dv);
 }
 
-/* the units walking and driving into props: each living biped's and each
-moving vehicle's motion (a biped against one, its throttle) met with a
-vector that finds scenery; one that finds a prop pushes it */
+/* a prop let through by vehicles (its collision off) or not */
+static void props_set_passable(
+	struct props_prop *prop,
+	struct object_datum *object,
+	boolean passable)
+{
+	if (passable && prop->passable_ticks <= 0)
+		prop->passable_age = 0;
+	prop->passable_ticks = passable ? 3 : 0;
+	SET_FLAG(object->object.flags, _object_no_collisions_bit, passable);
+}
+
+/* each machine, each tick: the light props a moving vehicle is about to
+strike let through (its body - a share of its sphere - swept the next few
+ticks meets the prop's sphere), the rest solid again once no vehicle is
+near; the machine that runs the game knocks them ahead (props_unit_contacts) */
+static void props_vehicle_passage(
+	boolean authority)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	short index;
+
+	for (index = 0; index < props.count; index++)
+	{
+		struct props_prop *prop = &props.props[index];
+		struct object_datum *prop_object;
+
+		if (prop->passable_ticks <= 0 || !(prop_object = object_try_and_get(prop->object_index)))
+			continue;
+		prop->passable_age++;
+		if (--prop->passable_ticks <= 0 || prop->passable_age > PROPS_PASSABLE_MOST_TICKS)
+			props_set_passable(prop, prop_object, FALSE);
+	}
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		real_vector3d velocity = object->object.translational_velocity;
+		real speed = props_length(&velocity);
+		real body = PROPS_VEHICLE_BODY_SHARE * object->object.bounding_sphere_radius;
+
+		if (object->object.parent_object_index != NONE || speed < 0.02f)
+			continue;
+		for (index = 0; index < props.count; index++)
+		{
+			struct props_prop *prop = &props.props[index];
+			struct object_datum *prop_object;
+			struct props_kind const *kind = &props.kinds[prop->kind];
+			real_vector3d to, away;
+			real_point3d nearest;
+			real t, distance, reach;
+
+			if (prop->state == _prop_free || kind->mass >= PROPS_VEHICLE_PASS_MASS ||
+				!(prop_object = object_try_and_get(prop->object_index)))
+			{
+				continue;
+			}
+			props_between(&object->object.bounding_sphere_center, &prop_object->object.bounding_sphere_center, &to);
+			reach = body + prop_object->object.bounding_sphere_radius;
+			if (props_length(&to) > reach + speed * PROPS_VEHICLE_LOOK_TICKS)
+				continue;
+			t = PIN(props_dot(&to, &velocity) / (speed * speed), 0.f, PROPS_VEHICLE_LOOK_TICKS);
+			nearest = object->object.bounding_sphere_center;
+			props_move(&nearest, &velocity, t);
+			distance = props_distance(&nearest, &prop_object->object.bounding_sphere_center);
+			if (distance > reach)
+				continue;
+			/* (struck, or about to be: through, and knocked ahead) */
+			if (prop->passable_ticks <= 0 && props_log_level())
+			{
+				platform_log("h2 physics: %s %08lx let through by vehicle %08lx (%.1f m/s)", kind->name,
+					(unsigned long)prop->object_index, (unsigned long)iterator.index,
+					(double)(speed * 3.048f * TICKS_PER_SECOND));
+			}
+			props_set_passable(prop, prop_object, TRUE);
+			if (authority && (prop->state == _prop_awake || props_wake(prop, "a vehicle")))
+			{
+				/* (no more than the vehicle's own speed, and the most a blow
+				gives: a tire knocked some metres, not over the roofs) */
+				real share = MIN(1.f, props_push_share(PROPS_VEHICLE_MASS, kind->mass));
+				real wanted = MIN(speed * share, 0.8f * PROPS_MAXIMUM_SPEED);
+				real_vector3d prop_velocity, direction, dv;
+				real_point3d middle;
+				real along;
+
+				/* (along the vehicle's way, and out to the side it is on) */
+				away = to;
+				away.k = 0.f;
+				props_normalize(&away);
+				direction = velocity;
+				props_normalize(&direction);
+				direction.i += 0.5f * away.i;
+				direction.j += 0.5f * away.j;
+				props_normalize(&direction);
+				props_middle(prop, &middle, &prop_velocity);
+				along = props_dot(&prop_velocity, &direction);
+				if (along < wanted)
+				{
+					dv.i = direction.i * (wanted - along);
+					dv.j = direction.j * (wanted - along);
+					dv.k = direction.k * (wanted - along) + 0.2f * (wanted - along);
+					/* (struck low on the vehicle's side: it tumbles) */
+					middle.z -= 0.3f * prop->radius;
+					props_move(&middle, &away, -0.5f * prop->radius);
+					props_push(prop, &middle, &dv);
+				}
+			}
+		}
+	}
+}
+
+/* the units walking and driving into props: each living biped's motion
+(against one, its throttle) and each moving vehicle's into a heavy prop
+(the light ones: props_vehicle_passage) met with a vector that finds
+scenery; one that finds a prop pushes it */
 static void props_unit_contacts(
 	void)
 {
@@ -1372,8 +1499,12 @@ static void props_unit_contacts(
 			real_vector3d to;
 			short ray;
 
-			if (prop->state == _prop_free || !(prop_object = object_try_and_get(prop->object_index)))
+			if (prop->state == _prop_free || prop->passable_ticks > 0 ||
+				(vehicle && props.kinds[prop->kind].mass < PROPS_VEHICLE_PASS_MASS) ||
+				!(prop_object = object_try_and_get(prop->object_index)))
+			{
 				continue;
+			}
 			middle = prop_object->object.bounding_sphere_center;
 			props_between(&object->object.bounding_sphere_center, &middle, &to);
 			if (props_length(&to) > prop_object->object.bounding_sphere_radius + reach + unit_radius ||
@@ -1415,9 +1546,6 @@ static void props_unit_contacts(
 					dv.i = direction.i * (wanted - along);
 					dv.j = direction.j * (wanted - along);
 					dv.k = direction.k * (wanted - along);
-					/* (a vehicle's knock lifts a light one a little) */
-					if (vehicle && share > 0.5f)
-						dv.k += 0.25f * (wanted - along);
 					props_push(prop, &collision.point, &dv);
 					break;
 				}
@@ -1544,7 +1672,9 @@ static void props_step(
 
 		props_between(&particle->start, &particle->position, &velocity);
 		props_stats.rays++;
-		if (ragdolls_solver_collide_particle(particle, PROPS_COLLISION_FLAGS, prop->object_index, &kind->friction, &met) &&
+		if (ragdolls_solver_collide_particle(particle, prop->passable_ticks > 0 ?
+				PROPS_COLLISION_FLAGS & ~FLAG(_collision_test_objects_vehicles_bit) : PROPS_COLLISION_FLAGS,
+				prop->object_index, &kind->friction, &met) &&
 			met != NONE)
 		{
 			struct props_prop *other = props_of_object(met);
@@ -1637,10 +1767,13 @@ void ragdolls_props_tick(
 		return;
 	for (index = 0; index < props.count; index++)
 		props.props[index].moved = FALSE;
+	started = vita_host_time_us();
+	/* (on every machine: its own vehicles - a client's own Warthog is its
+	to drive - pass the light props alike) */
+	props_vehicle_passage(props_authority());
 	/* (a client follows its host) */
 	if (!props_authority())
 		return;
-	started = vita_host_time_us();
 	props_unit_contacts();
 	for (index = 0; index < props.count; index++)
 	{
@@ -1928,7 +2061,7 @@ static struct props_prop *props_test_find(
 
 		if (prop->state == _prop_free)
 			continue;
-		if ((!strcmp(name, "any") || strstr(props.kinds[prop->kind].name, name)) && seen++ == nth)
+		if ((!strcmp(name, "any") || !strcmp(props.kinds[prop->kind].name, name)) && seen++ == nth)
 			return prop;
 	}
 	return NULL;
@@ -2023,6 +2156,30 @@ void ragdolls_props_test_command(
 		area_of_effect_cause_damage(&damage, NONE);
 		return;
 	}
+	/* (ground x0 y0 x1 y1: the ground's height at ten points along a line) */
+	if (!strcmp(word, "ground"))
+	{
+		float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+		char line[512] = "";
+		short k;
+
+		sscanf(arguments, " %31s %f %f %f %f", word, &x0, &y0, &x1, &y1);
+		for (k = 0; k <= 10; k++)
+		{
+			struct collision_result collision;
+			real_point3d at;
+			real_vector3d down = { 0.f, 0.f, -60.f };
+			size_t used = strlen(line);
+
+			at.x = x0 + (x1 - x0) * k / 10.f;
+			at.y = y0 + (y1 - y0) * k / 10.f;
+			at.z = 30.f;
+			snprintf(line + used, sizeof(line) - used, " %.2f", collision_test_vector(FLAG(_collision_test_structure_bit) |
+				FLAG(_collision_test_front_facing_surfaces_bit), &at, &down, NONE, &collision) ? (double)collision.point.z : -99.0);
+		}
+		platform_log("props ground %.1f %.1f -> %.1f %.1f:%s", (double)x0, (double)y0, (double)x1, (double)y1, line);
+		return;
+	}
 	if (!strcmp(word, "list") || !strcmp(word, "hash"))
 	{
 		short moved;
@@ -2056,6 +2213,161 @@ void ragdolls_props_test_command(
 			props_stats.slept, props_stats.steps, props_stats.pushes, props_stats.blows, props_stats.rays, props_stats.lost,
 			props_stats.sent, props_stats.received, (int)props_stats.most_awake, props_stats.busy_ticks,
 			props_stats.busy_ticks ? (double)props_stats.busy_us / props_stats.busy_ticks / 1000.0 : 0.0);
+	}
+	/* (put NAME n x y: the prop stood on the ground there; ram x y yaw
+speed: player 0's vehicle (else the nearest Warthog) put on the ground
+there facing yaw degrees, moving at speed m/s - it coasts) */
+	else if (!strcmp(word, "put") || !strcmp(word, "ram"))
+	{
+		boolean ram = !strcmp(word, "ram");
+		struct props_prop *prop = NULL;
+		struct object_datum *target = NULL;
+		long target_index = NONE;
+		struct collision_result collision;
+		real_point3d at;
+		real_vector3d down = { 0.f, 0.f, -60.f }, forward;
+		float x = 0.f, y = 0.f, yaw = 0.f, speed = 0.f;
+
+		if (ram)
+		{
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+
+			sscanf(arguments, " %31s %f %f %f %f", word, &x, &y, &yaw, &speed);
+			if (player && player->unit_index != NONE && (target = object_try_and_get(player->unit_index)) != NULL &&
+				target->object.parent_object_index != NONE)
+			{
+				target_index = target->object.parent_object_index;
+				target = object_try_and_get(target_index);
+			}
+			else if (target)
+			{
+				/* (not riding: the nearest vehicle to it, empty - no driver to
+				brake it) */
+				struct object_iterator iterator;
+				struct object_datum *vehicle;
+				real nearest = 1e9f;
+				real_point3d from = target->object.position;
+
+				target = NULL;
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((vehicle = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+				{
+					real distance = props_distance(&from, &vehicle->object.position);
+
+					if (strstr(tag_get_name(vehicle->definition_index), "warthog") && distance < nearest)
+					{
+						nearest = distance;
+						target = vehicle;
+						target_index = iterator.index;
+					}
+				}
+			}
+		}
+		else
+		{
+			sscanf(arguments, " %31s %63s %d %f %f", word, name, &nth, &x, &y);
+			prop = props_test_find(name, nth);
+			if (prop)
+			{
+				target_index = prop->object_index;
+				target = object_try_and_get(target_index);
+			}
+		}
+		if (!target)
+		{
+			platform_log("props test: nothing to %s", word);
+			return;
+		}
+		at.x = x;
+		at.y = y;
+		at.z = 30.f;
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			&at, &down, NONE, &collision))
+		{
+			at = collision.point;
+		}
+		forward.i = cosf(yaw * 0.017453292f);
+		forward.j = sinf(yaw * 0.017453292f);
+		forward.k = 0.f;
+		if (prop)
+		{
+			real lowest = 0.f;
+			short index;
+
+			for (index = 0; index < prop->particle_count; index++)
+				lowest = MIN(lowest, prop->local[index].z);
+			at.z -= lowest - PROPS_PARTICLE_RADIUS - 0.01f;
+			if (prop->state == _prop_awake)
+				props_sleep(prop, "put");
+			object_set_position(target_index, &at, &forward, global_up3d);
+			prop->moved = prop->ever_moved = TRUE;
+		}
+		else
+		{
+			at.z += 0.6f;
+			object_set_position(target_index, &at, &forward, global_up3d);
+			target->object.translational_velocity.i = forward.i * PROPS_SPEED(speed);
+			target->object.translational_velocity.j = forward.j * PROPS_SPEED(speed);
+			target->object.translational_velocity.k = 0.f;
+			target->object.angular_velocity = *global_zero_vector3d;
+			SET_FLAG(target->object.flags, _object_at_rest_bit, FALSE);
+			object_activate(target_index);
+		}
+		platform_log("props test: %s %08lx at %.2f %.2f %.2f", word, (unsigned long)target_index, (double)at.x,
+			(double)at.y, (double)at.z);
+	}
+	/* (bring NAME n distance: the prop put that far in front of player 0's
+	unit, or the vehicle it drives, on the ground below - a test's setup) */
+	else if (!strcmp(word, "bring"))
+	{
+		struct props_prop *prop = props_test_find(name, nth);
+		long player_index = local_player_get_player_index(0);
+		struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+		struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+		struct collision_result collision;
+		real_point3d at;
+		real_vector3d forward, down = { 0.f, 0.f, -4.f };
+
+		if (unit && unit->object.parent_object_index != NONE)
+			unit = object_try_and_get(unit->object.parent_object_index);
+		if (!prop || !unit)
+		{
+			platform_log("props test: no prop \"%s\" %d or no player", name, nth);
+			return;
+		}
+		/* (along where it goes, moving; else where it faces) */
+		forward = unit->object.translational_velocity;
+		forward.k = 0.f;
+		if (props_length(&forward) < 0.02f)
+		{
+			forward = unit->object.forward;
+			forward.k = 0.f;
+		}
+		props_normalize(&forward);
+		at = unit->object.position;
+		props_move(&at, &forward, a > 0.f ? a : 4.f);
+		at.z += 1.5f;
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			&at, &down, NONE, &collision))
+		{
+			at = collision.point;
+		}
+		/* (its lowest particle on the ground) */
+		{
+			real lowest = 0.f;
+			short index;
+
+			for (index = 0; index < prop->particle_count; index++)
+				lowest = MIN(lowest, prop->local[index].z);
+			at.z -= lowest - PROPS_PARTICLE_RADIUS - 0.01f;
+		}
+		if (prop->state == _prop_awake)
+			props_sleep(prop, "brought");
+		object_set_position(prop->object_index, &at, global_forward3d, global_up3d);
+		prop->moved = prop->ever_moved = TRUE;
+		platform_log("props test: %s %08lx brought to %.2f %.2f %.2f", props.kinds[prop->kind].name,
+			(unsigned long)prop->object_index, (double)at.x, (double)at.y, (double)at.z);
 	}
 	else if (!strcmp(word, "boom") || !strcmp(word, "shoot") || !strcmp(word, "push"))
 	{
