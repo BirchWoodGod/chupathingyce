@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 44,
+	H2_WEAPONS_BUILDER_VERSION = 46,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 96,
@@ -717,6 +717,108 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 	return shaders[pink];
 }
 
+/* a Halo 2 plasma shader's glow made from its mask (the shader's first
+bitmap named "mask": its brightness the glow's, times the colour - kind 0
+light blue, 1 the needler's pink): a 32-bit bitmap and an added
+shader_transparent_chicago; NONE if it cannot be (then the flat glow) */
+H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, int kind)
+{
+	static struct { long build; long shader_tag; short shader; } made[16];
+	static long made_count;
+	static unsigned char const colours[2][3] = { { 110, 190, 255 }, { 210, 70, 255 } };   /* R G B */
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, k, mask = NONE, b;
+	unsigned long definitions, bitmaps, size = 0;
+	unsigned short w = 0, h = 0, format = 0;
+	unsigned char *raw, *rgba, *pixels;
+	struct shader *sh;
+	char path[96];
+
+	for (k = 0; k < made_count; k++)
+	{
+		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
+			return made[k].shader;
+	}
+	if (made_count >= 16 || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+	{
+		return NONE;
+	}
+	for (k = 0; k < bitmap_count && mask == NONE; k++)
+	{
+		long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+
+		if (candidate != NONE && strstr(h2_cache_tag_name(cache, candidate), "mask"))
+			mask = candidate;
+	}
+	if (mask == NONE || !(raw = image_pixels(build, mask, &w, &h, &format, &size)))
+		return NONE;
+	if (!w || !h || w > 256 || h > 256 || (w & 3) || (h & 3) || !(rgba = malloc((unsigned long)w * h * 4)))
+	{
+		free(raw);
+		return NONE;
+	}
+	if (format == 14 && size >= (unsigned long)w * h / 2)
+		dxt1_decode(raw, w, h, rgba);
+	else if ((format == 15 || format == 16) && size >= (unsigned long)w * h)
+	{
+		/* (DXT3/5: their colour halves as a DXT1 image) */
+		unsigned long blocks = ((unsigned long)w / 4) * (h / 4), n;
+		unsigned char *colour = malloc(blocks * 8);
+
+		if (colour)
+		{
+			for (n = 0; n < blocks; n++)
+				memcpy(colour + 8 * n, raw + 16 * n + 8, 8);
+			dxt1_decode(colour, w, h, rgba);
+			free(colour);
+		}
+	}
+	else if ((format == 10 || format == 11) && size >= (unsigned long)w * h * 4)
+		memcpy(rgba, raw, (unsigned long)w * h * 4);
+	else
+	{
+		free(raw);
+		free(rgba);
+		return NONE;
+	}
+	free(raw);
+	pixels = rgba;
+	for (k = 0; k < (long)w * h; k++)
+	{
+		unsigned char *p = pixels + 4 * k;   /* B G R A */
+		int light = p[0] > p[1] ? p[0] : p[1];
+
+		light = p[2] > light ? p[2] : light;
+		/* (a third of the colour throughout, the mask's light over it: the
+		crystals lit as Halo 2's are, their tips brighter) */
+		light = 90 + light * (255 - 90) / 255;
+		p[0] = (unsigned char)(colours[kind][2] * light / 255);
+		p[1] = (unsigned char)(colours[kind][1] * light / 255);
+		p[2] = (unsigned char)(colours[kind][0] * light / 255);
+		p[3] = 255;
+	}
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s glow", tag_short_name(h2_cache_tag_name(cache, mask)));
+	b = bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
+	if (b == NONE)
+		return NONE;
+	sh = &build->shaders[build->shader_count];
+	memset(sh, 0, sizeof(*sh));
+	sh->h2_tag = NONE;
+	sh->bitmap = b;
+	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	sh->group = 'schi';
+	sh->blend = 3;          /* added */
+	sh->rendered = TRUE;
+	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s glow", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	made[made_count].build = (long)(unsigned long)build;
+	made[made_count].shader_tag = shader_tag;
+	made[made_count].shader = (short)build->shader_count++;
+	return made[made_count++].shader;
+}
+
 /* the model's node of that name, NONE if none */
 H2_ALIGN static short h2w_model_node(struct h2w_model const *m, char const *name)
 {
@@ -1018,7 +1120,12 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\meter"))
 				shaders[i] = NONE;
 			else if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\plasma"))
-				shaders[i] = h2w_plasma_shader(build, strstr(name, "needle") != NULL);
+			{
+				/* (its mask's glow, else the flat one) */
+				shaders[i] = h2w_plasma_masked(build, shader, strstr(name, "needle") != NULL);
+				if (shaders[i] == NONE)
+					shaders[i] = h2w_plasma_shader(build, strstr(name, "needle") != NULL);
+			}
 			/* (a scope's screen - Halo 2 draws the zoomed view in it - a dim
 			lit glass) */
 			else if (strstr(name, "_screen"))
