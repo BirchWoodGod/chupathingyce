@@ -4472,9 +4472,11 @@ bringto) as the Vita's Play page does (main_request_host_command),
 "@sound tag [n]" plays that sound tag (the nth so named) as
 sound_impulse_start does with no object, and "@weapon P name" takes
 player P's weapons and gives it one of the first weapon tag with name in
-its name ("@front P Q distance [side]" stands player Q's unit in front of
-player P's, facing it, and "@orbit P distance yaw pitch" puts the debug
-camera on player P's unit: the player models' tests). In a desktop test
+its name ("@front P Q distance [side [height]]" stands player Q's unit in
+front of player P's, facing it, "@orbit P distance yaw pitch" puts the debug
+camera on player P's unit, "@anim P name [frame]" plays an animation of its
+graph on player P's unit and "@marker P name" logs where one of its markers
+is: the player models' tests). In a desktop test
 build "@mouse dx dy" and "@key name" push a
 motion of the mouse or a key's press into SDL's queue, as the real ones
 arrive (sdl_platform.c; "@aim angles" logs the facing). Each runs once,
@@ -4916,18 +4918,19 @@ static void main_test_commands_update(
 				}
 			}
 		}
-		/* "@front P Q distance [side]": player Q's unit stands distance in
-		front of player P's (side to its left), turned to face it - a model
-		to look at in P's own view (the player models' tests) */
+		/* "@front P Q distance [side [height]]": player Q's unit stands
+		distance in front of player P's (side to its left, height above),
+		turned to face it - a model to look at in P's own view (the player
+		models' tests) */
 		else if (!strncmp(commands[index].command, "@front ", 7))
 		{
 			long viewer = NONE, subject = NONE;
-			float distance, side = 0.0f;
+			float distance, side = 0.0f, height = 0.0f;
 			struct data_iterator iterator;
 			struct player_datum *player;
 			long viewer_unit = NONE, subject_unit = NONE;
 
-			if (sscanf(commands[index].command + 7, "%ld %ld %f %f", &viewer, &subject, &distance, &side) >= 3)
+			if (sscanf(commands[index].command + 7, "%ld %ld %f %f %f", &viewer, &subject, &distance, &side, &height) >= 3)
 			{
 				data_iterator_new(&iterator, player_data);
 				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -4945,11 +4948,86 @@ static void main_test_commands_update(
 
 					position.x += distance * forward.i - side * forward.j;
 					position.y += distance * forward.j + side * forward.i;
+					position.z += height;
 					facing.i = -forward.i;
 					facing.j = -forward.j;
 					facing.k = 0.0f;
 					normalize3d(&facing);
 					object_set_position(subject_unit, &position, &facing, NULL);
+				}
+			}
+		}
+		/* "@anim P name [frame]": player P's unit plays its own graph's
+		animation of that name (as custom_animation does; at that frame,
+		held, given one) - the player models' tests */
+		else if (!strncmp(commands[index].command, "@anim ", 6))
+		{
+			long player_absolute_index = NONE;
+			char name[64];
+			int frame = -1;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			if (sscanf(commands[index].command + 6, "%ld %63s %d", &player_absolute_index, name, &frame) >= 2)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+						player->unit_index != NONE)
+					{
+						struct object_datum *object = object_get(player->unit_index);
+						long graph = object_definition_get(object->definition_index)->object.animation_graph.index;
+						boolean played = frame >= 0 ?
+							unit_custom_animation_at_frame(player->unit_index, graph, name, FALSE, (short)frame) :
+							unit_start_user_animation(player->unit_index, graph, name, FALSE);
+
+						platform_log("anim: player %ld plays '%s'%s", player_absolute_index, name, played ? "" : ": not found");
+					}
+				}
+			}
+		}
+		/* "@marker P name": where player P's unit's marker of that name is
+		(its position, forward and up), and its weapon's (the player models'
+		tests) */
+		else if (!strncmp(commands[index].command, "@marker ", 8))
+		{
+			long player_absolute_index = NONE;
+			char name[64];
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			if (sscanf(commands[index].command + 8, "%ld %63[^\n]", &player_absolute_index, name) == 2)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
+						player->unit_index != NONE)
+					{
+						struct object_marker marker;
+						struct object_datum *object = object_get(player->unit_index);
+
+						if (object_get_marker_by_name(player->unit_index, name, &marker, 1) > 0)
+						{
+							platform_log("marker: player %ld '%s' node %d at %.3f %.3f %.3f forward %.2f %.2f %.2f up %.2f %.2f %.2f (unit at %.3f %.3f %.3f forward %.2f %.2f %.2f)",
+								player_absolute_index, name, (int)marker.node_index, marker.matrix.position.x, marker.matrix.position.y,
+								marker.matrix.position.z, marker.matrix.forward.i, marker.matrix.forward.j, marker.matrix.forward.k,
+								marker.matrix.up.i, marker.matrix.up.j, marker.matrix.up.k, object->object.position.x, object->object.position.y,
+								object->object.position.z, object->object.forward.i, object->object.forward.j, object->object.forward.k);
+						}
+						else
+							platform_log("marker: player %ld has no '%s'", player_absolute_index, name);
+						if (object->object.first_child_object_index != NONE)
+						{
+							struct object_datum *child = object_get(object->object.first_child_object_index);
+
+							platform_log("marker: its child %s at %.3f %.3f %.3f forward %.2f %.2f %.2f up %.2f %.2f %.2f",
+								tag_name_strip_path(tag_get_name(child->definition_index)), child->object.position.x,
+								child->object.position.y, child->object.position.z, child->object.forward.i, child->object.forward.j,
+								child->object.forward.k, child->object.up.i, child->object.up.j, child->object.up.k);
+						}
+					}
 				}
 			}
 		}
