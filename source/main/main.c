@@ -5181,6 +5181,21 @@ static void main_test_commands_update(
 		/* @hit N name forward left up: each vehicle (HALO_TEST_HURT_ONLY's)
 		damaged N times by the damage effect whose name has `name` in it, at
 		that point of its model's (Halo 2's vehicles' damage sections) */
+		/* @items: each weapon and equipment lying in the level logged (where
+		it is, its drawn scale) */
+		else if (!strcmp(commands[index].command, "@items"))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, FLAG(_object_type_weapon) | FLAG(_object_type_equipment), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				if (object->object.parent_object_index == NONE)
+					platform_log("test command: item %s at %.2f %.2f %.2f scale %.2f", tag_get_name(object->definition_index),
+						object->object.position.x, object->object.position.y, object->object.position.z, object->object.scale);
+			}
+		}
 		else if (!strncmp(commands[index].command, "@hit ", 5))
 		{
 			extern void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index, real const *at);
