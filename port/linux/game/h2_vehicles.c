@@ -677,6 +677,27 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 	to = region_block(r, field, count + boarded, sizeof(*seats));
 	if (!r->b.failed)
 		memcpy(region_at(r, to), seats, sizeof(*seats) * (unsigned long)(count + boarded));
+	/* (a boarding seat's camera tracks its own copy: the tag check refuses
+	two blocks over the same elements) */
+	for (i = 0; i < boarded && !r->b.failed; i++)
+	{
+		unsigned long seat = to + sizeof(*seats) * (unsigned long)(count + i);
+		unsigned long tracks_field = seat + offsetof(struct unit_seat, camera.unit_camera_tracks);
+		long track_count = (long)read32(region_at(r, tracks_field));
+		unsigned long tracks_from = read32(region_at(r, tracks_field + 4));
+		unsigned long element = 28, copy;
+		unsigned char saved[28 * 8];
+
+		if (track_count <= 0 || track_count > 8 || !tracks_from)
+		{
+			region_block(r, tracks_field, 0, element);
+			continue;
+		}
+		memcpy(saved, region_at(r, tracks_from - r->link), element * (unsigned long)track_count);
+		copy = region_block(r, tracks_field, track_count, element);
+		if (!r->b.failed)
+			memcpy(region_at(r, copy), saved, element * (unsigned long)track_count);
+	}
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 vehicles: %s: %ld seats, %ld boarding seats", v->name, count, boarded);
 	free(seats);
