@@ -1548,6 +1548,18 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		(long)(sizeof(class_names) / sizeof(class_names[0])), idle_graph, idle_index);
 	for (t = 0; t < CE_CLASS_ANIMATIONS; t++)
 	{
+		/* (the fixes, h2_caps_seat_fixes: a vehicle seat's aiming - 25 still,
+		26 moving - is its own or none. The standing seat's aim overlay twists
+		the pelvis and spine to the aim; a Ghost's rider, whose Halo 2 mode
+		has none, was turned more and more as the Ghost drifted from where
+		the player looked - lying sideways across it) */
+		if (stand && (t == 25 || t == 26) && h2_caps_seat_fixes() &&
+			strcmp(mode_labels[seat->mode_label].h2, "crouch"))
+		{
+			if (class->animations[t] == SLOT_SKIPPED)
+				class->animations[t] = NONE;
+			continue;
+		}
 		if (class->animations[t] == SLOT_SKIPPED || (stand && class->animations[t] == NONE))
 			class->animations[t] = stand ? stand->animations[t] : NONE;
 	}
