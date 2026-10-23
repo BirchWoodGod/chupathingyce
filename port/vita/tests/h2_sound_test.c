@@ -140,8 +140,8 @@ struct made
 	enum h2_sound_codec_status status;
 };
 
-static void transcode(struct h2_sound_codec_stream const *stream, struct memory *memory, long output_rate, uint32_t output_bytes,
-	uint32_t stop_after, struct made *made)
+static void transcode_channels(struct h2_sound_codec_stream const *stream, struct memory *memory, long output_rate, int output_channels,
+	uint32_t output_bytes, uint32_t stop_after, struct made *made)
 {
 	void *raw;
 	void *work = aligned_work(&raw);
@@ -154,21 +154,28 @@ static void transcode(struct h2_sound_codec_stream const *stream, struct memory 
 	collect.size = 0;
 	collect.pieces = 0;
 	collect.stop_after = stop_after;
-	made->status = h2_sound_codec_transcode(stream, memory_read, memory, work, h2_sound_codec_work_bytes(), output_rate, staging,
+	made->status = h2_sound_codec_transcode(stream, memory_read, memory, work, h2_sound_codec_work_bytes(), output_rate, output_channels, staging,
 		sizeof(staging), output_bytes, collect_sink, &collect, &made->result);
 	made->adpcm = collect.bytes;
 	made->adpcm_bytes = collect.size;
-	blocks = collect.size / XBOX_ADPCM_BLOCK_BYTES;
-	made->pcm = (short *)calloc((size_t)blocks * XBOX_ADPCM_BLOCK_SAMPLES + 1, sizeof(short));
+	blocks = collect.size / (XBOX_ADPCM_BLOCK_BYTES * (uint32_t)output_channels);
+	made->pcm = (short *)calloc((size_t)blocks * XBOX_ADPCM_BLOCK_SAMPLES * (size_t)output_channels + 1, sizeof(short));
 	for (i = 0; i < blocks; i++)
 	{
 		short frames[XBOX_ADPCM_BLOCK_SAMPLES * XBOX_ADPCM_MAXIMUM_CHANNELS];
 
-		xbox_adpcm_block_decode(collect.bytes + (size_t)i * XBOX_ADPCM_BLOCK_BYTES, 1, frames);
-		memcpy(made->pcm + (size_t)i * XBOX_ADPCM_BLOCK_SAMPLES, frames, XBOX_ADPCM_BLOCK_SAMPLES * sizeof(short));
+		xbox_adpcm_block_decode(collect.bytes + (size_t)i * XBOX_ADPCM_BLOCK_BYTES * (size_t)output_channels, output_channels, frames);
+		memcpy(made->pcm + (size_t)i * XBOX_ADPCM_BLOCK_SAMPLES * (size_t)output_channels, frames,
+			XBOX_ADPCM_BLOCK_SAMPLES * (size_t)output_channels * sizeof(short));
 	}
 	made->pcm_frames = blocks * XBOX_ADPCM_BLOCK_SAMPLES;
 	free(raw);
+}
+
+static void transcode(struct h2_sound_codec_stream const *stream, struct memory *memory, long output_rate, uint32_t output_bytes,
+	uint32_t stop_after, struct made *made)
+{
+	transcode_channels(stream, memory, output_rate, 1, output_bytes, stop_after, made);
 }
 
 static void made_free(struct made *made)
@@ -272,9 +279,9 @@ static void synthetic_tests(void)
 		stream.frames = 8192;
 		stream.chunk_count = 2;
 		stream.chunks = chunks;
-		CHECK(h2_sound_codec_is_copy(stream.kind, 1, 22050, 22050), "a 22 kHz mono ADPCM stream is a copy");
-		CHECK(!h2_sound_codec_is_copy(stream.kind, 2, 22050, 22050), "a stereo one is not");
-		CHECK(!h2_sound_codec_is_copy(H2_SOUND_CODEC_KIND_OPUS, 1, 48000, 22050), "Opus is not");
+		CHECK(h2_sound_codec_is_copy(stream.kind, 1, 22050, 22050, 1), "a 22 kHz mono ADPCM stream is a copy");
+		CHECK(!h2_sound_codec_is_copy(stream.kind, 2, 22050, 22050, 1), "a stereo one is not");
+		CHECK(!h2_sound_codec_is_copy(H2_SOUND_CODEC_KIND_OPUS, 1, 48000, 22050, 1), "Opus is not");
 		transcode(&stream, &memory, 22050, out_bytes, 0, &made);
 		CHECK(made.status == _h2_sound_codec_ok && made.result.copied, "copy: status %d copied %d", (int)made.status, made.result.copied);
 		CHECK(made.adpcm_bytes == out_bytes, "copy: %u bytes, wanted %u", made.adpcm_bytes, out_bytes);
@@ -293,6 +300,53 @@ static void synthetic_tests(void)
 		made_free(&made);
 		transcode(&stream, &memory, 22050, out_bytes, 2, &made);
 		CHECK(made.result.stopped, "copy: a sink that stops stops the output");
+		made_free(&made);
+		free(adpcm);
+	}
+
+	/* stereo kept: 44.1 kHz stereo ADPCM copied as it lies; 48 kHz stereo taken to 22.05 kHz keeps its sides apart */
+	{
+		uint32_t bytes;
+		uint8_t *adpcm = make_adpcm(44100, 2, 44100.0, 440.0, 1000.0, 8000.0, 1.0, &bytes);
+		struct h2_sound_codec_chunk chunk = { 0, bytes };
+		struct h2_sound_codec_stream stream;
+		struct memory memory = { adpcm, bytes };
+		struct made made;
+
+		stream.kind = H2_SOUND_CODEC_KIND_XBOX_ADPCM;
+		stream.channels = 2;
+		stream.rate = 44100;
+		stream.frames = 44100;
+		stream.chunk_count = 1;
+		stream.chunks = &chunk;
+		CHECK(h2_sound_codec_is_copy(stream.kind, 2, 44100, 44100, 2), "stereo 44.1 kHz is a copy at 44.1 kHz stereo");
+		CHECK(!h2_sound_codec_is_copy(stream.kind, 2, 44100, 44100, 1), "but not into mono");
+		transcode_channels(&stream, &memory, 44100, 2, bytes + 4 * 72, 0, &made);
+		CHECK(made.result.copied && made.adpcm_bytes == bytes + 4 * 72 && !memcmp(made.adpcm, adpcm, bytes), "stereo copy: %u bytes", made.adpcm_bytes);
+		made_free(&made);
+		transcode_channels(&stream, &memory, 22050, 2, xbox_adpcm_bytes(h2_sound_codec_output_frames(44100, 44100, 22050), 2), 0, &made);
+		CHECK(made.status == _h2_sound_codec_ok && !made.result.copied, "stereo converted: %s", h2_sound_codec_status_describe(made.status));
+		{
+			uint32_t frames = made.pcm_frames, i;
+			double left_440 = 0, left_1000 = 0, right_440 = 0, right_1000 = 0, re, im;
+			short *l = (short *)calloc(frames, sizeof(short)), *r = (short *)calloc(frames, sizeof(short));
+
+			for (i = 0; i < frames; i++)
+			{
+				l[i] = made.pcm[2 * i];
+				r[i] = made.pcm[2 * i + 1];
+			}
+			left_440 = amplitude_at(l, frames, 22050.0, 440.0);
+			left_1000 = amplitude_at(l, frames, 22050.0, 1000.0);
+			right_440 = amplitude_at(r, frames, 22050.0, 440.0);
+			right_1000 = amplitude_at(r, frames, 22050.0, 1000.0);
+			(void)re;
+			(void)im;
+			CHECK(left_440 > 7000 && left_1000 < 300 && right_1000 > 7000 && right_440 < 300, "stereo sides apart: L %.0f/%.0f R %.0f/%.0f",
+				left_440, left_1000, right_440, right_1000);
+			free(l);
+			free(r);
+		}
 		made_free(&made);
 		free(adpcm);
 	}

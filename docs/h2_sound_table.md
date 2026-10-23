@@ -185,32 +185,32 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | `sound\sfx\impulse\footsteps\cyborg\dirt\run` | `characters\footsteps\chief\dirt\run` |
 | `sound\sfx\impulse\footsteps\cyborg\dirt\shuffle` | `characters\footsteps\chief\dirt\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\dirt\jump` | `characters\footsteps\chief\dirt\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\dirt\jump_up` | `characters\footsteps\chief\dirt\land` |
+| `sound\sfx\impulse\footsteps\cyborg\dirt\jump_up` | `characters\footsteps\chief\dirt\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\gravel\walk` | `characters\footsteps\chief\gravel\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\gravel\run` | `characters\footsteps\chief\gravel\run` |
 | `sound\sfx\impulse\footsteps\cyborg\gravel\shuffle` | `characters\footsteps\chief\gravel\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\gravel\jump` | `characters\footsteps\chief\gravel\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\gravel\jump_up` | `characters\footsteps\chief\gravel\land` |
+| `sound\sfx\impulse\footsteps\cyborg\gravel\jump_up` | `characters\footsteps\chief\gravel\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\grtcement\walk` | `characters\footsteps\chief\grtcement\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\grtcement\run` | `characters\footsteps\chief\grtcement\run` |
 | `sound\sfx\impulse\footsteps\cyborg\grtcement\shuffle` | `characters\footsteps\chief\grtcement\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\grtcement\jump` | `characters\footsteps\chief\grtcement\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\grtcement\jump_up` | `characters\footsteps\chief\grtcement\land` |
+| `sound\sfx\impulse\footsteps\cyborg\grtcement\jump_up` | `characters\footsteps\chief\grtcement\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\snow\walk` | `characters\footsteps\chief\snow\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\snow\run` | `characters\footsteps\chief\snow\run` |
 | `sound\sfx\impulse\footsteps\cyborg\snow\shuffle` | `characters\footsteps\chief\snow\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\snow\jump` | `characters\footsteps\chief\snow\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\snow\jump_up` | `characters\footsteps\chief\snow\land` |
+| `sound\sfx\impulse\footsteps\cyborg\snow\jump_up` | `characters\footsteps\chief\snow\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\wood\walk` | `characters\footsteps\chief\wood\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\wood\run` | `characters\footsteps\chief\wood\run` |
 | `sound\sfx\impulse\footsteps\cyborg\wood\shuffle` | `characters\footsteps\chief\wood\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\wood\jump` | `characters\footsteps\chief\wood\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\wood\jump_up` | `characters\footsteps\chief\wood\jump` |
+| `sound\sfx\impulse\footsteps\cyborg\wood\jump_up` | `characters\footsteps\chief\wood\jump_land` |
 | `sound\sfx\impulse\footsteps\cyborg\grating\walk` | `characters\footsteps\chief\grating\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\grating\run` | `characters\footsteps\chief\grating\run` |
 | `sound\sfx\impulse\footsteps\cyborg\grating\shuffle` | `characters\footsteps\chief\grating\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\grating\jump` | `characters\footsteps\chief\grating\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\grating\jump_up` | `characters\footsteps\chief\grating\land` |
+| `sound\sfx\impulse\footsteps\cyborg\grating\jump_up` | `characters\footsteps\chief\grating\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\cleancement\walk` | `characters\footsteps\chief\marble\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\cleancement\run` | `characters\footsteps\chief\marble\run` |
 | `sound\sfx\impulse\footsteps\cyborg\cleancement\shuffle` | `characters\footsteps\chief\marble\shuffle` |
@@ -225,10 +225,11 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | `sound\sfx\impulse\footsteps\cyborg\water\run` | `characters\footsteps\chief\water_shallow\run` |
 | `sound\sfx\impulse\footsteps\cyborg\water\shuffle` | `characters\footsteps\chief\water_shallow\shuffle` |
 | `sound\sfx\impulse\footsteps\cyborg\water\jump` | `characters\footsteps\chief\water_shallow\jump` |
-| `sound\sfx\impulse\footsteps\cyborg\water\jump_up` | `characters\footsteps\chief\water_shallow\land` |
+| `sound\sfx\impulse\footsteps\cyborg\water\jump_up` | `characters\footsteps\chief\water_shallow\jump` |
 | `sound\sfx\impulse\footsteps\cyborg\grass\walk` | `characters\footsteps\chief\grass\walk` |
 | `sound\sfx\impulse\footsteps\cyborg\grass\run` | `characters\footsteps\chief\grass\run` |
 | `sound\sfx\impulse\footsteps\cyborg\grass\shuffle` | `characters\footsteps\chief\grass\shuffle` |
+| `sound\sfx\impulse\footsteps\cyborg\grass\jump` | `characters\footsteps\chief\grass\jump_land` |
 | `sound\sfx\impulse\footsteps\cyborg\jump\genericjump` | `characters\footsteps\chief\dirt\jump` |
 | **body falls, vehicle seats** | |
 | `sound\sfx\impulse\bodyfalls\marines\general` | `characters\bodyfalls\generic_non_havok`, `characters\bodyfalls\soft_non_havok`, `characters\bodyfalls\bodythud` |
@@ -255,3 +256,102 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | `sound\sfx\ui\pickup_invis` | `ui\powerup_invis` |
 | `sound\dialog\chief\deathquiet` | `dialog\combat\masterchief\death`, `dialog\combat\masterchief\pain` |
 | `sound\dialog\chief\deathviolent` | `dialog\combat\masterchief\fall_death`, `dialog\combat\masterchief\death` |
+| **UI and game tones (Halo 2's game_sfx)** | |
+| `sound\sfx\ui\countdown_for_respawn` | `game_sfx\multiplayer\countdown_for_respawn` |
+| `sound\sfx\ui\countdown_timer` | `game_sfx\multiplayer\countdown_timer` |
+| `sound\sfx\ui\countdown_timer_end` | `game_sfx\multiplayer\primary_message` |
+| `sound\sfx\ui\flag_failure` | `game_sfx\multiplayer\flag_failure` |
+| `sound\sfx\ui\hill_move` | `game_sfx\multiplayer\hill_move` |
+| `sound\sfx\ui\player_respawn` | `game_sfx\multiplayer\player_respawn` |
+| `sound\sfx\ui\teleporter_activate` | `S:game_sfx\multiplayer\teleporter_activate` |
+| **flybys, hits and the rest that had no row** | |
+| `sound\sfx\impulse\impacts\bullets_projectile` | `S:weapons\impacts_riccs\bullet_flyby_short|weapons\impacts_riccs\bullet_flyby_medium|weapons\impacts_riccs\bullet_flyby_long` |
+| `sound\sfx\impulse\impacts\plasrif_projectile` | `S:weapons\needler\needler_flyby` |
+| `sound\sfx\impulse\impacts\needler_projectile` | `S:weapons\needler\needler_flyby` |
+| `sound\sfx\impulse\impacts\scorpion_projectile` | `S:weapons\hunter_cannon\hunter_cannon_flyby` |
+| `sound\sfx\impulse\coolant\enter_water` | `S:materials\liquid\water_burst` |
+| `sound\sfx\impulse\coolant\exit_water` | `S:materials\liquid\water_med` |
+| `sound\sfx\weapons\plasma rifle\sparks_plasma` | `weapons\plasma_pistol\plasma_charge_hit` |
+| `sound\sfx\weapons\shield fx\hits` | `weapons\frag_grenade\shield_hits_frag_grenade` |
+| `sound\sfx\impulse\footsteps\cyborg\grass\jump` | `characters\footsteps\chief\grass\jump_land` |
+| **the multiplayer announcer (Halo 2's English lines, kept stereo)** | |
+| `sound\dialog\multiplayer1\play_ball` | `S:dialog\multiplayer\games\oddball\play_ball` |
+| `sound\dialog\multiplayer1\game_over` | `S:dialog\multiplayer\general\misc\game_over` |
+| `sound\dialog\multiplayer1\one_minute_to_win` | `S:dialog\multiplayer\general\countdown\one_min_to_win` |
+| `sound\dialog\multiplayer1\30_seconds_to_win` | `S:dialog\multiplayer\general\countdown\thirty_sec_to_win` |
+| `sound\dialog\multiplayer1\red_team_minute_to_win` | `S:dialog\multiplayer\general\countdown\one_min_to_win` |
+| `sound\dialog\multiplayer1\red_team_30_to_win` | `S:dialog\multiplayer\general\countdown\thirty_sec_to_win` |
+| `sound\dialog\multiplayer1\blue_team_minute_to_win` | `S:dialog\multiplayer\general\countdown\one_min_to_win` |
+| `sound\dialog\multiplayer1\blue_team_30_to_win` | `S:dialog\multiplayer\general\countdown\thirty_sec_to_win` |
+| `sound\dialog\multiplayer1\blue_team_has_the_flag` | `S:dialog\multiplayer\games\ctf\flag_taken` |
+| `sound\dialog\multiplayer1\blue_team_flag_returned` | `S:dialog\multiplayer\games\ctf\flag_returned` |
+| `sound\dialog\multiplayer1\blue_team_score` | `S:dialog\multiplayer\games\ctf\flag_captured` |
+| `sound\dialog\multiplayer1\red_team_has_the_flag` | `S:dialog\multiplayer\games\ctf\flag_taken` |
+| `sound\dialog\multiplayer1\red_team_flag_returned` | `S:dialog\multiplayer\games\ctf\flag_returned` |
+| `sound\dialog\multiplayer1\red_team_score` | `S:dialog\multiplayer\games\ctf\flag_captured` |
+| `sound\dialog\multiplayer1\double_kill` | `S:dialog\multiplayer\flavor\double_kill` |
+| `sound\dialog\multiplayer1\triple_kill` | `S:dialog\multiplayer\flavor\triple_kill` |
+| `sound\dialog\multiplayer1\killtacular` | `S:dialog\multiplayer\flavor\killtacular` |
+| `sound\dialog\multiplayer1\running_riot` | `S:dialog\multiplayer\flavor\running_riot` |
+| `sound\dialog\multiplayer1\killing_spree` | `S:dialog\multiplayer\flavor\killing_spree` |
+| `sound\dialog\multiplayer1\oddball` | `S:dialog\multiplayer\games\names\oddball` |
+| `sound\dialog\multiplayer1\slayer` | `S:dialog\multiplayer\games\names\slayer` |
+| `sound\dialog\multiplayer1\capture_the_flag` | `S:dialog\multiplayer\games\names\capture_the_flag` |
+| `sound\dialog\multiplayer1\team_king_of_the_hill` | `S:dialog\multiplayer\games\names\king_of_the_hill` |
+| `sound\dialog\multiplayer1\team_oddball` | `S:dialog\multiplayer\games\names\oddball` |
+| `sound\dialog\multiplayer1\team_slayer` | `S:dialog\multiplayer\games\names\slayer` |
+| `sound\dialog\multiplayer1\king_of_the_hill` | `S:dialog\multiplayer\games\names\king_of_the_hill` |
+| `sound\dialog\multiplayer1\blue_team_ctf` | `S:dialog\multiplayer\games\names\capture_the_flag` |
+| `sound\dialog\multiplayer1\red_team_ctf` | `S:dialog\multiplayer\games\names\capture_the_flag` |
+| `sound\dialog\multiplayer1\hill_contested` | `S:dialog\multiplayer\games\king\hill_contested` |
+| `sound\dialog\multiplayer1\hill_controlled` | `S:dialog\multiplayer\games\king\hill_controlled` |
+| **the pool: stand-in sounds the game does not use here, carrying Halo 2 sounds that have none (ambience, announcer lines, machines)** | |
+| `sound\sfx\weapons\flamethrower\fire` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\weapons\flamethrower\idle` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\weapons\flamethrower\light` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\weapons\weapon_anims\flamethrower_melee` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\weapons\weapon_anims\flamethrower_posing` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\weapons\weapon_anims\flamethrower_ready` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\weapons\weapon_anims\flamethrower_reload` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\weapon_drops\flame_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\flame_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\ui\pickup_dbl_shield` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\ui\pickup_dbl_time` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\ui\health_low_heart` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\impacts\warthog_suspension` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\impacts\scorpion_suspension` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\gt_gunner_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\gt_gunner_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\p_rider_lf_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\p_rider_lf_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\p_rider_rf_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\p_rider_rf_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\wraith_driver_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\animations\cyborg\wraith_driver_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\assault_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\pistol_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\shotgun_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\rlauncher_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\needle_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\impulse\melee\plasma_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\sfx\weapons\weapon_anims\pistol_posing` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\dialog\multiplayer1\race` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\dialog\multiplayer1\team_race` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\dialog\multiplayer1\warthog` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\dialog\multiplayer1\ghost` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\dialog\multiplayer1\scorpion` | (pool: carries a Halo 2 sound that has no stand-in) |
+| `sound\dialog\multiplayer1\hill_occupied` | (pool: carries a Halo 2 sound that has no stand-in) |
+| **vessels: Halo 2 sounds the game's code or the machine hooks play by name (h2_sound_vessel)** | |
+| (vessel) | `S:dialog\multiplayer\general\misc\betrayal` |
+| (vessel) | `S:dialog\multiplayer\general\misc\betrayed` |
+| (vessel) | `S:dialog\multiplayer\general\misc\suicide` |
+| (vessel) | `S:dialog\multiplayer\general\misc\sudden_death` |
+| (vessel) | `S:dialog\multiplayer\general\misc\round_over` |
+| (vessel) | `S:dialog\multiplayer\general\misc\gained_the_lead` |
+| (vessel) | `S:dialog\multiplayer\general\misc\lost_the_lead` |
+| (vessel) | `S:dialog\multiplayer\general\misc\tied_the_leader` |
+| (vessel) | `S:dialog\multiplayer\general\misc\team_change` |
+| (vessel) | `ambience\device_machines\zanzibar_house_gate\house_gate_open` |
+| (vessel) | `ambience\device_machines\zanzibar_house_gate\house_gate_opened` |
+| (vessel) | `ambience\device_machines\zanzibar_gate_button\button_push` |
+| (vessel) | `ambience\device_machines\zanzibar_main_crane\main_crane_collide` |

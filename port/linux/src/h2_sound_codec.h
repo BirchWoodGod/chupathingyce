@@ -108,7 +108,8 @@ int h2_sound_codec_is_copy(
 	int kind,
 	int channels,
 	long rate,
-	long output_rate);
+	long output_rate,
+	int output_channels);
 
 /* The stream made mono Xbox ADPCM of `output_rate`, `output_bytes` of whole
 blocks (silence after what the stream fills; what does not fit is left out),
@@ -124,6 +125,7 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	void *work,
 	size_t work_bytes,
 	long output_rate,
+	int output_channels,
 	uint8_t *staging,
 	uint32_t staging_bytes,
 	uint32_t output_bytes,

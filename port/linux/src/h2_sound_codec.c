@@ -86,7 +86,7 @@ struct work
 	uint8_t input[INPUT_BYTES];
 	int16_t pcm[MAXIMUM_PACKET_FRAMES * 2];
 	float table[TABLE_FLOATS];
-	float history[HISTORY_FRAMES];
+	float history[2][HISTORY_FRAMES];
 	struct converter converter;
 };
 
@@ -104,7 +104,7 @@ struct reader
 /* where a stream's mono frames go, and whether it has all it wants */
 struct frames
 {
-	void (*give)(void *context, int value);
+	void (*give)(void *context, int left, int right);
 	int (*done)(void *context);
 	void *context;
 };
@@ -116,6 +116,8 @@ struct output
 	struct work *work;
 	uint32_t target;
 	uint32_t produced;
+	/* the output's channels (1: the stream's mixed to mono) */
+	int channels;
 };
 
 /* ---------- private code */
@@ -210,13 +212,18 @@ static int converter_begin(struct work *work, long input_rate, long output_rate)
 	return 1;
 }
 
-static void output_frame(struct output *output, int value)
+static int clamp16(int value)
 {
-	if (value > 32767)
-		value = 32767;
-	else if (value < -32768)
-		value = -32768;
-	xbox_adpcm_encoder_frame(&output->encoder, &value);
+	return value > 32767 ? 32767 : value < -32768 ? -32768 : value;
+}
+
+static void output_frame(struct output *output, int left, int right)
+{
+	int frame[2];
+
+	frame[0] = clamp16(left);
+	frame[1] = clamp16(right);
+	xbox_adpcm_encoder_frame(&output->encoder, frame);
 	output->produced++;
 }
 
@@ -232,8 +239,8 @@ static void converter_emit(struct output *output, int flush)
 		uint64_t n = converter->position;
 		int64_t first = (int64_t)n - converter->half + 1;
 		float const *kernel = work->table + (size_t)converter->phase * (size_t)converter->taps;
-		float sum = 0.f;
-		int k;
+		float sum[2] = { 0.f, 0.f };
+		int k, c;
 
 		/* (the last input frame it needs is n + half) */
 		if (!flush && n + (uint64_t)converter->half >= converter->given)
@@ -242,10 +249,13 @@ static void converter_emit(struct output *output, int flush)
 			(uint64_t)first + (uint64_t)converter->taps - converter->base <= converter->length)
 		{
 			/* (all of it in the history) */
-			float const *source = work->history + ((uint64_t)first - converter->base);
+			for (c = 0; c < output->channels; c++)
+			{
+				float const *source = work->history[c] + ((uint64_t)first - converter->base);
 
-			for (k = 0; k < converter->taps; k++)
-				sum += kernel[k] * source[k];
+				for (k = 0; k < converter->taps; k++)
+					sum[c] += kernel[k] * source[k];
+			}
 		}
 		else
 		{
@@ -257,10 +267,11 @@ static void converter_emit(struct output *output, int flush)
 					continue;
 				if ((uint64_t)m < converter->base || (uint64_t)m - converter->base >= converter->length)
 					continue;
-				sum += kernel[k] * work->history[(uint64_t)m - converter->base];
+				for (c = 0; c < output->channels; c++)
+					sum[c] += kernel[k] * work->history[c][(uint64_t)m - converter->base];
 			}
 		}
-		output_frame(output, (int)lrintf(sum));
+		output_frame(output, (int)lrintf(sum[0]), (int)lrintf(sum[output->channels - 1]));
 		converter->next++;
 		converter->position += converter->step_whole;
 		converter->phase += converter->step_phase;
@@ -285,7 +296,10 @@ static void converter_emit(struct output *output, int flush)
 			}
 			else
 			{
-				memmove(work->history, work->history + drop, (size_t)(converter->length - drop) * sizeof(float));
+				int c;
+
+				for (c = 0; c < output->channels; c++)
+					memmove(work->history[c], work->history[c] + drop, (size_t)(converter->length - drop) * sizeof(float));
 				converter->length -= (uint32_t)drop;
 				converter->base += drop;
 			}
@@ -293,16 +307,18 @@ static void converter_emit(struct output *output, int flush)
 	}
 }
 
-/* one mono frame of the stream */
-static void converter_give(struct output *output, int value)
+/* one frame of the stream (a mono stream's twice) */
+static void converter_give(struct output *output, int left, int right)
 {
 	struct converter *converter = &output->work->converter;
 
+	if (output->channels == 1)
+		left = right = (left + right) / 2;
 	if (converter->pass_through)
 	{
 		converter->given++;
 		if (output->produced < output->target)
-			output_frame(output, value);
+			output_frame(output, left, right);
 		return;
 	}
 	if (converter->length >= HISTORY_FRAMES)
@@ -312,7 +328,9 @@ static void converter_give(struct output *output, int value)
 		/* (cannot be: the history holds more than the taps) */
 		return;
 	}
-	output->work->history[converter->length++] = (float)value;
+	output->work->history[0][converter->length] = (float)left;
+	output->work->history[1][converter->length] = (float)right;
+	converter->length++;
 	converter->given++;
 }
 
@@ -321,9 +339,9 @@ static int output_done(struct output const *output)
 	return output->encoder.full || output->encoder.stopped || output->produced >= output->target;
 }
 
-static void output_give(void *context, int value)
+static void output_give(void *context, int left, int right)
 {
-	converter_give((struct output *)context, value);
+	converter_give((struct output *)context, left, right);
 }
 
 static int output_finished(void *context)
@@ -390,9 +408,10 @@ static enum h2_sound_codec_status opus_stream(
 					return _h2_sound_codec_bad_stream;
 				for (frame = 0; frame < frames; frame++)
 				{
-					int value = channels == 2 ? (work->pcm[2 * frame] + work->pcm[2 * frame + 1]) / 2 : work->pcm[frame];
+					int left = work->pcm[channels * frame];
+					int right = channels == 2 ? work->pcm[2 * frame + 1] : left;
 
-					frames_out->give(frames_out->context, value);
+					frames_out->give(frames_out->context, left, right);
 				}
 			}
 			at += 2 + length;
@@ -432,9 +451,10 @@ static enum h2_sound_codec_status adpcm_stream(
 			xbox_adpcm_block_decode(block, stream->channels, frames);
 			for (frame = 0; frame < XBOX_ADPCM_BLOCK_SAMPLES; frame++)
 			{
-				int value = stream->channels == 2 ? (frames[2 * frame] + frames[2 * frame + 1]) / 2 : frames[frame];
+				int left = frames[stream->channels * frame];
+				int right = stream->channels == 2 ? frames[2 * frame + 1] : left;
 
-				frames_out->give(frames_out->context, value);
+				frames_out->give(frames_out->context, left, right);
 			}
 			at += block_bytes;
 		}
@@ -453,17 +473,18 @@ static enum h2_sound_codec_status copy_stream(
 	void *sink_context,
 	struct h2_sound_codec_result *result)
 {
-	uint32_t piece_bytes = staging_bytes / XBOX_ADPCM_BLOCK_BYTES * XBOX_ADPCM_BLOCK_BYTES;
+	uint32_t block_bytes = (uint32_t)XBOX_ADPCM_BLOCK_BYTES * (uint32_t)stream->channels;
+	uint32_t piece_bytes = staging_bytes / block_bytes * block_bytes;
 	uint32_t written = 0;
 	uint32_t chunk_index;
 
-	if (piece_bytes < XBOX_ADPCM_BLOCK_BYTES)
+	if (piece_bytes < block_bytes)
 		return _h2_sound_codec_bad_arguments;
 	result->copied = 1;
 	for (chunk_index = 0; chunk_index < stream->chunk_count && written < output_bytes; chunk_index++)
 	{
 		struct h2_sound_codec_chunk const *chunk = &stream->chunks[chunk_index];
-		uint32_t usable = chunk->bytes / XBOX_ADPCM_BLOCK_BYTES * XBOX_ADPCM_BLOCK_BYTES;
+		uint32_t usable = chunk->bytes / block_bytes * block_bytes;
 		uint32_t done = 0;
 
 		if (chunk->offset > UINT32_MAX - chunk->bytes)
@@ -473,7 +494,7 @@ static enum h2_sound_codec_status copy_stream(
 			uint32_t size = usable - done < piece_bytes ? usable - done : piece_bytes;
 
 			if (size > output_bytes - written)
-				size = (output_bytes - written) / XBOX_ADPCM_BLOCK_BYTES * XBOX_ADPCM_BLOCK_BYTES;
+				size = (output_bytes - written) / block_bytes * block_bytes;
 			if (!size)
 				break;
 			if (!reader->read(reader->context, chunk->offset + done, size, staging))
@@ -487,7 +508,7 @@ static enum h2_sound_codec_status copy_stream(
 			written += size;
 		}
 	}
-	result->frames_decoded = written / XBOX_ADPCM_BLOCK_BYTES * XBOX_ADPCM_BLOCK_SAMPLES;
+	result->frames_decoded = written / block_bytes * XBOX_ADPCM_BLOCK_SAMPLES;
 	/* (silence after: blocks of zeros decode to zero) */
 	memset(staging, 0, piece_bytes);
 	while (written < output_bytes)
@@ -528,9 +549,10 @@ int h2_sound_codec_is_copy(
 	int kind,
 	int channels,
 	long rate,
-	long output_rate)
+	long output_rate,
+	int output_channels)
 {
-	return kind == H2_SOUND_CODEC_KIND_XBOX_ADPCM && channels == 1 && rate == output_rate;
+	return kind == H2_SOUND_CODEC_KIND_XBOX_ADPCM && channels == output_channels && rate == output_rate;
 }
 
 enum h2_sound_codec_status h2_sound_codec_transcode(
@@ -540,6 +562,7 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	void *work_memory,
 	size_t work_bytes,
 	long output_rate,
+	int output_channels,
 	uint8_t *staging,
 	uint32_t staging_bytes,
 	uint32_t output_bytes,
@@ -554,7 +577,8 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 
 	memset(result, 0, sizeof(*result));
 	if (!stream || !read || !sink || !staging || !work || work_bytes < sizeof(struct work) || ((uintptr_t)work & 15) ||
-		staging_bytes < 2 * XBOX_ADPCM_BLOCK_BYTES || !output_bytes || stream->channels < 1 || stream->channels > 2 ||
+		staging_bytes < 2 * XBOX_ADPCM_BLOCK_BYTES * (uint32_t)(output_channels < 1 ? 1 : output_channels) || !output_bytes ||
+		output_channels < 1 || output_channels > 2 || stream->channels < 1 || stream->channels > 2 ||
 		stream->chunk_count > H2_SOUND_CODEC_MAXIMUM_CHUNKS || (stream->chunk_count && !stream->chunks))
 	{
 		return result->status = _h2_sound_codec_bad_arguments;
@@ -569,18 +593,20 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	reader.window = 0;
 	reader.window_bytes = 0;
 	reader.failed = 0;
-	if (h2_sound_codec_is_copy(stream->kind, stream->channels, stream->rate, output_rate))
+	if (h2_sound_codec_is_copy(stream->kind, stream->channels, stream->rate, output_rate, output_channels))
 	{
 		status = copy_stream(stream, &reader, staging, staging_bytes, output_bytes, sink, sink_context, result);
 		result->source_frames = result->frames_decoded;
-		result->frames_padded = output_bytes / XBOX_ADPCM_BLOCK_BYTES * XBOX_ADPCM_BLOCK_SAMPLES - result->frames_decoded;
+		result->frames_padded = output_bytes / ((uint32_t)XBOX_ADPCM_BLOCK_BYTES * (uint32_t)output_channels) *
+			XBOX_ADPCM_BLOCK_SAMPLES - result->frames_decoded;
 		return result->status = status;
 	}
 	memset(&output, 0, sizeof(output));
 	output.work = work;
+	output.channels = output_channels;
 	output.target = h2_sound_codec_output_frames(stream->frames, stream->rate, output_rate);
 	if (!converter_begin(work, stream->rate, output_rate) ||
-		!xbox_adpcm_encoder_begin_sink(&output.encoder, staging, staging_bytes, output_bytes, 1, sink, sink_context))
+		!xbox_adpcm_encoder_begin_sink(&output.encoder, staging, staging_bytes, output_bytes, output_channels, sink, sink_context))
 	{
 		return result->status = _h2_sound_codec_unsupported;
 	}
@@ -616,12 +642,12 @@ struct decode_context
 	uint32_t limit;
 };
 
-static void decode_give(void *context, int value)
+static void decode_give(void *context, int left, int right)
 {
 	struct decode_context *decode = (struct decode_context *)context;
 
 	if (decode->count < decode->limit)
-		decode->give(decode->context, value);
+		decode->give(decode->context, (left + right) / 2);
 	decode->count++;
 }
 

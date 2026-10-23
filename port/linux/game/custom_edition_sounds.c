@@ -304,8 +304,9 @@ struct waiting_sound
 	long link_index;
 	long link_count;
 	boolean stream_link;
-	/* a Halo 2 permutation's dat (h2_sound.c) */
+	/* a Halo 2 permutation's dat and its samples' pad (h2_sound.c) */
 	uint32_t h2_dat;
+	uint32_t h2_pad;
 };
 
 /* a permutation's entry in the sound cache file (the description above) */
@@ -711,7 +712,7 @@ static boolean stream_crc_finish(struct decoding *decoding)
 
 		if (decoding->source_crc_bytes >= sound->file_bytes)
 			return TRUE;
-		if (!decoding_continues(decoding) || !h2_sound_source_crc(sound->h2_dat, sound->file_offset, sound->file_bytes, &crc))
+		if (!decoding_continues(decoding) || !h2_sound_source_crc(sound->h2_pad, sound->file_offset, sound->file_bytes, &crc))
 			return FALSE;
 		decoding->source_crc = (uint32_t)crc;
 		decoding->source_crc_bytes = sound->file_bytes;
@@ -1453,7 +1454,7 @@ static void h2_decode(struct decoding *decoding)
 	boolean have_stream = sound->permutation && h2_sound_stream(sound->permutation, &stream);
 
 	if (have_stream)
-		copy = h2_sound_codec_is_copy(stream.kind, stream.channels, stream.rate, sound->rate);
+		copy = h2_sound_codec_is_copy(stream.kind, stream.channels, stream.rate, sound->rate, sound->channels);
 	if (!copy && !decoding->background && sound_read_cached(decoding))
 		return;
 	decoding->source_crc = 0;
@@ -1464,7 +1465,7 @@ static void h2_decode(struct decoding *decoding)
 	memset(&made, 0, sizeof(made));
 	if (have_stream && work)
 	{
-		status = h2_sound_codec_transcode(&stream, h2_codec_read, decoding, work, work_bytes, sound->rate, staging,
+		status = h2_sound_codec_transcode(&stream, h2_codec_read, decoding, work, work_bytes, sound->rate, sound->channels, staging,
 			sizeof(staging), sound->destination_bytes, decoding_sink, decoding, &made);
 	}
 	else
@@ -1691,6 +1692,7 @@ static boolean background_next(struct waiting_sound *sound)
 		sound->channels = (int)(entry->format & 0xFF);
 		sound->rate = (long)(entry->format >> 8 & 0xFFFF);
 		sound->h2_dat = entry->format >> 24;
+		sound->h2_pad = sound->h2_dat | (uint32_t)sound->channels << 8 | (sound->rate == 44100 ? 1UL << 12 : 0);
 		sound->entry = index;
 		sound->permutation = entry->permutation;
 		/* (the file full: no more) */
@@ -2090,7 +2092,7 @@ void custom_edition_sounds_h2_loaded(void)
 		entry->source_offset = (uint32_t)info.dat_offset;
 		entry->source_bytes = (uint32_t)info.raw_bytes;
 		entry->adpcm_bytes = (uint32_t)info.adpcm_bytes;
-		entry->format = 1U | (uint32_t)H2_SOUND_OUTPUT_RATE << 8 | (uint32_t)info.dat << 24;
+		entry->format = (uint32_t)info.channels | (uint32_t)info.rate << 8 | (uint32_t)info.dat << 24;
 		entry->data_offset = 0;
 		entry->failed = FALSE;
 		entry->permutation = info.permutation;
@@ -2514,6 +2516,7 @@ boolean custom_edition_sound_load(
 		sound->link_index = sound->link ? custom_edition_sounds_globals.chain_link_indices[chain_index(permutation)] : 0;
 		sound->link_count = sound->link ? custom_edition_sounds_globals.chain_link_counts[chain_index(permutation)] : 0;
 		sound->h2_dat = transcoding == _transcoding_h2 ? (uint32_t)h2_sound_permutation_dat(permutation) : 0;
+		sound->h2_pad = transcoding == _transcoding_h2 ? (uint32_t)permutation->samples.pad : 0;
 		sound->stream_link = sound->link && transcoding == _transcoding_ogg_vorbis;
 		/* (a link has no entry in the sound cache file: its ADPCM is a piece
 		of a long sound's, made as it loads) */

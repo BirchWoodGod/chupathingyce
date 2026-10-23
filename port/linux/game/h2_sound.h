@@ -30,6 +30,7 @@ alone.
 #define __H2_SOUND_H
 
 #include "cseries.h"
+#include "math/real_math.h"
 
 /* ---------- constants */
 
@@ -40,7 +41,12 @@ enum
 	H2_SOUND_PERMUTATION_COMPRESSION = 0x4832,
 	H2_SOUND_OUTPUT_RATE = 22050,
 	/* the most permutations a pitch range gets (the played mask is 32 bits) */
-	H2_SOUND_RANGE_PERMUTATIONS = 32
+	H2_SOUND_RANGE_PERMUTATIONS = 32,
+	/* the events of a machine (h2_sound_machine_event) */
+	H2_SOUND_MACHINE_OPEN = 1,
+	H2_SOUND_MACHINE_OPENED,
+	H2_SOUND_MACHINE_PRESSED,
+	H2_SOUND_MACHINE_COLLIDE
 };
 
 /* ---------- structures */
@@ -52,6 +58,11 @@ struct h2_sound_codec_stream;
 struct h2_sound_source_info
 {
 	unsigned long dat;
+	/* the permutation's samples' pad: its dat, channels and rate, which tell
+	streams of the same bytes made in two formats apart */
+	unsigned long pad;
+	int channels;
+	long rate;
 	unsigned long dat_offset;
 	unsigned long raw_bytes;
 	unsigned long adpcm_bytes;
@@ -70,6 +81,32 @@ void h2_sounds_map_loaded(
 	char const *map_name);
 /* The level goes: the sound decoding stopped, the tables freed. */
 void h2_sounds_unloaded(void);
+
+/* ---------- the hooks: Halo 2's ambience, machines and announcer lines */
+
+/* The sound tag (a pool sound of the level, given the Halo 2 sound) of a Halo
+2 sound named as the maps name it without "sound\\" (e.g.
+"dialog\\multiplayer\\general\\misc\\betrayal"); NONE if the level has none: the
+table's H2_SOUND_VESSEL rows and the scenario's scenery and machines are
+there. Played with sound_new_impulse and the rest of the engine's calls. */
+long h2_sound_vessel(
+	char const *h2_name);
+/* a Halo 2 sound (as above) played once at a place; FALSE if there is none or
+it is out of hearing */
+boolean h2_sound_play_at(
+	char const *h2_name,
+	real_point3d const *position);
+/* what a machine of the level (the name of its definition tag, e.g.
+"house_gate") does when it opens, has opened, is pressed or collides: its
+sound, at `position`. For the code that animates the machines. */
+boolean h2_sound_machine_event(
+	char const *machine,
+	int event,
+	real_point3d const *position);
+/* every frame of the game: the scenery, machines' loops and the ambience bed
+started as they end */
+void h2_sounds_update(
+	real dt);
 
 /* ---------- the sound cache's (custom_edition_sounds.c) */
 
@@ -91,7 +128,7 @@ int h2_sound_read(
 	void *buffer);
 /* the CRC-32 of the stream's raw bytes (all its chunks); FALSE if unreadable */
 boolean h2_sound_source_crc(
-	unsigned long dat,
+	unsigned long pad,
 	unsigned long dat_offset,
 	unsigned long raw_bytes,
 	unsigned long *crc);

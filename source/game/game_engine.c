@@ -4241,6 +4241,28 @@ void game_engine_player_killed(
 			message =
 				_game_engine_message_killed_by_player + (friendly_fire != FALSE);
 
+#ifdef HALO_LINUX
+		/* port: Halo 2's announcer says it to a local player who killed a
+		teammate, was killed by one, or killed himself (port/linux/game/h2_sound.c) */
+		{
+			extern void game_engine_play_h2_announcement(char const *h2_name);
+			short local;
+
+			for (local = 0; local < 4; local++)
+			{
+				long local_index = local_player_get_player_index(local);
+
+				if (local_index == NONE)
+					continue;
+				if (message == _game_engine_message_killed_by_self && local_index == dead_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\suicide");
+				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == killing_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayal");
+				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == dead_player_index)
+					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayed");
+			}
+		}
+#endif
 		game_show_score_extended(
 			dead_player_index,
 			message,
