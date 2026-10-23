@@ -145,6 +145,7 @@ int halo_epoch_on_mutator(void);
 #include "custom_edition_cache.h"
 #include "custom_edition_maps.h"
 #include "tag_schema.h" /* port: tag_validate.c */
+#include "h2_caps.h" /* port: h2_caps_level_lifted */
 #include "texture_cache.h" /* port: texture_cache_loads_pending */
 #include "cache_files_decompress_windows.h" /* port: cache_copy_compressed_file_complete */
 /* port: the port's text in the player's language (port/linux/src/lang.h,
@@ -1683,11 +1684,18 @@ long scenario_tags_load(
 			the tags are now (relocated): a map whose tags' pointers cannot be
 			trusted is refused; what can be corrected is */
 			{
-				boolean validated = tag_validate_tags(
+				boolean validated;
+
+				/* port: a Halo 2 level this machine made at the PC tier
+				has the Custom Edition tools' block maximums (h2_caps.h:
+				its player graphs' animations past the Xbox's 256) */
+				tag_validate_allow_tool_maximums((boolean)h2_caps_level_lifted(&cache_file_globals.header));
+				validated = tag_validate_tags(
 					tag_cache_base_address,
 					cache_file_globals.header.tag_data_size,
 					cache_file_globals.header.file_length,
 					stripped_scenario_name);
+				tag_validate_allow_tool_maximums(FALSE);
 
 				if (!validated)
 				{

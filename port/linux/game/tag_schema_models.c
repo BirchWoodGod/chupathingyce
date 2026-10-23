@@ -993,7 +993,7 @@ static boolean animation_graph_check(
 	short indexes, a Custom Edition map's tools' most; port: the check's
 	working memory, tag_validate_scratch) */
 	byte *states = tag_validate_scratch(_tag_validate_scratch_animation_states, SHORT_MAX);
-	long maximum_count = tag_validate_custom_edition(validation) ? SHORT_MAX : MAXIMUM_ANIMATIONS_PER_GRAPH;
+	long maximum_count = tag_validate_tool_maximums(validation) ? SHORT_MAX : MAXIMUM_ANIMATIONS_PER_GRAPH;
 	long first_index;
 
 	if (!node_tree_check(validation, graph->nodes.address, graph->nodes.count, sizeof(struct animation_graph_node),
