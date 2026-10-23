@@ -1721,7 +1721,17 @@ short structure_visibility_build_surfaces(
 		bounding_box = &sphere_bounds;
 	}
 
+#ifdef HALO_LINUX
+	/* port: a bsp whose leaves reference no surfaces (a converted Halo 2
+	level, h2_level.c: its collision leaves carry no render surfaces) finds
+	a small sphere's surfaces through the clusters' subclusters below, as a
+	big one's - the leaf walk finds none (objects' shadows, render_objects.c,
+	drew nothing there) */
+	if (bounding_sphere_radius < structure_sphere_threshold &&
+		structure->surface_references.count > 0)
+#else
 	if (bounding_sphere_radius < structure_sphere_threshold)
+#endif
 	{
 		return structure_visibility_build_surfaces_traverse_node(
 			0,

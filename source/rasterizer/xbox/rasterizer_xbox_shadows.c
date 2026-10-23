@@ -86,6 +86,9 @@ symbols in this file:
 #include <xtl.h>
 #include "rasterizer/xbox/rasterizer_xbox.h"
 #include "rasterizer/xbox/rasterizer_xbox_draw_primitives.h"
+#ifdef HALO_LINUX
+#include "h2_shadows.h"
+#endif
 
 /* ---------- constants */
 
@@ -496,6 +499,17 @@ void _rasterizer_environment_shadow_model_draw(
 				vertex_buffer->type,
 				0);
 
+#ifdef HALO_LINUX
+			/* (port) a Halo 2 level's object (h2_shadows.h): its shaders are
+			not alpha tested, and with no texture read the pixel's alpha is 0
+			- the alpha test the shadow texture keeps (begin: over 0x7F)
+			dropped every one; the test is off for them, on for the rest */
+			if (h2_shadows_active() != _h2_shadows_off)
+			{
+				IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHATESTENABLE,
+					!TEST_FLAG(model->flags, _shader_model_not_alpha_tested_bit));
+			}
+#endif
 			if (TEST_FLAG(model->flags, _shader_model_not_alpha_tested_bit))
 			{
 				IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_PSTEXTUREMODES, 0);
@@ -981,6 +995,24 @@ void _rasterizer_environment_shadows_end(
 
 /* ---------- private code */
 
+#ifdef HALO_LINUX
+/* (port) the convolution's quad over the whole target (as below) */
+static void rasterizer_shadow_convolve_quad(
+	void)
+{
+	IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
+	IDirect3DDevice8_SetVertexData2s(global_d3d_device, 4, 0, 0);
+	IDirect3DDevice8_SetVertexData2f(global_d3d_device, 0, -1.0078125f, 1.0078125f);
+	IDirect3DDevice8_SetVertexData2s(global_d3d_device, 4, 1, 0);
+	IDirect3DDevice8_SetVertexData2f(global_d3d_device, 0, 0.9921875f, 1.0078125f);
+	IDirect3DDevice8_SetVertexData2s(global_d3d_device, 4, 1, 1);
+	IDirect3DDevice8_SetVertexData2f(global_d3d_device, 0, 0.9921875f, -0.9921875f);
+	IDirect3DDevice8_SetVertexData2s(global_d3d_device, 4, 0, 1);
+	IDirect3DDevice8_SetVertexData2f(global_d3d_device, 0, -1.0078125f, -0.9921875f);
+	IDirect3DDevice8_End(global_d3d_device);
+}
+#endif
+
 static void rasterizer_shadow_convolve(
 	void)
 {
@@ -1106,6 +1138,45 @@ static void rasterizer_shadow_convolve(
 		rasterizer_set_pixel_shader(&pixel_shader);
 
 		rasterizer_set_target(3, 0, 0, FALSE, FALSE);
+
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 level's full tier (h2_shadows.h): softened more,
+		as Halo 2's are - the four taps' pass again, wider each time, from
+		one target to the other and back (2 to 3, 3 to 2, 2 to 3: the
+		shadow is read from 3 as before) */
+		if (h2_shadows_active() == _h2_shadows_full)
+		{
+			static real const widths[] = { 0.4f, 1.2f, 2.8f };
+			short pass;
+
+			for (pass = 0; pass < NUMBEROF(widths); pass++)
+			{
+				short source = (pass & 1) ? 3 : 2;
+				short destination = (pass & 1) ? 2 : 3;
+				real offset = widths[pass] * 0.00390625f * h2_shadows_softness();
+				short row;
+
+				for (stage = 0; stage < 4; stage++)
+				{
+					rasterizer_set_target_as_texture(stage, source, FALSE);
+					IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSU, D3DTADDRESS_BORDER);
+					IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSV, D3DTADDRESS_BORDER);
+					IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+					IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+					IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MIPFILTER, D3DTEXF_POINT);
+				}
+				for (row = 0; row < 8; row++)
+				{
+					vertex_constants[row][3] = vertex_constants[row][3] < 0.0f ? -offset : offset;
+				}
+				IDirect3DDevice8_SetVertexShaderConstant(global_d3d_device, -81, vertex_constants, 8);
+				rasterizer_set_pixel_shader(&pixel_shader);
+				rasterizer_set_target(destination, 0, 0, FALSE, FALSE);
+				rasterizer_shadow_convolve_quad();
+			}
+			return;
+		}
+#endif
 
 		IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
 		IDirect3DDevice8_SetVertexData2s(global_d3d_device, 4, 0, 0);
