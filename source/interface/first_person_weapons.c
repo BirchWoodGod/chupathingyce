@@ -439,6 +439,17 @@ static boolean first_person_local_player_elite(short local_player_index)
 	struct unit_datum *unit= player && player->unit_index!=NONE ? unit_try_and_get(player->unit_index) : NULL;
 	char const *name= unit ? tag_get_name(unit->definition_index) : NULL;
 
+#ifdef HALO_LINUX
+	/* (no unit yet - dead, between lives -: the species it plays,
+	port/linux/game/h2_player_models.h; 1 the Elite, NONE not a Halo 2
+	level) */
+	if (!name)
+	{
+		short h2_player_models_local_species(short local_player_index);
+
+		return h2_player_models_local_species(local_player_index) == 1;
+	}
+#endif
 	return name && (strstr(name, "elite") || strstr(name, "dervish"));
 }
 static boolean first_person_dual_wielding[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];

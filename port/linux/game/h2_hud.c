@@ -15,6 +15,7 @@ the screen in four mirrored quarters, dim, red).
 
 #include "cseries.h"
 #include "h2_hud.h"
+#include "h2_player_models.h"
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
@@ -195,7 +196,9 @@ static void h2_hud_tint_for(long unit_index)
 	static real const elite[2][3] = { { 0.70f, 0.42f, 1.00f }, { 0.86f, 0.64f, 1.00f } };
 	struct unit_datum *unit = unit_index != NONE ? unit_try_and_get(unit_index) : NULL;
 	char const *name = unit ? tag_get_name(unit->definition_index) : "";
-	boolean is_elite = (name && (strstr(name, "elite") || strstr(name, "dervish"))) || getenv("HALO_H2_HUD_ELITE");
+	boolean is_elite = (name && (strstr(name, "elite") || strstr(name, "dervish"))) || getenv("HALO_H2_HUD_ELITE") ||
+		/* (no unit yet: the species the local player plays, h2_player_models.h) */
+		(!unit && h2_player_models_local_species(0) == H2_PLAYER_MODEL_ELITE);
 
 	memcpy(h2_hud_tint, is_elite ? elite : spartan, sizeof(h2_hud_tint));
 }
