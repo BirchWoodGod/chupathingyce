@@ -1842,6 +1842,28 @@ long h2_sound_voice(
 	return tag_index != NONE ? tag_index : sound_definition_index;
 }
 
+boolean h2_sound_table_replaces(
+	char const *ce_name,
+	boolean *dialogue)
+{
+	long r;
+
+	if (dialogue)
+		*dialogue = FALSE;
+	if (!ce_name)
+		return FALSE;
+	for (r = 0; static_rows[r].ce || static_rows[r].h2; r++)
+	{
+		if (static_rows[r].kind == ROW_PLAIN && static_rows[r].ce && static_rows[r].h2 && !strcmp(static_rows[r].ce, ce_name))
+		{
+			if (dialogue)
+				*dialogue = strstr(static_rows[r].h2, "dialog\\") != NULL;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 boolean h2_sound_permutation_is_h2(
 	struct sound_permutation const *permutation)
 {
