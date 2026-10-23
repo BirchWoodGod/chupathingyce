@@ -171,6 +171,7 @@ struct shader
 	float detail_scale[2], bump_scale;
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
+	boolean glow_by_object;     /* (soso) its glow the object's change colour A (an explosive's: whiter as it is hurt) */
 	float cube_tint[2][3], illum_color[3];
 	char path[256];
 };
@@ -262,6 +263,11 @@ struct object_made
 	float center[3];        /* (a gear's) its model moved by this, its turn's middle */
 	char name[64];
 	long collision;         /* Halo 2's collision model tag, NONE: none */
+	/* (Halo 2's damage info: its model's body vitality; explosive: a damage
+	section's response deals a damage effect - the fusion coils) */
+	float vitality;
+	boolean explosive;
+	float glow_color[3];
 	long render_model;      /* Halo 2's render model tag (its nodes) */
 	struct h2_objanim *anim;    /* (a machine or control: Halo 2's device, nodes, animation, collision) */
 };
@@ -278,6 +284,7 @@ struct object_placed
 struct build
 {
 	struct h2_cache *cache;
+	unsigned long explosion_effect_id;  /* (the kit's frag grenade explosion: explosive objects') */
 	/* (the PC tier's sidecar being made: h2_texture_sidecar.h) */
 	long sidecar_bump_tags[256];
 	unsigned long sidecar_bump_offsets[256], sidecar_bump_sizes[256];
@@ -2710,6 +2717,14 @@ H2_ALIGN static boolean object_collision_write(struct build *build, struct regio
 	for (k = 0; k < (long)(sizeof(collision_nulls) / sizeof(collision_nulls[0])); k++)
 		region_reference(r, root + collision_nulls[k], 0, 0xFFFFFFFFUL);
 	writef(region_at(r, root + 0x08), 1.0f);
+	/* (an explosive: Halo 2's body vitality, destroyed the moment it is
+	used up, the explosion (its effect's damage the area's) then) */
+	if (object->explosive)
+	{
+		writef(region_at(r, root + 0x08), object->vitality);
+		writef(region_at(r, root + 0xB8), -0.0001f);
+		region_reference(r, root + 0xBC, 'effe', build->explosion_effect_id);
+	}
 	field = region_block(r, root + 0x234, 1, 72);
 	if (r->b.failed)
 		return FALSE;
@@ -4365,6 +4380,33 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	/* (its collision: the model's (hlmt) collision model at 8) */
 	o->render_model = h2_cache_reference(cache, model_tag.address);
 	o->collision = getenv("HALO_H2_NO_OBJECT_COLLISION") ? NONE : h2_cache_reference(cache, model_tag.address + 8);
+	/* (its damage info (the model's at 0x60, 0xF8 each): body vitality at
+	0x28; damage sections at 0xBC (0x38), their instant responses at 0xC
+	(0x50) - one dealing a damage effect (its reference's handle at 0x18)
+	makes it explosive) */
+	{
+		long info_count, section_count, response_count, k2, j2;
+		unsigned long info, sections, responses;
+
+		if (!getenv("HALO_H2_NO_EXPLOSIVES") && h2_cache_block(cache, model_tag.address + 0x60, 0xF8, &info_count, &info) &&
+			info_count > 0)
+		{
+			o->vitality = readf((unsigned char const *)h2_cache_at(cache, info + 0x28, 4));
+			if (h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+			{
+				for (k2 = 0; k2 < section_count && !o->explosive; k2++)
+				{
+					if (!h2_cache_block(cache, sections + 0x38 * k2 + 0xC, 0x50, &response_count, &responses))
+						continue;
+					for (j2 = 0; j2 < response_count; j2++)
+					{
+						if (h2_cache_read32(cache, responses + 0x50 * j2 + 0x18) != 0xFFFFFFFFUL)
+							o->explosive = o->vitality > 0.0f;
+					}
+				}
+			}
+		}
+	}
 	/* (a machine or control: Halo 2's own device, nodes, position
 	animation and collision - h2_objanim.c - its vertices their nodes') */
 	if (machine && !getenv("HALO_H2_NO_OBJANIM"))
@@ -6722,6 +6764,7 @@ H2_ALIGN boolean h2_level_build(
 	/* (the netgame items' collections: one a stand-in item used) */
 	long object_collision_first, object_collision_count = 0, object_collision[100];
 	long haze_index = NONE;
+	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	long h2w_first;
 	long netgame_count = 0, fog_index = NONE;
@@ -7066,6 +7109,7 @@ H2_ALIGN boolean h2_level_build(
 		/* the kit: its file offsets after this file's header, its tags first
 		in the table, linked where it lies in the tag data */
 		sky = scene_pack_find(kit, 'sky ', "sky\\space\\space");
+		explosion_kit = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\explosion");
 		ar = scene_pack_find(kit, 'weap', "weapons\\assault rifle\\assault rifle");
 		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])); i++)
 		{
@@ -7687,6 +7731,36 @@ H2_ALIGN boolean h2_level_build(
 		a gear turns its device position, a turn its animation's loop) and
 		the gears' animation graphs (one node, one overlay animation of 64
 		frames turning a whole turn about its axis) - h3_level.c's */
+		/* (explosive objects - Halo 2's fusion coils: their glow the object's
+		change colour A, which whitens as their body vitality falls; the kit's
+		frag grenade explosion when they are destroyed) */
+		{
+			build->explosion_effect_id = explosion_kit != NONE ?
+				read32(region_at(&tags, instances + 32 * explosion_kit + 12)) : 0xFFFFFFFFUL;
+			for (i = 0; i < build->object_count; i++)
+			{
+				struct object_made *object = &build->objects[i];
+				long p2;
+
+				if (!object->explosive || object->model == NONE)
+					continue;
+				object->glow_color[0] = object->glow_color[1] = object->glow_color[2] = 1.0f;
+				for (p2 = 0; p2 < build->models[object->model].part_count; p2++)
+				{
+					struct shader *glow = &build->shaders[build->models[object->model].parts[p2].shader];
+
+					if (glow->multipurpose_bitmap != NONE)
+					{
+						glow->glow_by_object = TRUE;
+						memcpy(object->glow_color, glow->illum_color, sizeof(object->glow_color));
+					}
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: explosive %s: vitality %.1f, glow %.2f %.2f %.2f, explosion %08lx\n", object->name,
+						object->vitality, object->glow_color[0], object->glow_color[1], object->glow_color[2],
+						build->explosion_effect_id);
+			}
+		}
 		for (i = 0; i < soso_count && !tags.b.failed; i++)
 		{
 			struct shader const *sh = &build->shaders[soso_shader[i]];
@@ -7708,9 +7782,12 @@ H2_ALIGN boolean h2_level_build(
 				writef(o + 0x74, 1.0f);
 				for (c = 0; c < 3; c++)
 				{
-					writef(o + 0x78 + 4 * c, sh->illum_color[c]);
-					writef(o + 0x84 + 4 * c, sh->illum_color[c]);
+					writef(o + 0x78 + 4 * c, sh->glow_by_object ? 1.0f : sh->illum_color[c]);
+					writef(o + 0x84 + 4 * c, sh->glow_by_object ? 1.0f : sh->illum_color[c]);
 				}
+				/* (an explosive's: times its change colour A) */
+				if (sh->glow_by_object)
+					write16(o + 0x70, 1);
 			}
 			write16(o + 0x22, 7);
 			write16(o + 0x24, 4);
@@ -7871,6 +7948,24 @@ H2_ALIGN boolean h2_level_build(
 			for (k = 0; k < (long)(sizeof(object_nulls) / sizeof(object_nulls[0])); k++)
 				region_reference(&tags, root + object_nulls[k], 0, 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x28, 'mode', tag_id(model_first + object->model));
+			/* (an explosive: A in its body vitality; change colour A from white
+			(destroyed) to its glow (whole) by it) */
+			if (object->explosive)
+			{
+				unsigned long change = region_block(&tags, root + 0x164, 1, 0x2C);
+				int c;
+
+				if (tags.b.failed)
+					break;
+				write32(region_at(&tags, root + 0x24), 1);      /* (runtime) its change colours scaled: computed */
+				write16(region_at(&tags, root + 0x108), 1);     /* body vitality */
+				write16(region_at(&tags, change + 2), 1);       /* scaled by A in */
+				for (c = 0; c < 3; c++)
+				{
+					writef(region_at(&tags, change + 8 + 4 * c), 1.0f);
+					writef(region_at(&tags, change + 0x14 + 4 * c), object->glow_color[c]);
+				}
+			}
 			if (i < 100 && object_collision[i] != NONE)
 			{
 				unsigned long collision = region_alloc(&tags, 664);
