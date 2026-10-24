@@ -147,6 +147,11 @@ symbols in this file:
 #include "units/bipeds.h"
 #include "units/units.h"
 
+/* (port) Halo 2 levels: h2_player_physics.c; HALO_H2_GRENADE_LOG: the grenades' trace in the log */
+extern boolean h2_player_physics_level(void);
+extern void platform_log(const char *format, ...);
+static int projectile_grenade_log;
+
 /* ---------- constants */
 
 enum projectile_datum_flags
@@ -733,6 +738,16 @@ boolean projectile_update(
 		projectile->projectile.tracer_attachment_index = NONE;
 	}
 
+	if (projectile_grenade_log == 0)
+		projectile_grenade_log = getenv("HALO_H2_GRENADE_LOG") ? 1 : -1;
+	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
+		platform_log("grenade: trace projectile %ld tick %ld pos %.3f %.3f %.3f vel %.4f %.4f %.4f%s%s", projectile_index, (long)game_time_get(),
+			projectile->object.position.x, projectile->object.position.y, projectile->object.position.z,
+			projectile->object.translational_velocity.i, projectile->object.translational_velocity.j,
+			projectile->object.translational_velocity.k,
+			TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) ? " bounced" : "",
+			TEST_FLAG(projectile->projectile.flags, _projectile_attached_bit) ? " attached" : "");
+
 	projectile->projectile.arming_time += projectile->projectile.arming_time_delta;
 	projectile->projectile.deceleration_timer += projectile->projectile.deceleration_timer_delta;
 
@@ -740,6 +755,10 @@ boolean projectile_update(
 	{
 	case _projectile_detonation_timer_starts_after_first_bounce:
 		detonation_timer_running = TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit);
+		/* (port: Halo 2's fuse runs from the first bounce; this engine's
+		falls through to waiting for rest) */
+		if (h2_player_physics_level())
+			break;
 
 	case _projectile_detonation_timer_starts_when_at_rest:
 		detonation_timer_running = TEST_FLAG(projectile->projectile.flags, _projectile_stopped_after_collision_bit);
@@ -759,7 +778,13 @@ boolean projectile_update(
 	if (detonation_timer_running)
 	{
 		if (!TEST_FLAG(projectile->projectile.flags, _projectile_counting_down_bit))
+		{
 			SET_FLAG(projectile->projectile.flags, _projectile_counting_down_bit, TRUE);
+			if (projectile_grenade_log && definition->projectile.timer_upper_bound > 0.0f)
+				platform_log("grenade: fuse starts, projectile %ld tick %ld (collided %d attached %d)", projectile_index, (long)game_time_get(),
+					TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) ? 1 : 0,
+					TEST_FLAG(projectile->projectile.flags, _projectile_attached_bit) ? 1 : 0);
+		}
 
 		projectile->projectile.detonation_timer += projectile->projectile.detonation_timer_delta;
 		if (projectile->projectile.detonation_timer >= 1.0f)
@@ -1396,6 +1421,10 @@ static void projectile_detonate(
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
 
+	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
+		platform_log("grenade: detonates, projectile %ld tick %ld pos %.3f %.3f %.3f%s", projectile_index, (long)game_time_get(),
+			projectile->object.position.x, projectile->object.position.y, projectile->object.position.z,
+			projectile->object.parent_object_index != NONE ? " (attached)" : "");
 	marker_names[0] = "";
 	marker_names[1] = "gravity";
 	effect_definition_index = definition->projectile.effect.index;
