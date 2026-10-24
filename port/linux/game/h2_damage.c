@@ -258,14 +258,19 @@ H2_ALIGN boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag,
 	void (*write_real)(void *at, float value))
 {
 	struct h2_cache_tag d;
-	float lower, upper;
+	float lower, upper_minimum, upper;
 
 	if (damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d) || getenv("HALO_H2_DAMAGE_AS_IS"))
 		return FALSE;
+	/* (Halo 2's lower bound is the damage at no scale - the far end of a
+	falloff, an explosion's edge -, its upper bound the random range at full
+	scale: this engine's minimum and lower..upper bounds, damage.c's
+	(1 - scale) * minimum + scale * random(lower, upper)) */
 	lower = h2d_real(cache, d.address + 0x1C);
+	upper_minimum = h2d_real(cache, d.address + 0x20);
 	upper = h2d_real(cache, d.address + 0x24);
 	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_minimum), lower);
-	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_lower_bound), lower);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_lower_bound), upper_minimum);
 	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_upper_bound), upper);
 	h2_damage_modifiers_write(cache, damage_tag, (char *)definition + offsetof(struct damage_effect_definition, damage.material_modifiers),
 		write_real);
