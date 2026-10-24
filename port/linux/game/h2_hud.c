@@ -37,6 +37,8 @@ the screen in four mirrored quarters, dim, red).
 #include "bitmaps/bitmap_group.h"
 #include "text/draw_string.h"
 #include "memory/data.h"
+#include "render/render_cameras_internal.h"
+#include "h2_projectiles.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -182,6 +184,8 @@ struct h2_hud_state
 {
 	unsigned short unit;        /* draw flags' unit bits */
 	unsigned char extra;
+	/* (its bits 0x100 a lockable target in the reticle, 0x200 locking,
+	0x400 locked: the rocket launcher's lock, h2_projectiles.c) */
 	unsigned short weapon;
 	unsigned short engine;
 	real shield, body;
@@ -196,6 +200,11 @@ struct h2_hud_state
 	panel when its clip is low) */
 	short shield_flash;
 	boolean weapon_hud;
+	/* (the lock: its fraction done, its target's place on the screen -
+	the viewport's pixels -, if it is on it) */
+	real lock_fraction;
+	boolean lock_on_screen;
+	real lock_point[2];
 };
 
 /* the HUD's colours, the local player's species' (Halo 2's: the Spartan's
@@ -270,6 +279,8 @@ static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
 		case 0x28: case 0x35: return state->heat;
 		case 0x36: return state->clip_maximum > 0 ? (real)state->clip / (real)state->clip_maximum : 0.0f;
 		case 0x38: return state->battery;
+		/* (the lock's progress) */
+		case 0x39: return state->lock_fraction;
 		case 0x40: return state->score_limit > 0 ? PIN((real)state->score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
 		case 0x41: return state->score_limit > 0 ? PIN((real)state->other_score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
 		default: return 0.0f;
@@ -476,6 +487,12 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		return;
 	}
 	h2_hud_point(local_player_index, f, &point, &scale);
+	/* (the lock's marks: on the target, as Halo 2 draws them) */
+	if (state->lock_on_screen && (!strcmp(f->name, "locking") || !strcmp(f->name, "locked") || !strcmp(f->name, "lockable")))
+	{
+		point.x = (short)(state->lock_point[0] + 0.5f);
+		point.y = (short)(state->lock_point[1] + 0.5f);
+	}
 	/* (its image halved: drawn bigger) */
 	if (f->unused[0] && f->unused[0] < 4)
 		scale *= (real)(1 << f->unused[0]);
@@ -1285,6 +1302,34 @@ static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *stat
 		/* (a heat or battery weapon - the plasma rifle - has no rounds to run out of) */
 		if (!state->clip && !state->total && definition->weapon.magazines.count > 0 && definition->weapon.heat_loss_per_second <= 0.0f)
 			state->weapon |= 1 << 7;
+		/* the rocket launcher's lock (h2_projectiles.c) */
+		{
+			boolean lockable, locking, locked;
+			long target_index;
+			struct object_datum *target;
+
+			state->weapon &= ~(0x100 | 0x200 | 0x400);
+			state->lock_on_screen = FALSE;
+			if (h2_lock_on_hud(weapon_index, &lockable, &locking, &locked, &state->lock_fraction, &target_index))
+			{
+				state->weapon |= (lockable ? 0x100 : 0) | (locking ? 0x200 : 0) | (locked ? 0x400 : 0);
+				if (target_index != NONE && (target = object_try_and_get_and_verify_type(target_index, _object_mask_all)) != NULL)
+				{
+					real_point2d screen;
+
+					if (render_camera_world_to_screen(&render.camera, &render.frustum, &target->object.bounding_sphere_center, &screen))
+					{
+						state->lock_on_screen = TRUE;
+						state->lock_point[0] = screen.x - (real)render.camera.viewport_bounds.x0;
+						state->lock_point[1] = screen.y - (real)render.camera.viewport_bounds.y0;
+					}
+				}
+				if (getenv("HALO_H2_LOCK_LOG") && (lockable || locking || locked) && (game_time_get() % 10) == 0)
+					platform_log("h2 hud: lock %s%s%s %.2f, target %08lx %s (%.0f, %.0f)", lockable ? "lockable" : "", locking ? "locking" : "",
+						locked ? "locked" : "", state->lock_fraction, (unsigned long)target_index, state->lock_on_screen ? "on screen" : "off screen",
+						state->lock_point[0], state->lock_point[1]);
+			}
+		}
 	}
 	for (h = 0; h < h2_hud.hud_count; h++)
 	{

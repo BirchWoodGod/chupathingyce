@@ -230,6 +230,7 @@ symbols in this file:
 #include "sound/sound_definitions.h"
 #include "units/unit_definitions.h"
 #include "units/units.h"
+#include "h2_projectiles.h" /* port: Halo 2's tracking, port/linux/game/h2_projectiles.c */
 #ifdef HALO_LINUX
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
@@ -2471,6 +2472,9 @@ static void trigger_create_projectiles(
 					&origin);
 
 				target_object_index= player_aim_projectile(player_index, &origin, &forward);
+				/* port: a Halo 2 weapon's tracking (the rocket's lock, the
+				plasma pistol's bipeds; port/linux/game/h2_projectiles.c) */
+				target_object_index= h2_tracking_target(weapon_index, trigger_definition, target_object_index);
 			}
 			else if (actor_index!=NONE)
 			{
@@ -3304,6 +3308,15 @@ boolean weapon_update(
 			}
 			SET_FLAG(trigger->flags, _weapon_trigger_was_down_bit, triggers_down[trigger_index]);
 			triggers_down[trigger_index]= TEST_FLAG(trigger->flags, _weapon_trigger_toggled_bit);
+		}
+
+		/* port: a Halo 2 lock-on trigger (the rocket launcher's): down
+		for this code only when its shot is fired
+		(port/linux/game/h2_projectiles.c) */
+		if (h2_trigger_tracking(trigger_definition)==_h2_tracking_human &&
+			TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit))
+		{
+			triggers_down[trigger_index]= h2_lock_on_trigger_update(weapon_index, trigger_index, triggers_down[trigger_index]);
 		}
 
 		if (!triggers_down[trigger_index])
