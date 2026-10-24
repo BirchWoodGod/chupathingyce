@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 60,
+	H2_WEAPONS_BUILDER_VERSION = 61,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -869,6 +869,7 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	struct shader *sh;
 	char path[96];
 	unsigned long blade_colours[2] = { 0x5BFFFFUL, 0x15061AUL };
+	unsigned char *veins = NULL;
 
 	for (k = 0; k < made_count; k++)
 	{
@@ -934,6 +935,33 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		}
 	}
 	pixels = rgba;
+	/* (the sword's veins: its offset map's dark lines, at the mask's size) */
+	if (kind == 2 && (veins = malloc((unsigned long)w * h)) != NULL)
+	{
+		long offset = NONE, x, y;
+		unsigned short ow = 0, oh = 0;
+		unsigned char *o;
+
+		for (k = 0; k < bitmap_count && offset == NONE; k++)
+		{
+			long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+
+			if (candidate != NONE && strstr(h2_cache_tag_name(cache, candidate), "offset"))
+				offset = candidate;
+		}
+		o = offset != NONE ? image_decoded(build, offset, &ow, &oh) : NULL;
+		for (y = 0; y < h; y++)
+		{
+			for (x = 0; x < w; x++)
+			{
+				unsigned char const *q = o ? o + 4 * ((y * oh / h) * ow + x * ow / w) : NULL;
+				float l = q ? (q[0] + q[1] + q[2]) / (3.0f * 255.0f) : 0.5f, v = 1.0f - l / 0.3f;
+
+				veins[y * w + x] = (unsigned char)(v <= 0.0f ? 0 : v >= 1.0f ? 255 : (int)(v * 255.0f));
+			}
+		}
+		free(o);
+	}
 	for (k = 0; k < (long)w * h; k++)
 	{
 		unsigned char *p = pixels + 4 * k;   /* B G R A */
@@ -944,28 +972,29 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		{
 			/* (a sword's blade - plasma_mask_offset: its mask's channels
 			are masks, not colours - red the blade's body, green its
-			outline, blue the outline and a little within - tinted by the
-			shader's pixel constants: the third (cyan, 5bffff) the plasma,
-			the fourth (a dark violet, 15061a) under it; the outline the
-			hottest, near white. The owner's MCC frames: a blue-cyan blade,
-			a white core along its edges. Its mask drawn as colour was a
-			pink and white blade) */
-			float body = p[2] / 255.0f, edge = p[1] / 255.0f, inner = p[0] / 255.0f;
-			float glow = body * 0.45f + inner * 0.2f, white = edge * edge;
+			outline; its offset map the plasma's veins, dark lines across a
+			grey blade. Drawn as the owner's MCC frames show it: a deep
+			blue body (the plasma constant's blue, its cyan's green
+			halved), lighter blue-white veins along the offset map's lines,
+			pink-magenta only at the very edge - alpha blended by the body,
+			so it stays blue over bright ground; added, or the mask drawn as
+			colour, it was a pale white-lavender sheet) */
+			float body = p[2] / 255.0f, edge = p[1] / 255.0f;
+			float vein = veins ? veins[k] / 255.0f : 0.0f;
+			float rgb[3], e = edge * edge, a;
 			int c;
 
+			rgb[0] = 60.0f + 140.0f * vein;     /* R */
+			rgb[1] = 105.0f + 130.0f * vein;    /* G */
+			rgb[2] = 245.0f + 10.0f * vein;     /* B */
+			rgb[0] += (255.0f - rgb[0]) * e;
+			rgb[1] += (110.0f - rgb[1]) * e;
+			rgb[2] += (225.0f - rgb[2]) * e;
+			a = body * 1.3f + e;
+			a = a > 1.0f ? 1.0f : a;
 			for (c = 0; c < 3; c++)
-			{
-				/* (B G R: the constants' bytes 0 1 2) */
-				float bright = (float)((blade_colours[0] >> (8 * c)) & 255), dark = (float)((blade_colours[1] >> (8 * c)) & 255);
-				float v = dark * body * 3.0f + bright * glow;
-
-				/* (the outline toward a pale magenta - the owner's MCC
-				frames' pink edges - not plain white) */
-				v = v + ((c == 1 ? 130.0f : 255.0f) - v) * white * 0.8f;
-				p[c] = (unsigned char)(v > 255.0f ? 255.0f : v < 0.0f ? 0.0f : v);
-			}
-			p[3] = 255;
+				p[2 - c] = (unsigned char)(rgb[c] > 255.0f ? 255.0f : rgb[c]);
+			p[3] = (unsigned char)(a * 255.0f);
 			continue;
 		}
 		/* (a third of the colour throughout, the mask's light over it: the
@@ -978,6 +1007,7 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	}
 	/* (swizzled, as the cache file has a 32-bit map: decoded in rows, the
 	mask's shape came out in stripes - the sword's blade a striped card) */
+	free(veins);
 	if (!(pixels = malloc((unsigned long)w * h * 4)))
 	{
 		free(rgba);
@@ -995,7 +1025,7 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	sh->bitmap = b;
 	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
 	sh->group = 'schi';
-	sh->blend = 3;          /* added */
+	sh->blend = kind == 2 ? 0 : 3;   /* added (the sword's blade: blended by its alpha) */
 	sh->rendered = TRUE;
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s glow", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
 	made[made_count].build = (long)(unsigned long)build;
