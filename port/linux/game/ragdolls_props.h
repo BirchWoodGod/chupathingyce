@@ -41,6 +41,8 @@ boolean ragdolls_props_object_moving(long object_index);
 boolean ragdolls_props_pose_override(long object_index, real_matrix4x3 *matrices, short node_count);
 /* ... the pose with no tick running, or NULL */
 real_matrix4x3 *ragdolls_props_live_node_matrices(long object_index);
+/* (objects.c) a swinging prop's game nodes put where it is drawn: its collision turns with it */
+void ragdolls_props_swing_nodes_apply(long object_index);
 
 /* (network_distributed.c) the host, each tick: where its props are, to
 its clients; a client: the host's word */

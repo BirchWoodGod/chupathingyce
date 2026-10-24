@@ -535,6 +535,11 @@ H2_ALIGN static boolean nodes_read(struct h2_objanim *anim, struct h2_cache *cac
 		h2q_normalize(o->rotation);
 		memcpy(o->inverse, n + 0x28, 52);
 		o->distance = readf(n + 0x5C);
+		if (getenv("HALO_H2_OBJANIM_NODES"))
+			platform_log("h2 objanim nodes: %s: t %.3f %.3f %.3f q(conj) %.3f %.3f %.3f %.3f | inv s %.2f f %.3f %.3f %.3f l %.3f %.3f %.3f u %.3f %.3f %.3f p %.3f %.3f %.3f",
+				o->name, o->translation[0], o->translation[1], o->translation[2], o->rotation[0], o->rotation[1], o->rotation[2],
+				o->rotation[3], o->inverse[0], o->inverse[1], o->inverse[2], o->inverse[3], o->inverse[4], o->inverse[5],
+				o->inverse[6], o->inverse[7], o->inverse[8], o->inverse[9], o->inverse[10], o->inverse[11], o->inverse[12]);
 	}
 	return TRUE;
 }

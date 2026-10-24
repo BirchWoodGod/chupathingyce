@@ -3453,6 +3453,31 @@ boolean ragdolls_props_pose_override(
 	return TRUE;
 }
 
+/* (objects.c, a machine's node matrices just recomputed) a swinging prop
+turned from its rest: its game nodes put where it is drawn, so its
+collision turns with it - the main crane's arm let down as a bridge, an
+awning hanging: walked on where they are, not where the level placed them
+(they were only the picture: the owner fell through the crane's bridge) */
+void ragdolls_props_swing_nodes_apply(
+	long object_index)
+{
+	struct props_swing const *swing;
+	struct object_datum *object;
+	static int setting = -1;
+
+	/* (HALO_H2_SWING_COLLISION=0: the picture only, as before) */
+	if (setting < 0)
+		setting = !getenv("HALO_H2_SWING_COLLISION") || atoi(getenv("HALO_H2_SWING_COLLISION")) != 0;
+	if (!setting || !props_swings.count || !(swing = props_swing_of_object(object_index)) || !swing->posed ||
+		!(object = object_try_and_get_and_verify_type(object_index, _object_mask_machine)) ||
+		swing->node_count != (short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)))
+	{
+		return;
+	}
+	memcpy(object_header_block_get(object_index, &object->object.node_matrices), swing->pose,
+		swing->node_count * sizeof(real_matrix4x3));
+}
+
 real_matrix4x3 *ragdolls_props_live_node_matrices(
 	long object_index)
 {
