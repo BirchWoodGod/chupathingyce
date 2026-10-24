@@ -78,7 +78,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 62,   /* (62: pitch_and_turn, the first-person sway) */
+	H2_WEAPONS_BUILDER_VERSION = 63,   /* (62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -323,6 +323,12 @@ static struct
 	{ "plasma_pistol", "objects\\weapons\\pistol\\plasma_pistol\\plasma_pistol", "weapons\\plasma pistol\\plasma pistol", TRUE },
 	{ "brute_shot", "objects\\weapons\\support_low\\brute_shot\\brute_shot", "weapons\\rocket launcher\\rocket launcher", FALSE },
 	{ "energy_sword", "objects\\weapons\\melee\\energy_blade\\energy_blade", "weapons\\plasma pistol\\plasma pistol", FALSE, TRUE },
+	/* (A14: the oddball, carried - Halo 2's model, first person arms and
+	animations on the stand-in's ball, its game rules the stand-in's. Not
+	the flag: Halo 2's cloth is a clwd tag this engine has no reader for -
+	its pole alone, the stand-in's cloth gone - and the stand-in's flag
+	model held in Halo 2's hands sat apart from them) */
+	{ "ball", "objects\\weapons\\multiplayer\\ball\\ball", "weapons\\ball\\ball", TRUE },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -3596,6 +3602,8 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		and the multiplayer start's - the cache file's room) */
 		if (!h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
 			strcmp(h2w_kinds[k].collection, "battle_rifle") && strcmp(h2w_kinds[k].collection, "smg") &&
+			/* (the oddball: the game type's own, in no collection) */
+			strcmp(h2w_kinds[k].collection, "ball") &&
 			!getenv("HALO_H2_ALL_WEAPONS"))
 		{
 			continue;
