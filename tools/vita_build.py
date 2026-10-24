@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from .ninja_syntax import Writer
 from .vita_shader_generator_id import SOURCES as SHADER_GENERATOR_NAMES
-from .linux_build import (version_defines, MBEDTLS_DIR, GAME_FLAGS, PLATFORM_FLAGS, XDK_INCLUDE, TOML_DIR, KCP_DIR, ZLIB_DIR, ZLIB_SOURCES,
+from .linux_build import (jolt_sources, JOLT_DIR, JOLT_DEFINES, version_defines, MBEDTLS_DIR, GAME_FLAGS, PLATFORM_FLAGS, XDK_INCLUDE, TOML_DIR, KCP_DIR, ZLIB_DIR, ZLIB_SOURCES,
                           ZLIB_DEFINES, MONOCYPHER_DIR, MONOCYPHER_SOURCES, EXPAT_DIR, EXPAT_SOURCES, musl_math_sources,
                           LIBOGG_INCLUDE, OPUS_DEFINES, OPUS_INCLUDES, ogg_sound_sources, PROFILE_USE_FLAGS,
                           MUSL_MATH_DIR, LIBMSPACK_DIR, LIBMSPACK_SOURCES, LIBMSPACK_FLAGS,
@@ -213,6 +213,13 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
         deps="gcc",
     )
     n.rule(
+        name="vita_host_cxx",
+        command="$vita_sdk_bin/arm-vita-eabi-g++ -MMD -MF $out.d $cflags -c $in -o $out",
+        description="VITA HOST CXX $out",
+        depfile="$out.d",
+        deps="gcc",
+    )
+    n.rule(
         name="vita_host_cc",
         command="$vita_sdk_bin/arm-vita-eabi-gcc -MMD -MF $out.d $cflags -c $in -o $out",
         description="VITA HOST CC $out",
@@ -314,6 +321,7 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
             defines, f"-I{vita_include}", f"-I{port_include}",
             # the headers of the port's own game units (port/linux/game)
             f"-iquote {Path(config['game_sources'])}", includes, sdk_flags,
+            "-DHALO_JOLT=1" if getattr(sln, "jolt", False) else "",
         ])
         for obj in proj.objects:
             name = str(obj.file_path).replace(os.sep, "/")
@@ -401,6 +409,17 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     for name in LIBMSPACK_SOURCES:
         add(LIBMSPACK_DIR / name, "vita_host_cc", " ".join([host_cflags, *LIBMSPACK_FLAGS, "-w"]))
 
+    # (configure.py --jolt, an evaluation) Jolt Physics with the SDK's g++,
+    # through Jolt's JPH_PLATFORM_BLUE hook (port/third_party/jolt_vita), and
+    # the props' C face on it; Jolt's 32-bit ARM path is scalar (no NEON)
+    if getattr(sln, "jolt", False):
+        jolt_flags = " ".join(HOST_FLAGS + ["-std=c++17", "-fno-rtti", "-fno-exceptions", "-ffp-contract=off",
+                                            "-fno-strict-aliasing", "-DJPH_PLATFORM_BLUE", *JOLT_DEFINES,
+                                            "-Iport/third_party/jolt_vita", f"-I{JOLT_DIR}", "-w"])
+        for source in jolt_sources():
+            add(source, "vita_host_cxx", jolt_flags)
+        add(Path(config["game_sources"]) / "physics_jolt.cpp", "vita_host_cxx", jolt_flags)
+
     if lto:
         lto_object = BUILD / "halo_lto.o"
         n.build(outputs=lto_object, rule="vita_lto", inputs=clang_objects)
@@ -411,7 +430,8 @@ def generate_vita_build(n: Writer, sln: Any) -> None:
     sfo = BUILD / "param.sfo"
     vpk = BUILD / "halo.vpk"
     n.build(outputs=elf, rule="vita_link", inputs=objects,
-            variables={"libs": " ".join(f"-l{lib}" for lib in VITA_LIBRARIES)})
+            variables={"libs": ("-lstdc++ " if getattr(sln, "jolt", False) else "") +
+                       " ".join(f"-l{lib}" for lib in VITA_LIBRARIES)})
     n.build(outputs=velf, rule="vita_velf", inputs=elf)
     n.build(outputs=eboot, rule="vita_eboot", inputs=velf)
     n.build(outputs=sfo, rule="vita_sfo", implicit=[Path("tools/vita_build.py"), VERSION_HEADER])
