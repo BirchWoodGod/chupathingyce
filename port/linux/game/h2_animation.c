@@ -73,7 +73,9 @@ enum
 	CE_IK_SIZE = 0x40,
 	CE_SEAT_ANIMATIONS = 30,
 	CE_CLASS_ANIMATIONS = 55,
-	CE_TYPE_ANIMATIONS = 10,
+	/* (this engine's ten, then Halo 2's overlays units.c plays from the
+	slots after them: units.h's _unit_weapon_type_animation_h2_*) */
+	CE_TYPE_ANIMATIONS = 19,
 	CE_DAMAGE_ANIMATIONS = 4 * 4 * 11,
 	/* (the arrays' sizes: the most of any tier; each tier's own limits are
 	h2_caps.h's, below as SEATS_LIMIT... - the Vita's 32 seats, 12 classes,
@@ -1229,6 +1231,21 @@ static struct
 	{ 8, "melee_strike_1", _make_overlay },
 	{ 9, "overheated", _make_overlay },
 	{ 9, "overheating", _make_overlay },
+	/* (Halo 2's own, after this engine's: units.c, units.h's
+	_unit_weapon_type_animation_h2_* - the grip held whatever the unit
+	does, as Halo 2 has it (a replacement of the fingers, or an overlay);
+	the left weapon's firing, reloading, chambering and readying (dual
+	wielding); the arms' dual offsets; a plasma weapon's overheat and
+	overcharge) */
+	{ 10, "grip", _make_as_is },
+	{ 11, "fire_1_left", _make_as_is },
+	{ 12, "reload_1_left", _make_as_is },
+	{ 13, "arm_offsets", _make_as_is },
+	{ 14, "chamber_1_left", _make_as_is },
+	{ 15, "o_h_exit", _make_as_is },
+	{ 16, "overcharged", _make_as_is },
+	{ 17, "overheating", _make_as_is },
+	{ 18, "ready_left", _make_as_is },
 };
 
 /* seat animations (the mode's "any any" type) */
@@ -1250,6 +1267,9 @@ static struct
 	{ 8, "exit", _make_base },
 	{ 9, "look", _make_overlay },
 	{ 10, "talk", _make_overlay },
+	/* (Halo 2's grip of the seat - the Warthog's wheel, the Ghost's
+	handles - in this engine's unused slot: units.c) */
+	{ 12, "grip", _make_as_is },
 };
 
 /* Halo 2's modes: this engine's seat labels (the first; the stock

@@ -1044,6 +1044,13 @@ boolean network_game_distributed_client(void);
 /* port: (Halo 2's dual wielding) a left weapon's third-person poses */
 static char const *unit_dual_wield_label(long unit_index, char const *weapon_label);
 static void unit_dual_wield_label_update(long unit_index);
+/* port: Halo 2's overlays after this engine's (units.h's
+_unit_weapon_type_animation_h2_*): advanced each tick, applied with the
+unit's others */
+static void unit_h2_overlays_update(long unit_index);
+static void unit_h2_overlays_apply(long unit_index, struct animation_graph *animation_graph, short model_node_count,
+	struct real_orientation *node_orientations);
+static boolean unit_h2_graph(long graph_index);
 #endif
 static void unit_drop_grenades(
 	long unit_index);
@@ -10725,6 +10732,381 @@ static char const *unit_get_current_weapon_label(
 }
 
 #ifdef HALO_LINUX
+#include "items/weapon_datum_flags.h"
+
+/* port: Halo 2's overlays a made Halo 2 level's graphs have after this
+engine's (h2_animation.c; units.h's _unit_weapon_type_animation_h2_*), which
+Halo 2 plays besides a unit's own animation: the grip of the weapon type (or
+of the seat: the Warthog's wheel), held whatever the unit does; the dual
+wielding arms' offsets; the left weapon's firing, reloading, chambering and
+readying (its own overlays, the left weapon's type's, played beside the
+right one's); a plasma weapon's overheating, overheated and its exit, and
+an overcharge held. Kept by the unit's absolute index (the unit beside it:
+an entry of a unit since gone is not its successor's); not part of the
+game state (what it shows follows from the weapons' states), so a saved
+game or the network has nothing of it. No other graph has these slots, so
+every other map's units are as before. */
+enum
+{
+	UNIT_H2_OVERLAYS_MAXIMUM_UNITS = HALO_PORT_MAXIMUM_OBJECTS_PER_MAP,
+};
+
+static struct unit_h2_overlays
+{
+	long unit_index;
+	/* the left weapon's (a type slot: fire, reload, chamber, ready) */
+	struct animation_state left;
+	/* the right weapon's heat: overheating, then overheated (looped), its
+	exit; an overcharge (looped) */
+	struct animation_state heat;
+	short heat_slot;
+	long heat_weapon_index;
+	word heat_flags;
+} unit_h2_overlays[UNIT_H2_OVERLAYS_MAXIMUM_UNITS];
+
+static struct unit_h2_overlays *unit_h2_overlays_get(
+	long unit_index,
+	boolean create)
+{
+	long absolute_index = unit_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index) : NONE;
+	struct unit_h2_overlays *overlays;
+
+	if (absolute_index < 0 || absolute_index >= UNIT_H2_OVERLAYS_MAXIMUM_UNITS)
+		return NULL;
+	overlays = &unit_h2_overlays[absolute_index];
+	if (overlays->unit_index != unit_index)
+	{
+		if (!create)
+			return NULL;
+		overlays->unit_index = unit_index;
+		overlays->left.index = overlays->heat.index = NONE;
+		overlays->left.frame_index = overlays->heat.frame_index = 0;
+		overlays->heat_slot = NONE;
+		overlays->heat_weapon_index = NONE;
+		overlays->heat_flags = 0;
+	}
+	return overlays;
+}
+
+/* whether a graph is a made Halo 2 level's player graph (h2_biped.c's
+"h2\\characters\\<name>_mp\\<name>") */
+static boolean unit_h2_graph(
+	long graph_index)
+{
+	return graph_index != NONE && !strncmp(tag_get_name(graph_index), "h2\\characters\\", 14);
+}
+
+/* the unit's seat, class and type (NULL: one of them not valid) */
+static struct animation_graph_weapon_type *unit_h2_weapon_type_get(
+	long unit_index,
+	struct animation_graph **graph_out,
+	struct animation_graph_unit_seat **seat_out,
+	struct animation_graph_weapon_class **class_out)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+	struct animation_graph *graph;
+	struct animation_graph_unit_seat *seat;
+	struct animation_graph_weapon_class *weapon_class;
+
+	if (unit_definition->object.animation_graph.index == NONE)
+		return NULL;
+	graph = animation_graph_definition_get(unit_definition->object.animation_graph.index);
+	if (!VALID_INDEX(unit->unit.animation.seat_index, graph->unit_seats.count))
+		return NULL;
+	seat = TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat);
+	if (!VALID_INDEX(unit->unit.animation.weapon_index, seat->weapon_classes.count))
+		return NULL;
+	weapon_class = TAG_BLOCK_GET_ELEMENT(&seat->weapon_classes, unit->unit.animation.weapon_index,
+		struct animation_graph_weapon_class);
+	if (!VALID_INDEX(unit->unit.animation.weapon_type_index, weapon_class->weapon_types.count))
+		return NULL;
+	if (graph_out)
+		*graph_out = graph;
+	if (seat_out)
+		*seat_out = seat;
+	if (class_out)
+		*class_out = weapon_class;
+	return TAG_BLOCK_GET_ELEMENT(&weapon_class->weapon_types, unit->unit.animation.weapon_type_index,
+		struct animation_graph_weapon_type);
+}
+
+static short unit_h2_type_slot(
+	struct animation_graph_weapon_type const *weapon_type,
+	short slot)
+{
+	return weapon_type && slot >= 0 && slot < weapon_type->animations.count ?
+		animation_graph_animation_index_get(&weapon_type->animations)[slot].animation_index : (short)NONE;
+}
+
+/* the type of the unit's class the left weapon has ("dual <its label>", the
+right weapon's own type when the class has none) */
+static struct animation_graph_weapon_type *unit_h2_left_weapon_type(
+	long unit_index,
+	long left_weapon_index)
+{
+	struct animation_graph_weapon_class *weapon_class;
+	struct animation_graph_weapon_type *weapon_type = unit_h2_weapon_type_get(unit_index, NULL, NULL, &weapon_class);
+	char const *label = left_weapon_index != NONE ? weapon_get_label(left_weapon_index) : NULL;
+	char wanted[40];
+	short t;
+
+	if (!weapon_type || !label || !label[0] || strlen(label) + 6 > sizeof(wanted))
+		return weapon_type;
+	csprintf(wanted, "dual %s", label);
+	for (t = 0; t < weapon_class->weapon_types.count; t++)
+	{
+		struct animation_graph_weapon_type *other = TAG_BLOCK_GET_ELEMENT(&weapon_class->weapon_types, t,
+			struct animation_graph_weapon_type);
+
+		if (!strcmp(other->label, wanted))
+			return other;
+	}
+	return weapon_type;
+}
+
+/* (weapons.c: a weapon whose owner holds it in its left hand) the left
+weapon's state changed: its overlay started, the unit's own (the right
+weapon's) left alone. TRUE: it was the left weapon */
+boolean unit_h2_left_weapon_state_change(
+	long unit_index,
+	long weapon_index,
+	short weapon_state)
+{
+	struct unit_h2_overlays *overlays;
+	struct unit_datum *unit;
+	short slot = NONE, animation_index;
+
+	if (weapon_index == NONE || dual_wield_left_weapon(unit_index) != weapon_index)
+		return FALSE;
+	switch (weapon_state)
+	{
+	case _weapon_state_primary_recoil:
+	case _weapon_state_secondary_recoil:
+		slot = _unit_weapon_type_animation_h2_fire_left;
+		break;
+	case _weapon_state_primary_reload:
+	case _weapon_state_secondary_reload:
+		slot = _unit_weapon_type_animation_h2_reload_left;
+		break;
+	case _weapon_state_primary_chamber:
+	case _weapon_state_secondary_chamber:
+		slot = _unit_weapon_type_animation_h2_chamber_left;
+		break;
+	case _weapon_state_ready:
+		slot = _unit_weapon_type_animation_h2_ready_left;
+		break;
+	default:
+		return TRUE;
+	}
+	unit = unit_get(unit_index);
+	animation_index = unit_h2_type_slot(unit_h2_left_weapon_type(unit_index, weapon_index), slot);
+	if (animation_index != NONE && (overlays = unit_h2_overlays_get(unit_index, TRUE)) != NULL)
+	{
+		/* (a reload, chamber or ready under way is not cut short by firing) */
+		if (slot == _unit_weapon_type_animation_h2_fire_left && overlays->left.index != NONE)
+		{
+			struct animation_graph *graph = animation_graph_definition_get(
+				unit_definition_get(unit->definition_index)->object.animation_graph.index);
+
+			if (VALID_INDEX(overlays->left.index, graph->animations.count) &&
+				!strstr(TAG_BLOCK_GET_ELEMENT(&graph->animations, overlays->left.index, struct animation)->name, "fire"))
+			{
+				return TRUE;
+			}
+		}
+		overlays->left.index = animation_choose_random_permutation_internal(TRUE,
+			unit_definition_get(unit->definition_index)->object.animation_graph.index, animation_index);
+		overlays->left.frame_index = 0;
+	}
+	/* (HALO_LOG_UNIT_ANIMATIONS: a player's) */
+	if (getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
+	{
+		void platform_log(char const *format, ...);
+
+		platform_log("unit animation: unit %08lx left weapon state %d: slot %d animation %d", (unsigned long)unit_index,
+			(int)weapon_state, (int)slot, (int)animation_index);
+	}
+	return TRUE;
+}
+
+/* (unit_animation_update, each tick) the overlays advanced, the heat's
+followed */
+static void unit_h2_overlays_update(
+	long unit_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	long graph_index = unit_definition_get(unit->definition_index)->object.animation_graph.index;
+	struct unit_h2_overlays *overlays = unit_h2_overlays_get(unit_index, FALSE);
+	struct animation_graph_weapon_type *weapon_type = unit_h2_weapon_type_get(unit_index, NULL, NULL, NULL);
+	long weapon_index = unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+	short wanted_slot = NONE;
+
+	/* (not a made Halo 2 level's player: nothing kept for it) */
+	if (!overlays && (!weapon_type || !unit_h2_graph(graph_index)))
+		return;
+	if (!overlays && !(overlays = unit_h2_overlays_get(unit_index, TRUE)))
+		return;
+	if (overlays->left.index != NONE)
+	{
+		short result = unit_animation_update(unit_index, graph_index, &overlays->left);
+
+		if (result == 2 || result == 4 || dual_wield_left_weapon(unit_index) == NONE)
+			overlays->left.index = NONE;
+	}
+	/* the heat: Halo 2's overheating as the weapon overheats, overheated
+	while it stays so, its exit as it cools; an overcharge held (the
+	plasma pistol's) */
+	if (weapon && weapon_index != overlays->heat_weapon_index)
+	{
+		overlays->heat.index = NONE;
+		overlays->heat_slot = NONE;
+		overlays->heat_flags = weapon->weapon.flags;
+		overlays->heat_weapon_index = weapon_index;
+	}
+	if (!weapon)
+	{
+		overlays->heat.index = NONE;
+		overlays->heat_slot = NONE;
+		overlays->heat_weapon_index = NONE;
+		return;
+	}
+	if (overlays->heat.index != NONE)
+	{
+		short result = unit_animation_update(unit_index, graph_index, &overlays->heat);
+
+		if (result == 2 || result == 4)
+		{
+			/* (the overheating played through: overheated, looped) */
+			if (overlays->heat_slot == _unit_weapon_type_animation_h2_overheating &&
+				TEST_FLAG(weapon->weapon.flags, _weapon_overheated_bit))
+			{
+				wanted_slot = 9;
+			}
+			else if (overlays->heat_slot != 9 && overlays->heat_slot != _unit_weapon_type_animation_h2_overcharged)
+			{
+				overlays->heat.index = NONE;
+				overlays->heat_slot = NONE;
+			}
+		}
+	}
+	if (TEST_FLAG(weapon->weapon.flags, _weapon_overheated_bit) && !TEST_FLAG(overlays->heat_flags, _weapon_overheated_bit))
+		wanted_slot = unit_h2_type_slot(weapon_type, _unit_weapon_type_animation_h2_overheating) != NONE ?
+			_unit_weapon_type_animation_h2_overheating : 9;
+	else if ((TEST_FLAG(weapon->weapon.flags, _weapon_overheated_exit_bit) && !TEST_FLAG(overlays->heat_flags, _weapon_overheated_exit_bit)) ||
+		(!TEST_FLAG(weapon->weapon.flags, _weapon_overheated_bit) && TEST_FLAG(overlays->heat_flags, _weapon_overheated_bit) &&
+		!TEST_FLAG(overlays->heat_flags, _weapon_overheated_exit_bit)))
+	{
+		wanted_slot = _unit_weapon_type_animation_h2_overheated_exit;
+	}
+	else if (!TEST_FLAG(weapon->weapon.flags, _weapon_overheated_bit) && overlays->heat_slot == 9)
+	{
+		overlays->heat.index = NONE;
+		overlays->heat_slot = NONE;
+	}
+	if (wanted_slot == NONE && overlays->heat_slot == NONE && weapon_overcharged(weapon_index))
+		wanted_slot = _unit_weapon_type_animation_h2_overcharged;
+	else if (overlays->heat_slot == _unit_weapon_type_animation_h2_overcharged && !weapon_overcharged(weapon_index))
+	{
+		overlays->heat.index = NONE;
+		overlays->heat_slot = NONE;
+	}
+	overlays->heat_flags = weapon->weapon.flags;
+	if (wanted_slot != NONE && wanted_slot != overlays->heat_slot)
+	{
+		short animation_index = unit_h2_type_slot(weapon_type, wanted_slot);
+
+		/* (only a Halo 2 graph's: this engine's slot 9 is otherwise its own) */
+		if (animation_index != NONE && unit_h2_graph(graph_index))
+		{
+			overlays->heat.index = animation_choose_random_permutation_internal(TRUE, graph_index, animation_index);
+			overlays->heat.frame_index = 0;
+			overlays->heat_slot = wanted_slot;
+			if (getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE)
+			{
+				void platform_log(char const *format, ...);
+
+				platform_log("unit animation: unit %08lx heat slot %d animation %d", (unsigned long)unit_index, (int)wanted_slot,
+					(int)animation_index);
+			}
+		}
+		else if (wanted_slot == _unit_weapon_type_animation_h2_overheated_exit)
+		{
+			overlays->heat.index = NONE;
+			overlays->heat_slot = NONE;
+		}
+	}
+}
+
+/* one of the graph's animations applied as Halo 2 made it: a replacement
+(the nodes it has) or an overlay */
+static void unit_h2_animation_apply(
+	struct animation_graph *animation_graph,
+	short animation_index,
+	short frame_index,
+	short model_node_count,
+	struct real_orientation *node_orientations)
+{
+	struct animation *animation = unit_animation_get_fitting(animation_graph, animation_index, model_node_count);
+
+	if (!animation || frame_index < 0 || frame_index >= animation->frame_count)
+		return;
+	if (animation->type == _animation_replacement)
+		replacement_animation_apply(animation, frame_index, node_orientations);
+	else if (animation->type == _animation_overlay)
+		overlay_animation_apply(animation, frame_index, node_orientations);
+}
+
+static void unit_h2_overlays_apply(
+	long unit_index,
+	struct animation_graph *animation_graph,
+	short model_node_count,
+	struct real_orientation *node_orientations)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct animation_graph_unit_seat *seat;
+	struct animation_graph_weapon_type *weapon_type = unit_h2_weapon_type_get(unit_index, NULL, &seat, NULL);
+	struct unit_h2_overlays *overlays;
+	short animation_index;
+
+	if (!weapon_type)
+		return;
+	/* (a unit dead or in another's hands: its own animation alone) */
+	switch (unit->unit.animation.state)
+	{
+	case _unit_state_dying_airborne:
+	case _unit_state_dying:
+	case _unit_state_user_animation:
+		return;
+	default:
+		break;
+	}
+	/* the grips: the seat's (a vehicle's controls), the weapon type's */
+	if (_unit_seat_animation_h2_grip < seat->animations.count &&
+		(animation_index = animation_graph_animation_index_get(&seat->animations)[_unit_seat_animation_h2_grip].animation_index) != NONE)
+	{
+		unit_h2_animation_apply(animation_graph, animation_index, 0, model_node_count, node_orientations);
+	}
+	if ((animation_index = unit_h2_type_slot(weapon_type, _unit_weapon_type_animation_h2_grip)) != NONE)
+		unit_h2_animation_apply(animation_graph, animation_index, 0, model_node_count, node_orientations);
+	/* the dual wielding arms (the "dual" types alone have them) */
+	if ((animation_index = unit_h2_type_slot(weapon_type, _unit_weapon_type_animation_h2_arm_offsets)) != NONE &&
+		dual_wield_left_weapon(unit_index) != NONE)
+	{
+		unit_h2_animation_apply(animation_graph, animation_index, 0, model_node_count, node_orientations);
+	}
+	if ((overlays = unit_h2_overlays_get(unit_index, FALSE)) != NULL)
+	{
+		if (overlays->heat.index != NONE)
+			unit_h2_animation_apply(animation_graph, overlays->heat.index, overlays->heat.frame_index, model_node_count, node_orientations);
+		if (overlays->left.index != NONE)
+			unit_h2_animation_apply(animation_graph, overlays->left.index, overlays->left.frame_index, model_node_count, node_orientations);
+	}
+}
+#endif
+
+#ifdef HALO_LINUX
 /* port: Halo 2's dual wielding (dual_wield.c) in the third person. A unit
 holding a left weapon takes its graph's "dual <label>" weapon type (the
 right weapon's label), when the graph has one: the PC tier's Halo 2 player
@@ -11087,6 +11469,9 @@ short unit_update_animation(
 		}
 	}
 
+#ifdef HALO_LINUX
+	unit_h2_overlays_update(unit_index);
+#endif
 	if (unit->unit.animation.overlay_action_animation.index!=NONE)
 	{
 		animation_update_result = unit_animation_update(
@@ -11610,6 +11995,10 @@ void unit_preprocess_node_orientations(
 			node_orientations);
 	}
 
+#ifdef HALO_LINUX
+	unit_h2_overlays_apply(unit_index, animation_graph, model_node_count, node_orientations);
+#endif
+
 	if (unit->unit.animation.soft_ping_animation.index != NONE &&
 		(animation = unit_animation_get_fitting(animation_graph,
 			unit->unit.animation.soft_ping_animation.index, model_node_count)) != NULL)
@@ -11712,6 +12101,34 @@ void unit_preprocess_node_orientations(
 						(animation = unit_animation_get_fitting(animation_graph,
 							animation_index, model_node_count)) != NULL)
 					{
+#ifdef HALO_LINUX
+						/* port: a made Halo 2 level's graph (its seats'
+						acceleration overlays Halo 2's three frames: the most one
+						way, at rest, the most the other way, units.c's 0.5 at
+						rest) - its frames interpolated: this engine's
+						continuous overlay takes a compressed animation's
+						rotations at the frame below, and 0.5 x 2 is
+						0.99999994, the first frame's whole lean (the riders
+						bent double over the wheel, still) */
+						if (unit_h2_graph(unit_definition->object.animation_graph.index))
+						{
+							real frame = (animation->frame_count - 1)*PIN(unit->unit.seat_acceleration.n[acceleration_index], 0.f, 1.f);
+							short below = (short)floor(frame);
+							real fraction = frame - below;
+
+
+							if (fraction < 0.001f)
+								overlay_animation_apply(animation, below, node_orientations);
+							else if (fraction > 0.999f || below + 1 >= animation->frame_count)
+								overlay_animation_apply(animation, (short)MIN(below + 1, animation->frame_count - 1), node_orientations);
+							else
+							{
+								overlay_animation_apply_scaled(animation, below, 1.f - fraction, node_orientations);
+								overlay_animation_apply_scaled(animation, (short)(below + 1), fraction, node_orientations);
+							}
+						}
+						else
+#endif
 						overlay_animation_apply_continuous(
 							animation,
 							(animation->frame_count - 1) *

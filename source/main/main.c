@@ -5007,7 +5007,7 @@ static void main_test_commands_update(
 				}
 			}
 		}
-		/* "@orbit P distance yaw pitch": the debug camera on player P's
+		/* "@orbit P distance yaw pitch [height]": the debug camera on player P's
 		unit (a bot's: the local player's own is not drawn while its view
 		is first person), distance away at yaw degrees from the way it faces
 		(0 in front of it) and pitch degrees up, aimed at its middle - the
@@ -5019,7 +5019,11 @@ static void main_test_commands_update(
 			struct data_iterator iterator;
 			struct player_datum *player;
 
-			if (sscanf(commands[index].command + 7, "%ld %f %f %f", &player_absolute_index, &distance, &yaw, &pitch) == 4)
+			float height = 0.0f;
+
+			/* (a fifth number: the point aimed at that far above its middle -
+			the hands, the head) */
+			if (sscanf(commands[index].command + 7, "%ld %f %f %f %f", &player_absolute_index, &distance, &yaw, &pitch, &height) >= 4)
 			{
 				data_iterator_new(&iterator, player_data);
 				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -5033,6 +5037,7 @@ static void main_test_commands_update(
 						real up = DEGREES_TO_RADIANS(pitch);
 						char text[160];
 
+						center.z += height;
 						snprintf(text, sizeof(text), "%f %f %f %f %f",
 							center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
 							center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
