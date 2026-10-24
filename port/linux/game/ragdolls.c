@@ -155,6 +155,7 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 #include "ragdolls.h"
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
+#include "h2_ragdoll_rules.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -174,6 +175,8 @@ void model_get_node_matrices(struct model const *model, real_matrix4x3 *node_mat
 	real_vector3d const *forward, real_vector3d const *up);
 /* damage.c's */
 void damage_kill_object_for_player(long object_index, long player_index);
+/* h2_player_physics.c: a Halo 2 level is loaded */
+boolean h2_player_physics_level(void);
 /* (C99's, which the game's gnu89 headers leave undeclared) */
 float sqrtf(float x);
 float sinf(float x);
@@ -360,6 +363,12 @@ struct ragdoll_constraint
 {
 	unsigned char a, b;
 	real minimum, maximum;
+	/* a joint's cone (ragdoll_joint_add; cone 0: not one): its half-angle,
+	the default angle at the joint between its bone and the particle above
+	it, their lengths, and the distances as built (Halo 2's settle schedule
+	loosens the cone: ragdoll_h2_settle) */
+	real cone, beta, above_length, bone_length;
+	real built_minimum, built_maximum;
 };
 
 /* particles held rigid in their shape at the death */
@@ -418,6 +427,10 @@ struct ragdoll
 	short limb_count;
 	signed char limbs[12];
 	signed char limb_side[12];
+	/* Halo 2's rules (a Halo 2 level's: ragdoll_h2_rules): its joints'
+	limits' scale now (h2_ragdoll_settle_scale; 1 the tags') */
+	boolean h2;
+	real settle_scale;
 };
 
 struct ragdoll_pending
@@ -442,6 +455,8 @@ struct ragdoll_damage_note
 /* ---------- globals */
 
 static struct ragdoll ragdolls[RAGDOLL_SLOTS];
+static boolean ragdoll_h2_rules(void);
+static void ragdoll_h2_death_push(struct ragdoll *ragdoll, struct ragdoll_damage_note const *note);
 /* by an object's absolute index, its ragdoll's slot plus one (0: none) */
 static unsigned char ragdoll_slot_by_object[MAXIMUM_OBJECTS_PER_MAP];
 static struct ragdoll_pending ragdoll_pending[RAGDOLL_PENDING];
@@ -999,6 +1014,7 @@ static boolean ragdoll_constraint_add(
 	constraint->b = (unsigned char)b;
 	constraint->minimum = minimum;
 	constraint->maximum = maximum;
+	constraint->cone = 0.f;
 	return TRUE;
 }
 
@@ -1046,7 +1062,17 @@ static void ragdoll_joint_add(
 			minimum = now * 0.98f;
 		if (now > maximum)
 			maximum = now * 1.02f;
-		ragdoll_constraint_add(ragdoll, shell[index], c, minimum, maximum);
+		if (ragdoll_constraint_add(ragdoll, shell[index], c, minimum, maximum))
+		{
+			struct ragdoll_constraint *constraint = &ragdoll->constraints[ragdoll->constraint_count - 1];
+
+			constraint->cone = cone;
+			constraint->beta = beta;
+			constraint->above_length = w_length;
+			constraint->bone_length = length;
+			constraint->built_minimum = minimum;
+			constraint->built_maximum = maximum;
+		}
 	}
 }
 
@@ -1926,7 +1952,11 @@ static boolean ragdoll_start(
 		particle->previous.y = particle->position.y - velocity.j / RAGDOLL_SUBSTEPS;
 		particle->previous.z = particle->position.z - velocity.k / RAGDOLL_SUBSTEPS;
 	}
-	if (note)
+	ragdoll->h2 = ragdoll_h2_rules();
+	ragdoll->settle_scale = 1.f;
+	if (ragdoll->h2)
+		ragdoll_h2_death_push(ragdoll, note);
+	else if (note)
 		ragdoll_apply_note(ragdoll, note, TRUE);
 	ragdoll->follow_ticks = note && (note->explosion || note->melee) ? 0 : RAGDOLL_FOLLOW_TICKS;
 	ragdoll->center = object->object.bounding_sphere_center;
@@ -2289,7 +2319,7 @@ static void ragdoll_solve_hinges(
 		struct ragdoll_particle const *joint = &ragdoll->particles[index];
 		struct ragdoll_particle *child;
 		real_vector3d axis, above, below, side;
-		real length, off, limit, along, bent;
+		real length, off, limit, along, bent, over;
 
 
 		if (!joint->hinge)
@@ -2309,7 +2339,9 @@ static void ragdoll_solve_hinges(
 		/* (bent the wrong way: straightened, 5 degrees over at most) */
 		ragdoll_cross(&above, &below, &side);
 		bent = ragdoll_dot(&side, &axis);
-		if (bent < -RAGDOLL_HINGE_OVER * length)
+		/* (Halo 2's settle schedule loosens a hinge's range both ways) */
+		over = RAGDOLL_HINGE_OVER * (ragdoll->h2 ? ragdoll->settle_scale : 1.f);
+		if (bent < -over * length)
 		{
 			real_vector3d across;
 
@@ -2317,9 +2349,9 @@ static void ragdoll_solve_hinges(
 			ragdoll_cross(&axis, &above, &across);
 			/* (along the bone above, a little over its line) */
 			off = ragdoll_dot(&below, &axis);
-			below.i = above.i * MAX(along, 0.f) + axis.i * off - across.i * RAGDOLL_HINGE_OVER * length;
-			below.j = above.j * MAX(along, 0.f) + axis.j * off - across.j * RAGDOLL_HINGE_OVER * length;
-			below.k = above.k * MAX(along, 0.f) + axis.k * off - across.k * RAGDOLL_HINGE_OVER * length;
+			below.i = above.i * MAX(along, 0.f) + axis.i * off - across.i * over * length;
+			below.j = above.j * MAX(along, 0.f) + axis.j * off - across.j * over * length;
+			below.k = above.k * MAX(along, 0.f) + axis.k * off - across.k * over * length;
 		}
 		if (ragdoll_normalize(&below) < 1e-6f)
 			continue;
@@ -2417,6 +2449,129 @@ static void ragdoll_pose(
 	ragdoll->drawn_cluster = ragdoll_cluster_of(&ragdoll->center);
 }
 
+/* (port) Halo 2's rules for a ragdoll (h2_ragdoll_rules.c) on its levels
+(HALO_RAGDOLLS_CLASSIC=1 or HALO_H2_RAGDOLL_RULES=0: none, a comparison) */
+static boolean ragdoll_h2_rules(
+	void)
+{
+	/* (debug, a comparison: HALO_H2_RAGDOLL_RULES=0, the port's own push
+	and fixed limits) */
+	static int off = -1;
+
+	if (off < 0)
+		off = getenv("HALO_H2_RAGDOLL_RULES") && !atoi(getenv("HALO_H2_RAGDOLL_RULES"));
+	return !off && h2_player_physics_level() && !ragdolls_classic();
+}
+
+/* Halo 2's settle schedule (bipeds.cpp function_e0e00): its joints' limits
+loosened 2 to 3 times as it goes limp, back to their tags' over 1.25
+seconds - each joint's cone widened by the scale (the distances it keeps
+made again), a hinge's range too (ragdoll_solve_hinges). (Halo 2 scales
+its joints' friction with them: the Spartan's and the Elite's physics
+models give every joint none - 0 at a ragdoll constraint's 0x90, a limited
+hinge's 0x78 - so it changes nothing; Jolt's constraints would take it as
+their friction torque.) */
+static void ragdoll_h2_settle(
+	struct ragdoll *ragdoll)
+{
+	real seconds = (real)(ragdoll_ticks - ragdoll->started_tick) / TICKS_PER_SECOND;
+	real scale = h2_ragdoll_settle_scale(ragdoll->object_index, seconds);
+	short index;
+
+	if (!ragdoll->h2 || scale == ragdoll->settle_scale)
+		return;
+	ragdoll->settle_scale = scale;
+	for (index = 0; index < ragdoll->constraint_count; index++)
+	{
+		struct ragdoll_constraint *constraint = &ragdoll->constraints[index];
+		real cone, low, high, a, b;
+
+		if (constraint->cone <= 0.f)
+			continue;
+		cone = constraint->cone * scale;
+		low = MAX(0.f, constraint->beta - cone);
+		high = MIN(3.14159265f, constraint->beta + cone);
+		a = constraint->above_length;
+		b = constraint->bone_length;
+		constraint->minimum = MIN(constraint->built_minimum, sqrtf(MAX(0.f, a * a + b * b - 2.f * a * b * cosf(low))));
+		constraint->maximum = MAX(constraint->built_maximum, sqrtf(MAX(0.f, a * a + b * b - 2.f * a * b * cosf(high))));
+	}
+}
+
+/* (a deterministic number in [0, 1) for the death push: ragdolls draw none
+of the game's random numbers) */
+static real ragdoll_h2_random(
+	void *context)
+{
+	unsigned long *seed = (unsigned long *)context;
+
+	*seed = *seed * 1664525UL + 1013904223UL;
+	return (real)((*seed >> 8) & 0xFFFFFF) / 16777216.f;
+}
+
+/* Halo 2's push of a body going limp (bipeds.cpp function_e0ef0: a spin
+about its mass centre along the killing blow made square to the line to
+the part hit, the part hit twice, a lift; none: 2 wu/s down on its root),
+in place of ragdoll_apply_note's; its body's own motion (the blow's
+impulse, damage.c) it has already */
+static void ragdoll_h2_death_push(
+	struct ragdoll *ragdoll,
+	struct ragdoll_damage_note const *note)
+{
+	real_point3d positions[RAGDOLL_MAXIMUM_PARTICLES];
+	real masses[RAGDOLL_MAXIMUM_PARTICLES];
+	real_vector3d changes[RAGDOLL_MAXIMUM_PARTICLES];
+	short root = NONE, hit = NONE, index;
+	real best = REAL_MAX;
+	unsigned long seed = (unsigned long)ragdoll->object_index * 2654435761UL ^ ragdoll_ticks;
+
+	for (index = 0; index < ragdoll->particle_count; index++)
+	{
+		struct ragdoll_particle const *particle = &ragdoll->particles[index];
+
+		positions[index] = particle->position;
+		masses[index] = particle->inverse_mass > 0.f ? 1.f / particle->inverse_mass : 0.f;
+		if (particle->parent == NONE && root == NONE)
+			root = index;
+		if (note)
+		{
+			/* (the part hit: an explosion's nearest its centre, a shot's or
+			a blow's nearest its line) */
+			real_vector3d to;
+			real along, distance;
+
+			ragdoll_between(&note->origin, &particle->position, &to);
+			along = note->explosion ? 0.f : ragdoll_dot(&to, &note->direction);
+			distance = ragdoll_dot(&to, &to) - along * along;
+			if (distance < best)
+			{
+				best = distance;
+				hit = index;
+			}
+		}
+	}
+	if (!h2_ragdoll_death_push(ragdoll->particle_count, positions, masses, root, hit, note ? &note->direction : NULL,
+		H2_RAGDOLL_PUSH_SCALE_MAXIMUM, ragdoll_h2_random, &seed, changes))
+	{
+		return;
+	}
+	for (index = 0; index < ragdoll->particle_count; index++)
+	{
+		struct ragdoll_particle *particle = &ragdoll->particles[index];
+		real per_step = 1.f / (TICKS_PER_SECOND * RAGDOLL_SUBSTEPS);
+
+		particle->previous.x -= changes[index].i * per_step;
+		particle->previous.y -= changes[index].j * per_step;
+		particle->previous.z -= changes[index].k * per_step;
+	}
+	if (ragdolls_log_level())
+	{
+		platform_log("ragdolls: %08lx Halo 2's push: %s, part %d hit, root change %.2f %.2f %.2f wu/s",
+			(unsigned long)ragdoll->object_index, note ? (note->explosion ? "explosion" : note->melee ? "melee" : "shot") : "no blow",
+			(int)hit, changes[root >= 0 ? root : 0].i, changes[root >= 0 ? root : 0].j, changes[root >= 0 ? root : 0].k);
+	}
+}
+
 /* a tick of an awake ragdoll; FALSE: let go (why in reason) */
 static boolean ragdoll_step(
 	struct ragdoll *ragdoll,
@@ -2430,6 +2585,7 @@ static boolean ragdoll_step(
 	short most_index = 0;
 	short substep, iteration, index;
 
+	ragdoll_h2_settle(ragdoll);
 	for (index = 0; index < ragdoll->particle_count; index++)
 		ragdoll->particles[index].start = ragdoll->particles[index].position;
 	for (substep = 0; substep < RAGDOLL_SUBSTEPS; substep++)
@@ -3043,7 +3199,9 @@ static short ragdoll_test_targets(
 		struct unit_datum const *other = (struct unit_datum const *)object;
 		real distance = ragdoll_distance(&object->object.position, &unit->object.position);
 
-		if (iterator.index == player->unit_index || other->unit.player_index != NONE ||
+		/* (other players' too on a Halo 2 level: its multiplayer has no
+		characters but players and bots) */
+		if (iterator.index == player->unit_index || (other->unit.player_index != NONE && !h2_player_physics_level()) ||
 			TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.parent_object_index != NONE ||
 			distance > range)
 		{
@@ -3167,10 +3325,16 @@ void ragdolls_test_command(
 	char word[16] = "";
 	int count = 3;
 	float range = 10.f;
+	/* ("shoot"/"headshot": the bullet's damage tag's name holds this) */
+	char bullet[48] = "";
+	boolean headshot;
 
 	if (!arguments)
 		return;
-	sscanf(arguments, " %15s %d %f", word, &count, &range);
+	sscanf(arguments, " %15s %d %f %47s", word, &count, &range, bullet);
+	headshot = !strcmp(word, "headshot");
+	if (headshot)
+		strcpy(word, "shoot");
 	/* ("@ragdoll props ...": the physics props', ragdolls_props.c) */
 	if (!strcmp(word, "props"))
 	{
@@ -3289,6 +3453,16 @@ void ragdolls_test_command(
 				char const *name = tag_get_name(tag_index);
 				struct damage_effect_definition const *definition = damage_effect_definition_get(tag_index);
 
+				if (bullet[0])
+				{
+					if (definition->damage.category != RAGDOLL_DAMAGE_CATEGORY_MELEE && definition->cutoff_radius <= 0.f &&
+						strstr(name, bullet))
+					{
+						effect = tag_index;
+						break;
+					}
+					continue;
+				}
 				if (definition->damage.category == RAGDOLL_DAMAGE_CATEGORY_MELEE || definition->cutoff_radius > 0.f ||
 					!strstr(name, "bullet"))
 				{
@@ -3340,9 +3514,17 @@ void ragdolls_test_command(
 					object_try_and_get(player->unit_index) : NULL;
 
 				damage_data_new(&damage, effect);
-				/* (at its chest, from the player: lethal) */
+				/* (at its chest - "headshot": its head -, from the player:
+				lethal) */
 				damage.origin = target->object.position;
 				damage.origin.z += 0.2f;
+				if (headshot)
+				{
+					struct object_marker marker;
+
+					if (object_get_marker_by_name(targets[index], "head", &marker, 1) > 0)
+						damage.origin = marker.matrix.position;
+				}
 				damage.epicenter = damage.origin;
 				if (puncher)
 				{

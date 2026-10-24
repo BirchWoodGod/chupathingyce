@@ -1075,6 +1075,11 @@ static void damage_data_validate_owner(
 		damage->owner_player_index = NONE;
 }
 
+#ifdef HALO_LINUX
+/* port/linux/game/h2_player_physics.c */
+boolean h2_player_physics_level(void);
+#endif
+
 static void object_damage_aftermath(
 	long object_index,
 	struct damage_data *damage,
@@ -1101,6 +1106,58 @@ static void object_damage_aftermath(
 
 		ragdolls_note_damage(object_index, damage);
 	}
+#endif
+#ifdef HALO_LINUX
+	/* port: Halo 2's damage impulse on its levels (damage.cpp function_d9640,
+	bipeds.cpp function_de620): the damage's instantaneous acceleration
+	times the object's acceleration scale (world units a second), along the
+	damage's direction - "thrown" (lifted 0.15, then 0.3 more, each
+	normalized) for bipeds, items and projectiles; "lifted" (0.15) for area
+	damage on a vehicle, as it is for a direct hit; none at all for a
+	biped or a vehicle under 0.3 wu/s - and a biped's own response to it
+	(biped_damage_impulse) */
+	if (h2_player_physics_level())
+	{
+		real scale = damage_effect->damage.instantaneous_acceleration * object_definition->object.acceleration_scale;
+
+		if (object_definition->object.acceleration_scale > 0.001f && scale > 0.001f &&
+			(!(object->object.type == _object_type_biped || object->object.type == _object_type_vehicle) || scale > 0.3f) &&
+			!((object->object.type == _object_type_biped || object->object.type == _object_type_vehicle) &&
+				TEST_FLAG(((struct unit_datum const *)object)->unit.flags, _unit_impervious_bit)))
+		{
+			real_vector3d direction = damage->direction;
+			real_vector3d impulse, lifted, thrown;
+
+			scale_vector3d(&direction, scale / TICKS_PER_SECOND, &impulse);
+			direction.k += 0.15f;
+			normalize3d(&direction);
+			scale_vector3d(&direction, scale / TICKS_PER_SECOND, &lifted);
+			direction.k += 0.3f;
+			normalize3d(&direction);
+			scale_vector3d(&direction, scale / TICKS_PER_SECOND, &thrown);
+			switch (object->object.type)
+			{
+			case _object_type_biped:
+				biped_damage_impulse(object_index, &thrown);
+				break;
+			case _object_type_vehicle:
+				vehicle_accelerate(object_index, TEST_FLAG(damage->flags, _damage_area_of_effect_bit) ? &lifted : &impulse);
+				break;
+			case _object_type_projectile:
+				projectile_accelerate(object_index, &thrown);
+				break;
+			case _object_type_weapon:
+			case _object_type_equipment:
+			case _object_type_garbage:
+				item_accelerate(object_index, &thrown,
+					damage->scale > 0.5f && TEST_FLAG(damage_effect->damage.flags, _damage_detonates_explosives_bit));
+				break;
+			default:
+				break;
+			}
+		}
+	}
+	else
 #endif
 	if (object_definition->object.acceleration_scale > _real_epsilon)
 	{

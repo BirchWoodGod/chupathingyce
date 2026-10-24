@@ -3039,6 +3039,74 @@ void biped_accelerate(
 	return;
 }
 
+/* port: (bipeds.cpp function_de620) Halo 2's biped struck by a damage's
+impulse: a living one takes half of it; it slips (gravity while its
+acceleration is limited) and, past 1.4 world units a second (the whole
+impulse), leaves the ground; a dead or a flying one is spun about the
+level line square to it (up to its speed x 90 degrees a second), and a dead
+one is moved only by a strong one; one no player controls turns along a
+strong one. (Halo CE's biped_accelerate made every blow airborne and turned
+players too.) */
+void biped_damage_impulse(
+	long biped_index,
+	real_vector3d const *impulse)
+{
+	struct biped_datum *biped = biped_get(biped_index);
+	struct biped_definition *definition = biped_definition_get(biped->definition_index);
+	boolean dead = TEST_FLAG(biped->object.damage_flags, _object_dead_bit);
+	real const strong_speed = 1.4f / TICKS_PER_SECOND;
+	boolean strong = magnitude_squared3d(impulse) > strong_speed * strong_speed;
+	boolean spinning = FALSE;
+	real_vector3d velocity = *impulse;
+	real_vector3d spin = { 0.f, 0.f, 0.f };
+
+	if (TEST_FLAG(definition->unit.flags, _unit_is_special_bit))
+		return;
+	if (!dead)
+		scale_vector3d(&velocity, 0.5f, &velocity);
+	SET_FLAG(biped->biped.flags, _biped_slipping_bit, TRUE);
+	if (dead || TEST_FLAG(definition->biped.flags, _biped_flying_bit) ||
+		TEST_FLAG(definition->biped.flags, _biped_climbs_anything_bit))
+	{
+		real_vector3d axis;
+
+		cross_product3d(global_up3d, &velocity, &axis);
+		normalize3d(&axis);
+		scale_vector3d(&axis, real_random() * magnitude3d(&velocity) * (_pi / 2.f), &spin);
+		spinning = strong || !dead;
+	}
+	if (strong)
+	{
+		SET_FLAG(biped->biped.flags, _biped_airborne_bit, TRUE);
+		if (dead)
+			biped_stop_limp_body_physics(biped_index);
+	}
+	if (!dead || strong || spinning)
+	{
+		if (!dead || strong)
+		{
+			add_vectors3d(&biped->object.translational_velocity, &velocity, &biped->object.translational_velocity);
+			SET_FLAG(biped->object.flags, _object_at_rest_bit, FALSE);
+		}
+		if (spinning)
+			add_vectors3d(&biped->object.angular_velocity, &spin, &biped->object.angular_velocity);
+	}
+	if (strong && biped->object.parent_object_index == NONE && biped->unit.player_index == NONE)
+	{
+		real_vector3d away;
+
+		away.i = impulse->i;
+		away.j = impulse->j;
+		away.k = 0.f;
+		if (normalize3d(&away) > 0.f)
+		{
+			biped->object.forward = away;
+			biped_snap_facing(biped_index);
+		}
+	}
+	biped_verify_object_vectors(biped_index, "post-impulse");
+}
+
 static void biped_falling_danger(
 	long biped_index)
 {

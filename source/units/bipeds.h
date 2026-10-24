@@ -139,6 +139,11 @@ boolean biped_fix_position(
 void biped_accelerate(
 	long biped_index,
 	real_vector3d *acceleration);
+/* port: Halo 2's biped struck by a damage's impulse (a tick's), on its
+levels (damage.c) */
+void biped_damage_impulse(
+	long biped_index,
+	real_vector3d const *impulse);
 
 void biped_stop_limp_body_physics(
 	long biped_index);
