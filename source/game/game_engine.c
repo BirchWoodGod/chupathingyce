@@ -936,6 +936,20 @@ short debug_player_color = NONE;
 its goal index, so every player needs a goal slot */
 struct netgame_goal global_goal[MAX(32, MULTIPLAYER_MAXIMUM_PLAYERS)] = { 0 };
 struct game_variant global_variant = { 0 };
+
+/* the game's time limit in minutes (0: none): the options', or (port) a
+Halo 2 level's base Slayer's (port/linux/game/h2_rules.c) */
+static short game_engine_time_limit(
+	void)
+{
+#ifdef HALO_LINUX
+	extern short h2_rules_time_limit(short options_time_limit);
+
+	return h2_rules_time_limit(game_variant_options_get()->time_limit);
+#else
+	return game_variant_options_get()->time_limit;
+#endif
+}
 struct game_engine *game_engine = NULL;
 
 extern struct game_engine_globals game_engine_globals;
@@ -1190,10 +1204,10 @@ static void game_engine_generate_title_string(
 
 	/* port: the gametype's time limit's time left (game_variant_options: a
 	PC host's; OpenCE's, c9ee319a) */
-	if (game_variant_options_get()->time_limit > 0 &&
+	if (game_engine_time_limit() > 0 &&
 		game_engine_globals.postgame_state == game_engine_mode_active)
 	{
-		long left = game_variant_options_get()->time_limit * 60L * TICKS_PER_SECOND - game_time_get();
+		long left = game_engine_time_limit() * 60L * TICKS_PER_SECOND - game_time_get();
 		wchar_t time_string[32];
 
 		ticks_to_unicode_time_string(MAX(left, 0), NUMBEROF(time_string), time_string);
@@ -2489,6 +2503,27 @@ long game_engine_remap_equipment(
 			}
 		}
 
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level places every grenade its map places, as
+		Halo 2 does (no share of them dropped in a larger game:
+		port/linux/game/h2_rules.c) */
+		{
+			extern boolean h2_rules_level(void);
+
+			if (h2_rules_level())
+				;
+			else if (TEST_FLAG(game_engine_globals.flags, _game_engine_9_or_more_players_bit))
+			{
+				if (real_seed_random(get_global_random_seed_address()) > 0.3f)
+					weapon_list_index = NONE;
+			}
+			else if (TEST_FLAG(game_engine_globals.flags, _game_engine_5_or_more_players_bit))
+			{
+				if (real_seed_random(get_global_random_seed_address()) > 0.55f)
+					weapon_list_index = NONE;
+			}
+		}
+#else
 		if (TEST_FLAG(game_engine_globals.flags, _game_engine_9_or_more_players_bit))
 		{
 			if (real_seed_random(get_global_random_seed_address()) > 0.3f)
@@ -2499,6 +2534,7 @@ long game_engine_remap_equipment(
 			if (real_seed_random(get_global_random_seed_address()) > 0.55f)
 				weapon_list_index = NONE;
 		}
+#endif
 
 	}
 
@@ -4036,7 +4072,7 @@ static void game_engine_update_h2_announcer(
 		if (score > 0 || lead_state < 0)
 			lead_state = score > 0 ? state : 0;
 	}
-	if (game_variant_options_get()->time_limit > 0)
+	if (game_engine_time_limit() > 0)
 	{
 		static struct
 		{
@@ -4051,7 +4087,7 @@ static void game_engine_update_h2_announcer(
 			{ 30, "dialog\\multiplayer\\general\\countdown\\thirty_secs_remaining" },
 			{ 10, "dialog\\multiplayer\\general\\countdown\\ten_secs_remaining" },
 		};
-		long left = game_variant_options_get()->time_limit * 60L - now / TICKS_PER_SECOND;
+		long left = game_engine_time_limit() * 60L - now / TICKS_PER_SECOND;
 		long i;
 
 		for (i = 0; i < (long)NUMBEROF(lines); i++)
@@ -4821,8 +4857,8 @@ boolean game_engine_should_end_game(
 	if (game_engine && !multiple_teams_alive())
 		should_end_game = TRUE;
 	/* port: the gametype's time limit (game_variant_options; OpenCE's) */
-	if (game_engine && game_variant_options_get()->time_limit > 0 &&
-		game_time_get() >= game_variant_options_get()->time_limit * 60L * TICKS_PER_SECOND)
+	if (game_engine && game_engine_time_limit() > 0 &&
+		game_time_get() >= game_engine_time_limit() * 60L * TICKS_PER_SECOND)
 	{
 		should_end_game = TRUE;
 	}
@@ -6675,6 +6711,15 @@ void game_engine_initialize_for_new_map(
 {
 	if (game_engine)
 	{
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's stock Slayer is Halo 2's base Slayer, on
+		every machine alike (port/linux/game/h2_rules.c) */
+		{
+			extern void h2_rules_variant_defaults(struct game_variant *variant);
+
+			h2_rules_variant_defaults(&global_variant);
+		}
+#endif
 		game_engine_verify_current_map();
 		game_engine_intialize_queued_sounds();
 		csmemset(global_goal, 0, sizeof(global_goal));
@@ -6961,7 +7006,11 @@ boolean game_engine_vehicle_placement_allowed(
 	if (global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
 		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
 	{
-		return TRUE;
+		/* (each in the game types Halo 2 places it in: its placement's
+		flags, port/linux/game/h2_rules.c) */
+		extern boolean h2_rules_vehicle_placement_allowed(struct scenario_object_datum const *placement);
+
+		return h2_rules_vehicle_placement_allowed(placement);
 	}
 #endif
 	side = global_variant.universal_variant.teams ? game_engine_nearest_team(&placement->position) : 0;
@@ -8201,6 +8250,18 @@ static long item_collection_get_total(
 }
 
 static long random_item(
+	long item_collection_index);
+
+#ifdef HALO_LINUX
+/* port: (h2_rules.c) an item collection's random item */
+long game_engine_random_item(
+	long item_collection_index)
+{
+	return random_item(item_collection_index);
+}
+#endif
+
+static long random_item(
 	long item_collection_index)
 {
 	struct item_collection_definition *definition =
@@ -8241,6 +8302,16 @@ static void game_engine_update_item_spawn(
 	(port/linux/game/network_distributed.c) */
 	if (network_game_distributed_client())
 		return;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's items and vehicles come back by Halo 2's
+	rules (port/linux/game/h2_rules.c) */
+	{
+		extern boolean h2_rules_update_items(void);
+
+		if (h2_rules_update_items())
+			return;
+	}
+#endif
 
 	for (equipment_index = 0;
 		equipment_index < scenario->netgame_equipment.count;
@@ -8445,6 +8516,16 @@ void game_engine_postspawn_player_update(
 			fragmentation_grenade_count;
 		long starting_plasma_grenade_count = 0;
 
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's: the multiplayer globals' default counts
+		(Halo 2's none), then the map's starting equipment's flags
+		(port/linux/game/h2_rules.c) */
+		{
+			extern boolean h2_rules_starting_grenades(long *fragmentation, long *plasma);
+
+			h2_rules_starting_grenades(&starting_fragmentation_grenade_count, &starting_plasma_grenade_count);
+		}
+#endif
 		if (!TEST_FLAG(global_variant.universal_variant.flags, _game_variant_generic_starting_equipment_bit))
 		{
 			handle_custom_starting_equipment(
