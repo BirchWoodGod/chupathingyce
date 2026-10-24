@@ -78,7 +78,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 63,   /* (62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's) */
+	H2_WEAPONS_BUILDER_VERSION = 64,   /* (62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -310,18 +310,22 @@ static struct
 	boolean replaces_base;
 	/* (a sword: no triggers, its melee lunges - _weapon_melee_lunges_bit) */
 	boolean sword;
+	/* its animation label: Halo 2's weapon type's, which the player graphs'
+	classes have (h2_animation.c) - the BR's own reload and firing, not the
+	stand-in's label's ("ar": the SMG's); NULL: the stand-in's */
+	char const *label;
 } const h2w_kinds[] =
 {
-	{ "battle_rifle", "objects\\weapons\\rifle\\battle_rifle\\battle_rifle", "weapons\\assault rifle\\assault rifle", TRUE },
-	{ "smg", "objects\\weapons\\rifle\\smg\\smg", "weapons\\assault rifle\\assault rifle", FALSE },
-	{ "plasma_rifle", "objects\\weapons\\rifle\\plasma_rifle\\plasma_rifle", "weapons\\plasma rifle\\plasma rifle", TRUE },
-	{ "needler", "objects\\weapons\\pistol\\needler\\needler", "weapons\\needler\\needler", TRUE },
-	{ "shotgun", "objects\\weapons\\rifle\\shotgun\\shotgun", "weapons\\shotgun\\shotgun", TRUE },
-	{ "sniper_rifle", "objects\\weapons\\rifle\\sniper_rifle\\sniper_rifle", "weapons\\sniper rifle\\sniper rifle", TRUE },
-	{ "rocket_launcher", "objects\\weapons\\support_high\\rocket_launcher\\rocket_launcher", "weapons\\rocket launcher\\rocket launcher", TRUE },
-	{ "magnum", "objects\\weapons\\pistol\\magnum\\magnum", "weapons\\pistol\\pistol", TRUE },
-	{ "plasma_pistol", "objects\\weapons\\pistol\\plasma_pistol\\plasma_pistol", "weapons\\plasma pistol\\plasma pistol", TRUE },
-	{ "brute_shot", "objects\\weapons\\support_low\\brute_shot\\brute_shot", "weapons\\rocket launcher\\rocket launcher", FALSE },
+	{ "battle_rifle", "objects\\weapons\\rifle\\battle_rifle\\battle_rifle", "weapons\\assault rifle\\assault rifle", TRUE, FALSE, "br" },
+	{ "smg", "objects\\weapons\\rifle\\smg\\smg", "weapons\\assault rifle\\assault rifle", FALSE, FALSE, "smg" },
+	{ "plasma_rifle", "objects\\weapons\\rifle\\plasma_rifle\\plasma_rifle", "weapons\\plasma rifle\\plasma rifle", TRUE, FALSE, "pr" },
+	{ "needler", "objects\\weapons\\pistol\\needler\\needler", "weapons\\needler\\needler", TRUE, FALSE, "ne" },
+	{ "shotgun", "objects\\weapons\\rifle\\shotgun\\shotgun", "weapons\\shotgun\\shotgun", TRUE, FALSE, "sg" },
+	{ "sniper_rifle", "objects\\weapons\\rifle\\sniper_rifle\\sniper_rifle", "weapons\\sniper rifle\\sniper rifle", TRUE, FALSE, "sr" },
+	{ "rocket_launcher", "objects\\weapons\\support_high\\rocket_launcher\\rocket_launcher", "weapons\\rocket launcher\\rocket launcher", TRUE, FALSE, "rl" },
+	{ "magnum", "objects\\weapons\\pistol\\magnum\\magnum", "weapons\\pistol\\pistol", TRUE, FALSE, "hp" },
+	{ "plasma_pistol", "objects\\weapons\\pistol\\plasma_pistol\\plasma_pistol", "weapons\\plasma pistol\\plasma pistol", TRUE, FALSE, "pp" },
+	{ "brute_shot", "objects\\weapons\\support_low\\brute_shot\\brute_shot", "weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "bs" },
 	{ "energy_sword", "objects\\weapons\\melee\\energy_blade\\energy_blade", "weapons\\plasma pistol\\plasma pistol", FALSE, TRUE },
 	/* (A14: the oddball, carried - Halo 2's model, first person arms and
 	animations on the stand-in's ball, its game rules the stand-in's. Not
@@ -4595,6 +4599,13 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 					write16(region_at(r, boxes), box);
 				}
 			}
+		}
+		/* (its animation label Halo 2's type's) */
+		if (h2w_kinds[w->kind].label)
+		{
+			memset(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), 0, 32);
+			memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), h2w_kinds[w->kind].label,
+				strlen(h2w_kinds[w->kind].label));
 		}
 		/* a sword: no triggers, no magazine; its melee lunges (its melee's
 		and lunge's damage h2w_melee_write's) */

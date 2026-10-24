@@ -11335,8 +11335,13 @@ static void unit_h2_overlays_apply(
 	struct unit_h2_overlays *overlays;
 	short animation_index;
 
-	if (!weapon_type)
+	/* (a made Halo 2 level's player graphs alone: no other graph's slots
+	are read, a Custom Edition map's unused seat slot whatever it holds) */
+	if (!weapon_type || !unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index) ||
+		getenv("HALO_H2_NO_OVERLAYS"))
+	{
 		return;
+	}
 	/* (a unit dead or in another's hands: its own animation alone) */
 	switch (unit->unit.animation.state)
 	{
