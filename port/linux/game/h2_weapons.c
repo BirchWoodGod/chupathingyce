@@ -928,23 +928,11 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		light = p[2] > light ? p[2] : light;
 		if (kind == 2)
 		{
-			/* (a sword's blade: its mask's outline the plasma's edges, black
-			about it - nothing drawn past the blade's shape - blue where
-			faint, a sky blue where bright, white at the hottest: the owner's
-			MCC frames) */
-			float l = light / 255.0f, white = l > 0.55f ? (l - 0.55f) / 0.45f : 0.0f;
-			float r = 70.0f * l * 1.6f, g = 190.0f * l * 1.6f, bl = 255.0f * l * 1.8f;
-			int c;
-			float rgb[3];
-
-			rgb[0] = r + (225.0f - r) * white;
-			rgb[1] = g + (250.0f - g) * white;
-			rgb[2] = bl + (255.0f - bl) * white;
-			for (c = 0; c < 3; c++)
-				rgb[c] = rgb[c] > 255.0f ? 255.0f : rgb[c];
-			p[0] = (unsigned char)rgb[2];
-			p[1] = (unsigned char)rgb[1];
-			p[2] = (unsigned char)rgb[0];
+			/* (a sword's blade: its mask is coloured - the plasma's edges
+			pink and magenta, blue to white within, black about it, nothing
+			drawn past the blade's shape - its own colours, as the owner's
+			MCC frames show the blade; made blue to white from its
+			brightness alone, the blade was a pale cyan card) */
 			p[3] = 255;
 			continue;
 		}
