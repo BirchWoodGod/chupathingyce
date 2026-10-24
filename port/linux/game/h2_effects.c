@@ -71,7 +71,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 5,
+	H2_EFFECTS_BUILDER_VERSION = 6,
 
 	H2FX_MAXIMUM_EFFECTS = 160,
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -437,7 +437,15 @@ H2_ALIGN static void h2fx_function_read(struct h2_cache *cache, unsigned long ad
 
 H2_ALIGN static boolean h2fx_function_is_color(struct h2fx_function const *f)
 {
-	return (f->flags & 0x30) != 0;
+	return (f->flags & 0x70) != 0;
+}
+
+/* a colour function's colours (its flags' bits 4..6: one to four) */
+H2_ALIGN static int h2fx_color_count(struct h2fx_function const *f)
+{
+	int n = (f->flags >> 4) & 7;
+
+	return n < 1 ? 1 : n > 4 ? 4 : n;
 }
 
 /* Halo 2's transition shapes */
@@ -584,20 +592,30 @@ H2_ALIGN static void h2fx_rgb(struct h2fx_function const *f, float x, float r, f
 		return;
 	}
 	g = h2fx_clamp01(h2fx_fraction(f, x, r));
-	if (f->flags & 0x20)
+	/* (its colours by their count - the flags' bits 4..6, read off the
+	data: one the first; two the first and the last; three the first, the
+	second and the last (the third slot unused, often left black); four a
+	gradient through them all. Four were taken for none - the sword's
+	purple and blue glow, the fires' black to orange to white drawn white -
+	and three as four - a dip to the unused black mid-life) */
 	{
-		/* (two colours: the first and the last) */
-		for (c = 0; c < 3; c++)
-			rgb[c] = f->colors[0][c] + (f->colors[3][c] - f->colors[0][c]) * g;
-	}
-	else
-	{
-		/* (four: a gradient through them) */
-		float at = g * 3.0f;
-		int k = at >= 3.0f ? 2 : (int)at;
+		static int const slots[5][4] = { { 0 }, { 0 }, { 0, 3 }, { 0, 1, 3 }, { 0, 1, 2, 3 } };
+		int n = h2fx_color_count(f);
 
-		for (c = 0; c < 3; c++)
-			rgb[c] = f->colors[k][c] + (f->colors[k + 1][c] - f->colors[k][c]) * (at - (float)k);
+		if (n == 1)
+		{
+			for (c = 0; c < 3; c++)
+				rgb[c] = f->colors[0][c];
+		}
+		else
+		{
+			float at = g * (float)(n - 1);
+			int k = at >= (float)(n - 1) ? n - 2 : (int)at;
+			float const *from = f->colors[slots[n][k]], *to = f->colors[slots[n][k + 1]];
+
+			for (c = 0; c < 3; c++)
+				rgb[c] = from[c] + (to[c] - from[c]) * (at - (float)k);
+		}
 	}
 }
 
