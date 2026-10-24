@@ -853,7 +853,7 @@ void cache_files_enable_writes(
 	void)
 {
 #ifdef HALO_RELOCATABLE_TAG_CACHE
-	XPhysicalProtect(physical_memory_get_tag_cache_base_address(), 0x01600000, PAGE_READWRITE);
+	XPhysicalProtect(physical_memory_get_tag_cache_base_address(), TAG_CACHE_SIZE, PAGE_READWRITE);
 #else
 	XPhysicalProtect((void *)0x803A6000, 0x01600000, PAGE_READWRITE);
 #endif
@@ -865,7 +865,7 @@ void cache_files_disable_writes(
 	void)
 {
 #ifdef HALO_RELOCATABLE_TAG_CACHE
-	XPhysicalProtect(physical_memory_get_tag_cache_base_address(), 0x01600000, PAGE_READONLY);
+	XPhysicalProtect(physical_memory_get_tag_cache_base_address(), TAG_CACHE_SIZE, PAGE_READONLY);
 #else
 	XPhysicalProtect((void *)0x803A6000, 0x01600000, PAGE_READONLY);
 #endif
@@ -1039,7 +1039,7 @@ static boolean cache_file_tag_header_valid(
 	struct cache_file_tag_header const *tag_header)
 {
 	unsigned long base = (unsigned long)physical_memory_get_tag_cache_base_address();
-	unsigned long end = base + 0x01600000;
+	unsigned long end = base + TAG_CACHE_SIZE;
 	struct cache_file_tag_instance const *instances = tag_header->tag_instances;
 	unsigned long instances_address = (unsigned long)instances;
 	long scenario_absolute_index = (short)tag_header->scenario_tag_index;
@@ -1108,11 +1108,11 @@ boolean cache_file_header_verify(
 		!memchr(header->name, 0, sizeof(header->name))
 #ifdef HALO_LINUX
 		/* port: map files are untrusted - the tag data must be a sane range
-		that fits the 22 MB tag cache and lies within the file, so the load
+		that fits the tag cache (TAG_CACHE_SIZE) and lies within the file, so the load
 		below (a read of tag_data_size into the tag cache) cannot overrun it */
 		|| header->tag_data_offset < (long)sizeof(struct cache_file_header)
 		|| header->tag_data_size < (long)sizeof(struct cache_file_tag_header)
-		|| header->tag_data_size > 0x01600000
+		|| header->tag_data_size > TAG_CACHE_SIZE
 		|| header->tag_data_offset > header->file_length
 		|| header->tag_data_size > header->file_length - header->tag_data_offset
 #endif
@@ -1613,7 +1613,7 @@ long scenario_tags_load(
 		tag_cache_base_address = physical_memory_get_tag_cache_base_address();
 		if (cache_file_header_verify(&cache_file_globals.header, scenario_name, TRUE))
 		{
-			csmemset(tag_cache_base_address, 0xCD, 0x01600000);
+			csmemset(tag_cache_base_address, 0xCD, TAG_CACHE_SIZE);
 			cache_file_read(
 				NONE,
 				cache_file_globals.header.tag_data_offset,
@@ -1872,12 +1872,12 @@ boolean scenario_structure_bsp_load(
 
 		if (reference->file_offset < (long)sizeof(struct cache_file_header) ||
 			reference->file_size <= 0 ||
-			(unsigned long)reference->file_size > 0x01600000 - tag_data_size ||
+			(unsigned long)reference->file_size > TAG_CACHE_SIZE - tag_data_size ||
 			reference->file_offset > cache_file_globals.header.file_length ||
 			(unsigned long)reference->file_size > (unsigned long)(cache_file_globals.header.file_length - reference->file_offset) ||
 			load < base + tag_data_size ||
-			load >= base + 0x01600000 ||
-			(unsigned long)reference->file_size > base + 0x01600000 - load)
+			load >= base + TAG_CACHE_SIZE ||
+			(unsigned long)reference->file_size > base + TAG_CACHE_SIZE - load)
 		{
 			error(_error_silent, "cache: structure BSP %ld has a damaged or unsupported range (0x%lX+0x%lX at 0x%lX); refusing it",
 				(long)reference->structure_bsp.index, (unsigned long)reference->file_offset,
@@ -1894,12 +1894,12 @@ boolean scenario_structure_bsp_load(
 		unsigned long scene_packs_reserved_bytes(void);
 		long kept = cache_file_globals.header.tag_data_size + (long)scene_packs_reserved_bytes();
 
-		if (kept > 0x01600000)
-			kept = 0x01600000;
+		if (kept > TAG_CACHE_SIZE)
+			kept = TAG_CACHE_SIZE;
 		csmemset(
 			tag_cache_base_address + kept,
 			0xCD,
-			0x01600000 - kept);
+			TAG_CACHE_SIZE - kept);
 	}
 #else
 	csmemset(
@@ -1908,7 +1908,7 @@ boolean scenario_structure_bsp_load(
 		0x01600000 - cache_file_globals.header.tag_data_size);
 #endif
 #ifdef HALO_LINUX
-	halo_load_profile_add(_halo_load_bsp_clear, started, 0x01600000 - cache_file_globals.header.tag_data_size);
+	halo_load_profile_add(_halo_load_bsp_clear, started, TAG_CACHE_SIZE - cache_file_globals.header.tag_data_size);
 	started = halo_load_profile_now();
 #endif
 	{
@@ -2025,7 +2025,7 @@ boolean scenario_structure_bsp_load(
 	{
 		struct cache_file_structure_bsp_header const *bsp = cache_file_globals.structure_bsp_header;
 		unsigned long base = (unsigned long)tag_cache_base_address;
-		unsigned long end = base + 0x01600000;
+		unsigned long end = base + TAG_CACHE_SIZE;
 		short absolute_index = (short)reference->structure_bsp.index;
 
 		if (bsp->signature != CACHE_FILE_STRUCTURE_BSP_HEADER_SIGNATURE ||

@@ -106,7 +106,9 @@ enum
 
 	/* this engine's (the Xbox cache's) */
 	XBOX_TAG_CACHE_ADDRESS = 0x803A6000UL,
-	XBOX_TAG_CACHE_SIZE = 0x01600000UL,
+	/* (the tag cache's room: the Xbox's 22 MB, the PC tier's 64 MB -
+	cache/physical_memory_map.h; a campaign level fits only the PC's) */
+	XBOX_TAG_CACHE_SIZE = (unsigned long)TAG_CACHE_SIZE,
 	XBOX_TAG_HEADER_SIZE = 0x24,
 	XBOX_TAG_INSTANCE_SIZE = 0x20,
 	CACHE_HEADER_SIZE = 0x800,
