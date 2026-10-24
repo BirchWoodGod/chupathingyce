@@ -80,6 +80,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "physics/collision_model_definitions.h"
 #include "physics/collision_bsp_definitions.h"
 #include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
 #include "game/game.h"
 #include "game/players.h"
 #include "game/game_globals.h"
@@ -3189,6 +3190,102 @@ debug camera that far from it, looking at it) */
 				director_load_camera();
 			}
 		}
+		return;
+	}
+	/* (probe x y z: four level vectors toward the point from 3 units off,
+	what each meets - a rock with no collision meets nothing) */
+	if (!strcmp(word, "probe"))
+	{
+		float px = 0.f, py = 0.f, pz = 0.f;
+		char line[512] = "";
+		short k;
+
+		sscanf(arguments, " %31s %f %f %f", word, &px, &py, &pz);
+		for (k = 0; k < 4; k++)
+		{
+			struct collision_result collision;
+			real_point3d from;
+			real_vector3d vector;
+			size_t used = strlen(line);
+
+			vector.i = k == 0 ? 6.f : k == 1 ? -6.f : 0.f;
+			vector.j = k == 2 ? 6.f : k == 3 ? -6.f : 0.f;
+			vector.k = 0.f;
+			from.x = px - 0.5f * vector.i;
+			from.y = py - 0.5f * vector.j;
+			from.z = pz;
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+				FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+				FLAG(_collision_test_objects_machines_bit), &from, &vector, NONE, &collision))
+			{
+				struct object_datum const *hit = collision.object_index != NONE ? object_try_and_get(collision.object_index) : NULL;
+
+				snprintf(line + used, sizeof(line) - used, " [%.2f %s]", (double)(collision.t * 6.f),
+					hit ? tag_get_name(hit->definition_index) : "structure");
+			}
+			else
+				snprintf(line + used, sizeof(line) - used, " [nothing]");
+		}
+		platform_log("props probe %.2f %.2f %.2f:%s", (double)px, (double)py, (double)pz, line);
+		return;
+	}
+	/* (placements: the scenario's scenery placements of a palette entry
+named NAME, each and whether an object of it stands there) */
+	if (!strcmp(word, "placements"))
+	{
+		struct scenario *scenario = global_scenario_get();
+		long index;
+
+		for (index = 0; scenario && index < scenario->scenery.count; index++)
+		{
+			struct scenario_object_datum const *placed = (struct scenario_object_datum const *)
+				((byte const *)scenario->scenery.address + 72 * index);
+			long definition = VALID_INDEX(placed->palette_entry_index, scenario->scenery_palette.count) ?
+				TAG_BLOCK_GET_ELEMENT(&scenario->scenery_palette, placed->palette_entry_index,
+					struct scenario_object_palette_entry)->reference.index : NONE;
+			char const *definition_name = definition != NONE ? tag_get_name(definition) : "none";
+			struct object_iterator iterator;
+			struct object_datum *object;
+			boolean found = FALSE;
+
+			if (strcmp(name, "any") && !strstr(definition_name, name))
+				continue;
+			object_iterator_new(&iterator, _object_mask_scenery, 0);
+			while (!found && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				found = object->definition_index == definition &&
+					props_distance(&object->object.position, &placed->position) < 0.05f;
+			}
+			platform_log("props placement %ld: palette %d %s at %.2f %.2f %.2f flags %04x bsp %04x misc %04x: %s", index,
+				(int)placed->palette_entry_index, definition_name, (double)placed->position.x, (double)placed->position.y,
+				(double)placed->position.z, (unsigned)placed->placement_flags, (unsigned)placed->on_bsp_flags,
+				(unsigned)placed->misc_flags, found ? "there" : "MISSING");
+		}
+		return;
+	}
+	/* (drop x y z: a vector down from 6 above, objects only - what it meets) */
+	if (!strcmp(word, "drop"))
+	{
+		float px = 0.f, py = 0.f, pz = 0.f;
+		struct collision_result collision;
+		real_point3d from;
+		real_vector3d vector = { 0.f, 0.f, -12.f };
+
+		sscanf(arguments, " %31s %f %f %f", word, &px, &py, &pz);
+		from.x = px;
+		from.y = py;
+		from.z = pz + 6.f;
+		if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+			FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), &from, &vector, NONE,
+			&collision))
+		{
+			struct object_datum const *hit = collision.object_index != NONE ? object_try_and_get(collision.object_index) : NULL;
+
+			platform_log("props drop %.2f %.2f %.2f: %s at z %.2f", (double)px, (double)py, (double)pz,
+				hit ? tag_get_name(hit->definition_index) : "?", (double)collision.point.z);
+		}
+		else
+			platform_log("props drop %.2f %.2f %.2f: nothing", (double)px, (double)py, (double)pz);
 		return;
 	}
 	/* (ground x0 y0 x1 y1: the ground's height at ten points along a line) */

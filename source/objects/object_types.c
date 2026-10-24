@@ -1289,6 +1289,21 @@ void object_types_place_objects(
 								&object_definition->object.bounding_offset,
 								&transformed_bounding_offset);
 
+#ifdef HALO_LINUX
+							/* port: a collision carrier (no model, a collision model: a
+							Halo 2 level's instanced rock, h2_level.c) whose origin and
+							offset are both in solid ground - a rock stood on its side -
+							is placed if the point its sphere's reach above its origin is
+							in the open */
+							if (object_definition->object.model.index==NONE &&
+								object_definition->object.collision_model.index!=NONE &&
+								scenario_leaf_index_from_point(&scenario_object->position)==NONE &&
+								scenario_leaf_index_from_point(&transformed_bounding_offset)==NONE)
+							{
+								transformed_bounding_offset = scenario_object->position;
+								transformed_bounding_offset.z += object_definition->object.bounding_radius;
+							}
+#endif
 							if (scenario_leaf_index_from_point(&scenario_object->position)==NONE &&
 								scenario_leaf_index_from_point(&transformed_bounding_offset)==NONE)
 							{
