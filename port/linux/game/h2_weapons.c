@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 57,
+	H2_WEAPONS_BUILDER_VERSION = 58,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -356,6 +356,9 @@ static struct
 	long sound_count;
 	char sounds[H2W_MAXIMUM_SOUNDS][96];
 	long kit_sound;
+	/* the kit's pistol (NONE: none): the multiplayer start's second weapon,
+	Halo 2's SMG where no magnum stands for it */
+	long kit_pistol;
 } h2w;
 
 /* (h2_vehicles.c, at this file's end) */
@@ -3311,6 +3314,7 @@ H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
 	h2_vehicles_kit_find(kit);
 	/* (the weapons' sounds' template: a sound of the kit's, its fields) */
 	h2w.kit_sound = scene_pack_find(kit, 'snd!', "sound\\sfx\\weapons\\pistol\\fire");
+	h2w.kit_pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
 	for (i = 0; i < H2W_GRENADE_COUNT; i++)
 	{
 		h2w.grenade_equipment[i] = scene_pack_find(kit, 'eqip', h2w_grenades[i].ce);
@@ -3652,6 +3656,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 	made weapon */
 	{
 		unsigned long at;
+		long smg_made = h2_weapons_for("smg");
 
 		unsigned long table_end = instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)(first + h2_weapons_tag_count());
 
@@ -3677,6 +3682,17 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 							r->link + at, h2w.weapons[i]->name);
 					break;
 				}
+			}
+			/* (the kit's pistol no made weapon replaces - Halo 2's magnum is
+			made only where the level hands it out -: Halo 2's SMG, the
+			multiplayer start's second weapon - the cyborg's own pistol, which
+			the game engine starts a player with, and the weapon sets' pistol) */
+			if (i == h2w.count && index == h2w.kit_pistol && smg_made != NONE &&
+				read32(p + 12) == read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 12)))
+			{
+				region_reference(r, at, 'weap', tag_id(first + smg_made));
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 weapons: a reference to the pistol at %08lx made the SMG's\n", r->link + at);
 			}
 		}
 	}
@@ -3927,7 +3943,11 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, final_rate_of_fire)),
 					w->rounds_per_second_maximum > w->rounds_per_second ? w->rounds_per_second_maximum : w->rounds_per_second);
 			}
-			write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, rounds_per_shot)), 1);
+			/* (a round a shot from a magazine; a battery weapon - Halo 2's plasma
+			rifle, no rounds in its magazine - none: the kit's plasma rifle's
+			magazine is never loaded, one a shot it never fired, its trigger
+			locked at the first pull) */
+			write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, rounds_per_shot)), w->rounds_loaded > 0 ? 1 : 0);
 			write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectiles_per_shot)),
 				w->projectiles_per_shot > 0 ? w->projectiles_per_shot : 1);
 			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_distribution_angle)), w->distribution_angle);
@@ -3942,6 +3962,23 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			if (w->heat[1] > 0.0f)
 				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, heat_generated_per_round)), w->heat_per_round);
 			region_reference(r, triggers + offsetof(struct weapon_trigger_definition, projectile), 'proj', tag_id(weapon_index + 2));
+			/* (its triggers' magazines ones it has: items/weapons.c never
+			fires from a magazine a weapon does not have - the trigger locked at
+			its first pull; NONE, a battery's) */
+			{
+				long trigger_count = (long)read32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers)));
+				long magazine_count = (long)read32(region_at(r, root + offsetof(struct weapon_definition, weapon.magazines)));
+
+				for (k = 0; k < trigger_count && k < 2; k++)
+				{
+					unsigned long at = triggers + sizeof(struct weapon_trigger_definition) * k +
+						offsetof(struct weapon_trigger_definition, magazine_index);
+					short magazine = (short)read16(region_at(r, at));
+
+					if (magazine != NONE && magazine >= magazine_count)
+						write16(region_at(r, at), 0xFFFF);
+				}
+			}
 		}
 		/* the graph */
 		graph_root = region_alloc(r, sizeof(struct animation_graph));
