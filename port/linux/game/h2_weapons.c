@@ -60,6 +60,8 @@ Halo 2's quaternions turn the other way to this engine's
 #include "game/game_globals.h"
 #include "items/projectile_definitions.h"
 #include "items/weapon_definitions.h"
+#include "items/h2_weapon_fields.h"
+#include "h2_damage.h"
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
 #include "objects/damage_effect_definitions.h"
@@ -231,6 +233,21 @@ struct h2w_weapon
 	unsigned long barrel_flags;
 	short trigger_behavior;
 	float error_angle[2];
+	/* the barrel's error (Halo 2's barrel: @38 and @3C the error's rise and
+	fall times, @70 its minimum, @74 and @78 its angles at error 0 and 1), the
+	same dual wielded (@48, @4C, @58, @5C, @60) with its damage scale (@64),
+	and its recoil (@B0..@C0: the view's angle change a shot at its least and
+	most, its rise and fall times, its curve) */
+	float error_times[2], error_minimum;
+	float dual_error_times[2], dual_error_minimum, dual_error_angle[2], dual_damage_scale;
+	float recoil_angle[2], recoil_times[2];
+	short recoil_function;
+	/* the magazine's: rounds a reload moves (@14), rounds held (@C: the
+	reserve's most), the ammunition box's rounds (its equipment's, 0 for the
+	most), the time of a reload (@10: Halo 2 plays the animation's length),
+	and the weapon's ready time (@13C), multiplayer on-ground scale (@C4) */
+	short rounds_reloaded, rounds_held, rounds_box;
+	float reload_time, ready_time, ground_scale;
 	short projectiles_per_shot;
 	float distribution_angle;
 	short zoom_levels;
@@ -350,6 +367,7 @@ static struct
 	equipment and projectile */
 	struct h2w_model grenades[H2W_GRENADE_COUNT];
 	long grenade_equipment[H2W_GRENADE_COUNT], grenade_projectile[H2W_GRENADE_COUNT];
+
 	/* the weapons' sounds: tags of their own named sound\h2\<Halo 2's
 	sound's name> (h2_sound.c gives each that sound), made from the kit's
 	template sound with no samples of their own; their names (Halo 2's, less
@@ -2913,7 +2931,19 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		w->rounds_initial = h2w_read_short(cache, block + 6);
 		w->rounds_maximum = h2w_read_short(cache, block + 8);
 		w->rounds_loaded = h2w_read_short(cache, block + 0xA);
+		w->rounds_held = h2w_read_short(cache, block + 0xC);
+		w->reload_time = h2w_read_real(cache, block + 0x10);
+		w->rounds_reloaded = h2w_read_short(cache, block + 0x14);
+		{
+			long box_count;
+			unsigned long boxes;
+
+			if (h2_cache_block(cache, block + 0x54, 0xC, &box_count, &boxes) && box_count > 0)
+				w->rounds_box = h2w_read_short(cache, boxes);
+		}
 	}
+	w->ready_time = h2w_read_real(cache, t.address + 0x13C);
+	w->ground_scale = h2w_read_real(cache, t.address + 0xC4);
 	if (h2_cache_block(cache, t.address + 0x2C8, 0x40, &count, &block) && count > 0)
 		w->trigger_behavior = h2w_read_short(cache, block + 6);
 	if (h2_cache_block(cache, t.address + 0x2D0, 0xEC, &count, &block) && count > 0)
@@ -2927,6 +2957,20 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		w->burst_recovery = h2w_read_real(cache, block + 0x20);
 		w->error_angle[0] = h2w_read_real(cache, block + 0x74);
 		w->error_angle[1] = h2w_read_real(cache, block + 0x78);
+		w->error_times[0] = h2w_read_real(cache, block + 0x38);
+		w->error_times[1] = h2w_read_real(cache, block + 0x3C);
+		w->error_minimum = h2w_read_real(cache, block + 0x70);
+		w->dual_error_times[0] = h2w_read_real(cache, block + 0x48);
+		w->dual_error_times[1] = h2w_read_real(cache, block + 0x4C);
+		w->dual_error_minimum = h2w_read_real(cache, block + 0x58);
+		w->dual_error_angle[0] = h2w_read_real(cache, block + 0x5C);
+		w->dual_error_angle[1] = h2w_read_real(cache, block + 0x60);
+		w->dual_damage_scale = h2w_read_real(cache, block + 0x64);
+		w->recoil_angle[0] = h2w_read_real(cache, block + 0xB0);
+		w->recoil_angle[1] = h2w_read_real(cache, block + 0xB4);
+		w->recoil_times[0] = h2w_read_real(cache, block + 0xB8);
+		w->recoil_times[1] = h2w_read_real(cache, block + 0xBC);
+		w->recoil_function = h2w_read_short(cache, block + 0xC0);
 		w->projectiles_per_shot = h2w_read_short(cache, block + 0x6A);
 		w->heat_per_round = h2w_read_real(cache, block + 0xA4);
 		w->distribution_angle = h2w_read_real(cache, block + 0x6C);
@@ -3704,11 +3748,58 @@ H2_ALIGN static void h2w_sounds_write(struct region *r, unsigned long instances,
 	}
 }
 
+/* a time in seconds as a fraction a tick (0: all at once) */
+H2_ALIGN static float h2w_per_tick(float seconds)
+{
+	return seconds > 0.0f ? 1.0f / (seconds * 30.0f) : 1.0f;
+}
+
+/* the made weapons' fields the engine reads (items/weapons.c: the dual
+wielded error and damage scale, the recoil) by weapon tag, h2_weapons.h */
+static struct h2_weapon_fields h2w_fields[H2W_MAXIMUM_WEAPONS];
+static long h2w_fields_count;
+
+H2_ALIGN static void h2w_fields_add(struct h2w_weapon const *w, long definition_index)
+{
+	struct h2_weapon_fields *f;
+
+	if (h2w_fields_count >= H2W_MAXIMUM_WEAPONS)
+		return;
+	f = &h2w_fields[h2w_fields_count++];
+	f->definition_index = definition_index;
+	f->dual_error_rise = h2w_per_tick(w->dual_error_times[0]);
+	f->dual_error_fall = h2w_per_tick(w->dual_error_times[1]);
+	f->dual_error_minimum = w->dual_error_minimum;
+	f->dual_error_lower = w->dual_error_angle[0];
+	f->dual_error_upper = w->dual_error_angle[1];
+	f->dual_damage_scale = w->dual_damage_scale > 0.0f ? w->dual_damage_scale : 1.0f;
+	f->recoil_lower = w->recoil_angle[0];
+	f->recoil_upper = w->recoil_angle[1];
+	f->recoil_rise = h2w_per_tick(w->recoil_times[0]);
+	f->recoil_fall = h2w_per_tick(w->recoil_times[1]);
+	f->recoil_function = w->recoil_function;
+}
+
+struct h2_weapon_fields const *h2_weapon_fields_get(long definition_index)
+{
+	long i;
+
+	if (!h2_damage_rules())
+		return NULL;
+	for (i = 0; i < h2w_fields_count; i++)
+	{
+		if (h2w_fields[i].definition_index == definition_index)
+			return &h2w_fields[i];
+	}
+	return NULL;
+}
+
 H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first,
 	unsigned long scenario_root)
 {
 	long i;
 
+	h2w_fields_count = 0;
 	if (getenv("HALO_H2_DEBUG"))
 	{
 		long g;
@@ -3972,10 +4063,44 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		magazines = h2w_block_copy(r, root + offsetof(struct weapon_definition, weapon.magazines), sizeof(struct weapon_magazine_definition));
 		if (magazines && w->rounds_loaded > 0)
 		{
+			/* (this engine's total is the reserve: rounds_total_initial the
+			rounds in all at the start, the magazine's among them, and
+			rounds_total_maximum the reserve's most - Halo 2's rounds held,
+			not its rounds in all; a reload moves Halo 2's rounds reloaded:
+			the shotgun's one shell) */
+			short held = w->rounds_held > 0 ? w->rounds_held : (short)(w->rounds_maximum - w->rounds_loaded);
+			short reloaded = w->rounds_reloaded > 0 ? w->rounds_reloaded : w->rounds_loaded;
+			unsigned long box_field = magazines + offsetof(struct weapon_magazine_definition, ammunition_objects);
+
+			if (getenv("HALO_H2_WEAPON_LOG"))
+			{
+				platform_log("h2 weapon fields: %s magazine: initial %d -> %d, reserve most %d -> %d, loaded %d -> %d, reloaded %d -> %d "
+					"(Halo 2: reload %.2f s, ready %.2f s, box %d rounds)", w->name,
+					(short)read16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_total_initial))), w->rounds_initial,
+					(short)read16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_total_maximum))), held,
+					(short)read16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_loaded_maximum))), w->rounds_loaded,
+					(short)read16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_reloaded))), reloaded,
+					w->reload_time, w->ready_time, w->rounds_box);
+			}
 			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_total_initial)), w->rounds_initial);
-			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_total_maximum)), w->rounds_maximum);
+			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_total_maximum)), held);
 			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_loaded_maximum)), w->rounds_loaded);
-			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_reloaded)), w->rounds_loaded);
+			write16(region_at(r, magazines + offsetof(struct weapon_magazine_definition, rounds_reloaded)), reloaded);
+			/* (the ammunition box: Halo 2's rounds, its equipment the kit's; 0
+			for the most: the magazine's reserve) */
+			if (read32(region_at(r, box_field)) > 0)
+			{
+				unsigned long boxes = h2w_block_copy(r, box_field, sizeof(struct weapon_ammunition_object));
+				short box = w->rounds_box > 0 ? w->rounds_box : held;
+
+				if (boxes)
+				{
+					if (getenv("HALO_H2_WEAPON_LOG"))
+						platform_log("h2 weapon fields: %s ammunition box %d -> %d rounds", w->name,
+							(short)read16(region_at(r, boxes)), box);
+					write16(region_at(r, boxes), box);
+				}
+			}
 		}
 		/* a sword: no triggers, no magazine; its melee lunges, its melee's
 		damage Halo 2's lunge's (the bullet damage's tag) */
@@ -4085,6 +4210,35 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_distribution_angle)), w->distribution_angle);
 			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_error_angle_lower_bound)), w->error_angle[0]);
 			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_error_angle_upper_bound)), w->error_angle[1]);
+			/* the barrel's error: it rises (error 0 to 1, the angles above
+			at 0 and 1) in Halo 2's acceleration time and falls in its
+			deceleration time, shots never nearer the aim than its minimum
+			error; the tag's times, and the engine's (a fraction a tick) */
+			{
+				struct weapon_trigger_definition *t = (struct weapon_trigger_definition *)region_at(r, triggers);
+
+				if (getenv("HALO_H2_WEAPON_LOG"))
+					platform_log("h2 weapon fields: %s error: rise %.3f s fall %.3f s (a tick %.4f %.4f) minimum %.3f deg angles %.3f..%.3f deg "
+						"-> rise %.3f s fall %.3f s minimum %.3f deg angles %.3f..%.3f deg; dual wielded: rise %.3f s fall %.3f s minimum %.3f deg "
+						"angles %.3f..%.3f deg damage x%.2f; recoil %.3f..%.3f deg (rise %.2f s fall %.2f s curve %d)", w->name,
+						readf(&t->error_acceleration_time), readf(&t->error_deceleration_time),
+						readf(&t->runtime_error_acceleration_time), readf(&t->runtime_error_deceleration_time),
+						readf(&t->projectile_error_inner_cone_angle) * 57.29578f,
+						readf(&t->projectile_error_angle_lower_bound) * 57.29578f, readf(&t->projectile_error_angle_upper_bound) * 57.29578f,
+						w->error_times[0], w->error_times[1], w->error_minimum * 57.29578f,
+						w->error_angle[0] * 57.29578f, w->error_angle[1] * 57.29578f,
+						w->dual_error_times[0], w->dual_error_times[1], w->dual_error_minimum * 57.29578f,
+						w->dual_error_angle[0] * 57.29578f, w->dual_error_angle[1] * 57.29578f, w->dual_damage_scale,
+						w->recoil_angle[0] * 57.29578f, w->recoil_angle[1] * 57.29578f, w->recoil_times[0], w->recoil_times[1], w->recoil_function);
+				writef(&t->error_acceleration_time, w->error_times[0]);
+				writef(&t->error_deceleration_time, w->error_times[1]);
+				writef(&t->runtime_error_acceleration_time, h2w_per_tick(w->error_times[0]));
+				writef(&t->runtime_error_deceleration_time, h2w_per_tick(w->error_times[1]));
+				writef(&t->projectile_error_inner_cone_angle, w->error_minimum);
+				writef(&t->initial_error, 0.0f);
+				writef(&t->final_error, 1.0f);
+			}
+			h2w_fields_add(w, tag_id(weapon_index));
 			if (w->burst_shots > 1)
 			{
 				write32(region_at(r, triggers + offsetof(struct weapon_trigger_definition, port_burst_tag)), WEAPON_TRIGGER_BURST_TAG);
