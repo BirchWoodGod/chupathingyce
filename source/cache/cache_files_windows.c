@@ -221,15 +221,19 @@ its tag (NONE: an Xbox map's read; CACHE_REQUEST_SCENE_PACK: a scene pack's
 bitmap, port/linux/game/scene_packs.c) and unrounded size, by request slot */
 #define CACHE_REQUEST_SCENE_PACK (-2)
 /* (port) a Halo 2 level's bitmap the PC tier's sidecar holds
-(port/linux/game/h2_texture_sidecar.h): CACHE_REQUEST_H2_SIDECAR less its
-tag's absolute index */
-#define CACHE_REQUEST_H2_SIDECAR (-16)
+(port/linux/game/h2_texture_sidecar.h): its slot marked by h2_sidecar, the
+tag index kept as it is. (Not a negative tag_index: a tag's datum index has
+its salt in the high bits - 0xE174xxxx, negative as a long - so every Custom
+Edition map's bitmap read on the thread was taken for the sidecar's, read
+from nothing and drawn as the buffer's old bytes: the Vita's scrambled
+textures and HUD of Oct 23) */
 int h2_texture_sidecar_owns(long tag_index);
 int h2_texture_sidecar_read(long tag_index, long size, void *buffer);
 static struct
 {
 	long tag_index;
 	long size;
+	boolean h2_sidecar;
 } cache_request_custom_edition[512];
 
 /* (port) each cache file's copies begun (a new map copied into it, or its
@@ -1738,7 +1742,8 @@ short cache_file_read(
 	/* (a Custom Edition map's bitmap: read by the cache file thread from
 	the map's own files, at its own size; a scene pack's, from its file) */
 	cache_request_custom_edition[request_index].tag_index = custom_edition ? tag_index :
-		pack_read ? CACHE_REQUEST_SCENE_PACK : h2_sidecar ? CACHE_REQUEST_H2_SIDECAR - (tag_index & 0xFFFF) : NONE;
+		pack_read ? CACHE_REQUEST_SCENE_PACK : h2_sidecar ? tag_index : NONE;
+	cache_request_custom_edition[request_index].h2_sidecar = h2_sidecar;
 	cache_request_custom_edition[request_index].size = custom_edition || pack_read || h2_sidecar ? request_size : 0;
 	/* (the request is filled in before the cache file thread can see it
 	pending: on the Vita's cores it could see the flag before the fields
@@ -2197,14 +2202,15 @@ static void cache_file_windows_thread_proc(
 					if (cache_request_custom_edition[index].tag_index == CACHE_REQUEST_SCENE_PACK)
 						scene_packs_read((long)best_request->overlapped.Offset, cache_request_custom_edition[index].size,
 							best_request->buffer);
-					else if (cache_request_custom_edition[index].tag_index <= CACHE_REQUEST_H2_SIDECAR)
-						h2_texture_sidecar_read(CACHE_REQUEST_H2_SIDECAR - cache_request_custom_edition[index].tag_index,
+					else if (cache_request_custom_edition[index].h2_sidecar)
+						h2_texture_sidecar_read(cache_request_custom_edition[index].tag_index,
 							cache_request_custom_edition[index].size, best_request->buffer);
 					else
 						custom_edition_cache_read(cache_request_custom_edition[index].tag_index,
 							(long)best_request->overlapped.Offset, cache_request_custom_edition[index].size,
 							best_request->buffer);
 					cache_request_custom_edition[index].tag_index = NONE;
+					cache_request_custom_edition[index].h2_sidecar = FALSE;
 					__atomic_store_n((volatile boolean *)best_request->overlapped.hEvent, TRUE, __ATOMIC_RELEASE);
 					best_request->running = FALSE;
 					__atomic_store_n(&best_request->pending, FALSE, __ATOMIC_RELEASE);
