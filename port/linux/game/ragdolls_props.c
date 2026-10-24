@@ -79,6 +79,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "physics/collisions.h"
 #include "physics/collision_model_definitions.h"
 #include "physics/collision_bsp_definitions.h"
+#include "structures/structure_bsp_definitions.h"
 #include "scenario/scenario.h"
 #include "game/game.h"
 #include "game/players.h"
@@ -92,6 +93,9 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
+#ifdef HALO_JOLT
+#include "physics_jolt.h"
+#endif
 #include "h2_cache.h"
 #include "h2_level.h"
 
@@ -302,6 +306,16 @@ struct props_prop
 	set: every machine decides it alike, from the vehicles near) */
 	short passable_ticks;
 	short passable_age;
+	/* (its shape's round axis, NONE: a box - its radius and half length,
+	in the object's units; its collision model's bounds) */
+	short round_axis;
+	real round_radius, round_half;
+	real low[3], high[3];
+	/* (HALO_PHYSICS_ENGINE=jolt) its body, NONE none; where it was put
+	last, to see another's moves (a test's put, the network's) */
+	int jolt_body;
+	real_point3d jolt_position;
+	real_vector3d jolt_forward, jolt_up;
 	/* settled as the map began (each is woken once to come to rest where
 	the level put it: Halo 2's Havok settles its crates as a map loads -
 	the owner's MCC frames show pallets flat and tires lying where the
@@ -337,6 +351,20 @@ enum
 /* (the swinging props, later in the file) */
 static void props_swing_note_damage(long object_index, struct damage_data const *damage);
 static boolean props_swing_posed(long object_index);
+
+/* (HALO_PHYSICS_ENGINE=jolt: the props' second engine, later in the file;
+without HALO_JOLT never on) */
+static boolean props_jolt_on(void);
+#ifdef HALO_JOLT
+static boolean props_jolt_wake(struct props_prop *prop, char const *why);
+static void props_jolt_sleep(struct props_prop *prop);
+static void props_jolt_middle(struct props_prop const *prop, real_point3d *middle, real_vector3d *velocity);
+static void props_jolt_push(struct props_prop *prop, real_point3d const *point, real_vector3d const *dv);
+static void props_jolt_build(void);
+static void props_jolt_release(void);
+static void props_jolt_tick(void);
+static void props_jolt_stats_log(char const *why);
+#endif
 
 /* ---------- globals */
 
@@ -933,6 +961,12 @@ static boolean props_shape(
 	prop->local_middle.y = 0.5f * (low[1] + high[1]);
 	prop->local_middle.z = 0.5f * (low[2] + high[2]);
 	prop->particle_count = 0;
+	prop->round_axis = NONE;
+	for (axis = 0; axis < 3; axis++)
+	{
+		prop->low[axis] = low[axis];
+		prop->high[axis] = high[axis];
+	}
 	/* (the roundest axis, if any) */
 	{
 		short round = NONE;
@@ -949,6 +983,9 @@ static boolean props_shape(
 			real reach = MAX(0.01f, round_reach[round] - PROPS_PARTICLE_RADIUS);
 			real half = MAX(0.f, 0.5f * (high[round] - low[round]) - PROPS_PARTICLE_RADIUS);
 
+			prop->round_axis = round;
+			prop->round_radius = round_reach[round];
+			prop->round_half = 0.5f * (high[round] - low[round]);
 			for (ring = 0; ring < 2; ring++)
 			{
 				short k;
@@ -999,6 +1036,9 @@ static boolean props_shape(
 static void props_release_all(
 	void)
 {
+#ifdef HALO_JOLT
+	props_jolt_release();
+#endif
 	memset(props.slot_by_object, 0, sizeof(props.slot_by_object));
 	memset(props.props, 0, sizeof(props.props));
 	props.count = 0;
@@ -1057,6 +1097,7 @@ static void props_find(
 		prop->placed = object->object.position;
 		prop->placed_forward = object->object.forward;
 		prop->placed_up = object->object.up;
+		prop->jolt_body = NONE;
 		if (!props_shape(prop, object))
 			continue;
 		props.slot_by_object[absolute_index] = (unsigned char)(props.count + 1);
@@ -1073,6 +1114,10 @@ static void props_find(
 		props.count++;
 	}
 	platform_log("h2 physics: %d loose props on %s", (int)props.count, props.map_name);
+#ifdef HALO_JOLT
+	if (props_jolt_on())
+		props_jolt_build();
+#endif
 }
 
 static struct props_prop *props_of_object(
@@ -1099,6 +1144,10 @@ static void props_sleep(
 	prop->state = _prop_asleep;
 	prop->rest_ticks = 0;
 	props_stats.slept++;
+#ifdef HALO_JOLT
+	if (props_jolt_on())
+		props_jolt_sleep(prop);
+#endif
 	if (props_log_level())
 	{
 		struct object_datum const *object = object_try_and_get(prop->object_index);
@@ -1107,6 +1156,47 @@ static void props_sleep(
 			(unsigned long)prop->object_index, why, prop->awake_ticks, object ? (double)object->object.position.x : 0.0,
 			object ? (double)object->object.position.y : 0.0, object ? (double)object->object.position.z : 0.0);
 	}
+}
+
+/* (placed partly in solid structure - two of Zanzibar's fusion coils
+sink into the floor -: lifted out a little at a time, else left as it
+is: a particle that starts in solid structure meets nothing and falls
+through the world; FALSE: still in it) */
+static boolean props_lift_out(
+	struct props_prop *prop,
+	struct object_datum *object,
+	char const *why)
+{
+	real_vector3d axes[3];
+	real_point3d origin = object->object.position;
+	short lift, index;
+
+	props_object_axes(&object->object.forward, &object->object.up, axes);
+	for (lift = 0; lift <= 10; lift++)
+	{
+		boolean solid = FALSE;
+
+		for (index = 0; index < prop->particle_count && !solid; index++)
+		{
+			real_point3d p;
+
+			props_local_to_world(&origin, axes, object->object.scale, &prop->local[index], &p);
+			solid = collision_test_point(FLAG(_collision_test_structure_bit), &p, NONE);
+		}
+		if (!solid)
+			break;
+		origin.z += 0.05f;
+	}
+	if (lift > 10)
+	{
+		if (props_log_level())
+			platform_log("h2 physics: %s %08lx not woken (%s): it stands in solid structure", props.kinds[prop->kind].name,
+				(unsigned long)prop->object_index, why);
+		return FALSE;
+	}
+	if (lift > 0)
+		object_set_position(prop->object_index, &origin, NULL, NULL);
+	return TRUE;
 }
 
 /* the particles where the object is, still */
@@ -1123,6 +1213,10 @@ static boolean props_wake(
 		return FALSE;
 	if (prop->state == _prop_awake)
 		return TRUE;
+#ifdef HALO_JOLT
+	if (props_jolt_on())
+		return props_jolt_wake(prop, why);
+#endif
 	/* (room among the awake: the one awake longest put to sleep) */
 	for (index = 0; index < props.count; index++)
 	{
@@ -1135,39 +1229,8 @@ static boolean props_wake(
 	if (awake >= props_active_cap() && oldest != NONE)
 		props_sleep(&props.props[oldest], "made room");
 	props_object_axes(&object->object.forward, &object->object.up, axes);
-	/* (placed partly in solid structure - two of Zanzibar's fusion coils
-	sink into the floor -: lifted out a little at a time, else left as it
-	is: a particle that starts in solid structure meets nothing and falls
-	through the world) */
-	{
-		real_point3d origin = object->object.position;
-		short lift;
-
-		for (lift = 0; lift <= 10; lift++)
-		{
-			boolean solid = FALSE;
-
-			for (index = 0; index < prop->particle_count && !solid; index++)
-			{
-				real_point3d p;
-
-				props_local_to_world(&origin, axes, object->object.scale, &prop->local[index], &p);
-				solid = collision_test_point(FLAG(_collision_test_structure_bit), &p, NONE);
-			}
-			if (!solid)
-				break;
-			origin.z += 0.05f;
-		}
-		if (lift > 10)
-		{
-			if (props_log_level())
-				platform_log("h2 physics: %s %08lx not woken (%s): it stands in solid structure", props.kinds[prop->kind].name,
-					(unsigned long)prop->object_index, why);
-			return FALSE;
-		}
-		if (lift > 0)
-			object_set_position(prop->object_index, &origin, NULL, NULL);
-	}
+	if (!props_lift_out(prop, object, why))
+		return FALSE;
 	props_local_to_world(&object->object.position, axes, object->object.scale, &prop->local_middle, &middle);
 	for (index = 0; index < prop->particle_count; index++)
 	{
@@ -1211,6 +1274,13 @@ static void props_middle(
 {
 	short index;
 
+#ifdef HALO_JOLT
+	if (props_jolt_on())
+	{
+		props_jolt_middle(prop, middle, velocity);
+		return;
+	}
+#endif
 	*middle = *global_origin3d;
 	if (velocity)
 		*velocity = *global_zero_vector3d;
@@ -1253,6 +1323,13 @@ static void props_push(
 
 	if (prop->state != _prop_awake || !(dv_length > 0.f))
 		return;
+#ifdef HALO_JOLT
+	if (props_jolt_on())
+	{
+		props_jolt_push(prop, point, dv);
+		return;
+	}
+#endif
 	if (dv_length > PROPS_MAXIMUM_SPEED)
 	{
 		real_vector3d scaled = *dv;
@@ -1430,8 +1507,28 @@ void ragdolls_props_note_damage(
 			direction = *global_forward3d;
 		speed = (melee ? PROPS_MELEE_SPEED : MAX(PROPS_SHOT_SPEED,
 			MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND)) * mass_scale;
-		/* (at the particle nearest the line through the origin) */
+		/* (at the particle nearest the line through the origin; Jolt's
+		body: the point of the line nearest its middle, pulled in to its
+		radius) */
 		at = middle;
+		if (props_jolt_on())
+		{
+			real_vector3d to, off;
+			real along, away;
+
+			props_between(&damage->origin, &middle, &to);
+			along = props_dot(&to, &direction);
+			at = damage->origin;
+			props_move(&at, &direction, along);
+			props_between(&middle, &at, &off);
+			away = props_length(&off);
+			if (away > 0.7f * prop->radius)
+			{
+				at = middle;
+				props_move(&at, &off, 0.7f * prop->radius / away);
+			}
+		}
+		else
 		{
 			real nearest = 1e9f;
 
@@ -1539,7 +1636,8 @@ static void props_vehicle_passage(
 					(double)(speed * 3.048f * TICKS_PER_SECOND));
 			}
 			props_set_passable(prop, prop_object, TRUE);
-			if (authority && (prop->state == _prop_awake || props_wake(prop, "a vehicle")))
+			/* (Jolt: the vehicle's own body meets it, no push from afar) */
+			if (authority && !props_jolt_on() && (prop->state == _prop_awake || props_wake(prop, "a vehicle")))
 			{
 				/* (no more than the vehicle's own speed, and the most a blow
 				gives: a tire knocked some metres, not over the roofs) */
@@ -1870,6 +1968,752 @@ static void props_step(
 		props_sleep(prop, "awake too long");
 }
 
+/* ---------- the second engine: Jolt Physics (HALO_PHYSICS_ENGINE=jolt)
+
+An evaluation (eval/jolt): each loose prop a Jolt rigid body - a convex hull
+of its collision model's vertices, or a cylinder for a round one -, of its
+Halo 2 mass (phmo), Jolt's inertia for that shape, Halo 2's damping; the
+level (the structure's collision surfaces and the fixed scenery's collision
+models) one static Jolt mesh; each vehicle a kinematic hull of its collision
+model, moved where the game puts it, so props meet its real body. Jolt works
+in metres (a world unit is 3.048 m) at the game's tick, two collision steps.
+The machine that runs the game steps it; positions go to the objects and on
+to the network as before. Blows and the bipeds' pushes are impulses. */
+
+static boolean props_jolt_on(
+	void)
+{
+#ifdef HALO_JOLT
+	static int on = -1;
+
+	if (on < 0)
+	{
+		char const *setting = getenv("HALO_PHYSICS_ENGINE");
+
+		on = setting && !strcasecmp(setting, "jolt");
+		if (on)
+			platform_log("h2 physics: the props' engine is Jolt (HALO_PHYSICS_ENGINE=jolt)");
+	}
+	return on > 0;
+#else
+	return FALSE;
+#endif
+}
+
+#ifdef HALO_JOLT
+
+#define PROPS_JOLT_METRES 3.048f
+#define PROPS_JOLT_VEHICLES 32
+#define PROPS_JOLT_HULL_POINTS 256
+
+static struct
+{
+	boolean built;
+	int level_body;
+	long level_triangles;
+	struct
+	{
+		long object_index;
+		int body;
+		boolean seen;
+	} vehicles[PROPS_JOLT_VEHICLES];
+	unsigned long long build_us;
+} props_jolt;
+
+/* object frame (forward, left, up) <-> quaternion x y z w */
+static void props_jolt_quaternion(real_vector3d const *forward, real_vector3d const *up, float q[4])
+{
+	real_vector3d axes[3];
+	real m00, m11, m22, trace;
+
+	props_object_axes(forward, up, axes);
+	m00 = axes[0].i; m11 = axes[1].j; m22 = axes[2].k;
+	trace = m00 + m11 + m22;
+	/* (m[r][c]: column c the image of axis c) */
+#define M(r, c) (axes[c].n[r])
+	if (trace > 0.f)
+	{
+		real s = sqrtf(trace + 1.f) * 2.f;
+
+		q[3] = 0.25f * s;
+		q[0] = (M(2, 1) - M(1, 2)) / s;
+		q[1] = (M(0, 2) - M(2, 0)) / s;
+		q[2] = (M(1, 0) - M(0, 1)) / s;
+	}
+	else if (m00 > m11 && m00 > m22)
+	{
+		real s = sqrtf(1.f + m00 - m11 - m22) * 2.f;
+
+		q[3] = (M(2, 1) - M(1, 2)) / s;
+		q[0] = 0.25f * s;
+		q[1] = (M(0, 1) + M(1, 0)) / s;
+		q[2] = (M(0, 2) + M(2, 0)) / s;
+	}
+	else if (m11 > m22)
+	{
+		real s = sqrtf(1.f + m11 - m00 - m22) * 2.f;
+
+		q[3] = (M(0, 2) - M(2, 0)) / s;
+		q[0] = (M(0, 1) + M(1, 0)) / s;
+		q[1] = 0.25f * s;
+		q[2] = (M(1, 2) + M(2, 1)) / s;
+	}
+	else
+	{
+		real s = sqrtf(1.f + m22 - m00 - m11) * 2.f;
+
+		q[3] = (M(1, 0) - M(0, 1)) / s;
+		q[0] = (M(0, 2) + M(2, 0)) / s;
+		q[1] = (M(1, 2) + M(2, 1)) / s;
+		q[2] = 0.25f * s;
+	}
+#undef M
+}
+
+static void props_jolt_axes(float const q[4], real_vector3d *forward, real_vector3d *up)
+{
+	real x = q[0], y = q[1], z = q[2], w = q[3];
+
+	forward->i = 1.f - 2.f * (y * y + z * z);
+	forward->j = 2.f * (x * y + w * z);
+	forward->k = 2.f * (x * z - w * y);
+	up->i = 2.f * (x * z + w * y);
+	up->j = 2.f * (y * z - w * x);
+	up->k = 1.f - 2.f * (x * x + y * y);
+}
+
+static void props_jolt_metres(real_point3d const *p, float out[3])
+{
+	out[0] = p->x * PROPS_JOLT_METRES;
+	out[1] = p->y * PROPS_JOLT_METRES;
+	out[2] = p->z * PROPS_JOLT_METRES;
+}
+
+/* an object's collision model's vertices in its own space (the nodes'
+matrices taken back into the object's frame), scaled to metres; how many */
+static int props_jolt_model_points(long object_index, float *points, int most)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	struct object_definition const *definition;
+	struct collision_model const *model;
+	real_vector3d axes[3];
+	short node_index, bsp_index;
+	int count = 0;
+
+	if (!object)
+		return 0;
+	definition = object_definition_get(object->definition_index);
+	if (definition->object.collision_model.index == NONE)
+		return 0;
+	model = collision_model_definition_get(definition->object.collision_model.index);
+	props_object_axes(&object->object.forward, &object->object.up, axes);
+	for (node_index = 0; node_index < model->nodes.count; node_index++)
+	{
+		struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
+		real_matrix4x3 const *matrix = object_get_node_matrix(object_index, node_index);
+
+		for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
+		{
+			struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp);
+			long vertex_index, step = MAX(1, bsp->vertices.count / MAX(1, most / 2));
+
+			for (vertex_index = 0; vertex_index < bsp->vertices.count && count < most; vertex_index += step)
+			{
+				real_point3d const *p = (real_point3d const *)TAG_BLOCK_GET_ELEMENT(&bsp->vertices, vertex_index,
+					struct collision_vertex);
+				real_point3d world;
+				real_vector3d d;
+
+				matrix4x3_transform_point(matrix, p, &world);
+				props_between(&object->object.position, &world, &d);
+				points[3 * count + 0] = props_dot(&d, &axes[0]) * PROPS_JOLT_METRES;
+				points[3 * count + 1] = props_dot(&d, &axes[1]) * PROPS_JOLT_METRES;
+				points[3 * count + 2] = props_dot(&d, &axes[2]) * PROPS_JOLT_METRES;
+				count++;
+			}
+		}
+	}
+	return count;
+}
+
+/* the level's triangles: a growing list */
+struct props_jolt_mesh
+{
+	float *vertices;
+	int *triangles;
+	long vertex_count, vertex_most, triangle_count, triangle_most;
+};
+
+static boolean props_jolt_mesh_room(struct props_jolt_mesh *mesh, long vertices, long triangles)
+{
+	if (mesh->vertex_count + vertices > mesh->vertex_most)
+	{
+		long most = MAX(mesh->vertex_most * 2, mesh->vertex_count + vertices + 1024);
+		float *grown = realloc(mesh->vertices, sizeof(float) * 3 * most);
+
+		if (!grown)
+			return FALSE;
+		mesh->vertices = grown;
+		mesh->vertex_most = most;
+	}
+	if (mesh->triangle_count + triangles > mesh->triangle_most)
+	{
+		long most = MAX(mesh->triangle_most * 2, mesh->triangle_count + triangles + 1024);
+		int *grown = realloc(mesh->triangles, sizeof(int) * 3 * most);
+
+		if (!grown)
+			return FALSE;
+		mesh->triangles = grown;
+		mesh->triangle_most = most;
+	}
+	return TRUE;
+}
+
+/* a collision bsp's visible surfaces (each fanned into triangles, wound to
+face along its plane; two-sided ones both ways), through matrix (NULL:
+none) */
+static void props_jolt_mesh_add_bsp(struct props_jolt_mesh *mesh, struct collision_bsp const *bsp,
+	real_matrix4x3 const *matrix)
+{
+	long surface_index;
+
+	for (surface_index = 0; surface_index < bsp->surfaces.count; surface_index++)
+	{
+		struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index,
+			struct collision_surface);
+		real_point3d corners[MAXIMUM_VERTICES_PER_COLLISION_SURFACE + 8];
+		long edge_index = surface->first_edge_index, count = 0, k, first;
+		long plane_index = surface->plane_designator < 0 ? ~surface->plane_designator : surface->plane_designator;
+		real_vector3d normal, a, b, c;
+		boolean flip, two_sided = TEST_FLAG(surface->flags, 0);
+
+		if (TEST_FLAG(surface->flags, 1) || plane_index < 0 || plane_index >= bsp->bsp3d.planes.count)
+			continue;
+		do
+		{
+			struct collision_edge const *edge;
+			boolean right;
+
+			if (edge_index < 0 || edge_index >= bsp->edges.count)
+			{
+				count = 0;
+				break;
+			}
+			edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+			right = edge->surface_indices[1] == surface_index;
+			if (!VALID_INDEX(edge->vertex_indices[right], bsp->vertices.count))
+			{
+				count = 0;
+				break;
+			}
+			corners[count++] = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[right],
+				struct collision_vertex)->point;
+			edge_index = edge->edge_indices[right];
+		} while (edge_index != surface->first_edge_index && count < NUMBEROF(corners));
+		if (count < 3)
+			continue;
+		normal = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, plane_index, real_plane3d)->n;
+		if (surface->plane_designator < 0)
+		{
+			normal.i = -normal.i;
+			normal.j = -normal.j;
+			normal.k = -normal.k;
+		}
+		props_between(&corners[0], &corners[1], &a);
+		props_between(&corners[0], &corners[2], &b);
+		props_cross(&a, &b, &c);
+		flip = props_dot(&c, &normal) < 0.f;
+		if (!props_jolt_mesh_room(mesh, count, 2 * (count - 2)))
+			return;
+		first = mesh->vertex_count;
+		for (k = 0; k < count; k++)
+		{
+			real_point3d p = corners[k];
+
+			if (matrix)
+				matrix4x3_transform_point(matrix, &corners[k], &p);
+			props_jolt_metres(&p, &mesh->vertices[3 * mesh->vertex_count++]);
+		}
+		for (k = 1; k + 1 < count; k++)
+		{
+			int *t = &mesh->triangles[3 * mesh->triangle_count++];
+
+			t[0] = (int)first;
+			t[1] = (int)(first + (flip ? k + 1 : k));
+			t[2] = (int)(first + (flip ? k : k + 1));
+			if (two_sided)
+			{
+				int *back = &mesh->triangles[3 * mesh->triangle_count++];
+
+				back[0] = t[0];
+				back[1] = t[2];
+				back[2] = t[1];
+			}
+		}
+	}
+}
+
+static void props_jolt_release(
+	void)
+{
+	short index;
+
+	if (props_jolt.built)
+		physics_jolt_destroy();
+	memset(&props_jolt, 0, sizeof(props_jolt));
+	props_jolt.level_body = NONE;
+	for (index = 0; index < PROPS_JOLT_VEHICLES; index++)
+		props_jolt.vehicles[index].object_index = NONE;
+}
+
+/* the material: Halo 2's crate kinds by name (friction from the solver's,
+a bounce by what it is) */
+static void props_jolt_material(struct props_kind const *kind, float *friction, float *restitution)
+{
+	*friction = kind->friction.static_share;
+	*restitution = 0.15f;
+	if (strstr(kind->name, "tire"))
+		*restitution = 0.45f;
+	else if (strstr(kind->name, "drum") || strstr(kind->name, "fusion_coil") || strstr(kind->name, "coconut"))
+		*restitution = 0.25f;
+	else if (strstr(kind->name, "concrete"))
+		*restitution = 0.05f;
+}
+
+static void props_jolt_build(
+	void)
+{
+	unsigned long long started = vita_host_time_us();
+	struct structure_bsp *structure = global_structure_bsp_get();
+	struct props_jolt_mesh mesh;
+	struct object_iterator iterator;
+	struct object_datum *object;
+	struct physics_jolt_stats stats;
+	float gravity[3];
+	static float points[3 * PROPS_JOLT_HULL_POINTS];
+	short index;
+	long scenery = 0;
+
+	props_jolt_release();
+	gravity[0] = gravity[1] = 0.f;
+	gravity[2] = -global_gravity * PROPS_JOLT_METRES * TICKS_PER_SECOND * TICKS_PER_SECOND;
+	if (!physics_jolt_create(PROPS_MAXIMUM + PROPS_JOLT_VEHICLES + 8, gravity))
+		return;
+	props_jolt.built = TRUE;
+	/* (the level: the structure's collision, the fixed scenery's) */
+	memset(&mesh, 0, sizeof(mesh));
+	if (structure && structure->collision_bsp.count > 0)
+		props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL);
+	object_iterator_new(&iterator, _object_mask_scenery, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		struct object_definition const *definition = object_definition_get(object->definition_index);
+		struct collision_model const *model;
+		short node_index, bsp_index;
+
+		if (props_of_object(iterator.index) || props_kind_of_definition(object->definition_index) != NONE ||
+			object->object.parent_object_index != NONE || definition->object.collision_model.index == NONE)
+		{
+			continue;
+		}
+		model = collision_model_definition_get(definition->object.collision_model.index);
+		for (node_index = 0; node_index < model->nodes.count; node_index++)
+		{
+			struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
+
+			for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
+			{
+				props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp),
+					object_get_node_matrix(iterator.index, node_index));
+			}
+		}
+		scenery++;
+	}
+	props_jolt.level_triangles = mesh.triangle_count;
+	props_jolt.level_body = physics_jolt_add_mesh(mesh.vertices, (int)mesh.vertex_count, mesh.triangles,
+		(int)mesh.triangle_count);
+	free(mesh.vertices);
+	free(mesh.triangles);
+	/* (the props, asleep where they stand) */
+	for (index = 0; index < props.count; index++)
+	{
+		struct props_prop *prop = &props.props[index];
+		struct props_kind const *kind = &props.kinds[prop->kind];
+		struct physics_jolt_body_desc desc;
+		struct object_datum *prop_object = object_try_and_get(prop->object_index);
+
+		real scale;
+
+		prop->jolt_body = NONE;
+		if (!prop_object)
+			continue;
+		/* (a scenery object's scale reads 0 before its first update: 1) */
+		scale = prop_object->object.scale > 0.f ? prop_object->object.scale : 1.f;
+		memset(&desc, 0, sizeof(desc));
+		desc.motion = PHYSICS_JOLT_DYNAMIC;
+		desc.cylinder_axis = -1;
+		desc.convex_radius = 0.02f;
+		if (prop->round_axis != NONE && !getenv("HALO_JOLT_HULLS_ONLY"))
+		{
+			desc.cylinder_axis = prop->round_axis;
+			desc.radius = prop->round_radius * scale * PROPS_JOLT_METRES;
+			desc.half_height = MAX(0.02f, prop->round_half * scale * PROPS_JOLT_METRES);
+			props_jolt_metres(&prop->local_middle, desc.centre);
+		}
+		else
+		{
+			desc.points = points;
+			desc.point_count = props_jolt_model_points(prop->object_index, points, PROPS_JOLT_HULL_POINTS);
+			if (desc.point_count < 4)
+			{
+				/* (no collision model: its box) */
+				short corner;
+
+				for (corner = 0; corner < 8; corner++)
+				{
+					points[3 * corner + 0] = (corner & 1 ? prop->high[0] : prop->low[0]) * PROPS_JOLT_METRES;
+					points[3 * corner + 1] = (corner & 2 ? prop->high[1] : prop->low[1]) * PROPS_JOLT_METRES;
+					points[3 * corner + 2] = (corner & 4 ? prop->high[2] : prop->low[2]) * PROPS_JOLT_METRES;
+				}
+				desc.point_count = 8;
+			}
+			if (props_log_level() >= 2)
+			{
+				float extent = 0.f;
+				int k;
+
+				for (k = 0; k < 3 * desc.point_count; k++)
+					extent = MAX(extent, fabsf(points[k]));
+				platform_log("h2 physics: jolt: %s hull: %d points, reach %.2f m", kind->name, desc.point_count,
+					(double)extent);
+			}
+		}
+		props_jolt_metres(&prop_object->object.position, desc.position);
+		props_jolt_quaternion(&prop_object->object.forward, &prop_object->object.up, desc.rotation);
+		desc.mass = MAX(1.f, kind->mass);
+		props_jolt_material(kind, &desc.friction, &desc.restitution);
+		desc.linear_damping = MAX(0.02f, kind->linear_damping);
+		desc.angular_damping = MAX(0.05f, kind->angular_damping);
+		prop->jolt_body = physics_jolt_add_body(&desc);
+		prop->jolt_position = prop_object->object.position;
+		prop->jolt_forward = prop_object->object.forward;
+		prop->jolt_up = prop_object->object.up;
+		if (prop->jolt_body == NONE || props_log_level() >= 2)
+			platform_log("h2 physics: jolt: %s %08lx: body %d, %s (axis %d radius %.3f half %.3f scale %.2f; %d points), "
+				"mass %.1f, friction %.2f, restitution %.2f", kind->name, (unsigned long)prop->object_index, prop->jolt_body,
+				desc.point_count ? "hull" : "cylinder", (int)prop->round_axis, (double)prop->round_radius,
+				(double)prop->round_half, (double)prop_object->object.scale, desc.point_count, (double)desc.mass,
+				(double)desc.friction, (double)desc.restitution);
+	}
+	physics_jolt_optimize();
+	props_jolt.build_us = vita_host_time_us() - started;
+	physics_jolt_get_stats(&stats);
+	platform_log("h2 physics: jolt: level %ld triangles (structure and %ld scenery), %d bodies, built in %.1f ms, "
+		"heap %.2f MB now, %.2f MB peak", props_jolt.level_triangles, scenery, stats.bodies,
+		(double)props_jolt.build_us / 1000.0, (double)stats.bytes_now / 1048576.0, (double)stats.bytes_peak / 1048576.0);
+}
+
+static boolean props_jolt_wake(
+	struct props_prop *prop,
+	char const *why)
+{
+	short index, awake = 0, oldest = NONE;
+
+	if (prop->jolt_body == NONE)
+		return FALSE;
+	if (!prop->ever_moved)
+	{
+		struct object_datum *object = object_try_and_get(prop->object_index);
+
+		if (!object || !props_lift_out(prop, object, why))
+			return FALSE;
+	}
+	for (index = 0; index < props.count; index++)
+	{
+		if (props.props[index].state != _prop_awake)
+			continue;
+		awake++;
+		if (oldest == NONE || props.props[index].woken < props.props[oldest].woken)
+			oldest = index;
+	}
+	if (awake >= props_active_cap() && oldest != NONE)
+		props_sleep(&props.props[oldest], "made room");
+	physics_jolt_activate(prop->jolt_body);
+	prop->state = _prop_awake;
+	prop->still_ticks = 0;
+	prop->awake_ticks = 0;
+	prop->rest_ticks = NONE;
+	prop->woken = ++props.sequence;
+	props_stats.woken++;
+	if (props_log_level())
+		platform_log("h2 physics: %s %08lx woken (%s, jolt)", props.kinds[prop->kind].name,
+			(unsigned long)prop->object_index, why);
+	return TRUE;
+}
+
+static void props_jolt_sleep(
+	struct props_prop *prop)
+{
+	if (prop->jolt_body != NONE)
+		physics_jolt_deactivate(prop->jolt_body);
+}
+
+static void props_jolt_middle(
+	struct props_prop const *prop,
+	real_point3d *middle,
+	real_vector3d *velocity)
+{
+	struct object_datum const *object = object_try_and_get(prop->object_index);
+	real_vector3d axes[3];
+
+	*middle = *global_origin3d;
+	if (object)
+	{
+		props_object_axes(&object->object.forward, &object->object.up, axes);
+		props_local_to_world(&object->object.position, axes, object->object.scale > 0.f ? object->object.scale : 1.f,
+			&prop->local_middle, middle);
+	}
+	if (velocity)
+	{
+		float linear[3] = { 0.f, 0.f, 0.f };
+
+		if (prop->jolt_body != NONE)
+			physics_jolt_get_velocity(prop->jolt_body, linear, NULL);
+		velocity->i = linear[0] / (PROPS_JOLT_METRES * TICKS_PER_SECOND);
+		velocity->j = linear[1] / (PROPS_JOLT_METRES * TICKS_PER_SECOND);
+		velocity->k = linear[2] / (PROPS_JOLT_METRES * TICKS_PER_SECOND);
+	}
+}
+
+/* dv (world units a tick) at point (NULL: the middle): an impulse of the
+body's mass, the speed no more than the most a blow gives */
+static void props_jolt_push(
+	struct props_prop *prop,
+	real_point3d const *point,
+	real_vector3d const *dv)
+{
+	real_point3d middle;
+	real_vector3d velocity, wanted, limited = *dv;
+	real speed, mass;
+	float impulse[3], at[3];
+
+	if (prop->jolt_body == NONE)
+		return;
+	props_stats.pushes++;
+	props_jolt_middle(prop, &middle, &velocity);
+	wanted.i = velocity.i + dv->i;
+	wanted.j = velocity.j + dv->j;
+	wanted.k = velocity.k + dv->k;
+	speed = props_length(&wanted);
+	if (speed > PROPS_MAXIMUM_SPEED)
+	{
+		limited.i = wanted.i * PROPS_MAXIMUM_SPEED / speed - velocity.i;
+		limited.j = wanted.j * PROPS_MAXIMUM_SPEED / speed - velocity.j;
+		limited.k = wanted.k * PROPS_MAXIMUM_SPEED / speed - velocity.k;
+		if (props_dot(&limited, dv) <= 0.f)
+			return;
+	}
+	mass = physics_jolt_mass(prop->jolt_body);
+	impulse[0] = limited.i * PROPS_JOLT_METRES * TICKS_PER_SECOND * mass;
+	impulse[1] = limited.j * PROPS_JOLT_METRES * TICKS_PER_SECOND * mass;
+	impulse[2] = limited.k * PROPS_JOLT_METRES * TICKS_PER_SECOND * mass;
+	if (point)
+		props_jolt_metres(point, at);
+	physics_jolt_activate(prop->jolt_body);
+	physics_jolt_add_impulse(prop->jolt_body, impulse, point ? at : NULL);
+	prop->still_ticks = 0;
+}
+
+/* the vehicles: kinematic hulls where the game has them */
+static void props_jolt_vehicles(
+	void)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	static float points[3 * PROPS_JOLT_HULL_POINTS];
+	short index;
+
+	for (index = 0; index < PROPS_JOLT_VEHICLES; index++)
+		props_jolt.vehicles[index].seen = FALSE;
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		short slot = NONE, free_slot = NONE;
+		float position[3], rotation[4];
+
+		if (object->object.parent_object_index != NONE)
+			continue;
+		for (index = 0; index < PROPS_JOLT_VEHICLES; index++)
+		{
+			if (props_jolt.vehicles[index].object_index == iterator.index)
+				slot = index;
+			else if (free_slot == NONE && props_jolt.vehicles[index].object_index == NONE)
+				free_slot = index;
+		}
+		props_jolt_metres(&object->object.position, position);
+		props_jolt_quaternion(&object->object.forward, &object->object.up, rotation);
+		if (slot == NONE)
+		{
+			struct physics_jolt_body_desc desc;
+
+			if (free_slot == NONE)
+				continue;
+			memset(&desc, 0, sizeof(desc));
+			desc.motion = PHYSICS_JOLT_KINEMATIC;
+			desc.points = points;
+			desc.point_count = props_jolt_model_points(iterator.index, points, PROPS_JOLT_HULL_POINTS);
+			desc.convex_radius = 0.05f;
+			desc.cylinder_axis = -1;
+			memcpy(desc.position, position, sizeof(position));
+			memcpy(desc.rotation, rotation, sizeof(rotation));
+			desc.friction = 0.6f;
+			desc.restitution = 0.1f;
+			if (desc.point_count < 4)
+				continue;
+			slot = free_slot;
+			props_jolt.vehicles[slot].object_index = iterator.index;
+			props_jolt.vehicles[slot].body = physics_jolt_add_body(&desc);
+			if (props_log_level())
+				platform_log("h2 physics: jolt: vehicle %08lx %s: a kinematic hull of %d points",
+					(unsigned long)iterator.index, tag_get_name(object->definition_index), desc.point_count);
+		}
+		else
+		{
+			physics_jolt_set_enabled(props_jolt.vehicles[slot].body, TRUE);
+			physics_jolt_move_kinematic(props_jolt.vehicles[slot].body, position, rotation, 1.f / TICKS_PER_SECOND);
+		}
+		props_jolt.vehicles[slot].seen = TRUE;
+	}
+	/* (gone, or ridden by another: out of play) */
+	for (index = 0; index < PROPS_JOLT_VEHICLES; index++)
+	{
+		if (props_jolt.vehicles[index].object_index == NONE || props_jolt.vehicles[index].seen)
+			continue;
+		if (!object_try_and_get(props_jolt.vehicles[index].object_index))
+		{
+			physics_jolt_remove_body(props_jolt.vehicles[index].body);
+			props_jolt.vehicles[index].object_index = NONE;
+		}
+		else
+			physics_jolt_set_enabled(props_jolt.vehicles[index].body, FALSE);
+	}
+}
+
+static void props_jolt_stats_log(
+	char const *why)
+{
+	struct physics_jolt_stats stats;
+
+	physics_jolt_get_stats(&stats);
+	platform_log("h2 physics: jolt %s: %d bodies, %d active, heap %.2f MB now %.2f MB peak (%lu allocations), "
+		"%lu steps %.3f ms a step", why, stats.bodies, stats.active_bodies, (double)stats.bytes_now / 1048576.0,
+		(double)stats.bytes_peak / 1048576.0, stats.allocations, stats.steps,
+		stats.steps ? (double)stats.step_ms_total / stats.steps : 0.0);
+}
+
+/* a tick (the machine that runs the game): another's moves taken, the
+vehicles placed, a step, the props put where Jolt has them */
+static void props_jolt_tick(
+	void)
+{
+	short index;
+
+	if (!props_jolt.built)
+		return;
+	for (index = 0; index < props.count; index++)
+	{
+		struct props_prop *prop = &props.props[index];
+		struct object_datum *object = object_try_and_get(prop->object_index);
+
+		if (prop->jolt_body == NONE)
+			continue;
+		if (prop->state == _prop_free || !object)
+		{
+			physics_jolt_remove_body(prop->jolt_body);
+			prop->jolt_body = NONE;
+			continue;
+		}
+		/* (moved by another - a test's put, a lift -: the body follows) */
+		if (object->object.position.x != prop->jolt_position.x || object->object.position.y != prop->jolt_position.y ||
+			object->object.position.z != prop->jolt_position.z || object->object.forward.i != prop->jolt_forward.i ||
+			object->object.forward.j != prop->jolt_forward.j || object->object.up.k != prop->jolt_up.k)
+		{
+			float position[3], rotation[4], zero[3] = { 0.f, 0.f, 0.f };
+
+			props_jolt_metres(&object->object.position, position);
+			props_jolt_quaternion(&object->object.forward, &object->object.up, rotation);
+			physics_jolt_set_transform(prop->jolt_body, position, rotation, prop->state == _prop_awake);
+			physics_jolt_set_velocity(prop->jolt_body, zero, zero);
+		}
+	}
+	props_jolt_vehicles();
+	physics_jolt_step(1.f / TICKS_PER_SECOND, 2);
+	for (index = 0; index < props.count; index++)
+	{
+		struct props_prop *prop = &props.props[index];
+		struct props_kind const *kind = &props.kinds[prop->kind];
+		struct object_datum *object = object_try_and_get(prop->object_index);
+		boolean active;
+		float position[3], rotation[4];
+		real_point3d at;
+		real_vector3d forward, up;
+		real moved;
+
+		if (prop->jolt_body == NONE || !object)
+			continue;
+		active = physics_jolt_active(prop->jolt_body);
+		/* (woken by Jolt - struck by another prop, a vehicle -: awake, room
+		made as for any) */
+		if (active && prop->state != _prop_awake)
+		{
+			props_jolt_wake(prop, "jolt contact");
+			active = physics_jolt_active(prop->jolt_body);
+		}
+		if (!active)
+		{
+			if (prop->state == _prop_awake)
+				props_sleep(prop, "at rest");
+			continue;
+		}
+		physics_jolt_get_transform(prop->jolt_body, position, rotation);
+		at.x = position[0] / PROPS_JOLT_METRES;
+		at.y = position[1] / PROPS_JOLT_METRES;
+		at.z = position[2] / PROPS_JOLT_METRES;
+		props_jolt_axes(rotation, &forward, &up);
+		if (!props_finite(&at) || props_distance(&at, &prop->placed) > PROPS_LOST_DISTANCE || at.z < prop->placed.z - 30.f)
+		{
+			props_stats.lost++;
+			platform_log("h2 physics: %s %08lx lost (jolt): put back where it was placed", kind->name,
+				(unsigned long)prop->object_index);
+			object_set_position(prop->object_index, &prop->placed, &prop->placed_forward, &prop->placed_up);
+			prop->moved = TRUE;
+			props_sleep(prop, "lost");
+			continue;
+		}
+		moved = props_distance(&at, &object->object.position);
+		object_set_position(prop->object_index, &at, &forward, &up);
+		prop->jolt_position = object->object.position;
+		prop->jolt_forward = object->object.forward;
+		prop->jolt_up = object->object.up;
+		prop->moved = TRUE;
+		prop->ever_moved = TRUE;
+		prop->awake_ticks++;
+		prop->still_ticks = moved < PROPS_STILL ? prop->still_ticks + 1 : 0;
+		if (props_log_level() >= 3 && prop->awake_ticks % 10 == 0)
+		{
+			platform_log("h2 physics: %s %08lx tick %ld (jolt): moved %.5f, at %.3f %.3f %.3f", kind->name,
+				(unsigned long)prop->object_index, prop->awake_ticks, (double)moved, (double)at.x, (double)at.y,
+				(double)at.z);
+		}
+		if (prop->awake_ticks >= (props_tier() == _props_tier_full ? PROPS_AWAKE_TICKS_FULL : PROPS_AWAKE_TICKS_REDUCED))
+			props_sleep(prop, "awake too long");
+	}
+	if (props_log_level() && props.ticks % (10 * TICKS_PER_SECOND) == 0)
+		props_jolt_stats_log("10 s");
+}
+
+#endif // HALO_JOLT
+
 static void props_swings_tick(void);
 static void props_swings_reset(void);
 
@@ -1950,8 +2794,20 @@ void ragdolls_props_tick(
 		}
 		awake++;
 		props_stats.steps++;
+#ifdef HALO_JOLT
+		if (props_jolt_on())
+			continue;
+#endif
 		props_step(prop, object);
 	}
+#ifdef HALO_JOLT
+	if (props_jolt_on())
+	{
+		props_jolt_tick();
+		for (awake = 0, index = 0; index < props.count; index++)
+			awake += props.props[index].state == _prop_awake;
+	}
+#endif
 	props_stats.most_awake = MAX(props_stats.most_awake, awake);
 	if (awake)
 	{
@@ -2946,6 +3802,10 @@ debug camera that far from it, looking at it) */
 			props_stats.slept, props_stats.steps, props_stats.pushes, props_stats.blows, props_stats.rays, props_stats.lost,
 			props_stats.sent, props_stats.received, (int)props_stats.most_awake, props_stats.busy_ticks,
 			props_stats.busy_ticks ? (double)props_stats.busy_us / props_stats.busy_ticks / 1000.0 : 0.0);
+#ifdef HALO_JOLT
+		if (props_jolt_on())
+			props_jolt_stats_log("stats");
+#endif
 	}
 	/* (put NAME n x y: the prop stood on the ground there; ram x y yaw
 speed: player 0's vehicle (else the nearest Warthog) put on the ground
@@ -2959,7 +3819,7 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		struct collision_result collision;
 		real_point3d at;
 		real_vector3d down = { 0.f, 0.f, -60.f }, forward;
-		float x = 0.f, y = 0.f, yaw = 0.f, speed = 0.f;
+		float x = 0.f, y = 0.f, yaw = 0.f, speed = 0.f, side = 0.f;
 
 		if (ram)
 		{
@@ -2999,7 +3859,7 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		}
 		else
 		{
-			sscanf(arguments, " %31s %63s %d %f %f", word, name, &nth, &x, &y);
+			sscanf(arguments, " %31s %63s %d %f %f %f %f", word, name, &nth, &x, &y, &yaw, &side);
 			prop = props_test_find(name, nth);
 			if (prop)
 			{
@@ -3033,7 +3893,20 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 			at.z -= lowest - PROPS_PARTICLE_RADIUS - 0.01f;
 			if (prop->state == _prop_awake)
 				props_sleep(prop, "put");
-			object_set_position(target_index, &at, &forward, global_up3d);
+			if (side != 0.f)
+			{
+				/* (laid on its side: its up along yaw, its forward the world's
+				up; its round axis level, to roll across yaw's line) */
+				real_vector3d up_side;
+				real reach = prop->round_axis != NONE ? prop->round_radius : 0.5f * (prop->high[2] - prop->low[2]);
+
+				up_side = forward;
+				forward = *global_up3d;
+				at.z += reach + 0.05f - (-lowest);
+				object_set_position(target_index, &at, &forward, &up_side);
+			}
+			else
+				object_set_position(target_index, &at, &forward, global_up3d);
 			prop->moved = prop->ever_moved = TRUE;
 		}
 		else

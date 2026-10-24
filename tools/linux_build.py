@@ -165,6 +165,18 @@ def ogg_sound_cflags(abi: str) -> str:
 # the self-updater's TLS (port/linux/src/posix_update.c) and the update
 # check's (posix_https.c)
 MBEDTLS_DIR = Path("port/third_party/mbedtls")
+# (configure.py --jolt, an evaluation) Jolt Physics 5.5.0 (MIT), C++17
+JOLT_DIR = Path("port/third_party/jolt")
+JOLT_DEFINES = ["-DNDEBUG", "-DJPH_OBJECT_LAYER_BITS=16"]
+
+
+def jolt_sources() -> List[Path]:
+    """Jolt's own list of its units (Jolt/Jolt.cmake's JOLT_PHYSICS_SRC_FILES)"""
+    text = (JOLT_DIR / "Jolt" / "Jolt.cmake").read_text()
+    block = text[text.index("set(JOLT_PHYSICS_SRC_FILES"):]
+    block = block[:block.index("\n)")]
+    return [JOLT_DIR / "Jolt" / line.strip().replace("${JOLT_PHYSICS_ROOT}/", "")
+            for line in block.splitlines() if line.strip().endswith(".cpp")]
 # internet play's UPnP (port/linux/src/posix_upnp.c)
 MINIUPNPC_DIR = Path("port/third_party/miniupnpc")
 # miniupnpc's own build's definitions (its Makefile), and a static library
@@ -510,6 +522,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                 # the headers of the port's own game units (port/linux/game), for
                 # the game sources that call them
                 f"-iquote {Path(config['game_sources'])}",
+                "-DHALO_JOLT=1" if getattr(sln, "jolt", False) else "",
                 includes,
                 sdk_flags,
             ])
@@ -619,6 +632,15 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
         # Custom Edition's Ogg Vorbis sounds (port/linux/src/ogg_sound.c)
         for source in ogg_sound_sources():
             add_object(source, ogg_sound_cflags(abi))
+        # (configure.py --jolt) Jolt and its C face, with the host's own C++
+        # ABI (no -malign-double, no short wchar_t), native objects
+        if getattr(sln, "jolt", False):
+            jolt_flags = " ".join(["--target=i686-linux-gnu", "-m32", "-msse2", "-mfpmath=sse", "-std=c++17",
+                                   "-O2", "-g", "-fno-rtti", "-fno-exceptions", "-ffp-contract=off",
+                                   "-fno-strict-aliasing", "-fno-pic", *JOLT_DEFINES, f"-I{JOLT_DIR}", "-w"])
+            for source in jolt_sources():
+                add_object(source, jolt_flags, posix=True)
+            add_object(Path(config["game_sources"]) / "physics_jolt.cpp", jolt_flags, posix=True)
         # the game's sin, pow and the rest, the same on every port
         # (port/include/halo_math.h)
         for source in musl_math_sources():
@@ -630,7 +652,7 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
             inputs=objects,
             variables={
                 "ldflags": " ".join(["--target=i686-linux-gnu", "-m32", "-no-pie", "-g", *extra_ldflags]),
-                "libs": libs,
+                "libs": libs + (" -lstdc++" if getattr(sln, "jolt", False) else ""),
             },
             implicit=[Path("tools/linux_link_check.py")],
         )
