@@ -735,6 +735,12 @@ static long const speed_of_sound_threshold = 250;
 static real const sound_priority_epsilon = 0.1f;
 
 real sound_gain_under_dialog = 0.7f;
+#ifdef HALO_LINUX
+/* port: the fade (milliseconds) of a sound whose channel another takes;
+0 (the retail engine's), it stops at once (h2_sound.c sets Halo 2's) */
+long sound_steal_fade_milliseconds = 0;
+void dsound_fade_next_stop(unsigned long milliseconds, char const *name);
+#endif
 struct sound_platform_definition *platform_definitions[2] =
 {
 	&platform_sound_dsound,
@@ -2295,10 +2301,29 @@ static short sound_find_channel(
 		sound_channel_summary_build(&summary, sound_index);
 		if (summary.like_source_count >= summary.maximum_source_instance_count)
 		{
+#ifdef HALO_LINUX
+			/* (debug) HALO_SOUND_TRACE=1: a sound that takes the channel of
+			one of its own still playing from the same object (its class's
+			sounds an object at once: the one playing is cut) */
+			short taken = sound_find_like_channel(
+				sound_index,
+				summary.like_source_channels,
+				summary.like_source_count);
+
+			if (getenv("HALO_SOUND_TRACE") && atoi(getenv("HALO_SOUND_TRACE")))
+			{
+				platform_log("sound trace: %s from the same object: %d playing of %d an object, channel %d %s %ld ms into it",
+					tag_get_name(sound_get(sound_index)->definition_index), summary.like_source_count,
+					summary.maximum_source_instance_count, taken, taken != NONE ? "taken, the one playing cut" : "none free (not played)",
+					taken != NONE ? (long)(sound_manager_globals.render_time - sound_get(channel_get(taken)->sound_index)->start_time) : 0L);
+			}
+			return taken;
+#else
 			return sound_find_like_channel(
 				sound_index,
 				summary.like_source_channels,
 				summary.like_source_count);
+#endif
 		}
 
 		if (summary.like_definition_count >= summary.maximum_instance_count)
@@ -2325,6 +2350,15 @@ static short sound_find_like_channel(
 		sound->listener_index,
 		&sound->source);
 	short index;
+#ifdef HALO_LINUX
+	/* port: of the like sounds it may take the place of, the one playing
+	longest (the retail engine took the first in the channels' order, which
+	can be the one just started): with two or more an object (Halo 2's
+	weapon fire, h2_sound.c), a battle rifle's burst cuts the oldest burst's
+	tail, not the last burst's shots */
+	short oldest_channel_index = NONE;
+	long oldest_start_time = 0;
+#endif
 
 	for (index = 0; index < channel_count; index++)
 	{
@@ -2341,12 +2375,24 @@ static short sound_find_like_channel(
 
 			if (sound_distance_squared - other_distance_squared < 1.f)
 			{
+#ifdef HALO_LINUX
+				if (oldest_channel_index == NONE || other_sound->start_time < oldest_start_time)
+				{
+					oldest_channel_index = channel_index;
+					oldest_start_time = other_sound->start_time;
+				}
+#else
 				return channel_index;
+#endif
 			}
 		}
 	}
 
+#ifdef HALO_LINUX
+	return oldest_channel_index;
+#else
 	return NONE;
+#endif
 }
 
 static void update_channel_for_impulse_sound(
@@ -3971,7 +4017,21 @@ static void prioritize_sounds(
 							"sound_valid_for_channel(definition->compression, definition->encoding, definition->sample_rate, sound->source.spatialization_mode, channel->type_flags)");
 						if (channel->sound_index != NONE)
 						{
+#ifdef HALO_LINUX
+							/* port: a sound that takes a playing one's channel (its
+							class's limit reached, or a lower priority's) fades that
+							one out over sound_steal_fade_milliseconds, not cut dead
+							(dsound_sdl.c; Halo 2's levels: h2_sound.c) */
+							if (sound_steal_fade_milliseconds > 0)
+							{
+								dsound_fade_next_stop((unsigned long)sound_steal_fade_milliseconds,
+									tag_get_name(sound_get(channel->sound_index)->definition_index));
+							}
+#endif
 							sound_stop(channel->sound_index);
+#ifdef HALO_LINUX
+							dsound_fade_next_stop(0, NULL);
+#endif
 						}
 
 #ifdef HALO_LINUX

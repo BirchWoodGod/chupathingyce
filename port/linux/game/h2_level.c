@@ -8440,8 +8440,8 @@ H2_ALIGN boolean h2_level_build(
 			short n = build->definition_scenery[i];
 			unsigned long definition = build->definitions + H2_INSTANCE_DEFINITION_SIZE * i;
 			unsigned long root, field, nodes;
-			float radius = 0.0f;
-			long vertex_count, materials, k;
+			float radius = 0.0f, low[3] = { 1e30f, 1e30f, 1e30f }, high[3] = { -1e30f, -1e30f, -1e30f };
+			long vertex_count = 0, materials, k;
 			unsigned long vertices, h2_materials;
 			static unsigned long const collision_nulls[] = { 0x70, 0x84, 0x98, 0xA8, 0xBC, 0x188, 0x198, 0x1A8 };
 			static unsigned long const scenery_nulls[] = { 0x28, 0x38, 0x80, 0x90, 0xA0 };
@@ -8455,9 +8455,15 @@ H2_ALIGN boolean h2_level_build(
 				{
 					float const *v = h2_cache_at(build->cache, vertices + 16 * k, 12);
 					float d = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+					int c;
 
 					if (d > radius)
 						radius = d;
+					for (c = 0; c < 3; c++)
+					{
+						low[c] = v[c] < low[c] ? v[c] : low[c];
+						high[c] = v[c] > high[c] ? v[c] : high[c];
+					}
 				}
 			}
 			/* the collision model: one node, region and permutation, its BSP
@@ -8526,6 +8532,35 @@ H2_ALIGN boolean h2_level_build(
 				write16(region_at(&tags, root + 0x2EA), -1);
 			}
 			writef(region_at(&tags, root + 4), radius + 0.1f);
+			/* (its bounding offset its geometry's middle: the engine places a
+			scenario object only if its origin or that point is in the
+			structure's open space (object_types.c, on_bsp_flags), and Halo 2
+			stands its rocks on origins sunk into the ground - 41 of
+			Zanzibar's 62 instances, every boulder by the Warthogs and on the
+			beach among them, were never placed: no collision at all) */
+			if (vertex_count > 0 && !getenv("HALO_H2_ORIGIN_SPHERES"))
+			{
+				/* (just above its top: in the open even where its middle is in
+				a cliff - ten of Zanzibar's, slabs and walls set into the rock -;
+				the sphere about that point grown to hold every vertex) */
+				float offset[3], reach = 0.0f;
+				int c;
+
+				offset[0] = 0.5f * (low[0] + high[0]);
+				offset[1] = 0.5f * (low[1] + high[1]);
+				offset[2] = high[2] + 0.05f;
+				for (k = 0; k < vertex_count; k++)
+				{
+					float const *v = h2_cache_at(build->cache, vertices + 16 * k, 12);
+					float d = sqrtf((v[0] - offset[0]) * (v[0] - offset[0]) + (v[1] - offset[1]) * (v[1] - offset[1]) +
+						(v[2] - offset[2]) * (v[2] - offset[2]));
+
+					reach = d > reach ? d : reach;
+				}
+				for (c = 0; c < 3; c++)
+					writef(region_at(&tags, root + 8 + 4 * c), offset[c]);
+				writef(region_at(&tags, root + 4), reach + 0.1f);
+			}
 			writef(region_at(&tags, root + 0x104), radius + 0.1f);
 			write16(region_at(&tags, root + 0x13C), -1);
 			write16(region_at(&tags, root + 0x13E), -1);

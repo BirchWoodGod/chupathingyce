@@ -55,7 +55,7 @@ struct h2_cache;
 enum
 {
 	/* (part of the level cache's builder version: h2_level.c) */
-	H2_OBJANIM_BUILDER_VERSION = 4,
+	H2_OBJANIM_BUILDER_VERSION = 6,
 
 	H2_OBJANIM_MAXIMUM_NODES = 32,
 	H2_OBJANIM_NAME_SIZE = 32,

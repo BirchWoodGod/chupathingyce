@@ -81,6 +81,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "physics/collision_bsp_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
 #include "game/game.h"
 #include "game/players.h"
 #include "game/game_globals.h"
@@ -88,6 +89,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "tag_files/tag_groups.h"
 #include "cache/cache_files.h"
 #include "render_epoch.h"
+#include "objects/object_lights.h"
 #include "network_distributed.h"
 #include "network_wire.h"
 
@@ -96,6 +98,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #ifdef HALO_JOLT
 #include "physics_jolt.h"
 #endif
+#include "ragdolls.h"
 #include "h2_cache.h"
 #include "h2_level.h"
 
@@ -131,7 +134,9 @@ enum
 {
 	PROPS_MAXIMUM = 128,
 	PROPS_MAXIMUM_KINDS = 32,
-	PROPS_MAXIMUM_PARTICLES = 16,
+	PROPS_MAXIMUM_PARTICLES = 48,
+	/* the awake props' particles, a pool (an asleep prop has none) */
+	PROPS_BODIES = 24,
 	PROPS_SUBSTEPS = 2,
 	PROPS_ITERATIONS = 2,
 	/* still this long, asleep (full; reduced) */
@@ -144,8 +149,10 @@ enum
 	PROPS_ACTIVE_FULL = 24,
 	PROPS_ACTIVE_REDUCED = 6,
 	/* a round prop's particles a ring */
-	PROPS_RING_FULL = 8,
-	PROPS_RING_REDUCED = 6,
+	/* (a ring of n tips over its flats on a slope steeper than 180/n
+	degrees: 24 rolls down 7.5, 12 down 15) */
+	PROPS_RING_FULL = 24,
+	PROPS_RING_REDUCED = 12,
 	/* the network: a prop come to rest sent this many times, this far apart;
 	every prop ever moved every this often, so many a message */
 	PROPS_REST_REPEATS = 3,
@@ -270,6 +277,15 @@ struct props_kind
 	short joint_count;
 	struct props_joint joints[PROPS_MAXIMUM_JOINTS];
 	struct ragdolls_solver_friction friction;
+	/* Halo 2's physics material (its phmo's first material, the globals'
+	material of that name): friction, restitution */
+	char material[48];
+	real material_friction;
+	real restitution;
+	/* Halo 2's body: its inertia tensor's diagonal (its own frame, the
+	object's for a crate of one node) and centre of mass */
+	real inertia[3];
+	real_point3d center_of_mass;
 };
 
 struct props_prop
@@ -287,10 +303,21 @@ struct props_prop
 	real_point3d local[PROPS_MAXIMUM_PARTICLES];
 	real_point3d local_middle;
 	real radius;                /* about the middle */
+	/* its particles' radius: small at a box's corners, large about a round
+	one's rings (their outline nearly its circle, so it rolls rather than
+	resting on the flats between them) */
+	real particle_radius;
+	/* round: its axis among its own (0..2: a drum's, a tire's), a ball
+	(-1), or not round (-2); its rolling radius and its rolling inertia's
+	share k (I = k m r^2: a ball 0.4, a cylinder 0.5, a tire 0.8) */
+	short round_axis;
+	real rolling_radius;
+	real rolling_k;
 	/* (awake) the particles, their places about the middle in the
 	orientation it woke in, the fitted rotation since */
-	struct ragdoll_particle particles[PROPS_MAXIMUM_PARTICLES];
-	real_vector3d rest[PROPS_MAXIMUM_PARTICLES];
+	struct ragdoll_particle *particles;     /* (awake: its body's, the pool's) */
+	real_vector3d *rest;
+	short body;
 	real quaternion[4];
 	real_vector3d wake_forward, wake_up;
 	/* where the level placed it (lost: put back) */
@@ -306,9 +333,8 @@ struct props_prop
 	set: every machine decides it alike, from the vehicles near) */
 	short passable_ticks;
 	short passable_age;
-	/* (its shape's round axis, NONE: a box - its radius and half length,
-	in the object's units; its collision model's bounds) */
-	short round_axis;
+	/* (Jolt: a round one's radius and half length, in the object's units;
+	its collision model's bounds) */
 	real round_radius, round_half;
 	real low[3], high[3];
 	/* (HALO_PHYSICS_ENGINE=jolt) its body, NONE none; where it was put
@@ -348,8 +374,27 @@ enum
 	_props_network_state_at_rest_bit = 0,
 };
 
+/* Halo 2's physics materials (shared.map's globals, matg at 0x150, 0xB4
+each: name 0, friction 0x1C, restitution 0x20, density 0x24) */
+enum { PROPS_MAXIMUM_MATERIALS = 256 };
+static struct
+{
+	short count;
+	struct { char name[48]; real friction, restitution, density; } entries[PROPS_MAXIMUM_MATERIALS];
+} props_materials;
+
+/* the awake props' bodies: their particles and rest shapes */
+static struct
+{
+	short owner;                /* the prop's slot, NONE: free */
+	struct ragdoll_particle particles[PROPS_MAXIMUM_PARTICLES];
+	real_vector3d rest[PROPS_MAXIMUM_PARTICLES];
+} props_bodies[PROPS_BODIES];
+
 /* (the swinging props, later in the file) */
 static void props_swing_note_damage(long object_index, struct damage_data const *damage);
+static void props_turn(real_vector3d const *v, real_vector3d const *axis, real angle, real_vector3d *result);
+static void props_matrix_point(real_matrix4x3 const *m, real_point3d const *local, real_point3d *world);
 static boolean props_swing_posed(long object_index);
 
 /* (HALO_PHYSICS_ENGINE=jolt: the props' second engine, later in the file;
@@ -436,7 +481,7 @@ static short props_active_cap(
 	char const *setting = getenv("HALO_H2_PHYSICS_ACTIVE");
 
 	if (setting && *setting)
-		return (short)PIN(atoi(setting), 1, PROPS_MAXIMUM);
+		return (short)PIN(atoi(setting), 1, PROPS_BODIES);
 	return props_tier() == _props_tier_full ? PROPS_ACTIVE_FULL : PROPS_ACTIVE_REDUCED;
 }
 
@@ -532,6 +577,13 @@ static void props_object_axes(real_vector3d const *forward, real_vector3d const 
 	axes[0] = *forward;
 	props_cross(up, forward, &axes[1]);
 	axes[2] = *up;
+}
+
+/* an object's scale (0, as some placed objects carry: 1 - the props'
+shapes all fell to a point with 0, and slid about without turning) */
+static real props_object_scale(struct object_datum const *object)
+{
+	return object->object.scale > 0.001f ? object->object.scale : 1.f;
 }
 
 /* a point of the object's own space in the world */
@@ -682,6 +734,15 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 	kind->body_count = (short)body_count;
 	if (body_count > 0)
 	{
+		real com[3];
+
+		kind->inertia[0] = props_read_real(cache, bodies + 0x60);
+		kind->inertia[1] = props_read_real(cache, bodies + 0x74);
+		kind->inertia[2] = props_read_real(cache, bodies + 0x88);
+		props_read_vector(cache, bodies + 0x50, com);
+		kind->center_of_mass.x = com[0];
+		kind->center_of_mass.y = com[1];
+		kind->center_of_mass.z = com[2];
 		kind->motion_type = props_read_short(cache, bodies + 0x1A);
 		kind->linear_damping = PIN(props_read_real(cache, bodies + 0x24), 0.f, 4.f);
 		kind->angular_damping = PIN(props_read_real(cache, bodies + 0x28), 0.f, 4.f);
@@ -785,6 +846,38 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		kind->friction.static_share = 0.65f;
 		kind->friction.kinetic_share = 0.45f;
 	}
+	/* (Halo 2's own: its phmo's first material - the global material named
+	second, else first - and that material's friction and restitution,
+	against Halo 2's terrain's (0.9 and 0.2), as Havok combines them: the
+	square root of the product) */
+	kind->restitution = 0.f;
+	{
+		long material_count = 0;
+		unsigned long materials;
+
+		if (h2_cache_block(cache, physics.address + 0x40, 0xC, &material_count, &materials) && material_count > 0)
+		{
+			char first[48] = "", second[48] = "";
+			short k;
+
+			h2_cache_string(cache, h2_cache_read32(cache, materials), first, sizeof(first));
+			h2_cache_string(cache, h2_cache_read32(cache, materials + 4), second, sizeof(second));
+			snprintf(kind->material, sizeof(kind->material), "%s", second[0] ? second : first);
+			for (k = 0; k < props_materials.count; k++)
+			{
+				if (!strcmp(props_materials.entries[k].name, kind->material))
+				{
+					real friction = sqrtf(MAX(0.f, props_materials.entries[k].friction) * 0.9f);
+
+					kind->material_friction = props_materials.entries[k].friction;
+					kind->restitution = sqrtf(MAX(0.f, props_materials.entries[k].restitution) * 0.2f);
+					kind->friction.static_share = friction;
+					kind->friction.kinetic_share = 0.8f * friction;
+					break;
+				}
+			}
+		}
+	}
 }
 
 void ragdolls_props_map_loaded(
@@ -809,6 +902,96 @@ void ragdolls_props_map_loaded(
 		return;
 	}
 	snprintf(props.map_name, sizeof(props.map_name), "%s", map_name);
+	/* (Halo 2's physics materials, from the shared map's globals) */
+	props_materials.count = 0;
+	{
+		struct h2_cache *shared = h2_cache_open(directory, "shared", why, sizeof(why));
+
+		if (shared)
+		{
+			long globals = NONE, tag_count = h2_cache_tag_count(shared), t;
+			struct h2_cache_tag tag;
+			unsigned long materials;
+			long material_count = 0, k;
+
+			for (t = 0; t < tag_count && globals == NONE; t++)
+			{
+				if (h2_cache_tag_get(shared, t, &tag) && tag.group_tag == 'matg')
+					globals = t;
+			}
+			if (globals != NONE && h2_cache_tag_get(shared, globals, &tag) &&
+				h2_cache_block(shared, tag.address + 0x150, 0xB4, &material_count, &materials))
+			{
+				for (k = 0; k < material_count && props_materials.count < PROPS_MAXIMUM_MATERIALS; k++)
+				{
+					unsigned long entry = materials + 0xB4 * k;
+
+					if (!h2_cache_string(shared, h2_cache_read32(shared, entry),
+						props_materials.entries[props_materials.count].name,
+						sizeof(props_materials.entries[0].name)))
+					{
+						continue;
+					}
+					props_materials.entries[props_materials.count].friction = props_read_real(shared, entry + 0x1C);
+					props_materials.entries[props_materials.count].restitution = props_read_real(shared, entry + 0x20);
+					props_materials.entries[props_materials.count].density = props_read_real(shared, entry + 0x24);
+					props_materials.count++;
+				}
+			}
+			/* (the characters' ragdolls: Halo 2's own joint limits - its
+			physics models' limited hinges (0xE8, 0x84 each: name "hinge:
+			parent:child", range 0x7C..0x80) and ragdoll constraints (0xB8,
+			0x94 each: "ragdoll:parent:child", twist 0x78..0x7C, cone
+			0x80..0x84, plane 0x88..0x8C), degrees - for the ragdolls' cones) */
+			ragdolls_h2_limits_clear();
+			{
+				static char const *const characters[] = { "objects\\characters\\masterchief\\masterchief",
+					"objects\\characters\\elite\\elite" };
+				short c;
+
+				for (c = 0; c < (short)NUMBEROF(characters); c++)
+				{
+					long physics = h2_cache_tag_find(shared, 'phmo', characters[c]);
+					struct h2_cache_tag phmo;
+					short which;
+
+					if (physics == NONE || !h2_cache_tag_get(shared, physics, &phmo))
+						continue;
+					for (which = 0; which < 2; which++)
+					{
+						unsigned long size = which ? 0x94 : 0x84, field = which ? 0xB8 : 0xE8;
+						real low_at = which ? 0x80 : 0x7C;
+						long count = 0, k;
+						unsigned long entries;
+
+						if (!h2_cache_block(shared, phmo.address + field, size, &count, &entries))
+							continue;
+						for (k = 0; k < count; k++)
+						{
+							char name[64] = "";
+							char const *child;
+							real low = props_read_real(shared, entries + size * k + (unsigned long)low_at);
+							real high = props_read_real(shared, entries + size * k + (unsigned long)low_at + 4);
+
+							if (!h2_cache_string(shared, h2_cache_read32(shared, entries + size * k), name, sizeof(name)) ||
+								!(child = strrchr(name, ':')))
+							{
+								continue;
+							}
+							ragdolls_h2_limit_set(child + 1, MAX(fabsf(low), fabsf(high)));
+							if (props_log_level() >= 2)
+							{
+								platform_log("h2 physics: %s: %s %.1f..%.1f degrees", characters[c], name, (double)low,
+									(double)high);
+							}
+						}
+					}
+				}
+			}
+			h2_cache_close(shared);
+		}
+		platform_log("h2 physics: %d physics materials from shared.map's globals", (int)props_materials.count);
+	}
 	if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
 		h2_cache_block(cache, scenario.address + H2_SCENARIO_CRATE_PALETTE, 0x28, &palette_count, &palette))
 	{
@@ -831,10 +1014,12 @@ void ragdolls_props_map_loaded(
 			{
 				short j;
 
-				platform_log("h2 physics: %s: mass %.1f, %d bodies, motion %d, damping %.2f/%.2f, %s, %d joints",
+				platform_log("h2 physics: %s: mass %.1f, %d bodies, motion %d, damping %.2f/%.2f, %s, %d joints, material %s "
+					"(friction %.2f, restitution with the ground %.2f)",
 					kind->name, (double)kind->mass, (int)kind->body_count, (int)kind->motion_type,
 					(double)kind->linear_damping, (double)kind->angular_damping, kind->dynamic ? "loose" : "hinged",
-					(int)kind->joint_count);
+					(int)kind->joint_count, kind->material[0] ? kind->material : "none", (double)kind->material_friction,
+					(double)kind->restitution);
 				for (j = 0; j < kind->joint_count; j++)
 				{
 					struct props_joint const *joint = &kind->joints[j];
@@ -961,7 +1146,6 @@ static boolean props_shape(
 	prop->local_middle.y = 0.5f * (low[1] + high[1]);
 	prop->local_middle.z = 0.5f * (low[2] + high[2]);
 	prop->particle_count = 0;
-	prop->round_axis = NONE;
 	for (axis = 0; axis < 3; axis++)
 	{
 		prop->low[axis] = low[axis];
@@ -970,20 +1154,65 @@ static boolean props_shape(
 	/* (the roundest axis, if any) */
 	{
 		short round = NONE;
+		struct props_kind const *kind = &props.kinds[prop->kind];
 
+		prop->particle_radius = PROPS_PARTICLE_RADIUS;
+		prop->round_axis = -2;
+		prop->rolling_radius = 0.f;
+		prop->rolling_k = strstr(kind->name, "tire") ? 0.8f : 0.5f;
 		for (axis = 0; axis < 3; axis++)
 		{
 			if (round_reach[axis] > 0.f && (round == NONE || round_reach[axis] < round_reach[round]))
 				round = axis;
 		}
-		if (round != NONE)
+		/* (a ball - Halo 2's sphere motion: a coconut -: particles over its
+		surface) */
+		if (kind->motion_type == 0 || kind->motion_type == 1)
+		{
+			real reach = 0.f;
+			short k;
+
+			for (axis = 0; axis < 3; axis++)
+				reach = MAX(reach, 0.5f * (high[axis] - low[axis]));
+			/* (thin particles on its surface, spread evenly - a Fibonacci
+			sphere -, as many as the rings' budget) */
+			{
+				short count = props_tier() == _props_tier_full ? 32 : 20;
+
+				prop->round_axis = -1;
+				prop->rolling_radius = reach;
+				prop->rolling_k = 0.4f;
+				reach = MAX(0.01f, reach - PROPS_PARTICLE_RADIUS);
+				for (k = 0; k < count; k++)
+				{
+					real z = 1.f - 2.f * (k + 0.5f) / count;
+					real ring_radius = sqrtf(MAX(0.f, 1.f - z * z));
+					real angle = 2.3999632f * k;
+
+					prop->local[prop->particle_count].x = prop->local_middle.x + reach * ring_radius * cosf(angle);
+					prop->local[prop->particle_count].y = prop->local_middle.y + reach * ring_radius * sinf(angle);
+					prop->local[prop->particle_count].z = prop->local_middle.z + reach * z;
+					prop->particle_count++;
+				}
+			}
+		}
+		else if (round != NONE)
 		{
 			short ring_count = props_tier() == _props_tier_full ? PROPS_RING_FULL : PROPS_RING_REDUCED;
 			short u = (short)((round + 1) % 3), v = (short)((round + 2) % 3);
-			real reach = MAX(0.01f, round_reach[round] - PROPS_PARTICLE_RADIUS);
-			real half = MAX(0.f, 0.5f * (high[round] - low[round]) - PROPS_PARTICLE_RADIUS);
+			real outer = round_reach[round];
+			real half_length = 0.5f * (high[round] - low[round]);
+			/* (fat: nearly half its radius, no more than half its length - a
+			tire is narrow) */
+			/* (thin, on the rim: friction acts at a particle's centre, so one
+			inside the rim would slide as the prop rolls and brake it) */
+			real r = PROPS_PARTICLE_RADIUS;
+			real reach = MAX(0.01f, outer - r);
+			real half = MAX(0.f, half_length - r);
 
+			prop->particle_radius = r;
 			prop->round_axis = round;
+			prop->rolling_radius = outer;
 			prop->round_radius = round_reach[round];
 			prop->round_half = 0.5f * (high[round] - low[round]);
 			for (ring = 0; ring < 2; ring++)
@@ -1029,7 +1258,19 @@ static boolean props_shape(
 	prop->radius = 0.f;
 	for (ring = 0; ring < prop->particle_count; ring++)
 		prop->radius = MAX(prop->radius, props_distance(&prop->local[ring], &prop->local_middle));
-	prop->radius += PROPS_PARTICLE_RADIUS;
+	prop->radius += prop->particle_radius;
+	/* (its rolling inertia's share from Halo 2's own: I about its round
+	axis over m r^2 - a ball's about any) */
+	{
+		struct props_kind const *kind = &props.kinds[prop->kind];
+		short about = prop->round_axis >= 0 ? prop->round_axis : 0;
+
+		if (prop->round_axis >= -1 && kind->inertia[about] > 0.f && kind->mass > 0.f && prop->rolling_radius > 0.01f)
+		{
+			prop->rolling_k = PIN(kind->inertia[about] / (kind->mass * prop->rolling_radius * prop->rolling_radius),
+				0.2f, 1.2f);
+		}
+	}
 	return prop->particle_count >= 4;
 }
 
@@ -1041,6 +1282,12 @@ static void props_release_all(
 #endif
 	memset(props.slot_by_object, 0, sizeof(props.slot_by_object));
 	memset(props.props, 0, sizeof(props.props));
+	{
+		short body;
+
+		for (body = 0; body < PROPS_BODIES; body++)
+			props_bodies[body].owner = NONE;
+	}
 	props.count = 0;
 	props.found = FALSE;
 	props.unsettled = 0;
@@ -1092,6 +1339,7 @@ static void props_find(
 		prop->definition_index = object->definition_index;
 		prop->kind = kind;
 		prop->state = _prop_asleep;
+		prop->body = NONE;
 		prop->rest_ticks = NONE;
 		prop->client_moved_time = NONE;
 		prop->placed = object->object.position;
@@ -1148,6 +1396,12 @@ static void props_sleep(
 	if (props_jolt_on())
 		props_jolt_sleep(prop);
 #endif
+	/* (its body back to the pool) */
+	if (prop->body >= 0 && prop->body < PROPS_BODIES)
+		props_bodies[prop->body].owner = NONE;
+	prop->body = NONE;
+	prop->particles = NULL;
+	prop->rest = NULL;
 	if (props_log_level())
 	{
 		struct object_datum const *object = object_try_and_get(prop->object_index);
@@ -1180,7 +1434,7 @@ static boolean props_lift_out(
 		{
 			real_point3d p;
 
-			props_local_to_world(&origin, axes, object->object.scale, &prop->local[index], &p);
+			props_local_to_world(&origin, axes, props_object_scale(object), &prop->local[index], &p);
 			solid = collision_test_point(FLAG(_collision_test_structure_bit), &p, NONE);
 		}
 		if (!solid)
@@ -1228,20 +1482,68 @@ static boolean props_wake(
 	}
 	if (awake >= props_active_cap() && oldest != NONE)
 		props_sleep(&props.props[oldest], "made room");
+	/* (a body from the pool) */
+	{
+		short body;
+
+		for (body = 0; body < PROPS_BODIES && props_bodies[body].owner != NONE; body++)
+			;
+		if (body == PROPS_BODIES)
+			return FALSE;
+		prop->body = body;
+		props_bodies[body].owner = (short)(prop - props.props);
+		prop->particles = props_bodies[body].particles;
+		prop->rest = props_bodies[body].rest;
+	}
 	props_object_axes(&object->object.forward, &object->object.up, axes);
-	if (!props_lift_out(prop, object, why))
-		return FALSE;
-	props_local_to_world(&object->object.position, axes, object->object.scale, &prop->local_middle, &middle);
+	/* (placed partly in solid structure - two of Zanzibar's fusion coils
+	sink into the floor -: lifted out a little at a time, else left as it
+	is: a particle that starts in solid structure meets nothing and falls
+	through the world) */
+	{
+		real_point3d origin = object->object.position;
+		short lift;
+
+		for (lift = 0; lift <= 10; lift++)
+		{
+			boolean solid = FALSE;
+
+			for (index = 0; index < prop->particle_count && !solid; index++)
+			{
+				real_point3d p;
+
+				props_local_to_world(&origin, axes, props_object_scale(object), &prop->local[index], &p);
+				solid = collision_test_point(FLAG(_collision_test_structure_bit), &p, NONE);
+			}
+			if (!solid)
+				break;
+			origin.z += 0.05f;
+		}
+		if (lift > 10)
+		{
+			if (props_log_level())
+				platform_log("h2 physics: %s %08lx not woken (%s): it stands in solid structure", props.kinds[prop->kind].name,
+					(unsigned long)prop->object_index, why);
+			props_bodies[prop->body].owner = NONE;
+			prop->body = NONE;
+			prop->particles = NULL;
+			prop->rest = NULL;
+			return FALSE;
+		}
+		if (lift > 0)
+			object_set_position(prop->object_index, &origin, NULL, NULL);
+	}
+	props_local_to_world(&object->object.position, axes, props_object_scale(object), &prop->local_middle, &middle);
 	for (index = 0; index < prop->particle_count; index++)
 	{
 		struct ragdoll_particle *particle = &prop->particles[index];
 
 		memset(particle, 0, sizeof(*particle));
-		props_local_to_world(&object->object.position, axes, object->object.scale, &prop->local[index], &particle->position);
+		props_local_to_world(&object->object.position, axes, props_object_scale(object), &prop->local[index], &particle->position);
 		particle->previous = particle->position;
 		particle->start = particle->position;
 		particle->inverse_mass = 1.f;
-		particle->radius = PROPS_PARTICLE_RADIUS;
+		particle->radius = prop->particle_radius;
 		particle->node_index = 0;
 		particle->parent = particle->child = particle->cluster = NONE;
 		particle->collides = TRUE;
@@ -1249,6 +1551,14 @@ static boolean props_wake(
 	}
 	prop->quaternion[0] = 1.f;
 	prop->quaternion[1] = prop->quaternion[2] = prop->quaternion[3] = 0.f;
+	if (props_log_level() >= 4)
+	{
+		platform_log("h2 physics: %08lx woken in body %d: middle %.3f %.3f %.3f particle 0 %.3f %.3f %.3f local 0 %.3f %.3f %.3f rest 0 %.3f %.3f %.3f",
+			(unsigned long)prop->object_index, (int)prop->body, (double)middle.x, (double)middle.y, (double)middle.z,
+			(double)prop->particles[0].position.x, (double)prop->particles[0].position.y, (double)prop->particles[0].position.z,
+			(double)prop->local[0].x, (double)prop->local[0].y, (double)prop->local[0].z, (double)prop->rest[0].i,
+			(double)prop->rest[0].j, (double)prop->rest[0].k);
+	}
 	prop->wake_forward = object->object.forward;
 	prop->wake_up = object->object.up;
 	prop->state = _prop_awake;
@@ -1405,6 +1715,32 @@ static void props_push(
 				omega.n[a] = prop->particle_count *
 					(inverse[a][0] * torque.i + inverse[a][1] * torque.j + inverse[a][2] * torque.k);
 			}
+			/* (Halo 2's inertia, where its body has one: the turn about each
+			of its own axes the impulse's moment over that axis' inertia - the
+			mass's share: dv is the impulse over the mass) */
+			{
+				struct props_kind const *kind = &props.kinds[prop->kind];
+
+				if (kind->inertia[0] > 0.f && kind->inertia[1] > 0.f && kind->inertia[2] > 0.f && kind->mass > 0.f)
+				{
+					struct ragdoll_rotation rotation;
+					real_vector3d axes[3], axis;
+
+					props_object_axes(&prop->wake_forward, &prop->wake_up, axes);
+					ragdolls_solver_rotation_from_quaternion(prop->quaternion, &rotation);
+					omega = *global_zero_vector3d;
+					for (a = 0; a < 3; a++)
+					{
+						real about;
+
+						ragdolls_solver_rotate(&rotation, &axes[a], &axis);
+						about = kind->mass * props_dot(&torque, &axis) / kind->inertia[a];
+						omega.i += axis.i * about;
+						omega.j += axis.j * about;
+						omega.k += axis.k * about;
+					}
+				}
+			}
 			/* (a turn no faster than the most) */
 			{
 				real turn = props_length(&omega);
@@ -1496,9 +1832,23 @@ void ragdolls_props_note_damage(
 		props_normalize(&direction);
 		speed = MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND * PROPS_EXPLOSION_SHARE *
 			PIN(damage->scale, 0.f, 1.f) * mass_scale;
-		/* (at the face toward the blast: it turns as it goes) */
+		/* (at its point nearest the blast: a blast low at its side has a
+		moment about its middle, and tips it over as it throws it) */
 		at = middle;
-		props_move(&at, &direction, -0.5f * prop->radius);
+		{
+			real nearest = 1e9f;
+
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				real distance = props_distance(&prop->particles[index].position, &damage->epicenter);
+
+				if (distance < nearest)
+				{
+					nearest = distance;
+					at = prop->particles[index].position;
+				}
+			}
+		}
 	}
 	else
 	{
@@ -1573,10 +1923,119 @@ static void props_set_passable(
 	SET_FLAG(object->object.flags, _object_no_collisions_bit, passable);
 }
 
-/* each machine, each tick: the light props a moving vehicle is about to
-strike let through (its body - a share of its sphere - swept the next few
-ticks meets the prop's sphere), the rest solid again once no vehicle is
-near; the machine that runs the game knocks them ahead (props_unit_contacts) */
+/* a vehicle's box in its own frame: its collision model's vertices, each
+node's put where the vehicle's nodes are (a definition's, kept) - what a
+prop meets, not its sphere (a Warthog's sphere reaches a metre past its
+bumpers: props were knocked before it touched them) */
+static boolean props_vehicle_box(
+	long vehicle_index,
+	struct object_datum const *vehicle,
+	real low[3],
+	real high[3])
+{
+	static struct { long definition_index; real low[3], high[3]; boolean valid; } boxes[8];
+	static short next_box;
+	struct object_definition const *definition = object_definition_get(vehicle->definition_index);
+	struct collision_model const *model;
+	real_matrix4x3 const *nodes;
+	real_vector3d axes[3];
+	short node_count, n, b, k;
+
+	for (k = 0; k < 8; k++)
+	{
+		if (boxes[k].definition_index == vehicle->definition_index && boxes[k].valid)
+		{
+			memcpy(low, boxes[k].low, sizeof(boxes[k].low));
+			memcpy(high, boxes[k].high, sizeof(boxes[k].high));
+			return TRUE;
+		}
+	}
+	if (definition->object.collision_model.index == NONE)
+		return FALSE;
+	model = collision_model_definition_get(definition->object.collision_model.index);
+	node_count = (short)(vehicle->object.node_matrices.size / (short)sizeof(real_matrix4x3));
+	nodes = (real_matrix4x3 const *)object_header_block_get(vehicle_index, &vehicle->object.node_matrices);
+	props_object_axes(&vehicle->object.forward, &vehicle->object.up, axes);
+	low[0] = low[1] = low[2] = 1e9f;
+	high[0] = high[1] = high[2] = -1e9f;
+	for (n = 0; n < model->nodes.count && n < node_count; n++)
+	{
+		struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct collision_node);
+
+		for (b = 0; b < node->bsps.count; b++)
+		{
+			struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, b, struct collision_bsp);
+			long v;
+
+			for (v = 0; v < bsp->vertices.count; v++)
+			{
+				real_point3d world;
+				real_vector3d offset;
+
+				props_matrix_point(&nodes[n], (real_point3d const *)TAG_BLOCK_GET_ELEMENT(&bsp->vertices, v,
+					struct collision_vertex), &world);
+				props_between(&vehicle->object.position, &world, &offset);
+				for (k = 0; k < 3; k++)
+				{
+					real along = props_dot(&offset, &axes[k]);
+
+					low[k] = MIN(low[k], along);
+					high[k] = MAX(high[k], along);
+				}
+			}
+		}
+	}
+	if (!(high[0] > low[0]))
+		return FALSE;
+	boxes[next_box].definition_index = vehicle->definition_index;
+	memcpy(boxes[next_box].low, low, sizeof(boxes[next_box].low));
+	memcpy(boxes[next_box].high, high, sizeof(boxes[next_box].high));
+	boxes[next_box].valid = TRUE;
+	next_box = (short)((next_box + 1) % 8);
+	return TRUE;
+}
+
+/* how far a point is from the vehicle's box (0 inside), and the box's
+nearest point to it, in the world */
+static real props_vehicle_box_distance(
+	struct object_datum const *vehicle,
+	real const low[3],
+	real const high[3],
+	real_point3d const *point,
+	real_vector3d const *shift,
+	real_point3d *nearest)
+{
+	real_vector3d axes[3], offset;
+	real local[3], clamped[3], distance2 = 0.f;
+	short k;
+
+	props_object_axes(&vehicle->object.forward, &vehicle->object.up, axes);
+	props_between(&vehicle->object.position, point, &offset);
+	if (shift)
+	{
+		offset.i -= shift->i;
+		offset.j -= shift->j;
+		offset.k -= shift->k;
+	}
+	for (k = 0; k < 3; k++)
+	{
+		local[k] = props_dot(&offset, &axes[k]);
+		clamped[k] = PIN(local[k], low[k], high[k]);
+		distance2 += (local[k] - clamped[k]) * (local[k] - clamped[k]);
+	}
+	*nearest = vehicle->object.position;
+	for (k = 0; k < 3; k++)
+		props_move(nearest, &axes[k], clamped[k]);
+	if (shift)
+		props_move(nearest, shift, 1.f);
+	return sqrtf(distance2);
+}
+
+/* each machine, each tick: a moving vehicle meeting a prop - its box (not
+its sphere) within the prop's reach now or a tick on -: a light one let
+through (it would stop the vehicle dead, as a wall) and knocked ahead, a
+heavy one pushed; the machine that runs the game moves them
+(props_unit_contacts handles the bipeds) */
 static void props_vehicle_passage(
 	boolean authority)
 {
@@ -1600,73 +2059,80 @@ static void props_vehicle_passage(
 	{
 		real_vector3d velocity = object->object.translational_velocity;
 		real speed = props_length(&velocity);
-		real body = PROPS_VEHICLE_BODY_SHARE * object->object.bounding_sphere_radius;
+		real low[3], high[3];
 
-		if (object->object.parent_object_index != NONE || speed < 0.02f)
+		if (object->object.parent_object_index != NONE || speed < 0.01f ||
+			!props_vehicle_box(iterator.index, object, low, high))
+		{
 			continue;
+		}
 		for (index = 0; index < props.count; index++)
 		{
 			struct props_prop *prop = &props.props[index];
 			struct object_datum *prop_object;
 			struct props_kind const *kind = &props.kinds[prop->kind];
-			real_vector3d to, away;
-			real_point3d nearest;
-			real t, distance, reach;
+			real_point3d middle, nearest, nearest_next;
+			real_vector3d to, away, axes[3];
+			real now, next, reach;
+			boolean light;
 
-			if (prop->state == _prop_free || kind->mass >= PROPS_VEHICLE_PASS_MASS ||
-				!(prop_object = object_try_and_get(prop->object_index)))
-			{
+			if (prop->state == _prop_free || !(prop_object = object_try_and_get(prop->object_index)))
 				continue;
-			}
+			/* (far: nothing) */
 			props_between(&object->object.bounding_sphere_center, &prop_object->object.bounding_sphere_center, &to);
-			reach = body + prop_object->object.bounding_sphere_radius;
-			if (props_length(&to) > reach + speed * PROPS_VEHICLE_LOOK_TICKS)
+			if (props_length(&to) > object->object.bounding_sphere_radius + prop->radius + 2.f * speed)
 				continue;
-			t = PIN(props_dot(&to, &velocity) / (speed * speed), 0.f, PROPS_VEHICLE_LOOK_TICKS);
-			nearest = object->object.bounding_sphere_center;
-			props_move(&nearest, &velocity, t);
-			distance = props_distance(&nearest, &prop_object->object.bounding_sphere_center);
-			if (distance > reach)
+			props_object_axes(&prop_object->object.forward, &prop_object->object.up, axes);
+			props_local_to_world(&prop_object->object.position, axes, props_object_scale(prop_object), &prop->local_middle,
+				&middle);
+			reach = prop->radius + 0.03f;
+			now = props_vehicle_box_distance(object, low, high, &middle, NULL, &nearest);
+			next = props_vehicle_box_distance(object, low, high, &middle, &velocity, &nearest_next);
+			if (now > reach && next > reach)
 				continue;
-			/* (struck, or about to be: through, and knocked ahead) */
-			if (prop->passable_ticks <= 0 && props_log_level())
+			light = kind->mass < PROPS_VEHICLE_PASS_MASS;
+			if (light)
 			{
-				platform_log("h2 physics: %s %08lx let through by vehicle %08lx (%.1f m/s)", kind->name,
-					(unsigned long)prop->object_index, (unsigned long)iterator.index,
-					(double)(speed * 3.048f * TICKS_PER_SECOND));
+				if (prop->passable_ticks <= 0 && props_log_level())
+				{
+					platform_log("h2 physics: %s %08lx let through by vehicle %08lx (%.1f m/s, %.2f from its box)", kind->name,
+						(unsigned long)prop->object_index, (unsigned long)iterator.index,
+						(double)(speed * 3.048f * TICKS_PER_SECOND), (double)MIN(now, next));
+				}
+				props_set_passable(prop, prop_object, TRUE);
 			}
-			props_set_passable(prop, prop_object, TRUE);
-			/* (Jolt: the vehicle's own body meets it, no push from afar) */
 			if (authority && !props_jolt_on() && (prop->state == _prop_awake || props_wake(prop, "a vehicle")))
 			{
-				/* (no more than the vehicle's own speed, and the most a blow
-				gives: a tire knocked some metres, not over the roofs) */
 				real share = MIN(1.f, props_push_share(PROPS_VEHICLE_MASS, kind->mass));
 				real wanted = MIN(speed * share, 0.8f * PROPS_MAXIMUM_SPEED);
 				real_vector3d prop_velocity, direction, dv;
-				real_point3d middle;
 				real along;
 
-				/* (along the vehicle's way, and out to the side it is on) */
-				away = to;
-				away.k = 0.f;
-				props_normalize(&away);
+				/* (along the vehicle's way and out from its box where it meets
+				the prop) */
+				props_between(now <= next ? &nearest : &nearest_next, &middle, &away);
+				if (props_normalize(&away) < 1e-4f)
+				{
+					away = velocity;
+					props_normalize(&away);
+				}
 				direction = velocity;
 				props_normalize(&direction);
-				direction.i += 0.5f * away.i;
-				direction.j += 0.5f * away.j;
+				direction.i += away.i;
+				direction.j += away.j;
+				direction.k += MAX(0.f, away.k);
 				props_normalize(&direction);
 				props_middle(prop, &middle, &prop_velocity);
 				along = props_dot(&prop_velocity, &direction);
 				if (along < wanted)
 				{
+					real_point3d at = now <= next ? nearest : nearest_next;
+
 					dv.i = direction.i * (wanted - along);
 					dv.j = direction.j * (wanted - along);
-					dv.k = direction.k * (wanted - along) + 0.2f * (wanted - along);
-					/* (struck low on the vehicle's side: it tumbles) */
-					middle.z -= 0.3f * prop->radius;
-					props_move(&middle, &away, -0.5f * prop->radius);
-					props_push(prop, &middle, &dv);
+					dv.k = direction.k * (wanted - along) + (light ? 0.15f * (wanted - along) : 0.f);
+					/* (struck where the box meets it: it turns as well as goes) */
+					props_push(prop, &at, &dv);
 				}
 			}
 		}
@@ -1726,8 +2192,7 @@ static void props_unit_contacts(
 			real_vector3d to;
 			short ray;
 
-			if (prop->state == _prop_free || prop->passable_ticks > 0 ||
-				(vehicle && props.kinds[prop->kind].mass < PROPS_VEHICLE_PASS_MASS) ||
+			if (prop->state == _prop_free || prop->passable_ticks > 0 || vehicle ||
 				!(prop_object = object_try_and_get(prop->object_index)))
 			{
 				continue;
@@ -1843,11 +2308,11 @@ static void props_place_object(
 	}
 	props_object_axes(&forward, &up, axes);
 	/* (the object's origin: the middle less the shape's middle turned) */
-	local_middle.i = object->object.scale * (axes[0].i * prop->local_middle.x + axes[1].i * prop->local_middle.y +
+	local_middle.i = props_object_scale(object) * (axes[0].i * prop->local_middle.x + axes[1].i * prop->local_middle.y +
 		axes[2].i * prop->local_middle.z);
-	local_middle.j = object->object.scale * (axes[0].j * prop->local_middle.x + axes[1].j * prop->local_middle.y +
+	local_middle.j = props_object_scale(object) * (axes[0].j * prop->local_middle.x + axes[1].j * prop->local_middle.y +
 		axes[2].j * prop->local_middle.z);
-	local_middle.k = object->object.scale * (axes[0].k * prop->local_middle.x + axes[1].k * prop->local_middle.y +
+	local_middle.k = props_object_scale(object) * (axes[0].k * prop->local_middle.x + axes[1].k * prop->local_middle.y +
 		axes[2].k * prop->local_middle.z);
 	position = middle;
 	props_move(&position, &local_middle, -1.f);
@@ -1863,8 +2328,61 @@ static void props_step(
 	real step_gravity = global_gravity / (PROPS_SUBSTEPS * PROPS_SUBSTEPS);
 	real damping = PROPS_AIR_DAMPING * (1.f - MIN(0.5f, kind->linear_damping / (TICKS_PER_SECOND * PROPS_SUBSTEPS)));
 	real most = 0.f;
+	real upper;
 	short substep, iteration, index;
+	/* (a round prop on its curved side: it rolls - the ground under it
+	slippery to its particles, its turn made from how far it goes) */
+	boolean rolling = FALSE;
+	real_vector3d ground_normal = { 0.f, 0.f, 0.f }, roll_axis = { 0.f, 0.f, 1.f };
+	real_point3d middle_start;
+	struct ragdolls_solver_friction const *friction = &kind->friction;
+	static struct ragdolls_solver_friction const slippery = { 0.03f, 0.02f };
 
+	props_middle(prop, &middle_start, NULL);
+	/* (on the ground on its curved side: one vector down from its middle
+	finds the ground and its slope) */
+	if (prop->round_axis >= -1)
+	{
+		struct collision_result collision;
+		real_vector3d down = { 0.f, 0.f, 0.f };
+
+		down.k = -(prop->rolling_radius + 0.15f);
+		props_stats.rays++;
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+				FLAG(_collision_test_ignore_invisible_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+				FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit),
+				&middle_start, &down, prop->object_index, &collision) &&
+			collision.plane.n.k > 0.5f)
+		{
+			ground_normal = collision.plane.n;
+			if (prop->round_axis == -1)
+				rolling = TRUE;
+			else
+			{
+				struct ragdoll_rotation rotation;
+				real_vector3d axes[3];
+
+				props_object_axes(&prop->wake_forward, &prop->wake_up, axes);
+				ragdolls_solver_rotation_from_quaternion(prop->quaternion, &rotation);
+				ragdolls_solver_rotate(&rotation, &axes[prop->round_axis], &roll_axis);
+				props_normalize(&roll_axis);
+				rolling = fabsf(props_dot(&roll_axis, &ground_normal)) < 0.35f;
+			}
+		}
+		if (rolling)
+		{
+			short plane;
+
+			friction = &slippery;
+			/* (its particles let go of the planes they held: the ground is
+			met below as one round contact) */
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				for (plane = 0; plane < RAGDOLLS_SOLVER_PLANES; plane++)
+					prop->particles[index].planes[plane].ticks = 0;
+			}
+		}
+	}
 	for (index = 0; index < prop->particle_count; index++)
 		prop->particles[index].start = prop->particles[index].position;
 	for (substep = 0; substep < PROPS_SUBSTEPS; substep++)
@@ -1887,7 +2405,13 @@ static void props_step(
 				ragdolls_solver_solve_planes(&prop->particles[index]);
 		}
 		for (index = 0; index < prop->particle_count; index++)
-			ragdolls_solver_keep_planes(&prop->particles[index], &kind->friction);
+			ragdolls_solver_keep_planes(&prop->particles[index], friction);
+	}
+	{
+		real_point3d middle;
+
+		props_middle(prop, &middle, NULL);
+		upper = middle.z + 0.3f * prop->radius;
 	}
 	/* (the world met: the structure and the objects - another prop struck
 	is knocked as it was struck) */
@@ -1898,13 +2422,63 @@ static void props_step(
 		long met = NONE;
 
 		props_between(&particle->start, &particle->position, &velocity);
+		/* (a round prop's many particles: those well above its middle, moving
+		slowly, not tested - what it rests and rolls on is below) */
+		if (prop->particle_count > 16 && particle->position.z > upper && props_length(&velocity) < 0.05f)
+			continue;
+		/* (rolling: the lower particles' ground is the round contact's) */
+		if (rolling)
+		{
+			real_point3d middle_now;
+			real_vector3d offset;
+
+			props_middle(prop, &middle_now, NULL);
+			props_between(&middle_now, &particle->position, &offset);
+			if (props_dot(&offset, &ground_normal) < -0.3f * prop->rolling_radius)
+				continue;
+		}
 		props_stats.rays++;
+		{
+			real_vector3d incoming;
+
+			props_between(&particle->previous, &particle->position, &incoming);
+			particle->animated.x = incoming.i;
+			particle->animated.y = incoming.j;
+			particle->animated.z = incoming.k;
+		}
 		if (ragdolls_solver_collide_particle(particle, prop->passable_ticks > 0 ?
 				PROPS_COLLISION_FLAGS & ~FLAG(_collision_test_objects_vehicles_bit) : PROPS_COLLISION_FLAGS,
-				prop->object_index, &kind->friction, &met) &&
-			met != NONE)
+				prop->object_index, friction, &met) &&
+			(kind->restitution > 0.f || met != NONE))
 		{
 			struct props_prop *other = props_of_object(met);
+			short plane;
+
+			/* (a hard strike bounces back by Halo 2's restitution - the
+			material's with the ground's: the newest plane met, the motion
+			into it before) */
+			for (plane = 0; plane < RAGDOLLS_SOLVER_PLANES && kind->restitution > 0.f; plane++)
+			{
+				struct ragdoll_plane const *met_plane = &particle->planes[plane];
+				real_vector3d incoming, now;
+				real into, now_normal;
+
+				if (met_plane->ticks != RAGDOLLS_SOLVER_PLANE_TICKS)
+					continue;
+				incoming.i = particle->animated.x;
+				incoming.j = particle->animated.y;
+				incoming.k = particle->animated.z;
+				into = props_dot(&incoming, &met_plane->normal);
+				if (into > -PROPS_SPEED(3.6f))
+					break;
+				props_between(&particle->previous, &particle->position, &now);
+				now_normal = props_dot(&now, &met_plane->normal);
+				/* (its motion along the plane kept, back off it -e of what came in) */
+				props_move(&particle->previous, &met_plane->normal, now_normal + kind->restitution * into);
+				break;
+			}
+			if (met == NONE)
+				continue;
 
 			if (other && other != prop && props_length(&velocity) > PROPS_SPEED(0.5f))
 			{
@@ -1921,7 +2495,120 @@ static void props_step(
 			}
 		}
 	}
+	if (rolling)
+	{
+		real_point3d middle_now;
+		real_vector3d travel, turn, gravity_along;
+		real along_normal, angle, share;
+
+		props_middle(prop, &middle_now, NULL);
+		/* (the round contact: held its radius off the ground, along the
+		slope's normal, no motion into it) */
+		{
+			struct collision_result collision;
+			real_vector3d probe;
+			real reach = prop->rolling_radius + 0.15f;
+
+			probe.i = -ground_normal.i * reach;
+			probe.j = -ground_normal.j * reach;
+			probe.k = -ground_normal.k * reach;
+			props_stats.rays++;
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_ignore_invisible_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+					FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit),
+					&middle_now, &probe, prop->object_index, &collision))
+			{
+				real gap = collision.t * reach - prop->rolling_radius;
+
+				if (gap < 0.f)
+				{
+					for (index = 0; index < prop->particle_count; index++)
+					{
+						props_move(&prop->particles[index].position, &ground_normal, -gap);
+						props_move(&prop->particles[index].previous, &ground_normal, -gap);
+					}
+					props_move(&middle_now, &ground_normal, -gap);
+				}
+				for (index = 0; index < prop->particle_count; index++)
+				{
+					struct ragdoll_particle *particle = &prop->particles[index];
+					real_vector3d velocity;
+					real into;
+
+					props_between(&particle->previous, &particle->position, &velocity);
+					into = props_dot(&velocity, &ground_normal);
+					if (into < 0.f)
+						props_move(&particle->previous, &ground_normal, into);
+				}
+			}
+		}
+		props_between(&middle_start, &middle_now, &travel);
+		along_normal = props_dot(&travel, &ground_normal);
+		travel.i -= ground_normal.i * along_normal;
+		travel.j -= ground_normal.j * along_normal;
+		travel.k -= ground_normal.k * along_normal;
+		/* (rolling without slipping: turned by the way it went over its
+		radius, about n x travel - a drum's about its own axis only) */
+		props_cross(&ground_normal, &travel, &turn);
+		if (prop->round_axis >= 0)
+		{
+			real about = props_dot(&turn, &roll_axis);
+
+			turn.i = roll_axis.i * about;
+			turn.j = roll_axis.j * about;
+			turn.k = roll_axis.k * about;
+		}
+		angle = props_normalize(&turn) / MAX(0.02f, prop->rolling_radius);
+		if (props_log_level() >= 4)
+		{
+			platform_log("h2 physics: %08lx rolling: normal %.2f %.2f %.2f axis %.2f %.2f %.2f travel %.4f %.4f %.4f angle %.4f q %.3f %.3f %.3f %.3f",
+				(unsigned long)prop->object_index, (double)ground_normal.i, (double)ground_normal.j, (double)ground_normal.k,
+				(double)roll_axis.i, (double)roll_axis.j, (double)roll_axis.k, (double)travel.i, (double)travel.j,
+				(double)travel.k, (double)angle, (double)prop->quaternion[0], (double)prop->quaternion[1],
+				(double)prop->quaternion[2], (double)prop->quaternion[3]);
+		}
+		if (angle > 1e-6f)
+		{
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				struct ragdoll_particle *particle = &prop->particles[index];
+				real_vector3d offset;
+
+				props_between(&middle_now, &particle->position, &offset);
+				props_turn(&offset, &turn, angle, &offset);
+				particle->position = middle_now;
+				props_move(&particle->position, &offset, 1.f);
+				props_between(&middle_now, &particle->previous, &offset);
+				props_turn(&offset, &turn, angle, &offset);
+				particle->previous = middle_now;
+				props_move(&particle->previous, &offset, 1.f);
+			}
+		}
+		/* (gravity along the ground goes to turning it too: its speed gains
+		1/(1+k) of a slide's; and a little rolling resistance) */
+		gravity_along.i = ground_normal.i * ground_normal.k * global_gravity;
+		gravity_along.j = ground_normal.j * ground_normal.k * global_gravity;
+		gravity_along.k = (ground_normal.k * ground_normal.k - 1.f) * global_gravity;
+		share = prop->rolling_k / (1.f + prop->rolling_k);
+		for (index = 0; index < prop->particle_count; index++)
+		{
+			struct ragdoll_particle *particle = &prop->particles[index];
+			real_vector3d velocity;
+
+			props_between(&particle->previous, &particle->position, &velocity);
+			props_move(&particle->previous, &gravity_along, share);
+			props_move(&particle->previous, &velocity, prop->round_axis == -1 ? 0.004f : 0.008f);
+		}
+	}
 	props_solve_shape(prop);
+	if (rolling && props_log_level() >= 4)
+	{
+		platform_log("h2 physics: %08lx after the fit q %.4f %.4f %.4f %.4f p0 %.3f %.3f %.3f rest0 %.3f %.3f %.3f",
+			(unsigned long)prop->object_index, (double)prop->quaternion[0], (double)prop->quaternion[1],
+			(double)prop->quaternion[2], (double)prop->quaternion[3], (double)prop->particles[0].position.x,
+			(double)prop->particles[0].position.y, (double)prop->particles[0].position.z, (double)prop->rest[0].i,
+			(double)prop->rest[0].j, (double)prop->rest[0].k);
+	}
 	for (index = 0; index < prop->particle_count; index++)
 	{
 		struct ragdoll_particle const *particle = &prop->particles[index];
@@ -2353,7 +3040,7 @@ static void props_jolt_build(
 		desc.motion = PHYSICS_JOLT_DYNAMIC;
 		desc.cylinder_axis = -1;
 		desc.convex_radius = 0.02f;
-		if (prop->round_axis != NONE && !getenv("HALO_JOLT_HULLS_ONLY"))
+		if (prop->round_axis >= 0 && !getenv("HALO_JOLT_HULLS_ONLY"))
 		{
 			desc.cylinder_axis = prop->round_axis;
 			desc.radius = prop->round_radius * scale * PROPS_JOLT_METRES;
@@ -3002,6 +3689,10 @@ struct props_swing
 	boolean posed;
 	short still_ticks;
 	struct props_swing_joint joints[PROPS_MAXIMUM_JOINTS];
+	/* a hanging light's spotlight (the PC's full tier): a lasting light on
+	the lamp's node, pointing down from its bulb - it swings with it */
+	long light_index;
+	long light_definition;
 	real_matrix4x3 rest[PROPS_SWING_NODES];
 	real_matrix4x3 pose[PROPS_SWING_NODES];
 };
@@ -3112,6 +3803,8 @@ static void props_swings_find(
 			continue;
 		nodes = (real_matrix4x3 const *)object_header_block_get(iterator.index, &object->object.node_matrices);
 		memset(swing, 0, sizeof(*swing));
+		swing->light_index = NONE;
+		swing->light_definition = NONE;
 		swing->object_index = iterator.index;
 		swing->definition_index = object->definition_index;
 		swing->kind = kind_index;
@@ -3462,6 +4155,84 @@ static void props_swing_unit_contacts(
 	}
 }
 
+/* the kit's projected light the hanging lamps cast (Halo 2's own light
+tags are not read yet: the flashlight's - a round gel, a 45 degree cone -
+is the nearest this engine's lights have) */
+static long props_lamp_light_definition(
+	void)
+{
+	static unsigned long generation_seen;
+	static long definition = NONE;
+
+	if (generation_seen != halo_map_generation)
+	{
+		struct tag_iterator tags;
+		long tag_index;
+
+		generation_seen = halo_map_generation;
+		definition = NONE;
+		tag_iterator_new(&tags, 'ligh');
+		while ((tag_index = tag_iterator_next(&tags)) != NONE)
+		{
+			if (strstr(tag_get_name(tag_index), "flashlight_cyborg"))
+			{
+				definition = tag_index;
+				break;
+			}
+			if (definition == NONE && strstr(tag_get_name(tag_index), "flashlight"))
+				definition = tag_index;
+		}
+	}
+	return definition;
+}
+
+/* a hanging light's spotlight, made while the PC's full tier is on (the
+Vita's reduced tier: none - a projected light is another pass over what it
+lights) */
+static void props_swing_light(
+	struct props_swing *swing)
+{
+	struct props_kind const *kind = &props.kinds[swing->kind];
+	boolean wanted = props_tier() == _props_tier_full && strstr(kind->name, "hinge_light") && swing->joint_count > 0 &&
+		!getenv("HALO_H2_NO_LAMP_LIGHTS");
+	long definition = wanted ? props_lamp_light_definition() : NONE;
+
+	if (swing->light_index != NONE && !light_valid(swing->light_index, swing->light_definition))
+		swing->light_index = NONE;
+	if (!wanted || definition == NONE)
+	{
+		if (swing->light_index != NONE)
+			light_delete(swing->light_index);
+		swing->light_index = NONE;
+		return;
+	}
+	if (swing->light_index == NONE)
+	{
+		struct props_swing_joint const *joint = &swing->joints[0];
+		real_matrix4x3 const *node = &swing->rest[joint->node];
+		real_point3d bulb, relative;
+		real_vector3d offset, down = { 0.f, 0.f, -1.f }, relative_down;
+
+		/* (the bulb: the lamp's centre, a little below; in its node's space) */
+		bulb = joint->pivot;
+		props_move(&bulb, &joint->arm, 1.25f);
+		props_between(&node->position, &bulb, &offset);
+		relative.x = props_dot(&offset, &node->forward) / MAX(0.001f, node->scale);
+		relative.y = props_dot(&offset, &node->left) / MAX(0.001f, node->scale);
+		relative.z = props_dot(&offset, &node->up) / MAX(0.001f, node->scale);
+		relative_down.i = props_dot(&down, &node->forward);
+		relative_down.j = props_dot(&down, &node->left);
+		relative_down.k = props_dot(&down, &node->up);
+		swing->light_index = light_new_lasting(definition, swing->object_index, joint->node, &relative, &relative_down, 1.f);
+		swing->light_definition = definition;
+		if (props_log_level())
+		{
+			platform_log("h2 physics: swing %08lx lamp light %08lx (%s) at %.2f %.2f %.2f", (unsigned long)swing->object_index,
+				(unsigned long)swing->light_index, tag_get_name(definition), (double)bulb.x, (double)bulb.y, (double)bulb.z);
+		}
+	}
+}
+
 static void props_swings_tick(
 	void)
 {
@@ -3485,6 +4256,7 @@ static void props_swings_tick(
 		props_swing_unit_contacts(swing);
 		if (swing->awake)
 			props_swing_step(swing);
+		props_swing_light(swing);
 	}
 }
 
@@ -3653,6 +4425,26 @@ static unsigned long props_test_hash(
 	return hash;
 }
 
+/* the unit the last kill command struck */
+static long props_test_killed = NONE;
+
+/* the nth player (absolute index), NULL none */
+static struct player_datum *props_test_player(
+	int which)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+	int seen = 0;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (seen++ == which)
+			return player;
+	}
+	return NULL;
+}
+
 void ragdolls_props_test_command(
 	char const *arguments)
 {
@@ -3722,6 +4514,27 @@ debug camera that far from it, looking at it) */
 			props_swing_centre(&props_swings.swings[which], (short)(props_swings.swings[which].joint_count - 1), &centre);
 		else if (!strcmp(what, "prop") && which >= 0 && which < props.count && object_try_and_get(props.props[which].object_index))
 			centre = object_try_and_get(props.props[which].object_index)->object.bounding_sphere_center;
+		else if (!strcmp(what, "body"))
+		{
+			/* (the unit the last kill command killed: its ragdoll's sphere, else
+			the body's) */
+			real radius;
+
+			if (props_test_killed == NONE || !object_try_and_get(props_test_killed))
+				return;
+			if (!ragdolls_live_bounding_sphere(props_test_killed, &centre, &radius))
+				centre = object_get(props_test_killed)->object.bounding_sphere_center;
+		}
+		else if (!strcmp(what, "unit"))
+		{
+			/* (player n's unit, living or its body) */
+			struct player_datum *player = props_test_player(which);
+			struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+
+			if (!unit)
+				return;
+			centre = unit->object.bounding_sphere_center;
+		}
 		else
 			return;
 		{
@@ -3741,6 +4554,207 @@ debug camera that far from it, looking at it) */
 					(double)cosf(p), 1.2217305);
 				fclose(file);
 				director_load_camera();
+			}
+		}
+		return;
+	}
+	/* (probe x y z: four level vectors toward the point from 3 units off,
+	what each meets - a rock with no collision meets nothing) */
+	if (!strcmp(word, "probe"))
+	{
+		float px = 0.f, py = 0.f, pz = 0.f;
+		char line[512] = "";
+		short k;
+
+		sscanf(arguments, " %31s %f %f %f", word, &px, &py, &pz);
+		for (k = 0; k < 4; k++)
+		{
+			struct collision_result collision;
+			real_point3d from;
+			real_vector3d vector;
+			size_t used = strlen(line);
+
+			vector.i = k == 0 ? 6.f : k == 1 ? -6.f : 0.f;
+			vector.j = k == 2 ? 6.f : k == 3 ? -6.f : 0.f;
+			vector.k = 0.f;
+			from.x = px - 0.5f * vector.i;
+			from.y = py - 0.5f * vector.j;
+			from.z = pz;
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+				FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+				FLAG(_collision_test_objects_machines_bit), &from, &vector, NONE, &collision))
+			{
+				struct object_datum const *hit = collision.object_index != NONE ? object_try_and_get(collision.object_index) : NULL;
+
+				snprintf(line + used, sizeof(line) - used, " [%.2f %s]", (double)(collision.t * 6.f),
+					hit ? tag_get_name(hit->definition_index) : "structure");
+			}
+			else
+				snprintf(line + used, sizeof(line) - used, " [nothing]");
+		}
+		platform_log("props probe %.2f %.2f %.2f:%s", (double)px, (double)py, (double)pz, line);
+		return;
+	}
+	/* (placements: the scenario's scenery placements of a palette entry
+named NAME, each and whether an object of it stands there) */
+	if (!strcmp(word, "placements"))
+	{
+		struct scenario *scenario = global_scenario_get();
+		long index;
+
+		for (index = 0; scenario && index < scenario->scenery.count; index++)
+		{
+			struct scenario_object_datum const *placed = (struct scenario_object_datum const *)
+				((byte const *)scenario->scenery.address + 72 * index);
+			long definition = VALID_INDEX(placed->palette_entry_index, scenario->scenery_palette.count) ?
+				TAG_BLOCK_GET_ELEMENT(&scenario->scenery_palette, placed->palette_entry_index,
+					struct scenario_object_palette_entry)->reference.index : NONE;
+			char const *definition_name = definition != NONE ? tag_get_name(definition) : "none";
+			struct object_iterator iterator;
+			struct object_datum *object;
+			boolean found = FALSE;
+
+			if (strcmp(name, "any") && !strstr(definition_name, name))
+				continue;
+			object_iterator_new(&iterator, _object_mask_scenery, 0);
+			while (!found && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				found = object->definition_index == definition &&
+					props_distance(&object->object.position, &placed->position) < 0.05f;
+			}
+			platform_log("props placement %ld: palette %d %s at %.2f %.2f %.2f flags %04x bsp %04x misc %04x: %s", index,
+				(int)placed->palette_entry_index, definition_name, (double)placed->position.x, (double)placed->position.y,
+				(double)placed->position.z, (unsigned)placed->placement_flags, (unsigned)placed->on_bsp_flags,
+				(unsigned)placed->misc_flags, found ? "there" : "MISSING");
+		}
+		return;
+	}
+	/* (drop x y z: a vector down from 6 above, objects only - what it meets) */
+	if (!strcmp(word, "drop"))
+	{
+		float px = 0.f, py = 0.f, pz = 0.f;
+		struct collision_result collision;
+		real_point3d from;
+		real_vector3d vector = { 0.f, 0.f, -12.f };
+
+		sscanf(arguments, " %31s %f %f %f", word, &px, &py, &pz);
+		from.x = px;
+		from.y = py;
+		from.z = pz + 6.f;
+		if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+			FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), &from, &vector, NONE,
+			&collision))
+		{
+			struct object_datum const *hit = collision.object_index != NONE ? object_try_and_get(collision.object_index) : NULL;
+
+			platform_log("props drop %.2f %.2f %.2f: %s at z %.2f", (double)px, (double)py, (double)pz,
+				hit ? tag_get_name(hit->definition_index) : "?", (double)collision.point.z);
+		}
+		else
+			platform_log("props drop %.2f %.2f %.2f: nothing", (double)px, (double)py, (double)pz);
+		return;
+	}
+	/* (lights: the map's light tags, their flags, radius, angles, colour,
+gel and duration) */
+	if (!strcmp(word, "lights"))
+	{
+		struct tag_iterator tags;
+		long tag_index;
+
+		tag_iterator_new(&tags, 'ligh');
+		while ((tag_index = tag_iterator_next(&tags)) != NONE)
+		{
+			unsigned char const *d = tag_get('ligh', tag_index);
+			real values[6];
+			unsigned long flags;
+			long gel;
+
+			memcpy(&flags, d, 4);
+			memcpy(values, d + 4, sizeof(values));
+			memcpy(&gel, d + 0x64 + 12, 4);
+			platform_log("props light %s: flags %lx radius %.2f modifiers %.2f %.2f falloff %.2f cutoff %.2f gel %s duration %.1f",
+				tag_get_name(tag_index), flags, (double)values[0], (double)values[1], (double)values[2], (double)values[3],
+				(double)values[4], gel != NONE ? tag_get_name(gel) : "none", (double)*(real const *)(d + 0xF4));
+		}
+		return;
+	}
+	/* (kill P frag|head [dx dy]: player P's unit killed by a frag grenade's
+	explosion at its feet, offset dx dy, or a shot through its head along
+	+x - the ragdolls' tests on the players' Spartans and Elites) */
+	if (!strcmp(word, "kill"))
+	{
+		char how[16] = "frag";
+		int which = 1;
+		float dx = 0.3f, dy = 0.2f, px = 0.f, py = 0.f;
+		int placed;
+		struct player_datum *player;
+		struct object_datum *unit;
+		struct damage_data damage;
+		long effect;
+
+		placed = sscanf(arguments, " %31s %d %15s %f %f %f %f", word, &which, how, &dx, &dy, &px, &py);
+		player = props_test_player(which);
+		unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+		if (!unit)
+		{
+			platform_log("props test: no player %d unit", which);
+			return;
+		}
+		/* (x y given: the unit stood on the ground there first) */
+		if (placed >= 7)
+		{
+			struct collision_result collision;
+			real_point3d at = { px, py, 30.f };
+			real_vector3d down = { 0.f, 0.f, -60.f };
+
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&at, &down, NONE, &collision))
+			{
+				at = collision.point;
+				at.z += 0.05f;
+				object_set_position(player->unit_index, &at, NULL, NULL);
+				unit->object.translational_velocity = *global_zero_vector3d;
+			}
+		}
+		props_test_killed = player->unit_index;
+		if (!strcmp(how, "none"))
+			return;
+		effect = props_test_effect(!strcmp(how, "frag") ? "frag grenade\\explosion" : "sniper rifle bullet", !strcmp(how, "frag"));
+		if (effect == NONE)
+			effect = props_test_effect("bullet", FALSE);
+		if (effect == NONE)
+			return;
+		damage_data_new(&damage, effect);
+		damage.scale = 1.f;
+		if (!strcmp(how, "frag"))
+		{
+			damage.origin = unit->object.position;
+			damage.origin.x += dx;
+			damage.origin.y += dy;
+			damage.origin.z += 0.05f;
+			damage.epicenter = damage.origin;
+			damage.direction = *global_up3d;
+			scenario_location_from_point(&damage.location, &damage.origin);
+			platform_log("props test: %s at player %d's feet", tag_get_name(effect), which);
+			/* (thrice: a Spartan's shield takes the first) */
+			area_of_effect_cause_damage(&damage, NONE);
+			area_of_effect_cause_damage(&damage, NONE);
+			area_of_effect_cause_damage(&damage, NONE);
+		}
+		else
+		{
+			damage.origin = unit->object.bounding_sphere_center;
+			damage.origin.z += 0.25f;
+			damage.epicenter = damage.origin;
+			damage.direction = *global_forward3d;
+			damage.multiplier = 100.f;
+			scenario_location_from_point(&damage.location, &damage.origin);
+			platform_log("props test: %s through player %d's head", tag_get_name(effect), which);
+			object_cause_damage(&damage, player->unit_index, NONE, NONE, NONE, NULL);
+			if (player->unit_index != NONE && object_try_and_get(player->unit_index) &&
+				!TEST_FLAG(object_get(player->unit_index)->object.damage_flags, _object_dead_bit))
+			{
+				object_cause_damage(&damage, player->unit_index, NONE, NONE, NONE, NULL);
 			}
 		}
 		return;
@@ -3819,7 +4833,8 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		struct collision_result collision;
 		real_point3d at;
 		real_vector3d down = { 0.f, 0.f, -60.f }, forward;
-		float x = 0.f, y = 0.f, yaw = 0.f, speed = 0.f, side = 0.f;
+		float x = 0.f, y = 0.f, yaw = 0.f, speed = 0.f;
+		int side = 0;
 
 		if (ram)
 		{
@@ -3859,7 +4874,9 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		}
 		else
 		{
-			sscanf(arguments, " %31s %63s %d %f %f %f %f", word, name, &nth, &x, &y, &yaw, &side);
+			/* (put NAME n x y [yaw [side]]: side 1 lays it on its side - a
+			drum's or a tire's axis level - and lets it fall there) */
+			sscanf(arguments, " %31s %63s %d %f %f %f %d", word, name, &nth, &x, &y, &yaw, &side);
 			prop = props_test_find(name, nth);
 			if (prop)
 			{
@@ -3890,20 +4907,20 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 
 			for (index = 0; index < prop->particle_count; index++)
 				lowest = MIN(lowest, prop->local[index].z);
-			at.z -= lowest - PROPS_PARTICLE_RADIUS - 0.01f;
+			at.z -= lowest - prop->particle_radius - 0.01f;
 			if (prop->state == _prop_awake)
 				props_sleep(prop, "put");
-			if (side != 0.f)
+			if (side)
 			{
-				/* (laid on its side: its up along yaw, its forward the world's
-				up; its round axis level, to roll across yaw's line) */
-				real_vector3d up_side;
-				real reach = prop->round_axis != NONE ? prop->round_radius : 0.5f * (prop->high[2] - prop->low[2]);
+				real_vector3d level_up;
 
-				up_side = forward;
-				forward = *global_up3d;
-				at.z += reach + 0.05f - (-lowest);
-				object_set_position(target_index, &at, &forward, &up_side);
+				/* (its own up level, square to forward: lying on its side) */
+				level_up.i = -forward.j;
+				level_up.j = forward.i;
+				level_up.k = 0.f;
+				at.z += prop->radius + 0.05f;
+				object_set_position(target_index, &at, &forward, &level_up);
+				props_wake(prop, "put on its side");
 			}
 			else
 				object_set_position(target_index, &at, &forward, global_up3d);
@@ -3966,7 +4983,7 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 
 			for (index = 0; index < prop->particle_count; index++)
 				lowest = MIN(lowest, prop->local[index].z);
-			at.z -= lowest - PROPS_PARTICLE_RADIUS - 0.01f;
+			at.z -= lowest - prop->particle_radius - 0.01f;
 		}
 		if (prop->state == _prop_awake)
 			props_sleep(prop, "brought");

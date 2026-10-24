@@ -77,6 +77,8 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include <stdlib.h>
 #include <string.h>
 
+static void h2_sound_classes_halo2(boolean halo2);
+
 #undef malloc
 #undef free
 #undef calloc
@@ -1530,11 +1532,11 @@ void h2_sounds_map_loaded(
 			if (dump)
 			{
 				platform_log("h2 sound: %s <- %s: %ld permutations, %d ch %ld Hz, class %d, codec %d, dist %.2f-%.2f (the engine's class: "
-					"%.2f-%.2f) gain %.3f pitch %.3f-%.3f",
+					"%.2f-%.2f) gain %.3f pitch %.3f-%.3f, longest %ld ms (Halo 2's own frames)",
 					tag_get_name(p->tag_index), rows[p->row].h2, p->permutation_count, p->out_channels, p->out_rate, (int)p->snd.sound_class,
 					(int)p->snd.codec, d->minimum_distance, d->maximum_distance,
 					sound_class_get(d->sound_class)->minimum_distance, sound_class_get(d->sound_class)->maximum_distance,
-					d->gain_modifier, d->random_pitch_bounds.lower, d->random_pitch_bounds.upper);
+					d->gain_modifier, d->random_pitch_bounds.lower, d->random_pitch_bounds.upper, d->longest_permutation_length);
 			}
 		}
 	}
@@ -1569,6 +1571,7 @@ void h2_sounds_map_loaded(
 	h2_sound_globals.random = 0x2468ACE1UL;
 	h2_sound_globals.time = 0.0;
 	h2_sound_globals.loaded = TRUE;
+	h2_sound_classes_halo2(TRUE);
 	{
 		unsigned long adpcm = 0;
 		long i, copied = 0;
@@ -1620,6 +1623,61 @@ done:
 	}
 }
 
+/* Halo 2's own sound classes' limits where they are not this engine's
+(shared.map's sound\sound_classes, 0x78 a class: its sounds at once of one
+tag, and of one tag from one object): a weapon's fire 8 and 2 (Halo 1's 4
+and 1) - a battle rifle's burst sound, a second long, plays on as the next
+burst starts (with one an object, each burst cut the last off: choppy), as
+an SMG's and plasma rifle's shots overlap -, its reloads the same. Set
+while a Halo 2 level's sounds are loaded; Halo 1's again after
+(HALO_SOUND_TRACE=1 logs a sound cutting its own off) */
+static struct
+{
+	short sound_class, per_definition, per_object;
+} const h2_sound_class_limits[] =
+{
+	{ 4, 8, 2 },    /* weapon_fire */
+	{ 6, 8, 2 },    /* weapon_reload */
+};
+#define H2_SOUND_CLASS_LIMIT_COUNT ((long)(sizeof(h2_sound_class_limits) / sizeof(h2_sound_class_limits[0])))
+static short h2_sound_class_saved[H2_SOUND_CLASS_LIMIT_COUNT][2];
+static boolean h2_sound_class_limits_set = FALSE;
+
+static void h2_sound_classes_halo2(boolean halo2)
+{
+	long i;
+
+	/* (HALO_H2_SOUND_CLASSES=0 keeps Halo 1's: a test's) */
+	if (halo2 == h2_sound_class_limits_set || (halo2 && !setting("HALO_H2_SOUND_CLASSES", 1)))
+		return;
+	for (i = 0; i < H2_SOUND_CLASS_LIMIT_COUNT; i++)
+	{
+		struct sound_class_definition *definition = sound_class_get(h2_sound_class_limits[i].sound_class);
+
+		if (halo2)
+		{
+			h2_sound_class_saved[i][0] = definition->maximum_number_per_definition;
+			h2_sound_class_saved[i][1] = definition->maximum_number_per_object;
+			definition->maximum_number_per_definition = h2_sound_class_limits[i].per_definition;
+			definition->maximum_number_per_object = h2_sound_class_limits[i].per_object;
+		}
+		else
+		{
+			definition->maximum_number_per_definition = h2_sound_class_saved[i][0];
+			definition->maximum_number_per_object = h2_sound_class_saved[i][1];
+		}
+	}
+	h2_sound_class_limits_set = halo2;
+	/* (and a sound that takes a playing one's channel fades it out, not
+	cuts it: a battle rifle's burst's tail ends smoothly under the next;
+	HALO_SOUND_STEAL_FADE_MS another length, 0 cut - a test's) */
+	{
+		extern long sound_steal_fade_milliseconds;
+
+		sound_steal_fade_milliseconds = halo2 ? setting("HALO_SOUND_STEAL_FADE_MS", 80) : 0;
+	}
+}
+
 void h2_sounds_unloaded(void)
 {
 	if (!h2_sound_globals.loaded && !h2_sound_globals.arena)
@@ -1639,6 +1697,7 @@ void h2_sounds_unloaded(void)
 	h2_sound_globals.vessel_count = 0;
 	h2_sound_globals.emitter_count = 0;
 	h2_sound_globals.loaded = FALSE;
+	h2_sound_classes_halo2(FALSE);
 }
 
 /* ---------- the world: ambience, the announcer and the hooks */

@@ -1309,7 +1309,11 @@ static void object_damage_body(
 		if (object->object.type == _object_type_vehicle)
 		{
 			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point);
+			extern boolean h2_vehicle_warmup_hold(long vehicle_index, real damage);
 
+			/* (and a critical Ghost's warm-up before it blows up: held at
+			none, alive, port/linux/game/h2_vehicle_wrecks.c) */
+			h2_vehicle_warmup_hold(object_index, actual_damage);
 			h2_vehicle_damage_body(object_index, actual_damage, &damage->epicenter);
 		}
 #endif

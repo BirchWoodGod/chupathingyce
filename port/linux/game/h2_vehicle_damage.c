@@ -149,6 +149,15 @@ static struct
 		unsigned long fired[H2VD_MAXIMUM_SECTIONS + 1];     /* each section's responses fired (bit each), the death's */
 	} vehicles[H2VD_MAXIMUM_VEHICLES];
 	long debris[H2VD_MAXIMUM_DEBRIS];   /* (oldest first) */
+	struct
+	{
+		long object;
+		long born;                  /* game time */
+		short bounces;
+		real last_k;                /* its last tick's vertical speed */
+		real launch;                /* the speed it was thrown at (a tick's) */
+		real_point3d from;
+	} motion[H2VD_MAXIMUM_DEBRIS];      /* (each thrown piece's settling: h2_vehicle_damage_debris_update) */
 	long scenario;
 	unsigned long generation;
 	boolean halo2;
@@ -183,7 +192,7 @@ static void h2vd_level(void)
 	for (i = 0; i < H2VD_MAXIMUM_VEHICLES; i++)
 		h2vd.vehicles[i].vehicle = NONE;
 	for (i = 0; i < H2VD_MAXIMUM_DEBRIS; i++)
-		h2vd.debris[i] = NONE;
+		h2vd.debris[i] = h2vd.motion[i].object = NONE;
 }
 
 static struct model *h2vd_model(struct object_datum *object)
@@ -322,6 +331,28 @@ static void h2vd_debris(long vehicle_index, struct object_datum *object, struct 
 	}
 	made = object_new(&data);
 	h2vd.debris[i] = made;
+	/* (its settling followed) */
+	{
+		long m, free_motion = NONE;
+
+		for (m = 0; m < H2VD_MAXIMUM_DEBRIS; m++)
+		{
+			if (h2vd.motion[m].object == NONE || !object_try_and_get(h2vd.motion[m].object))
+			{
+				free_motion = m;
+				break;
+			}
+		}
+		if (free_motion != NONE && made != NONE)
+		{
+			h2vd.motion[free_motion].object = made;
+			h2vd.motion[free_motion].born = game_time_get();
+			h2vd.motion[free_motion].bounces = 0;
+			h2vd.motion[free_motion].last_k = data.translational_velocity.k;
+			h2vd.motion[free_motion].from = data.position;
+			h2vd.motion[free_motion].launch = magnitude3d(&data.translational_velocity);
+		}
+	}
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 vehicle damage: %08lx threw %s (%08lx)", (unsigned long)vehicle_index, name, (unsigned long)made);
 }
@@ -460,7 +491,9 @@ void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const 
 			}
 		}
 	}
-	if (object->object.body_vitality <= 0.0f && !h2vd.vehicles[slot].fired[H2VD_DEATH])
+	/* (its death: a body below none, this engine's - not a Ghost held at
+	none warming up, h2_vehicle_wrecks.c) */
+	if (object->object.body_vitality < 0.0f && !h2vd.vehicles[slot].fired[H2VD_DEATH])
 	{
 		long k;
 
@@ -515,5 +548,98 @@ long h2_vehicle_damage_state(long vehicle_index, char const *region_name)
 
 		/* (a name not in the order: its undamaged look) */
 		return rank < (long)NUMBEROF(h2vd_order) - 1 ? rank : 0;
+	}
+}
+
+/* (game_engine.c, each tick) the pieces thrown off the vehicles settle as
+Halo 2's do - a few metres from the wreck, a bounce or two, then still. Halo
+2 throws them at its effects' velocity bounds (a tire 1.5 to 3 world units a
+second in a 35 degree cone, a hubcap 1.8 to 1.95, the Ghost's seat 2 to 5);
+this engine's garbage, light, was then thrown again by the vehicle's own
+explosion beside it - as a grenade at its feet throws a weapon -, and slid
+and bounced on ("even the debris just shoots around the map", the owner).
+Each piece's speed is held to Halo 2's most (H2VD_DEBRIS_SPEED), a bounce
+takes half its speed along the ground, and after its third (or two
+seconds) it slows to a stop within a second */
+#define H2VD_DEBRIS_SPEED (5.0f / 30.0f)      /* world units a tick: the Ghost seat's 5 a second */
+#define H2VD_DEBRIS_RISE (3.0f / 30.0f)       /* (its upward speed) */
+void h2_vehicle_damage_debris_update(void)
+{
+	long m, now = game_time_get();
+	/* (HALO_H2_DEBRIS_FREE: none of it, a test's - the trace alone) */
+	boolean free_flight = getenv("HALO_H2_DEBRIS_FREE") != NULL;
+
+	if (!h2vd.halo2 || h2vd.scenario != global_scenario_index || h2vd.generation != halo_map_generation)
+		return;
+	for (m = 0; m < H2VD_MAXIMUM_DEBRIS; m++)
+	{
+		struct object_datum *object;
+		real_vector3d *v;
+		real flat, k;
+
+		if (h2vd.motion[m].object == NONE)
+			continue;
+		if (!(object = object_try_and_get(h2vd.motion[m].object)) || object->object.parent_object_index != NONE)
+		{
+			h2vd.motion[m].object = NONE;
+			continue;
+		}
+		v = &object->object.translational_velocity;
+		/* (bounced: falling last tick, rising or stopped now) */
+		if (h2vd.motion[m].last_k < -0.02f && v->k > h2vd.motion[m].last_k + 0.02f)
+			h2vd.motion[m].bounces++;
+		if (free_flight)
+			;
+		else if (h2vd.motion[m].last_k < -0.02f && v->k > h2vd.motion[m].last_k + 0.02f)
+		{
+			v->i *= 0.5f;
+			v->j *= 0.5f;
+			v->k *= 0.5f;
+			object->object.angular_velocity.i *= 0.6f;
+			object->object.angular_velocity.j *= 0.6f;
+			object->object.angular_velocity.k *= 0.6f;
+		}
+		/* (its first second: no faster than it was thrown - the vehicle's
+		own explosion, beside it as it is thrown, adds nothing; then Halo
+		2's most) */
+		{
+			real most = now - h2vd.motion[m].born < 30 ? MIN(H2VD_DEBRIS_SPEED, h2vd.motion[m].launch) : H2VD_DEBRIS_SPEED;
+			real speed = magnitude3d(v);
+
+			if (!free_flight && speed > most && speed > 0.0f)
+			{
+				v->i *= most / speed;
+				v->j *= most / speed;
+				v->k *= most / speed;
+			}
+			if (!free_flight && v->k > H2VD_DEBRIS_RISE)
+				v->k = H2VD_DEBRIS_RISE;
+		}
+		flat = sqrtf(v->i * v->i + v->j * v->j);
+		/* (settling: its third bounce, or two seconds on) */
+		if (!free_flight && (h2vd.motion[m].bounces >= 3 || now - h2vd.motion[m].born > 2 * 30))
+		{
+			v->i *= 0.85f;
+			v->j *= 0.85f;
+			if (v->k > 0.0f)
+				v->k *= 0.85f;
+			object->object.angular_velocity.i *= 0.8f;
+			object->object.angular_velocity.j *= 0.8f;
+			object->object.angular_velocity.k *= 0.8f;
+		}
+		k = v->k;
+		if (getenv("HALO_H2_DEBRIS_TRACE") && ((now - h2vd.motion[m].born) % 5) == 0)
+		{
+			real dx = object->object.position.x - h2vd.motion[m].from.x, dy = object->object.position.y - h2vd.motion[m].from.y;
+
+			platform_log("h2 vehicle damage: debris %08lx %s t+%ld from its place %.2f (%.1f m) up %.2f speed %.3f/%.3f bounces %d",
+				(unsigned long)h2vd.motion[m].object, tag_get_name(object->definition_index), now - h2vd.motion[m].born,
+				sqrtf(dx * dx + dy * dy), 3.0f * sqrtf(dx * dx + dy * dy), object->object.position.z - h2vd.motion[m].from.z,
+				sqrtf(v->i * v->i + v->j * v->j), v->k, (int)h2vd.motion[m].bounces);
+		}
+		h2vd.motion[m].last_k = k;
+		/* (followed five seconds) */
+		if (now - h2vd.motion[m].born > 5 * 30)
+			h2vd.motion[m].object = NONE;
 	}
 }

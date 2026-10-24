@@ -237,6 +237,9 @@ enum
 	_point_light_connects_to_map_bit = 1,
 	_point_light_connected_to_map_bit = 2,
 	_point_light_attached_to_first_person_weapon_bit = 3,
+	/* port: a lasting light on an object's node (light_new_lasting): never
+	retired by its transition, at its full intensity */
+	_point_light_lasting_bit = 4,
 };
 
 enum
@@ -921,6 +924,38 @@ long light_new_unattached(
 }
 
 #ifdef HALO_LINUX
+/* (port) a lasting light on an object's node: as an effect's (moved with
+the node every frame, the render's interpolated pose - a swinging lamp's),
+never retired, at its full intensity; light_delete lets it go. A Halo 2
+level's hanging lights' spotlights (ragdolls_props.c) */
+long light_new_lasting(
+	long definition_index,
+	long object_index,
+	short object_node_index,
+	real_point3d const *position,
+	real_vector3d const *direction,
+	real scale)
+{
+	long light_index = light_new_unattached(definition_index, object_index, object_node_index, position, direction, scale);
+
+	if (light_index != NONE)
+		LIGHT_SET_FLAG(light_get(light_index), _point_light_lasting_bit, TRUE);
+	return light_index;
+}
+
+/* (port) whether a light index is still a light of that definition */
+boolean light_valid(
+	long light_index,
+	long definition_index)
+{
+	struct light_datum *light = light_index != NONE && light_data ?
+		(struct light_datum *)datum_try_and_get(light_data, light_index) : NULL;
+
+	return light && light->definition_index == definition_index;
+}
+#endif
+
+#ifdef HALO_LINUX
 /* (port) The unattached lights' upkeep, which the game does at the start of
 every rendered window (lights_preprocess_scene below): an effect's light
 (light_new_unattached keeps its creation time in parent_light_index) is
@@ -966,7 +1001,7 @@ void lights_update_unattached(
 				light->definition_index);
 			real elapsed = (real)(current_time - light->parent_light_index);
 
-			if (elapsed > definition->transition_duration)
+			if (elapsed > definition->transition_duration && !TEST_FLAG(light->flags, _point_light_lasting_bit))
 			{
 				cluster_partition_disconnect(
 					&light_cluster_partition,
@@ -1206,7 +1241,7 @@ void lights_preprocess_scene(
 				light->definition_index);
 			real elapsed = (real)(current_time - light->parent_light_index);
 
-			if (elapsed > definition->transition_duration)
+			if (elapsed > definition->transition_duration && !TEST_FLAG(light->flags, _point_light_lasting_bit))
 			{
 				cluster_partition_disconnect(
 					&light_cluster_partition,
@@ -1288,6 +1323,17 @@ void lights_preprocess_scene(
 				&definition->color_lower_bound,
 				&definition->color_upper_bound,
 				color,
+				intensity);
+		}
+		else if (TEST_FLAG(light->flags, _point_light_lasting_bit))
+		{
+			/* port: a lasting light: its full intensity */
+			intensity = light->intensity_scale;
+			rgb_colors_interpolate(
+				&light->color,
+				definition->color_interpolation_flags,
+				&definition->color_lower_bound.rgb,
+				&definition->color_upper_bound.rgb,
 				intensity);
 		}
 		else
