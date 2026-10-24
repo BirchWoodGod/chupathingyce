@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 59,
+	H2_WEAPONS_BUILDER_VERSION = 60,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -765,6 +765,85 @@ H2_ALIGN static short h2w_plasma_shader(struct build *build, int pink)
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s", names[pink]);
 	shaders[pink] = (short)build->shader_count++;
 	return shaders[pink];
+}
+
+/* (the PC tier's: the Vita tier keeps the dim glass - its renderer's
+copy splits the screen's scene and waits for the GPU, and its shipped
+programs (shaders.pak) have only what its levels drew; the tier is in the
+level's header, so a level of the other tier is made again) */
+H2_ALIGN static boolean h2w_scope_camera_wanted(void)
+{
+	return h2_caps_tier() == _h2_caps_tier_pc;
+}
+
+/* Halo 2's scope screen (the sniper rifle's: template texture_camera\scope,
+its one map of its own the scope_view - the reticle's ticks and frame on a
+light grey, which Halo 2 multiplies over the view its texture camera draws
+down the barrel): a transparent chicago shader of two maps, the first
+"h2\bitmaps\scope camera" - an 8x8 dim grey, which the renderer swaps for
+its copy of the screen about the crosshair (rasterizer_scope_camera_*,
+rasterizer_xbox_active_camouflage.c) - times the scope_view; drawn over
+the lens (alpha blended, the scope_view's alpha: opaque). Where the copy
+is off (HALO_SCOPE_CAMERA=0) the grey under the overlay is the dim glass
+it was, now with its reticle. The PC tier's (h2w_scope_camera_wanted);
+NONE if it cannot be made */
+H2_ALIGN static short h2w_scope_camera_shader(struct build *build, long shader_tag)
+{
+	static struct { long build; long shader_tag; short shader; } made[4];
+	static long made_count;
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, k, view = NONE, overlay, camera;
+	unsigned long definitions, bitmaps;
+	unsigned char *pixels;
+	struct shader *sh;
+
+	for (k = 0; k < made_count; k++)
+	{
+		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
+			return made[k].shader;
+	}
+	if (made_count >= 4 || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+	{
+		return NONE;
+	}
+	/* (its own map: not one of the template's defaults) */
+	for (k = 0; k < bitmap_count && view == NONE; k++)
+	{
+		long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+
+		if (candidate != NONE && !strstr(h2_cache_tag_name(cache, candidate), "\\default_bitmaps\\"))
+			view = candidate;
+	}
+	if (view == NONE || (overlay = bitmap_for(build, view)) == NONE || !(pixels = malloc(8 * 8 * 4)))
+		return NONE;
+	for (k = 0; k < 64; k++)
+	{
+		pixels[4 * k] = 90;     /* B G R A: the glass's dim grey */
+		pixels[4 * k + 1] = 82;
+		pixels[4 * k + 2] = 70;
+		pixels[4 * k + 3] = 255;
+	}
+	camera = bitmap_made(build, H2_SCOPE_CAMERA_BITMAP, 8, 8, 11, 0, 0, pixels, 8 * 8 * 4);
+	if (camera == NONE || build->shader_count >= MAXIMUM_SHADERS)
+		return NONE;
+	sh = &build->shaders[build->shader_count];
+	memset(sh, 0, sizeof(*sh));
+	sh->h2_tag = NONE;
+	sh->bitmap = camera;
+	sh->scope_overlay_bitmap = overlay;
+	sh->scope_camera = TRUE;
+	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	sh->group = 'schi';
+	sh->blend = 0;          /* alpha blended */
+	sh->rendered = TRUE;
+	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s camera", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	made[made_count].build = (long)(unsigned long)build;
+	made[made_count].shader_tag = shader_tag;
+	made[made_count].shader = (short)build->shader_count++;
+	return made[made_count++].shader;
 }
 
 /* a weapon's counter's digits (Halo 2's illum_detail shaders 'tens' and
@@ -1664,10 +1743,17 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 				if (crystal != NONE)
 					shaders[i] = crystal;
 			}
-			/* (a scope's screen - Halo 2 draws the zoomed view in it - a dim
-			lit glass) */
+			/* (a scope's screen - Halo 2's texture_camera\scope: the view
+			down the barrel under its scope_view overlay - the screen's copy
+			through the overlay, h2w_scope_camera_shader; else a dim lit
+			glass) */
 			else if (strstr(name, "_screen"))
-				shaders[i] = h2w_plasma_shader(build, 2);
+			{
+				short camera = template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "texture_camera\\scope") &&
+					h2w_scope_camera_wanted() ? h2w_scope_camera_shader(build, shader) : NONE;
+
+				shaders[i] = camera != NONE ? camera : h2w_plasma_shader(build, 2);
+			}
 		}
 	}
 	if (m->regioned)

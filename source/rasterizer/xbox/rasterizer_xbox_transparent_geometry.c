@@ -937,6 +937,25 @@ void rasterizer_transparent_geometry_dispose_aux_buffer(
 
 /* ---------- private code */
 
+#ifdef HALO_LINUX
+/* (port) whether a transparent chicago shader is a Halo 2 scope's screen:
+its first map the camera's stand-in (rasterizer_scope_camera_map) */
+static boolean transparent_geometry_scope_camera(
+	struct shader const *shader)
+{
+	struct shader_transparent_chicago_definition const *chicago;
+
+	if (!shader || shader->base.type != _shader_type_transparent_chicago)
+		return FALSE;
+	chicago = (struct shader_transparent_chicago_definition const *)shader;
+	if (chicago->chicago.maps.count < 1)
+		return FALSE;
+
+	return rasterizer_scope_camera_map(
+		TAG_BLOCK_GET_ELEMENT(&chicago->chicago.maps, 0, struct shader_transparent_chicago_map)->map.index);
+}
+#endif
+
 /* port: an extra layer's draw, no deeper than the layers may nest (a map's
 layers could name each other in a loop); said once */
 static void transparent_geometry_layer_draw(
@@ -1412,6 +1431,17 @@ void rasterizer_transparent_geometry_group_draw(
 					rasterizer_active_camouflage_cache_primary_render_target();
 				}
 			}
+#ifdef HALO_LINUX
+			/* (port) a Halo 2 scope's screen: the screen copied for it
+			(rasterizer_scope_camera_cache), before its state is set */
+			if (!dirty &&
+				group->shader &&
+				group->shader->base.type == _shader_type_transparent_chicago &&
+				transparent_geometry_scope_camera(group->shader))
+			{
+				rasterizer_scope_camera_cache();
+			}
+#endif
 
 			if (!TEST_FLAG(group->geometry_flags, _rasterizer_geometry_no_queue_bit) &&
 				global_window_parameters.rasterizer_target == 0 &&
@@ -2702,6 +2732,17 @@ void rasterizer_transparent_geometry_group_draw(
 								}
 							}
 
+#ifdef HALO_LINUX
+							/* (port) a Halo 2 scope's screen: its first map
+							the screen's copy about the crosshair */
+							if (transparent_geometry_scope_camera(group->shader))
+							{
+								rasterizer_scope_camera_set_texture(
+									0,
+									vsh_constants__texanim[0],
+									vsh_constants__texanim[1]);
+							}
+#endif
 							result = IDirect3DDevice8_SetVertexShaderConstant(
 								global_d3d_device,
 								VSH_CONSTANTS__TEXANIM_OFFSET,

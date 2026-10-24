@@ -669,6 +669,46 @@ static boolean local_do_not_change_z_stencil_states = FALSE;
 static boolean local_reported_too_many_transparent_geometry_groups = FALSE;
 static boolean local_pixel_shader_dirty_flag = TRUE;
 #ifdef HALO_LINUX
+/* (port) the first-person weapon's opaque parts held back while it is
+drawn with the objects and drawn after the world instead (a Halo 2 scope's
+screen: its copy of the screen has the world behind the weapon -
+rasterizer_xbox_active_camouflage.c's rasterizer_scope_camera_*): its
+models' parameters and parts kept as rasterizer_model_draw is called with
+them, drawn again as they were by rasterizer_models_first_person_draw. A
+part with an effect (a plasma overlay, the camouflage) is drawn as it was,
+and the ones past the lists' room too */
+enum
+{
+	MAXIMUM_FIRST_PERSON_HELD_MODELS = 8,
+	MAXIMUM_FIRST_PERSON_HELD_PARTS = 128,
+	MAXIMUM_FIRST_PERSON_HELD_NODES = 64,      /* (models.c's MAXIMUM_NODES_PER_MODEL) */
+	MAXIMUM_FIRST_PERSON_HELD_ANIMATION = 4    /* (its function values and change colours) */
+};
+static boolean first_person_holding = FALSE;
+static short first_person_held_model_count = 0;
+static short first_person_held_part_count = 0;
+static struct rasterizer_model_begin_parameters const *first_person_held_from = NULL;
+static struct
+{
+	struct rasterizer_model_begin_parameters parameters;
+	/* (the parameters' own, which point into the caller's frame) */
+	real_matrix4x3 node_matrices[MAXIMUM_FIRST_PERSON_HELD_NODES];
+	real values[MAXIMUM_FIRST_PERSON_HELD_ANIMATION];
+	real_rgb_color colors[MAXIMUM_FIRST_PERSON_HELD_ANIMATION];
+} first_person_held_models[MAXIMUM_FIRST_PERSON_HELD_MODELS];
+static struct
+{
+	short model_index;
+	short shader_permutation_index;
+	struct shader *shader;
+	struct triangle_buffer const *triangle_buffer;
+	long dynamic_triangle_buffer_index;
+	long triangle_count;
+	struct vertex_buffer const *vertex_buffer;
+	long dynamic_vertex_buffer_index;
+} first_person_held_parts[MAXIMUM_FIRST_PERSON_HELD_PARTS];
+#endif
+#ifdef HALO_LINUX
 /* (port) what a model's parts share, worked out at its first part and kept
 until the next rasterizer_model_begin: the camera's distance to the model's
 centroid, the fog's combiner colours (from that distance and the window's
@@ -842,6 +882,7 @@ void _rasterizer_model_begin(
 		local_parameters = parameters;
 		local_parameters_queued_flag = FALSE;
 #ifdef HALO_LINUX
+		first_person_held_from = NULL;
 		local_model_constants_valid = FALSE;
 		local_model_fog_valid = FALSE;
 		local_model_phase_valid = FALSE;
@@ -1960,6 +2001,60 @@ void _rasterizer_model_draw(
 		"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_models.c",
 		671,
 		global_d3d_device);
+
+#ifdef HALO_LINUX
+	/* (port) the first-person weapon's opaque part held back (above) */
+	if (first_person_holding &&
+		local_parameters &&
+		TEST_FLAG(local_parameters->geometry_flags, _rasterizer_geometry_first_person_bit) &&
+		!local_parameters->effect.shader &&
+		local_model_effect_type == _render_model_effect_type_none &&
+		first_person_held_part_count < MAXIMUM_FIRST_PERSON_HELD_PARTS)
+	{
+		if (first_person_held_from != local_parameters &&
+			first_person_held_model_count < MAXIMUM_FIRST_PERSON_HELD_MODELS &&
+			local_parameters->skinning.node_matrix_count >= 0 &&
+			local_parameters->skinning.node_matrix_count <= MAXIMUM_FIRST_PERSON_HELD_NODES)
+		{
+			struct rasterizer_model_begin_parameters *held = &first_person_held_models[first_person_held_model_count].parameters;
+
+			*held = *local_parameters;
+			if (local_parameters->skinning.node_matrices && local_parameters->skinning.node_matrix_count > 0)
+			{
+				csmemcpy(first_person_held_models[first_person_held_model_count].node_matrices, local_parameters->skinning.node_matrices,
+					local_parameters->skinning.node_matrix_count * sizeof(real_matrix4x3));
+				held->skinning.node_matrices = first_person_held_models[first_person_held_model_count].node_matrices;
+			}
+			if (local_parameters->animation.values)
+			{
+				csmemcpy(first_person_held_models[first_person_held_model_count].values, local_parameters->animation.values,
+					sizeof(first_person_held_models[0].values));
+				held->animation.values = first_person_held_models[first_person_held_model_count].values;
+			}
+			if (local_parameters->animation.colors)
+			{
+				csmemcpy(first_person_held_models[first_person_held_model_count].colors, local_parameters->animation.colors,
+					sizeof(first_person_held_models[0].colors));
+				held->animation.colors = first_person_held_models[first_person_held_model_count].colors;
+			}
+			first_person_held_model_count++;
+			first_person_held_from = local_parameters;
+		}
+		if (first_person_held_from == local_parameters)
+		{
+			first_person_held_parts[first_person_held_part_count].model_index = first_person_held_model_count - 1;
+			first_person_held_parts[first_person_held_part_count].shader = shader;
+			first_person_held_parts[first_person_held_part_count].shader_permutation_index = shader_permutation_index;
+			first_person_held_parts[first_person_held_part_count].triangle_buffer = triangle_buffer;
+			first_person_held_parts[first_person_held_part_count].dynamic_triangle_buffer_index = dynamic_triangle_buffer_index;
+			first_person_held_parts[first_person_held_part_count].triangle_count = triangle_count;
+			first_person_held_parts[first_person_held_part_count].vertex_buffer = vertex_buffer;
+			first_person_held_parts[first_person_held_part_count].dynamic_vertex_buffer_index = dynamic_vertex_buffer_index;
+			first_person_held_part_count++;
+			return;
+		}
+	}
+#endif
 
 	if (rasterizer_debug_options.draw_models)
 	{
@@ -3219,3 +3314,70 @@ struct transparent_geometry_group *_rasterizer_model_transparent_geometry_submit
 
 	return submitted_group;
 }
+
+#ifdef HALO_LINUX
+/* (port) the first-person weapon's opaque parts held back from now
+(TRUE: the lists emptied) or no longer (FALSE) */
+void rasterizer_models_first_person_hold(
+	boolean hold)
+{
+	if (hold)
+	{
+		first_person_held_model_count = 0;
+		first_person_held_part_count = 0;
+	}
+	first_person_holding = hold;
+	first_person_held_from = NULL;
+
+	return;
+}
+
+short rasterizer_models_first_person_held_count(
+	void)
+{
+	return first_person_holding ? 0 : first_person_held_part_count;
+}
+
+/* (port) the held parts drawn as they would have been (the window's
+target), the lists emptied: TRUE if there were any */
+boolean rasterizer_models_first_person_draw(
+	void)
+{
+	short part_index;
+	short model_index = NONE;
+
+	if (first_person_holding || first_person_held_part_count <= 0)
+	{
+		first_person_held_part_count = 0;
+		first_person_held_model_count = 0;
+		return FALSE;
+	}
+	rasterizer_models_begin(FALSE);
+	for (part_index = 0; part_index < first_person_held_part_count; part_index++)
+	{
+		if (first_person_held_parts[part_index].model_index != model_index)
+		{
+			if (model_index != NONE)
+				rasterizer_model_end();
+			model_index = first_person_held_parts[part_index].model_index;
+			rasterizer_model_begin(&first_person_held_models[model_index].parameters, FALSE);
+		}
+		rasterizer_model_draw(
+			first_person_held_parts[part_index].shader,
+			first_person_held_parts[part_index].shader_permutation_index,
+			first_person_held_parts[part_index].triangle_buffer,
+			first_person_held_parts[part_index].dynamic_triangle_buffer_index,
+			first_person_held_parts[part_index].triangle_count,
+			first_person_held_parts[part_index].vertex_buffer,
+			first_person_held_parts[part_index].dynamic_vertex_buffer_index);
+	}
+	if (model_index != NONE)
+		rasterizer_model_end();
+	rasterizer_models_end();
+	first_person_held_part_count = 0;
+	first_person_held_model_count = 0;
+
+	return TRUE;
+}
+#endif
+

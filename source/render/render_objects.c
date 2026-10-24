@@ -112,6 +112,8 @@ symbols in this file:
 #ifdef HALO_LINUX
 #include "render_epoch.h"
 #include "h2_shadows.h"
+#include "rasterizer/rasterizer_models.h"
+#include "rasterizer/rasterizer_active_camouflage.h"
 #endif
 
 /* ---------- constants */
@@ -483,7 +485,11 @@ void render_objects(
 		{
 #ifdef HALO_LINUX
 			before = objects_profile_now();
+			/* (a Halo 2 scope's screen drawn last window: the weapon's
+			opaque parts drawn after the world - rasterizer_scope_camera_*) */
+			rasterizer_models_first_person_hold(rasterizer_scope_camera_hold_first_person());
 			first_person_weapon_draw();
+			rasterizer_models_first_person_hold(FALSE);
 			OBJECTS_PROFILE_ADD(_objects_profile_first_person, before);
 #else
 			first_person_weapon_draw();

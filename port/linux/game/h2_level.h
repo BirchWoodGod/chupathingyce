@@ -28,6 +28,10 @@ enum
 };
 
 #define H2_LEVEL_FOLDER "t:\\h2"
+/* (a scope's screen, h2_weapons.c's h2w_scope_camera_shader) the stand-in
+bitmap the renderer draws its copy of the screen in place of (its name
+also in rasterizer_xbox_active_camouflage.c: rasterizer_scope_camera_map) */
+#define H2_SCOPE_CAMERA_BITMAP "h2\\bitmaps\\scope camera"
 
 /* ---------- structures */
 

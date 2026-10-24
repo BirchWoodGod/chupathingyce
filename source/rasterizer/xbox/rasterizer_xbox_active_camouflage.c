@@ -62,6 +62,8 @@ symbols in this file:
 #include "rasterizer/common/rasterizer_common.h"
 #include "shaders/shader_definitions.h"
 #include "shaders/shaders.h"
+#include "tag_files/tag_groups.h"
+#include "rasterizer/rasterizer_models.h"
 
 #include <xtl.h>
 #ifdef HALO_LINUX
@@ -277,6 +279,182 @@ void rasterizer_active_camouflage_set_visibility(
 	return;
 }
 
+/* (port) the screen copied into the secondary target (320x240): the
+copy rasterizer_active_camouflage_cache_primary_render_target makes, also
+Halo 2's scope screens' (rasterizer_scope_camera_cache); the target the
+window's again after it, its stencil mode left to the caller */
+static void rasterizer_active_camouflage_copy_screen(
+	void)
+{
+	real screen_projection[5][4];
+
+	rasterizer_set_target_as_texture(
+		0,
+		_rasterizer_target_render_primary,
+		0);
+	IDirect3DDevice8_SetTextureStageState(
+		global_d3d_device,
+		0,
+		D3DTSS_ADDRESSU,
+		D3DTADDRESS_CLAMP);
+	IDirect3DDevice8_SetTextureStageState(
+		global_d3d_device,
+		0,
+		D3DTSS_ADDRESSV,
+		D3DTADDRESS_CLAMP);
+	IDirect3DDevice8_SetTextureStageState(
+		global_d3d_device,
+		0,
+		D3DTSS_MAGFILTER,
+		D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(
+		global_d3d_device,
+		0,
+		D3DTSS_MINFILTER,
+		D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(
+		global_d3d_device,
+		0,
+		D3DTSS_MIPFILTER,
+		D3DTEXF_POINT);
+
+	IDirect3DDevice8_SetRenderState(
+		global_d3d_device,
+		D3DRS_CULLMODE,
+		D3DCULL_CCW);
+	IDirect3DDevice8_SetRenderState(
+		global_d3d_device,
+		D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED |
+		D3DCOLORWRITEENABLE_GREEN |
+		D3DCOLORWRITEENABLE_BLUE);
+	IDirect3DDevice8_SetRenderState(
+		global_d3d_device,
+		D3DRS_ALPHABLENDENABLE,
+		FALSE);
+	IDirect3DDevice8_SetRenderState(
+		global_d3d_device,
+		D3DRS_ALPHATESTENABLE,
+		FALSE);
+	IDirect3DDevice8_SetRenderState(
+		global_d3d_device,
+		D3DRS_ZENABLE,
+		FALSE);
+	IDirect3DDevice8_SetRenderState(
+		global_d3d_device,
+		D3DRS_ZBIAS,
+		0);
+
+	rasterizer_set_vertex_shader_permutation(
+		4,
+		_rasterizer_vertex_type_dynamic_screen,
+		FALSE);
+
+	screen_projection[0][0] =
+		2.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_WIDTH;
+	screen_projection[0][1] = 0.0f;
+	screen_projection[0][2] = 0.0f;
+	screen_projection[0][3] =
+		-1.0f - 1.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_WIDTH;
+	screen_projection[1][0] = 0.0f;
+	screen_projection[1][1] =
+		-2.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT;
+	screen_projection[1][2] = 0.0f;
+	screen_projection[1][3] =
+		1.0f + 1.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT;
+	screen_projection[2][0] = 0.0f;
+	screen_projection[2][1] = 0.0f;
+	screen_projection[2][2] = 0.0f;
+	screen_projection[2][3] = 0.5f;
+	screen_projection[3][0] = 0.0f;
+	screen_projection[3][1] = 0.0f;
+	screen_projection[3][2] = 0.0f;
+	screen_projection[3][3] = 1.0f;
+	screen_projection[4][0] = 1.0f;
+	screen_projection[4][1] = 1.0f;
+	screen_projection[4][2] = 0.0f;
+	screen_projection[4][3] = 1.0f;
+	IDirect3DDevice8_SetVertexShaderConstant(
+		global_d3d_device,
+		-68,
+		screen_projection,
+		5);
+
+	csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+	pixel_shader.texture_modes = PS_TEXTUREMODES(
+		PS_TEXTUREMODES_PROJECT2D,
+		PS_TEXTUREMODES_NONE,
+		PS_TEXTUREMODES_NONE,
+		PS_TEXTUREMODES_NONE);
+	pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
+	pixel_shader.final_combiner_inputs_abcd = PS_COMBINERINPUTS(
+		PS_REGISTER_ZERO,
+		PS_REGISTER_ZERO,
+		PS_REGISTER_ZERO,
+		PS_REGISTER_T0);
+	rasterizer_set_pixel_shader(&pixel_shader);
+
+	rasterizer_set_target(
+		_rasterizer_target_render_secondary,
+		0,
+		0,
+		FALSE,
+		FALSE);
+	rasterizer_set_stencil_mode(RASTERIZER_STENCIL_MODE_NONE);
+
+	IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		4,
+		global_window_parameters.camera.viewport_bounds.x0,
+		global_window_parameters.camera.viewport_bounds.y1);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		0,
+		0,
+		0);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		4,
+		global_window_parameters.camera.viewport_bounds.x1,
+		global_window_parameters.camera.viewport_bounds.y1);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		0,
+		ACTIVE_CAMOUFLAGE_SCREEN_WIDTH,
+		0);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		4,
+		global_window_parameters.camera.viewport_bounds.x1,
+		global_window_parameters.camera.viewport_bounds.y0);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		0,
+		ACTIVE_CAMOUFLAGE_SCREEN_WIDTH,
+		ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		4,
+		global_window_parameters.camera.viewport_bounds.x0,
+		global_window_parameters.camera.viewport_bounds.y0);
+	IDirect3DDevice8_SetVertexData2s(
+		global_d3d_device,
+		0,
+		0,
+		ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT);
+	IDirect3DDevice8_End(global_d3d_device);
+
+	rasterizer_set_target(
+		global_window_parameters.rasterizer_target,
+		0,
+		0,
+		FALSE,
+		TRUE);
+
+	return;
+}
+
 void rasterizer_active_camouflage_cache_primary_render_target(
 	void)
 {
@@ -314,7 +492,6 @@ void rasterizer_active_camouflage_cache_primary_render_target(
 	if (rasterizer_debug_options.active_camouflage &&
 		local_active_camouflage_visibility_flag)
 	{
-		real screen_projection[5][4];
 		rectangle2d bounds;
 
 		match_assert(
@@ -322,169 +499,7 @@ void rasterizer_active_camouflage_cache_primary_render_target(
 			46,
 			global_window_parameters.rasterizer_target==_rasterizer_target_render_primary);
 
-		rasterizer_set_target_as_texture(
-			0,
-			_rasterizer_target_render_primary,
-			0);
-		IDirect3DDevice8_SetTextureStageState(
-			global_d3d_device,
-			0,
-			D3DTSS_ADDRESSU,
-			D3DTADDRESS_CLAMP);
-		IDirect3DDevice8_SetTextureStageState(
-			global_d3d_device,
-			0,
-			D3DTSS_ADDRESSV,
-			D3DTADDRESS_CLAMP);
-		IDirect3DDevice8_SetTextureStageState(
-			global_d3d_device,
-			0,
-			D3DTSS_MAGFILTER,
-			D3DTEXF_LINEAR);
-		IDirect3DDevice8_SetTextureStageState(
-			global_d3d_device,
-			0,
-			D3DTSS_MINFILTER,
-			D3DTEXF_LINEAR);
-		IDirect3DDevice8_SetTextureStageState(
-			global_d3d_device,
-			0,
-			D3DTSS_MIPFILTER,
-			D3DTEXF_POINT);
-
-		IDirect3DDevice8_SetRenderState(
-			global_d3d_device,
-			D3DRS_CULLMODE,
-			D3DCULL_CCW);
-		IDirect3DDevice8_SetRenderState(
-			global_d3d_device,
-			D3DRS_COLORWRITEENABLE,
-			D3DCOLORWRITEENABLE_RED |
-			D3DCOLORWRITEENABLE_GREEN |
-			D3DCOLORWRITEENABLE_BLUE);
-		IDirect3DDevice8_SetRenderState(
-			global_d3d_device,
-			D3DRS_ALPHABLENDENABLE,
-			FALSE);
-		IDirect3DDevice8_SetRenderState(
-			global_d3d_device,
-			D3DRS_ALPHATESTENABLE,
-			FALSE);
-		IDirect3DDevice8_SetRenderState(
-			global_d3d_device,
-			D3DRS_ZENABLE,
-			FALSE);
-		IDirect3DDevice8_SetRenderState(
-			global_d3d_device,
-			D3DRS_ZBIAS,
-			0);
-
-		rasterizer_set_vertex_shader_permutation(
-			4,
-			_rasterizer_vertex_type_dynamic_screen,
-			FALSE);
-
-		screen_projection[0][0] =
-			2.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_WIDTH;
-		screen_projection[0][1] = 0.0f;
-		screen_projection[0][2] = 0.0f;
-		screen_projection[0][3] =
-			-1.0f - 1.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_WIDTH;
-		screen_projection[1][0] = 0.0f;
-		screen_projection[1][1] =
-			-2.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT;
-		screen_projection[1][2] = 0.0f;
-		screen_projection[1][3] =
-			1.0f + 1.0f / (real)ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT;
-		screen_projection[2][0] = 0.0f;
-		screen_projection[2][1] = 0.0f;
-		screen_projection[2][2] = 0.0f;
-		screen_projection[2][3] = 0.5f;
-		screen_projection[3][0] = 0.0f;
-		screen_projection[3][1] = 0.0f;
-		screen_projection[3][2] = 0.0f;
-		screen_projection[3][3] = 1.0f;
-		screen_projection[4][0] = 1.0f;
-		screen_projection[4][1] = 1.0f;
-		screen_projection[4][2] = 0.0f;
-		screen_projection[4][3] = 1.0f;
-		IDirect3DDevice8_SetVertexShaderConstant(
-			global_d3d_device,
-			-68,
-			screen_projection,
-			5);
-
-		csmemset(&pixel_shader, 0, sizeof(pixel_shader));
-		pixel_shader.texture_modes = PS_TEXTUREMODES(
-			PS_TEXTUREMODES_PROJECT2D,
-			PS_TEXTUREMODES_NONE,
-			PS_TEXTUREMODES_NONE,
-			PS_TEXTUREMODES_NONE);
-		pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
-		pixel_shader.final_combiner_inputs_abcd = PS_COMBINERINPUTS(
-			PS_REGISTER_ZERO,
-			PS_REGISTER_ZERO,
-			PS_REGISTER_ZERO,
-			PS_REGISTER_T0);
-		rasterizer_set_pixel_shader(&pixel_shader);
-
-		rasterizer_set_target(
-			_rasterizer_target_render_secondary,
-			0,
-			0,
-			FALSE,
-			FALSE);
-		rasterizer_set_stencil_mode(RASTERIZER_STENCIL_MODE_NONE);
-
-		IDirect3DDevice8_Begin(global_d3d_device, D3DPT_TRIANGLEFAN);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			4,
-			global_window_parameters.camera.viewport_bounds.x0,
-			global_window_parameters.camera.viewport_bounds.y1);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			0,
-			0,
-			0);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			4,
-			global_window_parameters.camera.viewport_bounds.x1,
-			global_window_parameters.camera.viewport_bounds.y1);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			0,
-			ACTIVE_CAMOUFLAGE_SCREEN_WIDTH,
-			0);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			4,
-			global_window_parameters.camera.viewport_bounds.x1,
-			global_window_parameters.camera.viewport_bounds.y0);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			0,
-			ACTIVE_CAMOUFLAGE_SCREEN_WIDTH,
-			ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			4,
-			global_window_parameters.camera.viewport_bounds.x0,
-			global_window_parameters.camera.viewport_bounds.y0);
-		IDirect3DDevice8_SetVertexData2s(
-			global_d3d_device,
-			0,
-			0,
-			ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT);
-		IDirect3DDevice8_End(global_d3d_device);
-
-		rasterizer_set_target(
-			global_window_parameters.rasterizer_target,
-			0,
-			0,
-			FALSE,
-			TRUE);
+		rasterizer_active_camouflage_copy_screen();
 		rasterizer_set_stencil_mode(RASTERIZER_STENCIL_MODE_REJECT);
 
 		bounds.x0 = 512;
@@ -941,3 +956,170 @@ void rasterizer_active_camouflage_draw(
 }
 
 /* ---------- private code */
+
+#ifdef HALO_LINUX
+/* (port) Halo 2's scope screens (the sniper rifle's lens: h2_weapons.c's
+h2w_scope_camera_shader). Halo 2 draws the view down the barrel with a
+texture camera and its scope shader multiplies the scope_view overlay
+over it; the owner's MCC frames show the lens as a live picture about the
+crosshair - the warthog under the crosshair in the lens's middle -, the
+screen's middle shrunk about 0.25 times into it, the weapon not in it.
+Here the lens's first map, its stand-in bitmap (H2_SCOPE_CAMERA_BITMAP),
+is drawn from a copy of the screen in the secondary target (the active
+camouflage's 320x240 copy), its middle window mapped over the lens's
+coordinates (0..1 over the overlay). The copy is made once the world and
+its transparent geometry are drawn, before the first-person weapon: this
+engine draws the weapon first (the world kept off it by the stencil), so
+in a window after one whose lens was drawn its opaque parts are held back
+and drawn then instead (rasterizer_models_first_person_hold/_draw, their
+depth nearer than the world's - rasterizer_set_frustum_z). Its first
+window with the rifle shows its own near parts in the lens.
+The Vita tier's levels have no stand-in (h2_weapons.c makes it for the PC
+tier's: on the Vita each copy splits the screen's scene and waits for the
+GPU), so there none of this runs.
+HALO_SCOPE_CAMERA=0 leaves the stand-in (a dim glass under the overlay);
+HALO_SCOPE_CAMERA_HOLD=0 draws the weapon first as before (in the lens) */
+enum
+{
+	/* the window's height, a fraction of the view's; its width the lens's
+	shape (the overlay's frame as MCC draws it, 1.65 wide a high): the
+	owner's MCC frames at 1920x1080 show 540x328 pixels of the screen in
+	the lens */
+	SCOPE_CAMERA_WINDOW_HEIGHT_PERCENT = 30,
+	SCOPE_CAMERA_LENS_ASPECT_PERCENT = 165
+};
+
+static boolean rasterizer_scope_camera_enabled(
+	void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		const char *setting = getenv("HALO_SCOPE_CAMERA");
+
+		enabled = !setting || atoi(setting) != 0;
+	}
+
+	return enabled != 0;
+}
+
+boolean rasterizer_scope_camera_map(
+	long bitmap_index)
+{
+	extern unsigned long halo_map_generation;
+	static unsigned long generation = 0;
+	static long camera_bitmap_index = NONE;
+	static boolean looked_up = FALSE;
+
+	if (bitmap_index == NONE || !rasterizer_scope_camera_enabled())
+		return FALSE;
+	if (!looked_up || generation != halo_map_generation)
+	{
+		/* (port/linux/game/h2_level.h's H2_SCOPE_CAMERA_BITMAP: on Halo 2
+		levels only) */
+		camera_bitmap_index = tag_loaded('bitm', "h2\\bitmaps\\scope camera");
+		generation = halo_map_generation;
+		looked_up = TRUE;
+	}
+
+	return camera_bitmap_index != NONE && bitmap_index == camera_bitmap_index;
+}
+
+/* (the lens drawn in this window - the next one's first-person weapon held
+back -, and the screen copied with the world's behind the weapon) */
+static boolean scope_camera_lens_drawn = FALSE;
+static boolean scope_camera_copy_fresh = FALSE;
+/* (rasterizer_set_frustum_z: the first-person weapon's depth drawn nearer
+than the world's, as it is drawn after it) */
+boolean rasterizer_first_person_depth_nearest = FALSE;
+
+boolean rasterizer_scope_camera_hold_first_person(
+	void)
+{
+	static int hold = -1;
+	boolean wanted;
+
+	if (hold < 0)
+	{
+		const char *setting = getenv("HALO_SCOPE_CAMERA_HOLD");
+
+		hold = !setting || atoi(setting) != 0;
+	}
+	wanted = hold &&
+		scope_camera_lens_drawn &&
+		rasterizer_scope_camera_enabled() &&
+		global_window_parameters.rasterizer_target == _rasterizer_target_render_primary;
+	scope_camera_lens_drawn = FALSE;
+	scope_camera_copy_fresh = FALSE;
+	rasterizer_first_person_depth_nearest = wanted;
+
+	return wanted;
+}
+
+void rasterizer_scope_camera_first_person_draw(
+	void)
+{
+	if (rasterizer_models_first_person_held_count() <= 0)
+		return;
+	rasterizer_scope_camera_cache();
+	scope_camera_copy_fresh = TRUE;
+	rasterizer_models_first_person_draw();
+
+	return;
+}
+
+void rasterizer_scope_camera_cache(
+	void)
+{
+	short stencil_mode = rasterizer_get_stencil_mode();
+
+	if (global_window_parameters.rasterizer_target != _rasterizer_target_render_primary)
+		return;
+	/* (copied before the held-back weapon was drawn: that copy) */
+	if (scope_camera_copy_fresh)
+	{
+		scope_camera_copy_fresh = FALSE;
+		return;
+	}
+	rasterizer_active_camouflage_copy_screen();
+	rasterizer_set_stencil_mode(stencil_mode);
+
+	return;
+}
+
+void rasterizer_scope_camera_set_texture(
+	short stage,
+	real *u_transform,
+	real *v_transform)
+{
+	real view_width = (real)(global_window_parameters.camera.viewport_bounds.x1 - global_window_parameters.camera.viewport_bounds.x0);
+	real view_height = (real)(global_window_parameters.camera.viewport_bounds.y1 - global_window_parameters.camera.viewport_bounds.y0);
+	real height = (real)SCOPE_CAMERA_WINDOW_HEIGHT_PERCENT / 100.0f;
+	real width = view_width > 0.0f && view_height > 0.0f ?
+		height * view_height * ((real)SCOPE_CAMERA_LENS_ASPECT_PERCENT / 100.0f) / view_width :
+		height;
+
+	scope_camera_lens_drawn = TRUE;
+	rasterizer_set_target_as_texture(stage, _rasterizer_target_render_secondary, 0);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MIPFILTER, D3DTEXF_POINT);
+
+	/* (the copy's texels: the lens's 0..1 over the window about the
+	screen's middle; the copy is upside down to the lens's v) */
+	width = MIN(width, 1.0f);
+	u_transform[0] = width * (real)ACTIVE_CAMOUFLAGE_SCREEN_WIDTH;
+	u_transform[1] = 0.0f;
+	u_transform[2] = 0.0f;
+	u_transform[3] = (0.5f - 0.5f * width) * (real)ACTIVE_CAMOUFLAGE_SCREEN_WIDTH;
+	v_transform[0] = 0.0f;
+	v_transform[1] = -height * (real)ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT;
+	v_transform[2] = 0.0f;
+	v_transform[3] = (0.5f + 0.5f * height) * (real)ACTIVE_CAMOUFLAGE_SCREEN_HEIGHT;
+
+	return;
+}
+#endif
