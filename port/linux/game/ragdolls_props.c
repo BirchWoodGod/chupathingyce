@@ -361,6 +361,7 @@ static struct
 /* (the swinging props, later in the file) */
 static void props_swing_note_damage(long object_index, struct damage_data const *damage);
 static void props_turn(real_vector3d const *v, real_vector3d const *axis, real angle, real_vector3d *result);
+static void props_matrix_point(real_matrix4x3 const *m, real_point3d const *local, real_point3d *world);
 static boolean props_swing_posed(long object_index);
 
 /* ---------- globals */
@@ -1592,10 +1593,119 @@ static void props_set_passable(
 	SET_FLAG(object->object.flags, _object_no_collisions_bit, passable);
 }
 
-/* each machine, each tick: the light props a moving vehicle is about to
-strike let through (its body - a share of its sphere - swept the next few
-ticks meets the prop's sphere), the rest solid again once no vehicle is
-near; the machine that runs the game knocks them ahead (props_unit_contacts) */
+/* a vehicle's box in its own frame: its collision model's vertices, each
+node's put where the vehicle's nodes are (a definition's, kept) - what a
+prop meets, not its sphere (a Warthog's sphere reaches a metre past its
+bumpers: props were knocked before it touched them) */
+static boolean props_vehicle_box(
+	long vehicle_index,
+	struct object_datum const *vehicle,
+	real low[3],
+	real high[3])
+{
+	static struct { long definition_index; real low[3], high[3]; boolean valid; } boxes[8];
+	static short next_box;
+	struct object_definition const *definition = object_definition_get(vehicle->definition_index);
+	struct collision_model const *model;
+	real_matrix4x3 const *nodes;
+	real_vector3d axes[3];
+	short node_count, n, b, k;
+
+	for (k = 0; k < 8; k++)
+	{
+		if (boxes[k].definition_index == vehicle->definition_index && boxes[k].valid)
+		{
+			memcpy(low, boxes[k].low, sizeof(boxes[k].low));
+			memcpy(high, boxes[k].high, sizeof(boxes[k].high));
+			return TRUE;
+		}
+	}
+	if (definition->object.collision_model.index == NONE)
+		return FALSE;
+	model = collision_model_definition_get(definition->object.collision_model.index);
+	node_count = (short)(vehicle->object.node_matrices.size / (short)sizeof(real_matrix4x3));
+	nodes = (real_matrix4x3 const *)object_header_block_get(vehicle_index, &vehicle->object.node_matrices);
+	props_object_axes(&vehicle->object.forward, &vehicle->object.up, axes);
+	low[0] = low[1] = low[2] = 1e9f;
+	high[0] = high[1] = high[2] = -1e9f;
+	for (n = 0; n < model->nodes.count && n < node_count; n++)
+	{
+		struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct collision_node);
+
+		for (b = 0; b < node->bsps.count; b++)
+		{
+			struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, b, struct collision_bsp);
+			long v;
+
+			for (v = 0; v < bsp->vertices.count; v++)
+			{
+				real_point3d world;
+				real_vector3d offset;
+
+				props_matrix_point(&nodes[n], (real_point3d const *)TAG_BLOCK_GET_ELEMENT(&bsp->vertices, v,
+					struct collision_vertex), &world);
+				props_between(&vehicle->object.position, &world, &offset);
+				for (k = 0; k < 3; k++)
+				{
+					real along = props_dot(&offset, &axes[k]);
+
+					low[k] = MIN(low[k], along);
+					high[k] = MAX(high[k], along);
+				}
+			}
+		}
+	}
+	if (!(high[0] > low[0]))
+		return FALSE;
+	boxes[next_box].definition_index = vehicle->definition_index;
+	memcpy(boxes[next_box].low, low, sizeof(boxes[next_box].low));
+	memcpy(boxes[next_box].high, high, sizeof(boxes[next_box].high));
+	boxes[next_box].valid = TRUE;
+	next_box = (short)((next_box + 1) % 8);
+	return TRUE;
+}
+
+/* how far a point is from the vehicle's box (0 inside), and the box's
+nearest point to it, in the world */
+static real props_vehicle_box_distance(
+	struct object_datum const *vehicle,
+	real const low[3],
+	real const high[3],
+	real_point3d const *point,
+	real_vector3d const *shift,
+	real_point3d *nearest)
+{
+	real_vector3d axes[3], offset;
+	real local[3], clamped[3], distance2 = 0.f;
+	short k;
+
+	props_object_axes(&vehicle->object.forward, &vehicle->object.up, axes);
+	props_between(&vehicle->object.position, point, &offset);
+	if (shift)
+	{
+		offset.i -= shift->i;
+		offset.j -= shift->j;
+		offset.k -= shift->k;
+	}
+	for (k = 0; k < 3; k++)
+	{
+		local[k] = props_dot(&offset, &axes[k]);
+		clamped[k] = PIN(local[k], low[k], high[k]);
+		distance2 += (local[k] - clamped[k]) * (local[k] - clamped[k]);
+	}
+	*nearest = vehicle->object.position;
+	for (k = 0; k < 3; k++)
+		props_move(nearest, &axes[k], clamped[k]);
+	if (shift)
+		props_move(nearest, shift, 1.f);
+	return sqrtf(distance2);
+}
+
+/* each machine, each tick: a moving vehicle meeting a prop - its box (not
+its sphere) within the prop's reach now or a tick on -: a light one let
+through (it would stop the vehicle dead, as a wall) and knocked ahead, a
+heavy one pushed; the machine that runs the game moves them
+(props_unit_contacts handles the bipeds) */
 static void props_vehicle_passage(
 	boolean authority)
 {
@@ -1619,72 +1729,80 @@ static void props_vehicle_passage(
 	{
 		real_vector3d velocity = object->object.translational_velocity;
 		real speed = props_length(&velocity);
-		real body = PROPS_VEHICLE_BODY_SHARE * object->object.bounding_sphere_radius;
+		real low[3], high[3];
 
-		if (object->object.parent_object_index != NONE || speed < 0.02f)
+		if (object->object.parent_object_index != NONE || speed < 0.01f ||
+			!props_vehicle_box(iterator.index, object, low, high))
+		{
 			continue;
+		}
 		for (index = 0; index < props.count; index++)
 		{
 			struct props_prop *prop = &props.props[index];
 			struct object_datum *prop_object;
 			struct props_kind const *kind = &props.kinds[prop->kind];
-			real_vector3d to, away;
-			real_point3d nearest;
-			real t, distance, reach;
+			real_point3d middle, nearest, nearest_next;
+			real_vector3d to, away, axes[3];
+			real now, next, reach;
+			boolean light;
 
-			if (prop->state == _prop_free || kind->mass >= PROPS_VEHICLE_PASS_MASS ||
-				!(prop_object = object_try_and_get(prop->object_index)))
-			{
+			if (prop->state == _prop_free || !(prop_object = object_try_and_get(prop->object_index)))
 				continue;
-			}
+			/* (far: nothing) */
 			props_between(&object->object.bounding_sphere_center, &prop_object->object.bounding_sphere_center, &to);
-			reach = body + prop_object->object.bounding_sphere_radius;
-			if (props_length(&to) > reach + speed * PROPS_VEHICLE_LOOK_TICKS)
+			if (props_length(&to) > object->object.bounding_sphere_radius + prop->radius + 2.f * speed)
 				continue;
-			t = PIN(props_dot(&to, &velocity) / (speed * speed), 0.f, PROPS_VEHICLE_LOOK_TICKS);
-			nearest = object->object.bounding_sphere_center;
-			props_move(&nearest, &velocity, t);
-			distance = props_distance(&nearest, &prop_object->object.bounding_sphere_center);
-			if (distance > reach)
+			props_object_axes(&prop_object->object.forward, &prop_object->object.up, axes);
+			props_local_to_world(&prop_object->object.position, axes, props_object_scale(prop_object), &prop->local_middle,
+				&middle);
+			reach = prop->radius + 0.03f;
+			now = props_vehicle_box_distance(object, low, high, &middle, NULL, &nearest);
+			next = props_vehicle_box_distance(object, low, high, &middle, &velocity, &nearest_next);
+			if (now > reach && next > reach)
 				continue;
-			/* (struck, or about to be: through, and knocked ahead) */
-			if (prop->passable_ticks <= 0 && props_log_level())
+			light = kind->mass < PROPS_VEHICLE_PASS_MASS;
+			if (light)
 			{
-				platform_log("h2 physics: %s %08lx let through by vehicle %08lx (%.1f m/s)", kind->name,
-					(unsigned long)prop->object_index, (unsigned long)iterator.index,
-					(double)(speed * 3.048f * TICKS_PER_SECOND));
+				if (prop->passable_ticks <= 0 && props_log_level())
+				{
+					platform_log("h2 physics: %s %08lx let through by vehicle %08lx (%.1f m/s, %.2f from its box)", kind->name,
+						(unsigned long)prop->object_index, (unsigned long)iterator.index,
+						(double)(speed * 3.048f * TICKS_PER_SECOND), (double)MIN(now, next));
+				}
+				props_set_passable(prop, prop_object, TRUE);
 			}
-			props_set_passable(prop, prop_object, TRUE);
 			if (authority && (prop->state == _prop_awake || props_wake(prop, "a vehicle")))
 			{
-				/* (no more than the vehicle's own speed, and the most a blow
-				gives: a tire knocked some metres, not over the roofs) */
 				real share = MIN(1.f, props_push_share(PROPS_VEHICLE_MASS, kind->mass));
 				real wanted = MIN(speed * share, 0.8f * PROPS_MAXIMUM_SPEED);
 				real_vector3d prop_velocity, direction, dv;
-				real_point3d middle;
 				real along;
 
-				/* (along the vehicle's way, and out to the side it is on) */
-				away = to;
-				away.k = 0.f;
-				props_normalize(&away);
+				/* (along the vehicle's way and out from its box where it meets
+				the prop) */
+				props_between(now <= next ? &nearest : &nearest_next, &middle, &away);
+				if (props_normalize(&away) < 1e-4f)
+				{
+					away = velocity;
+					props_normalize(&away);
+				}
 				direction = velocity;
 				props_normalize(&direction);
-				direction.i += 0.5f * away.i;
-				direction.j += 0.5f * away.j;
+				direction.i += away.i;
+				direction.j += away.j;
+				direction.k += MAX(0.f, away.k);
 				props_normalize(&direction);
 				props_middle(prop, &middle, &prop_velocity);
 				along = props_dot(&prop_velocity, &direction);
 				if (along < wanted)
 				{
+					real_point3d at = now <= next ? nearest : nearest_next;
+
 					dv.i = direction.i * (wanted - along);
 					dv.j = direction.j * (wanted - along);
-					dv.k = direction.k * (wanted - along) + 0.2f * (wanted - along);
-					/* (struck low on the vehicle's side: it tumbles) */
-					middle.z -= 0.3f * prop->radius;
-					props_move(&middle, &away, -0.5f * prop->radius);
-					props_push(prop, &middle, &dv);
+					dv.k = direction.k * (wanted - along) + (light ? 0.15f * (wanted - along) : 0.f);
+					/* (struck where the box meets it: it turns as well as goes) */
+					props_push(prop, &at, &dv);
 				}
 			}
 		}
@@ -1744,8 +1862,7 @@ static void props_unit_contacts(
 			real_vector3d to;
 			short ray;
 
-			if (prop->state == _prop_free || prop->passable_ticks > 0 ||
-				(vehicle && props.kinds[prop->kind].mass < PROPS_VEHICLE_PASS_MASS) ||
+			if (prop->state == _prop_free || prop->passable_ticks > 0 || vehicle ||
 				!(prop_object = object_try_and_get(prop->object_index)))
 			{
 				continue;
