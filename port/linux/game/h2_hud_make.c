@@ -497,6 +497,29 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 		h2h.huds[h2h.hud_count].nhdt = nhdt;
 		snprintf(h2h.huds[h2h.hud_count++].owner, 64, "h2\\weapons\\%s", h2w.weapons[i]->name);
 	}
+	/* the vehicles' guns' HUDs (their reticles and meters), owned "vehicle:<kind>":
+	h2_hud.c draws one for the unit that aims the gun */
+	{
+		static struct { char const *kind, *weapon; } const guns[] =
+		{
+			{ "ghost", "objects\\vehicles\\ghost\\weapon\\ghost_gun" },
+			{ "chaingun", "objects\\vehicles\\warthog\\turrets\\chaingun\\weapon\\chaingun_turret" },
+			{ "gauss", "objects\\vehicles\\warthog\\turrets\\gauss\\weapon\\gauss_turret" },
+			{ "turret", "objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap" },
+		};
+		long g;
+
+		for (g = 0; g < 4 && h2h.hud_count < H2H_MAXIMUM_HUDS; g++)
+		{
+			long weapon = h2v_tag_named(cache, 'weap', guns[g].weapon), nhdt;
+			struct h2_cache_tag t;
+
+			if (weapon == NONE || !h2_cache_tag_get(cache, weapon, &t) || (nhdt = h2_cache_reference(cache, t.address + 0x2B0)) == NONE)
+				continue;
+			h2h.huds[h2h.hud_count].nhdt = nhdt;
+			snprintf(h2h.huds[h2h.hud_count++].owner, 64, "vehicle:%s", guns[g].kind);
+		}
+	}
 	/* (a white texel's bitmap: the scoreboard's rows' backgrounds, h2_hud.c) */
 	{
 		unsigned char texels[64], *out = malloc(16);
@@ -517,6 +540,23 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 	header.signature = H2_HUD_FILE_SIGNATURE;
 	header.version = H2_HUD_FILE_VERSION;
 	header.hud_count = h2h.hud_count;
+	/* (Halo 2's HUD globals' motion sensor, 0x290: its range and the slowest
+	speed that shows a unit on it) */
+	{
+		long hudg = h2v_tag_named(cache, 'hudg', "ui\\hud\\default");
+		struct h2_cache_tag globals;
+
+		if (hudg != NONE && h2_cache_tag_get(cache, hudg, &globals))
+		{
+			float range = h2w_read_real(cache, globals.address + 0x290), minimum = h2w_read_real(cache, globals.address + 0x294);
+
+			if (range > 1.0f && range < 100.0f && minimum >= 0.0f && minimum < 1.0f)
+			{
+				header.motion_sensor_range = range;
+				header.motion_sensor_minimum_speed = minimum;
+			}
+		}
+	}
 	fwrite(&header, sizeof(header), 1, file);
 	for (i = 0; i < h2h.hud_count; i++)
 		h2h_write_hud(build, file, h2h.huds[i].nhdt, h2h.huds[i].owner);

@@ -5373,9 +5373,19 @@ static void main_test_commands_update(
 		else if (!strncmp(commands[index].command, "@kill ", 6))
 		{
 			long player_absolute_index = atol(commands[index].command + 6);
+			/* ("@kill P Q": by player Q, as a kill in the game) */
+			char const *killer_text = strchr(commands[index].command + 6, ' ');
+			long killer_absolute_index = killer_text ? atol(killer_text + 1) : NONE;
+			long killer_datum_index = NONE;
 			struct data_iterator iterator;
 			struct player_datum *player;
 
+			data_iterator_new(&iterator, player_data);
+			while (killer_absolute_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == killer_absolute_index)
+					killer_datum_index = iterator.datum_index;
+			}
 			data_iterator_new(&iterator, player_data);
 			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 			{
@@ -5383,7 +5393,7 @@ static void main_test_commands_update(
 					player->unit_index != NONE)
 				{
 					platform_log("test command: player %ld killed", player_absolute_index);
-					damage_kill_object_for_player(player->unit_index, NONE);
+					damage_kill_object_for_player(player->unit_index, killer_datum_index);
 				}
 			}
 		}

@@ -166,6 +166,7 @@ struct h2v_vehicle
 	float driving[9];
 	boolean has_driving;
 	float vitality;             /* (Halo 2's model's damage info's maximum vitality) */
+	short blip_size;            /* (its motion sensor blip's size, 0x194: 0 medium, 1 small, 2 large; -1 none read) */
 };
 
 /* the pieces a vehicle's damage throws off (Halo 2's garbage, h2v_debris_names):
@@ -307,6 +308,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 		return NULL;
 	v->kind = kind;
 	v->base_vehicle = NONE;
+	v->blip_size = -1;
 	v->gun_sound = NONE;
 	v->gun_damage_tag = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
@@ -377,6 +379,13 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			for (q = 0; q < 9; q++)
 				v->driving[q] = h2w_read_real(cache, t.address + 0x1F4 + 4 * q);
 			v->has_driving = v->driving[0] > 0.0f;
+			/* (its motion sensor blip's size) */
+			{
+				unsigned char const *size = h2_cache_at(cache, t.address + 0x194, 2);
+
+				if (size && size[0] <= 2 && size[1] == 0)
+					v->blip_size = size[0];
+			}
 		}
 	}
 	/* Halo 2's vehicle's vitality (its hlmt's damage info, 0x60: 0xF8 each,
@@ -839,6 +848,10 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				writef(region_at(r, root + 0x318), v->driving[8] / 30.0f);
 			}
 		}
+		/* Halo 2's motion sensor blip size (large for a Warthog or Ghost, small
+		for the gun Warthogs) */
+		if (v->blip_size >= 0)
+			write16(region_at(r, root + offsetof(struct unit_definition, unit.blip_type)), (unsigned short)v->blip_size);
 		/* its collision model's damage (the stand-in's, this level's copy):
 		Halo 2's vehicles smoke when hurt and blow up in fire when killed
 		(the owner's MCC frames) - the frag grenade's smoke and fire

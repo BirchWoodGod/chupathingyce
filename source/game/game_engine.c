@@ -2592,6 +2592,13 @@ static boolean can_delete_item(
 	return result;
 }
 
+static boolean h2_multiplayer_event_message(
+	long player_index,
+	long message,
+	long message_data,
+	wchar_t *buffer,
+	long buffer_size);
+
 static boolean multiplayer_message_internal(
 	long player_index,
 	long message,
@@ -2600,6 +2607,10 @@ static boolean multiplayer_message_internal(
 	long buffer_size)
 {
 	boolean result = FALSE;
+
+	/* port: a Halo 2 level's kill lines are Halo 2's own */
+	if (h2_multiplayer_event_message(player_index, message, message_data, buffer, buffer_size))
+		return TRUE;
 
 	if (game_engine->format_message)
 	{
@@ -4225,6 +4236,73 @@ enum game_engine_message
 	_game_engine_message_time_left,
 	NUMBER_OF_GAME_ENGINE_MESSAGES,
 };
+
+/* port: a Halo 2 level's kill lines (port/linux/game/h2_hud.c reads Halo 2's
+words from the player's own files): the dead player's "killed by", a
+betrayal, a suicide; the killer's "you killed" and its medals. TRUE if the
+buffer has one */
+static boolean h2_multiplayer_event_message(
+	long player_index,
+	long message,
+	long message_data,
+	wchar_t *buffer,
+	long buffer_size)
+{
+	extern int h2_hud_event_text(int event, wchar_t const *cause, wchar_t const *effect, wchar_t *out, long out_count);
+	struct player_datum *other = message_data != NONE ? player_try_and_get(message_data) : NULL;
+	wchar_t const *other_name = other ? other->name : NULL;
+	int event = NONE;
+	boolean as_cause = FALSE;
+
+	switch (message)
+	{
+	case _game_engine_message_killed_by_unknown:
+	case _game_engine_message_killed_by_self:
+		event = 4;
+		break;
+	case _game_engine_message_killed_by_player:
+		event = 1;
+		as_cause = TRUE;
+		break;
+	case _game_engine_message_killed_by_friendly_fire:
+		event = 2;
+		as_cause = TRUE;
+		break;
+	case _game_engine_message_killed_friendly:
+		event = 3;
+		break;
+	case _game_engine_message_killed_enemy:
+	case _game_engine_message_killed_enemy_with_score:
+		event = 0;
+		break;
+	case _game_engine_message_double_kill:
+	case _game_engine_message_double_kill_with_score:
+		event = 5;
+		break;
+	case _game_engine_message_triple_kill:
+	case _game_engine_message_triple_kill_with_score:
+		event = 6;
+		break;
+	case _game_engine_message_multi_kill:
+	case _game_engine_message_multi_kill_with_score:
+		event = 7;
+		break;
+	case _game_engine_message_five_kills_in_row:
+	case _game_engine_message_five_kills_in_row_with_score:
+		event = 8;
+		break;
+	case _game_engine_message_ten_kills_in_a_row:
+	case _game_engine_message_ten_kills_in_a_row_with_score:
+		event = 9;
+		break;
+	default:
+		return FALSE;
+	}
+	/* (a line that names someone needs him) */
+	if ((event <= 3 && event != 4) && !other)
+		return FALSE;
+	return h2_hud_event_text(event, as_cause ? other_name : NULL, as_cause ? NULL : other_name, buffer, buffer_size) != 0;
+}
 
 enum
 {
