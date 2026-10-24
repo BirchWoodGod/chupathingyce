@@ -951,16 +951,18 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 			a white core along its edges. Its mask drawn as colour was a
 			pink and white blade) */
 			float body = p[2] / 255.0f, edge = p[1] / 255.0f, inner = p[0] / 255.0f;
-			float glow = body * 0.6f + inner * 0.3f, white = edge * edge;
+			float glow = body * 0.45f + inner * 0.2f, white = edge * edge;
 			int c;
 
 			for (c = 0; c < 3; c++)
 			{
 				/* (B G R: the constants' bytes 0 1 2) */
 				float bright = (float)((blade_colours[0] >> (8 * c)) & 255), dark = (float)((blade_colours[1] >> (8 * c)) & 255);
-				float v = dark * body * 4.0f + bright * glow;
+				float v = dark * body * 3.0f + bright * glow;
 
-				v = v + (255.0f - v) * white * 0.7f;
+				/* (the outline toward a pale magenta - the owner's MCC
+				frames' pink edges - not plain white) */
+				v = v + ((c == 1 ? 130.0f : 255.0f) - v) * white * 0.8f;
 				p[c] = (unsigned char)(v > 255.0f ? 255.0f : v < 0.0f ? 0.0f : v);
 			}
 			p[3] = 255;
