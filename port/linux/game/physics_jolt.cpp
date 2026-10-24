@@ -592,8 +592,25 @@ void physics_jolt_set_transform(int body, float const position[3], float const r
 void physics_jolt_move_kinematic(int body, float const position[3], float const rotation[4], float dt)
 {
 	BodyID id = body_id(body);
-	if (!id.IsInvalid())
-		the_world->system.GetBodyInterfaceNoLock().MoveKinematic(id, RVec3(vec(position)), quat(rotation), dt);
+	if (id.IsInvalid())
+		return;
+	BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
+	RVec3 to(vec(position));
+	Quat turn = quat(rotation);
+	/* (a parked vehicle - within 2 mm and about a tenth of a degree of
+	where its body is, the game's own settling -: left where it is, so it
+	sleeps; a kinematic body moved each tick stays awake, and one awake body
+	costs a whole step's work) */
+	RVec3 at;
+	Quat was;
+	bodies.GetPositionAndRotation(id, at, was);
+	if (Vec3(at - to).LengthSq() < 0.002f * 0.002f && was.IsClose(turn, 1e-6f))
+	{
+		if (bodies.IsActive(id))
+			bodies.SetLinearAndAngularVelocity(id, Vec3::sZero(), Vec3::sZero());
+		return;
+	}
+	bodies.MoveKinematic(id, to, turn, dt);
 }
 
 void physics_jolt_get_transform(int body, float position[3], float rotation[4])
