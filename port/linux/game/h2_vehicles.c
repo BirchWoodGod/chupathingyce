@@ -93,6 +93,39 @@ static struct h2v_rename const h2v_warthog_names[] =
 	{ NULL, NULL },
 };
 
+/* the anti-personnel turret on the Warthog's rig (its graph's nodes by
+index: its gunner's aim turns the gun mount base - the turret's arm, its
+yaw - and the gun - its pitch): Halo 2's turret's base the hull, at the
+ground, the arm's pivot above it, the gun's above that (Halo 2's model's
+own places); the rest unused */
+static struct h2v_skeleton_node const h2v_turret_skeleton[] =
+{
+	{ "frame hull", -1, { 0.0f, 0.0f, 0.035f } },
+	{ "frame gun mount base", 0, { 0.0f, 0.0f, 0.253f } },
+	{ "frame left back suspension", 0, { -0.393f, 0.1106f, -0.1899f } },
+	{ "frame left front suspension", 0, { 0.4283f, 0.1106f, -0.1948f } },
+	{ "frame right back suspension", 0, { -0.393f, -0.1085f, -0.1899f } },
+	{ "frame right front suspension", 0, { 0.4283f, -0.1085f, -0.1948f } },
+	{ "frame steering wheel", 0, { 0.1473f, 0.1696f, 0.1209f } },
+	{ "frame chain", 1, { 0.0f, 0.0f, 0.0f } },
+	{ "frame gun", 1, { 0.0f, 0.0f, 0.187f } },
+	{ "frame left back engine", 2, { -0.237f, 0.0894f, -0.0401f } },
+	{ "frame left front engine", 3, { 0.2417f, 0.0894f, -0.0352f } },
+	{ "frame right back engine", 4, { -0.237f, -0.0915f, -0.0401f } },
+	{ "frame right front engine", 5, { 0.2417f, -0.0915f, -0.0352f } },
+	{ "frame barrels", 8, { 0.0f, 0.0f, 0.0f } },
+	{ "frame left back tire", 9, { 0.0f, 0.18f, 0.0f } },
+	{ "frame left front tire", 10, { 0.0f, 0.18f, 0.0f } },
+	{ "frame right back tire", 11, { 0.0f, -0.18f, 0.0f } },
+	{ "frame right front tire", 12, { 0.0f, -0.18f, 0.0f } },
+};
+
+static struct h2v_rename const h2v_turret_names[] =
+{
+	{ "base", "frame hull" }, { "arm", "frame gun mount base" }, { "gun", "frame gun" }, { "charging handle", "frame gun" },
+	{ NULL, NULL },
+};
+
 static struct h2v_skeleton_node const h2v_ghost_skeleton[] =
 {
 	{ "frame hull", -1, { 0.3928f, 0.0f, 0.1711f } },
@@ -122,6 +155,7 @@ static struct h2v_kind
 	struct h2v_piece pieces[H2V_MAXIMUM_PIECES];
 	char const *gun;
 	boolean gun_bolt;           /* (the gauss cannon) its projectile the kit's rocket made a bolt; else the stand-in gun's own, made Halo 2's */
+	boolean unturned;           /* (the turret) its nodes' default turns made none (h2v_model_unturn) */
 } const h2v_kinds[] =
 {
 	{
@@ -139,6 +173,13 @@ static struct h2v_kind
 			{ "objects\\vehicles\\warthog\\turrets\\chaingun\\chaingun", { -0.5f, 0.0f, 0.439f } },
 		},
 		"objects\\vehicles\\warthog\\turrets\\chaingun\\weapon\\chaingun_turret", FALSE,
+	},
+	{
+		"h_turret_ap", "vehicles\\warthog\\warthog", h2v_turret_skeleton, 18, h2v_turret_names,
+		{
+			{ "objects\\vehicles\\h_turret_ap\\h_turret_ap", { 0.0f, 0.0f, 0.0f } },
+		},
+		"objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap", FALSE, TRUE,
 	},
 	{
 		"ghost", "vehicles\\ghost\\ghost_mp", h2v_ghost_skeleton, 5, h2v_ghost_names,
@@ -278,7 +319,10 @@ H2_ALIGN static boolean h2v_model_reorder(struct h2w_model *m, struct h2v_skelet
 				map[i] = (short)k;
 		}
 		if (map[i] == NONE)
+		{
+			platform_log("h2 vehicles: node '%s' is not the stand-in's", m->nodes[i].name);
 			return FALSE;
+		}
 	}
 	for (k = 0; k < count; k++)
 	{
@@ -323,6 +367,52 @@ H2_ALIGN static boolean h2v_model_reorder(struct h2w_model *m, struct h2v_skelet
 	return TRUE;
 }
 
+/* a model's nodes' default turns made none (their inverses: no turn, less
+their default places), its markers moved to stay where they were */
+H2_ALIGN static void h2v_model_unturn(struct h2w_model *m)
+{
+	float places[H2W_MAXIMUM_NODES][3];
+	long i;
+	int c;
+
+	for (i = 0; i < m->node_count; i++)
+	{
+		float const *inv = m->nodes[i].inverse;
+
+		/* (the inverse takes a point v to forward*v.x + left*v.y + up*v.z +
+		position: the default place is where it takes to none) */
+		for (c = 0; c < 3; c++)
+			places[i][c] = -(inv[3 * c] * inv[9] + inv[3 * c + 1] * inv[10] + inv[3 * c + 2] * inv[11]);
+	}
+	for (i = 0; i < m->marker_count; i++)
+	{
+		struct h2w_marker *mk = &m->markers[i];
+		float const *inv;
+		float d[3], world[3];
+
+		if (mk->node < 0 || mk->node >= m->node_count)
+			continue;
+		inv = m->nodes[mk->node].inverse;
+		for (c = 0; c < 3; c++)
+			d[c] = mk->translation[c] - inv[9 + c];
+		for (c = 0; c < 3; c++)
+			world[c] = inv[3 * c] * d[0] + inv[3 * c + 1] * d[1] + inv[3 * c + 2] * d[2];
+		for (c = 0; c < 3; c++)
+			mk->translation[c] = world[c] - places[mk->node][c];
+	}
+	for (i = 0; i < m->node_count; i++)
+	{
+		float *inv = m->nodes[i].inverse;
+
+		memset(inv, 0, sizeof(float) * 9);
+		inv[0] = inv[4] = inv[8] = 1.0f;
+		for (c = 0; c < 3; c++)
+			inv[9 + c] = -places[i][c];
+		m->nodes[i].rotation[0] = m->nodes[i].rotation[1] = m->nodes[i].rotation[2] = 0.0f;
+		m->nodes[i].rotation[3] = 1.0f;
+	}
+}
+
 /* a vehicle of a kind made; NULL if it cannot be */
 H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long kind)
 {
@@ -351,9 +441,24 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 
 		v->model.piece_region = p ? "hull" : NULL;
 
-		if (tag != NONE && h2w_model_add_renamed(build, &v->model, tag, NULL, h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT), FALSE, k->names,
-			k->pieces[p].offset))
-			piece_count++;
+		if (tag != NONE)
+		{
+			/* (the detail asked for, else the nearest the model has: the
+			turret has fewer) */
+			static short const details[] = { -1, 3, 4, 5, 1, 0 };
+			int d;
+
+			for (d = 0; d < (int)(sizeof(details) / sizeof(details[0])); d++)
+			{
+				short detail = details[d] < 0 ? h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT) : details[d];
+
+				if (h2w_model_add_renamed(build, &v->model, tag, NULL, detail, FALSE, k->names, k->pieces[p].offset))
+				{
+					piece_count++;
+					break;
+				}
+			}
+		}
 	}
 	/* (boarding, h2_caps_boarding: each boarding marker - "warthog b d
 	enter"... - again as "<name> board", its turn Halo 2's own: the
@@ -386,9 +491,45 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			}
 		}
 	}
+	/* (the turret: its nodes' default turns this engine's - none - in place
+	of Halo 2's: the stand-in's aim turns them from none, and Halo 2's
+	turret's gun lies turned in its default; markers moved with them) */
+	if (piece_count && h2v_kinds[kind].unturned && !getenv("HALO_H2_TURRET_AS_IS"))
+		h2v_model_unturn(&v->model);
 	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count) || !h2w_model_finish(build, &v->model))
 	{
 		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
+		if (getenv("HALO_H2_DEBUG_MARKERS"))
+		{
+			long i;
+
+			for (i = 0; i < h2_cache_tag_count(cache); i++)
+			{
+				struct h2_cache_tag c;
+
+				if (h2_cache_tag_get(cache, i, &c) && strstr(h2_cache_tag_name(cache, i), k->collection))
+				{
+					long count, n;
+					unsigned long nodes;
+
+					platform_log("h2 vehicles: %s: tag %.4s %s", k->collection, (char const *)&c.group_tag, h2_cache_tag_name(cache, i));
+					if (c.group_tag == 'mode' && h2_cache_block(cache, c.address + 0x48, 0x60, &count, &nodes))
+					{
+						for (n = 0; n < count; n++)
+						{
+							char name[32];
+							unsigned char const *at = h2_cache_at(cache, nodes + 0x60 * n, 0x60);
+
+							if (!at)
+								continue;
+							h2w_name(cache, read32(at), name, sizeof(name));
+							platform_log("h2 vehicles: %s: node %ld '%s' parent %d at %.3f %.3f %.3f", k->collection, n, name, (int)(short)read16(at + 4),
+								readf(at + 0xC), readf(at + 0x10), readf(at + 0x14));
+						}
+					}
+				}
+			}
+		}
 		free(v);
 		return NULL;
 	}
@@ -812,6 +953,20 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 	if (!seats)
 		return;
 	memcpy(seats, region_at(r, from - r->link), sizeof(*seats) * (unsigned long)count);
+	/* (the anti-personnel turret: the stand-in Warthog's gunner's seat
+	alone, seen in third person, Halo 2's turret's) */
+	if (!strcmp(v->name, "h_turret_ap"))
+	{
+		for (i = 0; i < count && strcmp(seats[i].label, "W-gunner"); i++)
+			;
+		if (i < count)
+		{
+			seats[0] = seats[i];
+			count = 1;
+			seats[0].flags |= 1UL << _unit_seat_third_person_camera_bit;
+			seats[0].flags &= ~(1UL << _unit_seat_first_person_camera_bit);
+		}
+	}
 	for (k = 0; k < (long)(sizeof(h2v_boarding_seats) / sizeof(h2v_boarding_seats[0])) && boarded < MAXIMUM_BOARDED_SEATS && h2_caps_boarding(); k++)
 	{
 		if (strncmp(v->name, h2v_boarding_seats[k].collection_prefix, strlen(h2v_boarding_seats[k].collection_prefix)))
@@ -1054,7 +1209,8 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		(the owner's MCC frames) - the frag grenade's smoke and fire
 		explosion as its damaged and destroyed effects */
 		{
-			long coll = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12));
+			/* (the turret's is none: the stand-in's is the Warthog's) */
+			long coll = strcmp(v->name, "h_turret_ap") ? (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12)) : NONE;
 			unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
 
 			if (getenv("HALO_H2_DEBUG") && coll_root)
@@ -1124,6 +1280,15 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			for (q = 0; q < 9; q++)
 				fprintf(stderr, " %.3f", readf(region_at(r, root + 0x2F8 + 4 * q)));
 			fprintf(stderr, "\n");
+		}
+		/* (the anti-personnel turret: Halo 2's turret, type 6, fixed where
+		it stands - no physics -, nothing to collide with - the stand-in's
+		is a Warthog's -, its gunner's seat alone) */
+		if (!strcmp(v->name, "h_turret_ap"))
+		{
+			write16(region_at(r, root + 0x2F4), 6);
+			region_reference(r, root + offsetof(struct unit_definition, object.physics), 0, 0xFFFFFFFFUL);
+			region_reference(r, root + offsetof(struct unit_definition, object.collision_model), 0, 0xFFFFFFFFUL);
 		}
 		/* its gun: the stand-in's, or (a Gauss Warthog) one made from it */
 		{
