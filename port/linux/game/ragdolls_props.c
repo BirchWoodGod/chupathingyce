@@ -1727,9 +1727,23 @@ void ragdolls_props_note_damage(
 		props_normalize(&direction);
 		speed = MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND * PROPS_EXPLOSION_SHARE *
 			PIN(damage->scale, 0.f, 1.f) * mass_scale;
-		/* (at the face toward the blast: it turns as it goes) */
+		/* (at its point nearest the blast: a blast low at its side has a
+		moment about its middle, and tips it over as it throws it) */
 		at = middle;
-		props_move(&at, &direction, -0.5f * prop->radius);
+		{
+			real nearest = 1e9f;
+
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				real distance = props_distance(&prop->particles[index].position, &damage->epicenter);
+
+				if (distance < nearest)
+				{
+					nearest = distance;
+					at = prop->particles[index].position;
+				}
+			}
+		}
 	}
 	else
 	{
