@@ -735,6 +735,12 @@ static long const speed_of_sound_threshold = 250;
 static real const sound_priority_epsilon = 0.1f;
 
 real sound_gain_under_dialog = 0.7f;
+#ifdef HALO_LINUX
+/* port: the fade (milliseconds) of a sound whose channel another takes;
+0 (the retail engine's), it stops at once (h2_sound.c sets Halo 2's) */
+long sound_steal_fade_milliseconds = 0;
+void dsound_fade_next_stop(unsigned long milliseconds, char const *name);
+#endif
 struct sound_platform_definition *platform_definitions[2] =
 {
 	&platform_sound_dsound,
@@ -4011,7 +4017,21 @@ static void prioritize_sounds(
 							"sound_valid_for_channel(definition->compression, definition->encoding, definition->sample_rate, sound->source.spatialization_mode, channel->type_flags)");
 						if (channel->sound_index != NONE)
 						{
+#ifdef HALO_LINUX
+							/* port: a sound that takes a playing one's channel (its
+							class's limit reached, or a lower priority's) fades that
+							one out over sound_steal_fade_milliseconds, not cut dead
+							(dsound_sdl.c; Halo 2's levels: h2_sound.c) */
+							if (sound_steal_fade_milliseconds > 0)
+							{
+								dsound_fade_next_stop((unsigned long)sound_steal_fade_milliseconds,
+									tag_get_name(sound_get(channel->sound_index)->definition_index));
+							}
+#endif
 							sound_stop(channel->sound_index);
+#ifdef HALO_LINUX
+							dsound_fade_next_stop(0, NULL);
+#endif
 						}
 
 #ifdef HALO_LINUX

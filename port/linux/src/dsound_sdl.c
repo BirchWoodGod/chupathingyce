@@ -1030,6 +1030,7 @@ starts over from the head and skips the voices it has mixed already */
 static unsigned long stream_list_generation;
 static unsigned long mix_pass;
 static void mix_buffers(float *output, unsigned long frames);
+static void fade_tails_mix(float *output, unsigned long frames);
 
 static void mix(float *output, unsigned long frames)
 {
@@ -1089,6 +1090,7 @@ static void mix(float *output, unsigned long frames)
 		stream = next;
 	}
 	mix_buffers(output, frames);
+	fade_tails_mix(output, frames);
 	pthread_mutex_unlock(&mixer_lock);
 	statistics_mix_us += statistics_now() - started;
 	statistics_mixes++;
@@ -1552,11 +1554,101 @@ static HRESULT STDMETHODCALLTYPE stream_discontinuity(IDirectSoundStream *object
 	return S_OK;
 }
 
+/* port: a stopped voice faded out (sound_manager.c: a sound whose channel
+another sound takes, on a Halo 2 level). The stop asks for it first
+(dsound_fade_next_stop); the flush mixes the voice's next frames, from where
+the mixer is, into a tail of its own, turned down over its length (a half
+cosine), which the mixer adds to the next mixes - then the voice is flushed
+as ever, and the new sound starts on it at once. A tail is the mix as it
+was, so no packet outlives the flush. HALO_SOUND_TRACE=1 logs each tail's
+start and end */
+#define FADE_TAILS 8
+#define FADE_TAIL_MAXIMUM_FRAMES (OUTPUT_RATE * 120 / 1000)
+
+static struct fade_tail
+{
+	float *samples;           /* FADE_TAIL_MAXIMUM_FRAMES stereo frames (made at the first use) */
+	unsigned long frames, position;
+	char name[48];
+} fade_tails[FADE_TAILS];
+static unsigned long fade_next_stop_frames;
+static char fade_next_stop_name[48];
+static int fade_trace = -1;
+
+void dsound_fade_next_stop(unsigned long milliseconds, char const *name)
+{
+	unsigned long frames = milliseconds * (OUTPUT_RATE / 1000);
+
+	fade_next_stop_frames = frames > FADE_TAIL_MAXIMUM_FRAMES ? FADE_TAIL_MAXIMUM_FRAMES : frames;
+	snprintf(fade_next_stop_name, sizeof(fade_next_stop_name), "%s", name ? name : "");
+}
+
+/* (mixer_lock held) */
+static void fade_tail_make(struct sdl_stream *stream, unsigned long frames)
+{
+	struct fade_tail *tail = NULL;
+	unsigned long i;
+	float peak = 0.0f;
+
+	for (i = 0; i < FADE_TAILS && !tail; i++)
+	{
+		if (fade_tails[i].position >= fade_tails[i].frames)
+			tail = &fade_tails[i];
+	}
+	if (!tail)
+		return;
+	if (!tail->samples && !(tail->samples = malloc(FADE_TAIL_MAXIMUM_FRAMES * OUTPUT_CHANNELS * sizeof(float))))
+		return;
+	memset(tail->samples, 0, frames * OUTPUT_CHANNELS * sizeof(float));
+	mix_one_voice(stream, tail->samples, frames);
+	for (i = 0; i < frames; i++)
+	{
+		float gain = 0.5f + 0.5f * cosf(3.14159265f * (float)i / (float)frames);
+
+		if (fabsf(tail->samples[OUTPUT_CHANNELS * i]) > peak)
+			peak = fabsf(tail->samples[OUTPUT_CHANNELS * i]);
+		tail->samples[OUTPUT_CHANNELS * i] *= gain;
+		tail->samples[OUTPUT_CHANNELS * i + 1] *= gain;
+	}
+	snprintf(tail->name, sizeof(tail->name), "%s", fade_next_stop_name);
+	tail->frames = frames;
+	tail->position = 0;
+	if (fade_trace < 0)
+		fade_trace = getenv("HALO_SOUND_TRACE") && atoi(getenv("HALO_SOUND_TRACE"));
+	if (fade_trace)
+		platform_log("sound trace: fade start: %s out over %lu ms (its level %.3f at the stop)", tail->name,
+			frames / (OUTPUT_RATE / 1000), peak);
+}
+
+/* (mixer_lock held) the tails added to the mix */
+static void fade_tails_mix(float *output, unsigned long frames)
+{
+	unsigned long t;
+
+	for (t = 0; t < FADE_TAILS; t++)
+	{
+		struct fade_tail *tail = &fade_tails[t];
+		unsigned long count, i;
+
+		if (tail->position >= tail->frames)
+			continue;
+		count = tail->frames - tail->position < frames ? tail->frames - tail->position : frames;
+		for (i = 0; i < count * OUTPUT_CHANNELS; i++)
+			output[i] += tail->samples[tail->position * OUTPUT_CHANNELS + i];
+		tail->position += count;
+		if (tail->position >= tail->frames && fade_trace > 0)
+			platform_log("sound trace: fade end: %s silent", tail->name);
+	}
+}
+
 static HRESULT STDMETHODCALLTYPE stream_flush(IDirectSoundStream *object)
 {
 	struct sdl_stream *stream = stream_from_interface(object);
 
 	game_lock();
+	if (fade_next_stop_frames && stream->packet_count && !stream->paused)
+		fade_tail_make(stream, fade_next_stop_frames);
+	fade_next_stop_frames = 0;
 	while (stream->packet_count)
 	{
 		struct voice_packet *head = &stream->packets[stream->packet_head];

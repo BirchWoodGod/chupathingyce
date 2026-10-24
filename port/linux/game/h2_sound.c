@@ -1668,6 +1668,14 @@ static void h2_sound_classes_halo2(boolean halo2)
 		}
 	}
 	h2_sound_class_limits_set = halo2;
+	/* (and a sound that takes a playing one's channel fades it out, not
+	cuts it: a battle rifle's burst's tail ends smoothly under the next;
+	HALO_SOUND_STEAL_FADE_MS another length, 0 cut - a test's) */
+	{
+		extern long sound_steal_fade_milliseconds;
+
+		sound_steal_fade_milliseconds = halo2 ? setting("HALO_SOUND_STEAL_FADE_MS", 80) : 0;
+	}
 }
 
 void h2_sounds_unloaded(void)
