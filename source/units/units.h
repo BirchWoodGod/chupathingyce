@@ -984,6 +984,9 @@ void unit_animation_start_action(
 	short action);
 void unit_cause_player_melee_damage(
 	long unit_index);
+void unit_cause_player_melee_damage_lunge(
+	long unit_index,
+	boolean lunge);
 short unit_update_animation(
 	long unit_index,
 	struct unit_animation_update_data *data);

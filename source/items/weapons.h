@@ -149,6 +149,14 @@ enum
 	_first_person_weapon_animation_overheated_exit,
 	_first_person_weapon_animation_overheated_supercharge_enter,
 	NUMBER_OF_FIRST_PERSON_WEAPON_ANIMATIONS,
+
+	/* port: (Halo 2's sword, port/linux/game/h2_weapons.c) its lunge's
+	animations (units/bipeds.c biped_melee_animation), in slots a melee-only
+	weapon - which never fires nor overheats - never plays otherwise */
+	_first_person_weapon_animation_melee_dash = _first_person_weapon_animation_primary_misfire,
+	_first_person_weapon_animation_melee_lunge = _first_person_weapon_animation_secondary_misfire,
+	_first_person_weapon_animation_melee_dash_airborne = _first_person_weapon_animation_throw_grenade_overheated,
+	_first_person_weapon_animation_melee_lunge_airborne = _first_person_weapon_animation_overheated_supercharge_enter,
 };
 
 /* ---------- macros */

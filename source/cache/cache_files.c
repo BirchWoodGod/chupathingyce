@@ -1780,6 +1780,14 @@ long scenario_tags_load(
 
 				ragdolls_props_map_loaded(stripped_scenario_name);
 			}
+			/* port: a Halo 2 level's multiplayer rules (spawn influences,
+			zones, starting grenades), from its Halo 2 map
+			(port/linux/game/h2_rules.c) */
+			{
+				extern void h2_rules_map_loaded(char const *map_name);
+
+				h2_rules_map_loaded(stripped_scenario_name);
+			}
 #endif
 		}
 		/* port: a map refused is closed for the next to open */

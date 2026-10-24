@@ -24,7 +24,7 @@ enum
 {
 	H2_LEVEL_WHY_SIZE = 192,
 	/* the builder's version: a file made by another is made again */
-	H2_LEVEL_BUILDER_VERSION = 92 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded; 74: neutralized DXT1 blocks kept four-colour; 75: rigid parts placed by their node's transform, not its inverse; 76: plasma shaders their mask's glow; 90: player physics - jump, landings, slopes, look, falls; 91: both merged; 92: Halo 2's damage model, h2_damage.c) */
+	H2_LEVEL_BUILDER_VERSION = 93 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded; 74: neutralized DXT1 blocks kept four-colour; 75: rigid parts placed by their node's transform, not its inverse; 76: plasma shaders their mask's glow; 90: player physics - jump, landings, slopes, look, falls; 91: both merged; 92: Halo 2's damage model, h2_damage.c; 93: Halo 2's netgame flags, game types, starting equipment, respawn rules and powerup times) */
 };
 
 #define H2_LEVEL_FOLDER "t:\\h2"

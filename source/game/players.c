@@ -1348,6 +1348,17 @@ long find_best_starting_location_index(
 	real starting_location_rating;
 	real best_starting_location_rating;
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's game spawns its players by Halo 2's
+	influences (port/linux/game/h2_rules.c) */
+	{
+		extern boolean h2_rules_spawn_location(long player_index, long *location_index);
+		long h2_location;
+
+		if (h2_rules_spawn_location(player_index, &h2_location))
+			return h2_location;
+	}
+#endif
 	scenario = global_scenario_get();
 	starting_location_count = scenario->players.count;
 	if (ai_debug.selected_squad_index != NONE)

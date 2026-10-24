@@ -3528,6 +3528,8 @@ void unit_animation_start_action(
 		short weapon_class_animation_index = NONE;
 		short weapon_type_animation_index = NONE;
 		short interpolation_frame_count;
+		short melee_class_animation_index = NONE;
+		short melee_variant = NONE;
 
 		switch (action_index)
 		{
@@ -3551,6 +3553,15 @@ void unit_animation_start_action(
 			goto lookup_weapon_type_animation;
 		case 7:
 			weapon_type_animation_index = 8;
+			/* port: Halo 2's melee's (units/bipeds.c biped_melee_animation):
+			a lunge's dash and lunge the class's, a strike the variant chosen */
+			melee_class_animation_index = biped_melee_animation(unit_index, FALSE, &melee_variant);
+			if (melee_class_animation_index!=NONE && melee_class_animation_index<weapon_class->animations.count &&
+				animation_graph_animation_index_get(&weapon_class->animations)[melee_class_animation_index].animation_index!=NONE)
+			{
+				weapon_class_animation_index = melee_class_animation_index;
+				break;
+			}
 			goto lookup_weapon_type_animation;
 		case 8:
 			weapon_class_animation_index = _unit_weapon_class_animation_throw_grenade;
@@ -3594,6 +3605,21 @@ void unit_animation_start_action(
 
 			animation_graph_index = unit_definition->object.animation_graph.index;
 			unit->unit.animation.action_animation.index = animation_choose_random_permutation_internal(TRUE, animation_graph_index, animation_index);
+			/* port: the strike chosen (its variants in order: strike 1, 2, 3) */
+			if (melee_variant>0)
+			{
+				struct animation_graph *graph = animation_graph_definition_get(animation_graph_index);
+				short index = animation_index, count = 0, k;
+
+				for (k = animation_index; k>=0 && k<graph->animations.count && count<16;
+					k = TAG_BLOCK_GET_ELEMENT(&graph->animations, k, struct animation)->next_animation_index)
+				{
+					count++;
+				}
+				for (k = (short)(melee_variant % (count ? count : 1)); k>0; k--)
+					index = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->next_animation_index;
+				unit->unit.animation.action_animation.index = index;
+			}
 			unit->unit.animation.action_animation.frame_index = 0;
 			unit->unit.animation.action = (char)action;
 		}
@@ -9526,6 +9552,22 @@ void vehicle_accelerate(
 void unit_cause_player_melee_damage(
 	long unit_index)
 {
+	unit_cause_player_melee_damage_lunge(unit_index, FALSE);
+}
+
+/* port: (Halo 2's weapons, items/weapon_definitions.h _weapon_h2_melee_bit)
+a player's melee as Halo 2's (unit_object_type.cpp function_cf3d0, the
+damage from damage.cpp function_d9b60): its rays over the weapon's damage
+pyramid - its width and height about the aim, its depth along it - its
+damage the weapon's melee's, or its lunge's when `lunge` (units/bipeds.c's
+lunge), scaled as Halo 2's strike scales it (unknown_0a76b0.cpp
+function_e9a20: none standing, half - 127/255 - moving forward at more than
+0.9 of the run speed, all of it after 15 ticks airborne). Other weapons'
+melee is this engine's. (HALO_LOG_MELEE logs each strike.) */
+void unit_cause_player_melee_damage_lunge(
+	long unit_index,
+	boolean lunge)
+{
 	struct unit_datum *unit;
 	struct unit_definition *unit_definition;
 	real_vector3d *facing;
@@ -9539,9 +9581,21 @@ void unit_cause_player_melee_damage(
 	real best_object_fraction;
 	long outer_index;
 	long outer_count;
+	struct weapon_definition *h2_weapon_definition = NULL;
 
 	unit = unit_get(unit_index);
 	unit_definition = unit_definition_get(unit->definition_index);
+	{
+		long h2_weapon_index = unit->unit.current_weapon_index!=NONE ?
+			unit->unit.weapon_object_indices[unit->unit.current_weapon_index] : NONE;
+
+		if (h2_weapon_index!=NONE)
+		{
+			h2_weapon_definition = weapon_definition_get(weapon_get(h2_weapon_index)->definition_index);
+			if (!TEST_FLAG(h2_weapon_definition->weapon.flags, _weapon_h2_melee_bit))
+				h2_weapon_definition = NULL;
+		}
+	}
 	best_object_index = NONE;
 	hit_material_type = NONE;
 	breakable_surface_index = NONE;
@@ -9569,6 +9623,16 @@ void unit_cause_player_melee_damage(
 
 		normalize3d(perpendicular3d(facing, &perpendicular));
 		cross_product3d(facing, &perpendicular, &cross);
+		/* port: Halo 2's pyramid: across (level) its width, up its height */
+		if (h2_weapon_definition)
+		{
+			perpendicular.i = -facing->j;
+			perpendicular.j = facing->i;
+			perpendicular.k = 0.0f;
+			if (normalize3d(&perpendicular)==0.0f)
+				normalize3d(perpendicular3d(facing, &perpendicular));
+			cross_product3d(facing, &perpendicular, &cross);
+		}
 
 		outer_index = -2;
 		outer_count = 5;
@@ -9588,6 +9652,16 @@ void unit_cause_player_melee_damage(
 					((real)inner_component_i + (real)outer_index * perpendicular.j) * 0.1f;
 				ray.k = unit->unit.aiming_vector.k * 0.8f +
 					((real)outer_index * perpendicular.k + (real)inner_index * cross.k) * 0.1f;
+				if (h2_weapon_definition)
+				{
+					real width = h2_weapon_definition->weapon.port_melee_pyramid[0] * 0.5f;
+					real height = h2_weapon_definition->weapon.port_melee_pyramid[1] * 0.5f;
+					real depth = h2_weapon_definition->weapon.port_melee_pyramid[2];
+
+					ray.i = facing->i * depth + (real)outer_index * width * perpendicular.i + (real)inner_index * height * cross.i;
+					ray.j = facing->j * depth + (real)outer_index * width * perpendicular.j + (real)inner_index * height * cross.j;
+					ray.k = facing->k * depth + (real)outer_index * width * perpendicular.k + (real)inner_index * height * cross.k;
+				}
 
 				if (collision_test_vector(
 					_collision_test_for_projectiles_flags,
@@ -9684,6 +9758,9 @@ void unit_cause_player_melee_damage(
 					weapon_definition->weapon.melee_attack_damage.index;
 				melee_response_effect_index =
 					weapon_definition->weapon.melee_attack_response.index;
+				/* port: Halo 2's lunge, its own damage */
+				if (lunge && h2_weapon_definition && h2_weapon_definition->weapon.port_lunge_damage!=NONE)
+					melee_damage_effect_index = h2_weapon_definition->weapon.port_lunge_damage;
 			}
 		}
 
@@ -9772,9 +9849,28 @@ void unit_cause_player_melee_damage(
 				{
 					damage_data.scale = 1.5f;
 				}
+				/* port: Halo 2's scale (above) */
+				if (h2_weapon_definition)
+				{
+					damage_data.scale = 0.0f;
+					if (player_information->run_forward_speed>0.f &&
+						dot_product3d(&unit->object.translational_velocity, &unit->object.forward) * 30.f /
+							player_information->run_forward_speed>0.9f)
+					{
+						damage_data.scale = 127.0f / 255.0f;
+					}
+					if (unit->object.type==_object_type_biped &&
+						biped_get(unit_index)->biped.airborne_ticks>15)
+					{
+						damage_data.scale = 1.0f;
+					}
+				}
 
 				if (object_get(best_object_index)->object.type==_object_type_biped)
 				{
+					real shield_before = best_object->object.shield_vitality;
+					real body_before = best_object->object.body_vitality;
+
 					object_cause_damage(
 						&damage_data,
 						best_object_index,
@@ -9782,6 +9878,17 @@ void unit_cause_player_melee_damage(
 						NONE,
 						NONE,
 						NULL);
+					if (getenv("HALO_LOG_MELEE"))
+					{
+						void platform_log(char const *format, ...);
+
+						platform_log("melee: unit %08lx tick %ld (weapon %d) %s%s: %s, scale %.3f: target %08lx shield %.3f -> %.3f, body %.3f -> %.3f",
+							(unsigned long)unit_index, (long)game_time_get(), (int)unit->unit.current_weapon_index,
+							h2_weapon_definition ? "halo 2" : "this engine's",
+							lunge ? " lunge" : "", tag_get_name(melee_damage_effect_index), damage_data.scale,
+							(unsigned long)best_object_index, shield_before, object_get(best_object_index)->object.shield_vitality,
+							body_before, object_get(best_object_index)->object.body_vitality);
+					}
 				}
 			}
 		}
