@@ -521,6 +521,10 @@ void player_control_aim_test_command(
 			return;
 		}
 		player_control_get(0)->desired_angles.yaw = (real)atan2(nearest_direction.j, nearest_direction.i);
+		/* (in 0..2pi, as the desired angles are kept: atan2's negative
+		half failed player_control_modify_desired_angles' assert) */
+		if (player_control_get(0)->desired_angles.yaw < 0.f)
+			player_control_get(0)->desired_angles.yaw += 2.f * _pi;
 		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -1.f, 1.f));
 		platform_log("aim test: facing %lx at %.2f", (unsigned long)nearest_index, (double)nearest_distance);
 	}
