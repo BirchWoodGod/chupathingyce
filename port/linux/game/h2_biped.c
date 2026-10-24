@@ -40,6 +40,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "h2_biped.h"
 #include "h2_animation.h"
 #include "h2_cache.h"
+#include "h2_damage.h"
 #include "h2_materials.h"
 #include "tag_relocate.h"
 
@@ -1819,6 +1820,73 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 	return !host->failed(c);
 }
 
+/* (h2_damage.c: a float written into a tag) */
+H2_ALIGN static void damage_write_real(void *at, float value)
+{
+	writef(at, value);
+}
+
+/* the collision model's damage Halo 2's (h2_damage.h): the hlmt's body and
+shield vitality, stun and recharge, the body's regeneration; its materials
+the species' material types (the damage effects made from Halo 2's have
+Halo 2's damage table's multipliers for them), none leaking or scaling
+damage (Halo 2's materials do not: the table does) */
+H2_ALIGN static void damage_write(struct h2_biped_host const *host, struct made_biped *biped, unsigned long root)
+{
+	void *c = host->context;
+	struct h2_damage_info info;
+	short species = h2_damage_species_named(biped->name);
+	unsigned long resistance = root + offsetof(struct collision_model, resistance);
+	long material_count, i;
+	unsigned long materials;
+
+	if (species == NONE || getenv("HALO_H2_DAMAGE_AS_IS") || !h2_damage_info_read(host->cache, biped->h2_biped_tag, &info))
+	{
+		platform_log("h2 bipeds: %s: its damage the stock biped's", biped->name);
+		return;
+	}
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, maximum_body_vitality)), info.body_vitality);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, maximum_shield_vitality)), info.shield_vitality);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, minimum_shield_stun_damage)), info.shield_minimum_stun_damage);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, shield_stun_time)), info.shield_stun_time);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, shield_recharge_time)), info.shield_recharge_time);
+	/* (the tool's: the shield's recharge, of the whole, a tick) */
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, runtime_shield_recharge_velocity)),
+		info.shield_recharge_time > 0.0f ? 1.0f / (info.shield_recharge_time * 30.0f) : 0.0f);
+	/* (Halo 2's shields do not fail early) */
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, shield_failure_threshold)), 0.0f);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, maximum_shield_failure)), 0.0f);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, port_body_minimum_stun_damage)), info.body_minimum_stun_damage);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, port_body_stun_time)), info.body_stun_time);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, port_body_recharge_velocity)),
+		info.body_recharge_time > 0.0f ? 1.0f / (info.body_recharge_time * 30.0f) : 0.0f);
+	writef(host->at(c, resistance + offsetof(struct damage_resistance, port_body_recharge_fraction)), info.body_recharge_fraction);
+	write16(host->at(c, resistance + offsetof(struct damage_resistance, shield_material_type)),
+		h2_damage_player_material_type(species, _h2_damage_shield));
+	material_count = (long)read32(host->at(c, resistance + offsetof(struct damage_resistance, materials)));
+	materials = read32(host->at(c, resistance + offsetof(struct damage_resistance, materials) + 4));
+	for (i = 0; i < material_count && materials >= host->link; i++)
+	{
+		unsigned long at = materials - host->link + sizeof(struct damage_resistance_material) * i;
+		unsigned char *m = host->at(c, at);
+
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: material %ld %s type %d leak %.2f shield x%.2f body x%.2f flags %lx", biped->name, i,
+				(char const *)m, (int)(short)read16(m + offsetof(struct damage_resistance_material, material_type)),
+				readf(m + offsetof(struct damage_resistance_material, shield_leak_fraction)),
+				readf(m + offsetof(struct damage_resistance_material, shield_damage_multiplier)),
+				readf(m + offsetof(struct damage_resistance_material, body_damage_multiplier)),
+				read32(m + offsetof(struct damage_resistance_material, flags)));
+		write16(m + offsetof(struct damage_resistance_material, material_type), h2_damage_player_material_type(species, _h2_damage_body));
+		writef(m + offsetof(struct damage_resistance_material, shield_leak_fraction), 0.0f);
+		writef(m + offsetof(struct damage_resistance_material, shield_damage_multiplier), 1.0f);
+		writef(m + offsetof(struct damage_resistance_material, body_damage_multiplier), 1.0f);
+	}
+	platform_log("h2 bipeds: %s: body %.0f (stun %.0f s, recharge %.0f s to %.0f%%), shield %.0f (stun %.0f s, recharge %.0f s)",
+		biped->name, info.body_vitality, info.body_stun_time, info.body_recharge_time, 100.0f * info.body_recharge_fraction,
+		info.shield_vitality, info.shield_stun_time, info.shield_recharge_time);
+}
+
 /* the collision model: the stock biped's (its vitality, shields, materials
 and region), its nodes Halo 2's with Halo 2's collision BSPs on them (their
 surfaces' materials the stock one's of the same name: head, else body) */
@@ -1866,6 +1934,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 		if (blood != NONE)
 			host->reference(c, root + offsetof(struct collision_model, resistance.area_damage_effect), 'effe', host->tag_id(c, blood));
 	}
+	damage_write(host, biped, root);
 	/* Halo 2's materials: the stock model's by name */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;
@@ -2496,6 +2565,24 @@ H2_ALIGN static void globals_write(struct h2_biped_host const *host, long kit_gl
 			f->runtime_minimum_damage_velocity = (float)sqrt(2.0 * gravity * lower);
 			f->runtime_maximum_damage_velocity = (float)sqrt(2.0 * gravity * upper);
 			f->runtime_maximum_falling_velocity = (float)sqrt(2.0 * gravity * deadly);
+		}
+		/* (its damage effects - the fall's and the deadly fall's - Halo
+		2's: globals\falling and globals\distance, h2_damage.c) */
+		{
+			static char const *const kit_names[2] = { "globals\\falling", "globals\\distance" };
+			static unsigned long const h2_fields[2] = { 0x10, 0x24 };
+			long k;
+
+			for (k = 0; k < 2; k++)
+			{
+				long kit = host->kit_find(c, 'jpt!', kit_names[k]);
+				unsigned long root = kit != NONE ? host->root_of(c, kit) : 0;
+
+				if (root)
+					h2_damage_effect_write(cache, h2_cache_reference(cache, address + h2_fields[k]), host->at(c, root), damage_write_real);
+				else
+					platform_log("h2 falling damage: no %s", kit_names[k]);
+			}
 		}
 	}
 }

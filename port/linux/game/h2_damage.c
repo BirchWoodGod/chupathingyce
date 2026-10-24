@@ -1,0 +1,401 @@
+/*
+H2_DAMAGE.C
+
+port: Halo 2's damage model on a Halo 2 level (h2_damage.h says what is
+where). Halo 2's numbers come from the player's own MCC maps: a model's
+damage info (hlmt), the globals' damage table and global materials (matg),
+a damage effect's damage groups (jpt!). The rules are the upstream
+decompilation's (damage.cpp: function_d5bc0 the table, function_d9110 the
+shield, function_d8cb0 the body, function_d5de0 the recharge), reimplemented
+on this engine's damage.c.
+
+HALO_H2_DAMAGE_LOG: each damage a Halo 2 level's biped takes, logged (its
+damage effect, shield and body before and after).
+*/
+
+#include "cseries.h"
+#include "game/game_globals.h"
+#include "objects/damage.h"
+#include "objects/damage_effect_definitions.h"
+#include "objects/object_definitions.h"
+#include "objects/objects.h"
+#include "physics/collision_model_definitions.h"
+#include "scenario/scenario.h"
+#include "tag_files/tag_groups.h"
+#include "units/units.h"
+
+#include "h2_cache.h"
+#include "h2_damage.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define H2_ALIGN __attribute__((force_align_arg_pointer))
+
+void platform_log(char const *format, ...);
+extern unsigned long halo_map_generation;
+
+/* ---------- constants */
+
+enum
+{
+	/* the hlmt: its damage info block (0xF8 an element) */
+	H2D_HLMT_DAMAGE_INFO = 0x60,
+	H2D_DAMAGE_INFO_SIZE = 0xF8,
+	/* the bipd/vehi: its model */
+	H2D_OBJECT_MODEL = 0x34,
+	/* the globals: the damage table (a block of one: its groups' block),
+	the global materials (0xB4 each: name, general armor 0x10, specific
+	armor 0x14) */
+	H2D_GLOBALS_DAMAGE_TABLE = 0xD0,
+	H2D_GLOBALS_MATERIALS = 0x150,
+	H2D_GLOBAL_MATERIAL_SIZE = 0xB4,
+	/* a damage effect's damage groups (general, specific) */
+	H2D_DAMAGE_GENERAL = 0x50,
+	H2D_DAMAGE_SPECIFIC = 0x54,
+};
+
+/* each species' biped and the material types this engine's tags give its
+body and shield (the Elite's are the stock Elite's - its blood and its
+shield's hits, h2_biped.c and h2_effects.c; the Spartan's the stock
+cyborg's); a damage effect made from Halo 2's has Halo 2's multipliers
+for these, the species' own armor's */
+static struct
+{
+	char const *name;
+	char const *biped;
+	short material_types[NUMBER_OF_H2_DAMAGE_LAYERS];
+} const h2d_species[NUMBER_OF_H2_DAMAGE_SPECIES] =
+{
+	{ "spartan", "objects\\characters\\masterchief\\masterchief_mp", { _material_cyborg, _material_cyborg_energy_shield } },
+	{ "elite", "objects\\characters\\elite\\elite_mp", { _material_elite, _material_elite_energy_shield } },
+};
+
+/* ---------- private code (the builder) */
+
+H2_ALIGN static float h2d_real(struct h2_cache *cache, unsigned long address)
+{
+	unsigned long bits = h2_cache_read32(cache, address);
+	float value;
+
+	memcpy(&value, &bits, sizeof(value));
+	return value;
+}
+
+H2_ALIGN static unsigned long h2d_globals(struct h2_cache *cache)
+{
+	long matg = h2_cache_tag_find(cache, 'matg', "globals\\globals");
+	struct h2_cache_tag t;
+
+	return matg != NONE && h2_cache_tag_get(cache, matg, &t) ? t.address : 0;
+}
+
+/* a global material's (by name) armor: its general and specific armor's
+string ids; FALSE: no such material */
+H2_ALIGN static boolean h2d_armor(struct h2_cache *cache, unsigned long globals, unsigned long material, unsigned long armor[2])
+{
+	long count, i;
+	unsigned long elements;
+
+	if (!globals || !h2_cache_block(cache, globals + H2D_GLOBALS_MATERIALS, H2D_GLOBAL_MATERIAL_SIZE, &count, &elements))
+		return FALSE;
+	for (i = 0; i < count; i++)
+	{
+		unsigned long at = elements + H2D_GLOBAL_MATERIAL_SIZE * i;
+
+		if (h2_cache_read32(cache, at) == material)
+		{
+			armor[0] = h2_cache_read32(cache, at + 0x10);
+			armor[1] = h2_cache_read32(cache, at + 0x14);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* the damage table's multiplier for damage groups on armors (damage.cpp's
+function_d5bc0: each group's modifier for each armor, multiplied) */
+H2_ALIGN static float h2d_table(struct h2_cache *cache, unsigned long globals, unsigned long const groups[2], unsigned long const armor[2])
+{
+	long table_count, group_count, i, j, k;
+	unsigned long table, group_elements;
+	float result = 1.0f;
+
+	if (!h2_cache_block(cache, globals + H2D_GLOBALS_DAMAGE_TABLE, 0x8, &table_count, &table) || table_count < 1 ||
+		!h2_cache_block(cache, table, 0xC, &group_count, &group_elements))
+	{
+		return 1.0f;
+	}
+	for (i = 0; i < 2; i++)
+	{
+		for (j = 0; j < group_count; j++)
+		{
+			unsigned long group = group_elements + 0xC * j;
+			long modifier_count;
+			unsigned long modifiers;
+
+			if (h2_cache_read32(cache, group) != groups[i])
+				continue;
+			if (h2_cache_block(cache, group + 4, 0x8, &modifier_count, &modifiers))
+			{
+				for (k = 0; k < 2; k++)
+				{
+					long m;
+
+					for (m = 0; m < modifier_count; m++)
+					{
+						if (h2_cache_read32(cache, modifiers + 0x8 * m) == armor[k])
+						{
+							result *= h2d_real(cache, modifiers + 0x8 * m + 4);
+							break;
+						}
+					}
+				}
+			}
+			break;
+		}
+	}
+	return result;
+}
+
+/* ---------- public code (the builder) */
+
+char const *h2_damage_species_biped(short species)
+{
+	return species >= 0 && species < NUMBER_OF_H2_DAMAGE_SPECIES ? h2d_species[species].biped : "";
+}
+
+short h2_damage_species_named(char const *name)
+{
+	short s;
+
+	for (s = 0; name && s < NUMBER_OF_H2_DAMAGE_SPECIES; s++)
+	{
+		if (!strcmp(name, h2d_species[s].name))
+			return s;
+	}
+	return NONE;
+}
+
+short h2_damage_player_material_type(short species, short layer)
+{
+	if (species < 0 || species >= NUMBER_OF_H2_DAMAGE_SPECIES || layer < 0 || layer >= NUMBER_OF_H2_DAMAGE_LAYERS)
+		return NONE;
+	return h2d_species[species].material_types[layer];
+}
+
+H2_ALIGN boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, struct h2_damage_info *info)
+{
+	struct h2_cache_tag t, model;
+	long model_tag, count;
+	unsigned long elements;
+
+	memset(info, 0, sizeof(*info));
+	if (object_tag == NONE || !h2_cache_tag_get(cache, object_tag, &t) ||
+		(model_tag = h2_cache_reference(cache, t.address + H2D_OBJECT_MODEL)) == NONE || !h2_cache_tag_get(cache, model_tag, &model) ||
+		!h2_cache_block(cache, model.address + H2D_HLMT_DAMAGE_INFO, H2D_DAMAGE_INFO_SIZE, &count, &elements) || count < 1)
+	{
+		return FALSE;
+	}
+	info->body_material = h2_cache_read32(cache, elements + 0x04);
+	info->body_vitality = h2d_real(cache, elements + 0x28);
+	info->body_minimum_stun_damage = h2d_real(cache, elements + 0x2C);
+	info->body_stun_time = h2d_real(cache, elements + 0x30);
+	info->body_recharge_time = h2d_real(cache, elements + 0x34);
+	info->body_recharge_fraction = h2d_real(cache, elements + 0x38);
+	info->shield_vitality = h2d_real(cache, elements + 0x8C);
+	info->shield_material = h2_cache_read32(cache, elements + 0x90);
+	info->shield_minimum_stun_damage = h2d_real(cache, elements + 0x94);
+	info->shield_stun_time = h2d_real(cache, elements + 0x98);
+	info->shield_recharge_time = h2d_real(cache, elements + 0x9C);
+	info->found = info->body_vitality > 0.0f;
+	return info->found;
+}
+
+H2_ALIGN float h2_damage_multiplier(struct h2_cache *cache, long damage_tag, unsigned long global_material)
+{
+	unsigned long globals = h2d_globals(cache), groups[2], armor[2];
+	struct h2_cache_tag d;
+
+	if (!globals || damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d) || !h2d_armor(cache, globals, global_material, armor))
+		return 1.0f;
+	groups[0] = h2_cache_read32(cache, d.address + H2D_DAMAGE_GENERAL);
+	groups[1] = h2_cache_read32(cache, d.address + H2D_DAMAGE_SPECIFIC);
+	return h2d_table(cache, globals, groups, armor);
+}
+
+H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_tag, void *modifiers,
+	void (*write_real)(void *at, float value))
+{
+	short s, layer;
+	boolean written = FALSE;
+
+	if (damage_tag == NONE || !h2d_globals(cache) || getenv("HALO_H2_DAMAGE_AS_IS"))
+		return FALSE;
+	for (s = 0; s < NUMBER_OF_H2_DAMAGE_SPECIES; s++)
+	{
+		struct h2_damage_info info;
+
+		if (!h2_damage_info_read(cache, h2_cache_tag_find(cache, 'bipd', h2d_species[s].biped), &info))
+			continue;
+		for (layer = 0; layer < NUMBER_OF_H2_DAMAGE_LAYERS; layer++)
+		{
+			unsigned long material = layer == _h2_damage_body ? info.body_material : info.shield_material;
+			float multiplier = h2_damage_multiplier(cache, damage_tag, material);
+
+			write_real((char *)modifiers + sizeof(float) * h2d_species[s].material_types[layer], multiplier);
+			written = TRUE;
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 damage: %s on the %s's %s: x%.2f", h2_cache_tag_name(cache, damage_tag), h2d_species[s].name,
+					layer == _h2_damage_body ? "body" : "shield", multiplier);
+		}
+	}
+	return written;
+}
+
+H2_ALIGN boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag, void *definition,
+	void (*write_real)(void *at, float value))
+{
+	struct h2_cache_tag d;
+	float lower, upper;
+
+	if (damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d) || getenv("HALO_H2_DAMAGE_AS_IS"))
+		return FALSE;
+	lower = h2d_real(cache, d.address + 0x1C);
+	upper = h2d_real(cache, d.address + 0x24);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_minimum), lower);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_lower_bound), lower);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_upper_bound), upper);
+	h2_damage_modifiers_write(cache, damage_tag, (char *)definition + offsetof(struct damage_effect_definition, damage.material_modifiers),
+		write_real);
+	platform_log("h2 damage: %s: damage %.0f..%.0f", h2_cache_tag_name(cache, damage_tag), lower, upper);
+	return TRUE;
+}
+
+/* ---------- private code (the game) */
+
+static struct
+{
+	long scenario;
+	unsigned long generation;
+	boolean halo2;
+	boolean log;
+	struct
+	{
+		long object;
+		short stun_ticks;
+	} bodies[MAXIMUM_OBJECTS_PER_MAP];
+} h2d = { NONE };
+
+static void h2d_level(void)
+{
+	char const *name;
+	long i;
+
+	if (h2d.scenario == global_scenario_index && h2d.generation == halo_map_generation)
+		return;
+	h2d.scenario = global_scenario_index;
+	h2d.generation = halo_map_generation;
+	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
+	h2d.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_DAMAGE_AS_IS");
+	h2d.log = getenv("HALO_H2_DAMAGE_LOG") != NULL;
+	for (i = 0; i < MAXIMUM_OBJECTS_PER_MAP; i++)
+	{
+		h2d.bodies[i].object = NONE;
+		h2d.bodies[i].stun_ticks = 0;
+	}
+}
+
+/* the object's collision model's regeneration (NULL: none) */
+static struct damage_resistance const *h2d_regenerates(long object_index, struct object_datum **out)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	struct object_definition *definition;
+	struct collision_model *collision_model;
+
+	if (!object || !TEST_FLAG(_object_mask_unit, object->object.type))
+		return NULL;
+	definition = object_definition_get(object->definition_index);
+	if (definition->object.collision_model.index == NONE ||
+		!(collision_model = collision_model_definition_get(definition->object.collision_model.index)) ||
+		collision_model->resistance.port_body_recharge_velocity <= 0.0f)
+	{
+		return NULL;
+	}
+	*out = object;
+	return &collision_model->resistance;
+}
+
+/* ---------- public code (the game) */
+
+boolean h2_damage_rules(void)
+{
+	h2d_level();
+	return h2d.halo2;
+}
+
+void h2_damage_body_damaged(long object_index, real damage)
+{
+	struct object_datum *object;
+	struct damage_resistance const *resistance;
+	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+
+	if (!h2_damage_rules() || slot >= MAXIMUM_OBJECTS_PER_MAP || !(resistance = h2d_regenerates(object_index, &object)))
+		return;
+	/* (function_d8cb0: damage past the body's minimum stuns it) */
+	if (damage > resistance->port_body_minimum_stun_damage)
+	{
+		h2d.bodies[slot].object = object_index;
+		h2d.bodies[slot].stun_ticks = (short)(resistance->port_body_stun_time * TICKS_PER_SECOND);
+	}
+}
+
+void h2_damage_body_update(long object_index)
+{
+	struct object_datum *object;
+	struct damage_resistance const *resistance;
+	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+	real fraction;
+
+	if (!h2_damage_rules() || slot >= MAXIMUM_OBJECTS_PER_MAP || !(resistance = h2d_regenerates(object_index, &object)))
+		return;
+	if (h2d.bodies[slot].object != object_index)
+	{
+		h2d.bodies[slot].object = object_index;
+		h2d.bodies[slot].stun_ticks = 0;
+	}
+	if (TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.body_vitality <= 0.f)
+		return;
+	fraction = resistance->port_body_recharge_fraction > 0.f ? resistance->port_body_recharge_fraction : 1.f;
+	if (object->object.body_vitality >= fraction)
+		return;
+	/* (function_d5de0: stunned, the stun runs down; then the body
+	recharges at its rate to the recharge fraction) */
+	if (h2d.bodies[slot].stun_ticks > 0)
+	{
+		h2d.bodies[slot].stun_ticks--;
+		return;
+	}
+	object->object.body_vitality += resistance->port_body_recharge_velocity;
+	if (object->object.body_vitality >= fraction)
+	{
+		object->object.body_vitality = fraction;
+		if (h2d.log)
+			platform_log("h2 damage: %08lx body recharged to %.3f", (unsigned long)object_index, fraction);
+	}
+}
+
+void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before)
+{
+	struct object_datum *object;
+
+	if (!h2_damage_rules() || !h2d.log || !(object = object_try_and_get(object_index)) || object->object.type != _object_type_biped)
+		return;
+	platform_log("h2 damage: %08lx hit by %s: shield %.1f -> %.1f of %.0f, body %.1f -> %.1f of %.0f%s",
+		(unsigned long)object_index, definition_index != NONE ? tag_get_name(definition_index) : "(none)",
+		shield_before * object->object.maximum_shield_vitality, object->object.shield_vitality * object->object.maximum_shield_vitality,
+		object->object.maximum_shield_vitality, body_before * object->object.maximum_body_vitality,
+		object->object.body_vitality * object->object.maximum_body_vitality, object->object.maximum_body_vitality,
+		TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.body_vitality <= 0.f ? " (dead)" : "");
+}

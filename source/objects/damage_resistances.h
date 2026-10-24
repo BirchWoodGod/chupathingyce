@@ -48,7 +48,13 @@ struct damage_resistance
 	real maximum_body_vitality;
 	real body_system_shock;
 	long body_vitality_unused[6];
-	real body_stun_unused[7];
+	/* port: a Halo 2 level's body regeneration (h2_damage.c; its
+	builder writes them, every other map's are the tag's unused zeros) */
+	real port_body_minimum_stun_damage;
+	real port_body_stun_time;
+	real port_body_recharge_velocity;   /* of the maximum, a tick */
+	real port_body_recharge_fraction;
+	real body_stun_unused[3];
 	real friendly_damage_resistance;
 	long friendly_damage_unused[2];
 	long body_unused[8];
