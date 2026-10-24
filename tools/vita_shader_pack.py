@@ -177,6 +177,9 @@ def main() -> None:
     parser.add_argument("--generator-header", type=Path,
                         help="with --stamp: the build's vita_shader_generator_id.h (default: the id of the tree)")
     parser.add_argument("--check", type=Path, help="a pack to check against --sources (how many it has)")
+    parser.add_argument("--base", type=Path,
+                        help="a pack whose programs are kept, every <hash>.gxp of --programs added (no --sources: "
+                             "a cache file carries its Cg's hash; programs compiled with another compile id refused)")
     args = parser.parse_args()
 
     if args.stamp:
@@ -207,6 +210,23 @@ def main() -> None:
               + (f"; lacking: {' '.join(lacking)}" if lacking else ""))
         sys.exit(1 if lacking else 0)
 
+    if args.base:
+        if not args.programs:
+            sys.exit("--base needs --programs")
+        data, entries = read_pack(args.base)
+        compile_id, generator_id = struct.unpack_from("<QQ", data, 16)
+        programs = {value: data[offset:offset + size] for value, (offset, size) in entries.items()}
+        kept = len(programs)
+        for directory in [args.programs]:
+            for path in sorted(directory.glob("*.gxp")):
+                value = int(path.stem, 16)
+                cache_compile_id, _, program = read_cache_file(path, value)
+                if cache_compile_id != compile_id:
+                    sys.exit(f"{path}: compiled with compile id {cache_compile_id:016x}, the pack's is {compile_id:016x}")
+                programs.setdefault(value, program)
+        size = write_pack(args.output, programs, compile_id, generator_id)
+        print(f"{args.output}: {kept} programs kept, {len(programs) - kept} added, {size} bytes, compile id {compile_id:016x}")
+        return
     if args.repack:
         if not args.compile_id:
             sys.exit("--repack needs --compile-id")

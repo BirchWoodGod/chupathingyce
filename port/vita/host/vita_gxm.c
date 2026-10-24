@@ -1054,6 +1054,14 @@ static int shacccg_start(void)
 	if (gxm.shacccg_ready)
 		return gxm.shacccg_ready > 0;
 	gxm.shacccg_ready = -1;
+	/* (debug) HALO_SHADER_COMPILER=0: as a Vita without the module - only the
+	shipped and cached programs draw (Vita3K, whose compiler is always there,
+	then shows what a Vita without libshacccg.suprx misses) */
+	if (getenv("HALO_SHADER_COMPILER") && atoi(getenv("HALO_SHADER_COMPILER")) == 0)
+	{
+		log_line("gxm: HALO_SHADER_COMPILER=0: shaders cannot be compiled");
+		return 0;
+	}
 	for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++)
 	{
 		SceIoStat stat;
