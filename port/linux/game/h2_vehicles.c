@@ -156,6 +156,7 @@ static struct h2v_kind
 	char const *gun;
 	boolean gun_bolt;           /* (the gauss cannon) its projectile the kit's rocket made a bolt; else the stand-in gun's own, made Halo 2's */
 	boolean unturned;           /* (the turret) its nodes' default turns made none (h2v_model_unturn) */
+	boolean own_collision;      /* (the turret) a collision model and seat camera of Halo 2's own (two more tags: h2v_tags) */
 } const h2v_kinds[] =
 {
 	{
@@ -179,7 +180,7 @@ static struct h2v_kind
 		{
 			{ "objects\\vehicles\\h_turret_ap\\h_turret_ap", { 0.0f, 0.0f, 0.0f } },
 		},
-		"objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap", FALSE, TRUE,
+		"objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap", FALSE, TRUE, TRUE,
 	},
 	{
 		"ghost", "vehicles\\ghost\\ghost_mp", h2v_ghost_skeleton, 5, h2v_ghost_names,
@@ -241,6 +242,14 @@ struct h2v_vehicle
 	/* Halo 2's force model's values (h2_vehicle_physics.c; its tag after
 	its gun's, "<name> physics") */
 	struct h2vp_definition physics;
+	/* (own_collision: Halo 2's collision model and render model tags - its
+	"<name> collision" -, its gunner's seat's camera: marker, pitch range
+	and its first track's control points - its "<name> camera") */
+	long h2_collision, h2_render_model;
+	char camera_marker[32];
+	float camera_pitch[2];
+	long camera_point_count;
+	float camera_points[16][7];
 };
 
 /* the pieces a vehicle's damage throws off (Halo 2's garbage, h2v_debris_names):
@@ -843,6 +852,55 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			}
 			/* (Halo 2's force model's values) */
 			h2v_physics_read(cache, v, t.address);
+			/* (its own collision model and its gunner's seat's camera: the
+			seat's camera marker at 0x60, pitch range 0x6C..0x70, camera
+			tracks at 0x74 - references, 8 bytes each -, a track's control
+			points at 4, 0x1C each: position and orientation) */
+			v->h2_collision = v->h2_render_model = NONE;
+			if (k->own_collision)
+			{
+				long hlmt = h2v_tag_named(cache, 'hlmt', k->pieces[0].render_model);
+				struct h2_cache_tag model_tag;
+
+				if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &model_tag))
+				{
+					v->h2_render_model = h2_cache_reference(cache, model_tag.address + 0x0);
+					v->h2_collision = h2_cache_reference(cache, model_tag.address + 0x8);
+				}
+				if (h2_cache_block(cache, t.address + 0x1C8, 0xB0, &count, &seats) && count > 0)
+				{
+					long tracks;
+					unsigned long track_block;
+
+					h2w_name(cache, h2_cache_read32(cache, seats + 0x60), v->camera_marker, sizeof(v->camera_marker));
+					v->camera_pitch[0] = h2w_read_real(cache, seats + 0x6C);
+					v->camera_pitch[1] = h2w_read_real(cache, seats + 0x70);
+					if (h2_cache_block(cache, seats + 0x74, 8, &tracks, &track_block) && tracks > 0)
+					{
+						long track = h2_cache_reference(cache, track_block);
+						struct h2_cache_tag track_tag;
+						long points;
+						unsigned long point_block;
+
+						if (track != NONE && h2_cache_tag_get(cache, track, &track_tag) &&
+							h2_cache_block(cache, track_tag.address + 4, 0x1C, &points, &point_block))
+						{
+							long n;
+							int q;
+
+							for (n = 0; n < points && n < 16; n++)
+							{
+								for (q = 0; q < 7; q++)
+									v->camera_points[n][q] = h2w_read_real(cache, point_block + 0x1C * (unsigned long)n + 4 * (unsigned long)q);
+							}
+							v->camera_point_count = n;
+						}
+					}
+				}
+				platform_log("h2 vehicles: %s: its own collision model %s, its seat's camera '%s' (pitch %.1f..%.1f), %ld track points", v->name,
+					v->h2_collision != NONE ? "read" : "missing", v->camera_marker, v->camera_pitch[0] * 57.29578f, v->camera_pitch[1] * 57.29578f,
+					v->camera_point_count);
+			}
 		}
 	}
 	/* Halo 2's vehicle's vitality (its hlmt's damage info, 0x60: 0xF8 each,
@@ -1039,13 +1097,31 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 	}
 }
 
-H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
+/* a tag's id as its instance has it (a kit tag's is the kit's own, not
+tag_id's: the tag check knows a reference by it), tag_id's if none */
+H2_ALIGN static unsigned long h2v_instance_id(struct region *r, unsigned long instances, long index)
 {
-	/* (its vehicle, its gun's, and its force model's values) */
-	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1;
+	unsigned long id = read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 12));
+
+	return id && (long)(id & 0xFFFF) == index ? id : tag_id(index);
 }
 
-/* the force model's values' tag (from the vehicles' first) */
+/* whether the vehicle has its own collision model and seat camera (its
+kind's, and Halo 2's both read) */
+H2_ALIGN static boolean h2v_own_collision(struct h2v_vehicle const *v)
+{
+	return h2v_kinds[v->kind].own_collision && v->h2_collision != NONE && v->h2_render_model != NONE && v->camera_point_count > 0;
+}
+
+H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
+{
+	/* (its vehicle, its gun's, its force model's values, and (own
+	collision) its collision model and its seat's camera track) */
+	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0);
+}
+
+/* the force model's values' tag (from the vehicles' first; its collision
+model's and camera track's after it) */
 H2_ALIGN static long h2v_physics_tag(struct h2v_vehicle const *v)
 {
 	return v->tag + (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1);
@@ -1084,6 +1160,18 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	{
 		*group = 'str#';
 		snprintf(text, size, "h2\\vehicles\\%s physics", h2v.vehicles[i]->name);
+		return;
+	}
+	if (index == h2v_physics_tag(h2v.vehicles[i]) + 1)
+	{
+		*group = 'coll';
+		snprintf(text, size, "h2\\vehicles\\%s collision", h2v.vehicles[i]->name);
+		return;
+	}
+	if (index == h2v_physics_tag(h2v.vehicles[i]) + 2)
+	{
+		*group = 'trak';
+		snprintf(text, size, "h2\\vehicles\\%s camera", h2v.vehicles[i]->name);
 		return;
 	}
 	*group = groups[index - h2v.vehicles[i]->tag];
@@ -1220,7 +1308,7 @@ static struct
 	{ "ghost", "G-driver", "ghost_b_l", "ghost b h enter board" },
 };
 
-H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v)
+H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v, long track_index)
 {
 	enum { MAXIMUM_BOARDED_SEATS = 8 };
 	unsigned long field = root + offsetof(struct unit_definition, unit.seats);
@@ -1342,6 +1430,23 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 	to = region_block(r, field, count + boarded, sizeof(*seats));
 	if (!r->b.failed)
 		memcpy(region_at(r, to), seats, sizeof(*seats) * (unsigned long)(count + boarded));
+	/* (own collision: its gunner's seat's camera Halo 2's - its marker,
+	pitch range and track) */
+	if (track_index != NONE && !r->b.failed)
+	{
+		struct unit_seat *seat = (struct unit_seat *)region_at(r, to);
+		unsigned long tracks;
+
+		snprintf(seat->camera.marker_name, sizeof(seat->camera.marker_name), "%s", v->camera_marker);
+		if (v->camera_pitch[1] > v->camera_pitch[0])
+		{
+			seat->camera.pitch_minimum = v->camera_pitch[0];
+			seat->camera.pitch_maximum = v->camera_pitch[1];
+		}
+		tracks = region_block(r, to + offsetof(struct unit_seat, camera.unit_camera_tracks), 1, 28);
+		if (!r->b.failed)
+			region_reference(r, tracks, 'trak', tag_id(track_index));
+	}
 	/* (a boarding seat's camera tracks its own copy: the tag check refuses
 	two blocks over the same elements) */
 	for (i = 0; i < boarded && !r->b.failed; i++)
@@ -1366,6 +1471,88 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 vehicles: %s: %ld seats, %ld boarding seats", v->name, count, boarded);
 	free(seats);
+}
+
+/* (own collision) the collision model object_collision_write made given
+the vehicle's nodes: this engine's collision model has a BSP a node (a
+node's region's permutation's), so each of Halo 2's BSPs (its first
+permutation's) goes on the skeleton's node its Halo 2 node is renamed to,
+in that node's space - it moves with it (the turret's gun with its aim) */
+H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct region *r, unsigned long root, struct h2v_vehicle const *v)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2v_kind const *k = &h2v_kinds[v->kind];
+	struct h2_cache_tag t, model;
+	long region_count, node_count = 0, i, n, kept = 0;
+	unsigned long regions, h2_nodes = 0, nodes;
+	boolean has_bsp[H2V_MAXIMUM_SKELETON];
+
+	if (!h2_cache_tag_get(cache, v->h2_collision, &t) || !h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions) ||
+		!h2_cache_tag_get(cache, v->h2_render_model, &model) || !h2_cache_block(cache, model.address + 0x48, 0x60, &node_count, &h2_nodes))
+	{
+		return FALSE;
+	}
+	nodes = region_block(r, root + 0x28C, k->skeleton_count, 64);
+	if (r->b.failed)
+		return FALSE;
+	for (i = 0; i < k->skeleton_count; i++)
+	{
+		unsigned long node = nodes + 64 * (unsigned long)i;
+		long child, sibling;
+
+		snprintf((char *)region_at(r, node), 32, "%s", k->skeleton[i].name);
+		write16(region_at(r, node + 0x20), (unsigned short)-1);
+		write16(region_at(r, node + 0x22), (unsigned short)k->skeleton[i].parent);
+		for (sibling = i + 1; sibling < k->skeleton_count && k->skeleton[sibling].parent != k->skeleton[i].parent; sibling++)
+			;
+		for (child = 0; child < k->skeleton_count && k->skeleton[child].parent != i; child++)
+			;
+		write16(region_at(r, node + 0x24), (unsigned short)(sibling < k->skeleton_count ? sibling : -1));
+		write16(region_at(r, node + 0x26), (unsigned short)(child < k->skeleton_count ? child : -1));
+		has_bsp[i] = FALSE;
+	}
+	for (i = 0; i < region_count; i++)
+	{
+		long permutations, bsp_count;
+		unsigned long permutation, bsps;
+
+		if (!h2_cache_block(cache, regions + 0xC * (unsigned long)i + 4, 0x14, &permutations, &permutation) || permutations < 1 ||
+			!h2_cache_block(cache, permutation + 4, 0x44, &bsp_count, &bsps))
+		{
+			continue;
+		}
+		for (n = 0; n < bsp_count; n++)
+		{
+			unsigned long bsp = bsps + 0x44 * (unsigned long)n;
+			short h2_node = (short)read16((unsigned char const *)h2_cache_at(cache, bsp, 2));
+			char name[64];
+			long q, s2;
+
+			if (h2_node < 0 || h2_node >= node_count)
+				continue;
+			h2w_name(cache, h2_cache_read32(cache, h2_nodes + 0x60 * (unsigned long)h2_node), name, sizeof(name));
+			for (q = 0; k->names[q].h2 && strcmp(k->names[q].h2, name); q++)
+				;
+			for (s2 = 0; k->names[q].h2 && s2 < k->skeleton_count && strcmp(k->skeleton[s2].name, k->names[q].ce); s2++)
+				;
+			if (!k->names[q].h2 || s2 >= k->skeleton_count || has_bsp[s2])
+			{
+				platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' left out (no node of its own)", v->name, n, name);
+				continue;
+			}
+			{
+				unsigned long out = region_block(r, nodes + 64 * (unsigned long)s2 + 0x34, 1, 0x60);
+
+				if (r->b.failed || !collision_convert(build, r, out, bsp + 4, 0))
+					return FALSE;
+			}
+			write16(region_at(r, nodes + 64 * (unsigned long)s2 + 0x20), 0);
+			has_bsp[s2] = TRUE;
+			kept++;
+		}
+	}
+	platform_log("h2 vehicles: %s: its collision model's %ld BSPs on its nodes", v->name, kept);
+	return !r->b.failed && kept > 0;
 }
 
 /* the vehicles' tags (first: the vehicles' first tag index) */
@@ -1394,6 +1581,42 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				break;
 			region_data(r, entry, &v->physics, sizeof(v->physics));
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * physics_index + 20), r->link + list);
+		}
+		/* (own collision) Halo 2's collision model made this engine's as a
+		scenery object's is (object_collision_write: its first permutation's
+		BSPs of each region, those of nodes turned from the object's frame
+		left out), and its seat's camera track - Halo 2's control points,
+		this engine's layout's own (a position and an orientation each) */
+		if (h2v_own_collision(v))
+		{
+			long collision_index = first + h2v_physics_tag(v) + 1, track_index = collision_index + 1, n;
+			unsigned long collision = region_alloc(r, 664), track, points;
+			struct object_made made;
+
+			memset(&made, 0, sizeof(made));
+			made.h2_tag = NONE;
+			made.model = NONE;
+			made.collision = v->h2_collision;
+			made.render_model = v->h2_render_model;
+			made.vitality = 1.0f;
+			snprintf(made.name, sizeof(made.name), "%s", v->name);
+			if (r->b.failed)
+				break;
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * collision_index + 20), r->link + collision);
+			if (!object_collision_write(build, r, collision, &made) || !h2v_collision_nodes_write(build, r, collision, v))
+				platform_log("h2 vehicles: %s: its collision model could not be made", v->name);
+			track = region_alloc(r, 0x30);
+			if (r->b.failed)
+				break;
+			points = region_block(r, track + 4, v->camera_point_count, 0x3C);
+			for (n = 0; n < v->camera_point_count && !r->b.failed; n++)
+			{
+				int q;
+
+				for (q = 0; q < 7; q++)
+					writef(region_at(r, points + 0x3C * (unsigned long)n + 4 * (unsigned long)q), v->camera_points[n][q]);
+			}
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * track_index + 20), r->link + track);
 		}
 		if (!base_root)
 		{
@@ -1454,7 +1677,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		}
 		/* (its seats: Halo 2's boarding, h2_caps_boarding, and its riders'
 		damage scales) */
-		h2v_seats_write(r, root, v);
+		h2v_seats_write(r, root, v, h2v_own_collision(v) ? first + h2v_physics_tag(v) + 2 : NONE);
 		/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
 		(a hover vehicle's turns are its aim's: only its speeds) */
 		if (v->has_driving)
@@ -1515,7 +1738,8 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		explosion as its damaged and destroyed effects */
 		{
 			/* (the turret's is none: the stand-in's is the Warthog's) */
-			long coll = strcmp(v->name, "h_turret_ap") ? (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12)) : NONE;
+			long coll = h2v_own_collision(v) ? first + h2v_physics_tag(v) + 1 : strcmp(v->name, "h_turret_ap") ?
+				(short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12)) : NONE;
 			unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
 
 			if (getenv("HALO_H2_DEBUG") && coll_root)
@@ -1533,11 +1757,11 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			{
 				if (h2v.kit_smoke != NONE)
 				{
-					region_reference(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect), 'effe', tag_id(h2v.kit_smoke));
+					region_reference(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect), 'effe', h2v_instance_id(r, instances, h2v.kit_smoke));
 					writef(region_at(r, coll_root + offsetof(struct damage_resistance, body_damaged_effect_threshold)), 0.5f);
 				}
 				if (h2v.kit_fire_explosion != NONE)
-					region_reference(r, coll_root + offsetof(struct damage_resistance, body_depleted_effect), 'effe', tag_id(h2v.kit_fire_explosion));
+					region_reference(r, coll_root + offsetof(struct damage_resistance, body_depleted_effect), 'effe', h2v_instance_id(r, instances, h2v.kit_fire_explosion));
 				/* (Halo 2's vehicles die: their vitality Halo 2's, as the
 				players' and the weapons' damage are, hurt by any weapon) */
 				if (v->vitality > 0.0f)
@@ -1593,7 +1817,11 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		{
 			write16(region_at(r, root + 0x2F4), 6);
 			region_reference(r, root + offsetof(struct unit_definition, object.physics), 0, 0xFFFFFFFFUL);
-			region_reference(r, root + offsetof(struct unit_definition, object.collision_model), 0, 0xFFFFFFFFUL);
+			/* (Halo 2's own collision model: it is hit and destroyed) */
+			if (h2v_own_collision(v))
+				region_reference(r, root + offsetof(struct unit_definition, object.collision_model), 'coll', tag_id(first + h2v_physics_tag(v) + 1));
+			else
+				region_reference(r, root + offsetof(struct unit_definition, object.collision_model), 0, 0xFFFFFFFFUL);
 		}
 		/* its gun: the stand-in's, or (a Gauss Warthog) one made from it */
 		{
