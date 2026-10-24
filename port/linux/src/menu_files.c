@@ -461,7 +461,7 @@ static void read_font(struct reader *reader, const XML_Char **attributes)
 {
 	struct halo_menus *menus = &reader->menus;
 	struct halo_menu_font font;
-	struct attribute table[] = { { "name", &font.name }, { "file", &font.path } };
+	struct attribute table[] = { { "name", &font.name }, { "file", &font.path }, { "sharp", &font.sharp } };
 
 	memset(&font, 0, sizeof(font));
 	font.file = reader->file;
@@ -1146,6 +1146,15 @@ int halo_menu_style_halo3(void)
 	char const *style = getenv("HALO_MENU_STYLE");
 
 	return !style || strcmp(style, "classic") != 0;
+}
+
+/* (Menu style Online: the Halo 3 set's flows, menus/online's screens in
+place of those it has, menu_tags.c menu_tags_online) */
+int halo_menu_style_online(void)
+{
+	char const *style = getenv("HALO_MENU_STYLE");
+
+	return style && strcmp(style, "online") == 0;
 }
 
 struct halo_menus const *halo_menus_load(void)

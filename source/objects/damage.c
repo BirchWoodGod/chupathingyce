@@ -1309,7 +1309,11 @@ static void object_damage_body(
 		if (object->object.type == _object_type_vehicle)
 		{
 			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point);
+			extern boolean h2_vehicle_warmup_hold(long vehicle_index, real damage);
 
+			/* (and a critical Ghost's warm-up before it blows up: held at
+			none, alive, port/linux/game/h2_vehicle_wrecks.c) */
+			h2_vehicle_warmup_hold(object_index, actual_damage);
 			h2_vehicle_damage_body(object_index, actual_damage, &damage->epicenter);
 		}
 #endif
@@ -2020,6 +2024,13 @@ void area_of_effect_cause_damage(
 
 		for (object_number = 0; object_number < object_count; object_number++)
 		{
+#ifdef HALO_LINUX
+			/* port: the object given left alone (every caller but a Halo 2
+			level's vehicle's death explosion, its own wreck, gives none:
+			effects.c, port/linux/game/h2_vehicle_wrecks.c) */
+			if (unused_object_index != NONE && object_indices[object_number] == unused_object_index)
+				continue;
+#endif
 			area_of_effect_cause_damage_to_object(
 				damage,
 				object_indices[object_number],

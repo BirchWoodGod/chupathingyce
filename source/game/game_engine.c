@@ -3108,7 +3108,11 @@ static void game_engine_update_purge(
 	(port/linux/game/h2_vehicle_wrecks.c) */
 	{
 		extern void h2_vehicle_wrecks_respawn(void);
+		extern void h2_vehicle_damage_debris_update(void);
 
+		/* (and the pieces thrown off them settling,
+		port/linux/game/h2_vehicle_damage.c) */
+		h2_vehicle_damage_debris_update();
 		h2_vehicle_wrecks_respawn();
 	}
 

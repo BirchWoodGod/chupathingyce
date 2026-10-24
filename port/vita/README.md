@@ -91,11 +91,11 @@ way each movie went (`movie: path ...`).
 | Circle | B | melee, back |
 | Square | X | reload / action |
 | Triangle | Y | switch weapon |
-| L | left trigger | throw grenade |
+| L | left trigger | throw grenade; a Halo 2 level's Ghost's boost while driving it |
 | R | right trigger | fire |
 | Left stick | left stick | move |
 | Right stick | right stick | look |
-| D-pad down | left stick click | crouch |
+| D-pad down | left stick click | crouch; a Ghost's boost too while driving it (held, not toggled) |
 | D-pad up | right stick click | zoom |
 | D-pad left | Black | switch grenades |
 | D-pad right | White | flashlight |

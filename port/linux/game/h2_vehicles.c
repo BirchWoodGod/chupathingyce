@@ -26,7 +26,7 @@ enum
 {
 	H2V_MAXIMUM_VEHICLES = 8,
 	H2V_MAXIMUM_DEBRIS = 16,
-	H2V_GUN_TAGS = 3,                  /* (a vehicle with a gun of its own) its gun, the gun's projectile and damage */
+	H2V_GUN_TAGS = 4,                  /* (a vehicle with a gun of its own) its gun, the gun's projectile and damage, its firing effect */
 	H2V_MAXIMUM_PIECES = 3,
 	H2V_MAXIMUM_SKELETON = 24,
 };
@@ -160,6 +160,7 @@ struct h2v_vehicle
 	float gun_velocity;
 	float gun_damage[3];
 	float gun_radius[2];
+	short gun_sound;            /* (h2w.sounds': its firing effect's sound, Halo 2's; NONE none) */
 	/* Halo 2's driving (h2v_vehicle_make) */
 	float driving[9];
 	boolean has_driving;
@@ -305,6 +306,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 		return NULL;
 	v->kind = kind;
 	v->base_vehicle = NONE;
+	v->gun_sound = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
 	h2w_model_begin(&v->model);
 	/* (its regions kept, each with its damage states - h2_vehicle_wrecks.c
@@ -398,7 +400,20 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			h2_cache_block(cache, t.address + 0x2D0, 0xEC, &count, &block) && count > 0)
 		{
 			long projectile = h2_cache_reference(cache, block + 0x8C);
+			long effect_count;
+			unsigned long effects;
 
+			/* (its firing effect's sound - the barrel's firing effects at
+			0xE4, 0x34 each, the effect a reference at 4 -, else the gauss
+			rifle's own: the stand-in gun's is the chaingun's) */
+			if (h2_cache_block(cache, block + 0xE4, 0x34, &effect_count, &effects) && effect_count > 0)
+			{
+				unsigned char const *q = h2_cache_at(cache, effects + 4, 8);
+
+				v->gun_sound = q ? h2w_effect_sound(cache, h2_cache_tag_from_handle(cache, read32(q + 4))) : NONE;
+			}
+			if (v->gun_sound == NONE)
+				v->gun_sound = h2w_sound(cache, h2v_tag_named(cache, 'snd!', "sound\\weapons\\gauss_rifle\\fire"));
 			v->gun_rounds_per_second = h2w_read_real(cache, block + 4);
 			/* (a single shot's: its recovery its time) */
 			if (v->gun_rounds_per_second <= 0.0f && h2w_read_real(cache, block + 0x20) > 0.0f)
@@ -508,8 +523,8 @@ H2_ALIGN static long h2v_debris_first(void)
 
 H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char *text, long size)
 {
-	static unsigned long const groups[1 + H2V_GUN_TAGS] = { 'vehi', 'weap', 'proj', 'jpt!' };
-	static char const *const kinds[1 + H2V_GUN_TAGS] = { "", " gun", " gun bolt", " gun damage" };
+	static unsigned long const groups[1 + H2V_GUN_TAGS] = { 'vehi', 'weap', 'proj', 'jpt!', 'effe' };
+	static char const *const kinds[1 + H2V_GUN_TAGS] = { "", " gun", " gun bolt", " gun damage", " gun fire" };
 	long i;
 
 	if (index >= h2v_debris_first())
@@ -906,6 +921,20 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 1) + 8), 'obje');
 				region_reference(r, weapons - r->link, 'weap', tag_id(index + 1));
 				triggers = h2w_block_copy(r, gun_root + offsetof(struct weapon_definition, weapon.triggers), sizeof(struct weapon_trigger_definition));
+				/* (its firing effect: the stand-in chaingun's - its flash, its
+				shells - with Halo 2's gauss cannon's sound in place of the
+				chaingun's, every firing effect of its trigger) */
+				{
+					unsigned long field = triggers ? triggers + offsetof(struct weapon_trigger_definition, firing_effects) : 0;
+					long effect_count = field ? (long)read32(region_at(r, field)) : 0, e;
+					unsigned long elements = field ? read32(region_at(r, field + 4)) : 0;
+					long stand_in_effect = effect_count > 0 && elements ?
+						(short)read16(region_at(r, elements - r->link + H2W_FIRING_EFFECT_EFFECT + 12)) : NONE;
+
+					h2w_effect_make(r, instances, stand_in_effect, index + 4, v->gun_sound, first + h2_vehicles_tag_count());
+					for (e = 0; e < effect_count && elements && !r->b.failed; e++)
+						region_reference(r, elements - r->link + H2W_FIRING_EFFECT_SIZE * e + H2W_FIRING_EFFECT_EFFECT, 'effe', tag_id(index + 4));
+				}
 				base_projectile = triggers ? (short)read16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile) + 12)) : NONE;
 				/* (the gauss cannon's bolt: the kit's rocket's - its
 				detonation, its smoke -, unseen, straight) */

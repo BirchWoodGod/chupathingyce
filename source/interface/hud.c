@@ -102,6 +102,7 @@ symbols in this file:
 #include "render/render_camera_projection.h"
 #include "saved games/game_state.h"
 #include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h" /* port: the custom object names (a control's prompt) */
 #include "sound/game_sound.h"
 #include "tag_files/tag_files.h"
 #include "text/draw_string.h"
@@ -409,6 +410,10 @@ static void hud_action_snapshot_validate(
 }
 #endif
 
+/* (hud_messaging.c) a Halo 2 weapon's prompt icon: its name and picture
+(NULL: not one of Halo 2's) */
+void const *hud_h2_weapon_prompt_icon(long weapon_definition_index);
+
 static void hud_show_action_response(
 	long player_index)
 {
@@ -483,6 +488,16 @@ static void hud_show_action_response(
 		hud_set_state_message(
 			render.local_player_index,
 			_hud_message_pickup);
+		/* port: a Halo 2 weapon's own name and picture (h2_hud.c) */
+		if (player->action_object_index != NONE &&
+			hud_h2_weapon_prompt_icon(object_get(player->action_object_index)->definition_index))
+		{
+			hud_set_state_message_icon(
+				render.local_player_index,
+				0,
+				hud_h2_weapon_prompt_icon(object_get(player->action_object_index)->definition_index));
+			return;
+		}
 		hud_set_state_message_text(
 			render.local_player_index,
 			0,
@@ -526,7 +541,11 @@ static void hud_show_action_response(
 	{
 		struct control_datum *control = control_get(player->action_object_index);
 
-		if (control->control.custom_name_index != NONE)
+		/* port: a control's name is a string in the scenario's custom object
+		names; a map without that list (a converted one) gets the plain prompt,
+		not the hud_messaging.c halt */
+		if (control->control.custom_name_index != NONE &&
+			global_scenario_get()->custom_object_names.index != NONE)
 		{
 			hud_set_state_message(
 				render.local_player_index,
@@ -571,6 +590,10 @@ static void hud_show_action_response(
 				if (icon->sequence_index == NONE)
 					icon = NULL;
 			}
+			/* port: a Halo 2 weapon's own name and picture (h2_hud.c), not
+			those of the weapon it is made from */
+			if (hud_h2_weapon_prompt_icon(weapon->definition_index))
+				icon = hud_h2_weapon_prompt_icon(weapon->definition_index);
 
 			hud_set_state_message(
 				render.local_player_index,
@@ -614,6 +637,10 @@ static void hud_show_action_response(
 				if (icon->sequence_index == NONE)
 					icon = NULL;
 			}
+			/* port: a Halo 2 weapon's own name and picture (h2_hud.c), not
+			those of the weapon it is made from */
+			if (hud_h2_weapon_prompt_icon(weapon->definition_index))
+				icon = hud_h2_weapon_prompt_icon(weapon->definition_index);
 
 			hud_set_state_message(
 				render.local_player_index,
@@ -917,6 +944,8 @@ void const *hud_weapon_messaging_icon(
 {
 	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
 
+	if (weapon && hud_h2_weapon_prompt_icon(weapon->definition_index))
+		return hud_h2_weapon_prompt_icon(weapon->definition_index);
 	if (weapon)
 	{
 		long hud_interface_index = weapon_definition_get(

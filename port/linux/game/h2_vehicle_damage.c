@@ -35,6 +35,8 @@ HALO_H2_NO_VEHICLE_DAMAGE: none of it.
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 
+#include "h2_particle_styles.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +48,7 @@ enum
 	H2VD_MAXIMUM_VEHICLES = 64,
 	H2VD_MAXIMUM_SECTIONS = 8,
 	H2VD_MAXIMUM_RESPONSES = 6,
-	H2VD_MAXIMUM_DEBRIS = 8,
+	H2VD_MAXIMUM_DEBRIS = 16,          /* (the room; at most h2vd_debris_cap() at once) */
 	H2VD_DEATH = H2VD_MAXIMUM_SECTIONS      /* (fired: the main section's responses, the vehicle's death) */
 };
 
@@ -108,10 +110,11 @@ static struct h2vd_kind const h2vd_kinds[] =
 		{
 			{ 0.0f, "windshield", "medium", NULL }, { 0.0f, "hull", "destroyed", NULL }, { 0.0f, "sides", "major", NULL },
 			/* (Halo 2's main section takes the wheels to "destroyed" - bare
-			rims - but its wrecks sit on their tires, dented: the owner's
-			frames; "major", the wheel sections' worst, kept) */
-			{ 0.0f, "lf wheel", "major", NULL }, { 0.0f, "rb wheel", "major", NULL },
-			{ 0.0f, "rf wheel", "major", NULL }, { 0.0f, "lb wheel", "major", NULL },
+			rims - and each wheel's tires_destroyed effect throws its tire,
+			Halo 2's garbage tire: the owner's playtest, "the tires don't
+			fall off the warthog like they are supposed to") */
+			{ 0.0f, "lf wheel", "destroyed", "tire" }, { 0.0f, "rb wheel", "destroyed", "tire" },
+			{ 0.0f, "rf wheel", "destroyed", "tire" }, { 0.0f, "lb wheel", "destroyed", "tire" },
 		},
 	},
 	{
@@ -146,27 +149,50 @@ static struct
 		unsigned long fired[H2VD_MAXIMUM_SECTIONS + 1];     /* each section's responses fired (bit each), the death's */
 	} vehicles[H2VD_MAXIMUM_VEHICLES];
 	long debris[H2VD_MAXIMUM_DEBRIS];   /* (oldest first) */
+	struct
+	{
+		long object;
+		long born;                  /* game time */
+		short bounces;
+		real last_k;                /* its last tick's vertical speed */
+		real launch;                /* the speed it was thrown at (a tick's) */
+		real_point3d from;
+	} motion[H2VD_MAXIMUM_DEBRIS];      /* (each thrown piece's settling: h2_vehicle_damage_debris_update) */
 	long scenario;
+	unsigned long generation;
 	boolean halo2;
 	unsigned long seed;
 } h2vd = { { { 0 } }, { 0 }, NONE };
 
 /* ---------- private code */
 
+/* (render_epoch.c) counted up each time the game state is replaced: a
+new map, a revert, a network game's start - the objects' datum indices are
+used again for new objects */
+extern unsigned long halo_map_generation;
+
+/* debris at once: a dead Warthog throws its hubcaps, fenders, bumper, hood
+and four tires (the Vita's capped effects tier fewer, the oldest going) */
+static long h2vd_debris_cap(void)
+{
+	return h2_particle_style_tier() == H2_PARTICLE_STYLE_TIER_CAPPED ? 8 : H2VD_MAXIMUM_DEBRIS;
+}
+
 static void h2vd_level(void)
 {
 	char const *name;
 	long i;
 
-	if (h2vd.scenario == global_scenario_index)
+	if (h2vd.scenario == global_scenario_index && h2vd.generation == halo_map_generation)
 		return;
 	h2vd.scenario = global_scenario_index;
+	h2vd.generation = halo_map_generation;
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
 	h2vd.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_VEHICLE_DAMAGE");
 	for (i = 0; i < H2VD_MAXIMUM_VEHICLES; i++)
 		h2vd.vehicles[i].vehicle = NONE;
 	for (i = 0; i < H2VD_MAXIMUM_DEBRIS; i++)
-		h2vd.debris[i] = NONE;
+		h2vd.debris[i] = h2vd.motion[i].object = NONE;
 }
 
 static struct model *h2vd_model(struct object_datum *object)
@@ -281,13 +307,13 @@ static void h2vd_debris(long vehicle_index, struct object_datum *object, struct 
 	data.angular_velocity.j = 0.3f*(h2vd_random() - 0.5f);
 	data.angular_velocity.k = 0.3f*(h2vd_random() - 0.5f);
 	/* (the oldest gone when there are as many as there may be) */
-	for (i = 0; i < H2VD_MAXIMUM_DEBRIS && h2vd.debris[i] != NONE && object_try_and_get(h2vd.debris[i]); i++)
+	for (i = 0; i < h2vd_debris_cap() && h2vd.debris[i] != NONE && object_try_and_get(h2vd.debris[i]); i++)
 		;
-	if (i == H2VD_MAXIMUM_DEBRIS)
+	if (i == h2vd_debris_cap())
 	{
 		object_delete(h2vd.debris[0]);
-		memmove(&h2vd.debris[0], &h2vd.debris[1], sizeof(h2vd.debris[0]) * (H2VD_MAXIMUM_DEBRIS - 1));
-		i = H2VD_MAXIMUM_DEBRIS - 1;
+		memmove(&h2vd.debris[0], &h2vd.debris[1], sizeof(h2vd.debris[0]) * (h2vd_debris_cap() - 1));
+		i = h2vd_debris_cap() - 1;
 	}
 	else
 	{
@@ -305,6 +331,28 @@ static void h2vd_debris(long vehicle_index, struct object_datum *object, struct 
 	}
 	made = object_new(&data);
 	h2vd.debris[i] = made;
+	/* (its settling followed) */
+	{
+		long m, free_motion = NONE;
+
+		for (m = 0; m < H2VD_MAXIMUM_DEBRIS; m++)
+		{
+			if (h2vd.motion[m].object == NONE || !object_try_and_get(h2vd.motion[m].object))
+			{
+				free_motion = m;
+				break;
+			}
+		}
+		if (free_motion != NONE && made != NONE)
+		{
+			h2vd.motion[free_motion].object = made;
+			h2vd.motion[free_motion].born = game_time_get();
+			h2vd.motion[free_motion].bounces = 0;
+			h2vd.motion[free_motion].last_k = data.translational_velocity.k;
+			h2vd.motion[free_motion].from = data.position;
+			h2vd.motion[free_motion].launch = magnitude3d(&data.translational_velocity);
+		}
+	}
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 vehicle damage: %08lx threw %s (%08lx)", (unsigned long)vehicle_index, name, (unsigned long)made);
 }
@@ -443,7 +491,9 @@ void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const 
 			}
 		}
 	}
-	if (object->object.body_vitality <= 0.0f && !h2vd.vehicles[slot].fired[H2VD_DEATH])
+	/* (its death: a body below none, this engine's - not a Ghost held at
+	none warming up, h2_vehicle_wrecks.c) */
+	if (object->object.body_vitality < 0.0f && !h2vd.vehicles[slot].fired[H2VD_DEATH])
 	{
 		long k;
 
@@ -471,4 +521,125 @@ void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index
 	damage.origin = damage.epicenter = world;
 	scenario_location_from_point(&damage.location, &damage.origin);
 	object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, NULL);
+}
+
+/* (h2_vehicle_wrecks.c) how damaged the vehicle's region of that name looks:
+0 its base permutation, 1 minor, 2 medium, 3 major, 4 destroyed, 5 gone;
+-1 none (not a Halo 2 level's vehicle, no such region) */
+long h2_vehicle_damage_state(long vehicle_index, char const *region_name)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+	struct model *model;
+	struct model_region *r;
+	short region;
+	byte permutation;
+
+	if (!object || object->object.type != _object_type_vehicle)
+		return -1;
+	h2vd_level();
+	if (!h2vd.halo2 || !(model = h2vd_model(object)) || (region = h2vd_region(model, region_name)) == NONE)
+		return -1;
+	r = TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region);
+	permutation = object->object.region_permutations[region];
+	if (permutation >= MIN(r->permutations.count, MAXIMUM_PERMUTATIONS_PER_MODEL_REGION))
+		return 0;
+	{
+		long rank = h2vd_rank(TAG_BLOCK_GET_ELEMENT(&r->permutations, permutation, struct model_region_permutation)->name);
+
+		/* (a name not in the order: its undamaged look) */
+		return rank < (long)NUMBEROF(h2vd_order) - 1 ? rank : 0;
+	}
+}
+
+/* (game_engine.c, each tick) the pieces thrown off the vehicles settle as
+Halo 2's do - a few metres from the wreck, a bounce or two, then still. Halo
+2 throws them at its effects' velocity bounds (a tire 1.5 to 3 world units a
+second in a 35 degree cone, a hubcap 1.8 to 1.95, the Ghost's seat 2 to 5);
+this engine's garbage, light, was then thrown again by the vehicle's own
+explosion beside it - as a grenade at its feet throws a weapon -, and slid
+and bounced on ("even the debris just shoots around the map", the owner).
+Each piece's speed is held to Halo 2's most (H2VD_DEBRIS_SPEED), a bounce
+takes half its speed along the ground, and after its third (or two
+seconds) it slows to a stop within a second */
+#define H2VD_DEBRIS_SPEED (5.0f / 30.0f)      /* world units a tick: the Ghost seat's 5 a second */
+#define H2VD_DEBRIS_RISE (3.0f / 30.0f)       /* (its upward speed) */
+void h2_vehicle_damage_debris_update(void)
+{
+	long m, now = game_time_get();
+	/* (HALO_H2_DEBRIS_FREE: none of it, a test's - the trace alone) */
+	boolean free_flight = getenv("HALO_H2_DEBRIS_FREE") != NULL;
+
+	if (!h2vd.halo2 || h2vd.scenario != global_scenario_index || h2vd.generation != halo_map_generation)
+		return;
+	for (m = 0; m < H2VD_MAXIMUM_DEBRIS; m++)
+	{
+		struct object_datum *object;
+		real_vector3d *v;
+		real flat, k;
+
+		if (h2vd.motion[m].object == NONE)
+			continue;
+		if (!(object = object_try_and_get(h2vd.motion[m].object)) || object->object.parent_object_index != NONE)
+		{
+			h2vd.motion[m].object = NONE;
+			continue;
+		}
+		v = &object->object.translational_velocity;
+		/* (bounced: falling last tick, rising or stopped now) */
+		if (h2vd.motion[m].last_k < -0.02f && v->k > h2vd.motion[m].last_k + 0.02f)
+			h2vd.motion[m].bounces++;
+		if (free_flight)
+			;
+		else if (h2vd.motion[m].last_k < -0.02f && v->k > h2vd.motion[m].last_k + 0.02f)
+		{
+			v->i *= 0.5f;
+			v->j *= 0.5f;
+			v->k *= 0.5f;
+			object->object.angular_velocity.i *= 0.6f;
+			object->object.angular_velocity.j *= 0.6f;
+			object->object.angular_velocity.k *= 0.6f;
+		}
+		/* (its first second: no faster than it was thrown - the vehicle's
+		own explosion, beside it as it is thrown, adds nothing; then Halo
+		2's most) */
+		{
+			real most = now - h2vd.motion[m].born < 30 ? MIN(H2VD_DEBRIS_SPEED, h2vd.motion[m].launch) : H2VD_DEBRIS_SPEED;
+			real speed = magnitude3d(v);
+
+			if (!free_flight && speed > most && speed > 0.0f)
+			{
+				v->i *= most / speed;
+				v->j *= most / speed;
+				v->k *= most / speed;
+			}
+			if (!free_flight && v->k > H2VD_DEBRIS_RISE)
+				v->k = H2VD_DEBRIS_RISE;
+		}
+		flat = sqrtf(v->i * v->i + v->j * v->j);
+		/* (settling: its third bounce, or two seconds on) */
+		if (!free_flight && (h2vd.motion[m].bounces >= 3 || now - h2vd.motion[m].born > 2 * 30))
+		{
+			v->i *= 0.85f;
+			v->j *= 0.85f;
+			if (v->k > 0.0f)
+				v->k *= 0.85f;
+			object->object.angular_velocity.i *= 0.8f;
+			object->object.angular_velocity.j *= 0.8f;
+			object->object.angular_velocity.k *= 0.8f;
+		}
+		k = v->k;
+		if (getenv("HALO_H2_DEBRIS_TRACE") && ((now - h2vd.motion[m].born) % 5) == 0)
+		{
+			real dx = object->object.position.x - h2vd.motion[m].from.x, dy = object->object.position.y - h2vd.motion[m].from.y;
+
+			platform_log("h2 vehicle damage: debris %08lx %s t+%ld from its place %.2f (%.1f m) up %.2f speed %.3f/%.3f bounces %d",
+				(unsigned long)h2vd.motion[m].object, tag_get_name(object->definition_index), now - h2vd.motion[m].born,
+				sqrtf(dx * dx + dy * dy), 3.0f * sqrtf(dx * dx + dy * dy), object->object.position.z - h2vd.motion[m].from.z,
+				sqrtf(v->i * v->i + v->j * v->j), v->k, (int)h2vd.motion[m].bounces);
+		}
+		h2vd.motion[m].last_k = k;
+		/* (followed five seconds) */
+		if (now - h2vd.motion[m].born > 5 * 30)
+			h2vd.motion[m].object = NONE;
+	}
 }

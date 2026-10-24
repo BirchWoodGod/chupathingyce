@@ -6,14 +6,20 @@ port: Halo 2's Ghost boost on a Halo 2 level. Halo 2's vehicle tag (vehi
 Ghost 1.65: its speed and push that many times), rise power (0.1: seconds to
 rise to it), peak time (300000: as long as it is held), fall power (0.2:
 seconds to fall back) and dead time (0.1: seconds after a boost before the
-next). Held - the driver's crouch, this engine's (left stick click, and on
-the PC Left Ctrl, and Left Shift while driving one, as Halo 2's PC game has
-it) - with the throttle forward, the vehicle boosts: vehicles.c's speed
+next). Held with the throttle forward, the vehicle boosts. The boost
+button, while driving a Ghost:
+- PC keyboard: Left Shift (Halo 2's PC game's), or Left Ctrl / C (crouch);
+- a gamepad: the left trigger (Halo 2's and Halo 3's on the Xbox; a driver
+  throws no grenade: player_control.c) or the left stick click (crouch);
+- the Vita: L (the left trigger as shipped) or D-pad down (crouch) - held,
+  the crouch toggle let go while driving one (vita_pad.c).
+Its speed: vehicles.c's speed
 seek reaches peak power times its maximum speed, faster; while it boosts the
 vehicle cannot fire (Halo 2's). The state is the game's (each unit update,
 from the controls every machine has), so a network game's machines agree.
-h2_vehicle_boost_value (0 none .. 1 full) is for the effects (thruster
-sparkle, boost flare) and sounds to follow. HALO_H2_NO_BOOST: none.
+h2_vehicle_boost_value (0 none .. 1 full) is the vehicle's C in (vehicles.c's
+mode 13): its glow panels' fade and Halo 2's boost attachments - the plasma
+vent's flash and contrail, h2_effects.c - scale by it. HALO_H2_NO_BOOST: none.
 */
 
 #include "cseries.h"

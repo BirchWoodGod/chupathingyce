@@ -1781,7 +1781,17 @@ static void effect_generate_part(
 			damage.epicenter = *world_point;
 			damage.direction = *world_forward;
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's vehicle's death explosion leaves the
+			wreck where it died (port/linux/game/h2_vehicle_wrecks.c) */
+			{
+				extern long h2_vehicle_wreck_explosion_ignore(long owner_object_index);
+
+				area_of_effect_cause_damage(&damage, h2_vehicle_wreck_explosion_ignore(effect->owner_object_index));
+			}
+#else
 			area_of_effect_cause_damage(&damage, NONE);
+#endif
 			break;
 		}
 

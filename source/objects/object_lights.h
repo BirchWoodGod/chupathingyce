@@ -35,6 +35,11 @@ long light_new_unattached(
 	real scale);
 void light_delete(long light_index);
 #ifdef HALO_LINUX
+long light_new_lasting(long definition_index, long object_index, short object_node_index, real_point3d const *position,
+	real_vector3d const *direction, real scale);
+boolean light_valid(long light_index, long definition_index);
+#endif
+#ifdef HALO_LINUX
 /* (port) the effects' lights retired and moved: by the tick thread when it
 has one, otherwise by lights_preprocess_scene (object_lights.c) */
 void lights_update_unattached(void);
