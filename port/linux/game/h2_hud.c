@@ -844,107 +844,413 @@ game's d:\ files') */
 #pragma push_macro("fopen")
 #undef fopen
 
-wchar_t const *h2_hud_dual_wield_words(void)
+/* Halo 2's weapons' words (their tags h2\weapons\<name>, h2_weapons.c):
+our own name for each, Halo 2's own spelling and its "Picked up a ..." lines
+taken from the player's localization file when it has them */
+#define H2_HUD_WEAPON_WORDS 48
+
+static struct
 {
-	static wchar_t words[48];
-	static boolean tried = FALSE;
+	char const *tag;            /* (after h2\weapons\) */
+	char const *ours;
+	wchar_t name[H2_HUD_WEAPON_WORDS];
+	wchar_t picked_up[H2_HUD_WEAPON_WORDS];
+	/* "Picked up <count> rounds for ..." (one, several): the words before
+	the count and after it ("" none read) */
+	wchar_t ammo_before[2][16], ammo_after[2][H2_HUD_WEAPON_WORDS];
+	/* (its pickup line Halo 2's: read from the file) */
+	boolean read;
+} h2_hud_weapon_words[] =
+{
+	{ "battle_rifle", "Battle Rifle" },
+	{ "smg", "SMG" },
+	{ "plasma_rifle", "Plasma Rifle" },
+	{ "needler", "Needler" },
+	{ "shotgun", "Shotgun" },
+	{ "sniper_rifle", "Sniper Rifle" },
+	{ "rocket_launcher", "Rocket Launcher" },
+	{ "magnum", "Magnum" },
+	{ "plasma_pistol", "Plasma Pistol" },
+	{ "brute_shot", "Brute Shot" },
+	{ "energy_blade", "Energy Sword" },
+};
+#define H2_HUD_WEAPON_WORD_COUNT ((long)(sizeof(h2_hud_weapon_words) / sizeof(h2_hud_weapon_words[0])))
 
-	if (!tried)
+static wchar_t h2_hud_dual_words[48];
+
+/* an ASCII run of the file as wide characters (FALSE: not all ASCII, or
+too long) */
+static boolean h2_hud_ascii(unsigned char const *from, long length, wchar_t *out, long out_count)
+{
+	long i;
+
+	if (length < 0 || length >= out_count)
+		return FALSE;
+	for (i = 0; i < length; i++)
 	{
-		char path[1100];
-		char const *maps = h2_level_maps_directory();
-		char const *override = getenv("HALO_H2_LOCALIZATION");
-		FILE *file = NULL;
-		long attempt;
+		if (from[i] < ' ' || from[i] >= 0x7F)
+			return FALSE;
+		out[i] = (wchar_t)from[i];
+	}
+	out[length] = 0;
+	return TRUE;
+}
 
-		tried = TRUE;
+static boolean h2_hud_same_words(unsigned char const *a, long length, char const *b)
+{
+	long i;
+
+	for (i = 0; i < length && b[i]; i++)
+	{
+		int x = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i], y = b[i] >= 'A' && b[i] <= 'Z' ? b[i] + 32 : b[i];
+
+		if (x != y)
+			return FALSE;
+	}
+	return i == length && !b[i];
+}
+
+/* the localization file's lines this file uses: the dual wield prompt's
+words, the weapons' names and pickup lines */
+static void h2_hud_localization_scan(unsigned char const *data, long size)
+{
+	long at;
+	boolean dual_found = FALSE;
+	static unsigned char const count_glyph[3] = { 0xEE, 0x90, 0xA2 };
+
+	for (at = 2; at + 12 < size; at++)
+	{
+		/* (the dual wield prompt: a line after a line break - glyphs and
+		spaces, then words with the word "dual" in them, then the string's
+		end) */
+		if (!dual_found && data[at - 2] == '\r' && data[at - 1] == '\n')
 		{
-			/* (ours) */
-			char const *own = "to dual wield";
-			long i;
+			long from = at, length;
 
-			for (i = 0; own[i]; i++)
-				words[i] = (wchar_t)own[i];
-			words[i] = 0;
-		}
-		for (attempt = 0; attempt < 3 && !file; attempt++)
-		{
-			char host[1024];
-
-			path[0] = 0;
-			if (attempt == 0 && override)
-				snprintf(path, sizeof(path), "%s", override);
-			else if (attempt >= 1 && maps[0])
+			while (from < size && (data[from] == 0xEE || data[from] == ' '))
+				from += data[from] == 0xEE ? 3 : 1;
+			length = from < size ? (long)strlen((char const *)data + from) : 0;
+			if (from > at && length > 0 && length < 40 && strstr((char const *)data + from, "dual") &&
+				h2_hud_ascii(data + from, length, h2_hud_dual_words, NUMBEROF(h2_hud_dual_words)))
 			{
-				char guest[600];
-
-				snprintf(guest, sizeof(guest), "%sshared.map", maps);
-				host[0] = 0;
-				platform_translate_path(guest, host, sizeof(host));
-				if (host[0])
-				{
-					char resolved[1024];
-
-					/* (attempt 2: the file the maps folder links to) */
-#ifdef __linux__
-					if (attempt == 2 && realpath(host, resolved))
-						h2_hud_localization_path(resolved, path, sizeof(path));
-					else
-#endif
-					if (attempt == 1)
-						h2_hud_localization_path(host, path, sizeof(path));
-				}
+				dual_found = TRUE;
 			}
-			if (path[0])
-				file = fopen(path, "rb");
-			if (getenv("HALO_LOG_DUAL_WIELD") && path[0])
-				platform_log("dual wield prompt: wording from %s: %s", path, file ? "opened" : "no");
 		}
-		if (file)
+		/* (a string's start: "Picked up a(n) <weapon>", "Picked up <count>
+		<rounds> for <weapon>") */
+		if (data[at - 1] == 0 && !memcmp(data + at, "Picked up ", 10))
 		{
-			long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : 0;
-			unsigned char *data = size > 0 && size < 8 * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0 ? malloc((size_t)size + 1) : NULL;
+			unsigned char const *line = data + at;
+			long length = (long)strlen((char const *)line), k;
 
-			if (data && fread(data, 1, (size_t)size, file) == (size_t)size)
+			for (k = 0; k < H2_HUD_WEAPON_WORD_COUNT; k++)
 			{
-				long at;
-				boolean found = FALSE;
+				long article = !memcmp(line + 10, "a ", 2) ? 12 : !memcmp(line + 10, "an ", 3) ? 13 : 0;
 
-				data[size] = 0;
-				for (at = 2; at + 12 < size && !found; at++)
+				if (article && !h2_hud_weapon_words[k].read &&
+					h2_hud_same_words(line + article, length - article, h2_hud_weapon_words[k].ours) &&
+					h2_hud_ascii(line, length, h2_hud_weapon_words[k].picked_up, H2_HUD_WEAPON_WORDS))
 				{
-					/* (a line after a line break: glyphs and spaces, then words
-					with the word "dual" in them, then the string's end) */
-					if (data[at - 2] == '\r' && data[at - 1] == '\n')
+					h2_hud_weapon_words[k].read = TRUE;
+					h2_hud_ascii(line + article, length - article, h2_hud_weapon_words[k].name, H2_HUD_WEAPON_WORDS);
+				}
+				else if (!memcmp(line + 10, count_glyph, 3) && length > 20)
+				{
+					char const *for_word = strstr((char const *)line + 13, " for ");
+					long weapon_at = for_word ? (long)(for_word - (char const *)line) + 5 : 0;
+
+					if (weapon_at && h2_hud_same_words(line + weapon_at, length - weapon_at, h2_hud_weapon_words[k].ours))
 					{
-						long from = at, length;
+						/* (several: its unit's word ends in s) */
+						int plural = for_word[-1] == 's';
 
-						while (from < size && (data[from] == 0xEE || data[from] == ' '))
-							from += data[from] == 0xEE ? 3 : 1;
-						length = (long)strlen((char const *)data + from);
-						if (from > at && length > 0 && length < 40 && strstr((char const *)data + from, "dual"))
+						if (!h2_hud_weapon_words[k].ammo_after[plural][0] &&
+							h2_hud_ascii(line, 10, h2_hud_weapon_words[k].ammo_before[plural], 16))
 						{
-							long i;
-
-							for (i = 0; i < length && data[from + i] >= ' ' && data[from + i] < 0x7F; i++)
-								words[i] = (wchar_t)data[from + i];
-							if (i == length)
-							{
-								words[length] = 0;
-								found = TRUE;
-							}
+							h2_hud_ascii(line + 13, length - 13, h2_hud_weapon_words[k].ammo_after[plural], H2_HUD_WEAPON_WORDS);
 						}
 					}
 				}
 			}
-			free(data);
-			fclose(file);
 		}
 	}
-	return words;
+}
+
+/* the words read (once): ours first, Halo 2's from the file where it has them */
+static void h2_hud_localization_read(void)
+{
+	static boolean tried = FALSE;
+	char path[1100];
+	char const *maps;
+	char const *override = getenv("HALO_H2_LOCALIZATION");
+	FILE *file = NULL;
+	long attempt, k;
+
+	if (tried)
+		return;
+	tried = TRUE;
+	{
+		/* (ours) */
+		char const *own = "to dual wield";
+		long i;
+
+		for (i = 0; own[i]; i++)
+			h2_hud_dual_words[i] = (wchar_t)own[i];
+		h2_hud_dual_words[i] = 0;
+	}
+	for (k = 0; k < H2_HUD_WEAPON_WORD_COUNT; k++)
+	{
+		char text[H2_HUD_WEAPON_WORDS];
+		char const *ours = h2_hud_weapon_words[k].ours;
+
+		h2_hud_ascii((unsigned char const *)ours, (long)strlen(ours), h2_hud_weapon_words[k].name, H2_HUD_WEAPON_WORDS);
+		snprintf(text, sizeof(text), "Picked up %s %s", strchr("AEIOU", ours[0]) || !strcmp(ours, "SMG") ? "an" : "a", ours);
+		h2_hud_ascii((unsigned char const *)text, (long)strlen(text), h2_hud_weapon_words[k].picked_up, H2_HUD_WEAPON_WORDS);
+		h2_hud_weapon_words[k].ammo_before[0][0] = h2_hud_weapon_words[k].ammo_before[1][0] = 0;
+		h2_hud_weapon_words[k].ammo_after[0][0] = h2_hud_weapon_words[k].ammo_after[1][0] = 0;
+	}
+	maps = h2_level_maps_directory();
+	for (attempt = 0; attempt < 3 && !file; attempt++)
+	{
+		char host[1024];
+
+		path[0] = 0;
+		if (attempt == 0 && override)
+			snprintf(path, sizeof(path), "%s", override);
+		else if (attempt >= 1 && maps[0])
+		{
+			char guest[600];
+
+			snprintf(guest, sizeof(guest), "%sshared.map", maps);
+			host[0] = 0;
+			platform_translate_path(guest, host, sizeof(host));
+			if (host[0])
+			{
+				char resolved[1024];
+
+				/* (attempt 2: the file the maps folder links to) */
+#ifdef __linux__
+				if (attempt == 2 && realpath(host, resolved))
+					h2_hud_localization_path(resolved, path, sizeof(path));
+				else
+#endif
+				if (attempt == 1)
+					h2_hud_localization_path(host, path, sizeof(path));
+			}
+		}
+		if (path[0])
+			file = fopen(path, "rb");
+		if ((getenv("HALO_LOG_DUAL_WIELD") || getenv("HALO_LOG_H2_WORDS")) && path[0])
+			platform_log("h2 words: from %s: %s", path, file ? "opened" : "no");
+	}
+	if (file)
+	{
+		long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : 0;
+		unsigned char *data = size > 0 && size < 8 * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0 ? malloc((size_t)size + 1) : NULL;
+
+		if (data && fread(data, 1, (size_t)size, file) == (size_t)size)
+		{
+			data[size] = 0;
+			h2_hud_localization_scan(data, size);
+		}
+		free(data);
+		fclose(file);
+	}
+	if (getenv("HALO_LOG_H2_WORDS"))
+	{
+		for (k = 0; k < H2_HUD_WEAPON_WORD_COUNT; k++)
+		{
+			char a[H2_HUD_WEAPON_WORDS], b[H2_HUD_WEAPON_WORDS], c[H2_HUD_WEAPON_WORDS];
+			long i;
+
+			for (i = 0; i < H2_HUD_WEAPON_WORDS; i++)
+			{
+				a[i] = (char)h2_hud_weapon_words[k].picked_up[i];
+				b[i] = (char)h2_hud_weapon_words[k].ammo_after[0][i];
+				c[i] = (char)h2_hud_weapon_words[k].ammo_after[1][i];
+			}
+			platform_log("h2 words: %s: \"%s\", ammo \"<n>%s\" / \"<n>%s\"", h2_hud_weapon_words[k].tag, a, b, c);
+		}
+	}
+}
+
+wchar_t const *h2_hud_dual_wield_words(void)
+{
+	h2_hud_localization_read();
+	return h2_hud_dual_words;
+}
+
+/* the words' entry of a weapon definition (NONE: not Halo 2's) */
+static long h2_hud_weapon_entry(long definition_index)
+{
+	static char const prefix[] = "h2\\weapons\\";
+	char const *name = definition_index != NONE ? tag_get_name(definition_index) : NULL;
+	long k;
+
+	if (!name || strncmp(name, prefix, sizeof(prefix) - 1))
+		return NONE;
+	for (k = 0; k < H2_HUD_WEAPON_WORD_COUNT; k++)
+	{
+		if (!strcmp(name + sizeof(prefix) - 1, h2_hud_weapon_words[k].tag))
+			return k;
+	}
+	return NONE;
+}
+
+/* (hud.c, hud_messaging.c) a Halo 2 weapon's name in its prompts ("Battle
+Rifle"; NULL: not one of Halo 2's) */
+wchar_t const *h2_hud_weapon_name(long definition_index)
+{
+	long k = h2_hud_weapon_entry(definition_index);
+
+	if (k == NONE)
+		return NULL;
+	h2_hud_localization_read();
+	return h2_hud_weapon_words[k].name;
+}
+
+/* (wide strings joined: no wide printf's conversions to trust) */
+static void h2_hud_wide_append(wchar_t *out, long out_count, wchar_t const *text)
+{
+	long length = 0;
+
+	while (length < out_count - 1 && out[length])
+		length++;
+	while (length < out_count - 1 && text && *text)
+		out[length++] = *text++;
+	out[length] = 0;
+}
+
+static void h2_hud_ascii_append(wchar_t *out, long out_count, char const *text)
+{
+	wchar_t wide[24];
+	long i;
+
+	for (i = 0; i < (long)NUMBEROF(wide) - 1 && text[i]; i++)
+		wide[i] = (wchar_t)(unsigned char)text[i];
+	wide[i] = 0;
+	h2_hud_wide_append(out, out_count, wide);
+}
+
+/* (hud_messaging.c) a Halo 2 weapon's pickup line: "Picked up a Battle
+Rifle", or with ammunition "Picked up 12 rounds for Battle Rifle"; FALSE if
+it is not one of Halo 2's */
+int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition, wchar_t *out, long out_count)
+{
+	long k = h2_hud_weapon_entry(definition_index);
+
+	if (k == NONE || out_count < 2)
+		return FALSE;
+	h2_hud_localization_read();
+	out[0] = 0;
+	if (!ammunition)
+		h2_hud_wide_append(out, out_count, h2_hud_weapon_words[k].picked_up);
+	else
+	{
+		int plural = count != 1;
+		char number[16];
+
+		snprintf(number, sizeof(number), "%ld", count);
+		if (h2_hud_weapon_words[k].ammo_after[plural][0])
+		{
+			h2_hud_wide_append(out, out_count, h2_hud_weapon_words[k].ammo_before[plural]);
+			h2_hud_ascii_append(out, out_count, number);
+			h2_hud_wide_append(out, out_count, h2_hud_weapon_words[k].ammo_after[plural]);
+		}
+		else
+		{
+			h2_hud_ascii_append(out, out_count, "Picked up ");
+			h2_hud_ascii_append(out, out_count, number);
+			h2_hud_ascii_append(out, out_count, plural ? " rounds for " : " round for ");
+			h2_hud_wide_append(out, out_count, h2_hud_weapon_words[k].name);
+		}
+	}
+	return TRUE;
 }
 
 #pragma pop_macro("fopen")
+
+/* a Halo 2 weapon's icon: its HUD's panel (the single weapon's, else the
+right hand's) - its foreground image, the outline and the weapon's
+picture; NULL if it has none */
+static struct h2_hud_widget const *h2_hud_weapon_panel(long definition_index)
+{
+	long h, w;
+
+	h2_hud_load();
+	if (!h2_hud.loaded || definition_index == NONE)
+		return NULL;
+	for (h = 0; h < h2_hud.hud_count; h++)
+	{
+		struct h2_hud_loaded const *hud = &h2_hud.huds[h];
+
+		if (hud->owner_tag != definition_index)
+			continue;
+		for (w = hud->first; w < hud->first + hud->count; w++)
+		{
+			struct h2_hud_widget const *widget = &h2_hud.widgets[w];
+			char const *name = widget->file.name;
+
+			if (!strncmp(name, "weapon_background", 17) && !strstr(name, "left") && !strstr(name, "out") &&
+				widget->bitmap_fg_tag != NONE && widget->file.canvas_width && widget->file.canvas_height)
+			{
+				return widget;
+			}
+		}
+	}
+	return NULL;
+}
+
+/* the part of a panel's foreground that is the weapon's picture (of the
+panel's own size: the count's box, its left 0.4, and the outline's edges
+out - the battle rifle's panel; HALO_H2_ICON_PART="u0 v0 u1 v1" another, a
+test's) */
+static void h2_hud_weapon_icon_part(real part[4])
+{
+	char const *setting = getenv("HALO_H2_ICON_PART");
+
+	part[0] = 0.42f, part[1] = 0.06f, part[2] = 0.975f, part[3] = 0.94f;
+	if (setting)
+		sscanf(setting, "%f %f %f %f", &part[0], &part[1], &part[2], &part[3]);
+}
+
+int h2_hud_weapon_has_icon(long definition_index)
+{
+	return h2_hud_weapon_panel(definition_index) != NULL;
+}
+
+/* (hud_messaging.c) a Halo 2 weapon's icon in its prompts (Halo 2's own
+prompts show a glyph of its font, the same picture) drawn alpha blended, its
+bottom left at x, bottom, height pixels high: its right edge (x if none is
+drawn) */
+real h2_hud_weapon_icon_draw(long definition_index, real x, real bottom, real height, pixel32 color)
+{
+	struct h2_hud_widget const *widget = h2_hud_weapon_panel(definition_index);
+	struct h2_hud_file_widget const *f;
+	struct bitmap_data *bitmap;
+	real part[4], u0, v0, u1, v1, wide;
+
+	if (!widget || !(bitmap = bitmap_group_get_bitmap_from_sequence(widget->bitmap_fg_tag, 0, 0)))
+		return x;
+	f = &widget->file;
+	h2_hud_weapon_icon_part(part);
+	/* (a taller panel - the plasma rifle's, the sword's, 32 high: its
+	heat or battery bar under the panel's 19 - its picture in its top) */
+	if (f->height > 24 && !getenv("HALO_H2_ICON_PART"))
+	{
+		part[1] *= 19.0f / (real)f->height;
+		part[3] *= 19.0f / (real)f->height;
+	}
+	u0 = part[0] * (real)f->width / (real)f->canvas_width;
+	u1 = part[2] * (real)f->width / (real)f->canvas_width;
+	v0 = part[1] * (real)f->height / (real)f->canvas_height;
+	v1 = part[3] * (real)f->height / (real)f->canvas_height;
+	if (part[3] <= part[1] || part[2] <= part[0])
+		return x;
+	wide = height * ((part[2] - part[0]) * (real)f->width) / ((part[3] - part[1]) * (real)f->height);
+	h2_hud_quad_blend(bitmap, x, bottom - height, (real)floor(x + wide + 0.5f), bottom, u0, v0, u1, v1, color, 0);
+	return (real)floor(x + wide + 0.5f);
+}
 
 
 /* the HUDs of the unit (unit TRUE) or of the weapon: a weapon's state its

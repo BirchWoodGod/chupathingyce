@@ -519,6 +519,49 @@ long time_code_time = NONE;
 long time_code_stop_time = NONE;
 static long split_screen_hud_message_offset = 17;
 
+/* port: a Halo 2 weapon's prompts (h2_hud.c): its own name and its HUD's
+picture, not those of the weapon of this engine's it is made from. Its
+prompt's icon is one of these, standing for the weapon (its sequence any
+but NONE: an icon there), which render_state_bitmap draws as Halo 2's */
+wchar_t const *h2_hud_weapon_name(long definition_index);
+int h2_hud_weapon_has_icon(long definition_index);
+real h2_hud_weapon_icon_draw(long definition_index, real x, real bottom, real height, pixel32 color);
+int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition, wchar_t *out, long out_count);
+
+#define HUD_H2_WEAPON_ICONS 16
+static struct icon_hud_element_definition hud_h2_weapon_icons[HUD_H2_WEAPON_ICONS];
+static long hud_h2_weapon_icon_definitions[HUD_H2_WEAPON_ICONS];
+static long hud_h2_weapon_icon_count;
+
+void const *hud_h2_weapon_prompt_icon(
+	long weapon_definition_index)
+{
+	long i;
+
+	if (weapon_definition_index == NONE || !h2_hud_weapon_name(weapon_definition_index))
+		return NULL;
+	for (i = 0; i < hud_h2_weapon_icon_count; i++)
+	{
+		if (hud_h2_weapon_icon_definitions[i] == weapon_definition_index)
+			return &hud_h2_weapon_icons[i];
+	}
+	if (hud_h2_weapon_icon_count >= HUD_H2_WEAPON_ICONS)
+		return NULL;
+	csmemset(&hud_h2_weapon_icons[i], 0, sizeof(hud_h2_weapon_icons[i]));
+	hud_h2_weapon_icons[i].text_index = NONE;
+	hud_h2_weapon_icon_definitions[i] = weapon_definition_index;
+	hud_h2_weapon_icon_count++;
+	return &hud_h2_weapon_icons[i];
+}
+
+/* its weapon (NONE: not one of these) */
+static long hud_h2_weapon_icon_definition(
+	struct icon_hud_element_definition const *icon)
+{
+	return icon >= hud_h2_weapon_icons && icon < hud_h2_weapon_icons + hud_h2_weapon_icon_count ?
+		hud_h2_weapon_icon_definitions[icon - hud_h2_weapon_icons] : NONE;
+}
+
 /* ---------- public code */
 
 static void render_state_text(
@@ -554,6 +597,8 @@ static void render_state_bitmap(
 	real_rectangle2d const *clip = NULL;
 	real scale;
 	point2d point;
+	long h2_weapon = hud_h2_weapon_icon_definition(icon);
+
 #ifdef HALO_BUTTON_GLYPHS
 	/* (port) the Vita's button icons, PlayStation's (hud_draw.c): a button
 	icon shows the Vita button its Xbox button is on, drawn in the sprite's
@@ -573,6 +618,28 @@ static void render_state_bitmap(
 		return;
 	}
 #endif
+
+	/* port: a Halo 2 weapon's: its HUD's picture, a line and a half high,
+	as Halo 2's prompts show it ("Hold E to swap for <picture>": the owner's
+	MCC frames); its name where it has no picture */
+	if (h2_weapon != NONE)
+	{
+		wchar_t const *name = h2_hud_weapon_name(h2_weapon);
+		short line;
+		real height;
+
+		if (!h2_hud_weapon_has_icon(h2_weapon))
+		{
+			if (name)
+				render_state_text(bounds, cursor_bounds, name, FALSE);
+			return;
+		}
+		line = cursor_bounds->y1 - cursor_bounds->y0;
+		height = (real)(line > 4 ? line : 16) * 1.5f;
+		cursor_bounds->x0 = (short)h2_hud_weapon_icon_draw(h2_weapon, (real)cursor_bounds->x0 + 3.0f,
+			(real)cursor_bounds->y1 + 0.2f * height, height, color);
+		return;
+	}
 
 	if (icon->frame_rate)
 		frame_index = game_time_get() / icon->frame_rate;
@@ -2141,6 +2208,7 @@ void hud_messaging_update(
 				struct item_definition *item;
 				short string_index;
 				wchar_t const *item_text;
+				boolean h2_drawn = FALSE;
 
 				if (message->message_offset == NONE)
 					message_offset = message->quantity > 1;
@@ -2149,7 +2217,24 @@ void hud_messaging_update(
 				item = item_definition_get(message->item_definition_index);
 				string_index = item->item.hud_message_index + message_offset;
 				item_text = hud_get_item_string(string_index);
-				if ((message->message_offset == NONE && message_offset) ||
+				/* port: a Halo 2 weapon's line is its own (h2_hud.c), not
+				the one of the weapon it is made from */
+				if (h2_hud_weapon_name(message->item_definition_index))
+				{
+					wchar_t h2_text[96];
+					boolean ammunition = (message->message_offset == NONE && message_offset) || message->quantity;
+					short value_scale = MAX(item->item.hud_message_value_scale, 1);
+
+					if (h2_hud_weapon_pickup_text(message->item_definition_index, (long)(message->quantity / value_scale),
+						ammunition, h2_text, NUMBEROF(h2_text)))
+					{
+						rasterizer_draw_unicode_string(&message_bounds, NULL, NULL, 0, h2_text);
+						h2_drawn = TRUE;
+					}
+				}
+				if (h2_drawn)
+					;
+				else if ((message->message_offset == NONE && message_offset) ||
 					message->quantity)
 				{
 					wchar_t formatted[256];

@@ -7865,6 +7865,14 @@ H2_ALIGN boolean h2_level_build(
 		object_collision[i] = build->objects[i].collision != NONE ? object_collision_count++ : NONE;
 	objcoll_first = object_collision_first + object_collision_count;
 	itmc_first = objcoll_first + objcoll_count;
+	/* (the controls' prompts: one string list after the objects' collision
+	models, if any control has one - the placements below name a string in
+	it, and the HUD halts on a control's name without the scenario's list) */
+	for (i = 0; i < build->object_count && object_names_index == NONE; i++)
+	{
+		if (build->objects[i].anim && h2_objanim_has_action_text(build->objects[i].anim))
+			object_names_index = itmc_first++;
+	}
 	/* (the netgame items: a collection for each stand-in item used; a
 	multiplayer map if it has any - Halo 2's at 0x120, 0x90 each, the
 	collection at 0x58) */
@@ -8408,7 +8416,7 @@ H2_ALIGN boolean h2_level_build(
 					/* (a machine's or control's groups: Halo 2's, h2_objanim.c) */
 					h2_objanim_placement_write(&p->device, kind == 2, o);
 					/* (a control's prompt: its string in the custom object names, + 1) */
-					if (kind == 2 && h2_objanim_has_action_text(build->objects[p->object].anim))
+					if (kind == 2 && object_names_index != NONE && h2_objanim_has_action_text(build->objects[p->object].anim))
 					{
 						short name = 0, k;
 
