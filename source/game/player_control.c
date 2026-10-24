@@ -1610,6 +1610,16 @@ static void get_local_player_input_blob(
 							_unit_control_crouch_modifier_bit,
 							effective_buttons[_button_crouch]);
 					}
+#ifdef HALO_LINUX
+					/* port: and its left trigger (the grenade's, which a
+					driver never throws), Halo 2's own boost button on the Xbox
+					(Halo 3's too) - the Vita's L as shipped */
+					if (biped && h2_vehicle_boost_capable(biped->object.parent_object_index) &&
+						effective_buttons[_button_throw_grenade])
+					{
+						SET_FLAG(input->unit_control_flags, _unit_control_crouch_modifier_bit, TRUE);
+					}
+#endif
 				}
 
 				input->primary_trigger =

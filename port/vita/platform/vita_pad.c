@@ -202,6 +202,9 @@ static int chat_buttons(unsigned long buttons)
 	return game_chat_pad(chat, system_milliseconds());
 }
 
+/* port/linux/game/h2_vehicle_boost.c: the local player drives a Ghost */
+int h2_vehicle_boost_local_driving(void);
+
 void vita_pad_state(XINPUT_GAMEPAD *gamepad)
 {
 	static int deadzone = -1, sensitivity, curve, invert;
@@ -262,6 +265,18 @@ void vita_pad_state(XINPUT_GAMEPAD *gamepad)
 
 		flying.crouch_toggle = 0;
 		vita_controls_map(&flying, &controls_state, pad.buttons, 0, vita_menus_active, &output);
+	}
+	/* (driving a Halo 2 Ghost: the crouch button - D-pad down as shipped -
+	is its boost, held, never latched by the crouch toggle; a crouch toggled
+	on foot is let go, so the Ghost does not boost by itself:
+	port/linux/game/h2_vehicle_boost.c) */
+	else if (h2_vehicle_boost_local_driving())
+	{
+		struct vita_controls_config driving = controls;
+
+		driving.crouch_toggle = 0;
+		controls_state.crouched = 0;
+		vita_controls_map(&driving, &controls_state, pad.buttons, pad.touch, vita_menus_active, &output);
 	}
 	else
 		vita_controls_map(&controls, &controls_state, pad.buttons, pad.touch, vita_menus_active, &output);
