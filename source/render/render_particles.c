@@ -623,8 +623,24 @@ void render_particles(
 								/* (port) a Halo 2 particle's size, alpha and colour over
 								its life (h2_particle_styles.h: by its tag's mark only;
 								a Halo CE particle draws as it did) */
+								/* (with the tick on its own thread the render
+								sees a particle a tick older than the
+								single-threaded build draws it - a new one
+								first at its second tick, and once more past
+								its end (particles.c keeps it for that last
+								draw): a three-tick muzzle flash, whose
+								style fades it out by its end, was drawn
+								visible in one frame of three, at the
+								Vita's frame rates often none - the
+								first-person flashes "missing". Its style
+								read a tick younger, as drawn without the
+								thread) */
+								real style_age = particle->age;
+
+								if (halo_epoch_threaded)
+									style_age = style_age > 1.0f / 30.0f ? style_age - 1.0f / 30.0f : 0.0f;
 								if (h2_particle_style_apply(definition,
-									particle->lifespan > 0.0f ? particle->age / particle->lifespan : 0.0f,
+									particle->lifespan > 0.0f ? style_age / particle->lifespan : 0.0f,
 									&scale, &fade, &styled_color.rgb.red, diameter,
 									(real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0)))
 								{
