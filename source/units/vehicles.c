@@ -412,6 +412,21 @@ boolean vehicle_is_flipped(
 	return vehicle->object.up.k<0.2f;
 }
 
+#ifdef HALO_LINUX
+/* port: (main.c's "@vflip", a test) the vehicle flipped back over as a
+player's action flips it from its side (players.c's flip vehicle) */
+void vehicle_test_flip(
+	long vehicle_index)
+{
+	struct vehicle_datum *vehicle = vehicle_datum_get(vehicle_index);
+
+	SET_FLAG(vehicle->vehicle.flags, _vehicle_upending_bit, TRUE);
+	vehicle->vehicle.upending_type = fabs(vehicle->object.forward.k) > 0.70710677f ? (vehicle->object.forward.k < 0.f) + 3 : 1;
+	vehicle->vehicle.upending_ticks = 0;
+	vehicle->object.flags &= ~FLAG(_object_at_rest_bit);
+}
+#endif
+
 void vehicle_reset(
 	long vehicle_index)
 {
@@ -2632,9 +2647,18 @@ boolean vehicle_update(
 	}
 
 	{
+#ifdef HALO_LINUX
+		/* port: Halo 2's flip spins for up to two seconds (vehicles.cpp
+		ef870), Halo's one */
+		extern boolean h2_damage_rules(void);
+		short upending_ticks_maximum = h2_damage_rules() ? 60 : 30;
+#else
+		short upending_ticks_maximum = 30;
+#endif
+
 		if (TEST_FLAG(vehicle->vehicle.flags, 4) &&
 			vehicle->vehicle.upending_type &&
-			vehicle->vehicle.upending_ticks<30 &&
+			vehicle->vehicle.upending_ticks<upending_ticks_maximum &&
 			vehicle->object.up.k<=0.9f)
 		{
 			real_vector3d torque_axis;

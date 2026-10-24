@@ -226,6 +226,9 @@ struct h2v_vehicle
 	/* (its sliding: maximum left and right slide, acceleration and
 	deceleration, a Ghost's strafe) */
 	float slide[4];
+	/* (its flip: the minimum and maximum flipping angular velocity, a
+	second's) */
+	float flip[2];
 	/* (splatter: its collision damage transfer scale, obje +0x6C) */
 	float collision_transfer_scale;
 	struct
@@ -553,6 +556,8 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			v->has_driving = v->driving[0] > 0.0f;
 			for (q = 0; q < 4; q++)
 				v->slide[q] = h2w_read_real(cache, t.address + 0x22C + 4 * q);
+			v->flip[0] = h2w_read_real(cache, t.address + 0x23C);
+			v->flip[1] = h2w_read_real(cache, t.address + 0x240);
 			v->collision_transfer_scale = h2w_read_real(cache, t.address + 0x6C);
 			/* (its seats at 0x1C8, 0xB0 each: the label at 4, the maximum
 			relative velocity at 0xA4) */
@@ -1179,6 +1184,14 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			maximum left and right slide a tick's, its acceleration and
 			deceleration a tick's a tick; vehicles.c strafes by them on a
 			Halo 2 level) */
+			/* (its flip back over: Halo 2's spin bounds a tick's, vehicles.c
+			ef870's rule - the stand-in's, spun for two seconds on a Halo 2
+			level) */
+			if (v->flip[1] > v->flip[0] && v->flip[0] > 0.0f)
+			{
+				writef(region_at(r, root + 0x340), v->flip[0] / 30.0f);
+				writef(region_at(r, root + 0x344), v->flip[1] / 30.0f);
+			}
 			if (type == 4 && v->slide[0] > 0.0f)
 			{
 				writef(region_at(r, root + 0x330), v->slide[0] / 30.0f);

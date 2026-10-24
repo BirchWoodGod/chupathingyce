@@ -4760,8 +4760,8 @@ static void main_test_commands_update(
 				real_vector3d const *v = &object->object.translational_velocity;
 				real_vector3d const *w = &object->object.angular_velocity;
 
-				/* (the ones driven, moving or hurt) */
-				if (((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f &&
+				/* (the ones driven, moving, hurt or not upright) */
+				if (((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f && object->object.up.k > 0.95f &&
 					object->object.body_vitality >= 1.0f && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 				{
 					continue;
@@ -4791,6 +4791,62 @@ static void main_test_commands_update(
 				player_control_get(0)->desired_angles.pitch = 0.0f;
 			}
 			platform_log("test command: vface %s", vehicle ? tag_get_name(vehicle->definition_index) : "(no vehicle)");
+		}
+		/* (@vroll name degrees [flip]: the vehicle whose tag's name has name in
+		it nearest the first local player's unit turned over about its
+		forward by that many degrees (and, "flip", flipped back as a player's
+		action does) - Halo 2's flips' test) */
+		else if (!strncmp(commands[index].command, "@vroll ", 7))
+		{
+			char name[64];
+			float degrees = 0.0f;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+			long best = NONE;
+
+			if (unit && sscanf(commands[index].command + 7, "%63s %f", name, &degrees) == 2)
+			{
+				struct object_iterator iterator;
+				struct object_datum *object;
+				float best_distance = 1e30f;
+
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					float distance = distance_squared3d(&object->object.position, &unit->object.position);
+
+					if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
+					{
+						best = iterator.index;
+						best_distance = distance;
+					}
+				}
+			}
+			if (best != NONE)
+			{
+				struct object_datum *vehicle = object_get(best);
+				real_vector3d forward = vehicle->object.forward, up, left;
+				real_point3d position = vehicle->object.position;
+				real c = (real)cos(DEGREES_TO_RADIANS(degrees)), sn = (real)sin(DEGREES_TO_RADIANS(degrees));
+
+				cross_product3d(&vehicle->object.up, &forward, &left);
+				up.i = vehicle->object.up.i * c + left.i * sn;
+				up.j = vehicle->object.up.j * c + left.j * sn;
+				up.k = vehicle->object.up.k * c + left.k * sn;
+				position.z += 0.5f;
+				object_set_position(best, &position, &forward, &up);
+				vehicle->object.translational_velocity = *global_zero_vector3d;
+				vehicle->object.angular_velocity = *global_zero_vector3d;
+				vehicle->object.flags &= ~FLAG(_object_at_rest_bit);
+			}
+			if (best != NONE && strstr(commands[index].command, " flip"))
+			{
+				extern void vehicle_test_flip(long vehicle_index);
+
+				vehicle_test_flip(best);
+			}
+			platform_log("test command: vroll %s", best != NONE ? "done" : "(no vehicle)");
 		}
 		/* (@vplace x y z yaw: the first local player's vehicle put there,
 		at rest, facing yaw degrees, and the view turned with it) */
