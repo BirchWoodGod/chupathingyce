@@ -47,6 +47,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "objects/object_definitions.h"
 #include "units/unit_definitions.h"
 #include "units/biped_definitions.h"
+#include "physics/collision_model_definitions.h"
 #include "scenario/scenario_definitions.h"
 
 #include <math.h>
@@ -1848,6 +1849,22 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	memset(host->at(c, root + 0x28C), 0, 12);
 	deep_copy(host, halo_tag_layout_root('coll'), root, 0);
 	host->set_root(c, biped->first_tag + _tag_collision, root);
+	/* the Elite bleeds Halo 2's way (blue), not the stock cyborg's red: its
+	body's material the Elite's (its hits' effects, h2_effects.c, and
+	decals), its shield the Elite's energy shield, the area damage effect
+	(the blood that pools where it falls) the Elite's own blood */
+	if (!strcmp(biped->name, "elite"))
+	{
+		long blood = host->kit_find(c, 'effe', "effects\\blood collision elite large");
+		long material_count = (long)read32(host->at(c, root + offsetof(struct collision_model, resistance.materials)));
+		unsigned long materials = read32(host->at(c, root + offsetof(struct collision_model, resistance.materials) + 4));
+
+		for (i = 0; i < material_count && materials >= host->link; i++)
+			write16(host->at(c, materials - host->link + 0x48 * i + 0x24), 14);
+		write16(host->at(c, root + offsetof(struct collision_model, resistance.shield_material_type)), 30);
+		if (blood != NONE)
+			host->reference(c, root + offsetof(struct collision_model, resistance.area_damage_effect), 'effe', host->tag_id(c, blood));
+	}
 	/* Halo 2's materials: the stock model's by name */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;

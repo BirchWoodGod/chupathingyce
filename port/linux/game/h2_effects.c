@@ -178,7 +178,7 @@ static struct h2fx_material
 	{ 8, { "tough_inorganic_rubber", "tough_inorganic", NULL } },            /* rubber */
 	{ 9, { "brittle_glass", "brittle", NULL } },                             /* glass */
 	{ 10, { "energy", NULL, NULL } },                                        /* force field */
-	{ 14, { "hard_metal_thin_cov_elite", "hard_metal_thin", NULL } },        /* elite */
+	{ 14, { "soft_organic_flesh_elite", "hard_metal_thin_cov_elite", "hard_metal_thin" } }, /* elite (its flesh: Halo 2 Elites bleed blue) */
 	{ 21, { "hard_metal_thin_hum_masterchief", "hard_metal_thin", NULL } },  /* cyborg armor */
 	{ 22, { "energy_shield_thin", "energy", NULL } },                        /* cyborg energy shield */
 	{ 23, { "hard_metal_thin_hum_masterchief", "hard_metal_thin", NULL } },  /* human armor */
