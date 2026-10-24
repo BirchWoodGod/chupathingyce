@@ -664,6 +664,9 @@ static struct
 	{ "warthog", "W-passenger", "warthog_b_p", "warthog b p enter board" },
 	{ "warthog", "W-gunner", "warthog_b_g", "warthog b g enter board" },
 	{ "ghost", "G-driver", "ghost_b_b", "ghost b b enter board" },
+	/* (from the side: Halo 2's ghost_b_l seat boards at the hood's
+	marker, ghost_b_h) */
+	{ "ghost", "G-driver", "ghost_b_l", "ghost b h enter board" },
 };
 
 H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v)

@@ -3138,6 +3138,42 @@ short unit_seat_boarding_seat(
 	return NONE;
 }
 
+/* port: of the boarding seats that board a vehicle's seat, the one whose
+entrance is nearest the unit (Halo 2's Ghost: from behind, ghost_b_b, or
+from the side, ghost_b_l), NONE for none */
+static short unit_seat_boarding_seat_nearest(
+	long unit_index,
+	long vehicle_index,
+	short seat_index)
+{
+	struct unit_definition *definition = unit_definition_get(object_get(vehicle_index)->definition_index);
+	struct object_datum *unit = object_get(unit_index);
+	short index, best = NONE;
+	real best_distance = REAL_MAX;
+
+	for (index = 0; index < definition->unit.seats.count; index++)
+	{
+		real_point3d entrance, seat_point;
+
+		if (unit_seat_boarding_target(vehicle_index, index) != seat_index)
+			continue;
+		if (best == NONE)
+			best = index;
+		if (unit_get_seat_entrance_point(unit_index, vehicle_index, index, &entrance, &seat_point, NULL))
+		{
+			real distance = distance3d(&entrance, &unit->object.bounding_sphere_center);
+
+			if (distance < best_distance)
+			{
+				best_distance = distance;
+				best = index;
+			}
+		}
+	}
+
+	return best;
+}
+
 /* port: the unit riding a vehicle's seat, NONE for none */
 long unit_seat_occupant(
 	long vehicle_index,
@@ -5281,6 +5317,20 @@ short unit_find_nearby_seat(
 				real distance = MIN(entrance_distance, seat_distance);
 
 #ifdef HALO_LINUX
+				/* port: (Halo 2's boarding) a taken seat is reached at its
+				boarding seats' entrances too (the Ghost's driver from behind,
+				ghost_b_b, or from the side, ghost_b_l) */
+				if (unit_seat_occupant(target_unit_index, seat_index) != NONE)
+				{
+					short boarding_index = unit_seat_boarding_seat_nearest(unit_index, target_unit_index, seat_index);
+					real_point3d boarding_entrance, boarding_seat_position;
+
+					if (boarding_index != NONE &&
+						unit_get_seat_entrance_point(unit_index, target_unit_index, boarding_index, &boarding_entrance, &boarding_seat_position, NULL))
+					{
+						distance = MIN(distance, distance3d(&boarding_entrance, &unit->object.bounding_sphere_center));
+					}
+				}
 				if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
 				{
 					long occupant_debug = unit_seat_occupant(target_unit_index, seat_index);
@@ -5323,8 +5373,13 @@ short unit_find_nearby_seat(
 					{
 						struct unit_datum *occupant = unit_get(occupant_unit_index);
 
-						short boarding_seat_index = unit_seat_boarding_seat(target_unit_index, seat_index);
+						short boarding_seat_index = unit_seat_boarding_seat_nearest(unit_index, target_unit_index, seat_index);
 
+						if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0 && boarding_seat_index != NONE)
+							platform_log("boarding: unit %08lx's nearest boarding seat of seat %d: %d (allowed %d animation %d can enter %d)",
+								(unsigned long)unit_index, (int)seat_index, (int)boarding_seat_index, (int)unit_boarding_allowed(unit_index, occupant_unit_index),
+								(int)unit_has_animation_to_enter_seat(unit_index, target_unit_index, boarding_seat_index),
+								(int)unit_can_enter_seat(unit_index, target_unit_index, boarding_seat_index, NULL));
 						if (occupant->unit.actor_index != NONE &&
 							ai_try_vehicle_eviction(
 								occupant->unit.actor_index,

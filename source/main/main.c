@@ -5155,8 +5155,12 @@ static void main_test_commands_update(
 					{
 						float distance = (float)DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.index);
 
-						if (unit_seat_occupant(iterator.index, (short)seat) == NONE)
+						/* (a boarding seat: the seat it boards taken) */
+						if (unit_seat_occupant(iterator.index, unit_seat_boarding_target(iterator.index, (short)seat) != NONE ?
+							unit_seat_boarding_target(iterator.index, (short)seat) : (short)seat) == NONE)
+						{
 							distance += 1e6f;
+						}
 						if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
 						{
 							best = iterator.index;
@@ -5237,8 +5241,12 @@ static void main_test_commands_update(
 						float distance = dx * dx + dy * dy + dz * dz;
 
 						/* (one with someone in that seat first: the rider boarded) */
-						if (unit_seat_occupant(iterator.index, (short)seat) == NONE)
+						/* (a boarding seat: the seat it boards taken) */
+						if (unit_seat_occupant(iterator.index, unit_seat_boarding_target(iterator.index, (short)seat) != NONE ?
+							unit_seat_boarding_target(iterator.index, (short)seat) : (short)seat) == NONE)
+						{
 							distance += 1e6f;
+						}
 						if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
 						{
 							best = iterator.index;

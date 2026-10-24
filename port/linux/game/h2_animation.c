@@ -1303,6 +1303,7 @@ static struct
 	{ "warthog_b_p", { "warthog_b_p", NULL } },
 	{ "warthog_b_g", { "warthog_b_g", NULL } },
 	{ "ghost_b_b", { "ghost_b_b", NULL } },
+	{ "ghost_b_l", { "ghost_b_l", NULL } },
 };
 
 /* the stock weapons' types (their labels: this engine's weapons' label
