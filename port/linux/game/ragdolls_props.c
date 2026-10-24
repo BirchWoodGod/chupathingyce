@@ -94,6 +94,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
+#include "ragdolls.h"
 #include "h2_cache.h"
 #include "h2_level.h"
 
@@ -908,6 +909,56 @@ void ragdolls_props_map_loaded(
 					props_materials.entries[props_materials.count].restitution = props_read_real(shared, entry + 0x20);
 					props_materials.entries[props_materials.count].density = props_read_real(shared, entry + 0x24);
 					props_materials.count++;
+				}
+			}
+			/* (the characters' ragdolls: Halo 2's own joint limits - its
+			physics models' limited hinges (0xE8, 0x84 each: name "hinge:
+			parent:child", range 0x7C..0x80) and ragdoll constraints (0xB8,
+			0x94 each: "ragdoll:parent:child", twist 0x78..0x7C, cone
+			0x80..0x84, plane 0x88..0x8C), degrees - for the ragdolls' cones) */
+			ragdolls_h2_limits_clear();
+			{
+				static char const *const characters[] = { "objects\\characters\\masterchief\\masterchief",
+					"objects\\characters\\elite\\elite" };
+				short c;
+
+				for (c = 0; c < (short)NUMBEROF(characters); c++)
+				{
+					long physics = h2_cache_tag_find(shared, 'phmo', characters[c]);
+					struct h2_cache_tag phmo;
+					short which;
+
+					if (physics == NONE || !h2_cache_tag_get(shared, physics, &phmo))
+						continue;
+					for (which = 0; which < 2; which++)
+					{
+						unsigned long size = which ? 0x94 : 0x84, field = which ? 0xB8 : 0xE8;
+						real low_at = which ? 0x80 : 0x7C;
+						long count = 0, k;
+						unsigned long entries;
+
+						if (!h2_cache_block(shared, phmo.address + field, size, &count, &entries))
+							continue;
+						for (k = 0; k < count; k++)
+						{
+							char name[64] = "";
+							char const *child;
+							real low = props_read_real(shared, entries + size * k + (unsigned long)low_at);
+							real high = props_read_real(shared, entries + size * k + (unsigned long)low_at + 4);
+
+							if (!h2_cache_string(shared, h2_cache_read32(shared, entries + size * k), name, sizeof(name)) ||
+								!(child = strrchr(name, ':')))
+							{
+								continue;
+							}
+							ragdolls_h2_limit_set(child + 1, MAX(fabsf(low), fabsf(high)));
+							if (props_log_level() >= 2)
+							{
+								platform_log("h2 physics: %s: %s %.1f..%.1f degrees", characters[c], name, (double)low,
+									(double)high);
+							}
+						}
+					}
 				}
 			}
 			h2_cache_close(shared);
@@ -3477,6 +3528,26 @@ static unsigned long props_test_hash(
 	return hash;
 }
 
+/* the unit the last kill command struck */
+static long props_test_killed = NONE;
+
+/* the nth player (absolute index), NULL none */
+static struct player_datum *props_test_player(
+	int which)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+	int seen = 0;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (seen++ == which)
+			return player;
+	}
+	return NULL;
+}
+
 void ragdolls_props_test_command(
 	char const *arguments)
 {
@@ -3546,6 +3617,27 @@ debug camera that far from it, looking at it) */
 			props_swing_centre(&props_swings.swings[which], (short)(props_swings.swings[which].joint_count - 1), &centre);
 		else if (!strcmp(what, "prop") && which >= 0 && which < props.count && object_try_and_get(props.props[which].object_index))
 			centre = object_try_and_get(props.props[which].object_index)->object.bounding_sphere_center;
+		else if (!strcmp(what, "body"))
+		{
+			/* (the unit the last kill command killed: its ragdoll's sphere, else
+			the body's) */
+			real radius;
+
+			if (props_test_killed == NONE || !object_try_and_get(props_test_killed))
+				return;
+			if (!ragdolls_live_bounding_sphere(props_test_killed, &centre, &radius))
+				centre = object_get(props_test_killed)->object.bounding_sphere_center;
+		}
+		else if (!strcmp(what, "unit"))
+		{
+			/* (player n's unit, living or its body) */
+			struct player_datum *player = props_test_player(which);
+			struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+
+			if (!unit)
+				return;
+			centre = unit->object.bounding_sphere_center;
+		}
 		else
 			return;
 		{
@@ -3686,6 +3778,87 @@ gel and duration) */
 			platform_log("props light %s: flags %lx radius %.2f modifiers %.2f %.2f falloff %.2f cutoff %.2f gel %s duration %.1f",
 				tag_get_name(tag_index), flags, (double)values[0], (double)values[1], (double)values[2], (double)values[3],
 				(double)values[4], gel != NONE ? tag_get_name(gel) : "none", (double)*(real const *)(d + 0xF4));
+		}
+		return;
+	}
+	/* (kill P frag|head [dx dy]: player P's unit killed by a frag grenade's
+	explosion at its feet, offset dx dy, or a shot through its head along
+	+x - the ragdolls' tests on the players' Spartans and Elites) */
+	if (!strcmp(word, "kill"))
+	{
+		char how[16] = "frag";
+		int which = 1;
+		float dx = 0.3f, dy = 0.2f, px = 0.f, py = 0.f;
+		int placed;
+		struct player_datum *player;
+		struct object_datum *unit;
+		struct damage_data damage;
+		long effect;
+
+		placed = sscanf(arguments, " %31s %d %15s %f %f %f %f", word, &which, how, &dx, &dy, &px, &py);
+		player = props_test_player(which);
+		unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+		if (!unit)
+		{
+			platform_log("props test: no player %d unit", which);
+			return;
+		}
+		/* (x y given: the unit stood on the ground there first) */
+		if (placed >= 7)
+		{
+			struct collision_result collision;
+			real_point3d at = { px, py, 30.f };
+			real_vector3d down = { 0.f, 0.f, -60.f };
+
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+				&at, &down, NONE, &collision))
+			{
+				at = collision.point;
+				at.z += 0.05f;
+				object_set_position(player->unit_index, &at, NULL, NULL);
+				unit->object.translational_velocity = *global_zero_vector3d;
+			}
+		}
+		props_test_killed = player->unit_index;
+		if (!strcmp(how, "none"))
+			return;
+		effect = props_test_effect(!strcmp(how, "frag") ? "frag grenade\\explosion" : "sniper rifle bullet", !strcmp(how, "frag"));
+		if (effect == NONE)
+			effect = props_test_effect("bullet", FALSE);
+		if (effect == NONE)
+			return;
+		damage_data_new(&damage, effect);
+		damage.scale = 1.f;
+		if (!strcmp(how, "frag"))
+		{
+			damage.origin = unit->object.position;
+			damage.origin.x += dx;
+			damage.origin.y += dy;
+			damage.origin.z += 0.05f;
+			damage.epicenter = damage.origin;
+			damage.direction = *global_up3d;
+			scenario_location_from_point(&damage.location, &damage.origin);
+			platform_log("props test: %s at player %d's feet", tag_get_name(effect), which);
+			/* (thrice: a Spartan's shield takes the first) */
+			area_of_effect_cause_damage(&damage, NONE);
+			area_of_effect_cause_damage(&damage, NONE);
+			area_of_effect_cause_damage(&damage, NONE);
+		}
+		else
+		{
+			damage.origin = unit->object.bounding_sphere_center;
+			damage.origin.z += 0.25f;
+			damage.epicenter = damage.origin;
+			damage.direction = *global_forward3d;
+			damage.multiplier = 100.f;
+			scenario_location_from_point(&damage.location, &damage.origin);
+			platform_log("props test: %s through player %d's head", tag_get_name(effect), which);
+			object_cause_damage(&damage, player->unit_index, NONE, NONE, NONE, NULL);
+			if (player->unit_index != NONE && object_try_and_get(player->unit_index) &&
+				!TEST_FLAG(object_get(player->unit_index)->object.damage_flags, _object_dead_bit))
+			{
+				object_cause_damage(&damage, player->unit_index, NONE, NONE, NONE, NULL);
+			}
 		}
 		return;
 	}

@@ -410,6 +410,14 @@ struct ragdoll
 	/* the cluster its middle is in (NONE: none), the render's: it is
 	drawn when that cluster is (ragdolls_drawn) */
 	short drawn_cluster;
+	/* self-collision: the torso a capsule from its pelvis particle to its
+	neck's (NONE: none), its radius; the limbs' far particles kept out of
+	it (knees, feet, elbows, hands), and the two legs' out of each other */
+	short torso_low, torso_high;
+	real torso_radius;
+	short limb_count;
+	signed char limbs[12];
+	signed char limb_side[12];
 };
 
 struct ragdoll_pending
@@ -828,11 +836,86 @@ static boolean ragdoll_node_major(
 
 /* the half-angle of the cone the bone below a joint stays in (the joint's
 node), and whether it is a hinge (the mod's limits, its graph's range) */
+/* Halo 2's own joint limits, by node name (ragdolls_props.c reads them
+from the characters' physics models: their limited hinges' ranges and
+their ragdoll constraints' cones), degrees */
+enum { RAGDOLL_H2_LIMITS = 48 };
+static struct
+{
+	short count;
+	struct { char name[32]; real degrees; } entries[RAGDOLL_H2_LIMITS];
+} ragdoll_h2_limits;
+
+void ragdolls_h2_limits_clear(
+	void)
+{
+	ragdoll_h2_limits.count = 0;
+}
+
+void ragdolls_h2_limit_set(
+	char const *node_name,
+	real degrees)
+{
+	short index;
+
+	for (index = 0; index < ragdoll_h2_limits.count; index++)
+	{
+		if (!strcmp(ragdoll_h2_limits.entries[index].name, node_name))
+		{
+			/* (two characters' alike: the wider) */
+			ragdoll_h2_limits.entries[index].degrees = MAX(ragdoll_h2_limits.entries[index].degrees, degrees);
+			return;
+		}
+	}
+	if (ragdoll_h2_limits.count < RAGDOLL_H2_LIMITS)
+	{
+		snprintf(ragdoll_h2_limits.entries[ragdoll_h2_limits.count].name,
+			sizeof(ragdoll_h2_limits.entries[0].name), "%s", node_name);
+		ragdoll_h2_limits.entries[ragdoll_h2_limits.count++].degrees = degrees;
+	}
+}
+
+/* (HALO_RAGDOLLS_CLASSIC=1: the ragdolls as before Halo 2's limits, the
+self-collision and the ground's damping - a comparison) */
+static boolean ragdolls_classic(
+	void)
+{
+	static int classic = -1;
+
+	if (classic < 0)
+		classic = getenv("HALO_RAGDOLLS_CLASSIC") && atoi(getenv("HALO_RAGDOLLS_CLASSIC")) ? 1 : 0;
+	return classic != 0;
+}
+
+static boolean ragdoll_h2_limit(
+	char const *name,
+	real *radians)
+{
+	short index;
+
+	if (ragdolls_classic())
+		return FALSE;
+	for (index = 0; index < ragdoll_h2_limits.count; index++)
+	{
+		if (!strcmp(ragdoll_h2_limits.entries[index].name, name))
+		{
+			*radians = RAGDOLL_DEGREES(PIN(ragdoll_h2_limits.entries[index].degrees, 6.f, 150.f));
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static real ragdoll_joint_cone(
 	char const *name,
 	struct ragdoll_graph_node const *graph_node)
 {
 	real cone;
+
+	/* (a Halo 2 character: Halo 2's own limit for the joint above this node
+	- a knee 80 degrees, an elbow 70, a hip 30, a shoulder 60, the neck 35) */
+	if (ragdoll_h2_limit(name, &cone))
+		return cone;
 
 	/* (the hinges: the mod's knee, Elite's lower leg and elbow, bent
 	either way here: a distance does not know which) */
@@ -1362,9 +1445,110 @@ static boolean ragdoll_build(
 		particle->start = particle->position;
 		particle->animated = particle->position;
 	}
+	/* (self-collision: the torso's capsule and the limbs kept out of it) */
+	ragdoll->torso_low = ragdoll->torso_high = NONE;
+	ragdoll->limb_count = 0;
+	ragdoll->torso_radius = 0.f;
+	{
+		short left_thigh = NONE, right_thigh = NONE;
+
+		for (index = 0; index < ragdoll->particle_count; index++)
+		{
+			char const *name = TAG_BLOCK_GET_ELEMENT(&model->nodes, ragdoll->particles[index].node_index,
+				struct model_node)->name;
+			boolean left = ragdoll_name_has(name, "l_") || ragdoll_name_has(name, " l ");
+
+			if (ragdoll_name_has(name, "pelvis"))
+				ragdoll->torso_low = index;
+			else if (ragdoll_name_has(name, "neck") || (ragdoll->torso_high == NONE && ragdoll_name_has(name, "spine1")))
+				ragdoll->torso_high = index;
+			else if (ragdoll_name_has(name, "thigh"))
+			{
+				if (left)
+					left_thigh = index;
+				else
+					right_thigh = index;
+			}
+			else if ((ragdoll_name_has(name, "calf") || ragdoll_name_has(name, "foot") || ragdoll_name_has(name, "forearm") ||
+					ragdoll_name_has(name, "hand") || ragdoll_name_has(name, "horselink")) &&
+				ragdoll->limb_count < (short)NUMBEROF(ragdoll->limbs))
+			{
+				ragdoll->limb_side[ragdoll->limb_count] = (signed char)(ragdoll_name_has(name, "calf") ||
+					ragdoll_name_has(name, "foot") || ragdoll_name_has(name, "horselink") ? (left ? 1 : 2) : 0);
+				ragdoll->limbs[ragdoll->limb_count++] = (signed char)index;
+			}
+		}
+		if (ragdoll->torso_low != NONE && ragdoll->torso_high != NONE && left_thigh != NONE && right_thigh != NONE)
+		{
+			ragdoll->torso_radius = PIN(0.45f * ragdoll_distance(&ragdoll->particles[left_thigh].position,
+				&ragdoll->particles[right_thigh].position), 0.04f, 0.12f);
+		}
+		else
+			ragdoll->torso_low = ragdoll->torso_high = NONE;
+	}
 	if (ragdolls_log_level() >= 2)
 		ragdoll_log_rig(ragdoll, model, cones);
 	return TRUE;
+}
+
+/* the limbs kept out of the torso's capsule, and the legs out of each
+other: a knee or a hand that went into the body is put back on its
+surface (the torso giving a fifth of the way) */
+static void ragdoll_solve_self(
+	struct ragdoll *ragdoll)
+{
+	short index, other;
+
+	if (ragdoll->torso_low == NONE || ragdolls_classic())
+		return;
+	for (index = 0; index < ragdoll->limb_count; index++)
+	{
+		struct ragdoll_particle *limb = &ragdoll->particles[ragdoll->limbs[index]];
+		struct ragdoll_particle *low = &ragdoll->particles[ragdoll->torso_low];
+		struct ragdoll_particle *high = &ragdoll->particles[ragdoll->torso_high];
+		real_vector3d axis, to, out;
+		real length, along, distance, reach, depth;
+		real_point3d nearest;
+
+		ragdoll_between(&low->position, &high->position, &axis);
+		length = ragdoll_normalize(&axis);
+		ragdoll_between(&low->position, &limb->position, &to);
+		along = PIN(ragdoll_dot(&to, &axis), 0.f, length);
+		nearest = low->position;
+		ragdoll_move(&nearest, &axis, along);
+		ragdoll_between(&nearest, &limb->position, &out);
+		distance = ragdoll_normalize(&out);
+		reach = ragdoll->torso_radius + limb->radius;
+		if (distance >= reach || distance < 1e-5f)
+			continue;
+		depth = reach - distance;
+		ragdoll_move(&limb->position, &out, 0.8f * depth);
+		ragdoll_move(&low->position, &out, -0.2f * depth * (1.f - along / MAX(length, 1e-4f)));
+		ragdoll_move(&high->position, &out, -0.2f * depth * (along / MAX(length, 1e-4f)));
+	}
+	/* (a left leg's particle and a right leg's, no nearer than their radii) */
+	for (index = 0; index < ragdoll->limb_count; index++)
+	{
+		if (ragdoll->limb_side[index] != 1)
+			continue;
+		for (other = 0; other < ragdoll->limb_count; other++)
+		{
+			struct ragdoll_particle *a = &ragdoll->particles[ragdoll->limbs[index]];
+			struct ragdoll_particle *b = &ragdoll->particles[ragdoll->limbs[other]];
+			real_vector3d apart;
+			real distance, reach;
+
+			if (ragdoll->limb_side[other] != 2)
+				continue;
+			ragdoll_between(&b->position, &a->position, &apart);
+			distance = ragdoll_normalize(&apart);
+			reach = 1.5f * (a->radius + b->radius);
+			if (distance >= reach || distance < 1e-5f)
+				continue;
+			ragdoll_move(&a->position, &apart, 0.5f * (reach - distance));
+			ragdoll_move(&b->position, &apart, -0.5f * (reach - distance));
+		}
+	}
 }
 
 /* ---------- impulses */
@@ -2297,6 +2481,7 @@ static boolean ragdoll_step(
 		{
 			ragdoll_solve_constraints(ragdoll);
 			ragdoll_solve_clusters(ragdoll);
+			ragdoll_solve_self(ragdoll);
 			/* (the hinges and the planes touched every second round: a
 			foot on the ground straightens its knee by moving the knee,
 			then the bones and the rigid parts take it up) */
@@ -2319,6 +2504,15 @@ static boolean ragdoll_step(
 					ragdoll_plane_keep(particle, &particle->planes[plane].normal, particle->planes[plane].d))
 				{
 					particle->planes[plane].ticks = RAGDOLL_PLANE_TICKS;
+					/* (on the ground: its motion damped, so a body lying there
+					settles rather than shivers) */
+					if (!ragdolls_classic())
+					{
+						real_vector3d motion;
+
+						ragdoll_between(&particle->previous, &particle->position, &motion);
+						ragdoll_move(&particle->previous, &motion, 0.08f);
+					}
 				}
 			}
 		}
