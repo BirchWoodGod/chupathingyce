@@ -187,6 +187,10 @@ struct shader
 	boolean in_bsp;     /* (the level's structure draws with it: its bump map made) */
 	long specular_multipurpose; /* (a model's) its base map's alpha as a multipurpose map's red (the reflection's mask), or NONE */
 	boolean change_colour;      /* (a model's) its multipurpose map's blue and alpha Halo 2's change colour masks */
+	/* (schi: a scope's screen, h2w_scope_camera_shader) its bitmap the
+	screen's copy's stand-in (H2_SCOPE_CAMERA_BITMAP), times this one's */
+	boolean scope_camera;
+	long scope_overlay_bitmap;
 	char path[256];
 };
 
@@ -4500,6 +4504,46 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 	{
 		write16(o + 0xB6, 6);
 		writef(o + 0xB8, scroll_v);
+	}
+}
+
+/* a scope's screen (h2w_scope_camera_shader): a transparent chicago
+shader, alpha blended, of two maps - the camera's stand-in, clamped,
+multiplied by the next map (its colour; its alpha the next map's: the
+overlay's, opaque), then the overlay */
+H2_ALIGN static void scope_camera_shader_write(struct region *r, unsigned long root, unsigned long camera_id,
+	unsigned long overlay_id)
+{
+	unsigned long maps;
+	int k;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
+	write16(region_at(r, root + 0x2C), 0);      /* alpha blend */
+	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
+	maps = region_block(r, root + 0x54, 2, 220);
+	if (r->b.failed)
+		return;
+	for (k = 0; k < 2; k++)
+	{
+		unsigned char *o = region_at(r, maps + 220 * k);
+
+		writef(o + 0x54, 1.0f);
+		writef(o + 0x58, 1.0f);
+		writef(o + 0xA8, 1.0f);
+		writef(o + 0xB0, 1.0f);
+		writef(o + 0xB8, 1.0f);
+		writef(o + 0xC0, 1.0f);
+		writef(o + 0xC8, 1.0f);
+		writef(o + 0xD0, 1.0f);
+		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? overlay_id : camera_id);
+	}
+	{
+		unsigned char *o = region_at(r, maps);
+
+		write16(o + 0x00, (1 << 2) | (1 << 3));  /* u, v clamped */
+		write16(o + 0x2C, 2);       /* colour: multiply */
+		write16(o + 0x2E, 1);       /* alpha: the next map's */
 	}
 }
 
@@ -9636,6 +9680,11 @@ H2_ALIGN boolean h2_level_build(
 			{
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
 					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL);
+				continue;
+			}
+			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
+			{
+				scope_camera_shader_write(&tags, root, bitmap, tag_id(bitmap_first + build->shaders[i].scope_overlay_bitmap));
 				continue;
 			}
 			if (build->shaders[i].group == 'schi')
