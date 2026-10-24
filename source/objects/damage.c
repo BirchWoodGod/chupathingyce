@@ -155,6 +155,11 @@ void network_damage_player_effect(long player_index, struct damage_data const *d
 void network_damage_aftermath(long object_index, struct damage_data const *damage, unsigned long being_damaged_flags,
 	real shield_damage, real body_damage, real body_damage_multiplier, short body_part, short node_index,
 	short region_index, short material_index, long victim_player_index);
+/* port/linux/game/h2_damage.c's: a Halo 2 level's damage rules */
+boolean h2_damage_rules(void);
+void h2_damage_body_damaged(long object_index, real damage);
+void h2_damage_body_update(long object_index);
+void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
 
 /* set while a distributed client carries out a kill it does not decide (an
 act of god: the host's word, network_distributed.c, or the world's) */
@@ -973,6 +978,14 @@ static void object_damage_shield(
 					actual_shield_damage -
 					maximum_shield_vitality * object->object.shield_vitality;
 
+#ifdef HALO_LINUX
+				/* port: a Halo 2 level's shield passes on what it did not
+				take as the damage it was before its multiplier (damage.cpp
+				function_d9110: the overflow over the multiplier), which the
+				body's own multiplier then scales */
+				if (h2_damage_rules() && shield_damage > _real_epsilon && actual_shield_damage > _real_epsilon)
+					excess_damage *= shield_damage / actual_shield_damage;
+#endif
 				if (excess_damage > 0.f)
 					total_damage += excess_damage;
 				object->object.shield_vitality = 0.f;
@@ -1304,6 +1317,9 @@ static void object_damage_body(
 
 		object->object.body_vitality -= actual_damage;
 #ifdef HALO_LINUX
+		/* port: a Halo 2 level's body regeneration stunned */
+		if (actual_damage > 0.f)
+			h2_damage_body_damaged(object_index, actual_damage * maximum_body_vitality);
 		/* port: a Halo 2 level's vehicle's damage sections - its model's
 		regions dented, torn, thrown off (port/linux/game/h2_vehicle_damage.c) */
 		if (object->object.type == _object_type_vehicle)
@@ -1503,6 +1519,9 @@ void object_cause_damage(
 	short body_part;
 	short object_number;
 	long damaged_object_indices[16];
+#ifdef HALO_LINUX
+	real h2_shield_before = 0.f, h2_body_before = 0.f;
+#endif
 
 #ifdef HALO_LINUX
 	/* the distributed netcode (port/linux/NETCODE.md): the host deals
@@ -1853,6 +1872,10 @@ void object_cause_damage(
 						TRUE);
 				}
 
+#ifdef HALO_LINUX
+				h2_shield_before = current_object->object.shield_vitality;
+				h2_body_before = current_object->object.body_vitality;
+#endif
 				if (!TEST_FLAG(damage->flags, _damage_bypasses_shields_bit) &&
 					!TEST_FLAG(damage_definition->flags, _damage_skips_shields_bit) &&
 					current_object->object.maximum_shield_vitality > 0.f &&
@@ -1981,6 +2004,8 @@ void object_cause_damage(
 				current_object_index == object_index ? region_index : NONE,
 				current_object_index == object_index ? material_index : NONE,
 				victim_player_index);
+			/* (HALO_H2_DAMAGE_LOG: a Halo 2 level's biped's damage) */
+			h2_damage_log(current_object_index, damage->definition_index, h2_shield_before, h2_body_before);
 #endif
 			if (TEST_FLAG(
 				being_damaged_flags,
@@ -2209,6 +2234,12 @@ void object_damage_update(
 			}
 		}
 	}
+
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's body regenerates (h2_damage.c) */
+	if (objects_update_shields())
+		h2_damage_body_update(object_index);
+#endif
 
 	if (object->object.body_damage_decay_timer != NONE)
 	{

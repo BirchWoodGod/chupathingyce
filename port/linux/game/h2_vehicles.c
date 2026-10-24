@@ -160,6 +160,7 @@ struct h2v_vehicle
 	float gun_velocity;
 	float gun_damage[3];
 	float gun_radius[2];
+	long gun_damage_tag;        /* Halo 2's gun's damage effect (NONE: none): its damage groups (h2_damage.c) */
 	short gun_sound;            /* (h2w.sounds': its firing effect's sound, Halo 2's; NONE none) */
 	/* Halo 2's driving (h2v_vehicle_make) */
 	float driving[9];
@@ -307,6 +308,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	v->kind = kind;
 	v->base_vehicle = NONE;
 	v->gun_sound = NONE;
+	v->gun_damage_tag = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
 	h2w_model_begin(&v->model);
 	/* (its regions kept, each with its damage states - h2_vehicle_wrecks.c
@@ -427,6 +429,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 				v->gun_velocity = h2w_read_real(cache, projectile_tag.address + 0x17C);
 				if (damage != NONE && h2_cache_tag_get(cache, damage, &damage_tag))
 				{
+					v->gun_damage_tag = damage;
 					v->gun_radius[0] = h2w_read_real(cache, damage_tag.address);
 					v->gun_radius[1] = h2w_read_real(cache, damage_tag.address + 4);
 					v->gun_damage[0] = h2w_read_real(cache, damage_tag.address + 0x1C);
@@ -864,11 +867,11 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				}
 				if (h2v.kit_fire_explosion != NONE)
 					region_reference(r, coll_root + offsetof(struct damage_resistance, body_depleted_effect), 'effe', tag_id(h2v.kit_fire_explosion));
-				/* (Halo 2's vehicles die: their vitality, as the players' -
-				Halo 2's damage times 75/70 -, hurt by any weapon) */
+				/* (Halo 2's vehicles die: their vitality Halo 2's, as the
+				players' and the weapons' damage are, hurt by any weapon) */
 				if (v->vitality > 0.0f)
 				{
-					writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_body_vitality)), v->vitality * 75.0f / 70.0f);
+					writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_body_vitality)), v->vitality);
 					write32(region_at(r, coll_root + offsetof(struct damage_resistance, flags)),
 						read32(region_at(r, coll_root + offsetof(struct damage_resistance, flags))) & ~(1UL << 5));
 					/* (the stand-in's materials take no body damage: they do) */
@@ -991,15 +994,16 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 						base_damage = stand_in_damage;
 					if (base_damage >= 0 && h2w_root(r, instances, base_damage))
 					{
-						float scale = 75.0f / 70.0f;
-
 						damage_root = h2w_tag_copy(r, h2w_root(r, instances, base_damage), sizeof(struct damage_effect_definition), 'jpt!');
 						write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 3) + 20), r->link + damage_root);
 						if (v->gun_damage[2] > 0.0f)
 						{
-							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), v->gun_damage[0] * scale);
-							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), v->gun_damage[2] * scale);
-							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), v->gun_damage[0] * scale);
+							/* (Halo 2's damage and its multipliers on the
+							players, h2_damage.c) */
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), v->gun_damage[0]);
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), v->gun_damage[2]);
+							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), v->gun_damage[0]);
+							h2w_damage_modifiers_write(build, r, damage_root, v->gun_damage_tag);
 						}
 						if (v->gun_radius[1] > 0.0f)
 						{

@@ -246,6 +246,7 @@ struct h2w_weapon
 	float damage_acceleration;
 	unsigned long damage_flags;
 	float melee_damage[3];
+	long damage_tag, melee_damage_tag;  /* Halo 2's damage effects (NONE: none): their damage groups (h2_damage.c) */
 	float lunge_range, lunge_angle;
 	float heat[6];              /* recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination */
 	float heat_per_round;
@@ -395,6 +396,23 @@ H2_ALIGN static float h2w_read_real(struct h2_cache *cache, unsigned long addres
 	unsigned char const *p = h2_cache_at(cache, address, 4);
 
 	return p ? readf(p) : 0.0f;
+}
+
+/* (h2_damage.c: a float written into a tag) */
+H2_ALIGN static void h2w_write_real(void *at, float value)
+{
+	writef(at, value);
+}
+
+/* a damage effect made from Halo 2's damage_tag (NONE: none): its material
+modifiers for the players' material types Halo 2's damage table's */
+H2_ALIGN static void h2w_damage_modifiers_write(struct build *build, struct region *r, unsigned long damage_root, long damage_tag)
+{
+	if (damage_tag != NONE)
+	{
+		h2_damage_modifiers_write(build->cache, damage_tag,
+			region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.material_modifiers)), h2w_write_real);
+	}
 }
 
 H2_ALIGN static short h2w_read_short(struct h2_cache *cache, unsigned long address)
@@ -2715,6 +2733,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	w->kind = kind;
 	w->h2_tag = tag;
 	w->base_weapon = NONE;
+	w->damage_tag = w->melee_damage_tag = NONE;
 	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 	h2w_model_begin(&w->world);
 	h2w_model_begin(&w->first_person);
@@ -2815,6 +2834,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			w->projectile_velocity[1] = h2w_read_real(cache, model_tag.address + 0x180);
 			if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
 			{
+				w->damage_tag = damage;
 				w->damage[0] = h2w_read_real(cache, d.address + 0x1C);
 				w->damage[1] = h2w_read_real(cache, d.address + 0x20);
 				w->damage[2] = h2w_read_real(cache, d.address + 0x24);
@@ -2834,6 +2854,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 
 		if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
 		{
+			w->melee_damage_tag = damage;
 			w->melee_damage[0] = h2w_read_real(cache, d.address + 0x1C);
 			w->melee_damage[1] = h2w_read_real(cache, d.address + 0x20);
 			w->melee_damage[2] = h2w_read_real(cache, d.address + 0x24);
@@ -3871,11 +3892,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 3) + 20), r->link + damage_root);
 			if (melee_root && w->melee_damage[2] > 0.0f)
 			{
-				float scale = 75.0f / 70.0f;
-
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->melee_damage[0] * scale);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->melee_damage[2] * scale);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->melee_damage[0] * scale);
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->melee_damage[0]);
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->melee_damage[2]);
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->melee_damage[0]);
+				h2w_damage_modifiers_write(build, r, damage_root, w->melee_damage_tag);
 				region_reference(r, root + offsetof(struct weapon_definition, weapon.melee_attack_damage), 'jpt!', tag_id(weapon_index + 3));
 			}
 			platform_log("h2 weapons: %s made (a sword: lunges %.1f units, %.0f degrees), %ld animations", w->name, w->lunge_range,
@@ -4023,13 +4043,13 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 					readf(region_at(r, base_projectile_root + offsetof(struct projectile_definition, projectile.maximum_range))));
 			if (w->damage[2] > 0.0f)
 			{
-				/* (Halo 2's damage over Halo 2's Spartan's to this engine's
-				cyborg's: shields 70 there, 75 here) */
-				float scale = 75.0f / 70.0f;
-
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->damage[0] * scale);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->damage[2] * scale);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->damage[0] * scale);
+				/* (Halo 2's damage, on players of Halo 2's vitality and
+				shields, h2_biped.c; its multipliers Halo 2's damage
+				table's, h2_damage.c) */
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->damage[0]);
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->damage[2]);
+				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->damage[0]);
+				h2w_damage_modifiers_write(build, r, damage_root, w->damage_tag);
 				/* its flags: Halo 2's first ten are this engine's; its headshots
 				are this engine's multiplayer ones too (bit 11) */
 				write32(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.flags)),

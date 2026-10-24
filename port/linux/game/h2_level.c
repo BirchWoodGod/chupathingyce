@@ -47,6 +47,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_level.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
+#include "h2_damage.h"
 #include "h2_caps.h"
 #include "h2_objanim.h"
 #include "scene_pack.h"
