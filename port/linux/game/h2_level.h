@@ -66,6 +66,12 @@ boolean h2_level_cache_path(
 	long path_size,
 	struct h2_level_build_result *result);
 
+/* (the sound loader: h2_cache_segment_memory) a block in the memory window
+when it has room (NULL: none, or under 256 KB - then the C heap), and one
+let go (the window's or the C heap's) */
+void *h2_level_window_alloc(unsigned long size);
+void h2_level_window_free(void *p, unsigned long size);
+
 /* the maps folder the last level was asked for from ("" before one) */
 char const *h2_level_maps_directory(void);
 

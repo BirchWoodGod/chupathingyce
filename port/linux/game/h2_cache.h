@@ -196,4 +196,18 @@ void h2_cache_segment_memory(
 	void *(*segment_alloc)(unsigned long size),
 	void (*segment_free)(void *data, unsigned long size));
 
+/* (the sound loader, h2_sound.c) an MCC cache's inflated segments kept to
+about `bytes` (and its shared maps'): past it the oldest are let go and
+inflated again when read again; the newest few always stay, so a pointer
+h2_cache_at gave holds over the next few reads only (0: no budget, the
+default - every segment kept for the cache's life) */
+void h2_cache_segment_budget(
+	struct h2_cache *cache,
+	unsigned long bytes);
+/* (logs) the chunks inflated and the segments let go, its shared maps' added */
+void h2_cache_segment_counts(
+	struct h2_cache const *cache,
+	unsigned long *inflated,
+	unsigned long *evicted);
+
 #endif
