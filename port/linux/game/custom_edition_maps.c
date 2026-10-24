@@ -69,6 +69,7 @@ in lines of about 20 characters.
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* main.c's */
 short main_get_solo_level_from_name(char const *name);
@@ -160,6 +161,10 @@ struct custom_edition_map
 	boolean mod;
 	short mod_order;
 	char picture_path[MAXIMUM_FILENAME_LENGTH + 1];
+	/* (port) a multiplayer map of another game, Halo 2's (the player's own
+	MCC or Xbox file), which its loader makes playable here (map_loaders.c):
+	listed under its title, never shared */
+	boolean halo2;
 };
 
 struct custom_edition_maps_globals
@@ -201,6 +206,7 @@ struct remembered_map_file
 	boolean xbox_renamed;
 	boolean multiplayer;
 	boolean campaign;
+	boolean halo2;
 	/* its description file's text, as read when it was last written */
 	boolean description_known;
 	struct file_last_modification_date description_date;
@@ -468,7 +474,11 @@ static void custom_edition_map_description_read(
 described:
 	/* (none: the default, in the manner of the Xbox levels', in the
 	player's language, lang.h) */
-	if (!length && map->xbox_cache)
+	if (!length && map->halo2)
+	{
+		ustrncpy(map->description, TW(L"Halo 2 map,\r\nmade from your\r\nown Halo 2 files"), MAXIMUM_DESCRIPTION_LENGTH);
+	}
+	else if (!length && map->xbox_cache)
 	{
 		ustrncpy(map->description, TW(L"Custom map"), MAXIMUM_DESCRIPTION_LENGTH);
 	}
@@ -521,6 +531,66 @@ static struct remembered_map_file *remembered_map_file_find(
 	return NULL;
 }
 
+/* (port) whether the maps folder's name.map is a Halo 2 multiplayer map -
+MCC's or the Xbox's, a scenario under scenarios\multi\ (not shared.map,
+mainmenu.map or a campaign level) - which its loader converts as it loads
+(map_loaders.c, h2_level.c) */
+static boolean halo2_multiplayer_map(
+	char const *name)
+{
+	char path[MAXIMUM_FILENAME_LENGTH + 1];
+	struct map_loader_entry entry;
+
+	if (!name || !name[0] || csstrlen(cache_files_map_directory()) + csstrlen(name) + 5 > MAXIMUM_FILENAME_LENGTH)
+	{
+		return FALSE;
+	}
+	csprintf(path, "%s%s.map", cache_files_map_directory(), name);
+	if (map_format_of_file(path) != _map_format_halo2_mcc && map_format_of_file(path) != _map_format_halo2_xbox)
+	{
+		return FALSE;
+	}
+	if (!map_loader_for_file(path, &entry))
+	{
+		return FALSE;
+	}
+	return strstr(entry.scenario, "\\multi\\") != NULL || strstr(entry.scenario, "/multi/") != NULL;
+}
+
+/* (port) a Halo 2 multiplayer map's title, by its file's name (Halo 2's
+own names for its levels: "deltatap" is Sanctuary); else as any other */
+static void halo2_display_name(
+	char const *name,
+	wchar_t *display_name)
+{
+	static struct
+	{
+		char const *file;
+		wchar_t const *title;
+	} const titles[] =
+	{
+		{ "ascension", L"Ascension" }, { "backwash", L"Backwash" }, { "burial_mounds", L"Burial Mounds" },
+		{ "coagulation", L"Coagulation" }, { "colossus", L"Colossus" }, { "containment", L"Containment" },
+		{ "cyclotron", L"Ivory Tower" }, { "deltatap", L"Sanctuary" }, { "derelict", L"Desolation" },
+		{ "dune", L"Relic" }, { "elongation", L"Elongation" }, { "foundation", L"Foundation" },
+		{ "gemini", L"Gemini" }, { "headlong", L"Headlong" }, { "highplains", L"Tombstone" },
+		{ "lockout", L"Lockout" }, { "midship", L"Midship" }, { "needle", L"Uplift" },
+		{ "street_sweeper", L"District" }, { "triplicate", L"Terminal" }, { "turf", L"Turf" },
+		{ "warlock", L"Warlock" }, { "waterworks", L"Waterworks" }, { "zanzibar", L"Zanzibar" },
+	};
+	short index;
+
+	for (index = 0; index < NUMBEROF(titles); index++)
+	{
+		if (!csstrcasecmp(name, titles[index].file))
+		{
+			ustrncpy(display_name, titles[index].title, MAXIMUM_DISPLAY_NAME_LENGTH);
+			display_name[MAXIMUM_DISPLAY_NAME_LENGTH] = 0;
+			return;
+		}
+	}
+}
+
 /* Adds the map the file `name`.`extension` of the maps folder holds, when it
 is a Custom Edition multiplayer or campaign map not added yet (as a .map and
 a .yelo of one name are, which the loader reads the .map of). With `date`,
@@ -544,6 +614,7 @@ static void custom_edition_map_add(
 	boolean xbox_renamed = FALSE;
 	boolean multiplayer;
 	boolean campaign = FALSE;
+	boolean halo2 = FALSE;
 
 	if (csstrcasecmp(extension, "map") && csstrcasecmp(extension, "yelo"))
 	{
@@ -583,6 +654,7 @@ static void custom_edition_map_add(
 		xbox_renamed = remembered->xbox_renamed;
 		multiplayer = remembered->multiplayer;
 		campaign = remembered->campaign;
+		halo2 = remembered->halo2;
 	}
 	else
 	{
@@ -594,6 +666,10 @@ static void custom_edition_map_add(
 		multiplayer = !xbox_cache && custom_edition_enabled && custom_edition_cache_multiplayer(name);
 		/* (a campaign map: the campaign's level list's) */
 		campaign = !xbox_cache && !multiplayer && custom_edition_enabled && custom_edition_cache_campaign(name);
+		/* (port: a Halo 2 multiplayer map, the player's own MCC or Xbox file,
+		which h2_level.c converts as it loads: halo2_multiplayer_map) */
+		halo2 = !xbox_cache && !multiplayer && !campaign && !csstrcasecmp(extension, "map") && halo2_multiplayer_map(name);
+		multiplayer = multiplayer || halo2;
 		if (date)
 		{
 			remembered = &remembered_map_files[next_remembered_map_file];
@@ -606,6 +682,7 @@ static void custom_edition_map_add(
 			remembered->xbox_renamed = xbox_renamed;
 			remembered->multiplayer = multiplayer;
 			remembered->campaign = campaign;
+			remembered->halo2 = halo2;
 		}
 	}
 	if (!xbox_cache && !multiplayer && !campaign)
@@ -636,6 +713,7 @@ static void custom_edition_map_add(
 	map->xbox_cache = xbox_cache;
 	map->xbox_renamed = xbox_renamed;
 	map->campaign = campaign;
+	map->halo2 = halo2;
 	csstrcpy(map->name, name);
 	if (campaign)
 	{
@@ -646,6 +724,10 @@ static void custom_edition_map_add(
 		csprintf(map->level_name, LEVEL_NAME_FORMAT, name, name);
 	}
 	display_name_make(name, map->display_name);
+	if (halo2)
+	{
+		halo2_display_name(name, map->display_name);
+	}
 	custom_edition_map_description_read(map, remembered, description_listed, description_date);
 
 	return;
@@ -930,6 +1012,13 @@ static struct bitmap_data *custom_edition_map_picture_read(
 		csprintf(path, "%s%s%s", cache_files_map_directory(), map->name, PICTURE_EXTENSION);
 	}
 	stream = fopen(path, "rb");
+	/* (port: a PNG beside the map when it has no Windows bitmap - a Halo 2
+	map's picture the player put there) */
+	if (!stream && !map->mod)
+	{
+		csprintf(path, "%s%s.png", cache_files_map_directory(), map->name);
+		stream = fopen(path, "rb");
+	}
 	if (!stream)
 	{
 		return NULL;
@@ -954,7 +1043,7 @@ static struct bitmap_data *custom_edition_map_picture_read(
 		return NULL;
 	}
 	/* (port: a mod map's PNG, made a bitmap first, png_files.c) */
-	if (map->mod && csstrlen(path) > 4 && !csstrcasecmp(path + csstrlen(path) - 4, ".png"))
+	if (csstrlen(path) > 4 && !csstrcasecmp(path + csstrlen(path) - 4, ".png"))
 	{
 		uint32_t converted_size;
 		enum png_file_status png_status = png_file_to_bitmap(file, (uint32_t)size, &converted, &converted_size);
@@ -1593,7 +1682,8 @@ boolean custom_edition_maps_shareable(
 		!custom_edition_mods_level_name(level_name) &&
 		(custom_edition_maps_display_index(level_name) == NONE ||
 			(!custom_edition_map_get(custom_edition_maps_display_index(level_name))->mod &&
-				!custom_edition_map_get(custom_edition_maps_display_index(level_name))->xbox_renamed)) &&
+				!custom_edition_map_get(custom_edition_maps_display_index(level_name))->xbox_renamed &&
+				!custom_edition_map_get(custom_edition_maps_display_index(level_name))->halo2)) &&
 		!custom_edition_map_disabled(name) &&
 		custom_edition_maps_display_index(level_name) != NONE;
 }
