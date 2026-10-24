@@ -5401,6 +5401,27 @@ static void main_test_commands_update(
 		new one of the first weapon tag whose name has `name` in it given
 		instead, in its hands (the
 		bots' precision weapons: run_bots_test.sh's precision cases) */
+		/* "@grenade P type [count]": player P's unit given grenades of the type
+		(0 frag, 1 plasma) and holding them (a test of the throw) */
+		else if (!strncmp(commands[index].command, "@grenade ", 9))
+		{
+			long player_absolute_index = 0, type = 0, count = 2;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			sscanf(commands[index].command + 9, "%ld %ld %ld", &player_absolute_index, &type, &count);
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index && player->unit_index != NONE)
+				{
+					/* (the only grenades it has) */
+					unit_get(player->unit_index)->unit.grenade_counts[type ? 0 : 1] = 0;
+					unit_get(player->unit_index)->unit.grenade_counts[type ? 1 : 0] = 0;
+					unit_add_grenade_type_to_inventory(player->unit_index, (short)type, (short)count);
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@weapon ", 8))
 		{
 			long player_absolute_index = NONE;
