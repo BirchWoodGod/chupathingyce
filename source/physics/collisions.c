@@ -129,6 +129,23 @@ symbols in this file:
 (cluster_object_types.c) */
 #include "cluster_object_types.h"
 #include <string.h>
+
+/* port: an object with no model of its own but a collision model - a
+converted level's collision carrier, a Halo 2 level's instanced rocks and
+slabs (h2_level.c) - is made invisible (object_new: no model) yet is what
+players and vehicles must meet: it collides all the same. Retail never has
+one (an invisible object of its own is hidden, and does not collide) */
+static boolean collision_object_carries_collision(
+	struct object_datum const *object)
+{
+#ifdef HALO_LINUX
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+
+	return definition && definition->object.model.index == NONE && definition->object.collision_model.index != NONE;
+#else
+	return FALSE;
+#endif
+}
 #else
 #define HALO_OBJECTS_PHASE_PUSH(phase) ((void)0)
 #define HALO_OBJECTS_PHASE_POP() ((void)0)
@@ -852,7 +869,7 @@ boolean collision_test_vector(
 							object->object.magic_number = global_object_marker;
 							if (object->object.next_object_index == NONE &&
 								(object_index == ignore_object_index ||
-									TEST_FLAG(object->object.flags, _object_invisible_bit) ||
+									(TEST_FLAG(object->object.flags, _object_invisible_bit) && !collision_object_carries_collision(object)) ||
 									!TEST_FLAG(flags, object->object.type + _collision_test_objects_first_type_bit) ||
 									!fast_vector_intersects_sphere_inline(
 										&point_value,
@@ -1322,7 +1339,7 @@ boolean collision_get_features_in_sphere(
 							object->object.magic_number = global_object_marker;
 							if (object->object.next_object_index == NONE &&
 								(object_index == ignore_object_index ||
-									TEST_FLAG(object->object.flags, _object_invisible_bit) ||
+									(TEST_FLAG(object->object.flags, _object_invisible_bit) && !collision_object_carries_collision(object)) ||
 									TEST_FLAG(object->object.flags, _object_no_collisions_bit) ||
 									(TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
 										object->object.type == _object_type_biped) ||
@@ -2029,7 +2046,7 @@ static boolean object_test_point(
 		struct object_datum const *object = object_get(object_index);
 
 		if (object_index != ignore_object_index &&
-			!(object->object.flags & FLAG(_object_invisible_bit)))
+			(!(object->object.flags & FLAG(_object_invisible_bit)) || collision_object_carries_collision(object)))
 		{
 			long object_type = object->object.type;
 
@@ -2094,7 +2111,7 @@ static boolean object_test_vector(
 		struct object_datum const *object = object_get(object_index);
 
 		if (object_index != ignore_object_index &&
-			!TEST_FLAG(object->object.flags, _object_invisible_bit) &&
+			(!TEST_FLAG(object->object.flags, _object_invisible_bit) || collision_object_carries_collision(object)) &&
 			TEST_FLAG(flags, object->object.type + _collision_test_objects_first_type_bit) &&
 			fast_vector_intersects_sphere(
 				point,
@@ -2200,7 +2217,7 @@ static void object_get_features_in_sphere(
 		struct object_datum *object = object_get(object_index);
 
 		if (object_index != ignore_object_index &&
-			!TEST_FLAG(object->object.flags, _object_invisible_bit) &&
+			(!TEST_FLAG(object->object.flags, _object_invisible_bit) || collision_object_carries_collision(object)) &&
 			!TEST_FLAG(object->object.flags, _object_no_collisions_bit) &&
 			(!TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
 				object->object.type != _object_type_biped))

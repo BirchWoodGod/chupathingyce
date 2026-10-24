@@ -47,6 +47,11 @@ boolean ragdolls_live_bounding_sphere(long object_index, real_point3d *center, r
 enum { RAGDOLLS_DRAWN_MAXIMUM = 12 };
 short ragdolls_drawn_list(long *objects, real_point3d *centers, real *radii, short *clusters, short maximum);
 
+/* (ragdolls_props.c, as a Halo 2 level loads) Halo 2's characters' joint
+limits by node name, degrees: a node's cone (a hinge's bend) */
+void ragdolls_h2_limits_clear(void);
+void ragdolls_h2_limit_set(char const *node_name, real degrees);
+
 /* ---------- tests (main.c's "@ragdoll ...", at the top of the main loop,
 the tick joined) */
 void ragdolls_test_command(char const *arguments);
