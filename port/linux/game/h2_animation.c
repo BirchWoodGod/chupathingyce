@@ -1198,6 +1198,13 @@ static struct
 	{ 39, "melee", _make_base },
 	{ 42, "melee_airborne", _make_base },
 	{ 42, "melee_strike_1", _make_base },
+	/* (a sword's lunge, units/bipeds.c biped_melee_animation: the class's
+	slots no player otherwise plays - its dash in the leap's start and
+	airborne, its lunge in the leap's melee and the continuous melee) */
+	{ 48, "melee_dash", _make_overlay },
+	{ 49, "melee_dash_airborne", _make_overlay },
+	{ 50, "melee_lunge", _make_overlay },
+	{ 46, "melee_lunge_airborne", _make_overlay },
 	{ 48, "leap_start", _make_base },
 	{ 49, "leap_airborne", _make_base },
 	{ 50, "leap_melee", _make_base },
@@ -1352,13 +1359,15 @@ H2_ALIGN static void slots_fill(struct h2_graph *graph, unsigned long type_any, 
 		if (!where || !type_find(graph, where, table[i].h2, &g, &index))
 			continue;
 		slots[table[i].slot] = source_make(graph, g, index, table[i].make, idle_graph, idle_index);
-		/* (the PC tier: Halo 2's other strikes of a melee its variants) */
-		if (h2_caps_tier() == _h2_caps_tier_pc && slots[table[i].slot] != NONE && !strcmp(table[i].h2, "melee_strike_1"))
+		/* (Halo 2's other strikes of a melee its variants, in order - units.c
+		plays the one units/bipeds.c chose; the Vita tier's as many as its
+		variants) */
+		if (slots[table[i].slot] != NONE && !strcmp(table[i].h2, "melee_strike_1"))
 		{
 			static char const *const others[] = { "melee_strike_2", "melee_strike_3" };
 			long k;
 
-			for (k = 0; k < (long)(sizeof(others) / sizeof(others[0])); k++)
+			for (k = 0; k < (long)(sizeof(others) / sizeof(others[0])) && k + 1 < MAXIMUM_VARIANTS; k++)
 			{
 				if (type_find(graph, where, others[k], &g, &index))
 					variants_append(graph, slots[table[i].slot], source_make(graph, g, index, table[i].make, idle_graph, idle_index));

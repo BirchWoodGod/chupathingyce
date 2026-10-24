@@ -86,7 +86,9 @@ enum
 	H2W_MAXIMUM_GRAPH_NODES = 64,
 	H2W_FIRST_PERSON_SLOTS = 28,
 	H2W_MAXIMUM_WEAPONS = 16,
-	H2W_TAGS_PER_WEAPON = 7,            /* weapon, graph, projectile, damage, two firing effects, the Elite's graph */
+	H2W_TAGS_PER_WEAPON = 9,            /* weapon, graph, projectile, damage, two firing effects, the Elite's graph, melee and lunge damage */
+	H2W_TAG_MELEE = 7,                  /* (its melee's damage: Halo 2's first hit's) */
+	H2W_TAG_LUNGE = 8,                  /* (its lunge's: a sword's) */
 	H2W_MAXIMUM_SOUNDS = 128,
 	H2W_FIRING_EFFECTS = 2,
 	/* (a trigger's firing effect, items/weapons.c's: shot bounds, 32 bytes,
@@ -188,6 +190,7 @@ struct h2w_animation
 	float normalized_weight;
 	short parent;
 	short key_frame;
+	short second_key_frame;     /* (a melee's end: Halo 2's next melee may start there) */
 	short slot;
 	short set;
 	short sound;                /* (h2w.sounds') its first sound event's, NONE none */
@@ -262,8 +265,21 @@ struct h2w_weapon
 	float damage[3];            /* lower, upper (min, max) */
 	float damage_acceleration;
 	unsigned long damage_flags;
-	float melee_damage[3];
-	long damage_tag, melee_damage_tag;  /* Halo 2's damage effects (NONE: none): their damage groups (h2_damage.c) */
+	long damage_tag;           /* Halo 2's bullet damage effect (NONE: none): its damage groups (h2_damage.c) */
+	/* its melee (Halo 2's weap 0x1B0..0x1F4): the damage pyramid (width,
+	height, depth), its first hit's damage and its lunge's (a jpt's minimum,
+	lower and upper bound - 0x1C, 0x20, 0x24 - and instantaneous
+	acceleration, 0x40; [3] 0: none) - the hits a player's melee does
+	(Halo 2's unit_object_type.cpp function_cf3d0: a player's strikes,
+	melee_strike_1..4, all its first hit's; the second and third hits only
+	the AI's combo names') */
+	float melee_pyramid[3];
+	float melee_hit[4];
+	float lunge_hit[4];
+	unsigned long hit_flags[2]; /* (their jpt flags, 0x14) */
+	long hit_tags[2];           /* (Halo 2's melee and lunge damage effects, NONE none: their damage groups, h2_damage.c) */
+	/* a lunge's reach (a sword's): its aim assist's - Halo 2's lunge is at
+	the aim assist's target when its autoaim level is full */
 	float lunge_range, lunge_angle;
 	float heat[6];              /* recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination */
 	float heat_per_round;
@@ -337,6 +353,13 @@ static struct
 	{ "reload_continue_empty", 7 },
 	{ "o_h_exit", 26 },
 	{ "o_h_s_enter", 27 },
+	/* (a sword's lunge - a melee-only weapon, which never fires nor
+	overheats: its misfires' slots and its overheated throw's,
+	items/weapons.h _first_person_weapon_animation_melee_dash...) */
+	{ "melee_dash", 18 },
+	{ "melee_lunge", 19 },
+	{ "melee_dash_airborne", 20 },
+	{ "melee_lunge_airborne", 27 },
 };
 
 /* slots a weapon's graph fills from another when it has none: reload-full
@@ -2756,15 +2779,17 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			long event_count, e;
 			unsigned long events;
 
+			a->second_key_frame = NONE;
 			if (h2_cache_block(cache, animations + 0x60 * i + 0x40, 4, &event_count, &events))
 			{
-				for (e = 0; e < event_count; e++)
+				for (e = event_count - 1; e >= 0; e--)
 				{
+					/* (type 0 the primary key frame, 1 the secondary: the
+					first of each) */
 					if (h2w_read_short(cache, events + 4 * e) == 0)
-					{
 						a->key_frame = h2w_read_short(cache, events + 4 * e + 2);
-						break;
-					}
+					else if (h2w_read_short(cache, events + 4 * e) == 1)
+						a->second_key_frame = h2w_read_short(cache, events + 4 * e + 2);
 				}
 			}
 		}
@@ -2894,7 +2919,7 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 		write16(region_at(r, o + offsetof(struct animation, private_loop_frame_index)), 0);
 		writef(region_at(r, o + offsetof(struct animation, weight)), a->weight);
 		write16(region_at(r, o + offsetof(struct animation, private_key_frame_index)), a->key_frame);
-		write16(region_at(r, o + offsetof(struct animation, private_second_key_frame_index)), NONE);
+		write16(region_at(r, o + offsetof(struct animation, private_second_key_frame_index)), a->second_key_frame);
 		write16(region_at(r, o + offsetof(struct animation, next_animation_index)), a->next);
 		write16(region_at(r, o + offsetof(struct animation, sound_index)), sound_first != NONE && a->graph_sound != NONE ? a->graph_sound : NONE);
 		write16(region_at(r, o + offsetof(struct animation, private_sound_frame_index)),
@@ -2943,7 +2968,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	w->kind = kind;
 	w->h2_tag = tag;
 	w->base_weapon = NONE;
-	w->damage_tag = w->melee_damage_tag = NONE;
+	w->damage_tag = w->hit_tags[0] = w->hit_tags[1] = NONE;
 	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 	h2w_model_begin(&w->world);
 	h2w_model_begin(&w->first_person);
@@ -3081,22 +3106,36 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	}
 	for (i = 0; i < 6; i++)
 		w->heat[i] = h2w_read_real(cache, t.address + 0x150 + 4 * i);
-	/* a sword's: its lunge's damage (0x1EC), the melee pyramid's angle and
-	depth; the lunge reaches half its aim assist's range */
-	if (h2w_kinds[kind].sword)
+	/* its melee: the damage pyramid (0x1B0 width, 0x1B4 height, 0x1B8
+	depth), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
+	for (i = 0; i < 3; i++)
+		w->melee_pyramid[i] = h2w_read_real(cache, t.address + 0x1B0 + 4 * i);
+	for (i = 0; i < 2; i++)
 	{
-		long damage = h2_cache_reference(cache, t.address + 0x1EC);
+		long damage = h2_cache_reference(cache, t.address + (i ? 0x1EC : 0x1BC));
+		float *hit = i ? w->lunge_hit : w->melee_hit;
 		struct h2_cache_tag d;
 
+		hit[0] = hit[1] = hit[2] = hit[3] = 0.0f;
+		w->hit_tags[i] = NONE;
+		w->hit_flags[i] = 0;
 		if (damage != NONE && h2_cache_tag_get(cache, damage, &d))
 		{
-			w->melee_damage_tag = damage;
-			w->melee_damage[0] = h2w_read_real(cache, d.address + 0x1C);
-			w->melee_damage[1] = h2w_read_real(cache, d.address + 0x20);
-			w->melee_damage[2] = h2w_read_real(cache, d.address + 0x24);
+			w->hit_tags[i] = damage;
+			hit[0] = h2w_read_real(cache, d.address + 0x1C);
+			hit[1] = h2w_read_real(cache, d.address + 0x20);
+			hit[2] = h2w_read_real(cache, d.address + 0x24);
+			hit[3] = h2w_read_real(cache, d.address + 0x40);
+			w->hit_flags[i] = h2_cache_read32(cache, d.address + 0x14);
 		}
-		w->lunge_angle = h2w_read_real(cache, t.address + 0x1B0);
-		w->lunge_range = 0.5f * h2w_read_real(cache, t.address + 0x20C);
+	}
+	/* (a sword's lunge: at its aim assist's target - Halo 2's
+	unknown_14b560.cpp: the target's autoaim level full, within the autoaim
+	angle 0x208 and range 0x20C) */
+	if (h2w_kinds[kind].sword)
+	{
+		w->lunge_angle = h2w_read_real(cache, t.address + 0x208);
+		w->lunge_range = h2w_read_real(cache, t.address + 0x20C);
 	}
 	w->zoom_levels = h2w_read_short(cache, t.address + 0x1FE);
 	/* (Halo 2's weapon flags: "can be dual wielded" bit 22) */
@@ -3584,9 +3623,9 @@ H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char 
 		return;
 	}
 	w = h2w.weapons[index / H2W_TAGS_PER_WEAPON];
-	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!', 'effe', 'effe', 'antr' };
+	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!', 'effe', 'effe', 'antr', 'jpt!', 'jpt!' };
 	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage", " fire", " fire 2",
-		" first person elite" };
+		" first person elite", " melee", " lunge" };
 
 	*group = groups[index % H2W_TAGS_PER_WEAPON];
 	snprintf(text, size, "h2\\weapons\\%s%s", w->name, kinds[index % H2W_TAGS_PER_WEAPON]);
@@ -3912,6 +3951,59 @@ H2_ALIGN static void h2w_sounds_write(struct region *r, unsigned long instances,
 		/* (a permutation names its tag) */
 		write32(region_at(r, permutations + offsetof(struct sound_permutation, unknown3)), tag_id(first + i));
 	}
+}
+
+/* a weapon's melee Halo 2's (its weap root, its first tag weapon_index):
+its melee damage and its lunge's (the stand-in's melee damage, Halo 2's
+numbers - its minimum the jpt's lower bound, its bounds the upper bound's,
+as damage.c's lerp between them by the strike's scale reads them; no
+scale of this engine's own: the material modifiers h2_damage.c's), its damage
+pyramid, _weapon_h2_melee_bit */
+H2_ALIGN static void h2w_melee_write(struct build *build, struct region *r, unsigned long instances, unsigned long root,
+	long weapon_index, struct h2w_weapon const *w)
+{
+	long melee = (short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.melee_attack_damage) + 12));
+	unsigned long melee_root = melee >= 0 ? h2w_root(r, instances, melee) : 0;
+	unsigned long flags;
+	int k;
+
+	for (k = 0; k < 2 && !r->b.failed; k++)
+	{
+		float const *hit = k ? w->lunge_hit : w->melee_hit;
+		long tag = weapon_index + (k ? H2W_TAG_LUNGE : H2W_TAG_MELEE);
+		unsigned long damage_root = melee_root ? h2w_tag_copy(r, melee_root, sizeof(struct damage_effect_definition), 'jpt!') :
+			region_alloc(r, sizeof(struct damage_effect_definition));
+
+		if (r->b.failed)
+			return;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * tag + 20), r->link + damage_root);
+		if (hit[2] > 0.0f)
+		{
+			writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), hit[0]);
+			writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), hit[1]);
+			writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), hit[2]);
+			writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.instantaneous_acceleration)), hit[3]);
+			/* (its flags: Halo 2's first ten this engine's, its headshots
+			the multiplayer ones too - as the bullets' - none for the melee's:
+			the stand-in's own made a strike to the head a kill) */
+			write32(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.flags)),
+				(w->hit_flags[k] & 0x3FF) | ((w->hit_flags[k] & 2) ? 1UL << 11 : 0));
+			h2w_damage_modifiers_write(build, r, damage_root, w->hit_tags[k]);
+		}
+	}
+	if (r->b.failed || w->melee_pyramid[2] <= 0.0f || w->melee_hit[2] <= 0.0f)
+		return;
+	region_reference(r, root + offsetof(struct weapon_definition, weapon.melee_attack_damage), 'jpt!',
+		tag_id(weapon_index + H2W_TAG_MELEE));
+	for (k = 0; k < 3; k++)
+		writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_melee_pyramid) + 4 * k), w->melee_pyramid[k]);
+	write32(region_at(r, root + offsetof(struct weapon_definition, weapon.port_lunge_damage)),
+		w->lunge_hit[2] > 0.0f ? tag_id(weapon_index + H2W_TAG_LUNGE) : 0xFFFFFFFFUL);
+	flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
+	write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags | FLAG(_weapon_h2_melee_bit));
+	platform_log("h2 weapons: %s melee %.0f/%.0f-%.0f, lunge %.0f/%.0f-%.0f, pyramid %.1fx%.1f degrees, %.2f deep", w->name,
+		w->melee_hit[0], w->melee_hit[1], w->melee_hit[2], w->lunge_hit[0], w->lunge_hit[1], w->lunge_hit[2],
+		w->melee_pyramid[0] * 57.29578f, w->melee_pyramid[1] * 57.29578f, w->melee_pyramid[2]);
 }
 
 /* the damage root an effect's parts name (the first damage), 0 if none */
@@ -4359,6 +4451,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			for (c = 0; c < 3; c++)
 				writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_first_person_offset) + 4 * c), w->first_person_offset[c]);
 		}
+		h2w_melee_write(build, r, instances, root, weapon_index, w);
 		if (w->zoom_levels > 0)
 		{
 			write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels);
@@ -4423,15 +4516,23 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				}
 			}
 		}
-		/* a sword: no triggers, no magazine; its melee lunges, its melee's
-		damage Halo 2's lunge's (the bullet damage's tag) */
+		/* a sword: no triggers, no magazine; its melee lunges (its melee's
+		and lunge's damage h2w_melee_write's) */
 		if (h2w_kinds[w->kind].sword)
 		{
 			unsigned long flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
-			long melee = (short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.melee_attack_damage) + 12));
-			unsigned long melee_root = melee >= 0 ? h2w_root(r, instances, melee) : 0;
 
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags | FLAG(_weapon_melee_lunges_bit));
+			/* (its label Halo 2's class's - h2_animation.c's "sword" class,
+			its type the class's name - not the stand-in's pistol's: its
+			third-person melee, dash and lunge are the sword class's. The PC
+			tier's: the Vita tier's graphs have no room for the class, a
+			weapon no class's type names not held) */
+			if (h2_caps_tier() == _h2_caps_tier_pc)
+			{
+				memset(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), 0, 32);
+				memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), "sword", 5);
+			}
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_lunge_range)), w->lunge_range);
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_lunge_angle)), w->lunge_angle);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers)), 0);
@@ -4445,17 +4546,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			projectile_root = h2w_tag_copy(r, h2w_root(r, instances, h2w_any_projectile(r, instances, first)), sizeof(struct projectile_definition), 'proj');
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 2) + 20), r->link + projectile_root);
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 2) + 4), 'obje');
-			damage_root = melee_root ? h2w_tag_copy(r, melee_root, sizeof(struct damage_effect_definition), 'jpt!') :
-				region_alloc(r, sizeof(struct damage_effect_definition));
+			/* (the damage slot: nothing - its melee's and lunge's are
+			h2w_melee_write's) */
+			damage_root = region_alloc(r, sizeof(struct damage_effect_definition));
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 3) + 20), r->link + damage_root);
-			if (melee_root && w->melee_damage[2] > 0.0f)
-			{
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->melee_damage[0]);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->melee_damage[2]);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->melee_damage[0]);
-				h2w_damage_modifiers_write(build, r, damage_root, w->melee_damage_tag);
-				region_reference(r, root + offsetof(struct weapon_definition, weapon.melee_attack_damage), 'jpt!', tag_id(weapon_index + 3));
-			}
 			platform_log("h2 weapons: %s made (a sword: lunges %.1f units, %.0f degrees), %ld animations", w->name, w->lunge_range,
 				w->lunge_angle * 57.29578f, w->graph->animation_count);
 			continue;
