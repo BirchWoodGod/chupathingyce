@@ -68,6 +68,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "effects/effect_definitions.h"
 #include "objects/object_definitions.h"
 #include "sound/sound_definitions.h"
+#include "h2_projectiles.h"
 #undef tag_id
 
 /* ---------- constants */
@@ -76,7 +77,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 59,
+	H2_WEAPONS_BUILDER_VERSION = 60,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -84,7 +85,20 @@ enum
 	H2W_MAXIMUM_GRAPH_NODES = 64,
 	H2W_FIRST_PERSON_SLOTS = 28,
 	H2W_MAXIMUM_WEAPONS = 16,
-	H2W_TAGS_PER_WEAPON = 7,            /* weapon, graph, projectile, damage, two firing effects, the Elite's graph */
+	/* weapon, graph, projectile, damage, two firing effects, the Elite's
+	graph; the second trigger's projectile and damage (the plasma pistol's
+	charged bolt), the projectile's detonation, attached detonation, super
+	detonation and attached super detonation damage, its detonation and
+	super detonation effects (h2w_projectile_write) */
+	H2W_TAGS_PER_WEAPON = 15,
+	H2W_SLOT_SECOND_PROJECTILE = 7,
+	H2W_SLOT_SECOND_DAMAGE,
+	H2W_SLOT_DETONATION_DAMAGE,
+	H2W_SLOT_ATTACHED_DAMAGE,
+	H2W_SLOT_SUPER_DAMAGE,
+	H2W_SLOT_ATTACHED_SUPER_DAMAGE,
+	H2W_SLOT_DETONATION_EFFECT,
+	H2W_SLOT_SUPER_EFFECT,
 	H2W_MAXIMUM_SOUNDS = 128,
 	H2W_FIRING_EFFECTS = 2,
 	/* (a trigger's firing effect, items/weapons.c's: shot bounds, 32 bytes,
@@ -210,6 +224,21 @@ struct h2w_graph
 	short sounds[32];
 };
 
+/* a Halo 2 projectile's fields (its proj tag's, MCC's layout) */
+struct h2w_projectile
+{
+	long tag;                   /* NONE: none */
+	unsigned long flags;
+	short timer_starts;
+	short super_detonation_count;
+	float ai_perception_radius, collision_radius, arming_time, danger_radius;
+	float timer[2];
+	float minimum_velocity, maximum_range;
+	long detonation_damage, attached_detonation_damage, super_detonation_damage, attached_super_detonation_damage, impact_damage;
+	float air_gravity_scale, air_damage_range[2], water_gravity_scale, water_damage_range[2];
+	float velocity[2], guided_angular_velocity[2], acceleration_range[2];
+};
+
 /* a Halo 2 weapon made */
 struct h2w_weapon
 {
@@ -239,6 +268,11 @@ struct h2w_weapon
 	short movement_penalized;
 	float movement_penalty[2];
 	float first_person_offset[3];
+	/* its barrels' projectiles (the first barrel's; the second's - the
+	plasma pistol's charged bolt, the rocket launcher's locked rocket) and
+	its tracking (_h2_tracking_...) */
+	struct h2w_projectile projectiles[2];
+	short tracking;
 	float projectile_velocity[2];
 	float projectile_range;
 	float projectile_gravity;
@@ -2817,6 +2851,57 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 
 /* ---------- private code: the weapons */
 
+/* a Halo 2 projectile's fields (MCC's proj layout); p->tag NONE if none */
+H2_ALIGN static void h2w_projectile_read(struct h2_cache *cache, long tag, struct h2w_projectile *p)
+{
+	struct h2_cache_tag t;
+
+	memset(p, 0, sizeof(*p));
+	p->tag = NONE;
+	p->detonation_damage = p->attached_detonation_damage = p->super_detonation_damage = p->attached_super_detonation_damage =
+		p->impact_damage = NONE;
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t))
+		return;
+	p->tag = tag;
+	p->flags = h2_cache_read32(cache, t.address + 0xBC);
+	p->timer_starts = h2w_read_short(cache, t.address + 0xC0);
+	p->ai_perception_radius = h2w_read_real(cache, t.address + 0xC4);
+	p->collision_radius = h2w_read_real(cache, t.address + 0xC8);
+	p->arming_time = h2w_read_real(cache, t.address + 0xCC);
+	p->danger_radius = h2w_read_real(cache, t.address + 0xD0);
+	p->timer[0] = h2w_read_real(cache, t.address + 0xD4);
+	p->timer[1] = h2w_read_real(cache, t.address + 0xD8);
+	p->minimum_velocity = h2w_read_real(cache, t.address + 0xDC);
+	p->maximum_range = h2w_read_real(cache, t.address + 0xE0);
+	/* (the detonation noise a short at 0xE4, the super detonation's count
+	of stuck projectiles at 0xE6 - projectiles.cpp's definition + 0xe6) */
+	p->super_detonation_count = h2w_read_short(cache, t.address + 0xE6);
+	p->detonation_damage = h2_cache_reference(cache, t.address + 0x100);
+	p->attached_detonation_damage = h2_cache_reference(cache, t.address + 0x108);
+	p->super_detonation_damage = h2_cache_reference(cache, t.address + 0x118);
+	p->attached_super_detonation_damage = h2_cache_reference(cache, t.address + 0x12C);
+	p->impact_damage = h2_cache_reference(cache, t.address + 0x148);
+	p->air_gravity_scale = h2w_read_real(cache, t.address + 0x164);
+	p->air_damage_range[0] = h2w_read_real(cache, t.address + 0x168);
+	p->air_damage_range[1] = h2w_read_real(cache, t.address + 0x16C);
+	p->water_gravity_scale = h2w_read_real(cache, t.address + 0x170);
+	p->water_damage_range[0] = h2w_read_real(cache, t.address + 0x174);
+	p->water_damage_range[1] = h2w_read_real(cache, t.address + 0x178);
+	p->velocity[0] = h2w_read_real(cache, t.address + 0x17C);
+	p->velocity[1] = h2w_read_real(cache, t.address + 0x180);
+	p->guided_angular_velocity[0] = h2w_read_real(cache, t.address + 0x184);
+	p->guided_angular_velocity[1] = h2w_read_real(cache, t.address + 0x188);
+	p->acceleration_range[0] = h2w_read_real(cache, t.address + 0x18C);
+	p->acceleration_range[1] = h2w_read_real(cache, t.address + 0x190);
+	platform_log("h2 weapons: %s: flags %lx, timer %d %.2f..%.2f, range %.0f, super %d, velocity %.1f..%.1f over %.0f..%.0f, "
+		"guided %.1f..%.1f deg/s, damage range %.1f..%.1f, gravity %.2f; damage %s%s%s%s", tag_short_name(h2_cache_tag_name(cache, tag)),
+		p->flags, (int)p->timer_starts, p->timer[0], p->timer[1], p->maximum_range, (int)p->super_detonation_count, p->velocity[0], p->velocity[1],
+		p->acceleration_range[0], p->acceleration_range[1], p->guided_angular_velocity[0] * 57.29578f, p->guided_angular_velocity[1] * 57.29578f,
+		p->air_damage_range[0], p->air_damage_range[1], p->air_gravity_scale,
+		p->impact_damage != NONE ? "impact " : "", p->detonation_damage != NONE ? "detonation " : "",
+		p->attached_detonation_damage != NONE ? "attached " : "", p->super_detonation_damage != NONE ? "super" : "");
+}
+
 /* Halo 2's weapon of a kind made; NULL if it cannot be */
 H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kind)
 {
@@ -2842,6 +2927,10 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	w->h2_tag = tag;
 	w->base_weapon = NONE;
 	w->damage_tag = w->melee_damage_tag = NONE;
+	h2w_projectile_read(cache, NONE, &w->projectiles[0]);
+	h2w_projectile_read(cache, NONE, &w->projectiles[1]);
+	/* (its tracking, 0x294: none, human - the rocket's lock -, plasma) */
+	w->tracking = h2w_read_short(cache, t.address + 0x294);
 	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 	h2w_model_begin(&w->world);
 	h2w_model_begin(&w->first_person);
@@ -2931,6 +3020,9 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		w->heat_per_round = h2w_read_real(cache, block + 0xA4);
 		w->distribution_angle = h2w_read_real(cache, block + 0x6C);
 		projectile = h2_cache_reference(cache, block + 0x8C);
+		h2w_projectile_read(cache, projectile, &w->projectiles[0]);
+		if (count > 1)
+			h2w_projectile_read(cache, h2_cache_reference(cache, block + 0xEC + 0x8C), &w->projectiles[1]);
 		if (projectile != NONE && h2_cache_tag_get(cache, projectile, &model_tag))
 		{
 			long damage = h2_cache_reference(cache, model_tag.address + 0x148);
@@ -3374,9 +3466,11 @@ H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char 
 		return;
 	}
 	w = h2w.weapons[index / H2W_TAGS_PER_WEAPON];
-	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!', 'effe', 'effe', 'antr' };
+	static unsigned long const groups[H2W_TAGS_PER_WEAPON] = { 'weap', 'antr', 'proj', 'jpt!', 'effe', 'effe', 'antr',
+		'proj', 'jpt!', 'jpt!', 'jpt!', 'jpt!', 'jpt!', 'effe', 'effe' };
 	static char const *const kinds[H2W_TAGS_PER_WEAPON] = { "", " first person", " bullet", " bullet damage", " fire", " fire 2",
-		" first person elite" };
+		" first person elite", " bullet 2", " bullet 2 damage", " detonation damage", " attached damage", " super damage",
+		" attached super damage", " detonation", " super detonation" };
 
 	*group = groups[index % H2W_TAGS_PER_WEAPON];
 	snprintf(text, size, "h2\\weapons\\%s%s", w->name, kinds[index % H2W_TAGS_PER_WEAPON]);
@@ -3658,6 +3752,277 @@ H2_ALIGN static void h2w_effect_make(struct region *r, unsigned long instances, 
 			else
 				region_reference(r, reference, 0, 0xFFFFFFFFUL);
 		}
+	}
+}
+
+/* ---------- private code: Halo 2's projectiles and their damage */
+
+/* an effect's (a kit tag; NONE) first damage part's damage effect (NONE) */
+H2_ALIGN static long h2w_effect_damage(struct region *r, unsigned long instances, long effect)
+{
+	unsigned long root = effect >= 0 ? h2w_root(r, instances, effect) : 0, events;
+	long event_count, e;
+
+	if (!root)
+		return NONE;
+	event_count = (long)read32(region_at(r, root + offsetof(struct effect_definition, events)));
+	events = read32(region_at(r, root + offsetof(struct effect_definition, events) + 4));
+	for (e = 0; e < event_count && events; e++)
+	{
+		unsigned long event = events - r->link + sizeof(struct effect_event_definition) * e;
+		long part_count = (long)read32(region_at(r, event + offsetof(struct effect_event_definition, parts))), p;
+		unsigned long parts = read32(region_at(r, event + offsetof(struct effect_event_definition, parts) + 4));
+
+		for (p = 0; p < part_count && parts; p++)
+		{
+			unsigned long reference = parts - r->link + sizeof(struct effect_part_definition) * p +
+				offsetof(struct effect_part_definition, reference);
+
+			if (read32(region_at(r, reference)) == 'jpt!')
+				return (short)read16(region_at(r, reference + 12));
+		}
+	}
+	return NONE;
+}
+
+/* a kit effect (NONE: an empty one) copied into slot, its damage parts the
+damage effect damage_id (its first; the rest none - 0xFFFFFFFF: all none,
+Halo 2's damage is elsewhere or none); the number of damage parts */
+H2_ALIGN static long h2w_effect_damage_copy(struct region *r, unsigned long instances, long effect, long slot, unsigned long damage_id)
+{
+	unsigned long from = effect >= 0 ? h2w_root(r, instances, effect) : 0, root, events;
+	long event_count, e, damage_parts = 0;
+
+	root = from ? h2w_tag_copy(r, from, sizeof(struct effect_definition), 'effe') : region_alloc(r, sizeof(struct effect_definition));
+	if (r->b.failed)
+		return 0;
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 20), r->link + root);
+	event_count = (long)read32(region_at(r, root + offsetof(struct effect_definition, events)));
+	events = read32(region_at(r, root + offsetof(struct effect_definition, events) + 4));
+	for (e = 0; e < event_count && events && !r->b.failed; e++)
+	{
+		unsigned long event = events - r->link + sizeof(struct effect_event_definition) * e;
+		long part_count = (long)read32(region_at(r, event + offsetof(struct effect_event_definition, parts))), p;
+		unsigned long parts = read32(region_at(r, event + offsetof(struct effect_event_definition, parts) + 4));
+
+		for (p = 0; p < part_count && parts; p++)
+		{
+			unsigned long reference = parts - r->link + sizeof(struct effect_part_definition) * p +
+				offsetof(struct effect_part_definition, reference);
+
+			if (read32(region_at(r, reference)) != 'jpt!')
+				continue;
+			/* (Halo 2's detonation damages once: its first damage part,
+			the others none) */
+			if (damage_id != 0xFFFFFFFFUL && !damage_parts++)
+				region_reference(r, reference, 'jpt!', damage_id);
+			else
+				region_reference(r, reference, 0, 0xFFFFFFFFUL);
+		}
+	}
+	return damage_parts;
+}
+
+/* a damage effect in slot: the kit's base (a jpt!; NONE: one of its own,
+its materials all taking damage) with Halo 2's damage_tag's damage (its
+bounds and multipliers h2_damage.c's), radius, impulse and stun */
+H2_ALIGN static void h2w_damage_make(struct build *build, struct region *r, unsigned long instances, long slot, long base, long damage_tag)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned long from = base >= 0 ? h2w_root(r, instances, base) : 0, root;
+	struct h2_cache_tag d;
+
+	root = from ? h2w_tag_copy(r, from, sizeof(struct damage_effect_definition), 'jpt!') :
+		region_alloc(r, sizeof(struct damage_effect_definition));
+	if (r->b.failed)
+		return;
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 20), r->link + root);
+	if (!from)
+	{
+		long m;
+
+		for (m = 0; m < MAXIMUM_NUMBER_OF_MATERIAL_TYPES; m++)
+			writef(region_at(r, root + offsetof(struct damage_effect_definition, damage.material_modifiers) + 4 * m), 1.0f);
+	}
+	if (damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d))
+		return;
+	h2_damage_effect_write(cache, damage_tag, region_at(r, root), h2w_write_real);
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, falloff_radius)), h2w_read_real(cache, d.address));
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, cutoff_radius)), h2w_read_real(cache, d.address + 4));
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, cutoff_scale)), h2w_read_real(cache, d.address + 8));
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, damage.area_of_effect_core_radius)), h2w_read_real(cache, d.address + 0x18));
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, damage.active_camouflage_damage)), h2w_read_real(cache, d.address + 0x30));
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, damage.stun)), h2w_read_real(cache, d.address + 0x34));
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, damage.maximum_stun)), h2w_read_real(cache, d.address + 0x38));
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, damage.stun_time)), h2w_read_real(cache, d.address + 0x3C));
+	/* (world units a second, as this engine's) */
+	writef(region_at(r, root + offsetof(struct damage_effect_definition, damage.instantaneous_acceleration)), h2w_read_real(cache, d.address + 0x40));
+	/* its flags: Halo 2's first ten are this engine's; its headshots are
+	this engine's multiplayer ones too (bit 11) */
+	{
+		unsigned long flags = h2_cache_read32(cache, d.address + 0x14);
+
+		write32(region_at(r, root + offsetof(struct damage_effect_definition, damage.flags)), (flags & 0x3FF) | ((flags & 2) ? 1UL << 11 : 0));
+	}
+}
+
+/* a projectile made Halo 2's (its root a copy of the kit's stand-in's): its
+speeds, ranges, timers, guidance and its damage effects - impact in
+impact_slot, and (detonations: first the weapon's first tag, NONE none) its
+detonation, attached, super and attached super damage and its detonation
+and super detonation effects, the stand-in's with Halo 2's damage - and
+the port data its rules read (h2_projectiles.h) */
+H2_ALIGN static void h2w_projectile_write(struct build *build, struct region *r, unsigned long instances, unsigned long root,
+	struct h2w_projectile const *p, long impact_slot, long detonations, char const *name)
+{
+	unsigned long field;
+	struct h2_projectile_port port;
+	long stand_in_impact = (short)read16(region_at(r, root + offsetof(struct projectile_definition, projectile.impact_damage) + 12));
+	long stand_in_attached = (short)read16(region_at(r, root + offsetof(struct projectile_definition, projectile.attached_detonation_damage) + 12));
+	long stand_in_effect = (short)read16(region_at(r, root + offsetof(struct projectile_definition, projectile.effect) + 12));
+	long stand_in_super = (short)read16(region_at(r, root + offsetof(struct projectile_definition, projectile.super_detonation) + 12));
+	long effect_damage = h2w_effect_damage(r, instances, stand_in_effect);
+	long super_damage = h2w_effect_damage(r, instances, stand_in_super);
+	/* ("faster when owned by player", bit 10: a player's at 1.5 times its
+	speed - projectiles.cpp function_fd8b0; every shot here a player's) */
+	float speed_scale = (p->flags & (1UL << 10)) ? 1.5f : 1.0f;
+	unsigned long flags;
+	long damage_parts;
+
+	if (p->tag == NONE)
+		return;
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.initial_velocity)), p->velocity[0] * speed_scale / 30.0f);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.final_velocity)), p->velocity[1] * speed_scale / 30.0f);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.minimum_velocity)), p->minimum_velocity / 30.0f);
+	/* (its range; none: as far as its damage reaches, projectiles.cpp's
+	disappearing past the air damage range's end) */
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.maximum_range)),
+		p->maximum_range > 0.0f || p->timer[1] > 0.0f ? p->maximum_range : p->air_damage_range[1]);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.air_gravity_scale)), p->air_gravity_scale);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.water_gravity_scale)), p->water_gravity_scale);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.timer_lower_bound)), p->timer[0]);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.timer_upper_bound)), p->timer[1]);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.arming_time)), p->arming_time);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.collision_radius)), p->collision_radius);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.danger_radius)), p->danger_radius);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.ai_perception_radius)), p->ai_perception_radius);
+	writef(region_at(r, root + offsetof(struct projectile_definition, projectile.guided_angular_velocity)), p->guided_angular_velocity[0]);
+	/* (its timer: immediately, after the first bounce - "off any surface"
+	too -, when at rest) */
+	write16(region_at(r, root + offsetof(struct projectile_definition, projectile.detonation_timer_starts)),
+		p->timer_starts == 3 ? 1 : p->timer_starts >= 0 && p->timer_starts <= 2 ? p->timer_starts : 0);
+	/* its flags: Halo 2's first four are this engine's (oriented along its
+	velocity - or its steering turning it, bit 6 -, ballistic aiming,
+	detonation at the max time if attached, super-combining) */
+	field = root + offsetof(struct projectile_definition, projectile.flags);
+	flags = read32(region_at(r, field)) & ~0xFUL;
+	flags |= p->flags & 0xFUL;
+	if (p->flags & (1UL << 6))
+		flags |= 1;
+	write32(region_at(r, field), flags);
+	/* its damage effects */
+	if (p->impact_damage != NONE)
+	{
+		h2w_damage_make(build, r, instances, impact_slot, stand_in_impact >= 0 ? stand_in_impact : effect_damage, p->impact_damage);
+		region_reference(r, root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!', tag_id(impact_slot));
+	}
+	else
+		region_reference(r, root + offsetof(struct projectile_definition, projectile.impact_damage), 0, 0xFFFFFFFFUL);
+	memset(&port, 0, sizeof(port));
+	port.tag = H2_PROJECTILE_PORT_TAG;
+	port.attached_super_detonation_damage = NONE;
+	if (detonations != NONE)
+	{
+		/* (the detonation: the stand-in's effect, its damage Halo 2's) */
+		if (p->detonation_damage != NONE)
+			h2w_damage_make(build, r, instances, detonations + H2W_SLOT_DETONATION_DAMAGE, effect_damage, p->detonation_damage);
+		damage_parts = h2w_effect_damage_copy(r, instances, stand_in_effect, detonations + H2W_SLOT_DETONATION_EFFECT,
+			p->detonation_damage != NONE ? tag_id(detonations + H2W_SLOT_DETONATION_DAMAGE) : 0xFFFFFFFFUL);
+		if (stand_in_effect >= 0)
+			region_reference(r, root + offsetof(struct projectile_definition, projectile.effect), 'effe', tag_id(detonations + H2W_SLOT_DETONATION_EFFECT));
+		if (p->detonation_damage != NONE && !damage_parts)
+			platform_log("h2 weapons: %s: its stand-in's detonation has no damage part: no detonation damage", name);
+		/* (attached: the parent's) */
+		if (p->attached_detonation_damage != NONE)
+		{
+			h2w_damage_make(build, r, instances, detonations + H2W_SLOT_ATTACHED_DAMAGE,
+				stand_in_attached >= 0 ? stand_in_attached : effect_damage, p->attached_detonation_damage);
+			region_reference(r, root + offsetof(struct projectile_definition, projectile.attached_detonation_damage), 'jpt!',
+				tag_id(detonations + H2W_SLOT_ATTACHED_DAMAGE));
+		}
+		else
+			region_reference(r, root + offsetof(struct projectile_definition, projectile.attached_detonation_damage), 0, 0xFFFFFFFFUL);
+		/* (the super detonation: its area damage the super effect's, the
+		parent's its own) */
+		if (p->flags & (1UL << 3))
+		{
+			if (p->super_detonation_damage != NONE)
+				h2w_damage_make(build, r, instances, detonations + H2W_SLOT_SUPER_DAMAGE, super_damage, p->super_detonation_damage);
+			damage_parts = h2w_effect_damage_copy(r, instances, stand_in_super, detonations + H2W_SLOT_SUPER_EFFECT,
+				p->super_detonation_damage != NONE ? tag_id(detonations + H2W_SLOT_SUPER_DAMAGE) : 0xFFFFFFFFUL);
+			if (stand_in_super >= 0)
+				region_reference(r, root + offsetof(struct projectile_definition, projectile.super_detonation), 'effe', tag_id(detonations + H2W_SLOT_SUPER_EFFECT));
+			if (p->super_detonation_damage != NONE && !damage_parts)
+				platform_log("h2 weapons: %s: its stand-in's super detonation has no damage part: no super detonation area damage", name);
+			if (p->attached_super_detonation_damage != NONE)
+			{
+				h2w_damage_make(build, r, instances, detonations + H2W_SLOT_ATTACHED_SUPER_DAMAGE,
+					stand_in_attached >= 0 ? stand_in_attached : super_damage, p->attached_super_detonation_damage);
+				port.attached_super_detonation_damage = (long)tag_id(detonations + H2W_SLOT_ATTACHED_SUPER_DAMAGE);
+			}
+			port.flags |= FLAG(_h2_projectile_super_combines_bit);
+			port.super_detonation_count = p->super_detonation_count;
+		}
+	}
+	/* the port data (h2_projectiles.h) */
+	port.guided_angular_velocity[0] = p->guided_angular_velocity[0];
+	port.guided_angular_velocity[1] = p->guided_angular_velocity[1] > p->guided_angular_velocity[0] ?
+		p->guided_angular_velocity[1] : p->guided_angular_velocity[0];
+	port.acceleration_range[0] = p->acceleration_range[0];
+	port.acceleration_range[1] = p->acceleration_range[1];
+	if (p->velocity[0] != p->velocity[1])
+		port.flags |= FLAG(_h2_projectile_accelerates_bit);
+	/* ("damage scales based on distance", bit 4: none left at the air
+	damage range's end) */
+	if ((p->flags & (1UL << 4)) && p->air_damage_range[1] > 0.0f)
+	{
+		port.flags |= FLAG(_h2_projectile_damage_scales_with_distance_bit);
+		port.damage_range = p->air_damage_range[1];
+	}
+	memcpy(region_at(r, root + offsetof(struct projectile_definition, object.unused2) + 4 * H2_OBJECT_PORT_WORD), &port, sizeof(port));
+}
+
+/* a weapon's tags none was made for (the second trigger's projectile and
+damage, the detonations) made: a copy of its projectile, damage effects
+of no damage, empty effects - every tag of the level is one */
+H2_ALIGN static void h2w_slots_fill(struct region *r, unsigned long instances, long weapon_index, unsigned long projectile_root)
+{
+	long k;
+
+	for (k = 3; k < H2W_TAGS_PER_WEAPON && !r->b.failed; k++)
+	{
+		long slot = weapon_index + k;
+		unsigned long root;
+
+		/* (the bullet's damage, then the second trigger's and the rest) */
+		if (k > 3 && k < H2W_SLOT_SECOND_PROJECTILE)
+			continue;
+
+		if (read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 20)))
+			continue;
+		if (k == H2W_SLOT_SECOND_PROJECTILE)
+		{
+			root = projectile_root ? h2w_tag_copy(r, projectile_root, sizeof(struct projectile_definition), 'proj') :
+				region_alloc(r, sizeof(struct projectile_definition));
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 4), 'obje');
+		}
+		else if (k == H2W_SLOT_DETONATION_EFFECT || k == H2W_SLOT_SUPER_EFFECT)
+			root = region_alloc(r, sizeof(struct effect_definition));
+		else
+			root = region_alloc(r, sizeof(struct damage_effect_definition));
+		if (r->b.failed)
+			return;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 20), r->link + root);
 	}
 }
 
@@ -4010,6 +4375,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				h2w_damage_modifiers_write(build, r, damage_root, w->melee_damage_tag);
 				region_reference(r, root + offsetof(struct weapon_definition, weapon.melee_attack_damage), 'jpt!', tag_id(weapon_index + 3));
 			}
+			h2w_slots_fill(r, instances, weapon_index, projectile_root);
 			platform_log("h2 weapons: %s made (a sword: lunges %.1f units, %.0f degrees), %ld animations", w->name, w->lunge_range,
 				w->lunge_angle * 57.29578f, w->graph->animation_count);
 			continue;
@@ -4055,7 +4421,12 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			base_projectile = (short)read16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile) + 12));
 			flags &= FLAG(_weapon_trigger_latched_bit) | FLAG(_weapon_trigger_toggles_bit) | FLAG(_weapon_trigger_sticks_when_dropped_bit) |
 				FLAG(_weapon_trigger_discharging_spews_bit) | FLAG(_weapon_trigger_analog_rate_of_fire_bit);
-			for (k = 0; k < 8; k++)
+			/* (not Halo 2's "tracks fired projectile", bit 0: its projectile
+			follows the aim's target - this engine's guided projectiles do -
+			where this engine's tracking trigger holds itself, unable to fire
+			again, while its trigger is down: the needler fired one needle a
+			pull) */
+			for (k = 1; k < 8; k++)
 			{
 				if (w->barrel_flags & (1UL << k))
 					flags |= 1UL << barrel_bits[k];
@@ -4116,8 +4487,8 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		graph_root = region_alloc(r, sizeof(struct animation_graph));
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
 		h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
-		/* the projectile and its damage: the stand-in's, Halo 2's speed,
-		range and damage */
+		/* the projectile and its damage: the stand-in's, Halo 2's (its
+		speeds, ranges, guidance, damage effects - h2w_projectile_write) */
 		base_projectile_root = base_projectile >= 0 ? h2w_root(r, instances, base_projectile) : 0;
 		projectile_root = base_projectile_root ? h2w_tag_copy(r, base_projectile_root, sizeof(struct projectile_definition), 'proj') :
 			region_alloc(r, sizeof(struct projectile_definition));
@@ -4126,50 +4497,51 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		if (base_projectile_root)
 		{
 			base_damage = (short)read16(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage) + 12));
-			base_damage_root = base_damage >= 0 ? h2w_root(r, instances, base_damage) : 0;
-			if (w->projectile_velocity[0] > 0.0f)
-			{
-				/* (world units a second: this engine's projectiles are in units a tick) */
-				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity)),
-					w->projectile_velocity[0] / 30.0f);
-				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.final_velocity)),
-					w->projectile_velocity[1] / 30.0f);
-			}
-			if (w->projectile_range > 0.0f)
-			{
-				writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.maximum_range)), w->projectile_range);
-			}
-			writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_gravity_scale)), w->projectile_gravity);
-		}
-		damage_root = base_damage_root ? h2w_tag_copy(r, base_damage_root, sizeof(struct damage_effect_definition), 'jpt!') :
-			region_alloc(r, sizeof(struct damage_effect_definition));
-		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 3) + 20), r->link + damage_root);
-		if (base_damage_root)
-		{
-			if (getenv("HALO_H2_DEBUG"))
+			if (getenv("HALO_H2_DEBUG") && base_damage >= 0 && (base_damage_root = h2w_root(r, instances, base_damage)) != 0)
 				fprintf(stderr, "h2 weapons: %s: stand-in damage min %.2f lower %.2f upper %.2f, velocity %.3f, range %.1f\n", w->name,
-					readf(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum))),
-					readf(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound))),
-					readf(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound))),
+					readf(region_at(r, base_damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum))),
+					readf(region_at(r, base_damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound))),
+					readf(region_at(r, base_damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound))),
 					readf(region_at(r, base_projectile_root + offsetof(struct projectile_definition, projectile.initial_velocity))),
 					readf(region_at(r, base_projectile_root + offsetof(struct projectile_definition, projectile.maximum_range))));
-			if (w->damage[2] > 0.0f)
-			{
-				/* (Halo 2's damage, on players of Halo 2's vitality and
-				shields, h2_biped.c; its multipliers Halo 2's damage
-				table's, h2_damage.c) */
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_lower_bound)), w->damage[0]);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_upper_bound)), w->damage[2]);
-				writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.damage_minimum)), w->damage[0]);
-				h2w_damage_modifiers_write(build, r, damage_root, w->damage_tag);
-				/* its flags: Halo 2's first ten are this engine's; its headshots
-				are this engine's multiplayer ones too (bit 11) */
-				write32(region_at(r, damage_root + offsetof(struct damage_effect_definition, damage.flags)),
-					(w->damage_flags & 0x3FF) | ((w->damage_flags & 2) ? 1UL << 11 : 0));
-			}
-			region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!',
-				tag_id(weapon_index + 3));
+			h2w_projectile_write(build, r, instances, projectile_root, &w->projectiles[0], weapon_index + 3, weapon_index, w->name);
 		}
+		/* the second trigger's (the plasma pistol's charged bolt: its
+		second barrel's projectile, made from the stand-in's second
+		trigger's) */
+		if (triggers && base_projectile_root && w->projectiles[1].tag != NONE && w->projectiles[1].tag != w->projectiles[0].tag &&
+			(long)read32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers))) > 1)
+		{
+			unsigned long second = triggers + sizeof(struct weapon_trigger_definition);
+			long stand_in = (short)read16(region_at(r, second + offsetof(struct weapon_trigger_definition, projectile) + 12));
+			unsigned long stand_in_root = stand_in >= 0 ? h2w_root(r, instances, stand_in) : 0;
+
+			if (stand_in_root)
+			{
+				unsigned long second_root = h2w_tag_copy(r, stand_in_root, sizeof(struct projectile_definition), 'proj');
+
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + H2W_SLOT_SECOND_PROJECTILE) + 20), r->link + second_root);
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + H2W_SLOT_SECOND_PROJECTILE) + 4), 'obje');
+				h2w_projectile_write(build, r, instances, second_root, &w->projectiles[1], weapon_index + H2W_SLOT_SECOND_DAMAGE, NONE, w->name);
+				region_reference(r, second + offsetof(struct weapon_trigger_definition, projectile), 'proj',
+					tag_id(weapon_index + H2W_SLOT_SECOND_PROJECTILE));
+			}
+		}
+		/* (its triggers' tracking: the rocket's lock, the plasma
+		pistol's bipeds - h2_projectiles.c) */
+		if (triggers && (w->tracking == _h2_tracking_human || w->tracking == _h2_tracking_plasma))
+		{
+			long trigger_count = (long)read32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers)));
+
+			for (k = 0; k < trigger_count && k < 2; k++)
+			{
+				unsigned long at = triggers + sizeof(struct weapon_trigger_definition) * k;
+
+				write32(region_at(r, at + offsetof(struct weapon_trigger_definition, port_tracking_tag)), H2_TRACKING_PORT_TAG);
+				write16(region_at(r, at + offsetof(struct weapon_trigger_definition, port_tracking_type)), w->tracking);
+			}
+		}
+		h2w_slots_fill(r, instances, weapon_index, projectile_root);
 		platform_log("h2 weapons: %s made: world model %ld parts, first person %ld nodes %ld parts, %ld animations",
 			w->name, build->models[w->world.model].part_count, w->first_person.node_count,
 			build->models[w->first_person.model].part_count, w->graph->animation_count);

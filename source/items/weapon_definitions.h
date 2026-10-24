@@ -184,7 +184,13 @@ struct weapon_trigger_definition
 	short burst_shots;
 	word burst_pad;
 	real burst_recovery_time;
-	long unused[5];
+	/* port: (Halo 2's weapons) its tracking, when port_tracking_tag is
+	'h2tr' (port/linux/game/h2_projectiles.h: the rocket's lock-on, the
+	plasma pistol's biped tracking) - in what were unused words */
+	unsigned long port_tracking_tag;
+	short port_tracking_type;
+	word port_tracking_pad;
+	long unused[3];
 	real runtime_illumination_recovery_time;
 	real runtime_ejection_port_recovery_time;
 	real runtime_rate_of_fire_acceleration_time;
