@@ -4485,6 +4485,16 @@ void game_engine_player_killed(
 		struct player_datum *killing_player =
 			player_get(killing_player_index);
 
+#ifdef HALO_LINUX
+		{
+			extern void game_engine_h2_kill_announcements(long killing_player_index, short multiple_kills, short kills_in_a_row);
+
+			game_engine_h2_kill_announcements(
+				killing_player_index,
+				killing_player->statistics.multiple_kills,
+				killing_player->statistics.kills_in_a_row);
+		}
+#endif
 		if (killing_player->statistics.multiple_kills >= 4)
 		{
 			message = _game_engine_message_multi_kill;
