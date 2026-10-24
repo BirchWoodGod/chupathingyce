@@ -127,7 +127,9 @@ enum
 {
 	PROPS_MAXIMUM = 128,
 	PROPS_MAXIMUM_KINDS = 32,
-	PROPS_MAXIMUM_PARTICLES = 16,
+	PROPS_MAXIMUM_PARTICLES = 48,
+	/* the awake props' particles, a pool (an asleep prop has none) */
+	PROPS_BODIES = 24,
 	PROPS_SUBSTEPS = 2,
 	PROPS_ITERATIONS = 2,
 	/* still this long, asleep (full; reduced) */
@@ -140,8 +142,10 @@ enum
 	PROPS_ACTIVE_FULL = 24,
 	PROPS_ACTIVE_REDUCED = 6,
 	/* a round prop's particles a ring */
-	PROPS_RING_FULL = 8,
-	PROPS_RING_REDUCED = 6,
+	/* (a ring of n tips over its flats on a slope steeper than 180/n
+	degrees: 24 rolls down 7.5, 12 down 15) */
+	PROPS_RING_FULL = 24,
+	PROPS_RING_REDUCED = 12,
 	/* the network: a prop come to rest sent this many times, this far apart;
 	every prop ever moved every this often, so many a message */
 	PROPS_REST_REPEATS = 3,
@@ -283,10 +287,21 @@ struct props_prop
 	real_point3d local[PROPS_MAXIMUM_PARTICLES];
 	real_point3d local_middle;
 	real radius;                /* about the middle */
+	/* its particles' radius: small at a box's corners, large about a round
+	one's rings (their outline nearly its circle, so it rolls rather than
+	resting on the flats between them) */
+	real particle_radius;
+	/* round: its axis among its own (0..2: a drum's, a tire's), a ball
+	(-1), or not round (-2); its rolling radius and its rolling inertia's
+	share k (I = k m r^2: a ball 0.4, a cylinder 0.5, a tire 0.8) */
+	short round_axis;
+	real rolling_radius;
+	real rolling_k;
 	/* (awake) the particles, their places about the middle in the
 	orientation it woke in, the fitted rotation since */
-	struct ragdoll_particle particles[PROPS_MAXIMUM_PARTICLES];
-	real_vector3d rest[PROPS_MAXIMUM_PARTICLES];
+	struct ragdoll_particle *particles;     /* (awake: its body's, the pool's) */
+	real_vector3d *rest;
+	short body;
 	real quaternion[4];
 	real_vector3d wake_forward, wake_up;
 	/* where the level placed it (lost: put back) */
@@ -334,8 +349,17 @@ enum
 	_props_network_state_at_rest_bit = 0,
 };
 
+/* the awake props' bodies: their particles and rest shapes */
+static struct
+{
+	short owner;                /* the prop's slot, NONE: free */
+	struct ragdoll_particle particles[PROPS_MAXIMUM_PARTICLES];
+	real_vector3d rest[PROPS_MAXIMUM_PARTICLES];
+} props_bodies[PROPS_BODIES];
+
 /* (the swinging props, later in the file) */
 static void props_swing_note_damage(long object_index, struct damage_data const *damage);
+static void props_turn(real_vector3d const *v, real_vector3d const *axis, real angle, real_vector3d *result);
 static boolean props_swing_posed(long object_index);
 
 /* ---------- globals */
@@ -408,7 +432,7 @@ static short props_active_cap(
 	char const *setting = getenv("HALO_H2_PHYSICS_ACTIVE");
 
 	if (setting && *setting)
-		return (short)PIN(atoi(setting), 1, PROPS_MAXIMUM);
+		return (short)PIN(atoi(setting), 1, PROPS_BODIES);
 	return props_tier() == _props_tier_full ? PROPS_ACTIVE_FULL : PROPS_ACTIVE_REDUCED;
 }
 
@@ -504,6 +528,13 @@ static void props_object_axes(real_vector3d const *forward, real_vector3d const 
 	axes[0] = *forward;
 	props_cross(up, forward, &axes[1]);
 	axes[2] = *up;
+}
+
+/* an object's scale (0, as some placed objects carry: 1 - the props'
+shapes all fell to a point with 0, and slid about without turning) */
+static real props_object_scale(struct object_datum const *object)
+{
+	return object->object.scale > 0.001f ? object->object.scale : 1.f;
 }
 
 /* a point of the object's own space in the world */
@@ -936,19 +967,65 @@ static boolean props_shape(
 	/* (the roundest axis, if any) */
 	{
 		short round = NONE;
+		struct props_kind const *kind = &props.kinds[prop->kind];
 
+		prop->particle_radius = PROPS_PARTICLE_RADIUS;
+		prop->round_axis = -2;
+		prop->rolling_radius = 0.f;
+		prop->rolling_k = strstr(kind->name, "tire") ? 0.8f : 0.5f;
 		for (axis = 0; axis < 3; axis++)
 		{
 			if (round_reach[axis] > 0.f && (round == NONE || round_reach[axis] < round_reach[round]))
 				round = axis;
 		}
-		if (round != NONE)
+		/* (a ball - Halo 2's sphere motion: a coconut -: particles over its
+		surface) */
+		if (kind->motion_type == 0 || kind->motion_type == 1)
+		{
+			real reach = 0.f;
+			short k;
+
+			for (axis = 0; axis < 3; axis++)
+				reach = MAX(reach, 0.5f * (high[axis] - low[axis]));
+			/* (thin particles on its surface, spread evenly - a Fibonacci
+			sphere -, as many as the rings' budget) */
+			{
+				short count = props_tier() == _props_tier_full ? 32 : 20;
+
+				prop->round_axis = -1;
+				prop->rolling_radius = reach;
+				prop->rolling_k = 0.4f;
+				reach = MAX(0.01f, reach - PROPS_PARTICLE_RADIUS);
+				for (k = 0; k < count; k++)
+				{
+					real z = 1.f - 2.f * (k + 0.5f) / count;
+					real ring_radius = sqrtf(MAX(0.f, 1.f - z * z));
+					real angle = 2.3999632f * k;
+
+					prop->local[prop->particle_count].x = prop->local_middle.x + reach * ring_radius * cosf(angle);
+					prop->local[prop->particle_count].y = prop->local_middle.y + reach * ring_radius * sinf(angle);
+					prop->local[prop->particle_count].z = prop->local_middle.z + reach * z;
+					prop->particle_count++;
+				}
+			}
+		}
+		else if (round != NONE)
 		{
 			short ring_count = props_tier() == _props_tier_full ? PROPS_RING_FULL : PROPS_RING_REDUCED;
 			short u = (short)((round + 1) % 3), v = (short)((round + 2) % 3);
-			real reach = MAX(0.01f, round_reach[round] - PROPS_PARTICLE_RADIUS);
-			real half = MAX(0.f, 0.5f * (high[round] - low[round]) - PROPS_PARTICLE_RADIUS);
+			real outer = round_reach[round];
+			real half_length = 0.5f * (high[round] - low[round]);
+			/* (fat: nearly half its radius, no more than half its length - a
+			tire is narrow) */
+			/* (thin, on the rim: friction acts at a particle's centre, so one
+			inside the rim would slide as the prop rolls and brake it) */
+			real r = PROPS_PARTICLE_RADIUS;
+			real reach = MAX(0.01f, outer - r);
+			real half = MAX(0.f, half_length - r);
 
+			prop->particle_radius = r;
+			prop->round_axis = round;
+			prop->rolling_radius = outer;
 			for (ring = 0; ring < 2; ring++)
 			{
 				short k;
@@ -992,7 +1069,7 @@ static boolean props_shape(
 	prop->radius = 0.f;
 	for (ring = 0; ring < prop->particle_count; ring++)
 		prop->radius = MAX(prop->radius, props_distance(&prop->local[ring], &prop->local_middle));
-	prop->radius += PROPS_PARTICLE_RADIUS;
+	prop->radius += prop->particle_radius;
 	return prop->particle_count >= 4;
 }
 
@@ -1001,6 +1078,12 @@ static void props_release_all(
 {
 	memset(props.slot_by_object, 0, sizeof(props.slot_by_object));
 	memset(props.props, 0, sizeof(props.props));
+	{
+		short body;
+
+		for (body = 0; body < PROPS_BODIES; body++)
+			props_bodies[body].owner = NONE;
+	}
 	props.count = 0;
 	props.found = FALSE;
 	props.unsettled = 0;
@@ -1052,6 +1135,7 @@ static void props_find(
 		prop->definition_index = object->definition_index;
 		prop->kind = kind;
 		prop->state = _prop_asleep;
+		prop->body = NONE;
 		prop->rest_ticks = NONE;
 		prop->client_moved_time = NONE;
 		prop->placed = object->object.position;
@@ -1099,6 +1183,12 @@ static void props_sleep(
 	prop->state = _prop_asleep;
 	prop->rest_ticks = 0;
 	props_stats.slept++;
+	/* (its body back to the pool) */
+	if (prop->body >= 0 && prop->body < PROPS_BODIES)
+		props_bodies[prop->body].owner = NONE;
+	prop->body = NONE;
+	prop->particles = NULL;
+	prop->rest = NULL;
 	if (props_log_level())
 	{
 		struct object_datum const *object = object_try_and_get(prop->object_index);
@@ -1134,6 +1224,19 @@ static boolean props_wake(
 	}
 	if (awake >= props_active_cap() && oldest != NONE)
 		props_sleep(&props.props[oldest], "made room");
+	/* (a body from the pool) */
+	{
+		short body;
+
+		for (body = 0; body < PROPS_BODIES && props_bodies[body].owner != NONE; body++)
+			;
+		if (body == PROPS_BODIES)
+			return FALSE;
+		prop->body = body;
+		props_bodies[body].owner = (short)(prop - props.props);
+		prop->particles = props_bodies[body].particles;
+		prop->rest = props_bodies[body].rest;
+	}
 	props_object_axes(&object->object.forward, &object->object.up, axes);
 	/* (placed partly in solid structure - two of Zanzibar's fusion coils
 	sink into the floor -: lifted out a little at a time, else left as it
@@ -1151,7 +1254,7 @@ static boolean props_wake(
 			{
 				real_point3d p;
 
-				props_local_to_world(&origin, axes, object->object.scale, &prop->local[index], &p);
+				props_local_to_world(&origin, axes, props_object_scale(object), &prop->local[index], &p);
 				solid = collision_test_point(FLAG(_collision_test_structure_bit), &p, NONE);
 			}
 			if (!solid)
@@ -1163,22 +1266,26 @@ static boolean props_wake(
 			if (props_log_level())
 				platform_log("h2 physics: %s %08lx not woken (%s): it stands in solid structure", props.kinds[prop->kind].name,
 					(unsigned long)prop->object_index, why);
+			props_bodies[prop->body].owner = NONE;
+			prop->body = NONE;
+			prop->particles = NULL;
+			prop->rest = NULL;
 			return FALSE;
 		}
 		if (lift > 0)
 			object_set_position(prop->object_index, &origin, NULL, NULL);
 	}
-	props_local_to_world(&object->object.position, axes, object->object.scale, &prop->local_middle, &middle);
+	props_local_to_world(&object->object.position, axes, props_object_scale(object), &prop->local_middle, &middle);
 	for (index = 0; index < prop->particle_count; index++)
 	{
 		struct ragdoll_particle *particle = &prop->particles[index];
 
 		memset(particle, 0, sizeof(*particle));
-		props_local_to_world(&object->object.position, axes, object->object.scale, &prop->local[index], &particle->position);
+		props_local_to_world(&object->object.position, axes, props_object_scale(object), &prop->local[index], &particle->position);
 		particle->previous = particle->position;
 		particle->start = particle->position;
 		particle->inverse_mass = 1.f;
-		particle->radius = PROPS_PARTICLE_RADIUS;
+		particle->radius = prop->particle_radius;
 		particle->node_index = 0;
 		particle->parent = particle->child = particle->cluster = NONE;
 		particle->collides = TRUE;
@@ -1186,6 +1293,14 @@ static boolean props_wake(
 	}
 	prop->quaternion[0] = 1.f;
 	prop->quaternion[1] = prop->quaternion[2] = prop->quaternion[3] = 0.f;
+	if (props_log_level() >= 4)
+	{
+		platform_log("h2 physics: %08lx woken in body %d: middle %.3f %.3f %.3f particle 0 %.3f %.3f %.3f local 0 %.3f %.3f %.3f rest 0 %.3f %.3f %.3f",
+			(unsigned long)prop->object_index, (int)prop->body, (double)middle.x, (double)middle.y, (double)middle.z,
+			(double)prop->particles[0].position.x, (double)prop->particles[0].position.y, (double)prop->particles[0].position.z,
+			(double)prop->local[0].x, (double)prop->local[0].y, (double)prop->local[0].z, (double)prop->rest[0].i,
+			(double)prop->rest[0].j, (double)prop->rest[0].k);
+	}
 	prop->wake_forward = object->object.forward;
 	prop->wake_up = object->object.up;
 	prop->state = _prop_awake;
@@ -1745,11 +1860,11 @@ static void props_place_object(
 	}
 	props_object_axes(&forward, &up, axes);
 	/* (the object's origin: the middle less the shape's middle turned) */
-	local_middle.i = object->object.scale * (axes[0].i * prop->local_middle.x + axes[1].i * prop->local_middle.y +
+	local_middle.i = props_object_scale(object) * (axes[0].i * prop->local_middle.x + axes[1].i * prop->local_middle.y +
 		axes[2].i * prop->local_middle.z);
-	local_middle.j = object->object.scale * (axes[0].j * prop->local_middle.x + axes[1].j * prop->local_middle.y +
+	local_middle.j = props_object_scale(object) * (axes[0].j * prop->local_middle.x + axes[1].j * prop->local_middle.y +
 		axes[2].j * prop->local_middle.z);
-	local_middle.k = object->object.scale * (axes[0].k * prop->local_middle.x + axes[1].k * prop->local_middle.y +
+	local_middle.k = props_object_scale(object) * (axes[0].k * prop->local_middle.x + axes[1].k * prop->local_middle.y +
 		axes[2].k * prop->local_middle.z);
 	position = middle;
 	props_move(&position, &local_middle, -1.f);
@@ -1765,8 +1880,61 @@ static void props_step(
 	real step_gravity = global_gravity / (PROPS_SUBSTEPS * PROPS_SUBSTEPS);
 	real damping = PROPS_AIR_DAMPING * (1.f - MIN(0.5f, kind->linear_damping / (TICKS_PER_SECOND * PROPS_SUBSTEPS)));
 	real most = 0.f;
+	real upper;
 	short substep, iteration, index;
+	/* (a round prop on its curved side: it rolls - the ground under it
+	slippery to its particles, its turn made from how far it goes) */
+	boolean rolling = FALSE;
+	real_vector3d ground_normal = { 0.f, 0.f, 0.f }, roll_axis = { 0.f, 0.f, 1.f };
+	real_point3d middle_start;
+	struct ragdolls_solver_friction const *friction = &kind->friction;
+	static struct ragdolls_solver_friction const slippery = { 0.03f, 0.02f };
 
+	props_middle(prop, &middle_start, NULL);
+	/* (on the ground on its curved side: one vector down from its middle
+	finds the ground and its slope) */
+	if (prop->round_axis >= -1)
+	{
+		struct collision_result collision;
+		real_vector3d down = { 0.f, 0.f, 0.f };
+
+		down.k = -(prop->rolling_radius + 0.15f);
+		props_stats.rays++;
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+				FLAG(_collision_test_ignore_invisible_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+				FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit),
+				&middle_start, &down, prop->object_index, &collision) &&
+			collision.plane.n.k > 0.5f)
+		{
+			ground_normal = collision.plane.n;
+			if (prop->round_axis == -1)
+				rolling = TRUE;
+			else
+			{
+				struct ragdoll_rotation rotation;
+				real_vector3d axes[3];
+
+				props_object_axes(&prop->wake_forward, &prop->wake_up, axes);
+				ragdolls_solver_rotation_from_quaternion(prop->quaternion, &rotation);
+				ragdolls_solver_rotate(&rotation, &axes[prop->round_axis], &roll_axis);
+				props_normalize(&roll_axis);
+				rolling = fabsf(props_dot(&roll_axis, &ground_normal)) < 0.35f;
+			}
+		}
+		if (rolling)
+		{
+			short plane;
+
+			friction = &slippery;
+			/* (its particles let go of the planes they held: the ground is
+			met below as one round contact) */
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				for (plane = 0; plane < RAGDOLLS_SOLVER_PLANES; plane++)
+					prop->particles[index].planes[plane].ticks = 0;
+			}
+		}
+	}
 	for (index = 0; index < prop->particle_count; index++)
 		prop->particles[index].start = prop->particles[index].position;
 	for (substep = 0; substep < PROPS_SUBSTEPS; substep++)
@@ -1789,7 +1957,13 @@ static void props_step(
 				ragdolls_solver_solve_planes(&prop->particles[index]);
 		}
 		for (index = 0; index < prop->particle_count; index++)
-			ragdolls_solver_keep_planes(&prop->particles[index], &kind->friction);
+			ragdolls_solver_keep_planes(&prop->particles[index], friction);
+	}
+	{
+		real_point3d middle;
+
+		props_middle(prop, &middle, NULL);
+		upper = middle.z + 0.3f * prop->radius;
 	}
 	/* (the world met: the structure and the objects - another prop struck
 	is knocked as it was struck) */
@@ -1800,10 +1974,25 @@ static void props_step(
 		long met = NONE;
 
 		props_between(&particle->start, &particle->position, &velocity);
+		/* (a round prop's many particles: those well above its middle, moving
+		slowly, not tested - what it rests and rolls on is below) */
+		if (prop->particle_count > 16 && particle->position.z > upper && props_length(&velocity) < 0.05f)
+			continue;
+		/* (rolling: the lower particles' ground is the round contact's) */
+		if (rolling)
+		{
+			real_point3d middle_now;
+			real_vector3d offset;
+
+			props_middle(prop, &middle_now, NULL);
+			props_between(&middle_now, &particle->position, &offset);
+			if (props_dot(&offset, &ground_normal) < -0.3f * prop->rolling_radius)
+				continue;
+		}
 		props_stats.rays++;
 		if (ragdolls_solver_collide_particle(particle, prop->passable_ticks > 0 ?
 				PROPS_COLLISION_FLAGS & ~FLAG(_collision_test_objects_vehicles_bit) : PROPS_COLLISION_FLAGS,
-				prop->object_index, &kind->friction, &met) &&
+				prop->object_index, friction, &met) &&
 			met != NONE)
 		{
 			struct props_prop *other = props_of_object(met);
@@ -1823,7 +2012,120 @@ static void props_step(
 			}
 		}
 	}
+	if (rolling)
+	{
+		real_point3d middle_now;
+		real_vector3d travel, turn, gravity_along;
+		real along_normal, angle, share;
+
+		props_middle(prop, &middle_now, NULL);
+		/* (the round contact: held its radius off the ground, along the
+		slope's normal, no motion into it) */
+		{
+			struct collision_result collision;
+			real_vector3d probe;
+			real reach = prop->rolling_radius + 0.15f;
+
+			probe.i = -ground_normal.i * reach;
+			probe.j = -ground_normal.j * reach;
+			probe.k = -ground_normal.k * reach;
+			props_stats.rays++;
+			if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_ignore_invisible_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+					FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit),
+					&middle_now, &probe, prop->object_index, &collision))
+			{
+				real gap = collision.t * reach - prop->rolling_radius;
+
+				if (gap < 0.f)
+				{
+					for (index = 0; index < prop->particle_count; index++)
+					{
+						props_move(&prop->particles[index].position, &ground_normal, -gap);
+						props_move(&prop->particles[index].previous, &ground_normal, -gap);
+					}
+					props_move(&middle_now, &ground_normal, -gap);
+				}
+				for (index = 0; index < prop->particle_count; index++)
+				{
+					struct ragdoll_particle *particle = &prop->particles[index];
+					real_vector3d velocity;
+					real into;
+
+					props_between(&particle->previous, &particle->position, &velocity);
+					into = props_dot(&velocity, &ground_normal);
+					if (into < 0.f)
+						props_move(&particle->previous, &ground_normal, into);
+				}
+			}
+		}
+		props_between(&middle_start, &middle_now, &travel);
+		along_normal = props_dot(&travel, &ground_normal);
+		travel.i -= ground_normal.i * along_normal;
+		travel.j -= ground_normal.j * along_normal;
+		travel.k -= ground_normal.k * along_normal;
+		/* (rolling without slipping: turned by the way it went over its
+		radius, about n x travel - a drum's about its own axis only) */
+		props_cross(&ground_normal, &travel, &turn);
+		if (prop->round_axis >= 0)
+		{
+			real about = props_dot(&turn, &roll_axis);
+
+			turn.i = roll_axis.i * about;
+			turn.j = roll_axis.j * about;
+			turn.k = roll_axis.k * about;
+		}
+		angle = props_normalize(&turn) / MAX(0.02f, prop->rolling_radius);
+		if (props_log_level() >= 4)
+		{
+			platform_log("h2 physics: %08lx rolling: normal %.2f %.2f %.2f axis %.2f %.2f %.2f travel %.4f %.4f %.4f angle %.4f q %.3f %.3f %.3f %.3f",
+				(unsigned long)prop->object_index, (double)ground_normal.i, (double)ground_normal.j, (double)ground_normal.k,
+				(double)roll_axis.i, (double)roll_axis.j, (double)roll_axis.k, (double)travel.i, (double)travel.j,
+				(double)travel.k, (double)angle, (double)prop->quaternion[0], (double)prop->quaternion[1],
+				(double)prop->quaternion[2], (double)prop->quaternion[3]);
+		}
+		if (angle > 1e-6f)
+		{
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				struct ragdoll_particle *particle = &prop->particles[index];
+				real_vector3d offset;
+
+				props_between(&middle_now, &particle->position, &offset);
+				props_turn(&offset, &turn, angle, &offset);
+				particle->position = middle_now;
+				props_move(&particle->position, &offset, 1.f);
+				props_between(&middle_now, &particle->previous, &offset);
+				props_turn(&offset, &turn, angle, &offset);
+				particle->previous = middle_now;
+				props_move(&particle->previous, &offset, 1.f);
+			}
+		}
+		/* (gravity along the ground goes to turning it too: its speed gains
+		1/(1+k) of a slide's; and a little rolling resistance) */
+		gravity_along.i = ground_normal.i * ground_normal.k * global_gravity;
+		gravity_along.j = ground_normal.j * ground_normal.k * global_gravity;
+		gravity_along.k = (ground_normal.k * ground_normal.k - 1.f) * global_gravity;
+		share = prop->rolling_k / (1.f + prop->rolling_k);
+		for (index = 0; index < prop->particle_count; index++)
+		{
+			struct ragdoll_particle *particle = &prop->particles[index];
+			real_vector3d velocity;
+
+			props_between(&particle->previous, &particle->position, &velocity);
+			props_move(&particle->previous, &gravity_along, share);
+			props_move(&particle->previous, &velocity, prop->round_axis == -1 ? 0.004f : 0.008f);
+		}
+	}
 	props_solve_shape(prop);
+	if (rolling && props_log_level() >= 4)
+	{
+		platform_log("h2 physics: %08lx after the fit q %.4f %.4f %.4f %.4f p0 %.3f %.3f %.3f rest0 %.3f %.3f %.3f",
+			(unsigned long)prop->object_index, (double)prop->quaternion[0], (double)prop->quaternion[1],
+			(double)prop->quaternion[2], (double)prop->quaternion[3], (double)prop->particles[0].position.x,
+			(double)prop->particles[0].position.y, (double)prop->particles[0].position.z, (double)prop->rest[0].i,
+			(double)prop->rest[0].j, (double)prop->rest[0].k);
+	}
 	for (index = 0; index < prop->particle_count; index++)
 	{
 		struct ragdoll_particle const *particle = &prop->particles[index];
@@ -2960,6 +3262,7 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		real_point3d at;
 		real_vector3d down = { 0.f, 0.f, -60.f }, forward;
 		float x = 0.f, y = 0.f, yaw = 0.f, speed = 0.f;
+		int side = 0;
 
 		if (ram)
 		{
@@ -2999,7 +3302,9 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		}
 		else
 		{
-			sscanf(arguments, " %31s %63s %d %f %f", word, name, &nth, &x, &y);
+			/* (put NAME n x y [yaw [side]]: side 1 lays it on its side - a
+			drum's or a tire's axis level - and lets it fall there) */
+			sscanf(arguments, " %31s %63s %d %f %f %f %d", word, name, &nth, &x, &y, &yaw, &side);
 			prop = props_test_find(name, nth);
 			if (prop)
 			{
@@ -3030,10 +3335,23 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 
 			for (index = 0; index < prop->particle_count; index++)
 				lowest = MIN(lowest, prop->local[index].z);
-			at.z -= lowest - PROPS_PARTICLE_RADIUS - 0.01f;
+			at.z -= lowest - prop->particle_radius - 0.01f;
 			if (prop->state == _prop_awake)
 				props_sleep(prop, "put");
-			object_set_position(target_index, &at, &forward, global_up3d);
+			if (side)
+			{
+				real_vector3d level_up;
+
+				/* (its own up level, square to forward: lying on its side) */
+				level_up.i = -forward.j;
+				level_up.j = forward.i;
+				level_up.k = 0.f;
+				at.z += prop->radius + 0.05f;
+				object_set_position(target_index, &at, &forward, &level_up);
+				props_wake(prop, "put on its side");
+			}
+			else
+				object_set_position(target_index, &at, &forward, global_up3d);
 			prop->moved = prop->ever_moved = TRUE;
 		}
 		else
@@ -3093,7 +3411,7 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 
 			for (index = 0; index < prop->particle_count; index++)
 				lowest = MIN(lowest, prop->local[index].z);
-			at.z -= lowest - PROPS_PARTICLE_RADIUS - 0.01f;
+			at.z -= lowest - prop->particle_radius - 0.01f;
 		}
 		if (prop->state == _prop_awake)
 			props_sleep(prop, "brought");
