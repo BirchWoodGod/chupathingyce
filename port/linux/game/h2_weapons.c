@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 59,
+	H2_WEAPONS_BUILDER_VERSION = 60,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -868,6 +868,7 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	unsigned char *raw, *rgba, *pixels;
 	struct shader *sh;
 	char path[96];
+	unsigned long blade_colours[2] = { 0x5BFFFFUL, 0x15061AUL };
 
 	for (k = 0; k < made_count; k++)
 	{
@@ -919,6 +920,19 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		return NONE;
 	}
 	free(raw);
+	/* (the sword's: its third and fourth pixel constants, the plasma's
+	colour and the colour under it) */
+	if (kind == 2)
+	{
+		long constant_count;
+		unsigned long constants;
+
+		if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count >= 4)
+		{
+			blade_colours[0] = h2_cache_read32(cache, constants + 8) & 0xFFFFFFUL;
+			blade_colours[1] = h2_cache_read32(cache, constants + 12) & 0xFFFFFFUL;
+		}
+	}
 	pixels = rgba;
 	for (k = 0; k < (long)w * h; k++)
 	{
@@ -928,11 +942,27 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		light = p[2] > light ? p[2] : light;
 		if (kind == 2)
 		{
-			/* (a sword's blade: its mask is coloured - the plasma's edges
-			pink and magenta, blue to white within, black about it, nothing
-			drawn past the blade's shape - its own colours, as the owner's
-			MCC frames show the blade; made blue to white from its
-			brightness alone, the blade was a pale cyan card) */
+			/* (a sword's blade - plasma_mask_offset: its mask's channels
+			are masks, not colours - red the blade's body, green its
+			outline, blue the outline and a little within - tinted by the
+			shader's pixel constants: the third (cyan, 5bffff) the plasma,
+			the fourth (a dark violet, 15061a) under it; the outline the
+			hottest, near white. The owner's MCC frames: a blue-cyan blade,
+			a white core along its edges. Its mask drawn as colour was a
+			pink and white blade) */
+			float body = p[2] / 255.0f, edge = p[1] / 255.0f, inner = p[0] / 255.0f;
+			float glow = body * 0.6f + inner * 0.3f, white = edge * edge;
+			int c;
+
+			for (c = 0; c < 3; c++)
+			{
+				/* (B G R: the constants' bytes 0 1 2) */
+				float bright = (float)((blade_colours[0] >> (8 * c)) & 255), dark = (float)((blade_colours[1] >> (8 * c)) & 255);
+				float v = dark * body * 4.0f + bright * glow;
+
+				v = v + (255.0f - v) * white * 0.7f;
+				p[c] = (unsigned char)(v > 255.0f ? 255.0f : v < 0.0f ? 0.0f : v);
+			}
 			p[3] = 255;
 			continue;
 		}
