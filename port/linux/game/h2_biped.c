@@ -2202,6 +2202,15 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 			}
 			if (autoaim >= 0.0f && autoaim < 1.0f)
 				writef(o + offsetof(struct biped_definition, biped.autoaim_width), autoaim);
+			/* (the object's acceleration scale - what a damage's
+			instantaneous acceleration is multiplied by, damage.c: the
+			Spartan 1.2, the Elite 1.3) */
+			{
+				float acceleration_scale = readf(h + 0x14);
+
+				if (acceleration_scale >= 0.0f && acceleration_scale < 10.0f)
+					writef(o + offsetof(struct biped_definition, object.acceleration_scale), acceleration_scale);
+			}
 			if (getenv("HALO_H2_DEBUG"))
 				platform_log("h2 bipeds: %s: now jump %.4f (%.2f a second) landing %.2f/%.2f %.2f/%.2f/%.2f slope %.3f %.2f/%.2f k %.4f %.4f %.4f %.4f %.4f autoaim %.3f",
 					biped->name, d->biped.jump_velocity, d->biped.jump_velocity * 30.0f, d->biped.maximum_soft_landing_time,
