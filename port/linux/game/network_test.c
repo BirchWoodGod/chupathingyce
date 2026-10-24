@@ -110,6 +110,7 @@ Called from the main loop every frame (main.c).
 #include "tag_files/tag_files.h"
 #include "camera/observer.h"
 #include "cutscene/cinematics.h"
+#include "bink/bink_playback.h"
 #include "cache/cache_files.h"
 
 /* debug.network_test_leave_lobby: the map precached once the lobby is left,
@@ -2252,6 +2253,14 @@ void network_test_update(
 	}
 	if (!main_menu_loaded)
 		return;
+	/* (not under the intro movie: the menu's 2 s counted from its end - a
+	game started under it copied its map into the texture cache's memory the
+	movie held; bink_playback_stop_for_texture_cache) */
+	if (bink_playback_in_progress())
+	{
+		network_test.menu_seconds = 0.0f;
+		return;
+	}
 	network_test.menu_seconds += seconds;
 	/* (the main menu settling first) */
 	if (network_test.menu_seconds < 2.0f)
