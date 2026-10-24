@@ -1173,6 +1173,153 @@ H2_ALIGN static void dxt1_decode(unsigned char const *in, unsigned long w, unsig
 	}
 }
 
+/* a bitmap tag's first image decoded, B G R A (DXT1; DXT3/5's colour
+halves; 32-bit as it is), its size; NULL if it cannot be (or is past
+256 or not a multiple of 4 on a side) */
+H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsigned short *w, unsigned short *h)
+{
+	unsigned long size = 0;
+	unsigned short format = 0;
+	unsigned char *raw = image_pixels(build, tag, w, h, &format, &size), *rgba;
+
+	if (!raw)
+		return NULL;
+	if (!*w || !*h || *w > 256 || *h > 256 || (*w & 3) || (*h & 3) || !(rgba = malloc((unsigned long)*w * *h * 4)))
+	{
+		free(raw);
+		return NULL;
+	}
+	if (format == 14 && size >= (unsigned long)*w * *h / 2)
+		dxt1_decode(raw, *w, *h, rgba);
+	else if ((format == 15 || format == 16) && size >= (unsigned long)*w * *h)
+	{
+		unsigned long blocks = ((unsigned long)*w / 4) * (*h / 4), n;
+		unsigned char *colour = malloc(blocks * 8);
+
+		if (!colour)
+		{
+			free(raw);
+			free(rgba);
+			return NULL;
+		}
+		for (n = 0; n < blocks; n++)
+			memcpy(colour + 8 * n, raw + 16 * n + 8, 8);
+		dxt1_decode(colour, *w, *h, rgba);
+		free(colour);
+	}
+	else if ((format == 10 || format == 11) && size >= (unsigned long)*w * *h * 4)
+		memcpy(rgba, raw, (unsigned long)*w * *h * 4);
+	else
+	{
+		free(raw);
+		free(rgba);
+		return NULL;
+	}
+	free(raw);
+	return rgba;
+}
+
+/* a level object's Halo 2 plasma shader (transparent\plasma_alpha: the
+flywheels' panels - their lightning streak and blue static) as a glow
+map. Halo 2 draws plasma as the thin lines where a noise moved by its
+offset map crosses the middle, cut by its mask, coloured from its first
+pixel constant (faint) to its fourth (bright); this engine has no such
+shader, and the offset map added as it was drew white blotches over the
+panels (its mask alone, whole lavender panels). Here, still: the lines
+where the offset map itself crosses its middle (the streak map's ragged
+band: two jagged bolts; the static's: squiggles), times the mask, in
+those colours - a 32-bit bitmap at the mask's size, NONE if it cannot be */
+H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, bitmap_count, constant_count, k, mask = NONE, offset = NONE;
+	unsigned long definitions, bitmaps, constants, colours[4] = { 0x404040UL, 0, 0, 0xFFFFFFUL };
+	unsigned short w = 0, h = 0, ow = 0, oh = 0;
+	unsigned char *rgba, *lines, *pixels;
+	char path[96];
+	long x, y;
+
+	if (getenv("HALO_H2_PLASMA_AS_OFFSET") ||
+		!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+	{
+		return NONE;
+	}
+	if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count >= 4)
+	{
+		colours[0] = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+		colours[3] = h2_cache_read32(cache, constants + 12) & 0xFFFFFFUL;
+	}
+	/* (its maps: the offset first, then the noise (a default), the mask) */
+	for (k = 0; k < bitmap_count; k++)
+	{
+		long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+		char const *name = candidate != NONE ? h2_cache_tag_name(cache, candidate) : "";
+
+		if (candidate == NONE)
+			continue;
+		if (mask == NONE && strstr(name, "mask"))
+			mask = candidate;
+		else if (offset == NONE && strstr(name, "offset"))
+			offset = candidate;
+	}
+	if (mask == NONE || offset == NONE || !(rgba = image_decoded(build, mask, &w, &h)))
+		return NONE;
+	if (!(lines = image_decoded(build, offset, &ow, &oh)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	/* (at the larger of the two maps' sizes) */
+	{
+		unsigned short W = w > ow ? w : ow, H = h > oh ? h : oh;
+		unsigned char *out = malloc((unsigned long)W * H * 4);
+
+		if (!out)
+		{
+			free(rgba);
+			free(lines);
+			return NONE;
+		}
+		for (y = 0; y < H; y++)
+		{
+			for (x = 0; x < W; x++)
+			{
+				unsigned char const *mp = rgba + 4 * ((y * h / H) * w + x * w / W);   /* B G R A */
+				unsigned char const *o = lines + 4 * ((y * oh / H) * ow + x * ow / W);
+				unsigned char *q = out + 4 * (y * W + x);
+				float m = (mp[0] > mp[1] ? (mp[0] > mp[2] ? mp[0] : mp[2]) : (mp[1] > mp[2] ? mp[1] : mp[2])) / 255.0f;
+				float v = o[1] / 255.0f, l = 1.0f - fabsf(v - 0.5f) * 7.0f;
+				int c;
+
+				l = l < 0.0f ? 0.0f : l * l;
+				l *= m;
+				for (c = 0; c < 3; c++)
+				{
+					/* (B G R: the constants' bytes 0 1 2) */
+					float faint = (float)((colours[0] >> (8 * c)) & 255), bright = (float)((colours[3] >> (8 * c)) & 255);
+
+					q[c] = (unsigned char)((faint + (bright - faint) * l) * l);
+				}
+				q[3] = 255;
+			}
+		}
+		free(rgba);
+		free(lines);
+		w = W, h = H;
+		rgba = out;
+	}
+	if (!(pixels = malloc((unsigned long)w * h * 4)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	swizzle_into(pixels, rgba, w, h, 4);
+	free(rgba);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s plasma", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	return bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
+}
+
 /* the water's ripple map (its shader's V8U8 postprocess map as a normal
 map, A8R8G8B8, 4 mips) and reflection (a cube, 6 faces of 64, A8R8G8B8, of
 the sky dome: a fisheye seen from below, its middle the zenith; under the
@@ -2025,6 +2172,18 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (plasma - the flywheels' lightning and static: its mask's glow
+		in its colours, added, not its offset map) */
+		if (strstr(template_name, "\\transparent\\plasma"))
+		{
+			long glow = plasma_glow_bitmap(build, tag, t.address);
+
+			if (glow != NONE)
+			{
+				s->bitmap = glow;
+				s->blend = 3;
+			}
+		}
 		/* (the Ghost's plasma vents - its blue glow panels - lit only as it boosts:
 		faded by the vehicle's C out, h2_vehicles.c) */
 		if (strstr(h2_cache_tag_name(build->cache, tag), "\\ghost\\shaders\\plasma_vent") && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
