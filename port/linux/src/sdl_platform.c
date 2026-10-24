@@ -1519,13 +1519,16 @@ void platform_pump_events(void)
 				platform_mouse_capture(!input_state.mouse_released && !input_state.ui_pointer);
 			}
 #ifndef HALO_NOT_DESKTOP
-			/* F10 saves the frame as a PNG (d3d8_gl.c) */
+#ifndef HALO_GXM_NULL
+			/* F10 saves the frame as a PNG (d3d8_gl.c; not in the GXM null
+			build, which has no GL device) */
 			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F10)
 			{
 				extern void d3d8_gl_screenshot_request(void);
 
 				d3d8_gl_screenshot_request();
 			}
+#endif
 			/* F11 switches between fullscreen and the window (SDL keeps the
 			window's size and place while fullscreen) */
 			if (event.key.down && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F11)

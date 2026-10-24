@@ -451,6 +451,12 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
 
     abi = " ".join(LINUX_ABI_FLAGS + [march_flag(sln)] + (["-DHALO_RELEASE"] if getattr(sln, "port_release", False) else [])
                    + (["-DHALO_NET_AS_VITA=1"] if getattr(sln, "linux_net_vita", False) else [])
+                   # (--linux-d3d gxm-null: every unit at the Vita's tier - the
+                   # texture cache's size, the arena's, the Halo 2 caps and
+                   # tiers -, not the device's alone: the game's units built as
+                   # the desktop's took the PC tier, its sidecar's and F10's
+                   # GL calls among it, and did not link)
+                   + (["-DHALO_GXM_NULL=1"] if getattr(sln, "linux_d3d", "gl") == "gxm-null" else [])
                    # (configure.py --vita-version: the PC build says the
                    # version the Vita's does)
                    + version_defines(sln))
