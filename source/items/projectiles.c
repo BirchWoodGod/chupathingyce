@@ -407,6 +407,15 @@ void projectiles_dispose(
 	return;
 }
 
+void projectile_set_damage_scale(
+	long projectile_index,
+	real scale)
+{
+	struct projectile_runtime_datum *projectile= projectile_runtime_get(projectile_index);
+
+	projectile->item.pad= (short)PIN((long)(scale*1000.0f+0.5f), 0, 30000);
+}
+
 void projectile_kill_tracer(
 	long projectile_index)
 {
@@ -1630,6 +1639,18 @@ static void projectile_collision(
 		damage_data_new(&damage, definition->projectile.impact_damage.index);
 		SET_FLAG(damage.flags, _damage_from_weapon_bit, TRUE);
 		damage.scale = damage_scale;
+		/* port: (Halo 2's dual wielded weapons) their damage scale */
+		if (projectile->item.pad > 0)
+		{
+			static int logging = -1;
+
+			if (logging < 0)
+				logging = getenv("HALO_LOG_DUAL_WIELD") != NULL;
+			if (logging)
+				platform_log("dual wield: %s hits for velocity scale %.3f x dual wield scale %.3f", tag_get_name(projectile->definition_index),
+					(double)damage_scale, (double)(projectile->item.pad * 0.001f));
+			damage.scale *= projectile->item.pad * 0.001f;
+		}
 		damage.owner_player_index = projectile->object.owner_player_index;
 		damage.owner_object_index = projectile->object.owner_object_index;
 		damage.owner_team_index = projectile->object.owner_team_index;

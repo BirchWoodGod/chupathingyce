@@ -67,6 +67,12 @@ void projectiles_dispose_from_old_map(
 	void);
 void projectiles_dispose(
 	void);
+/* port: (Halo 2's dual wielded weapons) the scale of the damage a projectile
+does, 1 at first (kept in thousandths in what is the projectile's item
+pad) */
+void projectile_set_damage_scale(
+	long projectile_index,
+	real scale);
 void projectile_kill_tracer(
 	long projectile_index);
 void projectiles_delete_all(
