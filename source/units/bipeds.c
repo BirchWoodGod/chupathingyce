@@ -3245,6 +3245,31 @@ static void biped_update_physics(
 			}
 		}
 	}
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's machine stood on (a surface facing up): the
+	biped rides the node it touches (h2_machine_riders.c) */
+	{
+		extern void h2_machine_rider_contact(long biped_index, long machine_index, real_point3d const *point, real_vector3d const *normal);
+		extern void h2_machine_rider_no_contact(long biped_index);
+		short collision_index;
+		boolean riding = FALSE;
+
+		for (collision_index = 0; collision_index < collision_count && !riding; collision_index++)
+		{
+			long object_index = collisions[collision_index].object_index;
+
+			if (object_index != NONE && collisions[collision_index].plane.n.k > 0.5f &&
+				object_try_and_get_and_verify_type(object_index, _object_mask_machine))
+			{
+				h2_machine_rider_contact(physics->biped_index, object_index, &collisions[collision_index].point,
+					&collisions[collision_index].plane.n);
+				riding = TRUE;
+			}
+		}
+		if (!riding)
+			h2_machine_rider_no_contact(physics->biped_index);
+	}
+#endif
 
 	physics->new_position = clipped_position;
 	physics->new_velocity = clipped_velocity;

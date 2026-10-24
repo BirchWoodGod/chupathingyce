@@ -1,0 +1,263 @@
+/*
+H2_MACHINE_RIDERS.C
+
+(port) Bipeds carried by the moving machines of a converted Halo 2 level
+(h2_machine_riders.h).
+
+This engine carries a biped only on an elevator: a machine flagged so with
+an elevator node, moved by that node's translation (device_machines.c,
+machine_elevator_carry_end). Halo 2's machines on Zanzibar are no
+elevators: the windmill's blades turn about their hub, the house gate's
+flaps fall open about their hinges. A biped on them was only pushed by
+their collision as it swept through him - lifted a little, then left
+behind, the blade passing through him, or pushed down through the floor
+the blades turn into (the owner's Vita: "he clips through and falls
+through the map").
+
+Here a biped standing on a machine's surface (its physics' contact, the
+surface facing up: bipeds.c) rides the node it stands on: once the machine
+has moved this tick (objects.c, after its node matrices are recomputed),
+the biped's position in the node's space before the move is put where the
+node is now - turned with a blade, lowered with a flap. The move is cut
+short where the level's own geometry would stop it, so a ride never goes
+through the structure, and one longer than a step (a node teleported, the
+machine reset) is not followed.
+
+A converted Halo 2 level only (h2_shadows_level); HALO_H2_MACHINE_RIDE=0
+turns it off.
+*/
+
+/* ---------- headers */
+
+#include "cseries.h"
+#include "math/real_math.h"
+#include "objects/objects.h"
+#include "physics/collisions.h"
+#include "h2_machine_riders.h"
+#include "h2_shadows.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- constants */
+
+enum
+{
+	MAXIMUM_RIDERS = 64,
+	/* (ticks a rider stays one without touching the machine: a step's
+	bounce off a blade's edge, not a jump) */
+	RIDER_TICKS = 2,
+	MAXIMUM_NODES = 64,
+};
+
+/* (the longest move followed, world units a tick) */
+#define MAXIMUM_CARRY 1.0f
+/* (kept off the structure a move is cut short at) */
+#define STRUCTURE_MARGIN 0.02f
+
+/* ---------- globals */
+
+static struct
+{
+	long biped_index;
+	long machine_index;
+	short node_index;
+	short ticks;
+} riders[MAXIMUM_RIDERS];
+
+static struct
+{
+	long machine_index;
+	short node_count;
+	real_matrix4x3 nodes[MAXIMUM_NODES];
+} before;
+
+/* ---------- private code */
+
+void platform_log(char const *format, ...);
+
+/* (HALO_H2_MACHINE_RIDE_LOG=1: each contact and carry logged) */
+static boolean logging(
+	void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+		setting = getenv("HALO_H2_MACHINE_RIDE_LOG") != NULL;
+	return setting != 0;
+}
+
+static boolean enabled(
+	void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+	{
+		char const *value = getenv("HALO_H2_MACHINE_RIDE");
+
+		setting = !value || atoi(value) != 0;
+	}
+	return setting && h2_shadows_level();
+}
+
+/* ---------- public code */
+
+void h2_machine_rider_contact(
+	long biped_index,
+	long machine_index,
+	real_point3d const *point,
+	real_vector3d const *normal)
+{
+	long free_slot = NONE, k;
+	short node_index;
+	real_point3d start;
+	real_vector3d down;
+	struct collision_result collision;
+
+	if (!enabled() || machine_index == NONE)
+		return;
+	/* (the node: the machine's surface under the contact, a short test
+	into it - the physics' contact planes do not say) */
+	start.x = point->x + normal->i * 0.1f;
+	start.y = point->y + normal->j * 0.1f;
+	start.z = point->z + normal->k * 0.1f;
+	down.i = -normal->i * 0.3f;
+	down.j = -normal->j * 0.3f;
+	down.k = -normal->k * 0.3f;
+	if (!collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_machines_bit) |
+			FLAG(_collision_test_front_facing_surfaces_bit), &start, &down, biped_index, &collision) ||
+		collision.type != _collision_result_object || collision.object_index != machine_index || collision.node_index < 0)
+	{
+		if (logging())
+			platform_log("h2 machine riders: %08lx touches %08lx at %.2f %.2f %.2f, no node under it", (unsigned long)biped_index,
+				(unsigned long)machine_index, point->x, point->y, point->z);
+		return;
+	}
+	node_index = collision.node_index;
+	for (k = 0; k < MAXIMUM_RIDERS; k++)
+	{
+		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index)
+		{
+			riders[k].machine_index = machine_index;
+			riders[k].node_index = node_index;
+			riders[k].ticks = RIDER_TICKS;
+			return;
+		}
+		if (riders[k].ticks <= 0 && free_slot == NONE)
+			free_slot = k;
+	}
+	if (free_slot != NONE)
+	{
+		riders[free_slot].biped_index = biped_index;
+		riders[free_slot].machine_index = machine_index;
+		riders[free_slot].node_index = node_index;
+		riders[free_slot].ticks = RIDER_TICKS;
+	}
+}
+
+void h2_machine_rider_no_contact(
+	long biped_index)
+{
+	long k;
+
+	for (k = 0; k < MAXIMUM_RIDERS; k++)
+	{
+		if (riders[k].ticks > 0 && riders[k].biped_index == biped_index)
+			riders[k].ticks--;
+	}
+}
+
+void h2_machine_riders_begin(
+	long machine_index)
+{
+	struct object_datum *machine;
+	long k;
+	short node, count;
+
+	before.machine_index = NONE;
+	if (!enabled())
+		return;
+	for (k = 0; k < MAXIMUM_RIDERS; k++)
+	{
+		if (riders[k].ticks > 0 && riders[k].machine_index == machine_index)
+			break;
+	}
+	if (k == MAXIMUM_RIDERS || !(machine = object_try_and_get_and_verify_type(machine_index, _object_mask_machine)))
+		return;
+	count = (short)(machine->object.node_matrices.size / (short)sizeof(real_matrix4x3));
+	if (count > MAXIMUM_NODES)
+		count = MAXIMUM_NODES;
+	for (node = 0; node < count; node++)
+		before.nodes[node] = *object_get_node_matrix(machine_index, node);
+	before.node_count = count;
+	before.machine_index = machine_index;
+}
+
+void h2_machine_riders_end(
+	long machine_index)
+{
+	struct object_datum *machine;
+	long k;
+
+	if (before.machine_index != machine_index || machine_index == NONE ||
+		!(machine = object_try_and_get_and_verify_type(machine_index, _object_mask_machine)))
+	{
+		before.machine_index = NONE;
+		return;
+	}
+	before.machine_index = NONE;
+	for (k = 0; k < MAXIMUM_RIDERS; k++)
+	{
+		struct object_datum *biped;
+		real_point3d local, moved, start;
+		real_vector3d delta;
+		real length2;
+		struct collision_result collision;
+
+		if (riders[k].ticks <= 0 || riders[k].machine_index != machine_index || riders[k].node_index >= before.node_count)
+			continue;
+		biped = object_try_and_get_and_verify_type(riders[k].biped_index, _object_mask_biped);
+		if (!biped || biped->object.parent_object_index != NONE)
+		{
+			riders[k].ticks = 0;
+			continue;
+		}
+		matrix4x3_inverse_transform_point(&before.nodes[riders[k].node_index], &biped->object.position, &local);
+		matrix4x3_transform_point(object_get_node_matrix(machine_index, riders[k].node_index), &local, &moved);
+		delta.i = moved.x - biped->object.position.x;
+		delta.j = moved.y - biped->object.position.y;
+		delta.k = moved.z - biped->object.position.z;
+		length2 = delta.i * delta.i + delta.j * delta.j + delta.k * delta.k;
+		if (length2 < 1e-10f)
+			continue;
+		if (length2 > MAXIMUM_CARRY * MAXIMUM_CARRY)
+		{
+			riders[k].ticks = 0;
+			continue;
+		}
+		/* (never through the level: the move from a little above the
+		biped's feet, cut short where the structure stops it) */
+		start = biped->object.position;
+		start.z += 0.05f;
+		if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			&start, &delta, NONE, &collision))
+		{
+			real length = (real)sqrt(length2);
+			real t = collision.t - STRUCTURE_MARGIN / length;
+
+			if (t <= 0.0f)
+				continue;
+			moved.x = biped->object.position.x + delta.i * t;
+			moved.y = biped->object.position.y + delta.j * t;
+			moved.z = biped->object.position.z + delta.k * t;
+		}
+		if (logging())
+			platform_log("h2 machine riders: %08lx on %08lx node %d carried %.3f %.3f %.3f to %.2f %.2f %.2f",
+				(unsigned long)riders[k].biped_index, (unsigned long)machine_index, (int)riders[k].node_index,
+				moved.x - biped->object.position.x, moved.y - biped->object.position.y, moved.z - biped->object.position.z,
+				moved.x, moved.y, moved.z);
+		object_translate(riders[k].biped_index, &moved, NULL);
+	}
+}

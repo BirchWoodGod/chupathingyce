@@ -687,6 +687,7 @@ typedef char screenshot_and_framerate_globals_size_assert[
 #ifdef HALO_DEDICATED_SERVER
 #include "dedicated_server.h"
 #endif
+#include "physics/collisions.h"
 #ifdef HALO_LINUX
 void network_test_update(boolean main_menu_loaded, real seconds);
 /* port/linux/game/game_chat.c */
@@ -4904,6 +4905,71 @@ static void main_test_commands_update(
 		they are (the Halo 2 levels' walking tests: h2_level.c) */
 		else if (!strncmp(commands[index].command, "@goto ", 6) || !strcmp(commands[index].command, "@pos"))
 			main_test_goto(commands[index].command);
+		/* "@probe x y z dx dy dz": what a vector from (x y z) along (dx dy
+		dz) meets first, the structure or an object (its node) - logged */
+		else if (!strncmp(commands[index].command, "@probe ", 7))
+		{
+			real_point3d point;
+			real_vector3d vector;
+			struct collision_result collision;
+
+			if (sscanf(commands[index].command + 7, "%f %f %f %f %f %f", &point.x, &point.y, &point.z, &vector.i, &vector.j,
+				&vector.k) == 6)
+			{
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+						FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_machines_bit) |
+						FLAG(_collision_test_objects_scenery_bit), &point, &vector, NONE, &collision))
+				{
+					platform_log("test command: @probe hit %s %08lx node %d at %.2f %.2f %.2f", collision.type == _collision_result_object ?
+						tag_get_name(object_get(collision.object_index)->definition_index) : "the structure",
+						(unsigned long)collision.object_index, (int)collision.node_index, collision.point.x, collision.point.y,
+						collision.point.z);
+				}
+				else
+					platform_log("test command: @probe hit nothing");
+			}
+		}
+		/* "@machine name position": every machine whose tag's name holds
+		name powered and sent to position (0..1) - a Halo 2 level's gate
+		opened without its switch (h2_machine_riders.c's tests) */
+		else if (!strncmp(commands[index].command, "@machine ", 9))
+		{
+			char name[64];
+			float position = 1.0f;
+			struct object_iterator iterator;
+			struct object_datum *machine;
+			extern boolean device_set_desired_position(long device_index, real position);
+			extern void device_set_power(long device_index, real power);
+
+			if (sscanf(commands[index].command + 9, "%63s %f", name, &position) >= 1)
+			{
+				object_iterator_new(&iterator, _object_mask_machine, 0);
+				while ((machine = object_iterator_next(&iterator)) != NULL)
+				{
+					if (!strstr(tag_get_name(machine->definition_index), name))
+						continue;
+					if (position < 0.0f)
+					{
+						/* ("@machine name -1": its nodes logged, not moved) */
+						short node;
+
+						for (node = 0; node < (short)(machine->object.node_matrices.size / (short)sizeof(real_matrix4x3)); node++)
+						{
+							real_matrix4x3 *m = object_get_node_matrix(iterator.index, node);
+
+							platform_log("test command: @machine %08lx node %d at %.2f %.2f %.2f forward %.2f %.2f %.2f up %.2f %.2f %.2f",
+								(unsigned long)iterator.index, (int)node, m->position.x, m->position.y, m->position.z,
+								m->forward.i, m->forward.j, m->forward.k, m->up.i, m->up.j, m->up.k);
+						}
+						continue;
+					}
+					device_set_power(iterator.index, 1.0f);
+					platform_log("test command: @machine %s (%08lx) to %.2f: %s", tag_get_name(machine->definition_index),
+						(unsigned long)iterator.index, position,
+						device_set_desired_position(iterator.index, position) ? "moving" : "refused");
+				}
+			}
+		}
 		/* network co-op (port/linux/game/network_coop.c): "@vote" is this
 		machine's press of skip in a cinematic; "@bsp P K" stands player P
 		(its absolute index, -1 every player) in the Kth of the loaded BSP's
