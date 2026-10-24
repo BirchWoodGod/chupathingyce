@@ -79,6 +79,14 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 
 static void h2_sound_classes_halo2(boolean halo2);
 
+/* (the Vita's and its null build's) the sound loader's budget for the maps'
+inflated pieces, KB (HALO_H2_SOUND_SEGMENT_KB; 0: none, as the desktop) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#define H2_SOUND_SEGMENT_KB_DEFAULT 2048
+#else
+#define H2_SOUND_SEGMENT_KB_DEFAULT 0
+#endif
+
 #undef malloc
 #undef free
 #undef calloc
@@ -1046,11 +1054,33 @@ void h2_sounds_map_loaded(
 	snprintf(h2_sound_globals.map_name, sizeof(h2_sound_globals.map_name), "%s", map_name);
 
 	caches.cache[0] = h2_cache_open(directory, map_name, why, sizeof(why));
-	caches.cache[1] = strcmp(map_name, "shared") ? h2_cache_open(directory, "shared", why, sizeof(why)) : NULL;
 	if (!caches.cache[0])
 	{
 		platform_log("h2 sound: %s.map cannot be read: %s", map_name, why);
 		goto done;
+	}
+	caches.cache[1] = strcmp(map_name, "shared") ? h2_cache_open(directory, "shared", why, sizeof(why)) : NULL;
+	if (!caches.cache[1] && strcmp(map_name, "shared"))
+		platform_log("h2 sound: shared.map cannot be read (its sounds, the weapons' and vehicles', are not found): %s", why);
+	/* (the Vita: the maps' inflated pieces kept to a budget, in the memory
+	window - kept whole, shared.map's sound tags and gestalt came to more than
+	the 48 MB C heap had free with a level loaded (some 13 MB): past it each
+	read failed and its sounds were "not found", 83 of them, the battle
+	rifle's among them; HALO_H2_SOUND_SEGMENT_KB, HALO_H2_SOUND_WINDOW=0) */
+	{
+		long budget_kb = setting("HALO_H2_SOUND_SEGMENT_KB", H2_SOUND_SEGMENT_KB_DEFAULT);
+
+		/* (their pieces in the memory window when it has room, not the C heap) */
+		if (setting("HALO_H2_SOUND_WINDOW", H2_SOUND_SEGMENT_KB_DEFAULT != 0))
+		{
+			h2_cache_segment_memory(caches.cache[0], h2_level_window_alloc, h2_level_window_free);
+			h2_cache_segment_memory(caches.cache[1], h2_level_window_alloc, h2_level_window_free);
+		}
+		if (budget_kb > 0)
+		{
+			h2_cache_segment_budget(caches.cache[0], (unsigned long)budget_kb * 1024UL);
+			h2_cache_segment_budget(caches.cache[1], (unsigned long)budget_kb * 1024UL);
+		}
 	}
 	caches.gestalt[0] = h2_gestalt_open(caches.cache[0]);
 	if (caches.cache[1])
@@ -1591,6 +1621,14 @@ void h2_sounds_map_loaded(
 			(double)(vita_host_time_us() - started) / 1000.0, (double)(opened_at - started) / 1000.0, (double)(named_at - opened_at) / 1000.0);
 	}
 	custom_edition_sounds_h2_loaded();
+	{
+		unsigned long inflated = 0, evicted = 0;
+
+		h2_cache_segment_counts(caches.cache[0], &inflated, &evicted);
+		h2_cache_segment_counts(caches.cache[1], &inflated, &evicted);
+		platform_log("h2 sound: the maps' chunks inflated %lu times (%lu pieces let go, budget %ld KB)", inflated, evicted,
+			setting("HALO_H2_SOUND_SEGMENT_KB", H2_SOUND_SEGMENT_KB_DEFAULT));
+	}
 
 done:
 	for (row_index = 0; row_index < 2; row_index++)

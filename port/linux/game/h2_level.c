@@ -462,6 +462,17 @@ H2_ALIGN static void window_free(void *p, unsigned long size)
 		free(p);
 }
 
+/* (the sound loader, h2_sound.c: its maps' inflated pieces) window_alloc and window_free */
+H2_ALIGN void *h2_level_window_alloc(unsigned long size)
+{
+	return window_alloc(size);
+}
+
+H2_ALIGN void h2_level_window_free(void *p, unsigned long size)
+{
+	window_free(p, size);
+}
+
 H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
 	if (b->failed)
