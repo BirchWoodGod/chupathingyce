@@ -79,13 +79,15 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 63,
+	H2_WEAPONS_BUILDER_VERSION = 65,   /* (62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
 	H2W_MAXIMUM_ANIMATIONS = 64,
 	H2W_MAXIMUM_GRAPH_NODES = 64,
-	H2W_FIRST_PERSON_SLOTS = 28,
+	/* (this engine's 28 and Halo 2's pitch_and_turn, 28: first_person_weapons.c) */
+	H2W_FIRST_PERSON_SLOTS = 29,
+	H2W_PITCH_AND_TURN_SLOT = 28,
 	H2W_MAXIMUM_WEAPONS = 16,
 	/* weapon, graph, projectile, damage, two firing effects, the Elite's
 	graph, melee and lunge damage; the second trigger's projectile and
@@ -224,6 +226,9 @@ struct h2w_graph
 	(Halo 2's "first_person:dual:..."; the left hand's are the right's,
 	mirrored, as Halo 2 draws them) */
 	short slots[2][H2W_FIRST_PERSON_SLOTS];
+	/* (pitch_and_turn's blend screen, each set's: its yaw and pitch deltas,
+	negative and positive; zero: none) */
+	float pitch_and_turn_screen[2][4];
 	boolean dual;
 	/* its sound references (h2w.sounds') */
 	long sound_count;
@@ -340,19 +345,29 @@ static struct
 	boolean replaces_base;
 	/* (a sword: no triggers, its melee lunges - _weapon_melee_lunges_bit) */
 	boolean sword;
+	/* its animation label: Halo 2's weapon type's, which the player graphs'
+	classes have (h2_animation.c) - the BR's own reload and firing, not the
+	stand-in's label's ("ar": the SMG's); NULL: the stand-in's */
+	char const *label;
 } const h2w_kinds[] =
 {
-	{ "battle_rifle", "objects\\weapons\\rifle\\battle_rifle\\battle_rifle", "weapons\\assault rifle\\assault rifle", TRUE },
-	{ "smg", "objects\\weapons\\rifle\\smg\\smg", "weapons\\assault rifle\\assault rifle", FALSE },
-	{ "plasma_rifle", "objects\\weapons\\rifle\\plasma_rifle\\plasma_rifle", "weapons\\plasma rifle\\plasma rifle", TRUE },
-	{ "needler", "objects\\weapons\\pistol\\needler\\needler", "weapons\\needler\\needler", TRUE },
-	{ "shotgun", "objects\\weapons\\rifle\\shotgun\\shotgun", "weapons\\shotgun\\shotgun", TRUE },
-	{ "sniper_rifle", "objects\\weapons\\rifle\\sniper_rifle\\sniper_rifle", "weapons\\sniper rifle\\sniper rifle", TRUE },
-	{ "rocket_launcher", "objects\\weapons\\support_high\\rocket_launcher\\rocket_launcher", "weapons\\rocket launcher\\rocket launcher", TRUE },
-	{ "magnum", "objects\\weapons\\pistol\\magnum\\magnum", "weapons\\pistol\\pistol", TRUE },
-	{ "plasma_pistol", "objects\\weapons\\pistol\\plasma_pistol\\plasma_pistol", "weapons\\plasma pistol\\plasma pistol", TRUE },
-	{ "brute_shot", "objects\\weapons\\support_low\\brute_shot\\brute_shot", "weapons\\rocket launcher\\rocket launcher", FALSE },
+	{ "battle_rifle", "objects\\weapons\\rifle\\battle_rifle\\battle_rifle", "weapons\\assault rifle\\assault rifle", TRUE, FALSE, "br" },
+	{ "smg", "objects\\weapons\\rifle\\smg\\smg", "weapons\\assault rifle\\assault rifle", FALSE, FALSE, "smg" },
+	{ "plasma_rifle", "objects\\weapons\\rifle\\plasma_rifle\\plasma_rifle", "weapons\\plasma rifle\\plasma rifle", TRUE, FALSE, "pr" },
+	{ "needler", "objects\\weapons\\pistol\\needler\\needler", "weapons\\needler\\needler", TRUE, FALSE, "ne" },
+	{ "shotgun", "objects\\weapons\\rifle\\shotgun\\shotgun", "weapons\\shotgun\\shotgun", TRUE, FALSE, "sg" },
+	{ "sniper_rifle", "objects\\weapons\\rifle\\sniper_rifle\\sniper_rifle", "weapons\\sniper rifle\\sniper rifle", TRUE, FALSE, "sr" },
+	{ "rocket_launcher", "objects\\weapons\\support_high\\rocket_launcher\\rocket_launcher", "weapons\\rocket launcher\\rocket launcher", TRUE, FALSE, "rl" },
+	{ "magnum", "objects\\weapons\\pistol\\magnum\\magnum", "weapons\\pistol\\pistol", TRUE, FALSE, "hp" },
+	{ "plasma_pistol", "objects\\weapons\\pistol\\plasma_pistol\\plasma_pistol", "weapons\\plasma pistol\\plasma pistol", TRUE, FALSE, "pp" },
+	{ "brute_shot", "objects\\weapons\\support_low\\brute_shot\\brute_shot", "weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "bs" },
 	{ "energy_sword", "objects\\weapons\\melee\\energy_blade\\energy_blade", "weapons\\plasma pistol\\plasma pistol", FALSE, TRUE },
+	/* (A14: the oddball, carried - Halo 2's model, first person arms and
+	animations on the stand-in's ball, its game rules the stand-in's. Not
+	the flag: Halo 2's cloth is a clwd tag this engine has no reader for -
+	its pole alone, the stand-in's cloth gone - and the stand-in's flag
+	model held in Halo 2's hands sat apart from them) */
+	{ "ball", "objects\\weapons\\multiplayer\\ball\\ball", "weapons\\ball\\ball", TRUE },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -388,6 +403,10 @@ static struct
 	{ "reload_continue_empty", 7 },
 	{ "o_h_exit", 26 },
 	{ "o_h_s_enter", 27 },
+	{ "overcharged_jitter", 15 },
+	/* (Halo 2's sway: a 3x3 blend screen, the look's pitch by the turn's
+	rate - first_person_weapons.c, its screen in the set's unused words) */
+	{ "pitch_and_turn", 28 },
 	/* (a sword's lunge - a melee-only weapon, which never fires nor
 	overheats: its misfires' slots and its overheated throw's,
 	items/weapons.h _first_person_weapon_animation_melee_dash...) */
@@ -2253,6 +2272,33 @@ H2_ALIGN static boolean h2w_codec_read(unsigned char const *d, unsigned long siz
 					h2w_value(b + at, component, out + widths[component] * f);
 				}
 			}
+			else if (codec == 8)
+			{
+				/* every frame, full floats (Halo 2's blend screens -
+				pitch_and_turn): quaternions 16 bytes from 0x20, the
+				translations and scales (as codec 2's) where the header
+				says, node by node then frame by frame */
+				unsigned long base = component == 0 ? 0x20 : read32(b + (component == 1 ? 0xC : 0x10));
+				int const size8[3] = { 16, 12, 4 };
+
+				for (f = 0; f < frames; f++)
+				{
+					unsigned long at = base + (unsigned long)(i * frames + f) * size8[component];
+
+					if (offset + at + size8[component] > size)
+						return FALSE;
+					if (component == 0)
+					{
+						int w;
+
+						for (w = 0; w < 4; w++)
+							memcpy(out + 4 * f + w, b + at + 4 * w, 4);
+						h2w_normalize4(out + 4 * f);
+					}
+					else
+						h2w_value(b + at, component, out + widths[component] * f);
+				}
+			}
 			else if (codec >= 4 && codec <= 7)
 			{
 				/* keyframed: the node's keys (a byte or a word each), its
@@ -2778,6 +2824,10 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			continue;
 		h2_cache_string(cache, read32(e), name, sizeof(name));
 		type = e[0x10];
+		/* (HALO_H2_DEBUG=3: every animation of the graph, made or not) */
+		if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 3)
+			fprintf(stderr, "h2 weapons: all %s %ld '%s' type %d frames %d\n", h2_cache_tag_name(cache, jmad), i, name, (int)type,
+				(int)h2w_read_short(cache, animations + 0x60 * i + 0x14));
 		/* first_person:[dual:]<state>[:var<n>] */
 		if (strncmp(name, "first_person:", 13) || type < 0 || type > 2)
 			continue;
@@ -2802,8 +2852,28 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			continue;
 		if (slot == 17 && type == 2)
 			replacement = TRUE;
-		else if ((slot == 3 || slot == 4 || slot == 15 || slot == 17) != (type == 1))
+		else if ((slot == 3 || slot == 4 || slot == 15 || slot == 17 || slot == H2W_PITCH_AND_TURN_SLOT) != (type == 1))
 			continue;
+		/* (pitch_and_turn: its blend screen's deltas, one frame each way -
+		the 3x3 first_person_weapons.c reads) */
+		if (slot == H2W_PITCH_AND_TURN_SLOT)
+		{
+			long screen_count;
+			unsigned long screens;
+			int screen = (signed char)e[0x12];
+			unsigned char const *b;
+
+			if (screen < 0 || !h2_cache_block(cache, t.address + 0x24, 0x1C, &screen_count, &screens) || screen >= screen_count ||
+				!(b = h2_cache_at(cache, screens + 0x1C * screen, 0x1C)) || read16(b + 12) != 1 || read16(b + 14) != 1 ||
+				read16(b + 24) != 1 || read16(b + 26) != 1 || read16(e + 0x14) != 9)
+			{
+				continue;
+			}
+			graph->pitch_and_turn_screen[set][0] = readf(b + 4);
+			graph->pitch_and_turn_screen[set][1] = readf(b + 8);
+			graph->pitch_and_turn_screen[set][2] = readf(b + 16);
+			graph->pitch_and_turn_screen[set][3] = readf(b + 20);
+		}
 		if (!h2w_animation_decode(build, animations + 0x60 * i, node_count, &s))
 		{
 			if (getenv("HALO_H2_DEBUG"))
@@ -2958,7 +3028,11 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
 		{
 			if (graph->slots[1][k] == NONE)
+			{
 				graph->slots[1][k] = graph->slots[0][k];
+				if (k == H2W_PITCH_AND_TURN_SLOT)
+					memcpy(graph->pitch_and_turn_screen[1], graph->pitch_and_turn_screen[0], sizeof(graph->pitch_and_turn_screen[1]));
+			}
 		}
 	}
 	/* (a weapon with no idle has none drawn) */
@@ -2990,6 +3064,14 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 	for (i = 0; i < (graph->dual ? 2 : 1) && !r->b.failed; i++)
 	{
 		slots = region_block(r, first_person + 0x1C * i + 0x10, H2W_FIRST_PERSON_SLOTS, 2);
+		/* (pitch_and_turn's screen in the set's unused words) */
+		if (!r->b.failed && graph->slots[i][H2W_PITCH_AND_TURN_SLOT] != NONE)
+		{
+			int w;
+
+			for (w = 0; w < 4; w++)
+				writef(region_at(r, first_person + 0x1C * i + 4 * w), graph->pitch_and_turn_screen[i][w]);
+		}
 		for (k = 0; k < H2W_FIRST_PERSON_SLOTS && !r->b.failed; k++)
 			write16(region_at(r, slots + 2 * k), graph->slots[i][k]);
 	}
@@ -3703,6 +3785,8 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		and the multiplayer start's - the cache file's room) */
 		if (!h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
 			strcmp(h2w_kinds[k].collection, "battle_rifle") && strcmp(h2w_kinds[k].collection, "smg") &&
+			/* (the oddball: the game type's own, in no collection) */
+			strcmp(h2w_kinds[k].collection, "ball") &&
 			!getenv("HALO_H2_ALL_WEAPONS"))
 		{
 			continue;
@@ -4969,6 +5053,13 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				}
 			}
 		}
+		/* (its animation label Halo 2's type's) */
+		if (h2w_kinds[w->kind].label)
+		{
+			memset(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), 0, 32);
+			memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), h2w_kinds[w->kind].label,
+				strlen(h2w_kinds[w->kind].label));
+		}
 		/* a sword: no triggers, no magazine; its melee lunges (its melee's
 		and lunge's damage h2w_melee_write's) */
 		if (h2w_kinds[w->kind].sword)
@@ -4978,10 +5069,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags | FLAG(_weapon_melee_lunges_bit));
 			/* (its label Halo 2's class's - h2_animation.c's "sword" class,
 			its type the class's name - not the stand-in's pistol's: its
-			third-person melee, dash and lunge are the sword class's. The PC
-			tier's: the Vita tier's graphs have no room for the class, a
-			weapon no class's type names not held) */
-			if (h2_caps_tier() == _h2_caps_tier_pc)
+			third-person melee, dash and lunge are the sword class's) */
+			/* (both tiers since Oct 24 2026: the Vita's graphs have the
+			sword class now) */
 			{
 				memset(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), 0, 32);
 				memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), "sword", 5);

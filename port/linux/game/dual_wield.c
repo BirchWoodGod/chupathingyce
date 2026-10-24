@@ -12,8 +12,8 @@ by holding the weapon switch button over another, dropped by pressing it
 unit dies or its right weapon is changed; its trigger is the grenade
 trigger, and no grenades are thrown while it is held.
 
-Not yet: its third-person animations (the unit's own weapon's are played),
-a network client's view of it (a host's game only: the left weapon is not
+Its third-person animations: Halo 2's left overlays (units.c's
+unit_h2_left_weapon_state_change). Not yet: a network client's view of it (a host's game only: the left weapon is not
 sent), bots taking one.
 */
 
@@ -62,6 +62,9 @@ static struct
 {
 	long unit_index;
 	long weapon_index;
+	/* (Halo 2's reload, one hand at a time: the left weapon's asked for and
+	waiting for the right one's to end) */
+	boolean reload_pending;
 } dual_wield_units[DUAL_WIELD_MAXIMUM_UNITS];
 
 static struct
@@ -173,9 +176,11 @@ boolean dual_wield_pick_up(long unit_index, long weapon_index)
 	item_in_unit_inventory(weapon_index, unit_index);
 	object_set_visibility(weapon_index, TRUE);
 	object_attach_to_marker(unit_index, "left hand", weapon_index, "");
-	weapon_ready(weapon_index);
+	/* (held before it is readied: its ready is the left hand's, units.c) */
 	dual_wield_units[absolute_index].weapon_index = weapon_index;
 	dual_wield_units[absolute_index].unit_index = unit_index;
+	dual_wield_units[absolute_index].reload_pending = FALSE;
+	weapon_ready(weapon_index);
 	player_control_unzoom(unit_index);
 	if (dual_wield_log())
 		platform_log("dual wield: unit %08lx took %s in its left hand", (unsigned long)unit_index,
@@ -261,8 +266,23 @@ void dual_wield_unit_update(long unit_index)
 	}
 	if (trigger)
 		SET_FLAG(flags, _weapon_control_primary_trigger_bit, TRUE);
-	if (TEST_FLAG(unit->unit.control_flags, _unit_control_weapon_reload_bit))
-		SET_FLAG(flags, _weapon_control_reload_bit, TRUE);
+	/* (the reload: Halo 2's one hand at a time - the right weapon's first,
+	then the left one's, the left one's asked for kept until the right one
+	has reloaded) */
+	{
+		struct weapon_datum *right = weapon_try_and_get(current_weapon_index);
+		boolean right_reloading = right && right->weapon.state >= _weapon_state_primary_reload &&
+			right->weapon.state <= _weapon_state_secondary_reload;
+		long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(unit_index);
+
+		if (TEST_FLAG(unit->unit.control_flags, _unit_control_weapon_reload_bit))
+			dual_wield_units[absolute_index].reload_pending = TRUE;
+		if (dual_wield_units[absolute_index].reload_pending && !right_reloading)
+		{
+			SET_FLAG(flags, _weapon_control_reload_bit, TRUE);
+			dual_wield_units[absolute_index].reload_pending = FALSE;
+		}
+	}
 	if (unit->object.type == _object_type_biped && ((struct biped_datum *)unit)->biped.player_melee_ticks > 0)
 		SET_FLAG(flags, _weapon_control_user_busy_bit, TRUE);
 	weapon_owner_update(weapon_index, flags, trigger ? 1.0f : 0.0f);
@@ -297,6 +317,7 @@ void dual_wield_network_set(long unit_index, long weapon_index)
 		object_attach_to_marker(unit_index, "left hand", weapon_index, "");
 		dual_wield_units[absolute_index].weapon_index = weapon_index;
 		dual_wield_units[absolute_index].unit_index = unit_index;
+		dual_wield_units[absolute_index].reload_pending = FALSE;
 	}
 }
 

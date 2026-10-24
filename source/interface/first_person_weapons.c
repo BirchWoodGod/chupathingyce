@@ -128,6 +128,10 @@ symbols in this file:
 #include "units/bipeds.h"
 #include "units/dual_wield.h"
 
+/* (model_animations.c) */
+void aiming_screen_apply(struct animation const *animation, struct animation_aiming_screen_bounds const *aiming_screen_bounds,
+	real yaw, real pitch, struct real_orientation *node_orientations);
+
 /* ---------- constants */
 
 enum
@@ -1785,6 +1789,52 @@ static void first_person_weapon_build_node_matrices(
 						}
 					}
 				}
+
+#ifdef HALO_LINUX
+				/* port: Halo 2's pitch_and_turn (a made Halo 2 level's weapons:
+				h2_weapons.c) in the slot after this engine's: a 3x3 blend
+				screen, the weapon swaying with the view's pitch (its rows) and
+				the rate it turns at (its columns: the radians a second the
+				overlays' turning holds), its deltas in the set's unused words.
+				No other graph has the slot */
+				overlay_animation_index= VALID_INDEX(
+					NUMBER_OF_FIRST_PERSON_WEAPON_ANIMATIONS,
+					first_person_weapon_animations->animations.count) ?
+					animation_graph_animation_index_get(
+						&first_person_weapon_animations->animations)
+							[NUMBER_OF_FIRST_PERSON_WEAPON_ANIMATIONS].animation_index :
+					(short)NONE;
+				if (overlay_animation_index!=NONE &&
+					VALID_INDEX(overlay_animation_index, animation_graph->animations.count))
+				{
+					struct animation *overlay_animation= TAG_BLOCK_GET_ELEMENT(
+						&animation_graph->animations,
+						overlay_animation_index,
+						struct animation);
+					real const *deltas= (real const *)first_person_weapon_animations->unused;
+					struct animation_aiming_screen_bounds bounds;
+
+					if (overlay_animation->frame_count==9 &&
+						deltas[0]>0.0f && deltas[1]>0.0f && deltas[2]>0.0f && deltas[3]>0.0f &&
+						first_person_weapon_animation_fits(animation_graph, overlay_animation))
+					{
+						bounds.negative_yaw_delta= deltas[0];
+						bounds.positive_yaw_delta= deltas[1];
+						bounds.negative_pitch_delta= deltas[2];
+						bounds.positive_pitch_delta= deltas[3];
+						bounds.negative_yaw_frame_count= 1;
+						bounds.positive_yaw_frame_count= 1;
+						bounds.negative_pitch_frame_count= 1;
+						bounds.positive_pitch_frame_count= 1;
+						aiming_screen_apply(
+							overlay_animation,
+							&bounds,
+							PIN(first_person_weapon->turning.i, -deltas[0], deltas[1]),
+							PIN(first_person_weapon->render_facing.pitch, -deltas[2], deltas[3]),
+							first_person_weapon->node_orientations);
+					}
+				}
+#endif
 
 				if (first_person_weapon->interpolation_frame_count>0)
 				{

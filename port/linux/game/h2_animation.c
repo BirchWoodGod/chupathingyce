@@ -73,7 +73,9 @@ enum
 	CE_IK_SIZE = 0x40,
 	CE_SEAT_ANIMATIONS = 30,
 	CE_CLASS_ANIMATIONS = 55,
-	CE_TYPE_ANIMATIONS = 10,
+	/* (this engine's ten, then Halo 2's overlays units.c plays from the
+	slots after them: units.h's _unit_weapon_type_animation_h2_*) */
+	CE_TYPE_ANIMATIONS = 19,
 	CE_DAMAGE_ANIMATIONS = 4 * 4 * 11,
 	/* (the arrays' sizes: the most of any tier; each tier's own limits are
 	h2_caps.h's, below as SEATS_LIMIT... - the Vita's 32 seats, 12 classes,
@@ -1236,6 +1238,21 @@ static struct
 	{ 8, "melee_strike_1", _make_overlay },
 	{ 9, "overheated", _make_overlay },
 	{ 9, "overheating", _make_overlay },
+	/* (Halo 2's own, after this engine's: units.c, units.h's
+	_unit_weapon_type_animation_h2_* - the grip held whatever the unit
+	does, as Halo 2 has it (a replacement of the fingers, or an overlay);
+	the left weapon's firing, reloading, chambering and readying (dual
+	wielding); the arms' dual offsets; a plasma weapon's overheat and
+	overcharge) */
+	{ 10, "grip", _make_as_is },
+	{ 11, "fire_1_left", _make_as_is },
+	{ 12, "reload_1_left", _make_as_is },
+	{ 13, "arm_offsets", _make_as_is },
+	{ 14, "chamber_1_left", _make_as_is },
+	{ 15, "o_h_exit", _make_as_is },
+	{ 16, "overcharged", _make_as_is },
+	{ 17, "overheating", _make_as_is },
+	{ 18, "ready_left", _make_as_is },
 };
 
 /* seat animations (the mode's "any any" type) */
@@ -1257,6 +1274,9 @@ static struct
 	{ 8, "exit", _make_base },
 	{ 9, "look", _make_overlay },
 	{ 10, "talk", _make_overlay },
+	/* (Halo 2's grip of the seat - the Warthog's wheel, the Ghost's
+	handles - in this engine's unused slot: units.c) */
+	{ 12, "grip", _make_as_is },
 };
 
 /* Halo 2's modes: this engine's seat labels (the first; the stock
@@ -1290,6 +1310,7 @@ static struct
 	{ "warthog_b_p", { "warthog_b_p", NULL } },
 	{ "warthog_b_g", { "warthog_b_g", NULL } },
 	{ "ghost_b_b", { "ghost_b_b", NULL } },
+	{ "ghost_b_l", { "ghost_b_l", NULL } },
 };
 
 /* the stock weapons' types (their labels: this engine's weapons' label
@@ -1598,6 +1619,23 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 			}
 		}
 	}
+	/* (a seat's own grenade throw - Halo 2's in the mode's "any any", the
+	Warthog passenger's - baked over this class's idle: the standing
+	seat's would stand the rider up out of the seat, A8) */
+	if (stand && idle_index != NONE)
+	{
+		unsigned long mode_any = class_named(graph, seat->mode, "any");
+		unsigned long mode_any_type = mode_any ? type_named(graph, mode_any, "any") : 0;
+		short g, index;
+
+		if (mode_any_type && type_find(graph, mode_any_type, "throw_grenade", &g, &index))
+		{
+			short made = source_make(graph, g, index, _make_base, idle_graph, idle_index);
+
+			if (made != NONE)
+				class->animations[20] = made;
+		}
+	}
 	if (stand)
 	{
 		/* (the standing seat's types: their reloads, firing, melee) */
@@ -1684,8 +1722,8 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 	/* (the PC tier: the dual class's types labelled "dual <type>", which a
 	unit holding a left weapon looks for - units.c unit_dual_wield_label -
 	so that they are not the single weapons' of the same names, found
-	first; the Vita tier's graphs have no room for the class) */
-	if (!strcmp(class_name, "dual") && h2_caps_tier() == _h2_caps_tier_pc)
+	first; both tiers since the Vita's graphs were lifted) */
+	if (!strcmp(class_name, "dual"))
 	{
 		for (t = 0; t < class->type_count; t++)
 		{
@@ -1769,7 +1807,8 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 				char name[64];
 
 				if (e)
-					platform_log("h2 animation: all %ld %ld '%s'", g, i, string(graph, read32(e), name, sizeof(name)));
+					platform_log("h2 animation: all %ld %ld '%s' type %d frames %d screen %d", g, i,
+						string(graph, read32(e), name, sizeof(name)), (int)e[0x10], (int)read16(e + 0x14), (int)(signed char)e[0x12]);
 			}
 		}
 	}

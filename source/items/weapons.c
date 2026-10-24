@@ -2339,6 +2339,13 @@ skip_animation:;
 		owner_object_index = weapon_get_owner_object_index(weapon_index);
 		if (unit_try_and_get(owner_object_index))
 		{
+#ifdef HALO_LINUX
+			/* port: (Halo 2's dual wielding) the left weapon's own overlays,
+			not the unit's right weapon's (units.c) */
+			extern boolean unit_h2_left_weapon_state_change(long unit_index, long weapon_index, short weapon_state);
+
+			if (!unit_h2_left_weapon_state_change(owner_object_index, weapon_index, new_state))
+#endif
 			unit_handle_weapon_state_change(owner_object_index, new_state);
 		}
 
