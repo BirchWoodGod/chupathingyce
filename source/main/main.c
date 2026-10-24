@@ -5370,6 +5370,29 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@melee P trigger|button": player P's unit melees this tick, by
+		its primary trigger (a sword's lunge) or its melee button (bipeds.c,
+		the Halo 2 melee move's tests) */
+		else if (!strncmp(commands[index].command, "@melee ", 7))
+		{
+			extern long biped_test_melee_unit_index;
+			extern boolean biped_test_melee_trigger;
+			long player_absolute_index = atol(commands[index].command + 7);
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index && player->unit_index != NONE)
+				{
+					biped_test_melee_unit_index = player->unit_index;
+					biped_test_melee_trigger = strstr(commands[index].command + 7, "trigger") != NULL;
+					platform_log("test command: player %ld melees (%s)", player_absolute_index,
+						biped_test_melee_trigger ? "trigger" : "button");
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@kill ", 6))
 		{
 			long player_absolute_index = atol(commands[index].command + 6);
