@@ -347,6 +347,7 @@ projectile and the damage its explosion effect names) */
 struct h2w_grenade_jpt
 {
 	boolean valid;
+	long tag;   /* (Halo 2's damage effect) */
 	float radius[2], core_radius, damage_lower, damage_upper[2], acceleration;
 };
 
@@ -3306,6 +3307,7 @@ H2_ALIGN static void h2w_grenade_jpt_read(struct h2_cache *cache, long tag, stru
 	struct h2_cache_tag t;
 
 	out->valid = FALSE;
+	out->tag = tag;
 	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t))
 		return;
 	out->radius[0] = h2w_read_real(cache, t.address + 0x00);
@@ -3847,7 +3849,7 @@ H2_ALIGN static void h2w_grenade_jpt_write(struct region *r, unsigned long damag
 /* the kit's grenade projectiles written with Halo 2's: when the detonation
 timer runs and for how long, the arming, the explosion's radii and damage,
 the damage of a stuck one, how the grenade bounces */
-H2_ALIGN static void h2w_grenades_write(struct region *r, unsigned long instances, long first)
+H2_ALIGN static void h2w_grenades_write(struct build *build, struct region *r, unsigned long instances, long first)
 {
 	long i;
 
@@ -3888,12 +3890,14 @@ H2_ALIGN static void h2w_grenades_write(struct region *r, unsigned long instance
 		if (damage_root)
 		{
 			h2w_grenade_jpt_write(r, damage_root, &g->explosion);
+			h2w_damage_modifiers_write(build, r, damage_root, g->explosion.tag);
 			/* (what a stuck one's tag has: the explosion's, its radii and damage Halo 2's attached) */
 			if (g->attached.valid)
 			{
 				attached_root = h2w_tag_copy(r, damage_root, sizeof(struct damage_effect_definition), 'jpt!');
 				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 20), r->link + attached_root);
 				h2w_grenade_jpt_write(r, attached_root, &g->attached);
+				h2w_damage_modifiers_write(build, r, attached_root, g->attached.tag);
 				writef(region_at(r, attached_root + offsetof(struct damage_effect_definition, damage.instantaneous_acceleration)),
 					g->attached.acceleration);
 				region_reference(r, root + offsetof(struct projectile_definition, projectile.attached_detonation_damage), 'jpt!', tag_id(slot));
@@ -3908,6 +3912,14 @@ H2_ALIGN static void h2w_grenades_write(struct region *r, unsigned long instance
 			{
 				unsigned long element = responses - r->link + sizeof(struct projectile_material_response_definition) * e;
 
+				if (getenv("HALO_H2_GRENADE_LOG"))
+					fprintf(stderr, "h2 grenade: kit %ld response %ld: default %d potential %d flags %04x chance-skip %.2f friction %.2f/%.2f\n", i, e,
+						(short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, default_response))),
+						(short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_response))),
+						read16(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_flags))),
+						readf(region_at(r, element + offsetof(struct projectile_material_response_definition, potential_skip_fraction))),
+						readf(region_at(r, element + offsetof(struct projectile_material_response_definition, parallel_friction))),
+						readf(region_at(r, element + offsetof(struct projectile_material_response_definition, perpendicular_friction))));
 				if ((short)read16(region_at(r, element + offsetof(struct projectile_material_response_definition, default_response))) !=
 					_projectile_material_response_reflect)
 					continue;
@@ -3964,7 +3976,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(region_at(r, root + offsetof(struct item_definition, item.scale)), 1.0f);
 		}
 	}
-	h2w_grenades_write(r, instances, first);
+	h2w_grenades_write(build, r, instances, first);
 	/* the globals' multiplayer weapons (the list the game engines start
 	players with and weapon sets choose from, the assault rifle first): each
 	made weapon in its stand-in's place */

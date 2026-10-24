@@ -781,7 +781,7 @@ boolean projectile_update(
 		{
 			SET_FLAG(projectile->projectile.flags, _projectile_counting_down_bit, TRUE);
 			if (projectile_grenade_log && definition->projectile.timer_upper_bound > 0.0f)
-				platform_log("grenade: fuse starts, projectile %ld tick %ld (collided %d attached %d)", projectile_index, (long)game_time_get(),
+				platform_log("grenade: fuse starts, %s projectile %ld tick %ld (collided %d attached %d)", tag_get_name(projectile->definition_index), projectile_index, (long)game_time_get(),
 					TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) ? 1 : 0,
 					TEST_FLAG(projectile->projectile.flags, _projectile_attached_bit) ? 1 : 0);
 		}
@@ -1422,7 +1422,7 @@ static void projectile_detonate(
 	definition = projectile_definition_get(projectile->definition_index);
 
 	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
-		platform_log("grenade: detonates, projectile %ld tick %ld pos %.3f %.3f %.3f%s", projectile_index, (long)game_time_get(),
+		platform_log("grenade: detonates, %s projectile %ld tick %ld pos %.3f %.3f %.3f%s", tag_get_name(projectile->definition_index), projectile_index, (long)game_time_get(),
 			projectile->object.position.x, projectile->object.position.y, projectile->object.position.z,
 			projectile->object.parent_object_index != NONE ? " (attached)" : "");
 	marker_names[0] = "";
@@ -1688,6 +1688,10 @@ static void projectile_collision(
 		effect_definition_index = material_response->default_effect.index;
 	}
 
+	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
+		platform_log("grenade: hit, projectile %ld type %d object %ld material %d response %d (potential %d)", projectile_index,
+			(int)collision->type, (long)(collision->type == _collision_result_object ? collision->object_index : NONE),
+			(int)material_type, (int)response, (int)material_response->potential_response);
 	if (collision->type == _collision_result_structure &&
 		TEST_FLAG(collision->flags, _collision_surface_breakable_bit))
 	{
