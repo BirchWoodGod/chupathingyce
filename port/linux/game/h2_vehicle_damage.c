@@ -35,6 +35,8 @@ HALO_H2_NO_VEHICLE_DAMAGE: none of it.
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 
+#include "h2_particle_styles.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +48,7 @@ enum
 	H2VD_MAXIMUM_VEHICLES = 64,
 	H2VD_MAXIMUM_SECTIONS = 8,
 	H2VD_MAXIMUM_RESPONSES = 6,
-	H2VD_MAXIMUM_DEBRIS = 8,
+	H2VD_MAXIMUM_DEBRIS = 16,          /* (the room; at most h2vd_debris_cap() at once) */
 	H2VD_DEATH = H2VD_MAXIMUM_SECTIONS      /* (fired: the main section's responses, the vehicle's death) */
 };
 
@@ -108,10 +110,11 @@ static struct h2vd_kind const h2vd_kinds[] =
 		{
 			{ 0.0f, "windshield", "medium", NULL }, { 0.0f, "hull", "destroyed", NULL }, { 0.0f, "sides", "major", NULL },
 			/* (Halo 2's main section takes the wheels to "destroyed" - bare
-			rims - but its wrecks sit on their tires, dented: the owner's
-			frames; "major", the wheel sections' worst, kept) */
-			{ 0.0f, "lf wheel", "major", NULL }, { 0.0f, "rb wheel", "major", NULL },
-			{ 0.0f, "rf wheel", "major", NULL }, { 0.0f, "lb wheel", "major", NULL },
+			rims - and each wheel's tires_destroyed effect throws its tire,
+			Halo 2's garbage tire: the owner's playtest, "the tires don't
+			fall off the warthog like they are supposed to") */
+			{ 0.0f, "lf wheel", "destroyed", "tire" }, { 0.0f, "rb wheel", "destroyed", "tire" },
+			{ 0.0f, "rf wheel", "destroyed", "tire" }, { 0.0f, "lb wheel", "destroyed", "tire" },
 		},
 	},
 	{
@@ -147,20 +150,34 @@ static struct
 	} vehicles[H2VD_MAXIMUM_VEHICLES];
 	long debris[H2VD_MAXIMUM_DEBRIS];   /* (oldest first) */
 	long scenario;
+	unsigned long generation;
 	boolean halo2;
 	unsigned long seed;
 } h2vd = { { { 0 } }, { 0 }, NONE };
 
 /* ---------- private code */
 
+/* (render_epoch.c) counted up each time the game state is replaced: a
+new map, a revert, a network game's start - the objects' datum indices are
+used again for new objects */
+extern unsigned long halo_map_generation;
+
+/* debris at once: a dead Warthog throws its hubcaps, fenders, bumper, hood
+and four tires (the Vita's capped effects tier fewer, the oldest going) */
+static long h2vd_debris_cap(void)
+{
+	return h2_particle_style_tier() == H2_PARTICLE_STYLE_TIER_CAPPED ? 8 : H2VD_MAXIMUM_DEBRIS;
+}
+
 static void h2vd_level(void)
 {
 	char const *name;
 	long i;
 
-	if (h2vd.scenario == global_scenario_index)
+	if (h2vd.scenario == global_scenario_index && h2vd.generation == halo_map_generation)
 		return;
 	h2vd.scenario = global_scenario_index;
+	h2vd.generation = halo_map_generation;
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
 	h2vd.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_VEHICLE_DAMAGE");
 	for (i = 0; i < H2VD_MAXIMUM_VEHICLES; i++)
@@ -281,13 +298,13 @@ static void h2vd_debris(long vehicle_index, struct object_datum *object, struct 
 	data.angular_velocity.j = 0.3f*(h2vd_random() - 0.5f);
 	data.angular_velocity.k = 0.3f*(h2vd_random() - 0.5f);
 	/* (the oldest gone when there are as many as there may be) */
-	for (i = 0; i < H2VD_MAXIMUM_DEBRIS && h2vd.debris[i] != NONE && object_try_and_get(h2vd.debris[i]); i++)
+	for (i = 0; i < h2vd_debris_cap() && h2vd.debris[i] != NONE && object_try_and_get(h2vd.debris[i]); i++)
 		;
-	if (i == H2VD_MAXIMUM_DEBRIS)
+	if (i == h2vd_debris_cap())
 	{
 		object_delete(h2vd.debris[0]);
-		memmove(&h2vd.debris[0], &h2vd.debris[1], sizeof(h2vd.debris[0]) * (H2VD_MAXIMUM_DEBRIS - 1));
-		i = H2VD_MAXIMUM_DEBRIS - 1;
+		memmove(&h2vd.debris[0], &h2vd.debris[1], sizeof(h2vd.debris[0]) * (h2vd_debris_cap() - 1));
+		i = h2vd_debris_cap() - 1;
 	}
 	else
 	{
@@ -471,4 +488,32 @@ void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index
 	damage.origin = damage.epicenter = world;
 	scenario_location_from_point(&damage.location, &damage.origin);
 	object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, NULL);
+}
+
+/* (h2_vehicle_wrecks.c) how damaged the vehicle's region of that name looks:
+0 its base permutation, 1 minor, 2 medium, 3 major, 4 destroyed, 5 gone;
+-1 none (not a Halo 2 level's vehicle, no such region) */
+long h2_vehicle_damage_state(long vehicle_index, char const *region_name)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+	struct model *model;
+	struct model_region *r;
+	short region;
+	byte permutation;
+
+	if (!object || object->object.type != _object_type_vehicle)
+		return -1;
+	h2vd_level();
+	if (!h2vd.halo2 || !(model = h2vd_model(object)) || (region = h2vd_region(model, region_name)) == NONE)
+		return -1;
+	r = TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region);
+	permutation = object->object.region_permutations[region];
+	if (permutation >= MIN(r->permutations.count, MAXIMUM_PERMUTATIONS_PER_MODEL_REGION))
+		return 0;
+	{
+		long rank = h2vd_rank(TAG_BLOCK_GET_ELEMENT(&r->permutations, permutation, struct model_region_permutation)->name);
+
+		/* (a name not in the order: its undamaged look) */
+		return rank < (long)NUMBEROF(h2vd_order) - 1 ? rank : 0;
+	}
 }

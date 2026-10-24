@@ -71,7 +71,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 3,
+	H2_EFFECTS_BUILDER_VERSION = 4,
 
 	H2FX_MAXIMUM_EFFECTS = 160,
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -1700,8 +1700,10 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			for (k = 0; k < 3 && !scale[0]; k++)
 				h2fx_marker_name(cache, h2_cache_read32(cache, q + 0xC + 4 * (unsigned long)k), scale, sizeof(scale));
 		}
-		/* (a boost's: this engine's vehicles have none - left out) */
-		if (strstr(scale, "boost"))
+		/* (a boost's - the Ghost's plasma vent flash and its contrail: kept
+		for a vehicle, scaled by its boost, the C out h2_vehicles.c gives a
+		boosting vehicle (h2fx_attachments_write); a projectile has none) */
+		if (strstr(scale, "boost") && group != 'vehi')
 		{
 			h2fx.left_out_boost++;
 			continue;
@@ -1853,7 +1855,11 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		}
 		else if (!strncmp(v->name, "ghost", 5))
 		{
-			destroyed = "effects\\objects\\vehicles\\ghost\\trans_hull_destroyed";
+			/* (its explosion: the hlmt's hull section's destroyed response,
+			hull_destroyed_initial_damage - Halo 2 has no trans_hull_destroyed,
+			and the stand-in perm_hull_destroyed_damage is the wreck's sparks:
+			"the ghost is missing its explosion effects", the owner's playtest) */
+			destroyed = "effects\\objects\\vehicles\\ghost\\hull_destroyed_initial_damage";
 			damaged = "effects\\objects\\vehicles\\ghost\\perm_hull_med_damage";
 		}
 		snprintf(name, sizeof(name), "h2\\vehicles\\%s", v->name);
@@ -1872,6 +1878,8 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			long tag = h2_cache_tag_find(cache, 'effe', destroyed);
 
 			if (tag == NONE && !strncmp(v->name, "ghost", 5))
+				tag = h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\ghost\\hull_destroyed_damage");
+			if (tag == NONE && !strncmp(v->name, "ghost", 5))
 				tag = h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\ghost\\perm_hull_destroyed_damage");
 			h2fx_target_add(_h2fx_target_vehicle_destroyed, 0, name, 'vehi', h2fx_effect_for(build, tag, NONE));
 		}
@@ -1884,6 +1892,9 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\warthog\\looping_engine_smoke"), NONE));
 	h2fx_target_add(_h2fx_target_named, 0, "", 0,
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\warthog\\looping_universal_smoke"), NONE));
+	/* (a dead Ghost's: its destroyed hull's sparks and smoke) */
+	h2fx_target_add(_h2fx_target_named, 0, "", 0,
+		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\ghost\\perm_hull_destroyed_damage"), NONE));
 	/* (the fusion coils' (Zanzibar's explosive canisters): their damaged
 	sparks and their blast, by name for the object conversion - h2\\effects\\
 	objects\\gear\\human\\military\\fusion_coil_major and _destroyed) */
@@ -2401,6 +2412,15 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		light is, its running lights) */
 		memcpy(region_at(r, o + 0x30), t->scale[0] && (light_scales[0] || light_scales[2]) ? light_scales :
 			t->contrail != NONE ? contrail_scales : effect_scales, 6);
+		/* (a boost's - the Ghost's plasma vent flash and contrail -: by the
+		vehicle's C out, its boost power: h2_vehicles.c, vehicles.c's mode
+		13; none while it does not boost) */
+		if (strstr(t->scale, "boost"))
+		{
+			write16(region_at(r, o + 0x30), 3);
+			write16(region_at(r, o + 0x32), 0);
+			write16(region_at(r, o + 0x34), 0);
+		}
 	}
 }
 

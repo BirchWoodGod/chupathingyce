@@ -2020,6 +2020,13 @@ void area_of_effect_cause_damage(
 
 		for (object_number = 0; object_number < object_count; object_number++)
 		{
+#ifdef HALO_LINUX
+			/* port: the object given left alone (every caller but a Halo 2
+			level's vehicle's death explosion, its own wreck, gives none:
+			effects.c, port/linux/game/h2_vehicle_wrecks.c) */
+			if (unused_object_index != NONE && object_indices[object_number] == unused_object_index)
+				continue;
+#endif
 			area_of_effect_cause_damage_to_object(
 				damage,
 				object_indices[object_number],

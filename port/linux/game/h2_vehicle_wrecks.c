@@ -27,6 +27,15 @@ h2\effects\objects\vehicles\warthog\looping_engine_smoke and ..._universal_smoke
 those instead of the kit's particles: Halo 2's own burning engine (fire,
 fiery smoke, dark smoke) and hurt smoke, an effect every
 H2_WRECK_EFFECT_PERIOD ticks (each emits for its event's 2 s) at the engine.
+A Warthog whose hull is torn (h2_vehicle_damage.c's "major" hull, Halo 2's
+hull state whose effect is looping_engine_smoke) burns before it blows up;
+a Ghost never burns: its wreck gets Halo 2's destroyed hull sparks
+(perm_hull_destroyed_damage) at its middle, and its antigravity dies with it.
+A vehicle's own death explosion leaves its wreck alone (effects.c,
+h2_vehicle_wreck_explosion_ignore). The tables belong to a game state: made
+again when it is replaced (halo_map_generation), and a vehicle comes back
+only where a level's own Halo 2 vehicle of its kind stood, in the map.
+HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion logged.
 */
 
 #include "cseries.h"
@@ -70,16 +79,24 @@ struct h2_wreck
 struct h2_wreck_spawn
 {
 	long vehicle;
+	long definition;                /* (its kind's: a new one of it, and only of it) */
 	real_point3d position;
 	real_vector3d forward, up;
 };
 
+/* (render_epoch.c) counted up each time the game state is replaced (a new
+map, a revert, a network game's start: the objects' datum indices are used
+again for new objects) */
+extern unsigned long halo_map_generation;
+
 static struct
 {
 	long scenario;                  /* (the level the particles were found in) */
+	unsigned long generation;       /* (the game state the tables are of) */
 	boolean halo2;
 	long smoke, fire, soot, debris;
 	long h2_burn, h2_smoke;         /* (Halo 2's effects, h2_effects.c; NONE: the kit's particles) */
+	long h2_ghost_wreck;            /* (Halo 2's dead Ghost's sparks and smoke; NONE: smoke) */
 	unsigned long seed;
 	struct h2_wreck wrecks[H2_WRECKS_MAXIMUM];
 	struct h2_wreck_spawn spawns[H2_WRECKS_MAXIMUM];
@@ -111,9 +128,16 @@ static void h2_wrecks_level(void)
 	char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
 	long i;
 
-	if (h2_wrecks.scenario == global_scenario_index)
+	/* (the tables a game state's: a Halo 3 lobby scene's vehicles, made in
+	the menus' game state as the level loads, have the datum indices the
+	level's own vehicles get once its game state replaces the menus' - one
+	recorded where the scene's Warthog stood, near the origin, brought the
+	level's Warthog back there: "a new one e3ed0064 at -0.0 -0.0 0.0", the
+	owner's Vita) */
+	if (h2_wrecks.scenario == global_scenario_index && h2_wrecks.generation == halo_map_generation)
 		return;
 	h2_wrecks.scenario = global_scenario_index;
+	h2_wrecks.generation = halo_map_generation;
 	h2_wrecks.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_WRECKS");
 	h2_wrecks.smoke = h2_wrecks_tag('effe', smoke);
 	h2_wrecks.fire = h2_wrecks_tag('part', fire);
@@ -121,6 +145,7 @@ static void h2_wrecks_level(void)
 	h2_wrecks.debris = h2_wrecks_tag('part', debris);
 	h2_wrecks.h2_burn = tag_loaded('effe', "h2\\effects\\objects\\vehicles\\warthog\\looping_engine_smoke");
 	h2_wrecks.h2_smoke = tag_loaded('effe', "h2\\effects\\objects\\vehicles\\warthog\\looping_universal_smoke");
+	h2_wrecks.h2_ghost_wreck = tag_loaded('effe', "h2\\effects\\objects\\vehicles\\ghost\\perm_hull_destroyed_damage");
 	for (i = 0; i < H2_WRECKS_MAXIMUM; i++)
 		h2_wrecks.wrecks[i].vehicle = h2_wrecks.spawns[i].vehicle = NONE;
 	if (h2_wrecks.halo2)
@@ -160,6 +185,13 @@ static void h2_wrecks_smoke(long object_index)
 	effect_new_unattached_from_markers(h2_wrecks.smoke, object_index, NULL, 1, names, &point, &up, 1.0f, 1.0f, NULL, NULL, FALSE);
 }
 
+/* a Ghost (Halo 2's hover vehicle: its own wreck - sparks and smoke, no
+burning engine) */
+static boolean h2_wrecks_is_ghost(long definition_index)
+{
+	return strstr(tag_get_name(definition_index), "ghost") != NULL;
+}
+
 /* (Halo 2's effects) one at the vehicle's engine (Halo 2's marker
 "replace": the hood, facing the vehicle's way) */
 static void h2_wrecks_effect(long definition, long object_index)
@@ -169,9 +201,15 @@ static void h2_wrecks_effect(long definition, long object_index)
 	real_point3d point = object->object.position;
 	real_vector3d forward = object->object.forward;
 
-	point.x += 0.55f*forward.i + 0.35f*object->object.up.i;
-	point.y += 0.55f*forward.j + 0.35f*object->object.up.j;
-	point.z += 0.55f*forward.k + 0.35f*object->object.up.k;
+	/* (a Ghost's - its torn hull's sparks -: its middle, however it lies) */
+	if (definition == h2_wrecks.h2_ghost_wreck || h2_wrecks_is_ghost(object->definition_index))
+		point = object->object.bounding_sphere_center;
+	else
+	{
+		point.x += 0.55f*forward.i + 0.35f*object->object.up.i;
+		point.y += 0.55f*forward.j + 0.35f*object->object.up.j;
+		point.z += 0.55f*forward.k + 0.35f*object->object.up.k;
+	}
 	effect_new_unattached_from_markers(definition, object_index, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
 }
 
@@ -240,12 +278,15 @@ static void h2_wrecks_debris(struct object_datum *object, real_argb_color const 
 /* ---------- public code */
 
 /* (units.c, each unit's update) where a vehicle first stood; a hurt one's
-smoke, a dead one's flames and smoke */
+smoke (a Warthog's engine burning once its hull is torn, Halo 2's "major"
+hull: the owner's playtest, "the warthog doesn't catch fire before it
+explodes"), a dead one's flames and smoke */
 void h2_vehicle_wreck_update(long unit_index)
 {
 	struct object_datum *object = object_try_and_get(unit_index);
 	long now = game_time_get(), slot, i, burning = 0;
 	struct h2_wreck *wreck;
+	boolean ghost;
 	real body;
 
 	if (!object || object->object.type != _object_type_vehicle)
@@ -253,14 +294,51 @@ void h2_vehicle_wreck_update(long unit_index)
 	h2_wrecks_level();
 	if (!h2_wrecks.halo2)
 		return;
+	/* (a level's own vehicle, Halo 2's - not a menu scene's, held still -
+	where it stood as it was first seen) */
 	if (h2_wrecks_slot(h2_wrecks.spawns, sizeof(struct h2_wreck_spawn), unit_index, FALSE) == NONE &&
-		(slot = h2_wrecks_slot(h2_wrecks.spawns, sizeof(struct h2_wreck_spawn), unit_index, TRUE)) != NONE)
+		!strncmp(tag_get_name(object->definition_index), "h2\\vehicles\\", 12))
 	{
-		h2_wrecks.spawns[slot].position = object->object.position;
-		h2_wrecks.spawns[slot].forward = object->object.forward;
-		h2_wrecks.spawns[slot].up = object->object.up;
+		boolean menu_scene_objects_frozen(long object_index, real *suspension);
+		real suspension;
+
+		/* (and one standing somewhere: a vehicle at the very origin is
+		one not placed yet - asked again at its next update) */
+		if (!menu_scene_objects_frozen(unit_index, &suspension) &&
+			(fabs(object->object.position.x) > 0.5f || fabs(object->object.position.y) > 0.5f ||
+				fabs(object->object.position.z) > 0.5f) &&
+			(slot = h2_wrecks_slot(h2_wrecks.spawns, sizeof(struct h2_wreck_spawn), unit_index, TRUE)) != NONE)
+		{
+			h2_wrecks.spawns[slot].definition = object->definition_index;
+			h2_wrecks.spawns[slot].position = object->object.position;
+			h2_wrecks.spawns[slot].forward = object->object.forward;
+			h2_wrecks.spawns[slot].up = object->object.up;
+		}
 	}
 	body = object->object.body_vitality;
+	ghost = h2_wrecks_is_ghost(object->definition_index);
+	/* (HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion every 3 ticks) */
+	if (body < 0.5f && getenv("HALO_H2_WRECK_TRACE") && (now % 3) == 0)
+	{
+		platform_log("h2 wrecks: trace %08lx t%ld body %.3f at %.2f %.2f %.2f v %.3f %.3f %.3f w %.3f %.3f %.3f up %.2f %.2f %.2f power %.2f flags %04x",
+			(unsigned long)unit_index, now, body, object->object.position.x, object->object.position.y, object->object.position.z,
+			object->object.translational_velocity.i, object->object.translational_velocity.j, object->object.translational_velocity.k,
+			object->object.angular_velocity.i, object->object.angular_velocity.j, object->object.angular_velocity.k,
+			object->object.up.i, object->object.up.j, object->object.up.k, ((struct unit_datum *)object)->unit.seat_power[0],
+			(unsigned)object->object.damage_flags);
+	}
+	/* (a dead Ghost falls: Halo 2's antigravity dies with it. This engine's
+	powers a dead vehicle's seat down over its powerdown time, a Ghost's
+	antigravity with it - a wreck thrown up by its explosion half held up,
+	tumbling and swinging on its failing hover: "kinda whips around like the
+	gravity device is shorting out", the owner's playtest) */
+	if (ghost && body <= 0.0f && TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+	{
+		struct unit_datum *unit = (struct unit_datum *)object;
+
+		for (i = 0; i < (long)NUMBEROF(unit->unit.seat_power); i++)
+			unit->unit.seat_power[i] = 0.0f;
+	}
 	if (body >= 0.5f)
 		return;
 	if ((slot = h2_wrecks_slot(h2_wrecks.wrecks, sizeof(struct h2_wreck), unit_index, FALSE)) == NONE)
@@ -271,9 +349,35 @@ void h2_vehicle_wreck_update(long unit_index)
 		h2_wrecks.wrecks[slot].next_smoke = h2_wrecks.wrecks[slot].next_fire = h2_wrecks.wrecks[slot].next_soot = now;
 	}
 	wreck = &h2_wrecks.wrecks[slot];
-	/* (hurt: its smoke again and again) */
+	for (i = 0; i < H2_WRECKS_MAXIMUM; i++)
+	{
+		if (i != slot && h2_wrecks.wrecks[i].vehicle != NONE && h2_wrecks.wrecks[i].died != NONE &&
+			now - h2_wrecks.wrecks[i].died < H2_WRECK_BURN_TICKS && (wreck->died == NONE || h2_wrecks.wrecks[i].died <= wreck->died))
+		{
+			burning++;
+		}
+	}
+	/* (hurt: its smoke again and again; a Warthog whose hull is torn - its
+	"major" look, Halo 2's hull state whose effect is the burning engine,
+	looping_engine_smoke at its engine - burns, as a wreck does, before it
+	blows up) */
 	if (body > 0.0f)
 	{
+		if (!ghost && h2_wrecks.h2_burn != NONE && burning < H2_WRECKS_BURNING)
+		{
+			extern long h2_vehicle_damage_state(long vehicle_index, char const *region_name);
+			long hull = h2_vehicle_damage_state(unit_index, "hull");
+
+			if (hull >= 3 || (hull < 0 && body < 0.25f))
+			{
+				if (now >= wreck->next_fire)
+				{
+					h2_wrecks_effect(h2_wrecks.h2_burn, unit_index);
+					wreck->next_fire = now + H2_WRECK_EFFECT_PERIOD;
+				}
+				return;
+			}
+		}
 		if (now >= wreck->next_smoke)
 		{
 			static real_argb_color const grey = { 0.8f, 0.3f, 0.29f, 0.28f };
@@ -301,6 +405,11 @@ void h2_vehicle_wreck_update(long unit_index)
 	if (wreck->died == NONE)
 	{
 		wreck->died = now;
+		/* (the first burning effect of a Warthog that burned before it blew up
+		a while from now, as the one burning goes on; a Ghost's sparks after
+		its explosion) */
+		if (wreck->next_fire < now + (ghost ? H2_WRECK_EFFECT_PERIOD / 2 : 0))
+			wreck->next_fire = now + (ghost ? H2_WRECK_EFFECT_PERIOD / 2 : 0);
 		/* (as it blows up, a few bits of metal thrown off it: Halo 2's
 		explosion has its own) */
 		if (h2_wrecks.debris != NONE && h2_wrecks.h2_burn == NONE)
@@ -311,11 +420,21 @@ void h2_vehicle_wreck_update(long unit_index)
 				h2_wrecks_debris(object, &metal);
 		}
 	}
-	for (i = 0; i < H2_WRECKS_MAXIMUM; i++)
+	/* (a dead Ghost: Halo 2's destroyed hull - sparks and smoke at its torn
+	shell - again and again while it burns, then the smoke; never the
+	Warthog's burning engine, which on a Ghost went off over it as a second
+	explosion a moment after its own: the owner's playtest) */
+	if (ghost && h2_wrecks.h2_burn != NONE)
 	{
-		if (i != slot && h2_wrecks.wrecks[i].vehicle != NONE && h2_wrecks.wrecks[i].died != NONE &&
-			now - h2_wrecks.wrecks[i].died < H2_WRECK_BURN_TICKS && h2_wrecks.wrecks[i].died <= wreck->died)
-			burning++;
+		if (now >= wreck->next_fire)
+		{
+			boolean sparks = now - wreck->died < H2_WRECK_BURN_TICKS && burning < H2_WRECKS_BURNING && h2_wrecks.h2_ghost_wreck != NONE;
+
+			if (sparks || h2_wrecks.h2_smoke != NONE)
+				h2_wrecks_effect(sparks ? h2_wrecks.h2_ghost_wreck : h2_wrecks.h2_smoke, unit_index);
+			wreck->next_fire = now + 2 * H2_WRECK_EFFECT_PERIOD;
+		}
+		return;
 	}
 	/* (Halo 2's burning engine, its effect again and again; then its smoke) */
 	if (h2_wrecks.h2_burn != NONE)
@@ -330,7 +449,7 @@ void h2_vehicle_wreck_update(long unit_index)
 		}
 		return;
 	}
-	if (h2_wrecks.fire != NONE && now >= wreck->next_fire && now - wreck->died < H2_WRECK_BURN_TICKS && burning < H2_WRECKS_BURNING)
+	if (!ghost && h2_wrecks.fire != NONE && now >= wreck->next_fire && now - wreck->died < H2_WRECK_BURN_TICKS && burning < H2_WRECKS_BURNING)
 	{
 		static real_argb_color const flame = { 1.0f, 1.0f, 0.8f, 0.45f };
 
@@ -360,8 +479,11 @@ void h2_vehicle_wrecks_respawn(void)
 {
 	long now = game_time_get(), i;
 
-	if (!h2_wrecks.halo2 || h2_wrecks.scenario != global_scenario_index || network_game_distributed_client())
+	if (!h2_wrecks.halo2 || h2_wrecks.scenario != global_scenario_index || h2_wrecks.generation != halo_map_generation ||
+		network_game_distributed_client())
+	{
 		return;
+	}
 	for (i = 0; i < H2_WRECKS_MAXIMUM; i++)
 	{
 		struct h2_wreck *wreck = &h2_wrecks.wrecks[i];
@@ -375,6 +497,21 @@ void h2_vehicle_wrecks_respawn(void)
 		if (!(object = object_try_and_get(vehicle)) || object->object.body_vitality > 0.0f)
 			continue;
 		spawn = h2_wrecks_slot(h2_wrecks.spawns, sizeof(struct h2_wreck_spawn), vehicle, FALSE);
+		/* (its own place, of its own kind, in the level's structure: else
+		none comes back - better none than one in a wall or under the map) */
+		if (spawn != NONE)
+		{
+			struct location location;
+
+			scenario_location_from_point(&location, &h2_wrecks.spawns[spawn].position);
+			if (h2_wrecks.spawns[spawn].definition != object->definition_index || location.cluster_index == NONE)
+			{
+				platform_log("h2 wrecks: %s %08lx gone; its place (%.1f %.1f %.1f) is not one, none comes back", tag_get_name(object->definition_index),
+					(unsigned long)vehicle, h2_wrecks.spawns[spawn].position.x, h2_wrecks.spawns[spawn].position.y, h2_wrecks.spawns[spawn].position.z);
+				h2_wrecks.spawns[spawn].vehicle = NONE;
+				spawn = NONE;
+			}
+		}
 		if (spawn != NONE)
 		{
 			struct object_placement_data data;
@@ -393,4 +530,24 @@ void h2_vehicle_wrecks_respawn(void)
 		}
 		object_delete(vehicle);
 	}
+}
+
+/* (effects.c, an effect's damage part) the object its area damage leaves
+alone: a Halo 2 level's dead vehicle's own death explosion (its collision
+model's body depleted effect, Halo 2's explosion over the stand-in's damage)
+does not throw its own wreck - this engine's area damage pushed it as hard
+as a grenade at its middle: a Warthog's wreck thrown metres away, a Ghost's
+tossed up and tumbling (Halo 2's wrecks stay where they died, the owner's
+MCC frames); NONE: none */
+long h2_vehicle_wreck_explosion_ignore(long owner_object_index)
+{
+	struct object_datum *object;
+
+	if (owner_object_index == NONE || !h2_wrecks.halo2 || h2_wrecks.scenario != global_scenario_index ||
+		!(object = object_try_and_get(owner_object_index)) || object->object.type != _object_type_vehicle ||
+		!TEST_FLAG(object->object.damage_flags, _object_dead_bit) || getenv("HALO_H2_WRECK_SELF_PUSH"))
+	{
+		return NONE;
+	}
+	return owner_object_index;
 }
