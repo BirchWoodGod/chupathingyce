@@ -39,6 +39,7 @@ HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion logged.
 */
 
 #include "cseries.h"
+#include "h2_sound.h"
 #include "effects/effects.h"
 #include "effects/particles.h"
 #include "game/game.h"
@@ -395,6 +396,9 @@ void h2_vehicle_wreck_update(long unit_index)
 			wreck->warm_shown = TRUE;
 			if (h2_wrecks.h2_ghost_warmup != NONE)
 				h2_wrecks_effect(h2_wrecks.h2_ghost_warmup, unit_index);
+			/* (the effect carries no sound of its own here: Halo 2's whine
+			of the delay, vehicles/ghost/ghost_initial_destroyed) */
+			h2_sound_play_at("vehicles\\ghost\\ghost_initial_destroyed", &object->object.position);
 		}
 		if (now >= wreck->next_smoke)
 		{
