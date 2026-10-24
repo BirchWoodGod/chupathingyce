@@ -4987,16 +4987,19 @@ static void main_test_commands_update(
 			main_test_bsp_switch_trigger(commands[index].command + 5);
 		else if (!strcmp(commands[index].command, "@bsplist"))
 			main_test_bsp_switch_trigger("-2 -1");
-		/* "@pos P X Y Z": player P stands there */
+		/* "@pos P X Y Z [yaw]": player P stands there (facing yaw degrees, a
+		local player's view too) */
 		else if (!strncmp(commands[index].command, "@pos ", 5))
 		{
 			long player_absolute_index = NONE;
 			real_point3d position;
+			float yaw = 0.0f;
+			int fields;
 			struct data_iterator iterator;
 			struct player_datum *player;
 
-			if (sscanf(commands[index].command + 5, "%ld %f %f %f", &player_absolute_index, &position.x, &position.y,
-				&position.z) == 4)
+			if ((fields = sscanf(commands[index].command + 5, "%ld %f %f %f %f", &player_absolute_index, &position.x, &position.y,
+				&position.z, &yaw)) >= 4)
 			{
 				data_iterator_new(&iterator, player_data);
 				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -5004,7 +5007,19 @@ static void main_test_commands_update(
 					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index &&
 						player->unit_index != NONE)
 					{
-						object_set_position(player->unit_index, &position, NULL, NULL);
+						if (fields == 5)
+						{
+							real_vector3d facing;
+
+							facing.i = cosine(DEGREES_TO_RADIANS(yaw));
+							facing.j = sine(DEGREES_TO_RADIANS(yaw));
+							facing.k = 0.0f;
+							object_set_position(player->unit_index, &position, &facing, NULL);
+							if (player->local_player_index != NONE)
+								player_control_set_facing(player->local_player_index, &facing);
+						}
+						else
+							object_set_position(player->unit_index, &position, NULL, NULL);
 					}
 				}
 			}

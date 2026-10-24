@@ -413,6 +413,10 @@ enum
 
 #define BIPED_CLIMBING_SNAP_ANGLE ((real)(10.0*M_PI/180.0))
 #define MINIMUM_SLIPPING_FOOTSTEP_VELOCITY_SQUARED (1.f/900.f)
+/* port: Halo 2's (function_1f2e60) */
+#define BIPED_H2_GROUND_SNAP_DISTANCE 0.2f
+/* (no snap rising faster than 1 world unit a second: thrown, not walking) */
+#define BIPED_H2_GROUND_SNAP_MAXIMUM_RISE (1.f / TICKS_PER_SECOND)
 
 /* ---------- structures */
 
@@ -479,6 +483,10 @@ struct biped_physics
 	real_vector3d new_velocity;
 	real landing_velocity;
 	real collision_velocity;
+	/* port: Halo 2's ground tolerance (unknown_1f03e0.cpp function_1f2e60):
+	a biped that stood keeps standing on ground this far below its pill (0:
+	none; biped_update_moving) */
+	real ground_snap_distance;
 };
 
 struct animation_frame_info_dx_dy
@@ -1774,6 +1782,34 @@ static int biped_trace_jump(void)
 }
 #endif
 
+#ifdef HALO_LINUX
+/* port: Halo 2's jump's counters, a biped's (bipeds.cpp +0x39c, +0x39e):
+the ticks since it last jumped and how long its jump has been held; every
+machine counts the same (the lockstep's ticks), not saved */
+struct biped_h2_jump
+{
+	long biped_index;
+	char since_jump;
+	char held;
+};
+
+static struct biped_h2_jump biped_h2_jumps[64];
+
+static struct biped_h2_jump *biped_h2_jump_get(
+	long biped_index)
+{
+	struct biped_h2_jump *jump = &biped_h2_jumps[DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index) & 63];
+
+	if (jump->biped_index != biped_index)
+	{
+		jump->biped_index = biped_index;
+		jump->since_jump = SCHAR_MAX;
+		jump->held = 0;
+	}
+	return jump;
+}
+#endif
+
 static void biped_falling_damage(
 	long biped_index,
 	real collision_velocity);
@@ -2200,6 +2236,26 @@ static void biped_start_landing(
 	}
 
 	recovery_time *= TICKS_PER_SECOND;
+#ifdef HALO_LINUX
+	/* port: Halo 2's (bipeds.cpp function_e4330, on its levels): the same
+	formulas - the hard one not less its minimum, as both games - its time
+	rounded to ticks, not cut, and none at all under half a tick */
+	if (h2_player_physics_level())
+	{
+		if (velocity_range > 0.f)
+		{
+			long ticks = (long)floorf(recovery_time * PIN(velocity / velocity_range, 0.f, 1.f) + 0.5f);
+
+			if (ticks > 0)
+			{
+				biped->biped.landing = landing_type;
+				biped->biped.landing_recovery_counter = 0;
+				biped->biped.landing_recovery_time = (char)MIN(ticks, SCHAR_MAX);
+			}
+		}
+		return;
+	}
+#endif
 	if (velocity_range > 0.f)
 	{
 		velocity /= velocity_range;
@@ -3475,6 +3531,16 @@ static void biped_update_landing(
 
 	if (++biped->biped.landing_recovery_counter>=biped->biped.landing_recovery_time)
 		biped->biped.landing = NONE;
+#ifdef HALO_LINUX
+	/* port: Halo 2's soft landing (bipeds.cpp function_e4450, on its
+	levels) is over halfway through for a biped that moves on */
+	if (h2_player_physics_level() && biped->biped.landing == 0 &&
+		animation->state_desired >= _unit_state_move_front && animation->state_desired <= _unit_state_move_right &&
+		biped->biped.landing_recovery_counter >= (biped->biped.landing_recovery_time >> 1))
+	{
+		biped->biped.landing = NONE;
+	}
+#endif
 
 	if (!cinematic_in_progress() &&
 		(biped->biped.landing_recovery_counter==2 ||
@@ -3537,6 +3603,42 @@ static void biped_update_jumping(
 		}
 	}
 #endif
+#ifdef HALO_LINUX
+	/* port: Halo 2's jump (bipeds.cpp function_e4680), on its levels: the
+	time since the last jump counts in the air too (jumping again needs
+	0.16 s of it, so a jump the moment it lands); a player's press jumps
+	within 0.3 s of it (9 ticks: pressed in the air just before landing, it
+	jumps on landing), and once it has jumped not again until it is let go
+	(held, it does not hop again) */
+	if (h2_player_physics_level())
+	{
+		struct biped_h2_jump *jump = biped_h2_jump_get(biped_index);
+
+		if (jump->since_jump < SCHAR_MAX)
+			jump->since_jump++;
+		if (TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit))
+		{
+			char const buffer = (char)(TICKS_PER_SECOND * 3 / 10);
+
+			if ((biped->unit.player_index == NONE || jump->held < buffer) &&
+				(real)jump->since_jump / (real)TICKS_PER_SECOND > 0.16f &&
+				!TEST_FLAG(biped->biped.flags, _biped_airborne_bit) &&
+				biped->biped.landing != 1 &&
+				biped_jump(biped_index))
+			{
+				jump->held = buffer;
+				jump->since_jump = 0;
+			}
+			if (jump->held < SCHAR_MAX)
+				jump->held++;
+		}
+		else
+		{
+			jump->held = 0;
+		}
+	}
+	else
+#endif
 	if (!TEST_FLAG(biped->biped.flags, _biped_airborne_bit) &&
 		biped->biped.landing != 1)
 	{
@@ -3544,13 +3646,7 @@ static void biped_update_jumping(
 			++biped->biped.jump_recovery_timer;
 
 		if (TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit) &&
-#ifdef HALO_LINUX
-			/* port: Halo 2 jumps again 0.16 s after the last (five
-			ticks), Halo CE six */
-			biped->biped.jump_recovery_timer > (h2_player_physics_level() ? 4 : 5))
-#else
 			biped->biped.jump_recovery_timer > 5)
-#endif
 		{
 			biped_jump(biped_index);
 		}
@@ -4280,6 +4376,50 @@ static void biped_update_physics(
 		}
 	}
 
+	/* port: (Halo 2's levels) a contact counts as the ground under a pill
+	up to 0.2 below it (function_1f2e60: the gap from its bottom sphere,
+	-0.1 (-0.25 moving) to +0.2): a biped that stood and is not going up
+	keeps standing - put on that ground - where this engine had it step off
+	into the air for a few ticks (stairs and small ledges going down, the
+	top of a slope); not one thrown up (Halo 2 makes that one airborne:
+	bipeds.cpp function_de620) */
+	if (physics->ground_snap_distance > 0.f &&
+		TEST_FLAG(physics->out_flags, _biped_physics_out_airborne_bit) &&
+		!TEST_FLAG(physics->in_flags, _biped_physics_in_airborne_bit) &&
+		!TEST_FLAG(physics->in_flags, _biped_physics_in_flying_bit) &&
+		!TEST_FLAG(physics->in_flags, _biped_physics_in_melee_move_bit) &&
+		clipped_velocity.k < BIPED_H2_GROUND_SNAP_MAXIMUM_RISE)
+	{
+		real_vector3d down = { 0.f, 0.f, -physics->ground_snap_distance };
+		real_point3d snapped_position;
+		real_vector3d snapped_velocity;
+		struct collision_plane snaps[4];
+		short snap_count = collision_move_pill(collision_flags, &clipped_position, &down, physics->height, physics->width,
+			physics->biped_index, &snapped_position, &snapped_velocity, 4, snaps);
+		short snap_index;
+
+		for (snap_index = 0; snap_index < snap_count; snap_index++)
+		{
+			if (snaps[snap_index].plane.n.k >= physics->minimum_normal_k)
+			{
+				real into = dot_product3d(&clipped_velocity, &snaps[snap_index].plane.n);
+
+				clipped_position = snapped_position;
+				if (into < 0.f)
+				{
+					clipped_velocity.i -= snaps[snap_index].plane.n.i * into;
+					clipped_velocity.j -= snaps[snap_index].plane.n.j * into;
+					clipped_velocity.k -= snaps[snap_index].plane.n.k * into;
+				}
+				SET_FLAG(physics->out_flags, _biped_physics_out_airborne_bit, FALSE);
+				physics->ground_plane = snaps[snap_index].plane;
+				physics->support_surface_index = snaps[snap_index].surface_index;
+				physics->landing_velocity = 0.f;
+				break;
+			}
+		}
+	}
+
 	{
 		long bumped_object_index = NONE;
 		short bumped_object_type;
@@ -4915,6 +5055,21 @@ static void biped_update_moving(
 	physics.ground_tangential_velocity_max = REAL_MAX;
 	physics.ground_tangential_angle = 0.f;
 	physics.existing_support_surface_index = biped->biped.support_surface_index;
+	physics.ground_snap_distance = 0.f;
+#ifdef HALO_LINUX
+	{
+		/* (debug, a comparison: HALO_H2_NO_GROUND_SNAP=1, none) */
+		static int no_snap = -1;
+
+		if (no_snap < 0)
+			no_snap = getenv("HALO_H2_NO_GROUND_SNAP") != NULL;
+		if (!no_snap && h2_player_physics_level() && biped->unit.player_index != NONE &&
+			!TEST_FLAG(biped->object.damage_flags, _object_dead_bit))
+		{
+			physics.ground_snap_distance = BIPED_H2_GROUND_SNAP_DISTANCE;
+		}
+	}
+#endif
 
 	if (biped->biped.landing == 1)
 	{
