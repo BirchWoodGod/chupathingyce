@@ -8217,6 +8217,86 @@ H2_ALIGN boolean h2_level_build(
 				}
 			}
 		}
+		/* the netgame flags (Halo 2's, the scenario's at 0x118, 0x20 each;
+		this engine's at 0x378, 148 each): CTF flag spawns of red and blue
+		as CTF flags of their team, oddball spawns as ball spawns (their team
+		index the ball's: 0, 1, ...), teleporter sources and destinations
+		(paired by Halo 2's identifier), and each king hill's points
+		(Halo 2's hills 0..7, in the order of their identifiers) as hill
+		flags of that hill. Without them a CTF game found no flag to
+		create and read through none (ctf_engine_initialize_for_new_map),
+		and oddball and king had no ball or hill */
+		if (multiplayer && !tags.b.failed)
+		{
+			struct h2_cache_tag scenario;
+			long flag_count = 0, made = 0, balls = 0, pass;
+			unsigned long flags = 0, out = 0;
+
+			if (h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario) &&
+				h2_cache_block(build->cache, scenario.address + 0x118, 0x20, &flag_count, &flags) && flag_count > 0)
+			{
+				if (flag_count > 256)
+					flag_count = 256;
+				/* (twice: counted, then written) */
+				for (pass = 0; pass < 2 && !tags.b.failed; pass++)
+				{
+					long hill, identifier;
+
+					if (pass == 1)
+					{
+						if (!made)
+							break;
+						out = region_block(&tags, scenario_root + 0x378, made, 148);
+						made = balls = 0;
+					}
+					for (i = 0; i < flag_count && !tags.b.failed; i++)
+					{
+						unsigned char const *h = h2_cache_at(build->cache, flags + 0x20 * i, 0x20);
+						short type = h ? read16(h + 0x10) : NONE, team = h ? read16(h + 0x12) : NONE, ce_type = NONE, ce_team = 0;
+
+						if (type == 0 && (team == 0 || team == 1))
+							ce_type = 0, ce_team = team;
+						else if (type == 4)
+							ce_type = 2, ce_team = (short)balls++;
+						else if (type == 7 || type == 8)
+							ce_type = type == 7 ? 6 : 7, ce_team = read16(h + 0x14);
+						if (ce_type == NONE)
+							continue;
+						if (pass == 1)
+						{
+							unsigned char *o = region_at(&tags, out + 148 * made);
+
+							memcpy(o, h, 16);
+							write16(o + 0x10, ce_type);
+							write16(o + 0x12, ce_team);
+						}
+						made++;
+					}
+					for (hill = 0; hill < 8 && !tags.b.failed; hill++)
+					{
+						for (identifier = 0; identifier < 64 && !tags.b.failed; identifier++)
+						{
+							for (i = 0; i < flag_count && !tags.b.failed; i++)
+							{
+								unsigned char const *h = h2_cache_at(build->cache, flags + 0x20 * i, 0x20);
+
+								if (!h || read16(h + 0x10) != 11 + hill || read16(h + 0x14) != identifier)
+									continue;
+								if (pass == 1)
+								{
+									unsigned char *o = region_at(&tags, out + 148 * made);
+
+									memcpy(o, h, 16);
+									write16(o + 0x10, 8);
+									write16(o + 0x12, (short)hill);
+								}
+								made++;
+							}
+						}
+					}
+				}
+			}
+		}
 		/* the water's fog (this engine's fog: is water, opaque at its depth;
 		Halo 2's underwater fog's colour) */
 		if (fog_index != NONE && !tags.b.failed)
