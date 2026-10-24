@@ -3367,7 +3367,7 @@ static void props_jolt_tick(
 		}
 	}
 	props_jolt_vehicles();
-	physics_jolt_step(1.f / TICKS_PER_SECOND, getenv("HALO_JOLT_STEPS") ? atoi(getenv("HALO_JOLT_STEPS")) : 2);
+	physics_jolt_step(1.f / TICKS_PER_SECOND, 0);
 	props_jolt.stepped_tick = props.ticks;
 	for (index = 0; index < props.count; index++)
 	{
@@ -3452,7 +3452,7 @@ void ragdolls_props_jolt_step(
 	if (!ragdolls_props_jolt_world() || props_jolt.stepped_tick == props.ticks)
 		return;
 	props_jolt.stepped_tick = props.ticks;
-	physics_jolt_step(1.f / TICKS_PER_SECOND, getenv("HALO_JOLT_STEPS") ? atoi(getenv("HALO_JOLT_STEPS")) : 2);
+	physics_jolt_step(1.f / TICKS_PER_SECOND, 0);
 #endif
 }
 

@@ -18,6 +18,8 @@ reports nothing) */
 void halo_texture_stats_report(void);
 void halo_objects_census_report(void) __attribute__((weak));
 void halo_rasterizer_pools_report(void) __attribute__((weak));
+/* (physics_jolt.cpp, the --jolt builds': Jolt's step since the last line) */
+void halo_jolt_timing_report(void) __attribute__((weak));
 #ifdef HALO_VITA
 /* (port/vita/host/vita_fourth_core.c: the threads' run times and the
 cores' load since the last line) */
@@ -185,6 +187,8 @@ void halo_frame_timing(int event, unsigned long game_ticks)
 			halo_objects_census_report();
 		if (halo_rasterizer_pools_report)
 			halo_rasterizer_pools_report();
+		if (halo_jolt_timing_report)
+			halo_jolt_timing_report();
 #ifdef HALO_VITA
 		vita_host_thread_times_report(frame_timing_frames);
 #endif

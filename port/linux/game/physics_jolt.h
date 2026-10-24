@@ -127,7 +127,10 @@ void physics_jolt_ragdoll_set_active(int ragdoll, int active);
 world is no longer its) */
 unsigned long physics_jolt_generation(void);
 
+/* (collision_steps <= 0: HALO_JOLT_STEPS, else the default) */
 void physics_jolt_step(float dt, int collision_steps);
+/* (frame_timing.c: a "jolt-timing:" line, the steps since the last) */
+void halo_jolt_timing_report(void);
 void physics_jolt_get_stats(struct physics_jolt_stats *stats);
 
 #ifdef __cplusplus

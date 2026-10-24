@@ -13,6 +13,7 @@ the caller's thread.
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
@@ -21,6 +22,7 @@ the caller's thread.
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
@@ -39,6 +41,18 @@ the caller's thread.
 #include "physics_jolt.h"
 
 extern "C" void platform_log(const char *format, ...);
+#ifdef JPH_PLATFORM_BLUE
+#include <psp2/kernel/threadmgr.h>
+/* (a Jolt worker on one of the game's cores, 0-2, or the fourth (3) when a
+plugin lets it: refused, it stays where the kernel put it) */
+static void vita_jolt_pin(int core)
+{
+	static const int masks[4] = { 0x10000, 0x20000, 0x40000, 0x80000 };
+
+	if (core >= 0 && core < 4)
+		sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), masks[core]);
+}
+#endif
 
 using namespace JPH;
 
@@ -56,11 +70,13 @@ const size_t HEADER = 16;
 
 void note(long delta)
 {
-	memory.now += delta;
-	if (memory.now > memory.peak)
-		memory.peak = memory.now;
+	/* (atomic: Jolt's workers, HALO_JOLT_THREADS, allocate too; the peak
+	is near enough) */
+	unsigned long now = __atomic_add_fetch(&memory.now, (unsigned long)delta, __ATOMIC_RELAXED);
+	if (now > memory.peak)
+		memory.peak = now;
 	if (delta > 0)
-		memory.allocations++;
+		__atomic_add_fetch(&memory.allocations, 1ul, __ATOMIC_RELAXED);
 }
 
 void *counted_allocate(size_t size)
@@ -201,10 +217,95 @@ public:
 	}
 };
 
+/* ---------- the knobs (read once, at the world's making; env.txt on the
+Vita): HALO_JOLT_STEPS collision steps a tick (the game's 30 a second),
+HALO_JOLT_VELOCITY_STEPS / HALO_JOLT_POSITION_STEPS the solver's iterations,
+HALO_JOLT_RECORD a file the level's mesh and each ragdoll go to (the bench's
+input, ~/halo-test-out/jolt-vita) */
+
+struct knobs
+{
+	int collision_steps = 1;
+	int velocity_steps = 6;
+	int position_steps = 1;
+	float sleep_velocity = 0.06f;
+	float sleep_time = 0.5f;
+	int threads = 0;
+	int thread_core = -1;
+	bool merge_leaves = true;
+	bool self_collide = true;
+	/* (continuous collision: 2 every part, 1 the root and the parts on it
+	- the pelvis and the torso: a limb that passes through a thin wall is
+	pulled back by its joint, a body that does is lost -, 0 none) */
+	int ragdoll_linear_cast = 1;
+	bool read = false;
+} knob;
+
+int knob_int(const char *name, int fallback, int low, int high)
+{
+	const char *value = getenv(name);
+	int number;
+
+	if (!value || !*value)
+		return fallback;
+	number = atoi(value);
+	return number < low ? low : number > high ? high : number;
+}
+
+void knobs_read(void)
+{
+	knob.collision_steps = knob_int("HALO_JOLT_STEPS", knob.collision_steps, 1, 8);
+	knob.velocity_steps = knob_int("HALO_JOLT_VELOCITY_STEPS", knob.velocity_steps, 1, 30);
+	knob.position_steps = knob_int("HALO_JOLT_POSITION_STEPS", knob.position_steps, 0, 10);
+	if (getenv("HALO_JOLT_SLEEP_VELOCITY"))
+		knob.sleep_velocity = (float)atof(getenv("HALO_JOLT_SLEEP_VELOCITY"));
+	if (getenv("HALO_JOLT_SLEEP_TIME"))
+		knob.sleep_time = (float)atof(getenv("HALO_JOLT_SLEEP_TIME"));
+	knob.threads = knob_int("HALO_JOLT_THREADS", knob.threads, 0, 3);
+	knob.thread_core = knob_int("HALO_JOLT_CORE", knob.thread_core, -1, 3);
+	knob.merge_leaves = knob_int("HALO_JOLT_MERGE_LEAVES", knob.merge_leaves, 0, 1) != 0;
+	knob.self_collide = knob_int("HALO_JOLT_SELF_COLLIDE", knob.self_collide, 0, 1) != 0;
+	knob.ragdoll_linear_cast = knob_int("HALO_JOLT_RAGDOLL_LINEAR_CAST", knob.ragdoll_linear_cast, 0, 2);
+	knob.read = true;
+}
+
+FILE *recording = nullptr;
+
+void record(char kind, const void *data, unsigned int size)
+{
+	if (!recording)
+		return;
+	fputc(kind, recording);
+	fwrite(&size, sizeof(size), 1, recording);
+	fwrite(data, 1, size, recording);
+	fflush(recording);
+}
+
+/* ---------- the step's cost: since the last report (frame_timing.c's
+HALO_FRAME_TIMING lines), and in all */
+
+struct step_window
+{
+	unsigned long long us = 0, max_us = 0;
+	unsigned long steps = 0;
+	unsigned long long active_sum = 0;
+	int active_max = 0;
+	int ragdolls_max = 0;
+	unsigned long long active_layer[4] = { 0, 0, 0, 0 };
+} window;
+
+struct ragdoll_map
+{
+	int body = -1;
+	Float3 offset { 0.f, 0.f, 0.f };
+	bool merged = false;
+};
+
 struct world
 {
 	contacts contact_listener;
 	std::vector<Ref<Ragdoll>> ragdolls;
+	std::vector<std::vector<ragdoll_map>> ragdoll_maps;
 	unsigned int ragdoll_groups = 0;
 	layer_interface layer_map;
 	object_vs_broad broad_filter;
@@ -212,6 +313,8 @@ struct world
 	PhysicsSystem system;
 	TempAllocatorImplWithMallocFallback temporary { 512 * 1024 };
 	JobSystemSingleThreaded jobs { cMaxPhysicsJobs };
+	/* (HALO_JOLT_THREADS=N: N workers beside the caller, which helps too) */
+	JobSystemThreadPool *pool = nullptr;
 	std::vector<BodyID> bodies;
 	std::vector<bool> added;
 	unsigned long long step_us = 0;
@@ -269,6 +372,13 @@ int physics_jolt_create(int maximum_bodies, float const gravity[3])
 		RegisterTypes();
 		registered = true;
 	}
+	if (!knob.read)
+	{
+		knobs_read();
+		const char *path = getenv("HALO_JOLT_RECORD");
+		if (path && *path)
+			recording = fopen(path, "wb");
+	}
 	the_world = new world();
 	world_generation++;
 	/* (pairs and contacts: what a few awake props and ragdolls need, not
@@ -278,14 +388,31 @@ int physics_jolt_create(int maximum_bodies, float const gravity[3])
 		the_world->layer_map, the_world->broad_filter, the_world->pair_filter);
 	the_world->system.SetGravity(vec(gravity));
 	the_world->system.SetContactListener(&the_world->contact_listener);
-	if (getenv("HALO_JOLT_VELOCITY_STEPS"))
 	{
 		PhysicsSettings settings = the_world->system.GetPhysicsSettings();
 
-		settings.mNumVelocitySteps = (uint)atoi(getenv("HALO_JOLT_VELOCITY_STEPS"));
-		settings.mNumPositionSteps = 1;
+		settings.mNumVelocitySteps = (uint)knob.velocity_steps;
+		settings.mNumPositionSteps = (uint)knob.position_steps;
+		settings.mPointVelocitySleepThreshold = knob.sleep_velocity;
+		settings.mTimeBeforeSleep = knob.sleep_time;
 		the_world->system.SetPhysicsSettings(settings);
 	}
+	if (knob.threads > 0)
+	{
+		the_world->pool = new JobSystemThreadPool(cMaxPhysicsJobs, cMaxPhysicsBarriers, knob.threads);
+#ifdef JPH_PLATFORM_BLUE
+		if (knob.thread_core >= 0)
+		{
+			int core = knob.thread_core;
+			the_world->pool->SetThreadInitFunction([core](int) { vita_jolt_pin(core); });
+		}
+#endif
+	}
+	platform_log("jolt: world for %d bodies: %d collision steps a tick, %d velocity and %d position iterations, "
+		"%d worker threads%s, leaves %s, self-collision %s, sleep under %.3f m/s for %.2f s",
+		maximum_bodies, knob.collision_steps, knob.velocity_steps, knob.position_steps, knob.threads,
+		knob.threads && knob.thread_core >= 0 ? " (pinned)" : "", knob.merge_leaves ? "merged" : "bodies",
+		knob.self_collide ? "on" : "off", (double)knob.sleep_velocity, (double)knob.sleep_time);
 	return 1;
 }
 
@@ -299,7 +426,7 @@ void physics_jolt_destroy(void)
 			ragdoll->RemoveFromPhysicsSystem();
 	}
 	the_world->ragdolls.clear();
-	BodyInterface &bodies = the_world->system.GetBodyInterface();
+	BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
 	for (size_t index = 0; index < the_world->bodies.size(); index++)
 	{
 		if (the_world->bodies[index].IsInvalid())
@@ -308,6 +435,7 @@ void physics_jolt_destroy(void)
 			bodies.RemoveBody(the_world->bodies[index]);
 		bodies.DestroyBody(the_world->bodies[index]);
 	}
+	delete the_world->pool;
 	delete the_world;
 	the_world = nullptr;
 }
@@ -326,6 +454,15 @@ int physics_jolt_add_mesh(float const *vertices, int vertex_count, int const *tr
 {
 	if (!the_world || triangle_count <= 0)
 		return -1;
+	if (recording)
+	{
+		std::vector<unsigned char> blob(8 + 12 * (size_t)vertex_count + 12 * (size_t)triangle_count);
+		std::memcpy(&blob[0], &vertex_count, 4);
+		std::memcpy(&blob[4], &triangle_count, 4);
+		std::memcpy(&blob[8], vertices, 12 * (size_t)vertex_count);
+		std::memcpy(&blob[8 + 12 * (size_t)vertex_count], triangles, 12 * (size_t)triangle_count);
+		record('M', blob.data(), (unsigned int)blob.size());
+	}
 	VertexList points;
 	IndexedTriangleList list;
 
@@ -343,7 +480,7 @@ int physics_jolt_add_mesh(float const *vertices, int vertex_count, int const *tr
 		return -1;
 	}
 	BodyCreationSettings body(shape.Get(), RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, layers::STATIC);
-	BodyID id = the_world->system.GetBodyInterface().CreateAndAddBody(body, EActivation::DontActivate);
+	BodyID id = the_world->system.GetBodyInterfaceNoLock().CreateAndAddBody(body, EActivation::DontActivate);
 	if (id.IsInvalid())
 		return -1;
 	return keep(id, true);
@@ -415,7 +552,7 @@ int physics_jolt_add_body(struct physics_jolt_body_desc const *desc)
 	}
 	if (desc->motion == PHYSICS_JOLT_KINEMATIC)
 		body.mCollideKinematicVsNonDynamic = false;
-	BodyID id = the_world->system.GetBodyInterface().CreateAndAddBody(body,
+	BodyID id = the_world->system.GetBodyInterfaceNoLock().CreateAndAddBody(body,
 		desc->start_active ? EActivation::Activate : EActivation::DontActivate);
 	if (id.IsInvalid())
 	{
@@ -430,7 +567,7 @@ void physics_jolt_remove_body(int body)
 	BodyID id = body_id(body);
 	if (id.IsInvalid())
 		return;
-	BodyInterface &bodies = the_world->system.GetBodyInterface();
+	BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
 	if (the_world->added[body])
 		bodies.RemoveBody(id);
 	bodies.DestroyBody(id);
@@ -448,7 +585,7 @@ void physics_jolt_set_transform(int body, float const position[3], float const r
 {
 	BodyID id = body_id(body);
 	if (!id.IsInvalid())
-		the_world->system.GetBodyInterface().SetPositionAndRotation(id, RVec3(vec(position)), quat(rotation),
+		the_world->system.GetBodyInterfaceNoLock().SetPositionAndRotation(id, RVec3(vec(position)), quat(rotation),
 			activate ? EActivation::Activate : EActivation::DontActivate);
 }
 
@@ -456,7 +593,7 @@ void physics_jolt_move_kinematic(int body, float const position[3], float const 
 {
 	BodyID id = body_id(body);
 	if (!id.IsInvalid())
-		the_world->system.GetBodyInterface().MoveKinematic(id, RVec3(vec(position)), quat(rotation), dt);
+		the_world->system.GetBodyInterfaceNoLock().MoveKinematic(id, RVec3(vec(position)), quat(rotation), dt);
 }
 
 void physics_jolt_get_transform(int body, float position[3], float rotation[4])
@@ -466,7 +603,7 @@ void physics_jolt_get_transform(int body, float position[3], float rotation[4])
 		return;
 	RVec3 p;
 	Quat q;
-	the_world->system.GetBodyInterface().GetPositionAndRotation(id, p, q);
+	the_world->system.GetBodyInterfaceNoLock().GetPositionAndRotation(id, p, q);
 	position[0] = (float)p.GetX();
 	position[1] = (float)p.GetY();
 	position[2] = (float)p.GetZ();
@@ -482,7 +619,7 @@ void physics_jolt_get_velocity(int body, float linear[3], float angular[3])
 	if (id.IsInvalid())
 		return;
 	Vec3 l, a;
-	the_world->system.GetBodyInterface().GetLinearAndAngularVelocity(id, l, a);
+	the_world->system.GetBodyInterfaceNoLock().GetLinearAndAngularVelocity(id, l, a);
 	if (linear)
 		l.StoreFloat3((Float3 *)linear);
 	if (angular)
@@ -493,7 +630,7 @@ void physics_jolt_set_velocity(int body, float const linear[3], float const angu
 {
 	BodyID id = body_id(body);
 	if (!id.IsInvalid())
-		the_world->system.GetBodyInterface().SetLinearAndAngularVelocity(id, vec(linear), vec(angular));
+		the_world->system.GetBodyInterfaceNoLock().SetLinearAndAngularVelocity(id, vec(linear), vec(angular));
 }
 
 void physics_jolt_add_impulse(int body, float const impulse[3], float const point[3])
@@ -502,9 +639,9 @@ void physics_jolt_add_impulse(int body, float const impulse[3], float const poin
 	if (id.IsInvalid())
 		return;
 	if (point)
-		the_world->system.GetBodyInterface().AddImpulse(id, vec(impulse), RVec3(vec(point)));
+		the_world->system.GetBodyInterfaceNoLock().AddImpulse(id, vec(impulse), RVec3(vec(point)));
 	else
-		the_world->system.GetBodyInterface().AddImpulse(id, vec(impulse));
+		the_world->system.GetBodyInterfaceNoLock().AddImpulse(id, vec(impulse));
 }
 
 float physics_jolt_mass(int body)
@@ -522,20 +659,20 @@ void physics_jolt_activate(int body)
 {
 	BodyID id = body_id(body);
 	if (!id.IsInvalid())
-		the_world->system.GetBodyInterface().ActivateBody(id);
+		the_world->system.GetBodyInterfaceNoLock().ActivateBody(id);
 }
 
 void physics_jolt_deactivate(int body)
 {
 	BodyID id = body_id(body);
 	if (!id.IsInvalid())
-		the_world->system.GetBodyInterface().DeactivateBody(id);
+		the_world->system.GetBodyInterfaceNoLock().DeactivateBody(id);
 }
 
 int physics_jolt_active(int body)
 {
 	BodyID id = body_id(body);
-	return !id.IsInvalid() && the_world->system.GetBodyInterface().IsActive(id);
+	return !id.IsInvalid() && the_world->system.GetBodyInterfaceNoLock().IsActive(id);
 }
 
 void physics_jolt_set_enabled(int body, int enabled)
@@ -544,9 +681,9 @@ void physics_jolt_set_enabled(int body, int enabled)
 	if (id.IsInvalid() || (bool)enabled == the_world->added[body])
 		return;
 	if (enabled)
-		the_world->system.GetBodyInterface().AddBody(id, EActivation::DontActivate);
+		the_world->system.GetBodyInterfaceNoLock().AddBody(id, EActivation::DontActivate);
 	else
-		the_world->system.GetBodyInterface().RemoveBody(id);
+		the_world->system.GetBodyInterfaceNoLock().RemoveBody(id);
 	the_world->added[body] = enabled != 0;
 }
 
@@ -554,14 +691,70 @@ void physics_jolt_step(float dt, int collision_steps)
 {
 	if (!the_world)
 		return;
+	if (collision_steps <= 0)
+		collision_steps = knob.collision_steps;
+	int active = (int)the_world->system.GetNumActiveBodies(EBodyType::RigidBody);
+	{
+		/* (the awake bodies by layer: the props, the units, the ragdolls) */
+		const BodyID *ids = the_world->system.GetActiveBodiesUnsafe(EBodyType::RigidBody);
+		BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
+		for (int index = 0; index < active; index++)
+		{
+			ObjectLayer layer = bodies.GetObjectLayer(ids[index]);
+			if (layer < layers::COUNT)
+				window.active_layer[layer]++;
+		}
+	}
 	auto started = std::chrono::steady_clock::now();
-	the_world->system.Update(dt, collision_steps, &the_world->temporary, &the_world->jobs);
-	the_world->step_us += (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
+	the_world->system.Update(dt, collision_steps, &the_world->temporary,
+		the_world->pool ? (JobSystem *)the_world->pool : (JobSystem *)&the_world->jobs);
+	unsigned long long us = (unsigned long long)std::chrono::duration_cast<std::chrono::microseconds>(
 		std::chrono::steady_clock::now() - started).count();
+	the_world->step_us += us;
 	the_world->steps++;
+	window.us += us;
+	if (us > window.max_us)
+		window.max_us = us;
+	window.steps++;
+	window.active_sum += (unsigned long long)active;
+	if (active > window.active_max)
+		window.active_max = active;
+	int ragdolls = 0;
+	for (Ref<Ragdoll> &ragdoll : the_world->ragdolls)
+		ragdolls += ragdoll != nullptr;
+	if (ragdolls > window.ragdolls_max)
+		window.ragdolls_max = ragdolls;
 }
 
-/* ---------- ragdolls */
+/* (frame_timing.c, each HALO_FRAME_TIMING line: Jolt's step since the last) */
+void halo_jolt_timing_report(void)
+{
+	if (!the_world)
+		return;
+	if (!window.steps)
+	{
+		platform_log("jolt-timing: no steps | bodies %d, %d active", (int)the_world->system.GetNumBodies(),
+			(int)the_world->system.GetNumActiveBodies(EBodyType::RigidBody));
+		return;
+	}
+	platform_log("jolt-timing: %lu steps, %.3f ms a step (max %.3f) | bodies %d, active %.1f on average (most %d: "
+		"props %.1f, units %.1f, ragdoll parts %.1f) | ragdolls most %d | heap %.2f MB (peak %.2f) | %d collision steps, "
+		"%d+%d iterations",
+		window.steps, (double)window.us / 1000.0 / (double)window.steps, (double)window.max_us / 1000.0,
+		(int)the_world->system.GetNumBodies(), (double)window.active_sum / (double)window.steps, window.active_max,
+		(double)window.active_layer[layers::MOVING] / (double)window.steps,
+		(double)window.active_layer[layers::UNIT] / (double)window.steps,
+		(double)window.active_layer[layers::RAGDOLL] / (double)window.steps,
+		window.ragdolls_max, (double)memory.now / 1048576.0, (double)memory.peak / 1048576.0, knob.collision_steps,
+		knob.velocity_steps, knob.position_steps);
+	window = step_window();
+}
+
+/* ---------- ragdolls
+
+(HALO_JOLT_MERGE_LEAVES, on by default: a leaf sphere - a hand, a foot, a toe -
+is no body of its own but a second shape on its parent's, moved with it; the
+game still asks for every part, so each keeps its place on its body) */
 
 static Vec3 perpendicular(Vec3 v)
 {
@@ -576,30 +769,73 @@ static Ragdoll *ragdoll_get(int ragdoll)
 	return the_world->ragdolls[ragdoll].GetPtr();
 }
 
+static ragdoll_map const *ragdoll_map_get(int ragdoll, int part)
+{
+	if (!ragdoll_get(ragdoll) || part < 0 || part >= (int)the_world->ragdoll_maps[ragdoll].size())
+		return nullptr;
+	return &the_world->ragdoll_maps[ragdoll][part];
+}
+
 int physics_jolt_ragdoll_create(struct physics_jolt_ragdoll_part const *parts, int count,
 	struct physics_jolt_ragdoll_tuning const *tuning)
 {
 	if (!the_world || count <= 0)
 		return -1;
+	if (recording)
+	{
+		std::vector<unsigned char> blob(4 + sizeof(*tuning) + sizeof(*parts) * (size_t)count);
+		std::memcpy(&blob[0], &count, 4);
+		std::memcpy(&blob[4], tuning, sizeof(*tuning));
+		std::memcpy(&blob[4 + sizeof(*tuning)], parts, sizeof(*parts) * (size_t)count);
+		record('R', blob.data(), (unsigned int)blob.size());
+	}
+	/* (the parts that are bodies, and each part's body) */
+	std::vector<ragdoll_map> map(count);
+	std::vector<int> kept;
+	std::vector<bool> has_child(count, false);
+	for (int index = 0; index < count; index++)
+	{
+		if (parts[index].parent >= index)
+			return -1;
+		if (parts[index].parent >= 0)
+			has_child[parts[index].parent] = true;
+	}
+	for (int index = 0; index < count; index++)
+	{
+		struct physics_jolt_ragdoll_part const *in = &parts[index];
+
+		if (knob.merge_leaves && in->parent >= 0 && !has_child[index] && !in->capsule &&
+			map[in->parent].body >= 0 && !map[in->parent].merged)
+		{
+			map[index].body = map[in->parent].body;
+			(vec(in->position) - vec(parts[in->parent].position)).StoreFloat3(&map[index].offset);
+			map[index].merged = true;
+			continue;
+		}
+		map[index].body = (int)kept.size();
+		kept.push_back(index);
+	}
+	int bodies_count = (int)kept.size();
 	Ref<Skeleton> skeleton = new Skeleton;
 	Ref<RagdollSettings> settings = new RagdollSettings;
 	char name[16];
 
-	for (int index = 0; index < count; index++)
+	for (int body = 0; body < bodies_count; body++)
 	{
-		snprintf(name, sizeof(name), "p%d", index);
-		if (parts[index].parent >= index)
-			return -1;
-		skeleton->AddJoint(name, parts[index].parent);
+		int parent = parts[kept[body]].parent;
+		snprintf(name, sizeof(name), "p%d", body);
+		skeleton->AddJoint(name, parent >= 0 ? map[parent].body : -1);
 	}
 	settings->mSkeleton = skeleton;
-	settings->mParts.resize(count);
-	for (int index = 0; index < count; index++)
+	settings->mParts.resize(bodies_count);
+	for (int body = 0; body < bodies_count; body++)
 	{
+		int index = kept[body];
 		struct physics_jolt_ragdoll_part const *in = &parts[index];
-		RagdollSettings::Part &part = settings->mParts[index];
+		RagdollSettings::Part &part = settings->mParts[body];
 		Vec3 origin = vec(in->position);
 		RefConst<Shape> shape;
+		float mass = in->mass > 0.f ? in->mass : 1.f;
 
 		if (in->capsule)
 		{
@@ -614,6 +850,32 @@ int physics_jolt_ragdoll_create(struct physics_jolt_ragdoll_part const *parts, i
 		}
 		else
 			shape = new SphereShape(in->radius);
+		/* (its merged leaves: their spheres on its shape, their mass on its) */
+		{
+			StaticCompoundShapeSettings compound;
+			int leaves = 0;
+
+			for (int other = index + 1; other < count; other++)
+			{
+				if (!map[other].merged || map[other].body != body)
+					continue;
+				if (!leaves)
+					compound.AddShape(Vec3::sZero(), Quat::sIdentity(), shape);
+				compound.AddShape(Vec3(map[other].offset), Quat::sIdentity(), new SphereShape(parts[other].radius));
+				mass += parts[other].mass > 0.f ? parts[other].mass : 1.f;
+				leaves++;
+			}
+			if (leaves)
+			{
+				Shape::ShapeResult result = compound.Create();
+				if (result.HasError())
+				{
+					trace("ragdoll compound: %s", result.GetError().c_str());
+					return -1;
+				}
+				shape = result.Get();
+			}
+		}
 		part.SetShape(shape);
 		part.mPosition = RVec3(origin);
 		part.mRotation = Quat::sIdentity();
@@ -623,9 +885,11 @@ int physics_jolt_ragdoll_create(struct physics_jolt_ragdoll_part const *parts, i
 		part.mRestitution = 0.f;
 		part.mLinearDamping = tuning->linear_damping;
 		part.mAngularDamping = tuning->angular_damping;
-		part.mMotionQuality = tuning->linear_cast ? EMotionQuality::LinearCast : EMotionQuality::Discrete;
+		part.mMotionQuality = tuning->linear_cast && (knob.ragdoll_linear_cast == 2 ||
+			(knob.ragdoll_linear_cast == 1 && (in->parent < 0 || parts[in->parent].parent < 0))) ?
+			EMotionQuality::LinearCast : EMotionQuality::Discrete;
 		part.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
-		part.mMassPropertiesOverride.mMass = in->mass > 0.f ? in->mass : 1.f;
+		part.mMassPropertiesOverride.mMass = mass;
 		if (in->parent < 0)
 			continue;
 		Vec3 pivot = origin;
@@ -674,10 +938,22 @@ int physics_jolt_ragdoll_create(struct physics_jolt_ragdoll_part const *parts, i
 	}
 	settings->Stabilize();
 	{
-		Array<Mat44> joints(count);
-		for (int index = 0; index < count; index++)
-			joints[index] = Mat44::sTranslation(vec(parts[index].position));
+		Array<Mat44> joints(bodies_count);
+		for (int body = 0; body < bodies_count; body++)
+			joints[body] = Mat44::sTranslation(vec(parts[kept[body]].position));
 		settings->DisableParentChildCollisions(joints.data(), tuning->separation);
+	}
+	/* (HALO_JOLT_SELF_COLLIDE=0: a ragdoll's parts never meet each other) */
+	if (!knob.self_collide && bodies_count > 0)
+	{
+		GroupFilterTable *table = const_cast<GroupFilterTable *>(
+			static_cast<GroupFilterTable const *>(settings->mParts[0].mCollisionGroup.GetGroupFilter()));
+		if (table)
+		{
+			for (int a = 0; a < bodies_count; a++)
+				for (int b = a + 1; b < bodies_count; b++)
+					table->DisableCollision(a, b);
+		}
 	}
 	settings->CalculateBodyIndexToConstraintIndex();
 	settings->CalculateConstraintIndexToBodyIdxPair();
@@ -685,18 +961,20 @@ int physics_jolt_ragdoll_create(struct physics_jolt_ragdoll_part const *parts, i
 	if (!ragdoll)
 		return -1;
 	ragdoll->AddToPhysicsSystem(EActivation::Activate);
-	BodyInterface &bodies = the_world->system.GetBodyInterface();
-	for (int index = 0; index < count; index++)
-		bodies.SetLinearVelocity(ragdoll->GetBodyID(index), vec(parts[index].velocity));
+	BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
+	for (int body = 0; body < bodies_count; body++)
+		bodies.SetLinearVelocity(ragdoll->GetBodyID(body), vec(parts[kept[body]].velocity));
 	for (size_t slot = 0; slot < the_world->ragdolls.size(); slot++)
 	{
 		if (!the_world->ragdolls[slot])
 		{
 			the_world->ragdolls[slot] = ragdoll;
+			the_world->ragdoll_maps[slot] = std::move(map);
 			return (int)slot;
 		}
 	}
 	the_world->ragdolls.push_back(ragdoll);
+	the_world->ragdoll_maps.push_back(std::move(map));
 	return (int)the_world->ragdolls.size() - 1;
 }
 
@@ -707,16 +985,20 @@ void physics_jolt_ragdoll_destroy(int ragdoll)
 		return;
 	r->RemoveFromPhysicsSystem();
 	the_world->ragdolls[ragdoll] = nullptr;
+	the_world->ragdoll_maps[ragdoll].clear();
 }
 
 void physics_jolt_ragdoll_get_part(int ragdoll, int part, float position[3], float rotation[4])
 {
-	Ragdoll *r = ragdoll_get(ragdoll);
-	if (!r || part < 0 || part >= (int)r->GetBodyCount())
+	ragdoll_map const *map = ragdoll_map_get(ragdoll, part);
+	if (!map)
 		return;
 	RVec3 p;
 	Quat q;
-	the_world->system.GetBodyInterface().GetPositionAndRotation(r->GetBodyID(part), p, q);
+	the_world->system.GetBodyInterfaceNoLock().GetPositionAndRotation(the_world->ragdolls[ragdoll]->GetBodyID(map->body),
+		p, q);
+	if (map->merged)
+		p += q * Vec3(map->offset);
 	position[0] = (float)p.GetX();
 	position[1] = (float)p.GetY();
 	position[2] = (float)p.GetZ();
@@ -728,11 +1010,12 @@ void physics_jolt_ragdoll_get_part(int ragdoll, int part, float position[3], flo
 
 void physics_jolt_ragdoll_add_velocity(int ragdoll, int part, float const velocity[3])
 {
-	Ragdoll *r = ragdoll_get(ragdoll);
-	if (!r || part < 0 || part >= (int)r->GetBodyCount())
+	ragdoll_map const *map = ragdoll_map_get(ragdoll, part);
+	/* (a merged leaf's blow is its body's: that part's own is given it) */
+	if (!map || map->merged)
 		return;
-	BodyInterface &bodies = the_world->system.GetBodyInterface();
-	BodyID id = r->GetBodyID(part);
+	BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
+	BodyID id = the_world->ragdolls[ragdoll]->GetBodyID(map->body);
 	bodies.SetLinearVelocity(id, bodies.GetLinearVelocity(id) + vec(velocity));
 	bodies.ActivateBody(id);
 }
@@ -752,7 +1035,7 @@ void physics_jolt_ragdoll_set_active(int ragdoll, int active)
 		r->Activate();
 	else
 	{
-		BodyInterface &bodies = the_world->system.GetBodyInterface();
+		BodyInterface &bodies = the_world->system.GetBodyInterfaceNoLock();
 		for (BodyID id : r->GetBodyIDs())
 			bodies.DeactivateBody(id);
 	}
