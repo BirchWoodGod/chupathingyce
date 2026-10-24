@@ -1203,6 +1203,11 @@ static boolean schemas_fit(
 }
 
 /* a tag of the table through a pass of its group's schema, if it has one */
+/* (port) whether a pack may hold a structure bsp and a scenario: the menus'
+backdrop's (menu_backdrop.c, scene_pack.c's backdrop recipes; set only
+around its pack's check: tag_validate_pack_allow_structure) */
+static boolean tag_validate_pack_structure_allowed;
+
 static void validate_instance(
 	struct tag_validation *validation,
 	struct tag_validate_instance *instance,
@@ -1321,8 +1326,9 @@ static boolean validate_tag_table(
 			instance->parent_group_tags[0] = parent_group_tags[0];
 			instance->parent_group_tags[1] = parent_group_tags[1];
 		}
-		/* (a structure bsp's root is where it loads, set as it does) */
-		if (instance->group_tag == STRUCTURE_BSP_GROUP_TAG)
+		/* (a structure bsp's root is where it loads, set as it does; but a
+		menu backdrop pack's, which is in the pack: checked as its tags are) */
+		if (instance->group_tag == STRUCTURE_BSP_GROUP_TAG && !tag_validate_pack_structure_allowed)
 		{
 			instance->base_address = NULL;
 			continue;
@@ -1694,6 +1700,12 @@ void tag_validate_pack_allow_globals(
 	tag_validate_pack_globals_allowed = allowed;
 }
 
+void tag_validate_pack_allow_structure(
+	boolean allowed)
+{
+	tag_validate_pack_structure_allowed = allowed;
+}
+
 static boolean validate_pack_tags_in(
 	void *tag_header,
 	long size,
@@ -1734,7 +1746,8 @@ static boolean validate_pack_tags_in(
 		char text[5];
 
 		validation.tag_index = header->instances[absolute_index].tag_index;
-		if (!group || !group->definition || group_tag == 'scnr' || group_tag == STRUCTURE_BSP_GROUP_TAG ||
+		if (!group || !group->definition ||
+			((group_tag == 'scnr' || group_tag == STRUCTURE_BSP_GROUP_TAG) && !tag_validate_pack_structure_allowed) ||
 			(group_tag == 'matg' && !tag_validate_pack_globals_allowed))
 		{
 			tag_validate_refuse(&validation, "has a tag of the group '%s', which a pack may not have",

@@ -107,6 +107,7 @@ slow memory card's rate on the thread that makes them.
 #include "scene_pack.h"
 #include "scene_packs.h"
 #include "tag_schema.h"
+#include "h2_level.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -766,8 +767,27 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 				need[index] = NULL;
 			}
 		}
+		/* (the menus' backdrop's build - its structure bsp and the pack it
+		makes, 10 MB and more - in the memory window, which has room at the
+		main menu, not the C heap, which on the Vita has not) */
+		for (index = 0; index < group_count && !recipes[index]->backdrop; index++)
+			;
+		if (index < group_count)
+		{
+			scene_pack_big_alloc = h2_level_window_alloc;
+			scene_pack_big_free = h2_level_window_free;
+		}
+		/* (a source map's tag data larger than the tag cache's free room -
+the menus' backdrop loaded beside the menus takes 8.7 MB of it - read into
+the memory window, not the C heap) */
+		scene_pack_scratch_alloc = h2_level_window_alloc;
+		scene_pack_scratch_free = h2_level_window_free;
 		built = scene_pack_build_many(recipes, group_count, map, cache_files_map_directory(), paths, scratch, scratch_size,
 			&scene_packs.cancel, scene_packs_build_results);
+		scene_pack_scratch_alloc = NULL;
+		scene_pack_scratch_free = NULL;
+		scene_pack_big_alloc = NULL;
+		scene_pack_big_free = NULL;
 		(void)built;
 		for (index = 0; index < group_count; index++)
 		{
@@ -934,7 +954,7 @@ static void pack_stage(struct scene_pack_slot *slot, unsigned char *room, unsign
 	unsigned long long started = vita_host_time_us();
 	FILE *file;
 	long count;
-	boolean data_checked;
+	boolean data_checked, loaded;
 
 	slot->full = slot->refused = FALSE;
 	file = fopen(slot->path, "rb");
@@ -965,7 +985,12 @@ static void pack_stage(struct scene_pack_slot *slot, unsigned char *room, unsign
 		return;
 	}
 	data_checked = stamp_valid(slot);
-	if (!scene_pack_load_file_checked(file, &slot->info, room, data_checked, slot->why, sizeof(slot->why)))
+	/* (the menus' backdrop's holds a structure bsp and a scenario's copy:
+	menu_backdrop.c) */
+	tag_validate_pack_allow_structure(slot->recipe->backdrop);
+	loaded = scene_pack_load_file_checked(file, &slot->info, room, data_checked, slot->why, sizeof(slot->why));
+	tag_validate_pack_allow_structure(FALSE);
+	if (!loaded)
 	{
 		fclose(file);
 		csmemset(room, 0xCD, slot->info.tags_size);
