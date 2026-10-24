@@ -321,6 +321,7 @@ struct object_placed
 	short object;
 	float position[3];
 	float rotation[3];      /* yaw, pitch, roll (radians) */
+	float scale;            /* Halo 2's (0x20; 0 its default, 1): the beach bushes' 2 to 4 */
 	struct h2_objanim_placement device;   /* (a machine's or control's groups) */
 };
 
@@ -5802,6 +5803,7 @@ H2_ALIGN static void objects_gather(struct build *build)
 			grown->object = object;
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
+			grown->scale = readf((unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * i + 0x20, 4));
 			/* (a machine's or control's power and position groups) */
 			memset(&grown->device, 0, sizeof(grown->device));
 			if (build->objects[object].anim && kinds[k].machine)
@@ -9311,6 +9313,11 @@ H2_ALIGN boolean h2_level_build(
 				writef(o + 0x14, p->rotation[0]);
 				writef(o + 0x18, p->rotation[1]);
 				writef(o + 0x1C, p->rotation[2]);
+				/* (a scenery's Halo 2 scale: its permutation's unused words, 0x40
+				- scenery_place gives it the object, a Halo 2 level's; the beach
+				bushes placed at 2 to 4 times their model's size) */
+				if (!machine && p->scale > 0.0f && p->scale != 1.0f && !getenv("HALO_H2_NO_OBJECT_SCALE"))
+					writef(o + 0x40, p->scale);
 				if (machine)
 				{
 					o[0x24] = 0xFF;
