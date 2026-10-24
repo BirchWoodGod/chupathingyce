@@ -165,6 +165,7 @@ struct shader
 	not), 'schi' (a transparent one: glass, holograms) and its blend */
 	unsigned long group;
 	boolean alpha_tested;
+	boolean cutout_from_base;   /* (a decorator's) its cut-out its base map's alpha, in its bump map */
 	short blend;
 	boolean rendered;
 	/* (schi) its map scrolled: seconds a repeat along u and v, 0 still */
@@ -323,6 +324,7 @@ struct object_placed
 	short object;
 	float position[3];
 	float rotation[3];      /* yaw, pitch, roll (radians) */
+	float scale;            /* Halo 2's (0x20; 0 its default, 1): the beach bushes' 2 to 4 */
 	struct h2_objanim_placement device;   /* (a machine's or control's groups) */
 };
 
@@ -2260,6 +2262,15 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 		if (getenv("HALO_H2_DEBUG") && s->in_bsp && !s->material.known)
 			fprintf(stderr, "h2 materials: %s (%c%c%c%c): its template not read\n", h2_cache_tag_name(build->cache, s->h2_tag),
 				(int)(s->group >> 24), (int)(s->group >> 16 & 255), (int)(s->group >> 8 & 255), (int)(s->group & 255));
+		/* (a decorator's: its base map's alpha its cut-out - decorators_add) */
+		if (s->cutout_from_base && s->bump_bitmap == NONE && s->bitmap != NONE && build->bitmaps[s->bitmap].h2_tag != NONE &&
+			(d = alpha_bump_make(build, NONE, build->bitmaps[s->bitmap].h2_tag)) != NONE)
+		{
+			s->bump_bitmap = d;
+			s->bump_scale = 1.0f;
+			made++;
+			continue;
+		}
 		if (!s->material.known || !s->in_bsp || s->group != 'senv' || (d = shader_bump_make(build, s)) == NONE)
 		{
 			continue;
@@ -3086,6 +3097,38 @@ H2_ALIGN static struct placed_page *page_neutral(struct build *build)
 	return &neutral;
 }
 
+/* a texel of Halo 2's light (0..1 each) as this engine's lightmap atlas
+holds it */
+H2_ALIGN static void lightmap_texel_write(struct build *build, float *texel, unsigned char *out)
+{
+	float grey;
+	int k;
+
+	/* (h2_lighting.c's response, in its tier) */
+	if (h2_lighting_encode(texel, out))
+		return;
+	for (k = 0; k < 3; k++)
+	{
+		if (build->lightmap_gamma != 1.0f)
+			texel[k] = powf(texel[k], build->lightmap_gamma);
+	}
+	grey = 0.299f * texel[0] + 0.587f * texel[1] + 0.114f * texel[2];
+	for (k = 0; k < 3; k++)
+	{
+		/* Halo 2's light: the palette's colour (its response: gamma,
+		saturation) times the scale; this engine's lightmap pass squares its
+		texel (white is white, 0.11 comes out 0.012: measured), so the texel
+		is its square root */
+		float value = (grey + (texel[k] - grey) * build->lightmap_saturation) * build->lightmap_scale;
+
+		if (value < 0.0f)
+			value = 0.0f;
+		if (value > 1.0f)
+			value = 1.0f;
+		out[k] = (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
+	}
+}
+
 /* an H2 page in its palette, placed in an atlas (scaled), or the neutral
 patch */
 H2_ALIGN static struct placed_page *page_place(struct build *build, long page, long palette)
@@ -3184,34 +3227,10 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 				int k;
 
 				float *texel = light + 3 * (v * sw + u);
-				float grey;
 
 				for (k = 0; k < 3; k++)
 					texel[k] /= (float)(1 << (2 * shift));
-				/* (h2_lighting.c's response, in its tier) */
-				if (h2_lighting_encode(texel, out))
-					continue;
-				for (k = 0; k < 3; k++)
-				{
-					if (build->lightmap_gamma != 1.0f)
-						texel[k] = powf(texel[k], build->lightmap_gamma);
-				}
-				grey = 0.299f * texel[0] + 0.587f * texel[1] + 0.114f * texel[2];
-				for (k = 0; k < 3; k++)
-				{
-					/* Halo 2's light: the palette's colour (its response:
-					gamma, saturation) times the scale; this engine's
-					lightmap pass squares its texel (white is white, 0.11
-					comes out 0.012: measured), so the texel is its square
-					root */
-					float value = (grey + (texel[k] - grey) * build->lightmap_saturation) * build->lightmap_scale;
-
-					if (value < 0.0f)
-						value = 0.0f;
-					if (value > 1.0f)
-						value = 1.0f;
-					out[k] = (unsigned char)(sqrtf(value) * 255.0f + 0.5f);
-				}
+				lightmap_texel_write(build, texel, out);
 			}
 		}
 		free(light);
@@ -5804,6 +5823,7 @@ H2_ALIGN static void objects_gather(struct build *build)
 			grown->object = object;
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
+			grown->scale = readf((unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * i + 0x20, 4));
 			/* (a machine's or control's power and position groups) */
 			memset(&grown->device, 0, sizeof(grown->device));
 			if (build->objects[object].anim && kinds[k].machine)
@@ -5935,6 +5955,420 @@ H2_ALIGN static void plane_add(struct build *build, short cluster, float x0, flo
 		build->material_count = saved_count;
 	}
 	section_free(&s);
+}
+
+/* ---------- private code: decorators */
+
+/* Halo 2's decorators: the grass, ferns and small plants scattered over a
+level's ground (MCC sbsp 0x234, 0x30 each), drawn as this engine's
+structure, alpha tested, lit by each one's own lightmap colour and tint.
+
+A grid (sbsp decorators): its centre (0), cells a side (0xC), cache blocks
+(0x10, 0x34 each: a resource - "hklb", its placements (type 0, primary 0)
+24 bytes each), groups (0x18, 0x18 each: decorator set (the scenario's
+decorator palette, 0x378, 8 each), cluster at 4, cache block at 6, first
+placement at 8, count at 0xA) and cells (0x20, 0x18 each: an octree, its
+eight children (octant: x bit 2, y bit 1, z bit 0), a leaf's cache block at
+0x10). The cells are DECORATOR_CELL world units a side (Zanzibar: 16 a side
+about (16, 0, 32), Coagulation 64 about (264, -56, 240): every placement in
+its group's cluster). A placement: its data (class bits 0-2, permutation
+3-7, its turn 8-15, its size between the permutation's least and most
+16-23 - read so, not checked against Halo 2's code), its place in its leaf
+cell (x 10 bits, y 10, z 12), tint (8: the ground's colour under it),
+lightmap colour (0xC), X8R8G8B8 each.
+
+A decorator set (DECR): its shaders (0, 8 each), classes (0x10, 0x14 each:
+type at 4 - 0 a model -, permutations at 0xC, 0x28 each: its model at 0xA,
+its size at 0xC..0x10), models (0x18, 8 each: first index, index count),
+vertices (0x20, 56 each: position, normal, two tangents, coordinates) and
+indices (0x28, a list). Models only: the other class types - type 4, the
+quads that turn to face the eye, Coagulation's 14000 blades of grass - are
+not drawn (they want a renderer of their own). Halo 2 sways them in the
+wind and fades them out far away; here they stand still, both faces drawn
+(Zanzibar: 1219, 17040 triangles; HALO_H2_NO_DECORATORS: none). */
+
+enum
+{
+	DECORATOR_PLACEMENT_SIZE = 24,
+	DECORATOR_VERTEX_SIZE = 56,
+	MAXIMUM_DECORATOR_SETS = 8,
+};
+
+#define DECORATOR_CELL 8.0f
+
+struct decorator_set
+{
+	long tag;
+	unsigned long classes, models, vertices, indices;
+	long class_count, model_count, vertex_count, index_count;
+	short shader;
+};
+
+/* a decorator set's blocks and its shader (alpha tested, its base map's
+alpha the cut-out, in its bump map as this engine's structure tests it);
+FALSE if it draws nothing */
+H2_ALIGN static boolean decorator_set_read(struct build *build, long tag, struct decorator_set *set)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long shader_count;
+	unsigned long shaders;
+	struct shader *sh;
+
+	memset(set, 0, sizeof(*set));
+	set->tag = tag;
+	set->shader = NONE;
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x00, 8, &shader_count, &shaders) || shader_count < 1 ||
+		!h2_cache_block(cache, t.address + 0x10, 0x14, &set->class_count, &set->classes) ||
+		!h2_cache_block(cache, t.address + 0x18, 8, &set->model_count, &set->models) ||
+		!h2_cache_block(cache, t.address + 0x20, DECORATOR_VERTEX_SIZE, &set->vertex_count, &set->vertices) ||
+		!h2_cache_block(cache, t.address + 0x28, 2, &set->index_count, &set->indices))
+	{
+		return FALSE;
+	}
+	set->shader = shader_index(build, h2_cache_reference(cache, shaders));
+	if (set->shader == NONE || !build->shaders[set->shader].rendered || build->shaders[set->shader].bitmap == NONE)
+	{
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 level: decorators %s: its shader not drawn", h2_cache_tag_name(cache, tag));
+		return FALSE;
+	}
+	sh = &build->shaders[set->shader];
+	if (sh->group != 'senv')
+		return FALSE;
+	/* (its cut-out made with the other bump maps, at the level's size limit:
+	shader_bumps_make) */
+	sh->alpha_tested = TRUE;
+	sh->cutout_from_base = TRUE;
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 level: decorators %s: %ld classes, %ld models, %ld vertices, shader %s",
+			h2_cache_tag_name(cache, tag), set->class_count, set->model_count, set->vertex_count,
+			h2_cache_tag_name(cache, sh->h2_tag));
+	return TRUE;
+}
+
+/* each leaf cell's place (its lowest corner, in cells) by its cache block */
+H2_ALIGN static void decorator_cells_walk(struct h2_cache *cache, unsigned long cells, long cell_count, long cell, long x,
+	long y, long z, int depth, long (*block_cell)[3], long block_count)
+{
+	unsigned char const *c;
+	short block;
+	int k;
+
+	if (cell < 0 || cell >= cell_count || depth > 12 || !(c = h2_cache_at(cache, cells + 0x18 * cell, 0x18)))
+		return;
+	block = read16(c + 0x10);
+	if (block >= 0 && block < block_count)
+	{
+		block_cell[block][0] = x;
+		block_cell[block][1] = y;
+		block_cell[block][2] = z;
+	}
+	for (k = 0; k < 8; k++)
+	{
+		short child = read16(c + 2 * k);
+
+		if (child >= 0)
+			decorator_cells_walk(cache, cells, cell_count, child, 2 * x + ((k >> 2) & 1), 2 * y + ((k >> 1) & 1),
+				2 * z + (k & 1), depth + 1, block_cell, block_count);
+	}
+}
+
+H2_ALIGN static void decorators_add(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long grid_count, palette_count, g, placed = 0, triangles = 0;
+	unsigned long grids, palette;
+	struct decorator_set sets[MAXIMUM_DECORATOR_SETS];
+	boolean set_read[MAXIMUM_DECORATOR_SETS], set_good[MAXIMUM_DECORATOR_SETS];
+	short *saved_shaders = build->material_shader;
+	long saved_count = build->material_count;
+
+	if (getenv("HALO_H2_NO_DECORATORS") || !h2_cache_is_mcc(cache) ||
+		!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, build->sbsp + 0x234, 0x30, &grid_count, &grids) ||
+		!h2_cache_block(cache, scenario.address + 0x378, 8, &palette_count, &palette))
+	{
+		return;
+	}
+	memset(set_read, 0, sizeof(set_read));
+	memset(set_good, 0, sizeof(set_good));
+	for (g = 0; g < grid_count && !build->result->why[0]; g++)
+	{
+		unsigned char const *grid = h2_cache_at(cache, grids + 0x30 * g, 0x30);
+		long block_count, group_count, cell_count, i;
+		unsigned long blocks, groups, cells;
+		long (*block_cell)[3];
+		float origin[3];
+		int k;
+
+		if (!grid || !h2_cache_block(cache, grids + 0x30 * g + 0x10, 0x34, &block_count, &blocks) ||
+			!h2_cache_block(cache, grids + 0x30 * g + 0x18, 0x18, &group_count, &groups) ||
+			!h2_cache_block(cache, grids + 0x30 * g + 0x20, 0x18, &cell_count, &cells) || block_count < 1)
+		{
+			continue;
+		}
+		for (k = 0; k < 3; k++)
+			origin[k] = readf(grid + 4 * k) - 0.5f * DECORATOR_CELL * (float)read32(grid + 0xC);
+		block_cell = malloc(block_count * sizeof(*block_cell));
+		if (!block_cell)
+			continue;
+		for (i = 0; i < block_count; i++)
+			block_cell[i][0] = -1;
+		decorator_cells_walk(cache, cells, cell_count, 0, 0, 0, 0, 0, block_cell, block_count);
+		for (i = 0; i < group_count && !build->result->why[0]; i++)
+		{
+			unsigned char const *group = h2_cache_at(cache, groups + 0x18 * i, 0x18);
+			signed char set_index = group ? (signed char)group[0] : -1;
+			short cluster = group ? read16(group + 4) : NONE, block = group ? read16(group + 6) : NONE;
+			short first = group ? read16(group + 8) : 0, count = group ? read16(group + 0xA) : 0;
+			unsigned char const *b = block >= 0 && block < block_count ? h2_cache_at(cache, blocks + 0x34 * block, 0x34) : NULL;
+			struct decorator_set *set;
+			unsigned char *raw = NULL;
+			unsigned char const *placements = NULL;
+			unsigned long reference, size, section_size, resources;
+			long resource_count, r, n, placement_count = 0;
+			struct section s;
+			struct section_part part;
+			short material_shader[1];
+			struct placed_page page;
+			long columns, rows, x, y, vertices = 0, indices = 0;
+
+			if (!b || set_index < 0 || set_index >= palette_count || set_index >= MAXIMUM_DECORATOR_SETS || count <= 0 ||
+				block_cell[block][0] < 0 || cluster < 0 || cluster >= build->cluster_count)
+			{
+				continue;
+			}
+			set = &sets[(int)set_index];
+			if (!set_read[(int)set_index])
+			{
+				set_read[(int)set_index] = TRUE;
+				set_good[(int)set_index] = decorator_set_read(build, h2_cache_reference(cache, palette + 8 * set_index), set);
+			}
+			if (!set_good[(int)set_index])
+				continue;
+			/* (its cache block's placements) */
+			reference = read32(b);
+			size = read32(b + 4);
+			section_size = read32(b + 8);
+			if (reference != 0xFFFFFFFFUL && !(reference >> 30))
+				reference |= (unsigned long)h2_cache_address_source(cache, blocks + 0x34 * block) << 30;
+			if (!size || size > (1UL << 20) || section_size > size || reference == 0xFFFFFFFFUL ||
+				!h2_cache_block(cache, blocks + 0x34 * block + 0x10, 16, &resource_count, &resources) ||
+				(raw = malloc(size)) == NULL || !h2_cache_resource_read(cache, reference, raw, size) || memcmp(raw, "hklb", 4) != 0)
+			{
+				free(raw);
+				continue;
+			}
+			for (r = 0; r < resource_count; r++)
+			{
+				unsigned char const *rr = h2_cache_at(cache, resources + 16 * r, 16);
+				unsigned long rsize = rr ? read32(rr + 8) : 0, roffset = rr ? read32(rr + 12) : 0;
+
+				if (rr && rr[0] == 0 && read16(rr + 4) == 0 && 8 + section_size + roffset + rsize <= size)
+				{
+					placements = raw + 8 + section_size + roffset;
+					placement_count = rsize / DECORATOR_PLACEMENT_SIZE;
+				}
+			}
+			if (!placements || first < 0 || first + count > placement_count)
+			{
+				free(raw);
+				continue;
+			}
+			/* (its size: each placement's model's vertices and indices, both faces) */
+			for (n = first; n < first + count; n++)
+			{
+				unsigned long data = read32(placements + DECORATOR_PLACEMENT_SIZE * n);
+				long class_index = data & 7, permutation_index = (data >> 3) & 31, permutation_count;
+				unsigned long permutations;
+				unsigned char const *c = class_index < set->class_count ? h2_cache_at(cache, set->classes + 0x14 * class_index, 0x14) : NULL;
+				unsigned char const *pm, *model;
+
+				if (!c || read32(c + 4) != 0 || !h2_cache_block(cache, set->classes + 0x14 * class_index + 0xC, 0x28,
+						&permutation_count, &permutations) || permutation_index >= permutation_count ||
+					!(pm = h2_cache_at(cache, permutations + 0x28 * permutation_index, 0x28)) || pm[0xA] >= set->model_count ||
+					!(model = h2_cache_at(cache, set->models + 8 * pm[0xA], 8)))
+				{
+					continue;
+				}
+				indices += 2 * (unsigned short)read16(model + 6);
+				vertices += (unsigned short)read16(model + 6);
+			}
+			if (!vertices || vertices > 65535 || indices > 65535 * 3)
+			{
+				free(raw);
+				continue;
+			}
+			/* (their light: a texel each, a page of them) */
+			columns = count < 32 ? count : 32;
+			rows = (count + columns - 1) / columns;
+			memset(&page, 0, sizeof(page));
+			page.page = 0;
+			page.w = columns;
+			page.h = rows;
+			page.atlas = atlas_place(build, columns, rows, &page.x, &page.y);
+			if (page.atlas == NONE)
+			{
+				free(raw);
+				continue;
+			}
+			memset(&s, 0, sizeof(s));
+			s.positions = malloc(vertices * 12);
+			s.coordinates = malloc(vertices * 8);
+			s.packed = malloc(vertices * 12);
+			s.lightmap_coordinates = malloc(vertices * 8);
+			s.indices = malloc(indices * 2);
+			if (!s.positions || !s.coordinates || !s.packed || !s.lightmap_coordinates || !s.indices)
+			{
+				section_free(&s);
+				free(raw);
+				continue;
+			}
+			for (n = first; n < first + count; n++)
+			{
+				unsigned char const *pl = placements + DECORATOR_PLACEMENT_SIZE * n;
+				unsigned long data = read32(pl), position = read32(pl + 4), tint = read32(pl + 8), light = read32(pl + 0xC);
+				long class_index = data & 7, permutation_index = (data >> 3) & 31, permutation_count, j;
+				unsigned long permutations;
+				unsigned char const *c = class_index < set->class_count ? h2_cache_at(cache, set->classes + 0x14 * class_index, 0x14) : NULL;
+				unsigned char const *pm, *model;
+				float place[3], fraction[3], yaw, scale, cy, sy, size_low, size_high, lu, lv;
+				long cell_index = n - first, first_index, index_count, base = s.vertex_count;
+				float texel[3];
+				unsigned char *out;
+
+				if (!c || read32(c + 4) != 0 || !h2_cache_block(cache, set->classes + 0x14 * class_index + 0xC, 0x28,
+						&permutation_count, &permutations) || permutation_index >= permutation_count ||
+					!(pm = h2_cache_at(cache, permutations + 0x28 * permutation_index, 0x28)) || pm[0xA] >= set->model_count ||
+					!(model = h2_cache_at(cache, set->models + 8 * pm[0xA], 8)))
+				{
+					continue;
+				}
+				first_index = (unsigned short)read16(model + 4);
+				index_count = (unsigned short)read16(model + 6);
+				if (first_index + index_count > set->index_count)
+					continue;
+				fraction[0] = (float)(position & 1023) / 1023.0f;
+				fraction[1] = (float)((position >> 10) & 1023) / 1023.0f;
+				fraction[2] = (float)(position >> 20) / 4095.0f;
+				for (k = 0; k < 3; k++)
+					place[k] = origin[k] + ((float)block_cell[block][k] + fraction[k]) * DECORATOR_CELL;
+				yaw = (float)((data >> 8) & 255) * (2.0f * 3.14159265f / 256.0f);
+				size_low = readf(pm + 0xC);
+				size_high = readf(pm + 0x10);
+				if (!(size_low > 0.0f && size_low < 10.0f))
+					size_low = 1.0f;
+				if (!(size_high >= size_low && size_high < 10.0f))
+					size_high = size_low;
+				scale = size_low + (size_high - size_low) * (float)((data >> 16) & 255) / 255.0f;
+				cy = cosf(yaw);
+				sy = sinf(yaw);
+				/* (its light: Halo 2's lightmap colour there - 0.15 in the
+				rocks' shade to 0.5 in the open - its brightness; its tint - the
+				ground's colour under it - its hue: the texture's grey blades
+				olive as the ground, as bright as the ground's light; X8R8G8B8) */
+				{
+					float lm[3], tn[3], lm_grey, tn_grey;
+
+					for (k = 0; k < 3; k++)
+					{
+						lm[k] = (float)((light >> (8 * (2 - k))) & 255) / 255.0f;
+						tn[k] = (float)((tint >> (8 * (2 - k))) & 255) / 255.0f;
+					}
+					lm_grey = 0.299f * lm[0] + 0.587f * lm[1] + 0.114f * lm[2];
+					tn_grey = 0.299f * tn[0] + 0.587f * tn[1] + 0.114f * tn[2];
+					for (k = 0; k < 3; k++)
+					{
+						texel[k] = tn_grey > 0.01f ? lm_grey * tn[k] / tn_grey : lm[k];
+						if (texel[k] > 1.0f)
+							texel[k] = 1.0f;
+					}
+				}
+				x = cell_index % columns;
+				y = cell_index / columns;
+				out = build->atlases[page.atlas].rgb + 3 * ((page.y + y) * LIGHTMAP_ATLAS + page.x + x);
+				lightmap_texel_write(build, texel, out);
+				lu = ((float)x + 0.5f) / (float)columns;
+				lv = ((float)y + 0.5f) / (float)rows;
+				/* (its model's vertices, turned, sized and moved there) */
+				for (j = 0; j < index_count; j++)
+				{
+					unsigned short v = (unsigned short)read16((unsigned char const *)h2_cache_at(cache, set->indices + 2 * (first_index + j), 2));
+					unsigned char const *vertex = v < set->vertex_count ? h2_cache_at(cache, set->vertices + DECORATOR_VERTEX_SIZE * v,
+						DECORATOR_VERTEX_SIZE) : NULL;
+					long o = s.vertex_count;
+					int axis;
+
+					if (!vertex)
+						break;
+					{
+						float p[3], vectors[3][3];
+
+						for (k = 0; k < 3; k++)
+							p[k] = readf(vertex + 4 * k) * scale;
+						s.positions[3 * o] = place[0] + p[0] * cy - p[1] * sy;
+						s.positions[3 * o + 1] = place[1] + p[0] * sy + p[1] * cy;
+						s.positions[3 * o + 2] = place[2] + p[2];
+						for (axis = 0; axis < 3; axis++)
+						{
+							float const *from = (float const *)(vertex + 12 + 12 * axis);
+							float vx = readf(from), vy = readf(from + 1), vz = readf(from + 2);
+
+							vectors[axis][0] = vx * cy - vy * sy;
+							vectors[axis][1] = vx * sy + vy * cy;
+							vectors[axis][2] = vz;
+							s.packed[3 * o + axis] = pack_vector(vectors[axis]);
+						}
+					}
+					s.coordinates[2 * o] = readf(vertex + 48);
+					s.coordinates[2 * o + 1] = readf(vertex + 52);
+					s.lightmap_coordinates[2 * o] = lu;
+					s.lightmap_coordinates[2 * o + 1] = lv;
+					s.vertex_count++;
+				}
+				/* (its triangles, then the same turned about: both faces) */
+				for (j = 0; base + j + 2 < s.vertex_count && j + 2 < index_count; j += 3)
+				{
+					s.indices[s.index_count++] = (unsigned short)(base + j);
+					s.indices[s.index_count++] = (unsigned short)(base + j + 1);
+					s.indices[s.index_count++] = (unsigned short)(base + j + 2);
+					s.indices[s.index_count++] = (unsigned short)(base + j);
+					s.indices[s.index_count++] = (unsigned short)(base + j + 2);
+					s.indices[s.index_count++] = (unsigned short)(base + j + 1);
+				}
+				placed++;
+			}
+			free(raw);
+			if (s.index_count >= 3)
+			{
+				part.type = 2;
+				part.flags = 0;
+				part.material = 0;
+				part.first = 0;
+				part.count = s.index_count;
+				s.parts = malloc(sizeof(part));
+				if (s.parts)
+				{
+					*s.parts = part;
+					s.part_count = 1;
+					material_shader[0] = set->shader;
+					build->material_shader = material_shader;
+					build->material_count = 1;
+					geometry_add(build, &s, cluster, NULL, &page);
+					build->material_shader = saved_shaders;
+					build->material_count = saved_count;
+					triangles += s.index_count / 3;
+				}
+			}
+			section_free(&s);
+		}
+		free(block_cell);
+	}
+	if (getenv("HALO_H2_DEBUG") || placed)
+		platform_log("h2 level: decorators: %ld placed, %ld triangles (both faces)", placed, triangles);
 }
 
 /* the shader of the sea's floor (a BSP shader named as deep water's sand),
@@ -6307,6 +6741,10 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		section_free(&definition_sections[i]);
 	free(definition_sections);
 	free(definition_read);
+
+	/* the decorators: the grass and small plants on the ground */
+	if (!build->result->why[0])
+		decorators_add(build);
 
 	return !build->result->why[0];
 }
@@ -9313,6 +9751,11 @@ H2_ALIGN boolean h2_level_build(
 				writef(o + 0x14, p->rotation[0]);
 				writef(o + 0x18, p->rotation[1]);
 				writef(o + 0x1C, p->rotation[2]);
+				/* (a scenery's Halo 2 scale: its permutation's unused words, 0x40
+				- scenery_place gives it the object, a Halo 2 level's; the beach
+				bushes placed at 2 to 4 times their model's size) */
+				if (!machine && p->scale > 0.0f && p->scale != 1.0f && !getenv("HALO_H2_NO_OBJECT_SCALE"))
+					writef(o + 0x40, p->scale);
 				if (machine)
 				{
 					o[0x24] = 0xFF;

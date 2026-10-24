@@ -93,6 +93,29 @@ void scenery_place(
 	object_add_scenario_permutation(
 		object_index,
 		(struct scenario_object_permutation *)((byte *)scenario_scenery + sizeof(struct scenario_object_datum)));
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's scenery its placement's scale - Halo 2's,
+	which the level builder writes in the permutation's unused words
+	(port/linux/game/h2_level.c): the beach bushes 2 to 4 times their
+	model's size. Its node matrices and bounds again, scaled */
+	{
+		extern boolean h2_rules_level(void);
+		struct scenario_object_permutation const *permutation = (struct scenario_object_permutation const *)
+			((byte const *)scenario_scenery + sizeof(struct scenario_object_datum));
+		real scale;
+
+		memcpy(&scale, &permutation->unused2[0], sizeof(scale));
+		if (h2_rules_level() && scale > 0.05f && scale < 20.f && scale != 1.f)
+		{
+			struct object_datum *object = object_get(object_index);
+
+			object_disconnect_from_map(object_index);
+			object->object.scale = scale;
+			object_compute_node_matrices(object_index);
+			object_reconnect_to_map(object_index, NULL);
+		}
+	}
+#endif
 
 	return;
 }
