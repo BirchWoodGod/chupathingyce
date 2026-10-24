@@ -76,13 +76,15 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 58,
+	H2_WEAPONS_BUILDER_VERSION = 59,   /* (59: pitch_and_turn, the first-person sway) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
 	H2W_MAXIMUM_ANIMATIONS = 64,
 	H2W_MAXIMUM_GRAPH_NODES = 64,
-	H2W_FIRST_PERSON_SLOTS = 28,
+	/* (this engine's 28 and Halo 2's pitch_and_turn, 28: first_person_weapons.c) */
+	H2W_FIRST_PERSON_SLOTS = 29,
+	H2W_PITCH_AND_TURN_SLOT = 28,
 	H2W_MAXIMUM_WEAPONS = 16,
 	H2W_TAGS_PER_WEAPON = 7,            /* weapon, graph, projectile, damage, two firing effects, the Elite's graph */
 	H2W_MAXIMUM_SOUNDS = 128,
@@ -204,6 +206,9 @@ struct h2w_graph
 	(Halo 2's "first_person:dual:..."; the left hand's are the right's,
 	mirrored, as Halo 2 draws them) */
 	short slots[2][H2W_FIRST_PERSON_SLOTS];
+	/* (pitch_and_turn's blend screen, each set's: its yaw and pitch deltas,
+	negative and positive; zero: none) */
+	float pitch_and_turn_screen[2][4];
 	boolean dual;
 	/* its sound references (h2w.sounds') */
 	long sound_count;
@@ -319,6 +324,10 @@ static struct
 	{ "reload_continue_empty", 7 },
 	{ "o_h_exit", 26 },
 	{ "o_h_s_enter", 27 },
+	{ "overcharged_jitter", 15 },
+	/* (Halo 2's sway: a 3x3 blend screen, the look's pitch by the turn's
+	rate - first_person_weapons.c, its screen in the set's unused words) */
+	{ "pitch_and_turn", 28 },
 };
 
 /* slots a weapon's graph fills from another when it has none: reload-full
@@ -1937,6 +1946,33 @@ H2_ALIGN static boolean h2w_codec_read(unsigned char const *d, unsigned long siz
 					h2w_value(b + at, component, out + widths[component] * f);
 				}
 			}
+			else if (codec == 8)
+			{
+				/* every frame, full floats (Halo 2's blend screens -
+				pitch_and_turn): quaternions 16 bytes from 0x20, the
+				translations and scales (as codec 2's) where the header
+				says, node by node then frame by frame */
+				unsigned long base = component == 0 ? 0x20 : read32(b + (component == 1 ? 0xC : 0x10));
+				int const size8[3] = { 16, 12, 4 };
+
+				for (f = 0; f < frames; f++)
+				{
+					unsigned long at = base + (unsigned long)(i * frames + f) * size8[component];
+
+					if (offset + at + size8[component] > size)
+						return FALSE;
+					if (component == 0)
+					{
+						int w;
+
+						for (w = 0; w < 4; w++)
+							memcpy(out + 4 * f + w, b + at + 4 * w, 4);
+						h2w_normalize4(out + 4 * f);
+					}
+					else
+						h2w_value(b + at, component, out + widths[component] * f);
+				}
+			}
 			else if (codec >= 4 && codec <= 7)
 			{
 				/* keyframed: the node's keys (a byte or a word each), its
@@ -2422,6 +2458,10 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			continue;
 		h2_cache_string(cache, read32(e), name, sizeof(name));
 		type = e[0x10];
+		/* (HALO_H2_DEBUG=3: every animation of the graph, made or not) */
+		if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 3)
+			fprintf(stderr, "h2 weapons: all %s %ld '%s' type %d frames %d\n", h2_cache_tag_name(cache, jmad), i, name, (int)type,
+				(int)h2w_read_short(cache, animations + 0x60 * i + 0x14));
 		/* first_person:[dual:]<state>[:var<n>] */
 		if (strncmp(name, "first_person:", 13) || type < 0 || type > 2)
 			continue;
@@ -2446,8 +2486,28 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 			continue;
 		if (slot == 17 && type == 2)
 			replacement = TRUE;
-		else if ((slot == 3 || slot == 4 || slot == 15 || slot == 17) != (type == 1))
+		else if ((slot == 3 || slot == 4 || slot == 15 || slot == 17 || slot == H2W_PITCH_AND_TURN_SLOT) != (type == 1))
 			continue;
+		/* (pitch_and_turn: its blend screen's deltas, one frame each way -
+		the 3x3 first_person_weapons.c reads) */
+		if (slot == H2W_PITCH_AND_TURN_SLOT)
+		{
+			long screen_count;
+			unsigned long screens;
+			int screen = (signed char)e[0x12];
+			unsigned char const *b;
+
+			if (screen < 0 || !h2_cache_block(cache, t.address + 0x24, 0x1C, &screen_count, &screens) || screen >= screen_count ||
+				!(b = h2_cache_at(cache, screens + 0x1C * screen, 0x1C)) || read16(b + 12) != 1 || read16(b + 14) != 1 ||
+				read16(b + 24) != 1 || read16(b + 26) != 1 || read16(e + 0x14) != 9)
+			{
+				continue;
+			}
+			graph->pitch_and_turn_screen[set][0] = readf(b + 4);
+			graph->pitch_and_turn_screen[set][1] = readf(b + 8);
+			graph->pitch_and_turn_screen[set][2] = readf(b + 16);
+			graph->pitch_and_turn_screen[set][3] = readf(b + 20);
+		}
 		if (!h2w_animation_decode(build, animations + 0x60 * i, node_count, &s))
 		{
 			if (getenv("HALO_H2_DEBUG"))
@@ -2584,7 +2644,11 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 		for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
 		{
 			if (graph->slots[1][k] == NONE)
+			{
 				graph->slots[1][k] = graph->slots[0][k];
+				if (k == H2W_PITCH_AND_TURN_SLOT)
+					memcpy(graph->pitch_and_turn_screen[1], graph->pitch_and_turn_screen[0], sizeof(graph->pitch_and_turn_screen[1]));
+			}
 		}
 	}
 	/* (a weapon with no idle has none drawn) */
@@ -2616,6 +2680,14 @@ H2_ALIGN static void h2w_graph_write(struct region *r, unsigned long root, struc
 	for (i = 0; i < (graph->dual ? 2 : 1) && !r->b.failed; i++)
 	{
 		slots = region_block(r, first_person + 0x1C * i + 0x10, H2W_FIRST_PERSON_SLOTS, 2);
+		/* (pitch_and_turn's screen in the set's unused words) */
+		if (!r->b.failed && graph->slots[i][H2W_PITCH_AND_TURN_SLOT] != NONE)
+		{
+			int w;
+
+			for (w = 0; w < 4; w++)
+				writef(region_at(r, first_person + 0x1C * i + 4 * w), graph->pitch_and_turn_screen[i][w]);
+		}
 		for (k = 0; k < H2W_FIRST_PERSON_SLOTS && !r->b.failed; k++)
 			write16(region_at(r, slots + 2 * k), graph->slots[i][k]);
 	}

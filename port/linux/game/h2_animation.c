@@ -1760,7 +1760,8 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 				char name[64];
 
 				if (e)
-					platform_log("h2 animation: all %ld %ld '%s'", g, i, string(graph, read32(e), name, sizeof(name)));
+					platform_log("h2 animation: all %ld %ld '%s' type %d frames %d screen %d", g, i,
+						string(graph, read32(e), name, sizeof(name)), (int)e[0x10], (int)read16(e + 0x14), (int)(signed char)e[0x12]);
 			}
 		}
 	}
