@@ -1077,6 +1077,388 @@ H2_ALIGN static unsigned char *image_pixels(struct build *build, long tag, unsig
 		read32(image + IMAGE_BYTES(build)), size);
 }
 
+/* (cutout_alpha) a Halo 2 map's alpha, each texel 0..255 at its own
+size (A8R8G8B8, DXT3, DXT5: the top level), NULL if none */
+H2_ALIGN static unsigned char *image_alpha(struct build *build, long tag, unsigned short *w, unsigned short *h)
+{
+	unsigned short format;
+	unsigned long size, bw, bh, x, y;
+	unsigned char *pixels = image_pixels(build, tag, w, h, &format, &size), *alpha;
+	int i;
+
+	if (!pixels)
+		return NULL;
+	bw = (*w + 3) / 4;
+	bh = (*h + 3) / 4;
+	if (!*w || !*h || !(format == 11 || format == 15 || format == 16) ||
+		size < (format == 11 ? (unsigned long)*w * *h * 4 : bw * bh * 16) ||
+		(alpha = malloc((unsigned long)*w * *h)) == NULL)
+	{
+		free(pixels);
+		return NULL;
+	}
+	if (format == 11)
+	{
+		for (x = 0; x < (unsigned long)*w * *h; x++)
+			alpha[x] = pixels[4 * x + 3];
+	}
+	else
+	{
+		for (y = 0; y < bh; y++)
+		{
+			for (x = 0; x < bw; x++)
+			{
+				unsigned char const *b = pixels + 16 * (y * bw + x);
+				unsigned long palette[8];
+				unsigned long long bits = 0;
+
+				if (format == 16)
+				{
+					palette[0] = b[0];
+					palette[1] = b[1];
+					for (i = 0; i < 6; i++)
+					{
+						bits |= (unsigned long long)b[2 + i] << (8 * i);
+						palette[2 + i] = b[0] > b[1] ? ((6 - i) * b[0] + (1 + i) * b[1]) / 7 :
+							i < 4 ? ((4 - i) * b[0] + (1 + i) * b[1]) / 5 : i == 4 ? 0 : 255;
+					}
+				}
+				for (i = 0; i < 16; i++)
+				{
+					unsigned long px = 4 * x + i % 4, py = 4 * y + i / 4;
+
+					if (px < *w && py < *h)
+						alpha[py * *w + px] = (unsigned char)(format == 16 ? palette[(bits >> (3 * i)) & 7] :
+							((b[i / 2] >> (4 * (i & 1))) & 15) * 17);
+				}
+			}
+		}
+	}
+	free(pixels);
+	return alpha;
+}
+
+/* (cutout_alpha, alpha_bump_make, alpha_base_make) the mean of a map's
+texels under texel (x, y) of a w x h one, at stride bytes each (one of them at offset) */
+H2_ALIGN static unsigned long texel_mean(unsigned char const *map, unsigned long mw, unsigned long mh, unsigned long stride,
+	unsigned long offset, unsigned long x, unsigned long y, unsigned long w, unsigned long h)
+{
+	unsigned long x0 = x * mw / w, x1 = (x + 1) * mw / w, y0 = y * mh / h, y1 = (y + 1) * mh / h, sx, sy, sum = 0, n = 0;
+
+	if (x1 <= x0)
+		x1 = x0 + 1;
+	if (y1 <= y0)
+		y1 = y0 + 1;
+	for (sy = y0; sy < y1 && sy < mh; sy++)
+	{
+		for (sx = x0; sx < x1 && sx < mw; sx++)
+		{
+			sum += map[stride * (sy * mw + sx) + offset];
+			n++;
+		}
+	}
+	return n ? sum / n : 255;
+}
+
+/* (alpha_bump_make, alpha_base_make) an alpha tested Halo 2 shader's
+cut-out - its bump map's alpha times its alpha test map's (alpha_bump_make
+says why) - at the bump map's size (else the alpha test map's), NULL if none
+or opaque everywhere */
+H2_ALIGN static unsigned char *cutout_alpha(struct build *build, long bump_tag, long alpha_tag, unsigned long *w,
+	unsigned long *h)
+{
+	unsigned short bw = 0, bh = 0, format = 0, aw = 0, ah = 0;
+	unsigned long size = 0, x, y, opaque = 0;
+	unsigned char *bump = bump_tag != NONE ? image_pixels(build, bump_tag, &bw, &bh, &format, &size) : NULL;
+	unsigned char *test_alpha = NULL, *out = NULL;
+
+	if (bump && (format != 11 || size < (unsigned long)bw * bh * 4))
+	{
+		free(bump);
+		bump = NULL;
+	}
+	if (alpha_tag != NONE && alpha_tag != bump_tag)
+		test_alpha = image_alpha(build, alpha_tag, &aw, &ah);
+	*w = bump ? bw : aw;
+	*h = bump ? bh : ah;
+	if ((bump || test_alpha) && *w && *h && (out = malloc(*w * *h)) != NULL)
+	{
+		for (y = 0; y < *h; y++)
+		{
+			for (x = 0; x < *w; x++)
+			{
+				unsigned long a = bump ? bump[4 * (y * *w + x) + 3] : 255;
+
+				if (test_alpha)
+					a = a * texel_mean(test_alpha, aw, ah, 1, 0, x, y, *w, *h) / 255;
+				out[y * *w + x] = (unsigned char)a;
+				opaque += a >= 250;
+			}
+		}
+		if (opaque == *w * *h)
+		{
+			free(out);
+			out = NULL;
+		}
+	}
+	free(bump);
+	free(test_alpha);
+	return out;
+}
+
+/* an alpha tested Halo 2 shader's bump map as this engine's environment
+shader tests it: the bump map's alpha (rasterizer_xbox_environment.c,
+texture 0). Halo 2's cut-outs are in its bump maps' alpha (the palms'
+fronds, the trees' leaves, the bushes: their bases DXT1, or alpha a
+specular mask) and in its alpha test map's (the spindle's grate: its bump
+map opaque; color_white for the bushes, which is none). The multiplayer
+levels' flat placeholder bump maps and the P8 ones have no alpha: those
+drawn as whole cards. A8R8G8B8 with its levels, swizzled: the bump map's
+normals (flat without one), the two alphas' product, no more than the
+level's texture limit a side; NONE if it is opaque everywhere */
+H2_ALIGN static long alpha_bump_make(struct build *build, long bump_tag, long alpha_tag)
+{
+	char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
+	unsigned long limit = limit_text ? (unsigned long)atol(limit_text) : build->multiplayer ? 256 : 512;
+	unsigned short bw = 0, bh = 0, format = 0;
+	unsigned long size = 0, w, h, aw = 0, ah = 0, lw, lh, x, y, total, at, k;
+	unsigned char *bump = NULL, *alpha = NULL, *level = NULL, *next = NULL, *out = NULL;
+	long made = NONE, levels;
+	char path[256];
+
+	if (bump_tag == NONE && alpha_tag == NONE)
+		return NONE;
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s alpha bump",
+		tag_short_name(h2_cache_tag_name(build->cache, bump_tag != NONE ? bump_tag : alpha_tag)));
+	for (k = 0; k < (unsigned long)build->bitmap_count; k++)
+	{
+		if (!strcmp(build->bitmaps[k].path, path))
+			return (long)k;
+	}
+	if ((alpha = cutout_alpha(build, bump_tag, alpha_tag, &aw, &ah)) == NULL)
+		return NONE;
+	bump = bump_tag != NONE ? image_pixels(build, bump_tag, &bw, &bh, &format, &size) : NULL;
+	if (bump && (format != 11 || size < (unsigned long)bw * bh * 4))
+	{
+		free(bump);
+		bump = NULL;
+	}
+	/* (its size the cut-out's - the bump map's, else the alpha test map's -
+	halved to the limit) */
+	w = aw;
+	h = ah;
+	if (!w || !h || (w & (w - 1)) || (h & (h - 1)))
+		goto done;
+	while ((w > limit || h > limit) && w > 1 && h > 1)
+	{
+		w /= 2;
+		h /= 2;
+	}
+	level = malloc(w * h * 4);
+	next = malloc(w * h * 4);
+	if (!level || !next)
+		goto done;
+	for (y = 0; y < h; y++)
+	{
+		for (x = 0; x < w; x++)
+		{
+			unsigned char *t = level + 4 * (y * w + x);
+
+			/* (B G R A: flat, z up, without a bump map) */
+			t[0] = (unsigned char)(bump ? texel_mean(bump, bw, bh, 4, 0, x, y, w, h) : 255);
+			t[1] = (unsigned char)(bump ? texel_mean(bump, bw, bh, 4, 1, x, y, w, h) : 128);
+			t[2] = (unsigned char)(bump ? texel_mean(bump, bw, bh, 4, 2, x, y, w, h) : 128);
+			t[3] = (unsigned char)texel_mean(alpha, aw, ah, 1, 0, x, y, w, h);
+		}
+	}
+	for (levels = 0, total = 0, lw = w, lh = h;; levels++)
+	{
+		total += lw * lh * 4;
+		if (lw == 1 && lh == 1)
+			break;
+		lw = lw > 1 ? lw / 2 : 1;
+		lh = lh > 1 ? lh / 2 : 1;
+	}
+	if ((out = malloc(total)) == NULL)
+		goto done;
+	/* (each level swizzled; the next its 2x2 means) */
+	for (at = 0, lw = w, lh = h;;)
+	{
+		swizzle_into(out + at, level, lw, lh, 4);
+		at += lw * lh * 4;
+		if (lw == 1 && lh == 1)
+			break;
+		{
+			unsigned long nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1, c;
+			unsigned char *swap;
+
+			for (y = 0; y < nh; y++)
+			{
+				for (x = 0; x < nw; x++)
+				{
+					for (c = 0; c < 4; c++)
+						next[4 * (y * nw + x) + c] = (unsigned char)texel_mean(level, lw, lh, 4, c, x, y, nw, nh);
+				}
+			}
+			swap = level;
+			level = next;
+			next = swap;
+			lw = nw;
+			lh = nh;
+		}
+	}
+	made = bitmap_made(build, path, (unsigned short)w, (unsigned short)h, 11, (unsigned short)levels, 0, out, total);
+	out = NULL;
+	if (made != NONE)
+	{
+		build->bitmaps[made].usage = 5;
+		build->bump_bytes += total;
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 level: %s: %lux%lu, %ld levels, the cut-out of %s", path, w, h, levels + 1,
+			h2_cache_tag_name(build->cache, bump_tag != NONE ? bump_tag : alpha_tag));
+done:
+	free(bump);
+	free(alpha);
+	free(level);
+	free(next);
+	free(out);
+	return made;
+}
+
+/* an alpha tested Halo 2 shader's base map as this engine's model shader
+(shader_model) tests it: its base map's alpha - Halo 2's its cut-out
+(cutout_alpha), its base's alpha its specular mask (the bushes': a
+sixteenth on average, the bush drawn as nothing; the fronds' DXT1: none).
+Its colours and the levels the base has, no more than the level's texture
+limit a side, the cut-out the alpha: DXT1, DXT3 and DXT5 as DXT3 (their
+colour blocks as they are), A8R8G8B8 as it is, swizzled; NONE if not */
+H2_ALIGN static long alpha_base_make(struct build *build, long base_tag, long bump_tag, long alpha_tag)
+{
+	char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
+	unsigned long limit = limit_text ? (unsigned long)atol(limit_text) : build->multiplayer ? 256 : 512;
+	unsigned short w = 0, h = 0, format = 0;
+	unsigned long size = 0, aw, ah, lw, lh, need, skip = 0, total = 0, at, from, k;
+	unsigned char *alpha = NULL, *base = NULL, *out = NULL, *linear = NULL;
+	long levels = 0, top = 0, l, made = NONE;
+	boolean dxt;
+	char path[256];
+
+	if (base_tag == NONE)
+		return NONE;
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s cut-out", tag_short_name(h2_cache_tag_name(build->cache, base_tag)));
+	for (k = 0; k < (unsigned long)build->bitmap_count; k++)
+	{
+		if (!strcmp(build->bitmaps[k].path, path))
+			return (long)k;
+	}
+	if ((alpha = cutout_alpha(build, bump_tag, alpha_tag, &aw, &ah)) == NULL ||
+		(base = image_pixels(build, base_tag, &w, &h, &format, &size)) == NULL)
+	{
+		goto done;
+	}
+	dxt = format == 14 || format == 15 || format == 16;
+	if ((!dxt && format != 11) || !w || !h || (w & (w - 1)) || (h & (h - 1)) || (dxt && (w < 4 || h < 4)))
+		goto done;
+	/* (its levels the entry has, largest first) */
+	for (lw = w, lh = h, need = 0; dxt ? lw >= 4 && lh >= 4 : lw >= 1 && lh >= 1; lw /= 2, lh /= 2)
+	{
+		unsigned long bytes = format == 14 ? (lw / 4) * (lh / 4) * 8 : dxt ? (lw / 4) * (lh / 4) * 16 : lw * lh * 4;
+
+		if (need + bytes > size)
+			break;
+		need += bytes;
+		levels++;
+		if (lw == 1 || lh == 1)
+			break;
+	}
+	for (lw = w, lh = h; (lw > limit || lh > limit) && top + 1 < levels; lw /= 2, lh /= 2, top++)
+		skip += format == 14 ? (lw / 4) * (lh / 4) * 8 : dxt ? (lw / 4) * (lh / 4) * 16 : lw * lh * 4;
+	if (levels < 1 || (lw > limit || lh > limit))
+		goto done;
+	for (l = top, lw = w >> top, lh = h >> top; l < levels; l++, lw /= 2, lh /= 2)
+		total += dxt ? (lw / 4) * (lh / 4) * 16 : lw * lh * 4;
+	if ((out = malloc(total)) == NULL || (!dxt && (linear = malloc((unsigned long)(w >> top) * (h >> top) * 4)) == NULL))
+		goto done;
+	for (l = top, at = 0, from = skip, lw = w >> top, lh = h >> top; l < levels; l++, lw /= 2, lh /= 2)
+	{
+		unsigned long x, y;
+
+		if (!dxt)
+		{
+			/* (B G R A, the cut-out its alpha) */
+			for (y = 0; y < lh; y++)
+			{
+				for (x = 0; x < lw; x++)
+				{
+					memcpy(linear + 4 * (y * lw + x), base + from + 4 * (y * lw + x), 3);
+					linear[4 * (y * lw + x) + 3] = (unsigned char)texel_mean(alpha, aw, ah, 1, 0, x, y, lw, lh);
+				}
+			}
+			swizzle_into(out + at, linear, lw, lh, 4);
+			at += lw * lh * 4;
+			from += lw * lh * 4;
+			continue;
+		}
+		for (y = 0; y < lh / 4; y++)
+		{
+			for (x = 0; x < lw / 4; x++)
+			{
+				unsigned char const *in = base + from + (format == 14 ? 8 : 16) * (y * (lw / 4) + x) + (format == 14 ? 0 : 8);
+				unsigned char *o = out + at + 16 * (y * (lw / 4) + x);
+				unsigned short c0 = (unsigned short)(in[0] | in[1] << 8), c1 = (unsigned short)(in[2] | in[3] << 8);
+				unsigned long bits = (unsigned long)in[4] | (unsigned long)in[5] << 8 | (unsigned long)in[6] << 16 |
+					(unsigned long)in[7] << 24;
+				int i;
+
+				memset(o, 0, 8);
+				memcpy(o + 8, in, 8);
+				/* (a DXT1 three colour block: DXT3's has four - its ends
+				swapped, its midpoint the nearer third, black the second end) */
+				if (format == 14 && c0 <= c1)
+				{
+					unsigned long out_bits = 0;
+
+					for (i = 0; i < 16; i++)
+					{
+						unsigned long index = (bits >> (2 * i)) & 3;
+
+						out_bits |= (unsigned long)(index == 0 ? 1 : index == 1 ? 0 : 2) << (2 * i);
+					}
+					o[8] = in[2];
+					o[9] = in[3];
+					o[10] = in[0];
+					o[11] = in[1];
+					o[12] = (unsigned char)out_bits;
+					o[13] = (unsigned char)(out_bits >> 8);
+					o[14] = (unsigned char)(out_bits >> 16);
+					o[15] = (unsigned char)(out_bits >> 24);
+				}
+				for (i = 0; i < 16; i++)
+				{
+					unsigned long a = texel_mean(alpha, aw, ah, 1, 0, 4 * x + i % 4, 4 * y + i / 4, lw, lh);
+
+					o[i / 2] |= (unsigned char)(((a * 15 + 127) / 255) << (4 * (i & 1)));
+				}
+			}
+		}
+		at += (lw / 4) * (lh / 4) * 16;
+		from += format == 14 ? (lw / 4) * (lh / 4) * 8 : (lw / 4) * (lh / 4) * 16;
+	}
+	made = bitmap_made(build, path, (unsigned short)(w >> top), (unsigned short)(h >> top), dxt ? 15 : 11,
+		(unsigned short)(levels - top - 1), 0, out, total);
+	out = NULL;
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 level: %s: %ux%u %s, %ld levels, the cut-out of %s", path, (unsigned)(w >> top), (unsigned)(h >> top),
+			dxt ? "DXT3" : "A8R8G8B8", levels - top, bump_tag != NONE ? h2_cache_tag_name(build->cache, bump_tag) : "-");
+done:
+	free(alpha);
+	free(base);
+	free(out);
+	free(linear);
+	return made;
+}
+
 /* the scenario's sky dome's map (its sky's render model's first
 material's shader's first postprocess bitmap not a default one), NONE */
 H2_ALIGN static long sky_dome_bitmap_tag(struct build *build)
@@ -1848,6 +2230,20 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 	return d;
 }
 
+/* a shader's bump map: an alpha tested one's with the alpha it tests
+(alpha_bump_make), else its Halo 2 bump map's */
+H2_ALIGN static long shader_bump_make(struct build *build, struct shader const *s)
+{
+	long d;
+
+	if (s->alpha_tested && !getenv("HALO_H2_NO_ALPHA_BUMP") && !getenv("HALO_H2_NO_BUMP") &&
+		(d = alpha_bump_make(build, s->material.bump_tag, s->material.alpha_test_tag)) != NONE)
+	{
+		return d;
+	}
+	return bump_bitmap_make(build, s->material.bump_tag);
+}
+
 H2_ALIGN static void shader_bumps_make(struct build *build)
 {
 	long i, made = 0;
@@ -1862,8 +2258,7 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 		if (getenv("HALO_H2_DEBUG") && s->in_bsp && !s->material.known)
 			fprintf(stderr, "h2 materials: %s (%c%c%c%c): its template not read\n", h2_cache_tag_name(build->cache, s->h2_tag),
 				(int)(s->group >> 24), (int)(s->group >> 16 & 255), (int)(s->group >> 8 & 255), (int)(s->group & 255));
-		if (!s->material.known || !s->in_bsp || s->group != 'senv' ||
-			(d = bump_bitmap_make(build, s->material.bump_tag)) == NONE)
+		if (!s->material.known || !s->in_bsp || s->group != 'senv' || (d = shader_bump_make(build, s)) == NONE)
 		{
 			continue;
 		}
@@ -1919,6 +2314,16 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			/* (its bump map, for the per-pixel pass: rasterizer_xbox_models.c) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->bump_bitmap == NONE)
 				s->bump_bitmap = bump_bitmap_make(build, s->material.bump_tag);
+			/* (an alpha tested one's base map with its cut-out: the model
+			shader tests the base map's alpha - alpha_base_make) */
+			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->alpha_tested && s->bitmap != NONE &&
+				build->bitmaps[s->bitmap].h2_tag == s->material.base_tag && !getenv("HALO_H2_NO_ALPHA_BUMP"))
+			{
+				long made = alpha_base_make(build, s->material.base_tag, s->material.bump_tag, s->material.alpha_test_tag);
+
+				if (made != NONE)
+					s->bitmap = made;
+			}
 			/* (its detail map's mean alpha: Halo 2's specular mask is the base
 			map's alpha times the detail map's - the tyres' rubber matte) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->detail_alpha == 0.0f)

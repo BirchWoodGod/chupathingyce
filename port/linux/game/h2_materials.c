@@ -235,6 +235,7 @@ H2_ALIGN boolean h2_material_read(
 
 	memset(material, 0, sizeof(*material));
 	material->bump_tag = material->base_tag = material->detail_tag = material->secondary_tag = material->cube_tag = material->change_colour_tag = NONE;
+	material->alpha_test_tag = NONE;
 	material->bump_scale[0] = material->bump_scale[1] = 1.0f;
 	material->detail_scale[0] = material->detail_scale[1] = 1.0f;
 	material->secondary_scale[0] = material->secondary_scale[1] = 1.0f;
@@ -280,6 +281,10 @@ H2_ALIGN boolean h2_material_read(
 	material->detail_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_detail);
 	material->secondary_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_secondary);
 	material->cube_tag = t->map_cube >= 0 && t->map_cube < bitmap_count ? bitmap_tags[t->map_cube] : NONE;
+	/* (tex_bump_alpha_test...: their second map the one whose alpha they
+	test - the H2EK's "alpha test map"; color_white, a default: none) */
+	if (!strncmp(t->name, "tex_bump_alpha_test", 19))
+		material->alpha_test_tag = material_bitmap(cache, bitmap_tags, bitmap_count, 1);
 	/* (a change colour template's mask: the bitmap named as one - _cc,
 	change_color, color_change - as h2_biped.c finds the armour's) */
 	if (strstr(template_name, "change_color"))
