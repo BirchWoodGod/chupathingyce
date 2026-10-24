@@ -472,6 +472,34 @@ void bink_playback_stop(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: a map copy about to take the texture cache's memory while a movie
+holds it (the intro movie still playing when HALO_NETWORK_TEST, a join or an
+invite starts a game): the movie stopped first, as a button press would,
+but without its "back to the main menu" (the game being started is where
+the player goes). Two takers at once broke the texture cache - the second
+took the first's place (texture_cache_steal_memory asserts only in debug),
+the movie's end returned the copy's buffer to the cache while the copy still
+wrote it, and the movie's block, now no one's, was evicted as a texture:
+"texture cache: block ... has no texture datum", then a crash in
+texture_cache_delete_block_proc (the owner's Vita, Oct 23). TRUE when one
+was stopped. */
+boolean bink_playback_stop_for_texture_cache(
+	void)
+{
+	if (!bink_globals.initialized || !bink_globals.memory_pool_base)
+		return FALSE;
+	SET_FLAG(bink_globals.flags, _bink_playback_return_to_main_menu_when_finished_bit, FALSE);
+	bink_playback_stop();
+	if (bink_globals.memory_pool_base)
+	{
+		/* (no movie open, but its memory still taken) */
+		bink_free_texture_cache();
+	}
+	return TRUE;
+}
+#endif
+
 void bink_playback_dispose(
 	void)
 {

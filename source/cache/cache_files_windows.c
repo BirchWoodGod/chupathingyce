@@ -507,6 +507,9 @@ int shared_map_cache_build_begin(const char *name, unsigned long checksum, long 
 	HANDLE *handle);
 HANDLE shared_map_cache_build_end(int finished, long file_length);
 void platform_log(char const *format, ...);
+#ifdef HALO_LINUX
+static void cache_copy_movie_stopped(void);
+#endif
 
 enum
 {
@@ -597,8 +600,10 @@ static void shared_precache_copy(
 {
 	char path[256];
 	long buffer_size = cache_copy_buffer_size(shared_precache.blocking);
-	void *buffer = texture_cache_steal_memory(buffer_size);
+	void *buffer;
 
+	cache_copy_movie_stopped();
+	buffer = texture_cache_steal_memory(buffer_size);
 	shared_precache.buffer_taken = TRUE;
 	cache_file_get_map_path(shared_precache.dvd_header.name, path);
 	error(_error_silent, "starting precaching of map '%s'", shared_precache.dvd_header.name);
@@ -1156,6 +1161,20 @@ void cache_files_precache_failure_describe(
 /* (the port's, port/linux/src/sdl_platform.c) */
 void platform_log(char const *format, ...);
 
+#ifdef HALO_LINUX
+/* port: a movie holding the texture cache's memory (the intro, still
+playing when a game is started under it) stopped before a map copy takes
+that memory: one taker at a time (bink_playback_stop_for_texture_cache) */
+boolean bink_playback_stop_for_texture_cache(void);
+
+static void cache_copy_movie_stopped(
+	void)
+{
+	if (bink_playback_stop_for_texture_cache())
+		platform_log("map copy: the movie playing stopped first (its memory is the texture cache's the copy takes)");
+}
+#endif
+
 boolean cache_files_precache_map_begin(
 	const char *map_name,
 	boolean copy_map)
@@ -1245,6 +1264,9 @@ boolean cache_files_precache_map_begin(
 			{
 				return TRUE;
 			}
+#endif
+#ifdef HALO_LINUX
+			cache_copy_movie_stopped();
 #endif
 			buffer = texture_cache_steal_memory(buffer_size);
 			cache_file_get_map_path(cache_map_name, path);
