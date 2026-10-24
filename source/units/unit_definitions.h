@@ -117,6 +117,15 @@ struct unit_seat
 its unused[0] this and the seat it boards (its index, the low byte);
 units.c's unit_seat_boarding_target */
 #define UNIT_SEAT_BOARDING_MAGIC 0x42524400UL
+/* port: (a made Halo 2 level's boarding seat) its unused2[1] this: its
+unused2[0] Halo 2's seat's maximum relative velocity, a tick's (a real) -
+units.c's unit_boarding_allowed */
+#define UNIT_SEAT_BOARDING_SPEED_MAGIC 0x42535044UL
+/* port: (a made Halo 2 level's vehicle) its vehicle definition's unused
+0x348 this, then Halo 2's collision damage transfer scale and the players'
+minimum and maximum collision force and damage scale (reals) - physics.c's
+splatter on a Halo 2 level */
+#define H2_VEHICLE_SPLATTER_MAGIC 0x48325350UL
 
 struct powered_seat_definition
 {

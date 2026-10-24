@@ -37,7 +37,19 @@ enum
 	_h2_damage_body = 0,
 	_h2_damage_shield,
 	NUMBER_OF_H2_DAMAGE_LAYERS,
+
+	/* a damage effect made from Halo 2's keeps its riders' scales (its
+	jpt!'s rider direct, maximum and minimum transfer damage scales) in its
+	material modifiers past the material types (unused): this magic, then
+	the three */
+	H2_DAMAGE_RIDER_SLOT = 36,
+	/* a vehicle seat Halo 2's damage info has (its damage seats): unused3[0]
+	this, then its direct scale, fall-off radius, maximum and minimum
+	transfer scales (reals) */
+	H2_DAMAGE_SEAT_MAGIC = 0x48325344UL,
 };
+
+#define H2_DAMAGE_RIDER_MAGIC (-7331.0f)
 
 /* ---------- structures */
 
@@ -89,6 +101,11 @@ bound, upper bound its upper bound's maximum) and its material modifiers
 boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag, void *definition,
 	void (*write_real)(void *at, float value));
 
+/* the material type a converted vehicle's collision materials take (by its
+netgame name's beginning: "warthog", "ghost", "h_turret_ap"), its armor's
+in the damage effects h2_damage_modifiers_write writes; NONE: none */
+short h2_damage_vehicle_material_type(char const *name);
+
 /* ---------- prototypes (the game) */
 
 /* whether a Halo 2 level is being played (its rules apply) */
@@ -97,6 +114,18 @@ boolean h2_damage_rules(void);
 void h2_damage_body_damaged(long object_index, real damage);
 /* (damage.c, each tick) an object's body regenerates */
 void h2_damage_body_update(long object_index);
+/* (damage.c) Halo 2's riders (damage.cpp function_dc230, function_db210):
+a rider hit takes its seat's direct scale times the damage effect's rider
+direct scale (1: no Halo 2 seat entry, a gunner, or not a Halo 2 level); a
+vehicle hit (not by an explosion) passes its damage to each rider with a
+seat entry, times its seat's transfer scale (the maximum within its fall-off
+radius of the damage's origin, else the minimum) times the effect's (0:
+none passed). h2_damage_transferring brackets the passing on */
+real h2_damage_rider_direct_scale(long definition_index, long rider_index);
+union real_point3d;
+real h2_damage_rider_transfer_scale(long definition_index, long rider_index, union real_point3d const *origin);
+void h2_damage_transferring(boolean transferring);
+
 /* (damage.c, HALO_H2_DAMAGE_LOG) one damage's log line */
 void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
 

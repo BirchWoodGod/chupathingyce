@@ -160,6 +160,9 @@ boolean h2_damage_rules(void);
 void h2_damage_body_damaged(long object_index, real damage);
 void h2_damage_body_update(long object_index);
 void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
+real h2_damage_rider_direct_scale(long definition_index, long rider_index);
+real h2_damage_rider_transfer_scale(long definition_index, long rider_index, real_point3d const *origin);
+void h2_damage_transferring(boolean transferring);
 
 /* set while a distributed client carries out a kill it does not decide (an
 act of god: the host's word, network_distributed.c, or the world's) */
@@ -1678,6 +1681,35 @@ void object_cause_damage(
 				unit_definition_get(vehicle->definition_index);
 			long child_object_index = vehicle->object.first_child_object_index;
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's vehicle passes its damage to its riders
+			as Halo 2's does (h2_damage.c: its seats' and the damage's
+			transfer scales; a seat Halo 2 has none for, a gunner's, none) */
+			if (h2_damage_rules())
+			{
+				h2_damage_transferring(TRUE);
+				while (child_object_index != NONE)
+				{
+					struct object_datum *child_object = object_get(child_object_index);
+					long next_object_index = child_object->object.next_object_index;
+					real scale = TEST_FLAG(_object_mask_unit, child_object->object.type) &&
+						damage_definition->damage_upper_bound > 0.f ?
+						h2_damage_rider_transfer_scale(damage->definition_index, child_object_index, &damage->origin) : 0.f;
+
+					if (scale > 0.f)
+					{
+						damage->multiplier = scale;
+						if (getenv("HALO_H2_DAMAGE_LOG"))
+							platform_log("h2 damage: %08lx's rider %08lx takes x%.2f of %s", (unsigned long)object_index,
+								(unsigned long)child_object_index, scale, tag_get_name(damage->definition_index));
+						object_cause_damage(damage, child_object_index, NONE, NONE, NONE, NULL);
+					}
+					child_object_index = next_object_index;
+				}
+				h2_damage_transferring(FALSE);
+				child_object_index = NONE;
+			}
+#endif
 			damage->multiplier =
 				(1.f - damage_definition->vehicle_passthrough_penalty) *
 				vehicle_definition->unit.child_damage_fraction;
@@ -1875,6 +1907,13 @@ void object_cause_damage(
 #ifdef HALO_LINUX
 				h2_shield_before = current_object->object.shield_vitality;
 				h2_body_before = current_object->object.body_vitality;
+				/* port: a Halo 2 level's rider hit takes its seat's share
+				(h2_damage.c) */
+				if (damaged_object_count == 0 && current_object->object.parent_object_index != NONE &&
+					TEST_FLAG(_object_mask_unit, current_object->object.type) && h2_damage_rules())
+				{
+					total_damage *= h2_damage_rider_direct_scale(damage->definition_index, current_object_index);
+				}
 #endif
 				if (!TEST_FLAG(damage->flags, _damage_bypasses_shields_bit) &&
 					!TEST_FLAG(damage_definition->flags, _damage_skips_shields_bit) &&

@@ -2212,6 +2212,22 @@ static void update_alien_scout_physics(
 
 			target_velocity.i = maximum_speed*vehicle->unit.throttle.i;
 			target_velocity.j = maximum_speed*vehicle->unit.throttle.j;
+#ifdef HALO_LINUX
+			/* port: Halo 2's Ghost (vehicles.cpp f3010) strafes at its own
+			slide speeds (the slide, sought at its slide acceleration and
+			deceleration: h2_vehicles.c writes Halo 2's), and slows at its
+			deceleration, not its acceleration */
+			{
+				extern boolean h2_damage_rules(void);
+
+				if (h2_damage_rules() && definition->unknown330 > 0.0f)
+				{
+					target_velocity.j = vehicle->vehicle.slide;
+					if (fabs(target_velocity.i) < fabs(local_velocity.i) && definition->unknown304 > 0.0f)
+						maximum_acceleration = definition->unknown304*(maximum_acceleration/definition->unknown300);
+				}
+			}
+#endif
 			acceleration.i = target_velocity.i-local_velocity.i;
 			acceleration.j = target_velocity.j-local_velocity.j;
 			acceleration.k = 0.0f;

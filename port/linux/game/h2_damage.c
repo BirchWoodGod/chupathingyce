@@ -22,6 +22,7 @@ damage effect, shield and body before and after).
 #include "physics/collision_model_definitions.h"
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
+#include "units/unit_definitions.h"
 #include "units/units.h"
 
 #include "h2_cache.h"
@@ -70,6 +71,22 @@ static struct
 {
 	{ "spartan", "objects\\characters\\masterchief\\masterchief_mp", { _material_cyborg, _material_cyborg_energy_shield } },
 	{ "elite", "objects\\characters\\elite\\elite_mp", { _material_elite, _material_elite_energy_shield } },
+};
+
+/* Halo 2's vehicles' armor (their hlmt's damage info's material, the damage
+table's armor by it) on this engine's: each vehicle's collision materials
+take one material type (h2_vehicles.c), its own, whose material modifiers a
+damage effect made from Halo 2's has the damage table's multiplier for */
+static struct
+{
+	char const *name;           /* (h2_vehicles.c's netgame name, its beginning) */
+	char const *vehicle;        /* its vehi */
+	short material_type;
+} const h2d_vehicles[] =
+{
+	{ "warthog", "objects\\vehicles\\warthog\\warthog", _material_thick_metal },
+	{ "ghost", "objects\\vehicles\\ghost\\ghost", _material_hollow_metal },
+	{ "h_turret_ap", "objects\\vehicles\\h_turret_ap\\h_turret_ap", _material_thin_metal },
 };
 
 /* ---------- private code (the builder) */
@@ -225,14 +242,49 @@ H2_ALIGN float h2_damage_multiplier(struct h2_cache *cache, long damage_tag, uns
 	return h2d_table(cache, globals, groups, armor);
 }
 
+short h2_damage_vehicle_material_type(char const *name)
+{
+	long v;
+
+	for (v = 0; name && v < (long)NUMBEROF(h2d_vehicles); v++)
+	{
+		if (!strncmp(name, h2d_vehicles[v].name, strlen(h2d_vehicles[v].name)))
+			return h2d_vehicles[v].material_type;
+	}
+	return NONE;
+}
+
 H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_tag, void *modifiers,
 	void (*write_real)(void *at, float value))
 {
 	short s, layer;
+	long v;
 	boolean written = FALSE;
+	struct h2_cache_tag d;
 
 	if (damage_tag == NONE || !h2d_globals(cache) || getenv("HALO_H2_DAMAGE_AS_IS"))
 		return FALSE;
+	/* (its riders' scales: a vehicle's riders' share of it, h2_damage.h) */
+	if (h2_cache_tag_get(cache, damage_tag, &d))
+	{
+		write_real((char *)modifiers + sizeof(float) * H2_DAMAGE_RIDER_SLOT, H2_DAMAGE_RIDER_MAGIC);
+		write_real((char *)modifiers + sizeof(float) * (H2_DAMAGE_RIDER_SLOT + 1), h2d_real(cache, d.address + 0x44));
+		write_real((char *)modifiers + sizeof(float) * (H2_DAMAGE_RIDER_SLOT + 2), h2d_real(cache, d.address + 0x48));
+		write_real((char *)modifiers + sizeof(float) * (H2_DAMAGE_RIDER_SLOT + 3), h2d_real(cache, d.address + 0x4C));
+	}
+	/* (the vehicles' armor) */
+	for (v = 0; v < (long)NUMBEROF(h2d_vehicles); v++)
+	{
+		struct h2_damage_info info;
+		float multiplier;
+
+		if (!h2_damage_info_read(cache, h2_cache_tag_find(cache, 'vehi', h2d_vehicles[v].vehicle), &info))
+			continue;
+		multiplier = h2_damage_multiplier(cache, damage_tag, info.body_material);
+		write_real((char *)modifiers + sizeof(float) * h2d_vehicles[v].material_type, multiplier);
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 damage: %s on the %s: x%.2f", h2_cache_tag_name(cache, damage_tag), h2d_vehicles[v].name, multiplier);
+	}
 	for (s = 0; s < NUMBER_OF_H2_DAMAGE_SPECIES; s++)
 	{
 		struct h2_damage_info info;
@@ -258,14 +310,19 @@ H2_ALIGN boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag,
 	void (*write_real)(void *at, float value))
 {
 	struct h2_cache_tag d;
-	float lower, upper;
+	float lower, upper_minimum, upper;
 
 	if (damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d) || getenv("HALO_H2_DAMAGE_AS_IS"))
 		return FALSE;
+	/* (Halo 2's lower bound and its upper bound's range: this engine's
+	minimum - the damage at scale 0 - and its random range at scale 1) */
 	lower = h2d_real(cache, d.address + 0x1C);
+	upper_minimum = h2d_real(cache, d.address + 0x20);
 	upper = h2d_real(cache, d.address + 0x24);
+	if (upper_minimum > upper || upper_minimum <= 0.0f)
+		upper_minimum = upper;
 	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_minimum), lower);
-	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_lower_bound), lower);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_lower_bound), upper_minimum);
 	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_upper_bound), upper);
 	h2_damage_modifiers_write(cache, damage_tag, (char *)definition + offsetof(struct damage_effect_definition, damage.material_modifiers),
 		write_real);
@@ -281,6 +338,7 @@ static struct
 	unsigned long generation;
 	boolean halo2;
 	boolean log;
+	boolean transferring;       /* (a vehicle's damage passed to its riders: no direct scale again) */
 	struct
 	{
 		long object;
@@ -333,6 +391,83 @@ boolean h2_damage_rules(void)
 {
 	h2d_level();
 	return h2d.halo2;
+}
+
+/* a rider's seat's Halo 2 damage scales (h2_vehicles.c wrote them:
+unit_seat's unused3); FALSE: none (Halo 2's seat has no entry: a gunner) */
+static boolean h2d_seat_scales(long rider_index, long *vehicle_index, real scales[4])
+{
+	struct unit_datum *rider = unit_try_and_get(rider_index);
+	struct object_datum *vehicle;
+	struct unit_definition *definition;
+	struct unit_seat const *seat;
+	short seat_index;
+	int k;
+
+	if (!rider || rider->object.parent_object_index == NONE || (seat_index = rider->unit.parent_seat_index) < 0 ||
+		!(vehicle = object_try_and_get(rider->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle)
+	{
+		return FALSE;
+	}
+	definition = unit_definition_get(vehicle->definition_index);
+	if (seat_index >= definition->unit.seats.count)
+		return FALSE;
+	seat = TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat);
+	if ((unsigned long)seat->unused3[0] != H2_DAMAGE_SEAT_MAGIC)
+		return FALSE;
+	for (k = 0; k < 4; k++)
+		memcpy(&scales[k], &seat->unused3[1 + k], sizeof(real));
+	*vehicle_index = rider->object.parent_object_index;
+	return TRUE;
+}
+
+/* a damage effect's riders' scales (direct, maximum and minimum transfer);
+FALSE: not one made from Halo 2's */
+static boolean h2d_effect_rider_scales(long definition_index, real scales[3])
+{
+	struct damage_effect_definition const *effect;
+	int k;
+
+	if (definition_index == NONE)
+		return FALSE;
+	effect = damage_effect_definition_get(definition_index);
+	if (effect->damage.material_modifiers[H2_DAMAGE_RIDER_SLOT] != H2_DAMAGE_RIDER_MAGIC)
+		return FALSE;
+	for (k = 0; k < 3; k++)
+		scales[k] = effect->damage.material_modifiers[H2_DAMAGE_RIDER_SLOT + 1 + k];
+	return TRUE;
+}
+
+real h2_damage_rider_direct_scale(long definition_index, long rider_index)
+{
+	real seat[4], effect[3] = { 1.0f, 1.0f, 1.0f };
+	long vehicle_index;
+
+	if (!h2_damage_rules() || h2d.transferring || !h2d_seat_scales(rider_index, &vehicle_index, seat))
+		return 1.0f;
+	h2d_effect_rider_scales(definition_index, effect);
+	return seat[0] * effect[0];
+}
+
+real h2_damage_rider_transfer_scale(long definition_index, long rider_index, real_point3d const *origin)
+{
+	real seat[4], effect[3] = { 1.0f, 1.0f, 1.0f };
+	long vehicle_index;
+	struct object_datum *rider = object_try_and_get(rider_index);
+
+	if (!rider || !h2d_seat_scales(rider_index, &vehicle_index, seat))
+		return 0.0f;
+	h2d_effect_rider_scales(definition_index, effect);
+	/* (function_db210: the rider within the seat's fall-off radius of where
+	the damage came, the maximum; farther, the minimum) */
+	if (origin && distance_squared3d(&rider->object.bounding_sphere_center, origin) < seat[1] * seat[1])
+		return seat[2] * effect[1];
+	return seat[3] * effect[2];
+}
+
+void h2_damage_transferring(boolean transferring)
+{
+	h2d.transferring = transferring;
 }
 
 void h2_damage_body_damaged(long object_index, real damage)
@@ -390,8 +525,11 @@ void h2_damage_log(long object_index, long definition_index, real shield_before,
 {
 	struct object_datum *object;
 
-	if (!h2_damage_rules() || !h2d.log || !(object = object_try_and_get(object_index)) || object->object.type != _object_type_biped)
+	if (!h2_damage_rules() || !h2d.log || !(object = object_try_and_get(object_index)) ||
+		(object->object.type != _object_type_biped && object->object.type != _object_type_vehicle))
+	{
 		return;
+	}
 	platform_log("h2 damage: %08lx hit by %s: shield %.1f -> %.1f of %.0f, body %.1f -> %.1f of %.0f%s",
 		(unsigned long)object_index, definition_index != NONE ? tag_get_name(definition_index) : "(none)",
 		shield_before * object->object.maximum_shield_vitality, object->object.shield_vitality * object->object.maximum_shield_vitality,

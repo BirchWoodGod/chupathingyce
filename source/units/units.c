@@ -5412,6 +5412,29 @@ boolean unit_boarding_allowed(
 		return FALSE;
 	}
 	vehicle = object_get(occupant->object.parent_object_index);
+	/* (Halo 2's own rule, its boarding seat's: the boarder's velocity no
+	more than its maximum relative velocity from the vehicle's -
+	unit_object_type.cpp's seat test; h2_vehicles.c writes it) */
+	{
+		short boarding_seat_index = unit_seat_boarding_seat(occupant->object.parent_object_index, occupant->unit.parent_seat_index);
+		struct unit_definition *vehicle_definition = unit_definition_get(vehicle->definition_index);
+
+		if (boarding_seat_index >= 0 && boarding_seat_index < vehicle_definition->unit.seats.count)
+		{
+			struct unit_seat const *seat = TAG_BLOCK_GET_ELEMENT(&vehicle_definition->unit.seats, boarding_seat_index, struct unit_seat);
+
+			if ((unsigned long)seat->unused2[1] == UNIT_SEAT_BOARDING_SPEED_MAGIC)
+			{
+				real maximum;
+				real_vector3d relative;
+
+				csmemcpy(&maximum, &seat->unused2[0], sizeof(maximum));
+				vector_from_points3d((real_point3d const *)&vehicle->object.translational_velocity,
+					(real_point3d const *)&unit->object.translational_velocity, &relative);
+				return magnitude3d(&relative) <= maximum;
+			}
+		}
+	}
 
 	return magnitude3d(&vehicle->object.translational_velocity) < UNIT_BOARDING_MAXIMUM_SPEED;
 }

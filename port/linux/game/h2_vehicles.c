@@ -121,6 +121,7 @@ static struct h2v_kind
 	struct h2v_rename const *names;
 	struct h2v_piece pieces[H2V_MAXIMUM_PIECES];
 	char const *gun;
+	boolean gun_bolt;           /* (the gauss cannon) its projectile the kit's rocket made a bolt; else the stand-in gun's own, made Halo 2's */
 } const h2v_kinds[] =
 {
 	{
@@ -129,7 +130,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\warthog\\warthog", { 0.0f, 0.0f, 0.0f } },
 			{ "objects\\vehicles\\warthog\\turrets\\gauss\\gauss", { -0.5f, 0.0f, 0.439f } },
 		},
-		"objects\\vehicles\\warthog\\turrets\\gauss\\weapon\\gauss_turret",
+		"objects\\vehicles\\warthog\\turrets\\gauss\\weapon\\gauss_turret", TRUE,
 	},
 	{
 		"warthog", "vehicles\\warthog\\warthog", h2v_warthog_skeleton, 18, h2v_warthog_names,
@@ -137,14 +138,14 @@ static struct h2v_kind
 			{ "objects\\vehicles\\warthog\\warthog", { 0.0f, 0.0f, 0.0f } },
 			{ "objects\\vehicles\\warthog\\turrets\\chaingun\\chaingun", { -0.5f, 0.0f, 0.439f } },
 		},
-		NULL,
+		"objects\\vehicles\\warthog\\turrets\\chaingun\\weapon\\chaingun_turret", FALSE,
 	},
 	{
 		"ghost", "vehicles\\ghost\\ghost_mp", h2v_ghost_skeleton, 5, h2v_ghost_names,
 		{
 			{ "objects\\vehicles\\ghost\\ghost", { 0.0f, 0.0f, 0.0f } },
 		},
-		NULL,
+		"objects\\vehicles\\ghost\\weapon\\ghost_gun", FALSE,
 	},
 };
 
@@ -157,6 +158,9 @@ struct h2v_vehicle
 	long tag;                   /* its tags' first (from the vehicles' first), 1 or 1 + H2V_GUN_TAGS of them */
 	/* (a Gauss Warthog's) Halo 2's gun's fields */
 	float gun_rounds_per_second;
+	float gun_rounds_per_second_maximum;
+	float gun_rate_times[2];    /* (its barrel's spin up and down, seconds) */
+	float gun_error[2];         /* (its barrel's error angles, radians) */
 	float gun_velocity;
 	float gun_damage[3];
 	float gun_radius[2];
@@ -166,6 +170,28 @@ struct h2v_vehicle
 	float driving[9];
 	boolean has_driving;
 	float vitality;             /* (Halo 2's model's damage info's maximum vitality) */
+	/* (its damage info's damage seats: a seat's label, its direct scale,
+	fall-off radius, maximum and minimum transfer scales; h2_damage.c) */
+	long damage_seat_count;
+	/* (its seats' labels and maximum relative velocities: boarding, H2
+	unit_object_type.cpp's seat test - a boarder no faster or slower than
+	the vehicle by more than it) */
+	long seat_count;
+	struct
+	{
+		char label[32];
+		float maximum_relative_velocity;
+	} seats[16];
+	/* (its sliding: maximum left and right slide, acceleration and
+	deceleration, a Ghost's strafe) */
+	float slide[4];
+	/* (splatter: its collision damage transfer scale, obje +0x6C) */
+	float collision_transfer_scale;
+	struct
+	{
+		char label[32];
+		float scales[4];
+	} damage_seats[8];
 };
 
 /* the pieces a vehicle's damage throws off (Halo 2's garbage, h2v_debris_names):
@@ -208,6 +234,7 @@ static struct
 	long kit_item;              /* (the debris' item fields: the assault rifle's - its bounce sound, its material effects) */
 	long debris_count;
 	struct h2v_debris *debris[H2V_MAXIMUM_DEBRIS];
+	float splatter[4];          /* (the players' collision damage limits: the Spartan's obje +0x70..0x7C) */
 } h2v;
 
 /* ---------- private code */
@@ -374,9 +401,27 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 
 		if (h2_cache_tag_get(cache, h2_vehicle, &t))
 		{
+			long count, i;
+			unsigned long seats;
+
 			for (q = 0; q < 9; q++)
 				v->driving[q] = h2w_read_real(cache, t.address + 0x1F4 + 4 * q);
 			v->has_driving = v->driving[0] > 0.0f;
+			for (q = 0; q < 4; q++)
+				v->slide[q] = h2w_read_real(cache, t.address + 0x22C + 4 * q);
+			v->collision_transfer_scale = h2w_read_real(cache, t.address + 0x6C);
+			/* (its seats at 0x1C8, 0xB0 each: the label at 4, the maximum
+			relative velocity at 0xA4) */
+			if (h2_cache_block(cache, t.address + 0x1C8, 0xB0, &count, &seats))
+			{
+				for (i = 0; i < count && v->seat_count < 16; i++)
+				{
+					unsigned long at = seats + 0xB0 * (unsigned long)i;
+
+					if (h2_cache_string(cache, h2_cache_read32(cache, at + 4), v->seats[v->seat_count].label, sizeof(v->seats[0].label)))
+						v->seats[v->seat_count++].maximum_relative_velocity = h2w_read_real(cache, at + 0xA4);
+				}
+			}
 		}
 	}
 	/* Halo 2's vehicle's vitality (its hlmt's damage info, 0x60: 0xF8 each,
@@ -387,7 +432,28 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 		unsigned long info;
 
 		if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &t) && h2_cache_block(cache, t.address + 0x60, 0xF8, &count, &info) && count > 0)
+		{
+			long seat_count, i;
+			unsigned long seats;
+
 			v->vitality = h2w_read_real(cache, info + 0x28);
+			/* (its damage seats at 0xD8, 0x14 each) */
+			if (h2_cache_block(cache, info + 0xD8, 0x14, &seat_count, &seats))
+			{
+				for (i = 0; i < seat_count && v->damage_seat_count < 8; i++)
+				{
+					unsigned long at = seats + 0x14 * (unsigned long)i;
+					long n = v->damage_seat_count;
+					int q;
+
+					if (!h2_cache_string(cache, h2_cache_read32(cache, at), v->damage_seats[n].label, sizeof(v->damage_seats[n].label)))
+						continue;
+					for (q = 0; q < 4; q++)
+						v->damage_seats[n].scales[q] = h2w_read_real(cache, at + 4 + 4 * (unsigned long)q);
+					v->damage_seat_count++;
+				}
+			}
+		}
 	}
 	/* (a Gauss Warthog's gun: Halo 2's barrel - rounds a second, its
 	projectile's speed and damage) */
@@ -414,9 +480,17 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 
 				v->gun_sound = q ? h2w_effect_sound(cache, h2_cache_tag_from_handle(cache, read32(q + 4))) : NONE;
 			}
-			if (v->gun_sound == NONE)
+			if (v->gun_sound == NONE && k->gun_bolt)
 				v->gun_sound = h2w_sound(cache, h2v_tag_named(cache, 'snd!', "sound\\weapons\\gauss_rifle\\fire"));
 			v->gun_rounds_per_second = h2w_read_real(cache, block + 4);
+			/* (a chaingun's spin: its rate from the minimum to the
+			maximum over its acceleration time, back over its deceleration
+			time; its error angles) */
+			v->gun_rounds_per_second_maximum = h2w_read_real(cache, block + 8);
+			v->gun_rate_times[0] = h2w_read_real(cache, block + 0xC);
+			v->gun_rate_times[1] = h2w_read_real(cache, block + 0x10);
+			v->gun_error[0] = h2w_read_real(cache, block + 0x74);
+			v->gun_error[1] = h2w_read_real(cache, block + 0x78);
 			/* (a single shot's: its recovery its time) */
 			if (v->gun_rounds_per_second <= 0.0f && h2w_read_real(cache, block + 0x20) > 0.0f)
 				v->gun_rounds_per_second = 1.0f / h2w_read_real(cache, block + 0x20);
@@ -440,9 +514,10 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 		}
 	}
 	if (getenv("HALO_H2_DEBUG"))
-		fprintf(stderr, "h2 vehicles: %s: model %ld (%ld nodes, %ld markers, %ld parts)%s gun %.1f/s %.0f wu/s damage %.0f..%.0f radius %.1f\n",
+		fprintf(stderr, "h2 vehicles: %s: model %ld (%ld nodes, %ld markers, %ld parts)%s gun %.1f..%.1f/s %.0f wu/s damage %.0f..%.0f radius %.1f\n",
 			v->name, v->model.model, v->model.node_count, v->model.marker_count, build->models[v->model.model].part_count,
-			k->gun ? "," : "", v->gun_rounds_per_second, v->gun_velocity, v->gun_damage[0], v->gun_damage[2], v->gun_radius[1]);
+			k->gun ? "," : "", v->gun_rounds_per_second, v->gun_rounds_per_second_maximum, v->gun_velocity, v->gun_damage[0], v->gun_damage[2],
+			v->gun_radius[1]);
 	if (getenv("HALO_H2_DEBUG_MARKERS"))
 	{
 		long i;
@@ -467,6 +542,20 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 
 	h2v.count = 0;
 	h2v.kit_rocket = h2v.kit_bolt = h2v.kit_smoke = h2v.kit_fire_explosion = NONE;
+	/* (the players' collision damage limits: a player is what a vehicle
+	splatters, the Spartan's and the Elite's the same) */
+	{
+		long biped = h2v_tag_named(build->cache, 'bipd', "objects\\characters\\masterchief\\masterchief_mp");
+		struct h2_cache_tag t;
+		int q;
+
+		memset(h2v.splatter, 0, sizeof(h2v.splatter));
+		if (biped != NONE && h2_cache_tag_get(build->cache, biped, &t))
+		{
+			for (q = 0; q < 4; q++)
+				h2v.splatter[q] = h2w_read_real(build->cache, t.address + 0x70 + 4 * q);
+		}
+	}
 	if (getenv("HALO_H2_NO_VEHICLES"))
 		return;
 	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
@@ -685,7 +774,7 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 	if (!seats)
 		return;
 	memcpy(seats, region_at(r, from - r->link), sizeof(*seats) * (unsigned long)count);
-	for (k = 0; k < (long)(sizeof(h2v_boarding_seats) / sizeof(h2v_boarding_seats[0])) && boarded < MAXIMUM_BOARDED_SEATS; k++)
+	for (k = 0; k < (long)(sizeof(h2v_boarding_seats) / sizeof(h2v_boarding_seats[0])) && boarded < MAXIMUM_BOARDED_SEATS && h2_caps_boarding(); k++)
 	{
 		if (strncmp(v->name, h2v_boarding_seats[k].collection_prefix, strlen(h2v_boarding_seats[k].collection_prefix)))
 			continue;
@@ -702,7 +791,7 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 	for (i = 0; i < count; i++)
 	{
 		/* (Halo 2's passenger: third person) */
-		if (!strcmp(seats[i].label, "W-passenger"))
+		if (!strcmp(seats[i].label, "W-passenger") && h2_caps_boarding())
 		{
 			seats[i].flags |= 1UL << _unit_seat_third_person_camera_bit;
 			seats[i].flags &= ~(1UL << _unit_seat_first_person_camera_bit);
@@ -718,10 +807,61 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		b->flags &= ~((1UL << _unit_seat_driver_bit) | (1UL << _unit_seat_gunner_bit) | (1UL << _unit_seat_first_person_camera_bit));
 		b->flags |= 1UL << _unit_seat_third_person_camera_bit;
 		b->unused[0] = (long)(UNIT_SEAT_BOARDING_MAGIC | (unsigned long)targets[i]);
+		/* (Halo 2's boarding seat's maximum relative velocity, a tick's:
+		units.c's unit_boarding_allowed) */
+		{
+			long q;
+
+			b->unused2[0] = b->unused2[1] = 0;
+			for (q = 0; q < v->seat_count; q++)
+			{
+				if (!strcmp(v->seats[q].label, b->label) && v->seats[q].maximum_relative_velocity > 0.0f)
+				{
+					float per_tick = v->seats[q].maximum_relative_velocity / 30.0f;
+
+					memcpy(&b->unused2[0], &per_tick, sizeof(per_tick));
+					b->unused2[1] = (long)UNIT_SEAT_BOARDING_SPEED_MAGIC;
+				}
+			}
+		}
 		/* (no seat huds, no built-in actor) */
 		b->seat_huds.count = 0;
 		b->seat_huds.address = 0;
 		b->built_in_actor_reference.index = NONE;
+	}
+	/* (Halo 2's damage seats: each seat's riders' damage scales, by its
+	Halo 2 label - the stand-in's driver, passenger and gunner Halo 2's
+	warthog_d, warthog_p, warthog_g, ghost_d; h2_damage.c) */
+	for (i = 0; i < count + boarded; i++)
+	{
+		static char const *const labels[][2] =
+		{
+			{ "W-driver", "warthog_d" }, { "W-passenger", "warthog_p" }, { "W-gunner", "warthog_g" }, { "G-driver", "ghost_d" },
+		};
+		char const *label = seats[i].label;
+		long l, d;
+
+		for (l = 0; l < (long)(sizeof(labels) / sizeof(labels[0])); l++)
+		{
+			if (!strcmp(label, labels[l][0]))
+				label = labels[l][1];
+		}
+		seats[i].unused3[0] = 0;
+		for (d = 0; d < v->damage_seat_count; d++)
+		{
+			if (!strcmp(label, v->damage_seats[d].label))
+			{
+				int q;
+
+				seats[i].unused3[0] = (long)H2_DAMAGE_SEAT_MAGIC;
+				for (q = 0; q < 4; q++)
+					memcpy(&seats[i].unused3[1 + q], &v->damage_seats[d].scales[q], sizeof(float));
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 vehicles: %s seat %s (%s): damage direct x%.2f, transfer x%.2f..%.2f within %.2f", v->name,
+						seats[i].label, label, v->damage_seats[d].scales[0], v->damage_seats[d].scales[3], v->damage_seats[d].scales[2],
+						v->damage_seats[d].scales[1]);
+			}
+		}
 	}
 	to = region_block(r, field, count + boarded, sizeof(*seats));
 	if (!r->b.failed)
@@ -819,8 +959,9 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				write16(region_at(r, root + 0x320), 13);        /* (vehicle function C in: the boost, vehicles.c) */
 			}
 		}
-		if (h2_caps_boarding())
-			h2v_seats_write(r, root, v);
+		/* (its seats: Halo 2's boarding, h2_caps_boarding, and its riders'
+		damage scales) */
+		h2v_seats_write(r, root, v);
 		/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
 		(a hover vehicle's turns are its aim's: only its speeds) */
 		if (v->has_driving)
@@ -838,6 +979,30 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					writef(region_at(r, root + 0x2F8 + 4 * q), v->driving[q]);
 				writef(region_at(r, root + 0x318), v->driving[8] / 30.0f);
 			}
+			/* (a hover vehicle's sliding - a Ghost's strafe -: Halo 2's
+			maximum left and right slide a tick's, its acceleration and
+			deceleration a tick's a tick; vehicles.c strafes by them on a
+			Halo 2 level) */
+			if (type == 4 && v->slide[0] > 0.0f)
+			{
+				writef(region_at(r, root + 0x330), v->slide[0] / 30.0f);
+				writef(region_at(r, root + 0x334), v->slide[1] / 30.0f);
+				writef(region_at(r, root + 0x338), v->slide[2] / 900.0f);
+				writef(region_at(r, root + 0x33C), v->slide[3] / 900.0f);
+			}
+		}
+		/* (splatter, physics.c on a Halo 2 level: its collision damage
+		transfer scale and the players' collision damage limits - their
+		minimum and maximum force and damage scale -, Halo 2's, in the
+		vehicle definition's unused 0x348) */
+		if (v->collision_transfer_scale > 0.0f && h2v.splatter[1] > h2v.splatter[0])
+		{
+			int q;
+
+			write32(region_at(r, root + 0x348), H2_VEHICLE_SPLATTER_MAGIC);
+			writef(region_at(r, root + 0x34C), v->collision_transfer_scale);
+			for (q = 0; q < 4; q++)
+				writef(region_at(r, root + 0x350 + 4 * q), h2v.splatter[q]);
 		}
 		/* its collision model's damage (the stand-in's, this level's copy):
 		Halo 2's vehicles smoke when hurt and blow up in fire when killed
@@ -887,6 +1052,15 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 							if (readf(region_at(r, at)) <= 0.0f)
 								writef(region_at(r, at), 1.0f);
 						}
+						/* (its armor Halo 2's: every material the vehicle's
+						material type, whose modifiers the damage effects made
+						from Halo 2's have the damage table's for, h2_damage.c) */
+						if (h2_damage_vehicle_material_type(v->name) != NONE && !getenv("HALO_H2_DAMAGE_AS_IS"))
+						{
+							for (m = 0; m < count && materials; m++)
+								write16(region_at(r, materials - r->link + sizeof(struct damage_resistance_material) * m +
+									offsetof(struct damage_resistance_material, material_type)), h2_damage_vehicle_material_type(v->name));
+						}
 						/* (area damage - explosions - takes the indirect
 						material: none was named, which takes no body damage) */
 						if (count > 0 && (short)read16(region_at(r, coll_root + offsetof(struct damage_resistance, indirect_damage_material_index))) < 0)
@@ -934,7 +1108,16 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					long stand_in_effect = effect_count > 0 && elements ?
 						(short)read16(region_at(r, elements - r->link + H2W_FIRING_EFFECT_EFFECT + 12)) : NONE;
 
-					h2w_effect_make(r, instances, stand_in_effect, index + 4, v->gun_sound, first + h2_vehicles_tag_count());
+					if (v->gun_sound != NONE || stand_in_effect < 0)
+						h2w_effect_make(r, instances, stand_in_effect, index + 4, v->gun_sound, first + h2_vehicles_tag_count());
+					else
+					{
+						/* (no sound of Halo 2's: the stand-in's effect as it is) */
+						unsigned long copy = h2w_tag_copy(r, h2w_root(r, instances, stand_in_effect), sizeof(struct effect_definition), 'effe');
+
+						if (!r->b.failed)
+							write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + 4) + 20), r->link + copy);
+					}
 					for (e = 0; e < effect_count && elements && !r->b.failed; e++)
 						region_reference(r, elements - r->link + H2W_FIRING_EFFECT_SIZE * e + H2W_FIRING_EFFECT_EFFECT, 'effe', tag_id(index + 4));
 				}
@@ -944,13 +1127,34 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				if (base_projectile >= 0 && h2w_root(r, instances, base_projectile))
 					stand_in_damage = (short)read16(region_at(r, h2w_root(r, instances, base_projectile) +
 						offsetof(struct projectile_definition, projectile.impact_damage) + 12));
-				if (h2v.kit_rocket != NONE)
+				if (h2v.kit_rocket != NONE && h2v_kinds[v->kind].gun_bolt)
 					base_projectile = h2v.kit_rocket;
 				if (triggers && v->gun_rounds_per_second > 0.0f)
 				{
+					float maximum = v->gun_rounds_per_second_maximum > v->gun_rounds_per_second ? v->gun_rounds_per_second_maximum :
+						v->gun_rounds_per_second;
+					int q;
+
 					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, initial_rate_of_fire)), v->gun_rounds_per_second);
-					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, final_rate_of_fire)), v->gun_rounds_per_second);
+					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, final_rate_of_fire)), maximum);
 					write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectiles_per_shot)), 1);
+					/* (the spin: a tick's share of it, as the tags' postprocess
+					makes it - none, at once) */
+					for (q = 0; q < 2 && !h2v_kinds[v->kind].gun_bolt; q++)
+					{
+						float time = v->gun_rate_times[q];
+
+						writef(region_at(r, triggers + (q ? offsetof(struct weapon_trigger_definition, rate_of_fire_deceleration_time) :
+							offsetof(struct weapon_trigger_definition, rate_of_fire_acceleration_time))), time);
+						writef(region_at(r, triggers + (q ? offsetof(struct weapon_trigger_definition, runtime_rate_of_fire_deceleration_time) :
+							offsetof(struct weapon_trigger_definition, runtime_rate_of_fire_acceleration_time))),
+							time > 0.0f ? 1.0f / (time * 30.0f) : 1.0f);
+					}
+					if (!h2v_kinds[v->kind].gun_bolt && v->gun_error[1] > 0.0f)
+					{
+						writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_error_angle_lower_bound)), v->gun_error[0]);
+						writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_error_angle_upper_bound)), v->gun_error[1]);
+					}
 				}
 				if (base_projectile >= 0 && h2w_root(r, instances, base_projectile))
 				{
@@ -1017,7 +1221,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		}
 		platform_log("h2 vehicles: %s made: %ld nodes, %ld parts, %ld regions%s", v->name, v->model.node_count,
 			build->models[v->model.model].part_count, build->models[v->model.model].regions ? build->models[v->model.model].regions->count : 1L,
-			h2v_kinds[v->kind].gun ? ", its gun Halo 2's gauss cannon" : "");
+			h2v_kinds[v->kind].gun_bolt ? ", its gun Halo 2's gauss cannon" : h2v_kinds[v->kind].gun ? ", its gun Halo 2's" : "");
 	}
 	h2v_debris_write(build, r, instances, first, model_first);
 }

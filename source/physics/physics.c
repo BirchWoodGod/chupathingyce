@@ -117,6 +117,10 @@ symbols in this file:
 #include "units/bipeds.h"
 #include "units/unit_definitions.h"
 #include "units/vehicles.h"
+#ifdef HALO_LINUX
+#include <stdlib.h>
+void platform_log(char const *format, ...);
+#endif
 
 /* ---------- constants */
 
@@ -1155,6 +1159,53 @@ static boolean physics_compute_biped_collision(
 				0,
 				struct game_globals_falling_damage);
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's splatter is Halo 2's rule (its collision damage,
+			unknown_1da550.cpp function_1da6d0): the hitter's speed and the
+			collision's - the closing speed - make a force, the hitter's speed's share
+			of the faster times its collision transfer scale times the closing speed;
+			none below 1.5 world units a second, nor at or below the player's minimum
+			force; the damage's scale from the player's minimum to its maximum damage
+			scale as the force goes from its minimum to its maximum (h2_vehicles.c
+			wrote them in the vehicle's definition) */
+			real h2_scale = -1.f;
+			{
+				extern boolean h2_damage_rules(void);
+				unsigned char const *vehicle_definition =
+					(unsigned char const *)object_definition_get(vehicle->definition_index);
+				unsigned long magic;
+
+				csmemcpy(&magic, vehicle_definition + 0x348, sizeof(magic));
+				if (h2_damage_rules() && magic == H2_VEHICLE_SPLATTER_MAGIC)
+				{
+					real limits[5];
+					real_vector3d closing;
+					real body_speed = 30.f * vehicle_speed;
+					real collision_speed, fastest, force;
+
+					csmemcpy(limits, vehicle_definition + 0x34C, sizeof(limits));
+					vector_from_points3d((real_point3d const *)&biped->object.translational_velocity,
+						(real_point3d const *)&vehicle->object.translational_velocity, &closing);
+					collision_speed = 30.f * magnitude3d(&closing);
+					fastest = MAX(collision_speed, body_speed);
+					force = fastest >= 0.001f ? body_speed / fastest * limits[0] * collision_speed : 0.f;
+					h2_scale = 0.f;
+					if (fastest >= 1.5f && force > limits[1] && limits[2] - limits[1] >= 0.001f)
+					{
+						h2_scale = (force - limits[1]) * (limits[4] - limits[3]) / (limits[2] - limits[1]) + limits[3];
+						h2_scale = PIN(h2_scale, limits[3], limits[4]);
+					}
+					if (getenv("HALO_H2_DAMAGE_LOG"))
+						platform_log("h2 damage: %08lx runs %08lx down at %.2f wu/s (closing %.2f): force %.2f, scale %.2f",
+							(unsigned long)instance->object_index, (unsigned long)biped_index, body_speed, collision_speed, force, h2_scale);
+				}
+			}
+			if (h2_scale == 0.f)
+			{
+				/* (too slow to hurt: none) */
+			}
+			else
+#endif
 			if (falling_damage->vehicle_collision_damage.index != NONE)
 			{
 				long responsible_object_index = instance->object_index;
@@ -1169,6 +1220,10 @@ static boolean physics_compute_biped_collision(
 
 				damage_data_new(&damage, falling_damage->vehicle_collision_damage.index);
 				damage.scale = 1.0f;
+#ifdef HALO_LINUX
+				if (h2_scale > 0.f)
+					damage.scale = h2_scale;
+#endif
 				SET_FLAG(damage.flags, _damage_area_of_effect_bit, TRUE);
 				damage.owner_player_index = responsible_object->object.owner_player_index;
 				damage.owner_object_index = responsible_object->object.owner_object_index != NONE ?

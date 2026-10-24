@@ -2584,6 +2584,30 @@ H2_ALIGN static void globals_write(struct h2_biped_host const *host, long kit_gl
 					platform_log("h2 falling damage: no %s", kit_names[k]);
 			}
 		}
+		/* (group H, vehicles: the splatter - a vehicle running a player
+		down, physics.c - deals Halo 2's collision damage effect, the
+		globals' collision damage (0xB8, its reference at 0), scaled by
+		Halo 2's force rule; a vehicle killing a unit takes Halo 2's
+		vehicle_killed_unit (none)) */
+		{
+			static char const *const kit_names[2] = { "globals\\vehicle_collision", "globals\\vehicle_killed_unit" };
+			long h2_effects[2] = { NONE, NONE }, k, collision_count;
+			unsigned long collision;
+
+			if (h2_cache_block(cache, t.address + 0xB8, 0x8, &collision_count, &collision) && collision_count > 0)
+				h2_effects[0] = h2_cache_reference(cache, collision);
+			h2_effects[1] = h2_cache_reference(cache, address + 0x34);
+			for (k = 0; k < 2; k++)
+			{
+				long kit = host->kit_find(c, 'jpt!', kit_names[k]);
+				unsigned long root = kit != NONE ? host->root_of(c, kit) : 0;
+
+				if (root && h2_effects[k] != NONE)
+					h2_damage_effect_write(cache, h2_effects[k], host->at(c, root), damage_write_real);
+				else
+					platform_log("h2 vehicle collision damage: no %s (kit %ld, Halo 2's %ld)", kit_names[k], kit, h2_effects[k]);
+			}
+		}
 	}
 }
 
