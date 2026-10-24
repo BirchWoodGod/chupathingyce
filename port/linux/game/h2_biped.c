@@ -44,6 +44,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "tag_relocate.h"
 
 #include "game/game_globals.h"
+#include "h2_player_physics.h"
 #include "objects/object_definitions.h"
 #include "units/unit_definitions.h"
 #include "units/biped_definitions.h"
@@ -2061,6 +2062,73 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 					standing, crouching, radius, camera_standing, camera_crouching, bounding);
 		}
 	}
+	/* and its movement, from the same tag: the jump (3.08 world units a
+	second, a tick's share here: gravity is Halo 2's on its levels,
+	h2_player_physics.c, so it rises 1.14), the landings (the soft one's
+	time and speeds, the hard one's time and speeds a second as this engine
+	reads them), the steepest slope walked (50 degrees) and the slopes'
+	speed (downhill 1.5, uphill 0.5, from 45 degrees to the cutoff at 50:
+	their cosines and sines at 0x2B8..0x2C8, the engine's runtime values),
+	and how wide the autoaim is (the Spartan 0, the Elite 0.05) */
+	{
+		struct h2_cache_tag t;
+		unsigned char const *h;
+
+		if (!getenv("HALO_H2_STOCK_PLAYER_PHYSICS") && biped->h2_biped_tag != NONE &&
+			h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) && t.size >= 0x2CC &&
+			(h = h2_cache_at(host->cache, t.address, 0x2CC)) != NULL)
+		{
+			float jump = readf(h + 0x1F8), slope = readf(h + 0x29C), downhill = readf(h + 0x2B0), uphill = readf(h + 0x2B4);
+			float soft_time = readf(h + 0x1FC), hard_time = readf(h + 0x200), soft_velocity = readf(h + 0x204);
+			float hard_velocity = readf(h + 0x208), hard_maximum = readf(h + 0x20C), death_velocity = readf(h + 0x210);
+			float autoaim = readf(h + 0x23C);
+			struct biped_definition *d = (struct biped_definition *)o;
+
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 bipeds: %s: stock jump %.4f landing %.2f/%.2f %.2f/%.2f/%.2f slope %.3f %.2f/%.2f k %.4f %.4f %.4f %.4f %.4f autoaim %.3f",
+					biped->name, d->biped.jump_velocity, d->biped.maximum_soft_landing_time, d->biped.maximum_hard_landing_time,
+					d->biped.minimum_soft_landing_velocity, d->biped.minimum_hard_landing_velocity, d->biped.maximum_hard_landing_velocity,
+					d->biped.maximum_slope_angle, d->biped.downhill_velocity_scale, d->biped.uphill_velocity_scale,
+					d->biped.runtime_minimum_normal_k, d->biped.runtime_downhill_k0, d->biped.runtime_downhill_k1,
+					d->biped.runtime_uphill_k0, d->biped.runtime_uphill_k1, d->biped.autoaim_width);
+			if (jump > 0.5f && jump < 10.0f)
+				writef(o + offsetof(struct biped_definition, biped.jump_velocity), jump / 30.0f);
+			if (soft_time >= 0.0f && soft_time < 10.0f && hard_time >= 0.0f && hard_time < 10.0f && soft_velocity > 0.0f &&
+				hard_velocity > soft_velocity && hard_maximum >= hard_velocity && hard_maximum < 100.0f && death_velocity >= 0.0f)
+			{
+				writef(o + offsetof(struct biped_definition, biped.maximum_soft_landing_time), soft_time);
+				writef(o + offsetof(struct biped_definition, biped.maximum_hard_landing_time), hard_time);
+				writef(o + offsetof(struct biped_definition, biped.minimum_soft_landing_velocity), soft_velocity);
+				writef(o + offsetof(struct biped_definition, biped.minimum_hard_landing_velocity), hard_velocity);
+				writef(o + offsetof(struct biped_definition, biped.maximum_hard_landing_velocity), hard_maximum);
+				writef(o + offsetof(struct biped_definition, biped.death_hard_landing_velocity), death_velocity);
+			}
+			if (slope > 0.3f && slope < 1.5f && downhill > 0.0f && downhill < 4.0f && uphill > 0.0f && uphill < 4.0f)
+			{
+				writef(o + offsetof(struct biped_definition, biped.maximum_slope_angle), slope);
+				writef(o + offsetof(struct biped_definition, biped.downhill_falloff_angle), readf(h + 0x2A0));
+				writef(o + offsetof(struct biped_definition, biped.downhill_cutoff_angle), readf(h + 0x2A4));
+				writef(o + offsetof(struct biped_definition, biped.uphill_falloff_angle), readf(h + 0x2A8));
+				writef(o + offsetof(struct biped_definition, biped.uphill_cutoff_angle), readf(h + 0x2AC));
+				writef(o + offsetof(struct biped_definition, biped.downhill_velocity_scale), downhill);
+				writef(o + offsetof(struct biped_definition, biped.uphill_velocity_scale), uphill);
+				writef(o + offsetof(struct biped_definition, biped.runtime_minimum_normal_k), readf(h + 0x2B8));
+				writef(o + offsetof(struct biped_definition, biped.runtime_downhill_k0), readf(h + 0x2BC));
+				writef(o + offsetof(struct biped_definition, biped.runtime_downhill_k1), readf(h + 0x2C0));
+				writef(o + offsetof(struct biped_definition, biped.runtime_uphill_k0), readf(h + 0x2C4));
+				writef(o + offsetof(struct biped_definition, biped.runtime_uphill_k1), readf(h + 0x2C8));
+			}
+			if (autoaim >= 0.0f && autoaim < 1.0f)
+				writef(o + offsetof(struct biped_definition, biped.autoaim_width), autoaim);
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 bipeds: %s: now jump %.4f (%.2f a second) landing %.2f/%.2f %.2f/%.2f/%.2f slope %.3f %.2f/%.2f k %.4f %.4f %.4f %.4f %.4f autoaim %.3f",
+					biped->name, d->biped.jump_velocity, d->biped.jump_velocity * 30.0f, d->biped.maximum_soft_landing_time,
+					d->biped.maximum_hard_landing_time, d->biped.minimum_soft_landing_velocity, d->biped.minimum_hard_landing_velocity,
+					d->biped.maximum_hard_landing_velocity, d->biped.maximum_slope_angle, d->biped.downhill_velocity_scale,
+					d->biped.uphill_velocity_scale, d->biped.runtime_minimum_normal_k, d->biped.runtime_downhill_k0,
+					d->biped.runtime_downhill_k1, d->biped.runtime_uphill_k0, d->biped.runtime_uphill_k1, d->biped.autoaim_width);
+		}
+	}
 	/* (its change colours' defaults - the ones a unit no player colours
 keeps (a level loaded with no game, a biped placed): A and B white, C
 Halo 2's default armour, olive (the stock multiplayer biped's left C
@@ -2320,6 +2388,118 @@ H2_ALIGN long h2_bipeds_buffer_count(
 	return count;
 }
 
+/* this engine's falling damage block (physics.c's and bipeds.c's own
+copies are private to them): the distances and the speeds baked from them */
+struct h2_ce_falling_damage
+{
+	long unused0[2];
+	real falling_distance_lower_bound;
+	real falling_distance_upper_bound;
+	struct tag_reference falling_damage;
+	long terminal_velocity_unused[2];
+	real maximum_distance;
+	struct tag_reference references[5];
+	long unused7c[4];
+	real runtime_maximum_falling_velocity;
+	real runtime_minimum_damage_velocity;
+	real runtime_maximum_damage_velocity;
+};
+
+typedef char verify_h2_ce_falling_damage_size[sizeof(struct h2_ce_falling_damage) == 0x98 ? 1 : -1];
+
+/* the game's player control and falling damage, Halo 2's: the look (the
+acceleration time 0.8 s and scale 2.5 held at the stick's edge, the edge
+0.85 of it, the curve of six points from the stick's push to the turn, the
+rates, how far the level comes back on its own) and the crosshair's place
+(0, 0.165 - kept at 0x18/0x1C of the block, the Halo 2 layout's, where this
+engine's has unused words), and the falls: harmful from 6 world units to
+the worst at 10, deadly at 14 (their speeds as this engine keeps them, a
+tick's, gravity being Halo 2's on its levels). The damage tags stay the
+stock ones (the damage groups') */
+H2_ALIGN static void globals_write(struct h2_biped_host const *host, long kit_globals)
+{
+	void *c = host->context;
+	struct h2_cache *cache = host->cache;
+	struct h2_cache_tag t;
+	long h2_globals;
+	unsigned long globals;
+	unsigned char const *g;
+	long count, i;
+	unsigned long address;
+
+	if (kit_globals == NONE || getenv("HALO_H2_STOCK_PLAYER_PHYSICS") || !(globals = host->root_of(c, kit_globals)))
+		return;
+	h2_globals = h2_cache_tag_find(cache, 'matg', "globals\\globals");
+	if (h2_globals == NONE || !h2_cache_tag_get(cache, h2_globals, &t))
+		return;
+	/* player control (H2: block at 0xF0) */
+	if (h2_cache_block(cache, t.address + 0xF0, 0x80, &count, &address) && count > 0 &&
+		(g = h2_cache_at(cache, address, 0x80)) != NULL)
+	{
+		unsigned long field = globals + offsetof(struct game_globals, player_control);
+		long own = (long)read32(host->at(c, field));
+		unsigned long block = read32(host->at(c, field + 4));
+
+		if (own > 0 && block >= host->link && readf(g + 0x4C) > 0.0f && readf(g + 0x50) > 0.0f)
+		{
+			unsigned char *o = host->at(c, block - host->link);
+			struct game_globals_player_control *p = (struct game_globals_player_control *)o;
+			long points;
+			unsigned long curve;
+
+			p->look_acceleration_time = readf(g + 0x4C);
+			p->look_acceleration_scale = readf(g + 0x50);
+			p->look_pegging_threshold = readf(g + 0x48);
+			p->look_default_pitch_rate = readf(g + 0x40);
+			p->look_default_yaw_rate = readf(g + 0x44);
+			p->look_autolevel_scale = readf(g + 0x5C);
+			p->minimum_autolevel_enabled_ticks = (short)read16(g + 0x6E);
+			writef(o + 0x18, readf(g + 0x18));
+			writef(o + 0x1C, readf(g + 0x1C));
+			if (h2_cache_block(cache, address + 0x74, 4, &points, &curve) && points >= 2 && points <= 32)
+			{
+				unsigned long out = host->block(c, block - host->link + offsetof(struct game_globals_player_control, look_function), points, 4);
+
+				for (i = 0; i < points && !host->failed(c); i++)
+					{
+					unsigned char const *v = h2_cache_at(cache, curve + 4 * i, 4);
+
+					writef(host->at(c, out + 4 * i), v ? readf(v) : 0.0f);
+				}
+			}
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 player control: look %.2f s x%.2f edge %.2f rates %.0f/%.0f autolevel %.2f crosshair %.3f", p->look_acceleration_time,
+					p->look_acceleration_scale, p->look_pegging_threshold, p->look_default_yaw_rate, p->look_default_pitch_rate,
+					p->look_autolevel_scale, readf(o + 0x1C));
+		}
+	}
+	/* falling damage (H2: block at 0x140: harmful from 0x8, to 0xC, deadly at 0x20) */
+	if (h2_cache_block(cache, t.address + 0x140, 0x4C, &count, &address) && count > 0 && (g = h2_cache_at(cache, address, 0x24)) != NULL)
+	{
+		unsigned long field = globals + offsetof(struct game_globals, falling_damage);
+		long own = (long)read32(host->at(c, field));
+		unsigned long block = read32(host->at(c, field + 4));
+		float lower = readf(g + 0x8), upper = readf(g + 0xC), deadly = readf(g + 0x20);
+
+		if (own > 0 && block >= host->link && lower > 0.0f && upper > lower && deadly > upper)
+		{
+			struct h2_ce_falling_damage *f = (struct h2_ce_falling_damage *)host->at(c, block - host->link);
+			float gravity = H2_GRAVITY_PER_SECOND / (30.0f * 30.0f);
+
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 falling damage: stock %.1f/%.1f/%.1f speeds %.4f/%.4f/%.4f", f->falling_distance_lower_bound,
+					f->falling_distance_upper_bound, f->maximum_distance, f->runtime_minimum_damage_velocity,
+					f->runtime_maximum_damage_velocity, f->runtime_maximum_falling_velocity);
+			f->falling_distance_lower_bound = lower;
+			f->falling_distance_upper_bound = upper;
+			f->maximum_distance = deadly;
+			f->runtime_minimum_damage_velocity = (float)sqrt(2.0 * gravity * lower);
+			f->runtime_maximum_damage_velocity = (float)sqrt(2.0 * gravity * upper);
+			f->runtime_maximum_falling_velocity = (float)sqrt(2.0 * gravity * deadly);
+		}
+	}
+}
+
 H2_ALIGN boolean h2_bipeds_write(
 	struct h2_bipeds *bipeds,
 	struct h2_biped_host const *host,
@@ -2333,6 +2513,7 @@ H2_ALIGN boolean h2_bipeds_write(
 	short b;
 	boolean spartan = FALSE;
 
+	globals_write(host, kit_globals);
 	if (!bipeds)
 		return TRUE;
 	/* (the stock biped's collision model: its reference's tag id) */
