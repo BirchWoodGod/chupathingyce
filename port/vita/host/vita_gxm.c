@@ -49,6 +49,7 @@ each frame's presentation.
 /* Menu style (port/linux/src/menu_files.c, halo_menus.h) */
 int halo_menu_style_halo3(void);
 int halo_menu_style_online(void);
+int halo_main_menu_loaded(void);
 #include "vita_shader_cache.h"
 #include "vita_shader_generator_id.h"
 #include "lang.h"
@@ -1057,6 +1058,14 @@ static int shacccg_start(void)
 	if (gxm.shacccg_ready)
 		return gxm.shacccg_ready > 0;
 	gxm.shacccg_ready = -1;
+	/* (debug) HALO_SHADER_COMPILER=0: as a Vita without the module - only the
+	shipped and cached programs draw (Vita3K, whose compiler is always there,
+	then shows what a Vita without libshacccg.suprx misses) */
+	if (getenv("HALO_SHADER_COMPILER") && atoi(getenv("HALO_SHADER_COMPILER")) == 0)
+	{
+		log_line("gxm: HALO_SHADER_COMPILER=0: shaders cannot be compiled");
+		return 0;
+	}
 	for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++)
 	{
 		SceIoStat stat;
@@ -6080,6 +6089,11 @@ static int interface_full_scale(const struct target *source)
 
 		split_anyway = setting && atoi(setting) != 0;
 	}
+	/* (Menu style Online's menus: split at 100% too, their text and lines
+	drawn at the display's pixels - its sharp fonts, menu_tags.c - not scaled
+	up with the picture; in play as ever) */
+	if (halo_menu_style_online() && halo_main_menu_loaded())
+		return 0;
 	return !split_anyway && source->scale_x <= 0.0f && source->scale_y <= 0.0f;
 }
 

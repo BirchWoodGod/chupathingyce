@@ -24,7 +24,7 @@ enum
 {
 	H2_LEVEL_WHY_SIZE = 192,
 	/* the builder's version: a file made by another is made again */
-	H2_LEVEL_BUILDER_VERSION = 74 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded; 74: neutralized DXT1 blocks kept four-colour) */
+	H2_LEVEL_BUILDER_VERSION = 75 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded; 74: neutralized DXT1 blocks kept four-colour; 75: rigid parts placed by their node's transform, not its inverse) */
 };
 
 #define H2_LEVEL_FOLDER "t:\\h2"
@@ -65,6 +65,12 @@ boolean h2_level_cache_path(
 	char *path,
 	long path_size,
 	struct h2_level_build_result *result);
+
+/* (the sound loader: h2_cache_segment_memory) a block in the memory window
+when it has room (NULL: none, or under 256 KB - then the C heap), and one
+let go (the window's or the C heap's) */
+void *h2_level_window_alloc(unsigned long size);
+void h2_level_window_free(void *p, unsigned long size);
 
 /* the maps folder the last level was asked for from ("" before one) */
 char const *h2_level_maps_directory(void);

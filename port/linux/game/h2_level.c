@@ -462,6 +462,17 @@ H2_ALIGN static void window_free(void *p, unsigned long size)
 		free(p);
 }
 
+/* (the sound loader, h2_sound.c: its maps' inflated pieces) window_alloc and window_free */
+H2_ALIGN void *h2_level_window_alloc(unsigned long size)
+{
+	return window_alloc(size);
+}
+
+H2_ALIGN void h2_level_window_free(void *p, unsigned long size)
+{
+	window_free(p, size);
+}
+
 H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
 	if (b->failed)
@@ -4675,18 +4686,24 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 		float m[12], t[3];
 
 		memcpy(m, c + 0x2C, 48);
-		/* (the inverse's rows are the node's axes' columns: the node's
-		transform is the transpose, its position minus the transposed
-		position) */
+		/* (the inverse keeps its axes as columns - forward, left, up, as
+		every matrix of the engine's: p' = forward x + left y + up z +
+		position -, so the node's transform is its transpose, its position
+		minus the transposed position. It was the inverse itself: a node
+		turned in its bind pose drew its rigid parts turned the other way -
+		the main crane's arm lay flat where its collision, and Halo 2's,
+		stands raised, and the owner walked onto a bridge that was not
+		there; an awning, a hinge light the same. A node unturned is
+		alike either way) */
 		for (k = 0; k < 3; k++)
-			t[k] = -(m[k] * m[9] + m[3 + k] * m[10] + m[6 + k] * m[11]);
+			t[k] = -(m[3 * k] * m[9] + m[3 * k + 1] * m[10] + m[3 * k + 2] * m[11]);
 		for (n = 0; n < s->vertex_count; n++)
 		{
 			float *v = s->positions + 3 * n, w[3];
 			int a;
 
 			for (a = 0; a < 3; a++)
-				w[a] = m[a] * v[0] + m[3 + a] * v[1] + m[6 + a] * v[2] + t[a];
+				w[a] = m[3 * a] * v[0] + m[3 * a + 1] * v[1] + m[3 * a + 2] * v[2] + t[a];
 			if (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8]) > 0.5f)
 				memcpy(v, w, sizeof(w));
 		}

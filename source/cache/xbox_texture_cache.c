@@ -497,6 +497,13 @@ static void *texture_cache_steal_memory_unlocked(
 		0x140,
 		!xbox_texture_cache_globals.stolen_memory);
 #ifdef HALO_LINUX
+	/* (port) said in a release build too: a second taker breaks the cache
+	(bink_playback_stop_for_texture_cache) */
+	if (xbox_texture_cache_globals.stolen_memory)
+		platform_log("texture cache: ERROR: its memory taken again while taken (block 0x%08lx), %ld bytes",
+			(unsigned long)texture_cache_stolen_block_index, size);
+#endif
+#ifdef HALO_LINUX
 	/* port: the memory taken as one block of the cache, its least recently
 	used run of pages, not its top pages: their textures were whatever the
 	allocations had put there, and the Halo 3 multiplayer lobby's scene had

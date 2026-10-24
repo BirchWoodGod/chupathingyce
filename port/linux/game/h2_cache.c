@@ -64,6 +64,7 @@ enum
 	H2_MCC_HEADER_SIZE = 0x380,
 	H2_MCC_CHUNK_SIZE = 0x40000,
 	H2_MCC_MAXIMUM_BYTES = 256 * 1024 * 1024,
+	H2_MCC_SEGMENTS_KEPT = 8,
 };
 
 /* ---------- structures */
@@ -118,6 +119,10 @@ struct h2_cache
 	/* (h2_cache_segment_memory) where the segments come from: NULL the C heap */
 	void *(*segment_alloc)(unsigned long size);
 	void (*segment_free)(void *data, unsigned long size);
+	/* (h2_cache_segment_budget) the segments' bytes past which the oldest
+	are let go (0: kept for the cache's life), what they hold now, and how
+	many chunks were inflated (again) */
+	unsigned long segment_budget, segment_bytes, inflated, evicted;
 };
 
 /* ---------- private code */
@@ -305,6 +310,7 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 
 H2_ALIGN static void segment_release(struct h2_cache *cache, struct mcc_segment *segment)
 {
+	cache->segment_bytes = cache->segment_bytes > segment->size ? cache->segment_bytes - segment->size : 0;
 	if (cache->segment_free)
 		cache->segment_free(segment->data, segment->size ? segment->size : 1);
 	else
@@ -336,6 +342,23 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 		H2_MCC_HEADER_SIZE + (end - H2_MCC_HEADER_SIZE + H2_MCC_CHUNK_SIZE - 1) / H2_MCC_CHUNK_SIZE * H2_MCC_CHUNK_SIZE;
 	if (end > cache->whole_size)
 		end = cache->whole_size;
+	/* (a budget: the oldest segments let go first, the newest
+	H2_MCC_SEGMENTS_KEPT always kept - what the last reads gave stays) */
+	if (cache->segment_budget && cache->segment_bytes + (end - start) > cache->segment_budget &&
+		cache->segment_count > H2_MCC_SEGMENTS_KEPT)
+	{
+		long released = 0;
+
+		while (released < cache->segment_count - H2_MCC_SEGMENTS_KEPT &&
+			cache->segment_bytes + (end - start) > cache->segment_budget)
+		{
+			segment_release(cache, &cache->segments[released]);
+			released++;
+		}
+		memmove(cache->segments, cache->segments + released, (size_t)(cache->segment_count - released) * sizeof(*cache->segments));
+		cache->segment_count -= released;
+		cache->evicted += (unsigned long)released;
+	}
 	if (cache->segment_count >= cache->segment_capacity)
 	{
 		long grown_capacity = cache->segment_capacity ? cache->segment_capacity * 2 : 64;
@@ -383,15 +406,19 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 			}
 			if (!copied && (k >= cache->chunk_count || mcc_inflate_chunk(cache, k, segment->data + (at - start), room) != room))
 			{
+				cache->segment_bytes += segment->size;
 				segment_release(cache, segment);
 				return NULL;
 			}
+			if (!copied)
+				cache->inflated++;
 			if (cache->touched)
 				cache->touched[k] = 1;
 			at += room;
 		}
 	}
 	cache->segment_count++;
+	cache->segment_bytes += segment->size;
 	return segment->data + (offset - start);
 }
 
@@ -1486,5 +1513,39 @@ H2_ALIGN void h2_cache_segment_memory(
 	{
 		if (cache->shared[k])
 			h2_cache_segment_memory(cache->shared[k], segment_alloc, segment_free);
+	}
+}
+
+H2_ALIGN void h2_cache_segment_budget(
+	struct h2_cache *cache,
+	unsigned long bytes)
+{
+	short k;
+
+	if (!cache)
+		return;
+	cache->segment_budget = bytes;
+	for (k = 0; k < H2_RESOURCE_FILES; k++)
+	{
+		if (cache->shared[k])
+			h2_cache_segment_budget(cache->shared[k], bytes);
+	}
+}
+
+H2_ALIGN void h2_cache_segment_counts(
+	struct h2_cache const *cache,
+	unsigned long *inflated,
+	unsigned long *evicted)
+{
+	short k;
+
+	if (!cache)
+		return;
+	*inflated += cache->inflated;
+	*evicted += cache->evicted;
+	for (k = 0; k < H2_RESOURCE_FILES; k++)
+	{
+		if (cache->shared[k])
+			h2_cache_segment_counts(cache->shared[k], inflated, evicted);
 	}
 }

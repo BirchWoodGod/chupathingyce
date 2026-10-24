@@ -4312,6 +4312,14 @@ static boolean object_update(
 		real_point3d elevator_before;
 		boolean elevator_carry = header->type == _object_type_machine &&
 			machine_elevator_carry_begin(object_index, &elevator_before);
+		/* (port) a Halo 2 level's machine: its riders kept on the nodes
+		they stand on (h2_machine_riders.c) */
+		if (header->type == _object_type_machine)
+		{
+			extern void h2_machine_riders_begin(long machine_index);
+
+			h2_machine_riders_begin(object_index);
+		}
 #endif
 		OBJECT_STEP_BEGIN(_objects_phase_type); object_type_update(object_index); OBJECT_STEP_END();
 		if (object_definition->object.collision_model.index!=NONE)
@@ -4368,6 +4376,16 @@ static boolean object_update(
 			}
 			if (elevator_carry)
 				machine_elevator_carry_end(object_index, &elevator_before);
+			if (header->type == _object_type_machine)
+			{
+				extern void ragdolls_props_swing_nodes_apply(long object_index);
+				extern void h2_machine_riders_end(long machine_index);
+
+				/* (a swinging prop's nodes where it is drawn: its collision
+				with them, ragdolls_props.c; then its riders moved) */
+				ragdolls_props_swing_nodes_apply(object_index);
+				h2_machine_riders_end(object_index);
+			}
 #else
 			object_compute_node_matrices(object_index);
 #endif

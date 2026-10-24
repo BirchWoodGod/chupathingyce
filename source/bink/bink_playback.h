@@ -38,6 +38,9 @@ void bink_playback_dispose(void);
 void bink_playback_render(void);
 void bink_playback_start(const char *full_pathname, unsigned long flags);
 void bink_playback_update(void);
+#ifdef HALO_LINUX
+boolean bink_playback_stop_for_texture_cache(void);
+#endif
 
 /* ---------- globals */
 
