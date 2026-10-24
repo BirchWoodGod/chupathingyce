@@ -69,6 +69,18 @@ void physics_update(
 	real_vector3d const *magic_torque);
 
 void render_debug_physics(struct physics_instance *instance);
+#ifdef HALO_LINUX
+/* port: Halo 2's vehicle force model on a vehicle (physics.c) */
+struct mass_point_datum;
+void physics_update_with_forces(
+	long object_index,
+	struct mass_point_datum *mass_points,
+	unsigned long passive_mass_points,
+	unsigned long touching_mass_points,
+	real hull_friction,
+	real_vector3d const *force,
+	real_vector3d const *torque);
+#endif
 
 
 /* ---------- globals */

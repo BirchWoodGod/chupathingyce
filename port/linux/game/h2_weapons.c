@@ -71,6 +71,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "objects/object_definitions.h"
 #include "sound/sound_definitions.h"
 #include "h2_projectiles.h"
+#include "h2_vehicle_physics.h"
 #undef tag_id
 
 /* ---------- constants */
@@ -79,7 +80,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 65,   /* (62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens) */
+	H2_WEAPONS_BUILDER_VERSION = 66,   /* (62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */

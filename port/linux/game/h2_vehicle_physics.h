@@ -1,0 +1,140 @@
+/*
+H2_VEHICLE_PHYSICS.H
+
+port: Halo 2's vehicle force model (its Warthog's friction points, engine
+and gears, its Ghost's anti-gravity points and controller) on a Halo 2
+level, h2_vehicle_physics.c. The level's builder (h2_vehicles.c) reads each
+vehicle's Halo 2 tags - its vehi "havok vehicle physics" struct (0x2AC) and
+point blocks, its engine and gears, its physics model's mass - into a
+struct h2vp_definition, kept in the level as the one string of a string
+list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
+*/
+
+#ifndef __H2_VEHICLE_PHYSICS_H
+#define __H2_VEHICLE_PHYSICS_H
+
+/* ---------- constants */
+
+#define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
+#define H2VP_VERSION 1UL
+
+enum
+{
+	H2VP_MAXIMUM_POINTS = 8,
+	H2VP_MAXIMUM_GEARS = 8,
+};
+
+/* a friction point's flags (Halo 2's, its +4) */
+enum
+{
+	_h2vp_friction_powered_bit = 1,
+	_h2vp_friction_front_turning_bit = 2,
+	_h2vp_friction_rear_turning_bit = 3,
+	_h2vp_friction_e_brake_bit = 4,
+	_h2vp_friction_destroyable_bit = 5,
+};
+
+/* ---------- structures */
+
+/* a friction point (Halo 2's 0x4C): where its marker is (the model's
+space), its flags, fraction of the total mass (+8), radius (+0xC), moving
+friction velocity difference (+0x18) and its e-brake values (+0x1C..0x24) */
+struct h2vp_friction_point
+{
+	float position[3];
+	unsigned long flags;
+	float fraction;
+	float radius;
+	float moving_velocity_difference;
+	float e_brake_moving_friction;
+	float e_brake_friction;
+	float e_brake_moving_velocity_difference;
+};
+
+/* an anti-gravity point (Halo 2's 0x4C): its marker's place, flags,
+strength (+8), height (+0x10), damp (+0x14), normal k1 (+0x18) and k0
+(+0x1C), radius (+0x20) and its default damage state's error (+0x38) */
+struct h2vp_antigrav_point
+{
+	float position[3];
+	unsigned long flags;
+	float strength;
+	float height;
+	float damp;
+	float normal_k1;
+	float normal_k0;
+	float radius;
+	float error;
+};
+
+/* a gear (Halo 2's 0x44): its loaded and cruising torque curves (minimum,
+maximum, peak scale, past-peak exponent, at 1x and 2x the maximum angular
+velocity), up-shift time and scale, ratio, down-shift time and scale */
+struct h2vp_gear
+{
+	float loaded[6];
+	float cruising[6];
+	float minimum_upshift_time;
+	float upshift_scale;
+	float ratio;
+	float minimum_downshift_time;
+	float downshift_scale;
+};
+
+struct h2vp_definition
+{
+	unsigned long magic;
+	unsigned long version;
+	unsigned long vehicle_flags;        /* 0x1EC */
+	short type;                         /* 0x1F0 */
+	short control;                      /* 0x1F2 */
+	short specific_type;                /* 0x218 */
+	short pad;
+	float speed[4];                     /* 0x1F4: maximum forward, reverse, acceleration, deceleration (a second's) */
+	float turn_angles[2];               /* 0x204, 0x208: maximum left and right (degrees) */
+	float wheel_circumference;          /* 0x20C */
+	float turn_rate;                    /* 0x210 (degrees a second) */
+	float slide[4];                     /* 0x22C: maximum left, right slide, acceleration, deceleration */
+	float overdampen_cusp;              /* 0x250 (degrees) */
+	float overdampen_exponent;          /* 0x254 */
+	float engine_momentum;              /* 0x260 */
+	float engine_maximum_angular_velocity; /* 0x264 */
+	float flying_torque_scale;          /* 0x270 */
+	float seat_entrance_scale;          /* 0x274 */
+	float seat_exit_scale;              /* 0x278 */
+	float boost_peak_power;             /* 0x1D0 */
+	/* the havok vehicle physics (0x2AC) */
+	unsigned long physics_flags;        /* +0 */
+	float ground_friction;              /* +4 */
+	float ground_depth;                 /* +8 */
+	float ground_damp;                  /* +0xC */
+	float ground_moving_friction;       /* +0x10 */
+	float slope[2];                     /* +0x14, +0x18 */
+	float bank_lift;                    /* +0x2C */
+	float bank_reaction;                /* +0x30 */
+	float gravity_scale;                /* +0x34 */
+	float radius;                       /* +0x38 */
+	/* its physics model's mass, a rider's (the Spartan's bipd 0x274), its
+	driver's seat's turnover time (0x20) */
+	float mass;
+	float rider_mass;
+	float turnover_time;
+	/* its heaviest rigid body's linear and angular damping (phmo 0x38,
+	0xA0 each: 0x28, 0x2C; its mass at 0x40) */
+	float linear_damping;
+	float angular_damping;
+	/* its rigid bodies' centre of mass in the model's space (their mass's
+	mean: each body's centre, 0x50, in its node's space - 0 its node, -1 the
+	model's) and whether it was read */
+	float center_of_mass[3];
+	long has_center_of_mass;
+	long gear_count;
+	long friction_count;
+	long antigrav_count;
+	struct h2vp_gear gears[H2VP_MAXIMUM_GEARS];
+	struct h2vp_friction_point friction[H2VP_MAXIMUM_POINTS];
+	struct h2vp_antigrav_point antigrav[H2VP_MAXIMUM_POINTS];
+	unsigned long end;                  /* (0: the string list's terminator) */
+};
+
+#endif

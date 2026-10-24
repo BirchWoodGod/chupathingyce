@@ -2814,7 +2814,27 @@ boolean vehicle_update(
 		vehicle_mass_points_fit(vehicle_index, NUMBEROF(mass_points), NUMBEROF(powered_mass_points)))
 	{
 		real_vector3d previous_velocity = vehicle->object.translational_velocity;
+#ifdef HALO_LINUX
+		/* port: Halo 2's vehicle force model on a Halo 2 level
+		(port/linux/game/h2_vehicle_physics.c), in place of the vehicle
+		type's physics; the stand-in's wheels spin at its wheels' speed and
+		its Ghost's effects follow its hover */
+		extern boolean h2_vehicle_physics_update(long vehicle_index, real steering_angle, struct mass_point_datum *mass_points);
+		boolean h2_model = h2_vehicle_physics_update(vehicle_index, steering_angle, mass_points);
 
+		if (h2_model)
+		{
+			if (definition->vehicle_type == _vehicle_type_human_jeep && definition->wheel_circumference > 0.0f)
+			{
+				vehicle->vehicle.wheel = (real)fmod(vehicle->vehicle.wheel + vehicle->vehicle.speed, definition->wheel_circumference);
+				if (vehicle->vehicle.wheel < 0.0f)
+					vehicle->vehicle.wheel += definition->wheel_circumference;
+			}
+			if (definition->vehicle_type == _vehicle_type_alien_scout)
+				create_ghost_effect(vehicle_index);
+		}
+		else
+#endif
 		switch (definition->vehicle_type)
 		{
 		case _vehicle_type_human_tank:
@@ -2844,6 +2864,14 @@ boolean vehicle_update(
 		if (!update_suspension(vehicle_index))
 			create_crashing_effects(vehicle_index, &previous_velocity, mass_points);
 		compute_airborne_ticks(vehicle_index, mass_points, powered_mass_points);
+#ifdef HALO_LINUX
+		if (h2_model)
+		{
+			extern void h2_vehicle_physics_ground_ticks(long vehicle_index);
+
+			h2_vehicle_physics_ground_ticks(vehicle_index);
+		}
+#endif
 
 		if (TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))
 			vehicle->vehicle.stop_time = 15;

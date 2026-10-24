@@ -238,6 +238,9 @@ struct h2v_vehicle
 	} damage_seats[8];
 	struct h2_lock_port lock;   /* (its model's targets locked by tracking: h2_projectiles.h; tag 0 none) */
 	short blip_size;            /* (its motion sensor blip's size, 0x194: 0 medium, 1 small, 2 large; -1 none read) */
+	/* Halo 2's force model's values (h2_vehicle_physics.c; its tag after
+	its gun's, "<name> physics") */
+	struct h2vp_definition physics;
 };
 
 /* the pieces a vehicle's damage throws off (Halo 2's garbage, h2v_debris_names):
@@ -416,6 +419,266 @@ H2_ALIGN static void h2v_model_unturn(struct h2w_model *m)
 	}
 }
 
+/* a marker's place in the model's space (its node's default: as
+h2v_model_unturn reads it); FALSE if the model has no marker so named */
+H2_ALIGN static boolean h2v_marker_place(struct h2w_model const *m, char const *name, float place[3])
+{
+	long i;
+
+	for (i = 0; i < m->marker_count; i++)
+	{
+		struct h2w_marker const *mk = &m->markers[i];
+		float const *inv;
+		float d[3];
+		int c;
+
+		if (strcmp(mk->name, name) || mk->node < 0 || mk->node >= m->node_count)
+			continue;
+		inv = m->nodes[mk->node].inverse;
+		for (c = 0; c < 3; c++)
+			d[c] = mk->translation[c] - inv[9 + c];
+		for (c = 0; c < 3; c++)
+			place[c] = inv[3 * c] * d[0] + inv[3 * c + 1] * d[1] + inv[3 * c + 2] * d[2];
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* Halo 2's force model's values (h2_vehicle_physics.h) from its vehi tag
+(at vehicle): the havok vehicle physics struct at 0x2AC (its anti-gravity
+points at +0x3C, friction points at +0x44, 0x4C each, each at its marker),
+its engine and gears (0x260..0x26C, 0x44 each), its driving, its physics
+model's mass (its hlmt's 0x20, the phmo's 4), a rider's mass and its
+driver's seat's turnover time */
+H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle *v, unsigned long vehicle)
+{
+	struct h2vp_definition *p = &v->physics;
+	unsigned long physics = vehicle + 0x2AC, block;
+	long count, i;
+	int q;
+
+	memset(p, 0, sizeof(*p));
+	p->magic = H2VP_MAGIC;
+	p->version = H2VP_VERSION;
+	p->vehicle_flags = h2_cache_read32(cache, vehicle + 0x1EC);
+	p->type = (short)(h2_cache_read32(cache, vehicle + 0x1F0) & 0xFFFF);
+	p->control = (short)(h2_cache_read32(cache, vehicle + 0x1F0) >> 16);
+	p->specific_type = (short)(h2_cache_read32(cache, vehicle + 0x218) & 0xFFFF);
+	for (q = 0; q < 4; q++)
+	{
+		p->speed[q] = h2w_read_real(cache, vehicle + 0x1F4 + 4 * q);
+		p->slide[q] = h2w_read_real(cache, vehicle + 0x22C + 4 * q);
+	}
+	p->turn_angles[0] = h2w_read_real(cache, vehicle + 0x204);
+	p->turn_angles[1] = h2w_read_real(cache, vehicle + 0x208);
+	p->wheel_circumference = h2w_read_real(cache, vehicle + 0x20C);
+	p->turn_rate = h2w_read_real(cache, vehicle + 0x210);
+	p->overdampen_cusp = h2w_read_real(cache, vehicle + 0x250);
+	p->overdampen_exponent = h2w_read_real(cache, vehicle + 0x254);
+	p->engine_momentum = h2w_read_real(cache, vehicle + 0x260);
+	p->engine_maximum_angular_velocity = h2w_read_real(cache, vehicle + 0x264);
+	p->flying_torque_scale = h2w_read_real(cache, vehicle + 0x270);
+	p->seat_entrance_scale = h2w_read_real(cache, vehicle + 0x274);
+	p->seat_exit_scale = h2w_read_real(cache, vehicle + 0x278);
+	p->boost_peak_power = h2w_read_real(cache, vehicle + 0x1D0);
+	p->physics_flags = h2_cache_read32(cache, physics);
+	p->ground_friction = h2w_read_real(cache, physics + 0x4);
+	p->ground_depth = h2w_read_real(cache, physics + 0x8);
+	p->ground_damp = h2w_read_real(cache, physics + 0xC);
+	p->ground_moving_friction = h2w_read_real(cache, physics + 0x10);
+	p->slope[0] = h2w_read_real(cache, physics + 0x14);
+	p->slope[1] = h2w_read_real(cache, physics + 0x18);
+	p->bank_lift = h2w_read_real(cache, physics + 0x2C);
+	p->bank_reaction = h2w_read_real(cache, physics + 0x30);
+	p->gravity_scale = h2w_read_real(cache, physics + 0x34);
+	p->radius = h2w_read_real(cache, physics + 0x38);
+	if (h2_cache_block(cache, vehicle + 0x268, 0x44, &count, &block))
+	{
+		for (i = 0; i < count && p->gear_count < H2VP_MAXIMUM_GEARS; i++)
+		{
+			unsigned long at = block + 0x44 * (unsigned long)i;
+			struct h2vp_gear *g = &p->gears[p->gear_count++];
+
+			for (q = 0; q < 6; q++)
+			{
+				g->loaded[q] = h2w_read_real(cache, at + 4 * q);
+				g->cruising[q] = h2w_read_real(cache, at + 0x18 + 4 * q);
+			}
+			g->minimum_upshift_time = h2w_read_real(cache, at + 0x30);
+			g->upshift_scale = h2w_read_real(cache, at + 0x34);
+			g->ratio = h2w_read_real(cache, at + 0x38);
+			g->minimum_downshift_time = h2w_read_real(cache, at + 0x3C);
+			g->downshift_scale = h2w_read_real(cache, at + 0x40);
+		}
+	}
+	if (h2_cache_block(cache, physics + 0x3C, 0x4C, &count, &block))
+	{
+		for (i = 0; i < count && p->antigrav_count < H2VP_MAXIMUM_POINTS; i++)
+		{
+			unsigned long at = block + 0x4C * (unsigned long)i;
+			struct h2vp_antigrav_point *a = &p->antigrav[p->antigrav_count];
+			char name[64];
+
+			h2w_name(cache, h2_cache_read32(cache, at), name, sizeof(name));
+			if (!h2v_marker_place(&v->model, name, a->position))
+			{
+				platform_log("h2 vehicles: %s: no marker '%s' for its anti-gravity point: left out", v->name, name);
+				continue;
+			}
+			a->flags = h2_cache_read32(cache, at + 4);
+			a->strength = h2w_read_real(cache, at + 0x8);
+			a->height = h2w_read_real(cache, at + 0x10);
+			a->damp = h2w_read_real(cache, at + 0x14);
+			a->normal_k1 = h2w_read_real(cache, at + 0x18);
+			a->normal_k0 = h2w_read_real(cache, at + 0x1C);
+			a->radius = h2w_read_real(cache, at + 0x20);
+			a->error = h2w_read_real(cache, at + 0x38);
+			p->antigrav_count++;
+		}
+	}
+	if (h2_cache_block(cache, physics + 0x44, 0x4C, &count, &block))
+	{
+		for (i = 0; i < count && p->friction_count < H2VP_MAXIMUM_POINTS; i++)
+		{
+			unsigned long at = block + 0x4C * (unsigned long)i;
+			struct h2vp_friction_point *f = &p->friction[p->friction_count];
+			char name[64];
+
+			h2w_name(cache, h2_cache_read32(cache, at), name, sizeof(name));
+			if (!h2v_marker_place(&v->model, name, f->position))
+			{
+				platform_log("h2 vehicles: %s: no marker '%s' for its friction point: left out", v->name, name);
+				continue;
+			}
+			f->flags = h2_cache_read32(cache, at + 4);
+			f->fraction = h2w_read_real(cache, at + 0x8);
+			f->radius = h2w_read_real(cache, at + 0xC);
+			f->moving_velocity_difference = h2w_read_real(cache, at + 0x18);
+			f->e_brake_moving_friction = h2w_read_real(cache, at + 0x1C);
+			f->e_brake_friction = h2w_read_real(cache, at + 0x20);
+			f->e_brake_moving_velocity_difference = h2w_read_real(cache, at + 0x24);
+			p->friction_count++;
+		}
+	}
+	/* (its driver's seat's turnover time: the seat labelled "..._d") */
+	if (h2_cache_block(cache, vehicle + 0x1C8, 0xB0, &count, &block))
+	{
+		for (i = 0; i < count; i++)
+		{
+			char label[32];
+			size_t length;
+
+			if (h2_cache_string(cache, h2_cache_read32(cache, block + 0xB0 * (unsigned long)i + 4), label, sizeof(label)) &&
+				(length = strlen(label)) > 2 && !strcmp(label + length - 2, "_d"))
+			{
+				p->turnover_time = h2w_read_real(cache, block + 0xB0 * (unsigned long)i + 0x20);
+				break;
+			}
+		}
+	}
+	{
+		long hlmt = h2v_tag_named(cache, 'hlmt', h2v_kinds[v->kind].pieces[0].render_model);
+		long biped = h2v_tag_named(cache, 'bipd', "objects\\characters\\masterchief\\masterchief_mp");
+		struct h2_cache_tag t;
+
+		if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &t))
+		{
+			long phmo = h2_cache_reference(cache, t.address + 0x20);
+
+			if (phmo != NONE && h2_cache_tag_get(cache, phmo, &t))
+			{
+				long bodies, b;
+				unsigned long body;
+				float heaviest = 0.0f;
+
+				p->mass = h2w_read_real(cache, t.address + 4);
+				if (h2_cache_block(cache, t.address + 0x38, 0xA0, &bodies, &body))
+				{
+					struct h2_cache_tag model_tag;
+					long render = h2v_tag_named(cache, 'mode', h2v_kinds[v->kind].pieces[0].render_model), node_count = 0;
+					unsigned long nodes = 0;
+					float total = 0.0f, sum[3] = { 0.0f, 0.0f, 0.0f };
+
+					if (render != NONE && h2_cache_tag_get(cache, render, &model_tag))
+						h2_cache_block(cache, model_tag.address + 0x48, 0x60, &node_count, &nodes);
+					for (b = 0; b < bodies; b++)
+					{
+						unsigned long at = body + 0xA0 * (unsigned long)b;
+						short node = (short)(h2_cache_read32(cache, at) & 0xFFFF);
+						float mass = h2w_read_real(cache, at + 0x40), local[3], place[3];
+						int c;
+
+						for (c = 0; c < 3; c++)
+							local[c] = h2w_read_real(cache, at + 0x50 + 4 * (unsigned long)c);
+						if (mass <= 0.0f)
+							continue;
+						if (node >= 0 && node < node_count)
+						{
+							/* (in its node's: the node's default, as its
+							inverse - the model's 0x2C - gives it) */
+							float inv[12];
+							float d[3];
+							int q;
+
+							for (q = 0; q < 12; q++)
+								inv[q] = h2w_read_real(cache, nodes + 0x60 * (unsigned long)node + 0x2C + 4 * (unsigned long)q);
+							for (c = 0; c < 3; c++)
+								d[c] = local[c] - inv[9 + c];
+							for (c = 0; c < 3; c++)
+								place[c] = inv[3 * c] * d[0] + inv[3 * c + 1] * d[1] + inv[3 * c + 2] * d[2];
+						}
+						else
+						{
+							for (c = 0; c < 3; c++)
+								place[c] = local[c];
+						}
+						for (c = 0; c < 3; c++)
+							sum[c] += place[c] * mass;
+						total += mass;
+					}
+					if (total > 0.0f)
+					{
+						int c;
+
+						for (c = 0; c < 3; c++)
+							p->center_of_mass[c] = sum[c] / total;
+						p->has_center_of_mass = 1;
+					}
+					for (b = 0; b < bodies; b++)
+					{
+						float mass = h2w_read_real(cache, body + 0xA0 * (unsigned long)b + 0x40);
+						float linear = h2w_read_real(cache, body + 0xA0 * (unsigned long)b + 0x28);
+						float angular = h2w_read_real(cache, body + 0xA0 * (unsigned long)b + 0x2C);
+
+						if (mass > heaviest && linear >= 0.0f && linear < 10.0f && angular > -10.0f && angular < 10.0f)
+						{
+							heaviest = mass;
+							p->linear_damping = linear;
+							p->angular_damping = angular > 0.0f ? angular : 0.0f;
+						}
+					}
+				}
+			}
+		}
+		if (biped != NONE && h2_cache_tag_get(cache, biped, &t))
+			p->rider_mass = h2w_read_real(cache, t.address + 0x274);
+	}
+	platform_log("h2 vehicles: %s: force model type %d control %d kind %d, mass %.1f (damping %.3f, %.3f, centre %.3f %.3f %.3f), %ld friction points, %ld anti-gravity points, %ld gears, turnover %.2f s",
+		v->name, p->type, p->control, p->specific_type, p->mass, p->linear_damping, p->angular_damping, p->center_of_mass[0], p->center_of_mass[1],
+		p->center_of_mass[2], p->friction_count, p->antigrav_count, p->gear_count, p->turnover_time);
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		for (i = 0; i < p->friction_count; i++)
+			platform_log("h2 vehicles: %s: friction point %ld at %.3f %.3f %.3f flags %lx fraction %.2f radius %.3f slip %.2f", v->name, i,
+				p->friction[i].position[0], p->friction[i].position[1], p->friction[i].position[2], p->friction[i].flags,
+				p->friction[i].fraction, p->friction[i].radius, p->friction[i].moving_velocity_difference);
+		for (i = 0; i < p->antigrav_count; i++)
+			platform_log("h2 vehicles: %s: anti-gravity point %ld at %.3f %.3f %.3f flags %lx strength %.2f height %.2f radius %.3f", v->name, i,
+				p->antigrav[i].position[0], p->antigrav[i].position[1], p->antigrav[i].position[2], p->antigrav[i].flags,
+				p->antigrav[i].strength, p->antigrav[i].height, p->antigrav[i].radius);
+	}
+}
+
 /* a vehicle of a kind made; NULL if it cannot be */
 H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long kind)
 {
@@ -578,6 +841,8 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 				if (size && size[0] <= 2 && size[1] == 0)
 					v->blip_size = size[0];
 			}
+			/* (Halo 2's force model's values) */
+			h2v_physics_read(cache, v, t.address);
 		}
 	}
 	/* Halo 2's vehicle's vitality (its hlmt's damage info, 0x60: 0xF8 each,
@@ -776,7 +1041,14 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 
 H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
 {
-	return h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1;
+	/* (its vehicle, its gun's, and its force model's values) */
+	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1;
+}
+
+/* the force model's values' tag (from the vehicles' first) */
+H2_ALIGN static long h2v_physics_tag(struct h2v_vehicle const *v)
+{
+	return v->tag + (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1);
 }
 
 H2_ALIGN static long h2_vehicles_tag_count(void)
@@ -808,6 +1080,12 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	}
 	for (i = 0; i + 1 < h2v.count && index >= h2v.vehicles[i + 1]->tag; i++)
 		;
+	if (index == h2v_physics_tag(h2v.vehicles[i]))
+	{
+		*group = 'str#';
+		snprintf(text, size, "h2\\vehicles\\%s physics", h2v.vehicles[i]->name);
+		return;
+	}
 	*group = groups[index - h2v.vehicles[i]->tag];
 	snprintf(text, size, "h2\\vehicles\\%s%s", h2v.vehicles[i]->name, kinds[index - h2v.vehicles[i]->tag]);
 }
@@ -1103,6 +1381,20 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		unsigned long root, gun_root = 0, projectile_root = 0, damage_root = 0;
 
 		h2w_model_write(r, h2w_root(r, instances, model_first + v->model.model), &v->model);
+		/* its force model's values (h2_vehicle_physics.h): a string list of
+		one string, the values' bytes */
+		{
+			long physics_index = first + h2v_physics_tag(v);
+			unsigned long list = region_alloc(r, 12), entry;
+
+			if (r->b.failed)
+				break;
+			entry = region_block(r, list, 1, 20);
+			if (r->b.failed)
+				break;
+			region_data(r, entry, &v->physics, sizeof(v->physics));
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * physics_index + 20), r->link + list);
+		}
 		if (!base_root)
 		{
 			platform_log("h2 vehicles: %s: the kit has no %s", v->name, h2v_kinds[v->kind].base);
