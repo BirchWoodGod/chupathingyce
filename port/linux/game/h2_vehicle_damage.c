@@ -519,6 +519,10 @@ void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index
 	h2vd_world(object, &local, &world);
 	damage_data_new(&damage, damage_definition_index);
 	damage.origin = damage.epicenter = world;
+	/* (from the point toward the vehicle's centre: its push's way) */
+	vector_from_points3d(&world, &object->object.position, &damage.direction);
+	if (normalize3d(&damage.direction) == 0.0f)
+		damage.direction = *global_up3d;
 	scenario_location_from_point(&damage.location, &damage.origin);
 	object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, NULL);
 }

@@ -4787,7 +4787,10 @@ static void main_test_commands_update(
 
 			if (vehicle)
 			{
-				player_control_get(0)->desired_angles.yaw = (real)atan2(vehicle->object.forward.j, vehicle->object.forward.i);
+				real yaw = (real)atan2(vehicle->object.forward.j, vehicle->object.forward.i);
+
+				/* (the player's yaw is 0..2 pi) */
+				player_control_get(0)->desired_angles.yaw = yaw < 0.0f ? yaw + 2.0f * _pi : yaw;
 				player_control_get(0)->desired_angles.pitch = 0.0f;
 			}
 			platform_log("test command: vface %s", vehicle ? tag_get_name(vehicle->definition_index) : "(no vehicle)");
@@ -4810,11 +4813,15 @@ static void main_test_commands_update(
 				struct object_iterator iterator;
 				struct object_datum *object;
 				float best_distance = 1e30f;
+				real_point3d origin;
+
+				/* (a rider's place: the world's, not its seat's) */
+				object_get_origin(player->unit_index, &origin);
 
 				object_iterator_new(&iterator, _object_mask_vehicle, 0);
 				while ((object = object_iterator_next(&iterator)) != NULL)
 				{
-					float distance = distance_squared3d(&object->object.position, &unit->object.position);
+					float distance = distance_squared3d(&object->object.position, &origin);
 
 					if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
 					{
