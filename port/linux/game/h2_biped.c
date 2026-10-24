@@ -1820,6 +1820,12 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 	return !host->failed(c);
 }
 
+/* (h2_damage.c: a float written into a tag) */
+H2_ALIGN static void damage_write_real(void *at, float value)
+{
+	writef(at, value);
+}
+
 /* the collision model's damage Halo 2's (h2_damage.h): the hlmt's body and
 shield vitality, stun and recharge, the body's regeneration; its materials
 the species' material types (the damage effects made from Halo 2's have
@@ -2559,6 +2565,24 @@ H2_ALIGN static void globals_write(struct h2_biped_host const *host, long kit_gl
 			f->runtime_minimum_damage_velocity = (float)sqrt(2.0 * gravity * lower);
 			f->runtime_maximum_damage_velocity = (float)sqrt(2.0 * gravity * upper);
 			f->runtime_maximum_falling_velocity = (float)sqrt(2.0 * gravity * deadly);
+		}
+		/* (its damage effects - the fall's and the deadly fall's - Halo
+		2's: globals\falling and globals\distance, h2_damage.c) */
+		{
+			static char const *const kit_names[2] = { "globals\\falling", "globals\\distance" };
+			static unsigned long const h2_fields[2] = { 0x10, 0x24 };
+			long k;
+
+			for (k = 0; k < 2; k++)
+			{
+				long kit = host->kit_find(c, 'jpt!', kit_names[k]);
+				unsigned long root = kit != NONE ? host->root_of(c, kit) : 0;
+
+				if (root)
+					h2_damage_effect_write(cache, h2_cache_reference(cache, address + h2_fields[k]), host->at(c, root), damage_write_real);
+				else
+					platform_log("h2 falling damage: no %s", kit_names[k]);
+			}
 		}
 	}
 }

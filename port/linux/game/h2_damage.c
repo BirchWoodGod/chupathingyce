@@ -16,6 +16,7 @@ damage effect, shield and body before and after).
 #include "cseries.h"
 #include "game/game_globals.h"
 #include "objects/damage.h"
+#include "objects/damage_effect_definitions.h"
 #include "objects/object_definitions.h"
 #include "objects/objects.h"
 #include "physics/collision_model_definitions.h"
@@ -251,6 +252,25 @@ H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_t
 		}
 	}
 	return written;
+}
+
+H2_ALIGN boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag, void *definition,
+	void (*write_real)(void *at, float value))
+{
+	struct h2_cache_tag d;
+	float lower, upper;
+
+	if (damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d) || getenv("HALO_H2_DAMAGE_AS_IS"))
+		return FALSE;
+	lower = h2d_real(cache, d.address + 0x1C);
+	upper = h2d_real(cache, d.address + 0x24);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_minimum), lower);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_lower_bound), lower);
+	write_real((char *)definition + offsetof(struct damage_effect_definition, damage.damage_upper_bound), upper);
+	h2_damage_modifiers_write(cache, damage_tag, (char *)definition + offsetof(struct damage_effect_definition, damage.material_modifiers),
+		write_real);
+	platform_log("h2 damage: %s: damage %.0f..%.0f", h2_cache_tag_name(cache, damage_tag), lower, upper);
+	return TRUE;
 }
 
 /* ---------- private code (the game) */
