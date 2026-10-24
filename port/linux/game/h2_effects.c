@@ -71,7 +71,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 5,
+	H2_EFFECTS_BUILDER_VERSION = 6,
 
 	H2FX_MAXIMUM_EFFECTS = 160,
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -437,7 +437,15 @@ H2_ALIGN static void h2fx_function_read(struct h2_cache *cache, unsigned long ad
 
 H2_ALIGN static boolean h2fx_function_is_color(struct h2fx_function const *f)
 {
-	return (f->flags & 0x30) != 0;
+	return (f->flags & 0x70) != 0;
+}
+
+/* a colour function's colours (its flags' bits 4..6: one to four) */
+H2_ALIGN static int h2fx_color_count(struct h2fx_function const *f)
+{
+	int n = (f->flags >> 4) & 7;
+
+	return n < 1 ? 1 : n > 4 ? 4 : n;
 }
 
 /* Halo 2's transition shapes */
@@ -546,6 +554,11 @@ H2_ALIGN static float h2fx_curve(struct h2fx_function const *f, long curve, floa
 /* (the part of a long event being made: Halo 2's emitter age, 0..1 -
 h2fx_effect_for slices such an event) */
 static float h2fx_emitter_age;
+/* (the effects made while it is set - a held weapon's attachments: the
+sword's blade glow - leave their particles in the world where they are
+born, Halo 2's local ones too: the blade's glow stays behind it as it
+swings, its arc) */
+static boolean h2fx_world_particles;
 
 /* the function's value (0..1 of its range) at x, the range input at r
 (an input of the emitter's age: the slice's) */
@@ -584,20 +597,30 @@ H2_ALIGN static void h2fx_rgb(struct h2fx_function const *f, float x, float r, f
 		return;
 	}
 	g = h2fx_clamp01(h2fx_fraction(f, x, r));
-	if (f->flags & 0x20)
+	/* (its colours by their count - the flags' bits 4..6, read off the
+	data: one the first; two the first and the last; three the first, the
+	second and the last (the third slot unused, often left black); four a
+	gradient through them all. Four were taken for none - the sword's
+	purple and blue glow, the fires' black to orange to white drawn white -
+	and three as four - a dip to the unused black mid-life) */
 	{
-		/* (two colours: the first and the last) */
-		for (c = 0; c < 3; c++)
-			rgb[c] = f->colors[0][c] + (f->colors[3][c] - f->colors[0][c]) * g;
-	}
-	else
-	{
-		/* (four: a gradient through them) */
-		float at = g * 3.0f;
-		int k = at >= 3.0f ? 2 : (int)at;
+		static int const slots[5][4] = { { 0 }, { 0 }, { 0, 3 }, { 0, 1, 3 }, { 0, 1, 2, 3 } };
+		int n = h2fx_color_count(f);
 
-		for (c = 0; c < 3; c++)
-			rgb[c] = f->colors[k][c] + (f->colors[k + 1][c] - f->colors[k][c]) * (at - (float)k);
+		if (n == 1)
+		{
+			for (c = 0; c < 3; c++)
+				rgb[c] = f->colors[0][c];
+		}
+		else
+		{
+			float at = g * (float)(n - 1);
+			int k = at >= (float)(n - 1) ? n - 2 : (int)at;
+			float const *from = f->colors[slots[n][k]], *to = f->colors[slots[n][k + 1]];
+
+			for (c = 0; c < 3; c++)
+				rgb[c] = from[c] + (to[c] - from[c]) * (at - (float)k);
+		}
 	}
 }
 
@@ -1040,6 +1063,16 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	/* how many: Halo 2's rate is particles a tick, for the event's ticks
 	(more than an entry holds: more entries; capped, half - the Vita) */
 	h2fx_bounds(&rate, 1.0f, bounds);
+	/* (a rate of the effect's A or B scale - an attachment's: the sword's
+	glow by its turned_on - at its full scale: this engine scales the count
+	by A itself where it has the function, else it is always full) */
+	if (rate.present && (rate.input == 9 || rate.input == 10))
+	{
+		float a = h2fx_scalar(&rate, 1.0f, 0.0f, 1.0f), b = h2fx_scalar(&rate, 1.0f, 1.0f, 1.0f);
+
+		bounds[0] = a < b ? a : b;
+		bounds[1] = a < b ? b : a;
+	}
 	{
 		float ticks = event_duration * 30.0f, n[2];
 		long most = h2fx.tier == H2_PARTICLE_STYLE_TIER_CAPPED ? 2 : H2FX_MAXIMUM_REPEATS;
@@ -1267,7 +1300,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 			m->disposition = 0;
 		if (m->camera_mode < 0 || m->camera_mode > 3)
 			m->camera_mode = 0;
-		m->attached = coordinates == 1;
+		m->attached = coordinates == 1 && !h2fx_world_particles;
 	}
 	m->style.flags |= H2_PARTICLE_STYLE_SCALE | H2_PARTICLE_STYLE_ALPHA | H2_PARTICLE_STYLE_COLOR;
 	/* (HALO_H2_EFFECTS_DUMP=name: the emitters of the effects so named, as made) */
@@ -1795,6 +1828,13 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		long barrel_count, effect_count, k;
 		unsigned long barrels, effects;
 
+		/* (its attachments: the sword's blade_on - the blade's glow, its
+		purple and blue haze and the arc it leaves as it swings - Halo 2's
+		attachment at its glow markers; its lights and sounds the stand-in's) */
+		snprintf(name, sizeof(name), "h2\\weapons\\%s", w->name);
+		h2fx_world_particles = TRUE;
+		h2fx_attachment_purposes(build, w->h2_tag, name, 'weap');
+		h2fx_world_particles = FALSE;
 		if (!h2_cache_tag_get(cache, w->h2_tag, &t) || !h2_cache_block(cache, t.address + 0x2D0, 0xEC, &barrel_count, &barrels) ||
 			barrel_count < 1)
 		{
@@ -2423,6 +2463,10 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		light is, its running lights) */
 		memcpy(region_at(r, o + 0x30), t->scale[0] && (light_scales[0] || light_scales[2]) ? light_scales :
 			t->contrail != NONE ? contrail_scales : effect_scales, 6);
+		/* (a weapon's - the sword's glow, Halo 2's by its turned_on: always
+		on here, the stand-in's light's function is its firing) */
+		if (t->group == 'weap')
+			memset(region_at(r, o + 0x30), 0, 6);
 		/* (a boost's - the Ghost's plasma vent flash and contrail -: by the
 		vehicle's C out, its boost power: h2_vehicles.c, vehicles.c's mode
 		13; none while it does not boost) */
@@ -2454,7 +2498,7 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 		{
 			/* (a vehicle's: looping while it exists - Halo 2 starts an
 			attachment's effect again as it ends) */
-			h2fx_loop_all = t->group == 'vehi';
+			h2fx_loop_all = t->group == 'vehi' || t->group == 'weap';
 			h2fx_scale_counts = t->group == 'vehi' && t->scale[0];
 			effect_root = h2fx_effect_write(r, t->effect, 0, particle_first, FALSE);
 			h2fx_loop_all = FALSE;

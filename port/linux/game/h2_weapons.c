@@ -76,7 +76,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 58,
+	H2_WEAPONS_BUILDER_VERSION = 59,
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -928,23 +928,11 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		light = p[2] > light ? p[2] : light;
 		if (kind == 2)
 		{
-			/* (a sword's blade: its mask's outline the plasma's edges, black
-			about it - nothing drawn past the blade's shape - blue where
-			faint, a sky blue where bright, white at the hottest: the owner's
-			MCC frames) */
-			float l = light / 255.0f, white = l > 0.55f ? (l - 0.55f) / 0.45f : 0.0f;
-			float r = 70.0f * l * 1.6f, g = 190.0f * l * 1.6f, bl = 255.0f * l * 1.8f;
-			int c;
-			float rgb[3];
-
-			rgb[0] = r + (225.0f - r) * white;
-			rgb[1] = g + (250.0f - g) * white;
-			rgb[2] = bl + (255.0f - bl) * white;
-			for (c = 0; c < 3; c++)
-				rgb[c] = rgb[c] > 255.0f ? 255.0f : rgb[c];
-			p[0] = (unsigned char)rgb[2];
-			p[1] = (unsigned char)rgb[1];
-			p[2] = (unsigned char)rgb[0];
+			/* (a sword's blade: its mask is coloured - the plasma's edges
+			pink and magenta, blue to white within, black about it, nothing
+			drawn past the blade's shape - its own colours, as the owner's
+			MCC frames show the blade; made blue to white from its
+			brightness alone, the blade was a pale cyan card) */
 			p[3] = 255;
 			continue;
 		}
@@ -1078,6 +1066,65 @@ H2_ALIGN static short h2w_crystal_shader(struct build *build, long shader_tag)
 	for (c = 0; c < 3; c++)
 		sh->illum_color[c] = glow[c];
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s crystal", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	made[made_count].build = (long)(unsigned long)build;
+	made[made_count].shader_tag = shader_tag;
+	made[made_count].shader = (short)build->shader_count++;
+	return made[made_count++].shader;
+}
+
+/* Halo 2's first-person crystals (the needler's needles, one_alpha_env:
+"one alpha" - their colour added, what is behind them dimmed by their
+alpha, a half) as a transparent shader of their own colour map (a dark root
+to a magenta tip, its alpha the half) blended so - this engine's alpha
+multiply add (one, one less the alpha): the crystals see-through as the
+owner's MCC frames show them, the gun and the world behind them; NONE if
+it cannot be (then the lit crystal) */
+H2_ALIGN static short h2w_crystal_transparent(struct build *build, long shader_tag)
+{
+	static struct { long build; long shader_tag; short shader; } made[8];
+	static long made_count;
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, k, colour = NONE, b;
+	unsigned long definitions, bitmaps;
+	struct shader *sh;
+
+	for (k = 0; k < made_count; k++)
+	{
+		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag)
+			return made[k].shader;
+	}
+	if (getenv("HALO_H2_OPAQUE_CRYSTALS") || made_count >= 8 || build->shader_count >= MAXIMUM_SHADERS ||
+		!h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+	{
+		return NONE;
+	}
+	/* (its colour map: not its reflection's cube, its specular mask or a
+	default) */
+	for (k = 0; k < bitmap_count && colour == NONE; k++)
+	{
+		long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+		char const *name = candidate != NONE ? h2_cache_tag_name(cache, candidate) : "";
+
+		if (candidate != NONE && !strstr(name, "default_") && !strstr(name, "reflection_maps") && !strstr(name, "specular") &&
+			!strstr(name, "mask") && !bitmap_tag_is_cube(build, candidate))
+		{
+			colour = candidate;
+		}
+	}
+	if (colour == NONE || (b = bitmap_for(build, colour)) == NONE)
+		return NONE;
+	sh = &build->shaders[build->shader_count];
+	memset(sh, 0, sizeof(*sh));
+	sh->h2_tag = NONE;
+	sh->bitmap = b;
+	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	sh->group = 'schi';
+	sh->blend = 7;          /* alpha multiply add: one, one less the alpha */
+	sh->rendered = TRUE;
+	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s glass", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
 	made[made_count].build = (long)(unsigned long)build;
 	made[made_count].shader_tag = shader_tag;
 	made[made_count].shader = (short)build->shader_count++;
@@ -1589,8 +1636,13 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			else if (strstr(name, "needle") && ((template_tag != NONE &&
 				strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\one_alpha_env")) || strstr(name, "luminous")))
 			{
-				short crystal = h2w_crystal_shader(build, shader);
+				/* (the first-person crystals see-through, as Halo 2's
+				one_alpha_env; the world model's, an illum template, lit) */
+				short crystal = template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\one_alpha_env") ?
+					h2w_crystal_transparent(build, shader) : NONE;
 
+				if (crystal == NONE)
+					crystal = h2w_crystal_shader(build, shader);
 				if (crystal != NONE)
 					shaders[i] = crystal;
 			}
@@ -2345,6 +2397,7 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 	struct h2w_graph *graph;
 	long node_count, animation_count, i, k;
 	unsigned long nodes, animations;
+	boolean ammunition_nodes[2][H2W_MAXIMUM_GRAPH_NODES];
 
 	if (!h2_cache_tag_get(cache, jmad, &t) ||
 		!h2_cache_block(cache, t.address + 0xC, 0x20, &node_count, &nodes) ||
@@ -2407,6 +2460,45 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 	}
 	for (k = 0; k < H2W_FIRST_PERSON_SLOTS; k++)
 		graph->slots[0][k] = graph->slots[1][k] = NONE;
+	/* the nodes each set's ammunition animation moves (the needler's
+	crystals): Halo 2's replacement sets them whatever the base animation
+	has, this engine's overlay adds to the base - so the base animations
+	leave them at the model's pose, and the overlay (its pose less that
+	one) puts them where Halo 2 does. The single needler's idle and firing
+	poses hold the crystals out: added to the overlay's, out twice as far
+	(the dual-wield poses hold them in) */
+	{
+		long n;
+
+		memset(ammunition_nodes, 0, sizeof(ammunition_nodes));
+		for (i = 0; i < animation_count; i++)
+		{
+			unsigned char const *e = h2_cache_at(cache, animations + 0x60 * i, 0x60);
+			char name[64];
+			struct h2w_samples s;
+			int set;
+
+			if (!e || e[0x10] != 2)
+				continue;
+			h2_cache_string(cache, read32(e), name, sizeof(name));
+			if (!strcmp(name, "first_person:ammunition"))
+				set = 0;
+			else if (!strcmp(name, "first_person:dual:ammunition"))
+				set = 1;
+			else
+				continue;
+			if (!h2w_animation_decode(build, animations + 0x60 * i, node_count, &s))
+				continue;
+			for (n = 0; n < graph->node_count; n++)
+			{
+				short from = graph->nodes[n].source;
+
+				ammunition_nodes[set][n] = (s.rotation[from] && s.rotation_animated[from]) ||
+					(s.translation[from] && s.translation_animated[from]) || (s.scale[from] && s.scale_animated[from]);
+			}
+			h2w_samples_free(&s);
+		}
+	}
 	for (i = 0; i < animation_count && graph->animation_count < H2W_MAXIMUM_ANIMATIONS; i++)
 	{
 		unsigned char const *e = h2_cache_at(cache, animations + 0x60 * i, 0x60);
@@ -2483,6 +2575,22 @@ H2_ALIGN static struct h2w_graph *h2w_graph_make(struct build *build, long jmad,
 				continue;
 			}
 			type = 1;
+		}
+		else if (type == 0)
+		{
+			/* (a base pose: the ammunition's nodes at the model's - above) */
+			long n;
+
+			for (n = 0; n < graph->node_count; n++)
+			{
+				if (!ammunition_nodes[set][n])
+					continue;
+				free(s.rotation[n]);
+				free(s.translation[n]);
+				free(s.scale[n]);
+				s.rotation[n] = s.translation[n] = s.scale[n] = NULL;
+				s.rotation_animated[n] = s.translation_animated[n] = s.scale_animated[n] = FALSE;
+			}
 		}
 		a = &graph->animations[graph->animation_count];
 		if (!h2w_animation_make(graph, model, &s, type == 1 ? _animation_overlay : _animation_base, name, a))
