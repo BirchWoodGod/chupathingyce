@@ -47,6 +47,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_level.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
+#include "h2_damage.h"
 #include "h2_caps.h"
 #include "h2_objanim.h"
 #include "scene_pack.h"
@@ -1172,6 +1173,153 @@ H2_ALIGN static void dxt1_decode(unsigned char const *in, unsigned long w, unsig
 	}
 }
 
+/* a bitmap tag's first image decoded, B G R A (DXT1; DXT3/5's colour
+halves; 32-bit as it is), its size; NULL if it cannot be (or is past
+256 or not a multiple of 4 on a side) */
+H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsigned short *w, unsigned short *h)
+{
+	unsigned long size = 0;
+	unsigned short format = 0;
+	unsigned char *raw = image_pixels(build, tag, w, h, &format, &size), *rgba;
+
+	if (!raw)
+		return NULL;
+	if (!*w || !*h || *w > 256 || *h > 256 || (*w & 3) || (*h & 3) || !(rgba = malloc((unsigned long)*w * *h * 4)))
+	{
+		free(raw);
+		return NULL;
+	}
+	if (format == 14 && size >= (unsigned long)*w * *h / 2)
+		dxt1_decode(raw, *w, *h, rgba);
+	else if ((format == 15 || format == 16) && size >= (unsigned long)*w * *h)
+	{
+		unsigned long blocks = ((unsigned long)*w / 4) * (*h / 4), n;
+		unsigned char *colour = malloc(blocks * 8);
+
+		if (!colour)
+		{
+			free(raw);
+			free(rgba);
+			return NULL;
+		}
+		for (n = 0; n < blocks; n++)
+			memcpy(colour + 8 * n, raw + 16 * n + 8, 8);
+		dxt1_decode(colour, *w, *h, rgba);
+		free(colour);
+	}
+	else if ((format == 10 || format == 11) && size >= (unsigned long)*w * *h * 4)
+		memcpy(rgba, raw, (unsigned long)*w * *h * 4);
+	else
+	{
+		free(raw);
+		free(rgba);
+		return NULL;
+	}
+	free(raw);
+	return rgba;
+}
+
+/* a level object's Halo 2 plasma shader (transparent\plasma_alpha: the
+flywheels' panels - their lightning streak and blue static) as a glow
+map. Halo 2 draws plasma as the thin lines where a noise moved by its
+offset map crosses the middle, cut by its mask, coloured from its first
+pixel constant (faint) to its fourth (bright); this engine has no such
+shader, and the offset map added as it was drew white blotches over the
+panels (its mask alone, whole lavender panels). Here, still: the lines
+where the offset map itself crosses its middle (the streak map's ragged
+band: two jagged bolts; the static's: squiggles), times the mask, in
+those colours - a 32-bit bitmap at the mask's size, NONE if it cannot be */
+H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, bitmap_count, constant_count, k, mask = NONE, offset = NONE;
+	unsigned long definitions, bitmaps, constants, colours[4] = { 0x404040UL, 0, 0, 0xFFFFFFUL };
+	unsigned short w = 0, h = 0, ow = 0, oh = 0;
+	unsigned char *rgba, *lines, *pixels;
+	char path[96];
+	long x, y;
+
+	if (getenv("HALO_H2_PLASMA_AS_OFFSET") ||
+		!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+	{
+		return NONE;
+	}
+	if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count >= 4)
+	{
+		colours[0] = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+		colours[3] = h2_cache_read32(cache, constants + 12) & 0xFFFFFFUL;
+	}
+	/* (its maps: the offset first, then the noise (a default), the mask) */
+	for (k = 0; k < bitmap_count; k++)
+	{
+		long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+		char const *name = candidate != NONE ? h2_cache_tag_name(cache, candidate) : "";
+
+		if (candidate == NONE)
+			continue;
+		if (mask == NONE && strstr(name, "mask"))
+			mask = candidate;
+		else if (offset == NONE && strstr(name, "offset"))
+			offset = candidate;
+	}
+	if (mask == NONE || offset == NONE || !(rgba = image_decoded(build, mask, &w, &h)))
+		return NONE;
+	if (!(lines = image_decoded(build, offset, &ow, &oh)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	/* (at the larger of the two maps' sizes) */
+	{
+		unsigned short W = w > ow ? w : ow, H = h > oh ? h : oh;
+		unsigned char *out = malloc((unsigned long)W * H * 4);
+
+		if (!out)
+		{
+			free(rgba);
+			free(lines);
+			return NONE;
+		}
+		for (y = 0; y < H; y++)
+		{
+			for (x = 0; x < W; x++)
+			{
+				unsigned char const *mp = rgba + 4 * ((y * h / H) * w + x * w / W);   /* B G R A */
+				unsigned char const *o = lines + 4 * ((y * oh / H) * ow + x * ow / W);
+				unsigned char *q = out + 4 * (y * W + x);
+				float m = (mp[0] > mp[1] ? (mp[0] > mp[2] ? mp[0] : mp[2]) : (mp[1] > mp[2] ? mp[1] : mp[2])) / 255.0f;
+				float v = o[1] / 255.0f, l = 1.0f - fabsf(v - 0.5f) * 7.0f;
+				int c;
+
+				l = l < 0.0f ? 0.0f : l * l;
+				l *= m;
+				for (c = 0; c < 3; c++)
+				{
+					/* (B G R: the constants' bytes 0 1 2) */
+					float faint = (float)((colours[0] >> (8 * c)) & 255), bright = (float)((colours[3] >> (8 * c)) & 255);
+
+					q[c] = (unsigned char)((faint + (bright - faint) * l) * l);
+				}
+				q[3] = 255;
+			}
+		}
+		free(rgba);
+		free(lines);
+		w = W, h = H;
+		rgba = out;
+	}
+	if (!(pixels = malloc((unsigned long)w * h * 4)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	swizzle_into(pixels, rgba, w, h, 4);
+	free(rgba);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s plasma", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	return bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
+}
+
 /* the water's ripple map (its shader's V8U8 postprocess map as a normal
 map, A8R8G8B8, 4 mips) and reflection (a cube, 6 faces of 64, A8R8G8B8, of
 the sky dome: a fisheye seen from below, its middle the zenith; under the
@@ -2024,6 +2172,18 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = bitmap_for(build, map);
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (plasma - the flywheels' lightning and static: its mask's glow
+		in its colours, added, not its offset map) */
+		if (strstr(template_name, "\\transparent\\plasma"))
+		{
+			long glow = plasma_glow_bitmap(build, tag, t.address);
+
+			if (glow != NONE)
+			{
+				s->bitmap = glow;
+				s->blend = 3;
+			}
+		}
 		/* (the Ghost's plasma vents - its blue glow panels - lit only as it boosts:
 		faded by the vehicle's C out, h2_vehicles.c) */
 		if (strstr(h2_cache_tag_name(build->cache, tag), "\\ghost\\shaders\\plasma_vent") && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
@@ -5766,6 +5926,64 @@ static struct
 	{ "spectre", 'vehi', "vehicles\\warthog\\warthog" },
 };
 
+/* a Halo 2 placement's game type (its scenario's netgame equipment,
+starting locations and starting equipment, four each) as this engine's
+(match_game_type): the two enums agree on none, CTF, slayer, oddball, king
+and race and on the three "all" entries (12 all games, 13 all except CTF,
+14 all except CTF and race); Halo 2's own (headhunter, juggernaut,
+territories, stub, ignored, medic, VIP, infection) have no game of this
+engine's here, so none (0: matches no game) */
+static short h2_game_type(short game_type)
+{
+	return (game_type >= 0 && game_type <= 5) || (game_type >= 12 && game_type <= 14) ? game_type : 0;
+}
+
+/* a Halo 2 netgame placement's spawn time in seconds: its own (0x0E),
+else its item or vehicle collection's (0x08), else 0 (the default, 30;
+Halo 2's function_15ac50) */
+static short h2_netgame_spawn_time(struct h2_cache *cache, unsigned char const *placement, long collection)
+{
+	short spawn_time = read16(placement + 0xE);
+	struct h2_cache_tag tag;
+
+	if (!spawn_time && collection != NONE && h2_cache_tag_get(cache, collection, &tag) &&
+		(tag.group_tag == 'itmc' || tag.group_tag == 'vehc'))
+	{
+		unsigned char const *p = h2_cache_at(cache, tag.address + 8, 2);
+
+		if (p)
+			spawn_time = read16(p);
+	}
+	return spawn_time > 0 ? spawn_time : 0;
+}
+
+/* a Halo 2 placement's four game types as this engine's vehicle
+placement's multiplayer spawn flags (0x5A: the game types it is placed in
+by default, bit 0 slayer, 1 CTF, 2 king, 3 oddball, then the same bits
+eight higher, allowed - custom_edition_objects.c; bit 4, race, is this
+port's, read by game_engine_vehicle_placement_allowed for a Halo 2 level) */
+static unsigned short h2_vehicle_spawn_flags(unsigned char const *game_types)
+{
+	static unsigned char const bits[6] = { 0, 1 << 1, 1 << 0, 1 << 3, 1 << 2, 1 << 4 };
+	unsigned short flags = 0;
+	int g;
+
+	for (g = 0; g < 4; g++)
+	{
+		short game_type = h2_game_type(read16(game_types + 2 * g));
+
+		if (game_type >= 1 && game_type <= 5)
+			flags |= bits[game_type];
+		else if (game_type == 12)
+			flags |= 0x1F;
+		else if (game_type == 13)
+			flags |= 0x1D;
+		else if (game_type == 14)
+			flags |= 0x0D;
+	}
+	return (unsigned short)(flags | (flags << 8));
+}
+
 /* the stand-in a Halo 2 collection's name has, NONE if none */
 static long netgame_stand_in(char const *name)
 {
@@ -7554,6 +7772,9 @@ H2_ALIGN boolean h2_level_build(
 	long h2w_first, fx_first;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
+	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
+	long starting_count = 0;
+	unsigned long starting_items = 0;
 	boolean multiplayer = FALSE;
 	short *shader_soso = NULL, *soso_shader = NULL, *object_graph = NULL;
 	/* (the animated objects' collision models, h2_objanim.c: one an object) */
@@ -7910,6 +8131,29 @@ H2_ALIGN boolean h2_level_build(
 				if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
 					stand_in_itmc[n] = itmc_count++;
 			}
+			/* (and the item collections a player starts with: the
+			starting equipment's six at 0x3C, as this engine's starting
+			equipment's) */
+			if (multiplayer && h2_cache_block(build->cache, scenario.address + 0x128, 0x9C, &starting_count, &starting_items))
+			{
+				long k;
+
+				if (starting_count > 16)
+					starting_count = 16;
+				for (i = 0; i < starting_count; i++)
+				{
+					for (k = 0; k < 6; k++)
+					{
+						long collection = h2_cache_reference(build->cache, starting_items + 0x9C * i + 0x3C + 8 * k);
+						long n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+
+						if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
+							stand_in_itmc[n] = itmc_count++;
+					}
+				}
+			}
+			else
+				starting_count = 0;
 		}
 	}
 	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
@@ -8113,10 +8357,21 @@ H2_ALIGN boolean h2_level_build(
 					unsigned char const *h = h2_cache_at(build->cache, h2_starts + 0x34 * count, 0x34);
 
 					memcpy(o, h, 16);
-					/* (its team (Halo 2's at 0x10), every game type: all games, 12) */
+					/* (its team (Halo 2's at 0x10), its four game types (0x14,
+					as this engine's: h2_game_type) and, in the padding after
+					them, Halo 2's four spawn types (0x1C: both, initial spawn
+					only, respawn only - h2_rules.c's spawns read them) */
 					write16(o + 0x10, multiplayer ? read16(h + 0x10) : 0);
 					write16(o + 0x12, 0);
-					write16(o + 0x14, multiplayer ? 12 : 0);
+					{
+						int g;
+
+						for (g = 0; g < 4; g++)
+						{
+							write16(o + 0x14 + 2 * g, multiplayer ? h2_game_type(read16(h + 0x14 + 2 * g)) : 0);
+							write16(o + 0x1C + 2 * g, multiplayer ? read16(h + 0x1C + 2 * g) : 0);
+						}
+					}
 				}
 				else
 					writef(o + 8, 1.0f);
@@ -8188,9 +8443,14 @@ H2_ALIGN boolean h2_level_build(
 				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
 				unsigned char *o;
 
+				unsigned char placement[0x90];
+
 				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
 				if (!h || n == NONE || stand_in_kit[n] == NONE)
 					continue;
+				/* (its own copy: the reads below may move the cache's pieces) */
+				memcpy(placement, h, sizeof(placement));
+				h = placement;
 				if (netgame_stand_ins[n].group == 'vehi')
 				{
 					o = region_at(&tags, vehicle_placements + 120 * done_vehicles++);
@@ -8202,19 +8462,194 @@ H2_ALIGN boolean h2_level_build(
 					o[0x24] = 0xFF;
 					writef(o + 0x48, 1.0f);
 					o[0x56] = 0;
-					write16(o + 0x58, 0x0F0F);   /* every game type's default and allowed */
+					o[0x58] = 0x0F;
+					o[0x59] = 0x0F;
+					/* (the game types it is placed in, Halo 2's - a vehicle
+					of one game type alone, Zanzibar's CTF Ghost, stays out
+					of the others - and Halo 2's respawn rules in the
+					padding after them, h2_rules.c's: its spawn time, its
+					respawn-on-empty time, its timer's start, its flags and
+					classification) */
+					write16(o + 0x5A, h2_vehicle_spawn_flags(h + 4));
+					write16(o + 0x5C, h2_netgame_spawn_time(build->cache, h, collection));
+					write16(o + 0x5E, read16(h + 0x10));
+					write16(o + 0x60, read16(h + 0x12));
+					o[0x62] = (unsigned char)read32(h);
+					o[0x63] = h[0x14];
 				}
 				else
 				{
+					int g;
+
 					o = region_at(&tags, equipment + 144 * done_items++);
-					write16(o + 4, 12);          /* all games */
+					/* (Halo 2's levitate, this engine's "at rest" bit 0) */
+					write32(o, read32(h) & 1);
+					for (g = 0; g < 4; g++)
+						write16(o + 4 + 2 * g, h2_game_type(read16(h + 4 + 2 * g)));
 					write16(o + 0xC, -1);
-					write16(o + 0xE, read16(h + 0xE));
+					write16(o + 0xE, h2_netgame_spawn_time(build->cache, h, collection));
+					write32(o + 0x10, 0xFFFFFFFFUL);
+					/* (Halo 2's respawn rules in the padding, h2_rules.c's:
+					its respawn-on-empty time, when its timer starts (0 on
+					pick up, 1 on body depletion), its flags (destroy the
+					one there at a new spawn), classification and team) */
+					write16(o + 0x14, read16(h + 0x10));
+					write16(o + 0x16, read16(h + 0x12));
+					o[0x18] = (unsigned char)read32(h);
+					o[0x19] = h[0x14];
+					write16(o + 0x1A, read16(h + 0xC));
 					memcpy(o + 0x40, h + 0x40, 12);
 					memcpy(o + 0x4C, h + 0x4C, 4);
 					region_reference(&tags, equipment + 144 * (done_items - 1) + 0x50, 'itmc',
 						tag_id(itmc_first + stand_in_itmc[n]));
 				}
+			}
+		}
+		/* the netgame flags (Halo 2's, the scenario's at 0x118, 0x20 each;
+		this engine's at 0x378, 148 each): CTF flag spawns of red and blue
+		as CTF flags of their team, oddball spawns as ball spawns (their team
+		index the ball's: 0, 1, ...), teleporter sources and destinations
+		(paired by Halo 2's identifier), and each king hill's points
+		(Halo 2's hills 0..7, in the order of their identifiers) as hill
+		flags of that hill. Without them a CTF game found no flag to
+		create and read through none (ctf_engine_initialize_for_new_map),
+		and oddball and king had no ball or hill */
+		if (multiplayer && !tags.b.failed)
+		{
+			struct h2_cache_tag scenario;
+			long flag_count = 0, made = 0, balls = 0, pass;
+			unsigned long flags = 0, out = 0;
+
+			if (h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario) &&
+				h2_cache_block(build->cache, scenario.address + 0x118, 0x20, &flag_count, &flags) && flag_count > 0)
+			{
+				if (flag_count > 256)
+					flag_count = 256;
+				/* (twice: counted, then written) */
+				for (pass = 0; pass < 2 && !tags.b.failed; pass++)
+				{
+					long hill, identifier;
+
+					if (pass == 1)
+					{
+						if (!made)
+							break;
+						out = region_block(&tags, scenario_root + 0x378, made, 148);
+						made = balls = 0;
+					}
+					for (i = 0; i < flag_count && !tags.b.failed; i++)
+					{
+						unsigned char const *h = h2_cache_at(build->cache, flags + 0x20 * i, 0x20);
+						short type = h ? read16(h + 0x10) : NONE, team = h ? read16(h + 0x12) : NONE, ce_type = NONE, ce_team = 0;
+
+						if (type == 0 && (team == 0 || team == 1))
+							ce_type = 0, ce_team = team;
+						else if (type == 4)
+							ce_type = 2, ce_team = (short)balls++;
+						else if (type == 7 || type == 8)
+							ce_type = type == 7 ? 6 : 7, ce_team = read16(h + 0x14);
+						if (ce_type == NONE)
+							continue;
+						if (pass == 1)
+						{
+							unsigned char *o = region_at(&tags, out + 148 * made);
+
+							memcpy(o, h, 16);
+							write16(o + 0x10, ce_type);
+							write16(o + 0x12, ce_team);
+						}
+						made++;
+					}
+					for (hill = 0; hill < 8 && !tags.b.failed; hill++)
+					{
+						for (identifier = 0; identifier < 64 && !tags.b.failed; identifier++)
+						{
+							for (i = 0; i < flag_count && !tags.b.failed; i++)
+							{
+								unsigned char const *h = h2_cache_at(build->cache, flags + 0x20 * i, 0x20);
+
+								if (!h || read16(h + 0x10) != 11 + hill || read16(h + 0x14) != identifier)
+									continue;
+								if (pass == 1)
+								{
+									unsigned char *o = region_at(&tags, out + 148 * made);
+
+									memcpy(o, h, 16);
+									write16(o + 0x10, 8);
+									write16(o + 0x12, (short)hill);
+								}
+								made++;
+							}
+						}
+					}
+				}
+			}
+		}
+		/* the players' starting equipment (Halo 2's, the scenario's at 0x128:
+		Zanzibar's slayer an SMG alone; this engine's at 0x390, 204 bytes
+		each, which the game engine starts a player with when the variant's
+		starting equipment is the map's, game_engine.c
+		handle_custom_starting_equipment): its flags (no grenades, plasma
+		grenades: the same bits), its game types and its six item
+		collections, each the kit's stand-in collection */
+		if (multiplayer && starting_count > 0 && !tags.b.failed)
+		{
+			unsigned long starting = region_block(&tags, scenario_root + 0x390, starting_count, 204);
+
+			for (i = 0; i < starting_count && !tags.b.failed; i++)
+			{
+				unsigned char h[0x9C];
+				unsigned char const *source = h2_cache_at(build->cache, starting_items + 0x9C * i, 0x9C);
+				unsigned char *o;
+				int k;
+
+				if (!source)
+					continue;
+				memcpy(h, source, sizeof(h));
+				o = region_at(&tags, starting + 204 * i);
+				write32(o, read32(h) & 3);
+				for (k = 0; k < 4; k++)
+					write16(o + 4 + 2 * k, h2_game_type(read16(h + 4 + 2 * k)));
+				for (k = 0; k < 6; k++)
+				{
+					long collection = h2_cache_reference(build->cache, starting_items + 0x9C * i + 0x3C + 8 * k);
+					long n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+
+					region_reference(&tags, starting + 204 * i + 0x3C + 16 * k, 'itmc',
+						n != NONE && stand_in_itmc[n] != NONE && stand_in_kit[n] != NONE ?
+							tag_id(itmc_first + stand_in_itmc[n]) : 0xFFFFFFFFUL);
+				}
+			}
+		}
+		/* the powerups' durations (the kit's active camouflage and over
+		shield, Halo 2's: its equipment's powerup time at 0x130, camouflage
+		45 s, this engine's at 0x30C) */
+		if (multiplayer && !tags.b.failed)
+		{
+			static struct { char const *stand_in; char const *h2; } const powerups[] =
+			{
+				{ "invisibility", "objects\\powerups\\active_camouflage\\active_camouflage" },
+				{ "overshield", "objects\\powerups\\over_shield\\over_shield" },
+			};
+			int k;
+
+			for (k = 0; k < (int)(sizeof(powerups) / sizeof(powerups[0])); k++)
+			{
+				long n = netgame_stand_in(powerups[k].stand_in);
+				long h2 = h2_cache_tag_find(build->cache, 'eqip', powerups[k].h2);
+				struct h2_cache_tag tag;
+				unsigned char const *time;
+				unsigned long root;
+
+				if (n == NONE || h2 == NONE || !h2_cache_tag_get(build->cache, h2, &tag) ||
+					!(time = h2_cache_at(build->cache, tag.address + 0x130, 4)))
+				{
+					continue;
+				}
+				n = stand_in_kit[n];
+				root = n >= 0 ? read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * n + 20)) : 0;
+				if (root && read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * n)) == 'eqip')
+					write32(region_at(&tags, root - tags.link + 0x30C), read32(time));
 			}
 		}
 		/* the water's fog (this engine's fog: is water, opaque at its depth;

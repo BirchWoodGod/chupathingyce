@@ -201,8 +201,10 @@ symbols in this file:
 /* ---------- headers */
 
 #include "cseries.h"
+#include <math.h>
 #include "weapons.h"
 #include "units/dual_wield.h" /* port: Halo 2's dual wielding */
+#include "items/h2_weapon_fields.h" /* port: Halo 2's weapons' fields */
 
 #include "equipment.h"
 #include "weapon_datum_flags.h"
@@ -222,6 +224,8 @@ symbols in this file:
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "game/players.h"
+#include "game/player_control.h"
+#include "math/periodic_functions.h"
 #include "interface/first_person_weapons.h"
 #include "models/model_animation_definitions.h"
 #include "objects/damage.h"
@@ -374,6 +378,9 @@ struct trigger_firing_effect
 };
 
 /* ---------- prototypes */
+
+void platform_log(char const *format, ...);
+
 
 real transition_function_evaluate(
 	short function_type,
@@ -629,6 +636,15 @@ void weapon_ready(
 	first_person_weapon_message_from_weapon(weapon_index, _first_person_weapon_message_ready);
 	weapon_effect_new(weapon_index, weapon_definition->weapon.ready_effect.index, 0.f, 0.f);
 	weapon->weapon.state_timer = weapon_get_first_person_animation_time(weapon_index, 0, _first_person_weapon_animation_ready, NONE);
+	{
+		static int logging = -1;
+
+		if (logging < 0)
+			logging = getenv("HALO_LOG_RELOAD") && atoi(getenv("HALO_LOG_RELOAD"));
+		if (logging)
+			platform_log("ready: %s: %d ticks (%.2f s)", tag_get_name(weapon->definition_index), (int)weapon->weapon.state_timer,
+				(double)weapon->weapon.state_timer / 30.0);
+	}
 
 	return;
 }
@@ -1744,7 +1760,23 @@ static void weapon_magazine_start_reload(
 				}
 
 				magazine->state = _magazine_reloading;
-				magazine->original_time = magazine->state_timer = weapon_get_first_person_animation_time(weapon_index, 0, _first_person_weapon_animation_reload_while_empty, reload_type);
+				/* port: (Halo 2's weapons) a reload lasts its animation: the
+				full magazine's or the empty one's, as the magazine is (Halo
+				2's function_105a80); Halo CE's weapons' are the same length */
+				magazine->original_time = magazine->state_timer = weapon_get_first_person_animation_time(weapon_index, 0,
+					(short)(h2_weapon_fields_get(weapon->definition_index) && magazine->rounds_loaded ?
+						_first_person_weapon_animation_reload_while_full : _first_person_weapon_animation_reload_while_empty), reload_type);
+				{
+					static int logging = -1;
+
+					if (logging < 0)
+						logging = getenv("HALO_LOG_RELOAD") && atoi(getenv("HALO_LOG_RELOAD"));
+					if (logging)
+						platform_log("reload: %s %s: %d ticks (%.2f s), %d of %d loaded, %d in reserve", tag_get_name(weapon->definition_index),
+							magazine->rounds_loaded ? "partly loaded" : "empty", (int)magazine->state_timer,
+							(double)magazine->state_timer / 30.0, (int)magazine->rounds_loaded, (int)magazine_definition->rounds_loaded_maximum,
+							(int)magazine->rounds_total);
+				}
 			}
 
 			weapon->weapon.flags &= ~FLAG(3);
@@ -2383,6 +2415,10 @@ static void trigger_create_projectiles(
 	struct weapon_definition *weapon_definition= weapon_definition_get(weapon->definition_index);
 	struct weapon_trigger_definition *trigger_definition= TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.triggers, trigger_index, struct weapon_trigger_definition);
 	long owner_object_index= weapon_get_owner_object_index(weapon_index);
+	/* port: (Halo 2's weapons) the barrel's other fields, and whether it is
+	dual wielded */
+	struct h2_weapon_fields const *h2_fields= trigger_index==0 ? h2_weapon_fields_get(weapon->definition_index) : NULL;
+	boolean h2_dual= h2_fields && dual_wield_weapon_is_dual(weapon_index);
 	char const *trigger_marker_names[MAXIMUM_NUMBER_OF_TRIGGERS_PER_WEAPON];
 	struct object_marker markers[MAXIMUM_MARKERS_PER_OBJECT];
 	short marker_count;
@@ -2537,14 +2573,41 @@ static void trigger_create_projectiles(
 					real fraction= TEST_FLAG(trigger_definition->flags, _weapon_trigger_analog_rate_of_fire_bit) ?
 						weapon->weapon.primary_trigger :
 						trigger->error;
+					real lower_bound= trigger_definition->projectile_error_angle_lower_bound;
+					real upper_bound= trigger_definition->projectile_error_angle_upper_bound;
 
-					error= (1.0f-fraction)*trigger_definition->projectile_error_angle_lower_bound + fraction*trigger_definition->projectile_error_angle_upper_bound;
+					/* port: (Halo 2's weapons) dual wielded, the barrel's
+					other error angles */
+					if (h2_fields && h2_dual)
+					{
+						lower_bound= h2_fields->dual_error_lower;
+						upper_bound= h2_fields->dual_error_upper;
+					}
+					error= (1.0f-fraction)*lower_bound + fraction*upper_bound;
 				}
 
 				if (!TEST_FLAG(trigger_definition->flags, _weapon_trigger_use_error_when_unzoomed_bit) ||
 					!TEST_FLAG(weapon->weapon.control_flags, _weapon_control_zoomed_bit))
 				{
-					random_vector_in_cone3d(&data.forward, trigger_definition->projectile_error_inner_cone_angle, error, &data.forward);
+					random_vector_in_cone3d(&data.forward,
+						h2_fields && h2_dual ? h2_fields->dual_error_minimum : trigger_definition->projectile_error_inner_cone_angle,
+						error, &data.forward);
+				}
+
+				{
+					/* port: (debug) HALO_LOG_SPREAD=1: each shot's angle off the aim, with its barrel's error */
+					static int logging= -1;
+
+					if (logging<0)
+						logging= getenv("HALO_LOG_SPREAD") && atoi(getenv("HALO_LOG_SPREAD"));
+					if (logging && projectile_index==0)
+					{
+						real dot= PIN(dot_product3d(&forward, &data.forward), -1.0f, 1.0f);
+
+						platform_log("spread: tick %ld %s local %d trigger %d error %.3f aim error %.3f deg shot %.3f deg%s", (long)game_time_get(),
+							tag_get_name(weapon->definition_index), (int)(owner_object_index!=NONE ? unit_get_local_player_index(owner_object_index) : NONE), (int)trigger_index, (double)trigger->error, (double)(error*57.29578f),
+							(double)(acos(dot)*57.29578), h2_dual ? " dual" : "");
+					}
 				}
 
 				if (projectile_index==0)
@@ -2569,6 +2632,11 @@ static void trigger_create_projectiles(
 				projectile_object_index= object_new(&data);
 				if (projectile_object_index!=NONE)
 				{
+					/* port: (Halo 2's weapons) a dual wielded barrel's
+					damage scale, in what is a projectile's item word of no
+					use (thousandths; 0: none) */
+					if (h2_fields && h2_dual && h2_fields->dual_damage_scale!=1.0f)
+						projectile_set_damage_scale(projectile_object_index, h2_fields->dual_damage_scale);
 					if (inside_bsp)
 					{
 						real_point3d camera_position;
@@ -2590,6 +2658,71 @@ static void trigger_create_projectiles(
 	}
 
 	return;
+}
+
+/* port: (Halo 2's weapons) the recoil fraction of a weapon (0 to 1: how
+long it has been fired), by the weapon's absolute index; its datum index
+beside it, an entry of a weapon since gone is not its successor's */
+static struct
+{
+	long weapon_index;
+	real fraction;
+} weapon_recoil_fractions[HALO_PORT_MAXIMUM_OBJECTS_PER_MAP];
+
+static real *weapon_recoil_fraction(
+	long weapon_index)
+{
+	long absolute_index= DATUM_INDEX_TO_ABSOLUTE_INDEX(weapon_index);
+
+	if (absolute_index<0 || absolute_index>=HALO_PORT_MAXIMUM_OBJECTS_PER_MAP)
+		absolute_index= 0;
+	if (weapon_recoil_fractions[absolute_index].weapon_index!=weapon_index)
+	{
+		weapon_recoil_fractions[absolute_index].weapon_index= weapon_index;
+		weapon_recoil_fractions[absolute_index].fraction= 0.0f;
+	}
+	return &weapon_recoil_fractions[absolute_index].fraction;
+}
+
+/* port: (Halo 2's weapons) a shot kicks the firing local player's view up:
+its barrel's angle change at the least and most as the recoil fraction goes
+0 to 1 on the barrel's curve (Halo 2's function_187510 adds it to the
+facing's pitch) */
+static void weapon_h2_recoil(
+	long weapon_index,
+	long owner_object_index,
+	struct h2_weapon_fields const *h2_fields)
+{
+	short local_player_index= owner_object_index!=NONE ? unit_get_local_player_index(owner_object_index) : NONE;
+
+	if (local_player_index!=NONE && h2_fields->recoil_upper!=0.0f)
+	{
+		real x= *weapon_recoil_fraction(weapon_index);
+		real curve;
+		real kick;
+		struct player_control *control= player_control_get(local_player_index);
+
+		switch (h2_fields->recoil_function)
+		{
+			case _transition_function_early: curve= (real)sqrt(x); break;
+			case _transition_function_very_early: curve= (real)sqrt(sqrt(x)); break;
+			case _transition_function_late: curve= x*x; break;
+			case _transition_function_very_late: curve= x*x*x*x; break;
+			case _transition_function_cosine: curve= ((real)sin(x*3.1415927f-1.5707964f)+1.0f)*0.5f; break;
+			default: curve= x; break;
+		}
+		kick= h2_fields->recoil_lower+(h2_fields->recoil_upper-h2_fields->recoil_lower)*curve;
+		control->desired_angles.pitch= PIN(control->desired_angles.pitch+kick, control->pitch_minimum, control->pitch_maximum);
+		{
+			static int logging= -1;
+
+			if (logging<0)
+				logging= getenv("HALO_LOG_RECOIL") && atoi(getenv("HALO_LOG_RECOIL"));
+			if (logging)
+				platform_log("recoil: %s fraction %.3f kick %.4f deg", tag_get_name(weapon_get(weapon_index)->definition_index),
+					(double)x, (double)(kick*57.29578f));
+		}
+	}
 }
 
 static void weapon_trigger_fire(
@@ -2804,6 +2937,15 @@ static void weapon_trigger_fire(
 		}
 
 		weapon_set_state(weapon_index, trigger_index ? _weapon_state_secondary_recoil : _weapon_state_primary_recoil, FALSE);
+
+		/* port: (Halo 2's weapons) the shot's recoil */
+		if (!misfired && trigger_index==0)
+		{
+			struct h2_weapon_fields const *h2_fields= h2_weapon_fields_get(weapon->definition_index);
+
+			if (h2_fields)
+				weapon_h2_recoil(weapon_index, owner_object_index, h2_fields);
+		}
 
 		if (!misfired)
 		{
@@ -3535,20 +3677,36 @@ boolean weapon_update(
 			}
 		}
 
-		if (trigger->state==_trigger_spewing || trigger->state==_trigger_recovering || triggers_down[trigger_index])
 		{
-			trigger->error+= trigger_definition->runtime_error_acceleration_time;
-			if (trigger->error>1.0f)
+			/* port: (Halo 2's weapons) dual wielded, the barrel's other
+			error times; and its recoil rising while it fires, falling after */
+			struct h2_weapon_fields const *h2_fields= trigger_index==0 ? h2_weapon_fields_get(weapon->definition_index) : NULL;
+			boolean h2_dual= h2_fields && dual_wield_weapon_is_dual(weapon_index);
+			boolean firing= trigger->state==_trigger_spewing || trigger->state==_trigger_recovering || triggers_down[trigger_index];
+			real error_rise= h2_dual ? h2_fields->dual_error_rise : trigger_definition->runtime_error_acceleration_time;
+			real error_fall= h2_dual ? h2_fields->dual_error_fall : trigger_definition->runtime_error_deceleration_time;
+
+			if (firing)
 			{
-				trigger->error= 1.0f;
+				trigger->error+= error_rise;
+				if (trigger->error>1.0f)
+				{
+					trigger->error= 1.0f;
+				}
 			}
-		}
-		else
-		{
-			trigger->error-= trigger_definition->runtime_error_deceleration_time;
-			if (trigger->error<0.0f)
+			else
 			{
-				trigger->error= 0.0f;
+				trigger->error-= error_fall;
+				if (trigger->error<0.0f)
+				{
+					trigger->error= 0.0f;
+				}
+			}
+			if (h2_fields && h2_fields->recoil_upper!=0.0f)
+			{
+				real *fraction= weapon_recoil_fraction(weapon_index);
+
+				*fraction= PIN(*fraction+(firing ? h2_fields->recoil_rise : -h2_fields->recoil_fall), 0.0f, 1.0f);
 			}
 		}
 	}

@@ -167,6 +167,13 @@ boolean biped_update(
 void biped_preprocess_node_orientations(
 	long biped_index,
 	struct real_orientation *node_orientations);
+/* port: (Halo 2's melee, bipeds.c) a player's melee's animations: its
+first-person slot or third-person weapon class slot (NONE: the usual
+melee's) and its strike's variant (NONE: any) */
+short biped_melee_animation(
+	long unit_index,
+	boolean first_person,
+	short *variant);
 
 /* ---------- globals */
 

@@ -395,6 +395,8 @@ void platform_log(const char *format, ...);
 #include "objects/objects.h"
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
+#include "objects/damage.h"
+#include "physics/collision_model_definitions.h"
 #include "devices/devices.h" /* port: @where logs the devices */
 #ifdef HALO_LINUX
 /* (@seat) */
@@ -5384,9 +5386,19 @@ static void main_test_commands_update(
 		else if (!strncmp(commands[index].command, "@kill ", 6))
 		{
 			long player_absolute_index = atol(commands[index].command + 6);
+			/* ("@kill P Q": by player Q, as a kill in the game) */
+			char const *killer_text = strchr(commands[index].command + 6, ' ');
+			long killer_absolute_index = killer_text ? atol(killer_text + 1) : NONE;
+			long killer_datum_index = NONE;
 			struct data_iterator iterator;
 			struct player_datum *player;
 
+			data_iterator_new(&iterator, player_data);
+			while (killer_absolute_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == killer_absolute_index)
+					killer_datum_index = iterator.datum_index;
+			}
 			data_iterator_new(&iterator, player_data);
 			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 			{
@@ -5394,7 +5406,7 @@ static void main_test_commands_update(
 					player->unit_index != NONE)
 				{
 					platform_log("test command: player %ld killed", player_absolute_index);
-					damage_kill_object_for_player(player->unit_index, NONE);
+					damage_kill_object_for_player(player->unit_index, killer_datum_index);
 				}
 			}
 		}
@@ -5402,6 +5414,27 @@ static void main_test_commands_update(
 		new one of the first weapon tag whose name has `name` in it given
 		instead, in its hands (the
 		bots' precision weapons: run_bots_test.sh's precision cases) */
+		/* "@grenade P type [count]": player P's unit given grenades of the type
+		(0 frag, 1 plasma) and holding them (a test of the throw) */
+		else if (!strncmp(commands[index].command, "@grenade ", 9))
+		{
+			long player_absolute_index = 0, type = 0, count = 2;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			sscanf(commands[index].command + 9, "%ld %ld %ld", &player_absolute_index, &type, &count);
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index && player->unit_index != NONE)
+				{
+					/* (the only grenades it has) */
+					unit_get(player->unit_index)->unit.grenade_counts[type ? 0 : 1] = 0;
+					unit_get(player->unit_index)->unit.grenade_counts[type ? 1 : 0] = 0;
+					unit_add_grenade_type_to_inventory(player->unit_index, (short)type, (short)count);
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@weapon ", 8))
 		{
 			long player_absolute_index = NONE;
@@ -5560,6 +5593,77 @@ static void main_test_commands_update(
 					h2_vehicle_damage_test_hit(iterator.index, definition_index, at);
 				platform_log("test command: vehicle %s hit at %.2f %.2f %.2f: body %.3f", tag_get_name(object->definition_index),
 					at[0], at[1], at[2], object->object.body_vitality);
+			}
+		}
+		/* @pain N name [head]: the first living biped not the first local
+		player's damaged up to N times (until it dies) by the damage effect
+		whose name has `name` in it, on its body's first material (or its
+		head's), and how many it took (Halo 2's damage model: h2_damage.c);
+		@vitals: each biped's shield and body */
+		else if (!strncmp(commands[index].command, "@pain ", 6) || !strcmp(commands[index].command, "@vitals"))
+		{
+			boolean vitals = commands[index].command[1] == 'v';
+			long times = 0, definition_index = NONE, tag_index, k, local_unit = NONE;
+			char name[64], where[16] = "";
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			if (!vitals && sscanf(commands[index].command + 6, "%ld %63s %15s", &times, name, where) >= 2)
+			{
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			if (local_player_get_player_index(0) != NONE)
+				local_unit = player_get(local_player_get_player_index(0))->unit_index;
+			object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				struct object_definition *definition = object_definition_get(object->definition_index);
+				struct collision_model *collision_model;
+				short material = NONE;
+
+				if (vitals)
+				{
+					platform_log("test command: vitals %08lx %s: shield %.2f of %.0f, body %.2f of %.0f%s", (unsigned long)iterator.index,
+						tag_get_name(object->definition_index), object->object.shield_vitality * object->object.maximum_shield_vitality,
+						object->object.maximum_shield_vitality, object->object.body_vitality * object->object.maximum_body_vitality,
+						object->object.maximum_body_vitality, TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+					continue;
+				}
+				if (definition_index == NONE || iterator.index == local_unit || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+					definition->object.collision_model.index == NONE)
+				{
+					continue;
+				}
+				collision_model = collision_model_definition_get(definition->object.collision_model.index);
+				for (k = 0; k < collision_model->resistance.materials.count && material == NONE; k++)
+				{
+					struct damage_resistance_material const *m =
+						TAG_BLOCK_GET_ELEMENT(&collision_model->resistance.materials, k, struct damage_resistance_material);
+
+					if (TEST_FLAG(m->flags, 0) == !strcmp(where, "head"))
+						material = (short)k;
+				}
+				for (k = 0; k < times && !TEST_FLAG(object->object.damage_flags, _object_dead_bit); k++)
+				{
+					struct damage_data damage;
+
+					damage_data_new(&damage, definition_index);
+					damage.origin = damage.epicenter = object->object.position;
+					scenario_location_from_point(&damage.location, &damage.origin);
+					object_cause_damage(&damage, iterator.index, NONE, NONE, material, NULL);
+				}
+				platform_log("test command: pain %s x%ld on %08lx's %s (material %d): %s, shield %.2f, body %.2f", tag_get_name(definition_index), k,
+					(unsigned long)iterator.index, *where ? where : "body", (int)material,
+					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? "dead" : "alive",
+					object->object.shield_vitality * object->object.maximum_shield_vitality,
+					object->object.body_vitality * object->object.maximum_body_vitality);
+				break;
 			}
 		}
 		/* @modelshaders NAME: each vehicle (tag name has NAME) model's regions,

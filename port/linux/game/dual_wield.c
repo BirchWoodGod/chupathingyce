@@ -137,6 +137,13 @@ boolean dual_wield_weapon_pairs(long weapon_index)
 	return weapon && dual_wield_definition_pairs(weapon->definition_index);
 }
 
+boolean dual_wield_weapon_is_dual(long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+
+	return weapon && weapon->object.parent_object_index != NONE && dual_wield_left_weapon(weapon->object.parent_object_index) != NONE;
+}
+
 boolean dual_wield_can_pick_up(long unit_index, long weapon_index)
 {
 	struct unit_datum *unit = unit_index != NONE ? unit_try_and_get(unit_index) : NULL;

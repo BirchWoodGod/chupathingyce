@@ -1766,12 +1766,27 @@ long scenario_tags_load(
 
 				h2_texture_sidecar_map_loaded(stripped_scenario_name);
 			}
+			/* port: Halo 2's gravity on a Halo 2 level, Halo CE's on any
+			other map (port/linux/game/h2_player_physics.c) */
+			{
+				extern void h2_player_physics_map_loaded(char const *scenario_name);
+
+				h2_player_physics_map_loaded(tag_get_name(result));
+			}
 			/* port: a Halo 2 level's crates' physics, from its Halo 2 map
 			(port/linux/game/ragdolls_props.c) */
 			{
 				extern void ragdolls_props_map_loaded(char const *map_name);
 
 				ragdolls_props_map_loaded(stripped_scenario_name);
+			}
+			/* port: a Halo 2 level's multiplayer rules (spawn influences,
+			zones, starting grenades), from its Halo 2 map
+			(port/linux/game/h2_rules.c) */
+			{
+				extern void h2_rules_map_loaded(char const *map_name);
+
+				h2_rules_map_loaded(stripped_scenario_name);
 			}
 #endif
 		}

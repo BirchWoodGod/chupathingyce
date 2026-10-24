@@ -17,7 +17,7 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 5,
+	H2_HUD_FILE_VERSION = 6,
 
 	H2_HUD_WIDGET_BITMAP = 0,
 	H2_HUD_WIDGET_TEXT,
@@ -54,7 +54,10 @@ struct h2_hud_file_header
 	unsigned long signature;
 	unsigned long version;
 	long hud_count;
-	long unused;
+	/* (the HUD globals' motion sensor: its range, world units, and the
+	slowest speed a unit moves at to show on it - a tick's; 0 none read) */
+	float motion_sensor_range;
+	float motion_sensor_minimum_speed;
 };
 
 struct h2_hud_file_hud

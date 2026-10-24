@@ -195,6 +195,21 @@ typedef char motion_sensor_globals_size_assert[
 
 /* ---------- prototypes */
 
+/* port: a Halo 2 level's sensor has Halo 2's HUD globals' range and slowest
+speed (port/linux/game/h2_hud.c; FALSE: this engine's HUD globals') */
+int h2_hud_motion_sensor(real *range, real *minimum_speed);
+
+static real motion_sensor_range(
+	void)
+{
+	real range;
+
+	if (h2_hud_motion_sensor(&range, NULL))
+		return range;
+
+	return hud_globals->defaults.motion_sensor_range;
+}
+
 static void tiny_point2d_set(
 	struct tiny_point2d *tiny_position,
 	real_point2d const *position);
@@ -278,14 +293,14 @@ static void tiny_point2d_set(
 	match_assert(
 		"c:\\halo\\SOURCE\\interface\\motion_sensor.c",
 		105,
-		fabs(position->x) < hud_globals->defaults.motion_sensor_range);
+		fabs(position->x) < motion_sensor_range());
 	match_assert(
 		"c:\\halo\\SOURCE\\interface\\motion_sensor.c",
 		106,
-		fabs(position->y) < hud_globals->defaults.motion_sensor_range);
+		fabs(position->y) < motion_sensor_range());
 
-	tiny_position->x = (char)(position->x / hud_globals->defaults.motion_sensor_range * 127.0f);
-	tiny_position->y = (char)(position->y / hud_globals->defaults.motion_sensor_range * 127.0f);
+	tiny_position->x = (char)(position->x / motion_sensor_range() * 127.0f);
+	tiny_position->y = (char)(position->y / motion_sensor_range() * 127.0f);
 
 	return;
 }
@@ -444,13 +459,13 @@ static void motion_sensor_update(
 								displacement.k = 0.0f;
 
 							if (magnitude_squared3d(&displacement) <=
-								hud_globals->defaults.motion_sensor_range *
-									hud_globals->defaults.motion_sensor_range)
+								motion_sensor_range() *
+									motion_sensor_range())
 #else
 							if (game_engine_running() ||
 								magnitude_squared3d(&displacement) <=
-									hud_globals->defaults.motion_sensor_range *
-										hud_globals->defaults.motion_sensor_range)
+									motion_sensor_range() *
+										motion_sensor_range())
 #endif
 							{
 								struct motion_sensor_player *player =
@@ -574,8 +589,8 @@ static void update_motion_sensor(
 
 						if (draw &&
 							distance_squared3d(&player_center, &object_position) <=
-								hud_globals->defaults.motion_sensor_range *
-									hud_globals->defaults.motion_sensor_range)
+								motion_sensor_range() *
+									motion_sensor_range())
 						{
 							tiny_point2d_set(
 								&blips[blip_index].position,
@@ -619,8 +634,8 @@ static void update_motion_sensor(
 					custom_positions[blip_index].x -= camera_position.x;
 					custom_positions[blip_index].y -= camera_position.y;
 					if (distance_squared3d(&camera_position, &custom_temp) <=
-							hud_globals->defaults.motion_sensor_range *
-								hud_globals->defaults.motion_sensor_range)
+							motion_sensor_range() *
+								motion_sensor_range())
 					{
 						tiny_point2d_set(
 							&sensor->custom_blips[blip_index - out_of_range_count],
@@ -666,7 +681,7 @@ static void render_motion_sensor(
 	player = get_motion_sensor_data(local_player_index);
 	relative_scale =
 		hud_globals->defaults.motion_sensor_scale /
-		hud_globals->defaults.motion_sensor_range;
+		motion_sensor_range();
 	center.x = (real)reference->x;
 	center.y = (real)reference->y;
 	blip_begin(&center, 0, in_multiplayer, local_player_index);
@@ -826,11 +841,11 @@ static void tiny_point2d_get(
 {
 	position->x =
 		(real)tiny_position->x *
-		hud_globals->defaults.motion_sensor_range *
+		motion_sensor_range() *
 		0.0078740157f;
 	position->y =
 		(real)tiny_position->y *
-		hud_globals->defaults.motion_sensor_range *
+		motion_sensor_range() *
 		0.0078740157f;
 
 	return;
@@ -1074,11 +1089,24 @@ static boolean should_draw_object(
 			real_vector3d velocity;
 			boolean visible;
 			boolean moving;
+			real minimum_speed;
 
 			object_get_velocities(object_index, &velocity, NULL);
 			visible = (boolean)(
 				game_engine_running() ||
 				!TEST_FLAG(unit->unit.flags, _unit_active_camouflaged_bit));
+
+			/* port: a Halo 2 level's units show moving at its HUD globals'
+			speed (a tick's, a climb or fall counted a third: unknown_1a1c3e's
+			motion_sensor_object_moving), not this engine's squared test */
+			if (h2_hud_motion_sensor(NULL, &minimum_speed))
+			{
+				velocity.k *= 0.33f;
+				moving = (boolean)(
+					magnitude_squared3d(&velocity) >= minimum_speed * minimum_speed ||
+					debug_motion_sensor_draw_all_units);
+			}
+			else
 			moving = (boolean)(
 				magnitude_squared3d(&velocity) >=
 					hud_globals->defaults.motion_sensor_velocity_sensitivity ||
@@ -1121,8 +1149,8 @@ static void render_blip(
 
 	distance_squared = magnitude_squared2d((real_vector2d const *)&blip_position);
 	if (distance_squared <
-		hud_globals->defaults.motion_sensor_range *
-			hud_globals->defaults.motion_sensor_range)
+		motion_sensor_range() *
+			motion_sensor_range())
 	{
 		distance = square_root(distance_squared);
 		if (distance < 0.015625f)
@@ -1133,10 +1161,10 @@ static void render_blip(
 			1.0f / distance,
 			(real_vector2d *)&blip_position);
 		distance_scale = (real)pow(
-			distance / hud_globals->defaults.motion_sensor_range,
+			distance / motion_sensor_range(),
 			0.7);
 		mapped_distance =
-			hud_globals->defaults.motion_sensor_range * distance_scale;
+			motion_sensor_range() * distance_scale;
 		scale_vector2d(
 			(real_vector2d const *)&blip_position,
 			mapped_distance,

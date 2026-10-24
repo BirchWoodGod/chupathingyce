@@ -551,21 +551,72 @@ struct scenario_biped_datum
 
 /* ---------- prototypes */
 
-/* port: (Halo 2's sword, items/weapon_definitions.h _weapon_melee_lunges_bit)
-a player's melee with a lunging weapon: at its start the nearest living
-enemy player within the weapon's lunge range and angle of the aim is its
-target; until the strike the biped is carried at it (its velocity aimed to
-meet it at the strike), and the strike is aimed at it. Every machine runs
-the same (the lockstep's ticks): the lunges are not saved. */
+/* port: (Halo 2's weapons, items/weapon_definitions.h _weapon_h2_melee_bit
+and _weapon_melee_lunges_bit) a player's melee as Halo 2's
+(unknown_14b560.cpp's input, unknown_0a76b0.cpp function_e9a20 and
+unit_action_melee_attack_update):
+- a strike is one of the strikes its weapon's first-person graph has
+(melee_strike_1, 2...: Halo 2 picks one at random; here by the tick and the
+biped, the same on every machine), its first-person and third-person
+animations that strike's, its length that animation's (its end - the
+secondary key frame - when it has one: Halo 2 lets the next melee start
+there) and its hit at the animation's key frame, not sped up as this
+engine's are;
+- a melee-only weapon's (the sword's) primary trigger lunges at its aim
+assist's target - an enemy within its autoaim angle and range, the
+target's autoaim level full - farther than 0.9 world units (Halo 2's
+0.81 squared): the dash (melee_dash, airborne melee_dash_airborne) while
+the biped is carried at it, then the lunge (melee_lunge,
+melee_lunge_airborne), its hit the weapon's lunge damage at that
+animation's key frame, the biped aimed at the target; nearer, or with no
+target, or by the melee button, it strikes. After a lunge it may not melee
+for 1.1 seconds (33 ticks).
+Every machine runs the same (the lockstep's ticks): the state is not saved. */
 enum
 {
-	MAXIMUM_BIPED_LUNGES = 32,
+	MAXIMUM_BIPED_MELEES = 64,
+	BIPED_LUNGE_COOLDOWN_TICKS = 33,
+	/* (Halo 2's lunge carries the biped by its character physics - Havok,
+	not in the decompilation: this speed is a stand-in, world units a tick;
+	VERIFY against an MCC clip) */
+	BIPED_LUNGE_MAXIMUM_DASH_TICKS = 60,
 };
+#define BIPED_LUNGE_SPEED 0.4f
+#define BIPED_LUNGE_MINIMUM_DISTANCE 0.9f
+#define BIPED_LUNGE_REACH 0.35f
+
+/* (TU-local, as items/weapons.c's: an animation graph's first-person
+weapon animations) */
+struct animation_graph_first_person_weapon_animations
+{
+	long unused1[4];
+	struct tag_block animations;
+};
+
+enum
+{
+	_biped_melee_strike = 0,
+	_biped_melee_dash,
+	_biped_melee_lunge,
+};
+
 static struct
 {
 	long biped_index;
 	long target_index;
-} biped_lunges[MAXIMUM_BIPED_LUNGES];
+	short phase;
+	boolean airborne;
+	short variant;
+	/* (the dash's end: player_melee_ticks then) */
+	short lunge_at_ticks;
+	long cooldown_until;
+} biped_melees[MAXIMUM_BIPED_MELEES];
+
+static long biped_melee_slot(
+	long biped_index)
+{
+	return DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index) & (MAXIMUM_BIPED_MELEES - 1);
+}
 
 static boolean biped_lunge_weapon(
 	long biped_index)
@@ -576,45 +627,104 @@ static boolean biped_lunge_weapon(
 		TEST_FLAG(weapon_definition_get(weapon_get(weapon_index)->definition_index)->weapon.flags, _weapon_melee_lunges_bit);
 }
 
-static long biped_lunge_slot(
-	long biped_index)
+/* the weapon's first-person animation in slot `slot`, its `variant`th
+(wrapping; *count its variants), NULL none */
+static struct animation *biped_melee_first_person_animation(
+	long weapon_index,
+	short slot,
+	short variant,
+	short *count)
 {
-	return DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index) & (MAXIMUM_BIPED_LUNGES - 1);
+	struct weapon_definition *weapon_definition = weapon_definition_get(weapon_get(weapon_index)->definition_index);
+	struct animation_graph *graph;
+	struct animation_graph_first_person_weapon_animations *animations;
+	short first, index, k;
+
+	if (count)
+		*count = 0;
+	if (weapon_definition->weapon.interface_definition.first_person_animations.index==NONE)
+		return NULL;
+	graph = animation_graph_definition_get(weapon_definition->weapon.interface_definition.first_person_animations.index);
+	if (!graph->first_person_weapon_animations.count)
+		return NULL;
+	animations = TAG_BLOCK_GET_ELEMENT(&graph->first_person_weapon_animations, 0, struct animation_graph_first_person_weapon_animations);
+	if (slot<0 || slot>=animations->animations.count)
+		return NULL;
+	first = animation_graph_animation_index_get(&animations->animations)[slot].animation_index;
+	if (first<0 || first>=graph->animations.count)
+		return NULL;
+	for (index = first, k = 0; index>=0 && index<graph->animations.count && k<16;
+		index = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->next_animation_index)
+	{
+		k++;
+	}
+	if (count)
+		*count = k;
+	for (index = first, variant = (short)(variant>0 ? variant % k : 0); variant>0; variant--)
+		index = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->next_animation_index;
+	return TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation);
 }
 
-static void biped_lunge_begin(
+/* the nearest living enemy player's unit in the weapon's lunge range and
+angle of the aim (Halo 2's aim assist target: the angle to the nearest
+point of its body - feet to head - within the autoaim angle), NONE none;
+*distance its distance */
+static long biped_lunge_find_target(
 	long biped_index,
-	long weapon_index)
+	struct weapon_definition const *weapon_definition,
+	real *distance_out)
 {
 	struct biped_datum *biped = biped_get(biped_index);
-	struct weapon_definition *weapon_definition;
 	struct data_iterator iterator;
 	struct player_datum *player;
+	struct object_marker marker;
+	real_point3d eye;
 	long best_index = NONE;
 	real best_distance = 0.0f;
 
-	biped_lunges[biped_lunge_slot(biped_index)].biped_index = NONE;
-	if (weapon_index==NONE)
-		return;
-	weapon_definition = weapon_definition_get(weapon_get(weapon_index)->definition_index);
-	if (!TEST_FLAG(weapon_definition->weapon.flags, _weapon_melee_lunges_bit) || weapon_definition->weapon.port_lunge_range<=0.0f)
-		return;
+	object_get_marker_by_name(biped_index, "head", &marker, 1);
+	eye = marker.matrix.position;
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
 		struct unit_datum *target;
-		real_vector3d to_target;
-		real distance;
+		real_point3d feet, head, nearest;
+		real_vector3d body, to_target;
+		real along, length, distance;
 
 		if (player->unit_index==NONE || player->unit_index==biped_index)
 			continue;
 		target = unit_get(player->unit_index);
 		if (TEST_FLAG(target->object.damage_flags, _object_dead_bit) ||
+			target->object.parent_object_index!=NONE ||
 			!game_team_is_enemy(biped->object.owner_team_index, target->object.owner_team_index))
 		{
 			continue;
 		}
-		vector_from_points3d(&biped->object.bounding_sphere_center, &target->object.bounding_sphere_center, &to_target);
+		/* (its body: its origin to as far above its centre) */
+		feet = target->object.position;
+		head = target->object.bounding_sphere_center;
+		head.z += target->object.bounding_sphere_center.z - feet.z;
+		vector_from_points3d(&feet, &head, &body);
+		length = magnitude_squared3d(&body);
+		/* (the body's point nearest the aim's line) */
+		vector_from_points3d(&eye, &feet, &to_target);
+		along = 0.0f;
+		if (length>0.0f)
+		{
+			real_vector3d w;
+			real a = dot_product3d(&body, &biped->unit.aiming_vector);
+			real denominator = length - a * a;
+
+			w = to_target;
+			if (denominator>0.0001f)
+				along = (a * dot_product3d(&w, &biped->unit.aiming_vector) - dot_product3d(&w, &body)) / denominator;
+			along = along<0.0f ? 0.0f : (along>1.0f ? 1.0f : along);
+		}
+		nearest.x = feet.x + body.i * along;
+		nearest.y = feet.y + body.j * along;
+		nearest.z = feet.z + body.k * along;
+		vector_from_points3d(&eye, &nearest, &to_target);
 		distance = magnitude3d(&to_target);
 		if (distance<0.001f || distance>weapon_definition->weapon.port_lunge_range ||
 			dot_product3d(&to_target, &biped->unit.aiming_vector)<distance*cosf(weapon_definition->weapon.port_lunge_angle))
@@ -629,28 +739,156 @@ static void biped_lunge_begin(
 	}
 	if (best_index!=NONE)
 	{
-		biped_lunges[biped_lunge_slot(biped_index)].biped_index = biped_index;
-		biped_lunges[biped_lunge_slot(biped_index)].target_index = best_index;
+		real_vector3d between;
+
+		/* (Halo 2's lunge distance: between the units' positions) */
+		vector_from_points3d(&biped->object.position, &object_get(best_index)->object.position, &between);
+		best_distance = magnitude3d(&between);
+	}
+	*distance_out = best_distance;
+	return best_index;
+}
+
+/* the old lunge (a lunging weapon without _weapon_h2_melee_bit): the
+nearest living enemy player in its lunge range and angle, carried at it
+until the strike */
+static void biped_lunge_begin(
+	long biped_index,
+	long weapon_index)
+{
+	struct weapon_definition *weapon_definition;
+	long slot = biped_melee_slot(biped_index);
+	real distance;
+	long target_index;
+
+	if (biped_melees[slot].biped_index==biped_index)
+	{
+		biped_melees[slot].target_index = NONE;
+		biped_melees[slot].phase = _biped_melee_strike;
+		biped_melees[slot].variant = NONE;
+	}
+	if (weapon_index==NONE)
+		return;
+	weapon_definition = weapon_definition_get(weapon_get(weapon_index)->definition_index);
+	if (!TEST_FLAG(weapon_definition->weapon.flags, _weapon_melee_lunges_bit) || weapon_definition->weapon.port_lunge_range<=0.0f)
+		return;
+	target_index = biped_lunge_find_target(biped_index, weapon_definition, &distance);
+	if (target_index!=NONE)
+	{
+		if (biped_melees[slot].biped_index!=biped_index)
+			biped_melees[slot].cooldown_until = 0;
+		biped_melees[slot].biped_index = biped_index;
+		biped_melees[slot].target_index = target_index;
+		biped_melees[slot].phase = _biped_melee_lunge;
+		biped_melees[slot].variant = NONE;
+		biped_melees[slot].airborne = FALSE;
 	}
 	if (getenv("HALO_LOG_LUNGES"))
 	{
 		void platform_log(char const *format, ...);
 
 		platform_log("lunge: biped %08lx tick %ld: %s (%.2f units, range %.2f)", (unsigned long)biped_index, (long)game_time_get(),
-			best_index!=NONE ? "at an enemy" : "none in range", best_distance, weapon_definition->weapon.port_lunge_range);
+			target_index!=NONE ? "at an enemy" : "none in range", distance, weapon_definition->weapon.port_lunge_range);
 	}
+}
+
+/* Halo 2's melee's start (above): its phase, target, animations and timing;
+FALSE when it may not melee (a lunging weapon's cooldown) */
+static boolean biped_h2_melee_begin(
+	long biped_index,
+	long weapon_index,
+	boolean trigger)
+{
+	struct biped_datum *biped = biped_get(biped_index);
+	struct weapon_definition *weapon_definition = weapon_definition_get(weapon_get(weapon_index)->definition_index);
+	long slot = biped_melee_slot(biped_index);
+	boolean lunges = TEST_FLAG(weapon_definition->weapon.flags, _weapon_melee_lunges_bit);
+	long target_index = NONE;
+	real distance = 0.0f;
+	struct animation *animation;
+	short ticks, attack, count;
+
+	if (biped_melees[slot].biped_index!=biped_index)
+	{
+		biped_melees[slot].biped_index = biped_index;
+		biped_melees[slot].cooldown_until = 0;
+	}
+	if (lunges && game_time_get()<biped_melees[slot].cooldown_until)
+		return FALSE;
+	biped_melees[slot].target_index = NONE;
+	biped_melees[slot].phase = _biped_melee_strike;
+	biped_melees[slot].variant = NONE;
+	biped_melees[slot].lunge_at_ticks = NONE;
+	biped_melees[slot].airborne = TEST_FLAG(biped->biped.flags, _biped_airborne_bit);
+	if (lunges && trigger && weapon_definition->weapon.port_lunge_range>0.0f)
+	{
+		target_index = biped_lunge_find_target(biped_index, weapon_definition, &distance);
+		if (target_index!=NONE && distance<=BIPED_LUNGE_MINIMUM_DISTANCE)
+			target_index = NONE;
+	}
+	if (target_index!=NONE &&
+		(animation = biped_melee_first_person_animation(weapon_index, biped_melees[slot].airborne ?
+			_first_person_weapon_animation_melee_lunge_airborne : _first_person_weapon_animation_melee_lunge, 0, NULL)) != NULL)
+	{
+		short key = animation->private_key_frame_index>0 ? animation->private_key_frame_index : animation->frame_count / 2;
+		short dash = (short)((distance - BIPED_LUNGE_REACH) / BIPED_LUNGE_SPEED + 0.5f) - key;
+
+		dash = dash<0 ? 0 : (dash>BIPED_LUNGE_MAXIMUM_DASH_TICKS ? BIPED_LUNGE_MAXIMUM_DASH_TICKS : dash);
+		ticks = (short)(dash + animation->frame_count);
+		ticks = ticks>120 ? 120 : ticks;
+		attack = (short)(ticks - dash - key);
+		attack = attack<1 ? 1 : attack;
+		biped_melees[slot].target_index = target_index;
+		biped_melees[slot].phase = dash>0 ? _biped_melee_dash : _biped_melee_lunge;
+		biped_melees[slot].lunge_at_ticks = (short)(ticks - dash);
+		biped_melees[slot].cooldown_until = game_time_get() + BIPED_LUNGE_COOLDOWN_TICKS;
+	}
+	else
+	{
+		animation = biped_melee_first_person_animation(weapon_index, _first_person_weapon_animation_melee, 0, &count);
+		if (count>1)
+		{
+			biped_melees[slot].variant = (short)((game_time_get() + DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index) * 7) % count);
+			animation = biped_melee_first_person_animation(weapon_index, _first_person_weapon_animation_melee,
+				biped_melees[slot].variant, NULL);
+		}
+		if (!animation)
+			return FALSE;
+		ticks = animation->frame_count;
+		if (animation->private_second_key_frame_index>animation->private_key_frame_index &&
+			animation->private_second_key_frame_index<ticks)
+		{
+			ticks = animation->private_second_key_frame_index;
+		}
+		ticks = ticks>120 ? 120 : (ticks<2 ? 2 : ticks);
+		attack = (short)(ticks - animation->private_key_frame_index);
+		attack = attack<1 ? 1 : (attack>=ticks ? ticks - 1 : attack);
+	}
+	biped->biped.player_melee_ticks = (char)ticks;
+	biped->biped.player_melee_attack_tick = (char)attack;
+	if (getenv("HALO_LOG_LUNGES"))
+	{
+		void platform_log(char const *format, ...);
+
+		platform_log("melee: biped %08lx tick %ld: %s%s, variant %d, %d ticks, hit at %d left%s (%.2f units)",
+			(unsigned long)biped_index, (long)game_time_get(),
+			biped_melees[slot].phase==_biped_melee_dash ? "dash" : biped_melees[slot].phase==_biped_melee_lunge ? "lunge" : "strike",
+			biped_melees[slot].airborne ? " airborne" : "", (int)biped_melees[slot].variant, (int)ticks, (int)attack,
+			target_index!=NONE ? " at an enemy" : "", distance);
+	}
+	return TRUE;
 }
 
 static long biped_lunge_target(
 	long biped_index)
 {
-	long slot = biped_lunge_slot(biped_index);
-	long target_index = biped_lunges[slot].biped_index==biped_index ? biped_lunges[slot].target_index : NONE;
+	long slot = biped_melee_slot(biped_index);
+	long target_index = biped_melees[slot].biped_index==biped_index ? biped_melees[slot].target_index : NONE;
 
 	if (target_index!=NONE && (!object_try_and_get_and_verify_type(target_index, _object_mask_unit) ||
 		TEST_FLAG(object_get(target_index)->object.damage_flags, _object_dead_bit)))
 	{
-		biped_lunges[slot].biped_index = NONE;
+		biped_melees[slot].target_index = NONE;
 		target_index = NONE;
 	}
 	return target_index;
@@ -660,11 +898,20 @@ static void biped_lunge_update(
 	long biped_index)
 {
 	struct biped_datum *biped = biped_get(biped_index);
+	long slot = biped_melee_slot(biped_index);
 	long target_index = biped_lunge_target(biped_index);
 	real_vector3d to_target;
 	real distance;
 	short ticks_left;
 
+	/* (Halo 2's dash over: the lunge, its animations) */
+	if (biped_melees[slot].biped_index==biped_index && biped_melees[slot].phase==_biped_melee_dash &&
+		biped->biped.player_melee_ticks<=biped_melees[slot].lunge_at_ticks)
+	{
+		biped_melees[slot].phase = _biped_melee_lunge;
+		first_person_weapon_message_from_unit(biped_index, _first_person_weapon_message_melee);
+		unit_animation_start_action(biped_index, _unit_animation_action_melee);
+	}
 	if (target_index==NONE)
 		return;
 	vector_from_points3d(&biped->object.bounding_sphere_center, &object_get(target_index)->object.bounding_sphere_center, &to_target);
@@ -673,7 +920,7 @@ static void biped_lunge_update(
 	/* (to a strike's reach of it by the strike) */
 	if (distance>0.4f && ticks_left>0)
 	{
-		real speed = (distance-0.35f)/(real)ticks_left;
+		real speed = (distance-BIPED_LUNGE_REACH)/(real)ticks_left;
 
 		scale_vector3d(&to_target, speed/distance, &biped->object.translational_velocity);
 	}
@@ -683,7 +930,9 @@ static void biped_lunge_strike(
 	long biped_index)
 {
 	struct biped_datum *biped = biped_get(biped_index);
+	long slot = biped_melee_slot(biped_index);
 	long target_index = biped_lunge_target(biped_index);
+	boolean lunge = biped_melees[slot].biped_index==biped_index && biped_melees[slot].phase!=_biped_melee_strike;
 
 	if (target_index!=NONE)
 	{
@@ -693,14 +942,49 @@ static void biped_lunge_strike(
 		vector_from_points3d(&biped->object.bounding_sphere_center, &object_get(target_index)->object.bounding_sphere_center, &to_target);
 		if (normalize3d(&to_target)>0.0f)
 			biped->unit.aiming_vector = to_target;
-		unit_cause_player_melee_damage(biped_index);
+		unit_cause_player_melee_damage_lunge(biped_index, lunge);
 		biped->unit.aiming_vector = aiming;
-		biped_lunges[biped_lunge_slot(biped_index)].biped_index = NONE;
+		biped_melees[slot].target_index = NONE;
 	}
 	else
 	{
-		unit_cause_player_melee_damage(biped_index);
+		unit_cause_player_melee_damage_lunge(biped_index, lunge);
 	}
+}
+
+/* (units.c, first_person_weapons.c) the animations of a player's Halo 2
+melee: its first-person animation's slot (NONE: the melee's) and the
+third-person weapon class's (NONE: this engine's), and the strike's
+variant (NONE: any) */
+short biped_melee_animation(
+	long unit_index,
+	boolean first_person,
+	short *variant)
+{
+	long slot = biped_melee_slot(unit_index);
+	struct biped_datum *biped;
+	boolean airborne;
+
+	*variant = NONE;
+	if (!object_try_and_get_and_verify_type(unit_index, _object_mask_biped) || biped_melees[slot].biped_index!=unit_index)
+		return NONE;
+	biped = biped_get(unit_index);
+	if (!biped->biped.player_melee_ticks)
+		return NONE;
+	airborne = biped_melees[slot].airborne;
+	switch (biped_melees[slot].phase)
+	{
+	case _biped_melee_dash:
+		return first_person ?
+			(airborne ? _first_person_weapon_animation_melee_dash_airborne : _first_person_weapon_animation_melee_dash) :
+			(airborne ? _unit_weapon_class_animation_leap_airborne : _unit_weapon_class_animation_leap_start);
+	case _biped_melee_lunge:
+		return first_person ?
+			(airborne ? _first_person_weapon_animation_melee_lunge_airborne : _first_person_weapon_animation_melee_lunge) :
+			(airborne ? _unit_weapon_class_animation_melee_continuous : _unit_weapon_class_animation_leap_melee);
+	}
+	*variant = biped_melees[slot].variant;
+	return NONE;
 }
 
 
@@ -712,6 +996,21 @@ static void biped_bumped_object(
 	long biped_index,
 	long object_index,
 	real_vector3d const *old_velocity);
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#endif
+
+#ifdef HALO_LINUX
+static int biped_trace_jump(void)
+{
+	static int trace = -1;
+
+	if (trace < 0)
+		trace = getenv("HALO_TRACE_JUMP") != NULL;
+	return trace;
+}
+#endif
+
 static void biped_falling_damage(
 	long biped_index,
 	real collision_velocity);
@@ -1008,6 +1307,14 @@ static void biped_falling_damage(
 		&scenario_get_game_globals()->falling_damage,
 		0,
 		struct game_globals_falling_damage);
+#ifdef HALO_LINUX
+	if (biped_trace_jump() && collision_velocity > 0.05f)
+		platform_log("fall trace: biped %d player %d speed %.5f (a fall of %.2f) damage from %.5f to %.5f deadly %.5f",
+			(int)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index), (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped->unit.player_index),
+			collision_velocity, collision_velocity * collision_velocity / (2.f * global_gravity),
+			falling_damage->runtime_minimum_damage_velocity, falling_damage->runtime_maximum_damage_velocity,
+			falling_damage->runtime_maximum_falling_velocity);
+#endif
 	immune =
 		TEST_FLAG(biped->unit.flags, _unit_no_falling_damage_bit) ||
 		TEST_FLAG(definition->biped.flags, _biped_immune_to_falling_damage_bit);
@@ -2447,6 +2754,22 @@ static void biped_update_jumping(
 	struct biped_datum *biped = biped_get(biped_index);
 
 	biped_definition_get(biped->definition_index);
+#ifdef HALO_LINUX
+	/* port, debug: HALO_TRACE_JUMP=1 logs each player biped's height, vertical
+	speed (a tick's) and whether it is airborne, every tick (the jump's
+	height and air time, measured) */
+	{
+		if (biped_trace_jump() && biped->unit.player_index != NONE)
+		{
+			real_point3d origin;
+
+			object_get_origin(biped_index, &origin);
+			platform_log("jump trace: p %d t %ld z %.4f vz %.5f air %d landing %d gravity %.7f", (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped->unit.player_index),
+				game_time_get(), origin.z, biped->object.translational_velocity.k,
+				TEST_FLAG(biped->biped.flags, _biped_airborne_bit) ? 1 : 0, (int)biped->biped.landing, global_gravity);
+		}
+	}
+#endif
 	if (!TEST_FLAG(biped->biped.flags, _biped_airborne_bit) &&
 		biped->biped.landing != 1)
 	{
@@ -2454,7 +2777,13 @@ static void biped_update_jumping(
 			++biped->biped.jump_recovery_timer;
 
 		if (TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit) &&
+#ifdef HALO_LINUX
+			/* port: Halo 2 jumps again 0.16 s after the last (five
+			ticks), Halo CE six */
+			biped->biped.jump_recovery_timer > (h2_player_physics_level() ? 4 : 5))
+#else
 			biped->biped.jump_recovery_timer > 5)
+#endif
 		{
 			biped_jump(biped_index);
 		}
@@ -4602,8 +4931,25 @@ boolean biped_update(
 				/* (port: and with no weapon in a PC host's game whose loadout
 				may give none, game_variant_options: UNARMED_MELEE_TICKS) */
 				boolean unarmed = weapon_index == NONE && biped_unarmed_melee_allowed();
+				/* port: Halo 2's melee (biped_h2_melee_begin): the sword's
+				primary trigger lunges, its melee button strikes */
+				boolean h2_melee = !unarmed && weapon_index != NONE &&
+					TEST_FLAG(weapon_definition_get(weapon_get(weapon_index)->definition_index)->weapon.flags, _weapon_h2_melee_bit);
+				boolean trigger = !TEST_FLAG(biped->unit.control_flags, _unit_control_use_equipment_bit);
 
 				if ((unarmed || !weapon_prevents_melee_attack(weapon_index)) &&
+					biped->unit.current_zoom_level==NONE && h2_melee)
+				{
+					if (biped_h2_melee_begin(biped_index, weapon_index, trigger))
+					{
+						weapon_stop_reload(weapon_index);
+						first_person_weapon_message_from_unit(
+							biped_index,
+							_first_person_weapon_message_melee);
+						unit_animation_start_action(biped_index, _unit_animation_action_melee);
+					}
+				}
+				else if ((unarmed || !weapon_prevents_melee_attack(weapon_index)) &&
 					biped->unit.current_zoom_level==NONE)
 				{
 					short melee_speedup_ticks;

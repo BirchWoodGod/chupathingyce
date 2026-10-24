@@ -336,9 +336,35 @@ static long get_sound_length_in_ticks(
 	return (long)(sound_definition_get(sound->index)->longest_permutation_length * TICKS_PER_SECOND) / 1000;
 }
 
+#ifdef HALO_LINUX
+/* port: whether the level is a Halo 2 one (its scenario named "h2\\...") */
+static boolean multiplayer_sounds_level_is_halo2(
+	void)
+{
+	return global_scenario_index != NONE && tag_get_name(global_scenario_index) &&
+		!strncmp(tag_get_name(global_scenario_index), "h2\\", 3);
+}
+#endif
+
 void game_engine_play_multiplayer_sound(
 	long sound_index)
 {
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's kills and sprees are said by its own announcer
+	(game_engine_h2_kill_announcements), not by the stock count of them */
+	if (multiplayer_sounds_level_is_halo2())
+	{
+		switch (sound_index)
+		{
+		case _multiplayer_sound_double_kill:
+		case _multiplayer_sound_triple_kill:
+		case _multiplayer_sound_killtacular:
+		case _multiplayer_sound_running_riot:
+		case _multiplayer_sound_killing_spree:
+			return;
+		}
+	}
+#endif
 	if (sound_is_queueable[sound_index])
 	{
 		long before = mp_sound_queue_count;
@@ -382,6 +408,8 @@ void game_engine_play_h2_announcement(
 		priority = 45;
 	else if (strstr(h2_name, "team_change"))
 		priority = 20;
+	else if (strstr(h2_name, "flavor"))
+		priority = 40;
 	ticks = (long)(sound_definition_get(tag_index)->longest_permutation_length * TICKS_PER_SECOND) / 1000 + 5;
 	{
 		long before = mp_sound_queue_count;
@@ -389,6 +417,54 @@ void game_engine_play_h2_announcement(
 		push_queued_priority_sound(NONE, tag_index, ticks, priority);
 		if (before == 0 && mp_sound_queue_count == 1)
 			unspatialized_impulse_sound_new(tag_index, 1.0f);
+	}
+
+	return;
+}
+
+/* port: Halo 2's kill and spree lines (the multiplayer globals' flavor events:
+double kill, triple kill, killtacular, kill frenzy, killtrocity, killimanjaro
+for 2 to 7 kills inside the 4 seconds the statistics give a multiple kill, and
+killing spree, running riot, in the zone, untouchable, un-frikin-believable
+for 5, 10, 15, 20, 25 in a row) for the local player who made the kill. The
+"broke killing spree" events have no sound in the globals: nothing to say. */
+void game_engine_h2_kill_announcements(
+	long killing_player_index,
+	short multiple_kills,
+	short kills_in_a_row)
+{
+	static char const *const multiple_names[] =
+	{
+		"double_kill", "triple_kill", "killtacular", "kill_frenzy", "killtrocity", "killimanjaro",
+	};
+	static char const *const spree_names[] =
+	{
+		"killing_spree", "running_riot", "in_the_zone", "untouchable", "un_frikin_believable",
+	};
+	char name[128];
+	short local;
+	boolean mine = FALSE;
+
+	if (!multiplayer_sounds_level_is_halo2())
+		return;
+	for (local = 0; local < 4; local++)
+	{
+		if (local_player_get_player_index(local) == killing_player_index)
+			mine = TRUE;
+	}
+	if (!mine)
+		return;
+	if (multiple_kills >= 2)
+	{
+		long i = multiple_kills - 2 < (long)NUMBEROF(multiple_names) ? multiple_kills - 2 : (long)NUMBEROF(multiple_names) - 1;
+
+		snprintf(name, sizeof(name), "dialog\\multiplayer\\flavor\\%s", multiple_names[i]);
+		game_engine_play_h2_announcement(name);
+	}
+	if (kills_in_a_row >= 5 && kills_in_a_row <= 25 && kills_in_a_row % 5 == 0)
+	{
+		snprintf(name, sizeof(name), "dialog\\multiplayer\\flavor\\%s", spree_names[kills_in_a_row / 5 - 1]);
+		game_engine_play_h2_announcement(name);
 	}
 
 	return;
