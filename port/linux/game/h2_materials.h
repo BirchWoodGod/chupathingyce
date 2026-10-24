@@ -147,6 +147,9 @@ struct h2_material
 	boolean has_env;
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;
+	/* (alpha test templates) the map whose alpha the template tests - the
+	palms' fronds' bump map: their base maps DXT1, no alpha; NONE none */
+	long alpha_test_tag;
 };
 
 /* ---------- prototypes/H2_MATERIALS.C */

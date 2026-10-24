@@ -26,9 +26,25 @@ the window hands out top-down (texture and sound caches, Direct3D resources).
 The CPU part holds about 13.6 MB of pools at the sizes below (the Xbox pools
 fill 3,165,260 of its 0x305000 bytes); the GPU part holds only the decal
 vertices, as on the Xbox. A change to a pool's size changes the game state's
-layout: saved games of builds before it no longer load. */
+layout: saved games of builds before it no longer load.
 
+The desktop builds (the PC tier: not the Vita, Android, the servers or the
+Vita's stand-ins) have a 64 MB tag cache, room for a Halo 2 campaign level's
+tags and structure BSP (port/linux/game/h2_level.c; Outskirts needs 25 MB),
+so their game state sits above that (0x803A6000 + 64 MB = 0x843A6000)
+instead. A campaign save made with the game state at the old address is not
+resumed (the level starts from its beginning: game_state.c's
+game_state_persistent_storage_made_here), as on any move of it. */
+
+#if !defined(HALO_VITA) && !defined(HALO_ANDROID) && !defined(__ANDROID__) && !defined(HALO_DEDICATED_SERVER) && \
+	!defined(HALO_GXM_NULL) && !defined(HALO_NET_AS_VITA)
+#define HALO_PORT_PC_TAG_CACHE 1
+#define HALO_PORT_TAG_CACHE_SIZE 0x4000000 /* (0x1600000) */
+#define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x84400000 /* (0x80061000) */
+#else
+#define HALO_PORT_TAG_CACHE_SIZE 0x1600000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x81A00000 /* (0x80061000) */
+#endif
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0xFC0000 /* (0x305000) */
 #define HALO_PORT_GAME_STATE_GPU_SIZE 0x40000 /* (0x40000) */
 #define HALO_PORT_GAME_STATE_SIZE (HALO_PORT_GAME_STATE_CPU_SIZE+HALO_PORT_GAME_STATE_GPU_SIZE)

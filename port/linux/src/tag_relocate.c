@@ -32,9 +32,11 @@ void halo_custom_edition_memory_free(void *address);
 #include <string.h>
 
 #include "tag_relocate.h"
+/* (the tag cache's size: the Xbox's 22 MB, the PC tier's more) */
+#include "cache/physical_memory_map.h"
 
 #define XBOX_TAG_CACHE_BASE 0x803A6000UL
-#define XBOX_TAG_CACHE_SIZE 0x01600000UL
+#define XBOX_TAG_CACHE_SIZE ((unsigned long)TAG_CACHE_SIZE)
 #define WINDOW_WORDS (XBOX_TAG_CACHE_SIZE / 4)
 
 enum

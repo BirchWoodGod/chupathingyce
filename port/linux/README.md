@@ -313,7 +313,8 @@ have up to 4 players (split screen).
 
 - `include/halo_port_limits.h` sets the limits.
 - `include/halo_port_capacity.h` sets the memory for the limits. The game
-  state is 16 MB at `0x81A00000` (3.3 MB on the Xbox). The pools of objects,
+  state is 16 MB at `0x81A00000` (3.3 MB on the Xbox; `0x84400000` on the
+  desktop builds, whose tag cache is 64 MB for Halo 2 campaign levels). The pools of objects,
   effects, particles, contrails, lights and sounds are also larger.
 - The byte-matching build keeps the limits of the Xbox. All the changes are
   in `#ifdef HALO_LINUX`.

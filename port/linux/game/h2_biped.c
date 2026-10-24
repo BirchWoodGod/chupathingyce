@@ -516,19 +516,27 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 	long base_tag)
 {
 	unsigned long cw = 0, ch = 0, bw = 0, bh = 0;
-	unsigned char *cc = bitmap_rgba(host->cache, change_colour_tag, &cw, &ch);
+	unsigned char *cc = change_colour_tag != NONE ? bitmap_rgba(host->cache, change_colour_tag, &cw, &ch) : NULL;
 	unsigned char *base = base_tag != NONE ? bitmap_rgba(host->cache, base_tag, &bw, &bh) : NULL;
 	unsigned long side = MULTIPURPOSE_SIZE, full = 1;
 	unsigned char *out;
 	char path[256];
 	long made;
 
-	if (!cc)
+	/* (without a change colour map - an environment mapped shader's, the
+	visor's: its specular mask alone, the base map's alpha) */
+	if ((change_colour_tag != NONE && !cc) || (!cc && !base))
 	{
+		free(cc);
 		free(base);
 		return NONE;
 	}
-	out = multipurpose_pixels(cc, cw, ch, base, bw, bh, side);
+	if (!cc)
+	{
+		cw = bw;
+		ch = bh;
+	}
+	out = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, side);
 	if (!out)
 	{
 		free(cc);
@@ -543,7 +551,7 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		full *= 2;
 	if (made != NONE && host->sidecar_made && full > side)
 	{
-		unsigned char *large = multipurpose_pixels(cc, cw, ch, base, bw, bh, full);
+		unsigned char *large = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, full);
 
 		if (large)
 			host->sidecar_made(host->context, made, (unsigned short)full, (unsigned short)full, large, full * full * 2);
@@ -1109,6 +1117,15 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			s->detail_bitmap = host->bitmap_for(host->context, s->material.detail_tag);
 		if (host->bump_for)
 			s->bump_bitmap = host->bump_for(host->context, s->material.bump_tag);
+		/* (an environment mapped one without a change colour map - the
+		Spartan's visor, tex_bump_env: gold glass, its cube's reflection
+		tinted, its base map near black - its multipurpose map its specular
+		mask alone; without it no cube, the visor drawn black) */
+		if (s->material.has_env && s->multipurpose_bitmap == NONE && diffuse != NONE && !getenv("HALO_H2_NO_ENV") &&
+			!getenv("HALO_H2_NO_VISOR_ENV"))
+		{
+			s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse);
+		}
 		if (s->material.has_env && s->multipurpose_bitmap != NONE && !getenv("HALO_H2_NO_ENV"))
 			s->cube_bitmap = host->bitmap_for(host->context, s->material.cube_tag);
 	}
