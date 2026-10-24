@@ -272,6 +272,15 @@ struct props_kind
 	short joint_count;
 	struct props_joint joints[PROPS_MAXIMUM_JOINTS];
 	struct ragdolls_solver_friction friction;
+	/* Halo 2's physics material (its phmo's first material, the globals'
+	material of that name): friction, restitution */
+	char material[48];
+	real material_friction;
+	real restitution;
+	/* Halo 2's body: its inertia tensor's diagonal (its own frame, the
+	object's for a crate of one node) and centre of mass */
+	real inertia[3];
+	real_point3d center_of_mass;
 };
 
 struct props_prop
@@ -350,6 +359,15 @@ enum
 {
 	_props_network_state_at_rest_bit = 0,
 };
+
+/* Halo 2's physics materials (shared.map's globals, matg at 0x150, 0xB4
+each: name 0, friction 0x1C, restitution 0x20, density 0x24) */
+enum { PROPS_MAXIMUM_MATERIALS = 256 };
+static struct
+{
+	short count;
+	struct { char name[48]; real friction, restitution, density; } entries[PROPS_MAXIMUM_MATERIALS];
+} props_materials;
 
 /* the awake props' bodies: their particles and rest shapes */
 static struct
@@ -688,6 +706,15 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 	kind->body_count = (short)body_count;
 	if (body_count > 0)
 	{
+		real com[3];
+
+		kind->inertia[0] = props_read_real(cache, bodies + 0x60);
+		kind->inertia[1] = props_read_real(cache, bodies + 0x74);
+		kind->inertia[2] = props_read_real(cache, bodies + 0x88);
+		props_read_vector(cache, bodies + 0x50, com);
+		kind->center_of_mass.x = com[0];
+		kind->center_of_mass.y = com[1];
+		kind->center_of_mass.z = com[2];
 		kind->motion_type = props_read_short(cache, bodies + 0x1A);
 		kind->linear_damping = PIN(props_read_real(cache, bodies + 0x24), 0.f, 4.f);
 		kind->angular_damping = PIN(props_read_real(cache, bodies + 0x28), 0.f, 4.f);
@@ -791,6 +818,38 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		kind->friction.static_share = 0.65f;
 		kind->friction.kinetic_share = 0.45f;
 	}
+	/* (Halo 2's own: its phmo's first material - the global material named
+	second, else first - and that material's friction and restitution,
+	against Halo 2's terrain's (0.9 and 0.2), as Havok combines them: the
+	square root of the product) */
+	kind->restitution = 0.f;
+	{
+		long material_count = 0;
+		unsigned long materials;
+
+		if (h2_cache_block(cache, physics.address + 0x40, 0xC, &material_count, &materials) && material_count > 0)
+		{
+			char first[48] = "", second[48] = "";
+			short k;
+
+			h2_cache_string(cache, h2_cache_read32(cache, materials), first, sizeof(first));
+			h2_cache_string(cache, h2_cache_read32(cache, materials + 4), second, sizeof(second));
+			snprintf(kind->material, sizeof(kind->material), "%s", second[0] ? second : first);
+			for (k = 0; k < props_materials.count; k++)
+			{
+				if (!strcmp(props_materials.entries[k].name, kind->material))
+				{
+					real friction = sqrtf(MAX(0.f, props_materials.entries[k].friction) * 0.9f);
+
+					kind->material_friction = props_materials.entries[k].friction;
+					kind->restitution = sqrtf(MAX(0.f, props_materials.entries[k].restitution) * 0.2f);
+					kind->friction.static_share = friction;
+					kind->friction.kinetic_share = 0.8f * friction;
+					break;
+				}
+			}
+		}
+	}
 }
 
 void ragdolls_props_map_loaded(
@@ -815,6 +874,46 @@ void ragdolls_props_map_loaded(
 		return;
 	}
 	snprintf(props.map_name, sizeof(props.map_name), "%s", map_name);
+	/* (Halo 2's physics materials, from the shared map's globals) */
+	props_materials.count = 0;
+	{
+		struct h2_cache *shared = h2_cache_open(directory, "shared", why, sizeof(why));
+
+		if (shared)
+		{
+			long globals = NONE, tag_count = h2_cache_tag_count(shared), t;
+			struct h2_cache_tag tag;
+			unsigned long materials;
+			long material_count = 0, k;
+
+			for (t = 0; t < tag_count && globals == NONE; t++)
+			{
+				if (h2_cache_tag_get(shared, t, &tag) && tag.group_tag == 'matg')
+					globals = t;
+			}
+			if (globals != NONE && h2_cache_tag_get(shared, globals, &tag) &&
+				h2_cache_block(shared, tag.address + 0x150, 0xB4, &material_count, &materials))
+			{
+				for (k = 0; k < material_count && props_materials.count < PROPS_MAXIMUM_MATERIALS; k++)
+				{
+					unsigned long entry = materials + 0xB4 * k;
+
+					if (!h2_cache_string(shared, h2_cache_read32(shared, entry),
+						props_materials.entries[props_materials.count].name,
+						sizeof(props_materials.entries[0].name)))
+					{
+						continue;
+					}
+					props_materials.entries[props_materials.count].friction = props_read_real(shared, entry + 0x1C);
+					props_materials.entries[props_materials.count].restitution = props_read_real(shared, entry + 0x20);
+					props_materials.entries[props_materials.count].density = props_read_real(shared, entry + 0x24);
+					props_materials.count++;
+				}
+			}
+			h2_cache_close(shared);
+		}
+		platform_log("h2 physics: %d physics materials from shared.map's globals", (int)props_materials.count);
+	}
 	if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
 		h2_cache_block(cache, scenario.address + H2_SCENARIO_CRATE_PALETTE, 0x28, &palette_count, &palette))
 	{
@@ -837,10 +936,12 @@ void ragdolls_props_map_loaded(
 			{
 				short j;
 
-				platform_log("h2 physics: %s: mass %.1f, %d bodies, motion %d, damping %.2f/%.2f, %s, %d joints",
+				platform_log("h2 physics: %s: mass %.1f, %d bodies, motion %d, damping %.2f/%.2f, %s, %d joints, material %s "
+					"(friction %.2f, restitution with the ground %.2f)",
 					kind->name, (double)kind->mass, (int)kind->body_count, (int)kind->motion_type,
 					(double)kind->linear_damping, (double)kind->angular_damping, kind->dynamic ? "loose" : "hinged",
-					(int)kind->joint_count);
+					(int)kind->joint_count, kind->material[0] ? kind->material : "none", (double)kind->material_friction,
+					(double)kind->restitution);
 				for (j = 0; j < kind->joint_count; j++)
 				{
 					struct props_joint const *joint = &kind->joints[j];
@@ -1073,6 +1174,18 @@ static boolean props_shape(
 	for (ring = 0; ring < prop->particle_count; ring++)
 		prop->radius = MAX(prop->radius, props_distance(&prop->local[ring], &prop->local_middle));
 	prop->radius += prop->particle_radius;
+	/* (its rolling inertia's share from Halo 2's own: I about its round
+	axis over m r^2 - a ball's about any) */
+	{
+		struct props_kind const *kind = &props.kinds[prop->kind];
+		short about = prop->round_axis >= 0 ? prop->round_axis : 0;
+
+		if (prop->round_axis >= -1 && kind->inertia[about] > 0.f && kind->mass > 0.f && prop->rolling_radius > 0.01f)
+		{
+			prop->rolling_k = PIN(kind->inertia[about] / (kind->mass * prop->rolling_radius * prop->rolling_radius),
+				0.2f, 1.2f);
+		}
+	}
 	return prop->particle_count >= 4;
 }
 
@@ -1445,6 +1558,32 @@ static void props_push(
 			{
 				omega.n[a] = prop->particle_count *
 					(inverse[a][0] * torque.i + inverse[a][1] * torque.j + inverse[a][2] * torque.k);
+			}
+			/* (Halo 2's inertia, where its body has one: the turn about each
+			of its own axes the impulse's moment over that axis' inertia - the
+			mass's share: dv is the impulse over the mass) */
+			{
+				struct props_kind const *kind = &props.kinds[prop->kind];
+
+				if (kind->inertia[0] > 0.f && kind->inertia[1] > 0.f && kind->inertia[2] > 0.f && kind->mass > 0.f)
+				{
+					struct ragdoll_rotation rotation;
+					real_vector3d axes[3], axis;
+
+					props_object_axes(&prop->wake_forward, &prop->wake_up, axes);
+					ragdolls_solver_rotation_from_quaternion(prop->quaternion, &rotation);
+					omega = *global_zero_vector3d;
+					for (a = 0; a < 3; a++)
+					{
+						real about;
+
+						ragdolls_solver_rotate(&rotation, &axes[a], &axis);
+						about = kind->mass * props_dot(&torque, &axis) / kind->inertia[a];
+						omega.i += axis.i * about;
+						omega.j += axis.j * about;
+						omega.k += axis.k * about;
+					}
+				}
 			}
 			/* (a turn no faster than the most) */
 			{
@@ -2109,12 +2248,47 @@ static void props_step(
 				continue;
 		}
 		props_stats.rays++;
+		{
+			real_vector3d incoming;
+
+			props_between(&particle->previous, &particle->position, &incoming);
+			particle->animated.x = incoming.i;
+			particle->animated.y = incoming.j;
+			particle->animated.z = incoming.k;
+		}
 		if (ragdolls_solver_collide_particle(particle, prop->passable_ticks > 0 ?
 				PROPS_COLLISION_FLAGS & ~FLAG(_collision_test_objects_vehicles_bit) : PROPS_COLLISION_FLAGS,
 				prop->object_index, friction, &met) &&
-			met != NONE)
+			(kind->restitution > 0.f || met != NONE))
 		{
 			struct props_prop *other = props_of_object(met);
+			short plane;
+
+			/* (a hard strike bounces back by Halo 2's restitution - the
+			material's with the ground's: the newest plane met, the motion
+			into it before) */
+			for (plane = 0; plane < RAGDOLLS_SOLVER_PLANES && kind->restitution > 0.f; plane++)
+			{
+				struct ragdoll_plane const *met_plane = &particle->planes[plane];
+				real_vector3d incoming, now;
+				real into, now_normal;
+
+				if (met_plane->ticks != RAGDOLLS_SOLVER_PLANE_TICKS)
+					continue;
+				incoming.i = particle->animated.x;
+				incoming.j = particle->animated.y;
+				incoming.k = particle->animated.z;
+				into = props_dot(&incoming, &met_plane->normal);
+				if (into > -PROPS_SPEED(3.6f))
+					break;
+				props_between(&particle->previous, &particle->position, &now);
+				now_normal = props_dot(&now, &met_plane->normal);
+				/* (its motion along the plane kept, back off it -e of what came in) */
+				props_move(&particle->previous, &met_plane->normal, now_normal + kind->restitution * into);
+				break;
+			}
+			if (met == NONE)
+				continue;
 
 			if (other && other != prop && props_length(&velocity) > PROPS_SPEED(0.5f))
 			{
