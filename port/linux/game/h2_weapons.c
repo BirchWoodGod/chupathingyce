@@ -367,7 +367,8 @@ static struct
 	equipment and projectile */
 	struct h2w_model grenades[H2W_GRENADE_COUNT];
 	long grenade_equipment[H2W_GRENADE_COUNT], grenade_projectile[H2W_GRENADE_COUNT];
-
+	/* (their multiplayer on-ground scales, Halo 2's equipment's @C4; 0: not read) */
+	float grenade_scale[H2W_GRENADE_COUNT];
 	/* the weapons' sounds: tags of their own named sound\h2\<Halo 2's
 	sound's name> (h2_sound.c gives each that sound), made from the kit's
 	template sound with no samples of their own; their names (Halo 2's, less
@@ -3374,6 +3375,18 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		}
 		if (tag != NONE && h2w_model_add(build, &h2w.grenades[k], tag, NULL, 5, FALSE))
 			h2w_model_finish(build, &h2w.grenades[k]);
+		/* (the equipment of the model's name: its multiplayer on-ground scale) */
+		h2w.grenade_scale[k] = 0.0f;
+		for (i = 0; i < h2_cache_tag_count(build->cache); i++)
+		{
+			struct h2_cache_tag c;
+
+			if (h2_cache_tag_get(build->cache, i, &c) && c.group_tag == 'eqip' && !strcmp(h2_cache_tag_name(build->cache, i), h2w_grenades[k].h2_model))
+			{
+				h2w.grenade_scale[k] = h2w_read_real(build->cache, c.address + 0xC4);
+				break;
+			}
+		}
 	}
 	h2_vehicles_gather(build);
 	h2_hud_make(build);
@@ -3835,7 +3848,14 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			/* (lying in a multiplayer game at its own size: Halo 2 does not
 			draw items larger, the kit's equipment's item scale would) */
 			if (root && k == 0 && !getenv("HALO_H2_ITEM_KIT_SCALE"))
-				writef(region_at(r, root + offsetof(struct item_definition, item.scale)), 1.0f);
+			{
+				float scale = h2w.grenade_scale[i] >= 0.5f && h2w.grenade_scale[i] <= 3.0f ? h2w.grenade_scale[i] : 1.0f;
+
+				if (getenv("HALO_H2_WEAPON_LOG"))
+					platform_log("h2 weapon fields: %s on-ground scale %.2f -> %.2f", h2w_grenades[i].ce,
+						readf(region_at(r, root + offsetof(struct item_definition, item.scale))), scale);
+				writef(region_at(r, root + offsetof(struct item_definition, item.scale)), scale);
+			}
 		}
 	}
 	/* the globals' multiplayer weapons (the list the game engines start
@@ -3971,7 +3991,16 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		draws an item there at its item scale, the kit's 1.8 - Halo 2 does
 		not; HALO_H2_ITEM_KIT_SCALE keeps it, a test's) */
 		if (!getenv("HALO_H2_ITEM_KIT_SCALE"))
-			writef(region_at(r, root + offsetof(struct weapon_definition, item.scale)), 1.0f);
+		{
+			/* (Halo 2's multiplayer on-ground scale, weap @C4; the game
+			engine accepts 0.5 to 3) */
+			float scale = w->ground_scale >= 0.5f && w->ground_scale <= 3.0f ? w->ground_scale : 1.0f;
+
+			if (getenv("HALO_H2_WEAPON_LOG"))
+				platform_log("h2 weapon fields: %s on-ground scale %.2f -> %.2f", w->name,
+					readf(region_at(r, root + offsetof(struct weapon_definition, item.scale))), scale);
+			writef(region_at(r, root + offsetof(struct weapon_definition, item.scale)), scale);
+		}
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 20), r->link + root);
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 4), 'item');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 8), 'obje');
