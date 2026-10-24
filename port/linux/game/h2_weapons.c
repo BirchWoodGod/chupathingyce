@@ -3913,6 +3913,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			/* (dual wielded - with its graph's dual-wielded animations) */
 			if ((w->h2_flags & (1UL << 22)) && w->graph->dual)
 				flags |= FLAG(_weapon_can_be_dual_wielded_bit);
+			/* (its aim assist only when zoomed: the sniper rifle and the
+			beam rifle - bit 5 in both games) */
+			if (w->h2_flags & (1UL << _weapon_aim_assists_only_when_zoomed_bit))
+				flags |= FLAG(_weapon_aim_assists_only_when_zoomed_bit);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags);
 		}
 		/* (Halo 2's first-person weapon offset: forward, left, up) */

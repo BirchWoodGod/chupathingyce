@@ -712,6 +712,21 @@ static void biped_bumped_object(
 	long biped_index,
 	long object_index,
 	real_vector3d const *old_velocity);
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#endif
+
+#ifdef HALO_LINUX
+static int biped_trace_jump(void)
+{
+	static int trace = -1;
+
+	if (trace < 0)
+		trace = getenv("HALO_TRACE_JUMP") != NULL;
+	return trace;
+}
+#endif
+
 static void biped_falling_damage(
 	long biped_index,
 	real collision_velocity);
@@ -1008,6 +1023,14 @@ static void biped_falling_damage(
 		&scenario_get_game_globals()->falling_damage,
 		0,
 		struct game_globals_falling_damage);
+#ifdef HALO_LINUX
+	if (biped_trace_jump() && collision_velocity > 0.05f)
+		platform_log("fall trace: biped %d player %d speed %.5f (a fall of %.2f) damage from %.5f to %.5f deadly %.5f",
+			(int)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index), (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped->unit.player_index),
+			collision_velocity, collision_velocity * collision_velocity / (2.f * global_gravity),
+			falling_damage->runtime_minimum_damage_velocity, falling_damage->runtime_maximum_damage_velocity,
+			falling_damage->runtime_maximum_falling_velocity);
+#endif
 	immune =
 		TEST_FLAG(biped->unit.flags, _unit_no_falling_damage_bit) ||
 		TEST_FLAG(definition->biped.flags, _biped_immune_to_falling_damage_bit);
@@ -2447,6 +2470,22 @@ static void biped_update_jumping(
 	struct biped_datum *biped = biped_get(biped_index);
 
 	biped_definition_get(biped->definition_index);
+#ifdef HALO_LINUX
+	/* port, debug: HALO_TRACE_JUMP=1 logs each player biped's height, vertical
+	speed (a tick's) and whether it is airborne, every tick (the jump's
+	height and air time, measured) */
+	{
+		if (biped_trace_jump() && biped->unit.player_index != NONE)
+		{
+			real_point3d origin;
+
+			object_get_origin(biped_index, &origin);
+			platform_log("jump trace: p %d t %ld z %.4f vz %.5f air %d landing %d gravity %.7f", (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(biped->unit.player_index),
+				game_time_get(), origin.z, biped->object.translational_velocity.k,
+				TEST_FLAG(biped->biped.flags, _biped_airborne_bit) ? 1 : 0, (int)biped->biped.landing, global_gravity);
+		}
+	}
+#endif
 	if (!TEST_FLAG(biped->biped.flags, _biped_airborne_bit) &&
 		biped->biped.landing != 1)
 	{
@@ -2454,7 +2493,13 @@ static void biped_update_jumping(
 			++biped->biped.jump_recovery_timer;
 
 		if (TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit) &&
+#ifdef HALO_LINUX
+			/* port: Halo 2 jumps again 0.16 s after the last (five
+			ticks), Halo CE six */
+			biped->biped.jump_recovery_timer > (h2_player_physics_level() ? 4 : 5))
+#else
 			biped->biped.jump_recovery_timer > 5)
+#endif
 		{
 			biped_jump(biped_index);
 		}
