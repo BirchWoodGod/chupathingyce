@@ -538,7 +538,11 @@ static boolean ctf_engine_initialize_for_new_map(
 				starting_location_index,
 				starting_location->team_index);
 		}
-		else if (match_game_type(game_engine_ctf, 4, starting_location->game_types))
+		/* port: only with both flags made (a map missing one, as Halo 2
+		levels were before their netgame flags were converted, read through
+		the missing flag here and crashed) */
+		else if (ctf_globals.flags[0] && ctf_globals.flags[1] &&
+			match_game_type(game_engine_ctf, 4, starting_location->game_types))
 		{
 			boolean assault = game_engine_get_variant()->game_engine_variant.ctf.assault > 0;
 			long location_team_index = starting_location->team_index;

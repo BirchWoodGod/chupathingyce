@@ -1,0 +1,54 @@
+/*
+H2_RULES.H
+
+port: Halo 2's multiplayer rules on a Halo 2 level (h2_rules.c): where a
+player spawns (its influences), when items and vehicles come back, what a
+player starts with, the base Slayer variant.
+*/
+
+#ifndef __H2_RULES_H
+#define __H2_RULES_H
+#pragma once
+
+struct game_variant;
+struct scenario_object_datum;
+
+/* a level loaded (cache_files.c): a Halo 2 one's spawn influences, zones
+and defaults read from its map and shared.map */
+void h2_rules_map_loaded(char const *map_name);
+
+/* a Halo 2 level is loaded (its scenario named "h2\...") */
+boolean h2_rules_level(void);
+
+/* (players.c find_best_starting_location_index) the starting location a
+player spawns at by Halo 2's influences: TRUE and the index (NONE: none
+free this tick), FALSE when not a Halo 2 level's game */
+boolean h2_rules_spawn_location(long player_index, long *location_index);
+
+/* (game_engine.c game_engine_update_item_spawn) the netgame items and the
+vehicles' respawn by Halo 2's rules: TRUE when done (a Halo 2 level) */
+boolean h2_rules_update_items(void);
+
+/* (game_engine.c game_engine_postspawn_player_update) the grenades a
+player starts with, before the starting equipment's flags: the
+multiplayer globals' defaults; FALSE when not a Halo 2 level */
+boolean h2_rules_starting_grenades(long *fragmentation, long *plasma);
+
+/* (game_engine.c game_engine_vehicle_placement_allowed) whether a Halo 2
+level's vehicle placement is placed in the running game type */
+boolean h2_rules_vehicle_placement_allowed(struct scenario_object_datum const *placement);
+
+/* (game_engine.c game_engine_initialize_for_new_map) a Halo 2 level's
+stock Slayer variant as Halo 2's base Slayer (25 kills, 5 s respawn, 5 s
+suicide penalty) */
+void h2_rules_variant_defaults(struct game_variant *variant);
+/* the time limit in minutes a game plays to: Halo 2's base Slayer's 8
+minutes for a stock Slayer variant with none, else the options' */
+short h2_rules_time_limit(short options_time_limit);
+
+/* (h2_vehicle_wrecks.c) the ticks after a vehicle of this definition at
+its home died that a new one comes: its placement's Halo 2 spawn time,
+else ticks (the default) */
+long h2_rules_vehicle_respawn_ticks(long definition_index, real_point3d const *home, long ticks);
+
+#endif

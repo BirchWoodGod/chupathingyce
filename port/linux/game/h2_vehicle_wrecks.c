@@ -542,6 +542,19 @@ void h2_vehicle_wreck_update(long unit_index)
 /* (game_engine_update_purge, not on a client of the distributed netcode)
 each wreck that has had its time removed, a new vehicle of its kind where the
 first stood */
+/* (h2_rules.c: a vehicle left empty away from home, replaced by a new one
+there) the new one's home the old one's */
+void h2_vehicle_wrecks_replaced(long old_vehicle, long new_vehicle)
+{
+	long spawn;
+
+	if (!h2_wrecks.halo2 || old_vehicle == NONE)
+		return;
+	spawn = h2_wrecks_slot(h2_wrecks.spawns, sizeof(struct h2_wreck_spawn), old_vehicle, FALSE);
+	if (spawn != NONE)
+		h2_wrecks.spawns[spawn].vehicle = new_vehicle;
+}
+
 void h2_vehicle_wrecks_respawn(void)
 {
 	long now = game_time_get(), i;
@@ -559,6 +572,19 @@ void h2_vehicle_wrecks_respawn(void)
 
 		if (wreck->vehicle == NONE || wreck->died == NONE || now - wreck->died < H2_WRECK_RESPAWN_TICKS)
 			continue;
+		/* (its placement's Halo 2 spawn time, h2_rules.c: Zanzibar's are
+		all 30 s, the default) */
+		{
+			extern long h2_rules_vehicle_respawn_ticks(long definition_index, real_point3d const *home, long ticks);
+			struct object_datum *dead = object_try_and_get(wreck->vehicle);
+			long home = dead ? h2_wrecks_slot(h2_wrecks.spawns, sizeof(struct h2_wreck_spawn), wreck->vehicle, FALSE) : NONE;
+
+			if (home != NONE && now - wreck->died < h2_rules_vehicle_respawn_ticks(dead->definition_index,
+				&h2_wrecks.spawns[home].position, H2_WRECK_RESPAWN_TICKS))
+			{
+				continue;
+			}
+		}
 		vehicle = wreck->vehicle;
 		wreck->vehicle = NONE;
 		if (!(object = object_try_and_get(vehicle)) || object->object.body_vitality > 0.0f)
