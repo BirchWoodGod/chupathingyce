@@ -1705,8 +1705,8 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 	/* (the PC tier: the dual class's types labelled "dual <type>", which a
 	unit holding a left weapon looks for - units.c unit_dual_wield_label -
 	so that they are not the single weapons' of the same names, found
-	first; the Vita tier's graphs have no room for the class) */
-	if (!strcmp(class_name, "dual") && h2_caps_tier() == _h2_caps_tier_pc)
+	first; both tiers since the Vita's graphs were lifted) */
+	if (!strcmp(class_name, "dual"))
 	{
 		for (t = 0; t < class->type_count; t++)
 		{

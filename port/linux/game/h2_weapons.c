@@ -4597,10 +4597,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags | FLAG(_weapon_melee_lunges_bit));
 			/* (its label Halo 2's class's - h2_animation.c's "sword" class,
 			its type the class's name - not the stand-in's pistol's: its
-			third-person melee, dash and lunge are the sword class's. The PC
-			tier's: the Vita tier's graphs have no room for the class, a
-			weapon no class's type names not held) */
-			if (h2_caps_tier() == _h2_caps_tier_pc)
+			third-person melee, dash and lunge are the sword class's) */
+			/* (both tiers since Oct 24 2026: the Vita's graphs have the
+			sword class now) */
 			{
 				memset(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), 0, 32);
 				memcpy(region_at(r, root + offsetof(struct weapon_definition, weapon.label)), "sword", 5);
