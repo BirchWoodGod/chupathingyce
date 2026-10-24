@@ -3400,6 +3400,16 @@ boolean unit_enter_seat(
 
 		ai_handle_enter_vehicle(unit_index, target_unit_index);
 		unit_unzoom(unit_index);
+#ifdef HALO_LINUX
+		/* port: getting in pushes a Halo 2 force model's vehicle down at
+		the rider (h2_vehicle_physics.c, e5300) */
+		{
+			extern void h2_vehicle_physics_rider_push(long vehicle_index, real_point3d const *at, boolean entering);
+			real_point3d at;
+
+			h2_vehicle_physics_rider_push(target_unit_index, object_get_origin(unit_index, &at), TRUE);
+		}
+#endif
 		result = TRUE;
 	}
 
@@ -3412,6 +3422,17 @@ void unit_exit_seat_end(
 	struct unit_datum *unit = unit_get(unit_index);
 	long parent_unit_index = unit->object.parent_object_index;
 
+#ifdef HALO_LINUX
+	/* port: getting out pushes a Halo 2 force model's vehicle down at the
+	rider (h2_vehicle_physics.c, e5300) */
+	if (parent_unit_index!=NONE && unit->unit.parent_seat_index!=NONE)
+	{
+		extern void h2_vehicle_physics_rider_push(long vehicle_index, real_point3d const *at, boolean entering);
+		real_point3d at;
+
+		h2_vehicle_physics_rider_push(parent_unit_index, object_get_origin(unit_index, &at), FALSE);
+	}
+#endif
 	if (parent_unit_index!=NONE && unit->unit.parent_seat_index!=NONE)
 	{
 		struct unit_datum *parent_unit = unit_get(parent_unit_index);

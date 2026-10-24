@@ -1144,8 +1144,16 @@ static void object_damage_aftermath(
 				biped_damage_impulse(object_index, &thrown);
 				break;
 			case _object_type_vehicle:
-				vehicle_accelerate(object_index, TEST_FLAG(damage->flags, _damage_area_of_effect_bit) ? &lifted : &impulse);
+			{
+				/* (a Halo 2 force model's vehicle: its impulse scale and a
+				jeep's 45% rule, h2_vehicle_physics.c f7ed0) */
+				extern boolean h2_vehicle_physics_impulse(long vehicle_index, real_vector3d *impulse, real_point3d const *origin);
+				real_vector3d push = TEST_FLAG(damage->flags, _damage_area_of_effect_bit) ? lifted : impulse;
+
+				if (!h2_vehicle_physics_impulse(object_index, &push, &damage->origin))
+					vehicle_accelerate(object_index, &push);
 				break;
+			}
 			case _object_type_projectile:
 				projectile_accelerate(object_index, &thrown);
 				break;

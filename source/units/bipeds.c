@@ -5833,7 +5833,23 @@ boolean biped_update(
 			if (TEST_FLAG(biped->unit.control_flags, _unit_control_action_bit))
 				unit_try_and_exit_seat(biped_index);
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 force model's vehicle (h2_vehicle_physics.c)
+			throws its riders out once upside down and touching longer than
+			its seat's turnover time */
+			boolean h2_handled = FALSE;
+			extern boolean h2_vehicle_physics_rider_ejected(long vehicle_index, boolean *handled);
+
 			if (rider_ejection &&
+				h2_vehicle_physics_rider_ejected(biped->object.parent_object_index, &h2_handled))
+			{
+				unit_exit_seat_end(biped_index);
+			}
+			else if (!h2_handled &&
+#else
+			if (
+#endif
+				rider_ejection &&
 				vehicle->object.up.k<0.f &&
 				TEST_FLAG(vehicle->object.flags, _object_on_ground_bit))
 			{
