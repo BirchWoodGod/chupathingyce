@@ -1786,6 +1786,31 @@ static real props_push_share(
 
 /* ---------- the blows (the machine that runs the game) */
 
+/* a prop's particle's place (awake, the solver's; Jolt's, where its shape
+has it on the object) */
+static void props_point_at(
+	struct props_prop const *prop,
+	short index,
+	real_point3d *point)
+{
+	struct object_datum const *object;
+	real_vector3d axes[3];
+
+	if (prop->particles)
+	{
+		*point = prop->particles[index].position;
+		return;
+	}
+	object = object_try_and_get(prop->object_index);
+	if (!object)
+	{
+		*point = *global_origin3d;
+		return;
+	}
+	props_object_axes(&object->object.forward, &object->object.up, axes);
+	props_local_to_world(&object->object.position, axes, props_object_scale(object), &prop->local[index], point);
+}
+
 void ragdolls_props_note_damage(
 	long object_index,
 	struct damage_data const *damage)
@@ -1840,12 +1865,15 @@ void ragdolls_props_note_damage(
 
 			for (index = 0; index < prop->particle_count; index++)
 			{
-				real distance = props_distance(&prop->particles[index].position, &damage->epicenter);
+				real_point3d p;
+				real distance;
 
+				props_point_at(prop, index, &p);
+				distance = props_distance(&p, &damage->epicenter);
 				if (distance < nearest)
 				{
 					nearest = distance;
-					at = prop->particles[index].position;
+					at = p;
 				}
 			}
 		}
@@ -1887,13 +1915,16 @@ void ragdolls_props_note_damage(
 				real_vector3d to;
 				real along, away;
 
-				props_between(&damage->origin, &prop->particles[index].position, &to);
+				real_point3d p;
+
+				props_point_at(prop, index, &p);
+				props_between(&damage->origin, &p, &to);
 				along = props_dot(&to, &direction);
 				away = props_dot(&to, &to) - along * along;
 				if (away < nearest)
 				{
 					nearest = away;
-					at = prop->particles[index].position;
+					at = p;
 				}
 			}
 		}
@@ -2705,6 +2736,7 @@ static struct
 		boolean seen;
 	} vehicles[PROPS_JOLT_VEHICLES];
 	unsigned long long build_us;
+	unsigned long stepped_tick;
 } props_jolt;
 
 /* object frame (forward, left, up) <-> quaternion x y z w */
@@ -2984,7 +3016,8 @@ static void props_jolt_build(
 	props_jolt_release();
 	gravity[0] = gravity[1] = 0.f;
 	gravity[2] = -global_gravity * PROPS_JOLT_METRES * TICKS_PER_SECOND * TICKS_PER_SECOND;
-	if (!physics_jolt_create(PROPS_MAXIMUM + PROPS_JOLT_VEHICLES + 8, gravity))
+	/* (the props, the vehicles, the ragdolls' parts: twelve of some 25) */
+	if (!physics_jolt_create(PROPS_MAXIMUM + PROPS_JOLT_VEHICLES + 12 * 32 + 8, gravity))
 		return;
 	props_jolt.built = TRUE;
 	/* (the level: the structure's collision, the fixed scenery's) */
@@ -3334,7 +3367,8 @@ static void props_jolt_tick(
 		}
 	}
 	props_jolt_vehicles();
-	physics_jolt_step(1.f / TICKS_PER_SECOND, 2);
+	physics_jolt_step(1.f / TICKS_PER_SECOND, getenv("HALO_JOLT_STEPS") ? atoi(getenv("HALO_JOLT_STEPS")) : 2);
+	props_jolt.stepped_tick = props.ticks;
 	for (index = 0; index < props.count; index++)
 	{
 		struct props_prop *prop = &props.props[index];
@@ -3400,6 +3434,27 @@ static void props_jolt_tick(
 }
 
 #endif // HALO_JOLT
+
+boolean ragdolls_props_jolt_world(
+	void)
+{
+#ifdef HALO_JOLT
+	return props_jolt_on() && props_jolt.built && physics_jolt_exists();
+#else
+	return FALSE;
+#endif
+}
+
+void ragdolls_props_jolt_step(
+	void)
+{
+#ifdef HALO_JOLT
+	if (!ragdolls_props_jolt_world() || props_jolt.stepped_tick == props.ticks)
+		return;
+	props_jolt.stepped_tick = props.ticks;
+	physics_jolt_step(1.f / TICKS_PER_SECOND, getenv("HALO_JOLT_STEPS") ? atoi(getenv("HALO_JOLT_STEPS")) : 2);
+#endif
+}
 
 static void props_swings_tick(void);
 static void props_swings_reset(void);
@@ -4762,11 +4817,11 @@ gel and duration) */
 	/* (ground x0 y0 x1 y1: the ground's height at ten points along a line) */
 	if (!strcmp(word, "ground"))
 	{
-		float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+		float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f, z0 = 30.f;
 		char line[512] = "";
 		short k;
 
-		sscanf(arguments, " %31s %f %f %f %f", word, &x0, &y0, &x1, &y1);
+		sscanf(arguments, " %31s %f %f %f %f %f", word, &x0, &y0, &x1, &y1, &z0);
 		for (k = 0; k <= 10; k++)
 		{
 			struct collision_result collision;
@@ -4776,7 +4831,7 @@ gel and duration) */
 
 			at.x = x0 + (x1 - x0) * k / 10.f;
 			at.y = y0 + (y1 - y0) * k / 10.f;
-			at.z = 30.f;
+			at.z = z0;
 			snprintf(line + used, sizeof(line) - used, " %.2f", collision_test_vector(FLAG(_collision_test_structure_bit) |
 				FLAG(_collision_test_front_facing_surfaces_bit), &at, &down, NONE, &collision) ? (double)collision.point.z : -99.0);
 		}

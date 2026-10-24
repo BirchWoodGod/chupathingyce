@@ -80,6 +80,53 @@ int physics_jolt_active(int body);
 /* the body's collision on or off (a kinematic unit out of play) */
 void physics_jolt_set_enabled(int body, int enabled);
 
+/* ---------- ragdolls (only the picture: they meet the props as fixed)
+
+A part per bone, parents first: its body's origin the joint at its top (the
+node at the death), a capsule from there to end (its child's node), else a
+sphere; the joint to its parent at its origin: a hinge about axis, bent from
+reference (the bone above) toward direction (this bone) between minimum and
+maximum radians, else a swing-twist cone of maximum radians about reference
+(the bone's way in the default pose) for direction (its way now), twisting
+twist radians either way. All in the world, metres. */
+struct physics_jolt_ragdoll_part
+{
+	int parent;
+	float position[3];
+	int capsule;
+	float end[3];
+	float radius;
+	float mass;
+	int hinge;
+	float axis[3];
+	float reference[3];
+	float direction[3];
+	float minimum, maximum, twist;
+	float velocity[3];
+};
+
+struct physics_jolt_ragdoll_tuning
+{
+	float friction, linear_damping, angular_damping, joint_friction;
+	/* (a capsule's ends drawn in by this share of its radius; parts
+	nearer than separation at the start never meet) */
+	float capsule_inset, separation;
+	/* (continuous collision for the parts: a fast limb cannot pass through
+	a thin wall, at a cost) */
+	int linear_cast;
+};
+
+int physics_jolt_ragdoll_create(struct physics_jolt_ragdoll_part const *parts, int count,
+	struct physics_jolt_ragdoll_tuning const *tuning);
+void physics_jolt_ragdoll_destroy(int ragdoll);
+void physics_jolt_ragdoll_get_part(int ragdoll, int part, float position[3], float rotation[4]);
+void physics_jolt_ragdoll_add_velocity(int ragdoll, int part, float const velocity[3]);
+int physics_jolt_ragdoll_active(int ragdoll);
+void physics_jolt_ragdoll_set_active(int ragdoll, int active);
+/* (bumped by each physics_jolt_create: a ragdoll's number from an older
+world is no longer its) */
+unsigned long physics_jolt_generation(void);
+
 void physics_jolt_step(float dt, int collision_steps);
 void physics_jolt_get_stats(struct physics_jolt_stats *stats);
 

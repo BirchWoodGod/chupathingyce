@@ -155,6 +155,9 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 #include "ragdolls.h"
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
+#ifdef HALO_JOLT
+#include "physics_jolt.h"
+#endif
 
 #include <math.h>
 #include <stdlib.h>
@@ -418,6 +421,12 @@ struct ragdoll
 	short limb_count;
 	signed char limbs[12];
 	signed char limb_side[12];
+	/* each particle's joint limit (ragdoll_joint_cone), radians */
+	real cones[RAGDOLL_MAXIMUM_PARTICLES];
+	/* (HALO_PHYSICS_ENGINE=jolt) its Jolt ragdoll - a part a particle -,
+	NONE none, of the Jolt world of this generation */
+	int jolt;
+	unsigned long jolt_generation;
 };
 
 struct ragdoll_pending
@@ -450,6 +459,14 @@ static struct ragdoll_damage_note ragdoll_notes[RAGDOLL_DAMAGE_NOTES];
 static short ragdoll_next_note;
 /* the ragdolls' own count of game ticks, and of ragdolls started */
 static unsigned long ragdoll_ticks;
+/* (Jolt: its world's step time on the ticks a Jolt ragdoll was awake, the
+ragdolls awake those ticks; and on the ticks none was) */
+static struct
+{
+	float last_total_ms, busy_ms, idle_ms;
+	unsigned long busy_ticks, idle_ticks, awake_sum;
+	short most_awake;
+} ragdoll_jolt_cost;
 static unsigned long ragdoll_sequence;
 static unsigned long ragdoll_map_generation;
 /* (the rig building's) the model's default pose */
@@ -1111,6 +1128,12 @@ static void ragdoll_log_rig(
 
 /* the rig of a dead body, from its model's nodes and its pose now (FALSE:
 no body a ragdoll can be made of) */
+/* (the Jolt ragdolls, later in the file) */
+static boolean ragdoll_jolt_start(struct ragdoll *ragdoll, struct object_datum *object);
+static void ragdoll_jolt_release(struct ragdoll *ragdoll);
+static boolean ragdoll_jolt_step(struct ragdoll *ragdoll, struct object_datum *object, short *reason);
+static void ragdoll_jolt_kick(struct ragdoll *ragdoll, real_point3d const *before);
+
 static boolean ragdoll_build(
 	struct ragdoll *ragdoll,
 	long object_index,
@@ -1162,6 +1185,7 @@ static boolean ragdoll_build(
 	memset(ragdoll, 0, sizeof(*ragdoll));
 	ragdoll->object_index = object_index;
 	ragdoll->node_count = node_count;
+	ragdoll->jolt = NONE;
 
 	/* (the nodes by depth: parents before children) */
 	for (index = 0; index < node_count; index++)
@@ -1257,6 +1281,7 @@ static boolean ragdoll_build(
 	}
 	if (ragdoll->particle_count < RAGDOLL_MINIMUM_PARTICLES)
 		return FALSE;
+	memcpy(ragdoll->cones, cones, sizeof(ragdoll->cones));
 
 	/* (the rigid parts: a particle with two or more particle children, its
 	children and its parent; heavier, and fatter) */
@@ -1719,6 +1744,7 @@ static void ragdoll_release(
 	}
 	if (VALID_INDEX(absolute_index, MAXIMUM_OBJECTS_PER_MAP) && ragdoll_slot_by_object[absolute_index] == slot + 1)
 		ragdoll_slot_by_object[absolute_index] = 0;
+	ragdoll_jolt_release(ragdoll);
 	ragdoll->state = _ragdoll_free;
 	ragdoll->object_index = NONE;
 	ragdoll_stats.released[reason]++;
@@ -1741,6 +1767,10 @@ static void ragdoll_sleep(
 {
 	ragdoll->state = _ragdoll_asleep;
 	ragdoll_stats.slept++;
+#ifdef HALO_JOLT
+	if (ragdoll->jolt != NONE && ragdoll->jolt_generation == physics_jolt_generation())
+		physics_jolt_ragdoll_set_active(ragdoll->jolt, FALSE);
+#endif
 	if (ragdolls_log_level())
 	{
 		platform_log("ragdolls: %08lx (%s) asleep: %s (%ld ticks)", (unsigned long)ragdoll->object_index,
@@ -1929,6 +1959,9 @@ static boolean ragdoll_start(
 	if (note)
 		ragdoll_apply_note(ragdoll, note, TRUE);
 	ragdoll->follow_ticks = note && (note->explosion || note->melee) ? 0 : RAGDOLL_FOLLOW_TICKS;
+	/* (Jolt: its bodies from the particles, moving as they move) */
+	if (ragdoll_jolt_start(ragdoll, object))
+		ragdoll->follow_ticks = 0;
 	ragdoll->center = object->object.bounding_sphere_center;
 	ragdoll->radius = object->object.bounding_sphere_radius;
 	ragdoll->body = object->object.position;
@@ -2376,8 +2409,11 @@ static void ragdoll_pose(
 	real_point3d low, high;
 	short index;
 
-	for (index = 0; index < ragdoll->particle_count; index++)
-		ragdoll_turn(ragdoll, index);
+	if (ragdoll->jolt == NONE)
+	{
+		for (index = 0; index < ragdoll->particle_count; index++)
+			ragdoll_turn(ragdoll, index);
+	}
 	for (index = 0; index < ragdoll->node_count; index++)
 	{
 		short node_index = ragdoll->node_order[index];
@@ -2637,6 +2673,316 @@ static short ragdoll_room(
 
 /* ---------- public code */
 
+/* ---------- the Jolt ragdolls (HALO_PHYSICS_ENGINE=jolt: an evaluation)
+
+The rig above made a Jolt Physics ragdoll (JPH::Ragdoll, in the props'
+Jolt world: the level's mesh, the props, the vehicles): a body a particle,
+its origin the particle's node at the death - a capsule to its one child
+particle, else a sphere (the pelvis, the chest, the head, the hands and
+feet) -, of the particle's radius; a joint to its parent's body at the node:
+a knee, an elbow, a horselink a hinge about the rig's hinge axis, bent from
+straight (5 degrees over) to its limit the way the dying pose bends it;
+any other a swing-twist cone of the rig's limit (Halo 2's own, physics2's)
+about the bone's way in the model's default pose. Parts joined, or nearer
+than 2 cm at the start, never meet (Jolt's group filter); the rest do. The
+particles' velocities at the start (the body's motion and the blow's) are
+the parts'. Each tick the particles are put where Jolt has the parts, and
+their turns are the parts'; the pose is made from them as before. Asleep
+when Jolt puts every part to sleep; ten seconds awake at most. Only the
+picture: it meets the props as if fixed (physics_jolt.cpp), never moving
+them. */
+
+#define RAGDOLL_JOLT_METRES 3.048f
+/* world units a substep -> metres a second */
+#define RAGDOLL_JOLT_SPEED (RAGDOLL_JOLT_METRES * TICKS_PER_SECOND * RAGDOLL_SUBSTEPS)
+
+static boolean ragdoll_jolt_on(
+	void)
+{
+	return ragdolls_props_jolt_world() && !getenv("HALO_RAGDOLL_ENGINE_PBD");
+}
+
+#ifdef HALO_JOLT
+/* a node's bone direction at the death carried into the default pose's
+frame of node and back out through its frame at the death: the direction
+v has in the default pose, seen from where node is now */
+static void ragdoll_jolt_default_way(real_matrix4x3 const *bind, real_matrix4x3 const *live, real_vector3d const *v,
+	real_vector3d *result)
+{
+	real f = ragdoll_dot(v, &bind->forward), l = ragdoll_dot(v, &bind->left), u = ragdoll_dot(v, &bind->up);
+
+	result->i = live->forward.i * f + live->left.i * l + live->up.i * u;
+	result->j = live->forward.j * f + live->left.j * l + live->up.j * u;
+	result->k = live->forward.k * f + live->left.k * l + live->up.k * u;
+	ragdoll_normalize(result);
+}
+
+static void ragdoll_jolt_metres(real_point3d const *p, float out[3])
+{
+	out[0] = p->x * RAGDOLL_JOLT_METRES;
+	out[1] = p->y * RAGDOLL_JOLT_METRES;
+	out[2] = p->z * RAGDOLL_JOLT_METRES;
+}
+
+static void ragdoll_jolt_vector(real_vector3d const *v, float out[3])
+{
+	out[0] = v->i;
+	out[1] = v->j;
+	out[2] = v->k;
+}
+#endif
+
+static boolean ragdoll_jolt_start(
+	struct ragdoll *ragdoll,
+	struct object_datum *object)
+{
+#ifdef HALO_JOLT
+	struct physics_jolt_ragdoll_part parts[RAGDOLL_MAXIMUM_PARTICLES];
+	struct physics_jolt_ragdoll_tuning tuning;
+	real_matrix4x3 const *live = (real_matrix4x3 const *)object_header_block_get(ragdoll->object_index,
+		&object->object.node_matrices);
+	real weights = 0.f, weight[RAGDOLL_MAXIMUM_PARTICLES];
+	char const *setting = getenv("HALO_JOLT_RAGDOLL_MASS");
+	real total_mass = setting ? (real)atof(setting) : 90.f;
+	short index;
+
+	ragdoll->jolt = NONE;
+	if (!ragdoll_jolt_on())
+		return FALSE;
+	memset(parts, 0, sizeof(parts));
+	for (index = 0; index < ragdoll->particle_count; index++)
+	{
+		struct ragdoll_particle const *particle = &ragdoll->particles[index];
+
+		weight[index] = particle->cluster != NONE || particle->inverse_mass < 1.f ? 2.f : 1.f;
+		weights += weight[index];
+	}
+	for (index = 0; index < ragdoll->particle_count; index++)
+	{
+		struct ragdoll_particle const *particle = &ragdoll->particles[index];
+		struct physics_jolt_ragdoll_part *part = &parts[index];
+		real_vector3d way, velocity;
+		short parent = particle->parent;
+
+		part->parent = parent;
+		ragdoll_jolt_metres(&particle->position, part->position);
+		part->radius = particle->radius * RAGDOLL_JOLT_METRES;
+		part->mass = total_mass * weight[index] / weights;
+		/* (the bone: to its one child; a leaf's or a rigid part's centre's
+		way, from its parent) */
+		if (particle->child != NONE && particle->child_count == 1)
+		{
+			part->capsule = TRUE;
+			ragdoll_jolt_metres(&ragdoll->particles[particle->child].position, part->end);
+			ragdoll_between(&particle->position, &ragdoll->particles[particle->child].position, &way);
+		}
+		else if (parent != NONE)
+			ragdoll_between(&ragdoll->particles[parent].position, &particle->position, &way);
+		else
+			way = *global_up3d;
+		if (ragdoll_normalize(&way) < 1e-5f)
+			way = *global_up3d;
+		ragdoll_jolt_vector(&way, part->direction);
+		/* (its velocity: the particle's, the body's motion and the blow's) */
+		ragdoll_between(&particle->previous, &particle->position, &velocity);
+		part->velocity[0] = velocity.i * RAGDOLL_JOLT_SPEED;
+		part->velocity[1] = velocity.j * RAGDOLL_JOLT_SPEED;
+		part->velocity[2] = velocity.k * RAGDOLL_JOLT_SPEED;
+		if (parent == NONE)
+			continue;
+		if (particle->hinge)
+		{
+			/* (bent from the bone above toward this one about the axis:
+			positive the way the dying pose bends it) */
+			real_vector3d above, axis = particle->hinge_axis, cross;
+			real bend;
+
+			ragdoll_between(&ragdoll->particles[parent].position, &particle->position, &above);
+			ragdoll_normalize(&above);
+			ragdoll_cross(&above, &way, &cross);
+			bend = ragdoll_dot(&cross, &axis);
+			if (bend < -0.05f)
+			{
+				axis.i = -axis.i;
+				axis.j = -axis.j;
+				axis.k = -axis.k;
+			}
+			part->hinge = TRUE;
+			ragdoll_jolt_vector(&axis, part->axis);
+			ragdoll_jolt_vector(&above, part->reference);
+			part->minimum = -RAGDOLL_DEGREES(5.f);
+			part->maximum = ragdoll->cones[index];
+		}
+		else
+		{
+			/* (the cone about the bone's way in the default pose, seen from
+			the part above as it stood at the death) */
+			short node = particle->node_index, other;
+			real_vector3d bind_way, reference;
+
+			other = particle->child != NONE && particle->child_count == 1 ?
+				ragdoll->particles[particle->child].node_index : NONE;
+			if (other != NONE)
+				ragdoll_between(&ragdoll_bind[node].position, &ragdoll_bind[other].position, &bind_way);
+			else
+				ragdoll_between(&ragdoll_bind[ragdoll->particles[parent].node_index].position, &ragdoll_bind[node].position,
+					&bind_way);
+			if (ragdoll_normalize(&bind_way) < 1e-5f)
+				reference = way;
+			else
+				ragdoll_jolt_default_way(&ragdoll_bind[ragdoll->particles[parent].node_index],
+					&live[ragdoll->particles[parent].node_index], &bind_way, &reference);
+			ragdoll_jolt_vector(&reference, part->reference);
+			part->maximum = ragdoll->cones[index];
+			part->twist = RAGDOLL_DEGREES(25.f);
+		}
+	}
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.friction = 0.8f;
+	tuning.linear_damping = 0.1f;
+	tuning.angular_damping = 0.6f;
+	tuning.joint_friction = getenv("HALO_JOLT_JOINT_FRICTION") ? (float)atof(getenv("HALO_JOLT_JOINT_FRICTION")) : 2.f;
+	tuning.capsule_inset = 0.5f;
+	tuning.separation = 0.02f;
+	tuning.linear_cast = getenv("HALO_JOLT_RAGDOLL_DISCRETE") == NULL;
+	{
+		struct physics_jolt_stats before, after;
+
+		physics_jolt_get_stats(&before);
+		ragdoll->jolt = physics_jolt_ragdoll_create(parts, ragdoll->particle_count, &tuning);
+		physics_jolt_get_stats(&after);
+		if (ragdolls_log_level())
+			platform_log("ragdolls: jolt heap %+.1f KB for the ragdoll (%.2f MB in all, %.2f MB at most)",
+				((double)after.bytes_now - (double)before.bytes_now) / 1024.0, (double)after.bytes_now / 1048576.0,
+				(double)after.bytes_peak / 1048576.0);
+	}
+	ragdoll->jolt_generation = physics_jolt_generation();
+	if (ragdolls_log_level())
+		platform_log("ragdolls: %08lx jolt ragdoll %d: %d parts, %d hinges, %.0f kg", (unsigned long)ragdoll->object_index,
+			ragdoll->jolt, (int)ragdoll->particle_count, (int)ragdoll->hinge_count, (double)total_mass);
+	return ragdoll->jolt != NONE;
+#else
+	ragdoll->jolt = NONE;
+	return FALSE;
+#endif
+}
+
+static void ragdoll_jolt_release(
+	struct ragdoll *ragdoll)
+{
+#ifdef HALO_JOLT
+	if (ragdoll->jolt != NONE && ragdoll->jolt_generation == physics_jolt_generation())
+		physics_jolt_ragdoll_destroy(ragdoll->jolt);
+#endif
+	ragdoll->jolt = NONE;
+}
+
+/* a blow: what it gave the particles (their motion since before) their
+parts' velocities, the ragdoll awake */
+static void ragdoll_jolt_kick(
+	struct ragdoll *ragdoll,
+	real_point3d const *before)
+{
+#ifdef HALO_JOLT
+	short index;
+
+	if (ragdoll->jolt_generation != physics_jolt_generation())
+		return;
+	physics_jolt_ragdoll_set_active(ragdoll->jolt, TRUE);
+	for (index = 0; index < ragdoll->particle_count; index++)
+	{
+		struct ragdoll_particle *particle = &ragdoll->particles[index];
+		float velocity[3];
+
+		velocity[0] = (before[index].x - particle->previous.x) * RAGDOLL_JOLT_SPEED;
+		velocity[1] = (before[index].y - particle->previous.y) * RAGDOLL_JOLT_SPEED;
+		velocity[2] = (before[index].z - particle->previous.z) * RAGDOLL_JOLT_SPEED;
+		particle->previous = particle->position;
+		if (velocity[0] != 0.f || velocity[1] != 0.f || velocity[2] != 0.f)
+			physics_jolt_ragdoll_add_velocity(ragdoll->jolt, index, velocity);
+	}
+#endif
+}
+
+/* a tick: the particles where Jolt has the parts, the pose */
+static boolean ragdoll_jolt_step(
+	struct ragdoll *ragdoll,
+	struct object_datum *object,
+	short *reason)
+{
+#ifdef HALO_JOLT
+	real_matrix4x3 const *live = (real_matrix4x3 const *)object_header_block_get(ragdoll->object_index,
+		&object->object.node_matrices);
+	real most = 0.f;
+	short index, most_index = 0;
+
+	if (ragdoll->jolt_generation != physics_jolt_generation())
+	{
+		*reason = _ragdoll_released_map;
+		return FALSE;
+	}
+	for (index = 0; index < ragdoll->particle_count; index++)
+	{
+		struct ragdoll_particle *particle = &ragdoll->particles[index];
+		float position[3], q[4];
+		real wijk[4];
+
+		physics_jolt_ragdoll_get_part(ragdoll->jolt, index, position, q);
+		particle->previous = particle->position;
+		particle->position.x = position[0] / RAGDOLL_JOLT_METRES;
+		particle->position.y = position[1] / RAGDOLL_JOLT_METRES;
+		particle->position.z = position[2] / RAGDOLL_JOLT_METRES;
+		if (!ragdoll_finite(&particle->position))
+		{
+			ragdoll_stats.not_a_number++;
+			*reason = _ragdoll_released_not_a_number;
+			return FALSE;
+		}
+		if (ragdoll_distance(&particle->previous, &particle->position) > most)
+		{
+			most = ragdoll_distance(&particle->previous, &particle->position);
+			most_index = index;
+		}
+		wijk[0] = q[3];
+		wijk[1] = q[0];
+		wijk[2] = q[1];
+		wijk[3] = q[2];
+		ragdoll_rotation_from_quaternion(wijk, &particle->delta);
+	}
+	if (ragdoll_distance(&ragdoll->particles[0].position, &live[ragdoll->particles[0].node_index].position) >
+		RAGDOLL_TETHER)
+	{
+		*reason = _ragdoll_released_far;
+		return FALSE;
+	}
+	ragdoll_pose(ragdoll);
+	ragdoll->body = object->object.position;
+	ragdoll->age++;
+	ragdoll->awake_ticks++;
+	/* (Jolt's sleep, or ours: no part moved 1.5 mm a tick for half a
+	second - a body that shivers in a corner) */
+	ragdoll->still_ticks = most < RAGDOLL_STILL ? ragdoll->still_ticks + 1 : 0;
+	if (ragdolls_log_level() >= 3 && ragdoll->age % 10 == 0)
+	{
+		struct ragdoll_particle const *particle = &ragdoll->particles[most_index];
+
+		platform_log("ragdolls: %08lx age %ld (jolt): most moved %.5f, particle %d (node %d) at %.3f %.3f %.3f",
+			(unsigned long)ragdoll->object_index, ragdoll->age, (double)most, (int)most_index, (int)particle->node_index,
+			(double)particle->position.x, (double)particle->position.y, (double)particle->position.z);
+	}
+	if (!physics_jolt_ragdoll_active(ragdoll->jolt))
+		ragdoll_sleep(ragdoll, "at rest (jolt)");
+	else if (ragdoll->still_ticks >= RAGDOLL_SLEEP_TICKS && ragdoll->age >= RAGDOLL_SLEEP_AGE)
+		ragdoll_sleep(ragdoll, "at rest (still)");
+	else if (ragdoll->awake_ticks >= RAGDOLL_AWAKE_TICKS)
+		ragdoll_sleep(ragdoll, "awake too long");
+	return TRUE;
+#else
+	*reason = _ragdoll_released_gone;
+	return FALSE;
+#endif
+}
+
 void ragdolls_reset(
 	void)
 {
@@ -2733,6 +3079,15 @@ void ragdolls_note_damage(
 	ragdoll = ragdoll_of_object(object_index);
 	if (ragdoll && (note->explosion || note->melee || note->speed > 0.f))
 	{
+		real_point3d before[RAGDOLL_MAXIMUM_PARTICLES];
+
+		/* (Jolt's: its particles still, what the blow gives them its parts'
+		velocities, ragdoll_jolt_kick) */
+		if (ragdoll->jolt != NONE)
+		{
+			for (index = 0; index < ragdoll->particle_count; index++)
+				before[index] = ragdoll->particles[index].previous = ragdoll->particles[index].position;
+		}
 		if (ragdoll->state == _ragdoll_asleep)
 		{
 			ragdoll->state = _ragdoll_awake;
@@ -2764,6 +3119,8 @@ void ragdolls_note_damage(
 				}
 			}
 		}
+		if (ragdoll->jolt != NONE)
+			ragdoll_jolt_kick(ragdoll, before);
 	}
 }
 
@@ -2861,6 +3218,8 @@ void ragdolls_tick(
 			index++;
 	}
 
+	/* (the Jolt world stepped this tick, if the props' tick did not) */
+	ragdolls_props_jolt_step();
 	awake = 0;
 	for (slot = 0; slot < RAGDOLL_SLOTS; slot++)
 	{
@@ -2894,7 +3253,7 @@ void ragdolls_tick(
 			continue;
 		awake++;
 		ragdoll_stats.steps++;
-		if (!ragdoll_step(ragdoll, object, &reason))
+		if (!(ragdoll->jolt != NONE ? ragdoll_jolt_step(ragdoll, object, &reason) : ragdoll_step(ragdoll, object, &reason)))
 		{
 			ragdoll_release(slot, reason);
 			kept--;
@@ -2902,6 +3261,35 @@ void ragdolls_tick(
 	}
 	ragdoll_stats.most_awake = MAX(ragdoll_stats.most_awake, awake);
 	ragdoll_stats.most_kept = MAX(ragdoll_stats.most_kept, kept);
+#ifdef HALO_JOLT
+	if (ragdolls_props_jolt_world())
+	{
+		struct physics_jolt_stats jolt;
+		short jolt_awake = 0;
+		float step_ms;
+
+		for (slot = 0; slot < RAGDOLL_SLOTS; slot++)
+			jolt_awake += ragdolls[slot].state == _ragdoll_awake && ragdolls[slot].jolt != NONE;
+		physics_jolt_get_stats(&jolt);
+		step_ms = jolt.step_ms_total - ragdoll_jolt_cost.last_total_ms;
+		ragdoll_jolt_cost.last_total_ms = jolt.step_ms_total;
+		if (step_ms >= 0.f && step_ms < 100.f)
+		{
+			if (jolt_awake)
+			{
+				ragdoll_jolt_cost.busy_ms += step_ms;
+				ragdoll_jolt_cost.busy_ticks++;
+				ragdoll_jolt_cost.awake_sum += jolt_awake;
+				ragdoll_jolt_cost.most_awake = MAX(ragdoll_jolt_cost.most_awake, jolt_awake);
+			}
+			else
+			{
+				ragdoll_jolt_cost.idle_ms += step_ms;
+				ragdoll_jolt_cost.idle_ticks++;
+			}
+		}
+	}
+#endif
 	if (awake)
 	{
 		unsigned long long elapsed = vita_host_time_us() - started;
@@ -3181,6 +3569,17 @@ void ragdolls_test_command(
 	{
 		short slot, kept = 0, awake = 0;
 		unsigned long released = 0;
+
+		if (ragdoll_jolt_cost.busy_ticks || ragdoll_jolt_cost.idle_ticks)
+		{
+			platform_log("ragdolls jolt: %lu ticks with Jolt ragdolls awake (%.2f awake on average, most %d): its world's "
+				"step %.3f ms a tick; %lu ticks with none: %.3f ms", ragdoll_jolt_cost.busy_ticks,
+				ragdoll_jolt_cost.busy_ticks ? (double)ragdoll_jolt_cost.awake_sum / ragdoll_jolt_cost.busy_ticks : 0.0,
+				(int)ragdoll_jolt_cost.most_awake,
+				ragdoll_jolt_cost.busy_ticks ? (double)ragdoll_jolt_cost.busy_ms / ragdoll_jolt_cost.busy_ticks : 0.0,
+				ragdoll_jolt_cost.idle_ticks, ragdoll_jolt_cost.idle_ticks ?
+					(double)ragdoll_jolt_cost.idle_ms / ragdoll_jolt_cost.idle_ticks : 0.0);
+		}
 
 		for (slot = 0; slot < RAGDOLL_SLOTS; slot++)
 		{
