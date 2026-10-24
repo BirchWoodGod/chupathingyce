@@ -4746,6 +4746,79 @@ static void main_test_commands_update(
 						(int)object_header_get(iterator.index)->cluster_index);
 			}
 		}
+		/* (@vstat: each vehicle's place, speed in world units a second,
+		turn rate in degrees a second, uprightness in degrees and body;
+		Halo 2's vehicles' handling and damage tests, h2_vehicles.c) */
+		else if (!strcmp(commands[index].command, "@vstat"))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, _object_mask_vehicle, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				real_vector3d const *v = &object->object.translational_velocity;
+				real_vector3d const *w = &object->object.angular_velocity;
+
+				/* (the ones driven, moving or hurt) */
+				if (((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f &&
+					object->object.body_vitality >= 1.0f && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+				{
+					continue;
+				}
+				platform_log("vstat %lx %s at %.2f %.2f %.2f speed %.2f wu/s turn %.1f deg/s up %.1f deg body %.3f of %.0f%s",
+					(unsigned long)iterator.index, tag_get_name(object->definition_index), object->object.position.x,
+					object->object.position.y, object->object.position.z,
+					(double)(30.0f * (real)sqrt(v->i * v->i + v->j * v->j + v->k * v->k)), (double)(30.0f * RADIANS_TO_DEGREES(w->k)),
+					(double)RADIANS_TO_DEGREES(acos(PIN(object->object.up.k, -1.0f, 1.0f))), (double)object->object.body_vitality,
+					(double)object->object.maximum_body_vitality,
+					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+			}
+		}
+		/* (@vface: the first local player's view turned the way its
+		vehicle faces, level - a vehicle steers to the view) */
+		else if (!strcmp(commands[index].command, "@vface"))
+		{
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+			struct object_datum *vehicle = unit && unit->object.parent_object_index != NONE ?
+				object_try_and_get(unit->object.parent_object_index) : NULL;
+
+			if (vehicle)
+			{
+				player_control_get(0)->desired_angles.yaw = (real)atan2(vehicle->object.forward.j, vehicle->object.forward.i);
+				player_control_get(0)->desired_angles.pitch = 0.0f;
+			}
+			platform_log("test command: vface %s", vehicle ? tag_get_name(vehicle->definition_index) : "(no vehicle)");
+		}
+		/* (@vplace x y z yaw: the first local player's vehicle put there,
+		at rest, facing yaw degrees, and the view turned with it) */
+		else if (!strncmp(commands[index].command, "@vplace ", 8))
+		{
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+			long vehicle_index = unit ? unit->object.parent_object_index : NONE;
+			real_point3d position;
+			real_vector3d forward, up = { 0.0f, 0.0f, 1.0f };
+			float yaw = 0.0f;
+
+			if (vehicle_index != NONE && sscanf(commands[index].command + 8, "%f %f %f %f", &position.x, &position.y, &position.z, &yaw) == 4)
+			{
+				struct object_datum *vehicle = object_get(vehicle_index);
+
+				forward.i = (real)cos(DEGREES_TO_RADIANS(yaw));
+				forward.j = (real)sin(DEGREES_TO_RADIANS(yaw));
+				forward.k = 0.0f;
+				object_set_position(vehicle_index, &position, &forward, &up);
+				vehicle->object.translational_velocity = *global_zero_vector3d;
+				vehicle->object.angular_velocity = *global_zero_vector3d;
+				player_control_get(0)->desired_angles.yaw = DEGREES_TO_RADIANS(yaw);
+				player_control_get(0)->desired_angles.pitch = 0.0f;
+			}
+			platform_log("test command: vplace %s", vehicle_index != NONE ? "done" : "(no vehicle)");
+		}
 		/* (@seat: each player's unit's vehicle and seat, or on foot, in
 		the log: run_seat_race_test.sh sees its unit get in and out) */
 		/* (@look, @legs: run_first_person_legs_test.sh) */
@@ -5069,6 +5142,9 @@ static void main_test_commands_update(
 					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == subject)
 						subject_unit = player->unit_index;
 				}
+				/* (a viewer riding: its vehicle's place and facing) */
+				while (viewer_unit != NONE && object_get(viewer_unit)->object.parent_object_index != NONE)
+					viewer_unit = object_get(viewer_unit)->object.parent_object_index;
 				if (viewer_unit != NONE && subject_unit != NONE)
 				{
 					struct object_datum *object = object_get(viewer_unit);
@@ -5531,6 +5607,13 @@ static void main_test_commands_update(
 
 			if (sscanf(commands[index].command + 5, "%ld %63s %f %f %f", &times, name, &at[0], &at[1], &at[2]) == 5)
 			{
+				char *plus;
+
+				for (plus = name; *plus; plus++)
+				{
+					if (*plus == '+')
+						*plus = ' ';
+				}
 				tag_iterator_new(&tags, 'jpt!');
 				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
 				{
@@ -5567,6 +5650,14 @@ static void main_test_commands_update(
 
 			if (!vitals && sscanf(commands[index].command + 6, "%ld %63s %15s", &times, name, where) >= 2)
 			{
+				char *plus;
+
+				/* ('+' for a space: "ghost+gun+damage") */
+				for (plus = name; *plus; plus++)
+				{
+					if (*plus == '+')
+						*plus = ' ';
+				}
 				tag_iterator_new(&tags, 'jpt!');
 				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
 				{
