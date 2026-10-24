@@ -1083,8 +1083,10 @@ static struct tag_schema_definition const animation_graph_ik_point_schema =
 static struct tag_schema_field const animation_graph_weapon_type_fields[] =
 {
 	TAG_SCHEMA_STRING(struct animation_graph_weapon_type, label),
+	/* (+9: Halo 2's overlays after this engine's ten, a made Halo 2 level's
+	graphs - units.h's _unit_weapon_type_animation_h2_*) */
 	TAG_SCHEMA_BLOCK(struct animation_graph_weapon_type, animations, animation_index_schema,
-		NUMBER_OF_WEAPON_TYPE_ANIMATIONS),
+		NUMBER_OF_WEAPON_TYPE_ANIMATIONS + 9),
 	TAG_SCHEMA_END
 };
 
@@ -1170,8 +1172,10 @@ static struct tag_schema_definition const animation_graph_device_animations_sche
 
 static struct tag_schema_field const animation_graph_first_person_weapon_animations_fields[] =
 {
+	/* (+1: Halo 2's pitch_and_turn after this engine's, a made Halo 2
+	level's weapons - h2_weapons.c, first_person_weapons.c) */
 	TAG_SCHEMA_BLOCK(struct animation_graph_weapon_animations, animations, animation_index_schema,
-		NUMBER_OF_FIRST_PERSON_WEAPON_ANIMATIONS),
+		NUMBER_OF_FIRST_PERSON_WEAPON_ANIMATIONS + 1),
 	TAG_SCHEMA_END
 };
 

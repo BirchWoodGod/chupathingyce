@@ -36,47 +36,47 @@ int h2_caps_tier(void)
 
 long h2_caps_graph_animations(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_GRAPH_ANIMATIONS : 256;
+	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_GRAPH_ANIMATIONS : 1024;
 }
 
 long h2_caps_animation_variants(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_ANIMATION_VARIANTS : 2;
+	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_ANIMATION_VARIANTS : 3;
 }
 
 long h2_caps_graph_seats(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_GRAPH_SEATS : 32;
+	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_GRAPH_SEATS : 64;
 }
 
 long h2_caps_seat_classes(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_SEAT_CLASSES : 12;
+	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_SEAT_CLASSES : 16;
 }
 
 long h2_caps_class_types(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_CLASS_TYPES : 16;
+	return h2_caps_tier() == _h2_caps_tier_pc ? H2_CAPS_MAXIMUM_CLASS_TYPES : 32;
 }
 
 unsigned long h2_caps_level_word(void)
 {
-	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430006UL : 0;   /* ('PC', the PC tier's caps and fixes: 4 the seats' hovering and flying, the acceleration overlays Halo 2's again; 5 a vehicle seat's aiming its own or none; 6 boarding, the Warthog's passenger third person) */
+	/* (the Vita tier's 'VT': its graphs past the Xbox's 256 too, Oct 24
+	2026 - 0 before, a level made then made again) */
+	return h2_caps_tier() == _h2_caps_tier_pc ? 0x50430006UL : 0x56540001UL;   /* ('PC', the PC tier's caps and fixes: 4 the seats' hovering and flying, the acceleration overlays Halo 2's again; 5 a vehicle seat's aiming its own or none; 6 boarding, the Warthog's passenger third person) */
 }
 
 int h2_caps_seat_fixes(void)
 {
-	/* (a fix rather than a cap: the PC tier's for now - the Vita's level
-	file stays as it was until the owner takes it there; make this 1 for
-	both tiers then) */
-	return h2_caps_tier() == _h2_caps_tier_pc;
+	/* (a fix rather than a cap: both tiers since Oct 24 2026 - the Vita's
+	riders were bent double and the Ghost's lay across it) */
+	return 1;
 }
 
 int h2_caps_boarding(void)
 {
-	/* (the PC tier's: its graphs' boarding seats and the vehicles' boarding
-	seats - the Vita's graphs have no room for them) */
-	return h2_caps_tier() == _h2_caps_tier_pc;
+	/* (both tiers since Oct 24 2026, the Vita's graphs lifted) */
+	return 1;
 }
 
 static unsigned long read32_le(unsigned char const *b)
@@ -89,6 +89,6 @@ int h2_caps_level_lifted(void const *header)
 	unsigned char const *b = header;
 
 	/* (h2_level.c's file: 'h2lv' at 0x700, its tier at 0x71C) */
-	return H2_CAPS_PC_BUILD && b && read32_le(b + 0x700) == 0x68326C76UL && read32_le(b + 0x71C) != 0 &&
+	return b && read32_le(b + 0x700) == 0x68326C76UL && read32_le(b + 0x71C) != 0 &&
 		read32_le(b + 0x71C) == h2_caps_level_word();
 }

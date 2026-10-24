@@ -95,8 +95,9 @@ boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_tag, void 
 	void (*write_real)(void *at, float value));
 
 /* a damage effect of this engine's (its tag's bytes at definition) made
-Halo 2's damage_tag's: its damage (minimum and lower bound Halo 2's lower
-bound, upper bound its upper bound's maximum) and its material modifiers
+Halo 2's damage_tag's: its damage (minimum Halo 2's lower bound - the
+damage at no scale -, lower and upper bound its upper bound's range) and
+its material modifiers
 (h2_damage_modifiers_write). FALSE: not (no damage effect) */
 boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag, void *definition,
 	void (*write_real)(void *at, float value));

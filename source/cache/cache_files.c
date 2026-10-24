@@ -643,6 +643,13 @@ void scenario_tags_unload(
 
 		h2_texture_sidecar_unloaded();
 	}
+	/* port: the menus' live backdrop let go, ui.map's scenario as it was,
+	before the packs it was of (port/linux/game/menu_backdrop.c) */
+	{
+		extern void menu_backdrop_unloaded(void);
+
+		menu_backdrop_unloaded();
+	}
 	/* port: the scene packs loaded beside the map go, their table before
 	them back (port/linux/game/scene_packs.c), before the menus' */
 	{
@@ -1780,6 +1787,14 @@ long scenario_tags_load(
 
 				ragdolls_props_map_loaded(stripped_scenario_name);
 			}
+			/* port: a Halo 2 level's multiplayer rules (spawn influences,
+			zones, starting grenades), from its Halo 2 map
+			(port/linux/game/h2_rules.c) */
+			{
+				extern void h2_rules_map_loaded(char const *map_name);
+
+				h2_rules_map_loaded(stripped_scenario_name);
+			}
 #endif
 		}
 		/* port: a map refused is closed for the next to open */
@@ -1811,6 +1826,22 @@ boolean scenario_structure_bsp_load(
 #endif
 	/* port: the bsp's header, once read and checked */
 	struct cache_file_structure_bsp_header *structure_bsp_header;
+
+#ifdef HALO_LINUX
+	/* port: the menus' live backdrop's bsp (port/linux/game/menu_backdrop.c),
+	a scene pack's: nothing read, its header the backdrop's */
+	{
+		extern int menu_backdrop_structure_bsp_load(struct scenario_structure_bsp_reference const *reference,
+			void **header);
+		void *backdrop_header = NULL;
+
+		if (menu_backdrop_structure_bsp_load(reference, &backdrop_header))
+		{
+			cache_file_globals.structure_bsp_header = backdrop_header;
+			return backdrop_header != NULL;
+		}
+	}
+#endif
 
 	/* port (from OpenCE, MrBruh's "Harden map and network input"): the tag
 	data's size was checked as the map loaded (cache_file_header_verify);
@@ -2073,6 +2104,19 @@ void scenario_structure_bsp_unload(
 	if (custom_edition_cache_tags_loaded())
 	{
 		custom_edition_structure_bsp_unload();
+	}
+#endif
+#ifdef HALO_LINUX
+	/* port: the menus' live backdrop's bsp keeps its root: its pack's
+	(port/linux/game/menu_backdrop.c) */
+	{
+		extern int menu_backdrop_structure_bsp_is(struct scenario_structure_bsp_reference const *reference);
+
+		if (menu_backdrop_structure_bsp_is(reference))
+		{
+			cache_file_globals.structure_bsp_header = NULL;
+			return;
+		}
 	}
 #endif
 	tag_instance = cache_get_tag_instance(reference->structure_bsp.index);

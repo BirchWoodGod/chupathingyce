@@ -5082,7 +5082,7 @@ static void main_test_commands_update(
 				}
 			}
 		}
-		/* "@orbit P distance yaw pitch": the debug camera on player P's
+		/* "@orbit P distance yaw pitch [height]": the debug camera on player P's
 		unit (a bot's: the local player's own is not drawn while its view
 		is first person), distance away at yaw degrees from the way it faces
 		(0 in front of it) and pitch degrees up, aimed at its middle - the
@@ -5094,7 +5094,11 @@ static void main_test_commands_update(
 			struct data_iterator iterator;
 			struct player_datum *player;
 
-			if (sscanf(commands[index].command + 7, "%ld %f %f %f", &player_absolute_index, &distance, &yaw, &pitch) == 4)
+			float height = 0.0f;
+
+			/* (a fifth number: the point aimed at that far above its middle -
+			the hands, the head) */
+			if (sscanf(commands[index].command + 7, "%ld %f %f %f %f", &player_absolute_index, &distance, &yaw, &pitch, &height) >= 4)
 			{
 				data_iterator_new(&iterator, player_data);
 				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -5108,6 +5112,7 @@ static void main_test_commands_update(
 						real up = DEGREES_TO_RADIANS(pitch);
 						char text[160];
 
+						center.z += height;
 						snprintf(text, sizeof(text), "%f %f %f %f %f",
 							center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
 							center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
@@ -5228,8 +5233,12 @@ static void main_test_commands_update(
 					{
 						float distance = (float)DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.index);
 
-						if (unit_seat_occupant(iterator.index, (short)seat) == NONE)
+						/* (a boarding seat: the seat it boards taken) */
+						if (unit_seat_occupant(iterator.index, unit_seat_boarding_target(iterator.index, (short)seat) != NONE ?
+							unit_seat_boarding_target(iterator.index, (short)seat) : (short)seat) == NONE)
+						{
 							distance += 1e6f;
+						}
 						if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
 						{
 							best = iterator.index;
@@ -5310,8 +5319,12 @@ static void main_test_commands_update(
 						float distance = dx * dx + dy * dy + dz * dz;
 
 						/* (one with someone in that seat first: the rider boarded) */
-						if (unit_seat_occupant(iterator.index, (short)seat) == NONE)
+						/* (a boarding seat: the seat it boards taken) */
+						if (unit_seat_occupant(iterator.index, unit_seat_boarding_target(iterator.index, (short)seat) != NONE ?
+							unit_seat_boarding_target(iterator.index, (short)seat) : (short)seat) == NONE)
+						{
 							distance += 1e6f;
+						}
 						if (strstr(tag_get_name(object->definition_index), name) && distance < best_distance)
 						{
 							best = iterator.index;
@@ -5449,9 +5462,19 @@ static void main_test_commands_update(
 		else if (!strncmp(commands[index].command, "@kill ", 6))
 		{
 			long player_absolute_index = atol(commands[index].command + 6);
+			/* ("@kill P Q": by player Q, as a kill in the game) */
+			char const *killer_text = strchr(commands[index].command + 6, ' ');
+			long killer_absolute_index = killer_text ? atol(killer_text + 1) : NONE;
+			long killer_datum_index = NONE;
 			struct data_iterator iterator;
 			struct player_datum *player;
 
+			data_iterator_new(&iterator, player_data);
+			while (killer_absolute_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == killer_absolute_index)
+					killer_datum_index = iterator.datum_index;
+			}
 			data_iterator_new(&iterator, player_data);
 			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 			{
@@ -5459,7 +5482,7 @@ static void main_test_commands_update(
 					player->unit_index != NONE)
 				{
 					platform_log("test command: player %ld killed", player_absolute_index);
-					damage_kill_object_for_player(player->unit_index, NONE);
+					damage_kill_object_for_player(player->unit_index, killer_datum_index);
 				}
 			}
 		}
@@ -5467,6 +5490,27 @@ static void main_test_commands_update(
 		new one of the first weapon tag whose name has `name` in it given
 		instead, in its hands (the
 		bots' precision weapons: run_bots_test.sh's precision cases) */
+		/* "@grenade P type [count]": player P's unit given grenades of the type
+		(0 frag, 1 plasma) and holding them (a test of the throw) */
+		else if (!strncmp(commands[index].command, "@grenade ", 9))
+		{
+			long player_absolute_index = 0, type = 0, count = 2;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			sscanf(commands[index].command + 9, "%ld %ld %ld", &player_absolute_index, &type, &count);
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index && player->unit_index != NONE)
+				{
+					/* (the only grenades it has) */
+					unit_get(player->unit_index)->unit.grenade_counts[type ? 0 : 1] = 0;
+					unit_get(player->unit_index)->unit.grenade_counts[type ? 1 : 0] = 0;
+					unit_add_grenade_type_to_inventory(player->unit_index, (short)type, (short)count);
+				}
+			}
+		}
 		else if (!strncmp(commands[index].command, "@weapon ", 8))
 		{
 			long player_absolute_index = NONE;
@@ -6369,6 +6413,14 @@ void main_loop(
 	{
 #ifdef HALO_LINUX
 		main_test_commands_update();
+		{
+			/* (the Online menus' live backdrop - a30's bsp, a scene pack's -
+			switched to or from here, between frames, before the menus'
+			cameras: menu_backdrop.c) */
+			void menu_backdrop_update(void);
+
+			menu_backdrop_update();
+		}
 		{
 			/* (the Halo 3 menus' camera behind the screen opened, its
 			point written here, between frames: menu_functions.c) */

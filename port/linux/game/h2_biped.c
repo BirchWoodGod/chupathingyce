@@ -2162,6 +2162,19 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 					d->biped.runtime_uphill_k0, d->biped.runtime_uphill_k1, d->biped.autoaim_width);
 			if (jump > 0.5f && jump < 10.0f)
 				writef(o + offsetof(struct biped_definition, biped.jump_velocity), jump / 30.0f);
+			/* the grenades: the throw's speed, the type (the Elite's plasma), the count */
+			{
+				float throw_speed = readf(h + 0x1B0);
+				short grenade_type = (short)read16(h + 0x1B4), grenade_count = (short)read16(h + 0x1B6);
+
+				if (throw_speed > 0.5f && throw_speed < 100.0f)
+					writef(o + offsetof(struct biped_definition, unit.grenade_velocity), throw_speed);
+				if (grenade_type >= 0 && grenade_type < 2 && grenade_count >= 0)
+				{
+					write16(o + offsetof(struct biped_definition, unit.grenade_type), (unsigned short)grenade_type);
+					write16(o + offsetof(struct biped_definition, unit.grenade_count), (unsigned short)grenade_count);
+				}
+			}
 			if (soft_time >= 0.0f && soft_time < 10.0f && hard_time >= 0.0f && hard_time < 10.0f && soft_velocity > 0.0f &&
 				hard_velocity > soft_velocity && hard_maximum >= hard_velocity && hard_maximum < 100.0f && death_velocity >= 0.0f)
 			{

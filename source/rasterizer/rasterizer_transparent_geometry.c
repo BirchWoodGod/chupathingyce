@@ -92,6 +92,9 @@ symbols in this file:
 #include "rasterizer/xbox/rasterizer_xbox_state.h"
 #include "shaders/shader_definitions.h"
 #include "shaders/shaders.h"
+#ifdef HALO_LINUX
+#include "rasterizer/rasterizer_active_camouflage.h"
+#endif
 
 /* ---------- constants */
 
@@ -590,6 +593,11 @@ void rasterizer_transparent_geometry_draw(
 					global_window_parameters.rasterizer_target==_rasterizer_target_render_primary);
 				if (!first_person_flag)
 				{
+#ifdef HALO_LINUX
+					/* (port) the first-person weapon held back, drawn
+					now over the world (rasterizer_scope_camera_*) */
+					rasterizer_scope_camera_first_person_draw();
+#endif
 					rasterizer_set_stencil_mode(0);
 					rasterizer_set_frustum_z(
 						rasterizer_globals.first_person_weapon_near_clip_distance,
@@ -646,6 +654,14 @@ void rasterizer_transparent_geometry_draw(
 			rasterizer_set_frustum_z(0.0f, 0.0f);
 		}
 	}
+#ifdef HALO_LINUX
+	/* (port) the held-back first-person weapon, when no first-person
+	transparent part drew it */
+	if (!water)
+	{
+		rasterizer_scope_camera_first_person_draw();
+	}
+#endif
 	rasterizer_profile_end((short)profile);
 
 	return;

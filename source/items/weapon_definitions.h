@@ -56,6 +56,12 @@ enum
 	first-person graph's second set of first-person animations its
 	dual-wielded ones */
 	_weapon_can_be_dual_wielded_bit = 28,
+	/* port: (Halo 2's weapons, h2_weapons.c) its melee is Halo 2's
+	(units/units.c, units/bipeds.c): its strike reaches over its
+	port_melee_pyramid, its damage scaled by the striker's speed as Halo 2's,
+	its lunge (_weapon_melee_lunges_bit) does port_lunge_damage, and its
+	strike's length is its first-person animation's */
+	_weapon_h2_melee_bit = 27,
 };
 
 enum
@@ -184,7 +190,13 @@ struct weapon_trigger_definition
 	short burst_shots;
 	word burst_pad;
 	real burst_recovery_time;
-	long unused[5];
+	/* port: (Halo 2's weapons) its tracking, when port_tracking_tag is
+	'h2tr' (port/linux/game/h2_projectiles.h: the rocket's lock-on, the
+	plasma pistol's biped tracking) - in what were unused words */
+	unsigned long port_tracking_tag;
+	short port_tracking_type;
+	word port_tracking_pad;
+	long unused[3];
 	real runtime_illumination_recovery_time;
 	real runtime_ejection_port_recovery_time;
 	real runtime_rate_of_fire_acceleration_time;
@@ -209,7 +221,12 @@ struct _weapon_definition
 	real overheated_explosion_fraction;
 	real heat_loss_per_second;
 	real heat_illumination;
-	real heat_unused[4];
+	/* port: (_weapon_h2_melee_bit) Halo 2's damage pyramid: its width and
+	height (radians, about the aim) and its depth (world units) - and its
+	lunge's damage (a jpt! tag index, NONE: its melee's) - in what were
+	unused words */
+	real port_melee_pyramid[3];
+	long port_lunge_damage;
 	struct tag_reference overheated_effect;
 	struct tag_reference detonation_effect;
 	struct tag_reference melee_attack_damage;

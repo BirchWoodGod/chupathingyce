@@ -306,6 +306,25 @@ enum
 	NUMBER_OF_UNIT_WEAPON_CLASS_ANIMATIONS,
 };
 
+/* port: Halo 2's overlays a weapon type has after this engine's ten (only a
+made Halo 2 level's graphs have them: port/linux/game/h2_animation.c), and
+the seat's grip in its unused slot; units.c plays them */
+enum
+{
+	_unit_weapon_type_animation_h2_grip = 10,
+	_unit_weapon_type_animation_h2_fire_left,
+	_unit_weapon_type_animation_h2_reload_left,
+	_unit_weapon_type_animation_h2_arm_offsets,
+	_unit_weapon_type_animation_h2_chamber_left,
+	_unit_weapon_type_animation_h2_overheated_exit,
+	_unit_weapon_type_animation_h2_overcharged,
+	_unit_weapon_type_animation_h2_overheating,
+	_unit_weapon_type_animation_h2_ready_left,
+	NUMBER_OF_UNIT_WEAPON_TYPE_ANIMATIONS_H2,
+
+	_unit_seat_animation_h2_grip = _unit_seat_animation_unused3,
+};
+
 
 enum
 {
@@ -984,6 +1003,9 @@ void unit_animation_start_action(
 	short action);
 void unit_cause_player_melee_damage(
 	long unit_index);
+void unit_cause_player_melee_damage_lunge(
+	long unit_index,
+	boolean lunge);
 short unit_update_animation(
 	long unit_index,
 	struct unit_animation_update_data *data);

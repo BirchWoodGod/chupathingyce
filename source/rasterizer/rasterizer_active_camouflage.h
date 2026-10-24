@@ -15,4 +15,25 @@ void rasterizer_active_camouflage_cache_primary_render_target(
 void rasterizer_active_camouflage_draw(
 	struct transparent_geometry_group *group);
 
+#ifdef HALO_LINUX
+/* (port) Halo 2's scope screens: whether a bitmap is the lens's camera
+stand-in (and the copy is on), the screen copied for it, and its stage
+bound to the copy with the lens's texture transform (u and v rows) */
+boolean rasterizer_scope_camera_map(
+	long bitmap_index);
+void rasterizer_scope_camera_cache(
+	void);
+/* (the first-person weapon held back this window - the lens drawn in the
+last -, and drawn: rasterizer_models_first_person_*) */
+boolean rasterizer_scope_camera_hold_first_person(
+	void);
+void rasterizer_scope_camera_first_person_draw(
+	void);
+extern boolean rasterizer_first_person_depth_nearest;
+void rasterizer_scope_camera_set_texture(
+	short stage,
+	real *u_transform,
+	real *v_transform);
+#endif
+
 #endif /* __RASTERIZER_ACTIVE_CAMOUFLAGE_H */

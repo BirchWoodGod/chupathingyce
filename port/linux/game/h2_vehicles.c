@@ -192,6 +192,8 @@ struct h2v_vehicle
 		char label[32];
 		float scales[4];
 	} damage_seats[8];
+	struct h2_lock_port lock;   /* (its model's targets locked by tracking: h2_projectiles.h; tag 0 none) */
+	short blip_size;            /* (its motion sensor blip's size, 0x194: 0 medium, 1 small, 2 large; -1 none read) */
 };
 
 /* the pieces a vehicle's damage throws off (Halo 2's garbage, h2v_debris_names):
@@ -334,6 +336,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 		return NULL;
 	v->kind = kind;
 	v->base_vehicle = NONE;
+	v->blip_size = -1;
 	v->gun_sound = NONE;
 	v->gun_damage_tag = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
@@ -422,6 +425,13 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 						v->seats[v->seat_count++].maximum_relative_velocity = h2w_read_real(cache, at + 0xA4);
 				}
 			}
+			/* (its motion sensor blip's size) */
+			{
+				unsigned char const *size = h2_cache_at(cache, t.address + 0x194, 2);
+
+				if (size && size[0] <= 2 && size[1] == 0)
+					v->blip_size = size[0];
+			}
 		}
 	}
 	/* Halo 2's vehicle's vitality (its hlmt's damage info, 0x60: 0xF8 each,
@@ -453,6 +463,31 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 					v->damage_seat_count++;
 				}
 			}
+		}
+		/* its targets (0x68, 0x1C each: marker, size 4, cone 8, flags 0x14 -
+		locked by human tracking 1, by plasma tracking 2 -, lock-on distance
+		0x18): what the rocket launcher locks on (h2_projectiles.c) */
+		if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &t) && h2_cache_block(cache, t.address + 0x68, 0x1C, &count, &info))
+		{
+			long q;
+
+			for (q = 0; q < count; q++)
+			{
+				unsigned long target = info + 0x1C * q;
+				unsigned long flags = h2_cache_read32(cache, target + 0x14) & 3;
+				float distance = h2w_read_real(cache, target + 0x18);
+
+				if (!flags)
+					continue;
+				v->lock.tag = H2_LOCK_PORT_TAG;
+				v->lock.flags |= (flags & 1 ? FLAG(_h2_lock_human_bit) : 0) | (flags & 2 ? FLAG(_h2_lock_plasma_bit) : 0);
+				if (distance > v->lock.distance)
+				{
+					v->lock.distance = distance;
+					v->lock.size = h2w_read_real(cache, target + 4);
+				}
+			}
+			platform_log("h2 vehicles: %s: %ld targets, lockable %lx within %.0f (size %.2f)", v->name, count, v->lock.flags, v->lock.distance, v->lock.size);
 		}
 	}
 	/* (a Gauss Warthog's gun: Halo 2's barrel - rounds a second, its
@@ -756,6 +791,9 @@ static struct
 	{ "warthog", "W-passenger", "warthog_b_p", "warthog b p enter board" },
 	{ "warthog", "W-gunner", "warthog_b_g", "warthog b g enter board" },
 	{ "ghost", "G-driver", "ghost_b_b", "ghost b b enter board" },
+	/* (from the side: Halo 2's ghost_b_l seat boards at the hood's
+	marker, ghost_b_h) */
+	{ "ghost", "G-driver", "ghost_b_l", "ghost b h enter board" },
 };
 
 H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v)
@@ -917,6 +955,9 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 4), 'unit');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 8), 'obje');
 		region_reference(r, root + offsetof(struct unit_definition, object.model), 'mode', tag_id(model_first + v->model.model));
+		/* (what locks on it: h2_projectiles.c) */
+		if (v->lock.tag)
+			memcpy(region_at(r, root + offsetof(struct unit_definition, object.unused2) + 4 * H2_OBJECT_PORT_WORD), &v->lock, sizeof(v->lock));
 		/* the Ghost's glow panels (its plasma vent shader) follow its boost: Halo 2
 		lights them only while it boosts. The vehicle's third function input (C) is
 		the boost power (vehicles.c: mode 13, the one the enum leaves free), a third function
@@ -1004,6 +1045,10 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 			for (q = 0; q < 4; q++)
 				writef(region_at(r, root + 0x350 + 4 * q), h2v.splatter[q]);
 		}
+		/* Halo 2's motion sensor blip size (large for a Warthog or Ghost, small
+		for the gun Warthogs) */
+		if (v->blip_size >= 0)
+			write16(region_at(r, root + offsetof(struct unit_definition, unit.blip_type)), (unsigned short)v->blip_size);
 		/* its collision model's damage (the stand-in's, this level's copy):
 		Halo 2's vehicles smoke when hurt and blow up in fire when killed
 		(the owner's MCC frames) - the frag grenade's smoke and fire

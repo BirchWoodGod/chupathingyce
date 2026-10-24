@@ -21,6 +21,11 @@ long dual_wield_left_weapon(long unit_index);
 /* whether the weapon can be held as either of a pair */
 boolean dual_wield_weapon_pairs(long weapon_index);
 
+/* whether the weapon is one of a pair a unit holds (the left one, or the
+right one of a unit with a left one): Halo 2's barrels are dual wielded
+then (error, damage scale) */
+boolean dual_wield_weapon_is_dual(long weapon_index);
+
 /* whether the unit could take the weapon (on the ground) in its left hand */
 boolean dual_wield_can_pick_up(long unit_index, long weapon_index);
 

@@ -314,8 +314,10 @@ H2_ALIGN boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag,
 
 	if (damage_tag == NONE || !h2_cache_tag_get(cache, damage_tag, &d) || getenv("HALO_H2_DAMAGE_AS_IS"))
 		return FALSE;
-	/* (Halo 2's lower bound and its upper bound's range: this engine's
-	minimum - the damage at scale 0 - and its random range at scale 1) */
+	/* (Halo 2's lower bound is the damage at no scale - the far end of a
+	falloff, an explosion's edge -, its upper bound the random range at full
+	scale: this engine's minimum and lower..upper bounds, damage.c's
+	(1 - scale) * minimum + scale * random(lower, upper)) */
 	lower = h2d_real(cache, d.address + 0x1C);
 	upper_minimum = h2d_real(cache, d.address + 0x20);
 	upper = h2d_real(cache, d.address + 0x24);

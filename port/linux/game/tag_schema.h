@@ -342,6 +342,10 @@ kept as it was; corrections (if not NULL) says how many were made */
 (a Halo 2 level's, h2_level.c) */
 void tag_validate_pack_allow_globals(
 	boolean allowed);
+/* (port) the next packs checked may hold a structure bsp and a scenario
+(the menus' backdrop's: menu_backdrop.c) */
+void tag_validate_pack_allow_structure(
+	boolean allowed);
 
 boolean tag_validate_pack_tags(
 	void *tag_header,

@@ -521,6 +521,10 @@ void player_control_aim_test_command(
 			return;
 		}
 		player_control_get(0)->desired_angles.yaw = (real)atan2(nearest_direction.j, nearest_direction.i);
+		/* (in 0..2pi, as the desired angles are kept: atan2's negative
+		half failed player_control_modify_desired_angles' assert) */
+		if (player_control_get(0)->desired_angles.yaw < 0.f)
+			player_control_get(0)->desired_angles.yaw += 2.f * _pi;
 		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -1.f, 1.f));
 		platform_log("aim test: facing %lx at %.2f", (unsigned long)nearest_index, (double)nearest_distance);
 	}
@@ -1481,7 +1485,10 @@ static void get_local_player_input_blob(
 						real mouse_yaw;
 						real mouse_pitch;
 
-						if (halo_linux_mouse_look(gamepad_index, &mouse_yaw, &mouse_pitch))
+						/* (not while the director's flying camera turns by
+						the mouse: director_update_controls reads it then) */
+						if (!director_inhibited_facing(local_player_index) &&
+							halo_linux_mouse_look(gamepad_index, &mouse_yaw, &mouse_pitch))
 						{
 							if (player->unit_index != NONE && control->zoom_level != NONE)
 							{

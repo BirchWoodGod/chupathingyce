@@ -5,10 +5,15 @@ The limits the Halo 2 / Halo 3 converters (h2_*.c) apply to what they
 make, by platform tier (owner, Oct 23 2026: "lift any caps on PC, then
 we'll optimize for the Vita").
 
-- the Vita tier: the values the converters had before this file, kept
-  exactly (the Vita, the Linux builds that stand for it - gxm-null, the
-  Vita-on-the-net and dedicated server builds - and Android, whose phones
-  have the Vita's kind of memory);
+- the Vita tier (the Vita, the Linux builds that stand for it - gxm-null,
+  the Vita-on-the-net and dedicated server builds - and Android, whose
+  phones have the Vita's kind of memory): until Oct 24 2026 the values the
+  converters had before this file (256 animations a graph, the Xbox's:
+  the player graphs then had no dual wielding, sword or boarding, and
+  Halo 2's overlays left the vehicle seats with no class at all); now
+  lifted as the PC's but for an animation's variants (3: Halo 2's three
+  melee strikes) and the animations a graph (1024), its level marked as
+  the PC tier's is so its tags are checked with the tools' maximums;
 - the PC tier (the desktop builds: Linux, Windows): the converters' own
   caps lifted to what the engine itself takes (a short animation index, a
   Custom Edition graph's most).
@@ -83,11 +88,14 @@ enum
 #else
 enum
 {
-	H2_CAPS_MAXIMUM_GRAPH_ANIMATIONS = 256,
-	H2_CAPS_MAXIMUM_ANIMATION_VARIANTS = 2,
-	H2_CAPS_MAXIMUM_GRAPH_SEATS = 32,
-	H2_CAPS_MAXIMUM_SEAT_CLASSES = 12,
-	H2_CAPS_MAXIMUM_CLASS_TYPES = 16,
+	/* (Oct 24 2026: the Vita's graphs lifted past the Xbox's 256 - their
+	dual wielding, sword, vehicle and boarding seats and Halo 2's overlays
+	need ~420 with three variants - h2_caps.c) */
+	H2_CAPS_MAXIMUM_GRAPH_ANIMATIONS = 1024,
+	H2_CAPS_MAXIMUM_ANIMATION_VARIANTS = 3,
+	H2_CAPS_MAXIMUM_GRAPH_SEATS = 64,
+	H2_CAPS_MAXIMUM_SEAT_CLASSES = 16,
+	H2_CAPS_MAXIMUM_CLASS_TYPES = 32,
 };
 /* whether a map file's header (its 0x800 bytes) is a Halo 2 level this
 machine made at the PC tier: its tags are checked with the engine's own

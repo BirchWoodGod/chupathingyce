@@ -3362,6 +3362,7 @@ void rasterizer_set_frustum_z(
 	stock field of view; the window's own again with the depth range's */
 	static real first_person_projection[2];
 	static boolean first_person_projection_saved = FALSE;
+	extern boolean rasterizer_first_person_depth_nearest;
 
 	/* (-1, -1: a window's begin, its frustum new) */
 	if (z_near == -1.0f && z_far == -1.0f)
@@ -3391,6 +3392,26 @@ void rasterizer_set_frustum_z(
 			first_person_projection_saved = TRUE;
 			global_window_parameters.frustum.projection_matrix[0][0] *= scale;
 			global_window_parameters.frustum.projection_matrix[1][1] *= scale;
+		}
+		/* port: the weapon drawn after the world (a Halo 2 scope's screen:
+		rasterizer_scope_camera_hold_first_person) - its depth pressed
+		into the nearest 64th of the range, nearer than the world's (but
+		for the world within twice its near clip), its own order kept:
+		the device's depth is z/w from 0 (this projection's z/w runs -1
+		to 1 between the clip planes, the half from 0 drawn): z' =
+		(z + w)/128, w the projection's last column (the hack's next call
+		writes the column again) */
+		if (rasterizer_first_person_depth_nearest)
+		{
+			const real fraction = 1.0f / 64.0f;
+			short row;
+
+			for (row = 0; row < 4; row++)
+			{
+				global_window_parameters.frustum.projection_matrix[row][2] = 0.5f * fraction *
+					(global_window_parameters.frustum.projection_matrix[row][2] +
+						global_window_parameters.frustum.projection_matrix[row][3]);
+			}
 		}
 	}
 #endif

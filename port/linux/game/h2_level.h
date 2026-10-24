@@ -24,10 +24,14 @@ enum
 {
 	H2_LEVEL_WHY_SIZE = 192,
 	/* the builder's version: a file made by another is made again */
-	H2_LEVEL_BUILDER_VERSION = 92 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded; 74: neutralized DXT1 blocks kept four-colour; 75: rigid parts placed by their node's transform, not its inverse; 76: plasma shaders their mask's glow; 90: player physics - jump, landings, slopes, look, falls; 91: both merged; 92: Halo 2's damage model, h2_damage.c) */
+	H2_LEVEL_BUILDER_VERSION = 94 + 5000 + 100 * 1,   /* (+5000: h2engine/preview, the five branches merged; +100 a preview bump; 73: detail mips faded; 74: neutralized DXT1 blocks kept four-colour; 75: rigid parts placed by their node's transform, not its inverse; 76: plasma shaders their mask's glow; 90: player physics - jump, landings, slopes, look, falls; 91: both merged; 92: Halo 2's damage model, h2_damage.c; 93: Halo 2's netgame flags, game types, starting equipment, respawn rules and powerup times; 94: Halo 2's weapon type overlays, the seats' grip, ghost_b_l) */
 };
 
 #define H2_LEVEL_FOLDER "t:\\h2"
+/* (a scope's screen, h2_weapons.c's h2w_scope_camera_shader) the stand-in
+bitmap the renderer draws its copy of the screen in place of (its name
+also in rasterizer_xbox_active_camouflage.c: rasterizer_scope_camera_map) */
+#define H2_SCOPE_CAMERA_BITMAP "h2\\bitmaps\\scope camera"
 
 /* ---------- structures */
 

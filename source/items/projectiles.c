@@ -146,6 +146,13 @@ symbols in this file:
 #include "sound/sound_definitions.h"
 #include "units/bipeds.h"
 #include "units/units.h"
+#include "h2_projectiles.h" /* port: Halo 2's projectiles, port/linux/game/h2_projectiles.c */
+#include <stdlib.h>
+
+/* (port) Halo 2 levels: h2_player_physics.c; HALO_H2_GRENADE_LOG: the grenades' trace in the log */
+extern boolean h2_player_physics_level(void);
+extern void platform_log(const char *format, ...);
+static int projectile_grenade_log;
 
 /* ---------- constants */
 
@@ -255,6 +262,16 @@ enum
 	MAXIMUM_PROJECTILE_COLLISIONS_PER_UPDATE = 10,
 	MAXIMUM_COMBINING_PROJECTILES = 6,
 };
+
+/* port: the stuck projectiles a super-combine takes: a Halo 2
+projectile's own count (port/linux/game/h2_projectiles.c), else Halo CE's */
+static short projectile_maximum_combining(
+	struct projectile_definition const *definition)
+{
+	struct h2_projectile_port const *port = h2_projectile_port(definition);
+
+	return port && port->super_detonation_count > 0 ? port->super_detonation_count : MAXIMUM_COMBINING_PROJECTILES;
+}
 
 /* ---------- macros */
 
@@ -400,6 +417,15 @@ void projectiles_dispose(
 	void)
 {
 	return;
+}
+
+void projectile_set_damage_scale(
+	long projectile_index,
+	real scale)
+{
+	struct projectile_runtime_datum *projectile= projectile_runtime_get(projectile_index);
+
+	projectile->item.pad= (short)PIN((long)(scale*1000.0f+0.5f), 0, 30000);
 }
 
 void projectile_kill_tracer(
@@ -733,6 +759,16 @@ boolean projectile_update(
 		projectile->projectile.tracer_attachment_index = NONE;
 	}
 
+	if (projectile_grenade_log == 0)
+		projectile_grenade_log = getenv("HALO_H2_GRENADE_LOG") ? 1 : -1;
+	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
+		platform_log("grenade: trace projectile %ld tick %ld pos %.3f %.3f %.3f vel %.4f %.4f %.4f%s%s", projectile_index, (long)game_time_get(),
+			projectile->object.position.x, projectile->object.position.y, projectile->object.position.z,
+			projectile->object.translational_velocity.i, projectile->object.translational_velocity.j,
+			projectile->object.translational_velocity.k,
+			TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) ? " bounced" : "",
+			TEST_FLAG(projectile->projectile.flags, _projectile_attached_bit) ? " attached" : "");
+
 	projectile->projectile.arming_time += projectile->projectile.arming_time_delta;
 	projectile->projectile.deceleration_timer += projectile->projectile.deceleration_timer_delta;
 
@@ -740,6 +776,10 @@ boolean projectile_update(
 	{
 	case _projectile_detonation_timer_starts_after_first_bounce:
 		detonation_timer_running = TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit);
+		/* (port: Halo 2's fuse runs from the first bounce; this engine's
+		falls through to waiting for rest) */
+		if (h2_player_physics_level())
+			break;
 
 	case _projectile_detonation_timer_starts_when_at_rest:
 		detonation_timer_running = TEST_FLAG(projectile->projectile.flags, _projectile_stopped_after_collision_bit);
@@ -759,7 +799,13 @@ boolean projectile_update(
 	if (detonation_timer_running)
 	{
 		if (!TEST_FLAG(projectile->projectile.flags, _projectile_counting_down_bit))
+		{
 			SET_FLAG(projectile->projectile.flags, _projectile_counting_down_bit, TRUE);
+			if (projectile_grenade_log && definition->projectile.timer_upper_bound > 0.0f)
+				platform_log("grenade: fuse starts, %s projectile %ld tick %ld (collided %d attached %d)", tag_get_name(projectile->definition_index), projectile_index, (long)game_time_get(),
+					TEST_FLAG(projectile->projectile.flags, _projectile_collided_once_bit) ? 1 : 0,
+					TEST_FLAG(projectile->projectile.flags, _projectile_attached_bit) ? 1 : 0);
+		}
 
 		projectile->projectile.detonation_timer += projectile->projectile.detonation_timer_delta;
 		if (projectile->projectile.detonation_timer >= 1.0f)
@@ -799,6 +845,13 @@ boolean projectile_update(
 		{
 			struct object_datum *target = object_get(projectile->projectile.target_object_index);
 			real angular_velocity = definition->projectile.guided_angular_velocity * (1.0f / TICKS_PER_SECOND);
+			struct h2_projectile_port const *h2_port = h2_projectile_port(definition);
+
+			/* port: a Halo 2 projectile's, picked between its bounds */
+			if (h2_port)
+			{
+				angular_velocity = h2_projectile_guided_angular_velocity(h2_port, projectile_index) * (1.0f / TICKS_PER_SECOND);
+			}
 			real target_distance;
 			real wander_scale;
 			real_point3d target_point;
@@ -863,7 +916,31 @@ boolean projectile_update(
 			valid_real_vector3d(&new_velocity),
 			"projectile velocity is bad after steering.");
 
-		if (projectile->projectile.deceleration_timer >= 1.0f)
+		/* port: a Halo 2 projectile's speed follows its acceleration range
+		(projectiles.cpp: from its initial to its final velocity over the
+		range's distances flown) */
+		if (h2_projectile_port(definition) &&
+			TEST_FLAG(h2_projectile_port(definition)->flags, _h2_projectile_accelerates_bit))
+		{
+			struct h2_projectile_port const *h2_port = h2_projectile_port(definition);
+			real range = h2_port->acceleration_range[1] - h2_port->acceleration_range[0];
+			real t = range > 0.0f ? (projectile->projectile.odometer - h2_port->acceleration_range[0]) / range : 1.0f;
+			real target_speed;
+
+			t = PIN(t, 0.0f, 1.0f);
+			target_speed = definition->projectile.initial_velocity +
+				t * (definition->projectile.final_velocity - definition->projectile.initial_velocity);
+			if (speed > 0.0f)
+			{
+				scale_vector3d(&new_velocity, target_speed / speed, &new_velocity);
+				average_speed = (speed + target_speed) * 0.5f;
+				average_velocity.i = (new_velocity.i + projectile->object.translational_velocity.i) * 0.5f;
+				average_velocity.j = (new_velocity.j + projectile->object.translational_velocity.j) * 0.5f;
+				average_velocity.k = (new_velocity.k + projectile->object.translational_velocity.k) * 0.5f;
+				final_speed = target_speed;
+			}
+		}
+		else if (projectile->projectile.deceleration_timer >= 1.0f)
 		{
 			if (speed > definition->projectile.final_velocity &&
 				projectile->projectile.deceleration != 0.0f)
@@ -1215,6 +1292,18 @@ static void projectile_calculate_deceleration(
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
 
+	/* port: a Halo 2 projectile does not slow down over its damage range
+	(port/linux/game/h2_projectiles.c: its speed follows its acceleration
+	range, its damage the distance) */
+	if (h2_projectile_port(definition))
+	{
+		projectile->projectile.deceleration = 0.f;
+		projectile->projectile.maximum_damage_distance = 1.0e9f;
+		projectile->projectile.deceleration_timer = 1.f;
+		projectile->projectile.deceleration_timer_delta = 0.f;
+		return;
+	}
+
 	if (TEST_FLAG(projectile->object.flags, _object_wholly_under_media_bit))
 	{
 		projectile->projectile.deceleration = projectile_calculate_deceleration_from_distances(
@@ -1396,6 +1485,10 @@ static void projectile_detonate(
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
 
+	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
+		platform_log("grenade: detonates, %s projectile %ld tick %ld pos %.3f %.3f %.3f%s", tag_get_name(projectile->definition_index), projectile_index, (long)game_time_get(),
+			projectile->object.position.x, projectile->object.position.y, projectile->object.position.z,
+			projectile->object.parent_object_index != NONE ? " (attached)" : "");
 	marker_names[0] = "";
 	marker_names[1] = "gravity";
 	effect_definition_index = definition->projectile.effect.index;
@@ -1423,10 +1516,41 @@ static void projectile_detonate(
 
 		if (parent->object.type == _object_type_biped &&
 			(biped_get(projectile->object.parent_object_index)->unit.player_index == NONE || game_engine_running()) &&
-			combining_projectile_count > MAXIMUM_COMBINING_PROJECTILES)
+			combining_projectile_count > projectile_maximum_combining(definition))
 		{
 			real_point3d parent_origin;
 			real_point3d known_good_point;
+			struct h2_projectile_port const *h2_port = h2_projectile_port(definition);
+
+			/* port: a Halo 2 super-combine's parent takes its attached super
+			detonation damage (function_fc330) */
+			if (h2_port && h2_port->attached_super_detonation_damage != NONE)
+			{
+				struct damage_data damage;
+
+				damage_data_new(&damage, h2_port->attached_super_detonation_damage);
+				SET_FLAG(damage.flags, _damage_from_weapon_bit, TRUE);
+				object_get_orientation(projectile_index, &damage.direction, NULL);
+				object_get_origin(projectile_index, &damage.origin);
+				damage.epicenter = damage.origin;
+				damage.owner_object_index = projectile->object.owner_object_index;
+				damage.owner_player_index = projectile->object.owner_player_index;
+				damage.owner_team_index = projectile->object.owner_team_index;
+				object_cause_damage(&damage, projectile->object.parent_object_index, NONE, NONE, NONE, NULL);
+				{
+					static int log = -1;
+
+					if (log < 0)
+						log = getenv("HALO_H2_LOCK_LOG") != NULL || getenv("HALO_H2_DAMAGE_LOG") != NULL;
+					if (log)
+					{
+						void platform_log(char const *format, ...);
+
+						platform_log("h2 projectile: super-combine of %d on %08lx tick %ld", (int)combining_projectile_count,
+							(unsigned long)projectile->object.parent_object_index, (long)game_time_get());
+					}
+				}
+			}
 
 			for (child_index = parent->object.first_child_object_index;
 				child_index != NONE;
@@ -1438,7 +1562,7 @@ static void projectile_detonate(
 				{
 					struct projectile_runtime_datum *child_projectile = projectile_runtime_get(child_index);
 
-					if (combining_projectile_count <= MAXIMUM_COMBINING_PROJECTILES)
+					if (combining_projectile_count <= projectile_maximum_combining(definition))
 					{
 						SET_FLAG(child_projectile->projectile.flags, _projectile_already_super_exploded_bit, TRUE);
 						child_projectile->projectile.detonation_timer *= real_random();
@@ -1577,7 +1701,22 @@ static void projectile_collision(
 	if (speed == 0.0f)
 		direction = *global_up3d;
 
-	if (definition->projectile.final_velocity != definition->projectile.initial_velocity)
+	if (h2_projectile_port(definition))
+	{
+		/* port: a Halo 2 projectile's damage is whole, or scales with the
+		distance it flew (function_faa60) */
+		damage_scale = 1.0f;
+		if (TEST_FLAG(h2_projectile_port(definition)->flags, _h2_projectile_damage_scales_with_distance_bit) &&
+			h2_projectile_port(definition)->damage_range > 0.0f)
+		{
+			real_vector3d last;
+
+			vector_from_points3d(&projectile->object.position, &collision->point, &last);
+			damage_scale = 1.0f - (projectile->projectile.odometer + magnitude3d(&last)) / h2_projectile_port(definition)->damage_range;
+			damage_scale = PIN(damage_scale, 0.0f, 1.0f);
+		}
+	}
+	else if (definition->projectile.final_velocity != definition->projectile.initial_velocity)
 	{
 		damage_scale = (speed - definition->projectile.final_velocity) /
 			(definition->projectile.initial_velocity - definition->projectile.final_velocity);
@@ -1601,6 +1740,18 @@ static void projectile_collision(
 		damage_data_new(&damage, definition->projectile.impact_damage.index);
 		SET_FLAG(damage.flags, _damage_from_weapon_bit, TRUE);
 		damage.scale = damage_scale;
+		/* port: (Halo 2's dual wielded weapons) their damage scale */
+		if (projectile->item.pad > 0)
+		{
+			static int logging = -1;
+
+			if (logging < 0)
+				logging = getenv("HALO_LOG_DUAL_WIELD") != NULL;
+			if (logging)
+				platform_log("dual wield: %s hits for velocity scale %.3f x dual wield scale %.3f", tag_get_name(projectile->definition_index),
+					(double)damage_scale, (double)(projectile->item.pad * 0.001f));
+			damage.scale *= projectile->item.pad * 0.001f;
+		}
 		damage.owner_player_index = projectile->object.owner_player_index;
 		damage.owner_object_index = projectile->object.owner_object_index;
 		damage.owner_team_index = projectile->object.owner_team_index;
@@ -1659,6 +1810,10 @@ static void projectile_collision(
 		effect_definition_index = material_response->default_effect.index;
 	}
 
+	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
+		platform_log("grenade: hit, projectile %ld type %d object %ld material %d response %d (potential %d)", projectile_index,
+			(int)collision->type, (long)(collision->type == _collision_result_object ? collision->object_index : NONE),
+			(int)material_type, (int)response, (int)material_response->potential_response);
 	if (collision->type == _collision_result_structure &&
 		TEST_FLAG(collision->flags, _collision_surface_breakable_bit))
 	{
@@ -1864,7 +2019,7 @@ static void projectile_collision(
 					combining_projectile_count++;
 				}
 
-				if (combining_projectile_count >= MAXIMUM_COMBINING_PROJECTILES)
+				if (combining_projectile_count >= projectile_maximum_combining(definition))
 				{
 					SET_FLAG(projectile->projectile.flags, _projectile_will_super_explode_bit, TRUE);
 					break;

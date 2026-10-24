@@ -40,6 +40,17 @@ void rasterizer_model_draw(
 	long triangle_count,
 	struct vertex_buffer const *vertex_buffer,
 	long dynamic_vertex_buffer_index);
+#ifdef HALO_LINUX
+/* (port, RASTERIZER_XBOX_MODELS.C) the first-person weapon's opaque parts
+held back while drawn with the objects, and drawn after the world
+(rasterizer_scope_camera_*): TRUE if there were any */
+void rasterizer_models_first_person_hold(
+	boolean hold);
+short rasterizer_models_first_person_held_count(
+	void);
+boolean rasterizer_models_first_person_draw(
+	void);
+#endif
 void rasterizer_model_transparent_geometry_submit(
 	struct shader *shader,
 	short shader_permutation_index,

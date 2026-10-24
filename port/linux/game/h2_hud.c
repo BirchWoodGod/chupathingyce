@@ -37,6 +37,8 @@ the screen in four mirrored quarters, dim, red).
 #include "bitmaps/bitmap_group.h"
 #include "text/draw_string.h"
 #include "memory/data.h"
+#include "render/render_cameras_internal.h"
+#include "h2_projectiles.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -91,6 +93,8 @@ static struct
 	char level[64];             /* the level loaded ("" none tried) */
 	long scenario_index;
 	boolean loaded;
+	/* (the HUD globals' motion sensor: 0 none read) */
+	float motion_range, motion_minimum_speed;
 	long hud_count;
 	struct h2_hud_loaded huds[H2_HUD_MAXIMUM_HUDS];
 	long widget_count;
@@ -123,6 +127,7 @@ static void h2_hud_load(void)
 	h2_hud.loaded = FALSE;
 	h2_hud.hud_count = 0;
 	h2_hud.widget_count = 0;
+	h2_hud.motion_range = h2_hud.motion_minimum_speed = 0.0f;
 	snprintf(path, sizeof(path), "t:\\h2\\%s.h2hud", h2_hud.level);
 	file = fopen(path, "rb");
 	if (!file)
@@ -133,6 +138,8 @@ static void h2_hud_load(void)
 		fclose(file);
 		return;
 	}
+	h2_hud.motion_range = header.motion_sensor_range;
+	h2_hud.motion_minimum_speed = header.motion_sensor_minimum_speed;
 	for (h = 0; h < header.hud_count; h++)
 	{
 		struct h2_hud_file_hud hud;
@@ -177,11 +184,28 @@ static void h2_hud_load(void)
 	platform_log("h2 hud: %s: %ld HUDs, %ld widgets", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count);
 }
 
+/* (motion_sensor.c) a Halo 2 level's motion sensor: its range and the slowest
+speed a unit moves at to show on it, Halo 2's HUD globals' (FALSE: not a Halo 2
+level, or none read - this engine's HUD globals' are the sensor's) */
+int h2_hud_motion_sensor(real *range, real *minimum_speed)
+{
+	h2_hud_load();
+	if (!h2_hud.loaded || h2_hud.motion_range <= 0.0f)
+		return FALSE;
+	if (range)
+		*range = h2_hud.motion_range;
+	if (minimum_speed)
+		*minimum_speed = h2_hud.motion_minimum_speed;
+	return TRUE;
+}
+
 /* the player's state, as Halo 2's flags have it */
 struct h2_hud_state
 {
 	unsigned short unit;        /* draw flags' unit bits */
 	unsigned char extra;
+	/* (its bits 0x100 a lockable target in the reticle, 0x200 locking,
+	0x400 locked: the rocket launcher's lock, h2_projectiles.c) */
 	unsigned short weapon;
 	unsigned short engine;
 	real shield, body;
@@ -196,6 +220,13 @@ struct h2_hud_state
 	panel when its clip is low) */
 	short shield_flash;
 	boolean weapon_hud;
+	/* (the lock: its fraction done, its target's place on the screen -
+	the viewport's pixels -, if it is on it) */
+	real lock_fraction;
+	boolean lock_on_screen;
+	real lock_point[2];
+	/* (an enemy in the weapon's autoaim range and cone: its reticle red) */
+	boolean target;
 };
 
 /* the HUD's colours, the local player's species' (Halo 2's: the Spartan's
@@ -270,6 +301,8 @@ static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
 		case 0x28: case 0x35: return state->heat;
 		case 0x36: return state->clip_maximum > 0 ? (real)state->clip / (real)state->clip_maximum : 0.0f;
 		case 0x38: return state->battery;
+		/* (the lock's progress) */
+		case 0x39: return state->lock_fraction;
 		case 0x40: return state->score_limit > 0 ? PIN((real)state->score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
 		case 0x41: return state->score_limit > 0 ? PIN((real)state->other_score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
 		default: return 0.0f;
@@ -476,6 +509,12 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		return;
 	}
 	h2_hud_point(local_player_index, f, &point, &scale);
+	/* (the lock's marks: on the target, as Halo 2 draws them) */
+	if (state->lock_on_screen && (!strcmp(f->name, "locking") || !strcmp(f->name, "locked") || !strcmp(f->name, "lockable")))
+	{
+		point.x = (short)(state->lock_point[0] + 0.5f);
+		point.y = (short)(state->lock_point[1] + 0.5f);
+	}
 	/* (its image halved: drawn bigger) */
 	if (f->unused[0] && f->unused[0] < 4)
 		scale *= (real)(1 << f->unused[0]);
@@ -483,6 +522,10 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	owner's frames: the ring 104 pixels across on a 220 pixel image) */
 	if (strstr(f->bitmap, "hud_reticles"))
 		scale *= 0.5f;
+	/* (an enemy in the weapon's autoaim range - Halo 2's weapon tag's, in
+	the weapon this engine aims with - and cone: the reticle red) */
+	if (strstr(f->bitmap, "hud_reticles") && state->target)
+		color = 0xFFFF3B30UL, flashing = TRUE;
 	clip.x0 = 0.0f;
 	clip.x1 = u1;
 	clip.y0 = 0.0f;
@@ -910,6 +953,109 @@ static boolean h2_hud_same_words(unsigned char const *a, long length, char const
 	return i == length && !b[i];
 }
 
+/* Halo 2's multiplayer event lines (its game's text, read from the same file
+each run; none of it is kept here): what the local player is told of a kill.
+Each is a template with the players' names in it (#cause_player,
+#effect_player) and sometimes a medal's glyph before it (not drawn: this
+engine's font has none) */
+#define H2_HUD_EVENT_WORDS 96
+
+enum
+{
+	H2_HUD_EVENT_YOU_KILLED,        /* (effect: the dead) */
+	H2_HUD_EVENT_KILLED_BY,         /* (cause: the killer) */
+	H2_HUD_EVENT_BETRAYED_YOU,      /* (cause) */
+	H2_HUD_EVENT_YOU_BETRAYED,      /* (effect) */
+	H2_HUD_EVENT_SUICIDE,
+	H2_HUD_EVENT_DOUBLE_KILL,
+	H2_HUD_EVENT_TRIPLE_KILL,
+	H2_HUD_EVENT_KILLTACULAR,
+	H2_HUD_EVENT_KILLING_SPREE,
+	H2_HUD_EVENT_RUNNING_RIOT,
+	H2_HUD_EVENT_COUNT
+};
+
+static char h2_hud_event_text_read[H2_HUD_EVENT_COUNT][H2_HUD_EVENT_WORDS];
+
+/* a string of the file without its leading glyphs and spaces ("" if it is
+not plain ASCII) */
+static char const *h2_hud_event_strip(unsigned char const *string, long length)
+{
+	long from = 0, i;
+
+	while (from < length && (string[from] == 0xEE || string[from] == ' '))
+		from += string[from] == 0xEE ? 3 : 1;
+	if (from >= length)
+		return "";
+	for (i = from; i < length; i++)
+	{
+		if (string[i] < ' ' || string[i] >= 0x7F)
+			return "";
+	}
+	return (char const *)string + from;
+}
+
+static boolean h2_hud_event_starts(char const *text, char const *prefix)
+{
+	return !strncmp(text, prefix, strlen(prefix));
+}
+
+static void h2_hud_event_scan(unsigned char const *data, long size)
+{
+	static char const *const medals[5] = { "double kill", "triple kill", "killtacular", "killing spree", "running riot" };
+	long at = 0;
+
+	while (at < size)
+	{
+		long length = (long)strnlen((char const *)data + at, (size_t)(size - at));
+		char const *text = length > 0 && length < H2_HUD_EVENT_WORDS ? h2_hud_event_strip(data + at, length) : "";
+		long event = NONE;
+
+		if (text[0])
+		{
+			boolean cause = strstr(text, "#cause_player") != NULL, effect = strstr(text, "#effect_player") != NULL;
+
+			if (h2_hud_event_starts(text, "You killed ") && effect && !cause)
+				event = H2_HUD_EVENT_YOU_KILLED;
+			else if (h2_hud_event_starts(text, "You were killed") && cause && !effect)
+				event = H2_HUD_EVENT_KILLED_BY;
+			else if (cause && !effect && strstr(text, " betrayed you"))
+				event = H2_HUD_EVENT_BETRAYED_YOU;
+			else if (h2_hud_event_starts(text, "You betrayed ") && effect && !cause)
+				event = H2_HUD_EVENT_YOU_BETRAYED;
+			else if (!strcmp(text, "You committed suicide"))
+				event = H2_HUD_EVENT_SUICIDE;
+			else
+			{
+				char plain[H2_HUD_EVENT_WORDS];
+				long k, n = (long)strlen(text);
+
+				/* (a medal's name: its words, a "!" after them or not) */
+				if (n > 0 && text[n - 1] == '!')
+					n--;
+				for (k = 0; k < n && k < H2_HUD_EVENT_WORDS - 1; k++)
+					plain[k] = text[k] >= 'A' && text[k] <= 'Z' ? text[k] + 32 : text[k];
+				plain[k] = 0;
+				for (k = 0; k < 5; k++)
+				{
+					if (!strcmp(plain, medals[k]))
+					{
+						/* (the ones without a "!" are the medals' own lines) */
+						if (text[strlen(text) - 1] != '!' || !h2_hud_event_text_read[H2_HUD_EVENT_DOUBLE_KILL + k][0])
+						{
+							snprintf(h2_hud_event_text_read[H2_HUD_EVENT_DOUBLE_KILL + k], H2_HUD_EVENT_WORDS, "%.*s", (int)n, text);
+						}
+						break;
+					}
+				}
+			}
+			if (event != NONE && !h2_hud_event_text_read[event][0])
+				snprintf(h2_hud_event_text_read[event], H2_HUD_EVENT_WORDS, "%s", text);
+		}
+		at += length + 1;
+	}
+}
+
 /* the localization file's lines this file uses: the dual wield prompt's
 words, the weapons' names and pickup lines */
 static void h2_hud_localization_scan(unsigned char const *data, long size)
@@ -1052,6 +1198,7 @@ static void h2_hud_localization_read(void)
 		{
 			data[size] = 0;
 			h2_hud_localization_scan(data, size);
+			h2_hud_event_scan(data, size);
 		}
 		free(data);
 		fclose(file);
@@ -1078,6 +1225,47 @@ wchar_t const *h2_hud_dual_wield_words(void)
 {
 	h2_hud_localization_read();
 	return h2_hud_dual_words;
+}
+
+/* (game_engine.c) a Halo 2 level's multiplayer event line, Halo 2's words
+from the player's localization file with the players' names put in (cause,
+effect: NULL where it takes none); FALSE if this is not a Halo 2 level, or
+the file has no such line (this engine's line is then used). event: one of
+H2_HUD_EVENT_... as game_engine.c numbers them (0 you killed, 1 killed by,
+2 betrayed you, 3 you betrayed, 4 suicide, 5 double kill, 6 triple kill,
+7 killtacular, 8 killing spree, 9 running riot) */
+int h2_hud_event_text(int event, wchar_t const *cause, wchar_t const *effect, wchar_t *out, long out_count)
+{
+	char const *template_text;
+	long length = 0;
+
+	h2_hud_load();
+	if (!h2_hud.loaded || event < 0 || event >= H2_HUD_EVENT_COUNT || out_count < 2)
+		return FALSE;
+	h2_hud_localization_read();
+	template_text = h2_hud_event_text_read[event];
+	if (!template_text[0])
+		return FALSE;
+	while (*template_text && length < out_count - 1)
+	{
+		wchar_t const *name = NULL;
+		long skip = 0;
+
+		if (!strncmp(template_text, "#cause_player", 13))
+			name = cause ? cause : L"", skip = 13;
+		else if (!strncmp(template_text, "#effect_player", 14))
+			name = effect ? effect : L"", skip = 14;
+		if (name)
+		{
+			while (*name && length < out_count - 1)
+				out[length++] = *name++;
+			template_text += skip;
+		}
+		else
+			out[length++] = (wchar_t)(unsigned char)*template_text++;
+	}
+	out[length] = 0;
+	return TRUE;
 }
 
 /* the words' entry of a weapon definition (NONE: not Halo 2's) */
@@ -1256,7 +1444,7 @@ real h2_hud_weapon_icon_draw(long definition_index, real x, real bottom, real he
 /* the HUDs of the unit (unit TRUE) or of the weapon: a weapon's state its
 own, the primary weapon's if it is the unit's right weapon, the
 secondary's if its left */
-static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *state, long weapon_index, boolean unit)
+static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *state, long weapon_index, boolean unit, char const *vehicle_owner)
 {
 	long weapon_definition_index = NONE;
 	long h, w;
@@ -1266,9 +1454,11 @@ static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *stat
 		struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
 		struct weapon_definition *definition;
 
-		if (!weapon)
+		if (!weapon && !vehicle_owner)
 			return;
 		state->weapon_hud = TRUE;
+		if (!weapon)
+			goto hud_list;
 		definition = weapon_definition_get(weapon->definition_index);
 		weapon_definition_index = weapon->definition_index;
 		state->weapon = (unsigned short)(weapon->object.parent_object_index != NONE &&
@@ -1285,12 +1475,47 @@ static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *stat
 		/* (a heat or battery weapon - the plasma rifle - has no rounds to run out of) */
 		if (!state->clip && !state->total && definition->weapon.magazines.count > 0 && definition->weapon.heat_loss_per_second <= 0.0f)
 			state->weapon |= 1 << 7;
+		/* the rocket launcher's lock (h2_projectiles.c) */
+		{
+			boolean lockable, locking, locked;
+			long target_index;
+			struct object_datum *target;
+
+			state->weapon &= ~(0x100 | 0x200 | 0x400);
+			state->lock_on_screen = FALSE;
+			if (h2_lock_on_hud(weapon_index, &lockable, &locking, &locked, &state->lock_fraction, &target_index))
+			{
+				state->weapon |= (lockable ? 0x100 : 0) | (locking ? 0x200 : 0) | (locked ? 0x400 : 0);
+				if (target_index != NONE && (target = object_try_and_get_and_verify_type(target_index, _object_mask_all)) != NULL)
+				{
+					real_point2d screen;
+
+					if (render_camera_world_to_screen(&render.camera, &render.frustum, &target->object.bounding_sphere_center, &screen))
+					{
+						state->lock_on_screen = TRUE;
+						state->lock_point[0] = screen.x - (real)render.camera.viewport_bounds.x0;
+						state->lock_point[1] = screen.y - (real)render.camera.viewport_bounds.y0;
+					}
+				}
+				if (getenv("HALO_H2_LOCK_LOG") && (lockable || locking || locked) && (game_time_get() % 10) == 0)
+					platform_log("h2 hud: lock %s%s%s %.2f, target %08lx %s (%.0f, %.0f)", lockable ? "lockable" : "", locking ? "locking" : "",
+						locked ? "locked" : "", state->lock_fraction, (unsigned long)target_index, state->lock_on_screen ? "on screen" : "off screen",
+						state->lock_point[0], state->lock_point[1]);
+			}
+		}
 	}
+hud_list:
 	for (h = 0; h < h2_hud.hud_count; h++)
 	{
 		struct h2_hud_loaded const *hud = &h2_hud.huds[h];
 
-		if (unit ? hud->owner[0] != 0 : (!hud->owner[0] || hud->owner_tag == NONE || hud->owner_tag != weapon_definition_index))
+		if (vehicle_owner)
+		{
+			/* (a vehicle's gun: its HUD by the vehicle's kind) */
+			if (unit || strcmp(hud->owner, vehicle_owner))
+				continue;
+		}
+		else if (unit ? hud->owner[0] != 0 : (!hud->owner[0] || hud->owner_tag == NONE || hud->owner_tag != weapon_definition_index))
 			continue;
 		if (hud->owner[0])
 		{
@@ -1356,6 +1581,8 @@ int h2_hud_draw(
 		(unit->object.shield_stun_ticks == 0 && unit->object.shield_vitality < 1.0f))
 		state.shield_flash = 2;
 	state.body = unit->object.body_vitality;
+	state.target = player_control_get_target_object_index(local_player_index) != NONE &&
+		player_control_get_autoaim_level(local_player_index) > 0.0f;
 	state.engine = game_engine_has_teams() ? 1 << 3 : 1 << 2;
 	state.engine |= 1 << 7;
 	/* (the scoreboard's: the player's or its team's score, the best other
@@ -1401,10 +1628,34 @@ int h2_hud_draw(
 	/* the unit's HUD, then its weapons' */
 	h2_hud_tint_for(unit_index);
 	state.weapon_hud = FALSE;
-	h2_hud_draw_huds(local_player_index, &state, NONE, TRUE);
-	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE);
+	h2_hud_draw_huds(local_player_index, &state, NONE, TRUE, NULL);
+	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE, NULL);
 	if (left_weapon_index != NONE)
-		h2_hud_draw_huds(local_player_index, &state, left_weapon_index, FALSE);
+		h2_hud_draw_huds(local_player_index, &state, left_weapon_index, FALSE, NULL);
+	/* the gun of the vehicle this unit aims (a Ghost's driver, a Warthog's
+	gunner, a turret's): Halo 2's vehicle HUD, its reticle and meters */
+	{
+		long aiming_index = player_control_get_aiming_unit_index(local_player_index);
+		struct unit_datum *aiming = aiming_index != NONE && aiming_index != unit_index ? unit_try_and_get(aiming_index) : NULL;
+
+		if (aiming)
+		{
+			char const *name = tag_get_name(aiming->definition_index);
+			char const *owner = !name ? NULL : strstr(name, "ghost") ? "vehicle:ghost" : strstr(name, "gauss") ? "vehicle:gauss" :
+				strstr(name, "warthog") ? "vehicle:chaingun" : strstr(name, "turret") ? "vehicle:turret" : NULL;
+			long vehicle_weapon = aiming->unit.current_weapon_index != NONE ? aiming->unit.weapon_object_indices[aiming->unit.current_weapon_index] : NONE;
+
+			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 60) == 0)
+				platform_log("h2 hud: aiming %s -> %s (weapon %ld)", name ? name : "?", owner ? owner : "none", vehicle_weapon);
+			if (owner)
+			{
+				/* (the vehicle's own weapon's state where it has one) */
+				if (vehicle_weapon == NONE)
+					state.weapon = 1 << 0;
+				h2_hud_draw_huds(local_player_index, &state, vehicle_weapon, FALSE, owner);
+			}
+		}
+	}
 	return TRUE;
 }
 
