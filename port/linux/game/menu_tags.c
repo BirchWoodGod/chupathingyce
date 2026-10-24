@@ -423,6 +423,8 @@ static char const *const port_function_names[] =
 	"port h3 carnage players", "port h3 carnage page", "port h3 carnage up", "port h3 carnage down",
 	"port h3 dialog ok", "port h3 dialog yes", "port h3 dialog no",
 	"port online custom tab next", "port online custom tab previous", "port online exit",
+	"port online switch open", "port online switch close", "port online lobby leave",
+	"port online switch multiplayer", "port online switch forge", "port online switch campaign",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -451,7 +453,7 @@ static char const *const port_game_data_input_names[] =
 	"port h3 gametype editor", "port h3 gametype options",
 	"port h3 carnage",
 	"port h3 dialog",
-	"port online version", "port online custom",
+	"port online version", "port online custom", "port online switch", "port online lobby",
 };
 
 static struct
