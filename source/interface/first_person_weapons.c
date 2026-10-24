@@ -125,6 +125,7 @@ symbols in this file:
 #include "sound/game_sound.h"
 #include "sound/sound_manager.h"
 #include "units/units.h"
+#include "units/bipeds.h"
 #include "units/dual_wield.h"
 
 /* ---------- constants */
@@ -1385,6 +1386,20 @@ static void first_person_weapon_set_state(
 						first_person_weapon_animation_set(first_person_weapon, animation_graph),
 						struct animation_graph_first_person_weapon_animations);
 
+				short melee_variant= NONE;
+
+				/* port: Halo 2's melee (units/bipeds.c biped_melee_animation):
+				a lunge's dash and lunge, a strike the variant chosen */
+				if (new_state==_first_person_weapon_state_melee && first_person_weapon_animations)
+				{
+					short melee_type= biped_melee_animation(first_person_weapon->unit_index, TRUE, &melee_variant);
+
+					if (melee_type!=NONE && melee_type<first_person_weapon_animations->animations.count &&
+						animation_graph_animation_index_get(&first_person_weapon_animations->animations)[melee_type].animation_index!=NONE)
+					{
+						animation_type= melee_type;
+					}
+				}
 				if (first_person_weapon_animations &&
 					animation_type>=0 &&
 					animation_type<first_person_weapon_animations->animations.count)
@@ -1392,6 +1407,18 @@ static void first_person_weapon_set_state(
 					short animation_index= animation_graph_animation_index_get(
 						&first_person_weapon_animations->animations)[animation_type].animation_index;
 
+					if (animation_index!=NONE && melee_variant>0)
+					{
+						short count= 0, k;
+
+						for (k= animation_index; k>=0 && k<animation_graph->animations.count && count<16;
+							k= TAG_BLOCK_GET_ELEMENT(&animation_graph->animations, k, struct animation)->next_animation_index)
+						{
+							count++;
+						}
+						for (k= (short)(melee_variant % (count ? count : 1)); k>0; k--)
+							animation_index= TAG_BLOCK_GET_ELEMENT(&animation_graph->animations, animation_index, struct animation)->next_animation_index;
+					}
 					if (animation_index!=NONE)
 					{
 						if (reset_sounds &&
