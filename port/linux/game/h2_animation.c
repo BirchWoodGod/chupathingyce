@@ -1619,6 +1619,23 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 			}
 		}
 	}
+	/* (a seat's own grenade throw - Halo 2's in the mode's "any any", the
+	Warthog passenger's - baked over this class's idle: the standing
+	seat's would stand the rider up out of the seat, A8) */
+	if (stand && idle_index != NONE)
+	{
+		unsigned long mode_any = class_named(graph, seat->mode, "any");
+		unsigned long mode_any_type = mode_any ? type_named(graph, mode_any, "any") : 0;
+		short g, index;
+
+		if (mode_any_type && type_find(graph, mode_any_type, "throw_grenade", &g, &index))
+		{
+			short made = source_make(graph, g, index, _make_base, idle_graph, idle_index);
+
+			if (made != NONE)
+				class->animations[20] = made;
+		}
+	}
 	if (stand)
 	{
 		/* (the standing seat's types: their reloads, firing, melee) */
