@@ -1051,6 +1051,8 @@ static void unit_h2_overlays_update(long unit_index);
 static void unit_h2_overlays_apply(long unit_index, struct animation_graph *animation_graph, short model_node_count,
 	struct real_orientation *node_orientations);
 static boolean unit_h2_graph(long graph_index);
+static void unit_h2_move_blend(long unit_index, struct animation_graph *animation_graph, short model_node_count,
+	struct real_orientation *node_orientations);
 #endif
 static void unit_drop_grenades(
 	long unit_index);
@@ -11201,6 +11203,107 @@ static void unit_h2_overlays_update(
 	}
 }
 
+/* (A13) a made Halo 2 level's player moving at a slant: Halo 2 blends its
+two directions' moves (front and left, ...) by the angle it moves at, where
+this engine plays one of the four - the diagonals snapped from one to the
+other. The unit's move (its state's) is blended toward the neighbouring
+direction's, at the same point of its stride (the same fraction of each),
+by how far the throttle turns from the move's direction (at 45 degrees an
+even mix). Only the picture: the unit's state and animation are the
+engine's own. */
+static void unit_h2_move_blend(
+	long unit_index,
+	struct animation_graph *animation_graph,
+	short model_node_count,
+	struct real_orientation *node_orientations)
+{
+	static real const directions[4] = { 0.f, (real)M_PI, (0.5f*(real)M_PI), -(0.5f*(real)M_PI) };     /* front, back, left, right */
+	static short const slots[4] = { _unit_weapon_class_animation_moving_front, _unit_weapon_class_animation_moving_back,
+		_unit_weapon_class_animation_moving_left, _unit_weapon_class_animation_moving_right };
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+	struct animation_graph_weapon_class *weapon_class;
+	struct animation *animation, *other;
+	struct real_orientation blended[MAXIMUM_NODES_PER_MODEL];
+	short primary, secondary, other_index, frame, node_index;
+	real angle, offset, weight, speed;
+
+	if (unit->unit.animation.state < _unit_state_move_front || unit->unit.animation.state > _unit_state_move_right ||
+		unit->object.parent_object_index != NONE || unit_definition->object.model.index == NONE ||
+		!unit_h2_graph(unit_definition->object.animation_graph.index) ||
+		!unit_h2_weapon_type_get(unit_index, NULL, NULL, &weapon_class) ||
+		!(animation = unit_animation_get_fitting(animation_graph, unit->object.animation.state.index, model_node_count)) ||
+		animation->type != _animation_base || animation->frame_count <= 1)
+	{
+		return;
+	}
+	speed = square_root(unit->unit.throttle.i*unit->unit.throttle.i + unit->unit.throttle.j*unit->unit.throttle.j);
+	if (speed < 0.1f)
+		return;
+	primary = (short)(unit->unit.animation.state - _unit_state_move_front);
+	angle = (real)atan2(unit->unit.throttle.j, unit->unit.throttle.i);
+	offset = angle - directions[primary];
+	while (offset > (real)M_PI)
+		offset -= (2.f*(real)M_PI);
+	while (offset < -(real)M_PI)
+		offset += (2.f*(real)M_PI);
+	if (fabs(offset) < 0.02f || fabs(offset) > (0.5f*(real)M_PI))
+		return;
+	weight = (real)fabs(offset) / ((0.5f*(real)M_PI));
+	/* (the neighbour that way: front's left or right, left's front or
+	back...) */
+	{
+		real wanted = directions[primary] + (offset > 0.f ? (0.5f*(real)M_PI) : -(0.5f*(real)M_PI));
+		short k;
+
+		secondary = NONE;
+		for (k = 0; k < 4; k++)
+		{
+			real difference = wanted - directions[k];
+
+			while (difference > (real)M_PI)
+				difference -= (2.f*(real)M_PI);
+			while (difference < -(real)M_PI)
+				difference += (2.f*(real)M_PI);
+			if (fabs(difference) < 0.1f)
+				secondary = k;
+		}
+	}
+	if (secondary == NONE || slots[secondary] >= weapon_class->animations.count)
+		return;
+	other_index = animation_graph_animation_index_get(&weapon_class->animations)[slots[secondary]].animation_index;
+	if (other_index == NONE || !(other = unit_animation_get_fitting(animation_graph, other_index, model_node_count)) ||
+		other->type != _animation_base || other->frame_count <= 0 || other->node_count != animation->node_count)
+	{
+		return;
+	}
+	frame = (short)((long)unit->object.animation.state.frame_index * other->frame_count / animation->frame_count);
+	if (frame >= other->frame_count)
+		frame = other->frame_count - 1;
+	if (frame < 0)
+		frame = 0;
+	animation_get_node_orientations(model_definition_get(unit_definition->object.model.index), other, frame, blended);
+	/* (the object's scale, which objects.c gave its root) */
+	if (unit->object.scale > 0.f)
+	{
+		blended[0].scale *= unit->object.scale;
+		blended[0].translation.x *= unit->object.scale;
+		blended[0].translation.y *= unit->object.scale;
+		blended[0].translation.z *= unit->object.scale;
+	}
+	for (node_index = 0; node_index < animation->node_count && node_index < model_node_count; node_index++)
+	{
+		struct real_orientation *target = &node_orientations[node_index];
+		struct real_orientation const *from = &blended[node_index];
+
+		quaternions_interpolate_and_normalize(&target->rotation, &from->rotation, weight, &target->rotation);
+		target->translation.x += (from->translation.x - target->translation.x)*weight;
+		target->translation.y += (from->translation.y - target->translation.y)*weight;
+		target->translation.z += (from->translation.z - target->translation.z)*weight;
+		target->scale += (from->scale - target->scale)*weight;
+	}
+}
+
 /* one of the graph's animations applied as Halo 2 made it: a replacement
 (the nodes it has) or an overlay */
 static void unit_h2_animation_apply(
@@ -12136,6 +12239,11 @@ void unit_preprocess_node_orientations(
 	/* port: every animation below is one the graph has and that fits the
 	model (unit_animation_get_fitting) */
 	model_node_count = unit_animation_model_node_count(unit_index);
+
+#ifdef HALO_LINUX
+	if (getenv("HALO_H2_NO_MOVE_BLEND") == NULL)
+		unit_h2_move_blend(unit_index, animation_graph, model_node_count, node_orientations);
+#endif
 
 	if (unit->unit.animation.action_animation.index != NONE &&
 		(animation = unit_animation_get_fitting(animation_graph,
