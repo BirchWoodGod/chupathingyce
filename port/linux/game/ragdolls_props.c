@@ -88,6 +88,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "tag_files/tag_groups.h"
 #include "cache/cache_files.h"
 #include "render_epoch.h"
+#include "objects/object_lights.h"
 #include "network_distributed.h"
 #include "network_wire.h"
 
@@ -2566,6 +2567,10 @@ struct props_swing
 	boolean posed;
 	short still_ticks;
 	struct props_swing_joint joints[PROPS_MAXIMUM_JOINTS];
+	/* a hanging light's spotlight (the PC's full tier): a lasting light on
+	the lamp's node, pointing down from its bulb - it swings with it */
+	long light_index;
+	long light_definition;
 	real_matrix4x3 rest[PROPS_SWING_NODES];
 	real_matrix4x3 pose[PROPS_SWING_NODES];
 };
@@ -2676,6 +2681,8 @@ static void props_swings_find(
 			continue;
 		nodes = (real_matrix4x3 const *)object_header_block_get(iterator.index, &object->object.node_matrices);
 		memset(swing, 0, sizeof(*swing));
+		swing->light_index = NONE;
+		swing->light_definition = NONE;
 		swing->object_index = iterator.index;
 		swing->definition_index = object->definition_index;
 		swing->kind = kind_index;
@@ -3026,6 +3033,84 @@ static void props_swing_unit_contacts(
 	}
 }
 
+/* the kit's projected light the hanging lamps cast (Halo 2's own light
+tags are not read yet: the flashlight's - a round gel, a 45 degree cone -
+is the nearest this engine's lights have) */
+static long props_lamp_light_definition(
+	void)
+{
+	static unsigned long generation_seen;
+	static long definition = NONE;
+
+	if (generation_seen != halo_map_generation)
+	{
+		struct tag_iterator tags;
+		long tag_index;
+
+		generation_seen = halo_map_generation;
+		definition = NONE;
+		tag_iterator_new(&tags, 'ligh');
+		while ((tag_index = tag_iterator_next(&tags)) != NONE)
+		{
+			if (strstr(tag_get_name(tag_index), "flashlight_cyborg"))
+			{
+				definition = tag_index;
+				break;
+			}
+			if (definition == NONE && strstr(tag_get_name(tag_index), "flashlight"))
+				definition = tag_index;
+		}
+	}
+	return definition;
+}
+
+/* a hanging light's spotlight, made while the PC's full tier is on (the
+Vita's reduced tier: none - a projected light is another pass over what it
+lights) */
+static void props_swing_light(
+	struct props_swing *swing)
+{
+	struct props_kind const *kind = &props.kinds[swing->kind];
+	boolean wanted = props_tier() == _props_tier_full && strstr(kind->name, "hinge_light") && swing->joint_count > 0 &&
+		!getenv("HALO_H2_NO_LAMP_LIGHTS");
+	long definition = wanted ? props_lamp_light_definition() : NONE;
+
+	if (swing->light_index != NONE && !light_valid(swing->light_index, swing->light_definition))
+		swing->light_index = NONE;
+	if (!wanted || definition == NONE)
+	{
+		if (swing->light_index != NONE)
+			light_delete(swing->light_index);
+		swing->light_index = NONE;
+		return;
+	}
+	if (swing->light_index == NONE)
+	{
+		struct props_swing_joint const *joint = &swing->joints[0];
+		real_matrix4x3 const *node = &swing->rest[joint->node];
+		real_point3d bulb, relative;
+		real_vector3d offset, down = { 0.f, 0.f, -1.f }, relative_down;
+
+		/* (the bulb: the lamp's centre, a little below; in its node's space) */
+		bulb = joint->pivot;
+		props_move(&bulb, &joint->arm, 1.25f);
+		props_between(&node->position, &bulb, &offset);
+		relative.x = props_dot(&offset, &node->forward) / MAX(0.001f, node->scale);
+		relative.y = props_dot(&offset, &node->left) / MAX(0.001f, node->scale);
+		relative.z = props_dot(&offset, &node->up) / MAX(0.001f, node->scale);
+		relative_down.i = props_dot(&down, &node->forward);
+		relative_down.j = props_dot(&down, &node->left);
+		relative_down.k = props_dot(&down, &node->up);
+		swing->light_index = light_new_lasting(definition, swing->object_index, joint->node, &relative, &relative_down, 1.f);
+		swing->light_definition = definition;
+		if (props_log_level())
+		{
+			platform_log("h2 physics: swing %08lx lamp light %08lx (%s) at %.2f %.2f %.2f", (unsigned long)swing->object_index,
+				(unsigned long)swing->light_index, tag_get_name(definition), (double)bulb.x, (double)bulb.y, (double)bulb.z);
+		}
+	}
+}
+
 static void props_swings_tick(
 	void)
 {
@@ -3049,6 +3134,7 @@ static void props_swings_tick(
 		props_swing_unit_contacts(swing);
 		if (swing->awake)
 			props_swing_step(swing);
+		props_swing_light(swing);
 	}
 }
 
@@ -3403,6 +3489,30 @@ named NAME, each and whether an object of it stands there) */
 		}
 		else
 			platform_log("props drop %.2f %.2f %.2f: nothing", (double)px, (double)py, (double)pz);
+		return;
+	}
+	/* (lights: the map's light tags, their flags, radius, angles, colour,
+gel and duration) */
+	if (!strcmp(word, "lights"))
+	{
+		struct tag_iterator tags;
+		long tag_index;
+
+		tag_iterator_new(&tags, 'ligh');
+		while ((tag_index = tag_iterator_next(&tags)) != NONE)
+		{
+			unsigned char const *d = tag_get('ligh', tag_index);
+			real values[6];
+			unsigned long flags;
+			long gel;
+
+			memcpy(&flags, d, 4);
+			memcpy(values, d + 4, sizeof(values));
+			memcpy(&gel, d + 0x64 + 12, 4);
+			platform_log("props light %s: flags %lx radius %.2f modifiers %.2f %.2f falloff %.2f cutoff %.2f gel %s duration %.1f",
+				tag_get_name(tag_index), flags, (double)values[0], (double)values[1], (double)values[2], (double)values[3],
+				(double)values[4], gel != NONE ? tag_get_name(gel) : "none", (double)*(real const *)(d + 0xF4));
+		}
 		return;
 	}
 	/* (ground x0 y0 x1 y1: the ground's height at ten points along a line) */
