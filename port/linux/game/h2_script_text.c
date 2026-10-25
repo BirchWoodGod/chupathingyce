@@ -430,6 +430,14 @@ boolean h2_script_text_objective(long n, boolean finished)
 	return TRUE;
 }
 
+/* objectives_clear: none shown, the list begun again */
+void h2_script_text_objectives_clear(void)
+{
+	h2_text.objectives_shown = 0;
+	h2_text.objective[0] = 0;
+	h2_text.objective_until = 0;
+}
+
 /* cinematic_set_title (title): shown, faded in and out as its times say;
 FALSE if there is no such title */
 boolean h2_script_text_title(short index)

@@ -2605,6 +2605,16 @@ void object_export_function_values(
 	struct object_datum *object = object_get(object_index);
 	struct object_definition *object_definition = object_definition_get(object->definition_index);
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's scripts' values for the slots given their
+	names (port/linux/game/h2_scripts.c, object_set_function_variable) */
+	{
+		extern void h2_scripts_object_function_values(long object_index, long definition_index, real *incoming);
+
+		h2_scripts_object_function_values(object_index, object->definition_index, object->object.incoming_function_values);
+	}
+#endif
+
 	for (i = 0; i<NUMBEROF(object->object.incoming_function_values); ++i)
 	{
 		if (object_definition->object.function_modes[i])
