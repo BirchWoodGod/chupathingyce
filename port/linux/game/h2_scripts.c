@@ -83,6 +83,8 @@ is used for. No Bungie text is kept here.
 void platform_log(char const *format, ...);
 boolean h2_rules_level(void);
 long game_time_get(void);
+void hs_effect_new(long effect_definition_index, short cutscene_flag_index);
+void hs_effect_new_from_object_marker(long effect_definition_index, long object_index, char const *marker_name);
 short vehicle_scripting_unload(long vehicle_index, char const *seat_name);
 short vehicle_scripting_load_magic(long vehicle_index, char const *seat_name, long object_list_index);
 void unit_kill(long unit_index);
@@ -729,6 +731,36 @@ H2_ALIGN static void named_blocks_write(struct h2_cache *cache, struct h2_objani
 	}
 }
 
+H2_ALIGN long h2_scripts_effect_tags(struct h2_cache *cache, long *tags, long maximum)
+{
+	struct h2_cache_tag scenario;
+	long count, i, found = 0;
+	unsigned long nodes;
+
+	if (getenv("HALO_H2_NO_SCRIPTS") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SYNTAX, H2_NODE_SIZE, &count, &nodes))
+	{
+		return 0;
+	}
+	for (i = 0; i < count && found < maximum; i++)
+	{
+		unsigned char const *h = h2_cache_at(cache, nodes + H2_NODE_SIZE * i, H2_NODE_SIZE);
+		long tag, k;
+
+		/* (a constant of Halo 2's type effect, 33: its value the tag's handle) */
+		if (!h || !get16(h) || (get16(h + 6) & (NODE_PRIMITIVE | NODE_GLOBAL)) != NODE_PRIMITIVE || get16(h + 2) != 33)
+			continue;
+		tag = h2_cache_tag_from_handle(cache, get32(h + 16));
+		if (tag == NONE)
+			continue;
+		for (k = 0; k < found && tags[k] != tag; k++)
+			;
+		if (k == found)
+			tags[found++] = tag;
+	}
+	return found;
+}
+
 H2_ALIGN boolean h2_scripts_write(
 	struct h2_cache *cache,
 	struct h2_objanim_host const *host,
@@ -817,6 +849,12 @@ static struct
 	long sound_count;
 	long sounds_played;
 	long sounds_not_carried;
+	/* the scripts' effects: Halo 2's handle, this engine's effect tag made of
+	it (h2_effects.c, "h2\\" and its name), NONE: none */
+	struct { unsigned long handle; long tag_index; } effects[256];
+	long effect_count;
+	long effects_played;
+	long effects_missing;
 	/* object_hide's hidden objects; the enabled kill volumes */
 	long hidden[256];
 	long hidden_count;
@@ -1487,6 +1525,49 @@ H2_ALIGN static void engine_guard_evaluate(short function_index, long thread_ind
 	hs_function_get(function->engine_index)->evaluate(function->engine_index, thread_index, FALSE);
 }
 
+/* a script's effect (Halo 2's handle) as this engine's effect tag, NONE */
+static long effect_made(long handle)
+{
+	long i;
+
+	for (i = 0; handle != NONE && i < h2_scripts_globals.effect_count; i++)
+	{
+		if (h2_scripts_globals.effects[i].handle == (unsigned long)handle)
+			return h2_scripts_globals.effects[i].tag_index;
+	}
+	return NONE;
+}
+
+/* effect_new (effect flag), effect_new_on_object_marker (effect object
+marker): this engine's, with the effect h2_effects.c made of Halo 2's
+(those it did not make are counted) */
+H2_ALIGN static void effect_new_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	long effect;
+
+	if (!a)
+		return;
+	effect = effect_made(a[0]);
+	if (effect == NONE)
+		h2_scripts_globals.effects_missing++;
+	else if (function && function->definition.parameter_count == 3)
+	{
+		if (a[1] != NONE && object_try_and_get(a[1]))
+		{
+			hs_effect_new_from_object_marker(effect, a[1], a[2] ? (char const *)a[2] : "");
+			h2_scripts_globals.effects_played++;
+		}
+	}
+	else if (argument_short(a, 1) >= 0 && argument_short(a, 1) < global_scenario_get()->cutscene_flags.count)
+	{
+		hs_effect_new(effect, argument_short(a, 1));
+		h2_scripts_globals.effects_played++;
+	}
+	hs_return(thread_index, 0);
+}
+
 struct native_function
 {
 	char const *name;
@@ -1520,6 +1601,8 @@ static struct native_function const native_functions[] =
 	{ "game_is_playtest", _hs_type_boolean, false_evaluate, 0, { 0 } },
 	{ "unit_is_emitting", _hs_type_boolean, false_evaluate, 1, { _hs_type_unit } },
 	{ "game_tick_rate", _hs_type_long_integer, thirty_evaluate, 0, { 0 } },
+	{ "effect_new", _hs_type_void, effect_new_evaluate, 2, { _hs_type_effect, _hs_type_cutscene_flag } },
+	{ "effect_new_on_object_marker", _hs_type_void, effect_new_evaluate, 3, { _hs_type_effect, _hs_type_object, _hs_type_string } },
 	{ "vehicle_unload", _hs_type_short_integer, vehicle_unload_evaluate, 2, { _hs_type_object, _hs_type_string } },
 	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_unload_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
@@ -1870,6 +1953,30 @@ boolean h2_scripts_postprocess(
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;
 	h2_scripts_globals.kills = 0;
+	h2_scripts_globals.effect_count = 0;
+	h2_scripts_globals.effects_played = 0;
+	h2_scripts_globals.effects_missing = 0;
+	for (i = 0; i < c.node_count && h2_scripts_globals.effect_count < (long)NUMBEROF(h2_scripts_globals.effects); i++)
+	{
+		struct hs_syntax_node const *node = &c.nodes[i];
+		char const *name;
+		char tag_name[256];
+		long k;
+
+		if (!node->datum_header || !(node->flags & NODE_PRIMITIVE) || (node->flags & NODE_GLOBAL) ||
+			node->constant_type != _hs_type_effect || node->data == NONE || !(name = string_at(&c, node->string_offset)))
+		{
+			continue;
+		}
+		for (k = 0; k < h2_scripts_globals.effect_count && h2_scripts_globals.effects[k].handle != (unsigned long)node->data; k++)
+			;
+		if (k < h2_scripts_globals.effect_count)
+			continue;
+		snprintf(tag_name, sizeof(tag_name), "h2\\%s", name);
+		h2_scripts_globals.effects[k].handle = (unsigned long)node->data;
+		h2_scripts_globals.effects[k].tag_index = tag_loaded('effe', tag_name);
+		h2_scripts_globals.effect_count++;
+	}
 	h2_scripts_globals.sounds_played = 0;
 	h2_scripts_globals.sounds_not_carried = 0;
 	for (i = 0; i < c.node_count && h2_scripts_globals.sound_count < (long)NUMBEROF(h2_scripts_globals.sounds); i++)
@@ -2025,9 +2132,10 @@ static void report(char const *why)
 	if (file)
 		fclose(file);
 	platform_log("h2 scripts: %s (%s): calls of Halo 2's functions %ld, no-ops %ld, stand-ins ai %ld cinematic %ld sound %ld other %ld; "
-		"script sounds played %ld, not carried by a pool sound %ld",
+		"script sounds played %ld, not carried by a pool sound %ld; effects made %ld, not made here %ld",
 		h2_scripts_globals.map_name, why, kinds[_kind_halo2], kinds[_kind_no_op], kinds[_kind_ai], kinds[_kind_cinematic],
-		kinds[_kind_sound], kinds[_kind_other], h2_scripts_globals.sounds_played, h2_scripts_globals.sounds_not_carried);
+		kinds[_kind_sound], kinds[_kind_other], h2_scripts_globals.sounds_played, h2_scripts_globals.sounds_not_carried,
+		h2_scripts_globals.effects_played, h2_scripts_globals.effects_missing);
 	{
 		char line[1024];
 		int used = 0, shown = 0;

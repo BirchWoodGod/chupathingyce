@@ -63,6 +63,14 @@ boolean h2_scripts_write(
 	char *why,
 	long why_size);
 
+/* (the level builder, h2_effects.c) the effect tags the map's scripts
+name, each once (made into this engine's, "h2\\" and their names, for
+effect_new and effect_new_on_object_marker); how many */
+long h2_scripts_effect_tags(
+	struct h2_cache *cache,
+	long *tags,
+	long maximum);
+
 /* whether the loaded scenario's scripts are a Halo 2 level's */
 boolean h2_scripts_level(void);
 
