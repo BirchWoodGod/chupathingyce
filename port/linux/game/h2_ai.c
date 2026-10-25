@@ -4906,6 +4906,16 @@ H2_ALIGN void h2_ai_update(
 									tag_get_name(object_get(collision.object_index)->definition_index) : "",
 								hit ? collision.surface_index : NONE, hit ? collision.point.x : 0.0f,
 								hit ? collision.point.y : 0.0f, hit ? collision.point.z : 0.0f);
+							/* (a machine in the way: whether it opens by itself) */
+							if (hit && collision.type == _collision_result_object && object_try_and_get(collision.object_index) &&
+								object_get(collision.object_index)->object.type == _object_type_machine)
+							{
+								struct machine_datum *machine = (struct machine_datum *)object_get(collision.object_index);
+
+								platform_log("h2 ai:     in the way: machine %lx flags %lx device flags %lx power %.2f position %.2f",
+									collision.object_index, machine->machine.flags, machine->device.flags, machine->device.power,
+									machine->device.position);
+							}
 						}
 					}
 					{
