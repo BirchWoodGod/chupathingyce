@@ -4585,7 +4585,13 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			s[k].center = 0.5f * (s[k].bounds[axis] + s[k].bounds[3 + axis]);
 		if (n && s)
 			qsort(s, n, sizeof(*s), surface_ref_compare);
-		subclusters = region_block(r, field + 104 * i + 0x34, (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES, 36);
+		/* (a cluster with no surfaces has one empty subcluster all the same:
+		the engine draws the structure by subclusters only when the first
+		cluster has some - structure_visibility.c - and by the clusters'
+		own surface lists, which these levels don't write, otherwise:
+		District's first cluster is empty, and none of its BSP was drawn) */
+		subclusters = region_block(r, field + 104 * i + 0x34,
+			n > 0 ? (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES : 1, 36);
 		for (k = 0; k < n && !r->b.failed; k += MAXIMUM_SUBCLUSTER_SURFACES)
 		{
 			long sub = k / MAXIMUM_SUBCLUSTER_SURFACES;
