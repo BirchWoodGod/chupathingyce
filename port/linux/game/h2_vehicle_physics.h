@@ -146,6 +146,10 @@ struct h2vp_definition
 	model's) and whether it was read */
 	float center_of_mass[3];
 	long has_center_of_mass;
+	/* (a vehicle whose body is its own - h2_vehicles.c's own_body: its
+	physics' centre of mass Halo 2's, level with the stand-in's - weighs at
+	its body's centre, not at center_of_mass) */
+	long weight_at_body;
 	long gear_count;
 	long friction_count;
 	long antigrav_count;
