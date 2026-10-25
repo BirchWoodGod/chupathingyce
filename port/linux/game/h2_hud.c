@@ -1706,6 +1706,10 @@ int h2_hud_draw(
 		(unit->object.shield_stun_ticks == 0 && unit->object.shield_vitality < 1.0f))
 		state.shield_flash = 2;
 	state.body = unit->object.body_vitality;
+	/* (tests: HALO_H2_VITALITY_LOG, the player's shield and body each 2 s) */
+	if (getenv("HALO_H2_VITALITY_LOG") && (game_time_get() % 60) == 0)
+		platform_log("h2 hud: tick %ld shield %.3f body %.3f (stun %d)", (long)game_time_get(), unit->object.shield_vitality,
+			unit->object.body_vitality, (int)unit->object.shield_stun_ticks);
 	state.target = player_control_get_target_object_index(local_player_index) != NONE &&
 		player_control_get_autoaim_level(local_player_index) > 0.0f;
 	state.engine = game_engine_has_teams() ? 1 << 3 : 1 << 2;

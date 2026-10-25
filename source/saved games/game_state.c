@@ -442,6 +442,14 @@ void game_state_save(
 	return;
 }
 
+/* port: the game time the last checkpoint was taken at (NONE: none yet;
+game.c, a Halo 2 level's 10 s between checkpoints) */
+long game_state_port_checkpoint_tick(
+	void)
+{
+	return game_state_checkpoint_tick;
+}
+
 /* port: whether game_state_revert has a saved state to go back to */
 boolean game_state_port_saved_game_valid(
 	void)

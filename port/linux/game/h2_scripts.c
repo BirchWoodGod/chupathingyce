@@ -2215,7 +2215,10 @@ static struct
 	global_scripts' cinematic_skip_start / _stop, which revert when it ends
 	too: the level as it was before the cinematic, its BSP and the player
 	where the level starts) */
-	{ "game_save_immediate", "game_save" },
+	/* (Halo 2's game_save_immediate saves now, safe or not: this engine's
+	totally unsafe one; game_save waits for a safe moment, 8 s at most, as
+	Halo 2's) */
+	{ "game_save_immediate", "game_save_totally_unsafe" },
 	{ "game_save_cinematic_skip", "game_save_totally_unsafe" },
 	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
 	{ "object_create_clone", "object_create" },
