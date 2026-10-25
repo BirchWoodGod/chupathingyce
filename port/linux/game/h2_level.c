@@ -2968,6 +2968,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				s->bitmap = glow;
 				s->blend = (short)(3 | (s->blend & 0x100));
 			}
+			/* (the main menu's plasma screens - ui\mainmenu\plasma_screen, no
+			mask to glow by: their noise map water_02 added whole was a white
+			card in the flythrough; not drawn) */
+			else if (!strncmp(h2_cache_tag_name(build->cache, tag), "scenarios\\ui\\", 13))
+				s->bitmap = NONE;   /* (rendered: none, below) */
 			/* (a multiplayer object's - the teleporters' energy: its
 			lines alive, as Halo 2's noise moves under its mask: its offset
 			map drifting, times the glow, added - sky_shader_write's two
