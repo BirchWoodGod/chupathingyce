@@ -95,6 +95,7 @@ enum
 	H2VP_VEHICLE_TYPE_JEEP = 1,
 	H2VP_VEHICLE_TYPE_SCOUT = 4,
 	H2VP_VEHICLE_TYPE_FIGHTER = 5,
+	H2VP_VEHICLE_TYPE_TURRET = 6,
 	/* (a fighter's tricks, vehicles.cpp f4360: a roll to the left or right,
 	a loop end over end) */
 	H2VP_TRICK_NONE = 0,
@@ -260,7 +261,7 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 					candidate->gear_count > 0 &&
 					candidate->engine_maximum_angular_velocity > 0.001f && candidate->engine_momentum > 0.0f) ||
 				(candidate->type == H2VP_VEHICLE_TYPE_SCOUT && candidate->antigrav_count > 0) ||
-				candidate->type == H2VP_VEHICLE_TYPE_FIGHTER))
+				candidate->type == H2VP_VEHICLE_TYPE_FIGHTER || candidate->type == H2VP_VEHICLE_TYPE_TURRET))
 			{
 				physics = candidate;
 			}
@@ -1841,6 +1842,46 @@ boolean h2_vehicle_physics_rider_ejected(
 	*handled = TRUE;
 	delay = (long)floor((s->definition->turnover_time > 0.0f ? s->definition->turnover_time : 0.55f) * TICKS_PER_SECOND + 0.5f);
 	return s->upside_down_ticks > 0 && s->upside_down_ticks > delay;
+}
+
+/* (units.c, each unit's update) a vehicle whose seat yaws only so far
+(Halo 2's seat yaw minimum and maximum: the plasma cannon's -60..60
+degrees) aims no further round from its forward: its desired and actual
+aiming turned back within them, their pitch kept */
+void h2_vehicle_seat_aim_limits(
+	long unit_index)
+{
+	struct vehicle_datum *vehicle = (struct vehicle_datum *)object_try_and_get(unit_index);
+	struct h2vp_definition const *d;
+	real_vector3d left, *vectors[2];
+	int k;
+
+	if (!vehicle || vehicle->object.type != _object_type_vehicle || (d = h2vp_definition_of(vehicle->definition_index)) == NULL ||
+		!d->has_yaw_limits)
+	{
+		return;
+	}
+	h2vp_cross(&vehicle->object.up, &vehicle->object.forward, &left);
+	vectors[0] = &vehicle->unit.desired_aiming_vector;
+	vectors[1] = &vehicle->unit.aiming_vector;
+	for (k = 0; k < 2; k++)
+	{
+		real_vector3d *a = vectors[k];
+		real x = h2vp_dot(a, &vehicle->object.forward), y = h2vp_dot(a, &left), z = h2vp_dot(a, &vehicle->object.up);
+		real flat = (real)sqrt(x * x + y * y), yaw;
+
+		if (flat < 0.0001f)
+			continue;
+		yaw = (real)atan2(y, x);
+		if (yaw >= d->yaw_limits[0] && yaw <= d->yaw_limits[1])
+			continue;
+		yaw = PIN(yaw, d->yaw_limits[0], d->yaw_limits[1]);
+		x = flat * (real)cos(yaw);
+		y = flat * (real)sin(yaw);
+		a->i = vehicle->object.forward.i * x + left.i * y + vehicle->object.up.i * z;
+		a->j = vehicle->object.forward.j * x + left.j * y + vehicle->object.up.j * z;
+		a->k = vehicle->object.forward.k * x + left.k * y + vehicle->object.up.k * z;
+	}
 }
 
 /* (h2_vehicle_wrecks.c, as a vehicle dies, on the machine that runs the
