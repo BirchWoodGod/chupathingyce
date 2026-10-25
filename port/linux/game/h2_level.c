@@ -7801,8 +7801,10 @@ static struct
 	{ "ammo_rocket_launcher", 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo" },
 	{ "battle_rifle", 'weap', "weapons\\pistol\\pistol" },
 	{ "smg", 'weap', "weapons\\assault rifle\\assault rifle" },
-	{ "plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	/* (before the plasma rifle, whose name its holds: a Brute plasma rifle
+	was the plasma rifle's, never its own - T1) */
 	{ "brute_plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
 	{ "plasma_pistol", 'weap', "weapons\\plasma pistol\\plasma pistol" },
 	{ "needler", 'weap', "weapons\\needler\\needler" },
 	{ "shotgun", 'weap', "weapons\\shotgun\\shotgun" },
