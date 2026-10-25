@@ -48,4 +48,10 @@ as switch_bsp does); FALSE if the scenario has none so named */
 boolean h2_campaign_switch_bsp_by_name(
 	char const *name);
 
+/* (main.c, a level won) the Halo 2 campaign's level after map_name (its
+scenario's path or its map's name), as Halo 2 goes on: 01a The Armory to
+01b Cairo Station ...; NULL after the last or for a map not in it */
+char const *h2_campaign_next_level(
+	char const *map_name);
+
 #endif

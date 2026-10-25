@@ -2637,6 +2637,14 @@ static void main_won_map_private(
 		its next map */
 		char const *next_level_name = custom_edition_maps_campaign_next_level(main_globals.soloplayer_map_name);
 
+		/* port: a Halo 2 campaign level goes on to Halo 2's next
+		(h2_campaign.c) */
+		if (!next_level_name)
+		{
+			char const *h2_campaign_next_level(char const *map_name);
+
+			next_level_name = h2_campaign_next_level(main_globals.soloplayer_map_name);
+		}
 		if (next_level_name)
 		{
 			error(_error_silent, "won '%s': on to '%s'", main_globals.soloplayer_map_name, next_level_name);
