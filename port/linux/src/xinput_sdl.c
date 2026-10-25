@@ -114,7 +114,7 @@ they are now (@set): halo_linux_look_assist, halo_linux_aim_assist_off.
 left and up), as the Vita's gyro hands the game a frame's turn, and
 "@aim pad lx ly rx ry rt frames" holds the sticks (-1 to 1) and the right
 trigger (0 or 1) for that many pad reads (test_input_gamepad); rt's other
-bits hold more: 2 the left trigger, 4 the left stick's click, 8 A, 16 B */
+bits hold more: 2 the left trigger, 4 the left stick's click, 8 A, 16 B, 32 X (the action) */
 static float test_gyro_pending_yaw, test_gyro_pending_pitch;
 static struct
 {

@@ -627,6 +627,9 @@ enum
 	_vehicle_function_unknown448,
 	_vehicle_function_speed_blend,
 	_vehicle_function_boost,
+	/* port: a Halo 2 vehicle's hatch or canopy (0 shut .. 1 open: open
+	while a rider gets in or out - port/linux/game/h2_vehicle_boost.c) */
+	_vehicle_function_h2_hatch,
 	NUMBER_OF_VEHICLE_FUNCTIONS
 };
 
@@ -811,6 +814,16 @@ void vehicle_export_function_values(
 					extern real h2_vehicle_boost_value(long vehicle_index);
 
 					result = h2_vehicle_boost_value(vehicle_index);
+					break;
+				}
+#endif
+
+#ifdef HALO_LINUX
+				case _vehicle_function_h2_hatch:
+				{
+					extern real h2_vehicle_hatch_value(long vehicle_index);
+
+					result = h2_vehicle_hatch_value(vehicle_index);
 					break;
 				}
 #endif
