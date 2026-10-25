@@ -2184,7 +2184,8 @@ long custom_edition_sound_cache_bytes(
 boolean custom_edition_sound_is_chained(
 	struct sound_permutation const *permutation)
 {
-	return chain_link(permutation, NULL);
+	/* (and a Halo 2 level's long WMA permutations' chains, h2_sound.c) */
+	return chain_link(permutation, NULL) || h2_sound_permutation_chained(permutation);
 }
 
 /* a permutation's chain: its links and the blocks of each but the last

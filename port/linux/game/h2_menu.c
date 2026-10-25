@@ -45,6 +45,8 @@ skin's words' height below the one before.
 #include "camera/observer.h"
 #include "h2_sound.h"
 #include "sound/game_sound.h"
+#include "sound/sound_definitions.h"
+#include "sound/sound_manager.h"
 #include "cache/cache_files.h"
 #include "scenario/scenario_definitions.h"
 
@@ -549,11 +551,10 @@ static char const *const h2_menu_sounds[] =
 	"ui\\cursor1",
 	"ui\\forward1",
 	"ui\\back1",
-	/* (mono: the loop's permutations, 36 s to 2.5 min, are 0.5 to 1.9 MB of
-	22 kHz mono Xbox ADPCM, stereo twice that - a permutation more than 1 MB
-	is left out: h2_sound.c's limit) */
-	"ui\\main_menu_music\\menu_music\\loop",
-	"ui\\main_menu_music\\menu_music\\in",
+	/* (stereo: the loop's permutations, 36 s to 2.5 min, are 0.9 to 3.7 MB of
+	22 kHz stereo Xbox ADPCM, made chains of 256 KB links by h2_sound.c) */
+	"S:ui\\main_menu_music\\menu_music\\loop",
+	"S:ui\\main_menu_music\\menu_music\\in",
 };
 
 enum
@@ -571,6 +572,18 @@ static void h2_menu_sound(short which)
 
 	if (tag != NONE)
 		scripted_sound_new(tag, NONE, 1.0f);
+}
+
+/* whether a sound scripted_sound_new played is playing still (its impulse
+sound there: a chain's links all of it) */
+static boolean h2_menu_sound_playing(long tag)
+{
+	struct sound_definition const *definition;
+
+	if (tag == NONE)
+		return FALSE;
+	definition = (struct sound_definition const *)tag_get(SOUND_DEFINITION_TAG, tag);
+	return definition && definition->scripting_sound_index != NONE && sound_try_and_get(definition->scripting_sound_index);
 }
 
 /* the music: started again whenever it has ended (its WMA decoded by
@@ -599,9 +612,9 @@ static void h2_menu_music_update(void)
 			return;
 		}
 	}
-	if (in != NONE && scripted_sound_time(in) > 0)
+	if (h2_menu_sound_playing(in))
 		return;
-	if (loop != NONE && scripted_sound_time(loop) <= 0)
+	if (loop != NONE && !h2_menu_sound_playing(loop))
 		scripted_sound_new(loop, NONE, 1.0f);
 }
 
