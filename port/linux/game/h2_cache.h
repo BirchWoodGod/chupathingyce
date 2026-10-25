@@ -110,6 +110,10 @@ unsigned long h2_cache_read32(
 its structure BSP tag's address and its lightmap tag's (0: none) */
 long h2_cache_structure_count(
 	struct h2_cache const *cache);
+/* (a campaign level's) structure BSP index's tag, NONE if none */
+long h2_cache_structure_tag(
+	struct h2_cache const *cache,
+	long index);
 boolean h2_cache_structure_load(
 	struct h2_cache *cache,
 	long index,

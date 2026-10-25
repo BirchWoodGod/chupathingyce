@@ -2808,6 +2808,9 @@ symbols in this file:
 #include "structures/structure_visibility.h"
 #include "tag_files/files.h"
 #include "coop_scripts.h" /* port: port/linux/game/coop_scripts.c */
+#ifdef HALO_LINUX
+#include "h2_scripts.h" /* port: Halo 2 levels' scripts */
+#endif
 #include "game/game_engine.h" /* port: game_engine_running */
 #include "network_wire.h" /* port: network version 28's rules */
 
@@ -13485,11 +13488,35 @@ data array too (which hs_scenario_postprocess and the data array code go by,
 the nodes' count above all): inside the tag cache, and the data array of
 script nodes it has room for. The shipped maps' all are, of 19001 nodes
 (their names differ: a30's is "static script node"). */
+/* port: the script nodes the scenario's array holds: the shipped maps'
+19001; a Halo 2 level's (h2_scripts.c) as many as its own scripts have, up
+to H2_SCRIPTS_MAXIMUM_NODES */
+static long hs_scenario_syntax_maximum(
+	struct scenario const *scenario)
+{
+#ifdef HALO_LINUX
+	struct data_array const *data = (struct data_array const *)scenario->hs_syntax_data.address;
+
+	if (h2_scripts_level() &&
+		data &&
+		scenario->hs_syntax_data.size >= (long)sizeof(struct data_array) &&
+		cache_file_tag_cache_contains((void const *)data, sizeof(struct data_array)) &&
+		data->maximum_count > MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO &&
+		data->maximum_count <= H2_SCRIPTS_MAXIMUM_NODES)
+	{
+		return data->maximum_count;
+	}
+#endif
+
+	return MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO;
+}
+
 static boolean hs_scenario_syntax_data_valid(
 	struct scenario const *scenario)
 {
+	long const maximum_count = hs_scenario_syntax_maximum(scenario);
 	long const syntax_data_size =
-		sizeof(struct data_array)+MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO*sizeof(struct hs_syntax_node);
+		sizeof(struct data_array)+maximum_count*sizeof(struct hs_syntax_node);
 	byte const *address = (byte const *)scenario->hs_syntax_data.address;
 	struct data_array const *data = (struct data_array const *)address;
 
@@ -13503,7 +13530,7 @@ static boolean hs_scenario_syntax_data_valid(
 	}
 
 	return data->signature == 'd@t@' &&
-		data->maximum_count == MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO &&
+		data->maximum_count == maximum_count &&
 		data->size == sizeof(struct hs_syntax_node) &&
 		data->valid &&
 		data->count >= 0 &&
@@ -13950,7 +13977,7 @@ static void hs_allocate(
 	/* port: as the map holds it only when it is sound */
 	if (scenario &&
 		scenario->hs_syntax_data.size ==
-			sizeof(struct data_array)+MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO*sizeof(struct hs_syntax_node) &&
+			sizeof(struct data_array)+hs_scenario_syntax_maximum(scenario)*sizeof(struct hs_syntax_node) &&
 		hs_scenario_syntax_data_valid(scenario))
 	{
 		return;
@@ -14037,6 +14064,8 @@ boolean halo_hs_scenario_syntax_valid(
 		nodes->count < 0 ||
 		nodes->count > nodes->maximum_count)
 	{
+		error(_error_silent, "scripts: syntax data of %ld bytes, its array of %d nodes of %d bytes, %d in use",
+			scenario->hs_syntax_data.size, nodes ? nodes->maximum_count : -1, nodes ? nodes->size : -1, nodes ? nodes->count : -1);
 		return FALSE;
 	}
 
@@ -14369,6 +14398,11 @@ void hs_recompile(
 struct hs_function_definition *hs_function_get(
 	short function_index)
 {
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's own functions (h2_scripts.c) */
+	if (function_index >= H2_SCRIPTS_FUNCTION_BASE && h2_scripts_function_index_valid(function_index))
+		return h2_scripts_function_get(function_index);
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\hs\\hs.c",
 		522,
@@ -15962,6 +15996,25 @@ boolean hs_scenario_postprocess(
 	}
 	hs_syntax_data = (struct data_array *)scenario->hs_syntax_data.address;
 	hs_syntax_data->data = (char *)hs_syntax_data+sizeof(struct data_array);
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's scripts (h2_scripts.c): their calls are given
+	functions by name there, in place of hs_compile_postprocess's (whose
+	constants are parsed again by name against this engine's tags and AI)
+	and hs_scenario_functions_check's */
+	if (h2_scripts_level())
+	{
+		if (!h2_scripts_postprocess(scenario))
+		{
+			data_delete_all(hs_syntax_data);
+			hs_scenario_scripts_disable(scenario);
+			success = FALSE;
+		}
+		if (restore_syntax_data)
+			hs_syntax_data = saved_syntax_data;
+
+		return success;
+	}
+#endif
 	if (!recompile && hs_compile_postprocess(&error_message, &error_source))
 	{
 		/* port: before the console's expressions are compiled into the

@@ -39,6 +39,15 @@ enum
 	/* the bipeds made, in this order */
 	H2_BIPED_SPARTAN = 0,
 	H2_BIPED_ELITE,
+	/* (a campaign level's: its characters' bipeds, for the AI - h2_ai.c;
+	made only on a level of Halo 2's campaign, from the level's own map) */
+	H2_BIPED_FIRST_CAMPAIGN,
+	H2_BIPED_CAMPAIGN_ELITE = H2_BIPED_FIRST_CAMPAIGN,
+	H2_BIPED_GRUNT,
+	H2_BIPED_JACKAL,
+	H2_BIPED_MARINE,
+	H2_BIPED_HUNTER,
+	H2_BIPED_BUGGER,
 	NUMBER_OF_H2_BIPEDS,
 
 	/* this engine's levels of detail (super low .. super high) */

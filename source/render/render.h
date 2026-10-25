@@ -20,9 +20,23 @@ enum
 {
 	MAXIMUM_RENDERED_DISTANT_LIGHTS = 2,
 	MAXIMUM_RENDERED_POINT_LIGHTS = 2,
+#ifdef HALO_LINUX
+	/* (port) a frame's level surfaces: render.environment_surface_count is
+	a short, so no more than SHORT_MAX. A converted Halo 2 level (h2_level.c)
+	has 30-50 thousand - its decorators are level surfaces - and 16384 cut
+	off whatever clusters the traversal reached last: Coagulation's ground,
+	walls and sky went missing, which ones by where the camera looked */
+	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 32767, /* (16384) */
+#else
 	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 16384,
+#endif
 	MAXIMUM_RENDERED_CLUSTERS = 128,
+#ifdef HALO_LINUX
+	/* (port: the PC tier's more, halo_port_capacity.h) */
+	MAXIMUM_SURFACES_PER_STRUCTURE = HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE,
+#else
 	MAXIMUM_SURFACES_PER_STRUCTURE = 0x20000,
+#endif
 	MAXIMUM_RENDERED_LIGHTS = 128,
 #ifdef HALO_LINUX
 	/* the native builds' larger light pool (halo_port_capacity.h) */
@@ -86,7 +100,13 @@ struct render_globals
 	unsigned long visible_cluster_flags[MAXIMUM_CLUSTERS_PER_STRUCTURE / LONG_BITS];
 	struct rendered_cluster rendered_clusters[MAXIMUM_RENDERED_CLUSTERS];
 	short rendered_cluster_count;
+#ifdef HALO_LINUX
+	/* (port) a bit a surface (the Xbox's had a long a surface, 32 times what
+	it used) */
+	unsigned long environment_surface_flags[MAXIMUM_SURFACES_PER_STRUCTURE / 32];
+#else
 	unsigned long environment_surface_flags[MAXIMUM_SURFACES_PER_STRUCTURE];
+#endif
 	short environment_surface_count;
 	long environment_surface_indices[MAXIMUM_RENDERED_ENVIRONMENT_SURFACES];
 };
