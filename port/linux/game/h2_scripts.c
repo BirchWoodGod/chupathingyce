@@ -1791,6 +1791,10 @@ static struct
 	char const *engine;
 } const engine_aliases[] =
 {
+	/* (a cinematic's skip reverts to the save made as it starts -
+	global_scripts' cinematic_skip_start / _stop, which revert when it ends
+	too: the level as it was before the cinematic, its BSP and the player
+	where the level starts) */
 	{ "game_save_immediate", "game_save" },
 	{ "game_save_cinematic_skip", "game_save_totally_unsafe" },
 	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
@@ -2422,6 +2426,8 @@ boolean h2_scripts_object_hidden(
 {
 	long i, depth;
 
+	if (getenv("HALO_H2_NO_OBJECT_HIDE"))
+		return FALSE;
 	for (depth = 0; depth < 4 && object_index != NONE && h2_scripts_globals.hidden_count; depth++)
 	{
 		struct object_datum *object;
@@ -2520,6 +2526,13 @@ long h2_scripts_sound_names(char const **names, long maximum)
 			names[count++] = name;
 	}
 	return count;
+}
+
+void h2_scripts_game_state_reverted(void)
+{
+	h2_scripts_globals.hidden_count = 0;
+	h2_scripts_globals.kill_volume_count = 0;
+	h2_cinematics_reset();
 }
 
 void h2_scripts_set_bsp_switcher(
