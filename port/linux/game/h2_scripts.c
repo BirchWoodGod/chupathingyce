@@ -85,6 +85,7 @@ is used for. No Bungie text is kept here.
 void platform_log(char const *format, ...);
 boolean h2_rules_level(void);
 long game_time_get(void);
+boolean scripted_show_hud(boolean show);
 void director_script_camera(boolean scripted);
 boolean device_set_desired_position(long device_index, real position);
 void scripted_camera_set(short camera_point_index, word transition_time, long relative_object_index);
@@ -868,6 +869,9 @@ static struct
 	short kill_volumes[64];
 	long kill_volume_count;
 	long kills;
+	/* hud_cinematic_fade's change, when it is due */
+	boolean hud_fade_pending, hud_fade_show;
+	long hud_fade_at;
 } h2_scripts_globals;
 
 static struct h2_function *function_from_index(short function_index)
@@ -1496,6 +1500,20 @@ H2_ALIGN static void kill_volume_evaluate(short function_index, long thread_inde
 	hs_return(thread_index, 0);
 }
 
+/* hud_cinematic_fade (opacity, seconds): this engine's HUD shown or not
+(it has no opacity) once the fade is half done */
+H2_ALIGN static void hud_cinematic_fade_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_scripts_globals.hud_fade_show = argument_real(a, 0) >= 0.5f;
+	h2_scripts_globals.hud_fade_at = game_time_get() + (long)(argument_real(a, 1) * 15.0f);
+	h2_scripts_globals.hud_fade_pending = TRUE;
+	hs_return(thread_index, 0);
+}
+
 /* the scripts' text (h2_script_text.c: Halo 2's own strings, on the HUD):
 hud_set_training_text (name), hud_show_training_text (shown),
 objectives_show_up_to / _finish_up_to (n), cinematic_subtitle (name,
@@ -1514,6 +1532,8 @@ H2_ALIGN static void text_evaluate(short function_index, long thread_index, bool
 		h2_script_text_training_show(argument_boolean(a, 0));
 	else if (!strcmp(function->name, "cinematic_subtitle"))
 		shown = h2_script_text_subtitle(a[0] ? (char const *)a[0] : "", argument_real(a, 1));
+	else if (!strcmp(function->name, "cinematic_set_title"))
+		shown = h2_script_text_title(argument_short(a, 0));
 	else
 		shown = h2_script_text_objective(a[0], strstr(function->name, "finish") != NULL);
 	if (!shown)
@@ -1765,6 +1785,8 @@ static struct native_function const native_functions[] =
 	{ "objectives_show_up_to", _hs_type_void, text_evaluate, 1, { _hs_type_long_integer } },
 	{ "objectives_finish_up_to", _hs_type_void, text_evaluate, 1, { _hs_type_long_integer } },
 	{ "cinematic_subtitle", _hs_type_void, text_evaluate, 2, { _hs_type_string, _hs_type_real } },
+	{ "cinematic_set_title", _hs_type_void, text_evaluate, 1, { _hs_type_cutscene_title } },
+	{ "hud_cinematic_fade", _hs_type_void, hud_cinematic_fade_evaluate, 2, { _hs_type_real, _hs_type_real } },
 	{ "hud_enable_training", _hs_type_void, nothing_evaluate, 1, { _hs_type_boolean } },
 	{ "device_animate_position", _hs_type_void, device_animate_position_evaluate, 6,
 		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_boolean } },
@@ -2454,6 +2476,11 @@ void h2_scripts_update(void)
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
 	h2_cinematics_update();
+	if (h2_scripts_globals.hud_fade_pending && game_time_get() >= h2_scripts_globals.hud_fade_at)
+	{
+		h2_scripts_globals.hud_fade_pending = FALSE;
+		scripted_show_hud(h2_scripts_globals.hud_fade_show);
+	}
 	time = game_time_get();
 	if (time - h2_scripts_globals.last_report_time >= REPORT_TICKS || time < h2_scripts_globals.last_report_time)
 	{

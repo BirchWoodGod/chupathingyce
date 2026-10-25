@@ -582,6 +582,14 @@ static void structure_visibility_traverse_subclusters(
 			}
 #endif
 
+#ifdef HALO_LINUX
+			/* port: a subcluster with no surfaces (a converted Halo 2 level's:
+			01b's, seen by its cinematics' camera) has none to draw */
+			if (subcluster->surface_indices.count <= 0)
+			{
+				continue;
+			}
+#endif
 			surface_index_buffer = TAG_BLOCK_GET_ELEMENT(&subcluster->surface_indices, 0, long);
 			for (surface_list_index = 0;
 				(short)surface_list_index < subcluster->surface_indices.count;
