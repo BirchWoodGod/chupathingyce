@@ -1995,6 +1995,11 @@ H2_ALIGN static void h2w_model_add_regions(struct build *build, struct h2w_model
 			h2w_name(cache, h2_cache_read32(cache, permutations + 0x10 * j), permutation_name, sizeof(permutation_name));
 			if (strstr(permutation_name, "blur") || (whole && j))
 				continue;
+			/* (a region's first permutation its undamaged one, the object's
+			"base", whatever Halo 2 names it: the Pelican's hull's "standard"
+			was drawn by no object) */
+			if (j == 0)
+				snprintf(permutation_name, sizeof(permutation_name), "%s", "base");
 			p = whole ? MODEL_PERMUTATION_ALL : h2w_model_permutation(m, r, permutation_name);
 			section = read16((unsigned char const *)h2_cache_at(cache, permutations + 0x10 * j + 4 + 2 * detail, 2));
 			if (p == NONE || section < 0 || section >= section_count ||

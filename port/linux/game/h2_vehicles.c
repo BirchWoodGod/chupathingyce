@@ -274,6 +274,10 @@ static struct h2v_rename const h2v_spectre_names[] =
 };
 
 static struct h2v_seat_name const h2v_banshee_seats[] = { { "G-driver", "banshee_d", NULL }, { NULL, NULL, NULL } };
+/* (the campaign's: the Pelican - its pilot; its troops' seats not yet - and
+the Prophets' gravity thrones) */
+static struct h2v_seat_name const h2v_pelican_seats[] = { { "G-driver", "pelican_d", NULL }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h2v_throne_seats[] = { { "G-driver", "throne_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_ap_d", "gunner" }, { NULL, NULL, NULL } };
 
@@ -351,6 +355,24 @@ static struct h2v_kind
 		},
 		"objects\\vehicles\\banshee\\weapon\\banshee_gun", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
 		h2v_banshee_seats, TRUE,
+	},
+	/* (the campaign's, flown on the Banshee's stand-in: Halo 2's own rig and
+	graph - the cutscenes pose them, h2_cinematics.c) */
+	{
+		"pelican", "vehicles\\ghost\\ghost_mp", h2v_banshee_skeleton, 5, h2v_banshee_names,
+		{
+			{ "objects\\vehicles\\pelican\\pelican", { 0.0f, 0.0f, 0.0f } },
+		},
+		NULL, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
+		h2v_pelican_seats, TRUE,
+	},
+	{
+		"gravity_throne", "vehicles\\ghost\\ghost_mp", h2v_banshee_skeleton, 5, h2v_banshee_names,
+		{
+			{ "objects\\vehicles\\gravity_throne\\gravity_throne", { 0.0f, 0.0f, 0.0f } },
+		},
+		NULL, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
+		h2v_throne_seats, TRUE,
 	},
 	{
 		"wraith", "vehicles\\ghost\\ghost_mp", h2v_wraith_skeleton, 5, h2v_wraith_names,
@@ -1635,6 +1657,14 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	wheel circumference, turn rate, blur speed - this engine's same nine,
 	a second's where its are a tick's) */
 	h2_vehicle = h2v_tag_named(cache, 'vehi', k->pieces[0].render_model);
+	/* (00a's gravity thrones: "gravity_throne_no_flare" its vehicle) */
+	if (h2_vehicle == NONE)
+	{
+		char name[160];
+
+		snprintf(name, sizeof(name), "%s_no_flare", k->pieces[0].render_model);
+		h2_vehicle = h2v_tag_named(cache, 'vehi', name);
+	}
 	if (h2_vehicle != NONE)
 	{
 		struct h2_cache_tag t;
@@ -1889,6 +1919,33 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	return v;
 }
 
+/* (a campaign level's) whether its scenario's vehicle palette (0x78, 0x28
+each) has one of the name (its last part: "pelican"; a gravity throne's
+"gravity_throne_no_flare" too) */
+H2_ALIGN static boolean h2v_placed_campaign(struct h2_cache *cache, char const *collection)
+{
+	struct h2_cache_tag scenario;
+	long count, i;
+	unsigned long palette;
+	size_t length = strlen(collection);
+
+	if (!strstr(h2_cache_scenario_path(cache), "\\solo\\") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x78, 0x28, &count, &palette))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < count; i++)
+	{
+		long tag = h2_cache_reference(cache, palette + 0x28 * (unsigned long)i);
+		char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
+		char const *last = name ? strrchr(name, '\\') : NULL;
+
+		if (last && (!strcmp(last + 1, collection) || (!strncmp(last + 1, collection, length) && !strcmp(last + 1 + length, "_no_flare"))))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* whether the level's scenario places a vehicle of a collection (its
 netgame items, 0x120, 0x90 each: the item or vehicle collection at 0x58,
 by its name's last part: "multiplayer\\single_vehicles\\banshee") */
@@ -1924,7 +1981,7 @@ H2_ALIGN static boolean h2v_placed(struct h2_cache *cache, char const *collectio
 		if (last && !strcmp(last + 1, collection))
 			return TRUE;
 	}
-	return FALSE;
+	return h2v_placed_campaign(cache, collection);
 }
 
 /* ---------- private code: h2_weapons.c's hooks' */

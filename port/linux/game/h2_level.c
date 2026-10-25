@@ -7730,6 +7730,11 @@ static struct
 	/* (Halo 2's Sentinel Beam: made from the kit's plasma rifle, its
 	heat, battery and beam Halo 2's - h2_weapons.c) */
 	{ "sentinel_beam", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	/* (the campaign's: its Pelicans - their guns and pods none - and the
+	Prophets' thrones, made by h2_vehicles.c where a level has one) */
+	{ "pelican_", 'vehi', "h2\\not made" },
+	{ "pelican", 'vehi', "h2\\made only" },
+	{ "gravity_throne", 'vehi', "h2\\made only" },
 	{ "warthog_gauss", 'vehi', "vehicles\\warthog\\warthog" },
 	/* (no stand-in: placed when h2_vehicles.c makes it) */
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
