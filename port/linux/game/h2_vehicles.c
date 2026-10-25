@@ -217,8 +217,42 @@ static struct h2v_rename const h2v_scorpion_names[] =
 	{ NULL, NULL },
 };
 
-/* a stand-in's seat as Halo 2's vehicle's (its label for the damage
-seats, its marker) */
+/* the plasma cannon (Halo 2's multiplayer Covenant turret, "c_turret_mp"),
+as the anti-personnel turret is, on the Warthog's rig: its foot, bipod and
+toes the hull, its chamber and shell the gun - turned by the gun mount
+base's yaw (at the chamber's pivot) and its own pitch */
+static struct h2v_skeleton_node const h2v_plasma_cannon_skeleton[] =
+{
+	{ "frame hull", -1, { 0.0f, 0.0f, 0.0f } },
+	{ "frame gun mount base", 0, { 0.0961f, 0.0f, 0.2547f } },
+	{ "frame left back suspension", 0, { -0.393f, 0.1106f, -0.1899f } },
+	{ "frame left front suspension", 0, { 0.4283f, 0.1106f, -0.1948f } },
+	{ "frame right back suspension", 0, { -0.393f, -0.1085f, -0.1899f } },
+	{ "frame right front suspension", 0, { 0.4283f, -0.1085f, -0.1948f } },
+	{ "frame steering wheel", 0, { 0.1473f, 0.1696f, 0.1209f } },
+	{ "frame chain", 1, { 0.0f, 0.0f, 0.0f } },
+	{ "frame gun", 1, { 0.0f, 0.0f, 0.0f } },
+	{ "frame left back engine", 2, { -0.237f, 0.0894f, -0.0401f } },
+	{ "frame left front engine", 3, { 0.2417f, 0.0894f, -0.0352f } },
+	{ "frame right back engine", 4, { -0.237f, -0.0915f, -0.0401f } },
+	{ "frame right front engine", 5, { 0.2417f, -0.0915f, -0.0352f } },
+	{ "frame barrels", 8, { 0.0f, 0.0f, 0.0f } },
+	{ "frame left back tire", 9, { 0.0f, 0.18f, 0.0f } },
+	{ "frame left front tire", 10, { 0.0f, 0.18f, 0.0f } },
+	{ "frame right back tire", 11, { 0.0f, -0.18f, 0.0f } },
+	{ "frame right front tire", 12, { 0.0f, -0.18f, 0.0f } },
+};
+
+static struct h2v_rename const h2v_plasma_cannon_names[] =
+{
+	{ "foot", "frame hull" }, { "bipod", "frame hull" }, { "l toe", "frame hull" }, { "r toe", "frame hull" },
+	{ "chamber", "frame gun" }, { "shell", "frame gun" },
+	{ NULL, NULL },
+};
+
+/* a stand-in's seat as Halo 2's vehicle's (its label - the riders' graphs
+have Halo 2's seats' modes by it, h2_animation.c -, its marker, NULL the
+stand-in's) */
 struct h2v_seat_name
 {
 	char const *ce;
@@ -238,6 +272,10 @@ static struct h2v_rename const h2v_spectre_names[] =
 	{ "turret gun", "frame gun" }, { "turret slide", "frame gun" },
 	{ NULL, NULL },
 };
+
+static struct h2v_seat_name const h2v_banshee_seats[] = { { "G-driver", "banshee_d", NULL }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d", NULL }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_ap_d", "gunner" }, { NULL, NULL, NULL } };
 
 static struct h2v_seat_name const h2v_spectre_seats[] =
 {
@@ -303,6 +341,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\banshee\\banshee", { 0.0f, 0.0f, 0.0f } },
 		},
 		"objects\\vehicles\\banshee\\weapon\\banshee_gun", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
+		h2v_banshee_seats,
 	},
 	{
 		"wraith", "vehicles\\ghost\\ghost_mp", h2v_wraith_skeleton, 5, h2v_wraith_names,
@@ -311,6 +350,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\wraith\\turrets\\mortar\\mortar", { 0.0f, 0.0f, 0.0f }, "turret" },
 		},
 		"objects\\vehicles\\wraith\\turrets\\mortar\\mortar_turret_mp", TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE,
+		h2v_wraith_seats,
 	},
 	{
 		"scorpion", "vehicles\\scorpion\\scorpion_mp", h2v_scorpion_skeleton, 11, h2v_scorpion_names,
@@ -328,6 +368,14 @@ static struct h2v_kind
 		},
 		"objects\\vehicles\\spectre\\plasma_turret\\weapon\\plasma_turret", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
 		h2v_spectre_seats,
+	},
+	{
+		"c_turret_mp", "vehicles\\warthog\\warthog", h2v_plasma_cannon_skeleton, 18, h2v_plasma_cannon_names,
+		{
+			{ "objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon", { 0.0f, 0.0f, 0.0f } },
+		},
+		"objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon", FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE,
+		h2v_plasma_cannon_seats,
 	},
 };
 
@@ -1463,6 +1511,13 @@ H2_ALIGN static unsigned long h2v_instance_id(struct region *r, unsigned long in
 	return id && (long)(id & 0xFFFF) == index ? id : tag_id(index);
 }
 
+/* whether the vehicle is a turret (Halo 2's anti-personnel turret, its
+plasma cannon): type 6, fixed, its gunner's seat alone */
+H2_ALIGN static boolean h2v_turret(struct h2v_vehicle const *v)
+{
+	return !strcmp(v->name, "h_turret_ap") || !strcmp(v->name, "c_turret_mp");
+}
+
 /* whether the vehicle has its own collision model and seat camera (its
 kind's, and Halo 2's both read) */
 H2_ALIGN static boolean h2v_own_collision(struct h2v_vehicle const *v)
@@ -1708,7 +1763,7 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 	memcpy(seats, region_at(r, from - r->link), sizeof(*seats) * (unsigned long)count);
 	/* (the anti-personnel turret: the stand-in Warthog's gunner's seat
 	alone, seen in third person, Halo 2's turret's) */
-	if (!strcmp(v->name, "h_turret_ap"))
+	if (h2v_turret(v))
 	{
 		for (i = 0; i < count && strcmp(seats[i].label, "W-gunner"); i++)
 			;
@@ -1741,7 +1796,10 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 
 		for (n = h2v_kinds[v->kind].seat_names; n->ce && strcmp(n->ce, seats[i].label); n++)
 			;
-		if (n->ce)
+		if (!n->ce)
+			continue;
+		snprintf(seats[i].label, sizeof(seats[i].label), "%s", n->h2);
+		if (n->marker)
 			snprintf(seats[i].marker_name, sizeof(seats[i].marker_name), "%s", n->marker);
 	}
 	for (i = 0; i < count; i++)
@@ -2147,7 +2205,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		explosion as its damaged and destroyed effects */
 		{
 			/* (the turret's is none: the stand-in's is the Warthog's) */
-			long coll = h2v_own_collision(v) ? first + h2v_physics_tag(v) + 1 : strcmp(v->name, "h_turret_ap") ?
+			long coll = h2v_own_collision(v) ? first + h2v_physics_tag(v) + 1 : !h2v_turret(v) ?
 				(short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12)) : NONE;
 			unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
 
@@ -2266,12 +2324,12 @@ physics did not - its weight tipped it over on the ground) */
 		}
 		/* (its own collision model: it is hit, destroyed and collides as
 Halo 2's is) */
-		if (h2v_own_collision(v) && strcmp(v->name, "h_turret_ap"))
+		if (h2v_own_collision(v) && !h2v_turret(v))
 			region_reference(r, root + offsetof(struct unit_definition, object.collision_model), 'coll', tag_id(first + h2v_physics_tag(v) + 1));
 		/* (the anti-personnel turret: Halo 2's turret, type 6, fixed where
 		it stands - no physics -, nothing to collide with - the stand-in's
 		is a Warthog's -, its gunner's seat alone) */
-		if (!strcmp(v->name, "h_turret_ap"))
+		if (h2v_turret(v))
 		{
 			write16(region_at(r, root + 0x2F4), 6);
 			region_reference(r, root + offsetof(struct unit_definition, object.physics), 0, 0xFFFFFFFFUL);
