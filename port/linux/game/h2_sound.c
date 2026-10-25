@@ -1015,6 +1015,64 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 			}
 		}
 	}
+	/* the scenery's and crates' attached looping sounds (an object's
+	attachments of a looping sound: a gravity lift's hum, Coagulation's
+	base) at its place: each one's loop */
+	{
+		static struct { unsigned long placements, size, palette; } const kinds[] =
+		{
+			{ 0x50, 0x5C, 0x58 },
+			{ 0x328, 0x4C, 0x330 },
+		};
+		int k;
+
+		for (k = 0; k < (int)(sizeof(kinds) / sizeof(kinds[0])); k++)
+		{
+			long kind_palette_count, kind_count;
+			unsigned long kind_palette, placements;
+
+			if (!h2_cache_block(cache, scenario.address + kinds[k].palette, 0x28, &kind_palette_count, &kind_palette) ||
+				!h2_cache_block(cache, scenario.address + kinds[k].placements, kinds[k].size, &kind_count, &placements))
+			{
+				continue;
+			}
+			for (i = 0; i < kind_count && count < maximum; i++)
+			{
+				unsigned char const *p = (unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * (unsigned long)i, 0x14);
+				short palette_index;
+				long object, loops[4], loop_count, l;
+
+				if (!p)
+					continue;
+				palette_index = (short)(p[0] | p[1] << 8);
+				if (palette_index < 0 || palette_index >= kind_palette_count ||
+					(object = h2_cache_reference(cache, kind_palette + 0x28UL * (unsigned long)palette_index)) == NONE)
+				{
+					continue;
+				}
+				loop_count = tag_references(cache, object, 'lsnd', loops, 4);
+				for (l = 0; l < loop_count && count < maximum; l++)
+				{
+					long tracks[4], track_count = tag_references(cache, loops[l], 'snd!', tracks, 4), t;
+
+					for (t = 0; t < track_count && count < maximum; t++)
+					{
+						char const *name = h2_cache_tag_name(cache, tracks[t]);
+
+						if (strncmp(name, "sound\\", 6) || !strstr(name, "\\loop"))
+							continue;
+						snprintf(plans[count].name, sizeof(plans[count].name), "%s", name + 6);
+						memcpy(&plans[count].position, p + 8, 12);
+						plans[count].loop = TRUE;
+						plans[count].bed_side = 0;
+						plans[count].unspatialized = FALSE;
+						plans[count].period_minimum = plans[count].period_maximum = 0;
+						count++;
+					}
+				}
+			}
+		}
+	}
 	/* the machines (position at +8, palette index at +0; the palette's tag name says what it is) */
 	{
 		long machine_palette_count, machine_count;
