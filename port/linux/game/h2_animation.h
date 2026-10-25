@@ -45,7 +45,7 @@ struct h2_biped_host;
 
 enum
 {
-	H2_ANIMATION_MAXIMUM_NODES = 64,
+	H2_ANIMATION_MAXIMUM_NODES = 96,
 };
 
 /* ---------- structures */

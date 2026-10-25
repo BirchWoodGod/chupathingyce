@@ -235,6 +235,13 @@ static struct
 	{ "marine", "objects\\characters\\marine\\marine" },
 	{ "hunter", "objects\\characters\\hunter\\hunter" },
 	{ "bugger", "objects\\characters\\bugger\\bugger" },
+	{ "brute", "objects\\characters\\brute\\brute" },
+	{ "tartarus", "objects\\characters\\brute\\tartarus\\brute_tartarus" },
+	{ "prophet_mercy", "objects\\characters\\prophet\\mercy\\prophet_mercy" },
+	{ "prophet_truth", "objects\\characters\\prophet\\truth\\prophet_truth" },
+	{ "prophet_minor", "objects\\characters\\prophet\\prophet_minor" },
+	{ "prophet_regret", "objects\\characters\\prophet\\regret\\prophet_regret" },
+	{ "regret_holo", "objects\\characters\\prophet\\regret_holo\\regret_holo" },
 };
 
 /* ---------- private code: bytes */
@@ -1204,6 +1211,26 @@ H2_ALIGN static void node_collapse(struct made_biped *biped)
 
 			remap[n] = (leaf && n > 0 && (!strncmp(name, "f_", 2) || !strncmp(name, "eye_", 4) || !strcmp(name, "physics_control"))) ?
 				NONE : kept++;
+		}
+		/* (still too many - a Prophet's 68: its wattles, the head's and
+		jaw's other leaves, too) */
+		if (kept > RENDERER_NODES)
+		{
+			for (n = 0, kept = 0; n < count; n++)
+			{
+				short p = biped->node_parent[n];
+				boolean of_head = FALSE;
+
+				while (p != NONE && !of_head)
+				{
+					of_head = !strcmp(biped->node_names[p], "head");
+					p = biped->node_parent[p];
+				}
+				if (remap[n] != NONE && biped->node_child[n] == NONE && n > 0 && of_head)
+					remap[n] = NONE;
+				else if (remap[n] != NONE)
+					remap[n] = kept++;
+			}
 		}
 	}
 	if (kept == 0 || kept == count || kept > RENDERER_NODES)
@@ -2732,8 +2759,18 @@ H2_ALIGN boolean h2_bipeds_write(
 		if (!collision)
 		{
 			/* (stand_ins.md: the stock biped's collision model) */
+			/* (its tag a copy of the stock one's, unused - the tag check refuses
+			a tag whose data is another's: a Prophet's, whose model has no
+			collision model of Halo 2's) */
+			unsigned long kit_root = kit_collision != NONE ? host->root_of(c, kit_collision) : 0;
+			unsigned long root = kit_root ? host->alloc(c, CE_COLLISION_SIZE) : 0;
+
 			platform_log("h2 bipeds: %s: its collision model not made: the stock one's", biped->name);
-			host->set_root(c, biped->first_tag + _tag_collision, host->root_of(c, kit_collision));
+			if (!root || host->failed(c))
+				return FALSE;
+			memcpy(host->at(c, root), host->at(c, kit_root), CE_COLLISION_SIZE);
+			deep_copy(host, halo_tag_layout_root('coll'), root, 0);
+			host->set_root(c, biped->first_tag + _tag_collision, root);
 		}
 		if (!biped_write(&local, biped, kit_biped, collision))
 			return FALSE;

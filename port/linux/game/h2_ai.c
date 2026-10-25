@@ -357,6 +357,17 @@ static short biped_for_unit(char const *unit, short ce_type)
 {
 	if (unit)
 	{
+		if (strstr(unit, "\\tartarus\\"))
+			return H2_BIPED_TARTARUS;
+		if (strstr(unit, "\\brute\\"))
+			return H2_BIPED_BRUTE;
+		if (strstr(unit, "\\prophet\\") && (strstr(unit, "\\mercy\\") || strstr(unit, "\\truth\\") || strstr(unit, "\\regret") ||
+			strstr(unit, "prophet_minor")))
+		{
+			return strstr(unit, "\\mercy\\") ? H2_BIPED_PROPHET_MERCY : strstr(unit, "\\truth\\") ? H2_BIPED_PROPHET_TRUTH :
+				strstr(unit, "\\regret_holo\\") ? H2_BIPED_REGRET_HOLOGRAM : strstr(unit, "\\regret\\") ? H2_BIPED_PROPHET_REGRET :
+				strstr(unit, "prophet_minor") ? H2_BIPED_PROPHET_MINOR : NONE;
+		}
 		if (strstr(unit, "\\elite\\"))
 			return H2_BIPED_CAMPAIGN_ELITE;
 		if (strstr(unit, "\\grunt\\"))
@@ -391,7 +402,8 @@ H2_ALIGN short h2_ai_biped_for_unit_name(
 {
 	if (!name || !(strstr(name, "\\elite\\") || strstr(name, "\\grunt\\") || strstr(name, "\\jackal\\") ||
 		strstr(name, "\\hunter\\") || strstr(name, "\\bugger\\") || strstr(name, "\\marine\\") ||
-		strstr(name, "\\miranda\\") || strstr(name, "\\cortana\\")))
+		strstr(name, "\\miranda\\") || strstr(name, "\\cortana\\") || strstr(name, "\\brute\\") || strstr(name, "\\prophet\\mercy\\") ||
+		strstr(name, "\\prophet\\truth\\") || strstr(name, "\\prophet\\regret") || strstr(name, "\\prophet_minor")))
 	{
 		return NONE;
 	}

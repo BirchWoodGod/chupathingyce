@@ -48,6 +48,14 @@ enum
 	H2_BIPED_MARINE,
 	H2_BIPED_HUNTER,
 	H2_BIPED_BUGGER,
+	H2_BIPED_BRUTE,
+	/* (the cutscenes' characters: Tartarus and the Prophets) */
+	H2_BIPED_TARTARUS,
+	H2_BIPED_PROPHET_MERCY,
+	H2_BIPED_PROPHET_TRUTH,
+	H2_BIPED_PROPHET_MINOR,
+	H2_BIPED_PROPHET_REGRET,
+	H2_BIPED_REGRET_HOLOGRAM,
 	NUMBER_OF_H2_BIPEDS,
 
 	/* this engine's levels of detail (super low .. super high) */

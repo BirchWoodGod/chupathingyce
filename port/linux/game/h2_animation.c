@@ -380,12 +380,13 @@ H2_ALIGN static void decoded_free(struct decoded *d)
 	memset(d, 0, sizeof(*d));
 }
 
-/* the nodes a 64-bit flag set names, in order (out: up to 64) */
+/* the nodes a flag set names, in order (out: up to H2_ANIMATION_MAXIMUM_NODES - a
+Prophet's 68) */
 H2_ALIGN static long flag_nodes(unsigned char const *flags, long node_count, short *out)
 {
 	long n = 0, i;
 
-	for (i = 0; i < node_count && i < 64; i++)
+	for (i = 0; i < node_count && i < H2_ANIMATION_MAXIMUM_NODES; i++)
 	{
 		if (flags[i / 8] & (1 << (i % 8)))
 			out[n++] = (short)i;
@@ -400,7 +401,7 @@ graph's nodes (mapped to out's by map); FALSE if it is not one this reads */
 H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d, unsigned long size,
 	unsigned char const *flags, unsigned long flag_size, long graph_nodes, short const *map, long *codec_counts)
 {
-	short rotated[64], translated[64], scaled[64];
+	short rotated[H2_ANIMATION_MAXIMUM_NODES], translated[H2_ANIMATION_MAXIMUM_NODES], scaled[H2_ANIMATION_MAXIMUM_NODES];
 	long nr, nt, ns, f, i, frames = out->frame_count;
 	unsigned char codec;
 
@@ -598,7 +599,7 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 	dd = (unsigned short)read16(e + 0x36);
 	comp = read32(e + 0x3C);
 	if (out->frame_count < 1 || out->frame_count > MAXIMUM_FRAMES || out->type > 2 || out->frame_info_type > 3 ||
-		size > MAXIMUM_ANIMATION_BYTES || dd + comp + sf + af + mv > size || (sf && sf != 24 && sf != 12) || (af != 24 && af != 12) ||
+		size > MAXIMUM_ANIMATION_BYTES || dd + comp + sf + af + mv > size || (sf && sf != 36 && sf != 24 && sf != 12) || (af != 36 && af != 24 && af != 12) ||
 		!(d = h2_cache_at(cache, address, size)))
 	{
 		return FALSE;
