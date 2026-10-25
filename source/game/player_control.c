@@ -1681,6 +1681,21 @@ static void get_local_player_input_blob(
 					if (h2_vehicle_secondary_on_melee(player->unit_index))
 						SET_FLAG(input->unit_control_flags, _unit_control_weapon_secondary_trigger_bit, effective_buttons[_button_melee_attack]);
 				}
+				/* port: a Halo 2 vehicle that boosts fires nothing while it
+				boosts (its weapon's "cannot fire while boosting"): its rider's
+				triggers let go - a vehicle's own controls are its riders'
+				(units.c ORs them in after h2_vehicle_boost.c's update) */
+				if (player->unit_index != NONE)
+				{
+					extern boolean h2_vehicle_rider_boosting(long unit_index);
+
+					if (h2_vehicle_rider_boosting(player->unit_index))
+					{
+						SET_FLAG(input->unit_control_flags, _unit_control_weapon_primary_trigger_bit, FALSE);
+						SET_FLAG(input->unit_control_flags, _unit_control_weapon_secondary_trigger_bit, FALSE);
+						input->primary_trigger = 0.0f;
+					}
+				}
 #endif
 				/* port: Halo 2's dual wielding (units/dual_wield.h): held
 				over a weapon the left hand can take, the switch button
