@@ -6814,6 +6814,15 @@ static struct
 	{ "overshield", 'eqip', "powerups\\over shield" },
 	/* (Halo 2's overshield: multiplayer\powerups\powerup_super_shield) */
 	{ "super_shield", 'eqip', "powerups\\over shield" },
+	/* (Halo 2's random powerup, multiplayer\powerups\group_all_powerups:
+	its permutations - active camouflage and overshield, weighted - each
+	this engine's stand-in, chosen at each spawn by their weights, the
+	game engine's random_item; the overshield here only for the kit's
+	lookup: netgame_collection_write) */
+	{ "group_all_powerups", 'eqip', "powerups\\over shield" },
+	/* (Halo 2's Sentinel Beam: made from the kit's plasma rifle, its
+	heat, battery and beam Halo 2's - h2_weapons.c) */
+	{ "sentinel_beam", 'weap', "weapons\\plasma rifle\\plasma rifle" },
 	{ "warthog_gauss", 'vehi', "vehicles\\warthog\\warthog" },
 	/* (no stand-in: placed when h2_vehicles.c makes it) */
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
@@ -6892,6 +6901,29 @@ static long netgame_stand_in(char const *name)
 			return i;
 	}
 	return NONE;
+}
+
+/* the stand-in a Halo 2 item (an item collection's permutation's: its
+equipment's or weapon's name) has, NONE if none: the powerups by their
+objects' names, the rest as their collections are named */
+static long netgame_item_stand_in(char const *name)
+{
+	static struct { char const *item; char const *collection; } const items[] =
+	{
+		{ "active_camouflage", "invisibility" },
+		{ "over_shield", "overshield" },
+		{ "sentinel_aggressor_beam", "sentinel_beam" },
+	};
+	long i;
+
+	if (!name)
+		return NONE;
+	for (i = 0; i < (long)(sizeof(items) / sizeof(items[0])); i++)
+	{
+		if (strstr(name, items[i].item))
+			return netgame_stand_in(items[i].collection);
+	}
+	return netgame_stand_in(name);
 }
 
 /* the pack's pointers (moved to where it was loaded, from to from + size)
@@ -8666,6 +8698,9 @@ H2_ALIGN boolean h2_level_build(
 	long haze_index = NONE;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
+	/* (each stand-in's Halo 2 collection, the first placed: its
+	permutations - Coagulation's random powerup's two) */
+	long stand_in_h2[64];
 	long h2w_first, fx_first;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
@@ -9012,7 +9047,7 @@ H2_ALIGN boolean h2_level_build(
 	multiplayer map if it has any - Halo 2's at 0x120, 0x90 each, the
 	collection at 0x58) */
 	for (i = 0; i < (long)(sizeof(stand_in_itmc) / sizeof(stand_in_itmc[0])); i++)
-		stand_in_itmc[i] = stand_in_kit[i] = NONE;
+		stand_in_itmc[i] = stand_in_kit[i] = stand_in_h2[i] = NONE;
 	{
 		struct h2_cache_tag scenario;
 
@@ -9027,6 +9062,8 @@ H2_ALIGN boolean h2_level_build(
 
 				if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
 					stand_in_itmc[n] = itmc_count++;
+				if (n != NONE && stand_in_h2[n] == NONE)
+					stand_in_h2[n] = collection;
 				/* (the placements left out, named in halo.log: the level's
 				missing weapons and vehicles - an item collection no stand-in
 				is for; a placement of no collection is a game type's marker) */
@@ -9604,6 +9641,51 @@ H2_ALIGN boolean h2_level_build(
 				continue;
 			root = region_alloc(&tags, 92);
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (itmc_first + stand_in_itmc[i]) + 20), tags.link + root);
+			/* (a Halo 2 collection of more than one item - the random
+			powerup -: each of its permutations that has a stand-in, with its
+			weight (Halo 2's item collection: its permutations at 0, 16 each,
+			the weight at 0, the item at 4); the game engine chooses one at
+			each spawn by the weights, as Halo 2 does) */
+			{
+				long h2_count = 0, k, made = 0;
+				unsigned long h2_permutations = 0;
+				struct h2_cache_tag tag_info;
+				long kit[8];
+				float weight[8];
+
+				if (stand_in_h2[i] != NONE && h2_cache_tag_get(build->cache, stand_in_h2[i], &tag_info) &&
+					h2_cache_block(build->cache, tag_info.address, 16, &h2_count, &h2_permutations) && h2_count > 1)
+				{
+					for (k = 0; k < h2_count && made < 8; k++)
+					{
+						unsigned char const *p = h2_cache_at(build->cache, h2_permutations + 16 * k, 16);
+						long item = p ? h2_cache_tag_from_handle(build->cache, read32(p + 8)) : NONE;
+						float w = p ? readf(p) : 0.0f;
+						long m = item != NONE ? netgame_item_stand_in(h2_cache_tag_name(build->cache, item)) : NONE;
+
+						if (m == NONE || stand_in_kit[m] == NONE || w <= 0.0f)
+						{
+							platform_log("h2 level: %s: item %ld (%s) has no stand-in, left out of it", netgame_stand_ins[i].h2, k,
+								item != NONE ? h2_cache_tag_name(build->cache, item) : "none");
+							continue;
+						}
+						kit[made] = m;
+						weight[made++] = w;
+					}
+				}
+				if (made > 0)
+				{
+					permutations = region_block(&tags, root, made, 84);
+					for (k = 0; k < made && !tags.b.failed; k++)
+					{
+						writef(region_at(&tags, permutations + 84 * k + 0x20), weight[k]);
+						region_reference(&tags, permutations + 84 * k + 0x24, netgame_stand_ins[kit[k]].group,
+							read32(region_at(&tags, instances + 32 * stand_in_kit[kit[k]] + 12)));
+						platform_log("h2 level: %s: %s, weight %.0f", netgame_stand_ins[i].h2, netgame_stand_ins[kit[k]].h2, weight[k]);
+					}
+					continue;
+				}
+			}
 			permutations = region_block(&tags, root, 1, 84);
 			if (tags.b.failed)
 				break;

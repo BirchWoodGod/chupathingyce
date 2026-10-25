@@ -746,6 +746,8 @@ static long h2_item_spawn(struct scenario_netgame_equipment const *equipment)
 
 	if (definition_index == NONE)
 		return NONE;
+	/* (a random collection's choice - Coagulation's random powerup) */
+	h2_rules_item_log("h2 rules: %s gives %s", tag_get_name(equipment->item_collection.index), tag_get_name(definition_index));
 	object_placement_data_new(&placement, definition_index, NONE);
 	placement.position = equipment->position;
 	object_index = object_new(&placement);
