@@ -91,17 +91,26 @@ static struct
 	long subtitle_until;
 	wchar_t objective[TEXT_CHARACTERS];
 	/* the chapter titles (cinematic_set_title) and the one shown */
-	struct
+	struct h2_text_title
 	{
 		wchar_t text[TEXT_CHARACTERS];
 		real red, green, blue;
 		real fade_in, up, fade_out;
+		/* its text bounds (Halo 2's: distances in from the screen's bottom
+		- the box's top and bottom - and right edges, 640x480 units) and
+		justification (0 left, 1 right, 2 centred) */
+		short bounds[4];
+		short justification;
 	} titles[MAXIMUM_TITLES];
 	long title_count;
 	short title_shown;
 	long title_start;
 	long objective_until;
 	long objectives_shown;
+	/* how long a new objective shows on the HUD: the HUD globals'
+	objective colours' uptime ticks (Halo 2's 0: none - its objectives are
+	the pause screen's); NONE not read (this file's 6 s) */
+	long objective_ticks;
 } h2_text;
 
 /* ---------- private code */
@@ -375,12 +384,41 @@ H2_ALIGN void h2_script_text_load(struct h2_cache *cache)
 				text_from_utf8(text ? text : "", h2_text.titles[i].text, TEXT_CHARACTERS);
 				h2_text.titles[i].red = t[0x12] / 255.0f, h2_text.titles[i].green = t[0x11] / 255.0f, h2_text.titles[i].blue = t[0x10] / 255.0f;
 				h2_text.titles[i].fade_in = times[0], h2_text.titles[i].up = times[1], h2_text.titles[i].fade_out = times[2];
+				memcpy(h2_text.titles[i].bounds, t + 4, 8);
+				memcpy(&h2_text.titles[i].justification, t + 0xC, 2);
 				h2_text.title_count = i + 1;
 			}
 		}
 	}
-	platform_log("h2 text: %ld strings (%lu KB), %ld objectives, %ld chapter titles", h2_text.count, h2_text.data_size / 1024,
-		h2_text.objectives_count, h2_text.title_count);
+	/* the HUD globals' objective colours' uptime: the two shorts before
+	the waypoints' four offsets (top, bottom, left, right), which the
+	reference to the waypoints' bitmap follows (as h2_hud_make.c finds it) */
+	h2_text.objective_ticks = NONE;
+	{
+		long hudg = h2_cache_tag_find(cache, 'hudg', "ui\\hud\\default");
+		unsigned long o;
+
+		for (o = 24; hudg != NONE && h2_cache_tag_get(cache, hudg, &tag) && o < 0x400; o += 4)
+		{
+			long reference = h2_cache_reference(cache, tag.address + o);
+			char const *name = reference != NONE ? h2_cache_tag_name(cache, reference) : NULL;
+			unsigned char const *before = name && strstr(name, "hud_waypoints") ? h2_cache_at(cache, tag.address + o - 20, 20) : NULL;
+
+			if (before)
+			{
+				float top;
+				short uptime;
+
+				memcpy(&top, before + 4, 4);
+				memcpy(&uptime, before, 2);
+				if (top >= 0.0f && top < 200.0f && uptime >= 0)
+					h2_text.objective_ticks = uptime;
+				break;
+			}
+		}
+	}
+	platform_log("h2 text: %ld strings (%lu KB), %ld objectives (shown on the HUD for %ld ticks), %ld chapter titles", h2_text.count,
+		h2_text.data_size / 1024, h2_text.objectives_count, h2_text.objective_ticks, h2_text.title_count);
 }
 
 void h2_script_text_unload(void)
@@ -426,7 +464,7 @@ boolean h2_script_text_objective(long n, boolean finished)
 		h2_text.objectives_shown = n + 1;
 	snprintf(line, sizeof(line), "%s%s", finished ? "Completed: " : "", text);
 	text_from_utf8(line, h2_text.objective, TEXT_CHARACTERS);
-	h2_text.objective_until = game_time_get() + OBJECTIVE_TICKS;
+	h2_text.objective_until = game_time_get() + (h2_text.objective_ticks != NONE ? h2_text.objective_ticks : OBJECTIVE_TICKS);
 	return TRUE;
 }
 
@@ -656,27 +694,42 @@ void h2_script_text_draw(short local_player_index)
 	if (h2_text.subtitle[0] && now < h2_text.subtitle_until)
 		text_draw(h2_text.subtitle, (short)(x0 + width / 8), (short)(x1 - width / 8), (short)(y1 - height / 5), height, 2,
 			fade(h2_text.subtitle_until, now));
-	/* (a chapter title: centred under the screen's middle, its colour,
-	faded in, held, faded out) */
+	/* (a chapter title as Halo 2 draws it - its tag-test build's title
+	draw, read from the H2EK's halo2_tag_test.exe: the box's top its
+	bounds' top above the screen's bottom, its bottom its bottom above it,
+	its right edge its right in from the screen's right (640x480 units
+	over the screen's height), its left the screen's; the text in it from
+	its top, justified as the title says (the campaign's: right) - so the
+	bottom right corner; faded in over its fade in time, held, faded out
+	from its up time over its fade out time, gone at fade in + up) */
 	if (h2_text.title_shown != NONE)
 	{
+		struct h2_text_title const *title = &h2_text.titles[h2_text.title_shown];
 		real seconds = (real)(now - h2_text.title_start) / 30.0f;
-		real in = h2_text.titles[h2_text.title_shown].fade_in, up = h2_text.titles[h2_text.title_shown].up;
-		real out = h2_text.titles[h2_text.title_shown].fade_out;
-		real alpha = seconds < in ? (in > 0.0f ? seconds / in : 1.0f) : seconds < in + up ? 1.0f :
-			seconds < in + up + out ? (out > 0.0f ? 1.0f - (seconds - in - up) / out : 0.0f) : 0.0f;
+		real in = title->fade_in, up = title->up, out = title->fade_out;
+		real alpha = seconds < in ? (in > 0.0f ? seconds / in : 1.0f) : seconds > up ? (out > 0.0f ? 1.0f - (seconds - up) / out : 0.0f) :
+			1.0f;
 
-		if (seconds >= in + up + out)
+		if (alpha < 0.0f)
+			alpha = 0.0f;
+		if (seconds >= in + up)
 			h2_text.title_shown = NONE;
 		else
 		{
-			text_red = h2_text.titles[h2_text.title_shown].red;
-			text_green = h2_text.titles[h2_text.title_shown].green;
-			text_blue = h2_text.titles[h2_text.title_shown].blue;
+			real s = (real)height / 480.0f;
+			short top = (short)(y1 - title->bounds[0] * s), bottom = (short)(y1 - title->bounds[2] * s);
+			short right = (short)(x1 - title->bounds[3] * s);
+			short justification = title->justification >= 0 && title->justification <= 2 ? title->justification : 1;
+
+			text_red = title->red;
+			text_green = title->green;
+			text_blue = title->blue;
 			if (text_red + text_green + text_blue < 0.05f)
 				text_red = text_green = text_blue = 1.0f;
-			text_draw(h2_text.titles[h2_text.title_shown].text, (short)(x0 + width / 8), (short)(x1 - width / 8), (short)(y0 + height * 3 / 5),
-				height, 2, alpha);
+			if (top < bottom && x0 < right)
+				text_draw(title->text, x0, right, top, height, justification, alpha);
+			else
+				text_draw(title->text, (short)(x0 + width / 8), (short)(x1 - width / 8), (short)(y0 + height * 3 / 5), height, 2, alpha);
 			text_red = text_green = text_blue = 1.0f;
 		}
 	}
