@@ -2035,6 +2035,16 @@ long *hs_runtime_arguments_evaluate_all(
 	return values;
 }
 
+/* port (Halo 2 levels, h2_scripts.c): the running call's frame emptied, so
+that an evaluator called next finds its arguments where the call's own
+evaluation of the same parameters left them (a function of this engine's
+called after its arguments were checked) */
+void hs_runtime_frame_rewind(
+	long thread_index)
+{
+	hs_thread_get(thread_index)->stack->size = 0;
+}
+
 /* port (Halo 2 levels): the type the running call is to give, and a type's
 default (what a stand-in gives) */
 short hs_runtime_call_type(

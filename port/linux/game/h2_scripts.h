@@ -81,6 +81,8 @@ boolean h2_scripts_function_index_valid(
 /* (hs_runtime.c) each tick: the counts logged now and then; and when the
 map is left */
 void h2_scripts_update(void);
+/* (render_objects.c) whether object_hide hid the object or what carries it */
+boolean h2_scripts_object_hidden(long object_index);
 void h2_scripts_dispose_from_old_map(void);
 
 /* ---------- engine entry points the scripts call (kept small: other
