@@ -1546,6 +1546,57 @@ H2_ALIGN boolean h2_cache_string(
 	return out[0] != 0;
 }
 
+/* (the menus, h2_menu_make.c) a string of the globals' language pack (MCC:
+the globals at 0x190, 0x1C a language - its count, its text's size, the
+file offsets of its index, 8 bytes a string: string id and offset into the
+text, and of its UTF-8 text) */
+H2_ALIGN boolean h2_cache_localized_string(
+	struct h2_cache *cache,
+	long language,
+	long index,
+	unsigned long *string_id,
+	char *out,
+	long out_size)
+{
+	struct h2_cache_tag globals;
+	unsigned char const *pack, *p;
+	unsigned long count, size, offsets, data, at, n;
+	long i;
+
+	if (out_size < 1)
+		return FALSE;
+	out[0] = 0;
+	if (!cache->mcc || language < 0 || language >= 9 || index < 0)
+		return FALSE;
+	for (i = 0; i < cache->tag_count; i++)
+	{
+		if (h2_cache_tag_get(cache, i, &globals) && globals.group_tag == 'matg')
+			break;
+	}
+	if (i == cache->tag_count || globals.size < 0x190 + 0x1C * 9UL ||
+		!(pack = h2_cache_at(cache, globals.address + 0x190 + 0x1C * (unsigned long)language, 16)))
+	{
+		return FALSE;
+	}
+	count = read_le32(pack);
+	size = read_le32(pack + 4);
+	offsets = read_le32(pack + 8);
+	data = read_le32(pack + 12);
+	if ((unsigned long)index >= count || !(p = mcc_bytes(cache, offsets + 8 * (unsigned long)index, 8)))
+		return FALSE;
+	at = read_le32(p + 4);
+	if (string_id)
+		*string_id = read_le32(p);
+	if (at >= size)
+		return FALSE;
+	n = size - at < (unsigned long)out_size - 1 ? size - at : (unsigned long)out_size - 1;
+	if (!(p = mcc_bytes(cache, data + at, n)))
+		return FALSE;
+	memcpy(out, p, n);
+	out[n] = 0;
+	return out[0] != 0;
+}
+
 /* (player models) a tag by its group and name, NONE if the map has none */
 H2_ALIGN long h2_cache_tag_find(
 	struct h2_cache const *cache,

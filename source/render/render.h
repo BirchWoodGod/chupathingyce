@@ -20,7 +20,16 @@ enum
 {
 	MAXIMUM_RENDERED_DISTANT_LIGHTS = 2,
 	MAXIMUM_RENDERED_POINT_LIGHTS = 2,
+#ifdef HALO_LINUX
+	/* (port) a frame's level surfaces: render.environment_surface_count is
+	a short, so no more than SHORT_MAX. A converted Halo 2 level (h2_level.c)
+	has 30-50 thousand - its decorators are level surfaces - and 16384 cut
+	off whatever clusters the traversal reached last: Coagulation's ground,
+	walls and sky went missing, which ones by where the camera looked */
+	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 32767, /* (16384) */
+#else
 	MAXIMUM_RENDERED_ENVIRONMENT_SURFACES = 16384,
+#endif
 	MAXIMUM_RENDERED_CLUSTERS = 128,
 #ifdef HALO_LINUX
 	/* (port: the PC tier's more, halo_port_capacity.h) */

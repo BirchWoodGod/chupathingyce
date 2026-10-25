@@ -1,12 +1,16 @@
 /*
 H2_VEHICLE_BOOST.C
 
-port: Halo 2's Ghost boost on a Halo 2 level. Halo 2's vehicle tag (vehi
+port: Halo 2's vehicles' boost on a Halo 2 level. Halo 2's vehicle tag (vehi
 0x1D0..0x1E0, its unit's 'has boost' flag) gives a boost: peak power (the
 Ghost 1.65: its speed and push that many times), rise power (0.1: seconds to
 rise to it), peak time (300000: as long as it is held), fall power (0.2:
 seconds to fall back) and dead time (0.1: seconds after a boost before the
-next). Held with the throttle forward, the vehicle boosts. The boost
+next), read with its force model's values (h2_vehicle_physics.h), and its
+sound, its looping sound attachments scaled by its boost (the Ghost's
+ghost_boost_left and _right: each track's in as it starts, then its loop
+again and again while it lasts, on the vehicle). Held with the throttle
+forward, the vehicle boosts. The boost
 button, while driving a Ghost:
 - PC keyboard: Left Shift (Halo 2's PC game's), or Left Ctrl / C (crouch);
 - a gamepad: the left trigger (Halo 2's and Halo 3's on the Xbox; a driver
@@ -29,6 +33,9 @@ vent's flash and contrail, h2_effects.c - scale by it. HALO_H2_NO_BOOST: none.
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
+#include "sound/sound_manager.h"
+#include "h2_sound.h"
+#include "h2_vehicle_physics.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -37,21 +44,29 @@ vent's flash and contrail, h2_effects.c - scale by it. HALO_H2_NO_BOOST: none.
 
 enum
 {
-	H2VB_MAXIMUM_VEHICLES = 64
+	H2VB_MAXIMUM_VEHICLES = 64,
+	H2VB_MAXIMUM_KINDS = 16
 };
 
 /* ---------- structures */
 
 struct h2vb_kind
 {
-	char const *name;           /* the converted vehicle's tag */
+	long definition_index;      /* the vehicle's definition */
+	boolean boosts;
 	real peak_power, rise_seconds, peak_seconds, fall_seconds, dead_seconds;
+	/* (its boost's sound: Halo 2's looping sound attachments scaled by its
+	boost - the Ghost's ghost_boost_left and _right -, each its track's
+	folder: its in and loop, "" none) */
+	char sounds[2][96];
 };
 
-/* (Halo 2's vehi 0x1D0..0x1E0: objects\vehicles\ghost\ghost) */
-static struct h2vb_kind const h2vb_kinds[] =
+/* (without Halo 2's force model's values - HALO_H2_STOCK_VEHICLE_PHYSICS -
+the Ghost's, its vehi 0x1D0..0x1E0: objects\vehicles\ghost\ghost) */
+static struct h2vb_kind const h2vb_ghost =
 {
-	{ "h2\\vehicles\\ghost", 1.65f, 0.1f, 300000.0f, 0.2f, 0.1f },
+	NONE, TRUE, 1.65f, 0.1f, 300000.0f, 0.2f, 0.1f,
+	{ "vehicles\\ghost\\ghost_boost_left\\track1\\", "vehicles\\ghost\\ghost_boost_right\\track1\\" },
 };
 
 /* ---------- globals */
@@ -67,7 +82,17 @@ static struct
 		real power;             /* 0 none .. 1 peak */
 		long held_ticks;        /* how long it has boosted */
 		long dead_until;        /* (game time) no boost before */
+		/* (its boost's sound: playing, the left and right sounds, when
+		the next loop starts - game time) */
+		boolean sounding;
+		long sounds[2];
+		long sound_next;
 	} vehicles[H2VB_MAXIMUM_VEHICLES];
+	/* (each vehicle definition's boost, read as it is first seen: Halo 2's
+	vehi 0x1D0..0x1E0, through its force model's values,
+	h2_vehicle_physics.h) */
+	long kind_count;
+	struct h2vb_kind kinds[H2VB_MAXIMUM_KINDS];
 	volatile int local_driving;     /* (the input's: the local player drives a boosting vehicle) */
 } h2vb = { NONE };
 
@@ -85,19 +110,40 @@ static void h2vb_level(void)
 	h2vb.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_BOOST");
 	for (i = 0; i < H2VB_MAXIMUM_VEHICLES; i++)
 		h2vb.vehicles[i].vehicle = NONE;
+	h2vb.kind_count = 0;
 }
 
 static short h2vb_kind_of(long definition_index)
 {
-	char const *name = tag_get_name(definition_index);
+	struct h2vp_definition const *definition;
+	struct h2vb_kind *kind;
 	short k;
 
-	for (k = 0; k < (short)NUMBEROF(h2vb_kinds); k++)
+	for (k = 0; k < (short)h2vb.kind_count; k++)
 	{
-		if (!strcmp(name, h2vb_kinds[k].name))
-			return k;
+		if (h2vb.kinds[k].definition_index == definition_index)
+			return h2vb.kinds[k].boosts ? k : NONE;
 	}
-	return NONE;
+	if (h2vb.kind_count >= H2VB_MAXIMUM_KINDS)
+		return NONE;
+	kind = &h2vb.kinds[h2vb.kind_count];
+	csmemset(kind, 0, sizeof(*kind));
+	definition = h2_vehicle_physics_definition(definition_index);
+	if (definition && definition->boost_peak_power > 1.0f)
+	{
+		kind->boosts = TRUE;
+		kind->peak_power = definition->boost_peak_power;
+		kind->rise_seconds = definition->boost_rise_power;
+		kind->peak_seconds = definition->boost_peak_time;
+		kind->fall_seconds = definition->boost_fall_power;
+		kind->dead_seconds = definition->boost_dead_time;
+		memcpy(kind->sounds, definition->boost_sounds, sizeof(kind->sounds));
+		kind->sounds[0][sizeof(kind->sounds[0]) - 1] = kind->sounds[1][sizeof(kind->sounds[1]) - 1] = 0;
+	}
+	else if (!definition && !strcmp(tag_get_name(definition_index), "h2\\vehicles\\ghost"))
+		*kind = h2vb_ghost;
+	kind->definition_index = definition_index;
+	return kind->boosts ? (short)h2vb.kind_count++ : (h2vb.kind_count++, NONE);
 }
 
 /* the vehicle's slot; NONE if it has no boost (made when create) */
@@ -122,7 +168,61 @@ static long h2vb_slot(long vehicle_index, boolean create)
 	h2vb.vehicles[free_slot].vehicle = vehicle_index;
 	h2vb.vehicles[free_slot].kind = kind;
 	h2vb.vehicles[free_slot].dead_until = NONE;
+	h2vb.vehicles[free_slot].sounds[0] = h2vb.vehicles[free_slot].sounds[1] = NONE;
 	return free_slot;
+}
+
+/* the boost's sound (Halo 2's looping sounds scaled by the boost: started
+as it begins, its "in" then its "loop" again and again, stopped as it ends)
+of a vehicle's slot; boosting whether it boosts now */
+static void h2vb_sound_update(long slot, long vehicle_index, boolean boosting)
+{
+	struct h2vb_kind const *kind = &h2vb.kinds[h2vb.vehicles[slot].kind];
+	long now = game_time_get();
+	int side;
+
+	if (getenv("HALO_H2_NO_BOOST_SOUND"))
+		return;
+	if (!boosting)
+	{
+		if (h2vb.vehicles[slot].sounding)
+		{
+			for (side = 0; side < 2; side++)
+			{
+				if (h2vb.vehicles[slot].sounds[side] != NONE)
+					sound_stop_impulse(h2vb.vehicles[slot].sounds[side]);
+				h2vb.vehicles[slot].sounds[side] = NONE;
+			}
+			h2vb.vehicles[slot].sounding = FALSE;
+		}
+		return;
+	}
+	if (h2vb.vehicles[slot].sounding && now < h2vb.vehicles[slot].sound_next)
+		return;
+	{
+		char const *part = h2vb.vehicles[slot].sounding ? "loop" : "in";
+		real longest = 0.0f;
+
+		for (side = 0; side < 2; side++)
+		{
+			char name[160];
+			real seconds = 0.0f;
+
+			h2vb.vehicles[slot].sounds[side] = NONE;
+			if (!kind->sounds[side][0])
+				continue;
+			snprintf(name, sizeof(name), "%s%s", kind->sounds[side], part);
+			h2vb.vehicles[slot].sounds[side] = h2_sound_play_on_object(name, vehicle_index, &seconds);
+			if (seconds > longest)
+				longest = seconds;
+		}
+		if (getenv("HALO_H2_BOOST_LOG"))
+			platform_log("h2 boost: %08lx sound %s%s: %08lx %08lx, %.2f s", (unsigned long)vehicle_index, kind->sounds[0], part,
+				(unsigned long)h2vb.vehicles[slot].sounds[0], (unsigned long)h2vb.vehicles[slot].sounds[1], longest);
+		h2vb.vehicles[slot].sounding = TRUE;
+		/* (the next loop as this one ends; none heard: tried again soon) */
+		h2vb.vehicles[slot].sound_next = now + (longest > 0.1f ? (long)(longest * TICKS_PER_SECOND) - 1 : 15);
+	}
 }
 
 /* ---------- public code */
@@ -143,7 +243,7 @@ void h2_vehicle_boost_update(long unit_index)
 	unit = (struct unit_datum *)object_try_and_get(unit_index);
 	if (!unit || unit->object.type != _object_type_vehicle || (slot = h2vb_slot(unit_index, TRUE)) == NONE)
 		return;
-	kind = &h2vb_kinds[h2vb.vehicles[slot].kind];
+	kind = &h2vb.kinds[h2vb.vehicles[slot].kind];
 	held = unit->unit.driver_object_index != NONE && TEST_FLAG(unit->unit.control_flags, _unit_control_crouch_modifier_bit) &&
 		unit->unit.throttle.i > 0.1f && unit->object.body_vitality > 0.0f &&
 		(h2vb.vehicles[slot].dead_until == NONE || now >= h2vb.vehicles[slot].dead_until) &&
@@ -163,6 +263,7 @@ void h2_vehicle_boost_update(long unit_index)
 		step = kind->fall_seconds > 0.0f ? 1.0f / (kind->fall_seconds * TICKS_PER_SECOND) : 1.0f;
 		h2vb.vehicles[slot].power = MAX(0.0f, h2vb.vehicles[slot].power - step);
 	}
+	h2vb_sound_update(slot, unit_index, held);
 	/* (no firing while it boosts) */
 	if (h2vb.vehicles[slot].power > 0.0f)
 	{
@@ -185,7 +286,7 @@ real h2_vehicle_boost_scale(long vehicle_index)
 
 	if (!h2vb.halo2 || h2vb.scenario != global_scenario_index || (slot = h2vb_slot(vehicle_index, FALSE)) == NONE)
 		return 1.0f;
-	return 1.0f + (h2vb_kinds[h2vb.vehicles[slot].kind].peak_power - 1.0f) * h2vb.vehicles[slot].power;
+	return 1.0f + (h2vb.kinds[h2vb.vehicles[slot].kind].peak_power - 1.0f) * h2vb.vehicles[slot].power;
 }
 
 /* (vehicles.c, player_control.c) whether the vehicle boosts (its driver's
@@ -198,6 +299,45 @@ boolean h2_vehicle_boost_capable(long vehicle_index)
 	h2vb_level();
 	return h2vb.halo2 && vehicle_index != NONE && (object = object_try_and_get(vehicle_index)) != NULL &&
 		object->object.type == _object_type_vehicle && h2vb_kind_of(object->definition_index) != NONE;
+}
+
+/* (player_control.c) whether the unit's crouch - its left trigger too - is
+a button of the vehicle it drives: a boost (the Ghost's), or an e-brake
+(the Warthog's, Halo 2's vehicle flag 17; its driver's alone - a
+passenger's left trigger throws its grenade) */
+boolean h2_vehicle_crouch_button(long vehicle_index, long unit_index)
+{
+	struct object_datum *object;
+	struct h2vp_definition const *definition;
+
+	if (h2_vehicle_boost_capable(vehicle_index))
+		return TRUE;
+	if (!h2vb.halo2 || vehicle_index == NONE || (object = object_try_and_get(vehicle_index)) == NULL ||
+		object->object.type != _object_type_vehicle || ((struct unit_datum *)object)->unit.driver_object_index != unit_index)
+	{
+		return FALSE;
+	}
+	definition = h2_vehicle_physics_definition(object->definition_index);
+	return definition && TEST_FLAG(definition->vehicle_flags, 17);
+}
+
+/* (player_control.c) whether the unit is the gunner of a vehicle whose
+gun's second trigger is on the melee button (the Banshee's fuel rod bomb:
+force model values' secondary_on_melee) */
+boolean h2_vehicle_secondary_on_melee(long unit_index)
+{
+	struct object_datum *unit = object_try_and_get(unit_index), *parent;
+	struct h2vp_definition const *definition;
+
+	h2vb_level();
+	if (!h2vb.halo2 || !unit || unit->object.parent_object_index == NONE ||
+		(parent = object_try_and_get(unit->object.parent_object_index)) == NULL || parent->object.type != _object_type_vehicle ||
+		((struct unit_datum *)parent)->unit.gunner_object_index != unit_index)
+	{
+		return FALSE;
+	}
+	definition = h2_vehicle_physics_definition(parent->definition_index);
+	return definition && definition->secondary_on_melee;
 }
 
 /* (effects, sounds) the vehicle's boost: 0 none .. 1 full */
@@ -234,6 +374,10 @@ void h2_vehicle_boost_local_update(long unit_index)
 		return;
 	}
 	parent = unit->object.parent_object_index != NONE ? object_try_and_get(unit->object.parent_object_index) : NULL;
+	/* (a vehicle with an e-brake - the Warthog -: its crouch the e-brake,
+	the same button, h2_vehicle_physics.c) */
 	h2vb.local_driving = h2vb.halo2 && parent && parent->object.type == _object_type_vehicle &&
-		((struct unit_datum *)parent)->unit.driver_object_index == unit_index && h2vb_kind_of(parent->definition_index) != NONE;
+		((struct unit_datum *)parent)->unit.driver_object_index == unit_index && (h2vb_kind_of(parent->definition_index) != NONE ||
+		(h2_vehicle_physics_definition(parent->definition_index) &&
+		TEST_FLAG(h2_vehicle_physics_definition(parent->definition_index)->vehicle_flags, 17)));
 }

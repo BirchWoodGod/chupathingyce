@@ -44,8 +44,9 @@ for source in adler32 crc32 inffast inflate inftrees uncompr zutil; do
 done
 
 $cc $bits $sanitize -g -O1 -fwrapv -fno-strict-aliasing -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
-	-I"$here/h2_sound_shim" -I"$root/port/linux/game" -I"$root/port/linux/src" $opus_flags \
+	-I"$here/h2_sound_shim" -I"$root/port/linux/game" -I"$root/port/linux/src" -I"$root/port/third_party/ffmpeg-wma" $opus_flags \
 	-o "$out/h2_sound_test" "$here/h2_sound_test.c" "$root/port/linux/src/h2_sound_codec.c" \
+	"$root/port/third_party/ffmpeg-wma/wma_decoder.c" \
 	"$root/port/linux/src/xbox_adpcm_encoder.c" "$root/port/linux/game/h2_gestalt.c" "$root/port/linux/game/h2_cache.c" \
 	$objects -lm
 

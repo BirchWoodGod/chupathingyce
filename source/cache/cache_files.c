@@ -1787,6 +1787,13 @@ long scenario_tags_load(
 
 				ragdolls_props_map_loaded(stripped_scenario_name);
 			}
+			/* port: a Halo 2 level's phantoms - its gravity lifts -, from
+			its Halo 2 map (port/linux/game/h2_phantoms.c) */
+			{
+				extern void h2_phantoms_map_loaded(char const *map_name);
+
+				h2_phantoms_map_loaded(stripped_scenario_name);
+			}
 			/* port: a Halo 2 level's multiplayer rules (spawn influences,
 			zones, starting grenades), from its Halo 2 map
 			(port/linux/game/h2_rules.c) */
@@ -1794,6 +1801,12 @@ long scenario_tags_load(
 				extern void h2_rules_map_loaded(char const *map_name);
 
 				h2_rules_map_loaded(stripped_scenario_name);
+				{
+					/* port: a Halo 2 campaign level's AI (h2_ai.c) */
+					extern void h2_ai_map_loaded(char const *map_name);
+
+					h2_ai_map_loaded(stripped_scenario_name);
+				}
 			}
 #endif
 		}

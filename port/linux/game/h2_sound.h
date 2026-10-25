@@ -105,6 +105,13 @@ it is out of hearing */
 boolean h2_sound_play_at(
 	char const *h2_name,
 	real_point3d const *position);
+/* a Halo 2 sound (as above, or the level's own sound\\h2\\<name>) played
+once on an object (its root node: it moves with it); the sound (sound_stop_impulse stops it), NONE if there is
+none or it cannot be heard; *seconds its length */
+long h2_sound_play_on_object(
+	char const *h2_name,
+	long object_index,
+	real *seconds);
 /* what a machine of the level (the name of its definition tag, e.g.
 "house_gate") does when it opens, has opened, is pressed or collides: its
 sound, at `position`. For the code that animates the machines. */
@@ -124,6 +131,18 @@ void h2_sounds_update(
 	real dt);
 
 /* ---------- the level builder's (h2_level.c) */
+
+/* the level's own sound tags for the Halo 2 sounds that have no stand-in
+(the announcer's lines, the scenario's sound scenery and machines, the
+vessels): H2_SOUND_VESSEL_TAGS of them, named H2_SOUND_VESSEL_NAME with their
+number, copies of a sound of the globals' pack that no tag refers to - a
+borrowed stand-in sound played as something else wherever its own tag plays
+it (the rocket launcher's melee damage, "thirty seconds remaining") */
+enum
+{
+	H2_SOUND_VESSEL_TAGS = 72
+};
+#define H2_SOUND_VESSEL_NAME "h2\\sound\\vessel %ld"
 
 /* TRUE if the table gives this stand-in sound (a tag name of the globals'
 pack's) Halo 2's sounds in place of its own (a plain row: not the pool's);

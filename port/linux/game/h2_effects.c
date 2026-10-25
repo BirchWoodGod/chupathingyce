@@ -71,9 +71,9 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 6,
+	H2_EFFECTS_BUILDER_VERSION = 9,   /* (9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
-	H2FX_MAXIMUM_EFFECTS = 160,
+	H2FX_MAXIMUM_EFFECTS = 224,         /* (160 was full on Coagulation: its objects' attachments left out) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
 	H2FX_MAXIMUM_SHEETS = 128,
 	H2FX_MAXIMUM_SHEET_IMAGES = 8,
@@ -1715,6 +1715,8 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 
 	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !h2_cache_block(cache, t.address + 0x94, 0x18, &count, &attachments))
 		return;
+	if (getenv("HALO_H2_DEBUG") && (group == 'scen' || group == 'mach'))
+		fprintf(stderr, "h2 effects: %s: %ld attachments\n", name, count);
 	for (i = 0; i < count; i++)
 	{
 		unsigned long q = attachments + 0x18 * (unsigned long)i;
@@ -1741,6 +1743,11 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			h2fx.left_out_boost++;
 			continue;
 		}
+		/* (the Banshee's wingtip contrails: Halo 2's by its "wingtips"
+		function - hard turns at speed -, which this port has not: left out,
+		not drawn always) */
+		if (a.group_tag == 'cont' && strstr(scale, "wingtip"))
+			continue;
 		if (a.group_tag == 'effe')
 			effect = h2fx_effect_for(build, type, NONE);
 		else if (a.group_tag == 'lens' && group == 'vehi')
@@ -1749,6 +1756,9 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			contrail = h2fx_contrail_for(build, type);
 		else if (a.group_tag == 'MGS2')
 			h2fx.left_out_light_volumes++;
+		if (getenv("HALO_H2_DEBUG") && (group == 'scen' || group == 'mach'))
+			fprintf(stderr, "h2 effects: %s: attachment %s (%c%c%c%c) at '%s': effect %d\n", name, h2_cache_tag_name(cache, type),
+				(int)(a.group_tag >> 24), (int)(a.group_tag >> 16 & 255), (int)(a.group_tag >> 8 & 255), (int)(a.group_tag & 255), marker, effect);
 		if (effect == NONE && contrail == NONE)
 			continue;
 		if (!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
@@ -1764,6 +1774,126 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			o->contrail = contrail;
 			snprintf(o->marker, sizeof(o->marker), "%s", marker);
 			snprintf(o->scale, sizeof(o->scale), "%s", scale);
+		}
+	}
+}
+
+/* Halo 2's liquid (tdtl) beam of a weapon - the Sentinel Beam's, a
+"weapon to projectile" liquid among its widgets (weap @9C, a reference
+each) - made contrails on its projectile named name: each of the
+liquid's first arc's cores (the arcs at 0x68, 0xEC each; an arc's cores at 0xD4,
+0x38 each: its bitmap index, then its functions as data blocks, 8 bytes
+apart from 0x10 - thickness, colour, ...) a contrail as thick as the
+core, of the core's colour at its full brightness (Halo 2 lays an arc's
+128 additive sprites over each other, this engine one strip), between
+the projectile's start and its end: its projectile travels at once, its
+contrail's first point where it is made (contrail_new) and its last
+where it hits (contrail_owner_collision), each shot a strip from the
+muzzle to the impact a tick long, the beam whole while the trigger is
+held. The liquid has no bitmap: Halo 2's covenant beam contrail's.
+HALO_H2_NO_LIQUID_BEAM: none (S7) */
+H2_ALIGN static void h2fx_liquid_purposes(struct build *build, long weapon, char const *name)
+{
+	static char const *const bitmaps[] =
+	{
+		"effects\\bitmaps\\contrails\\covenant_beam",
+		"effects\\bitmaps\\contrails\\plasma_cannon_contrail",
+		"effects\\bitmaps\\contrails\\sniper_contrail",
+	};
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t, l;
+	long widget_count, arc_count, core_count, i, k;
+	unsigned long widgets, arcs, cores;
+	short sheet = NONE;
+
+	if (getenv("HALO_H2_NO_LIQUID_BEAM") || weapon == NONE || !h2_cache_tag_get(cache, weapon, &t) ||
+		!h2_cache_block(cache, t.address + 0x9C, 8, &widget_count, &widgets))
+	{
+		return;
+	}
+	for (i = 0; i < (long)(sizeof(bitmaps) / sizeof(bitmaps[0])) && sheet == NONE; i++)
+		sheet = h2fx_sheet_for(build, h2_cache_tag_find(cache, 'bitm', bitmaps[i]));
+	if (sheet == NONE)
+		return;
+	for (i = 0; i < widget_count; i++)
+	{
+		long liquid = h2_cache_reference(cache, widgets + 8 * (unsigned long)i);
+
+		/* (a "weapon to projectile" liquid: its type, at 2 after its flags, 1) */
+		if (liquid == NONE || !h2_cache_tag_get(cache, liquid, &l) || l.group_tag != 'tdtl' || h2fx_read_short(cache, l.address + 2) != 1 ||
+			!h2_cache_block(cache, l.address + 0x68, 0xEC, &arc_count, &arcs) || arc_count < 1 ||
+			!h2_cache_block(cache, arcs + 0xD4, 0x38, &core_count, &cores))
+		{
+			continue;
+		}
+		for (k = 0; k < core_count && k < 4; k++)
+		{
+			unsigned long core = cores + 0x38 * (unsigned long)k;
+			struct h2fx_function thickness, color;
+			struct h2fx_contrail *c;
+			struct h2fx_target *o;
+			float rgb[3], most;
+			int n;
+
+			h2fx_function_read(cache, core + 0x10 - 8, &thickness);
+			h2fx_function_read(cache, core + 0x18 - 8, &color);
+			if (!thickness.present || thickness.minimum <= 0.0f || thickness.minimum > 1.0f ||
+				!h2fx_room((void **)&h2fx.contrails, &h2fx.contrail_capacity, h2fx.contrail_count, 8, 32, sizeof(*h2fx.contrails)) ||
+				!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
+			{
+				continue;
+			}
+			rgb[0] = rgb[1] = rgb[2] = 1.0f;
+			if (color.present && h2fx_function_is_color(&color))
+				memcpy(rgb, color.colors[0], sizeof(rgb));
+			most = rgb[0] > rgb[1] ? rgb[0] : rgb[1];
+			most = most > rgb[2] ? most : rgb[2];
+			for (n = 0; n < 3; n++)
+				rgb[n] = most > 0.0f ? rgb[n] / most : 1.0f;
+			c = &h2fx.contrails[h2fx.contrail_count];
+			memset(c, 0, sizeof(*c));
+			c->h2_tag = liquid;
+			c->sheet = sheet;
+			/* (first point unfaded; a point at every one of its owner's
+			moves; viewer facing; the bitmap once along it) */
+			write16(c->fields, 1);
+			writef(c->fields + 0x04, 300.0f);
+			write16(c->fields + 0x18, 4);
+			writef(c->fields + 0x1C, 1.0f);
+			writef(c->fields + 0x20, 1.0f);
+			c->first_sequence = 0;
+			c->sequence_count = 1;
+			c->blend = 3;
+			c->fade = 0;
+			/* (its points a tick and a little, then fading out in a tick:
+			a shot's strip meets the next's) */
+			c->state_count = 2;
+			for (n = 0; n < 2; n++)
+			{
+				struct h2fx_contrail_state *st = &c->states[n];
+				int q;
+
+				st->duration[0] = st->duration[1] = n ? 0.0f : 0.04f;
+				st->transition[0] = st->transition[1] = n ? 0.0f : 0.034f;
+				st->physics = _h2fx_physics_drift;
+				st->width = thickness.minimum;
+				for (q = 0; q < 2; q++)
+				{
+					st->color[q][0] = n ? 0.0f : 1.0f;
+					st->color[q][1] = rgb[0];
+					st->color[q][2] = rgb[1];
+					st->color[q][3] = rgb[2];
+				}
+			}
+			o = &h2fx.targets[h2fx.target_count++];
+			memset(o, 0, sizeof(*o));
+			o->kind = _h2fx_target_projectile_attachments;
+			snprintf(o->name, sizeof(o->name), "%s", name);
+			o->group = 'proj';
+			o->effect = NONE;
+			o->contrail = (short)h2fx.contrail_count++;
+			platform_log("h2 effects: %s: liquid %s core %ld a contrail %.3f wide, colour %.2f %.2f %.2f", name,
+				tag_short_name(h2_cache_tag_name(cache, liquid)), k, thickness.minimum, rgb[0], rgb[1], rgb[2]);
 		}
 	}
 }
@@ -1871,6 +2001,8 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		}
 		snprintf(name, sizeof(name), "h2\\weapons\\%s bullet", w->name);
 		h2fx_projectile_purposes(build, h2_cache_reference(cache, barrels + 0x8C), name);
+		/* (a liquid beam: the Sentinel Beam's, S7) */
+		h2fx_liquid_purposes(build, w->h2_tag, name);
 	}
 	/* the grenades (the kit's projectiles: Halo 2's in their place) */
 	h2fx_projectile_purposes(build, h2_cache_tag_find(cache, 'proj', "objects\\weapons\\grenade\\frag_grenade\\frag_grenade"),
@@ -1910,7 +2042,9 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		{
 			char const *h2 = !strncmp(v->name, "warthog_gauss", 13) ? "objects\\vehicles\\warthog\\turrets\\gauss\\gauss" :
 				!strncmp(v->name, "warthog", 7) ? "objects\\vehicles\\warthog\\warthog" :
-				!strncmp(v->name, "ghost", 5) ? "objects\\vehicles\\ghost\\ghost" : NULL;
+				!strncmp(v->name, "ghost", 5) ? "objects\\vehicles\\ghost\\ghost" :
+				/* (the vehicles made since: their vehicle tag their first piece's name) */
+				h2v_kinds[v->kind].placed_only ? h2v_kinds[v->kind].pieces[0].render_model : NULL;
 
 			if (h2)
 				h2fx_attachment_purposes(build, h2_cache_tag_find(cache, 'vehi', h2), name, 'vehi');
@@ -1965,6 +2099,20 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			h2fx_target_add(_h2fx_target_named, 0, "", 0, h2fx_effect_for(build, tags[k], NONE));
 		if (count)
 			platform_log("h2 effects: %ld of the scripts' effects made", count);
+	}
+	/* (the level's objects' own attachments - the teleporters' plasma
+	drift: on h2\objects\NAME, looping while it stands) */
+	if (!getenv("HALO_H2_NO_OBJECT_ATTACHMENTS"))
+	{
+		long i;
+
+		for (i = 0; i < build->object_count; i++)
+		{
+			char object_name[96];
+
+			snprintf(object_name, sizeof(object_name), "h2\\objects\\%s", build->objects[i].name);
+			h2fx_attachment_purposes(build, build->objects[i].h2_tag, object_name, build->objects[i].group);
+		}
 	}
 }
 
@@ -2511,7 +2659,7 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 		{
 			/* (a vehicle's: looping while it exists - Halo 2 starts an
 			attachment's effect again as it ends) */
-			h2fx_loop_all = t->group == 'vehi' || t->group == 'weap';
+			h2fx_loop_all = t->group == 'vehi' || t->group == 'weap' || t->group == 'scen' || t->group == 'mach';
 			h2fx_scale_counts = t->group == 'vehi' && t->scale[0];
 			effect_root = h2fx_effect_write(r, t->effect, 0, particle_first, FALSE);
 			h2fx_loop_all = FALSE;
@@ -2531,6 +2679,8 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 				return;
 		}
 		target_tag = h2fx_tag_named(r, instances, tag_count, t->group, t->name);
+		if (getenv("HALO_H2_DEBUG") && (t->group == 'scen' || t->group == 'mach'))
+			fprintf(stderr, "h2 effects: %s's attachments: its tag %ld\n", t->name, target_tag);
 		if (target_tag != NONE && (root = h2w_root(r, instances, target_tag)) != 0)
 			h2fx_attachments_write(r, root, index, first, particle_first + h2fx.emitter_count, t->name);
 		return;

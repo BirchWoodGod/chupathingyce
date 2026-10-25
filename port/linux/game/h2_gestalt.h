@@ -31,7 +31,9 @@ every index and address checked against what was read: the file is anyone's.
 
 enum
 {
-	/* the platform codecs (a snd! tag's byte 3), as the audit found them */
+	/* the platform codecs: shared.map's indices, as the audit found them
+	(a snd! tag's byte 3 indexes its own map's table: h2_gestalt_sound
+	gives these) */
 	H2_SOUND_CODEC_ADPCM_MONO_44 = 0,
 	H2_SOUND_CODEC_ADPCM_STEREO_44 = 1,
 	H2_SOUND_CODEC_ADPCM_STEREO_44_B = 2,
@@ -39,6 +41,9 @@ enum
 	H2_SOUND_CODEC_ADPCM_MONO_22 = 4,
 	H2_SOUND_CODEC_OPUS_MONO = 6,
 	H2_SOUND_CODEC_OPUS_STEREO_B = 7,
+	/* (WMA version 2: MCC's main menu music - 2 channels, 44.1 kHz, as its
+	WAVEFORMATEX has them: h2_sound_codec.c checks it) */
+	H2_SOUND_CODEC_WMA = 0x40,
 
 	/* the most chunks and permutations a sound may have for this port */
 	H2_SOUND_MAXIMUM_PERMUTATIONS = 256,

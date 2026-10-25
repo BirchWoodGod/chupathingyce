@@ -138,7 +138,10 @@ LIBOGG_DIR = Path("port/third_party/libogg")
 LIBOGG_SOURCES = ("src/framing.c", "src/bitwise.c")
 # (and Opus's public header, for port/linux/src/h2_sound_codec.c)
 OPUS_DIR = Path("port/third_party/opus")
-LIBOGG_INCLUDE = f"-I{LIBOGG_DIR / 'include'} -I{OPUS_DIR / 'include'}"
+# (and the WMA decoder's, Halo 2 (MCC)'s main menu music: FFmpeg's wmadec,
+# LGPL-2.1-or-later, port/third_party/ffmpeg-wma)
+WMA_DIR = Path("port/third_party/ffmpeg-wma")
+LIBOGG_INCLUDE = f"-I{LIBOGG_DIR / 'include'} -I{OPUS_DIR / 'include'} -I{WMA_DIR}"
 TLSF_DIR = Path("port/third_party/tlsf")
 # Halo 2 (MCC)'s sound effects (port/linux/src/h2_sound_codec.c): Opus's
 # decoder, the floating-point library in plain C, its files as sources.txt
@@ -153,10 +156,11 @@ def opus_sources() -> List[Path]:
 
 
 def ogg_sound_sources(tlsf: bool = True) -> List[Path]:
-    """The sound decoders' sources: Tremor's and libogg's, Opus's, and TLSF's
-    unless the build has it already (the Vita's host layer)"""
+    """The sound decoders' sources: Tremor's and libogg's, Opus's, the WMA
+    decoder's, and TLSF's unless the build has it already (the Vita's host
+    layer)"""
     sources = [TREMOR_DIR / name for name in TREMOR_SOURCES] + [LIBOGG_DIR / name for name in LIBOGG_SOURCES]
-    return sources + opus_sources() + ([TLSF_DIR / "tlsf.c"] if tlsf else [])
+    return sources + opus_sources() + [WMA_DIR / "wma_decoder.c"] + ([TLSF_DIR / "tlsf.c"] if tlsf else [])
 
 
 def ogg_sound_cflags(abi: str) -> str:

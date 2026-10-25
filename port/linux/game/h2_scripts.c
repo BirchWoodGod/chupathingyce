@@ -46,6 +46,8 @@ is used for. No Bungie text is kept here.
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
+#include "h2_ai.h"
+#include "h2_menu.h"
 #include "cache/cache_files.h"
 #include "game/game.h"
 #include "hs/hs.h"
@@ -1696,14 +1698,8 @@ H2_ALIGN static void object_animation_stop_evaluate(short function_index, long t
 	hs_return(thread_index, 0);
 }
 
-struct native_function
-{
-	char const *name;
-	short return_type;
-	hs_evaluate_procedure evaluate;
-	short parameter_count;   /* NONE: any (evaluated in turn) */
-	short parameter_types[MAXIMUM_ARGUMENTS];
-};
+/* (h2_scripts.h) */
+#define native_function h2_scripts_native
 
 static struct native_function const native_functions[] =
 {
@@ -1789,11 +1785,11 @@ static struct
 	char const *engine;
 } const engine_aliases[] =
 {
-	/* (saved now: a cinematic's skip reverts to the save made as it
-	starts - global_scripts' cinematic_skip_start / _stop, which revert
-	when it ends too: the level as it was before the cinematic, its BSP
-	and the player where the level starts) */
-	{ "game_save_immediate", "game_save_totally_unsafe" },
+	/* (a cinematic's skip reverts to the save made as it starts -
+	global_scripts' cinematic_skip_start / _stop, which revert when it ends
+	too: the level as it was before the cinematic, its BSP and the player
+	where the level starts) */
+	{ "game_save_immediate", "game_save" },
 	{ "game_save_cinematic_skip", "game_save_totally_unsafe" },
 	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
 	{ "object_create_clone", "object_create" },
@@ -2025,6 +2021,12 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 	}
 	for (i = 0; i < (int)NUMBEROF(engine_refused) && strcmp(name, engine_refused[i]); i++)
 		;
+	/* (Halo 2's main menu scene, h2_menu.c: its flythrough is the camera) */
+	if (i < (int)NUMBEROF(engine_refused) && h2_menu_scene() &&
+		(!strcmp(name, "camera_control") || !strcmp(name, "camera_set")))
+	{
+		i = (int)NUMBEROF(engine_refused);
+	}
 	if (i == (int)NUMBEROF(engine_refused))
 		engine_index = hs_find_function_by_name(engine_name);
 	if (engine_index != NONE && engine_call_fits(c, engine_index, name_node))
@@ -2047,7 +2049,8 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 		c->calls[_kind_engine]++;
 		return TRUE;
 	}
-	/* one of this file's, or a stand-in */
+	/* one of this file's, h2_ai.c's (the AI and command scripts), or a
+	stand-in */
 	for (i = 0; i < (int)NUMBEROF(native_functions); i++)
 	{
 		if (!strcmp(name, native_functions[i].name) && native_call_fits(c, &native_functions[i], name_node))
@@ -2056,7 +2059,20 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 	if (i < (int)NUMBEROF(native_functions))
 		entry = function_for_name(name, _kind_halo2, NONE, &native_functions[i]);
 	else
-		entry = function_for_name(name, stand_in_kind(name), NONE, NULL);
+	{
+		long ai_count = 0, k;
+		struct native_function const *ai_natives = h2_ai_natives(&ai_count);
+
+		for (k = 0; k < ai_count; k++)
+		{
+			if (!strcmp(name, ai_natives[k].name) && native_call_fits(c, &ai_natives[k], name_node))
+				break;
+		}
+		if (k < ai_count)
+			entry = function_for_name(name, _kind_halo2, NONE, &ai_natives[k]);
+		else
+			entry = function_for_name(name, stand_in_kind(name), NONE, NULL);
+	}
 	if (entry == NONE)
 		return FALSE;
 	kind = h2_scripts_globals.functions[entry].kind;
@@ -2231,7 +2247,16 @@ boolean h2_scripts_postprocess(
 		if (!node->datum_header || !(node->flags & NODE_PRIMITIVE) || !(node->flags & NODE_GLOBAL))
 			continue;
 		if (node->short_value & EXTERNAL_GLOBAL)
+		{
+			char const *name = string_at(&c, node->string_offset);
+			long value;
+
 			node_make_inert(&c, node);
+			/* (the AI's constants Halo 2 keeps as engine globals: their
+			values, h2_ai.c) */
+			if (name && h2_ai_external_global_value(name, &value))
+				node->data = value;
+		}
 		else if (node->short_value < 0 || node->short_value >= scenario->hs_globals.count)
 			return FALSE;
 	}
@@ -2416,6 +2441,8 @@ void h2_scripts_update(void)
 {
 	long time;
 
+	/* (the AI's orders and command scripts: h2_ai.c) */
+	h2_ai_update();
 	if (!h2_scripts_globals.count)
 		return;
 	if (h2_scripts_globals.kill_volume_count)
@@ -2435,6 +2462,7 @@ void h2_scripts_update(void)
 
 void h2_scripts_dispose_from_old_map(void)
 {
+	h2_ai_dispose_from_old_map();
 	report("map left");
 	h2_scripts_runtime_cache_close();
 	h2_scripts_globals.count = 0;

@@ -4446,6 +4446,14 @@ static void actor_update(
 				{ HALO_DETAIL_BEGIN(); actor_action_control(actor_index); HALO_DETAIL_END("ai:action_control"); }
 				actor_communication_update(actor_index);
 				actor_conversation_control(actor_index);
+#ifdef HALO_LINUX
+				/* port: a Halo 2 level's command scripts (h2_ai.c) */
+				{
+					extern void h2_ai_actor_orders(long actor_index);
+
+					h2_ai_actor_orders(actor_index);
+				}
+#endif
 				{ HALO_DETAIL_BEGIN(); actor_destination_update(actor_index); HALO_DETAIL_END("ai:destination"); }
 				actor_look_affect_movement(actor_index);
 				{ HALO_DETAIL_BEGIN(); actor_move_update(actor_index); HALO_DETAIL_END("ai:move"); }

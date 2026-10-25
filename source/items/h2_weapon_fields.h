@@ -28,6 +28,10 @@ struct h2_weapon_fields
 	float recoil_lower, recoil_upper;
 	float recoil_rise, recoil_fall;
 	short recoil_function;
+	/* heat lost a second while overheated (weap @168; 0: the weapon's
+	heat loss, as this engine's) - the plasma rifle's and the Sentinel
+	Beam's 0.35 against their 0.85 */
+	float overheated_heat_loss;
 };
 
 /* (port/linux/game/h2_weapons.c) a weapon tag's fields; NULL if it has none

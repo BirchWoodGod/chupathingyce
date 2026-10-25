@@ -172,6 +172,19 @@ boolean h2_bipeds_write(
 	struct h2_biped_host const *host,
 	long first_tag);
 
+/* (after h2_bipeds_write) a biped's tag index in the level's table, NONE
+if it was not made (the AI's units, h2_ai.c) */
+long h2_bipeds_biped_tag(
+	struct h2_bipeds const *bipeds,
+	short biped);
+
+/* (before h2_bipeds_write: the scenario's placements) a biped's tag index
+were its tags written from first_tag, NONE if it was not made */
+long h2_bipeds_biped_tag_planned(
+	struct h2_bipeds const *bipeds,
+	short biped,
+	long first_tag);
+
 /* what was made of one (FALSE: not made) */
 boolean h2_bipeds_report(
 	struct h2_bipeds const *bipeds,

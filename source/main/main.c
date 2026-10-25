@@ -1007,6 +1007,14 @@ void main_lost_map(
 	void)
 {
 #ifdef HALO_LINUX
+	/* port: Halo 2's main menu scene (port/linux/game/h2_menu.c) has no
+	player to lose: its camera is its scripts' */
+	{
+		extern boolean h2_menu_scene(void);
+
+		if (h2_menu_scene())
+			return;
+	}
 	if (!main_globals.lost_map)
 		main_map_request_log("game lost (back to the last checkpoint in 3 s)");
 	main_checkpoint_cancelled("a lost game");
@@ -1064,6 +1072,15 @@ void main_revert_map(
 	main_globals.lost_map = FALSE;
 	return;
 }
+
+#ifdef HALO_LINUX
+/* port (h2_ai.c): whether a checkpoint asked for is still to be taken */
+boolean main_checkpoint_pending(
+	void)
+{
+	return main_globals.saving_map;
+}
+#endif
 
 void main_skip_cinematic(
 	void)
@@ -6209,8 +6226,17 @@ static void main_test_goto(
 	real_point3d point;
 	struct data_iterator iterator;
 	struct player_datum *player;
-	boolean go = command[1] == 'g' &&
-		sscanf(command + 6, "%f %f %f", &point.x, &point.y, &point.z) == 3;
+	float yaw = 0.0f;
+	int fields = command[1] == 'g' ? sscanf(command + 6, "%f %f %f %f", &point.x, &point.y, &point.z, &yaw) : 0;
+	boolean go = fields >= 3;
+
+	/* ("@goto x y z yaw": the first local player's view turned to yaw
+	degrees, level, too) */
+	if (fields == 4)
+	{
+		player_control_get(0)->desired_angles.yaw = DEGREES_TO_RADIANS(yaw);
+		player_control_get(0)->desired_angles.pitch = 0.0f;
+	}
 
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -6588,6 +6614,14 @@ void main_loop(
 	{
 #ifdef HALO_LINUX
 		main_test_commands_update();
+		{
+			/* (Halo 2's own main menu, the dev switch HALO_H2_MENU=1: its
+			level asked for from this engine's main menu, once -
+			port/linux/game/h2_menu.c) */
+			void h2_menu_main_menu_update(void);
+
+			h2_menu_main_menu_update();
+		}
 		{
 			/* (the Online menus' live backdrop - a30's bsp, a scene pack's -
 			switched to or from here, between frames, before the menus'

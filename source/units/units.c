@@ -3225,6 +3225,27 @@ boolean unit_can_enter_seat(
 	{
 		result = FALSE;
 	}
+#ifdef HALO_LINUX
+	/* port: a made Halo 2 vehicle's seat Halo 2 keeps from players (the
+	Scorpion's riders on its treads: "invalid for player") or empty without
+	its driver ("not valid without driver") */
+	{
+		struct unit_definition *target_definition = unit_definition_get(target_unit->definition_index);
+
+		if (seat_index>=0 && seat_index<target_definition->unit.seats.count)
+		{
+			struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&target_definition->unit.seats, seat_index, struct unit_seat);
+
+			if ((unsigned long)seat->unused[2]==UNIT_SEAT_H2_FLAGS_MAGIC)
+			{
+				if (TEST_FLAG((unsigned long)seat->unused[1], UNIT_SEAT_H2_INVALID_FOR_PLAYER_BIT) && unit->unit.player_index!=NONE)
+					result = FALSE;
+				if (TEST_FLAG((unsigned long)seat->unused[1], UNIT_SEAT_H2_NOT_VALID_WITHOUT_DRIVER_BIT) && target_unit->unit.driver_object_index==NONE)
+					result = FALSE;
+			}
+		}
+	}
+#endif
 
 	child_object_index = target_unit->object.first_child_object_index;
 
@@ -6068,6 +6089,12 @@ boolean unit_update(
 		/* (port/linux/game/h2_vehicle_boost.c: Halo 2's Ghost boost) */
 		h2_vehicle_boost_update(unit_index);
 		h2_vehicle_boost_local_update(unit_index);
+		/* (port/linux/game/h2_vehicle_physics.c: a turret's seat's yaw limits) */
+		{
+			extern void h2_vehicle_seat_aim_limits(long unit_index);
+
+			h2_vehicle_seat_aim_limits(unit_index);
+		}
 	}
 
 	++unit->unit.timer;
@@ -9490,6 +9517,29 @@ static void unit_melee_sound(
 	struct material_definition *material_definition =
 		scenario_material_definition_get(material_type);
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 sword's hit is its own (its weapon's material effects'
+	impact: sword_impact_character on a character's material, the
+	environment's on anything else), not the material's melee sound
+	(port/linux/game/h2_sound.c) */
+	{
+		struct unit_datum *unit = unit_get(unit_index);
+		long weapon_index = unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
+
+		if (weapon_index!=NONE &&
+			TEST_FLAG(weapon_definition_get(weapon_get(weapon_index)->definition_index)->weapon.flags, _weapon_melee_lunges_bit))
+		{
+			extern boolean h2_sound_play_at(char const *h2_name, real_point3d const *position);
+			boolean character = (material_type>=11 && material_type<=26) || material_type==30 || material_type==32;
+
+			if (h2_sound_play_at(character ? "weapons\\energy_sword\\sword_impact_character" :
+				"weapons\\energy_sword\\sword_impact_env", &unit->object.bounding_sphere_center))
+			{
+				return;
+			}
+		}
+	}
+#endif
 	if (material_definition->melee_hit_sound.index!=NONE)
 	{
 		object_impulse_sound_new(
