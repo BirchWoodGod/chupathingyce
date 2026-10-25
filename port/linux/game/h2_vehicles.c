@@ -1342,6 +1342,23 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 			p->friction_count++;
 		}
 	}
+	/* (its first seat's yaw limits - the seat's yaw minimum and maximum
+	after its enter string: a turret's sweep) */
+	/* (only the new vehicles': the anti-personnel turret's tag says -5..5,
+	which Halo 2's swivelling turret does not keep - its meaning unsure
+	there) */
+	if (h2v_kinds[v->kind].own_graph && h2_cache_block(cache, vehicle + 0x1C8, 0xB0, &count, &block) && count > 0)
+	{
+		float minimum = h2w_read_real(cache, block + 0x88), maximum = h2w_read_real(cache, block + 0x8C);
+
+		if (maximum > minimum && maximum - minimum < 6.2f && (minimum != 0.0f || maximum != 0.0f))
+		{
+			p->yaw_limits[0] = minimum;
+			p->yaw_limits[1] = maximum;
+			p->has_yaw_limits = 1;
+			platform_log("h2 vehicles: %s: its seat yaws %.1f..%.1f degrees", v->name, minimum * 57.29578f, maximum * 57.29578f);
+		}
+	}
 	/* (its driver's seat's turnover time: the seat labelled "..._d") */
 	if (h2_cache_block(cache, vehicle + 0x1C8, 0xB0, &count, &block))
 	{
