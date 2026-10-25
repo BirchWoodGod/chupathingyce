@@ -550,8 +550,8 @@ static char const *const h2_menu_sounds[] =
 	"ui\\forward1",
 	"ui\\back1",
 	/* (mono: the loop's permutations, 36 s to 2.5 min, are 0.5 to 1.9 MB of
-	22 kHz mono Xbox ADPCM, stereo twice that - a permutation more than 1 MB
-	is left out: h2_sound.c's limit) */
+	22 kHz mono Xbox ADPCM, stereo twice that - one over 1 MB is played as a
+	chain of links made as they load, custom_edition_sounds.c) */
 	"ui\\main_menu_music\\menu_music\\loop",
 	"ui\\main_menu_music\\menu_music\\in",
 };

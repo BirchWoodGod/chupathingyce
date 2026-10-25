@@ -128,6 +128,9 @@ struct output
 	uint32_t produced;
 	/* the output's channels (1: the stream's mixed to mono) */
 	int channels;
+	/* the output frames left out before the first made (a link of a
+	chain: its first frame in the whole) */
+	uint32_t skip;
 };
 
 /* ---------- private code */
@@ -231,6 +234,12 @@ static void output_frame(struct output *output, int left, int right)
 {
 	int frame[2];
 
+	if (output->skip)
+	{
+		output->skip--;
+		output->produced++;
+		return;
+	}
 	frame[0] = clamp16(left);
 	frame[1] = clamp16(right);
 	xbox_adpcm_encoder_frame(&output->encoder, frame);
@@ -607,6 +616,7 @@ static enum h2_sound_codec_status copy_stream(
 	uint8_t *staging,
 	uint32_t staging_bytes,
 	uint32_t output_bytes,
+	uint32_t first_frame,
 	xbox_adpcm_sink_proc sink,
 	void *sink_context,
 	struct h2_sound_codec_result *result)
@@ -615,6 +625,8 @@ static enum h2_sound_codec_status copy_stream(
 	uint32_t piece_bytes = staging_bytes / block_bytes * block_bytes;
 	uint32_t written = 0;
 	uint32_t chunk_index;
+	/* (a link: the whole blocks before its first frame left out) */
+	uint64_t skip = (uint64_t)(first_frame / XBOX_ADPCM_BLOCK_SAMPLES) * block_bytes;
 
 	if (piece_bytes < block_bytes)
 		return _h2_sound_codec_bad_arguments;
@@ -627,6 +639,13 @@ static enum h2_sound_codec_status copy_stream(
 
 		if (chunk->offset > UINT32_MAX - chunk->bytes)
 			return _h2_sound_codec_bad_stream;
+		if (skip >= usable)
+		{
+			skip -= usable;
+			continue;
+		}
+		done = (uint32_t)skip;
+		skip = 0;
 		while (done < usable && written < output_bytes)
 		{
 			uint32_t size = usable - done < piece_bytes ? usable - done : piece_bytes;
@@ -708,6 +727,26 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	void *sink_context,
 	struct h2_sound_codec_result *result)
 {
+	return h2_sound_codec_transcode_from(stream, read, read_context, work_memory, work_bytes, output_rate, output_channels, staging,
+		staging_bytes, output_bytes, 0, sink, sink_context, result);
+}
+
+enum h2_sound_codec_status h2_sound_codec_transcode_from(
+	struct h2_sound_codec_stream const *stream,
+	h2_sound_codec_read_proc read,
+	void *read_context,
+	void *work_memory,
+	size_t work_bytes,
+	long output_rate,
+	int output_channels,
+	uint8_t *staging,
+	uint32_t staging_bytes,
+	uint32_t output_bytes,
+	uint32_t first_frame,
+	xbox_adpcm_sink_proc sink,
+	void *sink_context,
+	struct h2_sound_codec_result *result)
+{
 	struct work *work = (struct work *)work_memory;
 	struct reader reader;
 	struct output output;
@@ -736,7 +775,7 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	reader.failed = 0;
 	if (h2_sound_codec_is_copy(stream->kind, stream->channels, stream->rate, output_rate, output_channels))
 	{
-		status = copy_stream(stream, &reader, staging, staging_bytes, output_bytes, sink, sink_context, result);
+		status = copy_stream(stream, &reader, staging, staging_bytes, output_bytes, first_frame, sink, sink_context, result);
 		result->source_frames = result->frames_decoded;
 		result->frames_padded = output_bytes / ((uint32_t)XBOX_ADPCM_BLOCK_BYTES * (uint32_t)output_channels) *
 			XBOX_ADPCM_BLOCK_SAMPLES - result->frames_decoded;
@@ -746,6 +785,7 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	output.work = work;
 	output.channels = output_channels;
 	output.target = h2_sound_codec_output_frames(stream->frames, stream->rate, output_rate);
+	output.skip = first_frame < output.target ? first_frame : output.target;
 	if (!converter_begin(work, stream->rate, output_rate) ||
 		!xbox_adpcm_encoder_begin_sink(&output.encoder, staging, staging_bytes, output_bytes, output_channels, sink, sink_context))
 	{

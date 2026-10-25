@@ -600,6 +600,9 @@ static uint32_t permutation_whole_bytes(
 
 	if (transcoding == _transcoding_ogg_vorbis)
 		return permutation->sample_buffer_size == SOUND_BUFFER_UNPLAYABLE ? 0 : (uint32_t)permutation->sample_buffer_size;
+	/* (a Halo 2 one: the Xbox ADPCM h2_sound.c worked out, the whole of it) */
+	if (transcoding == _transcoding_h2)
+		return (uint32_t)permutation->sample_buffer_size;
 	if (transcoding == _transcoding_none || !permutation->sample_buffer_size || !size)
 		return 0;
 	if (transcoding == _transcoding_adpcm_halved)
@@ -1465,8 +1468,9 @@ static void h2_decode(struct decoding *decoding)
 	memset(&made, 0, sizeof(made));
 	if (have_stream && work)
 	{
-		status = h2_sound_codec_transcode(&stream, h2_codec_read, decoding, work, work_bytes, sound->rate, sound->channels, staging,
-			sizeof(staging), sound->destination_bytes, decoding_sink, decoding, &made);
+		/* (a link of a chain: from its first frame) */
+		status = h2_sound_codec_transcode_from(&stream, h2_codec_read, decoding, work, work_bytes, sound->rate, sound->channels, staging,
+			sizeof(staging), sound->destination_bytes, sound->first_frame, decoding_sink, decoding, &made);
 	}
 	else
 	{
@@ -2040,6 +2044,8 @@ static void sound_cache_map_loaded(
 /* a Halo 2 level's streams (h2_sound.c) listed for its sound cache file,
 and the file opened on the decoding thread: the streams that are made, not
 copied as they lie in the dat, in the order of their dat offsets */
+static void chains_map_loaded(boolean h2);
+
 void custom_edition_sounds_h2_loaded(void)
 {
 	char stem[CUSTOM_EDITION_SOUND_CACHE_NAME_BYTES];
@@ -2053,6 +2059,9 @@ void custom_edition_sounds_h2_loaded(void)
 	byte version[4];
 	struct h2_sound_source_info info;
 
+	/* (its permutations too long for the sound cache - the music's - made
+	chains, as a Custom Edition map's: its links read or made in turn) */
+	chains_map_loaded(TRUE);
 	if (!setting_get("HALO_SOUND_CACHE", 1) || !config_boolean("audio.enabled") ||
 		!h2_sound_cache_source(stem, sizeof(stem), &map_bytes, &map_crc, &dat_bytes))
 	{
@@ -2060,7 +2069,7 @@ void custom_edition_sounds_h2_loaded(void)
 	}
 	for (index = 0; index < total; index++)
 	{
-		if (h2_sound_source_get(index, &info) && !info.copied && info.permutation)
+		if (h2_sound_source_get(index, &info) && !info.copied && info.permutation && info.adpcm_bytes <= OGG_SOUND_MAXIMUM_ADPCM_BYTES)
 			count++;
 	}
 	if (!count || count > SOUND_CACHE_MAXIMUM_ENTRIES)
@@ -2087,7 +2096,8 @@ void custom_edition_sounds_h2_loaded(void)
 		struct sound_cache_entry *entry = &custom_edition_sounds_globals.entries[count];
 		byte bytes[16];
 
-		if (!h2_sound_source_get(index, &info) || info.copied || !info.permutation)
+		/* (a chained one has no entry: its links are made as they load) */
+		if (!h2_sound_source_get(index, &info) || info.copied || !info.permutation || info.adpcm_bytes > OGG_SOUND_MAXIMUM_ADPCM_BYTES)
 			continue;
 		entry->source_offset = (uint32_t)info.dat_offset;
 		entry->source_bytes = (uint32_t)info.raw_bytes;
@@ -2323,9 +2333,10 @@ static long range_chains_make(
 	return count;
 }
 
-/* the map's long sounds made chains (custom_edition_sounds_map_loaded) */
+/* the map's long sounds made chains (custom_edition_sounds_map_loaded; a
+Halo 2 level's, its Halo 2 sounds': custom_edition_sounds_h2_loaded) */
 static void chains_map_loaded(
-	void)
+	boolean h2)
 {
 	struct tag_iterator iterator;
 	long tag_index;
@@ -2339,7 +2350,7 @@ static void chains_map_loaded(
 	long index;
 
 	/* (a map without sound plays none: the dedicated server) */
-	if (!custom_edition_cache_tags_loaded() || !config_boolean("audio.enabled") ||
+	if ((!h2 && !custom_edition_cache_tags_loaded()) || !config_boolean("audio.enabled") ||
 		custom_edition_sounds_globals.chain_memory)
 	{
 		return;
@@ -2478,7 +2489,7 @@ void custom_edition_sounds_map_loaded(
 	they are before the chains take their pitch ranges' places (a link is
 	kept in no sound cache file: custom_edition_sound_load) */
 	sound_cache_map_loaded();
-	chains_map_loaded();
+	chains_map_loaded(FALSE);
 	return;
 }
 
