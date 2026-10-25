@@ -83,7 +83,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 72,   /* (72: T1 - the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 73,   /* (73: T1 - no zoom where Halo 2 has none; 72: T1 - the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -5832,9 +5832,18 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_first_person_offset) + 4 * c), w->first_person_offset[c]);
 		}
 		h2w_melee_write(build, r, instances, root, weapon_index, w);
+		/* (its zoom Halo 2's - none where it has none: the magnum on the
+		kit's pistol and the Brute Shot on its rocket launcher zoomed as their
+		stand-ins do; Halo 2's have no zoom) */
+		if (getenv("HALO_H2_WEAPON_LOG") && w->zoom_levels <= 0 &&
+			(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))) > 0)
+		{
+			platform_log("h2 weapon fields: %s zoom levels %d -> 0 (Halo 2's has none)", w->name,
+				(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))));
+		}
+		write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels > 0 ? w->zoom_levels : 0);
 		if (w->zoom_levels > 0)
 		{
-			write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels);
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_minimum)), w->zoom[0]);
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_maximum)), w->zoom[1]);
 		}
