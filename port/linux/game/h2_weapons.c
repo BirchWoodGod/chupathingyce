@@ -83,7 +83,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 67,   /* (67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 68,   /* (68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -477,6 +477,23 @@ static struct
 };
 #define H2W_GRENADE_COUNT ((long)(sizeof(h2w_grenades) / sizeof(h2w_grenades[0])))
 
+/* the powerups: Halo 2's look on the kit's (its model - Halo 2's glass
+cubes, their shaders -, its on-ground scale and pickup sound; the kit's
+equipment keeps this engine's powerup: its type and pickup, Halo 2's time
+written by h2_level.c). Halo 2's have no animation, attachments or idle
+effects of their own (their hlmt: a render model and collision alone);
+its multiplayer maps place no health pack */
+static struct
+{
+	char const *h2;            /* Halo 2's equipment */
+	char const *ce;            /* the kit's equipment */
+} const h2w_powerups[] =
+{
+	{ "objects\\powerups\\active_camouflage\\active_camouflage", "powerups\\active camouflage" },
+	{ "objects\\powerups\\over_shield\\over_shield", "powerups\\over shield" },
+};
+#define H2W_POWERUP_COUNT ((long)(sizeof(h2w_powerups) / sizeof(h2w_powerups[0])))
+
 /* Halo 2's grenade projectile and its damage (read; written over the kit's
 projectile and the damage its explosion effect names) */
 struct h2w_grenade_jpt
@@ -523,6 +540,12 @@ static struct
 	its weapon's (h2w.weapons'), its function (this engine's weapon export:
 	primary firing, overheated), its start, loop and stop sounds
 	(h2w.sounds', NONE none), gain (linear) and fades */
+	/* the powerups' (h2w_powerups') models (NONE: not made), the kit's
+	equipment, Halo 2's on-ground scale and pickup sound (h2w.sounds', NONE) */
+	struct h2w_model powerups[H2W_POWERUP_COUNT];
+	long powerup_equipment[H2W_POWERUP_COUNT];
+	float powerup_scale[H2W_POWERUP_COUNT];
+	short powerup_sound[H2W_POWERUP_COUNT];
 	long ammo_count;
 	long ammo_weapons[H2W_MAXIMUM_WEAPONS];
 	long kit_ammo;
@@ -4009,6 +4032,33 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 	/* the grenades' projectiles and damage */
 	for (k = 0; k < H2W_GRENADE_COUNT; k++)
 		h2w_grenade_read(build->cache, h2w_grenades[k].h2_model, &h2w.grenade_data[k]);
+	/* the powerups' looks (where the level places them: an item
+	collection's permutation is the equipment - the random powerup's too) */
+	for (k = 0; k < H2W_POWERUP_COUNT; k++)
+	{
+		struct h2_cache_tag e, m;
+		long tag = h2_cache_tag_find(build->cache, 'eqip', h2w_powerups[k].h2);
+
+		h2w_model_begin(&h2w.powerups[k]);
+		h2w.powerup_sound[k] = NONE;
+		h2w.powerup_scale[k] = 0.0f;
+		if (getenv("HALO_H2_NO_POWERUP_MODELS") || tag == NONE || !h2_cache_tag_get(build->cache, tag, &e) ||
+			!h2w_level_uses(build->cache, h2w_powerups[k].h2) ||
+			!h2_cache_tag_get(build->cache, h2_cache_reference(build->cache, e.address + 0x34), &m))
+		{
+			continue;
+		}
+		h2w.powerup_scale[k] = h2w_read_real(build->cache, e.address + 0xC4);
+		/* (its pickup sound, eqip @134: the camouflage's pickup_invis) */
+		h2w.powerup_sound[k] = h2w_sound(build->cache, h2_cache_reference(build->cache, e.address + 0x134));
+		if (h2w_model_add(build, &h2w.powerups[k], h2_cache_reference(build->cache, m.address), NULL, 5, FALSE) &&
+			h2w_model_finish(build, &h2w.powerups[k]))
+		{
+			platform_log("h2 weapons: powerup %s: Halo 2's model on %s", h2w_powerups[k].h2, h2w_powerups[k].ce);
+		}
+		else
+			h2w.powerups[k].model = NONE;
+	}
 	h2_vehicles_gather(build);
 	h2_hud_make(build);
 	/* (their textures DXT1, 256 a side: the multiplayer cache's room) */
@@ -4160,6 +4210,8 @@ H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
 	/* (the weapons' sounds' template: a sound of the kit's, its fields) */
 	h2w.kit_sound = scene_pack_find(kit, 'snd!', "sound\\sfx\\weapons\\pistol\\fire");
 	h2w.kit_ammo = scene_pack_find(kit, 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo");
+	for (i = 0; i < H2W_POWERUP_COUNT; i++)
+		h2w.powerup_equipment[i] = scene_pack_find(kit, 'eqip', h2w_powerups[i].ce);
 	h2w.kit_pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
 	for (i = 0; i < H2W_GRENADE_COUNT; i++)
 	{
@@ -5210,6 +5262,24 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		}
 	}
 	h2w_grenades_write(build, r, instances, first);
+	/* the powerups: Halo 2's models, scale and pickup sound on the kit's */
+	for (i = 0; i < H2W_POWERUP_COUNT; i++)
+	{
+		unsigned long root = h2w.powerup_equipment[i] >= 0 ? h2w_root(r, instances, h2w.powerup_equipment[i]) : 0;
+
+		if (h2w.powerups[i].model == NONE || !root)
+			continue;
+		h2w_model_write(r, h2w_root(r, instances, model_first + h2w.powerups[i].model), &h2w.powerups[i]);
+		region_reference(r, root + offsetof(struct equipment_definition, object.model), 'mode', tag_id(model_first + h2w.powerups[i].model));
+		writef(region_at(r, root + offsetof(struct equipment_definition, object.bounding_radius)),
+			build->models[h2w.powerups[i].model].radius + 0.05f);
+		if (!getenv("HALO_H2_ITEM_KIT_SCALE"))
+			writef(region_at(r, root + offsetof(struct equipment_definition, item.scale)),
+				h2w.powerup_scale[i] >= 0.5f && h2w.powerup_scale[i] <= 3.0f ? h2w.powerup_scale[i] : 1.0f);
+		if (h2w.powerup_sound[i] != NONE)
+			region_reference(r, root + offsetof(struct equipment_definition, equipment.pickup_sound), 'snd!',
+				tag_id(first + h2w_sound_first() + h2w.powerup_sound[i]));
+	}
 	/* the globals' multiplayer weapons (the list the game engines start
 	players with and weapon sets choose from, the assault rifle first): each
 	made weapon in its stand-in's place */
