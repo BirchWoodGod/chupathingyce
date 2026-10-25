@@ -1,0 +1,74 @@
+/*
+H2_BUILD_HEAP.H
+
+The Halo 2 level builder's heap (the Vita tier): while a level is made
+(h2_level.c's h2_level_build), what the builder's own files allocate with
+malloc, calloc and realloc comes from a heap of its own - TLSF
+(port/third_party/tlsf) over memory blocks of user RAM, outside the C heap -
+not from the C heap.
+
+Why: the Vita's C heap is newlib's fixed 48 MB, which the system's libraries,
+the renderer and the menus share (28-34 MB of it in use with the menus up),
+and a level's build held 20-130 MB of it at its peak (the gathered models,
+animations, weapons and AI, the level's tag data): no level could be made on
+the device. The Vita has 60-100 MB of user RAM free outside the C heap and
+the memory window then.
+
+The builder's files (those that include this header with H2_BUILD_HEAP_WRAP
+defined, after their system headers: their memory is all their own) have
+malloc, calloc, realloc and free made these functions'. An allocation made
+while no build runs, or that the heap has no room for (on the Vita the free
+user RAM less 8 MB when the build begins, on the harness 64 MB;
+HALO_H2_BUILD_HEAP_MB=n either way, 0: none), is the C heap's as before; free and realloc go
+where the pointer is from. The heap's blocks are given back when a build
+ends with nothing of it in use (what a build keeps past its end keeps the
+heap). Only these files may free what they allocated during a build: the
+harness's own free (port/linux/src/xbox_kernel.c) finds and logs any other.
+
+The other builds (the desktop's PC tier, Android, the servers) are as
+before: the C library's allocator.
+*/
+
+#ifndef __H2_BUILD_HEAP_H
+#define __H2_BUILD_HEAP_H
+
+#include <stddef.h>
+
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL)
+#define H2_BUILD_HEAP 1
+#else
+#define H2_BUILD_HEAP 0
+#endif
+
+/* a build begins (its allocations the heap's) and ends (the heap's blocks
+given back if nothing of it is in use; its figures logged) */
+void h2_build_heap_begin(void);
+void h2_build_heap_end(void);
+
+void *h2_build_heap_malloc(size_t size);
+void *h2_build_heap_calloc(size_t count, size_t size);
+void *h2_build_heap_realloc(void *pointer, size_t size);
+void h2_build_heap_free(void *pointer);
+
+/* (harness, debug: HALO_H2_BUILD_HEAP_TRACE=1) the live allocations' bytes
+by their callers, logged */
+void h2_build_heap_trace_log(char const *when);
+
+/* whether pointer is in the heap's blocks */
+int h2_build_heap_owns(void const *pointer);
+
+/* (the build's log line) bytes given out now and at most, and the blocks' */
+void h2_build_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned long *blocks);
+
+#if defined(H2_BUILD_HEAP_WRAP) && H2_BUILD_HEAP
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+#define malloc(size) h2_build_heap_malloc(size)
+#define calloc(count, size) h2_build_heap_calloc(count, size)
+#define realloc(pointer, size) h2_build_heap_realloc(pointer, size)
+#define free(pointer) h2_build_heap_free(pointer)
+#endif
+
+#endif

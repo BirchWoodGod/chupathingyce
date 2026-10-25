@@ -76,6 +76,11 @@ no NULL and which calloc is not: this file's memory is all its own) */
 #undef free
 #undef realloc
 
+/* (the Vita tier: what a level's build allocates is the builder's own
+heap's, not the C heap's - h2_build_heap.h) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 /* (the game's callers' stacks are aligned to 4 bytes, as the Xbox's were;
 this file's SSE moves want 16: every function realigns its own) */
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
@@ -620,6 +625,17 @@ H2_ALIGN static void window_free(void *p, unsigned long size)
 		free(p);
 }
 
+/* the memory window's, else the C library's (the Vita tier: the build's own
+heap's, h2_build_heap.h) - for a buffer the scene pack's builder takes
+(kit_load: it falls back to the C heap's itself, which on the Vita has no
+room for the source map's tag data) */
+H2_ALIGN static void *window_or_heap_alloc(unsigned long size)
+{
+	void *p = window_alloc(size);
+
+	return p ? p : malloc(size);
+}
+
 /* (the sound loader, h2_sound.c: its maps' inflated pieces) window_alloc and window_free */
 H2_ALIGN void *h2_level_window_alloc(unsigned long size)
 {
@@ -674,6 +690,30 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 	b->size += size;
 
 	return b->data + b->size - size;
+}
+
+/* (the Vita tier) a buffer's room made at once: the level's tag data, grown
+a quarter at a time, held its old and new copies together as it moved
+(Zanzibar's 15.6 and 19.5 MB: the build's peak); made at the fixed tag
+cache's size first, a multiplayer level's never moves */
+H2_ALIGN static void bytes_reserve(struct bytes *b, unsigned long capacity)
+{
+	unsigned char *data;
+
+	if (b->failed || b->capacity >= capacity)
+		return;
+	data = window_alloc(capacity);
+	if (!data)
+		data = malloc(capacity);
+	/* (no room for it at once: it grows as it would have) */
+	if (!data)
+		return;
+	if (b->size)
+		memcpy(data, b->data, b->size);
+	if (b->data)
+		window_free(b->data, b->capacity);
+	b->data = data;
+	b->capacity = capacity;
 }
 
 H2_ALIGN static boolean bytes_put(struct bytes *b, void const *data, unsigned long size)
@@ -8190,9 +8230,9 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 			}
 			fclose(source);
 		}
-		scratch = window_alloc(scratch_size);
+		scratch = window_or_heap_alloc(scratch_size);
 
-		scene_pack_big_alloc = window_alloc;
+		scene_pack_big_alloc = window_or_heap_alloc;
 		scene_pack_big_free = window_free;
 		built = scene_pack_build(recipe, maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
 		scene_pack_big_alloc = NULL;
@@ -8321,7 +8361,10 @@ static unsigned long heap_in_use(void)
 #endif
 static unsigned long heap_base, heap_peak;
 #define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; \
-	if (getenv("HALO_H2_DEBUG")) fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB)\n", __LINE__, (in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024); } while (0)
+	if (getenv("HALO_H2_DEBUG")) { unsigned long own_, own_peak_, own_blocks_; h2_build_heap_figures(&own_, &own_peak_, &own_blocks_); \
+	fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB), own heap %lu KB (peak %lu KB)\n", __LINE__, \
+		(in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024, own_ / 1024, own_peak_ / 1024); \
+	if (getenv("HALO_H2_TRACE_LINE") && atoi(getenv("HALO_H2_TRACE_LINE")) == __LINE__) h2_build_heap_trace_log("a heap sample"); } } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
 {
@@ -9740,7 +9783,7 @@ H2_ALIGN static void sidecar_end(struct build *build, char const *output_path, b
 	build->sidecar_entries = NULL;
 }
 
-H2_ALIGN boolean h2_level_build(
+H2_ALIGN static boolean h2_level_build_made(
 	char const *maps_directory,
 	char const *name,
 	char const *output_path,
@@ -10239,6 +10282,9 @@ H2_ALIGN boolean h2_level_build(
 	}
 	tag_count += bsp_extra_count;
 	result->tag_count = tag_count;
+#if H2_BUILD_HEAP
+	bytes_reserve(&tags.b, (unsigned long)TAG_CACHE_FIXED_SIZE);
+#endif
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
 		unsigned long instances = region_alloc(&tags, XBOX_TAG_INSTANCE_SIZE * (unsigned long)tag_count);
@@ -12268,6 +12314,30 @@ H2_ALIGN boolean h2_level_build(
 		}
 		/* (the effects' sprite sheets: their sequences and images) */
 		h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
+		/* (the weapons', vehicles', player models', AI's and effects' gathered
+		data are written: let go before the structure BSPs are made, the
+		build's peak) */
+		h2_weapons_dispose();
+		h2_effects_dispose();
+		h2_bipeds_free(bipeds);
+		bipeds = NULL;
+		h2_ai_free(h2ai);
+		h2ai = NULL;
+		/* (and the models' vertices, strips and nodes: their tags written) */
+		for (i = 0; i < build->model_count; i++)
+		{
+			long p;
+
+			for (p = 0; p < build->models[i].part_count; p++)
+			{
+				free(build->models[i].parts[p].vertices);
+				free(build->models[i].parts[p].strip);
+				free(build->models[i].parts[p].nodes);
+				build->models[i].parts[p].vertices = NULL;
+				build->models[i].parts[p].strip = NULL;
+				build->models[i].parts[p].nodes = NULL;
+			}
+		}
 		/* the lightmaps' bitmap: an image an atlas */
 		{
 			unsigned long root = region_alloc(&tags, 108);
@@ -12540,6 +12610,10 @@ done:
 	free(build->instances);
 	free(build->definition_scenery);
 	free(build);
+	/* (the tags' names for the references: this build's only) */
+	free(reference_names);
+	reference_names = NULL;
+	reference_name_count = 0;
 	h2_weapons_dispose();
 	h2_effects_dispose();
 	if (getenv("HALO_H2_CENSUS"))
@@ -12558,6 +12632,22 @@ done:
 		result->surfaces, result->vertices, result->materials, result->clusters, result->instances,
 		ok ? "" : ": ", ok ? "" : result->why);
 
+	return ok;
+}
+
+/* a level made (h2_level_build_made) with the builder's own heap
+(h2_build_heap.h: the Vita tier's) */
+H2_ALIGN boolean h2_level_build(
+	char const *maps_directory,
+	char const *name,
+	char const *output_path,
+	struct h2_level_build_result *result)
+{
+	boolean ok;
+
+	h2_build_heap_begin();
+	ok = h2_level_build_made(maps_directory, name, output_path, result);
+	h2_build_heap_end();
 	return ok;
 }
 

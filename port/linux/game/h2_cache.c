@@ -38,6 +38,11 @@ no NULL and which calloc is not: this file's memory is all its own) */
 #undef free
 #undef realloc
 
+/* (the Vita tier: what a level's build allocates is the builder's own
+heap's, not the C heap's - h2_build_heap.h) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 /* (the game's callers' stacks are aligned to 4 bytes, as the Xbox's were;
 this file's SSE moves want 16: every function realigns its own) */
 #define H2_ALIGN __attribute__((force_align_arg_pointer))

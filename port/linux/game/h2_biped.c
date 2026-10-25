@@ -61,6 +61,11 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #undef free
 #undef realloc
 
+/* (the Vita tier: what a level's build allocates is the builder's own
+heap's, not the C heap's - h2_build_heap.h) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
