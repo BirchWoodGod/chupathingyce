@@ -10566,9 +10566,16 @@ H2_ALIGN boolean h2_level_build(
 					{
 						unsigned long field = profiles + 104 * count + (k ? 0x3C : 0x28);
 
+						/* (Halo 2's rounds total counts the loaded ones too, as
+						its magazines' do - the battle rifle's 144 its most,
+						36 loaded and 108 more -; this engine's profile's is
+						the rest) */
+						short loaded = weapon[k] != NONE ? (short)read16(h + (k ? 0x3C : 0x30)) : 0;
+						short total = weapon[k] != NONE ? (short)read16(h + (k ? 0x3E : 0x32)) : 0;
+
 						region_reference(&tags, field, 'weap', weapon[k] != NONE ? read32(region_at(&tags, instances + 32 * weapon[k] + 12)) : 0xFFFFFFFFUL);
-						write16(region_at(&tags, field + 0x10), weapon[k] != NONE ? read16(h + (k ? 0x3C : 0x30)) : 0);
-						write16(region_at(&tags, field + 0x12), weapon[k] != NONE ? read16(h + (k ? 0x3E : 0x32)) : 0);
+						write16(region_at(&tags, field + 0x10), loaded);
+						write16(region_at(&tags, field + 0x12), total > loaded ? total - loaded : 0);
 					}
 					{
 						unsigned char *o = region_at(&tags, profiles + 104 * count);
