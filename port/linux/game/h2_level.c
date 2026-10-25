@@ -2683,10 +2683,41 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			}
 		}
 		/* (the shore's wave bands drift in, as Halo 2's do) */
-		if (strstr(h2_cache_tag_name(build->cache, tag), "wave"))
+		if (strstr(h2_cache_tag_name(build->cache, tag), "wave") && getenv("HALO_H2_WAVES_OLD"))
 			s->scroll_v = 9.0f;
 		if (map != NONE)
 			s->bitmap = bitmap_for(build, map);
+		/* (the shore's waves as Halo 2's two_alpha_clouds draws them - the
+		H2EK's zanzibar_waves: its cloud_map (the foam) moved along u, a
+		repeat each 20 s ("bitmap translation x"), times its cloud_mask
+		standing still (the band along the shore, its alpha across it): the
+		foam washes across the band toward the beach. The mask alone moved
+		along v slid the bands along the shoreline) */
+		if (foam && strstr(h2_cache_tag_name(build->cache, tag), "wave") && !getenv("HALO_H2_WAVES_OLD"))
+		{
+			long definition_count, bitmap_count, k;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b != NONE && b != map && !strstr(name, "mask") && !strstr(name, "\\color_") &&
+						!strstr(name, "\\default_") && bitmap_for(build, b) != NONE)
+					{
+						s->sky_kind = _sky_kind_add_two;
+						s->sky_bitmap2 = s->bitmap;          /* (the mask, still) */
+						s->bitmap = bitmap_for(build, b);    /* (the foam, moving) */
+						s->scroll_u = getenv("HALO_H2_WAVE_PERIOD") ? (float)atof(getenv("HALO_H2_WAVE_PERIOD")) : 20.0f;
+						break;
+					}
+				}
+			}
+		}
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
 		/* (a multiplayer object's glow - the teleporters' emitter beam and
@@ -2792,7 +2823,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		well: three quarters of it, HALO_H2_FOAM_ALPHA - a quarter (the milky
 		beach fix) left the shore's white bands all but gone, the owner's
 		real shots have them plain) */
-		if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
+		if (foam && s->sky_bitmap2 != NONE && build->bitmaps[s->sky_bitmap2].format == 16)
+			build->bitmaps[s->sky_bitmap2].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
+		else if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
 			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
 	}
 	else if (diffuse != NONE)
