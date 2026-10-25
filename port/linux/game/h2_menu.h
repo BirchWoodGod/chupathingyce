@@ -10,10 +10,12 @@ read from the same map's user interface tags when the level is made
 everything is read from the player's files.
 
 The menu file (t:\h2\<map>.h2menu, little-endian, one struct h2_menu_file)
-keeps the screen as Halo 2's tags have it: its bitmap and text widgets, its
-list and the list's skin, their positions in Halo 2's units (the screen's
-centre the origin), the list's items' words, and the fonts' glyphs, each
-bitmap and font page made a bitmap tag of the level ("h2\menu\...").
+keeps the screens as Halo 2's tags have them - the main menu, settings,
+the campaign's difficulty and its level select: their bitmap and text
+widgets, their lists and the lists' skins, their positions in Halo 2's
+units (the screen's centre the origin), the items' words and descriptions,
+and the fonts' glyphs, each bitmap and font page made a bitmap tag of the
+level ("h2\menu\...").
 */
 
 #ifndef __H2_MENU_H
@@ -26,21 +28,29 @@ bitmap and font page made a bitmap tag of the level ("h2\menu\...").
 enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
-	H2_MENU_FILE_VERSION = 1,
-	H2_MENU_MAXIMUM_BITMAPS = 48,
-	H2_MENU_MAXIMUM_TEXTS = 8,
-	H2_MENU_MAXIMUM_ITEMS = 12,
-	H2_MENU_MAXIMUM_FONTS = 3,
+	H2_MENU_FILE_VERSION = 2,
+	H2_MENU_MAXIMUM_BITMAPS = 96,
+	H2_MENU_MAXIMUM_TEXTS = 32,
+	H2_MENU_MAXIMUM_ITEMS = 16,
+	H2_MENU_MAXIMUM_FONTS = 4,
 	H2_MENU_MAXIMUM_ANIMATIONS = 8,
+	H2_MENU_MAXIMUM_SKINS = 3,
 	/* (the glyphs kept: characters 32..127) */
 	H2_MENU_FIRST_GLYPH = 32,
 	H2_MENU_GLYPHS = 96,
 	H2_MENU_WORDS = 64,
+	H2_MENU_DESCRIPTION = 256,
 
-	/* a widget's layer */
-	H2_MENU_LAYER_SCREEN = 0,
-	H2_MENU_LAYER_ITEM,          /* the list skin's: drawn for each item */
-	H2_MENU_LAYER_BACKGROUND,    /* the game shell background screen's */
+	/* the screens */
+	H2_MENU_SCREEN_MAIN = 0,
+	H2_MENU_SCREEN_SETTINGS,
+	H2_MENU_SCREEN_DIFFICULTY,
+	H2_MENU_SCREEN_LEVELS,
+	H2_MENU_SCREENS,
+
+	/* a widget's owner: a screen (its index), or a skin's (this bit and
+	the skin's index) */
+	H2_MENU_OWNER_SKIN = 0x80,
 
 	/* Halo 2's blend methods */
 	H2_MENU_BLEND_STANDARD = 0,
@@ -54,7 +64,7 @@ struct h2_menu_file_bitmap
 {
 	char tag[64];               /* this engine's bitmap tag ("" none) */
 	char tag_other[64];         /* (an item's) its image for an item not focused ("" none) */
-	unsigned char layer;
+	unsigned char owner;
 	unsigned char blend;
 	short frame;
 	unsigned long flags;        /* Halo 2's */
@@ -69,15 +79,15 @@ struct h2_menu_file_bitmap
 
 struct h2_menu_file_text
 {
-	unsigned char layer;
+	unsigned char owner;
 	unsigned char font;         /* the menu file's font (0xFF none) */
 	short custom_font;          /* Halo 2's font enum */
 	unsigned long flags;        /* Halo 2's text flags (bit 0 left justified...) */
 	short bounds[4];            /* Halo 2's rectangle: top, left, bottom, right */
 	float color[4];             /* alpha, red, green, blue */
 	short bias;
-	short unused;
-	char words[H2_MENU_WORDS];  /* its string ("" none) */
+	short description;          /* (a screen's) TRUE: it shows the focused item's description */
+	char words[H2_MENU_DESCRIPTION];   /* its string ("" none) */
 };
 
 struct h2_menu_file_glyph
@@ -104,30 +114,40 @@ struct h2_menu_file_animation
 	float alpha[2];             /* first and last keyframes' */
 };
 
+struct h2_menu_file_skin
+{
+	char name[128];
+	short item_height;          /* (its words' bounds') */
+	short animation_count;
+	struct h2_menu_file_animation animations[H2_MENU_MAXIMUM_ANIMATIONS];
+};
+
+struct h2_menu_file_screen
+{
+	char name[128];
+	char header[H2_MENU_WORDS];  /* its header's words ("" none) */
+	float text_color[4];         /* (argb) */
+	/* the list: Halo 2's flags, skin (the file's), visible items, its point */
+	unsigned long list_flags;
+	short list_skin, list_visible, list_x, list_y;
+	long item_count;
+	char items[H2_MENU_MAXIMUM_ITEMS][H2_MENU_WORDS];
+	/* an item's id (its string id's name; a level's: its scenario's path) */
+	char item_ids[H2_MENU_MAXIMUM_ITEMS][96];
+	char descriptions[H2_MENU_MAXIMUM_ITEMS][H2_MENU_DESCRIPTION];
+};
+
 struct h2_menu_file
 {
 	unsigned long signature;
 	unsigned long version;
-	char screen[128];
-	long bitmap_count, text_count, item_count, font_count, animation_count;
-	float text_color[4];        /* the screen's text colour (argb) */
-	/* the list: Halo 2's flags, skin index, visible items, bottom-left */
-	unsigned long list_flags;
-	short list_skin, list_visible, list_x, list_y;
-	/* the skin: its arrows, where they go */
-	char arrows_tag[64];
-	unsigned short arrows_width, arrows_height, arrows_canvas_width, arrows_canvas_height;
-	short arrows_up[2], arrows_down[2];
-	/* an item's height (the skin's text's) */
-	short item_height;
-	short unused;
+	long bitmap_count, text_count, font_count, skin_count;
 	char music[128];            /* the menu's music (a looping sound's tag name, Halo 2's) */
+	struct h2_menu_file_screen screens[H2_MENU_SCREENS];
+	struct h2_menu_file_skin skins[H2_MENU_MAXIMUM_SKINS];
 	struct h2_menu_file_bitmap bitmaps[H2_MENU_MAXIMUM_BITMAPS];
 	struct h2_menu_file_text texts[H2_MENU_MAXIMUM_TEXTS];
-	char items[H2_MENU_MAXIMUM_ITEMS][H2_MENU_WORDS];
-	char item_ids[H2_MENU_MAXIMUM_ITEMS][32];
 	struct h2_menu_file_font fonts[H2_MENU_MAXIMUM_FONTS];
-	struct h2_menu_file_animation animations[H2_MENU_MAXIMUM_ANIMATIONS];
 };
 
 /* ---------- prototypes/H2_MENU.C */

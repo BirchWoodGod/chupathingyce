@@ -1,12 +1,14 @@
 /*
 H2_MENU_MAKE.C
 
-Halo 2's main menu screen, made with its level (a part of h2_level.c, built
-alone it is empty): when the map is the main menu's (mainmenu.map), its
-main menu screen widget (wgit ui\screens\game_shell\main_menu_screen\
-main_menu) and the game shell background's, the list skin its list names
-(the shared UI globals' skins, wigl 0x138), the words of its string list
-(MCC: kept in the globals' language pack, h2_cache_localized_string), its
+Halo 2's main menu screens, made with its level (a part of h2_level.c,
+built alone it is empty): when the map is the main menu's (mainmenu.map),
+its screen widgets - the main menu, settings, the campaign's difficulty and
+level select (wgit ui\screens\game_shell\...) -, the list skins their
+lists name (the shared UI globals' skins, wigl 0x138), the words of their
+string lists (MCC: kept in the globals' language pack,
+h2_cache_localized_string; the items Halo 2's code lists, h2m_items, and
+the campaign levels' names from each level's own map), their
 bitmaps (each image a bitmap tag of the level, "h2\menu\<bitmap>#<image>",
 A8R8G8B8) and its fonts (the player's MCC h2_fonts files, as font_table.txt
 lists them: their glyphs a page each, "h2\menu\font <name>") written to the
@@ -14,8 +16,8 @@ level's menu file (t:\h2\<map>.h2menu, h2_menu.h), which h2_menu.c draws.
 
 The layouts (MCC's cache, checked against the H2EK's field names for the
 same tags):
-- wgit: flags 0, screen ID 4, text colour 8 (argb), string list 0x18,
-  panes 0x20 (0x4C each: list blocks 0xC, text blocks 0x1C, bitmap blocks
+- wgit: flags 0 (bit 2 no header), screen ID 4, text colour 8 (argb),
+  string list 0x18, header string id 0x2C, panes 0x20 (0x4C each: list blocks 0xC, text blocks 0x1C, bitmap blocks
   0x24);
 - a list block (0x18): flags, skin index 4, visible items 6, bottom-left 8;
 - a text block (0x2C): flags, animation 4, font 0xA, colour 0xC (argb),
@@ -45,6 +47,7 @@ enum
 	H2M_WGIT_TEXT_COLOR = 0x08,
 	H2M_WGIT_STRINGS = 0x18,
 	H2M_WGIT_PANES = 0x20,
+	H2M_WGIT_HEADER = 0x2C,
 	H2M_PANE_SIZE = 0x4C,
 	H2M_PANE_LISTS = 0x0C,
 	H2M_PANE_TEXTS = 0x1C,
@@ -71,7 +74,7 @@ enum
 static struct
 {
 	long count;
-	struct h2m_image { long bitmap_tag; short image; long made; unsigned short width, height, canvas_width, canvas_height; } images[64];
+	struct h2m_image { long bitmap_tag; short image; long made; unsigned short width, height, canvas_width, canvas_height; } images[128];
 } h2m;
 
 /* an image of a Halo 2 bitmap made a bitmap tag of the level (A8R8G8B8 on
@@ -438,9 +441,51 @@ H2_ALIGN static unsigned char h2m_font(struct build *build, struct h2_menu_file 
 	return (unsigned char)menu->font_count++;
 }
 
+/* ---- words */
+
+/* a string list's English strings: the first's index in the language pack
+and their count (MCC) */
+H2_ALIGN static void h2m_string_list(struct h2_cache *cache, long unic, long *first, long *count)
+{
+	struct h2_cache_tag list;
+	unsigned char const *p;
+
+	*first = *count = 0;
+	if (unic != NONE && h2_cache_tag_get(cache, unic, &list) && list.group_tag == 'unic' &&
+		(p = h2_cache_at(cache, list.address + H2M_UNIC_LANGUAGES, 4)) != NULL)
+	{
+		*first = (unsigned short)read16(p);
+		*count = (unsigned short)read16(p + 2);
+	}
+}
+
+/* the words of a string list's string, by its string id or (id NULL) by
+its string id's name: FALSE if it has none */
+H2_ALIGN static boolean h2m_words(struct h2_cache *cache, long first, long count, unsigned long string_id, char const *id,
+	char *out, long out_size)
+{
+	long k;
+
+	out[0] = 0;
+	for (k = 0; k < count; k++)
+	{
+		unsigned long found = 0;
+		char words[H2_MENU_DESCRIPTION], name[96];
+
+		if (!h2_cache_localized_string(cache, 0, first + k, &found, words, sizeof(words)))
+			continue;
+		if (id ? (h2_cache_string(cache, found, name, sizeof(name)) && !strcmp(name, id)) : found == string_id)
+		{
+			snprintf(out, (size_t)out_size, "%s", words);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 /* ---- widgets */
 
-H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu, unsigned long blocks, long count, unsigned char layer)
+H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu, unsigned long blocks, long count, unsigned char owner)
 {
 	struct h2_cache *cache = build->cache;
 	long k;
@@ -455,7 +500,7 @@ H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu,
 			continue;
 		memset(bitmap, 0, sizeof(*bitmap));
 		tag = h2_cache_reference(cache, blocks + H2M_BITMAP_SIZE * k + 0x18);
-		bitmap->layer = layer;
+		bitmap->owner = owner;
 		bitmap->flags = read32(b);
 		bitmap->blend = (unsigned char)read16(b + 8);
 		bitmap->frame = read16(b + 0xA);
@@ -473,7 +518,7 @@ H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu,
 		}
 		/* (an item's image for the items not focused: its next one - the
 		"swap on relative list position" flag, bit 1) */
-		if (layer == H2_MENU_LAYER_ITEM && (bitmap->flags & 2) && tag != NONE)
+		if ((owner & H2_MENU_OWNER_SKIN) && (bitmap->flags & 2) && tag != NONE)
 		{
 			unsigned short w, h, cw, ch;
 
@@ -485,8 +530,11 @@ H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu,
 	}
 }
 
+/* text blocks: a screen's its string list's words (first, count), the one
+whose string id is a description's ("..._description") the focused
+item's description; a skin's the item's words */
 H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, char const *fonts, unsigned long blocks, long count,
-	unsigned char layer)
+	unsigned char owner, long first, long strings)
 {
 	struct h2_cache *cache = build->cache;
 	long k, j;
@@ -496,11 +544,12 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 		unsigned char const *b = h2_cache_at(cache, blocks + H2M_TEXT_SIZE * k, H2M_TEXT_SIZE);
 		struct h2_menu_file_text *text = &menu->texts[menu->text_count];
 		unsigned long string_id;
+		char name[96];
 
 		if (!b)
 			continue;
 		memset(text, 0, sizeof(*text));
-		text->layer = layer;
+		text->owner = owner;
 		text->flags = read32(b);
 		text->custom_font = read16(b + 0xA);
 		for (j = 0; j < 4; j++)
@@ -510,158 +559,243 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 		}
 		string_id = read32(b + 0x24);
 		text->bias = read16(b + 0x28);
-		if (string_id)
-			h2_cache_string(cache, string_id, text->words, sizeof(text->words));
-		/* (a screen's text with no words: nothing to draw) */
-		if (layer != H2_MENU_LAYER_ITEM && !text->words[0])
-			continue;
+		if (!(owner & H2_MENU_OWNER_SKIN))
+		{
+			size_t n;
+
+			if (!string_id)
+				continue;
+			name[0] = 0;
+			h2_cache_string(cache, string_id, name, sizeof(name));
+			n = strlen(name);
+			text->description = n > 12 && !strcmp(name + n - 12, "_description");
+			if (!text->description && !h2m_words(cache, first, strings, string_id, NULL, text->words, sizeof(text->words)))
+				continue;
+		}
 		text->font = h2m_font(build, menu, fonts, text->custom_font);
 		menu->text_count++;
 	}
 }
 
-/* a screen widget's first pane's bitmaps and texts (and, list wanted, its
-list, its skin and its string list's words) into the menu */
-H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *menu, char const *fonts, char const *name,
-	unsigned char layer, boolean list_wanted)
+/* a list skin (the shared UI globals' skins, wigl 0x138, by index) into the
+menu, once: its index among the file's (NONE: none) */
+H2_ALIGN static long h2m_skin(struct build *build, struct h2_menu_file *menu, char const *fonts, short index)
 {
 	struct h2_cache *cache = build->cache;
-	long wgit = h2_cache_tag_find(cache, 'wgit', name), count, k;
+	long wigl = NONE, skin = NONE, skin_count, count, k, first_text = menu->text_count;
+	struct h2_cache_tag globals, skin_tag;
+	unsigned long skins, blocks, animations;
+	struct h2_menu_file_skin *made;
+
+	for (k = 0; k < h2_cache_tag_count(cache) && wigl == NONE; k++)
+	{
+		struct h2_cache_tag c;
+
+		if (h2_cache_tag_get(cache, k, &c) && c.group_tag == 'wigl')
+			wigl = k;
+	}
+	if (wigl != NONE && h2_cache_tag_get(cache, wigl, &globals) &&
+		h2_cache_block(cache, globals.address + H2M_WIGL_SKINS, 8, &skin_count, &skins) && index >= 0 && index < skin_count)
+	{
+		skin = h2_cache_reference(cache, skins + 8 * index);
+	}
+	if (skin == NONE || !h2_cache_tag_get(cache, skin, &skin_tag) || skin_tag.group_tag != 'skin')
+		return NONE;
+	for (k = 0; k < menu->skin_count; k++)
+	{
+		if (!strcmp(menu->skins[k].name, h2_cache_tag_name(cache, skin)))
+			return k;
+	}
+	if (menu->skin_count >= H2_MENU_MAXIMUM_SKINS)
+		return NONE;
+	made = &menu->skins[menu->skin_count];
+	memset(made, 0, sizeof(*made));
+	snprintf(made->name, sizeof(made->name), "%s", h2_cache_tag_name(cache, skin));
+	if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_BITMAPS, H2M_BITMAP_SIZE, &count, &blocks))
+		h2m_bitmaps(build, menu, blocks, count, (unsigned char)(H2_MENU_OWNER_SKIN | menu->skin_count));
+	if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
+		h2m_texts(build, menu, fonts, blocks, count, (unsigned char)(H2_MENU_OWNER_SKIN | menu->skin_count), 0, 0);
+	/* (an item's height: its texts' bounds') */
+	for (k = first_text; k < menu->text_count; k++)
+	{
+		short height = (short)abs(menu->texts[k].bounds[0] - menu->texts[k].bounds[2]);
+
+		made->item_height = height > made->item_height ? height : made->item_height;
+	}
+	if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_ANIMATIONS, H2M_ANIMATION_SIZE, &count, &animations))
+	{
+		for (k = 0; k < count && made->animation_count < H2_MENU_MAXIMUM_ANIMATIONS; k++)
+		{
+			unsigned char const *a = h2_cache_at(cache, animations + H2M_ANIMATION_SIZE * k, H2M_ANIMATION_SIZE);
+			long frames;
+			unsigned long keyframes;
+			struct h2_menu_file_animation *animation = &made->animations[made->animation_count++];
+
+			animation->alpha[0] = animation->alpha[1] = 1.0f;
+			if (!a)
+				continue;
+			animation->period = (long)read32(a + 4);
+			if (h2_cache_block(cache, animations + H2M_ANIMATION_SIZE * k + 8, 0x14, &frames, &keyframes) && frames > 0)
+			{
+				unsigned char const *f0 = h2_cache_at(cache, keyframes + 4, 4);
+				unsigned char const *f1 = h2_cache_at(cache, keyframes + 0x14 * (unsigned long)(frames - 1) + 4, 4);
+
+				if (f0)
+					animation->alpha[0] = readf(f0);
+				if (f1)
+					animation->alpha[1] = readf(f1);
+			}
+		}
+	}
+	platform_log("h2 menu: list skin %s: item height %d, %d animations", made->name, made->item_height, made->animation_count);
+	return menu->skin_count++;
+}
+
+/* the items a screen lists (Halo 2's code fills its lists, not its tags):
+their string ids' names in its string list, and their descriptions' */
+static struct
+{
+	short screen;
+	char const *id;
+	char const *description;
+} const h2m_items[] =
+{
+	/* (the PC's main menu: no sign out, a quit) */
+	{ H2_MENU_SCREEN_MAIN, "campaign", NULL },
+	{ H2_MENU_SCREEN_MAIN, "xbox_live", NULL },
+	{ H2_MENU_SCREEN_MAIN, "splitscreen", NULL },
+	{ H2_MENU_SCREEN_MAIN, "systemlink", NULL },
+	{ H2_MENU_SCREEN_MAIN, "settings", NULL },
+	{ H2_MENU_SCREEN_MAIN, "quit", NULL },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_player_profile", "settings_screen_edit_player_profile_description" },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_variant", "settings_screen_edit_game_variant_description" },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_playlist", "settings_screen_edit_playlist_description" },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_video", "settings_screen_video_description" },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_audio", "settings_screen_audio_description" },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_network", "settings_screen_network_description" },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_about", "settings_screen_about_description" },
+	{ H2_MENU_SCREEN_DIFFICULTY, "easy", "easy_description" },
+	{ H2_MENU_SCREEN_DIFFICULTY, "normal", "normal_description" },
+	{ H2_MENU_SCREEN_DIFFICULTY, "heroic", "heroic_description" },
+	{ H2_MENU_SCREEN_DIFFICULTY, "legendary", "legendary_description" },
+};
+
+/* the screens' widget tags */
+static char const *const h2m_screen_names[H2_MENU_SCREENS] =
+{
+	"ui\\screens\\game_shell\\main_menu_screen\\main_menu",
+	"ui\\screens\\game_shell\\settings_screen\\settings",
+	"ui\\screens\\game_shell\\difficulty\\difficulty",
+	"ui\\screens\\game_shell\\load_level\\load_level",
+};
+
+/* the campaign's levels the maps folder has (the player's own maps, as MCC
+names their files): their scenarios' paths, and their names - each
+level's description string list's "name" (scenarios\descriptions\...) */
+static char const *const h2m_levels[] =
+{
+	"00a_introduction", "01a_tutorial", "01b_spacestation", "03a_oldmombasa", "03b_newmombasa", "04a_gasgiant",
+	"04b_floodlab", "05a_deltaapproach", "05b_deltatowers", "06a_sentinelwalls", "06b_floodzone", "07a_highcharity",
+	"07b_forerunnership", "08a_deltacliffs", "08b_deltacontrol",
+};
+
+H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen)
+{
+	long l, k;
+
+	for (l = 0; l < (long)NUMBEROF(h2m_levels) && screen->item_count < H2_MENU_MAXIMUM_ITEMS; l++)
+	{
+		char why[H2_CACHE_WHY_SIZE];
+		struct h2_cache *level = h2_cache_open(h2_level_maps_directory(), h2m_levels[l], why, sizeof(why));
+		char words[H2_MENU_WORDS];
+
+		if (!level)
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 menu: level %s: %s", h2m_levels[l], why);
+			continue;
+		}
+		words[0] = 0;
+		for (k = 0; k < h2_cache_tag_count(level) && !words[0]; k++)
+		{
+			struct h2_cache_tag t;
+			long first, count;
+
+			if (h2_cache_tag_get(level, k, &t) && t.group_tag == 'unic' &&
+				!strncmp(h2_cache_tag_name(level, k), "scenarios\\descriptions\\", 23))
+			{
+				h2m_string_list(level, k, &first, &count);
+				h2m_words(level, first, count, 0, "name", words, sizeof(words));
+				h2m_words(level, first, count, 0, "description", screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION);
+			}
+		}
+		snprintf(screen->items[screen->item_count], H2_MENU_WORDS, "%s", words[0] ? words : h2m_levels[l]);
+		snprintf(screen->item_ids[screen->item_count], 96, "%s", h2_cache_scenario_path(level));
+		screen->item_count++;
+		h2_cache_close(level);
+	}
+}
+
+/* a screen widget's first pane into the menu: its bitmaps and texts, its
+list (and the list's skin), its header, its items */
+H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *menu, char const *fonts, short index)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_menu_file_screen *screen = &menu->screens[index];
+	long wgit = h2_cache_tag_find(cache, 'wgit', h2m_screen_names[index]), count, k, first = 0, strings = 0;
 	struct h2_cache_tag t;
 	unsigned long panes, blocks;
 	unsigned char const *p;
 
+	snprintf(screen->name, sizeof(screen->name), "%s", h2m_screen_names[index]);
 	if (wgit == NONE || !h2_cache_tag_get(cache, wgit, &t) ||
 		!h2_cache_block(cache, t.address + H2M_WGIT_PANES, H2M_PANE_SIZE, &count, &panes) || count < 1)
 	{
-		platform_log("h2 menu: no screen %s", name);
+		platform_log("h2 menu: no screen %s", h2m_screen_names[index]);
 		return FALSE;
 	}
-	if (h2_cache_block(cache, panes + H2M_PANE_BITMAPS, H2M_BITMAP_SIZE, &count, &blocks))
-		h2m_bitmaps(build, menu, blocks, count, layer);
-	if (h2_cache_block(cache, panes + H2M_PANE_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
-		h2m_texts(build, menu, fonts, blocks, count, layer);
-	if (!list_wanted)
-		return TRUE;
-	snprintf(menu->screen, sizeof(menu->screen), "%s", name);
+	h2m_string_list(cache, h2_cache_reference(cache, t.address + H2M_WGIT_STRINGS), &first, &strings);
 	if ((p = h2_cache_at(cache, t.address + H2M_WGIT_TEXT_COLOR, 16)) != NULL)
 	{
 		for (k = 0; k < 4; k++)
-			menu->text_color[k] = readf(p + 4 * k);
+			screen->text_color[k] = readf(p + 4 * k);
 	}
-	/* its list and the list's skin (the shared globals' skins, by index) */
+	/* (its header: unless its flags say none, bit 2) */
+	if ((p = h2_cache_at(cache, t.address, 4)) != NULL && !(read32(p) & 4) && (p = h2_cache_at(cache, t.address + H2M_WGIT_HEADER, 4)))
+		h2m_words(cache, first, strings, read32(p), NULL, screen->header, sizeof(screen->header));
+	if (h2_cache_block(cache, panes + H2M_PANE_BITMAPS, H2M_BITMAP_SIZE, &count, &blocks))
+		h2m_bitmaps(build, menu, blocks, count, (unsigned char)index);
+	if (h2_cache_block(cache, panes + H2M_PANE_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
+		h2m_texts(build, menu, fonts, blocks, count, (unsigned char)index, first, strings);
+	screen->list_skin = NONE;
 	if (h2_cache_block(cache, panes + H2M_PANE_LISTS, H2M_LIST_SIZE, &count, &blocks) && count > 0 &&
 		(p = h2_cache_at(cache, blocks, H2M_LIST_SIZE)) != NULL)
 	{
-		long wigl = NONE, skin = NONE;
-		struct h2_cache_tag globals, skin_tag;
-		unsigned long skins;
-		long skin_count;
-
-		menu->list_flags = read32(p);
-		menu->list_skin = read16(p + 4);
-		menu->list_visible = read16(p + 6);
-		menu->list_x = read16(p + 8);
-		menu->list_y = read16(p + 0xA);
-		for (k = 0; k < h2_cache_tag_count(cache) && wigl == NONE; k++)
-		{
-			struct h2_cache_tag c;
-
-			if (h2_cache_tag_get(cache, k, &c) && c.group_tag == 'wigl')
-				wigl = k;
-		}
-		if (wigl != NONE && h2_cache_tag_get(cache, wigl, &globals) &&
-			h2_cache_block(cache, globals.address + H2M_WIGL_SKINS, 8, &skin_count, &skins) && menu->list_skin >= 0 &&
-			menu->list_skin < skin_count)
-		{
-			skin = h2_cache_reference(cache, skins + 8 * menu->list_skin);
-		}
-		if (skin != NONE && h2_cache_tag_get(cache, skin, &skin_tag) && skin_tag.group_tag == 'skin')
-		{
-			long arrows = h2_cache_reference(cache, skin_tag.address + H2M_SKIN_ARROWS), first_text = menu->text_count;
-			unsigned long animations;
-
-			if ((p = h2_cache_at(cache, skin_tag.address + 0xC, 8)) != NULL)
-			{
-				menu->arrows_up[0] = read16(p), menu->arrows_up[1] = read16(p + 2);
-				menu->arrows_down[0] = read16(p + 4), menu->arrows_down[1] = read16(p + 6);
-			}
-			if (arrows != NONE && h2m_image(build, arrows, 0, menu->arrows_tag, sizeof(menu->arrows_tag), &menu->arrows_width,
-					&menu->arrows_height, &menu->arrows_canvas_width, &menu->arrows_canvas_height) == NONE)
-			{
-				menu->arrows_tag[0] = 0;
-			}
-			if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_BITMAPS, H2M_BITMAP_SIZE, &count, &blocks))
-				h2m_bitmaps(build, menu, blocks, count, H2_MENU_LAYER_ITEM);
-			if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
-				h2m_texts(build, menu, fonts, blocks, count, H2_MENU_LAYER_ITEM);
-			/* (an item's height: its texts' bounds') */
-			for (k = first_text; k < menu->text_count; k++)
-			{
-				short height = (short)abs(menu->texts[k].bounds[0] - menu->texts[k].bounds[2]);
-
-				menu->item_height = height > menu->item_height ? height : menu->item_height;
-			}
-			if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_ANIMATIONS, H2M_ANIMATION_SIZE, &count, &animations))
-			{
-				for (k = 0; k < count && menu->animation_count < H2_MENU_MAXIMUM_ANIMATIONS; k++)
-				{
-					unsigned char const *a = h2_cache_at(cache, animations + H2M_ANIMATION_SIZE * k, H2M_ANIMATION_SIZE);
-					long frames;
-					unsigned long keyframes;
-					struct h2_menu_file_animation *animation = &menu->animations[menu->animation_count++];
-
-					animation->alpha[0] = animation->alpha[1] = 1.0f;
-					if (!a)
-						continue;
-					animation->period = (long)read32(a + 4);
-					if (h2_cache_block(cache, animations + H2M_ANIMATION_SIZE * k + 8, 0x14, &frames, &keyframes) && frames > 0)
-					{
-						unsigned char const *f0 = h2_cache_at(cache, keyframes + 4, 4);
-						unsigned char const *f1 = h2_cache_at(cache, keyframes + 0x14 * (unsigned long)(frames - 1) + 4, 4);
-
-						if (f0)
-							animation->alpha[0] = readf(f0);
-						if (f1)
-							animation->alpha[1] = readf(f1);
-					}
-				}
-			}
-			platform_log("h2 menu: list skin %s: item height %d, %ld animations", h2_cache_tag_name(cache, skin), menu->item_height,
-				menu->animation_count);
-		}
+		screen->list_flags = read32(p);
+		screen->list_visible = read16(p + 6);
+		screen->list_x = read16(p + 8);
+		screen->list_y = read16(p + 0xA);
+		screen->list_skin = (short)h2m_skin(build, menu, fonts, read16(p + 4));
 	}
-	/* the list's words: the screen's string list's (MCC: its English
-	strings in the globals' language pack), in the order Halo 2's main menu
-	lists them (the PC's: no sign out, a quit) */
+	if (index == H2_MENU_SCREEN_LEVELS)
+		h2m_level_items(screen);
+	for (k = 0; k < (long)NUMBEROF(h2m_items) && screen->item_count < H2_MENU_MAXIMUM_ITEMS; k++)
 	{
-		static char const *const order[] = { "campaign", "xbox_live", "splitscreen", "systemlink", "settings", "quit" };
-		long unic = h2_cache_reference(cache, t.address + H2M_WGIT_STRINGS), first = 0, strings = 0, o;
-		struct h2_cache_tag list;
-
-		if (unic != NONE && h2_cache_tag_get(cache, unic, &list) && (p = h2_cache_at(cache, list.address + H2M_UNIC_LANGUAGES, 4)) != NULL)
+		if (h2m_items[k].screen != index ||
+			!h2m_words(cache, first, strings, 0, h2m_items[k].id, screen->items[screen->item_count], H2_MENU_WORDS))
 		{
-			first = (unsigned short)read16(p);
-			strings = (unsigned short)read16(p + 2);
+			continue;
 		}
-		for (o = 0; o < (long)NUMBEROF(order) && menu->item_count < H2_MENU_MAXIMUM_ITEMS; o++)
+		snprintf(screen->item_ids[screen->item_count], 96, "%s", h2m_items[k].id);
+		if (h2m_items[k].description)
 		{
-			for (k = 0; k < strings; k++)
-			{
-				char words[H2_MENU_WORDS], id[32];
-				unsigned long string_id = 0;
-
-				if (h2_cache_localized_string(cache, 0, first + k, &string_id, words, sizeof(words)) &&
-					h2_cache_string(cache, string_id, id, sizeof(id)) && !strcmp(id, order[o]))
-				{
-					snprintf(menu->items[menu->item_count], H2_MENU_WORDS, "%s", words);
-					snprintf(menu->item_ids[menu->item_count], 32, "%s", id);
-					menu->item_count++;
-					break;
-				}
-			}
+			h2m_words(cache, first, strings, 0, h2m_items[k].description, screen->descriptions[screen->item_count],
+				H2_MENU_DESCRIPTION);
 		}
+		screen->item_count++;
 	}
+	platform_log("h2 menu: %s: header \"%s\", %ld items, list at %d %d (%d visible, skin %d)", screen->name, screen->header,
+		screen->item_count, screen->list_x, screen->list_y, screen->list_visible, screen->list_skin);
 	return TRUE;
 }
 
@@ -685,13 +819,8 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	have_fonts = h2m_fonts_directory(build, fonts, sizeof(fonts));
 	if (!have_fonts)
 		platform_log("h2 menu: no h2_fonts folder beside the maps (HALO_H2_FONTS names one): no words drawn");
-	/* (the game shell background's behind, when asked for: HALO_H2_MENU_BACKGROUND=1) */
-	if (getenv("HALO_H2_MENU_BACKGROUND") && atoi(getenv("HALO_H2_MENU_BACKGROUND")))
-	{
-		h2m_screen(build, menu, have_fonts ? fonts : NULL, "ui\\screens\\game_shell\\main_menu_screen\\game_shell_background",
-			H2_MENU_LAYER_BACKGROUND, FALSE);
-	}
-	h2m_screen(build, menu, have_fonts ? fonts : NULL, "ui\\screens\\game_shell\\main_menu_screen\\main_menu", H2_MENU_LAYER_SCREEN, TRUE);
+	for (k = 0; k < H2_MENU_SCREENS; k++)
+		h2m_screen(build, menu, have_fonts ? fonts : NULL, (short)k);
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
 	{
@@ -710,9 +839,8 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		fwrite(menu, sizeof(*menu), 1, file);
 		fclose(file);
 	}
-	platform_log("h2 menu: %s: %ld bitmaps (%ld images), %ld texts, %ld items, %ld fonts, list at %d %d (%d visible), music %s (%s)",
-		menu->screen, menu->bitmap_count, h2m.count, menu->text_count, menu->item_count, menu->font_count, menu->list_x,
-		menu->list_y, menu->list_visible, menu->music[0] ? menu->music : "none", file ? path : "not written");
+	platform_log("h2 menu: %ld bitmaps (%ld images), %ld texts, %ld fonts, %ld skins (%s)", menu->bitmap_count, h2m.count,
+		menu->text_count, menu->font_count, menu->skin_count, file ? path : "not written");
 	free(menu);
 }
 

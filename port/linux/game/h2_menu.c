@@ -5,12 +5,16 @@ Halo 2's main menu (h2_menu.h): with the dev switch on (HALO_H2_MENU=1)
 this engine's main menu asks once for the main menu's level (the player's
 mainmenu.map, made by h2_level.c), whose scripts fly the camera through
 its scene (h2_scripts.c gives them camera_control and camera_set there);
-over it, in place of the HUD, the main menu screen the level's menu file
-keeps (h2_menu_make.c) is drawn: its bitmaps (the scrolling tracks, the
-title), its list of items in the list skin's bitmaps and font, the focused
-one lit as the skin's item animations light it. The controller (or the
-arrow keys, Enter and Escape) moves the focus and chooses; an item chosen
-is only logged for now, B (Escape) goes back to this engine's main menu.
+over it, in place of the HUD, the screens the level's menu file keeps
+(h2_menu_make.c) are drawn: their bitmaps (the scrolling tracks, the
+title, the ornaments), their lists of items in the list skins' bitmaps and
+fonts, the focused one lit as the skin's item animations light it, its
+description where the screen shows one. The controller (or the arrow
+keys, Enter and Escape) moves the focus, chooses and goes back: CAMPAIGN
+opens the difficulty, then the level select, whose level is started
+(main_set_difficulty, main_set_map_name: the campaign levels' load);
+SETTINGS opens the settings screen, whose items are logged; B on the main
+menu goes back to this engine's main menu.
 
 Halo 2's units: the screen's centre the origin, y up, 960 units the
 screen's height (MCC's two to an Xbox pixel) - the width as wide as the
@@ -57,6 +61,7 @@ enum
 	/* (the blend functions: this engine's alpha blend and multiply) */
 	H2_MENU_FRAMEBUFFER_ALPHA_BLEND = 0,
 	H2_MENU_FRAMEBUFFER_MULTIPLY = 1,
+	H2_MENU_STACK = 8,
 };
 
 enum
@@ -78,8 +83,11 @@ static struct
 	long bitmap_tags[H2_MENU_MAXIMUM_BITMAPS];
 	long bitmap_other_tags[H2_MENU_MAXIMUM_BITMAPS];
 	long font_tags[H2_MENU_MAXIMUM_FONTS];
-	long arrows_tag;
-	long focus;
+	/* the screens open (the top the one drawn) and each one's focus */
+	short stack[H2_MENU_STACK];
+	short depth;
+	long focus[H2_MENU_SCREENS];
+	short difficulty;           /* (the difficulty chosen: the level select's) */
 	unsigned long focus_time;   /* (when the focus came to it: its animation) */
 	unsigned long start_time;
 	boolean held[NUMBER_OF_H2_MENU_INPUTS];
@@ -110,39 +118,44 @@ boolean h2_menu_scene(void)
 	return name && !strcmp(name, "h2\\mainmenu");
 }
 
+static short h2_menu_screen(void)
+{
+	return h2_menu.stack[h2_menu.depth - 1];
+}
+
 /* the level's menu file read (once a level) */
 static void h2_menu_load(void)
 {
 	char path[256];
 	FILE *file;
 	long k;
+	struct h2_menu_file *f;
 
 	if (h2_menu.scenario_index == global_scenario_index)
 		return;
 	h2_menu.scenario_index = global_scenario_index;
 	h2_menu.loaded = FALSE;
-	h2_menu.focus = 0;
+	h2_menu.depth = 1;
+	h2_menu.stack[0] = H2_MENU_SCREEN_MAIN;
+	memset(h2_menu.focus, 0, sizeof(h2_menu.focus));
+	h2_menu.difficulty = 1;
 	h2_menu.start_time = h2_menu.focus_time = system_milliseconds();
 	h2_menu.leaving = FALSE;
 	memset(h2_menu.held, 0, sizeof(h2_menu.held));
 	if (!h2_menu.file && !(h2_menu.file = malloc(sizeof(*h2_menu.file))))
 		return;
+	f = h2_menu.file;
 	snprintf(path, sizeof(path), "t:\\h2\\%s.h2menu", tag_get_name(global_scenario_index) + 3);
 	if (!(file = fopen(path, "rb")))
 	{
 		platform_log("h2 menu: no %s", path);
 		return;
 	}
-	if (fread(h2_menu.file, sizeof(*h2_menu.file), 1, file) == 1 && h2_menu.file->signature == H2_MENU_FILE_SIGNATURE &&
-		h2_menu.file->version == H2_MENU_FILE_VERSION && h2_menu.file->bitmap_count >= 0 &&
-		h2_menu.file->bitmap_count <= H2_MENU_MAXIMUM_BITMAPS && h2_menu.file->text_count >= 0 &&
-		h2_menu.file->text_count <= H2_MENU_MAXIMUM_TEXTS && h2_menu.file->item_count >= 0 &&
-		h2_menu.file->item_count <= H2_MENU_MAXIMUM_ITEMS && h2_menu.file->font_count >= 0 &&
-		h2_menu.file->font_count <= H2_MENU_MAXIMUM_FONTS && h2_menu.file->animation_count >= 0 &&
-		h2_menu.file->animation_count <= H2_MENU_MAXIMUM_ANIMATIONS)
+	if (fread(f, sizeof(*f), 1, file) == 1 && f->signature == H2_MENU_FILE_SIGNATURE && f->version == H2_MENU_FILE_VERSION &&
+		f->bitmap_count >= 0 && f->bitmap_count <= H2_MENU_MAXIMUM_BITMAPS && f->text_count >= 0 &&
+		f->text_count <= H2_MENU_MAXIMUM_TEXTS && f->font_count >= 0 && f->font_count <= H2_MENU_MAXIMUM_FONTS &&
+		f->skin_count >= 0 && f->skin_count <= H2_MENU_MAXIMUM_SKINS)
 	{
-		struct h2_menu_file *f = h2_menu.file;
-
 		for (k = 0; k < f->bitmap_count; k++)
 		{
 			f->bitmaps[k].tag[sizeof(f->bitmaps[k].tag) - 1] = 0;
@@ -156,17 +169,32 @@ static void h2_menu_load(void)
 			h2_menu.font_tags[k] = tag_loaded('bitm', f->fonts[k].tag);
 		}
 		for (k = 0; k < f->text_count; k++)
-			f->texts[k].words[H2_MENU_WORDS - 1] = 0;
-		for (k = 0; k < f->item_count; k++)
+			f->texts[k].words[H2_MENU_DESCRIPTION - 1] = 0;
+		for (k = 0; k < f->skin_count; k++)
 		{
-			f->items[k][H2_MENU_WORDS - 1] = 0;
-			f->item_ids[k][31] = 0;
+			if (f->skins[k].animation_count < 0 || f->skins[k].animation_count > H2_MENU_MAXIMUM_ANIMATIONS)
+				f->skins[k].animation_count = 0;
 		}
-		f->arrows_tag[sizeof(f->arrows_tag) - 1] = 0;
-		h2_menu.arrows_tag = f->arrows_tag[0] ? tag_loaded('bitm', f->arrows_tag) : NONE;
+		for (k = 0; k < H2_MENU_SCREENS; k++)
+		{
+			struct h2_menu_file_screen *screen = &f->screens[k];
+			long i;
+
+			screen->header[H2_MENU_WORDS - 1] = 0;
+			if (screen->item_count < 0 || screen->item_count > H2_MENU_MAXIMUM_ITEMS)
+				screen->item_count = 0;
+			if (screen->list_skin >= f->skin_count)
+				screen->list_skin = NONE;
+			for (i = 0; i < screen->item_count; i++)
+			{
+				screen->items[i][H2_MENU_WORDS - 1] = 0;
+				screen->item_ids[i][95] = 0;
+				screen->descriptions[i][H2_MENU_DESCRIPTION - 1] = 0;
+			}
+		}
 		h2_menu.loaded = TRUE;
-		platform_log("h2 menu: %s: %ld bitmaps, %ld texts, %ld items, %ld fonts", f->screen, f->bitmap_count, f->text_count,
-			f->item_count, f->font_count);
+		platform_log("h2 menu: %ld bitmaps, %ld texts, %ld fonts, %ld skins", f->bitmap_count, f->text_count, f->font_count,
+			f->skin_count);
 	}
 	fclose(file);
 }
@@ -177,7 +205,6 @@ static void h2_menu_load(void)
 struct h2_menu_frame
 {
 	real x, y, scale;
-	real left, right;           /* (the screen's edges, in pixels) */
 };
 
 static void h2_menu_frame_get(struct h2_menu_frame *frame)
@@ -188,8 +215,6 @@ static void h2_menu_frame_get(struct h2_menu_frame *frame)
 	frame->scale = height / 960.0f;
 	frame->x = (real)render.camera.viewport_bounds.x0 + 0.5f * width;
 	frame->y = (real)render.camera.viewport_bounds.y0 + 0.5f * height;
-	frame->left = (real)render.camera.viewport_bounds.x0;
-	frame->right = (real)render.camera.viewport_bounds.x1;
 }
 
 static pixel32 h2_menu_color(real alpha, real red, real green, real blue)
@@ -273,14 +298,15 @@ static void h2_menu_draw_bitmap(struct h2_menu_frame const *frame, struct h2_men
 	}
 }
 
-/* a text's width in units */
-static real h2_menu_text_width(struct h2_menu_file_font const *font, char const *text)
+/* a run of a text's width in units */
+static real h2_menu_text_width(struct h2_menu_file_font const *font, char const *text, long length)
 {
 	real width = 0.0f;
+	long k;
 
-	for (; *text; text++)
+	for (k = 0; k < length && text[k]; k++)
 	{
-		int c = (unsigned char)*text - H2_MENU_FIRST_GLYPH;
+		int c = (unsigned char)text[k] - H2_MENU_FIRST_GLYPH;
 
 		if (c >= 0 && c < H2_MENU_GLYPHS)
 			width += (real)font->glyphs[c].advance;
@@ -288,37 +314,15 @@ static real h2_menu_text_width(struct h2_menu_file_font const *font, char const 
 	return width;
 }
 
-/* a text drawn in its bounds (units, the item's origin added), justified
-as its flags say (bit 0 left, bit 1 right, else centred), its top the
-bounds' */
-static void h2_menu_draw_text(struct h2_menu_frame const *frame, struct h2_menu_file_text const *t, char const *text, real x, real y,
-	real alpha)
+/* a line of a text (length characters) drawn from pen (units) on its baseline */
+static void h2_menu_draw_line(struct h2_menu_frame const *frame, struct h2_menu_file_font const *font, struct bitmap_data *page,
+	char const *text, long length, real pen, real baseline, pixel32 color)
 {
-	struct h2_menu_file_font const *font;
-	struct bitmap_data *page;
-	real left, right, top, pen, baseline;
-	pixel32 color;
+	long k;
 
-	if (!text || !text[0] || t->font >= h2_menu.file->font_count)
-		return;
-	font = &h2_menu.file->fonts[t->font];
-	if (!(page = h2_menu_bitmap(h2_menu.font_tags[t->font])) || !font->page_width || !font->page_height)
-		return;
-	left = (real)(t->bounds[1] < t->bounds[3] ? t->bounds[1] : t->bounds[3]);
-	right = (real)(t->bounds[1] < t->bounds[3] ? t->bounds[3] : t->bounds[1]);
-	top = (real)(t->bounds[0] > t->bounds[2] ? t->bounds[0] : t->bounds[2]);
-	if (t->flags & 1)
-		pen = left;
-	else if (t->flags & 2)
-		pen = right - h2_menu_text_width(font, text);
-	else
-		pen = 0.5f * (left + right - h2_menu_text_width(font, text));
-	pen += x;
-	baseline = y + top - (real)font->ascent;
-	color = h2_menu_color(alpha * t->color[0], t->color[1], t->color[2], t->color[3]);
-	for (; *text; text++)
+	for (k = 0; k < length && text[k]; k++)
 	{
-		int c = (unsigned char)*text - H2_MENU_FIRST_GLYPH;
+		int c = (unsigned char)text[k] - H2_MENU_FIRST_GLYPH;
 		struct h2_menu_file_glyph const *g;
 
 		if (c < 0 || c >= H2_MENU_GLYPHS)
@@ -338,26 +342,83 @@ static void h2_menu_draw_text(struct h2_menu_frame const *frame, struct h2_menu_
 	}
 }
 
-/* an item's alpha: the skin's item animations - the focused item's fade in
-(the first), then its glow; the others' the third's */
-static real h2_menu_item_alpha(boolean focused, unsigned long now)
+/* a text drawn in its bounds (units, the origin added), justified as its
+flags say (bit 0 left, bit 1 right, else centred), its top the bounds',
+its words wrapped at the bounds' width ("\r\n" and "|n" breaks kept) */
+static void h2_menu_draw_text(struct h2_menu_frame const *frame, struct h2_menu_file_text const *t, char const *text, real x, real y,
+	real alpha)
 {
-	struct h2_menu_file const *f = h2_menu.file;
+	struct h2_menu_file_font const *font;
+	struct bitmap_data *page;
+	real left, right, top, bottom, baseline, line_height;
+	pixel32 color;
 
-	if (f->animation_count < 3)
+	if (!text || !text[0] || t->font >= h2_menu.file->font_count)
+		return;
+	font = &h2_menu.file->fonts[t->font];
+	if (!(page = h2_menu_bitmap(h2_menu.font_tags[t->font])) || !font->page_width || !font->page_height)
+		return;
+	left = x + (real)(t->bounds[1] < t->bounds[3] ? t->bounds[1] : t->bounds[3]);
+	right = x + (real)(t->bounds[1] < t->bounds[3] ? t->bounds[3] : t->bounds[1]);
+	top = y + (real)(t->bounds[0] > t->bounds[2] ? t->bounds[0] : t->bounds[2]);
+	bottom = y + (real)(t->bounds[0] > t->bounds[2] ? t->bounds[2] : t->bounds[0]);
+	line_height = (real)(font->ascent + font->descent + font->leading);
+	baseline = top - (real)font->ascent;
+	color = h2_menu_color(alpha * t->color[0], t->color[1], t->color[2], t->color[3]);
+	while (*text && baseline - (real)font->descent >= bottom - 0.5f * line_height)
+	{
+		long length = 0, fits = 0, next;
+		real width;
+
+		/* (as many words as fit, or up to a break) */
+		while (text[length] && text[length] != '\r' && text[length] != '\n' && !(text[length] == '|' && text[length + 1] == 'n'))
+		{
+			length++;
+			if ((text[length] == ' ' || !text[length] || text[length] == '\r' || text[length] == '\n' || text[length] == '|') &&
+				h2_menu_text_width(font, text, length) <= right - left)
+			{
+				fits = length;
+			}
+			if (h2_menu_text_width(font, text, length) > right - left && fits)
+				break;
+		}
+		if (!fits || (!text[length] || text[length] == '\r' || text[length] == '\n' || text[length] == '|'))
+			fits = length;
+		width = h2_menu_text_width(font, text, fits);
+		h2_menu_draw_line(frame, font, page, text, fits,
+			(t->flags & 1) ? left : (t->flags & 2) ? right - width : 0.5f * (left + right - width), baseline, color);
+		next = fits;
+		while (text[next] == ' ' || text[next] == '\r' || text[next] == '\n')
+			next++;
+		if (text[next] == '|' && text[next + 1] == 'n')
+			next += 2;
+		if (next == 0)
+			break;
+		text += next;
+		baseline -= line_height;
+	}
+}
+
+/* an item's alpha: its skin's item animations - the focused item's fade
+in (the first), the others' the third's */
+static real h2_menu_item_alpha(struct h2_menu_file_skin const *skin, boolean focused, unsigned long now)
+{
+	if (!skin || skin->animation_count < 3)
 		return focused ? 1.0f : 0.5f;
 	if (focused)
 	{
-		struct h2_menu_file_animation const *in = &f->animations[0];
+		struct h2_menu_file_animation const *in = &skin->animations[0];
 		real t = in->period > 0 ? (real)(now - h2_menu.focus_time) / (real)in->period : 1.0f;
 
 		return t >= 1.0f ? in->alpha[1] : in->alpha[0] + (in->alpha[1] - in->alpha[0]) * t;
 	}
-	return f->animations[2].alpha[1];
+	return skin->animations[2].alpha[1];
 }
 
-/* the widgets of a layer, in their depth bias' order (the lowest first) */
-static void h2_menu_draw_layer(struct h2_menu_frame const *frame, unsigned char layer, real seconds)
+/* the bitmaps an owner has, in their depth bias' order (the lowest first);
+a skin's stand up from their point, (x, y) the item's */
+static void h2_menu_draw_bitmaps(struct h2_menu_frame const *frame, unsigned char owner, boolean focused, real x, real y,
+	real alpha, real seconds)
 {
 	struct h2_menu_file const *f = h2_menu.file;
 	short bias, lowest = 32767, highest = -32768;
@@ -365,7 +426,7 @@ static void h2_menu_draw_layer(struct h2_menu_frame const *frame, unsigned char 
 
 	for (k = 0; k < f->bitmap_count; k++)
 	{
-		if (f->bitmaps[k].layer == layer)
+		if (f->bitmaps[k].owner == owner)
 		{
 			lowest = f->bitmaps[k].bias < lowest ? f->bitmaps[k].bias : lowest;
 			highest = f->bitmaps[k].bias > highest ? f->bitmaps[k].bias : highest;
@@ -375,67 +436,95 @@ static void h2_menu_draw_layer(struct h2_menu_frame const *frame, unsigned char 
 	{
 		for (k = 0; k < f->bitmap_count; k++)
 		{
-			if (f->bitmaps[k].layer == layer && f->bitmaps[k].bias == bias)
-				h2_menu_draw_bitmap(frame, &f->bitmaps[k], h2_menu.bitmap_tags[k], f->bitmaps[k].x, f->bitmaps[k].y, 1.0f, seconds);
+			struct h2_menu_file_bitmap const *b = &f->bitmaps[k];
+			long tag = focused || !(b->flags & 2) ? h2_menu.bitmap_tags[k] : h2_menu.bitmap_other_tags[k];
+
+			if (b->owner != owner || b->bias != bias || tag == NONE)
+				continue;
+			if (owner & H2_MENU_OWNER_SKIN)
+			{
+				real tall = (real)b->height * (b->scale[1] > 0.0f ? b->scale[1] : 1.0f);
+
+				h2_menu_draw_bitmap(frame, b, tag, x + (real)b->x, y + (real)b->y + tall, alpha, seconds);
+			}
+			else
+				h2_menu_draw_bitmap(frame, b, tag, (real)b->x, (real)b->y, alpha, seconds);
 		}
-	}
-	for (k = 0; k < f->text_count; k++)
-	{
-		if (f->texts[k].layer == layer)
-			h2_menu_draw_text(frame, &f->texts[k], f->texts[k].words, 0.0f, 0.0f, 1.0f);
 	}
 }
 
-/* the list: each item its skin's bitmaps (the focused one's image, the
-others' their own) and texts at its place, the first item's the list's */
-static void h2_menu_draw_list(struct h2_menu_frame const *frame, unsigned long now, real seconds)
+/* a screen: its bitmaps, its texts (a description slot the focused item's
+description), its header, then its list: each item its skin's bitmaps
+(the focused one's image, the others' their own) and texts, the first
+item's at the list's point, the others below */
+static void h2_menu_draw_screen(struct h2_menu_frame const *frame, short index, unsigned long now, real seconds)
 {
 	struct h2_menu_file const *f = h2_menu.file;
-	long count = f->item_count, visible = f->list_visible > 0 ? f->list_visible : count, first = 0, i, k;
-	real height = f->item_height > 0 ? (real)f->item_height : 50.0f;
+	struct h2_menu_file_screen const *screen = &f->screens[index];
+	struct h2_menu_file_skin const *skin = screen->list_skin >= 0 ? &f->skins[screen->list_skin] : NULL;
+	unsigned char skin_owner = (unsigned char)(H2_MENU_OWNER_SKIN | (screen->list_skin >= 0 ? screen->list_skin : 0));
+	long count = screen->item_count, visible = screen->list_visible > 0 ? screen->list_visible : count, first = 0, i, k;
+	long focus = h2_menu.focus[index];
+	real height = skin && skin->item_height > 0 ? (real)skin->item_height : 50.0f;
 
+	h2_menu_draw_bitmaps(frame, (unsigned char)index, TRUE, 0.0f, 0.0f, 1.0f, seconds);
+	for (k = 0; k < f->text_count; k++)
+	{
+		struct h2_menu_file_text const *t = &f->texts[k];
+
+		if (t->owner != index)
+			continue;
+		if (t->description)
+		{
+			/* (a description's colour: its own, seen - Halo 2 fades it in) */
+			struct h2_menu_file_text shown = *t;
+
+			shown.color[0] = 1.0f;
+			if (focus >= 0 && focus < count)
+				h2_menu_draw_text(frame, &shown, screen->descriptions[focus], 0.0f, 0.0f, 1.0f);
+		}
+		else
+			h2_menu_draw_text(frame, t, t->words, 0.0f, 0.0f, 1.0f);
+	}
+	/* (its header: the list's skin's font, above the list) */
+	if (screen->header[0] && skin)
+	{
+		for (k = 0; k < f->text_count; k++)
+		{
+			if (f->texts[k].owner == skin_owner)
+			{
+				struct h2_menu_file_text header = f->texts[k];
+
+				header.flags = 1;
+				header.color[0] = 1.0f;
+				header.bounds[0] = (short)(screen->list_y + 120);
+				header.bounds[2] = (short)(screen->list_y + 60);
+				header.bounds[1] = (short)screen->list_x;
+				header.bounds[3] = (short)(screen->list_x + 800);
+				h2_menu_draw_text(frame, &header, screen->header, 0.0f, 0.0f, 1.0f);
+				break;
+			}
+		}
+	}
 	if (count > visible)
 	{
-		first = h2_menu.focus - visible + 1;
+		first = focus - visible + 1;
 		first = first < 0 ? 0 : first > count - visible ? count - visible : first;
 		count = visible;
 	}
-	for (i = 0; i < count; i++)
+	for (i = 0; i < count && skin; i++)
 	{
 		long item = first + i;
-		boolean focused = item == h2_menu.focus;
-		real alpha = h2_menu_item_alpha(focused, now);
-		real x = (real)f->list_x, y = (real)f->list_y - (real)i * height;
-		short bias, lowest = 32767, highest = -32768;
+		boolean focused = item == focus;
+		real alpha = h2_menu_item_alpha(skin, focused, now);
+		real x = (real)screen->list_x, y = (real)screen->list_y - (real)i * height;
 
-		for (k = 0; k < f->bitmap_count; k++)
-		{
-			if (f->bitmaps[k].layer == H2_MENU_LAYER_ITEM)
-			{
-				lowest = f->bitmaps[k].bias < lowest ? f->bitmaps[k].bias : lowest;
-				highest = f->bitmaps[k].bias > highest ? f->bitmaps[k].bias : highest;
-			}
-		}
-		for (bias = lowest; bias <= highest && highest - lowest < 64; bias++)
-		{
-			for (k = 0; k < f->bitmap_count; k++)
-			{
-				struct h2_menu_file_bitmap const *b = &f->bitmaps[k];
-				long tag = focused || !(b->flags & 2) ? h2_menu.bitmap_tags[k] : h2_menu.bitmap_other_tags[k];
-
-				if (b->layer == H2_MENU_LAYER_ITEM && b->bias == bias && tag != NONE)
-				{
-					real tall = (real)b->height * (b->scale[1] > 0.0f ? b->scale[1] : 1.0f);
-
-					h2_menu_draw_bitmap(frame, b, tag, x + (real)b->x, y + (real)b->y + tall, alpha, seconds);
-				}
-			}
-		}
+		h2_menu_draw_bitmaps(frame, skin_owner, focused, x, y, alpha, seconds);
 		/* (its texts: the second - dark - under the first, its shadow) */
 		for (k = f->text_count - 1; k >= 0; k--)
 		{
-			if (f->texts[k].layer == H2_MENU_LAYER_ITEM)
-				h2_menu_draw_text(frame, &f->texts[k], f->items[item], x, y, alpha);
+			if (f->texts[k].owner == skin_owner)
+				h2_menu_draw_text(frame, &f->texts[k], screen->items[item], x, y, alpha);
 		}
 	}
 }
@@ -488,46 +577,97 @@ static boolean h2_menu_pressed(short input, unsigned long now)
 	return pressed;
 }
 
+/* a screen opened over the one open (TRUE), or the one open closed */
+static void h2_menu_open(short screen)
+{
+	if (h2_menu.depth < H2_MENU_STACK && h2_menu.file->screens[screen].item_count > 0)
+	{
+		h2_menu.stack[h2_menu.depth++] = screen;
+		h2_menu.focus[screen] = screen == H2_MENU_SCREEN_DIFFICULTY ? h2_menu.difficulty : 0;
+		h2_menu.focus_time = system_milliseconds();
+		platform_log("h2 menu: %s opened", h2_menu.file->screens[screen].name);
+	}
+	else
+		platform_log("h2 menu: screen %d has nothing to show", screen);
+}
+
+/* an item chosen: the next screen, a level started, or logged */
+static void h2_menu_choose(short screen, long item)
+{
+	struct h2_menu_file_screen const *s = &h2_menu.file->screens[screen];
+	char const *id = s->item_ids[item];
+
+	platform_log("h2 menu: %s chosen (\"%s\")", id, s->items[item]);
+	if (screen == H2_MENU_SCREEN_MAIN && !strcmp(id, "campaign"))
+		h2_menu_open(H2_MENU_SCREEN_DIFFICULTY);
+	else if (screen == H2_MENU_SCREEN_MAIN && !strcmp(id, "settings"))
+		h2_menu_open(H2_MENU_SCREEN_SETTINGS);
+	else if (screen == H2_MENU_SCREEN_DIFFICULTY)
+	{
+		h2_menu.difficulty = (short)item;
+		h2_menu_open(H2_MENU_SCREEN_LEVELS);
+	}
+	else if (screen == H2_MENU_SCREEN_LEVELS && id[0])
+	{
+		/* (the campaign level's load, as map_name does it, at the
+		difficulty chosen) */
+		platform_log("h2 menu: starting %s at difficulty %d", id, h2_menu.difficulty);
+		h2_menu.leaving = TRUE;
+		main_set_difficulty(h2_menu.difficulty);
+		main_set_map_name(id);
+	}
+	else
+		platform_log("h2 menu: nothing behind %s yet", id);
+}
+
 static void h2_menu_update(unsigned long now)
 {
-	struct h2_menu_file const *f = h2_menu.file;
-	long count = f->item_count;
-	boolean wraps = (f->list_flags & 2) != 0;
+	short screen = h2_menu_screen();
+	struct h2_menu_file_screen const *s = &h2_menu.file->screens[screen];
+	long count = s->item_count;
+	boolean wraps = (s->list_flags & 2) != 0;
+	long *focus = &h2_menu.focus[screen];
 
-	if (count < 1 || h2_menu.leaving)
+	if (h2_menu.leaving)
 		return;
-	if (h2_menu_pressed(_h2_menu_up, now))
+	if (count > 0 && h2_menu_pressed(_h2_menu_up, now))
 	{
-		long focus = h2_menu.focus > 0 ? h2_menu.focus - 1 : wraps ? count - 1 : 0;
+		long next = *focus > 0 ? *focus - 1 : wraps ? count - 1 : 0;
 
-		if (focus != h2_menu.focus)
+		if (next != *focus)
 		{
-			h2_menu.focus = focus;
+			*focus = next;
 			h2_menu.focus_time = now;
-			platform_log("h2 menu: focus %s", f->item_ids[focus]);
+			platform_log("h2 menu: focus %s", s->item_ids[next]);
 		}
 	}
-	if (h2_menu_pressed(_h2_menu_down, now))
+	if (count > 0 && h2_menu_pressed(_h2_menu_down, now))
 	{
-		long focus = h2_menu.focus < count - 1 ? h2_menu.focus + 1 : wraps ? 0 : count - 1;
+		long next = *focus < count - 1 ? *focus + 1 : wraps ? 0 : count - 1;
 
-		if (focus != h2_menu.focus)
+		if (next != *focus)
 		{
-			h2_menu.focus = focus;
+			*focus = next;
 			h2_menu.focus_time = now;
-			platform_log("h2 menu: focus %s", f->item_ids[focus]);
+			platform_log("h2 menu: focus %s", s->item_ids[next]);
 		}
 	}
-	if (h2_menu_pressed(_h2_menu_accept, now))
-	{
-		/* (no screen behind any item yet: each one's choice logged) */
-		platform_log("h2 menu: %s chosen (\"%s\"): nothing behind it yet", f->item_ids[h2_menu.focus], f->items[h2_menu.focus]);
-	}
+	if (count > 0 && h2_menu_pressed(_h2_menu_accept, now))
+		h2_menu_choose(screen, *focus);
 	if (h2_menu_pressed(_h2_menu_back, now))
 	{
-		platform_log("h2 menu: back: this engine's main menu");
-		h2_menu.leaving = TRUE;
-		main_goto_main_menu();
+		if (h2_menu.depth > 1)
+		{
+			h2_menu.depth--;
+			h2_menu.focus_time = now;
+			platform_log("h2 menu: back to %s", h2_menu.file->screens[h2_menu_screen()].name);
+		}
+		else
+		{
+			platform_log("h2 menu: back: this engine's main menu");
+			h2_menu.leaving = TRUE;
+			main_goto_main_menu();
+		}
 	}
 }
 
@@ -547,9 +687,7 @@ int h2_menu_draw(void)
 	seconds = (real)(now - h2_menu.start_time) / 1000.0f;
 	h2_menu_update(now);
 	h2_menu_frame_get(&frame);
-	h2_menu_draw_layer(&frame, H2_MENU_LAYER_BACKGROUND, seconds);
-	h2_menu_draw_layer(&frame, H2_MENU_LAYER_SCREEN, seconds);
-	h2_menu_draw_list(&frame, now, seconds);
+	h2_menu_draw_screen(&frame, h2_menu_screen(), now, seconds);
 	return TRUE;
 }
 
