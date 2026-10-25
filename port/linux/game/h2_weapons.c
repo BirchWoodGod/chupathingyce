@@ -83,7 +83,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 72,   /* (72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 74,   /* (74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -92,7 +92,7 @@ enum
 	/* (this engine's 28 and Halo 2's pitch_and_turn, 28: first_person_weapons.c) */
 	H2W_FIRST_PERSON_SLOTS = 29,
 	H2W_PITCH_AND_TURN_SLOT = 28,
-	H2W_MAXIMUM_WEAPONS = 16,
+	H2W_MAXIMUM_WEAPONS = 20,
 	/* weapon, graph, projectile, damage, two firing effects, the Elite's
 	graph, melee and lunge damage; the second trigger's projectile and
 	damage (the plasma pistol's charged bolt), the projectile's detonation,
@@ -276,6 +276,12 @@ struct h2w_weapon
 	short burst_shots;
 	float burst_recovery;
 	unsigned long barrel_flags;
+	/* its trigger's primary barrel (the trigger's @8: the carbine's the
+	second - its first, two shots a pull, a stand-by the trigger never
+	fires) and that barrel's address; its secondary barrel's (@A: the
+	plasma pistol's overcharge), NONE none (h2w_barrels_read) */
+	long barrel_index, second_barrel_index;
+	unsigned long barrel;
 	short trigger_behavior;
 	float error_angle[2];
 	/* the barrel's error (Halo 2's barrel: @38 and @3C the error's rise and
@@ -409,6 +415,18 @@ static struct
 	"ds", which the players' graphs' support class has) */
 	{ "sentinel_beam", "objects\\characters\\sentinel_aggressor\\weapons\\beam\\sentinel_aggressor_beam",
 		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "ds" },
+	/* (T1: the last three stand-ins made Halo 2's. The Covenant carbine on
+	the kit's pistol - a magazine and a 2x zoom; its trigger fires its second
+	barrel, h2w_barrels_read -, the players' graphs' "cb" type. The beam
+	rifle on the kit's plasma rifle - a heat and battery weapon, no magazine
+	(Halo 2's beam rifle: 0.65 heat and 1/18 of its battery a shot), its
+	zoom Halo 2's two levels -, "csr". The Brute plasma rifle on the kit's
+	plasma rifle, the plasma rifle's "pr" type, as Halo 2's graphs have no
+	type of its own) */
+	{ "carbine", "objects\\weapons\\rifle\\covenant_carbine\\covenant_carbine", "weapons\\pistol\\pistol", FALSE, FALSE, "cb" },
+	{ "beam_rifle", "objects\\weapons\\rifle\\beam_rifle\\beam_rifle", "weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "csr" },
+	{ "brute_plasma_rifle", "objects\\weapons\\rifle\\brute_plasma_rifle\\brute_plasma_rifle", "weapons\\plasma rifle\\plasma rifle",
+		FALSE, FALSE, "pr" },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -3561,6 +3579,38 @@ H2_ALIGN static void h2w_projectile_read(struct h2_cache *cache, long tag, struc
 		p->attached_detonation_damage != NONE ? "attached " : "", p->super_detonation_damage != NONE ? "super" : "");
 }
 
+/* a Halo 2 weapon's (its weap at address) barrels: the one its first
+trigger fires (the trigger's primary barrel, @8 of its 0x40; Halo 2's
+latch-zoom fires its secondary, @A, when zoomed - the carbine's and the
+battle rifle's the same barrel) and the second it has (the trigger's
+secondary barrel where it is another - the plasma pistol's overcharge -,
+else the barrel after the first, as before), from the barrels (@2D0, 0xEC
+each) */
+H2_ALIGN static void h2w_barrels_read(struct h2_cache *cache, unsigned long address, struct h2w_weapon *w)
+{
+	long count, trigger_count;
+	unsigned long barrels, triggers;
+	short primary = 0, secondary = NONE;
+
+	w->barrel = 0;
+	w->barrel_index = w->second_barrel_index = NONE;
+	if (!h2_cache_block(cache, address + 0x2D0, 0xEC, &count, &barrels) || count < 1)
+		return;
+	if (h2_cache_block(cache, address + 0x2C8, 0x40, &trigger_count, &triggers) && trigger_count > 0)
+	{
+		primary = h2w_read_short(cache, triggers + 8);
+		secondary = h2w_read_short(cache, triggers + 0xA);
+		if (primary < 0 || primary >= count)
+			primary = 0;
+	}
+	w->barrel_index = primary;
+	w->barrel = barrels + 0xEC * (unsigned long)primary;
+	if (secondary >= 0 && secondary < count && secondary != primary)
+		w->second_barrel_index = secondary;
+	else if (primary == 0 && count > 1)
+		w->second_barrel_index = 1;
+}
+
 /* Halo 2's weapon of a kind made; NULL if it cannot be */
 H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kind)
 {
@@ -3681,9 +3731,12 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	w->ground_scale = h2w_read_real(cache, t.address + 0xC4);
 	if (h2_cache_block(cache, t.address + 0x2C8, 0x40, &count, &block) && count > 0)
 		w->trigger_behavior = h2w_read_short(cache, block + 6);
-	if (h2_cache_block(cache, t.address + 0x2D0, 0xEC, &count, &block) && count > 0)
+	h2w_barrels_read(cache, t.address, w);
+	if (w->barrel)
 	{
 		long projectile;
+
+		block = w->barrel;
 
 		w->barrel_flags = h2_cache_read32(cache, block);
 		w->rounds_per_second = h2w_read_real(cache, block + 4);
@@ -3714,8 +3767,13 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		w->distribution_angle = h2w_read_real(cache, block + 0x6C);
 		projectile = h2_cache_reference(cache, block + 0x8C);
 		h2w_projectile_read(cache, projectile, &w->projectiles[0]);
-		if (count > 1)
-			h2w_projectile_read(cache, h2_cache_reference(cache, block + 0xEC + 0x8C), &w->projectiles[1]);
+		if (w->second_barrel_index != NONE)
+		{
+			unsigned long barrels = w->barrel - 0xEC * (unsigned long)w->barrel_index;
+
+			h2w_projectile_read(cache, h2_cache_reference(cache, barrels + 0xEC * (unsigned long)w->second_barrel_index + 0x8C),
+				&w->projectiles[1]);
+		}
 		if (projectile != NONE && h2_cache_tag_get(cache, projectile, &model_tag))
 		{
 			long damage = h2_cache_reference(cache, model_tag.address + 0x148);
@@ -3781,13 +3839,12 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	/* its firing effects' sounds (its first barrel's firing effects, 0xE4
 	of the barrel, 0x34 each, the firing effect a reference at 4) */
 	{
-		long barrel_count, effect_count, k;
-		unsigned long barrels, effects;
+		long effect_count, k;
+		unsigned long effects;
 
 		w->firing_effect_count = 0;
 		w->firing_sounds[0] = w->firing_sounds[1] = NONE;
-		if (h2_cache_block(cache, t.address + 0x2D0, 0xEC, &barrel_count, &barrels) && barrel_count > 0 &&
-			h2_cache_block(cache, barrels + 0xE4, 0x34, &effect_count, &effects))
+		if (w->barrel && h2_cache_block(cache, w->barrel + 0xE4, 0x34, &effect_count, &effects))
 		{
 			for (k = 0; k < effect_count && w->firing_effect_count < H2W_FIRING_EFFECTS; k++)
 			{
@@ -5780,9 +5837,18 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(region_at(r, root + offsetof(struct weapon_definition, weapon.port_first_person_offset) + 4 * c), w->first_person_offset[c]);
 		}
 		h2w_melee_write(build, r, instances, root, weapon_index, w);
+		/* (its zoom Halo 2's - none where it has none: the magnum on the
+		kit's pistol and the Brute Shot on its rocket launcher zoomed as their
+		stand-ins do; Halo 2's have no zoom) */
+		if (getenv("HALO_H2_WEAPON_LOG") && w->zoom_levels <= 0 &&
+			(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))) > 0)
+		{
+			platform_log("h2 weapon fields: %s zoom levels %d -> 0 (Halo 2's has none)", w->name,
+				(short)read16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count))));
+		}
+		write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels > 0 ? w->zoom_levels : 0);
 		if (w->zoom_levels > 0)
 		{
-			write16(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_level_count)), w->zoom_levels);
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_minimum)), w->zoom[0]);
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.zoom_magnification_maximum)), w->zoom[1]);
 		}

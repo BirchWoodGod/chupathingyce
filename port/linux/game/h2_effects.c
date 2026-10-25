@@ -1954,9 +1954,8 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 	for (i = 0; i < h2w.count; i++)
 	{
 		struct h2w_weapon const *w = h2w.weapons[i];
-		struct h2_cache_tag t;
-		long barrel_count, effect_count, k;
-		unsigned long barrels, effects;
+		long effect_count, k;
+		unsigned long barrels = w->barrel, effects;
 
 		/* (its attachments: the sword's blade_on - the blade's glow, its
 		purple and blue haze and the arc it leaves as it swings - Halo 2's
@@ -1965,11 +1964,9 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		h2fx_world_particles = TRUE;
 		h2fx_attachment_purposes(build, w->h2_tag, name, 'weap');
 		h2fx_world_particles = FALSE;
-		if (!h2_cache_tag_get(cache, w->h2_tag, &t) || !h2_cache_block(cache, t.address + 0x2D0, 0xEC, &barrel_count, &barrels) ||
-			barrel_count < 1)
-		{
+		/* (its trigger's barrel: the carbine's second, h2w_barrels_read) */
+		if (!barrels)
 			continue;
-		}
 		if (h2_cache_block(cache, barrels + 0xE4, 0x34, &effect_count, &effects))
 		{
 			for (k = 0; k < effect_count && k < H2W_FIRING_EFFECTS; k++)
