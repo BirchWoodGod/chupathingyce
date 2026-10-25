@@ -549,7 +549,11 @@ static char const *const h2_menu_sounds[] =
 	"ui\\cursor1",
 	"ui\\forward1",
 	"ui\\back1",
-	"S:ui\\main_menu_music\\menu_music\\loop",
+	/* (mono: the loop's permutations, 36 s to 2.5 min, are 0.5 to 1.9 MB of
+	22 kHz mono Xbox ADPCM, stereo twice that - a permutation more than 1 MB
+	is left out: h2_sound.c's limit) */
+	"ui\\main_menu_music\\menu_music\\loop",
+	"ui\\main_menu_music\\menu_music\\in",
 };
 
 enum
@@ -558,6 +562,7 @@ enum
 	_h2_menu_sound_forward,
 	_h2_menu_sound_back,
 	_h2_menu_sound_music,
+	_h2_menu_sound_music_in,
 };
 
 static void h2_menu_sound(short which)
@@ -568,14 +573,36 @@ static void h2_menu_sound(short which)
 		scripted_sound_new(tag, NONE, 1.0f);
 }
 
-/* the music: started again whenever it has ended (none while the music's
-WMA is not decoded here: no pool sound carries it) */
+/* the music: started again whenever it has ended (its WMA decoded by
+h2_sound_codec.c's FFmpeg decoder) */
 static void h2_menu_music_update(void)
 {
-	long tag = h2_sound_vessel(h2_menu_sounds[_h2_menu_sound_music]);
+	static long scenario_index = NONE;
+	static boolean in_played;
+	long in = h2_sound_vessel(h2_menu_sounds[_h2_menu_sound_music_in]);
+	long loop = h2_sound_vessel(h2_menu_sounds[_h2_menu_sound_music]);
 
-	if (tag != NONE && !h2_menu.leaving && scripted_sound_time(tag) <= 0)
-		scripted_sound_new(tag, NONE, 1.0f);
+	/* (its intro first, once a level; then its loop, again as it ends) */
+	if (scenario_index != global_scenario_index)
+	{
+		scenario_index = global_scenario_index;
+		in_played = FALSE;
+	}
+	if (h2_menu.leaving)
+		return;
+	if (!in_played)
+	{
+		in_played = TRUE;
+		if (in != NONE)
+		{
+			scripted_sound_new(in, NONE, 1.0f);
+			return;
+		}
+	}
+	if (in != NONE && scripted_sound_time(in) > 0)
+		return;
+	if (loop != NONE && scripted_sound_time(loop) <= 0)
+		scripted_sound_new(loop, NONE, 1.0f);
 }
 
 /* ---- the controller */

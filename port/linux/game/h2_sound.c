@@ -546,7 +546,7 @@ static void row_format(
 		int codec = candidates[i].snd.codec;
 
 		all_stereo = all_stereo && h2_gestalt_codec_channels(codec) == 2;
-		all_copy = all_copy && !h2_gestalt_codec_is_opus(codec) && h2_gestalt_codec_channels(codec) == 2 &&
+		all_copy = all_copy && !h2_gestalt_codec_is_opus(codec) && codec != H2_SOUND_CODEC_WMA && h2_gestalt_codec_channels(codec) == 2 &&
 			h2_gestalt_codec_rate(codec) == 44100;
 	}
 	*channels = want_stereo && all_stereo ? 2 : 1;
@@ -575,6 +575,7 @@ static long source_add(
 	unsigned long raw = 0;
 	unsigned long dat;
 	unsigned long first_offset = 0, first_bytes = 0;
+	uint32_t wma_frames = 0;
 
 	source_why = "ok";
 	if (!channels || !rate || permutation->chunk_count < 1 || permutation->chunk_count > H2_SOUND_MAXIMUM_CHUNKS ||
@@ -615,6 +616,25 @@ static long source_add(
 			fits = pool[*pool_count + k].offset <= h2_sound_globals.dat_sizes[dat] &&
 				pool[*pool_count + k].bytes <= h2_sound_globals.dat_sizes[dat] - pool[*pool_count + k].offset;
 		}
+		/* (WMA - the main menu music: its chunk an AM_MEDIA_TYPE, "auds" first,
+		its WAVEFORMATEX at 64; its length the packets' bytes over its average
+		bytes a second - the gestalt's decoded bytes are its coded size) */
+		if (fits && snd->codec == H2_SOUND_CODEC_WMA)
+		{
+			unsigned char header[64 + 18];
+
+			if (permutation->chunk_count == 1 && first_bytes > sizeof(header) && dat_read(dat, first_offset, sizeof(header), header) &&
+				!memcmp(header, "auds", 4))
+			{
+				unsigned long format_bytes = header[60] | header[61] << 8;
+				unsigned long average = header[72] | header[73] << 8 | (unsigned long)header[74] << 16;
+
+				if (average && format_bytes >= 18 && 64 + format_bytes < first_bytes)
+					wma_frames = (uint32_t)((double)(first_bytes - 64 - format_bytes) * (double)rate / (double)average);
+				break;
+			}
+			continue;
+		}
 		if (fits && chunk_plausible(dat, opus, channels, first_offset, first_bytes))
 			break;
 	}
@@ -625,12 +645,13 @@ static long source_add(
 	}
 	s.dat = (uint8_t)dat;
 	s.raw_bytes = (uint32_t)raw;
-	s.kind = (uint8_t)(opus ? H2_SOUND_CODEC_KIND_OPUS : H2_SOUND_CODEC_KIND_XBOX_ADPCM);
+	s.kind = (uint8_t)(opus ? H2_SOUND_CODEC_KIND_OPUS : snd->codec == H2_SOUND_CODEC_WMA ? H2_SOUND_CODEC_KIND_WMA :
+		H2_SOUND_CODEC_KIND_XBOX_ADPCM);
 	s.channels = (uint8_t)channels;
 	s.out_channels = (uint8_t)out_channels;
 	s.rate = (uint32_t)rate;
 	s.out_rate = (uint32_t)out_rate;
-	s.frames = (uint32_t)(permutation->decoded_bytes / (2UL * (unsigned long)channels));
+	s.frames = snd->codec == H2_SOUND_CODEC_WMA ? wma_frames : (uint32_t)(permutation->decoded_bytes / (2UL * (unsigned long)channels));
 	if (!s.frames)
 	{
 		source_why = "no frames";
