@@ -6812,6 +6812,7 @@ static struct
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
+	{ "wraith", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "spectre", 'vehi', "vehicles\\warthog\\warthog" },
 };
 
