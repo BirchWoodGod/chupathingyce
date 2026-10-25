@@ -185,6 +185,23 @@ long h2_bipeds_biped_tag_planned(
 	short biped,
 	long first_tag);
 
+/* (runtime) a biped's name (its tags' "h2\\characters\\<name>_mp\\...") and
+the Halo 2 biped it is made of, NULL past the last */
+char const *h2_bipeds_source_name(
+	short biped);
+char const *h2_bipeds_source_path(
+	short biped);
+
+/* (a placement of one, the scenario's bipeds') its Halo 2 variant (a string
+id) as the placement's variant number (h2_ai_object_variant: the
+variant's index + 1), NONE if none or the placed biped is not the one it
+is made from */
+short h2_bipeds_variant_number(
+	struct h2_cache *cache,
+	short biped,
+	long h2_biped_tag,
+	unsigned long variant_name);
+
 /* what was made of one (FALSE: not made) */
 boolean h2_bipeds_report(
 	struct h2_bipeds const *bipeds,

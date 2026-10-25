@@ -80,8 +80,9 @@ enum
 	H2_PART_SIZE = 0x48,
 	H2_SECTION_MAXIMUM_BYTES = 8 * 1024 * 1024,
 
-	MAXIMUM_NODES = 64,
-	MAXIMUM_SECTIONS = 64,
+	MAXIMUM_NODES = 96,
+	/* (Halo 2's Marine: 75 - Johnson's head the 75th) */
+	MAXIMUM_SECTIONS = 128,
 	MAXIMUM_MARKERS = 64,
 	MAXIMUM_MATERIALS = 32,
 	MAXIMUM_PARTS = 32,
@@ -1254,6 +1255,9 @@ H2_ALIGN static boolean variant_permutation(struct h2_cache *cache, long hlmt_ta
 	{
 		return FALSE;
 	}
+	/* (none named "default": the first a default's - the Marine's first,
+	"johnson", is Johnson's) */
+	chosen = NONE;
 	for (i = 0; i < variant_count; i++)
 	{
 		char name[64];
@@ -1262,6 +1266,16 @@ H2_ALIGN static boolean variant_permutation(struct h2_cache *cache, long hlmt_ta
 		if (!strcmp(name, "default"))
 			chosen = i;
 	}
+	for (i = 0; i < variant_count && chosen == NONE; i++)
+	{
+		char name[64];
+
+		name_of(cache, h2_cache_read32(cache, variants + 0x38 * i), name, sizeof(name));
+		if (!strncmp(name, "default", 7))
+			chosen = i;
+	}
+	if (chosen == NONE)
+		chosen = 0;
 	if (!h2_cache_block(cache, variants + 0x38 * chosen + 0x14, 0x14, &region_count, &regions))
 		return FALSE;
 	for (i = 0; i < region_count; i++)
@@ -2807,6 +2821,43 @@ H2_ALIGN long h2_bipeds_biped_tag(
 	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !bipeds->bipeds[biped].made)
 		return NONE;
 	return bipeds->bipeds[biped].first_tag + _tag_biped;
+}
+
+H2_ALIGN short h2_bipeds_variant_number(
+	struct h2_cache *cache,
+	short biped,
+	long h2_biped_tag,
+	unsigned long variant_name)
+{
+	struct h2_cache_tag t, h;
+	long hlmt, count, i;
+	unsigned long variants;
+
+	if (biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || h2_biped_tag == NONE || !variant_name || variant_name == 0xFFFFFFFFUL ||
+		strcmp(h2_cache_tag_name(cache, h2_biped_tag), biped_sources[biped].biped) ||
+		!h2_cache_tag_get(cache, h2_biped_tag, &t) || (hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE ||
+		!h2_cache_tag_get(cache, hlmt, &h) || !h2_cache_block(cache, h.address + 0x50, 0x38, &count, &variants))
+	{
+		return NONE;
+	}
+	for (i = 0; i < count && i < 32; i++)
+	{
+		if (h2_cache_read32(cache, variants + 0x38 * i) == variant_name)
+			return (short)(i + 1);
+	}
+	return NONE;
+}
+
+H2_ALIGN char const *h2_bipeds_source_name(
+	short biped)
+{
+	return biped >= 0 && biped < NUMBER_OF_H2_BIPEDS ? biped_sources[biped].name : NULL;
+}
+
+H2_ALIGN char const *h2_bipeds_source_path(
+	short biped)
+{
+	return biped >= 0 && biped < NUMBER_OF_H2_BIPEDS ? biped_sources[biped].biped : NULL;
 }
 
 H2_ALIGN long h2_bipeds_biped_tag_planned(

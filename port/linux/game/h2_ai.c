@@ -1651,6 +1651,9 @@ H2_ALIGN boolean h2_ai_write(
 #include "units/units.h"
 #include "devices/devices.h"
 #include "game/players.h"
+#include "models/model_definitions.h"
+#include "objects/object_definitions.h"
+#include "math/real_math.h"
 
 char const *cache_files_map_directory(void);
 long *hs_runtime_arguments_evaluate_all(long thread_index, short maximum, short *count, boolean initialize);
@@ -1817,6 +1820,219 @@ static struct
 	long pending_bsp_time;
 } rt;
 
+/* ---------- the runtime: the characters' variants */
+
+/* Halo 2's model variants (hlmt 0x50, 0x38 each: name; regions at 0x14,
+0x14 each: name, permutations at 8, 0x20 each: name) of each biped
+h2_biped.c made, as this engine's model's regions and permutations: an
+object placed with a variant (h2_level.c: the placement's variant number,
+the variant's index + 1) shows it, one placed without a variant one of
+the model's "default..." variants (a Marine's head Perez, Morgan, Banks,
+Dion or Smith, not each of them Johnson's) */
+enum
+{
+	RT_VARIANT_BIPEDS = NUMBER_OF_H2_BIPEDS,
+	RT_MAXIMUM_VARIANTS = 32,
+	RT_VARIANT_REGIONS = 12,
+	RT_VARIANT_CHOICES = 6,
+};
+
+struct rt_variant
+{
+	char name[32];
+	unsigned char region_count;
+	struct
+	{
+		signed char region;                         /* this engine's model's */
+		unsigned char choice_count;
+		signed char choices[RT_VARIANT_CHOICES];    /* its permutations' (NONE: Halo 2's empty, the region hidden - none made) */
+	} regions[RT_VARIANT_REGIONS];
+};
+
+static struct
+{
+	long definition;
+	short count;
+	short defaults[RT_MAXIMUM_VARIANTS];
+	short default_count;
+	struct rt_variant *variants;
+} rt_variant_bipeds[RT_VARIANT_BIPEDS];
+
+static long rt_variants_applied;
+
+H2_ALIGN static void variants_dispose(void)
+{
+	short b;
+
+	for (b = 0; b < RT_VARIANT_BIPEDS; b++)
+		free(rt_variant_bipeds[b].variants);
+	memset(rt_variant_bipeds, 0, sizeof(rt_variant_bipeds));
+	rt_variants_applied = 0;
+}
+
+/* (a model's region or permutation by name, NONE) */
+H2_ALIGN static short model_region_find(struct model *model, char const *name)
+{
+	short r;
+
+	for (r = 0; r < MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT); r++)
+	{
+		if (!strncmp(TAG_BLOCK_GET_ELEMENT(&model->regions, r, struct model_region)->name, name, TAG_STRING_LENGTH))
+			return r;
+	}
+	return NONE;
+}
+
+H2_ALIGN static short model_permutation_find(struct model_region *region, char const *name)
+{
+	short p;
+
+	for (p = 0; p < MIN(region->permutations.count, MAXIMUM_PERMUTATIONS_PER_MODEL_REGION); p++)
+	{
+		if (!strncmp(TAG_BLOCK_GET_ELEMENT(&region->permutations, p, struct model_region_permutation)->name, name, TAG_STRING_LENGTH))
+			return p;
+	}
+	return NONE;
+}
+
+H2_ALIGN static void variants_read(struct h2_cache *cache)
+{
+	short b;
+
+	for (b = 0; b < RT_VARIANT_BIPEDS; b++)
+	{
+		char ce_name[128];
+		long definition, h2_biped, hlmt, variant_count, i;
+		struct h2_cache_tag t, h;
+		unsigned long variants;
+		struct object_definition *object_definition;
+		struct model *model;
+
+		rt_variant_bipeds[b].definition = NONE;
+		if (!h2_bipeds_source_name(b))
+			continue;
+		snprintf(ce_name, sizeof(ce_name), "h2\\characters\\%s_mp\\%s_mp", h2_bipeds_source_name(b), h2_bipeds_source_name(b));
+		definition = tag_loaded('bipd', ce_name);
+		if (definition == NONE)
+			continue;
+		object_definition = (struct object_definition *)tag_get('obje', definition);
+		if (!object_definition || object_definition->object.model.index == NONE)
+			continue;
+		model = (struct model *)tag_get('mode', object_definition->object.model.index);
+		h2_biped = h2_cache_tag_find(cache, 'bipd', h2_bipeds_source_path(b));
+		if (h2_biped == NONE || !h2_cache_tag_get(cache, h2_biped, &t) || (hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE ||
+			!h2_cache_tag_get(cache, hlmt, &h) || !h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
+		{
+			continue;
+		}
+		variant_count = MIN(variant_count, RT_MAXIMUM_VARIANTS);
+		rt_variant_bipeds[b].variants = calloc((size_t)variant_count, sizeof(struct rt_variant));
+		if (!rt_variant_bipeds[b].variants)
+			continue;
+		rt_variant_bipeds[b].definition = definition;
+		rt_variant_bipeds[b].count = (short)variant_count;
+		for (i = 0; i < variant_count; i++)
+		{
+			struct rt_variant *v = &rt_variant_bipeds[b].variants[i];
+			long region_count, r;
+			unsigned long regions;
+
+			h2_cache_string(cache, h2_cache_read32(cache, variants + 0x38 * i), v->name, sizeof(v->name));
+			if (!strcmp(v->name, "default"))
+				rt_variant_bipeds[b].default_count = 0, rt_variant_bipeds[b].defaults[rt_variant_bipeds[b].default_count++] = (short)i;
+			else if (!strncmp(v->name, "default", 7) && (rt_variant_bipeds[b].default_count == 0 ||
+				strcmp(rt_variant_bipeds[b].variants[rt_variant_bipeds[b].defaults[0]].name, "default")))
+			{
+				rt_variant_bipeds[b].defaults[rt_variant_bipeds[b].default_count++] = (short)i;
+			}
+			if (!h2_cache_block(cache, variants + 0x38 * i + 0x14, 0x14, &region_count, &regions))
+				continue;
+			for (r = 0; r < region_count && v->region_count < RT_VARIANT_REGIONS; r++)
+			{
+				char region_name[64];
+				short region;
+				long permutation_count, k;
+				unsigned long permutations;
+
+				h2_cache_string(cache, h2_cache_read32(cache, regions + 0x14 * r), region_name, sizeof(region_name));
+				region = model_region_find(model, region_name);
+				if (region == NONE || !h2_cache_block(cache, regions + 0x14 * r + 8, 0x20, &permutation_count, &permutations))
+					continue;
+				v->regions[v->region_count].region = (signed char)region;
+				v->regions[v->region_count].choice_count = 0;
+				for (k = 0; k < permutation_count && v->regions[v->region_count].choice_count < RT_VARIANT_CHOICES; k++)
+				{
+					char permutation_name[64];
+					short permutation;
+
+					h2_cache_string(cache, h2_cache_read32(cache, permutations + 0x20 * k), permutation_name, sizeof(permutation_name));
+					permutation = model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
+						permutation_name[0] ? permutation_name : "none");
+					if (permutation != NONE)
+						v->regions[v->region_count].choices[v->regions[v->region_count].choice_count++] = (signed char)permutation;
+				}
+				if (v->regions[v->region_count].choice_count)
+					v->region_count++;
+			}
+		}
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: %s: %d variants (%d defaults)", ce_name, rt_variant_bipeds[b].count, rt_variant_bipeds[b].default_count);
+	}
+}
+
+/* (objects.c, an object made: its regions' permutations chosen) a
+character's variant: the one its placement names (variant_number, the
+variant's index + 1), else one of its defaults */
+H2_ALIGN void h2_ai_object_variant(
+	long object_index,
+	short variant_number)
+{
+	struct object_datum *object = object_get(object_index);
+	short b, chosen = NONE;
+
+	if (object->object.type != _object_type_biped)
+		return;
+	for (b = 0; b < RT_VARIANT_BIPEDS && !(rt_variant_bipeds[b].count && rt_variant_bipeds[b].definition == object->definition_index); b++)
+		;
+	if (b == RT_VARIANT_BIPEDS)
+		return;
+	if (variant_number > 0 && variant_number <= rt_variant_bipeds[b].count)
+		chosen = variant_number - 1;
+	else if (rt_variant_bipeds[b].default_count)
+		chosen = rt_variant_bipeds[b].defaults[rt_variant_bipeds[b].default_count == 1 ? 0 : random_range(0, rt_variant_bipeds[b].default_count)];
+	if (chosen != NONE)
+	{
+		struct rt_variant const *v = &rt_variant_bipeds[b].variants[chosen];
+		short r;
+
+		for (r = 0; r < v->region_count; r++)
+		{
+			short k = v->regions[r].choice_count == 1 ? 0 : random_range(0, v->regions[r].choice_count);
+
+			object->object.region_permutations[v->regions[r].region] = (byte)v->regions[r].choices[k];
+		}
+		rt_variants_applied++;
+	}
+}
+
+/* (object_set_variant <object> <string_id>) */
+H2_ALIGN static short variant_find(long object_index, char const *name)
+{
+	struct object_datum *object = object_get(object_index);
+	short b, i;
+
+	for (b = 0; b < RT_VARIANT_BIPEDS && !(rt_variant_bipeds[b].count && rt_variant_bipeds[b].definition == object->definition_index); b++)
+		;
+	if (b == RT_VARIANT_BIPEDS || !name)
+		return NONE;
+	for (i = 0; i < rt_variant_bipeds[b].count; i++)
+	{
+		if (!strcmp(rt_variant_bipeds[b].variants[i].name, name))
+			return i + 1;
+	}
+	return NONE;
+}
+
 /* ---------- the runtime: the level read */
 
 H2_ALIGN void h2_ai_dispose_from_old_map(
@@ -1831,6 +2047,7 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
+	variants_dispose();
 	free(rt.squads);
 	free(rt.groups);
 	free(rt.orders);
@@ -2075,6 +2292,7 @@ H2_ALIGN void h2_ai_map_loaded(
 			}
 		}
 	}
+	variants_read(cache);
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE;
@@ -3269,6 +3487,53 @@ H2_ALIGN static void object_damage_damage_section_evaluate(short function_index,
 	(void)function_index;
 }
 
+/* (object_set_permutation <object> <string_id region> <string_id
+permutation>): its region shows that permutation (Halo 2's empty one:
+"none", the region hidden) */
+H2_ALIGN static void object_set_permutation_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 3, &count, initialize);
+	struct object_datum *object;
+
+	if (!a)
+		return;
+	object = count > 2 && a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	if (object && a[1] && a[2])
+	{
+		struct object_definition *definition = object_definition_get(object->definition_index);
+		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+		short region = model ? model_region_find(model, (char const *)a[1]) : NONE;
+		short permutation = region != NONE ? model_permutation_find(TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region),
+			((char const *)a[2])[0] ? (char const *)a[2] : "none") : NONE;
+
+		if (permutation != NONE)
+			object->object.region_permutations[region] = (byte)permutation;
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (object_set_variant <object> <string_id>): a character shows that
+variant of its model's */
+H2_ALIGN static void object_set_variant_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 2, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 1 && a[0] != NONE && a[1] && object_try_and_get(a[0]))
+	{
+		short variant = variant_find(a[0], (char const *)a[1]);
+
+		if (variant != NONE)
+			h2_ai_object_variant(a[0], variant);
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
 /* (cs_teleport <point> <point>) */
 H2_ALIGN static void cs_teleport_evaluate(short function_index, long thread_index, boolean initialize)
 {
@@ -3792,6 +4057,8 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_teleport", _hs_type_void, cs_teleport_evaluate, NONE, { 0 } },
 	{ "object_damage_damage_section", _hs_type_void, object_damage_damage_section_evaluate, NONE, { 0 } },
 	{ "cs_pause", _hs_type_void, cs_pause_evaluate, NONE, { 0 } },
+	{ "object_set_permutation", _hs_type_void, object_set_permutation_evaluate, NONE, { 0 } },
+	{ "object_set_variant", _hs_type_void, object_set_variant_evaluate, NONE, { 0 } },
 };
 
 H2_ALIGN struct h2_scripts_native const *h2_ai_natives(
