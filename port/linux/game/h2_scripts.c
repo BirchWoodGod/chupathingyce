@@ -1786,7 +1786,7 @@ static struct
 } const engine_aliases[] =
 {
 	{ "game_save_immediate", "game_save" },
-	{ "game_save_cinematic_skip", "game_save" },
+	{ "game_save_cinematic_skip", "game_save_totally_unsafe" },
 	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
 	{ "object_create_clone", "object_create" },
 	{ "player_effect_set_max_vibration", "player_effect_set_max_rumble" },
@@ -1801,7 +1801,7 @@ static char const *const engine_refused[] =
 	"time_code_show", "time_code_start", "time_code_reset",
 	"camera_control", "camera_set", "camera_time", "unit_get_custom_animation_time", "scenery_get_animation_time",
 	"unit_stop_custom_animation", "switch_bsp", "structure_bsp_index", "print",
-	"map_reset", "game_revert", "cinematic_set_title",
+	"map_reset", "cinematic_set_title",
 };
 
 /* nothing to do here (no stand-in logged): predicting, lighting and

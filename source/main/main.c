@@ -1073,6 +1073,15 @@ void main_revert_map(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port (h2_ai.c): whether a checkpoint asked for is still to be taken */
+boolean main_checkpoint_pending(
+	void)
+{
+	return main_globals.saving_map;
+}
+#endif
+
 void main_skip_cinematic(
 	void)
 {

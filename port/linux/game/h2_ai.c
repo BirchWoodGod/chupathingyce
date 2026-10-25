@@ -1671,6 +1671,8 @@ void ai_scripting_set_blind(long ai_reference, boolean blind);
 void ai_scripting_set_deaf(long ai_reference, boolean deaf);
 void ai_scripting_exit_vehicle(long ai_reference);
 void ai_scripting_allegiance_remove(short team1_index, short team2_index);
+void main_switch_structure_bsp(short structure_bsp_index);
+boolean main_checkpoint_pending(void);
 
 enum
 {
@@ -1807,6 +1809,8 @@ static struct
 	long kills_by_player, kills_by_ai, player_deaths;
 	long last_update_time;
 	long reverts;
+	short pending_bsp;
+	long pending_bsp_time;
 } rt;
 
 /* ---------- the runtime: the level read */
@@ -1830,6 +1834,7 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 	for (i = 0; i < rt.point_set_count; i++)
 		free(rt.point_sets[i].points);
 	memset(&rt, 0, sizeof(rt));
+	rt.pending_bsp = NONE;
 }
 
 /* (h2_scripts.h) Halo 2's scripts' switch_bsp and structure_bsp_index on a
@@ -1841,14 +1846,41 @@ H2_ALIGN static boolean bsp_switcher(short h2_bsp_index)
 
 	if (!scenario || h2_bsp_index < 0 || h2_bsp_index >= scenario->structure_bsp_references.count)
 		return FALSE;
-	if (h2_bsp_index != global_structure_bsp_index)
-		scenario_switch_structure_bsp(h2_bsp_index);
+	/* (as this engine's switch_bsp: asked of the main loop, which switches
+	between ticks - a checkpoint asked for before it saves the BSP it was
+	asked in, a revert forgets it) */
+	/* (a tick later: a checkpoint the same script asked for - Halo 2's
+	cinematic_skip_start saves, then its cutscene switches - is taken first,
+	in the BSP it was asked in) */
+	rt.pending_bsp = h2_bsp_index;
+	rt.pending_bsp_time = game_time_get();
 	return TRUE;
 }
 
 H2_ALIGN static short bsp_current(void)
 {
 	return global_structure_bsp_index;
+}
+
+static void bsp_pending_update(void)
+{
+	if (rt.pending_bsp == NONE || !rt.map_name[0])
+		return;
+	if (game_time_get() < rt.pending_bsp_time)
+	{
+		/* (a revert since: the request forgotten, as this engine's are) */
+		rt.pending_bsp = NONE;
+		return;
+	}
+	if (game_time_get() > rt.pending_bsp_time && (!main_checkpoint_pending() || game_time_get() > rt.pending_bsp_time + 60))
+	{
+		if (rt.pending_bsp != global_structure_bsp_index)
+			main_switch_structure_bsp(rt.pending_bsp);
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: switch_bsp %d asked at tick %ld, sent at tick %ld (checkpoint pending %d)", rt.pending_bsp,
+				rt.pending_bsp_time, game_time_get(), main_checkpoint_pending());
+		rt.pending_bsp = NONE;
+	}
 }
 
 H2_ALIGN void h2_ai_map_loaded(
@@ -2045,6 +2077,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
 		rt.command_scripts[i].actor_index = NONE;
 	snprintf(rt.map_name, sizeof(rt.map_name), "%s", map_name);
+	rt.pending_bsp = NONE;
 	h2_scripts_set_bsp_switcher(bsp_switcher, bsp_current);
 	rt.loaded = rt.squad_count > 0;
 	if (rt.loaded)
@@ -3664,6 +3697,7 @@ H2_ALIGN void h2_ai_update(
 {
 	short i;
 
+	bsp_pending_update();
 	if (!rt.loaded || !table_build())
 		return;
 	/* (a revert to a checkpoint: the game's state is the checkpoint's - its
@@ -3685,6 +3719,7 @@ H2_ALIGN void h2_ai_update(
 		for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 			rt.actor_location[i] = NONE;
 		rt.watched_count = 0;
+		rt.last_report_time = 0;
 		platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
 	}
 	rt.last_update_time = game_time_get();
