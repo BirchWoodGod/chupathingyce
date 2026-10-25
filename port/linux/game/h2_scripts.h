@@ -43,6 +43,19 @@ enum
 	H2_SCRIPTS_MAXIMUM_NODES = 0x7FFF,
 };
 
+/* ---------- structures */
+
+/* a function of Halo 2's played here (h2_scripts.c's own, h2_ai.c's): its
+name, return type, evaluate and parameters (NONE: any, evaluated in turn) */
+struct h2_scripts_native
+{
+	char const *name;
+	short return_type;
+	void (*evaluate)(short function_index, long thread_index, boolean initialize);
+	short parameter_count;
+	short parameter_types[8];
+};
+
 /* ---------- prototypes/H2_SCRIPTS.C */
 
 struct h2_cache;

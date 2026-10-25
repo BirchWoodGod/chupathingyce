@@ -196,8 +196,10 @@ struct made_biped
 
 	struct h2_graph *graph;
 
-	/* where its tags are, from the first (written) */
+	/* where its tags are, from the first (written); and from the bipeds'
+	first, as gathered */
 	long first_tag;
+	long local_first_tag;
 	struct h2_biped_report report;
 };
 
@@ -2384,6 +2386,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 				((long)heap_in_use() - (long)heap_before) / 1024);
 		biped->made = TRUE;
 		biped->first_tag = tags;
+		biped->local_first_tag = tags;
 		tags += _tag_shaders + biped->shader_count;
 		/* the report */
 		{
@@ -2795,4 +2798,23 @@ H2_ALIGN boolean h2_bipeds_report(
 		return FALSE;
 	*report = bipeds->bipeds[biped].report;
 	return TRUE;
+}
+
+H2_ALIGN long h2_bipeds_biped_tag(
+	struct h2_bipeds const *bipeds,
+	short biped)
+{
+	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !bipeds->bipeds[biped].made)
+		return NONE;
+	return bipeds->bipeds[biped].first_tag + _tag_biped;
+}
+
+H2_ALIGN long h2_bipeds_biped_tag_planned(
+	struct h2_bipeds const *bipeds,
+	short biped,
+	long first_tag)
+{
+	if (!bipeds || biped < 0 || biped >= NUMBER_OF_H2_BIPEDS || !bipeds->bipeds[biped].made)
+		return NONE;
+	return first_tag + bipeds->bipeds[biped].local_first_tag + _tag_biped;
 }

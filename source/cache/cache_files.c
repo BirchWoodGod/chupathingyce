@@ -1794,6 +1794,12 @@ long scenario_tags_load(
 				extern void h2_rules_map_loaded(char const *map_name);
 
 				h2_rules_map_loaded(stripped_scenario_name);
+				{
+					/* port: a Halo 2 campaign level's AI (h2_ai.c) */
+					extern void h2_ai_map_loaded(char const *map_name);
+
+					h2_ai_map_loaded(stripped_scenario_name);
+				}
 			}
 #endif
 		}
