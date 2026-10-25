@@ -3216,6 +3216,16 @@ void object_compute_node_matrices(
 		object_nodes[0].position = object->object.position;
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's cinematics pose the objects they animate
+	(port/linux/game/h2_cinematics.c) */
+	{
+		extern void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count);
+
+		h2_cinematics_node_matrices(object_index, object_nodes,
+			(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)));
+	}
+#endif
 	matrix4x3_transform_point(object_nodes, &object_definition->object.bounding_offset, &object->object.bounding_sphere_center);
 	object->object.bounding_sphere_radius = object_definition->object.bounding_radius;
 	
