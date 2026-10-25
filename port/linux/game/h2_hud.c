@@ -19,6 +19,7 @@ the screen in four mirrored quarters, dim, red).
 #include "h2_level.h"
 #include "game/game.h"
 #include "game/game_engine.h"
+#include "game/game_globals.h"
 #include "game/players.h"
 #include "interface/hud_definitions.h"
 #include "interface/interface.h"
@@ -44,6 +45,7 @@ the screen in four mirrored quarters, dim, red).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* ---------- constants */
 
@@ -99,6 +101,10 @@ static struct
 	struct h2_hud_loaded huds[H2_HUD_MAXIMUM_HUDS];
 	long widget_count;
 	struct h2_hud_widget widgets[H2_HUD_MAXIMUM_WIDGETS];
+	/* the waypoint arrows (the nav points' looks) and their images' tags */
+	short waypoint_count;
+	struct h2_hud_file_waypoint waypoints[H2_HUD_MAXIMUM_WAYPOINTS];
+	long waypoint_tags[H2_HUD_MAXIMUM_WAYPOINTS][H2_HUD_WAYPOINT_IMAGES];
 } h2_hud;
 
 void platform_log(char const *format, ...);
@@ -128,6 +134,7 @@ static void h2_hud_load(void)
 	h2_hud.hud_count = 0;
 	h2_hud.widget_count = 0;
 	h2_hud.motion_range = h2_hud.motion_minimum_speed = 0.0f;
+	h2_hud.waypoint_count = 0;
 	snprintf(path, sizeof(path), "t:\\h2\\%s.h2hud", h2_hud.level);
 	file = fopen(path, "rb");
 	if (!file)
@@ -179,9 +186,35 @@ static void h2_hud_load(void)
 		}
 		h2_hud.hud_count++;
 	}
+	/* the waypoint arrows */
+	if (h2_hud.hud_count == header.hud_count)
+	{
+		for (h = 0; h < header.waypoint_count && h < H2_HUD_MAXIMUM_WAYPOINTS; h++)
+		{
+			struct h2_hud_file_waypoint *waypoint = &h2_hud.waypoints[h];
+			short k;
+
+			if (fread(waypoint, sizeof(*waypoint), 1, file) != 1)
+				break;
+			waypoint->name[sizeof(waypoint->name) - 1] = 0;
+			for (k = 0; k < H2_HUD_WAYPOINT_IMAGES; k++)
+			{
+				waypoint->bitmap[k][sizeof(waypoint->bitmap[k]) - 1] = 0;
+				h2_hud.waypoint_tags[h][k] = waypoint->bitmap[k][0] ? tag_loaded('bitm', waypoint->bitmap[k]) : NONE;
+			}
+			h2_hud.waypoint_count++;
+		}
+	}
 	fclose(file);
 	h2_hud.loaded = h2_hud.hud_count > 0;
-	platform_log("h2 hud: %s: %ld HUDs, %ld widgets", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count);
+	platform_log("h2 hud: %s: %ld HUDs, %ld widgets, %d waypoint arrows", h2_hud.level, h2_hud.hud_count, h2_hud.widget_count,
+		(int)h2_hud.waypoint_count);
+	/* (a campaign level's: the difficulty played and its scales, Halo 2's
+	globals' - h2_biped.c) */
+	if (!game_engine_running())
+		platform_log("h2 difficulty: %s on difficulty %d: enemy damage x%.2f, enemy recharge x%.2f, rate of fire x%.2f", h2_hud.level,
+			(int)game_difficulty_level_get(), game_difficulty_get_value(_game_difficulty_value_enemy_damage),
+			game_difficulty_get_value(_game_difficulty_value_enemy_recharge), game_difficulty_get_value(_game_difficulty_value_rate_of_fire));
 }
 
 /* (motion_sensor.c) a Halo 2 level's motion sensor: its range and the slowest
@@ -1542,8 +1575,9 @@ hud_list:
 			else
 			{
 				h2_hud_draw_bitmap(local_player_index, widget, state);
-				/* this engine's blips on Halo 2's motion sensor (its middle) */
-				if (!hud->owner[0] && !strcmp(widget->file.name, "motion_tracker_background") && game_engine_running())
+				/* this engine's blips on Halo 2's motion sensor (its middle;
+				a campaign level's enemies and allies too) */
+				if (!hud->owner[0] && !strcmp(widget->file.name, "motion_tracker_background"))
 				{
 					point2d point;
 					real scale;
@@ -1558,6 +1592,93 @@ hud_list:
 			}
 		}
 	}
+}
+
+short h2_hud_waypoint_count(void)
+{
+	h2_hud_load();
+	return h2_hud.loaded ? h2_hud.waypoint_count : 0;
+}
+
+short h2_hud_waypoint_index(char const *name)
+{
+	short i;
+
+	h2_hud_load();
+	for (i = 0; name && h2_hud.loaded && i < h2_hud.waypoint_count; i++)
+	{
+		if (!strcasecmp(h2_hud.waypoints[i].name, name))
+			return i;
+	}
+	return NONE;
+}
+
+int h2_hud_nav_point_draw(short local_player_index, short nav_index, short screen_type, real x, real y, real theta,
+	real distance)
+{
+	struct h2_hud_file_waypoint const *waypoint;
+	struct bitmap_data *bitmap;
+	struct dynamic_screen_vertex vertices[4];
+	struct rasterizer_dynamic_screen_geometry_parameters parameters;
+	real height = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+	real scale, half_wide, half_high, c, s, opacity;
+	unsigned long r, g, b, a;
+	long tag;
+	short k, image = screen_type;
+
+	(void)local_player_index;
+	(void)distance;
+	h2_hud_load();
+	if (!h2_hud.loaded || !h2_hud.waypoint_count)
+		return FALSE;
+	/* (a navpoint not of the file's: its first, "default") */
+	if (nav_index < 0 || nav_index >= h2_hud.waypoint_count)
+		nav_index = 0;
+	waypoint = &h2_hud.waypoints[nav_index];
+	if (image < 0 || image >= H2_HUD_WAYPOINT_IMAGES)
+		image = 0;
+	/* (occluded with no image of its own: the on screen one) */
+	if (h2_hud.waypoint_tags[nav_index][image] == NONE)
+		image = 0;
+	tag = h2_hud.waypoint_tags[nav_index][image];
+	if (tag == NONE || !waypoint->canvas_width[image] || !waypoint->canvas_height[image] ||
+		!(bitmap = bitmap_group_get_bitmap_from_sequence(tag, 0, 0)))
+	{
+		/* (drawn as nothing: Halo 2's HUD has it, this engine's arrow is not
+		drawn over it) */
+		return TRUE;
+	}
+	/* (Halo 2's HUD size: its 640x480 layout over the view's height, as
+	the widgets; an image halved shift times drawn as many times twice) */
+	scale = height / 960.0f * h2_hud_user_scale() * (real)(1 << waypoint->shift[image]);
+	half_wide = 0.5f * (real)waypoint->width[image] * scale;
+	half_high = 0.5f * (real)waypoint->height[image] * scale;
+	c = (real)cos(theta);
+	s = (real)sin(theta);
+	opacity = waypoint->opacity > 0.0f && waypoint->opacity <= 1.0f ? waypoint->opacity : 1.0f;
+	r = (waypoint->color >> 16) & 255, g = (waypoint->color >> 8) & 255, b = waypoint->color & 255;
+	a = (unsigned long)(255.0f * opacity + 0.5f);
+	for (k = 0; k < 4; k++)
+	{
+		boolean right = ((k + 1) & 2) != 0, bottom = k > 1;
+		real dx = right ? half_wide : -half_wide, dy = bottom ? half_high : -half_high;
+
+		vertices[k].position.x = x + dx * c - dy * s;
+		vertices[k].position.y = y + dx * s + dy * c;
+		vertices[k].texture_coordinates.x = right ? (real)waypoint->width[image] / (real)waypoint->canvas_width[image] : 0.0f;
+		vertices[k].texture_coordinates.y = bottom ? (real)waypoint->height[image] / (real)waypoint->canvas_height[image] : 0.0f;
+		vertices[k].color = (a << 24) | (r << 16) | (g << 8) | b;
+	}
+	csmemset(&parameters, 0, sizeof(parameters));
+	parameters.map_texture_scale[0].i = parameters.map_texture_scale[0].j = 1.0f;
+	parameters.map_scale[0].i = parameters.map_scale[0].j = 1.0f;
+	parameters.framebuffer_blend_function = 0;
+	parameters.map[0] = bitmap;
+	rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
+	if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 30) == 0)
+		platform_log("h2 hud: nav point '%s' %s at %.0f %.0f turned %.2f, %.1f away", waypoint->name,
+			image == 0 ? "on screen" : image == 1 ? "off screen" : "occluded", x, y, theta, distance);
+	return TRUE;
 }
 
 int h2_hud_draw(

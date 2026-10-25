@@ -159,12 +159,14 @@ static unsigned long game_state_persistent_storage_generation = 1;
 /* (port) the save file's name without its extension: the campaign's
 (savegame) unless game_state_set_persistent_storage_custom chose the
 custom campaign maps' own (savegame_custom: a Custom Edition or MCC mod
-campaign map's Save and Quit, kept apart from the stock campaign's) */
+campaign map's Save and Quit, kept apart from the stock campaign's; 2 a
+Halo 2 campaign level's, savegame_h2) */
 static boolean game_state_persistent_storage_custom;
 static char const *game_state_persistent_storage_name(
 	void)
 {
-	return game_state_persistent_storage_custom ? "savegame_custom" : "savegame";
+	return game_state_persistent_storage_custom == 2 ? "savegame_h2" :
+		game_state_persistent_storage_custom ? "savegame_custom" : "savegame";
 }
 static struct
 {
@@ -832,7 +834,8 @@ boolean game_state_set_persistent_storage_custom(
 {
 	boolean previous = game_state_persistent_storage_custom;
 
-	game_state_persistent_storage_custom = custom ? TRUE : FALSE;
+	/* (2: a Halo 2 campaign level's, savegame_h2) */
+	game_state_persistent_storage_custom = custom == 2 ? 2 : custom ? TRUE : FALSE;
 	return previous;
 }
 

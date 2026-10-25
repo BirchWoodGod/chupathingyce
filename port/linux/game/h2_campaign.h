@@ -48,4 +48,19 @@ as switch_bsp does); FALSE if the scenario has none so named */
 boolean h2_campaign_switch_bsp_by_name(
 	char const *name);
 
+/* (h2_scripts.c) the campaign's functions of Halo 2's scripts played here:
+unit_add_equipment (the level's starting profiles, Halo 2's), the nav
+points (activate_team_nav_point_*, breadcrumbs_*: Halo 2's waypoint
+arrows, h2_hud.c) */
+struct h2_scripts_native;
+struct h2_scripts_native const *h2_campaign_natives(
+	long *count);
+
+/* (hud_nav_points.c) the point a script's nav point stands at (its
+reference: breadcrumbs_activate_team_nav_point_position's); FALSE if not
+known */
+boolean h2_campaign_nav_point_position(
+	long index,
+	real_point3d *position);
+
 #endif

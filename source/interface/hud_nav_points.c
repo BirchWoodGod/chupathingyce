@@ -142,8 +142,21 @@ enum
 {
 	_hud_nav_point_type_flag,
 	_hud_nav_point_type_object,
-	_hud_nav_point_type_game_engine_flag
+	_hud_nav_point_type_game_engine_flag,
+#ifdef HALO_LINUX
+	/* port: a point a Halo 2 campaign level's script names
+	(breadcrumbs_activate_team_nav_point_position, h2_campaign.c: the
+	reference its point's index) */
+	_hud_nav_point_type_port_position,
+#endif
 };
+
+#ifdef HALO_LINUX
+#include "h2_hud.h"
+#include "game/game_engine.h"
+
+boolean h2_campaign_nav_point_position(long index, real_point3d *position);
+#endif
 
 enum waypoint_type
 {
@@ -679,6 +692,37 @@ void hud_unit_deactivate_nav_point_with_object(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: (h2_campaign.c) a Halo 2 level's nav point at a point of its own -
+the reference its point's index (h2_campaign_nav_point_position) - shown
+to every local player, or taken away */
+void hud_port_activate_nav_point_with_position(
+	short nav_index,
+	long position_index,
+	float vertical_offset)
+{
+	hud_activate_global_nav_point(nav_index, _hud_nav_point_type_port_position, (short)position_index, vertical_offset);
+
+	return;
+}
+
+void hud_port_deactivate_nav_point_with_position(
+	long position_index)
+{
+	struct data_iterator player_iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&player_iterator, player_data);
+	while ((player = data_iterator_next(&player_iterator))!=NULL)
+	{
+		if (player->local_player_index!=NONE)
+			hud_deactivate_nav_point(player_iterator.datum_index, _hud_nav_point_type_port_position, position_index);
+	}
+
+	return;
+}
+#endif
+
 short hud_get_nav_point_render_type(
 	short local_player_index,
 	real_point3d const *head,
@@ -737,6 +781,9 @@ void custom_render_nav_point(
 	real horizontal_component;
 	real radius_product;
 	real theta;
+#ifdef HALO_LINUX
+	boolean halo2;
+#endif
 
 	csmemset(stack_buffer, 0x62, sizeof(stack_buffer));
 
@@ -751,10 +798,21 @@ void custom_render_nav_point(
 	}
 #endif
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 campaign level's nav point is its HUD's waypoint
+	arrow, drawn by h2_hud.c (nav_index its HUD globals' arrow's, not this
+	engine's; a multiplayer game's are this engine's, as before) */
+	halo2 = !game_engine_running() && h2_hud_waypoint_count() > 0;
+	arrow = halo2 ? NULL : TAG_BLOCK_GET_ELEMENT(
+		&hud_globals->waypoint.arrows,
+		nav_index,
+		struct hud_waypoint_arrow);
+#else
 	arrow = TAG_BLOCK_GET_ELEMENT(
 		&hud_globals->waypoint.arrows,
 		nav_index,
 		struct hud_waypoint_arrow);
+#endif
 	view_point = *position;
 
 	{
@@ -799,7 +857,8 @@ void custom_render_nav_point(
 	/* port: Halo: CE Anniversary's arrows, twice the Xbox's with Halo PC's
 	half HUD scale, at the Xbox's size (hud_draw.c hud_mcc_bitmap_scale; the
 	distance beside one is placed by it too) */
-	arrow_scale *= hud_mcc_bitmap_scale(hud_globals->waypoint.arrow_bitmap.index, FALSE);
+	if (!halo2)
+		arrow_scale *= hud_mcc_bitmap_scale(hud_globals->waypoint.arrow_bitmap.index, FALSE);
 #endif
 
 	matrix4x3_transform_point(
@@ -851,7 +910,11 @@ void custom_render_nav_point(
 		screen_point.x *= scale;
 		screen_point.y *= scale;
 
+#ifdef HALO_LINUX
+		if (halo2 || !TEST_FLAG(arrow->flags, _hud_waypoint_dont_rotate_offscreen_bit))
+#else
 		if (!TEST_FLAG(arrow->flags, _hud_waypoint_dont_rotate_offscreen_bit))
+#endif
 		{
 			theta = -arctangent(screen_point.x, screen_point.y);
 		}
@@ -866,6 +929,13 @@ void custom_render_nav_point(
 		"c:\\halo\\SOURCE\\interface\\hud_nav_points.c",
 		615,
 		waypoint_type!=NONE);
+#ifdef HALO_LINUX
+	if (halo2)
+	{
+		h2_hud_nav_point_draw(local_player_index, nav_index, waypoint_type, screen_point.x, screen_point.y, theta, distance);
+		return;
+	}
+#endif
 
 	{
 		long bitmap_group_index = hud_globals->waypoint.arrow_bitmap.index;
@@ -1040,6 +1110,13 @@ void hud_render_nav_points(
 				}
 				break;
 
+#ifdef HALO_LINUX
+			case _hud_nav_point_type_port_position:
+				if (!h2_campaign_nav_point_position(nav_point->reference_index, &position))
+					continue;
+				break;
+#endif
+
 			/* position is left unassigned only by this default arm. Not reached unassigned: the
 			 * arm's assertion failure calls system_exit, which does not return in January
 			 * (0x47c960 jumps to halt_and_catch_fire 0x4f21c0, which loops or calls exit).
@@ -1140,6 +1217,20 @@ static void hud_update_nav_point_local_player(
 						(short)nav_point->reference_index);
 				}
 				break;
+
+#ifdef HALO_LINUX
+			case _hud_nav_point_type_port_position:
+				/* (a point not known - a save resumed by another run of the
+				game, its points not named again yet: none) */
+				if (!h2_campaign_nav_point_position(nav_point->reference_index, &position))
+				{
+					nav_point->type = NONE;
+					nav_point->reference_index = NONE;
+					nav_point->nav_index = NONE;
+					continue;
+				}
+				break;
+#endif
 
 			default:
 				break;

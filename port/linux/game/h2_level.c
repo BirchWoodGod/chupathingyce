@@ -10544,7 +10544,8 @@ H2_ALIGN boolean h2_level_build(
 		{
 			unsigned long bsps = region_block(&tags, scenario_root + 0x5A4, build->bsps ? build->bsp_count : 1, 32);
 			unsigned long starts;
-			unsigned long profiles;
+			unsigned long profiles, h2_profiles = 0;
+			long profile_count = 0;
 			long start_count = 0;
 			unsigned long h2_starts = 0;
 			struct h2_cache_tag scenario;
@@ -10612,8 +10613,68 @@ H2_ALIGN boolean h2_level_build(
 			/* a multiplayer scenario (its type at 0x3C) */
 			if (multiplayer)
 				write16(region_at(&tags, scenario_root + 0x3C), 1);
-			profiles = region_block(&tags, scenario_root + 0x348, 1, 104);
-			if (!tags.b.failed)
+			/* a campaign level's starting profiles: Halo 2's (0xF8, 0x44
+			each: name, starting health and shield damage at 0x20, primary
+			weapon at 0x28 and its rounds loaded and total at 0x30, the
+			secondary's at 0x34, frag and plasma grenades at 0x40), in its
+			order - the player spawns with the first (players.c), a script's
+			unit_add_equipment names one (h2_scripts.c). Their weapons are
+			the level's own (made or stand-ins, as the AI's) */
+			profile_count = 0;
+			if (!multiplayer && h2_cache_block(build->cache, scenario.address + 0xF8, 0x44, &profile_count, &h2_profiles) &&
+				profile_count > 0)
+			{
+				struct ai_lookup_context weapons;
+
+				weapons.bipeds = NULL;
+				weapons.cache = build->cache;
+				weapons.stand_in_kit = stand_in_kit;
+				weapons.tags = &tags;
+				weapons.instances = instances;
+				if (profile_count > 32)
+					profile_count = 32;
+				profiles = region_block(&tags, scenario_root + 0x348, profile_count, 104);
+				for (count = 0; count < profile_count && !tags.b.failed; count++)
+				{
+					unsigned char h[0x44];
+					unsigned char const *at = h2_cache_at(build->cache, h2_profiles + 0x44 * count, 0x44);
+					long weapon[2];
+					int k;
+
+					if (!at)
+						break;
+					memcpy(h, at, sizeof(h));
+					weapon[0] = ai_lookup_weapon(&weapons, h2_cache_reference(build->cache, h2_profiles + 0x44 * count + 0x28));
+					weapon[1] = ai_lookup_weapon(&weapons, h2_cache_reference(build->cache, h2_profiles + 0x44 * count + 0x34));
+					for (k = 0; k < 2; k++)
+					{
+						unsigned long field = profiles + 104 * count + (k ? 0x3C : 0x28);
+
+						region_reference(&tags, field, 'weap', weapon[k] != NONE ? read32(region_at(&tags, instances + 32 * weapon[k] + 12)) : 0xFFFFFFFFUL);
+						write16(region_at(&tags, field + 0x10), weapon[k] != NONE ? read16(h + (k ? 0x3C : 0x30)) : 0);
+						write16(region_at(&tags, field + 0x12), weapon[k] != NONE ? read16(h + (k ? 0x3E : 0x32)) : 0);
+					}
+					{
+						unsigned char *o = region_at(&tags, profiles + 104 * count);
+
+						memcpy(o, h, 31);
+						o[31] = 0;
+						/* (this engine's modifiers are added to a unit's emptied
+						vitality: full less Halo 2's damage) */
+						writef(o + 0x20, 1.0f - readf(h + 0x20));
+						writef(o + 0x24, 1.0f - readf(h + 0x24));
+						o[0x50] = h[0x40];
+						o[0x51] = h[0x41];
+					}
+					if (getenv("HALO_H2_DEBUG") || count == 0)
+						platform_log("h2 level: starting profile %ld '%.31s': %s %d/%d, %s %d/%d, grenades %d/%d", count, (char const *)h,
+							weapon[0] != NONE ? "weapon" : "no weapon", read16(h + 0x30), read16(h + 0x32),
+							weapon[1] != NONE ? "weapon" : "no weapon", read16(h + 0x3C), read16(h + 0x3E), h[0x40], h[0x41]);
+				}
+			}
+			else
+				profiles = region_block(&tags, scenario_root + 0x348, 1, 104);
+			if (!tags.b.failed && !profile_count)
 			{
 				unsigned char *o = region_at(&tags, profiles);
 

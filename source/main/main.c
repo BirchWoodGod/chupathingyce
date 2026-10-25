@@ -1452,7 +1452,18 @@ boolean main_current_level_is_custom_campaign(
 	char const *name = main_globals.soloplayer_map_name;
 
 	return main_globals.connection == _game_connection_local && !game_engine_running() &&
-		(custom_edition_level_name(name) || custom_edition_mods_level_name(name));
+		(custom_edition_level_name(name) || custom_edition_mods_level_name(name) || main_current_level_is_h2_campaign());
+}
+
+/* (port) whether the level being played alone is a Halo 2 campaign level
+(h2_level.c makes it from the player's own map): it saves and resumes as
+a custom campaign map does, in a save of its own (savegame_h2.bin) */
+boolean main_current_level_is_h2_campaign(
+	void)
+{
+	boolean h2_rules_level(void);
+
+	return main_globals.connection == _game_connection_local && !game_engine_running() && h2_rules_level();
 }
 #endif
 
@@ -5729,6 +5740,13 @@ static void main_test_commands_update(
 						(long)player->network_player_data.machine_index, tag_get_name(definition_index),
 						weapon_index != NONE && unit_add_weapon_to_inventory(player->unit_index, weapon_index,
 							_unit_add_weapon_replace) ? "held" : "not taken");
+					/* (why not: the unit, its seat's label and the weapon's) */
+					if (weapon_index != NONE && object_get(weapon_index)->object.parent_object_index != player->unit_index)
+						platform_log("test command: unit %s (parent %lx), weapon label '%s', connected %d, usable %d",
+							tag_get_name(object_get(player->unit_index)->definition_index),
+							(unsigned long)object_get(player->unit_index)->object.parent_object_index, weapon_get_label(weapon_index),
+							TEST_FLAG(object_get(weapon_index)->object.flags, _object_connected_to_map_bit) ? 1 : 0,
+							(int)unit_can_use_weapon(player->unit_index, weapon_index));
 				}
 			}
 			if (definition_index == NONE)
