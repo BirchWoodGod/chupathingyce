@@ -1315,6 +1315,13 @@ static struct
 	{ "warthog_b_g", { "warthog_b_g", NULL } },
 	{ "ghost_b_b", { "ghost_b_b", NULL } },
 	{ "ghost_b_l", { "ghost_b_l", NULL } },
+	/* (the vehicles made since - h2_vehicles.c's boarding seats) */
+	{ "banshee_b_d", { "banshee_b_d", NULL } },
+	{ "scorpion_b_d_l", { "scorpion_b_d_l", NULL } },
+	{ "scorpion_b_d_r", { "scorpion_b_d_r", NULL } },
+	{ "spectre_b_d", { "spectre_b_d", NULL } },
+	{ "spectre_b_g", { "spectre_b_g", NULL } },
+	{ "spectre_b_p_l", { "spectre_b_p_l", NULL } },
 };
 
 /* the stock weapons' types (their labels: this engine's weapons' label

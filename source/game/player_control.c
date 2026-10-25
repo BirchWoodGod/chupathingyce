@@ -1669,6 +1669,19 @@ static void get_local_player_input_blob(
 					input->unit_control_flags,
 					_unit_control_use_equipment_bit,
 					effective_buttons[_button_melee_attack]);
+#ifdef HALO_LINUX
+				/* port: a Halo 2 vehicle's gun whose second trigger is on the
+				melee button (the Banshee's fuel rod bomb: Halo 2's trigger
+				input "melee attack") - its gunner's secondary trigger its melee,
+				not its left trigger (the Banshee's boost) */
+				if (player->unit_index != NONE)
+				{
+					extern boolean h2_vehicle_secondary_on_melee(long unit_index);
+
+					if (h2_vehicle_secondary_on_melee(player->unit_index))
+						SET_FLAG(input->unit_control_flags, _unit_control_weapon_secondary_trigger_bit, effective_buttons[_button_melee_attack]);
+				}
+#endif
 				/* port: Halo 2's dual wielding (units/dual_wield.h): held
 				over a weapon the left hand can take, the switch button
 				takes it; pressed while two are held, it drops the left one

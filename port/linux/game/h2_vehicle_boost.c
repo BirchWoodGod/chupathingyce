@@ -321,6 +321,25 @@ boolean h2_vehicle_crouch_button(long vehicle_index, long unit_index)
 	return definition && TEST_FLAG(definition->vehicle_flags, 17);
 }
 
+/* (player_control.c) whether the unit is the gunner of a vehicle whose
+gun's second trigger is on the melee button (the Banshee's fuel rod bomb:
+force model values' secondary_on_melee) */
+boolean h2_vehicle_secondary_on_melee(long unit_index)
+{
+	struct object_datum *unit = object_try_and_get(unit_index), *parent;
+	struct h2vp_definition const *definition;
+
+	h2vb_level();
+	if (!h2vb.halo2 || !unit || unit->object.parent_object_index == NONE ||
+		(parent = object_try_and_get(unit->object.parent_object_index)) == NULL || parent->object.type != _object_type_vehicle ||
+		((struct unit_datum *)parent)->unit.gunner_object_index != unit_index)
+	{
+		return FALSE;
+	}
+	definition = h2_vehicle_physics_definition(parent->definition_index);
+	return definition && definition->secondary_on_melee;
+}
+
 /* (effects, sounds) the vehicle's boost: 0 none .. 1 full */
 real h2_vehicle_boost_value(long vehicle_index)
 {

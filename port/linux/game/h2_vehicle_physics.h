@@ -16,7 +16,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 4UL
+#define H2VP_VERSION 5UL
 
 enum
 {
@@ -155,6 +155,9 @@ struct h2vp_definition
 	degrees; has_yaw_limits 0 none) */
 	float yaw_limits[2];
 	long has_yaw_limits;
+	/* (its gun's second trigger on the melee button - the Banshee's fuel
+	rod bomb, Halo 2's trigger input "melee attack") */
+	long secondary_on_melee;
 	long gear_count;
 	long friction_count;
 	long antigrav_count;
