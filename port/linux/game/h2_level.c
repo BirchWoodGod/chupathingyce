@@ -4585,7 +4585,13 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			s[k].center = 0.5f * (s[k].bounds[axis] + s[k].bounds[3 + axis]);
 		if (n && s)
 			qsort(s, n, sizeof(*s), surface_ref_compare);
-		subclusters = region_block(r, field + 104 * i + 0x34, (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES, 36);
+		/* (a cluster with no surfaces has one empty subcluster all the same:
+		the engine draws the structure by subclusters only when the first
+		cluster has some - structure_visibility.c - and by the clusters'
+		own surface lists, which these levels don't write, otherwise:
+		District's first cluster is empty, and none of its BSP was drawn) */
+		subclusters = region_block(r, field + 104 * i + 0x34,
+			n > 0 ? (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES : 1, 36);
 		for (k = 0; k < n && !r->b.failed; k += MAXIMUM_SUBCLUSTER_SURFACES)
 		{
 			long sub = k / MAXIMUM_SUBCLUSTER_SURFACES;
@@ -6806,6 +6812,8 @@ static struct
 	{ "plasma_grenade", 'eqip', "weapons\\plasma grenade\\plasma grenade" },
 	{ "invisibility", 'eqip', "powerups\\active camouflage" },
 	{ "overshield", 'eqip', "powerups\\over shield" },
+	/* (Halo 2's overshield: multiplayer\powerups\powerup_super_shield) */
+	{ "super_shield", 'eqip', "powerups\\over shield" },
 	{ "warthog_gauss", 'vehi', "vehicles\\warthog\\warthog" },
 	/* (no stand-in: placed when h2_vehicles.c makes it) */
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
@@ -9019,6 +9027,33 @@ H2_ALIGN boolean h2_level_build(
 
 				if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
 					stand_in_itmc[n] = itmc_count++;
+				/* (the placements left out, named in halo.log: the level's
+				missing weapons and vehicles - an item collection no stand-in
+				is for; a placement of no collection is a game type's marker) */
+				if (collection != NONE && n == NONE)
+				{
+					char const *name;
+					long k, same = 0;
+
+					for (k = 0; k < i; k++)
+					{
+						long earlier = h2_cache_reference(build->cache, netgame_items + 0x90 * k + 0x58);
+
+						if (earlier == collection)
+							same = 1;
+					}
+					if (!same)
+					{
+						long placed = 0;
+
+						for (k = i; k < netgame_count; k++)
+							placed += h2_cache_reference(build->cache, netgame_items + 0x90 * k + 0x58) == collection;
+						/* (its name read last: the cache's reads may move it) */
+						name = h2_cache_tag_name(build->cache, collection);
+						platform_log("h2 level: netgame item %s: no stand-in, %ld placement%s left out",
+							name ? name : "?", placed, placed == 1 ? "" : "s");
+					}
+				}
 			}
 			/* (and the item collections a player starts with: the
 			starting equipment's six at 0x3C, as this engine's starting

@@ -463,6 +463,14 @@ boolean structure_test_line2d(
 					point_in_surface.y /= edge_count;
 
 					if (!recursed &&
+#ifdef HALO_LINUX
+						/* port: not when p0 is the surface's own centre: the
+						walk back from it is this one again, forever (a
+						surface whose centre is outside it in 2D, a Halo 2
+						level's: Uplift's, the bots' paths overflowed the
+						stack) - it is blocked, as when it can't get back */
+						(point_in_surface.x != p0->x || point_in_surface.y != p0->y) &&
+#endif
 						path_pathfinding_surface(structure, surface_index) &&
 						!structure_test_line2d(
 							structure,
