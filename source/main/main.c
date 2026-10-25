@@ -4170,6 +4170,14 @@ void halt_and_catch_fire(
 		platform_log("halt_and_catch_fire: a fatal error (see the lines above); crashing for the dump");
 		*(volatile int *)8 = 0;
 	}
+	/* (the error screen from here on: what it shows, its last lines, in the
+	log too - a headless run's asserts were seen nowhere else) */
+	{
+		char const *text = error_get();
+		size_t length = text ? strlen(text) : 0;
+
+		platform_log("halt_and_catch_fire: the game halts on an error: ...%s", length > 1200 ? text + length - 1200 : text ? text : "");
+	}
 #endif
 	if (!global_screenshot_count.halt_recursion_lock)
 	{
