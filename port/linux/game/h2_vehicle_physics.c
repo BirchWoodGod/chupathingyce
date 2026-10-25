@@ -246,6 +246,13 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 	return physics;
 }
 
+/* (h2_vehicle_boost.c) a vehicle definition's force model values, NULL if
+it has none */
+struct h2vp_definition const *h2_vehicle_physics_definition(long definition_index)
+{
+	return h2vp_definition_of(definition_index);
+}
+
 static struct h2vp_vehicle *h2vp_vehicle_get(long vehicle_index, struct h2vp_definition const *definition, boolean create)
 {
 	long i, free_slot = NONE;

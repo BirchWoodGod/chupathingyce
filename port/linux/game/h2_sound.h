@@ -98,6 +98,13 @@ it is out of hearing */
 boolean h2_sound_play_at(
 	char const *h2_name,
 	real_point3d const *position);
+/* a Halo 2 sound (as above, or the level's own sound\\h2\\<name>) played
+once on an object (its root node: it moves with it); the sound (sound_stop_impulse stops it), NONE if there is
+none or it cannot be heard; *seconds its length */
+long h2_sound_play_on_object(
+	char const *h2_name,
+	long object_index,
+	real *seconds);
 /* what a machine of the level (the name of its definition tag, e.g.
 "house_gate") does when it opens, has opened, is pressed or collides: its
 sound, at `position`. For the code that animates the machines. */

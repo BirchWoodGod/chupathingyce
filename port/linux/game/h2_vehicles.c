@@ -490,6 +490,51 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 	p->seat_entrance_scale = h2w_read_real(cache, vehicle + 0x274);
 	p->seat_exit_scale = h2w_read_real(cache, vehicle + 0x278);
 	p->boost_peak_power = h2w_read_real(cache, vehicle + 0x1D0);
+	p->boost_rise_power = h2w_read_real(cache, vehicle + 0x1D4);
+	p->boost_peak_time = h2w_read_real(cache, vehicle + 0x1D8);
+	p->boost_fall_power = h2w_read_real(cache, vehicle + 0x1DC);
+	p->boost_dead_time = h2w_read_real(cache, vehicle + 0x1E0);
+	/* (its boost's sound: its attachments - 0x94, 0x18 each: the type a
+	reference, its primary scale a string id after its marker - that are looping
+	sounds scaled by "boost"; each the in and loop of its first track,
+	made the level's sounds, h2w_sound) */
+	if (h2_cache_block(cache, vehicle + 0x94, 0x18, &count, &block))
+	{
+		long sounds = 0;
+
+		for (i = 0; i < count && sounds < 2; i++)
+		{
+			unsigned long at = block + 0x18 * (unsigned long)i;
+			long type = h2_cache_reference(cache, at);
+			struct h2_cache_tag a;
+			char scale[64], folder[128], name[160];
+			char const *tag_name, *last;
+
+			int q;
+
+			/* (its primary scale: the first string id set after its marker,
+			as h2_effects.c reads it - its change color a short before it) */
+			for (q = 0, scale[0] = 0; q < 3 && !scale[0]; q++)
+			{
+				unsigned long id = h2_cache_read32(cache, at + 0xC + 4 * (unsigned long)q);
+
+				if (id)
+					h2w_name(cache, id, scale, sizeof(scale));
+			}
+			if (type == NONE || !h2_cache_tag_get(cache, type, &a) || a.group_tag != 'lsnd' || strcmp(scale, "boost") ||
+				!(tag_name = h2_cache_tag_name(cache, type)) || strncmp(tag_name, "sound\\", 6) || !(last = strrchr(tag_name, '\\')))
+			{
+				continue;
+			}
+			snprintf(folder, sizeof(folder), "%.*s\\track1\\", (int)(last - tag_name), tag_name);
+			snprintf(name, sizeof(name), "%sin", folder);
+			h2w_sound(cache, h2v_tag_named(cache, 'snd!', name));
+			snprintf(name, sizeof(name), "%sloop", folder);
+			if (h2w_sound(cache, h2v_tag_named(cache, 'snd!', name)) == NONE)
+				continue;
+			snprintf(p->boost_sounds[sounds++], sizeof(p->boost_sounds[0]), "%s", folder + 6);
+		}
+	}
 	p->physics_flags = h2_cache_read32(cache, physics);
 	p->ground_friction = h2w_read_real(cache, physics + 0x4);
 	p->ground_depth = h2w_read_real(cache, physics + 0x8);

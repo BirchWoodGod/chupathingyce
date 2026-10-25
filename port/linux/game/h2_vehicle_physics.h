@@ -16,7 +16,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 1UL
+#define H2VP_VERSION 2UL
 
 enum
 {
@@ -103,6 +103,14 @@ struct h2vp_definition
 	float seat_entrance_scale;          /* 0x274 */
 	float seat_exit_scale;              /* 0x278 */
 	float boost_peak_power;             /* 0x1D0 */
+	float boost_rise_power;             /* 0x1D4 (seconds to rise to the peak) */
+	float boost_peak_time;              /* 0x1D8 (seconds it may be held) */
+	float boost_fall_power;             /* 0x1DC (seconds to fall back) */
+	float boost_dead_time;              /* 0x1E0 (seconds before the next) */
+	/* (its boost's sound: its looping sound attachments scaled by "boost",
+	each its track's folder - "vehicles\ghost\ghost_boost_left\track1\"
+	-, whose in and loop the level has as sound\h2\<folder>in, ...loop) */
+	char boost_sounds[2][96];
 	/* the havok vehicle physics (0x2AC) */
 	unsigned long physics_flags;        /* +0 */
 	float ground_friction;              /* +4 */
@@ -136,5 +144,11 @@ struct h2vp_definition
 	struct h2vp_antigrav_point antigrav[H2VP_MAXIMUM_POINTS];
 	unsigned long end;                  /* (0: the string list's terminator) */
 };
+
+/* ---------- prototypes */
+
+/* a vehicle definition's values (its "<name> physics" string list), NULL if
+it has none (not a Halo 2 level, or HALO_H2_STOCK_VEHICLE_PHYSICS) */
+struct h2vp_definition const *h2_vehicle_physics_definition(long definition_index);
 
 #endif
