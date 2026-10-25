@@ -1382,6 +1382,25 @@ void h2_sounds_map_loaded(
 			row_count += groups;
 		}
 	}
+	/* (Halo 2's main menu, h2_menu.c - the main menu's level only: its list's
+	sounds and its music, put first: the pool's first sounds) */
+	{
+		extern long h2_menu_sound_names(char const **names, long maximum);
+		static char const *menu_sounds[8];
+		long n = h2_menu_sound_names(menu_sounds, 8), q;
+
+		if (n > 0 && row_count + n < MAXIMUM_ROWS - 1)
+		{
+			memmove(rows + n, rows, (size_t)row_count * sizeof(*rows));
+			for (q = 0; q < n; q++)
+			{
+				memset(&rows[q], 0, sizeof(rows[q]));
+				rows[q].kind = ROW_VESSEL;
+				rows[q].h2 = menu_sounds[q];
+			}
+			row_count += n;
+		}
+	}
 	/* (the pool: the level's vessel sounds, h2_level.c's) */
 	for (row_index = 0; row_index < H2_SOUND_VESSEL_TAGS && pool_count_tags < MAXIMUM_POOL; row_index++)
 	{

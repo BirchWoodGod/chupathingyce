@@ -42,6 +42,11 @@ skin's words' height below the one before.
 #include "bitmaps/bitmap_group.h"
 #include "tag_files/tag_files.h"
 #include "cseries_windows.h"
+#include "camera/observer.h"
+#include "h2_sound.h"
+#include "sound/game_sound.h"
+#include "cache/cache_files.h"
+#include "scenario/scenario_definitions.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -412,7 +417,13 @@ static real h2_menu_item_alpha(struct h2_menu_file_skin const *skin, boolean foc
 
 		return t >= 1.0f ? in->alpha[1] : in->alpha[0] + (in->alpha[1] - in->alpha[0]) * t;
 	}
-	return skin->animations[2].alpha[1];
+	/* (no brighter than 0.6: the default skin's third animation, past
+	its keyframes' block, reads as 1 - every item lit as the focused one) */
+	{
+		real alpha = skin->animations[2].alpha[1];
+
+		return alpha >= 0.2f && alpha <= 0.6f ? alpha : 0.5f;
+	}
 }
 
 /* the bitmaps an owner has, in their depth bias' order (the lowest first);
@@ -529,6 +540,44 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *frame, short index, 
 	}
 }
 
+/* ---- sounds: the list's and the music, Halo 2's, from the main menu's
+map's own sound tags (h2_sound.c gives them pool sounds on this level:
+h2_menu_sound_names) */
+
+static char const *const h2_menu_sounds[] =
+{
+	"ui\\cursor1",
+	"ui\\forward1",
+	"ui\\back1",
+	"S:ui\\main_menu_music\\menu_music\\loop",
+};
+
+enum
+{
+	_h2_menu_sound_cursor = 0,
+	_h2_menu_sound_forward,
+	_h2_menu_sound_back,
+	_h2_menu_sound_music,
+};
+
+static void h2_menu_sound(short which)
+{
+	long tag = h2_sound_vessel(h2_menu_sounds[which]);
+
+	if (tag != NONE)
+		scripted_sound_new(tag, NONE, 1.0f);
+}
+
+/* the music: started again whenever it has ended (none while the music's
+WMA is not decoded here: no pool sound carries it) */
+static void h2_menu_music_update(void)
+{
+	long tag = h2_sound_vessel(h2_menu_sounds[_h2_menu_sound_music]);
+
+	if (tag != NONE && !h2_menu.leaving && scripted_sound_time(tag) <= 0)
+		scripted_sound_new(tag, NONE, 1.0f);
+}
+
 /* ---- the controller */
 
 static boolean h2_menu_input_down(short input)
@@ -639,6 +688,7 @@ static void h2_menu_update(unsigned long now)
 			*focus = next;
 			h2_menu.focus_time = now;
 			platform_log("h2 menu: focus %s", s->item_ids[next]);
+			h2_menu_sound(_h2_menu_sound_cursor);
 		}
 	}
 	if (count > 0 && h2_menu_pressed(_h2_menu_down, now))
@@ -650,12 +700,17 @@ static void h2_menu_update(unsigned long now)
 			*focus = next;
 			h2_menu.focus_time = now;
 			platform_log("h2 menu: focus %s", s->item_ids[next]);
+			h2_menu_sound(_h2_menu_sound_cursor);
 		}
 	}
 	if (count > 0 && h2_menu_pressed(_h2_menu_accept, now))
+	{
+		h2_menu_sound(_h2_menu_sound_forward);
 		h2_menu_choose(screen, *focus);
+	}
 	if (h2_menu_pressed(_h2_menu_back, now))
 	{
+		h2_menu_sound(_h2_menu_sound_back);
 		if (h2_menu.depth > 1)
 		{
 			h2_menu.depth--;
@@ -686,6 +741,20 @@ int h2_menu_draw(void)
 		return TRUE;
 	seconds = (real)(now - h2_menu.start_time) / 1000.0f;
 	h2_menu_update(now);
+	h2_menu_music_update();
+	/* (tests: the flythrough's camera, twice a second - HALO_H2_MENU_CAMERA_LOG=1) */
+	if (getenv("HALO_H2_MENU_CAMERA_LOG"))
+	{
+		static unsigned long last;
+		struct observer_result const *camera = observer_get_camera(0);
+
+		if (camera && now - last >= 500)
+		{
+			last = now;
+			platform_log("h2 menu camera: tick %ld at %.2f %.2f %.2f facing %.3f %.3f %.3f", (long)game_time_get(),
+				camera->position.x, camera->position.y, camera->position.z, camera->forward.i, camera->forward.j, camera->forward.k);
+		}
+	}
 	h2_menu_frame_get(&frame);
 	h2_menu_draw_screen(&frame, h2_menu_screen(), now, seconds);
 	return TRUE;
@@ -711,3 +780,20 @@ void h2_menu_main_menu_update(void)
 	main_set_map_name("scenarios\\ui\\mainmenu\\mainmenu");
 }
 
+
+/* (h2_sound.c, as the level loads) the Halo 2 sounds the main menu plays,
+as the maps name them without "sound\" ("S:" kept stereo): none on
+another level */
+long h2_menu_sound_names(char const **names, long maximum)
+{
+	struct tag_iterator iterator;
+	long scenario_index, k;
+
+	tag_iterator_new(&iterator, SCENARIO_TAG);
+	scenario_index = tag_iterator_next(&iterator);
+	if (scenario_index == NONE || strcmp(tag_get_name(scenario_index), "h2\\mainmenu"))
+		return 0;
+	for (k = 0; k < (long)NUMBEROF(h2_menu_sounds) && k < maximum; k++)
+		names[k] = h2_menu_sounds[k];
+	return k;
+}
