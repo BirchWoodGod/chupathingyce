@@ -2185,6 +2185,25 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 		host->reference(c, root + offsetof(struct biped_definition, object.collision_model), 'coll',
 			host->tag_id(c, biped->first_tag + _tag_collision));
 	o = host->at(c, root);
+	/* (the Drone flies - the stock biped's flying fields, a second's: its
+	speed, turns and bank) */
+	if (!strcmp(biped->name, "bugger"))
+	{
+		struct biped_definition *d = (struct biped_definition *)o;
+
+		SET_FLAG(d->biped.flags, _biped_flying_bit, TRUE);
+		d->biped.flying_bank_amount = 0.5f;
+		d->biped.flying_bank_apply_time = 0.3f;
+		d->biped.flying_bank_decay_time = 0.5f;
+		d->biped.flying_pitch_amount = 0.3f;
+		d->biped.flying_velocity = 2.0f;
+		d->biped.flying_sidestep_velocity = 1.5f;
+		d->biped.flying_acceleration = 3.0f;
+		d->biped.flying_deceleration = 3.0f;
+		d->biped.flying_angular_velocity = 3.14159f;
+		d->biped.flying_angular_acceleration = 6.0f;
+		d->biped.flying_crouch_velocity_modifier = 0.5f;
+	}
 	/* Halo 2's own shape (its biped tag: MCC's as the Xbox's - the
 	camera's heights at 0x218 and 0x21C, the collision pill's heights and
 	radius at 0x268..0x270, the object's bounding radius at 4); the rest -

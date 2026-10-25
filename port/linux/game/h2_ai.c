@@ -981,6 +981,9 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 	SET_FLAG(a->flags, _actor_definition_crouch_in_line_of_fire_bit, TRUE);
 	if (c->ce_type == _actor_hunter)
 		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
+	/* (a Drone flies: its biped's flying, h2_biped.c) */
+	if (c->biped == H2_BIPED_BUGGER)
+		SET_FLAG(a->flags, _actor_definition_flying_bit, TRUE);
 	/* perception (Halo 2's perception properties) */
 	{
 		unsigned long p = c->perception;
@@ -1150,6 +1153,8 @@ H2_ALIGN static void variant_write(struct h2_ai const *ai, struct character cons
 
 	/* (the references are set apart: everything else here) */
 	v->flags = 0;
+	if (c->biped == H2_BIPED_BUGGER)
+		SET_FLAG(v->flags, _actor_variant_definition_can_shoot_while_flying_bit, TRUE);
 	v->movement_switching.movement_type = 0;
 	v->movement_switching.initial_crouch_chance = 0.0f;
 	v->movement_switching.crouch_time_lower_bound = 1.0f;
