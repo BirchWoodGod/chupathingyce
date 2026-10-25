@@ -21,6 +21,8 @@ Halo 2 (MCC)'s sound gestalt read for the game (h2_gestalt.h).
 enum
 {
 	GESTALT_BLOCKS = 15,
+	GESTALT_CODEC_BLOCK = 0,
+	GESTALT_CODECS = 16,
 	GESTALT_PLAYBACK_BLOCK = 1,
 	GESTALT_RANGE_BLOCK = 5,
 	GESTALT_PERMUTATION_BLOCK = 6,
@@ -53,6 +55,12 @@ struct h2_gestalt
 		unsigned long address;
 	} languages[H2_SOUND_LANGUAGES];
 	long language_count;
+	/* the map's own platform codecs (block 0, 3 bytes each: sample rate,
+	encoding, compression), which a snd! tag's byte 3 indexes - not the
+	same table in every map (shared.map's has 8, zanzibar.map's 4,
+	mainmenu.map's 5) */
+	long codec_count;
+	unsigned char codecs[GESTALT_CODECS][3];
 };
 
 /* ---------- private code */
@@ -105,6 +113,21 @@ struct h2_gestalt *h2_gestalt_open(
 			{
 				gestalt->block[block].count = le32(p + 8 * block);
 				gestalt->block[block].address = le32(p + 8 * block + 4);
+			}
+			/* its platform codecs */
+			{
+				unsigned long n = gestalt->block[GESTALT_CODEC_BLOCK].count;
+				unsigned char const *c;
+
+				if (n > GESTALT_CODECS)
+					n = GESTALT_CODECS;
+				c = n && gestalt->block[GESTALT_CODEC_BLOCK].address ?
+					(unsigned char const *)h2_cache_at(cache, gestalt->block[GESTALT_CODEC_BLOCK].address, n * 3) : NULL;
+				if (c)
+				{
+					memcpy(gestalt->codecs, c, n * 3);
+					gestalt->codec_count = (long)n;
+				}
 			}
 			/* the languages' chunk lists */
 			if (gestalt->block[GESTALT_CHUNK_BLOCK].count > 0 && gestalt->block[GESTALT_CHUNK_BLOCK].address)
@@ -182,6 +205,42 @@ boolean h2_gestalt_codec_is_opus(
 	return codec == H2_SOUND_CODEC_OPUS_STEREO || codec == H2_SOUND_CODEC_OPUS_MONO || codec == H2_SOUND_CODEC_OPUS_STEREO_B;
 }
 
+/* a snd! tag's codec byte (an index into its map's platform codecs) as
+this file's codecs (H2_SOUND_CODEC_...): by the entry's compression - 1
+Xbox ADPCM (its encoding 0 mono, 1 stereo; sample rate 0 22 kHz, 1 44.1),
+5 Opus (48 kHz), 4 WMA (MCC's mainmenu.map's music: its chunks an
+AM_MEDIA_TYPE of WMA version 2 and its packets, in sounds_neutral.dat) -
+and, for a compression not known here (3), shared.map's index as the
+audit numbered them (the byte as it is) */
+static unsigned char h2_gestalt_codec(
+	struct h2_gestalt const *gestalt,
+	unsigned char index)
+{
+	unsigned char const *c;
+
+	if (index >= gestalt->codec_count)
+		return index;
+	c = gestalt->codecs[index];
+	switch (c[2])
+	{
+		case 1:
+			if (c[1] == 0)
+				return c[0] == 0 ? H2_SOUND_CODEC_ADPCM_MONO_22 : H2_SOUND_CODEC_ADPCM_MONO_44;
+			if (c[1] == 1 && c[0] == 1)
+				return H2_SOUND_CODEC_ADPCM_STEREO_44;
+			break;
+		case 4:
+			return H2_SOUND_CODEC_WMA;
+		case 5:
+			if (c[1] == 0)
+				return H2_SOUND_CODEC_OPUS_MONO;
+			if (c[1] == 1)
+				return H2_SOUND_CODEC_OPUS_STEREO_B;
+			break;
+	}
+	return index;
+}
+
 boolean h2_gestalt_sound(
 	struct h2_gestalt const *gestalt,
 	unsigned long address,
@@ -193,7 +252,7 @@ boolean h2_gestalt_sound(
 		return FALSE;
 	sound->flags = (unsigned short)((unsigned)p[0] | (unsigned)p[1] << 8);
 	sound->sound_class = p[2];
-	sound->codec = p[3];
+	sound->codec = h2_gestalt_codec(gestalt, p[3]);
 	sound->playback_index = le16s(p + 6);
 	sound->first_range = le16s(p + 8);
 	sound->range_count = (signed char)p[10];
