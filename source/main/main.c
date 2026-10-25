@@ -4754,6 +4754,36 @@ static void main_test_commands_update(
 						(int)object_header_get(iterator.index)->cluster_index);
 			}
 		}
+		/* (@census: how many objects of each type there are, and how many
+		of them stand in the loaded BSP - a Halo 2 campaign level's
+		placements per BSP, h2_campaign.h) */
+		else if (!strcmp(commands[index].command, "@census"))
+		{
+			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",
+				"garbage", "projectile", "scenery", "machine", "control", "light fixture", "placeholder", "sound scenery" };
+			long counts[NUMBER_OF_OBJECT_TYPES], in_bsp[NUMBER_OF_OBJECT_TYPES];
+			struct object_iterator iterator;
+			struct object_datum *object;
+			short type;
+
+			csmemset(counts, 0, sizeof(counts));
+			csmemset(in_bsp, 0, sizeof(in_bsp));
+			object_iterator_new(&iterator, -1, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				if (object->object.type < 0 || object->object.type >= NUMBER_OF_OBJECT_TYPES)
+					continue;
+				counts[object->object.type]++;
+				if (!TEST_FLAG(object->object.flags, _object_outside_of_map_bit))
+					in_bsp[object->object.type]++;
+			}
+			for (type = 0; type < NUMBER_OF_OBJECT_TYPES; type++)
+			{
+				if (counts[type])
+					platform_log("census (bsp %d): %s %ld (%ld in the bsp)", (int)global_structure_bsp_index_get(),
+						type_names[type], counts[type], in_bsp[type]);
+			}
+		}
 		/* (@vstat: each vehicle's place, speed in world units a second,
 		turn rate in degrees a second, uprightness in degrees and body;
 		Halo 2's vehicles' handling and damage tests, h2_vehicles.c) */
@@ -5131,6 +5161,15 @@ static void main_test_commands_update(
 			main_test_bsp_switch_trigger(commands[index].command + 5);
 		else if (!strcmp(commands[index].command, "@bsplist"))
 			main_test_bsp_switch_trigger("-2 -1");
+		/* "@bspname NAME": a Halo 2 campaign level's switch_bsp_by_name
+		(port/linux/game/h2_campaign.c) */
+		else if (!strncmp(commands[index].command, "@bspname ", 9))
+		{
+			boolean h2_campaign_switch_bsp_by_name(char const *name);
+
+			platform_log("test command: switch_bsp_by_name %s: %s", commands[index].command + 9,
+				h2_campaign_switch_bsp_by_name(commands[index].command + 9) ? "switched" : "no such bsp");
+		}
 		/* "@pos P X Y Z [yaw]": player P stands there (facing yaw degrees, a
 		local player's view too) */
 		else if (!strncmp(commands[index].command, "@pos ", 5))
@@ -6128,6 +6167,39 @@ static void main_test_trigger_volume(
 
 			matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
 			matrix4x3_transform_point(&matrix, &middle, &centre);
+			/* (its middle outside the loaded BSP - a Halo 2 level's volumes
+			reach over the seam into the next one -: the point nearest it
+			in the volume, on a grid of 9 a side, that is in the BSP) */
+			if (scenario_leaf_index_from_point(&centre) == NONE)
+			{
+				int i, j, k;
+				real best = 1e30f;
+				real_point3d found = centre;
+
+				for (i = 1; i < 10; i++)
+				{
+					for (j = 1; j < 10; j++)
+					{
+						for (k = 1; k < 10; k++)
+						{
+							real_point3d local = { volume->extents.i * i / 10.0f, volume->extents.j * j / 10.0f,
+								volume->extents.k * k / 10.0f };
+							real_point3d world;
+							real d;
+
+							matrix4x3_transform_point(&matrix, &local, &world);
+							d = (world.x - centre.x) * (world.x - centre.x) + (world.y - centre.y) * (world.y - centre.y) +
+								(world.z - centre.z) * (world.z - centre.z);
+							if (d < best && scenario_leaf_index_from_point(&world) != NONE)
+							{
+								best = d;
+								found = world;
+							}
+						}
+					}
+				}
+				centre = found;
+			}
 		}
 		platform_log("test command: %s at %.2f %.2f %.2f", name, centre.x, centre.y, centre.z);
 		data_iterator_new(&iterator, player_data);
@@ -6145,8 +6217,17 @@ static void main_test_goto(
 	real_point3d point;
 	struct data_iterator iterator;
 	struct player_datum *player;
-	boolean go = command[1] == 'g' &&
-		sscanf(command + 6, "%f %f %f", &point.x, &point.y, &point.z) == 3;
+	float yaw = 0.0f;
+	int fields = command[1] == 'g' ? sscanf(command + 6, "%f %f %f %f", &point.x, &point.y, &point.z, &yaw) : 0;
+	boolean go = fields >= 3;
+
+	/* ("@goto x y z yaw": the first local player's view turned to yaw
+	degrees, level, too) */
+	if (fields == 4)
+	{
+		player_control_get(0)->desired_angles.yaw = DEGREES_TO_RADIANS(yaw);
+		player_control_get(0)->desired_angles.pitch = 0.0f;
+	}
 
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -6160,7 +6241,9 @@ static void main_test_goto(
 			real_point3d where;
 
 			object_get_origin(player->unit_index, &where);
-			platform_log("test command: @pos %.2f %.2f %.2f", where.x, where.y, where.z);
+			/* (and the loaded BSP, and its leaf there: NONE outside it) */
+			platform_log("test command: @pos %.2f %.2f %.2f (bsp %d, leaf %ld)", where.x, where.y, where.z,
+				(int)global_structure_bsp_index_get(), scenario_leaf_index_from_point(&where));
 		}
 	}
 }

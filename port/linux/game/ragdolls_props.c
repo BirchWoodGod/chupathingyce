@@ -25,10 +25,14 @@ so its collision moves with it, and what players, vehicles and projectiles
 meet is where it is drawn.
 
 What moves one (the machine that runs the game only):
-- a blow (ragdolls_note_damage): an explosion throws it away from the
-  epicentre (the damage effect's acceleration, by how near, more for a
-  light one), a shot or a melee blow pushes it along the shot at the point
-  nearest the line, so it turns as well as moves;
+- a blow (ragdolls_note_damage), Halo 2's rule (damage.cpp d9640): a
+  change of velocity of the damage effect's instantaneous acceleration
+  times the crate's acceleration scale (obje 0x14), none at or under 0.3
+  world units a second, whatever its mass - a shot or a melee blow along
+  the shot at the point nearest the line, so it turns as well as moves; an
+  explosion's away from the epicentre lifted 0.15, wherever in its radius
+  (a rocket throws a 55 gallon drum 2.75 x 2 = 5.5 wu/s, a battle rifle
+  round nudges it 0.4, an SMG round does not move it);
 - a unit walking or driving into it: a living biped's motion (or, against
   the crate already, where it means to go: its throttle) or a vehicle's,
   met with the game's own vector test, pushes it as a body of the unit's
@@ -204,9 +208,12 @@ objects one stands on or against */
 #define PROPS_AIR_DAMPING 0.998f
 /* world units a tick from metres a second */
 #define PROPS_SPEED(metres_per_second) ((metres_per_second) / 3.048f / TICKS_PER_SECOND)
-/* the fastest a blow or a push throws a prop, and the most it turns one a
-tick (radians) */
-#define PROPS_MAXIMUM_SPEED PROPS_SPEED(9.0f)
+/* the fastest a blow throws a prop (Halo 2 has no cap of its own: its
+largest blow, a fusion coil's blast on a small drum, 16 world units a
+second; this is the solver's safety), the fastest a unit's push does, and
+the most it turns one a tick (radians) */
+#define PROPS_MAXIMUM_SPEED PROPS_SPEED(60.0f)
+#define PROPS_PUSH_MAXIMUM_SPEED PROPS_SPEED(9.0f)
 #define PROPS_MAXIMUM_TURN 0.5f
 /* the mass of a biped and of a vehicle pushing (Halo 2's: a Spartan's
 phmo, a Warthog's, kilograms), and the most of a unit's speed a prop is
@@ -230,6 +237,13 @@ pushes (a walk, 2 m/s) */
 reference mass, scaled by the square root of its mass against it */
 #define PROPS_REFERENCE_MASS 186.0f
 #define PROPS_EXPLOSION_SHARE 0.45f
+/* Halo 2's damage impulse on a crate (damage.cpp d9640): the damage
+effect's instantaneous acceleration times the crate's acceleration scale
+(obje 0x14), a change of velocity in world units a second - none at or
+under this - along the damage's direction, area damage's lifted 0.15 */
+#define H2_OBJECT_ACCELERATION_SCALE 0x14
+#define PROPS_H2_IMPULSE_LEAST 0.3f
+#define PROPS_H2_AREA_LIFT 0.15f
 /* a shot's least push (1 m/s for the reference mass) and a melee blow's
 (4 m/s) */
 #define PROPS_SHOT_SPEED PROPS_SPEED(1.0f)
@@ -282,6 +296,9 @@ struct props_kind
 	object's for a crate of one node) and centre of mass */
 	real inertia[3];
 	real_point3d center_of_mass;
+	/* Halo 2's acceleration scale (obje 0x14): a blow's velocity change
+	is the damage's acceleration times it */
+	real acceleration_scale;
 };
 
 struct props_prop
@@ -691,6 +708,7 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		return;
 	}
 	kind->mass = props_read_real(cache, physics.address + H2_PHMO_MASS);
+	kind->acceleration_scale = MAX(0.f, props_read_real(cache, t.address + H2_OBJECT_ACCELERATION_SCALE));
 	h2_cache_block(cache, physics.address + H2_PHMO_RIGID_BODIES, H2_PHMO_RIGID_BODY_SIZE, &body_count, &bodies);
 	h2_cache_block(cache, physics.address + H2_PHMO_HINGES, H2_PHMO_HINGE_SIZE, &hinge_count, &hinges);
 	h2_cache_block(cache, physics.address + H2_PHMO_RAGDOLLS, H2_PHMO_RAGDOLL_SIZE, &ragdoll_count, &ragdolls);
@@ -987,9 +1005,9 @@ void ragdolls_props_map_loaded(
 			{
 				short j;
 
-				platform_log("h2 physics: %s: mass %.1f, %d bodies, motion %d, damping %.2f/%.2f, %s, %d joints, material %s "
+				platform_log("h2 physics: %s: mass %.1f, acceleration scale %.2f, %d bodies, motion %d, damping %.2f/%.2f, %s, %d joints, material %s "
 					"(friction %.2f, restitution with the ground %.2f)",
-					kind->name, (double)kind->mass, (int)kind->body_count, (int)kind->motion_type,
+					kind->name, (double)kind->mass, (double)kind->acceleration_scale, (int)kind->body_count, (int)kind->motion_type,
 					(double)kind->linear_damping, (double)kind->angular_damping, kind->dynamic ? "loose" : "hinged",
 					(int)kind->joint_count, kind->material[0] ? kind->material : "none", (double)kind->material_friction,
 					(double)kind->restitution);
@@ -1513,9 +1531,10 @@ static void props_middle(
 	middle->z /= prop->particle_count;
 	if (velocity)
 	{
-		velocity->i /= prop->particle_count;
-		velocity->j /= prop->particle_count;
-		velocity->k /= prop->particle_count;
+		/* (a tick's: the particles' motion is a substep's) */
+		velocity->i *= (real)PROPS_SUBSTEPS / prop->particle_count;
+		velocity->j *= (real)PROPS_SUBSTEPS / prop->particle_count;
+		velocity->k *= (real)PROPS_SUBSTEPS / prop->particle_count;
 	}
 }
 
@@ -1657,9 +1676,11 @@ static void props_push(
 
 		props_between(&middle, &particle->position, &p);
 		props_cross(&omega, &p, &spin);
-		particle->previous.x -= dv->i + spin.i;
-		particle->previous.y -= dv->j + spin.j;
-		particle->previous.z -= dv->k + spin.k;
+		/* (dv and the turn are a tick's; a particle's motion, position less
+		previous, a substep's) */
+		particle->previous.x -= (dv->i + spin.i) / PROPS_SUBSTEPS;
+		particle->previous.y -= (dv->j + spin.j) / PROPS_SUBSTEPS;
+		particle->previous.z -= (dv->k + spin.k) / PROPS_SUBSTEPS;
 		/* (thrown off a surface: not kept to it) */
 		for (plane = 0; plane < RAGDOLLS_SOLVER_PLANES; plane++)
 		{
@@ -1690,7 +1711,7 @@ void ragdolls_props_note_damage(
 	struct props_kind const *kind;
 	real_vector3d direction, dv;
 	real_point3d middle, at;
-	real speed, mass_scale;
+	real speed;
 	boolean explosion, melee;
 	short index;
 
@@ -1709,50 +1730,41 @@ void ragdolls_props_note_damage(
 	kind = &props.kinds[prop->kind];
 	melee = effect->damage.category == 6;
 	explosion = !melee && effect->cutoff_radius > 0.f;
-	/* (a light one thrown harder, a heavy one less: no more than 1.4 times
-	the reference's - a tire flies some metres, not across the map) */
-	mass_scale = PIN(sqrtf(PROPS_REFERENCE_MASS / MAX(1.f, kind->mass)), 0.1f, 1.4f);
+	/* (Halo 2's: the acceleration times the crate's scale, a tick's) */
+	speed = MAX(0.f, effect->damage.instantaneous_acceleration) * kind->acceleration_scale;
+	if (!(speed > PROPS_H2_IMPULSE_LEAST))
+	{
+		if (props_log_level())
+		{
+			platform_log("h2 physics: %s %08lx %s: not moved (%.2f x %.2f, at most %.1f wu/s)", kind->name,
+				(unsigned long)object_index, explosion ? "in an explosion" : melee ? "struck" : "shot",
+				(double)effect->damage.instantaneous_acceleration, (double)kind->acceleration_scale, (double)PROPS_H2_IMPULSE_LEAST);
+		}
+		return;
+	}
+	speed /= TICKS_PER_SECOND;
 	if (!props_wake(prop, explosion ? "an explosion" : melee ? "a melee blow" : "a shot"))
 		return;
 	props_stats.blows++;
 	props_middle(prop, &middle, NULL);
 	if (explosion)
 	{
-		/* (away from the epicentre, a little upward; the effect's
-		acceleration by how near) */
+		/* (away from the epicentre, lifted; at the epicentre, as Halo 2's
+		point impulse at the damage's origin: its moment the lift's) */
 		props_between(&damage->epicenter, &middle, &direction);
 		if (props_normalize(&direction) < 1e-4f)
 			direction = *global_up3d;
-		direction.k += 0.5f;
+		direction.k += PROPS_H2_AREA_LIFT;
 		props_normalize(&direction);
-		speed = MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND * PROPS_EXPLOSION_SHARE *
-			PIN(damage->scale, 0.f, 1.f) * mass_scale;
-		/* (at its point nearest the blast: a blast low at its side has a
-		moment about its middle, and tips it over as it throws it) */
-		at = middle;
-		{
-			real nearest = 1e9f;
-
-			for (index = 0; index < prop->particle_count; index++)
-			{
-				real distance = props_distance(&prop->particles[index].position, &damage->epicenter);
-
-				if (distance < nearest)
-				{
-					nearest = distance;
-					at = prop->particles[index].position;
-				}
-			}
-		}
+		at = damage->epicenter;
 	}
 	else
 	{
 		direction = damage->direction;
 		if (props_normalize(&direction) < 1e-4f)
 			direction = *global_forward3d;
-		speed = (melee ? PROPS_MELEE_SPEED : MAX(PROPS_SHOT_SPEED,
-			MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND)) * mass_scale;
-		/* (at the particle nearest the line through the origin) */
+		/* (at the particle nearest the line through the origin: where it
+		was hit) */
 		at = middle;
 		{
 			real nearest = 1e9f;
@@ -1778,10 +1790,10 @@ void ragdolls_props_note_damage(
 	dv.k = direction.k * speed;
 	if (props_log_level())
 	{
-		platform_log("h2 physics: %s %08lx %s: %.2f m/s (scale %.2f, acceleration %.2f)", kind->name,
+		platform_log("h2 physics: %s %08lx %s: %.2f wu/s (%.2f x %.2f)", kind->name,
 			(unsigned long)object_index, explosion ? "thrown by an explosion" : melee ? "struck" : "shot",
-			(double)(speed * 3.048f * TICKS_PER_SECOND), (double)damage->scale,
-			(double)effect->damage.instantaneous_acceleration);
+			(double)(speed * TICKS_PER_SECOND), (double)effect->damage.instantaneous_acceleration,
+			(double)kind->acceleration_scale);
 	}
 	props_push(prop, &at, &dv);
 }
@@ -1979,7 +1991,7 @@ static void props_vehicle_passage(
 			if (authority && (prop->state == _prop_awake || props_wake(prop, "a vehicle")))
 			{
 				real share = MIN(1.f, props_push_share(PROPS_VEHICLE_MASS, kind->mass));
-				real wanted = MIN(speed * share, 0.8f * PROPS_MAXIMUM_SPEED);
+				real wanted = MIN(speed * share, 0.8f * PROPS_PUSH_MAXIMUM_SPEED);
 				real_vector3d prop_velocity, direction, dv;
 				real along;
 
@@ -2344,7 +2356,7 @@ static void props_step(
 				incoming.j = particle->animated.y;
 				incoming.k = particle->animated.z;
 				into = props_dot(&incoming, &met_plane->normal);
-				if (into > -PROPS_SPEED(3.6f))
+				if (into > -PROPS_SPEED(3.6f) / PROPS_SUBSTEPS)
 					break;
 				props_between(&particle->previous, &particle->position, &now);
 				now_normal = props_dot(&now, &met_plane->normal);
@@ -2461,9 +2473,9 @@ static void props_step(
 		}
 		/* (gravity along the ground goes to turning it too: its speed gains
 		1/(1+k) of a slide's; and a little rolling resistance) */
-		gravity_along.i = ground_normal.i * ground_normal.k * global_gravity;
-		gravity_along.j = ground_normal.j * ground_normal.k * global_gravity;
-		gravity_along.k = (ground_normal.k * ground_normal.k - 1.f) * global_gravity;
+		gravity_along.i = ground_normal.i * ground_normal.k * global_gravity / PROPS_SUBSTEPS;
+		gravity_along.j = ground_normal.j * ground_normal.k * global_gravity / PROPS_SUBSTEPS;
+		gravity_along.k = (ground_normal.k * ground_normal.k - 1.f) * global_gravity / PROPS_SUBSTEPS;
 		share = prop->rolling_k / (1.f + prop->rolling_k);
 		for (index = 0; index < prop->particle_count; index++)
 		{
@@ -3520,10 +3532,11 @@ static long props_test_effect(
 		char const *name = tag_get_name(tag_index);
 		struct damage_effect_definition const *definition = damage_effect_definition_get(tag_index);
 
+		/* (the tag named: whatever its radius - a melee's has one) */
+		if (strstr(name, want) && (explosion == (definition->cutoff_radius > 0.f) || strchr(want, ' ')))
+			return tag_index;
 		if (explosion != (definition->cutoff_radius > 0.f))
 			continue;
-		if (strstr(name, want))
-			return tag_index;
 		if (effect == NONE && strstr(name, explosion ? "explosion" : "bullet"))
 			effect = tag_index;
 	}
@@ -3590,11 +3603,20 @@ static struct player_datum *props_test_player(
 void ragdolls_props_test_command(
 	char const *arguments)
 {
-	char word[32] = "", name[64] = "any";
+	char word[32] = "", name[64] = "any", effect_name[96] = "";
 	int nth = 0;
 	float a = 0.f, b = 0.f, c = 0.f;
 
-	sscanf(arguments, " %31s %63s %d %f %f %f", word, name, &nth, &a, &b, &c);
+	/* (boom and shoot: an effect whose tag name has the seventh word, given,
+	'+' for a space) */
+	sscanf(arguments, " %31s %63s %d %f %f %f %95s", word, name, &nth, &a, &b, &c, effect_name);
+	{
+		char *plus;
+
+		/* ('+' for a space) */
+		while ((plus = strchr(effect_name, '+')) != NULL)
+			*plus = ' ';
+	}
 	/* (boomat x y z: a frag grenade's explosion there, props or none) */
 	if (!strcmp(word, "boomat"))
 	{
@@ -3925,6 +3947,47 @@ gel and duration) */
 		platform_log("props ground %.1f %.1f -> %.1f %.1f:%s", (double)x0, (double)y0, (double)x1, (double)y1, line);
 		return;
 	}
+	/* (gaps: every Halo 2 object of the level (h2\\objects\\...) not a unit or
+	an item, the gap under its origin - what a vector straight down from
+	just above it meets, itself left out; logged when over 0.1) */
+	if (!strcmp(word, "gaps"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, ~(unsigned long)(_object_mask_unit | _object_mask_item), 0);
+		while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+		{
+			char const *object_name = tag_get_name(object->definition_index);
+			struct collision_result collision;
+			real_point3d start = object->object.position;
+			real_vector3d down = { 0.f, 0.f, -6.f };
+			real gap;
+
+			if (!object_name || strncmp(object_name, "h2\\objects\\", 11) || object->object.parent_object_index != NONE)
+				continue;
+			start.z += 0.1f;
+			if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+					FLAG(_collision_test_objects_machines_bit), &start, &down, iterator.index, &collision))
+			{
+				platform_log("props test: gap %08lx %s at %.2f %.2f %.2f: nothing below", (unsigned long)iterator.index,
+					object_name + 11, (double)object->object.position.x, (double)object->object.position.y,
+					(double)object->object.position.z);
+				continue;
+			}
+			gap = object->object.position.z - collision.point.z;
+			if (gap > 0.1f || gap < -0.1f)
+			{
+				platform_log("props test: gap %08lx %s at %.2f %.2f %.2f up %.2f: %.2f over %s", (unsigned long)iterator.index,
+					object_name + 11, (double)object->object.position.x, (double)object->object.position.y,
+					(double)object->object.position.z, (double)object->object.up.k, (double)gap,
+					collision.type == _collision_result_object ? tag_get_name(object_get(collision.object_index)->definition_index) :
+					"the structure");
+			}
+		}
+		return;
+	}
 	if (!strcmp(word, "list") || !strcmp(word, "hash"))
 	{
 		short moved;
@@ -4157,8 +4220,8 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		}
 		else
 		{
-			long effect = props_test_effect(!strcmp(word, "boom") ? "frag grenade\\explosion" : "assault rifle",
-				!strcmp(word, "boom"));
+			long effect = props_test_effect(effect_name[0] ? effect_name : !strcmp(word, "boom") ? "frag grenade\\explosion" :
+				"assault rifle", !strcmp(word, "boom"));
 			struct damage_data damage;
 
 			if (effect == NONE)
@@ -4189,5 +4252,5 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		}
 	}
 	else
-		platform_log("props test: unknown \"%s\" (list, hash, stats, boom, shoot, push)", arguments);
+		platform_log("props test: unknown \"%s\" (list, hash, stats, boom, shoot, push, gaps)", arguments);
 }

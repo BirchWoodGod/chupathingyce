@@ -238,6 +238,7 @@ symbols in this file:
 #include "units/dual_wield.h" /* port: Halo 2's dual wielding */
 #include "devices/devices.h"
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "h2_rules.h" /* port: h2_rules_level, a Halo 2 level's switch volumes */
 #include "../../port/linux/src/lang.h" /* port: port/linux/src/lang.c */
 #include "cutscene/cinematics.h" /* port: network co-op's first spawns */
 #include "editor/editor_stubs.h"
@@ -5076,7 +5077,11 @@ void players_update_after_game(
 			/* port: a co-op client only switches BSP when the host does
 			(network_distributed.c), and the host not again until everyone
 			has the new one */
-			if (!TEST_FLAG(root_object->object.flags, _object_outside_of_map_bit) &&
+			/* port: on a Halo 2 campaign level its switch volumes are tested
+			outside the loaded BSP too: Halo 2's reach past the seam, where
+			the BSP the player leaves has no open space (Delta Halo's temple
+			door, h2_campaign.h) */
+			if ((!TEST_FLAG(root_object->object.flags, _object_outside_of_map_bit) || h2_rules_level()) &&
 				!(network_coop_active() && (network_game_distributed_client() || !players_coop_bsp_switch_ready())))
 			{
 				scenario = global_scenario_get();

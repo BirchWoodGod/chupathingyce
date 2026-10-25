@@ -1,0 +1,51 @@
+/*
+H2_CAMPAIGN.H
+
+port: a Halo 2 campaign level played by this engine (h2_level.c makes it
+from the player's own map): which of its structure BSPs each of its
+objects is placed in, as Halo 2 places them, and its BSPs by Halo 2's
+names (switch_bsp_by_name, for its scripts once they are translated).
+
+A placement's BSPs are Halo 2's: its BSP policy (default: the BSP it was
+placed in, its origin BSP; always placed: every BSP; manual: the BSPs its
+manual BSP flags name). h2_level.c writes them in the placement's unused
+word (scenario_object_datum, 0x24): a mark at 0x25 and the BSPs, a bit
+each, at 0x26. Scenery (removed and placed again at every BSP switch,
+object_types.c) is placed in a BSP only if Halo 2 places it there; the
+other objects are made when the first BSP they are in is first loaded.
+*/
+
+#ifndef __H2_CAMPAIGN_H
+#define __H2_CAMPAIGN_H
+#pragma once
+
+#include "cseries.h"
+
+enum
+{
+	H2_CAMPAIGN_PLACEMENT_MARK_OFFSET = 0x25,
+	H2_CAMPAIGN_PLACEMENT_MARK = 0xB5,
+	H2_CAMPAIGN_PLACEMENT_BSPS_OFFSET = 0x26,
+};
+
+struct scenario_object_datum;
+
+/* (object_types.c) TRUE and the BSPs a Halo 2 level's placement is in (bit
+k: BSP k), FALSE when it says none (not a Halo 2 level's, or an object
+placed as this engine always did) */
+boolean h2_campaign_placement_bsps(
+	struct scenario_object_datum const *placement,
+	unsigned short *bsps);
+
+/* the loaded scenario's structure BSP whose tag is named name (the last
+part of its tag's name, Halo 2's: "01_bsp_0", "earthcity_3b"), NONE if
+none */
+short h2_campaign_structure_bsp_index(
+	char const *name);
+
+/* a script's switch_bsp_by_name: that BSP loaded (scenario_switch_structure_bsp,
+as switch_bsp does); FALSE if the scenario has none so named */
+boolean h2_campaign_switch_bsp_by_name(
+	char const *name);
+
+#endif

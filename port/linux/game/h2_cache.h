@@ -110,6 +110,10 @@ unsigned long h2_cache_read32(
 its structure BSP tag's address and its lightmap tag's (0: none) */
 long h2_cache_structure_count(
 	struct h2_cache const *cache);
+/* (a campaign level's) structure BSP index's tag, NONE if none */
+long h2_cache_structure_tag(
+	struct h2_cache const *cache,
+	long index);
 boolean h2_cache_structure_load(
 	struct h2_cache *cache,
 	long index,
@@ -137,6 +141,14 @@ short h2_cache_address_source(
 longer valid; later reads inflate again what they want */
 void h2_cache_trim(
 	struct h2_cache *cache);
+
+/* (MCC) size bytes of the decompressed file at a file offset (the
+globals' language packs: their string tables), NULL if not there or not
+MCC's; valid as h2_cache_at's */
+void const *h2_cache_file_bytes(
+	struct h2_cache *cache,
+	unsigned long offset,
+	unsigned long size);
 
 /* whether it is MCC's (PC) Halo 2 map rather than the Xbox's */
 boolean h2_cache_is_mcc(

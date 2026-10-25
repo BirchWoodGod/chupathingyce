@@ -1405,6 +1405,15 @@ void hud_draw_screen(
 		}
 
 		hud_messaging_update(render.local_player_index);
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's scripts' text - training prompts,
+		objectives, subtitles (port/linux/game/h2_script_text.c) */
+		{
+			extern void h2_script_text_draw(short local_player_index);
+
+			h2_script_text_draw(render.local_player_index);
+		}
+#endif
 	}
 
 	rasterizer_hud_end();
