@@ -93,6 +93,35 @@ void h2_scripts_update(void);
 boolean h2_scripts_object_hidden(long object_index);
 void h2_scripts_dispose_from_old_map(void);
 
+/* the level's own map, open while it is played (NULL: none) */
+struct h2_cache *h2_scripts_cache(void);
+
+/* ---------- prototypes/H2_SCRIPT_TEXT.C: the scripts' text */
+
+void h2_script_text_load(struct h2_cache *cache);
+void h2_script_text_unload(void);
+boolean h2_script_text_training(char const *name);
+void h2_script_text_training_show(boolean shown);
+boolean h2_script_text_objective(long n, boolean finished);
+boolean h2_script_text_subtitle(char const *name, real seconds);
+/* (hud.c) drawn on the HUD */
+void h2_script_text_draw(short local_player_index);
+
+/* ---------- prototypes/H2_CINEMATICS.C: the cinematics' animations */
+
+void h2_cinematics_dispose(void);
+long h2_cinematics_camera_animation(long graph_handle, char const *name, long unit_index, short flag_index);
+void h2_cinematics_camera_stop(void);
+void h2_cinematics_field_of_view(real degrees);
+long h2_cinematics_camera_time(void);
+long h2_cinematics_object_animation(long object_index, long graph_handle, char const *name, long anchor_object, short anchor_flag,
+	boolean loop);
+long h2_cinematics_object_time(long object_index);
+void h2_cinematics_object_stop(long object_index);
+/* (h2_scripts_update) each tick */
+void h2_cinematics_update(void);
+void h2_cinematics_counts(long *decoded, long *failed, long *objects_missing);
+
 /* ---------- engine entry points the scripts call (kept small: other
 branches fill them) */
 

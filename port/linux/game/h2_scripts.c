@@ -83,12 +83,17 @@ is used for. No Bungie text is kept here.
 void platform_log(char const *format, ...);
 boolean h2_rules_level(void);
 long game_time_get(void);
+void director_script_camera(boolean scripted);
+boolean device_set_desired_position(long device_index, real position);
+void scripted_camera_set(short camera_point_index, word transition_time, long relative_object_index);
+short scripted_camera_time(void);
 void hs_effect_new(long effect_definition_index, short cutscene_flag_index);
 void hs_effect_new_from_object_marker(long effect_definition_index, long object_index, char const *marker_name);
 short vehicle_scripting_unload(long vehicle_index, char const *seat_name);
 short vehicle_scripting_load_magic(long vehicle_index, char const *seat_name, long object_list_index);
 void unit_kill(long unit_index);
 #include "h2_sound.h"
+#include "h2_level.h"
 boolean player_control_action_test_look_relative_up(void);
 boolean player_control_action_test_look_relative_down(void);
 
@@ -1483,19 +1488,33 @@ H2_ALIGN static void kill_volume_evaluate(short function_index, long thread_inde
 	hs_return(thread_index, 0);
 }
 
-/* hud_set_training_text (name), objectives_show_up_to / _finish_up_to (n):
-logged (the text is Halo 2's unicode strings, not read yet) */
-H2_ALIGN static void logged_evaluate(short function_index, long thread_index, boolean initialize)
+/* the scripts' text (h2_script_text.c: Halo 2's own strings, on the HUD):
+hud_set_training_text (name), hud_show_training_text (shown),
+objectives_show_up_to / _finish_up_to (n), cinematic_subtitle (name,
+seconds); one with no string is logged */
+H2_ALIGN static void text_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
 	struct h2_function *function = function_from_index(function_index);
+	boolean shown = TRUE;
 
-	if (!a)
+	if (!a || !function)
 		return;
-	if (function && function->definition.parameter_types[0] == _hs_type_string)
-		platform_log("h2 scripts: %s %s", function->name, a[0] ? (char const *)a[0] : "");
-	else if (function)
-		platform_log("h2 scripts: %s %ld", function->name, a[0]);
+	if (!strcmp(function->name, "hud_set_training_text"))
+		shown = h2_script_text_training(a[0] ? (char const *)a[0] : "");
+	else if (!strcmp(function->name, "hud_show_training_text"))
+		h2_script_text_training_show(argument_boolean(a, 0));
+	else if (!strcmp(function->name, "cinematic_subtitle"))
+		shown = h2_script_text_subtitle(a[0] ? (char const *)a[0] : "", argument_real(a, 1));
+	else
+		shown = h2_script_text_objective(a[0], strstr(function->name, "finish") != NULL);
+	if (!shown)
+	{
+		if (function->definition.parameter_types[0] == _hs_type_string)
+			platform_log("h2 scripts: %s %s: no such string", function->name, a[0] ? (char const *)a[0] : "");
+		else
+			platform_log("h2 scripts: %s %ld: no such objective", function->name, a[0]);
+	}
 	hs_return(thread_index, 0);
 }
 
@@ -1568,6 +1587,115 @@ H2_ALIGN static void effect_new_evaluate(short function_index, long thread_index
 	hs_return(thread_index, 0);
 }
 
+/* ---- cinematics (h2_cinematics.c) */
+
+/* camera_control (on): this engine's scripted camera; off stops the
+camera's animation */
+H2_ALIGN static void camera_control_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (!argument_boolean(a, 0))
+		h2_cinematics_camera_stop();
+	director_script_camera(argument_boolean(a, 0));
+	hs_return(thread_index, 0);
+}
+
+/* camera_set (camera point, ticks): this engine's, the animation stopped */
+H2_ALIGN static void camera_set_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_cinematics_camera_stop();
+	if (argument_short(a, 0) >= 0 && argument_short(a, 0) < global_scenario_get()->cutscene_camera_points.count)
+		scripted_camera_set(argument_short(a, 0), (word)argument_short(a, 1), NONE);
+	hs_return(thread_index, 0);
+}
+
+/* camera_set_animation_relative (graph, animation, unit, flag) */
+H2_ALIGN static void camera_set_animation_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_cinematics_camera_animation(a[0], a[1] ? (char const *)a[1] : "", a[2], argument_short(a, 3));
+	hs_return(thread_index, 0);
+}
+
+/* camera_set_field_of_view (degrees, ticks) */
+H2_ALIGN static void camera_field_of_view_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_cinematics_field_of_view(argument_real(a, 0));
+	hs_return(thread_index, 0);
+}
+
+/* camera_time: the camera animation's ticks left, else this engine's */
+H2_ALIGN static void camera_time_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long ticks;
+
+	if (!a)
+		return;
+	ticks = h2_cinematics_camera_time();
+	hs_return(thread_index, return_short((short)(ticks != NONE ? ticks : scripted_camera_time())));
+}
+
+/* custom_animation (unit graph animation interpolate),
+custom_animation_relative (... object), their _loop forms,
+scenery_animation_start (scenery graph animation), _relative (... object),
+_loop: the object played as the animation's root moves */
+H2_ALIGN static void object_animation_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	long anchor = NONE;
+	boolean loop, scenery, played;
+
+	if (!a || !function)
+		return;
+	loop = strstr(function->name, "_loop") != NULL;
+	scenery = !strncmp(function->name, "scenery_", 8);
+	if (strstr(function->name, "_relative"))
+		anchor = a[scenery ? 3 : 4];
+	played = h2_cinematics_object_animation(a[0], a[1], a[2] ? (char const *)a[2] : "", anchor, NONE, loop) != 0;
+	/* (custom_animation gives whether it started) */
+	hs_return(thread_index, scenery ? 0 : return_boolean(played));
+}
+
+/* unit_get_custom_animation_time, scenery_get_animation_time: its ticks
+left (0: none plays) */
+H2_ALIGN static void object_animation_time_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long ticks;
+
+	if (!a)
+		return;
+	ticks = h2_cinematics_object_time(a[0]);
+	hs_return(thread_index, return_short((short)(ticks == NONE ? 0 : ticks)));
+}
+
+/* unit_stop_custom_animation */
+H2_ALIGN static void object_animation_stop_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_cinematics_object_stop(a[0]);
+	hs_return(thread_index, 0);
+}
+
 struct native_function
 {
 	char const *name;
@@ -1601,6 +1729,27 @@ static struct native_function const native_functions[] =
 	{ "game_is_playtest", _hs_type_boolean, false_evaluate, 0, { 0 } },
 	{ "unit_is_emitting", _hs_type_boolean, false_evaluate, 1, { _hs_type_unit } },
 	{ "game_tick_rate", _hs_type_long_integer, thirty_evaluate, 0, { 0 } },
+	{ "camera_control", _hs_type_void, camera_control_evaluate, 1, { _hs_type_boolean } },
+	{ "camera_set", _hs_type_void, camera_set_evaluate, 2, { _hs_type_cutscene_camera_point, _hs_type_short_integer } },
+	{ "camera_set_animation_relative", _hs_type_void, camera_set_animation_evaluate, 4,
+		{ _hs_type_animation_graph, _hs_type_string, _hs_type_unit, _hs_type_cutscene_flag } },
+	{ "camera_set_field_of_view", _hs_type_void, camera_field_of_view_evaluate, 2, { _hs_type_real, _hs_type_short_integer } },
+	{ "camera_time", _hs_type_short_integer, camera_time_evaluate, 0, { 0 } },
+	{ "custom_animation", _hs_type_boolean, object_animation_evaluate, 4,
+		{ _hs_type_unit, _hs_type_animation_graph, _hs_type_string, _hs_type_boolean } },
+	{ "custom_animation_loop", _hs_type_boolean, object_animation_evaluate, 4,
+		{ _hs_type_unit, _hs_type_animation_graph, _hs_type_string, _hs_type_boolean } },
+	{ "custom_animation_relative", _hs_type_boolean, object_animation_evaluate, 5,
+		{ _hs_type_unit, _hs_type_animation_graph, _hs_type_string, _hs_type_boolean, _hs_type_object } },
+	{ "custom_animation_relative_loop", _hs_type_boolean, object_animation_evaluate, 5,
+		{ _hs_type_unit, _hs_type_animation_graph, _hs_type_string, _hs_type_boolean, _hs_type_object } },
+	{ "scenery_animation_start", _hs_type_void, object_animation_evaluate, 3, { _hs_type_scenery, _hs_type_animation_graph, _hs_type_string } },
+	{ "scenery_animation_start_loop", _hs_type_void, object_animation_evaluate, 3, { _hs_type_scenery, _hs_type_animation_graph, _hs_type_string } },
+	{ "scenery_animation_start_relative", _hs_type_void, object_animation_evaluate, 4,
+		{ _hs_type_scenery, _hs_type_animation_graph, _hs_type_string, _hs_type_object } },
+	{ "unit_get_custom_animation_time", _hs_type_short_integer, object_animation_time_evaluate, 1, { _hs_type_unit } },
+	{ "scenery_get_animation_time", _hs_type_short_integer, object_animation_time_evaluate, 1, { _hs_type_scenery } },
+	{ "unit_stop_custom_animation", _hs_type_void, object_animation_stop_evaluate, 1, { _hs_type_unit } },
 	{ "effect_new", _hs_type_void, effect_new_evaluate, 2, { _hs_type_effect, _hs_type_cutscene_flag } },
 	{ "effect_new_on_object_marker", _hs_type_void, effect_new_evaluate, 3, { _hs_type_effect, _hs_type_object, _hs_type_string } },
 	{ "vehicle_unload", _hs_type_short_integer, vehicle_unload_evaluate, 2, { _hs_type_object, _hs_type_string } },
@@ -1609,9 +1758,12 @@ static struct native_function const native_functions[] =
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
 	{ "kill_volume_enable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
 	{ "kill_volume_disable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
-	{ "hud_set_training_text", _hs_type_void, logged_evaluate, 1, { _hs_type_string } },
-	{ "objectives_show_up_to", _hs_type_void, logged_evaluate, 1, { _hs_type_long_integer } },
-	{ "objectives_finish_up_to", _hs_type_void, logged_evaluate, 1, { _hs_type_long_integer } },
+	{ "hud_set_training_text", _hs_type_void, text_evaluate, 1, { _hs_type_string } },
+	{ "hud_show_training_text", _hs_type_void, text_evaluate, 1, { _hs_type_boolean } },
+	{ "objectives_show_up_to", _hs_type_void, text_evaluate, 1, { _hs_type_long_integer } },
+	{ "objectives_finish_up_to", _hs_type_void, text_evaluate, 1, { _hs_type_long_integer } },
+	{ "cinematic_subtitle", _hs_type_void, text_evaluate, 2, { _hs_type_string, _hs_type_real } },
+	{ "hud_enable_training", _hs_type_void, nothing_evaluate, 1, { _hs_type_boolean } },
 	{ "device_animate_position", _hs_type_void, device_animate_position_evaluate, 6,
 		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_boolean } },
 	{ "device_set_position_track", _hs_type_boolean, true_evaluate, 3, { _hs_type_device, _hs_type_string, _hs_type_real } },
@@ -1650,7 +1802,9 @@ given them here: the camera is the player's until cutscenes are played
 those a map may not call */
 static char const *const engine_refused[] =
 {
-	"camera_control", "camera_set", "switch_bsp", "structure_bsp_index", "print",
+	"time_code_show", "time_code_start", "time_code_reset",
+	"camera_control", "camera_set", "camera_time", "unit_get_custom_animation_time", "scenery_get_animation_time",
+	"unit_stop_custom_animation", "switch_bsp", "structure_bsp_index", "print",
 	"map_reset", "game_revert", "cinematic_set_title",
 };
 
@@ -1664,6 +1818,8 @@ static char const *const no_op_prefixes[] =
 	"pvs_", "garbage_collect_unsafe", "sound_suppress_ambience_update_on_revert", "cinematic_screen_effect_set_",
 	"object_cinematic_visibility", "ice_cream_flavor_", "enable_render_light_suppressor", "disable_render_light_suppressor",
 	"loading_screen_fade_to_white", "texture_camera_", "cinematic_enable_ambience_details", "object_type_predict_high",
+	/* (debug: Halo 2's release builds draw no time code) */
+	"time_code_",
 };
 
 static short stand_in_kind(char const *name)
@@ -1927,6 +2083,43 @@ static short node_actual_type(struct conversion const *c, struct hs_syntax_node 
 	return function_from_index(node->function_index) ? function_from_index(node->function_index)->definition.return_type : _hs_unparsed;
 }
 
+/* the level's map (the Halo 2 map it was made from), open while it is
+played: h2_script_text.c reads its strings, h2_cinematics.c its animations */
+static struct h2_cache *runtime_cache;
+
+struct h2_cache *h2_scripts_cache(void)
+{
+	return runtime_cache;
+}
+
+static void h2_scripts_runtime_cache_close(void)
+{
+	h2_script_text_unload();
+	h2_cinematics_dispose();
+	if (runtime_cache)
+		h2_cache_close(runtime_cache);
+	runtime_cache = NULL;
+}
+
+H2_ALIGN static void h2_scripts_runtime_cache_open(void)
+{
+	char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	char why[H2_CACHE_WHY_SIZE];
+
+	h2_scripts_runtime_cache_close();
+	if (!name || strncmp(name, "h2\\", 3) || getenv("HALO_H2_NO_SCRIPT_CACHE"))
+		return;
+	runtime_cache = h2_cache_open(h2_level_maps_directory(), name + 3, why, sizeof(why));
+	if (!runtime_cache)
+	{
+		platform_log("h2 scripts: %s.map cannot be read (no text or cinematics): %s", name + 3, why);
+		return;
+	}
+	/* (its pieces let go past a few MB: the animations are read as played) */
+	h2_cache_segment_budget(runtime_cache, 8UL * 1024UL * 1024UL);
+	h2_script_text_load(runtime_cache);
+}
+
 boolean h2_scripts_level(void)
 {
 	return h2_rules_level();
@@ -1948,6 +2141,10 @@ boolean h2_scripts_postprocess(
 	/* (once a load: the strings' offsets are made pointers) */
 	if (!strcmp(c.syntax->name, "h2 script node"))
 		return TRUE;
+	/* the object names given their placements, the ones not placed at the
+	start too ("not automatically": a script makes them by name). The
+	shipped maps' come so from the tool; the builder's names do not */
+	object_names_postprocess(scenario, FALSE);
 	h2_scripts_globals.count = 0;
 	h2_scripts_globals.sound_count = 0;
 	h2_scripts_globals.hidden_count = 0;
@@ -2080,6 +2277,9 @@ boolean h2_scripts_postprocess(
 			c.casts_inert++;
 		}
 	}
+	/* the level's own map, open while it is played (its text, its
+	cinematics' animations) */
+	h2_scripts_runtime_cache_open();
 	/* (marked: the nodes are this engine's now) */
 	snprintf(c.syntax->name, sizeof(c.syntax->name), "h2 script node");
 	platform_log("h2 scripts: %s: %ld nodes; calls given this engine's functions %ld, Halo 2's of h2_scripts.c %ld, "
@@ -2108,10 +2308,11 @@ static void report(char const *why)
 	struct h2_function **sorted;
 	char const *path = getenv("HALO_H2_SCRIPT_STATUS");
 	FILE *file = NULL;
-	long i, kinds[NUMBER_OF_KINDS] = { 0 };
+	long i, kinds[NUMBER_OF_KINDS] = { 0 }, cinematic_counts[3];
 
 	if (!h2_scripts_globals.count)
 		return;
+	h2_cinematics_counts(&cinematic_counts[0], &cinematic_counts[1], &cinematic_counts[2]);
 	sorted = malloc(h2_scripts_globals.count * sizeof(*sorted));
 	if (!sorted)
 		return;
@@ -2132,10 +2333,11 @@ static void report(char const *why)
 	if (file)
 		fclose(file);
 	platform_log("h2 scripts: %s (%s): calls of Halo 2's functions %ld, no-ops %ld, stand-ins ai %ld cinematic %ld sound %ld other %ld; "
-		"script sounds played %ld, not carried by a pool sound %ld; effects made %ld, not made here %ld",
+		"script sounds played %ld, not carried by a pool sound %ld; effects made %ld, not made here %ld; "
+		"cinematic animations played %ld, not found %ld, of objects not there %ld",
 		h2_scripts_globals.map_name, why, kinds[_kind_halo2], kinds[_kind_no_op], kinds[_kind_ai], kinds[_kind_cinematic],
 		kinds[_kind_sound], kinds[_kind_other], h2_scripts_globals.sounds_played, h2_scripts_globals.sounds_not_carried,
-		h2_scripts_globals.effects_played, h2_scripts_globals.effects_missing);
+		h2_scripts_globals.effects_played, h2_scripts_globals.effects_missing, cinematic_counts[0], cinematic_counts[1], cinematic_counts[2]);
 	{
 		char line[1024];
 		int used = 0, shown = 0;
@@ -2212,6 +2414,7 @@ void h2_scripts_update(void)
 		return;
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
+	h2_cinematics_update();
 	time = game_time_get();
 	if (time - h2_scripts_globals.last_report_time >= REPORT_TICKS || time < h2_scripts_globals.last_report_time)
 	{
@@ -2227,6 +2430,7 @@ void h2_scripts_update(void)
 void h2_scripts_dispose_from_old_map(void)
 {
 	report("map left");
+	h2_scripts_runtime_cache_close();
 	h2_scripts_globals.count = 0;
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;

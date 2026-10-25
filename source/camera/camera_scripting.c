@@ -390,6 +390,28 @@ void scripted_camera_update(
 		result->flags &= ~FLAG(5);
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's cinematic camera, its animation's frame now
+	(port/linux/game/h2_cinematics.c) */
+	{
+		extern boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forward, real_vector3d *up, real *field_of_view);
+		real_point3d position;
+		real_vector3d forward, up;
+		real field_of_view;
+
+		if (h2_cinematics_camera_frame(&position, &forward, &up, &field_of_view))
+		{
+			data_002dcb60.mode = _camera_script_mode_point;
+			data_002dcb60.camera_point_index = NONE;
+			data_002dcb60.relative_object_index = NONE;
+			data_002dcb60.point = position;
+			data_002dcb60.forward = forward;
+			data_002dcb60.up = up;
+			data_002dcb60.field_of_view = field_of_view;
+			data_002dcb60.timer = 0.f;
+		}
+	}
+#endif
 	switch (data_002dcb60.mode)
 	{
 	case _camera_script_mode_point:
