@@ -41,7 +41,8 @@ enum
 	H2_SOUND_CODEC_ADPCM_MONO_22 = 4,
 	H2_SOUND_CODEC_OPUS_MONO = 6,
 	H2_SOUND_CODEC_OPUS_STEREO_B = 7,
-	/* (WMA version 2: MCC's main menu music; not decoded here) */
+	/* (WMA version 2: MCC's main menu music - 2 channels, 44.1 kHz, as its
+	WAVEFORMATEX has them: h2_sound_codec.c checks it) */
 	H2_SOUND_CODEC_WMA = 0x40,
 
 	/* the most chunks and permutations a sound may have for this port */

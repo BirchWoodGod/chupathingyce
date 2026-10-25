@@ -4,7 +4,8 @@ H2_SOUND_CODEC.H
 Halo 2 (MCC)'s sound effects made Xbox ADPCM, the format the game's sound
 cache, its channels and the mixer play (h2_sound_codec.c): the chunks of a
 sound permutation in sounds_neutral.dat - Opus packets (libopus, BSD
-3-Clause: port/third_party/opus) or the original Xbox ADPCM - decoded,
+3-Clause: port/third_party/opus), WMA (FFmpeg's decoder, LGPL-2.1-or-later:
+port/third_party/ffmpeg-wma) or the original Xbox ADPCM - decoded,
 mixed to mono (or kept stereo), taken to the rate asked for with a
 windowed-sinc converter and encoded (xbox_adpcm_encoder.h). An Xbox ADPCM
 stream already at the channels and rate asked for is copied as it is.
@@ -24,6 +25,9 @@ enum
 {
 	H2_SOUND_CODEC_KIND_OPUS = 1,
 	H2_SOUND_CODEC_KIND_XBOX_ADPCM = 2,
+	/* (the main menu music: each chunk an AM_MEDIA_TYPE, its WAVEFORMATEX
+	(WMA version 1 or 2) and the packets - port/third_party/ffmpeg-wma) */
+	H2_SOUND_CODEC_KIND_WMA = 3,
 
 	/* the chunks a stream may have */
 	H2_SOUND_CODEC_MAXIMUM_CHUNKS = 64,

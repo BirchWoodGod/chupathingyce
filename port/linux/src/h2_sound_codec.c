@@ -10,6 +10,14 @@ stores its length negated (65536 - length, so 0x8000 or more). A decoder is
 started for each chunk. Xbox ADPCM: whole blocks of 36 bytes a channel for
 64 frames (xbox_adpcm_block_decode, as the mixer decodes them).
 
+WMA (the main menu music): each chunk an AM_MEDIA_TYPE (64 bytes: its
+format block's size at 60), its WAVEFORMATEX at 64 (format 0x160 or 0x161,
+channels, rate, average bytes a second, block alignment, its extra data),
+then packets of block_align bytes to the chunk's end. A decoder (some 350
+KB, malloc'd for the stream: the only memory this file takes) is started for
+each chunk; its first two frames' worth of samples (its delay) are left out
+as libavcodec leaves them out, and its last frame flushed at the chunk's end.
+
 The frames are mixed to mono ((left + right) / 2) and taken to the output
 rate by a windowed-sinc converter (a Blackman window, its cutoff 0.9 of the
 lower of the two Nyquists, normalised for unit gain at every phase): the
@@ -30,6 +38,8 @@ to the Xbox ADPCM encoder.
 #ifndef HALO_OGG_SOUND_NO_DECODER
 #include <opus.h>
 #endif
+#include <stdlib.h>
+#include "wma_decoder.h"
 
 /* ---------- constants */
 
@@ -423,6 +433,134 @@ static enum h2_sound_codec_status opus_stream(
 #endif
 }
 
+/* (WMA) a decoder's frames to the output, its delay left out */
+struct wma_give
+{
+	struct frames const *frames_out;
+	int skip;
+};
+
+static int pcm16(float value)
+{
+	float v = value * 32768.0f;
+
+	return v >= 32767.0f ? 32767 : v <= -32768.0f ? -32768 : (int)lrintf(v);
+}
+
+static void wma_give_frames(void *context, float const *const *channels, int count)
+{
+	struct wma_give *g = (struct wma_give *)context;
+	int i = 0;
+
+	if (g->skip > 0)
+	{
+		i = g->skip < count ? g->skip : count;
+		g->skip -= i;
+	}
+	for (; i < count && !g->frames_out->done(g->frames_out->context); i++)
+	{
+		int left = pcm16(channels[0][i]);
+		int right = channels[1] ? pcm16(channels[1][i]) : left;
+
+		g->frames_out->give(g->frames_out->context, left, right);
+	}
+}
+
+static uint32_t read_le(uint8_t const *p, int bytes)
+{
+	uint32_t v = 0;
+	int k;
+
+	for (k = bytes - 1; k >= 0; k--)
+		v = v << 8 | p[k];
+	return v;
+}
+
+static enum h2_sound_codec_status wma_stream(
+	struct h2_sound_codec_stream const *stream,
+	struct reader *reader,
+	struct frames const *frames_out)
+{
+	void *decoder = malloc(wma_decoder_size());
+	enum h2_sound_codec_status status = _h2_sound_codec_ok;
+	uint32_t chunk_index;
+
+	if (!decoder)
+		return _h2_sound_codec_unsupported;
+	for (chunk_index = 0; chunk_index < stream->chunk_count && !frames_out->done(frames_out->context) &&
+		status == _h2_sound_codec_ok; chunk_index++)
+	{
+		struct h2_sound_codec_chunk const *chunk = &stream->chunks[chunk_index];
+		uint32_t end, at, format_bytes, extra_bytes, block_align;
+		uint8_t const *header;
+		uint8_t extra[32];
+		int format, channels, rate, average;
+		struct wma_give give;
+
+		if (chunk->offset > UINT32_MAX - chunk->bytes || chunk->bytes < 64 + 18)
+		{
+			status = _h2_sound_codec_bad_stream;
+			break;
+		}
+		end = chunk->offset + chunk->bytes;
+		if (!(header = reader_get(reader, chunk->offset, 64 + 18, end)))
+		{
+			status = reader->failed ? _h2_sound_codec_read_failed : _h2_sound_codec_bad_stream;
+			break;
+		}
+		format_bytes = read_le(header + 60, 4);
+		format = (int)read_le(header + 64, 2);
+		channels = (int)read_le(header + 66, 2);
+		rate = (int)read_le(header + 68, 4);
+		average = (int)read_le(header + 72, 4);
+		block_align = read_le(header + 76, 2);
+		extra_bytes = read_le(header + 80, 2);
+		if (memcmp(header, "auds", 4) || (format != 0x160 && format != 0x161) || channels != stream->channels ||
+			rate != stream->rate || extra_bytes > sizeof(extra) || format_bytes < 18 + extra_bytes || format_bytes > 256 ||
+			!block_align || block_align > INPUT_BYTES || 64 + format_bytes > chunk->bytes)
+		{
+			status = _h2_sound_codec_bad_stream;
+			break;
+		}
+		if (extra_bytes)
+		{
+			uint8_t const *e = reader_get(reader, chunk->offset + 64 + 18, extra_bytes, end);
+
+			if (!e)
+			{
+				status = reader->failed ? _h2_sound_codec_read_failed : _h2_sound_codec_bad_stream;
+				break;
+			}
+			memcpy(extra, e, extra_bytes);
+		}
+		if (wma_decoder_init(decoder, format == 0x161 ? 2 : 1, channels, rate, average, (int)block_align, extra,
+				(int)extra_bytes) != 0)
+		{
+			status = _h2_sound_codec_unsupported;
+			break;
+		}
+		give.frames_out = frames_out;
+		give.skip = wma_decoder_delay((struct wma_decoder const *)decoder);
+		for (at = chunk->offset + 64 + format_bytes; at + block_align <= end && !frames_out->done(frames_out->context);
+			at += block_align)
+		{
+			uint8_t const *packet = reader_get(reader, at, block_align, end);
+
+			if (!packet)
+			{
+				status = reader->failed ? _h2_sound_codec_read_failed : _h2_sound_codec_bad_stream;
+				break;
+			}
+			/* (a damaged packet: its frames lost, the stream goes on) */
+			wma_decoder_packet((struct wma_decoder *)decoder, packet, (int)block_align, wma_give_frames, &give);
+		}
+		if (status == _h2_sound_codec_ok)
+			wma_decoder_flush((struct wma_decoder *)decoder, wma_give_frames, &give);
+	}
+	free(decoder);
+	return status;
+}
+
 static enum h2_sound_codec_status adpcm_stream(
 	struct h2_sound_codec_stream const *stream,
 	struct reader *reader,
@@ -583,8 +721,11 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	{
 		return result->status = _h2_sound_codec_bad_arguments;
 	}
-	if (stream->kind != H2_SOUND_CODEC_KIND_OPUS && stream->kind != H2_SOUND_CODEC_KIND_XBOX_ADPCM)
+	if (stream->kind != H2_SOUND_CODEC_KIND_OPUS && stream->kind != H2_SOUND_CODEC_KIND_XBOX_ADPCM &&
+		stream->kind != H2_SOUND_CODEC_KIND_WMA)
+	{
 		return result->status = _h2_sound_codec_unsupported;
+	}
 	if (!rates_ok(stream->rate, output_rate) || (stream->kind == H2_SOUND_CODEC_KIND_OPUS && stream->rate != OPUS_RATE))
 		return result->status = _h2_sound_codec_unsupported;
 	reader.read = read;
@@ -617,6 +758,7 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 		frames_out.done = output_finished;
 		frames_out.context = &output;
 		status = stream->kind == H2_SOUND_CODEC_KIND_OPUS ? opus_stream(stream, &reader, work, &frames_out) :
+			stream->kind == H2_SOUND_CODEC_KIND_WMA ? wma_stream(stream, &reader, &frames_out) :
 			adpcm_stream(stream, &reader, &frames_out);
 	}
 	result->source_frames = (uint32_t)work->converter.given;
@@ -681,7 +823,8 @@ enum h2_sound_codec_status h2_sound_codec_decode(
 	{
 		return _h2_sound_codec_bad_arguments;
 	}
-	if (stream->kind != H2_SOUND_CODEC_KIND_OPUS && stream->kind != H2_SOUND_CODEC_KIND_XBOX_ADPCM)
+	if (stream->kind != H2_SOUND_CODEC_KIND_OPUS && stream->kind != H2_SOUND_CODEC_KIND_XBOX_ADPCM &&
+		stream->kind != H2_SOUND_CODEC_KIND_WMA)
 		return _h2_sound_codec_unsupported;
 	reader.read = read;
 	reader.context = read_context;
@@ -697,6 +840,7 @@ enum h2_sound_codec_status h2_sound_codec_decode(
 	frames_out.done = decode_done;
 	frames_out.context = &decode;
 	status = stream->kind == H2_SOUND_CODEC_KIND_OPUS ? opus_stream(stream, &reader, work, &frames_out) :
+		stream->kind == H2_SOUND_CODEC_KIND_WMA ? wma_stream(stream, &reader, &frames_out) :
 		adpcm_stream(stream, &reader, &frames_out);
 	*count = decode.count < decode.limit ? decode.count : decode.limit;
 	return status;

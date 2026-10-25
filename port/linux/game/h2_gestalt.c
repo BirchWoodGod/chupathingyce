@@ -175,6 +175,8 @@ int h2_gestalt_codec_channels(
 		case H2_SOUND_CODEC_ADPCM_STEREO_44_B:
 		case H2_SOUND_CODEC_OPUS_STEREO:
 		case H2_SOUND_CODEC_OPUS_STEREO_B:
+		/* (the main menu music: its WAVEFORMATEX's, checked as it decodes) */
+		case H2_SOUND_CODEC_WMA:
 			return 2;
 	}
 	return 0;
@@ -188,6 +190,7 @@ long h2_gestalt_codec_rate(
 		case H2_SOUND_CODEC_ADPCM_MONO_44:
 		case H2_SOUND_CODEC_ADPCM_STEREO_44:
 		case H2_SOUND_CODEC_ADPCM_STEREO_44_B:
+		case H2_SOUND_CODEC_WMA:
 			return 44100;
 		case H2_SOUND_CODEC_ADPCM_MONO_22:
 			return 22050;
