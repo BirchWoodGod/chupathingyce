@@ -1663,6 +1663,7 @@ H2_ALIGN boolean h2_ai_write(
 #include "units/units.h"
 #include "devices/devices.h"
 #include "game/players.h"
+#include "units/vehicle_scripting.h"
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
 #include "math/real_math.h"
@@ -1728,6 +1729,13 @@ struct rt_squad
 	short location_count;
 	real_point3d locations[MAXIMUM_CE_STARTING_LOCATIONS];
 	unsigned long location_names[MAXIMUM_CE_STARTING_LOCATIONS];
+	/* (its vehicles: each location's - this engine's vehicle tag, NONE on
+	foot or one not made -, its seat (Halo 2's: 0 default, 1 passenger, 2
+	gunner, 3 driver, 6 no driver, 7 no vehicle) and facing) */
+	long location_vehicles[MAXIMUM_CE_STARTING_LOCATIONS];
+	signed char location_seats[MAXIMUM_CE_STARTING_LOCATIONS];
+	real location_yaws[MAXIMUM_CE_STARTING_LOCATIONS];
+	long last_vehicle;    /* the vehicle its last placement made (gunners and passengers ride it) */
 	short placed;         /* actors placed so far (ai_spawn_count) */
 	short living_seen;    /* (the log: deaths) */
 	short order;          /* its order now (NONE) */
@@ -1828,6 +1836,10 @@ static struct
 	long last_update_time;
 	long reverts;
 	long sections_broken;
+	long vehicles_made, vehicles_boarded;
+	/* (ai_cannot_die, object_cannot_die) the objects hurt but not killed */
+	long cannot_die[64];
+	short cannot_die_count;
 	short pending_bsp;
 	long pending_bsp_time;
 } rt;
@@ -2116,6 +2128,30 @@ static void bsp_pending_update(void)
 	}
 }
 
+/* (a squad's or location's vehicle: Halo 2's scenario vehicle palette, 0x78
+- 0x28 each) this engine's vehicle h2_vehicles.c made of it
+("h2\\vehicles\\<its name>": a Warthog, a Ghost, the Pelican...), NONE if
+none was */
+H2_ALIGN static long vehicle_tag_of(struct h2_cache *cache, struct h2_cache_tag const *scenario, short palette_index)
+{
+	long count, tag;
+	unsigned long palette;
+	char const *name, *last;
+	char ce_name[96];
+
+	if (palette_index < 0 || !h2_cache_block(cache, scenario->address + 0x78, 0x28, &count, &palette) || palette_index >= count ||
+		(tag = h2_cache_reference(cache, palette + 0x28 * (unsigned long)palette_index)) == NONE)
+	{
+		return NONE;
+	}
+	name = h2_cache_tag_name(cache, tag);
+	last = strrchr(name, '\\');
+	snprintf(ce_name, sizeof(ce_name), "h2\\vehicles\\%s", last ? last + 1 : name);
+	if (strstr(ce_name, "_no_flare"))
+		*strstr(ce_name, "_no_flare") = 0;
+	return tag_loaded('vehi', ce_name);
+}
+
 H2_ALIGN void h2_ai_map_loaded(
 	char const *map_name)
 {
@@ -2162,14 +2198,24 @@ H2_ALIGN void h2_ai_map_loaded(
 			if (location_count < 0 || location_count > 256)
 				location_count = 0;
 			s->location_count = (short)MIN(location_count, MAXIMUM_CE_STARTING_LOCATIONS);
+			s->last_vehicle = NONE;
 			for (k = 0; k < s->location_count; k++)
 			{
-				unsigned char const *l = h2_cache_at(cache, locations + H2_STARTING_LOCATION_SIZE * k, 0x10);
+				unsigned char const *l = h2_cache_at(cache, locations + H2_STARTING_LOCATION_SIZE * k, 0x2C);
 
+				s->location_vehicles[k] = NONE;
+				s->location_seats[k] = 7;
 				if (l)
 				{
+					short vehicle = get16(l + 0x28);
+
 					s->location_names[k] = get32(l);
 					memcpy(&s->locations[k], l + 4, 12);
+					memcpy(&s->location_yaws[k], l + 0x14, 4);
+					s->location_seats[k] = (signed char)get16(l + 0x2A);
+					if (vehicle == NONE)
+						vehicle = get16(squad + 0x34);
+					s->location_vehicles[k] = s->location_seats[k] != 7 ? vehicle_tag_of(cache, &scenario, vehicle) : NONE;
 				}
 			}
 		}
@@ -2548,6 +2594,80 @@ static void encounter_actors_mark(short encounter_index, unsigned long *bits)
 
 /* a squad placed (count NONE: as many as the difficulty's; location: one
 starting location's actor alone, NONE: the squad's) */
+/* (a placed actor at a location with a vehicle) a vehicle made there for it -
+its driver's, a default's, or one without a driver -, or the squad's last
+one ridden as its gunner or passenger; the seat's label Halo 2's
+(h2_vehicles.c's seats) or the stand-in's */
+H2_ALIGN static boolean seat_take(long unit_index, long vehicle_index, char const *const *labels)
+{
+	short seats[16], count, k;
+
+	for (; *labels; labels++)
+	{
+		count = vehicle_scripting_find_available_seats(vehicle_index, *labels, NONE, seats, NUMBEROF(seats));
+		for (k = 0; k < count; k++)
+		{
+			if (seats[k] != NONE && object_get(unit_index)->object.parent_object_index == NONE &&
+				unit_enter_seat(unit_index, vehicle_index, seats[k]))
+			{
+				return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
+H2_ALIGN static void squad_vehicle_board(struct rt_squad *s, short location, long unit_index)
+{
+	static char const *const drivers[] = { "_d", "driver", NULL };
+	static char const *const gunners[] = { "_g", "gunner", NULL };
+	static char const *const passengers[] = { "_p", "passenger", "rider", NULL };
+	static char const *const any[] = { "_d", "driver", "_g", "gunner", "_p", "passenger", NULL };
+	static char const *const riders[] = { "_g", "gunner", "_p", "passenger", NULL };
+	long definition = s->location_vehicles[location];
+	signed char seat = s->location_seats[location];
+	long vehicle = NONE;
+	boolean seated = FALSE;
+
+	if (definition == NONE || seat == 7 || unit_index == NONE || object_get(unit_index)->object.parent_object_index != NONE)
+		return;
+	/* (a driver, gunner or passenger: the vehicle this placement made last,
+	where its seat is free - a Warthog's gunner placed before its driver
+	rides with him) */
+	if ((seat == 1 || seat == 2 || seat == 3) && s->last_vehicle != NONE && object_try_and_get(s->last_vehicle) &&
+		object_get(s->last_vehicle)->definition_index == definition)
+	{
+		vehicle = s->last_vehicle;
+		seated = seat == 3 ? seat_take(unit_index, vehicle, drivers) :
+			seat_take(unit_index, vehicle, seat == 2 ? gunners : passengers) || seat_take(unit_index, vehicle, riders);
+	}
+	if (!seated)
+	{
+		struct object_placement_data placement;
+
+		object_placement_data_new(&placement, definition, NONE);
+		object_get_origin(unit_index, &placement.position);
+		placement.position.z += 0.25f;
+		placement.forward.i = (real)cos(s->location_yaws[location]);
+		placement.forward.j = (real)sin(s->location_yaws[location]);
+		placement.forward.k = 0.0f;
+		placement.up.i = placement.up.j = 0.0f;
+		placement.up.k = 1.0f;
+		vehicle = object_new(&placement);
+		if (vehicle == NONE)
+			return;
+		rt.vehicles_made++;
+		s->last_vehicle = vehicle;
+		seated = seat_take(unit_index, vehicle, seat == 3 || seat == 0 ? drivers : seat == 2 ? gunners : seat == 1 ? passengers : riders) ||
+			seat_take(unit_index, vehicle, any);
+	}
+	if (seated)
+		rt.vehicles_boarded++;
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: %s location %d: %s %s (seat type %d)", s->name, location, tag_get_name(definition),
+			seated ? "boarded" : "made, no seat taken", seat);
+}
+
 H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 {
 	struct rt_squad *s = &rt.squads[h2_squad];
@@ -2569,6 +2689,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 	if (count >= 0)
 		squad->min_count = squad->max_count = count;
 	encounter_actors_mark(s->encounter, before);
+	s->last_vehicle = NONE;
 	if (location != NONE)
 	{
 		/* (Halo 2's squad/location: that location's actor - the squad's
@@ -2611,6 +2732,8 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 				best = d, location = k;
 		}
 		rt.actor_location[absolute] = location;
+		if (location != NONE)
+			squad_vehicle_board(s, location, actor->meta.unit_index);
 		/* (debug: the weapon its variant gives and whether its unit's graph
 		takes it, once a squad) */
 		if (getenv("HALO_H2_AI_DEBUG") && placed == 1)
@@ -3054,7 +3177,7 @@ H2_ALIGN static void ai_get_object_evaluate(short function_index, long thread_in
 		if (actor_alive(actors[k]))
 			result = actor_get(actors[k])->meta.unit_index;
 	}
-	if (result != NONE && function && !strcmp(function->name, "ai_vehicle_get"))
+	if (result != NONE && function && !strncmp(function->name, "ai_vehicle_get", 14))
 	{
 		struct object_datum *object = object_get(result);
 
@@ -3542,6 +3665,140 @@ H2_ALIGN static void object_set_variant_evaluate(short function_index, long thre
 		if (variant != NONE)
 			h2_ai_object_variant(a[0], variant);
 	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (ai_cannot_die <ai> <boolean>), (object_cannot_die <object> <boolean>):
+hurt, never killed (damage.c asks h2_ai_object_cannot_die) */
+H2_ALIGN static void cannot_die_set(long object_index, boolean on)
+{
+	short i;
+
+	for (i = 0; i < rt.cannot_die_count && rt.cannot_die[i] != object_index; i++)
+		;
+	if (on && i == rt.cannot_die_count && rt.cannot_die_count < (short)NUMBEROF(rt.cannot_die))
+		rt.cannot_die[rt.cannot_die_count++] = object_index;
+	else if (!on && i < rt.cannot_die_count)
+		rt.cannot_die[i] = rt.cannot_die[--rt.cannot_die_count];
+}
+
+H2_ALIGN boolean h2_ai_object_cannot_die(
+	long object_index)
+{
+	short i;
+
+	for (i = 0; i < rt.cannot_die_count; i++)
+	{
+		if (rt.cannot_die[i] == object_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+H2_ALIGN static void cannot_die_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	short count, k, actor_count;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	long actors[RT_MAXIMUM_ACTORS];
+
+	if (!a)
+		return;
+	if (count > 1 && function && !strncmp(function->name, "object", 6))
+	{
+		if (a[0] != NONE && object_try_and_get(a[0]))
+			cannot_die_set(a[0], argument_boolean(a[1]));
+	}
+	else if (count > 1)
+	{
+		actor_count = actors_of(a[0], actors, RT_MAXIMUM_ACTORS);
+		for (k = 0; k < actor_count; k++)
+		{
+			if (actor_get(actors[k])->meta.unit_index != NONE)
+				cannot_die_set(actor_get(actors[k])->meta.unit_index, argument_boolean(a[1]));
+		}
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (ai_set_active_camo <ai> <boolean>): its units camouflaged */
+H2_ALIGN static void ai_set_active_camo_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, k, actor_count;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	long actors[RT_MAXIMUM_ACTORS];
+
+	if (!a)
+		return;
+	actor_count = count > 1 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
+	for (k = 0; k < actor_count; k++)
+	{
+		long unit_index = actor_get(actors[k])->meta.unit_index;
+
+		if (unit_index != NONE && object_try_and_get(unit_index))
+			SET_FLAG(unit_get(unit_index)->unit.flags, _unit_active_camouflaged_bit, argument_boolean(a[1]));
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (ai_place_in_vehicle <ai> <ai>): the first placed, riding the second's
+vehicle (its free seats, gunners' then passengers') */
+H2_ALIGN static void ai_place_in_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	static char const *const riders[] = { "_g", "gunner", "_p", "passenger", "rider", "_d", "driver", NULL };
+	short count, squads[MAXIMUM_SQUADS], squad_count, i, k, actor_count;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	long actors[RT_MAXIMUM_ACTORS], vehicle = NONE;
+
+	if (!a)
+		return;
+	if (count > 1)
+	{
+		actor_count = actors_of(a[1], actors, RT_MAXIMUM_ACTORS);
+		for (k = 0; k < actor_count && vehicle == NONE; k++)
+		{
+			long unit_index = actor_get(actors[k])->meta.unit_index;
+			long parent = unit_index != NONE && object_try_and_get(unit_index) ? object_get(unit_index)->object.parent_object_index : NONE;
+
+			if (parent != NONE && object_try_and_get(parent) && object_get(parent)->object.type == _object_type_vehicle)
+				vehicle = parent;
+		}
+	}
+	squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS);
+	for (i = 0; i < squad_count; i++)
+	{
+		squad_place(squads[i], NONE, ((unsigned long)a[0] >> 30) == 3 ? (short)(a[0] & 0xFFFF) : NONE);
+	}
+	if (vehicle != NONE)
+	{
+		actor_count = actors_of(a[0], actors, RT_MAXIMUM_ACTORS);
+		for (k = 0; k < actor_count; k++)
+		{
+			long unit_index = actor_get(actors[k])->meta.unit_index;
+
+			if (unit_index != NONE && object_try_and_get(unit_index) && object_get(unit_index)->object.parent_object_index == NONE &&
+				seat_take(unit_index, vehicle, riders))
+			{
+				rt.vehicles_boarded++;
+			}
+		}
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (ai_disposable <ai> <boolean>), (cs_enable_pathfinding_failsafe
+<boolean>)...: accepted, nothing to do here (this engine's garbage and
+paths) */
+H2_ALIGN static void accepted_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 4, &count, initialize);
+
+	if (!a)
+		return;
 	hs_return(thread_index, 0);
 	(void)function_index;
 }
@@ -4035,6 +4292,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "ai_get_object", _hs_type_object, ai_get_object_evaluate, NONE, { 0 } },
 	{ "ai_get_unit", _hs_type_unit, ai_get_object_evaluate, NONE, { 0 } },
 	{ "ai_vehicle_get", _hs_type_vehicle, ai_get_object_evaluate, NONE, { 0 } },
+	{ "ai_vehicle_get_from_starting_location", _hs_type_vehicle, ai_get_object_evaluate, NONE, { 0 } },
 	{ "ai_vehicle_enter", _hs_type_void, ai_vehicle_enter_evaluate, NONE, { 0 } },
 	{ "ai_vehicle_enter_immediate", _hs_type_void, ai_vehicle_enter_evaluate, NONE, { 0 } },
 	{ "ai_combat_status", _hs_type_short_integer, ai_combat_status_evaluate, NONE, { 0 } },
@@ -4071,6 +4329,12 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_pause", _hs_type_void, cs_pause_evaluate, NONE, { 0 } },
 	{ "object_set_permutation", _hs_type_void, object_set_permutation_evaluate, NONE, { 0 } },
 	{ "object_set_variant", _hs_type_void, object_set_variant_evaluate, NONE, { 0 } },
+	{ "ai_cannot_die", _hs_type_void, cannot_die_evaluate, NONE, { 0 } },
+	{ "object_cannot_die", _hs_type_void, cannot_die_evaluate, NONE, { 0 } },
+	{ "ai_set_active_camo", _hs_type_void, ai_set_active_camo_evaluate, NONE, { 0 } },
+	{ "ai_place_in_vehicle", _hs_type_void, ai_place_in_vehicle_evaluate, NONE, { 0 } },
+	{ "ai_disposable", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "cs_enable_pathfinding_failsafe", _hs_type_void, accepted_evaluate, NONE, { 0 } },
 };
 
 H2_ALIGN struct h2_scripts_native const *h2_ai_natives(
@@ -4217,6 +4481,10 @@ H2_ALIGN void h2_ai_update(
 			real yaw, length;
 			FILE *file;
 
+			/* (one in a vehicle: from further off and higher, the vehicle seen
+			whole) */
+			real far = object_get(best->meta.unit_index)->object.parent_object_index != NONE ? 2.5f : 1.0f;
+
 			object_get_origin(best->meta.unit_index, &target);
 			at = target;
 			forward = best->input.looking_vector;
@@ -4245,18 +4513,18 @@ H2_ALIGN void h2_ai_update(
 						target.y = 0.5f * (target.y + other.y);
 						target.z = 0.5f * (target.z + other.z);
 						forward.i = dx / separation, forward.j = dy / separation;
-						at.x = target.x - forward.j * (0.6f * separation + 3.0f) - forward.i * 1.5f;
-						at.y = target.y + forward.i * (0.6f * separation + 3.0f) - forward.j * 1.5f;
-						at.z = target.z + 2.0f;
+						at.x = target.x - forward.j * (0.6f * separation + 3.0f * far) - forward.i * 1.5f * far;
+						at.y = target.y + forward.i * (0.6f * separation + 3.0f * far) - forward.j * 1.5f * far;
+						at.z = target.z + 2.0f * far;
 						target.z += 0.4f;
 						goto aimed;
 					}
 				}
 			}
 			/* (else behind its shoulder, looking at it) */
-			at.x -= 3.0f * forward.i - 1.0f * forward.j;
-			at.y -= 3.0f * forward.j + 1.0f * forward.i;
-			at.z += 1.5f;
+			at.x -= far * (3.0f * forward.i - 1.0f * forward.j);
+			at.y -= far * (3.0f * forward.j + 1.0f * forward.i);
+			at.z += 1.5f * far;
 			target.z += 0.4f;
 		aimed:
 			yaw = atan2f(target.y - at.y, target.x - at.x);
