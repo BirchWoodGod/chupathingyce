@@ -4056,6 +4056,11 @@ H2_ALIGN static unsigned long h2w_tag_copy(struct region *r, unsigned long from,
 		return to;
 	memcpy(region_at(r, to), region_at(r, from), size);
 	h2w_copy_walk(r, halo_tag_layout_root(group), to, 0);
+	/* (a damage effect: no sound - Halo 2's have none, their hits heard
+	from the materials and the weapons' animations; the stand-in's own,
+	a Custom Edition melee's impact, played on every hit) */
+	if (group == 'jpt!' && read32(region_at(r, to + offsetof(struct damage_effect_definition, sound))) == 'snd!')
+		write32(region_at(r, to + offsetof(struct damage_effect_definition, sound) + 12), 0xFFFFFFFFUL);
 	return to;
 }
 
