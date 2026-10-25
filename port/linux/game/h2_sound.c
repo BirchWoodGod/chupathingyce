@@ -44,6 +44,22 @@ The tags are changed in memory (the pitch range block's address and count, the
 definition's few fields) after the engine's tag check, so the cache file has
 none of it.
 
+The looping sounds: the scripts' (sound_looping_start and its kin, h2_scripts.c:
+the mission music, a cutscene's foley, a horn on its vehicle) and, on a
+campaign level, the background sounds its structure BSPs' clusters name, are
+given the level's looping sound tags (H2_SOUND_LOOP_NAME, made empty by
+h2_level.c): Halo 2's tracks (in, loop, out, alternate loop and out, gains,
+fades), each sound a track plays carried by a music sound tag of its own
+(H2_SOUND_MUSIC_NAME), kept stereo and as long as it is - the sound cache plays
+a permutation longer than it gives one as a chain of links made as they load
+(custom_edition_sounds.c), so a two-minute track takes ~1 MB of the cache at a
+time, never all of it. This engine's looping sounds play them
+(game_sound.c, sound_manager.c): gapless loops, the out on a stop, the
+alternate. A cutscene's score (the scripts' sounds of Halo 2's music classes)
+is a music sound too. HALO_H2_MUSIC_DUMP=1 logs the looping sounds,
+HALO_H2_LOOP_TEST="<seconds>:<name>" starts one, HALO_H2_MUSIC_SOLO=1 silences
+all but the music (tests).
+
 HALO_H2_SOUND=0 leaves the stand-ins; HALO_H2_SOUND_DUMP=1 logs every sound
 tag of the level (name, class, permutations, rate) and each row's outcome.
 */
@@ -60,6 +76,8 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include "sound/sound_classes.h"
 #include "sound/game_sound.h"
 #include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
+#include "hs/hs_scenario_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "game/players.h"
 #include "camera/observer.h"
@@ -107,7 +125,18 @@ enum
 	languages' */
 	DAT_COUNT = 6,
 	PLAUSIBLE_BYTES = 8192,
-	MAXIMUM_VESSELS = 96 + 4 * 32,
+	MAXIMUM_VESSELS = 96 + 4 * 32 + H2_SOUND_MUSIC_TAGS,
+	/* the looping sounds (the scripts' music, foley and horns, the clusters'
+	background sounds): their tracks (this engine's most) and the Halo 2
+	sounds the tracks play (each a music sound tag) */
+	MAXIMUM_LOOPS = H2_SOUND_LOOP_TAGS,
+	LOOP_TRACKS = MAXIMUM_TRACKS_PER_LOOPING_SOUND,
+	MAXIMUM_MUSIC_SOUNDS = H2_SOUND_MUSIC_TAGS,
+	/* the most Xbox ADPCM a permutation is made (the sound cache makes a
+	longer one a chain of links: custom_edition_sounds.c) - a music sound's
+	or the main menu's; any other's is left out past 1 MB */
+	LONG_PERMUTATION_BYTES = 64 * 1024 * 1024,
+	SHORT_PERMUTATION_BYTES = 1024 * 1024,
 	/* the pool sounds the scripts' sounds may take first (32 a sound): the
 	rest stay the scenery's and machines' */
 	MAXIMUM_SCRIPT_GROUPS = 4,
@@ -177,7 +206,10 @@ enum
 	/* (h2_scripts.c) up to 32 of the level's scripts' sounds given one pool
 	sound, the first permutation of each one of its permutations (played by
 	forcing it: dialogue lines, one a sound) */
-	ROW_SCRIPT_GROUP
+	ROW_SCRIPT_GROUP,
+	/* a sound a looping sound's track plays (its in, loop, out...) given the
+	next music sound tag, kept stereo, its permutations as long as they are */
+	ROW_MUSIC
 };
 
 struct row
@@ -267,6 +299,51 @@ struct vessel
 	long permutation;
 };
 
+/* a looping sound of the level (Halo 2's 'lsnd') as this engine's: its
+tracks' sounds (indices in the music names), as the maps have them */
+enum
+{
+	_loop_in,
+	_loop_loop,
+	_loop_out,
+	_loop_alternate_loop,
+	_loop_alternate_out,
+	_loop_alternate_in,
+	NUMBER_OF_LOOP_SOUNDS
+};
+
+struct loop_plan
+{
+	char name[160];
+	/* (a cluster's background sound) its palette entry's name */
+	char palette_name[32];
+	boolean palette;
+	unsigned long flags;
+	long track_count;
+	struct
+	{
+		unsigned long flags;
+		float gain_db;
+		float fade_in;
+		float fade_out;
+		short sounds[NUMBER_OF_LOOP_SOUNDS];
+	} tracks[LOOP_TRACKS];
+};
+
+/* a looping sound given this engine's looping sound tag */
+struct loop
+{
+	char name[160];
+	long tag_index;
+};
+
+/* a background sound palette entry's name and its looping sound tag */
+struct palette_loop
+{
+	char name[32];
+	long tag_index;
+};
+
 /* a sound of the level's scenery or machines, played at a place */
 struct emitter
 {
@@ -316,6 +393,10 @@ static struct
 	long vessel_count;
 	struct emitter emitters[MAXIMUM_EMITTERS];
 	long emitter_count;
+	struct loop loops[MAXIMUM_LOOPS];
+	long loop_count;
+	struct palette_loop palette_loops[MAXIMUM_LOOPS];
+	long palette_loop_count;
 	double time;
 	char ambience_name[40];
 	boolean inside;
@@ -564,7 +645,8 @@ static long source_add(
 	struct h2_snd const *snd,
 	struct h2_snd_permutation const *permutation,
 	int out_channels,
-	long out_rate)
+	long out_rate,
+	unsigned long maximum_bytes)
 {
 	int channels = h2_gestalt_codec_channels(snd->codec);
 	long rate = h2_gestalt_codec_rate(snd->codec);
@@ -665,7 +747,7 @@ static long source_add(
 		s.adpcm_bytes = (uint32_t)((out + XBOX_ADPCM_BLOCK_SAMPLES - 1) / XBOX_ADPCM_BLOCK_SAMPLES * XBOX_ADPCM_BLOCK_BYTES *
 			(unsigned long)out_channels);
 	}
-	if (s.adpcm_bytes > 1024 * 1024)
+	if (s.adpcm_bytes > maximum_bytes)
 	{
 		source_why = "too long";
 		return NONE;
@@ -1158,6 +1240,369 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 	return count;
 }
 
+/* the looping sounds of the level: the scripts' (h2_scripts.c: the music,
+a cutscene's foley, a horn) and, on a campaign level, the background sounds
+its structure BSPs' clusters name (their palettes: an entry's name, then its
+looping sound). A Halo 2 'lsnd' (MCC): its flags at 8, its tracks at 0x24
+(0x58 each: flags at 4, gain (dB) at 8, fades in and out at 0xC and 0x10, then
+its sounds' references - in 0x14, loop 0x1C, out 0x24, alt loop 0x2C, alt out
+0x34, alt trans in 0x40, alt trans out 0x48). The sounds the tracks play go
+to `music_names` (the maps' names, each once). HALO_H2_MUSIC_DUMP=1 logs
+them. */
+long h2_scripts_looping_sound_names(char const **names, long maximum);
+
+static long music_name_index(char (*music_names)[160], long *music_count, char const *name)
+{
+	long i;
+
+	for (i = 0; i < *music_count; i++)
+	{
+		if (!strcmp(music_names[i], name))
+			return i;
+	}
+	if (*music_count >= MAXIMUM_MUSIC_SOUNDS)
+		return NONE;
+	snprintf(music_names[*music_count], 160, "%s", name);
+	return (*music_count)++;
+}
+
+static boolean loop_plan_read(
+	struct h2_caches const *caches,
+	long which,
+	long tag_index,
+	struct loop_plan *plan,
+	char (*music_names)[160],
+	long *music_count,
+	boolean dump)
+{
+	static unsigned long const sound_offsets[NUMBER_OF_LOOP_SOUNDS] = { 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x40 };
+	struct h2_cache *cache = caches->cache[which];
+	struct h2_cache_tag t;
+	long count, k, sounds = 0;
+	unsigned long tracks;
+
+	if (!h2_cache_tag_get(cache, tag_index, &t) || t.group_tag != 'lsnd' || t.size < 0x2C ||
+		!h2_cache_block(cache, t.address + 0x24, 0x58, &count, &tracks))
+	{
+		return FALSE;
+	}
+	plan->flags = h2_cache_read32(cache, t.address + 8);
+	plan->track_count = 0;
+	for (k = 0; k < count && plan->track_count < LOOP_TRACKS; k++)
+	{
+		unsigned long e = tracks + 0x58UL * (unsigned long)k;
+		union { unsigned long bits; float value; } gain, fade_in, fade_out;
+		long q;
+
+		gain.bits = h2_cache_read32(cache, e + 8);
+		fade_in.bits = h2_cache_read32(cache, e + 0xC);
+		fade_out.bits = h2_cache_read32(cache, e + 0x10);
+		plan->tracks[plan->track_count].flags = h2_cache_read32(cache, e + 4);
+		plan->tracks[plan->track_count].gain_db = gain.value > -60.f && gain.value < 12.f ? gain.value : 0.f;
+		plan->tracks[plan->track_count].fade_in = fade_in.value >= 0.f && fade_in.value < 60.f ? fade_in.value : 0.f;
+		plan->tracks[plan->track_count].fade_out = fade_out.value >= 0.f && fade_out.value < 60.f ? fade_out.value : 0.f;
+		for (q = 0; q < NUMBER_OF_LOOP_SOUNDS; q++)
+		{
+			long snd = h2_cache_reference(cache, e + sound_offsets[q]);
+			char const *name = snd != NONE ? h2_cache_tag_name(cache, snd) : "";
+
+			plan->tracks[plan->track_count].sounds[q] = NONE;
+			if (!strncmp(name, "sound\\", 6))
+			{
+				plan->tracks[plan->track_count].sounds[q] = (short)music_name_index(music_names, music_count, name + 6);
+				sounds += plan->tracks[plan->track_count].sounds[q] != NONE;
+			}
+		}
+		if (dump)
+		{
+			platform_log("h2 music: %s track %ld: flags %lx, gain %.1f dB, fades %.1f %.1f s: in %s, loop %s, out %s, alt loop %s, "
+				"alt out %s, alt in %s", plan->name, k, plan->tracks[plan->track_count].flags, plan->tracks[plan->track_count].gain_db,
+				plan->tracks[plan->track_count].fade_in, plan->tracks[plan->track_count].fade_out,
+				plan->tracks[plan->track_count].sounds[0] != NONE ? music_names[plan->tracks[plan->track_count].sounds[0]] : "-",
+				plan->tracks[plan->track_count].sounds[1] != NONE ? music_names[plan->tracks[plan->track_count].sounds[1]] : "-",
+				plan->tracks[plan->track_count].sounds[2] != NONE ? music_names[plan->tracks[plan->track_count].sounds[2]] : "-",
+				plan->tracks[plan->track_count].sounds[3] != NONE ? music_names[plan->tracks[plan->track_count].sounds[3]] : "-",
+				plan->tracks[plan->track_count].sounds[4] != NONE ? music_names[plan->tracks[plan->track_count].sounds[4]] : "-",
+				plan->tracks[plan->track_count].sounds[5] != NONE ? music_names[plan->tracks[plan->track_count].sounds[5]] : "-");
+		}
+		plan->track_count++;
+	}
+	return sounds > 0;
+}
+
+static long loop_plans_read(
+	struct h2_caches const *caches,
+	struct loop_plan *plans,
+	char (*music_names)[160],
+	long *music_count,
+	boolean dump)
+{
+	char const *names[MAXIMUM_LOOPS];
+	long n = h2_scripts_looping_sound_names(names, MAXIMUM_LOOPS), i, count = 0;
+	struct scenario const *scenario = NULL;
+
+	/* (the level's scenario tag: the scenario is not the game's yet) */
+	{
+		struct tag_iterator iterator;
+		long scenario_index;
+
+		tag_iterator_new(&iterator, SCENARIO_TAG);
+		scenario_index = tag_iterator_next(&iterator);
+		if (scenario_index != NONE)
+			scenario = (struct scenario const *)tag_get(SCENARIO_TAG, scenario_index);
+	}
+
+	*music_count = 0;
+	/* (the dump: the scripts named for the music, to wake one in a test) */
+	if (dump && scenario)
+	{
+		for (i = 0; i < scenario->hs_scripts.count; i++)
+		{
+			struct hs_script const *script = TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, i, struct hs_script);
+
+			if (strstr(script->name, "music") || strstr(script->name, "score") || strstr(script->name, "foley"))
+				platform_log("h2 music: script %.32s", script->name);
+		}
+	}
+	for (i = 0; i < n && count < MAXIMUM_LOOPS; i++)
+	{
+		long which, tag_index = NONE;
+
+		for (which = 0; which < 2 && tag_index == NONE; which++)
+			tag_index = caches->cache[which] ? h2_cache_tag_find(caches->cache[which], 'lsnd', names[i]) : NONE;
+		memset(&plans[count], 0, sizeof(plans[count]));
+		snprintf(plans[count].name, sizeof(plans[count].name), "%s", names[i]);
+		if (tag_index != NONE && loop_plan_read(caches, which - 1, tag_index, &plans[count], music_names, music_count, dump))
+			count++;
+		else if (dump)
+			platform_log("h2 music: the scripts' looping sound %s is not in the maps", names[i]);
+	}
+	/* (a campaign level's clusters' background sounds: Zanzibar keeps its bed, played here) */
+	if (scenario && scenario->type == _scenario_type_solo && caches->cache[0] && !setting("HALO_H2_NO_BACKGROUND_SOUNDS", 0))
+	{
+		struct h2_cache *cache = caches->cache[0];
+		long bsp_count = h2_cache_structure_count(cache), b;
+
+		for (b = 0; b < bsp_count; b++)
+		{
+			long sbsp = h2_cache_structure_tag(cache, b), palette_count, k;
+			struct h2_cache_tag t;
+			unsigned long palette;
+
+			if (sbsp == NONE || !h2_cache_tag_get(cache, sbsp, &t) || !t.address ||
+				!h2_cache_block(cache, t.address + 0xD4, 0x64, &palette_count, &palette))
+			{
+				if (dump)
+					platform_log("h2 music: structure BSP %ld: no background sound palette read", b);
+				continue;
+			}
+			for (k = 0; k < palette_count && count < MAXIMUM_LOOPS; k++)
+			{
+				unsigned long e = palette + 0x64UL * (unsigned long)k;
+				char const *entry_name = (char const *)h2_cache_at(cache, e, 32);
+				long lsnd = h2_cache_reference(cache, e + 0x20), j;
+				char const *lsnd_name = lsnd != NONE ? h2_cache_tag_name(cache, lsnd) : "";
+				char palette_name[32];
+
+				if (!entry_name || lsnd == NONE)
+					continue;
+				memcpy(palette_name, entry_name, 32);
+				palette_name[31] = 0;
+				/* (one looping sound a name: the BSPs share their entries) */
+				for (j = 0; j < count && !(plans[j].palette && !strcmp(plans[j].palette_name, palette_name)); j++)
+					;
+				if (j < count)
+					continue;
+				memset(&plans[count], 0, sizeof(plans[count]));
+				snprintf(plans[count].name, sizeof(plans[count].name), "%s", lsnd_name);
+				memcpy(plans[count].palette_name, palette_name, 32);
+				plans[count].palette = TRUE;
+				if (loop_plan_read(caches, 0, lsnd, &plans[count], music_names, music_count, dump))
+				{
+					if (dump)
+						platform_log("h2 music: structure BSP %ld background sound \"%s\": %s", b, palette_name, lsnd_name);
+					count++;
+				}
+			}
+		}
+	}
+	return count;
+}
+
+/* Halo 2's sound class as this engine's (the same numbers but for the
+classes Halo 1 did not have: a cutscene's music is music, the rest the
+scripts' effects) */
+static short sound_class_from_halo2(int h2_class)
+{
+	if (h2_class == 38)
+		return _sound_class_music;
+	if (h2_class <= 35 || h2_class == 39 || (h2_class >= 44 && h2_class <= 47))
+		return (short)h2_class;
+	return _sound_class_scripted_other;
+}
+
+/* the vessel (a music sound tag) carrying a Halo 2 sound, NONE if none */
+static long music_vessel(char const *name)
+{
+	long v;
+
+	for (v = 0; v < h2_sound_globals.vessel_count; v++)
+	{
+		if (!strcmp(h2_sound_globals.vessels[v].name, name))
+			return h2_sound_globals.vessels[v].tag_index;
+	}
+	return NONE;
+}
+
+/* a cluster background sound's palette entry name given its looping sound:
+the structure BSP loaded is given it as it loads (palette_update) */
+static long loop_palette_give(char const *palette_name, long tag_index)
+{
+	struct palette_loop *p;
+
+	if (h2_sound_globals.palette_loop_count >= MAXIMUM_LOOPS)
+		return 0;
+	p = &h2_sound_globals.palette_loops[h2_sound_globals.palette_loop_count++];
+	memcpy(p->name, palette_name, sizeof(p->name));
+	p->name[sizeof(p->name) - 1] = 0;
+	p->tag_index = tag_index;
+	return 1;
+}
+
+/* (every frame) the structure BSP loaded: its background sound palette's
+entries given the looping sounds of their names, which this engine plays as
+the listener's cluster names them (game_sound.c, scenario.c) - a BSP's tag
+data is read again as it is switched to, so it is looked at each time */
+static void palette_update(void)
+{
+	struct structure_bsp *bsp;
+	long e;
+
+	if (!h2_sound_globals.palette_loop_count || global_structure_bsp_tag_index_get() == NONE ||
+		!(bsp = global_structure_bsp_get()))
+	{
+		return;
+	}
+	for (e = 0; e < bsp->background_sound_palette.count; e++)
+	{
+		struct structure_background_sound_palette_entry *entry =
+			TAG_BLOCK_GET_ELEMENT(&bsp->background_sound_palette, e, struct structure_background_sound_palette_entry);
+		long k;
+
+		if (entry->background_sound.index != NONE)
+			continue;
+		for (k = 0; k < h2_sound_globals.palette_loop_count; k++)
+		{
+			if (!strncmp((char const *)entry->unused0, h2_sound_globals.palette_loops[k].name, 31))
+			{
+				entry->background_sound.group_tag = LOOPING_SOUND_DEFINITION_TAG;
+				entry->background_sound.name = (char *)tag_get_name(h2_sound_globals.palette_loops[k].tag_index);
+				entry->background_sound.name_length = (long)strlen(entry->background_sound.name);
+				entry->background_sound.index = h2_sound_globals.palette_loops[k].tag_index;
+				if (setting("HALO_H2_MUSIC_DUMP", 0))
+					platform_log("h2 sound: background sound \"%.31s\" of %s is %s", h2_sound_globals.palette_loops[k].name,
+						tag_get_name(global_structure_bsp_tag_index_get()), tag_get_name(entry->background_sound.index));
+				break;
+			}
+		}
+	}
+}
+
+static void loop_reference(struct tag_reference *reference, long tag_index)
+{
+	reference->group_tag = tag_index != NONE ? SOUND_DEFINITION_TAG : 0;
+	reference->name = tag_index != NONE ? (char *)tag_get_name(tag_index) : NULL;
+	reference->name_length = reference->name ? (long)strlen(reference->name) : 0;
+	reference->index = tag_index;
+}
+
+/* the plans made the level's looping sound tags (H2_SOUND_LOOP_NAME): Halo
+2's flags (deafening, not a loop, stops the music: this engine's three), each
+track's in, loop, out, alternate loop and out, gain, fades and their flags
+(Halo 2's fade in at start, fade out at stop and crossfade to the alternate
+loop, this engine's three); its alternate in is not played (this engine's tracks have none). A
+cluster's background sound is given to the palette entries of that name in
+every structure BSP of the level, which this engine then plays as the
+listener's cluster names it (game_sound.c) */
+static void loops_make(
+	struct loop_plan const *plans,
+	long plan_count,
+	char (*music_names)[160],
+	struct looping_sound_track *tracks,
+	boolean dump)
+{
+	long p, palettes = 0;
+
+	for (p = 0; p < plan_count && h2_sound_globals.loop_count < MAXIMUM_LOOPS; p++)
+	{
+		struct loop_plan const *plan = &plans[p];
+		char name[64];
+		long tag_index, k, carried = 0;
+		struct looping_sound_definition *definition;
+		struct looping_sound_track *own = tracks + h2_sound_globals.loop_count * LOOP_TRACKS;
+		real distance = 0.f;
+
+		/* (the same looping sound again - palette entries of several names
+		sharing one: the tag made for it) */
+		for (k = 0; k < h2_sound_globals.loop_count && strcmp(h2_sound_globals.loops[k].name, plan->name); k++)
+			;
+		if (k < h2_sound_globals.loop_count)
+		{
+			if (plan->palette)
+				palettes += loop_palette_give(plan->palette_name, h2_sound_globals.loops[k].tag_index);
+			continue;
+		}
+		snprintf(name, sizeof(name), H2_SOUND_LOOP_NAME, h2_sound_globals.loop_count);
+		tag_index = tag_loaded(LOOPING_SOUND_DEFINITION_TAG, name);
+		if (tag_index == NONE || !(definition = (struct looping_sound_definition *)tag_get(LOOPING_SOUND_DEFINITION_TAG, tag_index)))
+			break;
+		memset(own, 0, LOOP_TRACKS * sizeof(*own));
+		for (k = 0; k < plan->track_count; k++)
+		{
+			struct looping_sound_track *track = &own[k];
+			long sounds[NUMBER_OF_LOOP_SOUNDS], q;
+
+			for (q = 0; q < NUMBER_OF_LOOP_SOUNDS; q++)
+			{
+				sounds[q] = plan->tracks[k].sounds[q] != NONE ? music_vessel(music_names[plan->tracks[k].sounds[q]]) : NONE;
+				carried += sounds[q] != NONE;
+				if (sounds[q] != NONE && sound_definition_get(sounds[q])->maximum_distance > distance)
+					distance = sound_definition_get(sounds[q])->maximum_distance;
+			}
+			/* (Halo 2's bits as this engine's: 0 fade in at start, 1 fade out at stop, 2 crossfade to the alternate loop) */
+			track->flags = plan->tracks[k].flags & 7;
+			track->gain = db_to_gain(plan->tracks[k].gain_db);
+			if (track->gain > 1.f)
+				track->gain = 1.f;
+			track->fade_in_duration = plan->tracks[k].fade_in;
+			track->fade_out_duration = plan->tracks[k].fade_out;
+			loop_reference(&track->start_sound, sounds[_loop_in]);
+			loop_reference(&track->loop_sound, sounds[_loop_loop]);
+			loop_reference(&track->stop_sound, sounds[_loop_out]);
+			loop_reference(&track->alternate_loop_sound, sounds[_loop_alternate_loop]);
+			loop_reference(&track->alternate_stop_sound, sounds[_loop_alternate_out]);
+		}
+		if (!carried)
+			continue;
+		definition->flags = plan->flags & 7;
+		definition->runtime_scripting_sound_index = NONE;
+		definition->runtime_maximum_distance = distance > 0.f ? distance : 40.f;
+		definition->tracks.count = plan->track_count;
+		definition->tracks.address = own;
+		definition->details.count = 0;
+		definition->details.address = NULL;
+		snprintf(h2_sound_globals.loops[h2_sound_globals.loop_count].name, sizeof(h2_sound_globals.loops[0].name), "%s", plan->name);
+		h2_sound_globals.loops[h2_sound_globals.loop_count].tag_index = tag_index;
+		h2_sound_globals.loop_count++;
+		if (dump)
+			platform_log("h2 sound: looping sound %s is %s (%ld tracks, %ld sounds)", plan->name, name, plan->track_count, carried);
+		if (plan->palette)
+			palettes += loop_palette_give(plan->palette_name, tag_index);
+	}
+	platform_log("h2 sound: %ld looping sounds (the scripts' and the clusters' background sounds, %ld palette entries)",
+		h2_sound_globals.loop_count, palettes);
+}
+
 /* ---------- public code */
 
 void h2_sounds_map_loaded(
@@ -1188,6 +1633,12 @@ void h2_sounds_map_loaded(
 	long pool_tags[MAXIMUM_POOL];
 	long pool_count_tags = 0, pool_next = 0, script_sounds_carried = 0;
 	long plan_count = 0;
+	struct loop_plan *loop_plans = NULL;
+	char (*music_names)[160] = NULL;
+	static char music_rows[MAXIMUM_MUSIC_SOUNDS][168];
+	long music_tags[MAXIMUM_MUSIC_SOUNDS];
+	long loop_plan_count = 0, music_count = 0, music_tag_count = 0, music_next = 0, music_carried = 0;
+	struct looping_sound_track *loop_tracks = NULL;
 
 	if (h2_sound_globals.loaded || h2_sound_globals.arena)
 		h2_sounds_unloaded();
@@ -1343,6 +1794,35 @@ void h2_sounds_map_loaded(
 		}
 	}
 	plan_count = emitter_plans_read(caches.cache[0], plans, MAXIMUM_EMITTERS);
+	/* the looping sounds (the scripts', the clusters') and the sounds their
+	tracks play, each a row of its own (ROW_MUSIC: the music sound tags) */
+	loop_plans = (struct loop_plan *)calloc(MAXIMUM_LOOPS, sizeof(*loop_plans));
+	music_names = (char (*)[160])calloc(MAXIMUM_MUSIC_SOUNDS, 160);
+	if (loop_plans && music_names)
+	{
+		long q;
+
+		loop_plan_count = loop_plans_read(&caches, loop_plans, music_names, &music_count,
+			setting("HALO_H2_MUSIC_DUMP", 0) != 0 || dump);
+		for (q = 0; q < music_count && row_count < MAXIMUM_ROWS - 1; q++)
+		{
+			snprintf(music_rows[q], sizeof(music_rows[q]), "S:%s", music_names[q]);
+			memset(&rows[row_count], 0, sizeof(rows[row_count]));
+			rows[row_count].kind = ROW_MUSIC;
+			rows[row_count].h2 = music_rows[q];
+			row_count++;
+		}
+		for (q = 0; q < MAXIMUM_MUSIC_SOUNDS; q++)
+		{
+			char name[64];
+			long tag_index;
+
+			snprintf(name, sizeof(name), H2_SOUND_MUSIC_NAME, q);
+			tag_index = tag_loaded(SOUND_DEFINITION_TAG, name);
+			if (tag_index != NONE && tag_get(SOUND_DEFINITION_TAG, tag_index))
+				music_tags[music_tag_count++] = tag_index;
+		}
+	}
 	if (dump)
 	{
 		long q;
@@ -1384,7 +1864,31 @@ void h2_sounds_map_loaded(
 			boolean known = FALSE;
 
 			for (r = 0; r < row_count && !known; r++)
-				known = rows[r].kind == ROW_VESSEL && rows[r].h2 && !strcmp(bare(rows[r].h2), script_sound_names[q]);
+				known = (rows[r].kind == ROW_VESSEL || rows[r].kind == ROW_MUSIC) && rows[r].h2 && !strcmp(bare(rows[r].h2), script_sound_names[q]);
+			/* (a cutscene's score - Halo 2's music classes: a music sound of
+			its own, stereo, as long as it is; the scripts play it by its name) */
+			if (!known && music_names && music_count < MAXIMUM_MUSIC_SOUNDS && row_count < MAXIMUM_ROWS - 1 &&
+				!setting("HALO_H2_NO_SCRIPT_MUSIC", 0))
+			{
+				char name[NAME_BYTES];
+				long which;
+				struct h2_cache_tag tag;
+				struct h2_snd snd;
+
+				snprintf(name, sizeof(name), "sound\\%s", script_sound_names[q]);
+				if (h2_sound_find(sound_names, sound_name_count, name, &which, &tag) && caches.gestalt[which] &&
+					h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) && (snd.sound_class == 32 || snd.sound_class == 38))
+				{
+					snprintf(music_names[music_count], 160, "%s", script_sound_names[q]);
+					snprintf(music_rows[music_count], sizeof(music_rows[0]), "S:%s", script_sound_names[q]);
+					memset(&rows[row_count], 0, sizeof(rows[row_count]));
+					rows[row_count].kind = ROW_MUSIC;
+					rows[row_count].h2 = music_rows[music_count];
+					row_count++;
+					music_count++;
+					known = TRUE;
+				}
+			}
 			if (!known)
 				script_sound_names[script_sound_count++] = script_sound_names[q];
 		}
@@ -1454,7 +1958,17 @@ void h2_sounds_map_loaded(
 
 		if (row->kind == ROW_POOL)
 			continue;
-		if (row->kind == ROW_VESSEL || row->kind == ROW_SCRIPT_GROUP)
+		if (row->kind == ROW_MUSIC)
+		{
+			if (music_next >= music_tag_count || h2_sound_globals.vessel_count >= MAXIMUM_VESSELS)
+			{
+				if (dump)
+					platform_log("h2 sound: no free music sound for %s", row->h2);
+				continue;
+			}
+			tag_index = music_tags[music_next++];
+		}
+		else if (row->kind == ROW_VESSEL || row->kind == ROW_SCRIPT_GROUP)
 		{
 			if (pool_next >= pool_count_tags || h2_sound_globals.vessel_count >= MAXIMUM_VESSELS)
 			{
@@ -1522,7 +2036,7 @@ void h2_sounds_map_loaded(
 			for (chosen = 0; chosen < candidate_count && h2_sound_globals.vessel_count < MAXIMUM_VESSELS; chosen++)
 			{
 				long source = source_add(sources, &source_count, pool, &pool_count, caches.gestalt[candidates[chosen].which],
-					&candidates[chosen].snd, &candidates[chosen].permutation, out_channels, out_rate);
+					&candidates[chosen].snd, &candidates[chosen].permutation, out_channels, out_rate, SHORT_PERMUTATION_BYTES);
 				char const *bare_name = script_sound_names[candidate_name[chosen]];
 				size_t length = strlen(bare_name);
 				struct vessel *v;
@@ -1631,6 +2145,8 @@ void h2_sounds_map_loaded(
 			missing_h2++;
 			if (row->kind == ROW_VESSEL)
 				pool_next--;
+			if (row->kind == ROW_MUSIC)
+				music_next--;
 			if (dump)
 				platform_log("h2 sound: row %s: no permutations in %s (%ld names)", row->ce ? row->ce : "(vessel)", row->h2, name_count);
 			continue;
@@ -1643,7 +2159,8 @@ void h2_sounds_map_loaded(
 		{
 			long c = cap_index(chosen, candidate_count);
 			long source = source_add(sources, &source_count, pool, &pool_count, caches.gestalt[candidates[c].which],
-				&candidates[c].snd, &candidates[c].permutation, out_channels, out_rate);
+				&candidates[c].snd, &candidates[c].permutation, out_channels, out_rate,
+				row->kind == ROW_MUSIC || (row->h2 && strstr(row->h2, "main_menu_music")) ? LONG_PERMUTATION_BYTES : SHORT_PERMUTATION_BYTES);
 
 			if (source == NONE)
 			{
@@ -1655,7 +2172,7 @@ void h2_sounds_map_loaded(
 				continue;
 			}
 			pending_permutations[pending_permutation_count].source = (uint32_t)source;
-			if (row->kind == ROW_VESSEL)
+			if (row->kind == ROW_VESSEL || row->kind == ROW_MUSIC)
 			{
 				char const *bare_name = bare(row->h2);
 				size_t length = strlen(bare_name);
@@ -1675,7 +2192,21 @@ void h2_sounds_map_loaded(
 			missing_h2++;
 			if (row->kind == ROW_VESSEL)
 				pool_next--;
+			if (row->kind == ROW_MUSIC)
+				music_next--;
 			continue;
+		}
+		if (row->kind == ROW_MUSIC)
+		{
+			struct vessel *v = &h2_sound_globals.vessels[h2_sound_globals.vessel_count++];
+
+			snprintf(v->name, sizeof(v->name), "%s", bare(row->h2));
+			v->tag_index = tag_index;
+			v->permutation = NONE;
+			((struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index))->sound_class = sound_class_from_halo2(p->snd.sound_class);
+			music_carried++;
+			if (dump)
+				platform_log("h2 sound: %s is carried by %s", v->name, tag_get_name(tag_index));
 		}
 		if (row->kind == ROW_VESSEL)
 		{
@@ -1703,7 +2234,8 @@ void h2_sounds_map_loaded(
 	/* the block: the chunks, the sources (sorted), the ranges and permutations, the work */
 	arena_bytes = (unsigned long)pool_count * sizeof(struct h2_sound_codec_chunk) + (unsigned long)source_count * sizeof(struct source) +
 		(unsigned long)pending_count * sizeof(struct sound_pitch_range) +
-		(unsigned long)pending_permutation_count * sizeof(struct sound_permutation) + 64;
+		(unsigned long)pending_permutation_count * sizeof(struct sound_permutation) +
+		(unsigned long)loop_plan_count * LOOP_TRACKS * sizeof(struct looping_sound_track) + 64;
 	h2_sound_globals.arena = (byte *)halo_custom_edition_memory_alloc(arena_bytes + H2_SOUND_CODEC_WORK_BYTES + 16);
 	if (!h2_sound_globals.arena)
 	{
@@ -1732,6 +2264,8 @@ void h2_sounds_map_loaded(
 		offset += (unsigned long)pending_count * sizeof(struct sound_pitch_range);
 		permutations = (struct sound_permutation *)(h2_sound_globals.arena + offset);
 		offset += (unsigned long)pending_permutation_count * sizeof(struct sound_permutation);
+		loop_tracks = (struct looping_sound_track *)(h2_sound_globals.arena + offset);
+		offset += (unsigned long)loop_plan_count * LOOP_TRACKS * sizeof(struct looping_sound_track);
 		h2_sound_globals.work_bytes = H2_SOUND_CODEC_WORK_BYTES;
 		h2_sound_globals.work = (byte *)(((unsigned long)(h2_sound_globals.arena + offset) + 15) & ~15UL);
 
@@ -1898,6 +2432,17 @@ void h2_sounds_map_loaded(
 			}
 		}
 	}
+	/* the looping sounds: each plan given a looping sound tag of the level,
+	its tracks the music sound tags carrying their sounds */
+	h2_sound_globals.loop_count = 0;
+	h2_sound_globals.palette_loop_count = 0;
+	if (loop_tracks)
+		loops_make(loop_plans, loop_plan_count, music_names, loop_tracks, dump);
+	if (loop_plan_count)
+	{
+		platform_log("h2 sound: the looping sounds' tracks play %ld Halo 2 sounds, %ld of them carried (%ld music sound tags)%s", music_count,
+			music_carried, music_tag_count, music_count >= MAXIMUM_MUSIC_SOUNDS || loop_plan_count >= MAXIMUM_LOOPS ? " - more than this level has room for" : "");
+	}
 	h2_sound_globals.random = 0x2468ACE1UL;
 	h2_sound_globals.time = 0.0;
 	h2_sound_globals.loaded = TRUE;
@@ -1920,6 +2465,22 @@ void h2_sounds_map_loaded(
 			script_sounds_carried, script_sound_count,
 			h2_sound_globals.emitter_count, h2_sound_globals.source_count, copied, adpcm / 1024, h2_sound_globals.arena_bytes / 1024,
 			(double)(vita_host_time_us() - started) / 1000.0, (double)(opened_at - started) / 1000.0, (double)(named_at - opened_at) / 1000.0);
+	}
+	/* (test: HALO_H2_MUSIC_SOLO=1 - every sound but the music silent, to
+	hear and record it alone) */
+	if (setting("HALO_H2_MUSIC_SOLO", 0))
+	{
+		struct tag_iterator iterator;
+		long tag_index;
+
+		tag_iterator_new(&iterator, SOUND_DEFINITION_TAG);
+		while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+		{
+			struct sound_definition *d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index);
+
+			if (d->sound_class != _sound_class_music)
+				d->gain_modifier = 0.f;
+		}
 	}
 	custom_edition_sounds_h2_loaded();
 	{
@@ -1947,6 +2508,8 @@ done:
 	free(sound_names);
 	free(rows);
 	free(plans);
+	free(loop_plans);
+	free(music_names);
 	if (!h2_sound_globals.loaded)
 	{
 		if (h2_sound_globals.arena)
@@ -1958,6 +2521,8 @@ done:
 		h2_sound_globals.source_count = 0;
 		h2_sound_globals.vessel_count = 0;
 		h2_sound_globals.emitter_count = 0;
+		h2_sound_globals.loop_count = 0;
+		h2_sound_globals.palette_loop_count = 0;
 		close_files();
 	}
 }
@@ -2035,6 +2600,8 @@ void h2_sounds_unloaded(void)
 	h2_sound_globals.dat_bytes = 0;
 	h2_sound_globals.vessel_count = 0;
 	h2_sound_globals.emitter_count = 0;
+	h2_sound_globals.loop_count = 0;
+	h2_sound_globals.palette_loop_count = 0;
 	h2_sound_globals.loaded = FALSE;
 	h2_sound_classes_halo2(FALSE);
 }
@@ -2079,6 +2646,21 @@ boolean h2_sound_script_sound(
 	return FALSE;
 }
 
+long h2_sound_looping(
+	char const *h2_name)
+{
+	long i;
+
+	if (!h2_sound_globals.loaded || !h2_name)
+		return NONE;
+	for (i = 0; i < h2_sound_globals.loop_count; i++)
+	{
+		if (!strcmp(h2_sound_globals.loops[i].name, h2_name))
+			return h2_sound_globals.loops[i].tag_index;
+	}
+	return NONE;
+}
+
 long h2_sound_vessel(
 	char const *h2_name)
 {
@@ -2098,10 +2680,20 @@ long h2_sound_vessel(
 static double permutation_seconds(struct sound_definition const *d, long k)
 {
 	struct sound_pitch_range const *range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
-	struct sound_permutation const *permutation = TAG_BLOCK_GET_ELEMENT(&range->permutations, k, struct sound_permutation);
-	double frames = (double)(permutation->sample_buffer_size / ((uint32_t)XBOX_ADPCM_BLOCK_BYTES * (uint32_t)(d->encoding == 1 ? 2 : 1))) *
-		XBOX_ADPCM_BLOCK_SAMPLES;
+	double frames = 0.0;
+	long links = 0;
 
+	/* (a long one made a chain, custom_edition_sounds.c: all its links) */
+	while (k >= 0 && k < range->permutations.count && links++ < range->permutations.count)
+	{
+		struct sound_permutation const *permutation = TAG_BLOCK_GET_ELEMENT(&range->permutations, k, struct sound_permutation);
+
+		frames += (double)(permutation->sample_buffer_size / ((uint32_t)XBOX_ADPCM_BLOCK_BYTES * (uint32_t)(d->encoding == 1 ? 2 : 1))) *
+			XBOX_ADPCM_BLOCK_SAMPLES;
+		if (!TEST_FLAG(d->flags, _sound_definition_linked_permutations_bit))
+			break;
+		k = permutation->next_permutation_index;
+	}
 	return frames / (d->sample_rate == 1 ? 44100.0 : 22050.0);
 }
 
@@ -2180,8 +2772,38 @@ void h2_sounds_update(
 {
 	long i;
 
-	if (!h2_sound_globals.loaded || !h2_sound_globals.emitter_count || global_structure_bsp_tag_index_get() == NONE)
+	if (!h2_sound_globals.loaded || global_structure_bsp_tag_index_get() == NONE)
 		return;
+	palette_update();
+	/* (test: HALO_H2_LOOP_TEST="<seconds>:<looping sound>" starts it then,
+	as sound_looping_start would - a cue the level's play does not reach
+	headless) */
+	{
+		static char const *test;
+		static double test_at = -1.0;
+		char const *setting_text = getenv("HALO_H2_LOOP_TEST");
+
+		if (setting_text && test != setting_text)
+		{
+			test = setting_text;
+			test_at = atof(setting_text);
+		}
+		if (test && test_at >= 0.0 && h2_sound_globals.time + (double)dt >= test_at && strchr(test, ':'))
+		{
+			long tag_index = h2_sound_looping(strchr(test, ':') + 1);
+
+			platform_log("h2 sound: test: %s started at %.1f s (%s)", strchr(test, ':') + 1, h2_sound_globals.time,
+				tag_index != NONE ? tag_get_name(tag_index) : "not carried");
+			if (tag_index != NONE)
+				scripted_looping_sound_start(tag_index, NONE, 1.f);
+			test_at = -1.0;
+		}
+	}
+	if (!h2_sound_globals.emitter_count)
+	{
+		h2_sound_globals.time += (double)dt;
+		return;
+	}
 	h2_sound_globals.time += (double)dt;
 	{
 		char const *name = listener_ambience();
