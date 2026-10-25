@@ -195,7 +195,29 @@ struct shader
 	screen's copy's stand-in (H2_SCOPE_CAMERA_BITMAP), times this one's */
 	boolean scope_camera;
 	long scope_overlay_bitmap;
+	/* (a sky's, by its template: sky_kind_*) how its maps are drawn - its
+	second map (sky_bitmap2) multiplied in or its alpha's mask */
+	short sky_kind;
+	long sky_bitmap2;
 	char path[256];
+};
+
+/* a Halo 2 sky shader's template (H2EK shader_templates\transparent\sky_*
+and their passes): how this engine's transparent shader draws it */
+enum
+{
+	_sky_kind_none = 0,
+	/* sky_one_alpha_env*: its alpha_blend_map, premultiplied - the pass's
+	"add dst times srcalpha inverse" (this engine's alpha-multiply-add) */
+	_sky_kind_alpha_env,
+	/* sky_one_add_illum_detail: its self_illum_map times its detail_map,
+	added (the sun's beams: the mask fades their edges) */
+	_sky_kind_add_illum_detail,
+	/* sky_two_alpha_clouds: its cloud_map drifting, its alpha times the
+	cloud_mask's, alpha blended */
+	_sky_kind_alpha_clouds,
+	/* sky_two_add_*: its two maps multiplied, added */
+	_sky_kind_add_two,
 };
 
 struct bitmap
@@ -240,6 +262,7 @@ struct material
 	long triangle_count;
 	double centroid[3];
 	float lowest;                   /* its vertices' lowest z (1e30 none yet) */
+	boolean decorator;              /* (its triangles are decorators': decorators_add) */
 };
 
 struct atlas
@@ -359,6 +382,7 @@ struct build
 	boolean own_sky;            /* the sky made from the level's geometry */
 	boolean has_haze;           /* the horizon's haze colour found (the sky dome's rim) */
 	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
+	boolean adding_decorators;  /* (geometry_add's materials are decorators': decorators_add) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
 	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
@@ -2455,6 +2479,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
 	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
 	s->specular_multipurpose = NONE;
+	s->sky_bitmap2 = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(build->cache, template_tag) : "";
 	/* (shad: the runtime properties at 0x0C, 0x50 each, their diffuse map
@@ -2504,7 +2529,72 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				diffuse = first;
 		}
 	}
-	if (strstr(template_name, "\\sky_") && diffuse != NONE)
+	if (strstr(template_name, "\\sky_") && !getenv("HALO_H2_SKY_OLD"))
+	{
+		/* (its maps in its template's order - the postprocess definition's
+		bitmaps, defaults left out: sky_one_add_illum_detail self_illum_map,
+		detail_map; sky_two_alpha_clouds cloud_map, cloud_mask) */
+		long maps[4], map_count = 0, definition_count, bitmap_count;
+		unsigned long definitions, bitmaps;
+
+		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) &&
+			definition_count > 0 && h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+		{
+			for (i = 0; i < bitmap_count && map_count < 4; i++)
+			{
+				long bitmap = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * i));
+				char const *name = bitmap != NONE ? h2_cache_tag_name(build->cache, bitmap) : "";
+
+				if (bitmap == NONE || strstr(name, "\\default_") || strstr(name, "\\color_") ||
+					strstr(name, "\\alpha_black") || bitmap_for(build, bitmap) == NONE)
+				{
+					continue;
+				}
+				maps[map_count++] = bitmap_for(build, bitmap);
+			}
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: sky shader %s (%s): %ld maps\n", h2_cache_tag_name(build->cache, tag), template_name, map_count);
+		s->group = 'schi';
+		s->scroll_u = 0.0f;
+		if (map_count > 0)
+		{
+			s->bitmap = maps[0];
+			if (strstr(template_name, "sky_one_add_illum_detail"))
+			{
+				/* (drawn as the detail map times the mask's alpha - the mask's
+				colour is flat grey, its shape in its alpha) */
+				s->sky_kind = _sky_kind_add_illum_detail;
+				s->sky_bitmap2 = map_count > 1 ? maps[0] : NONE;
+				s->bitmap = map_count > 1 ? maps[1] : maps[0];
+				s->blend = 3 | 0x100;
+			}
+			else if (strstr(template_name, "sky_two_alpha_clouds"))
+			{
+				s->sky_kind = _sky_kind_alpha_clouds;
+				s->sky_bitmap2 = map_count > 1 ? maps[1] : NONE;
+				s->blend = 0 | 0x100;
+				/* (coag_cloudcover's cloud_map: across once in 120 s) */
+				s->scroll_u = 120.0f;
+			}
+			else if (strstr(template_name, "sky_two_add"))
+			{
+				s->sky_kind = _sky_kind_add_two;
+				s->sky_bitmap2 = map_count > 1 ? maps[1] : NONE;
+				s->blend = 3 | 0x100;
+			}
+			else
+			{
+				/* (sky_one_alpha_env and the rest: the first map, premultiplied
+				over what is behind it; one without alpha simply added) */
+				s->sky_kind = _sky_kind_alpha_env;
+				s->blend = 0 | 0x100;
+			}
+		}
+		else
+			s->bitmap = NONE;
+	}
+	else if (strstr(template_name, "\\sky_") && diffuse != NONE)
 	{
 		/* a sky's (drawn as part of the level, far off): its base map, over
 		the black behind it - added when it has no alpha (the dome),
@@ -3274,7 +3364,7 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 	for (i = build->ce_material_count - 1; i >= 0; i--)
 	{
 		m = &build->materials[i];
-		if (m->shader == shader && m->atlas == atlas)
+		if (m->shader == shader && m->atlas == atlas && m->decorator == build->adding_decorators)
 		{
 			if (m->vertex_count + vertices <= MAXIMUM_MATERIAL_VERTICES &&
 				m->triangle_count + triangles <= MAXIMUM_MATERIAL_SURFACES)
@@ -3299,6 +3389,7 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 	m->lowest = 1e30f;
 	m->shader = shader;
 	m->atlas = atlas;
+	m->decorator = build->adding_decorators;
 
 	return m;
 }
@@ -4090,12 +4181,19 @@ struct surface_ref
 	long surface;
 	float center;
 	float bounds[6];
+	boolean decorator;
 };
 
+/* (a cluster's level surfaces first, then its decorators', each along the
+cluster's longest side: a subcluster holds one kind or the other, so the
+renderer can leave far decorators out by the subcluster - structure_visibility.c) */
 H2_ALIGN static int surface_ref_compare(void const *a, void const *b)
 {
-	float x = ((struct surface_ref const *)a)->center, y = ((struct surface_ref const *)b)->center;
+	struct surface_ref const *p = a, *q = b;
+	float x = p->center, y = q->center;
 
+	if (p->decorator != q->decorator)
+		return p->decorator ? 1 : -1;
 	return x < y ? -1 : x > y ? 1 : 0;
 }
 
@@ -4454,6 +4552,10 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 					writef(o + 0x9C, 0.0f); writef(o + 0xA0, 0.0f); writef(o + 0xA4, 1.0f);
 					writef(o + 0xA8, m->vertex_count ? (float)(m->centroid[2] / m->vertex_count) : 0.0f);
 				}
+				/* (a decorator's: flags bit 2, which this engine leaves
+				unused - structure_visibility.c leaves far ones out) */
+				if (m->decorator)
+					write16(o + 0x12, read16(o + 0x12) | 4);
 				write16(o + 0xAC, -1);
 				write16(o + 0xB0, 1);   /* environment, compressed */
 				write32(o + 0xB4, m->vertex_count);
@@ -4515,6 +4617,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				continue;
 			s = &cluster_surfaces[c][cluster_surface_counts[c]++];
 			s->surface = material_first[i] + k;
+			s->decorator = m->decorator;
 			memcpy(s->bounds, bounds + 6 * k, sizeof(s->bounds));
 		}
 	}
@@ -4555,6 +4658,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		long portal_count;
 		unsigned long portals;
 		unsigned long subclusters;
+		long subcluster_count, subcluster_split, sub, chunk = 0;
 
 		write16(o + 0, (h2 && ((signed char)h2[0x6C] >= 0 || (signed char)h2[0x6E] >= 0) && ids->sky != 0xFFFFFFFFUL) ? 0 : -1);
 		/* (under the water's fog plane: geometry below it fogged as seen
@@ -4584,20 +4688,41 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		if (hi[2] - lo[2] > hi[axis] - lo[axis])
 			axis = 2;
 		for (k = 0; k < n && s; k++)
+		{
 			s[k].center = 0.5f * (s[k].bounds[axis] + s[k].bounds[3 + axis]);
+			/* (a decorator's by the 8-unit cell of the ground it stands on:
+			its subclusters a patch each, not a strip across the cluster) */
+			if (s[k].decorator)
+			{
+				float cx = 0.5f * (s[k].bounds[0] + s[k].bounds[3]), cy = 0.5f * (s[k].bounds[1] + s[k].bounds[4]);
+
+				s[k].center = (float)((floorf(cx / 8.0f) + 512.0f) * 1024.0f + (floorf(cy / 8.0f) + 512.0f));
+			}
+		}
 		if (n && s)
 			qsort(s, n, sizeof(*s), surface_ref_compare);
-		/* (a cluster with no surfaces has one empty subcluster all the same:
-		the engine draws the structure by subclusters only when the first
-		cluster has some - structure_visibility.c - and by the clusters'
+		/* (the level's surfaces' subclusters, then the decorators': none
+		holds both. A cluster with no surfaces has one empty subcluster all
+		the same: the engine draws the structure by subclusters only when the
+		first cluster has some - structure_visibility.c - and by the clusters'
 		own surface lists, which these levels don't write, otherwise:
 		District's first cluster is empty, and none of its BSP was drawn) */
-		subclusters = region_block(r, field + 104 * i + 0x34,
-			n > 0 ? (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES : 1, 36);
-		for (k = 0; k < n && !r->b.failed; k += MAXIMUM_SUBCLUSTER_SURFACES)
 		{
-			long sub = k / MAXIMUM_SUBCLUSTER_SURFACES;
-			long m = n - k < MAXIMUM_SUBCLUSTER_SURFACES ? n - k : MAXIMUM_SUBCLUSTER_SURFACES;
+			long level_count = 0;
+
+			while (s && level_count < n && !s[level_count].decorator)
+				level_count++;
+			subcluster_count = (level_count + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES +
+				(n - level_count + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES;
+			subcluster_split = level_count;
+		}
+		if (subcluster_count < 1)
+			subcluster_count = 1;
+		subclusters = region_block(r, field + 104 * i + 0x34, subcluster_count, 36);
+		for (k = 0, sub = 0; k < n && !r->b.failed; k += chunk, sub++)
+		{
+			long end = k < subcluster_split ? subcluster_split : n;
+			long m = end - k < MAXIMUM_SUBCLUSTER_SURFACES ? end - k : MAXIMUM_SUBCLUSTER_SURFACES;
 			float blo[3] = { 1e30f, 1e30f, 1e30f }, bhi[3] = { -1e30f, -1e30f, -1e30f };
 			unsigned long indices;
 			long j;
@@ -4619,6 +4744,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			indices = region_block(r, subclusters + 36 * sub + 0x18, m, 4);
 			for (j = 0; j < m && !r->b.failed; j++)
 				write32(region_at(r, indices + 4 * j), s[k + j].surface);
+			chunk = m;
 		}
 		/* its portals (a word each) */
 		if (h2 && h2_cache_block(cache, elements + H2_CLUSTER_SIZE * i + 0x8C, 2, &portal_count, &portals))
@@ -4941,6 +5067,68 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 	}
 }
 
+/* a Halo 2 sky's shader of two maps (sky_kind): a transparent chicago
+shader (shader_transparent_chicago_preprocessor.c: map k's functions
+combine what the maps before made with map k + 1) - illum_detail: the
+first map (the detail) times the second's alpha (the mask's: alpha
+replicate), added; add_two: the two multiplied, added; alpha_clouds: the
+cloud map's colour times the mask's, the mask's alpha, alpha blended. The
+first map drifts along u a repeat each scroll_u seconds */
+H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, short kind, unsigned long first_id,
+	unsigned long second_id, short blend, float scroll_u)
+{
+	unsigned long maps;
+	int k;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
+	write16(region_at(r, root + 0x28), 1 << 2); /* two-sided */
+	write16(region_at(r, root + 0x2C), blend & 0xFF);
+	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
+	maps = region_block(r, root + 0x54, 2, 220);
+	if (r->b.failed)
+		return;
+	for (k = 0; k < 2; k++)
+	{
+		unsigned char *o = region_at(r, maps + 220 * k);
+
+		writef(o + 0x54, 1.0f);
+		writef(o + 0x58, 1.0f);
+		writef(o + 0xA8, 1.0f);
+		writef(o + 0xB0, 1.0f);
+		writef(o + 0xB8, 1.0f);
+		writef(o + 0xC0, 1.0f);
+		writef(o + 0xC8, 1.0f);
+		writef(o + 0xD0, 1.0f);
+		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? second_id : first_id);
+	}
+	{
+		unsigned char *o = region_at(r, maps);
+
+		if (kind == _sky_kind_alpha_clouds)
+		{
+			write16(o + 0x2C, 2);   /* colour: times the next map's */
+			write16(o + 0x2E, 1);   /* alpha: the next map's */
+		}
+		else if (kind == _sky_kind_add_illum_detail)
+		{
+			write16(o + 0x00, 1);   /* (alpha replicate: the next map's alpha) */
+			write16(o + 0x2C, 2);   /* colour: times the next map's alpha */
+			write16(o + 0x2E, 2);
+		}
+		else
+		{
+			write16(o + 0x2C, 2);   /* colour: times the next map's */
+			write16(o + 0x2E, 2);
+		}
+		if (scroll_u > 0.0f)
+		{
+			write16(o + 0xA6, 6);
+			writef(o + 0xA8, scroll_u);
+		}
+	}
+}
+
 /* a scope's screen (h2w_scope_camera_shader): a transparent chicago
 shader, alpha blended, of two maps - the camera's stand-in, clamped,
 multiplied by the next map (its colour; its alpha the next map's: the
@@ -5106,6 +5294,9 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 		float coordinate_bounds[4] = { -1.0f, 1.0f, -1.0f, 1.0f };
 		long compression_count;
 
+		/* (debug) HALO_H2_SKY_ONLY=n draws only the sky's section n */
+		if (getenv("HALO_H2_SKY_ONLY") && atol(getenv("HALO_H2_SKY_ONLY")) != i)
+			continue;
 		/* (its geometry as a cluster's is, 0x10 further on) */
 		if (!header || !section_read(build, section + 0x10, &s))
 		{
@@ -5147,7 +5338,9 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 
 			/* (as a model the dome is drawn over the sky's fog colour, which
 			this engine clears to: blended by its alpha, not added) */
-			if (i == 0)
+			if (shader->sky_kind != _sky_kind_none)
+				;   /* (drawn as its template says: shader_index) */
+			else if (i == 0)
 				shader->blend = (build->sky_as_model ? 0 : 3) | 0x100;
 			else if (format == 11 || format == 15 || format == 16)
 				shader->blend = 0 | 0x100;
@@ -5202,7 +5395,23 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 				fprintf(stderr, "h2 level: sky section %ld: %ld list indices, vertex 0 %.1f %.1f %.1f uv %.2f %.2f\n", i, used,
 					s.positions[0], s.positions[1], s.positions[2], s.coordinates[0], s.coordinates[1]);
 			if (build->sky_as_model)
+			{
+				/* (this engine draws a sky's model about the camera at
+				1/1024 of its size, but placed at 0.999 of the camera's
+				position - render_sky.c: its own skies are thousands of
+				units across, so the 1/1024 of the camera's position they
+				are off by is nothing. Halo 2's are ~140 units across:
+				off by as much as their radius, the camera stood near
+				their rim, the horizon's fog band and the sun's beams
+				towering over it as flat sheets. Grown 64 times, the
+				sky is about the camera again; its shape and the horizon
+				are as they were) */
+				float grow = getenv("HALO_H2_SKY_MODEL_SCALE") ? (float)atof(getenv("HALO_H2_SKY_MODEL_SCALE")) : 64.0f;
+
+				for (n = 0; n < s.vertex_count * 3 && s.positions; n++)
+					s.positions[n] *= grow;
 				model_add_section(build, &s, &sky_model);
+			}
 			else
 				geometry_add(build, &s, cluster, matrix, page_neutral(build));
 		}
@@ -6753,7 +6962,11 @@ H2_ALIGN static boolean level_gather(struct build *build)
 
 	/* the decorators: the grass and small plants on the ground */
 	if (!build->result->why[0])
+	{
+		build->adding_decorators = TRUE;
 		decorators_add(build);
+		build->adding_decorators = FALSE;
+	}
 
 	return !build->result->why[0];
 }
@@ -10569,6 +10782,13 @@ H2_ALIGN boolean h2_level_build(
 			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
 			{
 				scope_camera_shader_write(&tags, root, bitmap, tag_id(bitmap_first + build->shaders[i].scope_overlay_bitmap));
+				continue;
+			}
+			if (build->shaders[i].group == 'schi' && build->shaders[i].sky_kind != _sky_kind_none &&
+				build->shaders[i].sky_kind != _sky_kind_alpha_env && build->shaders[i].sky_bitmap2 != NONE)
+			{
+				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
+					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi')
