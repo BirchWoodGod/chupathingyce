@@ -105,7 +105,10 @@ enum
 	languages' */
 	DAT_COUNT = 6,
 	PLAUSIBLE_BYTES = 8192,
-	MAXIMUM_VESSELS = 96,
+	MAXIMUM_VESSELS = 96 + 4 * 32,
+	/* the pool sounds the scripts' sounds may take first (32 a sound): the
+	rest stay the scenery's and machines' */
+	MAXIMUM_SCRIPT_GROUPS = 4,
 	MAXIMUM_POOL = 96,
 	MAXIMUM_EMITTERS = 64,
 	SOUND_CLASS_COUNT = 64,
@@ -168,7 +171,11 @@ enum
 	/* a stand-in sound the game does not use, given to the vessels */
 	ROW_POOL,
 	/* a Halo 2 sound given to the next free pool sound */
-	ROW_VESSEL
+	ROW_VESSEL,
+	/* (h2_scripts.c) up to 32 of the level's scripts' sounds given one pool
+	sound, the first permutation of each one of its permutations (played by
+	forcing it: dialogue lines, one a sound) */
+	ROW_SCRIPT_GROUP
 };
 
 struct row
@@ -177,9 +184,17 @@ struct row
 	char const *ce;
 	char const *h2;
 	float trim_db;
+	/* (ROW_SCRIPT_GROUP) which 32 of the scripts' sounds */
+	long group;
 };
 
-#define H2_SOUND_ROW(ce, h2, trim) { ROW_PLAIN, ce, h2, trim },
+/* (h2_scripts.c) the level's scripts' sounds, as the maps name them
+without "sound\\" */
+long h2_scripts_sound_names(char const **names, long maximum);
+static char const *script_sound_names[4 * 32];
+static long script_sound_count;
+
+#define H2_SOUND_ROW(ce, h2, trim) { ROW_PLAIN, ce, h2, trim, 0 },
 #define H2_SOUND_POOL(ce) { ROW_POOL, ce, NULL, 0.f },
 #define H2_SOUND_VESSEL(h2, trim) { ROW_VESSEL, NULL, h2, trim },
 static struct row const static_rows[] =
@@ -247,6 +262,8 @@ struct vessel
 {
 	char name[160];
 	long tag_index;
+	/* (a script sound of a group) its permutation; NONE: any */
+	long permutation;
 };
 
 /* a sound of the level's scenery or machines, played at a place */
@@ -267,6 +284,7 @@ struct emitter
 
 /* ---------- globals */
 
+static double permutation_seconds(struct sound_definition const *d, long k);
 void platform_log(const char *format, ...);
 unsigned long long vita_host_time_us(void);
 void *halo_custom_edition_memory_alloc(unsigned long bytes);
@@ -1019,7 +1037,7 @@ void h2_sounds_map_loaded(
 	boolean dump = setting("HALO_H2_SOUND_DUMP", 0) != 0;
 	float class_minimum[SOUND_CLASS_COUNT], class_maximum[SOUND_CLASS_COUNT];
 	long pool_tags[MAXIMUM_POOL];
-	long pool_count_tags = 0, pool_next = 0;
+	long pool_count_tags = 0, pool_next = 0, script_sounds_carried = 0;
 	long plan_count = 0;
 
 	if (h2_sound_globals.loaded || h2_sound_globals.arena)
@@ -1204,42 +1222,36 @@ void h2_sounds_map_loaded(
 		}
 	}
 	/* the level's scripts' sounds (h2_scripts.c), in the order the scripts
-	name them, given the pool sounds the scenery and machines leave
-	(HALO_H2_SCRIPT_SOUNDS_FIRST=1: before them, put first in the rows) */
+	name them, 32 to a pool sound (ROW_SCRIPT_GROUP): put first, they take the
+	pool before the scenery and machines, at most MAXIMUM_SCRIPT_GROUPS pool
+	sounds (HALO_H2_NO_SCRIPT_SOUNDS=1: none) */
 	{
-		long first_row = row_count;
+		long n = h2_scripts_sound_names(script_sound_names, MAXIMUM_SCRIPT_GROUPS * H2_SOUND_RANGE_PERMUTATIONS), q, groups;
 
-		extern long h2_scripts_sound_names(char const **names, long maximum);
-		static char const *script_sounds[256];
-		long n = h2_scripts_sound_names(script_sounds, 256), q, r;
-
-		for (q = 0; q < n && row_count < MAXIMUM_ROWS - 1; q++)
+		script_sound_count = 0;
+		for (q = 0; q < n; q++)
 		{
+			long r;
 			boolean known = FALSE;
 
 			for (r = 0; r < row_count && !known; r++)
-				known = rows[r].kind == ROW_VESSEL && rows[r].h2 && !strcmp(bare(rows[r].h2), script_sounds[q]);
+				known = rows[r].kind == ROW_VESSEL && rows[r].h2 && !strcmp(bare(rows[r].h2), script_sound_names[q]);
 			if (!known)
-			{
-				rows[row_count].kind = ROW_VESSEL;
-				rows[row_count].ce = NULL;
-				rows[row_count].h2 = script_sounds[q];
-				rows[row_count].trim_db = 0.f;
-				row_count++;
-			}
+				script_sound_names[script_sound_count++] = script_sound_names[q];
 		}
-		/* (moved before the other rows: they take the pool first) */
-		if (getenv("HALO_H2_SCRIPT_SOUNDS_FIRST") && row_count > first_row)
+		groups = (script_sound_count + H2_SOUND_RANGE_PERMUTATIONS - 1) / H2_SOUND_RANGE_PERMUTATIONS;
+		if (groups && row_count + groups < MAXIMUM_ROWS - 1)
 		{
-			struct row *moved = (struct row *)malloc((size_t)(row_count - first_row) * sizeof(*moved));
-
-			if (moved)
+			memmove(rows + groups, rows, (size_t)row_count * sizeof(*rows));
+			for (q = 0; q < groups; q++)
 			{
-				memcpy(moved, rows + first_row, (size_t)(row_count - first_row) * sizeof(*moved));
-				memmove(rows + (row_count - first_row), rows, (size_t)first_row * sizeof(*rows));
-				memcpy(rows, moved, (size_t)(row_count - first_row) * sizeof(*moved));
-				free(moved);
+				rows[q].kind = ROW_SCRIPT_GROUP;
+				rows[q].ce = NULL;
+				rows[q].h2 = "(the scripts' sounds)";
+				rows[q].trim_db = 0.f;
+				rows[q].group = q;
 			}
+			row_count += groups;
 		}
 	}
 	/* (the pool: its stand-ins that the level has) */
@@ -1273,7 +1285,7 @@ void h2_sounds_map_loaded(
 
 		if (row->kind == ROW_POOL)
 			continue;
-		if (row->kind == ROW_VESSEL)
+		if (row->kind == ROW_VESSEL || row->kind == ROW_SCRIPT_GROUP)
 		{
 			if (pool_next >= pool_count_tags || h2_sound_globals.vessel_count >= MAXIMUM_VESSELS)
 			{
@@ -1292,6 +1304,81 @@ void h2_sounds_map_loaded(
 			missing_stand_in++;
 			if (dump)
 				platform_log("h2 sound: row %s: no such stand-in in the level", row->ce);
+			continue;
+		}
+		/* (32 of the scripts' sounds: the first permutation of each, one of
+		the pool sound's permutations, a vessel each) */
+		if (row->kind == ROW_SCRIPT_GROUP)
+		{
+			long first = row->group * H2_SOUND_RANGE_PERMUTATIONS, q;
+			long candidate_name[H2_SOUND_RANGE_PERMUTATIONS];
+
+			p = &pending[pending_count];
+			memset(p, 0, sizeof(*p));
+			p->row = row_index;
+			p->tag_index = tag_index;
+			p->permutation_first = pending_permutation_count;
+			for (q = first; q < script_sound_count && q < first + H2_SOUND_RANGE_PERMUTATIONS; q++)
+			{
+				long which;
+				struct h2_cache_tag tag;
+				struct h2_snd snd;
+				struct h2_snd_range range;
+				char name[NAME_BYTES];
+
+				snprintf(name, sizeof(name), "sound\\%s", script_sound_names[q]);
+				if (!h2_sound_find(sound_names, sound_name_count, name, &which, &tag) || !caches.gestalt[which] ||
+					!h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) || snd.range_count < 1 ||
+					!h2_gestalt_range(caches.gestalt[which], snd.first_range, &range) || range.permutation_count < 1 ||
+					!h2_gestalt_permutation(caches.gestalt[which], range.first_permutation, 0, &candidates[candidate_count].permutation))
+				{
+					missing_h2++;
+					if (dump)
+						platform_log("h2 sound: script sound %s is not in the maps", name);
+					continue;
+				}
+				if (first_candidate_cache == NONE)
+				{
+					first_candidate_cache = which;
+					p->snd = snd;
+					p->have_playback = h2_gestalt_playback(caches.gestalt[which], snd.playback_index, &p->playback);
+				}
+				candidates[candidate_count].which = which;
+				candidates[candidate_count].snd = snd;
+				candidate_name[candidate_count++] = q;
+			}
+			row_format(candidates, candidate_count, FALSE, &out_channels, &out_rate);
+			p->out_channels = out_channels;
+			p->out_rate = out_rate;
+			for (chosen = 0; chosen < candidate_count && h2_sound_globals.vessel_count < MAXIMUM_VESSELS; chosen++)
+			{
+				long source = source_add(sources, &source_count, pool, &pool_count, caches.gestalt[candidates[chosen].which],
+					&candidates[chosen].snd, &candidates[chosen].permutation, out_channels, out_rate);
+				char const *bare_name = script_sound_names[candidate_name[chosen]];
+				size_t length = strlen(bare_name);
+				struct vessel *v;
+
+				if (source == NONE)
+				{
+					skipped_permutations++;
+					continue;
+				}
+				pending_permutations[pending_permutation_count].source = (uint32_t)source;
+				snprintf(pending_permutations[pending_permutation_count].name, sizeof(pending_permutations[0].name), "%s",
+					length > 28 ? bare_name + length - 28 : bare_name);
+				pending_permutation_count++;
+				v = &h2_sound_globals.vessels[h2_sound_globals.vessel_count++];
+				snprintf(v->name, sizeof(v->name), "%s", bare_name);
+				v->tag_index = tag_index;
+				v->permutation = p->permutation_count++;
+			}
+			if (!p->permutation_count)
+			{
+				pool_next--;
+				continue;
+			}
+			script_sounds_carried += p->permutation_count;
+			pending_count++;
 			continue;
 		}
 		/* the names, '|' apart, each in the maps' "sound" folder ("S:" before the
@@ -1427,6 +1514,7 @@ void h2_sounds_map_loaded(
 
 			snprintf(v->name, sizeof(v->name), "%s", bare(row->h2));
 			v->tag_index = tag_index;
+			v->permutation = NONE;
 			if (dump)
 				platform_log("h2 sound: %s is carried by %s", v->name, tag_get_name(tag_index));
 		}
@@ -1653,9 +1741,10 @@ void h2_sounds_map_loaded(
 				h2_sound_globals.sources[i].out_channels);
 		}
 		platform_log("h2 sound: %s: %ld stand-in sounds given Halo 2's (%ld by their own names; %ld of the table missing from the level, "
-			"%ld Halo 2 sounds not found, %ld permutations skipped); %ld vessels, %ld emitters; %ld streams (%ld copied as they lie), "
+			"%ld Halo 2 sounds not found, %ld permutations skipped); %ld vessels (%ld of %ld script sounds), %ld emitters; %ld streams (%ld copied as they lie), "
 			"%lu KB of Xbox ADPCM, tables %lu KB, %.1f ms (maps and gestalts opened %.1f, names %.1f)",
 			map_name, applied, auto_rows, missing_stand_in, missing_h2, skipped_permutations, h2_sound_globals.vessel_count,
+			script_sounds_carried, script_sound_count,
 			h2_sound_globals.emitter_count, h2_sound_globals.source_count, copied, adpcm / 1024, h2_sound_globals.arena_bytes / 1024,
 			(double)(vita_host_time_us() - started) / 1000.0, (double)(opened_at - started) / 1000.0, (double)(named_at - opened_at) / 1000.0);
 	}
@@ -1778,6 +1867,44 @@ void h2_sounds_unloaded(void)
 }
 
 /* ---------- the world: ambience, the announcer and the hooks */
+
+boolean h2_sound_script_sound(
+	char const *h2_name,
+	long *tag_index,
+	real *seconds)
+{
+	long v;
+
+	*tag_index = NONE;
+	*seconds = 0.f;
+	if (!h2_sound_globals.loaded || !h2_name)
+		return FALSE;
+	for (v = 0; v < h2_sound_globals.vessel_count; v++)
+	{
+		struct vessel const *vessel = &h2_sound_globals.vessels[v];
+		struct sound_definition *d;
+
+		if (strcmp(vessel->name, bare(h2_name)))
+			continue;
+		d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, vessel->tag_index);
+		if (d->pitch_ranges.count < 1)
+			return FALSE;
+		{
+			struct sound_pitch_range *range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
+			long k = vessel->permutation;
+
+			if (k == NONE || k >= range->permutations.count)
+				k = 0;
+			if (range->permutations.count < 1)
+				return FALSE;
+			range->forced_permutation_index = vessel->permutation != NONE ? (short)k : NONE;
+			*seconds = (real)permutation_seconds(d, k);
+		}
+		*tag_index = vessel->tag_index;
+		return TRUE;
+	}
+	return FALSE;
+}
 
 long h2_sound_vessel(
 	char const *h2_name)

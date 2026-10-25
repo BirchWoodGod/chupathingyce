@@ -79,7 +79,7 @@ is used for. No Bungie text is kept here.
 void platform_log(char const *format, ...);
 boolean h2_rules_level(void);
 long game_time_get(void);
-long h2_sound_vessel(char const *h2_name);
+#include "h2_sound.h"
 boolean player_control_action_test_look_relative_up(void);
 boolean player_control_action_test_look_relative_down(void);
 
@@ -804,7 +804,7 @@ static struct
 	/* the scripts' sounds: Halo 2's tag handle, its name (the maps' without
 	"sound\\"), the pool sound carrying it (h2_sound.c; NONE: none), and
 	impulses played and not (no pool sound) */
-	struct { unsigned long handle; char const *name; long tag_index; boolean looked_up; } sounds[512];
+	struct { unsigned long handle; char const *name; } sounds[512];
 	long sound_count;
 	long sounds_played;
 	long sounds_not_carried;
@@ -1259,24 +1259,23 @@ H2_ALIGN static void nothing_evaluate(short function_index, long thread_index, b
 	hs_return(thread_index, 0);
 }
 
-/* a script's sound (Halo 2's handle) as the pool sound carrying it, or NONE */
-static long sound_carried(unsigned long handle)
+/* a script's sound (Halo 2's handle) as the pool sound carrying it, made
+to play its own permutation next (h2_sound.c), or NONE; its length */
+static long sound_carried(unsigned long handle, real *seconds)
 {
-	long i;
+	long i, tag_index = NONE;
 
+	*seconds = 0.f;
 	for (i = 0; i < h2_scripts_globals.sound_count; i++)
 	{
 		if (h2_scripts_globals.sounds[i].handle == handle)
 		{
-			if (!h2_scripts_globals.sounds[i].looked_up)
-			{
-				h2_scripts_globals.sounds[i].looked_up = TRUE;
-				h2_scripts_globals.sounds[i].tag_index = h2_sound_vessel(h2_scripts_globals.sounds[i].name);
-			}
-			return h2_scripts_globals.sounds[i].tag_index;
+			if (!h2_sound_script_sound(h2_scripts_globals.sounds[i].name, &tag_index, seconds))
+				tag_index = NONE;
+			break;
 		}
 	}
-	return NONE;
+	return tag_index;
 }
 
 /* sound_impulse_start (sound object scale), _start_effect (... effect
@@ -1287,10 +1286,11 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
 	long tag_index;
+	real seconds;
 
 	if (!a)
 		return;
-	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0]) : NONE;
+	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
 	{
 		scripted_sound_new(tag_index, a[1], argument_real(a, 2));
@@ -1307,12 +1307,13 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
 	long tag_index, ticks = 0;
+	real seconds;
 
 	if (!a)
 		return;
-	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0]) : NONE;
+	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
-		ticks = sound_definition_get(tag_index)->longest_permutation_length * 30 / 1000;
+		ticks = (long)(seconds * 30.0f + 0.5f);
 	hs_return(thread_index, ticks);
 }
 
@@ -1711,7 +1712,6 @@ boolean h2_scripts_postprocess(
 			continue;
 		h2_scripts_globals.sounds[k].handle = (unsigned long)node->data;
 		h2_scripts_globals.sounds[k].name = !strncmp(name, "sound\\", 6) ? name + 6 : name;
-		h2_scripts_globals.sounds[k].looked_up = FALSE;
 		h2_scripts_globals.sound_count++;
 	}
 	h2_scripts_globals.requested_bsp = 0;

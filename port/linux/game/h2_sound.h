@@ -93,6 +93,13 @@ table's H2_SOUND_VESSEL rows and the scenario's scenery and machines are
 there. Played with sound_new_impulse and the rest of the engine's calls. */
 long h2_sound_vessel(
 	char const *h2_name);
+/* (h2_scripts.c) a script's sound, named as above: the pool sound carrying
+it, made to play its own permutation next, and that permutation's length;
+FALSE if none carries it */
+boolean h2_sound_script_sound(
+	char const *h2_name,
+	long *tag_index,
+	real *seconds);
 /* a Halo 2 sound (as above) played once at a place; FALSE if there is none or
 it is out of hearing */
 boolean h2_sound_play_at(
