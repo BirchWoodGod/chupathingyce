@@ -22,7 +22,7 @@ What a cap changes is only what the converter writes into this machine's
 own level file (t:\h2\<map>.map, made from the player's MCC maps): never
 the game state's layout, a saved game's, the netcode's or the map-share
 protocol's, nor the multiplayer cache slot (a converted multiplayer level
-still has to fit it: 0x02F00000 on the Vita tier, 128 MB on the PC tier's
+still has to fit it: 64 MB on the Vita tier, 128 MB on the PC tier's
 desktop builds - halo_port_capacity.h). The tier is recorded in the level's header, so a level made by the
 other tier is made again (h2_level_cache_path).
 

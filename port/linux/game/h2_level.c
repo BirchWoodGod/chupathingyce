@@ -10007,8 +10007,9 @@ H2_ALIGN boolean h2_level_build(
 			continue;
 		}
 		/* (the level's file: no more than its tier's limit a side - 256 on a
-		multiplayer level, which shares the engine's multiplayer cache,
-		0x2F00000 bytes with the kit's weapons and vehicles; 512 on another;
+		multiplayer level, which shares the engine's multiplayer cache slot
+		(64 MB on the Vita tier, halo_port_capacity.h) with the kit's
+		weapons and vehicles; 512 on another;
 		the full-size texture in the PC tier's sidecar) */
 		{
 			char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");

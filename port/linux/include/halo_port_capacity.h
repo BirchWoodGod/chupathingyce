@@ -40,7 +40,8 @@ The PC tier's multiplayer map cache slots (cache_files_windows.c, three
 files in z:\, sparse on Linux) are 128 MB, not the Xbox's 47 MB: a Halo 2
 multiplayer level made from the player's MCC map (port/linux/game/h2_level.c)
 is copied into one whole, and Headlong's is 52 MB (its tags, BSP, bitmaps
-and the kit's weapons and vehicles). An Xbox or Custom Edition map is still
+and the kit's weapons and vehicles). The Vita tier's slots are 64 MB (its
+levels' textures at most 256 a side: Headlong's 54 MB). An Xbox or Custom Edition map is still
 held to the Xbox's size where it is checked for the network and map
 sharing (custom_edition_cache.c, map_share_protocol.c). */
 
@@ -57,7 +58,17 @@ more than the Xbox's 131072 (Old Mombasa's first 166343, Delta Cliffs'
 #else
 #define HALO_PORT_TAG_CACHE_SIZE 0x1600000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x81A00000 /* (0x80061000) */
+#if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_NET_AS_VITA)
+/* the Vita tier's: 64 MB, room for its Halo 2 multiplayer levels (Headlong's
+54 MB, Desolation's 53 MB; their tags 15-19 MB, bitmaps at most 256 a side
+9-18 MB, the kit's data 11 MB). A slot is a file on the memory card
+(z:\cache00n.map), read as the texture and sound caches ask for pieces of
+it: its size costs the card's room (three slots, 51 MB more than the
+Xbox's), not memory */
+#define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x04000000 /* (0x02F00000) */
+#else
 #define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x02F00000 /* (0x02F00000) */
+#endif
 #define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x20000 /* (0x20000) */
 #endif
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0xFC0000 /* (0x305000) */
