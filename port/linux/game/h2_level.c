@@ -135,6 +135,9 @@ enum
 	MAXIMUM_LEVEL_OBJECT_NAMES = 512,   /* (scenario.h's MAXIMUM_OBJECT_NAMES_PER_SCENARIO) */   /* (scenario.h's MAXIMUM_TRIGGER_VOLUMES_PER_SCENARIO) */
 };
 
+/* (a campaign level's skies made at most) */
+enum { H2_MAXIMUM_LEVEL_SKIES = 8 };
+
 /* ---------- structures */
 
 /* a growing buffer */
@@ -413,6 +416,12 @@ struct build
 	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
 	boolean adding_decorators;  /* (geometry_add's materials are decorators': decorators_add) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
+	/* (a campaign level's skies: the scenario's skies its BSPs' clusters
+	show, a model each - sky_add; this engine's sky index each, the
+	scenario's skies block in this order) */
+	long sky_models_plus1[H2_MAXIMUM_LEVEL_SKIES];
+	short sky_h2_index[H2_MAXIMUM_LEVEL_SKIES];
+	long sky_count;
 	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
 	boolean water_ce;           /* (the sea is this engine's water shader) */
@@ -4980,6 +4989,22 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		long subcluster_count, subcluster_split, sub, chunk = 0;
 
 		write16(o + 0, (h2 && ((signed char)h2[0x6C] >= 0 || (signed char)h2[0x6E] >= 0) && ids->sky != 0xFFFFFFFFUL) ? 0 : -1);
+		/* (which: the scenario's sky its "visible sky" names (else its
+		sky), as this level's skies block has them) */
+		if (h2 && read16(o) == 0 && build->sky_count > 1)
+		{
+			short want = (signed char)h2[0x6E] >= 0 ? (signed char)h2[0x6E] : (signed char)h2[0x6C];
+			long k3;
+
+			for (k3 = 0; k3 < build->sky_count; k3++)
+			{
+				if (build->sky_h2_index[k3] == want)
+					write16(o, (short)k3);
+			}
+		}
+		if (getenv("HALO_H2_DEBUG") && h2)
+			fprintf(stderr, "h2 level: cluster %ld sky %d visible %d (written %d)\n", i, (signed char)h2[0x6C], (signed char)h2[0x6E],
+				read16(o));
 		/* (under the water's fog plane: geometry below it fogged as seen
 		from here - the plane's index with the top bit) */
 		write16(o + 2, ids->fog != 0xFFFFFFFFUL ? (short)0x8000 : -1);
@@ -5567,7 +5592,7 @@ enum
 H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model);
 H2_ALIGN static void model_finish(struct model_made *model);
 
-H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds)
+H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds, short which)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag scenario, sky, model;
@@ -5583,8 +5608,8 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	sky_model.extent[0] = sky_model.extent[2] = sky_model.extent[4] = 1e30f;
 	sky_model.extent[1] = sky_model.extent[3] = sky_model.extent[5] = -1e30f;
 	if (cluster < 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
-		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1 ||
-		!h2_cache_tag_get(cache, h2_cache_reference(cache, skies), &sky) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)which), &sky) ||
 		!h2_cache_tag_get(cache, h2_cache_reference(cache, sky.address), &model) ||
 		!h2_cache_block(cache, model.address + H2_RENDER_MODEL_SECTIONS, H2_RENDER_MODEL_SECTION_SIZE, &count,
 			&sections) ||
@@ -5787,7 +5812,15 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 		{
 			build->models = grown;
 			build->models[build->model_count] = sky_model;
-			build->sky_model_plus1 = ++build->model_count;
+			++build->model_count;
+			if (!build->sky_model_plus1)
+				build->sky_model_plus1 = build->model_count;
+			if (build->sky_count < H2_MAXIMUM_LEVEL_SKIES)
+			{
+				build->sky_models_plus1[build->sky_count] = build->model_count;
+				build->sky_h2_index[build->sky_count] = which;
+				build->sky_count++;
+			}
 		}
 	}
 }
@@ -7262,7 +7295,25 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			if (!getenv("HALO_H2_NO_SKY") && !build->own_sky)
 			{
 				build->sky_as_model = !getenv("HALO_H2_SKY_IN_BSP");
-				sky_add(build, sky_cluster, bounds);
+				/* (every sky of the scenario's, a model each - a campaign
+				level's BSPs show different ones: 03a's earthcity skies;
+				HALO_H2_ONE_SKY the first alone) */
+				{
+					struct h2_cache_tag scenario_tag;
+					long sky_total = 1, k2;
+					unsigned long sky_block;
+
+					if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario_tag) &&
+						h2_cache_block(cache, scenario_tag.address + H2_SCENARIO_SKIES, 8, &sky_total, &sky_block) &&
+						sky_total > H2_MAXIMUM_LEVEL_SKIES)
+					{
+						sky_total = H2_MAXIMUM_LEVEL_SKIES;
+					}
+					if (getenv("HALO_H2_ONE_SKY") || !build->sky_as_model || sky_total < 1)
+						sky_total = 1;
+					for (k2 = 0; k2 < sky_total; k2++)
+						sky_add(build, sky_cluster, bounds, (short)k2);
+				}
 				build->own_sky = TRUE;
 			}
 			if (!getenv("HALO_H2_NO_WATER"))
@@ -9491,7 +9542,7 @@ H2_ALIGN boolean h2_level_build(
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
 	long object_collision_first, object_collision_count = 0, object_collision[MAXIMUM_LEVEL_OBJECTS];
-	long haze_index = NONE;
+	long haze_index = NONE, sky_tag_count = 1;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	/* (each stand-in's Halo 2 collection, the first placed: its
@@ -9939,7 +9990,8 @@ H2_ALIGN boolean h2_level_build(
 	}
 	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
 	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) : NONE;
-	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
+	sky_tag_count = build->sky_count > 1 ? build->sky_count : 1;
+	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? sky_tag_count : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	vessel_first = fx_first + h2_effects_tag_count();
@@ -10061,8 +10113,14 @@ H2_ALIGN boolean h2_level_build(
 				group = 'ustr', snprintf(text, sizeof(text), "h2\\%s_object_names", h2_cache_name(build->cache));
 			else if (i < itmc_first)
 				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%ld collision", i - objcoll_first);
-			else if (i == haze_index)
-				group = 'sky ', snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
+			else if (haze_index != NONE && i >= haze_index && i < haze_index + sky_tag_count)
+			{
+				group = 'sky ';
+				if (i == haze_index)
+					snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
+				else
+					snprintf(text, sizeof(text), "h2\\%s_sky %ld", h2_cache_name(build->cache), i - haze_index);
+			}
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS)
@@ -10827,18 +10885,21 @@ H2_ALIGN boolean h2_level_build(
 		thin near, at most a share far - the horizon's haze) */
 		if (haze_index != NONE && !tags.b.failed)
 		{
-			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
-			unsigned long root = region_alloc(&tags, 0xD0);
+			unsigned long skies = region_block(&tags, scenario_root + 0x30, sky_tag_count, 16);
+			long k4;
 
-			if (!tags.b.failed)
+			for (k4 = 0; k4 < sky_tag_count && !tags.b.failed; k4++)
 			{
+				unsigned long root = region_alloc(&tags, 0xD0);
+				long model_plus1 = build->sky_count > 1 ? build->sky_models_plus1[k4] : build->sky_model_plus1;
 				unsigned char *o;
 				int c;
 
-				region_reference(&tags, skies, 'sky ', tag_id(haze_index));
-				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * haze_index + 20), tags.link + root);
-				region_reference(&tags, root + 0x00, 'mode', build->sky_model_plus1 ?
-					tag_id(model_first + build->sky_model_plus1 - 1) : 0xFFFFFFFFUL);
+				if (tags.b.failed)
+					break;
+				region_reference(&tags, skies + 16UL * (unsigned long)k4, 'sky ', tag_id(haze_index + k4));
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (haze_index + k4) + 20), tags.link + root);
+				region_reference(&tags, root + 0x00, 'mode', model_plus1 ? tag_id(model_first + model_plus1 - 1) : 0xFFFFFFFFUL);
 				region_reference(&tags, root + 0x10, 'antr', 0xFFFFFFFFUL);
 				region_reference(&tags, root + 0x98, 'fog ', 0xFFFFFFFFUL);
 				o = region_at(&tags, root);
