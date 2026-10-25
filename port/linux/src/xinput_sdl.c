@@ -113,7 +113,8 @@ they are now (@set): halo_linux_look_assist, halo_linux_aim_assist_off.
 "@aim gyro <yaw> <pitch>" (main.c) turns it once, in radians (positive
 left and up), as the Vita's gyro hands the game a frame's turn, and
 "@aim pad lx ly rx ry rt frames" holds the sticks (-1 to 1) and the right
-trigger (0 or 1) for that many pad reads (test_input_gamepad) */
+trigger (0 or 1) for that many pad reads (test_input_gamepad); rt's other
+bits hold more: 2 the left trigger, 4 the left stick's click, 8 A, 16 B */
 static float test_gyro_pending_yaw, test_gyro_pending_pitch;
 static struct
 {
@@ -741,8 +742,16 @@ static void test_input_gamepad(XINPUT_GAMEPAD *pad)
 		pad->sThumbLY = (SHORT)(test_pad_hold.sticks[1] * 32767.0f);
 		pad->sThumbRX = (SHORT)(test_pad_hold.sticks[2] * 32767.0f);
 		pad->sThumbRY = (SHORT)(test_pad_hold.sticks[3] * 32767.0f);
-		if (test_pad_hold.trigger)
+		if (test_pad_hold.trigger & 1)
 			pad->bAnalogButtons[XINPUT_GAMEPAD_RIGHT_TRIGGER] = 255;
+		if (test_pad_hold.trigger & 2)
+			pad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER] = 255;
+		if (test_pad_hold.trigger & 4)
+			pad->wButtons |= XINPUT_GAMEPAD_LEFT_THUMB;
+		if (test_pad_hold.trigger & 8)
+			pad->bAnalogButtons[XINPUT_GAMEPAD_A] = 255;
+		if (test_pad_hold.trigger & 16)
+			pad->bAnalogButtons[XINPUT_GAMEPAD_B] = 255;
 	}
 #endif
 	if (seed < 0)
