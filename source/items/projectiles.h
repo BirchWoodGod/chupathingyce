@@ -118,6 +118,9 @@ boolean projectile_aim_ballistic(
 	real *result_distance,
 	real *result_vertical_velocity,
 	real *result_horizontal_velocity);
+#ifdef HALO_LINUX
+void projectile_attach_at(long projectile_index, long object_index, short node_index, real_point3d const *position);
+#endif
 void projectile_accelerate(
 	long projectile_index,
 	union real_vector3d const *acceleration);

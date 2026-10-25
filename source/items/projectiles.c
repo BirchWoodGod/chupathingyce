@@ -678,6 +678,35 @@ boolean projectile_new(
 	return TRUE;
 }
 
+#ifdef HALO_LINUX
+/* port: (a made Halo 2 level: a grenade dropped into a tank's hatch,
+port/linux/game/h2_vehicle_damage.c) a projectile stuck to an object's
+node at a point there, as its attach response sticks it */
+void projectile_attach_at(
+	long projectile_index,
+	long object_index,
+	short node_index,
+	real_point3d const *position)
+{
+	struct projectile_runtime_datum *projectile = projectile_runtime_get(projectile_index);
+	struct projectile_definition *definition = projectile_definition_get(projectile->definition_index);
+
+	projectile->object.translational_velocity = *global_zero_vector3d;
+	projectile->object.angular_velocity = *global_zero_vector3d;
+	SET_FLAG(projectile->projectile.flags, _projectile_attached_bit, TRUE);
+	SET_FLAG(projectile->object.flags, _object_at_rest_bit, TRUE);
+	object_translate(projectile_index, position, NULL);
+	object_attach_to_node(object_index, projectile_index, node_index);
+	if (TEST_FLAG(definition->projectile.flags, _projectile_detonation_max_time_if_attached_bit))
+	{
+		real detonation_ticks = definition->projectile.timer_upper_bound * TICKS_PER_SECOND;
+
+		if (detonation_ticks >= 1.0f)
+			projectile->projectile.detonation_timer_delta = 1.0f / detonation_ticks;
+	}
+}
+#endif
+
 void projectile_accelerate(
 	long projectile_index,
 	real_vector3d const *acceleration)

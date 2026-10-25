@@ -522,6 +522,10 @@ static struct
 	long kit_damage;            /* (a gun whose projectile has no impact damage of its own - the Scorpion's shell -: the assault rifle bullet's, made Halo 2's) */
 	long debris_count;
 	struct h2v_debris *debris[H2V_MAXIMUM_DEBRIS];
+	/* (Halo 2's boarders' blow on a hatch - the Wraith's, the Scorpion's:
+	the Spartan's boarding melee damage, NONE none; its tag the last,
+	"h2\\vehicles\\boarding melee": h2_vehicle_damage.c) */
+	long board_melee;
 	float splatter[4];          /* (the players' collision damage limits: the Spartan's obje +0x70..0x7C) */
 } h2v;
 
@@ -2038,6 +2042,8 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 	}
 	if (getenv("HALO_H2_NO_VEHICLES"))
 		return;
+	h2v.board_melee = NONE;     /* (found after the vehicles: their tags first) */
+	h2v.debris_count = 0;
 	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
 	{
 		struct h2v_vehicle *v;
@@ -2057,6 +2063,8 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 			h2v.vehicles[h2v.count++] = v;
 		}
 	}
+	h2v.board_melee = h2v.count && h2_caps_boarding() ?
+		h2_cache_tag_find(build->cache, 'jpt!', "objects\\characters\\masterchief\\damage_effects\\masterchief_boarding_melee") : NONE;
 	h2v.debris_count = 0;
 	for (k = 0; k < (long)(sizeof(h2v_debris_names) / sizeof(h2v_debris_names[0])) && h2v.count && !getenv("HALO_H2_NO_DEBRIS"); k++)
 	{
@@ -2146,13 +2154,13 @@ H2_ALIGN static long h2_vehicles_tag_count(void)
 
 	for (i = 0; i < h2v.count; i++)
 		count += h2v_tags(h2v.vehicles[i]);
-	return count + h2v.debris_count;
+	return count + h2v.debris_count + (h2v.board_melee != NONE ? 1 : 0);
 }
 
 /* the debris' first tag (from the vehicles' first) */
 H2_ALIGN static long h2v_debris_first(void)
 {
-	return h2_vehicles_tag_count() - h2v.debris_count;
+	return h2_vehicles_tag_count() - h2v.debris_count - (h2v.board_melee != NONE ? 1 : 0);
 }
 
 H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char *text, long size)
@@ -2161,6 +2169,12 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	static char const *const kinds[1 + H2V_GUN_TAGS] = { "", " gun", " gun bolt", " gun damage", " gun fire" };
 	long i;
 
+	if (h2v.board_melee != NONE && index == h2_vehicles_tag_count() - 1)
+	{
+		*group = 'jpt!';
+		snprintf(text, size, "h2\\vehicles\\boarding melee");
+		return;
+	}
 	if (index >= h2v_debris_first())
 	{
 		*group = 'garb';
@@ -2344,6 +2358,12 @@ static struct
 	char const *seat;               /* the seat boarded (its label) */
 	char const *label;              /* the boarding seat's */
 	char const *marker;
+	/* (Halo 2's seat on a tank's hull: its boarder beats on the hatch -
+	the melee - or drops a grenade in - the grenade, at grenade_marker -
+	in place of throwing the driver out: h2_vehicle_damage.c, which
+	knows its grenade marker by its label) */
+	boolean beats;
+	char const *grenade_marker;     /* (Halo 2's; h2_vehicle_damage.c's table the same) */
 } const h2v_boarding_seats[] =
 {
 	{ "warthog", "W-driver", "warthog_b_d", "warthog b d enter board" },
@@ -2358,8 +2378,11 @@ static struct
 	Wraith's and the Scorpion's from above, beating on a hatch, are not
 	jackings) */
 	{ "banshee", "banshee_d", "banshee_b_d", "banshee b d enter board" },
-	{ "scorpion", "scorpion_d", "scorpion_b_d_l", "scorpion b d l enter board" },
-	{ "scorpion", "scorpion_d", "scorpion_b_d_r", "scorpion b d r enter board" },
+	{ "scorpion", "scorpion_d", "scorpion_b_d_l", "scorpion b d l enter board", TRUE, "driver grenade" },
+	{ "scorpion", "scorpion_d", "scorpion_b_d_r", "scorpion b d r enter board", TRUE, "driver grenade" },
+	{ "scorpion", "scorpion_d", "scorpion_b_b", "scorpion b b enter board", TRUE, "grenade engine" },
+	{ "wraith", "wraith_d", "wraith_b_l", "wraith b l enter board", TRUE, "grenade driver" },
+	{ "wraith", "wraith_d", "wraith_b_r", "wraith b r enter board", TRUE, "grenade driver" },
 	{ "spectre", "spectre_d", "spectre_b_d", "spectre b d enter board" },
 	{ "spectre", "spectre_g", "spectre_b_g", "spectre b g enter board" },
 	{ "spectre", "spectre_p_l", "spectre_b_p_l", "spectre b p l enter board" },
@@ -2453,7 +2476,8 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		snprintf(b->marker_name, sizeof(b->marker_name), "%s", h2v_boarding_seats[kinds[i]].marker);
 		b->flags &= ~((1UL << _unit_seat_driver_bit) | (1UL << _unit_seat_gunner_bit) | (1UL << _unit_seat_first_person_camera_bit));
 		b->flags |= 1UL << _unit_seat_third_person_camera_bit;
-		b->unused[0] = (long)(UNIT_SEAT_BOARDING_MAGIC | (unsigned long)targets[i]);
+		b->unused[0] = (long)((h2v_boarding_seats[kinds[i]].beats ? UNIT_SEAT_BEATING_MAGIC : UNIT_SEAT_BOARDING_MAGIC) | (unsigned long)targets[i]);
+
 		/* (Halo 2's boarding seat's maximum relative velocity, a tick's:
 		units.c's unit_boarding_allowed) */
 		{
@@ -3507,6 +3531,9 @@ Halo 2's is) */
 			h2v_kinds[v->kind].gun_bolt ? ", its gun Halo 2's gauss cannon" : h2v_kinds[v->kind].gun ? ", its gun Halo 2's" : "");
 	}
 	h2v_debris_write(build, r, instances, first, model_first);
+	/* (the boarders' blow on a hatch: Halo 2's damage) */
+	if (h2v.board_melee != NONE && !r->b.failed)
+		h2w_damage_make(build, r, instances, first + h2_vehicles_tag_count() - 1, h2v.kit_damage, h2v.board_melee);
 }
 
 H2_ALIGN static void h2_vehicles_dispose(void)
@@ -3522,6 +3549,7 @@ H2_ALIGN static void h2_vehicles_dispose(void)
 	for (i = 0; i < h2v.debris_count; i++)
 		free(h2v.debris[i]);
 	h2v.debris_count = 0;
+	h2v.board_melee = NONE;
 	h2v.kit_rocket = NONE;
 }
 

@@ -3113,14 +3113,27 @@ short unit_seat_boarding_target(
 		struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat);
 		unsigned long word = (unsigned long)seat->unused[0];
 
-		if ((word & 0xFFFFFF00UL) == UNIT_SEAT_BOARDING_MAGIC && (short)(word & 0xFF) < definition->unit.seats.count &&
-			(short)(word & 0xFF) != seat_index)
+		if (((word & 0xFFFFFF00UL) == UNIT_SEAT_BOARDING_MAGIC || (word & 0xFFFFFF00UL) == UNIT_SEAT_BEATING_MAGIC) &&
+			(short)(word & 0xFF) < definition->unit.seats.count && (short)(word & 0xFF) != seat_index)
 		{
 			target = (short)(word & 0xFF);
 		}
 	}
 
 	return target;
+}
+
+/* port: (a made Halo 2 level's tank) whether a boarding seat is one on its
+hull, whose boarder beats on the hatch (UNIT_SEAT_BEATING_MAGIC) */
+boolean unit_seat_boarding_beats(
+	long vehicle_index,
+	short seat_index)
+{
+	struct unit_definition *definition = unit_definition_get(object_get(vehicle_index)->definition_index);
+
+	return seat_index >= 0 && seat_index < definition->unit.seats.count &&
+		((unsigned long)TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat)->unused[0] & 0xFFFFFF00UL) ==
+		UNIT_SEAT_BEATING_MAGIC;
 }
 
 /* port: the boarding seat that boards a vehicle's seat, NONE for none */
@@ -5752,6 +5765,16 @@ void units_boarding_update(
 		if (vehicle_index == NONE || unit->unit.parent_seat_index == NONE ||
 			(target = unit_seat_boarding_target(vehicle_index, unit->unit.parent_seat_index)) == NONE)
 		{
+			continue;
+		}
+		/* (a tank's hull: its boarder stays, beating on the hatch -
+		h2_vehicle_damage.c) */
+		if (unit_seat_boarding_beats(vehicle_index, unit->unit.parent_seat_index))
+		{
+			extern void h2_vehicle_hull_boarder(long unit_index, long vehicle_index, short seat_index, short target_seat_index);
+
+			if (unit->unit.animation.state != _unit_state_entering_seat)
+				h2_vehicle_hull_boarder(unit_index, vehicle_index, unit->unit.parent_seat_index, target);
 			continue;
 		}
 		if (unit_boarders[absolute].unit_index != unit_index)
