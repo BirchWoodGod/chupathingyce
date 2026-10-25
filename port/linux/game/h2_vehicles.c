@@ -2262,6 +2262,17 @@ static struct
 	/* (from the side: Halo 2's ghost_b_l seat boards at the hood's
 	marker, ghost_b_h) */
 	{ "ghost", "G-driver", "ghost_b_l", "ghost b h enter board" },
+	/* (the vehicles made since: Halo 2's boarding seats the players' graphs
+	have a mode for - banshee_b_d, scorpion_b_d_l/_r, spectre_b_*; the
+	Wraith's and the Scorpion's from above, beating on a hatch, are not
+	jackings) */
+	{ "banshee", "banshee_d", "banshee_b_d", "banshee b d enter board" },
+	{ "scorpion", "scorpion_d", "scorpion_b_d_l", "scorpion b d l enter board" },
+	{ "scorpion", "scorpion_d", "scorpion_b_d_r", "scorpion b d r enter board" },
+	{ "spectre", "spectre_d", "spectre_b_d", "spectre b d enter board" },
+	{ "spectre", "spectre_g", "spectre_b_g", "spectre b g enter board" },
+	{ "spectre", "spectre_p_l", "spectre_b_p_l", "spectre b p l enter board" },
+	{ "spectre", "spectre_p_r", "spectre_b_p_r", "spectre b p r enter board" },
 };
 
 H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v, long track_index)
@@ -2294,20 +2305,6 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			seats[0].flags &= ~(1UL << _unit_seat_first_person_camera_bit);
 		}
 	}
-	for (k = 0; k < (long)(sizeof(h2v_boarding_seats) / sizeof(h2v_boarding_seats[0])) && boarded < MAXIMUM_BOARDED_SEATS && h2_caps_boarding(); k++)
-	{
-		if (strncmp(v->name, h2v_boarding_seats[k].collection_prefix, strlen(h2v_boarding_seats[k].collection_prefix)))
-			continue;
-		for (i = 0; i < count; i++)
-		{
-			if (!strcmp(seats[i].label, h2v_boarding_seats[k].seat))
-			{
-				targets[boarded] = (short)i;
-				kinds[boarded++] = (short)k;
-				break;
-			}
-		}
-	}
 	/* (a vehicle on another's rig: its seats at Halo 2's markers) */
 	for (i = 0; i < count && h2v_kinds[v->kind].seat_names; i++)
 	{
@@ -2331,6 +2328,20 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		{
 			seats[i].unused[1] = (long)v->seats[k].flags;
 			seats[i].unused[2] = (long)UNIT_SEAT_H2_FLAGS_MAGIC;
+		}
+	}
+	for (k = 0; k < (long)(sizeof(h2v_boarding_seats) / sizeof(h2v_boarding_seats[0])) && boarded < MAXIMUM_BOARDED_SEATS && h2_caps_boarding(); k++)
+	{
+		if (strncmp(v->name, h2v_boarding_seats[k].collection_prefix, strlen(h2v_boarding_seats[k].collection_prefix)))
+			continue;
+		for (i = 0; i < count; i++)
+		{
+			if (!strcmp(seats[i].label, h2v_boarding_seats[k].seat))
+			{
+				targets[boarded] = (short)i;
+				kinds[boarded++] = (short)k;
+				break;
+			}
 		}
 	}
 	for (i = 0; i < count; i++)
