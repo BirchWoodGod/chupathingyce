@@ -458,6 +458,120 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 	}
 }
 
+/* the HUD globals' waypoint arrows (the nav points' looks: a script's
+navpoint names one), their images made; written to the file (NULL: only
+counted). Halo 2's hud globals keep this engine's layout of them - the
+arrow bitmap, then a block of arrows, each a name, colour, opacity,
+translucency, the on screen, off screen and occluded sequences and flags -
+at an offset found here: the reference to the waypoints' bitmap followed by
+a block whose first arrow is named "default"; the element's size by where
+its second's name is, its colour by the first value after its name that
+the sequences follow (0..its bitmap's count) */
+H2_ALIGN static long h2h_waypoints(struct build *build, FILE *file)
+{
+	struct h2_cache *cache = build->cache;
+	long hudg = h2v_tag_named(cache, 'hudg', "ui\\hud\\default"), count = 0, bitmap = NONE, sequence_count = 0, i;
+	struct h2_cache_tag globals, bt;
+	unsigned long o, elements = 0, stride = 0, color_at = 0, sequences = 0;
+
+	if (hudg == NONE || !h2_cache_tag_get(cache, hudg, &globals))
+		return 0;
+	for (o = 0; o < 0x400 && !stride; o += 4)
+	{
+		long reference = h2_cache_reference(cache, globals.address + o);
+		char const *name = reference != NONE ? h2_cache_tag_name(cache, reference) : NULL;
+		unsigned char const *first;
+		unsigned long s;
+
+		if (!name || !strstr(name, "hud_waypoints") ||
+			!h2_cache_block(cache, globals.address + o + 8, 32, &count, &elements) || count < 1 ||
+			!(first = h2_cache_at(cache, elements, 32)) || strcmp((char const *)first, "default"))
+		{
+			continue;
+		}
+		bitmap = reference;
+		stride = 32;
+		/* (one arrow: its size as large as can be read; several: the
+		second's name) */
+		for (s = 36; count > 1 && s <= 0x100; s += 4)
+		{
+			unsigned char const *second = h2_cache_at(cache, elements + s, 32);
+
+			if (second && second[0] >= 'a' && second[0] <= 'z' && memchr(second, 0, 32) && h2_cache_at(cache, elements, s * count))
+			{
+				stride = s;
+				break;
+			}
+		}
+		if (stride == 32)
+			count = 0;
+	}
+	if (!stride || !count || bitmap == NONE || !h2_cache_tag_get(cache, bitmap, &bt) ||
+		!h2_cache_block(cache, bt.address + 0x3C, 0x3C, &sequence_count, &sequences))
+	{
+		return 0;
+	}
+	/* (the colour: the first word after the name followed, three words
+	on, by three sequences within the bitmap's) */
+	for (o = 32; o + 18 <= stride && !color_at; o += 4)
+	{
+		unsigned char const *e = h2_cache_at(cache, elements + o, 18);
+		short k;
+
+		if (!e || !read32(e))
+			continue;
+		for (k = 0; k < 3; k++)
+		{
+			short sequence = (short)read16(e + 12 + 2 * k);
+
+			if (sequence < -1 || sequence >= sequence_count)
+				break;
+		}
+		if (k == 3 && readf(e + 4) > 0.0f && readf(e + 4) <= 1.0f)
+			color_at = o;
+	}
+	if (!color_at)
+		return 0;
+	if (count > H2_HUD_MAXIMUM_WAYPOINTS)
+		count = H2_HUD_MAXIMUM_WAYPOINTS;
+	for (i = 0; file && i < count; i++)
+	{
+		unsigned char const *e = h2_cache_at(cache, elements + stride * (unsigned long)i, stride);
+		struct h2_hud_file_waypoint wp;
+		short k;
+
+		memset(&wp, 0, sizeof(wp));
+		if (e)
+		{
+			memcpy(wp.name, e, 31);
+			wp.color = read32(e + color_at);
+			wp.opacity = readf(e + color_at + 4);
+			/* (the flags: after the sequences, a word on) */
+			wp.flags = color_at + 20 + 4 <= stride ? read32(e + color_at + 20) : 0;
+			for (k = 0; k < H2_HUD_WAYPOINT_IMAGES; k++)
+			{
+				short sequence = (short)read16(e + color_at + 12 + 2 * k);
+				short image;
+
+				if (sequence < 0 || sequence >= sequence_count)
+					continue;
+				image = h2w_read_short(cache, sequences + 0x3C * sequence + 0x20);
+				if (h2h_image(build, bitmap, image, H2_HUD_SHADER_LIGHT, &wp.width[k], &wp.height[k], &wp.canvas_width[k],
+					&wp.canvas_height[k], &wp.shift[k]) != NONE)
+				{
+					snprintf(wp.bitmap[k], sizeof(wp.bitmap[k]), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)),
+						image, H2_HUD_SHADER_LIGHT);
+				}
+			}
+		}
+		fwrite(&wp, sizeof(wp), 1, file);
+		if (getenv("HALO_H2_HUD_LOG"))
+			platform_log("h2 hud: waypoint %ld '%s' colour %08lx opacity %.2f flags %lx: %s %s %s", i, wp.name, wp.color, wp.opacity,
+				wp.flags, wp.bitmap[0], wp.bitmap[1], wp.bitmap[2]);
+	}
+	return count;
+}
+
 /* the HUDs made: the unit's, the made weapons' and vehicles', their file
 written (its bitmaps made now: before the build's bitmaps are written) */
 H2_ALIGN static void h2_hud_make(struct build *build)
@@ -557,9 +671,11 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 			}
 		}
 	}
+	header.waypoint_count = h2h_waypoints(build, NULL);
 	fwrite(&header, sizeof(header), 1, file);
 	for (i = 0; i < h2h.hud_count; i++)
 		h2h_write_hud(build, file, h2h.huds[i].nhdt, h2h.huds[i].owner);
+	h2h_waypoints(build, file);
 	fclose(file);
 	platform_log("h2 hud: %ld HUDs, %ld bitmaps made (%s)", h2h.hud_count, h2h.count, path);
 }

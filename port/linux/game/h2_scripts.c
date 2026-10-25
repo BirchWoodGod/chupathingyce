@@ -46,6 +46,7 @@ is used for. No Bungie text is kept here.
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
+#include "h2_campaign.h"
 #include "h2_ai.h"
 #include "h2_menu.h"
 #include "cache/cache_files.h"
@@ -2099,7 +2100,21 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 		if (k < ai_count)
 			entry = function_for_name(name, _kind_halo2, NONE, &ai_natives[k]);
 		else
-			entry = function_for_name(name, stand_in_kind(name), NONE, NULL);
+		{
+			/* (h2_campaign.c's: starting profiles, nav points) */
+			long campaign_count = 0;
+			struct native_function const *campaign_natives = h2_campaign_natives(&campaign_count);
+
+			for (k = 0; k < campaign_count; k++)
+			{
+				if (!strcmp(name, campaign_natives[k].name) && native_call_fits(c, &campaign_natives[k], name_node))
+					break;
+			}
+			if (k < campaign_count)
+				entry = function_for_name(name, _kind_halo2, NONE, &campaign_natives[k]);
+			else
+				entry = function_for_name(name, stand_in_kind(name), NONE, NULL);
+		}
 	}
 	if (entry == NONE)
 		return FALSE;

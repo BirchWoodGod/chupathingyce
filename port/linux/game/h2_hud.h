@@ -17,7 +17,10 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 6,
+	H2_HUD_FILE_VERSION = 7,
+	/* (the waypoints' images: on screen, off screen, occluded) */
+	H2_HUD_WAYPOINT_IMAGES = 3,
+	H2_HUD_MAXIMUM_WAYPOINTS = 16,
 
 	H2_HUD_WIDGET_BITMAP = 0,
 	H2_HUD_WIDGET_TEXT,
@@ -58,6 +61,24 @@ struct h2_hud_file_header
 	slowest speed a unit moves at to show on it - a tick's; 0 none read) */
 	float motion_sensor_range;
 	float motion_sensor_minimum_speed;
+	/* (the HUD globals' waypoint arrows - the nav points' looks, after the
+	HUDs: h2_hud_file_waypoint each) */
+	long waypoint_count;
+};
+
+/* a nav point's look (Halo 2's HUD globals' waypoint arrow, its name the
+scripts' navpoint's): its colour and opacity, its image on screen, off it
+(an arrow at the edge, turned to it) and hidden behind something; "" none */
+struct h2_hud_file_waypoint
+{
+	char name[32];
+	unsigned long color;
+	float opacity;
+	unsigned long flags;
+	char bitmap[H2_HUD_WAYPOINT_IMAGES][64];
+	unsigned short width[H2_HUD_WAYPOINT_IMAGES], height[H2_HUD_WAYPOINT_IMAGES];
+	unsigned short canvas_width[H2_HUD_WAYPOINT_IMAGES], canvas_height[H2_HUD_WAYPOINT_IMAGES];
+	unsigned char shift[H2_HUD_WAYPOINT_IMAGES], unused;
 };
 
 struct h2_hud_file_hud
@@ -111,5 +132,19 @@ struct h2_hud_file_widget
 one with its HUD file: TRUE then (this engine's unit and weapon HUD are
 not drawn) */
 int h2_hud_draw(short local_player_index, long unit_index);
+
+/* (h2_campaign.c, a script's navpoint) the waypoint arrow of the level's
+HUD file named name; NONE if none */
+short h2_hud_waypoint_index(char const *name);
+/* the number of the level's waypoint arrows (0: no Halo 2 HUD) */
+short h2_hud_waypoint_count(void);
+
+/* (hud_nav_points.c) a nav point drawn as Halo 2 draws it, the waypoint
+arrow nav_index of the level's HUD file: centred at the screen point (the
+viewport's pixels), turned theta (off screen), its image the screen type's
+(0 on screen, 1 off screen, 2 occluded) and its size by the distance (world
+units). FALSE when the level has no Halo 2 HUD (this engine's is drawn) */
+int h2_hud_nav_point_draw(short local_player_index, short nav_index, short screen_type, real x, real y, real theta,
+	real distance);
 
 #endif
