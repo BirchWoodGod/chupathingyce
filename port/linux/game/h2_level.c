@@ -8883,7 +8883,7 @@ H2_ALIGN boolean h2_level_build(
 	long haze_index = NONE;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
-	long h2w_first, fx_first;
+	long h2w_first, fx_first, vessel_first;
 	long netgame_count = 0, fog_index = NONE;
 	unsigned long netgame_items = 0;
 	/* (Halo 2's starting equipment: the scenario's at 0x128, 0x9C each) */
@@ -9302,7 +9302,8 @@ H2_ALIGN boolean h2_level_build(
 	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
-	tag_count = fx_first + h2_effects_tag_count();
+	vessel_first = fx_first + h2_effects_tag_count();
+	tag_count = vessel_first + H2_SOUND_VESSEL_TAGS;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -9311,7 +9312,7 @@ H2_ALIGN boolean h2_level_build(
 		unsigned char *kit_instances;
 		long count;
 
-		long ar, pistol;
+		long ar, pistol, vessel_kit;
 
 		/* the kit: its file offsets after this file's header, its tags first
 		in the table, linked where it lies in the tag data */
@@ -9325,6 +9326,8 @@ H2_ALIGN boolean h2_level_build(
 				fprintf(stderr, "h2 level: stand-in %s: %s %ld\n", netgame_stand_ins[i].h2, netgame_stand_ins[i].ce, stand_in_kit[i]);
 		}
 		pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
+		/* (the sound the vessels are copies of: the announcer's) */
+		vessel_kit = scene_pack_find(kit, 'snd!', "sound\\dialog\\multiplayer1\\race");
 		h2_weapons_kit_find(kit);
 		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
 		kit_offset = region_alloc(&tags, kit_info.tags_size);
@@ -9401,6 +9404,8 @@ H2_ALIGN boolean h2_level_build(
 				group = 'sky ', snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
+			else if (i >= vessel_first)
+				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_VESSEL_NAME, i - vessel_first);
 			else if (i >= fx_first)
 				h2_effects_tag_name(i - fx_first, &group, text, sizeof(text));
 			else if (i >= biped_first)
@@ -9432,6 +9437,59 @@ H2_ALIGN boolean h2_level_build(
 				write32(instance + 16, tags.link + name_offset);
 				if (reference_names)
 					reference_names[i] = tags.link + name_offset;
+				/* (a vessel: a copy of the kit's announcer sound, its
+				permutations shared until h2_sound.c gives it Halo 2's) */
+				if (i >= vessel_first && vessel_kit >= 0 && vessel_kit < count)
+				{
+					unsigned long from = read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * vessel_kit + 20));
+					unsigned long root = region_alloc(&tags, 0xA4);
+
+					if (tags.b.failed)
+						break;
+					instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
+					if (from)
+					{
+						/* (its own pitch range and permutations, the samples
+						the same) */
+						unsigned long ranges = read32(region_at(&tags, from - tags.link + 0x98)) >= 1 ?
+							read32(region_at(&tags, from - tags.link + 0x9C)) : 0;
+						unsigned long range = region_alloc(&tags, 0x48), permutations = 0;
+						long permutation_count = 0;
+
+						if (tags.b.failed)
+							break;
+						memcpy(region_at(&tags, root), region_at(&tags, from - tags.link), 0xA4);
+						if (ranges)
+						{
+							memcpy(region_at(&tags, range), region_at(&tags, ranges - tags.link), 0x48);
+							permutation_count = (long)read32(region_at(&tags, range + 0x3C));
+							if (permutation_count > 0)
+							{
+								permutation_count = 1;
+								permutations = region_alloc(&tags, 0x7C);
+								if (tags.b.failed)
+									break;
+								memcpy(region_at(&tags, permutations), region_at(&tags, read32(region_at(&tags, range + 0x40)) - tags.link), 0x7C);
+								/* (a permutation's next: none, its only one) */
+								write16(region_at(&tags, permutations + 0x2A), 0xFFFF);
+								/* (no mouth or subtitle data: the source's own) */
+								memset(region_at(&tags, permutations + 0x54), 0, 40);
+								/* (its tag: the vessel) */
+								write32(region_at(&tags, permutations + 0x34), tag_id(i));
+								write32(region_at(&tags, permutations + 0x3C), tag_id(i));
+								write16(region_at(&tags, range + 0x2C), 1);
+							}
+							write32(region_at(&tags, range + 0x3C), (unsigned long)permutation_count);
+							write32(region_at(&tags, range + 0x40), permutations ? tags.link + permutations : 0);
+							write32(region_at(&tags, root + 0x98), 1);
+							write32(region_at(&tags, root + 0x9C), tags.link + range);
+						}
+						else
+							write32(region_at(&tags, root + 0x98), 0), write32(region_at(&tags, root + 0x9C), 0);
+						instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
+					}
+					write32(instance + 20, tags.link + root);
+				}
 			}
 		}
 
@@ -10764,7 +10822,7 @@ H2_ALIGN boolean h2_level_build(
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
 		/* Halo 2's effects (h2_effects.c): their tags, in their places */
-		h2_effects_write(build, &tags, instances, fx_first, tag_count, bitmap_first);
+		h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first);
 
 		HEAP_SAMPLE();
 		/* shaders and bitmaps */

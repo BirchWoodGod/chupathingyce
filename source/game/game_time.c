@@ -623,6 +623,13 @@ void game_time_update(
 
 							ragdolls_props_tick();
 						}
+						/* port: a Halo 2 level's phantoms (gravity lifts)
+						push what is in them (port/linux/game/h2_phantoms.c) */
+						{
+							void h2_phantoms_tick(void);
+
+							h2_phantoms_tick();
+						}
 #endif
 						render_interpolation_tick();
 #ifdef HALO_LINUX
