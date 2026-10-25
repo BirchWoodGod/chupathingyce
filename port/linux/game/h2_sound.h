@@ -157,6 +157,10 @@ boolean h2_sound_table_replaces(
 
 boolean h2_sound_permutation_is_h2(
 	struct sound_permutation const *permutation);
+/* whether a permutation is a link of a long WMA permutation's chain (the
+main menu music; custom_edition_sound_is_chained's for the sound manager) */
+boolean h2_sound_permutation_chained(
+	struct sound_permutation const *permutation);
 /* the Halo 2 stream a permutation is: its chunks live as long as the level */
 boolean h2_sound_stream(
 	struct sound_permutation const *permutation,

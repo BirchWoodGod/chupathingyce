@@ -71,6 +71,10 @@ struct h2_sound_codec_stream
 	uint32_t frames;
 	uint32_t chunk_count;
 	struct h2_sound_codec_chunk const *chunks;
+	/* (a link of a long WMA stream's chain, h2_sound.c: the stream's frame
+	the output starts at - `frames` then the link's own; 0 the stream's
+	start; another kind takes 0 only) */
+	uint32_t first_frame;
 };
 
 /* reads `size` bytes at `offset` of the dat into `buffer`; nonzero on

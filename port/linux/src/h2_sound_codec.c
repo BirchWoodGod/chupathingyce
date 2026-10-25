@@ -433,11 +433,18 @@ static enum h2_sound_codec_status opus_stream(
 #endif
 }
 
-/* (WMA) a decoder's frames to the output, its delay left out */
+/* (WMA) a decoder's frames to the output, its delay left out: each frame
+it gives is the stream's samples from (index - 2) x its length (its delay,
+two frames), index the frame's in the stream; those before `first` left
+out (a link's start), and a decoder started mid-stream's first (its overlap
+with the frame before missing) */
 struct wma_give
 {
 	struct frames const *frames_out;
-	int skip;
+	int64_t index;
+	int64_t first;
+	int64_t valid_from;
+	int frame_len;
 };
 
 static int pcm16(float value)
@@ -450,13 +457,14 @@ static int pcm16(float value)
 static void wma_give_frames(void *context, float const *const *channels, int count)
 {
 	struct wma_give *g = (struct wma_give *)context;
+	int64_t time = (g->index - 2) * (int64_t)g->frame_len;
 	int i = 0;
 
-	if (g->skip > 0)
-	{
-		i = g->skip < count ? g->skip : count;
-		g->skip -= i;
-	}
+	g->index++;
+	if (g->index - 1 < g->valid_from)
+		return;
+	if (time < g->first)
+		i = g->first - time < count ? (int)(g->first - time) : count;
 	for (; i < count && !g->frames_out->done(g->frames_out->context); i++)
 	{
 		int left = pcm16(channels[0][i]);
@@ -540,9 +548,44 @@ static enum h2_sound_codec_status wma_stream(
 			break;
 		}
 		give.frames_out = frames_out;
-		give.skip = wma_decoder_delay((struct wma_decoder const *)decoder);
-		for (at = chunk->offset + 64 + format_bytes; at + block_align <= end && !frames_out->done(frames_out->context);
-			at += block_align)
+		give.frame_len = wma_decoder_delay((struct wma_decoder const *)decoder) / 2;
+		give.index = 0;
+		give.valid_from = 0;
+		give.first = chunk_index == 0 ? (int64_t)stream->first_frame : 0;
+		at = chunk->offset + 64 + format_bytes;
+		/* (a link's start: decoding begins at the last packet whose first
+		whole frame comes before the frame the link needs first - each
+		packet's superframe header counts the frames that end in it, 4 bits
+		after the first 4 - a fresh decoder skipping the frame that runs on
+		from the packet before, and its first frame's output let go) */
+		if (give.first > 0 && block_align > 1)
+		{
+			int64_t needed = give.first / give.frame_len + 2, frames_before = 0;
+			uint32_t packet;
+
+			for (packet = at; packet + block_align <= end; packet += block_align)
+			{
+				uint8_t const *header = reader_get(reader, packet, 1, end);
+				int64_t in_packet;
+
+				if (!header)
+				{
+					status = reader->failed ? _h2_sound_codec_read_failed : _h2_sound_codec_bad_stream;
+					break;
+				}
+				in_packet = header[0] & 15;
+				/* (frames_before: the index of the first frame decoded fresh here) */
+				if (frames_before + 1 > needed - 1)
+					break;
+				at = packet;
+				give.index = frames_before;
+				give.valid_from = frames_before + (packet > chunk->offset + 64 + format_bytes ? 1 : 0);
+				frames_before += in_packet;
+			}
+			if (status != _h2_sound_codec_ok)
+				break;
+		}
+		for (; at + block_align <= end && !frames_out->done(frames_out->context); at += block_align)
 		{
 			uint8_t const *packet = reader_get(reader, at, block_align, end);
 
@@ -726,8 +769,11 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	{
 		return result->status = _h2_sound_codec_unsupported;
 	}
-	if (!rates_ok(stream->rate, output_rate) || (stream->kind == H2_SOUND_CODEC_KIND_OPUS && stream->rate != OPUS_RATE))
+	if (!rates_ok(stream->rate, output_rate) || (stream->kind == H2_SOUND_CODEC_KIND_OPUS && stream->rate != OPUS_RATE) ||
+		(stream->first_frame && stream->kind != H2_SOUND_CODEC_KIND_WMA))
+	{
 		return result->status = _h2_sound_codec_unsupported;
+	}
 	reader.read = read;
 	reader.context = read_context;
 	reader.work = work;
@@ -753,12 +799,28 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	}
 	{
 		struct frames frames_out;
+		struct h2_sound_codec_stream from = *stream;
 
+		/* (a link: begun a few blocks before its first frame - the converter's
+		history filled, the encoder's step index warmed by them, none of them
+		written - so it joins the link before it without a click) */
+		if (stream->first_frame)
+		{
+			uint32_t margin = 4 * XBOX_ADPCM_BLOCK_SAMPLES;
+			uint32_t margin_in = (uint32_t)(((uint64_t)margin * (uint64_t)stream->rate + (uint64_t)output_rate / 2) /
+				(uint64_t)output_rate);
+
+			if (margin_in > stream->first_frame)
+				margin = margin_in = 0;
+			from.first_frame -= margin_in;
+			output.encoder.warm_frames = margin;
+			output.target += margin;
+		}
 		frames_out.give = output_give;
 		frames_out.done = output_finished;
 		frames_out.context = &output;
 		status = stream->kind == H2_SOUND_CODEC_KIND_OPUS ? opus_stream(stream, &reader, work, &frames_out) :
-			stream->kind == H2_SOUND_CODEC_KIND_WMA ? wma_stream(stream, &reader, &frames_out) :
+			stream->kind == H2_SOUND_CODEC_KIND_WMA ? wma_stream(&from, &reader, &frames_out) :
 			adpcm_stream(stream, &reader, &frames_out);
 	}
 	result->source_frames = (uint32_t)work->converter.given;
