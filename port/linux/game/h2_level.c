@@ -2370,13 +2370,19 @@ H2_ALIGN static long bump_bitmap_make(struct build *build, long tag)
 }
 
 /* a shader's bump map: an alpha tested one's with the alpha it tests
-(alpha_bump_make), else its Halo 2 bump map's */
+(alpha_bump_make) - its alpha test map's, or with none (the env alpha test
+templates without a bump map, tex_bump_env_alpha_test: the main menu's
+aerial sea, whose base map's alpha is the coast) its base map's -, else its Halo 2 bump map's */
 H2_ALIGN static long shader_bump_make(struct build *build, struct shader const *s)
 {
 	long d;
+	/* (with a bump map but no alpha test map, the bump map's alpha alone:
+	the bushes' bases' alpha is a specular mask) */
+	long tested = s->material.alpha_test_tag != NONE ? s->material.alpha_test_tag :
+		s->material.bump_tag == NONE ? s->material.base_tag : NONE;
 
 	if (s->alpha_tested && !getenv("HALO_H2_NO_ALPHA_BUMP") && !getenv("HALO_H2_NO_BUMP") &&
-		(d = alpha_bump_make(build, s->material.bump_tag, s->material.alpha_test_tag)) != NONE)
+		(d = alpha_bump_make(build, s->material.bump_tag, tested)) != NONE)
 	{
 		return d;
 	}
@@ -2818,6 +2824,21 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						break;
 					}
 				}
+				/* (a cloud layer whose mask is not named so - the main menu's
+				aerial clouds, nm_arial_clouds: its second map, the H2EK's
+				cloud_mask, blended by its alpha; its third, color_white, had
+				been drawn: a white card) */
+				if (!foam && strstr(template_name, "two_alpha_clouds") && bitmap_count >= 2)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b != NONE && !strstr(name, "\\color_") && !strstr(name, "\\default_") && bitmap_for(build, b) != NONE)
+					{
+						map = b;
+						foam = TRUE;
+					}
+				}
 			}
 		}
 		/* (transparent\\waves - the waterfalls and water walls (Sanctuary,
@@ -2948,6 +2969,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				s->bitmap = glow;
 				s->blend = (short)(3 | (s->blend & 0x100));
 			}
+			/* (the main menu's plasma screens - ui\mainmenu\plasma_screen, no
+			mask to glow by: their noise map water_02 added whole was a white
+			card in the flythrough; not drawn) */
+			else if (!strncmp(h2_cache_tag_name(build->cache, tag), "scenarios\\ui\\", 13))
+				s->bitmap = NONE;   /* (rendered: none, below) */
 			/* (a multiplayer object's - the teleporters' energy: its
 			lines alive, as Halo 2's noise moves under its mask: its offset
 			map drifting, times the glow, added - sky_shader_write's two
@@ -5540,8 +5566,15 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	sky_model.extent[0] = sky_model.extent[2] = sky_model.extent[4] = 1e30f;
 	sky_model.extent[1] = sky_model.extent[3] = sky_model.extent[5] = -1e30f;
 	if (cluster < 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
-		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1 ||
-		!h2_cache_tag_get(cache, h2_cache_reference(cache, skies), &sky) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1)
+	{
+		return;
+	}
+	/* (the first that names a sky: the main menu's first six are empty) */
+	for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+		;
+	skies += 8 * i;
+	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies), &sky) ||
 		!h2_cache_tag_get(cache, h2_cache_reference(cache, sky.address), &model) ||
 		!h2_cache_block(cache, model.address + H2_RENDER_MODEL_SECTIONS, H2_RENDER_MODEL_SECTION_SIZE, &count,
 			&sections) ||
@@ -8006,6 +8039,8 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 #include "h2_weapons.c"
 /* Halo 2's effects (h2_effects.c: a part of this file too) */
 #include "h2_effects.c"
+/* Halo 2's main menu screen (h2_menu_make.c: the main menu's map only) */
+#include "h2_menu_make.c"
 
 /* ---------- private code: the player models' host (h2_biped.h) */
 
@@ -9531,6 +9566,7 @@ H2_ALIGN boolean h2_level_build(
 	h2_weapons_gather(build);
 	h2_effects_gather(build);
 	shader_model_maps_make(build);
+	h2_menu_make(build);
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
 	before the kit and the file are made - the build's peak) */

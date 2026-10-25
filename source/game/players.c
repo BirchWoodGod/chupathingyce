@@ -1442,6 +1442,16 @@ static void player_spawn(
 	long starting_equipment_count;
 	short starting_location_index;
 
+#ifdef HALO_LINUX
+	/* port: Halo 2's main menu scene has no player in it: its camera is its
+	scripts' (port/linux/game/h2_menu.c) */
+	{
+		extern boolean h2_menu_scene(void);
+
+		if (h2_menu_scene())
+			return;
+	}
+#endif
 	player = player_get(player_index);
 	saved_unit_index = NONE;
 	if (!game_engine_running() && player->local_player_index != NONE)

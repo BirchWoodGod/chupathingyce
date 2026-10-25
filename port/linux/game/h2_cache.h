@@ -187,6 +187,18 @@ void h2_cache_texture_free(
 	struct h2_cache *cache,
 	void *pixels);
 
+/* (the menus) the index-th string of the globals' language pack (0
+English), UTF-8, as a unicode string list's strings are kept in MCC's maps,
+and its string id (string_id: NULL not wanted) (FALSE and "" for the
+Xbox's, or none) */
+boolean h2_cache_localized_string(
+	struct h2_cache *cache,
+	long language,
+	long index,
+	unsigned long *string_id,
+	char *out,
+	long out_size);
+
 /* (player models, h2_biped.c) a string id's text (MCC's maps: FALSE and ""
 for the Xbox's), and a tag by group and name (NONE: none) */
 boolean h2_cache_string(
