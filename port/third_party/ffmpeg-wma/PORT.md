@@ -24,7 +24,7 @@ libavutil:
   350 KB) lives in the caller's memory, one packet in, each decoded frame
   given to a callback.
 
-Checked against the system's libavcodec 62.x (FFmpeg 8, `wmav2`; 63.1.101 here) on the main menu
+Checked against the system's libavcodec 63.1.101 (`wmav2`) on the main menu
 music's first loop (56.6 s, 2.49 M stereo samples): the same samples within
 3.6e-7 (the float rounding of the two MDCTs), the first 2 x frame_len
 samples (the decoder's delay) left out as libavcodec leaves them out.
