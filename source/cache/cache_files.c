@@ -1759,6 +1759,13 @@ long scenario_tags_load(
 
 				player_models_map_loaded(result);
 			}
+			/* port: a Halo 2 campaign level's AI (h2_ai.c) - before its
+			sounds, which carry its mission dialogue's lines */
+			{
+				extern void h2_ai_map_loaded(char const *map_name);
+
+				h2_ai_map_loaded(stripped_scenario_name);
+			}
 			/* port: a Halo 2 level's stand-in sounds given Halo 2's own,
 			from the player's sounds_neutral.dat (port/linux/game/h2_sound.c) */
 			{
@@ -1801,12 +1808,6 @@ long scenario_tags_load(
 				extern void h2_rules_map_loaded(char const *map_name);
 
 				h2_rules_map_loaded(stripped_scenario_name);
-				{
-					/* port: a Halo 2 campaign level's AI (h2_ai.c) */
-					extern void h2_ai_map_loaded(char const *map_name);
-
-					h2_ai_map_loaded(stripped_scenario_name);
-				}
 			}
 #endif
 		}

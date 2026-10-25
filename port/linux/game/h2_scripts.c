@@ -2552,6 +2552,13 @@ long h2_scripts_sound_names(char const **names, long maximum)
 		if (k == count)
 			names[count++] = name;
 	}
+	/* (and the mission dialogue's lines the AI speaks, h2_ai.c: as many as
+	there is room for, in the mission's order) */
+	{
+		extern long h2_ai_dialogue_sound_names(char const **names, long maximum);
+
+		count += h2_ai_dialogue_sound_names(names + count, maximum - count);
+	}
 	return count;
 }
 
