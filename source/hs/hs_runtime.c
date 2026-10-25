@@ -1079,6 +1079,56 @@ void render_debug_scripting(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, debug: main.c's "@threads") every running script thread logged with
+how long it sleeps and the calls on its stack, innermost first: where a level's
+script waits (a Halo 2 playthrough's blockers) */
+void hs_runtime_log_threads(
+	void)
+{
+	long thread_index;
+	void platform_log(const char *format, ...);
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+		struct hs_stack_frame *frame;
+		char calls[512];
+		int used = 0;
+		int depth = 0;
+
+		calls[0] = 0;
+		if (thread->sleep_until == -1)
+			continue;
+		for (frame = thread->stack;
+			frame && frame != (struct hs_stack_frame *)thread->stack_data && depth < 12 && used < (int)sizeof(calls) - 64;
+			frame = frame->previous, depth++)
+		{
+			struct hs_syntax_node *node;
+			char const *name = "?";
+
+			if (frame->expression_index == NONE)
+				continue;
+			node = hs_syntax_get(frame->expression_index);
+			if (TEST_FLAG(node->flags, _hs_syntax_node_script_bit))
+			{
+				if (node->index >= 0 && node->index < global_scenario_get()->hs_scripts.count)
+					name = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, node->index, struct hs_script)->name;
+			}
+			else if (TEST_FLAG(node->flags, _hs_syntax_node_primitive_bit))
+				name = "(value)";
+			else if ((word)node->index < hs_function_table_count || h2_scripts_function_index_valid(node->index))
+				name = hs_function_get((word)node->index)->name;
+			used += snprintf(calls + used, sizeof(calls) - used, "%s%s", depth ? " < " : "", name);
+		}
+		platform_log("hs thread %s: sleep %ld (now %ld) stack: %s", hs_thread_format(thread_index),
+			(long)thread->sleep_until, (long)game_time_get(), calls);
+	}
+}
+#endif
+
 void render_debug_trigger_volumes(
 	void)
 {
