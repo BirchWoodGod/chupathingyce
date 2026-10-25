@@ -207,6 +207,7 @@ struct shader
 	screen's copy's stand-in (H2_SCOPE_CAMERA_BITMAP), times this one's */
 	boolean scope_camera;
 	long scope_overlay_bitmap;
+	boolean water_pool;         /* (swat) a pool's: its own cube, darker */
 	/* (a sky's, by its template: sky_kind_*) how its maps are drawn - its
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
 	short sky_kind;
@@ -2731,6 +2732,33 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			s->bitmap = s->ripple_bitmap;
 			s->group = 'swat';
 			build->water_ce = TRUE;
+			/* (a pool - water_pool_cube, Coagulation's coag_water_pool in
+			its cave: its own reflection cube (coag_cubemap_cave, dark) and
+			its dark blue tint, not the open sea's sky reflection, which
+			made it a pale grey field) */
+			if (strstr(template_name, "water_pool") && !getenv("HALO_H2_POOL_AS_SEA"))
+			{
+				long definition_count, bitmap_count, k;
+				unsigned long definitions, bitmaps;
+
+				s->water_pool = TRUE;
+				if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+					h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+				{
+					for (k = 0; k < bitmap_count; k++)
+					{
+						long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+						long made;
+
+						if (b != NONE && bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE &&
+							build->bitmaps[made].type == 2)
+						{
+							s->reflection_bitmap = made;
+							break;
+						}
+					}
+				}
+			}
 		}
 	}
 	else if (strstr(template_name, "\\water\\") && diffuse != NONE)
@@ -5226,7 +5254,7 @@ over what is behind it as blend says (FramebufferBlendFunction) */
 b30's sea has them), the reflection cube, the view's tints - looking down
 mostly the sea's colour and what is under it, along it mostly the sky */
 H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, unsigned long ripple_id,
-	unsigned long reflection_id)
+	unsigned long reflection_id, boolean pool)
 {
 	unsigned long ripples;
 	unsigned char *o;
@@ -5259,6 +5287,16 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 		faint) */
 		writef(o + 0x80, 0.55f); writef(o + 0x84, 0.55f); writef(o + 0x88, 0.54f);
 		writef(o + 0x70, 0.80f * strength); writef(o + 0x74, 0.82f * strength); writef(o + 0x78, 0.80f * strength);
+		/* (a pool: coag_water_pool's - its tint (0.13, 0.13, 0.38) looking
+		down, its env glancing tint (0.75, 0.82, 0.98) halved along it,
+		its alpha blend opacity 0.5 - its own cave cube reflected) */
+		if (pool)
+		{
+			writef(o + 0x6C, 0.5f);
+			writef(o + 0x70, 0.13f); writef(o + 0x74, 0.13f); writef(o + 0x78, 0.38f);
+			writef(o + 0x7C, 0.6f);
+			writef(o + 0x80, 0.38f); writef(o + 0x84, 0.41f); writef(o + 0x88, 0.49f);
+		}
 	}
 	writef(o + 0xBC, 4.712389f);   /* ripple animation angle */
 	writef(o + 0xC0, 0.03f);       /* its velocity */
@@ -11678,7 +11716,7 @@ H2_ALIGN boolean h2_level_build(
 			if (build->shaders[i].group == 'swat')
 			{
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
-					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL);
+					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
