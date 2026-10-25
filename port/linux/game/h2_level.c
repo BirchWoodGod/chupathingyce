@@ -1762,6 +1762,7 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 	unsigned char *rgba, *lines, *pixels;
 	char path[96];
 	long x, y;
+	boolean three_bands = FALSE;
 
 	if (getenv("HALO_H2_PLASMA_AS_OFFSET") ||
 		!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
@@ -1772,7 +1773,18 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 	if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count >= 4)
 	{
 		colours[0] = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+		colours[1] = h2_cache_read32(cache, constants + 4) & 0xFFFFFFUL;
 		colours[3] = h2_cache_read32(cache, constants + 12) & 0xFFFFFFUL;
+		three_bands = strstr(h2_cache_tag_name(cache, shader_tag), "teleporter") != NULL && !getenv("HALO_H2_PLASMA_TWO_COLOURS");
+	}
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		long q;
+
+		fprintf(stderr, "h2 level: plasma %s: %ld constants", h2_cache_tag_name(cache, shader_tag), constant_count);
+		for (q = 0; q < constant_count && q < 8; q++)
+			fprintf(stderr, " %08lx", h2_cache_read32(cache, constants + 4 * q));
+		fprintf(stderr, "\n");
 	}
 	/* (its maps: the offset first, then the noise (a default), the mask) */
 	for (k = 0; k < bitmap_count; k++)
@@ -1818,7 +1830,30 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 
 				l = l < 0.0f ? 0.0f : l * l;
 				l *= m;
-				for (c = 0; c < 3; c++)
+				if (three_bands)
+				{
+					/* (the teleporters' energy as plasma_alpha's three bands
+					about the noise's middle: wide (its second constant, green),
+					medium (its first, cyan), sharp (its fourth, yellow-white) -
+					MCC's column green at its edges, white-green in its core) */
+					float d = fabsf(v - 0.5f);
+					float bands[3];
+
+					bands[0] = 1.0f - d * 2.2f;
+					bands[1] = 1.0f - d * 5.0f;
+					bands[2] = 1.0f - d * 10.0f;
+					for (c = 0; c < 3; c++)
+						bands[c] = bands[c] < 0.0f ? 0.0f : bands[c] * bands[c] * m;
+					for (c = 0; c < 3; c++)
+					{
+						float value = 0.9f * bands[0] * (float)((colours[1] >> (8 * c)) & 255) +
+							0.5f * bands[1] * (float)((colours[0] >> (8 * c)) & 255) +
+							0.8f * bands[2] * (float)((colours[3] >> (8 * c)) & 255);
+
+						q[c] = (unsigned char)(value > 255.0f ? 255.0f : value);
+					}
+				}
+				else for (c = 0; c < 3; c++)
 				{
 					/* (B G R: the constants' bytes 0 1 2) */
 					float faint = (float)((colours[0] >> (8 * c)) & 255), bright = (float)((colours[3] >> (8 * c)) & 255);
@@ -5266,6 +5301,8 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	static float const offsets[4][2] = { { 0.0f, 0.0f }, { 0.0f, 0.5f }, { 0.5f, 0.0f }, { 0.25f, 0.25f } };
 	int k;
 
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: water shader written: pool %d, reflection %08lx\n", (int)pool, reflection_id);
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x22), 0x13);   /* material: water */
 	write16(region_at(r, root + 0x24), 7);      /* shader type: transparent water */
@@ -5287,15 +5324,22 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 		faint) */
 		writef(o + 0x80, 0.55f); writef(o + 0x84, 0.55f); writef(o + 0x88, 0.54f);
 		writef(o + 0x70, 0.80f * strength); writef(o + 0x74, 0.82f * strength); writef(o + 0x78, 0.80f * strength);
-		/* (a pool: coag_water_pool's - its tint (0.13, 0.13, 0.38) looking
-		down, its env glancing tint (0.75, 0.82, 0.98) halved along it,
-		its alpha blend opacity 0.5 - its own cave cube reflected) */
+		/* (a pool - water_pool*: Coagulation's cave pool, Beaver Creek's and
+		Gemini's: its own cube reflected, added (this engine's water adds
+		its reflection, rasterizer_xbox_water.c) through Halo 2's fresnel -
+		next to none looking straight down, so the bed shows through, its
+		env_glancing_tint_color (0.75, 0.82, 0.98) along it; its
+		env_tint_color (0.77, 0.81, 0.99) between. Its tint_color as the
+		reflection's tint (round 1) cast the beds purple) */
 		if (pool)
 		{
+			float down = getenv("HALO_H2_POOL_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_POOL_PERPENDICULAR")) : 0.08f;
+			float along = getenv("HALO_H2_POOL_PARALLEL") ? (float)atof(getenv("HALO_H2_POOL_PARALLEL")) : 0.6f;
+
 			writef(o + 0x6C, 0.5f);
-			writef(o + 0x70, 0.13f); writef(o + 0x74, 0.13f); writef(o + 0x78, 0.38f);
+			writef(o + 0x70, 0.77f * down); writef(o + 0x74, 0.81f * down); writef(o + 0x78, 0.99f * down);
 			writef(o + 0x7C, 0.6f);
-			writef(o + 0x80, 0.38f); writef(o + 0x84, 0.41f); writef(o + 0x88, 0.49f);
+			writef(o + 0x80, 0.75f * along); writef(o + 0x84, 0.82f * along); writef(o + 0x88, 0.98f * along);
 		}
 	}
 	writef(o + 0xBC, 4.712389f);   /* ripple animation angle */
@@ -5800,6 +5844,8 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 	short rigid = read16((unsigned char const *)h2_cache_at(cache, section + 0x2C, 2));
 	unsigned short *list;
 	long used = 0;
+	boolean own_compression = h2_cache_block(cache, section + 0x1C, 0x38, &compression_count, &compression) &&
+		compression_count > 0;
 
 	if (((h2_cache_block(cache, section + 0x1C, 0x38, &compression_count, &compression) && compression_count > 0) ||
 			(h2_cache_block(cache, model + 0x14, 0x38, &compression_count, &compression) && compression_count > 0)) &&
@@ -5832,6 +5878,7 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 		(c = h2_cache_at(cache, nodes + 0x60 * rigid, 0x60)) != NULL)
 	{
 		float m[12], t[3];
+		boolean placed, turned;
 
 		memcpy(m, c + 0x2C, 48);
 		/* (the inverse keeps its axes as columns - forward, left, up, as
@@ -5845,6 +5892,44 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 		alike either way) */
 		for (k = 0; k < 3; k++)
 			t[k] = -(m[3 * k] * m[9] + m[3 * k + 1] * m[10] + m[3 * k + 2] * m[11]);
+		/* (whether its vertices are its node's or already the model's: the
+		model's compression bounds hold the whole model, so placed by the
+		node they must still lie in them. The main crane's turned arm does
+		so placed (its vertices its node's); the teleporters' plasma column,
+		node top, placed a node's height higher, leaves them - its vertices
+		are already the model's, between the two emitters) */
+		{
+			long inside_placed = 0, inside_as_is = 0;
+			float slack[3];
+
+			for (k = 0; k < 3; k++)
+				slack[k] = 0.05f * (position_bounds[2 * k + 1] - position_bounds[2 * k]) + 0.01f;
+			for (n = 0; n < s->vertex_count; n++)
+			{
+				float const *v = s->positions + 3 * n;
+				boolean in_placed = TRUE, in_as_is = TRUE;
+				int a;
+
+				for (a = 0; a < 3; a++)
+				{
+					float w = m[3 * a] * v[0] + m[3 * a + 1] * v[1] + m[3 * a + 2] * v[2] + t[a];
+
+					in_placed = in_placed && w >= position_bounds[2 * a] - slack[a] && w <= position_bounds[2 * a + 1] + slack[a];
+					in_as_is = in_as_is && v[a] >= position_bounds[2 * a] - slack[a] && v[a] <= position_bounds[2 * a + 1] + slack[a];
+				}
+				inside_placed += in_placed;
+				inside_as_is += in_as_is;
+			}
+			/* (a node turned in its bind pose: its vertices its node's,
+			placed - the crane's raised arm, whose placed vertices lie outside
+			the bounds of the model's stored pose; a node only moved: placed
+			only if that keeps most of them in the model's bounds - 60%) */
+			turned = fabsf(m[0] - 1.0f) > 0.001f || fabsf(m[4] - 1.0f) > 0.001f || fabsf(m[8] - 1.0f) > 0.001f;
+			placed = own_compression || turned || inside_placed * 10 >= inside_as_is * 6 || getenv("HALO_H2_RIGID_ALWAYS_PLACED");
+			if (getenv("HALO_H2_DEBUG") && (t[0] != 0.0f || t[1] != 0.0f || t[2] != 0.0f || m[0] < 0.999f || m[4] < 0.999f))
+				fprintf(stderr, "h2 level: rigid section of node %d (%ld vertices): %s, in the model's bounds placed %ld, as is %ld - %s\n",
+					rigid, s->vertex_count, turned ? "turned" : "moved", inside_placed, inside_as_is, placed ? "placed by its node" : "already the model's");
+		}
 		for (n = 0; n < s->vertex_count; n++)
 		{
 			float *v = s->positions + 3 * n, w[3];
@@ -5852,7 +5937,7 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 
 			for (a = 0; a < 3; a++)
 				w[a] = m[3 * a] * v[0] + m[3 * a + 1] * v[1] + m[3 * a + 2] * v[2] + t[a];
-			if (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8]) > 0.5f)
+			if (fabsf(m[0]) + fabsf(m[4]) + fabsf(m[8]) > 0.5f && placed)
 				memcpy(v, w, sizeof(w));
 		}
 	}
@@ -6389,6 +6474,9 @@ H2_ALIGN static void objects_gather(struct build *build)
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
 			grown->scale = readf((unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * i + 0x20, 4));
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: placed %s at %.2f %.2f %.2f scale %.3f\n", build->objects[object].name, grown->position[0],
+					grown->position[1], grown->position[2], grown->scale);
 			p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
 			grown->bsps = p ? h2_placement_bsps(p) : 0xFFFF;
 			grown->not_automatic = p && (read32(p + 4) & H2_PLACEMENT_NOT_AUTOMATIC);
