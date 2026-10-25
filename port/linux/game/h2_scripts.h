@@ -63,6 +63,14 @@ boolean h2_scripts_write(
 	char *why,
 	long why_size);
 
+/* (the level builder, h2_effects.c) the effect tags the map's scripts
+name, each once (made into this engine's, "h2\\" and their names, for
+effect_new and effect_new_on_object_marker); how many */
+long h2_scripts_effect_tags(
+	struct h2_cache *cache,
+	long *tags,
+	long maximum);
+
 /* whether the loaded scenario's scripts are a Halo 2 level's */
 boolean h2_scripts_level(void);
 
@@ -81,6 +89,8 @@ boolean h2_scripts_function_index_valid(
 /* (hs_runtime.c) each tick: the counts logged now and then; and when the
 map is left */
 void h2_scripts_update(void);
+/* (render_objects.c) whether object_hide hid the object or what carries it */
+boolean h2_scripts_object_hidden(long object_index);
 void h2_scripts_dispose_from_old_map(void);
 
 /* ---------- engine entry points the scripts call (kept small: other

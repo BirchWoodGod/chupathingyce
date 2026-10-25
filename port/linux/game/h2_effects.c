@@ -2075,6 +2075,19 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\gear\\human\\military\\fusion_coil_major"), NONE));
 	h2fx_target_add(_h2fx_target_named, 0, "", 0,
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\gear\\human\\military\\fusion_coil_destroyed"), NONE));
+	/* (a campaign level's scripts' effects, by name for effect_new and
+	effect_new_on_object_marker - h2_scripts.c; HALO_H2_SCRIPT_EFFECTS: at
+	most so many, 48 by default) */
+	if (!build->multiplayer)
+	{
+		long tags[256], count, maximum = getenv("HALO_H2_SCRIPT_EFFECTS") ? atol(getenv("HALO_H2_SCRIPT_EFFECTS")) : 48, k;
+
+		count = h2_scripts_effect_tags(cache, tags, maximum < 256 ? maximum : 256);
+		for (k = 0; k < count; k++)
+			h2fx_target_add(_h2fx_target_named, 0, "", 0, h2fx_effect_for(build, tags[k], NONE));
+		if (count)
+			platform_log("h2 effects: %ld of the scripts' effects made", count);
+	}
 }
 
 /* ---------- private code: gathered */

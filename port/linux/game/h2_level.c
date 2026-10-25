@@ -361,7 +361,6 @@ struct object_placed
 	float position[3];
 	float rotation[3];      /* yaw, pitch, roll (radians) */
 	float scale;            /* Halo 2's (0x20; 0 its default, 1): the beach bushes' 2 to 4 */
-	short name_index;       /* Halo 2's (2): its object name, the scripts' (h2_scripts.c writes the names in its order) */
 	struct h2_objanim_placement device;   /* (a machine's or control's groups) */
 	/* (a campaign level's: the BSPs Halo 2 places it in, a bit each; made
 	only by a script - Halo 2's "not automatically"; its name, Halo 2's
@@ -6187,7 +6186,6 @@ H2_ALIGN static void objects_gather(struct build *build)
 			build->object_placements = grown;
 			grown = &build->object_placements[build->placed_object_count++];
 			grown->object = object;
-			grown->name_index = read16(p + 2);
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
 			grown->scale = readf((unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * i + 0x20, 4));
@@ -9884,8 +9882,9 @@ H2_ALIGN boolean h2_level_build(
 				region_reference(&tags, scenario_root + null_references[r], 0, 0xFFFFFFFFUL);
 			/* the scenario's scripts (h2_scripts.c): its compiled scripts and
 			globals, and the blocks they name things in - object names,
-			trigger volumes, cutscene flags and camera points - in Halo 2's
-			order. A multiplayer level's are not run (yet): an empty script
+			trigger volumes, cutscene flags, camera points - in Halo 2's order
+			(a campaign level of several BSPs writes its names and volumes
+			again below, the same). A multiplayer level's are not run (yet): an empty script
 			node array, as for a level with none */
 			{
 				struct objanim_host_context scripts_context;
@@ -10706,8 +10705,7 @@ H2_ALIGN boolean h2_level_build(
 					continue;
 				o = region_at(&tags, placements[kind] + (machine ? 64 : 72) * done[kind]++);
 				write16(o, (short)object_slot[p->object]);
-				/* (its object name: a campaign level's scripts name it) */
-				write16(o + 2, multiplayer ? -1 : p->name_index);
+				write16(o + 2, -1);
 				write16(o + 6, -1);
 				writef(o + 8, p->position[0]);
 				writef(o + 12, p->position[1]);
@@ -10744,6 +10742,13 @@ H2_ALIGN boolean h2_level_build(
 				script - h2_campaign.h) */
 				if (build->bsps)
 					campaign_placement_write(o, p->bsps, p->not_automatic, p->name, object_name_count);
+				/* (a campaign level of one BSP: its name - h2_scripts.c wrote
+				the names - and "not automatically", a script makes it) */
+				else if (!multiplayer)
+				{
+					write16(o + 2, p->name);
+					write16(o + 4, (read16(o + 4) & ~1) | (p->not_automatic ? 1 : 0));
+				}
 			}
 #undef OBJECT_KIND
 		}
