@@ -45,6 +45,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cseries.h"
 #include "cseries_windows.h"
 #include "h2_level.h"
+#include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
 #include "h2_damage.h"
@@ -325,6 +326,7 @@ struct object_placed
 	float position[3];
 	float rotation[3];      /* yaw, pitch, roll (radians) */
 	float scale;            /* Halo 2's (0x20; 0 its default, 1): the beach bushes' 2 to 4 */
+	short name_index;       /* Halo 2's (2): its object name, the scripts' (h2_scripts.c writes the names in its order) */
 	struct h2_objanim_placement device;   /* (a machine's or control's groups) */
 };
 
@@ -5827,6 +5829,7 @@ H2_ALIGN static void objects_gather(struct build *build)
 			build->object_placements = grown;
 			grown = &build->object_placements[build->placed_object_count++];
 			grown->object = object;
+			grown->name_index = read16(p + 2);
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
 			grown->scale = readf((unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * i + 0x20, 4));
@@ -9244,26 +9247,21 @@ H2_ALIGN boolean h2_level_build(
 
 			for (r = 0; r < (int)(sizeof(null_references) / sizeof(null_references[0])); r++)
 				region_reference(&tags, scenario_root + null_references[r], 0, 0xFFFFFFFFUL);
-			/* no scripts: an empty script node array (the data array of 19001
-			nodes of 20 bytes the scenario's scripts would be) and its strings */
+			/* the scenario's scripts (h2_scripts.c): its compiled scripts and
+			globals, and the blocks they name things in - object names,
+			trigger volumes, cutscene flags and camera points - in Halo 2's
+			order. A multiplayer level's are not run (yet): an empty script
+			node array, as for a level with none */
 			{
-				unsigned long nodes = 19001, size = 0x38 + nodes * 20;
-				unsigned char *syntax = calloc(size, 1);
-				unsigned char *strings = calloc(0x400, 1);
+				struct objanim_host_context scripts_context;
+				struct h2_objanim_host scripts_host;
+				char scripts_why[160];
 
-				if (syntax && strings)
-				{
-					memcpy(syntax, "script node", 12);
-					write16(syntax + 0x20, (long)nodes);
-					write16(syntax + 0x22, 20);
-					syntax[0x24] = 1;
-					write32(syntax + 0x28, 0x64407440UL);   /* d@t@ */
-					write16(syntax + 0x32, 0xE373);
-					region_data(&tags, scenario_root + 0x474, syntax, size);
-					region_data(&tags, scenario_root + 0x488, strings, 0x400);
-				}
-				free(syntax);
-				free(strings);
+				scripts_context.build = build;
+				scripts_context.tags = &tags;
+				objanim_host_make(&scripts_host, &scripts_context);
+				if (!h2_scripts_write(build->cache, &scripts_host, scenario_root, !multiplayer, scripts_why, sizeof(scripts_why)))
+					platform_log("h2 scripts: %s: none (%s)", h2_cache_name(build->cache), scripts_why);
 			}
 			bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
 			region_reference(&tags, bsps + 0x10, 'sbsp', tag_id(sbsp_index));
@@ -9778,7 +9776,8 @@ H2_ALIGN boolean h2_level_build(
 					continue;
 				o = region_at(&tags, placements[kind] + (machine ? 64 : 72) * done[kind]++);
 				write16(o, (short)object_slot[p->object]);
-				write16(o + 2, -1);
+				/* (its object name: a campaign level's scripts name it) */
+				write16(o + 2, multiplayer ? -1 : p->name_index);
 				write16(o + 6, -1);
 				writef(o + 8, p->position[0]);
 				writef(o + 12, p->position[1]);

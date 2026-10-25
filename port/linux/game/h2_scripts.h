@@ -1,0 +1,98 @@
+/*
+H2_SCRIPTS.H
+
+Halo 2's scenario scripts run by this engine's script interpreter (hs_*.c)
+on a Halo 2 level (h2_level.c, h2_rules_level()).
+
+Two halves:
+- the level builder (h2_level.c) copies the player's map's compiled
+  scripts into the level's scenario as this engine's: its syntax nodes
+  (their value types renumbered, Halo 2's 62 types onto this engine's 49),
+  its script strings, scripts and globals, and the blocks the scripts name
+  things in by index - trigger volumes, cutscene flags, cutscene camera
+  points and object names - in Halo 2's order, so every index the
+  compiled scripts hold names the same thing here;
+- at map load (hs.c's hs_scenario_postprocess, for a Halo 2 level, in
+  place of hs_compile_postprocess) each call is given a function by its
+  name (the string data keeps every name): this engine's own where it is
+  Halo 2's too and takes the same arguments, a Halo 2 one of this file's
+  (h2_scripts_function_get, indices from H2_SCRIPTS_FUNCTION_BASE), or a
+  logged stand-in that evaluates its arguments and gives its type's
+  default. Engine globals Halo 2 has and this engine has not are made
+  constants.
+
+What runs, what is a stand-in and what is counted when a level plays:
+~/halo-test-out/h2audit/SCRIPT-STATUS.md (private); HALO_H2_SCRIPT_STATUS=
+path writes the counts there when the map is left.
+*/
+
+#ifndef __H2_SCRIPTS_H
+#define __H2_SCRIPTS_H
+
+#include "cseries.h"
+
+/* ---------- constants */
+
+enum
+{
+	/* a call's function index from here on is one of h2_scripts.c's */
+	H2_SCRIPTS_FUNCTION_BASE = 0x4000,
+	/* the most syntax nodes a Halo 2 level's scripts may have (a data
+	array's count is a short): 00a 9025, 01a 7221, 03a 22185; 04b's 37509
+	and 05a's 29942+ are over or near it */
+	H2_SCRIPTS_MAXIMUM_NODES = 0x7FFF,
+};
+
+/* ---------- prototypes/H2_SCRIPTS.C */
+
+struct h2_cache;
+struct h2_objanim_host;
+struct scenario;
+struct hs_function_definition;
+
+/* (the level builder) the scenario's scripts and the blocks they name
+things in, written into the scenario being made at scenario_root (host:
+h2_objanim.h's, the builder's tag region). An empty script node array when
+not wanted (a multiplayer level), the map has none or they cannot be
+copied (FALSE, why) */
+boolean h2_scripts_write(
+	struct h2_cache *cache,
+	struct h2_objanim_host const *host,
+	unsigned long scenario_root,
+	boolean scripts_wanted,
+	char *why,
+	long why_size);
+
+/* whether the loaded scenario's scripts are a Halo 2 level's */
+boolean h2_scripts_level(void);
+
+/* (hs.c, hs_scenario_postprocess) the loaded scenario's Halo 2 scripts made
+ready to run: FALSE if they cannot (none run) */
+boolean h2_scripts_postprocess(
+	struct scenario *scenario);
+
+/* (hs.c, hs_function_get; hs_runtime.c) one of this file's functions, by a
+call's index (H2_SCRIPTS_FUNCTION_BASE and on), and whether it is one */
+struct hs_function_definition *h2_scripts_function_get(
+	short function_index);
+boolean h2_scripts_function_index_valid(
+	short function_index);
+
+/* (hs_runtime.c) each tick: the counts logged now and then; and when the
+map is left */
+void h2_scripts_update(void);
+void h2_scripts_dispose_from_old_map(void);
+
+/* ---------- engine entry points the scripts call (kept small: other
+branches fill them) */
+
+/* switch_bsp and switch_bsp_by_name: the Halo 2 BSP index asked for. A
+level that can switch its BSPs (h2_level.c's BSP switching, not yet on
+this branch) sets the switcher, which gives TRUE when it switched; until
+then the request is logged and remembered, and structure_bsp_index gives
+the last one asked for (scripts that wait on it go on) */
+void h2_scripts_set_bsp_switcher(
+	boolean (*switcher)(short h2_bsp_index),
+	short (*current)(void));
+
+#endif

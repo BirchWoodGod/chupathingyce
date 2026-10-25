@@ -1203,6 +1203,45 @@ void h2_sounds_map_loaded(
 			}
 		}
 	}
+	/* the level's scripts' sounds (h2_scripts.c), in the order the scripts
+	name them, given the pool sounds the scenery and machines leave
+	(HALO_H2_SCRIPT_SOUNDS_FIRST=1: before them, put first in the rows) */
+	{
+		long first_row = row_count;
+
+		extern long h2_scripts_sound_names(char const **names, long maximum);
+		static char const *script_sounds[256];
+		long n = h2_scripts_sound_names(script_sounds, 256), q, r;
+
+		for (q = 0; q < n && row_count < MAXIMUM_ROWS - 1; q++)
+		{
+			boolean known = FALSE;
+
+			for (r = 0; r < row_count && !known; r++)
+				known = rows[r].kind == ROW_VESSEL && rows[r].h2 && !strcmp(bare(rows[r].h2), script_sounds[q]);
+			if (!known)
+			{
+				rows[row_count].kind = ROW_VESSEL;
+				rows[row_count].ce = NULL;
+				rows[row_count].h2 = script_sounds[q];
+				rows[row_count].trim_db = 0.f;
+				row_count++;
+			}
+		}
+		/* (moved before the other rows: they take the pool first) */
+		if (getenv("HALO_H2_SCRIPT_SOUNDS_FIRST") && row_count > first_row)
+		{
+			struct row *moved = (struct row *)malloc((size_t)(row_count - first_row) * sizeof(*moved));
+
+			if (moved)
+			{
+				memcpy(moved, rows + first_row, (size_t)(row_count - first_row) * sizeof(*moved));
+				memmove(rows + (row_count - first_row), rows, (size_t)first_row * sizeof(*rows));
+				memcpy(rows, moved, (size_t)(row_count - first_row) * sizeof(*moved));
+				free(moved);
+			}
+		}
+	}
 	/* (the pool: its stand-ins that the level has) */
 	for (row_index = 0; row_index < row_count; row_index++)
 	{
