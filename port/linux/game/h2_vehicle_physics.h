@@ -16,11 +16,11 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 2UL
+#define H2VP_VERSION 3UL
 
 enum
 {
-	H2VP_MAXIMUM_POINTS = 8,
+	H2VP_MAXIMUM_POINTS = 16,
 	H2VP_MAXIMUM_GEARS = 8,
 };
 
@@ -97,6 +97,7 @@ struct h2vp_definition
 	float slide[4];                     /* 0x22C: maximum left, right slide, acceleration, deceleration */
 	float overdampen_cusp;              /* 0x250 (degrees) */
 	float overdampen_exponent;          /* 0x254 */
+	float turn_scale;                   /* 0x220 (a tank's: its turn toward the stick's direction) */
 	float engine_momentum;              /* 0x260 */
 	float engine_maximum_angular_velocity; /* 0x264 */
 	float flying_torque_scale;          /* 0x270 */
