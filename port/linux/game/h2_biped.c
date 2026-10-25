@@ -226,6 +226,12 @@ static struct
 {
 	{ "spartan", "objects\\characters\\masterchief\\masterchief_mp" },
 	{ "elite", "objects\\characters\\elite\\elite_mp" },
+	{ "elite_sp", "objects\\characters\\elite\\elite" },
+	{ "grunt", "objects\\characters\\grunt\\grunt" },
+	{ "jackal", "objects\\characters\\jackal\\jackal" },
+	{ "marine", "objects\\characters\\marine\\marine" },
+	{ "hunter", "objects\\characters\\hunter\\hunter" },
+	{ "bugger", "objects\\characters\\bugger\\bugger" },
 };
 
 /* ---------- private code: bytes */
@@ -1939,7 +1945,7 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	body's material the Elite's (its hits' effects, h2_effects.c, and
 	decals), its shield the Elite's energy shield, the area damage effect
 	(the blood that pools where it falls) the Elite's own blood */
-	if (!strcmp(biped->name, "elite"))
+	if (!strncmp(biped->name, "elite", 5))
 	{
 		long blood = host->kit_find(c, 'effe', "effects\\blood collision elite large");
 		long material_count = (long)read32(host->at(c, root + offsetof(struct collision_model, resistance.materials)));
@@ -2328,6 +2334,12 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", biped_sources[b].biped);
 		if (getenv("HALO_H2_BIPEDS") && !strstr(getenv("HALO_H2_BIPEDS"), biped->name))
 			continue;
+		/* (the campaign's characters: on a campaign level alone) */
+		if (b >= H2_BIPED_FIRST_CAMPAIGN && (!strstr(h2_cache_scenario_path(host->cache), "\\solo\\") ||
+			getenv("HALO_H2_NO_AI_BIPEDS")))
+		{
+			continue;
+		}
 		biped->h2_biped_tag = h2_cache_tag_find(host->cache, 'bipd', biped_sources[b].biped);
 		if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) ||
 			(hlmt_tag = h2_cache_reference(host->cache, t.address + 0x34)) == NONE ||

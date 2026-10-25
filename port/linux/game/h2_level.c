@@ -6947,7 +6947,9 @@ H2_ALIGN static void bsps_gather(struct build *build)
 	long count = h2_cache_structure_count(build->cache), k;
 	char why[H2_CACHE_WHY_SIZE];
 
-	if (count < 2)
+	/* (a campaign level of one BSP too: its list is what says the level's
+	trigger volumes, object names, items and BSPs are written) */
+	if (count < 1)
 		return;
 	if (count > CAMPAIGN_MAXIMUM_BSPS)
 		count = CAMPAIGN_MAXIMUM_BSPS;
