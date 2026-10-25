@@ -71,6 +71,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "objects/object_definitions.h"
 #include "sound/sound_definitions.h"
 #include "items/weapon_export_function_mode.h"
+#include "items/equipment_definitions.h"
 #include "h2_projectiles.h"
 #include "h2_vehicle_physics.h"
 #undef tag_id
@@ -342,6 +343,16 @@ struct h2w_weapon
 	the stand-in's lights, its functions and exports given up for them,
 	h2w_loops_attach) */
 	boolean sounds_only;
+	/* its ammunition box (Halo 2's magazine's first magazine object's
+	equipment, @54 of the magazine: rounds at 0, the equipment at 4 - the
+	battle rifle's br_ammo, 72 rounds), made where the level places it
+	(its ammo_<weapon> collection): an equipment of this engine's (the kit's
+	rocket launcher ammunition's) with Halo 2's model, which the weapon's
+	magazine takes its rounds from (NONE: none; its model build->models') */
+	long ammo_tag;
+	struct h2w_model ammo_model;
+	float ammo_scale;
+	long ammo_slot;             /* (its tag: h2w_ammo_first()'s, NONE none) */
 	unsigned long h2_flags;
 	/* Halo 2's firing effects' sounds (h2w.sounds', NONE none): its first
 	barrel's firing effects, at most two */
@@ -511,6 +522,9 @@ static struct
 	its weapon's (h2w.weapons'), its function (this engine's weapon export:
 	primary firing, overheated), its start, loop and stop sounds
 	(h2w.sounds', NONE none), gain (linear) and fades */
+	long ammo_count;
+	long ammo_weapons[H2W_MAXIMUM_WEAPONS];
+	long kit_ammo;
 	long loop_count;
 	struct h2w_loop
 	{
@@ -3265,6 +3279,8 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	w->kind = kind;
 	w->h2_tag = tag;
 	w->base_weapon = NONE;
+	w->ammo_tag = w->ammo_slot = NONE;
+	h2w_model_begin(&w->ammo_model);
 	w->damage_tag = w->hit_tags[0] = w->hit_tags[1] = NONE;
 	h2w_projectile_read(cache, NONE, &w->projectiles[0]);
 	h2w_projectile_read(cache, NONE, &w->projectiles[1]);
@@ -3349,7 +3365,10 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			unsigned long boxes;
 
 			if (h2_cache_block(cache, block + 0x54, 0xC, &box_count, &boxes) && box_count > 0)
+			{
 				w->rounds_box = h2w_read_short(cache, boxes);
+				w->ammo_tag = h2_cache_reference(cache, boxes + 4);
+			}
 		}
 	}
 	w->ready_time = h2w_read_real(cache, t.address + 0x13C);
@@ -3885,6 +3904,35 @@ H2_ALIGN static void h2w_loops_read(struct h2_cache *cache, long weapon)
 	}
 }
 
+/* a made weapon's (h2w.weapons' index) ammunition box made, where the
+level places it (an item collection's permutation is its equipment):
+its model (the equipment's hlmt, 0x34: its render model first) and its
+multiplayer on-ground scale (@C4) */
+H2_ALIGN static void h2w_ammo_read(struct build *build, long weapon)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2w_weapon *w = h2w.weapons[weapon];
+	struct h2_cache_tag e, m;
+
+	if (getenv("HALO_H2_NO_AMMO_BOXES") || w->ammo_tag == NONE || !h2_cache_tag_get(cache, w->ammo_tag, &e) || e.group_tag != 'eqip' ||
+		!h2w_level_uses(cache, h2_cache_tag_name(cache, w->ammo_tag)) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, e.address + 0x34), &m))
+	{
+		return;
+	}
+	w->ammo_scale = h2w_read_real(cache, e.address + 0xC4);
+	if (h2w_model_add(build, &w->ammo_model, h2_cache_reference(cache, m.address), NULL,
+		h2w_detail("HALO_H2_WEAPON_DETAIL", H2W_WORLD_DETAIL_DEFAULT), FALSE) && h2w_model_finish(build, &w->ammo_model))
+	{
+		w->ammo_slot = h2w.ammo_count;
+		h2w.ammo_weapons[h2w.ammo_count++] = weapon;
+		platform_log("h2 weapons: %s: its ammunition box %s (%d rounds) made", w->name, h2_cache_tag_name(cache, w->ammo_tag),
+			(int)w->rounds_box);
+	}
+	else
+		w->ammo_model.model = NONE;
+}
+
 H2_ALIGN static void h2_weapons_gather(struct build *build)
 {
 	long k;
@@ -3894,6 +3942,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 	h2w.count = 0;
 	h2w.sound_count = 0;
 	h2w.loop_count = 0;
+	h2w.ammo_count = 0;
 	if (getenv("HALO_H2_NO_WEAPONS") || !h2_cache_is_mcc(build->cache))
 		return;
 	for (k = 0; k < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && h2w.count < H2W_MAXIMUM_WEAPONS; k++)
@@ -3918,6 +3967,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		{
 			h2w.weapons[h2w.count++] = w;
 			h2w_loops_read(build->cache, h2w.count - 1);
+			h2w_ammo_read(build, h2w.count - 1);
 		}
 		else if (w)
 		{
@@ -3975,6 +4025,13 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 
 H2_ALIGN static long h2_weapons_tag_count(void)
 {
+	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count() + h2w.sound_count + H2W_GRENADE_COUNT + h2w.loop_count +
+		h2w.ammo_count;
+}
+
+/* the ammunition boxes' first tag (from the weapons' first), after the loops */
+H2_ALIGN static long h2w_ammo_first(void)
+{
 	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count() + h2w.sound_count + H2W_GRENADE_COUNT + h2w.loop_count;
 }
 
@@ -3995,6 +4052,13 @@ H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char 
 {
 	struct h2w_weapon const *w;
 
+	/* (after the looping sounds: the ammunition boxes) */
+	if (index >= h2w_ammo_first())
+	{
+		*group = 'eqip';
+		snprintf(text, size, "h2\\weapons\\%s ammo", h2w.weapons[h2w.ammo_weapons[index - h2w_ammo_first()]]->name);
+		return;
+	}
 	/* (after the grenades' stuck damage: the looping sounds) */
 	if (index >= h2w_sound_first() + h2w.sound_count + H2W_GRENADE_COUNT)
 	{
@@ -4094,6 +4158,7 @@ H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
 	h2_vehicles_kit_find(kit);
 	/* (the weapons' sounds' template: a sound of the kit's, its fields) */
 	h2w.kit_sound = scene_pack_find(kit, 'snd!', "sound\\sfx\\weapons\\pistol\\fire");
+	h2w.kit_ammo = scene_pack_find(kit, 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo");
 	h2w.kit_pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
 	for (i = 0; i < H2W_GRENADE_COUNT; i++)
 	{
@@ -4112,6 +4177,9 @@ H2_ALIGN static long h2_weapons_for(char const *collection)
 	{
 		if (!strcmp(collection, h2w_kinds[h2w.weapons[i]->kind].collection))
 			return i * H2W_TAGS_PER_WEAPON;
+		/* (its ammunition box's: "ammo_battle_rifle") */
+		if (!strncmp(collection, "ammo_", 5) && !strcmp(collection + 5, h2w_kinds[h2w.weapons[i]->kind].collection))
+			return h2w.weapons[i]->ammo_slot != NONE ? h2w_ammo_first() + h2w.weapons[i]->ammo_slot : NONE;
 	}
 	i = h2_vehicles_for(collection);
 	return i != NONE ? h2w.count * H2W_TAGS_PER_WEAPON + i : NONE;
@@ -4867,6 +4935,51 @@ struct h2_weapon_fields const *h2_weapon_fields_get(long definition_index)
 	return NULL;
 }
 
+/* the ammunition boxes' tags (from first + h2w_ammo_first()): the kit's
+rocket launcher ammunition each, its model Halo 2's, lying at Halo 2's
+scale (0: as it is) */
+H2_ALIGN static void h2w_ammo_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first)
+{
+	unsigned long kit_root = h2w.kit_ammo != NONE ? h2w_root(r, instances, h2w.kit_ammo) : 0;
+	long i;
+
+	for (i = 0; i < h2w.ammo_count && !r->b.failed; i++)
+	{
+		struct h2w_weapon const *w = h2w.weapons[h2w.ammo_weapons[i]];
+		unsigned long root = kit_root ? h2w_tag_copy(r, kit_root, sizeof(struct equipment_definition), 'eqip') :
+			region_alloc(r, sizeof(struct equipment_definition));
+
+		if (r->b.failed)
+			return;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2w_ammo_first() + i) + 20), r->link + root);
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2w_ammo_first() + i) + 4), 'item');
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2w_ammo_first() + i) + 8), 'obje');
+		if (!kit_root)
+			continue;
+		h2w_model_write(r, h2w_root(r, instances, model_first + w->ammo_model.model), &w->ammo_model);
+		region_reference(r, root + offsetof(struct equipment_definition, object.model), 'mode', tag_id(model_first + w->ammo_model.model));
+		writef(region_at(r, root + offsetof(struct equipment_definition, object.bounding_radius)),
+			build->models[w->ammo_model.model].radius + 0.05f);
+		writef(region_at(r, root + offsetof(struct equipment_definition, item.scale)),
+			w->ammo_scale >= 0.5f && w->ammo_scale <= 3.0f ? w->ammo_scale : 1.0f);
+	}
+}
+
+/* a made weapon's magazine's ammunition box its own made one (Halo 2's
+rounds), where it is made */
+H2_ALIGN static void h2w_ammo_attach(struct region *r, unsigned long magazines, struct h2w_weapon const *w, long first)
+{
+	unsigned long field = magazines + offsetof(struct weapon_magazine_definition, ammunition_objects), box;
+
+	if (w->ammo_slot == NONE || !magazines)
+		return;
+	box = region_block(r, field, 1, sizeof(struct weapon_ammunition_object));
+	if (r->b.failed)
+		return;
+	write16(region_at(r, box + offsetof(struct weapon_ammunition_object, rounds)), w->rounds_box > 0 ? w->rounds_box : w->rounds_loaded);
+	region_reference(r, box + offsetof(struct weapon_ammunition_object, object), 'eqip', tag_id(first + h2w_ammo_first() + w->ammo_slot));
+}
+
 /* the looping sounds' tags (h2w.loops', from first + h2w_loop_first()):
 a track each, Halo 2's in, loop and out (their sound tags h2w.sounds',
 from sound_first), gain and fades; heard as far as the weapons' sounds'
@@ -5382,6 +5495,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				}
 			}
 		}
+		/* (its ammunition box Halo 2's, where the level places one) */
+		if (magazines && w->rounds_loaded > 0)
+			h2w_ammo_attach(r, magazines, w, first);
 		/* (its animation label Halo 2's type's) */
 		if (h2w_kinds[w->kind].label)
 		{
@@ -5647,6 +5763,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 	h2_vehicles_write(build, r, instances, first + h2w.count * H2W_TAGS_PER_WEAPON, model_first);
 	h2w_sounds_write(r, instances, first + h2w_sound_first());
 	h2w_loops_write(r, instances, first);
+	h2w_ammo_write(build, r, instances, first, model_first);
 }
 
 H2_ALIGN static void h2_weapons_dispose(void)

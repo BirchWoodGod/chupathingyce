@@ -6793,6 +6793,16 @@ static struct
 	char const *ce;
 } const netgame_stand_ins[] =
 {
+	/* (S7: the ammunition boxes - before the weapons, whose names theirs
+	hold: "ammo_battle_rifle" spawned a battle rifle -, each its weapon's
+	made box, h2_weapons.c; none made - its weapon not made -: left out) */
+	{ "ammo_battle_rifle", 'eqip', "h2\\made only" },
+	{ "ammo_magnum", 'eqip', "h2\\made only" },
+	{ "ammo_needler", 'eqip', "h2\\made only" },
+	{ "ammo_shotgun", 'eqip', "h2\\made only" },
+	{ "ammo_smg", 'eqip', "h2\\made only" },
+	{ "ammo_sniper_rifle", 'eqip', "h2\\made only" },
+	{ "ammo_rocket_launcher", 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo" },
 	{ "battle_rifle", 'weap', "weapons\\pistol\\pistol" },
 	{ "smg", 'weap', "weapons\\assault rifle\\assault rifle" },
 	{ "plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
