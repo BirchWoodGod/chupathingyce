@@ -466,6 +466,10 @@ struct h2v_vehicle
 	theirs -, has_screen 0 none) */
 	unsigned char screens[H2W_MAXIMUM_ANIMATIONS][0x18];
 	boolean has_screen[H2W_MAXIMUM_ANIMATIONS];
+	/* (its hatch or canopy overlays: each piece's "combat:opening" made an
+	overlay, h2v_hatch_make; hatch_count 0 none) */
+	short hatches[2];
+	long hatch_count;   /* (their function: H2V_HATCH_FUNCTION) */
 	char camera_marker[32];
 	float camera_pitch[2];
 	long camera_point_count;
@@ -913,6 +917,76 @@ H2_ALIGN static boolean h2v_animation_decode(struct build *build, unsigned long 
 	return FALSE;
 }
 
+enum { H2V_HATCH_FUNCTION = 3 };   /* (the hatch's object function: D out) */
+
+/* (own graph) its hatch or canopy: Halo 2's "combat:opening" (a base pose,
+here already the rig's) made an overlay - each node's turn and translation
+from the opening's first frame (the shut hatch), so the vehicle's object
+overlay plays it over whatever pose it has (objects.c: rotation overlay
+times base, translation added), its frame the hatch function (D out,
+h2_vehicles_write) */
+H2_ALIGN static void h2v_hatch_make(struct h2w_graph *graph, struct h2v_vehicle *v, struct h2w_samples const *base, long piece)
+{
+	struct h2w_samples o;
+	struct h2w_animation *a;
+	char name[48];
+	long n, f;
+	boolean any = FALSE;
+
+	if (v->hatch_count >= 2 || graph->animation_count >= H2W_MAXIMUM_ANIMATIONS || base->frames < 2)
+		return;
+	memset(&o, 0, sizeof(o));
+	o.frames = base->frames;
+	for (n = 0; n < graph->node_count; n++)
+	{
+		if (base->rotation[n] && base->rotation_animated[n] && (o.rotation[n] = malloc(sizeof(float) * 4 * (size_t)o.frames)))
+		{
+			float m0[9], m0t[9];
+
+			h2v_quaternion_matrix(base->rotation[n], v->convention, m0);
+			h2v_matrix_transpose(m0, m0t);
+			for (f = 0; f < o.frames; f++)
+			{
+				float r[9];
+
+				h2v_quaternion_matrix(base->rotation[n] + 4 * f, v->convention, r);
+				h2v_matrix_multiply(r, m0t, r);
+				h2v_matrix_quaternion(r, v->convention, o.rotation[n] + 4 * f);
+			}
+			o.rotation_animated[n] = TRUE;
+			any = TRUE;
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 vehicles: %s: hatch turns node %ld '%s'", v->name, n, graph->nodes[n].name);
+		}
+		if (base->translation[n] && base->translation_animated[n] && (o.translation[n] = malloc(sizeof(float) * 3 * (size_t)o.frames)))
+		{
+			for (f = 0; f < o.frames; f++)
+			{
+				int c;
+
+				for (c = 0; c < 3; c++)
+					o.translation[n][3 * f + c] = base->translation[n][3 * f + c] - base->translation[n][c];
+			}
+			o.translation_animated[n] = TRUE;
+			any = TRUE;
+		}
+	}
+	snprintf(name, sizeof(name), "%ld:hatch", piece);
+	a = &graph->animations[graph->animation_count];
+	if (any && h2w_animation_make(graph, &v->model, &o, _animation_overlay, name, a))
+	{
+		a->slot = NONE;
+		a->sound = a->graph_sound = NONE;
+		a->second_key_frame = NONE;
+		v->has_screen[graph->animation_count] = FALSE;
+		v->hatches[v->hatch_count++] = (short)graph->animation_count;
+		graph->animation_count++;
+		v->physics.has_hatch = TRUE;
+		v->physics.hatch_seconds[0] = (float)base->frames / 30.0f;
+	}
+	h2w_samples_free(&o);
+}
+
 /* (own graph) the vehicle's graph from Halo 2's: each piece's jmad (its
 render model's name), every base and overlay animation, its nodes the
 rig's by name, named "<piece>:<Halo 2's name>"; each turn moved into the
@@ -1067,7 +1141,6 @@ H2_ALIGN static struct h2w_graph *h2v_graph_make(struct build *build, struct h2v
 				h2w_samples_free(&kept);
 				continue;
 			}
-			h2w_samples_free(&kept);
 			a->slot = NONE;
 			a->sound = a->graph_sound = NONE;
 			a->second_key_frame = NONE;
@@ -1085,6 +1158,13 @@ H2_ALIGN static struct h2w_graph *h2v_graph_make(struct build *build, struct h2v
 				}
 			}
 			graph->animation_count++;
+			/* (its hatch: the opening an overlay too, the closing's length;
+			HALO_H2_NO_HATCH none) */
+			if (type == 0 && !strcmp(h2_name, "combat:opening") && !getenv("HALO_H2_NO_HATCH"))
+				h2v_hatch_make(graph, v, &kept, p);
+			else if (type == 0 && !strcmp(h2_name, "combat:closing"))
+				v->physics.hatch_seconds[1] = (float)kept.frames / 30.0f;
+			h2w_samples_free(&kept);
 		}
 	}
 	platform_log("h2 vehicles: %s: its graph Halo 2's, %ld nodes, %ld animations", v->name, graph->node_count, graph->animation_count);
@@ -2705,6 +2785,27 @@ H2_ALIGN static void h2v_graph_write(struct region *r, unsigned long instances, 
 
 		write16(region_at(r, at), (unsigned short)(old >= 0 && old < old_count ? map[old] : NONE));
 	}
+	/* (and its hatch's, played by the hatch function: h2_vehicles_write) */
+	if (v->hatch_count)
+	{
+		unsigned long from = count && elements ? elements - r->link : 0, to;
+		long h;
+
+		to = region_block(r, field, count + v->hatch_count, sizeof(struct animation_graph_object_overlay));
+		if (r->b.failed)
+			return;
+		if (from)
+			memcpy(region_at(r, to), region_at(r, from), (size_t)count * sizeof(struct animation_graph_object_overlay));
+		for (h = 0; h < v->hatch_count; h++)
+		{
+			unsigned long at = to + sizeof(struct animation_graph_object_overlay) * (unsigned long)(count + h);
+
+			memset(region_at(r, at), 0, sizeof(struct animation_graph_object_overlay));
+			write16(region_at(r, at + offsetof(struct animation_graph_object_overlay, animation_index)), (unsigned short)v->hatches[h]);
+			write16(region_at(r, at + offsetof(struct animation_graph_object_overlay, function_index)), H2V_HATCH_FUNCTION);
+			write16(region_at(r, at + offsetof(struct animation_graph_object_overlay, mode)), _object_overlay_mode_frame);
+		}
+	}
 	/* (unit seats, their weapon classes and types) */
 	field = root + offsetof(struct animation_graph, unit_seats);
 	count = (long)read32(region_at(r, field));
@@ -2784,6 +2885,19 @@ H2_ALIGN static void h2v_graph_write(struct region *r, unsigned long instances, 
 }
 
 /* the vehicles' tags (first: the vehicles' first tag index) */
+
+/* (h2_vehicles_write) an object function passing an input out as it is
+(scale_function_by_function_index: 1-4 A-D in, 0 nothing) */
+H2_ALIGN static void h2v_function_pass(struct region *r, unsigned long f, short input)
+{
+	memset(region_at(r, f), 0, sizeof(struct object_function_definition));
+	write16(region_at(r, f + offsetof(struct object_function_definition, scale_function_by_function_index)), (unsigned short)input);
+	writef(region_at(r, f + offsetof(struct object_function_definition, upper_bound)), 1.0f);
+	write16(region_at(r, f + offsetof(struct object_function_definition, turn_off_with_function_index)), (unsigned short)-1);
+	writef(region_at(r, f + offsetof(struct object_function_definition, runtime_reciprocal_bounds_range)), 1.0f);
+	writef(region_at(r, f + offsetof(struct object_function_definition, runtime_one_over_period)), 1.0f);
+}
+
 H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first)
 {
 	long i;
@@ -2881,26 +2995,47 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					break;
 				memcpy(region_at(r, to), region_at(r, from), 2 * sizeof(struct object_function_definition));
 				memcpy(region_at(r, to + 2 * sizeof(struct object_function_definition)), region_at(r, from), sizeof(struct object_function_definition));
-				{
-					unsigned long f = to + 2 * sizeof(struct object_function_definition);
-
-					write32(region_at(r, f + offsetof(struct object_function_definition, flags)), 0);
-					write16(region_at(r, f + offsetof(struct object_function_definition, scale_period_by_function_index)), 0);
-					write16(region_at(r, f + offsetof(struct object_function_definition, function_type)), 0);
-					write16(region_at(r, f + offsetof(struct object_function_definition, scale_function_by_function_index)), 3);
-					write16(region_at(r, f + offsetof(struct object_function_definition, add_function_index)), 0);
-					write16(region_at(r, f + offsetof(struct object_function_definition, scale_result_by_function_index)), 0);
-					write16(region_at(r, f + offsetof(struct object_function_definition, bounds_mode)), 0);
-					writef(region_at(r, f + offsetof(struct object_function_definition, lower_bound)), 0.0f);
-					writef(region_at(r, f + offsetof(struct object_function_definition, upper_bound)), 1.0f);
-					writef(region_at(r, f + offsetof(struct object_function_definition, scale_by)), 0.0f);
-					write16(region_at(r, f + offsetof(struct object_function_definition, turn_off_with_function_index)), (unsigned short)-1);
-					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_reciprocal_bounds_range)), 1.0f);
-					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_reciprocal_sawtooth_count)), 0.0f);
-					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_reciprocal_step_count)), 0.0f);
-					writef(region_at(r, f + offsetof(struct object_function_definition, runtime_one_over_period)), 1.0f);
-				}
+				h2v_function_pass(r, to + 2 * sizeof(struct object_function_definition), 3);
 				write16(region_at(r, root + 0x320), 13);        /* (vehicle function C in: the boost, vehicles.c) */
+			}
+		}
+		/* its hatch or canopy (Halo 2 opens it as a rider gets in or out): the
+		vehicle's fourth function input (D) is how open it is (vehicles.c:
+		mode 37, h2_vehicle_hatch_value), a fourth function passes it out
+		(d_out, the stand-in's functions padded with ones passing nothing)
+		and the graph's hatch overlays play by it (h2v_graph_write) */
+		if (v->hatch_count && read16(region_at(r, root + 0x322)) == 0)
+		{
+			unsigned long old = read32(region_at(r, root + offsetof(struct unit_definition, object.functions) + 4));
+			long count = (long)read32(region_at(r, root + offsetof(struct unit_definition, object.functions))), i;
+
+			if (count <= H2V_HATCH_FUNCTION && (!count || old))
+			{
+				unsigned long from = count ? old - r->link : 0;
+				unsigned long to = region_block(r, root + offsetof(struct unit_definition, object.functions), H2V_HATCH_FUNCTION + 1,
+					sizeof(struct object_function_definition));
+
+				if (r->b.failed)
+					break;
+				if (count)
+					memcpy(region_at(r, to), region_at(r, from), (size_t)count * sizeof(struct object_function_definition));
+				for (i = count; i <= H2V_HATCH_FUNCTION; i++)
+					h2v_function_pass(r, to + (unsigned long)i * sizeof(struct object_function_definition), i == H2V_HATCH_FUNCTION ? 4 : 0);
+				write16(region_at(r, root + 0x322), 37);        /* (vehicle function D in: the hatch, vehicles.c) */
+			}
+			/* (a stand-in whose fourth function already passes D in out -
+			the Spectre's, D in none: 0 always - has it pass the hatch) */
+			else if (count == H2V_HATCH_FUNCTION + 1 && old &&
+				read16(region_at(r, old - r->link + H2V_HATCH_FUNCTION * sizeof(struct object_function_definition) +
+				offsetof(struct object_function_definition, scale_function_by_function_index))) == 4)
+			{
+				h2v_function_pass(r, old - r->link + H2V_HATCH_FUNCTION * sizeof(struct object_function_definition), 4);
+				write16(region_at(r, root + 0x322), 37);        /* (vehicle function D in: the hatch, vehicles.c) */
+			}
+			else
+			{
+				platform_log("h2 vehicles: %s: no room for its hatch's function (%ld functions)", v->name, count);
+				v->hatch_count = 0;     /* (its graph has no hatch overlays then) */
 			}
 		}
 		/* (its seats: Halo 2's boarding, h2_caps_boarding, and its riders'

@@ -16,7 +16,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 5UL
+#define H2VP_VERSION 6UL
 
 enum
 {
@@ -158,6 +158,11 @@ struct h2vp_definition
 	/* (its gun's second trigger on the melee button - the Banshee's fuel
 	rod bomb, Halo 2's trigger input "melee attack") */
 	long secondary_on_melee;
+	/* (its hatch or canopy: Halo 2's "combat:opening" and "combat:closing"
+	lengths, seconds - the graph's hatch overlay played open while a rider
+	gets in or out, h2_vehicle_hatch_value; has_hatch 0 none) */
+	float hatch_seconds[2];
+	long has_hatch;
 	long gear_count;
 	long friction_count;
 	long antigrav_count;
