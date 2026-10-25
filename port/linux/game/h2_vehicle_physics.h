@@ -16,7 +16,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 1UL
+#define H2VP_VERSION 2UL
 
 enum
 {
@@ -103,6 +103,24 @@ struct h2vp_definition
 	float seat_entrance_scale;          /* 0x274 */
 	float seat_exit_scale;              /* 0x278 */
 	float boost_peak_power;             /* 0x1D0 */
+	float boost_rise_power;             /* 0x1D4 (seconds to rise to the peak) */
+	float boost_peak_time;              /* 0x1D8 (seconds it may be held) */
+	float boost_fall_power;             /* 0x1DC (seconds to fall back) */
+	float boost_dead_time;              /* 0x1E0 (seconds before the next) */
+	/* (its boost's sound: its looping sound attachments scaled by "boost",
+	each its track's folder - "vehicles\ghost\ghost_boost_left\track1\"
+	-, whose in and loop the level has as sound\h2\<folder>in, ...loop) */
+	char boost_sounds[2][96];
+	/* (its death's push: its model's main section's destroyed response's
+	transition effect's acceleration - the Warthog's trans_main_destroyed,
+	2 at its "explosion" marker, a cone of 180 degrees: its place in the
+	model's space and the marker's direction, the acceleration, the cone's
+	outer angle in degrees; has_death_push 0 none) */
+	float death_push_position[3];
+	float death_push_direction[3];
+	float death_push_acceleration;
+	float death_push_cone;
+	long has_death_push;
 	/* the havok vehicle physics (0x2AC) */
 	unsigned long physics_flags;        /* +0 */
 	float ground_friction;              /* +4 */
@@ -128,6 +146,10 @@ struct h2vp_definition
 	model's) and whether it was read */
 	float center_of_mass[3];
 	long has_center_of_mass;
+	/* (a vehicle whose body is its own - h2_vehicles.c's own_body: its
+	physics' centre of mass Halo 2's, level with the stand-in's - weighs at
+	its body's centre, not at center_of_mass) */
+	long weight_at_body;
 	long gear_count;
 	long friction_count;
 	long antigrav_count;
@@ -136,5 +158,11 @@ struct h2vp_definition
 	struct h2vp_antigrav_point antigrav[H2VP_MAXIMUM_POINTS];
 	unsigned long end;                  /* (0: the string list's terminator) */
 };
+
+/* ---------- prototypes */
+
+/* a vehicle definition's values (its "<name> physics" string list), NULL if
+it has none (not a Halo 2 level, or HALO_H2_STOCK_VEHICLE_PHYSICS) */
+struct h2vp_definition const *h2_vehicle_physics_definition(long definition_index);
 
 #endif

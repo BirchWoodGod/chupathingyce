@@ -1936,6 +1936,51 @@ boolean h2_sound_play_at(
 	return tag_index != NONE && position && vessel_fire(tag_index, position, FALSE) > 0.0;
 }
 
+long h2_sound_play_on_object(
+	char const *h2_name,
+	long object_index,
+	real *seconds)
+{
+	long tag_index = h2_sound_vessel(h2_name), k, sound;
+	struct sound_definition *d;
+	struct sound_pitch_range *range;
+	real_point3d origin = { 0.0f, 0.0f, 0.0f };
+	real_vector3d forward = { 1.0f, 0.0f, 0.0f };
+
+	if (seconds)
+		*seconds = 0.0f;
+	/* (else a sound of the level's own named for it: sound\\h2\\<name>) */
+	if (tag_index == NONE && h2_sound_globals.loaded && h2_name)
+	{
+		char name[256];
+
+		snprintf(name, sizeof(name), "sound\\h2\\%s", bare(h2_name));
+		tag_index = tag_loaded(SOUND_DEFINITION_TAG, name);
+	}
+	if (tag_index == NONE || object_index == NONE)
+		return NONE;
+	d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index);
+	if (d->pitch_ranges.count < 1)
+		return NONE;
+	range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
+	if (range->permutations.count < 1)
+		return NONE;
+	/* (the one picked here, so that its length is known) */
+	k = (long)(random_unit() * (double)range->permutations.count);
+	if (k >= range->permutations.count)
+		k = range->permutations.count - 1;
+	range->forced_permutation_index = (short)k;
+	sound = object_impulse_sound_new(object_index, tag_index, 0, &origin, &forward, 1.f);
+	if (sound == NONE)
+	{
+		range->forced_permutation_index = NONE;
+		return NONE;
+	}
+	if (seconds)
+		*seconds = (real)permutation_seconds(d, k);
+	return sound;
+}
+
 boolean h2_sound_machine_event(
 	char const *machine,
 	int event,

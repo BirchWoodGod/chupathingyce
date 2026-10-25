@@ -7036,6 +7036,7 @@ static struct
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
+	{ "wraith", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "spectre", 'vehi', "vehicles\\warthog\\warthog" },
 };
 
@@ -9552,6 +9553,9 @@ H2_ALIGN boolean h2_level_build(
 				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
 
 				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 level: netgame item %ld: %s -> %s", i, collection != NONE ? h2_cache_tag_name(build->cache, collection) : "(none)",
+						n == NONE ? "no stand-in" : stand_in_kit[n] == NONE ? "stand-in missing" : netgame_stand_ins[n].h2);
 				if (n == NONE || stand_in_kit[n] == NONE)
 					continue;
 				if (netgame_stand_ins[n].group == 'vehi')

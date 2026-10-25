@@ -68,6 +68,7 @@ HALO_H2_VEHICLE_LOG: each driven vehicle's state every 5 ticks.
 #include "physics/friction_datum.h"
 #include "physics/mass_point_datum.h"
 #include "scenario/scenario.h"
+#include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "text/text_group.h"
 #include "units/units.h"
@@ -90,9 +91,29 @@ enum
 	H2VP_MAXIMUM_DEFINITIONS = 16,
 	H2VP_NO_GEAR = -1,
 	H2VP_NO_SHIFT = -2,
+	H2VP_VEHICLE_TYPE_TANK = 0,
 	H2VP_VEHICLE_TYPE_JEEP = 1,
 	H2VP_VEHICLE_TYPE_SCOUT = 4,
+	H2VP_VEHICLE_TYPE_FIGHTER = 5,
+	/* (a fighter's tricks, vehicles.cpp f4360: a roll to the left or right,
+	a loop end over end) */
+	H2VP_TRICK_NONE = 0,
+	H2VP_TRICK_LEFT = 1,
+	H2VP_TRICK_RIGHT = 2,
+	H2VP_TRICK_LOOP = 3,
 };
+
+/* (the fighter's tuning, vehicles.cpp 0x4678b8..0x4678d8: a trick's wait,
+its lengths, the lift's speeds, the trick's strafe, the drift's brake, the
+dive's climb) */
+#define H2VP_TRICK_WAIT 1.5f
+#define H2VP_TRICK_LOOP_SECONDS 1.5f
+#define H2VP_TRICK_ROLL_SECONDS 1.5f
+#define H2VP_LIFT_SPEED_FULL 1.5f
+#define H2VP_LIFT_SPEED_NONE 0.5f
+#define H2VP_TRICK_STRAFE 7.5f
+#define H2VP_DRIFT_BRAKE 0.1f
+#define H2VP_DIVE_CLIMB 0.4f
 
 #define H2VP_DT (1.0f / 30.0f)
 #define H2VP_PI 3.1415927f
@@ -132,6 +153,10 @@ struct h2vp_vehicle
 	unsigned char upside_down_ticks;
 	/* (the Ghost's ground, f3010) */
 	real ground;
+	/* (a fighter's trick, f4800: its kind and its ticks since it began -
+	or since the last one did) */
+	unsigned char trick;
+	unsigned char trick_ticks;
 	/* (each friction point's: set when not gripping, 2056e0) */
 	unsigned long contact_flags;
 	real wheel_spin;
@@ -231,7 +256,8 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 				candidate->friction_count <= H2VP_MAXIMUM_POINTS && candidate->antigrav_count <= H2VP_MAXIMUM_POINTS &&
 				((candidate->type == H2VP_VEHICLE_TYPE_JEEP && candidate->friction_count > 0 && candidate->gear_count > 0 &&
 					candidate->engine_maximum_angular_velocity > 0.001f && candidate->engine_momentum > 0.0f) ||
-				(candidate->type == H2VP_VEHICLE_TYPE_SCOUT && candidate->antigrav_count > 0)))
+				(candidate->type == H2VP_VEHICLE_TYPE_SCOUT && candidate->antigrav_count > 0) ||
+				candidate->type == H2VP_VEHICLE_TYPE_FIGHTER))
 			{
 				physics = candidate;
 			}
@@ -244,6 +270,13 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 	}
 	platform_log("h2 vehicle physics: %s: %s", tag_get_name(definition_index), physics ? "Halo 2's force model" : "the stand-in's");
 	return physics;
+}
+
+/* (h2_vehicle_boost.c) a vehicle definition's force model values, NULL if
+it has none */
+struct h2vp_definition const *h2_vehicle_physics_definition(long definition_index)
+{
+	return h2vp_definition_of(definition_index);
 }
 
 static struct h2vp_vehicle *h2vp_vehicle_get(long vehicle_index, struct h2vp_definition const *definition, boolean create)
@@ -978,6 +1011,304 @@ static void h2vp_scout(struct h2vp_vehicle *s, struct vehicle_datum const *vehic
 	step->angular_acceleration.k += alpha.k;
 }
 
+/* (f1380) the acceleration taking velocity to target in a tick, at most
+limit, or aligned_limit for the part along target */
+static void h2vp_seek(real_vector3d *acceleration, real_vector3d const *target, real_vector3d const *velocity, real aligned_limit, real limit)
+{
+	real dot, maximum, length_squared;
+
+	acceleration->i = (target->i - velocity->i) / H2VP_DT;
+	acceleration->j = (target->j - velocity->j) / H2VP_DT;
+	acceleration->k = (target->k - velocity->k) / H2VP_DT;
+	dot = h2vp_dot(target, acceleration);
+	length_squared = h2vp_dot(acceleration, acceleration);
+	if (dot > 0.0001f && length_squared > 0.0f && h2vp_dot(target, target) > 0.0f)
+		maximum = dot * dot / length_squared / h2vp_dot(target, target) * (aligned_limit - limit) + limit;
+	else
+		maximum = limit;
+	if (length_squared > maximum * maximum)
+		h2vp_scale(acceleration, length_squared > 0.0f ? maximum / (real)sqrt(length_squared) : 0.0f);
+}
+
+/* (f4250) how far through its trick the fighter is: eased out for a roll,
+in for a loop; 0 none */
+static real h2vp_trick_fraction(struct h2vp_vehicle const *s)
+{
+	real duration = s->trick == H2VP_TRICK_LOOP ? H2VP_TRICK_LOOP_SECONDS : s->trick ? H2VP_TRICK_ROLL_SECONDS : 0.0f;
+	real elapsed = s->trick_ticks * H2VP_DT, fraction;
+
+	if (!s->trick || elapsed >= duration)
+		return 0.0f;
+	fraction = elapsed / duration;
+	if (s->trick != H2VP_TRICK_LOOP)
+		return 1.0f - (1.0f - fraction) * (1.0f - fraction);
+	return fraction * fraction;
+}
+
+/* (f4360) the trick the fighter's controls ask for: the brake held and the
+stick pushed far - back (144..216 degrees) a loop, else a roll to that
+side; none */
+static unsigned char h2vp_trick_asked(struct vehicle_datum const *vehicle, boolean brake_control)
+{
+	real throttle = vehicle->unit.throttle.i, steering = vehicle->unit.throttle.j, direction;
+
+	if (!brake_control || (fabs(throttle) <= 0.75f && fabs(steering) <= 0.7f))
+		return H2VP_TRICK_NONE;
+	direction = (real)fmod(atan2(steering, throttle) + 4.0 * H2VP_PI, 2.0 * H2VP_PI);
+	if (direction >= 2.5132742f && direction <= 3.7699113f)
+		return H2VP_TRICK_LOOP;
+	if (direction < 0.08726646f || direction > 6.195919f)
+		return H2VP_TRICK_NONE;
+	return direction <= 2.5132742f ? H2VP_TRICK_LEFT : H2VP_TRICK_RIGHT;
+}
+
+/* a frame's (forward, left, up) turned about an axis by an angle (Rodrigues) */
+static void h2vp_rotate(real_vector3d *v, real_vector3d const *axis, real angle)
+{
+	real c = (real)cos(angle), sn = (real)sin(angle), d = h2vp_dot(axis, v);
+	real_vector3d cross, out;
+
+	h2vp_cross(axis, v, &cross);
+	out.i = v->i * c + cross.i * sn + axis->i * d * (1.0f - c);
+	out.j = v->j * c + cross.j * sn + axis->j * d * (1.0f - c);
+	out.k = v->k * c + cross.k * sn + axis->k * d * (1.0f - c);
+	*v = out;
+}
+
+/* (f4800) the fighter - the Banshee: a trick the controls start, a push
+toward its speed along its facing (faster diving, with its boost), its
+strafe, lift against its gravity with speed, and a turn toward its aim,
+level, banked into its turns and strafe, its trick's roll or loop */
+static void h2vp_fighter(struct h2vp_vehicle *s, struct vehicle_datum const *vehicle, struct h2vp_step *step, long vehicle_index,
+	boolean brake_control, real power, real body_gravity_scale)
+{
+	struct h2vp_definition const *d = s->definition;
+	real gravity = global_gravity * TICKS_PER_SECOND * TICKS_PER_SECOND;
+	real boost_power = h2_vehicle_boost_scale(vehicle_index);
+	boolean boosting = boost_power > 1.0f, flipping;
+	real_vector3d aim, facing_forward, facing_up, facing_left, desired_forward, desired_up, desired_left;
+	real_vector3d velocity = step->velocity, target, acceleration, alpha;
+	real pitch, climb, maximum_speed, speed, throttle, fraction, lift, fastest, horizontal;
+	unsigned char asked;
+
+	/* (a trick, the last one's wait over) */
+	if (s->trick_ticks > (unsigned char)(H2VP_TRICK_WAIT * TICKS_PER_SECOND + 0.5f) && power > 0.0f &&
+		(asked = h2vp_trick_asked(vehicle, brake_control)) != H2VP_TRICK_NONE)
+	{
+		s->trick = asked;
+		s->trick_ticks = 0;
+		if (getenv("HALO_H2_VEHICLE_LOG"))
+			platform_log("h2 vehicle %lx trick %d", (unsigned long)vehicle_index, (int)asked);
+	}
+	fraction = h2vp_trick_fraction(s);
+	flipping = fraction > 0.0f;
+	if (s->trick_ticks < 0xFE)
+		s->trick_ticks++;
+
+	/* (f44a0: its facing - its aim, held level) */
+	aim = vehicle->unit.desired_aiming_vector;
+	if (h2vp_normalize(&aim) <= 0.0f)
+		aim = step->forward;
+	if (getenv("HALO_H2_VEHICLE_LOG") && (game_time_get() % 15) == 0)
+		platform_log("h2 fighter %lx aim %.2f %.2f %.2f facing %.2f %.2f %.2f speed %.2f turn %.2f trick %d/%d power %.2f", (unsigned long)vehicle_index,
+			aim.i, aim.j, aim.k, vehicle->unit.desired_facing_vector.i, vehicle->unit.desired_facing_vector.j, vehicle->unit.desired_facing_vector.k,
+			s->speed, s->turn, (int)s->trick, (int)s->trick_ticks, power);
+	facing_forward = aim;
+	set_real_vector3d(&facing_up, 0.0f, 0.0f, 1.0f);
+	h2vp_add_scaled(&facing_up, &facing_forward, -facing_forward.k);
+	if (h2vp_normalize(&facing_up) <= 0.0f)
+		set_real_vector3d(&facing_up, 1.0f, 0.0f, 0.0f);
+	h2vp_cross(&facing_up, &facing_forward, &facing_left);
+
+	/* (the push along its forward: its speed, its boost, faster diving) */
+	pitch = (real)atan2(step->forward.k, sqrt(step->forward.i * step->forward.i + step->forward.j * step->forward.j));
+	climb = PIN((real)fabs(pitch), 0.0f, 0.58904862f) * (pitch < 0.0f ? 1.0f : -1.0f) * H2VP_DIVE_CLIMB * 1.6976527f + 1.0f;
+	maximum_speed = d->speed[0] * boost_power * climb;
+	speed = s->speed * boost_power * climb;
+	target = step->forward;
+	h2vp_scale(&target, speed);
+	if (boosting && !flipping && !brake_control)
+		throttle = 1.0f;
+	else if (s->speed > 0.0f)
+		throttle = fabs(maximum_speed) < 0.001f ? 0.0f : s->speed / maximum_speed;
+	else
+		throttle = fabs(d->speed[1]) < 0.001f ? 0.0f : -s->speed / d->speed[1];
+	h2vp_seek(&acceleration, &target, &velocity, d->speed[2] * throttle, d->speed[3] * throttle);
+	if (s->speed == 0.0f)
+	{
+		/* (no throttle: its drift, less its sideways part, braked a little) */
+		real_vector3d drift = velocity;
+
+		h2vp_add_scaled(&drift, &facing_left, -h2vp_dot(&facing_left, &velocity));
+		drift.k = 0.0f;
+		h2vp_add_scaled(&acceleration, &drift, -(real)fabs(d->speed[3]) * H2VP_DRIFT_BRAKE);
+	}
+	if (!(s->speed > 0.0f))
+	{
+		/* (none past stopping; none up or down) */
+		real *a = &acceleration.i, *v = &velocity.i;
+		int c;
+
+		for (c = 0; c < 3; c++)
+		{
+			if ((a[c] + v[c] >= 0.0f) != (a[c] <= 0.0f))
+				a[c] = -v[c];
+		}
+		acceleration.k = 0.0f;
+	}
+	/* (its strafe: a roll's at its trick's speed) */
+	{
+		boolean rolling = flipping && s->trick != H2VP_TRICK_LOOP;
+
+		if (!boosting || rolling)
+		{
+			real flip_scale = rolling ? (1.0f - fraction) * H2VP_TRICK_STRAFE * boost_power : 1.0f;
+			real strafe_maximum = d->speed[0] * flip_scale;
+			real strafe = s->turn * flip_scale;
+			real strafe_fraction = fabs(strafe_maximum) < 0.001f ? 0.0f : (real)fabs(strafe) / strafe_maximum;
+			real side_speed = h2vp_dot(&facing_left, &velocity), along;
+			real_vector3d strafe_target = facing_left, strafe_velocity = facing_left, strafe_acceleration;
+
+			if (rolling)
+				strafe = (s->trick == H2VP_TRICK_LEFT ? 1.0f : -1.0f) * (real)fabs(d->slide[0]) * flip_scale;
+			h2vp_scale(&strafe_target, strafe);
+			h2vp_scale(&strafe_velocity, side_speed);
+			h2vp_seek(&strafe_acceleration, &strafe_target, &strafe_velocity, d->slide[2] * strafe_fraction,
+				strafe_fraction * flip_scale * d->slide[3]);
+			along = h2vp_dot(&acceleration, &facing_left) * strafe_fraction;
+			h2vp_add_scaled(&acceleration, &facing_left, -along);
+			acceleration.i += strafe_acceleration.i;
+			acceleration.j += strafe_acceleration.j;
+			acceleration.k += strafe_acceleration.k;
+			if (s->turn == 0.0f && !rolling)
+			{
+				real limit = H2VP_DRIFT_BRAKE * d->slide[3], brake = MIN((real)fabs(side_speed), limit);
+
+				h2vp_add_scaled(&acceleration, &facing_left, side_speed < 0.0f ? brake : -brake);
+			}
+		}
+	}
+	/* (lift against its gravity, with speed: none below 0.5 wu/s, all of
+	it from 1.5) */
+	horizontal = (real)sqrt(velocity.i * velocity.i + velocity.j * velocity.j);
+	fastest = MAX((real)fabs(s->speed), MAX((real)fabs(s->turn), horizontal));
+	lift = PIN(PIN(fastest - H2VP_LIFT_SPEED_NONE, 0.0f, H2VP_LIFT_SPEED_FULL) / (H2VP_LIFT_SPEED_FULL - H2VP_LIFT_SPEED_NONE), 0.0f, 1.0f);
+	if (s->speed == 0.0f && !flipping)
+		lift *= 1.0f - PIN(velocity.k, 0.0f, 1.0f) * 0.2f;
+	lift = PIN(lift, 0.0f, 1.0f);
+	acceleration.k += d->gravity_scale * lift * gravity;
+	h2vp_scale(&acceleration, power);
+	/* (its body falls by its own gravity scale - Halo 2's body's, the
+	vehicle's 0x2E0 -, not the stand-in's) */
+	if (d->gravity_scale > 0.0f)
+		acceleration.k += (body_gravity_scale - d->gravity_scale) * gravity;
+	step->force.i += acceleration.i;
+	step->force.j += acceleration.j;
+	step->force.k += acceleration.k;
+
+	/* (the turn: toward its aim, level, banked; through its trick) */
+	if (flipping)
+	{
+		real_vector3d axis;
+
+		desired_forward = facing_forward;
+		desired_up = facing_up;
+		if (s->trick == H2VP_TRICK_LOOP)
+		{
+			/* (end over end about its left) */
+			axis = facing_left;
+			h2vp_rotate(&desired_forward, &axis, -fraction * 2.0f * H2VP_PI);
+			h2vp_rotate(&desired_up, &axis, -fraction * 2.0f * H2VP_PI);
+		}
+		else
+		{
+			/* (a roll about its forward) */
+			real angle = s->trick == H2VP_TRICK_LEFT ? 0.19634955f - fraction * 6.0868359f : fraction * 6.0868359f - 0.19634955f;
+
+			axis = facing_forward;
+			h2vp_rotate(&desired_up, &axis, angle);
+		}
+	}
+	else
+	{
+		desired_forward = aim;
+		desired_up = facing_up;
+	}
+	if (!flipping || s->trick != H2VP_TRICK_LOOP)
+	{
+		real maximum_steering = DEGREES_TO_RADIANS(d->turn_angles[0]);
+		real speed_fraction = d->speed[0] < 0.001f ? 0.0f : (real)fabs(s->speed) / d->speed[0];
+		real steering_fraction = (real)fabs(maximum_steering < 0.001f ? 0.0f : s->steering_angle / maximum_steering);
+		real turn_fraction = d->slide[0] < 0.001f ? 0.0f : s->turn / d->slide[0];
+		real steering_bias = (real)fabs(steering_fraction) * 2.0f;
+		real slip = velocity.j * desired_forward.i - desired_forward.j * velocity.i;
+		real slip_bank = 0.0f, turn_bank, strafe_bank, bank;
+
+		if (fabs(slip) >= 0.001f)
+		{
+			if (slip < 0.0f)
+				slip_bank = MIN(slip + steering_bias, 0.0f) - steering_bias;
+			else
+				slip_bank = MAX(slip - steering_bias, 0.0f) + steering_bias;
+		}
+		turn_bank = maximum_speed > 0.001f ? MAX(speed_fraction, steering_fraction) / maximum_speed * slip_bank * maximum_steering : 0.0f;
+		strafe_bank = turn_fraction * maximum_steering * -0.7f;
+		if (strafe_bank < 0.0f)
+			bank = turn_bank < 0.0f ? MIN(turn_bank, strafe_bank) : strafe_bank + turn_bank;
+		else
+			bank = turn_bank < 0.0f ? strafe_bank + turn_bank : MAX(turn_bank, strafe_bank);
+		{
+			real_vector3d axis;
+
+			h2vp_cross(&desired_forward, &desired_up, &axis);
+			{
+				real_vector3d up = desired_up;
+
+				desired_up.i = axis.i * (real)sin(bank) + up.i * (real)cos(bank);
+				desired_up.j = axis.j * (real)sin(bank) + up.j * (real)cos(bank);
+				desired_up.k = axis.k * (real)sin(bank) + up.k * (real)cos(bank);
+			}
+		}
+	}
+	h2vp_cross(&desired_up, &desired_forward, &desired_left);
+	{
+		/* (the turn from its frame to the desired one: its axis and angle;
+		a turn rate toward it of angle x the maximum turn rate / pi, reached
+		in a tick, by its inertia x the flying torque scale) */
+		real_vector3d error, torque_axis, want;
+		real cosine, angle, rate, scale;
+
+		h2vp_cross(&step->forward, &desired_forward, &error);
+		{
+			real_vector3d e;
+
+			h2vp_cross(&step->left, &desired_left, &e);
+			add_vectors3d(&error, &e, &error);
+			h2vp_cross(&step->up, &desired_up, &e);
+			add_vectors3d(&error, &e, &error);
+		}
+		cosine = PIN((h2vp_dot(&step->forward, &desired_forward) + h2vp_dot(&step->left, &desired_left) +
+			h2vp_dot(&step->up, &desired_up) - 1.0f) * 0.5f, -1.0f, 1.0f);
+		angle = (real)acos(cosine);
+		torque_axis = error;
+		if (h2vp_normalize(&torque_axis) <= 0.0f)
+			angle = 0.0f;
+		rate = angle * DEGREES_TO_RADIANS(d->turn_rate) * 0.31830987f;
+		want = torque_axis;
+		h2vp_scale(&want, rate);
+		alpha.i = (want.i - step->angular_velocity.i) / H2VP_DT;
+		alpha.j = (want.j - step->angular_velocity.j) / H2VP_DT;
+		alpha.k = (want.k - step->angular_velocity.k) / H2VP_DT;
+		/* (the tag's 0: its tags' flying torque scale is 0 - Havok's - , 1
+		here) */
+		scale = (d->flying_torque_scale > 0.0f ? d->flying_torque_scale : 1.0f) * power;
+		h2vp_scale(&alpha, scale);
+		step->angular_acceleration.i += alpha.i;
+		step->angular_acceleration.j += alpha.j;
+		step->angular_acceleration.k += alpha.k;
+	}
+}
+
 /* a velocity change (a tick's) given the body at a point: all of it to
 its centre, and its turn by the body's inertia (this engine's: the
 stand-in's inverse inertia, its mass) */
@@ -1152,6 +1483,9 @@ boolean h2_vehicle_physics_update(
 	speed when the vehicle says so - and the steering) */
 	braking = brake_control || (TEST_FLAG(d->vehicle_flags, 4) &&
 		((throttle > 0.0f && s->speed < 0.0f) || (throttle < 0.0f && s->speed > 0.0f)));
+	/* (a fighter brakes but while it does a trick or boosts, eec90) */
+	if (d->type == H2VP_VEHICLE_TYPE_FIGHTER && (h2vp_trick_fraction(s) > 0.0f || h2_vehicle_boost_scale(vehicle_index) > 1.0f))
+		braking = FALSE;
 	step.steering = h2vp_controls_update(s, vehicle, steering_angle, braking);
 
 	if (d->type == H2VP_VEHICLE_TYPE_JEEP)
@@ -1171,6 +1505,11 @@ boolean h2_vehicle_physics_update(
 		if (!grips)
 			brake = 0.0f;
 		s->last_wheel_speed = wheel_speed;
+	}
+	else if (d->type == H2VP_VEHICLE_TYPE_FIGHTER)
+	{
+		h2vp_wheel_log = FALSE;
+		h2vp_fighter(s, vehicle, &step, vehicle_index, brake_control, power, physics->gravity_scale);
 	}
 	else
 	{
@@ -1208,7 +1547,7 @@ boolean h2_vehicle_physics_update(
 		torque.k += alpha_torque.k / (real)(TICKS_PER_SECOND * TICKS_PER_SECOND);
 		/* (its weight at Halo 2's centre of mass, not the stand-in's - the
 		body turns about the stand-in's: its weight's turn about it) */
-		if (d->has_center_of_mass)
+		if (d->has_center_of_mass && !d->weight_at_body)
 		{
 			float offset[3];
 			real_point3d at;
@@ -1273,6 +1612,21 @@ boolean h2_vehicle_physics_update(
 		add_vectors3d(&vehicle->object.angular_velocity, &angular, &vehicle->object.angular_velocity);
 	}
 
+	/* (efde0: a flying vehicle with power is held inside the level's
+	vehicle floor and ceiling, a soft spring of 6 a second, its vertical
+	speed damped 0.3 a second) */
+	if (d->type == H2VP_VEHICLE_TYPE_FIGHTER && power > 0.0f && global_structure_bsp_get())
+	{
+		real floor = global_structure_bsp_get()->vehicle_floor, ceiling = global_structure_bsp_get()->vehicle_ceiling;
+		real z = vehicle->object.position.z, vz = vehicle->object.translational_velocity.k * TICKS_PER_SECOND;
+		real damping = (real)pow(0.3, H2VP_DT);
+
+		if (floor != 0.0f && z < floor)
+			vehicle->object.translational_velocity.k = ((floor - z) * 6.0f * H2VP_DT + vz * damping) / TICKS_PER_SECOND;
+		if (ceiling != 0.0f && z > ceiling)
+			vehicle->object.translational_velocity.k = ((ceiling - z) * 6.0f * H2VP_DT + vz * damping) / TICKS_PER_SECOND;
+	}
+
 	if (d->type == H2VP_VEHICLE_TYPE_JEEP)
 	{
 		boolean pushed = fabs(throttle) > 0.001f;
@@ -1297,8 +1651,9 @@ boolean h2_vehicle_physics_update(
 	}
 	else
 	{
-		/* (f3010: the ground - the pads touching, upright -, slewed) */
-		real grounded = PIN((real)step.touching_antigrav / (real)d->antigrav_count * MAX(step.up.k, 0.4f), 0.0f, 1.0f);
+		/* (f3010: the ground - the pads touching, upright -, slewed; a
+		fighter has none) */
+		real grounded = d->antigrav_count > 0 ? PIN((real)step.touching_antigrav / (real)d->antigrav_count * MAX(step.up.k, 0.4f), 0.0f, 1.0f) : 0.0f;
 
 		if (grounded - s->ground > 0.1f)
 			s->ground += 0.1f;
@@ -1416,6 +1771,62 @@ boolean h2_vehicle_physics_rider_ejected(
 	*handled = TRUE;
 	delay = (long)floor((s->definition->turnover_time > 0.0f ? s->definition->turnover_time : 0.55f) * TICKS_PER_SECOND + 0.5f);
 	return s->upside_down_ticks > 0 && s->upside_down_ticks > delay;
+}
+
+/* (h2_vehicle_wrecks.c, as a vehicle dies, on the machine that runs the
+game) its death's push: Halo 2's destroyed response's transition effect's
+acceleration (the Warthog's trans_main_destroyed: 2 at its "explosion"
+marker, facing up), taken as that velocity change (a second's) along the
+marker's facing at the marker - the body lifted there, and turned by the
+point's place about its centre of mass (the Warthog's explosion behind
+its centre: its tail kicks up). The Ghost's (3 at its cockpit, backward)
+is left out: the owner's MCC frames have its wreck where it died
+(h2_vehicle_wreck_explosion_ignore); HALO_H2_DEATH_PUSH_ALL gives it too.
+FALSE: none (HALO_H2_NO_DEATH_PUSH) */
+boolean h2_vehicle_physics_death_push(
+	long vehicle_index)
+{
+	struct vehicle_datum *vehicle = (struct vehicle_datum *)object_try_and_get(vehicle_index);
+	struct object_definition *object_definition;
+	struct h2vp_definition const *d;
+	real_vector3d left, direction, change;
+	real_point3d at;
+	real_point3d com = { 0.0f, 0.0f, 0.0f };
+	float const *place, *facing;
+	real x, y, z;
+
+	if (!vehicle || vehicle->object.type != _object_type_vehicle || getenv("HALO_H2_NO_DEATH_PUSH") ||
+		(d = h2vp_definition_of(vehicle->definition_index)) == NULL || !d->has_death_push ||
+		(d->type == H2VP_VEHICLE_TYPE_SCOUT && !getenv("HALO_H2_DEATH_PUSH_ALL")))
+	{
+		return FALSE;
+	}
+	object_definition = object_definition_get(vehicle->definition_index);
+	if (object_definition->object.physics.index != NONE)
+		com = physics_definition_get(object_definition->object.physics.index)->center_of_mass;
+	h2vp_cross(&vehicle->object.up, &vehicle->object.forward, &left);
+	place = d->death_push_position;
+	facing = d->death_push_direction;
+	x = place[0] - com.x;
+	y = place[1] - com.y;
+	z = place[2] - com.z;
+	at.x = vehicle->object.position.x + vehicle->object.forward.i * x + left.i * y + vehicle->object.up.i * z;
+	at.y = vehicle->object.position.y + vehicle->object.forward.j * x + left.j * y + vehicle->object.up.j * z;
+	at.z = vehicle->object.position.z + vehicle->object.forward.k * x + left.k * y + vehicle->object.up.k * z;
+	direction.i = vehicle->object.forward.i * facing[0] + left.i * facing[1] + vehicle->object.up.i * facing[2];
+	direction.j = vehicle->object.forward.j * facing[0] + left.j * facing[1] + vehicle->object.up.j * facing[2];
+	direction.k = vehicle->object.forward.k * facing[0] + left.k * facing[1] + vehicle->object.up.k * facing[2];
+	if (h2vp_normalize(&direction) <= 0.0f)
+		return FALSE;
+	change = direction;
+	h2vp_scale(&change, d->death_push_acceleration / (real)TICKS_PER_SECOND);
+	h2vp_point_impulse(vehicle_index, &at, &change);
+	if (getenv("HALO_H2_WRECK_TRACE"))
+		platform_log("h2 wrecks: %08lx death push %.2f wu/s along %.2f %.2f %.2f at %.2f %.2f %.2f: velocity %.2f %.2f %.2f, spin %.1f deg/s",
+			(unsigned long)vehicle_index, d->death_push_acceleration, direction.i, direction.j, direction.k, at.x, at.y, at.z,
+			vehicle->object.translational_velocity.i * TICKS_PER_SECOND, vehicle->object.translational_velocity.j * TICKS_PER_SECOND,
+			vehicle->object.translational_velocity.k * TICKS_PER_SECOND, RADIANS_TO_DEGREES(h2vp_length(&vehicle->object.angular_velocity) * TICKS_PER_SECOND));
+	return TRUE;
 }
 
 /* (damage.c) an impulse (a velocity, a tick's) on a Halo 2 force model's

@@ -72,6 +72,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "sound/sound_definitions.h"
 #include "h2_projectiles.h"
 #include "h2_vehicle_physics.h"
+#include "physics/physics_definitions.h"
 #undef tag_id
 
 /* ---------- constants */

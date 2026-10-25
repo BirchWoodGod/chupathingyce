@@ -53,6 +53,7 @@ struct h2v_piece
 {
 	char const *render_model;
 	float offset[3];            /* where its origin is in the vehicle */
+	char const *marker;         /* (else) its origin at this marker of the first piece's (Halo 2's variant's child object's parent marker) */
 };
 
 static struct h2v_skeleton_node const h2v_warthog_skeleton[] =
@@ -142,6 +143,51 @@ static struct h2v_rename const h2v_ghost_names[] =
 	{ NULL, NULL },
 };
 
+/* the Banshee on the stand-in Ghost's rig, its nodes where Halo 2's are
+(their default places, under its hull): its cab the Ghost's guns, its
+rudders the Ghost's flaps (turned by its steering, as Halo 2's are), the
+seat empty; each a node of its own, so its collision model's BSPs (one a
+node) all stay */
+static struct h2v_skeleton_node const h2v_banshee_skeleton[] =
+{
+	{ "frame hull", -1, { -0.02f, 0.0f, 0.425f } },
+	{ "frame guns", 0, { 0.436763f, 0.0f, 0.21616f } },
+	{ "frame left flap", 0, { -0.600604f, 0.238888f, 0.257062f } },
+	{ "frame right flap", 0, { -0.600604f, -0.241147f, 0.257062f } },
+	{ "frame seat", 0, { 0.0f, 0.0f, 0.0f } },
+};
+
+static struct h2v_rename const h2v_banshee_names[] =
+{
+	{ "hull", "frame hull" }, { "cab", "frame guns" }, { "left rudder", "frame left flap" }, { "right rudder", "frame right flap" },
+	{ NULL, NULL },
+};
+
+/* the Wraith on the stand-in Ghost's rig (its nodes' places its model's,
+h2v_model_reorder): its hull, its hatch the seat's node, its retros the
+flaps' (turned by its steering), its wings and their suspensions rigid on
+its hull, its mortar (a child object in Halo 2, at its "turret" marker)
+on the guns' node */
+static struct h2v_skeleton_node const h2v_wraith_skeleton[] =
+{
+	{ "frame hull", -1, { 0.0f, 0.0f, 0.0f } },
+	{ "frame guns", 0, { 0.0f, 0.0f, 0.0f } },
+	{ "frame left flap", 0, { 0.0f, 0.0f, 0.0f } },
+	{ "frame right flap", 0, { 0.0f, 0.0f, 0.0f } },
+	{ "frame seat", 0, { 0.0f, 0.0f, 0.0f } },
+};
+
+static struct h2v_rename const h2v_wraith_names[] =
+{
+	{ "hull", "frame hull" }, { "hatch", "frame seat" }, { "left retro", "frame left flap" }, { "right retro", "frame right flap" },
+	{ "l wing suspension", "frame hull" }, { "r wing suspension", "frame hull" }, { "left back wing", "frame hull" },
+	{ "right back wing", "frame hull" },
+	{ "root", "frame guns" }, { "backhatch", "frame guns" }, { "gun arm", "frame guns" }, { "gun top l casing", "frame guns" },
+	{ "gun top r casing", "frame guns" }, { "gun center", "frame guns" }, { "gun l siding", "frame guns" },
+	{ "gun r siding", "frame guns" }, { "gun slide", "frame guns" },
+	{ NULL, NULL },
+};
+
 /* the vehicles converted: the netgame collection's name, the kit's
 vehicle it is made from, its skeleton and Halo 2's names for it, its
 pieces, and (a Gauss Warthog's) Halo 2's weapon its gun becomes */
@@ -157,6 +203,8 @@ static struct h2v_kind
 	boolean gun_bolt;           /* (the gauss cannon) its projectile the kit's rocket made a bolt; else the stand-in gun's own, made Halo 2's */
 	boolean unturned;           /* (the turret) its nodes' default turns made none (h2v_model_unturn) */
 	boolean own_collision;      /* (the turret) a collision model and seat camera of Halo 2's own (two more tags: h2v_tags) */
+	boolean own_body;           /* (a vehicle not of its stand-in's shape) its stand-in's physics with Halo 2's centre of mass (one more tag: h2v_tags) */
+	boolean gun_arc;            /* (gun_bolt) its bolt falls by Halo 2's projectile's gravity scale (the Wraith's mortar) */
 } const h2v_kinds[] =
 {
 	{
@@ -189,6 +237,21 @@ static struct h2v_kind
 		},
 		"objects\\vehicles\\ghost\\weapon\\ghost_gun", FALSE,
 	},
+	{
+		"banshee", "vehicles\\ghost\\ghost_mp", h2v_banshee_skeleton, 5, h2v_banshee_names,
+		{
+			{ "objects\\vehicles\\banshee\\banshee", { 0.0f, 0.0f, 0.0f } },
+		},
+		"objects\\vehicles\\banshee\\weapon\\banshee_gun", FALSE, TRUE, TRUE, TRUE,
+	},
+	{
+		"wraith", "vehicles\\ghost\\ghost_mp", h2v_wraith_skeleton, 5, h2v_wraith_names,
+		{
+			{ "objects\\vehicles\\wraith\\wraith", { 0.0f, 0.0f, 0.0f } },
+			{ "objects\\vehicles\\wraith\\turrets\\mortar\\mortar", { 0.0f, 0.0f, 0.0f }, "turret" },
+		},
+		"objects\\vehicles\\wraith\\turrets\\mortar\\mortar_turret_mp", TRUE, TRUE, TRUE, TRUE, TRUE,
+	},
 };
 
 struct h2v_vehicle
@@ -204,6 +267,7 @@ struct h2v_vehicle
 	float gun_rate_times[2];    /* (its barrel's spin up and down, seconds) */
 	float gun_error[2];         /* (its barrel's error angles, radians) */
 	float gun_velocity;
+	float gun_gravity;          /* (its projectile's air gravity scale, 0x164) */
 	float gun_damage[3];
 	float gun_radius[2];
 	long gun_damage_tag;        /* Halo 2's gun's damage effect (NONE: none): its damage groups (h2_damage.c) */
@@ -315,8 +379,12 @@ H2_ALIGN static long h2v_tag_named(struct h2_cache *cache, unsigned long group, 
 
 /* the model's nodes put in the skeleton's order (those it lacks made, with
 the skeleton's defaults and no vertices), its vertices' nodes and markers
-moved with them; FALSE if a node of the model is not the skeleton's */
-H2_ALIGN static boolean h2v_model_reorder(struct h2w_model *m, struct h2v_skeleton_node const *skeleton, long count)
+moved with them; FALSE if a node of the model is not the skeleton's.
+from_model (an unturned model's): a node the model has placed where its
+default is (its inverse's place, less its parent's), not at the
+skeleton's translation - a vehicle on a rig not its own (the Wraith's
+mortar at its hull's "turret" marker) */
+H2_ALIGN static boolean h2v_model_reorder(struct h2w_model *m, struct h2v_skeleton_node const *skeleton, long count, boolean from_model)
 {
 	struct h2w_node nodes[H2W_MAXIMUM_NODES];
 	short map[H2W_MAXIMUM_NODES];
@@ -344,10 +412,20 @@ H2_ALIGN static boolean h2v_model_reorder(struct h2w_model *m, struct h2v_skelet
 		struct h2w_node *n = &nodes[k];
 		int c;
 
-		for (c = 0; c < 3; c++)
-			world[k][c] = skeleton[k].translation[c] + (skeleton[k].parent >= 0 ? world[skeleton[k].parent][c] : 0.0f);
 		for (i = 0; i < m->node_count && map[i] != k; i++)
 			;
+		if (i < m->node_count && from_model)
+		{
+			float const *inv = m->nodes[i].inverse;
+
+			for (c = 0; c < 3; c++)
+				world[k][c] = -(inv[3 * c] * inv[9] + inv[3 * c + 1] * inv[10] + inv[3 * c + 2] * inv[11]);
+		}
+		else
+		{
+			for (c = 0; c < 3; c++)
+				world[k][c] = skeleton[k].translation[c] + (skeleton[k].parent >= 0 ? world[skeleton[k].parent][c] : 0.0f);
+		}
 		if (i < m->node_count)
 			*n = m->nodes[i];
 		else
@@ -363,6 +441,11 @@ H2_ALIGN static boolean h2v_model_reorder(struct h2w_model *m, struct h2v_skelet
 		}
 		n->parent = skeleton[k].parent;
 		memcpy(n->translation, skeleton[k].translation, sizeof(n->translation));
+		if (from_model)
+		{
+			for (c = 0; c < 3; c++)
+				n->translation[c] = world[k][c] - (skeleton[k].parent >= 0 ? world[skeleton[k].parent][c] : 0.0f);
+		}
 	}
 	memcpy(m->nodes, nodes, sizeof(nodes[0]) * count);
 	m->node_count = count;
@@ -453,6 +536,98 @@ H2_ALIGN static boolean h2v_marker_place(struct h2w_model const *m, char const *
 	return FALSE;
 }
 
+/* (h2v_physics_read) its death's push: its hlmt's damage info (0x60,
+0xF8 each) damage sections (0xBC, 0x38 each: name, flags, vitality, instant
+responses at 0xC, 0x50 each: new state 0x20 - 4 destroyed -, transition
+effect 0xC); the first destroyed response with a transition effect whose
+events (0x14, 0x38 each) have an acceleration (0x28, 0x14 each: location
+4, acceleration 8, inner and outer cone 0xC, 0x10) at a location (the
+effect's 0xC, a marker's name each) the model has */
+H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehicle *v, struct h2vp_definition *p)
+{
+	long hlmt = h2v_tag_named(cache, 'hlmt', h2v_kinds[v->kind].pieces[0].render_model);
+	struct h2_cache_tag t;
+	long count, section_count, s;
+	unsigned long info, sections;
+
+	if (hlmt == NONE || !h2_cache_tag_get(cache, hlmt, &t) || !h2_cache_block(cache, t.address + 0x60, 0xF8, &count, &info) || count < 1 ||
+		!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+	{
+		return;
+	}
+	for (s = 0; s < section_count && !p->has_death_push; s++)
+	{
+		long response_count, r;
+		unsigned long responses;
+
+		if (!h2_cache_block(cache, sections + 0x38 * (unsigned long)s + 0xC, 0x50, &response_count, &responses))
+			continue;
+		for (r = 0; r < response_count && !p->has_death_push; r++)
+		{
+			unsigned long response = responses + 0x50 * (unsigned long)r;
+			long effect = h2_cache_reference(cache, response + 0xC), event_count, e, location_count;
+			unsigned long events, locations;
+			struct h2_cache_tag et;
+
+			if ((h2_cache_read32(cache, response + 0x20) & 0xFFFF) != 4 || effect == NONE || !h2_cache_tag_get(cache, effect, &et) ||
+				et.group_tag != 'effe' || !h2_cache_block(cache, et.address + 0x14, 0x38, &event_count, &events) ||
+				!h2_cache_block(cache, et.address + 0xC, 4, &location_count, &locations))
+			{
+				continue;
+			}
+			for (e = 0; e < event_count && !p->has_death_push; e++)
+			{
+				long acceleration_count, a;
+				unsigned long accelerations;
+
+				if (!h2_cache_block(cache, events + 0x38 * (unsigned long)e + 0x28, 0x14, &acceleration_count, &accelerations))
+					continue;
+				for (a = 0; a < acceleration_count && !p->has_death_push; a++)
+				{
+					unsigned long at = accelerations + 0x14 * (unsigned long)a;
+					short location = (short)((h2_cache_read32(cache, at + 4)) & 0xFFFF);
+					float acceleration = h2w_read_real(cache, at + 8);
+					char marker[64];
+					long m;
+
+					if (acceleration <= 0.0f || acceleration > 50.0f || location < 0 || location >= location_count)
+						continue;
+					h2w_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)location), marker, sizeof(marker));
+					for (m = 0; m < v->model.marker_count && strcmp(v->model.markers[m].name, marker); m++)
+						;
+					if (m == v->model.marker_count || !h2v_marker_place(&v->model, marker, p->death_push_position))
+						continue;
+					/* (the marker's direction: its turn's forward, in its
+					node's default - as h2v_marker_place reads its place) */
+					{
+						struct h2w_marker const *mk = &v->model.markers[m];
+						float const *inv = v->model.nodes[mk->node].inverse;
+						float const *q = mk->rotation;
+						float local[3], world[3];
+						int c;
+
+						/* (the quaternion's forward axis: x) */
+						local[0] = 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2]);
+						local[1] = 2.0f * (q[0] * q[1] + q[2] * q[3]);
+						local[2] = 2.0f * (q[0] * q[2] - q[1] * q[3]);
+						for (c = 0; c < 3; c++)
+							world[c] = inv[3 * c] * local[0] + inv[3 * c + 1] * local[1] + inv[3 * c + 2] * local[2];
+						for (c = 0; c < 3; c++)
+							p->death_push_direction[c] = world[c];
+					}
+					p->death_push_acceleration = acceleration;
+					p->death_push_cone = h2w_read_real(cache, at + 0x10);
+					p->has_death_push = 1;
+					platform_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, a cone of %.0f degrees): %s",
+						v->name, acceleration, marker, p->death_push_position[0], p->death_push_position[1], p->death_push_position[2],
+						p->death_push_direction[0], p->death_push_direction[1], p->death_push_direction[2], p->death_push_cone,
+						h2_cache_tag_name(cache, effect));
+				}
+			}
+		}
+	}
+}
+
 /* Halo 2's force model's values (h2_vehicle_physics.h) from its vehi tag
 (at vehicle): the havok vehicle physics struct at 0x2AC (its anti-gravity
 points at +0x3C, friction points at +0x44, 0x4C each, each at its marker),
@@ -490,6 +665,51 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 	p->seat_entrance_scale = h2w_read_real(cache, vehicle + 0x274);
 	p->seat_exit_scale = h2w_read_real(cache, vehicle + 0x278);
 	p->boost_peak_power = h2w_read_real(cache, vehicle + 0x1D0);
+	p->boost_rise_power = h2w_read_real(cache, vehicle + 0x1D4);
+	p->boost_peak_time = h2w_read_real(cache, vehicle + 0x1D8);
+	p->boost_fall_power = h2w_read_real(cache, vehicle + 0x1DC);
+	p->boost_dead_time = h2w_read_real(cache, vehicle + 0x1E0);
+	/* (its boost's sound: its attachments - 0x94, 0x18 each: the type a
+	reference, its primary scale a string id after its marker - that are looping
+	sounds scaled by "boost"; each the in and loop of its first track,
+	made the level's sounds, h2w_sound) */
+	if (h2_cache_block(cache, vehicle + 0x94, 0x18, &count, &block))
+	{
+		long sounds = 0;
+
+		for (i = 0; i < count && sounds < 2; i++)
+		{
+			unsigned long at = block + 0x18 * (unsigned long)i;
+			long type = h2_cache_reference(cache, at);
+			struct h2_cache_tag a;
+			char scale[64], folder[128], name[160];
+			char const *tag_name, *last;
+
+			int q;
+
+			/* (its primary scale: the first string id set after its marker,
+			as h2_effects.c reads it - its change color a short before it) */
+			for (q = 0, scale[0] = 0; q < 3 && !scale[0]; q++)
+			{
+				unsigned long id = h2_cache_read32(cache, at + 0xC + 4 * (unsigned long)q);
+
+				if (id)
+					h2w_name(cache, id, scale, sizeof(scale));
+			}
+			if (type == NONE || !h2_cache_tag_get(cache, type, &a) || a.group_tag != 'lsnd' || strcmp(scale, "boost") ||
+				!(tag_name = h2_cache_tag_name(cache, type)) || strncmp(tag_name, "sound\\", 6) || !(last = strrchr(tag_name, '\\')))
+			{
+				continue;
+			}
+			snprintf(folder, sizeof(folder), "%.*s\\track1\\", (int)(last - tag_name), tag_name);
+			snprintf(name, sizeof(name), "%sin", folder);
+			h2w_sound(cache, h2v_tag_named(cache, 'snd!', name));
+			snprintf(name, sizeof(name), "%sloop", folder);
+			if (h2w_sound(cache, h2v_tag_named(cache, 'snd!', name)) == NONE)
+				continue;
+			snprintf(p->boost_sounds[sounds++], sizeof(p->boost_sounds[0]), "%s", folder + 6);
+		}
+	}
 	p->physics_flags = h2_cache_read32(cache, physics);
 	p->ground_friction = h2w_read_real(cache, physics + 0x4);
 	p->ground_depth = h2w_read_real(cache, physics + 0x8);
@@ -672,6 +892,8 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 		if (biped != NONE && h2_cache_tag_get(cache, biped, &t))
 			p->rider_mass = h2w_read_real(cache, t.address + 0x274);
 	}
+	h2v_death_push_read(cache, v, p);
+	p->weight_at_body = h2v_kinds[v->kind].own_body;
 	platform_log("h2 vehicles: %s: force model type %d control %d kind %d, mass %.1f (damping %.3f, %.3f, centre %.3f %.3f %.3f), %ld friction points, %ld anti-gravity points, %ld gears, turnover %.2f s",
 		v->name, p->type, p->control, p->specific_type, p->mass, p->linear_damping, p->angular_damping, p->center_of_mass[0], p->center_of_mass[1],
 		p->center_of_mass[2], p->friction_count, p->antigrav_count, p->gear_count, p->turnover_time);
@@ -713,9 +935,20 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	for (p = 0; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model; p++)
 	{
 		long tag = h2v_tag_named(cache, 'mode', k->pieces[p].render_model);
+		float at[3];
+		float const *offset = k->pieces[p].offset;
 
 		v->model.piece_region = p ? "hull" : NULL;
-
+		/* (at a marker of the first piece's: Halo 2's child object's place) */
+		if (k->pieces[p].marker && p > 0)
+		{
+			if (!h2v_marker_place(&v->model, k->pieces[p].marker, at))
+			{
+				platform_log("h2 vehicles: %s: no marker '%s' for its %s: left out", k->collection, k->pieces[p].marker, k->pieces[p].render_model);
+				continue;
+			}
+			offset = at;
+		}
 		if (tag != NONE)
 		{
 			/* (the detail asked for, else the nearest the model has: the
@@ -727,7 +960,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			{
 				short detail = details[d] < 0 ? h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT) : details[d];
 
-				if (h2w_model_add_renamed(build, &v->model, tag, NULL, detail, FALSE, k->names, k->pieces[p].offset))
+				if (h2w_model_add_renamed(build, &v->model, tag, NULL, detail, FALSE, k->names, offset))
 				{
 					piece_count++;
 					break;
@@ -771,7 +1004,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	turret's gun lies turned in its default; markers moved with them) */
 	if (piece_count && h2v_kinds[kind].unturned && !getenv("HALO_H2_TURRET_AS_IS"))
 		h2v_model_unturn(&v->model);
-	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count) || !h2w_model_finish(build, &v->model))
+	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count, k->own_body) || !h2w_model_finish(build, &v->model))
 	{
 		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
 		if (getenv("HALO_H2_DEBUG_MARKERS"))
@@ -1005,6 +1238,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 				if (damage == NONE)
 					damage = h2_cache_reference(cache, projectile_tag.address + 0x100);
 				v->gun_velocity = h2w_read_real(cache, projectile_tag.address + 0x17C);
+				v->gun_gravity = h2w_read_real(cache, projectile_tag.address + 0x164);
 				if (damage != NONE && h2_cache_tag_get(cache, damage, &damage_tag))
 				{
 					v->gun_damage_tag = damage;
@@ -1117,7 +1351,14 @@ H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
 {
 	/* (its vehicle, its gun's, its force model's values, and (own
 	collision) its collision model and its seat's camera track) */
-	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0);
+	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0) + (h2v_kinds[v->kind].own_body ? 1 : 0);
+}
+
+/* (own body) its physics' tag: after its force model's values and its
+collision model and camera track */
+H2_ALIGN static long h2v_body_tag(struct h2v_vehicle const *v)
+{
+	return v->tag + (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0);
 }
 
 /* the force model's values' tag (from the vehicles' first; its collision
@@ -1160,6 +1401,12 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	{
 		*group = 'str#';
 		snprintf(text, size, "h2\\vehicles\\%s physics", h2v.vehicles[i]->name);
+		return;
+	}
+	if (h2v_kinds[h2v.vehicles[i]->kind].own_body && index == h2v_body_tag(h2v.vehicles[i]))
+	{
+		*group = 'phys';
+		snprintf(text, size, "h2\\vehicles\\%s body", h2v.vehicles[i]->name);
 		return;
 	}
 	if (index == h2v_physics_tag(h2v.vehicles[i]) + 1)
@@ -1810,6 +2057,55 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				fprintf(stderr, " %.3f", readf(region_at(r, root + 0x2F8 + 4 * q)));
 			fprintf(stderr, "\n");
 		}
+		/* (own body: the stand-in's physics, its centre of mass Halo 2's - but
+as low as the stand-in's: a Banshee's, high over the Ghost's few mass
+points, rolled it over on the ground - and its mass points - its hull
+against the world - moved under it, level:
+Halo 2's body turns about its own centre, which a Banshee's on a Ghost's
+physics did not - its weight tipped it over on the ground) */
+		if (h2v_kinds[v->kind].own_body && v->physics.has_center_of_mass)
+		{
+			long base_physics = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.physics) + 12));
+			unsigned long physics_root = base_physics >= 0 ? h2w_root(r, instances, base_physics) : 0;
+
+			if (physics_root)
+			{
+				long body_index = first + h2v_body_tag(v), m, count;
+				unsigned long body = h2w_tag_copy(r, physics_root, sizeof(struct physics_definition), 'phys'), points;
+				float from[3], dx, dy;
+
+				if (r->b.failed)
+					break;
+				write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * body_index + 20), r->link + body);
+				from[0] = readf(region_at(r, body + offsetof(struct physics_definition, center_of_mass.x)));
+				from[1] = readf(region_at(r, body + offsetof(struct physics_definition, center_of_mass.y)));
+				from[2] = readf(region_at(r, body + offsetof(struct physics_definition, center_of_mass.z)));
+				dx = v->physics.center_of_mass[0] - from[0];
+				dy = v->physics.center_of_mass[1] - from[1];
+				writef(region_at(r, body + offsetof(struct physics_definition, center_of_mass.x)), v->physics.center_of_mass[0]);
+				writef(region_at(r, body + offsetof(struct physics_definition, center_of_mass.y)), v->physics.center_of_mass[1]);
+				count = (long)read32(region_at(r, body + offsetof(struct physics_definition, mass_points)));
+				points = read32(region_at(r, body + offsetof(struct physics_definition, mass_points) + 4));
+				for (m = 0; m < count && points; m++)
+				{
+					unsigned long at = points - r->link + sizeof(struct mass_point_definition) * (unsigned long)m;
+
+					writef(region_at(r, at + offsetof(struct mass_point_definition, position.x)),
+						readf(region_at(r, at + offsetof(struct mass_point_definition, position.x))) + dx);
+					writef(region_at(r, at + offsetof(struct mass_point_definition, position.y)),
+						readf(region_at(r, at + offsetof(struct mass_point_definition, position.y))) + dy);
+				}
+				region_reference(r, root + offsetof(struct unit_definition, object.physics), 'phys', tag_id(body_index));
+				platform_log("h2 vehicles: %s: its body the stand-in's, centre of mass %.3f %.3f %.3f (Halo 2's %.3f %.3f %.3f), %ld mass points moved %.3f %.3f",
+					v->name, v->physics.center_of_mass[0], v->physics.center_of_mass[1], from[2], v->physics.center_of_mass[0],
+					v->physics.center_of_mass[1], v->physics.center_of_mass[2],
+					count, dx, dy);
+			}
+		}
+		/* (its own collision model: it is hit, destroyed and collides as
+Halo 2's is) */
+		if (h2v_own_collision(v) && strcmp(v->name, "h_turret_ap"))
+			region_reference(r, root + offsetof(struct unit_definition, object.collision_model), 'coll', tag_id(first + h2v_physics_tag(v) + 1));
 		/* (the anti-personnel turret: Halo 2's turret, type 6, fixed where
 		it stands - no physics -, nothing to collide with - the stand-in's
 		is a Warthog's -, its gunner's seat alone) */
@@ -1927,7 +2223,9 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 									memcpy(region_at(r, to), region_at(r, from - r->link), (unsigned long)count * sizeof(struct object_attachment_definition));
 							}
 						}
-						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_gravity_scale)), 0.0f);
+						/* (the mortar's falls: Halo 2's gravity scale) */
+						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.air_gravity_scale)),
+							h2v_kinds[v->kind].gun_arc ? v->gun_gravity : 0.0f);
 						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.guided_angular_velocity)), 0.0f);
 					}
 					if (v->gun_velocity > 0.0f)
