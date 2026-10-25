@@ -1865,10 +1865,10 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 					a bright core fading to nothing at the card's edges; its
 					green and blue a noise. All three's most drew the whole
 					card, hard edged) */
-					float r = mp[2] / 255.0f - 0.22f;
+					float r = mp[2] / 255.0f - 0.18f;
 
-					m = r > 0.0f ? r / 0.78f : 0.0f;
-					m = m * m * (3.0f - 2.0f * m);
+					m = r > 0.0f ? r / 0.82f : 0.0f;
+					m = sqrtf(m);
 					/* (the teleporters' energy as plasma_alpha's three bands
 					about the noise's middle: wide (its second constant, green),
 					medium (its first, cyan), sharp (its fourth, yellow-white) -
@@ -1876,14 +1876,14 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 					float d = fabsf(v - 0.5f);
 					float bands[3];
 
-					bands[0] = 1.0f - d * 2.2f;
+					bands[0] = 1.0f - d * 1.6f;
 					bands[1] = 1.0f - d * 5.0f;
 					bands[2] = 1.0f - d * 10.0f;
 					for (c = 0; c < 3; c++)
 						bands[c] = bands[c] < 0.0f ? 0.0f : bands[c] * bands[c] * m;
 					for (c = 0; c < 3; c++)
 					{
-						float value = 0.9f * bands[0] * (float)((colours[1] >> (8 * c)) & 255) +
+						float value = 1.1f * bands[0] * (float)((colours[1] >> (8 * c)) & 255) +
 							0.5f * bands[1] * (float)((colours[0] >> (8 * c)) & 255) +
 							0.8f * bands[2] * (float)((colours[3] >> (8 * c)) & 255);
 
