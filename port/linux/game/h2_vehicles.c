@@ -303,6 +303,7 @@ static struct h2v_kind
 	boolean places_from_model;  /* its nodes' places its model's (h2v_model_reorder from_model; own_body's always) */
 	boolean placed_only;        /* made only on a level that places one (its netgame items' collections): its models and the kit's stand-in otherwise not loaded */
 	struct h2v_seat_name const *seat_names; /* (NULL: the Warthog's and Ghost's) its stand-in's seats as Halo 2's */
+	boolean own_graph;          /* its own rig and graph: Halo 2's nodes as they are (no stand-in rig), its animations Halo 2's (h2v_graph_make; one more tag) */
 } const h2v_kinds[] =
 {
 	{
@@ -341,7 +342,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\banshee\\banshee", { 0.0f, 0.0f, 0.0f } },
 		},
 		"objects\\vehicles\\banshee\\weapon\\banshee_gun", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
-		h2v_banshee_seats,
+		h2v_banshee_seats, TRUE,
 	},
 	{
 		"wraith", "vehicles\\ghost\\ghost_mp", h2v_wraith_skeleton, 5, h2v_wraith_names,
@@ -350,7 +351,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\wraith\\turrets\\mortar\\mortar", { 0.0f, 0.0f, 0.0f }, "turret" },
 		},
 		"objects\\vehicles\\wraith\\turrets\\mortar\\mortar_turret_mp", TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE,
-		h2v_wraith_seats,
+		h2v_wraith_seats, TRUE,
 	},
 	{
 		"scorpion", "vehicles\\scorpion\\scorpion_mp", h2v_scorpion_skeleton, 11, h2v_scorpion_names,
@@ -367,7 +368,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\spectre\\turrets\\plasma\\plasma", { 0.0f, 0.0f, 0.0f }, "turret" },
 		},
 		"objects\\vehicles\\spectre\\plasma_turret\\weapon\\plasma_turret", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
-		h2v_spectre_seats,
+		h2v_spectre_seats, TRUE,
 	},
 	{
 		"c_turret_mp", "vehicles\\warthog\\warthog", h2v_plasma_cannon_skeleton, 18, h2v_plasma_cannon_names,
@@ -375,7 +376,7 @@ static struct h2v_kind
 			{ "objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon", { 0.0f, 0.0f, 0.0f } },
 		},
 		"objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon", FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE,
-		h2v_plasma_cannon_seats,
+		h2v_plasma_cannon_seats, TRUE,
 	},
 };
 
@@ -435,6 +436,22 @@ struct h2v_vehicle
 	"<name> collision" -, its gunner's seat's camera: marker, pitch range
 	and its first track's control points - its "<name> camera") */
 	long h2_collision, h2_render_model;
+	/* (own graph) each node's Halo 2 frame before it was unturned: its
+	default turn in the model (W, rows: local to model), its parent's (Wp),
+	its default translation from its Halo 2 parent, its translation here
+	(from its parent here); the turn convention of Halo 2's quaternions
+	(h2v_native_convention: 0 as written, 1 transposed); its graph */
+	struct h2v_native_node
+	{
+		float W[9], Wp[9], Dt[3], t[3];
+	} native[H2W_MAXIMUM_NODES];
+	int convention;
+	struct h2w_graph *graph;
+	/* (its animations' blend screens: Halo 2's aiming screen bounds - right
+	and left yaw a frame, their frame counts, down and up pitch a frame,
+	theirs -, has_screen 0 none) */
+	unsigned char screens[H2W_MAXIMUM_ANIMATIONS][0x18];
+	boolean has_screen[H2W_MAXIMUM_ANIMATIONS];
 	char camera_marker[32];
 	float camera_pitch[2];
 	long camera_point_count;
@@ -660,6 +677,415 @@ H2_ALIGN static boolean h2v_marker_place(struct h2w_model const *m, char const *
 		return TRUE;
 	}
 	return FALSE;
+}
+
+/* ---------- private code: a vehicle on its own rig (own_graph) */
+
+/* a Halo 2 quaternion's turn (x, y, z, w) as a 3x3 (rows), the convention
+(0 the formula's, 1 transposed) the rig's own inverses agree with */
+H2_ALIGN static void h2v_quaternion_matrix(float const *q, int convention, float *m)
+{
+	float x = q[0], y = q[1], z = q[2], w = q[3];
+	float r[9];
+	int i, j;
+
+	r[0] = 1.0f - 2.0f * (y * y + z * z); r[1] = 2.0f * (x * y - z * w); r[2] = 2.0f * (x * z + y * w);
+	r[3] = 2.0f * (x * y + z * w); r[4] = 1.0f - 2.0f * (x * x + z * z); r[5] = 2.0f * (y * z - x * w);
+	r[6] = 2.0f * (x * z - y * w); r[7] = 2.0f * (y * z + x * w); r[8] = 1.0f - 2.0f * (x * x + y * y);
+	for (i = 0; i < 3; i++)
+	{
+		for (j = 0; j < 3; j++)
+			m[3 * i + j] = convention ? r[3 * j + i] : r[3 * i + j];
+	}
+}
+
+/* (its inverse) a 3x3 as a Halo 2 quaternion of the convention */
+H2_ALIGN static void h2v_matrix_quaternion(float const *in, int convention, float *q)
+{
+	float m[9], trace;
+	int i, j;
+
+	for (i = 0; i < 3; i++)
+	{
+		for (j = 0; j < 3; j++)
+			m[3 * i + j] = convention ? in[3 * j + i] : in[3 * i + j];
+	}
+	trace = m[0] + m[4] + m[8];
+	if (trace > 0.0f)
+	{
+		float r = sqrtf(trace + 1.0f) * 2.0f;
+
+		q[3] = 0.25f * r; q[0] = (m[7] - m[5]) / r; q[1] = (m[2] - m[6]) / r; q[2] = (m[3] - m[1]) / r;
+	}
+	else if (m[0] > m[4] && m[0] > m[8])
+	{
+		float r = sqrtf(1.0f + m[0] - m[4] - m[8]) * 2.0f;
+
+		q[3] = (m[7] - m[5]) / r; q[0] = 0.25f * r; q[1] = (m[1] + m[3]) / r; q[2] = (m[2] + m[6]) / r;
+	}
+	else if (m[4] > m[8])
+	{
+		float r = sqrtf(1.0f + m[4] - m[0] - m[8]) * 2.0f;
+
+		q[3] = (m[2] - m[6]) / r; q[0] = (m[1] + m[3]) / r; q[1] = 0.25f * r; q[2] = (m[5] + m[7]) / r;
+	}
+	else
+	{
+		float r = sqrtf(1.0f + m[8] - m[0] - m[4]) * 2.0f;
+
+		q[3] = (m[3] - m[1]) / r; q[0] = (m[2] + m[6]) / r; q[1] = (m[5] + m[7]) / r; q[2] = 0.25f * r;
+	}
+}
+
+/* a = b c (3x3, rows) */
+H2_ALIGN static void h2v_matrix_multiply(float const *b, float const *c, float *a)
+{
+	float o[9];
+	int i, j;
+
+	for (i = 0; i < 3; i++)
+	{
+		for (j = 0; j < 3; j++)
+			o[3 * i + j] = b[3 * i] * c[j] + b[3 * i + 1] * c[3 + j] + b[3 * i + 2] * c[6 + j];
+	}
+	memcpy(a, o, sizeof(o));
+}
+
+H2_ALIGN static void h2v_matrix_transpose(float const *b, float *a)
+{
+	float o[9];
+	int i, j;
+
+	for (i = 0; i < 3; i++)
+	{
+		for (j = 0; j < 3; j++)
+			o[3 * i + j] = b[3 * j + i];
+	}
+	memcpy(a, o, sizeof(o));
+}
+
+/* (before the rig is unturned) each node's Halo 2 frame: its turn in the
+model (its inverse's: local to model, as h2v_marker_place reads it), its
+Halo 2 parent's (none: a piece's root, the vehicle's), its default
+translation; and the quaternion convention its default turns agree with */
+H2_ALIGN static void h2v_native_begin(struct h2v_vehicle *v)
+{
+	struct h2w_model *m = &v->model;
+	float error[2] = { 0.0f, 0.0f };
+	long n;
+	int c;
+
+	for (n = 0; n < m->node_count; n++)
+	{
+		struct h2v_native_node *o = &v->native[n];
+		short parent = m->nodes[n].parent;
+
+		memcpy(o->W, m->nodes[n].inverse, sizeof(o->W));
+		memcpy(o->Dt, m->nodes[n].translation, sizeof(o->Dt));
+		if (parent >= 0 && parent < n)
+			memcpy(o->Wp, m->nodes[parent].inverse, sizeof(o->Wp));
+		else
+		{
+			memset(o->Wp, 0, sizeof(o->Wp));
+			o->Wp[0] = o->Wp[4] = o->Wp[8] = 1.0f;
+		}
+		for (c = 0; c < 2; c++)
+		{
+			float r[9], w[9];
+			int k;
+
+			h2v_quaternion_matrix(m->nodes[n].rotation, c, r);
+			h2v_matrix_multiply(o->Wp, r, w);
+			for (k = 0; k < 9; k++)
+				error[c] += (w[k] - o->W[k]) * (w[k] - o->W[k]);
+		}
+	}
+	v->convention = error[1] < error[0] ? 1 : 0;
+	platform_log("h2 vehicles: %s: its own rig, %ld nodes (Halo 2's turns agree %s: %.4f against %.4f)", v->name, m->node_count,
+		v->convention ? "transposed" : "as written", error[v->convention], error[!v->convention]);
+}
+
+/* (after it is unturned) a piece's root the hull's child, each node's
+translation its place less its parent's */
+H2_ALIGN static void h2v_native_finish(struct h2v_vehicle *v)
+{
+	struct h2w_model *m = &v->model;
+	float places[H2W_MAXIMUM_NODES][3];
+	long n;
+	int c;
+
+	for (n = 0; n < m->node_count; n++)
+	{
+		for (c = 0; c < 3; c++)
+			places[n][c] = -m->nodes[n].inverse[9 + c];
+	}
+	for (n = 0; n < m->node_count; n++)
+	{
+		struct h2w_node *node = &m->nodes[n];
+
+		if (n > 0 && (node->parent < 0 || node->parent >= n))
+			node->parent = 0;
+		for (c = 0; c < 3; c++)
+			node->translation[c] = places[n][c] - (n > 0 ? places[node->parent][c] : 0.0f);
+		memcpy(v->native[n].t, node->translation, sizeof(v->native[n].t));
+	}
+}
+
+/* (own graph) a jmad animation decoded (h2w_animation_decode), else as a
+vehicle's base poses keep it: their node flags (static rotation,
+translation, scale, then animated) not at the data's end but right after
+its animated codec's data - found as the place whose flags' bits count
+the codecs' nodes (a Banshee's canopy, a Wraith's hatch) */
+H2_ALIGN static long h2v_bits(unsigned char const *p, long bytes)
+{
+	long count = 0, i;
+
+	for (i = 0; i < bytes; i++)
+	{
+		unsigned v = p[i];
+
+		while (v)
+			count += v & 1, v >>= 1;
+	}
+	return count;
+}
+
+H2_ALIGN static boolean h2v_animation_decode(struct build *build, unsigned long entry, long node_count, struct h2w_samples *s)
+{
+	struct h2_cache *cache = build->cache;
+	unsigned char const *e, *d;
+	unsigned long size, static_size, at;
+	long static_bytes, animated_bytes, each;
+
+	if (h2w_animation_decode(build, entry, node_count, s))
+		return TRUE;
+	if (!(e = h2_cache_at(cache, entry, 0x60)))
+		return FALSE;
+	memset(s, 0, sizeof(*s));
+	s->frames = read16(e + 0x14);
+	size = read32(e + 0x28);
+	static_bytes = e[0x30];
+	animated_bytes = e[0x31];
+	static_size = (unsigned short)read16(e + 0x36);
+	each = static_bytes / 3;
+	if (s->frames < 1 || s->frames > 2048 || !size || size > 4 * 1024 * 1024 || static_bytes != animated_bytes || (static_bytes % 3) ||
+		!each || static_size + 0x30 > size || !(d = h2_cache_at(cache, read32(e + 0x2C), size)))
+	{
+		return FALSE;
+	}
+	for (at = static_size + 0x30; at + (unsigned long)(static_bytes + animated_bytes) <= size; at += 4)
+	{
+		unsigned char const *f = d + at;
+		int c;
+		boolean fits = TRUE;
+
+		for (c = 0; c < 3 && fits; c++)
+		{
+			fits = h2v_bits(f + each * c, each) == (static_size ? d[1 + c] : 0) &&
+				h2v_bits(f + static_bytes + each * c, each) == d[static_size + 1 + c];
+		}
+		if (!fits || h2v_bits(f + static_bytes, animated_bytes) == 0)
+			continue;
+		if ((static_size && !h2w_codec_read(d, size, 0, f, each, FALSE, s)) ||
+			!h2w_codec_read(d, size, static_size, f + static_bytes, each, TRUE, s))
+		{
+			h2w_samples_free(s);
+			memset(s, 0, sizeof(*s));
+			s->frames = read16(e + 0x14);
+			continue;
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* (own graph) the vehicle's graph from Halo 2's: each piece's jmad (its
+render model's name), every base and overlay animation, its nodes the
+rig's by name, named "<piece>:<Halo 2's name>"; each turn moved into the
+unturned rig (a base pose's: Wp R W^T - the node's turn from its default
+in its parent's model frame -; an overlay's: W R W^T - the turn about
+the node's own default frame), each translation its parent's frame's (a
+base pose's from its default here: t + Wp (t' - Dt)) */
+H2_ALIGN static struct h2w_graph *h2v_graph_make(struct build *build, struct h2v_vehicle *v)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2v_kind const *k = &h2v_kinds[v->kind];
+	struct h2w_graph *graph = calloc(1, sizeof(*graph));
+	long n, p;
+
+	if (!graph)
+		return NULL;
+	graph->node_count = v->model.node_count;
+	for (n = 0; n < graph->node_count; n++)
+	{
+		long c;
+
+		snprintf(graph->nodes[n].name, sizeof(graph->nodes[n].name), "%s", v->model.nodes[n].name);
+		graph->nodes[n].parent = v->model.nodes[n].parent;
+		graph->nodes[n].child = graph->nodes[n].sibling = NONE;
+		graph->nodes[n].source = (short)n;
+		for (c = 0; c < graph->node_count && graph->nodes[n].child == NONE; c++)
+		{
+			if (c != n && v->model.nodes[c].parent == n)
+				graph->nodes[n].child = (short)c;
+		}
+		for (c = n + 1; c < graph->node_count; c++)
+		{
+			if (v->model.nodes[c].parent == v->model.nodes[n].parent)
+			{
+				graph->nodes[n].sibling = (short)c;
+				break;
+			}
+		}
+	}
+	for (p = 0; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model; p++)
+	{
+		long jmad = h2v_tag_named(cache, 'jmad', k->pieces[p].render_model), node_count, animation_count, screen_count, i;
+		unsigned long nodes, animations, screens = 0;
+		short map[H2W_MAXIMUM_GRAPH_NODES];
+		struct h2_cache_tag t;
+
+		if (jmad == NONE || !h2_cache_tag_get(cache, jmad, &t) || !h2_cache_block(cache, t.address + 0xC, 0x20, &node_count, &nodes) ||
+			!h2_cache_block(cache, t.address + 0x2C, 0x60, &animation_count, &animations) || node_count < 1 || node_count > H2W_MAXIMUM_GRAPH_NODES)
+		{
+			continue;
+		}
+		if (!h2_cache_block(cache, t.address + 0x24, 0x1C, &screen_count, &screens))
+			screen_count = 0;
+		for (i = 0; i < node_count; i++)
+		{
+			char name[32];
+
+			h2w_name(cache, h2_cache_read32(cache, nodes + 0x20 * (unsigned long)i), name, sizeof(name));
+			map[i] = h2w_model_node(&v->model, name);
+		}
+		for (i = 0; i < animation_count && graph->animation_count < H2W_MAXIMUM_ANIMATIONS; i++)
+		{
+			unsigned long entry = animations + 0x60 * (unsigned long)i;
+			unsigned char const *e = h2_cache_at(cache, entry, 0x60);
+			struct h2w_samples s, kept;
+			char h2_name[48], name[48];
+			int type, screen;
+			struct h2w_animation *a;
+
+			if (!e || (type = e[0x10]) > 1)
+				continue;
+			h2_cache_string(cache, read32(e), h2_name, sizeof(h2_name));
+			snprintf(name, sizeof(name), "%ld:%s", p, h2_name);
+			if (!h2v_animation_decode(build, entry, node_count, &s))
+			{
+				if (getenv("HALO_H2_CODEC_DEBUG"))
+				{
+					unsigned long size = read32(e + 0x28), at;
+					unsigned char const *d = h2_cache_at(cache, read32(e + 0x2C), size);
+					char hex[1200];
+					int length = 0;
+
+					for (at = 0; d && at < size && length < 1100; at++)
+						length += snprintf(hex + length, sizeof(hex) - length, "%02x%s", d[at], (at % 16) == 15 ? "|" : "");
+					platform_log("h2 vehicles: data %s", hex);
+					platform_log("h2 vehicles: entry 0x30.. %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+						e[0x30], e[0x31], e[0x32], e[0x33], e[0x34], e[0x35], e[0x36], e[0x37], e[0x38], e[0x39], e[0x3a], e[0x3b], e[0x3c], e[0x3d], e[0x3e], e[0x3f]);
+				}
+				platform_log("h2 vehicles: %s: animation %s not decoded (frames %d size %lu at %lx flags %d %d static %d, codec %d)", v->name, name,
+					(int)read16(e + 0x14), (unsigned long)read32(e + 0x28), (unsigned long)read32(e + 0x2C), (int)e[0x30], (int)e[0x31],
+					(int)read16(e + 0x36), h2_cache_at(cache, read32(e + 0x2C) + read16(e + 0x36), 1) ? (int)*(unsigned char const *)h2_cache_at(cache, read32(e + 0x2C) + read16(e + 0x36), 1) : -1);
+				continue;
+			}
+			memset(&kept, 0, sizeof(kept));
+			kept.frames = s.frames;
+			for (n = 0; n < node_count; n++)
+			{
+				short m = map[n];
+				struct h2v_native_node const *o;
+				long f;
+
+				if (m < 0 || m >= graph->node_count || kept.rotation[m] || kept.translation[m] || kept.scale[m])
+					continue;
+				o = &v->native[m];
+				if (s.rotation[n])
+				{
+					float wt[9];
+
+					h2v_matrix_transpose(o->W, wt);
+					for (f = 0; f < s.frames; f++)
+					{
+						float r[9];
+						float *q = s.rotation[n] + 4 * f;
+
+						h2v_quaternion_matrix(q, v->convention, r);
+						if (type == 1)
+							h2v_matrix_multiply(o->W, r, r);
+						else
+							h2v_matrix_multiply(o->Wp, r, r);
+						h2v_matrix_multiply(r, wt, r);
+						h2v_matrix_quaternion(r, v->convention, q);
+					}
+					kept.rotation[m] = s.rotation[n], s.rotation[n] = NULL;
+					kept.rotation_animated[m] = s.rotation_animated[n];
+				}
+				if (s.translation[n])
+				{
+					for (f = 0; f < s.frames; f++)
+					{
+						float *t = s.translation[n] + 3 * f, d[3];
+						int c;
+
+						for (c = 0; c < 3; c++)
+							d[c] = type == 1 ? t[c] : t[c] - o->Dt[c];
+						for (c = 0; c < 3; c++)
+							t[c] = (type == 1 ? 0.0f : o->t[c]) + o->Wp[3 * c] * d[0] + o->Wp[3 * c + 1] * d[1] + o->Wp[3 * c + 2] * d[2];
+					}
+					kept.translation[m] = s.translation[n], s.translation[n] = NULL;
+					kept.translation_animated[m] = s.translation_animated[n];
+				}
+				if (s.scale[n])
+				{
+					kept.scale[m] = s.scale[n], s.scale[n] = NULL;
+					kept.scale_animated[m] = s.scale_animated[n];
+				}
+			}
+			h2w_samples_free(&s);
+			a = &graph->animations[graph->animation_count];
+			if (!h2w_animation_make(graph, &v->model, &kept, type == 1 ? _animation_overlay : _animation_base, name, a))
+			{
+				platform_log("h2 vehicles: %s: animation %s not made", v->name, name);
+				h2w_samples_free(&kept);
+				continue;
+			}
+			h2w_samples_free(&kept);
+			a->slot = NONE;
+			a->sound = a->graph_sound = NONE;
+			a->second_key_frame = NONE;
+			/* (its blend screen: its aiming bounds) */
+			screen = (signed char)e[0x12];
+			v->has_screen[graph->animation_count] = FALSE;
+			if (screen >= 0 && screen < screen_count)
+			{
+				unsigned char const *b = h2_cache_at(cache, screens + 0x1C * (unsigned long)screen, 0x1C);
+
+				if (b)
+				{
+					memcpy(v->screens[graph->animation_count], b + 4, 0x18);
+					v->has_screen[graph->animation_count] = TRUE;
+				}
+			}
+			graph->animation_count++;
+		}
+	}
+	platform_log("h2 vehicles: %s: its graph Halo 2's, %ld nodes, %ld animations", v->name, graph->node_count, graph->animation_count);
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		for (n = 0; n < graph->animation_count; n++)
+			platform_log("h2 vehicles: %s: animation %ld '%s' type %d, %d frames%s", v->name, n, graph->animations[n].name,
+				(int)graph->animations[n].type, (int)graph->animations[n].frame_count, v->has_screen[n] ? ", a screen" : "");
+	}
+	if (!graph->animation_count)
+	{
+		h2w_graph_free(graph);
+		return NULL;
+	}
+	return graph;
 }
 
 /* (h2v_physics_read) its death's push: its hlmt's damage info (0x60,
@@ -1087,7 +1513,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			{
 				short detail = details[d] < 0 ? h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT) : details[d];
 
-				if (h2w_model_add_renamed(build, &v->model, tag, NULL, detail, FALSE, k->names, offset))
+				if (h2w_model_add_renamed(build, &v->model, tag, NULL, detail, FALSE, k->own_graph ? NULL : k->names, offset))
 				{
 					piece_count++;
 					break;
@@ -1129,9 +1555,14 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	/* (the turret: its nodes' default turns this engine's - none - in place
 	of Halo 2's: the stand-in's aim turns them from none, and Halo 2's
 	turret's gun lies turned in its default; markers moved with them) */
+	if (piece_count && k->own_graph)
+		h2v_native_begin(v);
 	if (piece_count && h2v_kinds[kind].unturned && !getenv("HALO_H2_TURRET_AS_IS"))
 		h2v_model_unturn(&v->model);
-	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count, k->own_body || k->places_from_model) || !h2w_model_finish(build, &v->model))
+	if (piece_count && k->own_graph)
+		h2v_native_finish(v);
+	if (!piece_count || (!k->own_graph && !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count, k->own_body || k->places_from_model)) ||
+		!h2w_model_finish(build, &v->model))
 	{
 		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
 		if (getenv("HALO_H2_DEBUG_MARKERS"))
@@ -1470,6 +1901,9 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 		if (h2v_kinds[k].placed_only && !getenv("HALO_H2_ALL_VEHICLES") && !h2v_placed(build->cache, h2v_kinds[k].collection))
 			continue;
 		v = h2v_vehicle_make(build, k);
+		/* (its own graph, Halo 2's animations: HALO_H2_STANDIN_VEHICLE_GRAPH the stand-in's) */
+		if (v && h2v_kinds[k].own_graph && !getenv("HALO_H2_STANDIN_VEHICLE_GRAPH"))
+			v->graph = h2v_graph_make(build, v);
 
 		if (v)
 		{
@@ -1529,7 +1963,15 @@ H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
 {
 	/* (its vehicle, its gun's, its force model's values, and (own
 	collision) its collision model and its seat's camera track) */
-	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0) + (h2v_kinds[v->kind].own_body ? 1 : 0);
+	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0) + (h2v_kinds[v->kind].own_body ? 1 : 0) +
+		(v->graph ? 1 : 0);
+}
+
+/* (own graph) its graph's tag: after its body's */
+H2_ALIGN static long h2v_body_tag(struct h2v_vehicle const *v);
+H2_ALIGN static long h2v_graph_tag(struct h2v_vehicle const *v)
+{
+	return h2v_body_tag(v) + (h2v_kinds[v->kind].own_body ? 1 : 0);
 }
 
 /* (own body) its physics' tag: after its force model's values and its
@@ -1579,6 +2021,12 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	{
 		*group = 'str#';
 		snprintf(text, size, "h2\\vehicles\\%s physics", h2v.vehicles[i]->name);
+		return;
+	}
+	if (h2v.vehicles[i]->graph && index == h2v_graph_tag(h2v.vehicles[i]))
+	{
+		*group = 'antr';
+		snprintf(text, size, "h2\\vehicles\\%s graph", h2v.vehicles[i]->name);
 		return;
 	}
 	if (h2v_kinds[h2v.vehicles[i]->kind].own_body && index == h2v_body_tag(h2v.vehicles[i]))
@@ -1952,30 +2400,42 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 	struct h2_cache_tag t, model;
 	long region_count, node_count = 0, i, n, kept = 0;
 	unsigned long regions, h2_nodes = 0, nodes;
-	boolean has_bsp[H2V_MAXIMUM_SKELETON];
+	boolean has_bsp[H2W_MAXIMUM_NODES];
+	char names[H2W_MAXIMUM_NODES][32];
+	short parents[H2W_MAXIMUM_NODES];
+	long skeleton_count;
 
 	if (!h2_cache_tag_get(cache, v->h2_collision, &t) || !h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions) ||
 		!h2_cache_tag_get(cache, v->h2_render_model, &model) || !h2_cache_block(cache, model.address + 0x48, 0x60, &node_count, &h2_nodes))
 	{
 		return FALSE;
 	}
-	nodes = region_block(r, root + 0x28C, k->skeleton_count, 64);
+	/* (its nodes: its skeleton's, or - its own rig - its model's) */
+	skeleton_count = k->own_graph ? v->model.node_count : k->skeleton_count;
+	if (skeleton_count > H2W_MAXIMUM_NODES)
+		return FALSE;
+	for (i = 0; i < skeleton_count; i++)
+	{
+		snprintf(names[i], sizeof(names[i]), "%s", k->own_graph ? v->model.nodes[i].name : k->skeleton[i].name);
+		parents[i] = k->own_graph ? v->model.nodes[i].parent : k->skeleton[i].parent;
+	}
+	nodes = region_block(r, root + 0x28C, skeleton_count, 64);
 	if (r->b.failed)
 		return FALSE;
-	for (i = 0; i < k->skeleton_count; i++)
+	for (i = 0; i < skeleton_count; i++)
 	{
 		unsigned long node = nodes + 64 * (unsigned long)i;
 		long child, sibling;
 
-		snprintf((char *)region_at(r, node), 32, "%s", k->skeleton[i].name);
+		snprintf((char *)region_at(r, node), 32, "%s", names[i]);
 		write16(region_at(r, node + 0x20), (unsigned short)-1);
-		write16(region_at(r, node + 0x22), (unsigned short)k->skeleton[i].parent);
-		for (sibling = i + 1; sibling < k->skeleton_count && k->skeleton[sibling].parent != k->skeleton[i].parent; sibling++)
+		write16(region_at(r, node + 0x22), (unsigned short)parents[i]);
+		for (sibling = i + 1; sibling < skeleton_count && parents[sibling] != parents[i]; sibling++)
 			;
-		for (child = 0; child < k->skeleton_count && k->skeleton[child].parent != i; child++)
+		for (child = 0; child < skeleton_count && parents[child] != i; child++)
 			;
-		write16(region_at(r, node + 0x24), (unsigned short)(sibling < k->skeleton_count ? sibling : -1));
-		write16(region_at(r, node + 0x26), (unsigned short)(child < k->skeleton_count ? child : -1));
+		write16(region_at(r, node + 0x24), (unsigned short)(sibling < skeleton_count ? sibling : -1));
+		write16(region_at(r, node + 0x26), (unsigned short)(child < skeleton_count ? child : -1));
 		has_bsp[i] = FALSE;
 	}
 	for (i = 0; i < region_count; i++)
@@ -1998,11 +2458,21 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 			if (h2_node < 0 || h2_node >= node_count)
 				continue;
 			h2w_name(cache, h2_cache_read32(cache, h2_nodes + 0x60 * (unsigned long)h2_node), name, sizeof(name));
-			for (q = 0; k->names[q].h2 && strcmp(k->names[q].h2, name); q++)
-				;
-			for (s2 = 0; k->names[q].h2 && s2 < k->skeleton_count && strcmp(k->skeleton[s2].name, k->names[q].ce); s2++)
-				;
-			if (!k->names[q].h2 || s2 >= k->skeleton_count || has_bsp[s2])
+			if (k->own_graph)
+			{
+				s2 = h2w_model_node(&v->model, name);
+				if (s2 < 0)
+					s2 = skeleton_count;
+				q = 0;
+			}
+			else
+			{
+				for (q = 0; k->names[q].h2 && strcmp(k->names[q].h2, name); q++)
+					;
+				for (s2 = 0; k->names[q].h2 && s2 < skeleton_count && strcmp(k->skeleton[s2].name, k->names[q].ce); s2++)
+					;
+			}
+			if ((!k->own_graph && !k->names[q].h2) || s2 >= skeleton_count || has_bsp[s2])
 			{
 				platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' left out (no node of its own)", v->name, n, name);
 				continue;
@@ -2020,6 +2490,203 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 	}
 	platform_log("h2 vehicles: %s: its collision model's %ld BSPs on its nodes", v->name, kept);
 	return !r->b.failed && kept > 0;
+}
+
+/* the stand-in graph's animations named so as Halo 2's (the end of the
+name of one of the vehicle's: "<piece>:<Halo 2's name>") */
+static struct
+{
+	char const *stand_in;
+	char const *h2;
+} const h2v_graph_names[] =
+{
+	{ "vehicle steering", ":vehicle:steering" },
+	{ "vehicle velocity", ":vehicle:velocity" },
+	{ "stand fixed aim-still", ":combat:fixed:aim_still_up" },
+	{ "firing", ":fire_1" },
+	{ "firing", ":firing" },
+	{ "stand acc-front-back", ":combat:acc_front_back" },
+	{ "stand acc-up-down", ":combat:acc_up_down" },
+	{ "suspension left back", ":suspension:left_back" },
+	{ "suspension right back", ":suspension:right_back" },
+	{ "suspension left front", ":suspension:left_front" },
+	{ "suspension right front", ":suspension:right_front" },
+};
+
+/* the vehicle's animation whose name ends so, NONE none */
+H2_ALIGN static short h2v_graph_find(struct h2w_graph const *graph, char const *end)
+{
+	long i;
+	size_t length = strlen(end);
+
+	for (i = 0; i < graph->animation_count; i++)
+	{
+		size_t name_length = strlen(graph->animations[i].name);
+
+		if (name_length >= length && !strcmp(graph->animations[i].name + name_length - length, end))
+			return (short)i;
+	}
+	return NONE;
+}
+
+/* a block of animation indices (shorts) remapped, old to new */
+H2_ALIGN static void h2v_graph_remap_indices(struct region *r, unsigned long field, short const *map, long old_count)
+{
+	long count = (long)read32(region_at(r, field)), i;
+	unsigned long elements = read32(region_at(r, field + 4));
+
+	for (i = 0; i < count && elements; i++)
+	{
+		unsigned long at = elements - r->link + 2 * (unsigned long)i;
+		short old = (short)read16(region_at(r, at));
+
+		write16(region_at(r, at), (unsigned short)(old >= 0 && old < old_count ? map[old] : NONE));
+	}
+}
+
+/* (own graph) the vehicle's graph tag (at index): the stand-in's (its unit
+seats, weapon classes and vehicle block: what plays when), its nodes the
+rig's and its animations Halo 2's; every index of the stand-in's to the
+animation of Halo 2's of that use (h2v_graph_names), none if none; the
+vehicle block's steering (0) and velocity (3) Halo 2's, the aiming bounds
+Halo 2's blend screens' */
+H2_ALIGN static void h2v_graph_write(struct region *r, unsigned long instances, unsigned long vehicle_root, long index, struct h2v_vehicle const *v)
+{
+	long base = (short)read16(region_at(r, vehicle_root + offsetof(struct unit_definition, object.animation_graph) + 12));
+	unsigned long base_root = base >= 0 ? h2w_root(r, instances, base) : 0, root, field, elements;
+	short map[MAXIMUM_ANIMATIONS_PER_GRAPH];
+	long old_count, i, count, mapped = 0;
+	short aim = h2v_graph_find(v->graph, ":combat:fixed:aim_still_up");
+	short steering = h2v_graph_find(v->graph, ":vehicle:steering");
+	short velocity = h2v_graph_find(v->graph, ":vehicle:velocity");
+
+	if (!base_root)
+		return;
+	root = h2w_tag_copy(r, base_root, sizeof(struct animation_graph), 'antr');
+	if (r->b.failed)
+		return;
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * index + 20), r->link + root);
+	/* (the stand-in's names, before its animations are replaced) */
+	old_count = (long)read32(region_at(r, root + offsetof(struct animation_graph, animations)));
+	elements = read32(region_at(r, root + offsetof(struct animation_graph, animations) + 4));
+	if (old_count > MAXIMUM_ANIMATIONS_PER_GRAPH)
+		old_count = MAXIMUM_ANIMATIONS_PER_GRAPH;
+	for (i = 0; i < old_count; i++)
+	{
+		char const *name = elements ? (char const *)region_at(r, elements - r->link + sizeof(struct animation) * (unsigned long)i) : "";
+		long k;
+
+		map[i] = NONE;
+		for (k = 0; k < (long)(sizeof(h2v_graph_names) / sizeof(h2v_graph_names[0])) && map[i] == NONE; k++)
+		{
+			if (!strcmp(name, h2v_graph_names[k].stand_in))
+				map[i] = h2v_graph_find(v->graph, h2v_graph_names[k].h2);
+		}
+		/* (a gun's firing: "... fire-1", "... fire-2") */
+		if (map[i] == NONE && strstr(name, "fire-1"))
+		{
+			map[i] = h2v_graph_find(v->graph, ":fire_1");
+			if (map[i] == NONE)
+				map[i] = h2v_graph_find(v->graph, ":firing");
+		}
+		if (map[i] == NONE && strstr(name, "fire-2"))
+			map[i] = h2v_graph_find(v->graph, ":fire_2");
+		mapped += map[i] != NONE;
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 vehicles: %s graph: the stand-in's '%s' -> %d", v->name, name, (int)map[i]);
+	}
+	h2w_graph_write(r, root, v->graph, NONE);
+	region_block(r, root + offsetof(struct animation_graph, first_person_weapon_animations), 0, 0x1C);
+	region_block(r, root + offsetof(struct animation_graph, weapon_animations), 0, 4);
+	region_block(r, root + offsetof(struct animation_graph, device_animations), 0, 4);
+	region_block(r, root + offsetof(struct animation_graph, unit_damage_animations), 0, 4);
+	/* (object overlays: their animations) */
+	field = root + offsetof(struct animation_graph, object_overlays);
+	count = (long)read32(region_at(r, field));
+	elements = read32(region_at(r, field + 4));
+	for (i = 0; i < count && elements; i++)
+	{
+		unsigned long at = elements - r->link + sizeof(struct animation_graph_object_overlay) * (unsigned long)i;
+		short old = (short)read16(region_at(r, at));
+
+		write16(region_at(r, at), (unsigned short)(old >= 0 && old < old_count ? map[old] : NONE));
+	}
+	/* (unit seats, their weapon classes and types) */
+	field = root + offsetof(struct animation_graph, unit_seats);
+	count = (long)read32(region_at(r, field));
+	elements = read32(region_at(r, field + 4));
+	for (i = 0; i < count && elements; i++)
+	{
+		unsigned long seat = elements - r->link + sizeof(struct animation_graph_unit_seat) * (unsigned long)i;
+		unsigned long classes;
+		long class_count, c;
+
+		h2v_graph_remap_indices(r, seat + offsetof(struct animation_graph_unit_seat, animations), map, old_count);
+		class_count = (long)read32(region_at(r, seat + offsetof(struct animation_graph_unit_seat, weapon_classes)));
+		classes = read32(region_at(r, seat + offsetof(struct animation_graph_unit_seat, weapon_classes) + 4));
+		for (c = 0; c < class_count && classes; c++)
+		{
+			unsigned long wc = classes - r->link + sizeof(struct animation_graph_weapon_class) * (unsigned long)c;
+			unsigned long types;
+			long type_count, t;
+
+			h2v_graph_remap_indices(r, wc + offsetof(struct animation_graph_weapon_class, animations), map, old_count);
+			/* (its aiming: Halo 2's aim screen's bounds) */
+			if (aim != NONE && v->has_screen[aim])
+				memcpy(region_at(r, wc + offsetof(struct animation_graph_weapon_class, aiming_screen_bounds)), v->screens[aim], 0x18);
+			type_count = (long)read32(region_at(r, wc + offsetof(struct animation_graph_weapon_class, weapon_types)));
+			types = read32(region_at(r, wc + offsetof(struct animation_graph_weapon_class, weapon_types) + 4));
+			for (t = 0; t < type_count && types; t++)
+				h2v_graph_remap_indices(r, types - r->link + sizeof(struct animation_graph_weapon_type) * (unsigned long)t +
+					offsetof(struct animation_graph_weapon_type, animations), map, old_count);
+		}
+	}
+	/* (the vehicle block: its animations - steering 0, roll 1, throttle 2,
+	velocity 3, braking 4, ground speed 5 - and suspensions) */
+	field = root + offsetof(struct animation_graph, vehicle_animations);
+	count = (long)read32(region_at(r, field));
+	elements = read32(region_at(r, field + 4));
+	if (count > 0 && elements)
+	{
+		unsigned long block = elements - r->link;
+		unsigned long slots = block + 0x5C;
+		long slot_count = (long)read32(region_at(r, slots));
+		unsigned long suspensions = read32(region_at(r, block + 0x68));
+		long suspension_count = (long)read32(region_at(r, block + 0x68));
+		short values[8];
+
+		suspensions = read32(region_at(r, block + 0x68 + 4));
+		for (i = 0; i < 8; i++)
+		{
+			values[i] = NONE;
+			if (i < slot_count && read32(region_at(r, slots + 4)))
+			{
+				short old = (short)read16(region_at(r, read32(region_at(r, slots + 4)) - r->link + 2 * (unsigned long)i));
+
+				values[i] = old >= 0 && old < old_count ? map[old] : NONE;
+			}
+		}
+		values[0] = steering;
+		values[3] = velocity;
+		{
+			unsigned long to = region_block(r, slots, 8, 2);
+
+			for (i = 0; i < 8 && !r->b.failed; i++)
+				write16(region_at(r, to + 2 * (unsigned long)i), (unsigned short)values[i]);
+		}
+		if (steering != NONE && v->has_screen[steering])
+			memcpy(region_at(r, block), v->screens[steering], 0x18);
+		for (i = 0; i < suspension_count && suspensions && !r->b.failed; i++)
+		{
+			unsigned long at = suspensions - r->link + 0x14 * (unsigned long)i + 2;
+			short old = (short)read16(region_at(r, at));
+
+			write16(region_at(r, at), (unsigned short)(old >= 0 && old < old_count ? map[old] : NONE));
+		}
+	}
+	region_reference(r, vehicle_root + offsetof(struct unit_definition, object.animation_graph), 'antr', tag_id(index));
+	platform_log("h2 vehicles: %s: its graph written: %ld animations, %ld of the stand-in's uses given Halo 2's (steering %d, velocity %d, aim %d)",
+		v->name, v->graph->animation_count, mapped, (int)steering, (int)velocity, (int)aim);
 }
 
 /* the vehicles' tags (first: the vehicles' first tag index) */
@@ -2105,7 +2772,7 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		the boost power (vehicles.c: mode 13, the one the enum leaves free), a third function
 		passes it out (c_out) beside the kit's two, and the shader fades by c_out
 		(h2_level.c); HALO_H2_GHOST_GLOW_ALWAYS keeps the old steady glow */
-		if (!strncmp(v->name, "ghost", 5) && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
+		if ((!strncmp(v->name, "ghost", 5) || v->physics.boost_peak_power > 1.0f) && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
 		{
 			unsigned long old = read32(region_at(r, root + offsetof(struct unit_definition, object.functions) + 4));
 			long count = (long)read32(region_at(r, root + offsetof(struct unit_definition, object.functions)));
@@ -2322,6 +2989,9 @@ physics did not - its weight tipped it over on the ground) */
 					count, dx, dy);
 			}
 		}
+		/* (own graph: h2v_graph_write) */
+		if (v->graph)
+			h2v_graph_write(r, instances, root, first + h2v_graph_tag(v), v);
 		/* (its own collision model: it is hit, destroyed and collides as
 Halo 2's is) */
 		if (h2v_own_collision(v) && !h2v_turret(v))
@@ -2496,7 +3166,10 @@ H2_ALIGN static void h2_vehicles_dispose(void)
 	long i;
 
 	for (i = 0; i < h2v.count; i++)
+	{
+		h2w_graph_free(h2v.vehicles[i]->graph);
 		free(h2v.vehicles[i]);
+	}
 	h2v.count = 0;
 	for (i = 0; i < h2v.debris_count; i++)
 		free(h2v.debris[i]);
