@@ -394,6 +394,10 @@ struct h2v_vehicle
 	float gun_error[2];         /* (its barrel's error angles, radians) */
 	float gun_velocity;
 	float gun_gravity;          /* (its projectile's air gravity scale, 0x164) */
+	/* (its second barrel's - the Banshee's fuel rod bomb, on the melee
+	button: its shots a second - one each fire recovery time -, its
+	projectile's speed, gravity scale and guided turn rate) */
+	float gun2_rate, gun2_velocity, gun2_gravity, gun2_guided;
 	float gun_damage[3];
 	float gun_radius[2];
 	long gun_damage_tag;        /* Halo 2's gun's damage effect (NONE: none): its damage groups (h2_damage.c) */
@@ -1799,6 +1803,30 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			maximum over its acceleration time, back over its deceleration
 			time; its error angles) */
 			v->gun_rounds_per_second_maximum = h2w_read_real(cache, block + 8);
+			/* (a second barrel with a projectile of its own: a second
+			trigger - its bolt the kit rocket's, h2v_gun2_write) */
+			/* (not the Scorpion's: its stand-in's own second trigger, its
+			machine gun, is the cannon's second barrel already) */
+			if (count > 1 && !getenv("HALO_H2_NO_SECOND_TRIGGER") && strcmp(k->base, "vehicles\\scorpion\\scorpion_mp"))
+			{
+				unsigned long barrel = block + 0xEC;
+				long projectile2 = h2_cache_reference(cache, barrel + 0x8C);
+				struct h2_cache_tag p2;
+
+				if (projectile2 != NONE && h2_cache_tag_get(cache, projectile2, &p2))
+				{
+					float recovery = h2w_read_real(cache, barrel + 0x20);
+
+					v->gun2_rate = h2w_read_real(cache, barrel + 4);
+					if (v->gun2_rate <= 0.0f && recovery > 0.0f)
+						v->gun2_rate = 1.0f / recovery;
+					v->gun2_velocity = h2w_read_real(cache, p2.address + 0x17C);
+					v->gun2_gravity = h2w_read_real(cache, p2.address + 0x164);
+					v->gun2_guided = h2w_read_real(cache, p2.address + 0x184);
+					platform_log("h2 vehicles: %s: its second barrel %.2f a second, %s at %.1f wu/s, gravity %.2f, guided %.1f deg/s", v->name,
+						v->gun2_rate, h2_cache_tag_name(cache, projectile2), v->gun2_velocity, v->gun2_gravity, v->gun2_guided * 57.29578f);
+				}
+			}
 			v->gun_rate_times[0] = h2w_read_real(cache, block + 0xC);
 			v->gun_rate_times[1] = h2w_read_real(cache, block + 0x10);
 			v->gun_error[0] = h2w_read_real(cache, block + 0x74);
@@ -1826,6 +1854,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			}
 		}
 	}
+	v->physics.secondary_on_melee = v->gun2_rate > 0.0f;
 	if (getenv("HALO_H2_DEBUG"))
 		fprintf(stderr, "h2 vehicles: %s: model %ld (%ld nodes, %ld markers, %ld parts)%s gun %.1f..%.1f/s %.0f wu/s damage %.0f..%.0f radius %.1f\n",
 			v->name, v->model.model, v->model.node_count, v->model.marker_count, build->models[v->model.model].part_count,
@@ -1981,7 +2010,7 @@ H2_ALIGN static long h2v_tags(struct h2v_vehicle const *v)
 	/* (its vehicle, its gun's, its force model's values, and (own
 	collision) its collision model and its seat's camera track) */
 	return (h2v_kinds[v->kind].gun ? 1 + H2V_GUN_TAGS : 1) + 1 + (h2v_own_collision(v) ? 2 : 0) + (h2v_kinds[v->kind].own_body ? 1 : 0) +
-		(v->graph ? 1 : 0);
+		(v->graph ? 1 : 0) + (v->gun2_rate > 0.0f ? 1 : 0);
 }
 
 /* (own graph) its graph's tag: after its body's */
@@ -1989,6 +2018,12 @@ H2_ALIGN static long h2v_body_tag(struct h2v_vehicle const *v);
 H2_ALIGN static long h2v_graph_tag(struct h2v_vehicle const *v)
 {
 	return h2v_body_tag(v) + (h2v_kinds[v->kind].own_body ? 1 : 0);
+}
+
+/* (a second barrel) its projectile's tag: after its graph's */
+H2_ALIGN static long h2v_gun2_tag(struct h2v_vehicle const *v)
+{
+	return h2v_graph_tag(v) + (v->graph ? 1 : 0);
 }
 
 /* (own body) its physics' tag: after its force model's values and its
@@ -2038,6 +2073,12 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	{
 		*group = 'str#';
 		snprintf(text, size, "h2\\vehicles\\%s physics", h2v.vehicles[i]->name);
+		return;
+	}
+	if (h2v.vehicles[i]->gun2_rate > 0.0f && index == h2v_gun2_tag(h2v.vehicles[i]))
+	{
+		*group = 'proj';
+		snprintf(text, size, "h2\\vehicles\\%s gun bomb", h2v.vehicles[i]->name);
 		return;
 	}
 	if (h2v.vehicles[i]->graph && index == h2v_graph_tag(h2v.vehicles[i]))
@@ -3167,6 +3208,88 @@ Halo 2's is) */
 							writef(region_at(r, damage_root + offsetof(struct damage_effect_definition, cutoff_radius)), v->gun_radius[1]);
 						}
 						region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!', tag_id(index + 3));
+					}
+				}
+				/* (a second barrel: a second trigger, the first's copied -
+				its firing effect, its spread - firing the second barrel's
+				bolt: the kit rocket's - its detonation, its explosion - with
+				the plasma bolt's look, Halo 2's speed, gravity scale and
+				guided turn rate, at its rate) */
+				if (v->gun2_rate > 0.0f && triggers && h2v.kit_rocket != NONE && h2w_root(r, instances, h2v.kit_rocket) &&
+					(long)read32(region_at(r, gun_root + offsetof(struct weapon_definition, weapon.triggers))) == 1)
+				{
+					unsigned long field = gun_root + offsetof(struct weapon_definition, weapon.triggers);
+					unsigned char first_trigger[sizeof(struct weapon_trigger_definition)];
+					unsigned long both, bomb;
+					long bomb_index = first + h2v_gun2_tag(v);
+
+					memcpy(first_trigger, region_at(r, triggers), sizeof(first_trigger));
+					both = region_block(r, field, 2, sizeof(struct weapon_trigger_definition));
+					if (!r->b.failed)
+					{
+						memcpy(region_at(r, both), first_trigger, sizeof(first_trigger));
+						memcpy(region_at(r, both + sizeof(struct weapon_trigger_definition)), first_trigger, sizeof(first_trigger));
+						triggers = both;
+						both += sizeof(struct weapon_trigger_definition);
+						/* (its firing effects its own copy: the tag check
+						refuses two blocks over the same elements) */
+						{
+							unsigned long effects_field = both + offsetof(struct weapon_trigger_definition, firing_effects);
+							long effect_count = (long)read32(region_at(r, effects_field));
+							unsigned long effects_from = read32(region_at(r, effects_field + 4));
+							unsigned char saved[H2W_FIRING_EFFECT_SIZE * 4];
+
+							if (effect_count > 0 && effect_count <= 4 && effects_from)
+							{
+								unsigned long copy;
+
+								memcpy(saved, region_at(r, effects_from - r->link), H2W_FIRING_EFFECT_SIZE * (unsigned long)effect_count);
+								copy = region_block(r, effects_field, effect_count, H2W_FIRING_EFFECT_SIZE);
+								if (!r->b.failed)
+									memcpy(region_at(r, copy), saved, H2W_FIRING_EFFECT_SIZE * (unsigned long)effect_count);
+							}
+							else
+								region_block(r, effects_field, 0, H2W_FIRING_EFFECT_SIZE);
+						}
+						/* (Halo 2's flag: its secondary trigger its own,
+						"secondary trigger overrides grenades" - weapons.c
+						fires a second trigger only so) */
+						write32(region_at(r, gun_root + offsetof(struct weapon_definition, weapon.flags)),
+							read32(region_at(r, gun_root + offsetof(struct weapon_definition, weapon.flags))) |
+							FLAG(_weapon_secondary_trigger_overrides_grenades_bit));
+						writef(region_at(r, both + offsetof(struct weapon_trigger_definition, initial_rate_of_fire)), v->gun2_rate);
+						writef(region_at(r, both + offsetof(struct weapon_trigger_definition, final_rate_of_fire)), v->gun2_rate);
+						write16(region_at(r, both + offsetof(struct weapon_trigger_definition, projectiles_per_shot)), 1);
+						bomb = h2w_tag_copy(r, h2w_root(r, instances, h2v.kit_rocket), sizeof(struct projectile_definition), 'proj');
+						if (!r->b.failed)
+						{
+							write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * bomb_index + 20), r->link + bomb);
+							write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * bomb_index + 4), 'obje');
+							region_reference(r, bomb + offsetof(struct projectile_definition, object.model), 'mode', NONE);
+							if (h2v.kit_bolt != NONE && h2w_root(r, instances, h2v.kit_bolt))
+							{
+								unsigned long bolt = h2w_root(r, instances, h2v.kit_bolt);
+								long count2 = (long)read32(region_at(r, bolt + offsetof(struct projectile_definition, object.attachments)));
+								unsigned long from = read32(region_at(r, bolt + offsetof(struct projectile_definition, object.attachments) + 4));
+
+								if (count2 > 0 && from)
+								{
+									unsigned long to = region_block(r, bomb + offsetof(struct projectile_definition, object.attachments), count2,
+										sizeof(struct object_attachment_definition));
+
+									if (!r->b.failed)
+										memcpy(region_at(r, to), region_at(r, from - r->link), (unsigned long)count2 * sizeof(struct object_attachment_definition));
+								}
+							}
+							writef(region_at(r, bomb + offsetof(struct projectile_definition, projectile.air_gravity_scale)), v->gun2_gravity);
+							writef(region_at(r, bomb + offsetof(struct projectile_definition, projectile.guided_angular_velocity)), v->gun2_guided);
+							if (v->gun2_velocity > 0.0f)
+							{
+								writef(region_at(r, bomb + offsetof(struct projectile_definition, projectile.initial_velocity)), v->gun2_velocity / 30.0f);
+								writef(region_at(r, bomb + offsetof(struct projectile_definition, projectile.final_velocity)), v->gun2_velocity / 30.0f);
+							}
+							region_reference(r, both + offsetof(struct weapon_trigger_definition, projectile), 'proj', tag_id(bomb_index));
+						}
 					}
 				}
 			}
