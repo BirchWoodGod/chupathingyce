@@ -1745,8 +1745,19 @@ H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsi
 	}
 	else if ((format == 10 || format == 11) && size >= (unsigned long)*w * *h * 4)
 		memcpy(rgba, raw, (unsigned long)*w * *h * 4);
+	else if (format <= 2 && size >= (unsigned long)*w * *h)
+	{
+		/* (A8, Y8, AY8: one byte a texel - the grav beams' cloud noises -
+		grey, its alpha the same) */
+		unsigned long n;
+
+		for (n = 0; n < (unsigned long)*w * *h; n++)
+			rgba[4 * n] = rgba[4 * n + 1] = rgba[4 * n + 2] = rgba[4 * n + 3] = raw[n];
+	}
 	else
 	{
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: %s: format %d not decoded\n", h2_cache_tag_name(build->cache, tag), format);
 		free(raw);
 		free(rgba);
 		return NULL;
@@ -1768,7 +1779,8 @@ those colours - a 32-bit bitmap at the mask's size, NONE if it cannot be */
 H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
 {
 	struct h2_cache *cache = build->cache;
-	long definition_count, bitmap_count, constant_count, k, mask = NONE, offset = NONE;
+	long definition_count, bitmap_count, constant_count, k, mask = NONE, offset = NONE, noise = NONE;
+	boolean soft = FALSE;
 	unsigned long definitions, bitmaps, constants, colours[4] = { 0x404040UL, 0, 0, 0xFFFFFFUL };
 	unsigned short w = 0, h = 0, ow = 0, oh = 0;
 	unsigned char *rgba, *lines, *pixels;
@@ -1810,6 +1822,22 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 			mask = candidate;
 		else if (offset == NONE && strstr(name, "offset"))
 			offset = candidate;
+		else if (noise == NONE && !strstr(name, "\\default_") && !strstr(name, "\\color_"))
+			noise = candidate;
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: plasma %s: mask %s offset %s noise %s\n", h2_cache_tag_name(cache, shader_tag),
+			mask != NONE ? h2_cache_tag_name(cache, mask) : "-", offset != NONE ? h2_cache_tag_name(cache, offset) : "-",
+			noise != NONE ? h2_cache_tag_name(cache, noise) : "-");
+	/* (no offset map - Desolation's grav lift beams: two cloud noises under
+	a beam mask: a soft glow, the mask times the noise, in its colour. The
+	noise added as it was drew a white box) */
+	if (offset == NONE && noise != NONE && mask != NONE && !getenv("HALO_H2_PLASMA_NO_SOFT"))
+	{
+		offset = noise;
+		soft = TRUE;
+		if ((colours[3] & 0xFFFFFFUL) == 0)
+			colours[3] = colours[0];
 	}
 	if (mask == NONE || offset == NONE || !(rgba = image_decoded(build, mask, &w, &h)))
 		return NONE;
@@ -1862,7 +1890,20 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 				l = l < 0.0f ? 0.0f : l * l;
 				if (!three_bands)
 					l *= m;
-				if (three_bands)
+				if (soft)
+				{
+					/* (a soft beam: the mask's brightest times the noise's,
+					in its bright colour) */
+					float g = (o[0] + o[1] + o[2]) / (3.0f * 255.0f);
+
+					for (c = 0; c < 3; c++)
+					{
+						float value = m * (0.35f + 0.65f * g) * (float)((colours[3] >> (8 * c)) & 255);
+
+						q[c] = (unsigned char)(value > 255.0f ? 255.0f : value);
+					}
+				}
+				else if (three_bands)
 				{
 					/* (the teleporter's mask: its red the column's soft shape -
 					a bright core fading to nothing at the card's edges; its
@@ -2646,6 +2687,48 @@ H2_ALIGN static int h2_level_blue_windshield(void)
 	return config_boolean("game.h2_blue_windshield");
 }
 
+/* a three-channel glow map (illum_3_channel: its red, green and blue each
+a channel the shader colours - Desolation's jump pads) made one map of a
+colour: each texel's brightest channel times colour, 32-bit; NONE if it
+cannot be */
+H2_ALIGN static long three_channel_glow_bitmap(struct build *build, long tag, unsigned long colour)
+{
+	unsigned short w = 0, h = 0;
+	unsigned char *rgba = image_decoded(build, tag, &w, &h), *pixels;
+	char path[160];
+	unsigned long n, k;
+
+	if (!rgba)
+		return NONE;
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s glow %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour & 0xFFFFFFUL);
+	for (k = 0; k < (unsigned long)build->bitmap_count; k++)
+	{
+		if (!strcmp(build->bitmaps[k].path, path))
+		{
+			free(rgba);
+			return (long)k;
+		}
+	}
+	for (n = 0; n < (unsigned long)w * h; n++)
+	{
+		unsigned char *q = rgba + 4 * n;   /* B G R A */
+		float m = (q[0] > q[1] ? (q[0] > q[2] ? q[0] : q[2]) : (q[1] > q[2] ? q[1] : q[2])) / 255.0f;
+		int c;
+
+		for (c = 0; c < 3; c++)
+			q[c] = (unsigned char)(m * (float)((colour >> (8 * c)) & 255));
+		q[3] = 255;
+	}
+	if (!(pixels = malloc((unsigned long)w * h * 4)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	swizzle_into(pixels, rgba, w, h, 4);
+	free(rgba);
+	return bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -3171,6 +3254,22 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				{
 					for (k = 0; k < constant_count && colour_count < 8; k++)
 						colours[colour_count++] = h2_cache_read32(build->cache, constants + 4 * k);
+				}
+				/* (illum_3_channel - its self_illum_map's three channels each a
+				colour the shader animates; drawn as it was, a rainbow: here
+				the brightest channel in its first channel's colour, the map's
+				third pixel constant, glowing) */
+				if (strstr(template_name, "\\opaque\\illum_3_channel") && colour_count > 2 && !getenv("HALO_H2_NO_ILLUM"))
+				{
+					long first = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps));
+					long glow = first != NONE ? three_channel_glow_bitmap(build, first, colours[2]) : NONE;
+
+					if (glow != NONE)
+					{
+						s->bitmap = glow;
+						s->illum_bitmap = glow;
+						s->illum_color[0] = s->illum_color[1] = s->illum_color[2] = 1.0f;
+					}
 				}
 				for (k = 0; k < bitmap_count; k++)
 				{
