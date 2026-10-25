@@ -88,6 +88,12 @@ static struct
 		long sounds[2];
 		long sound_next;
 	} vehicles[H2VB_MAXIMUM_VEHICLES];
+	/* (each vehicle's hatch: open 0..1, h2vb_hatch_update) */
+	struct
+	{
+		long vehicle;
+		real open;
+	} hatches[H2VB_MAXIMUM_VEHICLES];
 	/* (each vehicle definition's boost, read as it is first seen: Halo 2's
 	vehi 0x1D0..0x1E0, through its force model's values,
 	h2_vehicle_physics.h) */
@@ -109,9 +115,14 @@ static void h2vb_level(void)
 	name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "";
 	h2vb.halo2 = name && !strncmp(name, "h2\\", 3) && !getenv("HALO_H2_NO_BOOST");
 	for (i = 0; i < H2VB_MAXIMUM_VEHICLES; i++)
+	{
 		h2vb.vehicles[i].vehicle = NONE;
+		h2vb.hatches[i].vehicle = NONE;
+	}
 	h2vb.kind_count = 0;
 }
+
+static void h2vb_hatch_update(long unit_index, struct unit_datum *unit);
 
 static short h2vb_kind_of(long definition_index)
 {
@@ -241,6 +252,8 @@ void h2_vehicle_boost_update(long unit_index)
 	if (!h2vb.halo2)
 		return;
 	unit = (struct unit_datum *)object_try_and_get(unit_index);
+	if (unit && unit->object.type == _object_type_vehicle)
+		h2vb_hatch_update(unit_index, unit);
 	if (!unit || unit->object.type != _object_type_vehicle || (slot = h2vb_slot(unit_index, TRUE)) == NONE)
 		return;
 	kind = &h2vb.kinds[h2vb.vehicles[slot].kind];
@@ -319,6 +332,82 @@ boolean h2_vehicle_crouch_button(long vehicle_index, long unit_index)
 	}
 	definition = h2_vehicle_physics_definition(object->definition_index);
 	return definition && TEST_FLAG(definition->vehicle_flags, 17);
+}
+
+/* a vehicle's hatch slot (NONE: none; made when create) */
+static long h2vb_hatch_slot(long vehicle_index, boolean create)
+{
+	long i, free_slot = NONE;
+
+	for (i = 0; i < H2VB_MAXIMUM_VEHICLES; i++)
+	{
+		if (h2vb.hatches[i].vehicle == vehicle_index)
+			return i;
+		if (free_slot == NONE && (h2vb.hatches[i].vehicle == NONE || !object_try_and_get(h2vb.hatches[i].vehicle)))
+			free_slot = i;
+	}
+	if (!create || free_slot == NONE)
+		return NONE;
+	h2vb.hatches[free_slot].vehicle = vehicle_index;
+	h2vb.hatches[free_slot].open = 0.0f;
+	return free_slot;
+}
+
+/* (each vehicle's update) its hatch or canopy: Halo 2 plays "combat:opening"
+as a rider gets in or out and "combat:closing" after - here open toward 1
+over the opening's length while any rider is entering or leaving its seat,
+shut toward 0 over the closing's after */
+static void h2vb_hatch_update(long unit_index, struct unit_datum *unit)
+{
+	struct h2vp_definition const *definition = h2_vehicle_physics_definition(unit->definition_index);
+	long rider, slot;
+	boolean opening = FALSE;
+	real rate;
+
+	if (!definition || !definition->has_hatch || (slot = h2vb_hatch_slot(unit_index, TRUE)) == NONE)
+		return;
+	for (rider = unit->object.first_child_object_index; rider != NONE; )
+	{
+		struct object_datum *child = object_get(rider);
+
+		if (TEST_FLAG(_object_mask_unit, child->object.type))
+		{
+			struct unit_datum *child_unit = (struct unit_datum *)child;
+
+			if (child_unit->unit.animation.state == _unit_state_entering_seat || child_unit->unit.animation.state == _unit_state_exiting_seat)
+				opening = TRUE;
+		}
+		rider = child->object.next_object_index;
+	}
+	rate = definition->hatch_seconds[opening ? 0 : 1];
+	rate = rate > 0.01f ? 1.0f / (rate * TICKS_PER_SECOND) : 1.0f;
+	{
+		real was = h2vb.hatches[slot].open;
+
+		h2vb.hatches[slot].open = opening ? MIN(1.0f, was + rate) : MAX(0.0f, was - rate);
+		if (h2vb.hatches[slot].open != was && getenv("HALO_H2_VEHICLE_LOG"))
+			platform_log("h2 hatch: vehicle %08lx %s %.2f", (unsigned long)unit_index, opening ? "opening" : "closing", h2vb.hatches[slot].open);
+	}
+}
+
+/* (vehicles.c, its hatch function) how open the vehicle's hatch is */
+real h2_vehicle_hatch_value(long vehicle_index)
+{
+	long slot;
+
+	if (!h2vb.halo2 || h2vb.scenario != global_scenario_index || (slot = h2vb_hatch_slot(vehicle_index, FALSE)) == NONE)
+		return 0.0f;
+	return h2vb.hatches[slot].open;
+}
+
+/* (player_control.c) whether the unit rides a vehicle that boosts now */
+real h2_vehicle_boost_value(long vehicle_index);
+boolean h2_vehicle_rider_boosting(long unit_index)
+{
+	struct object_datum *unit = object_try_and_get(unit_index);
+
+	return h2vb.halo2 && unit && unit->object.parent_object_index != NONE &&
+		h2_vehicle_boost_value(unit->object.parent_object_index) > 0.0f;
 }
 
 /* (player_control.c) whether the unit is the gunner of a vehicle whose

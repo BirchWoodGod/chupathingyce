@@ -9,8 +9,10 @@ slots (it does not count toward the two a unit carries, as in Halo 2).
 Halo 2's rules: held with a weapon that can be dual wielded only, picked up
 by holding the weapon switch button over another, dropped by pressing it
 (the switch then goes on to the weapon on the back), and dropped when the
-unit dies or its right weapon is changed; its trigger is the grenade
-trigger, and no grenades are thrown while it is held.
+unit dies, its right weapon is changed or the unit melees (Halo 2's
+graphs' dual class has no melee: the right weapon strikes alone); its
+trigger is the grenade trigger, and no grenades are thrown while it is
+held.
 
 Its third-person animations: Halo 2's left overlays (units.c's
 unit_h2_left_weapon_state_change). Not yet: a network client's view of it (a host's game only: the left weapon is not
@@ -254,6 +256,17 @@ void dual_wield_unit_update(long unit_index)
 		if (dual_wield_log())
 			platform_log("dual wield: unit %08lx's right weapon %08lx (slot %d, desired %d) does not pair", (unsigned long)unit_index,
 				(unsigned long)current_weapon_index, (int)unit->unit.current_weapon_index, (int)unit->unit.desired_weapon_index);
+		dual_wield_drop_left(unit_index);
+		return;
+	}
+	/* (a melee: Halo 2's left weapon dropped first - its graphs' dual class
+	has no melee and no grenade throw; the right weapon strikes alone, as it
+	would held alone. The melee button is the use-equipment control) */
+	if (TEST_FLAG(unit->unit.control_flags, _unit_control_use_equipment_bit) && unit->object.type == _object_type_biped &&
+		!network_game_distributed_client() && !getenv("HALO_DUAL_WIELD_KEEP_ON_MELEE"))
+	{
+		if (dual_wield_log())
+			platform_log("dual wield: unit %08lx melees: its left weapon dropped", (unsigned long)unit_index);
 		dual_wield_drop_left(unit_index);
 		return;
 	}

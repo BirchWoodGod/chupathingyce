@@ -2672,6 +2672,37 @@ void object_export_function_values(
 		
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's scripts' values for the slots given their
+	names (port/linux/game/h2_scripts.c, object_set_function_variable) -
+	after the modes, so a script's value wins over a default (alive: 1);
+	and the converted objects' functions named "h2:NAME" (h2_level.c: out k
+	scales in k) take NAME's value in their in slot */
+	{
+		extern void h2_scripts_object_function_values(long object_index, long definition_index, real *incoming);
+		extern boolean h2_scripts_object_function_value(long object_index, char const *name, real *value);
+		short function_count = (short)MIN(object_definition->object.functions.count, NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS);
+
+		h2_scripts_object_function_values(object_index, object->definition_index, object->object.incoming_function_values);
+		for (i = 0; i < function_count; i++)
+		{
+			struct object_function_definition *function = TAG_BLOCK_GET_ELEMENT(
+				&object_definition->object.functions,
+				i,
+				struct object_function_definition);
+			real value;
+			short slot = function->scale_function_by_function_index - 1;
+
+			if (function->usage[0] == 'h' && function->usage[1] == '2' && function->usage[2] == ':' &&
+				slot >= 0 && slot < (short)NUMBEROF(object->object.incoming_function_values) &&
+				h2_scripts_object_function_value(object_index, function->usage + 3, &value))
+			{
+				object->object.incoming_function_values[slot] = value;
+			}
+		}
+	}
+#endif
+
 	return;
 }
 

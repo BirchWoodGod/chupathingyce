@@ -36,7 +36,9 @@ void halo_custom_edition_memory_free(void *address);
 #include "cache/physical_memory_map.h"
 
 #define XBOX_TAG_CACHE_BASE 0x803A6000UL
-#define XBOX_TAG_CACHE_SIZE ((unsigned long)TAG_CACHE_SIZE)
+/* (the fixed tag cache's; a large one, physical_memory_map.h, brings its
+own relocation bits) */
+#define XBOX_TAG_CACHE_SIZE ((unsigned long)TAG_CACHE_FIXED_SIZE)
 #define WINDOW_WORDS (XBOX_TAG_CACHE_SIZE / 4)
 
 enum
@@ -362,10 +364,14 @@ unsigned long halo_tag_relocate_anomalies(void)
 
 static void use_xbox_window(void)
 {
+	unsigned char *large_bits = physical_memory_tag_cache_relocation_bits();
+
 	relocation.link_base = XBOX_TAG_CACHE_BASE;
-	relocation.link_size = XBOX_TAG_CACHE_SIZE;
-	relocation.words = WINDOW_WORDS;
-	relocation.relocated = xbox_relocated;
+	/* (the current tag cache's: a Halo 2 level's large one is linked from
+	the same address, its bits its own) */
+	relocation.link_size = large_bits ? (unsigned long)TAG_CACHE_SIZE : XBOX_TAG_CACHE_SIZE;
+	relocation.words = relocation.link_size / 4;
+	relocation.relocated = large_bits ? large_bits : xbox_relocated;
 }
 
 /* (called every 32 tags the walk takes: the loading screen's frames while

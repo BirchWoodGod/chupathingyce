@@ -127,6 +127,11 @@ void h2_ai_object_variant(
 	long object_index,
 	short variant_number);
 
+/* (damage.c) whether the scripts keep an object from dying (ai_cannot_die,
+object_cannot_die): hurt to nothing, not killed */
+boolean h2_ai_object_cannot_die(
+	long object_index);
+
 void h2_ai_dispose_from_old_map(
 	void);
 

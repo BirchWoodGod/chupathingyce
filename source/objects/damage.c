@@ -1482,6 +1482,16 @@ static void object_damage_body(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 character the scripts keep alive (ai_cannot_die,
+	object_cannot_die: port/linux/game/h2_ai.c) is hurt, not killed */
+	{
+		extern boolean h2_ai_object_cannot_die(long object_index);
+
+		if (object->object.body_vitality < 0.f && h2_ai_object_cannot_die(object_index))
+			object->object.body_vitality = 0.f;
+	}
+#endif
 	{
 		real body_vitality = object_get_actual_body_vitality(object_index, FALSE);
 

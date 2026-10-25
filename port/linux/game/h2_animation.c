@@ -1310,6 +1310,9 @@ static struct
 	{ "creep_d", { "creep_d", NULL } },
 	{ "creep_g", { "creep_g", NULL } },
 	{ "mongoose_d", { "mongoose_d", NULL } },
+	/* (the campaign's: the Pelican's pilot, a Prophet on his throne) */
+	{ "pelican_d", { "pelican_d", NULL } },
+	{ "throne_d", { "throne_d", NULL } },
 	/* (boarding, h2_caps_boarding: the vehicles' boarding seats' labels) */
 	{ "warthog_b_d", { "warthog_b_d", NULL } },
 	{ "warthog_b_p", { "warthog_b_p", NULL } },
@@ -1730,6 +1733,16 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 			type->animations[u] = NONE;
 		slots_fill(graph, type_any, 0, type->animations, CE_TYPE_ANIMATIONS, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
+		/* (the Hunter: its arm's cannon the stand-in rocket launcher's
+		label too, "rl" - h2_level.c's ai_lookup_weapon gives it that for
+		Halo 2's hunter_particle_cannon) */
+		if (!strcmp(class_name, "unarmed") && graph->graph_count > 0 && class->type_count < TYPES_LIMIT &&
+			strstr(h2_cache_tag_name(cache, graph->graphs[0].tag), "\\hunter\\"))
+		{
+			class->types[class->type_count] = *type;
+			snprintf(class->types[class->type_count].label, sizeof(class->types[0].label), "%s", "rl");
+			class->type_count++;
+		}
 	}
 	/* (the PC tier: the dual class's types labelled "dual <type>", which a
 	unit holding a left weapon looks for - units.c unit_dual_wield_label -

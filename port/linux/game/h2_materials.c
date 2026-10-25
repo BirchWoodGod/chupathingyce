@@ -101,6 +101,11 @@ static struct material_template const material_templates[] =
 	{ "tex_bump_env_clamped", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_no_detail", 0, 2, -1, -1, 3, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_combined", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	/* (their self-illuminated twins - the same maps and constants first, the
+	glow map after: 00a's battle cruiser hull, the Covenant strip lights.
+	Read as defaults they drew flat, no bump, no metal reflection) */
+	{ "tex_bump_env_illum", 0, 2, 3, -1, 4, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_combined", 0, 2, 3, -1, 4, 0, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_alpha_test", 0, 3, 4, -1, 5, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_dprs_env", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
 	/* change colours: bump, camouflage bump, base, detail, change colour, cube */

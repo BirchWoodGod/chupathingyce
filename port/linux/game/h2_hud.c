@@ -916,6 +916,10 @@ static struct
 	{ "plasma_pistol", "Plasma Pistol" },
 	{ "brute_shot", "Brute Shot" },
 	{ "energy_blade", "Energy Sword" },
+	{ "covenant_carbine", "Covenant Carbine" },
+	{ "beam_rifle", "Beam Rifle" },
+	{ "brute_plasma_rifle", "Brute Plasma Rifle" },
+	{ "sentinel_aggressor_beam", "Sentinel Beam" },
 };
 #define H2_HUD_WEAPON_WORD_COUNT ((long)(sizeof(h2_hud_weapon_words) / sizeof(h2_hud_weapon_words[0])))
 

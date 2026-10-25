@@ -73,6 +73,20 @@ struct physical_memory_map_globals
 
 static struct physical_memory_map_globals physical_memory_map_globals;
 
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+/* port: a Halo 2 level's large tag cache (physical_memory_tag_cache_fit) */
+static struct
+{
+	void *base;
+	unsigned long size;
+} large_tag_cache;
+
+/* (port/linux/src/xbox_memory.c) zeroed memory outside the window, which
+the GPU may read (its structure BSP's vertices are drawn where they are) */
+void *halo_large_tag_cache_acquire(unsigned long bytes);
+void halo_large_tag_cache_release(void *address);
+#endif
+
 /* ---------- public code */
 
 void physical_memory_allocate(
@@ -83,7 +97,7 @@ void physical_memory_allocate(
 	(port/linux/src/tag_relocate.c), so neither block needs its Xbox address */
 	physical_memory_map_globals.game_state_base_address = XPhysicalAlloc(GAME_STATE_SIZE, -1, 0, PAGE_READWRITE);
 	match_assert(__FILE__, __LINE__, physical_memory_map_globals.game_state_base_address);
-	physical_memory_map_globals.tag_cache_base_address = XPhysicalAlloc(TAG_CACHE_SIZE, -1, 0, PAGE_READWRITE);
+	physical_memory_map_globals.tag_cache_base_address = XPhysicalAlloc(TAG_CACHE_FIXED_SIZE, -1, 0, PAGE_READWRITE);
 	match_assert(__FILE__, __LINE__, physical_memory_map_globals.tag_cache_base_address);
 #else
 	physical_memory_map_globals.game_state_base_address = XPhysicalAlloc(GAME_STATE_SIZE, GAME_STATE_BASE_ADDRESS & 0x7FFFFFFF, 0, PAGE_READWRITE);
@@ -125,7 +139,11 @@ void physical_memory_verify(
 	unsigned long page_status;
 
 	for (address = physical_memory_map_globals.tag_cache_base_address;
+#ifdef HALO_LINUX
+		address < (byte *)physical_memory_map_globals.tag_cache_base_address + TAG_CACHE_FIXED_SIZE;
+#else
 		address < (byte *)physical_memory_map_globals.tag_cache_base_address + TAG_CACHE_SIZE;
+#endif
 		address += 0x1000)
 	{
 		page_status = XQueryMemoryProtect(address);
@@ -169,8 +187,97 @@ void *physical_memory_get_game_state_base_address(
 void *physical_memory_get_tag_cache_base_address(
 	void)
 {
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+	if (large_tag_cache.base)
+		return large_tag_cache.base;
+#endif
 	return physical_memory_map_globals.tag_cache_base_address;
 }
+
+#ifdef HALO_LINUX
+long physical_memory_tag_cache_size(
+	void)
+{
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+	if (large_tag_cache.base)
+		return (long)large_tag_cache.size;
+#endif
+	return TAG_CACHE_FIXED_SIZE;
+}
+
+int physical_memory_tag_cache_large(
+	void)
+{
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+	return large_tag_cache.base != NULL;
+#else
+	return FALSE;
+#endif
+}
+
+unsigned char *physical_memory_tag_cache_relocation_bits(
+	void)
+{
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+	if (large_tag_cache.base)
+		return (unsigned char *)large_tag_cache.base + large_tag_cache.size;
+#endif
+	return NULL;
+}
+
+int physical_memory_tag_cache_fit(
+	unsigned long bytes)
+{
+	void platform_log(const char *format, ...);
+
+	if (bytes <= TAG_CACHE_FIXED_SIZE)
+	{
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+		if (large_tag_cache.base)
+		{
+			platform_log("tag cache: the large one (%lu KB) given back: the map's %lu KB fit the fixed one",
+				large_tag_cache.size / 1024, bytes / 1024);
+			halo_large_tag_cache_release(large_tag_cache.base);
+			large_tag_cache.base = NULL;
+			large_tag_cache.size = 0;
+		}
+#endif
+		return TRUE;
+	}
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+	if (bytes > TAG_CACHE_LARGE_MAXIMUM_SIZE)
+	{
+		platform_log("tag cache: a map needs %lu KB, more than a large one has (%lu KB)", bytes / 1024,
+			(unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE / 1024);
+		return FALSE;
+	}
+	/* (whole megabytes: a level of a few KB more than the last one's makes
+	no new one) */
+	bytes = (bytes + 0xFFFFFUL) & ~0xFFFFFUL;
+	if (large_tag_cache.base && large_tag_cache.size >= bytes)
+		return TRUE;
+	if (large_tag_cache.base)
+	{
+		halo_large_tag_cache_release(large_tag_cache.base);
+		large_tag_cache.base = NULL;
+		large_tag_cache.size = 0;
+	}
+	/* (and its relocation bits after it: one a word) */
+	large_tag_cache.base = halo_large_tag_cache_acquire(bytes + bytes / 32);
+	if (!large_tag_cache.base)
+	{
+		platform_log("tag cache: no room for a large one of %lu KB: the map is not loaded", bytes / 1024);
+		return FALSE;
+	}
+	large_tag_cache.size = bytes;
+	platform_log("tag cache: a large one of %lu KB at %p (the fixed one's %lu KB at %p unused while it is)", bytes / 1024,
+		large_tag_cache.base, (unsigned long)TAG_CACHE_FIXED_SIZE / 1024, physical_memory_map_globals.tag_cache_base_address);
+	return TRUE;
+#else
+	return FALSE;
+#endif
+}
+#endif
 
 void *physical_memory_get_texture_cache_base_address(
 	void)

@@ -109,9 +109,12 @@ enum
 
 	/* this engine's (the Xbox cache's) */
 	XBOX_TAG_CACHE_ADDRESS = 0x803A6000UL,
-	/* (the tag cache's room: the Xbox's 22 MB, the PC tier's 64 MB -
-	cache/physical_memory_map.h; a campaign level fits only the PC's) */
-	XBOX_TAG_CACHE_SIZE = (unsigned long)TAG_CACHE_SIZE,
+	/* (the tag cache's room for a level: the PC tier's 64 MB; the Vita
+	tier's fixed 22 MB, but on the builds that relocate their tags (the
+	Vita's) a large tag cache's 48 MB, made for a level that needs more than
+	the fixed one - cache/physical_memory_map.h. The level's header records
+	the room it needs at 0x730) */
+	XBOX_TAG_CACHE_SIZE = (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE,
 	XBOX_TAG_HEADER_SIZE = 0x24,
 	XBOX_TAG_INSTANCE_SIZE = 0x20,
 	CACHE_HEADER_SIZE = 0x800,
@@ -368,6 +371,13 @@ struct object_made
 	float glow_color[3];
 	long render_model;      /* Halo 2's render model tag (its nodes) */
 	struct h2_objanim *anim;    /* (a machine or control: Halo 2's device, nodes, animation, collision) */
+	/* (Halo 2's object functions, its first four exported ones: their
+	names - the scripts' object_set_function_variable names - and whether
+	their input is constant one; this engine's function k (out k) reads in
+	k, the scripts' value - objects.c, object_export_function_values) */
+	short function_count;
+	char function_names[4][28];
+	short function_mode[4];     /* (this engine's in k: 18 alive (one), 1 body, 2 shield vitality; 0 a script's alone) */
 };
 
 /* where one is */
@@ -1898,7 +1908,9 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 
 					for (c = 0; c < 3; c++)
 					{
-						float value = m * (0.35f + 0.65f * g) * (float)((colours[3] >> (8 * c)) & 255);
+						/* (squared, dimmer: the beam's edges fade instead of a
+						glowing box) */
+						float value = m * m * (0.15f + 0.6f * g) * (float)((colours[3] >> (8 * c)) & 255);
 
 						q[c] = (unsigned char)(value > 255.0f ? 255.0f : value);
 					}
@@ -3294,10 +3306,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 							s->cube_tint[1][c] = colour_count > 1 ? ((colours[1] >> (16 - 8 * c)) & 255) / 255.0f : 0.5f;
 						}
 					}
-					else if (strstr(template_name, "illum") && k == 3 && s->illum_bitmap == NONE && !getenv("HALO_H2_NO_ILLUM") &&
+					else if (strstr(template_name, "illum") && k == (strstr(template_name, "tex_bump_env_illum") ? 5 : 3) &&
+						s->illum_bitmap == NONE && !getenv("HALO_H2_NO_ILLUM") &&
 						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
 					{
+						/* (tex_bump_env_illum: its self_illum_color the eighth
+						pixel constant - its third an env tint) */
 						unsigned long colour = strstr(template_name, "plasma") ? (colour_count > 0 ? colours[0] : 0xFFFFFF) :
+							strstr(template_name, "tex_bump_env_illum") ? (colour_count > 7 ? colours[7] : 0xFFFFFF) :
 							(colour_count > 2 ? colours[2] : 0xFFFFFF);
 						int c;
 
@@ -6473,6 +6489,63 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	o->group = machine ? 'mach' : 'scen';
 	o->model = model;
 	snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	/* (its functions: Halo 2's object functions (0x64, 0x20 each: import
+	name at 4, export name at 8); a transparent shader of its model whose
+	animated parameters (its postprocess definition's 0x3C, 0x14 each, the
+	input name first) read one is faded by that function's output) */
+	if (!getenv("HALO_H2_NO_OBJECT_FUNCTIONS"))
+	{
+		long function_total, q;
+		unsigned long functions;
+
+		if (h2_cache_block(cache, t.address + 0x64, 0x20, &function_total, &functions))
+		{
+			for (q = 0; q < function_total && o->function_count < 4; q++)
+			{
+				unsigned long export_id = h2_cache_read32(cache, functions + 0x20 * q + 8);
+				char import[32] = "";
+				short n = o->function_count;
+				long p, k2;
+
+				if (!export_id || !h2_cache_string(cache, export_id, o->function_names[n], sizeof(o->function_names[n])) ||
+					!o->function_names[n][0])
+				{
+					continue;
+				}
+				h2_cache_string(cache, h2_cache_read32(cache, functions + 0x20 * q + 4), import, sizeof(import));
+				o->function_mode[n] = !import[0] || !strcmp(import, "one") ? 18 : !strcmp(import, "body_vitality") ? 1 :
+					!strcmp(import, "shield_vitality") ? 2 : 0;
+				o->function_count++;
+				/* (its model's transparent shaders animated by it) */
+				for (p = 0; p < build->models[model].part_count; p++)
+				{
+					struct shader *sh = &build->shaders[build->models[model].parts[p].shader];
+					struct h2_cache_tag st;
+					long definition_count, animated_count;
+					unsigned long definitions, animated;
+
+					/* (not one read from a value only a script gives: faded to
+					nothing until it does) */
+					if (sh->group != 'schi' || sh->fade_source || !o->function_mode[n] || !h2_cache_tag_get(cache, sh->h2_tag, &st) ||
+						!h2_cache_block(cache, st.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+						!h2_cache_block(cache, definitions + 0x3C, 0x14, &animated_count, &animated))
+					{
+						continue;
+					}
+					for (k2 = 0; k2 < animated_count; k2++)
+					{
+						if (h2_cache_read32(cache, animated + 0x14 * k2) == export_id)
+						{
+							sh->fade_source = (short)(n + 1);
+							break;
+						}
+					}
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: object %s: function %d '%s' (input '%s')\n", o->name, n, o->function_names[n], import);
+			}
+		}
+	}
 	/* (its collision: the model's (hlmt) collision model at 8) */
 	o->render_model = h2_cache_reference(cache, model_tag.address);
 	o->collision = getenv("HALO_H2_NO_OBJECT_COLLISION") ? NONE : h2_cache_reference(cache, model_tag.address + 8);
@@ -7801,8 +7874,10 @@ static struct
 	{ "ammo_rocket_launcher", 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo" },
 	{ "battle_rifle", 'weap', "weapons\\pistol\\pistol" },
 	{ "smg", 'weap', "weapons\\assault rifle\\assault rifle" },
-	{ "plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	/* (before the plasma rifle, whose name its holds: a Brute plasma rifle
+	was the plasma rifle's, never its own - T1) */
 	{ "brute_plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "plasma_rifle", 'weap', "weapons\\plasma rifle\\plasma rifle" },
 	{ "plasma_pistol", 'weap', "weapons\\plasma pistol\\plasma pistol" },
 	{ "needler", 'weap', "weapons\\needler\\needler" },
 	{ "shotgun", 'weap', "weapons\\shotgun\\shotgun" },
@@ -7829,6 +7904,11 @@ static struct
 	/* (Halo 2's Sentinel Beam: made from the kit's plasma rifle, its
 	heat, battery and beam Halo 2's - h2_weapons.c) */
 	{ "sentinel_beam", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	/* (the campaign's: its Pelicans - their guns and pods none - and the
+	Prophets' thrones, made by h2_vehicles.c where a level has one) */
+	{ "pelican_", 'vehi', "h2\\not made" },
+	{ "pelican", 'vehi', "h2\\made only" },
+	{ "gravity_throne", 'vehi', "h2\\made only" },
 	{ "warthog_gauss", 'vehi', "vehicles\\warthog\\warthog" },
 	/* (no stand-in: placed when h2_vehicles.c makes it) */
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
@@ -7981,6 +8061,10 @@ H2_ALIGN static long ai_lookup_weapon(void *context, long h2_weapon)
 	/* (the campaign's names for the multiplayer's weapons) */
 	if (k == NONE && name && strstr(name, "energy_blade"))
 		k = netgame_stand_in("energy_sword");
+	/* (the Hunter's arm cannon: the rocket launcher, its graph's "rl" -
+	h2_animation.c) */
+	if (k == NONE && name && strstr(name, "hunter_particle_cannon"))
+		k = netgame_stand_in("rocket_launcher");
 
 	return k != NONE && netgame_stand_ins[k].group == 'weap' ? c->stand_in_kit[k] : NONE;
 }
@@ -10000,8 +10084,9 @@ H2_ALIGN boolean h2_level_build(
 			continue;
 		}
 		/* (the level's file: no more than its tier's limit a side - 256 on a
-		multiplayer level, which shares the engine's multiplayer cache,
-		0x2F00000 bytes with the kit's weapons and vehicles; 512 on another;
+		multiplayer level, which shares the engine's multiplayer cache slot
+		(64 MB on the Vita tier, halo_port_capacity.h) with the kit's
+		weapons and vehicles; 512 on another;
 		the full-size texture in the PC tier's sidecar) */
 		{
 			char const *limit_text = getenv("HALO_H2_MAXIMUM_TEXTURE");
@@ -10470,10 +10555,9 @@ H2_ALIGN boolean h2_level_build(
 			for (r = 0; r < (int)(sizeof(null_references) / sizeof(null_references[0])); r++)
 				region_reference(&tags, scenario_root + null_references[r], 0, 0xFFFFFFFFUL);
 			/* the scenario's scripts (h2_scripts.c): its compiled scripts and
-			globals, and the blocks they name things in - object names,
-			trigger volumes, cutscene flags, camera points - in Halo 2's order
-			(a campaign level of several BSPs writes its names and volumes
-			again below, the same). A multiplayer level's are not run (yet): an empty script
+			globals, and the cutscene flags and camera points they name, in
+			Halo 2's order (its object names and trigger volumes, named by
+			the scripts too, are written below). A multiplayer level's are not run (yet): an empty script
 			node array, as for a level with none */
 			{
 				struct objanim_host_context scripts_context;
@@ -11411,13 +11495,7 @@ H2_ALIGN boolean h2_level_build(
 				script - h2_campaign.h) */
 				if (build->bsps)
 					campaign_placement_write(o, p->bsps, p->not_automatic, p->name, object_name_count);
-				/* (a campaign level of one BSP: its name - h2_scripts.c wrote
-				the names - and "not automatically", a script makes it) */
-				else if (!multiplayer)
-				{
-					write16(o + 2, p->name);
-					write16(o + 4, (read16(o + 4) & ~1) | (p->not_automatic ? 1 : 0));
-				}
+
 			}
 #undef OBJECT_KIND
 		}
@@ -11963,6 +12041,33 @@ H2_ALIGN boolean h2_level_build(
 			}
 			if (object_graph[i] != NONE)
 				region_reference(&tags, root + 0x38, 'antr', tag_id(graph_first + object_graph[i]));
+			/* (Halo 2's functions: out k = in k, named "h2:NAME" - the
+			scripts' value (objects.c); in k its Halo 2 input where this
+			engine has it - one (alive), body or shield vitality -, a script's
+			value over it) */
+			if (object->function_count > 0 && !object->explosive)
+			{
+				unsigned long functions = region_block(&tags, root + 0x158, object->function_count,
+					sizeof(struct object_function_definition));
+				short n;
+
+				if (tags.b.failed)
+					break;
+				for (n = 0; n < object->function_count; n++)
+				{
+					unsigned long f = functions + sizeof(struct object_function_definition) * (unsigned long)n;
+
+					write16(region_at(&tags, f + offsetof(struct object_function_definition, scale_function_by_function_index)), n + 1);
+					writef(region_at(&tags, f + offsetof(struct object_function_definition, upper_bound)), 1.0f);
+					write16(region_at(&tags, f + offsetof(struct object_function_definition, turn_off_with_function_index)),
+						(unsigned short)-1);
+					writef(region_at(&tags, f + offsetof(struct object_function_definition, runtime_reciprocal_bounds_range)), 1.0f);
+					writef(region_at(&tags, f + offsetof(struct object_function_definition, runtime_one_over_period)), 1.0f);
+					snprintf((char *)region_at(&tags, f + offsetof(struct object_function_definition, usage)), 32, "h2:%s",
+						object->function_names[n]);
+					write16(region_at(&tags, root + 0x108 + 2 * n), object->function_mode[n]);
+				}
+			}
 			write16(region_at(&tags, root), object->anim ? h2_objanim_object_type(object->anim) : machine ? 7 : 6);
 			if (object_coll[i] != NONE)
 				region_reference(&tags, root + 0x70, 'coll', tag_id(objcoll_first + object_coll[i]));
@@ -12430,6 +12535,9 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x710, h2_lighting_build_key());
 		write32(header + 0x718, h2_effects_signature());
 		write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
+		/* (the tag cache's room it needs: its tags and biggest structure
+		BSP - a large tag cache's when past the fixed one's, cache_files.c) */
+		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes);
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
 		{
 			float yaw = 0.0f, pitch = 0.0f;

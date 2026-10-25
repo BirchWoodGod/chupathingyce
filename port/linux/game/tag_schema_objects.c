@@ -57,7 +57,7 @@ enum
 	NUMBER_OF_BIPED_FUNCTION_MODES = 2,
 	/* vehicles.c */
 	NUMBER_OF_VEHICLE_TYPES = 7,
-	NUMBER_OF_VEHICLE_FUNCTIONS = 37,
+	NUMBER_OF_VEHICLE_FUNCTIONS = 38, /* (37: the port's Halo 2 hatch, vehicles.c) */
 	/* units.c's unit datum's seat_power[2] */
 	MAXIMUM_POWERED_SEATS_PER_UNIT = 2,
 	/* unit_dialogue.c, unit_find_dialogue_variant's variant_indices[16] */
