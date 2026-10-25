@@ -142,6 +142,14 @@ longer valid; later reads inflate again what they want */
 void h2_cache_trim(
 	struct h2_cache *cache);
 
+/* (MCC) size bytes of the decompressed file at a file offset (the
+globals' language packs: their string tables), NULL if not there or not
+MCC's; valid as h2_cache_at's */
+void const *h2_cache_file_bytes(
+	struct h2_cache *cache,
+	unsigned long offset,
+	unsigned long size);
+
 /* whether it is MCC's (PC) Halo 2 map rather than the Xbox's */
 boolean h2_cache_is_mcc(
 	struct h2_cache const *cache);

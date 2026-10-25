@@ -1186,6 +1186,14 @@ H2_ALIGN boolean h2_cache_resource_read(
 	return file_read_at(file, offset, out, size);
 }
 
+H2_ALIGN void const *h2_cache_file_bytes(
+	struct h2_cache *cache,
+	unsigned long offset,
+	unsigned long size)
+{
+	return cache && cache->mcc ? mcc_bytes(cache, offset, size) : NULL;
+}
+
 H2_ALIGN boolean h2_cache_is_mcc(
 	struct h2_cache const *cache)
 {
