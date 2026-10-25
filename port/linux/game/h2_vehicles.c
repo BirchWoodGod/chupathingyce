@@ -277,6 +277,14 @@ static struct h2v_seat_name const h2v_banshee_seats[] = { { "G-driver", "banshee
 static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_ap_d", "gunner" }, { NULL, NULL, NULL } };
 
+static struct h2v_seat_name const h2v_scorpion_seats[] =
+{
+	{ "scorpion-driver", "scorpion_d", NULL },
+	{ "scorpionLF", "scorpion_p_lf", "passenger lf" }, { "scorpionRF", "scorpion_p_rf", "passenger rf" },
+	{ "scorpionLB", "scorpion_p_lb", "passenger lb" }, { "scorpionRB", "scorpion_p_rb", "passenger rb" },
+	{ NULL, NULL, NULL },
+};
+
 static struct h2v_seat_name const h2v_spectre_seats[] =
 {
 	{ "W-driver", "spectre_d", "spectre d" }, { "W-passenger", "spectre_p_l", "spectre p l" }, { "W-gunner", "spectre_g", "spectre g" },
@@ -360,6 +368,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\scorpion\\turrets\\cannon\\cannon", { 0.0f, 0.0f, 0.0f }, "turret" },
 		},
 		"objects\\vehicles\\scorpion\\turrets\\cannon\\weapon\\cannon_turret_mp", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE,
+		h2v_scorpion_seats,
 	},
 	{
 		"spectre", "vehicles\\warthog\\warthog", h2v_warthog_skeleton, 18, h2v_spectre_names,
@@ -417,6 +426,7 @@ struct h2v_vehicle
 	{
 		char label[32];
 		float maximum_relative_velocity;
+		unsigned long flags;
 	} seats[16];
 	/* (its sliding: maximum left and right slide, acceleration and
 	deceleration, a Ghost's strafe) */
@@ -1652,7 +1662,10 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 					unsigned long at = seats + 0xB0 * (unsigned long)i;
 
 					if (h2_cache_string(cache, h2_cache_read32(cache, at + 4), v->seats[v->seat_count].label, sizeof(v->seats[0].label)))
+					{
+						v->seats[v->seat_count].flags = h2_cache_read32(cache, at);
 						v->seats[v->seat_count++].maximum_relative_velocity = h2w_read_real(cache, at + 0xA4);
+					}
 				}
 			}
 			/* (its motion sensor blip's size) */
@@ -2307,6 +2320,18 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		snprintf(seats[i].label, sizeof(seats[i].label), "%s", n->h2);
 		if (n->marker)
 			snprintf(seats[i].marker_name, sizeof(seats[i].marker_name), "%s", n->marker);
+	}
+	/* (each seat Halo 2's flags: who may sit there - units.c's
+	unit_can_enter_seat: the Scorpion's riders are none of the players') */
+	for (i = 0; i < count; i++)
+	{
+		for (k = 0; k < v->seat_count && strcmp(v->seats[k].label, seats[i].label); k++)
+			;
+		if (k < v->seat_count && !seats[i].unused[2])
+		{
+			seats[i].unused[1] = (long)v->seats[k].flags;
+			seats[i].unused[2] = (long)UNIT_SEAT_H2_FLAGS_MAGIC;
+		}
 	}
 	for (i = 0; i < count; i++)
 	{

@@ -3225,6 +3225,27 @@ boolean unit_can_enter_seat(
 	{
 		result = FALSE;
 	}
+#ifdef HALO_LINUX
+	/* port: a made Halo 2 vehicle's seat Halo 2 keeps from players (the
+	Scorpion's riders on its treads: "invalid for player") or empty without
+	its driver ("not valid without driver") */
+	{
+		struct unit_definition *target_definition = unit_definition_get(target_unit->definition_index);
+
+		if (seat_index>=0 && seat_index<target_definition->unit.seats.count)
+		{
+			struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&target_definition->unit.seats, seat_index, struct unit_seat);
+
+			if ((unsigned long)seat->unused[2]==UNIT_SEAT_H2_FLAGS_MAGIC)
+			{
+				if (TEST_FLAG((unsigned long)seat->unused[1], UNIT_SEAT_H2_INVALID_FOR_PLAYER_BIT) && unit->unit.player_index!=NONE)
+					result = FALSE;
+				if (TEST_FLAG((unsigned long)seat->unused[1], UNIT_SEAT_H2_NOT_VALID_WITHOUT_DRIVER_BIT) && target_unit->unit.driver_object_index==NONE)
+					result = FALSE;
+			}
+		}
+	}
+#endif
 
 	child_object_index = target_unit->object.first_child_object_index;
 
