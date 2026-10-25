@@ -851,6 +851,7 @@ boolean unit_overcharged(
 	long unit_index);
 /* port: (Halo 2's boarding: units.c) */
 short unit_seat_boarding_target(long vehicle_index, short seat_index);
+boolean unit_seat_boarding_beats(long vehicle_index, short seat_index);
 short unit_seat_boarding_seat(long vehicle_index, short seat_index);
 long unit_seat_occupant(long vehicle_index, short seat_index);
 boolean unit_enter_seat_ignoring_enemies(long unit_index, long target_unit_index, short seat_index);
