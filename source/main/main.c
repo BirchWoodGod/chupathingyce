@@ -6137,8 +6137,17 @@ static void main_test_goto(
 	real_point3d point;
 	struct data_iterator iterator;
 	struct player_datum *player;
-	boolean go = command[1] == 'g' &&
-		sscanf(command + 6, "%f %f %f", &point.x, &point.y, &point.z) == 3;
+	float yaw = 0.0f;
+	int fields = command[1] == 'g' ? sscanf(command + 6, "%f %f %f %f", &point.x, &point.y, &point.z, &yaw) : 0;
+	boolean go = fields >= 3;
+
+	/* ("@goto x y z yaw": the first local player's view turned to yaw
+	degrees, level, too) */
+	if (fields == 4)
+	{
+		player_control_get(0)->desired_angles.yaw = DEGREES_TO_RADIANS(yaw);
+		player_control_get(0)->desired_angles.pitch = 0.0f;
+	}
 
 	data_iterator_new(&iterator, player_data);
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
