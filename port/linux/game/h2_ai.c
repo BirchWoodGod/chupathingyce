@@ -4077,6 +4077,26 @@ H2_ALIGN void h2_ai_update(
 						actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index) ?
 						object_get(actor->meta.unit_index)->object.location.cluster_index : -2, actor->input.pathfinding_surface_index,
 						actor->control.path.destination_orders.destination_type, actor->control.path.at_destination, actor->control.moving);
+					if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index))
+					{
+						/* what is underfoot: the structure, and anything */
+						real_point3d from = origin;
+						real_vector3d down = { 0.0f, 0.0f, -20.0f };
+						struct collision_result structure, any;
+						boolean hit_structure, hit_any;
+
+						from.z += 0.4f;
+						hit_structure = collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit),
+							&from, &down, actor->meta.unit_index, &structure);
+						hit_any = collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+							FLAG(_collision_test_objects_bit) | _collision_test_objects_sight_blocking_flags,
+							&from, &down, actor->meta.unit_index, &any);
+						platform_log("h2 ai:     ground: structure %s %.2f m (surface %ld), anything %.2f m (type %d %s)",
+							hit_structure ? "at" : "none within", hit_structure ? structure.t * 20.0f : 20.0f,
+							hit_structure ? structure.surface_index : NONE, hit_any ? any.t * 20.0f : 20.0f, hit_any ? any.type : -1,
+							hit_any && any.type == _collision_result_object && object_try_and_get(any.object_index) ?
+								tag_get_name(object_get(any.object_index)->definition_index) : "");
+					}
 					platform_log("h2 ai:   actor %lx type %d team %d action %d active %d dormant %d frozen %d encounter %lx (active %d) "
 						"at %.1f %.1f %.1f target %d props %lx enemies %d vis %d", iterator.datum_index, actor->meta.type, actor->meta.team_index, actor->state.action,
 						actor->meta.active, actor->meta.dormant, actor->meta.frozen, actor->meta.encounter_index, encounter ? encounter->active : -1,
