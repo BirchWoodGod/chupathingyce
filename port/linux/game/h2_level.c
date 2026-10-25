@@ -416,6 +416,7 @@ struct build
 	boolean has_haze;           /* the horizon's haze colour found (the sky dome's rim) */
 	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
 	boolean adding_decorators;  /* (geometry_add's materials are decorators': decorators_add) */
+	short water_cluster;        /* (the cluster the sea is in, NONE none: drawn always - structure_visibility.c) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
 	/* (a campaign level's skies: the scenario's skies its BSPs' clusters
 	show, a model each - sky_add; this engine's sky index each, the
@@ -519,6 +520,7 @@ struct bsp_made
 	long definition_count;
 	unsigned long definitions;
 	short *definition_scenery;
+	short water_cluster;
 };
 
 /* (the fields of the build a structure BSP's gathering fills) */
@@ -526,7 +528,7 @@ struct bsp_made
 	X(sbsp) X(lightmap) X(lightmap_group) X(palette_count) X(palettes) X(pages) X(page_count) \
 	X(material_count) X(material_shader) X(materials) X(ce_material_count) X(ce_material_capacity) \
 	X(placed) X(placed_count) X(placed_capacity) X(cluster_count) X(leaf_cluster) X(leaf_count) \
-	X(instance_count) X(instances) X(definition_count) X(definitions) X(definition_scenery)
+	X(instance_count) X(instances) X(definition_count) X(definitions) X(definition_scenery) X(water_cluster)
 
 /* the build's structure BSP state put away in b, the build's fields left empty */
 static void bsp_state_put(struct build *build, struct bsp_made *b)
@@ -5070,6 +5072,13 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		}
 		write16(o + 6, -1);
 		write16(o + 8, -1);
+		/* (the sea's cluster: marked in its unused bytes, drawn whatever
+		the portals show - structure_visibility.c. Halo 2 draws its water
+		apart from the clusters; Uplift's sea, in its largest cluster, was
+		not reached through the portals from most of the level and the
+		sea showed as the haze's flat grey) */
+		if (i == build->water_cluster && !getenv("HALO_H2_WATER_BY_PORTALS"))
+			write32(o + 0x10, 'h2wa');
 		for (k = 0; k < n && s; k++)
 		{
 			int j;
@@ -7270,6 +7279,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	short sky_cluster = NONE;
 	long sky_cluster_vertices = 0;
 
+	build->water_cluster = NONE;
+
 	/* the BSP's materials' shaders */
 	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_MATERIALS, H2_MATERIAL_SIZE, &count, &elements))
 		return build_fail(build, "its materials are damaged"), FALSE;
@@ -7385,7 +7396,11 @@ H2_ALIGN static boolean level_gather(struct build *build)
 				build->own_sky = TRUE;
 			}
 			if (!getenv("HALO_H2_NO_WATER"))
+			{
 				water_add(build, sky_cluster, bounds);
+				if (build->has_water)
+					build->water_cluster = sky_cluster;
+			}
 		}
 	}
 
