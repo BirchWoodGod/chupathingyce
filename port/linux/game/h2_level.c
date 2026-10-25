@@ -5408,13 +5408,14 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 		Gemini's: its own cube reflected, added (this engine's water adds
 		its reflection, rasterizer_xbox_water.c) through Halo 2's fresnel -
 		next to none looking straight down, so the bed shows through, its
-		env_glancing_tint_color (0.75, 0.82, 0.98) along it; its
+		env_glancing_tint_color (0.75, 0.82, 0.98) a quarter along it (more
+		turned Beaver Creek's stream a pale blue-white sheet at eye level); its
 		env_tint_color (0.77, 0.81, 0.99) between. Its tint_color as the
 		reflection's tint (round 1) cast the beds purple) */
 		if (pool)
 		{
 			float down = getenv("HALO_H2_POOL_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_POOL_PERPENDICULAR")) : 0.08f;
-			float along = getenv("HALO_H2_POOL_PARALLEL") ? (float)atof(getenv("HALO_H2_POOL_PARALLEL")) : 0.6f;
+			float along = getenv("HALO_H2_POOL_PARALLEL") ? (float)atof(getenv("HALO_H2_POOL_PARALLEL")) : 0.25f;
 
 			writef(o + 0x6C, 0.5f);
 			writef(o + 0x70, 0.77f * down); writef(o + 0x74, 0.81f * down); writef(o + 0x78, 0.99f * down);
