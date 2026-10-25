@@ -304,44 +304,211 @@ H2_ALIGN static void scripts_write_empty(struct h2_objanim_host const *host, uns
 
 /* the syntax nodes as this engine's (their types renumbered), and the
 array's header; FALSE if they cannot be */
-H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_host const *host, unsigned long scenario_root,
-	unsigned long scenario, char *why, long why_size)
+static short stand_in_kind(char const *name);
+
+/* (a level whose scripts have more nodes than an array holds, 04b's 34939)
+each old node's new datum index, NONE: gone; NULL: the nodes kept where
+they were */
+static long *node_remap;
+static long node_remap_count;
+
+static long remap_index(long index)
 {
-	long count, i, used = 0, first_free = NONE;
+	long absolute = index & 0xFFFF;
+
+	if (index == NONE || !node_remap)
+		return index;
+	return absolute < node_remap_count ? node_remap[absolute] : NONE;
+}
+
+/* a node and what it holds (its calls' arguments: the nodes from its first
+on) let go */
+static long nodes_free(unsigned char *raw, long count, long index)
+{
+	long absolute = index & 0xFFFF, freed = 1, child;
+	unsigned char *n;
+
+	if (index == NONE || absolute >= count)
+		return 0;
+	n = raw + H2_NODE_SIZE * absolute;
+	if (!(get16(n + 6) & NODE_PRIMITIVE))
+	{
+		for (child = (long)get32(n + 16); child != NONE && (child & 0xFFFF) < count;)
+		{
+			long next = (long)get32(raw + H2_NODE_SIZE * (child & 0xFFFF) + 8);
+
+			freed += nodes_free(raw, count, child);
+			child = next;
+		}
+	}
+	put16(n, 0);
+	return freed;
+}
+
+/* the calls of nothing to do here (prediction, lighting hints, data mining:
+stand_in_kind's no-ops) that are statements of a begin taken out of it,
+until the scripts fit an array; how many nodes went */
+static long no_op_statements_remove(unsigned char *raw, long count, char const *strings, unsigned long string_bytes, long used)
+{
+	long *previous = malloc(count * sizeof(long)), *parent = malloc(count * sizeof(long));
+	long i, removed = 0;
+
+	if (!previous || !parent)
+	{
+		free(previous);
+		free(parent);
+		return 0;
+	}
+	for (i = 0; i < count; i++)
+		previous[i] = parent[i] = NONE;
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *n = raw + H2_NODE_SIZE * i;
+		long name, child, before;
+
+		if (!get16(n) || (get16(n + 6) & NODE_PRIMITIVE))
+			continue;
+		name = (long)get32(n + 16) & 0xFFFF;
+		if (name >= count)
+			continue;
+		before = name;
+		for (child = (long)get32(raw + H2_NODE_SIZE * name + 8); child != NONE && (child & 0xFFFF) < count;
+			child = (long)get32(raw + H2_NODE_SIZE * (child & 0xFFFF) + 8))
+		{
+			parent[child & 0xFFFF] = i;
+			previous[child & 0xFFFF] = before;
+			before = child & 0xFFFF;
+		}
+	}
+	for (i = 0; i < count && used - removed > H2_SCRIPTS_MAXIMUM_NODES; i++)
+	{
+		unsigned char *n = raw + H2_NODE_SIZE * i;
+		unsigned long name_offset, parent_name_offset;
+		long next;
+
+		if (!get16(n) || (get16(n + 6) & (NODE_PRIMITIVE | NODE_SCRIPT)) || get16(n + 4) != _hs_type_void || parent[i] == NONE)
+			continue;
+		name_offset = get32(raw + H2_NODE_SIZE * (get32(n + 16) & 0xFFFF) + 12);
+		parent_name_offset = get32(raw + H2_NODE_SIZE * (get32(raw + H2_NODE_SIZE * parent[i] + 16) & 0xFFFF) + 12);
+		if (name_offset >= string_bytes || parent_name_offset >= string_bytes ||
+			!memchr(strings + name_offset, 0, string_bytes - name_offset) || strcmp(strings + parent_name_offset, "begin") ||
+			stand_in_kind(strings + name_offset) != _kind_no_op)
+		{
+			continue;
+		}
+		/* (out of its begin's statements) */
+		next = (long)get32(n + 8);
+		put32(raw + H2_NODE_SIZE * previous[i] + 8, (unsigned long)next);
+		if (next != NONE && (next & 0xFFFF) < count)
+			previous[next & 0xFFFF] = previous[i];
+		put32(n + 8, (unsigned long)NONE);
+		removed += nodes_free(raw, count, i);
+	}
+	free(previous);
+	free(parent);
+	return removed;
+}
+
+/* the syntax nodes as this engine's (their types renumbered), and the
+array's header; FALSE if they cannot be. Nodes past the most an array holds
+(H2_SCRIPTS_MAXIMUM_NODES) are made room for by taking out no-op
+statements and closing up the array (node_remap) */
+H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_host const *host, unsigned long scenario_root,
+	unsigned long scenario, char const *strings, unsigned long string_bytes, char *why, long why_size)
+{
+	long count, i, used = 0, first_free = NONE, removed = 0;
 	unsigned long nodes, maximum, size;
-	unsigned char *syntax;
+	unsigned char *syntax, *raw;
 	unsigned short next_salt = 0;
 
+	free(node_remap);
+	node_remap = NULL;
+	node_remap_count = 0;
 	if (!h2_cache_block(cache, scenario + H2_SCENARIO_SYNTAX, H2_NODE_SIZE, &count, &nodes) || count <= 0)
 	{
 		snprintf(why, why_size, "no script nodes");
 		return FALSE;
 	}
+	if (count > 0xFFFF)
+	{
+		snprintf(why, why_size, "%ld script nodes", count);
+		return FALSE;
+	}
+	raw = malloc(count * H2_NODE_SIZE);
+	if (!raw)
+		return FALSE;
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *h = h2_cache_at(cache, nodes + H2_NODE_SIZE * i, H2_NODE_SIZE);
+
+		if (!h)
+		{
+			free(raw);
+			snprintf(why, why_size, "script node %ld cannot be read", i);
+			return FALSE;
+		}
+		memcpy(raw + H2_NODE_SIZE * i, h, H2_NODE_SIZE);
+		if (get16(h))
+			used++;
+	}
 	if (count > H2_SCRIPTS_MAXIMUM_NODES)
 	{
-		snprintf(why, why_size, "%ld script nodes, more than the %d a script node array holds", count, H2_SCRIPTS_MAXIMUM_NODES);
-		return FALSE;
+		long new_count = 0;
+
+		if (used > H2_SCRIPTS_MAXIMUM_NODES)
+			removed = no_op_statements_remove(raw, count, strings, string_bytes, used);
+		if (used - removed > H2_SCRIPTS_MAXIMUM_NODES)
+		{
+			free(raw);
+			snprintf(why, why_size, "%ld script nodes in use (%ld no-op ones taken out), more than the %d a script node array holds",
+				used, removed, H2_SCRIPTS_MAXIMUM_NODES);
+			return FALSE;
+		}
+		/* (closed up: each node's links given the new indices) */
+		node_remap = malloc(count * sizeof(long));
+		if (!node_remap)
+		{
+			free(raw);
+			return FALSE;
+		}
+		node_remap_count = count;
+		for (i = 0; i < count; i++)
+		{
+			unsigned short salt = get16(raw + H2_NODE_SIZE * i);
+
+			node_remap[i] = salt ? (long)(((unsigned long)salt << 16) | (unsigned long)new_count++) : NONE;
+		}
+		for (i = 0; i < count; i++)
+		{
+			unsigned char *n = raw + H2_NODE_SIZE * i;
+
+			if (!get16(n))
+				continue;
+			put32(n + 8, (unsigned long)remap_index((long)get32(n + 8)));
+			if (!(get16(n + 6) & NODE_PRIMITIVE))
+				put32(n + 16, (unsigned long)remap_index((long)get32(n + 16)));
+			if (node_remap[i] != NONE)
+				memmove(raw + H2_NODE_SIZE * (node_remap[i] & 0xFFFF), n, H2_NODE_SIZE);
+		}
+		platform_log("h2 scripts: %ld script nodes in use: %ld no-op statements' nodes taken out, closed up to %ld", used, removed, new_count);
+		count = new_count;
+		used = new_count;
 	}
 	maximum = count > CE_SHIPPED_NODES ? (unsigned long)count : CE_SHIPPED_NODES;
 	size = CE_DATA_ARRAY_HEADER + maximum * H2_NODE_SIZE;
 	syntax = calloc(size, 1);
 	if (!syntax)
 	{
+		free(raw);
 		snprintf(why, why_size, "no memory for %ld script nodes", count);
 		return FALSE;
 	}
 	for (i = 0; i < count; i++)
 	{
-		unsigned char const *h = h2_cache_at(cache, nodes + H2_NODE_SIZE * i, H2_NODE_SIZE);
+		unsigned char const *h = raw + H2_NODE_SIZE * i;
 		unsigned char *o = syntax + CE_DATA_ARRAY_HEADER + H2_NODE_SIZE * i;
 		unsigned short salt, flags, type;
 
-		if (!h)
-		{
-			free(syntax);
-			snprintf(why, why_size, "script node %ld cannot be read", i);
-			return FALSE;
-		}
 		salt = get16(h);
 		if (!salt)
 		{
@@ -349,7 +516,6 @@ H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_h
 				first_free = i;
 			continue;
 		}
-		used++;
 		if ((unsigned short)(salt + 1) > next_salt || !next_salt)
 			next_salt = (unsigned short)(salt + 1);
 		memcpy(o, h, H2_NODE_SIZE);
@@ -360,6 +526,11 @@ H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_h
 		if ((flags & NODE_PRIMITIVE) && !(flags & NODE_GLOBAL) && type != _hs_function_name)
 			put16(o + 2, (unsigned short)type_from_h2(get16(h + 2)));
 	}
+	free(raw);
+	if (!node_remap)
+		used = 0;
+	for (i = 0, used = 0; i < count; i++)
+		used += get16(syntax + CE_DATA_ARRAY_HEADER + H2_NODE_SIZE * i) != 0;
 	memcpy(syntax, "script node", 12);
 	put16(syntax + 0x20, (unsigned short)maximum);
 	put16(syntax + 0x22, H2_NODE_SIZE);
@@ -375,8 +546,9 @@ H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_h
 	return !host->failed(host->context);
 }
 
-H2_ALIGN static boolean strings_write(struct h2_cache *cache, struct h2_objanim_host const *host, unsigned long scenario_root,
-	unsigned long scenario, char *why, long why_size)
+/* the script strings, with the console's room after them (the caller
+frees); NULL, why, if they cannot be read */
+H2_ALIGN static unsigned char *strings_read(struct h2_cache *cache, unsigned long scenario, unsigned long *out_size, char *why, long why_size)
 {
 	unsigned long size = h2_cache_read32(cache, scenario + H2_SCENARIO_SCRIPT_STRINGS);
 	unsigned long address = h2_cache_read32(cache, scenario + H2_SCENARIO_SCRIPT_STRINGS + 4);
@@ -386,11 +558,11 @@ H2_ALIGN static boolean strings_write(struct h2_cache *cache, struct h2_objanim_
 	if (size > 16 * 1024 * 1024)
 	{
 		snprintf(why, why_size, "script strings of %lu bytes", size);
-		return FALSE;
+		return NULL;
 	}
 	strings = calloc(size + CE_STRINGS_CONSOLE_ROOM, 1);
 	if (!strings)
-		return FALSE;
+		return NULL;
 	/* (read a piece at a time: the map's data is inflated in segments) */
 	for (offset = 0; offset < size;)
 	{
@@ -401,15 +573,13 @@ H2_ALIGN static boolean strings_write(struct h2_cache *cache, struct h2_objanim_
 		{
 			free(strings);
 			snprintf(why, why_size, "script strings cannot be read at %lu", offset);
-			return FALSE;
+			return NULL;
 		}
 		memcpy(strings + offset, p, piece);
 		offset += piece;
 	}
-	host->data(host->context, scenario_root + CE_SCENARIO_STRINGS, strings, size + CE_STRINGS_CONSOLE_ROOM);
-	free(strings);
-
-	return !host->failed(host->context);
+	*out_size = size;
+	return strings;
 }
 
 /* the scripts (a command script as a static one) and globals */
@@ -436,7 +606,7 @@ H2_ALIGN static boolean scripts_globals_write(struct h2_cache *cache, struct h2_
 			type = get16(h + 0x20);
 			put16(o + 0x20, type == H2_SCRIPT_COMMAND_SCRIPT ? _hs_script_static : type);
 			put16(o + 0x22, (unsigned short)type_from_h2(get16(h + 0x22)));
-			put32(o + 0x24, get32(h + 0x24));
+			put32(o + 0x24, (unsigned long)remap_index((long)get32(h + 0x24)));
 		}
 		*script_count = count;
 	}
@@ -453,7 +623,7 @@ H2_ALIGN static boolean scripts_globals_write(struct h2_cache *cache, struct h2_
 			memcpy(o, h, 32);
 			o[31] = 0;
 			put16(o + 0x20, (unsigned short)type_from_h2(get16(h + 0x20)));
-			put32(o + 0x28, get32(h + 0x24));
+			put32(o + 0x28, (unsigned long)remap_index((long)get32(h + 0x24)));
 		}
 		*global_count = count;
 	}
@@ -470,7 +640,9 @@ H2_ALIGN static void named_blocks_write(struct h2_cache *cache, struct h2_objani
 
 	counts[0] = counts[1] = counts[2] = counts[3] = 0;
 	/* object names: the name; the runtime type and placement are set as
-	the placements that name them are read (object_types.c) */
+	the placements that name them are read (object_types.c). (A level of
+	several BSPs has them and its trigger volumes from h2_level.c too, the
+	same, written after these) */
 	if (h2_cache_block(cache, scenario + H2_SCENARIO_OBJECT_NAMES, H2_OBJECT_NAME_SIZE, &count, &elements) && count > 0)
 	{
 		out = host->block(host->context, scenario_root + CE_SCENARIO_OBJECT_NAMES, count, CE_OBJECT_NAME_SIZE);
@@ -558,6 +730,8 @@ H2_ALIGN boolean h2_scripts_write(
 {
 	struct h2_cache_tag scenario;
 	long scripts = 0, globals = 0, counts[4];
+	unsigned char *strings = NULL;
+	unsigned long string_bytes = 0;
 
 	*why = 0;
 	if (!scripts_wanted || getenv("HALO_H2_NO_SCRIPTS"))
@@ -567,14 +741,18 @@ H2_ALIGN boolean h2_scripts_write(
 		return FALSE;
 	}
 	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
-		!syntax_write(cache, host, scenario_root, scenario.address, why, why_size))
+		!(strings = strings_read(cache, scenario.address, &string_bytes, why, why_size)) ||
+		!syntax_write(cache, host, scenario_root, scenario.address, (char const *)strings, string_bytes, why, why_size))
 	{
+		free(strings);
 		if (!*why)
 			snprintf(why, why_size, "the scenario cannot be read");
 		scripts_write_empty(host, scenario_root);
 		return FALSE;
 	}
-	if (!strings_write(cache, host, scenario_root, scenario.address, why, why_size) ||
+	host->data(host->context, scenario_root + CE_SCENARIO_STRINGS, strings, string_bytes + CE_STRINGS_CONSOLE_ROOM);
+	free(strings);
+	if (host->failed(host->context) ||
 		!scripts_globals_write(cache, host, scenario_root, scenario.address, &scripts, &globals))
 	{
 		if (!*why)
@@ -794,9 +972,19 @@ H2_ALIGN static void pin_evaluate(short function_index, long thread_index, boole
 	hs_return(thread_index, return_real(value < low ? low : value > high ? high : value));
 }
 
+/* a campaign level's BSPs are Halo 2's, in its order (h2_level.c, every
+structure BSP of the level); a level of one BSP (a multiplayer one, or a
+build without them) remembers the index asked for */
+static short bsp_count(void)
+{
+	return global_scenario_index != NONE ? (short)global_scenario_get()->structure_bsp_references.count : 0;
+}
+
 static short bsp_current(void)
 {
-	return h2_scripts_globals.bsp_current ? h2_scripts_globals.bsp_current() : h2_scripts_globals.requested_bsp;
+	if (h2_scripts_globals.bsp_current)
+		return h2_scripts_globals.bsp_current();
+	return bsp_count() > 1 ? global_structure_bsp_index_get() : h2_scripts_globals.requested_bsp;
 }
 
 static void bsp_switch(short index)
@@ -805,8 +993,10 @@ static void bsp_switch(short index)
 
 	if (h2_scripts_globals.bsp_switcher)
 		switched = h2_scripts_globals.bsp_switcher(index);
+	else if (index >= 0 && index < bsp_count() && bsp_count() > 1)
+		switched = index == global_structure_bsp_index_get() || scenario_switch_structure_bsp(index);
 	if (!switched)
-		platform_log("h2 scripts: switch_bsp %d asked for (no Halo 2 BSP switching on this build: remembered for structure_bsp_index)", index);
+		platform_log("h2 scripts: switch_bsp %d asked for, not switched (%d BSPs): remembered for structure_bsp_index", index, bsp_count());
 	h2_scripts_globals.requested_bsp = index;
 }
 
