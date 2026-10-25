@@ -2682,6 +2682,81 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 			}
 		}
+		/* (transparent\\waves - the waterfalls and water walls (Sanctuary,
+		Waterworks): its waves_mask's alpha its shape, its waves1 map falling
+		(bitmap translation y, sanc_waterfall's a repeat each 5 s), alpha
+		blended (the pass shader_passes\\transparent\\waves). Drawn as its
+		first map added whole, each was a white sheet) */
+		if (strstr(template_name, "\\transparent\\waves") && !getenv("HALO_H2_WAVES_TEMPLATE_OLD"))
+		{
+			long definition_count, bitmap_count, k, mask = NONE, wave = NONE;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b == NONE || strstr(name, "\\color_") || strstr(name, "\\default_") || bitmap_for(build, b) == NONE)
+						continue;
+					if (mask == NONE && strstr(name, "mask"))
+						mask = bitmap_for(build, b);
+					else if (wave == NONE && !strstr(name, "mask"))
+						wave = bitmap_for(build, b);
+				}
+			}
+			if (wave != NONE)
+			{
+				s->bitmap = wave;
+				s->group = 'schi';
+				s->blend = 0 | 0x100;
+				s->scroll_v = 5.0f;
+				if (mask != NONE)
+				{
+					s->sky_kind = _sky_kind_add_two;
+					s->sky_bitmap2 = mask;
+				}
+				goto transparent_done;
+			}
+		}
+		/* (one_add_illum_detail - Waterworks' sunlight volumes: as the sky's
+		sun beams, its detail map times its self_illum_map's alpha (the
+		volume's shape; its colour is flat), added - the whole map added
+		was a white sheet) */
+		if (strstr(template_name, "\\transparent\\one_add_illum_detail") && !getenv("HALO_H2_ILLUM_DETAIL_OLD"))
+		{
+			long definition_count, bitmap_count, k, maps[2], map_count = 0;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count && map_count < 2; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b == NONE || strstr(name, "\\color_") || strstr(name, "\\default_") || bitmap_for(build, b) == NONE)
+						continue;
+					maps[map_count++] = bitmap_for(build, b);
+				}
+			}
+			if (map_count == 2)
+			{
+				s->group = 'schi';
+				s->sky_kind = _sky_kind_add_illum_detail;
+				s->sky_bitmap2 = maps[0];   /* (the self-illumination map: its alpha) */
+				s->bitmap = maps[1];        /* (the detail) */
+				s->blend = 3 | 0x100;
+				/* (its brightness: ww_sunlight_volume's 0.5) */
+				if (build->bitmaps[maps[1]].colour_scale == 0.0f)
+					build->bitmaps[maps[1]].colour_scale = 0.5f;
+				goto transparent_done;
+			}
+		}
 		/* (the shore's wave bands drift in, as Halo 2's do) */
 		if (strstr(h2_cache_tag_name(build->cache, tag), "wave") && getenv("HALO_H2_WAVES_OLD"))
 			s->scroll_v = 9.0f;
@@ -2827,6 +2902,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			build->bitmaps[s->sky_bitmap2].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
 		else if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
 			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
+	transparent_done:
+		;
 	}
 	else if (diffuse != NONE)
 	{
@@ -5138,7 +5215,7 @@ replicate), added; add_two: the two multiplied, added; alpha_clouds: the
 cloud map's colour times the mask's, the mask's alpha, alpha blended. The
 first map drifts along u a repeat each scroll_u seconds */
 H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, short kind, unsigned long first_id,
-	unsigned long second_id, short blend, float scroll_u)
+	unsigned long second_id, short blend, float scroll_u, float scroll_v)
 {
 	unsigned long maps;
 	int k;
@@ -5188,6 +5265,11 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		{
 			write16(o + 0xA6, 6);
 			writef(o + 0xA8, scroll_u);
+		}
+		if (scroll_v > 0.0f)
+		{
+			write16(o + 0xB6, 6);
+			writef(o + 0xB8, scroll_v);
 		}
 	}
 }
@@ -10827,7 +10909,8 @@ H2_ALIGN boolean h2_level_build(
 				build->shaders[i].sky_kind != _sky_kind_alpha_env && build->shaders[i].sky_bitmap2 != NONE)
 			{
 				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
-					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u);
+					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
+					build->shaders[i].scroll_v);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi')
