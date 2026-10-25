@@ -10470,10 +10470,9 @@ H2_ALIGN boolean h2_level_build(
 			for (r = 0; r < (int)(sizeof(null_references) / sizeof(null_references[0])); r++)
 				region_reference(&tags, scenario_root + null_references[r], 0, 0xFFFFFFFFUL);
 			/* the scenario's scripts (h2_scripts.c): its compiled scripts and
-			globals, and the blocks they name things in - object names,
-			trigger volumes, cutscene flags, camera points - in Halo 2's order
-			(a campaign level of several BSPs writes its names and volumes
-			again below, the same). A multiplayer level's are not run (yet): an empty script
+			globals, and the cutscene flags and camera points they name, in
+			Halo 2's order (its object names and trigger volumes, named by
+			the scripts too, are written below). A multiplayer level's are not run (yet): an empty script
 			node array, as for a level with none */
 			{
 				struct objanim_host_context scripts_context;
@@ -11411,13 +11410,7 @@ H2_ALIGN boolean h2_level_build(
 				script - h2_campaign.h) */
 				if (build->bsps)
 					campaign_placement_write(o, p->bsps, p->not_automatic, p->name, object_name_count);
-				/* (a campaign level of one BSP: its name - h2_scripts.c wrote
-				the names - and "not automatically", a script makes it) */
-				else if (!multiplayer)
-				{
-					write16(o + 2, p->name);
-					write16(o + 4, (read16(o + 4) & ~1) | (p->not_automatic ? 1 : 0));
-				}
+
 			}
 #undef OBJECT_KIND
 		}

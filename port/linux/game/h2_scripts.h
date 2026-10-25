@@ -102,6 +102,15 @@ boolean h2_scripts_function_index_valid(
 /* (hs_runtime.c) each tick: the counts logged now and then; and when the
 map is left */
 void h2_scripts_update(void);
+/* (object_set_function_variable) an object's script variable's value now
+(FALSE: the scripts set none so named); an object definition's incoming
+function slot (A..D) given a variable's name; the slots' values filled
+(objects.c, object_export_function_values) */
+boolean h2_scripts_object_function_value(long object_index, char const *name, real *value);
+void h2_scripts_object_function_slot_set(long definition_index, short slot, char const *name);
+void h2_scripts_object_function_values(long object_index, long definition_index, real *incoming);
+void h2_script_text_objectives_clear(void);
+
 /* (render_objects.c) whether object_hide hid the object or what carries it */
 boolean h2_scripts_object_hidden(long object_index);
 void h2_scripts_dispose_from_old_map(void);
