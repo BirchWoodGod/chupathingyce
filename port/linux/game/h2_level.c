@@ -5418,7 +5418,7 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 	writef(o + 0xB8, 1.0f);
 	writef(o + 0xC0, 1.0f);
 	writef(o + 0xC8, 1.0f);
-	writef(o + 0xD0, 1.0f);
+	writef(o + 0xD0, 360.0f);   /* (rotation animation scale: a whole turn, as Halo CE's tools default it - 1 was 1 degree, the maps turned) */
 	region_reference(r, maps + 0x6C, 'bitm', bitmap_id);
 	/* (scrolled: u and v slid (wave function 6) a repeat each period) */
 	if (scroll_u > 0.0f)
@@ -5465,7 +5465,7 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		writef(o + 0xB8, 1.0f);
 		writef(o + 0xC0, 1.0f);
 		writef(o + 0xC8, 1.0f);
-		writef(o + 0xD0, 1.0f);
+		writef(o + 0xD0, 360.0f);   /* (rotation animation scale: a whole turn, as Halo CE's tools default it - 1 was 1 degree, the maps turned) */
 		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? second_id : first_id);
 	}
 	{
@@ -5529,7 +5529,7 @@ H2_ALIGN static void scope_camera_shader_write(struct region *r, unsigned long r
 		writef(o + 0xB8, 1.0f);
 		writef(o + 0xC0, 1.0f);
 		writef(o + 0xC8, 1.0f);
-		writef(o + 0xD0, 1.0f);
+		writef(o + 0xD0, 360.0f);   /* (rotation animation scale: a whole turn, as Halo CE's tools default it - 1 was 1 degree, the maps turned) */
 		region_reference(r, maps + 220 * k + 0x6C, 'bitm', k ? overlay_id : camera_id);
 	}
 	{
@@ -5705,6 +5705,15 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 			for (k = 0; k < 2; k++)
 				s.coordinates[2 * n + k] = coordinate_bounds[2 * k] +
 					0.5f * (s.coordinates[2 * n + k] + 1.0f) * (coordinate_bounds[2 * k + 1] - coordinate_bounds[2 * k]);
+		}
+		/* (debug) HALO_H2_SKY_DUMP=n logs section n's vertices and indices */
+		if (getenv("HALO_H2_SKY_DUMP") && atol(getenv("HALO_H2_SKY_DUMP")) == i)
+		{
+			for (n = 0; n < s.vertex_count; n++)
+				fprintf(stderr, "h2 sky %ld v%ld: %.2f %.2f %.2f uv %.3f %.3f\n", i, n, s.positions[3 * n], s.positions[3 * n + 1],
+					s.positions[3 * n + 2], s.coordinates[2 * n], s.coordinates[2 * n + 1]);
+			for (n = 0; n < s.index_count; n++)
+				fprintf(stderr, "h2 sky %ld i%ld: %d\n", i, n, s.indices[n]);
 		}
 		/* the first section (the dome) added over the black, the others
 		blended by their base map's alpha, left out when it has none (cloud
@@ -6139,6 +6148,8 @@ H2_ALIGN static void model_finish(struct model_made *model)
 	}
 	for (model->scale = 1.0f; model->scale < largest && model->scale < 65536.0f; model->scale *= 2.0f)
 		;
+	if (getenv("HALO_H2_DEBUG") && model->scale > 4.0f)
+		fprintf(stderr, "h2 level: a model's texture coordinates up to %.1f: scale %.0f\n", largest, model->scale);
 	for (p = 0; p < model->part_count; p++)
 	{
 		for (n = 0; n < model->parts[p].vertex_count; n++)
