@@ -2384,6 +2384,15 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			continue;
 		}
 		biped->h2_biped_tag = h2_cache_tag_find(host->cache, 'bipd', biped_sources[b].biped);
+		/* (a campaign level has no multiplayer Spartan: the player is its
+		Master Chief, whose graph holds Halo 2's weapons - without it the
+		player kept the stand-in's and could take none of them) */
+		if (biped->h2_biped_tag == NONE && b == 0)
+		{
+			biped->h2_biped_tag = h2_cache_tag_find(host->cache, 'bipd', "objects\\characters\\masterchief\\masterchief");
+			if (biped->h2_biped_tag != NONE)
+				snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", "objects\\characters\\masterchief\\masterchief");
+		}
 		if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) ||
 			(hlmt_tag = h2_cache_reference(host->cache, t.address + 0x34)) == NONE ||
 			!h2_cache_tag_get(host->cache, hlmt_tag, &hlmt))
@@ -2835,6 +2844,17 @@ H2_ALIGN boolean h2_bipeds_write(
 			host->reference(c, information - host->link + offsetof(struct game_globals_multiplayer_information, unit), 'bipd',
 				host->tag_id(c, bipeds->bipeds[H2_BIPED_SPARTAN].first_tag + _tag_biped));
 			platform_log("h2 bipeds: the multiplayer unit is Halo 2's Spartan");
+		}
+		/* (a campaign level: its player unit too - the Master Chief, who
+		takes Halo 2's weapons) */
+		field = globals + offsetof(struct game_globals, player_information);
+		count = (long)read32(host->at(c, field));
+		information = read32(host->at(c, field + 4));
+		if (strstr(h2_cache_scenario_path(host->cache), "\\solo\\") && count > 0 && information >= host->link)
+		{
+			host->reference(c, information - host->link + offsetof(struct game_globals_player_information, player_unit), 'bipd',
+				host->tag_id(c, bipeds->bipeds[H2_BIPED_SPARTAN].first_tag + _tag_biped));
+			platform_log("h2 bipeds: the player unit is Halo 2's %s", bipeds->bipeds[H2_BIPED_SPARTAN].h2_biped);
 		}
 	}
 	return !host->failed(c);
