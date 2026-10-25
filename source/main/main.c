@@ -1452,7 +1452,18 @@ boolean main_current_level_is_custom_campaign(
 	char const *name = main_globals.soloplayer_map_name;
 
 	return main_globals.connection == _game_connection_local && !game_engine_running() &&
-		(custom_edition_level_name(name) || custom_edition_mods_level_name(name));
+		(custom_edition_level_name(name) || custom_edition_mods_level_name(name) || main_current_level_is_h2_campaign());
+}
+
+/* (port) whether the level being played alone is a Halo 2 campaign level
+(h2_level.c makes it from the player's own map): it saves and resumes as
+a custom campaign map does, in a save of its own (savegame_h2.bin) */
+boolean main_current_level_is_h2_campaign(
+	void)
+{
+	boolean h2_rules_level(void);
+
+	return main_globals.connection == _game_connection_local && !game_engine_running() && h2_rules_level();
 }
 #endif
 
