@@ -394,10 +394,11 @@ H2_ALIGN static long flag_nodes(unsigned char const *flags, long node_count, sho
 }
 
 /* a codec block at d + base (size bytes there) decoded into the frames of
-the nodes the flags (rotation, translation, scale: 8 bytes each) name: the
+the nodes the flags (rotation, translation, scale: flag_size bytes each -
+8, or 4 for a graph of 32 nodes or fewer: the Grunt's, the Hunter's) name: the
 graph's nodes (mapped to out's by map); FALSE if it is not one this reads */
 H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d, unsigned long size,
-	unsigned char const *flags, long graph_nodes, short const *map, long *codec_counts)
+	unsigned char const *flags, unsigned long flag_size, long graph_nodes, short const *map, long *codec_counts)
 {
 	short rotated[64], translated[64], scaled[64];
 	long nr, nt, ns, f, i, frames = out->frame_count;
@@ -407,8 +408,10 @@ H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d
 		return size == 0;
 	codec = d[0];
 	nr = flag_nodes(flags, graph_nodes, rotated);
-	nt = flag_nodes(flags + 8, graph_nodes, translated);
-	ns = flag_nodes(flags + 16, graph_nodes, scaled);
+	if (graph_nodes > (long)flag_size * 8)
+		return FALSE;
+	nt = flag_nodes(flags + flag_size, graph_nodes, translated);
+	ns = flag_nodes(flags + 2 * flag_size, graph_nodes, scaled);
 	if (nr != d[1] || nt != d[2] || ns != d[3])
 		return FALSE;
 	if (codec < 9 && codec_counts)
@@ -595,7 +598,7 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 	dd = (unsigned short)read16(e + 0x36);
 	comp = read32(e + 0x3C);
 	if (out->frame_count < 1 || out->frame_count > MAXIMUM_FRAMES || out->type > 2 || out->frame_info_type > 3 ||
-		size > MAXIMUM_ANIMATION_BYTES || dd + comp + sf + af + mv > size || (sf && sf != 24) || af != 24 ||
+		size > MAXIMUM_ANIMATION_BYTES || dd + comp + sf + af + mv > size || (sf && sf != 24 && sf != 12) || (af != 24 && af != 12) ||
 		!(d = h2_cache_at(cache, address, size)))
 	{
 		return FALSE;
@@ -627,8 +630,9 @@ H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long i
 			}
 		}
 	}
-	if ((dd && !codec_decode(out, d, dd, d + dd + comp, j->node_count, j->node_to_model, graph->report.codec_counts)) ||
-		!codec_decode(out, d + dd, comp, d + dd + comp + sf, j->node_count, j->node_to_model, graph->report.codec_counts))
+	if ((dd && !codec_decode(out, d, dd, d + dd + comp, sf ? sf / 3 : af / 3, j->node_count, j->node_to_model,
+			graph->report.codec_counts)) ||
+		!codec_decode(out, d + dd, comp, d + dd + comp + sf, af / 3, j->node_count, j->node_to_model, graph->report.codec_counts))
 	{
 		decoded_free(out);
 		return FALSE;

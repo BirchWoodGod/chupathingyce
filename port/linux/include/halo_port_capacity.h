@@ -34,16 +34,31 @@ tags and structure BSP (port/linux/game/h2_level.c; Outskirts needs 25 MB),
 so their game state sits above that (0x803A6000 + 64 MB = 0x843A6000)
 instead. A campaign save made with the game state at the old address is not
 resumed (the level starts from its beginning: game_state.c's
-game_state_persistent_storage_made_here), as on any move of it. */
+game_state_persistent_storage_made_here), as on any move of it.
+
+The PC tier's multiplayer map cache slots (cache_files_windows.c, three
+files in z:\, sparse on Linux) are 128 MB, not the Xbox's 47 MB: a Halo 2
+multiplayer level made from the player's MCC map (port/linux/game/h2_level.c)
+is copied into one whole, and Headlong's is 52 MB (its tags, BSP, bitmaps
+and the kit's weapons and vehicles). An Xbox or Custom Edition map is still
+held to the Xbox's size where it is checked for the network and map
+sharing (custom_edition_cache.c, map_share_protocol.c). */
 
 #if !defined(HALO_VITA) && !defined(HALO_ANDROID) && !defined(__ANDROID__) && !defined(HALO_DEDICATED_SERVER) && \
 	!defined(HALO_GXM_NULL) && !defined(HALO_NET_AS_VITA)
 #define HALO_PORT_PC_TAG_CACHE 1
 #define HALO_PORT_TAG_CACHE_SIZE 0x4000000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x84400000 /* (0x80061000) */
+#define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x08000000 /* (0x02F00000) */
+/* a structure bsp's surfaces: a Halo 2 campaign level's biggest bsp has
+more than the Xbox's 131072 (Old Mombasa's first 166343, Delta Cliffs'
+137359) - the render's surface flags are bits, 32 KB at this size */
+#define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x40000 /* (0x20000) */
 #else
 #define HALO_PORT_TAG_CACHE_SIZE 0x1600000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x81A00000 /* (0x80061000) */
+#define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x02F00000 /* (0x02F00000) */
+#define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x20000 /* (0x20000) */
 #endif
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0xFC0000 /* (0x305000) */
 #define HALO_PORT_GAME_STATE_GPU_SIZE 0x40000 /* (0x40000) */

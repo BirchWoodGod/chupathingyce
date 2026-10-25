@@ -282,6 +282,9 @@ symbols in this file:
 #include "cseries/errors.h"
 #include "main/console.h"
 #include "game/game.h"
+#ifdef HALO_LINUX
+#include "h2_scripts.h" /* port: Halo 2 levels' scripts */
+#endif
 
 /* ---------- constants */
 
@@ -907,6 +910,10 @@ void hs_runtime_dispose_from_old_map(
 {
 	short global_index;
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's script counts, logged (h2_scripts.c) */
+	h2_scripts_dispose_from_old_map();
+#endif
 	data_make_invalid(hs_thread_data);
 	for (global_index = hs_external_global_count;
 		global_index<hs_global_data->count;
@@ -936,8 +943,13 @@ static char const *expression_get_function_name(
 		if (syntax_node->index != 0 ||
 			expression_index != thread->stack->expression_index)
 		{
-			/* port: an index past the table (a damaged map's) names none */
-			if ((word)syntax_node->index>=hs_function_table_count)
+			/* port: an index past the table (a damaged map's) names none;
+			a Halo 2 level's own functions are past it (h2_scripts.c) */
+			if ((word)syntax_node->index>=hs_function_table_count
+#ifdef HALO_LINUX
+				&& !h2_scripts_function_index_valid(syntax_node->index)
+#endif
+				)
 				return "(corrupt function)";
 
 			return hs_function_get((word)syntax_node->index)->name;
@@ -1254,6 +1266,10 @@ void hs_runtime_update(
 		object_list_gc();
 		if (!console_command_running && game_time_get()%16==0)
 			hs_node_gc();
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's script counts (h2_scripts.c) */
+		h2_scripts_update();
+#endif
 	}
 
 	return;
@@ -1974,6 +1990,102 @@ long *hs_macro_function_evaluate(
 		function->parameter_types,
 		initialize);
 }
+
+#ifdef HALO_LINUX
+/* port (Halo 2 levels, h2_scripts.c): a call's arguments evaluated in turn,
+each as its own node's type (a function of Halo 2's whose arguments vary,
+or a stand-in's); NULL until they all are, then the first `maximum` values
+(maximum 0: none kept) and *count how many there were */
+long *hs_runtime_arguments_evaluate_all(
+	long thread_index,
+	short maximum,
+	short *count,
+	boolean initialize)
+{
+	struct hs_thread_datum *thread = hs_thread_get(thread_index);
+	long *values = hs_stack_allocate(thread_index, (MAX(maximum, 1))*sizeof(long));
+	long *scratch = hs_stack_allocate(thread_index, sizeof(long));
+	short *argument_index = hs_stack_allocate(thread_index, sizeof(short));
+	long *expression_index = hs_stack_allocate(thread_index, sizeof(long));
+
+	*count = 0;
+	if (!values || !scratch || !argument_index || !expression_index)
+		return NULL;
+
+	if (initialize)
+	{
+		*argument_index = 0;
+		*expression_index = hs_syntax_get(hs_syntax_get(
+			thread->stack->expression_index)->data)->next_node_index;
+	}
+
+	if (*expression_index!=NONE)
+	{
+		long *destination = *argument_index<maximum ? &values[*argument_index] : scratch;
+
+		hs_evaluate(thread_index, *expression_index, destination);
+		*expression_index = hs_syntax_get(*expression_index)->next_node_index;
+		*argument_index += 1;
+
+		return NULL;
+	}
+
+	*count = *argument_index;
+
+	return values;
+}
+
+/* port (Halo 2 levels, h2_scripts.c): the running call's frame emptied, so
+that an evaluator called next finds its arguments where the call's own
+evaluation of the same parameters left them (a function of this engine's
+called after its arguments were checked) */
+void hs_runtime_frame_rewind(
+	long thread_index)
+{
+	hs_thread_get(thread_index)->stack->size = 0;
+}
+
+/* port (Halo 2 levels): the type the running call is to give, and a type's
+default (what a stand-in gives) */
+short hs_runtime_call_type(
+	long thread_index)
+{
+	return hs_syntax_get(hs_thread_get(thread_index)->stack->expression_index)->type;
+}
+
+long hs_runtime_type_default(
+	short type)
+{
+	return hs_type_default_value(type);
+}
+
+/* port (Halo 2 levels): sleep_forever - the thread (script_index NONE) or
+the script's put to sleep as sleep's negative ticks do */
+void hs_runtime_sleep_forever(
+	long thread_index,
+	short script_index)
+{
+	long sleep_thread_index = script_index!=NONE ? hs_find_thread_by_script(script_index) : thread_index;
+
+	if (sleep_thread_index!=NONE)
+	{
+		struct hs_thread_datum *sleep_thread = hs_thread_get(sleep_thread_index);
+
+		if (sleep_thread->sleep_until!=NONE)
+		{
+			if (sleep_thread_index!=thread_index &&
+				!TEST_FLAG(sleep_thread->flags, _hs_thread_sleeping_bit))
+			{
+				SET_FLAG(sleep_thread->flags, _hs_thread_sleeping_bit, TRUE);
+				sleep_thread->previous_sleep_until = sleep_thread->sleep_until;
+			}
+			sleep_thread->sleep_until = NONE-1;
+		}
+	}
+
+	return;
+}
+#endif
 
 void hs_evaluate_begin(
 	short function_index,
@@ -2795,7 +2907,13 @@ static void hs_thread_main(
 		index_count = TEST_FLAG(expression->flags, _hs_syntax_node_script_bit) ?
 			global_scenario_get()->hs_scripts.count :
 			hs_function_table_count;
-		if (expression->index<0 || expression->index>=index_count)
+		if (expression->index<0 || (expression->index>=index_count
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's own functions (h2_scripts.c) */
+			&& (TEST_FLAG(expression->flags, _hs_syntax_node_script_bit) ||
+				!h2_scripts_function_index_valid(expression->index))
+#endif
+			))
 		{
 			hs_syntax_error(thread_index);
 		}

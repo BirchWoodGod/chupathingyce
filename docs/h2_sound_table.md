@@ -297,50 +297,7 @@ one of them's: the one named. A `1:` prefix takes only the first pitch range (an
 | `sound\dialog\multiplayer1\red_team_ctf` | `S:dialog\multiplayer\games\names\capture_the_flag` |
 | `sound\dialog\multiplayer1\hill_contested` | `S:dialog\multiplayer\games\king\hill_contested` |
 | `sound\dialog\multiplayer1\hill_controlled` | `S:dialog\multiplayer\games\king\hill_controlled` |
-| **the pool: stand-in sounds the game does not use here, carrying Halo 2 sounds that have none (ambience, announcer lines, machines)** | |
-| `sound\sfx\weapons\flamethrower\fire` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\weapons\flamethrower\idle` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\weapons\flamethrower\light` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\weapons\weapon_anims\flamethrower_melee` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\weapons\weapon_anims\flamethrower_posing` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\weapons\weapon_anims\flamethrower_ready` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\weapons\weapon_anims\flamethrower_reload` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\weapon_drops\flame_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\flame_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\ui\pickup_dbl_shield` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\ui\pickup_dbl_time` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\ui\health_low_heart` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\impacts\warthog_suspension` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\impacts\scorpion_suspension` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\gt_gunner_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\gt_gunner_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\p_rider_lf_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\p_rider_lf_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\p_rider_rf_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\p_rider_rf_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\wraith_driver_enter` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\animations\cyborg\wraith_driver_exit` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\assault_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\pistol_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\shotgun_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\rlauncher_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\needle_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\plasma_impact` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\weapons\weapon_anims\pistol_posing` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\melee\melee_snow` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\material_effects\impacts_snow` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\impacts\snow_hits` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\footsteps\cyborg\snow\walk` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\footsteps\cyborg\snow\run` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\footsteps\cyborg\snow\shuffle` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\footsteps\cyborg\snow\jump` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\sfx\impulse\footsteps\cyborg\snow\jump_up` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\dialog\multiplayer1\race` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\dialog\multiplayer1\team_race` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\dialog\multiplayer1\warthog` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\dialog\multiplayer1\ghost` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\dialog\multiplayer1\scorpion` | (pool: carries a Halo 2 sound that has no stand-in) |
-| `sound\dialog\multiplayer1\hill_occupied` | (pool: carries a Halo 2 sound that has no stand-in) |
+| **the pool: the level's own vessel sounds (`h2\sound\vessel N`, made by h2_level.c, which no tag refers to) carry the Halo 2 sounds that have no stand-in (ambience, announcer lines, machines); a borrowed stand-in played its new sound wherever its own tag played it (a melee hit: "thirty seconds remaining")** | |
 | **vessels: Halo 2 sounds the game's code or the machine hooks play by name (h2_sound_vessel)** | |
 | (vessel) | `S:dialog\multiplayer\general\misc\betrayal` |
 | (vessel) | `S:dialog\multiplayer\general\misc\betrayed` |

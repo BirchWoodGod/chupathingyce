@@ -264,7 +264,13 @@ enum
 
 	SOLO_CACHE_FILE_MAXIMUM_SIZE = 0x11600000,
 	MAIN_MENU_CACHE_FILE_MAXIMUM_SIZE = 0x02300000,
+#ifdef HALO_LINUX
+	/* port: the PC tier's are larger, for Halo 2 multiplayer levels
+	(halo_port_capacity.h); elsewhere the Xbox's */
+	MULTIPLAYER_CACHE_FILE_MAXIMUM_SIZE = HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE,
+#else
 	MULTIPLAYER_CACHE_FILE_MAXIMUM_SIZE = 0x02F00000,
+#endif
 };
 
 /* ---------- macros */

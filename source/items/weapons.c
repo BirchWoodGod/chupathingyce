@@ -3297,6 +3297,17 @@ boolean weapon_update(
 		if (weapon->weapon.overcharged==0.0f)
 		{
 			real heat_loss= weapon_definition->weapon.heat_loss_per_second*(1.0f/TICKS_PER_SECOND);
+			/* port: (a Halo 2 level's made weapons) Halo 2's heat lost while
+			overheated, its own rate (h2_weapon_fields.h) */
+			if (TEST_FLAG(weapon->weapon.flags, _weapon_overheated_bit))
+			{
+				struct h2_weapon_fields const *h2_fields= h2_weapon_fields_get(weapon->definition_index);
+
+				if (h2_fields && h2_fields->overheated_heat_loss>0.0f)
+				{
+					heat_loss= h2_fields->overheated_heat_loss*(1.0f/TICKS_PER_SECOND);
+				}
+			}
 
 			if (weapon_definition->weapon.age_heat_recovery_penalty>0.0f)
 			{

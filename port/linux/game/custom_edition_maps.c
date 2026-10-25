@@ -570,6 +570,9 @@ static void halo2_display_name(
 	} const titles[] =
 	{
 		{ "ascension", L"Ascension" }, { "backwash", L"Backwash" }, { "burial_mounds", L"Burial Mounds" },
+		/* (Halo 2's beavercreek.map has Halo CE's Battle Creek's name: the
+		Halo 2 one renamed to sit beside it, h2_beavercreek.map, loads too) */
+		{ "beavercreek", L"Beaver Creek" }, { "h2_beavercreek", L"Beaver Creek" },
 		{ "coagulation", L"Coagulation" }, { "colossus", L"Colossus" }, { "containment", L"Containment" },
 		{ "cyclotron", L"Ivory Tower" }, { "deltatap", L"Sanctuary" }, { "derelict", L"Desolation" },
 		{ "dune", L"Relic" }, { "elongation", L"Elongation" }, { "foundation", L"Foundation" },

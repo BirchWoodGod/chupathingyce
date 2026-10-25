@@ -1,0 +1,2310 @@
+/*
+H2_SCRIPTS.C
+
+port: Halo 2's scenario scripts on this engine's script interpreter (a
+Halo 2 level, h2_level.c). See h2_scripts.h for the two halves.
+
+Halo 2's compiled scripts are laid out as this engine's (both Bungie's):
+a data array of 20-byte syntax nodes - salt, a constant's type / a
+function's index / a script's index, the value type, flags (bit 0 a
+constant, 1 a script's call, 2 a global, 3 kept), the next node, the
+offset of its text in the string data, its value (a call's: its first
+node, the function's name) - and scripts (0x28: name, type, return type,
+root node) and globals (0x28: name, type, its value's node). The string
+data keeps every function's name and every constant's text, so a call is
+given a function here by its name, whatever Halo 2's own index for it
+(MCC's table has functions the Xbox's has not).
+
+The value types are Halo 2's 62 (the H2EK's hs_doc.txt names them in each
+function's signature; every call of the campaign's 15 levels has the
+argument types the signatures give), renumbered onto this engine's 49:
+the shared ones as this engine numbers them, string ids and seat mappings
+as strings (a constant's text is its name: a marker's, a seat's, an
+animation's - what this engine's functions take as a string), point
+references, styles and the bitmap / shader / model / BSP tag types as long
+integers, AI command scripts, behaviours, orders, structure BSPs,
+model states and network events as short integers.
+
+Constants keep Halo 2's values: indices into the scenario's blocks
+(trigger volumes, cutscene flags and camera points, object names, device
+groups - written here, or by h2_objanim.c, in Halo 2's order), Halo 2's
+tag handles, string ids, AI references, BSP indices. A function of this
+engine's is given only calls whose values it can take: none that takes
+an AI, a tag, a team or another of the kinds above (its values are Halo
+2's), and only with the arguments and types it is defined with.
+
+Upstream behaviour: halo2-upstream-work's hs_evaluation.cpp /
+hs_scheduler.cpp (the runtime is the same design as this engine's); the
+functions' semantics from their documentation (hs_doc.txt, H2EK, private)
+and the levels' script sources (H2EK, private) read for what each call
+is used for. No Bungie text is kept here.
+*/
+
+/* ---------- headers */
+
+#include "cseries.h"
+#include "h2_scripts.h"
+#include "h2_cache.h"
+#include "h2_objanim.h"
+#include "cache/cache_files.h"
+#include "game/game.h"
+#include "hs/hs.h"
+#include "hs/hs_scenario_definitions.h"
+#include "hs/object_lists.h"
+#include "math/real_math.h"
+#include "memory/data.h"
+#include "objects/objects.h"
+#include "objects/object_types.h"
+#include "game/player_control.h"
+#include "sound/game_sound.h"
+#include "devices/devices.h"
+#include "game/players.h"
+#include "units/units.h"
+#include "sound/sound_definitions.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
+#include "tag_files/tag_groups.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* (the C library's allocator: h2_level.c's reasons) */
+#undef malloc
+#undef free
+#undef realloc
+#undef calloc
+/* host paths, not the game's Xbox paths (port/linux/include/stdio.h) */
+#undef fopen
+
+#define H2_ALIGN __attribute__((force_align_arg_pointer))
+
+void platform_log(char const *format, ...);
+boolean h2_rules_level(void);
+long game_time_get(void);
+void hs_effect_new(long effect_definition_index, short cutscene_flag_index);
+void hs_effect_new_from_object_marker(long effect_definition_index, long object_index, char const *marker_name);
+short vehicle_scripting_unload(long vehicle_index, char const *seat_name);
+short vehicle_scripting_load_magic(long vehicle_index, char const *seat_name, long object_list_index);
+void unit_kill(long unit_index);
+#include "h2_sound.h"
+boolean player_control_action_test_look_relative_up(void);
+boolean player_control_action_test_look_relative_down(void);
+
+/* (hs_runtime.c, port) */
+long *hs_runtime_arguments_evaluate_all(long thread_index, short maximum, short *count, boolean initialize);
+short hs_runtime_call_type(long thread_index);
+long hs_runtime_type_default(short type);
+void hs_runtime_sleep_forever(long thread_index, short script_index);
+void hs_runtime_frame_rewind(long thread_index);
+boolean hs_macro_function_parse(short function_index, long expression_index);
+
+/* ---------- constants */
+
+enum
+{
+	/* Halo 2's scenario (MCC's cache layout: 8-byte blocks, 4-byte string
+	ids) */
+	H2_SCENARIO_OBJECT_NAMES = 0x48,          /* 0x24: name[32], type, placement */
+	H2_SCENARIO_TRIGGER_VOLUMES = 0x108,      /* 0x44: name (string id), object name, node name, forward 0xC, up 0x18, position 0x24, extents 0x30 */
+	H2_SCENARIO_SCRIPT_STRINGS = 0x1B0,       /* data: size, address */
+	H2_SCENARIO_SCRIPTS = 0x1B8,              /* 0x28 */
+	H2_SCENARIO_GLOBALS = 0x1C0,              /* 0x28 */
+	H2_SCENARIO_CUTSCENE_FLAGS = 0x1E0,       /* 0x38: pad, name[32], position, facing (2) */
+	H2_SCENARIO_CAMERA_POINTS = 0x1E8,        /* 0x40: flags, type, name[32], position 0x24, orientation 0x30 */
+	H2_SCENARIO_SYNTAX = 0x238,               /* 20 */
+
+	H2_OBJECT_NAME_SIZE = 0x24,
+	H2_TRIGGER_VOLUME_SIZE = 0x44,
+	H2_SCRIPT_SIZE = 0x28,
+	H2_GLOBAL_SIZE = 0x28,
+	H2_CUTSCENE_FLAG_SIZE = 0x38,
+	H2_CAMERA_POINT_SIZE = 0x40,
+	H2_NODE_SIZE = 20,
+
+	/* this engine's scenario (scenario_definitions.h; checked below) */
+	CE_SCENARIO_OBJECT_NAMES = 0x204,
+	CE_SCENARIO_TRIGGER_VOLUMES = 0x360,
+	CE_SCENARIO_SYNTAX = 0x474,
+	CE_SCENARIO_STRINGS = 0x488,
+	CE_SCENARIO_SCRIPTS = 0x49C,
+	CE_SCENARIO_GLOBALS = 0x4A8,
+	CE_SCENARIO_CUTSCENE_FLAGS = 0x4E4,
+	CE_SCENARIO_CAMERA_POINTS = 0x4F0,
+
+	CE_OBJECT_NAME_SIZE = 0x24,
+	CE_TRIGGER_VOLUME_SIZE = 0x60,
+	CE_SCRIPT_SIZE = 0x5C,
+	CE_GLOBAL_SIZE = 0x5C,
+	CE_CUTSCENE_FLAG_SIZE = 0x5C,
+	CE_CAMERA_POINT_SIZE = 0x68,
+	CE_DATA_ARRAY_HEADER = 0x38,
+	CE_SHIPPED_NODES = 19001,
+	/* the console's expressions are compiled into the strings' last 0x400
+	bytes (hs_compile) */
+	CE_STRINGS_CONSOLE_ROOM = 0x400,
+
+	/* Halo 2's script types: startup, dormant, continuous, static, stub,
+	command script (an AI's: this engine's static, run by nothing) */
+	H2_SCRIPT_COMMAND_SCRIPT = 5,
+	NUMBER_OF_H2_TYPES = 62,
+
+	/* syntax node flags */
+	NODE_PRIMITIVE = 1,
+	NODE_SCRIPT = 2,
+	NODE_GLOBAL = 4,
+	NODE_PERMANENT = 8,
+	EXTERNAL_GLOBAL = 0x8000,
+
+	/* how many arguments the functions here keep */
+	MAXIMUM_ARGUMENTS = 8,
+	/* the counts logged this often (ticks) while they change */
+	REPORT_TICKS = 30 * 60,
+};
+
+/* what a function given to calls is */
+enum
+{
+	_kind_engine = 0,      /* this engine's own */
+	_kind_halo2,           /* one of this file's */
+	_kind_no_op,           /* nothing to do here (prediction, lighting, data mining) */
+	_kind_ai,              /* AI, command scripts, AI dialogue: stand-ins */
+	_kind_cinematic,       /* cutscenes, cameras, custom animations: stand-ins */
+	_kind_sound,           /* sounds and dialogue: stand-ins */
+	_kind_other,           /* the rest: stand-ins */
+	NUMBER_OF_KINDS,
+};
+
+static char const *const kind_names[NUMBER_OF_KINDS] =
+{
+	"engine", "halo2", "no-op", "ai", "cinematic", "sound", "other",
+};
+
+/* ---------- Halo 2's value types as this engine's */
+
+static short const h2_type_to_ce[NUMBER_OF_H2_TYPES] =
+{
+	_hs_unparsed, _hs_special_form, _hs_function_name, _hs_passthrough,
+	_hs_type_void, _hs_type_boolean, _hs_type_real, _hs_type_short_integer,
+	_hs_type_long_integer, _hs_type_string, _hs_type_script,
+	_hs_type_string,                /* string id (its text, the constant's) */
+	_hs_type_string,                /* unit seat mapping (the seats' names' substring) */
+	_hs_type_trigger_volume,
+	_hs_type_cutscene_flag,
+	_hs_type_cutscene_camera_point,
+	_hs_type_cutscene_title,
+	_hs_type_cutscene_recording,
+	_hs_type_device_group,
+	_hs_type_ai,
+	_hs_type_ai_command_list,
+	_hs_type_short_integer,         /* ai command script */
+	_hs_type_short_integer,         /* ai behavior */
+	_hs_type_short_integer,         /* ai orders */
+	_hs_type_starting_profile,
+	_hs_type_conversation,
+	_hs_type_short_integer,         /* structure bsp */
+	_hs_type_navpoint,
+	_hs_type_long_integer,          /* point reference */
+	_hs_type_long_integer,          /* style */
+	_hs_type_hud_message,
+	_hs_type_object_list,
+	_hs_type_sound,
+	_hs_type_effect,
+	_hs_type_damage,
+	_hs_type_looping_sound,
+	_hs_type_animation_graph,
+	_hs_type_damage_effect,
+	_hs_type_object_definition,
+	_hs_type_long_integer,          /* bitmap */
+	_hs_type_long_integer,          /* shader */
+	_hs_type_long_integer,          /* render model */
+	_hs_type_long_integer,          /* structure definition */
+	_hs_type_long_integer,          /* lightmap definition */
+	_hs_type_enum_game_difficulty,
+	_hs_type_enum_team,
+	_hs_type_enum_actor_type,
+	_hs_type_enum_hud_corner,
+	_hs_type_short_integer,         /* model state */
+	_hs_type_short_integer,         /* network event */
+	_hs_type_object, _hs_type_unit, _hs_type_vehicle, _hs_type_weapon, _hs_type_device, _hs_type_scenery,
+	_hs_type_object_name, _hs_type_unit_name, _hs_type_vehicle_name, _hs_type_weapon_name,
+	_hs_type_device_name, _hs_type_scenery_name,
+};
+
+static short type_from_h2(unsigned short type)
+{
+	return type < NUMBER_OF_H2_TYPES ? h2_type_to_ce[type] : _hs_unparsed;
+}
+
+/* the types whose values are Halo 2's and mean nothing to this engine's
+functions (an AI reference, a tag handle, a Halo 2 team...) */
+static boolean type_is_halo2s(short type)
+{
+	switch (type)
+	{
+	case _hs_type_cutscene_title:
+	case _hs_type_cutscene_recording:
+	case _hs_type_ai:
+	case _hs_type_ai_command_list:
+	case _hs_type_starting_profile:
+	case _hs_type_conversation:
+	case _hs_type_navpoint:
+	case _hs_type_hud_message:
+	case _hs_type_enum_team:
+	case _hs_type_enum_ai_default_state:
+	case _hs_type_enum_actor_type:
+		return TRUE;
+	default:
+		return HS_TYPE_IS_TAG_REFERENCE(type);
+	}
+}
+
+/* ---------- little-endian fields */
+
+static unsigned long get32(void const *p)
+{
+	unsigned long v;
+
+	memcpy(&v, p, 4);
+	return v;
+}
+
+static unsigned short get16(void const *p)
+{
+	unsigned short v;
+
+	memcpy(&v, p, 2);
+	return v;
+}
+
+static void put32(void *p, unsigned long v)
+{
+	memcpy(p, &v, 4);
+}
+
+static void put16(void *p, unsigned short v)
+{
+	memcpy(p, &v, 2);
+}
+
+/* ---------- the level builder */
+
+/* an empty script node array (this engine's shipped maps' size) and its
+strings: no scripts */
+H2_ALIGN static void scripts_write_empty(struct h2_objanim_host const *host, unsigned long scenario_root)
+{
+	unsigned long nodes = CE_SHIPPED_NODES, size = CE_DATA_ARRAY_HEADER + nodes * H2_NODE_SIZE;
+	unsigned char *syntax = calloc(size, 1);
+	unsigned char *strings = calloc(CE_STRINGS_CONSOLE_ROOM, 1);
+
+	if (syntax && strings)
+	{
+		memcpy(syntax, "script node", 12);
+		put16(syntax + 0x20, (unsigned short)nodes);
+		put16(syntax + 0x22, H2_NODE_SIZE);
+		syntax[0x24] = 1;
+		put32(syntax + 0x28, 0x64407440UL);   /* d@t@ */
+		put16(syntax + 0x32, 0xE373);
+		host->data(host->context, scenario_root + CE_SCENARIO_SYNTAX, syntax, size);
+		host->data(host->context, scenario_root + CE_SCENARIO_STRINGS, strings, CE_STRINGS_CONSOLE_ROOM);
+	}
+	free(syntax);
+	free(strings);
+}
+
+/* the syntax nodes as this engine's (their types renumbered), and the
+array's header; FALSE if they cannot be */
+static short stand_in_kind(char const *name);
+
+/* (a level whose scripts have more nodes than an array holds, 04b's 34939)
+each old node's new datum index, NONE: gone; NULL: the nodes kept where
+they were */
+static long *node_remap;
+static long node_remap_count;
+
+static long remap_index(long index)
+{
+	long absolute = index & 0xFFFF;
+
+	if (index == NONE || !node_remap)
+		return index;
+	return absolute < node_remap_count ? node_remap[absolute] : NONE;
+}
+
+/* a node and what it holds (its calls' arguments: the nodes from its first
+on) let go */
+static long nodes_free(unsigned char *raw, long count, long index)
+{
+	long absolute = index & 0xFFFF, freed = 1, child;
+	unsigned char *n;
+
+	if (index == NONE || absolute >= count)
+		return 0;
+	n = raw + H2_NODE_SIZE * absolute;
+	if (!(get16(n + 6) & NODE_PRIMITIVE))
+	{
+		for (child = (long)get32(n + 16); child != NONE && (child & 0xFFFF) < count;)
+		{
+			long next = (long)get32(raw + H2_NODE_SIZE * (child & 0xFFFF) + 8);
+
+			freed += nodes_free(raw, count, child);
+			child = next;
+		}
+	}
+	put16(n, 0);
+	return freed;
+}
+
+/* the calls of nothing to do here (prediction, lighting hints, data mining:
+stand_in_kind's no-ops) that are statements of a begin taken out of it,
+until the scripts fit an array; how many nodes went */
+static long no_op_statements_remove(unsigned char *raw, long count, char const *strings, unsigned long string_bytes, long used)
+{
+	long *previous = malloc(count * sizeof(long)), *parent = malloc(count * sizeof(long));
+	long i, removed = 0;
+
+	if (!previous || !parent)
+	{
+		free(previous);
+		free(parent);
+		return 0;
+	}
+	for (i = 0; i < count; i++)
+		previous[i] = parent[i] = NONE;
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *n = raw + H2_NODE_SIZE * i;
+		long name, child, before;
+
+		if (!get16(n) || (get16(n + 6) & NODE_PRIMITIVE))
+			continue;
+		name = (long)get32(n + 16) & 0xFFFF;
+		if (name >= count)
+			continue;
+		before = name;
+		for (child = (long)get32(raw + H2_NODE_SIZE * name + 8); child != NONE && (child & 0xFFFF) < count;
+			child = (long)get32(raw + H2_NODE_SIZE * (child & 0xFFFF) + 8))
+		{
+			parent[child & 0xFFFF] = i;
+			previous[child & 0xFFFF] = before;
+			before = child & 0xFFFF;
+		}
+	}
+	for (i = 0; i < count && used - removed > H2_SCRIPTS_MAXIMUM_NODES; i++)
+	{
+		unsigned char *n = raw + H2_NODE_SIZE * i;
+		unsigned long name_offset, parent_name_offset;
+		long next;
+
+		if (!get16(n) || (get16(n + 6) & (NODE_PRIMITIVE | NODE_SCRIPT)) || get16(n + 4) != _hs_type_void || parent[i] == NONE)
+			continue;
+		name_offset = get32(raw + H2_NODE_SIZE * (get32(n + 16) & 0xFFFF) + 12);
+		parent_name_offset = get32(raw + H2_NODE_SIZE * (get32(raw + H2_NODE_SIZE * parent[i] + 16) & 0xFFFF) + 12);
+		if (name_offset >= string_bytes || parent_name_offset >= string_bytes ||
+			!memchr(strings + name_offset, 0, string_bytes - name_offset) || strcmp(strings + parent_name_offset, "begin") ||
+			stand_in_kind(strings + name_offset) != _kind_no_op)
+		{
+			continue;
+		}
+		/* (out of its begin's statements) */
+		next = (long)get32(n + 8);
+		put32(raw + H2_NODE_SIZE * previous[i] + 8, (unsigned long)next);
+		if (next != NONE && (next & 0xFFFF) < count)
+			previous[next & 0xFFFF] = previous[i];
+		put32(n + 8, (unsigned long)NONE);
+		removed += nodes_free(raw, count, i);
+	}
+	free(previous);
+	free(parent);
+	return removed;
+}
+
+/* the syntax nodes as this engine's (their types renumbered), and the
+array's header; FALSE if they cannot be. Nodes past the most an array holds
+(H2_SCRIPTS_MAXIMUM_NODES) are made room for by taking out no-op
+statements and closing up the array (node_remap) */
+H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_host const *host, unsigned long scenario_root,
+	unsigned long scenario, char const *strings, unsigned long string_bytes, char *why, long why_size)
+{
+	long count, i, used = 0, first_free = NONE, removed = 0;
+	unsigned long nodes, maximum, size;
+	unsigned char *syntax, *raw;
+	unsigned short next_salt = 0;
+
+	free(node_remap);
+	node_remap = NULL;
+	node_remap_count = 0;
+	if (!h2_cache_block(cache, scenario + H2_SCENARIO_SYNTAX, H2_NODE_SIZE, &count, &nodes) || count <= 0)
+	{
+		snprintf(why, why_size, "no script nodes");
+		return FALSE;
+	}
+	if (count > 0xFFFF)
+	{
+		snprintf(why, why_size, "%ld script nodes", count);
+		return FALSE;
+	}
+	raw = malloc(count * H2_NODE_SIZE);
+	if (!raw)
+		return FALSE;
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *h = h2_cache_at(cache, nodes + H2_NODE_SIZE * i, H2_NODE_SIZE);
+
+		if (!h)
+		{
+			free(raw);
+			snprintf(why, why_size, "script node %ld cannot be read", i);
+			return FALSE;
+		}
+		memcpy(raw + H2_NODE_SIZE * i, h, H2_NODE_SIZE);
+		if (get16(h))
+			used++;
+	}
+	if (count > H2_SCRIPTS_MAXIMUM_NODES)
+	{
+		long new_count = 0;
+
+		if (used > H2_SCRIPTS_MAXIMUM_NODES)
+			removed = no_op_statements_remove(raw, count, strings, string_bytes, used);
+		if (used - removed > H2_SCRIPTS_MAXIMUM_NODES)
+		{
+			free(raw);
+			snprintf(why, why_size, "%ld script nodes in use (%ld no-op ones taken out), more than the %d a script node array holds",
+				used, removed, H2_SCRIPTS_MAXIMUM_NODES);
+			return FALSE;
+		}
+		/* (closed up: each node's links given the new indices) */
+		node_remap = malloc(count * sizeof(long));
+		if (!node_remap)
+		{
+			free(raw);
+			return FALSE;
+		}
+		node_remap_count = count;
+		for (i = 0; i < count; i++)
+		{
+			unsigned short salt = get16(raw + H2_NODE_SIZE * i);
+
+			node_remap[i] = salt ? (long)(((unsigned long)salt << 16) | (unsigned long)new_count++) : NONE;
+		}
+		for (i = 0; i < count; i++)
+		{
+			unsigned char *n = raw + H2_NODE_SIZE * i;
+
+			if (!get16(n))
+				continue;
+			put32(n + 8, (unsigned long)remap_index((long)get32(n + 8)));
+			if (!(get16(n + 6) & NODE_PRIMITIVE))
+				put32(n + 16, (unsigned long)remap_index((long)get32(n + 16)));
+			if (node_remap[i] != NONE)
+				memmove(raw + H2_NODE_SIZE * (node_remap[i] & 0xFFFF), n, H2_NODE_SIZE);
+		}
+		platform_log("h2 scripts: %ld script nodes in use: %ld no-op statements' nodes taken out, closed up to %ld", used, removed, new_count);
+		count = new_count;
+		used = new_count;
+	}
+	maximum = count > CE_SHIPPED_NODES ? (unsigned long)count : CE_SHIPPED_NODES;
+	size = CE_DATA_ARRAY_HEADER + maximum * H2_NODE_SIZE;
+	syntax = calloc(size, 1);
+	if (!syntax)
+	{
+		free(raw);
+		snprintf(why, why_size, "no memory for %ld script nodes", count);
+		return FALSE;
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *h = raw + H2_NODE_SIZE * i;
+		unsigned char *o = syntax + CE_DATA_ARRAY_HEADER + H2_NODE_SIZE * i;
+		unsigned short salt, flags, type;
+
+		salt = get16(h);
+		if (!salt)
+		{
+			if (first_free == NONE)
+				first_free = i;
+			continue;
+		}
+		if ((unsigned short)(salt + 1) > next_salt || !next_salt)
+			next_salt = (unsigned short)(salt + 1);
+		memcpy(o, h, H2_NODE_SIZE);
+		flags = get16(h + 6);
+		type = get16(h + 4);
+		put16(o + 4, (unsigned short)type_from_h2(type));
+		/* (a constant's own type, in the index's place) */
+		if ((flags & NODE_PRIMITIVE) && !(flags & NODE_GLOBAL) && type != _hs_function_name)
+			put16(o + 2, (unsigned short)type_from_h2(get16(h + 2)));
+	}
+	free(raw);
+	if (!node_remap)
+		used = 0;
+	for (i = 0, used = 0; i < count; i++)
+		used += get16(syntax + CE_DATA_ARRAY_HEADER + H2_NODE_SIZE * i) != 0;
+	memcpy(syntax, "script node", 12);
+	put16(syntax + 0x20, (unsigned short)maximum);
+	put16(syntax + 0x22, H2_NODE_SIZE);
+	syntax[0x24] = 1;
+	put32(syntax + 0x28, 0x64407440UL);   /* d@t@ */
+	put16(syntax + 0x2C, (unsigned short)(first_free == NONE ? count : first_free));
+	put16(syntax + 0x2E, (unsigned short)count);
+	put16(syntax + 0x30, (unsigned short)used);
+	put16(syntax + 0x32, next_salt ? next_salt : 0xE373);
+	host->data(host->context, scenario_root + CE_SCENARIO_SYNTAX, syntax, size);
+	free(syntax);
+
+	return !host->failed(host->context);
+}
+
+/* the script strings, with the console's room after them (the caller
+frees); NULL, why, if they cannot be read */
+H2_ALIGN static unsigned char *strings_read(struct h2_cache *cache, unsigned long scenario, unsigned long *out_size, char *why, long why_size)
+{
+	unsigned long size = h2_cache_read32(cache, scenario + H2_SCENARIO_SCRIPT_STRINGS);
+	unsigned long address = h2_cache_read32(cache, scenario + H2_SCENARIO_SCRIPT_STRINGS + 4);
+	unsigned char *strings;
+	unsigned long offset;
+
+	if (size > 16 * 1024 * 1024)
+	{
+		snprintf(why, why_size, "script strings of %lu bytes", size);
+		return NULL;
+	}
+	strings = calloc(size + CE_STRINGS_CONSOLE_ROOM, 1);
+	if (!strings)
+		return NULL;
+	/* (read a piece at a time: the map's data is inflated in segments) */
+	for (offset = 0; offset < size;)
+	{
+		unsigned long piece = size - offset > 0x1000 ? 0x1000 : size - offset;
+		void const *p = h2_cache_at(cache, address + offset, piece);
+
+		if (!p)
+		{
+			free(strings);
+			snprintf(why, why_size, "script strings cannot be read at %lu", offset);
+			return NULL;
+		}
+		memcpy(strings + offset, p, piece);
+		offset += piece;
+	}
+	*out_size = size;
+	return strings;
+}
+
+/* the scripts (a command script as a static one) and globals */
+H2_ALIGN static boolean scripts_globals_write(struct h2_cache *cache, struct h2_objanim_host const *host, unsigned long scenario_root,
+	unsigned long scenario, long *script_count, long *global_count)
+{
+	long count, i;
+	unsigned long elements, out;
+
+	*script_count = *global_count = 0;
+	if (h2_cache_block(cache, scenario + H2_SCENARIO_SCRIPTS, H2_SCRIPT_SIZE, &count, &elements) && count > 0)
+	{
+		out = host->block(host->context, scenario_root + CE_SCENARIO_SCRIPTS, count, CE_SCRIPT_SIZE);
+		for (i = 0; i < count && !host->failed(host->context); i++)
+		{
+			unsigned char const *h = h2_cache_at(cache, elements + H2_SCRIPT_SIZE * i, H2_SCRIPT_SIZE);
+			unsigned char *o = host->at(host->context, out + CE_SCRIPT_SIZE * i);
+			unsigned short type;
+
+			if (!h)
+				return FALSE;
+			memcpy(o, h, 32);
+			o[31] = 0;
+			type = get16(h + 0x20);
+			put16(o + 0x20, type == H2_SCRIPT_COMMAND_SCRIPT ? _hs_script_static : type);
+			put16(o + 0x22, (unsigned short)type_from_h2(get16(h + 0x22)));
+			put32(o + 0x24, (unsigned long)remap_index((long)get32(h + 0x24)));
+		}
+		*script_count = count;
+	}
+	if (h2_cache_block(cache, scenario + H2_SCENARIO_GLOBALS, H2_GLOBAL_SIZE, &count, &elements) && count > 0)
+	{
+		out = host->block(host->context, scenario_root + CE_SCENARIO_GLOBALS, count, CE_GLOBAL_SIZE);
+		for (i = 0; i < count && !host->failed(host->context); i++)
+		{
+			unsigned char const *h = h2_cache_at(cache, elements + H2_GLOBAL_SIZE * i, H2_GLOBAL_SIZE);
+			unsigned char *o = host->at(host->context, out + CE_GLOBAL_SIZE * i);
+
+			if (!h)
+				return FALSE;
+			memcpy(o, h, 32);
+			o[31] = 0;
+			put16(o + 0x20, (unsigned short)type_from_h2(get16(h + 0x20)));
+			put32(o + 0x28, (unsigned long)remap_index((long)get32(h + 0x24)));
+		}
+		*global_count = count;
+	}
+
+	return !host->failed(host->context);
+}
+
+/* the blocks the scripts name things in by index, in Halo 2's order */
+H2_ALIGN static void named_blocks_write(struct h2_cache *cache, struct h2_objanim_host const *host, unsigned long scenario_root,
+	unsigned long scenario, long counts[4])
+{
+	long count, i;
+	unsigned long elements, out;
+
+	counts[0] = counts[1] = counts[2] = counts[3] = 0;
+	/* object names: the name; the runtime type and placement are set as
+	the placements that name them are read (object_types.c). (A level of
+	several BSPs has them and its trigger volumes from h2_level.c too, the
+	same, written after these) */
+	if (h2_cache_block(cache, scenario + H2_SCENARIO_OBJECT_NAMES, H2_OBJECT_NAME_SIZE, &count, &elements) && count > 0)
+	{
+		out = host->block(host->context, scenario_root + CE_SCENARIO_OBJECT_NAMES, count, CE_OBJECT_NAME_SIZE);
+		for (i = 0; i < count && !host->failed(host->context); i++)
+		{
+			unsigned char const *h = h2_cache_at(cache, elements + H2_OBJECT_NAME_SIZE * i, H2_OBJECT_NAME_SIZE);
+			unsigned char *o = host->at(host->context, out + CE_OBJECT_NAME_SIZE * i);
+
+			if (h)
+				memcpy(o, h, 32);
+			o[31] = 0;
+			put16(o + 0x20, 0xFFFF);
+			put16(o + 0x22, 0xFFFF);
+		}
+		counts[0] = count;
+	}
+	/* trigger volumes: this engine's (oriented) of the same forward, up,
+	corner and extents; the name from its string id */
+	if (h2_cache_block(cache, scenario + H2_SCENARIO_TRIGGER_VOLUMES, H2_TRIGGER_VOLUME_SIZE, &count, &elements) && count > 0)
+	{
+		out = host->block(host->context, scenario_root + CE_SCENARIO_TRIGGER_VOLUMES, count, CE_TRIGGER_VOLUME_SIZE);
+		for (i = 0; i < count && !host->failed(host->context); i++)
+		{
+			unsigned char const *h = h2_cache_at(cache, elements + H2_TRIGGER_VOLUME_SIZE * i, H2_TRIGGER_VOLUME_SIZE);
+			unsigned char volume[H2_TRIGGER_VOLUME_SIZE];
+			char name[64];
+			unsigned char *o;
+
+			if (!h)
+				continue;
+			memcpy(volume, h, sizeof(volume));
+			if (!h2_cache_string(cache, get32(volume), name, sizeof(name)))
+				snprintf(name, sizeof(name), "volume_%ld", i);
+			o = host->at(host->context, out + CE_TRIGGER_VOLUME_SIZE * i);
+			put16(o, 1);
+			strncpy((char *)o + 4, name, 31);
+			memcpy(o + 0x30, volume + 0x0C, 12 * 4);
+		}
+		counts[1] = count;
+	}
+	/* cutscene flags: the same first 0x38 bytes */
+	if (h2_cache_block(cache, scenario + H2_SCENARIO_CUTSCENE_FLAGS, H2_CUTSCENE_FLAG_SIZE, &count, &elements) && count > 0)
+	{
+		out = host->block(host->context, scenario_root + CE_SCENARIO_CUTSCENE_FLAGS, count, CE_CUTSCENE_FLAG_SIZE);
+		for (i = 0; i < count && !host->failed(host->context); i++)
+		{
+			unsigned char const *h = h2_cache_at(cache, elements + H2_CUTSCENE_FLAG_SIZE * i, H2_CUTSCENE_FLAG_SIZE);
+			unsigned char *o = host->at(host->context, out + CE_CUTSCENE_FLAG_SIZE * i);
+
+			if (h)
+				memcpy(o, h, H2_CUTSCENE_FLAG_SIZE);
+			o[4 + 31] = 0;
+		}
+		counts[2] = count;
+	}
+	/* cutscene camera points: name, position, orientation; Halo 2's have no
+	field of view (camera_set_field_of_view sets it): 70 degrees */
+	if (h2_cache_block(cache, scenario + H2_SCENARIO_CAMERA_POINTS, H2_CAMERA_POINT_SIZE, &count, &elements) && count > 0)
+	{
+		out = host->block(host->context, scenario_root + CE_SCENARIO_CAMERA_POINTS, count, CE_CAMERA_POINT_SIZE);
+		for (i = 0; i < count && !host->failed(host->context); i++)
+		{
+			unsigned char const *h = h2_cache_at(cache, elements + H2_CAMERA_POINT_SIZE * i, H2_CAMERA_POINT_SIZE);
+			unsigned char *o = host->at(host->context, out + CE_CAMERA_POINT_SIZE * i);
+			float field_of_view = 70.0f * 3.14159265f / 180.0f;
+
+			if (!h)
+				continue;
+			memcpy(o + 4, h + 4, 32);
+			o[4 + 31] = 0;
+			memcpy(o + 0x28, h + 0x24, 24);
+			memcpy(o + 0x40, &field_of_view, 4);
+		}
+		counts[3] = count;
+	}
+}
+
+H2_ALIGN long h2_scripts_effect_tags(struct h2_cache *cache, long *tags, long maximum)
+{
+	struct h2_cache_tag scenario;
+	long count, i, found = 0;
+	unsigned long nodes;
+
+	if (getenv("HALO_H2_NO_SCRIPTS") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SYNTAX, H2_NODE_SIZE, &count, &nodes))
+	{
+		return 0;
+	}
+	for (i = 0; i < count && found < maximum; i++)
+	{
+		unsigned char const *h = h2_cache_at(cache, nodes + H2_NODE_SIZE * i, H2_NODE_SIZE);
+		long tag, k;
+
+		/* (a constant of Halo 2's type effect, 33: its value the tag's handle) */
+		if (!h || !get16(h) || (get16(h + 6) & (NODE_PRIMITIVE | NODE_GLOBAL)) != NODE_PRIMITIVE || get16(h + 2) != 33)
+			continue;
+		tag = h2_cache_tag_from_handle(cache, get32(h + 16));
+		if (tag == NONE)
+			continue;
+		for (k = 0; k < found && tags[k] != tag; k++)
+			;
+		if (k == found)
+			tags[found++] = tag;
+	}
+	return found;
+}
+
+H2_ALIGN boolean h2_scripts_write(
+	struct h2_cache *cache,
+	struct h2_objanim_host const *host,
+	unsigned long scenario_root,
+	boolean scripts_wanted,
+	char *why,
+	long why_size)
+{
+	struct h2_cache_tag scenario;
+	long scripts = 0, globals = 0, counts[4];
+	unsigned char *strings = NULL;
+	unsigned long string_bytes = 0;
+
+	*why = 0;
+	if (!scripts_wanted || getenv("HALO_H2_NO_SCRIPTS"))
+	{
+		snprintf(why, why_size, scripts_wanted ? "HALO_H2_NO_SCRIPTS" : "not run on a multiplayer level");
+		scripts_write_empty(host, scenario_root);
+		return FALSE;
+	}
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!(strings = strings_read(cache, scenario.address, &string_bytes, why, why_size)) ||
+		!syntax_write(cache, host, scenario_root, scenario.address, (char const *)strings, string_bytes, why, why_size))
+	{
+		free(strings);
+		if (!*why)
+			snprintf(why, why_size, "the scenario cannot be read");
+		scripts_write_empty(host, scenario_root);
+		return FALSE;
+	}
+	host->data(host->context, scenario_root + CE_SCENARIO_STRINGS, strings, string_bytes + CE_STRINGS_CONSOLE_ROOM);
+	free(strings);
+	if (host->failed(host->context) ||
+		!scripts_globals_write(cache, host, scenario_root, scenario.address, &scripts, &globals))
+	{
+		if (!*why)
+			snprintf(why, why_size, "the scripts cannot be read");
+		/* (no scripts or globals run on the nodes: blocks left empty) */
+		host->block(host->context, scenario_root + CE_SCENARIO_SCRIPTS, 0, CE_SCRIPT_SIZE);
+		host->block(host->context, scenario_root + CE_SCENARIO_GLOBALS, 0, CE_GLOBAL_SIZE);
+		return FALSE;
+	}
+	named_blocks_write(cache, host, scenario_root, scenario.address, counts);
+	platform_log("h2 scripts: %s: %ld scripts, %ld globals; %ld object names, %ld trigger volumes, %ld cutscene flags, %ld camera points",
+		h2_cache_name(cache), scripts, globals, counts[0], counts[1], counts[2], counts[3]);
+
+	return !host->failed(host->context);
+}
+
+/* ---------- the runtime: functions */
+
+struct h2_function
+{
+	/* (first: hs_function_get gives its address) */
+	struct hs_function_definition definition;
+	short more_parameter_types[MAXIMUM_ARGUMENTS - 1];
+	char const *name;
+	short kind;
+	short engine_index;   /* (_kind_engine) */
+	long call_sites;
+	long calls;
+};
+
+typedef char h2_function_parameters_follow[
+	offsetof(struct h2_function, more_parameter_types) ==
+		offsetof(struct h2_function, definition) + offsetof(struct hs_function_definition, parameter_types) + sizeof(short) ? 1 : -1];
+
+static struct
+{
+	struct h2_function *functions;
+	long count;
+	long capacity;
+	/* the BSP Halo 2's scripts asked for last (switch_bsp), until a switcher
+	says */
+	short requested_bsp;
+	boolean (*bsp_switcher)(short h2_bsp_index);
+	short (*bsp_current)(void);
+	long last_report_time;
+	long calls_at_last_report;
+	long total_calls;
+	char map_name[64];
+	/* the scripts' sounds: Halo 2's tag handle, its name (the maps' without
+	"sound\\"), the pool sound carrying it (h2_sound.c; NONE: none), and
+	impulses played and not (no pool sound) */
+	struct { unsigned long handle; char const *name; } sounds[512];
+	long sound_count;
+	long sounds_played;
+	long sounds_not_carried;
+	/* the scripts' effects: Halo 2's handle, this engine's effect tag made of
+	it (h2_effects.c, "h2\\" and its name), NONE: none */
+	struct { unsigned long handle; long tag_index; } effects[256];
+	long effect_count;
+	long effects_played;
+	long effects_missing;
+	/* object_hide's hidden objects; the enabled kill volumes */
+	long hidden[256];
+	long hidden_count;
+	short kill_volumes[64];
+	long kill_volume_count;
+	long kills;
+} h2_scripts_globals;
+
+static struct h2_function *function_from_index(short function_index)
+{
+	long i = (long)function_index - H2_SCRIPTS_FUNCTION_BASE;
+
+	return i >= 0 && i < h2_scripts_globals.count ? &h2_scripts_globals.functions[i] : NULL;
+}
+
+boolean h2_scripts_function_index_valid(
+	short function_index)
+{
+	return function_from_index(function_index) != NULL;
+}
+
+struct hs_function_definition *h2_scripts_function_get(
+	short function_index)
+{
+	struct h2_function *function = function_from_index(function_index);
+
+	return function ? &function->definition : NULL;
+}
+
+/* a call counted (the first logged) */
+static struct h2_function *function_called(short function_index, long thread_index)
+{
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!function)
+		return NULL;
+	if (!function->calls++ && function->kind != _kind_no_op && function->kind != _kind_halo2)
+	{
+		char const *thread = hs_runtime_get_executing_thread_name();
+
+		platform_log("h2 scripts: first call of %s (%s stand-in) in %s", function->name, kind_names[function->kind],
+			thread ? thread : "?");
+	}
+	h2_scripts_globals.total_calls++;
+	(void)thread_index;
+
+	return function;
+}
+
+/* a stand-in: its arguments evaluated (their calls made), its type's
+default given */
+H2_ALIGN static void stand_in_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+
+	if (!hs_runtime_arguments_evaluate_all(thread_index, 0, &count, initialize))
+		return;
+	function_called(function_index, thread_index);
+	hs_return(thread_index, hs_runtime_type_default(hs_runtime_call_type(thread_index)));
+}
+
+/* ---------- the runtime: Halo 2's functions of this file's */
+
+union value
+{
+	long l;
+	short s;
+	boolean b;
+	real r;
+};
+
+static long return_real(real r)
+{
+	union value v;
+
+	v.l = 0;
+	v.r = r;
+	return v.l;
+}
+
+static long return_short(short s)
+{
+	union value v;
+
+	v.l = 0;
+	v.s = s;
+	return v.l;
+}
+
+static long return_boolean(boolean b)
+{
+	union value v;
+
+	v.l = 0;
+	v.b = b;
+	return v.l;
+}
+
+static real argument_real(long const *a, int i)
+{
+	union value v;
+
+	v.l = a[i];
+	return v.r;
+}
+
+static short argument_short(long const *a, int i)
+{
+	union value v;
+
+	v.l = a[i];
+	return v.s;
+}
+
+static boolean argument_boolean(long const *a, int i)
+{
+	union value v;
+
+	v.l = a[i];
+	return v.b;
+}
+
+/* (sleep_forever [<script>]) */
+H2_ALIGN static void sleep_forever_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *arguments = hs_runtime_arguments_evaluate_all(thread_index, 1, &count, initialize);
+
+	if (!arguments)
+		return;
+	function_called(function_index, thread_index);
+	hs_runtime_sleep_forever(thread_index, count > 0 ? argument_short(arguments, 0) : NONE);
+	hs_return(thread_index, 0);
+}
+
+/* the arguments of a call of a function of fixed parameters */
+static long *arguments_get(short function_index, long thread_index, boolean initialize)
+{
+	static long none[1];
+	struct h2_function *function = function_from_index(function_index);
+	/* (none to evaluate: the stack has no room of 0 bytes to give) */
+	long *arguments = function && !function->definition.parameter_count ? none :
+		hs_macro_function_evaluate(function_index, thread_index, initialize);
+
+	if (arguments)
+		function_called(function_index, thread_index);
+	return arguments;
+}
+
+H2_ALIGN static void print_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	platform_log("h2 script print: %s", a[0] ? (char const *)a[0] : "");
+	hs_return(thread_index, 0);
+}
+
+H2_ALIGN static void pin_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	real value, low, high;
+
+	if (!a)
+		return;
+	value = argument_real(a, 0), low = argument_real(a, 1), high = argument_real(a, 2);
+	hs_return(thread_index, return_real(value < low ? low : value > high ? high : value));
+}
+
+/* a campaign level's BSPs are Halo 2's, in its order (h2_level.c, every
+structure BSP of the level); a level of one BSP (a multiplayer one, or a
+build without them) remembers the index asked for */
+static short bsp_count(void)
+{
+	return global_scenario_index != NONE ? (short)global_scenario_get()->structure_bsp_references.count : 0;
+}
+
+static short bsp_current(void)
+{
+	if (h2_scripts_globals.bsp_current)
+		return h2_scripts_globals.bsp_current();
+	return bsp_count() > 1 ? global_structure_bsp_index_get() : h2_scripts_globals.requested_bsp;
+}
+
+static void bsp_switch(short index)
+{
+	boolean switched = FALSE;
+
+	if (h2_scripts_globals.bsp_switcher)
+		switched = h2_scripts_globals.bsp_switcher(index);
+	else if (index >= 0 && index < bsp_count() && bsp_count() > 1)
+		switched = index == global_structure_bsp_index_get() || scenario_switch_structure_bsp(index);
+	if (!switched)
+		platform_log("h2 scripts: switch_bsp %d asked for, not switched (%d BSPs): remembered for structure_bsp_index", index, bsp_count());
+	h2_scripts_globals.requested_bsp = index;
+}
+
+H2_ALIGN static void switch_bsp_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	bsp_switch(argument_short(a, 0));
+	hs_return(thread_index, 0);
+}
+
+H2_ALIGN static void structure_bsp_index_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, return_short(bsp_current()));
+}
+
+static boolean object_dead(struct object_datum const *object)
+{
+	return TEST_FLAG(object->object.damage_flags, _object_dead_bit);
+}
+
+H2_ALIGN static void list_count_not_dead_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long reference, object_index;
+	short count = 0;
+
+	if (!a)
+		return;
+	for (object_index = a[0] != NONE ? object_list_get_first(a[0], &reference) : NONE; object_index != NONE;
+		object_index = object_list_get_next(a[0], &reference))
+	{
+		struct object_datum *object = object_try_and_get(object_index);
+
+		if (object && !object_dead(object))
+			count++;
+	}
+	hs_return(thread_index, return_short(count));
+}
+
+/* object_get_health, object_get_shield: [0,1], -1 for no object */
+H2_ALIGN static void object_get_vitality_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	struct object_datum *object;
+	real value = -1.0f;
+
+	if (!a)
+		return;
+	object = a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	if (object && function)
+		value = !strcmp(function->name, "object_get_shield") ? object->object.shield_vitality : object->object.body_vitality;
+	hs_return(thread_index, return_real(value));
+}
+
+/* the least distance from a list's objects to a point; -1 for none */
+static real objects_distance_to_point(long list_index, real_point3d const *point)
+{
+	long reference, object_index;
+	real best = -1.0f;
+
+	for (object_index = list_index != NONE ? object_list_get_first(list_index, &reference) : NONE; object_index != NONE;
+		object_index = object_list_get_next(list_index, &reference))
+	{
+		real_point3d origin;
+		real d;
+
+		if (!object_try_and_get(object_index))
+			continue;
+		object_get_origin(object_index, &origin);
+		d = sqrtf((origin.x - point->x) * (origin.x - point->x) + (origin.y - point->y) * (origin.y - point->y) +
+			(origin.z - point->z) * (origin.z - point->z));
+		if (best < 0.0f || d < best)
+			best = d;
+	}
+	return best;
+}
+
+H2_ALIGN static void objects_distance_to_object_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	real_point3d point;
+	real d = -1.0f;
+
+	if (!a)
+		return;
+	if (a[1] != NONE && object_try_and_get(a[1]))
+	{
+		object_get_origin(a[1], &point);
+		d = objects_distance_to_point(a[0], &point);
+	}
+	hs_return(thread_index, return_real(d));
+}
+
+H2_ALIGN static void objects_distance_to_flag_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct scenario *scenario = global_scenario_get();
+	short flag;
+	real d = -1.0f;
+
+	if (!a)
+		return;
+	flag = argument_short(a, 1);
+	if (flag >= 0 && flag < scenario->cutscene_flags.count)
+	{
+		real_point3d point;
+		unsigned char const *f = (unsigned char const *)scenario->cutscene_flags.address + CE_CUTSCENE_FLAG_SIZE * flag;
+
+		memcpy(&point, f + 0x24, sizeof(point));
+		d = objects_distance_to_point(a[0], &point);
+	}
+	hs_return(thread_index, return_real(d));
+}
+
+H2_ALIGN static void objects_distance_to_position_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	real_point3d point;
+
+	if (!a)
+		return;
+	point.x = argument_real(a, 1), point.y = argument_real(a, 2), point.z = argument_real(a, 3);
+	hs_return(thread_index, return_real(objects_distance_to_point(a[0], &point)));
+}
+
+/* volume_return_objects, volume_return_objects_by_type: the objects in a
+trigger volume (128 at most), of the type mask's types (Halo 2's object
+types are this engine's for bipeds to controls) */
+H2_ALIGN static void volume_return_objects_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	short volume;
+	unsigned long mask = _object_mask_all;
+	long list = NONE;
+
+	if (!a)
+		return;
+	volume = argument_short(a, 0);
+	if (function && function->definition.parameter_count > 1)
+		mask = (unsigned long)a[1];
+	if (volume >= 0 && volume < global_scenario_get()->trigger_volumes.count)
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+		long added = 0;
+
+		list = object_list_new();
+		object_iterator_new(&iterator, mask ? mask : _object_mask_all, 0);
+		while (list != NONE && added < 128 && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+		{
+			if (object->object.parent_object_index == NONE && scenario_trigger_volume_test_object(volume, iterator.index))
+			{
+				object_list_add(list, iterator.index);
+				added++;
+			}
+		}
+	}
+	hs_return(thread_index, list);
+}
+
+H2_ALIGN static void object_get_parent_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct object_datum *object;
+
+	if (!a)
+		return;
+	object = a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	hs_return(thread_index, object ? object->object.parent_object_index : NONE);
+}
+
+H2_ALIGN static void unit_in_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct object_datum *object, *parent = NULL;
+
+	if (!a)
+		return;
+	object = a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	if (object && object->object.parent_object_index != NONE)
+		parent = (struct object_datum *)object_try_and_get_and_verify_type(object->object.parent_object_index, _object_mask_unit);
+	hs_return(thread_index, return_boolean(parent != NULL));
+}
+
+/* game_tick_rate_scalar: ticks a second over 30 (this engine's 30) */
+H2_ALIGN static void one_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, 1);
+}
+
+/* game_is_playtest, unit_is_emitting: false */
+H2_ALIGN static void false_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, return_boolean(FALSE));
+}
+
+/* game_tick_rate: ticks a second */
+H2_ALIGN static void thirty_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, 30);
+}
+
+/* player0_looking_up, player0_looking_down (the training's look test): the
+first player's view pitched past 20 degrees up or down (Halo 2's own test
+is not in the decompilation yet: an approximation) */
+H2_ALIGN static void player0_looking_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	struct player_control *control = player_control_get(0);
+	real pitch = control ? control->desired_angles.pitch : 0.0f;
+	real const threshold = 20.0f * 3.14159265f / 180.0f;
+
+	if (!a)
+		return;
+	hs_return(thread_index, return_boolean(function && strstr(function->name, "_up") ? pitch > threshold : pitch < -threshold));
+}
+
+/* player_action_test_lookstick_forward / _backward: the look stick pushed
+up or down since the action tests were reset (this engine's test) */
+H2_ALIGN static void lookstick_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!a)
+		return;
+	hs_return(thread_index, return_boolean(function && strstr(function->name, "forward") ?
+		player_control_action_test_look_relative_up() : player_control_action_test_look_relative_down()));
+}
+
+/* the look test's begin and end: nothing to set up here */
+H2_ALIGN static void nothing_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, 0);
+}
+
+/* a script's sound (Halo 2's handle) as the pool sound carrying it, made
+to play its own permutation next (h2_sound.c), or NONE; its length */
+static long sound_carried(unsigned long handle, real *seconds)
+{
+	long i, tag_index = NONE;
+
+	*seconds = 0.f;
+	for (i = 0; i < h2_scripts_globals.sound_count; i++)
+	{
+		if (h2_scripts_globals.sounds[i].handle == handle)
+		{
+			if (!h2_sound_script_sound(h2_scripts_globals.sounds[i].name, &tag_index, seconds))
+				tag_index = NONE;
+			break;
+		}
+	}
+	return tag_index;
+}
+
+/* sound_impulse_start (sound object scale), _start_effect (... effect
+name), _trigger (... flags): played as this engine's scripted sound when a
+pool sound carries it (h2_sound.c gives the scripts' sounds the pool sounds
+the scenery leaves), else counted */
+H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long tag_index;
+	real seconds;
+
+	if (!a)
+		return;
+	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
+	if (tag_index != NONE)
+	{
+		scripted_sound_new(tag_index, a[1], argument_real(a, 2));
+		h2_scripts_globals.sounds_played++;
+	}
+	else if (a[0] != NONE)
+		h2_scripts_globals.sounds_not_carried++;
+	hs_return(thread_index, 0);
+}
+
+/* sound_impulse_language_time: the carried sound's longest permutation in
+ticks; 0 for one not carried */
+H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long tag_index, ticks = 0;
+	real seconds;
+
+	if (!a)
+		return;
+	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
+	if (tag_index != NONE)
+		ticks = (long)(seconds * 30.0f + 0.5f);
+	hs_return(thread_index, ticks);
+}
+
+/* device_animate_position (device position seconds acceleration
+deceleration interpolate): the device moved to the position at its own
+speed (Halo 2 times it; this engine's devices move at their definitions'
+rate) */
+H2_ALIGN static void device_animate_position_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE)
+		device_set_desired_position(a[0], argument_real(a, 1));
+	hs_return(thread_index, 0);
+}
+
+/* device_set_position_track (device track interpolation): the device's
+one position animation kept (this engine's devices have one); true */
+H2_ALIGN static void true_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, return_boolean(TRUE));
+}
+
+/* vehicle_unload (object seats), vehicle_load_magic (object seats units):
+this engine's, for an object that is a unit; the seats a substring of their
+names (Halo 2's seat names: a stand-in vehicle's seats match where its
+names do) */
+H2_ALIGN static void vehicle_unload_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	short count = 0;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get_and_verify_type(a[0], _object_mask_unit))
+	{
+		count = function && function->definition.parameter_count == 3 ?
+			vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]) :
+			vehicle_scripting_unload(a[0], (char const *)a[1]);
+	}
+	hs_return(thread_index, return_short(count));
+}
+
+/* unit_exit_vehicle (unit how): out of its vehicle (this engine's exit,
+whatever Halo 2's way: normal, ejection, to the ground) */
+H2_ALIGN static void unit_exit_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE)
+		unit_scripting_exit_vehicle(a[0]);
+	hs_return(thread_index, 0);
+}
+
+/* object_hide (object hide): the object (and what it carries) not drawn
+while hidden (render_objects.c asks h2_scripts_object_hidden) */
+H2_ALIGN static void object_hide_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long i;
+
+	if (!a)
+		return;
+	if (a[0] != NONE)
+	{
+		for (i = 0; i < h2_scripts_globals.hidden_count && h2_scripts_globals.hidden[i] != a[0]; i++)
+			;
+		if (argument_boolean(a, 1) && i == h2_scripts_globals.hidden_count &&
+			h2_scripts_globals.hidden_count < (long)NUMBEROF(h2_scripts_globals.hidden))
+		{
+			h2_scripts_globals.hidden[h2_scripts_globals.hidden_count++] = a[0];
+		}
+		else if (!argument_boolean(a, 1) && i < h2_scripts_globals.hidden_count)
+			h2_scripts_globals.hidden[i] = h2_scripts_globals.hidden[--h2_scripts_globals.hidden_count];
+	}
+	hs_return(thread_index, 0);
+}
+
+/* kill_volume_enable / kill_volume_disable (trigger volume): the players'
+units in an enabled one die (h2_scripts_update, each tick) */
+H2_ALIGN static void kill_volume_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	short volume;
+	long i;
+
+	if (!a)
+		return;
+	volume = argument_short(a, 0);
+	if (function && volume >= 0 && volume < global_scenario_get()->trigger_volumes.count)
+	{
+		boolean enable = strstr(function->name, "enable") != NULL;
+
+		for (i = 0; i < h2_scripts_globals.kill_volume_count && h2_scripts_globals.kill_volumes[i] != volume; i++)
+			;
+		if (enable && i == h2_scripts_globals.kill_volume_count &&
+			h2_scripts_globals.kill_volume_count < (long)NUMBEROF(h2_scripts_globals.kill_volumes))
+		{
+			h2_scripts_globals.kill_volumes[h2_scripts_globals.kill_volume_count++] = volume;
+		}
+		else if (!enable && i < h2_scripts_globals.kill_volume_count)
+			h2_scripts_globals.kill_volumes[i] = h2_scripts_globals.kill_volumes[--h2_scripts_globals.kill_volume_count];
+	}
+	hs_return(thread_index, 0);
+}
+
+/* hud_set_training_text (name), objectives_show_up_to / _finish_up_to (n):
+logged (the text is Halo 2's unicode strings, not read yet) */
+H2_ALIGN static void logged_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!a)
+		return;
+	if (function && function->definition.parameter_types[0] == _hs_type_string)
+		platform_log("h2 scripts: %s %s", function->name, a[0] ? (char const *)a[0] : "");
+	else if (function)
+		platform_log("h2 scripts: %s %ld", function->name, a[0]);
+	hs_return(thread_index, 0);
+}
+
+/* a function of this engine's that takes objects, called only with
+objects that are there: Halo 2's take none (a stand-in's NONE, a deleted
+object) as nothing to do; this engine's assert on them. Its arguments are
+evaluated here, as its own evaluator lays them out, and it is then called
+on them (hs_runtime_frame_rewind) */
+H2_ALIGN static void engine_guard_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct h2_function *function = function_from_index(function_index);
+	long *a = function ? hs_macro_function_evaluate(function_index, thread_index, initialize) : NULL;
+	short p;
+
+	if (!a)
+		return;
+	for (p = 0; p < function->definition.parameter_count; p++)
+	{
+		if (HS_TYPE_IS_OBJECT(function->definition.parameter_types[p]) && (a[p] == NONE || !object_try_and_get(a[p])))
+		{
+			function->calls++;
+			hs_return(thread_index, hs_runtime_type_default(function->definition.return_type));
+			return;
+		}
+	}
+	hs_runtime_frame_rewind(thread_index);
+	hs_function_get(function->engine_index)->evaluate(function->engine_index, thread_index, FALSE);
+}
+
+/* a script's effect (Halo 2's handle) as this engine's effect tag, NONE */
+static long effect_made(long handle)
+{
+	long i;
+
+	for (i = 0; handle != NONE && i < h2_scripts_globals.effect_count; i++)
+	{
+		if (h2_scripts_globals.effects[i].handle == (unsigned long)handle)
+			return h2_scripts_globals.effects[i].tag_index;
+	}
+	return NONE;
+}
+
+/* effect_new (effect flag), effect_new_on_object_marker (effect object
+marker): this engine's, with the effect h2_effects.c made of Halo 2's
+(those it did not make are counted) */
+H2_ALIGN static void effect_new_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	long effect;
+
+	if (!a)
+		return;
+	effect = effect_made(a[0]);
+	if (effect == NONE)
+		h2_scripts_globals.effects_missing++;
+	else if (function && function->definition.parameter_count == 3)
+	{
+		if (a[1] != NONE && object_try_and_get(a[1]))
+		{
+			hs_effect_new_from_object_marker(effect, a[1], a[2] ? (char const *)a[2] : "");
+			h2_scripts_globals.effects_played++;
+		}
+	}
+	else if (argument_short(a, 1) >= 0 && argument_short(a, 1) < global_scenario_get()->cutscene_flags.count)
+	{
+		hs_effect_new(effect, argument_short(a, 1));
+		h2_scripts_globals.effects_played++;
+	}
+	hs_return(thread_index, 0);
+}
+
+struct native_function
+{
+	char const *name;
+	short return_type;
+	hs_evaluate_procedure evaluate;
+	short parameter_count;   /* NONE: any (evaluated in turn) */
+	short parameter_types[MAXIMUM_ARGUMENTS];
+};
+
+static struct native_function const native_functions[] =
+{
+	{ "sleep_forever", _hs_type_void, sleep_forever_evaluate, NONE, { 0 } },
+	{ "print", _hs_type_void, print_evaluate, 1, { _hs_type_string } },
+	{ "pin", _hs_type_real, pin_evaluate, 3, { _hs_type_real, _hs_type_real, _hs_type_real } },
+	{ "switch_bsp", _hs_type_void, switch_bsp_evaluate, 1, { _hs_type_short_integer } },
+	{ "switch_bsp_by_name", _hs_type_void, switch_bsp_evaluate, 1, { _hs_type_short_integer } },
+	{ "structure_bsp_index", _hs_type_short_integer, structure_bsp_index_evaluate, 0, { 0 } },
+	{ "list_count_not_dead", _hs_type_short_integer, list_count_not_dead_evaluate, 1, { _hs_type_object_list } },
+	{ "object_get_health", _hs_type_real, object_get_vitality_evaluate, 1, { _hs_type_object } },
+	{ "object_get_shield", _hs_type_real, object_get_vitality_evaluate, 1, { _hs_type_object } },
+	{ "objects_distance_to_object", _hs_type_real, objects_distance_to_object_evaluate, 2, { _hs_type_object_list, _hs_type_object } },
+	{ "objects_distance_to_flag", _hs_type_real, objects_distance_to_flag_evaluate, 2, { _hs_type_object_list, _hs_type_cutscene_flag } },
+	{ "objects_distance_to_position", _hs_type_real, objects_distance_to_position_evaluate, 4,
+		{ _hs_type_object_list, _hs_type_real, _hs_type_real, _hs_type_real } },
+	{ "volume_return_objects", _hs_type_object_list, volume_return_objects_evaluate, 1, { _hs_type_trigger_volume } },
+	{ "volume_return_objects_by_type", _hs_type_object_list, volume_return_objects_evaluate, 2,
+		{ _hs_type_trigger_volume, _hs_type_long_integer } },
+	{ "object_get_parent", _hs_type_object, object_get_parent_evaluate, 1, { _hs_type_object } },
+	{ "unit_in_vehicle", _hs_type_boolean, unit_in_vehicle_evaluate, 1, { _hs_type_unit } },
+	{ "game_tick_rate_scalar", _hs_type_long_integer, one_evaluate, 0, { 0 } },
+	{ "game_is_playtest", _hs_type_boolean, false_evaluate, 0, { 0 } },
+	{ "unit_is_emitting", _hs_type_boolean, false_evaluate, 1, { _hs_type_unit } },
+	{ "game_tick_rate", _hs_type_long_integer, thirty_evaluate, 0, { 0 } },
+	{ "effect_new", _hs_type_void, effect_new_evaluate, 2, { _hs_type_effect, _hs_type_cutscene_flag } },
+	{ "effect_new_on_object_marker", _hs_type_void, effect_new_evaluate, 3, { _hs_type_effect, _hs_type_object, _hs_type_string } },
+	{ "vehicle_unload", _hs_type_short_integer, vehicle_unload_evaluate, 2, { _hs_type_object, _hs_type_string } },
+	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_unload_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
+	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
+	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "kill_volume_enable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
+	{ "kill_volume_disable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
+	{ "hud_set_training_text", _hs_type_void, logged_evaluate, 1, { _hs_type_string } },
+	{ "objectives_show_up_to", _hs_type_void, logged_evaluate, 1, { _hs_type_long_integer } },
+	{ "objectives_finish_up_to", _hs_type_void, logged_evaluate, 1, { _hs_type_long_integer } },
+	{ "device_animate_position", _hs_type_void, device_animate_position_evaluate, 6,
+		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_boolean } },
+	{ "device_set_position_track", _hs_type_boolean, true_evaluate, 3, { _hs_type_device, _hs_type_string, _hs_type_real } },
+	{ "sound_impulse_start", _hs_type_void, sound_impulse_start_evaluate, 3, { _hs_type_sound, _hs_type_object, _hs_type_real } },
+	{ "sound_impulse_start_effect", _hs_type_void, sound_impulse_start_evaluate, 4,
+		{ _hs_type_sound, _hs_type_object, _hs_type_real, _hs_type_string } },
+	{ "sound_impulse_trigger", _hs_type_void, sound_impulse_start_evaluate, 4,
+		{ _hs_type_sound, _hs_type_object, _hs_type_real, _hs_type_long_integer } },
+	{ "sound_impulse_language_time", _hs_type_long_integer, sound_impulse_language_time_evaluate, 1, { _hs_type_sound } },
+	{ "player0_looking_up", _hs_type_boolean, player0_looking_evaluate, 0, { 0 } },
+	{ "player0_looking_down", _hs_type_boolean, player0_looking_evaluate, 0, { 0 } },
+	{ "player_action_test_lookstick_forward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
+	{ "player_action_test_lookstick_backward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
+	{ "player_action_test_look_up_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
+	{ "player_action_test_look_down_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
+	{ "player_action_test_look_pitch_end", _hs_type_void, nothing_evaluate, 0, { 0 } },
+};
+
+/* Halo 2's names for functions of this engine's that do the same */
+static struct
+{
+	char const *halo2;
+	char const *engine;
+} const engine_aliases[] =
+{
+	{ "game_save_immediate", "game_save" },
+	{ "game_save_cinematic_skip", "game_save" },
+	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
+	{ "object_create_clone", "object_create" },
+	{ "player_effect_set_max_vibration", "player_effect_set_max_rumble" },
+};
+
+/* functions of this engine's that Halo 2's scripts call but that are not
+given them here: the camera is the player's until cutscenes are played
+(camera_control, camera_set); the BSP and printing are this file's; and
+those a map may not call */
+static char const *const engine_refused[] =
+{
+	"camera_control", "camera_set", "switch_bsp", "structure_bsp_index", "print",
+	"map_reset", "game_revert", "cinematic_set_title",
+};
+
+/* nothing to do here (no stand-in logged): predicting, lighting and
+render hints, data mining, caches */
+static char const *const no_op_prefixes[] =
+{
+	"predict_", "object_uses_cinematic_lighting", "object_cinematic_lod", "cinematic_lighting_", "sound_impulse_predict",
+	"data_mine_", "texture_cache_flush", "geometry_cache_flush", "cache_block_for_one_frame", "object_type_predict",
+	"objects_predict", "camera_predict_", "rasterizer_bloom_", "cinematic_lightmap_shadow_", "render_lights_enable_cinematic_shadow",
+	"pvs_", "garbage_collect_unsafe", "sound_suppress_ambience_update_on_revert", "cinematic_screen_effect_set_",
+	"object_cinematic_visibility", "ice_cream_flavor_", "enable_render_light_suppressor", "disable_render_light_suppressor",
+	"loading_screen_fade_to_white", "texture_camera_", "cinematic_enable_ambience_details", "object_type_predict_high",
+};
+
+static short stand_in_kind(char const *name)
+{
+	int i;
+
+	for (i = 0; i < (int)NUMBEROF(no_op_prefixes); i++)
+	{
+		if (!strncmp(name, no_op_prefixes[i], strlen(no_op_prefixes[i])))
+			return _kind_no_op;
+	}
+	if (!strncmp(name, "ai_play_line", 12) || !strncmp(name, "sound_", 6) || !strcmp(name, "cs_play_line"))
+		return _kind_sound;
+	if (!strncmp(name, "ai", 2) || !strncmp(name, "cs_", 3) || !strncmp(name, "unit_set_emotional_state", 24))
+	{
+		return _kind_ai;
+	}
+	if (!strncmp(name, "cinematic", 9) || !strncmp(name, "camera_", 7) || strstr(name, "custom_animation") ||
+		!strncmp(name, "scenery_animation", 17) || !strncmp(name, "hud_cinematic", 13) || !strncmp(name, "fade_", 5) ||
+		!strncmp(name, "objects_attach", 14) || !strncmp(name, "objects_detach", 14))
+	{
+		return _kind_cinematic;
+	}
+	return _kind_other;
+}
+
+/* the function a name is given (index in h2_scripts_globals.functions),
+made the first time; NONE: no memory */
+static long function_for_name(char const *name, short kind, short engine_index, struct native_function const *native)
+{
+	struct h2_function *function;
+	long i;
+
+	for (i = 0; i < h2_scripts_globals.count; i++)
+	{
+		if (!strcmp(h2_scripts_globals.functions[i].name, name) && h2_scripts_globals.functions[i].kind == kind)
+			return i;
+	}
+	if (h2_scripts_globals.count == h2_scripts_globals.capacity)
+	{
+		long capacity = h2_scripts_globals.capacity ? 2 * h2_scripts_globals.capacity : 256;
+		struct h2_function *grown = realloc(h2_scripts_globals.functions, capacity * sizeof(*grown));
+
+		if (!grown || capacity > 0x3FFF)
+			return NONE;
+		h2_scripts_globals.functions = grown;
+		h2_scripts_globals.capacity = capacity;
+	}
+	function = &h2_scripts_globals.functions[h2_scripts_globals.count];
+	memset(function, 0, sizeof(*function));
+	function->name = name;
+	function->kind = kind;
+	function->engine_index = engine_index;
+	function->definition.name = name;
+	function->definition.help = "";
+	if (kind == _kind_engine && engine_index != NONE)
+	{
+		struct hs_function_definition const *engine = hs_function_get(engine_index);
+		int p;
+
+		function->definition.return_type = engine->return_type;
+		function->definition.parse = engine->parse;
+		function->definition.evaluate = engine_guard_evaluate;
+		function->definition.parameter_count = engine->parameter_count;
+		for (p = 0; p < engine->parameter_count && p < MAXIMUM_ARGUMENTS; p++)
+			function->definition.parameter_types[p] = engine->parameter_types[p];
+	}
+	else if (native)
+	{
+		int p;
+
+		function->definition.return_type = native->return_type;
+		function->definition.evaluate = native->evaluate;
+		function->definition.parameter_count = native->parameter_count == NONE ? 0 : native->parameter_count;
+		for (p = 0; p < function->definition.parameter_count && p < MAXIMUM_ARGUMENTS; p++)
+			function->definition.parameter_types[p] = native->parameter_types[p];
+	}
+	else
+	{
+		function->definition.return_type = _hs_passthrough;
+		function->definition.evaluate = stand_in_evaluate;
+	}
+
+	return h2_scripts_globals.count++;
+}
+
+/* ---------- the runtime: the scripts made ready */
+
+static void report(char const *why);
+
+struct conversion
+{
+	struct scenario *scenario;
+	struct data_array *syntax;
+	struct hs_syntax_node *nodes;
+	long node_count;
+	char const *strings;
+	long string_bytes;
+	long calls[NUMBER_OF_KINDS];
+	long made_inert;
+	long casts_inert;
+};
+
+static struct hs_syntax_node *node_get(struct conversion const *c, long index)
+{
+	long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(index);
+
+	if (index == NONE || absolute >= c->node_count || !c->nodes[absolute].datum_header)
+		return NULL;
+	return &c->nodes[absolute];
+}
+
+static char const *string_at(struct conversion const *c, long offset)
+{
+	return offset >= 0 && offset < c->string_bytes && memchr(c->strings + offset, 0, c->string_bytes - offset) ?
+		c->strings + offset : NULL;
+}
+
+/* a node made a constant of its own type (its type's default) */
+static void node_make_inert(struct conversion *c, struct hs_syntax_node *node)
+{
+	node->flags = NODE_PRIMITIVE | NODE_PERMANENT;
+	node->constant_type = node->type;
+	node->data = hs_type_valid(node->type) ? hs_runtime_type_default(node->type) : 0;
+	c->made_inert++;
+}
+
+/* whether a call of this engine's function `index` fits it: the
+arguments it takes, of its types; none of Halo 2's own kinds of value */
+static boolean engine_call_fits(struct conversion const *c, short index, struct hs_syntax_node const *name_node)
+{
+	struct hs_function_definition const *definition = hs_function_get(index);
+	struct hs_syntax_node const *argument;
+	short count = 0;
+
+	if (!definition->evaluate)
+		return FALSE;
+	/* (the special forms: begin to unit - they take any arguments of the
+	language's; begin_random keeps 32) */
+	if (index <= _hs_function_object_to_unit)
+	{
+		if (index == _hs_function_begin_random || index == _hs_function_cond)
+		{
+			for (argument = node_get(c, name_node->next_node_index); argument; argument = node_get(c, argument->next_node_index))
+				count++;
+			return index == _hs_function_begin_random && count <= 32;
+		}
+		return TRUE;
+	}
+	if (!hs_function_allowed_in_map_scripts(index) || type_is_halo2s(definition->return_type))
+		return FALSE;
+	for (argument = node_get(c, name_node->next_node_index); argument; argument = node_get(c, argument->next_node_index))
+	{
+		if (count >= definition->parameter_count || argument->type != definition->parameter_types[count] ||
+			type_is_halo2s(argument->type))
+		{
+			return FALSE;
+		}
+		count++;
+	}
+	return count == definition->parameter_count;
+}
+
+/* whether a call fits one of this file's functions */
+static boolean native_call_fits(struct conversion const *c, struct native_function const *native, struct hs_syntax_node const *name_node)
+{
+	struct hs_syntax_node const *argument;
+	short count = 0;
+
+	if (native->parameter_count == NONE)
+		return TRUE;
+	for (argument = node_get(c, name_node->next_node_index); argument; argument = node_get(c, argument->next_node_index))
+	{
+		if (count >= native->parameter_count || argument->type != native->parameter_types[count])
+			return FALSE;
+		count++;
+	}
+	return count == native->parameter_count;
+}
+
+/* a call given its function */
+static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
+{
+	struct hs_syntax_node *name_node = node_get(c, call->data);
+	char const *name = name_node ? string_at(c, name_node->string_offset) : NULL;
+	char const *engine_name;
+	short engine_index = NONE, kind;
+	long entry = NONE;
+	int i;
+
+	if (!name || name_node->type != _hs_function_name)
+		return FALSE;
+	/* this engine's, where it does what Halo 2's does with these arguments */
+	engine_name = name;
+	for (i = 0; i < (int)NUMBEROF(engine_aliases); i++)
+	{
+		if (!strcmp(name, engine_aliases[i].halo2))
+			engine_name = engine_aliases[i].engine;
+	}
+	for (i = 0; i < (int)NUMBEROF(engine_refused) && strcmp(name, engine_refused[i]); i++)
+		;
+	if (i == (int)NUMBEROF(engine_refused))
+		engine_index = hs_find_function_by_name(engine_name);
+	if (engine_index != NONE && engine_call_fits(c, engine_index, name_node))
+	{
+		struct hs_function_definition const *engine = hs_function_get(engine_index);
+		boolean guarded = FALSE;
+		short p;
+
+		/* (one that takes objects is called through engine_guard_evaluate;
+		the others are called as they are, listed for the counts) */
+		for (p = 0; engine->parse == hs_macro_function_parse && p < engine->parameter_count; p++)
+			guarded = guarded || HS_TYPE_IS_OBJECT(engine->parameter_types[p]);
+		if (engine->parameter_count > MAXIMUM_ARGUMENTS)
+			guarded = FALSE;
+		entry = function_for_name(name, _kind_engine, engine_index, NULL);
+		if (entry != NONE)
+			h2_scripts_globals.functions[entry].call_sites++;
+		call->function_index = guarded && entry != NONE ? (short)(H2_SCRIPTS_FUNCTION_BASE + entry) : engine_index;
+		name_node->function_index = call->function_index;
+		c->calls[_kind_engine]++;
+		return TRUE;
+	}
+	/* one of this file's, or a stand-in */
+	for (i = 0; i < (int)NUMBEROF(native_functions); i++)
+	{
+		if (!strcmp(name, native_functions[i].name) && native_call_fits(c, &native_functions[i], name_node))
+			break;
+	}
+	if (i < (int)NUMBEROF(native_functions))
+		entry = function_for_name(name, _kind_halo2, NONE, &native_functions[i]);
+	else
+		entry = function_for_name(name, stand_in_kind(name), NONE, NULL);
+	if (entry == NONE)
+		return FALSE;
+	kind = h2_scripts_globals.functions[entry].kind;
+	h2_scripts_globals.functions[entry].call_sites++;
+	call->function_index = (short)(H2_SCRIPTS_FUNCTION_BASE + entry);
+	name_node->function_index = call->function_index;
+	c->calls[kind]++;
+
+	return TRUE;
+}
+
+/* the type a node gives (before its parent's cast) */
+static short node_actual_type(struct conversion const *c, struct hs_syntax_node const *node)
+{
+	if (node->flags & NODE_PRIMITIVE)
+	{
+		if (node->flags & NODE_GLOBAL)
+			return hs_global_get_type(node->short_value);
+		return node->constant_type;
+	}
+	if (node->flags & NODE_SCRIPT)
+	{
+		return node->script_index >= 0 && node->script_index < c->scenario->hs_scripts.count ?
+			TAG_BLOCK_GET_ELEMENT(&c->scenario->hs_scripts, node->script_index, struct hs_script)->return_type : _hs_unparsed;
+	}
+	if (node->function_index >= 0 && node->function_index < H2_SCRIPTS_FUNCTION_BASE)
+		return hs_function_get(node->function_index)->return_type;
+	return function_from_index(node->function_index) ? function_from_index(node->function_index)->definition.return_type : _hs_unparsed;
+}
+
+boolean h2_scripts_level(void)
+{
+	return h2_rules_level();
+}
+
+boolean h2_scripts_postprocess(
+	struct scenario *scenario)
+{
+	struct conversion c;
+	long i;
+
+	memset(&c, 0, sizeof(c));
+	c.scenario = scenario;
+	c.syntax = (struct data_array *)scenario->hs_syntax_data.address;
+	c.nodes = (struct hs_syntax_node *)((char *)c.syntax + sizeof(struct data_array));
+	c.node_count = c.syntax->count;
+	c.strings = scenario->hs_string_constants.address;
+	c.string_bytes = scenario->hs_string_constants.size;
+	/* (once a load: the strings' offsets are made pointers) */
+	if (!strcmp(c.syntax->name, "h2 script node"))
+		return TRUE;
+	h2_scripts_globals.count = 0;
+	h2_scripts_globals.sound_count = 0;
+	h2_scripts_globals.hidden_count = 0;
+	h2_scripts_globals.kill_volume_count = 0;
+	h2_scripts_globals.kills = 0;
+	h2_scripts_globals.effect_count = 0;
+	h2_scripts_globals.effects_played = 0;
+	h2_scripts_globals.effects_missing = 0;
+	for (i = 0; i < c.node_count && h2_scripts_globals.effect_count < (long)NUMBEROF(h2_scripts_globals.effects); i++)
+	{
+		struct hs_syntax_node const *node = &c.nodes[i];
+		char const *name;
+		char tag_name[256];
+		long k;
+
+		if (!node->datum_header || !(node->flags & NODE_PRIMITIVE) || (node->flags & NODE_GLOBAL) ||
+			node->constant_type != _hs_type_effect || node->data == NONE || !(name = string_at(&c, node->string_offset)))
+		{
+			continue;
+		}
+		for (k = 0; k < h2_scripts_globals.effect_count && h2_scripts_globals.effects[k].handle != (unsigned long)node->data; k++)
+			;
+		if (k < h2_scripts_globals.effect_count)
+			continue;
+		snprintf(tag_name, sizeof(tag_name), "h2\\%s", name);
+		h2_scripts_globals.effects[k].handle = (unsigned long)node->data;
+		h2_scripts_globals.effects[k].tag_index = tag_loaded('effe', tag_name);
+		h2_scripts_globals.effect_count++;
+	}
+	h2_scripts_globals.sounds_played = 0;
+	h2_scripts_globals.sounds_not_carried = 0;
+	for (i = 0; i < c.node_count && h2_scripts_globals.sound_count < (long)NUMBEROF(h2_scripts_globals.sounds); i++)
+	{
+		struct hs_syntax_node const *node = &c.nodes[i];
+		char const *name;
+		long k;
+
+		if (!node->datum_header || !(node->flags & NODE_PRIMITIVE) || (node->flags & NODE_GLOBAL) ||
+			node->constant_type != _hs_type_sound || node->data == NONE || !(name = string_at(&c, node->string_offset)))
+		{
+			continue;
+		}
+		for (k = 0; k < h2_scripts_globals.sound_count && h2_scripts_globals.sounds[k].handle != (unsigned long)node->data; k++)
+			;
+		if (k < h2_scripts_globals.sound_count)
+			continue;
+		h2_scripts_globals.sounds[k].handle = (unsigned long)node->data;
+		h2_scripts_globals.sounds[k].name = !strncmp(name, "sound\\", 6) ? name + 6 : name;
+		h2_scripts_globals.sound_count++;
+	}
+	h2_scripts_globals.requested_bsp = 0;
+	h2_scripts_globals.total_calls = 0;
+	h2_scripts_globals.calls_at_last_report = 0;
+	h2_scripts_globals.last_report_time = 0;
+	snprintf(h2_scripts_globals.map_name, sizeof(h2_scripts_globals.map_name), "%s",
+		global_scenario_index != NONE ? tag_get_name(global_scenario_index) : "?");
+
+	/* the engine globals: made constants (Halo 2's AI and cutscene ones
+	this engine has not), and a set of one sets nothing (first: the set's
+	variable is its first argument) */
+	for (i = 0; i < c.node_count; i++)
+	{
+		struct hs_syntax_node *node = &c.nodes[i];
+		struct hs_syntax_node *name_node, *variable;
+		char const *name;
+
+		if (!node->datum_header || (node->flags & (NODE_PRIMITIVE | NODE_SCRIPT)) ||
+			!(name_node = node_get(&c, node->data)) || !(name = string_at(&c, name_node->string_offset)) || strcmp(name, "set"))
+		{
+			continue;
+		}
+		variable = node_get(&c, name_node->next_node_index);
+		if (variable && (variable->flags & NODE_GLOBAL) && (variable->short_value & EXTERNAL_GLOBAL))
+			node_make_inert(&c, node);
+	}
+	for (i = 0; i < c.node_count; i++)
+	{
+		struct hs_syntax_node *node = &c.nodes[i];
+
+		if (!node->datum_header || !(node->flags & NODE_PRIMITIVE) || !(node->flags & NODE_GLOBAL))
+			continue;
+		if (node->short_value & EXTERNAL_GLOBAL)
+			node_make_inert(&c, node);
+		else if (node->short_value < 0 || node->short_value >= scenario->hs_globals.count)
+			return FALSE;
+	}
+	/* the calls */
+	for (i = 0; i < c.node_count; i++)
+	{
+		struct hs_syntax_node *node = &c.nodes[i];
+
+		if (!node->datum_header || (node->flags & (NODE_PRIMITIVE | NODE_SCRIPT)) || !hs_type_valid(node->type))
+			continue;
+		if (!call_convert(&c, node))
+		{
+			platform_log("h2 scripts: script node %ld names no function; the scripts won't run", i);
+			return FALSE;
+		}
+	}
+	/* the constants: a string's value its text's address; a value a cast
+	of this engine's cannot make, or an AI's made an object list (Halo 2
+	casts AI to lists), its type's default */
+	for (i = 0; i < c.node_count; i++)
+	{
+		struct hs_syntax_node *node = &c.nodes[i];
+		short actual;
+
+		if (!node->datum_header || node->type == _hs_function_name || !hs_type_valid(node->type))
+			continue;
+		if ((node->flags & NODE_PRIMITIVE) && !(node->flags & NODE_GLOBAL) && node->constant_type == _hs_type_string)
+		{
+			/* (a string's text, a string id's name: where the node's text is) */
+			char const *text = string_at(&c, node->string_offset);
+
+			node->data = (long)(text ? text : "");
+			if (node->type != _hs_type_string)
+			{
+				node_make_inert(&c, node);
+				c.casts_inert++;
+			}
+			continue;
+		}
+		actual = node_actual_type(&c, node);
+		if (actual == _hs_passthrough)
+			continue;
+		if (!hs_type_valid(actual) || !hs_can_cast(actual, node->type) ||
+			(node->type == _hs_type_object_list && actual == _hs_type_ai))
+		{
+			node_make_inert(&c, node);
+			c.casts_inert++;
+		}
+	}
+	/* (marked: the nodes are this engine's now) */
+	snprintf(c.syntax->name, sizeof(c.syntax->name), "h2 script node");
+	platform_log("h2 scripts: %s: %ld nodes; calls given this engine's functions %ld, Halo 2's of h2_scripts.c %ld, "
+		"no-ops %ld, stand-ins %ld (ai %ld, cinematic %ld, sound %ld, other %ld); %ld engine globals and %ld casts made constants; "
+		"%ld distinct functions named",
+		h2_scripts_globals.map_name, c.syntax->actual_count, c.calls[_kind_engine], c.calls[_kind_halo2], c.calls[_kind_no_op],
+		c.calls[_kind_ai] + c.calls[_kind_cinematic] + c.calls[_kind_sound] + c.calls[_kind_other],
+		c.calls[_kind_ai], c.calls[_kind_cinematic], c.calls[_kind_sound], c.calls[_kind_other],
+		c.made_inert - c.casts_inert, c.casts_inert, h2_scripts_globals.count);
+	report("made ready");
+
+	return TRUE;
+}
+
+/* ---------- the runtime: counts */
+
+static int function_calls_compare(void const *a, void const *b)
+{
+	struct h2_function const *x = *(struct h2_function const *const *)a, *y = *(struct h2_function const *const *)b;
+
+	return x->calls != y->calls ? (x->calls < y->calls ? 1 : -1) : strcmp(x->name, y->name);
+}
+
+static void report(char const *why)
+{
+	struct h2_function **sorted;
+	char const *path = getenv("HALO_H2_SCRIPT_STATUS");
+	FILE *file = NULL;
+	long i, kinds[NUMBER_OF_KINDS] = { 0 };
+
+	if (!h2_scripts_globals.count)
+		return;
+	sorted = malloc(h2_scripts_globals.count * sizeof(*sorted));
+	if (!sorted)
+		return;
+	for (i = 0; i < h2_scripts_globals.count; i++)
+		sorted[i] = &h2_scripts_globals.functions[i];
+	qsort(sorted, h2_scripts_globals.count, sizeof(*sorted), function_calls_compare);
+	if (path && *path)
+		file = fopen(path, "w");
+	if (file)
+		fprintf(file, "# %s (%s): each function the scripts name: what runs it (engine: this engine's - its calls counted only when skipped for an object that is not there), calls, call sites\n# name\tkind\tcalls\tcall sites\n",
+			h2_scripts_globals.map_name, why);
+	for (i = 0; i < h2_scripts_globals.count; i++)
+	{
+		kinds[sorted[i]->kind] += sorted[i]->calls;
+		if (file)
+			fprintf(file, "%s\t%s\t%ld\t%ld\n", sorted[i]->name, kind_names[sorted[i]->kind], sorted[i]->calls, sorted[i]->call_sites);
+	}
+	if (file)
+		fclose(file);
+	platform_log("h2 scripts: %s (%s): calls of Halo 2's functions %ld, no-ops %ld, stand-ins ai %ld cinematic %ld sound %ld other %ld; "
+		"script sounds played %ld, not carried by a pool sound %ld; effects made %ld, not made here %ld",
+		h2_scripts_globals.map_name, why, kinds[_kind_halo2], kinds[_kind_no_op], kinds[_kind_ai], kinds[_kind_cinematic],
+		kinds[_kind_sound], kinds[_kind_other], h2_scripts_globals.sounds_played, h2_scripts_globals.sounds_not_carried,
+		h2_scripts_globals.effects_played, h2_scripts_globals.effects_missing);
+	{
+		char line[1024];
+		int used = 0, shown = 0;
+
+		for (i = 0; i < h2_scripts_globals.count && shown < 24; i++)
+		{
+			if (!sorted[i]->calls || sorted[i]->kind == _kind_no_op || sorted[i]->kind == _kind_halo2 || sorted[i]->kind == _kind_engine)
+				continue;
+			used += snprintf(line + used, sizeof(line) - used, "%s%s %ld", shown ? ", " : "", sorted[i]->name, sorted[i]->calls);
+			if (used >= (int)sizeof(line))
+				break;
+			shown++;
+		}
+		if (shown)
+			platform_log("h2 scripts: stand-ins called most: %s", line);
+	}
+	free(sorted);
+}
+
+/* the players' units in an enabled kill volume killed */
+static void kill_volumes_update(void)
+{
+	long player_index;
+
+	for (player_index = data_next_index(player_data, NONE); player_index != NONE;
+		player_index = data_next_index(player_data, player_index))
+	{
+		struct player_datum *player = player_get(player_index);
+		long k;
+
+		if (player->unit_index == NONE || !object_try_and_get(player->unit_index) ||
+			object_dead(object_get(player->unit_index)))
+		{
+			continue;
+		}
+		for (k = 0; k < h2_scripts_globals.kill_volume_count; k++)
+		{
+			if (scenario_trigger_volume_test_object(h2_scripts_globals.kill_volumes[k], player->unit_index))
+			{
+				platform_log("h2 scripts: kill volume %d killed player %ld", h2_scripts_globals.kill_volumes[k], player_index);
+				unit_kill(player->unit_index);
+				h2_scripts_globals.kills++;
+				break;
+			}
+		}
+	}
+}
+
+boolean h2_scripts_object_hidden(
+	long object_index)
+{
+	long i, depth;
+
+	for (depth = 0; depth < 4 && object_index != NONE && h2_scripts_globals.hidden_count; depth++)
+	{
+		struct object_datum *object;
+
+		for (i = 0; i < h2_scripts_globals.hidden_count; i++)
+		{
+			if (h2_scripts_globals.hidden[i] == object_index)
+				return TRUE;
+		}
+		object = object_try_and_get(object_index);
+		object_index = object ? object->object.parent_object_index : NONE;
+	}
+	return FALSE;
+}
+
+void h2_scripts_update(void)
+{
+	long time;
+
+	if (!h2_scripts_globals.count)
+		return;
+	if (h2_scripts_globals.kill_volume_count)
+		kill_volumes_update();
+	time = game_time_get();
+	if (time - h2_scripts_globals.last_report_time >= REPORT_TICKS || time < h2_scripts_globals.last_report_time)
+	{
+		h2_scripts_globals.last_report_time = time;
+		if (h2_scripts_globals.total_calls != h2_scripts_globals.calls_at_last_report)
+		{
+			h2_scripts_globals.calls_at_last_report = h2_scripts_globals.total_calls;
+			report("so far");
+		}
+	}
+}
+
+void h2_scripts_dispose_from_old_map(void)
+{
+	report("map left");
+	h2_scripts_globals.count = 0;
+	h2_scripts_globals.hidden_count = 0;
+	h2_scripts_globals.kill_volume_count = 0;
+}
+
+/* (h2_sound.c, as a Halo 2 level loads, before its scripts are made
+ready) the sounds the loaded scenario's scripts name, each once, in their
+order, as the maps name them without "sound\\" */
+long h2_scripts_sound_names(char const **names, long maximum);
+long h2_scripts_sound_names(char const **names, long maximum)
+{
+	struct tag_iterator iterator;
+	long scenario_index, i, count = 0;
+	struct scenario *scenario;
+	struct data_array const *syntax;
+	struct hs_syntax_node const *nodes;
+	char const *strings;
+	long string_bytes;
+
+	if (getenv("HALO_H2_NO_SCRIPT_SOUNDS"))
+		return 0;
+	tag_iterator_new(&iterator, SCENARIO_TAG);
+	scenario_index = tag_iterator_next(&iterator);
+	if (scenario_index == NONE || strncmp(tag_get_name(scenario_index), "h2\\", 3))
+		return 0;
+	scenario = (struct scenario *)tag_get(SCENARIO_TAG, scenario_index);
+	syntax = (struct data_array const *)scenario->hs_syntax_data.address;
+	strings = scenario->hs_string_constants.address;
+	string_bytes = scenario->hs_string_constants.size;
+	if (!syntax || !strings || scenario->hs_syntax_data.size < (long)sizeof(*syntax) || syntax->size != sizeof(struct hs_syntax_node) ||
+		scenario->hs_syntax_data.size < (long)sizeof(*syntax) + syntax->count * (long)sizeof(struct hs_syntax_node))
+	{
+		return 0;
+	}
+	nodes = (struct hs_syntax_node const *)(syntax + 1);
+	for (i = 0; i < syntax->count && count < maximum; i++)
+	{
+		char const *name;
+		long k;
+
+		if (!nodes[i].datum_header || !(nodes[i].flags & NODE_PRIMITIVE) || (nodes[i].flags & NODE_GLOBAL) ||
+			nodes[i].constant_type != _hs_type_sound || nodes[i].string_offset < 0 || nodes[i].string_offset >= string_bytes ||
+			!memchr(strings + nodes[i].string_offset, 0, string_bytes - nodes[i].string_offset))
+		{
+			continue;
+		}
+		name = strings + nodes[i].string_offset;
+		if (!strncmp(name, "sound\\", 6))
+			name += 6;
+		for (k = 0; k < count && strcmp(names[k], name); k++)
+			;
+		if (k == count)
+			names[count++] = name;
+	}
+	return count;
+}
+
+void h2_scripts_set_bsp_switcher(
+	boolean (*switcher)(short h2_bsp_index),
+	short (*current)(void))
+{
+	h2_scripts_globals.bsp_switcher = switcher;
+	h2_scripts_globals.bsp_current = current;
+}
+
+/* this engine's scenario's blocks where this file writes them */
+typedef char ce_scenario_offsets[
+	offsetof(struct scenario, object_names) == CE_SCENARIO_OBJECT_NAMES &&
+	offsetof(struct scenario, trigger_volumes) == CE_SCENARIO_TRIGGER_VOLUMES &&
+	offsetof(struct scenario, hs_syntax_data) == CE_SCENARIO_SYNTAX &&
+	offsetof(struct scenario, hs_string_constants) == CE_SCENARIO_STRINGS &&
+	offsetof(struct scenario, hs_scripts) == CE_SCENARIO_SCRIPTS &&
+	offsetof(struct scenario, hs_globals) == CE_SCENARIO_GLOBALS &&
+	offsetof(struct scenario, cutscene_flags) == CE_SCENARIO_CUTSCENE_FLAGS &&
+	offsetof(struct scenario, cutscene_camera_points) == CE_SCENARIO_CAMERA_POINTS &&
+	sizeof(struct hs_script) == CE_SCRIPT_SIZE &&
+	sizeof(struct hs_global) == CE_GLOBAL_SIZE &&
+	sizeof(struct scenario_trigger_volume) == CE_TRIGGER_VOLUME_SIZE &&
+	sizeof(struct scenario_object_name) == CE_OBJECT_NAME_SIZE &&
+	sizeof(struct scenario_cutscene_camera_point) == CE_CAMERA_POINT_SIZE &&
+	sizeof(struct data_array) == CE_DATA_ARRAY_HEADER ? 1 : -1];
