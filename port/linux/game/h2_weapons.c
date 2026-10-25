@@ -5706,7 +5706,9 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		}
 	}
 	/* the players' starting weapons: Halo 2's battle rifle and SMG (its
-	multiplayer games' default start) where they are made */
+	multiplayer games' default start) where they are made (a campaign
+	level's profiles are its own, Halo 2's: h2_level.c) */
+	if (build->multiplayer)
 	{
 		static char const *const start[2] = { "battle_rifle", "smg" };
 		long k;
