@@ -2781,12 +2781,47 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			}
 		}
 		/* (the shore's wave bands drift in, as Halo 2's do) */
-		if (strstr(h2_cache_tag_name(build->cache, tag), "wave"))
+		if (strstr(h2_cache_tag_name(build->cache, tag), "wave") && getenv("HALO_H2_WAVES_OLD"))
 			s->scroll_v = 9.0f;
 		if (map != NONE)
 			s->bitmap = bitmap_for(build, map);
+		/* (the shore's waves as Halo 2's two_alpha_clouds draws them - the
+		H2EK's zanzibar_waves: its cloud_map (the foam) moved along u, a
+		repeat each 20 s ("bitmap translation x"), times its cloud_mask
+		standing still (the band along the shore, its alpha across it): the
+		foam washes across the band toward the beach. The mask alone moved
+		along v slid the bands along the shoreline) */
+		if (foam && strstr(h2_cache_tag_name(build->cache, tag), "wave") && !getenv("HALO_H2_WAVES_OLD"))
+		{
+			long definition_count, bitmap_count, k;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b != NONE && b != map && !strstr(name, "mask") && !strstr(name, "\\color_") &&
+						!strstr(name, "\\default_") && bitmap_for(build, b) != NONE)
+					{
+						s->sky_kind = _sky_kind_add_two;
+						s->sky_bitmap2 = s->bitmap;          /* (the mask, still) */
+						s->bitmap = bitmap_for(build, b);    /* (the foam, moving) */
+						s->scroll_u = getenv("HALO_H2_WAVE_PERIOD") ? (float)atof(getenv("HALO_H2_WAVE_PERIOD")) : 20.0f;
+						break;
+					}
+				}
+			}
+		}
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (a multiplayer object's glow - the teleporters' emitter beam and
+		energy, single planes - seen from both sides, as Halo 2 draws them) */
+		if (additive && strstr(h2_cache_tag_name(build->cache, tag), "objects\\multi\\") && !getenv("HALO_H2_ONE_SIDED_GLOW"))
+			s->blend |= 0x100;
 		/* (plasma - the flywheels' lightning and static: its mask's glow
 		in its colours, added, not its offset map) */
 		if (strstr(template_name, "\\transparent\\plasma"))
@@ -2796,7 +2831,36 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			if (glow != NONE)
 			{
 				s->bitmap = glow;
-				s->blend = 3;
+				s->blend = (short)(3 | (s->blend & 0x100));
+			}
+			/* (a multiplayer object's - the teleporters' energy: its
+			lines alive, as Halo 2's noise moves under its mask: its offset
+			map drifting, times the glow, added - sky_shader_write's two
+			maps) */
+			if (glow != NONE && strstr(h2_cache_tag_name(build->cache, tag), "objects\\multi\\") &&
+				!getenv("HALO_H2_PLASMA_STILL"))
+			{
+				long d_count, b_count, k2;
+				unsigned long d_at, b_at;
+
+				if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &d_count, &d_at) && d_count > 0 &&
+					h2_cache_block(build->cache, d_at + 4, 0xC, &b_count, &b_at))
+				{
+					for (k2 = 0; k2 < b_count; k2++)
+					{
+						long candidate = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, b_at + 0xC * k2));
+
+						if (candidate != NONE && strstr(h2_cache_tag_name(build->cache, candidate), "offset") &&
+							bitmap_for(build, candidate) != NONE)
+						{
+							s->sky_kind = _sky_kind_add_two;
+							s->bitmap = bitmap_for(build, candidate);
+							s->sky_bitmap2 = glow;
+							s->scroll_u = 1.5f;
+							break;
+						}
+					}
+				}
 			}
 		}
 		/* (the Ghost's plasma vents - its blue glow panels - lit only as it boosts:
@@ -2857,7 +2921,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		well: three quarters of it, HALO_H2_FOAM_ALPHA - a quarter (the milky
 		beach fix) left the shore's white bands all but gone, the owner's
 		real shots have them plain) */
-		if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
+		if (foam && s->sky_bitmap2 != NONE && build->bitmaps[s->sky_bitmap2].format == 16)
+			build->bitmaps[s->sky_bitmap2].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
+		else if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
 			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
 	}
 	else if (diffuse != NONE)
@@ -6002,7 +6068,9 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	}
 	/* (a machine or control: Halo 2's own device, nodes, position
 	animation and collision - h2_objanim.c - its vertices their nodes') */
-	if (machine && !getenv("HALO_H2_NO_OBJANIM"))
+	/* (and a scenery with a looping animation - the teleporters' turning
+	rings: h2_objanim.c makes it a gear machine of its nodes) */
+	if ((machine || t.group_tag == 'scen') && !getenv("HALO_H2_NO_OBJANIM"))
 	{
 		char why[160];
 

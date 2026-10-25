@@ -71,9 +71,9 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 7,   /* (7: S7, the Sentinel Beam's liquid beam as contrails) */
+	H2_EFFECTS_BUILDER_VERSION = 8,   /* (7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
-	H2FX_MAXIMUM_EFFECTS = 160,
+	H2FX_MAXIMUM_EFFECTS = 224,         /* (160 was full on Coagulation: its objects' attachments left out) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
 	H2FX_MAXIMUM_SHEETS = 128,
 	H2FX_MAXIMUM_SHEET_IMAGES = 8,
@@ -1715,6 +1715,8 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 
 	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !h2_cache_block(cache, t.address + 0x94, 0x18, &count, &attachments))
 		return;
+	if (getenv("HALO_H2_DEBUG") && (group == 'scen' || group == 'mach'))
+		fprintf(stderr, "h2 effects: %s: %ld attachments\n", name, count);
 	for (i = 0; i < count; i++)
 	{
 		unsigned long q = attachments + 0x18 * (unsigned long)i;
@@ -1749,6 +1751,9 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			contrail = h2fx_contrail_for(build, type);
 		else if (a.group_tag == 'MGS2')
 			h2fx.left_out_light_volumes++;
+		if (getenv("HALO_H2_DEBUG") && (group == 'scen' || group == 'mach'))
+			fprintf(stderr, "h2 effects: %s: attachment %s (%c%c%c%c) at '%s': effect %d\n", name, h2_cache_tag_name(cache, type),
+				(int)(a.group_tag >> 24), (int)(a.group_tag >> 16 & 255), (int)(a.group_tag >> 8 & 255), (int)(a.group_tag & 255), marker, effect);
 		if (effect == NONE && contrail == NONE)
 			continue;
 		if (!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
@@ -2087,6 +2092,20 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			h2fx_target_add(_h2fx_target_named, 0, "", 0, h2fx_effect_for(build, tags[k], NONE));
 		if (count)
 			platform_log("h2 effects: %ld of the scripts' effects made", count);
+	}
+	/* (the level's objects' own attachments - the teleporters' plasma
+	drift: on h2\objects\NAME, looping while it stands) */
+	if (!getenv("HALO_H2_NO_OBJECT_ATTACHMENTS"))
+	{
+		long i;
+
+		for (i = 0; i < build->object_count; i++)
+		{
+			char object_name[96];
+
+			snprintf(object_name, sizeof(object_name), "h2\\objects\\%s", build->objects[i].name);
+			h2fx_attachment_purposes(build, build->objects[i].h2_tag, object_name, build->objects[i].group);
+		}
 	}
 }
 
@@ -2633,7 +2652,7 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 		{
 			/* (a vehicle's: looping while it exists - Halo 2 starts an
 			attachment's effect again as it ends) */
-			h2fx_loop_all = t->group == 'vehi' || t->group == 'weap';
+			h2fx_loop_all = t->group == 'vehi' || t->group == 'weap' || t->group == 'scen' || t->group == 'mach';
 			h2fx_scale_counts = t->group == 'vehi' && t->scale[0];
 			effect_root = h2fx_effect_write(r, t->effect, 0, particle_first, FALSE);
 			h2fx_loop_all = FALSE;
@@ -2653,6 +2672,8 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 				return;
 		}
 		target_tag = h2fx_tag_named(r, instances, tag_count, t->group, t->name);
+		if (getenv("HALO_H2_DEBUG") && (t->group == 'scen' || t->group == 'mach'))
+			fprintf(stderr, "h2 effects: %s's attachments: its tag %ld\n", t->name, target_tag);
 		if (target_tag != NONE && (root = h2w_root(r, instances, target_tag)) != 0)
 			h2fx_attachments_write(r, root, index, first, particle_first + h2fx.emitter_count, t->name);
 		return;
