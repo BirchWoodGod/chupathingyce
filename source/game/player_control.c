@@ -514,8 +514,10 @@ void player_control_aim_test_command(
 			{
 				struct collision_result collision;
 
+				/* (a hit at the target's own bounds is no wall between) */
 				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
-					&camera->position, &direction, NONE, &collision))
+					&camera->position, &direction, NONE, &collision) &&
+					collision.t * magnitude3d(&direction) < magnitude3d(&direction) - object->object.bounding_sphere_radius)
 				{
 					continue;
 				}
