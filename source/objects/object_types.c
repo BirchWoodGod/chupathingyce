@@ -139,6 +139,9 @@ symbols in this file:
 #include "scenario/scenario_definitions.h"
 #include "units/bipeds.h"
 #include "game/game_engine.h"
+#ifdef HALO_LINUX
+#include "h2_campaign.h" /* port: a Halo 2 campaign level's objects' BSPs */
+#endif
 
 /* ---------- constants */
 
@@ -1313,6 +1316,20 @@ void object_types_place_objects(
 							{
 								scenario_object->on_bsp_flags |= FLAG(global_structure_bsp_index);
 							}
+#ifdef HALO_LINUX
+							/* port: a Halo 2 campaign level's scenery is in the BSPs
+							Halo 2 places it in, no others (h2_campaign.h: its
+							instances' collision is its own BSP's) */
+							{
+								unsigned short h2_bsps;
+
+								if (h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
+									!TEST_FLAG(h2_bsps, global_structure_bsp_index))
+								{
+									scenario_object->on_bsp_flags &= ~FLAG(global_structure_bsp_index);
+								}
+							}
+#endif
 						}
 					}
 				}

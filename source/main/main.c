@@ -5123,6 +5123,15 @@ static void main_test_commands_update(
 			main_test_bsp_switch_trigger(commands[index].command + 5);
 		else if (!strcmp(commands[index].command, "@bsplist"))
 			main_test_bsp_switch_trigger("-2 -1");
+		/* "@bspname NAME": a Halo 2 campaign level's switch_bsp_by_name
+		(port/linux/game/h2_campaign.c) */
+		else if (!strncmp(commands[index].command, "@bspname ", 9))
+		{
+			boolean h2_campaign_switch_bsp_by_name(char const *name);
+
+			platform_log("test command: switch_bsp_by_name %s: %s", commands[index].command + 9,
+				h2_campaign_switch_bsp_by_name(commands[index].command + 9) ? "switched" : "no such bsp");
+		}
 		/* "@pos P X Y Z [yaw]": player P stands there (facing yaw degrees, a
 		local player's view too) */
 		else if (!strncmp(commands[index].command, "@pos ", 5))
@@ -6120,6 +6129,39 @@ static void main_test_trigger_volume(
 
 			matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
 			matrix4x3_transform_point(&matrix, &middle, &centre);
+			/* (its middle outside the loaded BSP - a Halo 2 level's volumes
+			reach over the seam into the next one -: the point nearest it
+			in the volume, on a grid of 9 a side, that is in the BSP) */
+			if (scenario_leaf_index_from_point(&centre) == NONE)
+			{
+				int i, j, k;
+				real best = 1e30f;
+				real_point3d found = centre;
+
+				for (i = 1; i < 10; i++)
+				{
+					for (j = 1; j < 10; j++)
+					{
+						for (k = 1; k < 10; k++)
+						{
+							real_point3d local = { volume->extents.i * i / 10.0f, volume->extents.j * j / 10.0f,
+								volume->extents.k * k / 10.0f };
+							real_point3d world;
+							real d;
+
+							matrix4x3_transform_point(&matrix, &local, &world);
+							d = (world.x - centre.x) * (world.x - centre.x) + (world.y - centre.y) * (world.y - centre.y) +
+								(world.z - centre.z) * (world.z - centre.z);
+							if (d < best && scenario_leaf_index_from_point(&world) != NONE)
+							{
+								best = d;
+								found = world;
+							}
+						}
+					}
+				}
+				centre = found;
+			}
 		}
 		platform_log("test command: %s at %.2f %.2f %.2f", name, centre.x, centre.y, centre.z);
 		data_iterator_new(&iterator, player_data);
@@ -6152,7 +6194,9 @@ static void main_test_goto(
 			real_point3d where;
 
 			object_get_origin(player->unit_index, &where);
-			platform_log("test command: @pos %.2f %.2f %.2f", where.x, where.y, where.z);
+			/* (and the loaded BSP, and its leaf there: NONE outside it) */
+			platform_log("test command: @pos %.2f %.2f %.2f (bsp %d, leaf %ld)", where.x, where.y, where.z,
+				(int)global_structure_bsp_index_get(), scenario_leaf_index_from_point(&where));
 		}
 	}
 }

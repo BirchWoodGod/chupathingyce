@@ -59,6 +59,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include <zlib.h>
 #include "h2_materials.h"
 #include "h2_shadows.h"
+#include "h2_campaign.h"
 
 #include "tag_relocate.h"
 
@@ -120,6 +121,12 @@ enum
 	COMPRESSED_LIGHTMAP_VERTEX_SIZE = 8,
 	MAXIMUM_SHADERS = 1024,
 	MAXIMUM_ATLASES = 32,
+	/* (a campaign level's: its instances' sceneries, every BSP's, all in the
+	scenery palette - a Halo 2 level's palettes may be longer than the
+	Xbox's 100, tag_schema_scenario.c - and its BSPs) */
+	CAMPAIGN_MAXIMUM_INSTANCE_SCENERIES = 1500,
+	CAMPAIGN_MAXIMUM_BSPS = 16,
+	MAXIMUM_LEVEL_TRIGGER_VOLUMES = 256,   /* (scenario.h's MAXIMUM_TRIGGER_VOLUMES_PER_SCENARIO) */
 };
 
 /* ---------- structures */
@@ -410,7 +417,85 @@ struct build
 	bump_bitmap_make) */
 	long bump_placeholder_tags[512], bump_placeholders[512];
 	long bump_placeholder_count;
+
+	/* (a campaign level's structure BSPs, all of them: each one's gathered
+	state (its materials, clusters, instances...) kept in bsps until its
+	tag is written, the one in use in the fields above - bsp_select) */
+	struct bsp_made *bsps;
+	long bsp_count;
+	long bsp_selected;
+	/* (the instances' sceneries: no more than scenery_limit, those past
+	scenery_split machines - a multiplayer level's 200 and 100, the
+	scenario's palettes' 100 each; a campaign level's at the PC tier, whose
+	palettes may be longer, sceneries all, and as many as its BSPs have) */
+	short scenery_limit;
+	short scenery_split;
+	short sea_floor_plus1;      /* (the sea floor's shader + 1: made once) */
 };
+
+/* a structure BSP of the level: what level_gather gathered of it, until
+bsp_write writes it (the build's own fields while it is selected) */
+struct bsp_made
+{
+	boolean gathered;
+	long h2_tag;                /* its Halo 2 structure BSP tag */
+	char name[64];              /* that tag's name's last part ("01_bsp_0") */
+	long tag_index;             /* its sbsp tag in the file */
+	boolean written;
+	unsigned long file_offset, size;
+	unsigned long sbsp, lightmap, lightmap_group;
+	unsigned long palette_count, palettes, pages;
+	long page_count;
+	long material_count;
+	short *material_shader;
+	struct material *materials;
+	long ce_material_count, ce_material_capacity;
+	struct placed_page *placed;
+	long placed_count, placed_capacity;
+	long cluster_count;
+	short *leaf_cluster;
+	long leaf_count;
+	long instance_count;
+	struct instance *instances;
+	long definition_count;
+	unsigned long definitions;
+	short *definition_scenery;
+};
+
+/* (the fields of the build a structure BSP's gathering fills) */
+#define BSP_STATE_FIELDS(X) \
+	X(sbsp) X(lightmap) X(lightmap_group) X(palette_count) X(palettes) X(pages) X(page_count) \
+	X(material_count) X(material_shader) X(materials) X(ce_material_count) X(ce_material_capacity) \
+	X(placed) X(placed_count) X(placed_capacity) X(cluster_count) X(leaf_cluster) X(leaf_count) \
+	X(instance_count) X(instances) X(definition_count) X(definitions) X(definition_scenery)
+
+/* the build's structure BSP state put away in b, the build's fields left empty */
+static void bsp_state_put(struct build *build, struct bsp_made *b)
+{
+#define BSP_STATE_PUT(f) b->f = build->f; memset(&build->f, 0, sizeof(build->f));
+	BSP_STATE_FIELDS(BSP_STATE_PUT)
+#undef BSP_STATE_PUT
+}
+
+/* b's state the build's (its fields empty before) */
+static void bsp_state_take(struct build *build, struct bsp_made *b)
+{
+#define BSP_STATE_TAKE(f) build->f = b->f; memset(&b->f, 0, sizeof(b->f));
+	BSP_STATE_FIELDS(BSP_STATE_TAKE)
+#undef BSP_STATE_TAKE
+}
+
+/* structure BSP k's state the build's (the one before put back): a
+level with no list (a multiplayer level's one BSP) has only its own */
+static void bsp_select(struct build *build, long k)
+{
+	if (!build->bsps || k == build->bsp_selected || k < 0 || k >= build->bsp_count)
+		return;
+	if (build->bsp_selected >= 0)
+		bsp_state_put(build, &build->bsps[build->bsp_selected]);
+	bsp_state_take(build, &build->bsps[k]);
+	build->bsp_selected = k;
+}
 
 /* ---------- private code: buffers */
 
@@ -4586,7 +4671,13 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			s[k].center = 0.5f * (s[k].bounds[axis] + s[k].bounds[3 + axis]);
 		if (n && s)
 			qsort(s, n, sizeof(*s), surface_ref_compare);
-		subclusters = region_block(r, field + 104 * i + 0x34, (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES, 36);
+		/* (the first cluster empty - Halo 2 has empty clusters, two campaign
+		BSPs of The Armory's begin with one -: an empty subcluster, which
+		tells the engine the BSP has subclusters; without it the render
+		looks for the surface lists of the old visibility, which this BSP
+		has none of, and draws none of it - structure_visibility.c) */
+		subclusters = region_block(r, field + 104 * i + 0x34, !n && !i ? 1 :
+			(n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES, 36);
 		for (k = 0; k < n && !r->b.failed; k += MAXIMUM_SUBCLUSTER_SURFACES)
 		{
 			long sub = k / MAXIMUM_SUBCLUSTER_SURFACES;
@@ -4737,10 +4828,11 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		write32(region_at(r, header + 16), r->link + lightmap_buffers);
 		write32(region_at(r, header + 20), 'sbsp');
 	}
-	build->result->surfaces = total_surfaces;
-	build->result->vertices = total_vertices;
-	build->result->materials = build->ce_material_count;
-	build->result->clusters = build->cluster_count;
+	/* (a campaign level's: every BSP's) */
+	build->result->surfaces += total_surfaces;
+	build->result->vertices += total_vertices;
+	build->result->materials += build->ce_material_count;
+	build->result->clusters += build->cluster_count;
 
 	return !r->b.failed;
 }
@@ -6472,7 +6564,12 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 			fprintf(stderr, "h2 level: water %ld: at %.2f\n", i, height);
 		{
 			float unit = build->water_ce ? (getenv("HALO_H2_WATER_UV") ? (float)atof(getenv("HALO_H2_WATER_UV")) : 400.0f) : 12.0f;
-			short floor_shader = sea_floor_shader(build);
+			short floor_shader;
+
+			/* (one, whatever the waters and BSPs) */
+			if (!build->sea_floor_plus1)
+				build->sea_floor_plus1 = (short)(sea_floor_shader(build) + 1);
+			floor_shader = (short)(build->sea_floor_plus1 - 1);
 
 			plane_add(build, cluster, x0, x1, y0, y1, height, shader, unit, grid);
 			/* (under this engine's water, which shows what is under it: a sea
@@ -6586,7 +6683,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		if (b)
 		{
 			memcpy(bounds, b, sizeof(bounds));
-			if (!getenv("HALO_H2_NO_SKY"))
+			/* (a campaign level's other BSPs: the first's sky, the model) */
+			if (!getenv("HALO_H2_NO_SKY") && !build->own_sky)
 			{
 				build->sky_as_model = !getenv("HALO_H2_SKY_IN_BSP");
 				sky_add(build, sky_cluster, bounds);
@@ -6626,7 +6724,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			if (d >= 0 && d < definition_count)
 				uses[d]++;
 		}
-		while (uses && build->scenery_count < 200)
+		while (uses && build->scenery_count < build->scenery_limit)
 		{
 			long best = NONE;
 
@@ -6748,6 +6846,95 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		decorators_add(build);
 
 	return !build->result->why[0];
+}
+
+/* the build's structure BSP state let go of (a BSP that could not be
+gathered, or the build's end) */
+H2_ALIGN static void bsp_state_free(struct build *build)
+{
+	long i;
+
+	for (i = 0; i < build->ce_material_count; i++)
+	{
+		bytes_free(&build->materials[i].vertices);
+		bytes_free(&build->materials[i].lightmap_vertices);
+		bytes_free(&build->materials[i].triangles);
+		bytes_free(&build->materials[i].clusters);
+		bytes_free(&build->materials[i].bounds);
+	}
+	free(build->materials);
+	free(build->placed);
+	free(build->material_shader);
+	free(build->leaf_cluster);
+	free(build->instances);
+	free(build->definition_scenery);
+	{
+		struct bsp_made empty;
+
+		memset(&empty, 0, sizeof(empty));
+		bsp_state_take(build, &empty);
+	}
+}
+
+/* a campaign level's structure BSPs past the first (gathered already, the
+build's): each one gathered, its state put away in build->bsps - the
+first's too, selected again at the end. A BSP that cannot be gathered is
+left out (its switch volumes go nowhere: bsp_write's caller) */
+H2_ALIGN static void bsps_gather(struct build *build)
+{
+	long count = h2_cache_structure_count(build->cache), k;
+	char why[H2_CACHE_WHY_SIZE];
+
+	if (count < 2)
+		return;
+	if (count > CAMPAIGN_MAXIMUM_BSPS)
+		count = CAMPAIGN_MAXIMUM_BSPS;
+	build->bsps = calloc(count, sizeof(*build->bsps));
+	if (!build->bsps)
+		return;
+	build->bsp_count = count;
+	for (k = 0; k < count; k++)
+	{
+		struct bsp_made *b = &build->bsps[k];
+		char const *name;
+
+		b->h2_tag = h2_cache_structure_tag(build->cache, k);
+		name = b->h2_tag != NONE ? h2_cache_tag_name(build->cache, b->h2_tag) : NULL;
+		snprintf(b->name, sizeof(b->name), "%s", name ? tag_short_name(name) : "bsp");
+	}
+	build->bsps[0].gathered = TRUE;
+	bsp_state_put(build, &build->bsps[0]);
+	for (k = 1; k < count; k++)
+	{
+		struct bsp_made *b = &build->bsps[k];
+		short scenery_count = build->scenery_count;
+		long instances = build->result->instances;
+
+		/* (the BSP before's inflated chunks dropped: its state is copied out) */
+		if (!getenv("HALO_H2_NO_TRIM"))
+			h2_cache_trim(build->cache);
+		if (!h2_cache_structure_load(build->cache, k, &build->sbsp, &build->lightmap, why, sizeof(why)))
+		{
+			platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, why);
+			continue;
+		}
+		if (!level_gather(build))
+		{
+			platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, build->result->why);
+			build->result->why[0] = 0;
+			build->scenery_count = scenery_count;
+			bsp_state_free(build);
+			continue;
+		}
+		b->gathered = TRUE;
+		platform_log("h2 level: structure bsp %ld (%s): %ld materials, %ld clusters, %ld instances, %ld instances' sceneries", k,
+			b->name, build->ce_material_count, build->cluster_count, build->result->instances - instances,
+			(long)(build->scenery_count - scenery_count));
+		bsp_state_put(build, b);
+	}
+	if (!getenv("HALO_H2_NO_TRIM"))
+		h2_cache_trim(build->cache);
+	bsp_select(build, 0);
 }
 
 /* ---------- private code: the player's things (a scene pack) */
@@ -8674,7 +8861,7 @@ H2_ALIGN boolean h2_level_build(
 	long object_names_index = NONE;
 	long sky = NONE;
 	unsigned long lightmap_file_offset;
-	unsigned long scenario_root, sbsp_instance;
+	unsigned long scenario_root, instances_offset = 0;
 	boolean ok = FALSE;
 	long i;
 	char why[H2_CACHE_WHY_SIZE];
@@ -8683,6 +8870,10 @@ H2_ALIGN boolean h2_level_build(
 	struct biped_host_context biped_context;
 	struct h2_biped_host biped_host;
 	long biped_first = 0;
+	/* (a campaign level's structure BSPs past the first: their sbsp tags
+	after the effects') */
+	boolean campaign = FALSE;
+	long bsp_extra_first = 0, bsp_extra_count = 0, bsp_k;
 
 	memset(result, 0, sizeof(*result));
 	memset(&biped_context, 0, sizeof(biped_context));
@@ -8699,6 +8890,19 @@ H2_ALIGN boolean h2_level_build(
 	}
 	/* (its inflated chunks in the memory window, not the C heap) */
 	h2_cache_segment_memory(build->cache, window_alloc, window_free);
+	/* (a campaign level - its scenario has no netgame items - has every
+	structure BSP made, and room for its instances' sceneries) */
+	{
+		struct h2_cache_tag scenario;
+		long netgame = 0;
+		unsigned long items;
+
+		campaign = !(h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario) &&
+			h2_cache_block(build->cache, scenario.address + 0x120, 0x90, &netgame, &items) && netgame > 0);
+	}
+	build->bsp_selected = NONE;
+	build->scenery_limit = campaign ? CAMPAIGN_MAXIMUM_INSTANCE_SCENERIES : 200;
+	build->scenery_split = campaign ? build->scenery_limit : 100;
 	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
 	{
 		build_fail(build, why);
@@ -8715,6 +8919,10 @@ H2_ALIGN boolean h2_level_build(
 			h2_cache_block(build->cache, scenario.address + 0x120, 0x90, &netgame, &items))
 			build->multiplayer = netgame > 0;
 	}
+	/* (a campaign level: its other structure BSPs, gathered one by one - an
+	MCC map's, whose BSPs are tags as any; the Xbox's loads one at a time) */
+	if (campaign && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_FIRST_BSP_ONLY"))
+		bsps_gather(build);
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
 	objects_gather(build);
@@ -9052,6 +9260,16 @@ H2_ALIGN boolean h2_level_build(
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	tag_count = fx_first + h2_effects_tag_count();
+	/* (a campaign level's other structure BSPs: their sbsp tags last) */
+	bsp_extra_first = tag_count;
+	for (i = 0; build->bsps && i < build->bsp_count; i++)
+	{
+		if (i == 0)
+			build->bsps[i].tag_index = sbsp_index;
+		else if (build->bsps[i].gathered)
+			build->bsps[i].tag_index = bsp_extra_first + bsp_extra_count++;
+	}
+	tag_count += bsp_extra_count;
 	result->tag_count = tag_count;
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
@@ -9113,8 +9331,19 @@ H2_ALIGN boolean h2_level_build(
 
 			if (i == scenario_index)
 				group = 'scnr', snprintf(text, sizeof(text), "h2\\%s", h2_cache_name(build->cache));
+			else if (i == sbsp_index && build->bsps)
+				group = 'sbsp', snprintf(text, sizeof(text), "h2\\%s\\%s", h2_cache_name(build->cache), build->bsps[0].name);
 			else if (i == sbsp_index)
 				group = 'sbsp', snprintf(text, sizeof(text), "h2\\%s_bsp", h2_cache_name(build->cache));
+			else if (i >= bsp_extra_first && bsp_extra_count)
+			{
+				long k;
+
+				for (k = 1; k < build->bsp_count && build->bsps[k].tag_index != i; k++)
+					;
+				group = 'sbsp', snprintf(text, sizeof(text), "h2\\%s\\%s", h2_cache_name(build->cache),
+					k < build->bsp_count ? build->bsps[k].name : "bsp");
+			}
 			else if (i == lightmap_index)
 				group = 'bitm', snprintf(text, sizeof(text), "h2\\%s_lightmaps", h2_cache_name(build->cache));
 			else if (i < bitmap_first)
@@ -9124,7 +9353,7 @@ H2_ALIGN boolean h2_level_build(
 			else if (i < scenery_first)
 				group = 'coll', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - collision_first);
 			else if (i < soso_first)
-				group = i - scenery_first < 100 ? 'scen' : 'mach', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - scenery_first);
+				group = i - scenery_first < build->scenery_split ? 'scen' : 'mach', snprintf(text, sizeof(text), "h2\\instances\\%ld", i - scenery_first);
 			else if (i < model_first)
 				group = 'soso', snprintf(text, sizeof(text), "%s model", build->shaders[soso_shader[i - soso_first]].path);
 			else if (i < object_first)
@@ -9198,7 +9427,7 @@ H2_ALIGN boolean h2_level_build(
 		scenario_root = region_alloc(&tags, 1456);
 		write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * scenario_index + 20), tags.link + scenario_root);
 		{
-			unsigned long bsps = region_block(&tags, scenario_root + 0x5A4, 1, 32);
+			unsigned long bsps = region_block(&tags, scenario_root + 0x5A4, build->bsps ? build->bsp_count : 1, 32);
 			unsigned long starts;
 			unsigned long profiles;
 			long start_count = 0;
@@ -9233,6 +9462,10 @@ H2_ALIGN boolean h2_level_build(
 			}
 			bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
 			region_reference(&tags, bsps + 0x10, 'sbsp', tag_id(sbsp_index));
+			/* (a campaign level's others, a left out one the first's) */
+			for (count = 1; build->bsps && count < build->bsp_count; count++)
+				region_reference(&tags, bsps + 32 * count + 0x10, 'sbsp',
+					tag_id(build->bsps[count].gathered ? build->bsps[count].tag_index : sbsp_index));
 			h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario);
 			h2_cache_block(build->cache, scenario.address + 0x100, 0x34, &start_count, &h2_starts);
 			if (start_count > 64)
@@ -9286,6 +9519,69 @@ H2_ALIGN boolean h2_level_build(
 				write16(o + 0x4C, 12);
 				write16(o + 0x4E, 48);
 				o[0x50] = 2;
+			}
+			/* (a campaign level's) its trigger volumes, Halo 2's (0x108, 0x44
+			each: a string id its name, forward at 0xC, up 0x18, the corner
+			0x24, extents 0x30 - an oriented box as this engine's), and its
+			BSP switch trigger volumes (0x130, 0xE each: the trigger volume,
+			the BSP it switches from, the one it switches to), which the
+			players' update follows (players.c) */
+			if (build->bsps && !tags.b.failed)
+			{
+				long volume_count = 0, switch_count = 0, valid = 0, n;
+				unsigned long h2_volumes = 0, h2_switches = 0, volumes, switches;
+
+				if (h2_cache_block(build->cache, scenario.address + 0x108, 0x44, &volume_count, &h2_volumes) && volume_count > 0)
+				{
+					if (volume_count > MAXIMUM_LEVEL_TRIGGER_VOLUMES)
+						volume_count = MAXIMUM_LEVEL_TRIGGER_VOLUMES;
+					volumes = region_block(&tags, scenario_root + 0x360, volume_count, 0x60);
+					for (n = 0; n < volume_count && !tags.b.failed; n++)
+					{
+						unsigned char const *h = h2_cache_at(build->cache, h2_volumes + 0x44 * n, 0x44);
+						unsigned char *o = region_at(&tags, volumes + 0x60 * n);
+						char name[64];
+
+						write16(o, 1);   /* oriented */
+						if (h && h2_cache_string(build->cache, read32(h), name, sizeof(name)))
+							snprintf((char *)o + 4, 32, "%s", name);
+						if (h)
+							memcpy(o + 0x30, h + 0xC, 48);
+					}
+				}
+				else
+					volume_count = 0;
+				if (volume_count && h2_cache_block(build->cache, scenario.address + 0x130, 0xE, &switch_count, &h2_switches))
+				{
+					for (n = 0; n < switch_count; n++)
+					{
+						unsigned char const *h = h2_cache_at(build->cache, h2_switches + 0xE * n, 6);
+
+						if (h && read16(h) >= 0 && read16(h) < volume_count && read16(h + 2) >= 0 && read16(h + 2) < build->bsp_count &&
+							read16(h + 4) >= 0 && read16(h + 4) < build->bsp_count)
+						{
+							valid++;
+						}
+					}
+					switches = valid ? region_block(&tags, scenario_root + 0x39C, valid, 8) : 0;
+					for (n = 0, valid = 0; switches && n < switch_count && !tags.b.failed; n++)
+					{
+						unsigned char const *h = h2_cache_at(build->cache, h2_switches + 0xE * n, 6);
+						unsigned char *o;
+
+						if (!(h && read16(h) >= 0 && read16(h) < volume_count && read16(h + 2) >= 0 && read16(h + 2) < build->bsp_count &&
+							read16(h + 4) >= 0 && read16(h + 4) < build->bsp_count))
+						{
+							continue;
+						}
+						o = region_at(&tags, switches + 8 * valid++);
+						write16(o, read16(h));
+						write16(o + 2, read16(h + 2));
+						write16(o + 4, read16(h + 4));
+						write16(o + 6, -1);   /* (no cutscene flag: the players stay where they are) */
+					}
+				}
+				platform_log("h2 level: %ld trigger volumes, %ld of %ld bsp switch volumes", volume_count, valid, switch_count);
 			}
 		}
 
@@ -9619,7 +9915,7 @@ H2_ALIGN boolean h2_level_build(
 		}
 		if (build->scenery_count || build->object_count)
 		{
-			short sceneries = build->scenery_count < 100 ? build->scenery_count : 100;
+			short sceneries = build->scenery_count < build->scenery_split ? build->scenery_count : build->scenery_split;
 			short machines = build->scenery_count - sceneries;
 			long object_kinds[3] = { 0, 0, 0 }, object_slot[100];
 			unsigned long palette, machine_palette, control_palette = 0;
@@ -9645,7 +9941,7 @@ H2_ALIGN boolean h2_level_build(
 			for (i = 0; i < sceneries && !tags.b.failed; i++)
 				region_reference(&tags, palette + 48 * i, 'scen', tag_id(scenery_first + i));
 			for (i = 0; i < machines && !tags.b.failed; i++)
-				region_reference(&tags, machine_palette + 48 * i, 'mach', tag_id(scenery_first + 100 + i));
+				region_reference(&tags, machine_palette + 48 * i, 'mach', tag_id(scenery_first + build->scenery_split + i));
 			for (i = 0; i < build->object_count && i < 100 && !tags.b.failed; i++)
 			{
 				int kind = OBJECT_KIND(&build->objects[i]);
@@ -9674,18 +9970,30 @@ H2_ALIGN boolean h2_level_build(
 					region_reference(&tags, scenario_root + 0x574, 'ustr', tag_id(object_names_index));
 				}
 			}
-			for (i = 0; i < build->instance_count; i++)
+			for (bsp_k = 0; bsp_k < (build->bsps ? build->bsp_count : 1); bsp_k++)
 			{
-				short d = build->instances[i].definition;
+				if (build->bsps && !build->bsps[bsp_k].gathered)
+					continue;
+				bsp_select(build, bsp_k);
+				for (i = 0; i < build->instance_count; i++)
+				{
+					short d = build->instances[i].definition;
 
-				if (d >= 0 && d < build->definition_count && build->definition_scenery[d] != NONE)
-					placed[build->definition_scenery[d] >= 100]++;
+					if (d >= 0 && d < build->definition_count && build->definition_scenery[d] != NONE)
+						placed[build->definition_scenery[d] >= build->scenery_split]++;
+				}
 			}
+			bsp_select(build, 0);
 			for (i = 0; i < build->placed_object_count; i++)
 				placed[OBJECT_KIND(&build->objects[build->object_placements[i].object])]++;
 			placements[0] = region_block(&tags, scenario_root + 0x210, placed[0], 72);
 			placements[1] = region_block(&tags, scenario_root + 0x294, placed[1], 64);
 			placements[2] = placed[2] ? region_block(&tags, scenario_root + 0x2AC, placed[2], H2_OBJANIM_CE_PLACEMENT_SIZE) : 0;
+			for (bsp_k = 0; bsp_k < (build->bsps ? build->bsp_count : 1); bsp_k++)
+			{
+			if (build->bsps && !build->bsps[bsp_k].gathered)
+				continue;
+			bsp_select(build, bsp_k);
 			for (i = 0; i < build->instance_count && !tags.b.failed; i++)
 			{
 				struct instance const *instance = &build->instances[i];
@@ -9700,9 +10008,9 @@ H2_ALIGN boolean h2_level_build(
 					continue;
 				}
 				n = build->definition_scenery[instance->definition];
-				machine = n >= 100;
+				machine = n >= build->scenery_split;
 				o = region_at(&tags, placements[machine] + (machine ? 64 : 72) * done[machine]++);
-				write16(o, machine ? n - 100 : n);
+				write16(o, machine ? n - build->scenery_split : n);
 				write16(o + 2, -1);
 				write16(o + 6, -1);
 				writef(o + 8, instance->matrix[9]);
@@ -9731,7 +10039,15 @@ H2_ALIGN boolean h2_level_build(
 					write16(o + 0x20, 1);
 					o[0x24] = 0xFF;
 				}
+				/* (a campaign level's: in its own BSP only, h2_campaign.h) */
+				if (build->bsps)
+				{
+					o[H2_CAMPAIGN_PLACEMENT_MARK_OFFSET] = H2_CAMPAIGN_PLACEMENT_MARK;
+					write16(o + H2_CAMPAIGN_PLACEMENT_BSPS_OFFSET, 1L << bsp_k);
+				}
 			}
+			}
+			bsp_select(build, 0);
 			/* the scenario's objects where Halo 2 has them */
 			for (i = 0; i < build->placed_object_count && !tags.b.failed; i++)
 			{
@@ -9781,7 +10097,13 @@ H2_ALIGN boolean h2_level_build(
 #undef OBJECT_KIND
 		}
 
-		/* the instanced geometry's collision models and sceneries */
+		/* the instanced geometry's collision models and sceneries (a campaign
+		level's every BSP's) */
+		for (bsp_k = 0; bsp_k < (build->bsps ? build->bsp_count : 1); bsp_k++)
+		{
+		if (build->bsps && !build->bsps[bsp_k].gathered)
+			continue;
+		bsp_select(build, bsp_k);
 		for (i = 0; i < build->definition_count && !tags.b.failed; i++)
 		{
 			short n = build->definition_scenery[i];
@@ -9860,13 +10182,13 @@ H2_ALIGN boolean h2_level_build(
 			}
 			/* the scenery (or machine, past the scenery palette's 100): no
 			model (its look is the structure's), that collision */
-			root = region_alloc(&tags, n < 100 ? 508 : 804);
+			root = region_alloc(&tags, n < build->scenery_split ? 508 : 804);
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (scenery_first + n) + 20), tags.link + root);
 			for (k = 0; k < (long)(sizeof(scenery_nulls) / sizeof(scenery_nulls[0])); k++)
 				region_reference(&tags, root + scenery_nulls[k], 0, 0xFFFFFFFFUL);
 			region_reference(&tags, root + 0x70, 'coll', tag_id(collision_first + n));
-			write16(region_at(&tags, root), n < 100 ? 6 : 7);   /* scenery, device machine */
-			if (n >= 100)
+			write16(region_at(&tags, root), n < build->scenery_split ? 6 : 7);   /* scenery, device machine */
+			if (n >= build->scenery_split)
 			{
 				static unsigned long const machine_nulls[] = { 0x1A0, 0x1B0, 0x1C0, 0x1D0, 0x1E0, 0x1F0, 0x20C };
 				static unsigned long const ones[] = { 0x180, 0x184, 0x188, 0x18C, 0x190, 0x194,
@@ -9912,6 +10234,8 @@ H2_ALIGN boolean h2_level_build(
 			write16(region_at(&tags, root + 0x13C), -1);
 			write16(region_at(&tags, root + 0x13E), -1);
 		}
+		}
+		bsp_select(build, 0);
 
 		/* the scenario's objects: their models' shaders (shader_model: the
 		environment shader's base map; alpha tested as it was), their models
@@ -10611,7 +10935,7 @@ H2_ALIGN boolean h2_level_build(
 				write32(o + 0x24, 0xFFFFFFFFUL);
 			}
 		}
-		sbsp_instance = instances + XBOX_TAG_INSTANCE_SIZE * sbsp_index;
+		instances_offset = instances;
 	}
 	if (tags.b.failed)
 	{
@@ -10619,9 +10943,12 @@ H2_ALIGN boolean h2_level_build(
 		goto done;
 	}
 
-	/* the structure BSP, linked after the tag data (where it loads) */
+	/* the structure BSPs (a campaign level's all, one at a time), each
+	linked after the tag data (where it loads) */
 	{
 		struct tag_ids ids;
+		long k, bsp_total = build->bsps ? build->bsp_count : 1;
+		unsigned long biggest = 0;
 
 		while (tags.b.size & 0xFFF)
 			bytes_grow(&tags.b, 1), tags.b.data[tags.b.size - 1] = 0;
@@ -10630,39 +10957,84 @@ H2_ALIGN boolean h2_level_build(
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
 		ids.fog = fog_index != NONE ? tag_id(fog_index) : 0xFFFFFFFFUL;
-		HEAP_SAMPLE();
-		if (!bsp_write(build, &bsp, &ids))
-			goto done;
-		HEAP_SAMPLE();
-		while (bsp.b.size & 0xFFF)
-			bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
-		result->bsp_bytes = (long)bsp.b.size;
-		result->tag_bytes = (long)tags.b.size;
-		if (tags.b.size + bsp.b.size > XBOX_TAG_CACHE_SIZE)
+		for (k = 0; k < bsp_total; k++)
 		{
-			char text[H2_LEVEL_WHY_SIZE];
+			struct bsp_made *b = build->bsps ? &build->bsps[k] : NULL;
+			boolean written;
 
-			snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags and %lu KB of BSP, %lu KB room)",
-				tags.b.size / 1024, bsp.b.size / 1024, (unsigned long)XBOX_TAG_CACHE_SIZE / 1024);
-			build_fail(build, text);
-			goto done;
+			if (b && !b->gathered)
+				continue;
+			bsp_select(build, k);
+			HEAP_SAMPLE();
+			written = bsp_write(build, &bsp, &ids);
+			HEAP_SAMPLE();
+			while (written && (bsp.b.size & 0xFFF))
+				bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
+			if (written && tags.b.size + bsp.b.size > XBOX_TAG_CACHE_SIZE)
+			{
+				char text[H2_LEVEL_WHY_SIZE];
+
+				snprintf(text, sizeof(text), "the level is too big for the tag cache (%lu KB of tags and %lu KB of BSP, %lu KB room)",
+					tags.b.size / 1024, bsp.b.size / 1024, (unsigned long)XBOX_TAG_CACHE_SIZE / 1024);
+				build_fail(build, text);
+				written = FALSE;
+			}
+			if (!written)
+			{
+				/* (the first BSP fails the level; another is left out: its
+				entry the first's - a switch to it stays there) */
+				if (k == 0)
+					goto done;
+				platform_log("h2 level: structure bsp %ld (%s) left out: %s", k, b->name, result->why);
+				result->why[0] = 0;
+				bytes_free(&bsp.b);
+				continue;
+			}
+			stream_pad(stream, 0x800);
+			if (b)
+			{
+				b->written = TRUE;
+				b->file_offset = stream_offset(stream);
+				b->size = bsp.b.size;
+			}
+			else
+				bsp_file_offset = stream_offset(stream);
+			if (bsp.b.size > biggest)
+				biggest = bsp.b.size;
+			result->bsp_bytes = (long)bsp.b.size;
+			stream_put(stream, bsp.b.data, bsp.b.size);
+			bytes_free(&bsp.b);
+			/* the sbsp's instance: no address (it is loaded later) */
+			write32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * (b ? b->tag_index : sbsp_index) + 20), 0);
 		}
-		/* the sbsp's instance: no address (it is loaded later) */
-		write32(region_at(&tags, sbsp_instance + 20), 0);
+		bsp_select(build, 0);
+		result->bsp_bytes = (long)biggest;
+		result->tag_bytes = (long)tags.b.size;
+		if (build->bsps)
+		{
+			platform_log("h2 level: %ld structure bsps, the biggest %lu KB", bsp_total, biggest / 1024);
+			bsp_file_offset = build->bsps[0].file_offset;
+		}
 	}
-	stream_pad(stream, 0x800);
 	HEAP_SAMPLE();
-	bsp_file_offset = stream_offset(stream);
-	stream_put(stream, bsp.b.data, bsp.b.size);
-	bytes_free(&bsp.b);
 	tag_file_offset = stream_offset(stream);
-	/* the scenario's BSP: its file range and address */
+	/* the scenario's BSPs: their file ranges and address (a left out one's
+	the first's) */
 	{
 		unsigned long bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
+		long k, bsp_total = build->bsps ? build->bsp_count : 1;
 
-		write32(region_at(&tags, bsps), bsp_file_offset);
-		write32(region_at(&tags, bsps + 4), (unsigned long)result->bsp_bytes);
-		write32(region_at(&tags, bsps + 8), bsp.link);
+		for (k = 0; k < bsp_total; k++)
+		{
+			struct bsp_made const *b = build->bsps ? &build->bsps[k] : NULL;
+			boolean own = b && b->written;
+
+			write32(region_at(&tags, bsps + 32 * k), own ? b->file_offset : bsp_file_offset);
+			write32(region_at(&tags, bsps + 32 * k + 4), own ? b->size : b ? build->bsps[0].size : (unsigned long)result->bsp_bytes);
+			write32(region_at(&tags, bsps + 32 * k + 8), bsp.link);
+			if (b && !own)
+				region_reference(&tags, bsps + 32 * k + 0x10, 'sbsp', tag_id(sbsp_index));
+		}
 	}
 	stream_put(stream, tags.b.data, tags.b.size);
 	HEAP_SAMPLE();
@@ -10740,6 +11112,14 @@ done:
 	bytes_free(&bsp.b);
 	if (build->cache)
 		h2_cache_close(build->cache);
+	/* (a campaign level's other BSPs' states, each let go of as the selected one) */
+	for (i = 0; build->bsps && i < build->bsp_count; i++)
+	{
+		bsp_select(build, i);
+		bsp_state_free(build);
+	}
+	free(build->bsps);
+	build->bsps = NULL;
 	for (i = 0; i < build->ce_material_count; i++)
 	{
 		bytes_free(&build->materials[i].vertices);

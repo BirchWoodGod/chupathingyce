@@ -988,6 +988,27 @@ H2_ALIGN long h2_cache_structure_count(
 	return count;
 }
 
+/* structure BSP index's tag (its reference in the scenario's block), NONE
+if there is none */
+H2_ALIGN long h2_cache_structure_tag(
+	struct h2_cache const *cache,
+	long index)
+{
+	struct h2_cache_tag scenario;
+	long count;
+	unsigned long elements;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_STRUCTURES_OFFSET, H2_SCENARIO_STRUCTURE_SIZE,
+			&count, &elements) ||
+		index < 0 || index >= count)
+	{
+		return NONE;
+	}
+
+	return h2_cache_reference(cache, elements + H2_SCENARIO_STRUCTURE_SIZE * index + 0x10);
+}
+
 H2_ALIGN boolean h2_cache_structure_load(
 	struct h2_cache *cache,
 	long index,
