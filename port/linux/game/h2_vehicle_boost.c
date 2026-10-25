@@ -301,6 +301,26 @@ boolean h2_vehicle_boost_capable(long vehicle_index)
 		object->object.type == _object_type_vehicle && h2vb_kind_of(object->definition_index) != NONE;
 }
 
+/* (player_control.c) whether the unit's crouch - its left trigger too - is
+a button of the vehicle it drives: a boost (the Ghost's), or an e-brake
+(the Warthog's, Halo 2's vehicle flag 17; its driver's alone - a
+passenger's left trigger throws its grenade) */
+boolean h2_vehicle_crouch_button(long vehicle_index, long unit_index)
+{
+	struct object_datum *object;
+	struct h2vp_definition const *definition;
+
+	if (h2_vehicle_boost_capable(vehicle_index))
+		return TRUE;
+	if (!h2vb.halo2 || vehicle_index == NONE || (object = object_try_and_get(vehicle_index)) == NULL ||
+		object->object.type != _object_type_vehicle || ((struct unit_datum *)object)->unit.driver_object_index != unit_index)
+	{
+		return FALSE;
+	}
+	definition = h2_vehicle_physics_definition(object->definition_index);
+	return definition && TEST_FLAG(definition->vehicle_flags, 17);
+}
+
 /* (effects, sounds) the vehicle's boost: 0 none .. 1 full */
 real h2_vehicle_boost_value(long vehicle_index)
 {
@@ -335,6 +355,10 @@ void h2_vehicle_boost_local_update(long unit_index)
 		return;
 	}
 	parent = unit->object.parent_object_index != NONE ? object_try_and_get(unit->object.parent_object_index) : NULL;
+	/* (a vehicle with an e-brake - the Warthog -: its crouch the e-brake,
+	the same button, h2_vehicle_physics.c) */
 	h2vb.local_driving = h2vb.halo2 && parent && parent->object.type == _object_type_vehicle &&
-		((struct unit_datum *)parent)->unit.driver_object_index == unit_index && h2vb_kind_of(parent->definition_index) != NONE;
+		((struct unit_datum *)parent)->unit.driver_object_index == unit_index && (h2vb_kind_of(parent->definition_index) != NONE ||
+		(h2_vehicle_physics_definition(parent->definition_index) &&
+		TEST_FLAG(h2_vehicle_physics_definition(parent->definition_index)->vehicle_flags, 17)));
 }

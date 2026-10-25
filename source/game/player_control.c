@@ -1601,6 +1601,7 @@ static void get_local_player_input_blob(
 					/* port: a Halo 2 Ghost's driver's crouch is its boost, held at
 					full stick (port/linux/game/h2_vehicle_boost.c) */
 					extern boolean h2_vehicle_boost_capable(long vehicle_index);
+					extern boolean h2_vehicle_crouch_button(long vehicle_index, long unit_index);
 #endif
 
 					if (biped &&
@@ -1608,7 +1609,7 @@ static void get_local_player_input_blob(
 						TEST_FLAG(biped->biped.flags, _biped_airborne_bit) ||
 						magnitude_squared2d(&input->throttle) < 0.98f * 0.98f
 #ifdef HALO_LINUX
-						|| h2_vehicle_boost_capable(biped->object.parent_object_index)
+						|| h2_vehicle_crouch_button(biped->object.parent_object_index, player->unit_index)
 #endif
 						))
 					{
@@ -1621,7 +1622,7 @@ static void get_local_player_input_blob(
 					/* port: and its left trigger (the grenade's, which a
 					driver never throws), Halo 2's own boost button on the Xbox
 					(Halo 3's too) - the Vita's L as shipped */
-					if (biped && h2_vehicle_boost_capable(biped->object.parent_object_index) &&
+					if (biped && h2_vehicle_crouch_button(biped->object.parent_object_index, player->unit_index) &&
 						effective_buttons[_button_throw_grenade])
 					{
 						SET_FLAG(input->unit_control_flags, _unit_control_crouch_modifier_bit, TRUE);

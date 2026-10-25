@@ -154,6 +154,8 @@ struct h2vp_vehicle
 	unsigned char upside_down_ticks;
 	/* (the Ghost's ground, f3010) */
 	real ground;
+	/* (the e-brake held, this tick) */
+	boolean e_brake;
 	/* (a tank's: the way its stick last drove it, 1 forward, -1 back) */
 	signed char gear_direction;
 	/* (a fighter's trick, f4800: its kind and its ticks since it began -
@@ -733,7 +735,7 @@ static void h2vp_antigrav(struct h2vp_vehicle *s, struct vehicle_datum const *ve
 
 /* (206090) the friction points' (the wheels') forces; whether they grip */
 static boolean h2vp_friction(struct h2vp_vehicle *s, struct vehicle_datum const *vehicle, struct h2vp_step *step, long vehicle_index,
-	real wheel_speed, real right_wheel_speed, boolean locked)
+	real wheel_speed, real right_wheel_speed, boolean locked, boolean e_brake)
 {
 	struct h2vp_definition const *d = s->definition;
 	real gravity = global_gravity * TICKS_PER_SECOND * TICKS_PER_SECOND;
@@ -806,6 +808,17 @@ static boolean h2vp_friction(struct h2vp_vehicle *s, struct vehicle_datum const 
 					grip = d->ground_friction;
 					moving = d->ground_moving_friction;
 					threshold = f->moving_velocity_difference;
+					/* (205be0/206090: the e-brake held, its points - the
+					Warthog's rear wheels - locked, on their e-brake
+					friction, moving friction and its velocity difference) */
+					if (e_brake && TEST_FLAG(f->flags, _h2vp_friction_e_brake_bit))
+					{
+						grip = f->e_brake_friction;
+						moving = f->e_brake_moving_friction;
+						threshold = f->e_brake_moving_velocity_difference;
+						use = &plane;
+						slip_speed = h2vp_length(&plane);
+					}
 					if (locked)
 					{
 						use = &plane;
@@ -1540,7 +1553,24 @@ boolean h2_vehicle_physics_update(
 		h2vp_wheel_log_text[0] = 0;
 		h2vp_engine_update(s, (real)fabs(throttle), h2vp_gear_choose(s, throttle, brake_control, driver), brake_control);
 		wheel_speed = locked || s->gear == H2VP_NO_GEAR ? 0.0f : h2vp_gear_ratio(d, s->gear) * s->engine_angular_velocity;
-		grips = h2vp_friction(s, vehicle, &step, vehicle_index, wheel_speed, wheel_speed, locked);
+		/* (the tag's maximum forward and reverse speeds, 0x1F4/0x1F8: Halo
+		2's Warthog keeps to its 7.65 wu/s, where on this engine's body - the
+		stand-in's hull, no Havok solver between its ticks - its top gear's
+		wheels (1.2 x the engine's 7.75) ran it to 9. A cap of this port's,
+		not Bungie's code: the powered wheels roll no faster than the
+		maximum speed; HALO_H2_NO_SPEED_CAP none) */
+		if (!getenv("HALO_H2_NO_SPEED_CAP"))
+		{
+			if (d->speed[0] > 0.5f && wheel_speed > d->speed[0])
+				wheel_speed = d->speed[0];
+			if (d->speed[1] > 0.5f && wheel_speed < -d->speed[1])
+				wheel_speed = -d->speed[1];
+		}
+		/* (ef4f0: the e-brake - a vehicle with one, its driver's crouch:
+		the left trigger, Left Shift or Ctrl, the Vita's L as the boost) */
+		s->e_brake = TEST_FLAG(d->vehicle_flags, 17) && driver != NONE &&
+			TEST_FLAG(vehicle->unit.control_flags, _unit_control_crouch_modifier_bit) && !getenv("HALO_H2_NO_EBRAKE");
+		grips = h2vp_friction(s, vehicle, &step, vehicle_index, wheel_speed, wheel_speed, locked, s->e_brake);
 		/* (f5e00: the parking brake, after 0.45 s idle and slow) */
 		if (s->idle_ticks > 14 && (driver == NONE || h2vp_dot(&step.velocity, &step.velocity) < 3.0625f))
 			brake = PIN((s->idle_ticks * H2VP_DT - 0.45f) * 1.25f, 0.0f, 1.0f);
@@ -1564,7 +1594,7 @@ boolean h2_vehicle_physics_update(
 		right = (1.0f - (real)fabs(turn)) * torque + (real)fabs(torque) * turn;
 		throttle = drive;
 		wheel_speed = (left + right) * 0.5f;
-		grips = h2vp_friction(s, vehicle, &step, vehicle_index, left, right, FALSE);
+		grips = h2vp_friction(s, vehicle, &step, vehicle_index, left, right, FALSE, FALSE);
 		if (s->idle_ticks > 14 && (driver == NONE || h2vp_dot(&step.velocity, &step.velocity) < 3.0625f))
 			brake = PIN((s->idle_ticks * H2VP_DT - 0.45f) * 1.25f, 0.0f, 1.0f);
 		if (!grips)
