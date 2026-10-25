@@ -981,6 +981,9 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 	SET_FLAG(a->flags, _actor_definition_crouch_in_line_of_fire_bit, TRUE);
 	if (c->ce_type == _actor_hunter)
 		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
+	/* (a Drone flies: its biped's flying, h2_biped.c) */
+	if (c->biped == H2_BIPED_BUGGER)
+		SET_FLAG(a->flags, _actor_definition_flying_bit, TRUE);
 	/* perception (Halo 2's perception properties) */
 	{
 		unsigned long p = c->perception;
@@ -1150,6 +1153,8 @@ H2_ALIGN static void variant_write(struct h2_ai const *ai, struct character cons
 
 	/* (the references are set apart: everything else here) */
 	v->flags = 0;
+	if (c->biped == H2_BIPED_BUGGER)
+		SET_FLAG(v->flags, _actor_variant_definition_can_shoot_while_flying_bit, TRUE);
 	v->movement_switching.movement_type = 0;
 	v->movement_switching.initial_crouch_chance = 0.0f;
 	v->movement_switching.crouch_time_lower_bound = 1.0f;
@@ -4629,8 +4634,29 @@ H2_ALIGN void h2_ai_update(
 		struct actor_datum *actor, *best = NULL;
 		long best_index = NONE;
 
+		/* (HALO_H2_AI_TEST_CAMERA_SQUAD=name: that squad's first living
+		actor, fighting or not) */
+		if (getenv("HALO_H2_AI_TEST_CAMERA_SQUAD"))
+		{
+			short q;
+
+			for (q = 0; q < rt.squad_count && !best; q++)
+			{
+				long actors[RT_MAXIMUM_ACTORS];
+				short n, k;
+
+				if (strcmp(rt.squads[q].name, getenv("HALO_H2_AI_TEST_CAMERA_SQUAD")))
+					continue;
+				n = actors_of(q, actors, RT_MAXIMUM_ACTORS);
+				for (k = 0; k < n && !best; k++)
+				{
+					if (actor_alive(actors[k]))
+						best = actor_get(actors[k]), best_index = actors[k];
+				}
+			}
+		}
 		data_iterator_new(&iterator, actor_data);
-		while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+		while (!getenv("HALO_H2_AI_TEST_CAMERA_SQUAD") && (actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
 		{
 			if (!actor_alive(iterator.datum_index) || actor->state.action != _actor_action_fight)
 				continue;
