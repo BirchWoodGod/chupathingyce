@@ -109,9 +109,12 @@ enum
 
 	/* this engine's (the Xbox cache's) */
 	XBOX_TAG_CACHE_ADDRESS = 0x803A6000UL,
-	/* (the tag cache's room: the Xbox's 22 MB, the PC tier's 64 MB -
-	cache/physical_memory_map.h; a campaign level fits only the PC's) */
-	XBOX_TAG_CACHE_SIZE = (unsigned long)TAG_CACHE_SIZE,
+	/* (the tag cache's room for a level: the PC tier's 64 MB; the Vita
+	tier's fixed 22 MB, but on the builds that relocate their tags (the
+	Vita's) a large tag cache's 48 MB, made for a level that needs more than
+	the fixed one - cache/physical_memory_map.h. The level's header records
+	the room it needs at 0x730) */
+	XBOX_TAG_CACHE_SIZE = (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE,
 	XBOX_TAG_HEADER_SIZE = 0x24,
 	XBOX_TAG_INSTANCE_SIZE = 0x20,
 	CACHE_HEADER_SIZE = 0x800,
@@ -12431,6 +12434,9 @@ H2_ALIGN boolean h2_level_build(
 		write32(header + 0x710, h2_lighting_build_key());
 		write32(header + 0x718, h2_effects_signature());
 		write32(header + 0x71C, h2_caps_level_word());   /* (the caps' tier: h2_caps.h) */
+		/* (the tag cache's room it needs: its tags and biggest structure
+		BSP - a large tag cache's when past the fixed one's, cache_files.c) */
+		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes);
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
 		{
 			float yaw = 0.0f, pitch = 0.0f;

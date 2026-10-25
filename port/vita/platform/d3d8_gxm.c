@@ -39,8 +39,9 @@ the game gave their surface, as in the OpenGL device.
 void d3d8_surface_initialize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
 void d3d8_surface_resize(D3DSurface *surface, D3DFORMAT format, unsigned long width, unsigned long height);
 void *physical_memory_get_tag_cache_base_address(void);
-
-#define TAG_CACHE_SIZE 0x01600000UL
+/* (the current tag cache's: the fixed one, or a Halo 2 level's large one -
+source/cache/physical_memory_map.h) */
+long physical_memory_tag_cache_size(void);
 
 /* ---------- the screen
 
@@ -826,11 +827,11 @@ void halo_d3d_static_indices(const void *base, unsigned long bytes)
 
 static BOOL memory_is_static(const void *address, unsigned long size)
 {
-	static unsigned long base;
+	/* (where the tag cache is now: a Halo 2 level's large one moves it) */
+	unsigned long base = (unsigned long)physical_memory_get_tag_cache_base_address();
 
-	if (!base)
-		base = (unsigned long)physical_memory_get_tag_cache_base_address();
-	if (base && (unsigned long)address >= base && (unsigned long)address + size <= base + TAG_CACHE_SIZE)
+	if (base && (unsigned long)address >= base &&
+		(unsigned long)address + size <= base + (unsigned long)physical_memory_tag_cache_size())
 		return TRUE;
 	return static_indices_bytes && (unsigned long)address >= static_indices_base &&
 		(unsigned long)address + size <= static_indices_base + static_indices_bytes;

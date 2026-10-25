@@ -16,7 +16,23 @@ desktop's PC tier 64 MB, room for a Halo 2 campaign level's tags and
 structure BSP (port/linux/include/halo_port_capacity.h). An Xbox map's tags
 are linked to the cache's start either way, so it loads as before */
 #ifdef HALO_LINUX
+#define TAG_CACHE_FIXED_SIZE HALO_PORT_TAG_CACHE_SIZE
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+/* port (the builds whose tags are relocated where they load: the Vita, the
+Pi and their harnesses): a Halo 2 level whose tags and biggest structure
+BSP need more than the fixed tag cache (the Vita tier's 22 MB: its campaign
+levels, its biggest multiplayer ones) is loaded into a large tag cache of
+its own, made for it (physical_memory_tag_cache_fit; user memory outside
+the window, whose layout the campaign saves depend on) and given back when
+a map that fits the fixed one loads. TAG_CACHE_SIZE is the current one's */
+long physical_memory_tag_cache_size(void);
+#define TAG_CACHE_SIZE (physical_memory_tag_cache_size())
+/* the most a large tag cache may have */
+#define TAG_CACHE_LARGE_MAXIMUM_SIZE 0x3000000
+#else
 #define TAG_CACHE_SIZE HALO_PORT_TAG_CACHE_SIZE
+#define TAG_CACHE_LARGE_MAXIMUM_SIZE HALO_PORT_TAG_CACHE_SIZE
+#endif
 #else
 #define TAG_CACHE_SIZE 0x1600000
 #endif
@@ -48,6 +64,22 @@ void *physical_memory_get_game_state_base_address(void);
 void *physical_memory_get_tag_cache_base_address(void);
 void *physical_memory_get_texture_cache_base_address(void);
 void *physical_memory_get_sound_cache_base_address(void);
+
+#ifdef HALO_LINUX
+/* port: the tag cache's size (TAG_CACHE_FIXED_SIZE but while a large one
+is in use) */
+long physical_memory_tag_cache_size(void);
+/* port: a tag cache with room for bytes made the current one before a map's
+tags are read: the fixed one when they fit it (a large one given back), else
+(relocatable builds) a large one of at least bytes, kept for the next map
+that needs no more. FALSE: no room for one (the fixed one is current) */
+int physical_memory_tag_cache_fit(unsigned long bytes);
+/* port: the relocation's bits for the current tag cache (one a word,
+tag_relocate.c): a large one's own, NULL for the fixed one's */
+unsigned char *physical_memory_tag_cache_relocation_bits(void);
+/* port: whether a large tag cache is current */
+int physical_memory_tag_cache_large(void);
+#endif
 
 /* ---------- globals */
 

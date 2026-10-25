@@ -1086,6 +1086,47 @@ static boolean cache_file_tag_header_valid(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* port: whether a map's header is a Halo 2 level this build's builder made
+(port/linux/game/h2_level.c: 'h2lv' at 0x700) */
+static boolean cache_file_header_is_h2_level(
+	struct cache_file_header const *header)
+{
+	unsigned long marker;
+
+	memcpy(&marker, (byte const *)header + 0x700, sizeof(marker));
+	return marker == 'h2lv';
+}
+
+/* port: the most tag data a map may have: a Halo 2 level's may need a
+large tag cache (physical_memory_map.h; relocatable builds), any other the
+fixed one */
+static long cache_file_header_tag_data_limit(
+	struct cache_file_header const *header)
+{
+	return cache_file_header_is_h2_level(header) ? (long)TAG_CACHE_LARGE_MAXIMUM_SIZE : (long)TAG_CACHE_FIXED_SIZE;
+}
+
+/* port: the tag cache's room a map needs: a Halo 2 level records its tags'
+and biggest structure BSP's at 0x730 (h2_level.c), any other map its tag
+data (its structure BSPs were made to fit the fixed one) */
+static unsigned long cache_file_header_tag_cache_room(
+	struct cache_file_header const *header)
+{
+	unsigned long room = (unsigned long)header->tag_data_size;
+
+	if (cache_file_header_is_h2_level(header))
+	{
+		unsigned long recorded;
+
+		memcpy(&recorded, (byte const *)header + 0x730, sizeof(recorded));
+		if (recorded > room)
+			room = recorded;
+	}
+	return room;
+}
+#endif
+
 boolean cache_file_header_verify(
 	struct cache_file_header *header,
 	char const *scenario_name,
@@ -1112,7 +1153,7 @@ boolean cache_file_header_verify(
 		below (a read of tag_data_size into the tag cache) cannot overrun it */
 		|| header->tag_data_offset < (long)sizeof(struct cache_file_header)
 		|| header->tag_data_size < (long)sizeof(struct cache_file_tag_header)
-		|| header->tag_data_size > TAG_CACHE_SIZE
+		|| header->tag_data_size > cache_file_header_tag_data_limit(header)
 		|| header->tag_data_offset > header->file_length
 		|| header->tag_data_size > header->file_length - header->tag_data_offset
 #endif
@@ -1173,7 +1214,11 @@ boolean cache_file_header_verify(
 	if (header->file_length < (long)sizeof(struct cache_file_header) ||
 		header->tag_data_offset < 0 ||
 		header->tag_data_size < 0 ||
+#ifdef HALO_LINUX
+		header->tag_data_size > cache_file_header_tag_data_limit(header) ||
+#else
 		header->tag_data_size > TAG_CACHE_SIZE ||
+#endif
 		header->tag_data_offset > header->file_length - header->tag_data_size)
 	{
 		error(
@@ -1613,6 +1658,19 @@ long scenario_tags_load(
 		tag_cache_base_address = physical_memory_get_tag_cache_base_address();
 		if (cache_file_header_verify(&cache_file_globals.header, scenario_name, TRUE))
 		{
+#ifdef HALO_LINUX
+			/* port: a tag cache with the room the map needs (a large Halo 2
+			level's own: physical_memory_map.c), else the map is refused */
+			if (!physical_memory_tag_cache_fit(cache_file_header_tag_cache_room(&cache_file_globals.header)))
+			{
+				error(_error_silent, "the cache file '%s' needs a larger tag cache than there is room for", scenario_name);
+				cache_file_close();
+				halo_map_load_refused(scenario_name, "not enough memory for this level's tags");
+
+				return NONE;
+			}
+			tag_cache_base_address = physical_memory_get_tag_cache_base_address();
+#endif
 			csmemset(tag_cache_base_address, 0xCD, TAG_CACHE_SIZE);
 			cache_file_read(
 				NONE,
