@@ -217,6 +217,34 @@ static struct h2v_rename const h2v_scorpion_names[] =
 	{ NULL, NULL },
 };
 
+/* a stand-in's seat as Halo 2's vehicle's (its label for the damage
+seats, its marker) */
+struct h2v_seat_name
+{
+	char const *ce;
+	char const *h2;
+	char const *marker;
+};
+
+/* the Spectre on the stand-in Warthog's rig (its nodes' places its
+model's): its hull and the rest rigid on it, its plasma turret (a child
+object at its "turret" marker in Halo 2) the Warthog's gun mount base -
+its yaw - and gun - its pitch -, which its gunner's aim turns */
+static struct h2v_rename const h2v_spectre_names[] =
+{
+	{ "hull", "frame hull" }, { "cockpit dash", "frame hull" }, { "cockpit hatch", "frame hull" }, { "cockpit shield", "frame hull" },
+	{ "left antigrav", "frame hull" }, { "right antigrav", "frame hull" }, { "turret arm", "frame hull" },
+	{ "stationary mount", "frame gun mount base" }, { "root", "frame gun mount base" }, { "turret base", "frame gun mount base" },
+	{ "turret gun", "frame gun" }, { "turret slide", "frame gun" },
+	{ NULL, NULL },
+};
+
+static struct h2v_seat_name const h2v_spectre_seats[] =
+{
+	{ "W-driver", "spectre_d", "spectre d" }, { "W-passenger", "spectre_p_l", "spectre p l" }, { "W-gunner", "spectre_g", "spectre g" },
+	{ NULL, NULL, NULL },
+};
+
 /* the vehicles converted: the netgame collection's name, the kit's
 vehicle it is made from, its skeleton and Halo 2's names for it, its
 pieces, and (a Gauss Warthog's) Halo 2's weapon its gun becomes */
@@ -236,6 +264,7 @@ static struct h2v_kind
 	boolean gun_arc;            /* (gun_bolt) its bolt falls by Halo 2's projectile's gravity scale (the Wraith's mortar) */
 	boolean places_from_model;  /* its nodes' places its model's (h2v_model_reorder from_model; own_body's always) */
 	boolean placed_only;        /* made only on a level that places one (its netgame items' collections): its models and the kit's stand-in otherwise not loaded */
+	struct h2v_seat_name const *seat_names; /* (NULL: the Warthog's and Ghost's) its stand-in's seats as Halo 2's */
 } const h2v_kinds[] =
 {
 	{
@@ -290,6 +319,15 @@ static struct h2v_kind
 			{ "objects\\vehicles\\scorpion\\turrets\\cannon\\cannon", { 0.0f, 0.0f, 0.0f }, "turret" },
 		},
 		"objects\\vehicles\\scorpion\\turrets\\cannon\\weapon\\cannon_turret_mp", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE,
+	},
+	{
+		"spectre", "vehicles\\warthog\\warthog", h2v_warthog_skeleton, 18, h2v_spectre_names,
+		{
+			{ "objects\\vehicles\\spectre\\spectre", { 0.0f, 0.0f, 0.0f } },
+			{ "objects\\vehicles\\spectre\\turrets\\plasma\\plasma", { 0.0f, 0.0f, 0.0f }, "turret" },
+		},
+		"objects\\vehicles\\spectre\\plasma_turret\\weapon\\plasma_turret", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
+		h2v_spectre_seats,
 	},
 };
 
@@ -1322,10 +1360,22 @@ H2_ALIGN static boolean h2v_placed(struct h2_cache *cache, char const *collectio
 	long count, i;
 	unsigned long items;
 
+	char swapped[32];
+
 	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
 		!h2_cache_block(cache, scenario.address + 0x120, 0x90, &count, &items))
 	{
 		return FALSE;
+	}
+	/* (a test's swap, h2_level.c's netgame_stand_in: "from:to" places "to"
+	where "from" is) */
+	if (getenv("HALO_H2_VEHICLE_SWAP") && strchr(getenv("HALO_H2_VEHICLE_SWAP"), ':') &&
+		!strcmp(strchr(getenv("HALO_H2_VEHICLE_SWAP"), ':') + 1, collection) &&
+		(size_t)(strchr(getenv("HALO_H2_VEHICLE_SWAP"), ':') - getenv("HALO_H2_VEHICLE_SWAP")) < sizeof(swapped))
+	{
+		snprintf(swapped, sizeof(swapped), "%.*s", (int)(strchr(getenv("HALO_H2_VEHICLE_SWAP"), ':') - getenv("HALO_H2_VEHICLE_SWAP")),
+			getenv("HALO_H2_VEHICLE_SWAP"));
+		collection = swapped;
 	}
 	for (i = 0; i < count; i++)
 	{
@@ -1684,6 +1734,16 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			}
 		}
 	}
+	/* (a vehicle on another's rig: its seats at Halo 2's markers) */
+	for (i = 0; i < count && h2v_kinds[v->kind].seat_names; i++)
+	{
+		struct h2v_seat_name const *n;
+
+		for (n = h2v_kinds[v->kind].seat_names; n->ce && strcmp(n->ce, seats[i].label); n++)
+			;
+		if (n->ce)
+			snprintf(seats[i].marker_name, sizeof(seats[i].marker_name), "%s", n->marker);
+	}
 	for (i = 0; i < count; i++)
 	{
 		/* (Halo 2's passenger: third person) */
@@ -1742,6 +1802,15 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			if (!strcmp(label, labels[l][0]))
 				label = labels[l][1];
 		}
+		if (h2v_kinds[v->kind].seat_names)
+		{
+			struct h2v_seat_name const *n;
+
+			for (n = h2v_kinds[v->kind].seat_names; n->ce && strcmp(n->ce, seats[i].label); n++)
+				;
+			if (n->ce)
+				label = n->h2;
+		}
 		seats[i].unused3[0] = 0;
 		for (d = 0; d < v->damage_seat_count; d++)
 		{
@@ -1764,6 +1833,14 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		memcpy(region_at(r, to), seats, sizeof(*seats) * (unsigned long)(count + boarded));
 	/* (own collision: its gunner's seat's camera Halo 2's - its marker,
 	pitch range and track) */
+	{
+		float place[3];
+
+		/* (a camera marker the model lacks - the Spectre's "0" -: the
+		stand-in's camera kept) */
+		if (track_index != NONE && !h2v_marker_place(&v->model, v->camera_marker, place))
+			track_index = NONE;
+	}
 	if (track_index != NONE && !r->b.failed)
 	{
 		struct unit_seat *seat = (struct unit_seat *)region_at(r, to);

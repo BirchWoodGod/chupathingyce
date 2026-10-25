@@ -7354,6 +7354,25 @@ static unsigned short h2_vehicle_spawn_flags(unsigned char const *game_types)
 static long netgame_stand_in(char const *name)
 {
 	long i;
+	char const *swap = getenv("HALO_H2_VEHICLE_SWAP");
+
+	/* (a test's: HALO_H2_VEHICLE_SWAP="from:to" places a vehicle of collection
+	"to" where the level places "from" - a Spectre where no level has one;
+	with HALO_H2_ALL_VEHICLES, h2_vehicles.c) */
+	if (swap && strchr(swap, ':') && name)
+	{
+		char from[32];
+		size_t length = (size_t)(strchr(swap, ':') - swap);
+		char const *last = strrchr(name, '\\');
+
+		if (length < sizeof(from))
+		{
+			memcpy(from, swap, length);
+			from[length] = 0;
+			if (last && !strcmp(last + 1, from))
+				name = strchr(swap, ':') + 1;
+		}
+	}
 
 	for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])); i++)
 	{
