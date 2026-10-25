@@ -70,6 +70,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "effects/effect_definitions.h"
 #include "objects/object_definitions.h"
 #include "sound/sound_definitions.h"
+#include "items/weapon_export_function_mode.h"
 #include "h2_projectiles.h"
 #include "h2_vehicle_physics.h"
 #undef tag_id
@@ -80,7 +81,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 66,   /* (62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 67,   /* (67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -113,6 +114,9 @@ enum
 	three effects, three damages) */
 	H2W_FIRING_EFFECT_SIZE = 0x84,
 	H2W_FIRING_EFFECT_EFFECT = 0x24,
+	/* (a weapon's looping sounds made: the Sentinel Beam's firing hum and
+	its overheated hiss - h2w_loops_read) */
+	H2W_MAXIMUM_LOOPS = 8,
 };
 
 /* Halo 2's render models' levels of detail taken (0 L1, the least, to 5
@@ -322,8 +326,22 @@ struct h2w_weapon
 	/* a lunge's reach (a sword's): its aim assist's - Halo 2's lunge is at
 	the aim assist's target when its autoaim level is full */
 	float lunge_range, lunge_angle;
-	float heat[6];              /* recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination */
+	float heat[7];              /* recovery, overheated, detonation thresholds, detonation fraction, loss a second, illumination,
+	                               loss a second overheated (weap @0x150..0x168) */
 	float heat_per_round;
+	/* its battery (Halo 2's barrel @A8: age a round) and the age's penalties
+	(weap @254 heat recovery, @258 rate of fire, @25C misfire start, @260
+	misfire chance) */
+	float age_per_round;
+	float age_penalties[4];
+	/* its barrel's first-person offset (@7C: forward, left, up - where a
+	player's projectile starts, from the camera: the Sentinel Beam's at its
+	muzzle; the others' none) */
+	float barrel_offset[3];
+	/* (its Halo 2 attachments all looping sounds: the Sentinel Beam's two -
+	the stand-in's lights, its functions and exports given up for them,
+	h2w_loops_attach) */
+	boolean sounds_only;
 	unsigned long h2_flags;
 	/* Halo 2's firing effects' sounds (h2w.sounds', NONE none): its first
 	barrel's firing effects, at most two */
@@ -369,6 +387,16 @@ static struct
 	its pole alone, the stand-in's cloth gone - and the stand-in's flag
 	model held in Halo 2's hands sat apart from them) */
 	{ "ball", "objects\\weapons\\multiplayer\\ball\\ball", "weapons\\ball\\ball", TRUE },
+	/* (S7: the Sentinel Beam, Backwash's and Desolation's - the sentinel
+	aggressor's beam, as Halo 2's multiplayer has it: a battery and heat
+	weapon spewing an instantaneous beam thirty times a second, its beam a
+	liquid (tdtl) drawn here as contrails - h2_effects.c's
+	h2fx_liquid_purposes -, its looping firing sound a looping sound of
+	Halo 2's in, loop and out - h2w_loop_write; the kit's plasma rifle, a
+	battery and heat weapon too, its stand-in. Its label Halo 2's type's,
+	"ds", which the players' graphs' support class has) */
+	{ "sentinel_beam", "objects\\characters\\sentinel_aggressor\\weapons\\beam\\sentinel_aggressor_beam",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "ds" },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -478,6 +506,20 @@ static struct
 	/* the kit's pistol (NONE: none): the multiplayer start's second weapon,
 	Halo 2's SMG where no magnum stands for it */
 	long kit_pistol;
+	/* the weapons' looping sounds (Halo 2's lsnd attachments scaled by its
+	firing or its overheat): looping sound tags after the grenades', each
+	its weapon's (h2w.weapons'), its function (this engine's weapon export:
+	primary firing, overheated), its start, loop and stop sounds
+	(h2w.sounds', NONE none), gain (linear) and fades */
+	long loop_count;
+	struct h2w_loop
+	{
+		long weapon;
+		short mode;
+		short sounds[3];
+		float gain, fade[2];
+		char name[32];
+	} loops[H2W_MAXIMUM_LOOPS];
 } h2w;
 
 /* (h2_vehicles.c, at this file's end) */
@@ -3341,6 +3383,9 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 		w->recoil_function = h2w_read_short(cache, block + 0xC0);
 		w->projectiles_per_shot = h2w_read_short(cache, block + 0x6A);
 		w->heat_per_round = h2w_read_real(cache, block + 0xA4);
+		w->age_per_round = h2w_read_real(cache, block + 0xA8);
+		for (i = 0; i < 3; i++)
+			w->barrel_offset[i] = h2w_read_real(cache, block + 0x7C + 4 * i);
 		w->distribution_angle = h2w_read_real(cache, block + 0x6C);
 		projectile = h2_cache_reference(cache, block + 0x8C);
 		h2w_projectile_read(cache, projectile, &w->projectiles[0]);
@@ -3366,8 +3411,10 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			}
 		}
 	}
-	for (i = 0; i < 6; i++)
+	for (i = 0; i < 7; i++)
 		w->heat[i] = h2w_read_real(cache, t.address + 0x150 + 4 * i);
+	for (i = 0; i < 4; i++)
+		w->age_penalties[i] = h2w_read_real(cache, t.address + 0x254 + 4 * i);
 	/* its melee: the damage pyramid (0x1B0 width, 0x1B4 height, 0x1B8
 	depth), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
 	for (i = 0; i < 3; i++)
@@ -3768,6 +3815,76 @@ H2_ALIGN static void h2w_grenade_read(struct h2_cache *cache, char const *name, 
 	}
 }
 
+/* a made weapon's (h2w.weapons' index) looping sounds: Halo 2's
+attachments (weap @94, 0x18 each: the type at 0, its marker at 8, its
+change colour at 0xC, its primary scale's function name at 0x10) of looping sounds scaled by its
+firing (the Sentinel Beam's sentinel_gun: "audio_firing", its function of
+primary_firing) or its overheat ("overheated"), their first track's (lsnd
+@24, the tracks: gain in dB at 8, fades in and out at 0xC and 0x10, its in,
+loop and out sounds at 0x14, 0x1C and 0x24) */
+H2_ALIGN static void h2w_loops_read(struct h2_cache *cache, long weapon)
+{
+	struct h2w_weapon const *w = h2w.weapons[weapon];
+	struct h2_cache_tag t, l;
+	long count, i, track_count, k;
+	unsigned long attachments, tracks;
+
+	if (getenv("HALO_H2_NO_WEAPON_LOOPS") || !h2_cache_tag_get(cache, w->h2_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x94, 0x18, &count, &attachments))
+	{
+		return;
+	}
+	h2w.weapons[weapon]->sounds_only = count > 0;
+	for (i = 0; i < count; i++)
+	{
+		long type = h2_cache_reference(cache, attachments + 0x18 * (unsigned long)i);
+		struct h2_cache_tag a;
+
+		if (type == NONE || !h2_cache_tag_get(cache, type, &a) || a.group_tag != 'lsnd')
+			h2w.weapons[weapon]->sounds_only = FALSE;
+	}
+	for (i = 0; i < count && h2w.loop_count < H2W_MAXIMUM_LOOPS; i++)
+	{
+		unsigned long q = attachments + 0x18 * (unsigned long)i;
+		long lsnd = h2_cache_reference(cache, q);
+		char scale[64];
+		struct h2w_loop *o;
+		short mode;
+
+		h2w_name(cache, h2_cache_read32(cache, q + 0x10), scale, sizeof(scale));
+		mode = strstr(scale, "firing") ? _weapon_function_primary_firing : strstr(scale, "overheat") ? _weapon_function_overheated :
+			_weapon_function_none;
+		if (mode == _weapon_function_none || lsnd == NONE || !h2_cache_tag_get(cache, lsnd, &l) || l.group_tag != 'lsnd' ||
+			!h2_cache_block(cache, l.address + 0x24, 0x2C, &track_count, &tracks) || track_count < 1)
+		{
+			continue;
+		}
+		o = &h2w.loops[h2w.loop_count];
+		memset(o, 0, sizeof(*o));
+		o->weapon = weapon;
+		o->mode = mode;
+		snprintf(o->name, sizeof(o->name), "%s", mode == _weapon_function_primary_firing ? "firing loop" : "overheated loop");
+		/* (Halo 2's gain in decibels: -3 the hum's, -9 the hiss's) */
+		o->gain = (float)pow(10.0, h2w_read_real(cache, tracks + 8) / 20.0);
+		if (!(o->gain > 0.0f) || o->gain > 1.0f)
+			o->gain = 1.0f;
+		o->fade[0] = h2w_read_real(cache, tracks + 0xC);
+		o->fade[1] = h2w_read_real(cache, tracks + 0x10);
+		for (k = 0; k < 3; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, tracks + 0x14 + 8 * (unsigned long)k, 8);
+
+			o->sounds[k] = p && read32(p) == 'snd!' ? h2w_sound(cache, h2_cache_tag_from_handle(cache, read32(p + 4))) : NONE;
+		}
+		if (o->sounds[1] == NONE)
+			continue;
+		h2w.loop_count++;
+		platform_log("h2 weapons: %s: %s %s (gain %.2f, fades %.2f %.2f s): in %s, loop %s, out %s", w->name, o->name,
+			h2_cache_tag_name(cache, lsnd), o->gain, o->fade[0], o->fade[1], o->sounds[0] != NONE ? h2w.sounds[o->sounds[0]] : "-",
+			h2w.sounds[o->sounds[1]], o->sounds[2] != NONE ? h2w.sounds[o->sounds[2]] : "-");
+	}
+}
+
 H2_ALIGN static void h2_weapons_gather(struct build *build)
 {
 	long k;
@@ -3776,6 +3893,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 
 	h2w.count = 0;
 	h2w.sound_count = 0;
+	h2w.loop_count = 0;
 	if (getenv("HALO_H2_NO_WEAPONS") || !h2_cache_is_mcc(build->cache))
 		return;
 	for (k = 0; k < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && h2w.count < H2W_MAXIMUM_WEAPONS; k++)
@@ -3797,7 +3915,10 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		/* (one with a world model and its first-person model and animations
 		only: else the stand-in stays) */
 		if (w && w->world.model != NONE && w->first_person.model != NONE && w->graph)
+		{
 			h2w.weapons[h2w.count++] = w;
+			h2w_loops_read(build->cache, h2w.count - 1);
+		}
 		else if (w)
 		{
 			platform_log("h2 weapons: %s not made (its models or animations could not be read): the stand-in stays",
@@ -3854,6 +3975,12 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 
 H2_ALIGN static long h2_weapons_tag_count(void)
 {
+	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count() + h2w.sound_count + H2W_GRENADE_COUNT + h2w.loop_count;
+}
+
+/* the looping sounds' first tag (from the weapons' first) */
+H2_ALIGN static long h2w_loop_first(void)
+{
 	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count() + h2w.sound_count + H2W_GRENADE_COUNT;
 }
 
@@ -3868,6 +3995,15 @@ H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char 
 {
 	struct h2w_weapon const *w;
 
+	/* (after the grenades' stuck damage: the looping sounds) */
+	if (index >= h2w_sound_first() + h2w.sound_count + H2W_GRENADE_COUNT)
+	{
+		struct h2w_loop const *l = &h2w.loops[index - h2w_sound_first() - h2w.sound_count - H2W_GRENADE_COUNT];
+
+		*group = 'lsnd';
+		snprintf(text, size, "h2\\weapons\\%s %s", h2w.weapons[l->weapon]->name, l->name);
+		return;
+	}
 	/* (after the sounds: each grenade's stuck damage) */
 	if (index >= h2w_sound_first() + h2w.sound_count)
 	{
@@ -4712,6 +4848,9 @@ H2_ALIGN static void h2w_fields_add(struct h2w_weapon const *w, long definition_
 	f->recoil_rise = h2w_per_tick(w->recoil_times[0]);
 	f->recoil_fall = h2w_per_tick(w->recoil_times[1]);
 	f->recoil_function = w->recoil_function;
+	/* (Halo 2's heat lost a second while overheated, weap @168: the
+	plasma rifle's and the Sentinel Beam's 0.35, slower than their 0.85) */
+	f->overheated_heat_loss = w->heat[1] > 0.0f && w->heat[6] > 0.0f && w->heat[6] <= 1.0f ? w->heat[6] : 0.0f;
 }
 
 struct h2_weapon_fields const *h2_weapon_fields_get(long definition_index)
@@ -4726,6 +4865,178 @@ struct h2_weapon_fields const *h2_weapon_fields_get(long definition_index)
 			return &h2w_fields[i];
 	}
 	return NULL;
+}
+
+/* the looping sounds' tags (h2w.loops', from first + h2w_loop_first()):
+a track each, Halo 2's in, loop and out (their sound tags h2w.sounds',
+from sound_first), gain and fades; heard as far as the weapons' sounds'
+template is */
+H2_ALIGN static void h2w_loops_write(struct region *r, unsigned long instances, long first)
+{
+	unsigned long template_root = h2w.kit_sound != NONE ? h2w_root(r, instances, h2w.kit_sound) : 0;
+	float distance = template_root ? readf(region_at(r, template_root + offsetof(struct sound_definition, maximum_distance))) : 0.0f;
+	long i, k;
+
+	for (i = 0; i < h2w.loop_count && !r->b.failed; i++)
+	{
+		struct h2w_loop const *l = &h2w.loops[i];
+		unsigned long root = region_alloc(r, sizeof(struct looping_sound_definition)), track;
+
+		if (r->b.failed)
+			return;
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2w_loop_first() + i) + 20), r->link + root);
+		write32(region_at(r, root + offsetof(struct looping_sound_definition, runtime_scripting_sound_index)), 0xFFFFFFFFUL);
+		writef(region_at(r, root + offsetof(struct looping_sound_definition, runtime_maximum_distance)), distance > 0.0f ? distance : 40.0f);
+		region_reference(r, root + offsetof(struct looping_sound_definition, continuous_damage_effect), 0, 0xFFFFFFFFUL);
+		track = region_block(r, root + offsetof(struct looping_sound_definition, tracks), 1, sizeof(struct looping_sound_track));
+		if (r->b.failed)
+			return;
+		writef(region_at(r, track + offsetof(struct looping_sound_track, gain)), l->gain);
+		writef(region_at(r, track + offsetof(struct looping_sound_track, fade_in_duration)), l->fade[0]);
+		writef(region_at(r, track + offsetof(struct looping_sound_track, fade_out_duration)), l->fade[1]);
+		for (k = 0; k < 3; k++)
+		{
+			unsigned long field = track + (k == 0 ? offsetof(struct looping_sound_track, start_sound) :
+				k == 1 ? offsetof(struct looping_sound_track, loop_sound) : offsetof(struct looping_sound_track, stop_sound));
+
+			region_reference(r, field, l->sounds[k] != NONE ? 'snd!' : 0,
+				l->sounds[k] != NONE ? tag_id(first + h2w_sound_first() + l->sounds[k]) : 0xFFFFFFFFUL);
+		}
+		region_reference(r, track + offsetof(struct looping_sound_track, alternate_loop_sound), 0, 0xFFFFFFFFUL);
+		region_reference(r, track + offsetof(struct looping_sound_track, alternate_stop_sound), 0, 0xFFFFFFFFUL);
+	}
+}
+
+/* a made weapon's (h2w.weapons' index weapon, its weap root) looping
+sounds attached: each on a function of its own - the weapon's export
+(function_modes: an A..D in) of its firing or overheat, an object function
+(A..D out) of that in alone, active while it is above none - the loop
+starting as it fires and its out playing as it stops; a weapon whose four
+of either are taken keeps none (logged) */
+H2_ALIGN static void h2w_loops_attach(struct region *r, unsigned long root, long weapon, long first)
+{
+	long i;
+
+	/* (Halo 2's attachments all looping sounds - the Sentinel Beam's: the
+	stand-in's lights - the plasma rifle's heat flares, which Halo 2's
+	beam has none of - and the functions and exports they and its model's
+	shaders read given up, every one free for the loops) */
+	for (i = 0; i < h2w.loop_count; i++)
+	{
+		if (h2w.loops[i].weapon == weapon && h2w.weapons[weapon]->sounds_only)
+		{
+			int k;
+
+			write32(region_at(r, root + offsetof(struct weapon_definition, object.attachments)), 0);
+			write32(region_at(r, root + offsetof(struct weapon_definition, object.attachments) + 4), 0);
+			write32(region_at(r, root + offsetof(struct weapon_definition, object.functions)), 0);
+			write32(region_at(r, root + offsetof(struct weapon_definition, object.functions) + 4), 0);
+			for (k = 0; k < 4; k++)
+				write16(region_at(r, root + offsetof(struct weapon_definition, weapon.function_modes) + 2 * k), _weapon_function_none);
+			break;
+		}
+	}
+
+	for (i = 0; i < h2w.loop_count && !r->b.failed; i++)
+	{
+		struct h2w_loop const *l = &h2w.loops[i];
+		unsigned long modes = root + offsetof(struct weapon_definition, weapon.function_modes);
+		unsigned long functions_field = root + offsetof(struct weapon_definition, object.functions);
+		unsigned long attachments_field = root + offsetof(struct weapon_definition, object.attachments);
+		long function_count = (long)read32(region_at(r, functions_field));
+		long attachment_count = (long)read32(region_at(r, attachments_field));
+		unsigned long old, block, function;
+		short input = NONE, k;
+
+		if (l->weapon != weapon)
+			continue;
+		for (k = 0; k < 4 && input == NONE; k++)
+		{
+			if ((short)read16(region_at(r, modes + 2 * k)) == l->mode)
+				input = k;
+		}
+		for (k = 0; k < 4 && input == NONE; k++)
+		{
+			if ((short)read16(region_at(r, modes + 2 * k)) == _weapon_function_none)
+			{
+				write16(region_at(r, modes + 2 * k), l->mode);
+				input = k;
+			}
+		}
+		if (getenv("HALO_H2_WEAPON_LOG"))
+		{
+			unsigned long fs = read32(region_at(r, functions_field + 4));
+
+			platform_log("h2 weapon fields: %s exports %d %d %d %d", h2w.weapons[weapon]->name, (short)read16(region_at(r, modes)),
+				(short)read16(region_at(r, modes + 2)), (short)read16(region_at(r, modes + 4)), (short)read16(region_at(r, modes + 6)));
+			for (k = 0; k < function_count && fs; k++)
+			{
+				struct object_function_definition *f = (struct object_function_definition *)region_at(r, fs - r->link +
+					sizeof(struct object_function_definition) * (unsigned long)k);
+
+				platform_log("h2 weapon fields: %s function %d: flags %lx type %d scale by %d period by %d add %d result by %d map %d "
+					"bounds %d %.2f..%.2f wobble %.2f square %.2f off with %d usage '%.31s'", h2w.weapons[weapon]->name, k,
+					(unsigned long)read32(&f->flags), (short)read16(&f->function_type), (short)read16(&f->scale_function_by_function_index),
+					(short)read16(&f->scale_period_by_function_index), (short)read16(&f->add_function_index),
+					(short)read16(&f->scale_result_by_function_index), (short)read16(&f->map_result_to_transition_function),
+					(short)read16(&f->bounds_mode), readf(&f->lower_bound), readf(&f->upper_bound), readf(&f->wobble_magnitude),
+					readf(&f->square_wave_threshold), (short)read16(&f->turn_off_with_function_index), f->usage);
+			}
+			fs = read32(region_at(r, attachments_field + 4));
+			for (k = 0; k < attachment_count && fs; k++)
+			{
+				unsigned char *a = region_at(r, fs - r->link + sizeof(struct object_attachment_definition) * (unsigned long)k);
+
+				platform_log("h2 weapon fields: %s attachment %d: %.4s '%.31s' scales %d %d color %d", h2w.weapons[weapon]->name, k,
+					(char const *)a, (char const *)a + 0x10, (short)read16(a + 0x30), (short)read16(a + 0x32), (short)read16(a + 0x34));
+			}
+		}
+		if (input == NONE || function_count >= 4 || function_count < 0)
+		{
+			platform_log("h2 weapons: %s: its %s left out (no function free: %ld object functions)", h2w.weapons[weapon]->name, l->name,
+				function_count);
+			continue;
+		}
+		/* (the functions: the stand-in's and one more) */
+		old = read32(region_at(r, functions_field + 4));
+		block = region_block(r, functions_field, function_count + 1, sizeof(struct object_function_definition));
+		if (r->b.failed)
+			return;
+		if (function_count && old)
+			memcpy(region_at(r, block), region_at(r, old - r->link), sizeof(struct object_function_definition) * (unsigned long)function_count);
+		function = block + sizeof(struct object_function_definition) * (unsigned long)function_count;
+		{
+			struct object_function_definition *f = (struct object_function_definition *)region_at(r, function);
+
+			write16(&f->function_type, 0);                       /* (one) */
+			write16(&f->scale_function_by_function_index, (short)(input + 1));
+			write16(&f->map_result_to_transition_function, 0);   /* (linear) */
+			writef(&f->lower_bound, 0.0f);
+			writef(&f->upper_bound, 1.0f);
+			writef(&f->runtime_reciprocal_bounds_range, 1.0f);
+			write16(&f->turn_off_with_function_index, NONE);
+			snprintf(f->usage, sizeof(f->usage), "%s", l->name);
+		}
+		/* (the attachments: the stand-in's and the loop, at the object's
+		origin, scaled by the function) */
+		old = read32(region_at(r, attachments_field + 4));
+		block = region_block(r, attachments_field, attachment_count + 1, sizeof(struct object_attachment_definition));
+		if (r->b.failed)
+			return;
+		if (attachment_count && old)
+			memcpy(region_at(r, block), region_at(r, old - r->link),
+				sizeof(struct object_attachment_definition) * (unsigned long)attachment_count);
+		{
+			unsigned long o = block + sizeof(struct object_attachment_definition) * (unsigned long)attachment_count;
+
+			memset(region_at(r, o), 0, sizeof(struct object_attachment_definition));
+			region_reference(r, o, 'lsnd', tag_id(first + h2w_loop_first() + i));
+			write16(region_at(r, o + offsetof(struct object_attachment_definition, primary_scale_function_reference)),
+				(short)(function_count + 1));
+		}
+		platform_log("h2 weapons: %s: its %s on its export %c in, object function %c out", h2w.weapons[weapon]->name, l->name,
+			'A' + input, (int)('A' + function_count));
+	}
 }
 
 H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, unsigned long instances, long first, long model_first,
@@ -5011,6 +5322,23 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_loss_per_second)), w->heat[4]);
 			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.heat_illumination)), w->heat[5]);
 		}
+		/* its battery (Halo 2's battery weapons: no magazine rounds, an age
+		a shot - the plasma rifle, the Sentinel Beam): the age's penalties
+		Halo 2's, and its "cannot fire at maximum age" (bit 11 in both
+		games) - a dead Sentinel Beam does not fire */
+		if (w->rounds_loaded <= 0 && w->age_per_round > 0.0f)
+		{
+			unsigned long flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
+
+			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_heat_recovery_penalty)), w->age_penalties[0]);
+			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_rate_of_fire_penalty)), w->age_penalties[1]);
+			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_misfire_start)), w->age_penalties[2]);
+			writef(region_at(r, root + offsetof(struct weapon_definition, weapon.age_misfire_chance)), w->age_penalties[3]);
+			flags &= ~FLAG(_weapon_cannot_fire_at_maximum_age_bit);
+			if (w->h2_flags & FLAG(_weapon_cannot_fire_at_maximum_age_bit))
+				flags |= FLAG(_weapon_cannot_fire_at_maximum_age_bit);
+			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags);
+		}
 		/* magazine */
 		magazines = h2w_block_copy(r, root + offsetof(struct weapon_definition, weapon.magazines), sizeof(struct weapon_magazine_definition));
 		if (magazines && w->rounds_loaded > 0)
@@ -5212,6 +5540,25 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			}
 			if (w->heat[1] > 0.0f)
 				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, heat_generated_per_round)), w->heat_per_round);
+			/* (a battery's age a round, Halo 2's: the Sentinel Beam's 0.003,
+			333 rounds - eleven seconds of its beam) */
+			if (w->rounds_loaded <= 0 && w->age_per_round > 0.0f)
+				writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, age_generated_per_round)), w->age_per_round);
+			/* (a player's projectile starting at Halo 2's barrel offset,
+			where it has one - the Sentinel Beam's beam from its muzzle, not
+			the eye: its contrail drawn from there; the rest keep the
+			stand-in's) */
+			if (w->barrel_offset[0] != 0.0f || w->barrel_offset[1] != 0.0f || w->barrel_offset[2] != 0.0f)
+			{
+				for (k = 0; k < 3; k++)
+					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, first_person_weapon_offset) + 4 * k),
+						w->barrel_offset[k]);
+			}
+			if (getenv("HALO_H2_WEAPON_LOG"))
+				platform_log("h2 weapon fields: %s heat: recovery %.3f overheated %.3f loss %.4f/s (overheated %.4f/s) %.4f a round; "
+					"age %.4f a round (penalties %.2f %.2f %.2f %.2f), %.1f rounds a second, behavior %d", w->name, w->heat[0], w->heat[1],
+					w->heat[4], w->heat[6], w->heat_per_round, w->age_per_round, w->age_penalties[0], w->age_penalties[1],
+					w->age_penalties[2], w->age_penalties[3], w->rounds_per_second, (int)w->trigger_behavior);
 			region_reference(r, triggers + offsetof(struct weapon_trigger_definition, projectile), 'proj', tag_id(weapon_index + 2));
 			/* (its triggers' magazines ones it has: items/weapons.c never
 			fires from a magazine a weapon does not have - the trigger locked at
@@ -5231,6 +5578,8 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				}
 			}
 		}
+		/* its looping sounds (the Sentinel Beam's hum and hiss) */
+		h2w_loops_attach(r, root, i, first);
 		/* the graph */
 		graph_root = region_alloc(r, sizeof(struct animation_graph));
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
@@ -5297,6 +5646,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 	/* the vehicles' tags after the weapons' */
 	h2_vehicles_write(build, r, instances, first + h2w.count * H2W_TAGS_PER_WEAPON, model_first);
 	h2w_sounds_write(r, instances, first + h2w_sound_first());
+	h2w_loops_write(r, instances, first);
 }
 
 H2_ALIGN static void h2_weapons_dispose(void)
