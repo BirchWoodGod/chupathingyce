@@ -81,6 +81,11 @@ enum tag_schema_field_flags
 	array of the game's: a Custom Edition map's tools went past it, and the
 	game takes the block as long as it is */
 	_tag_schema_tool_maximum_bit,
+	/* a block a Halo 2 level made at either tier may have more of than the
+	Xbox's maximum (tag_validate_allow_tool_maximums: a campaign level's
+	objects and their palettes - h2_campaign.h); a Custom Edition map's
+	maximum stays the game's */
+	_tag_schema_level_maximum_bit,
 	NUMBER_OF_TAG_SCHEMA_FIELD_FLAGS
 };
 
@@ -137,6 +142,11 @@ TAG_SCHEMA_END */
 
 /* ... whose maximum is the editing kit's (_tag_schema_tool_maximum_bit) */
 #define TAG_SCHEMA_TOOL_BLOCK(type, field, definition, maximum) 	{ _tag_schema_block, sizeof(struct tag_block), 1, FLAG(_tag_schema_tool_maximum_bit), 		TAG_SCHEMA_OFFSET(type, field, struct tag_block), (maximum), 0, 0, &(definition), NULL, #field }
+
+/* ... whose maximum a Halo 2 level may pass (_tag_schema_level_maximum_bit) */
+#define TAG_SCHEMA_LEVEL_BLOCK(type, field, definition, maximum) \
+	{ _tag_schema_block, sizeof(struct tag_block), 1, FLAG(_tag_schema_level_maximum_bit), \
+		TAG_SCHEMA_OFFSET(type, field, struct tag_block), (maximum), 0, 0, &(definition), NULL, #field }
 
 #define TAG_SCHEMA_DATA(type, field, maximum) \
 	{ _tag_schema_data, sizeof(struct tag_data), 1, 0, \
