@@ -216,6 +216,7 @@ struct shader
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
 	short sky_kind;
 	long sky_bitmap2;
+	float map_scale[2];         /* (a sky's) its moving map's u and v repeats; 0: 1 */
 	/* (S7: a powerup's - h2_weapons.c h2w_shell_shaders) 'spla', Halo 2's
 	plasma_shield: its colours facing and glancing (r, g, b, a each), its
 	two noise maps' scales and their movement a second; 'sgla', Halo 2's
@@ -2696,7 +2697,68 @@ H2_ALIGN static int h2_level_blue_windshield(void)
 	return config_boolean("game.h2_blue_windshield");
 }
 
-/* a three-channel glow map (illum_3_channel: its red, green and blue each
+/* a shader's map animations as its compiled postprocess definition has
+them (0x20, 0x7C each): its animation properties (0x3C, 0x14 each: input
+name, range name, time period 8, function data 0xC) and their references
+(0x44, 4 each: the property's type in the high half - 1 scale x, 2 scale
+y, 4 translation x, 5 translation y -, its index in the low). A
+translation whose function ramps (its first byte 0, its bounds at 4 and 8)
+slides a repeat each period; a scale's constant (its first byte 1) is at 4.
+Read off Zanzibar's clouds_low against its H2EK tag (cloud_map: translation
+x 20 s, y 30 s, scale 5 x 5). The first of each kind is kept (the template's
+first map's, its moving one) */
+H2_ALIGN static void shader_map_animation(struct build *build, unsigned long shader_address, float *scroll_u, float *scroll_v,
+	float *scale_u, float *scale_v)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, property_count, reference_count, k;
+	unsigned long definitions, properties, references;
+
+	*scroll_u = *scroll_v = 0.0f;
+	*scale_u = *scale_v = 1.0f;
+	if (!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties) ||
+		!h2_cache_block(cache, definitions + 0x44, 4, &reference_count, &references))
+	{
+		return;
+	}
+	for (k = 0; k < reference_count; k++)
+	{
+		unsigned long reference = h2_cache_read32(cache, references + 4 * k);
+		long type = (long)(reference >> 16), index = (long)(reference & 0xFFFF);
+		unsigned char const *property = index < property_count ? h2_cache_at(cache, properties + 0x14 * index, 0x14) : NULL;
+		long data_size;
+		unsigned char const *data;
+		float period, low, high, value;
+
+		if (!property)
+			continue;
+		memcpy(&period, property + 8, 4);
+		data_size = read32(property + 0xC);
+		data = data_size >= 12 ? h2_cache_at(cache, read32(property + 0x10), 12) : NULL;
+		if (!data)
+			continue;
+		memcpy(&low, data + 4, 4);
+		memcpy(&high, data + 8, 4);
+		memcpy(&value, data + 4, 4);
+		if ((type == 4 || type == 5) && data[0] == 0 && period > 0.0f && high != low)
+		{
+			float *scroll = type == 4 ? scroll_u : scroll_v;
+
+			if (*scroll == 0.0f)
+				*scroll = period / fabsf(high - low);
+		}
+		else if ((type == 1 || type == 2) && data[0] == 1 && value > 0.0f && value < 1000.0f)
+		{
+			float *scale = type == 1 ? scale_u : scale_v;
+
+			if (*scale == 1.0f)
+				*scale = value;
+		}
+	}
+}
+
+/* a three-channel glow map (illum_3_channel:/* a three-channel glow map (illum_3_channel: its red, green and blue each
 a channel the shader colours - Desolation's jump pads) made one map of a
 colour: each texel's brightest channel times colour, 32-bit; NONE if it
 cannot be */
@@ -2860,8 +2922,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				s->sky_kind = _sky_kind_alpha_clouds;
 				s->sky_bitmap2 = map_count > 1 ? maps[1] : NONE;
 				s->blend = 0 | 0x100;
-				/* (coag_cloudcover's cloud_map: across once in 120 s) */
-				s->scroll_u = 120.0f;
+				/* (its cloud map's own animation: coag_cloudcover's across
+				in 120 s; Zanzibar's clouds_low 20 s along u, 30 s along v,
+				tiled 5 times; its sky_dome still - a fixed 120 s along u
+				turned the dome about the zenith) */
+				if (!getenv("HALO_H2_SKY_SCROLL_OLD"))
+					shader_map_animation(build, t.address, &s->scroll_u, &s->scroll_v, &s->map_scale[0], &s->map_scale[1]);
+				else
+					s->scroll_u = 120.0f;
 			}
 			else if (strstr(template_name, "sky_two_add"))
 			{
@@ -5616,7 +5684,7 @@ replicate), added; add_two: the two multiplied, added; alpha_clouds: the
 cloud map's colour times the mask's, the mask's alpha, alpha blended. The
 first map drifts along u a repeat each scroll_u seconds */
 H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, short kind, unsigned long first_id,
-	unsigned long second_id, short blend, float scroll_u, float scroll_v)
+	unsigned long second_id, short blend, float scroll_u, float scroll_v, float const *scale)
 {
 	unsigned long maps;
 	int k;
@@ -5673,6 +5741,10 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 			write16(o + 0xB6, 6);
 			writef(o + 0xB8, scroll_v);
 		}
+		if (scale && scale[0] > 0.0f)
+			writef(o + 0x54, scale[0]);
+		if (scale && scale[1] > 0.0f)
+			writef(o + 0x58, scale[1]);
 	}
 }
 
@@ -12322,7 +12394,7 @@ H2_ALIGN boolean h2_level_build(
 			{
 				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
 					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
-					build->shaders[i].scroll_v);
+					build->shaders[i].scroll_v, build->shaders[i].map_scale);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi')
