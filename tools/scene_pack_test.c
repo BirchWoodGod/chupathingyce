@@ -150,6 +150,19 @@ long scene_pack_find(void *tags, unsigned long group_tag, char const *path);
 
 /* ---------- the game's few functions the objects call */
 
+/* (tag_relocate.c: the game's current tag cache - the fixed one here; a
+Halo 2 level's large one, source/cache/physical_memory_map.c, is the game's
+only) */
+unsigned char *physical_memory_tag_cache_relocation_bits(void)
+{
+	return NULL;
+}
+
+long physical_memory_tag_cache_size(void)
+{
+	return 0x1600000;
+}
+
 static int quiet;
 
 void tag_validate_report(char const *message)

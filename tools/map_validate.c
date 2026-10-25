@@ -60,6 +60,19 @@ usage: map_validate [--strict] [--quiet] [--maps folder] [--fuzz iterations [--s
 #include "../port/linux/game/cache_file_formats.h"
 #include "../port/linux/include/tag_relocate.h"
 
+/* (tag_relocate.c: the game's current tag cache - the fixed one here; a
+Halo 2 level's large one, source/cache/physical_memory_map.c, is the game's
+only) */
+unsigned char *physical_memory_tag_cache_relocation_bits(void)
+{
+	return NULL;
+}
+
+long physical_memory_tag_cache_size(void)
+{
+	return 0x1600000;
+}
+
 /* ---------- constants */
 
 enum
