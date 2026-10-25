@@ -9019,6 +9019,33 @@ H2_ALIGN boolean h2_level_build(
 
 				if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
 					stand_in_itmc[n] = itmc_count++;
+				/* (the placements left out, named in halo.log: the level's
+				missing weapons and vehicles - an item collection no stand-in
+				is for; a placement of no collection is a game type's marker) */
+				if (collection != NONE && n == NONE)
+				{
+					char const *name;
+					long k, same = 0;
+
+					for (k = 0; k < i; k++)
+					{
+						long earlier = h2_cache_reference(build->cache, netgame_items + 0x90 * k + 0x58);
+
+						if (earlier == collection)
+							same = 1;
+					}
+					if (!same)
+					{
+						long placed = 0;
+
+						for (k = i; k < netgame_count; k++)
+							placed += h2_cache_reference(build->cache, netgame_items + 0x90 * k + 0x58) == collection;
+						/* (its name read last: the cache's reads may move it) */
+						name = h2_cache_tag_name(build->cache, collection);
+						platform_log("h2 level: netgame item %s: no stand-in, %ld placement%s left out",
+							name ? name : "?", placed, placed == 1 ? "" : "s");
+					}
+				}
 			}
 			/* (and the item collections a player starts with: the
 			starting equipment's six at 0x3C, as this engine's starting
