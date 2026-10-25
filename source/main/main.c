@@ -2648,6 +2648,14 @@ static void main_won_map_private(
 		its next map */
 		char const *next_level_name = custom_edition_maps_campaign_next_level(main_globals.soloplayer_map_name);
 
+		/* port: a Halo 2 campaign level goes on to Halo 2's next
+		(h2_campaign.c) */
+		if (!next_level_name)
+		{
+			char const *h2_campaign_next_level(char const *map_name);
+
+			next_level_name = h2_campaign_next_level(main_globals.soloplayer_map_name);
+		}
 		if (next_level_name)
 		{
 			error(_error_silent, "won '%s': on to '%s'", main_globals.soloplayer_map_name, next_level_name);
@@ -4605,7 +4613,7 @@ static void main_test_commands_update(
 	static float pan[7];
 	static long pan_start;
 	static int parsed = 0;
-	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; } commands[160];
+	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; } commands[400];
 	static short command_count;
 	/* ("M" commands: the maps loaded when the last one ran) */
 	static unsigned long after_map_generation;
@@ -4777,6 +4785,14 @@ static void main_test_commands_update(
 		/* (@census: how many objects of each type there are, and how many
 		of them stand in the loaded BSP - a Halo 2 campaign level's
 		placements per BSP, h2_campaign.h) */
+		/* (@threads: the running script threads and what each waits on,
+		hs_runtime.c: a level's playthrough blockers) */
+		else if (!strcmp(commands[index].command, "@threads"))
+		{
+			void hs_runtime_log_threads(void);
+
+			hs_runtime_log_threads();
+		}
 		else if (!strcmp(commands[index].command, "@census"))
 		{
 			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",

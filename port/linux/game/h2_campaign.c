@@ -13,6 +13,7 @@ in them (h2_campaign.h).
 #include "h2_rules.h"
 #include "h2_campaign.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -435,4 +436,38 @@ H2_ALIGN struct h2_scripts_native const *h2_campaign_natives(
 {
 	*count = (long)NUMBEROF(campaign_natives);
 	return campaign_natives;
+}
+
+/* Halo 2's campaign in order (its maps' names: no 02, which Halo 2 cut) */
+static char const *const h2_campaign_levels[] =
+{
+	"00a_introduction", "01a_tutorial", "01b_spacestation", "03a_oldmombasa", "03b_newmombasa", "04a_gasgiant",
+	"04b_floodlab", "05a_deltaapproach", "05b_deltatowers", "06a_sentinelwalls", "06b_floodzone", "07a_highcharity",
+	"07b_forerunnership", "08a_deltacliffs", "08b_deltacontrol",
+};
+
+char const *h2_campaign_next_level(
+	char const *map_name)
+{
+	static char next[128];
+	char const *last;
+	size_t length;
+	short k;
+
+	if (!map_name)
+		return NULL;
+	last = strrchr(map_name, '\\');
+	last = last ? last + 1 : map_name;
+	length = strlen(last);
+	for (k = 0; k + 1 < (short)NUMBEROF(h2_campaign_levels); k++)
+	{
+		if (strlen(h2_campaign_levels[k]) == length && !strncasecmp(last, h2_campaign_levels[k], length))
+		{
+			/* (as the Halo 2 menus start a level: its scenario's path) */
+			snprintf(next, sizeof(next), "scenarios\\solo\\%s\\%s", h2_campaign_levels[k + 1], h2_campaign_levels[k + 1]);
+			return next;
+		}
+	}
+
+	return NULL;
 }
