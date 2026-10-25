@@ -7887,6 +7887,10 @@ H2_ALIGN static long ai_lookup_weapon(void *context, long h2_weapon)
 	/* (the campaign's names for the multiplayer's weapons) */
 	if (k == NONE && name && strstr(name, "energy_blade"))
 		k = netgame_stand_in("energy_sword");
+	/* (the Hunter's arm cannon: the rocket launcher, its graph's "rl" -
+	h2_animation.c) */
+	if (k == NONE && name && strstr(name, "hunter_particle_cannon"))
+		k = netgame_stand_in("rocket_launcher");
 
 	return k != NONE && netgame_stand_ins[k].group == 'weap' ? c->stand_in_kit[k] : NONE;
 }

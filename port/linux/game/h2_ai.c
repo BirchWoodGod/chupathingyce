@@ -4629,8 +4629,29 @@ H2_ALIGN void h2_ai_update(
 		struct actor_datum *actor, *best = NULL;
 		long best_index = NONE;
 
+		/* (HALO_H2_AI_TEST_CAMERA_SQUAD=name: that squad's first living
+		actor, fighting or not) */
+		if (getenv("HALO_H2_AI_TEST_CAMERA_SQUAD"))
+		{
+			short q;
+
+			for (q = 0; q < rt.squad_count && !best; q++)
+			{
+				long actors[RT_MAXIMUM_ACTORS];
+				short n, k;
+
+				if (strcmp(rt.squads[q].name, getenv("HALO_H2_AI_TEST_CAMERA_SQUAD")))
+					continue;
+				n = actors_of(q, actors, RT_MAXIMUM_ACTORS);
+				for (k = 0; k < n && !best; k++)
+				{
+					if (actor_alive(actors[k]))
+						best = actor_get(actors[k]), best_index = actors[k];
+				}
+			}
+		}
 		data_iterator_new(&iterator, actor_data);
-		while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+		while (!getenv("HALO_H2_AI_TEST_CAMERA_SQUAD") && (actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
 		{
 			if (!actor_alive(iterator.datum_index) || actor->state.action != _actor_action_fight)
 				continue;

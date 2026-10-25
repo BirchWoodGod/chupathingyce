@@ -737,8 +737,12 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 			if (!b)
 				continue;
 			stride = bs / (unsigned long)vertex_count;
-			if (type == 0x01 || type == 0x02 || type == 0x04 || type == 0x06)
+			/* (0x08: the Jackal's body's, Johnson's head's, as 0x04 - a position
+			and four nodes and weights) */
+			if (type == 0x01 || type == 0x02 || type == 0x04 || type == 0x06 || type == 0x08)
 			{
+				if (type == 0x08)
+					type = 0x04;
 				if (stride < 12 || (type != 0x01 && stride < 16) || ((type == 0x04 || type == 0x06) && stride < 20))
 					goto done;
 				for (k = 0; k < vertex_count; k++)
@@ -824,7 +828,20 @@ H2_ALIGN static boolean geometry_make(struct h2_cache *cache, struct made_biped 
 			}
 		}
 		if (!have_position || !have_uv || !have_frame)
+		{
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				char types[64];
+
+				types[0] = 0;
+				for (i = 0; i < (long)(s.descriptors_size / 32) && i < 8; i++)
+					snprintf(types + strlen(types), sizeof(types) - strlen(types), " %02x/%lu", s.descriptors[32 * i],
+						s.buffers[i] ? s.buffer_sizes[i] / (unsigned long)vertex_count : 0UL);
+				platform_log("h2 bipeds: %s: section %d: buffers%s (position %d uv %d frame %d)", biped->name, (int)section_index,
+					types, have_position, have_uv, have_frame);
+			}
 			goto done;
+		}
 	}
 	/* the parts: strips (or lists, flag bit 3) made this engine's strips,
 	a part each material */
@@ -1435,6 +1452,10 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 			}
 			if (region->permutations[region->permutation_count].geometry[H2_BIPED_DETAIL_LEVELS - 1] != NONE)
 				region->permutation_count++;
+			else if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 bipeds: %s: region %s permutation %s: no geometry made (sections %d %d %d %d %d)", biped->name,
+					region->name, region->permutations[region->permutation_count].name, (int)read16(p + 4), (int)read16(p + 6),
+					(int)read16(p + 8), (int)read16(p + 10), (int)read16(p + 12));
 		}
 		/* (the model's default variant's permutation first - the one an
 		object shows unless chosen; none named: an empty permutation, the
