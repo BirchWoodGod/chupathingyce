@@ -4746,6 +4746,36 @@ static void main_test_commands_update(
 						(int)object_header_get(iterator.index)->cluster_index);
 			}
 		}
+		/* (@census: how many objects of each type there are, and how many
+		of them stand in the loaded BSP - a Halo 2 campaign level's
+		placements per BSP, h2_campaign.h) */
+		else if (!strcmp(commands[index].command, "@census"))
+		{
+			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",
+				"garbage", "projectile", "scenery", "machine", "control", "light fixture", "placeholder", "sound scenery" };
+			long counts[NUMBER_OF_OBJECT_TYPES], in_bsp[NUMBER_OF_OBJECT_TYPES];
+			struct object_iterator iterator;
+			struct object_datum *object;
+			short type;
+
+			csmemset(counts, 0, sizeof(counts));
+			csmemset(in_bsp, 0, sizeof(in_bsp));
+			object_iterator_new(&iterator, -1, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				if (object->object.type < 0 || object->object.type >= NUMBER_OF_OBJECT_TYPES)
+					continue;
+				counts[object->object.type]++;
+				if (!TEST_FLAG(object->object.flags, _object_outside_of_map_bit))
+					in_bsp[object->object.type]++;
+			}
+			for (type = 0; type < NUMBER_OF_OBJECT_TYPES; type++)
+			{
+				if (counts[type])
+					platform_log("census (bsp %d): %s %ld (%ld in the bsp)", (int)global_structure_bsp_index_get(),
+						type_names[type], counts[type], in_bsp[type]);
+			}
+		}
 		/* (@vstat: each vehicle's place, speed in world units a second,
 		turn rate in degrees a second, uprightness in degrees and body;
 		Halo 2's vehicles' handling and damage tests, h2_vehicles.c) */

@@ -126,7 +126,12 @@ enum
 	Xbox's 100, tag_schema_scenario.c - and its BSPs) */
 	CAMPAIGN_MAXIMUM_INSTANCE_SCENERIES = 1500,
 	CAMPAIGN_MAXIMUM_BSPS = 16,
-	MAXIMUM_LEVEL_TRIGGER_VOLUMES = 256,   /* (scenario.h's MAXIMUM_TRIGGER_VOLUMES_PER_SCENARIO) */
+	MAXIMUM_LEVEL_TRIGGER_VOLUMES = 256,
+	/* (the scenario's kinds of object: a multiplayer level's 99, the
+	scenery palette's 100 less one; a campaign level's every scenery,
+	crate, machine and control kind - 01b has 162) */
+	MAXIMUM_LEVEL_OBJECTS = 400,
+	MAXIMUM_LEVEL_OBJECT_NAMES = 512,   /* (scenario.h's MAXIMUM_OBJECT_NAMES_PER_SCENARIO) */   /* (scenario.h's MAXIMUM_TRIGGER_VOLUMES_PER_SCENARIO) */
 };
 
 /* ---------- structures */
@@ -333,6 +338,12 @@ struct object_placed
 	float rotation[3];      /* yaw, pitch, roll (radians) */
 	float scale;            /* Halo 2's (0x20; 0 its default, 1): the beach bushes' 2 to 4 */
 	struct h2_objanim_placement device;   /* (a machine's or control's groups) */
+	/* (a campaign level's: the BSPs Halo 2 places it in, a bit each; made
+	only by a script - Halo 2's "not automatically"; its name, Halo 2's
+	object name index) */
+	unsigned short bsps;
+	boolean not_automatic;
+	short name;
 };
 
 struct build
@@ -431,6 +442,7 @@ struct build
 	short scenery_limit;
 	short scenery_split;
 	short sea_floor_plus1;      /* (the sea floor's shader + 1: made once) */
+	long object_limit;          /* (objects' kinds: 99, a campaign level's MAXIMUM_LEVEL_OBJECTS) */
 };
 
 /* a structure BSP of the level: what level_gather gathered of it, until
@@ -5719,7 +5731,7 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 		if (build->objects[i].h2_tag == tag)
 			return (short)i;
 	}
-	if (build->object_count >= 99 || !h2_cache_tag_get(cache, tag, &t) ||
+	if (build->object_count >= build->object_limit || !h2_cache_tag_get(cache, tag, &t) ||
 		!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
 	{
 		if (getenv("HALO_H2_DEBUG"))
@@ -5849,6 +5861,48 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 	return (short)build->object_count++;
 }
 
+/* (a campaign level's) a placement of this engine's (scenario_object_datum)
+given what Halo 2 says of it: the BSPs it is in (h2_campaign.h's mark and
+bits), "not automatically" as this engine's not automatic bit (a script
+makes it, by its name), its name if the scenario's names have it */
+H2_ALIGN static void campaign_placement_write(unsigned char *o, unsigned short bsps, boolean not_automatic, short name,
+	long name_count)
+{
+	o[H2_CAMPAIGN_PLACEMENT_MARK_OFFSET] = H2_CAMPAIGN_PLACEMENT_MARK;
+	write16(o + H2_CAMPAIGN_PLACEMENT_BSPS_OFFSET, bsps);
+	write16(o + 4, (read16(o + 4) & ~1) | (not_automatic ? 1 : 0));
+	write16(o + 2, name >= 0 && name < name_count ? name : -1);
+}
+
+/* a Halo 2 object placement's (the scenario's object datum: its palette
+entry at 0, name 2, placement flags 4, position 8, rotation 0x14, scale
+0x20, manual BSP flags 0x24, origin BSP 0x2C, BSP policy 0x30) BSPs, a bit
+each: its policy's - always placed every BSP, manual BSP placement its
+manual flags, the default its origin BSP (none: every BSP) */
+enum
+{
+	H2_PLACEMENT_SIZE = 0x34,
+	H2_PLACEMENT_NOT_AUTOMATIC = 1 << 0,
+	H2_PLACEMENT_NEVER_PLACED = 1 << 6,
+};
+
+H2_ALIGN static unsigned short h2_placement_bsps(unsigned char const *p)
+{
+	short origin = read16(p + 0x2C);
+	unsigned short manual = (unsigned short)read16(p + 0x24);
+
+	switch (p[0x30])
+	{
+	case 1:
+		return 0xFFFF;
+	case 2:
+		if (manual)
+			return manual;
+		break;
+	}
+	return origin >= 0 && origin < 16 ? (unsigned short)(1 << origin) : 0xFFFF;
+}
+
 /* the scenario's objects: its scenery (0x50, 0x5C each; palette 0x58),
 crates (0x328, 0x4C; 0x330), machines (0xA8, 0x48; 0xB0) and controls
 (0xB8, 0x44; 0xC0) - each its palette entry at 0, position at 8,
@@ -5880,12 +5934,15 @@ H2_ALIGN static void objects_gather(struct build *build)
 		}
 		for (i = 0; i < count; i++)
 		{
-			unsigned char const *p = h2_cache_at(cache, placements + kinds[k].size * i, 0x20);
+			unsigned char const *p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
 			short entry = p ? read16(p) : -1;
 			short object;
 			struct object_placed *grown;
 
 			if (entry < 0 || entry >= palette_count)
+				continue;
+			/* (Halo 2's "never placed": not made, a script neither) */
+			if (read32(p + 4) & H2_PLACEMENT_NEVER_PLACED)
 				continue;
 			/* (debug) HALO_H2_SKIP_OBJECTS "name,name": those left out */
 			if (getenv("HALO_H2_SKIP_OBJECTS"))
@@ -5917,6 +5974,10 @@ H2_ALIGN static void objects_gather(struct build *build)
 			memcpy(grown->position, p + 8, 12);
 			memcpy(grown->rotation, p + 0x14, 12);
 			grown->scale = readf((unsigned char const *)h2_cache_at(cache, placements + kinds[k].size * i + 0x20, 4));
+			p = h2_cache_at(cache, placements + kinds[k].size * i, H2_PLACEMENT_SIZE);
+			grown->bsps = p ? h2_placement_bsps(p) : 0xFFFF;
+			grown->not_automatic = p && (read32(p + 4) & H2_PLACEMENT_NOT_AUTOMATIC);
+			grown->name = p ? read16(p + 2) : NONE;
 			/* (a machine's or control's power and position groups) */
 			memset(&grown->device, 0, sizeof(grown->device));
 			if (build->objects[object].anim && kinds[k].machine)
@@ -8842,7 +8903,7 @@ H2_ALIGN boolean h2_level_build(
 	animation graphs) */
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
-	long object_collision_first, object_collision_count = 0, object_collision[100];
+	long object_collision_first, object_collision_count = 0, object_collision[MAXIMUM_LEVEL_OBJECTS];
 	long haze_index = NONE;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
@@ -8856,9 +8917,11 @@ H2_ALIGN boolean h2_level_build(
 	short *shader_soso = NULL, *soso_shader = NULL, *object_graph = NULL;
 	/* (the animated objects' collision models, h2_objanim.c: one an object) */
 	long objcoll_first, objcoll_count = 0;
-	short object_coll[100];
+	short object_coll[MAXIMUM_LEVEL_OBJECTS];
 	/* (the controls' prompts, h2_objanim.c: one string list, NONE none) */
 	long object_names_index = NONE;
+	/* (a campaign level's object names, Halo 2's: its placements name them) */
+	long object_name_count = 0;
 	long sky = NONE;
 	unsigned long lightmap_file_offset;
 	unsigned long scenario_root, instances_offset = 0;
@@ -8903,6 +8966,7 @@ H2_ALIGN boolean h2_level_build(
 	build->bsp_selected = NONE;
 	build->scenery_limit = campaign ? CAMPAIGN_MAXIMUM_INSTANCE_SCENERIES : 200;
 	build->scenery_split = campaign ? build->scenery_limit : 100;
+	build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
 	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
 	{
 		build_fail(build, why);
@@ -9190,14 +9254,14 @@ H2_ALIGN boolean h2_level_build(
 		struct h2_objanim const *anim = build->objects[i].anim;
 
 		object_graph[i] = build->objects[i].gear || (anim && h2_objanim_has_graph(anim)) ? (short)graph_count++ : NONE;
-		object_coll[i] = i < 100 && anim && h2_objanim_has_collision(anim) ? (short)objcoll_count++ : NONE;
+		object_coll[i] = i < MAXIMUM_LEVEL_OBJECTS && anim && h2_objanim_has_collision(anim) ? (short)objcoll_count++ : NONE;
 	}
 	soso_first = scenery_first + build->scenery_count;
 	model_first = soso_first + soso_count;
 	object_first = model_first + build->model_count;
 	graph_first = object_first + build->object_count;
 	object_collision_first = graph_first + graph_count;
-	for (i = 0; i < build->object_count && i < 100; i++)
+	for (i = 0; i < build->object_count && i < MAXIMUM_LEVEL_OBJECTS; i++)
 		object_collision[i] = build->objects[i].collision != NONE ? object_collision_count++ : NONE;
 	objcoll_first = object_collision_first + object_collision_count;
 	itmc_first = objcoll_first + objcoll_count;
@@ -9582,6 +9646,33 @@ H2_ALIGN boolean h2_level_build(
 					}
 				}
 				platform_log("h2 level: %ld trigger volumes, %ld of %ld bsp switch volumes", volume_count, valid, switch_count);
+				/* its object names (0x48, 0x24 each: the name, then two words
+				the game fills - object_names_postprocess - as this engine's):
+				a script's object_create makes a "not automatically" object
+				by its name */
+				{
+					long name_count;
+					unsigned long h2_names, names;
+
+					if (h2_cache_block(build->cache, scenario.address + 0x48, 0x24, &name_count, &h2_names) && name_count > 0)
+					{
+						if (name_count > MAXIMUM_LEVEL_OBJECT_NAMES)
+							name_count = MAXIMUM_LEVEL_OBJECT_NAMES;
+						names = region_block(&tags, scenario_root + 0x204, name_count, 0x24);
+						for (n = 0; n < name_count && !tags.b.failed; n++)
+						{
+							unsigned char const *h = h2_cache_at(build->cache, h2_names + 0x24 * n, 0x24);
+							unsigned char *o = region_at(&tags, names + 0x24 * n);
+
+							if (h)
+								memcpy(o, h, 31);
+							write16(o + 0x20, -1);
+							write16(o + 0x22, -1);
+						}
+						object_name_count = name_count;
+					}
+					platform_log("h2 level: %ld object names", object_name_count);
+				}
 			}
 		}
 
@@ -9689,6 +9780,132 @@ H2_ALIGN boolean h2_level_build(
 					region_reference(&tags, equipment + 144 * (done_items - 1) + 0x50, 'itmc',
 						tag_id(itmc_first + stand_in_itmc[n]));
 				}
+			}
+		}
+		/* (a campaign level's) its weapons, equipment and vehicles: each kind
+		Halo 2 places as the kit's stand-in for it (netgame_stand_ins: a
+		battle rifle the pistol, Halo 2's own weapon where h2_weapons.c made
+		it), its place, facing, rounds (a weapon's: Halo 2's rounds left and
+		loaded at 0x4C, its flags at 0x50), BSPs and name (h2_campaign.h);
+		a kind with no stand-in (Halo 2's own vehicles, the fuel rod gun, the
+		sentinel beam, its bipeds) is left out and counted */
+		if (build->bsps && !tags.b.failed)
+		{
+			static struct
+			{
+				unsigned long h2_placements, h2_size, h2_palette;
+				unsigned long ce_placements, ce_size, ce_palette;
+				unsigned long group;
+				char const *name;
+			} const item_kinds[] =
+			{
+				{ 0x90, 0x54, 0x98, 0x270, 0x5C, 0x27C, 'weap', "weapons" },
+				{ 0x80, 0x38, 0x88, 0x258, 0x28, 0x264, 'eqip', "equipment" },
+				{ 0x70, 0x54, 0x78, 0x240, 0x78, 0x24C, 'vehi', "vehicles" },
+			};
+			struct h2_cache_tag scenario;
+			int kind;
+
+			h2_cache_tag_get(build->cache, h2_cache_scenario_tag(build->cache), &scenario);
+			for (kind = 0; kind < (int)(sizeof(item_kinds) / sizeof(item_kinds[0])) && !tags.b.failed; kind++)
+			{
+				long count = 0, palette_count = 0, n, placed = 0, slots = 0, left_out = 0, done_items = 0;
+				unsigned long h2_placements = 0, h2_palette = 0, out_palette = 0, out = 0;
+				long slot_of[64];
+				short stand_in_of[256];
+
+				if (!h2_cache_block(build->cache, scenario.address + item_kinds[kind].h2_placements, item_kinds[kind].h2_size,
+						&count, &h2_placements) ||
+					!h2_cache_block(build->cache, scenario.address + item_kinds[kind].h2_palette, 0x28, &palette_count, &h2_palette))
+				{
+					continue;
+				}
+				if (palette_count > 256)
+					palette_count = 256;
+				for (n = 0; n < 64; n++)
+					slot_of[n] = NONE;
+				for (n = 0; n < palette_count; n++)
+				{
+					long tag = h2_cache_reference(build->cache, h2_palette + 0x28 * n);
+					long k = tag != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, tag)) : NONE;
+
+					stand_in_of[n] = (short)(k != NONE && netgame_stand_ins[k].group == item_kinds[kind].group &&
+						stand_in_kit[k] != NONE && k < 64 ? k : NONE);
+				}
+				for (i = 0; i < count; i++)
+				{
+					unsigned char const *h = h2_cache_at(build->cache, h2_placements + item_kinds[kind].h2_size * i, H2_PLACEMENT_SIZE);
+					short entry = h ? read16(h) : NONE;
+
+					if (!h || (read32(h + 4) & H2_PLACEMENT_NEVER_PLACED))
+						continue;
+					if (entry < 0 || entry >= palette_count || stand_in_of[entry] == NONE)
+					{
+						left_out++;
+						continue;
+					}
+					if (slot_of[stand_in_of[entry]] == NONE)
+						slot_of[stand_in_of[entry]] = slots++;
+					placed++;
+				}
+				platform_log("h2 level: %s: %ld placed (%ld kinds), %ld of kinds with no stand-in left out", item_kinds[kind].name,
+					placed, slots, left_out);
+				if (!placed)
+					continue;
+				out_palette = region_block(&tags, scenario_root + item_kinds[kind].ce_palette, slots, 48);
+				for (n = 0; n < 64 && !tags.b.failed; n++)
+				{
+					if (slot_of[n] != NONE)
+						region_reference(&tags, out_palette + 48 * slot_of[n], item_kinds[kind].group,
+							read32(region_at(&tags, instances + 32 * stand_in_kit[n] + 12)));
+				}
+				out = region_block(&tags, scenario_root + item_kinds[kind].ce_placements, placed, item_kinds[kind].ce_size);
+				for (i = 0; i < count && !tags.b.failed; i++)
+				{
+					unsigned char h[0x54];
+					unsigned char const *source = h2_cache_at(build->cache, h2_placements + item_kinds[kind].h2_size * i,
+						item_kinds[kind].h2_size);
+					short entry;
+					unsigned char *o;
+
+					if (!source)
+						continue;
+					memcpy(h, source, item_kinds[kind].h2_size);
+					entry = read16(h);
+					if ((read32(h + 4) & H2_PLACEMENT_NEVER_PLACED) || entry < 0 || entry >= palette_count ||
+						stand_in_of[entry] == NONE)
+					{
+						continue;
+					}
+					o = region_at(&tags, out + item_kinds[kind].ce_size * done_items++);
+					write16(o, (short)slot_of[stand_in_of[entry]]);
+					write16(o + 6, -1);
+					memcpy(o + 8, h + 8, 24);
+					o[0x24] = 0xFF;
+					campaign_placement_write(o, h2_placement_bsps(h), (read32(h + 4) & H2_PLACEMENT_NOT_AUTOMATIC) != 0,
+						read16(h + 2), object_name_count);
+					if (item_kinds[kind].group == 'weap')
+					{
+						write16(o + 0x48, read16(h + 0x4C));
+						write16(o + 0x4A, read16(h + 0x4E));
+						write16(o + 0x4C, read32(h + 0x50) & 7);
+					}
+					else if (item_kinds[kind].group == 'vehi')
+					{
+						writef(o + 0x48, 1.0f);
+						o[0x58] = 0x0F;
+						o[0x59] = 0x0F;
+						write16(o + 0x5A, 0x0F0F);
+					}
+				}
+			}
+			/* (its bipeds: none made yet - the AI's agents' work) */
+			{
+				long biped_count = 0;
+				unsigned long unused;
+
+				h2_cache_block(build->cache, scenario.address + 0x60, 0x54, &biped_count, &unused);
+				platform_log("h2 level: bipeds: %ld left out (no stand-ins: the AI's)", biped_count);
 			}
 		}
 		/* the netgame flags (Halo 2's, the scenario's at 0x118, 0x20 each;
@@ -9917,7 +10134,7 @@ H2_ALIGN boolean h2_level_build(
 		{
 			short sceneries = build->scenery_count < build->scenery_split ? build->scenery_count : build->scenery_split;
 			short machines = build->scenery_count - sceneries;
-			long object_kinds[3] = { 0, 0, 0 }, object_slot[100];
+			long object_kinds[3] = { 0, 0, 0 }, object_slot[MAXIMUM_LEVEL_OBJECTS];
 			unsigned long palette, machine_palette, control_palette = 0;
 			long placed[3] = { 0, 0, 0 }, done[3] = { 0, 0, 0 };
 			unsigned long placements[3];
@@ -9928,7 +10145,7 @@ H2_ALIGN boolean h2_level_build(
 
 			/* (the scenario's objects after the instances' sceneries and
 			machines: each object's place in its palette) */
-			for (i = 0; i < build->object_count && i < 100; i++)
+			for (i = 0; i < build->object_count && i < MAXIMUM_LEVEL_OBJECTS; i++)
 			{
 				int kind = OBJECT_KIND(&build->objects[i]);
 
@@ -9942,7 +10159,7 @@ H2_ALIGN boolean h2_level_build(
 				region_reference(&tags, palette + 48 * i, 'scen', tag_id(scenery_first + i));
 			for (i = 0; i < machines && !tags.b.failed; i++)
 				region_reference(&tags, machine_palette + 48 * i, 'mach', tag_id(scenery_first + build->scenery_split + i));
-			for (i = 0; i < build->object_count && i < 100 && !tags.b.failed; i++)
+			for (i = 0; i < build->object_count && i < MAXIMUM_LEVEL_OBJECTS && !tags.b.failed; i++)
 			{
 				int kind = OBJECT_KIND(&build->objects[i]);
 
@@ -9958,10 +10175,10 @@ H2_ALIGN boolean h2_level_build(
 			/* (the controls' prompts: the scenario's custom object names) */
 			if (object_names_index != NONE)
 			{
-				struct h2_objanim const *anims[100];
+				struct h2_objanim const *anims[MAXIMUM_LEVEL_OBJECTS];
 				unsigned long names;
 
-				for (i = 0; i < build->object_count && i < 100; i++)
+				for (i = 0; i < build->object_count && i < MAXIMUM_LEVEL_OBJECTS; i++)
 					anims[i] = build->objects[i].anim;
 				names = h2_objanim_write_action_texts(anims, i, &objanim_host);
 				if (names)
@@ -10056,7 +10273,7 @@ H2_ALIGN boolean h2_level_build(
 				boolean machine = kind != 0;
 				unsigned char *o;
 
-				if (p->object >= 100)
+				if (p->object >= MAXIMUM_LEVEL_OBJECTS)
 					continue;
 				o = region_at(&tags, placements[kind] + (machine ? 64 : 72) * done[kind]++);
 				write16(o, (short)object_slot[p->object]);
@@ -10093,6 +10310,10 @@ H2_ALIGN boolean h2_level_build(
 					write16(o + 0x20, 1);
 					o[0x24] = 0xFF;
 				}
+				/* (a campaign level's: its BSPs, its name, made only by a
+				script - h2_campaign.h) */
+				if (build->bsps)
+					campaign_placement_write(o, p->bsps, p->not_automatic, p->name, object_name_count);
 			}
 #undef OBJECT_KIND
 		}
@@ -10623,7 +10844,7 @@ H2_ALIGN boolean h2_level_build(
 					writef(region_at(&tags, change + 0x14 + 4 * c), object->glow_color[c]);
 				}
 			}
-			if (i < 100 && object_collision[i] != NONE)
+			if (i < MAXIMUM_LEVEL_OBJECTS && object_collision[i] != NONE)
 			{
 				unsigned long collision = region_alloc(&tags, 664);
 
@@ -10772,7 +10993,7 @@ H2_ALIGN boolean h2_level_build(
 		}
 		/* the animated objects' collision models: Halo 2's, node by node
 		(h2_objanim.c) */
-		for (i = 0; i < build->object_count && i < 100 && !tags.b.failed; i++)
+		for (i = 0; i < build->object_count && i < MAXIMUM_LEVEL_OBJECTS && !tags.b.failed; i++)
 		{
 			struct objanim_host_context objanim_context;
 			struct h2_objanim_host objanim_host;
