@@ -469,6 +469,15 @@ void h2_vehicle_wreck_update(long unit_index)
 	if (wreck->died == NONE)
 	{
 		wreck->died = now;
+		/* (Halo 2's death push: its destroyed response's transition effect's
+		acceleration - the Warthog jumps from its explosion, its tail kicked
+		up; h2_vehicle_physics.c) */
+		if (!network_game_distributed_client())
+		{
+			extern boolean h2_vehicle_physics_death_push(long vehicle_index);
+
+			h2_vehicle_physics_death_push(unit_index);
+		}
 		/* (the first burning effect of a Warthog that burned before it blew up
 		a while from now, as the one burning goes on; a Ghost's sparks after
 		its explosion) */

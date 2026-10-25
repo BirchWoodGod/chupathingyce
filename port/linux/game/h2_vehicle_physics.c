@@ -1425,6 +1425,62 @@ boolean h2_vehicle_physics_rider_ejected(
 	return s->upside_down_ticks > 0 && s->upside_down_ticks > delay;
 }
 
+/* (h2_vehicle_wrecks.c, as a vehicle dies, on the machine that runs the
+game) its death's push: Halo 2's destroyed response's transition effect's
+acceleration (the Warthog's trans_main_destroyed: 2 at its "explosion"
+marker, facing up), taken as that velocity change (a second's) along the
+marker's facing at the marker - the body lifted there, and turned by the
+point's place about its centre of mass (the Warthog's explosion behind
+its centre: its tail kicks up). The Ghost's (3 at its cockpit, backward)
+is left out: the owner's MCC frames have its wreck where it died
+(h2_vehicle_wreck_explosion_ignore); HALO_H2_DEATH_PUSH_ALL gives it too.
+FALSE: none (HALO_H2_NO_DEATH_PUSH) */
+boolean h2_vehicle_physics_death_push(
+	long vehicle_index)
+{
+	struct vehicle_datum *vehicle = (struct vehicle_datum *)object_try_and_get(vehicle_index);
+	struct object_definition *object_definition;
+	struct h2vp_definition const *d;
+	real_vector3d left, direction, change;
+	real_point3d at;
+	real_point3d com = { 0.0f, 0.0f, 0.0f };
+	float const *place, *facing;
+	real x, y, z;
+
+	if (!vehicle || vehicle->object.type != _object_type_vehicle || getenv("HALO_H2_NO_DEATH_PUSH") ||
+		(d = h2vp_definition_of(vehicle->definition_index)) == NULL || !d->has_death_push ||
+		(d->type == H2VP_VEHICLE_TYPE_SCOUT && !getenv("HALO_H2_DEATH_PUSH_ALL")))
+	{
+		return FALSE;
+	}
+	object_definition = object_definition_get(vehicle->definition_index);
+	if (object_definition->object.physics.index != NONE)
+		com = physics_definition_get(object_definition->object.physics.index)->center_of_mass;
+	h2vp_cross(&vehicle->object.up, &vehicle->object.forward, &left);
+	place = d->death_push_position;
+	facing = d->death_push_direction;
+	x = place[0] - com.x;
+	y = place[1] - com.y;
+	z = place[2] - com.z;
+	at.x = vehicle->object.position.x + vehicle->object.forward.i * x + left.i * y + vehicle->object.up.i * z;
+	at.y = vehicle->object.position.y + vehicle->object.forward.j * x + left.j * y + vehicle->object.up.j * z;
+	at.z = vehicle->object.position.z + vehicle->object.forward.k * x + left.k * y + vehicle->object.up.k * z;
+	direction.i = vehicle->object.forward.i * facing[0] + left.i * facing[1] + vehicle->object.up.i * facing[2];
+	direction.j = vehicle->object.forward.j * facing[0] + left.j * facing[1] + vehicle->object.up.j * facing[2];
+	direction.k = vehicle->object.forward.k * facing[0] + left.k * facing[1] + vehicle->object.up.k * facing[2];
+	if (h2vp_normalize(&direction) <= 0.0f)
+		return FALSE;
+	change = direction;
+	h2vp_scale(&change, d->death_push_acceleration / (real)TICKS_PER_SECOND);
+	h2vp_point_impulse(vehicle_index, &at, &change);
+	if (getenv("HALO_H2_WRECK_TRACE"))
+		platform_log("h2 wrecks: %08lx death push %.2f wu/s along %.2f %.2f %.2f at %.2f %.2f %.2f: velocity %.2f %.2f %.2f, spin %.1f deg/s",
+			(unsigned long)vehicle_index, d->death_push_acceleration, direction.i, direction.j, direction.k, at.x, at.y, at.z,
+			vehicle->object.translational_velocity.i * TICKS_PER_SECOND, vehicle->object.translational_velocity.j * TICKS_PER_SECOND,
+			vehicle->object.translational_velocity.k * TICKS_PER_SECOND, RADIANS_TO_DEGREES(h2vp_length(&vehicle->object.angular_velocity) * TICKS_PER_SECOND));
+	return TRUE;
+}
+
 /* (damage.c) an impulse (a velocity, a tick's) on a Halo 2 force model's
 vehicle (f7ed0): its gravity scale's, and a jeep with more than half its
 wheels not gripping takes 45% of the part along its floor of a push into

@@ -111,6 +111,16 @@ struct h2vp_definition
 	each its track's folder - "vehicles\ghost\ghost_boost_left\track1\"
 	-, whose in and loop the level has as sound\h2\<folder>in, ...loop) */
 	char boost_sounds[2][96];
+	/* (its death's push: its model's main section's destroyed response's
+	transition effect's acceleration - the Warthog's trans_main_destroyed,
+	2 at its "explosion" marker, a cone of 180 degrees: its place in the
+	model's space and the marker's direction, the acceleration, the cone's
+	outer angle in degrees; has_death_push 0 none) */
+	float death_push_position[3];
+	float death_push_direction[3];
+	float death_push_acceleration;
+	float death_push_cone;
+	long has_death_push;
 	/* the havok vehicle physics (0x2AC) */
 	unsigned long physics_flags;        /* +0 */
 	float ground_friction;              /* +4 */

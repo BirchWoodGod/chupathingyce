@@ -453,6 +453,98 @@ H2_ALIGN static boolean h2v_marker_place(struct h2w_model const *m, char const *
 	return FALSE;
 }
 
+/* (h2v_physics_read) its death's push: its hlmt's damage info (0x60,
+0xF8 each) damage sections (0xBC, 0x38 each: name, flags, vitality, instant
+responses at 0xC, 0x50 each: new state 0x20 - 4 destroyed -, transition
+effect 0xC); the first destroyed response with a transition effect whose
+events (0x14, 0x38 each) have an acceleration (0x28, 0x14 each: location
+4, acceleration 8, inner and outer cone 0xC, 0x10) at a location (the
+effect's 0xC, a marker's name each) the model has */
+H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehicle *v, struct h2vp_definition *p)
+{
+	long hlmt = h2v_tag_named(cache, 'hlmt', h2v_kinds[v->kind].pieces[0].render_model);
+	struct h2_cache_tag t;
+	long count, section_count, s;
+	unsigned long info, sections;
+
+	if (hlmt == NONE || !h2_cache_tag_get(cache, hlmt, &t) || !h2_cache_block(cache, t.address + 0x60, 0xF8, &count, &info) || count < 1 ||
+		!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+	{
+		return;
+	}
+	for (s = 0; s < section_count && !p->has_death_push; s++)
+	{
+		long response_count, r;
+		unsigned long responses;
+
+		if (!h2_cache_block(cache, sections + 0x38 * (unsigned long)s + 0xC, 0x50, &response_count, &responses))
+			continue;
+		for (r = 0; r < response_count && !p->has_death_push; r++)
+		{
+			unsigned long response = responses + 0x50 * (unsigned long)r;
+			long effect = h2_cache_reference(cache, response + 0xC), event_count, e, location_count;
+			unsigned long events, locations;
+			struct h2_cache_tag et;
+
+			if ((h2_cache_read32(cache, response + 0x20) & 0xFFFF) != 4 || effect == NONE || !h2_cache_tag_get(cache, effect, &et) ||
+				et.group_tag != 'effe' || !h2_cache_block(cache, et.address + 0x14, 0x38, &event_count, &events) ||
+				!h2_cache_block(cache, et.address + 0xC, 4, &location_count, &locations))
+			{
+				continue;
+			}
+			for (e = 0; e < event_count && !p->has_death_push; e++)
+			{
+				long acceleration_count, a;
+				unsigned long accelerations;
+
+				if (!h2_cache_block(cache, events + 0x38 * (unsigned long)e + 0x28, 0x14, &acceleration_count, &accelerations))
+					continue;
+				for (a = 0; a < acceleration_count && !p->has_death_push; a++)
+				{
+					unsigned long at = accelerations + 0x14 * (unsigned long)a;
+					short location = (short)((h2_cache_read32(cache, at + 4)) & 0xFFFF);
+					float acceleration = h2w_read_real(cache, at + 8);
+					char marker[64];
+					long m;
+
+					if (acceleration <= 0.0f || acceleration > 50.0f || location < 0 || location >= location_count)
+						continue;
+					h2w_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)location), marker, sizeof(marker));
+					for (m = 0; m < v->model.marker_count && strcmp(v->model.markers[m].name, marker); m++)
+						;
+					if (m == v->model.marker_count || !h2v_marker_place(&v->model, marker, p->death_push_position))
+						continue;
+					/* (the marker's direction: its turn's forward, in its
+					node's default - as h2v_marker_place reads its place) */
+					{
+						struct h2w_marker const *mk = &v->model.markers[m];
+						float const *inv = v->model.nodes[mk->node].inverse;
+						float const *q = mk->rotation;
+						float local[3], world[3];
+						int c;
+
+						/* (the quaternion's forward axis: x) */
+						local[0] = 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2]);
+						local[1] = 2.0f * (q[0] * q[1] + q[2] * q[3]);
+						local[2] = 2.0f * (q[0] * q[2] - q[1] * q[3]);
+						for (c = 0; c < 3; c++)
+							world[c] = inv[3 * c] * local[0] + inv[3 * c + 1] * local[1] + inv[3 * c + 2] * local[2];
+						for (c = 0; c < 3; c++)
+							p->death_push_direction[c] = world[c];
+					}
+					p->death_push_acceleration = acceleration;
+					p->death_push_cone = h2w_read_real(cache, at + 0x10);
+					p->has_death_push = 1;
+					platform_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, a cone of %.0f degrees): %s",
+						v->name, acceleration, marker, p->death_push_position[0], p->death_push_position[1], p->death_push_position[2],
+						p->death_push_direction[0], p->death_push_direction[1], p->death_push_direction[2], p->death_push_cone,
+						h2_cache_tag_name(cache, effect));
+				}
+			}
+		}
+	}
+}
+
 /* Halo 2's force model's values (h2_vehicle_physics.h) from its vehi tag
 (at vehicle): the havok vehicle physics struct at 0x2AC (its anti-gravity
 points at +0x3C, friction points at +0x44, 0x4C each, each at its marker),
@@ -717,6 +809,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 		if (biped != NONE && h2_cache_tag_get(cache, biped, &t))
 			p->rider_mass = h2w_read_real(cache, t.address + 0x274);
 	}
+	h2v_death_push_read(cache, v, p);
 	platform_log("h2 vehicles: %s: force model type %d control %d kind %d, mass %.1f (damping %.3f, %.3f, centre %.3f %.3f %.3f), %ld friction points, %ld anti-gravity points, %ld gears, turnover %.2f s",
 		v->name, p->type, p->control, p->specific_type, p->mass, p->linear_damping, p->angular_damping, p->center_of_mass[0], p->center_of_mass[1],
 		p->center_of_mass[2], p->friction_count, p->antigrav_count, p->gear_count, p->turnover_time);
