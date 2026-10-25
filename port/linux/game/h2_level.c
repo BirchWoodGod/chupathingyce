@@ -211,6 +211,13 @@ struct shader
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
 	short sky_kind;
 	long sky_bitmap2;
+	/* (S7: a powerup's - h2_weapons.c h2w_shell_shaders) 'spla', Halo 2's
+	plasma_shield: its colours facing and glancing (r, g, b, a each), its
+	two noise maps' scales and their movement a second; 'sgla', Halo 2's
+	one_alpha_env glass: its reflection's colours facing and glancing (r,
+	g, b, a), its cube map cube_bitmap, its alpha blend map bitmap */
+	float shell_colors[2][4];
+	float noise_scale[2], noise_velocity[2][3];
 	char path[256];
 };
 
@@ -9860,7 +9867,8 @@ H2_ALIGN boolean h2_level_build(
 				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 
 				write32(instance, group);
-				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' ? 'shdr' : group == 'scen' ? 'obje' :
+				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' ||
+					group == 'spla' || group == 'sgla' ? 'shdr' : group == 'scen' ? 'obje' :
 					group == 'mach' || group == 'ctrl' ? 'devi' : group == 'bipd' ? 'unit' : 0xFFFFFFFFUL);
 				write32(instance + 8, group == 'mach' || group == 'ctrl' || group == 'bipd' ? 'obje' : 0xFFFFFFFFUL);
 				write32(instance + 12, tag_id(i));
@@ -11569,6 +11577,10 @@ H2_ALIGN boolean h2_level_build(
 		/* shaders and bitmaps */
 		for (i = 0; i < build->shader_count && !tags.b.failed; i++)
 		{
+			/* (a powerup's plasma and glass: copies of the kit's, Halo 2's
+			fields - h2_weapons.c) */
+			if (h2w_shell_shader_write(&tags, instances, shader_first + i, &build->shaders[i], bitmap_first))
+				continue;
 			unsigned long root = region_alloc(&tags, build->shaders[i].group == 'schi' ? 108 :
 				build->shaders[i].group == 'swat' ? 0x140 : 836);
 

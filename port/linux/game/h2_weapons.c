@@ -83,7 +83,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 68,   /* (68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 69,   /* (69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -494,6 +494,10 @@ static struct
 };
 #define H2W_POWERUP_COUNT ((long)(sizeof(h2w_powerups) / sizeof(h2w_powerups[0])))
 
+/* (while a powerup's model is made: its plasma_shield orb and one_alpha_env
+glass shell this engine's plasma and glass shaders - h2w_shell_shaders) */
+static boolean h2w_powerup_materials;
+
 /* Halo 2's grenade projectile and its damage (read; written over the kit's
 projectile and the damage its explosion effect names) */
 struct h2w_grenade_jpt
@@ -549,6 +553,10 @@ static struct
 	long ammo_count;
 	long ammo_weapons[H2W_MAXIMUM_WEAPONS];
 	long kit_ammo;
+	/* the kit's plasma (the cyborg's shield hit: its 3D noise volume) and
+	glass (the Custom Edition camouflage's shell) the powerups' shell
+	shaders are copies of (NONE: none - the shaders are written plain) */
+	long kit_plasma, kit_glass;
 	long loop_count;
 	struct h2w_loop
 	{
@@ -915,6 +923,269 @@ H2_ALIGN static boolean h2w_section_read(struct build *build, unsigned long mode
 		s->index_count = used;
 	}
 
+	return TRUE;
+}
+
+/* ---------- private code: the powerups' shells (S7)
+
+Halo 2's powerups (H2EK: objects\powerups\<over_shield|active_camouflage>)
+are an orb in a glass box with metal corners. The orb is a plasma_shield
+(template shaders\shader_templates\transparent\plasma_shield, its pass
+shaders\shader_passes\plasma\plasma_shield): additive; two lookups of a 3D
+noise volume (rasterizer\plasma_shield_noise) at the vertex's position
+through a scale and a moving translation each (the pass's vertex
+constants 0-2 and 3-5: Halo 2's noyze0 and noyze1 - the overshield's
+scales 16 and 22, translations of a period of 6, 6, 6 and 10, 4, 8 seconds
+along x, y and z), their difference squared - the plasma - coloured by
+three bands (color_wide, color_sharp, center_line: the pixel constants 0-2;
+the overshield gold, the camouflage blue), and the whole by the vertex's
+colour, the "color" facing the camera (white) to the "glancing_color" at
+its edge (black: the orb fades at its rim; vertex constants 6, 7). The
+shell is a one_alpha_env (default_transparent_one_sided): the environment
+cube (glassy_sharp_reflections) times the specular map, tinted from
+tint_color facing to glancing_tint_color at the edge (vertex constants 0,
+1: the overshield gold, the camouflage blue), added, over the alpha blend
+map (its alpha the shell's cover) blended.
+
+This engine's own shaders do the same: the plasma (spla - the cyborg's
+shield hit, a copy: its 3D noise volume) two noise volumes moving at a
+scale and velocity each, coloured from its perpendicular to its parallel
+colour; the glass (sgla - the Custom Edition camouflage's shell, a copy) a
+reflection cube from its perpendicular to its parallel colour, added, and
+a diffuse map alpha blended. Written from the shader's postprocess
+definition (0x20: its bitmaps at 4, its pixel constants at 0xC, its vertex
+constants at 0x14) and its animations (at 0x3C, 0x14 each: the period at
+8, the function at 0xC; at 0x44 the component each sets, 4 bytes each: the
+animation and the component - 1..3 a scale, 4..6 a translation along x, y,
+z): a noise's scale its scale, its velocity a translation's 1/period along
+each axis (Halo 2's translations run 0 to 1 over their period). The three
+bands are one colour here, their mean (this engine's plasma has one); the
+orb's offset (a 0.01 unit throb, vertex constant 8) is left out. */
+
+H2_ALIGN static unsigned long h2w_root(struct region *r, unsigned long instances, long index);
+H2_ALIGN static unsigned long h2w_tag_copy(struct region *r, unsigned long from, unsigned long size, unsigned long group);
+
+/* a powerup's shell shader for a Halo 2 shader of the template (its index
+in build->shaders), NONE if it is not one */
+H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, char const *template_name)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	struct shader *sh;
+	long definition_count, bitmap_count, pixel_count, vertex_count, animation_count, link_count, i;
+	unsigned long definitions, bitmaps, pixels, vertices, animations, links;
+	boolean plasma = strstr(template_name, "\\transparent\\plasma_shield") != NULL;
+	boolean glass = strstr(template_name, "\\transparent\\one_alpha_env") != NULL && !strstr(template_name, "one_alpha_env_");
+	unsigned long colors[4] = { 0, 0, 0, 0 };
+	float v[10][4];
+
+	if (!plasma && !glass)
+		return NONE;
+	for (i = 0; i < build->shader_count; i++)
+	{
+		if (build->shaders[i].h2_tag == shader_tag && (build->shaders[i].group == 'spla' || build->shaders[i].group == 'sgla'))
+			return (short)i;
+	}
+	if (build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x4, 0xC, &bitmap_count, &bitmaps) ||
+		!h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels) ||
+		!h2_cache_block(cache, definitions + 0x14, 0x10, &vertex_count, &vertices))
+	{
+		return NONE;
+	}
+	memset(v, 0, sizeof(v));
+	for (i = 0; i < vertex_count && i < 10; i++)
+	{
+		int c;
+
+		for (c = 0; c < 4; c++)
+			v[i][c] = h2w_read_real(cache, vertices + 0x10 * i + 4 * c);
+	}
+	for (i = 0; i < pixel_count && i < 4; i++)
+		colors[i] = h2_cache_read32(cache, pixels + 4 * i);
+	sh = &build->shaders[build->shader_count];
+	memset(sh, 0, sizeof(*sh));
+	sh->h2_tag = shader_tag;
+	sh->bitmap = sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	sh->detail_bitmap[0] = sh->detail_bitmap[1] = sh->bump_bitmap = NONE;
+	sh->cube_bitmap = sh->illum_bitmap = sh->multipurpose_bitmap = sh->specular_multipurpose = NONE;
+	sh->rendered = TRUE;
+	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s %s", tag_short_name(h2_cache_tag_name(cache, shader_tag)), plasma ? "plasma" : "glass");
+	if (plasma)
+	{
+		int n, c;
+		long group = -1;
+		float scale[2] = { 0.0f, 0.0f }, velocity[2][3];
+
+		memset(velocity, 0, sizeof(velocity));
+		if (vertex_count < 8 || pixel_count < 3)
+			return NONE;
+		sh->group = 'spla';
+		/* (the bands' mean, facing; glancing Halo 2's glancing_color) */
+		for (c = 0; c < 3; c++)
+		{
+			float sum = 0.0f;
+
+			for (n = 0; n < 3; n++)
+				sum += ((colors[n] >> (16 - 8 * c)) & 255) / 255.0f;
+			sh->shell_colors[0][c] = sum / 3.0f * v[6][c];
+			sh->shell_colors[1][c] = sum / 3.0f * v[7][c];
+		}
+		sh->shell_colors[0][3] = 1.0f;
+		sh->shell_colors[1][3] = v[7][0] + v[7][1] + v[7][2] > 0.0f ? 1.0f : 0.0f;
+		/* (the two noises: their scales the vertex constants' 0 and 3; their
+		translations the animations, each group's in the order the links
+		have them - a group begins at a scale x) */
+		scale[0] = v[0][0];
+		scale[1] = v[3][0];
+		if (h2_cache_block(cache, definitions + 0x3C, 0x14, &animation_count, &animations) &&
+			h2_cache_block(cache, definitions + 0x44, 4, &link_count, &links))
+		{
+			short last = -1;
+
+			for (i = 0; i < link_count; i++)
+			{
+				short animation = h2w_read_short(cache, links + 4 * i), component = h2w_read_short(cache, links + 4 * i + 2);
+				float period;
+
+				if (animation < 0 || animation >= animation_count)
+					continue;
+				if (component == 1 && last != 1)
+					group++;
+				last = component;
+				period = h2w_read_real(cache, animations + 0x14 * animation + 8);
+				if (group >= 0 && group < 2 && component >= 4 && component <= 6 && period > 0.0f)
+				{
+					/* (a transition 0 to 1 over the period: a velocity of
+					1/period; its function's type, 2, at its data's first byte) */
+					unsigned char const *f = h2_cache_at(cache, h2_cache_read32(cache, animations + 0x14 * animation + 0x10), 1);
+
+					if (f && f[0] == 2)
+						velocity[group][component - 4] = 1.0f / period;
+				}
+			}
+		}
+		for (n = 0; n < 2; n++)
+		{
+			sh->noise_scale[n] = scale[n] > 0.0f ? scale[n] : 1.0f;
+			for (c = 0; c < 3; c++)
+				sh->noise_velocity[n][c] = velocity[n][c];
+		}
+		platform_log("h2 weapons: %s: plasma, colour %.2f %.2f %.2f to %.2f %.2f %.2f, noise x%.0f moving %.3f %.3f %.3f, x%.0f moving %.3f %.3f %.3f",
+			sh->path, sh->shell_colors[0][0], sh->shell_colors[0][1], sh->shell_colors[0][2], sh->shell_colors[1][0], sh->shell_colors[1][1],
+			sh->shell_colors[1][2], sh->noise_scale[0], sh->noise_velocity[0][0], sh->noise_velocity[0][1], sh->noise_velocity[0][2],
+			sh->noise_scale[1], sh->noise_velocity[1][0], sh->noise_velocity[1][1], sh->noise_velocity[1][2]);
+	}
+	else
+	{
+		int c;
+
+		if (vertex_count < 2 || bitmap_count < 3)
+			return NONE;
+		sh->group = 'sgla';
+		/* (its reflection: the cube, tinted facing and glancing, at the
+		template's brightness, 1; its alpha blend map the diffuse map) */
+		for (i = 0; i < bitmap_count; i++)
+		{
+			long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
+			long made;
+
+			if (b == NONE)
+				continue;
+			if (i == 0 && bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
+				sh->cube_bitmap = made;
+			else if (i == 2 && !bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
+				sh->bitmap = made;
+		}
+		for (c = 0; c < 3; c++)
+		{
+			sh->shell_colors[0][c] = v[0][c];
+			sh->shell_colors[1][c] = v[1][c];
+		}
+		sh->shell_colors[0][3] = sh->shell_colors[1][3] = 1.0f;
+		platform_log("h2 weapons: %s: glass, reflection %.2f %.2f %.2f to %.2f %.2f %.2f, cube %ld, alpha blend map %ld", sh->path,
+			sh->shell_colors[0][0], sh->shell_colors[0][1], sh->shell_colors[0][2], sh->shell_colors[1][0], sh->shell_colors[1][1],
+			sh->shell_colors[1][2], sh->cube_bitmap, sh->bitmap);
+	}
+	return (short)build->shader_count++;
+}
+
+/* a shell shader's tag written (its slot), FALSE if it is not one: a copy
+of the kit's plasma or glass, Halo 2's fields over it */
+H2_ALIGN static boolean h2w_shell_shader_write(struct region *r, unsigned long instances, long slot, struct shader const *sh, long bitmap_first)
+{
+	long kit = sh->group == 'spla' ? h2w.kit_plasma : sh->group == 'sgla' ? h2w.kit_glass : NONE;
+	unsigned long from, root;
+	int n, c;
+
+	if (sh->group != 'spla' && sh->group != 'sgla')
+		return FALSE;
+	from = kit != NONE ? h2w_root(r, instances, kit) : 0;
+	root = from ? h2w_tag_copy(r, from, sh->group == 'spla' ? 0x14C : 0x1E0, sh->group) :
+		region_alloc(r, sh->group == 'spla' ? 0x14C : 0x1E0);
+	if (r->b.failed)
+		return TRUE;
+	write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * slot + 20), r->link + root);
+	if (sh->group == 'spla' && from && getenv("HALO_H2_WEAPON_LOG"))
+	{
+		unsigned char const *k = region_at(r, from);
+
+		platform_log("h2 weapon fields: kit plasma: flags %04x sources %d %d exp %.2f offset %.3f %.2f perp %.2f %.2f %.2f %.2f par %.2f %.2f %.2f %.2f "
+			"colour source %d noise %.2f (%.2f %.2f %.2f) x%.2f, %.2f (%.2f %.2f %.2f) x%.2f", read16(k + 0x28), (short)read16(k + 0x2C),
+			(short)read16(k + 0x34), readf(k + 0x30), readf(k + 0x38), readf(k + 0x3C), readf(k + 0x60), readf(k + 0x64), readf(k + 0x68),
+			readf(k + 0x6C), readf(k + 0x70), readf(k + 0x74), readf(k + 0x78), readf(k + 0x7C), (short)read16(k + 0x80), readf(k + 0xC0),
+			readf(k + 0xC4), readf(k + 0xC8), readf(k + 0xCC), readf(k + 0xD0), readf(k + 0x108), readf(k + 0x10C), readf(k + 0x110),
+			readf(k + 0x114), readf(k + 0x118));
+	}
+	if (sh->group == 'spla')
+	{
+		/* (perpendicular alpha and colour at 0x60, parallel at 0x70; no
+		colour or exponent source; each noise's period at 0xC0/0x108, its
+		direction, its scale) */
+		writef(region_at(r, root + 0x60), sh->shell_colors[0][3]);
+		writef(region_at(r, root + 0x70), sh->shell_colors[1][3]);
+		for (c = 0; c < 3; c++)
+		{
+			writef(region_at(r, root + 0x64 + 4 * c), sh->shell_colors[0][c]);
+			writef(region_at(r, root + 0x74 + 4 * c), sh->shell_colors[1][c]);
+		}
+		write16(region_at(r, root + 0x80), 0);
+		write16(region_at(r, root + 0x2C), 0);
+		write16(region_at(r, root + 0x34), 0);
+		for (n = 0; n < 2; n++)
+		{
+			unsigned long at = root + (n ? 0x108 : 0xC0);
+
+			writef(region_at(r, at), 1.0f);
+			for (c = 0; c < 3; c++)
+				writef(region_at(r, at + 4 + 4 * c), sh->noise_velocity[n][c]);
+			writef(region_at(r, at + 0x10), sh->noise_scale[n]);
+		}
+		if (!from)
+			platform_log("h2 weapons: %s: the kit has no plasma (no noise volume): not drawn", sh->path);
+		return TRUE;
+	}
+	/* (glass: no background tint; a flat cube reflection, perpendicular and
+	parallel colours (a, r, g, b) at 0x8C and 0x9C, its map at 0xAC; the
+	diffuse map at 0x158, scale 1, its detail none) */
+	writef(region_at(r, root + 0x54), 1.0f);
+	writef(region_at(r, root + 0x58), 1.0f);
+	writef(region_at(r, root + 0x5C), 1.0f);
+	region_reference(r, root + 0x64, 0, 0xFFFFFFFFUL);
+	write16(region_at(r, root + 0x8A), 1);
+	for (n = 0; n < 2; n++)
+	{
+		writef(region_at(r, root + 0x8C + 0x10 * n), sh->shell_colors[n][3]);
+		for (c = 0; c < 3; c++)
+			writef(region_at(r, root + 0x90 + 0x10 * n + 4 * c), sh->shell_colors[n][c]);
+	}
+	if (sh->cube_bitmap != NONE)
+		region_reference(r, root + 0xAC, 'bitm', tag_id(bitmap_first + sh->cube_bitmap));
+	region_reference(r, root + 0xC0, 0, 0xFFFFFFFFUL);
+	writef(region_at(r, root + 0x154), 1.0f);
+	region_reference(r, root + 0x158, sh->bitmap != NONE ? 'bitm' : 0, sh->bitmap != NONE ? tag_id(bitmap_first + sh->bitmap) : 0xFFFFFFFFUL);
+	region_reference(r, root + 0x16C, 0, 0xFFFFFFFFUL);
 	return TRUE;
 }
 
@@ -1979,6 +2250,12 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 
 			if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\meter"))
 				shaders[i] = NONE;
+			/* (a powerup's orb and shell, S7: h2w_shell_shaders) */
+			else if (h2w_powerup_materials && template_tag != NONE &&
+				h2w_shell_shader(build, shader, h2_cache_tag_name(cache, template_tag)) != NONE)
+			{
+				shaders[i] = h2w_shell_shader(build, shader, h2_cache_tag_name(cache, template_tag));
+			}
 			else if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\plasma"))
 			{
 				/* (its mask's glow, else the flat one) */
@@ -4051,13 +4328,15 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 		h2w.powerup_scale[k] = h2w_read_real(build->cache, e.address + 0xC4);
 		/* (its pickup sound, eqip @134: the camouflage's pickup_invis) */
 		h2w.powerup_sound[k] = h2w_sound(build->cache, h2_cache_reference(build->cache, e.address + 0x134));
+		h2w_powerup_materials = !getenv("HALO_H2_NO_POWERUP_SHELLS");
 		if (h2w_model_add(build, &h2w.powerups[k], h2_cache_reference(build->cache, m.address), NULL, 5, FALSE) &&
-			h2w_model_finish(build, &h2w.powerups[k]))
+			(h2w_powerup_materials = FALSE, h2w_model_finish(build, &h2w.powerups[k])))
 		{
 			platform_log("h2 weapons: powerup %s: Halo 2's model on %s", h2w_powerups[k].h2, h2w_powerups[k].ce);
 		}
 		else
 			h2w.powerups[k].model = NONE;
+		h2w_powerup_materials = FALSE;
 	}
 	h2_vehicles_gather(build);
 	h2_hud_make(build);
@@ -4166,6 +4445,9 @@ H2_ALIGN static char const *h2_weapons_kit_recipe(char const *recipe)
 			length += snprintf(text + length, sizeof(text) - length, "strip mode %s\n", h2w_grenades[k].ce);
 	}
 	length = h2_vehicles_kit_strips(text, (long)sizeof(text), length);
+	/* (the powerups' shells: the kit's plasma - its noise volume - and glass) */
+	length += snprintf(text + length, sizeof(text) - length,
+		"tag spla characters\\cyborg\\shaders\\shield hit\ntag sgla powerups\\active camoflage\\shaders\\powerup glass\n");
 	/* (HALO_H2_KIT_EXTRA: recipe lines of the player's own, ';' between them - tests) */
 	if (getenv("HALO_H2_KIT_EXTRA") && length < (long)sizeof(text))
 	{
@@ -4212,6 +4494,9 @@ H2_ALIGN static void h2_weapons_kit_find(unsigned char *kit)
 	h2w.kit_ammo = scene_pack_find(kit, 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo");
 	for (i = 0; i < H2W_POWERUP_COUNT; i++)
 		h2w.powerup_equipment[i] = scene_pack_find(kit, 'eqip', h2w_powerups[i].ce);
+	h2w.kit_plasma = scene_pack_find(kit, 'spla', "characters\\cyborg\\shaders\\shield hit");
+	h2w.kit_glass = scene_pack_find(kit, 'sgla', "powerups\\active camoflage\\shaders\\powerup glass");
+	platform_log("h2 weapons: the kit's plasma %ld, glass %ld (the powerups' shells)", h2w.kit_plasma, h2w.kit_glass);
 	h2w.kit_pistol = scene_pack_find(kit, 'weap', "weapons\\pistol\\pistol");
 	for (i = 0; i < H2W_GRENADE_COUNT; i++)
 	{
