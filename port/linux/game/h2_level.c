@@ -10882,7 +10882,8 @@ H2_ALIGN boolean h2_level_build(
 				long biped_count = 0, palette_count = 0, n, placed = 0, left_out = 0, slots = 0, done_bipeds = 0;
 				unsigned long h2_bipeds_address = 0, h2_palette = 0, out_palette = 0, out = 0;
 				long slot_tag[16];
-				short slot_of[256];
+				short slot_of[256], kind_of[256];
+				long palette_tag[256];
 
 				h2_cache_block(build->cache, scenario.address + 0x60, 0x54, &biped_count, &h2_bipeds_address);
 				if (!h2_cache_block(build->cache, scenario.address + 0x68, 0x28, &palette_count, &h2_palette))
@@ -10897,6 +10898,8 @@ H2_ALIGN boolean h2_level_build(
 					long k;
 
 					slot_of[n] = NONE;
+					kind_of[n] = kind;
+					palette_tag[n] = tag;
 					if (made == NONE)
 						continue;
 					for (k = 0; k < slots && slot_tag[k] != made; k++)
@@ -10941,7 +10944,8 @@ H2_ALIGN boolean h2_level_build(
 						continue;
 					o = region_at(&tags, out + 0x78 * done_bipeds++);
 					write16(o, slot_of[entry]);
-					write16(o + 6, -1);
+					/* (its variant: Johnson's head, an ODST's armour...) */
+					write16(o + 6, h2_bipeds_variant_number(build->cache, kind_of[entry], palette_tag[entry], read32(h + 0x34)));
 					memcpy(o + 8, h + 8, 24);
 					o[0x24] = 0xFF;
 					campaign_placement_write(o, h2_placement_bsps(h), (read32(h + 4) & H2_PLACEMENT_NOT_AUTOMATIC) != 0,

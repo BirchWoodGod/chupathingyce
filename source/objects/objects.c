@@ -5889,6 +5889,9 @@ static void object_choose_random_region_permutations(long object_index)
 	if (object_definition->object.model.index!=NONE)
 	{
 		struct model* model = model_definition_get(object_definition->object.model.index);
+#ifdef HALO_LINUX
+		short placed_variant_number = object->object.variant_number;
+#endif
 		if (object->object.variant_number <= 0 ||
 			!object_select_random_region_permutations_by_variant(object_index, model, object->object.variant_number))
 		{
@@ -5899,6 +5902,15 @@ static void object_choose_random_region_permutations(long object_index)
 				object_select_random_region_permutations_by_variant(object_index, model, object->object.variant_number);
 			}
 		}
+#ifdef HALO_LINUX
+		/* port: a Halo 2 campaign character's model variant
+		(port/linux/game/h2_ai.c) */
+		{
+			extern void h2_ai_object_variant(long object_index, short variant_number);
+
+			h2_ai_object_variant(object_index, placed_variant_number);
+		}
+#endif
 	}
 
 	return;
