@@ -1378,6 +1378,12 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
 		ticks = (long)(seconds * 30.0f + 0.5f);
+	/* (a line no pool sound carries: three seconds, a dialogue line's
+	length - 0 made `(sleep (- (sound_impulse_language_time line) 60))`
+	a sleep of negative ticks, forever: 01b's 1st_malta never docked the
+	boarding craft) */
+	else if (a[0] != NONE)
+		ticks = 90;
 	hs_return(thread_index, ticks);
 }
 
