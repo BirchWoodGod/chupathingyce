@@ -139,6 +139,9 @@ symbols in this file:
 #include "scenario/scenario_definitions.h"
 #include "units/bipeds.h"
 #include "game/game_engine.h"
+#ifdef HALO_LINUX
+#include "h2_campaign.h" /* port: a Halo 2 campaign level's objects' BSPs */
+#endif
 
 /* ---------- constants */
 
@@ -548,6 +551,11 @@ extern struct object_type_definition *first_object_type_definition;
 #pragma bss_seg(".bss")
 #endif
 static word processed_bsp_flags;
+#ifdef HALO_LINUX
+/* port: object_types_place_all is placing (its own call of
+object_types_place_objects places nothing past the scenery) */
+static boolean object_types_placing_all;
+#endif
 #ifndef HALO_ANDROID
 #pragma bss_seg()
 #endif
@@ -1226,6 +1234,48 @@ void object_types_place_objects(
 		{
 			struct object_type_definition *definition;
 
+#ifdef HALO_LINUX
+			/* port: a Halo 2 campaign level's other objects (its weapons,
+			vehicles, machines, controls) Halo 2 places in this BSP and in
+			none loaded before it are made as it is first loaded (the first
+			BSP's by object_types_place_all; h2_campaign.h) */
+			if (!TEST_FLAG(_object_mask_remove_on_bsp_switch, object_type) && reconnecting &&
+				!object_types_placing_all && !TEST_FLAG(processed_bsp_flags, global_structure_bsp_index) &&
+				object_type_definition_get(object_type)->placement_tag_block_offset!=NONE &&
+				object_type_definition_get(object_type)->palette_tag_block_offset!=NONE)
+			{
+				long element_size;
+				struct tag_block *scenario_datums = scenario_get_object_type_scenario_datums(
+					scenario,
+					object_type,
+					&element_size);
+				struct tag_block *scenario_palette = scenario_get_object_type_scenario_palette(
+					scenario,
+					object_type);
+				short scenario_datum_index;
+
+				for (scenario_datum_index = 0;
+					scenario_datum_index < MIN(scenario_datums->count, SHORT_MAX);
+					scenario_datum_index++)
+				{
+					struct scenario_object_datum *scenario_object =
+						(struct scenario_object_datum *)tag_block_get_element_with_size(
+							scenario_datums,
+							scenario_datum_index,
+							element_size);
+					unsigned short h2_bsps;
+
+					if (h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
+						TEST_FLAG(h2_bsps, global_structure_bsp_index) &&
+						!(h2_bsps & processed_bsp_flags) &&
+						!TEST_FLAG(scenario_object->placement_flags, _scenario_object_placement_not_automatic_bit))
+					{
+						object_new_from_scenario(scenario_object, scenario_palette);
+						objects_garbage_collection();
+					}
+				}
+			}
+#endif
 			if (!TEST_FLAG(_object_mask_remove_on_bsp_switch, object_type))
 			{
 				continue;
@@ -1313,6 +1363,20 @@ void object_types_place_objects(
 							{
 								scenario_object->on_bsp_flags |= FLAG(global_structure_bsp_index);
 							}
+#ifdef HALO_LINUX
+							/* port: a Halo 2 campaign level's scenery is in the BSPs
+							Halo 2 places it in, no others (h2_campaign.h: its
+							instances' collision is its own BSP's) */
+							{
+								unsigned short h2_bsps;
+
+								if (h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
+									!TEST_FLAG(h2_bsps, global_structure_bsp_index))
+								{
+									scenario_object->on_bsp_flags &= ~FLAG(global_structure_bsp_index);
+								}
+							}
+#endif
 						}
 					}
 				}
@@ -1423,13 +1487,33 @@ void object_types_place_all(
 						continue;
 					}
 #endif
+#ifdef HALO_LINUX
+					/* port: a Halo 2 campaign level's object is made with the
+					first BSP Halo 2 places it in (object_types_place_objects
+					makes the others' as their BSP is first loaded) */
+					{
+						unsigned short h2_bsps;
+
+						if (h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
+							!TEST_FLAG(h2_bsps, global_structure_bsp_index))
+						{
+							continue;
+						}
+					}
+#endif
 					object_new_from_scenario(scenario_object, scenario_palette);
 					objects_garbage_collection();
 				}
 			}
 		}
 
+#ifdef HALO_LINUX
+		object_types_placing_all = TRUE;
+#endif
 		object_types_place_objects(TRUE);
+#ifdef HALO_LINUX
+		object_types_placing_all = FALSE;
+#endif
 	}
 
 	return;

@@ -700,7 +700,8 @@ static void validate_block_extent(
 	}
 	if (field->maximum > 0 && block->count > field->maximum &&
 		!((tag_validate_globals.custom_edition || tag_validate_globals.tool_maximums) &&
-			TEST_FLAG(field->flags, _tag_schema_tool_maximum_bit)))
+			TEST_FLAG(field->flags, _tag_schema_tool_maximum_bit)) &&
+		!(tag_validate_globals.tool_maximums && TEST_FLAG(field->flags, _tag_schema_level_maximum_bit)))
 	{
 		tag_validate_correct(validation, "has %ld elements, more than the game's %ld: cut to %ld",
 			block->count, field->maximum, field->maximum);

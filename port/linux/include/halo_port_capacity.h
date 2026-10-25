@@ -50,10 +50,15 @@ sharing (custom_edition_cache.c, map_share_protocol.c). */
 #define HALO_PORT_TAG_CACHE_SIZE 0x4000000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x84400000 /* (0x80061000) */
 #define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x08000000 /* (0x02F00000) */
+/* a structure bsp's surfaces: a Halo 2 campaign level's biggest bsp has
+more than the Xbox's 131072 (Old Mombasa's first 166343, Delta Cliffs'
+137359) - the render's surface flags are bits, 32 KB at this size */
+#define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x40000 /* (0x20000) */
 #else
 #define HALO_PORT_TAG_CACHE_SIZE 0x1600000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x81A00000 /* (0x80061000) */
 #define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x02F00000 /* (0x02F00000) */
+#define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x20000 /* (0x20000) */
 #endif
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0xFC0000 /* (0x305000) */
 #define HALO_PORT_GAME_STATE_GPU_SIZE 0x40000 /* (0x40000) */
