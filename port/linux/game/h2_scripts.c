@@ -55,6 +55,7 @@ is used for. No Bungie text is kept here.
 #include "objects/object_types.h"
 #include "game/player_control.h"
 #include "sound/game_sound.h"
+#include "devices/devices.h"
 #include "sound/sound_definitions.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
@@ -1125,6 +1126,32 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 	hs_return(thread_index, ticks);
 }
 
+/* device_animate_position (device position seconds acceleration
+deceleration interpolate): the device moved to the position at its own
+speed (Halo 2 times it; this engine's devices move at their definitions'
+rate) */
+H2_ALIGN static void device_animate_position_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE)
+		device_set_desired_position(a[0], argument_real(a, 1));
+	hs_return(thread_index, 0);
+}
+
+/* device_set_position_track (device track interpolation): the device's
+one position animation kept (this engine's devices have one); true */
+H2_ALIGN static void true_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, return_boolean(TRUE));
+}
+
 struct native_function
 {
 	char const *name;
@@ -1158,6 +1185,9 @@ static struct native_function const native_functions[] =
 	{ "game_is_playtest", _hs_type_boolean, false_evaluate, 0, { 0 } },
 	{ "unit_is_emitting", _hs_type_boolean, false_evaluate, 1, { _hs_type_unit } },
 	{ "game_tick_rate", _hs_type_long_integer, thirty_evaluate, 0, { 0 } },
+	{ "device_animate_position", _hs_type_void, device_animate_position_evaluate, 6,
+		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_boolean } },
+	{ "device_set_position_track", _hs_type_boolean, true_evaluate, 3, { _hs_type_device, _hs_type_long_integer, _hs_type_real } },
 	{ "sound_impulse_start", _hs_type_void, sound_impulse_start_evaluate, 3, { _hs_type_sound, _hs_type_object, _hs_type_real } },
 	{ "sound_impulse_start_effect", _hs_type_void, sound_impulse_start_evaluate, 4,
 		{ _hs_type_sound, _hs_type_object, _hs_type_real, _hs_type_long_integer } },
@@ -1283,6 +1313,8 @@ static long function_for_name(char const *name, short kind, short engine_index, 
 
 /* ---------- the runtime: the scripts made ready */
 
+static void report(char const *why);
+
 struct conversion
 {
 	struct scenario *scenario;
@@ -1398,6 +1430,10 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 		engine_index = hs_find_function_by_name(engine_name);
 	if (engine_index != NONE && engine_call_fits(c, engine_index, name_node))
 	{
+		/* (listed for the counts: its entry is never called) */
+		entry = function_for_name(name, _kind_engine, engine_index, NULL);
+		if (entry != NONE)
+			h2_scripts_globals.functions[entry].call_sites++;
 		call->function_index = engine_index;
 		name_node->function_index = engine_index;
 		c->calls[_kind_engine]++;
@@ -1573,11 +1609,12 @@ boolean h2_scripts_postprocess(
 	snprintf(c.syntax->name, sizeof(c.syntax->name), "h2 script node");
 	platform_log("h2 scripts: %s: %ld nodes; calls given this engine's functions %ld, Halo 2's of h2_scripts.c %ld, "
 		"no-ops %ld, stand-ins %ld (ai %ld, cinematic %ld, sound %ld, other %ld); %ld engine globals and %ld casts made constants; "
-		"%ld distinct functions of h2_scripts.c's",
+		"%ld distinct functions named",
 		h2_scripts_globals.map_name, c.syntax->actual_count, c.calls[_kind_engine], c.calls[_kind_halo2], c.calls[_kind_no_op],
 		c.calls[_kind_ai] + c.calls[_kind_cinematic] + c.calls[_kind_sound] + c.calls[_kind_other],
 		c.calls[_kind_ai], c.calls[_kind_cinematic], c.calls[_kind_sound], c.calls[_kind_other],
 		c.made_inert - c.casts_inert, c.casts_inert, h2_scripts_globals.count);
+	report("made ready");
 
 	return TRUE;
 }
@@ -1609,7 +1646,7 @@ static void report(char const *why)
 	if (path && *path)
 		file = fopen(path, "w");
 	if (file)
-		fprintf(file, "# %s (%s): calls of h2_scripts.c's functions and stand-ins\n# name\tkind\tcalls\tcall sites\n",
+		fprintf(file, "# %s (%s): each function the scripts name: what runs it (engine: this engine's, its calls not counted), calls, call sites\n# name\tkind\tcalls\tcall sites\n",
 			h2_scripts_globals.map_name, why);
 	for (i = 0; i < h2_scripts_globals.count; i++)
 	{
