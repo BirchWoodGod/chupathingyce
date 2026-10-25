@@ -5740,6 +5740,13 @@ static void main_test_commands_update(
 						(long)player->network_player_data.machine_index, tag_get_name(definition_index),
 						weapon_index != NONE && unit_add_weapon_to_inventory(player->unit_index, weapon_index,
 							_unit_add_weapon_replace) ? "held" : "not taken");
+					/* (why not: the unit, its seat's label and the weapon's) */
+					if (weapon_index != NONE && object_get(weapon_index)->object.parent_object_index != player->unit_index)
+						platform_log("test command: unit %s (parent %lx), weapon label '%s', connected %d, usable %d",
+							tag_get_name(object_get(player->unit_index)->definition_index),
+							(unsigned long)object_get(player->unit_index)->object.parent_object_index, weapon_get_label(weapon_index),
+							TEST_FLAG(object_get(weapon_index)->object.flags, _object_connected_to_map_bit) ? 1 : 0,
+							(int)unit_can_use_weapon(player->unit_index, weapon_index));
 				}
 			}
 			if (definition_index == NONE)
