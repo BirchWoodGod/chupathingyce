@@ -1344,7 +1344,10 @@ unsigned long long vita_host_time_us(void);
 /* the tag cache (the loaded map's read-only data: what lies there changes
 only by file reads, which the memory watch sees) */
 void *physical_memory_get_tag_cache_base_address(void);
-#define TAG_CACHE_BYTES 0x01600000UL
+/* (the current one's size: a Halo 2 level's large one is larger -
+source/cache/physical_memory_map.h) */
+long physical_memory_tag_cache_size(void);
+#define TAG_CACHE_BYTES ((unsigned long)physical_memory_tag_cache_size())
 
 /* a fast checksum of a texture's bytes: every word up to 256 KB, a stride
 of words beyond (large run-time textures are rare: the loading screen) */

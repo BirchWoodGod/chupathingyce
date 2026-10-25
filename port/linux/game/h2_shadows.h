@@ -72,6 +72,7 @@ enum
 	H2_SHADOWS_HEADER_SUN = 0x720,  /* 'sun ' (yaw, pitch follow) or 'none' */
 	H2_SHADOWS_HEADER_YAW = 0x724,
 	H2_SHADOWS_HEADER_PITCH = 0x728,
+	/* (0x730: the tag cache room the level needs, h2_level.c) */
 };
 
 /* (h2_level.c, as a level's cache file is resolved for loading) the

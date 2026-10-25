@@ -178,6 +178,7 @@ struct
 #ifdef HALO_LINUX
 #include "render_epoch.h"
 #include "load_profile.h"
+#include "cache/physical_memory_map.h"
 void platform_log(const char *format, ...);
 #endif
 
@@ -1248,6 +1249,14 @@ static boolean game_state_persistent_storage_made_here(
 
 	if (!player_data)
 		return TRUE;
+	/* (a Halo 2 level in a large tag cache, a memory block of its own
+	wherever the system put it this time: the save's pointers into its tags
+	may not hold - cache/physical_memory_map.h) */
+	if (physical_memory_tag_cache_large())
+	{
+		platform_log("game state: the campaign save is of a level in a large tag cache, which may lie elsewhere now: not loaded");
+		return FALSE;
+	}
 	offset = (long)((byte *)player_data - (byte *)game_state_globals.base_address) + (long)offsetof(struct data_array, data);
 	if (offset < 0 || offset + (long)sizeof(saved_data) > GAME_STATE_SIZE)
 		return TRUE;

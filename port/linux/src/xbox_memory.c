@@ -246,6 +246,58 @@ void halo_custom_edition_tag_cache_release(void)
 	custom_edition_allocation = NULL;
 }
 
+/* A Halo 2 level's large tag cache (source/cache/physical_memory_map.c):
+its tags and biggest structure BSP need more than the fixed one. A memory
+block of its own outside the window, as a Custom Edition map's tag cache,
+for as long as such levels are loaded; on the Vita mapped for the GPU,
+which draws the structure BSP's vertices where they are (d3d8_gxm.c's
+memory_is_static). Zeroed. One at a time. */
+#ifdef HALO_VITA
+void *vgxm_mapped_block_alloc(const char *name, unsigned long size, int *uid);
+void vgxm_mapped_block_free(void *base, int uid);
+static int large_tag_cache_block = -1;
+#endif
+static void *large_tag_cache_allocation;
+static unsigned long large_tag_cache_bytes;
+
+void *halo_large_tag_cache_acquire(unsigned long bytes)
+{
+	void *result = NULL;
+
+	if (large_tag_cache_allocation)
+		return NULL;
+	bytes = (bytes + 0xFFFFUL) & ~0xFFFFUL;
+#ifdef HALO_VITA
+	result = vgxm_mapped_block_alloc("halo_h2_tag_cache", bytes, &large_tag_cache_block);
+	if (result)
+		memset(result, 0, bytes);
+#else
+	result = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (result == MAP_FAILED)
+		result = NULL;
+#endif
+	if (result)
+	{
+		large_tag_cache_allocation = result;
+		large_tag_cache_bytes = bytes;
+	}
+	return result;
+}
+
+void halo_large_tag_cache_release(void *address)
+{
+	if (!address || address != large_tag_cache_allocation)
+		return;
+#ifdef HALO_VITA
+	vgxm_mapped_block_free(address, large_tag_cache_block);
+	large_tag_cache_block = -1;
+#else
+	munmap(address, large_tag_cache_bytes);
+#endif
+	large_tag_cache_allocation = NULL;
+	large_tag_cache_bytes = 0;
+}
+
 /* Memory blocks of their own (user memory: neither the C heap, a fixed
 48 MB on the Vita that the system's libraries share, nor the window, whose
 room below the game's blocks the map's Direct3D buffers need) for a Custom
