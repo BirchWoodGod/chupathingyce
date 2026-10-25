@@ -444,6 +444,21 @@ static void network_test_variant_map(
 		snprintf(map_name, size, "%.*s", (int)(variant + length - at - 1), at + 1);
 }
 
+/* (Halo 2's main menu, h2_menu.c: a game chosen there) a local or a hosted
+system link game on `map` with `variant`, started as "local:"/"host:" are,
+once this engine's main menu is up */
+void network_test_request(char const *map, char const *variant, int local)
+{
+	network_test.checked = TRUE;
+	network_test.mode = _network_test_host;
+	network_test.local = local != 0;
+	network_test.set_up = FALSE;
+	network_test.menu_seconds = 0.0f;
+	snprintf(network_test.map_name, sizeof(network_test.map_name), "%s", map);
+	snprintf(network_test.variant_name, sizeof(network_test.variant_name), "%s", variant);
+	platform_log("network test: %s:%s:%s asked for (Halo 2's main menu)", local ? "local" : "host", map, variant);
+}
+
 static void network_test_read_settings(
 	void)
 {

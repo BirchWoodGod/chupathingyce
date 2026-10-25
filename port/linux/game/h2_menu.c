@@ -95,6 +95,8 @@ static struct
 	short depth;
 	long focus[H2_MENU_SCREENS];
 	short difficulty;           /* (the difficulty chosen: the level select's) */
+	short game_kind;            /* (multiplayer: 0 split screen, 1 system link, 2 Create Party) */
+	char variant[32];           /* (the game type chosen: this engine's variant) */
 	unsigned long focus_time;   /* (when the focus came to it: its animation) */
 	unsigned long start_time;
 	boolean held[NUMBER_OF_H2_MENU_INPUTS];
@@ -466,6 +468,39 @@ static void h2_menu_draw_bitmaps(struct h2_menu_frame const *frame, unsigned cha
 	}
 }
 
+static long h2_menu_current_choice(short screen);
+
+/* an item's value for a setting list's value column - the words of its
+choice screen's item the setting is (NULL: none) */
+static char const *h2_menu_item_value(short screen, char const *id)
+{
+	static struct
+	{
+		short screen;
+		char const *id;
+		short choices;
+	} const values[] =
+	{
+		{ H2_MENU_SCREEN_CONTROLLER, "look_sensitivity", H2_MENU_SCREEN_LOOK_SENSITIVITY },
+		{ H2_MENU_SCREEN_CONTROLLER, "invert_look", H2_MENU_SCREEN_INVERT_LOOK },
+		{ H2_MENU_SCREEN_VIDEO, "display_mode", H2_MENU_SCREEN_DISPLAY_MODE },
+		{ H2_MENU_SCREEN_AUDIO, "volume", H2_MENU_SCREEN_VOLUME },
+	};
+	long k;
+
+	for (k = 0; k < (long)NUMBEROF(values); k++)
+	{
+		if (values[k].screen == screen && !strcmp(values[k].id, id))
+		{
+			struct h2_menu_file_screen const *choices = &h2_menu.file->screens[values[k].choices];
+			long choice = h2_menu_current_choice(values[k].choices);
+
+			return choice >= 0 && choice < choices->item_count ? choices->items[choice] : NULL;
+		}
+	}
+	return NULL;
+}
+
 /* a screen: its bitmaps, its texts (a description slot the focused item's
 description), its header, then its list: each item its skin's bitmaps
 (the focused one's image, the others' their own) and texts, the first
@@ -533,11 +568,34 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *frame, short index, 
 		real x = (real)screen->list_x, y = (real)screen->list_y - (real)i * height;
 
 		h2_menu_draw_bitmaps(frame, skin_owner, focused, x, y, alpha, seconds);
-		/* (its texts: the second - dark - under the first, its shadow) */
-		for (k = f->text_count - 1; k >= 0; k--)
+		/* (its texts: the second - dark - under the first, its shadow; or,
+		well to the right of the first - setting_lists' -, its value column:
+		the setting's value, nothing when it has none) */
 		{
-			if (f->texts[k].owner == skin_owner)
-				h2_menu_draw_text(frame, &f->texts[k], screen->items[item], x, y, alpha);
+			long first_text = NONE;
+
+			for (k = 0; k < f->text_count && first_text == NONE; k++)
+			{
+				if (f->texts[k].owner == skin_owner)
+					first_text = k;
+			}
+			for (k = f->text_count - 1; k >= 0; k--)
+			{
+				struct h2_menu_file_text const *t = &f->texts[k];
+
+				if (t->owner != skin_owner)
+					continue;
+				if (k != first_text && first_text != NONE && MIN(t->bounds[1], t->bounds[3]) >
+					MIN(f->texts[first_text].bounds[1], f->texts[first_text].bounds[3]) + 200)
+				{
+					char const *value = h2_menu_item_value(index, screen->item_ids[item]);
+
+					if (value)
+						h2_menu_draw_text(frame, t, value, x, y, alpha);
+				}
+				else
+					h2_menu_draw_text(frame, t, screen->items[item], x, y, alpha);
+			}
 		}
 	}
 }
@@ -573,6 +631,8 @@ static void h2_menu_sound(short which)
 	if (tag != NONE)
 		scripted_sound_new(tag, NONE, 1.0f);
 }
+
+boolean sound_try_and_get(long sound_index);
 
 /* whether a sound scripted_sound_new played is playing still (its impulse
 sound there: a chain's links all of it) */
@@ -667,12 +727,65 @@ static boolean h2_menu_pressed(short input, unsigned long now)
 }
 
 /* a screen opened over the one open (TRUE), or the one open closed */
+/* ---- the settings layer (port_config.h): what the settings screens set */
+
+int config_boolean(const char *name);
+double config_real(const char *name);
+int config_write_boolean(const char *name, int value);
+int config_set_override(const char *name, const char *text);
+extern volatile unsigned long halo_settings_generation;
+/* (network_test.c: a local or system link game hosted from this engine's
+main menu, as debug.network_test's "local:" and "host:" do) */
+void network_test_request(char const *map, char const *variant, int local);
+
+/* the item of a choice screen the current setting is (its focus as it opens) */
+static long h2_menu_current_choice(short screen)
+{
+	switch (screen)
+	{
+		case H2_MENU_SCREEN_LOOK_SENSITIVITY:
+		{
+			/* (Halo 2's 3, its default, our 1.0: a step a third) */
+			long step = (long)floor(config_real("input.mouse_sensitivity") * 3.0 + 0.5);
+
+			return step < 1 ? 0 : step > 10 ? 9 : step - 1;
+		}
+		case H2_MENU_SCREEN_INVERT_LOOK:
+			return config_boolean("input.invert_mouse") ? 0 : 1;
+		case H2_MENU_SCREEN_DISPLAY_MODE:
+			return config_boolean("display.fullscreen") ? 0 : 1;
+		case H2_MENU_SCREEN_VOLUME:
+		{
+			long step = (long)floor(config_real("audio.volume") * 10.0 + 0.5);
+
+			return step < 0 ? 0 : step > 10 ? 10 : step;
+		}
+		case H2_MENU_SCREEN_DIFFICULTY:
+			return h2_menu.difficulty;
+	}
+	return 0;
+}
+
+/* a setting changed for this run (config_set_override: no writer of reals
+in the settings layer) and its readers told */
+static void h2_menu_set(char const *name, char const *value)
+{
+	if (config_set_override(name, value))
+	{
+		__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+		platform_log("h2 menu: %s = %s (this run)", name, value);
+	}
+}
+
+/* a screen opened over the one open */
 static void h2_menu_open(short screen)
 {
 	if (h2_menu.depth < H2_MENU_STACK && h2_menu.file->screens[screen].item_count > 0)
 	{
+		long current = h2_menu_current_choice(screen);
+
 		h2_menu.stack[h2_menu.depth++] = screen;
-		h2_menu.focus[screen] = screen == H2_MENU_SCREEN_DIFFICULTY ? h2_menu.difficulty : 0;
+		h2_menu.focus[screen] = current < h2_menu.file->screens[screen].item_count ? current : 0;
 		h2_menu.focus_time = system_milliseconds();
 		platform_log("h2 menu: %s opened", h2_menu.file->screens[screen].name);
 	}
@@ -680,33 +793,142 @@ static void h2_menu_open(short screen)
 		platform_log("h2 menu: screen %d has nothing to show", screen);
 }
 
-/* an item chosen: the next screen, a level started, or logged */
+static void h2_menu_back(void)
+{
+	if (h2_menu.depth > 1)
+	{
+		h2_menu.depth--;
+		h2_menu.focus_time = system_milliseconds();
+	}
+}
+
+/* what the main menu's items and the screens' items open (screen, the
+item's id, the screen it opens) */
+static struct
+{
+	short screen;
+	char const *id;
+	short opens;
+} const h2_menu_opens[] =
+{
+	{ H2_MENU_SCREEN_MAIN, "campaign", H2_MENU_SCREEN_DIFFICULTY },
+	{ H2_MENU_SCREEN_MAIN, "settings", H2_MENU_SCREEN_SETTINGS },
+	{ H2_MENU_SCREEN_MAIN, "xbox_live", H2_MENU_SCREEN_LIVE },
+	{ H2_MENU_SCREEN_MAIN, "splitscreen", H2_MENU_SCREEN_GAME_SELECT },
+	{ H2_MENU_SCREEN_MAIN, "systemlink", H2_MENU_SCREEN_GAME_SELECT },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_player_profile", H2_MENU_SCREEN_PLAYER },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_video", H2_MENU_SCREEN_VIDEO },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_audio", H2_MENU_SCREEN_AUDIO },
+	{ H2_MENU_SCREEN_PLAYER, "controller_settings", H2_MENU_SCREEN_CONTROLLER },
+	{ H2_MENU_SCREEN_CONTROLLER, "look_sensitivity", H2_MENU_SCREEN_LOOK_SENSITIVITY },
+	{ H2_MENU_SCREEN_CONTROLLER, "invert_look", H2_MENU_SCREEN_INVERT_LOOK },
+	{ H2_MENU_SCREEN_VIDEO, "display_mode", H2_MENU_SCREEN_DISPLAY_MODE },
+	{ H2_MENU_SCREEN_AUDIO, "volume", H2_MENU_SCREEN_VOLUME },
+	{ H2_MENU_SCREEN_LIVE, "custom_game", H2_MENU_SCREEN_GAME_SELECT },
+};
+
+/* Halo 2's game types as this engine's variants (game_engine_get_variant_by_name,
+network_test.c's others); NULL: none here */
+static char const *h2_menu_variant(char const *game)
+{
+	static struct
+	{
+		char const *halo2;
+		char const *ours;
+	} const variants[] =
+	{
+		{ "slayer", "slayer" },
+		{ "koth", "king" },
+		{ "oddball", "oddball" },
+		{ "juggernaut", "juggernaut" },
+		{ "ctf", "ctf" },
+	};
+	long k;
+
+	for (k = 0; k < (long)NUMBEROF(variants); k++)
+	{
+		if (!strcmp(game, variants[k].halo2))
+			return variants[k].ours;
+	}
+	return NULL;
+}
+
+/* an item chosen: the next screen, a setting set, a level or a game started,
+or logged */
 static void h2_menu_choose(short screen, long item)
 {
 	struct h2_menu_file_screen const *s = &h2_menu.file->screens[screen];
 	char const *id = s->item_ids[item];
+	char value[32];
+	long k;
 
 	platform_log("h2 menu: %s chosen (\"%s\")", id, s->items[item]);
-	if (screen == H2_MENU_SCREEN_MAIN && !strcmp(id, "campaign"))
-		h2_menu_open(H2_MENU_SCREEN_DIFFICULTY);
-	else if (screen == H2_MENU_SCREEN_MAIN && !strcmp(id, "settings"))
-		h2_menu_open(H2_MENU_SCREEN_SETTINGS);
-	else if (screen == H2_MENU_SCREEN_DIFFICULTY)
+	for (k = 0; k < (long)NUMBEROF(h2_menu_opens); k++)
 	{
-		h2_menu.difficulty = (short)item;
-		h2_menu_open(H2_MENU_SCREEN_LEVELS);
+		if (h2_menu_opens[k].screen == screen && !strcmp(h2_menu_opens[k].id, id))
+		{
+			/* (the multiplayer games: which kind, for the map's start) */
+			if (h2_menu_opens[k].opens == H2_MENU_SCREEN_GAME_SELECT)
+				h2_menu.game_kind = !strcmp(id, "splitscreen") ? 0 : !strcmp(id, "systemlink") ? 1 : 2;
+			h2_menu_open(h2_menu_opens[k].opens);
+			return;
+		}
 	}
-	else if (screen == H2_MENU_SCREEN_LEVELS && id[0])
+	switch (screen)
 	{
-		/* (the campaign level's load, as map_name does it, at the
-		difficulty chosen) */
-		platform_log("h2 menu: starting %s at difficulty %d", id, h2_menu.difficulty);
-		h2_menu.leaving = TRUE;
-		main_set_difficulty(h2_menu.difficulty);
-		main_set_map_name(id);
+		case H2_MENU_SCREEN_DIFFICULTY:
+			h2_menu.difficulty = (short)item;
+			h2_menu_open(H2_MENU_SCREEN_LEVELS);
+			return;
+		case H2_MENU_SCREEN_LEVELS:
+			/* (the campaign level's load, as map_name does it, at the
+			difficulty chosen) */
+			platform_log("h2 menu: starting %s at difficulty %d", id, h2_menu.difficulty);
+			h2_menu.leaving = TRUE;
+			main_set_difficulty(h2_menu.difficulty);
+			main_set_map_name(id);
+			return;
+		case H2_MENU_SCREEN_LOOK_SENSITIVITY:
+			snprintf(value, sizeof(value), "%.3f", (item + 1) / 3.0);
+			h2_menu_set("input.mouse_sensitivity", value);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_INVERT_LOOK:
+			platform_log("h2 menu: input.invert_mouse = %s (%s)", item == 0 ? "true" : "false",
+				config_write_boolean("input.invert_mouse", item == 0) ? "written" : "not written");
+			__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_DISPLAY_MODE:
+			platform_log("h2 menu: display.fullscreen = %s (%s; the next start, or F11 now)", item == 0 ? "true" : "false",
+				config_write_boolean("display.fullscreen", item == 0) ? "written" : "not written");
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_VOLUME:
+			snprintf(value, sizeof(value), "%.1f", item / 10.0);
+			h2_menu_set("audio.volume", value);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_GAME_SELECT:
+			if (!h2_menu_variant(id))
+			{
+				platform_log("h2 menu: %s is not a game of this engine's yet", id);
+				return;
+			}
+			snprintf(h2_menu.variant, sizeof(h2_menu.variant), "%s", h2_menu_variant(id));
+			h2_menu_open(H2_MENU_SCREEN_MAP_SELECT);
+			return;
+		case H2_MENU_SCREEN_MAP_SELECT:
+			/* (Split Screen: a local game; Network and Create Party: a system
+			link game hosted - this engine's start, from its main menu) */
+			platform_log("h2 menu: starting %s on %s (%s)", h2_menu.variant, id,
+				h2_menu.game_kind == 0 ? "split screen" : "hosted");
+			network_test_request(id, h2_menu.variant, h2_menu.game_kind == 0);
+			h2_menu.leaving = TRUE;
+			main_goto_main_menu();
+			return;
 	}
-	else
-		platform_log("h2 menu: nothing behind %s yet", id);
+	platform_log("h2 menu: nothing behind %s yet", id);
 }
 
 static void h2_menu_update(unsigned long now)
@@ -753,8 +975,7 @@ static void h2_menu_update(unsigned long now)
 		h2_menu_sound(_h2_menu_sound_back);
 		if (h2_menu.depth > 1)
 		{
-			h2_menu.depth--;
-			h2_menu.focus_time = now;
+			h2_menu_back();
 			platform_log("h2 menu: back to %s", h2_menu.file->screens[h2_menu_screen()].name);
 		}
 		else

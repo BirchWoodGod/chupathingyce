@@ -1582,6 +1582,14 @@ H2_ALIGN boolean h2_cache_localized_string(
 	size = read_le32(pack + 4);
 	offsets = read_le32(pack + 8);
 	data = read_le32(pack + 12);
+	/* (a multiplayer map's globals are shared.map's: its pack's offsets are
+	that file's) */
+	{
+		short source = h2_cache_address_source(cache, globals.address);
+
+		if (source > 0 && cache->shared[source])
+			cache = cache->shared[source];
+	}
 	if ((unsigned long)index >= count || !(p = mcc_bytes(cache, offsets + 8 * (unsigned long)index, 8)))
 		return FALSE;
 	at = read_le32(p + 4);

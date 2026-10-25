@@ -28,13 +28,13 @@ level ("h2\menu\...").
 enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
-	H2_MENU_FILE_VERSION = 2,
-	H2_MENU_MAXIMUM_BITMAPS = 96,
-	H2_MENU_MAXIMUM_TEXTS = 32,
-	H2_MENU_MAXIMUM_ITEMS = 16,
-	H2_MENU_MAXIMUM_FONTS = 4,
+	H2_MENU_FILE_VERSION = 3,
+	H2_MENU_MAXIMUM_BITMAPS = 256,
+	H2_MENU_MAXIMUM_TEXTS = 96,
+	H2_MENU_MAXIMUM_ITEMS = 32,
+	H2_MENU_MAXIMUM_FONTS = 5,
 	H2_MENU_MAXIMUM_ANIMATIONS = 8,
-	H2_MENU_MAXIMUM_SKINS = 3,
+	H2_MENU_MAXIMUM_SKINS = 6,
 	/* (the glyphs kept: characters 32..127) */
 	H2_MENU_FIRST_GLYPH = 32,
 	H2_MENU_GLYPHS = 96,
@@ -46,6 +46,17 @@ enum
 	H2_MENU_SCREEN_SETTINGS,
 	H2_MENU_SCREEN_DIFFICULTY,
 	H2_MENU_SCREEN_LEVELS,
+	H2_MENU_SCREEN_PLAYER,
+	H2_MENU_SCREEN_CONTROLLER,
+	H2_MENU_SCREEN_LOOK_SENSITIVITY,
+	H2_MENU_SCREEN_INVERT_LOOK,
+	H2_MENU_SCREEN_VIDEO,
+	H2_MENU_SCREEN_DISPLAY_MODE,
+	H2_MENU_SCREEN_AUDIO,
+	H2_MENU_SCREEN_VOLUME,
+	H2_MENU_SCREEN_LIVE,
+	H2_MENU_SCREEN_GAME_SELECT,
+	H2_MENU_SCREEN_MAP_SELECT,
 	H2_MENU_SCREENS,
 
 	/* a widget's owner: a screen (its index), or a skin's (this bit and
@@ -132,7 +143,8 @@ struct h2_menu_file_screen
 	short list_skin, list_visible, list_x, list_y;
 	long item_count;
 	char items[H2_MENU_MAXIMUM_ITEMS][H2_MENU_WORDS];
-	/* an item's id (its string id's name; a level's: its scenario's path) */
+	/* an item's id (its string id's name; a level's: its scenario's path; a
+	multiplayer map's: its file's name) */
 	char item_ids[H2_MENU_MAXIMUM_ITEMS][96];
 	char descriptions[H2_MENU_MAXIMUM_ITEMS][H2_MENU_DESCRIPTION];
 };

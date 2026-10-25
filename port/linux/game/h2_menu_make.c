@@ -74,7 +74,7 @@ enum
 static struct
 {
 	long count;
-	struct h2m_image { long bitmap_tag; short image; long made; unsigned short width, height, canvas_width, canvas_height; } images[128];
+	struct h2m_image { long bitmap_tag; short image; long made; unsigned short width, height, canvas_width, canvas_height; } images[256];
 } h2m;
 
 /* an image of a Halo 2 bitmap made a bitmap tag of the level (A8R8G8B8 on
@@ -678,6 +678,67 @@ static struct
 	{ H2_MENU_SCREEN_DIFFICULTY, "normal", "normal_description" },
 	{ H2_MENU_SCREEN_DIFFICULTY, "heroic", "heroic_description" },
 	{ H2_MENU_SCREEN_DIFFICULTY, "legendary", "legendary_description" },
+	{ H2_MENU_SCREEN_PLAYER, "rename_profile", NULL },
+	{ H2_MENU_SCREEN_PLAYER, "controller_settings", "controller_settings_description" },
+	{ H2_MENU_SCREEN_PLAYER, "keyboard_menu_settings", "keyboard_menu_settings_description" },
+	{ H2_MENU_SCREEN_PLAYER, "appearance_settings", "appearance_settings_description" },
+	{ H2_MENU_SCREEN_PLAYER, "subtitles_settings", "subtitle_description" },
+	{ H2_MENU_SCREEN_CONTROLLER, "look_sensitivity", "look_sensitivity_description" },
+	{ H2_MENU_SCREEN_CONTROLLER, "invert_look", "invert_look_description" },
+	{ H2_MENU_SCREEN_CONTROLLER, "vibration", "vibration_description" },
+	{ H2_MENU_SCREEN_CONTROLLER, "thumbstick_settings", "thumbstick_settings_description" },
+	{ H2_MENU_SCREEN_CONTROLLER, "button_settings", "button_settings_description" },
+	{ H2_MENU_SCREEN_CONTROLLER, "restore_controller_defaults", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_1", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_2", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_3", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_4", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_5", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_6", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_7", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_8", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_9", NULL },
+	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_10", NULL },
+	{ H2_MENU_SCREEN_INVERT_LOOK, "enable", NULL },
+	{ H2_MENU_SCREEN_INVERT_LOOK, "disable", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "resolution", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "aspect_ratio", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "display_mode", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "brightness_level", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "gamma_setting", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "anti_aliasing", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "resize_hud", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "level_of_detail", NULL },
+	{ H2_MENU_SCREEN_VIDEO, "restore_video_defaults", NULL },
+	{ H2_MENU_SCREEN_DISPLAY_MODE, "display_mode_full", NULL },
+	{ H2_MENU_SCREEN_DISPLAY_MODE, "display_mode_window", NULL },
+	{ H2_MENU_SCREEN_AUDIO, "volume", NULL },
+	{ H2_MENU_SCREEN_AUDIO, "speaker_config", NULL },
+	{ H2_MENU_SCREEN_AUDIO, "subtitles_settings", NULL },
+	{ H2_MENU_SCREEN_AUDIO, "restore_audio_defaults", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_0", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_1", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_2", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_3", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_4", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_5", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_6", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_7", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_8", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_9", NULL },
+	{ H2_MENU_SCREEN_VOLUME, "volume_10", NULL },
+	{ H2_MENU_SCREEN_LIVE, "quickmatch", "quickmatch_help" },
+	{ H2_MENU_SCREEN_LIVE, "optimatch", "optimatch_help" },
+	{ H2_MENU_SCREEN_LIVE, "custom_game", "arranged_game" },
+	{ H2_MENU_SCREEN_LIVE, "view_live_profile", "player_details" },
+	{ H2_MENU_SCREEN_LIVE, "clan", "clan_details" },
+	{ H2_MENU_SCREEN_GAME_SELECT, "slayer", "mp_game_select_slayer_description" },
+	{ H2_MENU_SCREEN_GAME_SELECT, "koth", "mp_game_select_koth_description" },
+	{ H2_MENU_SCREEN_GAME_SELECT, "oddball", "mp_game_select_oddball_description" },
+	{ H2_MENU_SCREEN_GAME_SELECT, "juggernaut", "mp_game_select_juggernaut_description" },
+	{ H2_MENU_SCREEN_GAME_SELECT, "ctf", "mp_game_select_ctf_description" },
+	{ H2_MENU_SCREEN_GAME_SELECT, "assault", "mp_game_select_assault_description" },
+	{ H2_MENU_SCREEN_GAME_SELECT, "territories", "mp_game_select_territories_description" },
 };
 
 /* the screens' widget tags */
@@ -687,6 +748,17 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\game_shell\\settings_screen\\settings",
 	"ui\\screens\\game_shell\\difficulty\\difficulty",
 	"ui\\screens\\game_shell\\load_level\\load_level",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\edit_profile_menu",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\controller_settings",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\look_sensitivity_settings",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\invert_look",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\video_settings",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\display_mode",
+	"ui\\screens\\game_shell\\settings_screen\\audio_settings\\audio_settings",
+	"ui\\screens\\game_shell\\settings_screen\\audio_settings\\volume_settings",
+	"ui\\screens\\game_shell\\xbox_live\\xbox_live_main_menu\\xbox_live_main_menu",
+	"ui\\screens\\game_shell\\mp_game_select\\game_engine_category_listing",
+	"ui\\screens\\game_shell\\mp_map_select\\mp_map_select",
 };
 
 /* the campaign's levels the maps folder has (the player's own maps, as MCC
@@ -699,20 +771,42 @@ static char const *const h2m_levels[] =
 	"07b_forerunnership", "08a_deltacliffs", "08b_deltacontrol",
 };
 
-H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen)
+/* (and the multiplayer maps: each its file's name the item's id) */
+static char const *const h2m_multiplayer_maps[] =
 {
+	"ascension", "backwash", "beavercreek", "burial_mounds", "coagulation", "colossus", "containment", "cyclotron",
+	"deltatap", "derelict", "dune", "elongation", "foundation", "gemini", "headlong", "highplains", "lockout", "midship",
+	"needle", "street_sweeper", "triplicate", "turf", "warlock", "waterworks", "zanzibar",
+};
+
+H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen, boolean multiplayer)
+{
+	char const *const *names = multiplayer ? h2m_multiplayer_maps : h2m_levels;
+	long name_count = multiplayer ? (long)NUMBEROF(h2m_multiplayer_maps) : (long)NUMBEROF(h2m_levels);
 	long l, k;
 
-	for (l = 0; l < (long)NUMBEROF(h2m_levels) && screen->item_count < H2_MENU_MAXIMUM_ITEMS; l++)
+	for (l = 0; l < name_count && screen->item_count < H2_MENU_MAXIMUM_ITEMS; l++)
 	{
 		char why[H2_CACHE_WHY_SIZE];
-		struct h2_cache *level = h2_cache_open(h2_level_maps_directory(), h2m_levels[l], why, sizeof(why));
+		struct h2_cache *level;
+
+		{
+			char path[700];
+			FILE *file;
+
+			/* (a map not in the folder: not opened - quietly) */
+			snprintf(path, sizeof(path), "%s%s.map", h2_level_maps_directory(), names[l]);
+			if (!(file = fopen(path, "rb")))
+				continue;
+			fclose(file);
+		}
+		level = h2_cache_open(h2_level_maps_directory(), names[l], why, sizeof(why));
 		char words[H2_MENU_WORDS];
 
 		if (!level)
 		{
 			if (getenv("HALO_H2_DEBUG"))
-				platform_log("h2 menu: level %s: %s", h2m_levels[l], why);
+				platform_log("h2 menu: level %s: %s", names[l], why);
 			continue;
 		}
 		words[0] = 0;
@@ -729,8 +823,8 @@ H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen)
 				h2m_words(level, first, count, 0, "description", screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION);
 			}
 		}
-		snprintf(screen->items[screen->item_count], H2_MENU_WORDS, "%s", words[0] ? words : h2m_levels[l]);
-		snprintf(screen->item_ids[screen->item_count], 96, "%s", h2_cache_scenario_path(level));
+		snprintf(screen->items[screen->item_count], H2_MENU_WORDS, "%s", words[0] ? words : names[l]);
+		snprintf(screen->item_ids[screen->item_count], 96, "%s", multiplayer ? names[l] : h2_cache_scenario_path(level));
 		screen->item_count++;
 		h2_cache_close(level);
 	}
@@ -777,8 +871,8 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 		screen->list_y = read16(p + 0xA);
 		screen->list_skin = (short)h2m_skin(build, menu, fonts, read16(p + 4));
 	}
-	if (index == H2_MENU_SCREEN_LEVELS)
-		h2m_level_items(screen);
+	if (index == H2_MENU_SCREEN_LEVELS || index == H2_MENU_SCREEN_MAP_SELECT)
+		h2m_level_items(screen, index == H2_MENU_SCREEN_MAP_SELECT);
 	for (k = 0; k < (long)NUMBEROF(h2m_items) && screen->item_count < H2_MENU_MAXIMUM_ITEMS; k++)
 	{
 		if (h2m_items[k].screen != index ||
