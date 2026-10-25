@@ -1663,6 +1663,7 @@ H2_ALIGN boolean h2_ai_write(
 #include "units/units.h"
 #include "devices/devices.h"
 #include "game/players.h"
+#include "h2_sound.h"
 #include "units/vehicle_scripting.h"
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
@@ -2057,6 +2058,118 @@ H2_ALIGN static short variant_find(long object_index, char const *name)
 	return NONE;
 }
 
+/* ---------- the runtime: the mission's dialogue */
+
+/* the level's mission dialogue (mdlg: lines at 0, 0x10 each - name, variants
+at 4 - 0x10 each: designation, sound reference at 4 -, default sound
+effect): each line's name and its first variant's sound, as the maps name
+it without "sound\\" (h2_sound_play_on_object) */
+enum
+{
+	RT_MAXIMUM_LINES = 512,
+};
+
+static struct
+{
+	long count;
+	struct rt_line { char name[12]; char sound[100]; } *lines;
+	long played, not_played;
+} rt_dialogue;
+
+H2_ALIGN static void dialogue_dispose(void)
+{
+	free(rt_dialogue.lines);
+	memset(&rt_dialogue, 0, sizeof(rt_dialogue));
+}
+
+H2_ALIGN static void dialogue_read(struct h2_cache *cache)
+{
+	long tag, count = h2_cache_tag_count(cache);
+
+	for (tag = 0; tag < count; tag++)
+	{
+		struct h2_cache_tag t;
+		long line_count, i;
+		unsigned long lines;
+
+		if (!h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'mdlg' ||
+			!h2_cache_block(cache, t.address, 0x10, &line_count, &lines) || line_count <= 0)
+		{
+			continue;
+		}
+		if (!rt_dialogue.lines && !(rt_dialogue.lines = calloc(RT_MAXIMUM_LINES, sizeof(struct rt_line))))
+			return;
+		for (i = 0; i < line_count && rt_dialogue.count < RT_MAXIMUM_LINES; i++)
+		{
+			struct rt_line *l = &rt_dialogue.lines[rt_dialogue.count];
+			long variant_count, sound;
+			unsigned long variants;
+			char const *name;
+
+			if (!h2_cache_string(cache, h2_cache_read32(cache, lines + 0x10 * i), l->name, sizeof(l->name)) ||
+				!h2_cache_block(cache, lines + 0x10 * i + 4, 0x10, &variant_count, &variants) || variant_count < 1 ||
+				(sound = h2_cache_reference(cache, variants + 4)) == NONE)
+			{
+				continue;
+			}
+			name = h2_cache_tag_name(cache, sound);
+			snprintf(l->sound, sizeof(l->sound), "%s", !strncmp(name, "sound\\", 6) ? name + 6 : name);
+			rt_dialogue.count++;
+		}
+	}
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: mission dialogue: %ld lines", rt_dialogue.count);
+}
+
+/* (h2_scripts.c, h2_sound.c's script sounds) the lines' sounds, the first
+`maximum` (h2_sound.c gives each the pool sound that plays it) */
+H2_ALIGN long h2_ai_dialogue_sound_names(
+	char const **names,
+	long maximum)
+{
+	long i;
+
+	for (i = 0; i < rt_dialogue.count && i < maximum; i++)
+		names[i] = rt_dialogue.lines[i].sound;
+	return i < maximum ? i : maximum;
+}
+
+/* a line played on an object (NONE: none - the player's then); its length
+in ticks (three seconds when it cannot be heard: the scripts sleep for it) */
+H2_ALIGN static short dialogue_play(char const *line, long object_index)
+{
+	long i;
+
+	/* (no speaker - a radio line, or one whose speaker is gone: heard on the
+	player) */
+	if (object_index == NONE || !object_try_and_get(object_index))
+	{
+		long player_index = local_player_get_player_index(0);
+
+		object_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+	}
+	for (i = 0; line && i < rt_dialogue.count; i++)
+	{
+		if (!strcmp(rt_dialogue.lines[i].name, line))
+		{
+			real seconds = 0.0f;
+
+			if (object_index != NONE && object_try_and_get(object_index) &&
+				h2_sound_play_on_object(rt_dialogue.lines[i].sound, object_index, &seconds) != NONE && seconds > 0.0f)
+			{
+				rt_dialogue.played++;
+				return (short)MIN(seconds * 30.0f + 0.5f, 32000.0f);
+			}
+			break;
+		}
+	}
+	rt_dialogue.not_played++;
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: line '%s' not heard (%s, speaker %lx)", line ? line : "(none)",
+			i < rt_dialogue.count ? rt_dialogue.lines[i].sound : "no such line", object_index);
+	return 90;
+}
+
 /* ---------- the runtime: the level read */
 
 H2_ALIGN void h2_ai_dispose_from_old_map(
@@ -2066,12 +2179,15 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out", rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
+			"cs_go_to %ld arrived %ld timed out; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
+			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out);
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt_dialogue.played, rt_dialogue.not_played);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
 	variants_dispose();
+	dialogue_dispose();
 	free(rt.squads);
 	free(rt.groups);
 	free(rt.orders);
@@ -2351,6 +2467,7 @@ H2_ALIGN void h2_ai_map_loaded(
 		}
 	}
 	variants_read(cache);
+	dialogue_read(cache);
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE;
@@ -3803,6 +3920,48 @@ H2_ALIGN static void accepted_evaluate(short function_index, long thread_index, 
 	(void)function_index;
 }
 
+/* (ai_play_line <ai> <line>), (ai_play_line_at_player <ai> <line>),
+(ai_play_line_on_object <object> <line>), (cs_play_line <line>): the
+mission dialogue's line spoken by the first living actor's unit (the
+object; the command script's actor); its length in ticks */
+H2_ALIGN static void play_line_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	short count, ticks;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	long speaker = NONE, actors[RT_MAXIMUM_ACTORS];
+	char const *line = NULL;
+
+	if (!a)
+		return;
+	if (function && !strcmp(function->name, "cs_play_line"))
+	{
+		struct rt_command_script *c = command_script_of_thread(thread_index);
+
+		line = count > 0 ? (char const *)a[0] : NULL;
+		if (c && actor_alive(c->actor_index))
+			speaker = actor_get(c->actor_index)->meta.unit_index;
+	}
+	else if (function && !strcmp(function->name, "ai_play_line_on_object"))
+	{
+		line = count > 1 ? (char const *)a[1] : NULL;
+		speaker = a[0];
+	}
+	else if (count > 1)
+	{
+		short actor_count = actors_of(a[0], actors, RT_MAXIMUM_ACTORS), k;
+
+		line = (char const *)a[1];
+		for (k = 0; k < actor_count && speaker == NONE; k++)
+		{
+			if (actor_alive(actors[k]))
+				speaker = actor_get(actors[k])->meta.unit_index;
+		}
+	}
+	ticks = dialogue_play(line, speaker);
+	hs_return(thread_index, value_short(ticks));
+}
+
 /* (cs_teleport <point> <point>) */
 H2_ALIGN static void cs_teleport_evaluate(short function_index, long thread_index, boolean initialize)
 {
@@ -4329,6 +4488,10 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_pause", _hs_type_void, cs_pause_evaluate, NONE, { 0 } },
 	{ "object_set_permutation", _hs_type_void, object_set_permutation_evaluate, NONE, { 0 } },
 	{ "object_set_variant", _hs_type_void, object_set_variant_evaluate, NONE, { 0 } },
+	{ "ai_play_line", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
+	{ "ai_play_line_at_player", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
+	{ "ai_play_line_on_object", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
+	{ "cs_play_line", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
 	{ "ai_cannot_die", _hs_type_void, cannot_die_evaluate, NONE, { 0 } },
 	{ "object_cannot_die", _hs_type_void, cannot_die_evaluate, NONE, { 0 } },
 	{ "ai_set_active_camo", _hs_type_void, ai_set_active_camo_evaluate, NONE, { 0 } },
@@ -4611,9 +4774,10 @@ H2_ALIGN void h2_ai_update(
 		{
 			rt.last_report_time = game_time_get();
 			platform_log("h2 ai: %ld actors living, %ld fighting, %ld died so far (%ld killed by players, %ld by the AI; players killed %ld); "
-				"%ld command scripts run (cs_go_to %ld there, %ld given up), %ld orders given, %ld ended", living_total, fighting, rt.deaths,
+				"%ld command scripts run (cs_go_to %ld there, %ld given up), %ld orders given, %ld ended; vehicles %ld (%ld riders); "
+				"lines %ld spoken, %ld not heard", living_total, fighting, rt.deaths,
 				rt.kills_by_player, rt.kills_by_ai, rt.player_deaths, rt.command_scripts_run, rt.go_to_arrived, rt.go_to_timed_out,
-				rt.orders_set, rt.orders_ended);
+				rt.orders_set, rt.orders_ended, rt.vehicles_made, rt.vehicles_boarded, rt_dialogue.played, rt_dialogue.not_played);
 			if (getenv("HALO_H2_AI_DEBUG"))
 			{
 				struct data_iterator iterator;
