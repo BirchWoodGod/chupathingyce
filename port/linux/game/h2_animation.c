@@ -1310,6 +1310,9 @@ static struct
 	{ "creep_d", { "creep_d", NULL } },
 	{ "creep_g", { "creep_g", NULL } },
 	{ "mongoose_d", { "mongoose_d", NULL } },
+	/* (the campaign's: the Pelican's pilot, a Prophet on his throne) */
+	{ "pelican_d", { "pelican_d", NULL } },
+	{ "throne_d", { "throne_d", NULL } },
 	/* (boarding, h2_caps_boarding: the vehicles' boarding seats' labels) */
 	{ "warthog_b_d", { "warthog_b_d", NULL } },
 	{ "warthog_b_p", { "warthog_b_p", NULL } },
