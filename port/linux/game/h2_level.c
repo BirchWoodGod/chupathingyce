@@ -1815,6 +1815,25 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 		free(rgba);
 		return NONE;
 	}
+	if (getenv("HALO_H2_DUMP_BITMAPS"))
+	{
+		char dump[512];
+		FILE *file;
+
+		CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+		snprintf(dump, sizeof(dump), "%s\\dump\\11_%d_%d_%s_decoded.raw", H2_LEVEL_FOLDER, w, h, tag_short_name(h2_cache_tag_name(cache, mask)));
+		if ((file = fopen(dump, "wb")) != NULL)
+		{
+			fwrite(rgba, 1, (size_t)w * h * 4, file);
+			fclose(file);
+		}
+		snprintf(dump, sizeof(dump), "%s\\dump\\11_%d_%d_%s_decoded.raw", H2_LEVEL_FOLDER, ow, oh, tag_short_name(h2_cache_tag_name(cache, offset)));
+		if ((file = fopen(dump, "wb")) != NULL)
+		{
+			fwrite(lines, 1, (size_t)ow * oh * 4, file);
+			fclose(file);
+		}
+	}
 	/* (at the larger of the two maps' sizes) */
 	{
 		unsigned short W = w > ow ? w : ow, H = h > oh ? h : oh;
@@ -1838,9 +1857,18 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 				int c;
 
 				l = l < 0.0f ? 0.0f : l * l;
-				l *= m;
+				if (!three_bands)
+					l *= m;
 				if (three_bands)
 				{
+					/* (the teleporter's mask: its red the column's soft shape -
+					a bright core fading to nothing at the card's edges; its
+					green and blue a noise. All three's most drew the whole
+					card, hard edged) */
+					float r = mp[2] / 255.0f - 0.22f;
+
+					m = r > 0.0f ? r / 0.78f : 0.0f;
+					m = m * m * (3.0f - 2.0f * m);
 					/* (the teleporters' energy as plasma_alpha's three bands
 					about the noise's middle: wide (its second constant, green),
 					medium (its first, cyan), sharp (its fourth, yellow-white) -
