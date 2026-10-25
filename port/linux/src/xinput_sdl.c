@@ -752,6 +752,18 @@ static void test_input_gamepad(XINPUT_GAMEPAD *pad)
 			pad->bAnalogButtons[XINPUT_GAMEPAD_A] = 255;
 		if (test_pad_hold.trigger & 16)
 			pad->bAnalogButtons[XINPUT_GAMEPAD_B] = 255;
+		/* (32 the right stick's click - zoom -, 64 Y, 128 X, 256 white,
+		512 black: the weapons' tests, zoom, dual wielding and reloads) */
+		if (test_pad_hold.trigger & 32)
+			pad->wButtons |= XINPUT_GAMEPAD_RIGHT_THUMB;
+		if (test_pad_hold.trigger & 64)
+			pad->bAnalogButtons[XINPUT_GAMEPAD_Y] = 255;
+		if (test_pad_hold.trigger & 128)
+			pad->bAnalogButtons[XINPUT_GAMEPAD_X] = 255;
+		if (test_pad_hold.trigger & 256)
+			pad->bAnalogButtons[XINPUT_GAMEPAD_WHITE] = 255;
+		if (test_pad_hold.trigger & 512)
+			pad->bAnalogButtons[XINPUT_GAMEPAD_BLACK] = 255;
 	}
 #endif
 	if (seed < 0)
