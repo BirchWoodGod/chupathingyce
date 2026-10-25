@@ -217,6 +217,10 @@ enum
 	_sky_kind_alpha_clouds,
 	/* sky_two_add_*: its two maps multiplied, added */
 	_sky_kind_add_two,
+	/* sky_two_add_clouds: twice its two maps' product, added (the pass
+	sky_add_clouds_simple_transparent: OUT_SCALE_BY_2(T1*T2) - Tombstone's
+	dome, grey clouds times its dark colour map) */
+	_sky_kind_add_two_double,
 };
 
 struct bitmap
@@ -2582,7 +2586,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			}
 			else if (strstr(template_name, "sky_two_add"))
 			{
-				s->sky_kind = _sky_kind_add_two;
+				s->sky_kind = strstr(template_name, "sky_two_add_clouds") ? _sky_kind_add_two_double : _sky_kind_add_two;
 				s->sky_bitmap2 = map_count > 1 ? maps[1] : NONE;
 				s->blend = 3 | 0x100;
 			}
@@ -5258,7 +5262,8 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		}
 		else
 		{
-			write16(o + 0x2C, 2);   /* colour: times the next map's */
+			/* (colour: times the next map's - twice it, a doubling pass's) */
+			write16(o + 0x2C, kind == _sky_kind_add_two_double ? 3 : 2);
 			write16(o + 0x2E, 2);
 		}
 		if (scroll_u > 0.0f)
