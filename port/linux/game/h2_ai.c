@@ -1773,6 +1773,8 @@ struct rt_command_script
 	real_point3d move_point;
 	long move_surface;
 	real_point3d look_point;
+	long look_object;     /* (cs_face_object...: NONE) */
+	short abort_status;   /* (cs_abort_on_combat_status: NONE) */
 	real body_vitality;
 };
 
@@ -2994,6 +2996,8 @@ H2_ALIGN static void cs_run_command_script_evaluate(short function_index, long t
 		c->thread_index = NONE;
 		c->script = argument_short(a[1]);
 		c->move_surface = NONE;
+		c->look_object = NONE;
+		c->abort_status = NONE;
 		c->body_vitality = object_get(actor_get(actors[k])->meta.unit_index)->object.body_vitality;
 		command_script_start(c);
 		for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
@@ -3064,16 +3068,18 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
 	char const *name = function ? function->name : "";
 	short count;
-	long *a = arguments(thread_index, 2, &count, initialize);
-	long *started;
+	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
+	long *a;
 	struct rt_command_script *c;
 	real_point3d point, origin;
 	real tolerance = 0.6f;
 
-	if (!a)
-		return;
-	started = hs_runtime_stack_allocate(thread_index, sizeof(long));
 	if (!started)
+		return;
+	if (initialize)
+		*started = NONE;
+	a = arguments(thread_index, 2, &count, initialize);
+	if (!a)
 		return;
 	c = command_script_of_thread(thread_index);
 	if (!c || count < 1 || !point_get(a[0], &point) || !command_script_unit_origin(c, &origin))
@@ -3083,7 +3089,7 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		hs_return(thread_index, 0);
 		return;
 	}
-	if (!(c->flags & CS_MOVE))
+	if (*started == NONE)
 	{
 		short cluster;
 
@@ -3091,11 +3097,21 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		c->flags |= CS_MOVE;
 		c->move_point = point;
 		point_resolve(&point, &cluster, &c->move_surface);
-		if (!strcmp(name, "cs_go_to_and_face") && count > 1 && point_get(a[1], &c->look_point))
+		if ((!strcmp(name, "cs_go_to_and_face") || !strcmp(name, "cs_fly_to_and_face")) && count > 1 &&
+			point_get(a[1], &c->look_point))
+		{
 			c->flags |= CS_FACE;
+			c->look_object = NONE;
+		}
+		/* (cs_start_to: the actor sets off, the script goes on) */
+		if (!strcmp(name, "cs_start_to"))
+		{
+			hs_return(thread_index, 0);
+			return;
+		}
 	}
-	if (!strcmp(name, "cs_fly_by") || !strcmp(name, "cs_fly_to"))
-		tolerance = count > 1 ? MAX(argument_real(a[1]), 0.6f) : 1.0f;
+	if (!strcmp(name, "cs_fly_by") || !strcmp(name, "cs_fly_to") || !strcmp(name, "cs_go_by"))
+		tolerance = count > 1 && !strcmp(name, "cs_go_by") ? 1.5f : count > 1 ? MAX(argument_real(a[1]), 0.6f) : 1.0f;
 	if (distance_squared(&origin, &point) <= tolerance * tolerance ||
 		(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f)
 	{
@@ -3163,8 +3179,20 @@ H2_ALIGN static void cs_override_evaluate(short function_index, long thread_inde
 				has_point = TRUE;
 			}
 		}
+		else if (count > 1 && strstr(name, "_object"))
+		{
+			/* (cs_face_object, cs_aim_object, cs_look_object: the object's
+			place each tick) */
+			c->look_object = object_try_and_get(a[1]) ? a[1] : NONE;
+			if (c->look_object != NONE)
+				object_get_origin(c->look_object, &c->look_point);
+			has_point = c->look_object != NONE;
+		}
 		else if (count > 1 && bit != CS_NO_SHOOT)
+		{
 			has_point = point_get(a[1], &c->look_point);
+			c->look_object = NONE;
+		}
 		if (bit == CS_NO_SHOOT && !strcmp(name, "cs_shoot_point") && count > 1 && point_get(a[1], &c->look_point))
 		{
 			/* (shooting at a point: aiming there and shooting) */
@@ -3176,6 +3204,42 @@ H2_ALIGN static void cs_override_evaluate(short function_index, long thread_inde
 			c->flags &= ~bit;
 	}
 	hs_return(thread_index, 0);
+}
+
+/* (cs_abort_on_combat_status <short>), (cs_abort_on_alert <boolean>): the
+command script ends when its actor's combat status reaches the level */
+H2_ALIGN static void cs_abort_on_status_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (c && count > 0)
+	{
+		if (function && !strcmp(function->name, "cs_abort_on_alert"))
+			c->abort_status = argument_boolean(a[0]) ? 2 : NONE;
+		else
+			c->abort_status = argument_short(a[0]) > 0 ? argument_short(a[0]) : NONE;
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (cs_moving): whether the command script's actor is still on its way */
+H2_ALIGN static void cs_moving_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 0, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	hs_return(thread_index, value_boolean(c && (c->flags & CS_MOVE)));
+	(void)function_index;
 }
 
 /* (cs_teleport <point> <point>) */
@@ -3199,13 +3263,15 @@ H2_ALIGN static void cs_teleport_evaluate(short function_index, long thread_inde
 H2_ALIGN static void cs_pause_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	short count;
-	long *a = arguments(thread_index, 1, &count, initialize);
-	long *until;
+	long *until = hs_runtime_stack_allocate(thread_index, sizeof(long));
+	long *a;
 
-	if (!a)
-		return;
-	until = hs_runtime_stack_allocate(thread_index, sizeof(long));
 	if (!until)
+		return;
+	if (initialize)
+		*until = 0;
+	a = arguments(thread_index, 1, &count, initialize);
+	if (!a)
 		return;
 	if (*until == 0)
 		*until = game_time_get() + (long)(30.0f * (count > 0 ? argument_real(a[0]) : 0.0f)) + 1;
@@ -3241,6 +3307,11 @@ H2_ALIGN void h2_ai_actor_orders(
 	}
 	else if (c->flags & CS_NO_MOVING)
 		actor->orders.move.destination.destination_type = _destination_halt;
+	if (c->look_object != NONE && object_try_and_get(c->look_object))
+	{
+		object_get_origin(c->look_object, &c->look_point);
+		c->look_point.z += 0.5f;
+	}
 	if (c->flags & (CS_FACE | CS_AIM | CS_LOOK))
 	{
 		actor->orders.look.primary_priority = (c->flags & CS_FACE) ? _primary_priority_locked_facing :
@@ -3661,6 +3732,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "ai_get_unit", _hs_type_unit, ai_get_object_evaluate, NONE, { 0 } },
 	{ "ai_vehicle_get", _hs_type_vehicle, ai_get_object_evaluate, NONE, { 0 } },
 	{ "ai_vehicle_enter", _hs_type_void, ai_vehicle_enter_evaluate, NONE, { 0 } },
+	{ "ai_vehicle_enter_immediate", _hs_type_void, ai_vehicle_enter_evaluate, NONE, { 0 } },
 	{ "ai_combat_status", _hs_type_short_integer, ai_combat_status_evaluate, NONE, { 0 } },
 	{ "cs_run_command_script", _hs_type_void, cs_run_command_script_evaluate, NONE, { 0 } },
 	{ "cs_queue_command_script", _hs_type_void, cs_run_command_script_evaluate, NONE, { 0 } },
@@ -3668,6 +3740,15 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_command_script_running", _hs_type_boolean, cs_command_script_running_evaluate, NONE, { 0 } },
 	{ "cs_go_to", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
 	{ "cs_go_to_and_face", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
+	{ "cs_fly_to_and_face", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
+	{ "cs_go_by", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
+	{ "cs_start_to", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
+	{ "cs_face_object", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
+	{ "cs_aim_object", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
+	{ "cs_look_object", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
+	{ "cs_abort_on_combat_status", _hs_type_void, cs_abort_on_status_evaluate, NONE, { 0 } },
+	{ "cs_abort_on_alert", _hs_type_void, cs_abort_on_status_evaluate, NONE, { 0 } },
+	{ "cs_moving", _hs_type_boolean, cs_moving_evaluate, NONE, { 0 } },
 	{ "cs_fly_to", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
 	{ "cs_fly_by", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
 	{ "cs_face", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
@@ -3879,8 +3960,9 @@ H2_ALIGN void h2_ai_update(
 		{
 			rt.last_report_time = game_time_get();
 			platform_log("h2 ai: %ld actors living, %ld fighting, %ld died so far (%ld killed by players, %ld by the AI; players killed %ld); "
-				"%ld command scripts run", living_total, fighting, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
-				rt.command_scripts_run);
+				"%ld command scripts run (cs_go_to %ld there, %ld given up), %ld orders given, %ld ended", living_total, fighting, rt.deaths,
+				rt.kills_by_player, rt.kills_by_ai, rt.player_deaths, rt.command_scripts_run, rt.go_to_arrived, rt.go_to_timed_out,
+				rt.orders_set, rt.orders_ended);
 			if (getenv("HALO_H2_AI_DEBUG"))
 			{
 				struct data_iterator iterator;
@@ -4000,6 +4082,18 @@ H2_ALIGN void h2_ai_update(
 			c->actor_index = NONE;
 			c->thread_index = NONE;
 			continue;
+		}
+		if (c->abort_status != NONE)
+		{
+			struct actor_datum *actor = actor_get(c->actor_index);
+			short level = actor->state.action == _actor_action_fight ? 3 : actor->state.action == _actor_action_alert ||
+				actor->state.action == _actor_action_search || actor->state.action == _actor_action_uncover ? 2 : 1;
+
+			if (level >= c->abort_status)
+			{
+				command_script_end(c);
+				continue;
+			}
 		}
 		if ((c->flags & CS_ABORT_ON_DAMAGE) &&
 			object_get(actor_get(c->actor_index)->meta.unit_index)->object.body_vitality < c->body_vitality)
