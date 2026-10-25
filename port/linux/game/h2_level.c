@@ -10422,7 +10422,8 @@ H2_ALIGN static boolean h2_level_build_made(
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	vessel_first = fx_first + h2_effects_tag_count();
-	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS;
+	/* (after the vessels: the music's sound tags and the looping sounds, h2_sound.c's) */
+	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS;
 	tag_count = ai_first + h2_ai_tag_count(h2ai);
 	/* (a campaign level's other structure BSPs: their sbsp tags last) */
 	bsp_extra_first = tag_count;
@@ -10556,6 +10557,10 @@ H2_ALIGN static boolean h2_level_build_made(
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS)
 				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_VESSEL_NAME, i - vessel_first);
+			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS && i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS)
+				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_MUSIC_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS);
+			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && i < ai_first)
+				group = 'lsnd', snprintf(text, sizeof(text), H2_SOUND_LOOP_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS - H2_SOUND_MUSIC_TAGS);
 			else if (i >= ai_first)
 				h2_ai_tag_describe(h2ai, i - ai_first, &group, text, sizeof(text));
 			else if (i >= fx_first)
@@ -10592,7 +10597,21 @@ H2_ALIGN static boolean h2_level_build_made(
 					reference_names[i] = tags.link + name_offset;
 				/* (a vessel: a copy of the kit's announcer sound, its
 				permutations shared until h2_sound.c gives it Halo 2's) */
-				if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS && vessel_kit >= 0 && vessel_kit < count)
+				/* (a looping sound of the scripts' or the clusters': no tracks
+				until h2_sound.c gives it Halo 2's) */
+				if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && i < ai_first)
+				{
+					unsigned long root = region_alloc(&tags, sizeof(struct looping_sound_definition));
+
+					if (tags.b.failed)
+						break;
+					write32(region_at(&tags, root + offsetof(struct looping_sound_definition, runtime_scripting_sound_index)), 0xFFFFFFFFUL);
+					region_reference(&tags, root + offsetof(struct looping_sound_definition, continuous_damage_effect), 0, 0xFFFFFFFFUL);
+					instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
+					write32(instance + 20, tags.link + root);
+				}
+				/* (a vessel or a music sound) */
+				if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && vessel_kit >= 0 && vessel_kit < count)
 				{
 					unsigned long from = read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * vessel_kit + 20));
 					unsigned long root = region_alloc(&tags, 0xA4);

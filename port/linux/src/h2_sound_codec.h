@@ -30,7 +30,7 @@ enum
 	H2_SOUND_CODEC_KIND_WMA = 3,
 
 	/* the chunks a stream may have */
-	H2_SOUND_CODEC_MAXIMUM_CHUNKS = 64,
+	H2_SOUND_CODEC_MAXIMUM_CHUNKS = 256,
 
 	/* the working memory the transcoding needs (h2_sound_codec_work_bytes
 	is this at most), aligned to 16 bytes */
@@ -137,6 +137,26 @@ enum h2_sound_codec_status h2_sound_codec_transcode(
 	uint8_t *staging,
 	uint32_t staging_bytes,
 	uint32_t output_bytes,
+	xbox_adpcm_sink_proc sink,
+	void *sink_context,
+	struct h2_sound_codec_result *result);
+
+/* As h2_sound_codec_transcode, from output frame `first_frame` on (a link of
+a long sound's chain, custom_edition_sounds.c): a stream copied as it is
+starts at the whole block holding it; any other is decoded from its start
+and the frames before it left out */
+enum h2_sound_codec_status h2_sound_codec_transcode_from(
+	struct h2_sound_codec_stream const *stream,
+	h2_sound_codec_read_proc read,
+	void *read_context,
+	void *work,
+	size_t work_bytes,
+	long output_rate,
+	int output_channels,
+	uint8_t *staging,
+	uint32_t staging_bytes,
+	uint32_t output_bytes,
+	uint32_t first_frame,
 	xbox_adpcm_sink_proc sink,
 	void *sink_context,
 	struct h2_sound_codec_result *result);

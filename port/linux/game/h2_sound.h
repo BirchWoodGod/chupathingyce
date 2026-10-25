@@ -93,6 +93,13 @@ table's H2_SOUND_VESSEL rows and the scenario's scenery and machines are
 there. Played with sound_new_impulse and the rest of the engine's calls. */
 long h2_sound_vessel(
 	char const *h2_name);
+/* (h2_scripts.c) the looping sound tag of the level carrying the Halo 2
+looping sound of this name (the maps' name, e.g.
+"scenarios\\solo\\03a_oldmombasa\\03a_music\\03a_01"): its tracks Halo 2's,
+played by this engine's looping sounds (scripted_looping_sound_start...);
+NONE if none */
+long h2_sound_looping(
+	char const *h2_name);
 /* (h2_scripts.c) a script's sound, named as above: the pool sound carrying
 it, made to play its own permutation next, and that permutation's length;
 FALSE if none carries it */
@@ -140,9 +147,18 @@ borrowed stand-in sound played as something else wherever its own tag plays
 it (the rocket launcher's melee damage, "thirty seconds remaining") */
 enum
 {
-	H2_SOUND_VESSEL_TAGS = 72
+	H2_SOUND_VESSEL_TAGS = 72,
+	/* the music's and the scripts' looping sounds' sound tags (made as the
+	vessels are), and the looping sounds (no tracks: h2_sound.c gives them
+	Halo 2's tracks, each its in, loop and out as these sound tags) the
+	scripts start (sound_looping_start) and the clusters' background sound
+	palettes name */
+	H2_SOUND_MUSIC_TAGS = 96,
+	H2_SOUND_LOOP_TAGS = 32
 };
 #define H2_SOUND_VESSEL_NAME "h2\\sound\\vessel %ld"
+#define H2_SOUND_MUSIC_NAME "h2\\sound\\music %ld"
+#define H2_SOUND_LOOP_NAME "h2\\sound\\loop %ld"
 
 /* TRUE if the table gives this stand-in sound (a tag name of the globals'
 pack's) Halo 2's sounds in place of its own (a plain row: not the pool's);
