@@ -1741,6 +1741,11 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			h2fx.left_out_boost++;
 			continue;
 		}
+		/* (the Banshee's wingtip contrails: Halo 2's by its "wingtips"
+		function - hard turns at speed -, which this port has not: left out,
+		not drawn always) */
+		if (a.group_tag == 'cont' && strstr(scale, "wingtip"))
+			continue;
 		if (a.group_tag == 'effe')
 			effect = h2fx_effect_for(build, type, NONE);
 		else if (a.group_tag == 'lens' && group == 'vehi')
@@ -1910,7 +1915,9 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		{
 			char const *h2 = !strncmp(v->name, "warthog_gauss", 13) ? "objects\\vehicles\\warthog\\turrets\\gauss\\gauss" :
 				!strncmp(v->name, "warthog", 7) ? "objects\\vehicles\\warthog\\warthog" :
-				!strncmp(v->name, "ghost", 5) ? "objects\\vehicles\\ghost\\ghost" : NULL;
+				!strncmp(v->name, "ghost", 5) ? "objects\\vehicles\\ghost\\ghost" :
+				/* (the vehicles made since: their vehicle tag their first piece's name) */
+				h2v_kinds[v->kind].placed_only ? h2v_kinds[v->kind].pieces[0].render_model : NULL;
 
 			if (h2)
 				h2fx_attachment_purposes(build, h2_cache_tag_find(cache, 'vehi', h2), name, 'vehi');
