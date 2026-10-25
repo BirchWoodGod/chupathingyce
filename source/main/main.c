@@ -1003,6 +1003,15 @@ void main_won_map(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, game.c) whether the game is lost, its revert asked for */
+boolean main_port_map_lost(
+	void)
+{
+	return main_globals.lost_map;
+}
+#endif
+
 void main_lost_map(
 	void)
 {

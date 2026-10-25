@@ -782,11 +782,52 @@ boolean game_all_quiet(
 	return TRUE;
 }
 
+#ifdef HALO_LINUX
+/* port: a Halo 2 level's own tests before this engine's, as Halo 2's
+game_safe_to_save makes them (its MCC tag test build, game_save.cpp's
+reasons): not within 10 seconds of the last checkpoint (a revert's time is
+its checkpoint's, so none for 10 s after one either), nor once the game
+is lost (a revert asked for). Its others are this engine's below (enemies
+that see the player, dangerous projectiles, items, effects and units, a
+player in the air or dead, a vehicle moving near one); its vehicle about
+to detonate has no counterpart here. NULL when they pass */
+long game_state_port_checkpoint_tick(void);
+boolean main_port_map_lost(void);
+boolean h2_rules_level(void);
+
+static char const *game_h2_unsafe_to_save(
+	void)
+{
+	long last;
+
+	if (!h2_rules_level())
+		return NULL;
+	last = game_state_port_checkpoint_tick();
+	if (last != NONE && game_time_get() <= last + 10 * TICKS_PER_SECOND)
+		return "not_enough_time_since_last_save";
+	if (main_port_map_lost())
+		return "game_is_lost";
+	return NULL;
+}
+#endif
+
 boolean game_safe_to_save(
 	void)
 {
 	boolean safe = TRUE;
 
+#ifdef HALO_LINUX
+	{
+		char const *h2_reason = game_h2_unsafe_to_save();
+
+		if (h2_reason)
+		{
+			if (debug_game_save)
+				console_warning("not safe to save: %s", h2_reason);
+			return FALSE;
+		}
+	}
+#endif
 	if (ai_enemies_can_see_player())
 	{
 		if (debug_game_save)
@@ -888,7 +929,10 @@ char const *game_unsafe_to_save_reason(
 	struct object_iterator iterator;
 	long object_index = NONE;
 	long count = 0;
+	char const *h2_reason = game_h2_unsafe_to_save();
 
+	if (h2_reason)
+		return h2_reason;
 	if (ai_enemies_can_see_player())
 		return "ai_enemies_can_see_player";
 	if (dangerous_projectiles_near_player())
