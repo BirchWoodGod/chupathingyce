@@ -188,6 +188,35 @@ static struct h2v_rename const h2v_wraith_names[] =
 	{ NULL, NULL },
 };
 
+/* the Scorpion: Halo 1's rig (the stand-in Scorpion's, the kit's from the
+player's Blood Gulch): its hull, hatches and treads, and its cannon (a
+child object in Halo 2, at its "turret" marker) on the turret's rotator,
+turret, aiming gun and cannon - the driver's aim turns them */
+static struct h2v_skeleton_node const h2v_scorpion_skeleton[] =
+{
+	{ "frame hull", -1, { -0.1286f, 0.0f, 0.4618f } },
+	{ "frame hatch driver", 0, { 0.3809f, 0.1924f, 0.1824f } },
+	{ "frame hatch passenger", 0, { 0.3809f, -0.1892f, 0.1824f } },
+	{ "frame left back tread", 0, { -0.3914f, 0.56f, -0.1218f } },
+	{ "frame left front tread", 0, { 0.4686f, 0.46f, -0.1218f } },
+	{ "frame right back tread", 0, { -0.3914f, -0.56f, -0.1218f } },
+	{ "frame right front tread", 0, { 0.4686f, -0.46f, -0.1218f } },
+	{ "frame turret rotator", 0, { -0.5917f, 0.0f, 0.2896f } },
+	{ "frame turret", 7, { 0.0202f, 0.0f, 0.4986f } },
+	{ "frame aiming gun", 8, { 0.651f, -0.1743f, -0.0397f } },
+	{ "frame cannon", 8, { 1.1197f, 0.0f, -0.0491f } },
+};
+
+static struct h2v_rename const h2v_scorpion_names[] =
+{
+	{ "hull", "frame hull" }, { "hatch driver", "frame hatch driver" }, { "hatch passenger", "frame hatch passenger" },
+	{ "lb tread", "frame left back tread" }, { "lf tread", "frame left front tread" },
+	{ "rb tread", "frame right back tread" }, { "rf tread", "frame right front tread" },
+	{ "turret rotator", "frame turret rotator" }, { "turret", "frame turret" }, { "gun", "frame aiming gun" },
+	{ "cannon", "frame cannon" },
+	{ NULL, NULL },
+};
+
 /* the vehicles converted: the netgame collection's name, the kit's
 vehicle it is made from, its skeleton and Halo 2's names for it, its
 pieces, and (a Gauss Warthog's) Halo 2's weapon its gun becomes */
@@ -205,6 +234,8 @@ static struct h2v_kind
 	boolean own_collision;      /* (the turret) a collision model and seat camera of Halo 2's own (two more tags: h2v_tags) */
 	boolean own_body;           /* (a vehicle not of its stand-in's shape) its stand-in's physics with Halo 2's centre of mass (one more tag: h2v_tags) */
 	boolean gun_arc;            /* (gun_bolt) its bolt falls by Halo 2's projectile's gravity scale (the Wraith's mortar) */
+	boolean places_from_model;  /* its nodes' places its model's (h2v_model_reorder from_model; own_body's always) */
+	boolean placed_only;        /* made only on a level that places one (its netgame items' collections): its models and the kit's stand-in otherwise not loaded */
 } const h2v_kinds[] =
 {
 	{
@@ -242,7 +273,7 @@ static struct h2v_kind
 		{
 			{ "objects\\vehicles\\banshee\\banshee", { 0.0f, 0.0f, 0.0f } },
 		},
-		"objects\\vehicles\\banshee\\weapon\\banshee_gun", FALSE, TRUE, TRUE, TRUE,
+		"objects\\vehicles\\banshee\\weapon\\banshee_gun", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
 	},
 	{
 		"wraith", "vehicles\\ghost\\ghost_mp", h2v_wraith_skeleton, 5, h2v_wraith_names,
@@ -250,7 +281,15 @@ static struct h2v_kind
 			{ "objects\\vehicles\\wraith\\wraith", { 0.0f, 0.0f, 0.0f } },
 			{ "objects\\vehicles\\wraith\\turrets\\mortar\\mortar", { 0.0f, 0.0f, 0.0f }, "turret" },
 		},
-		"objects\\vehicles\\wraith\\turrets\\mortar\\mortar_turret_mp", TRUE, TRUE, TRUE, TRUE, TRUE,
+		"objects\\vehicles\\wraith\\turrets\\mortar\\mortar_turret_mp", TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE,
+	},
+	{
+		"scorpion", "vehicles\\scorpion\\scorpion_mp", h2v_scorpion_skeleton, 11, h2v_scorpion_names,
+		{
+			{ "objects\\vehicles\\scorpion\\scorpion", { 0.0f, 0.0f, 0.0f } },
+			{ "objects\\vehicles\\scorpion\\turrets\\cannon\\cannon", { 0.0f, 0.0f, 0.0f }, "turret" },
+		},
+		"objects\\vehicles\\scorpion\\turrets\\cannon\\weapon\\cannon_turret_mp", FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE,
 	},
 };
 
@@ -354,6 +393,7 @@ static struct
 	long kit_bolt;              /* (its look: the plasma rifle's charged bolt's attachments - its glow, its light) */
 	long kit_smoke, kit_fire_explosion;   /* (a vehicle's damage smoke, its death: the frag grenade's) */
 	long kit_item;              /* (the debris' item fields: the assault rifle's - its bounce sound, its material effects) */
+	long kit_damage;            /* (a gun whose projectile has no impact damage of its own - the Scorpion's shell -: the assault rifle bullet's, made Halo 2's) */
 	long debris_count;
 	struct h2v_debris *debris[H2V_MAXIMUM_DEBRIS];
 	float splatter[4];          /* (the players' collision damage limits: the Spartan's obje +0x70..0x7C) */
@@ -659,6 +699,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 	p->turn_rate = h2w_read_real(cache, vehicle + 0x210);
 	p->overdampen_cusp = h2w_read_real(cache, vehicle + 0x250);
 	p->overdampen_exponent = h2w_read_real(cache, vehicle + 0x254);
+	p->turn_scale = h2w_read_real(cache, vehicle + 0x220);
 	p->engine_momentum = h2w_read_real(cache, vehicle + 0x260);
 	p->engine_maximum_angular_velocity = h2w_read_real(cache, vehicle + 0x264);
 	p->flying_torque_scale = h2w_read_real(cache, vehicle + 0x270);
@@ -1004,7 +1045,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	turret's gun lies turned in its default; markers moved with them) */
 	if (piece_count && h2v_kinds[kind].unturned && !getenv("HALO_H2_TURRET_AS_IS"))
 		h2v_model_unturn(&v->model);
-	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count, k->own_body) || !h2w_model_finish(build, &v->model))
+	if (!piece_count || !h2v_model_reorder(&v->model, k->skeleton, k->skeleton_count, k->own_body || k->places_from_model) || !h2w_model_finish(build, &v->model))
 	{
 		platform_log("h2 vehicles: %s not made (its models could not be read or are not its stand-in's rig): the stand-in stays", k->collection);
 		if (getenv("HALO_H2_DEBUG_MARKERS"))
@@ -1272,6 +1313,32 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	return v;
 }
 
+/* whether the level's scenario places a vehicle of a collection (its
+netgame items, 0x120, 0x90 each: the item or vehicle collection at 0x58,
+by its name's last part: "multiplayer\\single_vehicles\\banshee") */
+H2_ALIGN static boolean h2v_placed(struct h2_cache *cache, char const *collection)
+{
+	struct h2_cache_tag scenario;
+	long count, i;
+	unsigned long items;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x120, 0x90, &count, &items))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < count; i++)
+	{
+		long tag = h2_cache_reference(cache, items + 0x90 * (unsigned long)i + 0x58);
+		char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
+		char const *last = name ? strrchr(name, '\\') : NULL;
+
+		if (last && !strcmp(last + 1, collection))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* ---------- private code: h2_weapons.c's hooks' */
 
 H2_ALIGN static void h2_vehicles_gather(struct build *build)
@@ -1298,7 +1365,13 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 		return;
 	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
 	{
-		struct h2v_vehicle *v = h2v_vehicle_make(build, k);
+		struct h2v_vehicle *v;
+
+		/* (a vehicle only some levels have: made where the level places
+		one - HALO_H2_ALL_VEHICLES every one) */
+		if (h2v_kinds[k].placed_only && !getenv("HALO_H2_ALL_VEHICLES") && !h2v_placed(build->cache, h2v_kinds[k].collection))
+			continue;
+		v = h2v_vehicle_make(build, k);
 
 		if (v)
 		{
@@ -1437,6 +1510,7 @@ H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
 	h2v.kit_rocket = scene_pack_find(kit, 'proj', "weapons\\rocket launcher\\rocket");
 	h2v.kit_bolt = scene_pack_find(kit, 'proj', "weapons\\plasma rifle\\charged bolt");
 	h2v.kit_item = scene_pack_find(kit, 'weap', "weapons\\assault rifle\\assault rifle");
+	h2v.kit_damage = scene_pack_find(kit, 'jpt!', "weapons\\assault rifle\\bullet");
 	h2v.kit_smoke = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\smoke");
 	h2v.kit_fire_explosion = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\fire explosion");
 	if (h2v.kit_fire_explosion == NONE)
@@ -1449,20 +1523,31 @@ Halo 2 multiplayer map here has one); its new length */
 H2_ALIGN static long h2_vehicles_kit_strips(char *text, long size, long length)
 {
 	long k;
+	boolean scorpion = FALSE;
 
 	if (!h2v.count)
 		return length;
 	for (k = 0; k < h2v.count && length < size; k++)
 	{
 		char const *base = h2v_kinds[h2v.vehicles[k]->kind].base;
-		char const *model = !strcmp(base, "vehicles\\ghost\\ghost_mp") ? "vehicles\\ghost\\ghost" : base;
+		char const *model = !strcmp(base, "vehicles\\ghost\\ghost_mp") ? "vehicles\\ghost\\ghost" :
+			!strcmp(base, "vehicles\\scorpion\\scorpion_mp") ? "vehicles\\scorpion\\scorpion_mp\\scorpion_mp" : base;
 		char line[300];
+
+		/* (the Scorpion: the stand-in's own tags, not the kit recipe's) */
+		if (!strcmp(base, "vehicles\\scorpion\\scorpion_mp"))
+		{
+			scorpion = TRUE;
+			snprintf(line, sizeof(line), "tag vehi %s\n", base);
+			if (!strstr(text, line))
+				length += snprintf(text + length, size - length, "%s", line);
+		}
 
 		snprintf(line, sizeof(line), "strip mode %s\n", model);
 		if (!strstr(text, line))
 			length += snprintf(text + length, size - length, "%s", line);
 	}
-	if (length < size)
+	if (length < size && !scorpion)
 		length += snprintf(text + length, size - length, "strip vehi vehicles\\scorpion\\scorpion_mp\n");
 	return length;
 }
@@ -2234,9 +2319,13 @@ Halo 2's is) */
 						writef(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.final_velocity)), v->gun_velocity / 30.0f);
 					}
 					base_damage = (short)read16(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage) + 12));
-					/* (a rocket has none: the stand-in gun's bullet's, made Halo 2's) */
+					/* (a rocket has none: the stand-in gun's bullet's, made Halo 2's;
+					a shell neither - its damage its detonation's -: the kit
+					bullet's, its impact Halo 2's) */
 					if (base_damage < 0)
 						base_damage = stand_in_damage;
+					if (base_damage < 0)
+						base_damage = h2v.kit_damage;
 					if (base_damage >= 0 && h2w_root(r, instances, base_damage))
 					{
 						damage_root = h2w_tag_copy(r, h2w_root(r, instances, base_damage), sizeof(struct damage_effect_definition), 'jpt!');

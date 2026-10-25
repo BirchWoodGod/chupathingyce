@@ -7287,6 +7287,8 @@ static struct
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "wraith", 'vehi', "vehicles\\ghost\\ghost_mp" },
+	/* (the kit's only with it made: h2_vehicles_kit_strips) */
+	{ "scorpion", 'vehi', "vehicles\\scorpion\\scorpion_mp" },
 	{ "spectre", 'vehi', "vehicles\\warthog\\warthog" },
 };
 
@@ -10057,6 +10059,13 @@ H2_ALIGN boolean h2_level_build(
 					respawn-on-empty time, its timer's start, its flags and
 					classification) */
 					write16(o + 0x5A, h2_vehicle_spawn_flags(h + 4));
+					/* (a test's: HALO_H2_VEHICLES_EVERY_GAME - every vehicle in
+					every game, Containment's CTF Scorpions in a Slayer test) */
+					if (getenv("HALO_H2_VEHICLES_EVERY_GAME"))
+						write16(o + 0x5A, 0x1F1F);
+					if (getenv("HALO_H2_DEBUG"))
+						platform_log("h2 level: vehicle placement %ld (%s): game types %d %d %d %d, spawn flags %04x", i, netgame_stand_ins[n].h2,
+							(short)read16(h + 4), (short)read16(h + 6), (short)read16(h + 8), (short)read16(h + 10), read16(o + 0x5A));
 					write16(o + 0x5C, h2_netgame_spawn_time(build->cache, h, collection));
 					write16(o + 0x5E, read16(h + 0x10));
 					write16(o + 0x60, read16(h + 0x12));

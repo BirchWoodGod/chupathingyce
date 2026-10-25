@@ -153,6 +153,8 @@ struct h2vp_vehicle
 	unsigned char upside_down_ticks;
 	/* (the Ghost's ground, f3010) */
 	real ground;
+	/* (a tank's: the way its stick last drove it, 1 forward, -1 back) */
+	signed char gear_direction;
 	/* (a fighter's trick, f4800: its kind and its ticks since it began -
 	or since the last one did) */
 	unsigned char trick;
@@ -254,7 +256,8 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 			if (entry->string.size >= (long)sizeof(struct h2vp_definition) && candidate && candidate->magic == H2VP_MAGIC &&
 				candidate->version == H2VP_VERSION && candidate->mass > 0.0f && candidate->gear_count <= H2VP_MAXIMUM_GEARS &&
 				candidate->friction_count <= H2VP_MAXIMUM_POINTS && candidate->antigrav_count <= H2VP_MAXIMUM_POINTS &&
-				((candidate->type == H2VP_VEHICLE_TYPE_JEEP && candidate->friction_count > 0 && candidate->gear_count > 0 &&
+				(((candidate->type == H2VP_VEHICLE_TYPE_JEEP || candidate->type == H2VP_VEHICLE_TYPE_TANK) && candidate->friction_count > 0 &&
+					candidate->gear_count > 0 &&
 					candidate->engine_maximum_angular_velocity > 0.001f && candidate->engine_momentum > 0.0f) ||
 				(candidate->type == H2VP_VEHICLE_TYPE_SCOUT && candidate->antigrav_count > 0) ||
 				candidate->type == H2VP_VEHICLE_TYPE_FIGHTER))
@@ -583,12 +586,15 @@ static real h2vp_controls_update(struct h2vp_vehicle *s, struct vehicle_datum co
 	if (braking)
 	{
 		h2vp_approach(&s->speed, d->speed, 0.0f);
-		h2vp_approach(&s->turn, d->slide, 0.0f);
+		if (d->control != 2)
+			h2vp_approach(&s->turn, d->slide, 0.0f);
 	}
 	else
 	{
 		h2vp_approach(&s->speed, d->speed, (throttle < 0.0f ? d->speed[1] : d->speed[0]) * throttle);
-		h2vp_approach(&s->turn, d->slide, (steering < 0.0f ? d->slide[1] : d->slide[0]) * steering);
+		/* (a tank's turn is its control's, ef070: h2vp_tank_controls) */
+		if (d->control != 2)
+			h2vp_approach(&s->turn, d->slide, (steering < 0.0f ? d->slide[1] : d->slide[0]) * steering);
 	}
 	cusp = DEGREES_TO_RADIANS(d->overdampen_cusp == 0.0f ? 1.0f : d->overdampen_cusp);
 	exponent = d->overdampen_exponent == 0.0f ? 1.0f : d->overdampen_exponent;
@@ -726,7 +732,7 @@ static void h2vp_antigrav(struct h2vp_vehicle *s, struct vehicle_datum const *ve
 
 /* (206090) the friction points' (the wheels') forces; whether they grip */
 static boolean h2vp_friction(struct h2vp_vehicle *s, struct vehicle_datum const *vehicle, struct h2vp_step *step, long vehicle_index,
-	real wheel_speed, boolean locked)
+	real wheel_speed, real right_wheel_speed, boolean locked)
 {
 	struct h2vp_definition const *d = s->definition;
 	real gravity = global_gravity * TICKS_PER_SECOND * TICKS_PER_SECOND;
@@ -789,8 +795,10 @@ static boolean h2vp_friction(struct h2vp_vehicle *s, struct vehicle_datum const 
 					plane = velocity;
 					h2vp_add_scaled(&plane, n, -normal_velocity);
 					slip = plane;
+					/* (a tank's: its left points - even - and right - odd - at
+					their sides' speeds, f1cd0) */
 					if (powered)
-						h2vp_add_scaled(&slip, &direction, -wheel_speed);
+						h2vp_add_scaled(&slip, &direction, -((i & 1) ? right_wheel_speed : wheel_speed));
 					else
 						h2vp_add_scaled(&slip, &direction, -h2vp_dot(&plane, &direction));
 					slip_speed = h2vp_length(&slip);
@@ -1009,6 +1017,39 @@ static void h2vp_scout(struct h2vp_vehicle *s, struct vehicle_datum const *vehic
 	step->angular_acceleration.i += alpha.i;
 	step->angular_acceleration.j += alpha.j;
 	step->angular_acceleration.k += alpha.k;
+}
+
+/* (ef070) a tank's control: the stick a direction in the world (turned by
+the driver's facing, the camera's), the vehicle turning toward it - its
+turn the angle to it x the turn scale, at most 45 degrees, x the maximum
+turn (0x22C), slewed at its rates - and driving forward, or backward when
+it lies more than 110 degrees behind; the stick's push its throttle, signed */
+static real h2vp_tank_controls(struct h2vp_vehicle *s, struct vehicle_datum const *vehicle, struct h2vp_step const *step)
+{
+	struct h2vp_definition const *d = s->definition;
+	real facing_x = vehicle->unit.desired_facing_vector.i, facing_y = vehicle->unit.desired_facing_vector.j;
+	real forward_x = step->forward.i, forward_y = step->forward.j;
+	real stick_x = vehicle->unit.throttle.i, stick_y = vehicle->unit.throttle.j;
+	real input_x, input_y, angle, magnitude = (real)sqrt(stick_x * stick_x + stick_y * stick_y), steer, bound;
+	boolean reversing;
+
+	h2vp_normalize2d(&facing_x, &facing_y);
+	h2vp_normalize2d(&forward_x, &forward_y);
+	/* (the stick in the world: forward along the facing, left to its left) */
+	input_x = facing_x * stick_x - facing_y * stick_y;
+	input_y = facing_y * stick_x + facing_x * stick_y;
+	angle = (real)atan2(input_y * forward_x - forward_y * input_x, forward_x * input_x + forward_y * input_y);
+	reversing = (real)fabs(angle) >= 1.9198622f;
+	if (magnitude > 0.0f)
+		s->gear_direction = reversing ? -1 : 1;
+	if (reversing)
+		angle += angle > 0.0f ? -H2VP_PI : H2VP_PI;
+	if (magnitude <= 0.0f)
+		angle = 0.0f;
+	steer = PIN(d->turn_scale * angle, -0.78539819f, 0.78539819f) * 1.2732395f;
+	bound = (steer < 0.0f ? d->slide[1] : d->slide[0]) * steer;
+	h2vp_approach(&s->turn, d->slide, bound);
+	return MIN(magnitude, 1.0f) * (s->gear_direction < 0 ? -1.0f : 1.0f);
 }
 
 /* (f1380) the acceleration taking velocity to target in a tick, at most
@@ -1498,8 +1539,31 @@ boolean h2_vehicle_physics_update(
 		h2vp_wheel_log_text[0] = 0;
 		h2vp_engine_update(s, (real)fabs(throttle), h2vp_gear_choose(s, throttle, brake_control, driver), brake_control);
 		wheel_speed = locked || s->gear == H2VP_NO_GEAR ? 0.0f : h2vp_gear_ratio(d, s->gear) * s->engine_angular_velocity;
-		grips = h2vp_friction(s, vehicle, &step, vehicle_index, wheel_speed, locked);
+		grips = h2vp_friction(s, vehicle, &step, vehicle_index, wheel_speed, wheel_speed, locked);
 		/* (f5e00: the parking brake, after 0.45 s idle and slow) */
+		if (s->idle_ticks > 14 && (driver == NONE || h2vp_dot(&step.velocity, &step.velocity) < 3.0625f))
+			brake = PIN((s->idle_ticks * H2VP_DT - 0.45f) * 1.25f, 0.0f, 1.0f);
+		if (!grips)
+			brake = 0.0f;
+		s->last_wheel_speed = wheel_speed;
+	}
+	else if (d->type == H2VP_VEHICLE_TYPE_TANK)
+	{
+		/* (f1cd0: the engine by the stick's push, each side's points at
+		the wheel speed less or more by the turn: a pivot turning in place) */
+		real drive = h2vp_tank_controls(s, vehicle, &step), turn, torque, left, right;
+
+		h2vp_wheel_log = getenv("HALO_H2_VEHICLE_LOG") && atoi(getenv("HALO_H2_VEHICLE_LOG")) >= 2 && (game_time_get() % 5) == 0 && driver != NONE;
+		h2vp_wheel_log_length = 0;
+		h2vp_wheel_log_text[0] = 0;
+		h2vp_engine_update(s, (real)fabs(drive), h2vp_gear_choose(s, drive, brake_control, driver), brake_control);
+		torque = s->gear == H2VP_NO_GEAR ? 0.0f : h2vp_gear_ratio(d, s->gear) * s->engine_angular_velocity;
+		turn = s->turn / MAX(0.001f, d->slide[0]);
+		left = (1.0f - (real)fabs(turn)) * torque - (real)fabs(torque) * turn;
+		right = (1.0f - (real)fabs(turn)) * torque + (real)fabs(torque) * turn;
+		throttle = drive;
+		wheel_speed = (left + right) * 0.5f;
+		grips = h2vp_friction(s, vehicle, &step, vehicle_index, left, right, FALSE);
 		if (s->idle_ticks > 14 && (driver == NONE || h2vp_dot(&step.velocity, &step.velocity) < 3.0625f))
 			brake = PIN((s->idle_ticks * H2VP_DT - 0.45f) * 1.25f, 0.0f, 1.0f);
 		if (!grips)
@@ -1572,7 +1636,7 @@ boolean h2_vehicle_physics_update(
 		points roll where they are; a hovering vehicle's pads stand high
 		over the ground on its anti-gravity points, touching only as a
 		hull does) */
-		if (m->powered_mass_point_index == NONE || d->type != H2VP_VEHICLE_TYPE_JEEP)
+		if (m->powered_mass_point_index == NONE || (d->type != H2VP_VEHICLE_TYPE_JEEP && d->type != H2VP_VEHICLE_TYPE_TANK))
 			passive |= 1UL << i;
 		else if (s->touching)
 			touching_mask |= 1UL << i;
@@ -1627,13 +1691,19 @@ boolean h2_vehicle_physics_update(
 			vehicle->object.translational_velocity.k = ((ceiling - z) * 6.0f * H2VP_DT + vz * damping) / TICKS_PER_SECOND;
 	}
 
-	if (d->type == H2VP_VEHICLE_TYPE_JEEP)
+	if (d->type == H2VP_VEHICLE_TYPE_JEEP || d->type == H2VP_VEHICLE_TYPE_TANK)
 	{
 		boolean pushed = fabs(throttle) > 0.001f;
 		unsigned long all_lifted = (1UL << d->friction_count) - 1;
 
-		/* (f1c80: the engine's load; no upshift timing in the air) */
-		s->drive_reaction = step.reaction * d->mass;
+		/* (f1c80: the engine's load; no upshift timing in the air. A tank's
+		twelve powered points' reaction, a tick's, swung its engine between
+		its limits each tick at this engine's one step a tick - Havok's
+		solver steps finer -: eased, a quarter of the new each tick) */
+		if (d->type == H2VP_VEHICLE_TYPE_TANK)
+			s->drive_reaction += (step.reaction * d->mass - s->drive_reaction) * 0.25f;
+		else
+			s->drive_reaction = step.reaction * d->mass;
 		if (!step.touching_friction)
 			s->upshift_ticks = 0;
 		/* (f5ee0: the idle ticks) */
@@ -1647,7 +1717,7 @@ boolean h2_vehicle_physics_update(
 		/* (the stand-in's animation: its wheels spin at the wheels' speed, a
 		tick's, its front ones turned the steering angle) */
 		vehicle->vehicle.speed = wheel_speed / TICKS_PER_SECOND;
-		vehicle->vehicle.turn = s->steering_angle;
+		vehicle->vehicle.turn = d->type == H2VP_VEHICLE_TYPE_TANK ? s->turn / TICKS_PER_SECOND : s->steering_angle;
 	}
 	else
 	{
