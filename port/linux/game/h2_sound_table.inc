@@ -328,5 +328,8 @@ H2_SOUND_VESSEL("S:dialog\\multiplayer\\general\\countdown\\ten_secs_remaining",
 H2_SOUND_VESSEL("dialog\\combat\\elite_mp\\elite_pain", 0.0f)
 H2_SOUND_VESSEL("dialog\\combat\\elite_mp\\elite_death", 0.0f)
 H2_SOUND_VESSEL("dialog\\combat\\elite_mp\\elite_deathfall", 0.0f)
+/* the energy sword's hits (its material effects' impact: units.c unit_melee_sound) */
+H2_SOUND_VESSEL("weapons\\energy_sword\\sword_impact_character", 0.0f)
+H2_SOUND_VESSEL("weapons\\energy_sword\\sword_impact_env", 0.0f)
 /* the critical Ghost's 8 s warm-up before it blows up: its whine (h2_vehicle_wrecks.c) */
 H2_SOUND_VESSEL("vehicles\\ghost\\ghost_initial_destroyed", 0.0f)
