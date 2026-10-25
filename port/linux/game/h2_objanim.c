@@ -1027,6 +1027,75 @@ H2_ALIGN static struct h2_objanim *objanim_make_swinging(
 	return anim;
 }
 
+/* a scenery whose model's graph has one looping animation (Halo 2 plays
+a scenery's "idle" over and over: the multiplayer teleporters' turning
+rings, objects\multi\2way_teleporter's 100 frames on its nodes bot and
+top) - this engine's scenery play no animation, so it is made a gear
+machine of its nodes, its position going round once each loop: the
+animation at Halo 2's 30 frames a second. NULL (and why) if it has no
+such graph */
+H2_ALIGN static struct h2_objanim *objanim_make_idle(
+	struct h2_cache *cache,
+	long object_tag,
+	char *why,
+	long why_size)
+{
+	struct h2_cache_tag t, model;
+	struct h2_objanim *anim;
+	long render_model, collision, graph;
+	int k;
+
+	if (!h2_cache_tag_get(cache, object_tag, &t) ||
+		!h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + OBJECT_MODEL), &model))
+	{
+		snprintf(why, (size_t)why_size, "it has no model");
+		return NULL;
+	}
+	graph = h2_cache_reference(cache, model.address + HLMT_ANIMATION);
+	render_model = h2_cache_reference(cache, model.address + HLMT_RENDER_MODEL);
+	collision = h2_cache_reference(cache, model.address + HLMT_COLLISION_MODEL);
+	if (graph == NONE || render_model == NONE)
+	{
+		snprintf(why, (size_t)why_size, "a scenery with no animation graph");
+		return NULL;
+	}
+	anim = calloc(1, sizeof(*anim));
+	if (!anim)
+		return NULL;
+	anim->tag = object_tag;
+	anim->group = 'mach';
+	anim->machine_type = H2_MACHINE_GEAR;
+	anim->device_flags = 1;     /* (its position loops) */
+	anim->elevator_node = -1;
+	snprintf(anim->name, sizeof(anim->name), "%s", strrchr(h2_cache_tag_name(cache, object_tag), '\\') ?
+		strrchr(h2_cache_tag_name(cache, object_tag), '\\') + 1 : h2_cache_tag_name(cache, object_tag));
+	for (k = 0; k < NUMBER_OF_H2_OBJANIM_SOUNDS; k++)
+		anim->sounds[k] = NONE;
+	if (!nodes_read(anim, cache, render_model) || anim->node_count < 2)
+	{
+		snprintf(why, (size_t)why_size, "a scenery of one node (nothing to turn)");
+		h2_objanim_free(anim);
+		return NULL;
+	}
+	anim->has_graph = TRUE;
+	if (!animation_make(anim, cache, graph, why, why_size) || !anim->animated || anim->h2_frame_count < 2)
+	{
+		h2_objanim_free(anim);
+		return NULL;
+	}
+	/* (once round each loop of its frames at 30 a second) */
+	anim->position_speed = (float)TICKS_A_SECOND / (float)(anim->h2_frame_count - 1);
+	anim->power_speed = 1.0f;
+	if (collision != NONE)
+		collision_gather(anim, cache, collision);
+	if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_OBJANIM_DEBUG"))
+	{
+		platform_log("h2 objanim: %s (scenery, its idle looped): %d nodes, %d frames, position %.3f/s, collision %d nodes",
+			anim->name, anim->node_count, anim->h2_frame_count, anim->position_speed, anim->collision_nodes);
+	}
+	return anim;
+}
+
 H2_ALIGN struct h2_objanim *h2_objanim_make(
 	struct h2_cache *cache,
 	long object_tag,
@@ -1043,6 +1112,9 @@ H2_ALIGN struct h2_objanim *h2_objanim_make(
 	/* (a crate whose parts swing: a machine of its nodes, not animated) */
 	if (h2_cache_tag_get(cache, object_tag, &t) && t.group_tag == 'bloc' && h2_objanim_swings(cache, object_tag))
 		return objanim_make_swinging(cache, object_tag, why, why_size);
+	/* (a scenery: its looping animation, if it has one) */
+	if (h2_cache_tag_get(cache, object_tag, &t) && t.group_tag == 'scen')
+		return getenv("HALO_H2_NO_SCENERY_ANIM") ? NULL : objanim_make_idle(cache, object_tag, why, why_size);
 	if (!h2_cache_tag_get(cache, object_tag, &t) || (t.group_tag != 'mach' && t.group_tag != 'ctrl'))
 	{
 		snprintf(why, (size_t)why_size, "not a machine or control");

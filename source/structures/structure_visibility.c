@@ -420,12 +420,117 @@ leaf_index_ready:
 
 /* ---------- private code */
 
+#ifdef HALO_LINUX
+/* (port) a converted Halo 2 level's decorators (h2_level.c: the grass and
+small plants, level surfaces of materials flagged bit 2, in subclusters of
+their own) are left out past a distance, as Halo 2 fades its decorators
+out: Coagulation has 29000 of their triangles, and drawn to the far wall
+they took the frame's surfaces (MAXIMUM_RENDERED_ENVIRONMENT_SURFACES)
+from the level's ground and walls. HALO_H2_DECORATOR_DISTANCE (world units,
+40; 0: all drawn) */
+enum { _structure_material_decorator_bit = 2 };
+static struct
+{
+	struct structure_bsp const *structure;
+	void const *materials_address;
+	long surface_count;
+	boolean any;
+	real distance_squared;
+	unsigned long surfaces[MAXIMUM_SURFACES_PER_STRUCTURE / LONG_BITS];
+} decorator_surfaces;
+
+static void decorator_surfaces_update(
+	struct structure_bsp *structure)
+{
+	short lightmap_index;
+
+	void const *materials_address = structure->lightmaps.count > 0
+		? TAG_BLOCK_GET_ELEMENT(&structure->lightmaps, 0, struct structure_lightmap)->materials.address
+		: NULL;
+
+	/* (once a bsp: a new map's may be where the last one's was) */
+	if (decorator_surfaces.structure == structure &&
+		decorator_surfaces.materials_address == materials_address &&
+		decorator_surfaces.surface_count == structure->surfaces.count)
+	{
+		return;
+	}
+	decorator_surfaces.structure = structure;
+	decorator_surfaces.materials_address = materials_address;
+	decorator_surfaces.surface_count = structure->surfaces.count;
+	decorator_surfaces.any = FALSE;
+	{
+		char const *setting = getenv("HALO_H2_DECORATOR_DISTANCE");
+		real distance = setting ? (real)atof(setting) : 40.0f;
+
+		decorator_surfaces.distance_squared = distance * distance;
+		if (distance <= 0.0f)
+			return;
+	}
+	csmemset(decorator_surfaces.surfaces, 0, sizeof(decorator_surfaces.surfaces));
+	for (lightmap_index = 0; lightmap_index < structure->lightmaps.count; lightmap_index++)
+	{
+		struct structure_lightmap *lightmap = TAG_BLOCK_GET_ELEMENT(&structure->lightmaps, lightmap_index, struct structure_lightmap);
+		short material_index;
+
+		for (material_index = 0; material_index < lightmap->materials.count; material_index++)
+		{
+			struct structure_material *material = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, material_index, struct structure_material);
+			long surface_index;
+
+			if (!TEST_FLAG(material->flags, _structure_material_decorator_bit) ||
+				material->first_surface_index < 0 || material->surface_count <= 0 ||
+				material->first_surface_index + material->surface_count > structure->surfaces.count ||
+				material->first_surface_index + material->surface_count > MAXIMUM_SURFACES_PER_STRUCTURE)
+			{
+				continue;
+			}
+			for (surface_index = material->first_surface_index;
+				surface_index < material->first_surface_index + material->surface_count;
+				surface_index++)
+			{
+				BIT_VECTOR_SET_FLAG(decorator_surfaces.surfaces, surface_index, TRUE);
+			}
+			decorator_surfaces.any = TRUE;
+		}
+	}
+}
+
+/* whether a subcluster is decorators' (its first surface's) and farther
+from the camera than they are drawn */
+static boolean decorator_subcluster_too_far(
+	struct structure_bsp *structure,
+	struct structure_visibility_subcluster const *subcluster)
+{
+	long first;
+	real_rectangle3d const *bounds = &subcluster->world_bounds;
+	real_point3d const *camera = &render.camera.position;
+	real dx, dy, dz;
+
+	if (!decorator_surfaces.any || subcluster->surface_indices.count <= 0)
+		return FALSE;
+	first = *TAG_BLOCK_GET_ELEMENT(&subcluster->surface_indices, 0, long);
+	if ((unsigned long)first >= (unsigned long)structure->surfaces.count ||
+		!BIT_VECTOR_TEST_FLAG(decorator_surfaces.surfaces, first))
+	{
+		return FALSE;
+	}
+	dx = camera->x < bounds->x0 ? bounds->x0 - camera->x : camera->x > bounds->x1 ? camera->x - bounds->x1 : 0.0f;
+	dy = camera->y < bounds->y0 ? bounds->y0 - camera->y : camera->y > bounds->y1 ? camera->y - bounds->y1 : 0.0f;
+	dz = camera->z < bounds->z0 ? bounds->z0 - camera->z : camera->z > bounds->z1 ? camera->z - bounds->z1 : 0.0f;
+	return dx * dx + dy * dy + dz * dz > decorator_surfaces.distance_squared;
+}
+#endif
+
 static void structure_visibility_traverse_subclusters(
 	struct structure_bsp *structure)
 {
 	long rendered_cluster_index;
 
 	profile_enter(render_structure_visibility_subcluster_traversal);
+#ifdef HALO_LINUX
+	decorator_surfaces_update(structure);
+#endif
 	for (rendered_cluster_index = 0;
 		(short)rendered_cluster_index < render.rendered_cluster_count;
 		rendered_cluster_index++)
@@ -470,6 +575,12 @@ static void structure_visibility_traverse_subclusters(
 			{
 				continue;
 			}
+#ifdef HALO_LINUX
+			if (decorator_subcluster_too_far(structure, subcluster))
+			{
+				continue;
+			}
+#endif
 
 			surface_index_buffer = TAG_BLOCK_GET_ELEMENT(&subcluster->surface_indices, 0, long);
 			for (surface_list_index = 0;
