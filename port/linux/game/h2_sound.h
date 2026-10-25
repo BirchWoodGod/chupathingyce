@@ -118,6 +118,18 @@ void h2_sounds_update(
 
 /* ---------- the level builder's (h2_level.c) */
 
+/* the level's own sound tags for the Halo 2 sounds that have no stand-in
+(the announcer's lines, the scenario's sound scenery and machines, the
+vessels): H2_SOUND_VESSEL_TAGS of them, named H2_SOUND_VESSEL_NAME with their
+number, copies of a sound of the globals' pack that no tag refers to - a
+borrowed stand-in sound played as something else wherever its own tag plays
+it (the rocket launcher's melee damage, "thirty seconds remaining") */
+enum
+{
+	H2_SOUND_VESSEL_TAGS = 72
+};
+#define H2_SOUND_VESSEL_NAME "h2\\sound\\vessel %ld"
+
 /* TRUE if the table gives this stand-in sound (a tag name of the globals'
 pack's) Halo 2's sounds in place of its own (a plain row: not the pool's);
 *dialogue (if not NULL) TRUE if those are dialogue, read from the language

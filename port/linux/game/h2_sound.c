@@ -24,7 +24,8 @@ Any sound tag of the level named sound\\h2\\<a Halo 2 sound's name> is given tha
 Halo 2 sound without a row (a branch with a tag for each Halo 2 weapon names the
 sounds it gives them so).
 
-The pool: stand-in sounds the table lists as free (H2_SOUND_POOL) carry the
+The pool: the level's vessel sounds (H2_SOUND_VESSEL_NAME, made for it by
+h2_level.c, sounds no tag refers to) carry the
 Halo 2 sounds the level has no stand-in for (H2_SOUND_VESSEL rows, and the
 sound scenery and machines of the level's scenario): h2_sound_vessel gives
 the tag of one by its Halo 2 name, for the code that plays it. The sound
@@ -67,6 +68,7 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include "h2_cache.h"
 #include "h2_level.h"
 #include "custom_edition_cache.h"
+#include "cache/physical_memory_map.h"
 #include "cache_file_formats.h"
 #include "../src/h2_sound_codec.h"
 #include "../src/xbox_adpcm_encoder.h"
@@ -165,9 +167,7 @@ static struct
 enum
 {
 	ROW_PLAIN,
-	/* a stand-in sound the game does not use, given to the vessels */
-	ROW_POOL,
-	/* a Halo 2 sound given to the next free pool sound */
+	/* a Halo 2 sound given to the next free pool sound (a vessel tag) */
 	ROW_VESSEL
 };
 
@@ -180,7 +180,6 @@ struct row
 };
 
 #define H2_SOUND_ROW(ce, h2, trim) { ROW_PLAIN, ce, h2, trim },
-#define H2_SOUND_POOL(ce) { ROW_POOL, ce, NULL, 0.f },
 #define H2_SOUND_VESSEL(h2, trim) { ROW_VESSEL, NULL, h2, trim },
 static struct row const static_rows[] =
 {
@@ -188,7 +187,6 @@ static struct row const static_rows[] =
 	{ ROW_PLAIN, NULL, NULL, 0.f }
 };
 #undef H2_SOUND_ROW
-#undef H2_SOUND_POOL
 #undef H2_SOUND_VESSEL
 
 /* ---------- structures */
@@ -717,6 +715,75 @@ static void close_files(void)
 	pthread_mutex_unlock(&h2_sound_globals.dat_lock);
 }
 
+/* the tag whose data holds address (the loaded tag with the nearest start
+at or below it), for the log */
+static long tag_holding(unsigned long address)
+{
+	struct tag_iterator iterator;
+	long tag_index, best = NONE;
+	unsigned long best_start = 0;
+
+	tag_iterator_new(&iterator, NONE);
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		unsigned long start = (unsigned long)tag_get(tag_get_group_tag(tag_index), tag_index);
+
+		if (start && start <= address && start >= best_start)
+		{
+			best_start = start;
+			best = tag_index;
+		}
+	}
+	return best;
+}
+
+/* the pool's stand-ins (count of them in tags) that no tag of the level
+refers to, kept in their order (the count returned): a stand-in some tag
+plays (a melee's damage effect's sound, an animation's sound) would play the
+Halo 2 sound its pool place gave it there - the announcer's "thirty seconds
+remaining" on a melee hit. A sound reference is its group 'snd!', the name
+and its length, then the tag's index (the tag instances' own entries have
+no parent groups, 0xFFFFFFFF, where a reference has the name's length) */
+static long pool_unreferenced(long *tags, long count)
+{
+	unsigned long base = (unsigned long)physical_memory_get_tag_cache_base_address();
+	unsigned long size = TAG_CACHE_SIZE;
+	uint32_t const *words;
+	unsigned long n, w;
+	unsigned char referenced[MAXIMUM_POOL];
+	long k, kept = 0;
+
+	if (custom_edition_cache_tags_loaded())
+		base = (unsigned long)custom_edition_cache_tag_cache(&size);
+	if (!base || count <= 0)
+		return count;
+	memset(referenced, 0, sizeof(referenced));
+	words = (uint32_t const *)base;
+	n = size / 4;
+	for (w = 0; w + 3 < n; w++)
+	{
+		if (words[w] != 'snd!' || words[w + 2] == 0xFFFFFFFFUL)
+			continue;
+		for (k = 0; k < count; k++)
+		{
+			if (!referenced[k] && words[w + 3] == (uint32_t)tags[k])
+			{
+				long holder = tag_holding(base + 4 * w);
+
+				referenced[k] = TRUE;
+				platform_log("h2 sound: %s is not free for the pool: %s refers to it", tag_get_name(tags[k]),
+					holder != NONE ? tag_get_name(holder) : "a tag");
+			}
+		}
+	}
+	for (k = 0; k < count; k++)
+	{
+		if (!referenced[k])
+			tags[kept++] = tags[k];
+	}
+	return kept;
+}
+
 static void dump_stand_ins(void)
 {
 	struct tag_iterator iterator;
@@ -1203,17 +1270,18 @@ void h2_sounds_map_loaded(
 			}
 		}
 	}
-	/* (the pool: its stand-ins that the level has) */
-	for (row_index = 0; row_index < row_count; row_index++)
+	/* (the pool: the level's vessel sounds, h2_level.c's) */
+	for (row_index = 0; row_index < H2_SOUND_VESSEL_TAGS && pool_count_tags < MAXIMUM_POOL; row_index++)
 	{
-		if (rows[row_index].kind == ROW_POOL && pool_count_tags < MAXIMUM_POOL)
-		{
-			long tag_index = tag_loaded(SOUND_DEFINITION_TAG, rows[row_index].ce);
+		char name[64];
+		long tag_index;
 
-			if (tag_index != NONE)
-				pool_tags[pool_count_tags++] = tag_index;
-		}
+		snprintf(name, sizeof(name), H2_SOUND_VESSEL_NAME, row_index);
+		tag_index = tag_loaded(SOUND_DEFINITION_TAG, name);
+		if (tag_index != NONE && tag_get(SOUND_DEFINITION_TAG, tag_index))
+			pool_tags[pool_count_tags++] = tag_index;
 	}
+	pool_count_tags = pool_unreferenced(pool_tags, pool_count_tags);
 
 	for (row_index = 0; row_index < row_count && pending_count < MAXIMUM_ROWS; row_index++)
 	{
@@ -1232,8 +1300,6 @@ void h2_sounds_map_loaded(
 		int out_channels;
 		long out_rate;
 
-		if (row->kind == ROW_POOL)
-			continue;
 		if (row->kind == ROW_VESSEL)
 		{
 			if (pool_next >= pool_count_tags || h2_sound_globals.vessel_count >= MAXIMUM_VESSELS)
@@ -1388,6 +1454,10 @@ void h2_sounds_map_loaded(
 
 			snprintf(v->name, sizeof(v->name), "%s", bare(row->h2));
 			v->tag_index = tag_index;
+			/* (its class: the vessels are copies of the announcer's sound;
+			an Elite's pain and death are a unit's dialogue) */
+			if (!strncmp(v->name, "dialog\\combat\\", 14))
+				((struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index))->sound_class = _sound_class_unit_dialog;
 			if (dump)
 				platform_log("h2 sound: %s is carried by %s", v->name, tag_get_name(tag_index));
 		}
