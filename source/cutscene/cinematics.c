@@ -195,6 +195,16 @@ void cinematic_start(
 	player_input_enable(FALSE);
 	ai_globals_dialogue_triggers_enabled(FALSE);
 	cinematic_globals->show_letterbox = TRUE;
+#ifdef HALO_LINUX
+	/* port: Halo 2's main menu scene starts its flythrough as a cinematic,
+	which Halo 2 shows with no letterbox (port/linux/game/h2_menu.c) */
+	{
+		extern boolean h2_menu_scene(void);
+
+		if (h2_menu_scene())
+			cinematic_globals->show_letterbox = FALSE;
+	}
+#endif
 	cinematic_globals->letterbox_last_game_time = game_time_get();
 	cinematic_globals->in_progress = TRUE;
 	projectiles_delete_all();

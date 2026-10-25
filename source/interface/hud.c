@@ -1330,6 +1330,19 @@ void hud_draw_screen(
 	director_perspective perspective = director_get_perspective(render.local_player_index);
 
 	rasterizer_hud_begin();
+#ifdef HALO_LINUX
+	/* port: Halo 2's main menu drawn over its scene in place of the HUD
+	(port/linux/game/h2_menu.c) */
+	{
+		extern int h2_menu_draw(void);
+
+		if (h2_menu_draw())
+		{
+			rasterizer_hud_end();
+			return;
+		}
+	}
+#endif
 	if (player_index != NONE)
 	{
 		struct player_datum *player = player_get(player_index);

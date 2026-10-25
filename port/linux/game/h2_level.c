@@ -7249,6 +7249,8 @@ H2_ALIGN static unsigned long long microseconds_now(void)
 #include "h2_weapons.c"
 /* Halo 2's effects (h2_effects.c: a part of this file too) */
 #include "h2_effects.c"
+/* Halo 2's main menu screen (h2_menu_make.c: the main menu's map only) */
+#include "h2_menu_make.c"
 
 /* ---------- private code: the player models' host (h2_biped.h) */
 
@@ -8743,6 +8745,7 @@ H2_ALIGN boolean h2_level_build(
 	h2_weapons_gather(build);
 	h2_effects_gather(build);
 	shader_model_maps_make(build);
+	h2_menu_make(build);
 	HEAP_SAMPLE();
 	/* (what was gathered is copied out: the map's inflated chunks dropped
 	before the kit and the file are made - the build's peak) */

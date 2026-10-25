@@ -44,6 +44,7 @@ is used for. No Bungie text is kept here.
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
+#include "h2_menu.h"
 #include "cache/cache_files.h"
 #include "game/game.h"
 #include "hs/hs.h"
@@ -1426,6 +1427,12 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 	}
 	for (i = 0; i < (int)NUMBEROF(engine_refused) && strcmp(name, engine_refused[i]); i++)
 		;
+	/* (Halo 2's main menu scene, h2_menu.c: its flythrough is the camera) */
+	if (i < (int)NUMBEROF(engine_refused) && h2_menu_scene() &&
+		(!strcmp(name, "camera_control") || !strcmp(name, "camera_set")))
+	{
+		i = (int)NUMBEROF(engine_refused);
+	}
 	if (i == (int)NUMBEROF(engine_refused))
 		engine_index = hs_find_function_by_name(engine_name);
 	if (engine_index != NONE && engine_call_fits(c, engine_index, name_node))

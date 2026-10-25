@@ -1007,6 +1007,14 @@ void main_lost_map(
 	void)
 {
 #ifdef HALO_LINUX
+	/* port: Halo 2's main menu scene (port/linux/game/h2_menu.c) has no
+	player to lose: its camera is its scripts' */
+	{
+		extern boolean h2_menu_scene(void);
+
+		if (h2_menu_scene())
+			return;
+	}
 	if (!main_globals.lost_map)
 		main_map_request_log("game lost (back to the last checkpoint in 3 s)");
 	main_checkpoint_cancelled("a lost game");
@@ -6514,6 +6522,14 @@ void main_loop(
 	{
 #ifdef HALO_LINUX
 		main_test_commands_update();
+		{
+			/* (Halo 2's own main menu, the dev switch HALO_H2_MENU=1: its
+			level asked for from this engine's main menu, once -
+			port/linux/game/h2_menu.c) */
+			void h2_menu_main_menu_update(void);
+
+			h2_menu_main_menu_update();
+		}
 		{
 			/* (the Online menus' live backdrop - a30's bsp, a scene pack's -
 			switched to or from here, between frames, before the menus'
