@@ -59,6 +59,7 @@ is used for. No Bungie text is kept here.
 #include "objects/object_types.h"
 #include "game/player_control.h"
 #include "sound/game_sound.h"
+#include "sound/sound_manager.h"
 #include "devices/devices.h"
 #include "game/players.h"
 #include "units/units.h"
@@ -1350,6 +1351,38 @@ static long sound_carried(unsigned long handle, real *seconds)
 	return tag_index;
 }
 
+/* a script's sound played as scripted_sound_new does; on a dead unit
+(Halo 2's scripts play a line or a cry on a body: 00a's council) attached
+to it without its speech, which a dead unit refuses - this engine's
+unit_notify_impulse_sound asserts that the speech took it */
+static void script_sound_play(long tag_index, long object_index, real scale)
+{
+	struct object_datum *object = object_index != NONE ?
+		(struct object_datum *)object_try_and_get_and_verify_type(object_index, _object_mask_unit) : NULL;
+	struct sound_definition *definition;
+	struct object_marker marker;
+	real_point3d position = *global_origin3d;
+	real_vector3d forward = *global_forward3d;
+	short node_index = 0;
+
+	if (!object || !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+	{
+		scripted_sound_new(tag_index, object_index, scale);
+		return;
+	}
+	definition = sound_definition_get(tag_index);
+	sound_stop_impulse(definition->scripting_sound_index);
+	definition->scripting_time = game_time_get() + (long)definition->longest_permutation_length * 30 / 1000;
+	if (object_get_marker_by_name(object_index, "head", &marker, 1))
+	{
+		node_index = marker.node_index;
+		position = marker.node_matrix.position;
+		forward = marker.node_matrix.forward;
+	}
+	definition->scripting_sound_index = object_impulse_sound_new(object_index, tag_index, node_index, &position, &forward,
+		PIN(scale, 0.f, 1.f));
+}
+
 /* sound_impulse_start (sound object scale), _start_effect (... effect
 name), _trigger (... flags): played as this engine's scripted sound when a
 pool sound carries it (h2_sound.c gives the scripts' sounds the pool sounds
@@ -1365,7 +1398,7 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
 	{
-		scripted_sound_new(tag_index, a[1], argument_real(a, 2));
+		script_sound_play(tag_index, a[1], argument_real(a, 2));
 		h2_scripts_globals.sounds_played++;
 	}
 	else if (a[0] != NONE)
