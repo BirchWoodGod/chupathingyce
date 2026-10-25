@@ -100,6 +100,11 @@ enum
 	/* hs.c */
 	MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO = 19001,
 	HS_SYNTAX_DATA_SIZE = 0x38 + MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO * 0x14,
+	/* a Halo 2 level's array is as long as its scripts need, up to a short's
+	count (h2_scripts.h H2_SCRIPTS_MAXIMUM_NODES; hs.c keeps the shipped
+	maps' to the 19001) */
+	MOST_HS_SYNTAX_NODES_PER_SCENARIO = 0x7FFF,
+	MOST_HS_SYNTAX_DATA_SIZE = 0x38 + MOST_HS_SYNTAX_NODES_PER_SCENARIO * 0x14,
 	HS_SYNTAX_DATA_SIGNATURE = 'd@t@',
 	/* hs.c: the map's globals share the 0x400 globals with the game's 443
 	(hs_globals_external.c) */
@@ -348,8 +353,9 @@ typedef char verify_scenario_size[sizeof(struct scenario) == 0x5B0 ? 1 : -1];
 
 /* the script nodes reached so far, and those still to walk
 (scenario_check_scripts) */
-static unsigned long hs_nodes_reached[(MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO + 31) / 32];
-static short hs_nodes_to_walk[MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO];
+static unsigned long hs_nodes_reached[(MOST_HS_SYNTAX_NODES_PER_SCENARIO + 31) / 32];
+/* (every node once, and the scripts' and globals' roots) */
+static short hs_nodes_to_walk[MOST_HS_SYNTAX_NODES_PER_SCENARIO + 0x800];
 
 /* ---------- private code */
 
@@ -504,9 +510,12 @@ static boolean scenario_check_scripts(
 
 	/* (hs.c finds a header that is not its own damaged, and runs no
 	scripts) */
-	if (scenario->hs_syntax_data.size != HS_SYNTAX_DATA_SIZE ||
+	if (scenario->hs_syntax_data.size < HS_SYNTAX_DATA_SIZE ||
 		nodes->signature != HS_SYNTAX_DATA_SIGNATURE ||
-		nodes->maximum_count != MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO ||
+		nodes->maximum_count < MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO ||
+		nodes->maximum_count > MOST_HS_SYNTAX_NODES_PER_SCENARIO ||
+		scenario->hs_syntax_data.size != 0x38 + nodes->maximum_count * 0x14 ||
+		scenario->hs_scripts.count + scenario->hs_globals.count > 0x800 ||
 		nodes->size != sizeof(struct hs_syntax_node) ||
 		nodes->count < 0 || nodes->count > nodes->maximum_count)
 	{
@@ -1442,7 +1451,7 @@ static struct tag_schema_field const scenario_fields[] =
 	TAG_SCHEMA_BLOCK(struct scenario, ai_recording_references, ai_recording_reference_schema,
 		MAXIMUM_AI_REFERENCES_PER_SCENARIO),
 	TAG_SCHEMA_BLOCK(struct scenario, ai_conversations, conversation_schema, MAXIMUM_CONVERSATIONS_PER_SCENARIO),
-	TAG_SCHEMA_DATA(struct scenario, hs_syntax_data, HS_SYNTAX_DATA_SIZE),
+	TAG_SCHEMA_DATA(struct scenario, hs_syntax_data, MOST_HS_SYNTAX_DATA_SIZE),
 	TAG_SCHEMA_DATA(struct scenario, hs_string_constants, MAXIMUM_HS_STRING_CONSTANTS_SIZE),
 	TAG_SCHEMA_BLOCK(struct scenario, hs_scripts, hs_script_schema, MAXIMUM_HS_SCRIPTS_PER_SCENARIO),
 	TAG_SCHEMA_BLOCK(struct scenario, hs_globals, hs_global_schema, MAXIMUM_HS_GLOBALS_PER_SCENARIO),

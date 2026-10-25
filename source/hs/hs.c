@@ -14064,6 +14064,8 @@ boolean halo_hs_scenario_syntax_valid(
 		nodes->count < 0 ||
 		nodes->count > nodes->maximum_count)
 	{
+		error(_error_silent, "scripts: syntax data of %ld bytes, its array of %d nodes of %d bytes, %d in use",
+			scenario->hs_syntax_data.size, nodes ? nodes->maximum_count : -1, nodes ? nodes->size : -1, nodes ? nodes->count : -1);
 		return FALSE;
 	}
 
