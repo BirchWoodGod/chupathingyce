@@ -1649,6 +1649,7 @@ H2_ALIGN boolean h2_ai_write(
 #include "physics/collisions.h"
 #include "scenario/scenario.h"
 #include "units/units.h"
+#include "devices/devices.h"
 #include "game/players.h"
 
 char const *cache_files_map_directory(void);
@@ -1811,6 +1812,7 @@ static struct
 	long kills_by_player, kills_by_ai, player_deaths;
 	long last_update_time;
 	long reverts;
+	long sections_broken;
 	short pending_bsp;
 	long pending_bsp_time;
 } rt;
@@ -2221,6 +2223,8 @@ static short actors_of(long ai_index, long *out, short room)
 }
 
 static short player_units(long *out, short room);
+
+static void describe_object(long object_index, char *text, long size);
 
 /* ---------- the runtime: placing */
 
@@ -3242,6 +3246,29 @@ H2_ALIGN static void cs_moving_evaluate(short function_index, long thread_index,
 	(void)function_index;
 }
 
+/* (object_damage_damage_section <object> <section> <real>): a section
+damaged its whole (1) breaks; this engine's scenery and machines have no
+sections, so one so broken is gone - 01b's blast door, which the boarders
+come through (its explosion is the script's own damage_new) */
+H2_ALIGN static void object_damage_damage_section_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 3, &count, initialize);
+	struct object_datum *object;
+
+	if (!a)
+		return;
+	object = count > 2 && a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	if (object && argument_real(a[2]) >= 0.999f &&
+		!TEST_FLAG(_object_mask_unit, object->object.type) && object->object.type != _object_type_vehicle)
+	{
+		rt.sections_broken++;
+		object_delete(a[0]);
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
 /* (cs_teleport <point> <point>) */
 H2_ALIGN static void cs_teleport_evaluate(short function_index, long thread_index, boolean initialize)
 {
@@ -3763,6 +3790,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_crouch", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
 	{ "cs_abort_on_damage", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
 	{ "cs_teleport", _hs_type_void, cs_teleport_evaluate, NONE, { 0 } },
+	{ "object_damage_damage_section", _hs_type_void, object_damage_damage_section_evaluate, NONE, { 0 } },
 	{ "cs_pause", _hs_type_void, cs_pause_evaluate, NONE, { 0 } },
 };
 
@@ -3839,6 +3867,42 @@ H2_ALIGN void h2_ai_update(
 	}
 	if (game_time_get() % 5 == 0)
 		kills_update();
+	/* (tests) HALO_H2_AI_WATCH="name,name": each named object's index and
+	(a device's) position, every second */
+	if (getenv("HALO_H2_AI_WATCH") && game_time_get() % 30 == 0)
+	{
+		char names[256], *name, *rest;
+
+		snprintf(names, sizeof(names), "%s", getenv("HALO_H2_AI_WATCH"));
+		for (name = strtok_r(names, ",", &rest); name; name = strtok_r(NULL, ",", &rest))
+		{
+			short name_index = scenario_object_name_index_from_string(global_scenario_get(), name);
+			long object_index = name_index != NONE ? object_index_from_name_index(name_index) : NONE;
+			struct object_datum *object = object_index != NONE ? object_try_and_get(object_index) : NULL;
+
+			struct scenario_object_name *entry = name_index != NONE ? TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->object_names,
+				name_index, struct scenario_object_name) : NULL;
+
+			platform_log("h2 ai: watch %s: name %d (type %d placement %d) object %lx%s position %.3f", name, name_index,
+				entry ? entry->runtime_object_type : -2, entry ? entry->runtime_scenario_datum_index : -2, object_index,
+				object ? "" : " (none)", object && TEST_FLAG(_object_mask_device, object->object.type) ? device_get_position(object_index) : -1.0f);
+			if (!object && entry && entry->runtime_object_type == 7)
+			{
+				long element_size;
+				struct tag_block *datums = scenario_get_object_type_scenario_datums(global_scenario_get(), 7, &element_size);
+				struct scenario_object_datum const *placement = (struct scenario_object_datum const *)((char const *)
+					datums->address + element_size * entry->runtime_scenario_datum_index);
+				struct tag_reference const *reference = (struct tag_reference const *)((char const *)
+					global_scenario_get()->machine_palette.address + 48 * placement->palette_entry_index);
+				struct location location;
+
+				scenario_location_from_point(&location, &placement->position);
+				platform_log("h2 ai:   placement palette %d (tag %lx %s) at %.1f %.1f %.1f cluster %d flags %x", placement->palette_entry_index,
+					reference->index, reference->index != NONE ? tag_get_name(reference->index) : "", placement->position.x,
+					placement->position.y, placement->position.z, location.cluster_index, placement->placement_flags);
+			}
+		}
+	}
 	/* (tests) HALO_H2_AI_TEST_CAMERA=ticks: every so many ticks the debug
 	camera put on a fighting actor (behind and above it, looking at it) and
 	the next frame saved (shot_ai_<tick>), the AI's screenshots */
@@ -3913,6 +3977,38 @@ H2_ALIGN void h2_ai_update(
 				real dx = target.x - at.x, dy = target.y - at.y, dz = target.z - at.z;
 				real pitch = atan2f(dz, sqrtf(dx * dx + dy * dy));
 
+				/* (a place with a clear view of the target point: the first of
+				a few round it) */
+				{
+					static real const turns[] = { 0.0f, 3.14159265f, 1.5707963f, -1.5707963f, 0.785f, -0.785f, 2.356f, -2.356f };
+					real radius = sqrtf((at.x - target.x) * (at.x - target.x) + (at.y - target.y) * (at.y - target.y));
+					real base = atan2f(at.y - target.y, at.x - target.x), height = at.z - target.z;
+					short t;
+
+					for (t = 0; t < (short)NUMBEROF(turns); t++)
+					{
+						real_point3d candidate;
+						real_vector3d to;
+						struct collision_result collision;
+						struct location location;
+
+						candidate.x = target.x + radius * cosf(base + turns[t]);
+						candidate.y = target.y + radius * sinf(base + turns[t]);
+						candidate.z = target.z + height;
+						scenario_location_from_point(&location, &candidate);
+						to.i = target.x - candidate.x, to.j = target.y - candidate.y, to.k = target.z - candidate.z;
+						if (location.cluster_index != NONE && !collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) |
+							FLAG(_collision_test_back_facing_surfaces_bit) | FLAG(_collision_test_structure_bit), &candidate, &to, NONE,
+							&collision))
+						{
+							at = candidate;
+							break;
+						}
+					}
+					yaw = atan2f(target.y - at.y, target.x - at.x);
+					dx = target.x - at.x, dy = target.y - at.y, dz = target.z - at.z;
+					pitch = atan2f(dz, sqrtf(dx * dx + dy * dy));
+				}
 				if ((file = fopen("d:\\camera.txt", "w")) != NULL)
 				{
 					fprintf(file, "%f %f %f\n%f %f %f\n%f %f %f\n%f\n", at.x, at.y, at.z, cosf(yaw) * cosf(pitch), sinf(yaw) * cosf(pitch),
@@ -3977,8 +4073,10 @@ H2_ALIGN void h2_ai_update(
 
 					if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index))
 						object_get_origin(actor->meta.unit_index, &origin);
-					platform_log("h2 ai:   actor cluster %d", actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index) ?
-						object_get(actor->meta.unit_index)->object.location.cluster_index : -2);
+					platform_log("h2 ai:   actor cluster %d pathfinding surface %ld destination type %d at destination %d moving %d",
+						actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index) ?
+						object_get(actor->meta.unit_index)->object.location.cluster_index : -2, actor->input.pathfinding_surface_index,
+						actor->control.path.destination_orders.destination_type, actor->control.path.at_destination, actor->control.moving);
 					platform_log("h2 ai:   actor %lx type %d team %d action %d active %d dormant %d frozen %d encounter %lx (active %d) "
 						"at %.1f %.1f %.1f target %d props %lx enemies %d vis %d", iterator.datum_index, actor->meta.type, actor->meta.team_index, actor->state.action,
 						actor->meta.active, actor->meta.dormant, actor->meta.frozen, actor->meta.encounter_index, encounter ? encounter->active : -1,
@@ -3989,6 +4087,15 @@ H2_ALIGN void h2_ai_update(
 						short w = u->unit.current_weapon_index;
 						long weapon = w >= 0 && w < MAXIMUM_WEAPONS_PER_UNIT ? u->unit.weapon_object_indices[w] : NONE;
 
+						{
+							struct prop_datum *prop = actor->control.current_fire_target_type != 0 &&
+								actor->control.current_fire_target_prop_index != NONE ?
+								(struct prop_datum *)datum_try_and_get(prop_data, actor->control.current_fire_target_prop_index) : NULL;
+							char text[64];
+
+							describe_object(prop ? prop->unit_index : NONE, text, sizeof(text));
+							platform_log("h2 ai:     shooting at %s", text);
+						}
 						platform_log("h2 ai:     fire state %d range %.1f target type %d visible %d, controls %lx, trigger %.2f, weapon %s, body %.2f shield %.2f",
 							actor->control.fire_state, actor->control.weapon_maximum_range, actor->control.current_fire_target_type,
 							actor->control.current_fire_target_visible, actor->output.control_flags, actor->output.analog_primary_trigger,
