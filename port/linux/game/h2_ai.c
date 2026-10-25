@@ -1584,8 +1584,8 @@ H2_ALIGN boolean h2_ai_write(
 				snprintf(d->name, sizeof(d->name), "%s", s->name);
 				d->actor_palette_index = s->variant;
 				d->platoon_index = NONE;
-				d->initial_state = CE_STATE_ALERT;
-				d->default_state = CE_STATE_ALERT;
+				d->initial_state = CE_STATE_GUARDING;
+				d->default_state = CE_STATE_GUARDING;
 				d->unique_leader_type = 1;    /* (none: Halo 2's characters are their own) */
 				d->maneuver_squad_index = NONE;
 				d->min_count = s->normal_count > 0 ? s->normal_count : (short)MIN(location_count, 1);
@@ -3688,8 +3688,127 @@ H2_ALIGN void h2_ai_update(
 		platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
 	}
 	rt.last_update_time = game_time_get();
+	/* (tests) HALO_H2_AI_TEST_PLACE="tick:squad,squad;tick:...": those squads
+	placed as ai_place places them, at that tick of the level */
+	if (getenv("HALO_H2_AI_TEST_PLACE"))
+	{
+		char const *at = getenv("HALO_H2_AI_TEST_PLACE");
+
+		while (*at)
+		{
+			long tick = atol(at);
+			char const *colon = strchr(at, ':'), *end = strchr(at, ';');
+
+			if (!end)
+				end = at + strlen(at);
+			if (colon && colon < end && tick == game_time_get())
+			{
+				char const *name = colon + 1;
+
+				while (name < end)
+				{
+					char const *comma = memchr(name, ',', (size_t)(end - name));
+					size_t length = (size_t)((comma ? comma : end) - name);
+
+					for (i = 0; i < rt.squad_count; i++)
+					{
+						if (strlen(rt.squads[i].name) == length && !strncmp(rt.squads[i].name, name, length))
+							squad_place(i, NONE, NONE);
+					}
+					name += length + (comma ? 1 : 0);
+				}
+			}
+			at = *end ? end + 1 : end;
+		}
+	}
 	if (game_time_get() % 5 == 0)
 		kills_update();
+	/* (tests) HALO_H2_AI_TEST_CAMERA=ticks: every so many ticks the debug
+	camera put on a fighting actor (behind and above it, looking at it) and
+	the next frame saved (shot_ai_<tick>), the AI's screenshots */
+	if (getenv("HALO_H2_AI_TEST_CAMERA") && atol(getenv("HALO_H2_AI_TEST_CAMERA")) > 0 &&
+		game_time_get() % atol(getenv("HALO_H2_AI_TEST_CAMERA")) == 0)
+	{
+		extern char halo_screenshot_name[64];
+		void director_load_camera(void);
+		struct data_iterator iterator;
+		struct actor_datum *actor, *best = NULL;
+		long best_index = NONE;
+
+		data_iterator_new(&iterator, actor_data);
+		while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (!actor_alive(iterator.datum_index) || actor->state.action != _actor_action_fight)
+				continue;
+			if (!best || (actor->control.current_fire_target_visible && !best->control.current_fire_target_visible))
+				best = actor, best_index = iterator.datum_index;
+		}
+		if (best)
+		{
+			real_point3d at, target;
+			real_vector3d forward;
+			real yaw, length;
+			FILE *file;
+
+			object_get_origin(best->meta.unit_index, &target);
+			at = target;
+			forward = best->input.looking_vector;
+			length = sqrtf(forward.i * forward.i + forward.j * forward.j);
+			if (length < 0.1f)
+				forward.i = 1.0f, forward.j = 0.0f, length = 1.0f;
+			forward.i /= length, forward.j /= length;
+			{
+				/* (its target's unit, when it has one: the camera to the side of
+				the two, looking between them) */
+				struct prop_datum *prop = best->control.current_fire_target_type != 0 &&
+					best->control.current_fire_target_prop_index != NONE ?
+					(struct prop_datum *)datum_try_and_get(prop_data, best->control.current_fire_target_prop_index) : NULL;
+				real_point3d other;
+
+				if (prop && prop->unit_index != NONE && object_try_and_get(prop->unit_index))
+				{
+					real dx, dy, separation;
+
+					object_get_origin(prop->unit_index, &other);
+					dx = other.x - target.x, dy = other.y - target.y;
+					separation = sqrtf(dx * dx + dy * dy);
+					if (separation > 0.5f && separation < 40.0f)
+					{
+						target.x = 0.5f * (target.x + other.x);
+						target.y = 0.5f * (target.y + other.y);
+						target.z = 0.5f * (target.z + other.z);
+						forward.i = dx / separation, forward.j = dy / separation;
+						at.x = target.x - forward.j * (0.6f * separation + 3.0f) - forward.i * 1.5f;
+						at.y = target.y + forward.i * (0.6f * separation + 3.0f) - forward.j * 1.5f;
+						at.z = target.z + 2.0f;
+						target.z += 0.4f;
+						goto aimed;
+					}
+				}
+			}
+			/* (else behind its shoulder, looking at it) */
+			at.x -= 3.0f * forward.i - 1.0f * forward.j;
+			at.y -= 3.0f * forward.j + 1.0f * forward.i;
+			at.z += 1.5f;
+			target.z += 0.4f;
+		aimed:
+			yaw = atan2f(target.y - at.y, target.x - at.x);
+			{
+				real dx = target.x - at.x, dy = target.y - at.y, dz = target.z - at.z;
+				real pitch = atan2f(dz, sqrtf(dx * dx + dy * dy));
+
+				if ((file = fopen("d:\\camera.txt", "w")) != NULL)
+				{
+					fprintf(file, "%f %f %f\n%f %f %f\n%f %f %f\n%f\n", at.x, at.y, at.z, cosf(yaw) * cosf(pitch), sinf(yaw) * cosf(pitch),
+						sinf(pitch), -cosf(yaw) * sinf(pitch), -sinf(yaw) * sinf(pitch), cosf(pitch), 70.0f * 3.14159265f / 180.0f);
+					fclose(file);
+					director_load_camera();
+					snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "shot_ai_%ld", game_time_get());
+					platform_log("h2 ai: test camera on actor %lx at %.1f %.1f %.1f", best_index, at.x, at.y, at.z);
+				}
+			}
+		}
+	}
 	/* (the log: each squad's deaths as they happen, and now and then the
 	actors living and fighting) */
 	if (game_time_get() % 30 == 0)
@@ -3741,6 +3860,8 @@ H2_ALIGN void h2_ai_update(
 
 					if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index))
 						object_get_origin(actor->meta.unit_index, &origin);
+					platform_log("h2 ai:   actor cluster %d", actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index) ?
+						object_get(actor->meta.unit_index)->object.location.cluster_index : -2);
 					platform_log("h2 ai:   actor %lx type %d team %d action %d active %d dormant %d frozen %d encounter %lx (active %d) "
 						"at %.1f %.1f %.1f target %d props %lx enemies %d vis %d", iterator.datum_index, actor->meta.type, actor->meta.team_index, actor->state.action,
 						actor->meta.active, actor->meta.dormant, actor->meta.frozen, actor->meta.encounter_index, encounter ? encounter->active : -1,
@@ -3762,8 +3883,17 @@ H2_ALIGN void h2_ai_update(
 						short player_count = player_units(players, 4);
 
 						if (player_count)
-							platform_log("h2 ai:     player body %.2f shield %.2f", object_get(players[0])->object.body_vitality,
-								object_get(players[0])->object.shield_vitality);
+						{
+							struct location here;
+							real_point3d p;
+
+							object_get_origin(players[0], &p);
+							scenario_location_from_point(&here, &p);
+							platform_log("h2 ai:     player body %.2f shield %.2f cluster %d (at its origin %d, bsp %d, parent %lx, flags %lx)",
+								object_get(players[0])->object.body_vitality, object_get(players[0])->object.shield_vitality,
+								object_get(players[0])->object.location.cluster_index, here.cluster_index, global_structure_bsp_index,
+								object_get(players[0])->object.parent_object_index, object_get(players[0])->object.flags);
+						}
 
 						if (player_count && actor->meta.unit_index != NONE)
 						{
