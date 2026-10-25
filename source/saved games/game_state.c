@@ -489,6 +489,15 @@ void game_state_revert(
 		halo_load_profile_add(_halo_load_game_state_revert, started, GAME_STATE_SIZE);
 		after_load_started = halo_load_profile_now();
 		game_state_call_after_load_procs();
+		/* port: a Halo 2 level's scripts' state kept outside the game state
+		(its cinematics' animations, hidden objects, kill volumes) let go:
+		the objects it names are the checkpoint's now
+		(port/linux/game/h2_scripts.c) */
+		{
+			extern void h2_scripts_game_state_reverted(void);
+
+			h2_scripts_game_state_reverted();
+		}
 		halo_load_profile_add(_halo_load_persistent_after_load, after_load_started, 0);
 		if (game_state_revert_log_lines++ < 160)
 			platform_log("game state: reverted to the checkpoint taken at tick %ld (now tick %ld)",
