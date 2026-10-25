@@ -3947,6 +3947,47 @@ gel and duration) */
 		platform_log("props ground %.1f %.1f -> %.1f %.1f:%s", (double)x0, (double)y0, (double)x1, (double)y1, line);
 		return;
 	}
+	/* (gaps: every Halo 2 object of the level (h2\\objects\\...) not a unit or
+	an item, the gap under its origin - what a vector straight down from
+	just above it meets, itself left out; logged when over 0.1) */
+	if (!strcmp(word, "gaps"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, ~(unsigned long)(_object_mask_unit | _object_mask_item), 0);
+		while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+		{
+			char const *object_name = tag_get_name(object->definition_index);
+			struct collision_result collision;
+			real_point3d start = object->object.position;
+			real_vector3d down = { 0.f, 0.f, -6.f };
+			real gap;
+
+			if (!object_name || strncmp(object_name, "h2\\objects\\", 11) || object->object.parent_object_index != NONE)
+				continue;
+			start.z += 0.1f;
+			if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+					FLAG(_collision_test_objects_machines_bit), &start, &down, iterator.index, &collision))
+			{
+				platform_log("props test: gap %08lx %s at %.2f %.2f %.2f: nothing below", (unsigned long)iterator.index,
+					object_name + 11, (double)object->object.position.x, (double)object->object.position.y,
+					(double)object->object.position.z);
+				continue;
+			}
+			gap = object->object.position.z - collision.point.z;
+			if (gap > 0.1f || gap < -0.1f)
+			{
+				platform_log("props test: gap %08lx %s at %.2f %.2f %.2f up %.2f: %.2f over %s", (unsigned long)iterator.index,
+					object_name + 11, (double)object->object.position.x, (double)object->object.position.y,
+					(double)object->object.position.z, (double)object->object.up.k, (double)gap,
+					collision.type == _collision_result_object ? tag_get_name(object_get(collision.object_index)->definition_index) :
+					"the structure");
+			}
+		}
+		return;
+	}
 	if (!strcmp(word, "list") || !strcmp(word, "hash"))
 	{
 		short moved;
@@ -4211,5 +4252,5 @@ there facing yaw degrees, moving at speed m/s - it coasts) */
 		}
 	}
 	else
-		platform_log("props test: unknown \"%s\" (list, hash, stats, boom, shoot, push)", arguments);
+		platform_log("props test: unknown \"%s\" (list, hash, stats, boom, shoot, push, gaps)", arguments);
 }
