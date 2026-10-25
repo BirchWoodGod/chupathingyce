@@ -65,7 +65,11 @@ enum
 struct scenario_globals
 {
 	short structure_bsp_index;
-	word pad;
+	/* port: (was pad) a Halo 2 campaign level's structure BSPs whose objects
+	have been made (object_types.c, h2_campaign.h; a bit each) - game state,
+	so a revert or a resumed save knows which are still to make; 0 on any
+	other level */
+	word h2_bsps_placed;
 	struct atmospheric_fog_state
 	{
 		boolean valid;

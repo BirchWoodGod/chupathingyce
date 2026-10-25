@@ -141,6 +141,7 @@ symbols in this file:
 #include "game/game_engine.h"
 #ifdef HALO_LINUX
 #include "h2_campaign.h" /* port: a Halo 2 campaign level's objects' BSPs */
+#include "h2_rules.h"
 #endif
 
 /* ---------- constants */
@@ -725,6 +726,9 @@ void object_types_initialize_for_new_map(
 {
 	struct object_type_definition *definition = first_object_type_definition;
 	processed_bsp_flags = 0;
+#ifdef HALO_LINUX
+	scenario_globals->h2_bsps_placed = 0;
+#endif
 
 	while (definition)
 	{
@@ -1240,7 +1244,7 @@ void object_types_place_objects(
 			none loaded before it are made as it is first loaded (the first
 			BSP's by object_types_place_all; h2_campaign.h) */
 			if (!TEST_FLAG(_object_mask_remove_on_bsp_switch, object_type) && reconnecting &&
-				!object_types_placing_all && !TEST_FLAG(processed_bsp_flags, global_structure_bsp_index) &&
+				!object_types_placing_all && !TEST_FLAG(scenario_globals->h2_bsps_placed, global_structure_bsp_index) &&
 				object_type_definition_get(object_type)->placement_tag_block_offset!=NONE &&
 				object_type_definition_get(object_type)->palette_tag_block_offset!=NONE)
 			{
@@ -1267,7 +1271,7 @@ void object_types_place_objects(
 
 					if (h2_campaign_placement_bsps(scenario_object, &h2_bsps) &&
 						TEST_FLAG(h2_bsps, global_structure_bsp_index) &&
-						!(h2_bsps & processed_bsp_flags) &&
+						!(h2_bsps & scenario_globals->h2_bsps_placed) &&
 						!TEST_FLAG(scenario_object->placement_flags, _scenario_object_placement_not_automatic_bit))
 					{
 						object_new_from_scenario(scenario_object, scenario_palette);
@@ -1411,6 +1415,14 @@ void object_types_place_objects(
 		}
 
 		processed_bsp_flags |= FLAG(global_structure_bsp_index);
+#ifdef HALO_LINUX
+		/* port: a Halo 2 campaign level's BSPs whose objects are made, kept
+		in the game state (processed_bsp_flags is not: after a revert to a
+		checkpoint taken before a BSP was first loaded, or a resumed save,
+		its objects are made again as it loads, and never twice) */
+		if (h2_rules_level())
+			scenario_globals->h2_bsps_placed |= FLAG(global_structure_bsp_index);
+#endif
 	}
 
 	return;
