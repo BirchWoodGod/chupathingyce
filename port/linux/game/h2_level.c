@@ -2286,8 +2286,13 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 		if (getenv("HALO_H2_DEBUG") && s->in_bsp && !s->material.known)
 			fprintf(stderr, "h2 materials: %s (%c%c%c%c): its template not read\n", h2_cache_tag_name(build->cache, s->h2_tag),
 				(int)(s->group >> 24), (int)(s->group >> 16 & 255), (int)(s->group >> 8 & 255), (int)(s->group & 255));
-		/* (a decorator's: its base map's alpha its cut-out - decorators_add) */
-		if (s->cutout_from_base && s->bump_bitmap == NONE && s->bitmap != NONE && build->bitmaps[s->bitmap].h2_tag != NONE &&
+		/* (a decorator's: its base map's alpha its cut-out - decorators_add;
+		and a level's alpha tested shader of a template without a bump map,
+		tex_alpha_test - Coagulation's cedar boughs: its cut-out in its base
+		map's alpha, which is its lightmap_alphatest_map too. Drawn without
+		one, the boughs were whole cards, their cut-away texels black) */
+		if ((s->cutout_from_base || (s->alpha_tested && !s->material.known && s->in_bsp && s->group == 'senv')) &&
+			s->bump_bitmap == NONE && s->bitmap != NONE && build->bitmaps[s->bitmap].h2_tag != NONE &&
 			(d = alpha_bump_make(build, NONE, build->bitmaps[s->bitmap].h2_tag)) != NONE)
 		{
 			s->bump_bitmap = d;
