@@ -48,6 +48,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
+#include "h2_ai.h"
 #include "h2_damage.h"
 #include "h2_caps.h"
 #include "h2_objanim.h"
@@ -7623,6 +7624,43 @@ static long netgame_item_stand_in(char const *name)
 	return netgame_stand_in(name);
 }
 
+/* (h2_ai.h) the units and weapons the AI uses: the bipeds h2_biped.c made,
+and the level's weapon for a Halo 2 weapon (its stand-in, or Halo 2's own
+where h2_weapons.c made it) */
+struct ai_lookup_context
+{
+	struct h2_bipeds const *bipeds;
+	struct h2_cache *cache;
+	long const *stand_in_kit;
+	struct region *tags;
+	unsigned long instances;
+};
+
+H2_ALIGN static long ai_lookup_biped(void *context, short biped)
+{
+	return h2_bipeds_biped_tag(((struct ai_lookup_context *)context)->bipeds, biped);
+}
+
+H2_ALIGN static long ai_lookup_weapon(void *context, long h2_weapon)
+{
+	struct ai_lookup_context *c = context;
+	char const *name = h2_weapon != NONE ? h2_cache_tag_name(c->cache, h2_weapon) : NULL;
+	long k = name ? netgame_stand_in(name) : NONE;
+
+	/* (the campaign's names for the multiplayer's weapons) */
+	if (k == NONE && name && strstr(name, "energy_blade"))
+		k = netgame_stand_in("energy_sword");
+
+	return k != NONE && netgame_stand_ins[k].group == 'weap' ? c->stand_in_kit[k] : NONE;
+}
+
+H2_ALIGN static unsigned long ai_lookup_tag_id(void *context, long index)
+{
+	struct ai_lookup_context *c = context;
+
+	return read32(region_at(c->tags, c->instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)index + 12));
+}
+
 /* the pack's pointers (moved to where it was loaded, from to from + size)
 moved to link, the tags' walk by their layouts (tag_relocate.h) */
 struct relink
@@ -9424,6 +9462,10 @@ H2_ALIGN boolean h2_level_build(
 	struct biped_host_context biped_context;
 	struct h2_biped_host biped_host;
 	long biped_first = 0;
+	/* (a campaign level's AI: h2_ai.c - its actors and actor variants after
+	the effects) */
+	struct h2_ai *h2ai = NULL;
+	long ai_first = 0;
 	/* (a campaign level's structure BSPs past the first: their sbsp tags
 	after the effects') */
 	boolean campaign = FALSE;
@@ -9498,6 +9540,7 @@ H2_ALIGN boolean h2_level_build(
 	biped_context.build = build;
 	biped_host_make(&biped_host, &biped_context);
 	bipeds = h2_bipeds_gather(&biped_host);
+	h2ai = h2_ai_gather(build->cache);
 	HEAP_SAMPLE();
 	/* (the player models' shared.map chunks dropped as the weapons' were) */
 	if (!getenv("HALO_H2_NO_TRIM"))
@@ -9844,7 +9887,8 @@ H2_ALIGN boolean h2_level_build(
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	vessel_first = fx_first + h2_effects_tag_count();
-	tag_count = vessel_first + H2_SOUND_VESSEL_TAGS;
+	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS;
+	tag_count = ai_first + h2_ai_tag_count(h2ai);
 	/* (a campaign level's other structure BSPs: their sbsp tags last) */
 	bsp_extra_first = tag_count;
 	for (i = 0; build->bsps && i < build->bsp_count; i++)
@@ -9968,6 +10012,8 @@ H2_ALIGN boolean h2_level_build(
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS)
 				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_VESSEL_NAME, i - vessel_first);
+			else if (i >= ai_first)
+				h2_ai_tag_describe(h2ai, i - ai_first, &group, text, sizeof(text));
 			else if (i >= fx_first)
 				h2_effects_tag_name(i - fx_first, &group, text, sizeof(text));
 			else if (i >= biped_first)
@@ -10484,13 +10530,86 @@ H2_ALIGN boolean h2_level_build(
 					}
 				}
 			}
-			/* (its bipeds: none made yet - the AI's agents' work) */
+			/* its bipeds (0x60, 0x54 each; palette 0x68): each placed as the
+			biped h2_biped.c made of its kind (the campaign's characters' -
+			a Marine, Johnson, an Elite...: h2_ai.h), Halo 2's place,
+			facing, BSPs and name (object_create's), its body vitality
+			(0x4C) and flags (0x50: bit 0 dead); one of a kind not made (a
+			cinematic's character, the Prophets) is left out and counted */
+			if (!tags.b.failed)
 			{
-				long biped_count = 0;
-				unsigned long unused;
+				long biped_count = 0, palette_count = 0, n, placed = 0, left_out = 0, slots = 0, done_bipeds = 0;
+				unsigned long h2_bipeds_address = 0, h2_palette = 0, out_palette = 0, out = 0;
+				long slot_tag[16];
+				short slot_of[256];
 
-				h2_cache_block(build->cache, scenario.address + 0x60, 0x54, &biped_count, &unused);
-				platform_log("h2 level: bipeds: %ld left out (no stand-ins: the AI's)", biped_count);
+				h2_cache_block(build->cache, scenario.address + 0x60, 0x54, &biped_count, &h2_bipeds_address);
+				if (!h2_cache_block(build->cache, scenario.address + 0x68, 0x28, &palette_count, &h2_palette))
+					palette_count = 0;
+				if (palette_count > 256)
+					palette_count = 256;
+				for (n = 0; n < palette_count; n++)
+				{
+					long tag = h2_cache_reference(build->cache, h2_palette + 0x28 * n);
+					short kind = tag != NONE ? h2_ai_biped_for_unit_name(h2_cache_tag_name(build->cache, tag)) : NONE;
+					long made = kind != NONE ? h2_bipeds_biped_tag_planned(bipeds, kind, biped_first) : NONE;
+					long k;
+
+					slot_of[n] = NONE;
+					if (made == NONE)
+						continue;
+					for (k = 0; k < slots && slot_tag[k] != made; k++)
+						;
+					if (k == slots && slots < 16)
+						slot_tag[slots++] = made;
+					if (k < slots)
+						slot_of[n] = (short)k;
+				}
+				for (i = 0; i < biped_count; i++)
+				{
+					unsigned char const *h = h2_cache_at(build->cache, h2_bipeds_address + 0x54 * i, H2_PLACEMENT_SIZE);
+					short entry = h ? read16(h) : NONE;
+
+					if (!h || (read32(h + 4) & H2_PLACEMENT_NEVER_PLACED))
+						continue;
+					if (entry < 0 || entry >= palette_count || slot_of[entry] == NONE)
+						left_out++;
+					else
+						placed++;
+				}
+				if (placed)
+				{
+					out_palette = region_block(&tags, scenario_root + 0x234, slots, 48);
+					for (n = 0; n < slots && !tags.b.failed; n++)
+						region_reference(&tags, out_palette + 48 * n, 'bipd', tag_id(slot_tag[n]));
+					out = region_block(&tags, scenario_root + 0x228, placed, 0x78);
+				}
+				for (i = 0; placed && i < biped_count && !tags.b.failed; i++)
+				{
+					unsigned char h[0x54];
+					unsigned char const *source = h2_cache_at(build->cache, h2_bipeds_address + 0x54 * i, 0x54);
+					short entry;
+					unsigned char *o;
+					float vitality;
+
+					if (!source)
+						continue;
+					memcpy(h, source, sizeof(h));
+					entry = read16(h);
+					if ((read32(h + 4) & H2_PLACEMENT_NEVER_PLACED) || entry < 0 || entry >= palette_count || slot_of[entry] == NONE)
+						continue;
+					o = region_at(&tags, out + 0x78 * done_bipeds++);
+					write16(o, slot_of[entry]);
+					write16(o + 6, -1);
+					memcpy(o + 8, h + 8, 24);
+					o[0x24] = 0xFF;
+					campaign_placement_write(o, h2_placement_bsps(h), (read32(h + 4) & H2_PLACEMENT_NOT_AUTOMATIC) != 0,
+						read16(h + 2), object_name_count);
+					vitality = readf(h + 0x4C);
+					writef(o + 0x48, vitality > 0.0f && vitality <= 1.0f ? vitality : 1.0f);
+					write16(o + 0x4C, read32(h + 0x50) & 1);
+				}
+				platform_log("h2 level: bipeds: %ld placed (%ld kinds), %ld of kinds not made left out", placed, slots, left_out);
 			}
 		}
 		/* the netgame flags (Halo 2's, the scenario's at 0x118, 0x20 each;
@@ -11692,6 +11811,34 @@ H2_ALIGN boolean h2_level_build(
 				goto done;
 			}
 		}
+		/* a campaign level's AI (h2_ai.c): its actors, actor variants and
+		encounters */
+		if (h2ai && !tags.b.failed)
+		{
+			struct h2_biped_host written;
+			struct ai_lookup_context lookup_context;
+			struct h2_ai_lookup lookup;
+
+			biped_context.tags = &tags;
+			biped_context.instances = instances;
+			biped_context.kit_count = kit_count;
+			biped_context.bitmap_first = bitmap_first;
+			biped_host_make(&written, &biped_context);
+			lookup_context.bipeds = bipeds;
+			lookup_context.cache = build->cache;
+			lookup_context.stand_in_kit = stand_in_kit;
+			lookup_context.tags = &tags;
+			lookup_context.instances = instances;
+			lookup.context = &lookup_context;
+			lookup.tag_id = ai_lookup_tag_id;
+			lookup.biped_tag = ai_lookup_biped;
+			lookup.weapon_tag = ai_lookup_weapon;
+			if (!h2_ai_write(h2ai, &written, &lookup, ai_first, scenario_root))
+			{
+				build_fail(build, "Halo 2's AI could not be written");
+				goto done;
+			}
+		}
 		HEAP_SAMPLE();
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
@@ -12020,6 +12167,7 @@ done:
 	}
 	free(build->models);
 	h2_bipeds_free(bipeds);
+	h2_ai_free(h2ai);
 	for (i = 0; i < build->object_count; i++)
 		h2_objanim_free(build->objects[i].anim);
 	free(build->objects);
