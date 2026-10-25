@@ -4165,6 +4165,14 @@ H2_ALIGN void h2_ai_update(
 			platform_log("h2 ai: watch %s: name %d (type %d placement %d) object %lx%s position %.3f", name, name_index,
 				entry ? entry->runtime_object_type : -2, entry ? entry->runtime_scenario_datum_index : -2, object_index,
 				object ? "" : " (none)", object && TEST_FLAG(_object_mask_device, object->object.type) ? device_get_position(object_index) : -1.0f);
+			if (object)
+			{
+				real_point3d at;
+
+				object_get_origin(object_index, &at);
+				platform_log("h2 ai:   tick %ld at %.2f %.2f %.2f, %s, cluster %d, parent %lx", game_time_get(), at.x, at.y, at.z,
+					h2_scripts_object_hidden(object_index) ? "hidden" : "shown", object->object.location.cluster_index, object->object.parent_object_index);
+			}
 			if (!object && entry && entry->runtime_object_type == 7)
 			{
 				long element_size;
