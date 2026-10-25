@@ -3759,8 +3759,9 @@ H2_ALIGN static boolean collision_convert(struct build *build, struct region *r,
 #define CE_AT(k, i) (region_at(r, out[k] + ce_sizes[k] * (i)))
 /* a 16-bit index whose top bit is a flag: the flag on the 32-bit index's top */
 #define FLAG16(v) (((unsigned long)(v) & 0x8000) ? (0x80000000UL | ((unsigned long)(v) & 0x7FFF)) : ((unsigned long)(v) & 0x7FFF))
-/* a 16-bit index, -1 none */
-#define INDEX16(v) ((short)(v) < 0 ? 0xFFFFFFFFUL : (unsigned long)(unsigned short)(v))
+/* a 16-bit index, 0xFFFF none: unsigned, a big BSP's edges and vertices
+past 32767 (Sentinel Wall's 42810 edges, Delta Control's) are indices too */
+#define INDEX16(v) ((unsigned short)(v) == 0xFFFF ? 0xFFFFFFFFUL : (unsigned long)(unsigned short)(v))
 	for (i = 0; i < counts[0]; i++)
 	{
 		unsigned char const *n = H2_AT(0, i);

@@ -41,9 +41,14 @@ game_state_persistent_storage_made_here), as on any move of it. */
 #define HALO_PORT_PC_TAG_CACHE 1
 #define HALO_PORT_TAG_CACHE_SIZE 0x4000000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x84400000 /* (0x80061000) */
+/* a structure bsp's surfaces: a Halo 2 campaign level's biggest bsp has
+more than the Xbox's 131072 (Old Mombasa's first 166343, Delta Cliffs'
+137359) - the render's surface flags are bits, 32 KB at this size */
+#define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x40000 /* (0x20000) */
 #else
 #define HALO_PORT_TAG_CACHE_SIZE 0x1600000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x81A00000 /* (0x80061000) */
+#define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x20000 /* (0x20000) */
 #endif
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0xFC0000 /* (0x305000) */
 #define HALO_PORT_GAME_STATE_GPU_SIZE 0x40000 /* (0x40000) */

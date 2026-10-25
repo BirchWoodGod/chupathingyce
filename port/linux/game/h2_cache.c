@@ -215,6 +215,25 @@ address less the mask at +0x2D0 plus the index's offset, the tag names'
 count, data, size and offsets at +0x20..+0x2C, the name at +0xB0, the
 scenario's path at +0xD0. (Read from the owner's MCC files; Assembly's
 Blamite description of the format as a guide, no code of it.) */
+
+/* (MCC's chunk table) a chunk stored, not deflated: its size negative, the
+bytes it holds -size (0x40000, a whole chunk) */
+H2_ALIGN static boolean mcc_chunk_stored(unsigned long size)
+{
+	return (size & 0x80000000UL) && (unsigned long)-(long)size <= H2_MCC_CHUNK_SIZE;
+}
+
+H2_ALIGN static unsigned long mcc_chunk_stored_size(unsigned long size)
+{
+	return (unsigned long)-(long)size;
+}
+
+/* the bytes a chunk's entry says it has in the file */
+H2_ALIGN static unsigned long mcc_chunk_file_bytes(unsigned long size)
+{
+	return mcc_chunk_stored(size) ? mcc_chunk_stored_size(size) : size;
+}
+
 H2_ALIGN static unsigned char *mcc_decompress(FILE *file, unsigned long file_size, unsigned long *size)
 {
 	unsigned char header[H2_MCC_HEADER_SIZE];
@@ -249,6 +268,15 @@ H2_ALIGN static unsigned char *mcc_decompress(FILE *file, unsigned long file_siz
 			goto failed;
 		csize = read_le32(entry);
 		offset = read_le32(entry + 4);
+		if (mcc_chunk_stored(csize))
+		{
+			unsigned long n = mcc_chunk_stored_size(csize);
+
+			if (offset > file_size || n > file_size - offset || n > total - done || !file_read_at(file, offset, out + done, n))
+				goto failed;
+			done += n;
+			continue;
+		}
 		if (csize < 2 || csize > H2_MCC_CHUNK_SIZE * 2 || offset > file_size || csize > file_size - offset ||
 			!file_read_at(file, offset, chunk, csize))
 		{
@@ -293,6 +321,14 @@ H2_ALIGN static unsigned long mcc_inflate_chunk(struct h2_cache *cache, unsigned
 	int status;
 	unsigned long done;
 
+	/* (a chunk stored as it is: its size negative, -0x40000 - deflate would
+	not have made it smaller. 06b and 07a have one each) */
+	if (mcc_chunk_stored(csize))
+	{
+		unsigned long n = mcc_chunk_stored_size(csize) < room ? mcc_chunk_stored_size(csize) : room;
+
+		return file_read_at(cache->files[0], cache->chunk_offsets[k], out, n) ? n : 0;
+	}
 	if (csize < 2 || csize > H2_MCC_CHUNK_SIZE * 2 || !file_read_at(cache->files[0], cache->chunk_offsets[k], cache->compressed, csize))
 		return 0;
 	memset(&stream, 0, sizeof(stream));
@@ -461,7 +497,8 @@ H2_ALIGN static boolean mcc_load(struct h2_cache *cache, boolean shared_maps, ch
 		}
 		cache->chunk_sizes[i] = read_le32(entry);
 		cache->chunk_offsets[i] = read_le32(entry + 4);
-		if (cache->chunk_offsets[i] > cache->file_sizes[0] || cache->chunk_sizes[i] > cache->file_sizes[0] - cache->chunk_offsets[i])
+		if (cache->chunk_offsets[i] > cache->file_sizes[0] ||
+			mcc_chunk_file_bytes(cache->chunk_sizes[i]) > cache->file_sizes[0] - cache->chunk_offsets[i])
 		{
 			why_set(why, why_size, "its compressed data cannot be read");
 			return FALSE;
