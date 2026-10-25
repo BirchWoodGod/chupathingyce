@@ -94,7 +94,12 @@ enum
 	_shader_transparent_water_base_map_alpha_modulates_reflection_bit,
 	_shader_transparent_water_base_map_color_modulates_background_bit,
 	_shader_transparent_water_atmospheric_fog_bit,
-	_shader_transparent_water_draw_before_fog_bit
+	_shader_transparent_water_draw_before_fog_bit,
+	/* port: a converted Halo 2 level's water (h2_level.c): no depth
+	written - what is under it (powerups, effects, transparent objects,
+	drawn after the level's transparent geometry) shows through as
+	Halo 2's does. No Halo CE shader sets the bit */
+	_shader_transparent_water_no_depth_write_bit
 };
 
 enum
@@ -690,7 +695,8 @@ void rasterizer_water_draw(
 		else
 		{
 			write_depth = !TEST_FLAG(group->geometry_flags, _rasterizer_geometry_sky_bit) &&
-				!TEST_FLAG(water->flags, _shader_transparent_water_draw_before_fog_bit);
+				!TEST_FLAG(water->flags, _shader_transparent_water_draw_before_fog_bit) &&
+				!TEST_FLAG(water->flags, _shader_transparent_water_no_depth_write_bit);
 			if (water_needs_update_flag)
 			{
 				rasterizer_water_build_bumpmap(group->shader);

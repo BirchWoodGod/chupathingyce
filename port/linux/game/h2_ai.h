@@ -120,6 +120,13 @@ void h2_ai_map_loaded(
 void h2_ai_update(
 	void);
 
+/* (objects.c) an object made, its regions' permutations chosen: a
+campaign character's model variant (its placement's variant number, the
+variant's index + 1; else one of its defaults) */
+void h2_ai_object_variant(
+	long object_index,
+	short variant_number);
+
 void h2_ai_dispose_from_old_map(
 	void);
 

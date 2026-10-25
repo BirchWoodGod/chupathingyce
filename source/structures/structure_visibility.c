@@ -582,6 +582,14 @@ static void structure_visibility_traverse_subclusters(
 			}
 #endif
 
+#ifdef HALO_LINUX
+			/* port: a subcluster with no surfaces (a converted Halo 2 level's:
+			01b's, seen by its cinematics' camera) has none to draw */
+			if (subcluster->surface_indices.count <= 0)
+			{
+				continue;
+			}
+#endif
 			surface_index_buffer = TAG_BLOCK_GET_ELEMENT(&subcluster->surface_indices, 0, long);
 			for (surface_list_index = 0;
 				(short)surface_list_index < subcluster->surface_indices.count;
@@ -2134,6 +2142,36 @@ static void structure_visibility_find_clusters(
 		structure_visibility_traverse_cluster(
 			(short)render.cluster_index,
 			&screen_hull);
+#ifdef HALO_LINUX
+		/* (port) a converted Halo 2 level's sea cluster (h2_level.c marks it
+		'h2wa' in its unused bytes): drawn whatever the portals reach, as
+		Halo 2 draws its water apart from the clusters */
+		{
+			short water_index;
+
+			for (water_index = 0; water_index < structure->clusters.count; water_index++)
+			{
+				struct structure_visibility_cluster *water_cluster = TAG_BLOCK_GET_ELEMENT(
+					&structure->clusters,
+					water_index,
+					struct structure_visibility_cluster);
+				struct rendered_cluster *rendered_cluster;
+
+				if (water_cluster->unused[0] != 'h2wa' ||
+					BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, water_index) ||
+					render.rendered_cluster_count >= MAXIMUM_RENDERED_CLUSTERS)
+				{
+					continue;
+				}
+				BIT_VECTOR_SET_FLAG(render.visible_cluster_flags, water_index, TRUE);
+				structure_visibility_globals.rendered_cluster_indices[water_index] = render.rendered_cluster_count;
+				rendered_cluster = rendered_cluster_get(render.rendered_cluster_count++);
+				rendered_cluster->cluster_index = water_index;
+				rendered_cluster->clip_bounds = *global_null_rectangle2d;
+				grow_clipping_rectangle_by_portal_hull(&rendered_cluster->clip_bounds, &screen_hull);
+			}
+		}
+#endif
 
 		for (rendered_cluster_index = 0;
 			(short)rendered_cluster_index < render.rendered_cluster_count;

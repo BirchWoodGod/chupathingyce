@@ -136,6 +136,9 @@ enum
 	MAXIMUM_LEVEL_OBJECT_NAMES = 512,   /* (scenario.h's MAXIMUM_OBJECT_NAMES_PER_SCENARIO) */   /* (scenario.h's MAXIMUM_TRIGGER_VOLUMES_PER_SCENARIO) */
 };
 
+/* (a campaign level's skies made at most) */
+enum { H2_MAXIMUM_LEVEL_SKIES = 8 };
+
 /* ---------- structures */
 
 /* a growing buffer */
@@ -413,7 +416,14 @@ struct build
 	boolean has_haze;           /* the horizon's haze colour found (the sky dome's rim) */
 	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
 	boolean adding_decorators;  /* (geometry_add's materials are decorators': decorators_add) */
+	short water_cluster;        /* (the cluster the sea is in, NONE none: drawn always - structure_visibility.c) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
+	/* (a campaign level's skies: the scenario's skies its BSPs' clusters
+	show, a model each - sky_add; this engine's sky index each, the
+	scenario's skies block in this order) */
+	long sky_models_plus1[H2_MAXIMUM_LEVEL_SKIES];
+	short sky_h2_index[H2_MAXIMUM_LEVEL_SKIES];
+	long sky_count;
 	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
 	boolean water_ce;           /* (the sea is this engine's water shader) */
@@ -510,6 +520,7 @@ struct bsp_made
 	long definition_count;
 	unsigned long definitions;
 	short *definition_scenery;
+	short water_cluster;
 };
 
 /* (the fields of the build a structure BSP's gathering fills) */
@@ -517,7 +528,7 @@ struct bsp_made
 	X(sbsp) X(lightmap) X(lightmap_group) X(palette_count) X(palettes) X(pages) X(page_count) \
 	X(material_count) X(material_shader) X(materials) X(ce_material_count) X(ce_material_capacity) \
 	X(placed) X(placed_count) X(placed_capacity) X(cluster_count) X(leaf_cluster) X(leaf_count) \
-	X(instance_count) X(instances) X(definition_count) X(definitions) X(definition_scenery)
+	X(instance_count) X(instances) X(definition_count) X(definitions) X(definition_scenery) X(water_cluster)
 
 /* the build's structure BSP state put away in b, the build's fields left empty */
 static void bsp_state_put(struct build *build, struct bsp_made *b)
@@ -1734,8 +1745,19 @@ H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsi
 	}
 	else if ((format == 10 || format == 11) && size >= (unsigned long)*w * *h * 4)
 		memcpy(rgba, raw, (unsigned long)*w * *h * 4);
+	else if (format <= 2 && size >= (unsigned long)*w * *h)
+	{
+		/* (A8, Y8, AY8: one byte a texel - the grav beams' cloud noises -
+		grey, its alpha the same) */
+		unsigned long n;
+
+		for (n = 0; n < (unsigned long)*w * *h; n++)
+			rgba[4 * n] = rgba[4 * n + 1] = rgba[4 * n + 2] = rgba[4 * n + 3] = raw[n];
+	}
 	else
 	{
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: %s: format %d not decoded\n", h2_cache_tag_name(build->cache, tag), format);
 		free(raw);
 		free(rgba);
 		return NULL;
@@ -1757,7 +1779,8 @@ those colours - a 32-bit bitmap at the mask's size, NONE if it cannot be */
 H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
 {
 	struct h2_cache *cache = build->cache;
-	long definition_count, bitmap_count, constant_count, k, mask = NONE, offset = NONE;
+	long definition_count, bitmap_count, constant_count, k, mask = NONE, offset = NONE, noise = NONE;
+	boolean soft = FALSE;
 	unsigned long definitions, bitmaps, constants, colours[4] = { 0x404040UL, 0, 0, 0xFFFFFFUL };
 	unsigned short w = 0, h = 0, ow = 0, oh = 0;
 	unsigned char *rgba, *lines, *pixels;
@@ -1799,6 +1822,22 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 			mask = candidate;
 		else if (offset == NONE && strstr(name, "offset"))
 			offset = candidate;
+		else if (noise == NONE && !strstr(name, "\\default_") && !strstr(name, "\\color_"))
+			noise = candidate;
+	}
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: plasma %s: mask %s offset %s noise %s\n", h2_cache_tag_name(cache, shader_tag),
+			mask != NONE ? h2_cache_tag_name(cache, mask) : "-", offset != NONE ? h2_cache_tag_name(cache, offset) : "-",
+			noise != NONE ? h2_cache_tag_name(cache, noise) : "-");
+	/* (no offset map - Desolation's grav lift beams: two cloud noises under
+	a beam mask: a soft glow, the mask times the noise, in its colour. The
+	noise added as it was drew a white box) */
+	if (offset == NONE && noise != NONE && mask != NONE && !getenv("HALO_H2_PLASMA_NO_SOFT"))
+	{
+		offset = noise;
+		soft = TRUE;
+		if ((colours[3] & 0xFFFFFFUL) == 0)
+			colours[3] = colours[0];
 	}
 	if (mask == NONE || offset == NONE || !(rgba = image_decoded(build, mask, &w, &h)))
 		return NONE;
@@ -1806,6 +1845,25 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 	{
 		free(rgba);
 		return NONE;
+	}
+	if (getenv("HALO_H2_DUMP_BITMAPS"))
+	{
+		char dump[512];
+		FILE *file;
+
+		CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+		snprintf(dump, sizeof(dump), "%s\\dump\\11_%d_%d_%s_decoded.raw", H2_LEVEL_FOLDER, w, h, tag_short_name(h2_cache_tag_name(cache, mask)));
+		if ((file = fopen(dump, "wb")) != NULL)
+		{
+			fwrite(rgba, 1, (size_t)w * h * 4, file);
+			fclose(file);
+		}
+		snprintf(dump, sizeof(dump), "%s\\dump\\11_%d_%d_%s_decoded.raw", H2_LEVEL_FOLDER, ow, oh, tag_short_name(h2_cache_tag_name(cache, offset)));
+		if ((file = fopen(dump, "wb")) != NULL)
+		{
+			fwrite(lines, 1, (size_t)ow * oh * 4, file);
+			fclose(file);
+		}
 	}
 	/* (at the larger of the two maps' sizes) */
 	{
@@ -1830,9 +1888,31 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 				int c;
 
 				l = l < 0.0f ? 0.0f : l * l;
-				l *= m;
-				if (three_bands)
+				if (!three_bands)
+					l *= m;
+				if (soft)
 				{
+					/* (a soft beam: the mask's brightest times the noise's,
+					in its bright colour) */
+					float g = (o[0] + o[1] + o[2]) / (3.0f * 255.0f);
+
+					for (c = 0; c < 3; c++)
+					{
+						float value = m * (0.35f + 0.65f * g) * (float)((colours[3] >> (8 * c)) & 255);
+
+						q[c] = (unsigned char)(value > 255.0f ? 255.0f : value);
+					}
+				}
+				else if (three_bands)
+				{
+					/* (the teleporter's mask: its red the column's soft shape -
+					a bright core fading to nothing at the card's edges; its
+					green and blue a noise. All three's most drew the whole
+					card, hard edged) */
+					float r = mp[2] / 255.0f - 0.18f;
+
+					m = r > 0.0f ? r / 0.82f : 0.0f;
+					m = sqrtf(m);
 					/* (the teleporters' energy as plasma_alpha's three bands
 					about the noise's middle: wide (its second constant, green),
 					medium (its first, cyan), sharp (its fourth, yellow-white) -
@@ -1840,14 +1920,14 @@ H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, un
 					float d = fabsf(v - 0.5f);
 					float bands[3];
 
-					bands[0] = 1.0f - d * 2.2f;
+					bands[0] = 1.0f - d * 1.6f;
 					bands[1] = 1.0f - d * 5.0f;
 					bands[2] = 1.0f - d * 10.0f;
 					for (c = 0; c < 3; c++)
 						bands[c] = bands[c] < 0.0f ? 0.0f : bands[c] * bands[c] * m;
 					for (c = 0; c < 3; c++)
 					{
-						float value = 0.9f * bands[0] * (float)((colours[1] >> (8 * c)) & 255) +
+						float value = 1.1f * bands[0] * (float)((colours[1] >> (8 * c)) & 255) +
 							0.5f * bands[1] * (float)((colours[0] >> (8 * c)) & 255) +
 							0.8f * bands[2] * (float)((colours[3] >> (8 * c)) & 255);
 
@@ -2607,6 +2687,48 @@ H2_ALIGN static int h2_level_blue_windshield(void)
 	return config_boolean("game.h2_blue_windshield");
 }
 
+/* a three-channel glow map (illum_3_channel: its red, green and blue each
+a channel the shader colours - Desolation's jump pads) made one map of a
+colour: each texel's brightest channel times colour, 32-bit; NONE if it
+cannot be */
+H2_ALIGN static long three_channel_glow_bitmap(struct build *build, long tag, unsigned long colour)
+{
+	unsigned short w = 0, h = 0;
+	unsigned char *rgba = image_decoded(build, tag, &w, &h), *pixels;
+	char path[160];
+	unsigned long n, k;
+
+	if (!rgba)
+		return NONE;
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s glow %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour & 0xFFFFFFUL);
+	for (k = 0; k < (unsigned long)build->bitmap_count; k++)
+	{
+		if (!strcmp(build->bitmaps[k].path, path))
+		{
+			free(rgba);
+			return (long)k;
+		}
+	}
+	for (n = 0; n < (unsigned long)w * h; n++)
+	{
+		unsigned char *q = rgba + 4 * n;   /* B G R A */
+		float m = (q[0] > q[1] ? (q[0] > q[2] ? q[0] : q[2]) : (q[1] > q[2] ? q[1] : q[2])) / 255.0f;
+		int c;
+
+		for (c = 0; c < 3; c++)
+			q[c] = (unsigned char)(m * (float)((colour >> (8 * c)) & 255));
+		q[3] = 255;
+	}
+	if (!(pixels = malloc((unsigned long)w * h * 4)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	swizzle_into(pixels, rgba, w, h, 4);
+	free(rgba);
+	return bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -3132,6 +3254,22 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				{
 					for (k = 0; k < constant_count && colour_count < 8; k++)
 						colours[colour_count++] = h2_cache_read32(build->cache, constants + 4 * k);
+				}
+				/* (illum_3_channel - its self_illum_map's three channels each a
+				colour the shader animates; drawn as it was, a rainbow: here
+				the brightest channel in its first channel's colour, the map's
+				third pixel constant, glowing) */
+				if (strstr(template_name, "\\opaque\\illum_3_channel") && colour_count > 2 && !getenv("HALO_H2_NO_ILLUM"))
+				{
+					long first = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps));
+					long glow = first != NONE ? three_channel_glow_bitmap(build, first, colours[2]) : NONE;
+
+					if (glow != NONE)
+					{
+						s->bitmap = glow;
+						s->illum_bitmap = glow;
+						s->illum_color[0] = s->illum_color[1] = s->illum_color[2] = 1.0f;
+					}
 				}
 				for (k = 0; k < bitmap_count; k++)
 				{
@@ -5007,6 +5145,22 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		long subcluster_count, subcluster_split, sub, chunk = 0;
 
 		write16(o + 0, (h2 && ((signed char)h2[0x6C] >= 0 || (signed char)h2[0x6E] >= 0) && ids->sky != 0xFFFFFFFFUL) ? 0 : -1);
+		/* (which: the scenario's sky its "visible sky" names (else its
+		sky), as this level's skies block has them) */
+		if (h2 && read16(o) == 0 && build->sky_count > 1)
+		{
+			short want = (signed char)h2[0x6E] >= 0 ? (signed char)h2[0x6E] : (signed char)h2[0x6C];
+			long k3;
+
+			for (k3 = 0; k3 < build->sky_count; k3++)
+			{
+				if (build->sky_h2_index[k3] == want)
+					write16(o, (short)k3);
+			}
+		}
+		if (getenv("HALO_H2_DEBUG") && h2)
+			fprintf(stderr, "h2 level: cluster %ld sky %d visible %d (written %d)\n", i, (signed char)h2[0x6C], (signed char)h2[0x6E],
+				read16(o));
 		/* (under the water's fog plane: geometry below it fogged as seen
 		from here - the plane's index with the top bit) */
 		write16(o + 2, ids->fog != 0xFFFFFFFFUL ? (short)0x8000 : -1);
@@ -5017,6 +5171,13 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		}
 		write16(o + 6, -1);
 		write16(o + 8, -1);
+		/* (the sea's cluster: marked in its unused bytes, drawn whatever
+		the portals show - structure_visibility.c. Halo 2 draws its water
+		apart from the clusters; Uplift's sea, in its largest cluster, was
+		not reached through the portals from most of the level and the
+		sea showed as the haze's flat grey) */
+		if (i == build->water_cluster && !getenv("HALO_H2_WATER_BY_PORTALS"))
+			write32(o + 0x10, 'h2wa');
 		for (k = 0; k < n && s; k++)
 		{
 			int j;
@@ -5333,7 +5494,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x22), 0x13);   /* material: water */
 	write16(region_at(r, root + 0x24), 7);      /* shader type: transparent water */
-	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) : 1 << 2);
+	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) : (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
 	region_reference(r, root + 0x4C, 'bitm', 0xFFFFFFFFUL);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
@@ -5355,13 +5516,14 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 		Gemini's: its own cube reflected, added (this engine's water adds
 		its reflection, rasterizer_xbox_water.c) through Halo 2's fresnel -
 		next to none looking straight down, so the bed shows through, its
-		env_glancing_tint_color (0.75, 0.82, 0.98) along it; its
+		env_glancing_tint_color (0.75, 0.82, 0.98) a quarter along it (more
+		turned Beaver Creek's stream a pale blue-white sheet at eye level); its
 		env_tint_color (0.77, 0.81, 0.99) between. Its tint_color as the
 		reflection's tint (round 1) cast the beds purple) */
 		if (pool)
 		{
 			float down = getenv("HALO_H2_POOL_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_POOL_PERPENDICULAR")) : 0.08f;
-			float along = getenv("HALO_H2_POOL_PARALLEL") ? (float)atof(getenv("HALO_H2_POOL_PARALLEL")) : 0.6f;
+			float along = getenv("HALO_H2_POOL_PARALLEL") ? (float)atof(getenv("HALO_H2_POOL_PARALLEL")) : 0.25f;
 
 			writef(o + 0x6C, 0.5f);
 			writef(o + 0x70, 0.77f * down); writef(o + 0x74, 0.81f * down); writef(o + 0x78, 0.99f * down);
@@ -5594,7 +5756,7 @@ enum
 H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model);
 H2_ALIGN static void model_finish(struct model_made *model);
 
-H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds)
+H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds, short which)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag scenario, sky, model;
@@ -5610,14 +5772,19 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 	sky_model.extent[0] = sky_model.extent[2] = sky_model.extent[4] = 1e30f;
 	sky_model.extent[1] = sky_model.extent[3] = sky_model.extent[5] = -1e30f;
 	if (cluster < 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
-		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1)
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which)
 	{
 		return;
 	}
-	/* (the first that names a sky: the main menu's first six are empty) */
-	for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
-		;
-	skies += 8 * i;
+	/* (the BSP's sky, which; the first sky's place empty: the first that
+	names a sky - the main menu's first six are empty) */
+	i = which;
+	if (which == 0)
+	{
+		for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+			;
+	}
+	skies += 8UL * (unsigned long)i;
 	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies), &sky) ||
 		!h2_cache_tag_get(cache, h2_cache_reference(cache, sky.address), &model) ||
 		!h2_cache_block(cache, model.address + H2_RENDER_MODEL_SECTIONS, H2_RENDER_MODEL_SECTION_SIZE, &count,
@@ -5821,7 +5988,15 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 		{
 			build->models = grown;
 			build->models[build->model_count] = sky_model;
-			build->sky_model_plus1 = ++build->model_count;
+			++build->model_count;
+			if (!build->sky_model_plus1)
+				build->sky_model_plus1 = build->model_count;
+			if (build->sky_count < H2_MAXIMUM_LEVEL_SKIES)
+			{
+				build->sky_models_plus1[build->sky_count] = build->model_count;
+				build->sky_h2_index[build->sky_count] = which;
+				build->sky_count++;
+			}
 		}
 	}
 }
@@ -7203,6 +7378,8 @@ H2_ALIGN static boolean level_gather(struct build *build)
 	short sky_cluster = NONE;
 	long sky_cluster_vertices = 0;
 
+	build->water_cluster = NONE;
+
 	/* the BSP's materials' shaders */
 	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_MATERIALS, H2_MATERIAL_SIZE, &count, &elements))
 		return build_fail(build, "its materials are damaged"), FALSE;
@@ -7296,11 +7473,33 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			if (!getenv("HALO_H2_NO_SKY") && !build->own_sky)
 			{
 				build->sky_as_model = !getenv("HALO_H2_SKY_IN_BSP");
-				sky_add(build, sky_cluster, bounds);
+				/* (every sky of the scenario's, a model each - a campaign
+				level's BSPs show different ones: 03a's earthcity skies;
+				HALO_H2_ONE_SKY the first alone) */
+				{
+					struct h2_cache_tag scenario_tag;
+					long sky_total = 1, k2;
+					unsigned long sky_block;
+
+					if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario_tag) &&
+						h2_cache_block(cache, scenario_tag.address + H2_SCENARIO_SKIES, 8, &sky_total, &sky_block) &&
+						sky_total > H2_MAXIMUM_LEVEL_SKIES)
+					{
+						sky_total = H2_MAXIMUM_LEVEL_SKIES;
+					}
+					if (getenv("HALO_H2_ONE_SKY") || !build->sky_as_model || sky_total < 1)
+						sky_total = 1;
+					for (k2 = 0; k2 < sky_total; k2++)
+						sky_add(build, sky_cluster, bounds, (short)k2);
+				}
 				build->own_sky = TRUE;
 			}
 			if (!getenv("HALO_H2_NO_WATER"))
+			{
 				water_add(build, sky_cluster, bounds);
+				if (build->has_water)
+					build->water_cluster = sky_cluster;
+			}
 		}
 	}
 
@@ -9564,7 +9763,7 @@ H2_ALIGN boolean h2_level_build(
 	long soso_first, model_first, object_first, graph_first, soso_count = 0, graph_count = 0;
 	/* (the netgame items' collections: one a stand-in item used) */
 	long object_collision_first, object_collision_count = 0, object_collision[MAXIMUM_LEVEL_OBJECTS];
-	long haze_index = NONE;
+	long haze_index = NONE, sky_tag_count = 1;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	/* (each stand-in's Halo 2 collection, the first placed: its
@@ -10018,7 +10217,8 @@ H2_ALIGN boolean h2_level_build(
 	}
 	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
 	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) : NONE;
-	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? 1 : 0);
+	sky_tag_count = build->sky_count > 1 ? build->sky_count : 1;
+	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? sky_tag_count : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	vessel_first = fx_first + h2_effects_tag_count();
@@ -10141,8 +10341,14 @@ H2_ALIGN boolean h2_level_build(
 				group = 'ustr', snprintf(text, sizeof(text), "h2\\%s_object_names", h2_cache_name(build->cache));
 			else if (i < itmc_first)
 				group = 'coll', snprintf(text, sizeof(text), "h2\\objects\\%ld collision", i - objcoll_first);
-			else if (i == haze_index)
-				group = 'sky ', snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
+			else if (haze_index != NONE && i >= haze_index && i < haze_index + sky_tag_count)
+			{
+				group = 'sky ';
+				if (i == haze_index)
+					snprintf(text, sizeof(text), "h2\\%s_sky", h2_cache_name(build->cache));
+				else
+					snprintf(text, sizeof(text), "h2\\%s_sky %ld", h2_cache_name(build->cache), i - haze_index);
+			}
 			else if (i == fog_index)
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS)
@@ -10676,7 +10882,8 @@ H2_ALIGN boolean h2_level_build(
 				long biped_count = 0, palette_count = 0, n, placed = 0, left_out = 0, slots = 0, done_bipeds = 0;
 				unsigned long h2_bipeds_address = 0, h2_palette = 0, out_palette = 0, out = 0;
 				long slot_tag[16];
-				short slot_of[256];
+				short slot_of[256], kind_of[256];
+				long palette_tag[256];
 
 				h2_cache_block(build->cache, scenario.address + 0x60, 0x54, &biped_count, &h2_bipeds_address);
 				if (!h2_cache_block(build->cache, scenario.address + 0x68, 0x28, &palette_count, &h2_palette))
@@ -10691,6 +10898,8 @@ H2_ALIGN boolean h2_level_build(
 					long k;
 
 					slot_of[n] = NONE;
+					kind_of[n] = kind;
+					palette_tag[n] = tag;
 					if (made == NONE)
 						continue;
 					for (k = 0; k < slots && slot_tag[k] != made; k++)
@@ -10735,7 +10944,8 @@ H2_ALIGN boolean h2_level_build(
 						continue;
 					o = region_at(&tags, out + 0x78 * done_bipeds++);
 					write16(o, slot_of[entry]);
-					write16(o + 6, -1);
+					/* (its variant: Johnson's head, an ODST's armour...) */
+					write16(o + 6, h2_bipeds_variant_number(build->cache, kind_of[entry], palette_tag[entry], read32(h + 0x34)));
 					memcpy(o + 8, h + 8, 24);
 					o[0x24] = 0xFF;
 					campaign_placement_write(o, h2_placement_bsps(h), (read32(h + 4) & H2_PLACEMENT_NOT_AUTOMATIC) != 0,
@@ -10982,18 +11192,21 @@ H2_ALIGN boolean h2_level_build(
 		thin near, at most a share far - the horizon's haze) */
 		if (haze_index != NONE && !tags.b.failed)
 		{
-			unsigned long skies = region_block(&tags, scenario_root + 0x30, 1, 16);
-			unsigned long root = region_alloc(&tags, 0xD0);
+			unsigned long skies = region_block(&tags, scenario_root + 0x30, sky_tag_count, 16);
+			long k4;
 
-			if (!tags.b.failed)
+			for (k4 = 0; k4 < sky_tag_count && !tags.b.failed; k4++)
 			{
+				unsigned long root = region_alloc(&tags, 0xD0);
+				long model_plus1 = build->sky_count > 1 ? build->sky_models_plus1[k4] : build->sky_model_plus1;
 				unsigned char *o;
 				int c;
 
-				region_reference(&tags, skies, 'sky ', tag_id(haze_index));
-				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * haze_index + 20), tags.link + root);
-				region_reference(&tags, root + 0x00, 'mode', build->sky_model_plus1 ?
-					tag_id(model_first + build->sky_model_plus1 - 1) : 0xFFFFFFFFUL);
+				if (tags.b.failed)
+					break;
+				region_reference(&tags, skies + 16UL * (unsigned long)k4, 'sky ', tag_id(haze_index + k4));
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (haze_index + k4) + 20), tags.link + root);
+				region_reference(&tags, root + 0x00, 'mode', model_plus1 ? tag_id(model_first + model_plus1 - 1) : 0xFFFFFFFFUL);
 				region_reference(&tags, root + 0x10, 'antr', 0xFFFFFFFFUL);
 				region_reference(&tags, root + 0x98, 'fog ', 0xFFFFFFFFUL);
 				o = region_at(&tags, root);

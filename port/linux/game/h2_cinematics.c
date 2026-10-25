@@ -29,6 +29,9 @@ camera's forward and its z axis to its up.
 #include "game/game.h"
 #include "math/real_math.h"
 #include "objects/objects.h"
+#include "game/players.h"
+#include "objects/object_definitions.h"
+#include "models/model_definitions.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "tag_files/tag_groups.h"
@@ -71,16 +74,27 @@ struct place
 	real_vector3d up;
 };
 
-/* an animation's root node, a place a frame (relative to its anchor) */
+/* an animation's root node, a place a frame (relative to its anchor); and
+every node's pose a frame (Halo 2's, relative to its parent), the nodes'
+names and what the animation sets of each (bit 0 rotation, 1 translation) */
 struct track
 {
 	struct place *frames;
 	short frame_count;
+	struct h2_animation_pose *poses;
+	unsigned char *sets;
+	short node_count;
+	char (*node_names)[32];
 };
 
 struct object_animation
 {
 	long object_index;
+	/* (a test's: the root kept where its first frame is) */
+	boolean in_place;
+	/* (the object's model's nodes: the animation's node of each, NONE) */
+	short *node_map;
+	short node_map_count;
 	struct track track;
 	struct place anchor;
 	long start_time;
@@ -99,6 +113,7 @@ static struct
 	struct object_animation objects[MAXIMUM_OBJECT_ANIMATIONS];
 	long object_count;
 	long decoded, failed, objects_missing;
+	boolean test_in_place;
 } h2_cine;
 
 /* ---------- private code */
@@ -198,8 +213,10 @@ static boolean object_place(long object_index, struct place *place)
 static void track_free(struct track *track)
 {
 	free(track->frames);
-	track->frames = NULL;
-	track->frame_count = 0;
+	free(track->poses);
+	free(track->sets);
+	free(track->node_names);
+	memset(track, 0, sizeof(*track));
 }
 
 /* a graph's (Halo 2's handle) animation named name, its root node's
@@ -248,6 +265,22 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 		}
 		track->frame_count = frame_count;
 	}
+	/* (a graph of nodes: every node's poses kept, and the nodes' names) */
+	if (node_count > 1 && (track->node_names = malloc(32 * (size_t)node_count)) != NULL)
+	{
+		unsigned long nodes;
+		long node_block_count;
+
+		track->poses = poses, poses = NULL;
+		track->sets = sets, sets = NULL;
+		track->node_count = node_count;
+		memset(track->node_names, 0, 32 * (size_t)node_count);
+		if (h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_block_count, &nodes))
+		{
+			for (i = 0; i < node_count && i < node_block_count; i++)
+				h2_cache_string(cache, h2_cache_read32(cache, nodes + JMAD_NODE_SIZE * i), track->node_names[i], 32);
+		}
+	}
 	free(poses);
 	free(sets);
 	h2_cine.decoded++;
@@ -273,8 +306,25 @@ void h2_cinematics_dispose(void)
 
 	track_free(&h2_cine.camera);
 	for (i = 0; i < h2_cine.object_count; i++)
+	{
 		track_free(&h2_cine.objects[i].track);
+		free(h2_cine.objects[i].node_map);
+	}
 	memset(&h2_cine, 0, sizeof(h2_cine));
+}
+
+/* (a checkpoint reverted to) the animations stopped */
+void h2_cinematics_reset(void)
+{
+	long i;
+
+	for (i = 0; i < h2_cine.object_count; i++)
+	{
+		track_free(&h2_cine.objects[i].track);
+		free(h2_cine.objects[i].node_map);
+	}
+	h2_cine.object_count = 0;
+	h2_cine.camera_active = FALSE;
 }
 
 /* camera_set_animation_relative (graph, animation, unit, flag): the camera
@@ -371,6 +421,9 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 		memset(animation, 0, sizeof(*animation));
 	}
 	track_free(&animation->track);
+	free(animation->node_map);
+	animation->node_map = NULL;
+	animation->node_map_count = 0;
 	animation->object_index = object_index;
 	if (!track_decode(graph_handle, name, &animation->track))
 	{
@@ -391,6 +444,66 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 	}
 	animation->start_time = game_time_get();
 	animation->loop = loop;
+	animation->in_place = h2_cine.test_in_place;
+	if (h2_cine.test_in_place)
+		animation->anchor.position.z += 0.65f;
+	/* (its model's nodes found in the animation by name) */
+	if (animation->track.node_count > 1)
+	{
+		struct object_datum *object = object_get(object_index);
+		struct object_definition *definition = object_definition_get(object->definition_index);
+
+		if (definition->object.model.index != NONE)
+		{
+			struct model *model = model_definition_get(definition->object.model.index);
+			short n, k, found = 0;
+
+			animation->node_map = malloc(sizeof(short) * (size_t)(model->nodes.count > 0 ? model->nodes.count : 1));
+			for (n = 0; animation->node_map && n < model->nodes.count; n++)
+			{
+				struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+
+				animation->node_map[n] = NONE;
+				for (k = 0; k < animation->track.node_count; k++)
+				{
+					if (!strncmp(node->name, animation->track.node_names[k], 31))
+					{
+						animation->node_map[n] = k;
+						found++;
+						break;
+					}
+				}
+			}
+			animation->node_map_count = animation->node_map ? model->nodes.count : 0;
+			/* (a model the animation names none of the nodes of - this
+			engine's stand-in for it - is moved whole) */
+			if (found < 2)
+			{
+				free(animation->node_map);
+				animation->node_map = NULL;
+				animation->node_map_count = 0;
+			}
+			if (getenv("HALO_H2_CINEMATIC_LOG"))
+				platform_log("h2 cinematics: %s: %d of its model's %d nodes in the animation's %d", name, found, (int)model->nodes.count,
+					(int)animation->track.node_count);
+			if (getenv("HALO_H2_CINEMATIC_LOG") && animation->node_map)
+			{
+				for (n = 0; n < model->nodes.count && n < 8; n++)
+				{
+					struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+					short m = animation->node_map[n];
+					struct h2_animation_pose const *pose = m != NONE ? &animation->track.poses[m] : NULL;
+
+					platform_log("h2 cinematics: node %d %s parent %d: model %.3f %.3f %.3f q %.3f %.3f %.3f %.3f | animation %.3f %.3f %.3f q %.3f %.3f %.3f %.3f sets %d",
+						n, node->name, node->parent_node_index, node->default_translation.x, node->default_translation.y, node->default_translation.z,
+						node->default_rotation.v.i, node->default_rotation.v.j, node->default_rotation.v.k, node->default_rotation.w,
+						pose ? pose->translation[0] : 0.0f, pose ? pose->translation[1] : 0.0f, pose ? pose->translation[2] : 0.0f,
+						pose ? pose->rotation[0] : 0.0f, pose ? pose->rotation[1] : 0.0f, pose ? pose->rotation[2] : 0.0f, pose ? pose->rotation[3] : 0.0f,
+						m != NONE ? animation->track.sets[m] : -1);
+				}
+			}
+		}
+	}
 	if (getenv("HALO_H2_CINEMATIC_LOG"))
 	{
 		struct place here;
@@ -430,6 +543,7 @@ void h2_cinematics_object_stop(long object_index)
 		if (h2_cine.objects[i].object_index == object_index)
 		{
 			track_free(&h2_cine.objects[i].track);
+			free(h2_cine.objects[i].node_map);
 			h2_cine.objects[i] = h2_cine.objects[--h2_cine.object_count];
 			return;
 		}
@@ -442,6 +556,66 @@ void h2_cinematics_update(void)
 {
 	long i;
 
+	/* (a test: HALO_H2_CINEMATIC_TEST="<graph tag>|<animation>" plays it,
+	looped, on the first player's unit where it stands) */
+	{
+		static long tested_time = NONE;
+		char const *test = getenv("HALO_H2_CINEMATIC_TEST");
+		struct h2_cache *cache = h2_scripts_cache();
+
+		/* (again after a checkpoint is reverted to) */
+		if (tested_time != NONE && game_time_get() < tested_time)
+			tested_time = NONE;
+		if (test && cache && tested_time == NONE)
+		{
+			long player_index = data_next_index(player_data, NONE);
+			long unit = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+			char graph[256], *bar;
+
+			snprintf(graph, sizeof(graph), "%s", test);
+			bar = strchr(graph, '|');
+			if (unit != NONE && bar && game_time_get() > (getenv("HALO_H2_CINEMATIC_TEST_TICK") ? atol(getenv("HALO_H2_CINEMATIC_TEST_TICK")) : 150))
+			{
+				struct h2_cache_tag tag;
+				long jmad;
+
+				*bar = 0;
+				jmad = h2_cache_tag_find(cache, 'jmad', graph);
+				tested_time = game_time_get();
+				/* (HALO_H2_CINEMATIC_TEST_BIPED=marine: on one of the level's
+				Halo 2 bipeds made there, three units in front of the player) */
+				if (getenv("HALO_H2_CINEMATIC_TEST_BIPED"))
+				{
+					char biped_name[128];
+					long definition;
+
+					snprintf(biped_name, sizeof(biped_name), "h2\\characters\\%s_mp\\%s_mp", getenv("HALO_H2_CINEMATIC_TEST_BIPED"),
+						getenv("HALO_H2_CINEMATIC_TEST_BIPED"));
+					definition = tag_loaded('bipd', biped_name);
+					if (definition != NONE)
+					{
+						struct object_placement_data data;
+						struct object_datum *player_unit = object_get(unit);
+
+						object_placement_data_new(&data, definition, NONE);
+						object_get_origin(unit, &data.position);
+						data.position.x += (getenv("HALO_H2_CINEMATIC_TEST_DISTANCE") ? (real)atof(getenv("HALO_H2_CINEMATIC_TEST_DISTANCE")) : 3.0f) * player_unit->object.forward.i;
+						data.position.y += (getenv("HALO_H2_CINEMATIC_TEST_DISTANCE") ? (real)atof(getenv("HALO_H2_CINEMATIC_TEST_DISTANCE")) : 3.0f) * player_unit->object.forward.j;
+						data.forward.i = -player_unit->object.forward.i, data.forward.j = -player_unit->object.forward.j, data.forward.k = 0.0f;
+						unit = object_new(&data);
+						platform_log("h2 cinematics: test biped %s made: %08lX", biped_name, (unsigned long)unit);
+					}
+					else
+						platform_log("h2 cinematics: test biped %s: not in the level", biped_name);
+				}
+				h2_cine.test_in_place = getenv("HALO_H2_CINEMATIC_TEST_IN_PLACE") != NULL;
+				if (unit != NONE && jmad != NONE && h2_cache_tag_get(cache, jmad, &tag))
+					platform_log("h2 cinematics: test %s %s: %ld frames", graph, bar + 1,
+						h2_cinematics_object_animation(unit, (long)tag.handle, bar + 1, NONE, NONE, TRUE));
+			}
+		}
+	}
+
 	for (i = 0; i < h2_cine.object_count;)
 	{
 		struct object_animation *a = &h2_cine.objects[i];
@@ -451,16 +625,142 @@ void h2_cinematics_update(void)
 		if (!object_try_and_get(a->object_index) || (!a->loop && elapsed > a->track.frame_count + 30))
 		{
 			track_free(&a->track);
+			free(a->node_map);
 			*a = h2_cine.objects[--h2_cine.object_count];
 			continue;
 		}
-		place_compose(&a->anchor, &a->track.frames[track_frame(&a->track, a->start_time, a->loop)], &place);
+		place_compose(&a->anchor, &a->track.frames[a->in_place ? 0 : track_frame(&a->track, a->start_time, a->loop)], &place);
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
 		{
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
 		}
 		i++;
+	}
+}
+
+/* (objects.c, object_compute_node_matrices) an animated object's nodes
+posed as its animation poses them at the frame now: each the animation's
+node of its name (its rotation and translation where the animation sets
+them, else the model's default), under its parent, the root under the
+anchor */
+void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count)
+{
+	struct object_animation const *a = NULL;
+	struct object_datum *object;
+	struct model *model;
+	struct place world[MAXIMUM_NODES_PER_MODEL];
+	boolean done[MAXIMUM_NODES_PER_MODEL];
+	long i, frame, pass;
+	short count;
+
+	for (i = 0; i < h2_cine.object_count && !a; i++)
+	{
+		if (h2_cine.objects[i].object_index == object_index && h2_cine.objects[i].node_map)
+			a = &h2_cine.objects[i];
+	}
+	if (!a || !(object = object_try_and_get(object_index)) ||
+		object_definition_get(object->definition_index)->object.model.index == NONE)
+	{
+		return;
+	}
+	model = model_definition_get(object_definition_get(object->definition_index)->object.model.index);
+	count = (short)MIN(MIN(model->nodes.count, a->node_map_count), MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
+	frame = track_frame(&a->track, a->start_time, a->loop);
+	memset(done, 0, sizeof(done));
+	/* (parents first: a pass for each depth, the models' parents before
+	their children as a rule) */
+	for (pass = 0; pass < count; pass++)
+	{
+		boolean all = TRUE;
+
+		for (i = 0; i < count; i++)
+		{
+			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, i, struct model_node);
+			short k = a->node_map[i], parent = node->parent_node_index;
+			float rotation[4], translation[3];
+			struct place local;
+
+			if (done[i])
+				continue;
+			if (parent >= 0 && parent < count && !done[parent])
+			{
+				all = FALSE;
+				continue;
+			}
+			/* (the model's defaults are this engine's quaternions: Halo 2's
+			conjugated) */
+			rotation[0] = -node->default_rotation.v.i, rotation[1] = -node->default_rotation.v.j;
+			rotation[2] = -node->default_rotation.v.k, rotation[3] = node->default_rotation.w;
+			translation[0] = node->default_translation.x, translation[1] = node->default_translation.y;
+			translation[2] = node->default_translation.z;
+			/* (the root, when the animation has no node of its name: the
+			animation's root) */
+			if (k == NONE && (parent < 0 || parent >= count))
+				k = 0;
+			if (getenv("HALO_H2_CINEMATIC_TEST_DEFAULTS") && parent >= 0 && parent < count)
+				k = NONE;
+			if (k != NONE && k < a->track.node_count)
+			{
+				struct h2_animation_pose const *pose = &a->track.poses[(long)a->track.node_count * frame + k];
+
+				if (a->track.sets[k] & 1)
+					memcpy(rotation, pose->rotation, sizeof(rotation));
+				if (a->track.sets[k] & 2)
+					memcpy(translation, (a->in_place && k == 0 ? &a->track.poses[k] : pose)->translation, sizeof(translation));
+			}
+			place_from_quaternion(rotation, translation, &local);
+			place_compose(parent >= 0 && parent < count ? &world[parent] : &a->anchor, &local, &world[i]);
+			done[i] = TRUE;
+		}
+		if (all)
+			break;
+	}
+	if (getenv("HALO_H2_CINEMATIC_LOG") && frame % 30 == 0 && count > 0)
+	{
+		float change = 0.0f;
+		long n, c;
+
+		for (n = 0; n < a->track.node_count; n++)
+			for (c = 0; c < 4; c++)
+				change += fabsf(a->track.poses[(long)a->track.node_count * frame + n].rotation[c] - a->track.poses[n].rotation[c]);
+		platform_log("h2 cinematics: frame %ld rotation change from frame 0: %.3f (sets %d %d %d)", frame, change,
+			a->track.sets[0], a->track.sets[1], a->track.sets[a->track.node_count / 2]);
+	}
+	if (getenv("HALO_H2_CINEMATIC_LOG") && frame % 30 == 0 && count > 0)
+	{
+		real_point3d origin;
+
+		object_get_origin(object_index, &origin);
+		platform_log("h2 cinematics: posed %08lX (vitality %.2f damage flags %04X flags %08lX) frame %ld: node 0 %.2f %.2f %.2f (%s), node %d %.2f %.2f %.2f; object at %.2f %.2f %.2f",
+			(unsigned long)object_index, object->object.body_vitality, (unsigned)object->object.damage_flags, (unsigned long)object->object.flags,
+			frame, world[0].position.x, world[0].position.y, world[0].position.z,
+			TAG_BLOCK_GET_ELEMENT(&model->nodes, 0, struct model_node)->name, count - 1, world[count - 1].position.x,
+			world[count - 1].position.y, world[count - 1].position.z, origin.x, origin.y, origin.z);
+	}
+	if (getenv("HALO_H2_CINEMATIC_LOG") && frame % 60 == 1)
+	{
+		for (i = 0; i < count && i < 6; i++)
+		{
+			/* (this engine's own, relative to its node 0; ours, relative to ours) */
+			real_matrix4x3 const *m0 = &matrices[0], *m = &matrices[i];
+			real dx = m->position.x - m0->position.x, dy = m->position.y - m0->position.y, dz = m->position.z - m0->position.z;
+			real ex = world[i].position.x - world[0].position.x, ey = world[i].position.y - world[0].position.y, ez = world[i].position.z - world[0].position.z;
+
+			platform_log("h2 cinematics: compare node %ld: engine fwd %.2f %.2f %.2f up %.2f %.2f %.2f off %.3f %.3f %.3f | ours fwd %.2f %.2f %.2f up %.2f %.2f %.2f off %.3f %.3f %.3f",
+				i, m->forward.i, m->forward.j, m->forward.k, m->up.i, m->up.j, m->up.k, dx, dy, dz,
+				world[i].forward.i, world[i].forward.j, world[i].forward.k, world[i].up.i, world[i].up.j, world[i].up.k, ex, ey, ez);
+		}
+	}
+	for (i = 0; i < count; i++)
+	{
+		if (!done[i] || !valid_real_vector3d_axes2(&world[i].forward, &world[i].up))
+			continue;
+		matrices[i].scale = 1.0f;
+		matrices[i].forward = world[i].forward;
+		matrices[i].left = world[i].left;
+		matrices[i].up = world[i].up;
+		matrices[i].position = world[i].position;
 	}
 }
 

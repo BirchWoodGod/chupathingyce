@@ -85,6 +85,7 @@ is used for. No Bungie text is kept here.
 void platform_log(char const *format, ...);
 boolean h2_rules_level(void);
 long game_time_get(void);
+boolean scripted_show_hud(boolean show);
 void director_script_camera(boolean scripted);
 boolean device_set_desired_position(long device_index, real position);
 void scripted_camera_set(short camera_point_index, word transition_time, long relative_object_index);
@@ -868,6 +869,9 @@ static struct
 	short kill_volumes[64];
 	long kill_volume_count;
 	long kills;
+	/* hud_cinematic_fade's change, when it is due */
+	boolean hud_fade_pending, hud_fade_show;
+	long hud_fade_at;
 } h2_scripts_globals;
 
 static struct h2_function *function_from_index(short function_index)
@@ -1374,6 +1378,12 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
 		ticks = (long)(seconds * 30.0f + 0.5f);
+	/* (a line no pool sound carries: three seconds, a dialogue line's
+	length - 0 made `(sleep (- (sound_impulse_language_time line) 60))`
+	a sleep of negative ticks, forever: 01b's 1st_malta never docked the
+	boarding craft) */
+	else if (a[0] != NONE)
+		ticks = 90;
 	hs_return(thread_index, ticks);
 }
 
@@ -1490,6 +1500,20 @@ H2_ALIGN static void kill_volume_evaluate(short function_index, long thread_inde
 	hs_return(thread_index, 0);
 }
 
+/* hud_cinematic_fade (opacity, seconds): this engine's HUD shown or not
+(it has no opacity) once the fade is half done */
+H2_ALIGN static void hud_cinematic_fade_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_scripts_globals.hud_fade_show = argument_real(a, 0) >= 0.5f;
+	h2_scripts_globals.hud_fade_at = game_time_get() + (long)(argument_real(a, 1) * 15.0f);
+	h2_scripts_globals.hud_fade_pending = TRUE;
+	hs_return(thread_index, 0);
+}
+
 /* the scripts' text (h2_script_text.c: Halo 2's own strings, on the HUD):
 hud_set_training_text (name), hud_show_training_text (shown),
 objectives_show_up_to / _finish_up_to (n), cinematic_subtitle (name,
@@ -1508,6 +1532,8 @@ H2_ALIGN static void text_evaluate(short function_index, long thread_index, bool
 		h2_script_text_training_show(argument_boolean(a, 0));
 	else if (!strcmp(function->name, "cinematic_subtitle"))
 		shown = h2_script_text_subtitle(a[0] ? (char const *)a[0] : "", argument_real(a, 1));
+	else if (!strcmp(function->name, "cinematic_set_title"))
+		shown = h2_script_text_title(argument_short(a, 0));
 	else
 		shown = h2_script_text_objective(a[0], strstr(function->name, "finish") != NULL);
 	if (!shown)
@@ -1759,6 +1785,8 @@ static struct native_function const native_functions[] =
 	{ "objectives_show_up_to", _hs_type_void, text_evaluate, 1, { _hs_type_long_integer } },
 	{ "objectives_finish_up_to", _hs_type_void, text_evaluate, 1, { _hs_type_long_integer } },
 	{ "cinematic_subtitle", _hs_type_void, text_evaluate, 2, { _hs_type_string, _hs_type_real } },
+	{ "cinematic_set_title", _hs_type_void, text_evaluate, 1, { _hs_type_cutscene_title } },
+	{ "hud_cinematic_fade", _hs_type_void, hud_cinematic_fade_evaluate, 2, { _hs_type_real, _hs_type_real } },
 	{ "hud_enable_training", _hs_type_void, nothing_evaluate, 1, { _hs_type_boolean } },
 	{ "device_animate_position", _hs_type_void, device_animate_position_evaluate, 6,
 		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_boolean } },
@@ -1785,8 +1813,12 @@ static struct
 	char const *engine;
 } const engine_aliases[] =
 {
+	/* (a cinematic's skip reverts to the save made as it starts -
+	global_scripts' cinematic_skip_start / _stop, which revert when it ends
+	too: the level as it was before the cinematic, its BSP and the player
+	where the level starts) */
 	{ "game_save_immediate", "game_save" },
-	{ "game_save_cinematic_skip", "game_save" },
+	{ "game_save_cinematic_skip", "game_save_totally_unsafe" },
 	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
 	{ "object_create_clone", "object_create" },
 	{ "player_effect_set_max_vibration", "player_effect_set_max_rumble" },
@@ -1801,7 +1833,7 @@ static char const *const engine_refused[] =
 	"time_code_show", "time_code_start", "time_code_reset",
 	"camera_control", "camera_set", "camera_time", "unit_get_custom_animation_time", "scenery_get_animation_time",
 	"unit_stop_custom_animation", "switch_bsp", "structure_bsp_index", "print",
-	"map_reset", "game_revert", "cinematic_set_title",
+	"map_reset", "cinematic_set_title",
 };
 
 /* nothing to do here (no stand-in logged): predicting, lighting and
@@ -2416,6 +2448,8 @@ boolean h2_scripts_object_hidden(
 {
 	long i, depth;
 
+	if (getenv("HALO_H2_NO_OBJECT_HIDE"))
+		return FALSE;
 	for (depth = 0; depth < 4 && object_index != NONE && h2_scripts_globals.hidden_count; depth++)
 	{
 		struct object_datum *object;
@@ -2442,6 +2476,11 @@ void h2_scripts_update(void)
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
 	h2_cinematics_update();
+	if (h2_scripts_globals.hud_fade_pending && game_time_get() >= h2_scripts_globals.hud_fade_at)
+	{
+		h2_scripts_globals.hud_fade_pending = FALSE;
+		scripted_show_hud(h2_scripts_globals.hud_fade_show);
+	}
 	time = game_time_get();
 	if (time - h2_scripts_globals.last_report_time >= REPORT_TICKS || time < h2_scripts_globals.last_report_time)
 	{
@@ -2514,6 +2553,13 @@ long h2_scripts_sound_names(char const **names, long maximum)
 			names[count++] = name;
 	}
 	return count;
+}
+
+void h2_scripts_game_state_reverted(void)
+{
+	h2_scripts_globals.hidden_count = 0;
+	h2_scripts_globals.kill_volume_count = 0;
+	h2_cinematics_reset();
 }
 
 void h2_scripts_set_bsp_switcher(

@@ -117,12 +117,16 @@ boolean h2_script_text_training(char const *name);
 void h2_script_text_training_show(boolean shown);
 boolean h2_script_text_objective(long n, boolean finished);
 boolean h2_script_text_subtitle(char const *name, real seconds);
+boolean h2_script_text_title(short index);
 /* (hud.c) drawn on the HUD */
 void h2_script_text_draw(short local_player_index);
 
 /* ---------- prototypes/H2_CINEMATICS.C: the cinematics' animations */
 
 void h2_cinematics_dispose(void);
+/* (a checkpoint reverted to) */
+void h2_cinematics_reset(void);
+void h2_scripts_game_state_reverted(void);
 long h2_cinematics_camera_animation(long graph_handle, char const *name, long unit_index, short flag_index);
 void h2_cinematics_camera_stop(void);
 void h2_cinematics_field_of_view(real degrees);

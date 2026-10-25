@@ -3216,6 +3216,16 @@ void object_compute_node_matrices(
 		object_nodes[0].position = object->object.position;
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's cinematics pose the objects they animate
+	(port/linux/game/h2_cinematics.c) */
+	{
+		extern void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count);
+
+		h2_cinematics_node_matrices(object_index, object_nodes,
+			(short)(object->object.node_matrices.size / (short)sizeof(real_matrix4x3)));
+	}
+#endif
 	matrix4x3_transform_point(object_nodes, &object_definition->object.bounding_offset, &object->object.bounding_sphere_center);
 	object->object.bounding_sphere_radius = object_definition->object.bounding_radius;
 	
@@ -5879,6 +5889,9 @@ static void object_choose_random_region_permutations(long object_index)
 	if (object_definition->object.model.index!=NONE)
 	{
 		struct model* model = model_definition_get(object_definition->object.model.index);
+#ifdef HALO_LINUX
+		short placed_variant_number = object->object.variant_number;
+#endif
 		if (object->object.variant_number <= 0 ||
 			!object_select_random_region_permutations_by_variant(object_index, model, object->object.variant_number))
 		{
@@ -5889,6 +5902,15 @@ static void object_choose_random_region_permutations(long object_index)
 				object_select_random_region_permutations_by_variant(object_index, model, object->object.variant_number);
 			}
 		}
+#ifdef HALO_LINUX
+		/* port: a Halo 2 campaign character's model variant
+		(port/linux/game/h2_ai.c) */
+		{
+			extern void h2_ai_object_variant(long object_index, short variant_number);
+
+			h2_ai_object_variant(object_index, placed_variant_number);
+		}
+#endif
 	}
 
 	return;
