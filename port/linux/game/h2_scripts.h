@@ -117,6 +117,7 @@ boolean h2_script_text_training(char const *name);
 void h2_script_text_training_show(boolean shown);
 boolean h2_script_text_objective(long n, boolean finished);
 boolean h2_script_text_subtitle(char const *name, real seconds);
+boolean h2_script_text_title(short index);
 /* (hud.c) drawn on the HUD */
 void h2_script_text_draw(short local_player_index);
 
