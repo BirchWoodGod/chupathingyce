@@ -239,6 +239,7 @@ struct material
 	long triangle_count;
 	double centroid[3];
 	float lowest;                   /* its vertices' lowest z (1e30 none yet) */
+	boolean decorator;              /* (its triangles are decorators': decorators_add) */
 };
 
 struct atlas
@@ -357,6 +358,7 @@ struct build
 	boolean own_sky;            /* the sky made from the level's geometry */
 	boolean has_haze;           /* the horizon's haze colour found (the sky dome's rim) */
 	boolean sky_as_model;       /* the sky drawn as the generated sky's model (not the BSP's) */
+	boolean adding_decorators;  /* (geometry_add's materials are decorators': decorators_add) */
 	long sky_model_plus1;       /* that model's index + 1; 0 none */
 	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
@@ -3272,7 +3274,7 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 	for (i = build->ce_material_count - 1; i >= 0; i--)
 	{
 		m = &build->materials[i];
-		if (m->shader == shader && m->atlas == atlas)
+		if (m->shader == shader && m->atlas == atlas && m->decorator == build->adding_decorators)
 		{
 			if (m->vertex_count + vertices <= MAXIMUM_MATERIAL_VERTICES &&
 				m->triangle_count + triangles <= MAXIMUM_MATERIAL_SURFACES)
@@ -3297,6 +3299,7 @@ H2_ALIGN static struct material *material_for(struct build *build, short shader,
 	m->lowest = 1e30f;
 	m->shader = shader;
 	m->atlas = atlas;
+	m->decorator = build->adding_decorators;
 
 	return m;
 }
@@ -4088,12 +4091,19 @@ struct surface_ref
 	long surface;
 	float center;
 	float bounds[6];
+	boolean decorator;
 };
 
+/* (a cluster's level surfaces first, then its decorators', each along the
+cluster's longest side: a subcluster holds one kind or the other, so the
+renderer can leave far decorators out by the subcluster - structure_visibility.c) */
 H2_ALIGN static int surface_ref_compare(void const *a, void const *b)
 {
-	float x = ((struct surface_ref const *)a)->center, y = ((struct surface_ref const *)b)->center;
+	struct surface_ref const *p = a, *q = b;
+	float x = p->center, y = q->center;
 
+	if (p->decorator != q->decorator)
+		return p->decorator ? 1 : -1;
 	return x < y ? -1 : x > y ? 1 : 0;
 }
 
@@ -4452,6 +4462,10 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 					writef(o + 0x9C, 0.0f); writef(o + 0xA0, 0.0f); writef(o + 0xA4, 1.0f);
 					writef(o + 0xA8, m->vertex_count ? (float)(m->centroid[2] / m->vertex_count) : 0.0f);
 				}
+				/* (a decorator's: flags bit 2, which this engine leaves
+				unused - structure_visibility.c leaves far ones out) */
+				if (m->decorator)
+					write16(o + 0x12, read16(o + 0x12) | 4);
 				write16(o + 0xAC, -1);
 				write16(o + 0xB0, 1);   /* environment, compressed */
 				write32(o + 0xB4, m->vertex_count);
@@ -4513,6 +4527,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				continue;
 			s = &cluster_surfaces[c][cluster_surface_counts[c]++];
 			s->surface = material_first[i] + k;
+			s->decorator = m->decorator;
 			memcpy(s->bounds, bounds + 6 * k, sizeof(s->bounds));
 		}
 	}
@@ -4553,6 +4568,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		long portal_count;
 		unsigned long portals;
 		unsigned long subclusters;
+		long subcluster_count, subcluster_split, sub, chunk = 0;
 
 		write16(o + 0, (h2 && ((signed char)h2[0x6C] >= 0 || (signed char)h2[0x6E] >= 0) && ids->sky != 0xFFFFFFFFUL) ? 0 : -1);
 		/* (under the water's fog plane: geometry below it fogged as seen
@@ -4582,14 +4598,35 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		if (hi[2] - lo[2] > hi[axis] - lo[axis])
 			axis = 2;
 		for (k = 0; k < n && s; k++)
+		{
 			s[k].center = 0.5f * (s[k].bounds[axis] + s[k].bounds[3 + axis]);
+			/* (a decorator's by the 8-unit cell of the ground it stands on:
+			its subclusters a patch each, not a strip across the cluster) */
+			if (s[k].decorator)
+			{
+				float cx = 0.5f * (s[k].bounds[0] + s[k].bounds[3]), cy = 0.5f * (s[k].bounds[1] + s[k].bounds[4]);
+
+				s[k].center = (float)((floorf(cx / 8.0f) + 512.0f) * 1024.0f + (floorf(cy / 8.0f) + 512.0f));
+			}
+		}
 		if (n && s)
 			qsort(s, n, sizeof(*s), surface_ref_compare);
-		subclusters = region_block(r, field + 104 * i + 0x34, (n + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES, 36);
-		for (k = 0; k < n && !r->b.failed; k += MAXIMUM_SUBCLUSTER_SURFACES)
+		/* (the level's surfaces' subclusters, then the decorators': none
+		holds both) */
 		{
-			long sub = k / MAXIMUM_SUBCLUSTER_SURFACES;
-			long m = n - k < MAXIMUM_SUBCLUSTER_SURFACES ? n - k : MAXIMUM_SUBCLUSTER_SURFACES;
+			long level_count = 0;
+
+			while (s && level_count < n && !s[level_count].decorator)
+				level_count++;
+			subcluster_count = (level_count + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES +
+				(n - level_count + MAXIMUM_SUBCLUSTER_SURFACES - 1) / MAXIMUM_SUBCLUSTER_SURFACES;
+			subcluster_split = level_count;
+		}
+		subclusters = region_block(r, field + 104 * i + 0x34, subcluster_count, 36);
+		for (k = 0, sub = 0; k < n && !r->b.failed; k += chunk, sub++)
+		{
+			long end = k < subcluster_split ? subcluster_split : n;
+			long m = end - k < MAXIMUM_SUBCLUSTER_SURFACES ? end - k : MAXIMUM_SUBCLUSTER_SURFACES;
 			float blo[3] = { 1e30f, 1e30f, 1e30f }, bhi[3] = { -1e30f, -1e30f, -1e30f };
 			unsigned long indices;
 			long j;
@@ -4611,6 +4648,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			indices = region_block(r, subclusters + 36 * sub + 0x18, m, 4);
 			for (j = 0; j < m && !r->b.failed; j++)
 				write32(region_at(r, indices + 4 * j), s[k + j].surface);
+			chunk = m;
 		}
 		/* its portals (a word each) */
 		if (h2 && h2_cache_block(cache, elements + H2_CLUSTER_SIZE * i + 0x8C, 2, &portal_count, &portals))
@@ -6744,7 +6782,11 @@ H2_ALIGN static boolean level_gather(struct build *build)
 
 	/* the decorators: the grass and small plants on the ground */
 	if (!build->result->why[0])
+	{
+		build->adding_decorators = TRUE;
 		decorators_add(build);
+		build->adding_decorators = FALSE;
+	}
 
 	return !build->result->why[0];
 }
