@@ -2059,6 +2059,93 @@ long hs_runtime_type_default(
 	return hs_type_default_value(type);
 }
 
+/* port (Halo 2 levels, h2_ai.c): a command script run as a thread of its
+own - a console command's kind of thread (ended and let go when it
+returns), its script's root expression evaluated from the next update;
+NONE when there is no thread to give it */
+long hs_runtime_command_script_new(
+	short script_index)
+{
+	struct hs_script *script;
+	long thread_index;
+	struct hs_thread_datum *thread;
+
+	if (!hs_runtime_globals.initialized || script_index<0 ||
+		script_index>=global_scenario_get()->hs_scripts.count)
+	{
+		return NONE;
+	}
+	script = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, script_index, struct hs_script);
+	thread_index = datum_new(hs_thread_data);
+	if (thread_index==NONE)
+		return NONE;
+	thread = hs_thread_get(thread_index);
+	thread->stack = (struct hs_stack_frame *)thread->stack_data;
+	thread->stack->previous = NULL;
+	thread->stack->size = 0;
+	thread->stack->expression_index = NONE;
+	thread->type = _hs_thread_type_console_command;
+	thread->script_index = NONE;
+	thread->flags = 0;
+	thread->sleep_until = 0;
+	hs_evaluate(thread_index, script->root_expression_index, &thread->result);
+	/* (a script of a constant: done already) */
+	if (thread->stack==(struct hs_stack_frame *)thread->stack_data)
+	{
+		hs_thread_delete(thread_index);
+		return NONE;
+	}
+
+	return thread_index;
+}
+
+/* port (h2_ai.c): whether a thread is still there (a command script's
+runs until its script returns), and one ended (not while it runs) */
+boolean hs_runtime_thread_alive(
+	long thread_index)
+{
+	return thread_index!=NONE && datum_try_and_get(hs_thread_data, thread_index)!=NULL;
+}
+
+void hs_runtime_thread_end(
+	long thread_index)
+{
+	struct hs_thread_datum *thread;
+
+	if (!hs_runtime_thread_alive(thread_index) ||
+		(long)hs_runtime_globals.executing_thread_index==DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index))
+	{
+		return;
+	}
+	thread = hs_thread_get(thread_index);
+	if (thread->type!=_hs_thread_type_console_command)
+		return;
+	thread->stack = (struct hs_stack_frame *)thread->stack_data;
+	hs_thread_delete(thread_index);
+
+	return;
+}
+
+/* port (h2_ai.c): room on the running call's frame (as a function's own
+state: the same place each time it is evaluated again, when allocated in
+the same order), and the thread put to sleep a number of ticks (the call
+evaluated again then: a function that waits) */
+void *hs_runtime_stack_allocate(
+	long thread_index,
+	long size)
+{
+	return hs_stack_allocate(thread_index, size);
+}
+
+void hs_runtime_thread_sleep(
+	long thread_index,
+	long ticks)
+{
+	hs_thread_get(thread_index)->sleep_until = game_time_get()+ticks;
+
+	return;
+}
+
 /* port (Halo 2 levels): sleep_forever - the thread (script_index NONE) or
 the script's put to sleep as sleep's negative ticks do */
 void hs_runtime_sleep_forever(
@@ -2299,6 +2386,22 @@ void hs_evaluate_if(
 			}
 		}
 
+#ifdef HALO_LINUX
+		/* port (Halo 2 levels: h2_scripts.c): the branch taken evaluated in
+		the if's own frame, its value going straight to the if's caller (a
+		tail call). Halo 2's scripts' conds are long chains of ifs, each
+		branch an if in turn (01b's flavor_mission, 20 deep), past this
+		engine's thread stack when each takes a frame of its own */
+		if (h2_scripts_level() &&
+			!TEST_FLAG(hs_syntax_get(*expression_index)->flags, _hs_syntax_node_primitive_bit))
+		{
+			thread->stack->expression_index = *expression_index;
+			thread->stack->size = 0;
+			SET_FLAG(thread->flags, _hs_thread_in_function_call_bit, TRUE);
+
+			return;
+		}
+#endif
 		hs_evaluate(thread_index, *expression_index, result);
 	}
 	else
