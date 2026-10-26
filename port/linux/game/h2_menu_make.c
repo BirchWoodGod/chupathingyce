@@ -894,11 +894,13 @@ static char const *const h2m_levels[] =
 };
 
 /* (and the multiplayer maps: each its file's name the item's id) */
+/* (in the order the Xbox's map select lists them - the twelve shipped maps,
+then the map packs' -, not their names' or files': Ivory Tower is cyclotron) */
 static char const *const h2m_multiplayer_maps[] =
 {
-	"ascension", "backwash", "beavercreek", "burial_mounds", "coagulation", "colossus", "containment", "cyclotron",
-	"deltatap", "derelict", "dune", "elongation", "foundation", "gemini", "headlong", "highplains", "lockout", "midship",
-	"needle", "street_sweeper", "triplicate", "turf", "warlock", "waterworks", "zanzibar",
+	"lockout", "ascension", "midship", "cyclotron", "beavercreek", "burial_mounds", "colossus", "zanzibar",
+	"coagulation", "headlong", "waterworks", "foundation", "containment", "warlock", "deltatap", "turf",
+	"backwash", "elongation", "gemini", "dune", "triplicate", "derelict", "highplains", "street_sweeper", "needle",
 };
 
 /* a multiplayer map's own name and description: its scenario's level data
@@ -1054,27 +1056,8 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 		screen->item_count++;
 		h2_cache_close(level);
 	}
-	/* (the multiplayer maps in their names' order, as Halo 2 lists them -
-	not their files': Ivory Tower is cyclotron) */
 	if (multiplayer)
 	{
-		for (l = first_item + 1; l < screen->item_count; l++)
-		{
-			for (k = l; k > first_item && strcmp(screen->items[k - 1], screen->items[k]) > 0; k--)
-			{
-				char words[H2_MENU_WORDS], id[96], description[H2_MENU_DESCRIPTION];
-
-				memcpy(words, screen->items[k], sizeof(words));
-				memcpy(screen->items[k], screen->items[k - 1], sizeof(words));
-				memcpy(screen->items[k - 1], words, sizeof(words));
-				memcpy(id, screen->item_ids[k], sizeof(id));
-				memcpy(screen->item_ids[k], screen->item_ids[k - 1], sizeof(id));
-				memcpy(screen->item_ids[k - 1], id, sizeof(id));
-				memcpy(description, screen->descriptions[k], sizeof(description));
-				memcpy(screen->descriptions[k], screen->descriptions[k - 1], sizeof(description));
-				memcpy(screen->descriptions[k - 1], description, sizeof(description));
-			}
-		}
 		/* (the pictures to their items, as they now are) */
 		for (l = 0; l < menu->bitmap_count; l++)
 		{
@@ -1241,7 +1224,14 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		short pause = build->multiplayer ? H2_MENU_SCREEN_MP_PAUSE : H2_MENU_SCREEN_SP_PAUSE;
 
 		if (have_fonts)
+		{
 			h2m_screen(build, menu, fonts, pause);
+			/* (the HUD's titles' faces - the location cards' Handel Gothic,
+			the chapter titles' Conduit (font table 2 and 9) -, drawn by
+			h2_script_text.c through h2_menu_hud_text) */
+			h2m_font(build, menu, fonts, 2);
+			h2m_font(build, menu, fonts, 9);
+		}
 		CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 		snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 		if ((file = fopen(path, "wb")) != NULL)

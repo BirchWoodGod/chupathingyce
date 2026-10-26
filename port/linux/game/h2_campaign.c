@@ -199,6 +199,24 @@ static long nav_point_position_index(char const *name, real_point3d const *point
 	return h2_nav.count++;
 }
 
+/* whether the scripts' nav points are shown: not, as the Xbox's Halo 2 never
+shows one in its campaign (its comparison, every level: no waypoint, no
+marker); HALO_H2_NAV_POINTS=1 shows them (tests) - logged once a level */
+static boolean nav_points_shown(char const *function)
+{
+	static long logged_scenario = NONE;
+	char const *setting = getenv("HALO_H2_NAV_POINTS");
+
+	if (setting && !strcmp(setting, "1"))
+		return TRUE;
+	if (logged_scenario != global_scenario_index)
+	{
+		logged_scenario = global_scenario_index;
+		platform_log("h2 campaign: %s: nav points not shown, as the Xbox's (HALO_H2_NAV_POINTS=1 shows them)", function);
+	}
+	return FALSE;
+}
+
 /* (activate_team_nav_point_object, breadcrumbs_activate_team_nav_point_object
 <navpoint> <team> <object> <real>; _flag the same with a cutscene flag): the
 local players' (a campaign's players are its one team: every local
@@ -210,7 +228,7 @@ static void activate_team_nav_point(long thread_index, boolean initialize, boole
 
 	if (!a)
 		return;
-	if (count == 4)
+	if (count == 4 && nav_points_shown(name))
 	{
 		short nav = navpoint_index(a[0], name);
 
@@ -296,7 +314,7 @@ static void unit_nav_point(long thread_index, boolean initialize, boolean activa
 
 	if (!a)
 		return;
-	if (activate && count == 4 && a[1] != NONE)
+	if (activate && count == 4 && a[1] != NONE && nav_points_shown("activate_nav_point"))
 	{
 		short nav = navpoint_index(a[0], "activate_nav_point");
 
@@ -348,7 +366,7 @@ H2_ALIGN static void activate_team_nav_point_position_evaluate(short function_in
 
 	if (!a)
 		return;
-	if (count == 7 && a[5])
+	if (count == 7 && a[5] && nav_points_shown("breadcrumbs_activate_team_nav_point_position"))
 	{
 		real_point3d point;
 		long index;
