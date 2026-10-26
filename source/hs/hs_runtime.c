@@ -3032,8 +3032,13 @@ void hs_evaluate_sleep(
 					struct hs_thread_datum *sleep_thread = hs_thread_get(sleep_thread_index);
 					long sleep_until;
 
-					if (sleep_ticks<0)
+					/* port: a Halo 2 level's scripts sleep for good with sleep_forever, never a
+					negative sleep; their cutscenes' (sleep (- (camera_time) n)) goes on
+					when the camera has less than n ticks left */
+					if (sleep_ticks<0 && !h2_scripts_level())
 						sleep_until = NONE-1;
+					else if (sleep_ticks<0)
+						sleep_until = game_time_get();
 					else
 						sleep_until = game_time_get()+sleep_ticks;
 
