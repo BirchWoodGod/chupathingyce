@@ -1339,6 +1339,7 @@ static struct
 	{ "h_turret_ap_d", { "h_turret_ap_d", "GT-gunner", NULL } },
 	{ "creep_d", { "creep_d", NULL } },
 	{ "creep_g", { "creep_g", NULL } },
+	{ "insertion_pod_d", { "insertion_pod_d", NULL } },
 	{ "mongoose_d", { "mongoose_d", NULL } },
 	/* (the multiplayer turrets' gunners: Halo 2's idle, firing and aiming
 	in their modes' "any any") */

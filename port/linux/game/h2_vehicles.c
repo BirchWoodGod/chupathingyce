@@ -294,6 +294,8 @@ static struct h2v_seat_name const h2v_covenant_turret_seats[] = { { "W-gunner", 
 static struct h2v_seat_name const h2v_guntower_seats[] = { { "W-gunner", "guntower_d", "driver" }, { NULL, NULL, NULL } };
 /* (the Shadow, objects\vehicles\creep: its driver the stand-in Ghost's,
 its gunner and twelve riders copies of it) */
+/* (the Covenant insertion pod an Elite rides down in: its one seat) */
+static struct h2v_seat_name const h2v_insertion_pod_seats[] = { { "G-driver", "insertion_pod_d", "rider" }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_creep_seats[] = { { "G-driver", "creep_d", "creep d" }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_creep_extra_seats[] =
 {
@@ -479,6 +481,17 @@ static struct h2v_kind
 		},
 		"objects\\vehicles\\creep\\plasma_turret\\weapons\\creep_turret", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
 		h2v_creep_seats, TRUE, h2v_creep_extra_seats,
+	},
+	{
+		/* (the Covenant insertion pod - 03a's, 06a's, 08a's Elites drop in
+		one, the level's machine lowering it - made as the gravity throne
+		is: no gun, its seat insertion_pod_d) */
+		"insertion_pod", "vehicles\\ghost\\ghost_mp", h2v_banshee_skeleton, 5, h2v_banshee_names,
+		{
+			{ "objects\\vehicles\\insertion_pod\\insertion_pod", { 0.0f, 0.0f, 0.0f } },
+		},
+		NULL, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
+		h2v_insertion_pod_seats, TRUE,
 	},
 };
 

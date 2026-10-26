@@ -8825,6 +8825,7 @@ static struct
 	{ "c_turret_ap", 'vehi', "h2\\made only" },
 	{ "cov_guntower_turret", 'vehi', "h2\\made only" },
 	{ "creep", 'vehi', "h2\\made only" },
+	{ "insertion_pod", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
