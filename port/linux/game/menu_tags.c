@@ -2587,6 +2587,13 @@ void menu_tags_loaded(
 	struct halo_menus const *menus;
 	struct cache_file_tag_instance *instances;
 	long widget_count, own_lists = 0, total, index;
+	/* (a map without this engine's in-game screens - a Halo 2 level's,
+	h2_level.c: its tags none of ui.map's shell -: the Halo 3 set's screens
+	given the names of the screens they stand for, which the game opens:
+	the pause screens, the dialogs) */
+	static char const *alias_names[MAXIMUM_H3_SCREENS + 2];
+	static long alias_widgets[MAXIMUM_H3_SCREENS + 2], alias_tags[MAXIMUM_H3_SCREENS + 2];
+	long alias_count = 0;
 	unsigned long long started = vita_host_time_us(), checked, read;
 	boolean ingame = strcmp(map_name, "ui") != 0;
 
@@ -2634,7 +2641,37 @@ void menu_tags_loaded(
 		platform_log("menus: there is no screen %s (the Xbox's, or ours: %s)", XBOX_MULTIPLAYER_SCREEN, menus->root);
 		goto failed;
 	}
-	total = widget_count + own_lists + menus->string_list_count + menus->bitmap_count + menus->font_count;
+	if (ingame && tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\solo_game\\pause_game\\pause_game") == NONE &&
+		tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\multiplayer_game\\pause_game\\1p_pause_game") == NONE)
+	{
+		long mp_pause = NONE;
+
+		for (index = 0; index < menus->screen_count && alias_count < MAXIMUM_H3_SCREENS; index++)
+		{
+			struct halo_menu_screen const *screen = &menus->screens[index];
+			long widget = widget_named(screen->root), k;
+
+			if (widget == NONE || tag_loaded(UI_WIDGET_DEFINITION_TAG, screen->replaces) != NONE)
+				continue;
+			for (k = 0; k < alias_count && strcmp(alias_names[k], screen->replaces); k++)
+				;
+			if (k < alias_count)
+				continue;
+			if (!strcmp(screen->replaces, "ui\\shell\\multiplayer_game\\pause_game\\1p_pause_game"))
+				mp_pause = widget;
+			alias_names[alias_count] = screen->replaces;
+			alias_widgets[alias_count++] = widget;
+		}
+		/* (two to four players on one screen: the one pause screen) */
+		if (mp_pause != NONE)
+		{
+			alias_names[alias_count] = "ui\\shell\\multiplayer_game\\pause_game\\2p_pause_game";
+			alias_widgets[alias_count++] = mp_pause;
+			alias_names[alias_count] = "ui\\shell\\multiplayer_game\\pause_game\\4p_pause_game";
+			alias_widgets[alias_count++] = mp_pause;
+		}
+	}
+	total = widget_count + own_lists + menus->string_list_count + menus->bitmap_count + menus->font_count + alias_count;
 	instances = build.failed ? NULL : instances_grow(total, &build.first_index, &build.first_salt);
 	if (!instances)
 		goto failed;
@@ -2651,6 +2688,8 @@ void menu_tags_loaded(
 		build.bitmap_tags[index] = next_tag();
 	for (index = 0; index < menus->font_count; index++)
 		build.font_tags[index] = next_tag();
+	for (index = 0; index < alias_count; index++)
+		alias_tags[index] = next_tag();
 	/* the tags: the bitmaps and strings first, which the widgets name; the
 	widgets' names in the table before any is built, which they find there */
 	for (index = 0; index < menus->bitmap_count && !build.failed; index++)
@@ -2702,11 +2741,25 @@ void menu_tags_loaded(
 		}
 		instance_set(instances, UI_WIDGET_DEFINITION_TAG, build.widget_tags[index], widget->name, "", NULL);
 	}
+	for (index = 0; index < alias_count; index++)
+	{
+		struct cache_file_tag_instance *alias = &instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(alias_tags[index])];
+
+		instance_set(instances, UI_WIDGET_DEFINITION_TAG, alias_tags[index], "", "", NULL);
+		alias->name = alias_names[index];
+	}
 	if (build.failed)
 		goto failed;
 	cache_files_set_tag_instances(instances, build.first_index + total);
 	for (index = 0; index < widget_count && !build.failed; index++)
 		instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(build.widget_tags[index])].base_address = widget_build(index);
+	for (index = 0; index < alias_count; index++)
+	{
+		instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(alias_tags[index])].base_address =
+			instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(build.widget_tags[alias_widgets[index]])].base_address;
+	}
+	if (alias_count)
+		platform_log("menus: this map has none of the in-game screens: %ld of the Halo 3 set's named for them", alias_count);
 	if (build.failed)
 		goto failed;
 	menu_tags.root_tag = ingame ? NONE : build.widget_tags[widget_named(menus->root)];

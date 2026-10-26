@@ -49,6 +49,8 @@ skin's words' height below the one before.
 #include "sound/sound_manager.h"
 #include "cache/cache_files.h"
 #include "scenario/scenario_definitions.h"
+#include "interface/player_ui.h"
+#include "saved games/player_profile.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -103,6 +105,8 @@ static struct
 	unsigned long next_repeat[NUMBER_OF_H2_MENU_INPUTS];
 	boolean asked;              /* (the main menu asked for the level once) */
 	boolean leaving;
+	boolean returning;          /* (a game started here: this menu again after it) */
+	boolean away;               /* (... and that game since begun) */
 } h2_menu = { NONE };
 
 /* ---------- private code */
@@ -650,15 +654,15 @@ static boolean h2_menu_sound_playing(long tag)
 h2_sound_codec.c's FFmpeg decoder) */
 static void h2_menu_music_update(void)
 {
-	static long scenario_index = NONE;
+	static unsigned long started;
 	static boolean in_played;
 	long in = h2_sound_vessel(h2_menu_sounds[_h2_menu_sound_music_in]);
 	long loop = h2_sound_vessel(h2_menu_sounds[_h2_menu_sound_music]);
 
 	/* (its intro first, once a level; then its loop, again as it ends) */
-	if (scenario_index != global_scenario_index)
+	if (started != h2_menu.start_time)
 	{
-		scenario_index = global_scenario_index;
+		started = h2_menu.start_time;
 		in_played = FALSE;
 	}
 	if (h2_menu.leaving)
@@ -777,6 +781,40 @@ static void h2_menu_set(char const *name, char const *value)
 	}
 }
 
+/* the first player's profile's controller settings changed and saved, as
+this engine's controller settings screen saves them: the active profile
+(or the first there is, made active) */
+static void h2_menu_profile_set(short look_sensitivity, short invert_look)
+{
+	long index = player_ui_get_active_player_profile_index(0);
+	struct player_profile profile;
+
+	if (index == NONE)
+	{
+		long indices[16];
+		short count = 0;
+
+		player_profiles_enumerate_available_to_local_player_index(0, &count, indices, FALSE);
+		index = count > 0 ? indices[0] : NONE;
+	}
+	/* (no profile saved yet: the one in play changed, this run) */
+	if (index == NONE || !player_profile_get(index, &profile))
+	{
+		index = NONE;
+		player_ui_get_active_player_profile(0, &profile);
+	}
+	if (look_sensitivity > 0)
+		profile.controller_settings.look_sensitivity = (byte)look_sensitivity;
+	if (invert_look >= 0)
+		profile.controller_settings.invert_look = invert_look != 0;
+	if (index != NONE)
+		player_profile_save(index, &profile);
+	player_ui_set_active_player_profile(0, index, &profile);
+	platform_log("h2 menu: profile %ld: look sensitivity %d, invert look %d (%s)", index,
+		profile.controller_settings.look_sensitivity, profile.controller_settings.invert_look,
+		index != NONE ? "saved" : "no profile saved: this run");
+}
+
 /* a screen opened over the one open */
 static void h2_menu_open(short screen)
 {
@@ -885,10 +923,14 @@ static void h2_menu_choose(short screen, long item)
 			difficulty chosen) */
 			platform_log("h2 menu: starting %s at difficulty %d", id, h2_menu.difficulty);
 			h2_menu.leaving = TRUE;
+			h2_menu.returning = TRUE;
+			h2_menu.away = FALSE;
 			main_set_difficulty(h2_menu.difficulty);
 			main_set_map_name(id);
 			return;
 		case H2_MENU_SCREEN_LOOK_SENSITIVITY:
+			/* (the profile's, 1 to 10: the sticks'; the mouse's this run) */
+			h2_menu_profile_set((short)MAX(1, MIN(10, item + 1)), -1);
 			snprintf(value, sizeof(value), "%.3f", (item + 1) / 3.0);
 			h2_menu_set("input.mouse_sensitivity", value);
 			h2_menu_back();
@@ -897,6 +939,7 @@ static void h2_menu_choose(short screen, long item)
 			platform_log("h2 menu: input.invert_mouse = %s (%s)", item == 0 ? "true" : "false",
 				config_write_boolean("input.invert_mouse", item == 0) ? "written" : "not written");
 			__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+			h2_menu_profile_set(0, item == 0);
 			h2_menu_back();
 			return;
 		case H2_MENU_SCREEN_DISPLAY_MODE:
@@ -925,6 +968,8 @@ static void h2_menu_choose(short screen, long item)
 				h2_menu.game_kind == 0 ? "split screen" : "hosted");
 			network_test_request(id, h2_menu.variant, h2_menu.game_kind == 0);
 			h2_menu.leaving = TRUE;
+			h2_menu.returning = TRUE;
+			h2_menu.away = FALSE;
 			main_goto_main_menu();
 			return;
 	}
@@ -1025,6 +1070,21 @@ void h2_menu_main_menu_update(void)
 {
 	static unsigned long main_menu_since;
 
+	/* (a game started from this menu: once it has begun - a level not this
+	menu's, this engine's main menu gone - and this engine's main menu is up
+	again, this menu is asked for again) */
+	if (h2_menu.returning && h2_menu_wanted())
+	{
+		if (!main_menu_is_active() && game_in_progress() && !h2_menu_scene())
+			h2_menu.away = TRUE;
+		else if (main_menu_is_active() && h2_menu.away)
+		{
+			h2_menu.returning = h2_menu.away = FALSE;
+			h2_menu.asked = FALSE;
+			h2_menu.scenario_index = NONE;  /* (its file read again: the tag index may be the same) */
+			platform_log("h2 menu: the game over: back to Halo 2's main menu");
+		}
+	}
 	if (h2_menu.asked || !h2_menu_wanted() || !main_menu_is_active())
 	{
 		main_menu_since = 0;
@@ -1034,8 +1094,17 @@ void h2_menu_main_menu_update(void)
 	and the scripted tests' presses, which begin from it, done first) */
 	if (!main_menu_since)
 		main_menu_since = system_milliseconds() | 1;
+	/* (and a scripted pad's run, HALO_TEST_PAD: once its start - the main
+	menu up a second, xinput_sdl.c - is met) */
 	if (system_milliseconds() - main_menu_since < 2500)
 		return;
+	if (getenv("HALO_TEST_PAD") && getenv("HALO_TEST_PAD")[0])
+	{
+		int test_input_main_menu_ready(void);
+
+		if (!test_input_main_menu_ready())
+			return;
+	}
 	h2_menu.asked = TRUE;
 	platform_log("h2 menu: Halo 2's main menu asked for (HALO_H2_MENU)");
 	main_set_map_name("scenarios\\ui\\mainmenu\\mainmenu");
