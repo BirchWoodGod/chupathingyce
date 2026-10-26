@@ -6735,6 +6735,17 @@ H2_ALIGN void h2_ai_update(
 							actor->control.current_fire_target_visible, actor->output.control_flags, actor->output.analog_primary_trigger,
 							weapon != NONE && object_try_and_get(weapon) ? tag_get_name(object_get(weapon)->definition_index) : "none",
 							u->object.body_vitality, u->object.shield_vitality);
+						if (actor->input.vehicle_index != NONE && object_try_and_get(actor->input.vehicle_index))
+						{
+							struct unit_datum *v = unit_get(actor->input.vehicle_index);
+
+							platform_log("h2 ai:     in %s: driver type %d, gunner %d (the vehicle's driver %lx gunner %lx, this %lx), its weapon %s",
+								tag_get_name(v->definition_index), actor->input.vehicle_driver_type, actor->input.vehicle_gunner,
+								v->unit.driver_object_index, v->unit.gunner_object_index, actor->meta.unit_index,
+								unit_inventory_get_weapon(actor->input.vehicle_index, (word)v->unit.current_weapon_index) != NONE ?
+								tag_get_name(object_get(unit_inventory_get_weapon(actor->input.vehicle_index,
+								(word)v->unit.current_weapon_index))->definition_index) : "none");
+						}
 					}
 					{
 						long players[4];
