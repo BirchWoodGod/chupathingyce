@@ -6426,6 +6426,34 @@ static boolean main_test_trigger_volume(
 	return FALSE;
 }
 
+/* whether switch volumes lead from BSP `from` to BSP `to` (in any number
+of switches) */
+static boolean main_test_bsp_reaches(
+	struct scenario *scenario,
+	short from,
+	short to)
+{
+	unsigned long reached = 1UL << from, before = 0;
+	short n;
+
+	while (reached != before && !(reached & (1UL << to)))
+	{
+		before = reached;
+		for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+		{
+			struct main_test_bsp_switch_trigger_volume *v = TAG_BLOCK_GET_ELEMENT(&scenario->bsp_switch_trigger_volumes, n,
+				struct main_test_bsp_switch_trigger_volume);
+
+			if (v->source_structure_bsp_index >= 0 && v->source_structure_bsp_index < 32 && (reached & (1UL << v->source_structure_bsp_index)) &&
+				v->destination_structure_bsp_index >= 0 && v->destination_structure_bsp_index < 32)
+			{
+				reached |= 1UL << v->destination_structure_bsp_index;
+			}
+		}
+	}
+	return (reached & (1UL << to)) != 0;
+}
+
 /* (@autoplay: a scripted playthrough's next step) the players stood in a
 trigger volume a sleeping script waits for them in (hs_runtime.c), the one
 least often gone to, the mission's own threads first; one outside the loaded
@@ -6471,16 +6499,28 @@ static void main_test_autoplay(
 
 			if (switch_volume->source_structure_bsp_index != global_structure_bsp_index_get())
 				continue;
-			if (switch_volume->destination_structure_bsp_index == wanted)
+			if (switch_volume->destination_structure_bsp_index == wanted ||
+				main_test_bsp_reaches(scenario, switch_volume->destination_structure_bsp_index, wanted))
 			{
 				char arguments[32];
 
 				snprintf(arguments, sizeof(arguments), "0 %d", nth);
-				platform_log("autoplay: %s waits for BSP %d: switch trigger %s", scripts[k] ? scripts[k] : "", wanted, arguments);
+				platform_log("autoplay: %s waits for BSP %d: switch trigger %s (to %d)", scripts[k] ? scripts[k] : "", wanted,
+					arguments, switch_volume->destination_structure_bsp_index);
 				main_test_bsp_switch_trigger(arguments);
 				return;
 			}
 			nth++;
+		}
+		/* (no switch volumes lead there - a script's elevator or cutscene
+		switches to it: switched to, as the levels' own cheat scripts do) */
+		if (wanted < scenario->structure_bsp_references.count)
+		{
+
+			platform_log("autoplay: %s waits for BSP %d, which no switch volume reaches: switched to it", scripts[k] ? scripts[k] : "",
+				wanted);
+			scenario_switch_structure_bsp(wanted);
+			return;
 		}
 	}
 	for (k = 0; k < count; k++)

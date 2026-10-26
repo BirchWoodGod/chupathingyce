@@ -1212,6 +1212,13 @@ static void hs_runtime_collect_volumes(
 	}
 	if (!strcmp(name, "not"))
 		negated = !negated;
+	/* (a polling loop's body - (begin (if ...) false), orders by where the
+	players are - is no wait for them to be anywhere) */
+	if (!strcmp(name, "if") || !strcmp(name, "cond") || !strcmp(name, "begin") || !strcmp(name, "begin_random") ||
+		!strcmp(name, "set") || !strcmp(name, "sleep_until") || !strcmp(name, "sleep"))
+	{
+		return;
+	}
 	for (; child != NONE; child = hs_syntax_get(child)->next_node_index)
 		hs_runtime_collect_volumes(child, negated, volumes, count, maximum, depth + 1);
 }

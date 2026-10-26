@@ -607,7 +607,9 @@ void player_control_aim_test_command(
 		half failed player_control_modify_desired_angles' assert) */
 		if (player_control_get(0)->desired_angles.yaw < 0.f)
 			player_control_get(0)->desired_angles.yaw += 2.f * _pi;
-		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -1.f, 1.f));
+		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -0.98f, 0.98f));
+		if (!(player_control_get(0)->desired_angles.yaw >= 0.f && player_control_get(0)->desired_angles.yaw < 2.f * _pi))
+			player_control_get(0)->desired_angles.yaw = 0.f;
 		/* (one faced again and again and not hurt - behind something the
 		ray missed -: left alone a while) */
 		if (nearest_index == aim_test_last && object_get(nearest_index)->object.body_vitality >= aim_test_last_body)
