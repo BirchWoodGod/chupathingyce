@@ -1524,7 +1524,8 @@ h2menuhost|h2quickmatch)
 	run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=false HALO_H2_MENU=1 HALO_CUSTOM_EDITION=1 \
 		HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=H2Host \
 		"HALO_H2_MENU_PATH=xbox_live,custom_game,slayer,${HALO_TEST_H2_MAP:-zanzibar}" HALO_TEST_H2_MENU=start:2 \
-		HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST_SCORE=${HALO_TEST_SCORE:-3} HALO_NETWORK_TEST_KILL=20; host_pid=$last_pid
+		HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST_SCORE=${HALO_TEST_SCORE:-3} HALO_NETWORK_TEST_KILL=20 \
+		"HALO_TEST_PAD=carnage a:150:3000"; host_pid=$last_pid
 	code=$(wait_code)
 	[ -n "$code" ] || { fail "the host never showed a code"; grep -aE "h2 menu|h2 lobby|network|test pad" "$out/host/run.log" | tail -30; exit 1; }
 	echo "host's code: $code"
@@ -1533,7 +1534,8 @@ h2menuhost|h2quickmatch)
 			HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2; join_pid=$last_pid
 	else
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=false HALO_H2_MENU=1 \
-			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc "HALO_H2_MENU_PATH=xbox_live,quickmatch"; join_pid=$last_pid
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc "HALO_H2_MENU_PATH=xbox_live,quickmatch" \
+			"HALO_TEST_PAD=carnage a:150:3000"; join_pid=$last_pid
 	fi
 	wait $join_pid $host_pid 2>/dev/null
 	hl=$out/host/run.log jl=$out/joiner/run.log
@@ -1558,7 +1560,8 @@ h2menuhost|h2quickmatch)
 		grep -aq 'network test: the public games list ".*H2Host" badge VITA (PC): .* on Zanzibar' "$jl" ||
 			fail "the joiner's browser did not list the game as the PC build's on Zanzibar"
 	fi
-	# (the game to 3, the host's scripted kills: its end, Halo 2's lobby
+	# (the game to 3, the host's scripted kills: its end - A on the carnage
+	# report, as a player leaves it -, Halo 2's lobby
 	# again on the host - and on the joiner from Halo 2's menu - the party kept)
 	grep -aq "h2 menu: the game over: back to Halo 2's lobby" "$hl" || fail "the host was not back at Halo 2's lobby after the game"
 	[ "$(grep -ac "h2 lobby: shown" "$hl")" -ge 2 ] || fail "the host's Halo 2 lobby was not shown again after the game"

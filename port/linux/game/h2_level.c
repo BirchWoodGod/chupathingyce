@@ -14547,6 +14547,14 @@ H2_ALIGN boolean h2_level_cache_path(
 	char source[512];
 	unsigned long source_size = 0;
 
+	/* (a name from another machine: a plain file name, never a path - the
+	level is made at t:\\h2\\<name>.map) */
+	if (!h2_level_name_plain(name))
+	{
+		memset(result, 0, sizeof(*result));
+		snprintf(result->why, sizeof(result->why), "its name is not a plain file name");
+		return FALSE;
+	}
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
