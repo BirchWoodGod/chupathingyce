@@ -5401,6 +5401,42 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vorbit name distance yaw pitch [k]": the debug camera on the k-th
+		(0 the first) vehicle whose tag's name has name in it, as @orbit puts
+		it on a player's unit (the vehicles' damage states' pictures) */
+		else if (!strncmp(commands[index].command, "@vorbit ", 8))
+		{
+			char name[64];
+			float distance, yaw, pitch;
+			long which = 0, seen = 0;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 8, "%63s %f %f %f %ld", name, &distance, &yaw, &pitch, &which) >= 4)
+			{
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					if (!strstr(tag_get_name(object->definition_index), name) || seen++ != which)
+						continue;
+					{
+						real_point3d center = object->object.bounding_sphere_center;
+						real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+						real up = DEGREES_TO_RADIANS(pitch);
+						char text[160];
+
+						snprintf(text, sizeof(text), "%f %f %f %f %f",
+							center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+							center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+						platform_log("vorbit: %s %08lx at %.2f %.2f %.2f body %.3f%s: camera %s", tag_get_name(object->definition_index),
+							(unsigned long)iterator.index, center.x, center.y, center.z, object->object.body_vitality,
+							TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "", text);
+						main_test_camera(text);
+					}
+					break;
+				}
+			}
+		}
 		/* "@front P Q distance [side [height]]": player Q's unit stands
 		distance in front of player P's (side to its left, height above),
 		turned to face it - a model to look at in P's own view (the player

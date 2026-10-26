@@ -40,6 +40,8 @@ HALO_H2_NO_VEHICLE_DAMAGE: none of it.
 #include "models/model_animation_definitions.h"
 
 #include "h2_particle_styles.h"
+#include "h2_vehicle_damage.h"
+#include "effects/effects.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -53,7 +55,13 @@ enum
 	H2VD_MAXIMUM_SECTIONS = 8,
 	H2VD_MAXIMUM_RESPONSES = 6,
 	H2VD_MAXIMUM_DEBRIS = 16,          /* (the room; at most h2vd_debris_cap() at once) */
-	H2VD_DEATH = H2VD_MAXIMUM_SECTIONS      /* (fired: the main section's responses, the vehicle's death) */
+	H2VD_DEATH = H2VD_MAXIMUM_SECTIONS,     /* (fired: the main section's responses, the vehicle's death) */
+	H2VD_MAXIMUM_DEFINITIONS = 16,
+	H2VD_MAXIMUM_PENDING = 32,          /* delayed responses waiting */
+	H2VD_LOOP_PERIOD = 60,              /* ticks between a damaged region's looping effects (each emits for about its event's 2 s) */
+	H2VD_LOOPS_A_TICK = 6,              /* looping effects begun in a tick, at most */
+	H2VD_LOOPING_REGIONS = 4,           /* a vehicle's regions whose looping effects play, at most (the most damaged) */
+	H2VD_EFFECTS_A_TICK = 6             /* a vehicle's transition effects in a tick, at most */
 };
 
 /* (world units: 3 m) a damage's share of the sections farther than the
@@ -151,7 +159,24 @@ static struct
 		short kind;
 		float health[H2VD_MAXIMUM_SECTIONS];
 		unsigned long fired[H2VD_MAXIMUM_SECTIONS + 1];     /* each section's responses fired (bit each), the death's */
+		/* (a vehicle with Halo 2's damage sections, read from its tags) */
+		short definition;               /* h2vd_definitions' (NONE: one of h2vd_kinds) */
+		boolean died, special_death;
+		float definition_health[H2VD_DEFINITION_SECTIONS];
+		unsigned short definition_fired[H2VD_DEFINITION_SECTIONS];
+		unsigned char region_states[MAXIMUM_REGIONS_PER_OBJECT];    /* (our regions') damage state 0..4 */
+		long next_loop;                 /* game time its looping effects play again */
+		long effects_tick;              /* game time its transition effects were counted for */
+		short effects_this_tick;
 	} vehicles[H2VD_MAXIMUM_VEHICLES];
+	struct
+	{
+		long vehicle;                   /* NONE: free */
+		short slot, section, response;
+		long at;                        /* game time */
+	} pending[H2VD_MAXIMUM_PENDING];
+	long loop_tick;
+	short loops_this_tick;
 	long debris[H2VD_MAXIMUM_DEBRIS];   /* (oldest first) */
 	struct
 	{
@@ -166,7 +191,27 @@ static struct
 	unsigned long generation;
 	boolean halo2;
 	unsigned long seed;
-} h2vd = { { { 0 } }, { 0 }, NONE };
+} h2vd = { { { 0 } } };
+
+/* the converted vehicles' damage (the builder's, h2_vehicle_damage_define) */
+static struct h2vd_definition *h2vd_definitions[H2VD_MAXIMUM_DEFINITIONS];
+static long h2vd_definition_count;
+
+/* Halo 2's effects this engine plays elsewhere (the collision model's
+damaged and depleted effects, h2_vehicle_wrecks.c's burning and the Ghost's
+explosion and warm-up): not again here */
+static char const *const h2vd_effects_elsewhere[] =
+{
+	"effects\\objects\\vehicles\\warthog\\trans_main_destroyed",
+	"effects\\objects\\vehicles\\warthog\\perm_medium_hull",
+	"effects\\objects\\vehicles\\warthog\\looping_engine_smoke",
+	"effects\\objects\\vehicles\\warthog\\looping_universal_smoke",
+	"effects\\objects\\vehicles\\ghost\\hull_destroyed_damage",
+	"effects\\objects\\vehicles\\ghost\\hull_destroyed_initial_damage",
+	"effects\\objects\\vehicles\\ghost\\perm_hull_destroyed_damage",
+	"effects\\objects\\vehicles\\ghost\\perm_hull_med_damage",
+	NULL
+};
 
 /* ---------- private code */
 
@@ -197,6 +242,8 @@ static void h2vd_level(void)
 		h2vd.vehicles[i].vehicle = NONE;
 	for (i = 0; i < H2VD_MAXIMUM_DEBRIS; i++)
 		h2vd.debris[i] = h2vd.motion[i].object = NONE;
+	for (i = 0; i < H2VD_MAXIMUM_PENDING; i++)
+		h2vd.pending[i].vehicle = NONE;
 }
 
 static struct model *h2vd_model(struct object_datum *object)
@@ -398,7 +445,7 @@ static void h2vd_respond(long vehicle_index, struct object_datum *object, struct
 static long h2vd_slot(long vehicle_index, struct object_datum *object, struct model *model)
 {
 	long i, free_slot = NONE;
-	short kind;
+	short kind, definition;
 
 	for (i = 0; i < H2VD_MAXIMUM_VEHICLES; i++)
 	{
@@ -407,13 +454,24 @@ static long h2vd_slot(long vehicle_index, struct object_datum *object, struct mo
 		if (free_slot == NONE && (h2vd.vehicles[i].vehicle == NONE || !object_try_and_get(h2vd.vehicles[i].vehicle)))
 			free_slot = i;
 	}
+	{
+		long d;
+		char const *name = tag_get_name(object->definition_index);
+
+		for (d = 0; d < h2vd_definition_count && strcmp(h2vd_definitions[d]->vehicle, name); d++)
+			;
+		definition = d < h2vd_definition_count && !getenv("HALO_H2_VEHICLE_DAMAGE_OLD") ? (short)d : NONE;
+	}
 	for (kind = 0; kind < (short)NUMBEROF(h2vd_kinds) && h2vd_region(model, h2vd_kinds[kind].region) == NONE; kind++)
 		;
-	if (free_slot == NONE || kind == (short)NUMBEROF(h2vd_kinds))
+	if (free_slot == NONE || (kind == (short)NUMBEROF(h2vd_kinds) && definition == NONE))
 		return NONE;
 	csmemset(&h2vd.vehicles[free_slot], 0, sizeof(h2vd.vehicles[free_slot]));
 	h2vd.vehicles[free_slot].vehicle = vehicle_index;
 	h2vd.vehicles[free_slot].kind = kind;
+	h2vd.vehicles[free_slot].definition = definition;
+	for (i = 0; i < H2VD_DEFINITION_SECTIONS; i++)
+		h2vd.vehicles[free_slot].definition_health[i] = 1.0f;
 	for (i = 0; i < H2VD_MAXIMUM_SECTIONS; i++)
 		h2vd.vehicles[free_slot].health[i] = 1.0f;
 	h2vd.seed ^= (unsigned long)vehicle_index * 2654435761UL;
@@ -427,20 +485,409 @@ static long h2vd_slot(long vehicle_index, struct object_datum *object, struct mo
 			real radius;
 
 			h2vd_region_sphere(model, r, &center, &radius);
-			platform_log("h2 vehicle damage: %08lx region %s at %.2f %.2f %.2f radius %.2f, %d permutations", (unsigned long)vehicle_index,
-				TAG_BLOCK_GET_ELEMENT(&model->regions, r, struct model_region)->name, center.x, center.y, center.z, radius,
-				(int)TAG_BLOCK_GET_ELEMENT(&model->regions, r, struct model_region)->permutations.count);
+			struct model_region *mr = TAG_BLOCK_GET_ELEMENT(&model->regions, r, struct model_region);
+			char names[160] = "";
+			short p;
+
+			for (p = 0; p < mr->permutations.count; p++)
+			{
+				size_t n = strlen(names);
+
+				snprintf(names + n, sizeof(names) - n, " '%s'", TAG_BLOCK_GET_ELEMENT(&mr->permutations, p, struct model_region_permutation)->name);
+			}
+			platform_log("h2 vehicle damage: %08lx region %s at %.2f %.2f %.2f radius %.2f, %d permutations:%s", (unsigned long)vehicle_index,
+				mr->name, center.x, center.y, center.z, radius, (int)mr->permutations.count, names);
 		}
 	}
 	return free_slot;
 }
 
+/* ---------- private code: Halo 2's damage sections (read from its tags) */
+
+static boolean h2vd_elsewhere(char const *effect)
+{
+	long i;
+
+	for (i = 0; h2vd_effects_elsewhere[i]; i++)
+	{
+		if (!strcmp(h2vd_effects_elsewhere[i], effect))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* a definition's effect (names[] index) as this level's tag (h2_effects.c
+made it: h2\<Halo 2's name>); NONE */
+static long h2vd_effect_tag(struct h2vd_definition const *d, short name)
+{
+	char path[96];
+
+	if (name == NONE || name >= d->name_count || d->names[name][0] != 'e' || h2vd_elsewhere(d->names[name] + 1))
+		return NONE;
+	snprintf(path, sizeof(path), "h2\\%s", d->names[name] + 1);
+	return tag_loaded('effe', path);
+}
+
+/* an effect at a point of the vehicle (its region's middle; its own
+middle) */
+static void h2vd_effect_at(long effect, long vehicle_index, struct object_datum *object, struct model *model, short region)
+{
+	char const *names[1] = { "" };
+	real_point3d point = object->object.bounding_sphere_center;
+	real_vector3d up = object->object.up;
+
+	if (effect == NONE)
+		return;
+	if (region != NONE)
+	{
+		real_point3d local;
+		real radius;
+
+		h2vd_region_sphere(model, region, &local, &radius);
+		h2vd_world(object, &local, &point);
+	}
+	effect_new_unattached_from_markers(effect, vehicle_index, &object->object.translational_velocity, 1, names, &point, &up, 1.0f, 1.0f,
+		NULL, NULL, FALSE);
+}
+
+/* the section's region on the model (a region of its name; else its first
+response's); NONE */
+static short h2vd_section_region(struct model *model, struct h2vd_definition_section const *section)
+{
+	char name[24];
+	char *p;
+	short k, region;
+
+	snprintf(name, sizeof(name), "%s", section->name);
+	for (p = name; *p; p++)
+	{
+		if (*p == '_')
+			*p = ' ';
+	}
+	if ((region = h2vd_region(model, name)) != NONE)
+		return region;
+	for (k = 0; k < section->response_count; k++)
+	{
+		if (section->responses[k].region[0] && (region = h2vd_region(model, section->responses[k].region)) != NONE)
+			return region;
+	}
+	return NONE;
+}
+
+/* the definition's region's damage state permutation (by name: its
+permutations', else this engine's order's) on the model; NONE */
+static short h2vd_state_permutation(struct h2vd_definition const *d, struct model *model, short region, short state)
+{
+	struct model_region *r = TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region);
+	char const *wanted = state > 0 && state < (short)NUMBEROF(h2vd_order) ? h2vd_order[state] : NULL;
+	short k, p;
+
+	for (k = 0; k < d->region_count; k++)
+	{
+		if (!strcmp(d->regions[k].name, r->name) && d->regions[k].permutations[state][0])
+			wanted = d->regions[k].permutations[state];
+	}
+	for (p = 0; wanted && p < MIN(r->permutations.count, MAXIMUM_PERMUTATIONS_PER_MODEL_REGION); p++)
+	{
+		if (!strcmp(TAG_BLOCK_GET_ELEMENT(&r->permutations, p, struct model_region_permutation)->name, wanted))
+			return p;
+	}
+	return NONE;
+}
+
+/* the region's looping effect for its state (names[]); NONE */
+static short h2vd_looping_effect(struct h2vd_definition const *d, struct model *model, short region, short state)
+{
+	struct model_region *r = TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region);
+	short k;
+
+	for (k = 0; k < d->region_count; k++)
+	{
+		if (!strcmp(d->regions[k].name, r->name))
+			return d->regions[k].looping_effects[state];
+	}
+	return NONE;
+}
+
+/* a response fired now: its region's damage state (only ever a worse
+one), its transition effect, its pieces, its seat's rider out; with
+kill, the vehicle's body gone (its kills-object flags, in a damage) */
+static void h2vd_definition_respond(long slot, struct object_datum *object, struct model *model, struct h2vd_definition const *d,
+	struct h2vd_definition_response const *response, boolean kill)
+{
+	long vehicle_index = h2vd.vehicles[slot].vehicle, now = game_time_get();
+	short region = response->region[0] ? h2vd_region(model, response->region) : NONE, k;
+
+	if (region != NONE && response->state > h2vd.vehicles[slot].region_states[region])
+	{
+		short p = NONE, state;
+
+		/* (its state's permutation; one the model lacks - the Scorpion's
+		front has no destroyed one -: the worst it has under it) */
+		for (state = response->state; state > 0 && p == NONE; state--)
+			p = h2vd_state_permutation(d, model, region, state);
+
+		h2vd.vehicles[slot].region_states[region] = (unsigned char)response->state;
+		if (p != NONE)
+			object->object.region_permutations[region] = (byte)p;
+		if (getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+			platform_log("h2 vehicle damage: %08lx region %d (%s) permutation %d", (unsigned long)vehicle_index, (int)region, response->region, (int)p);
+	}
+	if (h2vd.vehicles[slot].effects_tick != now)
+	{
+		h2vd.vehicles[slot].effects_tick = now;
+		h2vd.vehicles[slot].effects_this_tick = 0;
+	}
+	if (response->effect != NONE && h2vd.vehicles[slot].effects_this_tick < H2VD_EFFECTS_A_TICK)
+	{
+		long effect = h2vd_effect_tag(d, response->effect);
+
+		if (effect != NONE)
+		{
+			h2vd_effect_at(effect, vehicle_index, object, model, region);
+			h2vd.vehicles[slot].effects_this_tick++;
+		}
+	}
+	for (k = 0; k < H2VD_DEFINITION_DEBRIS && response->debris[k] != NONE; k++)
+		h2vd_debris(vehicle_index, object, model, region != NONE ? region : 0, d->names[response->debris[k]] + 1);
+	if (response->eject[0])
+	{
+		struct unit_definition *definition = unit_definition_get(object->definition_index);
+		short seat;
+
+		for (seat = 0; seat < definition->unit.seats.count; seat++)
+		{
+			if (!strcmp(TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat, struct unit_seat)->label, response->eject))
+			{
+				long rider = unit_seat_occupant(vehicle_index, seat);
+
+				if (rider != NONE)
+					unit_try_and_exit_seat(rider);
+			}
+		}
+	}
+	if (TEST_FLAG(response->flags, _h2vd_response_triggers_special_death_bit))
+		h2vd.vehicles[slot].special_death = TRUE;
+	if (kill && (TEST_FLAG(response->flags, _h2vd_response_kills_object_bit) ||
+		TEST_FLAG(response->flags, _h2vd_response_kills_object_no_player_solo_bit)) && object->object.body_vitality >= 0.0f)
+	{
+		object->object.body_vitality = -0.001f;
+	}
+	if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+		platform_log("h2 vehicle damage: %08lx %s -> state %d%s%s%s", (unsigned long)vehicle_index, response->region[0] ? response->region : "(none)",
+			(int)response->state, response->effect != NONE ? ", effect " : "", response->effect != NONE ? d->names[response->effect] + 1 : "",
+			kill && TEST_FLAG(response->flags, _h2vd_response_kills_object_bit) ? ", kills it" : "");
+}
+
+/* a response's turn: fired now, or (its delay) its delay effect now and
+the response later */
+static void h2vd_definition_fire(long slot, struct object_datum *object, struct model *model, struct h2vd_definition const *d,
+	short section, short response_index, boolean kill)
+{
+	struct h2vd_definition_response const *response = &d->sections[section].responses[response_index];
+	long k;
+
+	/* (a Ghost's delay is h2_vehicle_wrecks.c's warm-up, already waited) */
+	if (response->delay > 0.0f && !strstr(d->vehicle, "ghost"))
+	{
+		for (k = 0; k < H2VD_MAXIMUM_PENDING && h2vd.pending[k].vehicle != NONE && object_try_and_get(h2vd.pending[k].vehicle); k++)
+			;
+		if (k < H2VD_MAXIMUM_PENDING)
+		{
+			h2vd.pending[k].vehicle = h2vd.vehicles[slot].vehicle;
+			h2vd.pending[k].slot = (short)slot;
+			h2vd.pending[k].section = section;
+			h2vd.pending[k].response = response_index;
+			h2vd.pending[k].at = game_time_get() + (long)(response->delay * 30.0f);
+			h2vd_effect_at(h2vd_effect_tag(d, response->delay_effect), h2vd.vehicles[slot].vehicle, object, model,
+				response->region[0] ? h2vd_region(model, response->region) : NONE);
+			return;
+		}
+	}
+	h2vd_definition_respond(slot, object, model, d, response, kill);
+}
+
+/* (h2_vehicle_damage_body) a vehicle of Halo 2's damage sections hurt:
+damage (of its body's maximum) dealt at point, area damage (an explosion's)
+or a hit's */
+static void h2vd_definition_damage(long slot, struct object_datum *object, struct model *model, real damage, real_point3d const *point,
+	boolean area)
+{
+	struct h2vd_definition const *d = h2vd_definitions[h2vd.vehicles[slot].definition];
+	short s, hit = NONE, main = NONE, k;
+	real least = 1e30f;
+	real_point3d local;
+
+	for (s = 0; s < d->section_count; s++)
+	{
+		if (!strcmp(d->sections[s].name, "main"))
+			main = s;
+	}
+	/* (the section struck: an area damage's the indirect section; a hit's
+	the one whose region's middle is nearest, the main section not one -
+	it is the body) */
+	if (area && d->indirect_section >= 0 && d->indirect_section < d->section_count)
+		hit = d->indirect_section;
+	else
+	{
+		h2vd_local(object, point, &local);
+		for (s = 0; s < d->section_count; s++)
+		{
+			short region = s != main ? h2vd_section_region(model, &d->sections[s]) : NONE;
+			real_point3d center;
+			real radius, distance;
+
+			if (region == NONE)
+				continue;
+			h2vd_region_sphere(model, region, &center, &radius);
+			distance = (local.x - center.x) * (local.x - center.x) + (local.y - center.y) * (local.y - center.y) +
+				(local.z - center.z) * (local.z - center.z);
+			if (distance < least)
+			{
+				least = distance;
+				hit = s;
+			}
+		}
+	}
+	if (hit != NONE && damage > 0.0f && !h2vd.vehicles[slot].died)
+	{
+		struct h2vd_definition_section const *section = &d->sections[hit];
+
+		if (section->vitality > 0.0f && hit != main)
+			h2vd.vehicles[slot].definition_health[hit] -= damage / section->vitality;
+		for (k = 0; k < section->response_count; k++)
+		{
+			struct h2vd_definition_response const *response = &section->responses[k];
+			boolean kind = response->type == _h2vd_response_all_damage || (response->type == _h2vd_response_area_damage && area) ||
+				(response->type == _h2vd_response_local_damage && !area);
+			boolean due = response->total_threshold > 0.0f ? damage >= response->total_threshold :
+				hit != main && h2vd.vehicles[slot].definition_health[hit] <= response->threshold;
+
+			if (kind && due && !(h2vd.vehicles[slot].definition_fired[hit] & (1U << k)))
+			{
+				h2vd.vehicles[slot].definition_fired[hit] |= (unsigned short)(1U << k);
+				h2vd_definition_fire(slot, object, model, d, hit, k, TRUE);
+			}
+		}
+	}
+	/* (its death - a body below none, this engine's, not a Ghost held at
+	none warming up -: the main section's responses, those of its special
+	death or not, and every section that takes full damage then gone) */
+	if (object->object.body_vitality < 0.0f && !h2vd.vehicles[slot].died)
+	{
+		h2vd.vehicles[slot].died = TRUE;
+		for (s = 0; s < d->section_count; s++)
+		{
+			struct h2vd_definition_section const *section = &d->sections[s];
+
+			if (s != main && !TEST_FLAG(section->flags, _h2vd_section_takes_full_damage_when_object_dies_bit))
+				continue;
+			h2vd.vehicles[slot].definition_health[s] = 0.0f;
+			for (k = 0; k < section->response_count; k++)
+			{
+				struct h2vd_definition_response const *response = &section->responses[k];
+
+				if (h2vd.vehicles[slot].definition_fired[s] & (1U << k))
+					continue;
+				if (s == main && ((TEST_FLAG(response->flags, _h2vd_response_only_on_special_death_bit) && !h2vd.vehicles[slot].special_death) ||
+					(TEST_FLAG(response->flags, _h2vd_response_only_not_on_special_death_bit) && h2vd.vehicles[slot].special_death)))
+				{
+					continue;
+				}
+				h2vd.vehicles[slot].definition_fired[s] |= (unsigned short)(1U << k);
+				h2vd_definition_fire(slot, object, model, d, s, k, FALSE);
+			}
+		}
+	}
+}
+
+/* (each tick) the delayed responses due, and the damaged regions' looping
+effects */
+static void h2vd_definitions_update(void)
+{
+	long k, now = game_time_get();
+
+	for (k = 0; k < H2VD_MAXIMUM_PENDING; k++)
+	{
+		struct object_datum *object;
+		struct model *model;
+		long slot = h2vd.pending[k].slot;
+
+		if (h2vd.pending[k].vehicle == NONE || now < h2vd.pending[k].at)
+			continue;
+		if ((object = object_try_and_get(h2vd.pending[k].vehicle)) && h2vd.vehicles[slot].vehicle == h2vd.pending[k].vehicle &&
+			h2vd.vehicles[slot].definition != NONE && (model = h2vd_model(object)))
+		{
+			struct h2vd_definition const *d = h2vd_definitions[h2vd.vehicles[slot].definition];
+
+			h2vd_definition_respond(slot, object, model, d, &d->sections[h2vd.pending[k].section].responses[h2vd.pending[k].response], FALSE);
+		}
+		h2vd.pending[k].vehicle = NONE;
+	}
+	if (h2vd.loop_tick != now)
+	{
+		h2vd.loop_tick = now;
+		h2vd.loops_this_tick = 0;
+	}
+	for (k = 0; k < H2VD_MAXIMUM_VEHICLES && h2vd.loops_this_tick < H2VD_LOOPS_A_TICK; k++)
+	{
+		struct object_datum *object;
+		struct model *model;
+		struct h2vd_definition const *d;
+		short region, played = 0, state;
+
+		if (h2vd.vehicles[k].vehicle == NONE || h2vd.vehicles[k].definition == NONE || now < h2vd.vehicles[k].next_loop ||
+			!(object = object_try_and_get(h2vd.vehicles[k].vehicle)) || !(model = h2vd_model(object)))
+		{
+			continue;
+		}
+		d = h2vd_definitions[h2vd.vehicles[k].definition];
+		h2vd.vehicles[k].next_loop = now + H2VD_LOOP_PERIOD;
+		/* (the most damaged first) */
+		for (state = H2VD_STATES - 1; state > 0 && played < H2VD_LOOPING_REGIONS; state--)
+		{
+			for (region = 0; region < MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT) && played < H2VD_LOOPING_REGIONS; region++)
+			{
+				long effect;
+
+				if (h2vd.vehicles[k].region_states[region] != state)
+					continue;
+				effect = h2vd_effect_tag(d, h2vd_looping_effect(d, model, region, state));
+				if (effect == NONE)
+					continue;
+				h2vd_effect_at(effect, h2vd.vehicles[k].vehicle, object, model, region);
+				played++;
+				h2vd.loops_this_tick++;
+			}
+		}
+	}
+}
+
 /* ---------- public code */
+
+void h2_vehicle_damage_define(struct h2vd_definition const *definition)
+{
+	struct h2vd_definition *copy;
+
+	if (h2vd_definition_count >= H2VD_MAXIMUM_DEFINITIONS || !(copy = malloc(sizeof(*copy))))
+		return;
+	memcpy(copy, definition, sizeof(*copy));
+	h2vd_definitions[h2vd_definition_count++] = copy;
+}
+
+void h2_vehicle_damage_definitions_clear(void)
+{
+	long i;
+
+	for (i = 0; i < h2vd_definition_count; i++)
+		free(h2vd_definitions[i]);
+	h2vd_definition_count = 0;
+}
 
 /* (damage.c's object_damage_body, a vehicle's) damage - of its body's
 maximum - dealt at point: its sections' share and their responses; its
 death's, when its body is gone */
-void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point)
+void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area)
 {
 	struct object_datum *object = object_try_and_get(vehicle_index);
 	struct model *model;
@@ -454,6 +901,11 @@ void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const 
 	h2vd_level();
 	if (!h2vd.halo2 || !(model = h2vd_model(object)) || (slot = h2vd_slot(vehicle_index, object, model)) == NONE)
 		return;
+	if (h2vd.vehicles[slot].definition != NONE)
+	{
+		h2vd_definition_damage(slot, object, model, damage, point, area);
+		return;
+	}
 	kind = &h2vd_kinds[h2vd.vehicles[slot].kind];
 	h2vd_local(object, point, &local);
 	for (s = 0; s < H2VD_MAXIMUM_SECTIONS; s++)
@@ -528,7 +980,12 @@ void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index
 	if (normalize3d(&damage.direction) == 0.0f)
 		damage.direction = *global_up3d;
 	scenario_location_from_point(&damage.location, &damage.origin);
-	object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, NULL);
+	/* (a hit's, not an area damage's: its surface's normal, facing back) */
+	{
+		real_vector3d normal = { -damage.direction.i, -damage.direction.j, -damage.direction.k };
+
+		object_cause_damage(&damage, vehicle_index, NONE, NONE, NONE, getenv("HALO_TEST_HIT_AREA") ? NULL : &normal);
+	}
 }
 
 /* (h2_vehicle_wrecks.c) how damaged the vehicle's region of that name looks:
@@ -579,6 +1036,7 @@ void h2_vehicle_damage_debris_update(void)
 
 	if (!h2vd.halo2 || h2vd.scenario != global_scenario_index || h2vd.generation != halo_map_generation)
 		return;
+	h2vd_definitions_update();
 	for (m = 0; m < H2VD_MAXIMUM_DEBRIS; m++)
 	{
 		struct object_datum *object;

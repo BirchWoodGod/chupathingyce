@@ -62,6 +62,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "items/weapon_definitions.h"
 #include "items/h2_weapon_fields.h"
 #include "h2_damage.h"
+#include "h2_vehicle_damage.h"
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
 #include "objects/damage_effect_definitions.h"

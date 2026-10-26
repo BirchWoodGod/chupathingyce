@@ -73,7 +73,7 @@ enum
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
 	H2_EFFECTS_BUILDER_VERSION = 10,   /* (10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
-	H2FX_MAXIMUM_EFFECTS = 224,         /* (160 was full on Coagulation: its objects' attachments left out) */
+	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
 	H2FX_MAXIMUM_SHEETS = 128,
 	H2FX_MAXIMUM_SHEET_IMAGES = 8,
@@ -1532,6 +1532,17 @@ H2_ALIGN static void h2fx_target_add(short kind, short material, char const *nam
 	if (effect == NONE ||
 		!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
 		return;
+	/* (one found by name: once - two tags of one name) */
+	if (kind == _h2fx_target_named)
+	{
+		long n;
+
+		for (n = 0; n < h2fx.target_count; n++)
+		{
+			if (h2fx.targets[n].kind == _h2fx_target_named && h2fx.targets[n].effect == effect)
+				return;
+		}
+	}
 	t = &h2fx.targets[h2fx.target_count++];
 	t->kind = kind;
 	t->material = material;
@@ -2067,6 +2078,26 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		}
 		if (damaged)
 			h2fx_target_add(_h2fx_target_vehicle_damaged, 0, name, 'vehi', h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', damaged), NONE));
+		/* (its damage sections' effects - their responses' transition and
+		delay effects, its regions' damage states' looping effects -, by
+		name: h2_vehicle_damage.c) */
+		if (v->damage && !getenv("HALO_H2_NO_VEHICLE_DAMAGE_EFFECTS"))
+		{
+			long k;
+
+			for (k = 0; k < v->damage->name_count; k++)
+			{
+				short effect = v->damage_effects[k] != NONE ? h2fx_effect_for(build, v->damage_effects[k], NONE) : NONE;
+				long n;
+
+				/* (once: a Gauss Warthog's are the Warthog's) */
+				for (n = 0; effect != NONE && n < h2fx.target_count && !(h2fx.targets[n].kind == _h2fx_target_named &&
+					h2fx.targets[n].effect == effect); n++)
+					;
+				if (effect != NONE && n == h2fx.target_count)
+					h2fx_target_add(_h2fx_target_named, 0, "", 0, effect);
+			}
+		}
 	}
 	/* (found by name at run time: a burning wreck's fire and smoke,
 	h2_vehicle_wrecks.c) */
