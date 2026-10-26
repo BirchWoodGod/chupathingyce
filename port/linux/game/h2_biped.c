@@ -149,6 +149,12 @@ struct made_shader
 	long base_bitmap;           /* the level's bitmap, NONE */
 	long multipurpose_bitmap;   /* made, NONE */
 	boolean change_colour;
+	/* (its self-illumination - the Elite armour's lights: the glow map in
+	the multipurpose map's green, its colour's two ends, its period (0: the
+	upper end, steady)) */
+	boolean illum;
+	float illum_lower[3], illum_upper[3], illum_period;
+	boolean alpha_tested;       /* (lit alpha blended hair - Tartarus' mane: cut out by its base map's alpha) */
 	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
 	/* (Halo 2's transparent and hologram templates - a Jackal's and a
 	Sentinel's shield, Cortana, the holograms, eyes' glow -: an added
@@ -544,7 +550,8 @@ side, A4R4G4B4, swizzled - given to the level as a bitmap (its index) */
 /* its pixels at side a side (the change colour map's texels under each
 averaged) */
 H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsigned long cw, unsigned long ch,
-	unsigned char const *base, unsigned long bw, unsigned long bh, unsigned long side)
+	unsigned char const *base, unsigned long bw, unsigned long bh, unsigned char const *illum, unsigned long iw,
+	unsigned long ih, unsigned long side)
 {
 	unsigned char *out = malloc(side * side * 2);
 	unsigned long x, y;
@@ -580,16 +587,102 @@ H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsi
 			g = 0;
 			b = (sum[0] / n) >> 4;
 			a = (sum[1] / n) >> 4;
+			/* (the self-illumination map's light, the glow's mask) */
+			if (illum)
+			{
+				unsigned char const *q = illum + 4 * ((y * ih / side) * iw + x * iw / side);
+				unsigned long l = q[0] > q[1] ? q[0] : q[1];
+
+				l = l > q[2] ? l : q[2];
+				g = l >> 4;
+				/* (this engine's self-illumination lights the base map, the
+				colour change over it: where it glows, untinted - Halo 2's
+				glow is added over the tint, the Elite's orange lights not
+				turned the armour's blue) */
+				b = b * (255 - l) / 255;
+			}
 			write16(out + 2 * morton(x, y), (long)((a << 12) | (r << 8) | (g << 4) | b));
 		}
 	}
 	return out;
 }
 
-H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
-	long base_tag)
+/* a self-illuminated shader's glow colour (its postprocess definition's
+first overlay - 0x3C, 0x14 each: input name, range name, time period at 8,
+its function's bytes at 0xC - Halo 2's self_illum_color animated: a colour
+function, flag 0x20 in its second byte, its two colours at 4 and 16, B G R;
+a periodic one (type 3) cycling them in its period, else the input's - the
+shields', full - upper end); white if it has none */
+H2_ALIGN static boolean illum_colours(struct h2_cache *cache, unsigned long shader, long map, struct made_shader *s)
 {
-	unsigned long cw = 0, ch = 0, bw = 0, bh = 0;
+	unsigned long iw = 0, ih = 0;
+	unsigned char *pixels = bitmap_rgba(cache, map, &iw, &ih);
+	long count, overlay_count, function_size;
+	unsigned long definitions, overlays, function;
+	unsigned char const *f;
+	int c;
+
+	for (c = 0; c < 3; c++)
+		s->illum_lower[c] = s->illum_upper[c] = 1.0f;
+	s->illum_period = 0.0f;
+	if (h2_cache_block(cache, shader + 0x20, 0x7C, &count, &definitions) && count > 0 &&
+		h2_cache_block(cache, definitions + 0x3C, 0x14, &overlay_count, &overlays) && overlay_count > 0 &&
+		h2_cache_block(cache, overlays + 0xC, 1, &function_size, &function) && function_size >= 20 &&
+		(f = h2_cache_at(cache, function, 20)) != NULL && (f[1] & 0x20))
+	{
+		unsigned char const *f0 = h2_cache_at(cache, overlays, 0x14);
+
+		for (c = 0; c < 3; c++)
+		{
+			s->illum_lower[c] = f[4 + 2 - c] / 255.0f;
+			s->illum_upper[c] = f[16 + 2 - c] / 255.0f;
+		}
+		if (f[0] == 3 && f0)
+		{
+			union { unsigned long u; float f; } period;
+
+			period.u = read32(f0 + 8);
+			s->illum_period = period.f > 0.0f && period.f < 60.0f ? period.f : 1.0f;
+		}
+		else
+		{
+			for (c = 0; c < 3; c++)
+				s->illum_lower[c] = s->illum_upper[c];
+		}
+	}
+	/* (times the map's own colour - the Elite's arm and leg lights are
+	orange in their map, its torso's grey: its lit texels' mean, its
+	brightest channel 1) */
+	if (pixels)
+	{
+		unsigned long k, sum[3] = { 0, 0, 0 }, lit = 0, top;
+
+		for (k = 0; k < iw * ih; k++)
+		{
+			if (pixels[4 * k] + pixels[4 * k + 1] + pixels[4 * k + 2] > 96)
+			{
+				for (c = 0; c < 3; c++)
+					sum[c] += pixels[4 * k + c];
+				lit++;
+			}
+		}
+		top = sum[0] > sum[1] ? sum[0] : sum[1];
+		top = sum[2] > top ? sum[2] : top;
+		for (c = 0; c < 3 && top; c++)
+		{
+			s->illum_lower[c] *= (float)sum[c] / (float)top;
+			s->illum_upper[c] *= (float)sum[c] / (float)top;
+		}
+		free(pixels);
+	}
+	return TRUE;
+}
+
+H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
+	long base_tag, long illum_tag)
+{
+	unsigned long cw = 0, ch = 0, bw = 0, bh = 0, iw = 0, ih = 0;
+	unsigned char *illum = illum_tag != NONE ? bitmap_rgba(host->cache, illum_tag, &iw, &ih) : NULL;
 	unsigned char *cc = change_colour_tag != NONE ? bitmap_rgba(host->cache, change_colour_tag, &cw, &ch) : NULL;
 	unsigned char *base = base_tag != NONE ? bitmap_rgba(host->cache, base_tag, &bw, &bh) : NULL;
 	unsigned long side = MULTIPURPOSE_SIZE, full = 1;
@@ -603,6 +696,7 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 	{
 		free(cc);
 		free(base);
+		free(illum);
 		return NONE;
 	}
 	if (!cc)
@@ -610,11 +704,12 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		cw = bw;
 		ch = bh;
 	}
-	out = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, side);
+	out = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, side);
 	if (!out)
 	{
 		free(cc);
 		free(base);
+		free(illum);
 		return NONE;
 	}
 	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s multipurpose", name);
@@ -625,13 +720,14 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		full *= 2;
 	if (made != NONE && host->sidecar_made && full > side)
 	{
-		unsigned char *large = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, full);
+		unsigned char *large = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, full);
 
 		if (large)
 			host->sidecar_made(host->context, made, (unsigned short)full, (unsigned short)full, large, full * full * 2);
 	}
 	free(cc);
 	free(base);
+	free(illum);
 	return made;
 }
 
@@ -1214,7 +1310,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	struct made_shader *s;
 	long i, count;
 	unsigned long properties, definitions;
-	long diffuse = NONE, change_colour = NONE, template_tag;
+	long diffuse = NONE, change_colour = NONE, illum = NONE, template_tag;
 	char const *template_name;
 
 	for (i = 0; i < biped->shader_count; i++)
@@ -1233,12 +1329,19 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	template_tag = h2_cache_reference(cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
 	/* (an emblem: drawn by Halo 2 from the player's emblem; none here) */
-	if (strstr(template_name, "emblem") || (strstr(template_name, "\\transparent\\") && getenv("HALO_H2_BIPED_NO_TRANSPARENT")))
+	/* (lit alpha blended hair - transparent\lit\transparent_lit_alpha_blend_*,
+	Tartarus' white mane: drawn here, its alpha_blend_map the base map cut
+	out by its alpha, its change colour map's mask tinting it) */
+	s->alpha_tested = strstr(template_name, "\\transparent\\lit\\") && strstr(template_name, "alpha_blend") &&
+		!getenv("HALO_H2_NO_LIT_HAIR");
+	if (strstr(template_name, "emblem") || (strstr(template_name, "\\transparent\\") && !s->alpha_tested &&
+		getenv("HALO_H2_BIPED_NO_TRANSPARENT")))
 	{
 		s->skipped = TRUE;
 		return (short)biped->shader_count++;
 	}
-	s->transparent = strstr(template_name, "\\transparent\\") != NULL || strstr(template_name, "\\hologram\\") != NULL;
+	s->transparent = (strstr(template_name, "\\transparent\\") != NULL && !s->alpha_tested) ||
+		strstr(template_name, "\\hologram\\") != NULL;
 	s->alpha_blended = s->transparent && strstr(template_name, "_alpha_") != NULL;
 	/* its diffuse map (the runtime properties' first reference, 0x0C) and
 	its change colour map (a postprocess bitmap - 0x20, 0x7C each, bitmaps
@@ -1260,13 +1363,18 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 
 				if (bitmap == NONE)
 					continue;
+				if (illum == NONE && strstr(template_name, "illum") && !strstr(name, "default_") &&
+					(strstr(name, "illum") || strstr(name, "glow")))
+				{
+					illum = bitmap;
+				}
 				if (change_colour == NONE && (strstr(name, "change_color") || strstr(name, "chg_color") ||
 					strstr(name, "color_change") || (length > 3 && !strcmp(name + length - 3, "_cc"))))
 				{
 					change_colour = bitmap;
 				}
 				if (diffuse == NONE && !strstr(name, "default_") && !strstr(name, "_bump") && !strstr(name, "detail") &&
-					!strstr(name, "reflection") && !strstr(name, "rasterizer"))
+					!strstr(name, "reflection") && !strstr(name, "rasterizer") && !(s->alpha_tested && bitmap == change_colour))
 				{
 					diffuse = bitmap;
 				}
@@ -1319,9 +1427,11 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			s->skipped = TRUE;
 		return (short)biped->shader_count++;
 	}
+	if (illum != NONE && !getenv("HALO_H2_BIPED_NO_ILLUM"))
+		s->illum = illum_colours(cache, t.address, illum, s);
 	if (change_colour != NONE && strstr(template_name, "change_color"))
 	{
-		s->multipurpose_bitmap = multipurpose_make(host, s->name, change_colour, diffuse);
+		s->multipurpose_bitmap = multipurpose_make(host, s->name, change_colour, diffuse, s->illum ? illum : NONE);
 		s->change_colour = s->multipurpose_bitmap != NONE;
 	}
 	if (s->base_bitmap == NONE)
@@ -1342,7 +1452,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		if (s->material.has_env && s->multipurpose_bitmap == NONE && diffuse != NONE && !getenv("HALO_H2_NO_ENV") &&
 			!getenv("HALO_H2_NO_VISOR_ENV"))
 		{
-			s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse);
+			s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse, NONE);
 		}
 		if (s->material.has_env && s->multipurpose_bitmap != NONE && !getenv("HALO_H2_NO_ENV"))
 			s->cube_bitmap = host->bitmap_for(host->context, s->material.cube_tag);
@@ -2097,7 +2207,7 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		o = host->at(c, root);
 		write16(o + 0x22, 7);
 		write16(o + 0x24, 4);
-		write16(o + 0x28, 1 << 2);         /* not alpha tested */
+		write16(o + 0x28, s->alpha_tested ? 0 : 1 << 2);         /* not alpha tested (but lit hair) */
 		/* (colour change: the object's third change colour, C - the
 		player's colour as players.c gives it every one, which the stock
 		biped's change colours leave as it is: A it darkens with the
@@ -2105,6 +2215,25 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		if (s->change_colour && !getenv("HALO_H2_BIPED_NO_COLOUR"))
 			write16(o + 0x4C, 3);
 		writef(o + 0x74, 1.0f);
+		/* (self-illumination: its colour's two ends, cycled by a cosine in
+		its period, or steady) */
+		if (s->illum && s->multipurpose_bitmap != NONE)
+		{
+			int k;
+
+			write16(o + 0x70, 0);                                   /* no colour source */
+			write16(o + 0x72, s->illum_period > 0.0f ? 2 : 0);       /* cosine, else one */
+			writef(o + 0x74, s->illum_period > 0.0f ? s->illum_period : 1.0f);
+			for (k = 0; k < 3; k++)
+			{
+				writef(o + 0x78 + 4 * k, s->illum_lower[k]);
+				writef(o + 0x84 + 4 * k, s->illum_upper[k]);
+			}
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 bipeds: shader %s: glow %.2f %.2f %.2f - %.2f %.2f %.2f period %.1f\n", s->name,
+					s->illum_lower[0], s->illum_lower[1], s->illum_lower[2], s->illum_upper[0], s->illum_upper[1],
+					s->illum_upper[2], s->illum_period);
+		}
 		writef(o + 0x9C, 1.0f);
 		writef(o + 0xA0, 1.0f);
 		writef(o + 0xD8, 1.0f);
@@ -2866,37 +2995,63 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 					d->biped.runtime_downhill_k1, d->biped.runtime_uphill_k0, d->biped.runtime_uphill_k1, d->biped.autoaim_width);
 		}
 	}
-	/* (its change colours' defaults - the ones a unit no player colours
-keeps (a level loaded with no game, a biped placed): A and B white, C
-Halo 2's default armour, olive (the stock multiplayer biped's left C
-black: a black Spartan) - change colour block (0x2C each) with one
-permutation (0x1C: weight, lower, upper) each) */
+	/* (its change colours: A and B white; C and D Halo 2's primary and
+secondary as its tag gives them for each variant - the Chief's olive, the
+Brutes' browns by rank, the Elites' blue, red, white... (h2_materials.h;
+objects.c picks the object's variant's) - else C Halo 2's default armour,
+olive (the stock multiplayer biped's left C black: a black Spartan) -
+change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 	if (!getenv("HALO_H2_BIPED_STOCK_COLOURS"))
 	{
 		static float const defaults[3][3] = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 0.36f, 0.40f, 0.22f } };
-		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), 3, 0x2C);
+		struct h2_change_colours *h2 = malloc(sizeof(*h2));
+		boolean from_tag = h2 && !getenv("HALO_H2_BIPED_OLD_COLOURS") && h2_change_colours_read(host->cache, biped->h2_biped_tag, h2);
+		int slots = from_tag && h2->count[3] ? 4 : 3;
+		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), slots, 0x2C);
 		int k, j;
 
-		for (k = 0; k < 3 && !host->failed(c); k++)
+		for (k = 0; k < slots && !host->failed(c); k++)
 		{
-			unsigned long permutation = host->block(c, colours + 0x2C * k + 0x20, 1, 0x1C);
+			long count = from_tag && k >= 2 ? h2->count[k] : 1, p;
+			unsigned long permutations = count ? host->block(c, colours + 0x2C * k + 0x20, count, 0x1C) : 0;
 
 			if (host->failed(c))
 				break;
 			o = host->at(c, colours + 0x2C * k);
 			for (j = 0; j < 3; j++)
 			{
-				writef(o + 8 + 4 * j, defaults[k][j]);
-				writef(o + 0x14 + 4 * j, defaults[k][j]);
+				writef(o + 8 + 4 * j, defaults[k < 3 ? k : 0][j]);
+				writef(o + 0x14 + 4 * j, defaults[k < 3 ? k : 0][j]);
 			}
-			o = host->at(c, permutation);
-			writef(o, 1.0f);
-			for (j = 0; j < 3; j++)
+			for (p = 0; p < count; p++)
 			{
-				writef(o + 4 + 4 * j, defaults[k][j]);
-				writef(o + 0x10 + 4 * j, defaults[k][j]);
+				o = host->at(c, permutations + 0x1C * p);
+				if (from_tag && k >= 2)
+				{
+					struct h2_change_colour_permutation const *h = &h2->permutations[k][p];
+
+					writef(o, h->weight);
+					for (j = 0; j < 3; j++)
+					{
+						writef(o + 4 + 4 * j, h->lower[j]);
+						writef(o + 0x10 + 4 * j, h->upper[j]);
+					}
+				}
+				else
+				{
+					writef(o, 1.0f);
+					for (j = 0; j < 3; j++)
+					{
+						writef(o + 4 + 4 * j, defaults[k][j]);
+						writef(o + 0x10 + 4 * j, defaults[k][j]);
+					}
+				}
 			}
 		}
+		if (from_tag && getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: change colours C %d, D %d permutations (by variant)", biped->name, (int)h2->count[2],
+				(int)h2->count[3]);
+		free(h2);
 		o = host->at(c, root);
 	}
 	/* (its pelvis and head among its nodes) */
@@ -3781,3 +3936,4 @@ H2_ALIGN long h2_bipeds_biped_tag_planned(
 		return NONE;
 	return first_tag + bipeds->bipeds[biped].local_first_tag + _tag_biped;
 }
+
