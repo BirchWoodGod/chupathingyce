@@ -1391,8 +1391,9 @@ void hud_draw_screen(
 				if (!halo2_hud)
 					hud_render_unit_interface(player);
 				hud_render_nav_points(render.local_player_index);
-				/* port: a Halo 2 level's damage is its HUD's full-screen
-				flash (h2_hud.c), not these edge chevrons */
+				/* port: a Halo 2 level's damage is the full-screen flash of
+				Halo 2's own damage effects (player_effects.c), not these edge
+				chevrons */
 				if (!halo2_hud)
 					hud_render_damage_indicators(render.local_player_index);
 			}

@@ -98,6 +98,14 @@ struct structure_cluster
 	byte unused34[0x34];
 };
 
+/* (port) a converted Halo 2 level's cluster that sees its water's fog plane
+but is not in its fog volume (Halo 2's planar fog designator none):
+'h2fs' little-endian at 0x14, in unusedA (h2_level.c). The camera is never
+under the water there - Halo 2 immerses it only in a designated cluster */
+#define STRUCTURE_CLUSTER_H2_FOG_SEEN_ONLY(cluster) \
+	((cluster)->unusedA[10] == 's' && (cluster)->unusedA[11] == 'f' && \
+		(cluster)->unusedA[12] == '2' && (cluster)->unusedA[13] == 'h')
+
 typedef char structure_cluster_size_assert[
 	sizeof(struct structure_cluster) == 0x68 ? 1 : -1];
 typedef char structure_cluster_fog_reference_offset_assert[

@@ -295,6 +295,19 @@ short unit_test_speech(
 		while (vocalization_type != NONE);
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 character's line, its voice's (h2_sound.c): its vessel
+	the sound here, the line itself played as the speech starts */
+	if (sound_definition_index == NONE && vocalization_type != NONE)
+	{
+		extern char const *h2_sound_voice_line(char const *unit_definition_name, long unit_index, short vocalization_type);
+		extern long h2_sound_vessel(char const *h2_name);
+		char const *line = h2_sound_voice_line(tag_get_name(object_get(unit_index)->definition_index), unit_index, vocalization_type);
+
+		if (line)
+			sound_definition_index = h2_sound_vessel(line);
+	}
+#endif
 	if ((!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
 		priority == _unit_speech_death) &&
 		(AI_BEHAVIOR(force_vocalizations) || sound_definition_index != NONE))
@@ -1049,13 +1062,35 @@ void unit_dialogue_update(
 							(short)unit->unit.speech.current.vocalization_type, sound_definition_index);
 					}
 #endif
-					unit->unit.speech.impulse_sound_index = object_impulse_sound_new(
-						unit_index,
-						sound_definition_index,
-						node_index,
-						&position,
-						&forward,
-						1.0f);
+					{
+#ifdef HALO_LINUX
+						/* port: a Halo 2 character's line: its own (a script
+						group's line is one permutation of its vessel) */
+						extern char const *h2_sound_voice_line(char const *unit_definition_name, long unit_index,
+							short vocalization_type);
+						extern long h2_sound_play_on_object(char const *h2_name, long object_index, real *seconds);
+						char const *line = h2_sound_voice_line(tag_get_name(object_get(unit_index)->definition_index), unit_index,
+							(short)unit->unit.speech.current.vocalization_type);
+
+						if (line && getenv("HALO_H2_VOICE_LOG"))
+						{
+							void platform_log(char const *format, ...);
+
+							platform_log("h2 voice: %s says %s (vocalization %d)", tag_get_name(object_get(unit_index)->definition_index), line,
+								(int)unit->unit.speech.current.vocalization_type);
+						}
+						if (line)
+							unit->unit.speech.impulse_sound_index = h2_sound_play_on_object(line, unit_index, NULL);
+						else
+#endif
+						unit->unit.speech.impulse_sound_index = object_impulse_sound_new(
+							unit_index,
+							sound_definition_index,
+							node_index,
+							&position,
+							&forward,
+							1.0f);
+					}
 					/* port: the AI's speech, heard on the clients too (they
 					play pain and death sounds themselves) */
 					if (unit->unit.player_index == NONE &&
