@@ -6266,12 +6266,14 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 				inside_placed += in_placed;
 				inside_as_is += in_as_is;
 			}
-			/* (a node turned in its bind pose: its vertices its node's,
-			placed - the crane's raised arm, whose placed vertices lie outside
-			the bounds of the model's stored pose; a node only moved: placed
-			only if that keeps most of them in the model's bounds - 60%) */
+			/* (placed if that keeps most of its vertices - 60% - in the
+			model's bounds: the crane's raised arm 80 of 132. A node turned
+			in its bind pose was placed whatever (round 2): Zanzibar's awning
+			panels (awning_def's node "awning", 6 of 24) then hung twisted off
+			their frames as floating sheets and arcs; HALO_H2_RIGID_TURNED_PLACED
+			gives that rule) */
 			turned = fabsf(m[0] - 1.0f) > 0.001f || fabsf(m[4] - 1.0f) > 0.001f || fabsf(m[8] - 1.0f) > 0.001f;
-			placed = own_compression || turned || inside_placed * 10 >= inside_as_is * 6 || getenv("HALO_H2_RIGID_ALWAYS_PLACED");
+			placed = own_compression || (turned && getenv("HALO_H2_RIGID_TURNED_PLACED")) || inside_placed * 10 >= inside_as_is * 6 || getenv("HALO_H2_RIGID_ALWAYS_PLACED");
 			if (getenv("HALO_H2_DEBUG") && (t[0] != 0.0f || t[1] != 0.0f || t[2] != 0.0f || m[0] < 0.999f || m[4] < 0.999f))
 				fprintf(stderr, "h2 level: rigid section of node %d (%ld vertices): %s, in the model's bounds placed %ld, as is %ld - %s\n",
 					rigid, s->vertex_count, turned ? "turned" : "moved", inside_placed, inside_as_is, placed ? "placed by its node" : "already the model's");
