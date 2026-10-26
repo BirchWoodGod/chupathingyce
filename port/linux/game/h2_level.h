@@ -83,6 +83,10 @@ let go (the window's or the C heap's) */
 void *h2_level_window_alloc(unsigned long size);
 void h2_level_window_free(void *p, unsigned long size);
 
+/* whether name is a plain file name, never a path (a name from another
+machine opens nothing outside the maps folder) */
+boolean h2_level_name_plain(char const *name);
+
 /* a Halo 2 level's own name (Zanzibar, Ivory Tower, Outskirts...): NULL
 if maps_directory/name.map is not a Halo 2 map (h2_menu_make.c) */
 char const *h2_level_title(char const *maps_directory, char const *name);

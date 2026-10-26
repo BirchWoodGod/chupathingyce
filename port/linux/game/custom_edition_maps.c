@@ -1461,7 +1461,7 @@ static boolean halo2_level_map(
 	char file[300];
 	short format;
 
-	if (!name || !name[0])
+	if (!name || !name[0] || !h2_level_name_plain(name))
 		return FALSE;
 	snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), name);
 	format = map_format_of_file(file);
@@ -1527,6 +1527,21 @@ static boolean other_game_map(
 	snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), name);
 	format = map_format_of_file(file);
 	return format != _map_format_unknown && format != _map_format_halo1;
+}
+
+/* (p2p_lobby.c's map titles, the browser's rows: a listing's map, a
+peer's words) a Halo 2 level's own title, when the name is a plain file
+name (halo2_level_map: never a path) of a Halo 2 map in this machine's maps
+folder; else NULL */
+static const char *halo2_listing_map_title(
+	const char *leaf)
+{
+	char const *title;
+
+	if (!halo2_level_map(leaf))
+		return NULL;
+	title = custom_edition_maps_level_title(leaf);
+	return title && title != leaf && strcmp(title, leaf) ? title : NULL;
 }
 
 boolean custom_edition_maps_h2_level_differs(
@@ -1793,6 +1808,13 @@ boolean custom_edition_maps_is_xbox_level(
 void custom_edition_maps_look_again(
 	void)
 {
+	/* (the browser's rows: a Halo 2 level's own title, p2p_lobby.c) */
+	{
+		extern const char *(*p2p_lobby_map_title_hook)(const char *leaf);
+
+		p2p_lobby_map_title_hook = halo2_listing_map_title;
+	}
+
 	custom_edition_maps_globals.looked_for = FALSE;
 	/* (and the Xbox levels' files looked at again: map_checks.c; port: and
 	MCC's folder looked for again, when none was found) */

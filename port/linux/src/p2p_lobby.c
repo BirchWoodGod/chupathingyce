@@ -2697,6 +2697,11 @@ static const char *const map_titles[][2] = {
 /* a listing's map as the lists show it: the Xbox map's or campaign level's
 title (its scenario's name, or a path ending in it, any case: OpenCE's hosts
 send either), else the name itself */
+/* (the game's, custom_edition_maps.c: a map's own title - a Halo 2
+level's, from this machine's own copy of it -, or NULL; none in the tests'
+builds of this file alone) */
+const char *(*p2p_lobby_map_title_hook)(const char *leaf);
+
 static const char *map_title(const char *map, int pc_map)
 {
 	const char *leaf = strrchr(map, '\\');
@@ -2708,6 +2713,13 @@ static const char *map_title(const char *map, int pc_map)
 	{
 		if (!strcasecmp(leaf, map_titles[index][0]))
 			return map_titles[index][1];
+	}
+	if (p2p_lobby_map_title_hook)
+	{
+		const char *title = p2p_lobby_map_title_hook(leaf);
+
+		if (title)
+			return title;
 	}
 	return map;
 }
