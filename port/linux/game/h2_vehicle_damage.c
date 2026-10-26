@@ -868,3 +868,51 @@ void h2_vehicle_hull_boarder(long unit_index, long vehicle_index, short seat_ind
 				name ? name : "no animation", (int)frames);
 	}
 }
+
+/* ---------- tests */
+
+#include "effects/effect_definitions.h"
+#include "items/projectile_definitions.h"
+#include "cache/cache_files.h"
+
+/* (main.c's @vdmg ?) each projectile tag's damage: its impact's and its
+detonation effect's damage parts (a vehicle's gun: Halo 2's impact and
+detonation, none of the kit's on top) */
+void h2_vehicle_damage_test_projectiles(void)
+{
+	struct tag_iterator tags;
+	long tag_index;
+
+	tag_iterator_new(&tags, PROJECTILE_DEFINITION_TAG);
+	while ((tag_index = tag_iterator_next(&tags)) != NONE)
+	{
+		struct projectile_definition *p = projectile_definition_get(tag_index);
+		char parts[256] = "";
+		long e, k;
+
+		if (p->projectile.effect.index != NONE)
+		{
+			struct effect_definition *effect = tag_get('effe', p->projectile.effect.index);
+
+			for (e = 0; e < effect->events.count; e++)
+			{
+				struct effect_event_definition *event = TAG_BLOCK_GET_ELEMENT(&effect->events, e, struct effect_event_definition);
+
+				for (k = 0; k < event->parts.count; k++)
+				{
+					struct effect_part_definition *part = TAG_BLOCK_GET_ELEMENT(&event->parts, k, struct effect_part_definition);
+
+					if (part->reference.group_tag == 'jpt!' && part->reference.index != NONE)
+					{
+						size_t n = strlen(parts);
+
+						snprintf(parts + n, sizeof(parts) - n, " [%s]", tag_get_name(part->reference.index));
+					}
+				}
+			}
+		}
+		platform_log("test command: projectile %s: impact %s, detonation %s:%s", tag_get_name(tag_index),
+			p->projectile.impact_damage.index != NONE ? tag_get_name(p->projectile.impact_damage.index) : "(none)",
+			p->projectile.effect.index != NONE ? tag_get_name(p->projectile.effect.index) : "(none)", parts);
+	}
+}
