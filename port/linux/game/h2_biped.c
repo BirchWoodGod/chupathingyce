@@ -3047,8 +3047,15 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			long hologram = h2_cache_reference(host->cache, hlmt.address + 0xF0);
 			struct h2_cache_tag shader;
 
+			char control[64];
+
+			/* (its control function, at 0xF8: drawn whole as the hologram when
+			it is always on - "one", Regret's; "hologram_control", the
+			Heretic leader's -; Tartarus's, "invincibility", is his
+			overshield's while he cannot be hurt: not his look) */
+			name_of(host->cache, h2_cache_read32(host->cache, hlmt.address + 0xF8), control, sizeof(control));
 			if (hologram != NONE && h2_cache_tag_get(host->cache, hologram, &shader) && shader.group_tag == 'shad' &&
-				!getenv("HALO_H2_NO_HOLOGRAMS"))
+				(!strcmp(control, "one") || strstr(control, "hologram")) && !getenv("HALO_H2_NO_HOLOGRAMS"))
 			{
 				float tint[3];
 				long k;
