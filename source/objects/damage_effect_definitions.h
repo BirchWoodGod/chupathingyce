@@ -182,6 +182,22 @@ struct damage_effect_definition
 	struct damage_definition damage;
 };
 
+/* (port) a converted Halo 2 damage effect's screen flashes (h2_weapons.c):
+Halo 2's player responses, its unshielded one in screen_flash and its
+shielded one here, in unused1, marked - player_effects.c flashes the
+shielded one while the player's shields hold (Halo 2's short cyan flash;
+its red one for health). Zero in every Halo CE damage effect */
+#define H2_SHIELDED_SCREEN_FLASH_MAGIC 0x68327366UL   /* 'h2sf' */
+
+struct h2_shielded_screen_flash
+{
+	unsigned long magic;
+	struct screen_flash_definition screen_flash;
+};
+
+typedef char h2_shielded_screen_flash_size_assert[
+	sizeof(struct h2_shielded_screen_flash) <= sizeof(((struct damage_effect_definition *)0)->unused1) ? 1 : -1];
+
 /* ---------- prototypes */
 
 /* ---------- globals */

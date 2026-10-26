@@ -1117,6 +1117,18 @@ void structure_get_planar_fog(
 				fog->plane.d += offset;
 				scale_vector3d(&fog->plane.n, offset, &vector_offset);
 				structure_render_set_fog_offset(&vector_offset);
+
+				/* port: a Halo 2 cluster that only sees the plane, the camera
+				below it (03a's beach, lower than the sea): Halo 2 takes the
+				camera as at the plane, not under it - the plane lowered to the
+				camera, what is below it still fogged */
+				if (STRUCTURE_CLUSTER_H2_FOG_SEEN_ONLY(cluster))
+				{
+					real distance = plane3d_distance_to_point(&fog->plane, &render.camera.position);
+
+					if (distance < 0.0f)
+						fog->plane.d += distance - 0.01f;
+				}
 			}
 
 			fog->fog_definition_flags = definition->flags;
