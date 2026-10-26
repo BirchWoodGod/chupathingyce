@@ -5669,21 +5669,31 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			fprintf(stderr, "h2 level: cluster %ld sky %d visible %d (written %d)\n", i, (signed char)h2[0x6C], (signed char)h2[0x6E],
 				read16(o));
 		/* (under the water's fog plane: geometry below it fogged as seen
-		from here - the plane's index with the top bit -, only where Halo 2's
-		cluster is in the plane's fog volume: its planar fog designator
-		(0x70; -1 none, else the plane's index with the top bit - 03a's
-		under-the-sea clusters, their tops at the plane). Halo 2 immerses the camera below a fog plane only in such a
-		cluster; this engine immerses it in any cluster with the plane, so
-		a cluster that only sees the plane (its visible fog plane, 0x71:
-		03a's beach and tunnel lie below the sea's height) or a level with
-		no fog planes (its cinematic BSP) has none - not underwater) */
+		from here - the plane's index with the top bit - in every cluster
+		that has it in view (Halo 2's visible fog plane, 0x71) or is in its
+		fog volume (its planar fog designator, 0x70: -1 none, else the
+		plane's index with the top bit - 03a's under-the-sea clusters, their
+		tops at the plane). Halo 2 immerses the camera below a fog plane only
+		in a designated cluster; this engine would immerse it in any with the
+		plane, so a cluster that only sees it - 03a's beach, a level's lower
+		ground below the sea's height - is marked 'h2fs' (0x14, in the
+		cluster's unused bytes): never under the water there (scenario.c,
+		structures.c). A cluster with neither - a BSP with no fog planes, 03a's
+		intro cinematic - has none) */
 		{
 			signed char designator = h2 ? (signed char)h2[0x70] : -1;
+			signed char visible = h2 ? (signed char)h2[0x71] : -1;
 
-			if (getenv("HALO_H2_DEBUG") && h2 && (h2[0x70] != 0xFF || h2[0x71] != 0xFF))
-				fprintf(stderr, "h2 level: cluster %ld planar fog designator %d visible fog plane %d\n", i, designator,
-					(signed char)h2[0x71]);
-			write16(o + 2, ids->fog != 0xFFFFFFFFUL && (designator != -1 || getenv("HALO_H2_FOG_EVERY_CLUSTER")) ? (short)0x8000 : -1);
+			if (getenv("HALO_H2_DEBUG") && h2 && (designator != -1 || visible != -1))
+				fprintf(stderr, "h2 level: cluster %ld planar fog designator %d visible fog plane %d\n", i, designator, visible);
+			if (ids->fog != 0xFFFFFFFFUL && (designator != -1 || visible != -1 || getenv("HALO_H2_FOG_EVERY_CLUSTER")))
+			{
+				write16(o + 2, (short)0x8000);
+				if (designator == -1 && !getenv("HALO_H2_FOG_EVERY_CLUSTER"))
+					write32(o + 0x14, 'h2fs');
+			}
+			else
+				write16(o + 2, -1);
 		}
 		{
 			short sound = h2 ? (short)(h2[0x72] | h2[0x73] << 8) : -1;

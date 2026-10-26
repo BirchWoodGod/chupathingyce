@@ -462,7 +462,9 @@ static boolean current_clusters_ready(
 		current_clusters.clusters[cluster_index].fog_region_index = NONE;
 		current_clusters.clusters[cluster_index].plane = NULL;
 		current_clusters.clusters[cluster_index].plane_distance = 0.0f;
-		if (fog_reference == NONE)
+		/* (port: a Halo 2 cluster that only sees its fog plane: none, as
+		scenario_get_fog_region_index answers) */
+		if (fog_reference == NONE || STRUCTURE_CLUSTER_H2_FOG_SEEN_ONLY(cluster))
 		{
 			continue;
 		}
