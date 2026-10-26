@@ -118,19 +118,19 @@ enum
 	MAXIMUM_ROWS = 640,
 	MAXIMUM_NAMES = 8,
 	NAME_BYTES = 192,
-	SOURCE_MAXIMUM = 4096,
+	SOURCE_MAXIMUM = 6144,
 	/* the most Xbox ADPCM a permutation is given (the sound cache's 4 MB:
 	OGG_SOUND_MAXIMUM_ADPCM_BYTES), and a long WMA one's links' (as Custom
 	Edition's chains': the one playing and the three loaded ahead take 1 MB) */
 	H2_SOUND_PERMUTATION_BYTES = 1024 * 1024,
 	H2_SOUND_LINK_BYTES = 256 * 1024,
-	CHUNK_POOL_MAXIMUM = 16384,
+	CHUNK_POOL_MAXIMUM = 32768,
 	DAT_NAME_BYTES = 512,
 	/* the dats a stream may be in: sounds_neutral.dat (the effects), then the
 	languages' */
 	DAT_COUNT = 6,
 	PLAUSIBLE_BYTES = 8192,
-	MAXIMUM_VESSELS = 96 + 4 * 32 + H2_SOUND_MUSIC_TAGS,
+	MAXIMUM_VESSELS = 96 + (24 + 10) * 32 + H2_SOUND_MUSIC_TAGS,
 	/* the looping sounds (the scripts' music, foley and horns, the clusters'
 	background sounds): their tracks (this engine's most) and the Halo 2
 	sounds the tracks play (each a music sound tag) */
@@ -144,7 +144,9 @@ enum
 	SHORT_PERMUTATION_BYTES = 1024 * 1024,
 	/* the pool sounds the scripts' sounds may take first (32 a sound): the
 	rest stay the scenery's and machines' */
-	MAXIMUM_SCRIPT_GROUPS = 4,
+	MAXIMUM_SCRIPT_GROUPS = 24,
+	/* the pool sounds the AI's voices may take (32 lines a voice: h2_voice_*) */
+	MAXIMUM_VOICE_GROUPS = 10,
 	MAXIMUM_POOL = 96,
 	MAXIMUM_EMITTERS = 64,
 	SOUND_CLASS_COUNT = 64,
@@ -230,8 +232,88 @@ struct row
 /* (h2_scripts.c) the level's scripts' sounds, as the maps name them
 without "sound\\" */
 long h2_scripts_sound_names(char const **names, long maximum);
-static char const *script_sound_names[4 * 32];
+static char const *script_sound_names[(24 + 10) * 32];
 static long script_sound_count;
+
+/* ---- the AI's voices: a character's combat dialogue (Halo 2's
+sound\dialog\combat\<voice>\<category>\<line>, or <voice>\<line> for the
+Jackal, the Hunter and the Drone) for this engine's vocalizations - pains,
+deaths, sighting the foe, a grenade's warning, a kill's cheer, a taunt -,
+each voice's lines (32 at most) a script group's lines: carried as the
+scripts' are, played by unit_dialogue.c through h2_sound_voice_line */
+
+/* this engine's vocalization (dialogue_definitions.c's order) and the line,
+in order of keeping */
+static struct
+{
+	short vocalization;
+	char const *line;
+} const h2_voice_lines[] =
+{
+	{ 6, "20_cry\\pain" }, { 15, "20_cry\\dth_mjr" }, { 18, "20_cry\\dth_hdsht" }, { 14, "20_cry\\dth_slnt" },
+	{ 7, "20_cry\\pain_mjr" }, { 108, "01_alert\\seefoe" }, { 117, "02_danger\\warn_incmn_grnd" }, { 53, "07_exclaim\\chr_kllfoe" },
+	{ 154, "16_taunt\\tnt" }, { 16, "20_cry\\dth_fall" }, { 9, "20_cry\\pain_fall" }, { 10, "21_yelp\\panic" },
+	{ 115, "03_strike\\strk_grnd" }, { 96, "07_exclaim\\lmnt_deadally" }, { 110, "01_alert\\foundfoe" }, { 111, "01_alert\\seefoe_srprs" },
+	{ 109, "01_alert\\morefoe" }, { 177, "21_yelp\\srprs" }, { 156, "06_outburst\\fear_rtrt" }, { 179, "22_roar\\melee" },
+	{ 180, "22_roar\\dive" }, { 188, "19_gloat\\glt" }, { 55, "08_judge\\prs_plr_kll" }, { 31, "08_judge\\scld_plr_hrtme" },
+	{ 29, "08_judge\\scld" }, { 148, "13_player\\grt_plr" }, { 131, "04_search\\srchstart" }, { 189, "05_postcombat\\chkfoebdy" },
+	{ 163, "14_vehicle\\entervcl" }, { 143, "11_group\\cvrme" }, { 178, "22_roar\\brsrk" }, { 8, "20_cry\\pain_mdm" },
+};
+
+/* (the flat voices') a line by another name */
+static struct { char const *line, *flat; } const h2_voice_flat[] =
+{
+	{ "pain_mdm", "pain_shld" }, { "chr_kllfoe", "chr" }, { "warn_incmn_grnd", "warn" }, { "strk_grnd", "strk" },
+	{ "lmnt_deadally", "whn" }, { "seefoe_srprs", "srprs" }, { "morefoe", "seefoe" }, { "fear_rtrt", "flee" },
+	{ "prs_plr_kll", "prs" }, { "scld_plr_hrtme", "scld" }, { "grt_plr", "grt" }, { "chkfoebdy", "pstcmbt" },
+	{ NULL, NULL }
+};
+
+/* the characters' voices: a unit whose definition's name has the word, the
+voices it speaks with (the level's own of them, one by the unit) */
+static struct { char const *word; char const *voices[4]; } const h2_voice_families[] =
+{
+	{ "johnson", { "sgt_johnson" } },
+	{ "marine", { "marine_perez", "marine_aussie", "marine_cross", "marine_female" } },
+	{ "grunt", { "grunt_crazy", "grunt_dopey", "grunt_minor", "grunt_major" } },
+	{ "elite", { "elite_loose", "elite_dogmatic", "elite_mp" } },
+	{ "jackal", { "jackal" } },
+	{ "hunter", { "hunter" } },
+	{ "bugger", { "bugger" } },
+	{ "brute", { "brute_dogmatic", "brute_loose", "brute_chieftain" } },
+	{ NULL, { NULL } }
+};
+
+static struct
+{
+	char names[10 * 32][96];
+	long count;
+	/* which line of each voice is kept: the voice's name, its lines' first */
+	char voices[10][24];
+	long voice_count;
+} h2_voice;
+
+/* a voice's line's name (without "sound\\"), its flat form when flat */
+static void h2_voice_name(char const *voice, char const *line, boolean flat, char *out, size_t size)
+{
+	char const *leaf = strchr(line, '\\') ? strchr(line, '\\') + 1 : line;
+	long k;
+
+	if (!flat)
+	{
+		snprintf(out, size, "dialog\\combat\\%s\\%s", voice, line);
+		return;
+	}
+	for (k = 0; h2_voice_flat[k].line; k++)
+	{
+		if (!strcmp(h2_voice_flat[k].line, leaf))
+		{
+			leaf = h2_voice_flat[k].flat;
+			break;
+		}
+	}
+	snprintf(out, size, "dialog\\combat\\%s\\%s", voice, leaf);
+}
 
 #define H2_SOUND_ROW(ce, h2, trim) { ROW_PLAIN, ce, h2, trim, 0 },
 #define H2_SOUND_POOL(ce) { ROW_POOL, ce, NULL, 0.f },
@@ -1919,6 +2001,62 @@ void h2_sounds_map_loaded(
 			if (!known)
 				script_sound_names[script_sound_count++] = script_sound_names[q];
 		}
+		/* (the AI's voices the level has - its characters' combat dialogue -:
+		their lines after the scripts', a voice's to a group of its own; a
+		campaign level's only; HALO_H2_NO_VOICES=1: none) */
+		memset(&h2_voice, 0, sizeof(h2_voice));
+		if (!setting("HALO_H2_NO_VOICES", 0) && caches.cache[0] && strstr(h2_cache_scenario_path(caches.cache[0]), "\\solo\\"))
+		{
+			long f, v2, k;
+
+			/* (a group starts with each voice) */
+			while (script_sound_count % H2_SOUND_RANGE_PERMUTATIONS && script_sound_count < (long)NUMBEROF(script_sound_names))
+				script_sound_names[script_sound_count++] = NULL;
+			for (f = 0; h2_voice_families[f].word && h2_voice.voice_count < MAXIMUM_VOICE_GROUPS; f++)
+			{
+				for (v2 = 0; v2 < 4 && h2_voice_families[f].voices[v2] && h2_voice.voice_count < MAXIMUM_VOICE_GROUPS; v2++)
+				{
+					char const *voice = h2_voice_families[f].voices[v2];
+					long kept = 0, first = script_sound_count;
+					long w;
+
+					for (w = 0; w < h2_voice.voice_count && strcmp(h2_voice.voices[w], voice); w++)
+						;
+					if (w < h2_voice.voice_count)
+						continue;
+					for (k = 0; k < (long)NUMBEROF(h2_voice_lines) && kept < H2_SOUND_RANGE_PERMUTATIONS &&
+						script_sound_count < (long)NUMBEROF(script_sound_names) && h2_voice.count < (long)NUMBEROF(h2_voice.names); k++)
+					{
+						char name[NAME_BYTES];
+						long which;
+						struct h2_cache_tag tag;
+						int flat;
+
+						for (flat = 0; flat < 2; flat++)
+						{
+							h2_voice_name(voice, h2_voice_lines[k].line, flat, h2_voice.names[h2_voice.count], 96);
+							snprintf(name, sizeof(name), "sound\\%s", h2_voice.names[h2_voice.count]);
+							if (h2_sound_find(sound_names, sound_name_count, name, &which, &tag))
+								break;
+						}
+						if (flat == 2)
+							continue;
+						script_sound_names[script_sound_count++] = h2_voice.names[h2_voice.count++];
+						kept++;
+					}
+					if (kept)
+					{
+						snprintf(h2_voice.voices[h2_voice.voice_count++], 24, "%s", voice);
+						/* (the group filled out, the next voice's its own) */
+						while (script_sound_count % H2_SOUND_RANGE_PERMUTATIONS && script_sound_count < (long)NUMBEROF(script_sound_names))
+							script_sound_names[script_sound_count++] = NULL;
+						platform_log("h2 sound: voice %s: %ld lines", voice, kept);
+					}
+					else
+						script_sound_count = first;
+				}
+			}
+		}
 		groups = (script_sound_count + H2_SOUND_RANGE_PERMUTATIONS - 1) / H2_SOUND_RANGE_PERMUTATIONS;
 		if (groups && row_count + groups < MAXIMUM_ROWS - 1)
 		{
@@ -2036,6 +2174,9 @@ void h2_sounds_map_loaded(
 				struct h2_snd_range range;
 				char name[NAME_BYTES];
 
+				/* (a group's end before the next voice's) */
+				if (!script_sound_names[q])
+					continue;
 				snprintf(name, sizeof(name), "sound\\%s", script_sound_names[q]);
 				if (!h2_sound_find(sound_names, sound_name_count, name, &which, &tag) || !caches.gestalt[which] ||
 					!h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) || snd.range_count < 1 ||
@@ -2945,10 +3086,25 @@ long h2_sound_play_on_object(
 	range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
 	if (range->permutations.count < 1)
 		return NONE;
-	/* (the one picked here, so that its length is known) */
+	/* (the one picked here, so that its length is known: a script group's
+	line its own permutation - a line of a group is one permutation of a pool
+	sound, the others other lines -, any other's at random) */
 	k = (long)(random_unit() * (double)range->permutations.count);
 	if (k >= range->permutations.count)
 		k = range->permutations.count - 1;
+	{
+		long v;
+
+		for (v = 0; v < h2_sound_globals.vessel_count; v++)
+		{
+			if (h2_sound_globals.vessels[v].tag_index == tag_index && !strcmp(h2_sound_globals.vessels[v].name, bare(h2_name)))
+			{
+				if (h2_sound_globals.vessels[v].permutation != NONE && h2_sound_globals.vessels[v].permutation < range->permutations.count)
+					k = h2_sound_globals.vessels[v].permutation;
+				break;
+			}
+		}
+	}
 	range->forced_permutation_index = (short)k;
 	sound = object_impulse_sound_new(object_index, tag_index, 0, &origin, &forward, 1.f);
 	if (sound == NONE)
@@ -2976,6 +3132,57 @@ boolean h2_sound_machine_event(
 			return h2_sound_play_at(machine_events[m].sound, position);
 	}
 	return FALSE;
+}
+
+/* (unit_dialogue.c) a Halo 2 character's line for one of this engine's
+vocalizations: its voice's (by the word its unit's definition's name has,
+one of the level's voices for it by the unit), NULL if none carried */
+char const *h2_sound_voice_line(
+	char const *unit_definition_name,
+	long unit_index,
+	short vocalization_type)
+{
+	static char name[96];
+	long f, k;
+
+	if (!h2_sound_globals.loaded || !unit_definition_name || !h2_voice.voice_count)
+		return NULL;
+	for (f = 0; h2_voice_families[f].word; f++)
+	{
+		char const *present[4];
+		long count = 0, v;
+
+		if (!strstr(unit_definition_name, h2_voice_families[f].word))
+			continue;
+		for (v = 0; v < 4 && h2_voice_families[f].voices[v]; v++)
+		{
+			long w;
+
+			for (w = 0; w < h2_voice.voice_count; w++)
+			{
+				if (!strcmp(h2_voice.voices[w], h2_voice_families[f].voices[v]))
+					present[count++] = h2_voice_families[f].voices[v];
+			}
+		}
+		if (!count)
+			return NULL;
+		for (k = 0; k < (long)NUMBEROF(h2_voice_lines); k++)
+		{
+			char const *voice = present[(unit_index & 0xFFFF) % count];
+			int flat;
+
+			if (h2_voice_lines[k].vocalization != vocalization_type)
+				continue;
+			for (flat = 0; flat < 2; flat++)
+			{
+				h2_voice_name(voice, h2_voice_lines[k].line, flat, name, sizeof(name));
+				if (h2_sound_vessel(name) != NONE)
+					return name;
+			}
+		}
+		return NULL;
+	}
+	return NULL;
 }
 
 /* A unit's pain or death sound: a Halo 2 Elite's (the unit's definition tag has "elite" in its name) is
