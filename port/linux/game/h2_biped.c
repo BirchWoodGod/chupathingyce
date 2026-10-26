@@ -1414,6 +1414,45 @@ H2_ALIGN static void node_collapse(struct made_biped *biped)
 			remap[n] = (leaf && n > 0 && (!strncmp(name, "f_", 2) || !strncmp(name, "eye_", 4) || !strcmp(name, "physics_control"))) ?
 				NONE : kept++;
 		}
+		/* (room left: the face's leaves the cutscenes' graphs move most -
+		lips, mouth corners, upper eyelids, inner brows, eyes - kept back,
+		a pair at a time while both fit: a Marine's, Miranda's, Hood's lips
+		move as they speak; HALO_H2_BIPED_NO_FACE leaves them out) */
+		if (kept < RENDERER_NODES && !getenv("HALO_H2_BIPED_NO_FACE"))
+		{
+			static char const *const face[][2] =
+			{
+				{ "f_l_lip_upper", "f_r_lip_upper" }, { "f_l_lip_lower", "f_r_lip_lower" }, { "f_l_mouth", "f_r_mouth" },
+				{ "f_l_eyelid_upper", "f_r_eyelid_upper" }, { "f_l_brow_inner", "f_r_brow_inner" }, { "eye_left", "eye_right" },
+			};
+			short f, back = 0;
+
+			for (f = 0; f < (short)(sizeof(face) / sizeof(face[0])); f++)
+			{
+				short pair[2] = { NONE, NONE }, k;
+
+				for (n = 0; n < count; n++)
+				{
+					for (k = 0; k < 2; k++)
+					{
+						if (remap[n] == NONE && biped->node_child[n] == NONE && !strcmp(biped->node_names[n], face[f][k]))
+							pair[k] = n;
+					}
+				}
+				if (pair[0] == NONE || pair[1] == NONE || kept + back + 2 > RENDERER_NODES)
+					continue;
+				remap[pair[0]] = remap[pair[1]] = 0;    /* (kept: numbered below) */
+				back += 2;
+			}
+			if (back)
+			{
+				for (n = 0, kept = 0; n < count; n++)
+				{
+					if (remap[n] != NONE)
+						remap[n] = kept++;
+				}
+			}
+		}
 		/* (still too many - a Prophet's 68: its wattles, the head's and
 		jaw's other leaves, too) */
 		if (kept > RENDERER_NODES)
