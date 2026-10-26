@@ -958,6 +958,7 @@ static struct
 #define H2_HUD_WEAPON_WORD_COUNT ((long)(sizeof(h2_hud_weapon_words) / sizeof(h2_hud_weapon_words[0])))
 
 static wchar_t h2_hud_dual_words[48];
+static wchar_t h2_hud_ally_words[48];      /* (h2_hud_ally_swap_words) */
 
 /* an ASCII run of the file as wide characters (FALSE: not all ASCII, or
 too long) */
@@ -1120,6 +1121,17 @@ static void h2_hud_localization_scan(unsigned char const *data, long size)
 				dual_found = TRUE;
 			}
 		}
+		/* (the take ally's weapon prompt: glyphs, then "to take ally's") */
+		if (!h2_hud_ally_words[0] && data[at - 1] == ' ' && !memcmp(data + at, "to take ally", 12))
+		{
+			long length = 0;
+
+			while (at + length < size && data[at + length] >= ' ' && data[at + length] < 0x7F && length < 40)
+				length++;
+			while (length > 0 && data[at + length - 1] == ' ')
+				length--;
+			h2_hud_ascii(data + at, length, h2_hud_ally_words, NUMBEROF(h2_hud_ally_words));
+		}
 		/* (a string's start: "Picked up a(n) <weapon>", "Picked up <count>
 		<rounds> for <weapon>") */
 		if (data[at - 1] == 0 && !memcmp(data + at, "Picked up ", 10))
@@ -1257,6 +1269,24 @@ static void h2_hud_localization_read(void)
 			platform_log("h2 words: %s: \"%s\", ammo \"<n>%s\" / \"<n>%s\"", h2_hud_weapon_words[k].tag, a, b, c);
 		}
 	}
+}
+
+/* Halo 2's "take ally's weapon" prompt's words (HUD string ps_swap_ai:
+"<button> to take ally's <weapon>"): Halo 2's own from the localization
+file when it has them, else ours */
+wchar_t const *h2_hud_ally_swap_words(void)
+{
+	h2_hud_localization_read();
+	if (!h2_hud_ally_words[0])
+	{
+		char const *own = "to take ally's";
+		long i;
+
+		for (i = 0; own[i]; i++)
+			h2_hud_ally_words[i] = (wchar_t)own[i];
+		h2_hud_ally_words[i] = 0;
+	}
+	return h2_hud_ally_words;
 }
 
 wchar_t const *h2_hud_dual_wield_words(void)

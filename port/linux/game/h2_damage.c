@@ -99,6 +99,7 @@ static struct
 	{ "spectre", "objects\\vehicles\\spectre\\spectre", _material_hollow_metal },
 	{ "c_turret_mp", "objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon", _material_hunter_shield },
 	{ "c_turret_ap", "objects\\vehicles\\c_turret_ap\\c_turret_ap", _material_engineer_force_field },
+	{ "creep", "objects\\vehicles\\creep\\creep", _material_hollow_metal },
 	{ "cov_guntower_turret", "scenarios\\objects\\covenant\\military\\cov_guntower\\cov_guntower_turret\\cov_guntower_turret",
 		_material_hunter_shield },
 };

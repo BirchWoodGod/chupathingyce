@@ -1138,6 +1138,23 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 
 	boolean main_menu = !strcmp(h2_cache_scenario_path(cache), "scenarios\\ui\\mainmenu\\mainmenu");
 
+	/* (HALO_H2_HUD_STRINGS: the HUD's messages' strings logged, by id) */
+	if (getenv("HALO_H2_HUD_STRINGS"))
+	{
+		long first, count, q;
+
+		h2m_string_list(cache, h2_cache_tag_find(cache, 'unic', getenv("HALO_H2_HUD_STRINGS")), &first, &count);
+		for (q = 0; q < count; q++)
+		{
+			unsigned long id = 0;
+			char words[256], name[96];
+
+			if (h2_cache_localized_string(cache, 0, first + q, &id, words, sizeof(words)) &&
+				h2_cache_string(cache, id, name, sizeof(name)))
+				platform_log("hud string %s: %s", name, words);
+		}
+	}
+
 	memset(&h2m, 0, sizeof(h2m));
 	if (!(menu = calloc(1, sizeof(*menu))))
 		return;

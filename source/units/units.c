@@ -5518,8 +5518,20 @@ short unit_find_nearby_seat(
 						if (best_seat_is_driver && !seat_is_driver)
 							distance_scale = 1.5f;
 
+#ifdef HALO_LINUX
+						/* port: (a Halo 2 level) the nearest seat's entrance
+						wins, a taken one too (a friendly rider is asked out,
+						an enemy boarded): the driver's at the driver's door,
+						not a free seat farther off - this engine's rule took
+						a free seat first, then any nearer than it */
+						extern boolean h2_damage_rules(void);
+						boolean nearest_only = h2_damage_rules();
+#else
+						boolean nearest_only = FALSE;
+#endif
+
 						if (best_seat_index == NONE ||
-							seat_state > best_state ||
+							(!nearest_only && seat_state > best_state) ||
 							distance * distance_scale < best_distance)
 						{
 							best_state = seat_state;
