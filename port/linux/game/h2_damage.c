@@ -92,6 +92,7 @@ static struct
 	{ "warthog", "objects\\vehicles\\warthog\\warthog", _material_thick_metal },
 	{ "ghost", "objects\\vehicles\\ghost\\ghost", _material_hollow_metal },
 	{ "h_turret_ap", "objects\\vehicles\\h_turret_ap\\h_turret_ap", _material_thin_metal },
+	{ "h_turret_mp", "objects\\weapons\\fixed\\h_turret_mp\\h_turret_mp", _material_thin_metal },
 	{ "scorpion", "objects\\vehicles\\scorpion\\scorpion", _material_sentinel },
 	{ "wraith", "objects\\vehicles\\wraith\\wraith", _material_monitor },
 	{ "banshee", "objects\\vehicles\\banshee\\banshee", _material_hollow_metal },

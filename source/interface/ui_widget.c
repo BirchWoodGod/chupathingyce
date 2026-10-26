@@ -7105,6 +7105,27 @@ void render_ui_widgets(
 				}
 			}
 		}
+#ifdef HALO_LINUX
+		/* port: Halo 2's pregame lobby drawn over this engine's, a game
+		started from Halo 2's main menu (port/linux/game/h2_menu.c), the
+		whole screen around the centered 640 columns */
+		if (local_player_index == 0)
+		{
+			extern int h2_menu_lobby_draw(rectangle2d const *bounds);
+			extern int h2_menu_lobby_shown(void);
+			rectangle2d whole;
+
+			whole.x0 = (short)(-(halo_screen_width() - 640) / 2);
+			whole.x1 = (short)(640 + (halo_screen_width() - 640) / 2);
+			whole.y0 = 0;
+			whole.y1 = 480;
+			if (h2_menu_lobby_shown())
+			{
+				draw_quad(&whole, 0xFF070C18);
+				h2_menu_lobby_draw(&whole);
+			}
+		}
+#endif
 		if (widget_globals.fade_to_black >= 0.0f &&
 			widget_globals.fade_to_black <= 1.0f)
 		{
@@ -8231,11 +8252,14 @@ void process_ui_widgets(
 
 #ifdef HALO_LINUX
 			/* port: a screen opening at black (menu_functions.c's fade):
-			the pad's presses meanwhile let go, none taken twice */
+			the pad's presses meanwhile let go, none taken twice; and Halo
+			2's lobby drawn over this one taking them (its GAME SETUP:
+			port/linux/game/h2_menu.c) */
 			{
 				extern int menu_functions_fade_input_held(void);
+				extern int h2_menu_lobby_holds_input(void);
 
-				if (menu_functions_fade_input_held())
+				if (menu_functions_fade_input_held() || (widget_index == 0 && h2_menu_lobby_holds_input()))
 				{
 					while (get_next_event(&event, widget->local_player_index))
 						;

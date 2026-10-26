@@ -71,6 +71,10 @@ symbols in this file:
 #include "real_math.h"
 #include "game.h"
 #include "player_queues_new.h"
+#ifdef HALO_LINUX
+/* (scenario.c: the loaded structure bsp, none after a failed switch) */
+extern struct structure_bsp *global_structure_bsp;
+#endif
 #include "networking/network_client_manager.h"
 #include "networking/network_game_globals.h"
 #include "networking/network_server_manager.h"
@@ -497,6 +501,18 @@ void game_time_update(
 {
 	match_assert("c:\\halo\\SOURCE\\game\\game_time.c", 205, game_time_globals);
 
+#ifdef HALO_LINUX
+	/* port: a structure bsp switch that failed, the old one not loaded again
+	either, leaves no bsp: the main menu is on its way
+	(scenario_switch_structure_bsp), and no tick or frame of the game runs
+	until it is (the AI's encounters, the world's sounds, the antennas: their
+	clusters in a bsp that is not there) */
+	if (!global_structure_bsp)
+	{
+		game_time_globals->last_local_time_elapsed = 0;
+		return;
+	}
+#endif
 	if (game_time_globals->active)
 	{
 		long connection;
@@ -615,6 +631,16 @@ void game_time_update(
 #endif
 						HALO_RUN_MARK(_run_game_ticks);
 #ifdef HALO_LINUX
+						/* port: a structure bsp switch that failed, the old one
+						not loaded again either, leaves no bsp: the main menu
+						is on its way (scenario_switch_structure_bsp), and
+						nothing of the game runs on until it is - the rest of
+						this update in a bsp that is not there crashed (the
+						world's sounds, the antennas: their clusters) */
+						if (!global_structure_bsp)
+							break;
+#endif
+#ifdef HALO_LINUX
 						/* port: a Halo 2 level's physics props a tick on
 						(port/linux/game/ragdolls_props.c: the host's game
 						state, moved before the tick's poses are copied) */
@@ -663,6 +689,10 @@ void game_time_update(
 		}
 
 		HALO_RUN_MARK(-1);
+#ifdef HALO_LINUX
+		/* (port: no bsp - a failed switch - no frame either, above) */
+		if (global_structure_bsp)
+#endif
 		game_frame(game_time_get_speed()*time_delta_sec);
 		HALO_RUN_MARK(_run_game_frame);
 		HALO_RUN_REPORT();

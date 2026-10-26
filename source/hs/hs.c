@@ -4423,8 +4423,9 @@ boolean game_state_reverted(
 /* port: the size of the "hs globals" array (hs_runtime_initialize), which
 holds the external globals and the map's */
 #define MAXIMUM_HS_GLOBALS 0x400
-/* port: the scripts block's maximum (hs_scripts_block) */
-#define MAXIMUM_HS_SCRIPTS_PER_SCENARIO 512
+/* port: the scripts block's maximum (hs_scripts_block): 1024, the
+Xbox's 512 being too few for a Halo 2 level's (Delta Control's 552) */
+#define MAXIMUM_HS_SCRIPTS_PER_SCENARIO 1024
 
 /* port: a script node's flags (as hs_compile.c and hs_runtime.c have them) */
 enum

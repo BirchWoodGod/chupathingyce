@@ -932,7 +932,10 @@ void custom_render_nav_point(
 #ifdef HALO_LINUX
 	if (halo2)
 	{
-		h2_hud_nav_point_draw(local_player_index, nav_index, waypoint_type, screen_point.x, screen_point.y, theta, distance);
+		/* (no arrow at the screen's edge for one off it: MCC's Outskirts
+		shows none - ~/halo-test-out/h2mcc-03a, Oct 26 2026) */
+		if (waypoint_type != _waypoint_off_screen)
+			h2_hud_nav_point_draw(local_player_index, nav_index, waypoint_type, screen_point.x, screen_point.y, theta, distance);
 		return;
 	}
 #endif

@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 83,   /* (83 (r03a): damage effects' screen flashes from Halo 2's player responses - 82 is h2mcc/03a-fixes'; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 84,   /* (84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -5840,7 +5840,14 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				}
 				region_reference(r, at, 'weap', made != NONE ? tag_id(first + made) : 0xFFFFFFFFUL);
 				write16(region_at(r, at + 0x10), made != NONE ? read16(h + (k ? 0x3C : 0x30)) : 0);
-				write16(region_at(r, at + 0x12), made != NONE ? read16(h + (k ? 0x3E : 0x32)) : 0);
+				/* (Halo 2's "rounds total" counts the loaded ones too - its
+				weapons keep total minus loaded unloaded -, this engine's
+				profile the unloaded ones: 03a's battle rifle 36 + 108) */
+				{
+					int unloaded = (short)read16(h + (k ? 0x3E : 0x32)) - (short)read16(h + (k ? 0x3C : 0x30));
+
+					write16(region_at(r, at + 0x12), made != NONE && unloaded > 0 ? unloaded : 0);
+				}
 				platform_log("h2 weapons: campaign start %s: %s", k ? "secondary" : "primary",
 					made != NONE ? name : name ? "(not made here: none)" : "none");
 			}
@@ -6174,8 +6181,11 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				if (w->barrel_flags & (1UL << k))
 					flags |= 1UL << barrel_bits[k];
 			}
-			/* (Halo 2's latch: one shot a pull) */
-			if (w->trigger_behavior == 1 || w->trigger_behavior == 5)
+			/* (Halo 2's latch: one shot - one burst - a pull; its
+			latch-zoom, 4, the battle rifle's and carbine's, latches too:
+			MCC's battle rifle fires one 3-round burst a pull, held or
+			tapped - the owner's Outskirts footage) */
+			if (w->trigger_behavior == 1 || w->trigger_behavior == 4 || w->trigger_behavior == 5)
 				flags |= FLAG(_weapon_trigger_latched_bit);
 			else
 				flags &= ~FLAG(_weapon_trigger_latched_bit);

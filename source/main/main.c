@@ -4218,7 +4218,18 @@ void halt_and_catch_fire(
 		char const *text = error_get();
 		size_t length = text ? strlen(text) : 0;
 
-		platform_log("halt_and_catch_fire: the game halts on an error: ...%s", length > 1200 ? text + length - 1200 : text ? text : "");
+		/* (the first line too when the text is longer than the log keeps:
+		the error itself, the lines after it what followed - 03a's surfaces,
+		the reason only in debug.txt) */
+		if (length > 1200)
+		{
+			size_t first = strcspn(text, "\r\n");
+
+			platform_log("halt_and_catch_fire: the first error: %.*s%s", (int)(first > 1000 ? 1000 : first), text,
+				first > 1000 ? "..." : "");
+		}
+		platform_log("halt_and_catch_fire: the game halts on an error: %s%s", length > 1200 ? "..." : "",
+			length > 1200 ? text + length - 1200 : text ? text : "");
 	}
 #endif
 	if (!global_screenshot_count.halt_recursion_lock)
@@ -7289,10 +7300,24 @@ void main_loop(
 						render_frame = main_globals.main_menu_scenario_loaded || main_globals.halt_time_scale;
 #endif
 					render_frame &= !game_engine_running() || game_time_get()>=3;
-
+#ifdef HALO_LINUX
+					/* (port: a failed structure bsp switch left none, the
+					main menu on its way: nothing drawn or moved in it -
+					game_time.c) */
+					if (!global_structure_bsp_get())
+					{
+						render_frame = FALSE;
+						simulate = FALSE;
+					}
+					else
+					{
+#endif
 					collision_log_continue_period(1);
 					director_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
 					observer_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
+#ifdef HALO_LINUX
+					}
+#endif
 #ifdef HALO_LINUX
 					/* (port: Forge's monitor, a spike: what it holds goes
 					where the camera just went, before the tick starts;

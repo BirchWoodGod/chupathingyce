@@ -401,6 +401,9 @@ static struct
 	struct { char name[48]; real friction, restitution, density; } entries[PROPS_MAXIMUM_MATERIALS];
 } props_materials;
 
+/* (the prop props_step steps now: props_wake does not put it to sleep) */
+static struct props_prop *props_stepping;
+
 /* the awake props' bodies: their particles and rest shapes */
 static struct
 {
@@ -1523,10 +1526,12 @@ static boolean props_wake(
 		return FALSE;
 	if (prop->state == _prop_awake)
 		return TRUE;
-	/* (room among the awake: the one awake longest put to sleep) */
+	/* (room among the awake: the one awake longest put to sleep - never the
+	one being stepped, which woke this one by striking it: its particles
+	let go under it crashed the step - 08a, after a Covenant's death) */
 	for (index = 0; index < props.count; index++)
 	{
-		if (props.props[index].state != _prop_awake)
+		if (props.props[index].state != _prop_awake || &props.props[index] == props_stepping)
 			continue;
 		awake++;
 		if (oldest == NONE || props.props[index].woken < props.props[oldest].woken)
@@ -2795,7 +2800,9 @@ void ragdolls_props_tick(
 		}
 		awake++;
 		props_stats.steps++;
+		props_stepping = prop;
 		props_step(prop, object);
+		props_stepping = NULL;
 	}
 	props_stats.most_awake = MAX(props_stats.most_awake, awake);
 	if (awake)

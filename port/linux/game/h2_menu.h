@@ -28,7 +28,8 @@ level ("h2\menu\...").
 enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
-	H2_MENU_FILE_VERSION = 6,
+	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
+	H2_MENU_FILE_VERSION = 7,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -59,6 +60,8 @@ enum
 	H2_MENU_SCREEN_LIVE,
 	H2_MENU_SCREEN_GAME_SELECT,
 	H2_MENU_SCREEN_MAP_SELECT,
+	/* (the pregame lobby: drawn over this engine's lobby, h2_menu_lobby_draw) */
+	H2_MENU_SCREEN_LOBBY,
 	/* (a level's own: Halo 2's pause - a multiplayer game's GAME MENU, the
 	campaign's GAME PAUSED -, shared.map's screens, in its level's file) */
 	H2_MENU_SCREEN_MP_PAUSE,

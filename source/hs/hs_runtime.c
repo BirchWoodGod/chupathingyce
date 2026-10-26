@@ -774,8 +774,8 @@ the threads are: checkpoints keep it) so that a wake does not run it
 again. The shipped maps' (and Custom Edition maps') threads are as before */
 enum
 {
-	HS_H2_ENDED_FIRST_GLOBAL = 0x3F0,
-	HS_H2_ENDED_GLOBALS = 0x10,           /* 32 scripts each: 512 */
+	HS_H2_ENDED_FIRST_GLOBAL = 0x3E0,
+	HS_H2_ENDED_GLOBALS = 0x20,           /* 32 scripts each: 1024, the scripts block's most */
 };
 
 static boolean hs_h2_threads_on_demand(

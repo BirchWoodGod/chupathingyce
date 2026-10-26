@@ -8821,6 +8821,7 @@ static struct
 	/* (no stand-in: placed when h2_vehicles.c makes it) */
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
 	{ "c_turret_mp", 'vehi', "h2\\made only" },
+	{ "h_turret_mp", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
