@@ -191,6 +191,8 @@ reconnects a light it believes disconnected (the assertion at 0x4F9) */
 #include "rasterizer/rasterizer_lights.h"
 #include "saved games/game_state.h"
 #include "scenario/scenario.h"
+#include "scenario/sky_definitions.h"
+#include <string.h>
 #include "shaders/shader_definitions.h"
 #include "structures/cluster_partitions.h"
 #include "structures/structure_bsp_definitions.h"
@@ -3084,6 +3086,27 @@ boolean lights_distant_lighting_at_point(
 	short raycast_count;
 	short raycast_index;
 
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's object: its cluster's sky's outdoor ambient
+	(h2_level.c writes Halo 2's into this engine's sky, 0x48) the sky light
+	h2_lighting_object_terms gives it */
+	if (h2_lighting_overbright())
+	{
+		struct location location;
+		float sky_ambient[3] = { 0.0f, 0.0f, 0.0f };
+
+		scenario_location_from_point(&location, position);
+		if (location.cluster_index != NONE && VALID_INDEX(location.cluster_index, structure_bsp->clusters.count))
+		{
+			short sky_index = TAG_BLOCK_GET_ELEMENT(&structure_bsp->clusters, location.cluster_index, struct structure_cluster)->sky_index;
+			struct sky *sky = sky_index != NONE ? scenario_get_sky(sky_index) : NULL;
+
+			if (sky)
+				memcpy(sky_ambient, (char const *)sky + 0x48, sizeof(sky_ambient));
+		}
+		h2_lighting_object_sky(sky_ambient);
+	}
+#endif
 	if (structure_bsp->default_lighting.ambient_color.red != 0.0f)
 	{
 		*lighting = structure_bsp->default_lighting;

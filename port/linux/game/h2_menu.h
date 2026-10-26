@@ -29,7 +29,7 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 7,
+	H2_MENU_FILE_VERSION = 8,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -66,6 +66,8 @@ enum
 	campaign's GAME PAUSED -, shared.map's screens, in its level's file) */
 	H2_MENU_SCREEN_MP_PAUSE,
 	H2_MENU_SCREEN_SP_PAUSE,
+	/* (a dialog over the main menu, as Halo 2's: CAMPAIGN OPTIONS) */
+	H2_MENU_SCREEN_CAMPAIGN_OPTIONS,
 	H2_MENU_SCREENS,
 	/* (the owner of the game shell's background - its frame and its
 	scrolling bands -, drawn under every screen but the main menu) */
@@ -93,7 +95,7 @@ struct h2_menu_file_bitmap
 	unsigned long flags;        /* Halo 2's */
 	short x, y;                 /* Halo 2's "top-left" */
 	short bias;                 /* render depth bias */
-	short unused;
+	short unused;               /* (an item's picture - a multiplayer map's -: its item's index and one; 0 none) */
 	float scale[2];             /* render scale (0: 1) */
 	float wraps[2];             /* texture wraps a second */
 	unsigned short width, height;               /* the image's */

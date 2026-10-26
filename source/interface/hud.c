@@ -480,6 +480,23 @@ static void hud_show_action_response(
 		item_name_index = object_definition_get(
 			object_get(player->action_object_index)->definition_index)->object.icon_text_index;
 	}
+#ifdef HALO_LINUX
+	/* port: a Halo 2 vehicle's name in the prompt Halo 2's ("to flip Shadow",
+	not its stand-in Ghost's: h2_vehicle_damage.c, hud_messaging.c) */
+	{
+		extern wchar_t const *h2_vehicle_prompt_name(long definition_index);
+		extern wchar_t const *hud_h2_object_name[MAXIMUM_LOCAL_PLAYERS];
+		extern short hud_h2_object_name_index[MAXIMUM_LOCAL_PLAYERS];
+		struct object_datum *target = player->action_object_index != NONE ? object_try_and_get(player->action_object_index) : NULL;
+
+		if (render.local_player_index >= 0 && render.local_player_index < MAXIMUM_LOCAL_PLAYERS)
+		{
+			hud_h2_object_name[render.local_player_index] = target && target->object.type == _object_type_vehicle ?
+				h2_vehicle_prompt_name(target->definition_index) : NULL;
+			hud_h2_object_name_index[render.local_player_index] = item_name_index;
+		}
+	}
+#endif
 
 	switch (player->action_result)
 	{
@@ -598,6 +615,16 @@ static void hud_show_action_response(
 			hud_set_state_message(
 				render.local_player_index,
 				_hud_message_swap_weapon);
+#ifdef HALO_LINUX
+			/* port: (Halo 2's "take ally's weapon", players.c) a weapon an
+			ally holds: its words Halo 2's ps_swap_ai's (hud_messaging.c) */
+			{
+				extern boolean hud_h2_ally_swap[MAXIMUM_LOCAL_PLAYERS];
+
+				if (render.local_player_index >= 0 && render.local_player_index < MAXIMUM_LOCAL_PLAYERS)
+					hud_h2_ally_swap[render.local_player_index] = weapon->object.parent_object_index != NONE;
+			}
+#endif
 			if (icon != NULL)
 			{
 				hud_set_state_message_icon(

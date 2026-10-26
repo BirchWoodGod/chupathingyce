@@ -2424,6 +2424,14 @@ long hs_runtime_command_script_new(
 	return thread_index;
 }
 
+/* port (h2_ai.c): the thread being evaluated (NONE: none) - a command
+script's ai_current_actor is its thread's actor */
+long hs_runtime_executing_thread_index(
+	void)
+{
+	return hs_runtime_globals.executing_thread_index;
+}
+
 /* port (h2_ai.c): whether a thread is still there (a command script's
 runs until its script returns), and one ended (not while it runs) */
 boolean hs_runtime_thread_alive(
@@ -3226,8 +3234,13 @@ void hs_evaluate_sleep(
 					struct hs_thread_datum *sleep_thread = hs_thread_get(sleep_thread_index);
 					long sleep_until;
 
-					if (sleep_ticks<0)
+					/* port: a Halo 2 level's scripts sleep for good with sleep_forever, never a
+					negative sleep; their cutscenes' (sleep (- (camera_time) n)) goes on
+					when the camera has less than n ticks left */
+					if (sleep_ticks<0 && !h2_scripts_level())
 						sleep_until = NONE-1;
+					else if (sleep_ticks<0)
+						sleep_until = game_time_get();
 					else
 						sleep_until = game_time_get()+sleep_ticks;
 

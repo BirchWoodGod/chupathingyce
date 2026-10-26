@@ -1684,7 +1684,10 @@ H2_ALIGN static void vehicle_unload_evaluate(short function_index, long thread_i
 		return;
 	if (a[0] != NONE && object_try_and_get_and_verify_type(a[0], _object_mask_unit))
 	{
-		count = function && function->definition.parameter_count == 3 ?
+		/* (a dropship's cargo - a Ghost in a Phantom: h2_ai.c) */
+		if (!function || function->definition.parameter_count != 3)
+			count = h2_ai_vehicle_unload_cargo(a[0], (char const *)a[1]);
+		count += function && function->definition.parameter_count == 3 ?
 			vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]) :
 			vehicle_scripting_unload(a[0], (char const *)a[1]);
 	}
@@ -3537,6 +3540,8 @@ void h2_scripts_game_state_reverted(void)
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;
 	h2_cinematics_reset();
+	/* (the AI's command scripts and orders: h2_ai.c) */
+	h2_ai_game_state_reverted();
 }
 
 void h2_scripts_set_bsp_switcher(

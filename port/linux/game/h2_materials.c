@@ -114,6 +114,18 @@ static struct material_template const material_templates[] =
 	{ "tex_bump_env_illum_two_change_color", 0, 2, 3, -1, 5, -1, 2, -1, C_PC(0), C_PC(1), C_PC(5), C_PC(6), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_illum_3_channel", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(10), C_PC(11), V_PC(12), V_PC(13), _h2_lightmap_type_default, FALSE },
 	{ "tex_env", -1, 0, 1, -1, 2, -1, 0, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	/* (the PRT templates - Halo 2's precomputed radiance transfer objects:
+	maps bump, base, detail, the specular cube; MCC keeps no env tints or
+	brightnesses for them, the cube tinted by the pixel constants alone.
+	prt_simple (Zanzibar's flywheels and wheels, 03a's Scarab guns): scales
+	detail, bump; colours specular, the cube's tint. prt_scarab and
+	prt_lightmap (04b's walls): scales bump, base, -, detail; prt_scarab's
+	cube two tints (purple straight on, teal glancing), then specular,
+	glancing; prt_lightmap's three whites. Unread, they drew their base map
+	flat, the Scarab a dark blue silhouette) */
+	{ "prt_simple", 0, 1, 2, -1, 3, 1, 0, -1, C_PC(0), C_PC(0), C_PC(1), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_scarab", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_lightmap", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(1), C_PC(2), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
 };
 
 /* ---------- private code */
