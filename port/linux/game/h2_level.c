@@ -116,7 +116,7 @@ enum
 	XBOX_TAG_CACHE_ADDRESS = 0x803A6000UL,
 	/* (the tag cache's room for a level: the PC tier's 64 MB; the Vita
 	tier's fixed 22 MB, but on the builds that relocate their tags (the
-	Vita's) a large tag cache's 44 MB, made for a level that needs more than
+	Vita's) a large tag cache's 40 MB, made for a level that needs more than
 	the fixed one - cache/physical_memory_map.h. The level's header records
 	the room it needs at 0x730) */
 	XBOX_TAG_CACHE_SIZE = (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE,
@@ -11347,7 +11347,7 @@ H2_ALIGN static boolean h2_level_build_made(
 		}
 		/* (the level's file: no more than its tier's limit a side - 256 on a
 		multiplayer level, which shares the engine's multiplayer cache slot
-		(80 MB on the Vita tier, halo_port_capacity.h) with the kit's
+		(64 MB on the Vita tier, halo_port_capacity.h) with the kit's
 		weapons and vehicles; 512 on another;
 		the full-size texture in the PC tier's sidecar) */
 		{

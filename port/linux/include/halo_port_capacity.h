@@ -59,14 +59,13 @@ more than the Xbox's 131072 (Old Mombasa's first 166343, Delta Cliffs'
 #define HALO_PORT_TAG_CACHE_SIZE 0x1600000 /* (0x1600000) */
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x81A00000 /* (0x80061000) */
 #if defined(HALO_VITA) || defined(HALO_GXM_NULL) || defined(HALO_NET_AS_VITA)
-/* the Vita tier's: 80 MB, room for its Halo 2 multiplayer levels (District's
-65.7 MB on Oct 26 2026, Headlong's 60 MB; their tags 16-21 MB, bitmaps at
-most 256 a side 9-18 MB, the kit's data 11 MB; port/vita/tests/
-run_h2_levels_fit_test.sh keeps 4 MB of margin). A slot is a file on the memory card
+/* the Vita tier's: 64 MB, room for its Halo 2 multiplayer levels (Headlong's
+54 MB, Desolation's 53 MB; their tags 15-19 MB, bitmaps at most 256 a side
+9-18 MB, the kit's data 11 MB). A slot is a file on the memory card
 (z:\cache00n.map), read as the texture and sound caches ask for pieces of
-it: its size costs the card's room (three slots, 99 MB more than the
+it: its size costs the card's room (three slots, 51 MB more than the
 Xbox's), not memory */
-#define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x05000000 /* (0x02F00000) */
+#define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x04000000 /* (0x02F00000) */
 /* and the PC tier's surfaces a structure bsp: Old Mombasa's first has 166343,
 Delta Cliffs' 137359 (the render's surface flags bits: 32 KB at this size,
 the visibility's decorator and surface sets 32 KB each) */

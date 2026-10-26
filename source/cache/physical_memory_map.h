@@ -32,7 +32,7 @@ long physical_memory_tag_cache_size(void);
 #define TAG_CACHE_SIZE (physical_memory_tag_cache_size())
 /* the most a level may need of a large tag cache (the window's layout has
 44 MB; a memory block of its own as much as needed) */
-#define TAG_CACHE_LARGE_MAXIMUM_SIZE 0x2C00000
+#define TAG_CACHE_LARGE_MAXIMUM_SIZE 0x2800000
 #else
 #define TAG_CACHE_SIZE HALO_PORT_TAG_CACHE_SIZE
 #define TAG_CACHE_LARGE_MAXIMUM_SIZE HALO_PORT_TAG_CACHE_SIZE
