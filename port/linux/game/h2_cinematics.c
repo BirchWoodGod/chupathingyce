@@ -649,6 +649,18 @@ void h2_cinematics_update(void)
 				matrix4x3_transform_point(&inverse, &world.position, &place.position);
 				matrix4x3_transform_normal(&inverse, &world.forward, &place.forward);
 				matrix4x3_transform_normal(&inverse, &world.up, &place.up);
+				/* (made orthonormal again: the parent's matrix's rounding and
+				scale left them a little off, and the node matrices' check is
+				strict) */
+				normalize3d(&place.forward);
+				{
+					real along = dot_product3d(&place.up, &place.forward);
+
+					place.up.i -= along * place.forward.i;
+					place.up.j -= along * place.forward.j;
+					place.up.k -= along * place.forward.k;
+				}
+				normalize3d(&place.up);
 			}
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
 		}
