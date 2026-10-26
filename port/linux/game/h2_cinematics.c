@@ -65,13 +65,16 @@ enum
 
 /* ---------- structures */
 
-/* a place: a point and its axes */
+/* a place: a point, its axes and its scale (an animation's node scale -
+x01's capital ship 0.019 of its model, the matte paintings a fifth: the
+space shots' sets are models shrunk about the camera) */
 struct place
 {
 	real_point3d position;
 	real_vector3d forward;
 	real_vector3d left;
 	real_vector3d up;
+	real scale;
 };
 
 /* an animation's root node, a place a frame (relative to its anchor); and
@@ -84,6 +87,8 @@ struct track
 	struct h2_animation_pose *poses;
 	unsigned char *sets;
 	short node_count;
+	/* (a frame's scale not 1: the object's scale is the animation's) */
+	boolean scaled;
 	char (*node_names)[32];
 };
 
@@ -144,6 +149,7 @@ static void place_from_quaternion(float const q[4], float const t[3], struct pla
 	place->up.j = 2.0f * (y * z - w * x);
 	place->up.k = 1.0f - 2.0f * (x * x + y * y);
 	place->position.x = t[0], place->position.y = t[1], place->position.z = t[2];
+	place->scale = 1.0f;
 }
 
 /* child (relative to parent) made absolute */
@@ -166,9 +172,10 @@ static void place_compose(struct place const *parent, struct place const *child,
 			r.forward.i = fi[0], r.forward.j = fi[1], r.forward.k = fi[2];
 			r.left.i = li[0], r.left.j = li[1], r.left.k = li[2];
 			r.up.i = ui[0], r.up.j = ui[1], r.up.k = ui[2];
-			r.position.x = parent->position.x + pi[0];
-			r.position.y = parent->position.y + pi[1];
-			r.position.z = parent->position.z + pi[2];
+			r.position.x = parent->position.x + parent->scale * pi[0];
+			r.position.y = parent->position.y + parent->scale * pi[1];
+			r.position.z = parent->position.z + parent->scale * pi[2];
+			r.scale = parent->scale * child->scale;
 		}
 	}
 #undef AXIS
@@ -191,6 +198,7 @@ static boolean flag_place(short flag_index, struct place *place)
 	place->forward.i = cosf(yaw) * cosf(pitch), place->forward.j = sinf(yaw) * cosf(pitch), place->forward.k = sinf(pitch);
 	place->left.i = -sinf(yaw), place->left.j = cosf(yaw), place->left.k = 0.0f;
 	place->up.i = -cosf(yaw) * sinf(pitch), place->up.j = -sinf(yaw) * sinf(pitch), place->up.k = cosf(pitch);
+	place->scale = 1.0f;
 	return TRUE;
 }
 
@@ -207,6 +215,7 @@ static boolean object_place(long object_index, struct place *place)
 	place->left.i = place->up.j * place->forward.k - place->up.k * place->forward.j;
 	place->left.j = place->up.k * place->forward.i - place->up.i * place->forward.k;
 	place->left.k = place->up.i * place->forward.j - place->up.j * place->forward.i;
+	place->scale = 1.0f;
 	return TRUE;
 }
 
@@ -262,6 +271,13 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 			struct h2_animation_pose const *pose = &poses[(long)node_count * i];
 
 			place_from_quaternion(pose->rotation, pose->translation, &track->frames[i]);
+			/* (its root's scale, HALO_H2_CINEMATIC_NO_SCALE: none) */
+			if (pose->scale > 0.0001f && pose->scale < 10000.0f && fabsf(pose->scale - 1.0f) > 0.0001f &&
+				!getenv("HALO_H2_CINEMATIC_NO_SCALE"))
+			{
+				track->frames[i].scale = pose->scale;
+				track->scaled = TRUE;
+			}
 		}
 		track->frame_count = frame_count;
 	}
@@ -274,6 +290,12 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 		track->poses = poses, poses = NULL;
 		track->sets = sets, sets = NULL;
 		track->node_count = node_count;
+		/* (any node scaled: its matrices' scales the animation's) */
+		for (i = 0; i < (long)node_count * frame_count && !track->scaled && !getenv("HALO_H2_CINEMATIC_NO_SCALE"); i++)
+		{
+			if ((track->sets[i % node_count] & 4) && fabsf(track->poses[i].scale - 1.0f) > 0.0001f)
+				track->scaled = TRUE;
+		}
 		memset(track->node_names, 0, 32 * (size_t)node_count);
 		if (h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_block_count, &nodes))
 		{
@@ -430,7 +452,14 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 		*animation = h2_cine.objects[--h2_cine.object_count];
 		return 0;
 	}
-	if (!object_place(anchor_object, &animation->anchor) && !flag_place(anchor_flag, &animation->anchor))
+	if (anchor_flag == H2_CINEMATICS_CAMERA_ANCHOR && !object_try_and_get(anchor_object) && h2_cine.camera_active &&
+		!getenv("HALO_H2_NO_CAMERA_ANCHOR"))
+	{
+		animation->anchor = h2_cine.camera_anchor;
+		if (h2_cine.objects_missing++ < 16)
+			platform_log("h2 cinematics: %s: its anchor object is not there, the camera's anchor instead", name ? name : "?");
+	}
+	else if (!object_place(anchor_object, &animation->anchor) && !flag_place(anchor_flag, &animation->anchor))
 	{
 		/* (where it is now, its first frame there) */
 		struct place here, first = animation->track.frames[0];
@@ -634,6 +663,11 @@ void h2_cinematics_update(void)
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
 		{
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
+			/* (its scale the animation's: Halo 2's cinematic sets are models
+			shrunk by their animations - x01's ships and matte paintings;
+			drawn whole size, the camera stood inside them) */
+			if (a->track.scaled)
+				object_get(a->object_index)->object.scale = place.scale;
 		}
 		i++;
 	}
@@ -710,6 +744,13 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 					memcpy(translation, (a->in_place && k == 0 ? &a->track.poses[k] : pose)->translation, sizeof(translation));
 			}
 			place_from_quaternion(rotation, translation, &local);
+			if (k != NONE && k < a->track.node_count && a->track.scaled && (a->track.sets[k] & 4))
+			{
+				float scale = a->track.poses[(long)a->track.node_count * frame + k].scale;
+
+				if (scale > 0.0001f && scale < 10000.0f)
+					local.scale = scale;
+			}
 			place_compose(parent >= 0 && parent < count ? &world[parent] : &a->anchor, &local, &world[i]);
 			done[i] = TRUE;
 		}
@@ -756,7 +797,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	{
 		if (!done[i] || !valid_real_vector3d_axes2(&world[i].forward, &world[i].up))
 			continue;
-		matrices[i].scale = 1.0f;
+		matrices[i].scale = world[i].scale;
 		matrices[i].forward = world[i].forward;
 		matrices[i].left = world[i].left;
 		matrices[i].up = world[i].up;
