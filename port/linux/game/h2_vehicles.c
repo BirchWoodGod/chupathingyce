@@ -280,8 +280,8 @@ static struct h2v_rename const h2v_spectre_names[] =
 };
 
 static struct h2v_seat_name const h2v_banshee_seats[] = { { "G-driver", "banshee_d", NULL }, { NULL, NULL, NULL } };
-/* (the campaign's: the Pelican - its pilot; its troops' seats not yet - and
-the Prophets' gravity thrones) */
+/* (the campaign's: the Pelican - its pilot the stand-in's seat, its troops'
+seats Halo 2's own, h2v_seats_write - and the Prophets' gravity thrones) */
 static struct h2v_seat_name const h2v_pelican_seats[] = { { "G-driver", "pelican_d", NULL }, { NULL, NULL, NULL } };
 /* (the campaign's Phantom: its pilot the stand-in's seat; its troops' and
 cargo seats Halo 2's own, h2v_seats_write's own_seats) */
@@ -2948,11 +2948,12 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		if (n->marker)
 			snprintf(seats[i].marker_name, sizeof(seats[i].marker_name), "%s", n->marker);
 	}
-	/* (a campaign vehicle on another's rig - the Phantom -: each Halo 2 seat
+	/* (a campaign vehicle on another's rig - the Phantom, the Pelican -: each Halo 2 seat
 	its stand-in has none for its own, the stand-in's first seat's copy at
 	Halo 2's marker - its troops' and cargo seats, no driver's or gunner's,
 	seen in third person, no huds -, as many as this engine's 16 hold) */
-	if (h2v_kinds[v->kind].seat_names && h2v_kinds[v->kind].own_graph && !strcmp(h2v_kinds[v->kind].collection, "phantom"))
+	if (h2v_kinds[v->kind].seat_names && h2v_kinds[v->kind].own_graph &&
+		(!strcmp(h2v_kinds[v->kind].collection, "phantom") || !strcmp(h2v_kinds[v->kind].collection, "pelican")))
 	{
 		long template = count;
 

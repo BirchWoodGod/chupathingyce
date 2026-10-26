@@ -1358,6 +1358,17 @@ static struct
 	{ "phantom_p_c01", { "phantom_p_c01", NULL } },
 	{ "phantom_p_c02", { "phantom_p_c02", NULL } },
 	{ "phantom_p_c03", { "phantom_p_c03", NULL } },
+	/* (the Pelican's troops: their enter and exit) */
+	{ "pelican_p_l01", { "pelican_p_l01", NULL } },
+	{ "pelican_p_l02", { "pelican_p_l02", NULL } },
+	{ "pelican_p_l03", { "pelican_p_l03", NULL } },
+	{ "pelican_p_l04", { "pelican_p_l04", NULL } },
+	{ "pelican_p_l05", { "pelican_p_l05", NULL } },
+	{ "pelican_p_r01", { "pelican_p_r01", NULL } },
+	{ "pelican_p_r02", { "pelican_p_r02", NULL } },
+	{ "pelican_p_r03", { "pelican_p_r03", NULL } },
+	{ "pelican_p_r04", { "pelican_p_r04", NULL } },
+	{ "pelican_p_r05", { "pelican_p_r05", NULL } },
 	/* (boarding, h2_caps_boarding: the vehicles' boarding seats' labels) */
 	{ "warthog_b_d", { "warthog_b_d", NULL } },
 	{ "warthog_b_p", { "warthog_b_p", NULL } },
