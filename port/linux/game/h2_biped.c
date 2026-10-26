@@ -126,6 +126,10 @@ struct made_part
 	unsigned short *strip;
 	float centroid[3];
 	short centroid_node;
+	/* (the host's spill file: vertices_spill) its vertices there, its
+	strip right after them */
+	boolean spilled;
+	unsigned long spill;
 };
 
 struct made_geometry
@@ -1346,6 +1350,39 @@ H2_ALIGN static boolean variant_permutation(struct h2_cache *cache, long hlmt_ta
 
 /* a render model read and made (its nodes, markers, regions, shaders and
 geometries) */
+/* (the Vita tier) a model's vertices and strips put in the host's spill
+file once finished - the player models', 4-6 MB on a campaign level, else
+held through the build's peak as the level's tag data is made - and read
+back into the tag data as written (model_write) */
+H2_ALIGN static void vertices_spill(struct h2_biped_host const *host, struct made_biped *biped)
+{
+	long g, p;
+
+	if (!host->spill_put || !host->spill_get)
+		return;
+	for (g = 0; g < biped->geometry_count; g++)
+	{
+		for (p = 0; p < biped->geometries[g].part_count; p++)
+		{
+			struct made_part *part = &biped->geometries[g].parts[p];
+			unsigned long vertex_bytes = (unsigned long)part->vertex_count * VERTEX_SIZE, strip;
+
+			if (part->spilled || !part->vertices || !part->strip)
+				continue;
+			if (!host->spill_put(host->context, part->vertices, vertex_bytes, &part->spill) ||
+				!host->spill_put(host->context, part->strip, (unsigned long)part->strip_count * 2, &strip))
+			{
+				return;
+			}
+			free(part->vertices);
+			free(part->strip);
+			part->vertices = NULL;
+			part->strip = NULL;
+			part->spilled = TRUE;
+		}
+	}
+}
+
 H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made_biped *biped, long model_tag)
 {
 	struct h2_cache *cache = host->cache;
@@ -1507,6 +1544,7 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 	if (!biped->region_count || !biped->geometry_count)
 		return FALSE;
 	vertices_finish(biped);
+	vertices_spill(host, biped);
 	/* markers: Halo 2's names with spaces for underscores (this engine's
 	"right hand"), sorted as model_find_marker searches them; one on every
 	region (-1) put on the first region's permutations */
@@ -1879,8 +1917,21 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 			if (host->failed(c))
 				break;
 			next_buffer++;
-			memcpy(host->at(c, vertices), part->vertices, (unsigned long)part->vertex_count * VERTEX_SIZE);
-			memcpy(host->at(c, strip), part->strip, (unsigned long)part->strip_count * 2);
+			if (part->spilled)
+			{
+				unsigned long vertex_bytes = (unsigned long)part->vertex_count * VERTEX_SIZE;
+
+				if (!host->spill_get(c, host->at(c, vertices), vertex_bytes, part->spill) ||
+					!host->spill_get(c, host->at(c, strip), (unsigned long)part->strip_count * 2, part->spill + vertex_bytes))
+				{
+					return FALSE;
+				}
+			}
+			else
+			{
+				memcpy(host->at(c, vertices), part->vertices, (unsigned long)part->vertex_count * VERTEX_SIZE);
+				memcpy(host->at(c, strip), part->strip, (unsigned long)part->strip_count * 2);
+			}
 			write32(host->at(c, host->vertex_table + 12 * vb + 4), host->link + vertices);
 			write32(host->at(c, host->index_table + 12 * ib + 4), host->link + strip);
 			o = host->at(c, parts + CE_MODEL_PART_SIZE * j);
@@ -2027,17 +2078,53 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 			host->reference(c, root + offsetof(struct collision_model, resistance.area_damage_effect), 'effe', host->tag_id(c, blood));
 	}
 	damage_write(host, biped, root);
-	/* Halo 2's materials: the stock model's by name */
+	/* Halo 2's materials: the stock model's by name; a "shield" (the
+	Jackal's arm shield: Halo 2's damage section "shield", absorbs body
+	damage, no vitality of its own - it takes every hit and is not broken)
+	one more material of this engine's, a hit on it hurting nothing, its
+	impacts an energy shield's */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;
 	if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
 	{
+		short shield_material = NONE;
+
 		for (i = 0; i < material_count && i < MAXIMUM_MATERIALS; i++)
 		{
 			char name[64];
 
 			name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
 			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
+			if (!strcmp(name, "shield"))
+			{
+				if (shield_material == NONE)
+				{
+					unsigned long field = root + offsetof(struct collision_model, resistance.materials);
+					long count = (long)read32(host->at(c, field));
+					unsigned long old = read32(host->at(c, field + 4));
+
+					if (count > 1 && old >= host->link)
+					{
+						unsigned long copy = host->block(c, field, count + 1, sizeof(struct damage_resistance_material));
+						struct damage_resistance_material *m;
+
+						if (host->failed(c))
+							return FALSE;
+						memmove(host->at(c, copy), host->at(c, old - host->link), sizeof(struct damage_resistance_material) * (size_t)count);
+						m = (struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material) * (unsigned long)count);
+						*m = *(struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material));
+						snprintf(m->name, sizeof(m->name), "shield");
+						m->material_type = 30;      /* (the Elite's energy shield's impacts) */
+						m->shield_leak_fraction = 0.0f;
+						m->shield_damage_multiplier = 0.0f;
+						m->body_damage_multiplier = 0.0f;
+						shield_material = (short)count;
+						platform_log("h2 bipeds: %s: its shield a material of its own (%d): hits on it absorbed", biped->name, shield_material);
+					}
+				}
+				if (shield_material != NONE)
+					material_map[i] = shield_material;
+			}
 		}
 	}
 	/* (the collision model's nodes: the model's of the same names - a node
