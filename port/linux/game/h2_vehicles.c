@@ -285,7 +285,7 @@ the Prophets' gravity thrones) */
 static struct h2v_seat_name const h2v_pelican_seats[] = { { "G-driver", "pelican_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_throne_seats[] = { { "G-driver", "throne_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d", NULL }, { NULL, NULL, NULL } };
-static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_ap_d", "gunner" }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
 
 static struct h2v_seat_name const h2v_scorpion_seats[] =
 {
