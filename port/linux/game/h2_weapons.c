@@ -2415,6 +2415,8 @@ H2_ALIGN static boolean h2w_model_finish(struct build *build, struct h2w_model *
 	build->models[build->model_count] = *model;
 	memset(model, 0, sizeof(*model));
 	m->model = build->model_count++;
+	/* (in the spill file until its tags are written) */
+	models_spill(&build->models[m->model], 1);
 
 	return TRUE;
 }

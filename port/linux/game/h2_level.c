@@ -352,6 +352,10 @@ struct model_part_made
 	/* (a model of regions, model_made's regions) its region and
 	permutation; MODEL_PERMUTATION_ALL: every permutation of its region */
 	unsigned char region, permutation;
+	/* (the Vita tier) its vertices and strip in the spill file, there
+	(models_spill), the strip right after the vertices */
+	boolean spilled;
+	unsigned long spill;
 };
 
 enum
@@ -701,6 +705,11 @@ H2_ALIGN void h2_level_window_free(void *p, unsigned long size)
 	window_free(p, size);
 }
 
+/* (the build's spill file, below) */
+H2_ALIGN static boolean spill_enabled(void);
+H2_ALIGN static boolean spill_put(void const *data, unsigned long size, unsigned long *offset);
+H2_ALIGN static boolean spill_get(void *data, unsigned long size, unsigned long offset);
+
 H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
 	if (b->failed)
@@ -733,6 +742,34 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 		}
 		else
 			data = realloc(b->data, capacity);
+		/* (the Vita tier: no room for the old and the new together - a
+		campaign level's tag data, 28 MB, past what the build's heap held -:
+		the old put in the spill file and let go first, then the new made
+		and the old read back into it) */
+		if (!data && b->data && b->size >= 1024 * 1024 && spill_enabled())
+		{
+			unsigned long offset;
+
+			if (spill_put(b->data, b->size, &offset))
+			{
+				window_free(b->data, b->capacity);
+				b->data = NULL;
+				b->capacity = 0;
+				data = window_alloc(capacity);
+				if (!data)
+					data = malloc(capacity);
+				if (data && !spill_get(data, b->size, offset))
+				{
+					window_free(data, capacity);
+					data = NULL;
+				}
+				if (!data)
+					b->size = 0;
+				else
+					platform_log("h2 level: a buffer of %lu KB grown to %lu KB through the spill file", b->size / 1024,
+						capacity / 1024);
+			}
+		}
 		if (!data)
 		{
 			b->failed = TRUE;
@@ -886,6 +923,68 @@ H2_ALIGN static boolean bytes_unspill(struct bytes *b, unsigned long offset)
 	}
 	b->capacity = size;
 	return spill_get(b->data, size, offset);
+}
+
+/* (the Vita tier) models' vertices and strips put in the spill file as
+each is made - the level objects', the weapons' and vehicles', 6-7 MB on a
+campaign level, else held through the build's peak as the tag data's room is
+made, and let go then only as holes in the build heap's blocks - and read back
+a model at a time as its tags are written (model_unspill); their nodes (only
+an object's own animation's, object_for) let go */
+H2_ALIGN static void models_spill(struct model_made *models, long count)
+{
+	long i, p;
+
+	if (!spill_enabled())
+		return;
+	for (i = 0; i < count; i++)
+	{
+		for (p = 0; p < models[i].part_count; p++)
+		{
+			struct model_part_made *part = &models[i].parts[p];
+			unsigned long strip;
+
+			if (part->spilled || !part->vertices || !part->strip)
+				continue;
+			if (!spill_put(part->vertices, part->vertex_bytes, &part->spill) ||
+				!spill_put(part->strip, part->strip_bytes, &strip))
+			{
+				/* (no room on the card: what is left stays in memory) */
+				platform_log("h2 level: the spill file cannot be written: the models stay in memory");
+				return;
+			}
+			free(part->vertices);
+			free(part->strip);
+			free(part->nodes);
+			part->vertices = NULL;
+			part->strip = NULL;
+			part->nodes = NULL;
+			part->spilled = TRUE;
+		}
+	}
+}
+
+/* and one read back */
+H2_ALIGN static boolean model_unspill(struct model_made *model)
+{
+	long p;
+
+	for (p = 0; p < model->part_count; p++)
+	{
+		struct model_part_made *part = &model->parts[p];
+
+		if (!part->spilled)
+			continue;
+		part->vertices = malloc(part->vertex_bytes ? part->vertex_bytes : 1);
+		part->strip = malloc(part->strip_bytes ? part->strip_bytes : 1);
+		if (!part->vertices || !part->strip || !spill_get(part->vertices, part->vertex_bytes, part->spill) ||
+			!spill_get(part->strip, part->strip_bytes, part->spill + part->vertex_bytes))
+		{
+			return FALSE;
+		}
+		part->spilled = FALSE;
+	}
+	return TRUE;
 }
 
 /* the selected structure BSP's materials' buffers put in the spill file
@@ -7556,6 +7655,8 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 			fprintf(stderr, "h2 level: gear %s: %.3f turns a second about axis %d (size %.2f %.2f %.2f)\n", o->name, o->velocity,
 				thinnest, size[0], size[1], size[2]);
 	}
+	/* (its model made: in the spill file until its tags are written) */
+	models_spill(&build->models[model], 1);
 	return (short)build->object_count++;
 }
 
@@ -9516,8 +9617,8 @@ static unsigned long heap_in_use(void)
 static unsigned long heap_base, heap_peak;
 #define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; \
 	if (getenv("HALO_H2_DEBUG")) { unsigned long own_, own_peak_, own_blocks_; h2_build_heap_figures(&own_, &own_peak_, &own_blocks_); \
-	fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB), own heap %lu KB (peak %lu KB)\n", __LINE__, \
-		(in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024, own_ / 1024, own_peak_ / 1024); \
+	fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB), own heap %lu KB (peak %lu KB) in %lu KB of blocks\n", __LINE__, \
+		(in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024, own_ / 1024, own_peak_ / 1024, own_blocks_ / 1024); \
 	if (getenv("HALO_H2_TRACE_LINE") && atoi(getenv("HALO_H2_TRACE_LINE")) == __LINE__) h2_build_heap_trace_log("a heap sample"); } } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
@@ -11496,6 +11597,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			window_free(kit, kit_info.tags_size);
 			kit = NULL;
 		}
+		models_spill(build->models, build->model_count);
 		/* (a campaign level's tags 18-28 MB, a multiplayer level's 15-21 MB;
 		less if there is no room for that much, 2 MB at a time) */
 		{
@@ -13193,6 +13295,11 @@ H2_ALIGN static boolean h2_level_build_made(
 					writef(region_at(&tags, node + 0x68 + 20), 1.0f);
 					writef(region_at(&tags, node + 0x68 + 36), 1.0f);
 				}
+				if (!model_unspill(model))
+				{
+					build_fail(build, "the spill file cannot be read");
+					goto done;
+				}
 				model_markers_write(build, &tags, root, model);
 				if (model->regions)
 				{
@@ -13287,6 +13394,15 @@ H2_ALIGN static boolean h2_level_build_made(
 						region_reference(&tags, shaders + 0x20 * entry, 'soso', tag_id(soso_first + shader_soso[part->shader]));
 					else
 						region_reference(&tags, shaders + 0x20 * entry, sh->group, tag_id(shader_first + part->shader));
+				}
+				/* (its vertices and strips written: let go, those read back
+				from the spill file at once) */
+				for (k = 0; k < model->part_count; k++)
+				{
+					free(model->parts[k].vertices);
+					free(model->parts[k].strip);
+					model->parts[k].vertices = NULL;
+					model->parts[k].strip = NULL;
 				}
 			}
 			if (getenv("HALO_H2_DEBUG"))
@@ -13556,6 +13672,24 @@ H2_ALIGN static boolean h2_level_build_made(
 			}
 		}
 
+		/* (the models' vertices, strips and nodes: their tags are written -
+		the weapons and vehicles read only the models' sizes and regions
+		from here on; let go before the weapons', player models' and AI's
+		tags grow the tag data, the build's peak) */
+		for (i = 0; i < build->model_count; i++)
+		{
+			long p;
+
+			for (p = 0; p < build->models[i].part_count; p++)
+			{
+				free(build->models[i].parts[p].vertices);
+				free(build->models[i].parts[p].strip);
+				free(build->models[i].parts[p].nodes);
+				build->models[i].parts[p].vertices = NULL;
+				build->models[i].parts[p].strip = NULL;
+				build->models[i].parts[p].nodes = NULL;
+			}
+		}
 		HEAP_SAMPLE();
 		/* the weapons made (their models' nodes, their tags) */
 		if (!getenv("HALO_H2_NO_TRIM"))
@@ -13761,21 +13895,6 @@ H2_ALIGN static boolean h2_level_build_made(
 		bipeds = NULL;
 		h2_ai_free(h2ai);
 		h2ai = NULL;
-		/* (and the models' vertices, strips and nodes: their tags written) */
-		for (i = 0; i < build->model_count; i++)
-		{
-			long p;
-
-			for (p = 0; p < build->models[i].part_count; p++)
-			{
-				free(build->models[i].parts[p].vertices);
-				free(build->models[i].parts[p].strip);
-				free(build->models[i].parts[p].nodes);
-				build->models[i].parts[p].vertices = NULL;
-				build->models[i].parts[p].strip = NULL;
-				build->models[i].parts[p].nodes = NULL;
-			}
-		}
 		/* the lightmaps' bitmap: an image an atlas */
 		{
 			unsigned long root = region_alloc(&tags, 108);
