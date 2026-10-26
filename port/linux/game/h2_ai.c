@@ -1934,6 +1934,9 @@ static struct
 	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
 	its ticks backing off from what stops it */
 	short drive_stuck[RT_MAXIMUM_ACTORS], drive_reverse[RT_MAXIMUM_ACTORS];
+	/* (a driver this engine drives: its ticks without a path to its command
+	script's point) */
+	short drive_pathless[RT_MAXIMUM_ACTORS];
 	struct rt_command_script command_scripts[RT_MAXIMUM_COMMAND_SCRIPTS];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
@@ -1975,6 +1978,7 @@ static struct
 	long cargo_marker_missing;
 	long flights, drives, scenes, drive_unsticks, flier_shots;
 	long initial_orders, initial_orders_logged;
+	long drives_taken_over;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -4775,13 +4779,32 @@ H2_ALIGN void h2_ai_actor_output(
 		}
 		return;
 	}
-	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown ||
-		!(vehicle = object_try_and_get(unit->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle ||
-		vehicle_scripted_flier(unit->object.parent_object_index))
+	if (!(vehicle = object_try_and_get(unit->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle ||
+		vehicle_scripted_flier(unit->object.parent_object_index) ||
+		unit_get(unit->object.parent_object_index)->unit.driver_object_index != actor->meta.unit_index)
 	{
 		return;
 	}
 	c = command_script_of_actor(actor_index);
+	/* (a driver this engine's AI drives - a Ghost, a Shadow -: its own,
+	unless a command script sends it somewhere it finds no path to for a
+	second: then Halo 2's mesh, as for a Warthog - 03a e13's second Shadow
+	sat at its start, every cs_go_to timing out) */
+	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+
+		if (absolute >= RT_MAXIMUM_ACTORS || !c || !(c->flags & CS_MOVE) || actor->control.path.path.valid)
+		{
+			if (absolute < RT_MAXIMUM_ACTORS)
+				rt.drive_pathless[absolute] = 0;
+			return;
+		}
+		if (++rt.drive_pathless[absolute] < 30)
+			return;
+		if (rt.drive_pathless[absolute] == 30)
+			rt.drives_taken_over++;
+	}
 	object_get_origin(unit->object.parent_object_index, &origin);
 	if (actor->control.moving && actor->control.path.path.valid)
 	{
@@ -4920,6 +4943,8 @@ H2_ALIGN void h2_ai_actor_output(
 			rt.routes[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] &&
 			rt.routes[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS]->count ? "Halo 2's mesh" : "straight",
 			actor->output.throttle.i, rt.drive_unsticks);
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0 && actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown)
+		platform_log("h2 ai:   (a driver this engine drives, pathless: %ld taken over)", rt.drives_taken_over);
 	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		platform_log("h2 ai:   its pathfinding surface %ld, destination %d (surface %ld), path valid %d, moving %d", actor->input.pathfinding_surface_index,
 			actor->orders.move.destination.destination_type, c ? c->move_surface : -2L, actor->control.path.path.valid, actor->control.moving);
