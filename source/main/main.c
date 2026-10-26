@@ -5779,6 +5779,15 @@ static void main_test_commands_update(
 			platform_log("test command: bipedsay %s: %s", commands[index].command + 10,
 				main_test_biped != NONE && h2_cinematics_face_start(main_test_biped, commands[index].command + 10) ? "its face moves" : "no face");
 		}
+		/* "@bipedvariant name": @bipedcam's biped shows its model's variant so
+		named (h2_ai.c) */
+		else if (!strncmp(commands[index].command, "@bipedvariant ", 14))
+		{
+			extern boolean h2_ai_object_variant_named(long object_index, char const *name);
+
+			platform_log("test command: bipedvariant %s: %s", commands[index].command + 14,
+				h2_ai_object_variant_named(main_test_biped, commands[index].command + 14) ? "shown" : "no such variant");
+		}
 		/* "@bipedgone": the last biped @biped made deleted */
 		else if (!strcmp(commands[index].command, "@bipedgone"))
 		{
