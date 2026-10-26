@@ -280,9 +280,12 @@ static struct h2v_rename const h2v_spectre_names[] =
 };
 
 static struct h2v_seat_name const h2v_banshee_seats[] = { { "G-driver", "banshee_d", NULL }, { NULL, NULL, NULL } };
-/* (the campaign's: the Pelican - its pilot; its troops' seats not yet - and
-the Prophets' gravity thrones) */
+/* (the campaign's: the Pelican - its pilot the stand-in's seat, its troops'
+seats Halo 2's own, h2v_seats_write - and the Prophets' gravity thrones) */
 static struct h2v_seat_name const h2v_pelican_seats[] = { { "G-driver", "pelican_d", NULL }, { NULL, NULL, NULL } };
+/* (the campaign's Phantom: its pilot the stand-in's seat; its troops' and
+cargo seats Halo 2's own, h2v_seats_write's own_seats) */
+static struct h2v_seat_name const h2v_phantom_seats[] = { { "G-driver", "phantom_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_throne_seats[] = { { "G-driver", "throne_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
@@ -394,6 +397,14 @@ static struct h2v_kind
 		},
 		NULL, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
 		h2v_pelican_seats, TRUE,
+	},
+	{
+		"phantom", "vehicles\\ghost\\ghost_mp", h2v_banshee_skeleton, 5, h2v_banshee_names,
+		{
+			{ "objects\\vehicles\\phantom\\phantom", { 0.0f, 0.0f, 0.0f } },
+		},
+		"objects\\vehicles\\phantom\\plasma_turret\\weapons\\phantom_turret", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
+		h2v_phantom_seats, TRUE,
 	},
 	{
 		"gravity_throne", "vehicles\\ghost\\ghost_mp", h2v_banshee_skeleton, 5, h2v_banshee_names,
@@ -543,6 +554,7 @@ struct h2v_vehicle
 	struct
 	{
 		char label[32];
+		char marker[32];        /* (its marker name, 8) */
 		float maximum_relative_velocity;
 		float entry_radius;         /* (0x98) how near a unit is to enter it (Halo 2's 1.25..2; this engine's 1) */
 		unsigned long flags;
@@ -2254,6 +2266,8 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 
 					if (h2_cache_string(cache, h2_cache_read32(cache, at + 4), v->seats[v->seat_count].label, sizeof(v->seats[0].label)))
 					{
+						if (!h2_cache_string(cache, h2_cache_read32(cache, at + 8), v->seats[v->seat_count].marker, sizeof(v->seats[0].marker)))
+							v->seats[v->seat_count].marker[0] = 0;
 						v->seats[v->seat_count].flags = h2_cache_read32(cache, at);
 						v->seats[v->seat_count].entry_radius = h2w_read_real(cache, at + 0x98);
 						if (getenv("HALO_H2_DEBUG"))
@@ -3111,6 +3125,51 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		snprintf(seats[i].label, sizeof(seats[i].label), "%s", n->h2);
 		if (n->marker)
 			snprintf(seats[i].marker_name, sizeof(seats[i].marker_name), "%s", n->marker);
+	}
+	/* (a campaign vehicle on another's rig - the Phantom, the Pelican -: each Halo 2 seat
+	its stand-in has none for its own, the stand-in's first seat's copy at
+	Halo 2's marker - its troops' and cargo seats, no driver's or gunner's,
+	seen in third person, no huds -, as many as this engine's 16 hold) */
+	if (h2v_kinds[v->kind].seat_names && h2v_kinds[v->kind].own_graph &&
+		(!strcmp(h2v_kinds[v->kind].collection, "phantom") || !strcmp(h2v_kinds[v->kind].collection, "pelican")))
+	{
+		long template = count;
+
+		for (k = 0; k < v->seat_count && count < 16; k++)
+		{
+			struct unit_seat *b;
+
+			for (i = 0; i < count && strcmp(seats[i].label, v->seats[k].label); i++)
+				;
+			if (i < count)
+				continue;
+			b = &seats[count++];
+			*b = seats[0];
+			snprintf(b->label, sizeof(b->label), "%s", v->seats[k].label);
+			if (v->seats[k].marker[0])
+			{
+				char *c;
+
+				/* (its markers named with spaces, h2_weapons.c's h2w_name) */
+				snprintf(b->marker_name, sizeof(b->marker_name), "%s", v->seats[k].marker);
+				for (c = b->marker_name; *c; c++)
+				{
+					if (*c == '_')
+						*c = ' ';
+				}
+			}
+			b->flags &= ~((1UL << _unit_seat_driver_bit) | (1UL << _unit_seat_gunner_bit) | (1UL << _unit_seat_first_person_camera_bit));
+			b->flags |= 1UL << _unit_seat_third_person_camera_bit;
+			b->seat_huds.count = 0;
+			b->seat_huds.address = 0;
+			/* (no camera tracks: a block is one seat's, the tag check's
+			rule; no player rides these) */
+			b->camera.unit_camera_tracks.count = 0;
+			b->camera.unit_camera_tracks.address = 0;
+			b->built_in_actor_reference.index = NONE;
+		}
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 vehicles: %s: %ld seats of Halo 2's own added", v->name, count - template);
 	}
 	/* (each seat Halo 2's flags: who may sit there - units.c's
 	unit_can_enter_seat: the Scorpion's riders are none of the players') */
