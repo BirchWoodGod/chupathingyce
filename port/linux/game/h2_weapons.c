@@ -6128,8 +6128,11 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				if (w->barrel_flags & (1UL << k))
 					flags |= 1UL << barrel_bits[k];
 			}
-			/* (Halo 2's latch: one shot a pull) */
-			if (w->trigger_behavior == 1 || w->trigger_behavior == 5)
+			/* (Halo 2's latch: one shot - one burst - a pull; its
+			latch-zoom, 4, the battle rifle's and carbine's, latches too:
+			MCC's battle rifle fires one 3-round burst a pull, held or
+			tapped - the owner's Outskirts footage) */
+			if (w->trigger_behavior == 1 || w->trigger_behavior == 4 || w->trigger_behavior == 5)
 				flags |= FLAG(_weapon_trigger_latched_bit);
 			else
 				flags &= ~FLAG(_weapon_trigger_latched_bit);
