@@ -45,6 +45,7 @@ is used for. No Bungie text is kept here.
 #include "cseries.h"
 #include "h2_scripts.h"
 #include "game/cheats.h"
+#include "units/bipeds.h"
 #include "devices/device_definitions.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
@@ -412,7 +413,7 @@ static long no_op_statements_remove(unsigned char *raw, long count, char const *
 			before = child & 0xFFFF;
 		}
 	}
-	for (i = 0; i < count && used - removed > H2_SCRIPTS_MAXIMUM_NODES; i++)
+	for (i = 0; i < count && used - removed > H2_SCRIPTS_MAXIMUM_NODES - H2_SCRIPTS_CONSOLE_ROOM; i++)
 	{
 		unsigned char *n = raw + H2_NODE_SIZE * i;
 		unsigned long name_offset, parent_name_offset;
@@ -483,11 +484,14 @@ H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_h
 		if (get16(h))
 			used++;
 	}
-	if (count > H2_SCRIPTS_MAXIMUM_NODES)
+	/* (room kept for the console's own commands: 04b's scripts filled the
+	array and every console command failed, "i couldn't allocate a syntax
+	node") */
+	if (count > H2_SCRIPTS_MAXIMUM_NODES - H2_SCRIPTS_CONSOLE_ROOM)
 	{
 		long new_count = 0;
 
-		if (used > H2_SCRIPTS_MAXIMUM_NODES)
+		if (used > H2_SCRIPTS_MAXIMUM_NODES - H2_SCRIPTS_CONSOLE_ROOM)
 			removed = no_op_statements_remove(raw, count, strings, string_bytes, used);
 		if (used - removed > H2_SCRIPTS_MAXIMUM_NODES)
 		{
@@ -527,6 +531,8 @@ H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_h
 		used = new_count;
 	}
 	maximum = count > CE_SHIPPED_NODES ? (unsigned long)count : CE_SHIPPED_NODES;
+	if ((long)maximum < used + H2_SCRIPTS_CONSOLE_ROOM)
+		maximum = (unsigned long)MIN(used + H2_SCRIPTS_CONSOLE_ROOM, H2_SCRIPTS_MAXIMUM_NODES);
 	size = CE_DATA_ARRAY_HEADER + maximum * H2_NODE_SIZE;
 	syntax = calloc(size, 1);
 	if (!syntax)
@@ -3327,6 +3333,71 @@ static void report(char const *why)
 }
 
 /* the players' units in an enabled kill volume killed */
+/* a player's unit outside the loaded structure BSP (fallen out of the
+world, or put there) a second: killed, as Halo 2 kills a player who falls
+out of its level - or, with cheat_deathless_player, put back where it last
+stood in the world. Nothing halts on a unit left outside */
+static void players_out_of_world_update(void)
+{
+	enum { PLAYERS = 4 };
+	static real_point3d last_inside[PLAYERS];
+	static long outside_ticks[PLAYERS];
+	static boolean inside_seen[PLAYERS];
+	static void const *scenario_seen;
+	long player_index;
+	short k = 0;
+
+	if (scenario_seen != global_scenario_get())
+	{
+		scenario_seen = global_scenario_get();
+		memset(outside_ticks, 0, sizeof(outside_ticks));
+		memset(inside_seen, 0, sizeof(inside_seen));
+	}
+	if (cinematic_in_progress())
+		return;
+	for (player_index = data_next_index(player_data, NONE); player_index != NONE && k < PLAYERS;
+		player_index = data_next_index(player_data, player_index), k++)
+	{
+		struct player_datum *player = player_get(player_index);
+		struct object_datum *unit;
+
+		if (player->unit_index == NONE || !(unit = object_try_and_get(player->unit_index)) || object_dead(unit) ||
+			unit->object.parent_object_index != NONE)
+		{
+			outside_ticks[k] = 0;
+			continue;
+		}
+		if (unit->object.location.cluster_index != NONE)
+		{
+			outside_ticks[k] = 0;
+			last_inside[k] = unit->object.position;
+			inside_seen[k] = TRUE;
+			continue;
+		}
+		/* (falling: a unit outside the loaded BSP's clusters but on its feet -
+		05a's temple door seam - is left alone) */
+		if (unit->object.type == _object_type_biped && biped_get(player->unit_index)->biped.airborne_ticks < 30)
+		{
+			outside_ticks[k] = 0;
+			continue;
+		}
+		if (++outside_ticks[k] < 30)
+			continue;
+		outside_ticks[k] = 0;
+		if (cheat.deathless_player && inside_seen[k])
+		{
+			platform_log("h2 scripts: player %ld outside the world: put back at %.1f %.1f %.1f", player_index,
+				last_inside[k].x, last_inside[k].y, last_inside[k].z);
+			object_set_position(player->unit_index, &last_inside[k], NULL, NULL);
+		}
+		else if (!cheat.deathless_player)
+		{
+			platform_log("h2 scripts: player %ld outside the world: killed", player_index);
+			unit_kill(player->unit_index);
+		}
+	}
+}
+
 static void kill_volumes_update(void)
 {
 	long player_index;
@@ -3390,6 +3461,7 @@ void h2_scripts_update(void)
 	if (!h2_scripts_globals.count)
 		return;
 	device_animations_update();
+	players_out_of_world_update();
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
 	h2_cinematics_update();
