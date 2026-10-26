@@ -12071,6 +12071,17 @@ H2_ALIGN static boolean h2_level_build_made(
 							snprintf((char *)o + 4, 32, "%s", name);
 						if (h)
 							memcpy(o + 0x30, h + 0xC, 48);
+						/* (a volume Halo 2 attaches to an object's node - its
+						object name 4, its node's name, a string id, 8: 03b's
+						Scarab's tv_scarab... - kept in the unused bytes 0x24:
+						a mark, the object name, the node name's string id;
+						scenario.c tests it where the node is) */
+						if (h && read16(h + 4) >= 0)
+						{
+							write16(o + 0x24, 0xB7B7);
+							write16(o + 0x26, read16(h + 4));
+							write32(o + 0x28, read32(h + 8));
+						}
 					}
 				}
 				else

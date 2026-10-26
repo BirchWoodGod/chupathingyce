@@ -472,3 +472,65 @@ char const *h2_campaign_next_level(
 
 	return NULL;
 }
+
+/* (scenario.c) a Halo 2 trigger volume attached to an object's node (h2_level.c
+writes the object name at its unused 0x26 and the node name's string id at
+0x28): that node's matrix now, NULL while the object is not there. The node
+is found by name in the object's model once a map */
+#include "h2_cache.h"
+#include "h2_scripts.h"
+#include "models/model_definitions.h"
+#include "objects/objects.h"
+#include "objects/object_definitions.h"
+
+real_matrix4x3 const *h2_trigger_volume_node_matrix(
+	short trigger_volume_index)
+{
+	enum { MAXIMUM_VOLUMES = 1024 };
+	static void const *scenario_seen;
+	static short nodes[MAXIMUM_VOLUMES];
+	struct scenario *scenario = global_scenario_get();
+	struct scenario_trigger_volume const *volume;
+	short name_index;
+	long object_index;
+
+	if (!scenario || trigger_volume_index < 0 || trigger_volume_index >= scenario->trigger_volumes.count ||
+		trigger_volume_index >= MAXIMUM_VOLUMES)
+	{
+		return NULL;
+	}
+	if (scenario_seen != scenario)
+	{
+		short k;
+
+		scenario_seen = scenario;
+		for (k = 0; k < MAXIMUM_VOLUMES; k++)
+			nodes[k] = -2;
+	}
+	volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, trigger_volume_index, struct scenario_trigger_volume);
+	name_index = *(short const *)(volume->unused + 2);
+	if (name_index < 0 || name_index >= scenario->object_names.count ||
+		(object_index = object_index_from_name_index(name_index)) == NONE || !object_try_and_get(object_index))
+	{
+		return NULL;
+	}
+	if (nodes[trigger_volume_index] == -2)
+	{
+		struct object_definition *definition = object_definition_get(object_get(object_index)->definition_index);
+		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+		char node_name[64];
+		short n;
+
+		nodes[trigger_volume_index] = 0;
+		if (model && h2_scripts_cache() &&
+			h2_cache_string(h2_scripts_cache(), *(unsigned long const *)(volume->unused + 4), node_name, sizeof(node_name)))
+		{
+			for (n = 0; n < model->nodes.count; n++)
+			{
+				if (!strcasecmp(TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node)->name, node_name))
+					nodes[trigger_volume_index] = n;
+			}
+		}
+	}
+	return object_get_node_matrix(object_index, nodes[trigger_volume_index]);
+}

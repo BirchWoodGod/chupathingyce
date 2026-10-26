@@ -41,6 +41,8 @@ enum
 	array's count is a short): 00a 9025, 01a 7221, 03a 22185; 04b's 37509
 	and 05a's 29942+ are over or near it */
 	H2_SCRIPTS_MAXIMUM_NODES = 0x7FFF,
+	/* (the nodes kept free for the console's commands) */
+	H2_SCRIPTS_CONSOLE_ROOM = 1024,
 };
 
 /* ---------- structures */
