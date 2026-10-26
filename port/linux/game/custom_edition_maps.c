@@ -68,6 +68,7 @@ in lines of about 20 characters.
 #include "png_files.h"
 #include "custom_edition_cache.h"
 #include "custom_edition_maps.h"
+#include "h2_level.h"
 #include "map_checks.h"
 #include "crossplay_maps.h"
 #include "network_game_record.h"
@@ -1452,6 +1453,21 @@ struct bitmap_data *custom_edition_maps_picture(
 }
 
 
+/* whether the maps folder's name.map is a Halo 2 map (MCC's or the
+Xbox's), which h2_level.c makes a level of on this machine */
+static boolean halo2_level_map(
+	char const *name)
+{
+	char file[300];
+	short format;
+
+	if (!name || !name[0])
+		return FALSE;
+	snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), name);
+	format = map_format_of_file(file);
+	return format == _map_format_halo2_mcc || format == _map_format_halo2_xbox;
+}
+
 unsigned long custom_edition_maps_network_identity(
 	char const *level_name)
 {
@@ -1480,6 +1496,10 @@ unsigned long custom_edition_maps_network_identity(
 		return local.file == _crossplay_map_file_custom_edition ? local.version : 0;
 	}
 	name = tag_name_strip_path(level_name);
+	/* (a Halo 2 level this machine makes from the player's own MCC map:
+	the level it makes, h2_level.c - another player's must be the same) */
+	if (halo2_level_map(name))
+		return h2_level_network_identity(cache_files_map_directory(), name);
 	/* (a Halo PC map named as an Xbox level, which this machine plays with
 	PC maps on, custom_edition_cache.c: not the Xbox level, and said, so that
 	a player with the Xbox map does not load another map than the host's;
@@ -1509,6 +1529,27 @@ static boolean other_game_map(
 	return format != _map_format_unknown && format != _map_format_halo1;
 }
 
+boolean custom_edition_maps_h2_level_differs(
+	char const *level_name,
+	unsigned long host_identity)
+{
+	char const *name = level_name ? tag_name_strip_path(level_name) : "";
+	unsigned long identity;
+
+	if (!halo2_level_map(name))
+		return FALSE;
+	identity = h2_level_network_identity(cache_files_map_directory(), name);
+	if (host_identity && identity != host_identity)
+	{
+		error(_error_silent, "custom maps: this machine's Halo 2 level '%s' (0x%08lX) is not the host's (0x%08lX): "
+			"another MCC map, game version or tier", name, identity, host_identity);
+		return TRUE;
+	}
+	error(_error_silent, "custom maps: the host plays the Halo 2 level '%s', made here from this machine's map%s", name,
+		host_identity ? " (the same level)" : " (the host does not say which)");
+	return FALSE;
+}
+
 boolean custom_edition_maps_host_copy_matches(
 	char const *level_name,
 	unsigned long host_identity,
@@ -1535,6 +1576,9 @@ boolean custom_edition_maps_host_copy_matches(
 	Xbox's Halo 2 -, which its loader makes playable here from the
 	player's own file, as the host's did from its: map_loaders.c. Its
 	copies are not compared: played as this machine's) */
+	/* (a Halo 2 level: compared by custom_edition_maps_h2_level_differs) */
+	if (halo2_level_map(name))
+		return TRUE;
 	if (!identity && other_game_map(name))
 	{
 		error(_error_silent, "custom maps: the host plays '%s', this machine's map of another game: playing this machine's", name);

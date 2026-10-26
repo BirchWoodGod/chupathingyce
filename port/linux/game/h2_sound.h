@@ -115,6 +115,15 @@ boolean h2_sound_play_at(
 /* a Halo 2 sound (as above, or the level's own sound\\h2\\<name>) played
 once on an object (its root node: it moves with it); the sound (sound_stop_impulse stops it), NONE if there is
 none or it cannot be heard; *seconds its length */
+/* (h2_sound_play_on_object's object for a sound heard unspatialized) */
+#define H2_SOUND_UNSPATIALIZED (-2L)
+
+/* a Halo 2 sound played unspatialized - a radio line -: the sound, NONE if
+it could not be (its length in seconds) */
+long h2_sound_play_unspatialized(
+	char const *h2_name,
+	real *seconds);
+
 long h2_sound_play_on_object(
 	char const *h2_name,
 	long object_index,

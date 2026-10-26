@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 8,
+	H2_MATERIALS_BUILDER_VERSION = 10,
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -140,6 +140,9 @@ struct h2_material
 	boolean blended;
 	unsigned long specular_color, specular_glancing_color;
 	unsigned char lightmap_type;
+	/* (the shader's own "lightmap type", 0x40: 0 diffuse - no lightmap
+	specular -, 1 default, 2 dull, 3 shiny specular; -1 not read) */
+	signed char shader_lightmap_type;
 	/* (environment mapped templates) the cube, its tints and brightnesses,
 	looking along the surface (glancing) and into it */
 	long cube_tag;

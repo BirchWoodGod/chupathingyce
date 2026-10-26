@@ -93,6 +93,7 @@ symbols in this file:
 #include "sound/sound_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "unit_definitions.h"
+#include "game/players.h"
 
 /* port: the AI's speech goes to the clients' copies (port/linux/game/network_actors.c) */
 void network_actors_note_speech(long unit_index, long sound_definition_index);
@@ -295,6 +296,19 @@ short unit_test_speech(
 		while (vocalization_type != NONE);
 	}
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 character's line, its voice's (h2_sound.c): its vessel
+	the sound here, the line itself played as the speech starts */
+	if (sound_definition_index == NONE && vocalization_type != NONE)
+	{
+		extern char const *h2_sound_voice_line(char const *unit_definition_name, long unit_index, short vocalization_type);
+		extern long h2_sound_vessel(char const *h2_name);
+		char const *line = h2_sound_voice_line(tag_get_name(object_get(unit_index)->definition_index), unit_index, vocalization_type);
+
+		if (line)
+			sound_definition_index = h2_sound_vessel(line);
+	}
+#endif
 	if ((!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
 		priority == _unit_speech_death) &&
 		(AI_BEHAVIOR(force_vocalizations) || sound_definition_index != NONE))
@@ -1049,13 +1063,48 @@ void unit_dialogue_update(
 							(short)unit->unit.speech.current.vocalization_type, sound_definition_index);
 					}
 #endif
-					unit->unit.speech.impulse_sound_index = object_impulse_sound_new(
-						unit_index,
-						sound_definition_index,
-						node_index,
-						&position,
-						&forward,
-						1.0f);
+					{
+#ifdef HALO_LINUX
+						/* port: a Halo 2 character's line: its own (a script
+						group's line is one permutation of its vessel) */
+						extern char const *h2_sound_voice_line(char const *unit_definition_name, long unit_index,
+							short vocalization_type);
+						extern long h2_sound_play_on_object(char const *h2_name, long object_index, real *seconds);
+						char const *line = h2_sound_voice_line(tag_get_name(object_get(unit_index)->definition_index), unit_index,
+							(short)unit->unit.speech.current.vocalization_type);
+
+						if (line)
+							unit->unit.speech.impulse_sound_index = h2_sound_play_on_object(line, unit_index, NULL);
+						if (line && getenv("HALO_H2_VOICE_LOG"))
+						{
+							void platform_log(char const *format, ...);
+							long player_index = local_player_get_player_index(0);
+							long listener = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+							real distance = -1.0f;
+
+							if (listener != NONE && object_try_and_get(listener))
+							{
+								real_point3d a, b;
+
+								object_get_origin(unit_index, &a);
+								object_get_origin(listener, &b);
+								distance = distance3d(&a, &b);
+							}
+							platform_log("h2 voice: %s says %s (vocalization %d, %.1f units away): %s",
+								tag_get_name(object_get(unit_index)->definition_index), line,
+								(int)unit->unit.speech.current.vocalization_type, distance,
+								unit->unit.speech.impulse_sound_index != NONE ? "playing" : "not heard");
+						}
+						else
+#endif
+						unit->unit.speech.impulse_sound_index = object_impulse_sound_new(
+							unit_index,
+							sound_definition_index,
+							node_index,
+							&position,
+							&forward,
+							1.0f);
+					}
 					/* port: the AI's speech, heard on the clients too (they
 					play pain and death sounds themselves) */
 					if (unit->unit.player_index == NONE &&

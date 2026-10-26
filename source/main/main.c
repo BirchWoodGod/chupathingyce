@@ -4218,7 +4218,18 @@ void halt_and_catch_fire(
 		char const *text = error_get();
 		size_t length = text ? strlen(text) : 0;
 
-		platform_log("halt_and_catch_fire: the game halts on an error: ...%s", length > 1200 ? text + length - 1200 : text ? text : "");
+		/* (the first line too when the text is longer than the log keeps:
+		the error itself, the lines after it what followed - 03a's surfaces,
+		the reason only in debug.txt) */
+		if (length > 1200)
+		{
+			size_t first = strcspn(text, "\r\n");
+
+			platform_log("halt_and_catch_fire: the first error: %.*s%s", (int)(first > 1000 ? 1000 : first), text,
+				first > 1000 ? "..." : "");
+		}
+		platform_log("halt_and_catch_fire: the game halts on an error: %s%s", length > 1200 ? "..." : "",
+			length > 1200 ? text + length - 1200 : text ? text : "");
 	}
 #endif
 	if (!global_screenshot_count.halt_recursion_lock)
@@ -5406,6 +5417,58 @@ static void main_test_commands_update(
 							center.z, RADIANS_TO_DEGREES(facing) - yaw, text);
 						main_test_camera(text);
 					}
+				}
+			}
+		}
+		/* "@seatgo name seat": the first local player's unit stood at the
+		entrance of seat `seat` of the nearest vehicle so named, facing it
+		(a seat's action - entering, evicting a friendly rider - tested
+		as a player does it: the action button held next) */
+		else if (!strncmp(commands[index].command, "@seatgo ", 8))
+		{
+			extern boolean unit_get_seat_entrance_point(long unit_index, long target_unit_index, short seat_index,
+				real_point3d *entry_position, real_point3d *exit_position, real_point3d *seat_transform);
+			char name[64];
+			int seat = 0;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			long best = NONE;
+
+			if (player && player->unit_index != NONE && sscanf(commands[index].command + 8, "%63s %d", name, &seat) == 2)
+			{
+				struct object_iterator iterator;
+				struct object_datum *object;
+				real best_distance = 1e30f;
+				real_point3d origin;
+
+				object_get_origin(player->unit_index, &origin);
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					real d = distance_squared3d(&object->object.position, &origin);
+
+					if (strstr(tag_get_name(object->definition_index), name) && d < best_distance)
+					{
+						best = iterator.index;
+						best_distance = d;
+					}
+				}
+			}
+			if (best != NONE)
+			{
+				real_point3d entry, exit_point;
+
+				if (unit_get_seat_entrance_point(player->unit_index, best, (short)seat, &entry, &exit_point, NULL))
+				{
+					real_vector3d to;
+
+					object_set_position(player->unit_index, &entry, NULL, NULL);
+					vector_from_points3d(&entry, &exit_point, &to);
+					player_control_get(0)->desired_angles.yaw = (real)atan2(to.j, to.i) < 0.0f ? (real)atan2(to.j, to.i) + 2.0f * _pi :
+						(real)atan2(to.j, to.i);
+					player_control_get(0)->desired_angles.pitch = 0.0f;
+					platform_log("test command: seatgo %08lx seat %d at %.2f %.2f %.2f, occupant %08lx", (unsigned long)best, seat,
+						entry.x, entry.y, entry.z, (unsigned long)unit_seat_occupant(best, (short)seat));
 				}
 			}
 		}
@@ -7289,10 +7352,24 @@ void main_loop(
 						render_frame = main_globals.main_menu_scenario_loaded || main_globals.halt_time_scale;
 #endif
 					render_frame &= !game_engine_running() || game_time_get()>=3;
-
+#ifdef HALO_LINUX
+					/* (port: a failed structure bsp switch left none, the
+					main menu on its way: nothing drawn or moved in it -
+					game_time.c) */
+					if (!global_structure_bsp_get())
+					{
+						render_frame = FALSE;
+						simulate = FALSE;
+					}
+					else
+					{
+#endif
 					collision_log_continue_period(1);
 					director_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
 					observer_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
+#ifdef HALO_LINUX
+					}
+#endif
 #ifdef HALO_LINUX
 					/* (port: Forge's monitor, a spike: what it holds goes
 					where the camera just went, before the tick starts;

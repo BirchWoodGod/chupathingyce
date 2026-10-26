@@ -2201,7 +2201,10 @@ enum
 static struct
 {
 	long count;
-	struct rt_line { char name[12]; char sound[100]; } *lines;
+	/* (radio: its default sound effect's - 1 radio_default, heard unspatialized
+	wherever its speaker is; 2 radio_3d, the speaker's voice near, the radio's
+	far; 0 the speaker's voice) */
+	struct rt_line { char name[12]; char sound[100]; char radio; } *lines;
 	long played, not_played;
 } rt_dialogue;
 
@@ -2243,6 +2246,12 @@ H2_ALIGN static void dialogue_read(struct h2_cache *cache)
 			}
 			name = h2_cache_tag_name(cache, sound);
 			snprintf(l->sound, sizeof(l->sound), "%s", !strncmp(name, "sound\\", 6) ? name + 6 : name);
+			{
+				char effect[32] = "";
+
+				h2_cache_string(cache, h2_cache_read32(cache, lines + 0x10 * i + 0xC), effect, sizeof(effect));
+				l->radio = !strcmp(effect, "radio_default") ? 1 : !strncmp(effect, "radio", 5) ? 2 : 0;
+			}
 			rt_dialogue.count++;
 		}
 	}
@@ -2283,10 +2292,17 @@ H2_ALIGN static short dialogue_play(char const *line, long object_index)
 		{
 			real seconds = 0.0f;
 
-			if (object_index != NONE && object_try_and_get(object_index) &&
-				h2_sound_play_on_object(rt_dialogue.lines[i].sound, object_index, &seconds) != NONE && seconds > 0.0f)
+			/* (a radio line heard wherever its speaker is - radio_default
+			always, radio_3d when the speaker's own voice cannot be heard -, as
+			Halo 2 plays its mission dialogue's radio lines) */
+			if ((rt_dialogue.lines[i].radio != 1 && object_index != NONE && object_try_and_get(object_index) &&
+				h2_sound_play_on_object(rt_dialogue.lines[i].sound, object_index, &seconds) != NONE && seconds > 0.0f) ||
+				(rt_dialogue.lines[i].radio && h2_sound_play_unspatialized(rt_dialogue.lines[i].sound, &seconds) != NONE && seconds > 0.0f))
 			{
 				rt_dialogue.played++;
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: line '%s' (%s)%s", line, rt_dialogue.lines[i].sound,
+						rt_dialogue.lines[i].radio == 1 ? " on the radio" : rt_dialogue.lines[i].radio ? " (radio near or far)" : "");
 				return (short)MIN(seconds * 30.0f + 0.5f, 32000.0f);
 			}
 			break;
@@ -2533,7 +2549,12 @@ H2_ALIGN static long vehicle_tag_of(struct h2_cache *cache, struct h2_cache_tag 
 	}
 	name = h2_cache_tag_name(cache, tag);
 	last = strrchr(name, '\\');
-	snprintf(ce_name, sizeof(ce_name), "h2\\vehicles\\%s", last ? last + 1 : name);
+	/* (the campaign's plasma cannon: h2_level.c's alias, c_turret_mp) */
+	{
+		extern char const *h2_level_vehicle_alias(char const *last);
+
+		snprintf(ce_name, sizeof(ce_name), "h2\\vehicles\\%s", h2_level_vehicle_alias(last ? last + 1 : name));
+	}
 	if (strstr(ce_name, "_no_flare"))
 		*strstr(ce_name, "_no_flare") = 0;
 	return tag_loaded('vehi', ce_name);
