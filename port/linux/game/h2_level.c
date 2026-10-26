@@ -3596,7 +3596,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					/* (a cube map only: the template's other maps - its bump map,
 					its active camouflage's - are not made, which took their
 					room in the cache file for nothing) */
-					if (strstr(template_name, "env") && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
+					if ((strstr(template_name, "env") || strstr(template_name, "\\prt_")) && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
 						bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
 					{
 						int c;
