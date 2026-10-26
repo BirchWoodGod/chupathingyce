@@ -14176,6 +14176,53 @@ char const *h2_level_maps_directory(void)
 	return h2_level_last_maps_directory;
 }
 
+/* the level this machine makes of maps_directory/name.map, as the network
+names it (a multiplayer game's map identity, custom_edition_maps.c): what
+the made level depends on - this builder's versions, the tier, the effects',
+lighting's and materials' keys, the models' detail, the player's map's size
+and its header - hashed (FNV-1a), never 0; 0 if there is no such map. Two
+machines whose levels would differ (another MCC map, another build, the
+other tier) give different ones */
+H2_ALIGN unsigned long h2_level_network_identity(
+	char const *maps_directory,
+	char const *name)
+{
+	unsigned long words[10], hash = 2166136261UL, source_size;
+	unsigned char head[0x800];
+	char source[512];
+	FILE *file;
+	unsigned long i;
+
+	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
+	file = fopen(source, "rb");
+	if (!file)
+		return 0;
+	memset(head, 0, sizeof(head));
+	if (fread(head, 1, sizeof(head), file) != sizeof(head))
+	{
+		fclose(file);
+		return 0;
+	}
+	fseek(file, 0, SEEK_END);
+	source_size = (unsigned long)ftell(file);
+	fclose(file);
+	words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+	words[1] = source_size;
+	words[2] = kit_sound_dats(maps_directory);
+	words[3] = h2_lighting_build_key();
+	words[4] = h2_effects_signature();
+	words[5] = h2_caps_level_word();
+	words[6] = H2_MATERIALS_BUILDER_VERSION;
+	words[7] = (unsigned long)model_lod();
+	words[8] = 0;
+	words[9] = 0;
+	for (i = 0; i < sizeof(words); i++)
+		hash = (hash ^ ((unsigned char const *)words)[i]) * 16777619UL;
+	for (i = 0; i < sizeof(head); i++)
+		hash = (hash ^ head[i]) * 16777619UL;
+	return hash ? hash : 1;
+}
+
 H2_ALIGN boolean h2_level_cache_path(
 	char const *maps_directory,
 	char const *name,

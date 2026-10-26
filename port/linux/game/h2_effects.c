@@ -2440,6 +2440,9 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 	long name_count = 0, i, k, event_count, old_event_count = 0, old_location_count = 0;
 	unsigned long root, events, old_events = 0, old_locations = 0, locations;
 
+	/* (whole: the names are written 32 bytes each, a short one's tail the
+	stack's garbage otherwise - two machines' levels then differ) */
+	memset(names, 0, sizeof(names));
 	for (i = 0; i < e->location_count && i < MAXIMUM_EFFECT_LOCATIONS; i++)
 		h2fx_name_index(names, &name_count, e->locations[i]);
 	if (old)
