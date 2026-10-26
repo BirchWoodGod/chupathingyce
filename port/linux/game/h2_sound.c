@@ -130,7 +130,7 @@ enum
 	languages' */
 	DAT_COUNT = 6,
 	PLAUSIBLE_BYTES = 8192,
-	MAXIMUM_VESSELS = 96 + (24 + 10) * 32 + H2_SOUND_MUSIC_TAGS,
+	MAXIMUM_VESSELS = 96 + (24 + 30) * 32 + H2_SOUND_MUSIC_TAGS,
 	/* the looping sounds (the scripts' music, foley and horns, the clusters'
 	background sounds): their tracks (this engine's most) and the Halo 2
 	sounds the tracks play (each a music sound tag) */
@@ -146,8 +146,11 @@ enum
 	rest stay the scenery's and machines' */
 	MAXIMUM_SCRIPT_GROUPS = 24,
 	/* the pool sounds the AI's voices may take (32 lines a voice: h2_voice_*) */
-	MAXIMUM_VOICE_GROUPS = 10,
-	MAXIMUM_POOL = 96,
+	MAXIMUM_VOICE_GROUPS = 30,
+	/* a voice's groups (32 lines each) and the variants of a line it keeps */
+	VOICE_GROUPS_EACH = 3,
+	VOICE_VARIANTS = 4,
+	MAXIMUM_POOL = 160,
 	MAXIMUM_EMITTERS = 64,
 	SOUND_CLASS_COUNT = 64,
 	SOUND_CLASS_BYTES = 120,
@@ -232,7 +235,7 @@ struct row
 /* (h2_scripts.c) the level's scripts' sounds, as the maps name them
 without "sound\\" */
 long h2_scripts_sound_names(char const **names, long maximum);
-static char const *script_sound_names[(24 + 10) * 32];
+static char const *script_sound_names[(24 + 30) * 32];
 static long script_sound_count;
 
 /* ---- the AI's voices: a character's combat dialogue (Halo 2's
@@ -286,7 +289,7 @@ static struct { char const *word; char const *voices[4]; } const h2_voice_famili
 
 static struct
 {
-	char names[10 * 32][96];
+	char names[30 * 32][96];
 	long count;
 	/* which line of each voice is kept: the voice's name, its lines' first */
 	char voices[10][24];
@@ -372,6 +375,10 @@ struct pending_sound
 	long out_rate;
 	long permutation_first;
 	long permutation_count;
+	/* (a script group's) the widest of its lines' distances: theirs, not its
+	first line's alone (a foley line's 5 units made a group's mission lines
+	inaudible past them) */
+	float group_minimum, group_maximum;
 };
 
 struct h2_caches
@@ -2012,9 +2019,9 @@ void h2_sounds_map_loaded(
 			/* (a group starts with each voice) */
 			while (script_sound_count % H2_SOUND_RANGE_PERMUTATIONS && script_sound_count < (long)NUMBEROF(script_sound_names))
 				script_sound_names[script_sound_count++] = NULL;
-			for (f = 0; h2_voice_families[f].word && h2_voice.voice_count < MAXIMUM_VOICE_GROUPS; f++)
+			for (f = 0; h2_voice_families[f].word && h2_voice.voice_count < (long)NUMBEROF(h2_voice.voices); f++)
 			{
-				for (v2 = 0; v2 < 4 && h2_voice_families[f].voices[v2] && h2_voice.voice_count < MAXIMUM_VOICE_GROUPS; v2++)
+				for (v2 = 0; v2 < 4 && h2_voice_families[f].voices[v2] && h2_voice.voice_count < (long)NUMBEROF(h2_voice.voices); v2++)
 				{
 					char const *voice = h2_voice_families[f].voices[v2];
 					long kept = 0, first = script_sound_count;
@@ -2024,25 +2031,39 @@ void h2_sounds_map_loaded(
 						;
 					if (w < h2_voice.voice_count)
 						continue;
-					for (k = 0; k < (long)NUMBEROF(h2_voice_lines) && kept < H2_SOUND_RANGE_PERMUTATIONS &&
+					for (k = 0; k < (long)NUMBEROF(h2_voice_lines) && kept < VOICE_GROUPS_EACH * H2_SOUND_RANGE_PERMUTATIONS &&
 						script_sound_count < (long)NUMBEROF(script_sound_names) && h2_voice.count < (long)NUMBEROF(h2_voice.names); k++)
 					{
-						char name[NAME_BYTES];
-						long which;
+						char name[NAME_BYTES], line[96];
+						long which, variants = 1, variant;
 						struct h2_cache_tag tag;
+						struct h2_snd snd;
+						struct h2_snd_range range;
 						int flat;
 
 						for (flat = 0; flat < 2; flat++)
 						{
-							h2_voice_name(voice, h2_voice_lines[k].line, flat, h2_voice.names[h2_voice.count], 96);
-							snprintf(name, sizeof(name), "sound\\%s", h2_voice.names[h2_voice.count]);
+							h2_voice_name(voice, h2_voice_lines[k].line, flat, line, sizeof(line));
+							snprintf(name, sizeof(name), "sound\\%s", line);
 							if (h2_sound_find(sound_names, sound_name_count, name, &which, &tag))
 								break;
 						}
 						if (flat == 2)
 							continue;
-						script_sound_names[script_sound_count++] = h2_voice.names[h2_voice.count++];
-						kept++;
+						/* (its variants - the sound's permutations - VOICE_VARIANTS at
+						most, each "<line>#<n>", the group's line that permutation) */
+						if (caches.gestalt[which] && h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) && snd.range_count > 0 &&
+							h2_gestalt_range(caches.gestalt[which], snd.first_range, &range))
+						{
+							variants = range.permutation_count < VOICE_VARIANTS ? range.permutation_count : VOICE_VARIANTS;
+						}
+						for (variant = 0; variant < variants && kept < VOICE_GROUPS_EACH * H2_SOUND_RANGE_PERMUTATIONS &&
+							script_sound_count < (long)NUMBEROF(script_sound_names) && h2_voice.count < (long)NUMBEROF(h2_voice.names); variant++)
+						{
+							snprintf(h2_voice.names[h2_voice.count], 96, "%s#%ld", line, variant);
+							script_sound_names[script_sound_count++] = h2_voice.names[h2_voice.count++];
+							kept++;
+						}
 					}
 					if (kept)
 					{
@@ -2174,14 +2195,23 @@ void h2_sounds_map_loaded(
 				struct h2_snd_range range;
 				char name[NAME_BYTES];
 
+				long permutation_index = 0;
+				char const *mark;
+
 				/* (a group's end before the next voice's) */
 				if (!script_sound_names[q])
 					continue;
+				/* (a voice's line's variant: "<name>#<permutation>") */
 				snprintf(name, sizeof(name), "sound\\%s", script_sound_names[q]);
+				if ((mark = strrchr(name, '#')) != NULL)
+				{
+					permutation_index = atol(mark + 1);
+					name[mark - name] = 0;
+				}
 				if (!h2_sound_find(sound_names, sound_name_count, name, &which, &tag) || !caches.gestalt[which] ||
 					!h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) || snd.range_count < 1 ||
-					!h2_gestalt_range(caches.gestalt[which], snd.first_range, &range) || range.permutation_count < 1 ||
-					!h2_gestalt_permutation(caches.gestalt[which], range.first_permutation, 0, &candidates[candidate_count].permutation))
+					!h2_gestalt_range(caches.gestalt[which], snd.first_range, &range) || range.permutation_count <= permutation_index ||
+					!h2_gestalt_permutation(caches.gestalt[which], range.first_permutation, permutation_index, &candidates[candidate_count].permutation))
 				{
 					missing_h2++;
 					if (dump)
@@ -2193,6 +2223,28 @@ void h2_sounds_map_loaded(
 					first_candidate_cache = which;
 					p->snd = snd;
 					p->have_playback = h2_gestalt_playback(caches.gestalt[which], snd.playback_index, &p->playback);
+				}
+				/* (the group's distances: the widest of its lines') */
+				{
+					struct h2_snd_playback playback;
+					float minimum = 0.f, maximum = 0.f;
+
+					if (h2_gestalt_playback(caches.gestalt[which], snd.playback_index, &playback) && playback.minimum_distance > 0.f &&
+						playback.maximum_distance > playback.minimum_distance)
+					{
+						minimum = playback.minimum_distance;
+						maximum = playback.maximum_distance;
+					}
+					else if (snd.sound_class < SOUND_CLASS_COUNT && class_minimum[snd.sound_class] > 0.f &&
+						class_maximum[snd.sound_class] > class_minimum[snd.sound_class] && class_maximum[snd.sound_class] < 1000.f)
+					{
+						minimum = class_minimum[snd.sound_class];
+						maximum = class_maximum[snd.sound_class];
+					}
+					if (maximum > p->group_maximum)
+						p->group_maximum = maximum;
+					if (minimum > p->group_minimum)
+						p->group_minimum = minimum;
 				}
 				candidates[candidate_count].which = which;
 				candidates[candidate_count].snd = snd;
@@ -2562,6 +2614,11 @@ void h2_sounds_map_loaded(
 				{
 					minimum = class_minimum[p->snd.sound_class];
 					maximum = class_maximum[p->snd.sound_class];
+				}
+				if (p->group_maximum > p->group_minimum && p->group_minimum > 0.f)
+				{
+					minimum = p->group_minimum;
+					maximum = p->group_maximum;
 				}
 				if (minimum > 0.f && setting("HALO_H2_SOUND_DISTANCES", 1))
 				{
@@ -3057,6 +3114,15 @@ boolean h2_sound_play_at(
 	return tag_index != NONE && position && vessel_fire(tag_index, position, FALSE) > 0.0;
 }
 
+/* a Halo 2 sound played unspatialized (a radio line: heard wherever its
+speaker is), its permutation as h2_sound_play_on_object picks it */
+long h2_sound_play_unspatialized(
+	char const *h2_name,
+	real *seconds)
+{
+	return h2_sound_play_on_object(h2_name, H2_SOUND_UNSPATIALIZED, seconds);
+}
+
 long h2_sound_play_on_object(
 	char const *h2_name,
 	long object_index,
@@ -3106,7 +3172,8 @@ long h2_sound_play_on_object(
 		}
 	}
 	range->forced_permutation_index = (short)k;
-	sound = object_impulse_sound_new(object_index, tag_index, 0, &origin, &forward, 1.f);
+	sound = object_index == H2_SOUND_UNSPATIALIZED ? unspatialized_impulse_sound_new(tag_index, 1.f) :
+		object_impulse_sound_new(object_index, tag_index, 0, &origin, &forward, 1.f);
 	if (sound == NONE)
 	{
 		range->forced_permutation_index = NONE;
@@ -3175,9 +3242,23 @@ char const *h2_sound_voice_line(
 				continue;
 			for (flat = 0; flat < 2; flat++)
 			{
-				h2_voice_name(voice, h2_voice_lines[k].line, flat, name, sizeof(name));
-				if (h2_sound_vessel(name) != NONE)
-					return name;
+				char line[80];
+				long variants = 0, pick;
+
+				h2_voice_name(voice, h2_voice_lines[k].line, flat, line, sizeof(line));
+				/* (one of the line's variants carried, at random) */
+				while (variants < VOICE_VARIANTS)
+				{
+					snprintf(name, sizeof(name), "%s#%ld", line, variants);
+					if (h2_sound_vessel(name) == NONE)
+						break;
+					variants++;
+				}
+				if (!variants)
+					continue;
+				pick = (long)(random_unit() * (double)variants);
+				snprintf(name, sizeof(name), "%s#%ld", line, pick < variants ? pick : variants - 1);
+				return name;
 			}
 		}
 		return NULL;
