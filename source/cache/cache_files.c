@@ -1843,6 +1843,14 @@ long scenario_tags_load(
 
 				player_models_map_loaded(result);
 			}
+			/* port: the part palettes of a Halo 2 level's characters of
+			more nodes than the renderer skins at once (h2_biped.c, the
+			PC's; any other map's cleared) */
+			{
+				extern void h2_bipeds_part_palettes(void);
+
+				h2_bipeds_part_palettes();
+			}
 			/* port: a Halo 2 campaign level's AI (h2_ai.c) - before its
 			sounds, which carry its mission dialogue's lines */
 			{

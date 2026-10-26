@@ -480,6 +480,13 @@ short custom_edition_part_palette_nodes(
 short custom_edition_part_palette(
 	struct vertex_buffer const *vertex_buffer,
 	byte const **nodes);
+/* (port) a part palette of a model another builder made (a Halo 2 level's
+characters, h2_biped.c): looked up as the conversion's are; a NULL
+vertex_buffer clears them all (each map's load) */
+void custom_edition_part_palette_add(
+	struct vertex_buffer const *vertex_buffer,
+	byte const *nodes,
+	short node_count);
 
 /* Called by scenario_structure_bsp_load and scenario_structure_bsp_unload
 for the structure BSPs of a Custom Edition map: gives its materials
