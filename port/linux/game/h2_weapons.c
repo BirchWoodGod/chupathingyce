@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 89,   /* (89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 91,   /* (91 (r03a r3): the plasma currents their noise in their colour; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -1455,6 +1455,12 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	char path[96];
 	unsigned long blade_colours[2] = { 0x5BFFFFUL, 0x15061AUL };
 	unsigned char *veins = NULL;
+	/* (a current - the plasma rifle's and pistol's coil, plasma_alpha_active_camo:
+	no mask, its noise map the current's shape, its first pixel constant
+	its colour - the rifle's cyan, the pistol's green; drawn flat it was a
+	solid cyan sheet) */
+	boolean current = FALSE;
+	unsigned long current_colour = 0x9EE7E7UL;
 
 	for (k = 0; k < made_count; k++)
 	{
@@ -1473,6 +1479,25 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 
 		if (candidate != NONE && strstr(h2_cache_tag_name(cache, candidate), "mask"))
 			mask = candidate;
+	}
+	if (mask == NONE && kind != 2 && !getenv("HALO_H2_PLASMA_CURRENT_FLAT"))
+	{
+		for (k = 0; k < bitmap_count && mask == NONE; k++)
+		{
+			long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+
+			if (candidate != NONE && (strstr(h2_cache_tag_name(cache, candidate), "current") ||
+				strstr(h2_cache_tag_name(cache, candidate), "noise")))
+			{
+				long constant_count;
+				unsigned long constants;
+
+				mask = candidate;
+				current = TRUE;
+				if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count >= 1)
+					current_colour = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+			}
+		}
 	}
 	if (mask == NONE || !(raw = image_pixels(build, mask, &w, &h, &format, &size)))
 		return NONE;
@@ -1582,6 +1607,19 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 			p[3] = (unsigned char)(a * 255.0f);
 			continue;
 		}
+		if (current)
+		{
+			/* (the current: its noise's light in its colour, added - its
+			darks a fifth, its lights whole and its middles lifted, as the
+			coil glows bright on Halo 2's) */
+			light = (int)(255.0f * sqrtf(light / 255.0f));
+			light = 50 + light * (255 - 50) / 255;
+			p[0] = (unsigned char)((current_colour & 255) * light / 255);
+			p[1] = (unsigned char)(((current_colour >> 8) & 255) * light / 255);
+			p[2] = (unsigned char)(((current_colour >> 16) & 255) * light / 255);
+			p[3] = 255;
+			continue;
+		}
 		/* (a third of the colour throughout, the mask's light over it: the
 		crystals lit as Halo 2's are, their tips brighter) */
 		light = 90 + light * (255 - 90) / 255;
@@ -1600,7 +1638,10 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	}
 	swizzle_into(pixels, rgba, w, h, 4);
 	free(rgba);
-	snprintf(path, sizeof(path), "h2\\bitmaps\\%s glow", tag_short_name(h2_cache_tag_name(cache, mask)));
+	if (current)
+		snprintf(path, sizeof(path), "h2\\bitmaps\\%s glow %06lx", tag_short_name(h2_cache_tag_name(cache, mask)), current_colour);
+	else
+		snprintf(path, sizeof(path), "h2\\bitmaps\\%s glow", tag_short_name(h2_cache_tag_name(cache, mask)));
 	b = bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
 	if (b == NONE)
 		return NONE;
@@ -1612,6 +1653,9 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	sh->group = 'schi';
 	sh->blend = kind == 2 ? 0 : 3;   /* added (the sword's blade: blended by its alpha) */
 	sh->rendered = TRUE;
+	/* (the current flows, as Halo 2's noise moves) */
+	if (current)
+		sh->scroll_u = 1.5f;
 	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s glow", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
 	made[made_count].build = (long)(unsigned long)build;
 	made[made_count].shader_tag = shader_tag;
