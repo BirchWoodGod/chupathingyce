@@ -5583,6 +5583,9 @@ H2_ALIGN static void planar_fogs_gather(struct build *build)
 	}
 }
 
+/* (h2_effects.c) the BSP's weather: palette, clusters' entries, polyhedra */
+H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r, unsigned long root, unsigned long clusters, long cluster_count);
+
 H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h2_cache *cache = build->cache;
@@ -6241,6 +6244,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	(Halo 2's underwater fog: what is under the sea fades to its colour
 	with depth) or another (03a's intro cinematic's cloud deck). A plane
 	whose fog is not one of the level's is left out: plane_map */
+	/* (Halo 2's weather: h2_effects.c) */
+	h2_effects_weather_bsp_write(build, r, root, cluster_field, build->cluster_count);
 	if (plane_written > 0)
 	{
 		unsigned long planes = region_block(r, root + 0x178, plane_written, 0x20);

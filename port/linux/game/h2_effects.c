@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 19,   /* (19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 20,   /* (20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -292,6 +292,23 @@ struct h2fx_volume
 	float offset[2], radius[2], alpha[2], color[2][3];
 };
 
+/* a Halo 2 weather system (weat) made this engine's weather particle
+system (rain, 0x30, one particle type of 0x25C): Halo 2's first particle
+system (its block at 0, 0x?? each: sprites 0, view box 8, maximum velocity
+0x18, mass 0x1C, size bounds 0x24, most particles 0x2C, type 0x6C - 1
+snow, 2 rain -, opacity bounds 0x70, rain streak scale 0x78); a weather
+palette entry of the scenario's (0x260, 0x88 each: name 0, weather system
+0x20) each */
+struct h2fx_weather
+{
+	long h2_tag;
+	char name[32];              /* (the palette entry's) */
+	short sheet;
+	boolean rain;
+	float box, velocity, size[2], opacity[2], streak;
+	long most;
+};
+
 /* a part of a Halo 2 effect's event made this engine's (a light, a lens
 flare as a light, a decal): Halo 2's part (0x38: create in 0 and 2,
 location 4, flags 6, its reference 0xC, velocity bounds 0x14, cone 0x1C,
@@ -450,11 +467,16 @@ static struct
 	long part_count, part_capacity;
 	struct h2fx_part *parts;
 	long effect_decal_count;     /* (made into build->decals) */
+	long weather_count;
+	struct h2fx_weather weathers[16];   /* (the scenario's weather palette's entries, in order) */
 	long left_out_parts;
 } h2fx;
 
 /* (h2_effects_write) the made lights' first tag, the level's decals' */
 static long h2fx_light_first, h2fx_decal_first;
+/* (h2_effects_write, for bsp_write after h2fx is let go) the weather
+palette's tags (NONE: an entry not made) and how many */
+static long h2fx_weather_tags[16], h2fx_weather_tag_count;
 
 /* ---------- private code: room */
 
@@ -2747,6 +2769,203 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 	}
 }
 
+/* ---------- private code: weather */
+
+/* the scenario's weather palette's systems made this engine's (h2fx.weathers,
+in the palette's order; a system not made: its sheet NONE). HALO_H2_NO_WEATHER:
+none */
+H2_ALIGN static void h2fx_weather_gather(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count, k;
+	unsigned long palette;
+
+	if (getenv("HALO_H2_NO_WEATHER") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x260, 0x88, &count, &palette) || count <= 0)
+	{
+		return;
+	}
+	for (k = 0; k < count && k < 16; k++)
+	{
+		unsigned long entry = palette + 0x88 * (unsigned long)k, systems;
+		long tag = h2_cache_reference(cache, entry + 0x20), system_count;
+		struct h2fx_weather *w = &h2fx.weathers[h2fx.weather_count++];
+		struct h2_cache_tag t;
+		unsigned char const *name = h2_cache_at(cache, entry, 32);
+		long bitmap;
+
+		memset(w, 0, sizeof(*w));
+		w->h2_tag = tag;
+		w->sheet = NONE;
+		if (name)
+			snprintf(w->name, sizeof(w->name), "%.31s", (char const *)name);
+		if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'weat' ||
+			!h2_cache_block(cache, t.address, 0x90, &system_count, &systems) || system_count < 1)
+		{
+			continue;
+		}
+		w->rain = h2fx_read_short(cache, systems + 0x6C) == 2;
+		w->box = h2fx_read_real(cache, systems + 8);
+		w->velocity = h2fx_read_real(cache, systems + 0x18);
+		w->size[0] = h2fx_read_real(cache, systems + 0x24);
+		w->size[1] = h2fx_read_real(cache, systems + 0x28);
+		w->most = (long)h2_cache_read32(cache, systems + 0x2C);
+		w->opacity[0] = h2fx_clamp01(h2fx_read_real(cache, systems + 0x70));
+		w->opacity[1] = h2fx_clamp01(h2fx_read_real(cache, systems + 0x74));
+		w->streak = h2fx_read_real(cache, systems + 0x78);
+		if (w->box < 1.0f || w->box > 50.0f)
+			w->box = 5.0f;
+		if (w->most < 1 || w->most > 4096)
+			w->most = 256;
+		/* (its sprites; rain has none - Halo 2 draws its drops as lines:
+		a soft glow stretched along their fall) */
+		bitmap = h2_cache_reference(cache, systems);
+		if (bitmap == NONE)
+			bitmap = h2_cache_tag_find(cache, 'bitm', "effects\\bitmaps\\lens_flares\\light_volume");
+		w->sheet = h2fx_sheet_for(build, bitmap);
+		platform_log("h2 effects: weather %ld '%s': %s, %s %ld in a %.1f box, size %.3f..%.3f, opacity %.2f..%.2f, falls at most %.1f", k,
+			w->name, h2_cache_tag_name(cache, tag), w->rain ? "rain" : "snow", w->most, w->box, w->size[0], w->size[1], w->opacity[0],
+			w->opacity[1], w->velocity);
+	}
+}
+
+/* a weather system's tag written (rain: 0x30, its particle type 0x25C,
+the kit particle's shader its shader) */
+H2_ALIGN static void h2fx_weather_write(struct region *r, unsigned long root, struct h2fx_weather const *w, unsigned long bitmap_id,
+	long pixels_across, unsigned long kit_particle_root)
+{
+	struct h2fx_sheet const *sh = &h2fx.sheets[w->sheet];
+	struct h2fx_sprite const *sprite = &sh->sprites[sh->sequences[0].first];
+	float width = sprite->bounds[1] - sprite->bounds[0];
+	long physics = h2fx.kit_physics[w->rain ? _h2fx_physics_debris : _h2fx_physics_light];
+	unsigned long type = region_block(r, root + 0x24, 1, 0x25C);
+	unsigned char *o;
+	int k;
+
+	if (r->b.failed)
+		return;
+	/* (the shader: the kit particle's, alpha blended) */
+	memcpy(region_at(r, type + 0x1A8), region_at(r, kit_particle_root + PART_SHADER), 0xB4);
+	region_reference(r, type + 0x1A8 + 0x4C, 0, 0xFFFFFFFFUL);
+	region_reference(r, type + 0xAC, 'pphy', physics != NONE ? tag_id(physics) : 0xFFFFFFFFUL);
+	region_reference(r, type + 0x194, 'bitm', bitmap_id);
+	o = region_at(r, type);
+	snprintf((char *)o, 32, "h2 %s", w->rain ? "rain" : "snow");
+	/* (falling at Halo 2's speed: the top bit, the speed in the first
+	unused word - weather_particle_systems.c) */
+	write32(o + 0x20, (w->rain ? 0 : 1UL << 2) | 0x80000000UL);
+	writef(o + 0x44, w->velocity > 0.0f ? w->velocity : 1.0f);
+	/* (near it fades in, at its box's edge out: Halo 2's view box) */
+	writef(o + 0x24, 0.1f);
+	writef(o + 0x28, 0.5f);
+	writef(o + 0x2C, w->box * 0.7f);
+	writef(o + 0x30, w->box);
+	/* (at every height) */
+	writef(o + 0x34, -10000.0f);
+	writef(o + 0x38, -9999.0f);
+	writef(o + 0x3C, 10000.0f);
+	writef(o + 0x40, 10001.0f);
+	/* (so many a cubic world unit: Halo 2's most in its box) */
+	writef(o + 0xA4, (float)w->most / (w->box * w->box * w->box));
+	writef(o + 0xA8, (float)w->most / (w->box * w->box * w->box));
+	{
+		/* (HALO_H2_WEATHER_TEST: ten times as large, opaque - tests) */
+		float k2 = getenv("HALO_H2_WEATHER_TEST") ? 10.0f : 1.0f;
+
+		writef(o + 0xFC, k2 * w->size[0] * (w->rain ? (w->streak > 0.0f ? w->streak : 1.0f) : 1.0f));
+		writef(o + 0x100, k2 * w->size[1] * (w->rain ? (w->streak > 0.0f ? w->streak : 1.0f) : 1.0f));
+	}
+	for (k = 0; k < 2; k++)
+	{
+		unsigned char *c = o + 0x134 + 0x10 * k;
+
+		writef(c, getenv("HALO_H2_WEATHER_TEST") ? 1.0f : w->opacity[k]);
+		writef(c + 4, w->rain ? 0.8f : 1.0f);
+		writef(c + 8, w->rain ? 0.85f : 1.0f);
+		writef(c + 12, w->rain ? 0.9f : 1.0f);
+	}
+	writef(o + 0x154, width > 0.001f && pixels_across > 0 ? 1.0f / (width * (float)pixels_across) : 1.0f);
+	/* (rain along its fall, snow facing the viewer) */
+	write16(o + 0x1A4, w->rain ? 1 : 0);
+	write16(o + 0x1A6, 0);
+	/* (rain additive - Halo 2's lines -, snow alpha blended) */
+	write16(o + 0x1A8 + 0x2A, w->rain ? 3 : 0);
+}
+
+/* (bsp_write, after the clusters) the structure BSP's weather: its palette
+the scenario's (its systems' tags: h2_effects_write), its clusters' entries
+Halo 2's (the scenario's cluster data, 0x290: 0x34 each - the BSP 0, its
+weather properties at 0x24, a short each cluster), its weather polyhedra
+Halo 2's (sbsp 0x8C, 0x18 each: centre, radius, planes at 0x10) - where no
+weather falls */
+H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r, unsigned long root, unsigned long clusters, long cluster_count)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count, k, used = -1, poly_count;
+	unsigned long data, weathers = 0, polys;
+	long weather_count = 0;
+
+	if (h2fx_weather_tag_count <= 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x290, 0x34, &count, &data))
+	{
+		return;
+	}
+	/* (this BSP's cluster data: the one naming it, else the only one) */
+	for (k = 0; k < count; k++)
+	{
+		struct h2_cache_tag b;
+
+		if (h2_cache_tag_get(cache, h2_cache_reference(cache, data + 0x34 * (unsigned long)k), &b) && b.address == build->sbsp)
+			used = k;
+	}
+	if (used < 0 && count == 1)
+		used = 0;
+	if (used < 0 || !h2_cache_block(cache, data + 0x34 * (unsigned long)used + 0x24, 2, &weather_count, &weathers))
+		return;
+	{
+		unsigned long palette = region_block(r, root + 0x1B4, h2fx_weather_tag_count, 0xF0);
+
+		for (k = 0; k < h2fx_weather_tag_count && !r->b.failed; k++)
+		{
+			snprintf((char *)region_at(r, palette + 0xF0 * (unsigned long)k), 32, "h2 weather %ld", k);
+			region_reference(r, palette + 0xF0 * (unsigned long)k + 0x20, 'rain',
+				h2fx_weather_tags[k] != NONE ? tag_id(h2fx_weather_tags[k]) : 0xFFFFFFFFUL);
+			region_reference(r, palette + 0xF0 * (unsigned long)k + 0x80, 'wind', 0xFFFFFFFFUL);
+		}
+	}
+	for (k = 0; k < cluster_count && !r->b.failed; k++)
+	{
+		short type = k < weather_count ? h2fx_read_short(cache, weathers + 2 * (unsigned long)k) : NONE;
+
+		write16(region_at(r, clusters + 104 * (unsigned long)k + 8), type >= 0 && type < h2fx_weather_tag_count ? type : NONE);
+	}
+	if (h2_cache_block(cache, build->sbsp + 0x8C, 0x18, &poly_count, &polys) && poly_count > 0 && poly_count < 1024)
+	{
+		unsigned long out = region_block(r, root + 0x1C0, poly_count, 0x20);
+
+		for (k = 0; k < poly_count && !r->b.failed; k++)
+		{
+			unsigned long q = polys + 0x18 * (unsigned long)k, planes, out_planes;
+			long plane_count, n, c;
+
+			for (c = 0; c < 4; c++)
+				writef(region_at(r, out + 0x20 * (unsigned long)k + 4 * c), h2fx_read_real(cache, q + 4 * (unsigned long)c));
+			if (!h2_cache_block(cache, q + 0x10, 0x10, &plane_count, &planes) || plane_count <= 0 || plane_count > 64)
+				continue;
+			out_planes = region_block(r, out + 0x20 * (unsigned long)k + 0x14, plane_count, 0x10);
+			for (n = 0; n < plane_count && !r->b.failed; n++)
+			{
+				for (c = 0; c < 4; c++)
+					writef(region_at(r, out_planes + 0x10 * (unsigned long)n + 4 * c), h2fx_read_real(cache, planes + 0x10 * (unsigned long)n + 4 * c));
+			}
+		}
+	}
+	platform_log("h2 effects: weather: %ld palette entries, %ld clusters given theirs (cluster data %ld), %ld polyhedra", h2fx_weather_tag_count,
+		weather_count < cluster_count ? weather_count : cluster_count, used, poly_count);
+}
+
 /* ---------- private code: gathered */
 
 H2_ALIGN static void h2_effects_gather(struct build *build)
@@ -2765,10 +2984,12 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 	free(h2fx.parts);
 	memset(&h2fx, 0, sizeof(h2fx));
 	h2fx.tier = h2_particle_style_tier();
+	h2fx_weather_tag_count = 0;
 	if (getenv("HALO_H2_NO_EFFECTS") || (setting && !strcmp(setting, "off")) || !h2_cache_is_mcc(build->cache))
 		return;
 	h2fx.enabled = TRUE;
 	h2fx_purposes_gather(build);
+	h2fx_weather_gather(build);
 	{
 		long bytes = 0, i;
 
@@ -2788,7 +3009,7 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 H2_ALIGN static long h2_effects_tag_count(void)
 {
 	return h2fx.enabled ? h2fx.target_count + h2fx.emitter_count + h2fx.contrail_count + h2fx.light_count + h2fx.lens_count +
-		h2fx.volume_count : 0;
+		h2fx.volume_count + h2fx.weather_count : 0;
 }
 
 H2_ALIGN static void h2_effects_tag_name(long index, unsigned long *group, char *text, long size)
@@ -2821,6 +3042,12 @@ H2_ALIGN static void h2_effects_tag_name(long index, unsigned long *group, char 
 			index -= h2fx.light_count;
 			*group = 'lens';
 			snprintf(text, size, "h2\\lens flares\\%s %ld", h2fx.lenses[index].name, index);
+		}
+		else if (index >= h2fx.light_count + h2fx.lens_count + h2fx.volume_count)
+		{
+			index -= h2fx.light_count + h2fx.lens_count + h2fx.volume_count;
+			*group = 'rain';
+			snprintf(text, size, "h2\\weather\\%s %ld", h2fx.weathers[index].name, index);
 		}
 		else
 		{
@@ -3827,6 +4054,20 @@ H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, uns
 			h2fx_volume_write(r, root, v, tag_id(bitmap_first + h2fx.sheets[v->sheet].images[0]));
 		}
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)slot + 20), r->link + root);
+	}
+	/* the weather systems (an empty one where Halo 2's could not be made) */
+	h2fx_weather_tag_count = h2fx.weather_count;
+	for (i = 0; i < h2fx.weather_count && !r->b.failed; i++)
+	{
+		struct h2fx_weather const *w = &h2fx.weathers[i];
+		long slot = h2fx_light_first + h2fx.light_count + h2fx.lens_count + h2fx.volume_count + i;
+		unsigned long root = region_alloc(r, 0x30);
+
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)slot + 20), r->link + root);
+		h2fx_weather_tags[i] = w->sheet != NONE ? slot : NONE;
+		if (w->sheet != NONE)
+			h2fx_weather_write(r, root, w, tag_id(bitmap_first + h2fx.sheets[w->sheet].images[0]),
+				(long)build->bitmaps[h2fx.sheets[w->sheet].images[0]].width, h2w_root(r, instances, h2fx.kit_particle));
 	}
 	/* the effects, in their places */
 	keys = malloc(sizeof(long) * 2 * (unsigned long)(h2fx.target_count + 1));
