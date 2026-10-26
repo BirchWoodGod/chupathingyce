@@ -3191,6 +3191,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 	struct encounter_definition *encounter;
 	struct squad_definition *squad;
 	unsigned long before[RT_MAXIMUM_ACTORS / 32];
+	boolean location_taken[MAXIMUM_CE_STARTING_LOCATIONS];
 	short minimum, maximum, placed = 0;
 	struct ai_script_actor_reference_iterator iterator;
 	struct actor_datum *actor;
@@ -3206,6 +3207,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		squad->min_count = squad->max_count = count;
 	encounter_actors_mark(s->encounter, before);
 	s->last_vehicle = NONE;
+	memset(location_taken, 0, sizeof(location_taken));
 	if (location != NONE)
 	{
 		/* (Halo 2's squad/location: that location's actor - the squad's
@@ -3264,7 +3266,10 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			}
 		}
 		if (location != NONE)
+		{
 			squad_vehicle_board(s, location, actor->meta.unit_index);
+			location_taken[location] = TRUE;
+		}
 		/* (its placement script: its location's, else its squad's - Halo 2
 		runs it as the actor's command script when it is placed) */
 		{
@@ -3322,8 +3327,12 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			real_point3d at = s->locations[k];
 			long vehicle;
 
-			if (s->location_seats[k] != 6 || s->location_vehicles[k] == NONE || (count >= 0 && location == NONE && made >= count))
+			/* (an actor placed there: its vehicle squad_vehicle_board's) */
+			if (s->location_seats[k] != 6 || s->location_vehicles[k] == NONE || location_taken[k] ||
+				(count >= 0 && location == NONE && made >= count))
+			{
 				continue;
+			}
 			if (s->location_objects[k] != NONE && object_try_and_get(s->location_objects[k]) &&
 				object_get(s->location_objects[k])->definition_index == s->location_vehicles[k])
 			{
