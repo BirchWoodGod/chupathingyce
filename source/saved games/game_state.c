@@ -180,6 +180,8 @@ struct
 #include "load_profile.h"
 #include "cache/physical_memory_map.h"
 void platform_log(const char *format, ...);
+static void game_state_header_note_tag_cache(struct game_state_header *header);
+static boolean game_state_header_tag_cache_here(struct game_state_header const *header);
 #endif
 
 #ifdef HALO_LINUX
@@ -409,6 +411,9 @@ void game_state_initialize_for_new_map(
 	game_state_globals.header->difficulty = game_difficulty_level_get();
 	game_state_globals.header->cache_file_checksum = cache_files_get_checksum();
 	game_state_globals.header->allocation_size_checksum = game_state_globals.allocation_size_checksum;
+#ifdef HALO_LINUX
+	game_state_header_note_tag_cache(game_state_globals.header);
+#endif
 
 	return;
 }
@@ -1264,6 +1269,56 @@ update_queues_reset_and_fill_with_lies took the missing queue 0 through
 NULL. The players array's pointer to its datums, saved and as it is now,
 tells; a save from elsewhere is not loaded (the level starts from its
 beginning) rather than loaded into a crash. */
+/* (port) a Halo 2 level's large tag cache (cache/physical_memory_map.h):
+the game state keeps pointers into its tags, so a save resumes only with
+the tags where they were. In the window's layout they are where they were
+every time (physical_memory_tag_cache_pinned); in a memory block of its own
+they may not be. The header (the save's first bytes, in the game state)
+records where they were (its unused words: 'ltc ', the base, the size) */
+enum
+{
+	GAME_STATE_HEADER_TAG_CACHE_MARK = 4,
+	GAME_STATE_HEADER_TAG_CACHE_BASE = 5,
+	GAME_STATE_HEADER_TAG_CACHE_SIZE = 6,
+};
+
+static void game_state_header_note_tag_cache(
+	struct game_state_header *header)
+{
+	if (physical_memory_tag_cache_large())
+	{
+		header->unused[GAME_STATE_HEADER_TAG_CACHE_MARK] = physical_memory_tag_cache_pinned() ? 'ltc ' : 'ltcm';
+		header->unused[GAME_STATE_HEADER_TAG_CACHE_BASE] = (long)(unsigned long)physical_memory_get_tag_cache_base_address();
+		header->unused[GAME_STATE_HEADER_TAG_CACHE_SIZE] = physical_memory_tag_cache_size();
+	}
+	else
+	{
+		header->unused[GAME_STATE_HEADER_TAG_CACHE_MARK] = 0;
+		header->unused[GAME_STATE_HEADER_TAG_CACHE_BASE] = 0;
+		header->unused[GAME_STATE_HEADER_TAG_CACHE_SIZE] = 0;
+	}
+}
+
+/* whether a save's header (read from the persistent storage) has the tags
+where they are now: a save of a level in a large tag cache, made with it
+elsewhere, is not resumed (the level starts over) */
+static boolean game_state_header_tag_cache_here(
+	struct game_state_header const *header)
+{
+	boolean large = header->unused[GAME_STATE_HEADER_TAG_CACHE_MARK] == 'ltc ' ||
+		header->unused[GAME_STATE_HEADER_TAG_CACHE_MARK] == 'ltcm';
+
+	if (!large && !physical_memory_tag_cache_large())
+		return TRUE;
+	if (large && physical_memory_tag_cache_large() &&
+		(unsigned long)header->unused[GAME_STATE_HEADER_TAG_CACHE_BASE] == (unsigned long)physical_memory_get_tag_cache_base_address())
+		return TRUE;
+	platform_log("campaign save: made with the level's tags at %08lx, here at %08lx (a large tag cache%s): not loaded",
+		(unsigned long)header->unused[GAME_STATE_HEADER_TAG_CACHE_BASE], (unsigned long)physical_memory_get_tag_cache_base_address(),
+		physical_memory_tag_cache_pinned() ? "" : " in a memory block of its own");
+	return FALSE;
+}
+
 static boolean game_state_persistent_storage_made_here(
 	void)
 {
@@ -1272,14 +1327,6 @@ static boolean game_state_persistent_storage_made_here(
 
 	if (!player_data)
 		return TRUE;
-	/* (a Halo 2 level in a large tag cache, a memory block of its own
-	wherever the system put it this time: the save's pointers into its tags
-	may not hold - cache/physical_memory_map.h) */
-	if (physical_memory_tag_cache_large())
-	{
-		platform_log("game state: the campaign save is of a level in a large tag cache, which may lie elsewhere now: not loaded");
-		return FALSE;
-	}
 	offset = (long)((byte *)player_data - (byte *)game_state_globals.base_address) + (long)offsetof(struct data_array, data);
 	if (offset < 0 || offset + (long)sizeof(saved_data) > GAME_STATE_SIZE)
 		return TRUE;
@@ -1310,7 +1357,8 @@ void game_state_try_and_load_from_persistent_storage(
 	boolean header_read = game_state_peek_persistent_storage_header(&header, sizeof(header));
 	boolean header_matches = header_read && code_001af4f0(&header, FALSE);
 	boolean difficulty_matches = header_matches && main_get_difficulty() == header.difficulty;
-	boolean header_valid = difficulty_matches && game_state_persistent_storage_made_here();
+	boolean header_valid = difficulty_matches && game_state_persistent_storage_made_here() &&
+		game_state_header_tag_cache_here(&header);
 	int staged;
 
 	/* (port) why a map start did or did not resume the campaign save: the
@@ -1366,7 +1414,8 @@ void game_state_try_and_load_from_persistent_storage(
 	}
 	if (header_valid
 		&& code_001af4f0(&header, FALSE)
-		&& main_get_difficulty() == header.difficulty)
+		&& main_get_difficulty() == header.difficulty
+		&& game_state_header_tag_cache_here(&header))
 	{
 		game_state_call_before_load_procs();
 		started = halo_load_profile_now();

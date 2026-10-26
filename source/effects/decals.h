@@ -68,6 +68,10 @@ pixel32 real_a_rgb_color_to_pixel32(
 /* ---------- globals */
 
 extern boolean decals_enabled;
+#ifdef HALO_LINUX
+/* (port: decals.c) the light the permanent decal being made is drawn in */
+extern real_rgb_color const *decal_permanent_light;
+#endif
 extern boolean debug_decals;
 
 /* ---------- public code */

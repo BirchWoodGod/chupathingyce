@@ -38,8 +38,8 @@ void platform_log(char const *format, ...);
 enum
 {
 	/* the small allocations' blocks: each this size */
-	BUILD_HEAP_BLOCK_BYTES = 4 * 1024 * 1024,
-	BUILD_HEAP_MAXIMUM_BLOCKS = 32,
+	BUILD_HEAP_BLOCK_BYTES = 2 * 1024 * 1024,
+	BUILD_HEAP_MAXIMUM_BLOCKS = 64,
 	/* an allocation this large or larger: a block of its own */
 	BUILD_HEAP_LARGE_BYTES = 128 * 1024,
 	BUILD_HEAP_MAXIMUM_LARGE = 512,
@@ -90,7 +90,9 @@ static struct
 	unsigned long in_use, peak, refused;
 	long limit_mb;
 	int trace;
-} build_heap = { PTHREAD_MUTEX_INITIALIZER, 0, NULL, { { NULL } }, 0, { { NULL } }, 0, 0, 0, 0, 0, 0, -1, -1 };
+	/* memory blocks made since the build began */
+	unsigned long blocks_made;
+} build_heap = { PTHREAD_MUTEX_INITIALIZER, 0, NULL, { { NULL } }, 0, { { NULL } }, 0, 0, 0, 0, 0, 0, -1, -1, 0 };
 
 #ifndef HALO_VITA
 static struct
@@ -104,6 +106,7 @@ static struct
 
 static void *block_get(unsigned long bytes, int *uid)
 {
+	build_heap.blocks_made++;
 #ifdef HALO_VITA
 	return vita_host_block_alloc("halo_h2_build_heap", bytes, uid);
 #else
@@ -141,6 +144,11 @@ static unsigned long limit_bytes(void)
 			long free_mb = (long)(vita_host_free_user_bytes() / (1024 * 1024)) + (long)(build_heap.block_bytes / (1024 * 1024));
 
 			build_heap.limit_mb = free_mb > BUILD_HEAP_VITA_MARGIN_MB ? free_mb - BUILD_HEAP_VITA_MARGIN_MB : 0;
+			/* (at least 48 MB tried: Vita3K's free figure does not follow
+			blocks given back, and a block the system has no room for is only
+			refused - its allocations the C heap's) */
+			if (build_heap.limit_mb < 48)
+				build_heap.limit_mb = 48;
 		}
 #endif
 		if (build_heap.limit_mb < 0)
@@ -478,6 +486,7 @@ void h2_build_heap_begin(void)
 {
 	pthread_mutex_lock(&build_heap.lock);
 	build_heap.active = 1;
+	build_heap.blocks_made = 0;
 	/* (the limit taken again: what is free now) */
 	build_heap.limit_mb = -1;
 	limit_bytes();
@@ -503,9 +512,9 @@ void h2_build_heap_end(void)
 		small_blocks_release_unlocked();
 	blocks_now = build_heap.block_bytes;
 	pthread_mutex_unlock(&build_heap.lock);
-	platform_log("h2 level: the build's own heap (user RAM): %lu KB at most in %lu KB of blocks at most (room %ld MB), %lu KB "
-		"still held (%lu KB of blocks kept), %lu allocations it had no room for (the C heap's)", peak / 1024, blocks / 1024,
-		build_heap.limit_mb, in_use / 1024, blocks_now / 1024, refused);
+	platform_log("h2 level: the build's own heap (user RAM): %lu KB at most in %lu KB of blocks at most (room %ld MB, %lu "
+		"blocks made), %lu KB still held (%lu KB of blocks kept), %lu allocations it had no room for (the C heap's)", peak / 1024,
+		blocks / 1024, build_heap.limit_mb, build_heap.blocks_made, in_use / 1024, blocks_now / 1024, refused);
 }
 
 void *h2_build_heap_malloc(size_t size)

@@ -1626,6 +1626,14 @@ long scenario_tags_load(
 	(port/linux/game/custom_edition_cache.c) */
 	if (custom_edition_cache_playable(stripped_scenario_name))
 	{
+		/* (a Halo 2 level's large tag cache given back first: the texture
+		cache home again) */
+		if (physical_memory_tag_cache_large())
+		{
+			texture_cache_close();
+			physical_memory_tag_cache_fit(0);
+			texture_cache_open();
+		}
 		cache_file_globals.tag_header = custom_edition_cache_tags_load(
 			stripped_scenario_name,
 			&cache_file_globals.header);
@@ -1669,7 +1677,17 @@ long scenario_tags_load(
 #ifdef HALO_LINUX
 			/* port: a tag cache with the room the map needs (a large Halo 2
 			level's own: physical_memory_map.c), else the map is refused */
-			if (!physical_memory_tag_cache_fit(cache_file_header_tag_cache_room(&cache_file_globals.header)))
+			void *texture_cache_before = physical_memory_get_texture_cache_base_address();
+			boolean fits = physical_memory_tag_cache_fit(cache_file_header_tag_cache_room(&cache_file_globals.header));
+
+			/* (the texture cache moved, or home again: opened there - it is
+			empty yet) */
+			if (physical_memory_get_texture_cache_base_address() != texture_cache_before)
+			{
+				texture_cache_close();
+				texture_cache_open();
+			}
+			if (!fits)
 			{
 				error(_error_silent, "the cache file '%s' needs a larger tag cache than there is room for", scenario_name);
 				cache_file_close();
