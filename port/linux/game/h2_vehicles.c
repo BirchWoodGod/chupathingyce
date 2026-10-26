@@ -24,7 +24,7 @@ rate of fire, projectile speed and damage).
 
 enum
 {
-	H2V_MAXIMUM_VEHICLES = 8,
+	H2V_MAXIMUM_VEHICLES = 12,         /* (03b_newmombasa places nine kinds) */
 	H2V_MAXIMUM_DEBRIS = 40,
 	H2V_MAXIMUM_EXTRA_DEBRIS = 32,     /* (Halo 2's garbage its vehicles' damage effects throw, past h2v_debris_names) */
 	/* (a second barrel: its projectile, its impact damage and its
@@ -288,6 +288,10 @@ static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d
 static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
 /* (the campaign's mounted machine gun - Outskirts' -, objects\weapons\fixed\h_turret_mp) */
 static struct h2v_seat_name const h2v_machine_gun_seats[] = { { "W-gunner", "h_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
+/* (the campaign's Covenant turret, objects\vehicles\c_turret_ap, and the
+Covenant gun tower's mortar turret) */
+static struct h2v_seat_name const h2v_covenant_turret_seats[] = { { "W-gunner", "c_turret_ap_d", "gunner" }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h2v_guntower_seats[] = { { "W-gunner", "guntower_d", "driver" }, { NULL, NULL, NULL } };
 
 static struct h2v_seat_name const h2v_scorpion_seats[] =
 {
@@ -428,6 +432,27 @@ static struct h2v_kind
 		"objects\\weapons\\fixed\\h_turret_mp\\h_turret_mp", FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE,
 		h2v_machine_gun_seats, TRUE,
 	},
+	{
+		/* (the campaign's Covenant anti-personnel turret - its big needler -
+		that squads start in: Outskirts, Gas Mine, Delta Halo...) */
+		"c_turret_ap", "vehicles\\warthog\\warthog", h2v_plasma_cannon_skeleton, 18, h2v_plasma_cannon_names,
+		{
+			{ "objects\\vehicles\\c_turret_ap\\c_turret_ap", { 0.0f, 0.0f, 0.0f } },
+		},
+		"objects\\vehicles\\c_turret_ap\\weapon\\big_needler", FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE,
+		h2v_covenant_turret_seats, TRUE,
+	},
+	{
+		/* (Outskirts' two Covenant gun towers' mortar turrets: a fixed
+		turret, its mortar the Wraith's way - the kit rocket's bolt,
+		falling) */
+		"cov_guntower_turret", "vehicles\\warthog\\warthog", h2v_plasma_cannon_skeleton, 18, h2v_plasma_cannon_names,
+		{
+			{ "scenarios\\objects\\covenant\\military\\cov_guntower\\cov_guntower_turret\\cov_guntower_turret", { 0.0f, 0.0f, 0.0f } },
+		},
+		"scenarios\\objects\\covenant\\military\\cov_guntower\\cov_guntower_turret\\weapon\\cov_guntower_mortar", TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE,
+		h2v_guntower_seats, TRUE,
+	},
 };
 
 struct h2v_vehicle
@@ -467,6 +492,7 @@ struct h2v_vehicle
 	boolean has_driving;
 	float vitality;             /* (Halo 2's model's damage info's maximum vitality) */
 	float body_regeneration[4]; /* (its damage info's) minimum stun damage, stun time, recharge time, recharge fraction */
+	float shield[4];            /* (its damage info's) shield vitality, minimum stun damage, stun time, recharge time (none: 0) */
 	/* (its damage info's damage seats: a seat's label, its direct scale,
 	fall-off radius, maximum and minimum transfer scales; h2_damage.c) */
 	long damage_seat_count;
@@ -2271,6 +2297,10 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 
 				for (q = 0; q < 4; q++)
 					v->body_regeneration[q] = h2w_read_real(cache, info + 0x2C + 4 * (unsigned long)q);
+				/* (its shield: 0x8C, then (past its material) 0x94..0x9C) */
+				v->shield[0] = h2w_read_real(cache, info + 0x8C);
+				for (q = 1; q < 4; q++)
+					v->shield[q] = h2w_read_real(cache, info + 0x94 + 4 * (unsigned long)(q - 1));
 			}
 			/* (its damage seats at 0xD8, 0x14 each) */
 			if (h2_cache_block(cache, info + 0xD8, 0x14, &seat_count, &seats))
@@ -2461,7 +2491,8 @@ H2_ALIGN static boolean h2v_placed_campaign(struct h2_cache *cache, char const *
 		char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
 		char const *last = name ? strrchr(name, '\\') : NULL;
 
-		if (last && (!strcmp(last + 1, collection) || (!strncmp(last + 1, collection, length) && !strcmp(last + 1 + length, "_no_flare"))))
+		if (last && (!strcmp(h2_level_vehicle_alias(last + 1), collection) ||
+			(!strncmp(last + 1, collection, length) && !strcmp(last + 1 + length, "_no_flare"))))
 			return TRUE;
 	}
 	return FALSE;
@@ -2601,7 +2632,8 @@ H2_ALIGN static unsigned long h2v_instance_id(struct region *r, unsigned long in
 plasma cannon): type 6, fixed, its gunner's seat alone */
 H2_ALIGN static boolean h2v_turret(struct h2v_vehicle const *v)
 {
-	return !strcmp(v->name, "h_turret_ap") || !strcmp(v->name, "c_turret_mp") || !strcmp(v->name, "h_turret_mp");
+	return !strcmp(v->name, "h_turret_ap") || !strcmp(v->name, "c_turret_mp") || !strcmp(v->name, "h_turret_mp") ||
+		!strcmp(v->name, "c_turret_ap") || !strcmp(v->name, "cov_guntower_turret");
 }
 
 /* whether the vehicle has its own collision model and seat camera (its
@@ -3717,6 +3749,21 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 					/* (Halo 2's vehicles' bodies come back a little: after
 					its stun time undamaged, up to its recharge fraction over
 					its recharge time - h2_damage.c, as a player's body) */
+					/* (a shield of Halo 2's - the Covenant turret's: an energy
+					shield, the Elite's material type's multipliers) */
+					if (v->shield[0] > 0.0f && !getenv("HALO_H2_NO_VEHICLE_SHIELDS"))
+					{
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_shield_vitality)), v->shield[0]);
+						write16(region_at(r, coll_root + offsetof(struct damage_resistance, shield_material_type)), _material_elite_energy_shield);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, minimum_shield_stun_damage)), v->shield[1]);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_stun_time)), v->shield[2]);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_recharge_time)), v->shield[3]);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, runtime_shield_recharge_velocity)),
+							v->shield[3] > 0.0f ? 1.0f / (v->shield[3] * 30.0f) : 0.0f);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, shield_failure_threshold)), 0.0f);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_shield_failure)), 0.0f);
+						platform_log("h2 vehicles: %s: its shield %.0f (stun %.1f s, recharge %.1f s)", v->name, v->shield[0], v->shield[2], v->shield[3]);
+					}
 					if (!getenv("HALO_H2_NO_VEHICLE_REGENERATION"))
 					{
 						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_minimum_stun_damage)), v->body_regeneration[0]);
