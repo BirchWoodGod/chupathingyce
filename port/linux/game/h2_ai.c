@@ -96,6 +96,7 @@ enum
 	/* a character's property blocks */
 	H2C_PARENT = 0x04,
 	H2C_UNIT = 0x0C,
+	H2C_CREATURE = 0x14,
 	H2C_GENERAL = 0x34,
 	H2C_VITALITY = 0x3C,
 	H2C_PERCEPTION = 0x4C,
@@ -179,6 +180,7 @@ struct character
 	short h2_type;
 	short ce_type;
 	short biped;          /* h2_biped.h's (NONE: the stock biped) */
+	boolean flies;        /* (its unit flies: a Drone, a Sentinel - h2_biped.c) */
 	short team;
 	long default_weapon;  /* Halo 2's weapon tag (NONE) */
 	/* each property block's element (its first: the normal style's)
@@ -368,6 +370,9 @@ static short team_for_type(short ce_type)
 /* the biped h2_biped.c makes for a Halo 2 unit, by its name */
 static short biped_for_unit(char const *unit, short ce_type)
 {
+	/* (h2_biped.c's own by name first: each of the bipeds it makes) */
+	if (unit && h2_bipeds_for_unit_name(unit) != NONE)
+		return h2_bipeds_for_unit_name(unit);
 	if (unit)
 	{
 		if (strstr(unit, "\\tartarus\\"))
@@ -413,6 +418,8 @@ static short biped_for_unit(char const *unit, short ce_type)
 H2_ALIGN short h2_ai_biped_for_unit_name(
 	char const *name)
 {
+	if (name && h2_bipeds_for_unit_name(name) != NONE)
+		return h2_bipeds_for_unit_name(name);
 	if (!name || !(strstr(name, "\\elite\\") || strstr(name, "\\grunt\\") || strstr(name, "\\jackal\\") ||
 		strstr(name, "\\hunter\\") || strstr(name, "\\bugger\\") || strstr(name, "\\marine\\") ||
 		strstr(name, "\\miranda\\") || strstr(name, "\\cortana\\") || strstr(name, "\\brute\\") || strstr(name, "\\prophet\\mercy\\") ||
@@ -459,8 +466,12 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 			if (k < chain_length || !h2_cache_tag_get(cache, at, &t) || t.group_tag != 'char')
 				break;
 			chain[chain_length++] = at;
+			/* (its unit: a biped, else a creature - Halo 2's infection
+			form, the Sentinel constructor: made bipeds here, h2_biped.c) */
 			if (unit == NONE)
 				unit = h2_cache_reference(cache, t.address + H2C_UNIT);
+			if (unit == NONE)
+				unit = h2_cache_reference(cache, t.address + H2C_CREATURE);
 			at = h2_cache_reference(cache, t.address + H2C_PARENT);
 		}
 	}
@@ -495,6 +506,7 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	c->ce_type = ce_actor_type(c->h2_type);
 	c->team = team_for_type(c->ce_type);
 	c->biped = biped_for_unit(unit != NONE ? h2_cache_tag_name(cache, unit) : NULL, c->ce_type);
+	c->flies = h2_bipeds_tag_flies(cache, unit);
 	/* its first weapon (the character's own block, else its parents') */
 	c->default_weapon = NONE;
 	for (i = 0; i < chain_length && c->default_weapon == NONE; i++)
@@ -509,7 +521,7 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	{
 		struct h2_cache_tag t;
 
-		if (h2_cache_tag_get(cache, unit, &t) && t.size >= 0x220)
+		if (h2_cache_tag_get(cache, unit, &t) && t.group_tag == 'bipd' && t.size >= 0x220)
 		{
 			float standing = readf(cache, t.address + 0x218), crouching = readf(cache, t.address + 0x21C);
 
@@ -994,8 +1006,8 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 	SET_FLAG(a->flags, _actor_definition_crouch_in_line_of_fire_bit, TRUE);
 	if (c->ce_type == _actor_hunter)
 		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
-	/* (a Drone flies: its biped's flying, h2_biped.c) */
-	if (c->biped == H2_BIPED_BUGGER)
+	/* (a Drone, a Sentinel, the Monitor fly: their bipeds' flying, h2_biped.c) */
+	if (c->flies)
 		SET_FLAG(a->flags, _actor_definition_flying_bit, TRUE);
 	/* perception (Halo 2's perception properties) */
 	{
@@ -1166,7 +1178,7 @@ H2_ALIGN static void variant_write(struct h2_ai const *ai, struct character cons
 
 	/* (the references are set apart: everything else here) */
 	v->flags = 0;
-	if (c->biped == H2_BIPED_BUGGER)
+	if (c->flies)
 		SET_FLAG(v->flags, _actor_variant_definition_can_shoot_while_flying_bit, TRUE);
 	v->movement_switching.movement_type = 0;
 	v->movement_switching.initial_crouch_chance = 0.0f;
@@ -2009,6 +2021,7 @@ static struct
 	short count;
 	short defaults[RT_MAXIMUM_VARIANTS];
 	short default_count;
+	short pinned;       /* (its default the biped's own default variant: its index + 1; 0 none) */
 	struct rt_variant *variants;
 } rt_variant_bipeds[RT_VARIANT_BIPEDS];
 
@@ -2073,7 +2086,7 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 		if (!object_definition || object_definition->object.model.index == NONE)
 			continue;
 		model = (struct model *)tag_get('mode', object_definition->object.model.index);
-		h2_biped = h2_cache_tag_find(cache, 'bipd', h2_bipeds_source_path(b));
+		h2_biped = h2_bipeds_made_from(cache, b);
 		if (h2_biped == NONE || !h2_cache_tag_get(cache, h2_biped, &t) || (hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE ||
 			!h2_cache_tag_get(cache, hlmt, &h) || !h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
 		{
@@ -2098,6 +2111,15 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 				strcmp(rt_variant_bipeds[b].variants[rt_variant_bipeds[b].defaults[0]].name, "default")))
 			{
 				rt_variant_bipeds[b].defaults[rt_variant_bipeds[b].default_count++] = (short)i;
+			}
+			/* (the cutscenes' people, the Flood, the Sentinels, the
+			Heretics...: Halo 2's biped's default model variant, when it
+			names one - the Heretic leader's "leader_her", his hologram's
+			"holo_her" -, alone) */
+			if (b >= H2_BIPED_MIRANDA && h2_bipeds_default_variant(cache, h2_biped) &&
+				h2_cache_read32(cache, variants + 0x38 * i) == h2_bipeds_default_variant(cache, h2_biped))
+			{
+				rt_variant_bipeds[b].pinned = (short)(i + 1);
 			}
 			if (!h2_cache_block(cache, variants + 0x38 * i + 0x14, 0x14, &region_count, &regions))
 				continue;
@@ -2128,6 +2150,11 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 				if (v->regions[v->region_count].choice_count)
 					v->region_count++;
 			}
+		}
+		if (rt_variant_bipeds[b].pinned)
+		{
+			rt_variant_bipeds[b].defaults[0] = rt_variant_bipeds[b].pinned - 1;
+			rt_variant_bipeds[b].default_count = 1;
 		}
 		if (getenv("HALO_H2_AI_DEBUG"))
 			platform_log("h2 ai: %s: %d variants (%d defaults)", ce_name, rt_variant_bipeds[b].count, rt_variant_bipeds[b].default_count);

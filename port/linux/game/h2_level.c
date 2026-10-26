@@ -12243,7 +12243,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			{
 				long biped_count = 0, palette_count = 0, n, placed = 0, left_out = 0, slots = 0, done_bipeds = 0;
 				unsigned long h2_bipeds_address = 0, h2_palette = 0, out_palette = 0, out = 0;
-				long slot_tag[16];
+				long slot_tag[NUMBER_OF_H2_BIPEDS];
 				short slot_of[256], kind_of[256];
 				long palette_tag[256];
 
@@ -12266,7 +12266,7 @@ H2_ALIGN static boolean h2_level_build_made(
 						continue;
 					for (k = 0; k < slots && slot_tag[k] != made; k++)
 						;
-					if (k == slots && slots < 16)
+					if (k == slots && slots < NUMBER_OF_H2_BIPEDS)
 						slot_tag[slots++] = made;
 					if (k < slots)
 						slot_of[n] = (short)k;

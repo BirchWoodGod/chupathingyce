@@ -56,6 +56,41 @@ enum
 	H2_BIPED_PROPHET_MINOR,
 	H2_BIPED_PROPHET_REGRET,
 	H2_BIPED_REGRET_HOLOGRAM,
+	/* (the cutscenes' people, each its own model: Miranda, Lord Hood,
+	Cortana, the female Marine, the crewmen and officers, the Elite Ranger) */
+	H2_BIPED_MIRANDA,
+	H2_BIPED_HOOD,
+	H2_BIPED_CORTANA,
+	H2_BIPED_MARINE_FEMALE,
+	H2_BIPED_CREWMAN,
+	H2_BIPED_ELITE_RANGER,
+	/* (the Flood: combat forms, the carrier, the infection form - a
+	creature of Halo 2's, made a biped here -, the juggernaut) */
+	H2_BIPED_FLOOD_HUMAN,
+	H2_BIPED_FLOOD_ELITE,
+	H2_BIPED_FLOOD_CARRIER,
+	H2_BIPED_FLOOD_INFECTION,
+	H2_BIPED_FLOOD_JUGGERNAUT,
+	/* (the Sentinels - the constructor a creature - and 343 Guilty Spark) */
+	H2_BIPED_SENTINEL,
+	H2_BIPED_SENTINEL_CONSTRUCTOR,
+	H2_BIPED_SENTINEL_ENFORCER,     /* (a vehicle of Halo 2's its AI drives: a flying biped here) */
+	H2_BIPED_MONITOR,
+	/* (the Heretics: the Elites, their leader's hologram, the Grunts) */
+	H2_BIPED_HERETIC,
+	H2_BIPED_HERETIC_HOLOGRAM,
+	H2_BIPED_HERETIC_GRUNT,
+	/* (High Charity's: the Gravemind, Regret and the Monitor taken) */
+	H2_BIPED_GRAVEMIND,
+	H2_BIPED_FLOOD_REGRET,
+	H2_BIPED_MONITOR_INFECTED,
+	/* (Halo 2's bipeds of another's model - their own biped tag, the
+	other's model, graph and collision model: their default variant theirs) */
+	H2_BIPED_FIRST_SHARED,
+	H2_BIPED_HERETIC_LEADER = H2_BIPED_FIRST_SHARED,
+	H2_BIPED_HERETIC_LEADER_CINEMATIC,
+	H2_BIPED_SENTINEL_HALO1,
+	H2_BIPED_MARINE_MASSIVE,
 	NUMBER_OF_H2_BIPEDS,
 
 	/* this engine's levels of detail (super low .. super high) */
@@ -199,11 +234,32 @@ char const *h2_bipeds_source_name(
 	short biped);
 char const *h2_bipeds_source_path(
 	short biped);
+/* the Halo 2 biped (or creature) a biped is made of on the cache's level
+(a campaign level's Spartan and Elite: the Master Chief and the Arbiter),
+NONE */
+long h2_bipeds_made_from(
+	struct h2_cache *cache,
+	short biped);
+/* (runtime) the Halo 2 group of the tag it is made of ('bipd', 'crea', 'vehi') */
+unsigned long h2_bipeds_source_group(
+	short biped);
+/* the Halo 2 biped's (or creature's) default model variant (its object's,
+a string id: Halo 2's heretic_leader "leader_her"), 0 none */
+unsigned long h2_bipeds_default_variant(
+	struct h2_cache *cache,
+	long h2_object_tag);
+/* (any Halo 2 unit or creature's name) the biped made for it, NONE */
+short h2_bipeds_for_unit_name(
+	char const *name);
+/* a Halo 2 biped or creature flies (its character physics' flying flag) */
+boolean h2_bipeds_tag_flies(
+	struct h2_cache *cache,
+	long h2_object_tag);
 
 /* (a placement of one, the scenario's bipeds') its Halo 2 variant (a string
-id) as the placement's variant number (h2_ai_object_variant: the
-variant's index + 1), NONE if none or the placed biped is not the one it
-is made from */
+id; none: the placed biped's default model variant) as the placement's
+variant number (h2_ai_object_variant: the variant's index + 1), NONE if
+none or the placed biped is not of the model it is made from */
 short h2_bipeds_variant_number(
 	struct h2_cache *cache,
 	short biped,
