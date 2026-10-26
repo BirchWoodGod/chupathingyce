@@ -267,6 +267,27 @@ long object_list_get_first(
 {
 	long index = NONE;
 
+#ifdef HALO_LINUX
+	/* port: a list gone (or a value that is no list) given to a Halo 2
+	level's script - 04a halted in volume_test_objects on 0xbfff0001 - is an
+	empty list there, logged; elsewhere it halts as it always did */
+	if (object_list_index != NONE && !datum_try_and_get(object_list_header_data, object_list_index))
+	{
+		boolean h2_scripts_level(void);
+		void platform_log(const char *format, ...);
+		char const *hs_runtime_get_executing_thread_name(void);
+		static int logged;
+
+		if (h2_scripts_level())
+		{
+			if (logged++ < 8)
+				platform_log("object lists: %08lx is no list (script %s): taken as empty", (unsigned long)object_list_index,
+					hs_runtime_get_executing_thread_name());
+			*reference_index = NONE;
+			return NONE;
+		}
+	}
+#endif
 	if (object_list_index != NONE)
 	{
 		object_list_get_first_internal(object_list_index, reference_index, index);
