@@ -7050,9 +7050,30 @@ static void main_test_autoplay(
 		{
 			char arguments[32];
 
-			snprintf(arguments, sizeof(arguments), "0 %d", switch_turn++ % 4);
-			platform_log("autoplay: %s is outside the loaded BSP: switch trigger %s", volume->name, arguments);
-			main_test_bsp_switch_trigger(arguments);
+			short n, from_here = 0;
+
+			for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+			{
+				from_here += TAG_BLOCK_GET_ELEMENT(&scenario->bsp_switch_trigger_volumes, n,
+					struct main_test_bsp_switch_trigger_volume)->source_structure_bsp_index == global_structure_bsp_index_get();
+			}
+			/* (switch volumes from here in turn, every third time - or none
+			lead out of this BSP - the next BSP switched to, as the levels'
+			cheat scripts do: 06a and 07a's BSP 2 has no way out) */
+			if (from_here && switch_turn % 3 != 2)
+			{
+				snprintf(arguments, sizeof(arguments), "0 %d", switch_turn % from_here);
+				platform_log("autoplay: %s is outside the loaded BSP: switch trigger %s", volume->name, arguments);
+				main_test_bsp_switch_trigger(arguments);
+			}
+			else
+			{
+				short next = (short)((global_structure_bsp_index_get() + 1) % scenario->structure_bsp_references.count);
+
+				platform_log("autoplay: %s is outside the loaded BSP: switched to BSP %d", volume->name, next);
+				scenario_switch_structure_bsp(next);
+			}
+			switch_turn++;
 		}
 	}
 }
