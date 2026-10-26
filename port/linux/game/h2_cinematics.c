@@ -175,6 +175,40 @@ static struct
 	long started, failed;
 } h2_faces;
 
+/* ---------- the faces: Halo 2's emotions
+
+unit_set_emotional_state (unit, emotion, weight, ticks): the character's
+graph's "emotions" overlay, two frames an emotion - the emotion's
+(Halo 2's emotion types: none, asleep(?), amorous, happy, inquisitive,
+repulsed, disappointed, shocked, scared, arrogant, annoyed, angry, pensive,
+pain - the AI dialogue globals' speaker emotion values and the engine's
+string ids, in that order) less one, times two -, its first frame's change
+to each of the overlay's nodes, the weight reached over the ticks */
+
+static char const *const emotion_names[] =
+{
+	"none", "asleep", "amorous", "happy", "inquisitive", "repulsed", "disappointed", "shocked", "scared", "arrogant",
+	"annoyed", "angry", "pensive", "pain",
+};
+
+struct emotion
+{
+	long object_index;
+	short frame;
+	float weight_from, weight_to;
+	long start_time, ticks;
+	struct h2_animation_pose *poses;
+	short node_count, frame_count;
+	short *node_map;
+	short node_map_count;
+};
+
+static struct
+{
+	struct emotion emotions[FACE_MAXIMUM];
+	long count;
+} h2_emotions;
+
 /* ---------- private code */
 
 static void place_from_quaternion(float const q[4], float const t[3], struct place *place)
@@ -769,6 +803,200 @@ H2_ALIGN static void face_pose(struct face const *face, short model_node, float 
 	}
 }
 
+
+/* ---------- private code: the emotions */
+
+H2_ALIGN static void emotion_free(struct emotion *e)
+{
+	free(e->poses);
+	free(e->node_map);
+	memset(e, 0, sizeof(*e));
+	e->object_index = NONE;
+}
+
+H2_ALIGN static struct emotion const *emotion_of(long object_index)
+{
+	long i;
+
+	for (i = 0; i < h2_emotions.count; i++)
+	{
+		if (h2_emotions.emotions[i].object_index == object_index)
+			return &h2_emotions.emotions[i];
+	}
+	return NULL;
+}
+
+/* its weight now */
+H2_ALIGN static float emotion_weight(struct emotion const *e)
+{
+	long t = game_time_get() - e->start_time;
+
+	if (e->ticks <= 0 || t >= e->ticks)
+		return e->weight_to;
+	return e->weight_from + (e->weight_to - e->weight_from) * (float)t / (float)e->ticks;
+}
+
+/* (a node's local pose, Halo 2's) the emotion now on it */
+H2_ALIGN static void emotion_pose(struct emotion const *e, short model_node, float rotation[4], float translation[3])
+{
+	struct h2_animation_pose const *pose;
+	float w, q[4], r[4], c, n;
+	short k;
+	int i;
+
+	if (!e || model_node < 0 || model_node >= e->node_map_count || (k = e->node_map[model_node]) == NONE || e->frame < 0 ||
+		e->frame >= e->frame_count || fabsf(w = emotion_weight(e)) <= 0.001f)
+	{
+		return;
+	}
+	pose = &e->poses[(long)e->node_count * e->frame + k];
+	c = pose->rotation[3] < 0.0f ? -1.0f : 1.0f;
+	for (i = 0; i < 3; i++)
+		q[i] = w * c * pose->rotation[i];
+	q[3] = 1.0f - w + w * c * pose->rotation[3];
+	n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+	if (n > 0.0f)
+		for (i = 0; i < 4; i++)
+			q[i] /= n;
+	r[0] = rotation[3] * q[0] + rotation[0] * q[3] + rotation[1] * q[2] - rotation[2] * q[1];
+	r[1] = rotation[3] * q[1] - rotation[0] * q[2] + rotation[1] * q[3] + rotation[2] * q[0];
+	r[2] = rotation[3] * q[2] + rotation[0] * q[1] - rotation[1] * q[0] + rotation[2] * q[3];
+	r[3] = rotation[3] * q[3] - rotation[0] * q[0] - rotation[1] * q[1] - rotation[2] * q[2];
+	memcpy(rotation, r, sizeof(r));
+	for (i = 0; i < 3; i++)
+		translation[i] += w * pose->translation[i];
+}
+
+/* (unit_set_emotional_state) the unit's emotion: by its name, reached over
+the ticks; FALSE if the name or its graph's emotions are not known */
+boolean h2_cinematics_emotion(long object_index, char const *name, real weight, long ticks)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	struct emotion *e = NULL;
+	short type = NONE, i;
+	long jmad, count, animation = NONE, node_count_tag, k;
+	unsigned long animations, nodes;
+	struct h2_cache_tag tag;
+	unsigned char *sets = NULL;
+	short decoded_type = 0;
+	float from = 0.0f;
+
+	if (!cache || !name || object_index == NONE || !object_try_and_get_and_verify_type(object_index, _object_mask_unit) ||
+		getenv("HALO_H2_NO_EMOTIONS"))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < (short)NUMBEROF(emotion_names) && type == NONE; i++)
+	{
+		if (!strcmp(name, emotion_names[i]))
+			type = i;
+	}
+	for (k = 0; k < h2_emotions.count && !e; k++)
+	{
+		if (h2_emotions.emotions[k].object_index == object_index)
+			e = &h2_emotions.emotions[k];
+	}
+	if (e)
+	{
+		from = emotion_weight(e);
+		/* (another emotion: from none) */
+		if (type == NONE || e->frame != 2 * (type - 1))
+			from = 0.0f;
+	}
+	if (type == NONE)
+	{
+		if (getenv("HALO_H2_FACE_LOG"))
+			platform_log("h2 faces: emotion %s: not known", name);
+		return FALSE;
+	}
+	if (!e)
+	{
+		if (h2_emotions.count >= FACE_MAXIMUM)
+		{
+			emotion_free(&h2_emotions.emotions[0]);
+			memmove(&h2_emotions.emotions[0], &h2_emotions.emotions[1], sizeof(h2_emotions.emotions[0]) * (FACE_MAXIMUM - 1));
+			h2_emotions.count--;
+		}
+		e = &h2_emotions.emotions[h2_emotions.count++];
+		memset(e, 0, sizeof(*e));
+		e->object_index = NONE;
+	}
+	/* (none: the emotion it had, going away) */
+	if (type == 0)
+	{
+		e->weight_from = from;
+		e->weight_to = 0.0f;
+		e->start_time = game_time_get();
+		e->ticks = ticks;
+		return TRUE;
+	}
+	emotion_free(e);
+	e->object_index = object_index;
+	e->frame = (short)(2 * (type - 1));
+	e->weight_from = from;
+	e->weight_to = weight;
+	e->start_time = game_time_get();
+	e->ticks = ticks;
+	jmad = face_graph(cache, object_index);
+	if (jmad == NONE || !h2_cache_tag_get(cache, jmad, &tag) ||
+		!h2_cache_block(cache, tag.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &count, &animations) ||
+		!h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_count_tag, &nodes))
+	{
+		emotion_free(e);
+		h2_emotions.count--;
+		return FALSE;
+	}
+	for (k = 0; k < count && animation == NONE; k++)
+	{
+		char text[64];
+
+		if (h2_cache_string(cache, h2_cache_read32(cache, animations + JMAD_ANIMATION_SIZE * k), text, sizeof(text)) &&
+			!strcmp(text, "emotions"))
+		{
+			animation = k;
+		}
+	}
+	if (animation == NONE || !h2_animation_decode_raw(cache, jmad, animation, &e->poses, &sets, &e->node_count, &e->frame_count,
+		&decoded_type) || e->node_count < 1)
+	{
+		free(sets);
+		emotion_free(e);
+		h2_emotions.count--;
+		return FALSE;
+	}
+	/* (the object's model's nodes in the overlay, by name: those it moves) */
+	{
+		struct object_definition *definition = object_definition_get(object_get(object_index)->definition_index);
+		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+		short n;
+
+		e->node_map_count = model ? (short)model->nodes.count : 0;
+		e->node_map = e->node_map_count ? malloc(sizeof(short) * (size_t)e->node_map_count) : NULL;
+		for (n = 0; e->node_map && n < e->node_map_count; n++)
+		{
+			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+
+			e->node_map[n] = NONE;
+			for (k = 0; k < e->node_count && k < node_count_tag; k++)
+			{
+				char text[32];
+
+				if (h2_cache_string(cache, h2_cache_read32(cache, nodes + JMAD_NODE_SIZE * k), text, sizeof(text)) &&
+					!strncmp(node->name, text, 31) && (sets[k] & 3))
+				{
+					e->node_map[n] = (short)k;
+					break;
+				}
+			}
+		}
+	}
+	free(sets);
+	if (getenv("HALO_H2_FACE_LOG"))
+		platform_log("h2 faces: tick %ld: %08lx emotion %s (frame %d of %d) to %.2f over %ld ticks", (long)game_time_get(),
+			(unsigned long)object_index, name, (int)e->frame, (int)e->frame_count, weight, ticks);
+	return TRUE;
+}
+
 /* ---------- public code */
 
 void h2_cinematics_dispose(void)
@@ -785,6 +1013,9 @@ void h2_cinematics_dispose(void)
 	for (i = 0; i < h2_faces.count; i++)
 		face_free(&h2_faces.faces[i]);
 	memset(&h2_faces, 0, sizeof(h2_faces));
+	for (i = 0; i < h2_emotions.count; i++)
+		emotion_free(&h2_emotions.emotions[i]);
+	memset(&h2_emotions, 0, sizeof(h2_emotions));
 }
 
 /* (a checkpoint reverted to) the animations stopped */
@@ -802,6 +1033,9 @@ void h2_cinematics_reset(void)
 	for (i = 0; i < h2_faces.count; i++)
 		face_free(&h2_faces.faces[i]);
 	h2_faces.count = 0;
+	for (i = 0; i < h2_emotions.count; i++)
+		emotion_free(&h2_emotions.emotions[i]);
+	h2_emotions.count = 0;
 }
 
 /* camera_set_animation_relative (graph, animation, unit, flag): the camera
@@ -1167,7 +1401,8 @@ the phonemes now, from the world matrices its animation made: each node's
 own (its place under its parent) taken out, the change put in, it and its
 children placed again under their parents - parents first, as the model
 orders them */
-H2_ALIGN static void face_pose_matrices(struct face const *face, long object_index, real_matrix4x3 *matrices, short matrix_count)
+H2_ALIGN static void face_pose_matrices(struct face const *face, struct emotion const *emotion, long object_index, real_matrix4x3 *matrices,
+	short matrix_count)
 {
 	struct object_datum *object = object_try_and_get(object_index);
 	struct model *model;
@@ -1178,13 +1413,14 @@ H2_ALIGN static void face_pose_matrices(struct face const *face, long object_ind
 	if (!object || object_definition_get(object->definition_index)->object.model.index == NONE)
 		return;
 	model = model_definition_get(object_definition_get(object->definition_index)->object.model.index);
-	count = (short)MIN(MIN(model->nodes.count, face->node_map_count), MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
+	count = (short)MIN(model->nodes.count, MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
 	memcpy(old, matrices, sizeof(real_matrix4x3) * (size_t)count);
 	memset(moved, 0, sizeof(moved));
 	for (i = 0; i < count; i++)
 	{
 		short parent = TAG_BLOCK_GET_ELEMENT(&model->nodes, i, struct model_node)->parent_node_index;
-		boolean face_node = face->node_map[i] != NONE;
+		boolean face_node = (face && i < face->node_map_count && face->node_map[i] != NONE) ||
+			(emotion && i < emotion->node_map_count && emotion->node_map[i] != NONE);
 		struct place p_old, p_new, world, local, change;
 		float rotation[4] = { 0.0f, 0.0f, 0.0f, 1.0f }, translation[3] = { 0.0f, 0.0f, 0.0f };
 
@@ -1213,6 +1449,7 @@ H2_ALIGN static void face_pose_matrices(struct face const *face, long object_ind
 		translation in the parent's) */
 		if (face_node)
 		{
+			emotion_pose(emotion, i, rotation, translation);
 			face_pose(face, i, rotation, translation);
 			place_from_quaternion(rotation, translation, &change);
 			change.position.x = change.position.y = change.position.z = 0.0f;
@@ -1242,6 +1479,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 {
 	struct object_animation const *a = NULL;
 	struct face const *face;
+	struct emotion const *emotion;
 	struct object_datum *object;
 	struct model *model;
 	struct place world[MAXIMUM_NODES_PER_MODEL];
@@ -1258,8 +1496,10 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	voice - posed over the matrices its own animation made) */
 	if (!a)
 	{
-		if (h2_faces.count && (face = face_of(object_index)) != NULL)
-			face_pose_matrices(face, object_index, matrices, matrix_count);
+		face = h2_faces.count ? face_of(object_index) : NULL;
+		emotion = h2_emotions.count ? emotion_of(object_index) : NULL;
+		if (face || emotion)
+			face_pose_matrices(face, emotion, object_index, matrices, matrix_count);
 		return;
 	}
 	if (!(object = object_try_and_get(object_index)) ||
@@ -1269,6 +1509,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	}
 	model = model_definition_get(object_definition_get(object->definition_index)->object.model.index);
 	face = face_of(object_index);
+	emotion = emotion_of(object_index);
 	count = (short)MIN(MIN(model->nodes.count, a->node_map_count), MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
 	frame = track_frame(&a->track, a->start_time, a->loop);
 	memset(done, 0, sizeof(done));
@@ -1315,6 +1556,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 				if ((a->track.sets[k] & 4) && pose->scale > 0.001f && pose->scale < 100.0f && !getenv("HALO_H2_CINEMATIC_NO_SCALE"))
 					scale = pose->scale;
 			}
+			emotion_pose(emotion, (short)i, rotation, translation);
 			face_pose(face, (short)i, rotation, translation);
 			place_from_quaternion(rotation, translation, &local);
 			local.scale = scale;
