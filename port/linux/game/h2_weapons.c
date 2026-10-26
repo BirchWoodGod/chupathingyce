@@ -6497,7 +6497,15 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(&t->final_error, 1.0f);
 			}
 			h2w_fields_add(w, tag_id(weapon_index));
-			if (w->burst_shots > 1)
+			/* (a burst past this engine's 15 with no recovery - the Hunter's
+			cannon, 30 rounds a fire at 30 a second -: fired as long as held,
+			not in 15-round pieces, which ran a held 1.75 s burst on to 2 s) */
+			if (w->burst_shots > MAXIMUM_WEAPON_TRIGGER_BURST_SHOTS && w->burst_recovery <= 0.0f)
+			{
+				if (getenv("HALO_H2_WEAPON_LOG"))
+					platform_log("h2 weapon fields: %s burst of %d with no recovery: fired as held", w->name, w->burst_shots);
+			}
+			else if (w->burst_shots > 1)
 			{
 				write32(region_at(r, triggers + offsetof(struct weapon_trigger_definition, port_burst_tag)), WEAPON_TRIGGER_BURST_TAG);
 				write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, burst_shots)), w->burst_shots);
