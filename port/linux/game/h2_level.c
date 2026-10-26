@@ -1958,7 +1958,8 @@ H2_ALIGN static void dxt1_decode(unsigned char const *in, unsigned long w, unsig
 /* a bitmap tag's first image decoded, B G R A (DXT1; DXT3/5's colour
 halves; 32-bit as it is), its size; NULL if it cannot be (or is past
 256 or not a multiple of 4 on a side) */
-H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsigned short *w, unsigned short *h)
+H2_ALIGN static unsigned char *image_decoded_limit(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short limit)
 {
 	unsigned long size = 0;
 	unsigned short format = 0;
@@ -1966,7 +1967,7 @@ H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsi
 
 	if (!raw)
 		return NULL;
-	if (!*w || !*h || *w > 256 || *h > 256 || (*w & 3) || (*h & 3) || !(rgba = malloc((unsigned long)*w * *h * 4)))
+	if (!*w || !*h || *w > limit || *h > limit || (*w & 3) || (*h & 3) || !(rgba = malloc((unsigned long)*w * *h * 4)))
 	{
 		free(raw);
 		return NULL;
@@ -2022,6 +2023,13 @@ panels (its mask alone, whole lavender panels). Here, still: the lines
 where the offset map itself crosses its middle (the streak map's ragged
 band: two jagged bolts; the static's: squiggles), times the mask, in
 those colours - a 32-bit bitmap at the mask's size, NONE if it cannot be */
+
+/* (256 a side at most: the glows and masks it was made for) */
+H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsigned short *w, unsigned short *h)
+{
+	return image_decoded_limit(build, tag, w, h, 256);
+}
+
 H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
 {
 	struct h2_cache *cache = build->cache;
@@ -2996,7 +3004,7 @@ H2_ALIGN static void shader_map_animation(struct build *build, unsigned long sha
 	}
 }
 
-/* a three-channel glow map (illum_3_channel:/* a three-channel glow map (illum_3_channel: its red, green and blue each
+/* a three-channel glow map (illum_3_channel: its red, green and blue each
 a channel the shader colours - Desolation's jump pads) made one map of a
 colour: each texel's brightest channel times colour, 32-bit; NONE if it
 cannot be */
@@ -3038,6 +3046,80 @@ H2_ALIGN static long three_channel_glow_bitmap(struct build *build, long tag, un
 	return bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
 }
 
+/* a three-channel glow map made one map of its three channels' colours:
+each texel red x a + green x b + blue x c (Halo 2's 3_channel templates'
+channel_a, _b, _c colours - 01b's tactical globe blue, its "ALPHA 2"
+red), 32-bit, its alpha the brightest channel; NONE if it cannot be */
+H2_ALIGN static long three_channel_colours_bitmap(struct build *build, long tag, unsigned long const colours[3])
+{
+	unsigned short w = 0, h = 0;
+	unsigned char *rgba = image_decoded_limit(build, tag, &w, &h, 1024), *pixels;
+	char path[180];
+	unsigned long n, k;
+
+	if (!rgba)
+		return NONE;
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s channels %06lx %06lx %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)),
+		colours[0] & 0xFFFFFFUL, colours[1] & 0xFFFFFFUL, colours[2] & 0xFFFFFFUL);
+	for (k = 0; k < (unsigned long)build->bitmap_count; k++)
+	{
+		if (!strcmp(build->bitmaps[k].path, path))
+		{
+			free(rgba);
+			return (long)k;
+		}
+	}
+	for (n = 0; n < (unsigned long)w * h; n++)
+	{
+		unsigned char *q = rgba + 4 * n;   /* B G R A */
+		float channel[3], m;
+		int c, i;
+
+		channel[0] = q[2] / 255.0f, channel[1] = q[1] / 255.0f, channel[2] = q[0] / 255.0f;
+		m = channel[0] > channel[1] ? channel[0] : channel[1];
+		m = m > channel[2] ? m : channel[2];
+		for (c = 0; c < 3; c++)
+		{
+			float v = 0.0f;
+
+			for (i = 0; i < 3; i++)
+				v += channel[i] * (float)((colours[i] >> (8 * c)) & 255);
+			q[c] = (unsigned char)(v > 255.0f ? 255.0f : v);
+		}
+		q[3] = (unsigned char)(m * 255.0f);
+	}
+	if (!(pixels = malloc((unsigned long)w * h * 4)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	swizzle_into(pixels, rgba, w, h, 4);
+	free(rgba);
+	return bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
+}
+
+/* a 3_channel template's channel colours: the three pixel constants after
+its two channel masks (red 0xFF0000 then green 0x00FF00) - as MCC lays
+them out (pcmap_all.py) - or from first; FALSE if there are none */
+H2_ALIGN static boolean three_channel_colours(unsigned long const *colours, long count, long first, unsigned long out[3])
+{
+	long k;
+
+	if (first < 0)
+	{
+		for (k = 0; k + 4 < count && first < 0; k++)
+		{
+			if ((colours[k] & 0xFFFFFF) == 0xFF0000 && (colours[k + 1] & 0xFFFFFF) == 0x00FF00)
+				first = k + 2;
+		}
+	}
+	if (first < 0 || first + 2 >= count)
+		return FALSE;
+	for (k = 0; k < 3; k++)
+		out[k] = colours[first + k] & 0xFFFFFF;
+	return TRUE;
+}
+
 /* a 4x4 black bitmap (made once): a pure glow template's base */
 H2_ALIGN static long black_bitmap(struct build *build)
 {
@@ -3068,6 +3150,7 @@ static struct
 	char const *name;
 	signed char map, colour;
 	boolean pure, three;
+	signed char channels;   /* (three) its channel colours' first pixel constant, -1 after the masks */
 } const illum_templates[] =
 {
 	{ "illum", 0, 0, TRUE, FALSE },
@@ -3077,22 +3160,23 @@ static struct
 	{ "illum_bloom", 0, 0, TRUE, FALSE },
 	{ "illum_bloom_opaque", 0, 0, TRUE, FALSE },
 	{ "illum_bloom_masked", 0, 0, TRUE, FALSE },
-	{ "illum_bloom_3_channel_opaque", 0, 2, TRUE, TRUE },
-	{ "illum_3_channel_opaque", 0, 3, TRUE, TRUE },
+	{ "illum_bloom_3_channel_opaque", 0, 2, TRUE, TRUE, -1 },
+	{ "illum_3_channel_opaque", 0, 3, TRUE, TRUE, -1 },
 	{ "tex_bump_illum", 3, 2, FALSE, FALSE },
 	{ "tex_bump_illum_bloom", 3, 2, FALSE, FALSE },
 	{ "tex_bump_illum_detail", 3, 0, FALSE, FALSE },
 	{ "tex_bump_illum_detail_honor_guard", 3, -1, FALSE, FALSE },
 	{ "tex_bump_illum_no_specular", 3, -1, FALSE, FALSE },
-	{ "tex_bump_illum_3_channel", 3, 8, FALSE, TRUE },
+	{ "tex_bump_illum_3_channel", 3, 8, FALSE, TRUE, 8 },
+	{ "illum_3_channel", 0, 2, TRUE, TRUE, -1 },
 	{ "tex_bump_illum_alpha_test", 5, 0, FALSE, FALSE },
 	{ "tex_bump_illum_alpha_test_illum", 5, -1, FALSE, FALSE },
 	{ "tex_bump_illum_alpha_test_single_pass", 2, -1, FALSE, FALSE },
 	{ "tex_bump_env_illum", 5, 7, FALSE, FALSE },
 	{ "tex_bump_env_illum_combined", 5, 7, FALSE, FALSE },
-	{ "tex_bump_env_illum_3_channel", 4, 1, FALSE, TRUE },
-	{ "tex_bump_env_illum_3_channel_combined", 4, 4, FALSE, TRUE },
-	{ "tex_bump_env_illum_3_channel_occlusion_combined", 4, 6, FALSE, TRUE },
+	{ "tex_bump_env_illum_3_channel", 4, 1, FALSE, TRUE, -1 },
+	{ "tex_bump_env_illum_3_channel_combined", 4, 4, FALSE, TRUE, -1 },
+	{ "tex_bump_env_illum_3_channel_occlusion_combined", 4, 6, FALSE, TRUE, -1 },
 	{ "tex_bump_env_illum_detail_honor_guard", 3, 1, FALSE, FALSE },
 	{ "tex_bump_env_illum_tiling_specular", 6, 3, FALSE, FALSE },
 	{ "tex_bump_env_illum_two_change_color", 6, -1, FALSE, FALSE },
@@ -3101,7 +3185,7 @@ static struct
 	{ "tex_bump_dprs_env_illum", 4, 0, FALSE, FALSE },
 	{ "tex_illum", 2, 1, FALSE, FALSE },
 	{ "tex_illum_bloom", 2, 1, FALSE, FALSE },
-	{ "tex_env_3_channel_illum", 3, 0, FALSE, TRUE },
+	{ "tex_env_3_channel_illum", 3, 0, FALSE, TRUE, -1 },
 	{ "prt_simple_lm_emissive", 3, 2, FALSE, FALSE },
 };
 
@@ -3352,6 +3436,37 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		boolean additive = strstr(template_name, "_add") != NULL || translucent == NONE;
 		long map = additive ? emissive : translucent;
 		boolean foam = FALSE;
+
+		/* (a three-channel hologram - 01b's tactical display, the bridge's
+		holo glass: its glow map's three channels each its colour, added;
+		drawn as the map itself it was green and red tiles) */
+		if (strstr(template_name, "_3_channel") && !getenv("HALO_H2_ILLUM_OLD"))
+		{
+			long definition_count, bitmap_count, colour_count, k;
+			unsigned long definitions, bitmaps, constants, colours[16], channels[3];
+			long glow = emissive != NONE ? emissive : NONE;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 0xC, 4, &colour_count, &constants) &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				if (colour_count > 16)
+					colour_count = 16;
+				for (k = 0; k < colour_count; k++)
+					colours[k] = h2_cache_read32(build->cache, constants + 4 * k);
+				/* (its self_illum_map: the fourth) */
+				if (bitmap_count > 3)
+					glow = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * 3));
+				if (glow != NONE && three_channel_colours(colours, colour_count, -1, channels) &&
+					(k = three_channel_colours_bitmap(build, glow, channels)) != NONE)
+				{
+					s->bitmap = k;
+					s->group = 'schi';
+					s->blend = 3;
+					goto transparent_done;
+				}
+			}
+		}
 
 		if (map == NONE)
 			map = diffuse;   /* (its postprocess bitmap, above) */
@@ -3646,19 +3761,20 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
 				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
 			{
-				unsigned long colours[8];
+				unsigned long colours[16];
 				long colour_count = 0;
 
 				if (h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants))
 				{
-					for (k = 0; k < constant_count && colour_count < 8; k++)
+					for (k = 0; k < constant_count && colour_count < 16; k++)
 						colours[colour_count++] = h2_cache_read32(build->cache, constants + 4 * k);
 				}
 				/* (illum_3_channel - its self_illum_map's three channels each a
 				colour the shader animates; drawn as it was, a rainbow: here
 				the brightest channel in its first channel's colour, the map's
 				third pixel constant, glowing) */
-				if (strstr(template_name, "\\opaque\\illum_3_channel") && colour_count > 2 && !getenv("HALO_H2_NO_ILLUM"))
+				if (strstr(template_name, "\\opaque\\illum_3_channel") && colour_count > 2 && !getenv("HALO_H2_NO_ILLUM") &&
+					illum_template_find(template_name) == NONE)
 				{
 					long first = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps));
 					long glow = first != NONE ? three_channel_glow_bitmap(build, first, colours[2]) : NONE;
@@ -3688,7 +3804,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						unsigned long colour = ci >= 0 && ci < colour_count ? colours[ci] : 0xFFFFFFUL;
 						int c;
 
-						made = illum_templates[illum_entry].three ? three_channel_glow_bitmap(build, b, colour) : bitmap_for(build, b);
+						unsigned long channels[3];
+
+						made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
+							three_channel_colours(colours, colour_count, illum_templates[illum_entry].channels, channels) ?
+								three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
 						if (made != NONE && build->bitmaps[made].type == 0)
 						{
 							s->illum_bitmap = made;
@@ -3698,8 +3818,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 							if (!illum_templates[illum_entry].three)
 								s->multipurpose_bitmap = multipurpose_from_glow(build, b);
 							/* (a glow alone: nothing lit under it) */
-							if (illum_templates[illum_entry].pure && (made = black_bitmap(build)) != NONE)
-								s->bitmap = made;
+							/* (a glow alone: its base is its glow map, which the
+							runtime properties name - kept, an object's model
+							shader glows by its multipurpose map only) */
 						}
 						continue;
 					}
