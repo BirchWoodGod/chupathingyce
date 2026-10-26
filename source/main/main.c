@@ -4913,8 +4913,9 @@ static void main_test_commands_update(
 		/* (@vstat: each vehicle's place, speed in world units a second,
 		turn rate in degrees a second, uprightness in degrees and body;
 		Halo 2's vehicles' handling and damage tests, h2_vehicles.c) */
-		else if (!strcmp(commands[index].command, "@vstat"))
+		else if (!strcmp(commands[index].command, "@vstat") || !strcmp(commands[index].command, "@vstat!"))
 		{
+			boolean every = commands[index].command[6] == '!';
 			struct object_iterator iterator;
 			struct object_datum *object;
 
@@ -4925,7 +4926,7 @@ static void main_test_commands_update(
 				real_vector3d const *w = &object->object.angular_velocity;
 
 				/* (the ones driven, moving, hurt or not upright) */
-				if (((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f && object->object.up.k > 0.95f &&
+				if (!every && ((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f && object->object.up.k > 0.95f &&
 					object->object.body_vitality >= 1.0f && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 				{
 					continue;
@@ -5474,8 +5475,11 @@ static void main_test_commands_update(
 		entrance of seat `seat` of the nearest vehicle so named, facing it
 		(a seat's action - entering, evicting a friendly rider - tested
 		as a player does it: the action button held next) */
-		else if (!strncmp(commands[index].command, "@seatgo ", 8))
+		else if (!strncmp(commands[index].command, "@seatgo ", 8) || !strncmp(commands[index].command, "@seatin ", 8))
 		{
+			/* ("@seatin name seat": the unit put in that seat, as a script's
+			unit_enter_vehicle) */
+			boolean seat_in = commands[index].command[5] == 'i';
 			extern boolean unit_get_seat_entrance_point(long unit_index, long target_unit_index, short seat_index,
 				real_point3d *entry_position, real_point3d *exit_position, real_point3d *seat_transform);
 			char name[64];
@@ -5504,7 +5508,13 @@ static void main_test_commands_update(
 					}
 				}
 			}
-			if (best != NONE)
+			if (best != NONE && seat_in)
+			{
+				boolean entered = unit_enter_seat(player->unit_index, best, (short)seat);
+
+				platform_log("test command: seatin %08lx seat %d: %s", (unsigned long)best, seat, entered ? "entered" : "not entered");
+			}
+			else if (best != NONE)
 			{
 				real_point3d entry, exit_point;
 

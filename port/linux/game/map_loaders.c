@@ -120,6 +120,11 @@ LOADER_ALIGN static boolean halo2_resolve(char const *maps_directory, char const
 {
 	struct h2_level_build_result result;
 
+	if (!h2_level_name_plain(name))
+	{
+		snprintf(why, why_size, "its name is not a plain file name");
+		return FALSE;
+	}
 	if (h2_level_cache_path(maps_directory, name, path, path_size, &result))
 		return TRUE;
 	snprintf(why, why_size, "%s", result.why);

@@ -689,8 +689,8 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 
 /* the shared UI globals' element animations (wigl 0x120, 0x2C each: flags,
 the transition in's period 4 and keyframes 8, the transition out's 0x10
-and 0x14; a keyframe 0x14: alpha 4, x 8, y 0xC, z 0x10) - the in ones,
-the screens' texts, bitmaps and lists name them by index - and the
+and 0x14; a keyframe 0x14: alpha 4, x 8, y 0xC, z 0x10) - the screens'
+texts, bitmaps and lists name them by index - and the
 projection plane's distance (wigl 0x64), into the menu */
 H2_ALIGN static void h2m_motions(struct build *build, struct h2_menu_file *menu)
 {
@@ -718,28 +718,33 @@ H2_ALIGN static void h2m_motions(struct build *build, struct h2_menu_file *menu)
 	for (k = 0; k < count && menu->motion_count < H2_MENU_MAXIMUM_MOTIONS; k++)
 	{
 		struct h2_menu_file_motion *motion = &menu->motions[menu->motion_count++];
-		unsigned char const *a = h2_cache_at(cache, motions + H2M_MOTION_SIZE * (unsigned long)k, H2M_MOTION_SIZE);
-		unsigned long keyframes;
-		long frames, f;
+		unsigned long base = motions + H2M_MOTION_SIZE * (unsigned long)k;
+		int which;
 
 		memset(motion, 0, sizeof(*motion));
-		if (!a || !h2_cache_block(cache, motions + H2M_MOTION_SIZE * (unsigned long)k + 8, H2M_KEYFRAME_SIZE, &frames, &keyframes) ||
-			frames < 1)
+		for (which = 0; which < 2; which++)
 		{
-			continue;
-		}
-		motion->period = (long)read32(a + 4);
-		for (f = 0; f < frames && f < H2_MENU_MOTION_KEYFRAMES; f++)
-		{
-			unsigned char const *q = h2_cache_at(cache, keyframes + H2M_KEYFRAME_SIZE * (unsigned long)f, H2M_KEYFRAME_SIZE);
+			struct h2_menu_file_motion_keys *keys = which ? &motion->out : &motion->in;
+			unsigned long at = base + (which ? 0x10 : 4);
+			unsigned char const *a = h2_cache_at(cache, at, 4);
+			unsigned long keyframes;
+			long frames, f;
 
-			if (!q)
-				break;
-			motion->alpha[f] = readf(q + 4);
-			motion->x[f] = readf(q + 8);
-			motion->y[f] = readf(q + 0xC);
-			motion->z[f] = readf(q + 0x10);
-			motion->count = (short)(f + 1);
+			if (!a || !h2_cache_block(cache, at + 4, H2M_KEYFRAME_SIZE, &frames, &keyframes) || frames < 1)
+				continue;
+			keys->period = (long)read32(a);
+			for (f = 0; f < frames && f < H2_MENU_MOTION_KEYFRAMES; f++)
+			{
+				unsigned char const *q = h2_cache_at(cache, keyframes + H2M_KEYFRAME_SIZE * (unsigned long)f, H2M_KEYFRAME_SIZE);
+
+				if (!q)
+					break;
+				keys->alpha[f] = readf(q + 4);
+				keys->x[f] = readf(q + 8);
+				keys->y[f] = readf(q + 0xC);
+				keys->z[f] = readf(q + 0x10);
+				keys->count = (short)(f + 1);
+			}
 		}
 	}
 	platform_log("h2 menu: %ld element animations, projection plane %.0f", menu->motion_count, menu->projection);
@@ -928,6 +933,9 @@ static struct
 	{ H2_MENU_SCREEN_LOOK_SENSITIVITY, "look_sensitivity_10", NULL },
 	{ H2_MENU_SCREEN_INVERT_LOOK, "enable", NULL },
 	{ H2_MENU_SCREEN_INVERT_LOOK, "disable", NULL },
+	{ H2_MENU_SCREEN_SUBTITLES, "default", NULL },
+	{ H2_MENU_SCREEN_SUBTITLES, "on", NULL },
+	{ H2_MENU_SCREEN_SUBTITLES, "off", NULL },
 	{ H2_MENU_SCREEN_VIDEO, "resolution", NULL },
 	{ H2_MENU_SCREEN_VIDEO, "aspect_ratio", NULL },
 	{ H2_MENU_SCREEN_VIDEO, "display_mode", NULL },
@@ -990,6 +998,7 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\multiplayer\\mp_menu\\mp_menu",
 	"ui\\screens\\singleplayer\\dialog_pause\\dialog_pause",
 	"ui\\screens\\game_shell\\campaign_options\\campaign_options_dialog",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\subtitles",
 };
 
 /* the campaign's levels the maps folder has (the player's own maps, as MCC
@@ -1319,6 +1328,20 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 		}
 		screen->item_count++;
 	}
+	/* (HALO_H2_MENU_STRINGS: a screen's string list's names, its items' ids to be) */
+	if (getenv("HALO_H2_MENU_STRINGS"))
+	{
+		long q;
+
+		for (q = 0; q < strings; q++)
+		{
+			unsigned long id = 0;
+			char words[128], name[96];
+
+			if (h2_cache_localized_string(cache, 0, first + q, &id, words, sizeof(words)) && h2_cache_string(cache, id, name, sizeof(name)))
+				platform_log("h2 menu: %s string %s: %s", screen->name, name, words);
+		}
+	}
 	platform_log("h2 menu: %s: header \"%s\", %ld items, list at %d %d (%d visible, skin %d)", screen->name, screen->header,
 		screen->item_count, screen->list_x, screen->list_y, screen->list_visible, screen->list_skin);
 	return TRUE;
@@ -1418,6 +1441,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 			h2m_screen(build, menu, have_fonts ? fonts : NULL, (short)k);
 	}
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_CAMPAIGN_OPTIONS);
+	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_SUBTITLES);
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
 	{

@@ -126,6 +126,51 @@ static struct material_template const material_templates[] =
 	{ "prt_simple", 0, 1, 2, -1, 3, 1, 0, -1, C_PC(0), C_PC(0), C_PC(1), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "prt_scarab", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "prt_lightmap", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(1), C_PC(2), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_simple_lm_emissive", 0, 1, 2, -1, 4, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
+	/* (round 3: every opaque template the MCC maps use, read off their
+	constants against the H2EK's parameters over all 40 maps -
+	~/halo-test-out/h2r03a/tools/pcmap_all.py, private. The self-illuminated
+	ones' glow map stays h2_level.c's (its illum paths); these give them
+	their bump map, detail scale and specular) */
+	/* bump, base, detail; glow map 3 */
+	{ "tex_bump_illum", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_bloom", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_3_channel", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_plasma_one_channel_illum", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_detail_honor_guard", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_alpha_test_single_pass", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(2), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_plasma", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* change colours (the characters' skins, the Prophets): bump, base, detail, mask */
+	{ "tex_bump_one_change_color", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_two_change_color", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_four_change_color", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* active camouflage: bump, its camouflage bump, base, detail */
+	{ "tex_bump_active_camo", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* two details (the second left out: this engine's blend is the base's alpha's) */
+	{ "tex_bump_two_detail", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_detail_overlay", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_tiling_specular", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(2), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_alpha_test_clamped", 0, 2, -1, -1, -1, 0, -1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* environment mapped */
+	{ "tex_bump_env_illum_3_channel_combined", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_fast_masked", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_dbl_spec", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_indexed", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test_combined", 0, 2, -1, -1, 4, 0, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test_indexed", 0, 2, 3, -1, 4, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_detail", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(6), C_PC(7), V_PC(8), V_PC(9), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_detail_combined", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(6), C_PC(7), V_PC(8), V_PC(9), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_detail_overlay", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_detail_overlay_combined", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_combined", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(2), C_PC(3), V_PC(4), V_PC(5), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_two_change_color_combined", 0, 1, -1, -1, 4, -1, -1, -1, C_PC(0), C_PC(1), C_PC(3), C_PC(4), V_PC(5), V_PC(5), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_multiply_map_self_illum", 0, 1, -1, -1, 5, 0, -1, -1, C_PC(0), C_PC(1), C_VC(10), C_VC(11), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_four_change_color_no_lod", 0, 2, 3, -1, 6, 0, 2, -1, C_PC(0), C_PC(1), C_VC(4), C_VC(5), V_VC(6, 3), V_VC(7, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_detail_honor_guard", 0, 1, 2, -1, 5, 0, 2, -1, C_PC(2), C_PC(2), C_VC(6), C_VC(7), V_VC(8, 3), V_VC(9, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_3_channel_occlusion_combined", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(13), C_PC(14), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_dprs_env_illum", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(0), C_PC(5), C_PC(5), -1, -1, _h2_lightmap_type_default, FALSE },
+	/* no bump: the cut-out foliage - its alpha test map 0, base 1, detail 2 */
+	{ "tex_alpha_test", -1, 1, 2, -1, -1, -1, 1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
 };
 
 /* ---------- private code */
@@ -311,6 +356,9 @@ H2_ALIGN boolean h2_material_read(
 	test - the H2EK's "alpha test map"; color_white, a default: none) */
 	if (!strncmp(t->name, "tex_bump_alpha_test", 19))
 		material->alpha_test_tag = material_bitmap(cache, bitmap_tags, bitmap_count, 1);
+	/* (tex_alpha_test: its first) */
+	else if (!strcmp(t->name, "tex_alpha_test"))
+		material->alpha_test_tag = material_bitmap(cache, bitmap_tags, bitmap_count, 0);
 	/* (a change colour template's mask: the bitmap named as one - _cc,
 	change_color, color_change - as h2_biped.c finds the armour's) */
 	if (strstr(template_name, "change_color"))
@@ -597,4 +645,142 @@ H2_ALIGN boolean h2_material_shell_hidden(
 	char const *shader_name)
 {
 	return shader_name && strstr(shader_name, "\\fusion_coil_bloom") != NULL;
+}
+
+/* ---------- change colours */
+
+/* (an H2 object tag: its default model variant 0x30, model 0x34, change
+colors 0x10 each at 0xAC - their initial permutations 0x20 each: weight,
+lower bound, upper bound, variant name; the hlmt's variants 0x38 each at
+0x50, their names first) */
+H2_ALIGN static boolean change_colour_name_empty(
+	struct h2_cache *cache,
+	unsigned long id)
+{
+	char name[64];
+
+	return !id || id == 0xFFFFFFFFUL || !h2_cache_string(cache, id, name, sizeof(name)) || !name[0];
+}
+
+H2_ALIGN boolean h2_change_colours_read(
+	struct h2_cache *cache,
+	long h2_object_tag,
+	struct h2_change_colours *colours)
+{
+	struct h2_cache_tag t, h;
+	long colour_count = 0, variant_count = 0, i, hlmt;
+	unsigned long colour_elements, variants = 0, default_variant = 0;
+	boolean any = FALSE;
+	int k;
+
+	memset(colours, 0, sizeof(*colours));
+	if (h2_object_tag == NONE || !h2_cache_tag_get(cache, h2_object_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0xAC, 0x10, &colour_count, &colour_elements) || colour_count < 1)
+	{
+		return FALSE;
+	}
+	/* (its variants: the default one - "default", else one named
+	default..., else the first, as h2_biped.c shows it - and each) */
+	hlmt = h2_cache_reference(cache, t.address + 0x34);
+	if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &h) &&
+		h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants) && variant_count > 0)
+	{
+		long chosen = NONE, pass;
+
+		if (variant_count > 31)
+			variant_count = 31;
+		for (pass = 0; pass < 2 && chosen == NONE; pass++)
+		{
+			for (i = 0; i < variant_count && chosen == NONE; i++)
+			{
+				char name[64];
+
+				if (h2_cache_string(cache, h2_cache_read32(cache, variants + 0x38 * i), name, sizeof(name)) &&
+					(pass ? !strncmp(name, "default", 7) : !strcmp(name, "default")))
+				{
+					chosen = i;
+				}
+			}
+		}
+		default_variant = h2_cache_read32(cache, variants + 0x38 * (chosen != NONE ? chosen : 0));
+	}
+	else
+		variant_count = 0;
+	/* (Halo 2's primary this engine's C, its secondary D) */
+	for (k = 0; k < 2 && k < colour_count; k++)
+	{
+		long permutation_count = 0, v;
+		unsigned long permutations;
+		struct h2_change_colour_permutation *out = colours->permutations[2 + k];
+		short *count = &colours->count[2 + k];
+		long default_count = 0;
+
+		if (!h2_cache_block(cache, colour_elements + 0x10 * k, 0x20, &permutation_count, &permutations) || permutation_count < 1)
+			continue;
+		for (v = 0; v <= variant_count; v++)
+		{
+			unsigned long variant = v ? h2_cache_read32(cache, variants + 0x38 * (v - 1)) : default_variant;
+			float total = 0.0f, sum = 0.0f;
+			long n = 0, first = *count, j;
+
+			for (i = 0; i < permutation_count; i++)
+			{
+				unsigned char const *p = h2_cache_at(cache, permutations + 0x20 * i, 0x20);
+				unsigned long name;
+				float weight;
+
+				if (!p)
+					continue;
+				name = (unsigned long)p[0x1C] | ((unsigned long)p[0x1D] << 8) | ((unsigned long)p[0x1E] << 16) |
+					((unsigned long)p[0x1F] << 24);
+				if (!(name == variant && variant) && !change_colour_name_empty(cache, name))
+					continue;
+				if (*count >= H2_CHANGE_COLOUR_PERMUTATIONS)
+					break;
+				memcpy(&weight, p, 4);
+				out[*count].weight = weight > 0.0f ? weight : 0.0f;
+				memcpy(out[*count].lower, p + 4, 12);
+				memcpy(out[*count].upper, p + 0x10, 12);
+				total += out[*count].weight;
+				(*count)++;
+				n++;
+			}
+			/* (a variant named by none while the default is: Halo 2 leaves
+			it white - 07a's Tartarus, the Brute biped's "tartarus" variant,
+			white-furred, not a Brute's brown) */
+			if (v && !n && default_count && *count < H2_CHANGE_COLOUR_PERMUTATIONS)
+			{
+				int c;
+
+				for (c = 0; c < 3; c++)
+					out[*count].lower[c] = out[*count].upper[c] = 1.0f;
+				out[*count].weight = 1.0f;
+				total = 1.0f;
+				(*count)++;
+				n = 1;
+			}
+			/* (a variant's the same as the default's: none of its own) */
+			if (v == 0)
+				default_count = n;
+			else if (n && n == default_count)
+			{
+				for (j = 0; j < n && !memcmp(out[first + j].lower, out[j].lower, sizeof(out[j].lower) * 2); j++)
+					;
+				if (j == n)
+				{
+					*count = (short)first;
+					n = 0;
+				}
+			}
+			/* (their weights rising to 1 - just under for a variant's
+			group, its number added) */
+			for (j = 0; j < n; j++)
+			{
+				sum += total > 0.0f ? out[first + j].weight / total : 1.0f / (float)n;
+				out[first + j].weight = v ? (float)v + (j == n - 1 ? 0.999f : sum * 0.999f) : (j == n - 1 ? 1.0f : sum);
+			}
+			any |= n > 0;
+		}
+	}
+	return any;
 }
