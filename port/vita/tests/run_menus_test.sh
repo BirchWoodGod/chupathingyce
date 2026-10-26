@@ -99,6 +99,9 @@
 #            byte for byte; with Menu style Halo CE, the Xbox's screen
 #   h3proftouch  taps: CAMPAIGN, SELECT PROFILE's New Profile (its icon and
 #            label): Rookie made, the lobby; the lobby's Back: SELECT PROFILE
+#   onlinegridnav  Menu style Online's CUSTOMIZATION > COLORS (HALO_TEST_PROFILE's profile): Cross
+#            on ARMOR PRIMARY, Up and Down (D-pad and left stick) in the colour grid step a row each
+#            way, wrapping through the short last row; the visor grid's two rows wrap likewise
 #   h3customize  CUSTOMIZATION (menus/halo3/customize.xml), with
 #            HALO_TEST_PROFILE's profile: its list's card shows the profile's
 #            Spartan (as SELECT PROFILE's); the name typed, the colour, the stick
@@ -236,6 +239,21 @@
 #            menus.carnage_report classic (HALO_CARNAGE_REPORT) and with Menu style Halo CE:
 #            no Halo 3 report, the game's own. HALO_TEST_SHOTS: carnage_summary.bmp and
 #            carnage_details.bmp of each
+#   h3scoreboard the Halo 3 SCOREBOARD (menus/halo3/scoreboard.xml, menu_functions.c "port h3
+#            scoreboard") in local games with offline bots (HALO_NETWORK_TEST local,
+#            HALO_TEST_PROFILE's profile played; skipped without): Slayer on Blood Gulch with fifteen
+#            bots, Back held: held up over the game (not open: no screen of the player's, the game
+#            goes on), its rows the game's ranking (scores never rising down the list), sixteen
+#            players, fifteen BOT, this machine's marked; Triangle while held opens it, the D-pad down
+#            through it scrolls (rows 1-18, then 2-19 of 24), Cross on a bot's row its options (BACK
+#            alone), Circle back, Circle closes. Team Slayer with seven bots: the two teams' bands,
+#            the leading team first, each team's players under its band, the party's and the flame's
+#            marks (HALO_TEST_SCOREBOARD_PARTY/_FLAME), Cross on the player's own row its options
+#            (BACK alone). Touch (HALO_TEST_TAPS' drags): a drag up and a drag down scroll it, a tap
+#            on a row opens its options. Split screen's (HALO_TEST_SCOREBOARD_SPLIT) held; Spanish;
+#            then Scoreboard Halo CE (HALO_SCOREBOARD=classic) and Menu style Halo CE: the game's own
+#            scores (debug.network_test_scores holds Back: drawn), nothing of Halo 3's.
+#            HALO_TEST_SHOTS: the frames (ffa, scrolled, options, team, touch, split, es)
 #   h3friendsfit the lobbies' FRIENDS panel's line with no one to show ("Go online to see
 #            your friends", cut short in the name's column on insider.14) in its own
 #            box across the panel, in one or two lines, never cut: the Forge lobby in
@@ -390,6 +408,36 @@
 #            RESTART MISSION's (Circle: not restarted), SAVE AND QUIT's "Saving" boxes and
 #            the main menu; and Menu style Halo CE's pause: the Xbox's question
 #            (HALO_TEST_SHOTS: each dialog's picture)
+#   ceplusmain  Menu style Halo CE's main menu (menus/classic/main.xml: the Xbox's list with the
+#           port's rows, classic_patch): FORGE, FRIENDS, FILE SHARE and MOD MANAGER under SETTINGS,
+#           each opens its screen (the Halo 3 Forge lobby, FRIENDS, FILE SHARE, MOD MANAGER) and B
+#           comes back to the Xbox's main menu; Menu style Halo 3: the map's own list, its main menu
+#           the Halo 3 one
+#   ceplusmp  Menu style Halo CE's Multiplayer (OpenCE's): GAMETYPES PLUS, the ninth row,
+#           opens the Halo 3 GAME TYPES (Infection's rules too), B back; Create Game Internet's
+#           Server Setup (internet play on, TEST-NET brokers) has BOTS: right on it, START GAME:
+#           Bots online set as chosen
+#   ceplusprofile  Menu style Halo CE's SETTINGS (HALO_TEST_PROFILE; skipped without): the
+#           profile, the Xbox's profile settings' MORE OPTIONS (menus/classic/profile.xml) opens the
+#           Halo 3 editor on that profile (model, flaming helmet...), B saves and is back on the
+#           Xbox's profile settings, still editing it; B, B: the main menu
+#   cepluspregame  the Xbox's pregame (Menu style Halo CE, HALO_TEST_PROFILE; skipped without) of a
+#           system link game hosted on Blood Gulch (CREATE GAME SYSTEM LINK, the profile, Y, the map,
+#           the game type) with map variants of it (forge_files_test --write): its line under the
+#           Xbox's buttons; the right trigger opens LOBBY OPTIONS (menus/classic/pregame.xml), no
+#           INVITE FRIENDS on system link; MAP VARIANT steps through the map's variants (hosted, the
+#           joiners asked to play it); PLAYERS opens the players' screen, B back to LOBBY OPTIONS,
+#           B to the pregame
+#   cepluspause  the Xbox's multiplayer pause with the port's rows (menus/classic/pause.xml, a local
+#           Team Slayer game on Blood Gulch; HALO_TEST_PROFILE, skipped without): RESUME GAME focused,
+#           PLAYERS opens the players' screen, B; PARTY asks for the settings panel's Party page;
+#           RESUME GAME closes it, the game going on
+#   ceoriginal  Menu style Classic (HALO_MENU_STYLE=original): the Xbox's main menu as it
+#           shipped (no row of the port's: the map's own list), MULTIPLAYER the Xbox's own screen
+#           (not OpenCE's), B back
+#   ceplusforge  FORGE on Menu style Halo CE's main menu (HALO_TEST_PROFILE; skipped without): the
+#           Forge lobby's NETWORK on SYSTEM LINK, START FORGE: the profile, the network Forge game
+#           hosted and the Xbox's pregame (no live lobby with the Xbox's menus)
 #   pause   Campaign from the main menu (a new profile, Normal), the level's
 #           pause menu, Quit to Main Menu: a game map's widget runs its
 #           function and is back at the main menu, and asked about deleting
@@ -432,7 +480,7 @@ menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
 out=${HALO_TEST_OUT:-${TMPDIR:-/tmp}/halo_menus_test.$$}
 . "$here/test_out.sh"
 test_out_begin "$out"
-all_cases="fresh level xbox pause h3renamed pausesave h3probe h3classic h3xbox h3broken h3style h3online h3touch h3campaign h3resume h3pause h3mp h3browser h3create h3mptouch h3coop h3coopguide h3scenes h3profiles h3proftouch h3customize h3customrows h3models h3nameplate h3damaged h3mods h3modspicker h3modstouch h3mpcustom h3lan h3adhoc h3adhoccoop h3oddrows h3lobbyscenes h3modelsmany h3friends h3friendsbackup h3friendspanel h3partyplates h3party h3partyonline browserprofile h3players browserrows profilepaths h3mppause h3friendsfit h3hostonline h3livelobby h3groups browserreopen h3livebrowse profileio h3vitapc h3createwho h3carnage h3gametypes h3offline h3offlineend msgboxes"
+all_cases="fresh level xbox pause h3renamed pausesave h3probe h3classic h3xbox h3broken h3style h3online h3touch h3campaign h3resume h3pause h3mp h3browser h3create h3mptouch h3coop h3coopguide h3scenes h3profiles h3proftouch h3customize h3customrows onlinegridnav h3models h3nameplate h3damaged h3mods h3modspicker h3modstouch h3mpcustom h3lan h3adhoc h3adhoccoop h3oddrows h3lobbyscenes h3modelsmany h3friends h3friendsbackup h3friendspanel h3partyplates h3party h3partyonline browserprofile h3players browserrows profilepaths h3mppause h3friendsfit h3hostonline h3hostbots h3livelobby h3groups browserreopen h3nonet h3livebrowse profileio h3vitapc h3createwho h3carnage h3gametypes h3offline h3offlineend msgboxes ceplusmain ceplusmp ceplusprofile cepluspregame cepluspause ceplusforge h3scoreboard"
 # (the PC build's own, asked for by name: not in the default list)
 pc_cases="pctext pcclassic pcnoadhoc"
 cases=${*:-$all_cases}
@@ -838,6 +886,12 @@ for case in $cases; do
 		sed -n '/ui: screen pc.h3.pregame.screen/,$p' "$log" | grep -a "ui: screen" | sed -n 2p | grep -q "pc.h3.mp.screen" ||
 			fail h3mp "B on the game's lobby did not go back to the multiplayer lobby"
 		grep -aq "ui: screen pc.mp.screen" "$log" && fail h3mp "OpenCE's Multiplayer screen opened with Menu style Halo 3" ;;
+	h3nonet)
+		# (BROWSE GAMES on ONLINE with no network at all, the error dialog opened and dismissed again
+		# and again as Blaze's Vita did, insider.21, Oct 22 2026)
+		run h3nonet "$menus_data" 60 "$h3mppad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:1500 a wait:150:800 a wait:150:1500 a wait:150:800 a wait:150:1500 a wait:150:800 a wait:150:1500 a wait:150:800 b wait:150:1500" \
+			HALO_MENU_STYLE=halo3 $h3net
+		check_h3 h3nonet halo3 ;;
 	h3browser)
 		# (down five to BROWSE GAMES, A: the profile (A joins, A the profile, A): the games
 		# browser; A on the first game - the fullest Vita game, locked -: its password; A: typed,
@@ -954,6 +1008,34 @@ for case in $cases; do
 			fail h3hostonline "Menu style Halo CE's CREATE GAME INTERNET did not open OpenCE's Server Setup"
 		[ -n "${HALO_TEST_SHOTS:-}" ] && mkdir -p "$HALO_TEST_SHOTS/h3hostonline" &&
 			cp "$out"/h3hostonline_shots/0*.bmp "$HALO_TEST_SHOTS/h3hostonline/" 2>/dev/null ;;
+	h3hostbots)
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "--- h3hostbots"; echo "SKIP: no HALO_TEST_PROFILE"; continue
+		fi
+		# (insider.22, LadyCassie: a host online with Bots online filling its lobby sat on "Waiting for
+		# other players" and could not start - the bots are players of machines of their own, and the
+		# lobby counted machines. The h3hostonline route to the game's lobby, Bots online full and 3:
+		# the bots join, the lobby says Ready (never Waiting for other players), and Cross, the host
+		# alone, starts the countdown and then the game)
+		hostbots_pad="$h3mppad down:150:500 down:150:500 a wait:150:2500"
+		for row in $(seq 1 9); do hostbots_pad="$hostbots_pad down:150:300"; done
+		hostbots_pad="$hostbots_pad a wait:150:2500 down:150:500 a wait:150:3000 a wait:150:2000 a wait:150:2000 a wait:150:12000"
+		hostbots_pad="$hostbots_pad a wait:150:32000"
+		for bots in full 3; do
+			profile_from=$HALO_TEST_PROFILE run h3hostbots_$bots "$menus_data" 90 "$hostbots_pad" HALO_MENU_STYLE=halo3 $h3net \
+				HALO_NET_HOST_PUBLIC=true HALO_BOTS_ONLINE=$bots
+			check_h3 h3hostbots_$bots halo3
+			log=$out/h3hostbots_$bots/run.log
+			grep -aE "server: bots: a bot joined|menus: h3 pregame: |countdown|menus: h3 live lobby: its game started" "$log" | tail -8 | cut -c1-200
+			grep -aq "ui: screen pc.h3.pregame.screen" "$log" || fail h3hostbots_$bots "the game's lobby did not open"
+			grep -aq "server: bots: a bot joined" "$log" || fail h3hostbots_$bots "no bot joined the host's lobby"
+			# (before the first bot joins the host is alone, and the lobby says so)
+			sed -n '/server: bots: a bot joined/,$p' "$log" | grep -aq "menus: h3 pregame: Waiting for other players" &&
+				fail h3hostbots_$bots "the lobby waited for other players with the host's bots in"
+			grep -aqE "menus: h3 pregame: (Ready: |Starting)" "$log" || fail h3hostbots_$bots "the lobby was never ready for the host to start"
+			grep -aq "all machines have successfully loaded" "$out/h3hostbots_$bots/data/debug.txt" ||
+				fail h3hostbots_$bots "the host alone with its bots did not start the game"
+		done ;;
 	h3livelobby)
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3livelobby"; echo "SKIP: no HALO_TEST_PROFILE"; continue
@@ -1377,10 +1459,10 @@ for case in $cases; do
 			echo "--- h3customize"; echo "SKIP: no HALO_TEST_PROFILE"; continue
 		fi
 		# (CUSTOMIZATION: the profile, Cross; PLAYER NAME, Cross: typed; COLOR, right three times: RED;
-		# past MODEL; STICK LAYOUT, right: SOUTHPAW; down two to LOOK SENSITIVITY, right twice; INVERT LOOK, Cross:
-		# YES; Circle: saved; Circle)
+		# past VISOR and MODEL; STICK LAYOUT, right: SOUTHPAW; down two to LOOK SENSITIVITY, right twice; INVERT
+		# LOOK, Cross: YES; Circle: saved; Circle)
 		custom_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:3000 a wait:150:2000"
-		custom_pad="$custom_pad down:150:600 right:150:500 right:150:500 right:150:500 down:150:600 down:150:600 right:150:600"
+		custom_pad="$custom_pad down:150:600 right:150:500 right:150:500 right:150:500 down:150:600 down:150:600 down:150:600 right:150:600"
 		custom_pad="$custom_pad down:150:600 down:150:600 right:150:500 right:150:500 down:150:600 a wait:150:1500 b wait:150:3000 b wait:150:3000"
 		profile_from=$HALO_TEST_PROFILE run h3customize "$menus_data" 45 "$custom_pad" HALO_MENU_STYLE=halo3 \
 			"HALO_TEST_TEXT_INPUT=Vita Chief"
@@ -1479,6 +1561,52 @@ for case in $cases; do
 			echo "$name: models' pixel shaders new while the rows were walked: ${changed:-none}"
 			[ -z "$changed" ] || fail $name "the preview's Spartan was drawn with another pixel shader on a row"
 		done ;;
+	onlinegridnav)
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "--- onlinegridnav"; echo "SKIP: no HALO_TEST_PROFILE"; continue
+		fi
+		# (Menu style Online: CUSTOMIZATION, COLORS (RT), Cross on ARMOR PRIMARY: the colour grid
+		# (43 cells, six a row, its last row of one). Up eight times: a row up each (from the top row
+		# the column's last cell), then Down eight times, the same cells back. The left stick up and
+		# down likewise. Then ARMOR VISOR (two rows of six): Cross, Up, Up, Down, Down: row 0, 1, 0, 1
+		# wrapping. Each press logs the cell it lands on)
+		u="up:150:500"; d="down:150:500"
+		grid_pad="wait:150:2000 a:150:2500 $d $d $d $d a:150:3000 a:150:3000 rt:150:1500 a:150:800"
+		grid_pad="$grid_pad $u $u $u $u $u $u $u $u $d $d $d $d $d $d $d $d lup:150:500 ldown:150:500 a:150:800 $d $d a:150:800"
+		grid_pad="$grid_pad $u $u $d $d @gridnav:0:300 a:150:800 b wait:150:2000 b wait:150:2500"
+		profile_from=$HALO_TEST_PROFILE run onlinegridnav "$menus_data" 60 "$grid_pad" HALO_MENU_STYLE=online
+		log=$out/onlinegridnav/run.log
+		echo "--- onlinegridnav"
+		grep -a "online customize: .* grid" "$log" | head -40
+		[ "$(cat "$out/onlinegridnav/exit")" = 0 ] || fail onlinegridnav "exit $(cat "$out/onlinegridnav/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail onlinegridnav "an assertion, exception or halt"
+		grep -aq "online customize: the colour grid picked in" "$log" || fail onlinegridnav "the colour grid was not picked in"
+		# (the colour grid's moves in order: ups first, each a row up or the column's last cell from the top row)
+		moves=$(grep -a "online customize: colour grid " "$log" | sed 's/.*grid \(up\|down\) to cell \([0-9]*\)/\1 \2/')
+		echo "$moves" | awk '
+			BEGIN { bad = 0 }
+			{ dir[NR] = $1; cell[NR] = $2 }
+			END {
+				if (NR < 18) { print "too few colour grid moves: " NR; exit 1 }
+				for (i = 1; i <= 8; i++) {
+					if (dir[i] != "up") { print "move " i " not up"; exit 1 }
+					prev = (i == 1) ? -1 : cell[i - 1]
+					if (i > 1 && !(cell[i] == prev - 6 || (prev < 6 && cell[i] >= 37 && cell[i] <= 42 && cell[i] % 6 == prev))) {
+						print "up " i ": " prev " -> " cell[i]; exit 1
+					}
+				}
+				for (i = 9; i <= 16; i++) {
+					if (dir[i] != "down") { print "move " i " not down"; exit 1 }
+					if (i < 16 && cell[i] != cell[16 - i]) { print "down " i " did not retrace: " cell[i] " vs " cell[16 - i]; exit 1 }
+				}
+				if (dir[17] != "up" || dir[18] != "down" || cell[18] != cell[16]) { print "left stick moves wrong"; exit 1 }
+			}' || fail onlinegridnav "the colour grid's Up or Down moved the wrong way ($moves)"
+		# (the visor grid: up, up, down, down over two rows: 6, 0, 6, 0 - or 0, 6, 0, 6)
+		vmoves=$(grep -a "online customize: visor grid " "$log" | sed 's/.*grid \(up\|down\) to cell \([0-9]*\)/\2/' | tr '\n' ' ')
+		case "$vmoves" in
+			"6 0 6 0 "|"0 6 0 6 "|"6 0 6 0 6 0 "|"0 6 0 6 0 6 ") ;;
+			*) echo "visor cells: $vmoves"; fail onlinegridnav "the visor grid's Up or Down did not wrap over its two rows" ;;
+		esac ;;
 	h3nameplate)
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3nameplate"; echo "SKIP: no HALO_TEST_PROFILE"; continue
@@ -2334,6 +2462,160 @@ PY
 			fail h3mppause "Menu style Halo CE did not open the Xbox's multiplayer pause"
 		grep -aq "h3/mppause\|pc.h3.mppause" "$out/h3mppause_classic/run.log" &&
 			fail h3mppause "Menu style Halo CE opened the Halo 3 multiplayer pause" ;;
+	h3scoreboard)
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "--- h3scoreboard"; echo "SKIP: no HALO_TEST_PROFILE"; continue
+		fi
+		sb_shots=$out/h3scoreboard_shots
+		rm -rf "$sb_shots"; mkdir -p "$sb_shots"
+		# (the desktop's pointer kept off the rows - a tap long after the run, the pointer nowhere
+		# till then -: its place would be the highlight's; the touch run taps its own)
+		sb_env="HALO_MENU_STYLE=halo3 HALO_NETWORK_TEST_PROFILE=1 HALO_NETWORK_TEST_START=3 HALO_SCREENSHOT_DIR=$sb_shots HALO_SCREENSHOT_EVERY=1000000 HALO_TEST_TAPS=9999999:0,0"
+		# (the profile's player, as the game names them: eleven characters at most)
+		sb_name=$(profile_fields "$HALO_TEST_PROFILE" | cut -d'|' -f1 | cut -c1-11)
+		# (in the game: Back held, its frame; Triangle with it, Back let go: open; down sixteen, its
+		# frame; Cross: the options, their frame; Circle back; Circle closes)
+		downs=$(for i in $(seq 1 7); do printf 'down:150:300 '; done)
+		downs2=$(for i in $(seq 1 14); do printf 'down:150:300 '; done)
+		sb_pad="wait:150:32000 back:800:0 @scoreboard_ffa+back:1500:0 back+y:150:0 back:300:1500 @scoreboard_open:150:500 $downs@scoreboard_scrolled:150:800 ${downs2}a:150:1500 @scoreboard_options:150:800 b:150:1000 b:150:2000"
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard "$menus_data" 75 "$sb_pad" $sb_env \
+			HALO_NETWORK_TEST=local:bloodgulch:slayer HALO_BOTS=15 HALO_TEST_SCOREBOARD_EXTRA=8
+		# (Team Slayer: held, its frame; open - the cursor starts on the player's own row -, Cross:
+		# its options; Circle back, Circle closes)
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_team "$menus_data" 60 \
+			"wait:150:32000 back:800:0 @scoreboard_team+back:1500:0 back+y:150:0 back:300:1500 @scoreboard_open_team:150:500 a:150:1500 b:150:1000 b:150:1500" \
+			$sb_env HALO_NETWORK_TEST=local:bloodgulch:team_slayer HALO_BOTS=15 HALO_TEST_SCOREBOARD_PARTY=$sb_name \
+			HALO_TEST_SCOREBOARD_FLAME=$sb_name
+		# (touch: open, then a drag up, a drag down and a tap on the third row: its options)
+		# (sixteen players, a free for all: all of them held)
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_16 "$menus_data" 50 "wait:150:32000 back:800:0 @scoreboard_16ffa+back:1500:0" \
+			$sb_env HALO_NETWORK_TEST=local:bloodgulch:slayer HALO_BOTS=15
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_touch "$menus_data" 75 "wait:150:32000 back:800:0 back+y:150:0 back:300:30000" \
+			$sb_env HALO_NETWORK_TEST=local:bloodgulch:slayer HALO_BOTS=15 HALO_TEST_SCOREBOARD_EXTRA=8 \
+			"HALO_TEST_TAPS=50000:320,380>320,150 54000:320,150>320,380 59000:200,135"
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_split "$menus_data" 50 "wait:150:32000 back:800:0 @scoreboard_split+back:1500:0" \
+			$sb_env HALO_NETWORK_TEST=local:bloodgulch:slayer HALO_BOTS=13 HALO_TEST_SCOREBOARD_SPLIT=1
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_es "$menus_data" 50 \
+			"wait:150:32000 back:800:0 @scoreboard_es+back:1500:0 back+y:150:0 back:300:1500 a:150:1500 @scoreboard_es_options:150:800 b:150:1000 b:150:1500" \
+			$sb_env HALO_LANGUAGE=es "HALO_TEST_LANG_DIR=$root/port/vita/app0/lang" HALO_BUTTON_ICONS=playstation \
+			HALO_NETWORK_TEST=local:bloodgulch:team_slayer HALO_BOTS=15
+		# (the original: Scoreboard Halo CE, and Menu style Halo CE; the tests' Back held every 4 s)
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_classic "$menus_data" 50 "wait:150:1000" $sb_env HALO_SCOREBOARD=classic \
+			HALO_NETWORK_TEST=local:bloodgulch:slayer HALO_BOTS=3 HALO_NETWORK_TEST_SCORES=4
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_ce "$menus_data" 50 "wait:150:1000" $sb_env HALO_MENU_STYLE=classic \
+			HALO_NETWORK_TEST=local:bloodgulch:slayer HALO_BOTS=3 HALO_NETWORK_TEST_SCORES=4
+		# (Menu style Halo CE with Halo 3's chosen for it: menus.classic_scoreboard halo3)
+		profile_from=$HALO_TEST_PROFILE run h3scoreboard_ce_h3 "$menus_data" 50 "wait:150:1000" $sb_env HALO_MENU_STYLE=classic \
+			HALO_CLASSIC_SCOREBOARD=halo3 HALO_NETWORK_TEST=local:bloodgulch:slayer HALO_BOTS=3 HALO_NETWORK_TEST_SCORES=4
+		for name in h3scoreboard h3scoreboard_team h3scoreboard_16 h3scoreboard_touch h3scoreboard_split h3scoreboard_es h3scoreboard_classic h3scoreboard_ce h3scoreboard_ce_h3; do
+			log=$out/$name/run.log
+			echo "--- $name"
+			grep -aE "menus: h3 scoreboard: (held|opened|options|rows [0-9]|a drag|Circle|closed)|test (tap|drag)" "$log" | head -12
+			[ "$(cat "$out/$name/exit")" = 0 ] || fail h3scoreboard "$name: exit $(cat "$out/$name/exit")"
+			grep -av "render assertion skipped" "$log" | grep -aqiE "assert|exception|halt_and_catch_fire" &&
+				fail h3scoreboard "$name: an assertion, exception or halt"
+		done
+		# (the rows as last said, and the game's ranking: scores never rising down a list, or a team's)
+		sb_rows() { # LOG: the last rows line
+			grep -a "menus: h3 scoreboard: [0-9]* rows, " "$1" | tail -1 | sed 's/.*menus: h3 scoreboard: //'
+		}
+		sb_check() { # NAME WANTED_ROWS teams|free
+			python3 - "$(sb_rows "$out/$1/run.log")" "$2" "$3" <<'PY'
+import re, sys
+line, wanted, kind = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+problems = []
+head, _, rest = line.partition(':')
+rows = [r.strip() for r in rest.split('|') if r.strip()]
+m = re.match(r'(\d+) rows, (teams|free for all)', head)
+if not m or int(m.group(1)) != wanted or len(rows) != wanted:
+    problems.append('%s rows (%d wanted)' % (m.group(1) if m else 'no', wanted))
+if m and (m.group(2) == 'teams') != (kind == 'teams'):
+    problems.append('not a %s game' % kind)
+def score(text):
+    return int(text) if text.lstrip('-').isdigit() else 0
+groups, teams = [[]], []
+for row in rows:
+    if row.startswith('team '):
+        parts = row.split()
+        teams.append(score(parts[-1]))
+        groups.append([])
+        continue
+    fields = row.split()
+    groups[-1].append((fields[0], score(fields[1]), fields[3:]))
+players = [p for g in groups for p in g]
+for g in groups:
+    for a, b in zip(g, g[1:]):
+        if b[1] > a[1]:
+            problems.append('%s (%d) under %s (%d)' % (b[0], b[1], a[0], a[1]))
+if teams != sorted(teams, reverse=True):
+    problems.append('the teams not leading first: %s' % teams)
+own = [p for p in players if 'own' in p[2]]
+if len(own) != 1:
+    problems.append('%d rows marked as this machine\'s' % len(own))
+bots = [p for p in players if 'bot' in p[2]]
+if len(bots) != len(players) - 1:
+    problems.append('%d BOT rows of %d players' % (len(bots), len(players)))
+if kind == 'teams' and (len(teams) != 2 or any(not g for g in groups[1:])):
+    problems.append('not two teams each with players under its band')
+if kind == 'teams' and own and not ('party' in own[0][2] and 'flame' in own[0][2]):
+    problems.append('the player\'s own row has no party or flame mark')
+if problems:
+    print('; '.join(problems))
+    sys.exit(1)
+PY
+		}
+		log=$out/h3scoreboard/run.log
+		grep -aq "menus: h3 scoreboard: held up (local player 0, full screen)" "$log" ||
+			fail h3scoreboard "Back held did not hold the scoreboard up"
+		grep -aq "ui: screen pc.h3.scoreboard" <(sed -n '/menus: h3 scoreboard: held up/,/test pad: back+y/p' "$log") &&
+			fail h3scoreboard "held, the scoreboard opened as a screen (it takes no controller)"
+		ticks=$(sed -n '/menus: h3 scoreboard: held up/,/test pad: back+y/p' "$log" | grep -ac "network test: tick")
+		[ "$ticks" -ge 1 ] || fail h3scoreboard "the game did not go on under the held scoreboard ($ticks ticks said)"
+		sb_check h3scoreboard 24 free || fail h3scoreboard "the free for all's rows: $(sb_check h3scoreboard 24 free)"
+		grep -aq "menus: h3 scoreboard: opened (local player 0)" "$log" && grep -aq "ui: screen pc.h3.scoreboard.screen" "$log" ||
+			fail h3scoreboard "Triangle with Back held did not open the scoreboard"
+		grep -aq "menus: the PLAYERS screen opened" "$log" && fail h3scoreboard "Triangle opened PLAYERS, not the scoreboard"
+		grep -aq "menus: h3 scoreboard: rows 1-18 of 24 shown" "$log" && grep -aq "menus: h3 scoreboard: rows 2-19 of 24 shown" "$log" ||
+			fail h3scoreboard "the D-pad did not scroll the twenty-four rows"
+		grep -aqE "menus: h3 scoreboard: options for [A-Za-z]+" "$log" && grep -aq "ui: screen pc.h3.scoreboard.options" "$log" ||
+			fail h3scoreboard "Cross on a row did not open its options"
+		grep -aE "menus: h3 scoreboard: options [A-Za-z]+: back$" "$log" > /dev/null ||
+			fail h3scoreboard "a bot's options were not BACK alone"
+		grep -aq "menus: h3 scoreboard: Circle: closed" "$log" && grep -aq "menus: h3 scoreboard: closed" "$log" ||
+			fail h3scoreboard "Circle did not close the scoreboard"
+		log=$out/h3scoreboard_team/run.log
+		sb_check h3scoreboard_team 18 teams || fail h3scoreboard "the team game's rows: $(sb_check h3scoreboard_team 18 teams)"
+		sb_check h3scoreboard_16 16 free || fail h3scoreboard "the sixteen: $(sb_check h3scoreboard_16 16 free)"
+		grep -aq "menus: h3 scoreboard: options $sb_name: back$" "$log" ||
+			fail h3scoreboard "the player's own options were not BACK alone ($sb_name)"
+		log=$out/h3scoreboard_touch/run.log
+		[ "$(grep -ac "menus: h3 scoreboard: a drag on the rows" "$log")" -ge 2 ] ||
+			fail h3scoreboard "the touch screen's drags were not taken as drags"
+		sed -n '/test drag: 320,150 to 320,380/,$p' "$log" | grep -aq "menus: h3 scoreboard: rows 1-18 of 24 shown" &&
+			grep -aq "menus: h3 scoreboard: rows 7-24 of 24 shown" "$log" || fail h3scoreboard "the drags did not scroll the rows"
+		sed -n '/test tap: 200,135/,$p' "$log" | grep -aqE "menus: h3 scoreboard: options for " ||
+			fail h3scoreboard "a tap on a row did not open its options"
+		grep -aq "menus: h3 scoreboard: held up (local player 0, split screen's)" "$out/h3scoreboard_split/run.log" ||
+			fail h3scoreboard "split screen's scoreboard was not held up"
+		grep -aq "menus: h3 scoreboard: options " "$out/h3scoreboard_es/run.log" ||
+			fail h3scoreboard "Spanish: the options did not open"
+		for name in h3scoreboard_classic h3scoreboard_ce; do
+			log=$out/$name/run.log
+			grep -aq "menus: h3 scoreboard: held up\|ui: screen pc.h3.scoreboard" "$log" &&
+				fail h3scoreboard "$name: Halo 3's scoreboard with the original asked for"
+			drawn=$(sed -n 's/.*network test: scoreboard held ([0-9]*; drawn in \([0-9]*\) frames so far).*/\1/p' "$log" | tail -1)
+			[ "${drawn:-0}" -gt 0 ] || fail h3scoreboard "$name: the game's own scores were never drawn"
+		done
+		grep -aq "menus: h3 scoreboard: held up" "$out/h3scoreboard_ce_h3/run.log" ||
+			fail h3scoreboard "Menu style Halo CE with menus.classic_scoreboard halo3: Halo 3's scoreboard was not held up"
+		if [ $gxm_null = 1 ]; then
+			echo "SKIP (h3scoreboard): the frames saved (a gxm-null harness: the GL build's check)"
+		else
+			ls "$sb_shots"/scoreboard_ffa*.bmp "$sb_shots"/scoreboard_options.bmp > /dev/null 2>&1 ||
+				fail h3scoreboard "the frames were not saved"
+		fi
+		[ -n "${HALO_TEST_SHOTS:-}" ] && mkdir -p "$HALO_TEST_SHOTS/h3scoreboard" &&
+			cp "$sb_shots"/scoreboard*.bmp "$HALO_TEST_SHOTS/h3scoreboard/" 2>/dev/null ;;
 	h3carnage)
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3carnage"; echo "SKIP: no HALO_TEST_PROFILE"; continue
@@ -2355,7 +2637,10 @@ PY
 			HALO_CARNAGE_REPORT=classic $carnage_env HALO_NETWORK_TEST=local:chillout:slayer HALO_NETWORK_TEST_END=30 HALO_BOTS=3
 		profile_from=$HALO_TEST_PROFILE run h3carnage_ce "$menus_data" 90 "wait:150:1000" HALO_MENU_STYLE=classic \
 			$carnage_env HALO_NETWORK_TEST=local:chillout:slayer HALO_NETWORK_TEST_END=30 HALO_BOTS=3
-		for name in h3carnage h3carnage_team h3carnage_ctf h3carnage_oddball h3carnage_classic h3carnage_ce; do
+		# (Menu style Halo CE with Halo 3's report chosen for it: menus.classic_carnage_report halo3)
+		profile_from=$HALO_TEST_PROFILE run h3carnage_ce_h3 "$menus_data" 90 "$carnage_pad" HALO_MENU_STYLE=classic \
+			HALO_CLASSIC_CARNAGE_REPORT=halo3 $carnage_env HALO_NETWORK_TEST=local:chillout:slayer HALO_NETWORK_TEST_END=30 HALO_BOTS=3
+		for name in h3carnage h3carnage_team h3carnage_ctf h3carnage_oddball h3carnage_classic h3carnage_ce h3carnage_ce_h3; do
 			log=$out/$name/run.log
 			echo "--- $name"
 			grep -aE "carnage: |menus: h3 carnage" "$log" | head -14
@@ -2453,6 +2738,8 @@ PY
 			fail h3carnage "Oddball's report was not a free for all game's"
 		grep -aqE "carnage: row 1: .* score [0-9]+:[0-9][0-9] kills" "$out/h3carnage_oddball/run.log" ||
 			fail h3carnage "Oddball's score was not a time"
+		grep -aq "menus: h3 carnage: the carnage report opened" "$out/h3carnage_ce_h3/run.log" ||
+			fail h3carnage "Menu style Halo CE with menus.classic_carnage_report halo3: the Halo 3 report did not open"
 		for name in h3carnage_classic h3carnage_ce; do
 			log=$out/$name/run.log
 			grep -aq "menus: h3 carnage: the game is over: the game's own report" "$log" ||
@@ -2925,7 +3212,7 @@ PY
 		fi
 		# (a level from the Halo 3 lobby, its pause: REVERT TO CHECKPOINT, Circle; again, down to
 		# REVERT TO CHECKPOINT, Cross; the pause, RESTART MISSION, Circle; SAVE AND QUIT)
-		profile_from=$HALO_TEST_PROFILE run msgboxes_campaign "$menus_data" 200 "wait:150:3000 a wait:150:3000 a wait:150:3000 a wait:150:2500 down:150:600 down:150:600 down:150:600 a wait:150:2500 down:150:600 down:150:600 a level:150:25000 start:150:3000 until/h3\\pause down:150:1200 a:150:1500 until/dlg\\revert @revert b:150:1500 until/h3\\pause @pause_again a:150:1500 until/dlg\\revert down:150:800 @revert_yes a:150:8000 start:150:3000 until/h3\\pause down:150:800 down:150:800 a:150:1500 until/dlg\\restart @restart b:150:1500 until/h3\\pause down:150:800 a:150:1000 until/dlg\\savequit @saving wait:150:1000 until/h3\\main:150:3000 @menu" \
+		profile_from=$HALO_TEST_PROFILE run msgboxes_campaign "$menus_data" 200 "wait:150:3000 a wait:150:3000 a wait:150:3000 a wait:150:2500 down:150:600 down:150:600 down:150:600 a wait:150:2500 down:150:600 down:150:600 a level:150:25000 start:150:3000 until/h3\\pause down:150:1200 a:150:1500 until/dlg\\revert @revert b:150:1500 until/h3\\pause @pause_again a:150:1500 until/dlg\\revert down:150:800 @revert_yes a:1000:8000 start:150:3000 until/h3\\pause down:150:800 down:150:800 a:150:1500 until/dlg\\restart @restart b:150:1500 until/h3\\pause down:150:800 a:150:1000 until/dlg\\savequit @saving wait:150:1000 until/h3\\main:150:3000 @menu" \
 			HALO_MENU_STYLE=halo3 HALO_TEST_COMMANDS="L150:@skip;L300:@skip"
 		log=$out/msgboxes_campaign/run.log
 		echo "--- msgboxes (a level's pause)"
@@ -2936,6 +3223,11 @@ PY
 			fail msgboxes "campaign: REVERT TO CHECKPOINT's question did not open twice"
 		[ "$(grep -ac 'pause menu: restart at checkpoint' "$log")" = 1 ] ||
 			fail msgboxes "campaign: not reverted once (Circle must not, REVERT TO CHECKPOINT must)"
+		# (one revert for REVERT TO CHECKPOINT's Cross, held a second as a hand may: a10's checkpoint is
+		# its opening cinematic's, and the held press skipped it again each tick - ~9 reverts, insider.21)
+		reverts=$(sed -n '/pause menu: restart at checkpoint/,/test pad: start/p' "$log" | grep -ac "game state: reverted to the checkpoint")
+		echo "reverts for REVERT TO CHECKPOINT: $reverts"
+		[ "$reverts" = 1 ] || fail msgboxes "campaign: REVERT TO CHECKPOINT reverted $reverts times (1 wanted)"
 		grep -aq 'menus: h3 dialog: pc.h3.dlg.restart.screen "RESTART MISSION"' "$log" ||
 			fail msgboxes "campaign: RESTART MISSION's question did not open"
 		grep -aq "pause menu: restart level" "$log" && fail msgboxes "campaign: Circle restarted the mission"
@@ -2957,6 +3249,208 @@ PY
 			fail msgboxes "campaign, Halo CE: Circle did not go back to the Xbox's pause"
 		grep -aq "h3 dialog\|pc.h3.dlg" "$log" && fail msgboxes "campaign, Halo CE: a Halo 3 dialog opened"
 		grep -aq "pause menu: restart at checkpoint" "$log" && fail msgboxes "campaign, Halo CE: Circle reverted" ;;
+	ceplusmain)
+		# (the main menu's rows under SETTINGS: down three to FORGE, four to FRIENDS, five to FILE
+		# SHARE, six to MOD MANAGER - each in the original look; A, then B back)
+		d="down:150:500"
+		for row in "3 forge pc.cp.forge.lobby" "4 friends pc.classic.friends.screen" "5 fileshare pc.ce.fileshare.screen" \
+			"6 mods pc.ce.mods.screen"; do
+			set -- $row
+			downs=""
+			for i in $(seq "$1"); do downs="$downs $d"; done
+			run "ceplusmain_$2" "$menus_data" 20 "wait:150:3000$downs a:150:4000 b:150:3000" HALO_SCENE_PACKS=0
+			log=$out/ceplusmain_$2/run.log
+			echo "--- ceplusmain ($2)"
+			grep -aE "ui: screen|menus: Menu style" "$log" | head -6
+			[ "$(cat "$out/ceplusmain_$2/exit")" = 0 ] || fail ceplusmain "$2: exit $(cat "$out/ceplusmain_$2/exit")"
+			grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail ceplusmain "$2: an assertion, exception or halt"
+			grep -aqE "menus: Menu style Halo CE: the Xbox screens' [0-9]+ widgets with the port's rows" "$log" ||
+				fail ceplusmain "$2: the Xbox screens were not given the port's rows"
+			grep -aq "ui: screen $3" "$log" || fail ceplusmain "$2: the row did not open its screen ($3)"
+			sed -n "/ui: screen $3/,\$p" "$log" | grep -aq "ui: screen ui.shell.main_menu.main_menu" ||
+				fail ceplusmain "$2: B did not go back to the Xbox's main menu"
+		done
+		# (Start on the main menu, on CAMPAIGN and on a row of the port's: the settings panel asked for,
+		# as Halo 3's main menu does - on a build with one -, no screen opened)
+		run ceplusmain_start "$menus_data" 15 "wait:150:3000 start:150:1500 down:150:500 down:150:500 down:150:500 start:150:1500" HALO_SCENE_PACKS=0
+		log=$out/ceplusmain_start/run.log
+		echo "--- ceplusmain (Start)"
+		grep -aE "ui: screen|settings panel" "$log" | head -6
+		[ "$(cat "$out/ceplusmain_start/exit")" = 0 ] || fail ceplusmain "start: exit $(cat "$out/ceplusmain_start/exit")"
+		[ "$(grep -ac 'menus: the settings panel asked for' "$log")" = 2 ] || fail ceplusmain "start: Start did not ask for the settings panel twice"
+		[ "$(grep -ac 'ui: screen' "$log")" = 1 ] || fail ceplusmain "start: Start opened a screen"
+		grep -aq "may not run event handler function" "$out/ceplusmain_start/data/debug.txt" && fail ceplusmain "start: the main menu's Start was refused"
+		# (MULTIPLAYER, the first row with internet play off: the screen that says so; A asks for the
+		# settings panel's Multiplayer tab, as its footer's A=SELECT promises)
+		run ceplusmain_offline "$menus_data" 15 "wait:150:3000 down:150:800 a:150:3000 a:150:3000 a:150:1500" HALO_SCENE_PACKS=0
+		log=$out/ceplusmain_offline/run.log
+		echo "--- ceplusmain (offline Multiplayer screen's A)"
+		grep -aE "ui: screen|settings panel" "$log" | head -6
+		[ "$(cat "$out/ceplusmain_offline/exit")" = 0 ] || fail ceplusmain "offline: exit $(cat "$out/ceplusmain_offline/exit")"
+		grep -aq "ui: screen pc.mp.offline" "$log" || fail ceplusmain "offline: the screen did not say internet play is off"
+		grep -aq "menus: the settings panel's Multiplayer tab asked for" "$log" ||
+			fail ceplusmain "offline: A did not ask for the settings panel's Multiplayer tab"
+		# (Menu style Halo 3: the map's own list, the Halo 3 main menu, none of the port's rows)
+		run ceplusmain_h3 "$menus_data" 15 "wait:150:3000" HALO_MENU_STYLE=halo3
+		log=$out/ceplusmain_h3/run.log
+		grep -aqE "menus: Menu style Halo 3: the Xbox screens' [0-9]+ widgets as the map has them" "$log" ||
+			fail ceplusmain "Menu style Halo 3: the Xbox screens kept the port's rows"
+		grep -aq "ui: screen pc.h3.main.screen" "$log" || fail ceplusmain "Menu style Halo 3: not the Halo 3 main menu" ;;
+	ceoriginal)
+		run ceoriginal "$menus_data" 18 "wait:150:3000 down:150:800 a:150:3000 b:150:3000" HALO_SCENE_PACKS=0 HALO_MENU_STYLE=original
+		log=$out/ceoriginal/run.log
+		echo "--- ceoriginal"
+		grep -aE "ui: screen|menus: Menu style" "$log" | head -6
+		[ "$(cat "$out/ceoriginal/exit")" = 0 ] || fail ceoriginal "exit $(cat "$out/ceoriginal/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail ceoriginal "an assertion, exception or halt"
+		grep -aqE "menus: Menu style Halo CE: the Xbox screens' [0-9]+ widgets with the port's rows" "$log" &&
+			fail ceoriginal "Classic's Xbox screens were given the port's rows"
+		grep -aq "ui: screen ui.shell.main_menu.main_menu" "$log" || fail ceoriginal "the Xbox's main menu did not open"
+		grep -aq "ui: screen pc.mp.screen" "$log" && fail ceoriginal "MULTIPLAYER opened OpenCE's screen"
+		grep -aq "ui: screen ui.shell.main_menu.multiplayer_type_select" "$log" ||
+			fail ceoriginal "MULTIPLAYER did not open the Xbox's Multiplayer screen" ;;
+	ceplusmp)
+		d="down:150:500"
+		run ceplusmp_gametypes "$menus_data" 22 "wait:150:3000 down:150:800 a:150:3000 $d $d $d $d $d $d $d $d a:150:4000 b:150:3000" \
+			HALO_SCENE_PACKS=0
+		log=$out/ceplusmp_gametypes/run.log
+		echo "--- ceplusmp (GAMETYPES PLUS)"
+		grep -aE "ui: screen|menus: h3 gametypes" "$log" | head -8
+		[ "$(cat "$out/ceplusmp_gametypes/exit")" = 0 ] || fail ceplusmp "gametypes: exit $(cat "$out/ceplusmp_gametypes/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail ceplusmp "gametypes: an assertion, exception or halt"
+		grep -aq "ui: screen pc.h3.gametypes.screen" "$log" || fail ceplusmp "GAMETYPES PLUS did not open GAME TYPES"
+		sed -n '/ui: screen pc.h3.gametypes.screen/,$p' "$log" | grep -aq "ui: screen pc.mp.screen" ||
+			fail ceplusmp "B did not go back to the Multiplayer screen"
+		# (Create Game Internet, the fourth row: Server Setup; down five to BOTS - OFF, the tests' -,
+		# right: 1; down, START GAME)
+		run ceplusmp_bots "$menus_data" 26 "wait:150:3000 down:150:800 a:150:3000 $d $d $d a:150:3000 $d $d $d $d $d right:150:800 $d a:150:4000" \
+			$h3net HALO_SCENE_PACKS=0
+		log=$out/ceplusmp_bots/run.log
+		echo "--- ceplusmp (Server Setup's BOTS)"
+		grep -aE "ui: screen|GAME OPTIONS|Server Setup" "$log" | head -8
+		[ "$(cat "$out/ceplusmp_bots/exit")" = 0 ] || fail ceplusmp "bots: exit $(cat "$out/ceplusmp_bots/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail ceplusmp "bots: an assertion, exception or halt"
+		grep -aq "ui: screen pc.setup.screen" "$log" || fail ceplusmp "Create Game Internet did not open Server Setup"
+		grep -aq "menus: GAME OPTIONS: Bots online 1" "$log" || fail ceplusmp "Server Setup's BOTS did not set Bots online" ;;
+	ceplusprofile)
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "--- ceplusprofile"; echo "SKIP: no HALO_TEST_PROFILE"; continue
+		fi
+		# (SETTINGS, the third row; A on the profile: its settings; down four to MORE OPTIONS, A; B
+		# saves; B, B: the main menu)
+		d="down:150:500"
+		profile_from=$HALO_TEST_PROFILE run ceplusprofile "$menus_data" 30 "wait:150:3000 $d $d a:150:3000 a:150:3000 $d $d $d $d a:150:4000 b:150:3000 b:150:2500 b:150:2500" \
+			HALO_SCENE_PACKS=0
+		log=$out/ceplusprofile/run.log
+		echo "--- ceplusprofile"
+		grep -aE "ui: screen|ce customize|h3 customize: (saved|editing)" "$log" | head -10
+		[ "$(cat "$out/ceplusprofile/exit")" = 0 ] || fail ceplusprofile "exit $(cat "$out/ceplusprofile/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail ceplusprofile "an assertion, exception or halt"
+		grep -aq "menus: ce customize: MORE OPTIONS for " "$log" || fail ceplusprofile "MORE OPTIONS did not edit the profile"
+		grep -aq "ui: screen pc.cp.custom.screen" "$log" || fail ceplusprofile "MORE OPTIONS did not open the editor"
+		sed -n '/ui: screen pc.cp.custom.screen/,$p' "$log" | grep -aq "ui: screen ui.shell.main_menu.settings_select.player_setup.player_profile_edit.player_profile_edit_screen" ||
+			fail ceplusprofile "B did not go back to the Xbox's profile settings"
+		grep -a "ui: screen" "$log" | tail -1 | grep -q "ui.shell.main_menu.main_menu" || fail ceplusprofile "B, B did not reach the main menu"
+		# (CHANGE COLOR first - the fourth row, A, then B -, then down to MORE OPTIONS, A, B: the editor
+		# saves the colour's edit, which ended the Xbox's editing and made its B close the screen -
+		# "no saved game file is being edited" -; the Xbox's profile settings must still be there, with
+		# SAVE CHANGES not asking for a profile)
+		profile_from=$HALO_TEST_PROFILE run ceplusprofile_color "$menus_data" 34 "wait:150:3000 $d $d a:150:3000 a:150:3000 $d $d $d a:150:3000 b:150:3000 $d a:150:4000 b:150:3500 wait:150:2000 b:150:2500 b:150:2500" \
+			HALO_SCENE_PACKS=0
+		log=$out/ceplusprofile_color/run.log
+		echo "--- ceplusprofile (CHANGE COLOR, then MORE OPTIONS)"
+		grep -aE "ui: screen|ce customize|h3 customize: (saved|editing)" "$log" | head -14
+		[ "$(cat "$out/ceplusprofile_color/exit")" = 0 ] || fail ceplusprofile "color: exit $(cat "$out/ceplusprofile_color/exit")"
+		grep -aq "menus: ce customize: MORE OPTIONS for " "$log" || fail ceplusprofile "color: MORE OPTIONS did not edit the profile"
+		sed -n '/ui: screen pc.cp.custom.screen/,/test pad: wait/p' "$log" | grep -a "ui: screen" | sed -n 2p | grep -aq "player_profile_edit_screen" ||
+			fail ceplusprofile "color: B did not go back to the Xbox's profile settings"
+		sed -n '/ui: screen pc.cp.custom.screen/,/test pad: wait/p' "$log" | grep -aq "player_profile_select_screen" &&
+			fail ceplusprofile "color: the profile settings closed themselves (no profile being edited)" ;;
+	cepluspregame)
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "--- cepluspregame"; echo "SKIP: no HALO_TEST_PROFILE"; continue
+		fi
+		# (the test's map variants of Blood Gulch: forge_files_test --write, as run_forge_test.sh's)
+		if ! ${CC:-cc} -O1 -D_GNU_SOURCE -I"$root/port/linux/game" -o "$out/forge_files_test" "$here/forge_files_test.c" \
+			"$root/port/linux/game/forge_files.c" 2> "$out/forge_files_test.log"; then
+			fail cepluspregame "forge_files_test did not build ($out/forge_files_test.log)"; continue
+		fi
+		mkdir -p "$out/cepluspregame-save/u/UDATA/869079979327" "$out/cepluspregame-save/forge/bloodgulch"
+		cp "$HALO_TEST_PROFILE" "$out/cepluspregame-save/u/UDATA/869079979327/blam.sav"
+		[ -r "$(dirname "$HALO_TEST_PROFILE")/SaveMeta.xbx" ] &&
+			cp "$(dirname "$HALO_TEST_PROFILE")/SaveMeta.xbx" "$out/cepluspregame-save/u/UDATA/869079979327/"
+		"$out/forge_files_test" --write "$out/cepluspregame-save/forge/bloodgulch" > /dev/null
+		# (MULTIPLAYER, CREATE GAME SYSTEM LINK - the fifth row -, the profile; Y creates; right nine
+		# times to Blood Gulch, A, the game type, A; the pregame: the right trigger, down to MAP
+		# VARIANT, A twice, up to PLAYERS, A; B, B)
+		d="down:150:500"
+		r=""; for i in $(seq 9); do r="$r right:150:400"; done
+		save_from="$out/cepluspregame-save" run cepluspregame "$menus_data" 75 "wait:150:3000 down:150:800 a:150:3000 $d $d $d $d a:150:4000 a:150:2500 a:150:2500 a:150:4000 y:150:4000$r a:150:3000 a:150:3000 a:150:4000 rt:150:3000 $d a:150:2000 a:150:2000 up:150:1000 a:150:3000 b:150:2500 b:150:3000" \
+			HALO_NET_ONLINE=false HALO_SCENE_PACKS=0
+		log=$out/cepluspregame/run.log
+		echo "--- cepluspregame"
+		grep -aE "ui: screen|ce lobby|ce pregame|forge net: hosting" "$log" | tail -14
+		[ "$(cat "$out/cepluspregame/exit")" = 0 ] || fail cepluspregame "exit $(cat "$out/cepluspregame/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail cepluspregame "an assertion, exception or halt"
+		grep -aq "ui: screen ui.shell.main_menu.multiplayer_type_select.connected.pregame.connected_pregame_screen" "$log" ||
+			fail cepluspregame "the Xbox's pregame did not open"
+		grep -aq "ui: screen pc.ce.lobby.screen" "$log" || fail cepluspregame "the right trigger did not open LOBBY OPTIONS"
+		grep -aq "menus: ce lobby options: PLAYERS, MAP VARIANT NONE" "$log" ||
+			fail cepluspregame "LOBBY OPTIONS did not offer PLAYERS and MAP VARIANT (and no INVITE FRIENDS on system link)"
+		[ "$(grep -ac "menus: ce pregame: the map variant .* is played on Blood Gulch" "$log")" -ge 2 ] ||
+			fail cepluspregame "MAP VARIANT did not step through Blood Gulch's variants"
+		grep -aq "forge net: hosting a game of a map variant of levels.test.bloodgulch.bloodgulch" "$log" ||
+			fail cepluspregame "the map variant was not hosted (the joiners asked to play it)"
+		sed -n '/ui: screen pc.ce.lobby.screen/,$p' "$log" | grep -aq "ui: screen pc.h3.players.screen" ||
+			fail cepluspregame "PLAYERS did not open the players' screen"
+		grep -a "ui: screen" "$log" | tail -1 | grep -q "connected_pregame_screen" ||
+			fail cepluspregame "B, B did not go back to the pregame" ;;
+	cepluspause)
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "--- cepluspause"; echo "SKIP: no HALO_TEST_PROFILE"; continue
+		fi
+		# (Start, down to PLAYERS, A, B - back on PLAYERS, as the game keeps a screen's row -; down
+		# to PARTY, A; up twice, A: RESUME GAME)
+		pause_env="HALO_NETWORK_TEST=local:bloodgulch:team_slayer HALO_NETWORK_TEST_PROFILE=1 HALO_NETWORK_TEST_START=3 HALO_BOTS=1"
+		profile_from=$HALO_TEST_PROFILE run cepluspause "$menus_data" 55 "wait:150:32000 start:150:3000 down:150:1200 a:150:3000 b:150:2500 down:150:1200 a:150:2000 up:150:1000 up:150:1000 a:150:3000" \
+			$pause_env
+		log=$out/cepluspause/run.log
+		echo "--- cepluspause"
+		grep -aE "ui: screen|Party page|h3 players: [0-9]+ players" "$log" | tail -8
+		[ "$(cat "$out/cepluspause/exit")" = 0 ] || fail cepluspause "exit $(cat "$out/cepluspause/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail cepluspause "an assertion, exception or halt"
+		grep -aqE "menus: Menu style Halo CE: the Xbox screens' [0-9]+ widgets with the port's rows" <(sed -n '/new map: loading/,$p' "$log") ||
+			fail cepluspause "the level's Xbox pause was not given the port's rows"
+		grep -aq "ui: screen ui.shell.multiplayer_game.pause_game.1p_pause_game" "$log" || fail cepluspause "Start did not open the Xbox's pause"
+		sed -n '/ui: screen ui.shell.multiplayer_game.pause_game.1p_pause_game/,$p' "$log" | grep -aq "ui: screen pc.h3.players.screen" ||
+			fail cepluspause "PLAYERS did not open the players' screen"
+		sed -n '/ui: screen pc.h3.players.screen/,$p' "$log" | grep -aq "ui: screen ui.shell.multiplayer_game.pause_game.1p_pause_game" ||
+			fail cepluspause "B did not go back to the pause"
+		grep -aq "menus: h3 mp pause: the Party page asked for" "$log" || fail cepluspause "PARTY did not ask for the Party page"
+		grep -aq "requesting a player removal" "$out/cepluspause/data/debug.txt" 2>/dev/null &&
+			fail cepluspause "a row left the game"
+		grep -aq "ui: screen ui.shell.main_menu.main_menu" <(sed -n '/ui: screen ui.shell.multiplayer_game.pause_game.1p_pause_game/,$p' "$log") &&
+			fail cepluspause "the game was left" ;;
+	ceplusforge)
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
+			echo "--- ceplusforge"; echo "SKIP: no HALO_TEST_PROFILE"; continue
+		fi
+		# (FORGE, the fourth row; up to NETWORK, A, down past LOCAL - the picker goes round - to
+		# ONLINE, down to SYSTEM LINK, A; down three to START FORGE, A: the profile, A, A)
+		d="down:150:600"
+		profile_from=$HALO_TEST_PROFILE run ceplusforge "$menus_data" 45 "wait:150:3000 $d $d $d a:150:4000 up:150:600 a:150:2500 $d $d a:150:3000 $d $d $d a:150:4000 a:150:2500 a:150:2500 a:150:6000" \
+			HALO_NET_ONLINE=false
+		log=$out/ceplusforge/run.log
+		echo "--- ceplusforge"
+		grep -aE "ui: screen|forge lobby: (network|START)|forge net: hosting|network Forge" "$log" | tail -10
+		[ "$(cat "$out/ceplusforge/exit")" = 0 ] || fail ceplusforge "exit $(cat "$out/ceplusforge/exit")"
+		grep -aqiE "assert|exception|halt_and_catch_fire" "$log" && fail ceplusforge "an assertion, exception or halt"
+		grep -aq "menus: forge lobby: network SYSTEM LINK" "$log" || fail ceplusforge "NETWORK did not choose SYSTEM LINK"
+		grep -aq "menus: forge lobby: START FORGE (Halo CE menus): the profile, then the game hosted on" "$log" ||
+			fail ceplusforge "START FORGE on a network did not host from the Xbox's menus"
+		grep -aq "forge net: hosting a Forge game of" "$log" || fail ceplusforge "the network Forge game was not hosted"
+		grep -a "ui: screen" "$log" | tail -1 | grep -q "connected_pregame_screen" ||
+			fail ceplusforge "the Xbox's pregame did not open" ;;
 	*)
 		echo "usage: $0 [$(echo $all_cases $pc_cases | tr ' ' '|')]..." >&2; exit 2 ;;
 	esac

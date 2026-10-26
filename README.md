@@ -141,9 +141,10 @@ Prefer a video? The [install tutorial](https://youtu.be/x46zLnwlRUU) walks throu
 
 Download **`HaloCEVitaInstaller.exe`** from the
 [releases](https://github.com/BirchWoodGod/halo-ce-vita/releases) and run it.
-It takes the game files from your disc image, converts the movies, gets the
-Halo PC files, and copies everything plus the VPK to the Vita over
-VitaShell's FTP. Then install that VPK from `ux0:data/` with VitaShell.
+It takes the game files from your disc image (or, for the builds that play
+MCC's maps, from your own Halo: The Master Chief Collection on Steam),
+converts the movies, gets the Halo PC files, and copies everything plus the
+VPK to the Vita over VitaShell's FTP. Then install that VPK from `ux0:data/` with VitaShell.
 
 The tool isn't signed: if Windows says "Windows protected your PC", click
 **More info**, then **Run anyway**. Details:
@@ -253,12 +254,14 @@ ffmpeg -i intro.bik -c:v libx264 -profile:v baseline -level 3.1 -pix_fmt yuv420p
        -vf scale=640:-2 -c:a aac -b:a 128k intro.mp4
 ```
 
-For better quality at the same size, High profile also plays (thanks to
-maler82, #8):
+For better quality, keep the same Baseline profile and raise the quality
+(larger files). Don't use High or Main profile: the Vita shows their
+B-frames as white frames.
 
 ```
-ffmpeg -i intro.bik -c:v libx264 -profile:v high -level 4.0 -crf 20 -pix_fmt yuv420p \
-       -vf scale=640:-2 -c:a aac -b:a 128k -movflags +faststart intro.mp4
+ffmpeg -i intro.bik -c:v libx264 -profile:v baseline -level 3.1 -bf 0 -preset slow -crf 18 \
+       -maxrate 6M -bufsize 12M -pix_fmt yuv420p -vf scale=640:-2 -c:a aac -b:a 160k \
+       -movflags +faststart intro.mp4
 ```
 
 Movies added or removed later are noticed at the next start. A movie is
@@ -290,7 +293,26 @@ game data and saves stay. The PC version doesn't update itself.
 
 ### PC game data
 
-No game files are included. You need:
+No game files are included. **If you have Halo: The Master Chief Collection
+on Steam, just run the game: it finds MCC by itself** and plays its Halo CE
+files (the campaign, the multiplayer maps, the menus and the Halo PC files
+in `halo1/maps/custom_edition`). Nothing is copied: MCC's folder is only
+read. The game looks in:
+
+- **Linux:** `~/.local/share/Steam`, `~/.steam/steam`, `~/.steam/root`, the
+  Flatpak's `~/.var/app/com.valvesoftware.Steam/.local/share/Steam` and the
+  Snap's Steam, and every library their `libraryfolders.vdf` lists.
+- **Windows:** the Steam folder the registry names, Program Files' Steam,
+  every library in its `libraryfolders.vdf`, `SteamLibrary` folders on your
+  other drives, MCC's own uninstall entry, and the Xbox app's
+  `XboxGames\Halo The Master Chief Collection\Content`.
+
+MCC somewhere else? Set `paths.content` in `config.toml` to its folder (the
+one with `halo1` in it). Not found, the main menu says **Halo MCC not
+found**; `paths.content = "none"` turns the search off. MCC's sound effects
+play; its music and dialogue are silent in this version.
+
+Or, the Xbox way:
 
 - **Your Xbox disc image** (`.iso` or `.xiso`) or its `maps/` folder, the
   same files as the Vita.
@@ -300,12 +322,18 @@ No game files are included. You need:
   Linux you can also drop the Custom Edition installer
   (`halocesetup*.exe`) next to `maps/` and the game takes them out itself.
 
+With both, the game uses both: the Xbox `maps/` folder's files come first
+(its menus, its levels), and MCC's levels are listed beside them. Which
+wins, from first to last: what you set in `config.toml` (`paths.data`,
+`paths.content`), then the Xbox `maps/` folder, then the MCC the game found.
+
 ### First start
 
-Start `build\windows\halo.exe` (Windows) or `./halo.sh` (Linux). With no
-game data it asks for your Xbox disc image: pick it and it copies `maps/`
-next to the game (a few minutes). Or put `maps/` there yourself first:
-`build\windows` on Windows; the unpacked folder or `build/linux` on Linux.
+Start `build\windows\halo.exe` (Windows) or `./halo.sh` (Linux). With MCC
+installed it starts right away. With no game data at all it asks for your
+Xbox disc image: pick it and it copies `maps/` next to the game (a few
+minutes). Or put `maps/` there yourself first: `build\windows` on Windows;
+the unpacked folder or `build/linux` on Linux.
 
 ### Keyboard and mouse
 
@@ -314,20 +342,38 @@ use (the keyboard's icons), and switch to the pad's buttons when you pick
 up a pad (`display.button_icons` in `config.toml`: `auto`, `keyboard`,
 `xbox` or `playstation`).
 
-| Key | In game |
+The defaults are Halo: The Master Chief Collection's for Halo: CE on PC (the
+layout as [ChupathingyCE](https://github.com/ChupathingyCE/chupathingyce) set it
+out, with thanks):
+
+| Action | Keys (default) |
 | --- | --- |
-| W A S D / mouse | move / aim |
-| Left click / right click or G | fire / grenade |
-| Space or Enter | jump, accept |
-| F, Backspace or mouse button 4 | melee, back |
-| E or R | action, reload |
-| Tab or mouse wheel | switch weapon |
-| Q / X | flashlight / switch grenade |
-| Left Ctrl or C | crouch |
-| Z or middle click | zoom |
-| Escape | pause |
-| F1 | scoreboard |
-| F11 / F12 | fullscreen / free the mouse |
+| Move / aim | W A S D / mouse |
+| Fire | Left click |
+| Zoom | Right click, Z |
+| Throw grenade | G |
+| Melee | F, mouse button 4 |
+| Action (get in, pick up; hold: swap weapons) | E |
+| Reload | R |
+| Switch weapon | Tab, mouse wheel |
+| Switch grenade | H, middle click |
+| Flashlight | Q |
+| Jump | Space |
+| Crouch (walking too) | Left Ctrl, C |
+| Scoreboard | Backspace |
+| Pause | Escape |
+| Fullscreen / free the mouse | F11 / F12 |
+
+Rebind any of them in the menus: **KEYBOARD & MOUSE** (Halo 3 menus:
+CUSTOMIZATION, a profile, KEYBOARD & MOUSE; Halo CE menus: SETTINGS, a
+profile, KEYBOARD & MOUSE; ElDewrito menus: CUSTOMIZATION, CONTROLS). Pick
+an action, press A (or click) and then the key or mouse button; Escape
+cancels, Delete clears, X clears the chosen key, Y (or RESET TO MCC
+DEFAULTS) puts every key back. A key another action had is swapped with
+it, and the page says so. The same page has the mouse's sensitivity,
+invert and raw input. Or edit `config.toml`'s `[controls.keyboard]`
+(`throw_grenade = "G, Mouse Right"`: up to four keys each). A file from an
+earlier version gets the new defaults, except for keys you set yourself.
 
 In the menus the mouse moves a pointer: left click picks, right click goes
 back. The full list is in [port/linux/README.md](port/linux/README.md#controls).

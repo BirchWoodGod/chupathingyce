@@ -649,6 +649,7 @@ static void read_widget(struct reader *reader, const XML_Char **attributes, long
 		{ "scene", &widget.scene }, { "scene_object", &widget.scene_object },
 		{ "backdrop", &widget.backdrop }, { "backdrop_object", &widget.backdrop_object },
 		{ "child_controller", &child_controller }, { "strings_pc", &strings_pc },
+		{ "extends", &widget.extends }, { "drop", &widget.drop }, { "classic_patch", &widget.classic_patch },
 		{ "x", NULL, &widget.x }, { "y", NULL, &widget.y }, { "left", NULL, &widget.left },
 		{ "top", NULL, &widget.top }, { "width", NULL, &widget.width, &widget.has_width },
 		{ "height", NULL, &widget.height, &widget.has_height }, { "text_x", NULL, &widget.text_x },
@@ -667,6 +668,8 @@ static void read_widget(struct reader *reader, const XML_Char **attributes, long
 		widget.strings = strings_pc;
 	if (!reader->failed && !widget.name)
 		reader_error(reader, "a <widget> needs a name");
+	if (!reader->failed && widget.classic_patch && (!widget.extends || strcmp(widget.classic_patch, "true")))
+		reader_error(reader, "classic_patch is \"true\", with extends");
 	GROW(reader, menus->widgets, index);
 	menus->widgets[index] = widget;
 	menus->widget_count++;
@@ -1141,12 +1144,31 @@ void halo_menus_preload(void)
 	pthread_mutex_unlock(&preload_lock);
 }
 
-/* (Halo 3 unless "classic": the default since 1.1.1, the owner's call) */
+/* (Halo 3 unless "classic" - Classic+ - or "original" - Classic: the
+default since 1.1.1, the owner's call) */
 int halo_menu_style_halo3(void)
 {
 	char const *style = getenv("HALO_MENU_STYLE");
 
-	return !style || strcmp(style, "classic") != 0;
+	return !style || (strcmp(style, "classic") != 0 && strcmp(style, "original") != 0);
+}
+
+/* (Menu style Classic+, "classic": the Xbox menus with the port's rows and
+screens - a settings.txt from before the split naming "classic" keeps its
+features. Classic, "original": the Xbox menus as they shipped, the port's
+features in the settings panel alone; owner, insider.25) */
+int halo_menu_style_classic_plus(void)
+{
+	char const *style = getenv("HALO_MENU_STYLE");
+
+	return style && strcmp(style, "classic") == 0;
+}
+
+int halo_menu_style_original(void)
+{
+	char const *style = getenv("HALO_MENU_STYLE");
+
+	return style && strcmp(style, "original") == 0;
 }
 
 /* (Menu style Online: the Halo 3 set's flows, menus/online's screens in
@@ -1154,8 +1176,14 @@ place of those it has, menu_tags.c menu_tags_online) */
 int halo_menu_style_online(void)
 {
 	char const *style = getenv("HALO_MENU_STYLE");
+	char const *halo3 = getenv("HALO_MENU_HALO3");
 
-	return style && strcmp(style, "online") == 0;
+	/* (ElDewrito replaced the Halo 3 style, insider.25: the default; the
+	Halo 3 set's own look only as HALO_MENU_STYLE=halo3 says outright - a
+	test's - or HALO_MENU_HALO3=1 over any other) */
+	if (halo3 && atoi(halo3))
+		return 0;
+	return !style || strcmp(style, "online") == 0;
 }
 
 struct halo_menus const *halo_menus_load(void)
@@ -1283,7 +1311,8 @@ static int art_file_open(struct art_file *file, char const *name, int type)
 	DWORD size;
 
 	memset(file, 0, sizeof(*file));
-	snprintf(path, sizeof(path), "%s%s.map", art.plan.map_directory, name);
+	/* (the maps folder's, else the Halo content folder's custom_edition one) */
+	platform_halo_pc_resource_map(art.plan.map_directory, name, path, sizeof(path));
 	file->handle = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
 	if (file->handle == INVALID_HANDLE_VALUE)
 		return 0;

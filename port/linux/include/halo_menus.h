@@ -127,6 +127,20 @@ struct halo_menu_widget
 	[<option>=<value> ...] [; ...]" (menu_scene_objects.c; the packs:
 	scene_packs.c) */
 	char const *scene_object;
+	/* (Menu style Halo CE's additions) extends="<ui.map widget path>": the
+	widget is a copy of the map's look (its text, bounds, children), with
+	what the element gives in place of the map's: bitmap, flags, font,
+	color, align, text or string_list (string_index with it) and
+	width/height; its <child> elements after the map's own, or in their
+	place with drop="children"; its <on> and <data> its own (never the
+	map's: they would run as ours, menu_tags.c). classic_patch="true" (with
+	extends): the map's widget itself is this one while Menu style is Halo
+	CE (menu_tags.c swaps the tag's definition as each screen opens), the
+	map's own while it is Halo 3 - an Xbox screen keeps its name, history,
+	look and events (drop="handlers inputs" leaves those out), with the rows
+	the port adds; still the map's widget, it runs none of the port's
+	functions (ui_widget_function_denied): those go on widgets of ours */
+	char const *extends, *drop, *classic_patch;
 	/* (an Online screen) its camera when the live backdrop is behind the
 	menus (menu_backdrop.c): backdrop="<ui.map's camera point> x y z yaw
 	pitch [ticks [fov]]" in the backdrop level's world, as scene= says it;
@@ -208,6 +222,13 @@ int halo_menu_style_halo3(void);
 (halo_menu_style_halo3 is 1 for it too), with menus/online's screens - an
 online/<name> widget opens in place of h3/<name> - for those it has */
 int halo_menu_style_online(void);
+/* 1 for Menu style Classic+ (HALO_MENU_STYLE "classic"): the Xbox screens
+with the port's rows (menus/classic) and the port's screens in their look */
+int halo_menu_style_classic_plus(void);
+/* 1 for Menu style Classic (HALO_MENU_STYLE "original"): the Xbox screens
+as they shipped - no rows of the port's, the game's own carnage report and
+scoreboard, the Xbox Multiplayer screen; the settings panel has the rest */
+int halo_menu_style_original(void);
 /* (the renderer: d3d8_gl.c, d3d8_gxm.c) the display's pixels per unit of the
 640x480 interface, where the menus are drawn (the Vita's 960x544: 1.13) */
 float halo_ui_pixel_scale(void);

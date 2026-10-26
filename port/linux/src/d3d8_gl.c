@@ -140,6 +140,25 @@ static void vita_preview_picture(long width, int *left, int *top, int *picture_w
 	*top = (VITA_DISPLAY_HEIGHT - *picture_height) / 2;
 }
 
+/* (Menu style ElDewrito, port/linux/game: its screens laid out over 800
+columns - the 640 in the middle and 80 on each side, as a 16:9 display has
+them -) the narrowest the menus are drawn while they are up: a display
+narrower than that (4:3: 640) draws them that wide, letterboxed, so that
+nothing of them is off its edges; 640 otherwise */
+int halo_menus_minimum_width(void);
+
+static void screen_mode_minimum(long *width, float scale[2], long display_width, long display_height)
+{
+	long minimum = halo_menus_minimum_width();
+
+	if (*width >= minimum || display_width <= 0 || display_height <= 0)
+		return;
+	*width = minimum & ~1L;
+	scale[0] = (float)display_width / (float)*width;
+	scale[1] = (float)display_height / (float)SCREEN_HEIGHT;
+	scale[0] = scale[1] = scale[0] < scale[1] ? scale[0] : scale[1];
+}
+
 static void screen_mode_choose(long *width, float scale[2])
 {
 	if (vita_preview_enabled())
@@ -197,6 +216,7 @@ static void screen_mode_choose(long *width, float scale[2])
 		keeps its shape and the display blit letterboxes it */
 		if (*width != wanted && *width != (wanted & ~1L))
 			scale[0] = scale[1] = scale[0] < scale[1] ? scale[0] : scale[1];
+		screen_mode_minimum(width, scale, display_width, display_height);
 	}
 	/* port: a window (display.fullscreen false) draws its own shape at its
 	own resolution, as a display does - a maximized 16:9 window a 16:9
@@ -1348,12 +1368,18 @@ static void ui_point_from_window(float window_x, float window_y, short *x, short
 ...": a tap (the pointer there and a left click, as a touch screen's) at
 x,y of the menus' 640x480 that many milliseconds after the menus first
 asked, each said in the log ("test tap: x,y"); the Vita's touch screen
-reaches the menus the same way (vita_controls.c vita_touch_pointer) */
+reaches the menus the same way (vita_controls.c vita_touch_pointer).
+"ms:x,y>x2,y2" is a drag instead: a finger down at x,y moved to x2,y2 over
+TEST_DRAG_MILLISECONDS and lifted there, no tap ("test drag: ...") */
+#define TEST_DRAG_MILLISECONDS 800
 static int test_taps(int menus_active, struct halo_ui_pointer *pointer)
 {
 	static int parsed, count, next;
 	static long times[32];
 	static short xs[32], ys[32];
+	/* (a drag's end; drags[] nonzero for a drag) */
+	static short x2s[32], y2s[32];
+	static unsigned char drags[32];
 	static struct timespec start;
 	struct timespec now;
 	long elapsed;
@@ -1373,8 +1399,19 @@ static int test_taps(int menus_active, struct halo_ui_pointer *pointer)
 			times[count] = ms;
 			xs[count] = (short)x;
 			ys[count] = (short)y;
-			count++;
 			text += used;
+			{
+				int x2, y2, more = 0;
+
+				if (*text == '>' && sscanf(text, ">%d,%d%n", &x2, &y2, &more) == 2 && more)
+				{
+					drags[count] = 1;
+					x2s[count] = (short)x2;
+					y2s[count] = (short)y2;
+					text += more;
+				}
+			}
+			count++;
 		}
 		clock_gettime(CLOCK_MONOTONIC, &start);
 	}
@@ -1383,8 +1420,27 @@ static int test_taps(int menus_active, struct halo_ui_pointer *pointer)
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	elapsed = (long)(now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
 	memset(pointer, 0, sizeof(*pointer));
-	pointer->x = pointer->click_x = next ? xs[next - 1] : -1;
-	pointer->y = pointer->click_y = next ? ys[next - 1] : -1;
+	pointer->x = pointer->click_x = next ? (drags[next - 1] ? x2s[next - 1] : xs[next - 1]) : -1;
+	pointer->y = pointer->click_y = next ? (drags[next - 1] ? y2s[next - 1] : ys[next - 1]) : -1;
+	if (next < count && elapsed >= times[next] && drags[next])
+	{
+		/* (a drag: down, moved along its way, lifted at its end) */
+		static int drag_said;
+		long along = elapsed - times[next];
+
+		if (along < TEST_DRAG_MILLISECONDS)
+		{
+			if (drag_said != next + 1 && (drag_said = next + 1) != 0)
+				platform_log("test drag: %d,%d to %d,%d", (int)xs[next], (int)ys[next], (int)x2s[next], (int)y2s[next]);
+			pointer->x = pointer->click_x = (short)(xs[next] + (x2s[next] - xs[next]) * along / TEST_DRAG_MILLISECONDS);
+			pointer->y = pointer->click_y = (short)(ys[next] + (y2s[next] - ys[next]) * along / TEST_DRAG_MILLISECONDS);
+			pointer->moved = 1;
+			pointer->held = 1;
+			return 1;
+		}
+		next++;
+		return 1;
+	}
 	if (next < count && elapsed >= times[next])
 	{
 		pointer->x = pointer->click_x = xs[next];
@@ -3660,6 +3716,15 @@ void halo_d3d_indices_written(const void *data, unsigned long bytes)
 	(void)bytes;
 }
 
+/* (rasterizer_xbox_environment.c) how far a stage's coordinates reach, in
+its texels: the Vita's device takes far-reaching ones back near zero
+(d3d8_gxm.c); a desktop GPU filters them in full precision */
+void halo_d3d_texcoord_extent(long stage, float texels_per_unit)
+{
+	(void)stage;
+	(void)texels_per_unit;
+}
+
 void halo_d3d_stream_attribute(long reg, long stream)
 {
 	device.extra_attribute_active = reg >= 0 && reg < XGPU_VERTEX_ATTRIBUTE_COUNT && stream >= 0 && stream < 16;
@@ -3794,6 +3859,20 @@ void halo_d3d_sky_depth(int on)
 int halo_d3d_sky_late_supported(void)
 {
 	return 0;
+}
+
+/* (render.c render_backdrop_frame_kept) the menu backdrop kept between
+frames only in the Vita preview with its Sharp interface (the menus drawn
+into the picture's own target, the back buffer left as the 3D drew it, as
+the Vita's interface layer: the screenshots that check it); the desktop's
+menus are drawn into the back buffer, the backdrop every frame */
+int halo_d3d_backdrop_reuse_supported(void)
+{
+	extern int halo_menu_style_online(void);
+	extern int halo_main_menu_loaded(void);
+
+	return device.gl_ready && vita_preview_enabled() && vita_preview_sharp_interface() && halo_menu_style_online() &&
+		halo_main_menu_loaded();
 }
 
 void WINAPI D3DDevice_SetIndices(D3DIndexBuffer *index_data, UINT base_vertex_index)
@@ -4077,6 +4156,140 @@ void WINAPI D3DDevice_Clear(DWORD count, CONST D3DRECT *rectangles, DWORD flags,
 	xgpu_gl_state_invalidate();
 }
 
+/* ---------- the brightness curve
+
+The display's final pass puts the 3D picture on the screen: a framebuffer
+blit. With the brightness setting at its default (HALO_BRIGHTNESS 5) it is
+that blit, as before. Otherwise the same pass is drawn as a triangle
+sampling the picture, with the curve c + k * c * (1 - c) per channel
+(halo_brightness_curve, port_config.c; vita_gxm.c's blit program has it
+too): the same one pass, no other. */
+
+static struct
+{
+	GLuint program, vertex_array, linear, nearest;
+	GLint curve, flip;
+	BOOL failed;
+} brightness_pass;
+
+static BOOL brightness_pass_ready(void)
+{
+	static const char *vertex =
+		"out vec2 texcoord;\n"
+		"void main()\n"
+		"{\n"
+		"	vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+		"	texcoord = corner;\n"
+		"	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);\n"
+		"}\n";
+	static const char *fragment =
+		"precision highp float;\n"
+		"in vec2 texcoord;\n"
+		"uniform sampler2D picture;\n"
+		"uniform float curve;\n"
+		"uniform float flip;\n"
+		"out vec4 color;\n"
+		"void main()\n"
+		"{\n"
+		"	vec2 at = vec2(texcoord.x, flip > 0.5 ? 1.0 - texcoord.y : texcoord.y);\n"
+		"	vec3 c = texture(picture, at).rgb;\n"
+		"	color = vec4(c + curve * c * (1.0 - c), 1.0);\n"
+		"}\n";
+
+#ifdef HALO_ANDROID
+	const char *version = xgpu_capabilities.shading_language;
+#else
+	const char *version = "450 core";
+#endif
+
+	if (brightness_pass.program)
+		return TRUE;
+	if (brightness_pass.failed)
+		return FALSE;
+	{
+		char vertex_text[1024], fragment_text[1024];
+		GLuint vertex_shader, fragment_shader;
+		GLint linked = 0;
+
+		snprintf(vertex_text, sizeof(vertex_text), "#version %s\n%s", version, vertex);
+		snprintf(fragment_text, sizeof(fragment_text), "#version %s\n%s", version, fragment);
+		vertex_shader = compile_shader(GL_VERTEX_SHADER, vertex_text, "brightness vertex");
+		fragment_shader = compile_shader(GL_FRAGMENT_SHADER, fragment_text, "brightness fragment");
+		if (vertex_shader && fragment_shader)
+		{
+			brightness_pass.program = glCreateProgram();
+			glAttachShader(brightness_pass.program, vertex_shader);
+			glAttachShader(brightness_pass.program, fragment_shader);
+			glLinkProgram(brightness_pass.program);
+			glGetProgramiv(brightness_pass.program, GL_LINK_STATUS, &linked);
+			if (!linked)
+				brightness_pass.program = 0;
+		}
+		if (vertex_shader)
+			glDeleteShader(vertex_shader);
+		if (fragment_shader)
+			glDeleteShader(fragment_shader);
+	}
+	if (!brightness_pass.program)
+	{
+		brightness_pass.failed = TRUE;
+		return FALSE;
+	}
+	brightness_pass.curve = glGetUniformLocation(brightness_pass.program, "curve");
+	brightness_pass.flip = glGetUniformLocation(brightness_pass.program, "flip");
+	glGenVertexArrays(1, &brightness_pass.vertex_array);
+	glGenSamplers(1, &brightness_pass.linear);
+	glGenSamplers(1, &brightness_pass.nearest);
+	glSamplerParameteri(brightness_pass.linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glSamplerParameteri(brightness_pass.linear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glSamplerParameteri(brightness_pass.nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glSamplerParameteri(brightness_pass.nearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glSamplerParameteri(brightness_pass.linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glSamplerParameteri(brightness_pass.linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glSamplerParameteri(brightness_pass.nearest, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glSamplerParameteri(brightness_pass.nearest, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	return TRUE;
+}
+
+/* The final pass: the texture's whole picture onto the rectangle dx0,dy0 to
+dx1,dy1 of the framebuffer drawn to (bound by the caller), the rectangle's
+y running down when dy1 < dy0 (the window's flip), as glBlitFramebuffer
+takes it. The read framebuffer is the texture's (bound by the caller, for
+the plain blit). */
+static void final_blit(GLuint texture, GLint width, GLint height, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+	GLenum filter)
+{
+	float curve = halo_brightness_curve();
+
+	if (curve == 0.0f || !brightness_pass_ready())
+	{
+		glBlitFramebuffer(0, 0, width, height, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT, filter);
+		return;
+	}
+	glDisable(GL_SCISSOR_TEST);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glViewport(dx1 < dx0 ? dx1 : dx0, dy1 < dy0 ? dy1 : dy0, dx1 < dx0 ? dx0 - dx1 : dx1 - dx0,
+		dy1 < dy0 ? dy0 - dy1 : dy1 - dy0);
+	glUseProgram(brightness_pass.program);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glBindSampler(0, filter == GL_NEAREST ? brightness_pass.nearest : brightness_pass.linear);
+	glUniform1f(brightness_pass.curve, curve);
+	/* (the render targets' row 0 is the picture's top: at the top of the
+	viewport when the rectangle runs down, the window's; at the bottom of
+	the texture's v otherwise, a GL framebuffer's own rows) */
+	glUniform1f(brightness_pass.flip, dy1 < dy0 ? 0.0f : 1.0f);
+	glBindVertexArray(brightness_pass.vertex_array);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glBindVertexArray(device.vertex_array);
+	glBindSampler(0, 0);
+	xgpu_gl_state_invalidate();
+}
+
 /* ---------- presentation */
 
 /* (main.c, HALO_TEST_COMMANDS @shot) the next frame's screenshot name */
@@ -4236,11 +4449,14 @@ static void screenshot_key_save(const unsigned char *bgra, unsigned long width, 
 #define screenshot_key_wanted() (0)
 #endif
 
+static void write_screenshot_pixels(unsigned char *pixels, unsigned long width, unsigned long height);
+
 static void write_screenshot_texture(GLuint texture, unsigned long width, unsigned long height)
 {
-	const char *directory = *config_string("debug.screenshot_directory") ?
-		config_string("debug.screenshot_directory") : NULL;
+	unsigned char *pixels;
+
 #ifndef HALO_NOT_DESKTOP
+	/* (the F10 key's shot: a PNG of its own, then the test shots' as before) */
 	if (screenshot_key_pending)
 	{
 		unsigned char *frame = malloc(width * height * 4);
@@ -4257,7 +4473,20 @@ static void write_screenshot_texture(GLuint texture, unsigned long width, unsign
 			return;
 	}
 #endif
-	unsigned char *pixels;
+	if (!*config_string("debug.screenshot_directory"))
+		return;
+	pixels = malloc(width * height * 4);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(texture, 0));
+	glReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+	write_screenshot_pixels(pixels, width, height);
+	free(pixels);
+}
+
+/* (the pixels as read, rows from the top; freed by the caller) */
+static void write_screenshot_pixels(unsigned char *pixels, unsigned long width, unsigned long height)
+{
+	const char *directory = *config_string("debug.screenshot_directory") ?
+		config_string("debug.screenshot_directory") : NULL;
 	char path[512];
 	FILE *file;
 	unsigned long row;
@@ -4266,9 +4495,6 @@ static void write_screenshot_texture(GLuint texture, unsigned long width, unsign
 
 	if (!directory)
 		return;
-	pixels = malloc(image_size);
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(texture, 0));
-	glReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
 	/* the display ignores destination alpha, which the game uses as scratch;
 	image viewers would show it as transparency */
 	for (row = 0; row < width * height; row++)
@@ -4302,7 +4528,6 @@ static void write_screenshot_texture(GLuint texture, unsigned long width, unsign
 			fwrite(pixels + row * width * 4, 1, width * 4, file);
 		fclose(file);
 	}
-	free(pixels);
 }
 
 static void write_screenshot(struct render_target_entry *target)
@@ -4335,15 +4560,16 @@ static GLuint vita_preview_display(struct render_target_entry *back_buffer)
 	if (vita_interface.active)
 	{
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(vita_interface.color, 0));
-		glBlitFramebuffer(0, 0, vita_interface.width, vita_interface.height, left, top, left + width, top + height,
-			GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		final_blit(vita_interface.color, vita_interface.width, vita_interface.height, left, top, left + width,
+			top + height, GL_NEAREST);
 	}
 	else
 	{
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, 0));
-		glBlitFramebuffer(0, 0, (GLint)back_buffer->target.gl_width, (GLint)back_buffer->target.gl_height, left, top,
-			left + width, top + height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+		final_blit(back_buffer->target.texture, (GLint)back_buffer->target.gl_width,
+			(GLint)back_buffer->target.gl_height, left, top, left + width, top + height, GL_LINEAR);
 	}
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 	xgpu_gl_state_invalidate();
 	return display;
 }
@@ -4364,6 +4590,7 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 	{
 		struct render_target_entry *back_buffer = render_target_get(&device.back_buffer);
 		int window_width, window_height, width, height, x, y;
+		BOOL brightness_shot = FALSE;
 
 		if (trace_frame())
 			platform_log("present back buffer %08lx texture %u", (unsigned long)device.back_buffer.Data,
@@ -4395,8 +4622,12 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 				GL_COLOR_BUFFER_BIT, GL_LINEAR);
 			goto presented;
 		}
-		if ((screenshot_every > 0 && device.frame % (unsigned long)screenshot_every == 0) || halo_screenshot_name[0] ||
-				screenshot_key_wanted())
+		/* (with a brightness set, the screenshot is the window's picture, the
+		curve in it: read below; else the back buffer, as the game drew it) */
+		brightness_shot = ((screenshot_every > 0 && device.frame % (unsigned long)screenshot_every == 0) ||
+			halo_screenshot_name[0]) && halo_brightness_curve() != 0.0f;
+		if ((!brightness_shot && ((screenshot_every > 0 && device.frame % (unsigned long)screenshot_every == 0) ||
+			halo_screenshot_name[0])) || screenshot_key_wanted())
 			write_screenshot(back_buffer);
 
 		platform_video_drawable_size(&window_width, &window_height);
@@ -4417,8 +4648,23 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		glClear(GL_COLOR_BUFFER_BIT);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, 0));
 		/* row 0 of the render target is the top of the picture */
-		glBlitFramebuffer(0, 0, (GLint)back_buffer->target.gl_width, (GLint)back_buffer->target.gl_height,
-			x, y + height, x + width, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+		final_blit(back_buffer->target.texture, (GLint)back_buffer->target.gl_width,
+			(GLint)back_buffer->target.gl_height, x, y + height, x + width, y, GL_LINEAR);
+		if (brightness_shot)
+		{
+			unsigned char *pixels = malloc((size_t)width * (size_t)height * 4);
+			unsigned char *flipped = malloc((size_t)width * (size_t)height * 4);
+			int row;
+
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+			glReadPixels(x, y, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+			for (row = 0; row < height; row++)
+				memcpy(flipped + (size_t)row * width * 4, pixels + (size_t)(height - 1 - row) * width * 4,
+					(size_t)width * 4);
+			write_screenshot_pixels(flipped, (unsigned long)width, (unsigned long)height);
+			free(pixels);
+			free(flipped);
+		}
 	presented:
 		platform_video_swap();
 		xgpu_gl_state_invalidate();

@@ -2149,6 +2149,15 @@ static void pool_free(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: the screens held up over the players' views (ui_widget_port_held_screen_show) */
+static struct
+{
+	struct widget_instance *screen;
+	point2d offset;
+} ui_widget_port_held[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
+#endif
+
 void ui_widgets_initialize(
 	void)
 {
@@ -2179,6 +2188,10 @@ void ui_widgets_initialize(
 	}
 	stack_memory_pool_reset(widget_memory_pool);
 
+#ifdef HALO_LINUX
+	/* port: (the pool made again) no screen held up */
+	memset(ui_widget_port_held, 0, sizeof(ui_widget_port_held));
+#endif
 	memset(&widget_globals, 0, sizeof(widget_globals));
 	widget_globals.main_menu_deferred_error_code = NONE;
 	widget_globals.deferred_dashboard_error_code = NONE;
@@ -2613,6 +2626,24 @@ static void widget_instance_give_focus_directly(
 			focused_child = focused_child->focused_child;
 		}
 	}
+#ifdef HALO_LINUX
+	/* port: the clearing above walked the old focus's whole chain, so a row
+	that held the focus (a list row with its spinner: the Halo 3 GAME OPTIONS)
+	has lost the focused child it was made with, and left or right on it,
+	when it takes the focus again, reached nothing: the spinner is locked
+	until the screen is made again. The row's focused child is given again
+	as the widget's own start gives it (the last child that handles events) */
+	if (!new_focus->focused_child && new_focus->child)
+	{
+		struct widget_instance *inner;
+
+		for (inner = new_focus->child; inner; inner = inner->next)
+		{
+			if (widget_instance_can_handle_events(inner))
+				new_focus->focused_child = inner;
+		}
+	}
+#endif
 	while (new_focus->parent)
 	{
 		new_focus->parent->focused_child = new_focus;
@@ -2674,6 +2705,108 @@ char const *ui_widget_port_active_screen_name(
 	char const *name = screen ? tag_get_name(screen->definition_tag_index) : NULL;
 
 	return name ? name : "";
+}
+
+/* port: a screen held up over a local player's view without being open
+(port/linux/game/menu_functions.c "port h3 scoreboard": the Halo 3
+scoreboard while Back is held): drawn under the screens open, at the place
+given in the player's view, its game data functions run as it is drawn, but
+on no stack - it takes no event and no controller (the player plays on),
+has no history, and the menus do not count it as up. One a local player;
+gone with the widgets (ui_widgets_close_all). (ui_widget_port_held is
+declared before ui_widgets_initialize, which forgets it) */
+
+static void ui_widget_port_held_delete(
+	short local_player_index)
+{
+	struct widget_instance *screen = ui_widget_port_held[local_player_index].screen;
+
+	ui_widget_port_held[local_player_index].screen = NULL;
+	if (screen && widget_globals.initialized)
+	{
+		/* (no player's buttons held back for it, as an open screen's are:
+		it had none of them) */
+		screen->local_player_index = NONE;
+		ui_widget_delete(screen);
+	}
+}
+
+/* the screen (a widget tag) held up for the local player at that place,
+made the first time (and again for another tag): it, NULL if it could not
+be made */
+struct widget_instance *ui_widget_port_held_screen_show(
+	short local_player_index,
+	long tag_index,
+	short x,
+	short y)
+{
+	struct widget_instance *screen;
+	struct ui_widget_definition *definition;
+
+	if (local_player_index < 0 || local_player_index >= MAXIMUM_NUMBER_OF_LOCAL_PLAYERS || tag_index == NONE ||
+		!widget_globals.initialized)
+	{
+		return NULL;
+	}
+	screen = ui_widget_port_held[local_player_index].screen;
+	if (screen && screen->definition_tag_index != tag_index)
+	{
+		ui_widget_port_held_delete(local_player_index);
+		screen = NULL;
+	}
+	ui_widget_port_held[local_player_index].offset.x = x;
+	ui_widget_port_held[local_player_index].offset.y = y;
+	if (screen)
+		return screen;
+	definition = ui_widget_definition_get(tag_index);
+	screen = pool_new_pointer(widget_memory_pool, sizeof(struct widget_instance), __FILE__, __LINE__);
+	if (!screen)
+		return NULL;
+	widget_instance_initialize(screen, NULL, definition, tag_index, local_player_index, local_player_index);
+	/* (a screen that would pause the game is never held up) */
+	if (screen->pause_game_time)
+	{
+		ui_widget_port_held[local_player_index].screen = screen;
+		ui_widget_port_held_delete(local_player_index);
+		return NULL;
+	}
+	ui_widget_port_held[local_player_index].screen = screen;
+	return screen;
+}
+
+void ui_widget_port_held_screen_hide(
+	short local_player_index)
+{
+	if (local_player_index >= 0 && local_player_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
+		ui_widget_port_held_delete(local_player_index);
+}
+
+struct widget_instance *ui_widget_port_held_screen(
+	short local_player_index)
+{
+	if (local_player_index < 0 || local_player_index >= MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
+		return NULL;
+	return ui_widget_port_held[local_player_index].screen;
+}
+
+/* (render_ui_widgets) the player's held screen drawn, in its view */
+static void ui_widget_port_held_render(
+	short local_player_index,
+	rectangle2d const *window_bounds)
+{
+	struct widget_instance *screen;
+	rectangle2d bounds;
+
+	if (local_player_index < 0 || local_player_index >= MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
+		return;
+	screen = ui_widget_port_held[local_player_index].screen;
+	if (!screen)
+		return;
+	bounds.x0 = 0;
+	bounds.y0 = 0;
+	bounds.x1 = window_bounds->x1 - window_bounds->x0;
+	bounds.y1 = window_bounds->y1 - window_bounds->y0;
+	widget_instance_render_recursive(screen, &bounds, ui_widget_port_held[local_player_index].offset, TRUE, FALSE);
 }
 
 #endif
@@ -2986,6 +3119,10 @@ void ui_widgets_close_all(
 		local_player_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS;
 		local_player_index++)
 	{
+#ifdef HALO_LINUX
+		/* port: a screen held up goes too */
+		ui_widget_port_held_delete((short)local_player_index);
+#endif
 		if (widget_globals.active_widgets[local_player_index])
 			ui_widget_delete(widget_globals.active_widgets[local_player_index]);
 		if (widget_globals.widget_stack[local_player_index])
@@ -3300,6 +3437,22 @@ static void widget_instance_go_back_to_previous(
 	{
 		previous_widget_tag = NONE;
 	}
+#ifdef HALO_LINUX
+	/* port: back to a screen whose live backdrop's camera is elsewhere: this
+	one stays and fades to black, the one behind opened then
+	(menu_functions.c) */
+	{
+		extern int menu_functions_screen_back_deferred(long tag_index, short local_player_index,
+			long focused_child_parent_widget_tag, short focused_child_index);
+
+		if (previous_widget_tag != NONE && widget_instance_get_topmost_parent(widget) == widget_globals.active_widgets[widget_stack] &&
+			menu_functions_screen_back_deferred(previous_widget_tag, previous_local_player_index,
+				data.focused_child_parent_widget_tag, data.focused_child_index))
+		{
+			return;
+		}
+	}
+#endif
 	ui_widget_delete(widget_instance_get_topmost_parent(widget));
 	if (previous_widget_tag != NONE)
 	{
@@ -3360,6 +3513,24 @@ static void event_handler_dispatch(
 	boolean close_current = FALSE;
 	boolean close_all = FALSE;
 
+#ifdef HALO_LINUX
+	/* (port, debug) HALO_UI_LOG=2: each handler that runs, with its function
+	and flags, to map another menu map's functions to this build's */
+	{
+		static int log_handlers = -1;
+
+		if (log_handlers < 0)
+			log_handlers = getenv("HALO_UI_LOG") ? atoi(getenv("HALO_UI_LOG")) : 0;
+		if (log_handlers >= 2)
+		{
+			void platform_log(const char *format, ...);
+
+			platform_log("ui: handler of %s: event %ld, function %ld%s, flags 0x%lX", tag_get_name(widget->definition_tag_index),
+				(long)handler->event_type, (long)handler->function,
+				TEST_FLAG(handler->flags, _event_handler_run_function_bit) ? "" : " (not run)", (unsigned long)handler->flags);
+		}
+	}
+#endif
 	if (TEST_FLAG(handler->flags, _event_handler_run_scenario_script_bit) &&
 		handler->script[0])
 	{
@@ -3375,6 +3546,16 @@ static void event_handler_dispatch(
 			&widget_deleted))
 	{
 		error(_error_silent, "event handler function failed");
+#ifdef HALO_LINUX
+		/* port: with MCC's own ui.map as the menus' map, a function of Halo
+		PC's own, which this build has none of, is said and told to the
+		player (port/linux/game/custom_edition_cache.c) */
+		{
+			extern void custom_edition_cache_menu_handler_failed(long definition_tag_index, long function_index);
+
+			custom_edition_cache_menu_handler_failed(widget->definition_tag_index, handler->function);
+		}
+#endif
 		function_failed = TRUE;
 	}
 	else
@@ -3938,6 +4119,19 @@ struct widget_instance *ui_widget_load_by_name_or_tag(
 		extern long menu_tags_screen(long tag_index);
 
 		tag_index = menu_tags_screen(tag_index);
+		/* port: a screen whose live backdrop's camera is elsewhere opened
+		once the old one has faded to black (menu_functions.c): nothing
+		opens now, the old screen stays and fades */
+		{
+			extern int menu_functions_screen_open_deferred(long tag_index, short local_player_index,
+				long invoking_widget_tag, long focused_child_parent_widget_tag, short focused_child_index);
+
+			if (tag_index != NONE && menu_functions_screen_open_deferred(tag_index, local_player_index, invoking_widget_tag,
+				focused_child_parent_widget_tag, focused_child_index))
+			{
+				return NULL;
+			}
+		}
 	}
 #endif
 	if (tag_index != NONE)
@@ -5902,8 +6096,21 @@ enum ui_mouse_target_kind
 	list steps to it, and a click then presses A */
 	_ui_mouse_target_list_slot,
 	/* a button's icon and label in a screen's key: a click presses it */
-	_ui_mouse_target_button
+	_ui_mouse_target_button,
+	/* (port) a part of a screen the port's menus pick themselves - a tab, a
+	filter, a colour of a grid (menu_functions.c
+	menu_functions_mouse_kind): a click is theirs */
+	_ui_mouse_target_port,
+	/* (port) a focused row's value arrows: a click steps it left or right */
+	_ui_mouse_target_arrow_left,
+	_ui_mouse_target_arrow_right
 };
+
+/* (port/linux/game/menu_functions.c) what a widget the menus do not pick by
+themselves is to the mouse: 0 nothing, 1 the port's own (a click is
+menu_functions_mouse_click's), 2 and 3 a value's left and right arrows */
+int menu_functions_mouse_kind(struct widget_instance *widget);
+void menu_functions_mouse_click(struct widget_instance *widget);
 
 struct ui_mouse_target
 {
@@ -6117,7 +6324,11 @@ static void ui_mouse_note_target(
 	}
 	else
 	{
-		return;
+		short port = (short)menu_functions_mouse_kind(widget);
+
+		if (!port)
+			return;
+		kind = port == 1 ? _ui_mouse_target_port : port == 2 ? _ui_mouse_target_arrow_left : _ui_mouse_target_arrow_right;
 	}
 	target = &ui_mouse_targets[ui_mouse_target_count++];
 	target->widget = widget;
@@ -6284,6 +6495,36 @@ int ui_widget_menus_active(
 }
 #endif
 
+/* port: where the pointer is this frame and whether a finger is down on
+it (the touch screen's), for a screen that scrolls by a drag (menu_functions.c
+"port h3 scoreboard"); while that screen says a drag is on
+(ui_widget_port_pointer_drag), the pointer's moves and lifts are the drag's,
+not the highlight's or a tap's */
+static struct
+{
+	boolean present;
+	boolean held;
+	short x, y;
+	boolean dragging;
+} ui_widget_port_pointer_state;
+
+boolean ui_widget_port_pointer(
+	short *x,
+	short *y,
+	boolean *held)
+{
+	*x = ui_widget_port_pointer_state.x;
+	*y = ui_widget_port_pointer_state.y;
+	*held = ui_widget_port_pointer_state.held;
+	return ui_widget_port_pointer_state.present;
+}
+
+void ui_widget_port_pointer_drag(
+	boolean dragging)
+{
+	ui_widget_port_pointer_state.dragging = dragging;
+}
+
 /* the pointer's motion, clicks and wheel since the last frame, as the first
 player's controller events */
 static void ui_widgets_process_mouse(
@@ -6292,13 +6533,28 @@ static void ui_widgets_process_mouse(
 	struct halo_ui_pointer pointer;
 	struct ui_mouse_target *target;
 	short controller_index = 0;
+	boolean present = halo_ui_pointer_update(ui_mouse_menus_active(), &pointer);
 
-	if (!halo_ui_pointer_update(ui_mouse_menus_active(), &pointer) ||
-		virtual_keyboard_active())
+	ui_widget_port_pointer_state.present = present;
+	ui_widget_port_pointer_state.held = present && pointer.held;
+	if (present)
+	{
+		ui_widget_port_pointer_state.x = pointer.x;
+		ui_widget_port_pointer_state.y = pointer.y;
+	}
+	if (!present || virtual_keyboard_active())
 	{
 		ui_mouse_press_count = 0;
 		ui_mouse_hover_pending = FALSE;
 		ui_mouse_click_pending = FALSE;
+	}
+	else if (ui_widget_port_pointer_state.dragging)
+	{
+		/* (a drag's: nothing highlighted or tapped by it) */
+		ui_mouse_hover_pending = FALSE;
+		ui_mouse_click_pending = FALSE;
+		if (!pointer.held)
+			ui_widget_port_pointer_state.dragging = FALSE;
 	}
 	else
 	{
@@ -6376,6 +6632,17 @@ static void ui_widgets_process_mouse(
 					break;
 				case _ui_mouse_target_button:
 					ui_mouse_press(target->button_index);
+					break;
+				case _ui_mouse_target_port:
+					menu_functions_mouse_click(target->widget);
+					ui_play_audio_feedback_sound(_ui_audio_feedback_cursor);
+					break;
+				case _ui_mouse_target_arrow_left:
+				case _ui_mouse_target_arrow_right:
+					if (target->widget->parent)
+						ui_mouse_give_focus(target->widget->parent);
+					ui_mouse_press(target->kind == _ui_mouse_target_arrow_left ? _widget_event_dpad_left :
+						_widget_event_dpad_right);
 					break;
 				}
 			}
@@ -6724,6 +6991,10 @@ void render_ui_widgets(
 			local_player_index,
 			0,
 			MAXIMUM_NUMBER_OF_LOCAL_PLAYERS - 1);
+#ifdef HALO_LINUX
+		/* port: the player's held screen first, under the screens open */
+		ui_widget_port_held_render(local_player_index, window_bounds);
+#endif
 		for (widget_index = 0;
 			widget_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS;
 			widget_index++)
@@ -7949,6 +8220,20 @@ void process_ui_widgets(
 				ui_widget_definition_get(widget->definition_tag_index);
 			struct event_record event = {0};
 
+#ifdef HALO_LINUX
+			/* port: a screen opening at black (menu_functions.c's fade):
+			the pad's presses meanwhile let go, none taken twice */
+			{
+				extern int menu_functions_fade_input_held(void);
+
+				if (menu_functions_fade_input_held())
+				{
+					while (get_next_event(&event, widget->local_player_index))
+						;
+					memset(&event, 0, sizeof(event));
+				}
+			}
+#endif
 			if (widget_globals.processing_inhibited ||
 				!get_next_event(&event, widget->local_player_index))
 			{
@@ -8017,3 +8302,13 @@ void process_ui_widgets(
 
 	return;
 }
+
+#ifdef HALO_LINUX
+/* port (menu_functions.c, a screen opened at black going back): the focus
+the screen behind had */
+void ui_widget_port_focus_child_by_index(long focused_child_parent_widget_tag, struct widget_instance *widget,
+	short focused_child_index)
+{
+	widget_instance_set_focused_child_by_index(focused_child_parent_widget_tag, widget, focused_child_index);
+}
+#endif

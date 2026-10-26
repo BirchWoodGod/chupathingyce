@@ -65,6 +65,9 @@ static int test_pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_
 #define rename test_rename
 #define pthread_cond_wait test_pthread_cond_wait
 #define pthread_cond_timedwait test_pthread_cond_timedwait
+/* (the shipped Menu style row offers Halo CE and ElDewrito; the checks below
+were written for the Halo 3 panel, kept as a hidden style) */
+#define VITA_SETTINGS_TEST_HALO3_STYLE
 #include "../host/vita_settings.c"
 #undef rename
 #undef pthread_cond_wait
@@ -190,6 +193,16 @@ int h2_player_models_species_offered(void) { return 0; }
 const char *player_models_panel_name(int index) { return index >= 0 && index < 3 ? test_model_names[index] : "Spartan"; }
 int player_models_panel_chosen(void) { return test_model_chosen; }
 void player_models_panel_choose(int index) { test_model_choice = test_model_chosen = index; }
+/* (player_cosmetics.c's rows: the profile's colour and visor) */
+static int test_color_chosen, test_visor_chosen;
+int player_cosmetics_panel_color_count(void) { return 43; }
+const char *player_cosmetics_panel_color_name(int index) { return index ? "SKY" : "RANDOM"; }
+int player_cosmetics_panel_visor_count(void) { return 12; }
+const char *player_cosmetics_panel_visor_name(int index) { return index ? "BLUE" : "GOLD"; }
+int player_cosmetics_panel_color_chosen(void) { return test_color_chosen; }
+int player_cosmetics_panel_visor_chosen(void) { return test_visor_chosen; }
+void player_cosmetics_panel_choose_color(int index) { test_color_chosen = index; }
+void player_cosmetics_panel_choose_visor(int index) { test_visor_chosen = index; }
 int forge_panel_map_count(void) { return 3; }
 const char *forge_panel_map_name(int map_index) { return map_index >= 0 && map_index < 3 ? test_forge_maps[map_index][0] : ""; }
 const char *forge_panel_map_short(int map_index) { return map_index >= 0 && map_index < 3 ? test_forge_maps[map_index][1] : ""; }
@@ -3323,11 +3336,15 @@ static void test_tab_layouts(void)
 	const struct layout_row game[] = {
 		/* (Halo 3's menus as shipped from 1.1.1: the owner's) */
 		{ TAB_GAME, "Menus", NULL, NULL, 0, NULL, ACTION_PAGE, PAGE_MENUS },
-		{ PAGE_MENUS, "Menu style", "HALO_MENU_STYLE", "classic|halo3|online", 0, "halo3" },
+		{ PAGE_MENUS, "Menu style", "HALO_MENU_STYLE", "classic|halo3|online|original", 0, "halo3" },
 		/* (shown with Menu style Halo 3) */
 		{ PAGE_MENUS, "Carnage report", "HALO_CARNAGE_REPORT", "classic|halo3", 0, "halo3" },
+		{ PAGE_MENUS, "Scoreboard", "HALO_SCOREBOARD", "classic|halo3", 0, "halo3" },
 		/* (shown with Menu style Online) */
-		{ PAGE_MENUS, "Live backdrop", "HALO_MENU_BACKDROP", "0|1", 0, "1" },
+		{ PAGE_MENUS, "Menu background", "HALO_MENU_BACKDROP", "0|1", 0, "1" },
+		/* (shown with Menu style Halo CE: the original by default) */
+		{ PAGE_MENUS, "Carnage report", "HALO_CLASSIC_CARNAGE_REPORT", "classic|halo3", 0, "classic" },
+		{ PAGE_MENUS, "Scoreboard", "HALO_CLASSIC_SCOREBOARD", "classic|halo3", 0, "classic" },
 		/* (Forge and File Share, shown with Menu style Halo CE: under Menus) */
 		{ TAB_GAME, "Forge and File Share", NULL, NULL, 0, NULL, ACTION_PAGE, PAGE_FORGE },
 		{ TAB_GAME, "Button icons", "HALO_BUTTON_ICONS", "xbox|playstation", 0,
@@ -3339,6 +3356,9 @@ static void test_tab_layouts(void)
 		{ TAB_GAME, "Player model", "HALO_PLAYER_MODEL", "0", 0, "0" },
 		/* (shown while a Halo 2 level is loaded) */
 		{ TAB_GAME, "Halo 2 species", "HALO_H2_PLAYER_SPECIES", "spartan|elite", 0, "spartan" },
+		/* (the profile's armour and visor colours: player_cosmetics.c, on Menus) */
+		{ PAGE_MENUS, "Armor color", "HALO_ARMOR_COLOR", "0", 0, "0" },
+		{ PAGE_MENUS, "Visor color", "HALO_VISOR_COLOR", "0", 0, "0" },
 		/* (shown to a listed tester alone: p2p_flame_listed) */
 		{ TAB_GAME, "Flaming helmet", "HALO_FLAMING_HELMET", "false|true", 0, "true" },
 		{ TAB_GAME, "Smooth weapon motion", "HALO_INTERPOLATE_FIRST_PERSON", "1|0", 0, "1" },
@@ -3368,6 +3388,7 @@ static void test_tab_layouts(void)
 		{ TAB_GRAPHICS, "Field of view", "HALO_FIELD_OF_VIEW", "70|75|80|85|90|95|100", 0, "70" },
 		{ TAB_GRAPHICS, "Upscale filter", "HALO_UPSCALE_FILTER", "0|1", 0, "0" },
 		{ TAB_GRAPHICS, "Sharp interface", "HALO_SHARP_UI", "1|0", 0, "1" },
+		{ TAB_GRAPHICS, "Brightness", "HALO_BRIGHTNESS", "0|1|2|3|4|5|6|7|8|9|10", 0, "5" },
 		{ TAB_GRAPHICS, "Detail", NULL, NULL, 0, NULL, ACTION_PAGE, PAGE_GRAPHICS_DETAIL },
 		{ TAB_GRAPHICS, "Performance", NULL, NULL, 0, NULL, ACTION_PAGE, PAGE_GRAPHICS_PERFORMANCE },
 		{ PAGE_GRAPHICS_DETAIL, "Model detail", "HALO_MODEL_LOD_SCALE", "1|0.75|0.5|0.35", 0, "0.75" },
@@ -3388,6 +3409,8 @@ static void test_tab_layouts(void)
 		{ PAGE_GRAPHICS_PERFORMANCE, "Battery saver in menus", "HALO_CLOCK_GOVERNOR", "1|0", 0, "1" },
 	};
 	static const struct layout_row sound[] = {
+		/* (shown with Menu style ElDewrito) */
+		{ TAB_AUDIO, "Menu music", "HALO_MENU_MUSIC", "100|70|50|40|30|20|0", 0, "30" },
 		{ TAB_AUDIO, "Sound voices", "HALO_SOUND_CHANNELS", "16|24|32|0", 1, "0" },
 		{ TAB_AUDIO, "Sound occlusion", "HALO_SOUND_OBSTRUCTION_TICKS", "1|3|6", 0, "3" },
 		{ TAB_AUDIO, "Sound updates", "HALO_SOUND_MANAGER_DIVISOR", "1|2|3", 0, "2" },
@@ -3404,7 +3427,7 @@ static void test_tab_layouts(void)
 		!strcmp(pages[TAB_AUDIO].name, "Sound") && !strcmp(pages[TAB_MULTIPLAYER].name, "Multiplayer") &&
 		!strcmp(pages[TAB_DEV].name, "Dev"), "the tabs in order: Game, Controls, Video, Sound, Multiplayer, Dev");
 	check(layout_is(TAB_GAME, 1, game, (int)(sizeof(game) / sizeof(game[0]))),
-		"Game: Menus (Menu style, Carnage report), Button icons, Language, FPS counter; First-person legs, Smooth weapon "
+		"Game: Menus (Menu style, Carnage report, Scoreboard), Button icons, Language, FPS counter; First-person legs, Smooth weapon "
 		"motion; Check for updates, Update channel, Show dev settings: each row's variable, values, default and restart "
 		"as before; no page of its own");
 	check(layout_is(TAB_CONTROLS, 0, controls, (int)(sizeof(controls) / sizeof(controls[0]))),
@@ -3417,7 +3440,7 @@ static void test_tab_layouts(void)
 		"variable, values, default "
 		"and restart as before");
 	check(layout_is(TAB_AUDIO, 1, sound, (int)(sizeof(sound) / sizeof(sound[0]))),
-		"Sound: Sound voices*, Sound occlusion, Sound updates (Language on Game): as before");
+		"Sound: Menu music (ElDewrito), Sound voices*, Sound occlusion, Sound updates (Language on Game): as before");
 	{
 		/* (the Controls tab's pages: their rows only theirs) */
 		int buttons = 0, touch = 0, gyro = 0, other = 0;
@@ -3499,7 +3522,7 @@ static void test_headings(void)
 		{ "Controls", "=Look|Look sensitivity|Invert look|Stick deadzone|=Buttons|Crouch|Button layout|Reset controls|"
 			"=Gyro|Gyro aiming|Gyro settings|=Touch|Rear touch guard|Touch zones" },
 		{ "Video", "=Quality|Profile|Render resolution|Dynamic minimum|Frame limit|Frame interpolation|=Screen|"
-			"Aspect ratio|Field of view|Upscale filter|Sharp interface|=More|Detail|Performance" },
+			"Aspect ratio|Field of view|Upscale filter|Sharp interface|Brightness|Detail|Performance" },
 		{ "Sound", "Sound voices*|Sound occlusion|Sound updates" },
 		{ "Multiplayer", "=Network|Connection|Vita and PC|Join with a code|=Bots|Bots|=Games|Co-op players|"
 			"Unseen players|Modded maps|Latency meter" },
@@ -3521,8 +3544,8 @@ static void test_headings(void)
 			all = 0;
 		}
 	}
-	check(all && (int)(sizeof(headings) / sizeof(headings[0])) == 13,
-		"the headings: thirteen, each over one row of its tab (none on Sound, Dev or a page a row opens)");
+	check(all && (int)(sizeof(headings) / sizeof(headings[0])) == 12,
+		"the headings: twelve, each over one row of its tab (none on Sound, Dev or a page a row opens)");
 	/* each tab: its headings and rows in order, each heading a line of its
 	own, the page fitting the panel; down and up through it */
 	all = 1;
@@ -3611,7 +3634,7 @@ and the rows added since (Sun rays, Button icons, Map downloads, Max
 players, Visibility, Fourth core helpers, Latency meter, Particles,
 First-person legs, MCC mods, PC map vehicles, Sharp interface, Player model,
 PC mouse aim assist, Carnage report, Field of view, Chat, Chat filter, Online
-bots; the Play page's two texts) */
+bots, Scoreboard; the Play page's two texts) */
 static void test_variables_kept(void)
 {
 	static const char *const variables[] = {
@@ -3634,12 +3657,14 @@ static void test_variables_kept(void)
 		"HALO_AI_THINK_DIVISOR", "HALO_SOUND_MANAGER_DIVISOR", "HALO_INTERPOLATION", "HALO_LATENCY_METER", "HALO_BOTS", "HALO_BOT_SKILL", "HALO_BOT_TEAMS",
 		"HALO_BOT_VEHICLES", "HALO_BOT_ROUTES", "HALO_BOT_PLAYLIST", "HALO_NET_COOP_PLAYERS", "HALO_NET_REMOTE_LOD",
 		"HALO_LANGUAGE", "HALO_UPDATE_CHANNEL", "HALO_PARTICLE_BUDGET", "HALO_FIRST_PERSON_LEGS", "HALO_RAGDOLLS", "HALO_HUD_SCALE",
-		"HALO_MCC_MODS", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_H2_PLAYER_SPECIES", "HALO_FRIENDS_APPEAR_OFFLINE",
+		"HALO_MCC_MODS", "HALO_CONTENT_ROOT", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_H2_PLAYER_SPECIES",
+		"HALO_ARMOR_COLOR", "HALO_VISOR_COLOR", "HALO_FRIENDS_APPEAR_OFFLINE",
 		"HALO_FRIENDS_JOIN", "HALO_NET_BLOCK_MOUSE_AIM_ASSIST", "HALO_NET_ANTICHEAT",
 		"HALO_INFECTION_ZOMBIES", "HALO_INFECTION_SPEED", "HALO_INFECTION_TIME", "HALO_INFECTION_RESPAWN",
 		"HALO_INFECTION_SHIELDS", "HALO_INFECTION_TOUGH",
-		"HALO_CARNAGE_REPORT", "HALO_FLAMING_HELMET", "HALO_FIELD_OF_VIEW", "HALO_CLOCK_GOVERNOR", "HALO_BATTERY_LOG",
-		"HALO_CHAT", "HALO_CHAT_FILTER", "HALO_BOTS_ONLINE", "HALO_MENU_BACKDROP",
+		"HALO_CARNAGE_REPORT", "HALO_FLAMING_HELMET", "HALO_FIELD_OF_VIEW", "HALO_BRIGHTNESS", "HALO_CLOCK_GOVERNOR", "HALO_BATTERY_LOG",
+		"HALO_CHAT", "HALO_CHAT_FILTER", "HALO_BOTS_ONLINE", "HALO_SCOREBOARD", "HALO_MENU_BACKDROP", "HALO_MENU_MUSIC",
+		"HALO_CLASSIC_CARNAGE_REPORT", "HALO_CLASSIC_SCOREBOARD",
 	};
 	int index, all = 1, choices = 0;
 
@@ -4221,7 +4246,7 @@ static void test_languages(void)
 		} spanish[] = {
 			{ TAB_GAME, "Interfaz|Primera persona|Actualizaciones" },
 			{ TAB_CONTROLS, "Mirar|Botones|Giroscopio|Táctil" },
-			{ TAB_GRAPHICS, "Calidad|Pantalla|Más" },
+			{ TAB_GRAPHICS, "Calidad|Pantalla" },
 			{ TAB_AUDIO, "" },
 			{ TAB_MULTIPLAYER, "Red|Bots|Partidas" },
 		};
@@ -4241,7 +4266,7 @@ static void test_languages(void)
 			}
 		}
 		check(all, "Spanish headings: Interfaz, Primera persona, Actualizaciones; Mirar, Botones, Giroscopio, Táctil; "
-			"Calidad, Pantalla, Más; Red, Bots, Partidas (none on Sonido); each fits");
+			"Calidad, Pantalla; Red, Bots, Partidas (none on Sonido); each fits");
 	}
 	tab = page = TAB_GAME;
 	show();
@@ -4635,7 +4660,7 @@ static void test_menu_style_row(void)
 		strstr(menu, "\nMenus\x02  Halo 3  >\n") && !strstr(menu, "\nMenu style\x02"),
 		"Menus: Game's first row, under Interface, the menus chosen (Halo 3) as its value");
 	check(open_page("Menus") && strstr(menu, "\n\x03Game > Menus\n") && to_line("Menu style") &&
-		strstr(menu, "\n\x05" "Halo 3: the new menus over the Halo ring. Halo CE: the original menus.\n") && menu_fits() &&
+		strstr(menu, "\n\x05" "ElDewrito: Halo Online style. Halo 3: the ring. Halo CE: the original.\n") && menu_fits() &&
 		menu_height_fits(), "Menu style: the Menus page's first row, and its help");
 	check(!strcmp(getenv("HALO_MENU_STYLE"), "halo3") && strstr(menu, "\nMenu style\x02< Halo 3 >"),
 		"Menu style: Halo 3 (no settings.txt naming it), in the environment");
@@ -4659,6 +4684,30 @@ static void test_menu_style_row(void)
 	press(VITA_BUTTON_CIRCLE);
 }
 
+/* Menu style Classic ("original", insider.25): the Xbox menus as they
+shipped - the panel the classic one, the game's own carnage report and
+scoreboard (their rows left out), and OpenCE's Multiplayer screen not shown,
+so the panel keeps its Direct Link (Join by code) and Friends; Classic+
+("classic", the Halo CE style before the split) as it was */
+static void test_menu_style_original(void)
+{
+	struct setting *report = setting_named("HALO_CLASSIC_CARNAGE_REPORT");
+	struct setting *board = setting_named("HALO_CLASSIC_SCOREBOARD");
+	int saved_state = halo_pc_menus_state;
+
+	vita_settings_set("HALO_MENU_STYLE", "original");
+	halo_pc_menus_state = 1;
+	check(original_style() && classic_panel() && !pc_menus_shown() && !online_panel_style(),
+		"Menu style Classic: the classic panel, the PC menus not shown");
+	check(report && board && !setting_shown(report) && !setting_shown(board),
+		"Menu style Classic: the game's own report and scoreboard, their rows left out");
+	vita_settings_set("HALO_MENU_STYLE", "classic");
+	check(!original_style() && classic_panel() && pc_menus_shown() && setting_shown(report) && setting_shown(board),
+		"Menu style Classic+ (a saved \"classic\"): as Halo CE was - its two rows, the PC menus");
+	vita_settings_set("HALO_MENU_STYLE", "halo3");
+	halo_pc_menus_state = saved_state;
+}
+
 /* the Carnage report row (Game > Menus, under Menu style; menu_functions.c
 h3_carnage_wanted, config.toml's menus.carnage_report): Halo 3's CARNAGE
 REPORT or the game's own at a multiplayer game's end, Halo 3 as shipped,
@@ -4674,25 +4723,75 @@ static void test_carnage_report_row(void)
 	open_panel();
 	to_tab("Game");
 	check(open_page("Menus") && !strcmp(menu_line(2, line, sizeof(line)), "Menu style\x02< Halo 3 >") &&
-		!strcmp(menu_line(3, line, sizeof(line)), "Carnage report\x02< Halo 3  ") && menu_rows() == 2 && menu_fits() &&
-		menu_height_fits(), "Game > Menus: Menu style, then Carnage report (Halo 3)");
+		!strcmp(menu_line(3, line, sizeof(line)), "Carnage report\x02< ElDewrito  ") &&
+		!strcmp(menu_line(4, line, sizeof(line)), "Scoreboard\x02< ElDewrito  ") && menu_rows() == 5 && menu_fits() &&
+		menu_height_fits(), "Game > Menus: Menu style, then Carnage report and Scoreboard (Halo 3), the armor and visor colors");
 	check(to_line("Carnage report") &&
-		strstr(menu, "\n\x05" "A multiplayer game's end: Halo 3's report, or the original\n"), "Carnage report: its help");
+		strstr(menu, "\n\x05" "A multiplayer game's end: ElDewrito's report, or the original\n"), "Carnage report: its help");
 	press(VITA_BUTTON_LEFT);
 	check(getenv("HALO_CARNAGE_REPORT") && !strcmp(getenv("HALO_CARNAGE_REPORT"), "classic") &&
 		strstr(file_text(SETTINGS_FILE), "HALO_CARNAGE_REPORT=classic\n") &&
-		strstr(menu, "\nCarnage report\x02  Classic >") && !strstr(menu, "Carnage report*") && !restart_pending,
+		strstr(menu, "\nCarnage report\x02  Original >") && !strstr(menu, "Carnage report*") && !restart_pending,
 		"Carnage report Classic: in the environment and settings.txt at once, no restart");
 	press(VITA_BUTTON_RIGHT);
 	check(!strcmp(getenv("HALO_CARNAGE_REPORT"), "halo3") && strstr(file_text(SETTINGS_FILE), "HALO_CARNAGE_REPORT=halo3\n"),
 		"Carnage report back to Halo 3, saved");
 	to_line("Menu style");
 	press(VITA_BUTTON_LEFT);
-	check(!strstr(menu, "\nCarnage report") && menu_rows() == 1 && !strcmp(getenv("HALO_MENU_STYLE"), "classic"),
-		"Menu style Halo CE: no Carnage report row (the game's own report)");
+	/* (Halo CE: its own two rows, the original by default; Halo 3's an option) */
+	check(strstr(menu, "\nCarnage report\x02  Original >") && strstr(menu, "\nScoreboard\x02  Original >") &&
+		menu_rows() == 5 && !strcmp(getenv("HALO_MENU_STYLE"), "classic") && menu_fits(),
+		"Menu style Halo CE: Carnage report and Scoreboard rows, the original (Classic, Halo CE) as shipped");
+	check(to_line("Carnage report") && strstr(menu, "\n\x05" "A multiplayer game's end: the original, or ElDewrito's report\n"),
+		"Halo CE's Carnage report: its help");
 	press(VITA_BUTTON_RIGHT);
-	check(strstr(menu, "\nCarnage report\x02< Halo 3  \n") && !strcmp(getenv("HALO_MENU_STYLE"), "halo3"),
-		"Menu style Halo 3 again: Carnage report back");
+	check(getenv("HALO_CLASSIC_CARNAGE_REPORT") && !strcmp(getenv("HALO_CLASSIC_CARNAGE_REPORT"), "halo3") &&
+		strstr(file_text(SETTINGS_FILE), "HALO_CLASSIC_CARNAGE_REPORT=halo3\n") && !restart_pending &&
+		!strcmp(getenv("HALO_CARNAGE_REPORT"), "halo3"),
+		"Halo CE's Carnage report Halo 3: saved at once, the Halo 3 style's own row untouched");
+	press(VITA_BUTTON_LEFT);
+	check(!strcmp(getenv("HALO_CLASSIC_CARNAGE_REPORT"), "classic") && strstr(file_text(SETTINGS_FILE), "HALO_CLASSIC_CARNAGE_REPORT=classic\n"),
+		"Halo CE's Carnage report back to Classic, saved");
+	check(to_line("Scoreboard") && strstr(menu, "\n\x05" "Scores in a game: the original, or ElDewrito's with player options\n"),
+		"Halo CE's Scoreboard: its help");
+	press(VITA_BUTTON_RIGHT);
+	check(!strcmp(getenv("HALO_CLASSIC_SCOREBOARD"), "halo3") && strstr(file_text(SETTINGS_FILE), "HALO_CLASSIC_SCOREBOARD=halo3\n"),
+		"Halo CE's Scoreboard Halo 3: saved at once");
+	press(VITA_BUTTON_LEFT);
+	to_line("Menu style");
+	press(VITA_BUTTON_RIGHT);
+	check(strstr(menu, "\nCarnage report\x02< ElDewrito  \n") && strstr(menu, "\nScoreboard\x02< ElDewrito  \n") &&
+		!strcmp(getenv("HALO_MENU_STYLE"), "halo3"), "Menu style Halo 3 again: Carnage report and Scoreboard back");
+	press(VITA_BUTTON_CIRCLE);
+	press(VITA_BUTTON_CIRCLE);
+}
+
+/* the Scoreboard row (Game > Menus, under Carnage report; menu_functions.c
+h3_scoreboard_wanted, config.toml's menus.scoreboard): Halo 3's scoreboard
+or the game's own while Back is held in a multiplayer game, Halo 3 as
+shipped, live; shown with Menu style Halo 3 only (Halo CE always shows the
+game's own: the original stays) */
+static void test_scoreboard_row(void)
+{
+	struct setting *board = setting_named("HALO_SCOREBOARD");
+	char line[128];
+
+	check(board && board->page == PAGE_MENUS && !board->restart &&
+		!strcmp(board->values[shipped_choice[board - settings]], "halo3"), "Scoreboard: Halo 3 as shipped");
+	open_panel();
+	to_tab("Game");
+	check(open_page("Menus") && !strcmp(menu_line(4, line, sizeof(line)), "Scoreboard\x02< ElDewrito  ") && menu_fits() &&
+		menu_height_fits(), "Game > Menus: Scoreboard (Halo 3), under Carnage report");
+	check(to_line("Scoreboard") &&
+		strstr(menu, "\n\x05" "Scores in a game: ElDewrito's scoreboard, or the original\n"), "Scoreboard: its help");
+	press(VITA_BUTTON_LEFT);
+	check(getenv("HALO_SCOREBOARD") && !strcmp(getenv("HALO_SCOREBOARD"), "classic") &&
+		strstr(file_text(SETTINGS_FILE), "HALO_SCOREBOARD=classic\n") &&
+		strstr(menu, "\nScoreboard\x02  Original >") && !strstr(menu, "Scoreboard*") && !restart_pending,
+		"Scoreboard Halo CE: in the environment and settings.txt at once, no restart");
+	press(VITA_BUTTON_RIGHT);
+	check(!strcmp(getenv("HALO_SCOREBOARD"), "halo3") && strstr(file_text(SETTINGS_FILE), "HALO_SCOREBOARD=halo3\n"),
+		"Scoreboard back to Halo 3, saved");
 	press(VITA_BUTTON_CIRCLE);
 	press(VITA_BUTTON_CIRCLE);
 }
@@ -5084,6 +5183,23 @@ static void test_settings_load_safe(void)
 		check(!strcmp(getenv("HALO_RENDER_SCALE"), "0.75") &&
 			strstr(log_text, "settings.txt has no settings in it: read from settings.txt.bak"),
 			"safe load: settings.txt damaged on the card: settings.txt.bak");
+		/* (zeroed by the card, then a save: the damaged file is kept as .bad
+		and the last good copy stays .bak, not overwritten by it) */
+		{
+			static char zeros[64];
+
+			settings_file_delete();
+			write_file(SETTINGS_FILE, zeros, sizeof(zeros));
+			write_file(SETTINGS_FILE ".bak", older, sizeof(older) - 1);
+			unlink(SETTINGS_FILE ".bad");
+			rows_fresh();
+			vita_settings_load();
+			vita_settings_set("HALO_FRAME_CAP", "30");
+			vita_settings_save_wait();
+			check(strstr(file_text(SETTINGS_FILE ".bak"), "HALO_RENDER_SCALE=0.75\n") &&
+				access(SETTINGS_FILE ".bad", F_OK) == 0 && strstr(file_text(SETTINGS_FILE), SETTINGS_END "=1\n"),
+				"safe load: a zeroed settings.txt is kept as .bad on the next save; the good .bak stays");
+		}
 		/* (an older build's settings.txt, no last line: read, not the copy) */
 		settings_file_delete();
 		write_file(SETTINGS_FILE, "HALO_RENDER_SCALE=0.875\n", 24);
@@ -5157,7 +5273,7 @@ int main(void)
 		!strcmp(menu_line(11, line, sizeof(line)), "\x04" "Version " HALO_VITA_VERSION) &&
 		!strncmp(menu_line(12, line, sizeof(line)), "Update channel\x02", 15) &&
 		!strcmp(menu_line(13, line, sizeof(line)), "Show dev settings\x02  Off >") &&
-		!strcmp(menu_line(14, line, sizeof(line)), "\x05" "Menu style, the multiplayer game's carnage report") &&
+		!strcmp(menu_line(14, line, sizeof(line)), "\x05" "Menu style, the carnage report and scoreboard") &&
 		!strncmp(menu_line(15, line, sizeof(line)), "\x06L/R: tabs", 10) && menu_height_fits(),
 		"Game: Interface (Menus: Halo 3, Button icons, Language, FPS counter), First person (First-person legs, "
 		"Smooth weapon motion), Updates (Check for updates and the version, Update channel, Show dev settings); help, buttons");
@@ -5185,15 +5301,15 @@ int main(void)
 		!strcmp(menu_line(9, line, sizeof(line)), "Field of view\x02  70 (original) >") &&
 		!strcmp(menu_line(10, line, sizeof(line)), "Upscale filter\x02  Smooth >") &&
 		!strcmp(menu_line(11, line, sizeof(line)), "Sharp interface\x02  On >") &&
-		!strcmp(menu_line(12, line, sizeof(line)), "\x08More") &&
+		!strcmp(menu_line(12, line, sizeof(line)), "Brightness\x02< 5 >") &&
 		!strcmp(menu_line(13, line, sizeof(line)), "Detail\x02  >") &&
 		!strcmp(menu_line(14, line, sizeof(line)), "Performance\x02  >") &&
 		!strncmp(menu_line(15, line, sizeof(line)), "\x05Sets resolution", 16) &&
 		!strncmp(menu_line(16, line, sizeof(line)), "\x06L/R: tabs", 10) && menu_height_fits() && menu_selected == 2,
 		"Video: Quality (Profile, Render resolution, Dynamic minimum, Frame limit, Frame interpolation), Screen (Aspect "
-		"ratio 16:9, Field of view 70 (original), Upscale filter Smooth, Sharp interface On), More (Detail, "
-		"Performance); help, buttons; Profile chosen first");
-	check(menu_fits() && menu_rows() == 11, "Video: eleven rows with Dynamic minimum shown, each fits");
+		"ratio 16:9, Field of view 70 (original), Upscale filter Smooth, Sharp interface On, Brightness 5), Detail, "
+		"Performance; help, buttons; Profile chosen first");
+	check(menu_fits() && menu_rows() == 12, "Video: twelve rows with Dynamic minimum shown, each fits");
 	check(!strstr(menu, "FPS counter") && !strstr(menu, "First-person legs") && !strstr(menu, "Smooth weapon motion") &&
 		!strstr(menu, "Menu style") && !strstr(menu, "Model detail") && !strstr(menu, "\nParticles") &&
 		!strstr(menu, "Particle density") && !strstr(menu, "Scenery updates") && !strstr(menu, "AI think rate") &&
@@ -5224,7 +5340,7 @@ int main(void)
 		press(VITA_BUTTON_DOWN);
 		press(VITA_BUTTON_UP);
 		check(!strstr(menu, "Dynamic minimum") && !strncmp(menu_line(4, line, sizeof(line)), "Frame limit\x02", 12) &&
-			menu_rows() == 10, "not Dynamic: the Dynamic minimum row hidden");
+			menu_rows() == 11, "not Dynamic: the Dynamic minimum row hidden");
 		vita_settings_set("HALO_RENDER_SCALE", "0.3");
 		check(!strcmp(getenv("HALO_RENDER_SCALE"), "0.5"), "a scale off the list goes to the nearest number, not Dynamic");
 		vita_settings_set("HALO_RENDER_SCALE", "dynamic");
@@ -5232,7 +5348,7 @@ int main(void)
 			!strcmp(settings[0].names[settings[0].choice], "Balanced"), "Dynamic again (from 63%): Balanced again");
 		press(VITA_BUTTON_DOWN);
 		press(VITA_BUTTON_UP);
-		check(!strncmp(menu_line(4, line, sizeof(line)), "Dynamic minimum\x02", 16) && menu_rows() == 11 && menu_fits(),
+		check(!strncmp(menu_line(4, line, sizeof(line)), "Dynamic minimum\x02", 16) && menu_rows() == 12 && menu_fits(),
 			"Dynamic: the Dynamic minimum row shows, under it");
 		vita_settings_set("HALO_DYNAMIC_RES_MIN", "0.75");
 		check(!strcmp(getenv("HALO_DYNAMIC_RES_MIN"), "0.75") &&
@@ -5308,8 +5424,31 @@ int main(void)
 				!strcmp(menu_line(11, line, sizeof(line)), "Sharp interface\x02  On >"), "Sharp interface On again: saved");
 		}
 		press(VITA_BUTTON_DOWN);
+		/* (Brightness, under Sharp interface: the 3D picture's curve in the
+		blit to the display, live; in no profile) */
+		check(menu_selected == 12 && !strcmp(menu_line(menu_selected, line, sizeof(line)), "Brightness\x02< 5 >") &&
+			!strcmp(getenv("HALO_BRIGHTNESS"), "5") && menu_fits(),
+			"down from Sharp interface: Brightness (5, in the environment), its help line fits");
+		{
+			unsigned long generation = halo_settings_generation;
+
+			press(VITA_BUTTON_RIGHT);
+			check(!strcmp(getenv("HALO_BRIGHTNESS"), "6") && strstr(file_text(SETTINGS_FILE), "HALO_BRIGHTNESS=6\n") &&
+				halo_settings_generation != generation &&
+				!strcmp(settings[0].names[settings[0].choice], "Balanced"),
+				"Brightness 6: saved, the readers told, the profile kept");
+			vita_settings_set("HALO_BRIGHTNESS", "0");
+			check(!strcmp(getenv("HALO_BRIGHTNESS"), "0"),
+				"Brightness 0: the lowest");
+			vita_settings_set("HALO_BRIGHTNESS", "11");
+			check(!strcmp(getenv("HALO_BRIGHTNESS"), "10"),
+				"Brightness off its list: the nearest");
+		}
+		press(VITA_BUTTON_DOWN);
 		check(menu_selected == 13 && !strcmp(menu_line(menu_selected, line, sizeof(line)), "Detail\x02  >"),
-			"down from Sharp interface: Detail (the More heading stepped over)");
+			"down from Brightness: Detail");
+		vita_settings_set("HALO_BRIGHTNESS", "5");
+		press(VITA_BUTTON_UP);
 		press(VITA_BUTTON_UP);
 		press(VITA_BUTTON_UP);
 		press(VITA_BUTTON_UP);
@@ -5404,9 +5543,9 @@ int main(void)
 	}
 	/* Video's Detail: the detail rows (most of them the profile's), the
 	particles made and drawn */
-	check(to_line("Detail") && !strcmp(menu_line(menu_selected - 1, line, sizeof(line)), "\x08More") &&
+	check(to_line("Detail") && !strcmp(menu_line(menu_selected - 1, line, sizeof(line)), "Brightness\x02< 5 >") &&
 		strstr(menu, "\n\x05" "Models, shadows, lights, effects, particles\n") && menu_fits(),
-		"Detail: under More, its help says what is there");
+		"Detail: under Brightness, its help says what is there");
 	check(open_page("Detail") && strstr(menu, "\n\x03Video > Detail\n") && !strchr(menu, '\x08') &&
 		!strcmp(menu_line(2, line, sizeof(line)), "Model detail\x02< Medium >") &&
 		!strcmp(menu_line(3, line, sizeof(line)), "Hide distant objects\x02< Small >") &&
@@ -5519,16 +5658,34 @@ int main(void)
 	printf("%s\n--\n", menu);
 	check(!strcmp(menu_line(2, line, sizeof(line)), "Mod manager\x02  >") &&
 		!strncmp(menu_line(3, line, sizeof(line)), "PC maps\x02", 8) &&
-		!strcmp(menu_line(4, line, sizeof(line)), "Map downloads\x02  Ask >") && !menu_line(5, line, sizeof(line))[0] &&
-		!strcmp(menu_line(6, line, sizeof(line)), "!Missing: sounds.map loc.map") &&
-		!strcmp(menu_line(7, line, sizeof(line)), "!Copy them in, or the Halo CE installer") &&
-		!strcmp(menu_line(8, line, sizeof(line)), "!(halocesetup*.exe) to ux0:data/haloce-vita"),
-		"Mod manager, PC maps switch, Map downloads (Ask), a gap; a CE map without sounds.map/loc.map: the warning, "
-		"and that the installer does");
-	check(!strncmp(menu_line(9, line, sizeof(line)), "cemap\x02", 6) && !strncmp(menu_line(10, line, sizeof(line)), "cesolo\x02", 7) &&
-		!strncmp(menu_line(11, line, sizeof(line)), "inplay\x02", 7) &&
-		!strncmp(menu_line(12, line, sizeof(line)), "mygulch\x02", 8) && menu_line(13, line, sizeof(line))[0] == '\x05',
+		!strcmp(menu_line(4, line, sizeof(line)), "Halo content folder\x02  Found by itself >") &&
+		!strcmp(menu_line(5, line, sizeof(line)), "Map downloads\x02  Ask >") && !menu_line(6, line, sizeof(line))[0] &&
+		!strcmp(menu_line(7, line, sizeof(line)), "!Missing: sounds.map loc.map") &&
+		!strcmp(menu_line(8, line, sizeof(line)), "!Copy them in, or the Halo CE installer") &&
+		!strcmp(menu_line(9, line, sizeof(line)), "!(halocesetup*.exe) to ux0:data/haloce-vita") &&
+		!strcmp(menu_line(10, line, sizeof(line)), "\x04" "Content: the Xbox maps (no MCC folder)"),
+		"Mod manager, PC maps switch, Halo content folder (found by itself), Map downloads (Ask), a gap; a CE map "
+		"without sounds.map/loc.map: the warning, and that the installer does; no MCC folder: the Xbox maps");
+	check(!strncmp(menu_line(11, line, sizeof(line)), "cemap\x02", 6) && !strncmp(menu_line(12, line, sizeof(line)), "cesolo\x02", 7) &&
+		!strncmp(menu_line(13, line, sizeof(line)), "inplay\x02", 7) &&
+		!strncmp(menu_line(14, line, sizeof(line)), "mygulch\x02", 8) && menu_line(15, line, sizeof(line))[0] == '\x05',
 		"the custom maps listed in order, not the Xbox's or CE resource maps");
+	/* the Halo content folder (port/linux/game/mcc_content.c): found by
+	itself, or one of the memory cards' data/mcc; in the environment the game
+	reads, saved; no switch, the page says where the content is read from */
+	check(!getenv("HALO_CONTENT_ROOT") || !strcmp(getenv("HALO_CONTENT_ROOT"), "auto"),
+		"Halo content folder: found by itself by default");
+	to_line("Halo content folder");
+	check(strstr(menu, "\n\x05" "Your MCC folder with halo1 in it; only read. Default: haloce-vita/mcc\n") && menu_fits(),
+		"Halo content folder's help: what it is, read only, where by default");
+	press(VITA_BUTTON_RIGHT);
+	check(getenv("HALO_CONTENT_ROOT") && !strcmp(getenv("HALO_CONTENT_ROOT"), "ux0:data/mcc") &&
+		strstr(file_text(SETTINGS_FILE), "HALO_CONTENT_ROOT=ux0:data/mcc\n") &&
+		strstr(menu, "\nHalo content folder\x02< ux0:data/mcc >\n"),
+		"right: ux0:data/mcc, in the environment and settings.txt");
+	press(VITA_BUTTON_LEFT);
+	check(!strcmp(getenv("HALO_CONTENT_ROOT"), "auto") && strstr(file_text(SETTINGS_FILE), "HALO_CONTENT_ROOT=auto\n"),
+		"left: found by itself again, saved");
 	/* Map downloads: Ask (the default: public games warn), Not public games,
 	Never; each with its own help, saved and in the environment the game
 	reads (map_share.c) */
@@ -5634,6 +5791,28 @@ int main(void)
 	press(VITA_BUTTON_CIRCLE);
 	rmdir("ux0:data/haloce-vita/mods/ruby");
 	rmdir("ux0:data/haloce-vita/mods");
+
+	/* the Halo content folder found (ux0:data/haloce-vita/mcc, halo1\maps in
+	it): the page says it is read from there, and how many Halo CE maps
+	(bitmaps.map and ui.map not counted) */
+	mkdir("ux0:data/haloce-vita/mcc", 0777);
+	mkdir("ux0:data/haloce-vita/mcc/halo1", 0777);
+	mkdir("ux0:data/haloce-vita/mcc/halo1/maps", 0777);
+	write_file("ux0:data/haloce-vita/mcc/halo1/maps/a10.map", "x", 1);
+	write_file("ux0:data/haloce-vita/mcc/halo1/maps/bloodgulch.map", "x", 1);
+	write_file("ux0:data/haloce-vita/mcc/halo1/maps/bitmaps.map", "x", 1);
+	write_file("ux0:data/haloce-vita/mcc/halo1/maps/ui.map", "x", 1);
+	open_page("Modded maps");
+	check(strstr(menu, "\n\x04" "Content: ux0:data/haloce-vita/mcc\n\x04" "Halo CE: 2 MCC maps (no sound yet)\n") &&
+		!strstr(menu, "Content: the Xbox maps") && menu_fits(), "an MCC folder: where the content is read from, its maps");
+	press(VITA_BUTTON_CIRCLE);
+	remove("ux0:data/haloce-vita/mcc/halo1/maps/a10.map");
+	remove("ux0:data/haloce-vita/mcc/halo1/maps/bloodgulch.map");
+	remove("ux0:data/haloce-vita/mcc/halo1/maps/bitmaps.map");
+	remove("ux0:data/haloce-vita/mcc/halo1/maps/ui.map");
+	rmdir("ux0:data/haloce-vita/mcc/halo1/maps");
+	rmdir("ux0:data/haloce-vita/mcc/halo1");
+	rmdir("ux0:data/haloce-vita/mcc");
 
 	/* PC map vehicles: no row while PC maps is off; with it on, Xbox, and
 	right PC, then Allowed (HALO_PC_MAP_VEHICLES, live); back to Xbox, and PC
@@ -6242,7 +6421,9 @@ int main(void)
 	snprintf(update_version_value, sizeof(update_version_value), "1.1.0-beta.4");
 	test_languages();
 	test_menu_style_row();
+	test_menu_style_original();
 	test_carnage_report_row();
+	test_scoreboard_row();
 	test_restart_offer();
 	test_save_off_thread();
 	test_save_any_thread();

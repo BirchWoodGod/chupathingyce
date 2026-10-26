@@ -1675,6 +1675,12 @@ static boolean tag_validate_structure_bsp_unlocked(
 	return result;
 }
 
+void tag_validate_pack_allow_structure(
+	boolean allowed)
+{
+	tag_validate_pack_structure_allowed = allowed;
+}
+
 /* (port) a scene pack's tags (port/linux/game/scene_pack.c): laid out as a
 map's tag data, moved to where they are (tag_relocate.c), checked as a map's
 are with the pack as the region, its pixels and samples in its own file
@@ -1699,12 +1705,6 @@ void tag_validate_pack_allow_globals(
 	boolean allowed)
 {
 	tag_validate_pack_globals_allowed = allowed;
-}
-
-void tag_validate_pack_allow_structure(
-	boolean allowed)
-{
-	tag_validate_pack_structure_allowed = allowed;
 }
 
 static boolean validate_pack_tags_in(
