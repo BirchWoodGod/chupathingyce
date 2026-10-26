@@ -883,6 +883,11 @@ static void render_player_frame(
 		(word)render.visible_sky_index,
 		&camera->position,
 		&render.fog);
+#ifdef HALO_LINUX
+	/* (port: this frame's camera already, for structure_get_planar_fog's
+	Halo 2 fog planes - render_window sets the whole camera after it) */
+	render.camera.position = camera->position;
+#endif
 	structure_get_planar_fog((short)render.cluster_index, &render.fog);
 
 	if (render.fog.atmospheric_maximum_distance != 0.0f &&
