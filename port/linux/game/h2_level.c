@@ -2649,13 +2649,13 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 	shaders it draws with - shader_bumps_make) */
 	s->bump_bitmap = NONE;
 	if (getenv("HALO_H2_DEBUG"))
-		fprintf(stderr, "h2 materials: %s: %s detail %s x%.0f/%.0f%s%s bump %s x%.0f/%.0f specular %06lx/%06lx\n",
+		fprintf(stderr, "h2 materials: %s: %s detail %s x%.0f/%.0f%s%s bump %s x%.0f/%.0f specular %06lx/%06lx lightmap type %d\n",
 			h2_cache_tag_name(build->cache, s->h2_tag), m->blended ? "blended" : "normal",
 			s->detail_bitmap[0] != NONE ? build->bitmaps[s->detail_bitmap[0]].path : "-",
 			m->blended ? m->secondary_scale[0] : m->detail_scale[0], m->blended ? m->secondary_scale[1] : m->detail_scale[1],
 			s->detail_bitmap[1] != NONE ? " + " : "", s->detail_bitmap[1] != NONE ? build->bitmaps[s->detail_bitmap[1]].path : "",
 			m->bump_tag != NONE ? h2_cache_tag_name(build->cache, m->bump_tag) : "-", m->bump_scale[0], m->bump_scale[1],
-			m->specular_color, m->specular_glancing_color);
+			m->specular_color, m->specular_glancing_color, m->shader_lightmap_type);
 }
 
 /* the bump maps of the shaders the level's structure draws with (their
@@ -3653,6 +3653,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			boolean keep_blend = strstr(template_name, "blend") != NULL && !detail_blend;
 			boolean plain = !strstr(template_name, "blend") && !strstr(template_name, "env") && !strstr(template_name, "illum") &&
 				!strstr(template_name, "plasma");
+			/* (templates whose scales are in their maps' order - bump, base,
+			then each detail - not a detail_blend's: tex_bump_three_detail_blend
+			and tex_bump_detail_blend_detail, 03a's beach - MCC's constants;
+			their details had a base's or a bump's scale, the sand_disturbed
+			at 1 stretched into streaks) */
+			boolean map_order = (strstr(template_name, "three_detail_blend") || strstr(template_name, "detail_blend_detail")) &&
+				!getenv("HALO_H2_DETAIL_SCALES_OLD");
+			long role_index[2] = { NONE, NONE };
 
 			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
 				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
@@ -3664,6 +3672,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						unsigned char const *c = h2_cache_at(build->cache, constants + 0x10 * k, 16);
 						float x = c ? readf(c) : 0.0f, y = c ? readf(c + 4) : 0.0f, z = c ? readf(c + 8) : 1.0f;
 
+						/* (a scale packed in the second half - three_detail_blend's
+						fifth map, 0 0 x y) */
+						if (c && x == 0.0f && y == 0.0f && z > 0.0f && readf(c + 12) > 0.0f && map_order)
+						{
+							x = z;
+							y = readf(c + 12);
+							z = 0.0f;
+						}
 						/* (a scale: x, y and no z - or whole ones, past which
 						the colours (fractions) start) */
 						if (!(x > 0.0f && y > 0.0f && (z == 0.0f || (x >= 1.0f && y >= 1.0f))))
@@ -3733,9 +3749,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					{
 						/* (the detail, then the secondary detail) */
 						if (roles[0] == NONE)
-							roles[0] = b;
+							roles[0] = b, role_index[0] = k;
 						else if (roles[1] == NONE)
-							roles[1] = b;
+							roles[1] = b, role_index[1] = k;
 					}
 				}
 				/* (each kept detail: its scale the template's; one wider than high
@@ -3764,9 +3780,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						int swap = getenv("HALO_H2_BLEND_SWAP") != NULL;
 
 						use[0] = roles[swap ? 0 : 1];
-						constant[0] = swap ? 0 : 1;
+						constant[0] = map_order ? role_index[swap ? 0 : 1] : swap ? 0 : 1;
 						use[1] = roles[swap ? 1 : 0];
-						constant[1] = swap ? 1 : 0;
+						constant[1] = map_order ? role_index[swap ? 1 : 0] : swap ? 1 : 0;
 						s->environment_type = roles[0] != NONE && roles[1] != NONE ? 1 : 0;
 					}
 					else if (keep_blend)
@@ -3804,6 +3820,12 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						if (x > y && (x / y == 2.0f || x / y == 4.0f))
 						{
 							tile = (unsigned char)(x / y);
+							x = y;
+						}
+						/* (nearly twice: 03a's sand_grey, 111 by 55) */
+						else if (map_order && x > y && fabsf(x / y - 2.0f) < 0.05f)
+						{
+							tile = 2;
 							x = y;
 						}
 						d = bitmap_for_tiled(build, use[slot], tile);
