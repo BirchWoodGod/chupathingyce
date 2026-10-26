@@ -154,7 +154,8 @@ struct made_shader
 	upper end, steady)) */
 	boolean illum;
 	float illum_lower[3], illum_upper[3], illum_period;
-	boolean illum_shield;       /* (its glow by the shields: Halo 2's shield_vitality input - colour A, darkened by them) */
+	boolean illum_shield;
+	boolean illum_full;         /* (an illum template - the inset lights: the whole of its base map glowing) */       /* (its glow by the shields: Halo 2's shield_vitality input - colour A, darkened by them) */
 	boolean alpha_tested;       /* (lit alpha blended hair - Tartarus' mane: cut out by its base map's alpha) */
 	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
 	/* (Halo 2's transparent and hologram templates - a Jackal's and a
@@ -552,7 +553,7 @@ side, A4R4G4B4, swizzled - given to the level as a bitmap (its index) */
 averaged) */
 H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsigned long cw, unsigned long ch,
 	unsigned char const *base, unsigned long bw, unsigned long bh, unsigned char const *illum, unsigned long iw,
-	unsigned long ih, unsigned long side)
+	unsigned long ih, boolean glow_full, unsigned long side)
 {
 	unsigned char *out = malloc(side * side * 2);
 	unsigned long x, y;
@@ -602,6 +603,10 @@ H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsi
 				turned the armour's blue) */
 				b = b * (255 - l) / 255;
 			}
+			/* (a glow throughout - Halo 2's illum templates, the Elite's inset
+			lights: its map the base, all of it lit) */
+			if (glow_full)
+				g = 15;
 			write16(out + 2 * morton(x, y), (long)((a << 12) | (r << 8) | (g << 4) | b));
 		}
 	}
@@ -683,7 +688,7 @@ H2_ALIGN static boolean illum_colours(struct h2_cache *cache, unsigned long shad
 }
 
 H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
-	long base_tag, long illum_tag)
+	long base_tag, long illum_tag, boolean glow_full)
 {
 	unsigned long cw = 0, ch = 0, bw = 0, bh = 0, iw = 0, ih = 0;
 	unsigned char *illum = illum_tag != NONE ? bitmap_rgba(host->cache, illum_tag, &iw, &ih) : NULL;
@@ -708,7 +713,7 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		cw = bw;
 		ch = bh;
 	}
-	out = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, side);
+	out = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, glow_full, side);
 	if (!out)
 	{
 		free(cc);
@@ -724,7 +729,7 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		full *= 2;
 	if (made != NONE && host->sidecar_made && full > side)
 	{
-		unsigned char *large = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, full);
+		unsigned char *large = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, glow_full, full);
 
 		if (large)
 			host->sidecar_made(host->context, made, (unsigned short)full, (unsigned short)full, large, full * full * 2);
@@ -1368,7 +1373,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 				if (bitmap == NONE)
 					continue;
 				if (illum == NONE && strstr(template_name, "illum") && !strstr(name, "default_") &&
-					(strstr(name, "illum") || strstr(name, "glow")))
+					(strstr(name, "illum") || strstr(name, "glow") || (length > 6 && !strcmp(name + length - 6, "_light"))))
 				{
 					illum = bitmap;
 				}
@@ -1431,13 +1436,41 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			s->skipped = TRUE;
 		return (short)biped->shader_count++;
 	}
-	if (illum != NONE && !getenv("HALO_H2_BIPED_NO_ILLUM"))
+	/* (Halo 2's illum templates - opaque\\illum, illum_clamped...: the Elite's
+	inset lights, the honor guards' orange ones - their map (the base) all
+	glowing in their first pixel constant's colour) */
+	if (illum == NONE && diffuse != NONE && strstr(template_name, "\\opaque\\illum") && !getenv("HALO_H2_BIPED_NO_ILLUM"))
+	{
+		long constant_count;
+		unsigned long constants;
+		int c;
+
+		illum = diffuse;
+		s->illum = TRUE;
+		s->illum_full = TRUE;
+		s->illum_period = 0.0f;
+		for (c = 0; c < 3; c++)
+			s->illum_lower[c] = s->illum_upper[c] = 1.0f;
+		if (h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0 &&
+			h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+		{
+			unsigned long colour = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+
+			for (c = 0; c < 3; c++)
+				s->illum_lower[c] = s->illum_upper[c] = ((colour >> (16 - 8 * c)) & 255) / 255.0f;
+		}
+	}
+	else if (illum != NONE && !getenv("HALO_H2_BIPED_NO_ILLUM"))
 		s->illum = illum_colours(cache, t.address, illum, s);
 	if (change_colour != NONE && strstr(template_name, "change_color"))
 	{
-		s->multipurpose_bitmap = multipurpose_make(host, s->name, change_colour, diffuse, s->illum ? illum : NONE);
+		s->multipurpose_bitmap = multipurpose_make(host, s->name, change_colour, diffuse, s->illum ? illum : NONE, FALSE);
 		s->change_colour = s->multipurpose_bitmap != NONE;
 	}
+	/* (a glow without a change colour map - the inset lights, a Brute's
+	gear: its multipurpose map the glow alone) */
+	if (s->illum && s->multipurpose_bitmap == NONE && diffuse != NONE)
+		s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse, s->illum_full ? NONE : illum, s->illum_full);
 	if (s->base_bitmap == NONE)
 		s->skipped = TRUE;
 	/* (its detail map and environment cube - the armour's metal - as
@@ -1456,7 +1489,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		if (s->material.has_env && s->multipurpose_bitmap == NONE && diffuse != NONE && !getenv("HALO_H2_NO_ENV") &&
 			!getenv("HALO_H2_NO_VISOR_ENV"))
 		{
-			s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse, NONE);
+			s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse, s->illum && !s->illum_full ? illum : NONE, s->illum_full);
 		}
 		if (s->material.has_env && s->multipurpose_bitmap != NONE && !getenv("HALO_H2_NO_ENV"))
 			s->cube_bitmap = host->bitmap_for(host->context, s->material.cube_tag);
