@@ -1403,6 +1403,21 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	}
 	else if (a[0] != NONE)
 		h2_scripts_globals.sounds_not_carried++;
+	/* (a character's line: its lip-sync on its face, h2_cinematics.c -
+	whether or not a pool sound carries it) */
+	if (a[0] != NONE && a[1] != NONE)
+	{
+		long i;
+
+		for (i = 0; i < h2_scripts_globals.sound_count; i++)
+		{
+			if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+			{
+				h2_cinematics_face_start(a[1], h2_scripts_globals.sounds[i].name);
+				break;
+			}
+		}
+	}
 	hs_return(thread_index, 0);
 }
 

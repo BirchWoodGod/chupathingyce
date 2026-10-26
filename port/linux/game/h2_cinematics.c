@@ -26,6 +26,8 @@ camera's forward and its z axis to its up.
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_animation.h"
+#include "h2_biped.h"
+#include "h2_level.h"
 #include "game/game.h"
 #include "math/real_math.h"
 #include "objects/objects.h"
@@ -118,6 +120,56 @@ static struct
 	long decoded, failed, objects_missing;
 	boolean test_in_place;
 } h2_cine;
+
+/* ---------- the faces: Halo 2's lip-sync
+
+A line of dialogue (sound_impulse_start on a character) moves its speaker's
+face as Halo 2's does: the sound's extra info (the 'snd!' tag's at 0xE: an
+index into the sound gestalt's block 14, 0x14C an element - eight bytes,
+then a geometry block info, 0x24, a language each: the first English) is a
+block of sounds_en.dat ('blkh', its section, then its resources: the
+encoded data, type 1; the dialogue info, type 0 at 8 - the mouth data's
+offset and length, the lip-sync data's offset and length). The lip-sync
+data: its phonemes' count (23), a word, a scale (and its inverse); each
+phoneme's keys' count and first; the keys, a time and a weight each (signed
+words over the scale: seconds, about -1..1). Each phoneme is a frame of the speaker's
+graph's "phonemes" overlay; its weight now, along its keys, scales that
+frame's change to each face node (the overlay's rule: the node's own,
+times the change; its translation, plus the change's) */
+
+enum
+{
+	FACE_MAXIMUM = 16,
+	FACE_PHONEMES = 32,
+	FACE_KEYS = 1024,
+	FACE_EXTRA_INFOS = 14,
+	FACE_EXTRA_INFO_SIZE = 0x14C,
+};
+
+struct face
+{
+	long object_index;
+	long start_time;
+	float seconds;
+	short phoneme_count;
+	short key_first[FACE_PHONEMES], key_count[FACE_PHONEMES];
+	short key_total;
+	float key_time[FACE_KEYS], key_weight[FACE_KEYS];
+	/* the phonemes overlay: its frames' changes, its nodes' names */
+	struct h2_animation_pose *poses;
+	short node_count, frame_count;
+	char (*node_names)[32];
+	/* (the object's model's nodes: the overlay's node of each, NONE) */
+	short *node_map;
+	short node_map_count;
+};
+
+static struct
+{
+	struct face faces[FACE_MAXIMUM];
+	long count;
+	long started, failed;
+} h2_faces;
 
 /* ---------- private code */
 
@@ -306,6 +358,388 @@ static long track_frame(struct track const *track, long start, boolean loop)
 	return frame < track->frame_count ? frame : track->frame_count - 1;
 }
 
+
+/* ---------- private code: the faces */
+
+H2_ALIGN static void face_free(struct face *face)
+{
+	free(face->poses);
+	free(face->node_names);
+	free(face->node_map);
+	memset(face, 0, sizeof(*face));
+	face->object_index = NONE;
+}
+
+H2_ALIGN static unsigned long face_u32(unsigned char const *p)
+{
+	return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24);
+}
+
+H2_ALIGN static unsigned short face_u16(unsigned char const *p)
+{
+	return (unsigned short)(p[0] | (p[1] << 8));
+}
+
+/* the lip-sync data parsed into the face's keys; FALSE if it is not one */
+H2_ALIGN static boolean face_lipsync_read(struct face *face, unsigned char const *data, unsigned long size)
+{
+	float scale;
+	short i, count;
+	unsigned long keys_at;
+
+	if (size < 16)
+		return FALSE;
+	count = (short)face_u16(data);
+	memcpy(&scale, data + 8, 4);
+	if (count < 1 || count > FACE_PHONEMES || !(scale > 1.0f && scale < 1.0e7f) || 16UL + 4UL * (unsigned long)count > size)
+		return FALSE;
+	keys_at = 16 + 4 * (unsigned long)count;
+	face->phoneme_count = count;
+	face->key_total = 0;
+	for (i = 0; i < count; i++)
+	{
+		unsigned short n = face_u16(data + 16 + 4 * i), first = face_u16(data + 16 + 4 * i + 2);
+		short k;
+
+		face->key_first[i] = face->key_total;
+		face->key_count[i] = 0;
+		for (k = 0; k < (short)n && face->key_total < FACE_KEYS; k++)
+		{
+			unsigned long at = keys_at + 4UL * (first + (unsigned long)k);
+
+			if (at + 4 > size)
+				break;
+			/* (signed: a key a little before the line's start, a weight below none) */
+			face->key_time[face->key_total] = (short)face_u16(data + at) / scale;
+			face->key_weight[face->key_total] = (short)face_u16(data + at + 2) / scale;
+			face->key_total++;
+			face->key_count[i]++;
+		}
+	}
+	return TRUE;
+}
+
+/* a phoneme's weight at a time: along its keys, linearly */
+H2_ALIGN static float face_weight(struct face const *face, short phoneme, float seconds)
+{
+	short first = face->key_first[phoneme], count = face->key_count[phoneme], k;
+
+	if (count < 1)
+		return 0.0f;
+	if (seconds <= face->key_time[first])
+		return count == 1 ? face->key_weight[first] : 0.0f;
+	for (k = 1; k < count; k++)
+	{
+		float t0 = face->key_time[first + k - 1], t1 = face->key_time[first + k];
+
+		if (seconds <= t1)
+		{
+			float a = t1 > t0 ? (seconds - t0) / (t1 - t0) : 1.0f;
+
+			return face->key_weight[first + k - 1] + a * (face->key_weight[first + k] - face->key_weight[first + k - 1]);
+		}
+	}
+	return 0.0f;
+}
+
+/* the speaker's Halo 2 graph (its biped's hlmt's), NONE: its made biped's
+name (h2\characters\<kind>_mp\...) the kind's */
+H2_ALIGN static long face_graph(struct h2_cache *cache, long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+	char const *name = tag_get_name(object->definition_index);
+	short b;
+
+	if (strncmp(name, "h2\\characters\\", 14))
+		return NONE;
+	for (b = 0; h2_bipeds_source_name(b); b++)
+	{
+		char kind[64];
+		long tag, hlmt;
+		struct h2_cache_tag t;
+
+		snprintf(kind, sizeof(kind), "h2\\characters\\%s_mp\\", h2_bipeds_source_name(b));
+		if (strncmp(name, kind, strlen(kind)))
+			continue;
+		tag = h2_bipeds_made_from(cache, b);
+		if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || (hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE ||
+			!h2_cache_tag_get(cache, hlmt, &t))
+		{
+			return NONE;
+		}
+		return h2_cache_reference(cache, t.address + 0x10);
+	}
+	return NONE;
+}
+
+/* the sound's lip-sync read (its English extra info, from sounds_en.dat)
+into the face; FALSE if it has none */
+H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *sound_name, struct face *face)
+{
+	long sound = h2_cache_tag_find(cache, 'snd!', sound_name), gestalt = NONE, i, count, resource_count;
+	struct h2_cache_tag t;
+	unsigned long infos, record, offset, size, section_size, resources, data;
+	unsigned short extra;
+	unsigned char *raw = NULL;
+	char path[512];
+	FILE *file;
+	boolean read = FALSE;
+
+	/* (the scripts' names leave "sound\\" off) */
+	if (sound == NONE)
+	{
+		char full[256];
+
+		snprintf(full, sizeof(full), "sound\\%s", sound_name);
+		sound = h2_cache_tag_find(cache, 'snd!', full);
+	}
+	if (sound == NONE || !h2_cache_tag_get(cache, sound, &t) || t.size < 0x14)
+	{
+		if (getenv("HALO_H2_FACE_LOG"))
+			platform_log("h2 faces: %s: no sound tag", sound_name);
+		return FALSE;
+	}
+	extra = (unsigned short)(h2_cache_read32(cache, t.address + 0xC) >> 16);
+	face->seconds = (float)h2_cache_read32(cache, t.address + 0x10) / 1000.0f;
+	if (extra == 0xFFFF)
+		return FALSE;
+	for (i = 0; i < h2_cache_tag_count(cache) && gestalt == NONE; i++)
+	{
+		if (h2_cache_tag_get(cache, i, &t) && t.group_tag == 'ugh!')
+			gestalt = i;
+	}
+	if (gestalt == NONE || !h2_cache_tag_get(cache, gestalt, &t) ||
+		!h2_cache_block(cache, t.address + 8 * FACE_EXTRA_INFOS, FACE_EXTRA_INFO_SIZE, &count, &infos) || extra >= count)
+	{
+		return FALSE;
+	}
+	/* (its English record: the first) */
+	record = infos + FACE_EXTRA_INFO_SIZE * (unsigned long)extra + 8;
+	offset = h2_cache_read32(cache, record) & 0x3FFFFFFFUL;
+	size = h2_cache_read32(cache, record + 4);
+	section_size = h2_cache_read32(cache, record + 8);
+	if (!size || size > 1024 * 1024 || 8 + section_size > size || !h2_cache_block(cache, record + 0x10, 16, &resource_count, &resources))
+		return FALSE;
+	snprintf(path, sizeof(path), "%s/sounds_en.dat", h2_level_maps_directory());
+	file = fopen(path, "rb");
+	raw = file ? malloc(size) : NULL;
+	if (raw && fseek(file, (long)offset, SEEK_SET) == 0 && fread(raw, 1, size, file) == size && !memcmp(raw, "hklb", 4))
+	{
+		unsigned long encoded = 0, encoded_size = 0, lipsync = 0, lipsync_size = 0;
+
+		data = 8 + section_size;
+		for (i = 0; i < resource_count; i++)
+		{
+			unsigned char const *r = (unsigned char const *)h2_cache_at(cache, resources + 16 * (unsigned long)i, 16);
+			unsigned long rsize = r ? face_u32(r + 8) : 0, roffset = r ? face_u32(r + 12) : 0;
+
+			if (!r || roffset > size - data || rsize > size - data - roffset)
+				continue;
+			if (r[0] == 1)
+				encoded = data + roffset, encoded_size = rsize;
+			else if (r[0] == 0 && face_u16(r + 2) == 8 && rsize >= 16)
+			{
+				lipsync = face_u32(raw + data + roffset + 8);
+				lipsync_size = face_u32(raw + data + roffset + 12);
+			}
+		}
+		if (encoded && lipsync_size && lipsync <= encoded_size && lipsync_size <= encoded_size - lipsync)
+			read = face_lipsync_read(face, raw + encoded + lipsync, lipsync_size);
+		if (getenv("HALO_H2_FACE_LOG"))
+			platform_log("h2 faces: %s: extra info %u, %s at %lx (%lu bytes): lip-sync %lu bytes at %lu, %s", sound_name, (unsigned)extra, path,
+				offset, size, lipsync_size, lipsync, read ? "read" : "not read");
+	}
+	else if (getenv("HALO_H2_FACE_LOG"))
+		platform_log("h2 faces: %s: extra info %u: no block at %lx of %s", sound_name, (unsigned)extra, offset, path);
+	free(raw);
+	if (file)
+		fclose(file);
+	return read;
+}
+
+/* (h2_scripts.c: sound_impulse_start on an object) the line's lip-sync
+played on its speaker's face, when it has one and the speaker a graph of
+phonemes; FALSE otherwise */
+boolean h2_cinematics_face_start(long object_index, char const *sound_name)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	struct face *face = NULL;
+	long jmad, i, count, phonemes = NONE, node_count_tag;
+	unsigned long animations, nodes;
+	struct h2_cache_tag tag;
+	unsigned char *sets = NULL;
+	short type = 0;
+
+	if (!cache || !sound_name || object_index == NONE || !object_try_and_get_and_verify_type(object_index, _object_mask_unit) ||
+		getenv("HALO_H2_NO_FACES"))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < h2_faces.count && !face; i++)
+	{
+		if (h2_faces.faces[i].object_index == object_index)
+			face = &h2_faces.faces[i];
+	}
+	if (!face)
+	{
+		if (h2_faces.count >= FACE_MAXIMUM)
+		{
+			/* (the oldest let go) */
+			face_free(&h2_faces.faces[0]);
+			memmove(&h2_faces.faces[0], &h2_faces.faces[1], sizeof(h2_faces.faces[0]) * (FACE_MAXIMUM - 1));
+			h2_faces.count--;
+		}
+		face = &h2_faces.faces[h2_faces.count++];
+		memset(face, 0, sizeof(*face));
+	}
+	face_free(face);
+	face->object_index = object_index;
+	face->start_time = game_time_get();
+	jmad = face_graph(cache, object_index);
+	if (getenv("HALO_H2_FACE_LOG"))
+		platform_log("h2 faces: %s on %08lx (%s): graph %s", sound_name, (unsigned long)object_index,
+			tag_get_name(object_get(object_index)->definition_index), jmad != NONE ? h2_cache_tag_name(cache, jmad) : "none");
+	if (jmad == NONE || !face_sound_read(cache, sound_name, face) || !h2_cache_tag_get(cache, jmad, &tag) ||
+		!h2_cache_block(cache, tag.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &count, &animations) ||
+		!h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_count_tag, &nodes))
+	{
+		h2_faces.failed++;
+		face_free(face);
+		h2_faces.count--;
+		return FALSE;
+	}
+	for (i = 0; i < count && phonemes == NONE; i++)
+	{
+		char text[64];
+
+		if (h2_cache_string(cache, h2_cache_read32(cache, animations + JMAD_ANIMATION_SIZE * i), text, sizeof(text)) &&
+			!strcmp(text, "phonemes"))
+		{
+			phonemes = i;
+		}
+	}
+	if (phonemes == NONE || !h2_animation_decode_raw(cache, jmad, phonemes, &face->poses, &sets, &face->node_count, &face->frame_count,
+		&type) || face->node_count < 1)
+	{
+		free(sets);
+		h2_faces.failed++;
+		face_free(face);
+		h2_faces.count--;
+		return FALSE;
+	}
+	free(sets);
+	face->node_names = malloc(32 * (size_t)face->node_count);
+	for (i = 0; face->node_names && i < face->node_count; i++)
+	{
+		if (i >= node_count_tag || !h2_cache_string(cache, h2_cache_read32(cache, nodes + JMAD_NODE_SIZE * i), face->node_names[i], 32))
+			face->node_names[i][0] = 0;
+	}
+	/* (the object's model's nodes in the overlay, by name) */
+	{
+		struct object_definition *definition = object_definition_get(object_get(object_index)->definition_index);
+		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+		short n, k;
+
+		face->node_map_count = model ? (short)model->nodes.count : 0;
+		face->node_map = face->node_map_count ? malloc(sizeof(short) * (size_t)face->node_map_count) : NULL;
+		for (n = 0; face->node_map && n < face->node_map_count; n++)
+		{
+			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+
+			face->node_map[n] = NONE;
+			/* (the face's alone: the overlay's other nodes are its pose) */
+			if (strncmp(node->name, "f_", 2) && strcmp(node->name, "jaw") && strncmp(node->name, "eye", 3))
+				continue;
+			for (k = 0; face->node_names && k < face->node_count; k++)
+			{
+				if (!strncmp(node->name, face->node_names[k], 31))
+				{
+					face->node_map[n] = k;
+					break;
+				}
+			}
+		}
+	}
+	h2_faces.started++;
+	if (getenv("HALO_H2_FACE_LOG"))
+	{
+		short n, mapped = 0;
+
+		for (n = 0; n < face->node_map_count; n++)
+			mapped += face->node_map[n] != NONE;
+		platform_log("h2 faces: %d face nodes of the model's %d in the overlay", mapped, face->node_map_count);
+	}
+	if (getenv("HALO_H2_FACE_LOG"))
+		platform_log("h2 faces: tick %ld: %s on %08lx: %d phonemes, %d keys, %.2f s; %s's phonemes (%d frames)", (long)game_time_get(),
+			sound_name, (unsigned long)object_index, face->phoneme_count, face->key_total, face->seconds, h2_cache_tag_name(cache, jmad),
+			face->frame_count);
+	return TRUE;
+}
+
+/* the face of an object, NULL */
+H2_ALIGN static struct face const *face_of(long object_index)
+{
+	long i;
+
+	for (i = 0; i < h2_faces.count; i++)
+	{
+		if (h2_faces.faces[i].object_index == object_index)
+			return &h2_faces.faces[i];
+	}
+	return NULL;
+}
+
+/* (a node's local pose, Halo 2's) the face's phonemes now on it */
+H2_ALIGN static void face_pose(struct face const *face, short model_node, float rotation[4], float translation[3])
+{
+	float seconds;
+	short p, k;
+
+	if (!face || model_node < 0 || model_node >= face->node_map_count || (k = face->node_map[model_node]) == NONE)
+		return;
+	seconds = (float)(game_time_get() - face->start_time) / 30.0f;
+	if (seconds < 0.0f || seconds > face->seconds + 0.5f)
+		return;
+	if (getenv("HALO_H2_FACE_LOG") && game_time_get() % 15 == 0 && !strncmp(face->node_names[k], "f_l_lip_upper", 13))
+	{
+		float total = 0.0f;
+
+		for (p = 0; p < face->phoneme_count; p++)
+			total += face_weight(face, p, seconds);
+		platform_log("h2 faces: %08lx at %.2f s: phonemes' weights %.2f", (unsigned long)face->object_index, seconds, total);
+	}
+	for (p = 0; p < face->phoneme_count && p < face->frame_count; p++)
+	{
+		float w = face_weight(face, p, seconds), q[4], r[4], c;
+		struct h2_animation_pose const *pose;
+		int i;
+
+		if (fabsf(w) <= 0.001f)
+			continue;
+		pose = &face->poses[(long)face->node_count * p + k];
+		/* (the change, w of the way from none: a normalized lerp) */
+		c = pose->rotation[3] < 0.0f ? -1.0f : 1.0f;
+		for (i = 0; i < 3; i++)
+			q[i] = w * c * pose->rotation[i];
+		q[3] = 1.0f - w + w * c * pose->rotation[3];
+		{
+			float n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+
+			if (n > 0.0f)
+				for (i = 0; i < 4; i++)
+					q[i] /= n;
+		}
+		/* (the node's own, times the change) */
+		r[0] = rotation[3] * q[0] + rotation[0] * q[3] + rotation[1] * q[2] - rotation[2] * q[1];
+		r[1] = rotation[3] * q[1] - rotation[0] * q[2] + rotation[1] * q[3] + rotation[2] * q[0];
+		r[2] = rotation[3] * q[2] + rotation[0] * q[1] - rotation[1] * q[0] + rotation[2] * q[3];
+		r[3] = rotation[3] * q[3] - rotation[0] * q[0] - rotation[1] * q[1] - rotation[2] * q[2];
+		memcpy(rotation, r, sizeof(r));
+		for (i = 0; i < 3; i++)
+			translation[i] += w * pose->translation[i];
+	}
+}
+
 /* ---------- public code */
 
 void h2_cinematics_dispose(void)
@@ -319,6 +753,9 @@ void h2_cinematics_dispose(void)
 		free(h2_cine.objects[i].node_map);
 	}
 	memset(&h2_cine, 0, sizeof(h2_cine));
+	for (i = 0; i < h2_faces.count; i++)
+		face_free(&h2_faces.faces[i]);
+	memset(&h2_faces, 0, sizeof(h2_faces));
 }
 
 /* (a checkpoint reverted to) the animations stopped */
@@ -333,6 +770,9 @@ void h2_cinematics_reset(void)
 	}
 	h2_cine.object_count = 0;
 	h2_cine.camera_active = FALSE;
+	for (i = 0; i < h2_faces.count; i++)
+		face_free(&h2_faces.faces[i]);
+	h2_faces.count = 0;
 }
 
 /* camera_set_animation_relative (graph, animation, unit, flag): the camera
@@ -684,6 +1124,7 @@ anchor */
 void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count)
 {
 	struct object_animation const *a = NULL;
+	struct face const *face;
 	struct object_datum *object;
 	struct model *model;
 	struct place world[MAXIMUM_NODES_PER_MODEL];
@@ -702,6 +1143,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 		return;
 	}
 	model = model_definition_get(object_definition_get(object->definition_index)->object.model.index);
+	face = face_of(object_index);
 	count = (short)MIN(MIN(model->nodes.count, a->node_map_count), MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
 	frame = track_frame(&a->track, a->start_time, a->loop);
 	memset(done, 0, sizeof(done));
@@ -748,6 +1190,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 				if ((a->track.sets[k] & 4) && pose->scale > 0.001f && pose->scale < 100.0f && !getenv("HALO_H2_CINEMATIC_NO_SCALE"))
 					scale = pose->scale;
 			}
+			face_pose(face, (short)i, rotation, translation);
 			place_from_quaternion(rotation, translation, &local);
 			local.scale = scale;
 			place_compose(parent >= 0 && parent < count ? &world[parent] : &a->anchor, &local, &world[i]);
