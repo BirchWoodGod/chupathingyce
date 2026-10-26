@@ -1524,16 +1524,16 @@ h2menuhost|h2quickmatch)
 	run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=false HALO_H2_MENU=1 HALO_CUSTOM_EDITION=1 \
 		HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=H2Host \
 		"HALO_H2_MENU_PATH=xbox_live,custom_game,slayer,${HALO_TEST_H2_MAP:-zanzibar}" HALO_TEST_H2_MENU=start:2 \
-		HALO_NETWORK_TEST_SCORE=${HALO_TEST_SCORE:-25}; host_pid=$last_pid
+		HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST_SCORE=${HALO_TEST_SCORE:-3} HALO_NETWORK_TEST_KILL=20; host_pid=$last_pid
 	code=$(wait_code)
 	[ -n "$code" ] || { fail "the host never showed a code"; grep -aE "h2 menu|h2 lobby|network|test pad" "$out/host/run.log" | tail -30; exit 1; }
 	echo "host's code: $code"
 	if [ $mode = h2menuhost ]; then
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true HALO_CUSTOM_EDITION=1 \
-			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2; join_pid=$last_pid
+			HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2; join_pid=$last_pid
 	else
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=false HALO_H2_MENU=1 \
-			HALO_CUSTOM_EDITION=1 "HALO_H2_MENU_PATH=xbox_live,quickmatch"; join_pid=$last_pid
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc "HALO_H2_MENU_PATH=xbox_live,quickmatch"; join_pid=$last_pid
 	fi
 	wait $join_pid $host_pid 2>/dev/null
 	hl=$out/host/run.log jl=$out/joiner/run.log
@@ -1553,6 +1553,21 @@ h2menuhost|h2quickmatch)
 	two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
 	echo "joiner's seconds with two players playing: $two"
 	[ "$two" -ge 30 ] || fail "the joiner played the host's game for $two s with two players (30 wanted)"
+	# (the PC build's game, a Halo 2 level's own title: the browser's row)
+	if [ $mode = h2quickmatch ]; then
+		grep -aq 'network test: the public games list ".*H2Host" badge VITA (PC): .* on Zanzibar' "$jl" ||
+			fail "the joiner's browser did not list the game as the PC build's on Zanzibar"
+	fi
+	# (the game to 3, the host's scripted kills: its end, Halo 2's lobby
+	# again on the host - and on the joiner from Halo 2's menu - the party kept)
+	grep -aq "h2 menu: the game over: back to Halo 2's lobby" "$hl" || fail "the host was not back at Halo 2's lobby after the game"
+	[ "$(grep -ac "h2 lobby: shown" "$hl")" -ge 2 ] || fail "the host's Halo 2 lobby was not shown again after the game"
+	if [ $mode = h2quickmatch ]; then
+		grep -aq "h2 menu: the game over: back to Halo 2's lobby" "$jl" || fail "the joiner was not back at Halo 2's lobby after the game"
+		[ "$(grep -ac "h2 lobby: shown" "$jl")" -ge 2 ] || fail "the joiner's Halo 2 lobby was not shown again after the game"
+	fi
+	[ "$(grep -ac "h2 menu: Halo 2's main menu asked for" "$hl")" -le 1 ] ||
+		fail "the host's Halo 2 main menu was loaded again under its network game"
 	;;
 lobbyflap)
 	# (a second broker, 198.51.100.2, which the host's router blackholes: its

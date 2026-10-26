@@ -1996,6 +1996,17 @@ int h2_menu_lobby_holds_input(void)
 	return h2_menu.lobby && h2_menu.lobby_tab == 1;
 }
 
+/* whether this engine's lobby is up: the Xbox's ENLISTED PLAYERS, or the
+Halo 3 lobby standing for it */
+static boolean h2_menu_pregame_up(void)
+{
+	char const *screen_name = ui_widget_port_active_screen_name();
+
+	return main_menu_is_active() && (strstr(screen_name, "connected_pregame_screen") ||
+		strstr(screen_name, "h3\\pregame\\screen") || strstr(screen_name, "online\\pregame\\screen") ||
+		strstr(screen_name, "splitscreen_pregame"));
+}
+
 /* (each frame) the lobby: shown while this engine's lobby is up for a game
 started here; its tabs; GAME SETUP leaves for the game select; left
 without a game: this menu again, at its game select */
@@ -2003,11 +2014,7 @@ static void h2_menu_lobby_update(void)
 {
 	unsigned long now = system_milliseconds();
 	char const *setting = getenv("HALO_H2_LOBBY");
-	char const *screen_name = ui_widget_port_active_screen_name();
-	/* (the Xbox's ENLISTED PLAYERS, or the Halo 3 lobby standing for it) */
-	boolean pregame = main_menu_is_active() && (strstr(screen_name, "connected_pregame_screen") ||
-		strstr(screen_name, "h3\\pregame\\screen") || strstr(screen_name, "online\\pregame\\screen") ||
-		strstr(screen_name, "splitscreen_pregame"));
+	boolean pregame = h2_menu_pregame_up();
 	boolean was = h2_menu.lobby;
 
 	h2_menu.lobby = h2_menu_wanted() && h2_menu.returning && pregame && !(setting && !strcmp(setting, "0"));
@@ -2215,6 +2222,14 @@ void h2_menu_main_menu_update(void)
 	{
 		if (!main_menu_is_active() && game_in_progress() && !h2_menu_scene())
 			h2_menu.away = TRUE;
+		else if (main_menu_is_active() && h2_menu.away && (global_network_game_server_get() || global_network_game_client_get()))
+		{
+			/* (a network game's end: its lobby again, the party kept - as
+			Halo 2's after a custom game -, Halo 2's drawn over it once it
+			is up; a split screen game's too) */
+			h2_menu.away = FALSE;
+			platform_log("h2 menu: the game over: back to Halo 2's lobby");
+		}
 		else if (main_menu_is_active() && h2_menu.away)
 		{
 			h2_menu.returning = h2_menu.away = FALSE;

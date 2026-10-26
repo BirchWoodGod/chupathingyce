@@ -481,6 +481,10 @@ void network_test_request(char const *map, char const *variant, int local)
 	snprintf(network_test.variant_name, sizeof(network_test.variant_name), "%s", variant);
 	network_test.wait_connection = !local;
 	network_test.wait_said = FALSE;
+	/* (the tests' knobs, as "host:" reads them: none set for a player) */
+	network_test.kill_interval = (real)config_real("debug.network_test_kill");
+	network_test.end_seconds = (real)config_real("debug.network_test_end");
+	network_test.score_to_win = (long)config_integer("debug.network_test_score");
 	platform_log("network test: %s:%s:%s asked for (Halo 2's main menu)", local ? "local" : "host", map, variant);
 }
 

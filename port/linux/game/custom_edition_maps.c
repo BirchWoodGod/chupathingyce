@@ -1033,6 +1033,8 @@ static void content_library_games_say(
 	return;
 }
 
+static const char *halo2_listing_map_title(const char *leaf);
+
 static void custom_edition_maps_look_for(
 	void)
 {
@@ -1045,6 +1047,12 @@ static void custom_edition_maps_look_for(
 	short listed_count = 0;
 	short index;
 
+	/* (the browser's rows: a Halo 2 level's own title, p2p_lobby.c) */
+	{
+		extern const char *(*p2p_lobby_map_title_hook)(const char *leaf);
+
+		p2p_lobby_map_title_hook = halo2_listing_map_title;
+	}
 	custom_edition_maps_forget();
 	globals->looked_for = TRUE;
 	globals->looked_for_custom_edition = halo_custom_edition_enabled();
@@ -1808,12 +1816,6 @@ boolean custom_edition_maps_is_xbox_level(
 void custom_edition_maps_look_again(
 	void)
 {
-	/* (the browser's rows: a Halo 2 level's own title, p2p_lobby.c) */
-	{
-		extern const char *(*p2p_lobby_map_title_hook)(const char *leaf);
-
-		p2p_lobby_map_title_hook = halo2_listing_map_title;
-	}
 
 	custom_edition_maps_globals.looked_for = FALSE;
 	/* (and the Xbox levels' files looked at again: map_checks.c; port: and
