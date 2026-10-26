@@ -5027,6 +5027,14 @@ static void main_test_commands_update(
 		/* (@ragdoll boom|kill [count] [range], stats, check: the dead
 		bodies' ragdolls, port/linux/game/ragdolls.c and
 		run_ragdolls_test.sh) */
+		/* (@toss NAME vx vy vz [dx dy dz]: an item or projectile thrown
+		from the first player and traced, port/linux/game/h2_item_physics.c) */
+		else if (!strncmp(commands[index].command, "@toss ", 6))
+		{
+			void h2_item_physics_test_command(char const *arguments);
+
+			h2_item_physics_test_command(commands[index].command + 6);
+		}
 		else if (!strncmp(commands[index].command, "@ragdoll", 8))
 		{
 			void ragdolls_test_command(char const *arguments);

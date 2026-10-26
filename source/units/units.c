@@ -13172,6 +13172,17 @@ static void unit_drop_item(
 			object_get_velocities(unit_index, &unit_velocity, NULL);
 			add_vectors3d(&item_velocity, &unit_velocity, &item_velocity);
 		}
+#ifdef HALO_LINUX
+		/* port: (a Halo 2 level) at most 4 wu/s (unit_object_type.cpp
+		function_ce6b0; h2_item_physics.c) */
+		{
+			extern boolean h2_item_physics_level(void);
+			extern void h2_item_drop_velocity_clamp(real_vector3d *velocity);
+
+			if (h2_item_physics_level())
+				h2_item_drop_velocity_clamp(&item_velocity);
+		}
+#endif
 
 		item->item.ignore_object_index = unit_index;
 		item_accelerate(item_index, &item_velocity, FALSE);

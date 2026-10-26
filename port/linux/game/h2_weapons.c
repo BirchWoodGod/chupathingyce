@@ -2750,7 +2750,7 @@ H2_ALIGN static boolean h2w_animation_decode(struct build *build, unsigned long 
 {
 	struct h2_cache *cache = build->cache;
 	unsigned char const *e = h2_cache_at(cache, entry, 0x60);
-	unsigned long size, address, static_size;
+	unsigned long size, address, static_size, animated_size;
 	unsigned char const *d;
 	long static_flag_bytes, animated_flag_bytes;
 
@@ -2769,8 +2769,16 @@ H2_ALIGN static boolean h2w_animation_decode(struct build *build, unsigned long 
 	{
 		return FALSE;
 	}
+	/* (the data: the static codec, the animated codec - its size at 0x3C -,
+	the static and the animated node flags, then any movement data: the
+	flags are not at the end when the animation moves - frame info, the
+	Elite's single SMG first_person:fire_1 -, as h2_animation.c reads them) */
+	animated_size = read32(e + 0x3C);
 	{
-		unsigned char const *flags = d + size - static_flag_bytes - animated_flag_bytes;
+		unsigned char const *flags =
+			animated_size <= size && static_size + animated_size + static_flag_bytes + animated_flag_bytes <= size ?
+				d + static_size + animated_size :
+				d + size - static_flag_bytes - animated_flag_bytes;
 
 		if (static_size && static_flag_bytes &&
 			!h2w_codec_read(d, size, 0, flags, static_flag_bytes / 3, FALSE, s))
@@ -3799,7 +3807,9 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	for (i = 0; i < 4; i++)
 		w->age_penalties[i] = h2w_read_real(cache, t.address + 0x254 + 4 * i);
 	/* its melee: the damage pyramid (0x1B0 width, 0x1B4 height, 0x1B8
-	depth), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
+	depth: the width and height its extents at that depth in world units -
+	the kit's angles stored as tan(angle) x depth -, used halved over five
+	rays each way as unit_object_type.cpp function_cf3d0 does, units.c), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
 	for (i = 0; i < 3; i++)
 		w->melee_pyramid[i] = h2w_read_real(cache, t.address + 0x1B0 + 4 * i);
 	for (i = 0; i < 2; i++)
@@ -5148,9 +5158,9 @@ H2_ALIGN static void h2w_melee_write(struct build *build, struct region *r, unsi
 		w->lunge_hit[2] > 0.0f ? tag_id(weapon_index + H2W_TAG_LUNGE) : 0xFFFFFFFFUL);
 	flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
 	write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags | FLAG(_weapon_h2_melee_bit));
-	platform_log("h2 weapons: %s melee %.0f/%.0f-%.0f, lunge %.0f/%.0f-%.0f, pyramid %.1fx%.1f degrees, %.2f deep", w->name,
+	platform_log("h2 weapons: %s melee %.0f/%.0f-%.0f, lunge %.0f/%.0f-%.0f, pyramid %.3fx%.3f wu at %.2f deep", w->name,
 		w->melee_hit[0], w->melee_hit[1], w->melee_hit[2], w->lunge_hit[0], w->lunge_hit[1], w->lunge_hit[2],
-		w->melee_pyramid[0] * 57.29578f, w->melee_pyramid[1] * 57.29578f, w->melee_pyramid[2]);
+		w->melee_pyramid[0], w->melee_pyramid[1], w->melee_pyramid[2]);
 }
 
 /* the damage root an effect's parts name (the first damage), 0 if none */
