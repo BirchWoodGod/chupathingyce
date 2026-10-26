@@ -142,6 +142,9 @@ long h2_cinematics_camera_animation(long graph_handle, char const *name, long un
 void h2_cinematics_camera_stop(void);
 void h2_cinematics_field_of_view(real degrees);
 long h2_cinematics_camera_time(void);
+/* (anchor_flag: a relative animation whose anchor object is not there -
+the camera animation's anchor flag stands in) */
+#define H2_CINEMATICS_CAMERA_ANCHOR (-2)
 long h2_cinematics_object_animation(long object_index, long graph_handle, char const *name, long anchor_object, short anchor_flag,
 	boolean loop);
 long h2_cinematics_object_time(long object_index);

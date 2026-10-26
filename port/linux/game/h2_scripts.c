@@ -1814,7 +1814,12 @@ H2_ALIGN static void object_animation_evaluate(short function_index, long thread
 	scenery = !strncmp(function->name, "scenery_", 8);
 	if (strstr(function->name, "_relative"))
 		anchor = a[scenery ? 3 : 4];
-	played = h2_cinematics_object_animation(a[0], a[1], a[2] ? (char const *)a[2] : "", anchor, NONE, loop) != 0;
+	/* (a relative one whose anchor object is not there yet - 01b's outro
+	scene 07, asked a tick after its switch_bsp, which this engine makes
+	between ticks: the BSP's anchor_outro2 not made yet -: the camera's
+	anchor flag, where Halo 2's cinematic anchors stand) */
+	played = h2_cinematics_object_animation(a[0], a[1], a[2] ? (char const *)a[2] : "", anchor,
+		strstr(function->name, "_relative") && anchor == NONE ? H2_CINEMATICS_CAMERA_ANCHOR : NONE, loop) != 0;
 	/* (custom_animation gives whether it started) */
 	hs_return(thread_index, scenery ? 0 : return_boolean(played));
 }
