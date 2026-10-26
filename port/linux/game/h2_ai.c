@@ -1971,7 +1971,7 @@ static struct
 	struct { long carrier, cargo; char label[32]; char marker[32]; } cargo[16];
 	short cargo_count;
 	long cargo_marker_missing;
-	long flights, drives, scenes, drive_unsticks;
+	long flights, drives, scenes, drive_unsticks, flier_shots;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -4702,6 +4702,47 @@ H2_ALIGN void h2_ai_actor_output(
 			}
 		}
 	}
+	/* (a dropship's pilot: its gun - Halo 2's Phantom's turret, h2_vehicles.c
+	- at its target while the target is in sight within 60 wu, as Halo 2's
+	Phantoms cover their drops; a command script's cs_shoot false holds it) */
+	if (vehicle_scripted_flier(unit->object.parent_object_index) &&
+		unit_get(unit->object.parent_object_index)->unit.driver_object_index == actor->meta.unit_index)
+	{
+		struct prop_datum *prop = actor->target.target_prop_index != NONE ?
+			(struct prop_datum *)datum_try_and_get(prop_data, actor->target.target_prop_index) : NULL;
+
+		c = command_script_of_actor(actor_index);
+		if (prop && prop->unit_index != NONE && object_try_and_get(prop->unit_index) && !(c && (c->flags & CS_NO_SHOOT)) &&
+			!TEST_FLAG(object_get(prop->unit_index)->object.damage_flags, _object_dead_bit))
+		{
+			real_point3d from, at;
+			real_vector3d aim;
+			real length;
+
+			object_get_origin(unit->object.parent_object_index, &from);
+			object_get_origin(prop->unit_index, &at);
+			at.z += 0.5f;
+			aim.i = at.x - from.x, aim.j = at.y - from.y, aim.k = at.z - from.z;
+			length = (real)sqrt(aim.i * aim.i + aim.j * aim.j + aim.k * aim.k);
+			if (length > 1.0f && length < 60.0f)
+			{
+				struct collision_result collision;
+				real_vector3d sight = aim;
+
+				aim.i /= length, aim.j /= length, aim.k /= length;
+				actor->output.aiming_vector = aim;
+				actor->output.looking_vector = aim;
+				/* (in sight: nothing of the structure between) */
+				if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&from, &sight, NONE, &collision))
+				{
+					actor_unit_control_primary_trigger(actor_index, TRUE, 1.0f);
+					rt.flier_shots++;
+				}
+			}
+		}
+		return;
+	}
 	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown ||
 		!(vehicle = object_try_and_get(unit->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle ||
 		vehicle_scripted_flier(unit->object.parent_object_index))
@@ -6061,6 +6102,22 @@ static void flyers_update(void)
 			platform_log("h2 ai: flier %s at %.2f %.2f %.2f facing %.2f %.2f, speed %.3f (top %.3f), %s; its pilot at %.2f %.2f %.2f; %d riders, %d cargo",
 				tag_get_name(object->definition_index), next.x, next.y, next.z, forward.i, forward.j, f->speed, top,
 				moving ? "flying" : "hovering", seat.x, seat.y, seat.z, f->rider_count, rt.cargo_count);
+			{
+				struct object_iterator it;
+				struct object_datum *o;
+				long bolts = 0, other = 0;
+
+				object_iterator_new(&it, FLAG(_object_type_projectile), 0);
+				while ((o = object_iterator_next(&it)) != NULL)
+				{
+					if (strstr(tag_get_name(o->definition_index), "phantom"))
+						bolts++;
+					else
+						other++;
+				}
+				platform_log("h2 ai:   fliers' trigger ticks so far %ld; projectiles now: %ld of a dropship's, %ld others", rt.flier_shots,
+					bolts, other);
+			}
 		}
 		object->object.translational_velocity = step;
 		object->object.angular_velocity.i = object->object.angular_velocity.j = object->object.angular_velocity.k = 0.0f;

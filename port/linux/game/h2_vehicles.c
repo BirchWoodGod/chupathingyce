@@ -403,7 +403,7 @@ static struct h2v_kind
 		{
 			{ "objects\\vehicles\\phantom\\phantom", { 0.0f, 0.0f, 0.0f } },
 		},
-		NULL, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
+		"objects\\vehicles\\phantom\\plasma_turret\\weapons\\phantom_turret", FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, TRUE,
 		h2v_phantom_seats, TRUE,
 	},
 	{
