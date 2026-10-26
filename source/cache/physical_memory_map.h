@@ -21,14 +21,18 @@ are linked to the cache's start either way, so it loads as before */
 /* port (the builds whose tags are relocated where they load: the Vita, the
 Pi and their harnesses): a Halo 2 level whose tags and biggest structure
 BSP need more than the fixed tag cache (the Vita tier's 22 MB: its campaign
-levels, its biggest multiplayer ones) is loaded into a large tag cache of
-its own, made for it (physical_memory_tag_cache_fit; user memory outside
-the window, whose layout the campaign saves depend on) and given back when
-a map that fits the fixed one loads. TAG_CACHE_SIZE is the current one's */
+levels, its biggest multiplayer ones) is loaded into a large tag cache made
+for it (physical_memory_tag_cache_fit): the window's texture cache home and
+the fixed tag cache right above it, 44 MB at the same address every run
+(a campaign save's pointers into the tags hold), the texture cache moved to
+another block of the window meanwhile; with no room for that, a memory
+block of its own (its saves do not resume). Given back when a map that fits
+the fixed one loads. TAG_CACHE_SIZE is the current one's */
 long physical_memory_tag_cache_size(void);
 #define TAG_CACHE_SIZE (physical_memory_tag_cache_size())
-/* the most a large tag cache may have */
-#define TAG_CACHE_LARGE_MAXIMUM_SIZE 0x3000000
+/* the most a level may need of a large tag cache (the window's layout has
+44 MB; a memory block of its own as much as needed) */
+#define TAG_CACHE_LARGE_MAXIMUM_SIZE 0x2800000
 #else
 #define TAG_CACHE_SIZE HALO_PORT_TAG_CACHE_SIZE
 #define TAG_CACHE_LARGE_MAXIMUM_SIZE HALO_PORT_TAG_CACHE_SIZE
@@ -79,6 +83,10 @@ tag_relocate.c): a large one's own, NULL for the fixed one's */
 unsigned char *physical_memory_tag_cache_relocation_bits(void);
 /* port: whether a large tag cache is current */
 int physical_memory_tag_cache_large(void);
+/* port: whether the tag cache is where it will be the next time the map
+loads (the fixed one, or a large one in the window's layout - not a memory
+block of its own): a campaign save's pointers into it hold */
+int physical_memory_tag_cache_pinned(void);
 #endif
 
 /* ---------- globals */

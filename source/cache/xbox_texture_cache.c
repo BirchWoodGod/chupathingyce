@@ -413,6 +413,13 @@ static void texture_cache_delete_unlocked(
 static void texture_cache_open_unlocked(
 	void)
 {
+#ifdef HALO_LINUX
+	/* port: where the cache is now (a Halo 2 level's large tag cache moves
+	it: cache/physical_memory_map.c), it being empty - closed - and none of
+	it stolen */
+	if (!xbox_texture_cache_globals.stolen_memory)
+		xbox_texture_cache_globals.base_address = physical_memory_get_texture_cache_base_address();
+#endif
 	data_make_valid(xbox_texture_cache_globals.textures);
 
 	return;
@@ -1508,6 +1515,16 @@ void texture_cache_delete(
 	texture_cache_delete_unlocked();
 	halo_cache_lock_release();
 }
+
+#ifdef HALO_LINUX
+/* port: whether the cache may be moved now (cache/physical_memory_map.c):
+none of its memory stolen (a movie's, a map copy's buffer) */
+int texture_cache_rebase_allowed(
+	void)
+{
+	return !xbox_texture_cache_globals.stolen_memory;
+}
+#endif
 
 void texture_cache_open(
 	void)
