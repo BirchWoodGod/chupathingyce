@@ -83,7 +83,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 77,   /* (77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 78,   /* (78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -5702,6 +5702,48 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				region_reference(r, at, 'weap', tag_id(first + smg_made));
 				if (getenv("HALO_H2_DEBUG"))
 					fprintf(stderr, "h2 weapons: a reference to the pistol at %08lx made the SMG's\n", r->link + at);
+			}
+		}
+	}
+	/* the players' starting weapons: on a campaign level Halo 2's own
+	starting profile (scenario 0xF8, 0x44 each: primary weapon 0x28, its
+	rounds 0x30/0x32, secondary 0x34, rounds 0x3C/0x3E, frag and plasma
+	grenades 0x40/0x41) - 01a starts unarmed, 01b with nothing, 03a with
+	what Halo 2 gives -; a weapon not made here, or "unarmed", none */
+	if (strstr(h2_cache_scenario_path(build->cache), "\\solo\\") && read32(region_at(r, scenario_root + 0x348)))
+	{
+		struct h2_cache *cache = build->cache;
+		struct h2_cache_tag scenario;
+		long count, k;
+		unsigned long h2_profiles, profiles = read32(region_at(r, scenario_root + 0x348 + 4)) - r->link;
+
+		if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
+			h2_cache_block(cache, scenario.address + 0xF8, 0x44, &count, &h2_profiles) && count > 0)
+		{
+			unsigned char const *h = h2_cache_at(cache, h2_profiles, 0x44);
+
+			for (k = 0; h && k < 2; k++)
+			{
+				long tag = h2_cache_reference(cache, h2_profiles + (k ? 0x34 : 0x28));
+				char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
+				long made = NONE, i;
+				unsigned long at = profiles + (k ? 0x3C : 0x28);
+
+				for (i = 0; name && i < h2w.count; i++)
+				{
+					if (!strcmp(name, h2w_kinds[h2w.weapons[i]->kind].h2))
+						made = i * H2W_TAGS_PER_WEAPON;
+				}
+				region_reference(r, at, 'weap', made != NONE ? tag_id(first + made) : 0xFFFFFFFFUL);
+				write16(region_at(r, at + 0x10), made != NONE ? read16(h + (k ? 0x3C : 0x30)) : 0);
+				write16(region_at(r, at + 0x12), made != NONE ? read16(h + (k ? 0x3E : 0x32)) : 0);
+				platform_log("h2 weapons: campaign start %s: %s", k ? "secondary" : "primary",
+					made != NONE ? name : name ? "(not made here: none)" : "none");
+			}
+			if (h)
+			{
+				region_at(r, profiles)[0x50] = h[0x40];
+				region_at(r, profiles)[0x51] = h[0x41];
 			}
 		}
 	}
