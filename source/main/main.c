@@ -6494,6 +6494,25 @@ static void main_test_autoplay(
 		if (volumes[k] < 0 || volumes[k] >= scenario->trigger_volumes.count || volumes[k] >= (long)sizeof(visits) || visits[volumes[k]] >= 12)
 			continue;
 		score = visits[volumes[k]] * 10 - ((strstr(script, "mission") || strstr(script, "_main") || strstr(script, "start")) ? 5 : 0);
+		/* (one outside the loaded BSP last: going there switches BSPs, often
+		back to an earlier encounter's) */
+		{
+			struct scenario_trigger_volume *volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[k],
+				struct scenario_trigger_volume);
+			real_point3d centre = volume->position;
+
+			if (volume->type != _scenario_trigger_volume_type_axis_aligned &&
+				*(unsigned short const *)volume->unused != 0xB7B7)
+			{
+				real_matrix4x3 matrix;
+				real_point3d middle = { volume->extents.i / 2.0f, volume->extents.j / 2.0f, volume->extents.k / 2.0f };
+
+				matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+				matrix4x3_transform_point(&matrix, &middle, &centre);
+				if (scenario_leaf_index_from_point(&centre) == NONE)
+					score += 25;
+			}
+		}
 		if (score < best_score)
 			best_score = score, best = k;
 	}

@@ -1505,6 +1505,22 @@ static struct
 	long start, ticks;
 } h2_device_animations[H2_DEVICE_ANIMATIONS];
 
+/* a device's position set now: through its group, or (a device in none:
+03b's Scarab) its own */
+static void device_position_set(long device_index, real position)
+{
+	struct device_datum *device = device_get(device_index);
+
+	if (device->device.position_group_index != NONE)
+		device_set_actual_position(device_index, position);
+	else
+	{
+		device->device.position = position;
+		device->device.position_velocity = 0.0f;
+		device->device.flags |= FLAG(2); /* (devices.c's position changed bit) */
+	}
+}
+
 static void device_animations_update(void)
 {
 	long now = game_time_get();
@@ -1528,7 +1544,9 @@ static void device_animations_update(void)
 			t = 1.0f;
 			h2_device_animations[k].ticks = 0;
 		}
-		device_set_actual_position(h2_device_animations[k].device_index,
+		/* (at the end exactly the position asked for: scripts test it with
+		=, 05b's go1to2 waits for (= (device_get_position elev_under) .103)) */
+		device_position_set(h2_device_animations[k].device_index, t >= 1.0f ? h2_device_animations[k].to :
 			h2_device_animations[k].from + (h2_device_animations[k].to - h2_device_animations[k].from) * t);
 	}
 }
@@ -1551,7 +1569,7 @@ static void device_animation_start(long device_index, real to, real seconds)
 	{
 		if (k != NONE)
 			h2_device_animations[k].ticks = 0;
-		device_set_actual_position(device_index, to);
+		device_position_set(device_index, to);
 		return;
 	}
 	h2_device_animations[k].device_index = device_index;
