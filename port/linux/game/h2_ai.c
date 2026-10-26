@@ -148,6 +148,8 @@ enum
 	the command script whose thread is evaluating - squads_of, actors_of) */
 	RT_AI_CURRENT_ACTOR = (long)0xBFFF0001,
 	RT_AI_CURRENT_SQUAD = (long)0xBFFF0002,
+	/* (object_get_ai: one actor - its absolute index in the low word) */
+	RT_AI_ACTOR = (long)0xBFFD0000,
 
 	/* this engine's teams */
 	CE_TEAM_DEFAULT = 0,
@@ -1672,6 +1674,7 @@ H2_ALIGN boolean h2_ai_write(
 #include "units/unit_definitions.h"
 #include "game/game.h"
 #include "hs/hs.h"
+#include "hs/hs_scenario_definitions.h"
 #include "hs/object_lists.h"
 #include "objects/objects.h"
 #include "physics/collisions.h"
@@ -1872,6 +1875,9 @@ static struct
 	short resolved_bsp[128];
 	/* an actor's (by absolute index) starting location (NONE) */
 	short actor_location[RT_MAXIMUM_ACTORS];
+	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
+	its ticks backing off from what stops it */
+	short drive_stuck[RT_MAXIMUM_ACTORS], drive_reverse[RT_MAXIMUM_ACTORS];
 	struct rt_command_script command_scripts[RT_MAXIMUM_COMMAND_SCRIPTS];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
@@ -1906,7 +1912,12 @@ static struct
 	have landed) */
 	struct { long unit; long time; } dropped[32];
 	short dropped_count;
-	long flights, drives;
+	/* (a dropship's cargo: a vehicle carried at a cargo seat's marker -
+	ai_place_in_vehicle of a vehicle's squad -, let go by vehicle_unload) */
+	struct { long carrier, cargo; char label[32]; char marker[32]; } cargo[16];
+	short cargo_count;
+	long cargo_marker_missing;
+	long flights, drives, scenes, drive_unsticks;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -2788,6 +2799,22 @@ static short actor_h2_squad(long actor_index)
 		rt.squad_of[e][actor->meta.squad_index] : NONE;
 }
 
+/* (an RT_AI_ACTOR value) its actor's datum index (NONE: gone) */
+static long ai_actor_of(long ai_index)
+{
+	struct data_iterator iterator;
+
+	if (((unsigned long)ai_index & 0xFFFF0000UL) != ((unsigned long)RT_AI_ACTOR & 0xFFFF0000UL))
+		return NONE;
+	data_iterator_new(&iterator, actor_data);
+	while (data_iterator_next(&iterator))
+	{
+		if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == (ai_index & 0xFFFF))
+			return iterator.datum_index;
+	}
+	return NONE;
+}
+
 static short squads_of(long ai_index, short *out, short room)
 {
 	unsigned long type = (unsigned long)ai_index >> 30;
@@ -2795,9 +2822,9 @@ static short squads_of(long ai_index, short *out, short room)
 
 	if (ai_index == NONE || !table_build())
 		return 0;
-	if (ai_index == RT_AI_CURRENT_ACTOR || ai_index == RT_AI_CURRENT_SQUAD)
+	if (ai_index == RT_AI_CURRENT_ACTOR || ai_index == RT_AI_CURRENT_SQUAD || ai_actor_of(ai_index) != NONE)
 	{
-		s = actor_h2_squad(current_actor());
+		s = actor_h2_squad(ai_index == RT_AI_CURRENT_ACTOR || ai_index == RT_AI_CURRENT_SQUAD ? current_actor() : ai_actor_of(ai_index));
 		if (s != NONE && room > 0)
 			out[count++] = s;
 		return count;
@@ -2836,10 +2863,11 @@ static short actors_of(long ai_index, long *out, short room)
 
 	if (ai_index == NONE || !table_build())
 		return 0;
-	/* (ai_current_actor: the evaluating command script's actor) */
-	if (ai_index == RT_AI_CURRENT_ACTOR)
+	/* (ai_current_actor: the evaluating command script's actor; object_get_ai's
+	actor) */
+	if (ai_index == RT_AI_CURRENT_ACTOR || ai_actor_of(ai_index) != NONE)
 	{
-		long actor_index = current_actor();
+		long actor_index = ai_index == RT_AI_CURRENT_ACTOR ? current_actor() : ai_actor_of(ai_index);
 
 		if (actor_index == NONE || !actor_alive(actor_index) || room < 1)
 			return 0;
@@ -3823,7 +3851,9 @@ static boolean command_script_run(long actor_index, short script, long caller_th
 	c->body_vitality = object_get(actor_get(actor_index)->meta.unit_index)->object.body_vitality;
 	command_script_start(c);
 	if (getenv("HALO_H2_AI_DEBUG"))
-		platform_log("h2 ai: command script %d for actor %lx: thread %lx", c->script, c->actor_index, c->thread_index);
+		platform_log("h2 ai: command script %d (%s) for actor %lx: thread %lx", c->script,
+			script >= 0 && script < global_scenario_get()->hs_scripts.count ?
+			TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, script, struct hs_script)->name : "?", c->actor_index, c->thread_index);
 	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
 		waiting += rt.command_scripts[i].actor_index != NONE && rt.command_scripts[i].thread_index == NONE;
 	if (waiting > rt.command_scripts_waiting_max)
@@ -4342,8 +4372,50 @@ H2_ALIGN static void place_in_vehicle(long riders_index, long carrier_index)
 				seated++;
 			}
 		}
+		/* (a rider driving its own vehicle - a Ghost's squad placed in a
+		Phantom -: its vehicle the carrier's cargo, at a free cargo seat's
+		marker - Halo 2's large or small cargo, "_lc" / "_sc") */
+		for (k = 0; k < actor_count; k++)
+		{
+			long unit_index = actor_get(actors[k])->meta.unit_index;
+			long own = unit_index != NONE && object_try_and_get(unit_index) ? object_get(unit_index)->object.parent_object_index : NONE;
+
+			if (own != NONE && own != vehicle && object_try_and_get(own) && object_get(own)->object.type == _object_type_vehicle &&
+				unit_get(own)->unit.driver_object_index == unit_index)
+			{
+				struct unit_definition *carrier = unit_definition_get(object_get(vehicle)->definition_index);
+				short q;
+
+				for (q = 0; q < carrier->unit.seats.count && rt.cargo_count < (short)NUMBEROF(rt.cargo); q++)
+				{
+					struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&carrier->unit.seats, q, struct unit_seat);
+					short n;
+
+					if (!strstr(seat->label, "_sc") && !strstr(seat->label, "_lc"))
+						continue;
+					for (n = 0; n < rt.cargo_count && !(rt.cargo[n].carrier == vehicle && !strcmp(rt.cargo[n].label, seat->label)); n++)
+						;
+					if (n < rt.cargo_count)
+						continue;
+					/* (a small vehicle - a Ghost - in a small cargo seat) */
+					if (strstr(seat->label, "_lc") && object_get(own)->object.bounding_sphere_radius < 2.0f)
+						continue;
+					/* (carried, not attached - this engine takes a unit
+					whose parent is a unit for a rider in a seat -: flyers_update
+					holds it at the marker) */
+					rt.cargo[rt.cargo_count].carrier = vehicle;
+					rt.cargo[rt.cargo_count].cargo = own;
+					snprintf(rt.cargo[rt.cargo_count].label, sizeof(rt.cargo[0].label), "%s", seat->label);
+					snprintf(rt.cargo[rt.cargo_count].marker, sizeof(rt.cargo[0].marker), "%s", seat->marker_name);
+					rt.cargo_count++;
+					seated++;
+					break;
+				}
+			}
+		}
 		if (getenv("HALO_H2_AI_DEBUG"))
-			platform_log("h2 ai: ai_place_in_vehicle: %d of %d riding %s", seated, actor_count, tag_get_name(object_get(vehicle)->definition_index));
+			platform_log("h2 ai: ai_place_in_vehicle: %d of %d riding %s (%d cargo)", seated, actor_count,
+				tag_get_name(object_get(vehicle)->definition_index), rt.cargo_count);
 	}
 }
 
@@ -4503,46 +4575,123 @@ H2_ALIGN void h2_ai_actor_orders(
 			actor->state.action);
 }
 
-/* (actors.c, after the actor's own moves) a command script's driver of a
-ground vehicle this engine's AI does not drive (its tag no AI driver: the
-Warthog) driven to its cs_go_to / cs_go_by point: steered at it (the
-driver's facing, aiming and looking, which its vehicle turns to) at full
-throttle, less as it nears a point it stops at or faces away from it */
+/* (actors.c, after the actor's own moves) a driver of a ground vehicle this
+engine's AI does not drive (its tag no AI driver: the Warthog) driven where
+the actor is going - its path's next point (this engine paths it with its
+vehicle's radius, it only gives it no throttle), else a command script's
+cs_go_to / cs_go_by point straight on: steered at it (the driver's facing,
+aiming and looking, which its vehicle turns to) at full throttle, less as
+it nears a point it stops at or faces away from it; a driver going nowhere
+lets it roll to a stop. The driver of a dropship's cargo stays still */
 H2_ALIGN void h2_ai_actor_output(
 	long actor_index)
 {
 	struct rt_command_script *c;
 	struct actor_datum *actor;
 	struct object_datum *unit, *vehicle;
-	real_point3d origin;
+	real_point3d origin, target;
 	real_vector3d to;
 	real distance, alignment, throttle;
+	boolean stops = TRUE;
 
-	if (!rt.loaded || !(c = command_script_of_actor(actor_index)) || !(c->flags & CS_MOVE))
+	if (!rt.loaded)
 		return;
 	actor = actor_get(actor_index);
-	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown || actor->meta.unit_index == NONE ||
-		!(unit = object_try_and_get(actor->meta.unit_index)) || unit->object.parent_object_index == NONE ||
+	if (actor->meta.unit_index == NONE || !(unit = object_try_and_get(actor->meta.unit_index)) || unit->object.parent_object_index == NONE)
+		return;
+	/* (a driver of a dropship's cargo: still until it is let go) */
+	if (rt.cargo_count)
+	{
+		short q;
+
+		for (q = 0; q < rt.cargo_count; q++)
+		{
+			if (rt.cargo[q].cargo == unit->object.parent_object_index)
+			{
+				actor->output.throttle.i = actor->output.throttle.j = actor->output.throttle.k = 0.0f;
+				return;
+			}
+		}
+	}
+	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown ||
 		!(vehicle = object_try_and_get(unit->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle ||
 		vehicle_scripted_flier(unit->object.parent_object_index))
 	{
 		return;
 	}
+	c = command_script_of_actor(actor_index);
 	object_get_origin(unit->object.parent_object_index, &origin);
-	to.i = c->move_point.x - origin.x, to.j = c->move_point.y - origin.y, to.k = 0.0f;
+	if (actor->control.moving && actor->control.path.path.valid)
+	{
+		struct path_result const *path = &actor->control.path.path;
+		short step = path->step_index;
+
+		target = actor->control.moving_towards_point;
+		/* (a step closer than its vehicle turns: the one after it) */
+		while (step + 1 < path->step_count &&
+			(target.x - origin.x) * (target.x - origin.x) + (target.y - origin.y) * (target.y - origin.y) < 2.0f * 2.0f)
+		{
+			target = path->steps[++step].point;
+		}
+		stops = path->steps_finish_path && step + 1 >= path->step_count;
+	}
+	else if (c && (c->flags & CS_MOVE))
+		target = c->move_point;
+	else
+		return;
+	if (c && (c->flags & CS_MOVE_BY))
+		stops = FALSE;
+	to.i = target.x - origin.x, to.j = target.y - origin.y, to.k = 0.0f;
 	distance = (real)sqrt(to.i * to.i + to.j * to.j);
 	if (distance < 0.01f)
 		return;
 	to.i /= distance, to.j /= distance;
 	alignment = to.i * vehicle->object.forward.i + to.j * vehicle->object.forward.j;
-	throttle = (c->flags & CS_MOVE_BY) ? 1.0f : MIN(1.0f, 0.25f + distance / 4.0f);
+	throttle = stops ? MIN(1.0f, 0.25f + distance / 4.0f) : 1.0f;
 	throttle *= alignment > 0.0f ? 0.5f + 0.5f * alignment : 0.4f;
-	actor->output.throttle.i = MAX(0.0f, MIN(1.0f, throttle));
+	/* (pressing on a second without moving - against a wall, a crate -:
+	backing off a second and a half, steering the other way) */
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+		real_vector3d const *v = &vehicle->object.translational_velocity;
+		real speed = (real)sqrt(v->i * v->i + v->j * v->j);
+
+		if (absolute < RT_MAXIMUM_ACTORS)
+		{
+			if (rt.drive_reverse[absolute] > 0)
+			{
+				rt.drive_reverse[absolute]--;
+				to.i = 2.0f * vehicle->object.forward.i - to.i, to.j = 2.0f * vehicle->object.forward.j - to.j;
+				distance = (real)sqrt(to.i * to.i + to.j * to.j);
+				if (distance > 0.01f)
+					to.i /= distance, to.j /= distance;
+				else
+					to.i = vehicle->object.forward.i, to.j = vehicle->object.forward.j;
+				throttle = -0.7f;
+			}
+			else if (throttle > 0.3f && distance > 1.0f && speed < 0.01f)
+			{
+				if (++rt.drive_stuck[absolute] > 30)
+				{
+					rt.drive_stuck[absolute] = 0;
+					rt.drive_reverse[absolute] = 45;
+					rt.drive_unsticks++;
+				}
+			}
+			else
+				rt.drive_stuck[absolute] = 0;
+		}
+	}
+	actor->output.throttle.i = MAX(-1.0f, MIN(1.0f, throttle));
 	actor->output.throttle.j = actor->output.throttle.k = 0.0f;
 	actor->output.facing_vector = to;
 	actor->output.aiming_vector = to;
 	actor->output.looking_vector = to;
 	rt.drives++;
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+		platform_log("h2 ai: driver %lx of %s at %.1f %.1f to %.1f %.1f (%s), throttle %.2f; %ld unstuck so far", actor_index,
+			tag_get_name(vehicle->definition_index), origin.x, origin.y, target.x, target.y,
+			actor->control.moving && actor->control.path.path.valid ? "its path" : "straight", actor->output.throttle.i, rt.drive_unsticks);
 }
 
 /* ---------- the runtime: the orders' endings */
@@ -4920,12 +5069,134 @@ H2_ALIGN static void kills_update(void)
 	}
 }
 
+/* (ai_scene <name> <command script> <ai> [<ai>...]): Halo 2's scene - its
+roles' actors (each ai's first living actor not running a command script)
+each given the command script; TRUE when every role had one and it began */
+H2_ALIGN static void ai_scene_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, k, n;
+	long *a = arguments(thread_index, 8, &count, initialize);
+	long chosen[6];
+	short roles = 0;
+	boolean started = FALSE;
+
+	if (!a)
+		return;
+	for (k = 2; k < count && roles < (short)NUMBEROF(chosen); k++)
+	{
+		long actors[RT_MAXIMUM_ACTORS];
+		short actor_count = actors_of(a[k], actors, RT_MAXIMUM_ACTORS);
+
+		chosen[roles] = NONE;
+		for (n = 0; n < actor_count && chosen[roles] == NONE; n++)
+		{
+			if (actor_alive(actors[n]) && !command_script_of_actor(actors[n]))
+				chosen[roles] = actors[n];
+		}
+		if (chosen[roles] == NONE)
+			break;
+		roles++;
+	}
+	if (count > 2 && roles == count - 2)
+	{
+		for (k = 0; k < roles; k++)
+			command_script_run(chosen[k], argument_short(a[1]), NONE);
+		started = TRUE;
+		rt.scenes++;
+	}
+	hs_return(thread_index, value_boolean(started));
+	(void)function_index;
+}
+
+/* (object_get_ai <object>): the actor driving the unit (NONE) */
+H2_ALIGN static void object_get_ai_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	long result = NONE;
+
+	if (!a)
+		return;
+	data_iterator_new(&iterator, actor_data);
+	while (count > 0 && a[0] != NONE && result == NONE && (actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (actor->meta.unit_index == a[0] && actor_alive(iterator.datum_index))
+			result = RT_AI_ACTOR | (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) & 0xFFFF);
+	}
+	hs_return(thread_index, result);
+	(void)function_index;
+}
+
+/* (cs_approach_player <distance> <maximum distance> <follow distance>): the
+actor goes to the nearest player until within the distance of it - the
+player's place followed each tick (a driver drives there) -, or given up
+when the player is beyond the maximum distance or after a while */
+H2_ALIGN static void cs_approach_player_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
+	long *a;
+	struct rt_command_script *c;
+	long players[16];
+	short player_count, k;
+	real_point3d origin, best_point;
+	real best = 1.0e18f, distance;
+
+	if (!started)
+		return;
+	if (initialize)
+		*started = NONE;
+	a = arguments(thread_index, 3, &count, initialize);
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	player_count = player_units(players, 16);
+	if (!c || !command_script_unit_origin(c, &origin) || !player_count)
+	{
+		if (c)
+			c->flags &= ~CS_MOVE;
+		hs_return(thread_index, 0);
+		return;
+	}
+	for (k = 0; k < player_count; k++)
+	{
+		real_point3d p;
+		real d;
+
+		object_get_origin(players[k], &p);
+		d = distance_squared(&origin, &p);
+		if (d < best)
+			best = d, best_point = p;
+	}
+	distance = (real)sqrt(best);
+	if (*started == NONE)
+		*started = game_time_get();
+	if ((count > 0 && distance <= argument_real(a[0])) || (count > 1 && argument_real(a[1]) > 0.0f && distance > argument_real(a[1])) ||
+		game_time_get() - *started > RT_GO_TO_TIMEOUT)
+	{
+		c->flags &= ~CS_MOVE;
+		hs_return(thread_index, 0);
+		return;
+	}
+	c->flags |= CS_MOVE;
+	c->flags &= ~CS_MOVE_BY;
+	c->move_point = best_point;
+	c->move_surface = NONE;
+	hs_runtime_thread_sleep(thread_index, 1);
+	(void)function_index;
+}
+
 /* ---------- the runtime: the table and the update */
 
 static struct h2_scripts_native const ai_natives[] =
 {
 	{ "ai_place", _hs_type_void, ai_place_evaluate, NONE, { 0 } },
 	{ "ai_living_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
+	{ "ai_scene", _hs_type_boolean, ai_scene_evaluate, NONE, { 0 } },
+	{ "object_get_ai", _hs_type_ai, object_get_ai_evaluate, NONE, { 0 } },
+	{ "cs_approach_player", _hs_type_void, cs_approach_player_evaluate, NONE, { 0 } },
 	{ "ai_nonswarm_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
 	{ "ai_swarm_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
 	{ "ai_spawn_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
@@ -5006,6 +5277,30 @@ H2_ALIGN struct h2_scripts_native const *h2_ai_natives(
 {
 	*count = (long)NUMBEROF(ai_natives);
 	return ai_natives;
+}
+
+/* (h2_scripts.c's vehicle_unload) the carrier's cargo at seats whose label
+holds the name let go (falling to the ground with its crew): how many */
+H2_ALIGN short h2_ai_vehicle_unload_cargo(
+	long vehicle_index,
+	char const *seat_name)
+{
+	short n, count = 0;
+
+	for (n = 0; n < rt.cargo_count;)
+	{
+		if (rt.cargo[n].carrier == vehicle_index && (!seat_name || !seat_name[0] || strstr(rt.cargo[n].label, seat_name)))
+		{
+			if (object_try_and_get(rt.cargo[n].cargo))
+				count++;
+			rt.cargo[n] = rt.cargo[--rt.cargo_count];
+			continue;
+		}
+		n++;
+	}
+	if (count && getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: vehicle_unload %s: %d cargo let go", seat_name ? seat_name : "", count);
+	return count;
 }
 
 /* ---------- the runtime: scripted fliers */
@@ -5130,6 +5425,8 @@ static void flyers_update(void)
 		driver = object && object->object.type == _object_type_vehicle ? unit_get(f->vehicle)->unit.driver_object_index : NONE;
 		if (!object || driver == NONE || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 		{
+			/* (its cargo let go with it) */
+			h2_ai_vehicle_unload_cargo(f->vehicle, NULL);
 			f->used = FALSE;
 			continue;
 		}
@@ -5250,15 +5547,55 @@ static void flyers_update(void)
 			memcpy(f->riders, now, sizeof(now[0]) * now_count);
 			f->rider_count = now_count;
 		}
+		{
+			/* (its cargo held at its cargo seats' markers - their place in
+			the craft's frame before the move, put in its frame after it) */
+			real_vector3d left = { -forward.j, forward.i, 0.0f };
+			real_vector3d old_forward = object->object.forward, old_up = object->object.up, old_left;
+			short q;
+
+			old_left.i = old_up.j * old_forward.k - old_up.k * old_forward.j;
+			old_left.j = old_up.k * old_forward.i - old_up.i * old_forward.k;
+			old_left.k = old_up.i * old_forward.j - old_up.j * old_forward.i;
+			for (q = 0; q < rt.cargo_count; q++)
+			{
+				struct object_marker marker;
+				real_vector3d d;
+				real lx, ly, lz;
+				real_point3d at;
+				struct object_datum *cargo;
+
+				if (rt.cargo[q].carrier != f->vehicle || !(cargo = object_try_and_get(rt.cargo[q].cargo)))
+					continue;
+				/* (a marker the model lacks: the craft's origin, under it) */
+				if (object_get_marker_by_name(f->vehicle, rt.cargo[q].marker, &marker, 1) < 1)
+				{
+					marker.matrix.position = origin;
+					marker.matrix.position.z -= 1.0f;
+					if (!rt.cargo_marker_missing++ && getenv("HALO_H2_AI_DEBUG"))
+						platform_log("h2 ai: cargo seat %s: no marker '%s' on its carrier", rt.cargo[q].label, rt.cargo[q].marker);
+				}
+				d.i = marker.matrix.position.x - origin.x, d.j = marker.matrix.position.y - origin.y, d.k = marker.matrix.position.z - origin.z;
+				lx = d.i * old_forward.i + d.j * old_forward.j + d.k * old_forward.k;
+				ly = d.i * old_left.i + d.j * old_left.j + d.k * old_left.k;
+				lz = d.i * old_up.i + d.j * old_up.j + d.k * old_up.k;
+				at.x = next.x + lx * forward.i + ly * left.i + lz * up.i;
+				at.y = next.y + lx * forward.j + ly * left.j + lz * up.j;
+				at.z = next.z + lx * forward.k + ly * left.k + lz * up.k;
+				object_set_position(rt.cargo[q].cargo, &at, &forward, &up);
+				cargo->object.translational_velocity = step;
+				cargo->object.angular_velocity.i = cargo->object.angular_velocity.j = cargo->object.angular_velocity.k = 0.0f;
+			}
+		}
 		object_set_position(f->vehicle, &next, &forward, &up);
 		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 60 == 0)
 		{
 			real_point3d seat;
 
 			object_get_origin(driver, &seat);
-			platform_log("h2 ai: flier %s at %.2f %.2f %.2f facing %.2f %.2f, speed %.3f (top %.3f), %s; its pilot at %.2f %.2f %.2f",
+			platform_log("h2 ai: flier %s at %.2f %.2f %.2f facing %.2f %.2f, speed %.3f (top %.3f), %s; its pilot at %.2f %.2f %.2f; %d riders, %d cargo",
 				tag_get_name(object->definition_index), next.x, next.y, next.z, forward.i, forward.j, f->speed, top,
-				moving ? "flying" : "hovering", seat.x, seat.y, seat.z);
+				moving ? "flying" : "hovering", seat.x, seat.y, seat.z, f->rider_count, rt.cargo_count);
 		}
 		object->object.translational_velocity = step;
 		object->object.angular_velocity.i = object->object.angular_velocity.j = object->object.angular_velocity.k = 0.0f;
@@ -5293,6 +5630,7 @@ H2_ALIGN void h2_ai_game_state_reverted(
 	for (i = 0; i < RT_MAXIMUM_FLYERS; i++)
 		rt.flyers[i].used = FALSE;
 	rt.dropped_count = 0;
+	rt.cargo_count = 0;
 	rt.watched_count = 0;
 	rt.last_report_time = 0;
 	platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
