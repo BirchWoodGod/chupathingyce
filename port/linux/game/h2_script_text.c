@@ -31,11 +31,14 @@ Nothing of Halo 2's text is kept in the code: it is read at run time.
 #include "text/draw_string.h"
 #include "interface/interface.h"
 #include "interface/hud_draw.h"
+#include "interface/hud_messaging.h"
+#include "game/players.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "h2_menu.h"
 
 #undef malloc
 #undef free
@@ -47,6 +50,7 @@ Nothing of Halo 2's text is kept in the code: it is read at run time.
 void platform_log(char const *format, ...);
 long game_time_get(void);
 long hud_get_font_index(void);
+int config_boolean(const char *name);
 void rasterizer_draw_unicode_string(rectangle2d const *bounds, rectangle2d const *clip, point2d *cursor_reference, short height_adjust,
 	wchar_t const *string);
 boolean cinematic_in_progress(void);
@@ -71,6 +75,14 @@ enum
 	OBJECTIVE_TICKS = 6 * 30,
 	FADE_TICKS = 15,
 };
+
+/* (the screen's height in a title's font units: Halo 2's 480 lines at
+MCC's doubled fonts, larger as the Xbox's capture shows them) */
+#define H2_TEXT_TITLE_UNITS 740.0f
+/* (the chapter titles' Conduit larger still; a cutscene's letterbox bars,
+a part of the screen each, the location cards' box within the picture) */
+#define H2_TEXT_CHAPTER_SCALE 1.3f
+#define H2_TEXT_LETTERBOX 0.14f
 
 /* ---------- globals */
 
@@ -101,6 +113,7 @@ static struct
 		justification (0 left, 1 right, 2 centred) */
 		short bounds[4];
 		short justification;
+		short font;                /* (Halo 2's font table's: 2 the location cards', 9 the chapter titles') */
 	} titles[MAXIMUM_TITLES];
 	long title_count;
 	short title_shown;
@@ -112,6 +125,13 @@ static struct
 	objective colours' uptime ticks (Halo 2's 0: none - its objectives are
 	the pause screen's); NONE not read (this file's 6 s) */
 	long objective_ticks;
+	/* "Updating profile... done" as a campaign level starts, as Halo 2
+	says it saving the profile's progress: its words (the HUD messages'
+	hud_saving_begin, MCC's "(Do not turn off ...)" left out), where it is
+	(0 none, 1 to say, 2 said, done to say, 3 done) and when said */
+	wchar_t profile_words[128];
+	long profile_state;
+	long profile_said;
 } h2_text;
 
 /* ---------- private code */
@@ -230,6 +250,15 @@ static void text_from_utf8(char const *utf8, wchar_t *out, long out_size)
 		}
 		if (c == '\r')
 			continue;
+		/* (Halo 2's line break in a string: "|n") */
+		if (c == '|' && *p == 'n')
+		{
+			p++;
+			while (n > 0 && out[n - 1] == ' ')
+				n--;
+			out[n++] = '\n';
+			continue;
+		}
 		if (c == ' ' && (n == 0 || out[n - 1] == ' ' || out[n - 1] == '\n'))
 			continue;
 		out[n++] = (wchar_t)(c > 0xFFFF ? '?' : c);
@@ -358,6 +387,27 @@ H2_ALIGN void h2_script_text_load(struct h2_cache *cache)
 		}
 	}
 	h2_text.loaded = TRUE;
+	h2_text.profile_state = 0;
+	{
+		char const *saving = string_named("hud_saving_begin");
+		char const *path = h2_cache_scenario_path(cache);
+
+		if (saving && saving[0] && path && !strncmp(path, "scenarios\\solo\\", 15))
+		{
+			char words[128];
+			char const *open = strstr(saving, " (");
+			char const *close = open ? strchr(open, ')') : NULL;
+
+			if (open && close)
+				snprintf(words, sizeof(words), "%.*s%s", (int)(open - saving), saving, close + 1);
+			else
+				snprintf(words, sizeof(words), "%s", saving);
+			text_from_utf8(words, h2_text.profile_words, (long)NUMBEROF(h2_text.profile_words));
+			h2_text.profile_state = 1;
+		}
+		else
+			platform_log("h2 text: no profile message (%s, %s)", saving ? saving : "no hud_saving_begin", path ? path : "?");
+	}
 	/* the chapter titles: their text by name, colour and timing */
 	h2_text.title_shown = NONE;
 	if (h2_cache_tag_get(cache, scenario, &tag))
@@ -387,7 +437,12 @@ H2_ALIGN void h2_script_text_load(struct h2_cache *cache)
 				h2_text.titles[i].fade_in = times[0], h2_text.titles[i].up = times[1], h2_text.titles[i].fade_out = times[2];
 				memcpy(h2_text.titles[i].bounds, t + 4, 8);
 				memcpy(&h2_text.titles[i].justification, t + 0xC, 2);
+				memcpy(&h2_text.titles[i].font, t + 0xE, 2);
 				h2_text.title_count = i + 1;
+				if (getenv("HALO_H2_TITLE_LOG"))
+					platform_log("h2 text: title %ld %s \"%s\" bounds %d %d %d %d justification %d font %d", i, name, text ? text : "",
+						h2_text.titles[i].bounds[0], h2_text.titles[i].bounds[1], h2_text.titles[i].bounds[2], h2_text.titles[i].bounds[3],
+						h2_text.titles[i].justification, (int)(short)(t[0xE] | t[0xF] << 8));
 			}
 		}
 	}
@@ -539,6 +594,10 @@ boolean h2_script_text_subtitle(char const *name, real seconds)
 
 	if (!text)
 		return FALSE;
+	/* (subtitles off - Halo 2's profiles' default, game.h2_subtitles -:
+	the line known, not shown) */
+	if (!config_boolean("game.h2_subtitles"))
+		return TRUE;
 	text_from_utf8(text, h2_text.subtitle, TEXT_CHARACTERS);
 	h2_text.subtitle_until = game_time_get() + (long)(seconds * 30.0f + 0.5f);
 	return TRUE;
@@ -745,6 +804,34 @@ void h2_script_text_draw(short local_player_index)
 	(void)local_player_index;
 	if (!h2_text.loaded)
 		return;
+	/* ("Updating profile..." a second into the level's play - after its
+	opening cutscene -, "... done" a second and a half on, on each local
+	player's HUD messages) */
+	if (local_player_index == 0 && (h2_text.profile_state == 1 || h2_text.profile_state == 2) && !cinematic_in_progress() && now >= 30 &&
+		(h2_text.profile_state == 1 || now - h2_text.profile_said >= 45))
+	{
+		wchar_t message[160];
+		char const *done = " done";
+		short k, n;
+
+		/* (by hand: this engine's wide formatting is MSVC's, 16-bit) */
+		for (n = 0; h2_text.profile_words[n] && n < (short)NUMBEROF(message) - 8; n++)
+			message[n] = h2_text.profile_words[n];
+		for (k = 0; h2_text.profile_state == 2 && done[k]; k++)
+			message[n++] = (wchar_t)done[k];
+		message[n] = 0;
+		/* ("... done" in the place of "...", as the checkpoints' say it) */
+		if (h2_text.profile_state == 2)
+			scripted_hud_messages_clear();
+		for (k = 0; k < MAXIMUM_LOCAL_PLAYERS; k++)
+		{
+			if (local_player_get_player_index(k) != NONE)
+				hud_print_message(k, message);
+		}
+		platform_log("h2 text: updating profile%s at tick %ld", h2_text.profile_state == 2 ? "... done" : "...", now);
+		h2_text.profile_said = now;
+		h2_text.profile_state++;
+	}
 	/* (a test: HALO_H2_TITLE_AT="tick:title" shows that title then) */
 	{
 		static long shown_at = NONE;
@@ -795,13 +882,35 @@ void h2_script_text_draw(short local_player_index)
 			/* (none or white: MCC's light grey) */
 			if (text_red + text_green + text_blue < 0.05f || text_red + text_green + text_blue > 2.9f)
 				text_red = text_green = text_blue = 0.8f;
-			text_title_style = TRUE;
-			if (top < bottom && x0 < right)
-				text_draw(title->text, x0, right, top, height, justification, alpha);
-			else
-				text_draw(title->text, (short)(x0 + width / 8), (short)(x1 - width / 8), (short)(y0 + height * 3 / 5), height, 2, alpha);
+			/* (in Halo 2's own face from the level's menu file, as the
+			Xbox's: the last line's baseline on the box's bottom - in a
+			cutscene, the box within the letterbox's picture) */
+			{
+				char ascii[TEXT_CHARACTERS];
+				long k;
+				real picture_top = (real)y0, picture = (real)height;
+				boolean drawn;
+
+				if (cinematic_in_progress())
+					picture_top += H2_TEXT_LETTERBOX * (real)height, picture *= 1.0f - 2.0f * H2_TEXT_LETTERBOX;
+				for (k = 0; title->text[k] && k < TEXT_CHARACTERS - 1; k++)
+					ascii[k] = title->text[k] == '\n' || (title->text[k] >= 0x20 && title->text[k] < 0x100) ? (char)title->text[k] : '?';
+				ascii[k] = 0;
+				drawn = x0 < right && h2_menu_hud_text(title->font, ascii, (real)x0, (real)right,
+					picture_top + picture - (real)title->bounds[2] * picture / 480.0f, justification, text_red, text_green, text_blue, alpha,
+					(real)height / H2_TEXT_TITLE_UNITS * (title->font == 9 ? H2_TEXT_CHAPTER_SCALE : 1.0f));
+				/* (no such face: this engine's small one, from the box's top) */
+				if (!drawn)
+				{
+					text_title_style = TRUE;
+					if (top < bottom && x0 < right)
+						text_draw(title->text, x0, right, top, height, justification, alpha);
+					else
+						text_draw(title->text, (short)(x0 + width / 8), (short)(x1 - width / 8), (short)(y0 + height * 3 / 5), height, 2, alpha);
+					text_title_style = FALSE;
+				}
+			}
 			text_red = text_green = text_blue = 1.0f;
-			text_title_style = FALSE;
 		}
 	}
 	if (cinematic_in_progress())

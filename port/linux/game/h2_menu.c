@@ -573,7 +573,9 @@ static void h2_menu_draw_text(struct h2_menu_frame const *frame, struct h2_menu_
 	right = x + (real)(t->bounds[1] < t->bounds[3] ? t->bounds[3] : t->bounds[1]);
 	top = y + (real)(t->bounds[0] > t->bounds[2] ? t->bounds[0] : t->bounds[2]);
 	bottom = y + (real)(t->bounds[0] > t->bounds[2] ? t->bounds[2] : t->bounds[0]);
-	line_height = (real)(font->ascent + font->descent + font->leading);
+	/* (the lines closer than the menus' - their ascent and descent, no leading -
+	as the Xbox's location cards) */
+	line_height = (real)(font->ascent + font->descent) * 0.85f;
 	baseline = top - (real)font->ascent;
 	color = h2_menu_color(alpha * t->color[0], t->color[1], t->color[2], t->color[3]);
 	while (*text && baseline - (real)font->descent >= bottom - 0.5f * line_height)
@@ -2025,6 +2027,64 @@ boolean h2_menu_pause_open(void)
 	if (h2_menu.pause_paused)
 		game_time_set_paused(TRUE);
 	platform_log("h2 pause: %s opened (%ld items)", h2_menu.file->screens[screen].name, h2_menu.file->screens[screen].item_count);
+	return TRUE;
+}
+
+boolean h2_menu_hud_text(short custom_font, char const *text, real x0, real x1, real bottom, short justification, real red,
+	real green, real blue, real alpha, real scale)
+{
+	char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	struct h2_menu_file_font const *font = NULL;
+	struct bitmap_data *page = NULL;
+	struct h2_menu_frame frame;
+	long k, lines = 1, line;
+	real line_height;
+	char const *p;
+
+	if (!text || !text[0] || alpha <= 0.0f || scale <= 0.0f || !name || strncmp(name, "h2\\", 3) || h2_menu.lobby_loading)
+		return FALSE;
+	h2_menu_load();
+	if (!h2_menu.loaded)
+		return FALSE;
+	for (k = 0; k < h2_menu.file->font_count; k++)
+	{
+		if (h2_menu.file->fonts[k].custom_font == custom_font)
+		{
+			font = &h2_menu.file->fonts[k];
+			page = h2_menu_bitmap(h2_menu.font_tags[k]);
+			break;
+		}
+	}
+	if (!font || !page || !font->page_width || !font->page_height)
+		return FALSE;
+	for (p = text; *p; p++)
+		lines += *p == '\n';
+	line_height = (real)(font->ascent + font->descent + font->leading);
+	frame.x = 0.0f, frame.y = 0.0f, frame.scale = scale;
+	for (line = 0, p = text; line < lines; line++)
+	{
+		long length = 0;
+		real width, pen, baseline;
+		int shadow;
+
+		while (p[length] && p[length] != '\n')
+			length++;
+		width = h2_menu_text_width(font, p, length) * scale;
+		pen = justification == 0 ? x0 : justification == 1 ? x1 - width : 0.5f * (x0 + x1 - width);
+		/* (the last line's baseline on the bottom) */
+		baseline = bottom - (real)(lines - 1 - line) * line_height * scale;
+		/* (a soft shadow under it, as Halo 2's) */
+		for (shadow = 1; shadow >= 0; shadow--)
+		{
+			pixel32 color = shadow ? h2_menu_color(alpha * 0.6f, 0.0f, 0.0f, 0.0f) : h2_menu_color(alpha, red, green, blue);
+
+			h2_menu_draw_line(&frame, font, page, p, length, (pen + (real)shadow * 1.5f) / scale, -(baseline + (real)shadow * 1.5f) / scale,
+				color);
+		}
+		p += length;
+		if (*p == '\n')
+			p++;
+	}
 	return TRUE;
 }
 

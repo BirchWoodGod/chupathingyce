@@ -1224,7 +1224,14 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		short pause = build->multiplayer ? H2_MENU_SCREEN_MP_PAUSE : H2_MENU_SCREEN_SP_PAUSE;
 
 		if (have_fonts)
+		{
 			h2m_screen(build, menu, fonts, pause);
+			/* (the HUD's titles' faces - the location cards' Handel Gothic,
+			the chapter titles' Conduit (font table 2 and 9) -, drawn by
+			h2_script_text.c through h2_menu_hud_text) */
+			h2m_font(build, menu, fonts, 2);
+			h2m_font(build, menu, fonts, 9);
+		}
 		CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 		snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 		if ((file = fopen(path, "wb")) != NULL)
