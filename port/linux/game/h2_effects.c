@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 18,   /* (18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 19,   /* (19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -2310,6 +2310,19 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			effect = h2fx_effect_for(build, type, NONE);
 		else if (a.group_tag == 'lens' && group == 'vehi')
 			effect = h2fx_glint_for(build, type, marker);
+		else if (a.group_tag == 'lens')
+		{
+			/* (a lens flare on a projectile or a level object - the Ghost's
+			and Banshee's bolts', a lamp's: a light of the flare alone, as
+			Halo 2's attached flare is; one scaled by a function this
+			engine's object has not - a plasma weapon's heat vents by its
+			readiness - left out) */
+			short light = scale[0] || group == 'weap' || getenv("HALO_H2_NO_ATTACHED_FLARES") ? NONE : h2fx_light_for(build, type);
+
+			if (light != NONE)
+				h2fx_attachment_add(build, tag, name, group, NONE, NONE, light, NONE, marker, scale);
+			continue;
+		}
 		else if (a.group_tag == 'cont')
 			contrail = h2fx_contrail_for(build, type);
 		else if (a.group_tag == 'MGS2')
@@ -2609,6 +2622,24 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			sparks: "the ghost is missing its explosion effects", the owner) */
 			destroyed = "effects\\objects\\vehicles\\ghost\\hull_destroyed_damage";
 			damaged = "effects\\objects\\vehicles\\ghost\\perm_hull_med_damage";
+		}
+		/* (its gun's bolt - the Ghost's and Banshee's plasma, the Warthog's
+		chaingun rounds, the Scorpion's shell: Halo 2's projectile's
+		impacts, detonation and attachments (glows, flares, trails) on the
+		made gun's, "<name> gun bolt") */
+		if (h2v_kinds[v->kind].gun && !getenv("HALO_H2_NO_VEHICLE_GUN_EFFECTS"))
+		{
+			long gun = h2_cache_tag_find(cache, 'weap', h2v_kinds[v->kind].gun);
+			struct h2_cache_tag gt;
+			long barrel_count;
+			unsigned long barrels;
+
+			if (gun != NONE && h2_cache_tag_get(cache, gun, &gt) && h2_cache_block(cache, gt.address + 0x2D0, 0xEC, &barrel_count, &barrels) &&
+				barrel_count > 0)
+			{
+				snprintf(name, sizeof(name), "h2\\vehicles\\%s gun bolt", v->name);
+				h2fx_projectile_purposes(build, h2_cache_reference(cache, barrels + 0x8C), name);
+			}
 		}
 		/* (its second barrel's bomb: Halo 2's detonation - the Banshee's) */
 		if (v->gun2_projectile != NONE)
