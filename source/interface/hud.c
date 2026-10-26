@@ -598,6 +598,16 @@ static void hud_show_action_response(
 			hud_set_state_message(
 				render.local_player_index,
 				_hud_message_swap_weapon);
+#ifdef HALO_LINUX
+			/* port: (Halo 2's "take ally's weapon", players.c) a weapon an
+			ally holds: its words Halo 2's ps_swap_ai's (hud_messaging.c) */
+			{
+				extern boolean hud_h2_ally_swap[MAXIMUM_LOCAL_PLAYERS];
+
+				if (render.local_player_index >= 0 && render.local_player_index < MAXIMUM_LOCAL_PLAYERS)
+					hud_h2_ally_swap[render.local_player_index] = weapon->object.parent_object_index != NONE;
+			}
+#endif
 			if (icon != NULL)
 			{
 				hud_set_state_message_icon(

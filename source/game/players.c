@@ -1997,58 +1997,6 @@ static void players_compute_combined_pvs(
 	return;
 }
 
-#ifdef HALO_LINUX
-/* port: (a Halo 2 level) a seat a friendly AI rider was told to leave
-by a player's action: the player takes it as the rider is out (Halo 2's
-"X at a Marine's seat: he gets out, you get in" - the owner); a player's
-own each, NONE none, given up after 3 s or the player 1.5 world units from
-it */
-static struct
-{
-	long vehicle;
-	short seat;
-	long until;
-} player_evicted_seats[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
-static boolean player_evicted_seats_ready;
-
-static void player_evicted_seat_update(
-	long player_index)
-{
-	extern boolean h2_damage_rules(void);
-	extern long unit_seat_occupant(long vehicle_index, short seat_index);
-	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
-	struct player_datum *player = player_get(player_index);
-	struct unit_datum *unit;
-	struct object_datum *vehicle;
-
-	if (!player_evicted_seats_ready)
-	{
-		long i;
-
-		for (i = 0; i < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; i++)
-			player_evicted_seats[i].vehicle = NONE;
-		player_evicted_seats_ready = TRUE;
-	}
-	if (slot < 0 || slot >= HALO_PORT_MAXIMUM_NETWORK_PLAYERS || player_evicted_seats[slot].vehicle == NONE)
-		return;
-	if (player->unit_index == NONE || game_time_get() > player_evicted_seats[slot].until ||
-		!(vehicle = object_try_and_get(player_evicted_seats[slot].vehicle)) ||
-		TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) ||
-		(unit = unit_get(player->unit_index))->object.parent_object_index != NONE ||
-		distance3d(&unit->object.bounding_sphere_center, &vehicle->object.bounding_sphere_center) > vehicle->object.bounding_sphere_radius + 1.5f)
-	{
-		player_evicted_seats[slot].vehicle = NONE;
-		return;
-	}
-	if (unit_seat_occupant(player_evicted_seats[slot].vehicle, player_evicted_seats[slot].seat) == NONE &&
-		unit_can_enter_seat(player->unit_index, player_evicted_seats[slot].vehicle, player_evicted_seats[slot].seat, NULL))
-	{
-		unit_enter_seat(player->unit_index, player_evicted_seats[slot].vehicle, player_evicted_seats[slot].seat);
-		player_evicted_seats[slot].vehicle = NONE;
-	}
-}
-#endif
-
 static boolean player_handle_action(
 	long player_index)
 {
@@ -2134,27 +2082,10 @@ static boolean player_handle_action(
 			nearby_unit = unit_get(nearby_unit_index);
 			if (nearby_unit->unit.actor_index != NONE)
 			{
-#ifdef HALO_LINUX
-				extern boolean h2_damage_rules(void);
-
-				if (ai_try_vehicle_eviction(nearby_unit->unit.actor_index, player->unit_index, TRUE) && h2_damage_rules())
-				{
-					long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
-
-					player_evicted_seat_update(player_index);
-					if (slot >= 0 && slot < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
-					{
-						player_evicted_seats[slot].vehicle = player->action_object_index;
-						player_evicted_seats[slot].seat = player->action_seat_index;
-						player_evicted_seats[slot].until = game_time_get() + 3 * TICKS_PER_SECOND;
-					}
-				}
-#else
 				ai_try_vehicle_eviction(
 					nearby_unit->unit.actor_index,
 					player->unit_index,
 					TRUE);
-#endif
 			}
 		}
 		break;
@@ -3810,6 +3741,38 @@ static boolean player_handle_weapon_swap(
 	switch (player->action_result)
 	{
 	case _player_action_result_swap_for_weapon:
+#ifdef HALO_LINUX
+		/* port: (Halo 2's "take ally's weapon") a friendly AI's weapon: the
+		two exchanged - the ally takes the player's (player_examine_nearby_unit) */
+		{
+			struct object_datum *taken = object_try_and_get(player->action_object_index);
+			long ally_index = taken ? taken->object.parent_object_index : NONE;
+
+			if (ally_index != NONE && ally_index != player->unit_index && unit_try_and_get(ally_index))
+			{
+				long given = unit->unit.current_weapon_index >= 0 && unit->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT ?
+					unit->unit.weapon_object_indices[unit->unit.current_weapon_index] : NONE;
+				long taken_index = player->action_object_index;
+
+				if (given != NONE && unit_drop_current_weapon(ally_index, TRUE) && unit_drop_current_weapon(player->unit_index, TRUE))
+				{
+					unit_add_weapon_to_inventory(ally_index, given, TRUE);
+					if (unit_add_weapon_to_inventory(player->unit_index, taken_index, TRUE))
+					{
+						hud_picked_up_weapon(player->local_player_index, weapon_get(taken_index)->definition_index);
+						player_network_picked_up(player, player_index, _network_pickup_weapon, weapon_get(taken_index)->definition_index, 0);
+						player_control_unzoom(player->unit_index);
+					}
+					if (getenv("HALO_H2_AI_DEBUG") || getenv("HALO_LOG_BOARDING"))
+						platform_log("ally weapon: player %ld took %s from %08lx, gave %s", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index),
+							tag_get_name(object_get(taken_index)->definition_index), (unsigned long)ally_index,
+							tag_get_name(object_get(given)->definition_index));
+				}
+				result = TRUE;
+				break;
+			}
+		}
+#endif
 		if (unit_drop_current_weapon(player->unit_index, TRUE) &&
 			unit_add_weapon_to_inventory(
 				player->unit_index,
@@ -4104,6 +4067,44 @@ static void player_examine_nearby_unit(
 	long player_index,
 	long unit_index)
 {
+#ifdef HALO_LINUX
+	/* port: (a Halo 2 level) Halo 2's "take ally's weapon": a friendly AI
+	on foot beside the player, before him, holding a weapon not the kind
+	of the player's: the swap prompt for its weapon ("<button> to take
+	ally's <weapon>", Halo 2's HUD string ps_swap_ai and its kin), the
+	weapons exchanged when it is taken (player_handle_weapon_swap) */
+	extern boolean h2_damage_rules(void);
+	struct player_datum *player = player_get(player_index);
+	struct unit_datum *unit, *ally;
+	long ally_weapon, player_weapon;
+	real_vector3d to;
+
+	if (!h2_damage_rules() || player->unit_index == NONE || unit_index == player->unit_index || getenv("HALO_H2_NO_ALLY_WEAPONS"))
+		return;
+	unit = unit_get(player->unit_index);
+	ally = unit_get(unit_index);
+	if (ally->unit.player_index != NONE || ally->unit.actor_index == NONE || ally->object.parent_object_index != NONE ||
+		TEST_FLAG(ally->object.damage_flags, _object_dead_bit) ||
+		game_team_is_enemy(unit->object.owner_team_index, ally->object.owner_team_index) ||
+		ally->unit.current_weapon_index < 0 || ally->unit.current_weapon_index >= MAXIMUM_WEAPONS_PER_UNIT ||
+		unit->unit.current_weapon_index < 0 || unit->unit.current_weapon_index >= MAXIMUM_WEAPONS_PER_UNIT)
+	{
+		return;
+	}
+	ally_weapon = ally->unit.weapon_object_indices[ally->unit.current_weapon_index];
+	player_weapon = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
+	if (ally_weapon == NONE || player_weapon == NONE || !weapon_try_and_get(ally_weapon) || !weapon_try_and_get(player_weapon) ||
+		object_get(ally_weapon)->definition_index == object_get(player_weapon)->definition_index)
+	{
+		return;
+	}
+	/* (before him: within 60 degrees of where he looks) */
+	vector_from_points3d(&unit->object.bounding_sphere_center, &ally->object.bounding_sphere_center, &to);
+	to.k = 0.0f;
+	if (normalize3d(&to) <= 0.0f || dot_product3d(&to, &unit->unit.aiming_vector) < 0.5f)
+		return;
+	player_set_action_result(player_index, _player_action_result_swap_for_weapon, ally_weapon, NONE);
+#endif
 	return;
 }
 
@@ -4928,9 +4929,6 @@ void players_update_before_game(
 				{
 #ifdef HALO_LINUX
 					network_player_log_idle_action(iterator.datum_index, action->control_flags);
-#endif
-#ifdef HALO_LINUX
-					player_evicted_seat_update(iterator.datum_index);
 #endif
 					if (TEST_FLAG(action->control_flags, _unit_control_action_bit) &&
 						unit->object.parent_object_index == NONE &&
