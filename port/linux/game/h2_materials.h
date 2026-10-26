@@ -200,6 +200,40 @@ void h2_material_model_detail_alpha_write(
 	unsigned char *shader,
 	float alpha);
 
+/* (port) a Halo 2 object's change colours (its tag's change colors, 0xAC:
+primary, secondary..., their initial permutations: weight, lower and upper
+bound, variant name) as this engine's change colours C (the primary, the
+colour the model shaders' change colour masks take) and D (the secondary;
+A and B left out). Each colour's permutations a group per model variant
+the object can be made as: group 0 the model's default variant's - this
+engine's own form, weights rising to 1 -, group v (its variant number v,
+the hlmt's variant v - 1) with v added to its weights (objects.c picks
+within the object's variant's group, else group 0). A permutation is the
+variant's if it names it or names none, picked by its weight (all 0: each
+alike). FALSE when the tag has no change colour with a permutation */
+enum
+{
+	H2_CHANGE_COLOUR_PERMUTATIONS = 64,
+};
+
+struct h2_change_colour_permutation
+{
+	float weight;
+	float lower[3];
+	float upper[3];
+};
+
+struct h2_change_colours
+{
+	short count[4];         /* this engine's A B C D */
+	struct h2_change_colour_permutation permutations[4][H2_CHANGE_COLOUR_PERMUTATIONS];
+};
+
+boolean h2_change_colours_read(
+	struct h2_cache *cache,
+	long h2_object_tag,
+	struct h2_change_colours *colours);
+
 /* a glow Halo 2 colours by the object's health: its colour whole (colour,
 3 floats) - TRUE if the shader is one; a bloom shell not drawn */
 boolean h2_material_glow_colour(
