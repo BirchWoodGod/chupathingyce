@@ -1874,6 +1874,12 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 			char name[64];
 
 			h2fx_marker_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)k), name, sizeof(name));
+			/* (an impact's "forward" - the way the projectile went, into the
+			surface - is this engine's "incident": a decal along it meets
+			the surface; unmatched, a location is the first, "normal",
+			away from it - Halo 2's bullet holes made none) */
+			if (!strcmp(name, "forward") && !getenv("HALO_H2_FORWARD_AS_IS"))
+				snprintf(name, sizeof(name), "incident");
 			location_map[k] = h2fx_location(e, name);
 		}
 		if (location_count == 0)
@@ -3052,6 +3058,14 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 
 				if (h2fx_old_part_kept(e, group))
 					part_count++;
+				if (getenv("HALO_H2_EFFECTS_DUMP") && strstr(e->name, getenv("HALO_H2_EFFECTS_DUMP")))
+				{
+					unsigned char const *q = region_at(r, old_parts - r->link + H2FX_PART_SIZE * (unsigned long)n);
+
+					fprintf(stderr, "h2 effects: %s stand-in event %ld part %ld: %c%c%c%c flags %x velocity %.2f..%.2f cone %.2f radius %.2f..%.2f\n",
+						e->name, k, n, (int)(group >> 24), (int)(group >> 16 & 255), (int)(group >> 8 & 255), (int)(group & 255), read16(q + 6),
+						readf(q + 0x40), readf(q + 0x44), readf(q + 0x48), readf(q + 0x54), readf(q + 0x58));
+				}
 			}
 		}
 		/* (Halo 2's own parts of this event: its lights and decals) */
@@ -3118,9 +3132,10 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 			write32(o + 0x60, q->scale_a);
 			write32(o + 0x64, q->scale_b);
 			if (getenv("HALO_H2_EFFECTS_DUMP") && strstr(e->name, getenv("HALO_H2_EFFECTS_DUMP")))
-				fprintf(stderr, "h2 effects: %s event %ld part %ld: %c%c%c%c %d at location %d (of %ld), %ld parts in all\n", e->name, k, i,
-					(int)(q->group >> 24), (int)(q->group >> 16 & 255), (int)(q->group >> 8 & 255), (int)(q->group & 255), q->index,
-					q->location, e->location_count, part_count);
+				fprintf(stderr, "h2 effects: %s event %ld part %ld: %c%c%c%c %d at location %d (of %ld), flags %x velocity %.2f..%.2f "
+					"radius %.2f..%.2f, %ld parts in all\n", e->name, k, i, (int)(q->group >> 24), (int)(q->group >> 16 & 255),
+					(int)(q->group >> 8 & 255), (int)(q->group & 255), q->index, q->location, e->location_count, q->flags, q->velocity[0],
+					q->velocity[1], q->radius_modifier[0], q->radius_modifier[1], part_count);
 			i++;
 		}
 		/* Halo 2's particles: an entry each emitter of this event */
