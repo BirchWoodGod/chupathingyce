@@ -7269,8 +7269,19 @@ static void main_test_autoplay(
 				while ((object = object_iterator_next(&iterator)) != NULL)
 				{
 					real d = distance_squared3d(&object->object.position, &object_get(unit_index)->object.position);
+					long child;
+					boolean manned = FALSE;
 
-					if (d < nearest_distance)
+					/* (an empty one: the Banshee the mission waits for,
+					not the Phantom its pilots fly - 04a) */
+					for (child = object->object.first_child_object_index; child != NONE;
+						child = object_get(child)->object.next_object_index)
+					{
+						if (object_get(child)->object.type == _object_type_biped &&
+							!TEST_FLAG(object_get(child)->object.damage_flags, _object_dead_bit))
+							manned = TRUE;
+					}
+					if (!manned && d < nearest_distance)
 						nearest_distance = d, nearest = iterator.index;
 				}
 				if (nearest != NONE)

@@ -2122,6 +2122,22 @@ static void biped_falling_damage(
 		TEST_FLAG(biped->unit.flags, _unit_no_falling_damage_bit) ||
 		TEST_FLAG(definition->biped.flags, _biped_immune_to_falling_damage_bit);
 	falling_velocity = biped->object.translational_velocity.k;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's player is not hurt by falling while a
+	cutscene plays or he is outside the loaded BSP (04a's C04_intro moves the
+	level to a cinematic BSP his unit is outside of: it fell 80 ticks and
+	died of falling at maximum velocity, the cutscene reverted and was
+	skipped); the out-of-world rule in h2_scripts.c handles a real fall */
+	{
+		boolean h2_scripts_level(void);
+
+		if (biped->unit.player_index != NONE && h2_scripts_level() &&
+			(cinematic_in_progress() || biped->object.location.cluster_index == NONE))
+		{
+			immune = TRUE;
+		}
+	}
+#endif
 
 	if (!cheat.jetpack || biped->unit.player_index == NONE)
 	{
