@@ -3014,8 +3014,14 @@ when none is so named) */
 			node_make_inert(&c, node);
 			/* (the AI's constants Halo 2 keeps as engine globals: their
 			values, h2_ai.c) */
-			if (name && h2_ai_external_global_value(name, &value))
+			/* (ai_current_actor and ai_current_squad name an actor only as
+			an AI value: cast to an object list - Halo 2 casts AI to lists,
+			04a's volume tests - they stay the list's default, none) */
+			if (name && h2_ai_external_global_value(name, &value) &&
+				(node->type != _hs_type_object_list || strncmp(name, "ai_current_", 11)))
+			{
 				node->data = value;
+			}
 		}
 		else if (node->short_value < 0 || node->short_value >= scenario->hs_globals.count)
 			return FALSE;
