@@ -1493,23 +1493,116 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 	hs_return(thread_index, ticks);
 }
 
+/* the devices device_animate_position moves, in time as Halo 2 does:
+from where each was to the position over the seconds given (also a device
+in no position group - 03b's Scarab -, which device_set_desired_position
+cannot move) */
+enum { H2_DEVICE_ANIMATIONS = 64 };
+static struct
+{
+	long device_index;
+	real from, to;
+	long start, ticks;
+} h2_device_animations[H2_DEVICE_ANIMATIONS];
+
+static void device_animations_update(void)
+{
+	long now = game_time_get();
+	short k;
+
+	for (k = 0; k < H2_DEVICE_ANIMATIONS; k++)
+	{
+		real t;
+
+		if (h2_device_animations[k].device_index == NONE || !h2_device_animations[k].ticks)
+			continue;
+		if (!object_try_and_get(h2_device_animations[k].device_index) ||
+			!TEST_FLAG(_object_mask_device, object_get(h2_device_animations[k].device_index)->object.type))
+		{
+			h2_device_animations[k].ticks = 0;
+			continue;
+		}
+		t = (real)(now - h2_device_animations[k].start) / (real)h2_device_animations[k].ticks;
+		if (t >= 1.0f || t < 0.0f)
+		{
+			t = 1.0f;
+			h2_device_animations[k].ticks = 0;
+		}
+		device_set_actual_position(h2_device_animations[k].device_index,
+			h2_device_animations[k].from + (h2_device_animations[k].to - h2_device_animations[k].from) * t);
+	}
+}
+
+static void device_animation_start(long device_index, real to, real seconds)
+{
+	short k, free_slot = NONE;
+	long ticks = (long)(seconds * 30.0f + 0.5f);
+
+	for (k = 0; k < H2_DEVICE_ANIMATIONS; k++)
+	{
+		if (h2_device_animations[k].ticks && h2_device_animations[k].device_index == device_index)
+			break;
+		if (free_slot == NONE && !h2_device_animations[k].ticks)
+			free_slot = k;
+	}
+	if (k == H2_DEVICE_ANIMATIONS)
+		k = free_slot;
+	if (ticks <= 0 || k == NONE)
+	{
+		if (k != NONE)
+			h2_device_animations[k].ticks = 0;
+		device_set_actual_position(device_index, to);
+		return;
+	}
+	h2_device_animations[k].device_index = device_index;
+	h2_device_animations[k].from = device_get_position(device_index);
+	h2_device_animations[k].to = to;
+	h2_device_animations[k].start = game_time_get();
+	h2_device_animations[k].ticks = ticks;
+}
+
 /* device_animate_position (device position seconds acceleration
-deceleration interpolate): the device moved to the position at its own
-speed (Halo 2 times it; this engine's devices move at their definitions'
-rate) */
+deceleration interpolate): the device moved to the position over the
+seconds (its group, if it has one, told too, so it stays there) */
 H2_ALIGN static void device_animate_position_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
 
 	if (!a)
 		return;
-	if (a[0] != NONE)
+	if (a[0] != NONE && object_try_and_get(a[0]))
+	{
+		device_animation_start(a[0], argument_real(a, 1), argument_real(a, 2));
+		/* (a device a script animates keeps updating outside the players'
+		view and the loaded BSP: 03b's Scarab, teleported to where it waits
+		on the next BSP's street, was deactivated and never moved, its
+		script waiting on its position for ever - Halo 2's pvs_set_object
+		keeps it going) */
+		object_set_automatic_deactivation(a[0], FALSE);
 		device_set_desired_position(a[0], argument_real(a, 1));
+	}
 	hs_return(thread_index, 0);
 }
 
-/* device_set_position_track (device track interpolation): the device's
-one position animation kept (this engine's devices have one); true */
+/* device_set_position_track (device track interpolation): a new track
+starts at its beginning (this engine's devices have one animation: the
+position goes back to 0, so a script's track-by-track walk - set track,
+animate to 1, wait for 1 - waits on each in turn); true */
+H2_ALIGN static void device_set_position_track_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get(a[0]))
+	{
+		object_set_automatic_deactivation(a[0], FALSE);
+		device_animation_start(a[0], 0.0f, 0.0f);
+	}
+	hs_return(thread_index, return_boolean(TRUE));
+}
+
+/* (the other functions that only return true) */
 H2_ALIGN static void true_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
@@ -2323,7 +2416,7 @@ static struct native_function const native_functions[] =
 	{ "hud_enable_training", _hs_type_void, nothing_evaluate, 1, { _hs_type_boolean } },
 	{ "device_animate_position", _hs_type_void, device_animate_position_evaluate, 6,
 		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_boolean } },
-	{ "device_set_position_track", _hs_type_boolean, true_evaluate, 3, { _hs_type_device, _hs_type_string, _hs_type_real } },
+	{ "device_set_position_track", _hs_type_boolean, device_set_position_track_evaluate, 3, { _hs_type_device, _hs_type_string, _hs_type_real } },
 	{ "sound_impulse_start", _hs_type_void, sound_impulse_start_evaluate, 3, { _hs_type_sound, _hs_type_object, _hs_type_real } },
 	{ "sound_impulse_start_effect", _hs_type_void, sound_impulse_start_evaluate, 4,
 		{ _hs_type_sound, _hs_type_object, _hs_type_real, _hs_type_string } },
@@ -3173,6 +3266,7 @@ void h2_scripts_update(void)
 	h2_ai_update();
 	if (!h2_scripts_globals.count)
 		return;
+	device_animations_update();
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
 	h2_cinematics_update();
@@ -3198,6 +3292,7 @@ void h2_scripts_update(void)
 void h2_scripts_dispose_from_old_map(void)
 {
 	h2_ai_dispose_from_old_map();
+	memset(h2_device_animations, 0, sizeof(h2_device_animations));
 	report("map left");
 	h2_scripts_runtime_cache_close();
 	h2_scripts_globals.count = 0;
