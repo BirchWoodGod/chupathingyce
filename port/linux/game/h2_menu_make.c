@@ -57,7 +57,13 @@ enum
 	H2M_TEXT_SIZE = 0x2C,
 	H2M_BITMAP_SIZE = 0x38,
 	H2M_SKIN_ARROWS = 0x04,
+	H2M_SKIN_UP_ARROW = 0x0C,
+	H2M_SKIN_DOWN_ARROW = 0x10,
 	H2M_SKIN_ANIMATIONS = 0x14,
+	H2M_WIGL_PROJECTION = 0x64,
+	H2M_WIGL_MOTIONS = 0x120,
+	H2M_MOTION_SIZE = 0x2C,
+	H2M_KEYFRAME_SIZE = 0x14,
 	H2M_SKIN_TEXTS = 0x1C,
 	H2M_SKIN_BITMAPS = 0x24,
 	H2M_ANIMATION_SIZE = 0x14,
@@ -138,8 +144,18 @@ H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image
 	unsigned short format;
 	unsigned char *pixels, *canvas, *out;
 
-	snprintf(path, (size_t)path_size, "h2\\menu\\%s#%d", bitmap_tag != NONE ? tag_short_name(h2_cache_tag_name(cache, bitmap_tag)) : "",
-		image);
+	/* (named by its folder and its own name: the list skins' "arrows" are
+	several bitmaps) */
+	{
+		char const *name = bitmap_tag != NONE ? h2_cache_tag_name(cache, bitmap_tag) : "";
+		char const *last = strrchr(name, '\\');
+		long end = last ? (long)(last - name) : 0, start = end;
+
+		while (start > 0 && name[start - 1] != '\\')
+			start--;
+		snprintf(path, (size_t)path_size, "h2\\menu\\%.*s%s%.30s#%d", (int)MIN(16, end - start), name + start,
+			end > start ? "_" : "", last ? last + 1 : name, image);
+	}
 	for (i = 0; i < h2m.count && !h2m.fresh; i++)
 	{
 		if (h2m.images[i].bitmap_tag == bitmap_tag && h2m.images[i].image == image)
@@ -587,6 +603,7 @@ H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu,
 		bitmap->wraps[0] = readf(b + 0x10);
 		bitmap->wraps[1] = readf(b + 0x14);
 		bitmap->bias = read16(b + 0x20);
+		bitmap->animation = read16(b + 4);
 		bitmap->scale[0] = readf(b + 0x30);
 		bitmap->scale[1] = readf(b + 0x34);
 		if (tag == NONE || h2m_image(build, tag, bitmap->frame, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height,
@@ -641,6 +658,7 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 		}
 		string_id = read32(b + 0x24);
 		text->bias = read16(b + 0x28);
+		text->animation = read16(b + 4);
 		if (!(owner & H2_MENU_OWNER_SKIN))
 		{
 			size_t n;
@@ -667,6 +685,64 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 		text->font = h2m_font(build, menu, fonts, text->custom_font);
 		menu->text_count++;
 	}
+}
+
+/* the shared UI globals' element animations (wigl 0x120, 0x2C each: flags,
+the transition in's period 4 and keyframes 8, the transition out's 0x10
+and 0x14; a keyframe 0x14: alpha 4, x 8, y 0xC, z 0x10) - the in ones,
+the screens' texts, bitmaps and lists name them by index - and the
+projection plane's distance (wigl 0x64), into the menu */
+H2_ALIGN static void h2m_motions(struct build *build, struct h2_menu_file *menu)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag globals;
+	unsigned long motions;
+	long wigl = NONE, count, k;
+
+	for (k = 0; k < h2_cache_tag_count(cache) && wigl == NONE; k++)
+	{
+		struct h2_cache_tag c;
+
+		if (h2_cache_tag_get(cache, k, &c) && c.group_tag == 'wigl')
+			wigl = k;
+	}
+	if (wigl == NONE || !h2_cache_tag_get(cache, wigl, &globals))
+		return;
+	{
+		unsigned char const *p = h2_cache_at(cache, globals.address + H2M_WIGL_PROJECTION, 4);
+
+		menu->projection = p ? readf(p) : 0.0f;
+	}
+	if (!h2_cache_block(cache, globals.address + H2M_WIGL_MOTIONS, H2M_MOTION_SIZE, &count, &motions))
+		return;
+	for (k = 0; k < count && menu->motion_count < H2_MENU_MAXIMUM_MOTIONS; k++)
+	{
+		struct h2_menu_file_motion *motion = &menu->motions[menu->motion_count++];
+		unsigned char const *a = h2_cache_at(cache, motions + H2M_MOTION_SIZE * (unsigned long)k, H2M_MOTION_SIZE);
+		unsigned long keyframes;
+		long frames, f;
+
+		memset(motion, 0, sizeof(*motion));
+		if (!a || !h2_cache_block(cache, motions + H2M_MOTION_SIZE * (unsigned long)k + 8, H2M_KEYFRAME_SIZE, &frames, &keyframes) ||
+			frames < 1)
+		{
+			continue;
+		}
+		motion->period = (long)read32(a + 4);
+		for (f = 0; f < frames && f < H2_MENU_MOTION_KEYFRAMES; f++)
+		{
+			unsigned char const *q = h2_cache_at(cache, keyframes + H2M_KEYFRAME_SIZE * (unsigned long)f, H2M_KEYFRAME_SIZE);
+
+			if (!q)
+				break;
+			motion->alpha[f] = readf(q + 4);
+			motion->x[f] = readf(q + 8);
+			motion->y[f] = readf(q + 0xC);
+			motion->z[f] = readf(q + 0x10);
+			motion->count = (short)(f + 1);
+		}
+	}
+	platform_log("h2 menu: %ld element animations, projection plane %.0f", menu->motion_count, menu->projection);
 }
 
 /* a list skin (the shared UI globals' skins, wigl 0x138, by index) into the
@@ -713,6 +789,39 @@ H2_ALIGN static long h2m_skin(struct build *build, struct h2_menu_file *menu, ch
 		short height = (short)abs(menu->texts[k].bounds[0] - menu->texts[k].bounds[2]);
 
 		made->item_height = height > made->item_height ? height : made->item_height;
+	}
+	/* (its scroll arrows: the arrows bitmap's first image up, its second
+	down - or the first again -, at the up and down offsets) */
+	{
+		long arrows = h2_cache_reference(cache, skin_tag.address + H2M_SKIN_ARROWS);
+		int a;
+
+		for (a = 0; a < 2; a++)
+		{
+			unsigned char const *o = h2_cache_at(cache, skin_tag.address + (a ? H2M_SKIN_DOWN_ARROW : H2M_SKIN_UP_ARROW), 4);
+			struct h2_menu_file_bitmap *bitmap = &menu->bitmaps[menu->bitmap_count];
+
+			made->arrows[a] = NONE;
+			if (arrows == NONE || !o || menu->bitmap_count >= H2_MENU_MAXIMUM_BITMAPS)
+				continue;
+			memset(bitmap, 0, sizeof(*bitmap));
+			bitmap->owner = H2_MENU_OWNER_NONE;
+			bitmap->animation = NONE;
+			bitmap->frame = (short)a;
+			if (h2m_image(build, arrows, bitmap->frame, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height,
+				&bitmap->canvas_width, &bitmap->canvas_height) == NONE)
+			{
+				bitmap->frame = 0;
+				if (h2m_image(build, arrows, 0, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height,
+					&bitmap->canvas_width, &bitmap->canvas_height) == NONE)
+				{
+					continue;
+				}
+			}
+			made->arrow_offsets[a][0] = read16(o);
+			made->arrow_offsets[a][1] = read16(o + 2);
+			made->arrows[a] = (short)menu->bitmap_count++;
+		}
 	}
 	if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_ANIMATIONS, H2M_ANIMATION_SIZE, &count, &animations))
 	{
@@ -1177,6 +1286,7 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 	if (h2_cache_block(cache, panes + H2M_PANE_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
 		h2m_texts(build, menu, fonts, blocks, count, (unsigned char)index, first, strings);
 	screen->list_skin = NONE;
+	screen->list_animation = NONE;
 	if (h2_cache_block(cache, panes + H2M_PANE_LISTS, H2M_LIST_SIZE, &count, &blocks) && count > 0 &&
 		(p = h2_cache_at(cache, blocks, H2M_LIST_SIZE)) != NULL)
 	{
@@ -1184,6 +1294,8 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 		screen->list_visible = read16(p + 6);
 		screen->list_x = read16(p + 8);
 		screen->list_y = read16(p + 0xA);
+		screen->list_animation = read16(p + 0xC);
+		screen->list_delay = read16(p + 0xE);
 		screen->list_skin = (short)h2m_skin(build, menu, fonts, read16(p + 4));
 	}
 	if (index == H2_MENU_SCREEN_LEVELS || index == H2_MENU_SCREEN_MAP_SELECT)
@@ -1247,6 +1359,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	menu->signature = H2_MENU_FILE_SIGNATURE;
 	menu->version = H2_MENU_FILE_VERSION;
 	have_fonts = h2m_fonts_directory(build, fonts, sizeof(fonts));
+	h2m_motions(build, menu);
 	if (!have_fonts)
 		platform_log("h2 menu: no h2_fonts folder beside the maps (HALO_H2_FONTS names one): no words drawn");
 	/* (another level: its pause only - shared.map's screen, as the level's
