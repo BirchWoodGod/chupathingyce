@@ -6839,6 +6839,35 @@ static boolean main_test_bsp_reaches(
 	return (reached & (1UL << to)) != 0;
 }
 
+/* whether a trigger volume has a point in the loaded structure BSP (one
+attached to an object: wherever the object is) */
+static boolean main_test_volume_in_loaded_bsp(
+	struct scenario_trigger_volume const *volume)
+{
+	int i, j, k;
+	real_matrix4x3 matrix;
+
+	if (*(unsigned short const *)volume->unused == 0xB7B7 || volume->type == _scenario_trigger_volume_type_axis_aligned)
+		return TRUE;
+	matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+	for (i = 1; i < 10; i += 2)
+	{
+		for (j = 1; j < 10; j += 2)
+		{
+			for (k = 1; k < 10; k += 2)
+			{
+				real_point3d local = { volume->extents.i * i / 10.0f, volume->extents.j * j / 10.0f, volume->extents.k * k / 10.0f };
+				real_point3d world;
+
+				matrix4x3_transform_point(&matrix, &local, &world);
+				if (scenario_leaf_index_from_point(&world) != NONE)
+					return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
 /* (@autoplay: a scripted playthrough's next step) the players stood in a
 trigger volume a sleeping script waits for them in (hs_runtime.c), the one
 least often gone to, the mission's own threads first; one outside the loaded
@@ -6996,10 +7025,10 @@ static void main_test_autoplay(
 		visits[volumes[best]]++;
 		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
 			(int)visits[volumes[best]]);
-		/* (outside the loaded BSP: stood in it anyway the first times -
-		Halo 2's volumes are tested by position, the BSP loaded or not - then
-		a switch trigger pulled) */
-		if (!main_test_trigger_volume(volume->name, TRUE) && visits[volumes[best]] > 2)
+		/* (outside the loaded BSP: a switch trigger pulled instead - stood
+		there, the player falls out of the world and dies, reverting the level
+		(06a, 07a); the next step stands in it once its BSP is loaded) */
+		if (!main_test_volume_in_loaded_bsp(volume) || !main_test_trigger_volume(volume->name, TRUE))
 		{
 			char arguments[32];
 
