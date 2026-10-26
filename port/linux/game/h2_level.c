@@ -116,7 +116,7 @@ enum
 	XBOX_TAG_CACHE_ADDRESS = 0x803A6000UL,
 	/* (the tag cache's room for a level: the PC tier's 64 MB; the Vita
 	tier's fixed 22 MB, but on the builds that relocate their tags (the
-	Vita's) a large tag cache's 48 MB, made for a level that needs more than
+	Vita's) a large tag cache's 40 MB, made for a level that needs more than
 	the fixed one - cache/physical_memory_map.h. The level's header records
 	the room it needs at 0x730) */
 	XBOX_TAG_CACHE_SIZE = (unsigned long)TAG_CACHE_LARGE_MAXIMUM_SIZE,
@@ -300,12 +300,19 @@ struct material
 	double centroid[3];
 	float lowest;                   /* its vertices' lowest z (1e30 none yet) */
 	boolean decorator;              /* (its triangles are decorators': decorators_add) */
+	/* (the Vita tier, a campaign level: its five buffers put in the build's
+	spill file once its BSP is gathered, read back to be written - spill_*) */
+	boolean spilled;
+	unsigned long spill[5];
 };
 
 struct atlas
 {
 	unsigned char *rgb;   /* LIGHTMAP_ATLAS^2 * 3 */
 	long x, y, row;
+	/* (a full one put in the build's spill file: spill_*) */
+	boolean spilled;
+	unsigned long spill;
 };
 
 /* a model made from a Halo 2 render model: its parts, one a shader,
@@ -737,6 +744,155 @@ H2_ALIGN static void bytes_free(struct bytes *b)
 {
 	window_free(b->data, b->capacity);
 	memset(b, 0, sizeof(*b));
+}
+
+/* ---------- private code: the build's spill file
+
+(the Vita tier) A campaign level's every structure BSP is gathered before
+its tags are made (they name every BSP's shaders and lightmaps), and each
+BSP's geometry - its materials' vertices, triangles, clusters and bounds,
+20-25 MB on Old Mombasa - stayed in memory until its BSP was written, with
+the full lightmap atlases (3 MB each, six on Old Mombasa): the build's peak,
+past the Vita's memory. Instead a BSP's geometry is written to a file on the
+memory card (t:\h2\build.spill) once the BSP is gathered and read back
+just before it is written, one BSP at a time; a full atlas goes there too
+and comes back as the lightmaps are written. HALO_H2_SPILL=0 keeps them in
+memory (the desktop's PC tier's default), 1 spills there too. */
+
+static struct
+{
+	FILE *file;
+	unsigned long end;
+	unsigned long bytes_out, bytes_in;
+} spill;
+
+H2_ALIGN static boolean spill_enabled(void)
+{
+	static int enabled = -1;
+
+	if (enabled < 0)
+	{
+		char const *setting = getenv("HALO_H2_SPILL");
+
+		enabled = setting ? atoi(setting) != 0 : H2_BUILD_HEAP;
+	}
+	return enabled != 0;
+}
+
+H2_ALIGN static boolean spill_put(void const *data, unsigned long size, unsigned long *offset)
+{
+	if (!spill.file)
+	{
+		CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+		spill.file = fopen(H2_LEVEL_FOLDER "\\build.spill", "w+b");
+		spill.end = 0;
+		if (!spill.file)
+			return FALSE;
+	}
+	if (fseek(spill.file, (long)spill.end, SEEK_SET) != 0 || (size && fwrite(data, 1, size, spill.file) != size))
+		return FALSE;
+	*offset = spill.end;
+	spill.end += size;
+	spill.bytes_out += size;
+	return TRUE;
+}
+
+H2_ALIGN static boolean spill_get(void *data, unsigned long size, unsigned long offset)
+{
+	if (!size)
+		return TRUE;
+	if (!spill.file || fseek(spill.file, (long)offset, SEEK_SET) != 0 || fread(data, 1, size, spill.file) != size)
+		return FALSE;
+	spill.bytes_in += size;
+	return TRUE;
+}
+
+H2_ALIGN static void spill_close(void)
+{
+	if (spill.file)
+	{
+		fclose(spill.file);
+		spill.file = NULL;
+		remove(H2_LEVEL_FOLDER "\\build.spill");
+		platform_log("h2 level: spill file: %lu KB out, %lu KB back", spill.bytes_out / 1024, spill.bytes_in / 1024);
+	}
+	memset(&spill, 0, sizeof(spill));
+}
+
+/* a buffer put in the spill file (its bytes let go, its size kept) */
+H2_ALIGN static boolean bytes_spill(struct bytes *b, unsigned long *offset)
+{
+	if (b->failed || !spill_put(b->data, b->size, offset))
+		return FALSE;
+	window_free(b->data, b->capacity);
+	b->data = NULL;
+	b->capacity = 0;
+	return TRUE;
+}
+
+/* and read back, at its size */
+H2_ALIGN static boolean bytes_unspill(struct bytes *b, unsigned long offset)
+{
+	unsigned long size = b->size;
+
+	if (!size)
+		return TRUE;
+	b->data = window_alloc(size);
+	if (!b->data)
+		b->data = malloc(size);
+	if (!b->data)
+	{
+		b->failed = TRUE;
+		return FALSE;
+	}
+	b->capacity = size;
+	return spill_get(b->data, size, offset);
+}
+
+/* the selected structure BSP's materials' buffers put in the spill file
+(the build's state: the BSP just gathered) */
+H2_ALIGN static void materials_spill(struct material *materials, long count)
+{
+	long i;
+
+	if (!spill_enabled())
+		return;
+	for (i = 0; i < count; i++)
+	{
+		struct material *m = &materials[i];
+
+		if (m->spilled)
+			continue;
+		if (!bytes_spill(&m->vertices, &m->spill[0]) || !bytes_spill(&m->lightmap_vertices, &m->spill[1]) ||
+			!bytes_spill(&m->triangles, &m->spill[2]) || !bytes_spill(&m->clusters, &m->spill[3]) ||
+			!bytes_spill(&m->bounds, &m->spill[4]))
+		{
+			/* (no room on the card: what is left stays in memory) */
+			platform_log("h2 level: the spill file cannot be written: the BSPs' geometry stays in memory");
+			return;
+		}
+		m->spilled = TRUE;
+	}
+}
+
+/* and read back */
+H2_ALIGN static boolean materials_unspill(struct material *materials, long count)
+{
+	long i;
+
+	for (i = 0; i < count; i++)
+	{
+		struct material *m = &materials[i];
+
+		if (!m->spilled)
+			continue;
+		if (!bytes_unspill(&m->vertices, m->spill[0]) || !bytes_unspill(&m->lightmap_vertices, m->spill[1]) ||
+			!bytes_unspill(&m->triangles, m->spill[2]) || !bytes_unspill(&m->clusters, m->spill[3]) ||
+			!bytes_unspill(&m->bounds, m->spill[4]))
+			return FALSE;
+		m->spilled = FALSE;
+	}
+	return TRUE;
 }
 
 H2_ALIGN static unsigned long read32(void const *p)
@@ -3715,6 +3871,18 @@ H2_ALIGN static struct atlas *atlas_new(struct build *build)
 
 	if (build->atlas_count >= MAXIMUM_ATLASES)
 		return NULL;
+	/* (the one before is full: put in the spill file) */
+	if (build->atlas_count && spill_enabled() && build->atlases[build->atlas_count - 1].rgb)
+	{
+		struct atlas *full = &build->atlases[build->atlas_count - 1];
+
+		if (spill_put(full->rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3, &full->spill))
+		{
+			window_free(full->rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+			full->rgb = NULL;
+			full->spilled = TRUE;
+		}
+	}
 	a = &build->atlases[build->atlas_count];
 	/* (the window's pages come zeroed) */
 	a->rgb = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
@@ -6471,6 +6639,42 @@ H2_ALIGN static void model_finish(struct model_made *model)
 	}
 }
 
+/* the detail a scenery's render model is made at (Halo 2's L1 lowest to L6
+highest): the PC tier's L6; the Vita tier's L4 (its scenery models a third
+to a half the size - their tags are most of a campaign level's tag cache:
+Space Station 11 MB of 27.6), HALO_H2_MODEL_LOD=1..6 either way */
+H2_ALIGN static long model_lod(void)
+{
+	static long lod = 0;
+
+	if (!lod)
+	{
+		char const *setting = getenv("HALO_H2_MODEL_LOD");
+
+		lod = setting ? atol(setting) : h2_caps_tier() == _h2_caps_tier_vita ? 4 : 6;
+		if (lod < 1 || lod > 6)
+			lod = 6;
+	}
+	return lod;
+}
+
+/* a render model permutation's section at that detail (its L1..L6 section
+indices at 4..0xE), the next higher one that it has */
+H2_ALIGN static short model_lod_section(struct h2_cache *cache, unsigned long permutation)
+{
+	long lod;
+
+	for (lod = model_lod(); lod <= 6; lod++)
+	{
+		unsigned char const *p = h2_cache_at(cache, permutation + 4 + 2 * (lod - 1), 2);
+		short section = p ? read16(p) : -1;
+
+		if (section >= 0)
+			return section;
+	}
+	return -1;
+}
+
 /* a Halo 2 render model (mode) made a model: each region's first
 permutation at its highest detail (regions at 0x1C, 0x10 each, their
 permutations at 8, 0x10 each, the section at 0xE), its sections at 0x24
@@ -6524,7 +6728,7 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag)
 
 		if (!h2_cache_block(cache, regions + 0x10 * i + 8, 0x10, &permutation_count, &permutations) || permutation_count < 1)
 			continue;
-		section = read16((unsigned char const *)h2_cache_at(cache, permutations + 0xE, 2));
+		section = model_lod_section(cache, permutations);
 		if (section < 0 || section >= section_count || done[section])
 			continue;
 		done[section] = 1;
@@ -7905,6 +8109,7 @@ H2_ALIGN static void bsps_gather(struct build *build)
 	}
 	build->bsps[0].gathered = TRUE;
 	bsp_state_put(build, &build->bsps[0]);
+	materials_spill(build->bsps[0].materials, build->bsps[0].ce_material_count);
 	for (k = 1; k < count; k++)
 	{
 		struct bsp_made *b = &build->bsps[k];
@@ -7932,6 +8137,7 @@ H2_ALIGN static void bsps_gather(struct build *build)
 			b->name, build->ce_material_count, build->cluster_count, build->result->instances - instances,
 			(long)(build->scenery_count - scenery_count));
 		bsp_state_put(build, b);
+		materials_spill(b->materials, b->ce_material_count);
 	}
 	if (!getenv("HALO_H2_NO_TRIM"))
 		h2_cache_trim(build->cache);
@@ -8195,6 +8401,9 @@ moved to link, the tags' walk by their layouts (tag_relocate.h) */
 struct relink
 {
 	unsigned char *base;
+	/* (the address the pack's pointers name: its base's, or where it lay
+	before it was read back in place - kit_relink) */
+	unsigned char *from;
 	unsigned long size;
 	unsigned long link;
 	unsigned char *done;   /* a bit a word */
@@ -8210,9 +8419,9 @@ H2_ALIGN static void relink_word(struct relink *r, unsigned char *word)
 	if (r->done[offset / 32] & (1 << ((offset / 4) & 7)))
 		return;
 	value = read32(word);
-	if (value >= (unsigned long)r->base && value - (unsigned long)r->base < r->size)
+	if (value >= (unsigned long)r->from && value - (unsigned long)r->from < r->size)
 	{
-		write32(word, value - (unsigned long)r->base + r->link);
+		write32(word, value - (unsigned long)r->from + r->link);
 		r->done[offset / 32] |= (unsigned char)(1 << ((offset / 4) & 7));
 	}
 }
@@ -8222,13 +8431,13 @@ H2_ALIGN static unsigned char *relink_target(struct relink *r, unsigned char con
 {
 	unsigned long value = read32(word);
 
-	if (value < (unsigned long)r->base || value - (unsigned long)r->base >= r->size ||
-		size > r->size - (value - (unsigned long)r->base))
+	if (value < (unsigned long)r->from || value - (unsigned long)r->from >= r->size ||
+		size > r->size - (value - (unsigned long)r->from))
 	{
 		return NULL;
 	}
 
-	return (unsigned char *)value;
+	return r->base + (value - (unsigned long)r->from);
 }
 
 H2_ALIGN static void relink_walk(struct relink *r, unsigned short layout, unsigned char *at, int depth)
@@ -8282,13 +8491,14 @@ H2_ALIGN static void relink_walk(struct relink *r, unsigned short layout, unsign
 
 /* the loaded pack (tags, size) relinked to link: its tags, its table,
 its buffers */
-H2_ALIGN static boolean kit_relink(unsigned char *tags, unsigned long size, unsigned long link)
+H2_ALIGN static boolean kit_relink(unsigned char *tags, unsigned long size, unsigned long link, unsigned char const *from)
 {
 	struct relink r;
 	long count, i;
 	unsigned char *instances;
 
 	r.base = tags;
+	r.from = (unsigned char *)from;
 	r.size = size;
 	r.link = link;
 	r.done = calloc(size / 32 + 1, 1);
@@ -10054,6 +10264,10 @@ H2_ALIGN static boolean h2_level_build_made(
 	MCC map's, whose BSPs are tags as any; the Xbox's loads one at a time) */
 	if (campaign && h2_cache_is_mcc(build->cache) && !getenv("HALO_H2_FIRST_BSP_ONLY"))
 		bsps_gather(build);
+	/* (a level of one BSP: its geometry in the spill file too, until it is
+	written) */
+	if (!build->bsps)
+		materials_spill(build->materials, build->ce_material_count);
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
 	objects_gather(build);
@@ -10252,6 +10466,20 @@ H2_ALIGN static boolean h2_level_build_made(
 		{
 			long x, y;
 
+			/* (a full one back from the spill file) */
+			if (!build->atlases[i].rgb && build->atlases[i].spilled)
+			{
+				build->atlases[i].rgb = window_alloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+				if (!build->atlases[i].rgb)
+					build->atlases[i].rgb = malloc((unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3);
+				if (!build->atlases[i].rgb ||
+					!spill_get(build->atlases[i].rgb, (unsigned long)LIGHTMAP_ATLAS * LIGHTMAP_ATLAS * 3, build->atlases[i].spill))
+				{
+					stream->failed = TRUE;
+					break;
+				}
+				build->atlases[i].spilled = FALSE;
+			}
 			/* r5g6b5, swizzled as the Xbox's power-of-two textures are */
 			if (texel_bytes == 2)
 				h2_lighting_atlas_dither_565(build->atlases[i].rgb, LIGHTMAP_ATLAS);
@@ -10438,14 +10666,11 @@ H2_ALIGN static boolean h2_level_build_made(
 	}
 	tag_count += bsp_extra_count;
 	result->tag_count = tag_count;
-#if H2_BUILD_HEAP
-	bytes_reserve(&tags.b, (unsigned long)TAG_CACHE_FIXED_SIZE);
-#endif
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
 		unsigned long instances = region_alloc(&tags, XBOX_TAG_INSTANCE_SIZE * (unsigned long)tag_count);
-		unsigned long kit_offset;
-		unsigned char *kit_instances;
+		unsigned long kit_offset, kit_spill = 0;
+		unsigned char *kit_instances, *kit_in_tags = NULL, *kit_from = NULL;
 		long count;
 
 		long ar, pistol, vessel_kit;
@@ -10466,13 +10691,43 @@ H2_ALIGN static boolean h2_level_build_made(
 		vessel_kit = scene_pack_find(kit, 'snd!', "sound\\dialog\\multiplayer1\\race");
 		h2_weapons_kit_find(kit);
 		scene_pack_rebase(kit, 0, 0xE174, (long)(kit_data_offset - SCENE_PACK_FILE_BASE));
+#if H2_BUILD_HEAP
+		/* (the globals' pack's tags put in the spill file and read back into
+		the level's tag data in place: never two copies of them, 7-8 MB) */
+		if (spill_enabled() && spill_put(kit, kit_info.tags_size, &kit_spill))
+		{
+			kit_from = kit;
+			window_free(kit, kit_info.tags_size);
+			kit = NULL;
+		}
+		/* (a campaign level's tags 18-28 MB, a multiplayer level's 15-21 MB;
+		less if there is no room for that much, 2 MB at a time) */
+		{
+			unsigned long reserve = build->bsps ? 0x1C00000UL : (unsigned long)TAG_CACHE_FIXED_SIZE;
+
+			for (; reserve >= 0x1000000UL && tags.b.capacity < reserve; reserve -= 0x200000UL)
+				bytes_reserve(&tags.b, reserve);
+		}
+#endif
 		kit_offset = region_alloc(&tags, kit_info.tags_size);
-		if (tags.b.failed || !kit_relink(kit, kit_info.tags_size, tags.link + kit_offset))
+		if (!kit && !tags.b.failed)
+		{
+			if (!spill_get(region_at(&tags, kit_offset), kit_info.tags_size, kit_spill))
+			{
+				build_fail(build, "the spill file cannot be read");
+				goto done;
+			}
+			kit_in_tags = region_at(&tags, kit_offset);
+		}
+		if (tags.b.failed || !kit_relink(kit ? kit : kit_in_tags, kit_info.tags_size, tags.link + kit_offset, kit ? kit : kit_from))
 		{
 			build_fail(build, "the globals' pack cannot be placed");
 			goto done;
 		}
-		memcpy(region_at(&tags, kit_offset), kit, kit_info.tags_size);
+		if (kit)
+			memcpy(region_at(&tags, kit_offset), kit, kit_info.tags_size);
+		else
+			kit = kit_in_tags;
 		kit_instances = region_at(&tags, read32(kit) - tags.link);
 		count = (long)read32(kit + 12);
 		memcpy(region_at(&tags, instances), kit_instances, XBOX_TAG_INSTANCE_SIZE * (unsigned long)count);
@@ -10484,7 +10739,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		memcpy(region_at(&tags, header + 16), kit + 16, 16);
 		write32(region_at(&tags, header + 32), 'tags');
 		/* (the kit's own copy not needed again: its room for the level's tags) */
-		window_free(kit, kit_info.tags_size);
+		if (kit != kit_in_tags)
+			window_free(kit, kit_info.tags_size);
 		kit = NULL;
 
 		/* every tag's name's address, for the references made below */
@@ -12658,6 +12914,12 @@ H2_ALIGN static boolean h2_level_build_made(
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
 		ids.fog = fog_index != NONE ? tag_id(fog_index) : 0xFFFFFFFFUL;
+		/* (a campaign level's tag data, made now, waits in the spill file
+while its BSPs are made one by one - its room theirs - and comes back
+for their entries) */
+		unsigned long tags_spill = 0;
+		boolean tags_spilled = spill_enabled() && bytes_spill(&tags.b, &tags_spill);
+
 		for (k = 0; k < bsp_total; k++)
 		{
 			struct bsp_made *b = build->bsps ? &build->bsps[k] : NULL;
@@ -12666,9 +12928,43 @@ H2_ALIGN static boolean h2_level_build_made(
 			if (b && !b->gathered)
 				continue;
 			bsp_select(build, k);
+			/* (its geometry back from the spill file, and let go once written:
+			one BSP's at a time) */
+			if (!materials_unspill(build->materials, build->ce_material_count))
+			{
+				build_fail(build, "the spill file cannot be read");
+				goto done;
+			}
 			HEAP_SAMPLE();
+#if H2_BUILD_HEAP
+			/* (its room made at once, about its materials' bytes - what it
+			comes to, 0.8-1.05 of them: grown a quarter at a time it held
+			two copies at its largest) */
+			{
+				unsigned long sum = 0;
+				long m;
+
+				for (m = 0; m < build->ce_material_count; m++)
+					sum += build->materials[m].vertices.size + build->materials[m].lightmap_vertices.size +
+						build->materials[m].triangles.size + build->materials[m].clusters.size + build->materials[m].bounds.size;
+				bytes_reserve(&bsp.b, sum + sum / 8 + 1024 * 1024);
+			}
+#endif
 			written = bsp_write(build, &bsp, &ids);
 			HEAP_SAMPLE();
+			if (spill_enabled())
+			{
+				long m;
+
+				for (m = 0; m < build->ce_material_count; m++)
+				{
+					bytes_free(&build->materials[m].vertices);
+					bytes_free(&build->materials[m].lightmap_vertices);
+					bytes_free(&build->materials[m].triangles);
+					bytes_free(&build->materials[m].clusters);
+					bytes_free(&build->materials[m].bounds);
+				}
+			}
 			while (written && (bsp.b.size & 0xFFF))
 				bytes_grow(&bsp.b, 1), bsp.b.data[bsp.b.size - 1] = 0;
 			if (written && tags.b.size + bsp.b.size > XBOX_TAG_CACHE_SIZE)
@@ -12706,7 +13002,23 @@ H2_ALIGN static boolean h2_level_build_made(
 			stream_put(stream, bsp.b.data, bsp.b.size);
 			bytes_free(&bsp.b);
 			/* the sbsp's instance: no address (it is loaded later) */
-			write32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * (b ? b->tag_index : sbsp_index) + 20), 0);
+			if (!tags_spilled)
+				write32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * (b ? b->tag_index : sbsp_index) + 20), 0);
+		}
+		if (tags_spilled)
+		{
+			if (!bytes_unspill(&tags.b, tags_spill))
+			{
+				build_fail(build, "the spill file cannot be read");
+				goto done;
+			}
+			for (k = 0; k < bsp_total; k++)
+			{
+				struct bsp_made *b = build->bsps ? &build->bsps[k] : NULL;
+
+				if (!b || b->written)
+					write32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * (b ? b->tag_index : sbsp_index) + 20), 0);
+			}
 		}
 		bsp_select(build, 0);
 		result->bsp_bytes = (long)biggest;
@@ -12769,6 +13081,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		/* (the tag cache's room it needs: its tags and biggest structure
 		BSP - a large tag cache's when past the fixed one's, cache_files.c) */
 		write32(header + 0x730, tags.b.size + (unsigned long)result->bsp_bytes);
+		/* (its sceneries' models' detail, model_lod: made again when it changes) */
+		write32(header + 0x734, (unsigned long)model_lod());
 		/* (the level's sun, for its objects' shadows: h2_shadows.h) */
 		{
 			float yaw = 0.0f, pitch = 0.0f;
@@ -12876,6 +13190,7 @@ done:
 	free(reference_names);
 	reference_names = NULL;
 	reference_name_count = 0;
+	spill_close();
 	h2_weapons_dispose();
 	h2_effects_dispose();
 	if (getenv("HALO_H2_CENSUS"))
@@ -12972,6 +13287,7 @@ H2_ALIGN boolean h2_level_cache_path(
 			read32(header + 0x710) == h2_lighting_build_key() &&
 			read32(header + 0x718) == h2_effects_signature() &&
 			read32(header + 0x71C) == h2_caps_level_word() &&
+			(read32(header + 0x734) ? read32(header + 0x734) : 6) == (unsigned long)model_lod() &&
 			read32(header + 0x714) == H2_MATERIALS_BUILDER_VERSION;
 		fclose(file);
 	}
