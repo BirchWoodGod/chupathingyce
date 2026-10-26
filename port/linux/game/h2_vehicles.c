@@ -453,6 +453,7 @@ struct h2v_vehicle
 	float driving[9];
 	boolean has_driving;
 	float vitality;             /* (Halo 2's model's damage info's maximum vitality) */
+	float body_regeneration[4]; /* (its damage info's) minimum stun damage, stun time, recharge time, recharge fraction */
 	/* (its damage info's damage seats: a seat's label, its direct scale,
 	fall-off radius, maximum and minimum transfer scales; h2_damage.c) */
 	long damage_seat_count;
@@ -573,6 +574,13 @@ static struct
 	the Spartan's boarding melee damage, NONE none; its tag the last,
 	"h2\\vehicles\\boarding melee": h2_vehicle_damage.c) */
 	long board_melee;
+	/* Halo 2's damage effects the vehicles' damage responses deal (their
+	transition damage effects - a death's blast -), made jpt!s:
+	h2\\vehicles\\damage\\<its name> */
+	long blast_count;
+	struct h2_cache *cache_for_names;   /* (h2_vehicles_tag_name's: the blasts' names) */
+	long blasts[16];
+	long kit_blast;             /* (their base: the kit's frag grenade's explosion - an area damage) */
 	float splatter[4];          /* (the players' collision damage limits: the Spartan's obje +0x70..0x7C) */
 } h2v;
 
@@ -1886,7 +1894,16 @@ H2_ALIGN static void h2v_damage_read(struct build *build, struct h2v_vehicle *v,
 				long damage = h2_cache_reference(cache, a + 0x14);
 
 				if (damage != NONE)
-					response->damage_effect = h2v_damage_name(d, v, 'j', h2_cache_tag_name(cache, damage), NONE);
+				{
+					long b;
+					char const *last = strrchr(h2_cache_tag_name(cache, damage), '\\');
+
+					response->damage_effect = h2v_damage_name(d, v, 'j', last ? last + 1 : h2_cache_tag_name(cache, damage), NONE);
+					for (b = 0; b < h2v.blast_count && h2v.blasts[b] != damage; b++)
+						;
+					if (b == h2v.blast_count && b < 16)
+						h2v.blasts[h2v.blast_count++] = damage;
+				}
 			}
 			h2v_damage_region(cache, v, h2_cache_read32(cache, a + 0x1C), response->region, sizeof(response->region));
 			response->state = (short)h2w_read_short(cache, a + 0x20);
@@ -2235,6 +2252,13 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			unsigned long seats;
 
 			v->vitality = h2w_read_real(cache, info + 0x28);
+			/* (its body's stun and recharge: 0x2C..0x38) */
+			{
+				int q;
+
+				for (q = 0; q < 4; q++)
+					v->body_regeneration[q] = h2w_read_real(cache, info + 0x2C + 4 * (unsigned long)q);
+			}
 			/* (its damage seats at 0xD8, 0x14 each) */
 			if (h2_cache_block(cache, info + 0xD8, 0x14, &seat_count, &seats))
 			{
@@ -2495,6 +2519,8 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 	h2v.board_melee = NONE;     /* (found after the vehicles: their tags first) */
 	h2v.debris_count = 0;
 	h2v.extra_debris_count = 0;
+	h2v.blast_count = 0;
+	h2v.cache_for_names = build->cache;
 	h2_vehicle_damage_definitions_clear();
 	for (k = 0; k < (long)(sizeof(h2v_kinds) / sizeof(h2v_kinds[0])) && h2v.count < H2V_MAXIMUM_VEHICLES; k++)
 	{
@@ -2511,7 +2537,9 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 
 		if (v)
 		{
-			v->tag = h2_vehicles_tag_count();
+			/* (after the vehicles before it: the blasts, debris and
+			boarding melee are counted after all of them) */
+			v->tag = h2_vehicles_tag_count() - h2v.blast_count;
 			h2v.vehicles[h2v.count++] = v;
 		}
 	}
@@ -2609,7 +2637,13 @@ H2_ALIGN static long h2_vehicles_tag_count(void)
 
 	for (i = 0; i < h2v.count; i++)
 		count += h2v_tags(h2v.vehicles[i]);
-	return count + h2v.debris_count + (h2v.board_melee != NONE ? 1 : 0);
+	return count + h2v.blast_count + h2v.debris_count + (h2v.board_melee != NONE ? 1 : 0);
+}
+
+/* the blasts' first tag (from the vehicles' first): before the debris */
+H2_ALIGN static long h2v_blast_first(void)
+{
+	return h2_vehicles_tag_count() - h2v.debris_count - (h2v.board_melee != NONE ? 1 : 0) - h2v.blast_count;
 }
 
 /* the debris' first tag (from the vehicles' first) */
@@ -2629,6 +2663,15 @@ H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char
 	{
 		*group = 'jpt!';
 		snprintf(text, size, "h2\\vehicles\\boarding melee");
+		return;
+	}
+	if (index >= h2v_blast_first() && index < h2v_debris_first())
+	{
+		char const *name = h2_cache_tag_name(h2v.cache_for_names, h2v.blasts[index - h2v_blast_first()]);
+		char const *last = strrchr(name, '\\');
+
+		*group = 'jpt!';
+		snprintf(text, size, "h2\\vehicles\\damage\\%s", last ? last + 1 : name);
 		return;
 	}
 	if (index >= h2v_debris_first())
@@ -2696,6 +2739,7 @@ H2_ALIGN static void h2_vehicles_kit_find(unsigned char *kit)
 	h2v.kit_bolt = scene_pack_find(kit, 'proj', "weapons\\plasma rifle\\charged bolt");
 	h2v.kit_item = scene_pack_find(kit, 'weap', "weapons\\assault rifle\\assault rifle");
 	h2v.kit_damage = scene_pack_find(kit, 'jpt!', "weapons\\assault rifle\\bullet");
+	h2v.kit_blast = scene_pack_find(kit, 'jpt!', "weapons\\frag grenade\\explosion");
 	h2v.kit_smoke = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\smoke");
 	h2v.kit_fire_explosion = scene_pack_find(kit, 'effe', "weapons\\frag grenade\\effects\\fire explosion");
 	if (h2v.kit_fire_explosion == NONE)
@@ -3655,6 +3699,19 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 				if (v->vitality > 0.0f)
 				{
 					writef(region_at(r, coll_root + offsetof(struct damage_resistance, maximum_body_vitality)), v->vitality);
+					/* (Halo 2's vehicles' bodies come back a little: after
+					its stun time undamaged, up to its recharge fraction over
+					its recharge time - h2_damage.c, as a player's body) */
+					if (!getenv("HALO_H2_NO_VEHICLE_REGENERATION"))
+					{
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_minimum_stun_damage)), v->body_regeneration[0]);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_stun_time)), v->body_regeneration[1]);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_recharge_velocity)),
+							v->body_regeneration[2] > 0.0f ? 1.0f / (v->body_regeneration[2] * 30.0f) : 0.0f);
+						writef(region_at(r, coll_root + offsetof(struct damage_resistance, port_body_recharge_fraction)), v->body_regeneration[3]);
+						platform_log("h2 vehicles: %s: its body back to %.3f over %.1f s after %.1f s undamaged", v->name, v->body_regeneration[3],
+							v->body_regeneration[2], v->body_regeneration[1]);
+					}
 					write32(region_at(r, coll_root + offsetof(struct damage_resistance, flags)),
 						read32(region_at(r, coll_root + offsetof(struct damage_resistance, flags))) & ~(1UL << 5));
 					/* (the stand-in's materials take no body damage: they do) */
@@ -4145,6 +4202,14 @@ Halo 2's is) */
 		platform_log("h2 vehicles: %s made: %ld nodes, %ld parts, %ld regions%s", v->name, v->model.node_count,
 			build->models[v->model.model].part_count, build->models[v->model.model].regions ? build->models[v->model.model].regions->count : 1L,
 			h2v_kinds[v->kind].gun_bolt ? ", its gun Halo 2's gauss cannon" : h2v_kinds[v->kind].gun ? ", its gun Halo 2's" : "");
+	}
+	/* (the damage responses' blasts: Halo 2's damage effects) */
+	{
+		long b;
+
+		for (b = 0; b < h2v.blast_count && !r->b.failed; b++)
+			h2w_damage_make(build, r, instances, first + h2v_blast_first() + b, h2v.kit_blast != NONE ? h2v.kit_blast : h2v.kit_damage,
+				h2v.blasts[b]);
 	}
 	h2v_debris_write(build, r, instances, first, model_first);
 	/* (the boarders' blow on a hatch: Halo 2's damage) */

@@ -166,6 +166,7 @@ static struct
 		unsigned short definition_fired[H2VD_DEFINITION_SECTIONS];
 		unsigned char region_states[MAXIMUM_REGIONS_PER_OBJECT];    /* (our regions') damage state 0..4 */
 		long next_loop;                 /* game time its looping effects play again */
+		long killer_player;             /* (its last damage's player: its blast's) */
 		long effects_tick;              /* game time its transition effects were counted for */
 		short effects_this_tick;
 	} vehicles[H2VD_MAXIMUM_VEHICLES];
@@ -472,6 +473,7 @@ static long h2vd_slot(long vehicle_index, struct object_datum *object, struct mo
 	h2vd.vehicles[free_slot].definition = definition;
 	for (i = 0; i < H2VD_DEFINITION_SECTIONS; i++)
 		h2vd.vehicles[free_slot].definition_health[i] = 1.0f;
+	h2vd.vehicles[free_slot].killer_player = NONE;
 	for (i = 0; i < H2VD_MAXIMUM_SECTIONS; i++)
 		h2vd.vehicles[free_slot].health[i] = 1.0f;
 	h2vd.seed ^= (unsigned long)vehicle_index * 2654435761UL;
@@ -650,6 +652,40 @@ static void h2vd_definition_respond(long slot, struct object_datum *object, stru
 	}
 	for (k = 0; k < H2VD_DEFINITION_DEBRIS && response->debris[k] != NONE; k++)
 		h2vd_debris(vehicle_index, object, model, region != NONE ? region : 0, d->names[response->debris[k]] + 1);
+	/* (its transition damage effect: Halo 2's blast - the Scorpion's
+	large_trans_damage as it blows up - an area damage at its region,
+	its wreck left alone; owned by whoever killed it) */
+	if (response->damage_effect != NONE && !getenv("HALO_H2_NO_VEHICLE_BLASTS"))
+	{
+		char path[96];
+		long blast;
+
+		snprintf(path, sizeof(path), "h2\\vehicles\\damage\\%s", d->names[response->damage_effect] + 1);
+		if ((blast = tag_loaded('jpt!', path)) != NONE)
+		{
+			struct damage_data damage;
+			real_point3d point = object->object.bounding_sphere_center;
+
+			if (region != NONE)
+			{
+				real_point3d local;
+				real radius;
+
+				h2vd_region_sphere(model, region, &local, &radius);
+				h2vd_world(object, &local, &point);
+			}
+			damage_data_new(&damage, blast);
+			damage.owner_object_index = vehicle_index;
+			damage.owner_player_index = h2vd.vehicles[slot].killer_player;
+			damage.owner_team_index = object->object.owner_team_index;
+			damage.origin = damage.epicenter = point;
+			damage.direction = object->object.up;
+			scenario_location_from_point(&damage.location, &damage.origin);
+			area_of_effect_cause_damage(&damage, vehicle_index);
+			if (getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+				platform_log("h2 vehicle damage: %08lx blast %s at %.2f %.2f %.2f", (unsigned long)vehicle_index, path, point.x, point.y, point.z);
+		}
+	}
 	if (response->eject[0])
 	{
 		struct unit_definition *definition = unit_definition_get(object->definition_index);
@@ -865,6 +901,34 @@ static void h2vd_definitions_update(void)
 
 /* ---------- public code */
 
+/* (damage.c, a vehicle dying) whether Halo 2's damage sections play its
+death - their transition effects and blast - in place of its collision
+model's depleted effect (the kit's fire explosion, the stand-in's: on the
+Scorpion, Banshee, Wraith and Spectre it played besides). The Warthog's and
+Ghost's depleted effects are Halo 2's own already (h2_effects.c), their
+wrecks' burning and warm-up h2_vehicle_wrecks.c's */
+boolean h2_vehicle_damage_owns_death(long vehicle_index)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+	char const *name;
+	long d;
+
+	if (!object || object->object.type != _object_type_vehicle || getenv("HALO_H2_KIT_DEATH_EFFECT"))
+		return FALSE;
+	h2vd_level();
+	if (!h2vd.halo2)
+		return FALSE;
+	name = tag_get_name(object->definition_index);
+	if (strstr(name, "warthog") || strstr(name, "ghost"))
+		return FALSE;
+	for (d = 0; d < h2vd_definition_count; d++)
+	{
+		if (!strcmp(h2vd_definitions[d]->vehicle, name))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void h2_vehicle_damage_define(struct h2vd_definition const *definition)
 {
 	struct h2vd_definition *copy;
@@ -887,7 +951,7 @@ void h2_vehicle_damage_definitions_clear(void)
 /* (damage.c's object_damage_body, a vehicle's) damage - of its body's
 maximum - dealt at point: its sections' share and their responses; its
 death's, when its body is gone */
-void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area)
+void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area, long owner_player_index)
 {
 	struct object_datum *object = object_try_and_get(vehicle_index);
 	struct model *model;
@@ -903,6 +967,8 @@ void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const 
 		return;
 	if (h2vd.vehicles[slot].definition != NONE)
 	{
+		if (owner_player_index != NONE)
+			h2vd.vehicles[slot].killer_player = owner_player_index;
 		h2vd_definition_damage(slot, object, model, damage, point, area);
 		return;
 	}
