@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 20,   /* (20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 22,   /* (22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -372,6 +372,7 @@ struct h2fx_emitter
 	float life[2];
 	short physics;              /* h2fx_physics' */
 	struct h2_particle_style style;
+	boolean tint_white_pass;    /* (particle_additive_tint: its pass's white stays white, shader flag 14) */
 	/* the effect's entry */
 	short location;
 	short camera_mode;
@@ -1244,6 +1245,12 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	/* where and how fast */
 	h2fx_bounds(&radius, 0.0f, m->emission_radius);
 	h2fx_bounds(&velocity, 0.0f, m->velocity);
+	/* (one turned to its direction - parallel or perpendicular to it - and
+	still: this engine's direction is its velocity, none drew it on edge
+	(the plasma rifle's first-person flame along the shot missing): a
+	crawl along its emission's way. HALO_H2_STILL_DIRECTIONS: as before) */
+	if (m->orientation != 0 && m->velocity[1] < 0.001f && !getenv("HALO_H2_STILL_DIRECTIONS"))
+		m->velocity[0] = m->velocity[1] = 0.001f;
 	h2fx_bounds(&spin, 0.0f, m->angular_velocity);
 	m->angular_velocity[0] *= 3.14159265f / 180.0f;
 	m->angular_velocity[1] *= 3.14159265f / 180.0f;
@@ -1442,16 +1449,39 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 			m->count[0] = m->count[1] = 0;
 	}
 	m->style.flags |= H2_PARTICLE_STYLE_SCALE | H2_PARTICLE_STYLE_ALPHA | H2_PARTICLE_STYLE_COLOR;
+	/* (an additive tint's - its template's modulation_factor 0, the
+	default: white stays white - its colour toward white: HALO_H2_TINT_WHITE,
+	0.5; 0 none) */
+	{
+		long template_tag = h2_cache_reference(cache, p.address + 0xC);
+
+		if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "particle_additive_tint"))
+		{
+			float w = getenv("HALO_H2_TINT_WHITE") ? (float)atof(getenv("HALO_H2_TINT_WHITE")) : 0.5f;
+
+			/* (the pass itself, per texel - the renderer's combiners; the
+			colour drawn toward white instead, HALO_H2_TINT_WHITE, an
+			approximation kept for tests) */
+			if (getenv("HALO_H2_TINT_WHITE") && w > 0.0f)
+			{
+				m->style.flags |= H2_PARTICLE_STYLE_TINT;
+				m->style.tint_white = w > 1.0f ? 1.0f : w;
+			}
+			else if (!getenv("HALO_H2_NO_TINT_PASS"))
+				m->tint_white_pass = TRUE;
+		}
+	}
 	/* (HALO_H2_EFFECTS_DUMP=name: the emitters of the effects so named, as made) */
 	if (getenv("HALO_H2_EFFECTS_DUMP") && strstr(h2_cache_tag_name(cache, e->sources[0]), getenv("HALO_H2_EFFECTS_DUMP")))
 	{
 		fprintf(stderr, "h2 effects: %s event %d: %s blend %d orient %d seq %d+%d fps %.1f%s life %.2f-%.2f count %d-%d dist %d "
 			"radius %.3f-%.3f velocity %.2f-%.2f cone %.2f emission %.2f-%.2f tint a%.2f/%.2f rgb %.2f %.2f %.2f / %.2f %.2f %.2f "
-			"attached %d camera %d physics %d\n", h2_cache_tag_name(cache, e->sources[0]), event_index, m->name, m->blend,
+			"attached %d camera %d physics %d direction %.1f %.1f offset %.2f %.2f %.2f\n", h2_cache_tag_name(cache, e->sources[0]), event_index, m->name, m->blend,
 			m->orientation, m->first_sequence, m->sequence_count, m->frames_per_second, m->random_frame ? " random" : "", m->life[0],
 			m->life[1], m->count[0], m->count[1], m->distribution, m->radius[0], m->radius[1], m->velocity[0], m->velocity[1], m->cone,
 			m->emission_radius[0], m->emission_radius[1], m->tint[0][0], m->tint[1][0], m->tint[0][1], m->tint[0][2], m->tint[0][3],
-			m->tint[1][1], m->tint[1][2], m->tint[1][3], m->attached, m->camera_mode, m->physics);
+			m->tint[1][1], m->tint[1][2], m->tint[1][3], m->attached, m->camera_mode, m->physics, m->direction[0] * 57.29578f,
+			m->direction[1] * 57.29578f, m->offset[0], m->offset[1], m->offset[2]);
 		for (i = 0; i < H2_PARTICLE_STYLE_SAMPLES; i++)
 			fprintf(stderr, "    %ld: scale %.2f alpha %.2f rgb %.2f %.2f %.2f\n", i, m->style.scale[i], m->style.alpha[i],
 				m->style.color[i][0], m->style.color[i][1], m->style.color[i][2]);
@@ -3220,7 +3250,9 @@ H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, s
 	write16(p + PART_ORIENTATION, m->orientation);
 	/* (Halo 2's additive particles: their bitmap's alpha masks their
 	colour - this engine's shader flag 15, render: h2_particle_styles.h) */
-	write16(p + PART_SHADER_FLAGS, m->blend == 3 ? (1 << 15) : 0);
+	/* (and a particle_additive_tint's pass, white staying white: flag 14 -
+	rasterizer_xbox_transparent_geometry.c) */
+	write16(p + PART_SHADER_FLAGS, (m->blend == 3 ? (1 << 15) : 0) | (m->tint_white_pass ? (1 << 14) : 0));
 	write16(p + PART_SHADER_BLEND, m->blend);
 	write16(p + PART_SHADER_FADE, 0);
 	write16(p + PART_SHADER_MAP_FLAGS, 0);
