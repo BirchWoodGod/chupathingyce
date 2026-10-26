@@ -71,7 +71,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 11,   /* (11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 12,   /* (12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -2641,10 +2641,21 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name))
 			added++;
 	}
+	/* (no more than an object holds - 8: the tag check cut the rest
+	anyway, the last ones; Delta Towers' gondola has 9 - the stand-in's
+	lights and sounds first, then Halo 2's in their order) */
+	if (kept > MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT)
+		kept = MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT;
+	if (kept + added > MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT)
+	{
+		platform_log("h2 effects: %s: %ld attachments, %d kept (an object's most)", name, kept + added,
+			MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT);
+		added = MAXIMUM_NUMBER_OF_ATTACHMENTS_PER_OBJECT - kept;
+	}
 	block = region_block(r, field, kept + added, 72);
 	for (i = 0; i < kept && !r->b.failed; i++)
 		memcpy(region_at(r, block + 72 * (unsigned long)i), kept_entries[i], 72);
-	for (i = first, n = kept; i < h2fx.target_count && !r->b.failed; i++)
+	for (i = first, n = kept; i < h2fx.target_count && n < kept + added && !r->b.failed; i++)
 	{
 		struct h2fx_target const *t = &h2fx.targets[i];
 		unsigned long o;
