@@ -492,6 +492,21 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	c->h2_type = c->general ? read16(cache, c->general + 4) : 7;
 	c->ce_type = ce_actor_type(c->h2_type);
 	c->team = team_for_type(c->ce_type);
+	/* (its unit's default team, 0xC0 - Halo 2's heretics are Elites and
+	Grunts of team heretic, 6, not covenant: 04a's were the Arbiter's allies,
+	none to fight, its scripts waiting on their deaths) */
+	if (unit != NONE)
+	{
+		struct h2_cache_tag unit_tag;
+
+		if (h2_cache_tag_get(cache, unit, &unit_tag))
+		{
+			short team = read16(cache, unit_tag.address + 0xC0);
+
+			if (team >= 2 && team <= 6)
+				c->team = team;
+		}
+	}
 	c->biped = biped_for_unit(unit != NONE ? h2_cache_tag_name(cache, unit) : NULL, c->ce_type);
 	/* its first weapon (the character's own block, else its parents') */
 	c->default_weapon = NONE;
