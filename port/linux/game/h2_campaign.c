@@ -199,6 +199,24 @@ static long nav_point_position_index(char const *name, real_point3d const *point
 	return h2_nav.count++;
 }
 
+/* whether the scripts' nav points are shown: not, as the Xbox's Halo 2 never
+shows one in its campaign (its comparison, every level: no waypoint, no
+marker); HALO_H2_NAV_POINTS=1 shows them (tests) - logged once a level */
+static boolean nav_points_shown(char const *function)
+{
+	static long logged_scenario = NONE;
+	char const *setting = getenv("HALO_H2_NAV_POINTS");
+
+	if (setting && !strcmp(setting, "1"))
+		return TRUE;
+	if (logged_scenario != global_scenario_index)
+	{
+		logged_scenario = global_scenario_index;
+		platform_log("h2 campaign: %s: nav points not shown, as the Xbox's (HALO_H2_NAV_POINTS=1 shows them)", function);
+	}
+	return FALSE;
+}
+
 /* (activate_team_nav_point_object, breadcrumbs_activate_team_nav_point_object
 <navpoint> <team> <object> <real>; _flag the same with a cutscene flag): the
 local players' (a campaign's players are its one team: every local
@@ -210,7 +228,7 @@ static void activate_team_nav_point(long thread_index, boolean initialize, boole
 
 	if (!a)
 		return;
-	if (count == 4)
+	if (count == 4 && nav_points_shown(name))
 	{
 		short nav = navpoint_index(a[0], name);
 
@@ -296,7 +314,7 @@ static void unit_nav_point(long thread_index, boolean initialize, boolean activa
 
 	if (!a)
 		return;
-	if (activate && count == 4 && a[1] != NONE)
+	if (activate && count == 4 && a[1] != NONE && nav_points_shown("activate_nav_point"))
 	{
 		short nav = navpoint_index(a[0], "activate_nav_point");
 
@@ -348,7 +366,7 @@ H2_ALIGN static void activate_team_nav_point_position_evaluate(short function_in
 
 	if (!a)
 		return;
-	if (count == 7 && a[5])
+	if (count == 7 && a[5] && nav_points_shown("breadcrumbs_activate_team_nav_point_position"))
 	{
 		real_point3d point;
 		long index;
@@ -471,4 +489,66 @@ char const *h2_campaign_next_level(
 	}
 
 	return NULL;
+}
+
+/* (scenario.c) a Halo 2 trigger volume attached to an object's node (h2_level.c
+writes the object name at its unused 0x26 and the node name's string id at
+0x28): that node's matrix now, NULL while the object is not there. The node
+is found by name in the object's model once a map */
+#include "h2_cache.h"
+#include "h2_scripts.h"
+#include "models/model_definitions.h"
+#include "objects/objects.h"
+#include "objects/object_definitions.h"
+
+real_matrix4x3 const *h2_trigger_volume_node_matrix(
+	short trigger_volume_index)
+{
+	enum { MAXIMUM_VOLUMES = 1024 };
+	static void const *scenario_seen;
+	static short nodes[MAXIMUM_VOLUMES];
+	struct scenario *scenario = global_scenario_get();
+	struct scenario_trigger_volume const *volume;
+	short name_index;
+	long object_index;
+
+	if (!scenario || trigger_volume_index < 0 || trigger_volume_index >= scenario->trigger_volumes.count ||
+		trigger_volume_index >= MAXIMUM_VOLUMES)
+	{
+		return NULL;
+	}
+	if (scenario_seen != scenario)
+	{
+		short k;
+
+		scenario_seen = scenario;
+		for (k = 0; k < MAXIMUM_VOLUMES; k++)
+			nodes[k] = -2;
+	}
+	volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, trigger_volume_index, struct scenario_trigger_volume);
+	name_index = *(short const *)(volume->unused + 2);
+	if (name_index < 0 || name_index >= scenario->object_names.count ||
+		(object_index = object_index_from_name_index(name_index)) == NONE || !object_try_and_get(object_index))
+	{
+		return NULL;
+	}
+	if (nodes[trigger_volume_index] == -2)
+	{
+		struct object_definition *definition = object_definition_get(object_get(object_index)->definition_index);
+		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+		char node_name[64];
+		short n;
+
+		nodes[trigger_volume_index] = 0;
+		if (model && h2_scripts_cache() &&
+			h2_cache_string(h2_scripts_cache(), *(unsigned long const *)(volume->unused + 4), node_name, sizeof(node_name)))
+		{
+			for (n = 0; n < model->nodes.count; n++)
+			{
+				if (!strcasecmp(TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node)->name, node_name))
+					nodes[trigger_volume_index] = n;
+			}
+		}
+	}
+	return object_get_node_matrix(object_index, nodes[trigger_volume_index]);
 }

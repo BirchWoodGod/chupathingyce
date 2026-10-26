@@ -245,6 +245,27 @@ typedef char mass_point_datum_size_assert[
 
 /* ---------- prototypes */
 
+#ifdef HALO_LINUX
+/* port: (a made Halo 2 vehicle's hull spheres) how many touched the world
+last tick, by object (its absolute index): their push shared */
+static short physics_hull_contacts[4096];
+
+static short physics_hull_contacts_last(long object_index)
+{
+	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+
+	return slot >= 0 && slot < 4096 && physics_hull_contacts[slot] > 0 ? physics_hull_contacts[slot] : 1;
+}
+
+static void physics_hull_contacts_set(long object_index, short count)
+{
+	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+
+	if (slot >= 0 && slot < 4096)
+		physics_hull_contacts[slot] = count;
+}
+#endif
+
 static short physics_mass_point_count(
 	struct physics_definition const *physics);
 static short physics_powered_mass_point_count(
@@ -798,6 +819,9 @@ void physics_compute_new(
 	powered one the physics does not have (physics_mass_point_count,
 	physics_powered_mass_point_index) */
 	short mass_point_count = physics_mass_point_count(physics);
+#ifdef HALO_LINUX
+	short hull_contacts = 0;
+#endif
 
 	set_real_vector3d(total_force, 0.0f, 0.0f, -physics->mass*gravity);
 	set_real_vector3d(total_torque, 0.0f, 0.0f, 0.0f);
@@ -881,12 +905,16 @@ void physics_compute_new(
 			mass_point->normal_force_magnitude = physics->mass*
 				(global_gravity/ground_depth*mass_point->ground_depth - normal_velocity*ground_damp_fraction);
 #ifdef HALO_LINUX
-			/* port: a hull sphere of no mass (a Halo 2 vehicle's, its physics
-			model's shapes: h2_vehicles.c) pushes as a share of the body, not
-			the whole of it - many of them on the ground at once threw a
-			Shadow over */
-			if (mass_point_definition->mass <= 0.0f && mass_point_definition->relative_mass <= 0.0f && physics->mass_points.count > 0)
-				mass_point->normal_force_magnitude /= (real)physics->mass_points.count;
+			/* port: the hull spheres of no mass (a Halo 2 vehicle's, its physics
+			model's shapes: h2_vehicles.c) touching together push as one point
+			does - the body's mass shared among those that touched last tick:
+			27 of them on the ground at once, each the whole body's, threw a
+			Shadow over; one alone against a wall pushes as a whole point */
+			if (mass_point_definition->mass <= 0.0f && mass_point_definition->relative_mass <= 0.0f)
+			{
+				mass_point->normal_force_magnitude /= (real)physics_hull_contacts_last(instance->object_index);
+				hull_contacts++;
+			}
 #endif
 			scale_vector3d(&mass_point->ground_plane.n, mass_point->normal_force_magnitude, &mass_point->normal_force);
 
@@ -1071,6 +1099,9 @@ void physics_compute_new(
 		add_vectors3d(total_force, &mass_point->force, total_force);
 		add_vectors3d(total_torque, &mass_point->torque, total_torque);
 	}
+#ifdef HALO_LINUX
+	physics_hull_contacts_set(instance->object_index, hull_contacts);
+#endif
 
 	return;
 }
@@ -1760,6 +1791,9 @@ static void physics_update_old(
 	short mass_point_index;
 	/* port: (as in physics_compute_new) */
 	short mass_point_count = physics_mass_point_count(physics);
+#ifdef HALO_LINUX
+	short hull_contacts = 0;
+#endif
 
 	matrix4x3_from_point_and_vectors(
 		&world_matrix,
@@ -1892,8 +1926,11 @@ static void physics_update_old(
 				global_gravity/physics->ground_depth*mass_point->ground_depth -
 				normal_velocity*physics->ground_damp_fraction);
 #ifdef HALO_LINUX
-			if (mass_point_definition->mass <= 0.0f && mass_point_definition->relative_mass <= 0.0f && physics->mass_points.count > 0)
-				mass_point->normal_force_magnitude /= (real)physics->mass_points.count;
+			if (mass_point_definition->mass <= 0.0f && mass_point_definition->relative_mass <= 0.0f)
+			{
+				mass_point->normal_force_magnitude /= (real)physics_hull_contacts_last(object_index);
+				hull_contacts++;
+			}
 #endif
 			scale_vector3d(
 				&mass_point->ground_plane.n,
@@ -2170,6 +2207,9 @@ static void physics_update_old(
 		add_vectors3d(&total_force, &mass_point->force, &total_force);
 		add_vectors3d(&total_torque, &mass_point->torque, &total_torque);
 	}
+#ifdef HALO_LINUX
+	physics_hull_contacts_set(object_index, hull_contacts);
+#endif
 
 	if (physics->mass != 0.0f)
 		scale_vector3d(&total_force, 1.0f/physics->mass, &translational_acceleration);

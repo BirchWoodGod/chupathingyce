@@ -4993,6 +4993,57 @@ H2_ALIGN static boolean collision_bounds(struct region *r, unsigned long field, 
 	return count > 0;
 }
 
+/* collision_merge with a just-converted BSP at temporary (the region's
+tail), its dead copies dropped: the merged BSP moved down over the
+temporary one - and over field_a's own old data when that was the tail
+before it (a chain of merges: the Shadow's ten BSPs on one node left 446 KB
+of copies, 03a's tags past the Vita's tag cache). A collision BSP's eight
+blocks hold no references of their own */
+H2_ALIGN static boolean collision_merge(struct region *r, unsigned long field_a, unsigned long field_b);
+
+H2_ALIGN static boolean collision_merge_tail(struct region *r, unsigned long field_a, unsigned long temporary)
+{
+	static unsigned long const sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
+	unsigned long a_low = ~0UL, a_high = 0, merged, dest, delta;
+	long k;
+
+	for (k = 0; k < 8; k++)
+	{
+		unsigned long count = read32(region_at(r, field_a + 12 * k)), at = read32(region_at(r, field_a + 12 * k + 4));
+
+		if (count && at >= r->link)
+		{
+			if (at - r->link < a_low)
+				a_low = at - r->link;
+			if (at - r->link + count * sizes[k] > a_high)
+				a_high = at - r->link + count * sizes[k];
+		}
+	}
+	if (!collision_merge(r, field_a, temporary))
+	{
+		if (!r->b.failed && r->b.size > temporary)
+			r->b.size = temporary;
+		return FALSE;
+	}
+	if (r->b.failed || getenv("HALO_H2_COLLISION_MERGE_COPIES"))
+		return !r->b.failed;
+	merged = read32(region_at(r, field_a + 4)) - r->link;
+	for (k = 1; k < 8; k++)
+	{
+		if (read32(region_at(r, field_a + 12 * k + 4)) - r->link < merged)
+			merged = read32(region_at(r, field_a + 12 * k + 4)) - r->link;
+	}
+	dest = a_low != ~0UL && a_high <= temporary && a_high + 4 > temporary && field_a < a_low ? a_low : temporary;
+	if (merged <= dest || merged > r->b.size)
+		return TRUE;
+	delta = merged - dest;
+	memmove(region_at(r, dest), region_at(r, merged), r->b.size - merged);
+	for (k = 0; k < 8; k++)
+		write32(region_at(r, field_a + 12 * k + 4), read32(region_at(r, field_a + 12 * k + 4)) - delta);
+	r->b.size -= delta;
+	return TRUE;
+}
+
 /* two converted collision BSPs of one node (this engine's: one a node)
 made one at field_a: a root node whose plane - across the axis the two lie
 farthest apart along, half way between them - has each on its side (the
@@ -12071,6 +12122,17 @@ H2_ALIGN static boolean h2_level_build_made(
 							snprintf((char *)o + 4, 32, "%s", name);
 						if (h)
 							memcpy(o + 0x30, h + 0xC, 48);
+						/* (a volume Halo 2 attaches to an object's node - its
+						object name 4, its node's name, a string id, 8: 03b's
+						Scarab's tv_scarab... - kept in the unused bytes 0x24:
+						a mark, the object name, the node name's string id;
+						scenario.c tests it where the node is) */
+						if (h && read16(h + 4) >= 0)
+						{
+							write16(o + 0x24, 0xB7B7);
+							write16(o + 0x26, read16(h + 4));
+							write32(o + 0x28, read32(h + 8));
+						}
 					}
 				}
 				else
@@ -14110,6 +14172,61 @@ for their entries) */
 		bsp_select(build, 0);
 		result->bsp_bytes = (long)biggest;
 		result->tag_bytes = (long)tags.b.size;
+		/* (harness) HALO_H2_TAG_SIZES=1: each tag's bytes in the tag data (to the next tag's or buffer's start) as TAGSIZE lines on stderr - what fills the Vita's tag cache */
+		if (getenv("HALO_H2_TAG_SIZES"))
+		{
+			unsigned char *t0 = region_at(&tags, 0);
+			long n = (long)read32(t0 + 12), q, items = 0;
+			unsigned long *start = calloc((size_t)n + 2 * 4096 + 2, sizeof(unsigned long));
+			long *who = calloc((size_t)n + 2 * 4096 + 2, sizeof(long));
+			long vc = (long)read32(t0 + 16), ic = (long)read32(t0 + 24);
+
+			for (q = 0; q < n; q++)
+			{
+				unsigned long a = read32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * q + 20));
+
+				if (a >= tags.link && a < tags.link + tags.b.size)
+					start[items] = a - tags.link, who[items++] = q;
+			}
+			for (q = 0; q < vc && q < 4096; q++)
+			{
+				unsigned long a = read32(region_at(&tags, read32(t0 + 20) - tags.link + 12 * q + 4));
+				if (a >= tags.link && a < tags.link + tags.b.size)
+					start[items] = a - tags.link, who[items++] = -1;
+			}
+			for (q = 0; q < ic && q < 4096; q++)
+			{
+				unsigned long a = read32(region_at(&tags, read32(t0 + 28) - tags.link + 12 * q + 4));
+				if (a >= tags.link && a < tags.link + tags.b.size)
+					start[items] = a - tags.link, who[items++] = -2;
+			}
+			start[items] = tags.b.size, who[items++] = -3;
+			{
+				long x, y;
+				for (x = 1; x < items; x++)
+					for (y = x; y > 0 && start[y - 1] > start[y]; y--)
+					{
+						unsigned long ts = start[y]; long tw = who[y];
+						start[y] = start[y - 1], who[y] = who[y - 1], start[y - 1] = ts, who[y - 1] = tw;
+					}
+				for (x = 0; x + 1 < items; x++)
+				{
+					long w = who[x];
+					unsigned long size = start[x + 1] - start[x];
+					if (w >= 0)
+					{
+						unsigned char *ins = region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * w);
+						unsigned long name = read32(ins + 16);
+						char const *nm = name >= tags.link && name < tags.link + tags.b.size ? (char const *)region_at(&tags, name - tags.link) : "?";
+						fprintf(stderr, "TAGSIZE %lu %c%c%c%c %s\n", size, ins[3], ins[2], ins[1], ins[0], nm);
+					}
+					else
+						fprintf(stderr, "TAGSIZE %lu %s %ld\n", size, w == -1 ? "vbuf" : w == -2 ? "ibuf" : "end", x);
+				}
+			}
+			free(start);
+			free(who);
+		}
 		if (build->bsps)
 		{
 			platform_log("h2 level: %ld structure bsps, the biggest %lu KB", bsp_total, biggest / 1024);

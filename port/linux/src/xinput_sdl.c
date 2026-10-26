@@ -1158,7 +1158,14 @@ static void test_input_gamepad(XINPUT_GAMEPAD *pad)
 	if (test_input_holding_b)
 		pad->bAnalogButtons[XINPUT_GAMEPAD_B] = 255;
 #if !defined(HALO_RELEASE) && !defined(HALO_VITA)
-	/* (@aim pad) */
+	/* (@aim pad; let go in a cutscene: a press there skips it - the campaign
+	playthroughs' scripted fights) */
+	{
+		extern boolean cinematic_in_progress(void);
+
+		if (test_pad_hold.reads > 0 && cinematic_in_progress())
+			test_pad_hold.reads = 0;
+	}
 	if (test_pad_hold.reads > 0)
 	{
 		test_pad_hold.reads--;

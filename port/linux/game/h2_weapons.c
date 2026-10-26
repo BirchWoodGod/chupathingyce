@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 89,   /* (89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 90,   /* (90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -3695,10 +3695,33 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			if (w->graph)
 				h2w_model_finish(build, &w->first_person);
 		}
+		/* (an Arbiter level - 04a, 04b, 06a, 06b, 08a: no Master Chief's
+		arms in the map - the Elite's entry is its first person: the
+		dervish's arms, the gun, the dervish's animations; there was no
+		weapon at all, the Xbox's Arbiter starts with the sword and the
+		plasma rifle) */
+		if (!w->graph && arms == NONE && count > 1)
+		{
+			long elite_model = h2_cache_reference(cache, block + 0x10);
+			long elite_jmad = h2_cache_reference(cache, block + 0x10 + 8);
+			long elite_arms = h2v_tag_named(cache, 'mode', "objects\\characters\\dervish\\fp\\fp");
+
+			h2w_model_begin(&w->first_person);
+			if (elite_arms != NONE && elite_model != NONE && elite_jmad != NONE &&
+				h2w_model_add(build, &w->first_person, elite_arms, NULL, 5, h2w_arms_fold(cache, elite_arms, elite_model)) &&
+				h2w_model_add(build, &w->first_person, elite_model, "tens ones", 5, FALSE))
+			{
+				w->graph = h2w_graph_make(build, elite_jmad, &w->first_person, rounds);
+				if (w->graph)
+					h2w_model_finish(build, &w->first_person);
+			}
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 weapons: %s: no Master Chief's arms: the dervish's first person %s", w->name, w->graph ? "made" : "not made");
+		}
 		/* the Elite's (the second entry: the dervish's arms, the same gun,
 		the dervish's animations) */
 		h2w_model_begin(&w->first_person_elite);
-		if (count > 1 && w->graph && !getenv("HALO_H2_NO_ELITE_ARMS"))
+		if (count > 1 && w->graph && arms != NONE && !getenv("HALO_H2_NO_ELITE_ARMS"))
 		{
 			long elite_model = h2_cache_reference(cache, block + 0x10);
 			long elite_jmad = h2_cache_reference(cache, block + 0x10 + 8);
@@ -4123,32 +4146,148 @@ H2_ALIGN static void h2w_textures_compress(struct build *build, long first, unsi
 build's) */
 /* whether one of the level's item collections (itmc: its permutations, 16
 bytes each - weight, item reference) hands out the weapon named */
+/* (a campaign level) the weapons its things start with (h2w_level_uses):
+placed weapons (scenario 0x90, 0x54 each, their palette 0x98 - 0x28
+each - index at 0), starting profiles (0xF8, 0x44 each: 0x28, 0x34),
+squads (0x160, 0x74 each: weapon 0x3C, secondary 0x3E, character 0x36,
+starting locations 0x48 - 0x64 each: character 0x20, weapon 0x22,
+secondary 0x24), a squad's or location's character's default weapon when
+it names none (character palette 0x178, 8 each; a character's weapons
+block at 0xCC, 0xCC each, the weapon at 4; else its parent's, 4); how many
+(at most maximum) */
+H2_ALIGN static void h2w_weapon_add(long *out, long *count, long maximum, long tag)
+{
+	long k;
+
+	if (tag == NONE)
+		return;
+	for (k = 0; k < *count && out[k] != tag; k++)
+		;
+	if (k == *count && *count < maximum)
+		out[(*count)++] = tag;
+}
+
+H2_ALIGN static long h2w_character_weapon(struct h2_cache *cache, long character)
+{
+	int depth;
+
+	for (depth = 0; character != NONE && depth < 8; depth++)
+	{
+		struct h2_cache_tag t;
+		long count;
+		unsigned long block;
+
+		if (!h2_cache_tag_get(cache, character, &t))
+			return NONE;
+		if (h2_cache_block(cache, t.address + 0xCC, 0xCC, &count, &block) && count > 0)
+			return h2_cache_reference(cache, block + 4);
+		character = h2_cache_reference(cache, t.address + 4);
+	}
+	return NONE;
+}
+
+H2_ALIGN static long h2w_campaign_weapons(struct h2_cache *cache, long *out, long maximum)
+{
+	static struct h2_cache *cached_for;
+	static unsigned long cached_scenario;
+	static long cached[96], cached_count;
+	struct h2_cache_tag scenario;
+	long count = 0, palette_count, character_count, n, k;
+	unsigned long palette, characters, block;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario))
+		return 0;
+	if (cached_for == cache && cached_scenario == scenario.address)
+	{
+		for (k = 0; k < cached_count && k < maximum; k++)
+			out[k] = cached[k];
+		return k;
+	}
+	if (!h2_cache_block(cache, scenario.address + 0x98, 0x28, &palette_count, &palette))
+		palette_count = 0;
+	if (!h2_cache_block(cache, scenario.address + 0x178, 8, &character_count, &characters))
+		character_count = 0;
+#define H2W_PALETTE_WEAPON(index) ((short)(index) >= 0 && (short)(index) < palette_count ? \
+	h2_cache_reference(cache, palette + 0x28 * (unsigned long)(short)(index)) : NONE)
+#define H2W_CHARACTER(index) ((short)(index) >= 0 && (short)(index) < character_count ? \
+	h2_cache_reference(cache, characters + 8 * (unsigned long)(short)(index)) : NONE)
+	/* placed */
+	if (h2_cache_block(cache, scenario.address + 0x90, 0x54, &n, &block))
+	{
+		for (k = 0; k < n; k++)
+			h2w_weapon_add(out, &count, maximum, H2W_PALETTE_WEAPON(h2w_read_short(cache, block + 0x54 * (unsigned long)k)));
+	}
+	/* the starting profiles */
+	if (h2_cache_block(cache, scenario.address + 0xF8, 0x44, &n, &block))
+	{
+		for (k = 0; k < n; k++)
+		{
+			h2w_weapon_add(out, &count, maximum, h2_cache_reference(cache, block + 0x44 * (unsigned long)k + 0x28));
+			h2w_weapon_add(out, &count, maximum, h2_cache_reference(cache, block + 0x44 * (unsigned long)k + 0x34));
+		}
+	}
+	/* the squads and their starting locations */
+	if (h2_cache_block(cache, scenario.address + 0x160, 0x74, &n, &block))
+	{
+		for (k = 0; k < n; k++)
+		{
+			unsigned long squad = block + 0x74 * (unsigned long)k, locations;
+			short squad_weapon = h2w_read_short(cache, squad + 0x3C), squad_character = h2w_read_short(cache, squad + 0x36);
+			long location_count, l;
+
+			h2w_weapon_add(out, &count, maximum, H2W_PALETTE_WEAPON(squad_weapon));
+			h2w_weapon_add(out, &count, maximum, H2W_PALETTE_WEAPON(h2w_read_short(cache, squad + 0x3E)));
+			if (squad_weapon < 0)
+				h2w_weapon_add(out, &count, maximum, h2w_character_weapon(cache, H2W_CHARACTER(squad_character)));
+			if (!h2_cache_block(cache, squad + 0x48, 0x64, &location_count, &locations))
+				continue;
+			for (l = 0; l < location_count; l++)
+			{
+				unsigned long location = locations + 0x64 * (unsigned long)l;
+				short weapon = h2w_read_short(cache, location + 0x22), character = h2w_read_short(cache, location + 0x20);
+
+				h2w_weapon_add(out, &count, maximum, H2W_PALETTE_WEAPON(weapon));
+				h2w_weapon_add(out, &count, maximum, H2W_PALETTE_WEAPON(h2w_read_short(cache, location + 0x24)));
+				if (weapon < 0 && squad_weapon < 0)
+					h2w_weapon_add(out, &count, maximum, h2w_character_weapon(cache, H2W_CHARACTER(character >= 0 ? character : squad_character)));
+			}
+		}
+	}
+#undef H2W_PALETTE_WEAPON
+#undef H2W_CHARACTER
+	cached_for = cache;
+	cached_scenario = scenario.address;
+	for (k = 0; k < count && k < 96; k++)
+		cached[k] = out[k];
+	cached_count = k;
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		for (k = 0; k < count; k++)
+			platform_log("h2 weapons: the campaign's things start with %s", h2_cache_tag_name(cache, out[k]));
+	}
+	return count;
+}
+
 H2_ALIGN static boolean h2w_level_uses(struct h2_cache *cache, char const *weapon)
 {
 	long i;
 
-	/* (a campaign level's weapon palette too - 0x98, 0x28 each: the
-	weapons it places and its squads' and characters' start with, the
-	Marines' Halo 2 weapons a player can take, players.c) */
+	/* (a campaign level's weapons its things start with: the weapons it
+	places, its starting profiles', its squads' and their starting
+	locations' (and secondary), and the default of each character a squad
+	or location names with none - the Marines' Halo 2 weapons a player can
+	take, players.c. Not the whole weapon palette: 03a's grew its tags
+	22 -> 27 MB, past the Vita's tag cache) */
 	if (strstr(h2_cache_scenario_path(cache), "\\solo\\") && !getenv("HALO_H2_AI_STAND_IN_WEAPONS"))
 	{
-		struct h2_cache_tag scenario;
-		long count;
-		unsigned long palette;
+		long needed[96], needed_count = h2w_campaign_weapons(cache, needed, 96);
 
-		if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
-			h2_cache_block(cache, scenario.address + 0x98, 0x28, &count, &palette))
+		for (i = 0; i < needed_count; i++)
 		{
-			for (i = 0; i < count; i++)
-			{
-				long tag = h2_cache_reference(cache, palette + 0x28 * (unsigned long)i);
-
-				if (tag != NONE && !strcmp(h2_cache_tag_name(cache, tag), weapon))
-					return TRUE;
-			}
+			if (!strcmp(h2_cache_tag_name(cache, needed[i]), weapon))
+				return TRUE;
 		}
 	}
-
 	for (i = 0; i < h2_cache_tag_count(cache); i++)
 	{
 		struct h2_cache_tag c;
@@ -5977,13 +6116,16 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		}
 		region_reference(r, root + offsetof(struct weapon_definition, object.model), 'mode', tag_id(model_first + w->world.model));
 		/* the Elite's first-person set (its graph the weapon's seventh tag;
-		none made: the Master Chief's graph again, unused) */
+		none made - a level whose player is the Master Chief -: an empty
+		graph, unused. Not the Chief's graph again: 80-210 KB a weapon, 03a's
+		ten 1.3 MB of the Vita's tag cache) */
 		{
 			unsigned long elite_root = region_alloc(r, sizeof(struct animation_graph));
 			boolean elite = w->first_person_elite.model != NONE && w->graph_elite;
 
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 6) + 20), r->link + elite_root);
-			h2w_graph_write(r, elite_root, elite ? w->graph_elite : w->graph, first + h2w_sound_first());
+			if (elite)
+				h2w_graph_write(r, elite_root, w->graph_elite, first + h2w_sound_first());
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.port_elite_first_person_model)),
 				elite ? tag_id(model_first + w->first_person_elite.model) : 0xFFFFFFFFUL);
 			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.port_elite_first_person_animations)),
