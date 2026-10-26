@@ -1906,7 +1906,7 @@ static struct
 	have landed) */
 	struct { long unit; long time; } dropped[32];
 	short dropped_count;
-	long flights;
+	long flights, drives;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -3895,6 +3895,7 @@ static real distance_squared(real_point3d const *a, real_point3d const *b)
 
 /* the running command script's actor's unit's position (FALSE: none) */
 static long actor_flown_vehicle(long actor_index);
+static boolean vehicle_scripted_flier(long vehicle_index);
 
 static boolean command_script_unit_origin(struct rt_command_script const *c, real_point3d *origin)
 {
@@ -3904,8 +3905,13 @@ static boolean command_script_unit_origin(struct rt_command_script const *c, rea
 	if (!c || !actor_alive(c->actor_index))
 		return FALSE;
 	actor = actor_get(c->actor_index);
-	/* (a pilot's: its craft's - Halo 2's flying actor is its vehicle) */
-	vehicle = actor_flown_vehicle(c->actor_index);
+	/* (a driver's: its vehicle's - Halo 2's driving actor is its vehicle) */
+	vehicle = actor->meta.unit_index != NONE ? object_get(actor->meta.unit_index)->object.parent_object_index : NONE;
+	if (vehicle != NONE && (!object_try_and_get(vehicle) || object_get(vehicle)->object.type != _object_type_vehicle ||
+		unit_get(vehicle)->unit.driver_object_index != actor->meta.unit_index))
+	{
+		vehicle = NONE;
+	}
 	object_get_origin(vehicle != NONE ? vehicle : actor->meta.unit_index, origin);
 	return TRUE;
 }
@@ -3984,7 +3990,8 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	paths over a mobile object's own sectors: the actor walks straight to
 	it, a walking pace a tick, when it has had a moment to find a path and
 	stands still without one) */
-	if (game_time_get() - *started > 20 && actor_alive(c->actor_index) && actor_flown_vehicle(c->actor_index) == NONE)
+	if (game_time_get() - *started > 20 && actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE &&
+		object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index == NONE)
 	{
 		struct actor_datum *actor = actor_get(c->actor_index);
 
@@ -4494,6 +4501,48 @@ H2_ALIGN void h2_ai_actor_orders(
 		platform_log("h2 ai: orders of actor %lx: command script %d flags %x, destination %d, path surface %ld, action %d", actor_index,
 			c->script, c->flags, actor->orders.move.destination.destination_type, actor->input.pathfinding_surface_index,
 			actor->state.action);
+}
+
+/* (actors.c, after the actor's own moves) a command script's driver of a
+ground vehicle this engine's AI does not drive (its tag no AI driver: the
+Warthog) driven to its cs_go_to / cs_go_by point: steered at it (the
+driver's facing, aiming and looking, which its vehicle turns to) at full
+throttle, less as it nears a point it stops at or faces away from it */
+H2_ALIGN void h2_ai_actor_output(
+	long actor_index)
+{
+	struct rt_command_script *c;
+	struct actor_datum *actor;
+	struct object_datum *unit, *vehicle;
+	real_point3d origin;
+	real_vector3d to;
+	real distance, alignment, throttle;
+
+	if (!rt.loaded || !(c = command_script_of_actor(actor_index)) || !(c->flags & CS_MOVE))
+		return;
+	actor = actor_get(actor_index);
+	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown || actor->meta.unit_index == NONE ||
+		!(unit = object_try_and_get(actor->meta.unit_index)) || unit->object.parent_object_index == NONE ||
+		!(vehicle = object_try_and_get(unit->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle ||
+		vehicle_scripted_flier(unit->object.parent_object_index))
+	{
+		return;
+	}
+	object_get_origin(unit->object.parent_object_index, &origin);
+	to.i = c->move_point.x - origin.x, to.j = c->move_point.y - origin.y, to.k = 0.0f;
+	distance = (real)sqrt(to.i * to.i + to.j * to.j);
+	if (distance < 0.01f)
+		return;
+	to.i /= distance, to.j /= distance;
+	alignment = to.i * vehicle->object.forward.i + to.j * vehicle->object.forward.j;
+	throttle = (c->flags & CS_MOVE_BY) ? 1.0f : MIN(1.0f, 0.25f + distance / 4.0f);
+	throttle *= alignment > 0.0f ? 0.5f + 0.5f * alignment : 0.4f;
+	actor->output.throttle.i = MAX(0.0f, MIN(1.0f, throttle));
+	actor->output.throttle.j = actor->output.throttle.k = 0.0f;
+	actor->output.facing_vector = to;
+	actor->output.aiming_vector = to;
+	actor->output.looking_vector = to;
+	rt.drives++;
 }
 
 /* ---------- the runtime: the orders' endings */
@@ -5417,7 +5466,7 @@ H2_ALIGN void h2_ai_update(
 			/* (a vehicle's: the vehicle framed, not its rider's seat) */
 			object_get_origin(parent != NONE ? parent : best->meta.unit_index, &target);
 			at = target;
-			forward = best->input.looking_vector;
+			forward = parent != NONE ? object_get(parent)->object.forward : best->input.looking_vector;
 			length = sqrtf(forward.i * forward.i + forward.j * forward.j);
 			if (length < 0.1f)
 				forward.i = 1.0f, forward.j = 0.0f, length = 1.0f;
@@ -5425,7 +5474,7 @@ H2_ALIGN void h2_ai_update(
 			{
 				/* (its target's unit, when it has one: the camera to the side of
 				the two, looking between them) */
-				struct prop_datum *prop = best->control.current_fire_target_type != 0 &&
+				struct prop_datum *prop = parent == NONE && best->control.current_fire_target_type != 0 &&
 					best->control.current_fire_target_prop_index != NONE ?
 					(struct prop_datum *)datum_try_and_get(prop_data, best->control.current_fire_target_prop_index) : NULL;
 				real_point3d other;
