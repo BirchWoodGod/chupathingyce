@@ -1206,8 +1206,12 @@ H2_ALIGN static void variant_write(struct h2_ai const *ai, struct character cons
 		r->special_fire_mode = 0;
 	if (r->special_fire_situation < 0 || r->special_fire_situation > 3)
 		r->special_fire_situation = 0;
+	/* (Halo 2's rate of fire 0: the trigger held down through the burst -
+the SMG's, the Warthog chaingun's, the battle rifle's: this engine's 0 the
+same, actor_combat.c; 4 a second only with no firing pattern at all -
+4 a second made 03a's Marines' SMGs fire at 3.75 rounds a second) */
 	rate = readf_or(cache, f ? f + 0x00 : 0, 4.0f);
-	r->rate_of_fire = rate > 0.0f ? rate : 4.0f;
+	r->rate_of_fire = rate > 0.0f ? rate : f ? 0.0f : 4.0f;
 	r->target_track_fraction = readf_or(cache, f ? f + 0x04 : 0, 1.0f);
 	r->target_lead_fraction = readf_or(cache, f ? f + 0x08 : 0, 1.0f);
 	r->burst_geometry.burst_origin_radius = readf_or(cache, f ? f + 0x0C : 0, 0.5f);
