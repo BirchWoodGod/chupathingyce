@@ -308,6 +308,21 @@ void light_volume_render(
 						(1.f - brightness_fraction) * frame->color_hither.alpha +
 						frame->color_yon.alpha * brightness_fraction;
 					color.alpha *= brightness;
+#ifdef HALO_LINUX
+					/* (port) a Halo 2 light volume's sprites (h2_effects.c sets
+					the flags' top bit): their radius a fraction of the view's
+					width where they are, as Halo 2 sizes them - a plasma bolt's
+					glow as large on the screen near or far */
+					if (definition->flags & 0x8000)
+					{
+						real_vector3d eye_to_sprite;
+						real depth;
+
+						vector_from_points3d(&render.camera.position, &position, &eye_to_sprite);
+						depth = dot_product3d(&render.camera.forward, &eye_to_sprite);
+						radius *= (depth > 0.1f ? depth : 0.1f) * 1.4f;
+					}
+#endif
 					rasterizer_widget_draw_sprite3d(
 						&position,
 						radius,

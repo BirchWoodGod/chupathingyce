@@ -304,6 +304,8 @@ struct decal_made
 	float radius[2];
 	float color[2][3];
 	float lifetime[2], decay[2];
+	boolean effect;             /* (an effect's decal, h2_effects.c: a sprite sheet's, its own type) */
+	float extent;               /* (an effect's) its largest sprite across in pixels; 0 its bitmap's width */
 };
 
 /* a CE lightmap material being built */
@@ -12443,7 +12445,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			{
 				long biped_count = 0, palette_count = 0, n, placed = 0, left_out = 0, slots = 0, done_bipeds = 0;
 				unsigned long h2_bipeds_address = 0, h2_palette = 0, out_palette = 0, out = 0;
-				long slot_tag[16];
+				long slot_tag[NUMBER_OF_H2_BIPEDS];
 				short slot_of[256], kind_of[256];
 				long palette_tag[256];
 
@@ -12466,7 +12468,7 @@ H2_ALIGN static boolean h2_level_build_made(
 						continue;
 					for (k = 0; k < slots && slot_tag[k] != made; k++)
 						;
-					if (k == slots && slots < 16)
+					if (k == slots && slots < NUMBER_OF_H2_BIPEDS)
 						slot_tag[slots++] = made;
 					if (k < slots)
 						slot_of[n] = (short)k;
@@ -13855,7 +13857,7 @@ H2_ALIGN static boolean h2_level_build_made(
 		if (!getenv("HALO_H2_NO_TRIM"))
 			h2_cache_trim(build->cache);
 		/* Halo 2's effects (h2_effects.c): their tags, in their places */
-		h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first);
+		h2_effects_write(build, &tags, instances, fx_first, vessel_first, bitmap_first, decal_first);
 
 		HEAP_SAMPLE();
 		/* shaders and bitmaps */
@@ -13960,7 +13962,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				surfaces' edges, which Halo 2 projects onto its render
 				mesh's faces - Zanzibar's gate stripes ran down under its
 				beam, its signs over door frames) */
-				write16(o + 0x02, 3);
+				write16(o + 0x02, d->effect && d->type >= 0 && d->type < 4 ? d->type : 3);
 				write16(o + 0x04, ce_layers[layer]);
 				writef(o + 0x18, d->radius[0]);
 				writef(o + 0x1C, d->radius[1] > d->radius[0] ? d->radius[1] : d->radius[0]);
@@ -13982,7 +13984,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				if (layer <= 1)
 					write16(o + 0xBC, 0x8000);
 				/* (the sprite extent: a sprite sheet's alone) */
-				writef(o + 0xFC, (float)b->width);
+				writef(o + 0xFC, d->extent > 0.0f ? d->extent : (float)b->width);
 			}
 		}
 		/* (the effects' sprite sheets: their sequences and images) */
