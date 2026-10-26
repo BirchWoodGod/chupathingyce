@@ -4569,9 +4569,10 @@ char halo_screenshot_name[64];
 
 static void main_test_camera(char const *arguments);
 static void main_test_field_of_view(void);
-static void main_test_trigger_volume(char const *name, boolean stand);
+static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
 static void main_test_bsp_switch_trigger(char const *arguments);
+static void main_test_autoplay(void);
 /* damage.c's */
 void damage_kill_object_for_player(long object_index, long player_index);
 
@@ -5162,6 +5163,8 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@tv ", 4))
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
+		else if (!strcmp(commands[index].command, "@autoplay"))
+			main_test_autoplay();
 		else if (!strncmp(commands[index].command, "@tvs ", 5))
 			main_test_trigger_volume(commands[index].command + 5, TRUE);
 		/* "@goto x y z" puts every player's unit there, "@pos" logs where
@@ -6243,7 +6246,15 @@ static void main_test_commands_update(
 	}
 }
 
-static void main_test_trigger_volume(
+struct main_test_bsp_switch_trigger_volume
+{
+	short trigger_volume_index;
+	short source_structure_bsp_index;
+	short destination_structure_bsp_index;
+	short cutscene_flag_index;
+};
+
+static boolean main_test_trigger_volume(
 	char const *name,
 	boolean stand)
 {
@@ -6260,6 +6271,30 @@ static void main_test_trigger_volume(
 
 		if (strcmp(volume->name, name))
 			continue;
+		/* (a Halo 2 volume attached to an object's node: its middle where the
+		node is now - 03b's Scarab -, as scenario.c tests it) */
+		if (*(unsigned short const *)volume->unused == 0xB7B7)
+		{
+			real_matrix4x3 const *h2_trigger_volume_node_matrix(short trigger_volume_index);
+			real_matrix4x3 const *node = h2_trigger_volume_node_matrix(index);
+			real_matrix4x3 matrix;
+			real_point3d middle = { volume->extents.i / 2.0f, volume->extents.j / 2.0f, volume->extents.k / 2.0f };
+
+			if (!node)
+			{
+				platform_log("test command: %s's object is not there", name);
+				return FALSE;
+			}
+			matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+			matrix4x3_transform_point(&matrix, &middle, &centre);
+			matrix4x3_transform_point(node, &centre, &centre);
+			platform_log("test command: %s (on its object) at %.2f %.2f %.2f", name, centre.x, centre.y, centre.z);
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				if (player->unit_index != NONE)
+					object_set_position(player->unit_index, &centre, NULL, NULL);
+			return TRUE;
+		}
 		if (volume->type == _scenario_trigger_volume_type_axis_aligned)
 		{
 			centre.x = (volume->bounds.x0 + volume->bounds.x1) / 2.0f;
@@ -6385,9 +6420,142 @@ static void main_test_trigger_volume(
 		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 			if (player->unit_index != NONE)
 				object_set_position(player->unit_index, &centre, NULL, NULL);
-		return;
+		return scenario_leaf_index_from_point(&centre) != NONE;
 	}
 	platform_log("test command: no trigger volume %s", name);
+	return FALSE;
+}
+
+/* (@autoplay: a scripted playthrough's next step) the players stood in a
+trigger volume a sleeping script waits for them in (hs_runtime.c), the one
+least often gone to, the mission's own threads first; one outside the loaded
+structure BSP: a BSP switch trigger from this BSP pulled instead, in turn */
+static void main_test_autoplay(
+	void)
+{
+	long hs_runtime_waited_volumes(short *volumes, char const **scripts, long maximum);
+	static unsigned char visits[1024];
+	static unsigned long generation = (unsigned long)-1;
+	static int switch_turn;
+	short volumes[64];
+	char const *scripts[64];
+	long count = hs_runtime_waited_volumes(volumes, scripts, 64), k, best = NONE, best_score = 0x7FFFFFFF;
+	struct scenario *scenario = global_scenario_get();
+
+	if (generation != main_test_maps_loaded)
+	{
+		generation = main_test_maps_loaded;
+		memset(visits, 0, sizeof(visits));
+		switch_turn = 0;
+	}
+	/* (a structure BSP the mission waits for, not the loaded one: the
+	switch trigger from here to it pulled) */
+	for (k = 0; k < count; k++)
+	{
+		short wanted = (short)(-2 - volumes[k]);
+		short n, nth = 0;
+
+		/* (only the mission's own threads: housekeeping loops - kill
+		volumes, music, breadcrumbs - wait on every BSP in turn) */
+		if (volumes[k] > -2 || wanted == global_structure_bsp_index_get() || !scripts[k] ||
+			strstr(scripts[k], "kill") || strstr(scripts[k], "breadcrumb") || strstr(scripts[k], "music") ||
+			strstr(scripts[k], "save") || strstr(scripts[k], "flavor") || strstr(scripts[k], "spawner") ||
+			strstr(scripts[k], "reminder"))
+		{
+			continue;
+		}
+		for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+		{
+			struct main_test_bsp_switch_trigger_volume *switch_volume = TAG_BLOCK_GET_ELEMENT(
+				&scenario->bsp_switch_trigger_volumes, n, struct main_test_bsp_switch_trigger_volume);
+
+			if (switch_volume->source_structure_bsp_index != global_structure_bsp_index_get())
+				continue;
+			if (switch_volume->destination_structure_bsp_index == wanted)
+			{
+				char arguments[32];
+
+				snprintf(arguments, sizeof(arguments), "0 %d", nth);
+				platform_log("autoplay: %s waits for BSP %d: switch trigger %s", scripts[k] ? scripts[k] : "", wanted, arguments);
+				main_test_bsp_switch_trigger(arguments);
+				return;
+			}
+			nth++;
+		}
+	}
+	for (k = 0; k < count; k++)
+	{
+		long score;
+		char const *script = scripts[k] ? scripts[k] : "";
+
+		if (volumes[k] < 0)
+			continue;
+
+		if (volumes[k] < 0 || volumes[k] >= scenario->trigger_volumes.count || volumes[k] >= (long)sizeof(visits) || visits[volumes[k]] >= 12)
+			continue;
+		score = visits[volumes[k]] * 10 - ((strstr(script, "mission") || strstr(script, "_main") || strstr(script, "start")) ? 5 : 0);
+		if (score < best_score)
+			best_score = score, best = k;
+	}
+	if (best == NONE)
+	{
+		/* (a vehicle the players are waited for in: the nearest one with a
+		free seat, its first) */
+		for (k = 0; k < count && volumes[k] != -1; k++)
+			;
+		if (k < count && local_player_get_player_index(0) != NONE)
+		{
+			long unit_index = player_get(local_player_get_player_index(0))->unit_index;
+			struct object_iterator iterator;
+			struct object_datum *object;
+			long nearest = NONE;
+			real nearest_distance = 1.0e9f;
+
+			if (unit_index != NONE && object_get(unit_index)->object.parent_object_index == NONE)
+			{
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					real d = distance_squared3d(&object->object.position, &object_get(unit_index)->object.position);
+
+					if (d < nearest_distance)
+						nearest_distance = d, nearest = iterator.index;
+				}
+				if (nearest != NONE)
+				{
+					struct unit_definition const *definition = (struct unit_definition const *)tag_get('vehi',
+						object_get(nearest)->definition_index);
+					short seat;
+					boolean entered = FALSE;
+
+					for (seat = 0; definition && seat < definition->unit.seats.count && !entered; seat++)
+						entered = unit_enter_seat(unit_index, nearest, seat);
+					platform_log("autoplay: %s waits for a vehicle: %s %s (%.1f m)", scripts[k] ? scripts[k] : "",
+						tag_get_name(object_get(nearest)->definition_index), entered ? "entered" : "not entered",
+						(double)sqrtf(nearest_distance));
+					return;
+				}
+			}
+		}
+		platform_log("autoplay: nothing waited for (%ld volumes)", count);
+		return;
+	}
+	{
+		struct scenario_trigger_volume *volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[best],
+			struct scenario_trigger_volume);
+
+		visits[volumes[best]]++;
+		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
+			(int)visits[volumes[best]]);
+		if (!main_test_trigger_volume(volume->name, TRUE))
+		{
+			char arguments[32];
+
+			snprintf(arguments, sizeof(arguments), "0 %d", switch_turn++ % 4);
+			platform_log("autoplay: %s is outside the loaded BSP: switch trigger %s", volume->name, arguments);
+			main_test_bsp_switch_trigger(arguments);
+		}
+	}
 }
 
 static void main_test_goto(
@@ -6430,14 +6598,6 @@ static void main_test_goto(
 /* "@bsp P K": player P (-1 every player) stands in the middle of the Kth
 switch trigger volume whose source is the loaded structure BSP (a
 scenario's block of them, as players.c has it) */
-struct main_test_bsp_switch_trigger_volume
-{
-	short trigger_volume_index;
-	short source_structure_bsp_index;
-	short destination_structure_bsp_index;
-	short cutscene_flag_index;
-};
-
 static void main_test_bsp_switch_trigger(
 	char const *arguments)
 {

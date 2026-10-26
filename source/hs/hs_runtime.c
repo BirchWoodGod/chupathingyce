@@ -1141,6 +1141,123 @@ void render_debug_scripting(
 /* (port, debug: main.c's "@threads") every running script thread logged with
 how long it sleeps and the calls on its stack, innermost first: where a level's
 script waits (a Halo 2 playthrough's blockers) */
+/* (port, debug: main.c's "@autoplay") the trigger volumes that sleeping
+script threads' sleep_until conditions test the players against (not under a
+"not"): where a scripted playthrough goes next. Each found is written with
+its thread's script name (or "" for a command script); returns how many */
+static char const *hs_runtime_node_function_name(
+	long expression_index)
+{
+	struct hs_syntax_node *node = hs_syntax_get(expression_index);
+
+	if (TEST_FLAG(node->flags, _hs_syntax_node_primitive_bit) || TEST_FLAG(node->flags, _hs_syntax_node_script_bit))
+		return NULL;
+	if ((word)node->index < hs_function_table_count || h2_scripts_function_index_valid(node->index))
+		return hs_function_get((word)node->index)->name;
+	return NULL;
+}
+
+static void hs_runtime_collect_volumes(
+	long expression_index,
+	boolean negated,
+	short *volumes,
+	long *count,
+	long maximum,
+	int depth)
+{
+	struct hs_syntax_node *node;
+	char const *name;
+	long child;
+
+	if (expression_index == NONE || depth > 24 || *count >= maximum)
+		return;
+	node = hs_syntax_get(expression_index);
+	name = hs_runtime_node_function_name(expression_index);
+	if (!name)
+		return;
+	child = hs_syntax_get(node->data)->next_node_index;
+	if (!strncmp(name, "volume_test_object", 18) && child != NONE)
+	{
+		struct hs_syntax_node *volume = hs_syntax_get(child);
+		long who = volume->next_node_index;
+		char const *who_name = who != NONE ? hs_runtime_node_function_name(who) : NULL;
+
+		if (!negated && TEST_FLAG(volume->flags, _hs_syntax_node_primitive_bit) && volume->type == _hs_type_trigger_volume &&
+			who_name && (!strcmp(who_name, "players") || !strncmp(who_name, "player", 6) || !strcmp(who_name, "unit")))
+		{
+			volumes[(*count)++] = volume->short_value;
+		}
+		return;
+	}
+	/* (a structure BSP waited for: -2 - its index; a vehicle the players
+	are waited for in: -1) */
+	if (!negated && !strcmp(name, "=") && child != NONE && hs_syntax_get(child)->next_node_index != NONE)
+	{
+		long other = hs_syntax_get(child)->next_node_index;
+		char const *a = hs_runtime_node_function_name(child), *b = hs_runtime_node_function_name(other);
+		struct hs_syntax_node *constant = a && !strcmp(a, "structure_bsp_index") ? hs_syntax_get(other) :
+			b && !strcmp(b, "structure_bsp_index") ? hs_syntax_get(child) : NULL;
+
+		if (constant && TEST_FLAG(constant->flags, _hs_syntax_node_primitive_bit) && constant->short_value >= 0 &&
+			constant->short_value < 32)
+		{
+			volumes[(*count)++] = (short)(-2 - constant->short_value);
+			return;
+		}
+	}
+	if (!negated && (!strncmp(name, "vehicle_test_seat", 17) || !strcmp(name, "unit_in_vehicle")))
+	{
+		volumes[(*count)++] = -1;
+		return;
+	}
+	if (!strcmp(name, "not"))
+		negated = !negated;
+	for (; child != NONE; child = hs_syntax_get(child)->next_node_index)
+		hs_runtime_collect_volumes(child, negated, volumes, count, maximum, depth + 1);
+}
+
+long hs_runtime_waited_volumes(
+	short *volumes,
+	char const **scripts,
+	long maximum)
+{
+	long thread_index;
+	long count = 0;
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE && count < maximum;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+		struct hs_stack_frame *frame;
+		int depth = 0;
+
+		if (thread->sleep_until <= 0)
+			continue;
+		for (frame = thread->stack;
+			frame && frame != (struct hs_stack_frame *)thread->stack_data && depth < 16;
+			frame = frame->previous, depth++)
+		{
+			char const *name;
+
+			if (frame->expression_index == NONE)
+				continue;
+			name = hs_runtime_node_function_name(frame->expression_index);
+			if (name && !strcmp(name, "sleep_until"))
+			{
+				long before = count, k;
+				long condition = hs_syntax_get(hs_syntax_get(frame->expression_index)->data)->next_node_index;
+
+				hs_runtime_collect_volumes(condition, FALSE, volumes, &count, maximum, 0);
+				for (k = before; k < count; k++)
+					scripts[k] = thread->type == _hs_thread_type_script ? hs_thread_format(thread_index) : "";
+				break;
+			}
+		}
+	}
+	return count;
+}
+
 void hs_runtime_log_threads(
 	void)
 {
