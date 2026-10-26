@@ -285,7 +285,7 @@ the Prophets' gravity thrones) */
 static struct h2v_seat_name const h2v_pelican_seats[] = { { "G-driver", "pelican_d", NULL }, { NULL, NULL, NULL } };
 /* (the campaign's Phantom: its pilot the stand-in's seat; its troops' and
 cargo seats Halo 2's own, h2v_seats_write's own_seats) */
-static struct h2v_seat_name const h2v_phantom_seats[] = { { "G-driver", "phantom_d", "phantom_driver" }, { NULL, NULL, NULL } };
+static struct h2v_seat_name const h2v_phantom_seats[] = { { "G-driver", "phantom_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_throne_seats[] = { { "G-driver", "throne_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
@@ -2968,7 +2968,17 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			*b = seats[0];
 			snprintf(b->label, sizeof(b->label), "%s", v->seats[k].label);
 			if (v->seats[k].marker[0])
+			{
+				char *c;
+
+				/* (its markers named with spaces, h2_weapons.c's h2w_name) */
 				snprintf(b->marker_name, sizeof(b->marker_name), "%s", v->seats[k].marker);
+				for (c = b->marker_name; *c; c++)
+				{
+					if (*c == '_')
+						*c = ' ';
+				}
+			}
 			b->flags &= ~((1UL << _unit_seat_driver_bit) | (1UL << _unit_seat_gunner_bit) | (1UL << _unit_seat_first_person_camera_bit));
 			b->flags |= 1UL << _unit_seat_third_person_camera_bit;
 			b->seat_huds.count = 0;
