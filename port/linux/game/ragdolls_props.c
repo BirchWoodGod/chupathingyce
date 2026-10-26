@@ -204,6 +204,12 @@ objects one stands on or against */
 	FLAG(_collision_test_objects_scenery_bit))
 /* moved less than this in a tick (1.5 mm): still */
 #define PROPS_STILL 0.0005f
+/* (Havok's low frequency deactivation, as Halo 2's bodies have it: a body
+creeping - a drum on its side rocking or rolling down a slope of a degree
+- is put to sleep when its middle moved less than this in a second, its
+corners less than twice that) */
+#define PROPS_CREEP 0.02f
+#define PROPS_CREEP_TICKS TICKS_PER_SECOND
 /* air drag a step */
 #define PROPS_AIR_DAMPING 0.998f
 /* world units a tick from metres a second */
@@ -310,6 +316,10 @@ struct props_prop
 	short particle_count;
 	short still_ticks;
 	long awake_ticks;
+	/* (the low frequency test: the middle and the first particle a second
+	ago) */
+	real_point3d creep_middle, creep_corner;
+	long creep_ticks;
 	unsigned long woken;
 	/* (the shape, in the object's own space: each particle's place; their
 	middle) */
@@ -1490,6 +1500,7 @@ static boolean props_wake(
 	prop->wake_up = object->object.up;
 	prop->state = _prop_awake;
 	prop->still_ticks = 0;
+	prop->creep_ticks = 0;
 	prop->awake_ticks = 0;
 	prop->rest_ticks = NONE;
 	prop->woken = ++props.sequence;
@@ -1689,6 +1700,7 @@ static void props_push(
 		}
 	}
 	prop->still_ticks = 0;
+	prop->creep_ticks = 0;
 }
 
 /* a prop's velocity change for a body of mass meeting it at speed: as
@@ -2285,6 +2297,32 @@ static void props_step(
 			particle->position.z -= step_gravity;
 			particle->pushed = 0.f;
 		}
+		/* (Halo 2's angular damping - its rigid body's, a share a second:
+		the crates' 0.05, the Midship platform's 0.3 -: each particle's
+		motion about the body's mean motion, its turn, kept 1 - d dt) */
+		if (kind->angular_damping > 0.f && prop->particle_count > 0)
+		{
+			real keep = 1.f - MIN(0.5f, kind->angular_damping / (TICKS_PER_SECOND * PROPS_SUBSTEPS));
+			real_vector3d mean = { 0.f, 0.f, 0.f };
+
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				mean.i += prop->particles[index].position.x - prop->particles[index].previous.x;
+				mean.j += prop->particles[index].position.y - prop->particles[index].previous.y;
+				mean.k += prop->particles[index].position.z - prop->particles[index].previous.z;
+			}
+			mean.i /= prop->particle_count;
+			mean.j /= prop->particle_count;
+			mean.k /= prop->particle_count;
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				struct ragdoll_particle *particle = &prop->particles[index];
+
+				particle->position.x = particle->previous.x + mean.i + (particle->position.x - particle->previous.x - mean.i) * keep;
+				particle->position.y = particle->previous.y + mean.j + (particle->position.y - particle->previous.y - mean.j) * keep;
+				particle->position.z = particle->previous.z + mean.k + (particle->position.z - particle->previous.z - mean.k) * keep;
+			}
+		}
 		for (iteration = 0; iteration < PROPS_ITERATIONS; iteration++)
 		{
 			props_solve_shape(prop);
@@ -2530,6 +2568,26 @@ static void props_step(
 	prop->ever_moved = TRUE;
 	prop->awake_ticks++;
 	prop->still_ticks = most < PROPS_STILL ? prop->still_ticks + 1 : 0;
+	/* (creeping for a second: asleep) */
+	{
+		real_point3d middle;
+		boolean creeping = FALSE;
+
+		props_middle(prop, &middle, NULL);
+		if (prop->creep_ticks <= 0 || prop->awake_ticks - prop->creep_ticks >= PROPS_CREEP_TICKS)
+		{
+			creeping = prop->creep_ticks > 0 && props_distance(&middle, &prop->creep_middle) < PROPS_CREEP &&
+				props_distance(&prop->particles[0].position, &prop->creep_corner) < 2.f * PROPS_CREEP;
+			prop->creep_middle = middle;
+			prop->creep_corner = prop->particles[0].position;
+			prop->creep_ticks = prop->awake_ticks;
+		}
+		if (creeping)
+		{
+			props_sleep(prop, "creeping");
+			return;
+		}
+	}
 	if (props_log_level() >= 3 && prop->awake_ticks % 10 == 0)
 	{
 		platform_log("h2 physics: %s %08lx tick %ld: most moved %.5f, at %.3f %.3f %.3f", kind->name,
