@@ -4874,6 +4874,15 @@ static void main_test_commands_update(
 
 			hs_runtime_log_threads();
 		}
+		/* "@particles": the live particles counted by tag (particles.c) */
+		else if (!strcmp(commands[index].command, "@particles"))
+		{
+			void halo_particles_census(void);
+			void halo_particle_systems_census(void);
+
+			halo_particles_census();
+			halo_particle_systems_census();
+		}
 		else if (!strcmp(commands[index].command, "@census"))
 		{
 			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",
@@ -6255,12 +6264,25 @@ static void main_test_commands_update(
 			}
 			if (name[0])
 			{
+				/* (a Halo 2 level's own weapon first - h2\\weapons\\needler -, else
+				the first so named: the kit's stand-in weapons\\needler\\needler has
+				no models there, an empty first person) */
 				tag_iterator_new(&tags, 'weap');
-				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				while ((tag_index = tag_iterator_next(&tags)) != NONE)
 				{
 					if (strstr(tag_get_name(tag_index), name))
-						definition_index = tag_index;
+					{
+						if (!strncmp(tag_get_name(tag_index), "h2\\", 3))
+						{
+							definition_index = tag_index;
+							break;
+						}
+						if (definition_index == NONE)
+							definition_index = tag_index;
+					}
 				}
+				if (definition_index != NONE)
+					platform_log("test command: weapon %s", tag_get_name(definition_index));
 			}
 			data_iterator_new(&iterator, player_data);
 			while (definition_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
