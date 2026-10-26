@@ -1462,6 +1462,9 @@ static void widget_instance_process_one_event_recursive(
 	boolean *return_widget_deleted);
 static boolean ui_check_for_pause_game(
 	void);
+#ifdef HALO_LINUX
+boolean h2_menu_pause_open(void);
+#endif
 
 /* ---------- globals */
 
@@ -7870,6 +7873,12 @@ static boolean ui_check_for_pause_game(
 					}
 					local_player_count++;
 				}
+#ifdef HALO_LINUX
+				/* port: a Halo 2 level's own pause, when its file has one
+				(port/linux/game/h2_menu.c; this engine's otherwise) */
+				if (controller_index == 0 && !widget_globals.active_widgets[0] && h2_menu_pause_open())
+					continue;
+#endif
 				if (network_game)
 				{
 					if (game_engine_allow_pause() &&
