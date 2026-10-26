@@ -154,6 +154,7 @@ struct made_shader
 	Sentinel's shield, Cortana, the holograms, eyes' glow -: an added
 	transparent chicago shader of its first map, two-sided) */
 	boolean transparent;
+	long h2_diffuse;            /* (its diffuse map, Halo 2's tag: NONE) */
 	boolean alpha_blended;      /* (Halo 2's alpha ones - eyes, lashes, wings: their map alpha blended as it is) */
 	/* (Halo 2's plasma_shield - a Sentinel's shield -: a copy of the
 	kit's plasma, the cyborg's shield hit, its colour Halo 2's tint) */
@@ -637,7 +638,7 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 /* a transparent shader's map (h2_biped's added chicago shaders): its
 bitmap's brightness times the tint, TINTED_SIZE a side, A4R4G4B4 swizzled,
 given to the level; NONE */
-H2_ALIGN static long tinted_make(struct h2_biped_host const *host, char const *name, long bitmap_tag, float const tint[3])
+H2_ALIGN static long tinted_make(struct h2_biped_host const *host, char const *owner, char const *name, long bitmap_tag, float const tint[3])
 {
 	unsigned long w = 0, h = 0, x, y, side = 64;
 	unsigned char *rgba = bitmap_rgba(host->cache, bitmap_tag, &w, &h);
@@ -675,7 +676,7 @@ H2_ALIGN static long tinted_make(struct h2_biped_host const *host, char const *n
 		}
 	}
 	free(rgba);
-	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s tinted", name);
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s %s tinted", owner, name);
 	made = host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
 	return made;
 }
@@ -1170,6 +1171,42 @@ H2_ALIGN static void vertices_finish(struct made_biped *biped)
 }
 
 /* the model's shader for a Halo 2 material's shader (made once) */
+/* a Halo 2 shader's tint: its brightest pixel constant (its postprocess
+definition's, 0x20: at 0xC, 4 bytes each, a r g b - a Jackal's shield's
+95 FF CA, the mint green its plasma glows), its hue at full brightness and
+a third white (Halo 2's plasma glows brighter than its constant); white if
+it has none */
+H2_ALIGN static void shader_tint(struct h2_cache *cache, long h2_shader, float tint[3])
+{
+	struct h2_cache_tag t;
+	long count, pixel_count, i;
+	unsigned long definitions, pixels, best = 0, best_sum = 0;
+
+	tint[0] = tint[1] = tint[2] = 1.0f;
+	if (!h2_cache_tag_get(cache, h2_shader, &t) || !h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) || count < 1 ||
+		!h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels))
+	{
+		return;
+	}
+	for (i = 0; i < pixel_count; i++)
+	{
+		unsigned long colour = h2_cache_read32(cache, pixels + 4 * i);
+		unsigned long sum = ((colour >> 16) & 255) + ((colour >> 8) & 255) + (colour & 255);
+
+		if (sum > best_sum)
+			best = colour, best_sum = sum;
+	}
+	if (best_sum)
+	{
+		float r = ((best >> 16) & 255) / 255.0f, g = ((best >> 8) & 255) / 255.0f, b = (best & 255) / 255.0f;
+		float top = r > g ? (r > b ? r : b) : (g > b ? g : b);
+
+		tint[0] = 0.3f + 0.7f * r / top;
+		tint[1] = 0.3f + 0.7f * g / top;
+		tint[2] = 0.3f + 0.7f * b / top;
+	}
+}
+
 H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_biped *biped, long h2_shader)
 {
 	struct h2_cache *cache = host->cache;
@@ -1236,15 +1273,17 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			}
 		}
 	}
-	/* (a transparent one: its mask - a map named so -, else its first,
-	tinted by its first coloured pixel constant (the postprocess
+	/* (a plasma one: its mask - a map named so -, else its first,
+	tinted by its brightest pixel constant (the others - Cortana, the
+	holograms, glows - their map's own colour, added) (the postprocess
 	definition's at 0xC, 4 bytes each, a r g b): a Jackal's shield its
 	plasma's blue) */
-	if (s->transparent && !s->alpha_blended && h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
+	if (s->transparent && !s->alpha_blended && strstr(template_name, "\\plasma") &&
+		h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
 	{
-		long bitmap_count, pixel_count, mask = NONE;
-		unsigned long bitmaps, pixels;
-		float tint[3] = { 1.0f, 1.0f, 1.0f };
+		long bitmap_count, mask = NONE;
+		unsigned long bitmaps;
+		float tint[3];
 
 		if (h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
 		{
@@ -1256,26 +1295,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 					mask = bitmap;
 			}
 		}
-		if (h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels))
-		{
-			for (i = 0; i < pixel_count; i++)
-			{
-				unsigned long colour = h2_cache_read32(cache, pixels + 4 * i);
-
-				if (colour & 0xFFFFFF)
-				{
-					/* (its hue at full brightness, a third white: Halo 2's
-					plasma glows brighter than its constant) */
-					float r = ((colour >> 16) & 255) / 255.0f, g = ((colour >> 8) & 255) / 255.0f, b = (colour & 255) / 255.0f;
-					float top = r > g ? (r > b ? r : b) : (g > b ? g : b);
-
-					tint[0] = 0.3f + 0.7f * r / top;
-					tint[1] = 0.3f + 0.7f * g / top;
-					tint[2] = 0.3f + 0.7f * b / top;
-					break;
-				}
-			}
-		}
+		shader_tint(cache, h2_shader, tint);
 		if (mask != NONE)
 			diffuse = mask;
 		if (strstr(template_name, "\\plasma_shield"))
@@ -1285,13 +1305,14 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			diffuse = NONE;
 		}
 		if (diffuse != NONE)
-			s->base_bitmap = tinted_make(host, s->name, diffuse, tint);
+			s->base_bitmap = tinted_make(host, biped->name, s->name, diffuse, tint);
 		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 bipeds: %s: shader %s (%s): added, %s tinted %.2f %.2f %.2f", biped->name, s->name, template_name,
 				diffuse != NONE ? h2_cache_tag_name(cache, diffuse) : "(none)", tint[0], tint[1], tint[2]);
 	}
 	else if (diffuse != NONE)
 		s->base_bitmap = host->bitmap_for(host->context, diffuse);
+	s->h2_diffuse = diffuse;
 	if (s->transparent)
 	{
 		if (s->base_bitmap == NONE && !s->plasma)
@@ -2955,6 +2976,36 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 				biped->h2_model_tag != NONE ? h2_cache_tag_name(host->cache, biped->h2_model_tag) : "(none)");
 			biped_free(biped);
 			continue;
+		}
+		/* (a hologram - Halo 2's hlmt's hologram shader at 0xF0: the Heretic
+		leader's, Regret's -: each of its shaders drawn as it, its own map's
+		brightness in the hologram's tint, added) */
+		{
+			long hologram = h2_cache_reference(host->cache, hlmt.address + 0xF0);
+			struct h2_cache_tag shader;
+
+			if (hologram != NONE && h2_cache_tag_get(host->cache, hologram, &shader) && shader.group_tag == 'shad' &&
+				!getenv("HALO_H2_NO_HOLOGRAMS"))
+			{
+				float tint[3];
+				long k;
+
+				shader_tint(host->cache, hologram, tint);
+				for (k = 0; k < biped->shader_count; k++)
+				{
+					struct made_shader *s = &biped->shaders[k];
+
+					if (s->skipped || s->plasma || s->h2_diffuse == NONE)
+						continue;
+					s->base_bitmap = tinted_make(host, biped->name, s->name, s->h2_diffuse, tint);
+					s->transparent = TRUE;
+					s->alpha_blended = FALSE;
+					s->change_colour = FALSE;
+					s->skipped = s->base_bitmap == NONE;
+				}
+				platform_log("h2 bipeds: %s: a hologram (%s, tint %.2f %.2f %.2f)", biped->name, h2_cache_tag_name(host->cache, hologram),
+					tint[0], tint[1], tint[2]);
+			}
 		}
 		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 bipeds: %s: its model made: the heap %ld KB more than before", biped->name,
