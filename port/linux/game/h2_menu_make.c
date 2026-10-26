@@ -779,6 +779,70 @@ static char const *const h2m_multiplayer_maps[] =
 	"needle", "street_sweeper", "triplicate", "turf", "warlock", "waterworks", "zanzibar",
 };
 
+/* a multiplayer map's own name and description: its scenario's level data
+(scenario +0x398, a block) holds a multiplayer block (+0x10) whose element
+has the map's id, its bitmap and then each language's name (wchar[32], English
+first, +0x0C) and each language's description (wchar[256], English first,
++0x24C) - the multiplayer maps' description string lists have none */
+enum
+{
+	H2M_SCNR_LEVEL_DATA = 0x398,
+	H2M_LEVEL_DATA_SIZE = 0x18,
+	H2M_LEVEL_MULTIPLAYER = 0x10,
+	H2M_MULTIPLAYER_NAME = 0x0C,
+	H2M_MULTIPLAYER_DESCRIPTION = 0x24C,
+	H2M_MULTIPLAYER_SIZE = H2M_MULTIPLAYER_DESCRIPTION + 2 * 256,
+};
+
+H2_ALIGN static void h2m_utf16(unsigned char const *p, long characters, char *out, size_t size)
+{
+	size_t n = 0;
+	long k;
+
+	for (k = 0; k < characters && size; k++)
+	{
+		unsigned c = (unsigned short)read16(p + 2 * k);
+
+		if (!c)
+			break;
+		if (c < 0x80 && n + 1 < size)
+			out[n++] = (char)c;
+		else if (c < 0x800 && n + 2 < size)
+		{
+			out[n++] = (char)(0xC0 | (c >> 6));
+			out[n++] = (char)(0x80 | (c & 0x3F));
+		}
+		else if (c >= 0x800 && n + 3 < size)
+		{
+			out[n++] = (char)(0xE0 | (c >> 12));
+			out[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+			out[n++] = (char)(0x80 | (c & 0x3F));
+		}
+		else
+			break;
+	}
+	if (size)
+		out[n] = 0;
+}
+
+H2_ALIGN static boolean h2m_multiplayer_level(struct h2_cache *level, char *name, size_t name_size,
+	char *description, size_t description_size)
+{
+	long scenario = h2_cache_scenario_tag(level), count;
+	struct h2_cache_tag t;
+	unsigned long data, multiplayer;
+	unsigned char const *p;
+
+	if (scenario == NONE || !h2_cache_tag_get(level, scenario, &t) ||
+		!h2_cache_block(level, t.address + H2M_SCNR_LEVEL_DATA, H2M_LEVEL_DATA_SIZE, &count, &data) || count < 1 ||
+		!h2_cache_block(level, data + H2M_LEVEL_MULTIPLAYER, H2M_MULTIPLAYER_SIZE, &count, &multiplayer) || count < 1 ||
+		!(p = h2_cache_at(level, multiplayer, H2M_MULTIPLAYER_SIZE)))
+		return FALSE;
+	h2m_utf16(p + H2M_MULTIPLAYER_NAME, 32, name, name_size);
+	h2m_utf16(p + H2M_MULTIPLAYER_DESCRIPTION, 256, description, description_size);
+	return name[0] != 0;
+}
+
 H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen, boolean multiplayer)
 {
 	char const *const *names = multiplayer ? h2m_multiplayer_maps : h2m_levels;
@@ -810,6 +874,8 @@ H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen, boolean
 			continue;
 		}
 		words[0] = 0;
+		if (multiplayer)
+			h2m_multiplayer_level(level, words, sizeof(words), screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION);
 		for (k = 0; k < h2_cache_tag_count(level) && !words[0]; k++)
 		{
 			struct h2_cache_tag t;

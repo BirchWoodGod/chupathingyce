@@ -518,6 +518,13 @@ void test_input_main_menu(int loaded)
 		test_pad_menu_ready = 1;
 }
 
+/* (h2_menu.c: Halo 2's main menu asked for only once a scripted pad may
+start - the main menu up a second) */
+int test_input_main_menu_ready(void)
+{
+	return test_pad_menu_ready;
+}
+
 static void test_pad_parse(void)
 {
 	static const struct

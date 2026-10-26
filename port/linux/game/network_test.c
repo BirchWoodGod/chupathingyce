@@ -454,6 +454,14 @@ void network_test_request(char const *map, char const *variant, int local)
 	network_test.local = local != 0;
 	network_test.set_up = FALSE;
 	network_test.menu_seconds = 0.0f;
+	network_test.setup_seconds = 0.0f;
+	network_test.started = FALSE;
+	network_test.map_set = FALSE;
+	network_test.player_added = FALSE;
+	/* (a hosted game's lobby open debug.network_test_start seconds for
+	others to join first; a local game 3 s in - its map set at 1 s, and
+	its client told of it, first) */
+	network_test.start_delay = local ? 3.0f : (real)config_real("debug.network_test_start");
 	snprintf(network_test.map_name, sizeof(network_test.map_name), "%s", map);
 	snprintf(network_test.variant_name, sizeof(network_test.variant_name), "%s", variant);
 	platform_log("network test: %s:%s:%s asked for (Halo 2's main menu)", local ? "local" : "host", map, variant);
@@ -2421,7 +2429,9 @@ void network_test_update(
 				network_test.player_added = network_game_client_add_player(global_network_game_client_get(), 0);
 			/* (debug.network_test_local_after: the hosted game's lobby is
 			never started, the local game is) */
-			if (network_test.setup_seconds >= network_test.start_delay &&
+			/* (the map and game set first, a second in: a game started
+			before plays the map's bare name, which no level has) */
+			if (network_test.setup_seconds >= network_test.start_delay && network_test.map_set &&
 				(network_test.local || network_test.local_after <= 0.0f))
 			{
 				network_test.started = TRUE;
