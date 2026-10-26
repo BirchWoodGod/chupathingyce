@@ -1991,20 +1991,33 @@ int h2_menu_lobby_shown(void)
 /* (ui_widget.c) whether the lobby keeps the pad's presses from this
 engine's lobby: its GAME SETUP tab chosen (START GAME: this engine's lobby
 starts the game, as it does) */
+static boolean h2_menu_postgame_select_up(void);
+
 int h2_menu_lobby_holds_input(void)
 {
-	return h2_menu.lobby && h2_menu.lobby_tab == 1;
+	return h2_menu.lobby && (h2_menu.lobby_tab == 1 || h2_menu_postgame_select_up());
+}
+
+/* whether the Xbox's map choice after a network game is up for its host
+(this engine's next map; Halo 2's host is back in its lobby with the same
+map and game, which its START GAME starts: Halo 2's lobby over it, holding
+the input) */
+static boolean h2_menu_postgame_select_up(void)
+{
+	return main_menu_is_active() && global_network_game_server_get() &&
+		strstr(ui_widget_port_active_screen_name(), "connected_map_select_postgame") != NULL;
 }
 
 /* whether this engine's lobby is up: the Xbox's ENLISTED PLAYERS, or the
-Halo 3 lobby standing for it */
+Halo 3 lobby standing for it (or, for a game hosted here, the Xbox's map
+choice after it) */
 static boolean h2_menu_pregame_up(void)
 {
 	char const *screen_name = ui_widget_port_active_screen_name();
 
 	return main_menu_is_active() && (strstr(screen_name, "connected_pregame_screen") ||
 		strstr(screen_name, "h3\\pregame\\screen") || strstr(screen_name, "online\\pregame\\screen") ||
-		strstr(screen_name, "splitscreen_pregame"));
+		strstr(screen_name, "splitscreen_pregame") || h2_menu_postgame_select_up());
 }
 
 /* (each frame) the lobby: shown while this engine's lobby is up for a game
@@ -2018,6 +2031,18 @@ static void h2_menu_lobby_update(void)
 	boolean was = h2_menu.lobby;
 
 	h2_menu.lobby = h2_menu_wanted() && h2_menu.returning && pregame && !(setting && !strcmp(setting, "0"));
+	/* (debug: the screen up instead of a lobby, for a game started here) */
+	if (getenv("HALO_H2_DEBUG") && h2_menu_wanted() && h2_menu.returning && main_menu_is_active() && !pregame)
+	{
+		static char said[128];
+		char const *name = ui_widget_port_active_screen_name();
+
+		if (strncmp(said, name, sizeof(said) - 1))
+		{
+			snprintf(said, sizeof(said), "%s", name);
+			platform_log("h2 lobby: not shown: the screen up is %s", name[0] ? name : "(none)");
+		}
+	}
 	if (h2_menu.lobby && !was)
 	{
 		int k;
