@@ -3451,7 +3451,7 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 
 				if (r->b.failed || !field || !collision_convert(build, r, temporary, bsp + 4, 0))
 					return FALSE;
-				if (collision_merge(r, field - r->link, temporary))
+				if (collision_merge_tail(r, field - r->link, temporary))
 					platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' merged into its first", v->name, n, name);
 				else
 					platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' left out (it could not be merged)", v->name, n, name);
