@@ -81,6 +81,10 @@ symbols in this file:
 #include "scenario/scenario.h"
 #include "sound/game_sound.h"
 #include "units/units.h"
+#ifdef HALO_LINUX
+#include "h2_item_physics.h" /* port: Halo 2's item motion, port/linux/game/h2_item_physics.c */
+#include "scenario/scenario.h"
+#endif
 
 /* ---------- constants */
 
@@ -393,6 +397,12 @@ void item_accelerate(
 		&item->object.translational_velocity,
 		acceleration,
 		&item->object.translational_velocity);
+#ifdef HALO_LINUX
+	/* port: (Halo 2) its slow bounces in a row counted again (item.pad,
+	unused by an item: function_10c850) */
+	if (!TEST_FLAG(item->object.flags, _object_at_rest_bit))
+		item->item.pad = 0;
+#endif
 
 	if (item->item.ignore_object_index == NONE &&
 		TEST_FLAG(item->item.flags, _item_on_structure_bit) &&
@@ -413,6 +423,11 @@ void item_accelerate(
 		}
 
 		rotation_magnitude = real_random_range(-1.5707964f, 1.5707964f);
+#ifdef HALO_LINUX
+		/* port: (Halo 2) up to 90 degrees a second, not a tick */
+		if (h2_item_physics_level())
+			rotation_magnitude = h2_item_spin_per_tick(rotation_magnitude);
+#endif
 		scale_vector3d(
 			&rotation_axis,
 			rotation_magnitude,
@@ -432,6 +447,11 @@ void item_accelerate(
 		{
 			acceleration_magnitude =
 				real_seed_random(get_global_random_seed_address());
+#ifdef HALO_LINUX
+			/* port: (Halo 2) a world unit a second at most, not a tick */
+			if (h2_item_physics_level())
+				acceleration_magnitude = h2_item_spin_per_tick(acceleration_magnitude);
+#endif
 		}
 
 		cross_product3d(global_up3d, acceleration, &rotation_axis);
@@ -545,6 +565,10 @@ boolean item_update(
 	item = item_get(item_index);
 	definition = item_definition_get(item->definition_index);
 	profile_enter(item_update_section);
+#ifdef HALO_LINUX
+	/* (port: "@toss"'s trace, h2_item_physics.c: where the last tick left it) */
+	h2_item_physics_trace(item_index);
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\items\\items.c",
@@ -605,6 +629,10 @@ boolean item_update(
 			{
 				long impulse_sound_index;
 				real impact_scale;
+#ifdef HALO_LINUX
+				boolean h2_rules, surface_floor;
+				real into;
+#endif
 
 				point_from_line3d(
 					&new_position,
@@ -651,6 +679,27 @@ boolean item_update(
 						impact_scale);
 				}
 
+#ifdef HALO_LINUX
+				/* port: (Halo 2, h2_item_physics.c) four slow impacts in a
+				row and it rests where it is, on the structure or an object */
+				h2_rules = h2_item_physics_level();
+				into = -dot_product3d(&collision.plane.n, &new_velocity);
+				surface_floor =
+					(collision.type == _collision_result_structure ||
+						(collision.type == _collision_result_object &&
+							TEST_FLAG(
+								_object_mask_scenery | _object_mask_device,
+								object_get_type(collision.object_index)))) &&
+					collision.plane.n.k > 0.7071f;
+
+				if (h2_rules ?
+					h2_item_impact_slow(into) &&
+						(surface_floor ||
+							(item->item.pad >= H2_ITEM_SLOW_BOUNCES_TO_REST &&
+								(collision.type == _collision_result_structure ||
+									collision.type == _collision_result_object))) :
+					surface_floor && into < 0.05f)
+#else
 				if ((collision.type == _collision_result_structure ||
 					(collision.type == _collision_result_object &&
 						TEST_FLAG(
@@ -658,7 +707,11 @@ boolean item_update(
 							object_get_type(collision.object_index)))) &&
 					collision.plane.n.k > 0.7071f &&
 					-dot_product3d(&collision.plane.n, &new_velocity) < 0.05f)
+#endif
 				{
+#ifdef HALO_LINUX
+					item->item.pad = 0;
+#endif
 					new_position = collision.point;
 					item_align_to_normal_and_point(
 						item_index,
@@ -730,6 +783,20 @@ boolean item_update(
 					{
 						reflection = MIN(1.5f, reflection);
 					}
+#ifdef HALO_LINUX
+					/* port: (Halo 2) a slow impact on what it cannot rest on
+					bounces by 1.8, an object's at most 15 wu/s; slow ones
+					counted */
+					h2_item_physics_note_bounce(item_index);
+					if (h2_rules)
+					{
+						reflection = h2_item_bounce_reflection(
+							into,
+							surface_floor,
+							collision.type == _collision_result_structure);
+						item->item.pad = h2_item_impact_slow(into) ? (short)MIN(254, item->item.pad + 1) : 0;
+					}
+#endif
 					new_position = collision.point;
 					new_velocity.i += collision.plane.n.i * reflection;
 					new_velocity.j += collision.plane.n.j * reflection;
@@ -745,6 +812,14 @@ boolean item_update(
 							0.05f,
 							&new_position);
 					}
+#ifdef HALO_LINUX
+					/* port: (Halo 2) still inside: where it was; and the
+					tick it bounces it stays where it was (function_10b850:
+					its position kept, its new velocity carries it off) */
+					if (h2_rules)
+						new_position = item->object.position;
+					else
+#endif
 					collision_test_point(
 						ITEM_UPDATE_COLLISION_TEST_FLAGS,
 						&new_position,
