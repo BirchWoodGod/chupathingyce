@@ -894,13 +894,12 @@ static char const *const h2m_levels[] =
 };
 
 /* (and the multiplayer maps: each its file's name the item's id) */
-/* (in the order the Xbox's map select lists them - the twelve shipped maps,
-then the map packs' -, not their names' or files': Ivory Tower is cyclotron) */
+/* (the maps looked for; listed by their own sort order, h2m_level_items) */
 static char const *const h2m_multiplayer_maps[] =
 {
-	"lockout", "ascension", "midship", "cyclotron", "beavercreek", "burial_mounds", "colossus", "zanzibar",
-	"coagulation", "headlong", "waterworks", "foundation", "containment", "warlock", "deltatap", "turf",
-	"backwash", "elongation", "gemini", "dune", "triplicate", "derelict", "highplains", "street_sweeper", "needle",
+	"ascension", "backwash", "beavercreek", "burial_mounds", "coagulation", "colossus", "containment", "cyclotron",
+	"deltatap", "derelict", "dune", "elongation", "foundation", "gemini", "headlong", "highplains", "lockout", "midship",
+	"needle", "street_sweeper", "triplicate", "turf", "warlock", "waterworks", "zanzibar",
 };
 
 /* a multiplayer map's own name and description: its scenario's level data
@@ -915,7 +914,11 @@ enum
 	H2M_LEVEL_MULTIPLAYER = 0x10,
 	H2M_MULTIPLAYER_NAME = 0x0C,
 	H2M_MULTIPLAYER_DESCRIPTION = 0x24C,
-	H2M_MULTIPLAYER_SIZE = H2M_MULTIPLAYER_DESCRIPTION + 2 * 256,
+	/* (after the nine languages' descriptions (wchar[128] each) the map's
+	path (char[256]) and its sort order, the map select's (MCC's files:
+	Lockout 10, Ascension 20 ... - the Xbox's order; 0 none) */
+	H2M_MULTIPLAYER_SORT_ORDER = 0xC4C,
+	H2M_MULTIPLAYER_SIZE = H2M_MULTIPLAYER_SORT_ORDER + 4,
 };
 
 H2_ALIGN static void h2m_utf16(unsigned char const *p, long characters, char *out, size_t size)
@@ -950,7 +953,7 @@ H2_ALIGN static void h2m_utf16(unsigned char const *p, long characters, char *ou
 }
 
 H2_ALIGN static boolean h2m_multiplayer_level(struct h2_cache *level, char *name, size_t name_size,
-	char *description, size_t description_size, long *picture)
+	char *description, size_t description_size, long *picture, long *sort_order)
 {
 	long scenario = h2_cache_scenario_tag(level), count;
 	struct h2_cache_tag t;
@@ -964,6 +967,8 @@ H2_ALIGN static boolean h2m_multiplayer_level(struct h2_cache *level, char *name
 		return FALSE;
 	if (picture)
 		*picture = h2_cache_reference(level, multiplayer + 4);
+	if (sort_order)
+		memcpy(sort_order, p + H2M_MULTIPLAYER_SORT_ORDER, 4);
 	h2m_utf16(p + H2M_MULTIPLAYER_NAME, 32, name, name_size);
 	h2m_utf16(p + H2M_MULTIPLAYER_DESCRIPTION, 256, description, description_size);
 	return name[0] != 0;
@@ -975,6 +980,7 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 	char const *const *names = multiplayer ? h2m_multiplayer_maps : h2m_levels;
 	long name_count = multiplayer ? (long)NUMBEROF(h2m_multiplayer_maps) : (long)NUMBEROF(h2m_levels);
 	long l, k, first_item = screen->item_count;
+	long sort_orders[H2_MENU_MAXIMUM_ITEMS];
 
 	for (l = 0; l < name_count && screen->item_count < H2_MENU_MAXIMUM_ITEMS; l++)
 	{
@@ -1005,7 +1011,10 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 		{
 			long picture = NONE;
 
-			h2m_multiplayer_level(level, words, sizeof(words), screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION, &picture);
+			sort_orders[screen->item_count - first_item] = 0;
+
+			h2m_multiplayer_level(level, words, sizeof(words), screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION, &picture,
+				&sort_orders[screen->item_count - first_item]);
 			/* (its picture - its level data's bitmap, the map's own -: in
 			place of the screen's unknown map's, while it is focused) */
 			if (picture != NONE && menu->bitmap_count < H2_MENU_MAXIMUM_BITMAPS)
@@ -1056,8 +1065,31 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 		screen->item_count++;
 		h2_cache_close(level);
 	}
+	/* (the multiplayer maps in their files' sort order, as Halo 2's map
+	select lists them - none (0) last -, not their names' or files') */
 	if (multiplayer)
 	{
+		for (l = first_item + 1; l < screen->item_count; l++)
+		{
+			for (k = l; k > first_item; k--)
+			{
+				long a = sort_orders[k - 1 - first_item], b = sort_orders[k - first_item];
+				char words[H2_MENU_WORDS], id[96], description[H2_MENU_DESCRIPTION];
+
+				if (!((a <= 0 && b > 0) || (a > 0 && b > 0 && b < a)))
+					break;
+				sort_orders[k - 1 - first_item] = b, sort_orders[k - first_item] = a;
+				memcpy(words, screen->items[k], sizeof(words));
+				memcpy(screen->items[k], screen->items[k - 1], sizeof(words));
+				memcpy(screen->items[k - 1], words, sizeof(words));
+				memcpy(id, screen->item_ids[k], sizeof(id));
+				memcpy(screen->item_ids[k], screen->item_ids[k - 1], sizeof(id));
+				memcpy(screen->item_ids[k - 1], id, sizeof(id));
+				memcpy(description, screen->descriptions[k], sizeof(description));
+				memcpy(screen->descriptions[k], screen->descriptions[k - 1], sizeof(description));
+				memcpy(screen->descriptions[k - 1], description, sizeof(description));
+			}
+		}
 		/* (the pictures to their items, as they now are) */
 		for (l = 0; l < menu->bitmap_count; l++)
 		{
@@ -1370,7 +1402,7 @@ char const *h2_level_title(char const *maps_directory, char const *name)
 	kept[i].title[0] = 0;
 	if (!h2_level_is_halo2_map(maps_directory, name) || !(level = h2_cache_open(maps_directory, name, why, sizeof(why))))
 		return NULL;
-	if (!h2m_multiplayer_level(level, kept[i].title, sizeof(kept[i].title), description, sizeof(description), NULL))
+	if (!h2m_multiplayer_level(level, kept[i].title, sizeof(kept[i].title), description, sizeof(description), NULL, NULL))
 	{
 		for (k = 0; k < h2_cache_tag_count(level) && !kept[i].title[0]; k++)
 		{

@@ -125,11 +125,14 @@ static struct
 	objective colours' uptime ticks (Halo 2's 0: none - its objectives are
 	the pause screen's); NONE not read (this file's 6 s) */
 	long objective_ticks;
-	/* "Updating profile... done" as a campaign level starts, as Halo 2
-	says it saving the profile's progress: its words (the HUD messages'
-	hud_saving_begin, MCC's "(Do not turn off ...)" left out), where it is
-	(0 none, 1 to say, 2 said, done to say, 3 done) and when said */
+	/* "Updating profile..." as a campaign level starts, as Halo 2 says it
+	saving the profile's progress: its words as the level's files have
+	them (the language pack's hud_saving_begin and hud_saving_end - MCC's
+	"Updating profile (Do not turn off your computer)..." and "Updating
+	profile... done"; the Xbox's begin was "Updating profile..."), where it is (0 none,
+	1 to say, 2 said, the end to say, 3 done) and when said */
 	wchar_t profile_words[128];
+	wchar_t profile_end_words[128];
 	long profile_state;
 	long profile_said;
 } h2_text;
@@ -394,15 +397,10 @@ H2_ALIGN void h2_script_text_load(struct h2_cache *cache)
 
 		if (saving && saving[0] && path && !strncmp(path, "scenarios\\solo\\", 15))
 		{
-			char words[128];
-			char const *open = strstr(saving, " (");
-			char const *close = open ? strchr(open, ')') : NULL;
+			char const *saved = string_named("hud_saving_end");
 
-			if (open && close)
-				snprintf(words, sizeof(words), "%.*s%s", (int)(open - saving), saving, close + 1);
-			else
-				snprintf(words, sizeof(words), "%s", saving);
-			text_from_utf8(words, h2_text.profile_words, (long)NUMBEROF(h2_text.profile_words));
+			text_from_utf8(saving, h2_text.profile_words, (long)NUMBEROF(h2_text.profile_words));
+			text_from_utf8(saved ? saved : "", h2_text.profile_end_words, (long)NUMBEROF(h2_text.profile_end_words));
 			h2_text.profile_state = 1;
 		}
 		else
@@ -804,31 +802,26 @@ void h2_script_text_draw(short local_player_index)
 	(void)local_player_index;
 	if (!h2_text.loaded)
 		return;
-	/* ("Updating profile..." a second into the level's play - after its
-	opening cutscene -, "... done" a second and a half on, on each local
-	player's HUD messages) */
+	/* (the profile's saving message a second into the level's play - after
+	its opening cutscene -, its saved message a second and a half on, on
+	each local player's HUD messages) */
 	if (local_player_index == 0 && (h2_text.profile_state == 1 || h2_text.profile_state == 2) && !cinematic_in_progress() && now >= 30 &&
 		(h2_text.profile_state == 1 || now - h2_text.profile_said >= 45))
 	{
-		wchar_t message[160];
-		char const *done = " done";
-		short k, n;
+		wchar_t const *message = h2_text.profile_state == 1 ? h2_text.profile_words : h2_text.profile_end_words;
+		short k;
 
-		/* (by hand: this engine's wide formatting is MSVC's, 16-bit) */
-		for (n = 0; h2_text.profile_words[n] && n < (short)NUMBEROF(message) - 8; n++)
-			message[n] = h2_text.profile_words[n];
-		for (k = 0; h2_text.profile_state == 2 && done[k]; k++)
-			message[n++] = (wchar_t)done[k];
-		message[n] = 0;
-		/* ("... done" in the place of "...", as the checkpoints' say it) */
-		if (h2_text.profile_state == 2)
+		/* (the end's words in the place of the beginning's, as the
+		checkpoints' are; none: the beginning's left to fade) */
+		if (h2_text.profile_state == 2 && message[0])
 			scripted_hud_messages_clear();
-		for (k = 0; k < MAXIMUM_LOCAL_PLAYERS; k++)
+		for (k = 0; message[0] && k < MAXIMUM_LOCAL_PLAYERS; k++)
 		{
 			if (local_player_get_player_index(k) != NONE)
 				hud_print_message(k, message);
 		}
-		platform_log("h2 text: updating profile%s at tick %ld", h2_text.profile_state == 2 ? "... done" : "...", now);
+		platform_log("h2 text: the profile's %s message at tick %ld%s", h2_text.profile_state == 1 ? "saving" : "saved", now,
+			message[0] ? "" : " (none in the files)");
 		h2_text.profile_said = now;
 		h2_text.profile_state++;
 	}
