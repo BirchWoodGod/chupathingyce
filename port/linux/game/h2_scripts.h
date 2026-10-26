@@ -41,6 +41,8 @@ enum
 	array's count is a short): 00a 9025, 01a 7221, 03a 22185; 04b's 37509
 	and 05a's 29942+ are over or near it */
 	H2_SCRIPTS_MAXIMUM_NODES = 0x7FFF,
+	/* (the nodes kept free for the console's commands) */
+	H2_SCRIPTS_CONSOLE_ROOM = 1024,
 };
 
 /* ---------- structures */
@@ -142,10 +144,15 @@ long h2_cinematics_camera_animation(long graph_handle, char const *name, long un
 void h2_cinematics_camera_stop(void);
 void h2_cinematics_field_of_view(real degrees);
 long h2_cinematics_camera_time(void);
+/* (anchor_flag: a relative animation whose anchor object is not there -
+the camera animation's anchor flag stands in) */
+#define H2_CINEMATICS_CAMERA_ANCHOR (-2)
 long h2_cinematics_object_animation(long object_index, long graph_handle, char const *name, long anchor_object, short anchor_flag,
 	boolean loop);
 long h2_cinematics_object_time(long object_index);
 void h2_cinematics_object_stop(long object_index);
+/* (sound_impulse_start on a character) its line's lip-sync on its face */
+boolean h2_cinematics_face_start(long object_index, char const *sound_name);
 /* (h2_scripts_update) each tick */
 void h2_cinematics_update(void);
 void h2_cinematics_counts(long *decoded, long *failed, long *objects_missing);

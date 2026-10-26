@@ -89,6 +89,7 @@ symbols in this file:
 #include "effects/player_effects.h"
 
 #include "camera/observer.h"
+#include "cutscene/cinematics.h"
 #include "cseries/errors.h"
 #include "game/game.h"
 #include "game/game_globals.h"
@@ -110,6 +111,9 @@ symbols in this file:
 
 #include <stddef.h>
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#ifdef HALO_LINUX
+boolean h2_damage_rules(void); /* port: port/linux/game/h2_damage.c */
+#endif
 
 /* ---------- constants */
 
@@ -1272,14 +1276,27 @@ void player_effect_start(
 
 			if (shielded->magic == H2_SHIELDED_SCREEN_FLASH_MAGIC && unit && unit->object.shield_vitality > 0.0f)
 				screen_flash = &shielded->screen_flash;
+			/* (none in a cinematic - the player hidden, the camera the
+			cinematic's: Halo 2 flashes the player's view alone, and the
+			globals' falling damage of the hidden player moved at a camera
+			cut flashed the whole frame red - 01b's intro; Halo CE's levels
+			unchanged) */
+			if (h2_damage_rules() && cinematic_in_progress() &&
+				!getenv("HALO_H2_CINEMATIC_DAMAGE_FLASH"))
+			{
+				screen_flash = NULL;
+			}
 		}
 #endif
-		player_effect_update_screen_flash(
-			local_player_index,
-			effect,
-			screen_flash,
-			scale,
-			1.0f);
+		if (screen_flash)
+		{
+			player_effect_update_screen_flash(
+				local_player_index,
+				effect,
+				screen_flash,
+				scale,
+				1.0f);
+		}
 		player_effect_update_camera_impulse(
 			local_player_index,
 			effect,

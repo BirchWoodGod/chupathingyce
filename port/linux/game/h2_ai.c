@@ -96,6 +96,7 @@ enum
 	/* a character's property blocks */
 	H2C_PARENT = 0x04,
 	H2C_UNIT = 0x0C,
+	H2C_CREATURE = 0x14,
 	H2C_GENERAL = 0x34,
 	H2C_VITALITY = 0x3C,
 	H2C_PERCEPTION = 0x4C,
@@ -179,6 +180,7 @@ struct character
 	short h2_type;
 	short ce_type;
 	short biped;          /* h2_biped.h's (NONE: the stock biped) */
+	boolean flies;        /* (its unit flies: a Drone, a Sentinel - h2_biped.c) */
 	short team;
 	long default_weapon;  /* Halo 2's weapon tag (NONE) */
 	/* each property block's element (its first: the normal style's)
@@ -368,6 +370,9 @@ static short team_for_type(short ce_type)
 /* the biped h2_biped.c makes for a Halo 2 unit, by its name */
 static short biped_for_unit(char const *unit, short ce_type)
 {
+	/* (h2_biped.c's own by name first: each of the bipeds it makes) */
+	if (unit && h2_bipeds_for_unit_name(unit) != NONE)
+		return h2_bipeds_for_unit_name(unit);
 	if (unit)
 	{
 		if (strstr(unit, "\\tartarus\\"))
@@ -413,6 +418,8 @@ static short biped_for_unit(char const *unit, short ce_type)
 H2_ALIGN short h2_ai_biped_for_unit_name(
 	char const *name)
 {
+	if (name && h2_bipeds_for_unit_name(name) != NONE)
+		return h2_bipeds_for_unit_name(name);
 	if (!name || !(strstr(name, "\\elite\\") || strstr(name, "\\grunt\\") || strstr(name, "\\jackal\\") ||
 		strstr(name, "\\hunter\\") || strstr(name, "\\bugger\\") || strstr(name, "\\marine\\") ||
 		strstr(name, "\\miranda\\") || strstr(name, "\\cortana\\") || strstr(name, "\\brute\\") || strstr(name, "\\prophet\\mercy\\") ||
@@ -459,8 +466,12 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 			if (k < chain_length || !h2_cache_tag_get(cache, at, &t) || t.group_tag != 'char')
 				break;
 			chain[chain_length++] = at;
+			/* (its unit: a biped, else a creature - Halo 2's infection
+			form, the Sentinel constructor: made bipeds here, h2_biped.c) */
 			if (unit == NONE)
 				unit = h2_cache_reference(cache, t.address + H2C_UNIT);
+			if (unit == NONE)
+				unit = h2_cache_reference(cache, t.address + H2C_CREATURE);
 			at = h2_cache_reference(cache, t.address + H2C_PARENT);
 		}
 	}
@@ -494,7 +505,23 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	c->h2_type = c->general ? read16(cache, c->general + 4) : 7;
 	c->ce_type = ce_actor_type(c->h2_type);
 	c->team = team_for_type(c->ce_type);
+	/* (its unit's default team, 0xC0 - Halo 2's heretics are Elites and
+	Grunts of team heretic, 6, not covenant: 04a's were the Arbiter's allies,
+	none to fight, its scripts waiting on their deaths) */
+	if (unit != NONE)
+	{
+		struct h2_cache_tag unit_tag;
+
+		if (h2_cache_tag_get(cache, unit, &unit_tag))
+		{
+			short team = read16(cache, unit_tag.address + 0xC0);
+
+			if (team >= 2 && team <= 6)
+				c->team = team;
+		}
+	}
 	c->biped = biped_for_unit(unit != NONE ? h2_cache_tag_name(cache, unit) : NULL, c->ce_type);
+	c->flies = h2_bipeds_tag_flies(cache, unit);
 	/* its first weapon (the character's own block, else its parents') */
 	c->default_weapon = NONE;
 	for (i = 0; i < chain_length && c->default_weapon == NONE; i++)
@@ -509,7 +536,7 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	{
 		struct h2_cache_tag t;
 
-		if (h2_cache_tag_get(cache, unit, &t) && t.size >= 0x220)
+		if (h2_cache_tag_get(cache, unit, &t) && t.group_tag == 'bipd' && t.size >= 0x220)
 		{
 			float standing = readf(cache, t.address + 0x218), crouching = readf(cache, t.address + 0x21C);
 
@@ -994,8 +1021,8 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 	SET_FLAG(a->flags, _actor_definition_crouch_in_line_of_fire_bit, TRUE);
 	if (c->ce_type == _actor_hunter)
 		SET_FLAG(a->flags, _actor_definition_always_charge_bit, TRUE);
-	/* (a Drone flies: its biped's flying, h2_biped.c) */
-	if (c->biped == H2_BIPED_BUGGER)
+	/* (a Drone, a Sentinel, the Monitor fly: their bipeds' flying, h2_biped.c) */
+	if (c->flies)
 		SET_FLAG(a->flags, _actor_definition_flying_bit, TRUE);
 	/* perception (Halo 2's perception properties) */
 	{
@@ -1166,7 +1193,7 @@ H2_ALIGN static void variant_write(struct h2_ai const *ai, struct character cons
 
 	/* (the references are set apart: everything else here) */
 	v->flags = 0;
-	if (c->biped == H2_BIPED_BUGGER)
+	if (c->flies)
 		SET_FLAG(v->flags, _actor_variant_definition_can_shoot_while_flying_bit, TRUE);
 	v->movement_switching.movement_type = 0;
 	v->movement_switching.initial_crouch_chance = 0.0f;
@@ -1794,6 +1821,7 @@ struct rt_condition
 
 struct rt_trigger
 {
+	char name[32];
 	short combination;          /* 0 OR, 1 AND */
 	short condition_count;
 	struct rt_condition conditions[RT_MAXIMUM_CONDITIONS];
@@ -1811,6 +1839,7 @@ struct rt_ending
 
 struct rt_order
 {
+	char name[32];
 	short ending_count;
 	struct rt_ending endings[RT_MAXIMUM_ENDINGS];
 };
@@ -1902,6 +1931,7 @@ struct rt_command_script
 	short abort_status;   /* (cs_abort_on_combat_status: NONE) */
 	real body_vitality;
 	real speed;           /* (cs_vehicle_speed: its vehicle's top speed's fraction) */
+	short queued;         /* (cs_queue_command_script: the script run after it, NONE) */
 };
 
 static struct
@@ -1939,9 +1969,13 @@ static struct
 	/* (h2_ai_actor_output) a driver's ticks pressing on without moving, and
 	its ticks backing off from what stops it */
 	short drive_stuck[RT_MAXIMUM_ACTORS], drive_reverse[RT_MAXIMUM_ACTORS];
+	/* (a driver this engine drives: its ticks without a path to its command
+	script's point) */
+	short drive_pathless[RT_MAXIMUM_ACTORS];
 	struct rt_command_script command_scripts[RT_MAXIMUM_COMMAND_SCRIPTS];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
+	boolean trigger_test_logged;
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
@@ -1979,6 +2013,8 @@ static struct
 	short cargo_count;
 	long cargo_marker_missing;
 	long flights, drives, scenes, drive_unsticks, flier_shots;
+	long initial_orders, initial_orders_logged;
+	long drives_taken_over;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -2016,6 +2052,7 @@ static struct
 	short count;
 	short defaults[RT_MAXIMUM_VARIANTS];
 	short default_count;
+	short pinned;       /* (its default the biped's own default variant: its index + 1; 0 none) */
 	struct rt_variant *variants;
 } rt_variant_bipeds[RT_VARIANT_BIPEDS];
 
@@ -2080,7 +2117,7 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 		if (!object_definition || object_definition->object.model.index == NONE)
 			continue;
 		model = (struct model *)tag_get('mode', object_definition->object.model.index);
-		h2_biped = h2_cache_tag_find(cache, 'bipd', h2_bipeds_source_path(b));
+		h2_biped = h2_bipeds_made_from(cache, b);
 		if (h2_biped == NONE || !h2_cache_tag_get(cache, h2_biped, &t) || (hlmt = h2_cache_reference(cache, t.address + 0x34)) == NONE ||
 			!h2_cache_tag_get(cache, hlmt, &h) || !h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants) || variant_count < 1)
 		{
@@ -2105,6 +2142,15 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 				strcmp(rt_variant_bipeds[b].variants[rt_variant_bipeds[b].defaults[0]].name, "default")))
 			{
 				rt_variant_bipeds[b].defaults[rt_variant_bipeds[b].default_count++] = (short)i;
+			}
+			/* (the cutscenes' people, the Flood, the Sentinels, the
+			Heretics...: Halo 2's biped's default model variant, when it
+			names one - the Heretic leader's "leader_her", his hologram's
+			"holo_her" -, alone) */
+			if (b >= H2_BIPED_MIRANDA && h2_bipeds_default_variant(cache, h2_biped) &&
+				h2_cache_read32(cache, variants + 0x38 * i) == h2_bipeds_default_variant(cache, h2_biped))
+			{
+				rt_variant_bipeds[b].pinned = (short)(i + 1);
 			}
 			if (!h2_cache_block(cache, variants + 0x38 * i + 0x14, 0x14, &region_count, &regions))
 				continue;
@@ -2135,6 +2181,11 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 				if (v->regions[v->region_count].choice_count)
 					v->region_count++;
 			}
+		}
+		if (rt_variant_bipeds[b].pinned)
+		{
+			rt_variant_bipeds[b].defaults[0] = rt_variant_bipeds[b].pinned - 1;
+			rt_variant_bipeds[b].default_count = 1;
 		}
 		if (getenv("HALO_H2_AI_DEBUG"))
 			platform_log("h2 ai: %s: %d variants (%d defaults)", ce_name, rt_variant_bipeds[b].count, rt_variant_bipeds[b].default_count);
@@ -2689,7 +2740,13 @@ H2_ALIGN void h2_ai_map_loaded(
 		{
 			long ending_count, e;
 			unsigned long endings;
+			unsigned char const *name = h2_cache_at(cache, elements + H2_ORDER_SIZE * i, 32);
 
+			if (name)
+			{
+				memcpy(rt.orders[i].name, name, 31);
+				rt.orders[i].name[31] = 0;
+			}
 			if (!h2_cache_block(cache, elements + H2_ORDER_SIZE * i + 0x74, H2_ORDER_ENDING_SIZE, &ending_count, &endings))
 				continue;
 			rt.orders[i].ending_count = (short)MIN(ending_count, RT_MAXIMUM_ENDINGS);
@@ -2735,6 +2792,13 @@ H2_ALIGN void h2_ai_map_loaded(
 			unsigned long conditions;
 
 			o->combination = read16(cache, elements + H2_TRIGGER_SIZE * i + 0x24);
+			{
+				/* (its name 0, for ai_trigger_test) */
+				unsigned char const *n = h2_cache_at(cache, elements + H2_TRIGGER_SIZE * i, 32);
+
+				if (n)
+					memcpy(o->name, n, 31);
+			}
 			if (!h2_cache_block(cache, elements + H2_TRIGGER_SIZE * i + 0x28, H2_CONDITION_SIZE, &condition_count, &conditions))
 				continue;
 			o->condition_count = (short)MIN(condition_count, RT_MAXIMUM_CONDITIONS);
@@ -3369,7 +3433,18 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		}
 		s->order = NONE;
 		if (order != NONE)
-			squad_order_set(h2_squad, order);
+		{
+			boolean letter = squad_order_set(h2_squad, order);
+
+			/* (the log: each squad's initial order, and whether it came after
+			a checkpoint revert - 03a's intro skip reverts before e1's
+			Marines are placed) */
+			rt.initial_orders++;
+			if (rt.initial_orders_logged++ < 64)
+				platform_log("h2 ai: %s placed: its initial order %s (%d)%s%s", s->name,
+					order < rt.order_count && rt.orders ? rt.orders[order].name : "?", order,
+					letter ? "" : ", no firing positions of it", rt.reverts ? ", after a revert" : "");
+		}
 	}
 	s->placed += placed;
 	s->living_seen += placed;
@@ -4006,6 +4081,7 @@ static boolean command_script_run(long actor_index, short script, long caller_th
 	c->look_object = NONE;
 	c->abort_status = NONE;
 	c->speed = 1.0f;
+	c->queued = NONE;
 	c->body_vitality = object_get(actor_get(actor_index)->meta.unit_index)->object.body_vitality;
 	command_script_start(c);
 	if (getenv("HALO_H2_AI_DEBUG"))
@@ -4032,6 +4108,17 @@ H2_ALIGN static void cs_run_command_script_evaluate(short function_index, long t
 	actor_count = count > 1 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
 	for (k = 0; k < actor_count; k++)
 	{
+		struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+		struct rt_command_script *running = command_script_of_actor(actors[k]);
+
+		/* (cs_queue_command_script: after the one it runs - 03a e13's
+		Shadows' decisions after their drives) */
+		if (function && !strcmp(function->name, "cs_queue_command_script") && running &&
+			!(running->thread_index != NONE && DATUM_INDEX_TO_ABSOLUTE_INDEX(running->thread_index) == DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index)))
+		{
+			running->queued = argument_short(a[1]);
+			continue;
+		}
 		if (!command_script_run(actors[k], argument_short(a[1]), thread_index))
 			break;
 	}
@@ -4820,13 +4907,32 @@ H2_ALIGN void h2_ai_actor_output(
 		}
 		return;
 	}
-	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown ||
-		!(vehicle = object_try_and_get(unit->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle ||
-		vehicle_scripted_flier(unit->object.parent_object_index))
+	if (!(vehicle = object_try_and_get(unit->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle ||
+		vehicle_scripted_flier(unit->object.parent_object_index) ||
+		unit_get(unit->object.parent_object_index)->unit.driver_object_index != actor->meta.unit_index)
 	{
 		return;
 	}
 	c = command_script_of_actor(actor_index);
+	/* (a driver this engine's AI drives - a Ghost, a Shadow -: its own,
+	unless a command script sends it somewhere it finds no path to for a
+	second: then Halo 2's mesh, as for a Warthog - 03a e13's second Shadow
+	sat at its start, every cs_go_to timing out) */
+	if (actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+
+		if (absolute >= RT_MAXIMUM_ACTORS || !c || !(c->flags & CS_MOVE) || actor->control.path.path.valid)
+		{
+			if (absolute < RT_MAXIMUM_ACTORS)
+				rt.drive_pathless[absolute] = 0;
+			return;
+		}
+		if (++rt.drive_pathless[absolute] < 30)
+			return;
+		if (rt.drive_pathless[absolute] == 30)
+			rt.drives_taken_over++;
+	}
 	object_get_origin(unit->object.parent_object_index, &origin);
 	if (actor->control.moving && actor->control.path.path.valid)
 	{
@@ -4965,6 +5071,8 @@ H2_ALIGN void h2_ai_actor_output(
 			rt.routes[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] &&
 			rt.routes[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS]->count ? "Halo 2's mesh" : "straight",
 			actor->output.throttle.i, rt.drive_unsticks);
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0 && actor->input.vehicle_driver_type != _actor_vehicle_driver_unknown)
+		platform_log("h2 ai:   (a driver this engine drives, pathless: %ld taken over)", rt.drives_taken_over);
 	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		platform_log("h2 ai:   its pathfinding surface %ld, destination %d (surface %ld), path valid %d, moving %d", actor->input.pathfinding_surface_index,
 			actor->orders.move.destination.destination_type, c ? c->move_surface : -2L, actor->control.path.path.valid, actor->control.moving);
@@ -5179,6 +5287,39 @@ H2_ALIGN static boolean trigger_test(short trigger, short self)
 		all &= v;
 	}
 	return t->condition_count > 0 && (t->combination == 1 ? all : any);
+}
+
+/* (ai_trigger_test <trigger> <ai>): the scenario's trigger (by name: a
+script's value is its name's string id) tested for the squad - 05a's
+old_temple_start, tower1_start, 05b's tower3_cortana_comment wait on it */
+H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, squads[MAXIMUM_SQUADS], squad_count, k, trigger = NONE;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	char name[64];
+
+	if (!a)
+		return;
+	if (count > 0 && a[0] >= 0 && a[0] < rt.trigger_count)
+		trigger = (short)a[0];
+	else if (count > 0 && h2_scripts_cache() && h2_cache_string(h2_scripts_cache(), (unsigned long)a[0], name, sizeof(name)))
+	{
+		for (k = 0; k < rt.trigger_count && trigger == NONE; k++)
+		{
+			if (!strcmp(rt.triggers[k].name, name))
+				trigger = k;
+		}
+	}
+	squad_count = count > 1 ? squads_of(a[1], squads, MAXIMUM_SQUADS) : 0;
+	if (getenv("HALO_H2_AI_DEBUG") || !rt.trigger_test_logged)
+	{
+		rt.trigger_test_logged = TRUE;
+		platform_log("h2 ai: ai_trigger_test %lx (%s) -> trigger %d, squad %d of %d: %d", count > 0 ? a[0] : 0L,
+			trigger != NONE ? rt.triggers[trigger].name : "?", trigger, squad_count > 0 ? squads[0] : -1, squad_count,
+			trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE));
+	}
+	hs_return(thread_index, value_boolean(trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE)));
+	(void)function_index;
 }
 
 /* a squad's order's endings tested: the first whose triggers hold (for its
@@ -5476,6 +5617,7 @@ static struct h2_scripts_native const ai_natives[] =
 {
 	{ "ai_place", _hs_type_void, ai_place_evaluate, NONE, { 0 } },
 	{ "ai_living_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
+	{ "ai_trigger_test", _hs_type_boolean, ai_trigger_test_evaluate, NONE, { 0 } },
 	{ "ai_scene", _hs_type_boolean, ai_scene_evaluate, NONE, { 0 } },
 	{ "object_get_ai", _hs_type_ai, object_get_ai_evaluate, NONE, { 0 } },
 	{ "cs_approach_player", _hs_type_void, cs_approach_player_evaluate, NONE, { 0 } },
@@ -5880,6 +6022,95 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 	}
 	out[count++] = end;
 	return count;
+}
+
+/* (h2_scripts.c's vehicle_load_magic) the vehicles of the list carried by
+the carrier at a seat whose label holds the name (Halo 2 loads a Ghost into
+a Shadow's creep_sc01 or a Phantom's phantom_sc): how many */
+H2_ALIGN short h2_ai_vehicle_load_cargo(
+	long vehicle_index,
+	char const *seat_name,
+	long object_list)
+{
+	long reference, object;
+	short count = 0;
+	struct unit_definition *carrier;
+
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: vehicle_load_magic %lx %s list %lx", vehicle_index, seat_name ? seat_name : "", object_list);
+	if (!rt.loaded || vehicle_index == NONE || !object_try_and_get(vehicle_index) || object_list == NONE ||
+		object_get(vehicle_index)->object.type != _object_type_vehicle)
+	{
+		return 0;
+	}
+	carrier = unit_definition_get(object_get(vehicle_index)->definition_index);
+	/* (one vehicle passed as itself - h2_scripts.c - or a list of them) */
+	{
+		struct object_datum *one = object_try_and_get(object_list);
+
+		reference = NONE;
+		object = one && one->object.type == _object_type_vehicle ? object_list : NONE;
+	}
+	if (object == NONE)
+		object = object_list_get_first(object_list, &reference);
+	for (; object != NONE; object = reference != NONE ? object_list_get_next(object_list, &reference) : NONE)
+	{
+		short q;
+
+		if (!object_try_and_get(object) || object_get(object)->object.type != _object_type_vehicle || object == vehicle_index)
+			continue;
+		for (q = 0; q < carrier->unit.seats.count && rt.cargo_count < (short)NUMBEROF(rt.cargo); q++)
+		{
+			struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&carrier->unit.seats, q, struct unit_seat);
+			short n;
+
+			if (seat_name && seat_name[0] && !strstr(seat->label, seat_name))
+				continue;
+			for (n = 0; n < rt.cargo_count && !(rt.cargo[n].carrier == vehicle_index && !strcmp(rt.cargo[n].label, seat->label)) &&
+				rt.cargo[n].cargo != object; n++)
+				;
+			if (n < rt.cargo_count)
+				continue;
+			rt.cargo[rt.cargo_count].carrier = vehicle_index;
+			rt.cargo[rt.cargo_count].cargo = object;
+			snprintf(rt.cargo[rt.cargo_count].label, sizeof(rt.cargo[0].label), "%s", seat->label);
+			snprintf(rt.cargo[rt.cargo_count].marker, sizeof(rt.cargo[0].marker), "%s", seat->marker_name);
+			rt.cargo_count++;
+			count++;
+			break;
+		}
+	}
+	if (count && getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: vehicle_load_magic %s: %d vehicles carried by %s", seat_name ? seat_name : "", count,
+			tag_get_name(object_get(vehicle_index)->definition_index));
+	return count;
+}
+
+/* the cargo of carriers that are not scripted fliers (a Shadow's Ghost):
+held at its seat's marker as it was last drawn, moving with it */
+static void ground_cargo_update(void)
+{
+	short q;
+
+	for (q = 0; q < rt.cargo_count; q++)
+	{
+		struct object_datum *carrier = object_try_and_get(rt.cargo[q].carrier), *cargo = object_try_and_get(rt.cargo[q].cargo);
+		struct object_marker marker;
+		real_point3d at;
+
+		if (!carrier || !cargo || vehicle_scripted_flier(rt.cargo[q].carrier))
+			continue;
+		if (object_get_marker_by_name(rt.cargo[q].carrier, rt.cargo[q].marker, &marker, 1) >= 1)
+			at = marker.matrix.position;
+		else
+		{
+			object_get_origin(rt.cargo[q].carrier, &at);
+			at.z += 1.0f;
+		}
+		object_set_position(rt.cargo[q].cargo, &at, &carrier->object.forward, &carrier->object.up);
+		cargo->object.translational_velocity = carrier->object.translational_velocity;
+		cargo->object.angular_velocity.i = cargo->object.angular_velocity.j = cargo->object.angular_velocity.k = 0.0f;
+	}
 }
 
 /* ---------- the runtime: scripted fliers */
@@ -6400,6 +6631,10 @@ H2_ALIGN void h2_ai_update(
 			long parent = object_get(best->meta.unit_index)->object.parent_object_index;
 			real far = parent != NONE ? MAX(2.5f, object_get(parent)->object.bounding_sphere_radius * 0.6f) : 1.0f;
 
+			/* (HALO_H2_AI_TEST_CAMERA_FAR=scale: nearer or further) */
+			if (getenv("HALO_H2_AI_TEST_CAMERA_FAR"))
+				far *= (real)atof(getenv("HALO_H2_AI_TEST_CAMERA_FAR"));
+
 			/* (a vehicle's: the vehicle framed, not its rider's seat) */
 			object_get_origin(parent != NONE ? parent : best->meta.unit_index, &target);
 			at = target;
@@ -6527,10 +6762,10 @@ H2_ALIGN void h2_ai_update(
 		{
 			rt.last_report_time = game_time_get();
 			platform_log("h2 ai: %ld actors living, %ld fighting, %ld died so far (%ld killed by players, %ld by the AI; players killed %ld); "
-				"%ld command scripts run (%ld placement scripts; cs_go_to %ld there, %ld given up), %ld orders given, %ld ended; vehicles %ld (%ld riders); "
+				"%ld command scripts run (%ld placement scripts; cs_go_to %ld there, %ld given up), %ld initial orders, %ld orders given (ai_set_orders), %ld ended; vehicles %ld (%ld riders); "
 				"lines %ld spoken, %ld not heard", living_total, fighting, rt.deaths,
 				rt.kills_by_player, rt.kills_by_ai, rt.player_deaths, rt.command_scripts_run, rt.placement_scripts, rt.go_to_arrived, rt.go_to_timed_out,
-				rt.orders_set, rt.orders_ended, rt.vehicles_made, rt.vehicles_boarded, rt_dialogue.played, rt_dialogue.not_played);
+				rt.initial_orders, rt.orders_set, rt.orders_ended, rt.vehicles_made, rt.vehicles_boarded, rt_dialogue.played, rt_dialogue.not_played);
 			if (getenv("HALO_H2_AI_DEBUG"))
 			{
 				struct data_iterator iterator;
@@ -6598,6 +6833,17 @@ H2_ALIGN void h2_ai_update(
 							actor->control.current_fire_target_visible, actor->output.control_flags, actor->output.analog_primary_trigger,
 							weapon != NONE && object_try_and_get(weapon) ? tag_get_name(object_get(weapon)->definition_index) : "none",
 							u->object.body_vitality, u->object.shield_vitality);
+						if (actor->input.vehicle_index != NONE && object_try_and_get(actor->input.vehicle_index))
+						{
+							struct unit_datum *v = unit_get(actor->input.vehicle_index);
+
+							platform_log("h2 ai:     in %s: driver type %d, gunner %d (the vehicle's driver %lx gunner %lx, this %lx), its weapon %s",
+								tag_get_name(v->definition_index), actor->input.vehicle_driver_type, actor->input.vehicle_gunner,
+								v->unit.driver_object_index, v->unit.gunner_object_index, actor->meta.unit_index,
+								unit_inventory_get_weapon(actor->input.vehicle_index, (word)v->unit.current_weapon_index) != NONE ?
+								tag_get_name(object_get(unit_inventory_get_weapon(actor->input.vehicle_index,
+								(word)v->unit.current_weapon_index))->definition_index) : "none");
+						}
 					}
 					{
 						long players[4];
@@ -6692,10 +6938,16 @@ H2_ALIGN void h2_ai_update(
 		}
 		if (c->thread_index != NONE && !hs_runtime_thread_alive(c->thread_index))
 		{
+			long actor_index = c->actor_index;
+			short queued = c->queued;
+
 			actor_guard_refresh(c->actor_index);
 			memset(c, 0, sizeof(*c));
 			c->actor_index = NONE;
 			c->thread_index = NONE;
+			/* (the one queued after it begins) */
+			if (queued != NONE && queued != 0)
+				command_script_run(actor_index, queued, NONE);
 			continue;
 		}
 		if (c->abort_status != NONE)
@@ -6720,4 +6972,5 @@ H2_ALIGN void h2_ai_update(
 			command_script_start(c);
 	}
 	flyers_update();
+	ground_cargo_update();
 }

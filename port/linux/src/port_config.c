@@ -124,6 +124,10 @@ static const struct config_setting config_settings[] =
 	{ "game.h2_blue_windshield", _config_boolean, "false", "HALO_H2_BLUE_WINDSHIELD", _environment_value, _platform_all,
 		"Halo 2 levels: a vehicle's windshield the blue-violet sheet of the\n"
 		"earlier builds, not Halo 2's glass (the level is made again)." },
+	{ "game.h2_subtitles", _config_string, "\"auto\"", "HALO_H2_SUBTITLES", _environment_value, _platform_all,
+		"Halo 2 levels: the cutscenes' and the characters' subtitles - \"on\",\n"
+		"\"off\" or \"auto\" (Halo 2's Automatic, its default: none while\n"
+		"the voices play, as the Xbox shows)." },
 	{ "display.hud_scale", _config_real, "1.0", "HALO_HUD_SCALE", _environment_value, _platform_all,
 		"The Halo 2 HUD's size: 1.0 is Halo 2's own (its 1080p proportions);\n"
 		"0.75 to 1.5 smaller or larger." },

@@ -2228,6 +2228,10 @@ real_matrix4x3 *object_get_node_matrix(
 	return &((real_matrix4x3 *)object_header_block_get(object_index, &object_get(object_index)->object.node_matrices))[node_index];
 }
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#endif
+
 short object_get_marker_by_name(
 	long object_index,
 	char const *name,
@@ -2252,6 +2256,33 @@ short object_get_marker_by_name(
 		TEST_FLAG(object->object.flags, _object_mirrored_bit),
 		markers,
 		maximum_marker_count);
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's models name their markers with spaces
+	(h2_weapons.c), its scripts with underscores - 00a's and 05b's Prophets
+	attached to their thrones' "driver_cinematic" */
+	if (marker==0 && name && strchr(name, '_') && strlen(name) < 64 && h2_player_physics_level())
+	{
+		char spaced[64];
+		char *c;
+
+		csstrcpy(spaced, name);
+		for (c = spaced; *c; c++)
+		{
+			if (*c=='_')
+				*c = ' ';
+		}
+		marker = model_get_marker_by_name(
+			object_definition->object.model.index,
+			spaced,
+			object->object.region_permutations,
+			FALSE,
+			NONE,
+			matrices,
+			TEST_FLAG(object->object.flags, _object_mirrored_bit),
+			markers,
+			maximum_marker_count);
+	}
+#endif
 
 	if (marker==0)
 	{
@@ -3346,6 +3377,59 @@ static void object_choose_random_change_colors(
 					break;
 				}
 			}
+#ifdef HALO_LINUX
+			/* port: a Halo 2 object's permutations grouped by its model's
+			variant (port/linux/game/h2_materials.h: group v's weights v
+			added, past 1, which no Halo CE tag's are): picked again in its
+			variant's group, else group 0, the default variant's (above's
+			pick when that is first); none of either, the placement's */
+			{
+				short variant = object->object.variant_number, group = 0, found = 0, pass;
+
+				for (permutation_index =0; permutation_index<MIN(cc->permutations.count, SHORT_MAX); permutation_index++)
+				{
+					real w = TAG_BLOCK_GET_ELEMENT(&cc->permutations, permutation_index, struct object_change_color_permutation)->weight;
+
+					if (w>1.f)
+					{
+						found = 1;
+					}
+				}
+				for (pass = 0; found && pass<2; pass++)
+				{
+					group = pass==0 ? variant : 0;
+					if (pass==0 && group<=0)
+					{
+						continue;
+					}
+					object->object.base_change_colors[cc_index] = placement_change_colors[cc_index];
+					for (permutation_index =0; permutation_index<MIN(cc->permutations.count, SHORT_MAX); permutation_index++)
+					{
+						struct object_change_color_permutation *permutation = TAG_BLOCK_GET_ELEMENT(
+							&cc->permutations,
+							permutation_index,
+							struct object_change_color_permutation);
+						short in = (short)(permutation->weight>1.f ? (long)permutation->weight : 0);
+
+						if (in==group && weight*0.999f + (real)group<=permutation->weight)
+						{
+							rgb_colors_interpolate(
+								&object->object.base_change_colors[cc_index],
+								1,
+								&permutation->color_lower_bound,
+								&permutation->color_upper_bound,
+								fmod(fabs(object->object.position.y) + cc_index*0.71211f, 1.f));
+							found = 2;
+							break;
+						}
+					}
+					if (found==2)
+					{
+						break;
+					}
+				}
+			}
+#endif
 		}
 
 		object->object.outgoing_change_colors[cc_index].red = PIN(object->object.base_change_colors[cc_index].red, 0.f, 1.f);

@@ -1422,6 +1422,42 @@ short custom_edition_part_palette_nodes(
 	return (short)(many_nodes > 0 ? many_nodes : RASTERIZER_MAXIMUM_NODES_PER_MODEL);
 }
 
+/* port: the part palettes of models made by another builder than this
+file's conversion - a Halo 2 level's characters of more nodes than the
+renderer skins at once (h2_biped.c, h2_bipeds_part_palettes) -, looked up
+after the conversion's; cleared as each map loads (count 0: the clear) */
+static struct part_palette *extra_palettes = NULL;
+static long extra_palette_count = 0, extra_palette_room = 0;
+
+void custom_edition_part_palette_add(
+	struct vertex_buffer const *vertex_buffer,
+	byte const *nodes,
+	short node_count)
+{
+	if (!vertex_buffer)
+	{
+		extra_palette_count = 0;
+		return;
+	}
+	if (node_count <= 0 || node_count > PART_PALETTE_MAXIMUM_NODES)
+		return;
+	if (extra_palette_count == extra_palette_room)
+	{
+		long room = extra_palette_room ? 2 * extra_palette_room : 256;
+		struct part_palette *grown = realloc(extra_palettes, (size_t)room * sizeof(*grown));
+
+		if (!grown)
+			return;
+		extra_palettes = grown;
+		extra_palette_room = room;
+	}
+	extra_palettes[extra_palette_count].vertex_buffer = vertex_buffer;
+	extra_palettes[extra_palette_count].node_count = (byte)node_count;
+	csmemcpy(extra_palettes[extra_palette_count].nodes, nodes, node_count);
+	extra_palette_count++;
+	qsort(extra_palettes, (size_t)extra_palette_count, sizeof(*extra_palettes), part_palette_compare);
+}
+
 short custom_edition_part_palette(
 	struct vertex_buffer const *vertex_buffer,
 	byte const **nodes)
@@ -1429,6 +1465,26 @@ short custom_edition_part_palette(
 	struct custom_edition_geometry_globals *globals = &custom_edition_geometry_globals;
 	long first = 0;
 	long last = globals->palette_count;
+
+	if (extra_palette_count)
+	{
+		long low = 0, high = extra_palette_count;
+
+		while (low < high)
+		{
+			long middle = low + (high - low) / 2;
+
+			if (extra_palettes[middle].vertex_buffer == vertex_buffer)
+			{
+				*nodes = extra_palettes[middle].nodes;
+				return extra_palettes[middle].node_count;
+			}
+			if ((uintptr_t)extra_palettes[middle].vertex_buffer < (uintptr_t)vertex_buffer)
+				low = middle + 1;
+			else
+				high = middle;
+		}
+	}
 
 	/* (sorted by the buffers' addresses as the models' conversion ended;
 	the render thread asks while no map loads or unloads) */

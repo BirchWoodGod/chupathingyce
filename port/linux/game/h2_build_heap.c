@@ -47,6 +47,9 @@ enum
 less a margin when a build begins (60-70 MB free with the menus up), on
 the harness 64 MB (HALO_H2_BUILD_HEAP_MB either way) */
 	BUILD_HEAP_DEFAULT_MB = 64,
+	/* the most an allocation the heap has no room for may take of the C
+	heap during a build */
+	BUILD_HEAP_C_HEAP_MOST = 4 * 1024 * 1024,
 	BUILD_HEAP_VITA_MARGIN_MB = 8,
 	BUILD_HEAP_PAGE = 4096,
 	/* (every allocation aligned as the C library's on these targets, and
@@ -404,6 +407,18 @@ static void *allocate_unlocked(size_t size)
 			blocks_added(bytes);
 			build_heap.in_use += bytes;
 		}
+		/* (no room for a block of its own: the small blocks' free room, if
+		any is that long - what smaller ones let go of there) */
+		else if (build_heap.heap && size <= BUILD_HEAP_BLOCK_BYTES / 2 &&
+			(p = tlsf_memalign(build_heap.heap, BUILD_HEAP_ALIGNMENT, size)) != NULL)
+		{
+			long block = small_block_of(p);
+			unsigned long bytes = (unsigned long)tlsf_block_size(p);
+
+			if (block >= 0)
+				build_heap.blocks[block].in_use += bytes;
+			build_heap.in_use += bytes;
+		}
 	}
 	else
 	{
@@ -428,7 +443,22 @@ static void *allocate_unlocked(size_t size)
 		trace_note(p, 1);
 	}
 	else
+	{
 		build_heap.refused++;
+		if (getenv("HALO_H2_DEBUG"))
+		{
+			unsigned long small = 0, small_used = 0, large = 0;
+			long i;
+
+			for (i = 0; i < build_heap.block_count; i++)
+				small += build_heap.blocks[i].bytes, small_used += build_heap.blocks[i].in_use;
+			for (i = 0; i < build_heap.large_count; i++)
+				large += build_heap.large[i].bytes;
+			platform_log("h2 build heap: %lu bytes refused (%lu KB in use, %lu KB of blocks: %ld small %lu KB holding %lu KB, %ld large %lu KB; "
+				"room %ld MB)", (unsigned long)size, build_heap.in_use / 1024, build_heap.block_bytes / 1024, build_heap.block_count,
+				small / 1024, small_used / 1024, build_heap.large_count, large / 1024, build_heap.limit_mb);
+		}
+	}
 	return p;
 }
 
@@ -521,10 +551,36 @@ void *h2_build_heap_malloc(size_t size)
 {
 	void *p = NULL;
 
+	int active;
+
 	pthread_mutex_lock(&build_heap.lock);
-	if (build_heap.active)
+	active = build_heap.active;
+	if (active)
 		p = allocate_unlocked(size);
 	pthread_mutex_unlock(&build_heap.lock);
+#ifndef HALO_VITA
+	/* (harness, debug) HALO_H2_BUILD_HEAP_TRACE_AT_KB: the live allocations
+	by caller once, when the heap first holds that much, or (0) first has no
+	room for one of 4 MB or more (with HALO_H2_BUILD_HEAP_TRACE=1) */
+	{
+		static int traced;
+		char const *at = getenv("HALO_H2_BUILD_HEAP_TRACE_AT_KB");
+
+		if (!traced && at && active && ((p && atol(at) > 0 && build_heap.in_use / 1024 >= (unsigned long)atol(at)) ||
+			(!p && atol(at) == 0 && size >= BUILD_HEAP_C_HEAP_MOST)))
+		{
+			traced = 1;
+			h2_build_heap_trace_log("its most");
+		}
+	}
+#endif
+	/* (a large one the heap had no room for is refused, not the C heap's:
+	the Vita's has 14-21 MB free, and the builder's large buffers - the tag
+	data's room, a BSP's - try less when refused (bytes_reserve). The
+	harness's C heap took a campaign level's 28 MB tag data whole and hid
+	it) */
+	if (!p && active && size >= BUILD_HEAP_C_HEAP_MOST)
+		return NULL;
 	return p ? p : malloc(size);
 }
 
@@ -591,7 +647,9 @@ void *h2_build_heap_realloc(void *pointer, size_t size)
 		return moved;
 	}
 	pthread_mutex_unlock(&build_heap.lock);
-	/* (no room in the heap: the C heap's) */
+	/* (no room in the heap: the C heap's, a small one) */
+	if (size >= BUILD_HEAP_C_HEAP_MOST)
+		return NULL;
 	moved = malloc(size);
 	if (moved)
 	{
@@ -618,7 +676,7 @@ void h2_build_heap_figures(unsigned long *in_use, unsigned long *peak, unsigned 
 	pthread_mutex_lock(&build_heap.lock);
 	*in_use = build_heap.in_use;
 	*peak = build_heap.peak;
-	*blocks = build_heap.block_peak;
+	*blocks = build_heap.block_bytes;
 	pthread_mutex_unlock(&build_heap.lock);
 }
 

@@ -590,6 +590,19 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 		return;
 	h2h.huds[h2h.hud_count].nhdt = unit_hud;
 	h2h.huds[h2h.hud_count++].owner[0] = 0;
+	/* (the Arbiter's own unit HUD, where the level has it - ui\hud\dervish:
+	its grenades, shields and motion sensor, and its camouflage's
+	indicator by the grenades; drawn in the Chief's place while the
+	player is an Elite) */
+	{
+		long dervish = h2v_tag_named(cache, 'nhdt', "ui\\hud\\dervish");
+
+		if (dervish != NONE && h2h.hud_count < H2H_MAXIMUM_HUDS)
+		{
+			h2h.huds[h2h.hud_count].nhdt = dervish;
+			snprintf(h2h.huds[h2h.hud_count++].owner, sizeof(h2h.huds[0].owner), "%s", H2_HUD_OWNER_ELITE);
+		}
+	}
 	/* (a multiplayer game's scoreboard: the unit's too) */
 	{
 		long scoreboard = h2v_tag_named(cache, 'nhdt', "ui\\hud\\scoreboard");
