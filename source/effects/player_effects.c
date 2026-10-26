@@ -1259,11 +1259,25 @@ void player_effect_start(
 		struct damage_effect_definition *definition =
 			damage_effect_definition_get(damage->definition_index);
 		struct player_effect_datum *effect = player_effect_get(local_player_index);
+		struct screen_flash_definition const *screen_flash = &definition->screen_flash;
 
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 damage effect's: its shielded response's flash
+		while the player's shields hold (damage_effect_definitions.h) */
+		{
+			struct h2_shielded_screen_flash const *shielded =
+				(struct h2_shielded_screen_flash const *)definition->unused1;
+			long unit_index = player_get(player_index)->unit_index;
+			struct object_datum const *unit = unit_index != NONE ? object_try_and_get(unit_index) : NULL;
+
+			if (shielded->magic == H2_SHIELDED_SCREEN_FLASH_MAGIC && unit && unit->object.shield_vitality > 0.0f)
+				screen_flash = &shielded->screen_flash;
+		}
+#endif
 		player_effect_update_screen_flash(
 			local_player_index,
 			effect,
-			&definition->screen_flash,
+			screen_flash,
 			scale,
 			1.0f);
 		player_effect_update_camera_impulse(

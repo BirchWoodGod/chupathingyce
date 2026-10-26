@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 83,   /* (83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 84,   /* (84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -4864,6 +4864,58 @@ H2_ALIGN static long h2w_effect_damage_copy(struct region *r, unsigned long inst
 	return damage_parts;
 }
 
+/* a damage effect's screen flashes Halo 2's: its player responses (0x6C,
+0x4C each: response type - 0 shielded, 1 unshielded, 2 both - at 0, the
+flash's type and priority at 4 and 6, duration 8, fade function 0xC,
+maximum intensity 0x10, colour a r g b 0x14) - the unshielded one this
+engine's screen flash, the shielded one beside it (damage_effect_definitions.h:
+player_effects.c shows it while the shields hold). The stand-in's own
+Halo CE flash is cleared: Halo 2 flashes for these alone (HALO_H2_NO_DAMAGE_FLASH:
+none) */
+H2_ALIGN static void h2w_damage_screen_flashes(struct h2_cache *cache, unsigned long damage, struct region *r, unsigned long root)
+{
+	unsigned long flash = root + offsetof(struct damage_effect_definition, screen_flash);
+	unsigned long shielded = root + offsetof(struct damage_effect_definition, unused1);
+	long count = 0, k;
+	unsigned long responses = 0;
+#define H2W_READ16(a) (h2_cache_at(cache, (a), 2) ? (short)(((unsigned char const *)h2_cache_at(cache, (a), 2))[0] | \
+	((unsigned char const *)h2_cache_at(cache, (a), 2))[1] << 8) : (short)0)
+
+	memset(region_at(r, flash), 0, sizeof(struct screen_flash_definition));
+	memset(region_at(r, shielded), 0, sizeof(struct h2_shielded_screen_flash));
+	if (getenv("HALO_H2_NO_DAMAGE_FLASH") || !h2_cache_block(cache, damage + 0x6C, 0x4C, &count, &responses))
+		return;
+	for (k = 0; k < count && k < 4; k++)
+	{
+		unsigned long e = responses + 0x4C * (unsigned long)k;
+		short response = H2W_READ16(e), type = H2W_READ16(e + 4);
+		unsigned long to[2];
+		int n = 0, i, c;
+
+		if (type <= 0 || type > 6)
+			continue;
+		if (response == 1 || response == 2)
+			to[n++] = flash;
+		if (response == 0 || response == 2)
+		{
+			write32(region_at(r, shielded), H2_SHIELDED_SCREEN_FLASH_MAGIC);
+			to[n++] = shielded + offsetof(struct h2_shielded_screen_flash, screen_flash);
+		}
+		for (i = 0; i < n; i++)
+		{
+			write16(region_at(r, to[i] + offsetof(struct screen_flash_definition, type)), type);
+			write16(region_at(r, to[i] + offsetof(struct screen_flash_definition, priority)), H2W_READ16(e + 6));
+			writef(region_at(r, to[i] + offsetof(struct screen_flash_definition, duration)), h2w_read_real(cache, e + 8));
+			write16(region_at(r, to[i] + offsetof(struct screen_flash_definition, fade_function)), H2W_READ16(e + 0xC));
+			writef(region_at(r, to[i] + offsetof(struct screen_flash_definition, max_intensity)), h2w_read_real(cache, e + 0x10));
+			for (c = 0; c < 4; c++)
+				writef(region_at(r, to[i] + offsetof(struct screen_flash_definition, screen_flash_color) + 4 * (unsigned long)c),
+					h2w_read_real(cache, e + 0x14 + 4 * (unsigned long)c));
+		}
+	}
+#undef H2W_READ16
+}
+
 /* a damage effect in slot: the kit's base (a jpt!; NONE: one of its own,
 its materials all taking damage) with Halo 2's damage_tag's damage (its
 bounds and multipliers h2_damage.c's), radius, impulse and stun */
@@ -4905,6 +4957,7 @@ H2_ALIGN static void h2w_damage_make(struct build *build, struct region *r, unsi
 
 		write32(region_at(r, root + offsetof(struct damage_effect_definition, damage.flags)), (flags & 0x3FF) | ((flags & 2) ? 1UL << 11 : 0));
 	}
+	h2w_damage_screen_flashes(cache, d.address, r, root);
 }
 
 /* a projectile made Halo 2's (its root a copy of the kit's stand-in's): its

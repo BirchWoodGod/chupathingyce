@@ -281,6 +281,15 @@ H2_ALIGN boolean h2_material_read(
 	material->known = TRUE;
 	material->blended = t->blended;
 	material->lightmap_type = t->lightmap_type;
+	/* (the shader's own lightmap type - after its light response (0x34),
+	shader LOD bias and specular type (0x3C, 0x3E): 03a's rubble's diffuse,
+	no specular, drawn shiny gold by the template's white specular) */
+	{
+		unsigned char const *p = h2_cache_at(cache, shader_address + 0x40, 2);
+		short type = p ? (short)(p[0] | p[1] << 8) : -1;
+
+		material->shader_lightmap_type = type >= 0 && type <= 3 ? (signed char)type : -1;
+	}
 	material->bump_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_bump);
 	material->base_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_base);
 	material->detail_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_detail);
@@ -381,12 +390,23 @@ H2_ALIGN void h2_material_shader_write(
 	secondary_aspect = material->blended ? material->detail_scale[1] / material->detail_scale[0] : 1.0f;
 	if (primary_aspect != 1.0f || secondary_aspect != 1.0f)
 		flags |= _h2_material_detail_aspect_bit;
-	if (material->specular_color & 0xFFFFFF)
-		flags |= _h2_material_specular_bit;
-	memset(extension, 0, H2_MATERIAL_EXTENSION_SIZE);
-	write_long(extension, H2_MATERIAL_MAGIC);
-	extension[4] = H2_MATERIAL_VERSION;
-	extension[5] = material->lightmap_type;
+	/* (the lightmap's specular pass as the shader's lightmap type says: none
+	for a diffuse one, its curve for the others - HALO_H2_SHADER_LIGHTMAP_TYPE_OLD
+	the template's alone) */
+	{
+		boolean own = material->shader_lightmap_type >= 0 && !getenv("HALO_H2_SHADER_LIGHTMAP_TYPE_OLD");
+		unsigned char lightmap_type = material->lightmap_type;
+
+		if (own && material->shader_lightmap_type > 0)
+			lightmap_type = material->shader_lightmap_type == 2 ? _h2_lightmap_type_dull :
+				material->shader_lightmap_type == 3 ? _h2_lightmap_type_shiny : _h2_lightmap_type_default;
+		if ((material->specular_color & 0xFFFFFF) && !(own && material->shader_lightmap_type == 0))
+			flags |= _h2_material_specular_bit;
+		memset(extension, 0, H2_MATERIAL_EXTENSION_SIZE);
+		write_long(extension, H2_MATERIAL_MAGIC);
+		extension[4] = H2_MATERIAL_VERSION;
+		extension[5] = lightmap_type;
+	}
 	extension[6] = (unsigned char)flags;
 	extension[7] = (unsigned char)(flags >> 8);
 	write_float(extension + 8, primary_aspect);

@@ -71,7 +71,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 12,   /* (12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 13,   /* (13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -2388,6 +2388,12 @@ event by event at their locations, Halo 2's particles; its root */
 /* (h2fx_effect_write: the effect looped from its first event whatever
 Halo 2's loop - an object's attachment) */
 static boolean h2fx_loop_all;
+/* (set while a level object's attachment is written: its locations at the
+object's origin - h2_level.c writes the level objects' models without
+Halo 2's markers, so a location named for one (the fires' "marker") found
+none and the effect made nothing: 03a's burning rubble. HALO_H2_OBJECT_MARKERS_OLD
+keeps the names) */
+static boolean h2fx_origin_locations;
 /* (h2fx_effect_write: its particles' counts scaled by the effect's A scale -
 an attachment's scale function) */
 static boolean h2fx_scale_counts;
@@ -2430,7 +2436,8 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 	write16(region_at(r, root + 6), h2fx_loop_all || (!once && e->loop_start >= 0 && e->loop_start < event_count) ? (short)(event_count - 1) : NONE);
 	locations = region_block(r, root + H2FX_EFFECT_LOCATIONS, name_count, H2FX_LOCATION_SIZE);
 	for (i = 0; i < name_count && !r->b.failed; i++)
-		memcpy(region_at(r, locations + H2FX_LOCATION_SIZE * (unsigned long)i), names[i], 32);
+		memcpy(region_at(r, locations + H2FX_LOCATION_SIZE * (unsigned long)i), h2fx_origin_locations ? "" : names[i],
+			h2fx_origin_locations ? 1 : 32);
 	events = region_block(r, root + H2FX_EFFECT_EVENTS, event_count, H2FX_EVENT_SIZE);
 	for (k = 0; k < event_count && !r->b.failed; k++)
 	{
@@ -2708,9 +2715,11 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 			/* (a vehicle's: looping while it exists - Halo 2 starts an
 			attachment's effect again as it ends) */
 			h2fx_loop_all = t->group == 'vehi' || t->group == 'weap' || t->group == 'scen' || t->group == 'mach';
+			h2fx_origin_locations = (t->group == 'scen' || t->group == 'mach') && !getenv("HALO_H2_OBJECT_MARKERS_OLD");
 			h2fx_scale_counts = t->group == 'vehi' && t->scale[0];
 			effect_root = h2fx_effect_write(r, t->effect, 0, particle_first, FALSE);
 			h2fx_loop_all = FALSE;
+			h2fx_origin_locations = FALSE;
 			h2fx_scale_counts = FALSE;
 		}
 		else

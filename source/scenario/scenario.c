@@ -681,7 +681,10 @@ short scenario_get_fog_region_index(
 						plane_distance = fog->plane_distance;
 				}
 
-				if (!position || plane3d_distance_to_point(&fog_plane->plane, position) + plane_distance < 0.0f)
+				/* port: (a Halo 2 cluster that only sees the plane: never under it) */
+				if (STRUCTURE_CLUSTER_H2_FOG_SEEN_ONLY(cluster))
+					result = NONE;
+				else if (!position || plane3d_distance_to_point(&fog_plane->plane, position) + plane_distance < 0.0f)
 					result = fog_plane->region_index;
 			}
 			else
@@ -769,8 +772,9 @@ real scenario_location_water_depth(
 			location->cluster_index,
 			struct structure_cluster);
 		fog_reference = cluster->fog_reference;
-		/* port: a fog plane the map doesn't have is no water */
-		if (fog_reference != NONE &&
+		/* port: a fog plane the map doesn't have is no water (nor one a Halo
+		2 cluster only sees) */
+		if (fog_reference != NONE && !STRUCTURE_CLUSTER_H2_FOG_SEEN_ONLY(cluster) &&
 			(!TEST_FLAG((word)fog_reference, 15) ||
 				(fog_reference & SHORT_MAX) < structure_bsp->fog_planes.count))
 		{
