@@ -992,6 +992,30 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 			break;
 		}
 	}
+	/* (the scene's grade: the desaturate screen effect's shader (the
+	effect's at 0x44) - its postprocess definition's (0x20) first pixel
+	constant (0x0C, a colour as B, G, R, A bytes) */
+	{
+		long effect = h2_cache_tag_find(cache, 'egor', "effects\\screen_effects\\desaturate"), shader, count;
+		struct h2_cache_tag e, sh;
+		unsigned long definitions, constants;
+		unsigned char const *p;
+
+		if (effect != NONE && h2_cache_tag_get(cache, effect, &e) &&
+			(shader = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, e.address + 0x44))) != NONE &&
+			h2_cache_tag_get(cache, shader, &sh) &&
+			h2_cache_block(cache, sh.address + 0x20, 0x7C, &count, &definitions) && count > 0 &&
+			h2_cache_block(cache, definitions + 0x0C, 4, &count, &constants) && count > 0 &&
+			(p = h2_cache_at(cache, constants, 4)) != NULL)
+		{
+			menu->grade[0] = p[2] / 255.0f;
+			menu->grade[1] = p[1] / 255.0f;
+			menu->grade[2] = p[0] / 255.0f;
+			menu->grade[3] = 1.0f;
+			platform_log("h2 menu: the scene graded to %.3f %.3f %.3f (the desaturate screen effect)", menu->grade[0],
+				menu->grade[1], menu->grade[2]);
+		}
+	}
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 	snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	if ((file = fopen(path, "wb")) != NULL)
