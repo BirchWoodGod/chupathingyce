@@ -516,6 +516,7 @@ struct build
 	float *instance_incident;   /* (h2_lighting.h) the instance being added's incident directions, or NULL */
 
 	long cluster_count;
+	unsigned long fog_planes_inhabited;   /* (the BSP being written: the fog planes a cluster is in, a bit each) */
 	short *leaf_cluster;
 	long leaf_count;
 
@@ -6034,6 +6035,21 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	}
 	field = region_block(r, root + 0x134, build->cluster_count, 104);
 	cluster_field = field;
+	/* (the fog planes some cluster is in - a designator with its top bit: a
+	plane no cluster is in - the main menu's, its clusters' designators all
+	0 - fogs nothing, seen from anywhere) */
+	{
+		unsigned long inhabited = 0;
+
+		for (i = 0; i < build->cluster_count; i++)
+		{
+			unsigned char const *h2 = h2_cache_at(cache, elements + H2_CLUSTER_SIZE * i, H2_CLUSTER_SIZE);
+
+			if (h2 && (h2[0x70] & 0x80) && h2[0x70] != 0xFF)
+				inhabited |= 1UL << ((h2[0x70] & 0x7F) & 31);
+		}
+		build->fog_planes_inhabited = inhabited;
+	}
 	for (i = 0; i < build->cluster_count; i++)
 	{
 		unsigned char const *h2 = h2_cache_at(cache, elements + H2_CLUSTER_SIZE * i, H2_CLUSTER_SIZE);
@@ -6075,9 +6091,14 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		marked 'h2fs' (0x14, in its unused bytes): never under it there
 		(scenario.c, structures.c). A BSP with no fog planes has none) */
 		{
-			signed char designator = h2 ? (signed char)h2[0x70] : -1;
+			/* (a designator without its top bit - the main menu's 0s - is no
+			designation: the cluster only sees the plane) */
+			signed char designator = h2 && (h2[0x70] & 0x80) && (signed char)h2[0x70] != -1 ? (signed char)h2[0x70] : -1;
 			signed char visible = h2 ? (signed char)h2[0x71] : -1;
 			short plane = designator != -1 ? (short)(designator & 0x7F) : visible != -1 ? (short)(visible & 0x7F) : -1;
+
+			if (plane >= 0 && !(build->fog_planes_inhabited & (1UL << (plane & 31))) && !getenv("HALO_H2_FOG_EVERY_CLUSTER"))
+				plane = -1;
 			short written = plane >= 0 && plane < H2_MAXIMUM_PLANAR_FOGS ? plane_map[plane] : -1;
 
 			if (getenv("HALO_H2_DEBUG") && h2 && (designator != -1 || visible != -1))
