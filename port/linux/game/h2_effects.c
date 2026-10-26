@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 24,   /* (24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 25,   /* (25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -105,6 +105,9 @@ enum
 	H2FX_EFFECT_LOCATIONS = 0x28,
 	H2FX_EFFECT_EVENTS = 0x34,
 	H2FX_EVENT_SIZE = 0x44,
+	H2FX_DAMAGE_REGION_SIZE = 0x54,            /* (damage.c's damage_region) */
+	H2FX_DAMAGE_REGION_DESTROYED_EFFECT = 0x38,
+	H2FX_COLLISION_BODY_DESTROYED_EFFECT = 0xBC,   /* (a collision model's: damage.c's assert) */
 	H2FX_EVENT_PARTS = 0x2C,
 	H2FX_EVENT_PARTICLES = 0x38,
 	H2FX_PART_SIZE = 0x68,
@@ -169,7 +172,10 @@ enum h2fx_target_kind
 	_h2fx_target_vehicle_destroyed,     /* a vehicle's collision model's body depleted effect */
 	_h2fx_target_vehicle_damaged,       /* its body damaged effect */
 	_h2fx_target_named,                 /* none: found by name at run time (h2_vehicle_wrecks.c) */
-	_h2fx_target_projectile_attachments /* a projectile's attachments: Halo 2's effects and contrails (its lights and sounds kept) */
+	_h2fx_target_projectile_attachments, /* a projectile's attachments: Halo 2's effects and contrails (its lights and sounds kept) */
+	_h2fx_target_biped_shield,          /* a biped's collision model's shield damaged (material 0), depleted (1), recharging (2) effect */
+	_h2fx_target_biped_region,          /* a biped's collision model's region (marker: its name) destroyed effect */
+	_h2fx_target_object_destroyed       /* a level object's collision model's body destroyed effect (an explosive's) */
 };
 
 /* this engine's material types and Halo 2's material names that stand for
@@ -2761,6 +2767,80 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			}
 		}
 	}
+	/* the bipeds' shields: Halo 2's model's shield damaged, depleted and
+	recharging effects (its damage info, 0x60: 0xA4, 0xAC, 0xB4) on the
+	made biped's collision model ("h2\\characters\\<name>_mp\\<name>_mp") -
+	the Elite's flare, the shields' pop and their recharge's shimmer.
+	HALO_H2_NO_BIPED_EFFECTS: the stand-in's */
+	if (!getenv("HALO_H2_NO_BIPED_EFFECTS"))
+	{
+		short b;
+
+		for (b = 0; h2_bipeds_source_name(b); b++)
+		{
+			long biped = h2_bipeds_made_from(cache, b), model, count, k;
+			struct h2_cache_tag bt, mt;
+			unsigned long info;
+
+			if (biped == NONE || !h2_cache_tag_get(cache, biped, &bt) || (model = h2_cache_reference(cache, bt.address + 0x34)) == NONE ||
+				!h2_cache_tag_get(cache, model, &mt) || !h2_cache_block(cache, mt.address + 0x60, 0xF8, &count, &info) || count < 1)
+			{
+				continue;
+			}
+			snprintf(name, sizeof(name), "h2\\characters\\%s_mp\\%s_mp", h2_bipeds_source_name(b), h2_bipeds_source_name(b));
+			/* (its damage sections' (0xBC, 0x38 each) instant responses (0xC,
+			0x50 each) destroying a region (its name a string id at 0x1C) with
+			a transition effect (0xC): the Marine's helmet thrown off at a
+			headshot - on the collision model's region of that name) */
+			{
+				long section_count, response_count, s2, j2;
+				unsigned long sections, responses;
+
+				if (h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+				{
+					for (s2 = 0; s2 < section_count; s2++)
+					{
+						if (!h2_cache_block(cache, sections + 0x38 * (unsigned long)s2 + 0xC, 0x50, &response_count, &responses))
+							continue;
+						for (j2 = 0; j2 < response_count; j2++)
+						{
+							unsigned long response = responses + 0x50 * (unsigned long)j2;
+							long effect = h2_cache_reference(cache, response + 0xC);
+							char region[32];
+							short made;
+
+							if (effect == NONE)
+								continue;
+							h2_cache_string(cache, h2_cache_read32(cache, response + 0x1C), region, sizeof(region));
+							if (!region[0])
+								continue;
+							made = h2fx_effect_for(build, effect, NONE);
+							if (made == NONE)
+								continue;
+							h2fx_target_add(_h2fx_target_biped_region, 0, name, 'bipd', made);
+							if (h2fx.target_count > 0 && h2fx.targets[h2fx.target_count - 1].effect == made)
+								snprintf(h2fx.targets[h2fx.target_count - 1].marker, sizeof(h2fx.targets[0].marker), "%s", region);
+							if (getenv("HALO_H2_DEBUG"))
+								fprintf(stderr, "h2 effects: %s region %s destroyed effect %ld -> %d\n", name, region, effect, made);
+						}
+					}
+				}
+			}
+			for (k = 0; k < 3; k++)
+			{
+				long effect = h2_cache_reference(cache, info + 0xA4 + 8 * (unsigned long)k);
+
+				if (effect != NONE)
+				{
+					short made = h2fx_effect_for(build, effect, NONE);
+
+					if (getenv("HALO_H2_DEBUG"))
+						fprintf(stderr, "h2 effects: %s shield effect %ld: %ld -> %d\n", name, k, effect, made);
+					h2fx_target_add(_h2fx_target_biped_shield, (short)k, name, 'bipd', made);
+				}
+			}
+		}
+	}
 	/* (found by name at run time: a burning wreck's fire and smoke,
 	h2_vehicle_wrecks.c) */
 	h2fx_target_add(_h2fx_target_named, 0, "", 0,
@@ -2799,6 +2879,43 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		if (count)
 			platform_log("h2 effects: %ld of the scripts' effects made", count);
 	}
+	/* (the level's explosive objects - the fusion coils, 03a's battery:
+	their damage sections' responses' (0xBC: 0x38, 0xC: 0x50) transition
+	effect (0xC) destroying them, their collision model's body destroyed
+	effect, the stand-in explosion's damage and sound kept) */
+	if (!getenv("HALO_H2_NO_OBJECT_DESTROYED_EFFECTS"))
+	{
+		long i;
+
+		for (i = 0; i < build->object_count; i++)
+		{
+			struct h2_cache_tag ot, mt;
+			long model, info_count, section_count, response_count, s2, j2, effect = NONE;
+			unsigned long info, sections, responses;
+			char object_name[96];
+
+			if (!build->objects[i].explosive || build->objects[i].collision == NONE ||
+				!h2_cache_tag_get(cache, build->objects[i].h2_tag, &ot) || (model = h2_cache_reference(cache, ot.address + 0x34)) == NONE ||
+				!h2_cache_tag_get(cache, model, &mt) || !h2_cache_block(cache, mt.address + 0x60, 0xF8, &info_count, &info) || info_count < 1 ||
+				!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+			{
+				continue;
+			}
+			for (s2 = 0; s2 < section_count && effect == NONE; s2++)
+			{
+				if (!h2_cache_block(cache, sections + 0x38 * (unsigned long)s2 + 0xC, 0x50, &response_count, &responses))
+					continue;
+				for (j2 = 0; j2 < response_count && effect == NONE; j2++)
+					effect = h2_cache_reference(cache, responses + 0x50 * (unsigned long)j2 + 0xC);
+			}
+			if (effect == NONE)
+				continue;
+			snprintf(object_name, sizeof(object_name), "h2\\objects\\%s collision", build->objects[i].name);
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 effects: %s destroyed effect %ld\n", object_name, effect);
+			h2fx_target_add(_h2fx_target_object_destroyed, 0, object_name, 'coll', h2fx_effect_for(build, effect, NONE));
+		}
+	}
 	/* (the level's objects' own attachments - the teleporters' plasma
 	drift: on h2\objects\NAME, looping while it stands) */
 	if (!getenv("HALO_H2_NO_OBJECT_ATTACHMENTS"))
@@ -2814,6 +2931,9 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		}
 	}
 }
+
+/* (a collision model's damage resistance) */
+#define H2FX_COLLISION_RESISTANCE (H2FX_COLLISION_BODY_DESTROYED_EFFECT - offsetof(struct damage_resistance, body_destroyed_effect))
 
 /* ---------- private code: debris */
 
@@ -3905,6 +4025,43 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 					}
 				}
 			}
+			break;
+		case _h2fx_target_biped_shield:
+			if (root)
+			{
+				long coll = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12));
+				unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
+
+				if (coll_root)
+					fields[field_count++] = coll_root + (t->material == 0 ? offsetof(struct damage_resistance, shield_damaged_effect) :
+						t->material == 1 ? offsetof(struct damage_resistance, shield_depleted_effect) :
+						offsetof(struct damage_resistance, shield_recharging_effect));
+			}
+			break;
+		case _h2fx_target_biped_region:
+			if (root)
+			{
+				long coll = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12));
+				unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
+				long count = coll_root ? (long)read32(region_at(r, coll_root + H2FX_COLLISION_RESISTANCE + offsetof(struct damage_resistance, regions))) : 0;
+				unsigned long regions = coll_root ? read32(region_at(r, coll_root + H2FX_COLLISION_RESISTANCE + offsetof(struct damage_resistance, regions) + 4)) : 0;
+
+				for (i = 0; i < count && regions >= r->link && field_count < (long)NUMBEROF(fields); i++)
+				{
+					unsigned long region = regions - r->link + H2FX_DAMAGE_REGION_SIZE * (unsigned long)i;
+
+					if (!strcmp((char const *)region_at(r, region), t->marker))
+					{
+						fields[field_count++] = region + H2FX_DAMAGE_REGION_DESTROYED_EFFECT;
+						if (getenv("HALO_H2_DEBUG"))
+							fprintf(stderr, "h2 effects: %s region %s (%ld of %ld): threshold %.2f\n", t->name, t->marker, i, count, readf(region_at(r, region + 0x28)));
+					}
+				}
+			}
+			break;
+		case _h2fx_target_object_destroyed:
+			if (root)
+				fields[field_count++] = root + H2FX_COLLISION_BODY_DESTROYED_EFFECT;
 			break;
 		case _h2fx_target_vehicle_destroyed:
 		case _h2fx_target_vehicle_damaged:
