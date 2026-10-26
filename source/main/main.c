@@ -4630,7 +4630,7 @@ static void main_test_commands_update(
 	static float pan[7];
 	static long pan_start;
 	static int parsed = 0;
-	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; } commands[400];
+	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; } commands[4000];
 	static short command_count;
 	/* ("M" commands: the maps loaded when the last one ran) */
 	static unsigned long after_map_generation;
@@ -6313,6 +6313,21 @@ static void main_test_trigger_volume(
 						if (collision_test_vector(FLAG(_collision_test_structure_bit), &world, &up, NONE, &collision))
 							continue;
 						world.z -= 0.1f;
+						/* (the unit's middle, about 0.6 over its feet, must be
+						in the volume for volume_test_objects; else a little
+						higher) */
+						{
+							real_point3d middle = world;
+
+							middle.z += 0.6f;
+							if (!scenario_trigger_volume_test_point(index, &middle))
+							{
+								middle.z += 0.5f;
+								if (!scenario_trigger_volume_test_point(index, &middle))
+									continue;
+								world.z += 0.5f;
+							}
+						}
 						best = d;
 						found = world;
 						any = TRUE;

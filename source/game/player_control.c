@@ -447,6 +447,9 @@ player turned to the nearest living enemy biped's centre, from its camera;
 on the desktop harness, "gyro yaw pitch": a turn of its stand-in for the
 Vita's gyro (HALO_TEST_GYRO, port/linux/src/xinput_sdl.c), and "pad lx ly
 rx ry rt reads": the sticks and the right trigger held */
+static long aim_test_last = NONE, aim_test_ignored = NONE, aim_test_ignored_until, aim_test_repeats;
+static real aim_test_last_body;
+
 void player_control_aim_test_command(
 	char const *arguments)
 {
@@ -480,7 +483,7 @@ void player_control_aim_test_command(
 		}
 #endif
 	}
-	else if (!strcmp(word, "face"))
+	else if (!strcmp(word, "face") || !strcmp(word, "near"))
 	{
 		long player_index = local_player_get_player_index(0);
 		struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
@@ -496,6 +499,16 @@ void player_control_aim_test_command(
 			platform_log("aim test: no player to turn");
 			return;
 		}
+		/* (from the player's own head, not the camera's - a cinematic's or
+		the debug camera can be far away) */
+		{
+			static struct observer_result eye;
+
+			eye = *camera;
+			object_get_origin(player->unit_index, &eye.position);
+			eye.position.z += 0.6f;
+			camera = &eye;
+		}
 		object_iterator_new(&iterator, _object_mask_biped, 0);
 		while ((object = object_iterator_next(&iterator)) != NULL)
 		{
@@ -503,7 +516,8 @@ void player_control_aim_test_command(
 			real distance;
 
 			if (iterator.index == player->unit_index || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
-				!game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+				!game_team_is_enemy((short)player->team_index, object->object.owner_team_index) ||
+				(iterator.index == aim_test_ignored && game_time_get() < aim_test_ignored_until))
 			{
 				continue;
 			}
@@ -523,7 +537,7 @@ void player_control_aim_test_command(
 				}
 			}
 			distance = normalize3d(&direction);
-			if (distance > 0.f && (nearest_index == NONE || distance < nearest_distance))
+			if (distance > 0.f && distance < 80.f && (nearest_index == NONE || distance < nearest_distance))
 			{
 				nearest_index = iterator.index;
 				nearest_distance = distance;
@@ -535,13 +549,57 @@ void player_control_aim_test_command(
 			platform_log("aim test: no enemy to face");
 			return;
 		}
+		/* ("near": the player first stood 5 m short of it on the way
+		there, where the level has room - a campaign playthrough's player
+		walking up to the fight) */
+		if (!strcmp(word, "near") && nearest_distance > 6.f)
+		{
+			real_point3d at;
+			struct collision_result collision;
+			real_vector3d down = { 0.f, 0.f, -3.f };
+
+			point_from_line3d(&camera->position, &nearest_direction, nearest_distance - 5.f, &at);
+			at.z += 0.5f;
+			if (scenario_leaf_index_from_point(&at) != NONE &&
+				collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&at, &down, NONE, &collision))
+			{
+				at = collision.point;
+				at.z += 0.05f;
+				object_set_position(player->unit_index, &at, NULL, NULL);
+				vector_from_points3d(&at, &object_get(nearest_index)->object.bounding_sphere_center, &nearest_direction);
+				at.z += 0.6f;
+				vector_from_points3d(&at, &object_get(nearest_index)->object.bounding_sphere_center, &nearest_direction);
+				nearest_distance = normalize3d(&nearest_direction);
+			}
+		}
+		if (!valid_real_normal3d(&nearest_direction))
+			return;
 		player_control_get(0)->desired_angles.yaw = (real)atan2(nearest_direction.j, nearest_direction.i);
 		/* (in 0..2pi, as the desired angles are kept: atan2's negative
 		half failed player_control_modify_desired_angles' assert) */
 		if (player_control_get(0)->desired_angles.yaw < 0.f)
 			player_control_get(0)->desired_angles.yaw += 2.f * _pi;
 		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -1.f, 1.f));
-		platform_log("aim test: facing %lx at %.2f", (unsigned long)nearest_index, (double)nearest_distance);
+		/* (one faced again and again and not hurt - behind something the
+		ray missed -: left alone a while) */
+		if (nearest_index == aim_test_last && object_get(nearest_index)->object.body_vitality >= aim_test_last_body)
+		{
+			if (++aim_test_repeats > 8)
+			{
+				aim_test_ignored = nearest_index;
+				aim_test_ignored_until = game_time_get() + 900;
+				aim_test_repeats = 0;
+			}
+		}
+		else
+			aim_test_repeats = 0;
+		aim_test_last = nearest_index;
+		aim_test_last_body = object_get(nearest_index)->object.body_vitality;
+		platform_log("aim test: facing %lx at %.2f (%s, body %.2f shield %.2f, parent %lx)", (unsigned long)nearest_index,
+			(double)nearest_distance, tag_get_name(object_get(nearest_index)->definition_index),
+			(double)object_get(nearest_index)->object.body_vitality, (double)object_get(nearest_index)->object.shield_vitality,
+			(unsigned long)object_get(nearest_index)->object.parent_object_index);
 	}
 #if !defined(HALO_RELEASE) && !defined(HALO_VITA)
 	else if (!strcmp(word, "gyro"))
