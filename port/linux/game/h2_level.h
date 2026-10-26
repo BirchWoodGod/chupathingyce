@@ -60,6 +60,13 @@ boolean h2_level_is_halo2_map(
 	char const *maps_directory,
 	char const *name);
 
+/* the level this machine makes of maps_directory/name.map, as a
+multiplayer game names its map (never 0; 0: no such map): two machines'
+differ when their levels would */
+unsigned long h2_level_network_identity(
+	char const *maps_directory,
+	char const *name);
+
 /* the cache file made from it, path (path_size bytes) its place: made if it
 is not there or is of another map or builder; FALSE (and why) if it cannot
 be */
