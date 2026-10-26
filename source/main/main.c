@@ -5761,6 +5761,15 @@ static void main_test_commands_update(
 			}
 			platform_log("test command: bipedfind %s: %08lx", commands[index].command + 11, (unsigned long)main_test_biped);
 		}
+		/* "@bipedsay sound[#permutation]": @bipedcam's biped's face says the
+		Halo 2 line (its lip-sync, h2_cinematics.c; not its sound) */
+		else if (!strncmp(commands[index].command, "@bipedsay ", 10))
+		{
+			extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+
+			platform_log("test command: bipedsay %s: %s", commands[index].command + 10,
+				main_test_biped != NONE && h2_cinematics_face_start(main_test_biped, commands[index].command + 10) ? "its face moves" : "no face");
+		}
 		/* "@bipedgone": the last biped @biped made deleted */
 		else if (!strcmp(commands[index].command, "@bipedgone"))
 		{

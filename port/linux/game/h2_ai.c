@@ -2354,6 +2354,10 @@ H2_ALIGN static short dialogue_play(char const *line, long object_index)
 				(rt_dialogue.lines[i].radio && h2_sound_play_unspatialized(rt_dialogue.lines[i].sound, &seconds) != NONE && seconds > 0.0f))
 			{
 				rt_dialogue.played++;
+				/* (a line said by its speaker: its lip-sync on the speaker's
+				face, h2_cinematics.c) */
+				if (rt_dialogue.lines[i].radio != 1)
+					h2_cinematics_face_start(object_index, rt_dialogue.lines[i].sound);
 				if (getenv("HALO_H2_AI_DEBUG"))
 					platform_log("h2 ai: line '%s' (%s)%s", line, rt_dialogue.lines[i].sound,
 						rt_dialogue.lines[i].radio == 1 ? " on the radio" : rt_dialogue.lines[i].radio ? " (radio near or far)" : "");

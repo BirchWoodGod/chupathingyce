@@ -493,7 +493,7 @@ H2_ALIGN static long face_graph(struct h2_cache *cache, long object_index)
 
 /* the sound's lip-sync read (its English extra info, from sounds_en.dat)
 into the face; FALSE if it has none */
-H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *sound_name, struct face *face)
+H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *sound_name, long permutation, struct face *face)
 {
 	long sound = h2_cache_tag_find(cache, 'snd!', sound_name), gestalt = NONE, i, count, resource_count;
 	struct h2_cache_tag t;
@@ -556,10 +556,11 @@ H2_ALIGN static boolean face_sound_read(struct h2_cache *cache, char const *soun
 				continue;
 			if (r[0] == 1)
 				encoded = data + roffset, encoded_size = rsize;
-			else if (r[0] == 0 && face_u16(r + 2) == 8 && rsize >= 16)
+			else if (r[0] == 0 && face_u16(r + 2) == 8 && rsize >= 16 * (unsigned long)(permutation + 1))
 			{
-				lipsync = face_u32(raw + data + roffset + 8);
-				lipsync_size = face_u32(raw + data + roffset + 12);
+				/* (a dialogue info a permutation: a combat line's variants) */
+				lipsync = face_u32(raw + data + roffset + 16 * (unsigned long)permutation + 8);
+				lipsync_size = face_u32(raw + data + roffset + 16 * (unsigned long)permutation + 12);
 			}
 		}
 		if (encoded && lipsync_size && lipsync <= encoded_size && lipsync_size <= encoded_size - lipsync)
@@ -583,7 +584,8 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 {
 	struct h2_cache *cache = h2_scripts_cache();
 	struct face *face = NULL;
-	long jmad, i, count, phonemes = NONE, node_count_tag;
+	long jmad, i, count, phonemes = NONE, node_count_tag, permutation = 0;
+	char base_name[256];
 	unsigned long animations, nodes;
 	struct h2_cache_tag tag;
 	unsigned char *sets = NULL;
@@ -593,6 +595,14 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 		getenv("HALO_H2_NO_FACES"))
 	{
 		return FALSE;
+	}
+	/* (a voice's line, name#permutation - h2_sound.c's) */
+	snprintf(base_name, sizeof(base_name), "%s", sound_name);
+	if (strchr(base_name, '#'))
+	{
+		permutation = atol(strchr(base_name, '#') + 1);
+		*strchr(base_name, '#') = '\0';
+		sound_name = base_name;
 	}
 	for (i = 0; i < h2_faces.count && !face; i++)
 	{
@@ -618,7 +628,7 @@ boolean h2_cinematics_face_start(long object_index, char const *sound_name)
 	if (getenv("HALO_H2_FACE_LOG"))
 		platform_log("h2 faces: %s on %08lx (%s): graph %s", sound_name, (unsigned long)object_index,
 			tag_get_name(object_get(object_index)->definition_index), jmad != NONE ? h2_cache_tag_name(cache, jmad) : "none");
-	if (jmad == NONE || !face_sound_read(cache, sound_name, face) || !h2_cache_tag_get(cache, jmad, &tag) ||
+	if (jmad == NONE || !face_sound_read(cache, sound_name, permutation, face) || !h2_cache_tag_get(cache, jmad, &tag) ||
 		!h2_cache_block(cache, tag.address + JMAD_ANIMATIONS, JMAD_ANIMATION_SIZE, &count, &animations) ||
 		!h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_count_tag, &nodes))
 	{
@@ -1152,6 +1162,82 @@ posed as its animation poses them at the frame now: each the animation's
 node of its name (its rotation and translation where the animation sets
 them, else the model's default), under its parent, the root under the
 anchor */
+/* (a speaker not in a cutscene) its face's nodes' local poses changed by
+the phonemes now, from the world matrices its animation made: each node's
+own (its place under its parent) taken out, the change put in, it and its
+children placed again under their parents - parents first, as the model
+orders them */
+H2_ALIGN static void face_pose_matrices(struct face const *face, long object_index, real_matrix4x3 *matrices, short matrix_count)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	struct model *model;
+	real_matrix4x3 old[MAXIMUM_NODES_PER_MODEL];
+	boolean moved[MAXIMUM_NODES_PER_MODEL];
+	short count, i;
+
+	if (!object || object_definition_get(object->definition_index)->object.model.index == NONE)
+		return;
+	model = model_definition_get(object_definition_get(object->definition_index)->object.model.index);
+	count = (short)MIN(MIN(model->nodes.count, face->node_map_count), MIN(matrix_count, MAXIMUM_NODES_PER_MODEL));
+	memcpy(old, matrices, sizeof(real_matrix4x3) * (size_t)count);
+	memset(moved, 0, sizeof(moved));
+	for (i = 0; i < count; i++)
+	{
+		short parent = TAG_BLOCK_GET_ELEMENT(&model->nodes, i, struct model_node)->parent_node_index;
+		boolean face_node = face->node_map[i] != NONE;
+		struct place p_old, p_new, world, local, change;
+		float rotation[4] = { 0.0f, 0.0f, 0.0f, 1.0f }, translation[3] = { 0.0f, 0.0f, 0.0f };
+
+		if (parent < 0 || parent >= i || (!face_node && !moved[parent]))
+			continue;
+		/* (its place under its parent, as it was) */
+		p_old.position = old[parent].position, p_old.forward = old[parent].forward, p_old.left = old[parent].left, p_old.up = old[parent].up;
+		p_old.scale = old[parent].scale;
+		world.position = old[i].position, world.forward = old[i].forward, world.left = old[i].left, world.up = old[i].up, world.scale = 1.0f;
+		{
+			real s = p_old.scale > 0.0f ? p_old.scale : 1.0f;
+			real_vector3d d;
+
+			d.i = world.position.x - p_old.position.x, d.j = world.position.y - p_old.position.y, d.k = world.position.z - p_old.position.z;
+			local.position.x = dot_product3d(&d, &p_old.forward) / s;
+			local.position.y = dot_product3d(&d, &p_old.left) / s;
+			local.position.z = dot_product3d(&d, &p_old.up) / s;
+#define LOCAL_AXIS(out, v) (out).i = dot_product3d(&(v), &p_old.forward), (out).j = dot_product3d(&(v), &p_old.left), (out).k = dot_product3d(&(v), &p_old.up)
+			LOCAL_AXIS(local.forward, world.forward);
+			LOCAL_AXIS(local.left, world.left);
+			LOCAL_AXIS(local.up, world.up);
+#undef LOCAL_AXIS
+			local.scale = old[i].scale > 0.0f && p_old.scale > 0.0f ? old[i].scale / p_old.scale : 1.0f;
+		}
+		/* (the change: its rotation in the node's own axes, its
+		translation in the parent's) */
+		if (face_node)
+		{
+			face_pose(face, i, rotation, translation);
+			place_from_quaternion(rotation, translation, &change);
+			change.position.x = change.position.y = change.position.z = 0.0f;
+			{
+				struct place turned;
+
+				place_compose(&local, &change, &turned);
+				turned.position = local.position;
+				turned.scale = local.scale;
+				local = turned;
+			}
+			local.position.x += translation[0], local.position.y += translation[1], local.position.z += translation[2];
+		}
+		p_new.position = matrices[parent].position, p_new.forward = matrices[parent].forward, p_new.left = matrices[parent].left;
+		p_new.up = matrices[parent].up, p_new.scale = matrices[parent].scale;
+		place_compose(&p_new, &local, &world);
+		if (!valid_real_vector3d_axes2(&world.forward, &world.up))
+			continue;
+		matrices[i].forward = world.forward, matrices[i].left = world.left, matrices[i].up = world.up;
+		matrices[i].position = world.position;
+		matrices[i].scale = world.scale > 0.0f ? world.scale : 1.0f;
+		moved[i] = TRUE;
+	}
+}
+
 void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, short matrix_count)
 {
 	struct object_animation const *a = NULL;
@@ -1168,7 +1254,15 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 		if (h2_cine.objects[i].object_index == object_index && h2_cine.objects[i].node_map)
 			a = &h2_cine.objects[i];
 	}
-	if (!a || !(object = object_try_and_get(object_index)) ||
+	/* (no cutscene's animation: a face speaking a line in play - an AI's
+	voice - posed over the matrices its own animation made) */
+	if (!a)
+	{
+		if (h2_faces.count && (face = face_of(object_index)) != NULL)
+			face_pose_matrices(face, object_index, matrices, matrix_count);
+		return;
+	}
+	if (!(object = object_try_and_get(object_index)) ||
 		object_definition_get(object->definition_index)->object.model.index == NONE)
 	{
 		return;
