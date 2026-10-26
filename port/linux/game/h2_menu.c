@@ -865,6 +865,13 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 
 		if (host && h2_menu.game_kind != 0 && p2p_hosting_code(code, sizeof(code)))
 		{
+			static char said[P2P_CODE_SIZE];
+
+			if (strcmp(said, code))
+			{
+				snprintf(said, sizeof(said), "%s", code);
+				platform_log("h2 lobby: join code %s", code);
+			}
 			snprintf(text, sizeof(text), "Join code: %s", code);
 			h2_menu_lobby_text(frame, body, 1, 50, -650, 10, -30, 1.0f, 1.0f, 1.0f, text);
 		}
@@ -1867,12 +1874,14 @@ static void h2_menu_lobby_update(void)
 			h2_menu_sound(_h2_menu_sound_cursor);
 			platform_log("h2 lobby: focus %s", h2_menu.lobby_tab ? "game setup" : "start game");
 		}
-		/* (split screen's lobby - its players join with A on their pads -:
-		START GAME starts the game, this engine's start's as its lobby's) */
-		if (h2_menu.lobby_tab == 0 && h2_menu.game_kind == 0 && h2_menu_pressed(_h2_menu_accept, now))
+		/* (split screen's lobby - its players join with A on their pads -,
+		and a hosted game's for its host, the party's leader: START GAME
+		starts the game, this engine's start's as its lobby's) */
+		if (h2_menu.lobby_tab == 0 && (h2_menu.game_kind == 0 || global_network_game_server_get()) &&
+			h2_menu_pressed(_h2_menu_accept, now))
 		{
 			h2_menu_sound(_h2_menu_sound_forward);
-			platform_log("h2 lobby: start game (split screen)");
+			platform_log("h2 lobby: start game (%s)", h2_menu.game_kind == 0 ? "split screen" : "the host");
 			network_game_client_request_immediate_start();
 		}
 		else if (h2_menu.lobby_tab == 1 && h2_menu_pressed(_h2_menu_accept, now))
