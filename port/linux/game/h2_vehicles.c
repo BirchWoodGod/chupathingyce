@@ -556,6 +556,7 @@ struct h2v_vehicle
 		char label[32];
 		char marker[32];        /* (its marker name, 8) */
 		float maximum_relative_velocity;
+		float entry_radius;         /* (0x98) how near a unit is to enter it (Halo 2's 1.25..2; this engine's 1) */
 		unsigned long flags;
 	} seats[16];
 	/* (its sliding: maximum left and right slide, acceleration and
@@ -2268,6 +2269,11 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 						if (!h2_cache_string(cache, h2_cache_read32(cache, at + 8), v->seats[v->seat_count].marker, sizeof(v->seats[0].marker)))
 							v->seats[v->seat_count].marker[0] = 0;
 						v->seats[v->seat_count].flags = h2_cache_read32(cache, at);
+						v->seats[v->seat_count].entry_radius = h2w_read_real(cache, at + 0x98);
+						if (getenv("HALO_H2_DEBUG"))
+							platform_log("h2 vehicles: %s seat %s: flags %lx, entry radius %.2f, maximum relative velocity %.2f", v->name,
+								v->seats[v->seat_count].label, v->seats[v->seat_count].flags, v->seats[v->seat_count].entry_radius,
+								h2w_read_real(cache, at + 0xA4));
 						v->seats[v->seat_count++].maximum_relative_velocity = h2w_read_real(cache, at + 0xA4);
 					}
 				}
@@ -2643,6 +2649,52 @@ H2_ALIGN static void h2_vehicles_gather(struct build *build)
 			h2v.vehicles[h2v.count++] = v;
 		}
 	}
+	/* (each vehicle's name in Halo 2's words: its HUD strings'
+	"<name>_flip", "to flip Shadow" - the prompts' names, hud.c) */
+	h2_vehicle_prompt_names_clear();
+	{
+		static char const *const flips[][2] =
+		{
+			{ "warthog", "warthog_flip" }, { "ghost", "ghost_flip" }, { "banshee", "banshee_flip" }, { "scorpion", "scorpion_flip" },
+			{ "spectre", "spectre_flip" }, { "wraith", "wraith_flip" }, { "creep", "shadow_flip" },
+		};
+		long unic = h2_cache_tag_find(build->cache, 'unic', "ui\\hud\\hud_messages");
+		struct h2_cache_tag list;
+		unsigned char const *p;
+		long first = 0, count = 0, q, i, f;
+
+		if (unic != NONE && h2_cache_tag_get(build->cache, unic, &list) && (p = h2_cache_at(build->cache, list.address + 0x10, 4)) != NULL)
+		{
+			first = (unsigned short)read16(p);
+			count = (unsigned short)read16(p + 2);
+		}
+		for (q = 0; q < count; q++)
+		{
+			unsigned long id = 0;
+			char words[128], name[64];
+			char const *at;
+
+			if (!h2_cache_localized_string(build->cache, 0, first + q, &id, words, sizeof(words)) ||
+				!h2_cache_string(build->cache, id, name, sizeof(name)) || !(at = strstr(words, "to flip ")))
+			{
+				continue;
+			}
+			for (f = 0; f < (long)(sizeof(flips) / sizeof(flips[0])); f++)
+			{
+				if (strcmp(name, flips[f][1]))
+					continue;
+				for (i = 0; i < h2v.count; i++)
+				{
+					char tag[64];
+
+					if (strncmp(h2v.vehicles[i]->name, flips[f][0], strlen(flips[f][0])))
+						continue;
+					snprintf(tag, sizeof(tag), "h2\\vehicles\\%s", h2v.vehicles[i]->name);
+					h2_vehicle_prompt_name_define(tag, at + 8);
+				}
+			}
+		}
+	}
 	h2v.board_melee = h2v.count && h2_caps_boarding() ?
 		h2_cache_tag_find(build->cache, 'jpt!', "objects\\characters\\masterchief\\damage_effects\\masterchief_boarding_melee") : NONE;
 	h2v.debris_count = 0;
@@ -2990,6 +3042,8 @@ static struct
 	{ "spectre", "spectre_p_r", "spectre_b_p_r", "spectre b p r enter board" },
 };
 
+static short h2v_seat_text_gunner = NONE, h2v_seat_text_passenger = NONE;
+
 H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struct h2v_vehicle const *v, long track_index)
 {
 	enum { MAXIMUM_BOARDED_SEATS = 8 };
@@ -3027,9 +3081,15 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			snprintf(seats[count].marker_name, sizeof(seats[count].marker_name), "%s", n->marker);
 			seats[count].flags &= ~((1UL << _unit_seat_driver_bit) | (1UL << _unit_seat_gunner_bit));
 			if (strstr(n->h2, "_g"))
+			{
 				seats[count].flags |= 1UL << _unit_seat_gunner_bit;
+				if (h2v_seat_text_gunner != NONE)
+					seats[count].icon_text_index = h2v_seat_text_gunner;
+			}
 			else
 			{
+				if (h2v_seat_text_passenger != NONE)
+					seats[count].icon_text_index = h2v_seat_text_passenger;
 				seats[count].flags |= 1UL << _unit_seat_third_person_camera_bit;
 				seats[count].flags &= ~(1UL << _unit_seat_first_person_camera_bit);
 			}
@@ -3121,6 +3181,8 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 		{
 			seats[i].unused[1] = (long)v->seats[k].flags;
 			seats[i].unused[2] = (long)UNIT_SEAT_H2_FLAGS_MAGIC;
+			/* (and its entry radius: units.c's unit_find_nearby_seat) */
+			memcpy(&seats[i].unused[3], &v->seats[k].entry_radius, sizeof(float));
 		}
 	}
 	for (k = 0; k < (long)(sizeof(h2v_boarding_seats) / sizeof(h2v_boarding_seats[0])) && boarded < MAXIMUM_BOARDED_SEATS && h2_caps_boarding(); k++)
@@ -3651,6 +3713,8 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 {
 	long i;
 
+	h2v_seat_text_gunner = h2v_seat_text_passenger = NONE;
+
 	for (i = 0; i < h2v.count && !r->b.failed; i++)
 	{
 		struct h2v_vehicle *v = h2v.vehicles[i];
@@ -3789,6 +3853,25 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		}
 		/* (its seats: Halo 2's boarding, h2_caps_boarding, and its riders'
 		damage scales) */
+		/* (the stand-in Warthog's gunner's and passenger's seat names - the
+		prompt's "gunner seat", "passenger seat" -, for the extra seats of
+		the vehicles after it: the Shadow's) */
+		if (!strcmp(h2v_kinds[v->kind].base, "vehicles\\warthog\\warthog"))
+		{
+			long seat_count = (long)read32(region_at(r, root + offsetof(struct unit_definition, unit.seats)));
+			unsigned long seat_at = read32(region_at(r, root + offsetof(struct unit_definition, unit.seats) + 4));
+			long q;
+
+			for (q = 0; q < seat_count && seat_at; q++)
+			{
+				struct unit_seat const *seat = (struct unit_seat const *)region_at(r, seat_at - r->link + sizeof(struct unit_seat) * (unsigned long)q);
+
+				if (!strcmp(seat->label, "W-gunner") && h2v_seat_text_gunner == NONE)
+					h2v_seat_text_gunner = seat->icon_text_index;
+				if (!strcmp(seat->label, "W-passenger") && h2v_seat_text_passenger == NONE)
+					h2v_seat_text_passenger = seat->icon_text_index;
+			}
+		}
 		h2v_seats_write(r, root, v, h2v_own_collision(v) ? first + h2v_physics_tag(v) + 2 : NONE);
 		/* Halo 2's driving: speeds a tick's, accelerations a tick's a tick
 		(a hover vehicle's turns are its aim's: only its speeds) */
@@ -4098,6 +4181,14 @@ Halo 2's is) */
 		/* (the anti-personnel turret: Halo 2's turret, type 6, fixed where
 		it stands - no physics -, nothing to collide with - the stand-in's
 		is a Warthog's -, its gunner's seat alone) */
+		/* (the insertion pod: no physics of its own - the level's machine
+		carries it down and leaves it standing where it lands, upright; on
+		a Ghost's body it fell on its side) */
+		if (!strcmp(v->name, "insertion_pod") && !getenv("HALO_H2_POD_PHYSICS"))
+		{
+			write16(region_at(r, root + 0x2F4), 6);
+			region_reference(r, root + offsetof(struct unit_definition, object.physics), 0, 0xFFFFFFFFUL);
+		}
 		if (h2v_turret(v))
 		{
 			write16(region_at(r, root + 0x2F4), 6);

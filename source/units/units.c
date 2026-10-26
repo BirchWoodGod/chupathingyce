@@ -5453,7 +5453,23 @@ short unit_find_nearby_seat(
 						(int)unit->object.owner_team_index, occupant_debug != NONE ? (int)object_get(occupant_debug)->object.owner_team_index : -1);
 				}
 #endif
-				if (distance < 1.f &&
+#ifdef HALO_LINUX
+				/* port: a made Halo 2 vehicle's seat is entered within its
+				own entry radius (Halo 2's 1.25 to 2 world units; 1 here) */
+				real entry_radius = 1.f;
+
+				if ((unsigned long)seat->unused[2] == UNIT_SEAT_H2_FLAGS_MAGIC)
+				{
+					real h2_radius;
+
+					memcpy(&h2_radius, &seat->unused[3], sizeof(h2_radius));
+					if (h2_radius > 0.5f && h2_radius < 5.0f)
+						entry_radius = h2_radius;
+				}
+#else
+				real entry_radius = 1.f;
+#endif
+				if (distance < entry_radius &&
 					(!TEST_FLAG(seat->flags, _unit_seat_requires_driver_bit) ||
 						target_unit->unit.driver_object_index != NONE) &&
 					seat->label[0] != 0 &&
