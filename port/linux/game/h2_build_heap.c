@@ -38,8 +38,8 @@ void platform_log(char const *format, ...);
 enum
 {
 	/* the small allocations' blocks: each this size */
-	BUILD_HEAP_BLOCK_BYTES = 4 * 1024 * 1024,
-	BUILD_HEAP_MAXIMUM_BLOCKS = 32,
+	BUILD_HEAP_BLOCK_BYTES = 2 * 1024 * 1024,
+	BUILD_HEAP_MAXIMUM_BLOCKS = 64,
 	/* an allocation this large or larger: a block of its own */
 	BUILD_HEAP_LARGE_BYTES = 128 * 1024,
 	BUILD_HEAP_MAXIMUM_LARGE = 512,
