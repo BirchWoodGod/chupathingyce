@@ -6018,6 +6018,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 			if (p && planar_fog_of(build, read16(p)) != NONE)
 				plane_map[k] = (short)plane_written++;
+			if (p && getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: fog plane %ld: palette %d plane %.3f %.3f %.3f %.2f (written %d)\n", k, (short)read16(p),
+					readf(p + 4), readf(p + 8), readf(p + 12), readf(p + 16), plane_map[k]);
 		}
 	}
 
@@ -6453,6 +6456,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				inhabited |= 1UL << ((h2[0x70] & 0x7F) & 31);
 		}
 		build->fog_planes_inhabited = inhabited;
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: fog planes inhabited %08lx (written %d)\n", inhabited, plane_written);
 	}
 	for (i = 0; i < build->cluster_count; i++)
 	{
