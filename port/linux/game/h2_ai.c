@@ -405,6 +405,12 @@ static short biped_for_unit(char const *unit, short ce_type)
 H2_ALIGN short h2_ai_biped_for_unit_name(
 	char const *name)
 {
+	/* (the cinematics' Master Chief and Arbiter - "chief" in 03a's intro -:
+	the campaign's player bipeds, h2_biped.c's Spartan and Elite slots) */
+	if (name && strstr(name, "\\masterchief\\masterchief") && !strstr(name, "_mp"))
+		return H2_BIPED_SPARTAN;
+	if (name && strstr(name, "\\dervish\\dervish"))
+		return H2_BIPED_ELITE;
 	if (!name || !(strstr(name, "\\elite\\") || strstr(name, "\\grunt\\") || strstr(name, "\\jackal\\") ||
 		strstr(name, "\\hunter\\") || strstr(name, "\\bugger\\") || strstr(name, "\\marine\\") ||
 		strstr(name, "\\miranda\\") || strstr(name, "\\cortana\\") || strstr(name, "\\brute\\") || strstr(name, "\\prophet\\mercy\\") ||
