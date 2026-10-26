@@ -515,6 +515,168 @@ void build_sprites_end(
 	return;
 }
 
+#ifdef HALO_LINUX
+#include "h2_particle_styles.h"
+
+short build_sprite_mesh_quads(
+	void const *mesh)
+{
+	struct h2_particle_mesh const *header = (struct h2_particle_mesh const *)mesh;
+	unsigned short const *models = (unsigned short const *)(header + 1);
+	long most = 0;
+	short model;
+
+	for (model = 0; model < (short)header->model_count; model++)
+	{
+		if (models[2*model + 1] > most)
+			most = models[2*model + 1];
+	}
+	return (short)(most/3);
+}
+
+void build_sprite_mesh(
+	struct build_sprite_data *data,
+	void const *mesh,
+	short model,
+	short orientation,
+	short sequence_index,
+	short sprite_index,
+	real_point3d const *untransformed_origin,
+	real_vector3d const *untransformed_direction,
+	real rotation,
+	real scale,
+	real_argb_color const *color,
+	real fade)
+{
+	struct h2_particle_mesh const *header = (struct h2_particle_mesh const *)mesh;
+	unsigned short const *models = (unsigned short const *)(header + 1);
+	real const *vertices = (real const *)(models + 2*header->model_count);
+	unsigned short const *indices = (unsigned short const *)(vertices + 5*header->vertex_count);
+	struct bitmap_group *bitmap_group = bitmap_group_get(data->bitmap_group_index);
+	struct bitmap_group_sequence *sequence;
+	struct bitmap_group_sprite *sprite;
+	struct bitmap_data *bitmap;
+	struct build_sprite_group *group;
+	short group_index, first, count, triangle, triangle_count;
+	real_point3d origin;
+	real_vector3d direction, axes[3];
+	real_vector3d rotated[2];
+	real sine_value, cosine_value, alpha;
+	pixel32 pixel;
+	real u0, u1, v0, v1;
+
+	if (!color)
+		color = global_real_argb_white;
+	if (header->model_count == 0 || TEST_FLAG(data->flags, _build_sprites_screen_space_bit) ||
+		sequence_index < 0 || sequence_index >= bitmap_group->sequences.count)
+		return;
+	sequence = TAG_BLOCK_GET_ELEMENT(&bitmap_group->sequences, sequence_index, struct bitmap_group_sequence);
+	if (sequence->first_bitmap_index == NONE || sprite_index < 0 || sprite_index >= sequence->sprites.count)
+		return;
+	sprite = TAG_BLOCK_GET_ELEMENT(&sequence->sprites, sprite_index, struct bitmap_group_sprite);
+	if (sprite->bitmap_index == NONE)
+		return;
+	bitmap = TAG_BLOCK_GET_ELEMENT(&bitmap_group->bitmaps, sprite->bitmap_index, struct bitmap_data);
+	group_index = build_sprite_get_group(data, bitmap);
+	if (group_index == NONE)
+		return;
+	group = &data->groups[group_index];
+	model = (short)(model % (short)header->model_count);
+	if (model < 0)
+		model = 0;
+	first = (short)models[2*model];
+	count = (short)models[2*model + 1];
+	triangle_count = (short)(count/3);
+	/* (room: its triangles as quads after the group's sprites and their
+	extra quads, within the vertices build_sprites_begin's count made) */
+	if (triangle_count <= 0 ||
+		group->sprite_count + group->pad0A + triangle_count > data->maximum_sprite_count)
+		return;
+
+	build_sprite_transform_origin_and_direction(data, 0, untransformed_origin, untransformed_direction, &origin, &direction);
+	/* its axes in view space: z along its direction (perpendicular: its
+	face toward the direction - a blast ring flat on the ground) or x
+	(parallel), else the world's up; spun about that axis */
+	if (orientation == _build_sprite_normal || magnitude_squared3d(&direction) < 1.0e-8f)
+	{
+		matrix4x3_transform_normal(&render.frustum.world_to_view, global_up3d, &direction);
+		orientation = _build_sprite_perpendicular;
+	}
+	normalize3d(&direction);
+	{
+		real_vector3d any = fabs(direction.k) < 0.9f ? *global_up3d : *global_forward3d;
+		real_vector3d side, other;
+
+		cross_product3d(&direction, &any, &side);
+		normalize3d(&side);
+		cross_product3d(&direction, &side, &other);
+		sine_cosine(rotation, &sine_value, &cosine_value);
+		rotated[0].i = side.i*cosine_value + other.i*sine_value;
+		rotated[0].j = side.j*cosine_value + other.j*sine_value;
+		rotated[0].k = side.k*cosine_value + other.k*sine_value;
+		rotated[1].i = other.i*cosine_value - side.i*sine_value;
+		rotated[1].j = other.j*cosine_value - side.j*sine_value;
+		rotated[1].k = other.k*cosine_value - side.k*sine_value;
+	}
+	if (orientation == _build_sprite_parallel)
+	{
+		axes[0] = direction;
+		axes[1] = rotated[0];
+		axes[2] = rotated[1];
+	}
+	else
+	{
+		axes[0] = rotated[0];
+		axes[1] = rotated[1];
+		axes[2] = direction;
+	}
+
+	pixel = real_argb_color_to_pixel32(color);
+	if (data->shader && data->shader->framebuffer_blend_function &&
+		!TEST_FLAG(data->shader->flags, _shader_effect_uses_nonlinear_tint_bit))
+		alpha = fade*255.f;
+	else
+		alpha = (real)(pixel>>24)*fade;
+	pixel = (pixel & 0x00ffffff) | ((unsigned long)(byte)alpha<<24);
+	u0 = sprite->bounds.x0;
+	u1 = sprite->bounds.x1;
+	v0 = sprite->bounds.y0;
+	v1 = sprite->bounds.y1;
+
+	{
+		short vertex_index = NUMBER_OF_VERTICES_PER_QUADRILATERAL*(group->sprite_count + group->pad0A);
+		struct build_sprite_vertex *out = &((struct build_sprite_vertex *)group->vertices)[vertex_index];
+
+		for (triangle = 0; triangle < triangle_count; triangle++)
+		{
+			short corner;
+
+			for (corner = 0; corner < NUMBER_OF_VERTICES_PER_QUADRILATERAL; corner++)
+			{
+				unsigned short index = indices[first + 3*triangle + (corner < 3 ? corner : 2)];
+				real const *v = &vertices[5*(index < header->vertex_count ? index : 0)];
+				real x = v[0]*scale, y = v[1]*scale, z = v[2]*scale;
+
+				out->point.x = origin.x + axes[0].i*x + axes[1].i*y + axes[2].i*z;
+				out->point.y = origin.y + axes[0].j*x + axes[1].j*y + axes[2].j*z;
+				out->point.z = origin.z + axes[0].k*x + axes[1].k*y + axes[2].k*z;
+				out->texture_coordinates.x = u0 + (u1 - u0)*v[3];
+				out->texture_coordinates.y = v0 + (v1 - v0)*v[4];
+				out->color = pixel;
+				out++;
+			}
+		}
+	}
+	data->centroid.x += origin.x;
+	data->centroid.y += origin.y;
+	data->centroid.z += origin.z;
+	group->sprite_count++;
+	group->pad0A += triangle_count - 1;
+	data->sprite_count++;
+	return;
+}
+#endif
+
 void build_sprite_prepare_for_window(void)
 {
 	char string[512];
