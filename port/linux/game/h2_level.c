@@ -10096,6 +10096,17 @@ H2_ALIGN static long ai_lookup_weapon(void *context, long h2_weapon)
 	h2_animation.c) */
 	if (k == NONE && name && strstr(name, "hunter_particle_cannon"))
 		k = netgame_stand_in("rocket_launcher");
+	/* (the Sentinels' own guns - no models of their own in a campaign map:
+	the aggressor's and the eliminator's beams the Sentinel Beam's stand-in
+	(else the plasma rifle's), the Enforcer's needler the needler's) */
+	if (k == NONE && name && strstr(name, "\\characters\\sentinel_") && strstr(name, "needler"))
+		k = netgame_stand_in("needler");
+	if (k == NONE && name && strstr(name, "\\characters\\sentinel_aggressor\\weapons\\beam"))
+	{
+		k = netgame_stand_in("sentinel_beam");
+		if (k != NONE && c->stand_in_kit[k] == NONE)
+			k = netgame_stand_in("plasma_rifle");
+	}
 
 	return k != NONE && netgame_stand_ins[k].group == 'weap' ? c->stand_in_kit[k] : NONE;
 }
