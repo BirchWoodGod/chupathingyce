@@ -3022,6 +3022,13 @@ void hs_evaluate_sleep(
 		{
 			short sleep_ticks = (short)*ticks;
 
+			/* port: on a Halo 2 level only -1 sleeps for good; a count below
+			it - a cinematic's (sleep (- (camera_time) 30)) once fewer than 30
+			ticks are left, 04a's x04_scene_03b - does not sleep (Halo 2's
+			cutscenes run on past it; this engine's stalled for good) */
+			if (sleep_ticks < NONE && h2_scripts_level())
+				sleep_ticks = 0;
+
 			if (sleep_ticks!=0)
 			{
 				if ((short)*script_index!=NONE)
