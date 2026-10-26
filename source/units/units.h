@@ -320,6 +320,16 @@ enum
 	_unit_weapon_type_animation_h2_overcharged,
 	_unit_weapon_type_animation_h2_overheating,
 	_unit_weapon_type_animation_h2_ready_left,
+	/* (Halo 2's class actions a type may have of its own, the plasma
+	rifle's: the grenade throw as Halo 2's replacement - the type's or its
+	class's - and the type's own ready, put away, idle and aim overlays,
+	read before the class's) */
+	_unit_weapon_type_animation_h2_throw_grenade,
+	_unit_weapon_type_animation_h2_ready,
+	_unit_weapon_type_animation_h2_put_away,
+	_unit_weapon_type_animation_h2_idle,
+	_unit_weapon_type_animation_h2_aiming_still,
+	_unit_weapon_type_animation_h2_aiming_moving,
 	NUMBER_OF_UNIT_WEAPON_TYPE_ANIMATIONS_H2,
 
 	_unit_seat_animation_h2_grip = _unit_seat_animation_unused3,

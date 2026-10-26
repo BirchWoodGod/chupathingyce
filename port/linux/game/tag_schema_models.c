@@ -1083,10 +1083,10 @@ static struct tag_schema_definition const animation_graph_ik_point_schema =
 static struct tag_schema_field const animation_graph_weapon_type_fields[] =
 {
 	TAG_SCHEMA_STRING(struct animation_graph_weapon_type, label),
-	/* (+9: Halo 2's overlays after this engine's ten, a made Halo 2 level's
-	graphs - units.h's _unit_weapon_type_animation_h2_*) */
+	/* (+15: Halo 2's overlays and class actions after this engine's ten, a
+	made Halo 2 level's graphs - units.h's _unit_weapon_type_animation_h2_*) */
 	TAG_SCHEMA_BLOCK(struct animation_graph_weapon_type, animations, animation_index_schema,
-		NUMBER_OF_WEAPON_TYPE_ANIMATIONS + 9),
+		NUMBER_OF_WEAPON_TYPE_ANIMATIONS + 15),
 	TAG_SCHEMA_END
 };
 

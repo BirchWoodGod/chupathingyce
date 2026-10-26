@@ -147,6 +147,7 @@ symbols in this file:
 #include "units/bipeds.h"
 #include "units/units.h"
 #include "h2_projectiles.h" /* port: Halo 2's projectiles, port/linux/game/h2_projectiles.c */
+#include "h2_item_physics.h" /* port: Halo 2's bouncing projectiles stop, port/linux/game/h2_item_physics.c */
 #include <stdlib.h>
 
 /* (port) Halo 2 levels: h2_player_physics.c; HALO_H2_GRENADE_LOG: the grenades' trace in the log */
@@ -778,6 +779,10 @@ boolean projectile_update(
 	flyby_sound_played = FALSE;
 
 	profile_enter(projectile_update_section);
+#ifdef HALO_LINUX
+	/* (port: "@toss"'s trace, h2_item_physics.c) */
+	h2_item_physics_trace(projectile_index);
+#endif
 
 	if (!TEST_FLAG(projectile->projectile.flags, _projectile_tracer_bit) &&
 		projectile->projectile.tracer_attachment_index != NONE)
@@ -1949,6 +1954,21 @@ static void projectile_collision(
 		projectile_set_action(projectile_index, _projectile_action_detonate);
 	}
 
+#ifdef HALO_LINUX
+	/* port: (a Halo 2 level, h2_item_physics.c) a bouncing projectile left
+	under 0.3 world units a second stops: on ground it can lie on, at rest
+	(projectiles.cpp function_faa60) - Halo CE's only at no speed at all */
+	if (h2_item_physics_level() && response == _projectile_material_response_reflect &&
+		h2_projectile_bounce_stops(speed_squared))
+	{
+		SET_FLAG(projectile->projectile.flags, _projectile_stopped_after_collision_bit, TRUE);
+		if (collision->plane.n.k > 0.3f && collision->type == _collision_result_structure)
+		{
+			*new_velocity = *global_zero_vector3d;
+			speed_squared = 0.0f;
+		}
+	}
+#endif
 	if (speed_squared < _real_epsilon)
 	{
 		SET_FLAG(projectile->projectile.flags, _projectile_stopped_after_collision_bit, TRUE);

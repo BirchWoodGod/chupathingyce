@@ -597,9 +597,21 @@ void object_deplete_body(
 			struct collision_model *collision_model;
 
 			collision_model = collision_model_definition_get(collision_model_index);
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's vehicle whose death Halo 2's damage
+			sections play (its transition effects and blast,
+			port/linux/game/h2_vehicle_damage.c): not the stand-in's too */
+			{
+				extern boolean h2_vehicle_damage_owns_death(long vehicle_index);
+
+				if (!h2_vehicle_damage_owns_death(object_index))
+					damage_effect_new_on_object(collision_model->resistance.body_depleted_effect.index, object_index);
+			}
+#else
 			damage_effect_new_on_object(
 				collision_model->resistance.body_depleted_effect.index,
 				object_index);
+#endif
 		}
 
 		if (object->object.type == _object_type_vehicle)
@@ -1399,13 +1411,13 @@ static void object_damage_body(
 		regions dented, torn, thrown off (port/linux/game/h2_vehicle_damage.c) */
 		if (object->object.type == _object_type_vehicle)
 		{
-			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point);
+			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area, long owner_player_index);
 			extern boolean h2_vehicle_warmup_hold(long vehicle_index, real damage);
 
 			/* (and a critical Ghost's warm-up before it blows up: held at
 			none, alive, port/linux/game/h2_vehicle_wrecks.c) */
 			h2_vehicle_warmup_hold(object_index, actual_damage);
-			h2_vehicle_damage_body(object_index, actual_damage, &damage->epicenter);
+			h2_vehicle_damage_body(object_index, actual_damage, &damage->epicenter, object_normal == NULL, damage->owner_player_index);
 		}
 #endif
 	}

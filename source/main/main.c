@@ -4971,6 +4971,70 @@ static void main_test_commands_update(
 			}
 			platform_log("test command: vroll %s", best != NONE ? "done" : "(no vehicle)");
 		}
+		/* (@vtarget name distance [height]: the vehicle whose tag's name has
+		name in it nearest the first local player's unit, not its own, put
+		distance ahead of where it looks, side on, at rest, and the view
+		turned to its middle (height over it) - the vehicles' damage
+		tests: a weapon or a vehicle's gun fired at it) */
+		else if (!strncmp(commands[index].command, "@vtarget ", 9))
+		{
+			char name[64];
+			float distance = 0.0f, height = 0.0f;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+			long best = NONE;
+			real_point3d origin;
+
+			if (unit && sscanf(commands[index].command + 9, "%63s %f %f", name, &distance, &height) >= 2)
+			{
+				struct object_iterator iterator;
+				struct object_datum *object;
+				float best_distance = 1e30f;
+
+				object_get_origin(player->unit_index, &origin);
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					float d = distance_squared3d(&object->object.position, &origin);
+
+					if (iterator.index != unit->object.parent_object_index && strstr(tag_get_name(object->definition_index), name) &&
+						!TEST_FLAG(object->object.damage_flags, _object_dead_bit) && d < best_distance)
+					{
+						best = iterator.index;
+						best_distance = d;
+					}
+				}
+			}
+			if (best != NONE)
+			{
+				struct object_datum *vehicle = object_get(best);
+				real yaw = player_control_get(0)->desired_angles.yaw;
+				real_point3d position;
+				real_vector3d forward, up = { 0.0f, 0.0f, 1.0f }, to;
+
+				position.x = origin.x + distance * (real)cos(yaw);
+				position.y = origin.y + distance * (real)sin(yaw);
+				position.z = origin.z + 0.3f;
+				forward.i = -(real)sin(yaw);
+				forward.j = (real)cos(yaw);
+				forward.k = 0.0f;
+				object_set_position(best, &position, &forward, &up);
+				vehicle->object.translational_velocity = *global_zero_vector3d;
+				vehicle->object.angular_velocity = *global_zero_vector3d;
+				/* (the view: from the eye to its middle) */
+				{
+					real_point3d eye;
+
+					object_get_origin(player->unit_index, &eye);
+					eye.z += 0.6f;
+					vector_from_points3d(&eye, &vehicle->object.bounding_sphere_center, &to);
+					to.k += height;
+					player_control_get(0)->desired_angles.pitch = (real)atan2(to.k, sqrt(to.i * to.i + to.j * to.j));
+				}
+			}
+			platform_log("test command: vtarget %s", best != NONE ? tag_get_name(object_get(best)->definition_index) : "(no vehicle)");
+		}
 		/* (@vplace x y z yaw: the first local player's vehicle put there,
 		at rest, facing yaw degrees, and the view turned with it) */
 		else if (!strncmp(commands[index].command, "@vplace ", 8))
@@ -5038,6 +5102,14 @@ static void main_test_commands_update(
 		/* (@ragdoll boom|kill [count] [range], stats, check: the dead
 		bodies' ragdolls, port/linux/game/ragdolls.c and
 		run_ragdolls_test.sh) */
+		/* (@toss NAME vx vy vz [dx dy dz]: an item or projectile thrown
+		from the first player and traced, port/linux/game/h2_item_physics.c) */
+		else if (!strncmp(commands[index].command, "@toss ", 6))
+		{
+			void h2_item_physics_test_command(char const *arguments);
+
+			h2_item_physics_test_command(commands[index].command + 6);
+		}
 		else if (!strncmp(commands[index].command, "@ragdoll", 8))
 		{
 			void ragdolls_test_command(char const *arguments);
@@ -5345,6 +5417,50 @@ static void main_test_commands_update(
 							center.z, RADIANS_TO_DEGREES(facing) - yaw, text);
 						main_test_camera(text);
 					}
+				}
+			}
+		}
+		/* "@vray name": the first vehicle so named's collision footprint
+		(rays down onto it, h2_vehicle_damage.c) */
+		else if (!strncmp(commands[index].command, "@vray ", 6))
+		{
+			extern void h2_vehicle_damage_test_rays(char const *name);
+
+			h2_vehicle_damage_test_rays(commands[index].command + 6);
+		}
+		/* "@vorbit name distance yaw pitch [k]": the debug camera on the k-th
+		(0 the first) vehicle whose tag's name has name in it, as @orbit puts
+		it on a player's unit (the vehicles' damage states' pictures) */
+		else if (!strncmp(commands[index].command, "@vorbit ", 8))
+		{
+			char name[64];
+			float distance, yaw, pitch;
+			long which = 0, seen = 0;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 8, "%63s %f %f %f %ld", name, &distance, &yaw, &pitch, &which) >= 4)
+			{
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					if (!strstr(tag_get_name(object->definition_index), name) || seen++ != which)
+						continue;
+					{
+						real_point3d center = object->object.bounding_sphere_center;
+						real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+						real up = DEGREES_TO_RADIANS(pitch);
+						char text[160];
+
+						snprintf(text, sizeof(text), "%f %f %f %f %f",
+							center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+							center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+						platform_log("vorbit: %s %08lx at %.2f %.2f %.2f body %.3f%s: camera %s", tag_get_name(object->definition_index),
+							(unsigned long)iterator.index, center.x, center.y, center.z, object->object.body_vitality,
+							TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "", text);
+						main_test_camera(text);
+					}
+					break;
 				}
 			}
 		}
@@ -5929,6 +6045,69 @@ static void main_test_commands_update(
 					h2_vehicle_damage_test_hit(iterator.index, definition_index, at);
 				platform_log("test command: vehicle %s hit at %.2f %.2f %.2f: body %.3f", tag_get_name(object->definition_index),
 					at[0], at[1], at[2], object->object.body_vitality);
+			}
+		}
+		/* @vdmg name,name,...: each vehicle hit once at its middle by each
+		damage effect whose name has a name in it (its first), its body put
+		back after: the damage it took and the hits that kill it (the
+		vehicles' damage table, h2_vehicle_damage.c) */
+		else if (!strncmp(commands[index].command, "@vdmg ", 6))
+		{
+			extern void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index, real const *at);
+			char names[512], *name, *save = NULL;
+
+			snprintf(names, sizeof(names), "%s", commands[index].command + 6);
+			for (name = strtok_r(names, ",", &save); name; name = strtok_r(NULL, ",", &save))
+			{
+				long definition_index = NONE, tag_index;
+				struct tag_iterator tags;
+				struct object_iterator iterator;
+				struct object_datum *object;
+				real at[3] = { 0.0f, 0.0f, 0.0f };
+
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+				if (!strcmp(name, "?"))
+				{
+					extern void h2_vehicle_damage_test_projectiles(void);
+
+					h2_vehicle_damage_test_projectiles();
+					tag_iterator_new(&tags, 'jpt!');
+					while ((tag_index = tag_iterator_next(&tags)) != NONE)
+						platform_log("test command: vdmg damage effect %s", tag_get_name(tag_index));
+					continue;
+				}
+				if (definition_index == NONE)
+				{
+					platform_log("test command: vdmg %s: no such damage effect", name);
+					continue;
+				}
+				object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+				while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+				{
+					real body = object->object.body_vitality, total = 0.0f;
+					long k;
+
+					if (TEST_FLAG(object->object.damage_flags, _object_dead_bit) || body <= 0.0f)
+						continue;
+					/* (its body held far over full: a hit measured, none
+					killing it) */
+					for (k = 0; k < 4; k++)
+					{
+						object->object.body_vitality = 100.0f;
+						h2_vehicle_damage_test_hit(iterator.index, definition_index, at);
+						total += 100.0f - object->object.body_vitality;
+					}
+					total /= 4.0f;
+					platform_log("test command: vdmg %s on %s: %.1f of %.0f (%.4f): %ld hits", tag_get_name(definition_index),
+						tag_get_name(object->definition_index), total * object->object.maximum_body_vitality,
+						object->object.maximum_body_vitality, total, total > 0.0f ? (long)ceilf(1.0f / total - 0.0001f) : -1L);
+					object->object.body_vitality = body;
+				}
 			}
 		}
 		/* @pain N name [head]: the first living biped not the first local

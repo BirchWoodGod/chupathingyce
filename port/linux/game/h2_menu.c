@@ -54,6 +54,11 @@ skin's words' height below the one before.
 #include "rasterizer/rasterizer_cinematics.h"
 #include "networking/network_game_globals.h"
 #include "saved games/game_state.h"
+#include "h2_scripts.h"
+#include "game/players.h"
+#include "game/game_engine.h"
+#include "units/units.h"
+#include "networking/network_game_manager.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -581,6 +586,15 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *frame, short index, 
 			if (focus >= 0 && focus < count)
 				h2_menu_draw_text(frame, &shown, screen->descriptions[focus], 0.0f, 0.0f, 1.0f);
 		}
+		else if (!t->words[0] && index == H2_MENU_SCREEN_SP_PAUSE)
+		{
+			/* (the campaign's pause: its empty text the objectives shown so
+			far, under MISSION OBJECTIVES - h2_script_text.c) */
+			char objectives[1024];
+
+			if (h2_script_text_objectives_list(objectives, sizeof(objectives)) > 0)
+				h2_menu_draw_text(frame, t, objectives, 0.0f, 0.0f, 1.0f);
+		}
 		else
 			h2_menu_draw_text(frame, t, t->words, 0.0f, 0.0f, 1.0f);
 	}
@@ -604,10 +618,22 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *frame, short index, 
 				{
 					real left = -h2_menu_half_width(frame) + H2_MENU_BAR_INSET;
 
-					header.bounds[0] = (short)(H2_MENU_TOP_BAR_Y + 22);
-					header.bounds[2] = (short)(H2_MENU_TOP_BAR_Y - 22);
+					short font;
+
+					header.bounds[0] = (short)(H2_MENU_TOP_BAR_Y + 24);
+					header.bounds[2] = (short)(H2_MENU_TOP_BAR_Y - 24);
 					header.bounds[1] = (short)left;
 					header.bounds[3] = (short)(left + 900);
+					/* (Halo 2's headers in its title face, Handel Gothic - the
+					main menu's -, larger and bolder than the lists' Conduit) */
+					for (font = 0; font < f->font_count; font++)
+					{
+						if (!strncmp(f->fonts[font].name, "handel_gothic", 13))
+						{
+							header.font = (unsigned char)font;
+							break;
+						}
+					}
 				}
 				h2_menu_draw_text(frame, &header, screen->header, 0.0f, 0.0f, 1.0f);
 				break;
@@ -985,6 +1011,53 @@ static void h2_menu_pause_close(char const *why)
 	platform_log("h2 pause: closed (%s)", why);
 }
 
+int bots_machine_is_bot(long machine_index);
+
+/* Change Teams (a team game played on this machine alone - split screen,
+a hosted game no other machine has joined; this engine has no team change
+in a network game): the first player to the other team, its unit killed -
+it respawns there, as Halo 2's does */
+static void h2_menu_change_teams(void)
+{
+	long player_index = local_player_get_player_index(0), other;
+	struct player_datum *player;
+	struct network_game *game = network_game_get_game();
+	struct game_variant *variant = game_engine_running() ? game_engine_get_variant() : NULL;
+	long team;
+	short k;
+
+	if (player_index == NONE || !variant || !variant->universal_variant.teams)
+	{
+		platform_log("h2 pause: change teams: not a team game");
+		return;
+	}
+	player = player_get(player_index);
+	for (other = 0; game && other < game->player_count && other < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; other++)
+	{
+		/* (this machine's bots are its own) */
+		if (game->players[other].machine_index != player->network_player_data.machine_index &&
+			!bots_machine_is_bot(game->players[other].machine_index))
+		{
+			platform_log("h2 pause: change teams: another machine is in the game - not done");
+			return;
+		}
+	}
+	team = player->team_index == 0 ? 1 : 0;
+	player->team_index = team;
+	player->network_player_data.team_index = (char)team;
+	for (k = 0; game && k < game->player_count && k < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; k++)
+	{
+		if (game->players[k].player_list_index == player->network_player_data.player_list_index &&
+			game->players[k].controller_index == player->network_player_data.controller_index)
+		{
+			game->players[k].team_index = (char)team;
+		}
+	}
+	if (player->unit_index != NONE)
+		unit_kill_no_statistics(player->unit_index);
+	platform_log("h2 pause: change teams: the player to team %ld", team);
+}
+
 /* an item of Halo 2's pause chosen: what this engine's pause does for it
 (Settings: this engine's own pause screen, its settings there) */
 static void h2_menu_pause_choose(short screen, char const *id)
@@ -997,6 +1070,11 @@ static void h2_menu_pause_choose(short screen, char const *id)
 		/* (opened by the main loop, not here in the HUD's drawing) */
 		h2_menu.pause_fallback = screen == H2_MENU_SCREEN_MP_PAUSE ? "ui\\shell\\multiplayer_game\\pause_game\\1p_pause_game" :
 			"ui\\shell\\solo_game\\pause_game\\pause_game";
+	}
+	else if (!strcmp(id, "change_teams"))
+	{
+		h2_menu_pause_close("change teams");
+		h2_menu_change_teams();
 	}
 	else if (!strcmp(id, "end_game"))
 	{
@@ -1266,6 +1344,17 @@ boolean h2_menu_pause_open(void)
 	/* (the press that opened it is not its first: held until let go) */
 	for (k = 0; k < NUMBER_OF_H2_MENU_INPUTS; k++)
 		h2_menu.held[k] = TRUE;
+	/* (tests: HALO_H2_TEST_OBJECTIVES=n - the first n objectives shown, the
+	first finished, as the scripts would have by then) */
+	if (screen == H2_MENU_SCREEN_SP_PAUSE && getenv("HALO_H2_TEST_OBJECTIVES"))
+	{
+		long n, shown = atol(getenv("HALO_H2_TEST_OBJECTIVES"));
+
+		for (n = 0; n < shown; n++)
+			h2_script_text_objective(n, FALSE);
+		if (shown > 1)
+			h2_script_text_objective(0, TRUE);
+	}
 	h2_menu.pause_paused = screen == H2_MENU_SCREEN_SP_PAUSE && !game_time_get_paused();
 	if (h2_menu.pause_paused)
 		game_time_set_paused(TRUE);

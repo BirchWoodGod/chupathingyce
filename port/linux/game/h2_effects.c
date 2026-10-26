@@ -71,9 +71,9 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 10,   /* (10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 11,   /* (11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
-	H2FX_MAXIMUM_EFFECTS = 224,         /* (160 was full on Coagulation: its objects' attachments left out) */
+	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
 	H2FX_MAXIMUM_SHEETS = 128,
 	H2FX_MAXIMUM_SHEET_IMAGES = 8,
@@ -182,11 +182,14 @@ static struct h2fx_material
 	{ 21, { "hard_metal_thin_hum_masterchief", "hard_metal_thin", NULL } },  /* cyborg armor */
 	{ 22, { "energy_shield_thin", "energy", NULL } },                        /* cyborg energy shield */
 	{ 23, { "hard_metal_thin_hum_masterchief", "hard_metal_thin", NULL } },  /* human armor */
+	{ 25, { "hard_metal_solid", "hard_metal_thick", NULL } },                /* sentinel (Halo 2's Scorpion's armor, h2_damage.c) */
+	{ 26, { "hard_metal_solid", "hard_metal_thick", NULL } },                /* monitor (the Wraith's) */
 	{ 27, { "tough_inorganic_plastic", "tough_inorganic", NULL } },          /* plastic */
 	{ 28, { "liquid", NULL, NULL } },                                        /* water */
 	{ 29, { "soft_organic_plant_leafy", "soft_organic_plant", NULL } },      /* leaves */
 	{ 30, { "energy_shield_thin_cov", "energy_shield_thin", NULL } },        /* elite energy shield */
 	{ 31, { "hard_terrain_ice", "hard_terrain", NULL } },                    /* ice */
+	{ 32, { "hard_metal_thick", "hard_metal_thin", NULL } },                 /* hunter shield (the plasma cannon's armor) */
 };
 
 /* the effects made and where they go: an entry a weapon, projectile or
@@ -1529,6 +1532,17 @@ H2_ALIGN static void h2fx_target_add(short kind, short material, char const *nam
 	if (effect == NONE ||
 		!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
 		return;
+	/* (one found by name: once - two tags of one name) */
+	if (kind == _h2fx_target_named)
+	{
+		long n;
+
+		for (n = 0; n < h2fx.target_count; n++)
+		{
+			if (h2fx.targets[n].kind == _h2fx_target_named && h2fx.targets[n].effect == effect)
+				return;
+		}
+	}
 	t = &h2fx.targets[h2fx.target_count++];
 	t->kind = kind;
 	t->material = material;
@@ -2064,6 +2078,26 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		}
 		if (damaged)
 			h2fx_target_add(_h2fx_target_vehicle_damaged, 0, name, 'vehi', h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', damaged), NONE));
+		/* (its damage sections' effects - their responses' transition and
+		delay effects, its regions' damage states' looping effects -, by
+		name: h2_vehicle_damage.c) */
+		if (v->damage && !getenv("HALO_H2_NO_VEHICLE_DAMAGE_EFFECTS"))
+		{
+			long k;
+
+			for (k = 0; k < v->damage->name_count; k++)
+			{
+				short effect = v->damage_effects[k] != NONE ? h2fx_effect_for(build, v->damage_effects[k], NONE) : NONE;
+				long n;
+
+				/* (once: a Gauss Warthog's are the Warthog's) */
+				for (n = 0; effect != NONE && n < h2fx.target_count && !(h2fx.targets[n].kind == _h2fx_target_named &&
+					h2fx.targets[n].effect == effect); n++)
+					;
+				if (effect != NONE && n == h2fx.target_count)
+					h2fx_target_add(_h2fx_target_named, 0, "", 0, effect);
+			}
+		}
 	}
 	/* (found by name at run time: a burning wreck's fire and smoke,
 	h2_vehicle_wrecks.c) */

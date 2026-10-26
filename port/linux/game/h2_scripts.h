@@ -125,6 +125,8 @@ void h2_script_text_unload(void);
 boolean h2_script_text_training(char const *name);
 void h2_script_text_training_show(boolean shown);
 boolean h2_script_text_objective(long n, boolean finished);
+/* (the pause) the objectives shown so far, a line each, ASCII */
+long h2_script_text_objectives_list(char *out, long out_size);
 boolean h2_script_text_subtitle(char const *name, real seconds);
 boolean h2_script_text_title(short index);
 /* (hud.c) drawn on the HUD */
