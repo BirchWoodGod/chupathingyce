@@ -1288,6 +1288,7 @@ H2_ALIGN static char const *tag_short_name(char const *path)
 used: a 2D DXT or Xbox-swizzled texture, whose pixels go as they are */
 H2_ALIGN static long bitmap_for_tiled(struct build *build, long tag, unsigned char tile_u);
 H2_ALIGN static boolean bitmap_describe(struct build *build, long tag, struct bitmap *b);
+H2_ALIGN static short sky_slot(struct build *build, short want);
 
 H2_ALIGN static long bitmap_for(struct build *build, long tag)
 {
@@ -3510,6 +3511,12 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		}
 		s->group = 'schi';
 		s->blend = foam ? 0 : additive ? 3 : 1;   /* (alpha blend,) add, multiply */
+		/* (two_alpha_detail_masked - the cinematics' matte paintings, the
+		space shots' planets, rings and High Charity: its base_map blended by
+		its own alpha (the painting's shape). Added, each was a bright
+		see-through card, its square's edges showing over the stars) */
+		if (strstr(template_name, "\\transparent\\two_alpha_detail_masked") && !foam && !getenv("HALO_H2_MATTE_ADD"))
+			s->blend = 0;
 		/* (a multiplayer object's glow - the teleporters' emitter beam and
 		energy, single planes - seen from both sides, as Halo 2 draws them) */
 		if (additive && strstr(h2_cache_tag_name(build->cache, tag), "objects\\multi\\") && !getenv("HALO_H2_ONE_SIDED_GLOW"))
@@ -3530,6 +3537,15 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			card in the flythrough; not drawn) */
 			else if (!strncmp(h2_cache_tag_name(build->cache, tag), "scenarios\\ui\\", 13))
 				s->bitmap = NONE;   /* (rendered: none, below) */
+			/* (nor one whose map is only its noise - the capital ship's
+			antigrav_effects over default clouds_256, the carrier core
+			matte's plasma over clouds_a: grey cloud cards in 01b's outro) */
+			else if (map != NONE && (strstr(h2_cache_tag_name(build->cache, map), "default_bitmaps\\") ||
+					strstr(h2_cache_tag_name(build->cache, map), "\\clouds_")) &&
+				!getenv("HALO_H2_PLASMA_NOISE_CARD"))
+			{
+				s->bitmap = NONE;
+			}
 			/* (a multiplayer object's - the teleporters' energy: its
 			lines alive, as Halo 2's noise moves under its mask: its offset
 			map drifting, times the glow, added - sky_shader_write's two
@@ -5996,13 +6012,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		if (h2 && read16(o) == 0 && build->sky_count > 1)
 		{
 			short want = (signed char)h2[0x6E] >= 0 ? (signed char)h2[0x6E] : (signed char)h2[0x6C];
-			long k3;
 
-			for (k3 = 0; k3 < build->sky_count; k3++)
-			{
-				if (build->sky_h2_index[k3] == want)
-					write16(o, (short)k3);
-			}
+			write16(o, sky_slot(build, want));
 		}
 		if (getenv("HALO_H2_DEBUG") && h2)
 			fprintf(stderr, "h2 level: cluster %ld sky %d visible %d (written %d)\n", i, (signed char)h2[0x6C], (signed char)h2[0x6E],
@@ -6995,6 +7006,111 @@ H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bo
 				build->sky_count++;
 			}
 		}
+	}
+}
+
+/* (a scenario sky's tag: which as sky_add takes it, NONE) */
+H2_ALIGN static long scenario_sky_tag(struct build *build, short which)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count, i;
+	unsigned long skies;
+
+	if (which < 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which)
+	{
+		return NONE;
+	}
+	i = which;
+	if (which == 0)
+	{
+		for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+			;
+	}
+	return h2_cache_reference(cache, skies + 8UL * (unsigned long)i);
+}
+
+/* (a cluster's sky, Halo 2's index: this level's sky made of the same
+sky tag - 00a's index 15 its index 0's high_charity_0 -, else the first) */
+H2_ALIGN static short sky_slot(struct build *build, short want)
+{
+	long tag = scenario_sky_tag(build, want), k;
+
+	for (k = 0; k < build->sky_count; k++)
+	{
+		if (build->sky_h2_index[k] == want)
+			return (short)k;
+	}
+	for (k = 0; tag != NONE && k < build->sky_count; k++)
+	{
+		if (scenario_sky_tag(build, build->sky_h2_index[k]) == tag)
+			return (short)k;
+	}
+	return 0;
+}
+
+/* every sky of the scenario's, a model each (a campaign level's BSPs and
+clusters show different ones: 03a's earthcity skies, 00a's space shots'
+generic space), each sky tag once, at most H2_MAXIMUM_LEVEL_SKIES: first
+the scenario's first named, then those this BSP's clusters show, then the
+rest in order - 00a names sixteen, its space sky the eleventh, past the
+eight that had been read */
+H2_ALIGN static void skies_add(struct build *build, short cluster, float const *bounds)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count = 0, cluster_count = 0, i, k, pass, picked_count = 0;
+	unsigned long skies, clusters;
+	short picked[H2_MAXIMUM_LEVEL_SKIES];
+	long picked_tag[H2_MAXIMUM_LEVEL_SKIES];
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count < 1)
+	{
+		return;
+	}
+	if (!h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &cluster_count, &clusters))
+		cluster_count = 0;
+	for (pass = 0; pass < 3; pass++)
+	{
+		for (i = 0; i < count && picked_count < H2_MAXIMUM_LEVEL_SKIES; i++)
+		{
+			long tag = scenario_sky_tag(build, (short)i);
+			boolean wanted = FALSE;
+
+			if (tag == NONE || (i == 0 && h2_cache_reference(cache, skies) == NONE))
+				continue;
+			if (pass == 0)
+				wanted = picked_count == 0;
+			else if (pass == 1)
+			{
+				for (k = 0; k < cluster_count && !wanted; k++)
+				{
+					unsigned char const *h2 = h2_cache_at(cache, clusters + H2_CLUSTER_SIZE * k, H2_CLUSTER_SIZE);
+
+					wanted = h2 && ((signed char)h2[0x6C] == i || (signed char)h2[0x6E] == i);
+				}
+			}
+			else
+				wanted = TRUE;
+			for (k = 0; k < picked_count && wanted; k++)
+			{
+				if (picked_tag[k] == tag)
+					wanted = FALSE;
+			}
+			if (wanted)
+			{
+				picked[picked_count] = (short)i;
+				picked_tag[picked_count++] = tag;
+			}
+		}
+	}
+	for (k = 0; k < picked_count; k++)
+	{
+		sky_add(build, cluster, bounds, picked[k]);
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: sky %ld: scenario sky %d %s\n", k, picked[k], h2_cache_tag_name(cache, picked_tag[k]));
 	}
 }
 
@@ -8653,19 +8769,20 @@ H2_ALIGN static boolean level_gather(struct build *build)
 				HALO_H2_ONE_SKY the first alone) */
 				{
 					struct h2_cache_tag scenario_tag;
-					long sky_total = 1, k2;
+					long sky_total = 1;
 					unsigned long sky_block;
 
-					if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario_tag) &&
-						h2_cache_block(cache, scenario_tag.address + H2_SCENARIO_SKIES, 8, &sky_total, &sky_block) &&
-						sky_total > H2_MAXIMUM_LEVEL_SKIES)
+					if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario_tag) ||
+						!h2_cache_block(cache, scenario_tag.address + H2_SCENARIO_SKIES, 8, &sky_total, &sky_block))
 					{
-						sky_total = H2_MAXIMUM_LEVEL_SKIES;
+						sky_total = 0;
 					}
 					if (getenv("HALO_H2_ONE_SKY") || !build->sky_as_model || sky_total < 1)
-						sky_total = 1;
-					for (k2 = 0; k2 < sky_total; k2++)
-						sky_add(build, sky_cluster, bounds, (short)k2);
+					{
+						sky_add(build, sky_cluster, bounds, 0);
+					}
+					else
+						skies_add(build, sky_cluster, bounds);
 				}
 				build->own_sky = TRUE;
 			}
