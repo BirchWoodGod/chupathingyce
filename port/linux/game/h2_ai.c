@@ -2292,6 +2292,11 @@ H2_ALIGN static void variant_change_colours(struct object_datum *object, short b
 			object->object.base_change_colors[slot].red = readf(cache, at + 4) + a * (readf(cache, at + 0x10) - readf(cache, at + 4));
 			object->object.base_change_colors[slot].green = readf(cache, at + 8) + a * (readf(cache, at + 0x14) - readf(cache, at + 8));
 			object->object.base_change_colors[slot].blue = readf(cache, at + 0xC) + a * (readf(cache, at + 0x18) - readf(cache, at + 0xC));
+			/* (and what is drawn: objects.c makes it from the base colours
+			once, when the object is made - a variant shown since) */
+			object->object.outgoing_change_colors[slot].red = PIN(object->object.base_change_colors[slot].red, 0.0f, 1.0f);
+			object->object.outgoing_change_colors[slot].green = PIN(object->object.base_change_colors[slot].green, 0.0f, 1.0f);
+			object->object.outgoing_change_colors[slot].blue = PIN(object->object.base_change_colors[slot].blue, 0.0f, 1.0f);
 			break;
 		}
 	}

@@ -2158,7 +2158,11 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 		where its weapons go: this engine's units hold theirs at "right
 		hand" - an alias of each where the model has no marker so named) */
 		{
-			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" } };
+			/* (the Enforcer's guns' triggers - its needler's and rockets' -
+			this engine's weapons' "primary trigger" and "secondary trigger",
+			where its built-in guns fire from: h2_weapons.c) */
+			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" },
+				{ "needler trigger", "primary trigger" }, { "rocket trigger", "secondary trigger" } };
 			long a, k;
 
 			for (a = 0; a < (long)(sizeof(aliases) / sizeof(aliases[0])) && biped->marker_count < MAXIMUM_MARKERS; a++)

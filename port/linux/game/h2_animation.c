@@ -1877,6 +1877,16 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 			snprintf(class->types[class->type_count].label, sizeof(class->types[0].label), "%s", "rl");
 			class->type_count++;
 		}
+		/* (a Sentinel - aggressor, constructor, Enforcer: its gun built
+		into its body, Halo 2's "any any" its aiming and firing - the guns'
+		label, "sen", h2_weapons.c's Sentinel weapons, AI's only) */
+		if (!strcmp(class_name, "unarmed") && graph->graph_count > 0 && class->type_count < TYPES_LIMIT &&
+			strstr(h2_cache_tag_name(cache, graph->graphs[0].tag), "\\sentinel_"))
+		{
+			class->types[class->type_count] = *type;
+			snprintf(class->types[class->type_count].label, sizeof(class->types[0].label), "%s", "sen");
+			class->type_count++;
+		}
 	}
 	/* (the PC tier: the dual class's types labelled "dual <type>", which a
 	unit holding a left weapon looks for - units.c unit_dual_wield_label -

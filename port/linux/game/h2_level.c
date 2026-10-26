@@ -9807,6 +9807,15 @@ static struct
 	char const *ce;
 } const netgame_stand_ins[] =
 {
+	/* (the Sentinels' guns built into their bodies, AI's only, made by
+	h2_weapons.c where a campaign level has them - before the needler's and
+	rocket launcher's, whose names are in theirs) */
+	{ "sentinel_enforcer_needler", 'weap', "h2\\made only" },
+	{ "sentinel_enforcer_beam", 'weap', "h2\\made only" },
+	{ "sentinel_enforcer_rocket", 'weap', "h2\\made only" },
+	{ "sentinel_aggressor_welder", 'weap', "h2\\made only" },
+	{ "beam\\sentinel_aggressor_beam", 'weap', "h2\\made only" },
+	{ "sent_agg_beam_elim", 'weap', "h2\\made only" },
 	/* (S7: the ammunition boxes - before the weapons, whose names theirs
 	hold: "ammo_battle_rifle" spawned a battle rifle -, each its weapon's
 	made box, h2_weapons.c; none made - its weapon not made -: left out) */
@@ -10088,6 +10097,11 @@ H2_ALIGN static long ai_lookup_weapon(void *context, long h2_weapon)
 	struct ai_lookup_context *c = context;
 	char const *name = h2_weapon != NONE ? h2_cache_tag_name(c->cache, h2_weapon) : NULL;
 	long k = name ? netgame_stand_in(name) : NONE;
+
+	/* (one of Halo 2's own made only - the Sentinels' guns - not made:
+	the stand-ins below) */
+	if (k != NONE && c->stand_in_kit[k] == NONE && !strcmp(netgame_stand_ins[k].ce, "h2\\made only"))
+		k = NONE;
 
 	/* (the campaign's names for the multiplayer's weapons) */
 	if (k == NONE && name && strstr(name, "energy_blade"))
