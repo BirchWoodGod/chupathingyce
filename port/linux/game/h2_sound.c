@@ -661,8 +661,7 @@ static long source_add(
 	struct h2_snd_permutation const *permutation,
 	int out_channels,
 	long out_rate,
-	unsigned long maximum_bytes,
-	long *links)
+	unsigned long maximum_bytes)
 {
 	int channels = h2_gestalt_codec_channels(snd->codec);
 	long rate = h2_gestalt_codec_rate(snd->codec);
@@ -764,52 +763,18 @@ static long source_add(
 			(unsigned long)out_channels);
 	}
 	s.links = 1;
-	/* (a WMA permutation longer than a permutation holds - the main menu
-	music's loop, 36 s to 2.5 min - made a chain of links of
-	H2_SOUND_LINK_BYTES, as Custom Edition's long sounds are
-	(custom_edition_sounds.c): the sound manager plays them in turn and loads
-	the next ahead; each link decoded as it loads, from the packet before
-	its first frame, h2_sound_codec.c) */
-	/* (T3 + S9 merged: a permutation past the row's maximum - the short one, 1 MB:
-	music and the main menu's get T3's long maximum and Custom Edition's
-	chains - made S9's chain of links when it is WMA) */
-	if (s.adpcm_bytes > maximum_bytes && links && s.kind == H2_SOUND_CODEC_KIND_WMA && rate % out_rate == 0)
-	{
-		uint32_t block_bytes = (uint32_t)XBOX_ADPCM_BLOCK_BYTES * (uint32_t)out_channels;
-		uint32_t link_out = H2_SOUND_LINK_BYTES / block_bytes * XBOX_ADPCM_BLOCK_SAMPLES;
-		uint32_t link_in = link_out * (uint32_t)(rate / out_rate);
-		uint32_t count = (s.frames + link_in - 1) / link_in, k;
-
-		if (count < 2 || count > 255 || *source_count + (long)count > SOURCE_MAXIMUM)
-		{
-			source_why = "too long";
-			return NONE;
-		}
-		*pool_count += permutation->chunk_count;
-		for (k = 0; k < count; k++)
-		{
-			struct source *l = &sources[*source_count + k];
-			uint32_t frames = k + 1 < count ? link_in : s.frames - k * link_in;
-
-			*l = s;
-			l->first_frame = k * link_in;
-			l->frames = frames;
-			l->adpcm_bytes = (h2_sound_codec_output_frames(frames, rate, out_rate) + XBOX_ADPCM_BLOCK_SAMPLES - 1) /
-				XBOX_ADPCM_BLOCK_SAMPLES * block_bytes;
-			l->link = (uint16_t)k;
-			l->links = (uint16_t)count;
-		}
-		*links = (long)count;
-		*source_count += count;
-		return *source_count - count;
-	}
+	/* (a permutation longer than the sound cache gives one - 1 MB - is played
+	as a chain of links Custom Edition's chains make as they load
+	(custom_edition_sounds.c chains_map_loaded): a music track's, the main
+	menu music's and any WMA one up to the long maximum; another row's past
+	its maximum is left out) */
+	if (s.kind == H2_SOUND_CODEC_KIND_WMA && maximum_bytes < LONG_PERMUTATION_BYTES)
+		maximum_bytes = LONG_PERMUTATION_BYTES;
 	if (s.adpcm_bytes > maximum_bytes)
 	{
 		source_why = "too long";
 		return NONE;
 	}
-	if (links)
-		*links = 1;
 	/* (the same stream already: shared) */
 	for (i = 0; i < *source_count; i++)
 	{
@@ -2098,7 +2063,7 @@ void h2_sounds_map_loaded(
 			for (chosen = 0; chosen < candidate_count && h2_sound_globals.vessel_count < MAXIMUM_VESSELS; chosen++)
 			{
 				long source = source_add(sources, &source_count, pool, &pool_count, caches.gestalt[candidates[chosen].which],
-					&candidates[chosen].snd, &candidates[chosen].permutation, out_channels, out_rate, SHORT_PERMUTATION_BYTES, NULL);
+					&candidates[chosen].snd, &candidates[chosen].permutation, out_channels, out_rate, SHORT_PERMUTATION_BYTES);
 				char const *bare_name = script_sound_names[candidate_name[chosen]];
 				size_t length = strlen(bare_name);
 				struct vessel *v;
@@ -2220,10 +2185,10 @@ void h2_sounds_map_loaded(
 		for (chosen = 0; chosen < permutation_cap; chosen++)
 		{
 			long c = cap_index(chosen, candidate_count);
-			long links = 1, link;
+			long links = 1, link;   /* (one: a long permutation is chained by custom_edition_sounds.c) */
 			long source = source_add(sources, &source_count, pool, &pool_count, caches.gestalt[candidates[c].which],
 				&candidates[c].snd, &candidates[c].permutation, out_channels, out_rate,
-				row->kind == ROW_MUSIC || (row->h2 && strstr(row->h2, "main_menu_music")) ? LONG_PERMUTATION_BYTES : SHORT_PERMUTATION_BYTES, &links);
+				row->kind == ROW_MUSIC || (row->h2 && strstr(row->h2, "main_menu_music")) ? LONG_PERMUTATION_BYTES : SHORT_PERMUTATION_BYTES);
 
 			if (source == NONE)
 			{
@@ -3072,21 +3037,6 @@ unsigned long h2_sound_permutation_dat(
 	return (unsigned long)permutation->samples.pad & 0xFF;
 }
 
-boolean h2_sound_permutation_chained(
-	struct sound_permutation const *permutation)
-{
-	long index;
-
-	if (!h2_sound_globals.loaded || !h2_sound_permutation_is_h2(permutation) || permutation->samples.file_offset < 0 ||
-		permutation->samples.size < 0)
-	{
-		return FALSE;
-	}
-	index = source_find((unsigned long)permutation->samples.pad, (uint32_t)permutation->samples.file_offset,
-		(uint32_t)permutation->samples.size);
-	return index != NONE && h2_sound_globals.sources[index].links > 1;
-}
-
 boolean h2_sound_stream(
 	struct sound_permutation const *permutation,
 	struct h2_sound_codec_stream *stream)
@@ -3178,7 +3128,7 @@ boolean h2_sound_source_get(
 	info->copied = h2_sound_codec_is_copy(s->kind, s->channels, (long)s->rate, (long)s->out_rate, s->out_channels);
 	/* (a chain's links have no entry in the sound cache file: made as they
 	load, as Custom Edition's are) */
-	info->permutation = s->links > 1 ? NULL : s->permutation;
+	info->permutation = s->permutation;
 	return TRUE;
 }
 
