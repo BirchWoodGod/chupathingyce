@@ -59,6 +59,7 @@ skin's words' height below the one before.
 #include "interface/ui_widget.h"
 #include "game/players.h"
 #include "game/game_engine.h"
+#include "../src/p2p.h"
 #include "units/units.h"
 #include "networking/network_game_manager.h"
 #include "networking/network_client_manager.h"
@@ -70,6 +71,9 @@ skin's words' height below the one before.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* (after the game's own headers: source/networking/network_connection.h
+shares its guard) */
+#include "network_connection.h"
 
 void platform_log(char const *format, ...);
 
@@ -852,7 +856,19 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 		h2_menu_lobby_text(frame, body, 1, 90, -650, 50, -30, light[0], light[1], light[2], h2_menu_lobby_words("open"));
 	/* (the game: its kind, its game type on its map, its quick options) */
 	h2_menu_lobby_text(frame, body, 0, -35, -635, -75, -46, 1.0f, 1.0f, 1.0f,
-		h2_menu.game_kind == 0 ? "Split Screen: Custom Game" : "System Link: Custom Game");
+		h2_menu.game_kind == 0 ? "Split Screen: Custom Game" : h2_menu.game_kind == 1 ? "System Link: Custom Game" :
+		"Xbox Live: Custom Game");
+	/* (hosted online: the code others join it with - the settings panel's
+	Join by code, or the server browser if it is public) */
+	{
+		char code[P2P_CODE_SIZE];
+
+		if (host && h2_menu.game_kind != 0 && p2p_hosting_code(code, sizeof(code)))
+		{
+			snprintf(text, sizeof(text), "Join code: %s", code);
+			h2_menu_lobby_text(frame, body, 1, 50, -650, 10, -30, 1.0f, 1.0f, 1.0f, text);
+		}
+	}
 	{
 		char game_type[64];
 
@@ -1264,6 +1280,7 @@ extern volatile unsigned long halo_settings_generation;
 /* (network_test.c: a local or system link game hosted from this engine's
 main menu, as debug.network_test's "local:" and "host:" do) */
 void network_test_request(char const *map, char const *variant, int local);
+void network_test_request_join_public(void);
 
 /* the item of a choice screen the current setting is (its focus as it opens) */
 static long h2_menu_current_choice(short screen)
@@ -1533,6 +1550,14 @@ static void h2_menu_choose(short screen, long item)
 			/* (the multiplayer games: which kind, for the map's start) */
 			if (h2_menu_opens[k].opens == H2_MENU_SCREEN_GAME_SELECT)
 				h2_menu.game_kind = !strcmp(id, "splitscreen") ? 0 : !strcmp(id, "systemlink") ? 1 : 2;
+			/* (Xbox Live: this engine's internet play - the Online connection,
+			its games by code, invite and server browser; System Link: Same
+			Wi-Fi, the LAN's. As the settings panel's Connection chooses,
+			switched at the menus: network_connection.c) */
+			if (screen == H2_MENU_SCREEN_MAIN && !strcmp(id, "xbox_live"))
+				network_connection_choose(NETWORK_CONNECTION_ONLINE);
+			else if (screen == H2_MENU_SCREEN_MAIN && !strcmp(id, "systemlink"))
+				network_connection_choose(NETWORK_CONNECTION_WIFI);
 			h2_menu_open(h2_menu_opens[k].opens);
 			return;
 		}
@@ -1598,6 +1623,22 @@ static void h2_menu_choose(short screen, long item)
 			h2_menu_set("audio.volume", value);
 			h2_menu_back();
 			return;
+		case H2_MENU_SCREEN_LIVE:
+			/* (Quick Match and OptiMatch: the first public game of internet
+			play's server browser joined - its lobby Halo 2's, as a hosted
+			game's) */
+			if (!strcmp(id, "quickmatch") || !strcmp(id, "optimatch"))
+			{
+				platform_log("h2 menu: joining the first public game (%s)", id);
+				h2_menu.game_kind = 2;
+				network_test_request_join_public();
+				h2_menu.leaving = TRUE;
+				h2_menu.returning = TRUE;
+				h2_menu.away = FALSE;
+				main_goto_main_menu();
+				return;
+			}
+			break;
 		case H2_MENU_SCREEN_GAME_SELECT:
 			if (!h2_menu_variant(id))
 			{
