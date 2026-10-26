@@ -383,6 +383,7 @@ struct model_made
 	float extent[6];    /* its vertices' bounds: x, y, z low and high */
 	struct h2_objanim const *anim;  /* (an animated object's: its nodes, h2_objanim.c) */
 	struct model_regions_made *regions;     /* NULL: one region, one permutation */
+	long h2_render_model_plus1;             /* (a level object's) its Halo 2 render model tag + 1, its markers' (model_markers_write) */
 };
 
 /* one of the scenario's objects' definitions (scenery, crates, machines,
@@ -3596,7 +3597,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					/* (a cube map only: the template's other maps - its bump map,
 					its active camouflage's - are not made, which took their
 					room in the cache file for nothing) */
-					if (strstr(template_name, "env") && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
+					if ((strstr(template_name, "env") || strstr(template_name, "\\prt_")) && s->cube_bitmap == NONE && !getenv("HALO_H2_NO_ENV") &&
 						bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
 					{
 						int c;
@@ -4557,6 +4558,90 @@ r), permutations and geometries written, the parts' entries left for the
 caller; each region's middle and radius (its first permutation's) in its
 region's unused fields - 0x20, 0x2C - for the port's vehicle damage
 (h2_vehicle_wrecks.c); FALSE if the tags ran out */
+/* a level object's model's markers, Halo 2's (its render model's marker
+groups at 0x58, 0xC each: the name's string id, its markers - 0x24 each:
+region, permutation, node, a byte, translation, rotation): each group a
+marker, its instances in the first region and permutation; an animated
+object's at Halo 2's node, a still one's (one node) placed by the node's
+default transform as its rigid sections are. Without them an effect
+attached at a marker - the fires' "marker", the Scarab's - had no place
+(HALO_H2_NO_OBJECT_MARKERS: none) */
+H2_ALIGN static void model_markers_write(struct build *build, struct region *r, unsigned long root, struct model_made const *model)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long group_count = 0, node_count = 0, k, n, written = 0;
+	unsigned long groups = 0, nodes = 0, markers;
+
+	if (!model->h2_render_model_plus1 || getenv("HALO_H2_NO_OBJECT_MARKERS") ||
+		!h2_cache_tag_get(cache, model->h2_render_model_plus1 - 1, &t) ||
+		!h2_cache_block(cache, t.address + 0x58, 0xC, &group_count, &groups) || group_count < 1 || group_count > 256)
+	{
+		return;
+	}
+	h2_cache_block(cache, t.address + 0x48, 0x60, &node_count, &nodes);
+	markers = region_block(r, root + 0xAC, group_count, 0x40);
+	for (k = 0; k < group_count && !r->b.failed; k++)
+	{
+		long count = 0;
+		unsigned long elements = 0, instances;
+		char name[64];
+
+		if (!h2_cache_string(cache, h2_cache_read32(cache, groups + 0xC * (unsigned long)k), name, sizeof(name)) || !name[0] ||
+			!h2_cache_block(cache, groups + 0xC * (unsigned long)k + 4, 0x24, &count, &elements) || count < 1)
+		{
+			continue;
+		}
+		if (count > 16)
+			count = 16;
+		snprintf((char *)region_at(r, markers + 0x40UL * (unsigned long)written), 32, "%s", name);
+		instances = region_block(r, markers + 0x40UL * (unsigned long)written + 0x34, count, 0x20);
+		written++;
+		for (n = 0; n < count && !r->b.failed; n++)
+		{
+			unsigned char const *e = h2_cache_at(cache, elements + 0x24 * (unsigned long)n, 0x24);
+			unsigned char *o = region_at(r, instances + 0x20UL * (unsigned long)n);
+			float v[3], w[3];
+			int a;
+
+			if (!e)
+				continue;
+			for (a = 0; a < 3; a++)
+				v[a] = readf(e + 4 + 4 * a);
+			memcpy(w, v, sizeof(w));
+			o[0] = 0;
+			o[1] = 0;
+			if (model->anim)
+				o[2] = e[2] < node_count && e[2] < 255 ? e[2] : 0;
+			else
+			{
+				unsigned char const *c = e[2] < node_count ? h2_cache_at(cache, nodes + 0x60UL * e[2], 0x60) : NULL;
+
+				o[2] = 0;
+				/* (the node's transform: the transpose of its inverse at 0x2C,
+				render_section_prepare's) */
+				if (c && e[2] != 0)
+				{
+					float m[12], tr[3];
+
+					for (a = 0; a < 12; a++)
+						m[a] = readf(c + 0x2C + 4 * a);
+					for (a = 0; a < 3; a++)
+						tr[a] = -(m[3 * a] * m[9] + m[3 * a + 1] * m[10] + m[3 * a + 2] * m[11]);
+					for (a = 0; a < 3; a++)
+						w[a] = m[3 * a] * v[0] + m[3 * a + 1] * v[1] + m[3 * a + 2] * v[2] + tr[a];
+				}
+			}
+			for (a = 0; a < 3; a++)
+				writef(o + 4 + 4 * a, w[a]);
+			for (a = 0; a < 4; a++)
+				writef(o + 0x10 + 4 * a, readf(e + 0x10 + 4 * a));
+		}
+	}
+	/* (the block's count: the groups written) */
+	write32(region_at(r, root + 0xAC), (unsigned long)written);
+}
+
 H2_ALIGN static boolean model_regions_write(struct region *r, unsigned long root, unsigned long region, struct model_made const *model)
 {
 	struct model_regions_made const *regions = model->regions;
@@ -6476,6 +6561,41 @@ enum
 H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model);
 H2_ALIGN static void model_finish(struct model_made *model);
 
+/* (a scenario sky's outdoor ambient colour - Halo 2's sky tag at 0x34:
+03a's earthcity skies a warm brown, Zanzibar's none (0 0 0); FALSE none) */
+H2_ALIGN static boolean sky_outdoor_ambient(struct build *build, short which, float rgb[3])
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario, sky;
+	long count, i;
+	unsigned long skies;
+	unsigned char const *p;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which || which < 0)
+	{
+		return FALSE;
+	}
+	i = which;
+	if (which == 0)
+	{
+		for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+			;
+	}
+	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)i), &sky) ||
+		(p = h2_cache_at(cache, sky.address + 0x34, 12)) == NULL)
+	{
+		return FALSE;
+	}
+	for (i = 0; i < 3; i++)
+	{
+		rgb[i] = readf(p + 4 * i);
+		if (!(rgb[i] >= 0.0f && rgb[i] <= 4.0f))
+			return FALSE;
+	}
+	return rgb[0] + rgb[1] + rgb[2] > 0.0f;
+}
+
 /* (a scenario sky's atmospheric fog - Halo 2's sky tag, its block at 0x48,
 0x18 each: colour, maximum density, start distance, opaque distance -: the
 outdoor fog of a cluster that shows it, as this engine's sky's outdoor fog
@@ -7214,6 +7334,7 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag)
 		return NONE;
 	}
 	model_finish(&model);
+	model.h2_render_model_plus1 = tag + 1;
 	grown = realloc(build->models, (build->model_count + 1) * sizeof(*grown));
 	if (!grown)
 	{
@@ -8822,6 +8943,8 @@ static struct
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
 	{ "c_turret_mp", 'vehi', "h2\\made only" },
 	{ "h_turret_mp", 'vehi', "h2\\made only" },
+	{ "c_turret_ap", 'vehi', "h2\\made only" },
+	{ "cov_guntower_turret", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
@@ -8953,10 +9076,24 @@ H2_ALIGN static char const *h2_netgame_collection_name(struct h2_cache *cache, u
 }
 
 /* the stand-in a Halo 2 collection's name has, NONE if none */
+/* a Halo 2 vehicle's name (its tag's last part) as the kind
+h2_vehicles.c makes of it: the campaign's plasma cannon
+(objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon) is the multiplayer
+one, c_turret_mp; else itself */
+char const *h2_level_vehicle_alias(char const *last)
+{
+	if (last && !strcmp(last, "plasma_cannon"))
+		return "c_turret_mp";
+	return last;
+}
+
 static long netgame_stand_in(char const *name)
 {
 	long i;
 	char const *swap = getenv("HALO_H2_VEHICLE_SWAP");
+
+	if (name && strstr(name, "fixed\\plasma_cannon\\plasma_cannon") && !strstr(name, "\\item\\"))
+		name = "c_turret_mp";
 
 	/* (a test's: HALO_H2_VEHICLE_SWAP="from:to" places a vehicle of collection
 	"to" where the level places "from" - a Spectre where no level has one;
@@ -12454,8 +12591,19 @@ H2_ALIGN static boolean h2_level_build_made(
 				03a's earthcity skies: a thin brown haze, 20 to 60 out, half
 				at most -, else the dome rim's haze) */
 				{
-					float fog[6];
+					float fog[6], ambient[3];
 					short which = build->sky_count >= 1 ? build->sky_h2_index[k4 < build->sky_count ? k4 : 0] : 0;
+
+					/* (its outdoor ambient: this engine's sky's outdoor ambient
+					radiosity colour (0x48, its power 0x54 one), which only
+					the objects' light of a Halo 2 level reads - object_lights.c,
+					h2_lighting_object_sky) */
+					if (!getenv("HALO_H2_NO_SKY_AMBIENT") && sky_outdoor_ambient(build, which, ambient))
+					{
+						for (c = 0; c < 3; c++)
+							writef(o + 0x48 + 4 * c, ambient[c]);
+						writef(o + 0x54, 1.0f);
+					}
 
 					if (!getenv("HALO_H2_HAZE_FROM_DOME") && sky_atmospheric_fog(build, which, fog))
 					{
@@ -13045,6 +13193,7 @@ H2_ALIGN static boolean h2_level_build_made(
 					writef(region_at(&tags, node + 0x68 + 20), 1.0f);
 					writef(region_at(&tags, node + 0x68 + 36), 1.0f);
 				}
+				model_markers_write(build, &tags, root, model);
 				if (model->regions)
 				{
 					if (!model_regions_write(&tags, root, region, model))
@@ -14025,6 +14174,53 @@ static char h2_level_last_maps_directory[512];
 char const *h2_level_maps_directory(void)
 {
 	return h2_level_last_maps_directory;
+}
+
+/* the level this machine makes of maps_directory/name.map, as the network
+names it (a multiplayer game's map identity, custom_edition_maps.c): what
+the made level depends on - this builder's versions, the tier, the effects',
+lighting's and materials' keys, the models' detail, the player's map's size
+and its header - hashed (FNV-1a), never 0; 0 if there is no such map. Two
+machines whose levels would differ (another MCC map, another build, the
+other tier) give different ones */
+H2_ALIGN unsigned long h2_level_network_identity(
+	char const *maps_directory,
+	char const *name)
+{
+	unsigned long words[10], hash = 2166136261UL, source_size;
+	unsigned char head[0x800];
+	char source[512];
+	FILE *file;
+	unsigned long i;
+
+	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
+	file = fopen(source, "rb");
+	if (!file)
+		return 0;
+	memset(head, 0, sizeof(head));
+	if (fread(head, 1, sizeof(head), file) != sizeof(head))
+	{
+		fclose(file);
+		return 0;
+	}
+	fseek(file, 0, SEEK_END);
+	source_size = (unsigned long)ftell(file);
+	fclose(file);
+	words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+	words[1] = source_size;
+	words[2] = kit_sound_dats(maps_directory);
+	words[3] = h2_lighting_build_key();
+	words[4] = h2_effects_signature();
+	words[5] = h2_caps_level_word();
+	words[6] = H2_MATERIALS_BUILDER_VERSION;
+	words[7] = (unsigned long)model_lod();
+	words[8] = 0;
+	words[9] = 0;
+	for (i = 0; i < sizeof(words); i++)
+		hash = (hash ^ ((unsigned char const *)words)[i]) * 16777619UL;
+	for (i = 0; i < sizeof(head); i++)
+		hash = (hash ^ head[i]) * 16777619UL;
+	return hash ? hash : 1;
 }
 
 H2_ALIGN boolean h2_level_cache_path(

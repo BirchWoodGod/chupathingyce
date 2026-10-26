@@ -5420,6 +5420,58 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@seatgo name seat": the first local player's unit stood at the
+		entrance of seat `seat` of the nearest vehicle so named, facing it
+		(a seat's action - entering, evicting a friendly rider - tested
+		as a player does it: the action button held next) */
+		else if (!strncmp(commands[index].command, "@seatgo ", 8))
+		{
+			extern boolean unit_get_seat_entrance_point(long unit_index, long target_unit_index, short seat_index,
+				real_point3d *entry_position, real_point3d *exit_position, real_point3d *seat_transform);
+			char name[64];
+			int seat = 0;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			long best = NONE;
+
+			if (player && player->unit_index != NONE && sscanf(commands[index].command + 8, "%63s %d", name, &seat) == 2)
+			{
+				struct object_iterator iterator;
+				struct object_datum *object;
+				real best_distance = 1e30f;
+				real_point3d origin;
+
+				object_get_origin(player->unit_index, &origin);
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					real d = distance_squared3d(&object->object.position, &origin);
+
+					if (strstr(tag_get_name(object->definition_index), name) && d < best_distance)
+					{
+						best = iterator.index;
+						best_distance = d;
+					}
+				}
+			}
+			if (best != NONE)
+			{
+				real_point3d entry, exit_point;
+
+				if (unit_get_seat_entrance_point(player->unit_index, best, (short)seat, &entry, &exit_point, NULL))
+				{
+					real_vector3d to;
+
+					object_set_position(player->unit_index, &entry, NULL, NULL);
+					vector_from_points3d(&entry, &exit_point, &to);
+					player_control_get(0)->desired_angles.yaw = (real)atan2(to.j, to.i) < 0.0f ? (real)atan2(to.j, to.i) + 2.0f * _pi :
+						(real)atan2(to.j, to.i);
+					player_control_get(0)->desired_angles.pitch = 0.0f;
+					platform_log("test command: seatgo %08lx seat %d at %.2f %.2f %.2f, occupant %08lx", (unsigned long)best, seat,
+						entry.x, entry.y, entry.z, (unsigned long)unit_seat_occupant(best, (short)seat));
+				}
+			}
+		}
 		/* "@vray name": the first vehicle so named's collision footprint
 		(rays down onto it, h2_vehicle_damage.c) */
 		else if (!strncmp(commands[index].command, "@vray ", 6))

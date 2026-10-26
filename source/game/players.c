@@ -1997,6 +1997,58 @@ static void players_compute_combined_pvs(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: (a Halo 2 level) a seat a friendly AI rider was told to leave
+by a player's action: the player takes it as the rider is out (Halo 2's
+"X at a Marine's seat: he gets out, you get in" - the owner); a player's
+own each, NONE none, given up after 3 s or the player 1.5 world units from
+it */
+static struct
+{
+	long vehicle;
+	short seat;
+	long until;
+} player_evicted_seats[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+static boolean player_evicted_seats_ready;
+
+static void player_evicted_seat_update(
+	long player_index)
+{
+	extern boolean h2_damage_rules(void);
+	extern long unit_seat_occupant(long vehicle_index, short seat_index);
+	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+	struct player_datum *player = player_get(player_index);
+	struct unit_datum *unit;
+	struct object_datum *vehicle;
+
+	if (!player_evicted_seats_ready)
+	{
+		long i;
+
+		for (i = 0; i < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; i++)
+			player_evicted_seats[i].vehicle = NONE;
+		player_evicted_seats_ready = TRUE;
+	}
+	if (slot < 0 || slot >= HALO_PORT_MAXIMUM_NETWORK_PLAYERS || player_evicted_seats[slot].vehicle == NONE)
+		return;
+	if (player->unit_index == NONE || game_time_get() > player_evicted_seats[slot].until ||
+		!(vehicle = object_try_and_get(player_evicted_seats[slot].vehicle)) ||
+		TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) ||
+		(unit = unit_get(player->unit_index))->object.parent_object_index != NONE ||
+		distance3d(&unit->object.bounding_sphere_center, &vehicle->object.bounding_sphere_center) > vehicle->object.bounding_sphere_radius + 1.5f)
+	{
+		player_evicted_seats[slot].vehicle = NONE;
+		return;
+	}
+	if (unit_seat_occupant(player_evicted_seats[slot].vehicle, player_evicted_seats[slot].seat) == NONE &&
+		unit_can_enter_seat(player->unit_index, player_evicted_seats[slot].vehicle, player_evicted_seats[slot].seat, NULL))
+	{
+		unit_enter_seat(player->unit_index, player_evicted_seats[slot].vehicle, player_evicted_seats[slot].seat);
+		player_evicted_seats[slot].vehicle = NONE;
+	}
+}
+#endif
+
 static boolean player_handle_action(
 	long player_index)
 {
@@ -2082,10 +2134,27 @@ static boolean player_handle_action(
 			nearby_unit = unit_get(nearby_unit_index);
 			if (nearby_unit->unit.actor_index != NONE)
 			{
+#ifdef HALO_LINUX
+				extern boolean h2_damage_rules(void);
+
+				if (ai_try_vehicle_eviction(nearby_unit->unit.actor_index, player->unit_index, TRUE) && h2_damage_rules())
+				{
+					long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+
+					player_evicted_seat_update(player_index);
+					if (slot >= 0 && slot < HALO_PORT_MAXIMUM_NETWORK_PLAYERS)
+					{
+						player_evicted_seats[slot].vehicle = player->action_object_index;
+						player_evicted_seats[slot].seat = player->action_seat_index;
+						player_evicted_seats[slot].until = game_time_get() + 3 * TICKS_PER_SECOND;
+					}
+				}
+#else
 				ai_try_vehicle_eviction(
 					nearby_unit->unit.actor_index,
 					player->unit_index,
 					TRUE);
+#endif
 			}
 		}
 		break;
@@ -4859,6 +4928,9 @@ void players_update_before_game(
 				{
 #ifdef HALO_LINUX
 					network_player_log_idle_action(iterator.datum_index, action->control_flags);
+#endif
+#ifdef HALO_LINUX
+					player_evicted_seat_update(iterator.datum_index);
 #endif
 					if (TEST_FLAG(action->control_flags, _unit_control_action_bit) &&
 						unit->object.parent_object_index == NONE &&
