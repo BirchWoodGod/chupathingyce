@@ -44,6 +44,7 @@ same tags):
 
 enum
 {
+	H2M_WGIT_BUTTON_KEY = 0x06,
 	H2M_WGIT_TEXT_COLOR = 0x08,
 	H2M_WGIT_STRINGS = 0x18,
 	H2M_WGIT_PANES = 0x20,
@@ -138,6 +139,22 @@ H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image
 	}
 	for (y = 0; y < h; y++)
 		memcpy(canvas + 4 * (y * cw), pixels + 4 * (y * w), 4 * w);
+	/* (a test: HALO_H2_DUMP_BITMAPS=1 writes the image, B8G8R8A8, to
+	t:\h2\dump\menu_width_height_name.raw) */
+	if (getenv("HALO_H2_DUMP_BITMAPS"))
+	{
+		char dump[512];
+		FILE *file;
+
+		CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+		snprintf(dump, sizeof(dump), "%s\\dump\\menu_%lu_%lu_%s_%d.raw", H2_LEVEL_FOLDER, w, h,
+			tag_short_name(h2_cache_tag_name(cache, bitmap_tag)), image);
+		if ((file = fopen(dump, "wb")) != NULL)
+		{
+			fwrite(pixels, 1, (size_t)w * h * 4, file);
+			fclose(file);
+		}
+	}
 	free(pixels);
 	/* (X8R8G8B8: opaque) */
 	if (format == 10)
@@ -310,7 +327,13 @@ H2_ALIGN static long h2m_font_decode(unsigned char const *source, long size, uns
 	return count;
 }
 
-/* a font's glyphs (characters 32..127) made a page (a bitmap tag of the
+/* a glyph slot's character: 32..127, then the button icons U+E100.. */
+static long h2m_glyph_character(long slot)
+{
+	return slot < 96 ? H2_MENU_FIRST_GLYPH + slot : 0xE100 + (slot - 96);
+}
+
+/* a font's glyphs (characters 32..127, the button icons) made a page (a bitmap tag of the
 level) and kept in font: FALSE if not */
 H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory, short custom_font,
 	struct h2_menu_file_font *font)
@@ -345,7 +368,7 @@ H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory
 	/* (placed on the page in rows: where each goes, then the page's height) */
 	for (c = 0; c < H2_MENU_GLYPHS; c++)
 	{
-		unsigned long index = read32(data + H2M_FONT_INDEX + 4 * (H2_MENU_FIRST_GLYPH + c));
+		unsigned long index = read32(data + H2M_FONT_INDEX + 4 * h2m_glyph_character(c));
 		unsigned char const *g = index < (unsigned long)(size - H2M_FONT_GLYPHS) / 16 ? data + H2M_FONT_GLYPHS + 16 * index : NULL;
 		long w = g ? read16(g + 4) : 0, h = g ? read16(g + 6) : 0;
 
@@ -381,7 +404,7 @@ H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory
 	for (c = 0; c < H2_MENU_GLYPHS; c++)
 	{
 		struct h2_menu_file_glyph const *glyph = &font->glyphs[c];
-		unsigned long index = read32(data + H2M_FONT_INDEX + 4 * (H2_MENU_FIRST_GLYPH + c));
+		unsigned long index = read32(data + H2M_FONT_INDEX + 4 * h2m_glyph_character(c));
 		unsigned char const *g;
 		unsigned long pixels_size, offset;
 		long count = (long)glyph->width * glyph->height, k;
@@ -525,6 +548,10 @@ H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu,
 			if (h2m_image(build, tag, (short)(bitmap->frame + 1), bitmap->tag_other, sizeof(bitmap->tag_other), &w, &h, &cw, &ch) == NONE)
 				bitmap->tag_other[0] = 0;
 		}
+		if (bitmap->tag[0] && getenv("HALO_H2_DEBUG"))
+			platform_log("h2 menu: bitmap %d %s frame %d at %d %d, %dx%d of %dx%d, scale %.3f, blend %d, bias %d", owner, bitmap->tag,
+				bitmap->frame, bitmap->x, bitmap->y, bitmap->width, bitmap->height, bitmap->canvas_width, bitmap->canvas_height,
+				bitmap->scale[0], bitmap->blend, bitmap->bias);
 		if (bitmap->tag[0])
 			menu->bitmap_count++;
 	}
@@ -661,6 +688,14 @@ static struct
 } const h2m_items[] =
 {
 	/* (the PC's main menu: no sign out, a quit) */
+	/* (the pauses: Halo 2's items this engine does; B or Start resumes) */
+	{ H2_MENU_SCREEN_MP_PAUSE, "settings", NULL },
+	{ H2_MENU_SCREEN_MP_PAUSE, "end_game", NULL },
+	{ H2_MENU_SCREEN_SP_PAUSE, "continue", NULL },
+	{ H2_MENU_SCREEN_SP_PAUSE, "revert_to_last_save", NULL },
+	{ H2_MENU_SCREEN_SP_PAUSE, "restart_level", NULL },
+	{ H2_MENU_SCREEN_SP_PAUSE, "controller_settings", NULL },
+	{ H2_MENU_SCREEN_SP_PAUSE, "save_and_quit", NULL },
 	{ H2_MENU_SCREEN_MAIN, "campaign", NULL },
 	{ H2_MENU_SCREEN_MAIN, "xbox_live", NULL },
 	{ H2_MENU_SCREEN_MAIN, "splitscreen", NULL },
@@ -759,6 +794,8 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\game_shell\\xbox_live\\xbox_live_main_menu\\xbox_live_main_menu",
 	"ui\\screens\\game_shell\\mp_game_select\\game_engine_category_listing",
 	"ui\\screens\\game_shell\\mp_map_select\\mp_map_select",
+	"ui\\screens\\multiplayer\\mp_menu\\mp_menu",
+	"ui\\screens\\singleplayer\\dialog_pause\\dialog_pause",
 };
 
 /* the campaign's levels the maps folder has (the player's own maps, as MCC
@@ -847,7 +884,7 @@ H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen, boolean
 {
 	char const *const *names = multiplayer ? h2m_multiplayer_maps : h2m_levels;
 	long name_count = multiplayer ? (long)NUMBEROF(h2m_multiplayer_maps) : (long)NUMBEROF(h2m_levels);
-	long l, k;
+	long l, k, first_item = screen->item_count;
 
 	for (l = 0; l < name_count && screen->item_count < H2_MENU_MAXIMUM_ITEMS; l++)
 	{
@@ -894,6 +931,67 @@ H2_ALIGN static void h2m_level_items(struct h2_menu_file_screen *screen, boolean
 		screen->item_count++;
 		h2_cache_close(level);
 	}
+	/* (the multiplayer maps in their names' order, as Halo 2 lists them -
+	not their files': Ivory Tower is cyclotron) */
+	if (multiplayer)
+	{
+		for (l = first_item + 1; l < screen->item_count; l++)
+		{
+			for (k = l; k > first_item && strcmp(screen->items[k - 1], screen->items[k]) > 0; k--)
+			{
+				char words[H2_MENU_WORDS], id[96], description[H2_MENU_DESCRIPTION];
+
+				memcpy(words, screen->items[k], sizeof(words));
+				memcpy(screen->items[k], screen->items[k - 1], sizeof(words));
+				memcpy(screen->items[k - 1], words, sizeof(words));
+				memcpy(id, screen->item_ids[k], sizeof(id));
+				memcpy(screen->item_ids[k], screen->item_ids[k - 1], sizeof(id));
+				memcpy(screen->item_ids[k - 1], id, sizeof(id));
+				memcpy(description, screen->descriptions[k], sizeof(description));
+				memcpy(screen->descriptions[k], screen->descriptions[k - 1], sizeof(description));
+				memcpy(screen->descriptions[k - 1], description, sizeof(description));
+			}
+		}
+	}
+}
+
+/* a string's button icons (U+E100.. - A, B, X, Y - in UTF-8: EE 84 80..)
+made the bytes 0x80..0x83 the menu's fonts keep them as; other characters
+past ASCII left out */
+H2_ALIGN static void h2m_icons(char *text)
+{
+	unsigned char *in = (unsigned char *)text, *out = (unsigned char *)text;
+
+	while (*in)
+	{
+		if (in[0] == 0xEE && in[1] == 0x84 && in[2] >= 0x80 && in[2] <= 0x83)
+		{
+			*out++ = (unsigned char)(H2_MENU_FIRST_ICON + (in[2] - 0x80));
+			in += 3;
+		}
+		else if (*in < 0x80)
+			*out++ = *in++;
+		else
+			in++;
+	}
+	*out = 0;
+}
+
+/* a screen's button key (its widget's at 6: 0 none, else the button key
+types' string that less one - "A SELECT B BACK"...) */
+H2_ALIGN static void h2m_buttons(struct h2_cache *cache, unsigned long wgit_address, char *out, long out_size)
+{
+	long strings = h2_cache_tag_find(cache, 'unic', "ui\\global_strings\\button_key_types"), first = 0, count = 0;
+	unsigned char const *p = h2_cache_at(cache, wgit_address + H2M_WGIT_BUTTON_KEY, 2);
+	short type = p ? (short)read16(p) : 0;
+	unsigned long found = 0;
+
+	out[0] = 0;
+	if (strings == NONE || type <= 0)
+		return;
+	h2m_string_list(cache, strings, &first, &count);
+	if (type - 1 < count && h2_cache_localized_string(cache, 0, first + type - 1, &found, out, out_size))
+		h2m_icons(out);
 }
 
 /* a screen widget's first pane into the menu: its bitmaps and texts, its
@@ -923,6 +1021,7 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 	/* (its header: unless its flags say none, bit 2) */
 	if ((p = h2_cache_at(cache, t.address, 4)) != NULL && !(read32(p) & 4) && (p = h2_cache_at(cache, t.address + H2M_WGIT_HEADER, 4)))
 		h2m_words(cache, first, strings, read32(p), NULL, screen->header, sizeof(screen->header));
+	h2m_buttons(cache, t.address, screen->buttons, sizeof(screen->buttons));
 	if (h2_cache_block(cache, panes + H2M_PANE_BITMAPS, H2M_BITMAP_SIZE, &count, &blocks))
 		h2m_bitmaps(build, menu, blocks, count, (unsigned char)index);
 	if (h2_cache_block(cache, panes + H2M_PANE_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
@@ -969,8 +1068,8 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	FILE *file;
 	long k;
 
-	if (strcmp(h2_cache_scenario_path(cache), "scenarios\\ui\\mainmenu\\mainmenu"))
-		return;
+	boolean main_menu = !strcmp(h2_cache_scenario_path(cache), "scenarios\\ui\\mainmenu\\mainmenu");
+
 	memset(&h2m, 0, sizeof(h2m));
 	if (!(menu = calloc(1, sizeof(*menu))))
 		return;
@@ -979,8 +1078,43 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	have_fonts = h2m_fonts_directory(build, fonts, sizeof(fonts));
 	if (!have_fonts)
 		platform_log("h2 menu: no h2_fonts folder beside the maps (HALO_H2_FONTS names one): no words drawn");
-	for (k = 0; k < H2_MENU_SCREENS; k++)
+	/* (another level: its pause only - shared.map's screen, as the level's
+	tags list it) */
+	if (!main_menu)
+	{
+		short pause = build->multiplayer ? H2_MENU_SCREEN_MP_PAUSE : H2_MENU_SCREEN_SP_PAUSE;
+
+		if (have_fonts)
+			h2m_screen(build, menu, fonts, pause);
+		CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+		snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
+		if ((file = fopen(path, "wb")) != NULL)
+		{
+			fwrite(menu, sizeof(*menu), 1, file);
+			fclose(file);
+		}
+		platform_log("h2 menu: the pause %s: %ld items, %ld bitmaps, %ld texts (%s)", h2m_screen_names[pause],
+			menu->screens[pause].item_count, menu->bitmap_count, menu->text_count, file ? path : "not written");
+		free(menu);
+		return;
+	}
+	for (k = 0; k < H2_MENU_SCREEN_MP_PAUSE; k++)
 		h2m_screen(build, menu, have_fonts ? fonts : NULL, (short)k);
+	/* (the game shell's background: its frame - the header's bar, the
+	panels' edges, the buttons' bar - and its scrolling bands) */
+	{
+		long wgit = h2_cache_tag_find(cache, 'wgit', "ui\\screens\\game_shell\\main_menu_screen\\game_shell_background");
+		struct h2_cache_tag t;
+		long count;
+		unsigned long panes, blocks;
+
+		if (wgit != NONE && h2_cache_tag_get(cache, wgit, &t) &&
+			h2_cache_block(cache, t.address + H2M_WGIT_PANES, H2M_PANE_SIZE, &count, &panes) && count > 0 &&
+			h2_cache_block(cache, panes + H2M_PANE_BITMAPS, H2M_BITMAP_SIZE, &count, &blocks))
+		{
+			h2m_bitmaps(build, menu, blocks, count, H2_MENU_OWNER_BACKGROUND);
+		}
+	}
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
 	{
@@ -1026,6 +1160,53 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	platform_log("h2 menu: %ld bitmaps (%ld images), %ld texts, %ld fonts, %ld skins (%s)", menu->bitmap_count, h2m.count,
 		menu->text_count, menu->font_count, menu->skin_count, file ? path : "not written");
 	free(menu);
+}
+
+/* a Halo 2 level's own name: a multiplayer map's level data's, a campaign
+level's description's "name" (NULL: not a Halo 2 map of that folder);
+the last few kept */
+char const *h2_level_title(char const *maps_directory, char const *name)
+{
+	static struct
+	{
+		char directory[256], name[64], title[H2_MENU_WORDS];
+	} kept[8];
+	static int next;
+	char why[H2_CACHE_WHY_SIZE], description[H2_MENU_DESCRIPTION];
+	struct h2_cache *level;
+	int i;
+	long k;
+
+	if (!maps_directory || !maps_directory[0] || !name || !name[0])
+		return NULL;
+	for (i = 0; i < (int)NUMBEROF(kept); i++)
+	{
+		if (kept[i].name[0] && !strcmp(kept[i].directory, maps_directory) && !strcmp(kept[i].name, name))
+			return kept[i].title[0] ? kept[i].title : NULL;
+	}
+	i = next++ % (int)NUMBEROF(kept);
+	snprintf(kept[i].directory, sizeof(kept[i].directory), "%s", maps_directory);
+	snprintf(kept[i].name, sizeof(kept[i].name), "%s", name);
+	kept[i].title[0] = 0;
+	if (!h2_level_is_halo2_map(maps_directory, name) || !(level = h2_cache_open(maps_directory, name, why, sizeof(why))))
+		return NULL;
+	if (!h2m_multiplayer_level(level, kept[i].title, sizeof(kept[i].title), description, sizeof(description)))
+	{
+		for (k = 0; k < h2_cache_tag_count(level) && !kept[i].title[0]; k++)
+		{
+			struct h2_cache_tag t;
+			long first, count;
+
+			if (h2_cache_tag_get(level, k, &t) && t.group_tag == 'unic' &&
+				!strncmp(h2_cache_tag_name(level, k), "scenarios\\descriptions\\", 23))
+			{
+				h2m_string_list(level, k, &first, &count);
+				h2m_words(level, first, count, 0, "name", kept[i].title, sizeof(kept[i].title));
+			}
+		}
+	}
+	h2_cache_close(level);
+	return kept[i].title[0] ? kept[i].title : NULL;
 }
 
 #else

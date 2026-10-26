@@ -1387,12 +1387,32 @@ static boolean drop_named(struct halo_menu_widget const *source, char const *wha
 	return source->drop && strstr(source->drop, what) != NULL;
 }
 
+/* (a map without this engine's in-game screens: the Halo 3 set's screens
+named for them, menu_tags_build - not the map's own: what extends= one
+finds nothing of the map's) */
+static long menu_alias_tags[MAXIMUM_H3_SCREENS + 2];
+static long menu_alias_count;
+
+/* a widget of the map's own by its name (NONE: none - or only one of ours
+named for it) */
+static long map_widget(char const *name)
+{
+	long tag_index = tag_loaded(UI_WIDGET_DEFINITION_TAG, name), k;
+
+	for (k = 0; k < menu_alias_count && tag_index != NONE; k++)
+	{
+		if (menu_alias_tags[k] == tag_index)
+			tag_index = NONE;
+	}
+	return tag_index;
+}
+
 /* (extends=) the map's widget's definition with what the element gives in
 its place (halo_menus.h), built as ours is (built); the map without the
 widget (a level's map: its screens differ): ours alone, said */
 static void *widget_extend(struct halo_menu_widget const *source, struct menu_widget_definition *built)
 {
-	long tag_index = tag_loaded(UI_WIDGET_DEFINITION_TAG, source->extends);
+	long tag_index = map_widget(source->extends);
 	struct menu_widget_definition const *map;
 	struct menu_widget_definition *definition;
 
@@ -1478,7 +1498,7 @@ static void *widget_build(long widget_index)
 	the multiplayer pause's rows on a campaign map -: an empty widget, its
 	children, events and inputs not looked for, and nothing stands for the
 	map's; said once, the set still added) */
-	if (source->extends && tag_loaded(UI_WIDGET_DEFINITION_TAG, source->extends) == NONE)
+	if (source->extends && map_widget(source->extends) == NONE)
 	{
 		platform_log("menus: %s:%ld: this map has no %s for %s to extend: left out here", source->file, source->line,
 			source->extends, source->name);
@@ -2641,6 +2661,7 @@ void menu_tags_loaded(
 		platform_log("menus: there is no screen %s (the Xbox's, or ours: %s)", XBOX_MULTIPLAYER_SCREEN, menus->root);
 		goto failed;
 	}
+	menu_alias_count = 0;
 	if (ingame && tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\solo_game\\pause_game\\pause_game") == NONE &&
 		tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\multiplayer_game\\pause_game\\1p_pause_game") == NONE)
 	{
@@ -2690,6 +2711,8 @@ void menu_tags_loaded(
 		build.font_tags[index] = next_tag();
 	for (index = 0; index < alias_count; index++)
 		alias_tags[index] = next_tag();
+	menu_alias_count = alias_count;
+	memcpy(menu_alias_tags, alias_tags, alias_count * sizeof(long));
 	/* the tags: the bitmaps and strings first, which the widgets name; the
 	widgets' names in the table before any is built, which they find there */
 	for (index = 0; index < menus->bitmap_count && !build.failed; index++)

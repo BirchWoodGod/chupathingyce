@@ -1585,8 +1585,10 @@ H2_ALIGN boolean h2_cache_localized_string(
 	}
 	count = read_le32(pack);
 	size = read_le32(pack + 4);
-	offsets = read_le32(pack + 8);
-	data = read_le32(pack + 12);
+	/* (shared.map's - a multiplayer map's - have their top bit set: the
+	offset is the rest) */
+	offsets = read_le32(pack + 8) & 0x7FFFFFFFUL;
+	data = read_le32(pack + 12) & 0x7FFFFFFFUL;
 	/* (a multiplayer map's globals are shared.map's: its pack's offsets are
 	that file's) */
 	{

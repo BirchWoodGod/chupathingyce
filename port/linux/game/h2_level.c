@@ -7687,6 +7687,45 @@ H2_ALIGN static boolean level_gather(struct build *build)
 				if (build->has_water)
 					build->water_cluster = sky_cluster;
 			}
+			/* (the main menu's scene - no water, no rim sampled -: its haze,
+			and what no geometry covers - the frame is cleared to it -, the
+			sky's own colour (its tag's at 0x34), not black where the camera
+			looks past the city or below the cloud layer) */
+			if (!build->has_haze && !getenv("HALO_H2_NO_HAZE") &&
+				!strcmp(h2_cache_scenario_path(cache), "scenarios\\ui\\mainmenu\\mainmenu"))
+			{
+				struct h2_cache_tag scenario_tag, sky_tag;
+				long sky_total, sky;
+				unsigned long sky_block;
+				unsigned char const *colour;
+
+				sky_total = 0;
+				sky = NONE;
+				colour = NULL;
+				if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario_tag) &&
+					h2_cache_block(cache, scenario_tag.address + H2_SCENARIO_SKIES, 8, &sky_total, &sky_block) && sky_total > 0)
+				{
+					long k3;
+
+					/* (its first sky named: the main menu's first entries none) */
+					for (k3 = 0; k3 < sky_total && sky == NONE; k3++)
+						sky = h2_cache_reference(cache, sky_block + 8UL * (unsigned long)k3);
+					if (sky != NONE && h2_cache_tag_get(cache, sky, &sky_tag))
+						colour = h2_cache_at(cache, sky_tag.address + 0x34, 12);
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: haze: %ld skies, sky %ld, colour %s\n", sky_total, sky, colour ? "read" : "not read");
+				if (colour)
+				{
+					int c;
+
+					for (c = 0; c < 3; c++)
+						memcpy(&build->haze_color[c], colour + 4 * c, 4);
+					build->has_haze = TRUE;
+					platform_log("h2 level: the main menu's haze %.3f %.3f %.3f (its sky's colour)", build->haze_color[0],
+						build->haze_color[1], build->haze_color[2]);
+				}
+			}
 		}
 	}
 
