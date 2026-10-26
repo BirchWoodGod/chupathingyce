@@ -2483,7 +2483,9 @@ H2_ALIGN static boolean h2v_placed(struct h2_cache *cache, char const *collectio
 	for (i = 0; i < count; i++)
 	{
 		long tag = h2_cache_reference(cache, items + 0x90 * (unsigned long)i + 0x58);
-		char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
+		/* (a placement by classification alone: its vehicle's,
+		h2_level.c's h2_netgame_collection_name) */
+		char const *name = h2_netgame_collection_name(cache, items + 0x90 * (unsigned long)i, tag);
 		char const *last = name ? strrchr(name, '\\') : NULL;
 
 		if (last && !strcmp(last + 1, collection))

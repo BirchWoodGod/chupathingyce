@@ -8674,6 +8674,69 @@ static unsigned short h2_vehicle_spawn_flags(unsigned char const *game_types)
 	return (unsigned short)(flags | (flags << 8));
 }
 
+/* Halo 2's netgame placements with no item or vehicle collection - a
+vehicle placed by its classification alone (0x14: 1 primary light land, 2
+secondary light land, 3 primary heavy land, 4 primary flying, 5 secondary
+heavy land, 6 primary turret, 7 secondary turret), which the game variant's
+vehicle set fills ("map default"): Containment's two secondary light land,
+two primary heavy land (all games but CTF) and two secondary turret spots.
+What Halo 2 spawns there by default is not in the tags or the decompilation
+read so far: each classification's vehicle collection's last name here (as
+"multiplayer\single_vehicles\<name>"), none until it is known from MCC.
+HALO_H2_CLASS_VEHICLES="2:ghost,3:wraith,7:c_turret_mp" (a test's) sets
+them */
+static char const *const h2_classification_vehicles[8] =
+{
+	NULL,       /* 0 (weapons) */
+	NULL,       /* 1 primary light land */
+	NULL,       /* 2 secondary light land */
+	NULL,       /* 3 primary heavy land */
+	NULL,       /* 4 primary flying */
+	NULL,       /* 5 secondary heavy land */
+	NULL,       /* 6 primary turret */
+	NULL,       /* 7 secondary turret */
+};
+
+/* a netgame placement's (at placement, its collection's tag collection)
+collection's name: its collection's, else its classification's vehicle
+(h2_classification_vehicles); NULL none */
+H2_ALIGN static char const *h2_netgame_collection_name(struct h2_cache *cache, unsigned long placement, long collection)
+{
+	static char name[96];
+	unsigned char const *p;
+	int classification;
+	char const *vehicle = NULL, *setting = getenv("HALO_H2_CLASS_VEHICLES");
+
+	if (collection != NONE)
+		return h2_cache_tag_name(cache, collection);
+	if (!(p = h2_cache_at(cache, placement + 0x14, 1)))
+		return NULL;
+	classification = p[0];
+	if (classification < 1 || classification > 7)
+		return NULL;
+	vehicle = h2_classification_vehicles[classification];
+	if (setting)
+	{
+		char const *at;
+
+		for (at = setting; at && *at; at = strchr(at, ','), at = at ? at + 1 : NULL)
+		{
+			if (atoi(at) == classification && strchr(at, ':'))
+			{
+				char const *start = strchr(at, ':') + 1;
+				size_t length = strcspn(start, ",");
+
+				snprintf(name, sizeof(name), "multiplayer\\single_vehicles\\%.*s", (int)length, start);
+				return name;
+			}
+		}
+	}
+	if (!vehicle)
+		return NULL;
+	snprintf(name, sizeof(name), "multiplayer\\single_vehicles\\%s", vehicle);
+	return name;
+}
+
 /* the stand-in a Halo 2 collection's name has, NONE if none */
 static long netgame_stand_in(char const *name)
 {
@@ -10962,7 +11025,8 @@ H2_ALIGN static boolean h2_level_build_made(
 			for (i = 0; i < netgame_count; i++)
 			{
 				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
-				long n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				char const *collection_name = h2_netgame_collection_name(build->cache, netgame_items + 0x90 * i, collection);
+				long n = collection_name ? netgame_stand_in(collection_name) : NONE;
 
 				if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
 					stand_in_itmc[n] = itmc_count++;
@@ -11594,10 +11658,11 @@ H2_ALIGN static boolean h2_level_build_made(
 			for (i = 0; i < netgame_count; i++)
 			{
 				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
+				char const *collection_name = h2_netgame_collection_name(build->cache, netgame_items + 0x90 * i, collection);
 
-				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				n = collection_name ? netgame_stand_in(collection_name) : NONE;
 				if (getenv("HALO_H2_DEBUG"))
-					platform_log("h2 level: netgame item %ld: %s -> %s", i, collection != NONE ? h2_cache_tag_name(build->cache, collection) : "(none)",
+					platform_log("h2 level: netgame item %ld: %s -> %s", i, collection_name ? collection_name : "(none)",
 						n == NONE ? "no stand-in" : stand_in_kit[n] == NONE ? "stand-in missing" : netgame_stand_ins[n].h2);
 				if (n == NONE || stand_in_kit[n] == NONE)
 					continue;
@@ -11626,8 +11691,9 @@ H2_ALIGN static boolean h2_level_build_made(
 				unsigned char *o;
 
 				unsigned char placement[0x90];
+				char const *collection_name = h2_netgame_collection_name(build->cache, netgame_items + 0x90 * i, collection);
 
-				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				n = collection_name ? netgame_stand_in(collection_name) : NONE;
 				if (!h || n == NONE || stand_in_kit[n] == NONE)
 					continue;
 				/* (its own copy: the reads below may move the cache's pieces) */
