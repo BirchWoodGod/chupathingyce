@@ -149,6 +149,7 @@ struct made_shader
 	Sentinel's shield, Cortana, the holograms, eyes' glow -: an added
 	transparent chicago shader of its first map, two-sided) */
 	boolean transparent;
+	boolean alpha_blended;      /* (Halo 2's alpha ones - eyes, lashes, wings: their map alpha blended as it is) */
 	char name[64];
 	/* (Halo 2's material, h2_materials.c: its detail map and environment
 	cube, the level's bitmaps, NONE) */
@@ -621,6 +622,52 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 	}
 	free(cc);
 	free(base);
+	return made;
+}
+
+/* a transparent shader's map (h2_biped's added chicago shaders): its
+bitmap's brightness times the tint, TINTED_SIZE a side, A4R4G4B4 swizzled,
+given to the level; NONE */
+H2_ALIGN static long tinted_make(struct h2_biped_host const *host, char const *name, long bitmap_tag, float const tint[3])
+{
+	unsigned long w = 0, h = 0, x, y, side = 64;
+	unsigned char *rgba = bitmap_rgba(host->cache, bitmap_tag, &w, &h);
+	unsigned char *out;
+	char path[256];
+	long made;
+
+	if (!rgba)
+		return NONE;
+	out = malloc(side * side * 2);
+	if (!out)
+	{
+		free(rgba);
+		return NONE;
+	}
+	for (y = 0; y < side; y++)
+	{
+		for (x = 0; x < side; x++)
+		{
+			unsigned char const *t = rgba + 4 * ((y * h / side) * w + x * w / side);
+			/* (its brightness: the colour's, else - a mask's alpha alone - its alpha's) */
+			float level = (t[0] + t[1] + t[2]) / (3.0f * 255.0f);
+			unsigned long c[3];
+			int k;
+
+			if (level < 0.02f)
+				level = t[3] / 255.0f;
+			for (k = 0; k < 3; k++)
+			{
+				float v = level * tint[k];
+
+				c[k] = (unsigned long)(v <= 0.0f ? 0 : v >= 1.0f ? 15 : v * 15.0f + 0.5f);
+			}
+			write16(out + 2 * morton(x, y), (long)((15UL << 12) | (c[0] << 8) | (c[1] << 4) | c[2]));
+		}
+	}
+	free(rgba);
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s tinted", name);
+	made = host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
 	return made;
 }
 
@@ -1146,6 +1193,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		return (short)biped->shader_count++;
 	}
 	s->transparent = strstr(template_name, "\\transparent\\") != NULL || strstr(template_name, "\\hologram\\") != NULL;
+	s->alpha_blended = s->transparent && strstr(template_name, "_alpha_") != NULL;
 	/* its diffuse map (the runtime properties' first reference, 0x0C) and
 	its change colour map (a postprocess bitmap - 0x20, 0x7C each, bitmaps
 	at 4, 0xC each - named as one) */
@@ -1179,15 +1227,60 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			}
 		}
 	}
-	if (diffuse != NONE)
+	/* (a transparent one: its mask - a map named so -, else its first,
+	tinted by its first coloured pixel constant (the postprocess
+	definition's at 0xC, 4 bytes each, a r g b): a Jackal's shield its
+	plasma's blue) */
+	if (s->transparent && !s->alpha_blended && h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
+	{
+		long bitmap_count, pixel_count, mask = NONE;
+		unsigned long bitmaps, pixels;
+		float tint[3] = { 1.0f, 1.0f, 1.0f };
+
+		if (h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+		{
+			for (i = 0; i < bitmap_count && mask == NONE; i++)
+			{
+				long bitmap = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
+
+				if (bitmap != NONE && strstr(h2_cache_tag_name(cache, bitmap), "mask"))
+					mask = bitmap;
+			}
+		}
+		if (h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels))
+		{
+			for (i = 0; i < pixel_count; i++)
+			{
+				unsigned long colour = h2_cache_read32(cache, pixels + 4 * i);
+
+				if (colour & 0xFFFFFF)
+				{
+					/* (its hue at full brightness, a third white: Halo 2's
+					plasma glows brighter than its constant) */
+					float r = ((colour >> 16) & 255) / 255.0f, g = ((colour >> 8) & 255) / 255.0f, b = (colour & 255) / 255.0f;
+					float top = r > g ? (r > b ? r : b) : (g > b ? g : b);
+
+					tint[0] = 0.3f + 0.7f * r / top;
+					tint[1] = 0.3f + 0.7f * g / top;
+					tint[2] = 0.3f + 0.7f * b / top;
+					break;
+				}
+			}
+		}
+		if (mask != NONE)
+			diffuse = mask;
+		if (diffuse != NONE)
+			s->base_bitmap = tinted_make(host, s->name, diffuse, tint);
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: shader %s (%s): added, %s tinted %.2f %.2f %.2f", biped->name, s->name, template_name,
+				diffuse != NONE ? h2_cache_tag_name(cache, diffuse) : "(none)", tint[0], tint[1], tint[2]);
+	}
+	else if (diffuse != NONE)
 		s->base_bitmap = host->bitmap_for(host->context, diffuse);
 	if (s->transparent)
 	{
 		if (s->base_bitmap == NONE)
 			s->skipped = TRUE;
-		else if (getenv("HALO_H2_DEBUG"))
-			platform_log("h2 bipeds: %s: shader %s (%s): added, its map %s", biped->name, s->name, template_name,
-				h2_cache_tag_name(cache, diffuse));
 		return (short)biped->shader_count++;
 	}
 	if (change_colour != NONE && strstr(template_name, "change_color"))
@@ -1800,7 +1893,7 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 			write16(o + 0x02, 2);
 			write16(o + 0x24, 6);
 			write16(o + 0x28, 1 << 2);
-			write16(o + 0x2C, 3);
+			write16(o + 0x2C, s->alpha_blended ? 0 : 3);
 			host->reference(c, root + 0x38, 'lens', 0xFFFFFFFFUL);
 			maps = host->block(c, root + 0x54, 1, 220);
 			if (host->failed(c))
@@ -2168,11 +2261,11 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	memset(host->at(c, root + 0x28C), 0, 12);
 	deep_copy(host, halo_tag_layout_root('coll'), root, 0);
 	host->set_root(c, biped->first_tag + _tag_collision, root);
-	/* the Elite bleeds Halo 2's way (blue), not the stock cyborg's red: its
+	/* the Elite (the Heretics, the Ranger too) bleeds Halo 2's way (blue), not the stock cyborg's red: its
 	body's material the Elite's (its hits' effects, h2_effects.c, and
 	decals), its shield the Elite's energy shield, the area damage effect
 	(the blood that pools where it falls) the Elite's own blood */
-	if (!strncmp(biped->name, "elite", 5))
+	if (!strncmp(biped->name, "elite", 5) || (!strncmp(biped->name, "heretic", 7) && !strstr(biped->name, "grunt")))
 	{
 		long blood = host->kit_find(c, 'effe', "effects\\blood collision elite large");
 		long material_count = (long)read32(host->at(c, root + offsetof(struct collision_model, resistance.materials)));
