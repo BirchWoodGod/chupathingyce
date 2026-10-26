@@ -498,6 +498,8 @@ void player_control_aim_test_command(
 		struct object_iterator iterator;
 		struct object_datum *object;
 		long nearest_index = NONE;
+		long living_count = 0, enemy_count = 0;
+		int team_counts[16] = { 0 };
 		real nearest_distance = 0.f;
 		real_vector3d nearest_direction = {0.f, 0.f, 0.f};
 
@@ -522,6 +524,14 @@ void player_control_aim_test_command(
 			real_vector3d direction;
 			real distance;
 
+			if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			{
+				living_count++;
+				if (object->object.owner_team_index >= 0 && object->object.owner_team_index < 16)
+					team_counts[object->object.owner_team_index]++;
+				if (game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+					enemy_count++;
+			}
 			if (iterator.index == player->unit_index || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
 				!game_team_is_enemy((short)player->team_index, object->object.owner_team_index) ||
 				(iterator.index == aim_test_ignored && game_time_get() < aim_test_ignored_until))
@@ -553,7 +563,9 @@ void player_control_aim_test_command(
 		}
 		if (nearest_index == NONE)
 		{
-			platform_log("aim test: no enemy to face");
+			platform_log("aim test: no enemy to face (%ld living bipeds, %ld enemies of team %d; teams 0-7: %d %d %d %d %d %d %d %d)",
+				living_count, enemy_count, (int)player->team_index, team_counts[0], team_counts[1], team_counts[2], team_counts[3],
+				team_counts[4], team_counts[5], team_counts[6], team_counts[7]);
 			return;
 		}
 		/* ("near": the player first stood 5 m short of it on the way
@@ -565,11 +577,19 @@ void player_control_aim_test_command(
 			struct collision_result collision;
 			real_vector3d down = { 0.f, 0.f, -3.f };
 
-			point_from_line3d(&camera->position, &nearest_direction, nearest_distance - 5.f, &at);
-			at.z += 0.5f;
-			if (scenario_leaf_index_from_point(&at) != NONE &&
-				collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
-					&at, &down, NONE, &collision))
+			real along;
+			boolean found = FALSE;
+
+			/* (5 m short of it, else further back along the way) */
+			for (along = nearest_distance - 5.f; along > 1.f && !found; along -= 3.f)
+			{
+				point_from_line3d(&camera->position, &nearest_direction, along, &at);
+				at.z += 0.5f;
+				found = scenario_leaf_index_from_point(&at) != NONE &&
+					collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+						&at, &down, NONE, &collision);
+			}
+			if (found)
 			{
 				at = collision.point;
 				at.z += 0.05f;
@@ -587,7 +607,9 @@ void player_control_aim_test_command(
 		half failed player_control_modify_desired_angles' assert) */
 		if (player_control_get(0)->desired_angles.yaw < 0.f)
 			player_control_get(0)->desired_angles.yaw += 2.f * _pi;
-		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -1.f, 1.f));
+		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -0.98f, 0.98f));
+		if (!(player_control_get(0)->desired_angles.yaw >= 0.f && player_control_get(0)->desired_angles.yaw < 2.f * _pi))
+			player_control_get(0)->desired_angles.yaw = 0.f;
 		/* (one faced again and again and not hurt - behind something the
 		ray missed -: left alone a while) */
 		if (nearest_index == aim_test_last && object_get(nearest_index)->object.body_vitality >= aim_test_last_body)

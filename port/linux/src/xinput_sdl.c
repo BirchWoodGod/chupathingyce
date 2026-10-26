@@ -878,6 +878,8 @@ static struct
 	Uint64 started;
 	/* (the "until/" step whose screen was open: going on) */
 	int until_index;
+	/* (the step's press given to a poll) */
+	int seen_down;
 	struct
 	{
 		char name[48];
@@ -1082,8 +1084,20 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 		}
 		elapsed = now - test_pad.started;
 
+		/* (a press with buttons seen by one poll at least, however long the
+		frames - a slow build's 100-800 ms ones missed a 150 ms press, as a
+		player's tap never is -, and released at the next poll once its hold
+		is over: never seen held two frames apart, a menu's repeat) */
+		if (elapsed >= test_pad.steps[test_pad.index].hold_ms && !test_pad.seen_down &&
+			(test_pad.steps[test_pad.index].buttons || test_pad.steps[test_pad.index].digital ||
+			test_pad.steps[test_pad.index].sticks))
+		{
+			test_pad.started = now - test_pad.steps[test_pad.index].hold_ms + 1;
+			elapsed = test_pad.steps[test_pad.index].hold_ms - 1;
+		}
 		if (elapsed < test_pad.steps[test_pad.index].hold_ms)
 		{
+			test_pad.seen_down = 1;
 			for (analog = 0; analog < 8; analog++)
 			{
 				if (test_pad.steps[test_pad.index].buttons & (1 << analog))
@@ -1108,6 +1122,7 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 			return;
 		test_pad.started += test_pad.steps[test_pad.index].hold_ms + test_pad.steps[test_pad.index].pause_ms;
 		test_pad.index++;
+		test_pad.seen_down = 0;
 		if (test_pad.index < test_pad.count)
 			test_pad_step_begin();
 		else
@@ -1143,7 +1158,14 @@ static void test_input_gamepad(XINPUT_GAMEPAD *pad)
 	if (test_input_holding_b)
 		pad->bAnalogButtons[XINPUT_GAMEPAD_B] = 255;
 #if !defined(HALO_RELEASE) && !defined(HALO_VITA)
-	/* (@aim pad) */
+	/* (@aim pad; let go in a cutscene: a press there skips it - the campaign
+	playthroughs' scripted fights) */
+	{
+		extern boolean cinematic_in_progress(void);
+
+		if (test_pad_hold.reads > 0 && cinematic_in_progress())
+			test_pad_hold.reads = 0;
+	}
 	if (test_pad_hold.reads > 0)
 	{
 		test_pad_hold.reads--;

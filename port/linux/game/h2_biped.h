@@ -127,6 +127,13 @@ struct h2_biped_host
 	material's detail map: a part of the specular mask) */
 	float (*mean_alpha)(void *context, long h2_tag);
 
+	/* (optional, the Vita tier) the build's spill file: a model's vertices
+	and strips put there once made, read back straight into the tag data as
+	they are written (put: FALSE, no room on the card - they stay in
+	memory) */
+	boolean (*spill_put)(void *context, void const *bytes, unsigned long size, unsigned long *offset);
+	boolean (*spill_get)(void *context, void *bytes, unsigned long size, unsigned long offset);
+
 	/* (writing) the tag data: size bytes zeroed (their offset); where an
 	offset is now; a block at a field (its elements' offset); a data field;
 	a reference (group and tag id; id 0xFFFFFFFF none) */

@@ -352,6 +352,10 @@ struct model_part_made
 	/* (a model of regions, model_made's regions) its region and
 	permutation; MODEL_PERMUTATION_ALL: every permutation of its region */
 	unsigned char region, permutation;
+	/* (the Vita tier) its vertices and strip in the spill file, there
+	(models_spill), the strip right after the vertices */
+	boolean spilled;
+	unsigned long spill;
 };
 
 enum
@@ -657,6 +661,8 @@ H2_ALIGN static void *window_alloc(unsigned long size)
 		return NULL;
 	/* (0xFFFFFFFF: anywhere; 4: PAGE_READWRITE) */
 	p = platform_contiguous_alloc(size, BYTES_WINDOW_PAGE, 0xFFFFFFFFUL, 4);
+	if (p && getenv("HALO_H2_WINDOW_TRACE"))
+		fprintf(stderr, "WT+ %p %lu %p\n", p, size, __builtin_return_address(0));
 	if (p)
 	{
 		bytes_window_in_use += size;
@@ -672,6 +678,8 @@ H2_ALIGN static void window_free(void *p, unsigned long size)
 	{
 		/* (the block's own size: a caller may not know it) */
 		size = platform_contiguous_block_size(p);
+		if (getenv("HALO_H2_WINDOW_TRACE"))
+			fprintf(stderr, "WT- %p\n", p);
 		platform_contiguous_free(p);
 		bytes_window_in_use = bytes_window_in_use > size ? bytes_window_in_use - size : 0;
 	}
@@ -700,6 +708,11 @@ H2_ALIGN void h2_level_window_free(void *p, unsigned long size)
 {
 	window_free(p, size);
 }
+
+/* (the build's spill file, below) */
+H2_ALIGN static boolean spill_enabled(void);
+H2_ALIGN static boolean spill_put(void const *data, unsigned long size, unsigned long *offset);
+H2_ALIGN static boolean spill_get(void *data, unsigned long size, unsigned long offset);
 
 H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 {
@@ -733,6 +746,52 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 		}
 		else
 			data = realloc(b->data, capacity);
+		/* (the Vita tier: no room for the old and the new together - a
+		campaign level's tag data, 28 MB, past what the build's heap held -:
+		the old put in the spill file and let go first, then the new made
+		and the old read back into it) */
+		if (!data && b->data && b->size >= 1024 * 1024 && spill_enabled())
+		{
+			unsigned long offset;
+
+			if (spill_put(b->data, b->size, &offset))
+			{
+				unsigned long old_capacity = b->capacity;
+
+				window_free(b->data, b->capacity);
+				b->data = NULL;
+				b->capacity = 0;
+				data = window_alloc(capacity);
+				if (!data)
+					data = malloc(capacity);
+				if (data && !spill_get(data, b->size, offset))
+				{
+					window_free(data, capacity);
+					data = NULL;
+				}
+				if (data)
+					platform_log("h2 level: a buffer of %lu KB grown to %lu KB through the spill file", b->size / 1024,
+						capacity / 1024);
+				else
+				{
+					/* (no room for the new: the old back where it was let
+					go, the buffer failed but its bytes still there - what
+					its writers check is that it failed, not that it is) */
+					b->data = window_alloc(old_capacity);
+					if (!b->data)
+						b->data = malloc(old_capacity);
+					if (b->data && spill_get(b->data, b->size, offset))
+						b->capacity = old_capacity;
+					else
+					{
+						/* (nothing to give back: a buffer of nothing) */
+						window_free(b->data, old_capacity);
+						b->data = NULL;
+						b->size = 0;
+					}
+				}
+			}
+		}
 		if (!data)
 		{
 			b->failed = TRUE;
@@ -886,6 +945,68 @@ H2_ALIGN static boolean bytes_unspill(struct bytes *b, unsigned long offset)
 	}
 	b->capacity = size;
 	return spill_get(b->data, size, offset);
+}
+
+/* (the Vita tier) models' vertices and strips put in the spill file as
+each is made - the level objects', the weapons' and vehicles', 6-7 MB on a
+campaign level, else held through the build's peak as the tag data's room is
+made, and let go then only as holes in the build heap's blocks - and read back
+a model at a time as its tags are written (model_unspill); their nodes (only
+an object's own animation's, object_for) let go */
+H2_ALIGN static void models_spill(struct model_made *models, long count)
+{
+	long i, p;
+
+	if (!spill_enabled())
+		return;
+	for (i = 0; i < count; i++)
+	{
+		for (p = 0; p < models[i].part_count; p++)
+		{
+			struct model_part_made *part = &models[i].parts[p];
+			unsigned long strip;
+
+			if (part->spilled || !part->vertices || !part->strip)
+				continue;
+			if (!spill_put(part->vertices, part->vertex_bytes, &part->spill) ||
+				!spill_put(part->strip, part->strip_bytes, &strip))
+			{
+				/* (no room on the card: what is left stays in memory) */
+				platform_log("h2 level: the spill file cannot be written: the models stay in memory");
+				return;
+			}
+			free(part->vertices);
+			free(part->strip);
+			free(part->nodes);
+			part->vertices = NULL;
+			part->strip = NULL;
+			part->nodes = NULL;
+			part->spilled = TRUE;
+		}
+	}
+}
+
+/* and one read back */
+H2_ALIGN static boolean model_unspill(struct model_made *model)
+{
+	long p;
+
+	for (p = 0; p < model->part_count; p++)
+	{
+		struct model_part_made *part = &model->parts[p];
+
+		if (!part->spilled)
+			continue;
+		part->vertices = malloc(part->vertex_bytes ? part->vertex_bytes : 1);
+		part->strip = malloc(part->strip_bytes ? part->strip_bytes : 1);
+		if (!part->vertices || !part->strip || !spill_get(part->vertices, part->vertex_bytes, part->spill) ||
+			!spill_get(part->strip, part->strip_bytes, part->spill + part->vertex_bytes))
+		{
+			return FALSE;
+		}
+		part->spilled = FALSE;
+	}
+	return TRUE;
 }
 
 /* the selected structure BSP's materials' buffers put in the spill file
@@ -4872,6 +4993,57 @@ H2_ALIGN static boolean collision_bounds(struct region *r, unsigned long field, 
 	return count > 0;
 }
 
+/* collision_merge with a just-converted BSP at temporary (the region's
+tail), its dead copies dropped: the merged BSP moved down over the
+temporary one - and over field_a's own old data when that was the tail
+before it (a chain of merges: the Shadow's ten BSPs on one node left 446 KB
+of copies, 03a's tags past the Vita's tag cache). A collision BSP's eight
+blocks hold no references of their own */
+H2_ALIGN static boolean collision_merge(struct region *r, unsigned long field_a, unsigned long field_b);
+
+H2_ALIGN static boolean collision_merge_tail(struct region *r, unsigned long field_a, unsigned long temporary)
+{
+	static unsigned long const sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
+	unsigned long a_low = ~0UL, a_high = 0, merged, dest, delta;
+	long k;
+
+	for (k = 0; k < 8; k++)
+	{
+		unsigned long count = read32(region_at(r, field_a + 12 * k)), at = read32(region_at(r, field_a + 12 * k + 4));
+
+		if (count && at >= r->link)
+		{
+			if (at - r->link < a_low)
+				a_low = at - r->link;
+			if (at - r->link + count * sizes[k] > a_high)
+				a_high = at - r->link + count * sizes[k];
+		}
+	}
+	if (!collision_merge(r, field_a, temporary))
+	{
+		if (!r->b.failed && r->b.size > temporary)
+			r->b.size = temporary;
+		return FALSE;
+	}
+	if (r->b.failed || getenv("HALO_H2_COLLISION_MERGE_COPIES"))
+		return !r->b.failed;
+	merged = read32(region_at(r, field_a + 4)) - r->link;
+	for (k = 1; k < 8; k++)
+	{
+		if (read32(region_at(r, field_a + 12 * k + 4)) - r->link < merged)
+			merged = read32(region_at(r, field_a + 12 * k + 4)) - r->link;
+	}
+	dest = a_low != ~0UL && a_high <= temporary && a_high + 4 > temporary && field_a < a_low ? a_low : temporary;
+	if (merged <= dest || merged > r->b.size)
+		return TRUE;
+	delta = merged - dest;
+	memmove(region_at(r, dest), region_at(r, merged), r->b.size - merged);
+	for (k = 0; k < 8; k++)
+		write32(region_at(r, field_a + 12 * k + 4), read32(region_at(r, field_a + 12 * k + 4)) - delta);
+	r->b.size -= delta;
+	return TRUE;
+}
+
 /* two converted collision BSPs of one node (this engine's: one a node)
 made one at field_a: a root node whose plane - across the axis the two lie
 farthest apart along, half way between them - has each on its side (the
@@ -7556,6 +7728,8 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 			fprintf(stderr, "h2 level: gear %s: %.3f turns a second about axis %d (size %.2f %.2f %.2f)\n", o->name, o->velocity,
 				thinnest, size[0], size[1], size[2]);
 	}
+	/* (its model made: in the spill file until its tags are written) */
+	models_spill(&build->models[model], 1);
 	return (short)build->object_count++;
 }
 
@@ -9519,8 +9693,8 @@ static unsigned long heap_in_use(void)
 static unsigned long heap_base, heap_peak;
 #define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; \
 	if (getenv("HALO_H2_DEBUG")) { unsigned long own_, own_peak_, own_blocks_; h2_build_heap_figures(&own_, &own_peak_, &own_blocks_); \
-	fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB), own heap %lu KB (peak %lu KB)\n", __LINE__, \
-		(in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024, own_ / 1024, own_peak_ / 1024); \
+	fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB), own heap %lu KB (peak %lu KB) in %lu KB of blocks\n", __LINE__, \
+		(in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024, own_ / 1024, own_peak_ / 1024, own_blocks_ / 1024); \
 	if (getenv("HALO_H2_TRACE_LINE") && atoi(getenv("HALO_H2_TRACE_LINE")) == __LINE__) h2_build_heap_trace_log("a heap sample"); } } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
@@ -9675,6 +9849,18 @@ H2_ALIGN static void biped_host_sidecar_made(void *context, long bitmap, unsigne
 	build->bitmaps[bitmap].sidecar_height = height;
 }
 
+H2_ALIGN static boolean biped_host_spill_put(void *context, void const *bytes, unsigned long size, unsigned long *offset)
+{
+	(void)context;
+	return spill_enabled() && spill_put(bytes, size, offset);
+}
+
+H2_ALIGN static boolean biped_host_spill_get(void *context, void *bytes, unsigned long size, unsigned long offset)
+{
+	(void)context;
+	return spill_get(bytes, size, offset);
+}
+
 H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_host_context *context)
 {
 	memset(host, 0, sizeof(*host));
@@ -9684,6 +9870,8 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->bitmap_made = biped_host_bitmap_made;
 	host->bump_for = biped_host_bump_for;
 	host->sidecar_made = biped_host_sidecar_made;
+	host->spill_put = biped_host_spill_put;
+	host->spill_get = biped_host_spill_get;
 	host->mean_alpha = biped_host_mean_alpha;
 	host->alloc = biped_host_alloc;
 	host->at = biped_host_at;
@@ -11499,6 +11687,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			window_free(kit, kit_info.tags_size);
 			kit = NULL;
 		}
+		models_spill(build->models, build->model_count);
 		/* (a campaign level's tags 18-28 MB, a multiplayer level's 15-21 MB;
 		less if there is no room for that much, 2 MB at a time) */
 		{
@@ -11933,6 +12122,17 @@ H2_ALIGN static boolean h2_level_build_made(
 							snprintf((char *)o + 4, 32, "%s", name);
 						if (h)
 							memcpy(o + 0x30, h + 0xC, 48);
+						/* (a volume Halo 2 attaches to an object's node - its
+						object name 4, its node's name, a string id, 8: 03b's
+						Scarab's tv_scarab... - kept in the unused bytes 0x24:
+						a mark, the object name, the node name's string id;
+						scenario.c tests it where the node is) */
+						if (h && read16(h + 4) >= 0)
+						{
+							write16(o + 0x24, 0xB7B7);
+							write16(o + 0x26, read16(h + 4));
+							write32(o + 0x28, read32(h + 8));
+						}
 					}
 				}
 				else
@@ -13196,6 +13396,11 @@ H2_ALIGN static boolean h2_level_build_made(
 					writef(region_at(&tags, node + 0x68 + 20), 1.0f);
 					writef(region_at(&tags, node + 0x68 + 36), 1.0f);
 				}
+				if (!model_unspill(model))
+				{
+					build_fail(build, "the spill file cannot be read");
+					goto done;
+				}
 				model_markers_write(build, &tags, root, model);
 				if (model->regions)
 				{
@@ -13290,6 +13495,15 @@ H2_ALIGN static boolean h2_level_build_made(
 						region_reference(&tags, shaders + 0x20 * entry, 'soso', tag_id(soso_first + shader_soso[part->shader]));
 					else
 						region_reference(&tags, shaders + 0x20 * entry, sh->group, tag_id(shader_first + part->shader));
+				}
+				/* (its vertices and strips written: let go, those read back
+				from the spill file at once) */
+				for (k = 0; k < model->part_count; k++)
+				{
+					free(model->parts[k].vertices);
+					free(model->parts[k].strip);
+					model->parts[k].vertices = NULL;
+					model->parts[k].strip = NULL;
 				}
 			}
 			if (getenv("HALO_H2_DEBUG"))
@@ -13559,6 +13773,24 @@ H2_ALIGN static boolean h2_level_build_made(
 			}
 		}
 
+		/* (the models' vertices, strips and nodes: their tags are written -
+		the weapons and vehicles read only the models' sizes and regions
+		from here on; let go before the weapons', player models' and AI's
+		tags grow the tag data, the build's peak) */
+		for (i = 0; i < build->model_count; i++)
+		{
+			long p;
+
+			for (p = 0; p < build->models[i].part_count; p++)
+			{
+				free(build->models[i].parts[p].vertices);
+				free(build->models[i].parts[p].strip);
+				free(build->models[i].parts[p].nodes);
+				build->models[i].parts[p].vertices = NULL;
+				build->models[i].parts[p].strip = NULL;
+				build->models[i].parts[p].nodes = NULL;
+			}
+		}
 		HEAP_SAMPLE();
 		/* the weapons made (their models' nodes, their tags) */
 		if (!getenv("HALO_H2_NO_TRIM"))
@@ -13764,21 +13996,6 @@ H2_ALIGN static boolean h2_level_build_made(
 		bipeds = NULL;
 		h2_ai_free(h2ai);
 		h2ai = NULL;
-		/* (and the models' vertices, strips and nodes: their tags written) */
-		for (i = 0; i < build->model_count; i++)
-		{
-			long p;
-
-			for (p = 0; p < build->models[i].part_count; p++)
-			{
-				free(build->models[i].parts[p].vertices);
-				free(build->models[i].parts[p].strip);
-				free(build->models[i].parts[p].nodes);
-				build->models[i].parts[p].vertices = NULL;
-				build->models[i].parts[p].strip = NULL;
-				build->models[i].parts[p].nodes = NULL;
-			}
-		}
 		/* the lightmaps' bitmap: an image an atlas */
 		{
 			unsigned long root = region_alloc(&tags, 108);
@@ -13926,12 +14143,19 @@ for their entries) */
 			result->bsp_bytes = (long)bsp.b.size;
 			stream_put(stream, bsp.b.data, bsp.b.size);
 			bytes_free(&bsp.b);
+			/* (and the chunks it read: the next BSP's room) */
+			if (!getenv("HALO_H2_NO_TRIM"))
+				h2_cache_trim(build->cache);
 			/* the sbsp's instance: no address (it is loaded later) */
 			if (!tags_spilled)
 				write32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * (b ? b->tag_index : sbsp_index) + 20), 0);
 		}
 		if (tags_spilled)
 		{
+			/* (the map's inflated chunks the BSPs read dropped first: 07a's
+			24 MB held the window the tag data comes back to) */
+			if (!getenv("HALO_H2_NO_TRIM"))
+				h2_cache_trim(build->cache);
 			if (!bytes_unspill(&tags.b, tags_spill))
 			{
 				build_fail(build, "the spill file cannot be read");
@@ -13948,6 +14172,61 @@ for their entries) */
 		bsp_select(build, 0);
 		result->bsp_bytes = (long)biggest;
 		result->tag_bytes = (long)tags.b.size;
+		/* (harness) HALO_H2_TAG_SIZES=1: each tag's bytes in the tag data (to the next tag's or buffer's start) as TAGSIZE lines on stderr - what fills the Vita's tag cache */
+		if (getenv("HALO_H2_TAG_SIZES"))
+		{
+			unsigned char *t0 = region_at(&tags, 0);
+			long n = (long)read32(t0 + 12), q, items = 0;
+			unsigned long *start = calloc((size_t)n + 2 * 4096 + 2, sizeof(unsigned long));
+			long *who = calloc((size_t)n + 2 * 4096 + 2, sizeof(long));
+			long vc = (long)read32(t0 + 16), ic = (long)read32(t0 + 24);
+
+			for (q = 0; q < n; q++)
+			{
+				unsigned long a = read32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * q + 20));
+
+				if (a >= tags.link && a < tags.link + tags.b.size)
+					start[items] = a - tags.link, who[items++] = q;
+			}
+			for (q = 0; q < vc && q < 4096; q++)
+			{
+				unsigned long a = read32(region_at(&tags, read32(t0 + 20) - tags.link + 12 * q + 4));
+				if (a >= tags.link && a < tags.link + tags.b.size)
+					start[items] = a - tags.link, who[items++] = -1;
+			}
+			for (q = 0; q < ic && q < 4096; q++)
+			{
+				unsigned long a = read32(region_at(&tags, read32(t0 + 28) - tags.link + 12 * q + 4));
+				if (a >= tags.link && a < tags.link + tags.b.size)
+					start[items] = a - tags.link, who[items++] = -2;
+			}
+			start[items] = tags.b.size, who[items++] = -3;
+			{
+				long x, y;
+				for (x = 1; x < items; x++)
+					for (y = x; y > 0 && start[y - 1] > start[y]; y--)
+					{
+						unsigned long ts = start[y]; long tw = who[y];
+						start[y] = start[y - 1], who[y] = who[y - 1], start[y - 1] = ts, who[y - 1] = tw;
+					}
+				for (x = 0; x + 1 < items; x++)
+				{
+					long w = who[x];
+					unsigned long size = start[x + 1] - start[x];
+					if (w >= 0)
+					{
+						unsigned char *ins = region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * w);
+						unsigned long name = read32(ins + 16);
+						char const *nm = name >= tags.link && name < tags.link + tags.b.size ? (char const *)region_at(&tags, name - tags.link) : "?";
+						fprintf(stderr, "TAGSIZE %lu %c%c%c%c %s\n", size, ins[3], ins[2], ins[1], ins[0], nm);
+					}
+					else
+						fprintf(stderr, "TAGSIZE %lu %s %ld\n", size, w == -1 ? "vbuf" : w == -2 ? "ibuf" : "end", x);
+				}
+			}
+			free(start);
+			free(who);
+		}
 		if (build->bsps)
 		{
 			platform_log("h2 level: %ld structure bsps, the biggest %lu KB", bsp_total, biggest / 1024);

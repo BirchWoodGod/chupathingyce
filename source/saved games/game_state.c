@@ -179,6 +179,12 @@ struct
 #include "render_epoch.h"
 #include "load_profile.h"
 #include "cache/physical_memory_map.h"
+
+#ifdef HALO_LINUX
+/* (game_state_reverted on a Halo 2 level: a revert since the last checkpoint
+taken; kept outside the game state) */
+static boolean game_state_h2_reverted_since_save;
+#endif
 void platform_log(const char *format, ...);
 static void game_state_header_note_tag_cache(struct game_state_header *header);
 static boolean game_state_header_tag_cache_here(struct game_state_header const *header);
@@ -395,6 +401,7 @@ void game_state_initialize_for_new_map(
 	game_state_globals.saved_game_valid = FALSE;
 	game_state_globals.revert_time = NONE;
 #ifdef HALO_LINUX
+	game_state_h2_reverted_since_save = FALSE;
 	game_state_checkpoint_tick = NONE;
 	game_state_revert_log_lines = 0;
 #endif
@@ -435,6 +442,7 @@ void game_state_save(
 		unsigned long long started = halo_load_profile_now();
 
 		game_state_globals.saved_game_valid = (game_state_write_to_file()!=FALSE);
+		game_state_h2_reverted_since_save = FALSE;
 		game_state_checkpoint_tick = game_state_globals.saved_game_valid ? (long)game_time_get() : NONE;
 		halo_load_profile_add(_halo_load_game_state_save, started, GAME_STATE_SIZE);
 	}
@@ -668,6 +676,19 @@ void game_state_save_core(
 boolean game_state_reverted(
 	void)
 {
+#ifdef HALO_LINUX
+	/* port: on a Halo 2 level, true from a revert until the next checkpoint
+	is taken, as Halo 2's game_reverted: its global_scripts' cinematic_skip_
+	start tests it a tick after the revert (sleep_until (not (game_saving)) 1),
+	and with this engine's revert-tick-only answer an unskipped intro reverted
+	to its start and played again for ever (03b) */
+	{
+		boolean h2_scripts_level(void);
+
+		if (h2_scripts_level())
+			return game_state_h2_reverted_since_save;
+	}
+#endif
 	return (game_state_globals.revert_time==game_time_get());
 }
 
@@ -785,6 +806,9 @@ static void game_state_set_revert_time(
 	void)
 {
 	game_state_globals.revert_time = game_time_get();
+#ifdef HALO_LINUX
+	game_state_h2_reverted_since_save = TRUE;
+#endif
 	game_time_set_paused(FALSE);
 
 	return;
