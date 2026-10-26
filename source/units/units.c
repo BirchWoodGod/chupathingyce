@@ -1053,6 +1053,12 @@ static void unit_h2_overlays_apply(long unit_index, struct animation_graph *anim
 static boolean unit_h2_graph(long graph_index);
 static void unit_h2_move_blend(long unit_index, struct animation_graph *animation_graph, short model_node_count,
 	struct real_orientation *node_orientations);
+/* port: Halo 2's own class actions of a weapon type (the plasma rifle's
+idle, ready, put away and aim), before its class's; a throw or a melee
+played as Halo 2's replacement over the legs' own animation */
+static short unit_h2_class_slot(long unit_index, short class_slot, short animation_index);
+static void unit_h2_legs_apply(long unit_index, struct animation_graph *animation_graph, short model_node_count,
+	struct real_orientation *node_orientations);
 #endif
 static void unit_drop_grenades(
 	long unit_index);
@@ -3692,6 +3698,9 @@ void unit_animation_start_action(
 			{
 				animation_index = NONE;
 			}
+#ifdef HALO_LINUX
+			animation_index = unit_h2_class_slot(unit_index, weapon_class_animation_index, animation_index);
+#endif
 		}
 
 		interpolation_frame_count = action_index==7 ? 0 : 6;
@@ -11057,6 +11066,9 @@ static struct unit_h2_overlays
 	short heat_slot;
 	long heat_weapon_index;
 	word heat_flags;
+	/* the legs' own animation while a throw or a melee plays over them
+	(unit_h2_legs_*): the base the unit had, carried on */
+	struct animation_state legs;
 } unit_h2_overlays[UNIT_H2_OVERLAYS_MAXIMUM_UNITS];
 
 static struct unit_h2_overlays *unit_h2_overlays_get(
@@ -11079,6 +11091,8 @@ static struct unit_h2_overlays *unit_h2_overlays_get(
 		overlays->heat_slot = NONE;
 		overlays->heat_weapon_index = NONE;
 		overlays->heat_flags = 0;
+		overlays->legs.index = NONE;
+		overlays->legs.frame_index = 0;
 	}
 	return overlays;
 }
@@ -11225,6 +11239,153 @@ boolean unit_h2_left_weapon_state_change(
 	return TRUE;
 }
 
+/* a class slot's animation (a state's, an action's, an aiming screen's) as
+Halo 2 looks it up for a made Halo 2 level's player graph: the weapon
+type's own first (the plasma rifle has its own idle, ready, put away and
+aim overlays: s_animation_state::overlay_or_animation_get, type then
+class), else the class's (animation_index); every other graph's as given */
+static short unit_h2_class_slot(
+	long unit_index,
+	short class_slot,
+	short animation_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	short type_slot, own;
+
+	switch (class_slot)
+	{
+	case _unit_weapon_class_animation_idle: type_slot = _unit_weapon_type_animation_h2_idle; break;
+	case _unit_weapon_class_animation_ready: type_slot = _unit_weapon_type_animation_h2_ready; break;
+	case _unit_weapon_class_animation_put_away: type_slot = _unit_weapon_type_animation_h2_put_away; break;
+	case _unit_weapon_class_animation_aiming_still: type_slot = _unit_weapon_type_animation_h2_aiming_still; break;
+	case _unit_weapon_class_animation_aiming_moving: type_slot = _unit_weapon_type_animation_h2_aiming_moving; break;
+	default: return animation_index;
+	}
+	if (!unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index))
+		return animation_index;
+	own = unit_h2_type_slot(unit_h2_weapon_type_get(unit_index, NULL, NULL, NULL), type_slot);
+	return own != NONE ? own : animation_index;
+}
+
+/* the states whose animation Halo 2 plays as a replacement over the legs'
+own (the grenade throw, a melee: unit_action_throw_grenade's channel and
+the melee's), which this engine plays as the unit's whole body */
+static boolean unit_h2_legs_state(
+	short state)
+{
+	return state == _unit_state_throw_grenade || state == _unit_state_melee_attack || state == _unit_state_melee_airborne;
+}
+
+/* (each tick) the legs' animation: before such a state the unit's base as
+it plays; in one the move its throttle asks for (front, back, left or
+right; idle when still, airborne in an airborne melee), carried on at the
+same point of its stride. Only the picture: the state is the engine's */
+static void unit_h2_legs_update(
+	long unit_index,
+	struct unit_h2_overlays *overlays)
+{
+	static short const moves[4] = { _unit_weapon_class_animation_moving_front, _unit_weapon_class_animation_moving_left,
+		_unit_weapon_class_animation_moving_back, _unit_weapon_class_animation_moving_right };
+	struct unit_datum *unit = unit_get(unit_index);
+	struct animation_graph *graph;
+	struct animation_graph_weapon_class *weapon_class;
+	struct animation *animation;
+	short slot, index, frame;
+	real speed;
+
+	if (!unit_h2_legs_state(unit->unit.animation.state) || unit->object.parent_object_index != NONE)
+	{
+		overlays->legs.index = unit->object.animation.state.index;
+		overlays->legs.frame_index = unit->object.animation.state.frame_index;
+		return;
+	}
+	if (!unit_h2_weapon_type_get(unit_index, &graph, NULL, &weapon_class))
+	{
+		overlays->legs.index = NONE;
+		return;
+	}
+	speed = square_root(unit->unit.throttle.i*unit->unit.throttle.i + unit->unit.throttle.j*unit->unit.throttle.j);
+	if (unit->unit.animation.state == _unit_state_melee_airborne)
+		slot = _unit_weapon_class_animation_airborne;
+	else if (speed < 0.1f)
+		slot = _unit_weapon_class_animation_idle;
+	else
+	{
+		real angle = (real)atan2(unit->unit.throttle.j, unit->unit.throttle.i);
+		long quarter = (long)floor((angle + (real)M_PI*0.25f) / ((real)M_PI*0.5f));
+
+		slot = moves[((quarter % 4) + 4) % 4];
+	}
+	index = slot < weapon_class->animations.count ?
+		animation_graph_animation_index_get(&weapon_class->animations)[slot].animation_index : (short)NONE;
+	index = unit_h2_class_slot(unit_index, slot, index);
+	if (!VALID_INDEX(index, graph->animations.count) ||
+		(animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation))->type != _animation_base ||
+		animation->frame_count <= 0)
+	{
+		overlays->legs.index = NONE;
+		return;
+	}
+	if (overlays->legs.index == index)
+		frame = (short)((overlays->legs.frame_index + 1) % animation->frame_count);
+	else if (VALID_INDEX(overlays->legs.index, graph->animations.count) &&
+		TAG_BLOCK_GET_ELEMENT(&graph->animations, overlays->legs.index, struct animation)->frame_count > 0)
+	{
+		frame = (short)((long)overlays->legs.frame_index * animation->frame_count /
+			TAG_BLOCK_GET_ELEMENT(&graph->animations, overlays->legs.index, struct animation)->frame_count);
+	}
+	else
+		frame = 0;
+	overlays->legs.index = index;
+	overlays->legs.frame_index = (short)PIN(frame, 0, animation->frame_count - 1);
+}
+
+/* (unit_preprocess_node_orientations) a made Halo 2 level's player in such
+a state: its legs' animation for the body, the throw (the type's or its
+class's Halo 2 replacement) or the strike (the type's melee) over it at the
+state's frame - Halo 2's arms and torso throwing while the legs walk on.
+HALO_H2_NO_LEGS=1: the engine's whole-body animation, as before */
+static void unit_h2_legs_apply(
+	long unit_index,
+	struct animation_graph *animation_graph,
+	short model_node_count,
+	struct real_orientation *node_orientations)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
+	struct unit_h2_overlays *overlays;
+	struct animation *legs, *action;
+	short action_index, frame;
+
+	if (!unit_h2_legs_state(unit->unit.animation.state) || unit->object.parent_object_index != NONE ||
+		unit_definition->object.model.index == NONE || !unit_h2_graph(unit_definition->object.animation_graph.index) ||
+		!(overlays = unit_h2_overlays_get(unit_index, FALSE)) || overlays->legs.index == NONE || getenv("HALO_H2_NO_LEGS"))
+	{
+		return;
+	}
+	action_index = unit_h2_type_slot(unit_h2_weapon_type_get(unit_index, NULL, NULL, NULL),
+		unit->unit.animation.state == _unit_state_throw_grenade ? _unit_weapon_type_animation_h2_throw_grenade : 8);
+	if (!(legs = unit_animation_get_fitting(animation_graph, overlays->legs.index, model_node_count)) ||
+		legs->type != _animation_base || overlays->legs.frame_index >= legs->frame_count ||
+		!(action = unit_animation_get_fitting(animation_graph, action_index, model_node_count)) ||
+		action->type != _animation_replacement || action->frame_count <= 0)
+	{
+		return;
+	}
+	frame = (short)PIN(unit->object.animation.state.frame_index, 0, action->frame_count - 1);
+	animation_get_node_orientations(model_definition_get(unit_definition->object.model.index), legs,
+		overlays->legs.frame_index, node_orientations);
+	/* (the object's scale, which objects.c gave its root) */
+	if (unit->object.scale > 0.f)
+	{
+		node_orientations[0].scale *= unit->object.scale;
+		node_orientations[0].translation.x *= unit->object.scale;
+		node_orientations[0].translation.y *= unit->object.scale;
+		node_orientations[0].translation.z *= unit->object.scale;
+	}
+	replacement_animation_apply(action, frame, node_orientations);
+}
+
 /* (unit_animation_update, each tick) the overlays advanced, the heat's
 followed */
 static void unit_h2_overlays_update(
@@ -11243,6 +11404,7 @@ static void unit_h2_overlays_update(
 		return;
 	if (!overlays && !(overlays = unit_h2_overlays_get(unit_index, TRUE)))
 		return;
+	unit_h2_legs_update(unit_index, overlays);
 	if (overlays->left.index != NONE)
 	{
 		short result = unit_animation_update(unit_index, graph_index, &overlays->left);
@@ -12109,6 +12271,9 @@ static boolean unit_animation_set_state(
 			{
 				animation_index = NONE;
 			}
+#ifdef HALO_LINUX
+			animation_index = unit_h2_class_slot(unit_index, weapon_class_animation_index, animation_index);
+#endif
 		}
 		// Get unit seat animation
 		else
@@ -12244,6 +12409,10 @@ static boolean unit_animation_set_state(
 			{
 				animation_index = NONE;
 			}
+#ifdef HALO_LINUX
+			if (aiming_screen_animation_index >= 0)
+				animation_index = unit_h2_class_slot(unit_index, aiming_screen_animation_index, (short)animation_index);
+#endif
 
 			animation_graph_index =
 				unit_definition->object.animation_graph.index;
@@ -12404,6 +12573,10 @@ void unit_preprocess_node_orientations(
 #ifdef HALO_LINUX
 	if (getenv("HALO_H2_NO_MOVE_BLEND") == NULL)
 		unit_h2_move_blend(unit_index, animation_graph, model_node_count, node_orientations);
+#endif
+
+#ifdef HALO_LINUX
+	unit_h2_legs_apply(unit_index, animation_graph, model_node_count, node_orientations);
 #endif
 
 	if (unit->unit.animation.action_animation.index != NONE &&

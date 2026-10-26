@@ -80,7 +80,10 @@ enum
 	CE_CLASS_ANIMATIONS = 55,
 	/* (this engine's ten, then Halo 2's overlays units.c plays from the
 	slots after them: units.h's _unit_weapon_type_animation_h2_*) */
-	CE_TYPE_ANIMATIONS = 19,
+	CE_TYPE_ANIMATIONS = 25,
+	/* (the type's own class actions, 20..24: filled from the type alone,
+	never from the class's "any" - NONE: the class's own) */
+	TYPE_OWN_FIRST = 20,
 	CE_DAMAGE_ANIMATIONS = 4 * 4 * 11,
 	/* (the arrays' sizes: the most of any tier; each tier's own limits are
 	h2_caps.h's, below as SEATS_LIMIT... - the Vita's 32 seats, 12 classes,
@@ -1271,6 +1274,20 @@ static struct
 	{ 16, "overcharged", _make_as_is },
 	{ 17, "overheating", _make_as_is },
 	{ 18, "ready_left", _make_as_is },
+	/* (Halo 2's class actions a weapon type may have of its own - the
+	plasma rifle's - looked for in the type first, then the class's "any":
+	the grenade throw as Halo 2's replacement, which units.c plays over the
+	legs' own animation (unit_h2_legs_*); and only the type's own (slots
+	units.c reads before the class's: TYPE_OWN_FIRST below) the ready,
+	put away, idle and aim overlays. Slots 19..24, units.h's
+	_unit_weapon_type_animation_h2_throw_grenade...) */
+	{ 19, "throw_grenade", _make_as_is },
+	{ 20, "ready", _make_as_is },
+	{ 21, "put_away", _make_as_is },
+	{ 22, "idle", _make_base },
+	{ 23, "aim_still_up", _make_overlay },
+	{ 24, "aim_move_up", _make_overlay },
+	{ 24, "aim_still_up", _make_overlay },
 };
 
 /* seat animations (the mode's "any any" type) */
@@ -1556,6 +1573,45 @@ H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, un
 	return seat;
 }
 
+/* (a seat sharing the standing seat's types - crouching, a vehicle's
+passenger) each type's own class actions (slots 19.., the throw, ready,
+put away, idle and aim) its own mode's, not the standing seat's: Halo 2
+looks them up in the unit's mode (its crouching plasma rifle idles
+crouched) - the type of that name in the seat's class, else none (the
+throw: the class's "any") */
+H2_ALIGN static void types_own_refill(struct h2_graph *graph, struct ce_class *class, unsigned long class_address,
+	unsigned long type_any)
+{
+	long first, t, k;
+	long const count = (long)(sizeof(type_names) / sizeof(type_names[0]));
+
+	for (first = 0; first < count && type_names[first].slot < 19; first++)
+		;
+	for (t = 0; t < class->type_count; t++)
+	{
+		struct ce_type *type = &class->types[t];
+		char const *label = type->label;
+		unsigned long own;
+
+		if (!strncmp(label, "dual ", 5))
+			label += 5;
+		for (k = 0; k < (long)(sizeof(type_aliases) / sizeof(type_aliases[0])); k++)
+		{
+			if (!strcmp(type_aliases[k].ce, label))
+			{
+				label = type_aliases[k].h2_type;
+				break;
+			}
+		}
+		own = label && label[0] ? type_named(graph, class_address, label) : 0;
+		for (k = 19; k < CE_TYPE_ANIMATIONS; k++)
+			type->animations[k] = NONE;
+		slots_fill(graph, type_any, own, type->animations, own ? CE_TYPE_ANIMATIONS : TYPE_OWN_FIRST, &type_names[first],
+			count - first, NONE, NONE);
+		slots_fill(graph, type_any, 0, type->animations, TYPE_OWN_FIRST, &type_names[first], count - first, NONE, NONE);
+	}
+}
+
 /* a weapon class of a seat's mode (by name) made: its animations (its
 "any" type's), its aiming screen, its types (Halo 2's, the stock weapons'
 labels that are Halo 2's of this class; unarmed's the empty label) */
@@ -1677,6 +1733,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		/* (the standing seat's types: their reloads, firing, melee) */
 		class->type_count = stand->type_count;
 		memcpy(class->types, stand->types, sizeof(class->types));
+		types_own_refill(graph, class, class_address, type_any);
 		graph->report.classes++;
 		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 animation: seat %s class %s (the standing one's beside): %ld animations so far; idle %d", seat->label,
@@ -1699,7 +1756,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 			type->animations[k] = NONE;
 		slots_fill(graph, type_any, types + TYPE_SIZE * t, type->animations, CE_TYPE_ANIMATIONS, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
-		slots_fill(graph, type_any, 0, type->animations, CE_TYPE_ANIMATIONS, type_names,
+		slots_fill(graph, type_any, 0, type->animations, TYPE_OWN_FIRST, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
 	}
 	for (k = 0; k < (long)(sizeof(type_aliases) / sizeof(type_aliases[0])) && class->type_count < TYPES_LIMIT; k++)
@@ -1721,9 +1778,9 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		snprintf(type->label, sizeof(type->label), "%s", type_aliases[k].ce);
 		for (u = 0; u < CE_TYPE_ANIMATIONS; u++)
 			type->animations[u] = NONE;
-		slots_fill(graph, type_any, source, type->animations, CE_TYPE_ANIMATIONS, type_names,
+		slots_fill(graph, type_any, source, type->animations, source ? CE_TYPE_ANIMATIONS : TYPE_OWN_FIRST, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
-		slots_fill(graph, type_any, 0, type->animations, CE_TYPE_ANIMATIONS, type_names,
+		slots_fill(graph, type_any, 0, type->animations, TYPE_OWN_FIRST, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
 	}
 	/* (a melee of the class's: its types' first one when the class has
@@ -1752,7 +1809,7 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 		snprintf(type->label, sizeof(type->label), "%s", !strcmp(class_name, "unarmed") ? "" : class_name);
 		for (u = 0; u < CE_TYPE_ANIMATIONS; u++)
 			type->animations[u] = NONE;
-		slots_fill(graph, type_any, 0, type->animations, CE_TYPE_ANIMATIONS, type_names,
+		slots_fill(graph, type_any, 0, type->animations, TYPE_OWN_FIRST, type_names,
 			(long)(sizeof(type_names) / sizeof(type_names[0])), idle_graph, idle_index);
 		/* (the Hunter: its arm's cannon the stand-in rocket launcher's
 		label too, "rl" - h2_level.c's ai_lookup_weapon gives it that for
