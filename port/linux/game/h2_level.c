@@ -4130,6 +4130,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	none on a whole one - h2_materials.c) */
 	if (h2_material_shell_hidden(h2_cache_tag_name(build->cache, tag)) && !getenv("HALO_H2_MATERIALS_OLD"))
 		s->rendered = FALSE;
+	/* (rasterizer\render_layer_disabled - Halo 2's shader for what is not
+	drawn (14 maps): its maps are default vectors, drawn they were blue
+	sheets) */
+	if (strstr(template_name, "\\render_layer_disabled") && !getenv("HALO_H2_DRAW_DISABLED"))
+		s->rendered = FALSE;
 	/* (a test: HALO_H2_TEST_HIDE=name - the shaders with it in their name
 	not drawn) */
 	if (getenv("HALO_H2_TEST_HIDE") && strstr(h2_cache_tag_name(build->cache, tag), getenv("HALO_H2_TEST_HIDE")))
