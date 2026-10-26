@@ -443,6 +443,10 @@ struct h2v_vehicle
 	boolean gun_impact;         /* its projectile has an impact damage of Halo 2's (gun_damage_tag's) */
 	long gun2_impact_tag;       /* (the Scorpion: its stand-in's second trigger its machine gun) Halo 2's second barrel's bullet's damage */
 	struct h2vd_definition *damage;     /* its damage sections, Halo 2's (h2v_damage_read; NULL none) */
+	/* (own body) Halo 2's physics model's convex shapes (its polyhedra's
+	boxes: centre, half extents), made its hull's spheres against the world */
+	long shape_count;
+	float shapes[12][6];
 	long damage_effects[H2VD_DEFINITION_NAMES];     /* (its names' effects: Halo 2's tags, NONE a debris name) */
 	short gun_sound;            /* (h2w.sounds': its firing effect's sound, Halo 2's; NONE none) */
 	/* Halo 2's driving (h2v_vehicle_make) */
@@ -1537,6 +1541,72 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 				float heaviest = 0.0f;
 
 				p->mass = h2w_read_real(cache, t.address + 4);
+				/* (its polyhedra, 0x70, 0x120 each: name, half extents
+				0x40, centre 0x50 - the hull's shapes, one each name, the
+				largest: a destroyed body's copies are the same names) */
+				{
+					long polyhedron_count, q;
+					unsigned long polyhedra;
+
+					v->shape_count = 0;
+					if (h2_cache_block(cache, t.address + 0x70, 0x120, &polyhedron_count, &polyhedra))
+					{
+						unsigned long names[12];
+
+						for (q = 0; q < polyhedron_count; q++)
+						{
+							unsigned long at = polyhedra + 0x120 * (unsigned long)q, id = h2_cache_read32(cache, at);
+							float box[6], volume;
+							long w;
+							int c;
+
+							for (c = 0; c < 3; c++)
+							{
+								box[c] = h2w_read_real(cache, at + 0x50 + 4 * (unsigned long)c);
+								box[3 + c] = h2w_read_real(cache, at + 0x40 + 4 * (unsigned long)c);
+							}
+							if (box[3] <= 0.0f || box[4] <= 0.0f || box[5] <= 0.0f || box[3] > 10.0f || box[4] > 10.0f || box[5] > 10.0f)
+								continue;
+							volume = box[3] * box[4] * box[5];
+							for (w = 0; w < v->shape_count && names[w] != id; w++)
+								;
+							if (w < v->shape_count)
+							{
+								if (volume > v->shapes[w][3] * v->shapes[w][4] * v->shapes[w][5])
+									memcpy(v->shapes[w], box, sizeof(box));
+								continue;
+							}
+							if (v->shape_count >= 12)
+								continue;
+							names[v->shape_count] = id;
+							memcpy(v->shapes[v->shape_count++], box, sizeof(box));
+						}
+					}
+				}
+				if (getenv("HALO_H2_PHMO_PROBE"))
+				{
+					unsigned long o;
+
+					for (o = 0x28; o < 0xC0; o += 8)
+					{
+						long count = 0;
+						unsigned long elements = 0;
+
+						if (h2_cache_block(cache, t.address + o, 4, &count, &elements) && count > 0)
+						{
+							char text[4096] = "";
+							long q;
+
+							for (q = 0; q < (o == 0x70 ? 256 : 8); q++)
+							{
+								size_t n = strlen(text);
+
+								snprintf(text + n, sizeof(text) - n, " %.3f", h2w_read_real(cache, elements + 4 * (unsigned long)q));
+							}
+							platform_log("phmo probe %s 0x%lx: %ld:%s", v->name, o, count, text);
+						}
+					}
+				}
 				if (h2_cache_block(cache, t.address + 0x38, 0xA0, &bodies, &body))
 				{
 					struct h2_cache_tag model_tag;
@@ -3665,6 +3735,63 @@ physics did not - its weight tipped it over on the ground) */
 						readf(region_at(r, at + offsetof(struct mass_point_definition, position.x))) + dx);
 					writef(region_at(r, at + offsetof(struct mass_point_definition, position.y)),
 						readf(region_at(r, at + offsetof(struct mass_point_definition, position.y))) + dy);
+				}
+				/* (its hull against the world Halo 2's: spheres filling its
+				physics model's shapes - the Banshee's wings, cab and
+				rudders - besides the stand-in's points (the Ghost's few,
+				under its middle: the Banshee's wings went into walls and the
+				ground). Each a point of no mass of its own: the ground's
+				push on a point is the body's mass's, physics.c) */
+				if (v->shape_count > 0 && count > 0 && points && !getenv("HALO_H2_STANDIN_HULL"))
+				{
+					unsigned char template_point[sizeof(struct mass_point_definition)];
+					unsigned char made[MAXIMUM_MASS_POINTS_PER_PHYSICS][sizeof(struct mass_point_definition)];
+					long total = count, sh;
+
+					memcpy(template_point, region_at(r, points - r->link), sizeof(template_point));
+					for (m = 0; m < count && m < MAXIMUM_MASS_POINTS_PER_PHYSICS; m++)
+						memcpy(made[m], region_at(r, points - r->link + sizeof(struct mass_point_definition) * (unsigned long)m), sizeof(made[m]));
+					for (sh = 0; sh < v->shape_count; sh++)
+					{
+						float const *box = v->shapes[sh];
+						float radius = box[3] < box[4] ? box[3] : box[4];
+						long n[3], i0, i1, i2;
+						int c;
+
+						radius = radius < box[5] ? radius : box[5];
+						radius = radius < 0.08f ? 0.08f : radius > 0.5f ? 0.5f : radius;
+						for (c = 0; c < 3; c++)
+						{
+							n[c] = (long)(box[3 + c] / radius + 0.5f);
+							n[c] = n[c] < 1 ? 1 : n[c] > 3 ? 3 : n[c];
+						}
+						for (i0 = 0; i0 < n[0]; i0++)
+							for (i1 = 0; i1 < n[1]; i1++)
+								for (i2 = 0; i2 < n[2] && total < MAXIMUM_MASS_POINTS_PER_PHYSICS; i2++)
+								{
+									struct mass_point_definition *mp = (struct mass_point_definition *)made[total++];
+									long idx[3];
+
+									idx[0] = i0;
+									idx[1] = i1;
+									idx[2] = i2;
+									memcpy(mp, template_point, sizeof(template_point));
+									snprintf(mp->name, sizeof(mp->name), "h2 hull %ld", total - count);
+									mp->powered_mass_point_index = -1;
+									mp->model_node_index = 0;
+									mp->relative_mass = 0.0f;
+									mp->mass = 0.0f;
+									mp->radius = radius;
+									for (c = 0; c < 3; c++)
+										(&mp->position.x)[c] = box[c] + box[3 + c] * ((2.0f * idx[c] + 1.0f) / (float)n[c] - 1.0f);
+								}
+					}
+					points = region_block(r, body + offsetof(struct physics_definition, mass_points), total, sizeof(struct mass_point_definition));
+					if (r->b.failed)
+						break;
+					memcpy(region_at(r, points), made, sizeof(struct mass_point_definition) * (unsigned long)total);
+					platform_log("h2 vehicles: %s: its hull %ld spheres of Halo 2's physics model's %ld shapes besides the stand-in's %ld points",
+						v->name, total - count, v->shape_count, count);
 				}
 				region_reference(r, root + offsetof(struct unit_definition, object.physics), 'phys', tag_id(body_index));
 				platform_log("h2 vehicles: %s: its body the stand-in's, centre of mass %.3f %.3f %.3f (Halo 2's %.3f %.3f %.3f), %ld mass points moved %.3f %.3f",
