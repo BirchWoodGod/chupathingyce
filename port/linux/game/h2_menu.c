@@ -115,6 +115,7 @@ static struct
 	short game_kind;            /* (multiplayer: 0 split screen, 1 system link, 2 Create Party) */
 	char variant[32];           /* (the game type chosen: this engine's variant) */
 	unsigned long focus_time;   /* (when the focus came to it: its animation) */
+	unsigned long open_time;    /* (when the screen on top opened: a dialog's zoom) */
 	unsigned long start_time;
 	boolean held[NUMBER_OF_H2_MENU_INPUTS];
 	unsigned long next_repeat[NUMBER_OF_H2_MENU_INPUTS];
@@ -162,6 +163,12 @@ button key in its bars - not the main menu, not a level's pause) */
 /* (the full-screen dialogs - the game and map select -: Halo 2's lobby
 versions of them, as the Xbox's show them: no frame bars, their header and
 button key inside their own frame) */
+/* (the main menu's items fading in, the main menu behind a dialog, a
+dialog's zoom as it opens - as the Xbox's) */
+#define H2_MENU_MAIN_FADE_MS 1000.0f
+#define H2_MENU_BEHIND_DIALOG_FADE 0.18f
+#define H2_MENU_DIALOG_ZOOM_MS 250.0f
+#define H2_MENU_DIALOG_ZOOM_FROM 0.6f
 #define H2_MENU_DIALOG_SCREEN(index) ((index) == H2_MENU_SCREEN_GAME_SELECT || (index) == H2_MENU_SCREEN_MAP_SELECT)
 
 /* ---------- private code */
@@ -412,9 +419,13 @@ static real h2_menu_half_width(struct h2_menu_frame const *frame)
 	return frame->scale > 0.0f ? 0.5f * width / frame->scale : 640.0f;
 }
 
+/* (everything drawn faded by this: the main menu's items fading in, the
+main menu faint behind a dialog, a dialog fading in as it opens) */
+static real h2_menu_fade = 1.0f;
+
 static pixel32 h2_menu_color(real alpha, real red, real green, real blue)
 {
-	real const channels[4] = { alpha, red, green, blue };
+	real const channels[4] = { alpha * h2_menu_fade, red, green, blue };
 	unsigned long value = 0;
 	int k;
 
@@ -1347,7 +1358,7 @@ static void h2_menu_open(short screen)
 
 		h2_menu.stack[h2_menu.depth++] = screen;
 		h2_menu.focus[screen] = current < h2_menu.file->screens[screen].item_count ? current : 0;
-		h2_menu.focus_time = system_milliseconds();
+		h2_menu.focus_time = h2_menu.open_time = system_milliseconds();
 		platform_log("h2 menu: %s opened", h2_menu.file->screens[screen].name);
 	}
 	else
@@ -1533,6 +1544,9 @@ static void h2_menu_choose(short screen, long item)
 			/* (the multiplayer games: which kind, for the map's start) */
 			if (h2_menu_opens[k].opens == H2_MENU_SCREEN_GAME_SELECT)
 				h2_menu.game_kind = !strcmp(id, "splitscreen") ? 0 : !strcmp(id, "systemlink") ? 1 : 2;
+			/* (Select Level: one player, as New Campaign) */
+			if (screen == H2_MENU_SCREEN_CAMPAIGN_OPTIONS)
+				player_spawn_count = 1;
 			h2_menu_open(h2_menu_opens[k].opens);
 			return;
 		}
@@ -1545,14 +1559,22 @@ static void h2_menu_choose(short screen, long item)
 			return;
 		case H2_MENU_SCREEN_CAMPAIGN_OPTIONS:
 			/* (Halo 2's: New Campaign the first level, its difficulty chosen;
-			Select Level the level, then its difficulty; Cooperative not yet
-			this menu's) */
+			Select Level the level, then its difficulty; Cooperative two
+			players split screen - this engine's Xbox co-op, two players
+			spawned (coop_game_initialize) - the level, then its difficulty) */
+			player_spawn_count = 1;
 			if (!strcmp(id, "solo"))
 			{
 				struct h2_menu_file_screen const *levels = &h2_menu.file->screens[H2_MENU_SCREEN_LEVELS];
 
 				snprintf(h2_menu.level, sizeof(h2_menu.level), "%s", levels->item_count > 0 ? levels->item_ids[0] : "");
 				h2_menu_open(H2_MENU_SCREEN_DIFFICULTY);
+			}
+			else if (!strcmp(id, "coop"))
+			{
+				player_spawn_count = 2;
+				platform_log("h2 menu: cooperative: two players, split screen");
+				h2_menu_open(H2_MENU_SCREEN_LEVELS);
 			}
 			else
 				platform_log("h2 menu: %s is not this menu's yet", id);
@@ -1632,6 +1654,59 @@ static void h2_menu_update(unsigned long now)
 
 	if (h2_menu.leaving)
 		return;
+	/* (tests: HALO_H2_MENU_PATH="campaign,coop,..." - each item by its id
+	focused, then chosen ("!" the focused one), a second and a half apart:
+	the menus' screens reached on a loaded machine, where a test pad's
+	presses fall between frames; "+n" moves the focus n items down) */
+	{
+		static unsigned long next_step;
+		static long step;
+		char const *path = getenv("HALO_H2_MENU_PATH");
+
+		if (path && path[0] && !h2_menu.pause && (long)(now - next_step) >= 0)
+		{
+			char id[96];
+			long k, n = 0;
+			char const *p = path;
+
+			for (k = 0; k < step && p; k++)
+				p = strchr(p, ','), p = p ? p + 1 : NULL;
+			if (p && *p)
+			{
+				while (p[n] && p[n] != ',' && n < (long)sizeof(id) - 1)
+					id[n] = p[n], n++;
+				id[n] = 0;
+				if (!next_step)
+				{
+					next_step = now + 2500;
+					return;
+				}
+				if (id[0] == '+')
+				{
+					*focus = MIN(count - 1, *focus + atol(id + 1));
+					h2_menu.focus_time = now;
+					platform_log("h2 menu path: focus %s", count > 0 ? s->item_ids[*focus] : "");
+					step++;
+				}
+				else
+				{
+					/* ("!": the focused item chosen) */
+					for (k = 0; k < count && strcmp(s->item_ids[k], id) && !(id[0] == '!' && k == *focus); k++)
+						;
+					if (k < count)
+					{
+						*focus = k;
+						h2_menu.focus_time = now;
+						platform_log("h2 menu path: %s", id);
+						h2_menu_choose(screen, k);
+						step++;
+					}
+				}
+				next_step = now + 1500;
+				return;
+			}
+		}
+	}
 	if (count > 0 && h2_menu_pressed(_h2_menu_up, now))
 	{
 		long next = *focus > 0 ? *focus - 1 : wraps ? count - 1 : 0;
@@ -1749,9 +1824,47 @@ int h2_menu_draw(void)
 		}
 	}
 	h2_menu_frame_get(&frame);
-	/* (a dialog over the main menu - CAMPAIGN OPTIONS -: the scene behind
-	it, the main menu gone, as Halo 2's) */
-	h2_menu_draw_screen(&frame, h2_menu_screen(), now, seconds);
+	{
+		short index = h2_menu_screen();
+		real opened = (real)(now - h2_menu.open_time) / H2_MENU_DIALOG_ZOOM_MS;
+
+		opened = opened < 0.0f ? 0.0f : opened > 1.0f ? 1.0f : opened;
+		/* (the main menu: its logo and items fading in over a second, as
+		the Xbox's do once the scene is up) */
+		if (index == H2_MENU_SCREEN_MAIN)
+		{
+			static unsigned long started, shown;
+			real in;
+
+			/* (from its first frame drawn, not the file's load) */
+			if (started != h2_menu.start_time)
+				started = h2_menu.start_time, shown = now;
+			in = (real)(now - shown) / H2_MENU_MAIN_FADE_MS;
+
+			h2_menu_fade = in < 0.0f ? 0.0f : in > 1.0f ? 1.0f : in;
+			h2_menu_draw_screen(&frame, index, now, seconds);
+		}
+		/* (a dialog over the main menu - CAMPAIGN OPTIONS -: the main menu
+		faint behind it, as the Xbox's) */
+		else if (index == H2_MENU_SCREEN_CAMPAIGN_OPTIONS || H2_MENU_DIALOG_SCREEN(index))
+		{
+			struct h2_menu_frame zoomed = frame;
+
+			if (index == H2_MENU_SCREEN_CAMPAIGN_OPTIONS)
+			{
+				h2_menu_fade = H2_MENU_BEHIND_DIALOG_FADE;
+				h2_menu_draw_screen(&frame, H2_MENU_SCREEN_MAIN, now, seconds);
+			}
+			/* (the dialog zooming out from the centre as it opens, a
+			quarter second) */
+			zoomed.scale *= H2_MENU_DIALOG_ZOOM_FROM + (1.0f - H2_MENU_DIALOG_ZOOM_FROM) * opened;
+			h2_menu_fade = opened;
+			h2_menu_draw_screen(&zoomed, index, now, seconds);
+		}
+		else
+			h2_menu_draw_screen(&frame, index, now, seconds);
+		h2_menu_fade = 1.0f;
+	}
 	return TRUE;
 }
 
