@@ -2813,6 +2813,9 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 		w->most = (long)h2_cache_read32(cache, systems + 0x2C);
 		w->opacity[0] = h2fx_clamp01(h2fx_read_real(cache, systems + 0x70));
 		w->opacity[1] = h2fx_clamp01(h2fx_read_real(cache, systems + 0x74));
+		/* (none given - 06a's snow: Halo 2's flakes at their bitmap's own) */
+		if (w->opacity[1] <= 0.0f)
+			w->opacity[0] = w->opacity[1] = 1.0f;
 		w->streak = h2fx_read_real(cache, systems + 0x78);
 		if (w->box < 1.0f || w->box > 50.0f)
 			w->box = 5.0f;
@@ -2922,6 +2925,16 @@ H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r
 	}
 	if (used < 0 && count == 1)
 		used = 0;
+	/* (else the one with as many clusters: a campaign level's BSPs are
+	loaded where their tags' addresses differ) */
+	for (k = 0; k < count && used < 0; k++)
+	{
+		long n;
+		unsigned long at;
+
+		if (h2_cache_block(cache, data + 0x34 * (unsigned long)k + 0x24, 2, &n, &at) && n == cluster_count)
+			used = k;
+	}
 	if (used < 0 || !h2_cache_block(cache, data + 0x34 * (unsigned long)used + 0x24, 2, &weather_count, &weathers))
 		return;
 	{
