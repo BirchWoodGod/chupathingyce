@@ -51,6 +51,7 @@ skin's words' height below the one before.
 #include "scenario/scenario_definitions.h"
 #include "interface/player_ui.h"
 #include "saved games/player_profile.h"
+#include "rasterizer/rasterizer_cinematics.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -108,6 +109,10 @@ static struct
 	boolean returning;          /* (a game started here: this menu again after it) */
 	boolean away;               /* (... and that game since begun) */
 } h2_menu = { NONE };
+
+/* (the tint's scale: Halo 2's desaturate template brightens what it
+tints; this engine's filter multiplies the scene's grey by the tint) */
+#define H2_MENU_GRADE_SCALE 2.0f
 
 /* ---------- private code */
 
@@ -1034,6 +1039,29 @@ static void h2_menu_update(unsigned long now)
 
 /* ---------- public code */
 
+/* the scene behind the menu graded as Halo 2's is - desaturated to the
+dark blue of its desaturate screen effect - by this engine's cinematic
+screen effect's desaturation filter (rasterizer_cinematics.c), set once
+a load (a script's screen effect would take it over; this level's
+scripts set none). HALO_H2_MENU_GRADE=0: not graded; =<scale>: the tint
+times that */
+static void h2_menu_grade_update(void)
+{
+	static unsigned long graded;
+	char const *setting = getenv("HALO_H2_MENU_GRADE");
+	real scale = setting && setting[0] ? (real)atof(setting) : H2_MENU_GRADE_SCALE;
+
+	if (graded == h2_menu.start_time || h2_menu.file->grade[3] <= 0.0f || scale <= 0.0f)
+		return;
+	graded = h2_menu.start_time;
+	rasterizer_screen_effect_start(TRUE);
+	rasterizer_screen_effect_set_filter(0.0f, 0.0f, 1.0f, 1.0f, FALSE, 0.0f);
+	rasterizer_screen_effect_set_filter_desaturation_tint(MIN(1.0f, h2_menu.file->grade[0] * scale),
+		MIN(1.0f, h2_menu.file->grade[1] * scale), MIN(1.0f, h2_menu.file->grade[2] * scale));
+	platform_log("h2 menu: the scene graded (desaturated to %.3f %.3f %.3f times %.2f)", h2_menu.file->grade[0],
+		h2_menu.file->grade[1], h2_menu.file->grade[2], scale);
+}
+
 int h2_menu_draw(void)
 {
 	struct h2_menu_frame frame;
@@ -1048,6 +1076,7 @@ int h2_menu_draw(void)
 	seconds = (real)(now - h2_menu.start_time) / 1000.0f;
 	h2_menu_update(now);
 	h2_menu_music_update();
+	h2_menu_grade_update();
 	/* (tests: the flythrough's camera, twice a second - HALO_H2_MENU_CAMERA_LOG=1) */
 	if (getenv("HALO_H2_MENU_CAMERA_LOG"))
 	{

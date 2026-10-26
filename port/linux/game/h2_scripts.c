@@ -702,7 +702,18 @@ H2_ALIGN static void named_blocks_write(struct h2_cache *cache, struct h2_objani
 				continue;
 			memcpy(o + 4, h + 4, 32);
 			o[4 + 31] = 0;
-			memcpy(o + 0x28, h + 0x24, 24);
+			/* (two layouts in MCC's maps: position at 0x24 and orientation at
+			0x30, the last word 0 - 03a's cinematic_test points, the main
+			menu's scene points -, or a word of 0 first, position at 0x28
+			and orientation (yaw, pitch, roll) at 0x34 - 03a's prediction
+			points, the main menu's orbit, its roll at 0x3C) */
+			{
+				unsigned long first, last;
+
+				memcpy(&first, h + 0x24, 4);
+				memcpy(&last, h + 0x3C, 4);
+				memcpy(o + 0x28, h + (first == 0 && last != 0 ? 0x28 : 0x24), 24);
+			}
 			memcpy(o + 0x40, &field_of_view, 4);
 		}
 		counts[3] = count;

@@ -28,7 +28,7 @@ level ("h2\menu\...").
 enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
-	H2_MENU_FILE_VERSION = 3,
+	H2_MENU_FILE_VERSION = 4,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -155,6 +155,9 @@ struct h2_menu_file
 	unsigned long version;
 	long bitmap_count, text_count, font_count, skin_count;
 	char music[128];            /* the menu's music (a looping sound's tag name, Halo 2's) */
+	float grade[4];             /* the scene behind it desaturated to this tint (its screen effect
+				       effects\screen_effects\desaturate's shader's colour): red, green,
+				       blue, and 1 (0: none) */
 	struct h2_menu_file_screen screens[H2_MENU_SCREENS];
 	struct h2_menu_file_skin skins[H2_MENU_MAXIMUM_SKINS];
 	struct h2_menu_file_bitmap bitmaps[H2_MENU_MAXIMUM_BITMAPS];
