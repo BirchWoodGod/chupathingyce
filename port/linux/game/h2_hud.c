@@ -1689,46 +1689,6 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 	return TRUE;
 }
 
-/* Halo 2's damage flash in place of this engine's edge chevrons (hud.c):
-the whole view red a moment as the body takes damage, cyan as the shield
-does (MCC's Outskirts, Oct 26 2026) */
-static void h2_hud_damage_flash(short local_player_index, struct unit_datum const *unit)
-{
-	enum { FLASH_TICKS = 9 };
-	static struct { long unit; real shield, body; long red, cyan; } flash[4];
-	long now = game_time_get(), k;
-	rectangle2d view;
-
-	if (local_player_index < 0 || local_player_index >= 4)
-		return;
-	if (flash[local_player_index].unit != (long)(size_t)unit)
-	{
-		flash[local_player_index].unit = (long)(size_t)unit;
-		flash[local_player_index].shield = unit->object.shield_vitality;
-		flash[local_player_index].body = unit->object.body_vitality;
-		flash[local_player_index].red = flash[local_player_index].cyan = -1000;
-	}
-	if (unit->object.body_vitality < flash[local_player_index].body - 0.001f)
-		flash[local_player_index].red = now;
-	else if (unit->object.shield_vitality < flash[local_player_index].shield - 0.001f)
-		flash[local_player_index].cyan = now;
-	flash[local_player_index].shield = unit->object.shield_vitality;
-	flash[local_player_index].body = unit->object.body_vitality;
-	view.x0 = render.camera.viewport_bounds.x0, view.x1 = render.camera.viewport_bounds.x1;
-	view.y0 = render.camera.viewport_bounds.y0, view.y1 = render.camera.viewport_bounds.y1;
-	for (k = 0; k < 2; k++)
-	{
-		long since = now - (k == 0 ? flash[local_player_index].red : flash[local_player_index].cyan);
-
-		if (since >= 0 && since < FLASH_TICKS)
-		{
-			real alpha = (k == 0 ? 0.35f : 0.25f) * (1.0f - (real)since / (real)FLASH_TICKS);
-
-			draw_quad(&view, ((unsigned long)(alpha * 255.0f) << 24) | (k == 0 ? 0x00C01010UL : 0x0040C0FFUL));
-		}
-	}
-}
-
 int h2_hud_draw(
 	short local_player_index,
 	long unit_index)
@@ -1754,7 +1714,6 @@ int h2_hud_draw(
 		(unit->object.shield_stun_ticks == 0 && unit->object.shield_vitality < 1.0f))
 		state.shield_flash = 2;
 	state.body = unit->object.body_vitality;
-	h2_hud_damage_flash(local_player_index, unit);
 	/* (tests: HALO_H2_VITALITY_LOG, the player's shield and body each 2 s) */
 	if (getenv("HALO_H2_VITALITY_LOG") && (game_time_get() % 60) == 0)
 		platform_log("h2 hud: tick %ld shield %.3f body %.3f (stun %d)", (long)game_time_get(), unit->object.shield_vitality,
