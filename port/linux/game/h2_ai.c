@@ -143,6 +143,12 @@ enum
 	MAXIMUM_GROUPS = 200,
 	MAXIMUM_H2_ORDERS = 512,
 
+	/* (Halo 2's engine globals ai_current_actor and ai_current_squad: their
+	values here, an actor index's type with no actor's index, resolved by
+	the command script whose thread is evaluating - squads_of, actors_of) */
+	RT_AI_CURRENT_ACTOR = (long)0xBFFF0001,
+	RT_AI_CURRENT_SQUAD = (long)0xBFFF0002,
+
 	/* this engine's teams */
 	CE_TEAM_DEFAULT = 0,
 	CE_TEAM_PLAYER = 1,
@@ -1675,6 +1681,7 @@ H2_ALIGN boolean h2_ai_write(
 #include "game/players.h"
 #include "h2_sound.h"
 #include "units/vehicle_scripting.h"
+#include "units/bipeds.h"
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
 #include "math/real_math.h"
@@ -1682,6 +1689,7 @@ H2_ALIGN boolean h2_ai_write(
 char const *cache_files_map_directory(void);
 long *hs_runtime_arguments_evaluate_all(long thread_index, short maximum, short *count, boolean initialize);
 long hs_runtime_command_script_new(short script_index);
+long hs_runtime_executing_thread_index(void);
 boolean hs_runtime_thread_alive(long thread_index);
 void hs_runtime_thread_end(long thread_index);
 void *hs_runtime_stack_allocate(long thread_index, long size);
@@ -1722,6 +1730,9 @@ enum
 	CS_NO_MOVING = 32,
 	CS_CROUCH = 64,
 	CS_ABORT_ON_DAMAGE = 128,
+	CS_MOVE_BY = 256,     /* (cs_fly_by, cs_go_by: the point passed, not stopped at) */
+
+	RT_MAXIMUM_FLYERS = 16,
 };
 
 enum
@@ -1880,6 +1891,22 @@ static struct
 	short cannot_die_count;
 	short pending_bsp;
 	long pending_bsp_time;
+	/* (the scripted fliers: a Phantom's or Pelican's flight, flyers_update) */
+	struct rt_flyer
+	{
+		boolean used;
+		long vehicle;
+		real_point3d hold;    /* where it hovers when not flying to a point */
+		boolean holding;
+		real speed;           /* now, a tick's */
+		long riders[16];      /* (its riders last tick: those gone dropped) */
+		short rider_count;
+	} flyers[RT_MAXIMUM_FLYERS];
+	/* (a dropship's troops on their way down: no falling damage until they
+	have landed) */
+	struct { long unit; long time; } dropped[32];
+	short dropped_count;
+	long flights;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -2748,6 +2775,19 @@ static boolean group_contains(short group, short squad)
 }
 
 /* the squads an ai index names (Halo 2's indices): how many */
+static long current_actor(void);
+static boolean actor_alive(long actor_index);
+
+/* the Halo 2 squad an actor is of (NONE) */
+static short actor_h2_squad(long actor_index)
+{
+	struct actor_datum *actor = actor_alive(actor_index) ? actor_get(actor_index) : NULL;
+	short e = actor && actor->meta.encounter_index != NONE ? (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(actor->meta.encounter_index) : NONE;
+
+	return e >= 0 && e < 128 && actor->meta.squad_index >= 0 && actor->meta.squad_index < MAXIMUM_SQUADS_PER_ENCOUNTER_H2 ?
+		rt.squad_of[e][actor->meta.squad_index] : NONE;
+}
+
 static short squads_of(long ai_index, short *out, short room)
 {
 	unsigned long type = (unsigned long)ai_index >> 30;
@@ -2755,6 +2795,13 @@ static short squads_of(long ai_index, short *out, short room)
 
 	if (ai_index == NONE || !table_build())
 		return 0;
+	if (ai_index == RT_AI_CURRENT_ACTOR || ai_index == RT_AI_CURRENT_SQUAD)
+	{
+		s = actor_h2_squad(current_actor());
+		if (s != NONE && room > 0)
+			out[count++] = s;
+		return count;
+	}
 	switch (type)
 	{
 	case 0:
@@ -2789,6 +2836,22 @@ static short actors_of(long ai_index, long *out, short room)
 
 	if (ai_index == NONE || !table_build())
 		return 0;
+	/* (ai_current_actor: the evaluating command script's actor) */
+	if (ai_index == RT_AI_CURRENT_ACTOR)
+	{
+		long actor_index = current_actor();
+
+		if (actor_index == NONE || !actor_alive(actor_index) || room < 1)
+			return 0;
+		out[0] = actor_index;
+		return 1;
+	}
+	if (ai_index == RT_AI_CURRENT_SQUAD)
+	{
+		short s = actor_h2_squad(current_actor());
+
+		return s != NONE ? actors_of(s, out, room) : 0;
+	}
 	/* (an actor's own index: Halo 2's actors are not this engine's - none
 	of the scripts' constants is one) */
 	if (type == 2)
@@ -3635,6 +3698,11 @@ H2_ALIGN boolean h2_ai_external_global_value(
 			return TRUE;
 		}
 	}
+	if (!strcmp(name, "ai_current_actor") || !strcmp(name, "ai_current_squad"))
+	{
+		*value = !strcmp(name, "ai_current_actor") ? RT_AI_CURRENT_ACTOR : RT_AI_CURRENT_SQUAD;
+		return TRUE;
+	}
 	return FALSE;
 }
 
@@ -3687,6 +3755,15 @@ static void actor_guard_refresh(long actor_index)
 	actor = actor_get(actor_index);
 	if (actor->state.action == _actor_action_guard)
 		actor->state.action_data.guard.find_new_guard_position = TRUE;
+}
+
+/* the actor of the command script whose thread is evaluating (NONE) */
+static long current_actor(void)
+{
+	long thread_index = hs_runtime_executing_thread_index();
+	struct rt_command_script *c = thread_index != NONE ? command_script_of_thread(thread_index) : NULL;
+
+	return c ? c->actor_index : NONE;
 }
 
 static void command_script_end(struct rt_command_script *c)
@@ -3817,14 +3894,19 @@ static real distance_squared(real_point3d const *a, real_point3d const *b)
 }
 
 /* the running command script's actor's unit's position (FALSE: none) */
+static long actor_flown_vehicle(long actor_index);
+
 static boolean command_script_unit_origin(struct rt_command_script const *c, real_point3d *origin)
 {
 	struct actor_datum *actor;
+	long vehicle;
 
 	if (!c || !actor_alive(c->actor_index))
 		return FALSE;
 	actor = actor_get(c->actor_index);
-	object_get_origin(actor->meta.unit_index, origin);
+	/* (a pilot's: its craft's - Halo 2's flying actor is its vehicle) */
+	vehicle = actor_flown_vehicle(c->actor_index);
+	object_get_origin(vehicle != NONE ? vehicle : actor->meta.unit_index, origin);
 	return TRUE;
 }
 
@@ -3869,6 +3951,9 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 			platform_log("h2 ai: %s %.2f %.2f %.2f from %.2f %.2f %.2f (actor %lx)", name, point.x, point.y, point.z, origin.x, origin.y,
 				origin.z, c->actor_index);
 		c->flags |= CS_MOVE;
+		c->flags &= ~CS_MOVE_BY;
+		if (!strcmp(name, "cs_fly_by") || !strcmp(name, "cs_go_by"))
+			c->flags |= CS_MOVE_BY;
 		c->move_point = point;
 		point_resolve(&point, &cluster, &c->move_surface);
 		if ((!strcmp(name, "cs_go_to_and_face") || !strcmp(name, "cs_fly_to_and_face")) && count > 1 &&
@@ -3899,7 +3984,7 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	paths over a mobile object's own sectors: the actor walks straight to
 	it, a walking pace a tick, when it has had a moment to find a path and
 	stands still without one) */
-	if (game_time_get() - *started > 20 && actor_alive(c->actor_index))
+	if (game_time_get() - *started > 20 && actor_alive(c->actor_index) && actor_flown_vehicle(c->actor_index) == NONE)
 	{
 		struct actor_datum *actor = actor_get(c->actor_index);
 
@@ -4015,6 +4100,23 @@ H2_ALIGN static void cs_override_evaluate(short function_index, long thread_inde
 			c->flags &= ~bit;
 	}
 	hs_return(thread_index, 0);
+}
+
+/* (cs_vehicle_speed <real>): its vehicle's top speed's fraction, for the
+rest of its command script (flyers_update; 1 when the script starts) */
+H2_ALIGN static void cs_vehicle_speed_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (c && count > 0)
+		c->speed = MAX(0.05f, MIN(1.0f, argument_real(a[0])));
+	hs_return(thread_index, 0);
+	(void)function_index;
 }
 
 /* (cs_abort_on_combat_status <short>), (cs_abort_on_alert <boolean>): the
@@ -4197,37 +4299,31 @@ H2_ALIGN static void ai_set_active_camo_evaluate(short function_index, long thre
 	(void)function_index;
 }
 
-/* (ai_place_in_vehicle <ai> <ai>): the first placed, riding the second's
-vehicle (its free seats, gunners' then passengers') */
-H2_ALIGN static void ai_place_in_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
+/* the riders (an ai index: squads placed) placed riding the carrier's (an
+ai index) vehicle - its free seats, gunners' then passengers' */
+H2_ALIGN static void place_in_vehicle(long riders_index, long carrier_index)
 {
 	static char const *const riders[] = { "_g", "gunner", "_p", "passenger", "rider", "_d", "driver", NULL };
-	short count, squads[MAXIMUM_SQUADS], squad_count, i, k, actor_count;
-	long *a = arguments(thread_index, 2, &count, initialize);
+	short squads[MAXIMUM_SQUADS], squad_count, i, k, actor_count;
 	long actors[RT_MAXIMUM_ACTORS], vehicle = NONE;
 
-	if (!a)
-		return;
-	if (count > 1)
+	actor_count = actors_of(carrier_index, actors, RT_MAXIMUM_ACTORS);
+	for (k = 0; k < actor_count && vehicle == NONE; k++)
 	{
-		actor_count = actors_of(a[1], actors, RT_MAXIMUM_ACTORS);
-		for (k = 0; k < actor_count && vehicle == NONE; k++)
-		{
-			long unit_index = actor_get(actors[k])->meta.unit_index;
-			long parent = unit_index != NONE && object_try_and_get(unit_index) ? object_get(unit_index)->object.parent_object_index : NONE;
+		long unit_index = actor_get(actors[k])->meta.unit_index;
+		long parent = unit_index != NONE && object_try_and_get(unit_index) ? object_get(unit_index)->object.parent_object_index : NONE;
 
-			if (parent != NONE && object_try_and_get(parent) && object_get(parent)->object.type == _object_type_vehicle)
-				vehicle = parent;
-		}
+		if (parent != NONE && object_try_and_get(parent) && object_get(parent)->object.type == _object_type_vehicle)
+			vehicle = parent;
 	}
-	squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS);
+	squad_count = squads_of(riders_index, squads, MAXIMUM_SQUADS);
 	for (i = 0; i < squad_count; i++)
-	{
-		squad_place(squads[i], NONE, ((unsigned long)a[0] >> 30) == 3 ? (short)(a[0] & 0xFFFF) : NONE);
-	}
+		squad_place(squads[i], NONE, ((unsigned long)riders_index >> 30) == 3 ? (short)(riders_index & 0xFFFF) : NONE);
 	if (vehicle != NONE)
 	{
-		actor_count = actors_of(a[0], actors, RT_MAXIMUM_ACTORS);
+		short seated = 0;
+
+		actor_count = actors_of(riders_index, actors, RT_MAXIMUM_ACTORS);
 		for (k = 0; k < actor_count; k++)
 		{
 			long unit_index = actor_get(actors[k])->meta.unit_index;
@@ -4236,9 +4332,25 @@ H2_ALIGN static void ai_place_in_vehicle_evaluate(short function_index, long thr
 				seat_take(unit_index, vehicle, riders))
 			{
 				rt.vehicles_boarded++;
+				seated++;
 			}
 		}
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: ai_place_in_vehicle: %d of %d riding %s", seated, actor_count, tag_get_name(object_get(vehicle)->definition_index));
 	}
+}
+
+/* (ai_place_in_vehicle <ai> <ai>): the first placed, riding the second's
+vehicle */
+H2_ALIGN static void ai_place_in_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 2, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 1)
+		place_in_vehicle(a[0], a[1]);
 	hs_return(thread_index, 0);
 	(void)function_index;
 }
@@ -4820,6 +4932,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_shoot", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
 	{ "cs_shoot_point", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
 	{ "cs_enable_moving", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
+	{ "cs_vehicle_speed", _hs_type_void, cs_vehicle_speed_evaluate, NONE, { 0 } },
 	{ "cs_crouch", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
 	{ "cs_abort_on_damage", _hs_type_void, cs_override_evaluate, NONE, { 0 } },
 	{ "cs_teleport", _hs_type_void, cs_teleport_evaluate, NONE, { 0 } },
@@ -4844,6 +4957,263 @@ H2_ALIGN struct h2_scripts_native const *h2_ai_natives(
 {
 	*count = (long)NUMBEROF(ai_natives);
 	return ai_natives;
+}
+
+/* ---------- the runtime: scripted fliers */
+
+/* (a campaign dropship: Halo 2's Phantom and Pelican, h2_vehicles.c's
+"h2\vehicles\phantom" and "...\pelican") */
+static boolean vehicle_scripted_flier(long vehicle_index)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+	char const *name, *last;
+
+	if (!object || object->object.type != _object_type_vehicle)
+		return FALSE;
+	name = tag_get_name(object->definition_index);
+	last = name ? strrchr(name, '\\') : NULL;
+	return last && (!strcmp(last + 1, "phantom") || !strcmp(last + 1, "pelican"));
+}
+
+/* the dropship an actor pilots (NONE: none) */
+static long actor_flown_vehicle(long actor_index)
+{
+	struct actor_datum *actor;
+	struct object_datum *unit;
+	long vehicle;
+
+	if (!actor_alive(actor_index))
+		return NONE;
+	actor = actor_get(actor_index);
+	if (actor->meta.unit_index == NONE || !(unit = object_try_and_get(actor->meta.unit_index)))
+		return NONE;
+	vehicle = unit->object.parent_object_index;
+	if (vehicle == NONE || !vehicle_scripted_flier(vehicle) || unit_get(vehicle)->unit.driver_object_index != actor->meta.unit_index)
+		return NONE;
+	return vehicle;
+}
+
+/* a vehicle tag's real at an offset of this engine's vehicle (h2_vehicles.c
+writes Halo 2's driving there: its maximum forward speed 0x2F8, a tick's;
+its acceleration and deceleration 0x300 / 0x304, a tick's a tick) */
+static real vehicle_definition_real(long vehicle_index, unsigned long offset, real fallback)
+{
+	unsigned char const *definition = tag_get('vehi', object_get(vehicle_index)->definition_index);
+	real r;
+
+	if (!definition)
+		return fallback;
+	memcpy(&r, definition + offset, sizeof(r));
+	return r > 0.0f && r < 100.0f ? r : fallback;
+}
+
+/* Halo 2's dropships fly their command scripts' points (cs_fly_to, cs_fly_by:
+the pilot's craft moved there at its tag's top speed - cs_vehicle_speed's
+fraction -, accelerating and slowing at its tag's rates, slowing to stop
+at a cs_fly_to's point; facing a cs_face point, else the way it goes) and
+hover where they stopped. This engine has no pathing in the air for them:
+the craft is placed each tick along the straight line (the scripts' points
+are Halo 2's own flight paths, its fliers' flight among them is the same
+line) */
+static void flyers_update(void)
+{
+	short i, k;
+
+	/* (the dropped troops landed - on the ground a second, or 10 s gone -:
+	falling damage theirs again) */
+	for (i = 0; i < rt.dropped_count;)
+	{
+		struct biped_datum *biped = (struct biped_datum *)object_try_and_get(rt.dropped[i].unit);
+		long elapsed = game_time_get() - rt.dropped[i].time;
+
+		if (biped && biped->object.type == _object_type_biped && elapsed < 300 &&
+			(elapsed < 30 || biped->biped.airborne_ticks > 0))
+		{
+			i++;
+			continue;
+		}
+		if (biped && biped->object.type == _object_type_biped)
+			SET_FLAG(biped->unit.flags, _unit_no_falling_damage_bit, FALSE);
+		rt.dropped[i] = rt.dropped[--rt.dropped_count];
+	}
+
+	/* (each piloted dropship given a flier) */
+	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
+	{
+		struct rt_command_script *c = &rt.command_scripts[i];
+		long vehicle = c->actor_index != NONE ? actor_flown_vehicle(c->actor_index) : NONE;
+		short free_slot = NONE;
+
+		if (vehicle == NONE)
+			continue;
+		for (k = 0; k < RT_MAXIMUM_FLYERS && !(rt.flyers[k].used && rt.flyers[k].vehicle == vehicle); k++)
+		{
+			if (!rt.flyers[k].used && free_slot == NONE)
+				free_slot = k;
+		}
+		if (k == RT_MAXIMUM_FLYERS && free_slot != NONE)
+		{
+			struct rt_flyer *f = &rt.flyers[free_slot];
+
+			memset(f, 0, sizeof(*f));
+			f->used = TRUE;
+			f->vehicle = vehicle;
+			object_get_origin(vehicle, &f->hold);
+			f->holding = TRUE;
+			rt.flights++;
+		}
+	}
+	for (k = 0; k < RT_MAXIMUM_FLYERS; k++)
+	{
+		struct rt_flyer *f = &rt.flyers[k];
+		struct object_datum *object;
+		struct rt_command_script *c = NULL;
+		long driver;
+		real_point3d origin, target, next;
+		real_vector3d forward, up = { 0.0f, 0.0f, 1.0f }, step;
+		real distance, top, acceleration, deceleration, wanted;
+		boolean moving = FALSE;
+
+		if (!f->used)
+			continue;
+		object = object_try_and_get(f->vehicle);
+		/* (no craft, or no pilot - killed, or out -: its own physics, falling) */
+		driver = object && object->object.type == _object_type_vehicle ? unit_get(f->vehicle)->unit.driver_object_index : NONE;
+		if (!object || driver == NONE || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+		{
+			f->used = FALSE;
+			continue;
+		}
+		for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS && !c; i++)
+		{
+			if (rt.command_scripts[i].actor_index != NONE && actor_alive(rt.command_scripts[i].actor_index) &&
+				actor_get(rt.command_scripts[i].actor_index)->meta.unit_index == driver)
+			{
+				c = &rt.command_scripts[i];
+			}
+		}
+		object_get_origin(f->vehicle, &origin);
+		forward = object->object.forward;
+		top = vehicle_definition_real(f->vehicle, 0x2F8, 0.25f) * (c && c->speed > 0.0f ? c->speed : 1.0f);
+		acceleration = vehicle_definition_real(f->vehicle, 0x300, 0.01f);
+		deceleration = vehicle_definition_real(f->vehicle, 0x304, 0.02f);
+		if (c && (c->flags & CS_MOVE))
+		{
+			target = c->move_point;
+			f->holding = FALSE;
+			moving = TRUE;
+		}
+		else
+		{
+			if (!f->holding)
+			{
+				f->hold = origin;
+				f->holding = TRUE;
+			}
+			target = f->hold;
+		}
+		step.i = target.x - origin.x, step.j = target.y - origin.y, step.k = target.z - origin.z;
+		distance = (real)sqrt(step.i * step.i + step.j * step.j + step.k * step.k);
+		/* (its speed: up to the top, down to stop at a point it stops at) */
+		wanted = top;
+		if (!moving || !(c->flags & CS_MOVE_BY))
+			wanted = MIN(wanted, (real)sqrt(2.0f * deceleration * distance));
+		if (f->speed < wanted)
+			f->speed = MIN(wanted, f->speed + acceleration);
+		else
+			f->speed = MAX(wanted, f->speed - deceleration);
+		if (distance > 0.001f)
+		{
+			real move = MIN(f->speed, distance) / distance;
+
+			next.x = origin.x + step.i * move, next.y = origin.y + step.j * move, next.z = origin.z + step.k * move;
+			step.i *= move, step.j *= move, step.k *= move;
+		}
+		else
+		{
+			next = origin;
+			step.i = step.j = step.k = 0.0f;
+		}
+		/* (its facing: a cs_face point's, else the way it flies; turning at
+		most 90 degrees a second) */
+		{
+			real_vector3d want = forward;
+			real length, current_yaw, wanted_yaw, turn;
+
+			if (c && (c->flags & CS_FACE))
+			{
+				if (c->look_object != NONE && object_try_and_get(c->look_object))
+					object_get_origin(c->look_object, &c->look_point);
+				want.i = c->look_point.x - next.x, want.j = c->look_point.y - next.y;
+			}
+			else if (moving && f->speed > 0.02f)
+				want.i = step.i, want.j = step.j;
+			length = (real)sqrt(want.i * want.i + want.j * want.j);
+			if (length > 0.001f)
+			{
+				current_yaw = (real)atan2(forward.j, forward.i);
+				wanted_yaw = (real)atan2(want.j, want.i);
+				turn = wanted_yaw - current_yaw;
+				while (turn > (real)M_PI)
+					turn -= 2.0f * (real)M_PI;
+				while (turn < -(real)M_PI)
+					turn += 2.0f * (real)M_PI;
+				turn = MAX(-(real)M_PI / 60.0f, MIN((real)M_PI / 60.0f, turn));
+				forward.i = (real)cos(current_yaw + turn), forward.j = (real)sin(current_yaw + turn), forward.k = 0.0f;
+			}
+			else
+			{
+				length = (real)sqrt(forward.i * forward.i + forward.j * forward.j);
+				forward.i = length > 0.001f ? forward.i / length : 1.0f, forward.j = length > 0.001f ? forward.j / length : 0.0f;
+				forward.k = 0.0f;
+			}
+		}
+		/* (its troops who left it since the last tick - vehicle_unload - fall
+		to the ground unhurt, as Halo 2's jump out of a Phantom: falling damage
+		off until they land) */
+		{
+			long now[16];
+			short now_count = 0, q;
+			long child = object->object.first_child_object_index;
+
+			while (child != NONE && now_count < 16)
+			{
+				struct object_datum *o = object_get(child);
+
+				if (TEST_FLAG(_object_mask_unit, o->object.type) && child != driver)
+					now[now_count++] = child;
+				child = o->object.next_object_index;
+			}
+			for (q = 0; q < f->rider_count; q++)
+			{
+				short n;
+
+				for (n = 0; n < now_count && now[n] != f->riders[q]; n++)
+					;
+				if (n == now_count && object_try_and_get(f->riders[q]) && rt.dropped_count < (short)NUMBEROF(rt.dropped) &&
+					object_get(f->riders[q])->object.type == _object_type_biped)
+				{
+					SET_FLAG(unit_get(f->riders[q])->unit.flags, _unit_no_falling_damage_bit, TRUE);
+					rt.dropped[rt.dropped_count].unit = f->riders[q];
+					rt.dropped[rt.dropped_count++].time = game_time_get();
+				}
+			}
+			memcpy(f->riders, now, sizeof(now[0]) * now_count);
+			f->rider_count = now_count;
+		}
+		object_set_position(f->vehicle, &next, &forward, &up);
+		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 60 == 0)
+		{
+			real_point3d seat;
+
+			object_get_origin(driver, &seat);
+			platform_log("h2 ai: flier %s at %.2f %.2f %.2f facing %.2f %.2f, speed %.3f (top %.3f), %s; its pilot at %.2f %.2f %.2f",
+				tag_get_name(object->definition_index), next.x, next.y, next.z, forward.i, forward.j, f->speed, top,
+				moving ? "flying" : "hovering", seat.x, seat.y, seat.z);
+		}
+		object->object.translational_velocity = step;
+		object->object.angular_velocity.i = object->object.angular_velocity.j = object->object.angular_velocity.k = 0.0f;
+	}
 }
 
 /* a revert to a checkpoint (game_state.c, through h2_scripts.c, as soon as
@@ -4871,6 +5241,9 @@ H2_ALIGN void h2_ai_game_state_reverted(
 	}
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE;
+	for (i = 0; i < RT_MAXIMUM_FLYERS; i++)
+		rt.flyers[i].used = FALSE;
+	rt.dropped_count = 0;
 	rt.watched_count = 0;
 	rt.last_report_time = 0;
 	platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
@@ -4911,7 +5284,27 @@ H2_ALIGN void h2_ai_update(
 					char const *comma = memchr(name, ',', (size_t)(end - name));
 					size_t length = (size_t)((comma ? comma : end) - name);
 
-					for (i = 0; i < rt.squad_count; i++)
+					char const *arrow = memchr(name, '>', length);
+
+					/* ("riders>carrier": ai_place_in_vehicle's) */
+					if (arrow)
+					{
+						short rider = NONE, carrier = NONE;
+
+						for (i = 0; i < rt.squad_count; i++)
+						{
+							if (strlen(rt.squads[i].name) == (size_t)(arrow - name) && !strncmp(rt.squads[i].name, name, (size_t)(arrow - name)))
+								rider = i;
+							if (strlen(rt.squads[i].name) == length - (size_t)(arrow - name) - 1 &&
+								!strncmp(rt.squads[i].name, arrow + 1, length - (size_t)(arrow - name) - 1))
+							{
+								carrier = i;
+							}
+						}
+						if (rider != NONE && carrier != NONE)
+							place_in_vehicle(rider, carrier);
+					}
+					for (i = 0; !arrow && i < rt.squad_count; i++)
 					{
 						if (strlen(rt.squads[i].name) == length && !strncmp(rt.squads[i].name, name, length))
 							squad_place(i, NONE, NONE);
@@ -5018,9 +5411,11 @@ H2_ALIGN void h2_ai_update(
 
 			/* (one in a vehicle: from further off and higher, the vehicle seen
 			whole) */
-			real far = object_get(best->meta.unit_index)->object.parent_object_index != NONE ? 2.5f : 1.0f;
+			long parent = object_get(best->meta.unit_index)->object.parent_object_index;
+			real far = parent != NONE ? MAX(2.5f, object_get(parent)->object.bounding_sphere_radius * 0.6f) : 1.0f;
 
-			object_get_origin(best->meta.unit_index, &target);
+			/* (a vehicle's: the vehicle framed, not its rider's seat) */
+			object_get_origin(parent != NONE ? parent : best->meta.unit_index, &target);
 			at = target;
 			forward = best->input.looking_vector;
 			length = sqrtf(forward.i * forward.i + forward.j * forward.j);
@@ -5338,4 +5733,5 @@ H2_ALIGN void h2_ai_update(
 		if (c->thread_index == NONE)
 			command_script_start(c);
 	}
+	flyers_update();
 }
