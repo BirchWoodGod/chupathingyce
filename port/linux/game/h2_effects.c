@@ -1630,6 +1630,10 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 		long sprites = (long)h2_cache_read32(cache, v + 0xC);
 		int end, k;
 
+		/* (no bitmap: Halo 2's default glow - the needle's, the plasma
+		bolt's first volume) */
+		if (sheet == NONE && h2_cache_reference(cache, v + 4) == NONE)
+			sheet = h2fx_sheet_for(build, h2_cache_tag_find(cache, 'bitm', "effects\\bitmaps\\lens_flares\\light_volume"));
 		if (sheet == NONE || sprites < 1 ||
 			!h2fx_room((void **)&h2fx.volumes, &h2fx.volume_capacity, h2fx.volume_count, 8, 64, sizeof(*h2fx.volumes)))
 		{
@@ -3307,7 +3311,8 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 	}
 	for (i = first; i < h2fx.target_count; i++)
 	{
-		if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name))
+		if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name) &&
+			h2fx.targets[i].volume == NONE)
 			added++;
 	}
 	/* (no more than an object holds - 8: the tag check cut the rest
@@ -3329,7 +3334,7 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		struct h2fx_target const *t = &h2fx.targets[i];
 		unsigned long o;
 
-		if (t->kind != _h2fx_target_projectile_attachments || strcmp(t->name, name))
+		if (t->kind != _h2fx_target_projectile_attachments || strcmp(t->name, name) || t->volume != NONE)
 			continue;
 		o = block + 72 * (unsigned long)n++;
 		if (t->contrail != NONE)
@@ -3361,6 +3366,44 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 			write16(region_at(r, o + 0x30), 3);
 			write16(region_at(r, o + 0x32), 0);
 			write16(region_at(r, o + 0x34), 0);
+		}
+	}
+	/* (Halo 2's light volumes: this engine's are the object's widgets
+	(0x20 each), not its attachments - the stand-in's light volumes
+	dropped, its other widgets kept) */
+	if (own_volumes)
+	{
+		unsigned long widgets_field = root + offsetof(struct projectile_definition, object.widgets), old_widgets, widgets;
+		long old_widget_count = (long)read32(region_at(r, widgets_field)), widget_count = 0, volume_count = 0;
+		unsigned char kept_widgets[8][0x20];
+
+		old_widgets = read32(region_at(r, widgets_field + 4));
+		for (i = 0; i < old_widget_count && old_widgets && widget_count < 8; i++)
+		{
+			unsigned char *w = region_at(r, old_widgets - r->link + 0x20 * (unsigned long)i);
+
+			if (read32(w) != 'mgs2')
+				memcpy(kept_widgets[widget_count++], w, 0x20);
+		}
+		for (i = first; i < h2fx.target_count; i++)
+		{
+			if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name) &&
+				h2fx.targets[i].volume != NONE)
+				volume_count++;
+		}
+		if (widget_count + volume_count > 8)
+			volume_count = 8 - widget_count;
+		widgets = region_block(r, widgets_field, widget_count + volume_count, 0x20);
+		for (i = 0; i < widget_count && !r->b.failed; i++)
+			memcpy(region_at(r, widgets + 0x20 * (unsigned long)i), kept_widgets[i], 0x20);
+		for (i = first, n = widget_count; i < h2fx.target_count && n < widget_count + volume_count && !r->b.failed; i++)
+		{
+			struct h2fx_target const *t = &h2fx.targets[i];
+
+			if (t->kind != _h2fx_target_projectile_attachments || strcmp(t->name, name) || t->volume == NONE)
+				continue;
+			region_reference(r, widgets + 0x20 * (unsigned long)n++, 'mgs2',
+				tag_id(h2fx_light_first + h2fx.light_count + h2fx.lens_count + t->volume));
 		}
 	}
 }
@@ -3639,6 +3682,8 @@ H2_ALIGN static void h2fx_volume_write(struct region *r, unsigned long root, str
 		return;
 	o = region_at(r, root);
 	memcpy(o, v->marker, 31);
+	/* (its sprites' radius a fraction of the view's width: light_volumes.c) */
+	write16(o + 0x22, 0x8000);
 	writef(o + 0x34, v->near_fade);
 	writef(o + 0x38, v->far_fade > v->near_fade ? v->far_fade : 0.0f);
 	writef(o + 0x3C, 1.0f);
@@ -3649,8 +3694,13 @@ H2_ALIGN static void h2fx_volume_write(struct region *r, unsigned long root, str
 	writef(f + 0x10, v->offset[0]);
 	writef(f + 0x14, 1.0f);
 	writef(f + 0x18, v->offset[1] - v->offset[0]);
-	writef(f + 0x3C, v->radius[0] * h2_particle_style_size_scale());
-	writef(f + 0x40, v->radius[1] * h2_particle_style_size_scale());
+	{
+		/* (HALO_H2_LIGHT_VOLUME_SCALE: its sprites' radius times so much - tests) */
+		float k = getenv("HALO_H2_LIGHT_VOLUME_SCALE") ? (float)atof(getenv("HALO_H2_LIGHT_VOLUME_SCALE")) : 1.0f;
+
+		writef(f + 0x3C, v->radius[0] * k);
+		writef(f + 0x40, v->radius[1] * k);
+	}
 	writef(f + 0x44, 1.0f);
 	for (end = 0; end < 2; end++)
 	{
