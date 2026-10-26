@@ -2388,6 +2388,24 @@ static void main_save_map_private(
 			if (debug_game_save)
 				console_printf(FALSE, "unsafe save");
 			save_map = TRUE;
+#ifdef HALO_LINUX
+			/* port: on a Halo 2 level, an unsafe save (a script's
+			game_save_immediate, a cinematic's skip save) is not taken while
+			the game is lost (every player dead): it would bring the dead back
+			after each revert - 04b looped on one checkpoint, dying right
+			after each revert */
+			{
+				boolean h2_scripts_level(void);
+				boolean main_port_map_lost(void);
+
+				if (h2_scripts_level() && main_port_map_lost())
+				{
+					platform_log("checkpoint: an unsafe save not taken: the game is lost");
+					save_map = FALSE;
+					main_globals.saving_map = FALSE;
+				}
+			}
+#endif
 		}
 
 		if (save_map)
