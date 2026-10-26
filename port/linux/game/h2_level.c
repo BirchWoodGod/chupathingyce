@@ -12438,7 +12438,10 @@ H2_ALIGN static boolean h2_level_build_made(
 			a Marine, Johnson, an Elite...: h2_ai.h), Halo 2's place,
 			facing, BSPs and name (object_create's), its body vitality
 			(0x4C) and flags (0x50: bit 0 dead); one of a kind not made (a
-			cinematic's character, the Prophets) is left out and counted */
+			cinematic's character, the Prophets) is left out and counted.
+			Then its vehicles (0x70, 0x54 each; palette 0x78) of a kind made
+			a biped here - the Enforcer, a vehicle Halo 2's AI flies: 06a's
+			intro creates one - placed as bipeds too */
 			if (!tags.b.failed)
 			{
 				long biped_count = 0, palette_count = 0, n, placed = 0, left_out = 0, slots = 0, done_bipeds = 0;
@@ -12446,6 +12449,10 @@ H2_ALIGN static boolean h2_level_build_made(
 				long slot_tag[NUMBER_OF_H2_BIPEDS];
 				short slot_of[256], kind_of[256];
 				long palette_tag[256];
+				long vehicle_count = 0, vehicle_palette_count = 0, vehicles_placed = 0;
+				unsigned long h2_vehicles_address = 0, h2_vehicle_palette = 0;
+				short vehicle_slot_of[64];
+				long vehicle_palette_tag[64];
 
 				h2_cache_block(build->cache, scenario.address + 0x60, 0x54, &biped_count, &h2_bipeds_address);
 				if (!h2_cache_block(build->cache, scenario.address + 0x68, 0x28, &palette_count, &h2_palette))
@@ -12471,6 +12478,44 @@ H2_ALIGN static boolean h2_level_build_made(
 					if (k < slots)
 						slot_of[n] = (short)k;
 				}
+				/* (the vehicles of a biped's kind) */
+				if (!h2_cache_block(build->cache, scenario.address + 0x70, 0x54, &vehicle_count, &h2_vehicles_address) ||
+					!h2_cache_block(build->cache, scenario.address + 0x78, 0x28, &vehicle_palette_count, &h2_vehicle_palette))
+				{
+					vehicle_count = vehicle_palette_count = 0;
+				}
+				if (vehicle_palette_count > 64)
+					vehicle_palette_count = 64;
+				for (n = 0; n < vehicle_palette_count; n++)
+				{
+					long tag = h2_cache_reference(build->cache, h2_vehicle_palette + 0x28 * n);
+					short kind = tag != NONE ? h2_bipeds_for_unit_name(h2_cache_tag_name(build->cache, tag)) : NONE;
+					long made = kind != NONE ? h2_bipeds_biped_tag_planned(bipeds, kind, biped_first) : NONE;
+					long k;
+
+					vehicle_slot_of[n] = NONE;
+					vehicle_palette_tag[n] = tag;
+					if (made == NONE)
+						continue;
+					for (k = 0; k < slots && slot_tag[k] != made; k++)
+						;
+					if (k == slots && slots < NUMBER_OF_H2_BIPEDS)
+						slot_tag[slots++] = made;
+					if (k < slots)
+						vehicle_slot_of[n] = (short)k;
+				}
+				for (i = 0; i < vehicle_count; i++)
+				{
+					unsigned char const *h = h2_cache_at(build->cache, h2_vehicles_address + 0x54 * i, H2_PLACEMENT_SIZE);
+					short entry = h ? read16(h) : NONE;
+
+					if (h && !(read32(h + 4) & H2_PLACEMENT_NEVER_PLACED) && entry >= 0 && entry < vehicle_palette_count &&
+						vehicle_slot_of[entry] != NONE)
+					{
+						vehicles_placed++;
+					}
+				}
+				placed += vehicles_placed;
 				for (i = 0; i < biped_count; i++)
 				{
 					unsigned char const *h = h2_cache_at(build->cache, h2_bipeds_address + 0x54 * i, H2_PLACEMENT_SIZE);
@@ -12516,6 +12561,34 @@ H2_ALIGN static boolean h2_level_build_made(
 					writef(o + 0x48, vitality > 0.0f && vitality <= 1.0f ? vitality : 1.0f);
 					write16(o + 0x4C, read32(h + 0x50) & 1);
 				}
+				for (i = 0; vehicles_placed && i < vehicle_count && !tags.b.failed; i++)
+				{
+					unsigned char h[0x54];
+					unsigned char const *source = h2_cache_at(build->cache, h2_vehicles_address + 0x54 * i, 0x54);
+					short entry;
+					unsigned char *o;
+
+					if (!source)
+						continue;
+					memcpy(h, source, sizeof(h));
+					entry = read16(h);
+					if ((read32(h + 4) & H2_PLACEMENT_NEVER_PLACED) || entry < 0 || entry >= vehicle_palette_count ||
+						vehicle_slot_of[entry] == NONE)
+					{
+						continue;
+					}
+					o = region_at(&tags, out + 0x78 * done_bipeds++);
+					write16(o, vehicle_slot_of[entry]);
+					write16(o + 6, h2_bipeds_variant_number(build->cache, h2_bipeds_for_unit_name(h2_cache_tag_name(build->cache,
+						vehicle_palette_tag[entry])), vehicle_palette_tag[entry], read32(h + 0x34)));
+					memcpy(o + 8, h + 8, 24);
+					o[0x24] = 0xFF;
+					campaign_placement_write(o, h2_placement_bsps(h), (read32(h + 4) & H2_PLACEMENT_NOT_AUTOMATIC) != 0,
+						read16(h + 2), object_name_count);
+					writef(o + 0x48, 1.0f);
+				}
+				if (vehicles_placed)
+					platform_log("h2 level: bipeds: %ld of them vehicles of Halo 2's (the Enforcer's)", vehicles_placed);
 				platform_log("h2 level: bipeds: %ld placed (%ld kinds), %ld of kinds not made left out", placed, slots, left_out);
 			}
 		}
