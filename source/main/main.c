@@ -2448,6 +2448,24 @@ static boolean main_death_timer_expired(
 static void main_lost_map_private(
 	void)
 {
+#ifdef HALO_LINUX
+	/* port: on a Halo 2 campaign level the death camera stays on the body
+	about 6 s before the cut back to the checkpoint (the Xbox's footage: ~5 s
+	on the body, a straight cut), not 3 s */
+	{
+		boolean h2_scripts_level(void);
+
+		if (h2_scripts_level() && main_globals.loss_timer < 92)
+		{
+			long now = game_time_get();
+
+			if (now < main_loss_last_tick)
+				main_loss_last_tick = now;
+			if (now - main_loss_last_tick < 180)
+				return;
+		}
+	}
+#endif
 	if (main_death_timer_expired(
 		&main_globals.loss_timer, &main_loss_last_tick,
 		!game_time_get_paused()))
