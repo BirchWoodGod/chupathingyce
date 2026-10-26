@@ -1920,9 +1920,9 @@ acceleration (the Warthog's trans_main_destroyed: 2 at its "explosion"
 marker, facing up), taken as that velocity change (a second's) along the
 marker's facing at the marker - the body lifted there, and turned by the
 point's place about its centre of mass (the Warthog's explosion behind
-its centre: its tail kicks up). The Ghost's (3 at its cockpit, backward)
-is left out: the owner's MCC frames have its wreck where it died
-(h2_vehicle_wreck_explosion_ignore); HALO_H2_DEATH_PUSH_ALL gives it too.
+its centre: its tail kicks up). The Ghost's too (3 at its cockpit,
+backward: "it didn't jump around in the air the way it does in Halo 2", the
+owner's Oct 25 play test; HALO_H2_DEATH_PUSH_NO_SCOUT leaves it out).
 FALSE: none (HALO_H2_NO_DEATH_PUSH) */
 boolean h2_vehicle_physics_death_push(
 	long vehicle_index)
@@ -1938,7 +1938,7 @@ boolean h2_vehicle_physics_death_push(
 
 	if (!vehicle || vehicle->object.type != _object_type_vehicle || getenv("HALO_H2_NO_DEATH_PUSH") ||
 		(d = h2vp_definition_of(vehicle->definition_index)) == NULL || !d->has_death_push ||
-		(d->type == H2VP_VEHICLE_TYPE_SCOUT && !getenv("HALO_H2_DEATH_PUSH_ALL")))
+		(d->type == H2VP_VEHICLE_TYPE_SCOUT && getenv("HALO_H2_DEATH_PUSH_NO_SCOUT")))
 	{
 		return FALSE;
 	}

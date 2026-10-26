@@ -76,17 +76,27 @@ static struct
 /* Halo 2's vehicles' armor (their hlmt's damage info's material, the damage
 table's armor by it) on this engine's: each vehicle's collision materials
 take one material type (h2_vehicles.c), its own, whose material modifiers a
-damage effect made from Halo 2's has the damage table's multiplier for */
+damage effect made from Halo 2's has the damage table's multiplier for. The
+material types are ones no Halo 2 level's object has otherwise (the
+Scorpion's and the Wraith's armor is Halo 2's solid metal, which bullets,
+plasma and melee do not hurt and grenades a quarter; the others' thick
+metal); two vehicles share a type only when their armor is the same (the
+Banshee and Spectre the Ghost's: h2_damage_modifiers_write checks) */
 static struct
 {
 	char const *name;           /* (h2_vehicles.c's netgame name, its beginning) */
-	char const *vehicle;        /* its vehi */
+	char const *model;          /* its hlmt */
 	short material_type;
 } const h2d_vehicles[] =
 {
 	{ "warthog", "objects\\vehicles\\warthog\\warthog", _material_thick_metal },
 	{ "ghost", "objects\\vehicles\\ghost\\ghost", _material_hollow_metal },
 	{ "h_turret_ap", "objects\\vehicles\\h_turret_ap\\h_turret_ap", _material_thin_metal },
+	{ "scorpion", "objects\\vehicles\\scorpion\\scorpion", _material_sentinel },
+	{ "wraith", "objects\\vehicles\\wraith\\wraith", _material_monitor },
+	{ "banshee", "objects\\vehicles\\banshee\\banshee", _material_hollow_metal },
+	{ "spectre", "objects\\vehicles\\spectre\\spectre", _material_hollow_metal },
+	{ "c_turret_mp", "objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon", _material_hunter_shield },
 };
 
 /* ---------- private code (the builder) */
@@ -230,6 +240,27 @@ H2_ALIGN boolean h2_damage_info_read(struct h2_cache *cache, long object_tag, st
 	return info->found;
 }
 
+/* a Halo 2 model's (hlmt) damage info */
+H2_ALIGN static boolean h2d_model_info_read(struct h2_cache *cache, long model_tag, struct h2_damage_info *info)
+{
+	struct h2_cache_tag model;
+	long count;
+	unsigned long elements;
+
+	memset(info, 0, sizeof(*info));
+	if (model_tag == NONE || !h2_cache_tag_get(cache, model_tag, &model) ||
+		!h2_cache_block(cache, model.address + H2D_HLMT_DAMAGE_INFO, H2D_DAMAGE_INFO_SIZE, &count, &elements) || count < 1)
+	{
+		return FALSE;
+	}
+	info->body_material = h2_cache_read32(cache, elements + 0x04);
+	info->body_vitality = h2d_real(cache, elements + 0x28);
+	info->shield_vitality = h2d_real(cache, elements + 0x8C);
+	info->shield_material = h2_cache_read32(cache, elements + 0x90);
+	info->found = info->body_vitality > 0.0f;
+	return info->found;
+}
+
 H2_ALIGN float h2_damage_multiplier(struct h2_cache *cache, long damage_tag, unsigned long global_material)
 {
 	unsigned long globals = h2d_globals(cache), groups[2], armor[2];
@@ -272,15 +303,31 @@ H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_t
 		write_real((char *)modifiers + sizeof(float) * (H2_DAMAGE_RIDER_SLOT + 2), h2d_real(cache, d.address + 0x48));
 		write_real((char *)modifiers + sizeof(float) * (H2_DAMAGE_RIDER_SLOT + 3), h2d_real(cache, d.address + 0x4C));
 	}
-	/* (the vehicles' armor) */
+	/* (the vehicles' armor; a type two vehicles share has the first's) */
 	for (v = 0; v < (long)NUMBEROF(h2d_vehicles); v++)
 	{
 		struct h2_damage_info info;
 		float multiplier;
+		long w;
 
-		if (!h2_damage_info_read(cache, h2_cache_tag_find(cache, 'vehi', h2d_vehicles[v].vehicle), &info))
+		if (!h2d_model_info_read(cache, h2_cache_tag_find(cache, 'hlmt', h2d_vehicles[v].model), &info))
 			continue;
 		multiplier = h2_damage_multiplier(cache, damage_tag, info.body_material);
+		for (w = 0; w < v && h2d_vehicles[w].material_type != h2d_vehicles[v].material_type; w++)
+			;
+		if (w < v)
+		{
+			struct h2_damage_info first;
+
+			if (h2d_model_info_read(cache, h2_cache_tag_find(cache, 'hlmt', h2d_vehicles[w].model), &first) &&
+				h2_damage_multiplier(cache, damage_tag, first.body_material) != multiplier)
+			{
+				platform_log("h2 damage: %s on the %s: x%.2f, but its material type the %s's (x%.2f)", h2_cache_tag_name(cache, damage_tag),
+					h2d_vehicles[v].name, multiplier, h2d_vehicles[w].name, h2_damage_multiplier(cache, damage_tag, first.body_material));
+			}
+			if (first.found)
+				continue;
+		}
 		write_real((char *)modifiers + sizeof(float) * h2d_vehicles[v].material_type, multiplier);
 		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 damage: %s on the %s: x%.2f", h2_cache_tag_name(cache, damage_tag), h2d_vehicles[v].name, multiplier);
