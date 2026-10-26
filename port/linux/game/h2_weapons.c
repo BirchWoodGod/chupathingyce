@@ -994,6 +994,48 @@ orb's offset (a 0.01 unit throb, vertex constant 8) is left out. */
 H2_ALIGN static unsigned long h2w_root(struct region *r, unsigned long instances, long index);
 H2_ALIGN static unsigned long h2w_tag_copy(struct region *r, unsigned long from, unsigned long size, unsigned long group);
 
+/* a Halo 2 one_alpha_env shader's glass (sgla) fields filled into sh: its
+reflection the cube (its first map), tinted facing and glancing (vertex
+constants 0 and 1), its alpha blend map (its third) the diffuse map; FALSE
+if it cannot be - the powerups' shells, and the levels' glass (windows,
+canopies, visors' glass: h2_level.c) */
+H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, struct shader *sh)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, vertex_count, i;
+	unsigned long definitions, bitmaps, vertices;
+	int c;
+
+	if (!h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x4, 0xC, &bitmap_count, &bitmaps) ||
+		!h2_cache_block(cache, definitions + 0x14, 0x10, &vertex_count, &vertices) || vertex_count < 2 || bitmap_count < 3)
+	{
+		return FALSE;
+	}
+	sh->group = 'sgla';
+	for (i = 0; i < bitmap_count; i++)
+	{
+		long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
+		long made;
+
+		if (b == NONE)
+			continue;
+		if (i == 0 && bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
+			sh->cube_bitmap = made;
+		else if (i == 2 && !bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
+			sh->bitmap = made;
+	}
+	for (c = 0; c < 3; c++)
+	{
+		sh->shell_colors[0][c] = h2w_read_real(cache, vertices + 4 * c);
+		sh->shell_colors[1][c] = h2w_read_real(cache, vertices + 0x10 + 4 * c);
+	}
+	sh->shell_colors[0][3] = sh->shell_colors[1][3] = 1.0f;
+	return TRUE;
+}
+
 /* a powerup's shell shader for a Halo 2 shader of the template (its index
 in build->shaders), NONE if it is not one */
 H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, char const *template_name)
@@ -1110,29 +1152,8 @@ H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, cha
 	{
 		int c;
 
-		if (vertex_count < 2 || bitmap_count < 3)
+		if (!h2w_glass_fill(build, shader_tag, sh))
 			return NONE;
-		sh->group = 'sgla';
-		/* (its reflection: the cube, tinted facing and glancing, at the
-		template's brightness, 1; its alpha blend map the diffuse map) */
-		for (i = 0; i < bitmap_count; i++)
-		{
-			long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
-			long made;
-
-			if (b == NONE)
-				continue;
-			if (i == 0 && bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
-				sh->cube_bitmap = made;
-			else if (i == 2 && !bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
-				sh->bitmap = made;
-		}
-		for (c = 0; c < 3; c++)
-		{
-			sh->shell_colors[0][c] = v[0][c];
-			sh->shell_colors[1][c] = v[1][c];
-		}
-		sh->shell_colors[0][3] = sh->shell_colors[1][3] = 1.0f;
 		platform_log("h2 weapons: %s: glass, reflection %.2f %.2f %.2f to %.2f %.2f %.2f, cube %ld, alpha blend map %ld", sh->path,
 			sh->shell_colors[0][0], sh->shell_colors[0][1], sh->shell_colors[0][2], sh->shell_colors[1][0], sh->shell_colors[1][1],
 			sh->shell_colors[1][2], sh->cube_bitmap, sh->bitmap);

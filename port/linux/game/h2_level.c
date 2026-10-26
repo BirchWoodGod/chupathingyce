@@ -1539,6 +1539,26 @@ if none */
 static short shader_index(struct build *build, long tag);
 
 /* the shader an H2 BSP material draws with (its index), NONE if none */
+H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, struct shader *sh);
+
+/* whether a one_alpha_env shader has a cube of its own (its first map not
+a default bitmap): glass - Zanzibar's windows -, not a decal or a blur card
+over the default cube (the rocket ammunition's decal, the chaingun's
+barrels' blur), which glassy were reflective sheets */
+H2_ALIGN static boolean glass_cube_own(struct build *build, unsigned long shader_address)
+{
+	long definition_count, bitmap_count, b;
+	unsigned long definitions, bitmaps;
+
+	if (!h2_cache_block(build->cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 1)
+	{
+		return FALSE;
+	}
+	b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps));
+	return b != NONE && !strstr(h2_cache_tag_name(build->cache, b), "default_");
+}
+
 H2_ALIGN static short shader_for(struct build *build, long tag)
 {
 	short index = shader_index(build, tag);
@@ -3601,6 +3621,23 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		boolean additive = strstr(template_name, "_add") != NULL || translucent == NONE;
 		long map = additive ? emissive : translucent;
 		boolean foam = FALSE;
+
+		/* (glass - one_alpha_env: windows, canopies, the Covenant's glassy
+		domes: this engine's glass (sgla, the kit's camouflage shell's copy):
+		its cube's reflection tinted facing and glancing, added, over its
+		alpha blend map blended; drawn as one map it was a flat multiply.
+		Opt-in, HALO_H2_GLASS: Zanzibar's window panes came out pale and
+		opaque, its dark smoked panel solid - this engine's glass draws its
+		diffuse map not as Halo 2's alpha blend does; not yet matched) */
+		if (strstr(template_name, "\\transparent\\one_alpha_env") && !strstr(template_name, "one_alpha_env_") &&
+			getenv("HALO_H2_GLASS") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 level: glass %s: reflection %.2f %.2f %.2f to %.2f %.2f %.2f, cube %ld, alpha blend map %ld",
+					h2_cache_tag_name(build->cache, tag), s->shell_colors[0][0], s->shell_colors[0][1], s->shell_colors[0][2],
+					s->shell_colors[1][0], s->shell_colors[1][1], s->shell_colors[1][2], s->cube_bitmap, s->bitmap);
+			goto transparent_done;
+		}
 
 		/* (a three-channel hologram - 01b's tactical display, the bridge's
 		holo glass: its glow map's three channels each its colour, added;
@@ -6332,6 +6369,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				o = region_at(r, materials + 256 * (n - i));
 				write32(o + 0x14, material_first[n]);
 				write32(o + 0x18, m->triangle_count);
+				if (getenv("HALO_H2_DEBUG") && build->shaders[m->shader].group == 'sgla' && m->vertex_count)
+					fprintf(stderr, "h2 level: glass material %s at %.1f %.1f %.1f (%ld triangles)\n", build->shaders[m->shader].path,
+						m->centroid[0] / m->vertex_count, m->centroid[1] / m->vertex_count, m->centroid[2] / m->vertex_count, (long)m->triangle_count);
 				for (k = 0; k < 3; k++)
 					writef(o + 0x1C + 4 * k, m->vertex_count ? (float)(m->centroid[k] / m->vertex_count) : 0.0f);
 				writef(o + 0x28, 0.2f); writef(o + 0x2C, 0.2f); writef(o + 0x30, 0.2f);
