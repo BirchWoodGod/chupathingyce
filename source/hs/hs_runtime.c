@@ -1216,6 +1216,66 @@ static void hs_runtime_collect_volumes(
 		hs_runtime_collect_volumes(child, negated, volumes, count, maximum, depth + 1);
 }
 
+/* (debug) an expression written out, Lisp-like, into text (names of
+functions and scripts, trigger volumes', objects' and globals' names where
+known, numbers) */
+static void hs_runtime_expression_text(
+	long expression_index,
+	char *text,
+	long size,
+	int depth)
+{
+	struct hs_syntax_node *node;
+	long used = (long)strlen(text);
+	char const *name;
+
+	if (expression_index == NONE || used >= size - 8 || depth > 12)
+		return;
+	node = hs_syntax_get(expression_index);
+	if (TEST_FLAG(node->flags, _hs_syntax_node_primitive_bit))
+	{
+		if (TEST_FLAG(node->flags, _hs_syntax_node_global_bit))
+		{
+			short g = node->short_value;
+
+			if (g >= 0 && g < global_scenario_get()->hs_globals.count)
+				snprintf(text + used, size - used, "%s ", TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_globals, g,
+					struct hs_global)->name);
+			else
+				snprintf(text + used, size - used, "g%d ", (int)g);
+		}
+		else if (node->type == _hs_type_trigger_volume && node->short_value >= 0 &&
+			node->short_value < global_scenario_get()->trigger_volumes.count)
+			snprintf(text + used, size - used, "%s ", TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->trigger_volumes,
+				node->short_value, struct scenario_trigger_volume)->name);
+		else if (node->type == _hs_type_real)
+			snprintf(text + used, size - used, "%.2f ", (double)node->real_value);
+		else if (node->type == _hs_type_boolean)
+			snprintf(text + used, size - used, "%s ", node->boolean_value ? "true" : "false");
+		else
+			snprintf(text + used, size - used, "%ld ", (long)node->data);
+		return;
+	}
+	if (TEST_FLAG(node->flags, _hs_syntax_node_script_bit))
+	{
+		name = node->index >= 0 && node->index < global_scenario_get()->hs_scripts.count ?
+			TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, node->index, struct hs_script)->name : "?";
+		snprintf(text + used, size - used, "(%s) ", name);
+		return;
+	}
+	name = hs_runtime_node_function_name(expression_index);
+	snprintf(text + used, size - used, "(%s ", name ? name : "?");
+	{
+		long child;
+
+		for (child = hs_syntax_get(node->data)->next_node_index; child != NONE; child = hs_syntax_get(child)->next_node_index)
+			hs_runtime_expression_text(child, text, size, depth + 1);
+	}
+	used = (long)strlen(text);
+	if (used < size - 2)
+		snprintf(text + used, size - used, ") ");
+}
+
 long hs_runtime_waited_volumes(
 	short *volumes,
 	char const **scripts,
@@ -1300,6 +1360,24 @@ void hs_runtime_log_threads(
 		}
 		platform_log("hs thread %s: sleep %ld (now %ld) stack: %s", hs_thread_format(thread_index),
 			(long)thread->sleep_until, (long)game_time_get(), calls);
+		/* (what its sleep_until waits for) */
+		for (frame = thread->stack, depth = 0;
+			frame && frame != (struct hs_stack_frame *)thread->stack_data && depth < 16;
+			frame = frame->previous, depth++)
+		{
+			char const *name = frame->expression_index != NONE ? hs_runtime_node_function_name(frame->expression_index) : NULL;
+
+			if (name && !strcmp(name, "sleep_until"))
+			{
+				char text[600];
+
+				text[0] = 0;
+				hs_runtime_expression_text(hs_syntax_get(hs_syntax_get(frame->expression_index)->data)->next_node_index, text,
+					sizeof(text), 0);
+				platform_log("hs thread %s:   waits for %s", hs_thread_format(thread_index), text);
+				break;
+			}
+		}
 	}
 }
 #endif

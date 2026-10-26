@@ -633,6 +633,23 @@ void h2_cinematics_update(void)
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
 		{
+			/* (an object attached to another - 05a's Regret hologram on its
+			projector - keeps its place in its parent node's space: the world
+			place written there was transformed again, thousands of units
+			off, and halted object_compute_node_matrices) */
+			struct object_datum *object = object_get(a->object_index);
+
+			if (object->object.parent_object_index != NONE)
+			{
+				real_matrix4x3 inverse;
+				struct place world = place;
+
+				matrix4x3_inverse(object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index),
+					&inverse);
+				matrix4x3_transform_point(&inverse, &world.position, &place.position);
+				matrix4x3_transform_normal(&inverse, &world.forward, &place.forward);
+				matrix4x3_transform_normal(&inverse, &world.up, &place.up);
+			}
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
 		}
 		i++;
