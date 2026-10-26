@@ -2608,9 +2608,11 @@ static void trigger_create_projectiles(
 					{
 						real dot= PIN(dot_product3d(&forward, &data.forward), -1.0f, 1.0f);
 
-						platform_log("spread: tick %ld %s local %d trigger %d error %.3f aim error %.3f deg shot %.3f deg%s", (long)game_time_get(),
+						platform_log("spread: tick %ld %s local %d trigger %d error %.3f aim error %.3f deg shot %.3f deg%s owner %08lx %s projectile %s x%d", (long)game_time_get(),
 							tag_get_name(weapon->definition_index), (int)(owner_object_index!=NONE ? unit_get_local_player_index(owner_object_index) : NONE), (int)trigger_index, (double)trigger->error, (double)(error*57.29578f),
-							(double)(acos(dot)*57.29578), h2_dual ? " dual" : "");
+							(double)(acos(dot)*57.29578), h2_dual ? " dual" : "", (unsigned long)owner_object_index,
+							owner_object_index!=NONE ? tag_get_name(object_get(owner_object_index)->definition_index) : "-",
+							data.definition_index!=NONE ? tag_get_name(data.definition_index) : "-", (int)projectile_count);
 					}
 				}
 
