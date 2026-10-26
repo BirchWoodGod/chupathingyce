@@ -67,15 +67,17 @@ enum
 
 /* ---------- structures */
 
-/* a place: a point and its axes */
+/* a place: a point, its axes and its scale (an animation's node scale -
+x01's capital ship 0.019 of its model, the matte paintings a fifth: the
+space shots' sets are models shrunk about the camera) */
 struct place
 {
 	real_point3d position;
 	real_vector3d forward;
 	real_vector3d left;
 	real_vector3d up;
-	/* (its scale, a node's as an animation scales it - Cortana's hologram
-	in 01b's x02 -: its children's places scaled by it; 0 is 1) */
+	/* (its children's places scaled by it - Cortana's hologram in 01b's
+	x02 too; 0 is 1) */
 	real scale;
 };
 
@@ -89,6 +91,8 @@ struct track
 	struct h2_animation_pose *poses;
 	unsigned char *sets;
 	short node_count;
+	/* (a frame's scale not 1: the object's scale is the animation's) */
+	boolean scaled;
 	char (*node_names)[32];
 };
 
@@ -251,6 +255,7 @@ static boolean flag_place(short flag_index, struct place *place)
 	place->forward.i = cosf(yaw) * cosf(pitch), place->forward.j = sinf(yaw) * cosf(pitch), place->forward.k = sinf(pitch);
 	place->left.i = -sinf(yaw), place->left.j = cosf(yaw), place->left.k = 0.0f;
 	place->up.i = -cosf(yaw) * sinf(pitch), place->up.j = -sinf(yaw) * sinf(pitch), place->up.k = cosf(pitch);
+	place->scale = 1.0f;
 	return TRUE;
 }
 
@@ -267,6 +272,7 @@ static boolean object_place(long object_index, struct place *place)
 	place->left.i = place->up.j * place->forward.k - place->up.k * place->forward.j;
 	place->left.j = place->up.k * place->forward.i - place->up.i * place->forward.k;
 	place->left.k = place->up.i * place->forward.j - place->up.j * place->forward.i;
+	place->scale = 1.0f;
 	return TRUE;
 }
 
@@ -322,6 +328,13 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 			struct h2_animation_pose const *pose = &poses[(long)node_count * i];
 
 			place_from_quaternion(pose->rotation, pose->translation, &track->frames[i]);
+			/* (its root's scale, HALO_H2_CINEMATIC_NO_SCALE: none) */
+			if (pose->scale > 0.0001f && pose->scale < 10000.0f && fabsf(pose->scale - 1.0f) > 0.0001f &&
+				!getenv("HALO_H2_CINEMATIC_NO_SCALE"))
+			{
+				track->frames[i].scale = pose->scale;
+				track->scaled = TRUE;
+			}
 		}
 		track->frame_count = frame_count;
 	}
@@ -334,6 +347,12 @@ H2_ALIGN static boolean track_decode(long graph_handle, char const *name, struct
 		track->poses = poses, poses = NULL;
 		track->sets = sets, sets = NULL;
 		track->node_count = node_count;
+		/* (any node scaled: its matrices' scales the animation's) */
+		for (i = 0; i < (long)node_count * frame_count && !track->scaled && !getenv("HALO_H2_CINEMATIC_NO_SCALE"); i++)
+		{
+			if ((track->sets[i % node_count] & 4) && fabsf(track->poses[i].scale - 1.0f) > 0.0001f)
+				track->scaled = TRUE;
+		}
 		memset(track->node_names, 0, 32 * (size_t)node_count);
 		if (h2_cache_block(cache, tag.address + JMAD_NODES, JMAD_NODE_SIZE, &node_block_count, &nodes))
 		{
@@ -878,7 +897,14 @@ long h2_cinematics_object_animation(long object_index, long graph_handle, char c
 		*animation = h2_cine.objects[--h2_cine.object_count];
 		return 0;
 	}
-	if (!object_place(anchor_object, &animation->anchor) && !flag_place(anchor_flag, &animation->anchor))
+	if (anchor_flag == H2_CINEMATICS_CAMERA_ANCHOR && !object_try_and_get(anchor_object) && h2_cine.camera_active &&
+		!getenv("HALO_H2_NO_CAMERA_ANCHOR"))
+	{
+		animation->anchor = h2_cine.camera_anchor;
+		if (h2_cine.objects_missing++ < 16)
+			platform_log("h2 cinematics: %s: its anchor object is not there, the camera's anchor instead", name ? name : "?");
+	}
+	else if (!object_place(anchor_object, &animation->anchor) && !flag_place(anchor_flag, &animation->anchor))
 	{
 		/* (where it is now, its first frame there) */
 		struct place here, first = animation->track.frames[0];
@@ -1111,6 +1137,11 @@ void h2_cinematics_update(void)
 				normalize3d(&place.up);
 			}
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
+			/* (its scale the animation's: Halo 2's cinematic sets are models
+			shrunk by their animations - x01's ships and matte paintings;
+			drawn whole size, the camera stood inside them) */
+			if (a->track.scaled)
+				object_get(a->object_index)->object.scale = place.scale;
 		}
 		i++;
 	}

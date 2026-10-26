@@ -29,7 +29,7 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 9,
+	H2_MENU_FILE_VERSION = 11,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -71,6 +71,8 @@ enum
 	H2_MENU_SCREEN_SP_PAUSE,
 	/* (a dialog over the main menu, as Halo 2's: CAMPAIGN OPTIONS) */
 	H2_MENU_SCREEN_CAMPAIGN_OPTIONS,
+	/* (the profile's Subtitles: on or off - game.h2_subtitles) */
+	H2_MENU_SCREEN_SUBTITLES,
 	H2_MENU_SCREENS,
 	/* (the owner of the game shell's background - its frame and its
 	scrolling bands -, drawn under every screen but the main menu) */
@@ -148,16 +150,21 @@ struct h2_menu_file_animation
 	float alpha[2];             /* first and last keyframes' */
 };
 
-/* an element's animation as its screen opens - Halo 2's transition in:
-its keyframes evenly over its period, each an alpha and an offset (x, y
+/* an element's animations as its screen opens and closes - Halo 2's
+transitions in and out: each's keyframes evenly over its period, each an alpha and an offset (x, y
 in the screen's units; z away from the viewer, drawn at the projection
 plane's distance over its own) */
-struct h2_menu_file_motion
+struct h2_menu_file_motion_keys
 {
 	long period;                /* milliseconds (0: none) */
 	short count, unused;
 	float alpha[H2_MENU_MOTION_KEYFRAMES];
 	float x[H2_MENU_MOTION_KEYFRAMES], y[H2_MENU_MOTION_KEYFRAMES], z[H2_MENU_MOTION_KEYFRAMES];
+};
+
+struct h2_menu_file_motion
+{
+	struct h2_menu_file_motion_keys in, out;  /* (as its screen opens; as it closes) */
 };
 
 struct h2_menu_file_skin

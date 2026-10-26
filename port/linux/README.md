@@ -274,7 +274,7 @@ the setting for one start of the game. It has priority over the file.
 | `display.window_scale` | `2` | `HALO_WINDOW_SCALE` | The size of the window, as a multiple of 640x480. You can change the size of the window. |
 | `display.window_aspect` | `true` | `HALO_WINDOW_ASPECT` | A window takes the desktop's shape and the game draws the window's shape at its resolution (a 16:9 window: a 16:9 picture); `false` draws 640x480. |
 | `game.h2_blue_windshield` | `false` | `HALO_H2_BLUE_WINDSHIELD` | Halo 2 levels: a vehicle's windshield as the blue-violet sheet of the earlier builds instead of Halo 2's tinted glass (the level is made again). |
-| `game.h2_subtitles` | `false` | `HALO_H2_SUBTITLES` | Halo 2 levels: the cutscenes' and the characters' subtitles shown. Off, as Halo 2's profiles start. |
+| `game.h2_subtitles` | `"auto"` | `HALO_H2_SUBTITLES` | Halo 2 levels: the cutscenes' and the characters' subtitles - `"on"`, `"off"` or `"auto"` (Halo 2's Automatic, its default: none while the voices play, as the Xbox shows). |
 | `display.hud_scale` | `1.0` | `HALO_HUD_SCALE` | The Halo 2 HUD's size: 1.0 is Halo 2's own; 0.75 to 1.5. |
 | `display.vsync` | `true` | `HALO_NO_VSYNC=1` sets `false` | `true`: each frame waits for the display. |
 | `display.interpolation` | `true` | `HALO_INTERPOLATION` | `true`: one frame for each refresh of the display. `false`: 30 frames each second, as on the Xbox. Refer to "Frame rate". |
