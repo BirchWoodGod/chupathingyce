@@ -3322,6 +3322,8 @@ void h2_scripts_game_state_reverted(void)
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;
 	h2_cinematics_reset();
+	/* (the AI's command scripts and orders: h2_ai.c) */
+	h2_ai_game_state_reverted();
 }
 
 void h2_scripts_set_bsp_switcher(

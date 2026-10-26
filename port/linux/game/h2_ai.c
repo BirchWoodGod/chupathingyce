@@ -1751,6 +1751,10 @@ struct rt_squad
 	long last_vehicle;    /* the vehicle its last placement made (gunners and passengers ride it) */
 	/* the reference frame each location is in (NONE: the world's) */
 	short location_frames[MAXIMUM_CE_STARTING_LOCATIONS];
+	/* (its placement scripts: each location's command script, else the
+	squad's - the scenario's script index, NONE) */
+	short location_scripts[MAXIMUM_CE_STARTING_LOCATIONS];
+	short script;
 	short placed;         /* actors placed so far (ai_spawn_count) */
 	short living_seen;    /* (the log: deaths) */
 	short order;          /* its order now (NONE) */
@@ -1829,6 +1833,7 @@ struct rt_command_script
 	long look_object;     /* (cs_face_object...: NONE) */
 	short abort_status;   /* (cs_abort_on_combat_status: NONE) */
 	real body_vitality;
+	real speed;           /* (cs_vehicle_speed: its vehicle's top speed's fraction) */
 };
 
 static struct
@@ -1869,6 +1874,7 @@ static struct
 	long reverts;
 	long sections_broken;
 	long vehicles_made, vehicles_boarded;
+	long placement_scripts;
 	/* (ai_cannot_die, object_cannot_die) the objects hurt but not killed */
 	long cannot_die[64];
 	short cannot_die_count;
@@ -2436,6 +2442,25 @@ H2_ALIGN static long vehicle_tag_of(struct h2_cache *cache, struct h2_cache_tag 
 	return tag_loaded('vehi', ce_name);
 }
 
+/* (a squad's or starting location's placement script: its name, 32
+characters, and its index in the scenario's scripts - 0x1B8, 0x28 each, the
+type at 0x20 - kept where the name is not empty and the script is a command
+script; Halo 2's squad_valid_command_script. This engine's scripts are
+Halo 2's in their order, h2_scripts.c) */
+H2_ALIGN static short command_script_valid(struct h2_cache *cache, struct h2_cache_tag const *scenario, char const *name, short index)
+{
+	long count;
+	unsigned long scripts;
+	unsigned char const *script;
+
+	if (!name[0] || index < 0 || !h2_cache_block(cache, scenario->address + 0x1B8, 0x28, &count, &scripts) || index >= count ||
+		!(script = h2_cache_at(cache, scripts + 0x28 * (unsigned long)index, 0x28)) || get16(script + 0x20) != 5)
+	{
+		return NONE;
+	}
+	return index;
+}
+
 H2_ALIGN void h2_ai_map_loaded(
 	char const *map_name)
 {
@@ -2483,13 +2508,15 @@ H2_ALIGN void h2_ai_map_loaded(
 				location_count = 0;
 			s->location_count = (short)MIN(location_count, MAXIMUM_CE_STARTING_LOCATIONS);
 			s->last_vehicle = NONE;
+			s->script = command_script_valid(cache, &scenario, (char const *)squad + 0x50, get16(squad + 0x70));
 			for (k = 0; k < s->location_count; k++)
 			{
-				unsigned char const *l = h2_cache_at(cache, locations + H2_STARTING_LOCATION_SIZE * k, 0x2C);
+				unsigned char const *l = h2_cache_at(cache, locations + H2_STARTING_LOCATION_SIZE * k, H2_STARTING_LOCATION_SIZE);
 
 				s->location_vehicles[k] = NONE;
 				s->location_seats[k] = 7;
 				s->location_frames[k] = NONE;
+				s->location_scripts[k] = l ? command_script_valid(cache, &scenario, (char const *)l + 0x40, get16(l + 0x60)) : NONE;
 				if (l)
 				{
 					short vehicle = get16(l + 0x28);
@@ -2820,6 +2847,18 @@ static void point_resolve(real_point3d const *point, short *cluster_index, long 
 		*surface_index = collision.surface_index;
 		if (*cluster_index == NONE)
 			*cluster_index = collision.location.cluster_index;
+		return;
+	}
+	/* (a point on Halo 2's instanced geometry - an object here: the
+	structure's floor under it stands in, as bipeds.c's pathfinding surface
+	does for an actor standing there) */
+	down.k = -4.0f;
+	if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit), &start, &down,
+		NONE, &collision))
+	{
+		*surface_index = collision.surface_index;
+		if (*cluster_index == NONE)
+			*cluster_index = collision.location.cluster_index;
 	}
 }
 
@@ -2962,6 +3001,8 @@ H2_ALIGN static void squad_vehicle_board(struct rt_squad *s, short location, lon
 			seated ? "boarded" : "made, no seat taken", seat);
 }
 
+static boolean command_script_run(long actor_index, short script, long caller_thread);
+
 H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 {
 	struct rt_squad *s = &rt.squads[h2_squad];
@@ -3043,6 +3084,17 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		}
 		if (location != NONE)
 			squad_vehicle_board(s, location, actor->meta.unit_index);
+		/* (its placement script: its location's, else its squad's - Halo 2
+		runs it as the actor's command script when it is placed) */
+		{
+			short script = location != NONE && s->location_scripts[location] != NONE ? s->location_scripts[location] : s->script;
+
+			if (script != NONE)
+			{
+				command_script_run(iterator.actor_index, script, NONE);
+				rt.placement_scripts++;
+			}
+		}
 		/* (debug: the weapon its variant gives and whether its unit's graph
 		takes it, once a squad) */
 		if (getenv("HALO_H2_AI_DEBUG") && placed == 1)
@@ -3299,6 +3351,9 @@ H2_ALIGN static void ai_each_evaluate(short function_index, long thread_index, b
 /* a squad given an order: its firing positions those of the order's letter
 (the builder lettered each order a squad may be given); FALSE if the
 squad has none for it */
+static struct rt_command_script *command_script_of_actor(long actor_index);
+static void actor_guard_refresh(long actor_index);
+
 static boolean squad_order_set(short h2_squad, short order)
 {
 	struct rt_squad *s = &rt.squads[h2_squad];
@@ -3325,10 +3380,22 @@ static boolean squad_order_set(short h2_squad, short order)
 	s->order = order;
 	s->order_time = game_time_get();
 	memset(s->ending_true_since, 0xFF, sizeof(s->ending_true_since));
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: %s given order %d (letter %d)", s->name, order, letter);
 	if (letter == NONE)
 		return FALSE;
 	for (k = 0; k < MAXIMUM_NUMBER_OF_FIRING_POSITION_GROUPS; k++)
 		squad->firing_position_groups[k] = 1UL << letter;
+	{
+		long actors[RT_MAXIMUM_ACTORS];
+		short count = actors_of(squad_reference(h2_squad), actors, RT_MAXIMUM_ACTORS), n;
+
+		for (n = 0; n < count; n++)
+		{
+			if (!command_script_of_actor(actors[n]))
+				actor_guard_refresh(actors[n]);
+		}
+	}
 	return TRUE;
 }
 
@@ -3606,10 +3673,27 @@ static struct rt_command_script *command_script_of_thread(long thread_index)
 	return NULL;
 }
 
+/* an actor guarding looks for a firing position again (its squad's order's,
+squad_order_set): Halo 2's actor goes to its order's area when its command
+script ends or its order changes; this engine's guard keeps the position it
+chose - or, finding none then, the place it stands - until something else
+moves it */
+static void actor_guard_refresh(long actor_index)
+{
+	struct actor_datum *actor;
+
+	if (!actor_alive(actor_index))
+		return;
+	actor = actor_get(actor_index);
+	if (actor->state.action == _actor_action_guard)
+		actor->state.action_data.guard.find_new_guard_position = TRUE;
+}
+
 static void command_script_end(struct rt_command_script *c)
 {
 	if (c->thread_index != NONE)
 		hs_runtime_thread_end(c->thread_index);
+	actor_guard_refresh(c->actor_index);
 	memset(c, 0, sizeof(*c));
 	c->actor_index = NONE;
 	c->thread_index = NONE;
@@ -3626,6 +3710,50 @@ static void command_script_start(struct rt_command_script *c)
 		rt.command_scripts_run++;
 }
 
+/* an actor given a command script (its running one ended - unless that is
+the thread asking, caller_thread -); FALSE: no room for another */
+static boolean command_script_run(long actor_index, short script, long caller_thread)
+{
+	struct rt_command_script *c;
+	short i, waiting = 0;
+
+	if (!actor_alive(actor_index))
+		return TRUE;
+	c = command_script_of_actor(actor_index);
+	if (c)
+	{
+		/* (its own running script asks again: left as it is) */
+		if (caller_thread != NONE && c->thread_index != NONE &&
+			DATUM_INDEX_TO_ABSOLUTE_INDEX(c->thread_index) == DATUM_INDEX_TO_ABSOLUTE_INDEX(caller_thread))
+		{
+			return TRUE;
+		}
+		command_script_end(c);
+	}
+	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS && rt.command_scripts[i].actor_index != NONE; i++)
+		;
+	if (i == RT_MAXIMUM_COMMAND_SCRIPTS)
+		return FALSE;
+	c = &rt.command_scripts[i];
+	memset(c, 0, sizeof(*c));
+	c->actor_index = actor_index;
+	c->thread_index = NONE;
+	c->script = script;
+	c->move_surface = NONE;
+	c->look_object = NONE;
+	c->abort_status = NONE;
+	c->speed = 1.0f;
+	c->body_vitality = object_get(actor_get(actor_index)->meta.unit_index)->object.body_vitality;
+	command_script_start(c);
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: command script %d for actor %lx: thread %lx", c->script, c->actor_index, c->thread_index);
+	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
+		waiting += rt.command_scripts[i].actor_index != NONE && rt.command_scripts[i].thread_index == NONE;
+	if (waiting > rt.command_scripts_waiting_max)
+		rt.command_scripts_waiting_max = waiting;
+	return TRUE;
+}
+
 /* (cs_run_command_script <ai> <script>), cs_queue_command_script and
 cs_stack_command_script (no queue here: the script runs now) */
 H2_ALIGN static void cs_run_command_script_evaluate(short function_index, long thread_index, boolean initialize)
@@ -3639,39 +3767,8 @@ H2_ALIGN static void cs_run_command_script_evaluate(short function_index, long t
 	actor_count = count > 1 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
 	for (k = 0; k < actor_count; k++)
 	{
-		struct rt_command_script *c;
-		short i, waiting = 0;
-
-		if (!actor_alive(actors[k]))
-			continue;
-		c = command_script_of_actor(actors[k]);
-		if (c)
-		{
-			/* (its own running script asks again: left as it is) */
-			if (c->thread_index != NONE && DATUM_INDEX_TO_ABSOLUTE_INDEX(c->thread_index) == DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index))
-				continue;
-			command_script_end(c);
-		}
-		for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS && rt.command_scripts[i].actor_index != NONE; i++)
-			;
-		if (i == RT_MAXIMUM_COMMAND_SCRIPTS)
+		if (!command_script_run(actors[k], argument_short(a[1]), thread_index))
 			break;
-		c = &rt.command_scripts[i];
-		memset(c, 0, sizeof(*c));
-		c->actor_index = actors[k];
-		c->thread_index = NONE;
-		c->script = argument_short(a[1]);
-		c->move_surface = NONE;
-		c->look_object = NONE;
-		c->abort_status = NONE;
-		c->body_vitality = object_get(actor_get(actors[k])->meta.unit_index)->object.body_vitality;
-		command_script_start(c);
-		if (getenv("HALO_H2_AI_DEBUG"))
-			platform_log("h2 ai: command script %d for actor %lx: thread %lx", c->script, c->actor_index, c->thread_index);
-		for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
-			waiting += rt.command_scripts[i].actor_index != NONE && rt.command_scripts[i].thread_index == NONE;
-		if (waiting > rt.command_scripts_waiting_max)
-			rt.command_scripts_waiting_max = waiting;
 	}
 	hs_return(thread_index, 0);
 	(void)function_index;
@@ -4749,6 +4846,37 @@ H2_ALIGN struct h2_scripts_native const *h2_ai_natives(
 	return ai_natives;
 }
 
+/* a revert to a checkpoint (game_state.c, through h2_scripts.c, as soon as
+the checkpoint is read - before the level's scripts run again that tick):
+the game's state is the checkpoint's - its actors and threads - so what was
+kept here of the later one goes */
+H2_ALIGN void h2_ai_game_state_reverted(
+	void)
+{
+	short i;
+
+	if (!rt.loaded)
+		return;
+	rt.reverts++;
+	for (i = 0; i < rt.squad_count; i++)
+	{
+		rt.squads[i].living_seen = 0;
+		rt.squads[i].order = NONE;
+	}
+	for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
+	{
+		memset(&rt.command_scripts[i], 0, sizeof(rt.command_scripts[i]));
+		rt.command_scripts[i].actor_index = NONE;
+		rt.command_scripts[i].thread_index = NONE;
+	}
+	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
+		rt.actor_location[i] = NONE;
+	rt.watched_count = 0;
+	rt.last_report_time = 0;
+	platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
+	rt.last_update_time = game_time_get();
+}
+
 H2_ALIGN void h2_ai_update(
 	void)
 {
@@ -4757,28 +4885,9 @@ H2_ALIGN void h2_ai_update(
 	bsp_pending_update();
 	if (!rt.loaded || !table_build())
 		return;
-	/* (a revert to a checkpoint: the game's state is the checkpoint's - its
-	actors and threads - so what was kept here of the later one goes) */
+	/* (a revert this side did not hear of: let go now) */
 	if (game_time_get() < rt.last_update_time)
-	{
-		rt.reverts++;
-		for (i = 0; i < rt.squad_count; i++)
-		{
-			rt.squads[i].living_seen = 0;
-			rt.squads[i].order = NONE;
-		}
-		for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
-		{
-			memset(&rt.command_scripts[i], 0, sizeof(rt.command_scripts[i]));
-			rt.command_scripts[i].actor_index = NONE;
-			rt.command_scripts[i].thread_index = NONE;
-		}
-		for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
-			rt.actor_location[i] = NONE;
-		rt.watched_count = 0;
-		rt.last_report_time = 0;
-		platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
-	}
+		h2_ai_game_state_reverted();
 	rt.last_update_time = game_time_get();
 	/* (tests) HALO_H2_AI_TEST_PLACE="tick:squad,squad;tick:...": those squads
 	placed as ai_place places them, at that tick of the level */
@@ -5037,9 +5146,9 @@ H2_ALIGN void h2_ai_update(
 		{
 			rt.last_report_time = game_time_get();
 			platform_log("h2 ai: %ld actors living, %ld fighting, %ld died so far (%ld killed by players, %ld by the AI; players killed %ld); "
-				"%ld command scripts run (cs_go_to %ld there, %ld given up), %ld orders given, %ld ended; vehicles %ld (%ld riders); "
+				"%ld command scripts run (%ld placement scripts; cs_go_to %ld there, %ld given up), %ld orders given, %ld ended; vehicles %ld (%ld riders); "
 				"lines %ld spoken, %ld not heard", living_total, fighting, rt.deaths,
-				rt.kills_by_player, rt.kills_by_ai, rt.player_deaths, rt.command_scripts_run, rt.go_to_arrived, rt.go_to_timed_out,
+				rt.kills_by_player, rt.kills_by_ai, rt.player_deaths, rt.command_scripts_run, rt.placement_scripts, rt.go_to_arrived, rt.go_to_timed_out,
 				rt.orders_set, rt.orders_ended, rt.vehicles_made, rt.vehicles_boarded, rt_dialogue.played, rt_dialogue.not_played);
 			if (getenv("HALO_H2_AI_DEBUG"))
 			{
@@ -5055,10 +5164,15 @@ H2_ALIGN void h2_ai_update(
 
 					if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index))
 						object_get_origin(actor->meta.unit_index, &origin);
-					platform_log("h2 ai:   actor cluster %d pathfinding surface %ld destination type %d at destination %d moving %d",
+					platform_log("h2 ai:   actor cluster %d pathfinding surface %ld destination type %d at destination %d moving %d; "
+						"guard location %d (new %d, wait %d), firing position %d",
 						actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index) ?
 						object_get(actor->meta.unit_index)->object.location.cluster_index : -2, actor->input.pathfinding_surface_index,
-						actor->control.path.destination_orders.destination_type, actor->control.path.at_destination, actor->control.moving);
+						actor->control.path.destination_orders.destination_type, actor->control.path.at_destination, actor->control.moving,
+						actor->state.action == _actor_action_guard ? actor->state.action_data.guard.guard_location_type : -1,
+						actor->state.action == _actor_action_guard ? actor->state.action_data.guard.find_new_guard_position : -1,
+						actor->state.action == _actor_action_guard ? actor->state.action_data.guard.wait_ticks : -1,
+						actor->firing_positions.current_position_index);
 					if (actor->meta.unit_index != NONE && object_try_and_get(actor->meta.unit_index))
 					{
 						/* what is underfoot: the structure, and anything */
@@ -5197,6 +5311,7 @@ H2_ALIGN void h2_ai_update(
 		}
 		if (c->thread_index != NONE && !hs_runtime_thread_alive(c->thread_index))
 		{
+			actor_guard_refresh(c->actor_index);
 			memset(c, 0, sizeof(*c));
 			c->actor_index = NONE;
 			c->thread_index = NONE;

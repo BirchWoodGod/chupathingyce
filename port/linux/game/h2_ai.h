@@ -117,6 +117,8 @@ void h2_ai_map_loaded(
 	char const *map_name);
 
 /* a tick of the game (the orders' endings, the command scripts) */
+void h2_ai_game_state_reverted(
+	void);
 void h2_ai_update(
 	void);
 
