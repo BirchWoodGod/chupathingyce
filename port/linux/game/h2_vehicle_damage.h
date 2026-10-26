@@ -115,6 +115,9 @@ struct h2vd_definition
 
 /* (the builder) a converted vehicle's damage, kept for the level */
 void h2_vehicle_damage_define(struct h2vd_definition const *definition);
+/* (the builder) a vehicle's (its tag's) name in Halo 2's words */
+void h2_vehicle_prompt_name_define(char const *vehicle, char const *name);
+void h2_vehicle_prompt_names_clear(void);
 /* (the builder) the definitions forgotten: a new level is being made */
 void h2_vehicle_damage_definitions_clear(void);
 

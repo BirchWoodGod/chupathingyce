@@ -1660,6 +1660,10 @@ static void hud_messaging_draw_dual_wield_prompt(
 #ifdef HALO_LINUX
 /* (hud.c) the local player's swap prompt is for an ally's weapon */
 boolean hud_h2_ally_swap[MAXIMUM_LOCAL_PLAYERS];
+/* (hud.c) the local player's prompt's object's name in Halo 2's words (a
+vehicle's; NULL: its own text) */
+wchar_t const *hud_h2_object_name[MAXIMUM_LOCAL_PLAYERS];
+short hud_h2_object_name_index[MAXIMUM_LOCAL_PLAYERS];     /* (the string it stands for: the object's own name's) */
 #endif
 
 void hud_messaging_update(
@@ -1964,6 +1968,15 @@ void hud_messaging_update(
 
 										if (string_index != NONE)
 										{
+#ifdef HALO_LINUX
+											if (hud_h2_object_name[render.local_player_index] &&
+												string_index == hud_h2_object_name_index[render.local_player_index] &&
+												!state_message->info[custom_index].text.uses_scenario_names)
+											{
+												render_state_text(&line_bounds, &line_cursor, hud_h2_object_name[render.local_player_index], FALSE);
+											}
+											else
+#endif
 											if (state_message->info[custom_index].text.uses_scenario_names)
 											{
 												match_vassert(
