@@ -3722,6 +3722,20 @@ void unit_animation_start_action(
 			}
 			unit->unit.animation.action_animation.frame_index = 0;
 			unit->unit.animation.action = (char)action;
+#ifdef HALO_LINUX
+			/* port: (HALO_LOG_UNIT_ANIMATIONS) a player's action and its animation's kind */
+			if (getenv("HALO_LOG_UNIT_ANIMATIONS") && unit->unit.player_index != NONE &&
+				VALID_INDEX(unit->unit.animation.action_animation.index, animation_graph->animations.count))
+			{
+				struct animation const *played = TAG_BLOCK_GET_ELEMENT(&animation_graph->animations,
+					unit->unit.animation.action_animation.index, struct animation);
+				void platform_log(char const *format, ...);
+
+				platform_log("unit animation: unit %08lx action %d plays %d '%s' (type %d, %d frames)", (unsigned long)unit_index,
+					(int)action, (int)unit->unit.animation.action_animation.index, played->name, (int)played->type,
+					(int)played->frame_count);
+			}
+#endif
 		}
 	}
 
@@ -12396,6 +12410,15 @@ void unit_preprocess_node_orientations(
 		(animation = unit_animation_get_fitting(animation_graph,
 			unit->unit.animation.action_animation.index, model_node_count)) != NULL)
 	{
+#ifdef HALO_LINUX
+		/* port: (a made Halo 2 level's player graph) Halo 2's overlay actions -
+		the dual wielding reload and ready - played as overlays over the body,
+		as Halo 2 does; every other graph's action as before (a replacement:
+		an overlay there plays nothing) */
+		if (animation->type == _animation_overlay && unit_h2_graph(unit_definition->object.animation_graph.index))
+			overlay_animation_apply(animation, unit->unit.animation.action_animation.frame_index, node_orientations);
+		else
+#endif
 		replacement_animation_apply(
 			animation,
 			unit->unit.animation.action_animation.frame_index,

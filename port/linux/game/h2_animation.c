@@ -1195,8 +1195,11 @@ static struct
 	{ 17, "land_soft", _make_base },
 	{ 18, "land_hard", _make_base },
 	{ 20, "throw_grenade", _make_base },
-	{ 23, "ready", _make_replacement },
-	{ 24, "put_away", _make_replacement },
+	/* (Halo 2's kind kept, as its action channel plays it - units.c
+	plays an overlay there for a Halo 2 graph: the dual class's ready is an
+	overlay, the others' replacements) */
+	{ 23, "ready", _make_as_is },
+	{ 24, "put_away", _make_as_is },
 	{ 25, "aim_still_up", _make_overlay },
 	{ 26, "aim_move_up", _make_overlay },
 	{ 26, "aim_still_up", _make_overlay },
@@ -1212,11 +1215,12 @@ static struct
 	{ 42, "melee_strike_1", _make_base },
 	/* (a sword's lunge, units/bipeds.c biped_melee_animation: the class's
 	slots no player otherwise plays - its dash in the leap's start and
-	airborne, its lunge in the leap's melee and the continuous melee) */
-	{ 48, "melee_dash", _make_overlay },
-	{ 49, "melee_dash_airborne", _make_overlay },
-	{ 50, "melee_lunge", _make_overlay },
-	{ 46, "melee_lunge_airborne", _make_overlay },
+	airborne, its lunge in the leap's melee and the continuous melee; Halo
+	2's replacements, played in the action channel) */
+	{ 48, "melee_dash", _make_as_is },
+	{ 49, "melee_dash_airborne", _make_as_is },
+	{ 50, "melee_lunge", _make_as_is },
+	{ 46, "melee_lunge_airborne", _make_as_is },
 	{ 48, "leap_start", _make_base },
 	{ 49, "leap_airborne", _make_base },
 	{ 50, "leap_melee", _make_base },
@@ -1237,17 +1241,21 @@ static struct
 	short make;
 } const type_names[] =
 {
-	{ 0, "reload_1", _make_replacement },
-	{ 1, "reload_2", _make_replacement },
+	/* (the reloads as Halo 2 has them: a single weapon's a replacement, the
+	dual class's an overlay - played over whatever the body does; units.c
+	plays an overlay in the action channel for a Halo 2 graph) */
+	{ 0, "reload_1", _make_as_is },
+	{ 1, "reload_2", _make_as_is },
 	{ 2, "chamber_1", _make_overlay },
 	{ 3, "chamber_2", _make_overlay },
 	{ 4, "fire_1", _make_overlay },
 	{ 5, "fire_2", _make_overlay },
 	{ 6, "charged_1", _make_overlay },
 	{ 7, "charged_2", _make_overlay },
-	{ 8, "melee_strike_1", _make_overlay },
-	{ 9, "overheated", _make_overlay },
-	{ 9, "overheating", _make_overlay },
+	/* (Halo 2's replacements: the strike over the legs, the overheat) */
+	{ 8, "melee_strike_1", _make_as_is },
+	{ 9, "overheated", _make_as_is },
+	{ 9, "overheating", _make_as_is },
 	/* (Halo 2's own, after this engine's: units.c, units.h's
 	_unit_weapon_type_animation_h2_* - the grip held whatever the unit
 	does, as Halo 2 has it (a replacement of the fingers, or an overlay);
