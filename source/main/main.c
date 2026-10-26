@@ -6100,7 +6100,32 @@ static void main_test_commands_update(
 			long tag_index, definition_index = NONE;
 			struct tag_iterator tags;
 
-			if (sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
+			/* ("@effect name ahead D [up]": where the first local player's
+			view meets the world within D world units (else D along it), up
+			above that) */
+			float ahead = 0.0f, up = 0.0f;
+			boolean on_ground = sscanf(commands[index].command + 8, "%95s ahead %f %f", name, &ahead, &up) >= 2;
+
+			if (on_ground)
+			{
+				struct observer_result const *camera = observer_get_camera(0);
+				real_vector3d ray;
+				struct collision_result collision;
+				real reach = ahead;
+
+				ray.i = camera->forward.i * ahead;
+				ray.j = camera->forward.j * ahead;
+				ray.k = camera->forward.k * ahead;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&camera->position, &ray, NONE, &collision))
+				{
+					reach = ahead * collision.t - 0.05f;
+				}
+				x = camera->position.x + camera->forward.i * reach;
+				y = camera->position.y + camera->forward.j * reach;
+				z = camera->position.z + camera->forward.k * reach + up;
+			}
+			if (on_ground || sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
 			{
 				char *plus;
 
