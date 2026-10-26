@@ -5373,6 +5373,10 @@ static void flyers_update(void)
 		if (biped && biped->object.type == _object_type_biped && elapsed < 300 &&
 			(elapsed < 30 || biped->biped.airborne_ticks > 0))
 		{
+			/* (down the craft's gravity lift: Halo 2's troops sink out of a
+			Phantom's belly, not fall - 3 wu a second at most) */
+			if (biped->object.translational_velocity.k < -0.1f)
+				biped->object.translational_velocity.k = -0.1f;
 			i++;
 			continue;
 		}
@@ -5514,9 +5518,9 @@ static void flyers_update(void)
 				forward.k = 0.0f;
 			}
 		}
-		/* (its troops who left it since the last tick - vehicle_unload - fall
-		to the ground unhurt, as Halo 2's jump out of a Phantom: falling damage
-		off until they land) */
+		/* (its troops who left it since the last tick - vehicle_unload - come
+		down to the ground unhurt, as Halo 2's out of a Phantom's lift: falling
+		damage off until they land, their fall slowed) */
 		{
 			long now[16];
 			short now_count = 0, q;
