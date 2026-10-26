@@ -115,6 +115,11 @@ void h2_script_text_objectives_clear(void);
 
 /* (render_objects.c) whether object_hide hid the object or what carries it */
 boolean h2_scripts_object_hidden(long object_index);
+/* whether an object is lit by Halo 2's cinematic lighting (it or what it is
+attached to: object_uses_cinematic_lighting), and its lights: the ambient,
+the primary's and secondary's travel directions and colours */
+boolean h2_scripts_cinematic_lighting(long object_index, float ambient[3], float primary_direction[3], float primary[3],
+	float secondary_direction[3], float secondary[3]);
 void h2_scripts_dispose_from_old_map(void);
 
 /* the level's own map, open while it is played (NULL: none) */

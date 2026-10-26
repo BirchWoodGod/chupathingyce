@@ -3057,6 +3057,10 @@ static void build_distant_lights(
 			lighting->distant_lights[0].color = terms[1];
 			lighting->distant_lights[1].color = terms[2];
 			lighting->shadow_color = terms[3];
+			/* (Halo 2's secondary light from the side away from the primary:
+			its direction the primary's turned back) */
+			if (h2_lighting_object_halo2())
+				lighting->distant_lights[1].direction = *radiosity_normal;
 		}
 	}
 #endif
@@ -3305,6 +3309,42 @@ void lights_prepare_for_object_static(
 	has no lightmap under them (menu_scene_objects.c) */
 	if (menu_scene_objects_lighting(object_index, lighting))
 		return;
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 cinematic's lit object: its lights the script's
+	(h2_scripts.c: cinematic_lighting_set_*), HALO_H2_CINEMATIC_LIGHT_GAIN
+	times them */
+	{
+		extern boolean h2_scripts_cinematic_lighting(long object_index, float ambient[3], float primary_direction[3],
+			float primary[3], float secondary_direction[3], float secondary[3]);
+		float ambient[3], directions[2][3], colours[2][3];
+
+		if (h2_scripts_cinematic_lighting(object_index, ambient, directions[0], colours[0], directions[1], colours[1]))
+		{
+			static float gain = -1.0f;
+			int k, c;
+
+			if (gain < 0.0f)
+				gain = getenv("HALO_H2_CINEMATIC_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_CINEMATIC_LIGHT_GAIN")) : 2.0f;
+			csmemset(lighting, 0, sizeof(struct render_lighting));
+			lighting->distant_light_count = 2;
+			for (c = 0; c < 3; c++)
+				lighting->ambient_color.n[c] = PIN(ambient[c] * gain, 0.0f, 1.0f);
+			for (k = 0; k < 2; k++)
+			{
+				for (c = 0; c < 3; c++)
+				{
+					lighting->distant_lights[k].color.n[c] = PIN(colours[k][c] * gain, 0.0f, 1.0f);
+					lighting->distant_lights[k].direction.n[c] = directions[k][c];
+				}
+			}
+			lighting->shadow_vector = lighting->distant_lights[0].direction;
+			lighting->shadow_color.red = lighting->shadow_color.green = lighting->shadow_color.blue = 1.0f;
+			lighting->reflection_tint_color.alpha = 1.0f;
+			lighting->reflection_tint_color.red = lighting->reflection_tint_color.green = lighting->reflection_tint_color.blue = 1.0f;
+			return;
+		}
+	}
+#endif
 	if (TEST_FLAG(object->object.flags, _object_static_lighting_raycast_sideways_bit))
 	{
 		SET_FLAG(flags, _distant_lighting_raycast_sideways_bit, TRUE);
@@ -3314,6 +3354,9 @@ void lights_prepare_for_object_static(
 	{
 		SET_FLAG(flags, _distant_lighting_brighten_bit, TRUE);
 	}
+#ifdef HALO_LINUX
+	h2_lighting_object_type(object->object.type);
+#endif
 	sampled = lights_distant_lighting_at_point(
 		flags,
 		&object->object.bounding_sphere_center,
