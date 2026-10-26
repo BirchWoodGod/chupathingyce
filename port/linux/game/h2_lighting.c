@@ -336,6 +336,61 @@ void h2_lighting_object_sky(float const rgb[3])
 		memcpy(h2_lighting_sky, rgb, sizeof(h2_lighting_sky));
 }
 
+static short h2_lighting_type;
+
+void h2_lighting_object_type(short type)
+{
+	h2_lighting_type = type;
+}
+
+boolean h2_lighting_object_halo2(void)
+{
+	static int halo2 = -1;
+
+	if (halo2 < 0)
+		halo2 = !getenv("HALO_H2_OBJECT_LIGHT_OLD");
+	return halo2 && h2_lighting_overbright();
+}
+
+/* Halo 2's object light (its lighting record, built from the lightmap under
+the object - a ray down - the light's colour C, its incident direction's
+length L (its directionality) and the ground's albedo A, 0.25..0.75):
+primary C (0.4 + 0.05 L) along the incident direction; secondary - from
+the other side - C towards 2 C A by L squared, times (0.4 - 0.05 L);
+ambient C (0.4 - 0.1 L) times ((k - 0.7) luma(C) + 0.7), k 1.18 for
+bipeds, vehicles and weapons, 0.75 for the rest - its scenery darker in
+shade; each clamped to 1. No sky term: Halo 2 lights an object from the
+sky only when its ray finds no ground. C is the light here times
+HALO_H2_OBJECT_LIGHT_GAIN (the light's scale against Halo 2's: chosen
+against the Xbox's and MCC's frames) */
+static void h2_lighting_halo2_terms(float const light[3], float a, float const diffuse[3], float ambient[3], float direct[3],
+	float bounce[3])
+{
+	static float gain = -1.0f;
+	float c[3], luma, k = h2_lighting_type >= 0 && h2_lighting_type <= 2 ? 1.18f : 0.75f;
+	int i;
+
+	if (gain < 0.0f)
+		gain = getenv("HALO_H2_OBJECT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_OBJECT_LIGHT_GAIN")) : 2.0f;
+	for (i = 0; i < 3; i++)
+		c[i] = light[i] * gain;
+	luma = c[0] * 0.299f + c[1] * 0.587f + c[2] * 0.114f;
+	for (i = 0; i < 3; i++)
+	{
+		float albedo = diffuse[i] < 0.25f ? 0.25f : diffuse[i] > 0.75f ? 0.75f : diffuse[i];
+		float tinted = 2.0f * c[i] * albedo, second;
+
+		tinted = tinted > 1.0f ? 1.0f : tinted;
+		second = (c[i] + (tinted - c[i]) * a * a) * (0.4f - 0.05f * a);
+		direct[i] = c[i] * (0.4f + 0.05f * a);
+		bounce[i] = second;
+		ambient[i] = c[i] * (0.4f - 0.1f * a) * ((k - 0.7f) * luma + 0.7f);
+		direct[i] = direct[i] > 1.0f ? 1.0f : direct[i];
+		bounce[i] = bounce[i] > 1.0f ? 1.0f : bounce[i];
+		ambient[i] = ambient[i] > 1.0f ? 1.0f : ambient[i];
+	}
+}
+
 boolean h2_lighting_object_terms(
 	float const light[3],
 	float accuracy,
@@ -411,13 +466,16 @@ boolean h2_lighting_object_terms(
 		if (shadow[k] > 1.0f)
 			shadow[k] = 1.0f;
 	}
+	if (h2_lighting_object_halo2())
+		h2_lighting_halo2_terms(light, a, diffuse, ambient, direct, bounce);
 	if (getenv("HALO_H2_OBJECT_LIGHT_LOG"))
 	{
 		static int count;
 
 		if ((count++ & 15) == 0)
-			platform_log("h2 lighting: object light %.2f %.2f %.2f accuracy %.2f: ambient %.2f direct %.2f bounce %.2f",
-				light[0], light[1], light[2], a, ambient[1], direct[1], bounce[1]);
+			platform_log("h2 lighting: object light %.2f %.2f %.2f accuracy %.2f: ambient %.2f %.2f %.2f direct %.2f bounce %.2f (sky %d %.2f %.2f %.2f)",
+				light[0], light[1], light[2], a, ambient[0], ambient[1], ambient[2], direct[1], bounce[1], (int)h2_lighting_sky_set,
+				h2_lighting_sky[0], h2_lighting_sky[1], h2_lighting_sky[2]);
 	}
 	return TRUE;
 }

@@ -54,9 +54,22 @@ impacts on each material, a vehicle's death), the effect there is made
 again: Halo 2's particles, and the sounds, lights, damage and decals of the
 effect that was there (their location added).
 
+Halo 2's lights (ligh: a point light, its colour at its brightness, its
+duration and falloff), lens flares (lens: a light's, an effect's lens part
+as a light of the flare alone), light volumes (MGS2: each volume a light
+volume of one frame - its offset, radius, brightness and colour at its
+ends) and decals (deca: h2_level.c's decals, an effect's a sprite sheet's)
+are made this engine's too: an effect's lights and decals its parts (the
+stand-in's of the kind dropped where Halo 2's effect has its own), an
+object's lights and light volumes its attachments (the stand-in's then
+dropped). HALO_H2_NO_LIGHTS, HALO_H2_NO_LENS_FLARES,
+HALO_H2_NO_LIGHT_VOLUMES, HALO_H2_NO_EFFECT_DECALS: each left as before.
+
 Left out (logged): beams, distortion particles (no refraction here), the
-particles' attached particle systems and collision/death effects, Halo 2's
-lights and decals (the stand-in's are kept), sweeteners beyond the first.
+particles' attached particle systems and collision/death effects, a
+weapon's lights (its illumination, which this engine's weapons have not:
+the stand-in's firing light kept), lights scaled by functions the made
+objects have not, sweeteners beyond the first.
 HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 */
 
@@ -71,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 14,   /* (14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 24,   /* (24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -202,6 +215,8 @@ struct h2fx_target
 	unsigned long group;        /* its group */
 	short effect;               /* h2fx.effects' (an attachment's: NONE when a contrail) */
 	short contrail;             /* (an attachment) h2fx.contrails', NONE */
+	short light;                /* (an attachment) h2fx.lights', NONE */
+	short volume;               /* (an attachment) h2fx.volumes', NONE */
 	char marker[32];            /* (an attachment) its marker */
 	char scale[32];             /* (an attachment) Halo 2's scale function's name, "" none */
 	char markers[256];          /* (a level object's attachment) its model's markers, ";name;name;" (h2_level.c writes them) */
@@ -224,6 +239,91 @@ struct h2fx_contrail
 		float color[2][4];          /* a, r, g, b */
 		unsigned long scale_flags;
 	} states[4];
+};
+
+/* a Halo 2 light (ligh) made this engine's: a point light (0x160) - its
+radius, its diffuse colour at its brightness, how long it lasts and fades,
+its lens flare (h2fx.lenses', NONE). Halo 2's light, read off the MCC
+data with the kit's field names: flags 0, type 4, radius 0x18, diffuse
+colour bounds 0x58 and 0x64, brightness bounds 0x70, lens flare 0x90,
+light volume 0x9C, duration 0xB0, its falloff function 0xB4 */
+struct h2fx_light
+{
+	long h2_tag;
+	char name[48];              /* (its tag's short name) */
+	float radius;
+	float color[3];             /* (diffuse upper times brightness upper, its largest channel 1) */
+	float strength;             /* (that largest channel before: brighter than 1 widens the radius) */
+	float duration;
+	short falloff;
+	short lens;
+	boolean lens_only;          /* (made for a lens flare alone: an effect's lens part) */
+};
+
+/* a Halo 2 lens flare (lens) made this engine's (0xF0): its bitmap a sheet,
+its reflections (0x40, 0x30 each: bitmap index 4, position 8, rotation 0xC,
+radius bounds 0x10, brightness bounds 0x18, colour 0x24); occlusion radius
+0x10, near and far fade 0x18 */
+struct h2fx_lens
+{
+	long h2_tag;
+	char name[48];              /* (its tag's short name) */
+	short sheet;
+	float occlusion_radius, near_fade, far_fade;
+	float corona_scale[2];      /* (0x34: its first reflection stretched - the anamorphic streaks) */
+	boolean third_person_only;  /* (its flags 0x28, bit 3: not on a first-person weapon) */
+	long reflection_count;
+	struct h2fx_reflection { short sequence; float position, rotation, radius[2], brightness[2], color[3]; } reflections[4];
+};
+
+/* a Halo 2 light volume's (MGS2) volume made this engine's light volume
+(mgs2, 0x14C, one frame): Halo 2's volumes (8, 0x98 each: bitmap 4, sprite
+count 0xC, then its offset, radius, brightness and colour functions of the
+place along it at 0x10, 0x18, 0x20, 0x28 - data blocks); the near and far
+fade 0 and 4. This engine's frame: the functions at the volume's ends */
+struct h2fx_volume
+{
+	long h2_tag;
+	char name[48];              /* (its tag's short name) */
+	long volume;                /* (Halo 2's volume index) */
+	char marker[32];            /* (its attachment's) */
+	short sheet, sequence;
+	short count;
+	float near_fade, far_fade;
+	float offset[2], radius[2], alpha[2], color[2][3];
+};
+
+/* a Halo 2 weather system (weat) made this engine's weather particle
+system (rain, 0x30, one particle type of 0x25C): Halo 2's first particle
+system (its block at 0, 0x?? each: sprites 0, view box 8, maximum velocity
+0x18, mass 0x1C, size bounds 0x24, most particles 0x2C, type 0x6C - 1
+snow, 2 rain -, opacity bounds 0x70, rain streak scale 0x78); a weather
+palette entry of the scenario's (0x260, 0x88 each: name 0, weather system
+0x20) each */
+struct h2fx_weather
+{
+	long h2_tag;
+	char name[32];              /* (the palette entry's) */
+	short sheet;
+	boolean rain;
+	float box, velocity, size[2], opacity[2], streak;
+	long most;
+};
+
+/* a part of a Halo 2 effect's event made this engine's (a light, a lens
+flare as a light, a decal): Halo 2's part (0x38: create in 0 and 2,
+location 4, flags 6, its reference 0xC, velocity bounds 0x14, cone 0x1C,
+angular velocity 0x20, radius modifier 0x28, A and B scales 0x30, 0x34) */
+struct h2fx_part
+{
+	short event;                /* (this engine's event, the effect's) */
+	short location;
+	unsigned long group;        /* 'ligh' (index: h2fx.lights') or 'deca' (build->decals') */
+	short index;
+	short environment, disposition;
+	unsigned short flags;
+	float velocity[2], cone, angular_velocity[2], radius_modifier[2];
+	unsigned long scale_a, scale_b;
 };
 
 /* a Halo 2 function, read */
@@ -273,6 +373,7 @@ struct h2fx_emitter
 	float life[2];
 	short physics;              /* h2fx_physics' */
 	struct h2_particle_style style;
+	boolean tint_white_pass;    /* (particle_additive_tint: its pass's white stays white, shader flag 14) */
 	/* the effect's entry */
 	short location;
 	short camera_mode;
@@ -303,6 +404,8 @@ struct h2fx_effect
 	long event_count;
 	struct h2fx_event { float skip, delay[2], duration[2]; } events[H2FX_MAXIMUM_EVENTS];
 	long first_emitter, emitter_count;
+	long first_part, part_count;    /* (h2fx.parts') */
+	boolean has_lights, has_decals; /* (Halo 2's own: the stand-in's of the kind dropped) */
 	boolean written;
 };
 
@@ -355,7 +458,34 @@ static struct
 	/* (h2_effects_write) the kit's tags the particles copy and move with */
 	long kit_particle;
 	long kit_physics[NUMBER_OF_H2FX_PHYSICS];
+	/* Halo 2's lights, lens flares, light volumes and effects' parts
+	(lights, decals) made this engine's */
+	long light_count, light_capacity;
+	struct h2fx_light *lights;
+	long lens_count, lens_capacity;
+	struct h2fx_lens *lenses;
+	long volume_count, volume_capacity;
+	struct h2fx_volume *volumes;
+	long part_count, part_capacity;
+	struct h2fx_part *parts;
+	long effect_decal_count;     /* (made into build->decals) */
+	long effect_debris_count;    /* (made into h2v.debris) */
+	long weather_count;
+	struct h2fx_weather weathers[16];   /* (the scenario's weather palette's entries, in order) */
+	long left_out_parts;
 } h2fx;
+
+H2_ALIGN static short h2fx_debris_for(struct build *build, long crate);
+H2_ALIGN static boolean h2fx_vehicle_damage_effect(long effect);
+
+/* (h2_effects_write) the made lights' first tag, the level's decals' */
+static long h2fx_light_first, h2fx_decal_first;
+/* (h2_effects_write, for the parts naming a tag by name) */
+static unsigned long h2fx_write_instances;
+static long h2fx_write_tag_count;
+/* (h2_effects_write, for bsp_write after h2fx is let go) the weather
+palette's tags (NONE: an entry not made) and how many */
+static long h2fx_weather_tags[16], h2fx_weather_tag_count;
 
 /* ---------- private code: room */
 
@@ -409,16 +539,25 @@ H2_ALIGN static void h2fx_color(unsigned char const *p, float rgb[3])
 
 /* a property at address (input, range input, output modifier, the
 function's block) */
+H2_ALIGN static void h2fx_function_data(struct h2_cache *cache, unsigned long block, struct h2fx_function *f);
+
 H2_ALIGN static void h2fx_function_read(struct h2_cache *cache, unsigned long address, struct h2fx_function *f)
+{
+	h2fx_function_data(cache, address + 8, f);
+	f->input = h2fx_read_short(cache, address);
+	f->range = h2fx_read_short(cache, address + 2);
+}
+
+/* a function's data block alone (at block: its count and address), its
+input and range none (the light volumes': of the place along the volume) */
+H2_ALIGN static void h2fx_function_data(struct h2_cache *cache, unsigned long block, struct h2fx_function *f)
 {
 	long count;
 	unsigned long data;
 	unsigned char const *p;
 
 	memset(f, 0, sizeof(*f));
-	f->input = h2fx_read_short(cache, address);
-	f->range = h2fx_read_short(cache, address + 2);
-	if (!h2_cache_block(cache, address + 8, 1, &count, &data) || count < 20 || count > 20 + 4 * H2FX_FUNCTION_FLOATS ||
+	if (!h2_cache_block(cache, block, 1, &count, &data) || count < 20 || count > 20 + 4 * H2FX_FUNCTION_FLOATS ||
 		!(p = h2_cache_at(cache, data, (unsigned long)count)))
 	{
 		return;
@@ -1022,6 +1161,9 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	m->event = event_index;
 	m->prt3 = prt3;
 	snprintf(m->name, sizeof(m->name), "%s", tag_short_name(h2_cache_tag_name(cache, prt3)));
+	/* (HALO_H2_SKIP_EMITTERS=name: particles so named left out - tests) */
+	if (getenv("HALO_H2_SKIP_EMITTERS") && strstr(m->name, getenv("HALO_H2_SKIP_EMITTERS")))
+		return FALSE;
 	m->blend = h2fx_blend(cache, (long)p.address);
 	if (m->blend == NONE)
 	{
@@ -1111,6 +1253,12 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	/* where and how fast */
 	h2fx_bounds(&radius, 0.0f, m->emission_radius);
 	h2fx_bounds(&velocity, 0.0f, m->velocity);
+	/* (one turned to its direction - parallel or perpendicular to it - and
+	still: this engine's direction is its velocity, none drew it on edge
+	(the plasma rifle's first-person flame along the shot missing): a
+	crawl along its emission's way. HALO_H2_STILL_DIRECTIONS: as before) */
+	if (m->orientation != 0 && m->velocity[1] < 0.001f && !getenv("HALO_H2_STILL_DIRECTIONS"))
+		m->velocity[0] = m->velocity[1] = 0.001f;
 	h2fx_bounds(&spin, 0.0f, m->angular_velocity);
 	m->angular_velocity[0] *= 3.14159265f / 180.0f;
 	m->angular_velocity[1] *= 3.14159265f / 180.0f;
@@ -1305,18 +1453,43 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		if (m->camera_mode < 0 || m->camera_mode > 3)
 			m->camera_mode = 0;
 		m->attached = coordinates == 1 && !h2fx_world_particles;
+		if (getenv("HALO_H2_SKIP_CAMERA") && m->camera_mode == atoi(getenv("HALO_H2_SKIP_CAMERA")))
+			m->count[0] = m->count[1] = 0;
 	}
 	m->style.flags |= H2_PARTICLE_STYLE_SCALE | H2_PARTICLE_STYLE_ALPHA | H2_PARTICLE_STYLE_COLOR;
+	/* (an additive tint's - its template's modulation_factor 0, the
+	default: white stays white - its colour toward white: HALO_H2_TINT_WHITE,
+	0.5; 0 none) */
+	{
+		long template_tag = h2_cache_reference(cache, p.address + 0xC);
+
+		if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "particle_additive_tint"))
+		{
+			float w = getenv("HALO_H2_TINT_WHITE") ? (float)atof(getenv("HALO_H2_TINT_WHITE")) : 0.5f;
+
+			/* (the pass itself, per texel - the renderer's combiners; the
+			colour drawn toward white instead, HALO_H2_TINT_WHITE, an
+			approximation kept for tests) */
+			if (getenv("HALO_H2_TINT_WHITE") && w > 0.0f)
+			{
+				m->style.flags |= H2_PARTICLE_STYLE_TINT;
+				m->style.tint_white = w > 1.0f ? 1.0f : w;
+			}
+			else if (!getenv("HALO_H2_NO_TINT_PASS"))
+				m->tint_white_pass = TRUE;
+		}
+	}
 	/* (HALO_H2_EFFECTS_DUMP=name: the emitters of the effects so named, as made) */
 	if (getenv("HALO_H2_EFFECTS_DUMP") && strstr(h2_cache_tag_name(cache, e->sources[0]), getenv("HALO_H2_EFFECTS_DUMP")))
 	{
 		fprintf(stderr, "h2 effects: %s event %d: %s blend %d orient %d seq %d+%d fps %.1f%s life %.2f-%.2f count %d-%d dist %d "
 			"radius %.3f-%.3f velocity %.2f-%.2f cone %.2f emission %.2f-%.2f tint a%.2f/%.2f rgb %.2f %.2f %.2f / %.2f %.2f %.2f "
-			"attached %d camera %d physics %d\n", h2_cache_tag_name(cache, e->sources[0]), event_index, m->name, m->blend,
+			"attached %d camera %d physics %d direction %.1f %.1f offset %.2f %.2f %.2f\n", h2_cache_tag_name(cache, e->sources[0]), event_index, m->name, m->blend,
 			m->orientation, m->first_sequence, m->sequence_count, m->frames_per_second, m->random_frame ? " random" : "", m->life[0],
 			m->life[1], m->count[0], m->count[1], m->distribution, m->radius[0], m->radius[1], m->velocity[0], m->velocity[1], m->cone,
 			m->emission_radius[0], m->emission_radius[1], m->tint[0][0], m->tint[1][0], m->tint[0][1], m->tint[0][2], m->tint[0][3],
-			m->tint[1][1], m->tint[1][2], m->tint[1][3], m->attached, m->camera_mode, m->physics);
+			m->tint[1][1], m->tint[1][2], m->tint[1][3], m->attached, m->camera_mode, m->physics, m->direction[0] * 57.29578f,
+			m->direction[1] * 57.29578f, m->offset[0], m->offset[1], m->offset[2]);
 		for (i = 0; i < H2_PARTICLE_STYLE_SAMPLES; i++)
 			fprintf(stderr, "    %ld: scale %.2f alpha %.2f rgb %.2f %.2f %.2f\n", i, m->style.scale[i], m->style.alpha[i],
 				m->style.color[i][0], m->style.color[i][1], m->style.color[i][2]);
@@ -1364,6 +1537,365 @@ H2_ALIGN static boolean h2fx_event_ages(struct h2_cache *cache, unsigned long sy
 	return FALSE;
 }
 
+/* ---------- private code: lights, lens flares, light volumes, decals */
+
+/* a Halo 2 lens flare made (h2fx.lenses'), NONE if it cannot be */
+H2_ALIGN static short h2fx_lens_for(struct build *build, long tag)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	struct h2fx_lens *l;
+	long count, i;
+	unsigned long reflections;
+	short sheet;
+
+	for (i = 0; i < h2fx.lens_count; i++)
+	{
+		if (h2fx.lenses[i].h2_tag == tag)
+			return (short)i;
+	}
+	if (tag == NONE || getenv("HALO_H2_NO_LENS_FLARES") || !h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'lens' ||
+		!h2_cache_block(cache, t.address + 0x40, 0x30, &count, &reflections) || count < 1 ||
+		(sheet = h2fx_sheet_for(build, h2_cache_reference(cache, t.address + 0x20))) == NONE ||
+		!h2fx_room((void **)&h2fx.lenses, &h2fx.lens_capacity, h2fx.lens_count, 8, 64, sizeof(*h2fx.lenses)))
+	{
+		return NONE;
+	}
+	l = &h2fx.lenses[h2fx.lens_count];
+	memset(l, 0, sizeof(*l));
+	l->h2_tag = tag;
+	snprintf(l->name, sizeof(l->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	l->sheet = sheet;
+	l->occlusion_radius = h2fx_read_real(cache, t.address + 0x10);
+	l->near_fade = h2fx_read_real(cache, t.address + 0x18);
+	l->far_fade = h2fx_read_real(cache, t.address + 0x1C);
+	l->third_person_only = (h2fx_read_short(cache, t.address + 0x28) & 8) != 0;
+	l->corona_scale[0] = h2fx_read_real(cache, t.address + 0x34);
+	l->corona_scale[1] = h2fx_read_real(cache, t.address + 0x38);
+	if (l->corona_scale[0] <= 0.0f || l->corona_scale[1] <= 0.0f)
+		l->corona_scale[0] = l->corona_scale[1] = 1.0f;
+	for (i = 0; i < count && l->reflection_count < 4; i++)
+	{
+		unsigned long q = reflections + 0x30 * (unsigned long)i;
+		struct h2fx_reflection *o = &l->reflections[l->reflection_count];
+		short image = h2fx_read_short(cache, q + 4);
+		int k;
+
+		o->sequence = image >= 0 && image < h2fx.sheets[sheet].real_sequence_count ? image : 0;
+		o->position = h2fx_read_real(cache, q + 8);
+		o->rotation = h2fx_read_real(cache, q + 0xC);
+		o->radius[0] = h2fx_read_real(cache, q + 0x10);
+		o->radius[1] = h2fx_read_real(cache, q + 0x14);
+		o->brightness[0] = h2fx_clamp01(h2fx_read_real(cache, q + 0x18));
+		o->brightness[1] = h2fx_clamp01(h2fx_read_real(cache, q + 0x1C));
+		for (k = 0; k < 3; k++)
+			o->color[k] = h2fx_clamp01(h2fx_read_real(cache, q + 0x24 + 4 * (unsigned long)k));
+		if (o->radius[1] <= 0.0f || o->brightness[1] <= 0.0f)
+			continue;
+		l->reflection_count++;
+	}
+	if (l->reflection_count == 0)
+		return NONE;
+	return (short)h2fx.lens_count++;
+}
+
+/* a Halo 2 light made (h2fx.lights'), NONE if it cannot be; lens_only: a
+lens flare tag (an effect's lens part) made a light of it alone */
+H2_ALIGN static short h2fx_light_for(struct build *build, long tag)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	struct h2fx_light *o;
+	long i;
+	float most;
+	short lens;
+	boolean lens_only;
+
+	for (i = 0; i < h2fx.light_count; i++)
+	{
+		if (h2fx.lights[i].h2_tag == tag)
+			return (short)i;
+	}
+	if (tag == NONE || getenv("HALO_H2_NO_LIGHTS") || !h2_cache_tag_get(cache, tag, &t) || (t.group_tag != 'ligh' && t.group_tag != 'lens'))
+		return NONE;
+	lens_only = t.group_tag == 'lens';
+	lens = h2fx_lens_for(build, lens_only ? tag : h2_cache_reference(cache, t.address + 0x90));
+	if (lens_only && lens == NONE)
+		return NONE;
+	if (!h2fx_room((void **)&h2fx.lights, &h2fx.light_capacity, h2fx.light_count, 16, 256, sizeof(*h2fx.lights)))
+		return NONE;
+	o = &h2fx.lights[h2fx.light_count];
+	memset(o, 0, sizeof(*o));
+	o->h2_tag = tag;
+	snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+	o->lens = lens;
+	o->lens_only = lens_only;
+	if (lens_only)
+	{
+		/* (a lens flare alone: its reflections' colour, a quarter second) */
+		memcpy(o->color, h2fx.lenses[lens].reflections[0].color, sizeof(o->color));
+		o->strength = 1.0f;
+		o->duration = 0.25f;
+		o->radius = 0.0f;
+	}
+	else
+	{
+		float brightness = h2fx_read_real(cache, t.address + 0x74);
+		int k;
+
+		if (brightness < h2fx_read_real(cache, t.address + 0x70))
+			brightness = h2fx_read_real(cache, t.address + 0x70);
+		for (k = 0; k < 3; k++)
+			o->color[k] = h2fx_read_real(cache, t.address + 0x64 + 4 * (unsigned long)k) * brightness;
+		o->radius = h2fx_read_real(cache, t.address + 0x18);
+		o->duration = h2fx_read_real(cache, t.address + 0xB0);
+		o->falloff = h2fx_read_short(cache, t.address + 0xB4);
+		if (o->falloff < 0 || o->falloff > 5)
+			o->falloff = 0;
+	}
+	most = o->color[0] > o->color[1] ? o->color[0] : o->color[1];
+	most = most > o->color[2] ? most : o->color[2];
+	if (!lens_only)
+		o->strength = most;
+	for (i = 0; i < 3; i++)
+		o->color[i] = most > 1.0f ? o->color[i] / most : o->color[i] < 0.0f ? 0.0f : o->color[i];
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 effects: light %s: radius %.2f colour %.2f %.2f %.2f strength %.2f duration %.2f falloff %d lens %d\n",
+			h2_cache_tag_name(cache, tag), o->radius, o->color[0], o->color[1], o->color[2], o->strength, o->duration, o->falloff, lens);
+	return (short)h2fx.light_count++;
+}
+
+/* a Halo 2 light volume's volumes made (h2fx.volumes', the first and how
+many: count), NONE if none can be; marker: its attachment's */
+H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const *marker, long *made)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long count, i, first = h2fx.volume_count;
+	unsigned long volumes;
+
+	*made = 0;
+	for (i = 0; i < h2fx.volume_count; i++)
+	{
+		if (h2fx.volumes[i].h2_tag == tag && !strcmp(h2fx.volumes[i].marker, marker))
+		{
+			long n;
+
+			for (n = i; n < h2fx.volume_count && h2fx.volumes[n].h2_tag == tag && !strcmp(h2fx.volumes[n].marker, marker); n++)
+				;
+			*made = n - i;
+			return (short)i;
+		}
+	}
+	if (tag == NONE || getenv("HALO_H2_NO_LIGHT_VOLUMES") || !h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'MGS2' ||
+		!h2_cache_block(cache, t.address + 8, 0x98, &count, &volumes))
+	{
+		return NONE;
+	}
+	for (i = 0; i < count && i < 4; i++)
+	{
+		unsigned long v = volumes + 0x98 * (unsigned long)i;
+		struct h2fx_function offset, radius, brightness, color;
+		struct h2fx_volume *o;
+		short sheet = h2fx_sheet_for(build, h2_cache_reference(cache, v + 4));
+		long sprites = (long)h2_cache_read32(cache, v + 0xC);
+		int end, k;
+
+		/* (no bitmap: Halo 2's default glow - the needle's, the plasma
+		bolt's first volume) */
+		if (sheet == NONE && h2_cache_reference(cache, v + 4) == NONE)
+			sheet = h2fx_sheet_for(build, h2_cache_tag_find(cache, 'bitm', "effects\\bitmaps\\lens_flares\\light_volume"));
+		if (sheet == NONE || sprites < 1 ||
+			!h2fx_room((void **)&h2fx.volumes, &h2fx.volume_capacity, h2fx.volume_count, 8, 64, sizeof(*h2fx.volumes)))
+		{
+			continue;
+		}
+		h2fx_function_data(cache, v + 0x10, &offset);
+		h2fx_function_data(cache, v + 0x18, &radius);
+		h2fx_function_data(cache, v + 0x20, &brightness);
+		h2fx_function_data(cache, v + 0x28, &color);
+		o = &h2fx.volumes[h2fx.volume_count];
+		memset(o, 0, sizeof(*o));
+		o->h2_tag = tag;
+		snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
+		o->volume = i;
+		snprintf(o->marker, sizeof(o->marker), "%s", marker);
+		o->sheet = sheet;
+		o->sequence = 0;
+		o->count = (short)(sprites > 32 ? 32 : sprites);
+		o->near_fade = h2fx_read_real(cache, t.address);
+		o->far_fade = h2fx_read_real(cache, t.address + 4);
+		/* (the functions at the volume's ends: this engine's frame
+		between them) */
+		for (end = 0; end < 2; end++)
+		{
+			o->offset[end] = h2fx_scalar(&offset, (float)end, 0.0f, 0.0f);
+			o->radius[end] = h2fx_scalar(&radius, (float)end, 0.0f, 0.0f);
+			o->alpha[end] = h2fx_clamp01(h2fx_scalar(&brightness, (float)end, 0.0f, 1.0f));
+			h2fx_rgb(&color, (float)end, 0.0f, o->color[end]);
+		}
+		if (o->radius[0] <= 0.0f && o->radius[1] <= 0.0f)
+			continue;
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 effects: light volume %s %ld at '%s': %d sprites offset %.3f..%.3f radius %.3f..%.3f alpha %.2f..%.2f "
+				"colour %.2f %.2f %.2f\n", h2_cache_tag_name(cache, tag), i, marker, o->count, o->offset[0], o->offset[1], o->radius[0],
+				o->radius[1], o->alpha[0], o->alpha[1], o->color[0][0], o->color[0][1], o->color[0][2]);
+		for (k = 0; k < 2; k++)
+			o->radius[k] *= 1.0f;
+		h2fx.volume_count++;
+	}
+	*made = h2fx.volume_count - first;
+	return *made > 0 ? (short)first : NONE;
+}
+
+/* a Halo 2 decal an effect makes, made this engine's (build->decals', the
+scenario's decals' list - h2_level.c writes them): its bitmap a sprite
+sheet, a sprite each of its sequences; NONE if it cannot be */
+H2_ALIGN static short h2fx_decal_for(struct build *build, long tag)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	struct decal_made *d, *grown;
+	struct h2fx_sheet *sh;
+	unsigned char const *h;
+	long n;
+	short sheet;
+	float extent = 0.0f;
+	int c;
+
+	for (n = 0; n < build->decal_count; n++)
+	{
+		if (build->decals[n].h2_tag == tag && build->decals[n].effect)
+			return (short)n;
+	}
+	if (tag == NONE || getenv("HALO_H2_NO_EFFECT_DECALS") || build->decal_count >= 1024 || !h2_cache_tag_get(cache, tag, &t) ||
+		t.group_tag != 'deca' || !(h = h2_cache_at(cache, t.address, 0xAC)) ||
+		(sheet = h2fx_sheet_for(build, h2_cache_reference(cache, t.address + 0x88))) == NONE)
+	{
+		return NONE;
+	}
+	sh = &h2fx.sheets[sheet];
+	/* (a sequence of many sprites - bullet holes: each its own, this
+	engine choosing a sequence at random and its first sprite) */
+	if (sh->real_sequence_count == 1 && sh->sequences[0].count > 1)
+		h2fx_sheet_split(sh, 0);
+	for (n = 0; n < sh->sprite_count; n++)
+	{
+		struct h2fx_sprite const *sp = &sh->sprites[n];
+		struct bitmap const *b = &build->bitmaps[sh->images[sp->image]];
+		float w = (sp->bounds[1] - sp->bounds[0]) * (float)b->width, hh = (sp->bounds[3] - sp->bounds[2]) * (float)b->height;
+
+		if (w > extent)
+			extent = w;
+		if (hh > extent)
+			extent = hh;
+	}
+	grown = realloc(build->decals, (size_t)(build->decal_count + 1) * sizeof(*build->decals));
+	if (!grown)
+		return NONE;
+	build->decals = grown;
+	d = &build->decals[build->decal_count];
+	memset(d, 0, sizeof(*d));
+	d->h2_tag = tag;
+	d->bitmap = sh->images[0];
+	d->effect = TRUE;
+	d->extent = extent > 0.0f ? extent : (float)build->bitmaps[d->bitmap].width;
+	d->flags = (unsigned short)read16(h);
+	d->type = (short)read16(h + 2);
+	d->layer = (short)read16(h + 4);
+	d->radius[0] = readf(h + 0x10);
+	d->radius[1] = readf(h + 0x14);
+	for (c = 0; c < 3; c++)
+	{
+		d->color[0][c] = readf(h + 0x1C + 4 * c);
+		d->color[1][c] = readf(h + 0x28 + 4 * c);
+	}
+	d->lifetime[0] = readf(h + 0x34);
+	d->lifetime[1] = readf(h + 0x38);
+	d->decay[0] = readf(h + 0x3C);
+	d->decay[1] = readf(h + 0x40);
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 effects: decal %s: flags %x type %d layer %d radius %.3f..%.3f, %ld sequences, extent %.0f\n",
+			h2_cache_tag_name(cache, tag), d->flags, d->type, d->layer, d->radius[0], d->radius[1], sh->sequence_count, d->extent);
+	h2fx.effect_decal_count++;
+	return (short)build->decal_count++;
+}
+
+/* an event's parts (at parts, count of them) that Halo 2 makes and this
+engine can: its lights (and lens flares as lights) and decals, kept as the
+effect's parts (h2fx.parts) of this engine's event */
+H2_ALIGN static void h2fx_parts_read(struct build *build, struct h2fx_effect *e, short event, unsigned long parts, long count,
+	short const *location_map, long location_count)
+{
+	struct h2_cache *cache = build->cache;
+	long k;
+
+	for (k = 0; k < count; k++)
+	{
+		unsigned long q = parts + 0x38 * (unsigned long)k;
+		long reference = h2_cache_reference(cache, q + 0xC);
+		struct h2_cache_tag t;
+		struct h2fx_part *o;
+		short index = NONE, location;
+		unsigned long group;
+
+		if (reference == NONE || !h2_cache_tag_get(cache, reference, &t))
+			continue;
+		group = t.group_tag;
+		if (group == 'ligh' || group == 'lens')
+		{
+			index = h2fx_light_for(build, reference);
+			group = 'ligh';
+		}
+		else if (group == 'deca')
+			index = h2fx_decal_for(build, reference);
+		else if (group == 'bloc')
+		{
+			index = h2fx_vehicle_damage_effect(e->sources[0]) ? NONE : h2fx_debris_for(build, reference);
+			group = 'garb';
+		}
+		else
+			continue;
+		if (index == NONE ||
+			!h2fx_room((void **)&h2fx.parts, &h2fx.part_capacity, h2fx.part_count, 32, 2048, sizeof(*h2fx.parts)))
+		{
+			h2fx.left_out_parts++;
+			continue;
+		}
+		o = &h2fx.parts[h2fx.part_count++];
+		memset(o, 0, sizeof(*o));
+		o->event = event;
+		location = h2fx_read_short(cache, q + 4);
+		o->location = location >= 0 && location < location_count && location < H2FX_MAXIMUM_LOCATIONS ? location_map[location] : location_map[0];
+		o->group = group;
+		o->index = index;
+		o->environment = h2fx_read_short(cache, q);
+		o->disposition = h2fx_read_short(cache, q + 2);
+		if (o->environment < 0 || o->environment > 3)
+			o->environment = 0;
+		if (o->disposition < 0 || o->disposition > 2)
+			o->disposition = 0;
+		o->flags = (unsigned short)(h2fx_read_short(cache, q + 6) & 7);
+		o->velocity[0] = h2fx_read_real(cache, q + 0x14);
+		o->velocity[1] = h2fx_read_real(cache, q + 0x18);
+		o->cone = h2fx_read_real(cache, q + 0x1C);
+		o->angular_velocity[0] = h2fx_read_real(cache, q + 0x20);
+		o->angular_velocity[1] = h2fx_read_real(cache, q + 0x24);
+		o->radius_modifier[0] = h2fx_read_real(cache, q + 0x28);
+		o->radius_modifier[1] = h2fx_read_real(cache, q + 0x2C);
+		/* (a radius modifier of none: as the decal is) */
+		if (o->radius_modifier[0] <= 0.0f && o->radius_modifier[1] <= 0.0f)
+			o->radius_modifier[0] = o->radius_modifier[1] = 1.0f;
+		o->scale_a = h2_cache_read32(cache, q + 0x30) & 0x3F;
+		o->scale_b = h2_cache_read32(cache, q + 0x34) & 0x3F;
+		if (group == 'ligh')
+			e->has_lights = TRUE;
+		else if (group == 'deca')
+			e->has_decals = TRUE;
+		e->part_count++;
+	}
+}
+
 /* a Halo 2 effect (and another merged with it: an impact's sweetener)
 made into one (h2fx.effects' index), NONE if none */
 H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
@@ -1396,6 +1928,7 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 	e->source_count = source_count;
 	e->loop_start = NONE;
 	e->first_emitter = h2fx.emitter_count;
+	e->first_part = h2fx.part_count;
 	snprintf(e->name, sizeof(e->name), "h2\\%s%s", h2_cache_tag_name(cache, sources[0]), source_count > 1 ? " +" : "");
 	for (s = 0; s < source_count; s++)
 	{
@@ -1421,6 +1954,12 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 			char name[64];
 
 			h2fx_marker_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)k), name, sizeof(name));
+			/* (an impact's "forward" - the way the projectile went, into the
+			surface - is this engine's "incident": a decal along it meets
+			the surface; unmatched, a location is the first, "normal",
+			away from it - Halo 2's bullet holes made none) */
+			if (!strcmp(name, "forward") && !getenv("HALO_H2_FORWARD_AS_IS"))
+				snprintf(name, sizeof(name), "incident");
 			location_map[k] = h2fx_location(e, name);
 		}
 		if (location_count == 0)
@@ -1475,6 +2014,14 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 			}
 			if (h2_cache_block(cache, ev + 0x20, 0x3C, &beam_count, &beams))
 				h2fx.left_out_beams += beam_count;
+			/* (its lights, lens flares and decals: Halo 2's, h2fx_parts_read) */
+			{
+				long part_count;
+				unsigned long parts;
+
+				if (h2_cache_block(cache, ev + 0x18, H2FX_H2_PART_SIZE, &part_count, &parts) && part_count > 0)
+					h2fx_parts_read(build, e, (short)base, parts, part_count, location_map, location_count);
+			}
 			for (slice = 0; slice < slices; slice++)
 			{
 				struct h2fx_event *o = &e->events[base + slice];
@@ -1514,7 +2061,10 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 			first_event_count = event_count < H2FX_MAXIMUM_EVENTS ? event_count : H2FX_MAXIMUM_EVENTS;
 	}
 	if (e->event_count == 0)
+	{
+		h2fx.part_count = e->first_part;
 		return NONE;
+	}
 	/* (Halo 2's loop's first event: its first slice) */
 	if (e->loop_start >= 0)
 		e->loop_start = e->loop_start < first_event_count ? event_base[e->loop_start] : NONE;
@@ -1551,6 +2101,7 @@ H2_ALIGN static void h2fx_target_add(short kind, short material, char const *nam
 	t->group = group;
 	t->effect = effect;
 	t->contrail = NONE;
+	t->light = t->volume = NONE;
 	t->marker[0] = 0;
 }
 
@@ -1596,7 +2147,7 @@ H2_ALIGN static short h2fx_contrail_for(struct build *build, long tag)
 		if (h2fx.contrails[i].h2_tag == tag)
 			return (short)i;
 	}
-	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !(p = h2_cache_at(cache, t.address, 0xF0)) ||
+	if (tag == NONE || getenv("HALO_H2_NO_CONTRAILS") || !h2_cache_tag_get(cache, tag, &t) || !(p = h2_cache_at(cache, t.address, 0xF0)) ||
 		!h2fx_room((void **)&h2fx.contrails, &h2fx.contrail_capacity, h2fx.contrail_count, 8, 32, sizeof(*h2fx.contrails)))
 	{
 		return NONE;
@@ -1607,8 +2158,12 @@ H2_ALIGN static short h2fx_contrail_for(struct build *build, long tag)
 	memcpy(c->fields, p, 0x30);
 	c->first_sequence = read16(p + 0x38);
 	c->sequence_count = read16(p + 0x3A);
-	c->blend = read16(p + 0x62);
-	c->fade = read16(p + 0x64);
+	/* (its shader: flags 0x64, framebuffer blend 0x66, fade mode 0x68 - read
+	off the MCC data against the kit's (the plasma rifle's streak: add, fade
+	when perpendicular); 0x62 and 0x64 were read before, every contrail
+	alpha blended - a dull smoky ribbon for the plasma bolts' streaks) */
+	c->blend = read16(p + (getenv("HALO_H2_CONTRAIL_BLEND_OLD") ? 0x62 : 0x66));
+	c->fade = read16(p + (getenv("HALO_H2_CONTRAIL_BLEND_OLD") ? 0x64 : 0x68));
 	if (c->blend < 0 || c->blend > 7)
 		c->blend = 0;
 	if (c->fade < 0 || c->fade > 2)
@@ -1748,6 +2303,30 @@ H2_ALIGN static void h2fx_object_markers(struct h2_cache *cache, long tag, char 
 	}
 }
 
+/* an attachment of Halo 2's made for this engine's object named name (an
+effect, a contrail, a light or a light volume) */
+H2_ALIGN static void h2fx_attachment_add(struct build *build, long tag, char const *name, unsigned long group, short effect, short contrail,
+	short light, short volume, char const *marker, char const *scale)
+{
+	struct h2fx_target *o;
+
+	if (!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
+		return;
+	o = &h2fx.targets[h2fx.target_count++];
+	memset(o, 0, sizeof(*o));
+	o->kind = _h2fx_target_projectile_attachments;
+	snprintf(o->name, sizeof(o->name), "%s", name);
+	o->group = group;
+	o->effect = effect;
+	o->contrail = contrail;
+	o->light = light;
+	o->volume = volume;
+	snprintf(o->marker, sizeof(o->marker), "%s", marker);
+	snprintf(o->scale, sizeof(o->scale), "%s", scale);
+	if (group == 'scen' || group == 'mach')
+		h2fx_object_markers(build->cache, tag, o->markers, sizeof(o->markers));
+}
+
 /* a Halo 2 object's attachments (effects, contrails) for this engine's
 object named name (a projectile, a vehicle: group); its light volumes and
 lens flares left (the stand-in's) */
@@ -1797,31 +2376,62 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			effect = h2fx_effect_for(build, type, NONE);
 		else if (a.group_tag == 'lens' && group == 'vehi')
 			effect = h2fx_glint_for(build, type, marker);
+		else if (a.group_tag == 'lens')
+		{
+			/* (a lens flare on a projectile or a level object - the Ghost's
+			and Banshee's bolts', a lamp's: a light of the flare alone, as
+			Halo 2's attached flare is; one scaled by a function this
+			engine's object has not - a plasma weapon's heat vents by its
+			readiness - left out) */
+			/* (a weapon's by its readiness - "ready": this engine's weapon is
+			always ready, its export 1 - as always on) */
+			short light = (scale[0] && strcmp(scale, "ready")) || getenv("HALO_H2_NO_ATTACHED_FLARES") ? NONE : h2fx_light_for(build, type);
+
+			if (light != NONE)
+				h2fx_attachment_add(build, tag, name, group, NONE, NONE, light, NONE, marker, scale);
+			continue;
+		}
 		else if (a.group_tag == 'cont')
 			contrail = h2fx_contrail_for(build, type);
 		else if (a.group_tag == 'MGS2')
-			h2fx.left_out_light_volumes++;
+		{
+			/* (a light volume - a plasma bolt's glow, a needle's: its volumes
+			this engine's light volumes, an attachment each) */
+			long made = 0, n;
+			short first = h2fx_volumes_for(build, type, marker, &made);
+
+			if (first == NONE)
+				h2fx.left_out_light_volumes++;
+			for (n = 0; n < made; n++)
+				h2fx_attachment_add(build, tag, name, group, NONE, NONE, NONE, (short)(first + n), marker, scale);
+			continue;
+		}
+		else if (a.group_tag == 'ligh' && group != 'weap')
+		{
+			/* (a light - a projectile's glow, a vehicle's lamps: Halo 2's,
+			the stand-in's of its kind then dropped. A weapon's - its muzzle
+			flash, by its illumination - this engine's weapons have not:
+			the stand-in's firing effect's light kept) */
+			short light;
+
+			/* (one scaled by a function this engine's object has not - the
+			Ghost's boost_light, a Warthog's headlights -: left out, not on
+			always; a boost's by the vehicle's boost) */
+			if (scale[0] && strcmp(scale, "boost"))
+				continue;
+			light = h2fx_light_for(build, type);
+			if (light != NONE && h2fx.lights[light].radius <= 0.0f && h2fx.lights[light].lens == NONE)
+				light = NONE;
+			if (light != NONE)
+				h2fx_attachment_add(build, tag, name, group, NONE, NONE, light, NONE, marker, scale);
+			continue;
+		}
 		if (getenv("HALO_H2_DEBUG") && (group == 'scen' || group == 'mach'))
 			fprintf(stderr, "h2 effects: %s: attachment %s (%c%c%c%c) at '%s': effect %d\n", name, h2_cache_tag_name(cache, type),
 				(int)(a.group_tag >> 24), (int)(a.group_tag >> 16 & 255), (int)(a.group_tag >> 8 & 255), (int)(a.group_tag & 255), marker, effect);
 		if (effect == NONE && contrail == NONE)
 			continue;
-		if (!h2fx_room((void **)&h2fx.targets, &h2fx.target_capacity, h2fx.target_count, 32, H2FX_MAXIMUM_TARGETS, sizeof(*h2fx.targets)))
-			return;
-		{
-			struct h2fx_target *o = &h2fx.targets[h2fx.target_count++];
-
-			memset(o, 0, sizeof(*o));
-			o->kind = _h2fx_target_projectile_attachments;
-			snprintf(o->name, sizeof(o->name), "%s", name);
-			o->group = group;
-			o->effect = effect;
-			o->contrail = contrail;
-			snprintf(o->marker, sizeof(o->marker), "%s", marker);
-			snprintf(o->scale, sizeof(o->scale), "%s", scale);
-			if (group == 'scen' || group == 'mach')
-				h2fx_object_markers(cache, tag, o->markers, sizeof(o->markers));
-		}
+		h2fx_attachment_add(build, tag, name, group, effect, contrail, NONE, NONE, marker, scale);
 	}
 }
 
@@ -1939,6 +2549,7 @@ H2_ALIGN static void h2fx_liquid_purposes(struct build *build, long weapon, char
 			o->group = 'proj';
 			o->effect = NONE;
 			o->contrail = (short)h2fx.contrail_count++;
+			o->light = o->volume = NONE;
 			platform_log("h2 effects: %s: liquid %s core %ld a contrail %.3f wide, colour %.2f %.2f %.2f", name,
 				tag_short_name(h2_cache_tag_name(cache, liquid)), k, thickness.minimum, rgb[0], rgb[1], rgb[2]);
 		}
@@ -2080,6 +2691,24 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			destroyed = "effects\\objects\\vehicles\\ghost\\hull_destroyed_damage";
 			damaged = "effects\\objects\\vehicles\\ghost\\perm_hull_med_damage";
 		}
+		/* (its gun's bolt - the Ghost's and Banshee's plasma, the Warthog's
+		chaingun rounds, the Scorpion's shell: Halo 2's projectile's
+		impacts, detonation and attachments (glows, flares, trails) on the
+		made gun's, "<name> gun bolt") */
+		if (h2v_kinds[v->kind].gun && !getenv("HALO_H2_NO_VEHICLE_GUN_EFFECTS"))
+		{
+			long gun = h2_cache_tag_find(cache, 'weap', h2v_kinds[v->kind].gun);
+			struct h2_cache_tag gt;
+			long barrel_count;
+			unsigned long barrels;
+
+			if (gun != NONE && h2_cache_tag_get(cache, gun, &gt) && h2_cache_block(cache, gt.address + 0x2D0, 0xEC, &barrel_count, &barrels) &&
+				barrel_count > 0)
+			{
+				snprintf(name, sizeof(name), "h2\\vehicles\\%s gun bolt", v->name);
+				h2fx_projectile_purposes(build, h2_cache_reference(cache, barrels + 0x8C), name);
+			}
+		}
 		/* (its second barrel's bomb: Halo 2's detonation - the Banshee's) */
 		if (v->gun2_projectile != NONE)
 		{
@@ -2186,6 +2815,280 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 	}
 }
 
+/* ---------- private code: debris */
+
+/* whether an effect is a vehicle's damage effect (its garbage thrown by
+h2_vehicle_damage.c already, its responses' debris) */
+H2_ALIGN static boolean h2fx_vehicle_damage_effect(long effect)
+{
+	long i, k;
+
+	for (i = 0; i < h2v.count; i++)
+	{
+		struct h2v_vehicle const *v = h2v.vehicles[i];
+
+		for (k = 0; v->damage && k < v->damage->name_count; k++)
+		{
+			if (v->damage_effects[k] == effect)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* the debris made of a crate (bloc) an effect throws - concrete chunks
+off a wall, a fallen Marine's helmet, a battery's fragments, a turret's
+parts: the vehicles' debris (h2v.debris', an object of its render model,
+"h2\\vehicles\\debris\\fx <crate>") made of it, at most 16; NONE. The PC
+tier only (the objects a firefight throws: HALO_H2_NO_EFFECT_DEBRIS none) */
+H2_ALIGN static short h2fx_debris_for(struct build *build, long crate)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag c, m;
+	struct h2v_debris *d;
+	long k, model, render;
+	char name[96];
+	static long made;
+
+	if (getenv("HALO_H2_NO_EFFECT_DEBRIS") || h2fx.tier != H2_PARTICLE_STYLE_TIER_FULL)
+		return NONE;
+	snprintf(name, sizeof(name), "fx %.24s", tag_short_name(h2_cache_tag_name(cache, crate)));
+	for (k = 0; k < h2v.debris_count; k++)
+	{
+		if (!strncmp(h2v.debris[k]->name, name, sizeof(h2v.debris[k]->name) - 1))
+			return (short)k;
+	}
+	if (h2fx.effect_debris_count >= 16 || h2v.debris_count >= H2V_MAXIMUM_DEBRIS || !h2_cache_tag_get(cache, crate, &c) ||
+		c.group_tag != 'bloc' || (model = h2_cache_reference(cache, c.address + 0x34)) == NONE || !h2_cache_tag_get(cache, model, &m) ||
+		(render = h2_cache_reference(cache, m.address)) == NONE || !(d = calloc(1, sizeof(*d))))
+	{
+		return NONE;
+	}
+	(void)made;
+	snprintf(d->name, sizeof(d->name), "%s", name);
+	h2w_model_begin(&d->model);
+	if (!h2w_model_add(build, &d->model, render, NULL, h2w_detail("HALO_H2_VEHICLE_DETAIL", H2W_VEHICLE_DETAIL_DEFAULT), FALSE) ||
+		!h2w_model_finish(build, &d->model))
+	{
+		free(d);
+		return NONE;
+	}
+	h2v.debris[h2v.debris_count] = d;
+	h2fx.effect_debris_count++;
+	platform_log("h2 effects: %s a debris object (%s)", name, h2_cache_tag_name(cache, render));
+	return (short)h2v.debris_count++;
+}
+
+/* ---------- private code: weather */
+
+/* the scenario's weather palette's systems made this engine's (h2fx.weathers,
+in the palette's order; a system not made: its sheet NONE). HALO_H2_NO_WEATHER:
+none */
+H2_ALIGN static void h2fx_weather_gather(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count, k;
+	unsigned long palette;
+
+	if (getenv("HALO_H2_NO_WEATHER") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x260, 0x88, &count, &palette) || count <= 0)
+	{
+		return;
+	}
+	for (k = 0; k < count && k < 16; k++)
+	{
+		unsigned long entry = palette + 0x88 * (unsigned long)k, systems;
+		long tag = h2_cache_reference(cache, entry + 0x20), system_count;
+		struct h2fx_weather *w = &h2fx.weathers[h2fx.weather_count++];
+		struct h2_cache_tag t;
+		unsigned char const *name = h2_cache_at(cache, entry, 32);
+		long bitmap;
+
+		memset(w, 0, sizeof(*w));
+		w->h2_tag = tag;
+		w->sheet = NONE;
+		if (name)
+			snprintf(w->name, sizeof(w->name), "%.31s", (char const *)name);
+		if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'weat' ||
+			!h2_cache_block(cache, t.address, 0x90, &system_count, &systems) || system_count < 1)
+		{
+			continue;
+		}
+		w->rain = h2fx_read_short(cache, systems + 0x6C) == 2;
+		w->box = h2fx_read_real(cache, systems + 8);
+		w->velocity = h2fx_read_real(cache, systems + 0x18);
+		w->size[0] = h2fx_read_real(cache, systems + 0x24);
+		w->size[1] = h2fx_read_real(cache, systems + 0x28);
+		w->most = (long)h2_cache_read32(cache, systems + 0x2C);
+		w->opacity[0] = h2fx_clamp01(h2fx_read_real(cache, systems + 0x70));
+		w->opacity[1] = h2fx_clamp01(h2fx_read_real(cache, systems + 0x74));
+		/* (none given - 06a's snow: Halo 2's flakes at their bitmap's own) */
+		if (w->opacity[1] <= 0.0f)
+			w->opacity[0] = w->opacity[1] = 1.0f;
+		w->streak = h2fx_read_real(cache, systems + 0x78);
+		if (w->box < 1.0f || w->box > 50.0f)
+			w->box = 5.0f;
+		if (w->most < 1 || w->most > 4096)
+			w->most = 256;
+		/* (its sprites; rain has none - Halo 2 draws its drops as lines:
+		a soft glow stretched along their fall) */
+		bitmap = h2_cache_reference(cache, systems);
+		if (bitmap == NONE)
+			bitmap = h2_cache_tag_find(cache, 'bitm', "effects\\bitmaps\\lens_flares\\light_volume");
+		w->sheet = h2fx_sheet_for(build, bitmap);
+		platform_log("h2 effects: weather %ld '%s': %s, %s %ld in a %.1f box, size %.3f..%.3f, opacity %.2f..%.2f, falls at most %.1f", k,
+			w->name, h2_cache_tag_name(cache, tag), w->rain ? "rain" : "snow", w->most, w->box, w->size[0], w->size[1], w->opacity[0],
+			w->opacity[1], w->velocity);
+	}
+}
+
+/* a weather system's tag written (rain: 0x30, its particle type 0x25C,
+the kit particle's shader its shader) */
+H2_ALIGN static void h2fx_weather_write(struct region *r, unsigned long root, struct h2fx_weather const *w, unsigned long bitmap_id,
+	long pixels_across, unsigned long kit_particle_root)
+{
+	struct h2fx_sheet const *sh = &h2fx.sheets[w->sheet];
+	struct h2fx_sprite const *sprite = &sh->sprites[sh->sequences[0].first];
+	float width = sprite->bounds[1] - sprite->bounds[0];
+	long physics = h2fx.kit_physics[w->rain ? _h2fx_physics_debris : _h2fx_physics_light];
+	unsigned long type = region_block(r, root + 0x24, 1, 0x25C);
+	unsigned char *o;
+	int k;
+
+	if (r->b.failed)
+		return;
+	/* (the shader: the kit particle's, alpha blended) */
+	memcpy(region_at(r, type + 0x1A8), region_at(r, kit_particle_root + PART_SHADER), 0xB4);
+	region_reference(r, type + 0x1A8 + 0x4C, 0, 0xFFFFFFFFUL);
+	region_reference(r, type + 0xAC, 'pphy', physics != NONE ? tag_id(physics) : 0xFFFFFFFFUL);
+	region_reference(r, type + 0x194, 'bitm', bitmap_id);
+	o = region_at(r, type);
+	snprintf((char *)o, 32, "h2 %s", w->rain ? "rain" : "snow");
+	/* (falling at Halo 2's speed: the top bit, the speed in the first
+	unused word - weather_particle_systems.c) */
+	write32(o + 0x20, (w->rain ? 0 : 1UL << 2) | 0x80000000UL);
+	writef(o + 0x44, w->velocity > 0.0f ? w->velocity : 1.0f);
+	/* (near it fades in, at its box's edge out: Halo 2's view box) */
+	writef(o + 0x24, 0.1f);
+	writef(o + 0x28, 0.5f);
+	writef(o + 0x2C, w->box * 0.7f);
+	writef(o + 0x30, w->box);
+	/* (at every height) */
+	writef(o + 0x34, -10000.0f);
+	writef(o + 0x38, -9999.0f);
+	writef(o + 0x3C, 10000.0f);
+	writef(o + 0x40, 10001.0f);
+	/* (so many a cubic world unit: Halo 2's most in its box) */
+	writef(o + 0xA4, (float)w->most / (w->box * w->box * w->box));
+	writef(o + 0xA8, (float)w->most / (w->box * w->box * w->box));
+	{
+		/* (HALO_H2_WEATHER_TEST: ten times as large, opaque - tests) */
+		float k2 = getenv("HALO_H2_WEATHER_TEST") ? 10.0f : 1.0f;
+
+		writef(o + 0xFC, k2 * w->size[0] * (w->rain ? (w->streak > 0.0f ? w->streak : 1.0f) : 1.0f));
+		writef(o + 0x100, k2 * w->size[1] * (w->rain ? (w->streak > 0.0f ? w->streak : 1.0f) : 1.0f));
+	}
+	for (k = 0; k < 2; k++)
+	{
+		unsigned char *c = o + 0x134 + 0x10 * k;
+
+		writef(c, getenv("HALO_H2_WEATHER_TEST") ? 1.0f : w->opacity[k]);
+		writef(c + 4, w->rain ? 0.8f : 1.0f);
+		writef(c + 8, w->rain ? 0.85f : 1.0f);
+		writef(c + 12, w->rain ? 0.9f : 1.0f);
+	}
+	writef(o + 0x154, width > 0.001f && pixels_across > 0 ? 1.0f / (width * (float)pixels_across) : 1.0f);
+	/* (rain along its fall, snow facing the viewer) */
+	write16(o + 0x1A4, w->rain ? 1 : 0);
+	write16(o + 0x1A6, 0);
+	/* (rain additive - Halo 2's lines -, snow alpha blended) */
+	write16(o + 0x1A8 + 0x2A, w->rain ? 3 : 0);
+}
+
+/* (bsp_write, after the clusters) the structure BSP's weather: its palette
+the scenario's (its systems' tags: h2_effects_write), its clusters' entries
+Halo 2's (the scenario's cluster data, 0x290: 0x34 each - the BSP 0, its
+weather properties at 0x24, a short each cluster), its weather polyhedra
+Halo 2's (sbsp 0x8C, 0x18 each: centre, radius, planes at 0x10) - where no
+weather falls */
+H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r, unsigned long root, unsigned long clusters, long cluster_count)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count, k, used = -1, poly_count;
+	unsigned long data, weathers = 0, polys;
+	long weather_count = 0;
+
+	if (h2fx_weather_tag_count <= 0 || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x290, 0x34, &count, &data))
+	{
+		return;
+	}
+	/* (this BSP's cluster data: the one naming it, else the only one) */
+	for (k = 0; k < count; k++)
+	{
+		struct h2_cache_tag b;
+
+		if (h2_cache_tag_get(cache, h2_cache_reference(cache, data + 0x34 * (unsigned long)k), &b) && b.address == build->sbsp)
+			used = k;
+	}
+	if (used < 0 && count == 1)
+		used = 0;
+	/* (else the one with as many clusters: a campaign level's BSPs are
+	loaded where their tags' addresses differ) */
+	for (k = 0; k < count && used < 0; k++)
+	{
+		long n;
+		unsigned long at;
+
+		if (h2_cache_block(cache, data + 0x34 * (unsigned long)k + 0x24, 2, &n, &at) && n == cluster_count)
+			used = k;
+	}
+	if (used < 0 || !h2_cache_block(cache, data + 0x34 * (unsigned long)used + 0x24, 2, &weather_count, &weathers))
+		return;
+	{
+		unsigned long palette = region_block(r, root + 0x1B4, h2fx_weather_tag_count, 0xF0);
+
+		for (k = 0; k < h2fx_weather_tag_count && !r->b.failed; k++)
+		{
+			snprintf((char *)region_at(r, palette + 0xF0 * (unsigned long)k), 32, "h2 weather %ld", k);
+			region_reference(r, palette + 0xF0 * (unsigned long)k + 0x20, 'rain',
+				h2fx_weather_tags[k] != NONE ? tag_id(h2fx_weather_tags[k]) : 0xFFFFFFFFUL);
+			region_reference(r, palette + 0xF0 * (unsigned long)k + 0x80, 'wind', 0xFFFFFFFFUL);
+		}
+	}
+	for (k = 0; k < cluster_count && !r->b.failed; k++)
+	{
+		short type = k < weather_count ? h2fx_read_short(cache, weathers + 2 * (unsigned long)k) : NONE;
+
+		write16(region_at(r, clusters + 104 * (unsigned long)k + 8), type >= 0 && type < h2fx_weather_tag_count ? type : NONE);
+	}
+	if (h2_cache_block(cache, build->sbsp + 0x8C, 0x18, &poly_count, &polys) && poly_count > 0 && poly_count < 1024)
+	{
+		unsigned long out = region_block(r, root + 0x1C0, poly_count, 0x20);
+
+		for (k = 0; k < poly_count && !r->b.failed; k++)
+		{
+			unsigned long q = polys + 0x18 * (unsigned long)k, planes, out_planes;
+			long plane_count, n, c;
+
+			for (c = 0; c < 4; c++)
+				writef(region_at(r, out + 0x20 * (unsigned long)k + 4 * c), h2fx_read_real(cache, q + 4 * (unsigned long)c));
+			if (!h2_cache_block(cache, q + 0x10, 0x10, &plane_count, &planes) || plane_count <= 0 || plane_count > 64)
+				continue;
+			out_planes = region_block(r, out + 0x20 * (unsigned long)k + 0x14, plane_count, 0x10);
+			for (n = 0; n < plane_count && !r->b.failed; n++)
+			{
+				for (c = 0; c < 4; c++)
+					writef(region_at(r, out_planes + 0x10 * (unsigned long)n + 4 * c), h2fx_read_real(cache, planes + 0x10 * (unsigned long)n + 4 * c));
+			}
+		}
+	}
+	platform_log("h2 effects: weather: %ld palette entries, %ld clusters given theirs (cluster data %ld), %ld polyhedra", h2fx_weather_tag_count,
+		weather_count < cluster_count ? weather_count : cluster_count, used, poly_count);
+}
+
 /* ---------- private code: gathered */
 
 H2_ALIGN static void h2_effects_gather(struct build *build)
@@ -2198,12 +3101,18 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 	free(h2fx.sheets);
 	free(h2fx.targets);
 	free(h2fx.contrails);
+	free(h2fx.lights);
+	free(h2fx.lenses);
+	free(h2fx.volumes);
+	free(h2fx.parts);
 	memset(&h2fx, 0, sizeof(h2fx));
 	h2fx.tier = h2_particle_style_tier();
+	h2fx_weather_tag_count = 0;
 	if (getenv("HALO_H2_NO_EFFECTS") || (setting && !strcmp(setting, "off")) || !h2_cache_is_mcc(build->cache))
 		return;
 	h2fx.enabled = TRUE;
 	h2fx_purposes_gather(build);
+	h2fx_weather_gather(build);
 	{
 		long bytes = 0, i;
 
@@ -2213,13 +3122,17 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 			"%ld contrails; left out: %ld beams, %ld distortion particles, %ld emitters, %ld light volumes, %ld boost attachments", h2fx.effect_count,
 			h2fx.emitter_count, h2fx.sheet_count, build->bitmap_count - first_bitmap, bytes / 1024, h2fx.target_count, h2fx.contrail_count,
 			h2fx.left_out_beams, h2fx.left_out_distortion, h2fx.left_out_emitters, h2fx.left_out_light_volumes, h2fx.left_out_boost);
+		platform_log("h2 effects: %ld lights, %ld lens flares, %ld light volumes, %ld effect decals, %ld effects' parts (lights, decals); "
+			"left out: %ld parts", h2fx.light_count, h2fx.lens_count, h2fx.volume_count, h2fx.effect_decal_count, h2fx.part_count,
+			h2fx.left_out_parts);
 	}
 }
 
 /* the made tags: an effect each place (a target), a particle each emitter */
 H2_ALIGN static long h2_effects_tag_count(void)
 {
-	return h2fx.enabled ? h2fx.target_count + h2fx.emitter_count + h2fx.contrail_count : 0;
+	return h2fx.enabled ? h2fx.target_count + h2fx.emitter_count + h2fx.contrail_count + h2fx.light_count + h2fx.lens_count +
+		h2fx.volume_count + h2fx.weather_count : 0;
 }
 
 H2_ALIGN static void h2_effects_tag_name(long index, unsigned long *group, char *text, long size)
@@ -2239,6 +3152,34 @@ H2_ALIGN static void h2_effects_tag_name(long index, unsigned long *group, char 
 		return;
 	}
 	index -= h2fx.target_count;
+	if (index >= h2fx.emitter_count + h2fx.contrail_count)
+	{
+		index -= h2fx.emitter_count + h2fx.contrail_count;
+		if (index < h2fx.light_count)
+		{
+			*group = 'ligh';
+			snprintf(text, size, "h2\\lights\\%s %ld", h2fx.lights[index].name, index);
+		}
+		else if (index < h2fx.light_count + h2fx.lens_count)
+		{
+			index -= h2fx.light_count;
+			*group = 'lens';
+			snprintf(text, size, "h2\\lens flares\\%s %ld", h2fx.lenses[index].name, index);
+		}
+		else if (index >= h2fx.light_count + h2fx.lens_count + h2fx.volume_count)
+		{
+			index -= h2fx.light_count + h2fx.lens_count + h2fx.volume_count;
+			*group = 'rain';
+			snprintf(text, size, "h2\\weather\\%s %ld", h2fx.weathers[index].name, index);
+		}
+		else
+		{
+			index -= h2fx.light_count + h2fx.lens_count;
+			*group = 'mgs2';
+			snprintf(text, size, "h2\\light volumes\\%s %ld", h2fx.volumes[index].name, index);
+		}
+		return;
+	}
 	if (index >= h2fx.emitter_count)
 	{
 		*group = 'cont';
@@ -2389,7 +3330,9 @@ H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, s
 	write16(p + PART_ORIENTATION, m->orientation);
 	/* (Halo 2's additive particles: their bitmap's alpha masks their
 	colour - this engine's shader flag 15, render: h2_particle_styles.h) */
-	write16(p + PART_SHADER_FLAGS, m->blend == 3 ? (1 << 15) : 0);
+	/* (and a particle_additive_tint's pass, white staying white: flag 14 -
+	rasterizer_xbox_transparent_geometry.c) */
+	write16(p + PART_SHADER_FLAGS, (m->blend == 3 ? (1 << 15) : 0) | (m->tint_white_pass ? (1 << 14) : 0));
 	write16(p + PART_SHADER_BLEND, m->blend);
 	write16(p + PART_SHADER_FADE, 0);
 	write16(p + PART_SHADER_MAP_FLAGS, 0);
@@ -2431,6 +3374,19 @@ static char const *h2fx_origin_markers;   /* (its object's markers: those kept) 
 /* (h2fx_effect_write: its particles' counts scaled by the effect's A scale -
 an attachment's scale function) */
 static boolean h2fx_scale_counts;
+
+/* whether the stand-in effect's part of a group is kept: not its particles,
+nor its lights or decals when Halo 2's effect has its own */
+H2_ALIGN static boolean h2fx_old_part_kept(struct h2fx_effect const *e, unsigned long group)
+{
+	if (group == 'pctl' || group == 'part')
+		return FALSE;
+	if (group == 'ligh' && e->has_lights)
+		return FALSE;
+	if (group == 'deca' && e->has_decals)
+		return FALSE;
+	return TRUE;
+}
 
 H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, unsigned long old, long particle_first, boolean once)
 {
@@ -2501,10 +3457,27 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 			{
 				unsigned long group = read32(region_at(r, old_parts - r->link + H2FX_PART_SIZE * (unsigned long)n + H2FX_PART_REFERENCE));
 
-				if (group != 'pctl' && group != 'part')
+				if (h2fx_old_part_kept(e, group))
 					part_count++;
+				if (getenv("HALO_H2_EFFECTS_DUMP") && strstr(e->name, getenv("HALO_H2_EFFECTS_DUMP")))
+				{
+					unsigned char const *q = region_at(r, old_parts - r->link + H2FX_PART_SIZE * (unsigned long)n);
+
+					fprintf(stderr, "h2 effects: %s stand-in event %ld part %ld: %c%c%c%c (runtime %08lx, index %04x) flags %x velocity %.2f..%.2f cone %.2f radius %.2f..%.2f\n",
+						e->name, k, n, (int)(group >> 24), (int)(group >> 16 & 255), (int)(group >> 8 & 255), (int)(group & 255),
+						(unsigned long)read32(q + 0x14), (unsigned)read16(q + 0x18 + 12), read16(q + 6),
+						readf(q + 0x40), readf(q + 0x44), readf(q + 0x48), readf(q + 0x54), readf(q + 0x58));
+				}
 			}
 		}
+		/* (Halo 2's own parts of this event: its lights and decals) */
+		for (n = 0; n < e->part_count; n++)
+		{
+			if (h2fx.parts[e->first_part + n].event == k)
+				part_count++;
+		}
+		if (part_count > MAXIMUM_EFFECT_PARTS_PER_EVENT)
+			part_count = MAXIMUM_EFFECT_PARTS_PER_EVENT;
 		/* its timing: Halo 2's, else the old one's */
 		if (k < e->event_count)
 		{
@@ -2527,12 +3500,55 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 			unsigned long group = read32(region_at(r, from + H2FX_PART_REFERENCE));
 			short location;
 
-			if (group == 'pctl' || group == 'part')
+			if (!h2fx_old_part_kept(e, group) || i >= part_count)
 				continue;
 			memcpy(region_at(r, parts + H2FX_PART_SIZE * (unsigned long)i), region_at(r, from), H2FX_PART_SIZE);
 			location = read16(region_at(r, from + 4));
 			write16(region_at(r, parts + H2FX_PART_SIZE * (unsigned long)i + 4),
 				location >= 0 && location < old_location_count ? old_map[location] : 0);
+			i++;
+		}
+		for (n = 0; n < e->part_count && i < part_count && !r->b.failed; n++)
+		{
+			struct h2fx_part const *q = &h2fx.parts[e->first_part + n];
+			unsigned long at = parts + H2FX_PART_SIZE * (unsigned long)i;
+			unsigned char *o;
+
+			if (q->event != k)
+				continue;
+			if (q->group == 'garb')
+			{
+				/* (a crate thrown: the debris made of it, an object part) */
+				char debris_name[96];
+				long debris_tag;
+
+				snprintf(debris_name, sizeof(debris_name), "h2\\vehicles\\debris\\%s", h2v.debris[q->index]->name);
+				debris_tag = h2fx_tag_named(r, h2fx_write_instances, h2fx_write_tag_count, 'garb', debris_name);
+				region_reference(r, at + H2FX_PART_REFERENCE, 'garb', debris_tag != NONE ? tag_id(debris_tag) : 0xFFFFFFFFUL);
+			}
+			else
+				region_reference(r, at + H2FX_PART_REFERENCE, q->group,
+					tag_id(q->group == 'ligh' ? h2fx_light_first + q->index : h2fx_decal_first + q->index));
+			o = region_at(r, at);
+			write16(o + 0, q->environment);
+			write16(o + 2, q->disposition);
+			write16(o + 4, q->location < e->location_count ? q->location : 0);
+			write16(o + 6, q->flags);
+			write32(o + 0x14, q->group == 'garb' ? 'obje' : q->group);
+			writef(o + 0x40, q->velocity[0]);
+			writef(o + 0x44, q->velocity[1]);
+			writef(o + 0x48, q->cone);
+			writef(o + 0x4C, q->angular_velocity[0]);
+			writef(o + 0x50, q->angular_velocity[1]);
+			writef(o + 0x54, q->radius_modifier[0]);
+			writef(o + 0x58, q->radius_modifier[1]);
+			write32(o + 0x60, q->scale_a);
+			write32(o + 0x64, q->scale_b);
+			if (getenv("HALO_H2_EFFECTS_DUMP") && strstr(e->name, getenv("HALO_H2_EFFECTS_DUMP")))
+				fprintf(stderr, "h2 effects: %s event %ld part %ld: %c%c%c%c %d at location %d (of %ld), flags %x velocity %.2f..%.2f "
+					"radius %.2f..%.2f, %ld parts in all\n", e->name, k, i, (int)(q->group >> 24), (int)(q->group >> 16 & 255),
+					(int)(q->group >> 8 & 255), (int)(q->group & 255), q->index, q->location, e->location_count, q->flags, q->velocity[0],
+					q->velocity[1], q->radius_modifier[0], q->radius_modifier[1], part_count);
 			i++;
 		}
 		/* Halo 2's particles: an entry each emitter of this event */
@@ -2669,6 +3685,16 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 	memset(light_scales, 0, sizeof(light_scales));
 	memset(contrail_scales, 0, sizeof(contrail_scales));
 	memset(effect_scales, 0, sizeof(effect_scales));
+	boolean own_lights = FALSE, own_volumes = FALSE;
+
+	for (i = first; i < h2fx.target_count; i++)
+	{
+		if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name))
+		{
+			own_lights |= h2fx.targets[i].light != NONE;
+			own_volumes |= h2fx.targets[i].volume != NONE;
+		}
+	}
 	old = read32(region_at(r, field + 4));
 	for (i = 0; i < old_count && old; i++)
 	{
@@ -2681,6 +3707,10 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 				read16(e + 0x34));
 		if (group == 'ligh' && !light_scales[0] && !light_scales[2])
 			memcpy(light_scales, e + 0x30, 8);
+		/* (the stand-in's lights and light volumes: not where Halo 2's
+		object has its own) */
+		if ((group == 'ligh' && own_lights) || (group == 'mgs2' && own_volumes))
+			continue;
 		if ((group == 'ligh' || group == 'lsnd' || group == 'mgs2' || group == 'lens') && kept < 12)
 			memcpy(kept_entries[kept++], e, 72);
 		else if (group == 'cont' && !contrail_scales[0] && !contrail_scales[2])
@@ -2690,7 +3720,8 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 	}
 	for (i = first; i < h2fx.target_count; i++)
 	{
-		if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name))
+		if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name) &&
+			h2fx.targets[i].volume == NONE)
 			added++;
 	}
 	/* (no more than an object holds - 8: the tag check cut the rest
@@ -2712,11 +3743,15 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		struct h2fx_target const *t = &h2fx.targets[i];
 		unsigned long o;
 
-		if (t->kind != _h2fx_target_projectile_attachments || strcmp(t->name, name))
+		if (t->kind != _h2fx_target_projectile_attachments || strcmp(t->name, name) || t->volume != NONE)
 			continue;
 		o = block + 72 * (unsigned long)n++;
 		if (t->contrail != NONE)
 			region_reference(r, o, 'cont', tag_id(contrail_first + t->contrail));
+		else if (t->light != NONE)
+			region_reference(r, o, 'ligh', tag_id(h2fx_light_first + t->light));
+		else if (t->volume != NONE)
+			region_reference(r, o, 'mgs2', tag_id(h2fx_light_first + h2fx.light_count + h2fx.lens_count + t->volume));
 		else
 			region_reference(r, o, 'effe', tag_id(target_first + i));
 		snprintf((char *)region_at(r, o + 0x10), 32, "%s", t->marker);
@@ -2724,6 +3759,10 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		light is, its running lights) */
 		memcpy(region_at(r, o + 0x30), t->scale[0] && (light_scales[0] || light_scales[2]) ? light_scales :
 			t->contrail != NONE ? contrail_scales : effect_scales, 6);
+		/* (a light or light volume of Halo 2's: on while it exists unless
+		scaled, as the stand-in's light is) */
+		if ((t->light != NONE || t->volume != NONE) && !(t->scale[0] && (light_scales[0] || light_scales[2])))
+			memset(region_at(r, o + 0x30), 0, 6);
 		/* (a weapon's - the sword's glow, Halo 2's by its turned_on: always
 		on here, the stand-in's light's function is its firing) */
 		if (t->group == 'weap')
@@ -2736,6 +3775,47 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 			write16(region_at(r, o + 0x30), 3);
 			write16(region_at(r, o + 0x32), 0);
 			write16(region_at(r, o + 0x34), 0);
+		}
+	}
+	/* (Halo 2's light volumes: this engine's are the object's widgets
+	(0x20 each), not its attachments - the stand-in's light volumes
+	dropped, its other widgets kept) */
+	if (own_volumes)
+	{
+		unsigned long widgets_field = root + offsetof(struct projectile_definition, object.widgets), old_widgets, widgets;
+		long old_widget_count = (long)read32(region_at(r, widgets_field)), widget_count = 0, volume_count = 0;
+		unsigned char kept_widgets[8][0x20];
+
+		old_widgets = read32(region_at(r, widgets_field + 4));
+		for (i = 0; i < old_widget_count && old_widgets && widget_count < 8; i++)
+		{
+			unsigned char *w = region_at(r, old_widgets - r->link + 0x20 * (unsigned long)i);
+
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 effects: %s stand-in widget %c%c%c%c\n", name, (int)(read32(w) >> 24), (int)(read32(w) >> 16 & 255),
+					(int)(read32(w) >> 8 & 255), (int)(read32(w) & 255));
+			if (read32(w) != 'mgs2')
+				memcpy(kept_widgets[widget_count++], w, 0x20);
+		}
+		for (i = first; i < h2fx.target_count; i++)
+		{
+			if (h2fx.targets[i].kind == _h2fx_target_projectile_attachments && !strcmp(h2fx.targets[i].name, name) &&
+				h2fx.targets[i].volume != NONE)
+				volume_count++;
+		}
+		if (widget_count + volume_count > 8)
+			volume_count = 8 - widget_count;
+		widgets = region_block(r, widgets_field, widget_count + volume_count, 0x20);
+		for (i = 0; i < widget_count && !r->b.failed; i++)
+			memcpy(region_at(r, widgets + 0x20 * (unsigned long)i), kept_widgets[i], 0x20);
+		for (i = first, n = widget_count; i < h2fx.target_count && n < widget_count + volume_count && !r->b.failed; i++)
+		{
+			struct h2fx_target const *t = &h2fx.targets[i];
+
+			if (t->kind != _h2fx_target_projectile_attachments || strcmp(t->name, name) || t->volume == NONE)
+				continue;
+			region_reference(r, widgets + 0x20 * (unsigned long)n++, 'mgs2',
+				tag_id(h2fx_light_first + h2fx.light_count + h2fx.lens_count + t->volume));
 		}
 	}
 }
@@ -2907,10 +3987,148 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 		fprintf(stderr, "h2 effects: %s (kind %d) has no place in %s\n", h2fx.effects[t->effect].name, t->kind, t->name);
 }
 
+/* a light's tag written (0x160: point_light_definition) */
+H2_ALIGN static void h2fx_light_write(struct region *r, unsigned long root, struct h2fx_light const *l, long lens_first)
+{
+	unsigned char *o;
+	float flare = 0.0f;
+	long k;
+
+	if (l->lens != NONE)
+	{
+		for (k = 0; k < h2fx.lenses[l->lens].reflection_count; k++)
+		{
+			if (h2fx.lenses[l->lens].reflections[k].radius[1] > flare)
+				flare = h2fx.lenses[l->lens].reflections[k].radius[1];
+		}
+	}
+	region_reference(r, root + 0x64, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0x7C, 'bitm', 0xFFFFFFFFUL);
+	region_reference(r, root + 0xAC, 'lens', l->lens != NONE ? tag_id(lens_first + l->lens) : 0xFFFFFFFFUL);
+	o = region_at(r, root);
+	/* (dynamic: it lights the world and objects; a lens flare's alone
+	not) */
+	write32(o + 0x00, l->lens_only || l->radius <= 0.0f ? 0 : 1);
+	/* (Halo 2's brighter than white: a wider light, at most twice) */
+	writef(o + 0x04, l->radius * (l->strength > 1.0f ? (l->strength > 4.0f ? 2.0f : sqrtf(l->strength)) : 1.0f));
+	writef(o + 0x08, 1.0f);
+	writef(o + 0x0C, 1.0f);
+	/* (a sphere: every way) */
+	writef(o + 0x10, 3.14159265f);
+	writef(o + 0x14, 3.14159265f);
+	writef(o + 0x18, flare);
+	writef(o + 0x1C, -1.0f);
+	writef(o + 0x20, -1.0f);
+	writef(o + 0x24, 1.0f);
+	writef(o + 0x28, 0.0f);
+	writef(o + 0x38, 0.0f);
+	writef(o + 0x48, 1.0f);
+	for (k = 0; k < 3; k++)
+		writef(o + 0x4C + 4 * k, h2fx_clamp01(l->color[k]));
+	/* (the gel's animation periods: none, but never 0 - the rasterizer's
+	check) */
+	writef(o + 0x78, 1.0f);
+	writef(o + 0x90, 1.0f);
+	writef(o + 0x98, 1.0f);
+	writef(o + 0xA0, 1.0f);
+	/* (how long it lasts, in ticks as the tool writes it - an effect's
+	light is gone once so many have passed: none, a tick) */
+	writef(o + 0xF4, l->duration > 0.0f ? l->duration * 30.0f : 1.0f);
+	write16(o + 0xFA, l->falloff);
+}
+
+/* a lens flare's tag written (0xF0: lens_flare_definition, its
+reflections 0x80 each) */
+H2_ALIGN static void h2fx_lens_write(struct region *r, unsigned long root, struct h2fx_lens const *l, unsigned long bitmap_id)
+{
+	unsigned long reflections;
+	unsigned char *o;
+	long k;
+	int c;
+
+	region_reference(r, root + 0x20, 'bitm', bitmap_id);
+	reflections = region_block(r, root + 0xC4, l->reflection_count, 0x80);
+	if (r->b.failed)
+		return;
+	o = region_at(r, root);
+	/* (no falloff by the light's direction: a cutoff a right angle,
+	this engine's scale functions none) */
+	writef(o + 0x00, 0.0f);
+	writef(o + 0x04, 1.5707963f);
+	writef(o + 0x08, 1.0f);
+	writef(o + 0x0C, 0.0f);
+	writef(o + 0x10, l->occlusion_radius > 0.0f ? l->occlusion_radius : 0.1f);
+	writef(o + 0x18, l->near_fade);
+	writef(o + 0x1C, l->far_fade);
+	write16(o + 0x30, l->third_person_only ? 0x8000 : 0);
+	writef(o + 0xA0, l->corona_scale[0]);
+	writef(o + 0xA4, l->corona_scale[1]);
+	for (k = 0; k < l->reflection_count; k++)
+	{
+		struct h2fx_reflection const *f = &l->reflections[k];
+		unsigned char *q = region_at(r, reflections + 0x80 * (unsigned long)k);
+
+		write16(q + 0x04, f->sequence);
+		writef(q + 0x1C, f->position);
+		writef(q + 0x20, f->rotation);
+		writef(q + 0x28, f->radius[0]);
+		writef(q + 0x2C, f->radius[1]);
+		writef(q + 0x34, f->brightness[0]);
+		writef(q + 0x38, f->brightness[1]);
+		writef(q + 0x40, 1.0f);
+		for (c = 0; c < 3; c++)
+			writef(q + 0x44 + 4 * c, f->color[c]);
+	}
+}
+
+/* a light volume's tag written (0x14C: light_volume_definition, a frame
+of 0xB0) */
+H2_ALIGN static void h2fx_volume_write(struct region *r, unsigned long root, struct h2fx_volume const *v, unsigned long bitmap_id)
+{
+	unsigned long frames;
+	unsigned char *o, *f;
+	int end, c;
+
+	region_reference(r, root + 0x5C, 'bitm', bitmap_id);
+	frames = region_block(r, root + 0x120, 1, 0xB0);
+	if (r->b.failed)
+		return;
+	o = region_at(r, root);
+	memcpy(o, v->marker, 31);
+	/* (its sprites' radius a fraction of the view's width: light_volumes.c) */
+	write16(o + 0x22, 0x8000);
+	writef(o + 0x34, v->near_fade);
+	writef(o + 0x38, v->far_fade > v->near_fade ? v->far_fade : 0.0f);
+	writef(o + 0x3C, 1.0f);
+	writef(o + 0x40, 1.0f);
+	write16(o + 0x6C, v->sequence);
+	write16(o + 0x6E, v->count);
+	f = region_at(r, frames);
+	writef(f + 0x10, v->offset[0]);
+	writef(f + 0x14, 1.0f);
+	writef(f + 0x18, v->offset[1] - v->offset[0]);
+	{
+		/* (HALO_H2_LIGHT_VOLUME_SCALE: its sprites' radius times so much - tests) */
+		float k = getenv("HALO_H2_LIGHT_VOLUME_SCALE") ? (float)atof(getenv("HALO_H2_LIGHT_VOLUME_SCALE")) : 1.0f;
+
+		writef(f + 0x3C, v->radius[0] * k);
+		writef(f + 0x40, v->radius[1] * k);
+	}
+	writef(f + 0x44, 1.0f);
+	for (end = 0; end < 2; end++)
+	{
+		writef(f + 0x68 + 0x10 * end, v->alpha[end]);
+		for (c = 0; c < 3; c++)
+			writef(f + 0x6C + 0x10 * end + 4 * c, h2fx_clamp01(v->color[end][c]));
+	}
+	writef(f + 0x88, 1.0f);
+	writef(f + 0x8C, 1.0f);
+}
+
 /* the effects' tags (from first: a target's effect each, then a particle
 each emitter), the places they go */
 H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, unsigned long instances, long first, long tag_count,
-	long bitmap_first)
+	long bitmap_first, long decal_first)
 {
 	long particle_first = first + h2fx.target_count, i;
 	long *keys;
@@ -2945,6 +4163,51 @@ H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, uns
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)(particle_first + h2fx.emitter_count + i) + 20), r->link + root);
 		h2fx_contrail_write(r, root, c, tag_id(bitmap_first + h2fx.sheets[c->sheet].images[0]));
 	}
+	/* the lights, lens flares and light volumes */
+	h2fx_write_instances = instances;
+	h2fx_write_tag_count = tag_count;
+	h2fx_light_first = particle_first + h2fx.emitter_count + h2fx.contrail_count;
+	h2fx_decal_first = decal_first;
+	for (i = 0; i < h2fx.light_count + h2fx.lens_count + h2fx.volume_count && !r->b.failed; i++)
+	{
+		long slot = h2fx_light_first + i;
+		unsigned long root;
+
+		if (i < h2fx.light_count)
+		{
+			root = region_alloc(r, 0x160);
+			h2fx_light_write(r, root, &h2fx.lights[i], h2fx_light_first + h2fx.light_count);
+		}
+		else if (i < h2fx.light_count + h2fx.lens_count)
+		{
+			struct h2fx_lens const *l = &h2fx.lenses[i - h2fx.light_count];
+
+			root = region_alloc(r, 0xF0);
+			h2fx_lens_write(r, root, l, tag_id(bitmap_first + h2fx.sheets[l->sheet].images[0]));
+		}
+		else
+		{
+			struct h2fx_volume const *v = &h2fx.volumes[i - h2fx.light_count - h2fx.lens_count];
+
+			root = region_alloc(r, 0x14C);
+			h2fx_volume_write(r, root, v, tag_id(bitmap_first + h2fx.sheets[v->sheet].images[0]));
+		}
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)slot + 20), r->link + root);
+	}
+	/* the weather systems (an empty one where Halo 2's could not be made) */
+	h2fx_weather_tag_count = h2fx.weather_count;
+	for (i = 0; i < h2fx.weather_count && !r->b.failed; i++)
+	{
+		struct h2fx_weather const *w = &h2fx.weathers[i];
+		long slot = h2fx_light_first + h2fx.light_count + h2fx.lens_count + h2fx.volume_count + i;
+		unsigned long root = region_alloc(r, 0x30);
+
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)slot + 20), r->link + root);
+		h2fx_weather_tags[i] = w->sheet != NONE ? slot : NONE;
+		if (w->sheet != NONE)
+			h2fx_weather_write(r, root, w, tag_id(bitmap_first + h2fx.sheets[w->sheet].images[0]),
+				(long)build->bitmaps[h2fx.sheets[w->sheet].images[0]].width, h2w_root(r, instances, h2fx.kit_particle));
+	}
 	/* the effects, in their places */
 	keys = malloc(sizeof(long) * 2 * (unsigned long)(h2fx.target_count + 1));
 	if (!keys)
@@ -2955,6 +4218,45 @@ H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, uns
 	for (i = 0; i < h2fx.target_count && !r->b.failed; i++)
 		h2fx_target_write(r, instances, tag_count, first, particle_first, i, keys);
 	free(keys);
+	/* (HALO_H2_DEBUG: every made weapon's attachments and widgets as written) */
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		long w;
+
+		for (w = 0; w < h2w.count; w++)
+		{
+			char wname[160];
+			long tag;
+			unsigned long root;
+
+			snprintf(wname, sizeof(wname), "h2\\weapons\\%s%s", h2w.weapons[w]->name, getenv("HALO_H2_DEBUG_BULLETS") ? " bullet" : "");
+			tag = h2fx_tag_named(r, instances, tag_count, getenv("HALO_H2_DEBUG_BULLETS") ? 'proj' : 'weap', wname);
+			root = tag != NONE ? h2w_root(r, instances, tag) : 0;
+			if (root)
+			{
+				unsigned long blocks[2] = { offsetof(struct projectile_definition, object.attachments),
+					offsetof(struct projectile_definition, object.widgets) };
+				unsigned long sizes[2] = { 72, 0x20 };
+				int b;
+
+				for (b = 0; b < 2; b++)
+				{
+					long count = (long)read32(region_at(r, root + blocks[b])), k;
+					unsigned long at = read32(region_at(r, root + blocks[b] + 4));
+
+					for (k = 0; k < count && at; k++)
+					{
+						unsigned char *e = region_at(r, at - r->link + sizes[b] * (unsigned long)k);
+						long ref = (short)read16(e + 12);
+
+						fprintf(stderr, "h2 effects: weapon %s %s %ld: %c%c%c%c %ld at '%.31s'\n", wname, b ? "widget" : "attachment", k,
+							(int)(read32(e) >> 24), (int)(read32(e) >> 16 & 255), (int)(read32(e) >> 8 & 255), (int)(read32(e) & 255), ref,
+							b ? "" : (char const *)e + 0x10);
+					}
+				}
+			}
+		}
+	}
 }
 
 H2_ALIGN static void h2_effects_surfaces_write(struct build *build, struct region *r, unsigned long instances, long bitmap_first);
@@ -3088,6 +4390,10 @@ H2_ALIGN static void h2_effects_dispose(void)
 	free(h2fx.sheets);
 	free(h2fx.targets);
 	free(h2fx.contrails);
+	free(h2fx.lights);
+	free(h2fx.lenses);
+	free(h2fx.volumes);
+	free(h2fx.parts);
 	memset(&h2fx, 0, sizeof(h2fx));
 }
 

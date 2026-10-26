@@ -862,6 +862,11 @@ static struct
 	/* object_hide's hidden objects; the enabled kill volumes */
 	long hidden[256];
 	long hidden_count;
+	/* (cinematic lighting: the objects lit by it, and its lights - Halo 2's
+	primary and secondary (pitch, yaw degrees; colour) and ambient) */
+	long cinematic_lit[64];
+	long cinematic_lit_count;
+	float cinematic_primary[5], cinematic_secondary[5], cinematic_ambient[3];
 	short kill_volumes[64];
 	long kill_volume_count;
 	long kills;
@@ -1403,6 +1408,21 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	}
 	else if (a[0] != NONE)
 		h2_scripts_globals.sounds_not_carried++;
+	/* (a character's line: its lip-sync on its face, h2_cinematics.c -
+	whether or not a pool sound carries it) */
+	if (a[0] != NONE && a[1] != NONE)
+	{
+		long i;
+
+		for (i = 0; i < h2_scripts_globals.sound_count; i++)
+		{
+			if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+			{
+				h2_cinematics_face_start(a[1], h2_scripts_globals.sounds[i].name);
+				break;
+			}
+		}
+	}
 	hs_return(thread_index, 0);
 }
 
@@ -1755,6 +1775,44 @@ H2_ALIGN static void object_hide_evaluate(short function_index, long thread_inde
 	hs_return(thread_index, 0);
 }
 
+/* Halo 2's cinematic lighting: cinematic_lighting_set_primary_light /
+_secondary_light (pitch, yaw, r, g, b), _ambient_light (r, g, b), and
+object_uses_cinematic_lighting (object, on) - the objects lit by those
+lights, not the level's (h2_scripts_cinematic_lighting, object_lights.c) */
+H2_ALIGN static void cinematic_lighting_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	int k;
+
+	if (!a || !function)
+		return;
+	if (!strcmp(function->name, "cinematic_lighting_set_primary_light"))
+		for (k = 0; k < 5; k++)
+			h2_scripts_globals.cinematic_primary[k] = argument_real(a, k);
+	else if (!strcmp(function->name, "cinematic_lighting_set_secondary_light"))
+		for (k = 0; k < 5; k++)
+			h2_scripts_globals.cinematic_secondary[k] = argument_real(a, k);
+	else if (!strcmp(function->name, "cinematic_lighting_set_ambient_light"))
+		for (k = 0; k < 3; k++)
+			h2_scripts_globals.cinematic_ambient[k] = argument_real(a, k);
+	else if (a[0] != NONE)
+	{
+		long i;
+
+		for (i = 0; i < h2_scripts_globals.cinematic_lit_count && h2_scripts_globals.cinematic_lit[i] != a[0]; i++)
+			;
+		if (argument_boolean(a, 1) && i == h2_scripts_globals.cinematic_lit_count &&
+			h2_scripts_globals.cinematic_lit_count < (long)NUMBEROF(h2_scripts_globals.cinematic_lit))
+		{
+			h2_scripts_globals.cinematic_lit[h2_scripts_globals.cinematic_lit_count++] = a[0];
+		}
+		else if (!argument_boolean(a, 1) && i < h2_scripts_globals.cinematic_lit_count)
+			h2_scripts_globals.cinematic_lit[i] = h2_scripts_globals.cinematic_lit[--h2_scripts_globals.cinematic_lit_count];
+	}
+	hs_return(thread_index, 0);
+}
+
 /* an argument that names an object: an object name's index made the
 object, else the object itself */
 static long object_argument(long value)
@@ -2035,7 +2093,12 @@ H2_ALIGN static void object_animation_evaluate(short function_index, long thread
 	scenery = !strncmp(function->name, "scenery_", 8);
 	if (strstr(function->name, "_relative"))
 		anchor = a[scenery ? 3 : 4];
-	played = h2_cinematics_object_animation(a[0], a[1], a[2] ? (char const *)a[2] : "", anchor, NONE, loop) != 0;
+	/* (a relative one whose anchor object is not there yet - 01b's outro
+	scene 07, asked a tick after its switch_bsp, which this engine makes
+	between ticks: the BSP's anchor_outro2 not made yet -: the camera's
+	anchor flag, where Halo 2's cinematic anchors stand) */
+	played = h2_cinematics_object_animation(a[0], a[1], a[2] ? (char const *)a[2] : "", anchor,
+		strstr(function->name, "_relative") && anchor == NONE ? H2_CINEMATICS_CAMERA_ANCHOR : NONE, loop) != 0;
 	/* (custom_animation gives whether it started) */
 	hs_return(thread_index, scenery ? 0 : return_boolean(played));
 }
@@ -2203,6 +2266,37 @@ H2_ALIGN static void unit_set_active_camo_evaluate(short function_index, long th
 	if (!a)
 		return;
 	unit_camouflage(a[0], argument_boolean(a, 1));
+	hs_return(thread_index, 0);
+}
+
+/* interpolator_start (name value seconds): Halo 2's scenario interpolators
+drive its screen effects - 03a's, 04a's and 07a's "blurry_vision", their
+effects\screen_effects\blur (a convolution of 8 at half resolution): this
+engine's cinematic screen effect's blur, from where it is to the value over
+the seconds. HALO_H2_NO_SCREEN_BLUR: none (as before) */
+void rasterizer_screen_effect_start(boolean clear);
+void rasterizer_screen_effect_set_convolution(short convolution_extra_passes, short convolution_type, real convolution_radius_lower_bound,
+	real convolution_radius_upper_bound, real convolution_time);
+
+H2_ALIGN static void interpolator_start_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	static real blur;
+	long *a = arguments_get(function_index, thread_index, initialize);
+	char const *name;
+
+	if (!a)
+		return;
+	name = a[0] ? (char const *)a[0] : "";
+	if (!getenv("HALO_H2_NO_SCREEN_BLUR") && (strstr(name, "blur") || strstr(name, "vision")))
+	{
+		real target = PIN(argument_real(a, 1), 0.f, 1.f) * 4.f;
+		real seconds = argument_real(a, 2);
+
+		rasterizer_screen_effect_start(FALSE);
+		rasterizer_screen_effect_set_convolution(1, 1, blur, target, seconds > 0.f ? seconds : 0.f);
+		blur = target;
+		platform_log("h2 scripts: interpolator %s to %.2f over %.2f s: the screen's blur %.2f", name, argument_real(a, 1), seconds, target);
+	}
 	hs_return(thread_index, 0);
 }
 
@@ -2506,6 +2600,7 @@ static struct native_function const native_functions[] =
 	{ "object_set_shield_stun_infinite", _hs_type_void, object_shield_stun_infinite_evaluate, 1, { _hs_type_object } },
 	{ "object_destroy_type_mask", _hs_type_void, object_destroy_type_mask_evaluate, 1, { _hs_type_long_integer } },
 	{ "unit_set_active_camo", _hs_type_void, unit_set_active_camo_evaluate, 3, { _hs_type_unit, _hs_type_boolean, _hs_type_real } },
+	{ "interpolator_start", _hs_type_void, interpolator_start_evaluate, 3, { _hs_type_string, _hs_type_real, _hs_type_real } },
 	{ "cheat_active_camouflage_by_player", _hs_type_void, cheat_camouflage_by_player_evaluate, 2, { _hs_type_short_integer, _hs_type_boolean } },
 	{ "unit_has_weapon", _hs_type_boolean, unit_has_weapon_evaluate, 2, { _hs_type_unit, _hs_type_object_definition } },
 	{ "device_group_set", _hs_type_boolean, device_group_set_evaluate, 3, { _hs_type_device, _hs_type_device_group, _hs_type_real } },
@@ -2545,6 +2640,12 @@ static struct native_function const native_functions[] =
 	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_load_magic_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "object_uses_cinematic_lighting", _hs_type_void, cinematic_lighting_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "cinematic_lighting_set_primary_light", _hs_type_void, cinematic_lighting_evaluate, 5,
+		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
+	{ "cinematic_lighting_set_secondary_light", _hs_type_void, cinematic_lighting_evaluate, 5,
+		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
+	{ "cinematic_lighting_set_ambient_light", _hs_type_void, cinematic_lighting_evaluate, 3, { _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "objects_attach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
 	{ "objects_detach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
 	{ "kill_volume_enable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
@@ -2618,7 +2719,7 @@ static char const *const engine_refused[] =
 render hints, data mining, caches */
 static char const *const no_op_prefixes[] =
 {
-	"predict_", "object_uses_cinematic_lighting", "object_cinematic_lod", "cinematic_lighting_", "sound_impulse_predict",
+	"predict_", "object_cinematic_lod", "cinematic_lighting_update", "sound_impulse_predict",
 	"data_mine_", "texture_cache_flush", "geometry_cache_flush", "cache_block_for_one_frame", "object_type_predict",
 	"objects_predict", "camera_predict_", "rasterizer_bloom_", "cinematic_lightmap_shadow_", "render_lights_enable_cinematic_shadow",
 	"pvs_", "garbage_collect_unsafe", "sound_suppress_ambience_update_on_revert", "cinematic_screen_effect_set_",
@@ -2629,7 +2730,7 @@ static char const *const no_op_prefixes[] =
 	/* (weather, flocks, training hints, movies and the outro: none here;
 	the warthog's chaingun light, a debug drop, screen interpolators) */
 	"weather_", "flock_", "player_training_activate_", "cinematic_start_movie", "cinematic_outro_start",
-	"cinematic_set_far_clip_distance", "weapon_enable_warthog_chaingun_light", "drop", "interpolator_start",
+	"cinematic_set_far_clip_distance", "weapon_enable_warthog_chaingun_light", "drop",
 	"game_can_use_flashlights",
 };
 
@@ -2994,6 +3095,7 @@ boolean h2_scripts_postprocess(
 	h2_scripts_globals.count = 0;
 	h2_scripts_globals.sound_count = 0;
 	h2_scripts_globals.hidden_count = 0;
+	h2_scripts_globals.cinematic_lit_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;
 	h2_scripts_globals.kills = 0;
 	h2_scripts_globals.variable_count = 0;
@@ -3481,6 +3583,52 @@ static void kill_volumes_update(void)
 	}
 }
 
+boolean h2_scripts_cinematic_lighting(
+	long object_index,
+	float ambient[3],
+	float primary_direction[3],
+	float primary[3],
+	float secondary_direction[3],
+	float secondary[3])
+{
+	long i, depth;
+
+	if (getenv("HALO_H2_NO_CINEMATIC_LIGHTING") || !h2_scripts_globals.cinematic_lit_count)
+		return FALSE;
+	/* (an object attached to a lit one - its weapon - lit with it) */
+	for (depth = 0; depth < 4 && object_index != NONE; depth++)
+	{
+		struct object_datum *object;
+
+		for (i = 0; i < h2_scripts_globals.cinematic_lit_count; i++)
+		{
+			if (h2_scripts_globals.cinematic_lit[i] == object_index)
+			{
+				int k;
+
+				for (k = 0; k < 2; k++)
+				{
+					float const *light = k ? h2_scripts_globals.cinematic_secondary : h2_scripts_globals.cinematic_primary;
+					float *direction = k ? secondary_direction : primary_direction, *colour = k ? secondary : primary;
+					float pitch = light[0] * 0.017453293f, yaw = light[1] * 0.017453293f;
+
+					/* (the light's travel: from its pitch and yaw towards
+					the object) */
+					direction[0] = -cosf(pitch) * cosf(yaw);
+					direction[1] = -cosf(pitch) * sinf(yaw);
+					direction[2] = -sinf(pitch);
+					memcpy(colour, light + 2, 3 * sizeof(float));
+				}
+				memcpy(ambient, h2_scripts_globals.cinematic_ambient, 3 * sizeof(float));
+				return TRUE;
+			}
+		}
+		object = object_try_and_get(object_index);
+		object_index = object ? object->object.parent_object_index : NONE;
+	}
+	return FALSE;
+}
+
 boolean h2_scripts_object_hidden(
 	long object_index)
 {
@@ -3543,6 +3691,7 @@ void h2_scripts_dispose_from_old_map(void)
 	h2_scripts_runtime_cache_close();
 	h2_scripts_globals.count = 0;
 	h2_scripts_globals.hidden_count = 0;
+	h2_scripts_globals.cinematic_lit_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;
 }
 
@@ -3661,6 +3810,7 @@ void h2_scripts_game_state_reverted(void)
 {
 	h2_scripts_globals.variable_count = 0;
 	h2_scripts_globals.hidden_count = 0;
+	h2_scripts_globals.cinematic_lit_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;
 	h2_cinematics_reset();
 	/* (the AI's command scripts and orders: h2_ai.c) */

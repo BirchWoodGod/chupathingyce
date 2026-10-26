@@ -115,6 +115,11 @@ void h2_script_text_objectives_clear(void);
 
 /* (render_objects.c) whether object_hide hid the object or what carries it */
 boolean h2_scripts_object_hidden(long object_index);
+/* whether an object is lit by Halo 2's cinematic lighting (it or what it is
+attached to: object_uses_cinematic_lighting), and its lights: the ambient,
+the primary's and secondary's travel directions and colours */
+boolean h2_scripts_cinematic_lighting(long object_index, float ambient[3], float primary_direction[3], float primary[3],
+	float secondary_direction[3], float secondary[3]);
 void h2_scripts_dispose_from_old_map(void);
 
 /* the level's own map, open while it is played (NULL: none) */
@@ -144,10 +149,17 @@ long h2_cinematics_camera_animation(long graph_handle, char const *name, long un
 void h2_cinematics_camera_stop(void);
 void h2_cinematics_field_of_view(real degrees);
 long h2_cinematics_camera_time(void);
+/* (anchor_flag: a relative animation whose anchor object is not there -
+the camera animation's anchor flag stands in) */
+#define H2_CINEMATICS_CAMERA_ANCHOR (-2)
 long h2_cinematics_object_animation(long object_index, long graph_handle, char const *name, long anchor_object, short anchor_flag,
 	boolean loop);
 long h2_cinematics_object_time(long object_index);
 void h2_cinematics_object_stop(long object_index);
+/* (sound_impulse_start on a character) its line's lip-sync on its face */
+boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+/* (unit_set_emotional_state) the unit's emotion on its face */
+boolean h2_cinematics_emotion(long object_index, char const *name, real weight, long ticks);
 /* (h2_scripts_update) each tick */
 void h2_cinematics_update(void);
 void h2_cinematics_counts(long *decoded, long *failed, long *objects_missing);

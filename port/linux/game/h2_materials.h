@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 10,
+	H2_MATERIALS_BUILDER_VERSION = 12,   /* (12 (r03a r4): tex_bump_dprs_env's own environment map pass flagged) */
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -72,6 +72,10 @@ enum
 	/* (an environment mapped template's) Halo 2's lightmap_tex_env pass:
 	its specular light half the shiny pass's (no 2x on the tinted light) */
 	_h2_model_material_env_specular_bit = 0x01,
+	/* (an environment map pass of its own - tex_bump_dprs_env, the Covenant
+	weapons' purple metal: Halo 2 adds its reflection whole, not within the
+	lit lightmap pass - the plasma rifle's prongs' violet sheen) */
+	_h2_model_material_env_pass_bit = 0x02,
 };
 
 /* Halo 2's lightmap types (the passes' $lightmap_type) */
@@ -148,6 +152,7 @@ struct h2_material
 	long cube_tag;
 	long change_colour_tag;     /* (change colour templates) its mask map: red the primary colour's, green the secondary's; NONE */
 	boolean has_env;
+	boolean env_pass;           /* (its template has an environment map pass of its own: tex_bump_dprs_env) */
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;
 	/* (alpha test templates) the map whose alpha the template tests - the
@@ -199,6 +204,40 @@ Halo 2's specular mask is the base map's alpha times the detail map's */
 void h2_material_model_detail_alpha_write(
 	unsigned char *shader,
 	float alpha);
+
+/* (port) a Halo 2 object's change colours (its tag's change colors, 0xAC:
+primary, secondary..., their initial permutations: weight, lower and upper
+bound, variant name) as this engine's change colours C (the primary, the
+colour the model shaders' change colour masks take) and D (the secondary;
+A and B left out). Each colour's permutations a group per model variant
+the object can be made as: group 0 the model's default variant's - this
+engine's own form, weights rising to 1 -, group v (its variant number v,
+the hlmt's variant v - 1) with v added to its weights (objects.c picks
+within the object's variant's group, else group 0). A permutation is the
+variant's if it names it or names none, picked by its weight (all 0: each
+alike). FALSE when the tag has no change colour with a permutation */
+enum
+{
+	H2_CHANGE_COLOUR_PERMUTATIONS = 64,
+};
+
+struct h2_change_colour_permutation
+{
+	float weight;
+	float lower[3];
+	float upper[3];
+};
+
+struct h2_change_colours
+{
+	short count[4];         /* this engine's A B C D */
+	struct h2_change_colour_permutation permutations[4][H2_CHANGE_COLOUR_PERMUTATIONS];
+};
+
+boolean h2_change_colours_read(
+	struct h2_cache *cache,
+	long h2_object_tag,
+	struct h2_change_colours *colours);
 
 /* a glow Halo 2 colours by the object's health: its colour whole (colour,
 3 floats) - TRUE if the shader is one; a bloom shell not drawn */
