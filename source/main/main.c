@@ -5745,6 +5745,22 @@ static void main_test_commands_update(
 			else
 				platform_log("test command: bipedcam: no biped");
 		}
+		/* "@bipedfind text": @bipedcam's biped the first whose tag's name has
+		text in it (one the level or its scripts made) */
+		else if (!strncmp(commands[index].command, "@bipedfind ", 11))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			main_test_biped = NONE;
+			object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL && main_test_biped == NONE)
+			{
+				if (strstr(tag_get_name(object->definition_index), commands[index].command + 11))
+					main_test_biped = iterator.index;
+			}
+			platform_log("test command: bipedfind %s: %08lx", commands[index].command + 11, (unsigned long)main_test_biped);
+		}
 		/* "@bipedgone": the last biped @biped made deleted */
 		else if (!strcmp(commands[index].command, "@bipedgone"))
 		{
