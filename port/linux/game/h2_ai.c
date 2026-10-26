@@ -1804,6 +1804,7 @@ struct rt_ending
 
 struct rt_order
 {
+	char name[32];
 	short ending_count;
 	struct rt_ending endings[RT_MAXIMUM_ENDINGS];
 };
@@ -1973,6 +1974,7 @@ static struct
 	short cargo_count;
 	long cargo_marker_missing;
 	long flights, drives, scenes, drive_unsticks, flier_shots;
+	long initial_orders, initial_orders_logged;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -2681,7 +2683,13 @@ H2_ALIGN void h2_ai_map_loaded(
 		{
 			long ending_count, e;
 			unsigned long endings;
+			unsigned char const *name = h2_cache_at(cache, elements + H2_ORDER_SIZE * i, 32);
 
+			if (name)
+			{
+				memcpy(rt.orders[i].name, name, 31);
+				rt.orders[i].name[31] = 0;
+			}
 			if (!h2_cache_block(cache, elements + H2_ORDER_SIZE * i + 0x74, H2_ORDER_ENDING_SIZE, &ending_count, &endings))
 				continue;
 			rt.orders[i].ending_count = (short)MIN(ending_count, RT_MAXIMUM_ENDINGS);
@@ -3313,7 +3321,18 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		}
 		s->order = NONE;
 		if (order != NONE)
-			squad_order_set(h2_squad, order);
+		{
+			boolean letter = squad_order_set(h2_squad, order);
+
+			/* (the log: each squad's initial order, and whether it came after
+			a checkpoint revert - 03a's intro skip reverts before e1's
+			Marines are placed) */
+			rt.initial_orders++;
+			if (rt.initial_orders_logged++ < 64)
+				platform_log("h2 ai: %s placed: its initial order %s (%d)%s%s", s->name,
+					order < rt.order_count && rt.orders ? rt.orders[order].name : "?", order,
+					letter ? "" : ", no firing positions of it", rt.reverts ? ", after a revert" : "");
+		}
 	}
 	s->placed += placed;
 	s->living_seen += placed;
@@ -6425,6 +6444,10 @@ H2_ALIGN void h2_ai_update(
 			long parent = object_get(best->meta.unit_index)->object.parent_object_index;
 			real far = parent != NONE ? MAX(2.5f, object_get(parent)->object.bounding_sphere_radius * 0.6f) : 1.0f;
 
+			/* (HALO_H2_AI_TEST_CAMERA_FAR=scale: nearer or further) */
+			if (getenv("HALO_H2_AI_TEST_CAMERA_FAR"))
+				far *= (real)atof(getenv("HALO_H2_AI_TEST_CAMERA_FAR"));
+
 			/* (a vehicle's: the vehicle framed, not its rider's seat) */
 			object_get_origin(parent != NONE ? parent : best->meta.unit_index, &target);
 			at = target;
@@ -6552,10 +6575,10 @@ H2_ALIGN void h2_ai_update(
 		{
 			rt.last_report_time = game_time_get();
 			platform_log("h2 ai: %ld actors living, %ld fighting, %ld died so far (%ld killed by players, %ld by the AI; players killed %ld); "
-				"%ld command scripts run (%ld placement scripts; cs_go_to %ld there, %ld given up), %ld orders given, %ld ended; vehicles %ld (%ld riders); "
+				"%ld command scripts run (%ld placement scripts; cs_go_to %ld there, %ld given up), %ld initial orders, %ld orders given (ai_set_orders), %ld ended; vehicles %ld (%ld riders); "
 				"lines %ld spoken, %ld not heard", living_total, fighting, rt.deaths,
 				rt.kills_by_player, rt.kills_by_ai, rt.player_deaths, rt.command_scripts_run, rt.placement_scripts, rt.go_to_arrived, rt.go_to_timed_out,
-				rt.orders_set, rt.orders_ended, rt.vehicles_made, rt.vehicles_boarded, rt_dialogue.played, rt_dialogue.not_played);
+				rt.initial_orders, rt.orders_set, rt.orders_ended, rt.vehicles_made, rt.vehicles_boarded, rt_dialogue.played, rt_dialogue.not_played);
 			if (getenv("HALO_H2_AI_DEBUG"))
 			{
 				struct data_iterator iterator;
