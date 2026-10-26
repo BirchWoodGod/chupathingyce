@@ -45,6 +45,7 @@ is used for. No Bungie text is kept here.
 #include "cseries.h"
 #include "h2_scripts.h"
 #include "game/cheats.h"
+#include "devices/device_definitions.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
 #include "h2_campaign.h"
@@ -1594,6 +1595,30 @@ static void device_animation_start(long device_index, real to, real seconds)
 	h2_device_animations[k].ticks = ticks;
 }
 
+/* (devices.c, device_set_desired_position) a device in no position group on
+a Halo 2 level moved to the position at its own speed (its powered
+position transition time a whole turn): 03a's insertion pods' inserters,
+which device_set_position moves; FALSE: not one of those */
+boolean h2_scripts_device_move(long device_index, real position)
+{
+	struct device_datum *device;
+	struct device_definition *definition;
+	real seconds;
+
+	if (!h2_scripts_globals.count || device_index == NONE || !object_try_and_get(device_index))
+		return FALSE;
+	device = device_get(device_index);
+	if (device->device.position_group_index != NONE)
+		return FALSE;
+	definition = device_definition_get(device->definition_index);
+	seconds = definition->device.powered_position_transition_time;
+	if (seconds <= 0.0f)
+		seconds = 1.0f;
+	object_set_automatic_deactivation(device_index, FALSE);
+	device_animation_start(device_index, position, seconds * fabsf(position - device_get_position(device_index)));
+	return TRUE;
+}
+
 /* device_animate_position (device position seconds acceleration
 deceleration interpolate): the device moved to the position over the
 seconds (its group, if it has one, told too, so it stays there) */
@@ -1699,6 +1724,62 @@ H2_ALIGN static void object_hide_evaluate(short function_index, long thread_inde
 		}
 		else if (!argument_boolean(a, 1) && i < h2_scripts_globals.hidden_count)
 			h2_scripts_globals.hidden[i] = h2_scripts_globals.hidden[--h2_scripts_globals.hidden_count];
+	}
+	hs_return(thread_index, 0);
+}
+
+/* an argument that names an object: an object name's index made the
+object, else the object itself */
+static long object_argument(long value)
+{
+	struct scenario *scenario = global_scenario_get();
+
+	if (value >= 0 && value < scenario->object_names.count)
+		return object_index_from_name_index((short)value);
+	return value != NONE && object_try_and_get(value) ? value : NONE;
+}
+
+/* a string argument: one of the scripts' string constants (a marker's
+name), else "" (no marker: the object's origin) */
+static char const *script_string(long value)
+{
+	struct scenario *scenario = global_scenario_get();
+	char const *base = (char const *)scenario->hs_string_constants.address;
+
+	if (!value || !base || (char const *)value < base || (char const *)value >= base + scenario->hs_string_constants.size)
+		return "";
+	return (char const *)value;
+}
+
+/* objects_attach (parent marker child marker) / objects_detach (parent
+child): the engine's attach (a Halo 2 level's item on a rack left free,
+objects.c) and its detach - 03a's insertion pods (the Elite in the pod, the
+pod on its inserter, let go at the impact) */
+H2_ALIGN static void objects_attach_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct h2_function *function = function_from_index(function_index);
+	short count;
+	long *a = hs_runtime_arguments_evaluate_all(thread_index, 4, &count, initialize);
+
+	if (!a)
+		return;
+	function_called(function_index, thread_index);
+	if (function && strstr(function->definition.name, "detach"))
+	{
+		long parent = count > 0 ? object_argument(a[0]) : NONE, child = count > 1 ? object_argument(a[1]) : NONE;
+
+		if (child != NONE && object_get(child)->object.parent_object_index != NONE &&
+			(parent == NONE || object_get(child)->object.parent_object_index == parent))
+		{
+			object_detach(child);
+		}
+	}
+	else if (count >= 4)
+	{
+		long parent = object_argument(a[0]), child = object_argument(a[2]);
+
+		if (parent != NONE && child != NONE && parent != child)
+			objects_scripting_attach(parent, script_string(a[1]), child, script_string(a[3]));
 	}
 	hs_return(thread_index, 0);
 }
@@ -2437,6 +2518,8 @@ static struct native_function const native_functions[] =
 	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_unload_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "objects_attach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
+	{ "objects_detach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
 	{ "kill_volume_enable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
 	{ "kill_volume_disable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
 	{ "hud_set_training_text", _hs_type_void, text_evaluate, 1, { _hs_type_string } },
