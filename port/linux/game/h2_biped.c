@@ -2078,17 +2078,53 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 			host->reference(c, root + offsetof(struct collision_model, resistance.area_damage_effect), 'effe', host->tag_id(c, blood));
 	}
 	damage_write(host, biped, root);
-	/* Halo 2's materials: the stock model's by name */
+	/* Halo 2's materials: the stock model's by name; a "shield" (the
+	Jackal's arm shield: Halo 2's damage section "shield", absorbs body
+	damage, no vitality of its own - it takes every hit and is not broken)
+	one more material of this engine's, a hit on it hurting nothing, its
+	impacts an energy shield's */
 	for (i = 0; i < MAXIMUM_MATERIALS; i++)
 		material_map[i] = 1;
 	if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
 	{
+		short shield_material = NONE;
+
 		for (i = 0; i < material_count && i < MAXIMUM_MATERIALS; i++)
 		{
 			char name[64];
 
 			name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
 			material_map[i] = strstr(name, "head") ? 0 : strstr(name, "leg") ? 2 : 1;
+			if (!strcmp(name, "shield"))
+			{
+				if (shield_material == NONE)
+				{
+					unsigned long field = root + offsetof(struct collision_model, resistance.materials);
+					long count = (long)read32(host->at(c, field));
+					unsigned long old = read32(host->at(c, field + 4));
+
+					if (count > 1 && old >= host->link)
+					{
+						unsigned long copy = host->block(c, field, count + 1, sizeof(struct damage_resistance_material));
+						struct damage_resistance_material *m;
+
+						if (host->failed(c))
+							return FALSE;
+						memmove(host->at(c, copy), host->at(c, old - host->link), sizeof(struct damage_resistance_material) * (size_t)count);
+						m = (struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material) * (unsigned long)count);
+						*m = *(struct damage_resistance_material *)host->at(c, copy + sizeof(struct damage_resistance_material));
+						snprintf(m->name, sizeof(m->name), "shield");
+						m->material_type = 30;      /* (the Elite's energy shield's impacts) */
+						m->shield_leak_fraction = 0.0f;
+						m->shield_damage_multiplier = 0.0f;
+						m->body_damage_multiplier = 0.0f;
+						shield_material = (short)count;
+						platform_log("h2 bipeds: %s: its shield a material of its own (%d): hits on it absorbed", biped->name, shield_material);
+					}
+				}
+				if (shield_material != NONE)
+					material_map[i] = shield_material;
+			}
 		}
 	}
 	/* (the collision model's nodes: the model's of the same names - a node

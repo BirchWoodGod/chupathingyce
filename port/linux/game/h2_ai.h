@@ -117,6 +117,10 @@ void h2_ai_map_loaded(
 	char const *map_name);
 
 /* a tick of the game (the orders' endings, the command scripts) */
+short h2_ai_vehicle_load_cargo(
+	long vehicle_index,
+	char const *seat_name,
+	long object_list);
 short h2_ai_vehicle_unload_cargo(
 	long vehicle_index,
 	char const *seat_name);
