@@ -30,7 +30,8 @@ enum
 	detonations' damage and effects - h2w_projectile_write's slots
 	H2W_SLOT_DETONATION_DAMAGE..H2W_SLOT_SUPER_EFFECT) */
 	H2V_BOMB_TAGS = 2 + H2W_SLOT_SUPER_EFFECT - H2W_SLOT_DETONATION_DAMAGE + 1,
-	H2V_GUN_TAGS = 4,                  /* (a vehicle with a gun of its own) its gun, the gun's projectile and damage, its firing effect */
+	H2V_GUN_TAGS = 6,                  /* (a vehicle with a gun of its own) its gun, the gun's projectile and damage, its firing effect,
+	                                      its projectile's detonation damage and detonation effect */
 	H2V_MAXIMUM_PIECES = 3,
 	H2V_MAXIMUM_SKELETON = 24,
 };
@@ -437,6 +438,9 @@ struct h2v_vehicle
 	float gun_damage[3];
 	float gun_radius[2];
 	long gun_damage_tag;        /* Halo 2's gun's damage effect (NONE: none): its damage groups (h2_damage.c) */
+	long gun_detonation_tag;    /* its projectile's detonation damage effect, Halo 2's (NONE: none) */
+	boolean gun_impact;         /* its projectile has an impact damage of Halo 2's (gun_damage_tag's) */
+	long gun2_impact_tag;       /* (the Scorpion: its stand-in's second trigger its machine gun) Halo 2's second barrel's bullet's damage */
 	short gun_sound;            /* (h2w.sounds': its firing effect's sound, Halo 2's; NONE none) */
 	/* Halo 2's driving (h2v_vehicle_make) */
 	float driving[9];
@@ -1621,6 +1625,8 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 	v->blip_size = -1;
 	v->gun_sound = NONE;
 	v->gun_damage_tag = NONE;
+	v->gun_detonation_tag = NONE;
+	v->gun2_impact_tag = NONE;
 	v->gun2_projectile = NONE;
 	snprintf(v->name, sizeof(v->name), "%s", k->collection);
 	h2w_model_begin(&v->model);
@@ -1961,6 +1967,16 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 						v->gun2_rate, h2_cache_tag_name(cache, projectile2), v->gun2_velocity, v->gun2_gravity, v->gun2_guided * 57.29578f);
 				}
 			}
+			/* (the Scorpion's machine gun, its stand-in's second trigger:
+			Halo 2's second barrel's bullet's damage on it) */
+			if (count > 1 && !strcmp(k->base, "vehicles\\scorpion\\scorpion_mp"))
+			{
+				long projectile2 = h2_cache_reference(cache, block + 0xEC + 0x8C);
+				struct h2_cache_tag p2;
+
+				if (projectile2 != NONE && h2_cache_tag_get(cache, projectile2, &p2))
+					v->gun2_impact_tag = h2_cache_reference(cache, p2.address + 0x148);
+			}
 			v->gun_rate_times[0] = h2w_read_real(cache, block + 0xC);
 			v->gun_rate_times[1] = h2w_read_real(cache, block + 0x10);
 			v->gun_error[0] = h2w_read_real(cache, block + 0x74);
@@ -1972,8 +1988,13 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			{
 				long damage = h2_cache_reference(cache, projectile_tag.address + 0x148);
 
+				/* (its impact's, and its detonation's: Halo 2's shell and
+				mortar explode, the stand-in's detonation carrying Halo 2's
+				damage - not the kit's shell's or rocket's explosion on top) */
+				v->gun_impact = damage != NONE;
+				v->gun_detonation_tag = h2_cache_reference(cache, projectile_tag.address + 0x100);
 				if (damage == NONE)
-					damage = h2_cache_reference(cache, projectile_tag.address + 0x100);
+					damage = v->gun_detonation_tag;
 				v->gun_velocity = h2w_read_real(cache, projectile_tag.address + 0x17C);
 				v->gun_gravity = h2w_read_real(cache, projectile_tag.address + 0x164);
 				if (damage != NONE && h2_cache_tag_get(cache, damage, &damage_tag))
@@ -2222,8 +2243,9 @@ H2_ALIGN static long h2v_debris_first(void)
 
 H2_ALIGN static void h2_vehicles_tag_name(long index, unsigned long *group, char *text, long size)
 {
-	static unsigned long const groups[1 + H2V_GUN_TAGS] = { 'vehi', 'weap', 'proj', 'jpt!', 'effe' };
-	static char const *const kinds[1 + H2V_GUN_TAGS] = { "", " gun", " gun bolt", " gun damage", " gun fire" };
+	static unsigned long const groups[1 + H2V_GUN_TAGS] = { 'vehi', 'weap', 'proj', 'jpt!', 'effe', 'jpt!', 'effe' };
+	static char const *const kinds[1 + H2V_GUN_TAGS] = { "", " gun", " gun bolt", " gun damage", " gun fire", " gun detonation damage",
+		" gun detonation" };
 	long i;
 
 	if (h2v.board_melee != NONE && index == h2_vehicles_tag_count() - 1)
@@ -3472,6 +3494,40 @@ Halo 2's is) */
 						}
 						region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 'jpt!', tag_id(index + 3));
 					}
+					/* (the Scorpion's machine gun: its stand-in's bullet - the
+					kit's, the Scorpion's alone - Halo 2's, in place) */
+					if (v->gun2_impact_tag != NONE && (long)read32(region_at(r, gun_root + offsetof(struct weapon_definition, weapon.triggers))) > 1)
+					{
+						unsigned long trigger2 = triggers + sizeof(struct weapon_trigger_definition);
+						long projectile2 = (short)read16(region_at(r, trigger2 + offsetof(struct weapon_trigger_definition, projectile) + 12));
+						unsigned long projectile2_root = projectile2 >= 0 ? h2w_root(r, instances, projectile2) : 0;
+						long bullet = projectile2_root ? (short)read16(region_at(r, projectile2_root +
+							offsetof(struct projectile_definition, projectile.impact_damage) + 12)) : NONE;
+						unsigned long bullet_root = bullet >= 0 ? h2w_root(r, instances, bullet) : 0;
+
+						if (bullet_root)
+							h2_damage_effect_write(build->cache, v->gun2_impact_tag, region_at(r, bullet_root), h2w_write_real);
+					}
+					/* (its detonation: the stand-in's effect copied, its damage
+					Halo 2's detonation's or none - the kit's shell's and
+					rocket's explosions are this engine's, much more; with no
+					impact of Halo 2's, the detonation alone) */
+					if (!getenv("HALO_H2_VEHICLE_GUN_AS_IS"))
+					{
+						long stand_in_effect = (short)read16(region_at(r, projectile_root + offsetof(struct projectile_definition, projectile.effect) + 12));
+						long effect_damage = h2w_effect_damage_part(r, instances, stand_in_effect);
+
+						if (v->gun_detonation_tag != NONE)
+							h2w_damage_make(build, r, instances, index + 5, effect_damage >= 0 ? effect_damage : h2v.kit_damage, v->gun_detonation_tag);
+						if (stand_in_effect >= 0 && h2w_root(r, instances, stand_in_effect))
+						{
+							h2w_effect_damage_copy(r, instances, stand_in_effect, index + 6,
+								v->gun_detonation_tag != NONE ? tag_id(index + 5) : 0xFFFFFFFFUL);
+							region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.effect), 'effe', tag_id(index + 6));
+						}
+						if (!v->gun_impact && v->gun_detonation_tag != NONE)
+							region_reference(r, projectile_root + offsetof(struct projectile_definition, projectile.impact_damage), 0, 0xFFFFFFFFUL);
+					}
 				}
 				/* (a second barrel: a second trigger, the first's copied -
 				its firing effect, its spread - firing the second barrel's
@@ -3581,6 +3637,22 @@ Halo 2's is) */
 						}
 					}
 				}
+			}
+		}
+		/* (its gun's detonation tags none was made for: empty) */
+		if (h2v_kinds[v->kind].gun)
+		{
+			long k;
+
+			for (k = 5; k <= 6 && !r->b.failed; k++)
+			{
+				unsigned long empty;
+
+				if (read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + k) + 20)))
+					continue;
+				empty = k == 6 ? region_alloc(r, sizeof(struct effect_definition)) : region_alloc(r, sizeof(struct damage_effect_definition));
+				if (!r->b.failed)
+					write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (index + k) + 20), r->link + empty);
 			}
 		}
 		platform_log("h2 vehicles: %s made: %ld nodes, %ld parts, %ld regions%s", v->name, v->model.node_count,
