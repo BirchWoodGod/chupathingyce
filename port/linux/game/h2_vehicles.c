@@ -558,6 +558,8 @@ struct h2v_vehicle
 		float maximum_relative_velocity;
 		float entry_radius;         /* (0x98) how near a unit is to enter it (Halo 2's 1.25..2; this engine's 1) */
 		unsigned long flags;
+		char camera_marker[32];     /* (0x60, as h2w_name writes it) its camera's marker */
+		float camera_pitch[2];      /* (0x6C, 0x70) its camera's pitch range */
 	} seats[16];
 	/* (its sliding: maximum left and right slide, acceleration and
 	deceleration, a Ghost's strafe) */
@@ -2270,6 +2272,10 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 							v->seats[v->seat_count].marker[0] = 0;
 						v->seats[v->seat_count].flags = h2_cache_read32(cache, at);
 						v->seats[v->seat_count].entry_radius = h2w_read_real(cache, at + 0x98);
+						h2w_name(cache, h2_cache_read32(cache, at + 0x60), v->seats[v->seat_count].camera_marker,
+							sizeof(v->seats[0].camera_marker));
+						v->seats[v->seat_count].camera_pitch[0] = h2w_read_real(cache, at + 0x6C);
+						v->seats[v->seat_count].camera_pitch[1] = h2w_read_real(cache, at + 0x70);
 						if (getenv("HALO_H2_DEBUG"))
 							platform_log("h2 vehicles: %s seat %s: flags %lx, entry radius %.2f, maximum relative velocity %.2f", v->name,
 								v->seats[v->seat_count].label, v->seats[v->seat_count].flags, v->seats[v->seat_count].entry_radius,
@@ -3096,6 +3102,29 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			seats[count].seat_huds.count = 0;
 			seats[count].seat_huds.address = 0;
 			seats[count].built_in_actor_reference.index = NONE;
+			/* (its camera Halo 2's seat's marker and pitch range, where the
+			model has the marker - the Shadow gunner's creep_g_camera, above
+			the turret: the stand-in Ghost driver's camera put it inside the
+			hull) */
+			for (k = 0; k < v->seat_count && strcmp(v->seats[k].label, n->h2); k++)
+				;
+			if (k < v->seat_count && v->seats[k].camera_marker[0])
+			{
+				float place[3];
+
+				if (h2v_marker_place(&v->model, v->seats[k].camera_marker, place))
+				{
+					snprintf(seats[count].camera.marker_name, sizeof(seats[count].camera.marker_name), "%s", v->seats[k].camera_marker);
+					if (v->seats[k].camera_pitch[1] > v->seats[k].camera_pitch[0])
+					{
+						seats[count].camera.pitch_minimum = v->seats[k].camera_pitch[0];
+						seats[count].camera.pitch_maximum = v->seats[k].camera_pitch[1];
+					}
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 vehicles: %s seat %s: camera '%s' %s", v->name, n->h2, v->seats[k].camera_marker,
+						seats[count].camera.marker_name[0] && !strcmp(seats[count].camera.marker_name, v->seats[k].camera_marker) ? "used" : "not on the model");
+			}
 			count++;
 		}
 	}
