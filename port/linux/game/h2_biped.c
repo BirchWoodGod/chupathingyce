@@ -93,7 +93,10 @@ enum
 	MAXIMUM_PARTS = 32,
 	/* this engine's renderer skins this many nodes at once (rasterizer.h's
 	RASTERIZER_MAXIMUM_NODES_PER_MODEL less one) */
-	RENDERER_NODES = 43,
+	RENDERER_SKINNED_NODES = 43,
+	/* (a model of more: its parts drawn their own nodes at a time - the
+	part palettes, h2_bipeds_part_palettes; this engine's models' limit) */
+	MODEL_NODES = 64,
 
 	CE_MODEL_SIZE = 0xE8,
 	CE_MODEL_NODE_SIZE = 0x9C,
@@ -116,6 +119,16 @@ enum
 	/* multipurpose maps made: this side, A4R4G4B4 */
 	MULTIPURPOSE_SIZE = 128,
 };
+
+/* the most nodes a made model keeps: the PC's whole model (MODEL_NODES,
+its parts skinned their own nodes at a time); the Vita's, until it draws
+part palettes too, what its renderer skins at once (and
+HALO_H2_BIPED_COLLAPSE=1 on the PC, the tests) */
+#if defined(HALO_VITA)
+#define RENDERER_NODES ((short)RENDERER_SKINNED_NODES)
+#else
+#define RENDERER_NODES ((short)(getenv("HALO_H2_BIPED_COLLAPSE") ? RENDERER_SKINNED_NODES : MODEL_NODES))
+#endif
 
 /* ---------- structures */
 
@@ -1590,6 +1603,17 @@ H2_ALIGN static void node_collapse(struct made_biped *biped)
 					continue;
 				remap[pair[0]] = remap[pair[1]] = 0;    /* (kept: numbered below) */
 				back += 2;
+			}
+			/* (and the face's other leaves, while there is room - the PC's
+			64: Cortana's whole face but one) */
+			for (n = 0; n < count && kept + back < RENDERER_NODES; n++)
+			{
+				if (remap[n] == NONE && biped->node_child[n] == NONE &&
+					(!strncmp(biped->node_names[n], "f_", 2) || !strncmp(biped->node_names[n], "eye_", 4)))
+				{
+					remap[n] = 0;
+					back++;
+				}
 			}
 			if (back)
 			{
@@ -3243,8 +3267,15 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			long hologram = h2_cache_reference(host->cache, hlmt.address + 0xF0);
 			struct h2_cache_tag shader;
 
+			char control[64];
+
+			/* (its control function, at 0xF8: drawn whole as the hologram when
+			it is always on - "one", Regret's; "hologram_control", the
+			Heretic leader's -; Tartarus's, "invincibility", is his
+			overshield's while he cannot be hurt: not his look) */
+			name_of(host->cache, h2_cache_read32(host->cache, hlmt.address + 0xF8), control, sizeof(control));
 			if (hologram != NONE && h2_cache_tag_get(host->cache, hologram, &shader) && shader.group_tag == 'shad' &&
-				!getenv("HALO_H2_NO_HOLOGRAMS"))
+				(!strcmp(control, "one") || strstr(control, "hologram")) && !getenv("HALO_H2_NO_HOLOGRAMS"))
 			{
 				float tint[3];
 				long k;
@@ -4002,3 +4033,124 @@ H2_ALIGN long h2_bipeds_biped_tag_planned(
 	return first_tag + bipeds->bipeds[biped].local_first_tag + _tag_biped;
 }
 
+/* ---------- runtime: the part palettes (PC) */
+
+#include "tag_files/tag_groups.h"
+#include "cache/cache_files.h"
+#include "models/model_definitions.h"
+#include "custom_edition_cache.h"
+
+/* (the cache's model part: models.c's, 0x68 bytes - its flags at 0, its
+vertex buffer at 0x54: the vertex count at 4, the vertices at 0xC) */
+enum
+{
+	PART_BYTES = 0x68,
+	GEOMETRY_PARTS = 0x24,
+	PART_VERTEX_BUFFER = 0x54,
+	PART_PALETTE_MADE_BIT = 31,      /* (its vertices already name its palette) */
+};
+
+H2_ALIGN void h2_bipeds_part_palettes(
+	void)
+{
+	struct tag_iterator iterator;
+	long tag_index, models = 0, parts = 0, failed = 0;
+
+	/* (the same tags again - a revert, no load -: their parts already
+	renumbered, the palettes made then kept) */
+	tag_iterator_new(&iterator, 'mode');
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		struct model *model = (struct model *)tag_get('mode', tag_index);
+		struct tag_block const *geometry_parts;
+
+		if (strncmp(tag_get_name(tag_index), "h2\\characters\\", 14) || model->nodes.count < RENDERER_SKINNED_NODES + 1 ||
+			model->geometries.count < 1)
+		{
+			continue;
+		}
+		geometry_parts = (struct tag_block const *)((unsigned char *)model->geometries.address + GEOMETRY_PARTS);
+		if (geometry_parts->count > 0 && TEST_FLAG(*(unsigned long *)geometry_parts->address, PART_PALETTE_MADE_BIT))
+			return;
+	}
+	custom_edition_part_palette_add(NULL, NULL, 0);
+	tag_iterator_new(&iterator, 'mode');
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		struct model *model = (struct model *)tag_get('mode', tag_index);
+		long g;
+
+		if (strncmp(tag_get_name(tag_index), "h2\\characters\\", 14) || model->nodes.count < RENDERER_SKINNED_NODES + 1)
+			continue;
+		models++;
+		for (g = 0; g < model->geometries.count; g++)
+		{
+			struct tag_block const *geometry_parts =
+				(struct tag_block const *)((unsigned char *)model->geometries.address + CE_MODEL_GEOMETRY_SIZE * g + GEOMETRY_PARTS);
+			long p;
+
+			for (p = 0; p < geometry_parts->count; p++)
+			{
+				unsigned char *part = (unsigned char *)geometry_parts->address + PART_BYTES * p;
+				unsigned long *flags = (unsigned long *)part;
+				struct vertex_buffer *buffer = (struct vertex_buffer *)(part + PART_VERTEX_BUFFER);
+				long vertex_count = *(long *)(part + PART_VERTEX_BUFFER + 4);
+				unsigned char *vertices = *(unsigned char **)(part + PART_VERTEX_BUFFER + 0xC);
+				unsigned char palette[RENDERER_SKINNED_NODES], local[MODEL_NODES];
+				short count = 0;
+				long v;
+				boolean fits = TRUE;
+
+				if (!vertices || vertex_count <= 0)
+					continue;
+				memset(local, 0xFF, sizeof(local));
+				/* (made once a load: a second pass reads its palette from the
+				vertices it has already renumbered - unknowable -, so the
+				first's is kept by the flag, and its nodes rebuilt here) */
+				for (v = 0; v < vertex_count && fits; v++)
+				{
+					int k;
+
+					for (k = 0; k < 2; k++)
+					{
+						unsigned char node = (unsigned char)(vertices[VERTEX_SIZE * v + 28 + k] / 3);
+
+						if (node >= MODEL_NODES)
+							node = 0;
+						if (local[node] == 0xFF)
+						{
+							if (count == RENDERER_SKINNED_NODES)
+							{
+								fits = FALSE;
+								break;
+							}
+							local[node] = (unsigned char)count;
+							palette[count++] = node;
+						}
+					}
+				}
+				if (!fits)
+				{
+					failed++;
+					continue;
+				}
+				if (!TEST_FLAG(*flags, PART_PALETTE_MADE_BIT))
+				{
+					for (v = 0; v < vertex_count; v++)
+					{
+						vertices[VERTEX_SIZE * v + 28] = (unsigned char)(3 * local[vertices[VERTEX_SIZE * v + 28] / 3 < MODEL_NODES ?
+							vertices[VERTEX_SIZE * v + 28] / 3 : 0]);
+						vertices[VERTEX_SIZE * v + 29] = (unsigned char)(3 * local[vertices[VERTEX_SIZE * v + 29] / 3 < MODEL_NODES ?
+							vertices[VERTEX_SIZE * v + 29] / 3 : 0]);
+					}
+					SET_FLAG(*flags, PART_PALETTE_MADE_BIT, TRUE);
+					custom_edition_part_palette_add(buffer, palette, count);
+					parts++;
+				}
+			}
+		}
+	}
+	if (models)
+		platform_log("h2 bipeds: %ld models of more nodes than the renderer skins at once: %ld parts drawn their own nodes at a time%s",
+			models, parts, failed ? " (some parts name too many: drawn with the model's first nodes)" : "");
+}

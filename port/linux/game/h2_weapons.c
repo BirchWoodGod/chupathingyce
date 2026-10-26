@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 95,   /* (95 (r03a r4): the plasma current in bands - its sharp core, medium and wide; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 96,   /* (96: play 95 + r03a 95 merged - r03a: the plasma current in bands; 95: fix/h2-vehicle-damage 4d0f35bc 6c420e0b - the Hunter's assault cannon, long bursts, merged on h2engine/play; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -387,6 +387,11 @@ static struct
 	classes have (h2_animation.c) - the BR's own reload and firing, not the
 	stand-in's label's ("ar": the SMG's); NULL: the stand-in's */
 	char const *label;
+	/* (an AI's only, of no model - the Hunter's assault cannon: no world
+	or first-person model, no graph; a weapon of no model is invisible and
+	fires from its holder's own markers, weapons.c's
+	weapon_get_effect_object_index - the Hunter's arm. Gone when dropped) */
+	boolean ai_only;
 } const h2w_kinds[] =
 {
 	{ "battle_rifle", "objects\\weapons\\rifle\\battle_rifle\\battle_rifle", "weapons\\assault rifle\\assault rifle", TRUE, FALSE, "br" },
@@ -428,6 +433,11 @@ static struct
 	{ "beam_rifle", "objects\\weapons\\rifle\\beam_rifle\\beam_rifle", "weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "csr" },
 	{ "brute_plasma_rifle", "objects\\weapons\\rifle\\brute_plasma_rifle\\brute_plasma_rifle", "weapons\\plasma rifle\\plasma rifle",
 		FALSE, FALSE, "pr" },
+	/* (the Hunter's assault cannon - Halo 2's hunter_particle_cannon, of no
+	model: its fuel-rod bolt, particle_cannon_component, from the Hunter's
+	arm; the kit's rocket launcher it is made on, which Hunters carried) */
+	{ "hunter_particle_cannon", "objects\\characters\\hunter\\hunter_particle_cannon\\hunter_particle_cannon",
+		"weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "rl", TRUE },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -4598,7 +4608,8 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 
 		/* (one with a world model and its first-person model and animations
 		only: else the stand-in stays) */
-		if (w && w->world.model != NONE && w->first_person.model != NONE && w->graph)
+		if (w && ((w->world.model != NONE && w->first_person.model != NONE && w->graph) ||
+			(h2w_kinds[k].ai_only && w->world.model == NONE)))
 		{
 			h2w.weapons[h2w.count++] = w;
 			h2w_loops_read(build->cache, h2w.count - 1);
@@ -6155,8 +6166,10 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		long k;
 
 		/* the models' nodes and markers */
-		h2w_model_write(r, h2w_root(r, instances, model_first + w->world.model), &w->world);
-		h2w_model_write(r, h2w_root(r, instances, model_first + w->first_person.model), &w->first_person);
+		if (w->world.model != NONE)
+			h2w_model_write(r, h2w_root(r, instances, model_first + w->world.model), &w->world);
+		if (w->first_person.model != NONE)
+			h2w_model_write(r, h2w_root(r, instances, model_first + w->first_person.model), &w->first_person);
 		if (w->first_person_elite.model != NONE)
 			h2w_model_write(r, h2w_root(r, instances, model_first + w->first_person_elite.model), &w->first_person_elite);
 		if (!base_root)
@@ -6212,7 +6225,8 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				h2w_effect_make(r, instances, stand_in_effect, weapon_index + 4 + k, sound, first + h2w_sound_first());
 			}
 		}
-		region_reference(r, root + offsetof(struct weapon_definition, object.model), 'mode', tag_id(model_first + w->world.model));
+		region_reference(r, root + offsetof(struct weapon_definition, object.model), 'mode',
+			w->world.model != NONE ? tag_id(model_first + w->world.model) : 0xFFFFFFFFUL);
 		/* the Elite's first-person set (its graph the weapon's seventh tag;
 		none made - a level whose player is the Master Chief -: an empty
 		graph, unused. Not the Chief's graph again: 80-210 KB a weapon, 03a's
@@ -6230,9 +6244,18 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				elite ? tag_id(weapon_index + 6) : 0xFFFFFFFFUL);
 		}
 		writef(region_at(r, root + offsetof(struct weapon_definition, object.bounding_radius)),
-			build->models[w->world.model].radius + 0.05f);
+			w->world.model != NONE ? build->models[w->world.model].radius + 0.05f : 0.5f);
 		region_reference(r, root + offsetof(struct weapon_definition, weapon.interface_definition.first_person_model), 'mode',
-			tag_id(model_first + w->first_person.model));
+			w->first_person.model != NONE ? tag_id(model_first + w->first_person.model) : 0xFFFFFFFFUL);
+		/* (an AI's only: gone when its holder dies - no detonation of the
+		stand-in's) */
+		if (h2w_kinds[w->kind].ai_only)
+		{
+			write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)),
+				read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags))) | FLAG(_weapon_detonates_when_dropped_bit));
+			region_reference(r, root + offsetof(struct weapon_definition, item.detonating_effect), 0, 0xFFFFFFFFUL);
+			region_reference(r, root + offsetof(struct weapon_definition, item.detonation_effect), 0, 0xFFFFFFFFUL);
+		}
 		region_reference(r, root + offsetof(struct weapon_definition, weapon.interface_definition.first_person_animations), 'antr',
 			tag_id(weapon_index + 1));
 		{
@@ -6240,7 +6263,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 
 			flags |= FLAG(_weapon_first_person_model_has_hands_bit);
 			/* (dual wielded - with its graph's dual-wielded animations) */
-			if ((w->h2_flags & (1UL << 22)) && w->graph->dual)
+			if ((w->h2_flags & (1UL << 22)) && w->graph && w->graph->dual)
 				flags |= FLAG(_weapon_can_be_dual_wielded_bit);
 			/* (its aim assist only when zoomed: the sniper rifle and the
 			beam rifle - bit 5 in both games) */
@@ -6502,7 +6525,15 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				writef(&t->final_error, 1.0f);
 			}
 			h2w_fields_add(w, tag_id(weapon_index));
-			if (w->burst_shots > 1)
+			/* (a burst past this engine's 15 with no recovery - the Hunter's
+			cannon, 30 rounds a fire at 30 a second -: fired as long as held,
+			not in 15-round pieces, which ran a held 1.75 s burst on to 2 s) */
+			if (w->burst_shots > MAXIMUM_WEAPON_TRIGGER_BURST_SHOTS && w->burst_recovery <= 0.0f)
+			{
+				if (getenv("HALO_H2_WEAPON_LOG"))
+					platform_log("h2 weapon fields: %s burst of %d with no recovery: fired as held", w->name, w->burst_shots);
+			}
+			else if (w->burst_shots > 1)
 			{
 				write32(region_at(r, triggers + offsetof(struct weapon_trigger_definition, port_burst_tag)), WEAPON_TRIGGER_BURST_TAG);
 				write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, burst_shots)), w->burst_shots);
@@ -6553,7 +6584,8 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		/* the graph */
 		graph_root = region_alloc(r, sizeof(struct animation_graph));
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (weapon_index + 1) + 20), r->link + graph_root);
-		h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
+		if (w->graph)
+			h2w_graph_write(r, graph_root, w->graph, first + h2w_sound_first());
 		/* the projectile and its damage: the stand-in's, Halo 2's (its
 		speeds, ranges, guidance, damage effects - h2w_projectile_write) */
 		base_projectile_root = base_projectile >= 0 ? h2w_root(r, instances, base_projectile) : 0;
@@ -6609,9 +6641,12 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			}
 		}
 		h2w_slots_fill(r, instances, weapon_index, projectile_root);
-		platform_log("h2 weapons: %s made: world model %ld parts, first person %ld nodes %ld parts, %ld animations",
-			w->name, build->models[w->world.model].part_count, w->first_person.node_count,
-			build->models[w->first_person.model].part_count, w->graph->animation_count);
+		if (h2w_kinds[w->kind].ai_only)
+			platform_log("h2 weapons: %s made: an AI's only, of no model (its holder's markers fire it)", w->name);
+		else
+			platform_log("h2 weapons: %s made: world model %ld parts, first person %ld nodes %ld parts, %ld animations",
+				w->name, build->models[w->world.model].part_count, w->first_person.node_count,
+				build->models[w->first_person.model].part_count, w->graph->animation_count);
 	}
 	/* the vehicles' tags after the weapons' */
 	h2_vehicles_write(build, r, instances, first + h2w.count * H2W_TAGS_PER_WEAPON, model_first);
