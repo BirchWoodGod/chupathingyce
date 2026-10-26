@@ -8822,6 +8822,8 @@ static struct
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
 	{ "c_turret_mp", 'vehi', "h2\\made only" },
 	{ "h_turret_mp", 'vehi', "h2\\made only" },
+	{ "c_turret_ap", 'vehi', "h2\\made only" },
+	{ "cov_guntower_turret", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
@@ -8953,10 +8955,24 @@ H2_ALIGN static char const *h2_netgame_collection_name(struct h2_cache *cache, u
 }
 
 /* the stand-in a Halo 2 collection's name has, NONE if none */
+/* a Halo 2 vehicle's name (its tag's last part) as the kind
+h2_vehicles.c makes of it: the campaign's plasma cannon
+(objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon) is the multiplayer
+one, c_turret_mp; else itself */
+char const *h2_level_vehicle_alias(char const *last)
+{
+	if (last && !strcmp(last, "plasma_cannon"))
+		return "c_turret_mp";
+	return last;
+}
+
 static long netgame_stand_in(char const *name)
 {
 	long i;
 	char const *swap = getenv("HALO_H2_VEHICLE_SWAP");
+
+	if (name && strstr(name, "fixed\\plasma_cannon\\plasma_cannon") && !strstr(name, "\\item\\"))
+		name = "c_turret_mp";
 
 	/* (a test's: HALO_H2_VEHICLE_SWAP="from:to" places a vehicle of collection
 	"to" where the level places "from" - a Spectre where no level has one;
