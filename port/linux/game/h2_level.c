@@ -661,6 +661,8 @@ H2_ALIGN static void *window_alloc(unsigned long size)
 		return NULL;
 	/* (0xFFFFFFFF: anywhere; 4: PAGE_READWRITE) */
 	p = platform_contiguous_alloc(size, BYTES_WINDOW_PAGE, 0xFFFFFFFFUL, 4);
+	if (p && getenv("HALO_H2_WINDOW_TRACE"))
+		fprintf(stderr, "WT+ %p %lu %p\n", p, size, __builtin_return_address(0));
 	if (p)
 	{
 		bytes_window_in_use += size;
@@ -676,6 +678,8 @@ H2_ALIGN static void window_free(void *p, unsigned long size)
 	{
 		/* (the block's own size: a caller may not know it) */
 		size = platform_contiguous_block_size(p);
+		if (getenv("HALO_H2_WINDOW_TRACE"))
+			fprintf(stderr, "WT- %p\n", p);
 		platform_contiguous_free(p);
 		bytes_window_in_use = bytes_window_in_use > size ? bytes_window_in_use - size : 0;
 	}
@@ -752,6 +756,8 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 
 			if (spill_put(b->data, b->size, &offset))
 			{
+				unsigned long old_capacity = b->capacity;
+
 				window_free(b->data, b->capacity);
 				b->data = NULL;
 				b->capacity = 0;
@@ -763,11 +769,27 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 					window_free(data, capacity);
 					data = NULL;
 				}
-				if (!data)
-					b->size = 0;
-				else
+				if (data)
 					platform_log("h2 level: a buffer of %lu KB grown to %lu KB through the spill file", b->size / 1024,
 						capacity / 1024);
+				else
+				{
+					/* (no room for the new: the old back where it was let
+					go, the buffer failed but its bytes still there - what
+					its writers check is that it failed, not that it is) */
+					b->data = window_alloc(old_capacity);
+					if (!b->data)
+						b->data = malloc(old_capacity);
+					if (b->data && spill_get(b->data, b->size, offset))
+						b->capacity = old_capacity;
+					else
+					{
+						/* (nothing to give back: a buffer of nothing) */
+						window_free(b->data, old_capacity);
+						b->data = NULL;
+						b->size = 0;
+					}
+				}
 			}
 		}
 		if (!data)
@@ -9776,6 +9798,18 @@ H2_ALIGN static void biped_host_sidecar_made(void *context, long bitmap, unsigne
 	build->bitmaps[bitmap].sidecar_height = height;
 }
 
+H2_ALIGN static boolean biped_host_spill_put(void *context, void const *bytes, unsigned long size, unsigned long *offset)
+{
+	(void)context;
+	return spill_enabled() && spill_put(bytes, size, offset);
+}
+
+H2_ALIGN static boolean biped_host_spill_get(void *context, void *bytes, unsigned long size, unsigned long offset)
+{
+	(void)context;
+	return spill_get(bytes, size, offset);
+}
+
 H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_host_context *context)
 {
 	memset(host, 0, sizeof(*host));
@@ -9785,6 +9819,8 @@ H2_ALIGN static void biped_host_make(struct h2_biped_host *host, struct biped_ho
 	host->bitmap_made = biped_host_bitmap_made;
 	host->bump_for = biped_host_bump_for;
 	host->sidecar_made = biped_host_sidecar_made;
+	host->spill_put = biped_host_spill_put;
+	host->spill_get = biped_host_spill_get;
 	host->mean_alpha = biped_host_mean_alpha;
 	host->alloc = biped_host_alloc;
 	host->at = biped_host_at;
@@ -14045,12 +14081,19 @@ for their entries) */
 			result->bsp_bytes = (long)bsp.b.size;
 			stream_put(stream, bsp.b.data, bsp.b.size);
 			bytes_free(&bsp.b);
+			/* (and the chunks it read: the next BSP's room) */
+			if (!getenv("HALO_H2_NO_TRIM"))
+				h2_cache_trim(build->cache);
 			/* the sbsp's instance: no address (it is loaded later) */
 			if (!tags_spilled)
 				write32(region_at(&tags, instances_offset + XBOX_TAG_INSTANCE_SIZE * (b ? b->tag_index : sbsp_index) + 20), 0);
 		}
 		if (tags_spilled)
 		{
+			/* (the map's inflated chunks the BSPs read dropped first: 07a's
+			24 MB held the window the tag data comes back to) */
+			if (!getenv("HALO_H2_NO_TRIM"))
+				h2_cache_trim(build->cache);
 			if (!bytes_unspill(&tags.b, tags_spill))
 			{
 				build_fail(build, "the spill file cannot be read");

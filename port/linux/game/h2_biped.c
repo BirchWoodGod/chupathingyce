@@ -126,6 +126,10 @@ struct made_part
 	unsigned short *strip;
 	float centroid[3];
 	short centroid_node;
+	/* (the host's spill file: vertices_spill) its vertices there, its
+	strip right after them */
+	boolean spilled;
+	unsigned long spill;
 };
 
 struct made_geometry
@@ -1346,6 +1350,39 @@ H2_ALIGN static boolean variant_permutation(struct h2_cache *cache, long hlmt_ta
 
 /* a render model read and made (its nodes, markers, regions, shaders and
 geometries) */
+/* (the Vita tier) a model's vertices and strips put in the host's spill
+file once finished - the player models', 4-6 MB on a campaign level, else
+held through the build's peak as the level's tag data is made - and read
+back into the tag data as written (model_write) */
+H2_ALIGN static void vertices_spill(struct h2_biped_host const *host, struct made_biped *biped)
+{
+	long g, p;
+
+	if (!host->spill_put || !host->spill_get)
+		return;
+	for (g = 0; g < biped->geometry_count; g++)
+	{
+		for (p = 0; p < biped->geometries[g].part_count; p++)
+		{
+			struct made_part *part = &biped->geometries[g].parts[p];
+			unsigned long vertex_bytes = (unsigned long)part->vertex_count * VERTEX_SIZE, strip;
+
+			if (part->spilled || !part->vertices || !part->strip)
+				continue;
+			if (!host->spill_put(host->context, part->vertices, vertex_bytes, &part->spill) ||
+				!host->spill_put(host->context, part->strip, (unsigned long)part->strip_count * 2, &strip))
+			{
+				return;
+			}
+			free(part->vertices);
+			free(part->strip);
+			part->vertices = NULL;
+			part->strip = NULL;
+			part->spilled = TRUE;
+		}
+	}
+}
+
 H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made_biped *biped, long model_tag)
 {
 	struct h2_cache *cache = host->cache;
@@ -1507,6 +1544,7 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 	if (!biped->region_count || !biped->geometry_count)
 		return FALSE;
 	vertices_finish(biped);
+	vertices_spill(host, biped);
 	/* markers: Halo 2's names with spaces for underscores (this engine's
 	"right hand"), sorted as model_find_marker searches them; one on every
 	region (-1) put on the first region's permutations */
@@ -1879,8 +1917,21 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 			if (host->failed(c))
 				break;
 			next_buffer++;
-			memcpy(host->at(c, vertices), part->vertices, (unsigned long)part->vertex_count * VERTEX_SIZE);
-			memcpy(host->at(c, strip), part->strip, (unsigned long)part->strip_count * 2);
+			if (part->spilled)
+			{
+				unsigned long vertex_bytes = (unsigned long)part->vertex_count * VERTEX_SIZE;
+
+				if (!host->spill_get(c, host->at(c, vertices), vertex_bytes, part->spill) ||
+					!host->spill_get(c, host->at(c, strip), (unsigned long)part->strip_count * 2, part->spill + vertex_bytes))
+				{
+					return FALSE;
+				}
+			}
+			else
+			{
+				memcpy(host->at(c, vertices), part->vertices, (unsigned long)part->vertex_count * VERTEX_SIZE);
+				memcpy(host->at(c, strip), part->strip, (unsigned long)part->strip_count * 2);
+			}
 			write32(host->at(c, host->vertex_table + 12 * vb + 4), host->link + vertices);
 			write32(host->at(c, host->index_table + 12 * ib + 4), host->link + strip);
 			o = host->at(c, parts + CE_MODEL_PART_SIZE * j);
