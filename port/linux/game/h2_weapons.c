@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 94,   /* (94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 95,   /* (95 (r03a r4): the plasma current in bands - its sharp core, medium and wide; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -1482,6 +1482,7 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	solid cyan sheet) */
 	boolean current = FALSE;
 	unsigned long current_colour = 0x9EE7E7UL;
+	unsigned long current_colours[4] = { 0x9EE7E7UL, 0x00409FUL, 0, 0xE1FFFFUL };
 
 	for (k = 0; k < made_count; k++)
 	{
@@ -1517,7 +1518,13 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 				mask = candidate;
 				current = TRUE;
 				if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count >= 1)
+				{
+					long c;
+
 					current_colour = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+					for (c = 0; c < 4 && c < constant_count; c++)
+						current_colours[c] = h2_cache_read32(cache, constants + 4 * c) & 0xFFFFFFUL;
+				}
 			}
 		}
 	}
@@ -1631,14 +1638,35 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		}
 		if (current)
 		{
-			/* (the current: its noise's light in its colour, added - its
-			darks a fifth, its lights whole and its middles lifted, as the
-			coil glows bright on Halo 2's) */
-			light = (int)(255.0f * sqrtf(light / 255.0f));
-			light = 50 + light * (255 - 50) / 255;
-			p[0] = (unsigned char)((current_colour & 255) * light / 255);
-			p[1] = (unsigned char)(((current_colour >> 8) & 255) * light / 255);
-			p[2] = (unsigned char)(((current_colour >> 16) & 255) * light / 255);
+			/* (the current: Halo 2's plasma - bands about its noise's
+			middle, where its two scrolling noises meet: a sharp core near
+			white (the fourth constant), a medium band its first colour, a
+			wide one its second, dark blue; nothing between the arcs - drawn
+			as its noise's light it was a broad pale sheet, the Xbox's coil
+			thin bright arcs) */
+			float d = (float)light / 255.0f, sharp, medium, wide, rgb[3];
+			int c;
+
+			d = d > 0.5f ? (d - 0.5f) * 2.0f : (0.5f - d) * 2.0f;
+			sharp = d < 0.06f ? 1.0f - d / 0.06f : 0.0f;
+			medium = d < 0.18f ? 1.0f - d / 0.18f : 0.0f;
+			wide = d < 0.40f ? 1.0f - d / 0.40f : 0.0f;
+			for (c = 0; c < 3; c++)
+			{
+				int shift = 16 - 8 * c;
+
+				rgb[c] = ((current_colours[3] >> shift) & 255) * sharp + ((current_colours[0] >> shift) & 255) * medium * 0.8f +
+					((current_colours[1] >> shift) & 255) * wide * 0.6f;
+				rgb[c] = rgb[c] > 255.0f ? 255.0f : rgb[c];
+			}
+			if (getenv("HALO_H2_PLASMA_CURRENT_SHEET"))
+			{
+				for (c = 0; c < 3; c++)
+					rgb[c] = ((current_colour >> (16 - 8 * c)) & 255) * light / 255.0f;
+			}
+			p[0] = (unsigned char)rgb[2];
+			p[1] = (unsigned char)rgb[1];
+			p[2] = (unsigned char)rgb[0];
 			p[3] = 255;
 			continue;
 		}

@@ -154,6 +154,7 @@ struct made_shader
 	upper end, steady)) */
 	boolean illum;
 	float illum_lower[3], illum_upper[3], illum_period;
+	boolean illum_shield;       /* (its glow by the shields: Halo 2's shield_vitality input - colour A, darkened by them) */
 	boolean alpha_tested;       /* (lit alpha blended hair - Tartarus' mane: cut out by its base map's alpha) */
 	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
 	/* (Halo 2's transparent and hologram templates - a Jackal's and a
@@ -637,6 +638,9 @@ H2_ALIGN static boolean illum_colours(struct h2_cache *cache, unsigned long shad
 			s->illum_lower[c] = f[4 + 2 - c] / 255.0f;
 			s->illum_upper[c] = f[16 + 2 - c] / 255.0f;
 		}
+		/* (an input - the Elite's arm and leg lights' shield_vitality -:
+		its glow by the shields, black without them) */
+		s->illum_shield = f[0] != 3 && f0 && read32(f0) != 0 && !getenv("HALO_H2_BIPED_GLOW_STEADY");
 		if (f[0] == 3 && f0)
 		{
 			union { unsigned long u; float f; } period;
@@ -2221,7 +2225,7 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		{
 			int k;
 
-			write16(o + 0x70, 0);                                   /* no colour source */
+			write16(o + 0x70, s->illum_shield ? 1 : 0);             /* colour A (the shields'), else none */
 			write16(o + 0x72, s->illum_period > 0.0f ? 2 : 0);       /* cosine, else one */
 			writef(o + 0x74, s->illum_period > 0.0f ? s->illum_period : 1.0f);
 			for (k = 0; k < 3; k++)
@@ -3008,8 +3012,34 @@ change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 		boolean from_tag = h2 && !getenv("HALO_H2_BIPED_OLD_COLOURS") && h2_change_colours_read(host->cache, biped->h2_biped_tag, h2);
 		int slots = from_tag && h2->count[3] ? 4 : 3;
 		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), slots, 0x2C);
+		short shield_function = 0;
 		int k, j;
 
+		/* (a glow by the shields - the Elite's lights: change colour A, white,
+		darkened by an incoming function of the shields' vitality - its own,
+		else a free one made so) */
+		for (k = 0; k < model->shader_count && !shield_function; k++)
+		{
+			if (model->shaders[k].illum_shield && model->shaders[k].illum)
+			{
+				unsigned char *d = host->at(c, root);
+				short *modes = (short *)(d + offsetof(struct biped_definition, object.function_modes));
+
+				for (j = 0; j < 4 && !shield_function; j++)
+				{
+					if (read16((unsigned char *)&modes[j]) == 2)   /* (objects.h: _object_function_shield_vitality) */
+						shield_function = (short)(j + 1);
+				}
+				for (j = 0; j < 4 && !shield_function; j++)
+				{
+					if (read16((unsigned char *)&modes[j]) == 0)
+					{
+						write16((unsigned char *)&modes[j], 2);   /* shield vitality */
+						shield_function = (short)(j + 1);
+					}
+				}
+			}
+		}
 		for (k = 0; k < slots && !host->failed(c); k++)
 		{
 			long count = from_tag && k >= 2 ? h2->count[k] : 1, p;
@@ -3018,6 +3048,8 @@ change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 			if (host->failed(c))
 				break;
 			o = host->at(c, colours + 0x2C * k);
+			if (k == 0 && shield_function)
+				write16(o, shield_function);   /* darken by */
 			for (j = 0; j < 3; j++)
 			{
 				writef(o + 8 + 4 * j, defaults[k < 3 ? k : 0][j]);
