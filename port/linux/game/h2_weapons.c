@@ -5190,6 +5190,40 @@ H2_ALIGN static unsigned long h2w_effect_damage(struct region *r, unsigned long 
 	return 0;
 }
 
+/* an effect's (a kit tag) damage parts but those naming keep: none */
+H2_ALIGN static void h2w_effect_other_damage_none(struct region *r, unsigned long instances, long effect, long keep)
+{
+	unsigned long root = effect >= 0 ? h2w_root(r, instances, effect) : 0, events;
+	long event_count, e;
+
+	if (!root)
+		return;
+	event_count = (long)read32(region_at(r, root + offsetof(struct effect_definition, events)));
+	events = read32(region_at(r, root + offsetof(struct effect_definition, events) + 4));
+	for (e = 0; e < event_count && events; e++)
+	{
+		unsigned long event = events - r->link + sizeof(struct effect_event_definition) * e;
+		long part_count = (long)read32(region_at(r, event + offsetof(struct effect_event_definition, parts))), p;
+		unsigned long parts = read32(region_at(r, event + offsetof(struct effect_event_definition, parts) + 4));
+
+		for (p = 0; p < part_count && parts; p++)
+		{
+			unsigned long reference = parts - r->link + sizeof(struct effect_part_definition) * p +
+				offsetof(struct effect_part_definition, reference);
+
+			if (read32(region_at(r, reference)) != 'jpt!' || read32(region_at(r, reference + 12)) == 0xFFFFFFFFUL ||
+				(short)read16(region_at(r, reference + 12)) == keep)
+			{
+				continue;
+			}
+			if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_GRENADE_LOG"))
+				fprintf(stderr, "h2 grenade: effect %ld: damage part %d (event %ld part %ld) none\n", effect,
+					(int)(short)read16(region_at(r, reference + 12)), e, p);
+			region_reference(r, reference, 0, 0xFFFFFFFFUL);
+		}
+	}
+}
+
 /* a damage written with Halo 2's: the radii, the damage at the middle (its
 upper bound) and at the edge (its lower bound, this engine's minimum) */
 H2_ALIGN static void h2w_grenade_jpt_write(struct region *r, unsigned long damage_root, struct h2w_grenade_jpt const *j)
@@ -5226,6 +5260,12 @@ H2_ALIGN static void h2w_grenades_write(struct build *build, struct region *r, u
 			if (read32(region_at(r, root + offsetof(struct projectile_definition, projectile.effect) + 12)) == 0xFFFFFFFFUL)
 				effect = NONE;
 			damage_root = h2w_effect_damage(r, instances, effect, &damage_tag);
+			/* (Halo 2's detonation damages once, its explosion's: the
+			kit's effect's other damage parts - the plasma grenade's
+			second, this engine's explosion of 120 and its own multipliers
+			on top of Halo 2's - none) */
+			if (damage_root && !getenv("HALO_H2_GRENADE_PARTS_AS_IS"))
+				h2w_effect_other_damage_none(r, instances, effect, damage_tag);
 		}
 		/* (the stuck damage's tag: the explosion's copy, or an empty one) */
 		attached_root = damage_root ? h2w_tag_copy(r, damage_root, sizeof(struct damage_effect_definition), 'jpt!') :
