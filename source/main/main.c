@@ -1107,10 +1107,34 @@ void main_skip_cinematic(
 static void main_checkpoint_asked(char const *how);
 #endif
 
+#ifdef HALO_LINUX
+/* port: on a Halo 2 level, a save asked for while a revert is waiting is
+dropped: Halo 2's game_revert takes the game back at once, so nothing a
+script asks for after it in the same tick happens. Here the revert waits
+for the end of the tick and the save was taken first, so the revert
+landed on it - 06a's cinematic_skip_stop after x06 then C06_intro's
+cinematic_skip_start: the game went back to the second save, reverted,
+and C06_intro was skipped */
+static boolean main_h2_save_dropped_for_revert(char const *how)
+{
+	boolean h2_scripts_level(void);
+
+	if (main_globals.revert_map && h2_scripts_level())
+	{
+		platform_log("checkpoint: %s asked for by %s at tick %ld dropped: a revert waits", how,
+			hs_runtime_get_executing_thread_name(), game_in_progress() ? (long)game_time_get() : 0L);
+		return TRUE;
+	}
+	return FALSE;
+}
+#endif
+
 void main_save_map_nonsafe(
 	void)
 {
 #ifdef HALO_LINUX
+	if (main_h2_save_dropped_for_revert("game_save_totally_unsafe"))
+		return;
 	main_checkpoint_asked("game_save_totally_unsafe");
 #endif
 	main_globals.saving_map = TRUE;
@@ -1967,6 +1991,10 @@ static void main_checkpoint_waiting(
 void main_save_map_safe(
 	void)
 {
+#ifdef HALO_LINUX
+	if (main_h2_save_dropped_for_revert("game_save"))
+		return;
+#endif
 	if (!main_globals.saving_map || main_globals.save_map_timeout)
 	{
 #ifdef HALO_LINUX
@@ -1985,6 +2013,10 @@ void main_save_map_safe(
 void main_save_map_no_timeout(
 	void)
 {
+#ifdef HALO_LINUX
+	if (main_h2_save_dropped_for_revert("game_save_no_timeout"))
+		return;
+#endif
 	if (!main_globals.saving_map || main_globals.save_map_timeout)
 	{
 #ifdef HALO_LINUX
