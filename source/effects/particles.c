@@ -273,6 +273,59 @@ int halo_tick_hash_particle_frames(long *saved, int maximum, int restore)
 	}
 	return count;
 }
+
+void platform_log(const char *format, ...);
+
+/* (main.c's @particles) the live particles counted by their tag, logged:
+the most numerous first, at most 12 tags */
+void halo_particles_census(void)
+{
+	long definitions[64], counts[64], radii_x100[64];
+	short tags = 0, absolute_index, k;
+	long total = 0;
+
+	if (!particle_data || !particle_data->valid)
+		return;
+	for (absolute_index = 0; absolute_index < particle_data->count; absolute_index++)
+	{
+		struct particle_datum *particle = (struct particle_datum *)
+			((char *)particle_data->data + particle_data->size * absolute_index);
+
+		if (!particle->header.identifier)
+			continue;
+		total++;
+		for (k = 0; k < tags && definitions[k] != particle->definition_index; k++)
+			;
+		if (k == tags && tags < 64)
+		{
+			definitions[tags] = particle->definition_index;
+			counts[tags] = 0;
+			radii_x100[tags++] = 0;
+		}
+		if (k < tags)
+		{
+			counts[k]++;
+			if ((long)(particle->radius * 100.0f) > radii_x100[k])
+				radii_x100[k] = (long)(particle->radius * 100.0f);
+		}
+	}
+	platform_log("particles: %ld live, %d tags", total, (int)tags);
+	for (k = 0; k < 12 && k < tags; k++)
+	{
+		short best = k, n;
+		long swap;
+
+		for (n = k + 1; n < tags; n++)
+		{
+			if (counts[n] > counts[best])
+				best = n;
+		}
+		swap = counts[k], counts[k] = counts[best], counts[best] = swap;
+		swap = definitions[k], definitions[k] = definitions[best], definitions[best] = swap;
+		swap = radii_x100[k], radii_x100[k] = radii_x100[best], radii_x100[best] = swap;
+		platform_log("particles:   %ld x %s (radius up to %.2f)", counts[k], tag_get_name(definitions[k]), radii_x100[k] / 100.0);
+	}
+}
 #endif
 
 void particles_initialize(
