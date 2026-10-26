@@ -182,11 +182,14 @@ static struct h2fx_material
 	{ 21, { "hard_metal_thin_hum_masterchief", "hard_metal_thin", NULL } },  /* cyborg armor */
 	{ 22, { "energy_shield_thin", "energy", NULL } },                        /* cyborg energy shield */
 	{ 23, { "hard_metal_thin_hum_masterchief", "hard_metal_thin", NULL } },  /* human armor */
+	{ 25, { "hard_metal_solid", "hard_metal_thick", NULL } },                /* sentinel (Halo 2's Scorpion's armor, h2_damage.c) */
+	{ 26, { "hard_metal_solid", "hard_metal_thick", NULL } },                /* monitor (the Wraith's) */
 	{ 27, { "tough_inorganic_plastic", "tough_inorganic", NULL } },          /* plastic */
 	{ 28, { "liquid", NULL, NULL } },                                        /* water */
 	{ 29, { "soft_organic_plant_leafy", "soft_organic_plant", NULL } },      /* leaves */
 	{ 30, { "energy_shield_thin_cov", "energy_shield_thin", NULL } },        /* elite energy shield */
 	{ 31, { "hard_terrain_ice", "hard_terrain", NULL } },                    /* ice */
+	{ 32, { "hard_metal_thick", "hard_metal_thin", NULL } },                 /* hunter shield (the plasma cannon's armor) */
 };
 
 /* the effects made and where they go: an entry a weapon, projectile or
