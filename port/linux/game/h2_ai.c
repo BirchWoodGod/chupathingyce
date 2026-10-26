@@ -1881,6 +1881,7 @@ static struct
 	struct rt_command_script command_scripts[RT_MAXIMUM_COMMAND_SCRIPTS];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
+	boolean trigger_test_logged;
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
@@ -4554,6 +4555,13 @@ H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_
 		}
 	}
 	squad_count = count > 1 ? squads_of(a[1], squads, MAXIMUM_SQUADS) : 0;
+	if (getenv("HALO_H2_AI_DEBUG") || !rt.trigger_test_logged)
+	{
+		rt.trigger_test_logged = TRUE;
+		platform_log("h2 ai: ai_trigger_test %lx (%s) -> trigger %d, squad %d of %d: %d", count > 0 ? a[0] : 0L,
+			trigger != NONE ? rt.triggers[trigger].name : "?", trigger, squad_count > 0 ? squads[0] : -1, squad_count,
+			trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE));
+	}
 	hs_return(thread_index, value_boolean(trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE)));
 	(void)function_index;
 }
