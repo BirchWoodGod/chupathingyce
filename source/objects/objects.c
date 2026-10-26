@@ -4643,6 +4643,24 @@ void objects_scripting_attach(
 	{
 		network_coop_note_attach(parent_object_index, parent_marker_name, child_object_index, child_marker_name);
 		object_attach_to_marker(parent_object_index, parent_marker_name, child_object_index, child_marker_name);
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's weapon or equipment put on a rack or
+		another non-unit (01b's weapon racks) is left where the marker put
+		it, free and at rest, rather than attached: an attached item can
+		not be picked up here, where Halo 2 takes it off the rack */
+		{
+			boolean h2_scripts_level(void);
+
+			if (h2_scripts_level() && TEST_FLAG(_object_mask_item, object_get(child_object_index)->object.type) &&
+				!TEST_FLAG(_object_mask_unit, object_get(parent_object_index)->object.type))
+			{
+				object_detach(child_object_index);
+				object_get(child_object_index)->object.translational_velocity = *global_zero_vector3d;
+				object_get(child_object_index)->object.angular_velocity = *global_zero_vector3d;
+				object_deactivate(child_object_index);
+			}
+		}
+#endif
 	}
 
 	return;
