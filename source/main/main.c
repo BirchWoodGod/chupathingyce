@@ -6298,6 +6298,25 @@ static void main_test_commands_update(
 		whose name has `name` in it, on its body's first material (or its
 		head's), and how many it took (Halo 2's damage model: h2_damage.c);
 		@vitals: each biped's shield and body */
+		else if (!strcmp(commands[index].command, "@weapons"))
+		{
+			/* (harness) the local player's unit's weapons, by tag */
+			long player_index = local_player_get_player_index(0), k;
+
+			if (player_index != NONE && player_get(player_index)->unit_index != NONE)
+			{
+				struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
+
+				platform_log("weapons: unit %s, current %d", tag_get_name(object_get(player_get(player_index)->unit_index)->definition_index), unit->unit.current_weapon_index);
+				for (k = 0; k < MAXIMUM_WEAPONS_PER_UNIT; k++)
+				{
+					if (unit->unit.weapon_object_indices[k] != NONE)
+						platform_log("weapons: %ld %s", k, tag_get_name(object_get(unit->unit.weapon_object_indices[k])->definition_index));
+				}
+			}
+			else
+				platform_log("weapons: no player unit");
+		}
 		else if (!strncmp(commands[index].command, "@pain ", 6) || !strcmp(commands[index].command, "@vitals"))
 		{
 			boolean vitals = commands[index].command[1] == 'v';
