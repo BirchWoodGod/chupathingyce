@@ -1497,7 +1497,16 @@ void lights_preprocess_scene(
 				light->radius = definition->radius;
 			}
 
-			if (definition->lens_flare.index != NONE)
+			if (definition->lens_flare.index != NONE
+#ifdef HALO_LINUX
+				/* (port) a Halo 2 flare "only in third person" (its flags' top
+				bit, h2_effects.c) on a weapon a local player holds in first
+				person: the plasma weapons' vent flares - not drawn */
+				&& !((*(word const *)((char const *)lens_flare_definition_get(definition->lens_flare.index) + 0x30) & 0x8000) &&
+					object && object->object.type == _object_type_weapon &&
+					first_person_weapon_get_local_index(light->object_index) != NONE)
+#endif
+				)
 			{
 				struct rasterizer_lens_flare_submit_parameters lens_flare_parameters;
 

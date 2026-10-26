@@ -153,6 +153,8 @@ long h2_cinematics_object_time(long object_index);
 void h2_cinematics_object_stop(long object_index);
 /* (sound_impulse_start on a character) its line's lip-sync on its face */
 boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+/* (unit_set_emotional_state) the unit's emotion on its face */
+boolean h2_cinematics_emotion(long object_index, char const *name, real weight, long ticks);
 /* (h2_scripts_update) each tick */
 void h2_cinematics_update(void);
 void h2_cinematics_counts(long *decoded, long *failed, long *objects_missing);

@@ -1838,6 +1838,24 @@ void rasterizer_transparent_geometry_group_draw(
 									pixel_shader.rgb_outputs[0] = 0x000000C0;
 									combiner_index = 1;
 								}
+#ifdef HALO_LINUX
+								/* (port) a Halo 2 particle_additive_tint (shader flag 14,
+								set only by the Halo 2 level builder: h2_effects.c): its
+								pass's colour, the texel T times the colour D plus T^4
+								times 1 - D - a bright texel white whatever the colour,
+								the muzzle flashes' and explosions' white cores:
+								r1 = t0 t0, r1 = r1 r1, r0 = t0 v1 + r1 (1 - v1) */
+								if (TEST_FLAG(shader_effect->flags, 14) && !uses_nonlinear_tint)
+								{
+									pixel_shader.rgb_inputs[0] = 0x08080000;
+									pixel_shader.rgb_outputs[0] = 0x000000D0;
+									pixel_shader.rgb_inputs[1] = 0x0D0D0000;
+									pixel_shader.rgb_outputs[1] = 0x000000D0;
+									pixel_shader.rgb_inputs[2] = 0x08050D25;
+									pixel_shader.rgb_outputs[2] = 0x00000C00;
+									combiner_index = 3;
+								}
+#endif
 
 #ifdef HALO_LINUX
 								/* (port) a Halo 2 particle drawn additively: its map's
