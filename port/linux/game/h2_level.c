@@ -8964,6 +8964,9 @@ static struct
 	{ "sniper_rifle", 'weap', "weapons\\sniper rifle\\sniper rifle" },
 	{ "beam_rifle", 'weap', "weapons\\sniper rifle\\sniper rifle" },
 	{ "ammo_rocket", 'eqip', "powerups\\rocket launcher ammo\\rocket launcher ammo" },
+	/* (the Hunter's assault cannon: an AI's only, of no model, made by
+	h2_weapons.c where a level's Hunters carry it; else the rocket launcher) */
+	{ "hunter_particle_cannon", 'weap', "weapons\\rocket launcher\\rocket launcher" },
 	{ "rocket_launcher", 'weap', "weapons\\rocket launcher\\rocket launcher" },
 	{ "brute_shot", 'weap', "weapons\\rocket launcher\\rocket launcher" },
 	{ "energy_sword", 'weap', "weapons\\plasma pistol\\plasma pistol" },
