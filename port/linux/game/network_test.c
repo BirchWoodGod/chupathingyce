@@ -458,10 +458,12 @@ void network_test_request(char const *map, char const *variant, int local)
 	network_test.started = FALSE;
 	network_test.map_set = FALSE;
 	network_test.player_added = FALSE;
-	/* (a hosted game's lobby open debug.network_test_start seconds for
-	others to join first; a local game 3 s in - its map set at 1 s, and
-	its client told of it, first) */
-	network_test.start_delay = local ? 3.0f : (real)config_real("debug.network_test_start");
+	/* (a hosted game's lobby left to its player - Halo 2's lobby drawn over
+	it, START GAME starting it; HALO_H2_LOBBY=0: open
+	debug.network_test_start seconds for others to join first -; a local
+	game 3 s in - its map set at 1 s, and its client told of it, first) */
+	network_test.start_delay = local ? 3.0f : getenv("HALO_H2_LOBBY") && !strcmp(getenv("HALO_H2_LOBBY"), "0") ?
+		(real)config_real("debug.network_test_start") : 1.0e9f;
 	snprintf(network_test.map_name, sizeof(network_test.map_name), "%s", map);
 	snprintf(network_test.variant_name, sizeof(network_test.variant_name), "%s", variant);
 	platform_log("network test: %s:%s:%s asked for (Halo 2's main menu)", local ? "local" : "host", map, variant);

@@ -76,7 +76,50 @@ static struct
 {
 	long count;
 	struct h2m_image { long bitmap_tag; short image; long made; unsigned short width, height, canvas_width, canvas_height; } images[256];
+	/* (the art the pregame lobby is drawn with over this engine's lobby,
+	on ui.map, where the level's bitmaps are not: kept as made, while
+	keep is set, and the fonts' pages, for the art file) */
+	boolean keep;
+	long art_count;
+	struct h2m_art { char path[64]; unsigned short width, height; unsigned char *pixels; } art[96];
 } h2m;
+
+/* an image kept for the art file: its canvas (linear A8R8G8B8), halved
+while larger than 1024 (the frame's 2048: it is drawn at most ~1700
+pixels across) */
+H2_ALIGN static void h2m_art_add(char const *path, unsigned char const *canvas, unsigned long width, unsigned long height)
+{
+	struct h2m_art *art;
+	unsigned char *pixels;
+	unsigned long x, y, w = width, h = height, step = 1;
+
+	if (h2m.art_count >= (long)NUMBEROF(h2m.art))
+		return;
+	while (w > 1024 || h > 1024)
+		w /= 2, h /= 2, step *= 2;
+	if (!w || !h || !(pixels = malloc(w * h * 4)))
+		return;
+	for (y = 0; y < h; y++)
+	{
+		for (x = 0; x < w; x++)
+		{
+			unsigned long sum[4] = { 0, 0, 0, 0 }, sx, sy;
+			int c;
+
+			for (sy = 0; sy < step; sy++)
+				for (sx = 0; sx < step; sx++)
+					for (c = 0; c < 4; c++)
+						sum[c] += canvas[4 * ((y * step + sy) * width + x * step + sx) + c];
+			for (c = 0; c < 4; c++)
+				pixels[4 * (y * w + x) + c] = (unsigned char)(sum[c] / (step * step));
+		}
+	}
+	art = &h2m.art[h2m.art_count++];
+	snprintf(art->path, sizeof(art->path), "%s", path);
+	art->width = (unsigned short)w;
+	art->height = (unsigned short)h;
+	art->pixels = pixels;
+}
 
 /* an image of a Halo 2 bitmap made a bitmap tag of the level (A8R8G8B8 on
 a power-of-two canvas, swizzled; its own size the corner of it): its index
@@ -164,6 +207,8 @@ H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image
 		for (k = 0; k < cw * ch; k++)
 			canvas[4 * k + 3] = 255;
 	}
+	if (h2m.keep)
+		h2m_art_add(path, canvas, cw, ch);
 	swizzle_into(out, canvas, cw, ch, 4);
 	free(canvas);
 	made = bitmap_made(build, path, (unsigned short)cw, (unsigned short)ch, 11, 0, 0, out, cw * ch * 4);
@@ -432,8 +477,9 @@ H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory
 	}
 	free(data);
 	swizzle_into(out, page, H2M_FONT_PAGE_WIDTH, (unsigned long)page_height, 4);
-	free(page);
 	snprintf(font->tag, sizeof(font->tag), "h2\\menu\\font %s", name);
+	h2m_art_add(font->tag, page, H2M_FONT_PAGE_WIDTH, (unsigned long)page_height);
+	free(page);
 	font->page_width = H2M_FONT_PAGE_WIDTH;
 	font->page_height = (unsigned short)page_height;
 	return bitmap_made(build, font->tag, H2M_FONT_PAGE_WIDTH, (unsigned short)page_height, 11, 0, 0, out,
@@ -699,6 +745,20 @@ static struct
 	{ H2_MENU_SCREEN_SP_PAUSE, "restart_level", NULL },
 	{ H2_MENU_SCREEN_SP_PAUSE, "controller_settings", NULL },
 	{ H2_MENU_SCREEN_SP_PAUSE, "save_and_quit", NULL },
+	/* (the lobby: its tabs, then the words h2_menu.c's lobby shows) */
+	{ H2_MENU_SCREEN_LOBBY, "start_game", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "game_setup", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "game_start_when_you_get_off_your_ass", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "not_squad_leader", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "game_start_countdown_in_progress", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "game_start_countdown_in_progress_not_leader", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "open", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "gametype_options_format", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "party_leader", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "button_key_squad_leader_teams_disabled", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "button_key_peon_teams_disabled", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "button_key_countdown_in_progress", NULL },
+	{ H2_MENU_SCREEN_LOBBY, "button_key_countdown_in_progress_cancel", NULL },
 	{ H2_MENU_SCREEN_MAIN, "campaign", NULL },
 	{ H2_MENU_SCREEN_MAIN, "xbox_live", NULL },
 	{ H2_MENU_SCREEN_MAIN, "splitscreen", NULL },
@@ -797,6 +857,7 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\game_shell\\xbox_live\\xbox_live_main_menu\\xbox_live_main_menu",
 	"ui\\screens\\game_shell\\mp_game_select\\game_engine_category_listing",
 	"ui\\screens\\game_shell\\mp_map_select\\mp_map_select",
+	"ui\\screens\\game_shell\\pregame_lobby\\pregame_lobby",
 	"ui\\screens\\multiplayer\\mp_menu\\mp_menu",
 	"ui\\screens\\singleplayer\\dialog_pause\\dialog_pause",
 };
@@ -1049,6 +1110,10 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 			continue;
 		}
 		snprintf(screen->item_ids[screen->item_count], 96, "%s", h2m_items[k].id);
+		/* (the lobby's words: their button icons the fonts', the game's
+		tokens - a name, a count - left out: h2_menu.c fills them) */
+		if (index == H2_MENU_SCREEN_LOBBY)
+			h2m_icons(screen->items[screen->item_count]);
 		if (h2m_items[k].description)
 		{
 			h2m_words(cache, first, strings, 0, h2m_items[k].description, screen->descriptions[screen->item_count],
@@ -1098,11 +1163,16 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		}
 		platform_log("h2 menu: the pause %s: %ld items, %ld bitmaps, %ld texts (%s)", h2m_screen_names[pause],
 			menu->screens[pause].item_count, menu->bitmap_count, menu->text_count, file ? path : "not written");
+		for (k = 0; k < h2m.art_count; k++)
+			free(h2m.art[k].pixels);
+		h2m.art_count = 0;
 		free(menu);
 		return;
 	}
-	for (k = 0; k < H2_MENU_SCREEN_MP_PAUSE; k++)
-		h2m_screen(build, menu, have_fonts ? fonts : NULL, (short)k);
+	/* (the lobby and the game shell's background first, their images kept
+	for the art file as they are made) */
+	h2m.keep = TRUE;
+	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_LOBBY);
 	/* (the game shell's background: its frame - the header's bar, the
 	panels' edges, the buttons' bar - and its scrolling bands) */
 	{
@@ -1117,6 +1187,12 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		{
 			h2m_bitmaps(build, menu, blocks, count, H2_MENU_OWNER_BACKGROUND);
 		}
+	}
+	h2m.keep = FALSE;
+	for (k = 0; k < H2_MENU_SCREEN_MP_PAUSE; k++)
+	{
+		if (k != H2_MENU_SCREEN_LOBBY)
+			h2m_screen(build, menu, have_fonts ? fonts : NULL, (short)k);
 	}
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
@@ -1162,6 +1238,28 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	}
 	platform_log("h2 menu: %ld bitmaps (%ld images), %ld texts, %ld fonts, %ld skins (%s)", menu->bitmap_count, h2m.count,
 		menu->text_count, menu->font_count, menu->skin_count, file ? path : "not written");
+	/* (the art file, t:\h2\<map>.h2art: "h2ar", its count, then each
+	image's name (64), width and height (2 each) and A8R8G8B8 pixels) */
+	snprintf(path, sizeof(path), "%s\\%s.h2art", H2_LEVEL_FOLDER, h2_cache_name(cache));
+	if ((file = fopen(path, "wb")) != NULL)
+	{
+		unsigned long header[2] = { H2_MENU_ART_SIGNATURE, (unsigned long)h2m.art_count }, bytes = 0;
+
+		fwrite(header, sizeof(header), 1, file);
+		for (k = 0; k < h2m.art_count; k++)
+		{
+			fwrite(h2m.art[k].path, 64, 1, file);
+			fwrite(&h2m.art[k].width, 2, 1, file);
+			fwrite(&h2m.art[k].height, 2, 1, file);
+			fwrite(h2m.art[k].pixels, (size_t)h2m.art[k].width * h2m.art[k].height * 4, 1, file);
+			bytes += (unsigned long)h2m.art[k].width * h2m.art[k].height * 4;
+		}
+		fclose(file);
+		platform_log("h2 menu: the lobby's art: %ld images, %lu KB (%s)", h2m.art_count, bytes / 1024, path);
+	}
+	for (k = 0; k < h2m.art_count; k++)
+		free(h2m.art[k].pixels);
+	h2m.art_count = 0;
 	free(menu);
 }
 
