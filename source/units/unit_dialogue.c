@@ -93,6 +93,7 @@ symbols in this file:
 #include "sound/sound_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "unit_definitions.h"
+#include "game/players.h"
 
 /* port: the AI's speech goes to the clients' copies (port/linux/game/network_actors.c) */
 void network_actors_note_speech(long unit_index, long sound_definition_index);
@@ -1072,15 +1073,28 @@ void unit_dialogue_update(
 						char const *line = h2_sound_voice_line(tag_get_name(object_get(unit_index)->definition_index), unit_index,
 							(short)unit->unit.speech.current.vocalization_type);
 
+						if (line)
+							unit->unit.speech.impulse_sound_index = h2_sound_play_on_object(line, unit_index, NULL);
 						if (line && getenv("HALO_H2_VOICE_LOG"))
 						{
 							void platform_log(char const *format, ...);
+							long player_index = local_player_get_player_index(0);
+							long listener = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+							real distance = -1.0f;
 
-							platform_log("h2 voice: %s says %s (vocalization %d)", tag_get_name(object_get(unit_index)->definition_index), line,
-								(int)unit->unit.speech.current.vocalization_type);
+							if (listener != NONE && object_try_and_get(listener))
+							{
+								real_point3d a, b;
+
+								object_get_origin(unit_index, &a);
+								object_get_origin(listener, &b);
+								distance = distance3d(&a, &b);
+							}
+							platform_log("h2 voice: %s says %s (vocalization %d, %.1f units away): %s",
+								tag_get_name(object_get(unit_index)->definition_index), line,
+								(int)unit->unit.speech.current.vocalization_type, distance,
+								unit->unit.speech.impulse_sound_index != NONE ? "playing" : "not heard");
 						}
-						if (line)
-							unit->unit.speech.impulse_sound_index = h2_sound_play_on_object(line, unit_index, NULL);
 						else
 #endif
 						unit->unit.speech.impulse_sound_index = object_impulse_sound_new(

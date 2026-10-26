@@ -128,6 +128,14 @@ a damaged disc. TRUE then, with `why` for the player; FALSE for any other
 level, and for a Halo PC map the host plays under an Xbox level's name
 (custom_edition_maps_host_copy_matches and custom_edition_maps_loadable
 decide those). */
+/* (a multiplayer game's joiner) whether the host's Halo 2 level is not the
+one this machine makes of its own MCC map (h2_level_network_identity: another
+MCC map, game version or tier): refused, never downloaded; FALSE for any
+other map, or a host that does not say (0) */
+boolean custom_edition_maps_h2_level_differs(
+	char const *level_name,
+	unsigned long host_identity);
+
 boolean custom_edition_maps_stock_problem(
 	char const *level_name,
 	unsigned long host_identity,

@@ -814,7 +814,9 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 	else
 		snprintf(text, sizeof(text), "%s", h2_menu_lobby_words(host ? "game_start_when_you_get_off_your_ass" : "not_squad_leader"));
 	h2_menu_lobby_text(frame, body, 1, 275, -650, 235, -30, light[0], light[1], light[2], text);
-	h2_menu_lobby_text(frame, body, 1, 90, -650, 50, -30, light[0], light[1], light[2], h2_menu_lobby_words("open"));
+	/* (a party's: not split screen's) */
+	if (h2_menu.game_kind != 0)
+		h2_menu_lobby_text(frame, body, 1, 90, -650, 50, -30, light[0], light[1], light[2], h2_menu_lobby_words("open"));
 	/* (the game: its kind, its game type on its map, its quick options) */
 	h2_menu_lobby_text(frame, body, 0, -35, -635, -75, -46, 1.0f, 1.0f, 1.0f,
 		h2_menu.game_kind == 0 ? "Split Screen: Custom Game" : "System Link: Custom Game");
@@ -1717,7 +1719,8 @@ static void h2_menu_lobby_update(void)
 	char const *screen_name = ui_widget_port_active_screen_name();
 	/* (the Xbox's ENLISTED PLAYERS, or the Halo 3 lobby standing for it) */
 	boolean pregame = main_menu_is_active() && (strstr(screen_name, "connected_pregame_screen") ||
-		strstr(screen_name, "h3\\pregame\\screen") || strstr(screen_name, "online\\pregame\\screen"));
+		strstr(screen_name, "h3\\pregame\\screen") || strstr(screen_name, "online\\pregame\\screen") ||
+		strstr(screen_name, "splitscreen_pregame"));
 	boolean was = h2_menu.lobby;
 
 	h2_menu.lobby = h2_menu_wanted() && h2_menu.returning && pregame && !(setting && !strcmp(setting, "0"));
@@ -1739,7 +1742,15 @@ static void h2_menu_lobby_update(void)
 			h2_menu_sound(_h2_menu_sound_cursor);
 			platform_log("h2 lobby: focus %s", h2_menu.lobby_tab ? "game setup" : "start game");
 		}
-		if (h2_menu.lobby_tab == 1 && h2_menu_pressed(_h2_menu_accept, now))
+		/* (split screen's lobby - its players join with A on their pads -:
+		START GAME starts the game, this engine's start's as its lobby's) */
+		if (h2_menu.lobby_tab == 0 && h2_menu.game_kind == 0 && h2_menu_pressed(_h2_menu_accept, now))
+		{
+			h2_menu_sound(_h2_menu_sound_forward);
+			platform_log("h2 lobby: start game (split screen)");
+			network_game_client_request_immediate_start();
+		}
+		else if (h2_menu.lobby_tab == 1 && h2_menu_pressed(_h2_menu_accept, now))
 		{
 			h2_menu_sound(_h2_menu_sound_forward);
 			platform_log("h2 lobby: game setup: the lobby left for the game select");

@@ -136,6 +136,10 @@ from the (doubled) lightmap light below it, its incident direction's
 accuracy (length) and the ground's colour: the ambient, the directed
 (sun's) and the bounced light's colours and the shadow it casts; FALSE
 elsewhere (this engine's own) */
+/* the sky light of the object about to be lit: its cluster's sky's outdoor
+ambient colour (NULL or black: none - the fixed sky light, Zanzibar's),
+object_lights.c's, read by h2_lighting_object_terms */
+void h2_lighting_object_sky(float const rgb[3]);
 boolean h2_lighting_object_terms(float const light[3], float accuracy, float const diffuse[3],
 	float ambient[3], float direct[3], float bounce[3], float shadow[3]);
 

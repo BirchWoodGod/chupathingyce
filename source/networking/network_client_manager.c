@@ -1534,6 +1534,11 @@ static short network_game_client_map_check(
 				return map->version && missing ? _network_game_client_map_mcc_missing : _network_game_client_map_mcc_different;
 		}
 	}
+	/* port: a Halo 2 level, made on each machine from its own MCC map: this
+	machine's must be the host's (h2_level_network_identity), never
+	downloaded */
+	if (!global_network_game_server_get() && custom_edition_maps_h2_level_differs(map->name, (unsigned long)map->version))
+		return _network_game_client_map_mcc_different;
 	/* 1. the build */
 	if (!cache_files_map_plays_multiplayer(map->name, build))
 		return _network_game_client_map_build_unsupported;

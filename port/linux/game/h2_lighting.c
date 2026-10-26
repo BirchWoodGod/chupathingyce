@@ -326,6 +326,16 @@ void h2_lighting_atlas_dither_565(unsigned char *rgb, long size)
 
 /* ---------- objects' light (object_lights.c build_distant_lights) */
 
+static float h2_lighting_sky[3];
+static boolean h2_lighting_sky_set;
+
+void h2_lighting_object_sky(float const rgb[3])
+{
+	h2_lighting_sky_set = rgb && rgb[0] + rgb[1] + rgb[2] > 0.0f && !getenv("HALO_H2_FIXED_SKY_LIGHT");
+	if (h2_lighting_sky_set)
+		memcpy(h2_lighting_sky, rgb, sizeof(h2_lighting_sky));
+}
+
 boolean h2_lighting_object_terms(
 	float const light[3],
 	float accuracy,
@@ -381,7 +391,15 @@ boolean h2_lighting_object_terms(
 	brightness = (light[0] + light[1] + light[2]) / 3.0f;
 	for (k = 0; k < 3; k++)
 	{
-		ambient[k] = light[k] * terms[0] + terms[3 + k];
+		/* (the sky light: the level's sky's own outdoor ambient where it has
+		one - 03a's warm brown -, scaled to the fixed one's level (Zanzibar's
+		lighting environments, which its sky has no ambient for: its 0.24
+		against 03a's 0.47) - HALO_H2_SKY_AMBIENT_SCALE, 0.5) */
+		static float sky_scale = -1.0f;
+
+		if (sky_scale < 0.0f)
+			sky_scale = getenv("HALO_H2_SKY_AMBIENT_SCALE") ? (float)atof(getenv("HALO_H2_SKY_AMBIENT_SCALE")) : 0.5f;
+		ambient[k] = light[k] * terms[0] + (h2_lighting_sky_set ? h2_lighting_sky[k] * sky_scale : terms[3 + k]);
 		direct[k] = light[k] * terms[1] * a;
 		bounce[k] = diffuse[k] * brightness * terms[2];
 		/* (the shadow under it as the classic light's: from the texel's own
