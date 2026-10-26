@@ -3160,7 +3160,7 @@ when none is so named) */
 			long length = 0;
 			long stack[512], depth = 0, visited = 0;
 
-			if (strcmp(script->name, getenv("HALO_H2_SCRIPT_DUMP")))
+			if (strcmp(getenv("HALO_H2_SCRIPT_DUMP"), "*") && strcmp(script->name, getenv("HALO_H2_SCRIPT_DUMP")))
 				continue;
 			/* (a node index, or -2 for a closing parenthesis) */
 			stack[depth++] = script->root_expression_index & 0xFFFF;
