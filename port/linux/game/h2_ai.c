@@ -1835,6 +1835,53 @@ struct rt_frame
 	short node;
 };
 
+/* a structure BSP's Halo 2 pathfinding mesh (its pathfinding data, 0xC4:
+sectors 0 - 8 bytes: flags, hint, first link -, links 8 - 0x10: vertices,
+flags, hint, forward and reverse links, left and right sectors -, vertices
+0x28 - a point each): each sector a polygon, its links walked from its
+first (forward where it is the left sector, else reverse) */
+struct rt_nav_link
+{
+	unsigned short vertices[2];
+	unsigned short flags;
+	short hint;
+	unsigned short forward, reverse;
+	unsigned short left, right;
+};
+
+struct rt_nav
+{
+	long sector_count, link_count, vertex_count;
+	long *first_link;
+	struct rt_nav_link *links;
+	real_point3d *vertices;
+	float *bounds;            /* each sector's x0 y0 x1 y1 z0 z1 */
+	/* (the search's, reused) */
+	float *cost;
+	long *parent;             /* the link it was entered by */
+	long *heap;
+	unsigned char *state;
+};
+
+enum
+{
+	RT_ROUTE_POINTS = 48,
+};
+
+struct rt_route
+{
+	real_point3d target;
+	real_point3d points[RT_ROUTE_POINTS];
+	short count, index;
+	long time;
+	boolean failed;
+};
+
+static void nav_free(struct rt_nav *n);
+H2_ALIGN static void nav_read(struct h2_cache *cache);
+static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room);
+static long nav_locate(struct rt_nav const *n, real_point3d const *point);
+
 struct rt_command_script
 {
 	long thread_index;    /* NONE: waiting for a thread */
@@ -1866,6 +1913,13 @@ static struct
 	long orders_ended, conditions_unknown;
 	struct rt_point_set point_sets[RT_MAXIMUM_POINT_SETS];
 	short point_set_count;
+	/* each BSP's Halo 2 navigation mesh (rt_nav: its pathfinding data's
+	sectors, links and vertices), for the drivers this engine's AI does not
+	drive (nav_path) */
+	struct rt_nav *nav[RT_MAXIMUM_FRAME_BSPS];
+	/* (h2_ai_actor_output) each driver's route: its target, its points */
+	struct rt_route *routes[RT_MAXIMUM_ACTORS];
+	long nav_paths, nav_failures;
 	/* each BSP's reference frames (by frame index) */
 	struct rt_frame *frames[RT_MAXIMUM_FRAME_BSPS];
 	short frame_count[RT_MAXIMUM_FRAME_BSPS];
@@ -2273,7 +2327,12 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 		free(rt.point_sets[i].frames);
 	}
 	for (i = 0; i < RT_MAXIMUM_FRAME_BSPS; i++)
+	{
 		free(rt.frames[i]);
+		nav_free(rt.nav[i]);
+	}
+	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
+		free(rt.routes[i]);
 	memset(&rt, 0, sizeof(rt));
 	rt.pending_bsp = NONE;
 }
@@ -2710,6 +2769,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	variants_read(cache);
 	dialogue_read(cache);
 	frames_read(cache, scenario.address);
+	nav_read(cache);
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE;
@@ -4007,6 +4067,14 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	}
 	if (!strcmp(name, "cs_fly_by") || !strcmp(name, "cs_fly_to") || !strcmp(name, "cs_go_by"))
 		tolerance = count > 1 && !strcmp(name, "cs_go_by") ? 1.5f : count > 1 ? MAX(argument_real(a[1]), 0.6f) : 1.0f;
+	/* (a ground vehicle's driver: arrived nearer than its vehicle turns) */
+	if (strncmp(name, "cs_fly", 6) && actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE &&
+		object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index != NONE &&
+		unit_get(object_get(actor_get(c->actor_index)->meta.unit_index)->object.parent_object_index)->unit.driver_object_index ==
+		actor_get(c->actor_index)->meta.unit_index)
+	{
+		tolerance = MAX(tolerance, 2.0f);
+	}
 	if (distance_squared(&origin, &point) <= tolerance * tolerance ||
 		(origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) <= tolerance * tolerance * 0.5f)
 	{
@@ -4635,10 +4703,73 @@ H2_ALIGN void h2_ai_actor_output(
 		}
 		stops = path->steps_finish_path && step + 1 >= path->step_count;
 	}
-	else if (c && (c->flags & CS_MOVE))
-		target = c->move_point;
 	else
-		return;
+	{
+		real_point3d goal;
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index);
+		struct rt_nav *n = global_structure_bsp_index >= 0 && global_structure_bsp_index < RT_MAXIMUM_FRAME_BSPS ?
+			rt.nav[global_structure_bsp_index] : NULL;
+		struct rt_route *r;
+
+		/* (where it goes: its command script's point, else where its own
+		orders send it - this engine finds no path for it) */
+		if (c && (c->flags & CS_MOVE))
+			goal = c->move_point;
+		else if (actor->orders.move.destination.destination_type != 0 && !actor->control.path.at_destination &&
+			actor->control.path.destination_orders.destination_type != 0)
+		{
+			goal = actor->control.path.destination.point;
+		}
+		else
+			return;
+		target = goal;
+		/* (Halo 2's own mesh: a route over its sectors, kept until its goal
+		moves, it is three seconds old or it is done) */
+		if (n && absolute < RT_MAXIMUM_ACTORS)
+		{
+			if (!rt.routes[absolute])
+				rt.routes[absolute] = calloc(1, sizeof(struct rt_route));
+			r = rt.routes[absolute];
+			if (r && ((r->count == 0 && (!r->failed || game_time_get() - r->time > 90)) || r->index >= r->count || game_time_get() - r->time > 90 ||
+				(r->target.x - goal.x) * (r->target.x - goal.x) + (r->target.y - goal.y) * (r->target.y - goal.y) > 4.0f))
+			{
+				r->target = goal;
+				r->time = game_time_get();
+				r->index = 0;
+				r->count = nav_path(n, &origin, &goal, 1.0f, r->points, RT_ROUTE_POINTS);
+				/* (a route ending short of a goal it cannot reach: Halo 2 goes
+				as near as it can) */
+				r->failed = r->count == 0;
+				if (r->failed && getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: no route on bsp %d's mesh from %.1f %.1f %.1f (sector %ld) to %.1f %.1f %.1f (sector %ld)",
+						global_structure_bsp_index, origin.x, origin.y, origin.z, nav_locate(n, &origin), goal.x, goal.y, goal.z,
+						nav_locate(n, &goal));
+				if (r->failed)
+					rt.nav_failures++;
+				else
+					rt.nav_paths++;
+			}
+			if (r && r->count > 0)
+			{
+				/* (a point reached - within 2.5 wu -, or passed: nearer the
+				next than it is) */
+				while (r->index < r->count - 1)
+				{
+					real_point3d const *a = &r->points[r->index], *e = &r->points[r->index + 1];
+					real to_a = (a->x - origin.x) * (a->x - origin.x) + (a->y - origin.y) * (a->y - origin.y);
+					real to_e = (e->x - origin.x) * (e->x - origin.x) + (e->y - origin.y) * (e->y - origin.y);
+					real a_e = (e->x - a->x) * (e->x - a->x) + (e->y - a->y) * (e->y - a->y);
+
+					if (to_a > 2.5f * 2.5f && to_e > a_e)
+						break;
+					r->index++;
+				}
+				target = r->points[r->index];
+				if (r->index < r->count - 1)
+					stops = FALSE;
+			}
+		}
+	}
 	if (c && (c->flags & CS_MOVE_BY))
 		stops = FALSE;
 	to.i = target.x - origin.x, to.j = target.y - origin.y, to.k = 0.0f;
@@ -4691,7 +4822,10 @@ H2_ALIGN void h2_ai_actor_output(
 	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		platform_log("h2 ai: driver %lx of %s at %.1f %.1f to %.1f %.1f (%s), throttle %.2f; %ld unstuck so far", actor_index,
 			tag_get_name(vehicle->definition_index), origin.x, origin.y, target.x, target.y,
-			actor->control.moving && actor->control.path.path.valid ? "its path" : "straight", actor->output.throttle.i, rt.drive_unsticks);
+			actor->control.moving && actor->control.path.path.valid ? "its path" :
+			rt.routes[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS] &&
+			rt.routes[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % RT_MAXIMUM_ACTORS]->count ? "Halo 2's mesh" : "straight",
+			actor->output.throttle.i, rt.drive_unsticks);
 	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		platform_log("h2 ai:   its pathfinding surface %ld, destination %d (surface %ld), path valid %d, moving %d", actor->input.pathfinding_surface_index,
 			actor->orders.move.destination.destination_type, c ? c->move_surface : -2L, actor->control.path.path.valid, actor->control.moving);
@@ -5309,6 +5443,303 @@ H2_ALIGN short h2_ai_vehicle_unload_cargo(
 	}
 	if (count && getenv("HALO_H2_AI_DEBUG"))
 		platform_log("h2 ai: vehicle_unload %s: %d cargo let go", seat_name ? seat_name : "", count);
+	return count;
+}
+
+/* ---------- the runtime: Halo 2's navigation mesh */
+
+static void nav_free(struct rt_nav *n)
+{
+	if (!n)
+		return;
+	free(n->first_link);
+	free(n->links);
+	free(n->vertices);
+	free(n->bounds);
+	free(n->cost);
+	free(n->parent);
+	free(n->heap);
+	free(n->state);
+	free(n);
+}
+
+/* a sector's polygon's links, in order (how many; 0: a broken ring) */
+static short nav_ring(struct rt_nav const *n, long sector, long *links, short room)
+{
+	long link = n->first_link[sector];
+	short count = 0;
+
+	while (link >= 0 && link < n->link_count && count < room)
+	{
+		struct rt_nav_link const *l = &n->links[link];
+
+		links[count++] = link;
+		link = l->left == sector ? l->forward : l->reverse;
+		if (link == n->first_link[sector])
+			return count;
+	}
+	return 0;
+}
+
+/* a link's ends, in the sector's winding */
+static void nav_link_ends(struct rt_nav const *n, long sector, long link, real_point3d *a, real_point3d *b)
+{
+	struct rt_nav_link const *l = &n->links[link];
+	long v0 = l->left == sector ? l->vertices[0] : l->vertices[1], v1 = l->left == sector ? l->vertices[1] : l->vertices[0];
+
+	*a = n->vertices[v0 < n->vertex_count ? v0 : 0];
+	*b = n->vertices[v1 < n->vertex_count ? v1 : 0];
+}
+
+H2_ALIGN static void nav_read(struct h2_cache *cache)
+{
+	long b, bsp_count = h2_cache_structure_count(cache);
+
+	for (b = 0; b < bsp_count && b < RT_MAXIMUM_FRAME_BSPS; b++)
+	{
+		struct h2_cache_tag bsp;
+		long data_count, sector_count, link_count, vertex_count, k, broken = 0;
+		unsigned long data, sectors, links, vertices;
+		struct rt_nav *n;
+
+		if (!h2_cache_tag_get(cache, h2_cache_structure_tag(cache, b), &bsp) ||
+			!h2_cache_block(cache, bsp.address + 0xC4, 0x38, &data_count, &data) || data_count < 1 ||
+			!h2_cache_block(cache, data, 8, &sector_count, &sectors) ||
+			!h2_cache_block(cache, data + 8, 0x10, &link_count, &links) ||
+			!h2_cache_block(cache, data + 0x28, 12, &vertex_count, &vertices) ||
+			sector_count <= 0 || link_count <= 0 || vertex_count <= 0 ||
+			sector_count > 65534 || link_count > 65534 || vertex_count > 65534)
+		{
+			continue;
+		}
+		n = calloc(1, sizeof(*n));
+		if (!n)
+			continue;
+		n->sector_count = sector_count, n->link_count = link_count, n->vertex_count = vertex_count;
+		n->first_link = malloc(sizeof(long) * (size_t)sector_count);
+		n->links = malloc(sizeof(*n->links) * (size_t)link_count);
+		n->vertices = malloc(sizeof(*n->vertices) * (size_t)vertex_count);
+		n->bounds = malloc(sizeof(float) * 6 * (size_t)sector_count);
+		n->cost = malloc(sizeof(float) * (size_t)sector_count);
+		n->parent = malloc(sizeof(long) * (size_t)sector_count);
+		n->heap = malloc(sizeof(long) * (size_t)sector_count);
+		n->state = malloc((size_t)sector_count);
+		if (!n->first_link || !n->links || !n->vertices || !n->bounds || !n->cost || !n->parent || !n->heap || !n->state)
+		{
+			nav_free(n);
+			continue;
+		}
+		for (k = 0; k < sector_count; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, sectors + 8 * (unsigned long)k, 8);
+
+			n->first_link[k] = p ? (long)get32(p + 4) : -1;
+		}
+		for (k = 0; k < link_count; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, links + 0x10 * (unsigned long)k, 0x10);
+			struct rt_nav_link *l = &n->links[k];
+
+			memset(l, 0xFF, sizeof(*l));
+			if (!p)
+				continue;
+			l->vertices[0] = (unsigned short)get16(p), l->vertices[1] = (unsigned short)get16(p + 2);
+			l->flags = (unsigned short)get16(p + 4), l->hint = get16(p + 6);
+			l->forward = (unsigned short)get16(p + 8), l->reverse = (unsigned short)get16(p + 0xA);
+			l->left = (unsigned short)get16(p + 0xC), l->right = (unsigned short)get16(p + 0xE);
+		}
+		for (k = 0; k < vertex_count; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, vertices + 12 * (unsigned long)k, 12);
+
+			if (p)
+				memcpy(&n->vertices[k], p, 12);
+			else
+				memset(&n->vertices[k], 0, 12);
+		}
+		for (k = 0; k < sector_count; k++)
+		{
+			long ring[64];
+			short count = nav_ring(n, k, ring, 64), q;
+			float *box = &n->bounds[6 * k];
+
+			box[0] = box[1] = box[4] = 1e30f, box[2] = box[3] = box[5] = -1e30f;
+			if (!count)
+				broken++;
+			for (q = 0; q < count; q++)
+			{
+				real_point3d a, e;
+
+				nav_link_ends(n, k, ring[q], &a, &e);
+				box[0] = MIN(box[0], a.x), box[1] = MIN(box[1], a.y), box[2] = MAX(box[2], a.x), box[3] = MAX(box[3], a.y);
+				box[4] = MIN(box[4], a.z), box[5] = MAX(box[5], a.z);
+			}
+		}
+		rt.nav[b] = n;
+		platform_log("h2 ai: bsp %ld: navigation mesh of %ld sectors (%ld broken rings), %ld links, %ld vertices", b, sector_count, broken,
+			link_count, vertex_count);
+	}
+}
+
+/* the sector under a point (NONE): its polygon holds the point's x, y and
+its floor is nearest below (or a little above) it */
+static long nav_locate(struct rt_nav const *n, real_point3d const *point)
+{
+	long k, best = NONE;
+	real best_dz = 3.0f;
+
+	for (k = 0; k < n->sector_count; k++)
+	{
+		float const *box = &n->bounds[6 * k];
+		long ring[64];
+		short count, q;
+		boolean inside = FALSE;
+		real z = 0.0f;
+
+		if (point->x < box[0] || point->x > box[2] || point->y < box[1] || point->y > box[3] ||
+			point->z < box[4] - 1.0f || point->z > box[5] + 3.0f)
+		{
+			continue;
+		}
+		count = nav_ring(n, k, ring, 64);
+		for (q = 0; q < count; q++)
+		{
+			real_point3d a, e;
+
+			nav_link_ends(n, k, ring[q], &a, &e);
+			if (((a.y > point->y) != (e.y > point->y)) && point->x < (e.x - a.x) * (point->y - a.y) / (e.y - a.y) + a.x)
+				inside = !inside;
+			z += a.z;
+		}
+		if (!inside || !count)
+			continue;
+		z /= count;
+		if (point->z - z > -1.0f && fabsf(point->z - z) < best_dz)
+			best_dz = fabsf(point->z - z), best = k;
+	}
+	return best;
+}
+
+static void nav_center(struct rt_nav const *n, long sector, real_point3d *center)
+{
+	float const *box = &n->bounds[6 * sector];
+
+	center->x = 0.5f * (box[0] + box[2]), center->y = 0.5f * (box[1] + box[3]), center->z = box[4];
+}
+
+/* a route over the mesh from one point to another (A* over its sectors,
+crossing links at their middles; links narrower than a vehicle's width
+not crossed): its points, the last the goal (how many; 0: none) */
+static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room)
+{
+	long start = nav_locate(n, from), goal = nav_locate(n, to), heap_count = 0, k, current = NONE;
+	long crossed[256], closest = NONE;
+	real closest_distance = 1e30f;
+	real_point3d end = *to;
+	short count = 0, crossed_count = 0, q;
+
+	if (start == NONE || goal == NONE)
+		return 0;
+	memset(n->state, 0, (size_t)n->sector_count);
+	n->cost[start] = 0.0f;
+	n->parent[start] = NONE;
+	n->state[start] = 1;
+	n->heap[heap_count++] = start;
+	while (heap_count > 0)
+	{
+		long best = 0;
+		real best_f = 1e30f;
+		real_point3d here, goal_center;
+
+		/* (a linear pick: the meshes' open sets stay small) */
+		nav_center(n, goal, &goal_center);
+		for (k = 0; k < heap_count; k++)
+		{
+			real_point3d c;
+			real f;
+
+			nav_center(n, n->heap[k], &c);
+			f = n->cost[n->heap[k]] + (real)sqrt((c.x - goal_center.x) * (c.x - goal_center.x) + (c.y - goal_center.y) * (c.y - goal_center.y));
+			if (f < best_f)
+				best_f = f, best = k;
+		}
+		current = n->heap[best];
+		n->heap[best] = n->heap[--heap_count];
+		n->state[current] = 2;
+		if (current == goal)
+			break;
+		{
+			real_point3d c;
+			real d;
+
+			nav_center(n, current, &c);
+			d = (c.x - goal_center.x) * (c.x - goal_center.x) + (c.y - goal_center.y) * (c.y - goal_center.y);
+			if (d < closest_distance)
+				closest_distance = d, closest = current;
+		}
+		nav_center(n, current, &here);
+		{
+			long ring[64];
+			short ring_count = nav_ring(n, current, ring, 64);
+
+			for (q = 0; q < ring_count; q++)
+			{
+				struct rt_nav_link const *l = &n->links[ring[q]];
+				long other = l->left == current ? l->right : l->left;
+				real_point3d a, e, there;
+				real length, cost;
+
+				if (other >= n->sector_count || n->state[other] == 2)
+					continue;
+				nav_link_ends(n, current, ring[q], &a, &e);
+				length = (real)sqrt((a.x - e.x) * (a.x - e.x) + (a.y - e.y) * (a.y - e.y));
+				if (length < width || fabsf(a.z - e.z) > 2.0f)
+					continue;
+				nav_center(n, other, &there);
+				cost = n->cost[current] + (real)sqrt((there.x - here.x) * (there.x - here.x) + (there.y - here.y) * (there.y - here.y));
+				if (n->state[other] == 1 && cost >= n->cost[other])
+					continue;
+				n->cost[other] = cost;
+				n->parent[other] = ring[q];
+				if (n->state[other] != 1 && heap_count < n->sector_count)
+				{
+					n->state[other] = 1;
+					n->heap[heap_count++] = other;
+				}
+			}
+		}
+	}
+	/* (the goal out of reach: the sector nearest it reached, its centre the
+	route's end) */
+	if (current != goal)
+	{
+		if (closest == NONE || closest == start)
+			return 0;
+		goal = closest;
+		nav_center(n, goal, &end);
+	}
+	/* (the links crossed, from the goal back) */
+	for (k = goal; k != start && crossed_count < (short)NUMBEROF(crossed);)
+	{
+		long link = n->parent[k];
+		struct rt_nav_link const *l;
+
+		if (link == NONE)
+			break;
+		crossed[crossed_count++] = link;
+		l = &n->links[link];
+		k = l->left == k ? l->right : l->left;
+	}
+	for (q = crossed_count - 1; q >= 0 && count < room - 1; q--)
+	{
+		struct rt_nav_link const *l = &n->links[crossed[q]];
+		real_point3d const *a = &n->vertices[l->vertices[0] < n->vertex_count ? l->vertices[0] : 0];
+		real_point3d const *e = &n->vertices[l->vertices[1] < n->vertex_count ? l->vertices[1] : 0];
+
+		out[count].x = 0.5f * (a->x + e->x), out[count].y = 0.5f * (a->y + e->y), out[count].z = 0.5f * (a->z + e->z);
+		count++;
+	}
+	out[count++] = end;
 	return count;
 }
 
