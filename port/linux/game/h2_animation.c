@@ -1340,6 +1340,10 @@ static struct
 	{ "creep_d", { "creep_d", NULL } },
 	{ "creep_g", { "creep_g", NULL } },
 	{ "mongoose_d", { "mongoose_d", NULL } },
+	/* (the multiplayer turrets' gunners: Halo 2's idle, firing and aiming
+	in their modes' "any any") */
+	{ "c_turret_mp_d", { "c_turret_mp_d", NULL } },
+	{ "h_turret_mp_d", { "h_turret_mp_d", NULL } },
 	/* (the campaign's: the Pelican's pilot, a Prophet on his throne) */
 	{ "pelican_d", { "pelican_d", NULL } },
 	{ "throne_d", { "throne_d", NULL } },
@@ -1573,6 +1577,25 @@ H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, un
 	return seat;
 }
 
+/* whether a mode has no weapon class but "any" (its seat's animations, idle
+and aiming all there) */
+H2_ALIGN static boolean mode_classless(struct h2_graph *graph, unsigned long mode_address)
+{
+	long count, i;
+	unsigned long classes;
+
+	if (!h2_cache_block(graph->cache, mode_address + 4, CLASS_SIZE, &count, &classes) || count <= 0)
+		return FALSE;
+	for (i = 0; i < count; i++)
+	{
+		char name[64];
+
+		if (strcmp(string(graph, h2_cache_read32(graph->cache, classes + CLASS_SIZE * i), name, sizeof(name)), "any"))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* (a seat sharing the standing seat's types - crouching, a vehicle's
 passenger) each type's own class actions (slots 19.., the throw, ready,
 put away, idle and aim) its own mode's, not the standing seat's: Halo 2
@@ -1625,7 +1648,8 @@ H2_ALIGN static void class_fill(struct h2_graph *graph, struct ce_seat *seat, ch
 
 	/* (a boarding mode with no classes - the Elite's: its board in the mode's
 	"any" - its "unarmed" made from that) */
-	if (!class_address && !strcmp(class_name, "unarmed") && strstr(mode_labels[seat->mode_label].h2, "_b_"))
+	if (!class_address && !strcmp(class_name, "unarmed") &&
+		(strstr(mode_labels[seat->mode_label].h2, "_b_") || mode_classless(graph, seat->mode)))
 		class_address = class_named(graph, seat->mode, "any");
 	if (!class_address || seat->class_count >= CLASSES_LIMIT)
 		return;
@@ -1991,12 +2015,17 @@ H2_ALIGN static void graph_tables(struct h2_graph *graph)
 			}
 		}
 	}
-	/* (boarding, h2_caps_boarding: a boarding seat with no class - the
-	Elite's boarding modes have none but "any" - its "unarmed" from that) */
-	for (s = 0; h2_caps_boarding() && s < graph->seat_count; s++)
+	/* (a seat with no class - the Elite's boarding modes (boarding,
+	h2_caps_boarding), the multiplayer turrets', the creep's: Halo 2 has
+	their idle, firing and aiming in the mode's "any any" - its "unarmed"
+	from that) */
+	for (s = 0; s < graph->seat_count; s++)
 	{
-		if (!graph->seats[s].alias && graph->seats[s].class_count == 0 && strstr(mode_labels[graph->seats[s].mode_label].h2, "_b_"))
+		if (!graph->seats[s].alias && graph->seats[s].class_count == 0 &&
+			(strstr(mode_labels[graph->seats[s].mode_label].h2, "_b_") || mode_classless(graph, graph->seats[s].mode)))
+		{
 			class_fill(graph, &graph->seats[s], "unarmed");
+		}
 	}
 	/* (the fixes, h2_caps_seat_fixes: a vehicle seat's hovering and flying
 	animations - this engine's units play them while their vehicle hovers
