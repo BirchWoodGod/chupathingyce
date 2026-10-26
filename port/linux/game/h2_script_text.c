@@ -107,6 +107,7 @@ static struct
 	long title_start;
 	long objective_until;
 	long objectives_shown;
+	long objectives_finished;  /* (objectives_finish_up_to: the first not finished) */
 	/* how long a new objective shows on the HUD: the HUD globals'
 	objective colours' uptime ticks (Halo 2's 0: none - its objectives are
 	the pause screen's); NONE not read (this file's 6 s) */
@@ -462,6 +463,9 @@ boolean h2_script_text_objective(long n, boolean finished)
 		return TRUE;
 	if (!finished)
 		h2_text.objectives_shown = n + 1;
+	else if (n + 1 > h2_text.objectives_finished)
+		h2_text.objectives_finished = n + 1;
+	platform_log("h2 text: objective %ld %s", n, finished ? "finished" : "shown");
 	snprintf(line, sizeof(line), "%s%s", finished ? "Completed: " : "", text);
 	text_from_utf8(line, h2_text.objective, TEXT_CHARACTERS);
 	h2_text.objective_until = game_time_get() + (h2_text.objective_ticks != NONE ? h2_text.objective_ticks : OBJECTIVE_TICKS);
@@ -472,8 +476,48 @@ boolean h2_script_text_objective(long n, boolean finished)
 void h2_script_text_objectives_clear(void)
 {
 	h2_text.objectives_shown = 0;
+	h2_text.objectives_finished = 0;
 	h2_text.objective[0] = 0;
 	h2_text.objective_until = 0;
+}
+
+/* (the pause, h2_menu.c) the objectives shown so far, a line each (the
+finished ones marked), in ASCII - the font's private characters left out;
+the characters written */
+long h2_script_text_objectives_list(char *out, long out_size)
+{
+	long n, length = 0;
+
+	if (out_size < 1)
+		return 0;
+	out[0] = 0;
+	for (n = 0; h2_text.loaded && n < h2_text.objectives_shown && n < h2_text.objectives_count; n++)
+	{
+		char const *text = string_text(h2_text.objectives_first + n);
+		unsigned char const *c;
+
+		if (!text)
+			continue;
+		if (length && length < out_size - 1)
+			out[length++] = '\n';
+		if (n < h2_text.objectives_finished)
+		{
+			int written = snprintf(out + length, (size_t)(out_size - length), "%s", "(Completed) ");
+
+			length = written > 0 && length + written < out_size ? length + written : out_size - 1;
+		}
+		if (length >= out_size - 1)
+			break;
+		for (c = (unsigned char const *)text; *c && length < out_size - 1; c++)
+		{
+			if (*c < 0x80 && *c != '\r' && *c != '\n')
+				out[length++] = (char)*c;
+			else if (*c == '\n' && length < out_size - 1)
+				out[length++] = ' ';
+		}
+		out[length] = 0;
+	}
+	return length;
 }
 
 /* cinematic_set_title (title): shown, faded in and out as its times say;

@@ -590,13 +590,15 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 		{
 			size_t n;
 
-			if (!string_id)
+			/* (none: left out - but the campaign pause's, its objectives'
+			place, kept empty) */
+			if (!string_id && owner != H2_MENU_SCREEN_SP_PAUSE)
 				continue;
 			name[0] = 0;
 			h2_cache_string(cache, string_id, name, sizeof(name));
 			n = strlen(name);
 			text->description = n > 12 && !strcmp(name + n - 12, "_description");
-			if (!text->description && !h2m_words(cache, first, strings, string_id, NULL, text->words, sizeof(text->words)))
+			if (string_id && !text->description && !h2m_words(cache, first, strings, string_id, NULL, text->words, sizeof(text->words)))
 				continue;
 		}
 		text->font = h2m_font(build, menu, fonts, text->custom_font);
@@ -690,6 +692,7 @@ static struct
 	/* (the PC's main menu: no sign out, a quit) */
 	/* (the pauses: Halo 2's items this engine does; B or Start resumes) */
 	{ H2_MENU_SCREEN_MP_PAUSE, "settings", NULL },
+	{ H2_MENU_SCREEN_MP_PAUSE, "change_teams", NULL },
 	{ H2_MENU_SCREEN_MP_PAUSE, "end_game", NULL },
 	{ H2_MENU_SCREEN_SP_PAUSE, "continue", NULL },
 	{ H2_MENU_SCREEN_SP_PAUSE, "revert_to_last_save", NULL },
