@@ -2194,6 +2194,67 @@ H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsi
 	return image_decoded_limit(build, tag, w, h, 256);
 }
 
+/* image_decoded with DXT3/5's alpha decoded too (image_decoded leaves it
+whole): a meter's gradient is its map's alpha */
+H2_ALIGN static unsigned char *image_decoded_alpha(struct build *build, long tag, unsigned short *w, unsigned short *h)
+{
+	unsigned long size = 0, bx, by, x, y;
+	unsigned short format = 0, ww = 0, hh = 0;
+	unsigned char *raw = image_pixels(build, tag, &ww, &hh, &format, &size);
+	unsigned char *rgba = image_decoded(build, tag, w, h);
+
+	if (rgba && raw && (format == 15 || format == 16) && *w == ww && *h == hh && size >= (unsigned long)ww * hh)
+	{
+		for (by = 0; by < (unsigned long)hh / 4; by++)
+		{
+			for (bx = 0; bx < (unsigned long)ww / 4; bx++)
+			{
+				unsigned char const *b = raw + 16 * (by * (ww / 4) + bx);
+				unsigned char table[8];
+
+				if (format == 16)
+				{
+					int k;
+
+					table[0] = b[0];
+					table[1] = b[1];
+					for (k = 2; k < 8; k++)
+						table[k] = b[0] > b[1] ? (unsigned char)(((8 - k) * b[0] + (k - 1) * b[1]) / 7) :
+							k < 6 ? (unsigned char)(((6 - k) * b[0] + (k - 1) * b[1]) / 5) : (k == 6 ? 0 : 255);
+				}
+				for (y = 0; y < 4; y++)
+				{
+					for (x = 0; x < 4; x++)
+					{
+						unsigned long i = y * 4 + x;
+						unsigned char a;
+
+						if (format == 15)
+						{
+							unsigned char nibble = (unsigned char)((b[i / 2] >> (4 * (i & 1))) & 15);
+
+							a = (unsigned char)(nibble * 17);
+						}
+						else
+						{
+							unsigned long long bits = 0;
+							int k;
+
+							for (k = 0; k < 6; k++)
+								bits |= (unsigned long long)b[2 + k] << (8 * k);
+							a = table[(bits >> (3 * i)) & 7];
+						}
+						rgba[4 * ((by * 4 + y) * ww + bx * 4 + x) + 3] = a;
+					}
+				}
+			}
+		}
+	}
+	free(raw);
+	return rgba;
+}
+
+
 H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
 {
 	struct h2_cache *cache = build->cache;
