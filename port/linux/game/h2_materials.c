@@ -126,6 +126,51 @@ static struct material_template const material_templates[] =
 	{ "prt_simple", 0, 1, 2, -1, 3, 1, 0, -1, C_PC(0), C_PC(0), C_PC(1), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "prt_scarab", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(1), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "prt_lightmap", 0, 1, 2, -1, 3, 0, 3, -1, C_PC(1), C_PC(2), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "prt_simple_lm_emissive", 0, 1, 2, -1, 4, 0, 3, -1, C_PC(2), C_PC(3), C_PC(0), C_PC(0), -1, -1, _h2_lightmap_type_default, FALSE },
+	/* (round 3: every opaque template the MCC maps use, read off their
+	constants against the H2EK's parameters over all 40 maps -
+	~/halo-test-out/h2r03a/tools/pcmap_all.py, private. The self-illuminated
+	ones' glow map stays h2_level.c's (its illum paths); these give them
+	their bump map, detail scale and specular) */
+	/* bump, base, detail; glow map 3 */
+	{ "tex_bump_illum", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_bloom", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_3_channel", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_plasma_one_channel_illum", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_detail_honor_guard", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_illum_alpha_test_single_pass", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(2), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_plasma", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* change colours (the characters' skins, the Prophets): bump, base, detail, mask */
+	{ "tex_bump_one_change_color", 0, 1, -1, -1, -1, 0, -1, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_two_change_color", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_four_change_color", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* active camouflage: bump, its camouflage bump, base, detail */
+	{ "tex_bump_active_camo", 0, 2, 3, -1, -1, 0, 2, -1, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* two details (the second left out: this engine's blend is the base's alpha's) */
+	{ "tex_bump_two_detail", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_detail_overlay", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_tiling_specular", 0, 1, 2, -1, -1, 0, 2, -1, C_PC(1), C_PC(2), ENV_NONE, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_alpha_test_clamped", 0, 2, -1, -1, -1, 0, -1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
+	/* environment mapped */
+	{ "tex_bump_env_illum_3_channel_combined", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_fast_masked", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(1), C_VC(7), C_VC(8), V_VC(9, 3), V_VC(10, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_dbl_spec", 0, 2, 3, -1, 4, -1, 2, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_indexed", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test_combined", 0, 2, -1, -1, 4, 0, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_alpha_test_indexed", 0, 2, 3, -1, 4, -1, -1, -1, C_PC(4), C_PC(5), C_PC(0), C_PC(1), V_PC(2), V_PC(3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_detail", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(6), C_PC(7), V_PC(8), V_PC(9), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_detail_combined", 0, 1, 2, -1, 4, 0, 2, -1, C_PC(2), C_PC(3), C_PC(6), C_PC(7), V_PC(8), V_PC(9), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_detail_overlay", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_detail_overlay_combined", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(2), C_PC(3), C_PC(4), C_PC(5), V_PC(6), V_PC(7), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_combined", 0, 1, 2, -1, 4, -1, 2, -1, C_PC(0), C_PC(1), C_PC(2), C_PC(3), V_PC(4), V_PC(5), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_two_change_color_combined", 0, 1, -1, -1, 4, -1, -1, -1, C_PC(0), C_PC(1), C_PC(3), C_PC(4), V_PC(5), V_PC(5), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_two_change_color_multiply_map_self_illum", 0, 1, -1, -1, 5, 0, -1, -1, C_PC(0), C_PC(1), C_VC(10), C_VC(11), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_four_change_color_no_lod", 0, 2, 3, -1, 6, 0, 2, -1, C_PC(0), C_PC(1), C_VC(4), C_VC(5), V_VC(6, 3), V_VC(7, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_detail_honor_guard", 0, 1, 2, -1, 5, 0, 2, -1, C_PC(2), C_PC(2), C_VC(6), C_VC(7), V_VC(8, 3), V_VC(9, 3), _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_env_illum_3_channel_occlusion_combined", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(13), C_PC(14), -1, -1, _h2_lightmap_type_default, FALSE },
+	{ "tex_bump_dprs_env_illum", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(0), C_PC(5), C_PC(5), -1, -1, _h2_lightmap_type_default, FALSE },
+	/* no bump: the cut-out foliage - its alpha test map 0, base 1, detail 2 */
+	{ "tex_alpha_test", -1, 1, 2, -1, -1, -1, 1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
 };
 
 /* ---------- private code */
@@ -311,6 +356,9 @@ H2_ALIGN boolean h2_material_read(
 	test - the H2EK's "alpha test map"; color_white, a default: none) */
 	if (!strncmp(t->name, "tex_bump_alpha_test", 19))
 		material->alpha_test_tag = material_bitmap(cache, bitmap_tags, bitmap_count, 1);
+	/* (tex_alpha_test: its first) */
+	else if (!strcmp(t->name, "tex_alpha_test"))
+		material->alpha_test_tag = material_bitmap(cache, bitmap_tags, bitmap_count, 0);
 	/* (a change colour template's mask: the bitmap named as one - _cc,
 	change_color, color_change - as h2_biped.c finds the armour's) */
 	if (strstr(template_name, "change_color"))
