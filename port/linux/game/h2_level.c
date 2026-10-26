@@ -383,6 +383,7 @@ struct model_made
 	float extent[6];    /* its vertices' bounds: x, y, z low and high */
 	struct h2_objanim const *anim;  /* (an animated object's: its nodes, h2_objanim.c) */
 	struct model_regions_made *regions;     /* NULL: one region, one permutation */
+	long h2_render_model_plus1;             /* (a level object's) its Halo 2 render model tag + 1, its markers' (model_markers_write) */
 };
 
 /* one of the scenario's objects' definitions (scenery, crates, machines,
@@ -4557,6 +4558,90 @@ r), permutations and geometries written, the parts' entries left for the
 caller; each region's middle and radius (its first permutation's) in its
 region's unused fields - 0x20, 0x2C - for the port's vehicle damage
 (h2_vehicle_wrecks.c); FALSE if the tags ran out */
+/* a level object's model's markers, Halo 2's (its render model's marker
+groups at 0x58, 0xC each: the name's string id, its markers - 0x24 each:
+region, permutation, node, a byte, translation, rotation): each group a
+marker, its instances in the first region and permutation; an animated
+object's at Halo 2's node, a still one's (one node) placed by the node's
+default transform as its rigid sections are. Without them an effect
+attached at a marker - the fires' "marker", the Scarab's - had no place
+(HALO_H2_NO_OBJECT_MARKERS: none) */
+H2_ALIGN static void model_markers_write(struct build *build, struct region *r, unsigned long root, struct model_made const *model)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long group_count = 0, node_count = 0, k, n, written = 0;
+	unsigned long groups = 0, nodes = 0, markers;
+
+	if (!model->h2_render_model_plus1 || getenv("HALO_H2_NO_OBJECT_MARKERS") ||
+		!h2_cache_tag_get(cache, model->h2_render_model_plus1 - 1, &t) ||
+		!h2_cache_block(cache, t.address + 0x58, 0xC, &group_count, &groups) || group_count < 1 || group_count > 256)
+	{
+		return;
+	}
+	h2_cache_block(cache, t.address + 0x48, 0x60, &node_count, &nodes);
+	markers = region_block(r, root + 0xAC, group_count, 0x40);
+	for (k = 0; k < group_count && !r->b.failed; k++)
+	{
+		long count = 0;
+		unsigned long elements = 0, instances;
+		char name[64];
+
+		if (!h2_cache_string(cache, h2_cache_read32(cache, groups + 0xC * (unsigned long)k), name, sizeof(name)) || !name[0] ||
+			!h2_cache_block(cache, groups + 0xC * (unsigned long)k + 4, 0x24, &count, &elements) || count < 1)
+		{
+			continue;
+		}
+		if (count > 16)
+			count = 16;
+		snprintf((char *)region_at(r, markers + 0x40UL * (unsigned long)written), 32, "%s", name);
+		instances = region_block(r, markers + 0x40UL * (unsigned long)written + 0x34, count, 0x20);
+		written++;
+		for (n = 0; n < count && !r->b.failed; n++)
+		{
+			unsigned char const *e = h2_cache_at(cache, elements + 0x24 * (unsigned long)n, 0x24);
+			unsigned char *o = region_at(r, instances + 0x20UL * (unsigned long)n);
+			float v[3], w[3];
+			int a;
+
+			if (!e)
+				continue;
+			for (a = 0; a < 3; a++)
+				v[a] = readf(e + 4 + 4 * a);
+			memcpy(w, v, sizeof(w));
+			o[0] = 0;
+			o[1] = 0;
+			if (model->anim)
+				o[2] = e[2] < node_count && e[2] < 255 ? e[2] : 0;
+			else
+			{
+				unsigned char const *c = e[2] < node_count ? h2_cache_at(cache, nodes + 0x60UL * e[2], 0x60) : NULL;
+
+				o[2] = 0;
+				/* (the node's transform: the transpose of its inverse at 0x2C,
+				render_section_prepare's) */
+				if (c && e[2] != 0)
+				{
+					float m[12], tr[3];
+
+					for (a = 0; a < 12; a++)
+						m[a] = readf(c + 0x2C + 4 * a);
+					for (a = 0; a < 3; a++)
+						tr[a] = -(m[3 * a] * m[9] + m[3 * a + 1] * m[10] + m[3 * a + 2] * m[11]);
+					for (a = 0; a < 3; a++)
+						w[a] = m[3 * a] * v[0] + m[3 * a + 1] * v[1] + m[3 * a + 2] * v[2] + tr[a];
+				}
+			}
+			for (a = 0; a < 3; a++)
+				writef(o + 4 + 4 * a, w[a]);
+			for (a = 0; a < 4; a++)
+				writef(o + 0x10 + 4 * a, readf(e + 0x10 + 4 * a));
+		}
+	}
+	/* (the block's count: the groups written) */
+	write32(region_at(r, root + 0xAC), (unsigned long)written);
+}
+
 H2_ALIGN static boolean model_regions_write(struct region *r, unsigned long root, unsigned long region, struct model_made const *model)
 {
 	struct model_regions_made const *regions = model->regions;
@@ -7249,6 +7334,7 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag)
 		return NONE;
 	}
 	model_finish(&model);
+	model.h2_render_model_plus1 = tag + 1;
 	grown = realloc(build->models, (build->model_count + 1) * sizeof(*grown));
 	if (!grown)
 	{
@@ -13091,6 +13177,7 @@ H2_ALIGN static boolean h2_level_build_made(
 					writef(region_at(&tags, node + 0x68 + 20), 1.0f);
 					writef(region_at(&tags, node + 0x68 + 36), 1.0f);
 				}
+				model_markers_write(build, &tags, root, model);
 				if (model->regions)
 				{
 					if (!model_regions_write(&tags, root, region, model))
