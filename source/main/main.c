@@ -7300,10 +7300,24 @@ void main_loop(
 						render_frame = main_globals.main_menu_scenario_loaded || main_globals.halt_time_scale;
 #endif
 					render_frame &= !game_engine_running() || game_time_get()>=3;
-
+#ifdef HALO_LINUX
+					/* (port: a failed structure bsp switch left none, the
+					main menu on its way: nothing drawn or moved in it -
+					game_time.c) */
+					if (!global_structure_bsp_get())
+					{
+						render_frame = FALSE;
+						simulate = FALSE;
+					}
+					else
+					{
+#endif
 					collision_log_continue_period(1);
 					director_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
 					observer_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
+#ifdef HALO_LINUX
+					}
+#endif
 #ifdef HALO_LINUX
 					/* (port: Forge's monitor, a spike: what it holds goes
 					where the camera just went, before the tick starts;
