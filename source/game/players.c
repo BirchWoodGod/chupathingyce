@@ -3741,6 +3741,38 @@ static boolean player_handle_weapon_swap(
 	switch (player->action_result)
 	{
 	case _player_action_result_swap_for_weapon:
+#ifdef HALO_LINUX
+		/* port: (Halo 2's "take ally's weapon") a friendly AI's weapon: the
+		two exchanged - the ally takes the player's (player_examine_nearby_unit) */
+		{
+			struct object_datum *taken = object_try_and_get(player->action_object_index);
+			long ally_index = taken ? taken->object.parent_object_index : NONE;
+
+			if (ally_index != NONE && ally_index != player->unit_index && unit_try_and_get(ally_index))
+			{
+				long given = unit->unit.current_weapon_index >= 0 && unit->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT ?
+					unit->unit.weapon_object_indices[unit->unit.current_weapon_index] : NONE;
+				long taken_index = player->action_object_index;
+
+				if (given != NONE && unit_drop_current_weapon(ally_index, TRUE) && unit_drop_current_weapon(player->unit_index, TRUE))
+				{
+					unit_add_weapon_to_inventory(ally_index, given, TRUE);
+					if (unit_add_weapon_to_inventory(player->unit_index, taken_index, TRUE))
+					{
+						hud_picked_up_weapon(player->local_player_index, weapon_get(taken_index)->definition_index);
+						player_network_picked_up(player, player_index, _network_pickup_weapon, weapon_get(taken_index)->definition_index, 0);
+						player_control_unzoom(player->unit_index);
+					}
+					if (getenv("HALO_H2_AI_DEBUG") || getenv("HALO_LOG_BOARDING"))
+						platform_log("ally weapon: player %ld took %s from %08lx, gave %s", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index),
+							tag_get_name(object_get(taken_index)->definition_index), (unsigned long)ally_index,
+							tag_get_name(object_get(given)->definition_index));
+				}
+				result = TRUE;
+				break;
+			}
+		}
+#endif
 		if (unit_drop_current_weapon(player->unit_index, TRUE) &&
 			unit_add_weapon_to_inventory(
 				player->unit_index,
@@ -4035,6 +4067,44 @@ static void player_examine_nearby_unit(
 	long player_index,
 	long unit_index)
 {
+#ifdef HALO_LINUX
+	/* port: (a Halo 2 level) Halo 2's "take ally's weapon": a friendly AI
+	on foot beside the player, before him, holding a weapon not the kind
+	of the player's: the swap prompt for its weapon ("<button> to take
+	ally's <weapon>", Halo 2's HUD string ps_swap_ai and its kin), the
+	weapons exchanged when it is taken (player_handle_weapon_swap) */
+	extern boolean h2_damage_rules(void);
+	struct player_datum *player = player_get(player_index);
+	struct unit_datum *unit, *ally;
+	long ally_weapon, player_weapon;
+	real_vector3d to;
+
+	if (!h2_damage_rules() || player->unit_index == NONE || unit_index == player->unit_index || getenv("HALO_H2_NO_ALLY_WEAPONS"))
+		return;
+	unit = unit_get(player->unit_index);
+	ally = unit_get(unit_index);
+	if (ally->unit.player_index != NONE || ally->unit.actor_index == NONE || ally->object.parent_object_index != NONE ||
+		TEST_FLAG(ally->object.damage_flags, _object_dead_bit) ||
+		game_team_is_enemy(unit->object.owner_team_index, ally->object.owner_team_index) ||
+		ally->unit.current_weapon_index < 0 || ally->unit.current_weapon_index >= MAXIMUM_WEAPONS_PER_UNIT ||
+		unit->unit.current_weapon_index < 0 || unit->unit.current_weapon_index >= MAXIMUM_WEAPONS_PER_UNIT)
+	{
+		return;
+	}
+	ally_weapon = ally->unit.weapon_object_indices[ally->unit.current_weapon_index];
+	player_weapon = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
+	if (ally_weapon == NONE || player_weapon == NONE || !weapon_try_and_get(ally_weapon) || !weapon_try_and_get(player_weapon) ||
+		object_get(ally_weapon)->definition_index == object_get(player_weapon)->definition_index)
+	{
+		return;
+	}
+	/* (before him: within 60 degrees of where he looks) */
+	vector_from_points3d(&unit->object.bounding_sphere_center, &ally->object.bounding_sphere_center, &to);
+	to.k = 0.0f;
+	if (normalize3d(&to) <= 0.0f || dot_product3d(&to, &unit->unit.aiming_vector) < 0.5f)
+		return;
+	player_set_action_result(player_index, _player_action_result_swap_for_weapon, ally_weapon, NONE);
+#endif
 	return;
 }
 
