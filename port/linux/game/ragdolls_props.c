@@ -305,6 +305,10 @@ struct props_kind
 	/* Halo 2's acceleration scale (obje 0x14): a blow's velocity change
 	is the damage's acceleration times it */
 	real acceleration_scale;
+	/* Halo 2's convex hull (its one polyhedron's vertices, the object's
+	space; 0: a box or no polyhedron) */
+	short hull_count;
+	real_point3d hull[PROPS_MAXIMUM_PARTICLES];
 };
 
 struct props_prop
@@ -611,6 +615,16 @@ ragdoll constraints at 0xF0 (nodes at 4/6, frame A at 8)) */
 #define H2_PHMO_MASS 0x04
 #define H2_PHMO_RIGID_BODIES 0x38
 #define H2_PHMO_RIGID_BODY_SIZE 0xA0
+/* (boxes at 0x60; polyhedra at 0x70 - four-vectors count 0x68, three
+inline four-vectors 0x70, the vertex count 0x100 -; the four-vectors block
+at 0x78, 0x30 each: four x, four y, four z) */
+#define H2_PHMO_BOXES 0x60
+#define H2_PHMO_POLYHEDRA 0x70
+#define H2_PHMO_FOUR_VECTORS 0x78
+#define H2_PHMO_FOUR_VECTOR_SIZE 0x30
+#define H2_PHMO_POLYHEDRON_FOUR_VECTORS_SIZE 0x68
+#define H2_PHMO_POLYHEDRON_INLINE_FOUR_VECTORS 0x70
+#define H2_PHMO_POLYHEDRON_VERTEX_COUNT 0x100
 #define H2_PHMO_NODES 0xC8
 #define H2_PHMO_NODE_SIZE 0x0C
 #define H2_PHMO_HINGES 0xE8
@@ -747,6 +761,40 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		kind->motion_type = props_read_short(cache, bodies + 0x1A);
 		kind->linear_damping = PIN(props_read_real(cache, bodies + 0x24), 0.f, 4.f);
 		kind->angular_damping = PIN(props_read_real(cache, bodies + 0x28), 0.f, 4.f);
+	}
+	/* (its shape: Halo 2's convex hull - its one polyhedron's vertices,
+	four to a four-vector, inline in the polyhedron up to three of them, else
+	in the four-vectors block -, when its body is one polyhedron and no box) */
+	{
+		long box_count = 0, polyhedron_count = 0, block_count = 0;
+		unsigned long boxes, polyhedra, four_vectors;
+
+		kind->hull_count = 0;
+		h2_cache_block(cache, physics.address + H2_PHMO_BOXES, 1, &box_count, &boxes);
+		h2_cache_block(cache, physics.address + H2_PHMO_POLYHEDRA, 1, &polyhedron_count, &polyhedra);
+		h2_cache_block(cache, physics.address + H2_PHMO_FOUR_VECTORS, H2_PHMO_FOUR_VECTOR_SIZE, &block_count, &four_vectors);
+		if (body_count == 1 && box_count == 0 && polyhedron_count == 1)
+		{
+			long size = (long)h2_cache_read32(cache, polyhedra + H2_PHMO_POLYHEDRON_FOUR_VECTORS_SIZE);
+			long vertices = (long)h2_cache_read32(cache, polyhedra + H2_PHMO_POLYHEDRON_VERTEX_COUNT);
+			unsigned long at = size <= 3 ? polyhedra + H2_PHMO_POLYHEDRON_INLINE_FOUR_VECTORS : four_vectors;
+
+			if (size >= 1 && vertices >= 4 && vertices <= 4 * size && vertices <= PROPS_MAXIMUM_PARTICLES &&
+				(size <= 3 || block_count >= size))
+			{
+				long k;
+
+				for (k = 0; k < vertices; k++)
+				{
+					unsigned long lane = at + H2_PHMO_FOUR_VECTOR_SIZE * (k / 4) + 4 * (k % 4);
+
+					kind->hull[k].x = props_read_real(cache, lane);
+					kind->hull[k].y = props_read_real(cache, lane + 0x10);
+					kind->hull[k].z = props_read_real(cache, lane + 0x20);
+				}
+				kind->hull_count = (short)vertices;
+			}
+		}
 	}
 	/* (the joints: limited hinges, then ragdoll constraints taken as a ball
 	and socket; a body hinged to another or to the world) */
@@ -1065,6 +1113,37 @@ static short props_kind_of_definition(
 
 /* the prop's shape from its collision model: its bounds, a box's corners
 or, a round one, two rings (the particles inset by their radius) */
+/* (a hull in the object's own space, as its collision model is: its
+bounds each within 15% (2 cm) of the collision's - a chunk's hull in its
+body's own frame is not, and its particles would start in the ground) */
+static boolean props_hull_fits(
+	struct props_kind const *kind,
+	real const low[3],
+	real const high[3])
+{
+	real hull_low[3] = { 1e9f, 1e9f, 1e9f }, hull_high[3] = { -1e9f, -1e9f, -1e9f };
+	short k, axis;
+
+	for (k = 0; k < kind->hull_count; k++)
+	{
+		real const p[3] = { kind->hull[k].x, kind->hull[k].y, kind->hull[k].z };
+
+		for (axis = 0; axis < 3; axis++)
+		{
+			hull_low[axis] = MIN(hull_low[axis], p[axis]);
+			hull_high[axis] = MAX(hull_high[axis], p[axis]);
+		}
+	}
+	for (axis = 0; axis < 3; axis++)
+	{
+		real tolerance = MAX(0.02f, 0.15f * (high[axis] - low[axis]));
+
+		if (fabsf(hull_low[axis] - low[axis]) > tolerance || fabsf(hull_high[axis] - high[axis]) > tolerance)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static boolean props_shape(
 	struct props_prop *prop,
 	struct object_datum const *object)
@@ -1191,6 +1270,42 @@ static boolean props_shape(
 					prop->particle_count++;
 				}
 			}
+		}
+		/* (a round one's Halo 2 hull - the drums', coils', tires' and power
+		modules' octagonal prisms -: a particle at each vertex, inset by its
+		radius (the irregular ones - concrete chunks - keep their box: their
+		hulls' particles fitted badly and drove them off). An octagon rests on a
+		flat side and tips over an edge on a slope over 22.5 degrees, as
+		Havok's polyhedron does: the rings of 24 rolled down 7.5 - the
+		beach's tire and fusion coil rolled into the sea as the map began.
+		HALO_H2_PROPS_ROUND=1: the rings, rolling on a round contact) */
+		else if (round != NONE && kind->hull_count >= 8 && !getenv("HALO_H2_PROPS_ROUND") && props_hull_fits(kind, low, high))
+		{
+			real_point3d centre = { 0.f, 0.f, 0.f };
+			short k;
+
+			for (k = 0; k < kind->hull_count; k++)
+			{
+				centre.x += kind->hull[k].x / kind->hull_count;
+				centre.y += kind->hull[k].y / kind->hull_count;
+				centre.z += kind->hull[k].z / kind->hull_count;
+			}
+			for (k = 0; k < kind->hull_count; k++)
+			{
+				real_vector3d in;
+				real length;
+
+				props_between(&kind->hull[k], &centre, &in);
+				length = props_normalize(&in);
+				prop->local[prop->particle_count] = kind->hull[k];
+				props_move(&prop->local[prop->particle_count], &in, MIN(PROPS_PARTICLE_RADIUS, 0.5f * length));
+				prop->particle_count++;
+			}
+			prop->local_middle = centre;
+			if (props_log_level() >= 2)
+				platform_log("h2 physics: %s hull %d vertices about %.3f %.3f %.3f; collision %.3f..%.3f %.3f..%.3f %.3f..%.3f",
+					kind->name, (int)kind->hull_count, (double)centre.x, (double)centre.y, (double)centre.z,
+					(double)low[0], (double)high[0], (double)low[1], (double)high[1], (double)low[2], (double)high[2]);
 		}
 		else if (round != NONE)
 		{
@@ -3584,6 +3699,17 @@ static long props_test_effect(
 	struct tag_iterator tags;
 	long tag_index, effect = NONE;
 
+	/* (a tag whose name ends with it first: "rifle\melee", not its
+	melee_response) */
+	tag_iterator_new(&tags, DAMAGE_EFFECT_DEFINITION_TAG);
+	while ((tag_index = tag_iterator_next(&tags)) != NONE)
+	{
+		char const *name = tag_get_name(tag_index);
+		size_t length = strlen(name), want_length = strlen(want);
+
+		if (length >= want_length && !strcmp(name + length - want_length, want))
+			return tag_index;
+	}
 	tag_iterator_new(&tags, DAMAGE_EFFECT_DEFINITION_TAG);
 	while ((tag_index = tag_iterator_next(&tags)) != NONE)
 	{
