@@ -4459,6 +4459,15 @@ static void actor_update(
 				{ HALO_DETAIL_BEGIN(); actor_move_update(actor_index); HALO_DETAIL_END("ai:move"); }
 				{ HALO_DETAIL_BEGIN(); actor_look_update(actor_index); HALO_DETAIL_END("ai:look"); }
 				{ HALO_DETAIL_BEGIN(); actor_combat_update(actor_index); HALO_DETAIL_END("ai:combat"); }
+#ifdef HALO_LINUX
+				/* port: a Halo 2 command script's driver of a vehicle this
+				engine's AI cannot drive (h2_ai.c: the Warthog) */
+				{
+					extern void h2_ai_actor_output(long actor_index);
+
+					h2_ai_actor_output(actor_index);
+				}
+#endif
 				{ HALO_DETAIL_BEGIN(); actor_unit_control(actor_index); HALO_DETAIL_END("ai:unit_control"); }
 			}
 		}

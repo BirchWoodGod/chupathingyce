@@ -2923,6 +2923,15 @@ long biped_find_pathfinding_surface_index(
 
 			if (biped->biped.pathfinding_surface_index==NONE)
 				biped->biped.pathfinding_surface_index = biped_find_ground_surface(biped_index, global_down3d, 2.f, &point, NULL);
+#ifdef HALO_LINUX
+			/* port: on a Halo 2 level a floor of its instanced geometry (an
+			object here, h2_level.c: 03a's crashed Pelican, rubble) is walked
+			on by Halo 2's pathfinding; this engine's paths only the
+			structure's surfaces, so the structure's floor a little further
+			below stands in for it (the actor stood still, pathless) */
+			if (biped->biped.pathfinding_surface_index==NONE && h2_player_physics_level())
+				biped->biped.pathfinding_surface_index = biped_find_ground_surface(biped_index, global_down3d, 4.f, &point, NULL);
+#endif
 
 			if (biped->biped.pathfinding_surface_index!=NONE)
 			{

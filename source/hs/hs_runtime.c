@@ -2222,6 +2222,14 @@ long hs_runtime_command_script_new(
 	return thread_index;
 }
 
+/* port (h2_ai.c): the thread being evaluated (NONE: none) - a command
+script's ai_current_actor is its thread's actor */
+long hs_runtime_executing_thread_index(
+	void)
+{
+	return hs_runtime_globals.executing_thread_index;
+}
+
 /* port (h2_ai.c): whether a thread is still there (a command script's
 runs until its script returns), and one ended (not while it runs) */
 boolean hs_runtime_thread_alive(
