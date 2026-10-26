@@ -3724,6 +3724,16 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		if (getenv("HALO_H2_DEBUG"))
 			platform_log("h2 level: transparent %s (%s): map %s type %d, blend %d", h2_cache_tag_name(build->cache, tag), template_name,
 				map != NONE ? h2_cache_tag_name(build->cache, map) : "-", s->bitmap != NONE ? build->bitmaps[s->bitmap].type : -1, s->blend);
+		/* (a lit panel - the Phantom's lights, two_add_env_illum over its
+		hull's map: the map's alpha its self-illumination mask, so its colour
+		added only where the alpha is - alpha-multiply add. Added whole, the
+		hull's map was a white box over each panel) */
+		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 0 && strstr(template_name, "\\transparent\\two_add_env_illum") &&
+			(s->blend & 0xFF) == 3 &&
+			!getenv("HALO_H2_ILLUM_ADD_WHOLE"))
+		{
+			s->blend = (short)(7 | (s->blend & 0x100));
+		}
 		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 2)
 		{
 			long definition_count, constant_count;
@@ -4129,6 +4139,11 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	coils': not drawn, it was a white halo round the whole coil; MCC shows
 	none on a whole one - h2_materials.c) */
 	if (h2_material_shell_hidden(h2_cache_tag_name(build->cache, tag)) && !getenv("HALO_H2_MATERIALS_OLD"))
+		s->rendered = FALSE;
+	/* (shaders\invalid - Halo 2's placeholder, its map a grid of letters:
+	the Phantom's lift region drew spheres of letters under the 07a
+	Phantoms - not drawn) */
+	if (!strcmp(h2_cache_tag_name(build->cache, tag), "shaders\\invalid") && !getenv("HALO_H2_DRAW_INVALID"))
 		s->rendered = FALSE;
 	/* (a test: HALO_H2_TEST_HIDE=name - the shaders with it in their name
 	not drawn) */
@@ -13746,7 +13761,8 @@ H2_ALIGN static boolean h2_level_build_made(
 					if (model->regions && getenv("HALO_H2_DEBUG"))
 						platform_log("h2 level: model %ld part %ld: region %s permutation %d shader %d %s (%.4s)", i, k,
 							model->regions->names[part->region], part->permutation, part->shader,
-							build->shaders[part->shader].h2_tag != NONE ? h2_cache_tag_name(build->cache, build->shaders[part->shader].h2_tag) : "-",
+							build->shaders[part->shader].h2_tag != NONE ? h2_cache_tag_name(build->cache, build->shaders[part->shader].h2_tag) :
+							build->shaders[part->shader].path,
 							(char const *)&build->shaders[part->shader].group);
 					for (entry = 0; entry < unique_count && unique_shaders[entry] != part->shader; entry++)
 						;
