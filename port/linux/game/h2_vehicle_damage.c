@@ -1374,3 +1374,48 @@ void h2_vehicle_damage_test_projectiles(void)
 			p->projectile.effect.index != NONE ? tag_get_name(p->projectile.effect.index) : "(none)", parts);
 	}
 }
+
+#include "physics/collisions.h"
+
+/* (main.c's @vray name) rays straight down onto the first vehicle so named
+(its model's frame: from 3 world units over it), a grid of 0.2 over
+forward -2.4..2.4 and left -1.6..1.6: its collision model's footprint, a
+line of the log a row ('#' it, '.' none) */
+void h2_vehicle_damage_test_rays(char const *name)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while ((object = object_iterator_next(&iterator)) != NULL)
+	{
+		real x, y;
+
+		if (!strstr(tag_get_name(object->definition_index), name))
+			continue;
+		platform_log("test command: vray %s %08lx (left +, its rows forward from -2.4)", tag_get_name(object->definition_index),
+			(unsigned long)iterator.index);
+		for (x = 2.4f; x >= -2.41f; x -= 0.2f)
+		{
+			char row[64];
+			int n = 0;
+
+			for (y = 1.6f; y >= -1.61f && n < 62; y -= 0.2f)
+			{
+				real_point3d local = { x, y, 3.0f }, from;
+				real_vector3d down;
+				struct collision_result result;
+
+				h2vd_world(object, &local, &from);
+				down.i = -3.0f * object->object.up.i * 2.0f;
+				down.j = -3.0f * object->object.up.j * 2.0f;
+				down.k = -3.0f * object->object.up.k * 2.0f;
+				row[n++] = collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_vehicles_bit) |
+					FLAG(_collision_test_front_facing_surfaces_bit), &from, &down, NONE, &result) && result.object_index == iterator.index ? '#' : '.';
+			}
+			row[n] = 0;
+			platform_log("vray %+5.1f %s", x, row);
+		}
+		break;
+	}
+}

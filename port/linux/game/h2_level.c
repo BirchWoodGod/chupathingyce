@@ -4536,6 +4536,193 @@ past 32767 (Sentinel Wall's 42810 edges, Delta Control's) are indices too */
 	return TRUE;
 }
 
+/* (a collision BSP's) bounds of its vertices; FALSE: none */
+H2_ALIGN static boolean collision_bounds(struct region *r, unsigned long field, float low[3], float high[3])
+{
+	long count = (long)read32(region_at(r, field + 12 * 7)), i, k;
+	unsigned long at = count ? read32(region_at(r, field + 12 * 7 + 4)) - r->link : 0;
+
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *v = region_at(r, at + 16 * (unsigned long)i);
+
+		for (k = 0; k < 3; k++)
+		{
+			float x = readf(v + 4 * k);
+
+			if (!i || x < low[k])
+				low[k] = x;
+			if (!i || x > high[k])
+				high[k] = x;
+		}
+	}
+	return count > 0;
+}
+
+/* two converted collision BSPs of one node (this engine's: one a node)
+made one at field_a: a root node whose plane - across the axis the two lie
+farthest apart along, half way between them - has each on its side (the
+Banshee's hull and its two wing pods, three BSPs of Halo 2's on its hull
+node: the pods were left out, bullets went through the wings). Where the
+two overlap past the plane the other's side is tested alone */
+H2_ALIGN static boolean collision_merge(struct region *r, unsigned long field_a, unsigned long field_b)
+{
+	static unsigned long const sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
+	long a_count[8], b_count[8], k, i, axis = 0;
+	unsigned long a_at[8], b_at[8], out[8];
+	float a_low[3], a_high[3], b_low[3], b_high[3], gap = -1e30f, split = 0.0f;
+	boolean a_front;
+
+	if (!collision_bounds(r, field_a, a_low, a_high) || !collision_bounds(r, field_b, b_low, b_high))
+		return FALSE;
+	for (k = 0; k < 3; k++)
+	{
+		float g1 = b_low[k] - a_high[k], g2 = a_low[k] - b_high[k];
+
+		if (g1 > gap)
+		{
+			gap = g1;
+			axis = k;
+			split = 0.5f * (a_high[k] + b_low[k]);
+		}
+		if (g2 > gap)
+		{
+			gap = g2;
+			axis = k;
+			split = 0.5f * (b_high[k] + a_low[k]);
+		}
+	}
+	a_front = 0.5f * (a_low[axis] + a_high[axis]) > split;
+	for (k = 0; k < 8; k++)
+	{
+		a_count[k] = (long)read32(region_at(r, field_a + 12 * k));
+		b_count[k] = (long)read32(region_at(r, field_b + 12 * k));
+		a_at[k] = a_count[k] ? read32(region_at(r, field_a + 12 * k + 4)) - r->link : 0;
+		b_at[k] = b_count[k] ? read32(region_at(r, field_b + 12 * k + 4)) - r->link : 0;
+	}
+	/* (new blocks: the root node and the root plane added) */
+	for (k = 0; k < 8; k++)
+	{
+		long count = a_count[k] + b_count[k] + (k <= 1 ? 1 : 0);
+
+		out[k] = region_alloc(r, (unsigned long)count * sizes[k]);
+		if (r->b.failed)
+			return FALSE;
+	}
+	for (k = 0; k < 8; k++)
+	{
+		long first = k == 0 ? 1 : 0;
+
+		if (a_count[k])
+			memcpy(region_at(r, out[k] + sizes[k] * (unsigned long)first), region_at(r, a_at[k]), sizes[k] * (unsigned long)a_count[k]);
+		if (b_count[k])
+			memcpy(region_at(r, out[k] + sizes[k] * (unsigned long)(first + a_count[k])), region_at(r, b_at[k]), sizes[k] * (unsigned long)b_count[k]);
+	}
+#define AT(k, i) (region_at(r, out[k] + sizes[k] * (unsigned long)(i)))
+#define SHIFT(v, offset) ((v) == 0xFFFFFFFFUL ? (v) : (((v) & 0x80000000UL) | (((v) & 0x7FFFFFFFUL) + (unsigned long)(offset))))
+	/* each index of the second's (and the first's nodes) moved past the first's */
+	{
+		long pass;
+
+		for (pass = 0; pass < 2; pass++)
+		{
+			long o[8], node_offset = 1 + (pass ? a_count[0] : 0);
+			long *count = pass ? b_count : a_count;
+
+			for (k = 0; k < 8; k++)
+				o[k] = pass ? a_count[k] : 0;
+			for (i = 0; i < count[0]; i++)
+			{
+				unsigned char *n = AT(0, node_offset + i);
+				unsigned long c;
+				int q;
+
+				write32(n, read32(n) + (unsigned long)o[1]);
+				for (q = 1; q <= 2; q++)
+				{
+					c = read32(n + 4 * q);
+					if (c != 0xFFFFFFFFUL)
+						write32(n + 4 * q, (c & 0x80000000UL) ? SHIFT(c, o[2]) : c + (unsigned long)node_offset);
+				}
+			}
+			for (i = 0; i < count[2]; i++)
+			{
+				unsigned char *l = AT(2, o[2] + i);
+
+				if (read32(l + 4) != 0xFFFFFFFFUL)
+					write32(l + 4, read32(l + 4) + (unsigned long)o[3]);
+			}
+			for (i = 0; i < count[3]; i++)
+			{
+				unsigned char *f = AT(3, o[3] + i);
+				unsigned long c = read32(f + 4);
+
+				write32(f, SHIFT(read32(f), o[1]));
+				write32(f + 4, (c & 0x80000000UL) ? SHIFT(c, o[5]) : c + (unsigned long)o[4]);
+			}
+			for (i = 0; i < count[4]; i++)
+			{
+				unsigned char *n = AT(4, o[4] + i);
+				int q;
+
+				for (q = 0; q < 2; q++)
+				{
+					unsigned long c = read32(n + 12 + 4 * q);
+
+					if (c != 0xFFFFFFFFUL)
+						write32(n + 12 + 4 * q, (c & 0x80000000UL) ? SHIFT(c, o[5]) : c + (unsigned long)o[4]);
+				}
+			}
+			for (i = 0; i < count[5]; i++)
+			{
+				unsigned char *f = AT(5, o[5] + i);
+
+				write32(f, SHIFT(read32(f), o[1]));
+				write32(f + 4, SHIFT(read32(f + 4), o[6]));
+			}
+			for (i = 0; i < count[6]; i++)
+			{
+				unsigned char *e = AT(6, o[6] + i);
+				static long const kinds[6] = { 7, 7, 6, 6, 5, 5 };
+				int q;
+
+				for (q = 0; q < 6; q++)
+					write32(e + 4 * q, SHIFT(read32(e + 4 * q), o[kinds[q]]));
+			}
+			for (i = 0; i < count[7]; i++)
+			{
+				unsigned char *v = AT(7, o[7] + i);
+
+				write32(v + 12, SHIFT(read32(v + 12), o[6]));
+			}
+		}
+	}
+	/* the root: its plane (the axis, at the split) last of the planes */
+	{
+		unsigned char *plane = AT(1, a_count[1] + b_count[1]);
+		unsigned char *root = AT(0, 0);
+		unsigned long a_root = a_count[0] ? 1UL : (a_count[2] ? 0x80000000UL : 0xFFFFFFFFUL);
+		unsigned long b_root = b_count[0] ? (unsigned long)(1 + a_count[0]) : (b_count[2] ? (0x80000000UL | (unsigned long)a_count[2]) : 0xFFFFFFFFUL);
+
+		writef(plane, axis == 0 ? 1.0f : 0.0f);
+		writef(plane + 4, axis == 1 ? 1.0f : 0.0f);
+		writef(plane + 8, axis == 2 ? 1.0f : 0.0f);
+		writef(plane + 12, split);
+		write32(root, (unsigned long)(a_count[1] + b_count[1]));
+		/* (back the plane's negative side, front its positive) */
+		write32(root + 4, a_front ? b_root : a_root);
+		write32(root + 8, a_front ? a_root : b_root);
+	}
+#undef AT
+#undef SHIFT
+	for (k = 0; k < 8; k++)
+	{
+		write32(region_at(r, field_a + 12 * k), (unsigned long)(a_count[k] + b_count[k] + (k <= 1 ? 1 : 0)));
+		write32(region_at(r, field_a + 12 * k + 4), r->link + out[k]);
+	}
+	return TRUE;
+}
+
 /* a converted collision BSP (this engine's, at field of r) moved by t:
 its planes, vertices and its 2D BSPs' lines (each in its reference
 plane's projection: real_math.c's mappings) */

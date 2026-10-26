@@ -3067,6 +3067,20 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 				for (s2 = 0; k->names[q].h2 && s2 < skeleton_count && strcmp(k->skeleton[s2].name, k->names[q].ce); s2++)
 					;
 			}
+			/* (a node's second BSP - the Banshee's wing pods, on its hull
+			node -: merged into its first, collision_merge) */
+			if (s2 < skeleton_count && has_bsp[s2] && (k->own_graph || k->names[q].h2) && !getenv("HALO_H2_NO_COLLISION_MERGE"))
+			{
+				unsigned long temporary = region_alloc(r, 0x60), field = read32(region_at(r, nodes + 64 * (unsigned long)s2 + 0x34 + 4));
+
+				if (r->b.failed || !field || !collision_convert(build, r, temporary, bsp + 4, 0))
+					return FALSE;
+				if (collision_merge(r, field - r->link, temporary))
+					platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' merged into its first", v->name, n, name);
+				else
+					platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' left out (it could not be merged)", v->name, n, name);
+				continue;
+			}
 			if ((!k->own_graph && !k->names[q].h2) || s2 >= skeleton_count || has_bsp[s2])
 			{
 				platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' left out (no node of its own)", v->name, n, name);
@@ -3516,6 +3530,26 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		for the gun Warthogs) */
 		if (v->blip_size >= 0)
 			write16(region_at(r, root + offsetof(struct unit_definition, unit.blip_type)), (unsigned short)v->blip_size);
+		/* (its bounding sphere over Halo 2's model, not the stand-in's: the
+		Banshee's wings past the Ghost's sphere were never tested - bullets
+		through them; the objects' collisions test the sphere first) */
+		if (v->model.model != NONE && !getenv("HALO_H2_VEHICLE_BOUNDS_AS_IS"))
+		{
+			struct model_made const *made = &build->models[v->model.model];
+			float bx = readf(region_at(r, root + offsetof(struct unit_definition, object.bounding_offset.x)));
+			float by = readf(region_at(r, root + offsetof(struct unit_definition, object.bounding_offset.y)));
+			float bz = readf(region_at(r, root + offsetof(struct unit_definition, object.bounding_offset.z)));
+			float radius = readf(region_at(r, root + offsetof(struct unit_definition, object.bounding_radius)));
+			float wanted = made->radius + (float)sqrt(bx * bx + by * by + bz * bz);
+
+			if (wanted > radius)
+			{
+				writef(region_at(r, root + offsetof(struct unit_definition, object.bounding_radius)), wanted);
+				if (readf(region_at(r, root + offsetof(struct unit_definition, object.render_bounding_radius))) < wanted)
+					writef(region_at(r, root + offsetof(struct unit_definition, object.render_bounding_radius)), wanted);
+				platform_log("h2 vehicles: %s: its bounding radius %.2f (the stand-in's %.2f)", v->name, wanted, radius);
+			}
+		}
 		/* its collision model's damage (the stand-in's, this level's copy):
 		Halo 2's vehicles smoke when hurt and blow up in fire when killed
 		(the owner's MCC frames) - the frag grenade's smoke and fire

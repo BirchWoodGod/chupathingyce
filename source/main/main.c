@@ -5401,6 +5401,14 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vray name": the first vehicle so named's collision footprint
+		(rays down onto it, h2_vehicle_damage.c) */
+		else if (!strncmp(commands[index].command, "@vray ", 6))
+		{
+			extern void h2_vehicle_damage_test_rays(char const *name);
+
+			h2_vehicle_damage_test_rays(commands[index].command + 6);
+		}
 		/* "@vorbit name distance yaw pitch [k]": the debug camera on the k-th
 		(0 the first) vehicle whose tag's name has name in it, as @orbit puts
 		it on a player's unit (the vehicles' damage states' pictures) */
