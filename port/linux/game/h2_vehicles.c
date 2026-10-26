@@ -3332,6 +3332,22 @@ physics did not - its weight tipped it over on the ground) */
 					count, dx, dy);
 			}
 		}
+		/* (own body with no centre of mass of Halo 2's - a campaign
+vehicle made on a multiplayer level, HALO_H2_ALL_VEHICLES' gravity throne:
+its physics not in the level's maps -: the stand-in's as it is; an empty
+tag refused the whole level, "has no data") */
+		if (h2v_kinds[v->kind].own_body && !read32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2v_body_tag(v)) + 20)))
+		{
+			long base_physics = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.physics) + 12));
+			unsigned long physics_root = base_physics >= 0 ? h2w_root(r, instances, base_physics) : 0;
+			unsigned long body = physics_root ? h2w_tag_copy(r, physics_root, sizeof(struct physics_definition), 'phys') :
+				region_alloc(r, sizeof(struct physics_definition));
+
+			if (r->b.failed)
+				break;
+			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (first + h2v_body_tag(v)) + 20), r->link + body);
+			platform_log("h2 vehicles: %s: no centre of mass of Halo 2's: its body the stand-in's as it is", v->name);
+		}
 		/* (own graph: h2v_graph_write) */
 		if (v->graph)
 			h2v_graph_write(r, instances, root, first + h2v_graph_tag(v), v);
