@@ -456,6 +456,13 @@ void player_control_aim_test_command(
 	char word[16] = "";
 
 	sscanf(arguments, " %15s", word);
+	/* (a scripted fight's turns and trigger pulls wait out a cutscene, as
+	a player watching it would: a press there skips it) */
+	if ((!strcmp(word, "face") || !strcmp(word, "near") || !strcmp(word, "pad")) && strstr(arguments, " fight") &&
+		cinematic_in_progress())
+	{
+		return;
+	}
 	if (!strcmp(word, "log"))
 	{
 		player_control_aim_assist_log();
