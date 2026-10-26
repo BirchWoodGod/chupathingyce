@@ -1775,6 +1775,7 @@ struct rt_condition
 
 struct rt_trigger
 {
+	char name[32];
 	short combination;          /* 0 OR, 1 AND */
 	short condition_count;
 	struct rt_condition conditions[RT_MAXIMUM_CONDITIONS];
@@ -2587,6 +2588,13 @@ H2_ALIGN void h2_ai_map_loaded(
 			unsigned long conditions;
 
 			o->combination = read16(cache, elements + H2_TRIGGER_SIZE * i + 0x24);
+			{
+				/* (its name 0, for ai_trigger_test) */
+				unsigned char const *n = h2_cache_at(cache, elements + H2_TRIGGER_SIZE * i, 32);
+
+				if (n)
+					memcpy(o->name, n, 31);
+			}
 			if (!h2_cache_block(cache, elements + H2_TRIGGER_SIZE * i + 0x28, H2_CONDITION_SIZE, &condition_count, &conditions))
 				continue;
 			o->condition_count = (short)MIN(condition_count, RT_MAXIMUM_CONDITIONS);
@@ -4504,6 +4512,32 @@ H2_ALIGN static boolean trigger_test(short trigger, short self)
 	return t->condition_count > 0 && (t->combination == 1 ? all : any);
 }
 
+/* (ai_trigger_test <trigger> <ai>): the scenario's trigger (by name: a
+script's value is its name's string id) tested for the squad - 05a's
+old_temple_start, tower1_start, 05b's tower3_cortana_comment wait on it */
+H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, squads[MAXIMUM_SQUADS], squad_count, k, trigger = NONE;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	char name[64];
+
+	if (!a)
+		return;
+	if (count > 0 && a[0] >= 0 && a[0] < rt.trigger_count)
+		trigger = (short)a[0];
+	else if (count > 0 && h2_scripts_cache() && h2_cache_string(h2_scripts_cache(), (unsigned long)a[0], name, sizeof(name)))
+	{
+		for (k = 0; k < rt.trigger_count && trigger == NONE; k++)
+		{
+			if (!strcmp(rt.triggers[k].name, name))
+				trigger = k;
+		}
+	}
+	squad_count = count > 1 ? squads_of(a[1], squads, MAXIMUM_SQUADS) : 0;
+	hs_return(thread_index, value_boolean(trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE)));
+	(void)function_index;
+}
+
 /* a squad's order's endings tested: the first whose triggers hold (for its
 delay) gives the squad its next order */
 H2_ALIGN static void squad_endings_update(short h2_squad)
@@ -4674,6 +4708,7 @@ static struct h2_scripts_native const ai_natives[] =
 {
 	{ "ai_place", _hs_type_void, ai_place_evaluate, NONE, { 0 } },
 	{ "ai_living_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
+	{ "ai_trigger_test", _hs_type_boolean, ai_trigger_test_evaluate, NONE, { 0 } },
 	{ "ai_nonswarm_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
 	{ "ai_swarm_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
 	{ "ai_spawn_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
