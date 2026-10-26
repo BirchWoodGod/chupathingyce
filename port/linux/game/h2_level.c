@@ -6476,6 +6476,41 @@ enum
 H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model);
 H2_ALIGN static void model_finish(struct model_made *model);
 
+/* (a scenario sky's outdoor ambient colour - Halo 2's sky tag at 0x34:
+03a's earthcity skies a warm brown, Zanzibar's none (0 0 0); FALSE none) */
+H2_ALIGN static boolean sky_outdoor_ambient(struct build *build, short which, float rgb[3])
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario, sky;
+	long count, i;
+	unsigned long skies;
+	unsigned char const *p;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which || which < 0)
+	{
+		return FALSE;
+	}
+	i = which;
+	if (which == 0)
+	{
+		for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+			;
+	}
+	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)i), &sky) ||
+		(p = h2_cache_at(cache, sky.address + 0x34, 12)) == NULL)
+	{
+		return FALSE;
+	}
+	for (i = 0; i < 3; i++)
+	{
+		rgb[i] = readf(p + 4 * i);
+		if (!(rgb[i] >= 0.0f && rgb[i] <= 4.0f))
+			return FALSE;
+	}
+	return rgb[0] + rgb[1] + rgb[2] > 0.0f;
+}
+
 /* (a scenario sky's atmospheric fog - Halo 2's sky tag, its block at 0x48,
 0x18 each: colour, maximum density, start distance, opaque distance -: the
 outdoor fog of a cluster that shows it, as this engine's sky's outdoor fog
@@ -12454,8 +12489,19 @@ H2_ALIGN static boolean h2_level_build_made(
 				03a's earthcity skies: a thin brown haze, 20 to 60 out, half
 				at most -, else the dome rim's haze) */
 				{
-					float fog[6];
+					float fog[6], ambient[3];
 					short which = build->sky_count >= 1 ? build->sky_h2_index[k4 < build->sky_count ? k4 : 0] : 0;
+
+					/* (its outdoor ambient: this engine's sky's outdoor ambient
+					radiosity colour (0x48, its power 0x54 one), which only
+					the objects' light of a Halo 2 level reads - object_lights.c,
+					h2_lighting_object_sky) */
+					if (!getenv("HALO_H2_NO_SKY_AMBIENT") && sky_outdoor_ambient(build, which, ambient))
+					{
+						for (c = 0; c < 3; c++)
+							writef(o + 0x48 + 4 * c, ambient[c]);
+						writef(o + 0x54, 1.0f);
+					}
 
 					if (!getenv("HALO_H2_HAZE_FROM_DOME") && sky_atmospheric_fog(build, which, fog))
 					{
