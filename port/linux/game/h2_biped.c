@@ -143,6 +143,7 @@ struct made_shader
 	long base_bitmap;           /* the level's bitmap, NONE */
 	long multipurpose_bitmap;   /* made, NONE */
 	boolean change_colour;
+	boolean alpha_tested;       /* (lit alpha blended hair - Tartarus' mane: cut out by its base map's alpha) */
 	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
 	char name[64];
 	/* (Halo 2's material, h2_materials.c: its detail map and environment
@@ -1099,7 +1100,12 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
 	/* (an emblem: drawn by Halo 2 from the player's emblem; none here -
 	and transparent ones, the Spec Ops Elite's eye glow: stand_ins.md) */
-	if (strstr(template_name, "emblem") || strstr(template_name, "\\transparent\\"))
+	/* (lit alpha blended hair - transparent\lit\transparent_lit_alpha_blend_*,
+	Tartarus' white mane: drawn here, its alpha_blend_map the base map cut
+	out by its alpha, its change colour map's mask tinting it) */
+	s->alpha_tested = strstr(template_name, "\\transparent\\lit\\") && strstr(template_name, "alpha_blend") &&
+		!getenv("HALO_H2_NO_LIT_HAIR");
+	if (strstr(template_name, "emblem") || (strstr(template_name, "\\transparent\\") && !s->alpha_tested))
 	{
 		s->skipped = TRUE;
 		return (short)biped->shader_count++;
@@ -1130,7 +1136,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 					change_colour = bitmap;
 				}
 				if (diffuse == NONE && !strstr(name, "default_") && !strstr(name, "_bump") && !strstr(name, "detail") &&
-					!strstr(name, "reflection") && !strstr(name, "rasterizer"))
+					!strstr(name, "reflection") && !strstr(name, "rasterizer") && !(s->alpha_tested && bitmap == change_colour))
 				{
 					diffuse = bitmap;
 				}
@@ -1689,7 +1695,7 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		o = host->at(c, root);
 		write16(o + 0x22, 7);
 		write16(o + 0x24, 4);
-		write16(o + 0x28, 1 << 2);         /* not alpha tested */
+		write16(o + 0x28, s->alpha_tested ? 0 : 1 << 2);         /* not alpha tested (but lit hair) */
 		/* (colour change: the object's third change colour, C - the
 		player's colour as players.c gives it every one, which the stock
 		biped's change colours leave as it is: A it darkens with the

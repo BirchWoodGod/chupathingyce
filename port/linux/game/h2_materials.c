@@ -745,6 +745,20 @@ H2_ALIGN boolean h2_change_colours_read(
 				(*count)++;
 				n++;
 			}
+			/* (a variant named by none while the default is: Halo 2 leaves
+			it white - 07a's Tartarus, the Brute biped's "tartarus" variant,
+			white-furred, not a Brute's brown) */
+			if (v && !n && default_count && *count < H2_CHANGE_COLOUR_PERMUTATIONS)
+			{
+				int c;
+
+				for (c = 0; c < 3; c++)
+					out[*count].lower[c] = out[*count].upper[c] = 1.0f;
+				out[*count].weight = 1.0f;
+				total = 1.0f;
+				(*count)++;
+				n = 1;
+			}
 			/* (a variant's the same as the default's: none of its own) */
 			if (v == 0)
 				default_count = n;
