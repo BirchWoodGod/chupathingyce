@@ -2358,6 +2358,10 @@ H2_ALIGN static short dialogue_play(char const *line, long object_index)
 				(rt_dialogue.lines[i].radio && h2_sound_play_unspatialized(rt_dialogue.lines[i].sound, &seconds) != NONE && seconds > 0.0f))
 			{
 				rt_dialogue.played++;
+				/* (a line said by its speaker: its lip-sync on the speaker's
+				face, h2_cinematics.c) */
+				if (rt_dialogue.lines[i].radio != 1)
+					h2_cinematics_face_start(object_index, rt_dialogue.lines[i].sound);
 				if (getenv("HALO_H2_AI_DEBUG"))
 					platform_log("h2 ai: line '%s' (%s)%s", line, rt_dialogue.lines[i].sound,
 						rt_dialogue.lines[i].radio == 1 ? " on the radio" : rt_dialogue.lines[i].radio ? " (radio near or far)" : "");
@@ -4495,6 +4499,21 @@ H2_ALIGN static void object_set_permutation_evaluate(short function_index, long 
 	(void)function_index;
 }
 
+/* (unit_set_emotional_state <unit> <string_id emotion> <real weight>
+<short ticks>): the emotion on its face, over the ticks (h2_cinematics.c) */
+H2_ALIGN static void unit_set_emotional_state_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 4, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 3 && a[0] != NONE && a[1])
+		h2_cinematics_emotion(a[0], (char const *)a[1], argument_real(a[2]), (long)(short)a[3]);
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
 /* (object_set_variant <object> <string_id>): a character shows that
 variant of its model's */
 H2_ALIGN static void object_set_variant_evaluate(short function_index, long thread_index, boolean initialize)
@@ -5684,6 +5703,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_pause", _hs_type_void, cs_pause_evaluate, NONE, { 0 } },
 	{ "object_set_permutation", _hs_type_void, object_set_permutation_evaluate, NONE, { 0 } },
 	{ "object_set_variant", _hs_type_void, object_set_variant_evaluate, NONE, { 0 } },
+	{ "unit_set_emotional_state", _hs_type_void, unit_set_emotional_state_evaluate, NONE, { 0 } },
 	{ "ai_play_line", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
 	{ "ai_play_line_at_player", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
 	{ "ai_play_line_on_object", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
