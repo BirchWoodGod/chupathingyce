@@ -131,6 +131,8 @@ enum
 	COMPRESSED_LIGHTMAP_VERTEX_SIZE = 8,
 	MAXIMUM_SHADERS = 1024,
 	MAXIMUM_ATLASES = 32,
+	/* (the scenario's decal palette: the runtime decals name its entries with a byte) */
+	MAXIMUM_DECAL_PALETTE = 256,
 	/* (a campaign level's: its instances' sceneries, every BSP's, all in the
 	scenery palette - a Halo 2 level's palettes may be longer than the
 	Xbox's 100, tag_schema_scenario.c - and its BSPs) */
@@ -283,6 +285,24 @@ struct bitmap
 	float sidecar_bump_scale;
 	unsigned char tile_u;       /* (DXT) its pixels repeated this many times across (0, 1: once) - a detail
 	                            map whose Halo 2 scale is wider than high, as one this engine scales evenly */
+};
+
+/* a Halo 2 decal tag made this engine's (decals_gather): Halo 2's decal
+(0xAC bytes: flags 0, type 2, layer 4, next decal in chain 8, radius
+bounds 0x10, colour bounds 0x1C and 0x28, lifetime 0x34, decay time 0x3C,
+bitmap 0x88 - the layout halo2-decomp unknown_17d9a0.cpp and
+unknown_180d80.cpp read) and its bitmap */
+struct decal_made
+{
+	long h2_tag;
+	long bitmap;                /* (its first image: build->bitmaps) */
+	unsigned short flags;
+	short type;
+	short layer;                /* (Halo 2's: 0 lit alpha-blend prelight, 1 lit alpha-blend, 2 double multiply,
+	                            3 multiply, 4 max, 5 add) */
+	float radius[2];
+	float color[2][3];
+	float lifetime[2], decay[2];
 };
 
 /* a CE lightmap material being built */
@@ -507,6 +527,13 @@ struct build
 	short scenery_split;
 	short sea_floor_plus1;      /* (the sea floor's shader + 1: made once) */
 	long object_limit;          /* (objects' kinds: 99, a campaign level's MAXIMUM_LEVEL_OBJECTS) */
+	/* (the scenario's decals - signs, warning labels, hazard stripes: its
+	decal palette's tags made this engine's, decals_gather; the BSPs'
+	runtime decals name the palette's entries) */
+	struct decal_made *decals;
+	long decal_count;
+	short decal_palette[MAXIMUM_DECAL_PALETTE];     /* each entry's decal, NONE none */
+	long decal_palette_count;
 };
 
 /* a structure BSP of the level: what level_gather gathered of it, until
@@ -4828,7 +4855,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	struct h2_cache *cache = build->cache;
 	unsigned long header = region_alloc(r, 0x18);
 	unsigned long root = region_alloc(r, 0x288);
-	unsigned long field;
+	unsigned long field, cluster_field = 0;
 	long background_palette_count = 0;
 	long i, k, count;
 	unsigned long elements;
@@ -5255,6 +5282,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		}
 	}
 	field = region_block(r, root + 0x134, build->cluster_count, 104);
+	cluster_field = field;
 	for (i = 0; i < build->cluster_count; i++)
 	{
 		unsigned char const *h2 = h2_cache_at(cache, elements + H2_CLUSTER_SIZE * i, H2_CLUSTER_SIZE);
@@ -5452,6 +5480,44 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			write16(o + 0x26, -1);
 			memcpy(region_at(r, palette), "water", 6);
 			region_reference(r, palette + 0x20, 'fog ', ids->fog);
+		}
+	}
+	/* the runtime decals (0x258): Halo 2's (0xF4, 16 bytes each: position,
+	palette entry, yaw, pitch - this engine's layout), and each cluster's
+	first and count (Halo 2's at 0x7C and 0x7E, this engine's at 0xC and
+	0xE): structure_runtime_decals.c makes a cluster's as it comes into view */
+	if (build->decal_palette_count > 0)
+	{
+		long decal_count = 0, cluster_count = 0;
+		unsigned long decals = 0, clusters = 0;
+
+		if (h2_cache_block(cache, build->sbsp + 0xF4, 16, &decal_count, &decals) && decal_count > 0 && decal_count <= 32767 &&
+			h2_cache_block(cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &cluster_count, &clusters))
+		{
+			unsigned long out = region_block(r, root + 0x258, decal_count, 16);
+			long placed = 0;
+
+			for (k = 0; k < decal_count && !r->b.failed; k++)
+			{
+				unsigned char const *d = h2_cache_at(cache, decals + 16UL * (unsigned long)k, 16);
+
+				if (d)
+					memcpy(region_at(r, out + 16UL * (unsigned long)k), d, 16);
+			}
+			for (i = 0; i < build->cluster_count && i < cluster_count && !r->b.failed; i++)
+			{
+				unsigned char const *h2 = h2_cache_at(cache, clusters + H2_CLUSTER_SIZE * (unsigned long)i, H2_CLUSTER_SIZE);
+				short first = h2 ? (short)read16(h2 + 0x7C) : -1;
+				short n = h2 ? (short)read16(h2 + 0x7E) : 0;
+
+				if (first >= 0 && n > 0 && first + n <= decal_count)
+				{
+					write16(region_at(r, cluster_field + 104UL * (unsigned long)i + 0xC), first);
+					write16(region_at(r, cluster_field + 104UL * (unsigned long)i + 0xE), n);
+					placed += n;
+				}
+			}
+			platform_log("h2 level: %ld runtime decals, %ld in clusters", decal_count, placed);
 		}
 	}
 	/* (the sound data the engine wants: one byte a pair of clusters) */
@@ -6814,6 +6880,88 @@ H2_ALIGN static unsigned short h2_placement_bsps(unsigned char const *p)
 crates (0x328, 0x4C; 0x330), machines (0xA8, 0x48; 0xB0) and controls
 (0xB8, 0x44; 0xC0) - each its palette entry at 0, position at 8,
 rotation (radians) at 0x14; palettes 0x28 each, the object at 0 */
+/* the scenario's decals: its decal palette (0x140, a tag reference each)
+made this engine's decal tags, a bitmap each (its first image, the whole of
+it a sprite). The structure BSPs place them: their runtime decals (0xF4,
+16 bytes each, this engine's layout) and each cluster's first and count
+(0x7C, 0x7E) - bsp_write (halo2-decomp unknown_23aa70.cpp: Halo 2 makes a
+cluster's when it comes into view, as structure_runtime_decals.c does) */
+H2_ALIGN static void decals_gather(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	unsigned long palette;
+	long count, k, n;
+
+	build->decal_palette_count = 0;
+	if (getenv("HALO_H2_NO_DECALS") || !h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x140, 8, &count, &palette) || count <= 0)
+	{
+		return;
+	}
+	if (count > MAXIMUM_DECAL_PALETTE)
+		count = MAXIMUM_DECAL_PALETTE;
+	build->decals = calloc((size_t)count, sizeof(*build->decals));
+	if (!build->decals)
+		return;
+	for (k = 0; k < count; k++)
+	{
+		long tag = h2_cache_reference(cache, palette + 8UL * (unsigned long)k);
+		struct h2_cache_tag t;
+		unsigned char h[0xAC];
+		unsigned char const *at;
+		struct decal_made *d;
+		long bitmap_tag, bitmap;
+		int c;
+
+		build->decal_palette[k] = NONE;
+		if (tag == NONE)
+			continue;
+		for (n = 0; n < build->decal_count && build->decals[n].h2_tag != tag; n++)
+			;
+		if (n < build->decal_count)
+		{
+			build->decal_palette[k] = (short)n;
+			continue;
+		}
+		if (!h2_cache_tag_get(cache, tag, &t) || !(at = h2_cache_at(cache, t.address, sizeof(h))))
+			continue;
+		memcpy(h, at, sizeof(h));
+		bitmap_tag = h2_cache_reference(cache, t.address + 0x88);
+		bitmap = bitmap_tag != NONE ? bitmap_for(build, bitmap_tag) : NONE;
+		if (bitmap == NONE || build->bitmaps[bitmap].type != 0)
+		{
+			platform_log("h2 level: decal %s: no bitmap it draws, left out", h2_cache_tag_name(cache, tag));
+			continue;
+		}
+		d = &build->decals[build->decal_count];
+		d->h2_tag = tag;
+		d->bitmap = bitmap;
+		d->flags = (unsigned short)read16(h);
+		d->type = (short)read16(h + 2);
+		d->layer = (short)read16(h + 4);
+		d->radius[0] = readf(h + 0x10);
+		d->radius[1] = readf(h + 0x14);
+		for (c = 0; c < 3; c++)
+		{
+			d->color[0][c] = readf(h + 0x1C + 4 * c);
+			d->color[1][c] = readf(h + 0x28 + 4 * c);
+		}
+		d->lifetime[0] = readf(h + 0x34);
+		d->lifetime[1] = readf(h + 0x38);
+		d->decay[0] = readf(h + 0x3C);
+		d->decay[1] = readf(h + 0x40);
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: decal %s: flags %x type %d layer %d radius %.3f..%.3f, %s %dx%d format %d\n",
+				h2_cache_tag_name(cache, tag), d->flags, d->type, d->layer, d->radius[0], d->radius[1],
+				build->bitmaps[bitmap].path, build->bitmaps[bitmap].width, build->bitmaps[bitmap].height,
+				build->bitmaps[bitmap].format);
+		build->decal_palette[k] = (short)build->decal_count++;
+	}
+	build->decal_palette_count = count;
+	platform_log("h2 level: %ld decal palette entries, %ld decals made", count, build->decal_count);
+}
+
 H2_ALIGN static void objects_gather(struct build *build)
 {
 	struct h2_cache *cache = build->cache;
@@ -10000,6 +10148,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	the effects) */
 	struct h2_ai *h2ai = NULL;
 	long ai_first = 0;
+	long decal_first = 0;
 	/* (a campaign level's structure BSPs past the first: their sbsp tags
 	after the effects') */
 	boolean campaign = FALSE;
@@ -10057,6 +10206,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	/* (the structure's bump maps: as its multiplayer or not says) */
 	shader_bumps_make(build);
 	objects_gather(build);
+	decals_gather(build);
 	HEAP_SAMPLE();
 	/* (the objects' chunks dropped before the weapons' are read) */
 	if (!getenv("HALO_H2_NO_TRIM"))
@@ -10427,6 +10577,9 @@ H2_ALIGN static boolean h2_level_build_made(
 	/* (after the vessels: the music's sound tags and the looping sounds, h2_sound.c's) */
 	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS;
 	tag_count = ai_first + h2_ai_tag_count(h2ai);
+	/* (the scenario's decals: decals_gather) */
+	decal_first = tag_count;
+	tag_count += build->decal_count;
 	/* (a campaign level's other structure BSPs: their sbsp tags last) */
 	bsp_extra_first = tag_count;
 	for (i = 0; build->bsps && i < build->bsp_count; i++)
@@ -10563,6 +10716,9 @@ H2_ALIGN static boolean h2_level_build_made(
 				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_MUSIC_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS);
 			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && i < ai_first)
 				group = 'lsnd', snprintf(text, sizeof(text), H2_SOUND_LOOP_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS - H2_SOUND_MUSIC_TAGS);
+			else if (i >= decal_first && i < decal_first + build->decal_count)
+				group = 'deca', snprintf(text, sizeof(text), "h2\\decals\\%s",
+					tag_short_name(h2_cache_tag_name(build->cache, build->decals[i - decal_first].h2_tag)));
 			else if (i >= ai_first)
 				h2_ai_tag_describe(h2ai, i - ai_first, &group, text, sizeof(text));
 			else if (i >= fx_first)
@@ -10752,6 +10908,17 @@ H2_ALIGN static boolean h2_level_build_made(
 			/* a multiplayer scenario (its type at 0x3C) */
 			if (multiplayer)
 				write16(region_at(&tags, scenario_root + 0x3C), 1);
+			/* the decal palette (0x3B4, a decal reference each): Halo 2's
+			entries in its order, those not made none - the BSPs' runtime
+			decals name them (bsp_write, structure_runtime_decals.c) */
+			if (build->decal_palette_count > 0)
+			{
+				unsigned long entries = region_block(&tags, scenario_root + 0x3B4, build->decal_palette_count, 16);
+
+				for (count = 0; count < build->decal_palette_count && !tags.b.failed; count++)
+					region_reference(&tags, entries + 16 * count, 'deca', build->decal_palette[count] != NONE ?
+						tag_id(decal_first + build->decal_palette[count]) : 0xFFFFFFFFUL);
+			}
 			/* a campaign level's starting profiles: Halo 2's (0xF8, 0x44
 			each: name, starting health and shield damage at 0x20, primary
 			weapon at 0x28 and its rounds loaded and total at 0x30, the
@@ -12574,6 +12741,60 @@ H2_ALIGN static boolean h2_level_build_made(
 			bitmap_write(&tags, root, tag_id(bitmap_first + i), b->width, b->height, b->format, flags,
 				b->mipmaps, b->file_offset, b->size, (unsigned short)((b->type << 8) | b->usage));
 		}
+		/* (the scenario's decals, this engine's decal tags: decals_gather) */
+		for (i = 0; i < build->decal_count && !tags.b.failed; i++)
+		{
+			struct decal_made const *d = &build->decals[i];
+			struct bitmap const *b = &build->bitmaps[d->bitmap];
+			unsigned long root = region_alloc(&tags, 0x10C);
+			/* (Halo 2's layer as this engine's layer and framebuffer
+			blend function: its lit alpha-blends (0, 1) alpha blended, its
+			double multiply, multiply, max and add as they say) */
+			static short const ce_layers[6] = { 0, 0, 1, 1, 2, 2 };
+			static short const ce_blends[6] = { 0, 0, 2, 1, 6, 3 };
+			short layer = d->layer >= 0 && d->layer < 6 ? d->layer : 1;
+			int c;
+
+			if (tags.b.failed)
+				break;
+			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (decal_first + i) + 20), tags.link + root);
+			region_reference(&tags, root + 0x08, 'deca', 0xFFFFFFFFUL);
+			region_reference(&tags, root + 0xD8, 'bitm', tag_id(bitmap_first + d->bitmap));
+			if (tags.b.failed)
+				break;
+			{
+				unsigned char *o = region_at(&tags, root);
+
+				/* (its flags: Halo 2's, the same bits - a 2D image's
+				width the radius either side, its height too or, preserve
+				aspect, the radius times its aspect, as decal_new_from_collision
+				does) */
+				write16(o + 0x00, d->flags & 0x1FF);
+				/* (a painted sign, whatever Halo 2's type: this engine's
+				scratches, splatters and burns wrap over the collision
+				surfaces' edges, which Halo 2 projects onto its render
+				mesh's faces - Zanzibar's gate stripes ran down under its
+				beam, its signs over door frames) */
+				write16(o + 0x02, 3);
+				write16(o + 0x04, ce_layers[layer]);
+				writef(o + 0x18, d->radius[0]);
+				writef(o + 0x1C, d->radius[1] > d->radius[0] ? d->radius[1] : d->radius[0]);
+				writef(o + 0x2C, 1.0f);
+				writef(o + 0x30, 1.0f);
+				for (c = 0; c < 3; c++)
+				{
+					writef(o + 0x34 + 4 * c, d->color[0][c]);
+					writef(o + 0x40 + 4 * c, d->color[1][c]);
+				}
+				writef(o + 0x78, d->lifetime[0]);
+				writef(o + 0x7C, d->lifetime[1]);
+				writef(o + 0x80, d->decay[0]);
+				writef(o + 0x84, d->decay[1]);
+				write16(o + 0xC0, ce_blends[layer]);
+				/* (the sprite extent: a sprite sheet's alone) */
+				writef(o + 0xFC, (float)b->width);
+			}
+		}
 		/* (the effects' sprite sheets: their sequences and images) */
 		h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
 		/* (the weapons', vehicles', player models', AI's and effects' gathered
@@ -12867,6 +13088,7 @@ done:
 		free(build->bitmaps[i].sidecar_pixels);
 	}
 	free(build->bitmaps);
+	free(build->decals);
 	free(build->material_shader);
 	free(build->leaf_cluster);
 	free(build->instances);

@@ -53,6 +53,11 @@ struct structure_decals_globals
 
 /* ---------- prototypes */
 
+#ifdef HALO_LINUX
+/* (port: object_lights.c) */
+boolean structure_decal_light(real_point3d const *origin, real_vector3d const *direction, real_rgb_color *light);
+#endif
+
 static void structure_decals_report_malformed(
 	long decal_index);
 
@@ -227,7 +232,21 @@ void structure_decals_update(
 							real_vector3d normal;
 
 							vector3d_from_euler_angles2d(&normal, &angles);
+#ifdef HALO_LINUX
+							/* (port) a converted Halo 2 level's: in the
+							lightmap's light where it is, as Halo 2 lights its
+							lit decals (object_lights.c) */
+							{
+								real_rgb_color light;
+
+								decal_permanent_light = structure_decal_light(&runtime_decal->position, &normal, &light) ?
+									&light : NULL;
+								decal_new(definition_index, &runtime_decal->position, &normal, 1.0f, 1, NONE, FALSE);
+								decal_permanent_light = NULL;
+							}
+#else
 							decal_new(definition_index, &runtime_decal->position, &normal, 1.0f, 1, NONE, FALSE);
+#endif
 						}
 						decal_index++;
 					} while (decal_index < cluster->decal_count);

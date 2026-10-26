@@ -505,6 +505,12 @@ struct decal_wrap_parameters const decal_wrap_parameters[NUMBER_OF_DECAL_TYPES] 
 
 static real const seconds_per_tick = 1.0f / TICKS_PER_SECOND;
 
+#ifdef HALO_LINUX
+/* (port) the light the permanent decal being made is drawn in (its colour
+times it), NULL its own colour: structure_runtime_decals.c */
+real_rgb_color const *decal_permanent_light = NULL;
+#endif
+
 /* ---------- public code */
 
 void decals_initialize(
@@ -2270,6 +2276,16 @@ void decal_new_from_collision(
 									&definition->color_lower_bound,
 									&definition->color_upper_bound,
 									interpolation);
+#ifdef HALO_LINUX
+								/* (port) a converted Halo 2 level's own decal in
+								the light where it is (structure_runtime_decals.c) */
+								if (permanent && decal_permanent_light)
+								{
+									color.red *= decal_permanent_light->red;
+									color.green *= decal_permanent_light->green;
+									color.blue *= decal_permanent_light->blue;
+								}
+#endif
 								decal->color = real_a_rgb_color_to_pixel32(intensity, &color);
 								decal->intensity = 255;
 							}
