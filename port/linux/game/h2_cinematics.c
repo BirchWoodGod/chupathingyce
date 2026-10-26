@@ -72,6 +72,9 @@ struct place
 	real_vector3d forward;
 	real_vector3d left;
 	real_vector3d up;
+	/* (its scale, a node's as an animation scales it - Cortana's hologram
+	in 01b's x02 -: its children's places scaled by it; 0 is 1) */
+	real scale;
 };
 
 /* an animation's root node, a place a frame (relative to its anchor); and
@@ -144,12 +147,16 @@ static void place_from_quaternion(float const q[4], float const t[3], struct pla
 	place->up.j = 2.0f * (y * z - w * x);
 	place->up.k = 1.0f - 2.0f * (x * x + y * y);
 	place->position.x = t[0], place->position.y = t[1], place->position.z = t[2];
+	place->scale = 1.0f;
 }
 
 /* child (relative to parent) made absolute */
 static void place_compose(struct place const *parent, struct place const *child, struct place *out)
 {
 	struct place r;
+
+	real parent_scale = parent->scale > 0.0f ? parent->scale : 1.0f;
+	real child_scale = child->scale > 0.0f ? child->scale : 1.0f;
 
 #define AXIS(v) \
 	{ parent->forward.i * (v).i + parent->left.i * (v).j + parent->up.i * (v).k, \
@@ -159,7 +166,7 @@ static void place_compose(struct place const *parent, struct place const *child,
 		real_vector3d f = child->forward, l = child->left, u = child->up;
 		real_vector3d p;
 
-		p.i = child->position.x, p.j = child->position.y, p.k = child->position.z;
+		p.i = child->position.x * parent_scale, p.j = child->position.y * parent_scale, p.k = child->position.z * parent_scale;
 		{
 			real fi[3] = AXIS(f), li[3] = AXIS(l), ui[3] = AXIS(u), pi[3] = AXIS(p);
 
@@ -172,6 +179,7 @@ static void place_compose(struct place const *parent, struct place const *child,
 		}
 	}
 #undef AXIS
+	r.scale = parent_scale * child_scale;
 	*out = r;
 }
 
@@ -707,7 +715,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 		{
 			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, i, struct model_node);
 			short k = a->node_map[i], parent = node->parent_node_index;
-			float rotation[4], translation[3];
+			float rotation[4], translation[3], scale = 1.0f;
 			struct place local;
 
 			if (done[i])
@@ -737,8 +745,11 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 					memcpy(rotation, pose->rotation, sizeof(rotation));
 				if (a->track.sets[k] & 2)
 					memcpy(translation, (a->in_place && k == 0 ? &a->track.poses[k] : pose)->translation, sizeof(translation));
+				if ((a->track.sets[k] & 4) && pose->scale > 0.001f && pose->scale < 100.0f && !getenv("HALO_H2_CINEMATIC_NO_SCALE"))
+					scale = pose->scale;
 			}
 			place_from_quaternion(rotation, translation, &local);
+			local.scale = scale;
 			place_compose(parent >= 0 && parent < count ? &world[parent] : &a->anchor, &local, &world[i]);
 			done[i] = TRUE;
 		}
@@ -785,7 +796,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	{
 		if (!done[i] || !valid_real_vector3d_axes2(&world[i].forward, &world[i].up))
 			continue;
-		matrices[i].scale = 1.0f;
+		matrices[i].scale = world[i].scale > 0.0f ? world[i].scale : 1.0f;
 		matrices[i].forward = world[i].forward;
 		matrices[i].left = world[i].left;
 		matrices[i].up = world[i].up;
