@@ -233,8 +233,13 @@
 #            twinned too (not in all)
 #   hostfuzzh2  hostfuzz on a Halo 2 level (HALO_TEST_H2_MAP, coagulation:
 #            Warthogs, Ghosts, Banshees; the player's MCC maps in
-#            HALO_TEST_DATA), and the joiner the fuzz build too, twinning one in
-#            HALO_TEST_FUZZ_RATE of what its host sends it (the game's
+#            HALO_TEST_DATA), and the joiner a fuzz build too
+#            (HALO_TEST_FUZZ_JOINER: the AddressSanitizer one's precache of
+#            a Halo 2 level outlasted the host's wait; a UBSan one), twinning
+#            one in HALO_TEST_FUZZ_JOIN_RATE (4) of the distributed netcode's
+#            messages its host sends it (HALO_TEST_FUZZ_JOIN_KINDS, 0-255:
+#            mutated twins of the lobby's own packets - its settings - left
+#            the join waiting for a map that was not the game's) (the game's
 #            messages, the distributed netcode's objects, units, seats and
 #            weapons of Halo 2's kinds): neither may have a sanitizer memory
 #            error or crash, and the joiner must play on (not in all)
@@ -868,6 +873,9 @@ case $mode in lan|adhoc|h3lan|h3adhoc) export HALO_TEST_ENV_host="HALO_BOTS_ONLI
 [ "$mode" = partyfollow ] && seconds=${HALO_TEST_SECONDS:-210}
 [ "$mode" = friendsbackup ] && seconds=${HALO_TEST_SECONDS:-200}
 [ "$mode" = chat ] && seconds=${HALO_TEST_SECONDS:-250}
+# (h2menuhost, h2quickmatch: Halo 2's menu, its level made on each machine,
+# a game to 3 and its lobby again, on a test build's slow frames)
+case $mode in h2menuhost|h2quickmatch) seconds=${HALO_TEST_SECONDS:-540} ;; esac
 # (chat: a team game, long enough for every line)
 if [ "$mode" = chat ]; then
 	HALO_TEST_HOST_GAME=${HALO_TEST_HOST_GAME:-host:bloodgulch:team_slayer}
@@ -2047,8 +2055,12 @@ hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
 	fuzz_joiner=${HALO_TEST_VITA_JOINER:-$vita}
 	if [ "$mode" = hostfuzzh2 ]; then
 		fuzz_game=host:${HALO_TEST_H2_MAP:-coagulation}:slayer
-		fuzz_host_env="HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc"
-		fuzz_joiner=$fuzz_host
+		# (no scripted player at the host's lobby: the fuzz build's joiner
+		# makes the level slowly, and the host's pad left the lobby meanwhile)
+		# (its start once the joiner has made its level and is in: a start
+		# asked while a slow joiner precached never began)
+		fuzz_host_env="HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_TEST_INPUT= HALO_NETWORK_TEST_START=${HALO_TEST_FUZZ_START:-75}"
+		fuzz_joiner=${HALO_TEST_FUZZ_JOINER:-$fuzz_host}
 	fi
 	if [ "$mode" = hostfuzzforge ]; then
 		fuzz_game=host:bloodgulch:forge
@@ -2075,9 +2087,10 @@ hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
 			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_RETRY=5 "$fuzz_join"
 	elif [ "$mode" = hostfuzzh2 ]; then
 		run_copy joiner "$join_machine" "$fuzz_joiner" "$cpu_b" HALO_NET_ONLINE=true \
-			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_AIM=1 HALO_NETWORK_TEST_SHOOT=3 \
-			HALO_NETWORK_TEST_RETRY=5 HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NET_ANTICHEAT=false \
-			HALO_NET_FUZZ_RATE=${HALO_TEST_FUZZ_RATE:-2} HALO_NET_FUZZ_DUMP=fuzz-dump.bin \
+			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=${HALO_TEST_FUZZ_JOIN_INPUT-bot:2} HALO_NETWORK_TEST_AIM=1 \
+			HALO_NETWORK_TEST_SHOOT=3 HALO_NETWORK_TEST_RETRY=5 HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NET_ANTICHEAT=false \
+			HALO_NET_FUZZ_RATE=${HALO_TEST_FUZZ_JOIN_RATE:-4} HALO_NET_FUZZ_KINDS=${HALO_TEST_FUZZ_JOIN_KINDS:-0-255} \
+			HALO_NET_FUZZ_DUMP=fuzz-dump.bin \
 			ASAN_OPTIONS=detect_leaks=0:halt_on_error=0:log_path=asan UBSAN_OPTIONS=print_stacktrace=1:log_path=ubsan
 	else
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true \
