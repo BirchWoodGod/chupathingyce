@@ -2901,9 +2901,19 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 				unsigned short cw, ch, cformat;
 				unsigned long csize;
 				unsigned char *cc = image_pixels(build, s->material.change_colour_tag, &cw, &ch, &cformat, &csize);
-				unsigned char *argb = cc && cformat == 14 && !(cw & 3) && !(ch & 3) && csize >= (unsigned long)cw * ch / 2 ?
-					malloc((unsigned long)cw * ch * 4) : NULL;
+				/* (DXT1, or DXT3/5's colour halves - the Chief's helmet's mask
+				is DXT3) */
+				boolean colour_halves = cc && (cformat == 15 || cformat == 16) && csize >= (unsigned long)cw * ch;
+				unsigned char *argb = cc && (cformat == 14 || colour_halves) && !(cw & 3) && !(ch & 3) &&
+					csize >= (unsigned long)cw * ch / 2 ? malloc((unsigned long)cw * ch * 4) : NULL;
 
+				if (argb && colour_halves)
+				{
+					unsigned long n, blocks = ((unsigned long)cw / 4) * (ch / 4);
+
+					for (n = 0; n < blocks; n++)
+						memmove(cc + 8 * n, cc + 16 * n + 8, 8);
+				}
 				if (argb)
 				{
 					unsigned long x, y;
@@ -13700,6 +13710,43 @@ H2_ALIGN static boolean h2_level_build_made(
 					writef(region_at(&tags, change + 8 + 4 * c), 1.0f);
 					writef(region_at(&tags, change + 0x14 + 4 * c), object->glow_color[c]);
 				}
+			}
+			/* (any other: Halo 2's change colours, its primary C - the colour
+			the model shaders' change colour masks take, the Chief's helmet's
+			olive -, its secondary D; A and B none, white - h2_materials.h) */
+			else if (!getenv("HALO_H2_OBJECT_NO_COLOURS"))
+			{
+				struct h2_change_colours *h2 = malloc(sizeof(*h2));
+
+				if (h2 && h2_change_colours_read(build->cache, object->h2_tag, h2))
+				{
+					int slots = h2->count[3] ? 4 : 3, c, j;
+					unsigned long change = region_block(&tags, root + 0x164, slots, 0x2C);
+
+					for (c = 2; c < slots && !tags.b.failed; c++)
+					{
+						unsigned long permutations = h2->count[c] ? region_block(&tags, change + 0x2C * c + 0x20, h2->count[c], 0x1C) : 0;
+						long p2;
+
+						for (p2 = 0; p2 < h2->count[c] && !tags.b.failed; p2++)
+						{
+							unsigned char *o = region_at(&tags, permutations + 0x1C * p2);
+
+							writef(o, h2->permutations[c][p2].weight);
+							for (j = 0; j < 3; j++)
+							{
+								writef(o + 4 + 4 * j, h2->permutations[c][p2].lower[j]);
+								writef(o + 0x10 + 4 * j, h2->permutations[c][p2].upper[j]);
+							}
+						}
+					}
+					if (getenv("HALO_H2_DEBUG"))
+						platform_log("h2 level: object %s: change colours C %d, D %d permutations", object->name, (int)h2->count[2],
+							(int)h2->count[3]);
+				}
+				free(h2);
+				if (tags.b.failed)
+					break;
 			}
 			if (i < MAXIMUM_LEVEL_OBJECTS && object_collision[i] != NONE)
 			{

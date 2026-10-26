@@ -646,3 +646,127 @@ H2_ALIGN boolean h2_material_shell_hidden(
 {
 	return shader_name && strstr(shader_name, "\\fusion_coil_bloom") != NULL;
 }
+
+/* ---------- change colours */
+
+/* (an H2 object tag: its default model variant 0x30, model 0x34, change
+colors 0x10 each at 0xAC - their initial permutations 0x20 each: weight,
+lower bound, upper bound, variant name; the hlmt's variants 0x38 each at
+0x50, their names first) */
+H2_ALIGN static boolean change_colour_name_empty(
+	struct h2_cache *cache,
+	unsigned long id)
+{
+	char name[64];
+
+	return !id || id == 0xFFFFFFFFUL || !h2_cache_string(cache, id, name, sizeof(name)) || !name[0];
+}
+
+H2_ALIGN boolean h2_change_colours_read(
+	struct h2_cache *cache,
+	long h2_object_tag,
+	struct h2_change_colours *colours)
+{
+	struct h2_cache_tag t, h;
+	long colour_count = 0, variant_count = 0, i, hlmt;
+	unsigned long colour_elements, variants = 0, default_variant = 0;
+	boolean any = FALSE;
+	int k;
+
+	memset(colours, 0, sizeof(*colours));
+	if (h2_object_tag == NONE || !h2_cache_tag_get(cache, h2_object_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0xAC, 0x10, &colour_count, &colour_elements) || colour_count < 1)
+	{
+		return FALSE;
+	}
+	/* (its variants: the default one - "default", else one named
+	default..., else the first, as h2_biped.c shows it - and each) */
+	hlmt = h2_cache_reference(cache, t.address + 0x34);
+	if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &h) &&
+		h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants) && variant_count > 0)
+	{
+		long chosen = NONE, pass;
+
+		if (variant_count > 31)
+			variant_count = 31;
+		for (pass = 0; pass < 2 && chosen == NONE; pass++)
+		{
+			for (i = 0; i < variant_count && chosen == NONE; i++)
+			{
+				char name[64];
+
+				if (h2_cache_string(cache, h2_cache_read32(cache, variants + 0x38 * i), name, sizeof(name)) &&
+					(pass ? !strncmp(name, "default", 7) : !strcmp(name, "default")))
+				{
+					chosen = i;
+				}
+			}
+		}
+		default_variant = h2_cache_read32(cache, variants + 0x38 * (chosen != NONE ? chosen : 0));
+	}
+	else
+		variant_count = 0;
+	/* (Halo 2's primary this engine's C, its secondary D) */
+	for (k = 0; k < 2 && k < colour_count; k++)
+	{
+		long permutation_count = 0, v;
+		unsigned long permutations;
+		struct h2_change_colour_permutation *out = colours->permutations[2 + k];
+		short *count = &colours->count[2 + k];
+		long default_count = 0;
+
+		if (!h2_cache_block(cache, colour_elements + 0x10 * k, 0x20, &permutation_count, &permutations) || permutation_count < 1)
+			continue;
+		for (v = 0; v <= variant_count; v++)
+		{
+			unsigned long variant = v ? h2_cache_read32(cache, variants + 0x38 * (v - 1)) : default_variant;
+			float total = 0.0f, sum = 0.0f;
+			long n = 0, first = *count, j;
+
+			for (i = 0; i < permutation_count; i++)
+			{
+				unsigned char const *p = h2_cache_at(cache, permutations + 0x20 * i, 0x20);
+				unsigned long name;
+				float weight;
+
+				if (!p)
+					continue;
+				name = (unsigned long)p[0x1C] | ((unsigned long)p[0x1D] << 8) | ((unsigned long)p[0x1E] << 16) |
+					((unsigned long)p[0x1F] << 24);
+				if (!(name == variant && variant) && !change_colour_name_empty(cache, name))
+					continue;
+				if (*count >= H2_CHANGE_COLOUR_PERMUTATIONS)
+					break;
+				memcpy(&weight, p, 4);
+				out[*count].weight = weight > 0.0f ? weight : 0.0f;
+				memcpy(out[*count].lower, p + 4, 12);
+				memcpy(out[*count].upper, p + 0x10, 12);
+				total += out[*count].weight;
+				(*count)++;
+				n++;
+			}
+			/* (a variant's the same as the default's: none of its own) */
+			if (v == 0)
+				default_count = n;
+			else if (n && n == default_count)
+			{
+				for (j = 0; j < n && !memcmp(out[first + j].lower, out[j].lower, sizeof(out[j].lower) * 2); j++)
+					;
+				if (j == n)
+				{
+					*count = (short)first;
+					n = 0;
+				}
+			}
+			/* (their weights rising to 1 - just under for a variant's
+			group, its number added) */
+			for (j = 0; j < n; j++)
+			{
+				sum += total > 0.0f ? out[first + j].weight / total : 1.0f / (float)n;
+				out[first + j].weight = v ? (float)v + (j == n - 1 ? 0.999f : sum * 0.999f) : (j == n - 1 ? 1.0f : sum);
+			}
+			any |= n > 0;
+		}
+	}
+	return any;
+}

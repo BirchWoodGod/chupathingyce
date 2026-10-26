@@ -2331,37 +2331,63 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 					d->biped.runtime_downhill_k1, d->biped.runtime_uphill_k0, d->biped.runtime_uphill_k1, d->biped.autoaim_width);
 		}
 	}
-	/* (its change colours' defaults - the ones a unit no player colours
-keeps (a level loaded with no game, a biped placed): A and B white, C
-Halo 2's default armour, olive (the stock multiplayer biped's left C
-black: a black Spartan) - change colour block (0x2C each) with one
-permutation (0x1C: weight, lower, upper) each) */
+	/* (its change colours: A and B white; C and D Halo 2's primary and
+secondary as its tag gives them for each variant - the Chief's olive, the
+Brutes' browns by rank, the Elites' blue, red, white... (h2_materials.h;
+objects.c picks the object's variant's) - else C Halo 2's default armour,
+olive (the stock multiplayer biped's left C black: a black Spartan) -
+change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 	if (!getenv("HALO_H2_BIPED_STOCK_COLOURS"))
 	{
 		static float const defaults[3][3] = { { 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f }, { 0.36f, 0.40f, 0.22f } };
-		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), 3, 0x2C);
+		struct h2_change_colours *h2 = malloc(sizeof(*h2));
+		boolean from_tag = h2 && !getenv("HALO_H2_BIPED_OLD_COLOURS") && h2_change_colours_read(host->cache, biped->h2_biped_tag, h2);
+		int slots = from_tag && h2->count[3] ? 4 : 3;
+		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), slots, 0x2C);
 		int k, j;
 
-		for (k = 0; k < 3 && !host->failed(c); k++)
+		for (k = 0; k < slots && !host->failed(c); k++)
 		{
-			unsigned long permutation = host->block(c, colours + 0x2C * k + 0x20, 1, 0x1C);
+			long count = from_tag && k >= 2 ? h2->count[k] : 1, p;
+			unsigned long permutations = count ? host->block(c, colours + 0x2C * k + 0x20, count, 0x1C) : 0;
 
 			if (host->failed(c))
 				break;
 			o = host->at(c, colours + 0x2C * k);
 			for (j = 0; j < 3; j++)
 			{
-				writef(o + 8 + 4 * j, defaults[k][j]);
-				writef(o + 0x14 + 4 * j, defaults[k][j]);
+				writef(o + 8 + 4 * j, defaults[k < 3 ? k : 0][j]);
+				writef(o + 0x14 + 4 * j, defaults[k < 3 ? k : 0][j]);
 			}
-			o = host->at(c, permutation);
-			writef(o, 1.0f);
-			for (j = 0; j < 3; j++)
+			for (p = 0; p < count; p++)
 			{
-				writef(o + 4 + 4 * j, defaults[k][j]);
-				writef(o + 0x10 + 4 * j, defaults[k][j]);
+				o = host->at(c, permutations + 0x1C * p);
+				if (from_tag && k >= 2)
+				{
+					struct h2_change_colour_permutation const *h = &h2->permutations[k][p];
+
+					writef(o, h->weight);
+					for (j = 0; j < 3; j++)
+					{
+						writef(o + 4 + 4 * j, h->lower[j]);
+						writef(o + 0x10 + 4 * j, h->upper[j]);
+					}
+				}
+				else
+				{
+					writef(o, 1.0f);
+					for (j = 0; j < 3; j++)
+					{
+						writef(o + 4 + 4 * j, defaults[k][j]);
+						writef(o + 0x10 + 4 * j, defaults[k][j]);
+					}
+				}
 			}
 		}
+		if (from_tag && getenv("HALO_H2_DEBUG"))
+			platform_log("h2 bipeds: %s: change colours C %d, D %d permutations (by variant)", biped->name, (int)h2->count[2],
+				(int)h2->count[3]);
+		free(h2);
 		o = host->at(c, root);
 	}
 	/* (its pelvis and head among its nodes) */
