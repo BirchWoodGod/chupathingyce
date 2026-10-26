@@ -44,6 +44,7 @@ is used for. No Bungie text is kept here.
 
 #include "cseries.h"
 #include "h2_scripts.h"
+#include "game/cheats.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
 #include "h2_campaign.h"
@@ -1565,6 +1566,10 @@ static void device_animation_start(long device_index, real to, real seconds)
 	}
 	if (k == H2_DEVICE_ANIMATIONS)
 		k = free_slot;
+	if (getenv("HALO_H2_DEVICE_LOG"))
+		platform_log("h2 scripts: device %lx (%s) from %.3f to %.3f over %ld ticks (slot %d)", device_index,
+			tag_get_name(object_get(device_index)->definition_index), (double)device_get_position(device_index), (double)to,
+			ticks, (int)k);
 	if (ticks <= 0 || k == NONE)
 	{
 		if (k != NONE)
@@ -3229,6 +3234,10 @@ static void report(char const *why)
 static void kill_volumes_update(void)
 {
 	long player_index;
+
+	/* (cheat_deathless_player: no kill volume kills the players either) */
+	if (cheat.deathless_player)
+		return;
 
 	for (player_index = data_next_index(player_data, NONE); player_index != NONE;
 		player_index = data_next_index(player_data, player_index))
