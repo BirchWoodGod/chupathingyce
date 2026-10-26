@@ -6941,6 +6941,13 @@ static boolean main_test_volume_in_loaded_bsp(
 	return FALSE;
 }
 
+static boolean main_test_ends_with(char const *text, char const *end)
+{
+	size_t a = strlen(text), b = strlen(end);
+
+	return a >= b && !strcmp(text + a - b, end);
+}
+
 /* (@autoplay) a step toward structure BSP `wanted`: the switch trigger from
 the loaded BSP one step nearer pulled, or - none reaching it - switched to it,
 as the levels' own cheat scripts do */
@@ -7060,7 +7067,7 @@ static void main_test_autoplay(
 			/* (housekeeping loops - breadcrumbs, ambient dialogue, kill
 			volumes - wait on places all over the level: not followed) */
 			if (!object_scripts[n] || strstr(object_scripts[n], "breadcrumb") || strstr(object_scripts[n], "kill") ||
-				strstr(object_scripts[n], "music") || strstr(object_scripts[n], "_amb") || strstr(object_scripts[n], "flavor") ||
+				strstr(object_scripts[n], "music") || main_test_ends_with(object_scripts[n], "_amb") || strstr(object_scripts[n], "flavor") ||
 				strstr(object_scripts[n], "reminder"))
 			{
 				continue;
@@ -7281,6 +7288,48 @@ static void main_test_autoplay(
 					return;
 				}
 			}
+		}
+		/* (nothing to stand in, no vehicle, no object: the fight is what is
+		waited for - encounters' (<= (ai_living_count squad) 0) - the
+		player's enemies killed, as the scripted fight would in time) */
+		{
+			long hs_runtime_waited_ai(long *ai, char const **scripts, long maximum);
+			short h2_ai_harness_kill(long ai_index);
+			boolean h2_scripts_level(void);
+			long ai[32], n, waited = h2_scripts_level() ? hs_runtime_waited_ai(ai, scripts, 32) : 0;
+			short squads = 0;
+
+			for (n = 0; n < waited; n++)
+			{
+				if (scripts[n] && (strstr(scripts[n], "music") || strstr(scripts[n], "breadcrumb")))
+					continue;
+				squads += h2_ai_harness_kill(ai[n]);
+			}
+			if (squads)
+			{
+				platform_log("autoplay: nothing waited for (%ld volumes): %d squads waited to be cleared killed", count, (int)squads);
+				return;
+			}
+		}
+		if (local_player_get_player_index(0) != NONE)
+		{
+			struct player_datum *player = player_get(local_player_get_player_index(0));
+			struct object_iterator iterator;
+			struct object_datum *object;
+			long killed = 0;
+
+			object_iterator_new(&iterator, _object_mask_biped, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+					game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+				{
+					unit_kill(iterator.index);
+					killed++;
+				}
+			}
+			platform_log("autoplay: nothing waited for (%ld volumes): %ld enemies killed", count, killed);
+			return;
 		}
 		platform_log("autoplay: nothing waited for (%ld volumes)", count);
 		return;
