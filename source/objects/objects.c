@@ -2228,6 +2228,10 @@ real_matrix4x3 *object_get_node_matrix(
 	return &((real_matrix4x3 *)object_header_block_get(object_index, &object_get(object_index)->object.node_matrices))[node_index];
 }
 
+#ifdef HALO_LINUX
+extern boolean h2_player_physics_level(void);
+#endif
+
 short object_get_marker_by_name(
 	long object_index,
 	char const *name,
@@ -2252,6 +2256,33 @@ short object_get_marker_by_name(
 		TEST_FLAG(object->object.flags, _object_mirrored_bit),
 		markers,
 		maximum_marker_count);
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's models name their markers with spaces
+	(h2_weapons.c), its scripts with underscores - 00a's and 05b's Prophets
+	attached to their thrones' "driver_cinematic" */
+	if (marker==0 && name && strchr(name, '_') && strlen(name) < 64 && h2_player_physics_level())
+	{
+		char spaced[64];
+		char *c;
+
+		csstrcpy(spaced, name);
+		for (c = spaced; *c; c++)
+		{
+			if (*c=='_')
+				*c = ' ';
+		}
+		marker = model_get_marker_by_name(
+			object_definition->object.model.index,
+			spaced,
+			object->object.region_permutations,
+			FALSE,
+			NONE,
+			matrices,
+			TEST_FLAG(object->object.flags, _object_mirrored_bit),
+			markers,
+			maximum_marker_count);
+	}
+#endif
 
 	if (marker==0)
 	{
