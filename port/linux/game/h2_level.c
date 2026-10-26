@@ -2681,64 +2681,57 @@ in green: this engine's model shaders' self-illumination mask), 32-bit,
 swizzled; NONE if not */
 H2_ALIGN static long multipurpose_from_glow(struct build *build, long tag)
 {
-	unsigned short w, h, format;
-	unsigned long size, n, k;
-	unsigned char *p = image_pixels(build, tag, &w, &h, &format, &size), *argb, *out;
+	unsigned short w = 0, h = 0, side_w, side_h;
+	unsigned long n, k, x, y;
+	/* (decoded up to 1024 a side, averaged down to 256: the plasma rifle's
+	luminous strips glow by its 512 base map, which was refused - no glow) */
+	unsigned char *argb = image_decoded_limit(build, tag, &w, &h, 1024), *small, *out;
 	char path[256];
 
-	if (!p || (w & (w - 1)) || (h & (h - 1)) || w > 256 || h > 256)
+	if (!argb || (w & (w - 1)) || (h & (h - 1)))
 	{
-		free(p);
+		free(argb);
 		return NONE;
 	}
-	n = (unsigned long)w * h;
-	argb = malloc(n * 4);
+	side_w = w > 256 ? 256 : w;
+	side_h = h > 256 ? 256 : h;
+	n = (unsigned long)side_w * side_h;
+	small = malloc(n * 4);
 	out = malloc(n * 4);
-	if (!argb || !out)
+	if (!small || !out)
 	{
-		free(p);
 		free(argb);
+		free(small);
 		free(out);
 		return NONE;
 	}
-	if (format == 14 && size >= n / 2)
-		dxt1_decode(p, w, h, argb);
-	else if ((format == 15 || format == 16) && size >= n)
+	for (y = 0; y < side_h; y++)
 	{
-		/* (DXT3/5: the colour block of each 16) */
-		unsigned char *colour_only = malloc(n / 2);
-
-		if (colour_only)
+		for (x = 0; x < side_w; x++)
 		{
-			for (k = 0; k < n / 16; k++)
-				memcpy(colour_only + 8 * k, p + 16 * k + 8, 8);
-			dxt1_decode(colour_only, w, h, argb);
-			free(colour_only);
+			unsigned long fx = w / side_w, fy = h / side_h, sx, sy, sum = 0;
+
+			for (sy = 0; sy < fy; sy++)
+			{
+				for (sx = 0; sx < fx; sx++)
+				{
+					unsigned char const *q = argb + 4 * ((y * fy + sy) * w + x * fx + sx);
+
+					sum += (q[0] * 29 + q[1] * 150 + q[2] * 77) >> 8;
+				}
+			}
+			k = y * side_w + x;
+			small[4 * k + 0] = 0;
+			small[4 * k + 1] = (unsigned char)(sum / (fx * fy));
+			small[4 * k + 2] = 0;
+			small[4 * k + 3] = 0;
 		}
 	}
-	else if ((format == 10 || format == 11) && size >= n * 4)
-		memcpy(argb, p, n * 4);
-	else
-	{
-		free(p);
-		free(argb);
-		free(out);
-		return NONE;
-	}
-	free(p);
-	for (k = 0; k < n; k++)
-	{
-		unsigned long lum = (argb[4 * k] * 29 + argb[4 * k + 1] * 150 + argb[4 * k + 2] * 77) >> 8;
-
-		argb[4 * k + 0] = 0;
-		argb[4 * k + 1] = (unsigned char)lum;
-		argb[4 * k + 2] = 0;
-		argb[4 * k + 3] = 0;
-	}
-	swizzle_into(out, argb, w, h, 4);
 	free(argb);
+	swizzle_into(out, small, side_w, side_h, 4);
+	free(small);
 	snprintf(path, sizeof(path), "h2\\bitmaps\\%s multipurpose", tag_short_name(h2_cache_tag_name(build->cache, tag)));
-	return bitmap_made(build, path, w, h, 11, 0, 0, out, n * 4);
+	return bitmap_made(build, path, side_w, side_h, 11, 0, 0, out, n * 4);
 }
 
 /* a shader's maps as its Halo 2 material has them (h2_material_read): the
@@ -2804,6 +2797,10 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 			s->detail_bitmap[1] != NONE ? " + " : "", s->detail_bitmap[1] != NONE ? build->bitmaps[s->detail_bitmap[1]].path : "",
 			m->bump_tag != NONE ? h2_cache_tag_name(build->cache, m->bump_tag) : "-", m->bump_scale[0], m->bump_scale[1],
 			m->specular_color, m->specular_glancing_color, m->shader_lightmap_type);
+	if (getenv("HALO_H2_DEBUG") && m->has_env)
+		fprintf(stderr, "h2 materials: %s: env %.2f (%.2f %.2f %.2f) glancing %.2f (%.2f %.2f %.2f)\n", h2_cache_tag_name(build->cache, s->h2_tag),
+			m->env_brightness, m->env_tint[0], m->env_tint[1], m->env_tint[2], m->env_glancing_brightness, m->env_glancing_tint[0],
+			m->env_glancing_tint[1], m->env_glancing_tint[2]);
 }
 
 /* the bump maps of the shaders the level's structure draws with (their
@@ -6024,6 +6021,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 			if (p && planar_fog_of(build, read16(p)) != NONE)
 				plane_map[k] = (short)plane_written++;
+			if (p && getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 level: fog plane %ld: palette %d plane %.3f %.3f %.3f %.2f (written %d)\n", k, (short)read16(p),
+					readf(p + 4), readf(p + 8), readf(p + 12), readf(p + 16), plane_map[k]);
 		}
 	}
 
@@ -6459,6 +6459,8 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				inhabited |= 1UL << ((h2[0x70] & 0x7F) & 31);
 		}
 		build->fog_planes_inhabited = inhabited;
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 level: fog planes inhabited %08lx (written %d)\n", inhabited, plane_written);
 	}
 	for (i = 0; i < build->cluster_count; i++)
 	{
@@ -15348,3 +15350,4 @@ H2_ALIGN boolean h2_level_cache_path(
 
 	return TRUE;
 }
+

@@ -386,6 +386,7 @@ H2_ALIGN boolean h2_material_read(
 	if (material->cube_tag != NONE)
 	{
 		material->has_env = TRUE;
+		material->env_pass = strstr(template_name, "_dprs_") != NULL;
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_tint,
 			material->env_tint);
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_glancing_tint,
@@ -587,7 +588,8 @@ H2_ALIGN void h2_material_model_shader_write(
 	write_long(extension + 16, material->specular_color);
 	write_long(extension + 20, material->specular_glancing_color);
 	extension[24] = material->lightmap_type;
-	extension[25] = material->has_env ? _h2_model_material_env_specular_bit : 0;
+	extension[25] = (material->has_env ? _h2_model_material_env_specular_bit : 0) |
+		(material->has_env && material->env_pass ? _h2_model_material_env_pass_bit : 0);
 }
 
 H2_ALIGN void h2_material_model_detail_alpha_write(
