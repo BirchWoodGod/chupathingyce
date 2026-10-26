@@ -470,6 +470,9 @@ struct build
 	long sky_models_plus1[H2_MAXIMUM_LEVEL_SKIES];
 	short sky_h2_index[H2_MAXIMUM_LEVEL_SKIES];
 	long sky_count;
+	/* (the scenario skies some BSP's clusters show, a bit each: skies_wanted;
+	0 not read - the first BSP's then) */
+	unsigned long long skies_shown;
 	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
 	boolean water_ce;           /* (the sea is this engine's water shader) */
@@ -3327,6 +3330,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					continue;
 				}
 				maps[map_count++] = bitmap_for(build, bitmap);
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: sky shader map %ld: %s (format %d)\n", map_count - 1, name,
+						build->bitmaps[maps[map_count - 1]].format);
 			}
 		}
 		if (getenv("HALO_H2_DEBUG"))
@@ -3344,6 +3350,17 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				s->sky_bitmap2 = map_count > 1 ? maps[0] : NONE;
 				s->bitmap = map_count > 1 ? maps[1] : maps[0];
 				s->blend = 3 | 0x100;
+				/* (a one-channel detail - Uprising's dcr_cloudbeams_tile, Y8:
+				the mask's alpha replicated over it, 0x200 for
+				sky_shader_write - the beams' shape; the mask's colour, which
+				was drawn, a flat cream slab where its alpha is 0 too) */
+				if (map_count > 1 && !getenv("HALO_H2_SKY_ILLUM_OLD") && build->bitmaps[maps[1]].format <= 2)
+					s->blend |= 0x200;
+				/* (its detail map's own repeats and drift - Uprising's
+				dcr_sun_volume: its cloud beams tiled and sliding down the
+				volume; at one repeat, still, a flat white slab) */
+				if (map_count > 1 && !getenv("HALO_H2_SKY_ILLUM_STILL"))
+					shader_map_animation(build, t.address, &s->scroll_u, &s->scroll_v, &s->map_scale[0], &s->map_scale[1]);
 			}
 			else if (strstr(template_name, "sky_two_alpha_clouds"))
 			{
@@ -6817,8 +6834,11 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		}
 		else if (kind == _sky_kind_add_illum_detail)
 		{
-			write16(o + 0x00, 1);   /* (alpha replicate: the next map's alpha) */
-			write16(o + 0x2C, 2);   /* colour: times the next map's alpha */
+			/* (the detail times the mask's colour, added - or, 0x200, times
+			its alpha: alpha replicate is the flag's bit 1; bit 0, written
+			here before, is nothing of the kind) */
+			write16(o + 0x00, getenv("HALO_H2_SKY_ILLUM_OLD") ? 1 : (blend & 0x200) ? 2 : 0);
+			write16(o + 0x2C, 2);   /* colour: times the next map's */
 			write16(o + 0x2E, 2);
 		}
 		else
@@ -7300,6 +7320,65 @@ H2_ALIGN static short sky_slot(struct build *build, short want)
 	return 0;
 }
 
+/* (a campaign level whose scenario names more sky tags than this engine's
+eight - 07b's thirteen, five of them no cluster's -: every BSP's clusters'
+skies and visible skies read first, so the eight made are those shown) */
+H2_ALIGN static void skies_wanted(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count = 0, distinct = 0, i, k, bsp, bsp_count = h2_cache_structure_count(cache);
+	unsigned long skies;
+	unsigned long long shown = 0;
+	char why[H2_CACHE_WHY_SIZE];
+
+	build->skies_shown = 0;
+	if (getenv("HALO_H2_SKIES_FIRST_BSP") || bsp_count < 2 ||
+		!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies))
+	{
+		return;
+	}
+	for (i = 0; i < count; i++)
+	{
+		long tag = h2_cache_reference(cache, skies + 8UL * (unsigned long)i);
+
+		for (k = 0; k < i && tag != NONE && h2_cache_reference(cache, skies + 8UL * (unsigned long)k) != tag; k++)
+			;
+		if (tag != NONE && k == i)
+			distinct++;
+	}
+	if (distinct <= H2_MAXIMUM_LEVEL_SKIES)
+		return;
+	for (bsp = 0; bsp < bsp_count; bsp++)
+	{
+		unsigned long sbsp, lightmap, clusters;
+		long cluster_count;
+
+		if (!getenv("HALO_H2_NO_TRIM"))
+			h2_cache_trim(cache);
+		if (!h2_cache_structure_load(cache, bsp, &sbsp, &lightmap, why, sizeof(why)) ||
+			!h2_cache_block(cache, sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &cluster_count, &clusters))
+		{
+			continue;
+		}
+		for (k = 0; k < cluster_count; k++)
+		{
+			unsigned char const *h2 = h2_cache_at(cache, clusters + H2_CLUSTER_SIZE * (unsigned long)k, H2_CLUSTER_SIZE);
+
+			if (h2 && (signed char)h2[0x6C] >= 0)
+				shown |= 1ULL << ((signed char)h2[0x6C] & 63);
+			if (h2 && (signed char)h2[0x6E] >= 0)
+				shown |= 1ULL << ((signed char)h2[0x6E] & 63);
+		}
+	}
+	if (!getenv("HALO_H2_NO_TRIM"))
+		h2_cache_trim(cache);
+	build->skies_shown = shown;
+	if (getenv("HALO_H2_DEBUG"))
+		fprintf(stderr, "h2 level: %ld sky tags, the BSPs' clusters show %08llx\n", distinct, shown);
+}
+
 /* every sky of the scenario's, a model each (a campaign level's BSPs and
 clusters show different ones: 03a's earthcity skies, 00a's space shots'
 generic space), each sky tag once, at most H2_MAXIMUM_LEVEL_SKIES: first
@@ -7333,6 +7412,8 @@ H2_ALIGN static void skies_add(struct build *build, short cluster, float const *
 				continue;
 			if (pass == 0)
 				wanted = picked_count == 0;
+			else if (pass == 1 && build->skies_shown)
+				wanted = i < 64 && ((build->skies_shown >> i) & 1);
 			else if (pass == 1)
 			{
 				for (k = 0; k < cluster_count && !wanted; k++)
@@ -11520,6 +11601,8 @@ H2_ALIGN static boolean h2_level_build_made(
 	build->scenery_limit = campaign ? CAMPAIGN_MAXIMUM_INSTANCE_SCENERIES : 200;
 	build->scenery_split = campaign ? build->scenery_limit : 100;
 	build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
+	if (campaign)
+		skies_wanted(build);
 	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
 	{
 		build_fail(build, why);
