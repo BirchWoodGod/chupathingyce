@@ -12791,6 +12791,11 @@ H2_ALIGN static boolean h2_level_build_made(
 				writef(o + 0x80, d->decay[0]);
 				writef(o + 0x84, d->decay[1]);
 				write16(o + 0xC0, ce_blends[layer]);
+				/* (a lit alpha-blend: its colour the light where it is,
+				doubled as Halo 2 draws it - rasterizer_xbox_decals.c's
+				DECAL_SHADER_H2_LIT_BIT, structure_runtime_decals.c) */
+				if (layer <= 1)
+					write16(o + 0xBC, 0x8000);
 				/* (the sprite extent: a sprite sheet's alone) */
 				writef(o + 0xFC, (float)b->width);
 			}

@@ -280,7 +280,8 @@ typedef char verify_decal_datum_size[
    tag definition is not yet authenticated. */
 struct decal_shader_definition
 {
-	byte reserved0000[4];
+	word flags;
+	byte reserved0002[2];
 	short framebuffer_blend_function;
 	byte reserved0006[0x16];
 	struct tag_reference map;
@@ -300,6 +301,18 @@ typedef char verify_decal_definition_map_index_offset[
 	offsetof(
 		struct decal_definition,
 		shader.map.index) == 0xe4 ? 1 : -1];
+
+#ifdef HALO_LINUX
+/* (port) a converted Halo 2 level's lit decal (h2_level.c: its decal
+shader's flags' top bit): drawn as Halo 2 draws its lit alpha-blended
+decals, its texture times its colour (the light where it is, decals.c)
+doubled - its state told apart from the plain alpha blend's */
+#define DECAL_SHADER_H2_LIT_BIT 15
+#define DECAL_BLEND_STATE(shader) ((shader)->framebuffer_blend_function | \
+	(TEST_FLAG((shader)->flags, DECAL_SHADER_H2_LIT_BIT) ? 0x100 : 0))
+#else
+#define DECAL_BLEND_STATE(shader) ((shader)->framebuffer_blend_function)
+#endif
 
 /* ---------- prototypes */
 
@@ -982,7 +995,7 @@ static long decal_sort_cluster(long decal_index)
 		if (count == DECAL_SORT_MAXIMUM)
 			return 0;
 		entry = &decal_sorted[count];
-		entry->key[0] = definition->shader.framebuffer_blend_function;
+		entry->key[0] = DECAL_BLEND_STATE(&definition->shader);
 		entry->key[1] = definition->shader.map.index;
 		entry->key[2] = ((long)(char)decal->bitmap_index << 8) ^ (long)(color & 0x00ffffff) * 512;
 		entry->key[3] = (long)decal_intensity_rounded((decal->intensity * (color >> 24) + 127) >> 8);
@@ -1087,7 +1100,7 @@ void _rasterizer_decals_draw(
 		struct decal_definition *definition = decal_definition_get(decal->definition_index);
 #endif
 		struct decal_shader_definition *shader = &definition->shader;
-		short framebuffer_blend_function = shader->framebuffer_blend_function;
+		short framebuffer_blend_function = (short)DECAL_BLEND_STATE(shader);
 		unsigned long vertex_data_offset;
 		pixel32 color;
 		unsigned long intensity;
@@ -1129,8 +1142,8 @@ void _rasterizer_decals_draw(
 		if (local_framebuffer_blend_function != framebuffer_blend_function)
 		{
 			local_framebuffer_blend_function = framebuffer_blend_function;
-			if (framebuffer_blend_function == _shader_framebuffer_blend_function_multiply ||
-				framebuffer_blend_function == _shader_framebuffer_blend_function_double_multiply)
+			if ((framebuffer_blend_function & 0xFF) == _shader_framebuffer_blend_function_multiply ||
+				(framebuffer_blend_function & 0xFF) == _shader_framebuffer_blend_function_double_multiply)
 			{
 				IDirect3DDevice8_SetRenderState(
 					global_d3d_device,
@@ -1144,7 +1157,13 @@ void _rasterizer_decals_draw(
 					D3DRS_COLORWRITEENABLE,
 					D3DCOLORWRITEENABLE_RED|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_BLUE);
 			}
-			switch (local_framebuffer_blend_function)
+#ifdef HALO_LINUX
+			/* (port: a Halo 2 lit decal's state, its blend's own with its
+			colour doubled - the second combiner's output shifted left) */
+			pixel_shader.rgb_outputs[1] = (local_framebuffer_blend_function & 0x100) ?
+				0xc00 | (PS_COMBINEROUTPUT_SHIFTLEFT_1 << 12) : 0xc00;
+#endif
+			switch (local_framebuffer_blend_function & 0xFF)
 			{
 				case _shader_framebuffer_blend_function_add:
 				case _shader_framebuffer_blend_function_reverse_subtract:
@@ -1186,7 +1205,7 @@ void _rasterizer_decals_draw(
 						"### ERROR unsupported framebuffer blend function");
 					break;
 			}
-			rasterizer_set_framebuffer_blend_function(local_framebuffer_blend_function);
+			rasterizer_set_framebuffer_blend_function(local_framebuffer_blend_function & 0xFF);
 			rasterizer_set_pixel_shader(&pixel_shader);
 			if (rasterizer_debug_options.statistics_mode == _rasterizer_statistics_mode_geometry)
 				rasterizer_frame_statistics.decal_shader_change_count++;
