@@ -148,6 +148,7 @@ enum
 
 /* (a campaign level's skies made at most) */
 enum { H2_MAXIMUM_LEVEL_SKIES = 8 };
+enum { H2_MAXIMUM_PLANAR_FOGS = 4 };   /* (the fogs a level's fog planes use: planar_fogs_gather) */
 
 /* ---------- structures */
 
@@ -474,6 +475,16 @@ struct build
 	boolean has_water;          /* (the sea: its height, its fog's colour) */
 	float water_height;
 	float water_fog_color[3];   /* (water_maps: index + 1, 0 not yet) */
+	/* (the planar fogs the BSPs' fog planes use - planar_fogs_gather: each
+	a fog tag of this engine's, in this order; the scenario's planar fog
+	palette entry, Halo 2's fog tag's values, water or not) */
+	long planar_fog_count;
+	struct
+	{
+		short palette;
+		boolean water;
+		float density, distance, depth, color[3];
+	} planar_fogs[H2_MAXIMUM_PLANAR_FOGS];
 	short *material_shader;     /* each one's shader, or NONE */
 	struct shader shaders[MAXIMUM_SHADERS];
 	long shader_count;
@@ -2638,13 +2649,13 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 	shaders it draws with - shader_bumps_make) */
 	s->bump_bitmap = NONE;
 	if (getenv("HALO_H2_DEBUG"))
-		fprintf(stderr, "h2 materials: %s: %s detail %s x%.0f/%.0f%s%s bump %s x%.0f/%.0f specular %06lx/%06lx\n",
+		fprintf(stderr, "h2 materials: %s: %s detail %s x%.0f/%.0f%s%s bump %s x%.0f/%.0f specular %06lx/%06lx lightmap type %d\n",
 			h2_cache_tag_name(build->cache, s->h2_tag), m->blended ? "blended" : "normal",
 			s->detail_bitmap[0] != NONE ? build->bitmaps[s->detail_bitmap[0]].path : "-",
 			m->blended ? m->secondary_scale[0] : m->detail_scale[0], m->blended ? m->secondary_scale[1] : m->detail_scale[1],
 			s->detail_bitmap[1] != NONE ? " + " : "", s->detail_bitmap[1] != NONE ? build->bitmaps[s->detail_bitmap[1]].path : "",
 			m->bump_tag != NONE ? h2_cache_tag_name(build->cache, m->bump_tag) : "-", m->bump_scale[0], m->bump_scale[1],
-			m->specular_color, m->specular_glancing_color);
+			m->specular_color, m->specular_glancing_color, m->shader_lightmap_type);
 }
 
 /* the bump maps of the shaders the level's structure draws with (their
@@ -3642,6 +3653,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			boolean keep_blend = strstr(template_name, "blend") != NULL && !detail_blend;
 			boolean plain = !strstr(template_name, "blend") && !strstr(template_name, "env") && !strstr(template_name, "illum") &&
 				!strstr(template_name, "plasma");
+			/* (templates whose scales are in their maps' order - bump, base,
+			then each detail - not a detail_blend's: tex_bump_three_detail_blend
+			and tex_bump_detail_blend_detail, 03a's beach - MCC's constants;
+			their details had a base's or a bump's scale, the sand_disturbed
+			at 1 stretched into streaks) */
+			boolean map_order = (strstr(template_name, "three_detail_blend") || strstr(template_name, "detail_blend_detail")) &&
+				!getenv("HALO_H2_DETAIL_SCALES_OLD");
+			long role_index[2] = { NONE, NONE };
 
 			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
 				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
@@ -3653,6 +3672,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						unsigned char const *c = h2_cache_at(build->cache, constants + 0x10 * k, 16);
 						float x = c ? readf(c) : 0.0f, y = c ? readf(c + 4) : 0.0f, z = c ? readf(c + 8) : 1.0f;
 
+						/* (a scale packed in the second half - three_detail_blend's
+						fifth map, 0 0 x y) */
+						if (c && x == 0.0f && y == 0.0f && z > 0.0f && readf(c + 12) > 0.0f && map_order)
+						{
+							x = z;
+							y = readf(c + 12);
+							z = 0.0f;
+						}
 						/* (a scale: x, y and no z - or whole ones, past which
 						the colours (fractions) start) */
 						if (!(x > 0.0f && y > 0.0f && (z == 0.0f || (x >= 1.0f && y >= 1.0f))))
@@ -3722,9 +3749,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					{
 						/* (the detail, then the secondary detail) */
 						if (roles[0] == NONE)
-							roles[0] = b;
+							roles[0] = b, role_index[0] = k;
 						else if (roles[1] == NONE)
-							roles[1] = b;
+							roles[1] = b, role_index[1] = k;
 					}
 				}
 				/* (each kept detail: its scale the template's; one wider than high
@@ -3753,9 +3780,9 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						int swap = getenv("HALO_H2_BLEND_SWAP") != NULL;
 
 						use[0] = roles[swap ? 0 : 1];
-						constant[0] = swap ? 0 : 1;
+						constant[0] = map_order ? role_index[swap ? 0 : 1] : swap ? 0 : 1;
 						use[1] = roles[swap ? 1 : 0];
-						constant[1] = swap ? 1 : 0;
+						constant[1] = map_order ? role_index[swap ? 1 : 0] : swap ? 1 : 0;
 						s->environment_type = roles[0] != NONE && roles[1] != NONE ? 1 : 0;
 					}
 					else if (keep_blend)
@@ -3793,6 +3820,12 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						if (x > y && (x / y == 2.0f || x / y == 4.0f))
 						{
 							tile = (unsigned char)(x / y);
+							x = y;
+						}
+						/* (nearly twice: 03a's sand_grey, 111 by 55) */
+						else if (map_order && x > y && fabsf(x / y - 2.0f) < 0.05f)
+						{
+							tile = 2;
 							x = y;
 						}
 						d = bitmap_for_tiled(build, use[slot], tile);
@@ -4731,6 +4764,193 @@ past 32767 (Sentinel Wall's 42810 edges, Delta Control's) are indices too */
 	return TRUE;
 }
 
+/* (a collision BSP's) bounds of its vertices; FALSE: none */
+H2_ALIGN static boolean collision_bounds(struct region *r, unsigned long field, float low[3], float high[3])
+{
+	long count = (long)read32(region_at(r, field + 12 * 7)), i, k;
+	unsigned long at = count ? read32(region_at(r, field + 12 * 7 + 4)) - r->link : 0;
+
+	for (i = 0; i < count; i++)
+	{
+		unsigned char const *v = region_at(r, at + 16 * (unsigned long)i);
+
+		for (k = 0; k < 3; k++)
+		{
+			float x = readf(v + 4 * k);
+
+			if (!i || x < low[k])
+				low[k] = x;
+			if (!i || x > high[k])
+				high[k] = x;
+		}
+	}
+	return count > 0;
+}
+
+/* two converted collision BSPs of one node (this engine's: one a node)
+made one at field_a: a root node whose plane - across the axis the two lie
+farthest apart along, half way between them - has each on its side (the
+Banshee's hull and its two wing pods, three BSPs of Halo 2's on its hull
+node: the pods were left out, bullets went through the wings). Where the
+two overlap past the plane the other's side is tested alone */
+H2_ALIGN static boolean collision_merge(struct region *r, unsigned long field_a, unsigned long field_b)
+{
+	static unsigned long const sizes[8] = { 12, 16, 8, 8, 20, 12, 24, 16 };
+	long a_count[8], b_count[8], k, i, axis = 0;
+	unsigned long a_at[8], b_at[8], out[8];
+	float a_low[3], a_high[3], b_low[3], b_high[3], gap = -1e30f, split = 0.0f;
+	boolean a_front;
+
+	if (!collision_bounds(r, field_a, a_low, a_high) || !collision_bounds(r, field_b, b_low, b_high))
+		return FALSE;
+	for (k = 0; k < 3; k++)
+	{
+		float g1 = b_low[k] - a_high[k], g2 = a_low[k] - b_high[k];
+
+		if (g1 > gap)
+		{
+			gap = g1;
+			axis = k;
+			split = 0.5f * (a_high[k] + b_low[k]);
+		}
+		if (g2 > gap)
+		{
+			gap = g2;
+			axis = k;
+			split = 0.5f * (b_high[k] + a_low[k]);
+		}
+	}
+	a_front = 0.5f * (a_low[axis] + a_high[axis]) > split;
+	for (k = 0; k < 8; k++)
+	{
+		a_count[k] = (long)read32(region_at(r, field_a + 12 * k));
+		b_count[k] = (long)read32(region_at(r, field_b + 12 * k));
+		a_at[k] = a_count[k] ? read32(region_at(r, field_a + 12 * k + 4)) - r->link : 0;
+		b_at[k] = b_count[k] ? read32(region_at(r, field_b + 12 * k + 4)) - r->link : 0;
+	}
+	/* (new blocks: the root node and the root plane added) */
+	for (k = 0; k < 8; k++)
+	{
+		long count = a_count[k] + b_count[k] + (k <= 1 ? 1 : 0);
+
+		out[k] = region_alloc(r, (unsigned long)count * sizes[k]);
+		if (r->b.failed)
+			return FALSE;
+	}
+	for (k = 0; k < 8; k++)
+	{
+		long first = k == 0 ? 1 : 0;
+
+		if (a_count[k])
+			memcpy(region_at(r, out[k] + sizes[k] * (unsigned long)first), region_at(r, a_at[k]), sizes[k] * (unsigned long)a_count[k]);
+		if (b_count[k])
+			memcpy(region_at(r, out[k] + sizes[k] * (unsigned long)(first + a_count[k])), region_at(r, b_at[k]), sizes[k] * (unsigned long)b_count[k]);
+	}
+#define AT(k, i) (region_at(r, out[k] + sizes[k] * (unsigned long)(i)))
+#define SHIFT(v, offset) ((v) == 0xFFFFFFFFUL ? (v) : (((v) & 0x80000000UL) | (((v) & 0x7FFFFFFFUL) + (unsigned long)(offset))))
+	/* each index of the second's (and the first's nodes) moved past the first's */
+	{
+		long pass;
+
+		for (pass = 0; pass < 2; pass++)
+		{
+			long o[8], node_offset = 1 + (pass ? a_count[0] : 0);
+			long *count = pass ? b_count : a_count;
+
+			for (k = 0; k < 8; k++)
+				o[k] = pass ? a_count[k] : 0;
+			for (i = 0; i < count[0]; i++)
+			{
+				unsigned char *n = AT(0, node_offset + i);
+				unsigned long c;
+				int q;
+
+				write32(n, read32(n) + (unsigned long)o[1]);
+				for (q = 1; q <= 2; q++)
+				{
+					c = read32(n + 4 * q);
+					if (c != 0xFFFFFFFFUL)
+						write32(n + 4 * q, (c & 0x80000000UL) ? SHIFT(c, o[2]) : c + (unsigned long)node_offset);
+				}
+			}
+			for (i = 0; i < count[2]; i++)
+			{
+				unsigned char *l = AT(2, o[2] + i);
+
+				if (read32(l + 4) != 0xFFFFFFFFUL)
+					write32(l + 4, read32(l + 4) + (unsigned long)o[3]);
+			}
+			for (i = 0; i < count[3]; i++)
+			{
+				unsigned char *f = AT(3, o[3] + i);
+				unsigned long c = read32(f + 4);
+
+				write32(f, SHIFT(read32(f), o[1]));
+				write32(f + 4, (c & 0x80000000UL) ? SHIFT(c, o[5]) : c + (unsigned long)o[4]);
+			}
+			for (i = 0; i < count[4]; i++)
+			{
+				unsigned char *n = AT(4, o[4] + i);
+				int q;
+
+				for (q = 0; q < 2; q++)
+				{
+					unsigned long c = read32(n + 12 + 4 * q);
+
+					if (c != 0xFFFFFFFFUL)
+						write32(n + 12 + 4 * q, (c & 0x80000000UL) ? SHIFT(c, o[5]) : c + (unsigned long)o[4]);
+				}
+			}
+			for (i = 0; i < count[5]; i++)
+			{
+				unsigned char *f = AT(5, o[5] + i);
+
+				write32(f, SHIFT(read32(f), o[1]));
+				write32(f + 4, SHIFT(read32(f + 4), o[6]));
+			}
+			for (i = 0; i < count[6]; i++)
+			{
+				unsigned char *e = AT(6, o[6] + i);
+				static long const kinds[6] = { 7, 7, 6, 6, 5, 5 };
+				int q;
+
+				for (q = 0; q < 6; q++)
+					write32(e + 4 * q, SHIFT(read32(e + 4 * q), o[kinds[q]]));
+			}
+			for (i = 0; i < count[7]; i++)
+			{
+				unsigned char *v = AT(7, o[7] + i);
+
+				write32(v + 12, SHIFT(read32(v + 12), o[6]));
+			}
+		}
+	}
+	/* the root: its plane (the axis, at the split) last of the planes */
+	{
+		unsigned char *plane = AT(1, a_count[1] + b_count[1]);
+		unsigned char *root = AT(0, 0);
+		unsigned long a_root = a_count[0] ? 1UL : (a_count[2] ? 0x80000000UL : 0xFFFFFFFFUL);
+		unsigned long b_root = b_count[0] ? (unsigned long)(1 + a_count[0]) : (b_count[2] ? (0x80000000UL | (unsigned long)a_count[2]) : 0xFFFFFFFFUL);
+
+		writef(plane, axis == 0 ? 1.0f : 0.0f);
+		writef(plane + 4, axis == 1 ? 1.0f : 0.0f);
+		writef(plane + 8, axis == 2 ? 1.0f : 0.0f);
+		writef(plane + 12, split);
+		write32(root, (unsigned long)(a_count[1] + b_count[1]));
+		/* (back the plane's negative side, front its positive) */
+		write32(root + 4, a_front ? b_root : a_root);
+		write32(root + 8, a_front ? a_root : b_root);
+	}
+#undef AT
+#undef SHIFT
+	for (k = 0; k < 8; k++)
+	{
+		write32(region_at(r, field_a + 12 * k), (unsigned long)(a_count[k] + b_count[k] + (k <= 1 ? 1 : 0)));
+		write32(region_at(r, field_a + 12 * k + 4), r->link + out[k]);
+	}
+	return TRUE;
+}
+
 /* a converted collision BSP (this engine's, at field of r) moved by t:
 its planes, vertices and its 2D BSPs' lines (each in its reference
 plane's projection: real_math.c's mappings) */
@@ -5013,11 +5233,97 @@ struct tag_ids
 	unsigned long lightmap_bitmap;
 	unsigned long first_shader;
 	unsigned long sky;
-	unsigned long fog;          /* (the water's planar fog tag, 0xFFFFFFFF none) */
+	unsigned long fog;          /* (the first planar fog tag, 0xFFFFFFFF none) */
+	unsigned long fogs[H2_MAXIMUM_PLANAR_FOGS];   /* (each planar fog's tag: build->planar_fogs) */
 };
 
 /* the structure BSP laid out in r (linked where it loads): its header
 first, the tag after it (FALSE: why in the result) */
+/* (a BSP's fog planes - Halo 2's structure BSP at 0x64, 0x18 each: the
+scenario's planar fog palette entry (short), a short, the plane (n, d:
+n.p = d), flags and priority - and the palette entry's fog tag (the
+scenario at 0x348, 16 each, its reference at 4)) */
+enum
+{
+	H2_SBSP_FOG_PLANES = 0x64,
+	H2_FOG_PLANE_SIZE = 0x18,
+	H2_SCENARIO_PLANAR_FOG_PALETTE = 0x348,
+};
+
+/* the planar fog the fog plane's palette entry names, as one of the
+level's (NONE: none usable) */
+H2_ALIGN static long planar_fog_of(struct build *build, short palette)
+{
+	long k;
+
+	for (k = 0; k < build->planar_fog_count; k++)
+	{
+		if (build->planar_fogs[k].palette == palette)
+			return k;
+	}
+	return NONE;
+}
+
+/* the current BSP's fog planes' fogs added to the level's: the water's
+(an "underwater" or "water" fog, the sea this engine's water shader) as
+the water's fog was, and the others - 03a's intro cinematic's cloud deck,
+africa_cinematic - as their tag has them (maximum density at 0x0C, opaque
+distance 0x10, opaque depth 0x14, colour 0x24), where those are usable */
+H2_ALIGN static void planar_fogs_gather(struct build *build)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long plane_count = 0, palette_count = 0, k;
+	unsigned long planes = 0, palette = 0;
+
+	if (getenv("HALO_H2_NO_WATER_FOG") ||
+		!h2_cache_block(cache, build->sbsp + H2_SBSP_FOG_PLANES, H2_FOG_PLANE_SIZE, &plane_count, &planes) || plane_count < 1 ||
+		!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_PLANAR_FOG_PALETTE, 16, &palette_count, &palette))
+	{
+		return;
+	}
+	for (k = 0; k < plane_count && k < H2_MAXIMUM_PLANAR_FOGS; k++)
+	{
+		unsigned char const *p = h2_cache_at(cache, planes + H2_FOG_PLANE_SIZE * k, H2_FOG_PLANE_SIZE);
+		short entry = p ? read16(p) : -1;
+		struct h2_cache_tag fog;
+		long tag;
+		char const *name;
+		unsigned char const *values;
+		long n;
+
+		if (entry < 0 || entry >= palette_count || planar_fog_of(build, entry) != NONE ||
+			build->planar_fog_count >= H2_MAXIMUM_PLANAR_FOGS ||
+			(tag = h2_cache_reference(cache, palette + 16UL * (unsigned long)entry + 4)) == NONE ||
+			!h2_cache_tag_get(cache, tag, &fog) || fog.group_tag != 'fog ' ||
+			(values = h2_cache_at(cache, fog.address, 0x30)) == NULL)
+		{
+			continue;
+		}
+		name = h2_cache_tag_name(cache, tag);
+		n = build->planar_fog_count;
+		build->planar_fogs[n].palette = entry;
+		build->planar_fogs[n].water = strstr(name, "water") != NULL;
+		build->planar_fogs[n].density = readf(values + 0x0C);
+		build->planar_fogs[n].distance = readf(values + 0x10);
+		build->planar_fogs[n].depth = readf(values + 0x14);
+		memcpy(build->planar_fogs[n].color, values + 0x24, 12);
+		if (build->planar_fogs[n].water ? !(build->has_water && build->water_ce) :
+			!(build->planar_fogs[n].density > 0.0f && build->planar_fogs[n].density <= 1.0f &&
+				build->planar_fogs[n].distance > 0.0f && build->planar_fogs[n].depth > 0.0f))
+		{
+			platform_log("h2 level: planar fog %s: not used (density %.2f, %.1f, depth %.1f)", name,
+				build->planar_fogs[n].density, build->planar_fogs[n].distance, build->planar_fogs[n].depth);
+			continue;
+		}
+		platform_log("h2 level: planar fog %ld: %s (palette %d): %s, colour %.3f %.3f %.3f, density %.2f, %.1f, depth %.1f", n,
+			name, entry, build->planar_fogs[n].water ? "water" : "fog", build->planar_fogs[n].color[0], build->planar_fogs[n].color[1],
+			build->planar_fogs[n].color[2], build->planar_fogs[n].density, build->planar_fogs[n].distance, build->planar_fogs[n].depth);
+		build->planar_fog_count++;
+	}
+}
+
 H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h2_cache *cache = build->cache;
@@ -5032,6 +5338,26 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	long *material_first;
 	struct surface_ref **cluster_surfaces;
 	long *cluster_surface_counts;
+
+	/* (its fog planes: Halo 2's index, this engine's - NONE where its fog
+	is not one of the level's) */
+	long h2_plane_count = 0, plane_written = 0;
+	unsigned long h2_planes = 0;
+	short plane_map[H2_MAXIMUM_PLANAR_FOGS];
+
+	for (k = 0; k < H2_MAXIMUM_PLANAR_FOGS; k++)
+		plane_map[k] = -1;
+	if (ids->fog != 0xFFFFFFFFUL &&
+		h2_cache_block(cache, build->sbsp + H2_SBSP_FOG_PLANES, H2_FOG_PLANE_SIZE, &h2_plane_count, &h2_planes))
+	{
+		for (k = 0; k < h2_plane_count && k < H2_MAXIMUM_PLANAR_FOGS; k++)
+		{
+			unsigned char const *p = h2_cache_at(cache, h2_planes + H2_FOG_PLANE_SIZE * k, H2_FOG_PLANE_SIZE);
+
+			if (p && planar_fog_of(build, read16(p)) != NONE)
+				plane_map[k] = (short)plane_written++;
+		}
+	}
 
 	/* the tag's own fields */
 	region_reference(r, root + 0x00, 'bitm', ids->lightmap_bitmap);
@@ -5481,9 +5807,34 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		if (getenv("HALO_H2_DEBUG") && h2)
 			fprintf(stderr, "h2 level: cluster %ld sky %d visible %d (written %d)\n", i, (signed char)h2[0x6C], (signed char)h2[0x6E],
 				read16(o));
-		/* (under the water's fog plane: geometry below it fogged as seen
-		from here - the plane's index with the top bit) */
-		write16(o + 2, ids->fog != 0xFFFFFFFFUL ? (short)0x8000 : -1);
+		/* (a fog plane: what is below it fogged as seen from here - the
+		plane's index with the top bit - in every cluster that is in its fog
+		volume (Halo 2's planar fog designator, 0x70: -1 none, else the
+		plane's index with the top bit - 03a's under-the-sea clusters) or has
+		it in view (its visible fog plane, 0x71), the plane Halo 2's own
+		(bsp_write's plane_map). Halo 2 immerses the camera below a plane only
+		in a designated cluster; this engine would in any with the plane, so a
+		cluster that only sees it - 03a's beach, lower ground than the sea - is
+		marked 'h2fs' (0x14, in its unused bytes): never under it there
+		(scenario.c, structures.c). A BSP with no fog planes has none) */
+		{
+			signed char designator = h2 ? (signed char)h2[0x70] : -1;
+			signed char visible = h2 ? (signed char)h2[0x71] : -1;
+			short plane = designator != -1 ? (short)(designator & 0x7F) : visible != -1 ? (short)(visible & 0x7F) : -1;
+			short written = plane >= 0 && plane < H2_MAXIMUM_PLANAR_FOGS ? plane_map[plane] : -1;
+
+			if (getenv("HALO_H2_DEBUG") && h2 && (designator != -1 || visible != -1))
+				fprintf(stderr, "h2 level: cluster %ld planar fog designator %d visible fog plane %d (written %d)\n", i, designator,
+					visible, written);
+			if (written >= 0)
+			{
+				write16(o + 2, (short)(0x8000 | written));
+				if (designator == -1 && !getenv("HALO_H2_FOG_EVERY_CLUSTER"))
+					write32(o + 0x14, 'h2fs');
+			}
+			else
+				write16(o + 2, -1);
+		}
 		{
 			short sound = h2 ? (short)(h2[0x72] | h2[0x73] << 8) : -1;
 
@@ -5626,28 +5977,35 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			}
 		}
 	}
-	/* the water's planar fog: a plane at its height (up), its region, the
-	palette's fog (Halo 2's underwater fog: what is under the sea fades
-	to its colour with depth) */
-	if (ids->fog != 0xFFFFFFFFUL)
+	/* the BSP's fog planes, Halo 2's (planar_fogs_gather): each its plane,
+	a region of its own, that region's palette entry its fog - the water's
+	(Halo 2's underwater fog: what is under the sea fades to its colour
+	with depth) or another (03a's intro cinematic's cloud deck). A plane
+	whose fog is not one of the level's is left out: plane_map */
+	if (plane_written > 0)
 	{
-		unsigned long planes = region_block(r, root + 0x178, 1, 0x20);
-		unsigned long regions = region_block(r, root + 0x184, 1, 0x28);
-		unsigned long palette = region_block(r, root + 0x190, 1, 0x88);
+		unsigned long planes = region_block(r, root + 0x178, plane_written, 0x20);
+		unsigned long regions = region_block(r, root + 0x184, plane_written, 0x28);
+		unsigned long palette = region_block(r, root + 0x190, plane_written, 0x88);
 
-		if (!r->b.failed)
+		for (k = 0; k < h2_plane_count && k < H2_MAXIMUM_PLANAR_FOGS && !r->b.failed; k++)
 		{
-			unsigned char *o = region_at(r, planes);
+			unsigned char const *p = h2_cache_at(cache, h2_planes + H2_FOG_PLANE_SIZE * k, H2_FOG_PLANE_SIZE);
+			long fog = p ? planar_fog_of(build, read16(p)) : NONE;
+			short n = plane_map[k];
+			unsigned char *o;
 
-			write16(o, 0);
+			if (n < 0 || fog == NONE)
+				continue;
+			o = region_at(r, planes + 0x20UL * (unsigned long)n);
+			write16(o, n);
 			write16(o + 2, -1);
-			writef(o + 4, 0.0f); writef(o + 8, 0.0f); writef(o + 12, 1.0f);
-			writef(o + 16, build->water_height);
-			o = region_at(r, regions);
-			write16(o + 0x24, 0);
+			memcpy(o + 4, p + 4, 16);
+			o = region_at(r, regions + 0x28UL * (unsigned long)n);
+			write16(o + 0x24, n);
 			write16(o + 0x26, -1);
-			memcpy(region_at(r, palette), "water", 6);
-			region_reference(r, palette + 0x20, 'fog ', ids->fog);
+			memcpy(region_at(r, palette + 0x88UL * (unsigned long)n), build->planar_fogs[fog].water ? "water" : "fog", 6);
+			region_reference(r, palette + 0x88UL * (unsigned long)n + 0x20, 'fog ', ids->fogs[fog]);
 		}
 	}
 	/* the runtime decals (0x258): Halo 2's (0xF4, 16 bytes each: position,
@@ -6117,6 +6475,48 @@ enum
 
 H2_ALIGN static void model_add_section(struct build *build, struct section const *s, struct model_made *model);
 H2_ALIGN static void model_finish(struct model_made *model);
+
+/* (a scenario sky's atmospheric fog - Halo 2's sky tag, its block at 0x48,
+0x18 each: colour, maximum density, start distance, opaque distance -: the
+outdoor fog of a cluster that shows it, as this engine's sky's outdoor fog
+is. which as sky_add takes it; FALSE when the sky has none: Zanzibar's) */
+H2_ALIGN static boolean sky_atmospheric_fog(struct build *build, short which, float fog[6])
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario, sky;
+	long count, i, fog_count;
+	unsigned long skies, fogs;
+	unsigned char const *p;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which || which < 0)
+	{
+		return FALSE;
+	}
+	i = which;
+	if (which == 0)
+	{
+		for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+			;
+	}
+	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)i), &sky) ||
+		!h2_cache_block(cache, sky.address + 0x48, 0x18, &fog_count, &fogs) || fog_count < 1 ||
+		(p = h2_cache_at(cache, fogs, 0x18)) == NULL)
+	{
+		return FALSE;
+	}
+	for (i = 0; i < 6; i++)
+		fog[i] = readf(p + 4 * i);
+	/* (sane values only: colour and density 0..1, distances ordered) */
+	for (i = 0; i < 4; i++)
+	{
+		if (!(fog[i] >= 0.0f && fog[i] <= 1.0f))
+			return FALSE;
+	}
+	if (!(fog[4] >= 0.0f && fog[5] > fog[4] && fog[5] < 100000.0f))
+		return FALSE;
+	return TRUE;
+}
 
 H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds, short which)
 {
@@ -8039,6 +8439,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 				if (build->has_water)
 					build->water_cluster = sky_cluster;
 			}
+			planar_fogs_gather(build);
 			/* (the main menu's scene - no water, no rim sampled -: its haze,
 			and what no geometry covers - the frame is cleared to it -, the
 			sky's own colour (its tag's at 0x34), not black where the camera
@@ -8420,6 +8821,9 @@ static struct
 	/* (no stand-in: placed when h2_vehicles.c makes it) */
 	{ "h_turret_ap", 'vehi', "h2\\made only" },
 	{ "c_turret_mp", 'vehi', "h2\\made only" },
+	{ "h_turret_mp", 'vehi', "h2\\made only" },
+	{ "c_turret_ap", 'vehi', "h2\\made only" },
+	{ "cov_guntower_turret", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
@@ -8487,11 +8891,88 @@ static unsigned short h2_vehicle_spawn_flags(unsigned char const *game_types)
 	return (unsigned short)(flags | (flags << 8));
 }
 
+/* Halo 2's netgame placements with no item or vehicle collection - a
+vehicle placed by its classification alone (0x14: 1 primary light land, 2
+secondary light land, 3 primary heavy land, 4 primary flying, 5 secondary
+heavy land, 6 primary turret, 7 secondary turret), which the game variant's
+vehicle set fills ("map default"): Containment's two secondary light land,
+two primary heavy land (all games but CTF) and two secondary turret spots.
+What Halo 2 spawns there by default is not in the tags or the decompilation
+read so far: each classification's vehicle collection's last name here (as
+"multiplayer\single_vehicles\<name>"), none until it is known from MCC.
+HALO_H2_CLASS_VEHICLES="2:ghost,3:wraith,7:c_turret_mp" (a test's) sets
+them */
+static char const *const h2_classification_vehicles[8] =
+{
+	NULL,       /* 0 (weapons) */
+	NULL,       /* 1 primary light land */
+	NULL,       /* 2 secondary light land */
+	NULL,       /* 3 primary heavy land */
+	NULL,       /* 4 primary flying */
+	NULL,       /* 5 secondary heavy land */
+	NULL,       /* 6 primary turret */
+	NULL,       /* 7 secondary turret */
+};
+
+/* a netgame placement's (at placement, its collection's tag collection)
+collection's name: its collection's, else its classification's vehicle
+(h2_classification_vehicles); NULL none */
+H2_ALIGN static char const *h2_netgame_collection_name(struct h2_cache *cache, unsigned long placement, long collection)
+{
+	static char name[96];
+	unsigned char const *p;
+	int classification;
+	char const *vehicle = NULL, *setting = getenv("HALO_H2_CLASS_VEHICLES");
+
+	if (collection != NONE)
+		return h2_cache_tag_name(cache, collection);
+	if (!(p = h2_cache_at(cache, placement + 0x14, 1)))
+		return NULL;
+	classification = p[0];
+	if (classification < 1 || classification > 7)
+		return NULL;
+	vehicle = h2_classification_vehicles[classification];
+	if (setting)
+	{
+		char const *at;
+
+		for (at = setting; at && *at; at = strchr(at, ','), at = at ? at + 1 : NULL)
+		{
+			if (atoi(at) == classification && strchr(at, ':'))
+			{
+				char const *start = strchr(at, ':') + 1;
+				size_t length = strcspn(start, ",");
+
+				snprintf(name, sizeof(name), "multiplayer\\single_vehicles\\%.*s", (int)length, start);
+				return name;
+			}
+		}
+	}
+	if (!vehicle)
+		return NULL;
+	snprintf(name, sizeof(name), "multiplayer\\single_vehicles\\%s", vehicle);
+	return name;
+}
+
 /* the stand-in a Halo 2 collection's name has, NONE if none */
+/* a Halo 2 vehicle's name (its tag's last part) as the kind
+h2_vehicles.c makes of it: the campaign's plasma cannon
+(objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon) is the multiplayer
+one, c_turret_mp; else itself */
+char const *h2_level_vehicle_alias(char const *last)
+{
+	if (last && !strcmp(last, "plasma_cannon"))
+		return "c_turret_mp";
+	return last;
+}
+
 static long netgame_stand_in(char const *name)
 {
 	long i;
 	char const *swap = getenv("HALO_H2_VEHICLE_SWAP");
+
+	if (name && strstr(name, "fixed\\plasma_cannon\\plasma_cannon") && !strstr(name, "\\item\\"))
+		name = "c_turret_mp";
 
 	/* (a test's: HALO_H2_VEHICLE_SWAP="from:to" places a vehicle of collection
 	"to" where the level places "from" - a Spectre where no level has one;
@@ -10775,7 +11256,8 @@ H2_ALIGN static boolean h2_level_build_made(
 			for (i = 0; i < netgame_count; i++)
 			{
 				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
-				long n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				char const *collection_name = h2_netgame_collection_name(build->cache, netgame_items + 0x90 * i, collection);
+				long n = collection_name ? netgame_stand_in(collection_name) : NONE;
 
 				if (n != NONE && netgame_stand_ins[n].group != 'vehi' && stand_in_itmc[n] == NONE)
 					stand_in_itmc[n] = itmc_count++;
@@ -10834,10 +11316,11 @@ H2_ALIGN static boolean h2_level_build_made(
 				starting_count = 0;
 		}
 	}
-	fog_index = build->has_water && build->water_ce && !getenv("HALO_H2_NO_WATER_FOG") ? itmc_first + itmc_count : NONE;
-	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) : NONE;
+	/* (the planar fogs' tags: planar_fogs_gather) */
+	fog_index = build->planar_fog_count > 0 ? itmc_first + itmc_count : NONE;
+	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + build->planar_fog_count : NONE;
 	sky_tag_count = build->sky_count > 1 ? build->sky_count : 1;
-	h2w_first = itmc_first + itmc_count + (fog_index != NONE ? 1 : 0) + (haze_index != NONE ? sky_tag_count : 0);
+	h2w_first = itmc_first + itmc_count + build->planar_fog_count + (haze_index != NONE ? sky_tag_count : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	vessel_first = fx_first + h2_effects_tag_count();
@@ -11003,8 +11486,8 @@ H2_ALIGN static boolean h2_level_build_made(
 				else
 					snprintf(text, sizeof(text), "h2\\%s_sky %ld", h2_cache_name(build->cache), i - haze_index);
 			}
-			else if (i == fog_index)
-				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
+			else if (fog_index != NONE && i >= fog_index && i < fog_index + build->planar_fog_count)
+				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_planar_fog %ld", h2_cache_name(build->cache), i - fog_index);
 			else if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS)
 				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_VESSEL_NAME, i - vessel_first);
 			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS && i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS)
@@ -11418,10 +11901,11 @@ H2_ALIGN static boolean h2_level_build_made(
 			for (i = 0; i < netgame_count; i++)
 			{
 				long collection = h2_cache_reference(build->cache, netgame_items + 0x90 * i + 0x58);
+				char const *collection_name = h2_netgame_collection_name(build->cache, netgame_items + 0x90 * i, collection);
 
-				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				n = collection_name ? netgame_stand_in(collection_name) : NONE;
 				if (getenv("HALO_H2_DEBUG"))
-					platform_log("h2 level: netgame item %ld: %s -> %s", i, collection != NONE ? h2_cache_tag_name(build->cache, collection) : "(none)",
+					platform_log("h2 level: netgame item %ld: %s -> %s", i, collection_name ? collection_name : "(none)",
 						n == NONE ? "no stand-in" : stand_in_kit[n] == NONE ? "stand-in missing" : netgame_stand_ins[n].h2);
 				if (n == NONE || stand_in_kit[n] == NONE)
 					continue;
@@ -11450,8 +11934,9 @@ H2_ALIGN static boolean h2_level_build_made(
 				unsigned char *o;
 
 				unsigned char placement[0x90];
+				char const *collection_name = h2_netgame_collection_name(build->cache, netgame_items + 0x90 * i, collection);
 
-				n = collection != NONE ? netgame_stand_in(h2_cache_tag_name(build->cache, collection)) : NONE;
+				n = collection_name ? netgame_stand_in(collection_name) : NONE;
 				if (!h || n == NONE || stand_in_kit[n] == NONE)
 					continue;
 				/* (its own copy: the reads below may move the cache's pieces) */
@@ -11868,25 +12353,43 @@ H2_ALIGN static boolean h2_level_build_made(
 					write32(region_at(&tags, root - tags.link + 0x30C), read32(time));
 			}
 		}
-		/* the water's fog (this engine's fog: is water, opaque at its depth;
-		Halo 2's underwater fog's colour) */
-		if (fog_index != NONE && !tags.b.failed)
+		/* the planar fogs (this engine's fog tags: planar_fogs_gather) */
 		{
-			unsigned long root = region_alloc(&tags, 0x18C);
-			unsigned char *o;
+			long kf;
 
-			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * fog_index + 20), tags.link + root);
-			region_reference(&tags, root + 0xBC, 'bitm', 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0xF4, 'lsnd', 0xFFFFFFFFUL);
-			region_reference(&tags, root + 0x104, 'snde', 0xFFFFFFFFUL);
-			o = region_at(&tags, root);
-			write16(o, 1);                            /* is water */
-			writef(o + 0x58, 1.0f);                   /* maximum density */
-			writef(o + 0x60, getenv("HALO_H2_WATER_FOG_DISTANCE") ? (float)atof(getenv("HALO_H2_WATER_FOG_DISTANCE")) : 25.0f);
-			writef(o + 0x68, getenv("HALO_H2_WATER_FOG_DEPTH") ? (float)atof(getenv("HALO_H2_WATER_FOG_DEPTH")) : 0.7f);
-			writef(o + 0x78, getenv("HALO_H2_WATER_FOG_RED") ? 1.0f : build->water_fog_color[0]);
-			writef(o + 0x7C, getenv("HALO_H2_WATER_FOG_RED") ? 0.0f : build->water_fog_color[1]);
-			writef(o + 0x80, getenv("HALO_H2_WATER_FOG_RED") ? 0.0f : build->water_fog_color[2]);
+			for (kf = 0; fog_index != NONE && kf < build->planar_fog_count && !tags.b.failed; kf++)
+			{
+				unsigned long root = region_alloc(&tags, 0x18C);
+				unsigned char *o;
+				int c;
+
+				write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (fog_index + kf) + 20), tags.link + root);
+				region_reference(&tags, root + 0xBC, 'bitm', 0xFFFFFFFFUL);
+				region_reference(&tags, root + 0xF4, 'lsnd', 0xFFFFFFFFUL);
+				region_reference(&tags, root + 0x104, 'snde', 0xFFFFFFFFUL);
+				o = region_at(&tags, root);
+				if (build->planar_fogs[kf].water)
+				{
+					/* (the water's: is water, opaque at its depth - this engine's
+					distances, Halo 2's underwater fog's colour) */
+					write16(o, 1);
+					writef(o + 0x58, 1.0f);
+					writef(o + 0x60, getenv("HALO_H2_WATER_FOG_DISTANCE") ? (float)atof(getenv("HALO_H2_WATER_FOG_DISTANCE")) : 25.0f);
+					writef(o + 0x68, getenv("HALO_H2_WATER_FOG_DEPTH") ? (float)atof(getenv("HALO_H2_WATER_FOG_DEPTH")) : 0.7f);
+					for (c = 0; c < 3; c++)
+						writef(o + 0x78 + 4 * c, getenv("HALO_H2_WATER_FOG_RED") ? (c == 0 ? 1.0f : 0.0f) : build->planar_fogs[kf].color[c]);
+				}
+				else
+				{
+					/* (another - a cloud deck: its tag's density, distance, depth
+					and colour) */
+					writef(o + 0x58, build->planar_fogs[kf].density);
+					writef(o + 0x60, build->planar_fogs[kf].distance);
+					writef(o + 0x68, build->planar_fogs[kf].depth);
+					for (c = 0; c < 3; c++)
+						writef(o + 0x78 + 4 * c, build->planar_fogs[kf].color[c]);
+				}
+			}
 		}
 		for (i = 0; i < (long)(sizeof(netgame_stand_ins) / sizeof(netgame_stand_ins[0])) && !tags.b.failed; i++)
 		{
@@ -11974,6 +12477,25 @@ H2_ALIGN static boolean h2_level_build_made(
 				region_reference(&tags, root + 0x10, 'antr', 0xFFFFFFFFUL);
 				region_reference(&tags, root + 0x98, 'fog ', 0xFFFFFFFFUL);
 				o = region_at(&tags, root);
+				/* (the sky's own atmospheric fog where its tag has one -
+				03a's earthcity skies: a thin brown haze, 20 to 60 out, half
+				at most -, else the dome rim's haze) */
+				{
+					float fog[6];
+					short which = build->sky_count >= 1 ? build->sky_h2_index[k4 < build->sky_count ? k4 : 0] : 0;
+
+					if (!getenv("HALO_H2_HAZE_FROM_DOME") && sky_atmospheric_fog(build, which, fog))
+					{
+						for (c = 0; c < 3; c++)
+							writef(o + 0x58 + 4 * c, fog[c]);
+						writef(o + 0x6C, fog[3]);
+						writef(o + 0x70, fog[4]);
+						writef(o + 0x74, fog[5]);
+						platform_log("h2 level: sky %ld (scenario sky %d): its atmospheric fog %.3f %.3f %.3f, density %.2f, %.0f to %.0f",
+							k4, which, fog[0], fog[1], fog[2], fog[3], fog[4], fog[5]);
+						continue;
+					}
+				}
 				if (build->has_haze)
 				{
 					for (c = 0; c < 3; c++)
@@ -13190,6 +13712,8 @@ H2_ALIGN static boolean h2_level_build_made(
 		ids.first_shader = tag_id(shader_first);
 		ids.sky = (sky != NONE && !build->own_sky) || haze_index != NONE ? 0 : 0xFFFFFFFFUL;
 		ids.fog = fog_index != NONE ? tag_id(fog_index) : 0xFFFFFFFFUL;
+		for (k = 0; k < H2_MAXIMUM_PLANAR_FOGS; k++)
+			ids.fogs[k] = fog_index != NONE && k < build->planar_fog_count ? tag_id(fog_index + k) : 0xFFFFFFFFUL;
 		/* (a campaign level's tag data, made now, waits in the spill file
 while its BSPs are made one by one - its room theirs - and comes back
 for their entries) */

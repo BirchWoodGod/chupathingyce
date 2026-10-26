@@ -357,10 +357,9 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 		wd.type = text ? H2_HUD_WIDGET_TEXT : H2_HUD_WIDGET_BITMAP;
 		memcpy(wd.inputs, c + 4, 4);
 		memcpy(wd.draw_flags, c + 8, sizeof(wd.draw_flags));
-		/* (the widgets of what this build has not: the backpack,
-		binoculars, the weak-spot and friendly reticles - not drawn, their
+		/* (the widgets of what this build has not: binoculars, the weak-spot and friendly reticles - not drawn, their
 		bitmaps not carried) */
-		if (strstr(wd.name, "backpack") || strstr(wd.name, "binocular") ||
+		if (strstr(wd.name, "binocular") ||
 			strstr(wd.name, "emblem") || strstr(wd.name, "bomb") || strstr(wd.name, "territory") ||
 			strstr(wd.name, "talking") || strstr(wd.name, "text_chat") ||
 			strstr(wd.name, "weakspot") || strstr(wd.name, "headshot") || strstr(wd.name, "friend") ||

@@ -2452,7 +2452,12 @@ H2_ALIGN static long vehicle_tag_of(struct h2_cache *cache, struct h2_cache_tag 
 	}
 	name = h2_cache_tag_name(cache, tag);
 	last = strrchr(name, '\\');
-	snprintf(ce_name, sizeof(ce_name), "h2\\vehicles\\%s", last ? last + 1 : name);
+	/* (the campaign's plasma cannon: h2_level.c's alias, c_turret_mp) */
+	{
+		extern char const *h2_level_vehicle_alias(char const *last);
+
+		snprintf(ce_name, sizeof(ce_name), "h2\\vehicles\\%s", h2_level_vehicle_alias(last ? last + 1 : name));
+	}
 	if (strstr(ce_name, "_no_flare"))
 		*strstr(ce_name, "_no_flare") = 0;
 	return tag_loaded('vehi', ce_name);

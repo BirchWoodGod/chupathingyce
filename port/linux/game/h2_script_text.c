@@ -107,6 +107,7 @@ static struct
 	long title_start;
 	long objective_until;
 	long objectives_shown;
+	long objectives_finished;  /* (objectives_finish_up_to: the first not finished) */
 	/* how long a new objective shows on the HUD: the HUD globals'
 	objective colours' uptime ticks (Halo 2's 0: none - its objectives are
 	the pause screen's); NONE not read (this file's 6 s) */
@@ -462,6 +463,9 @@ boolean h2_script_text_objective(long n, boolean finished)
 		return TRUE;
 	if (!finished)
 		h2_text.objectives_shown = n + 1;
+	else if (n + 1 > h2_text.objectives_finished)
+		h2_text.objectives_finished = n + 1;
+	platform_log("h2 text: objective %ld %s", n, finished ? "finished" : "shown");
 	snprintf(line, sizeof(line), "%s%s", finished ? "Completed: " : "", text);
 	text_from_utf8(line, h2_text.objective, TEXT_CHARACTERS);
 	h2_text.objective_until = game_time_get() + (h2_text.objective_ticks != NONE ? h2_text.objective_ticks : OBJECTIVE_TICKS);
@@ -472,8 +476,48 @@ boolean h2_script_text_objective(long n, boolean finished)
 void h2_script_text_objectives_clear(void)
 {
 	h2_text.objectives_shown = 0;
+	h2_text.objectives_finished = 0;
 	h2_text.objective[0] = 0;
 	h2_text.objective_until = 0;
+}
+
+/* (the pause, h2_menu.c) the objectives shown so far, a line each (the
+finished ones marked), in ASCII - the font's private characters left out;
+the characters written */
+long h2_script_text_objectives_list(char *out, long out_size)
+{
+	long n, length = 0;
+
+	if (out_size < 1)
+		return 0;
+	out[0] = 0;
+	for (n = 0; h2_text.loaded && n < h2_text.objectives_shown && n < h2_text.objectives_count; n++)
+	{
+		char const *text = string_text(h2_text.objectives_first + n);
+		unsigned char const *c;
+
+		if (!text)
+			continue;
+		if (length && length < out_size - 1)
+			out[length++] = '\n';
+		if (n < h2_text.objectives_finished)
+		{
+			int written = snprintf(out + length, (size_t)(out_size - length), "%s", "(Completed) ");
+
+			length = written > 0 && length + written < out_size ? length + written : out_size - 1;
+		}
+		if (length >= out_size - 1)
+			break;
+		for (c = (unsigned char const *)text; *c && length < out_size - 1; c++)
+		{
+			if (*c < 0x80 && *c != '\r' && *c != '\n')
+				out[length++] = (char)*c;
+			else if (*c == '\n' && length < out_size - 1)
+				out[length++] = ' ';
+		}
+		out[length] = 0;
+	}
+	return length;
 }
 
 /* cinematic_set_title (title): shown, faded in and out as its times say;
@@ -530,6 +574,9 @@ static wchar_t const *button_name(short button)
 }
 
 static void text_line_draw(wchar_t const *text, short x0, short x1, short y, short height, short justification, real alpha);
+/* (a chapter title drawn: text_line_draw's style for it) */
+static boolean text_title_style;
+long tag_loaded(long group_tag, char const *name);
 
 /* a line with button markers: its runs of text and its icons one after
 another, centred (justification 2) or from the left */
@@ -621,6 +668,19 @@ static void text_line_draw(wchar_t const *text, short x0, short x1, short y, sho
 			text_line_icons_draw(text, x0, x1, y, height, justification, alpha);
 			return;
 		}
+	}
+	/* (a chapter title: as MCC's Halo 2 draws it - small, thin, light
+	grey, no shadow -: the menus' small face, pc\h3\font_small, where the
+	map has it; the rest with the HUD's font and a shadow) */
+	if (text_title_style)
+	{
+		long font = tag_loaded('font', "pc\\h3\\font_small");
+
+		color.alpha = alpha, color.red = text_red, color.green = text_green, color.blue = text_blue;
+		bounds.x0 = x0, bounds.x1 = x1, bounds.y0 = y, bounds.y1 = (short)(y + height);
+		draw_string_set_draw_mode(font != NONE ? font : hud_get_font_index(), NONE, justification, 0, &color);
+		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, text);
+		return;
 	}
 	color.alpha = alpha * 0.8f, color.red = 0.0f, color.green = 0.0f, color.blue = 0.0f;
 	bounds.x0 = (short)(x0 + 1), bounds.x1 = (short)(x1 + 1), bounds.y0 = (short)(y + 1), bounds.y1 = (short)(y + height + 1);
@@ -732,13 +792,16 @@ void h2_script_text_draw(short local_player_index)
 			text_red = title->red;
 			text_green = title->green;
 			text_blue = title->blue;
-			if (text_red + text_green + text_blue < 0.05f)
-				text_red = text_green = text_blue = 1.0f;
+			/* (none or white: MCC's light grey) */
+			if (text_red + text_green + text_blue < 0.05f || text_red + text_green + text_blue > 2.9f)
+				text_red = text_green = text_blue = 0.8f;
+			text_title_style = TRUE;
 			if (top < bottom && x0 < right)
 				text_draw(title->text, x0, right, top, height, justification, alpha);
 			else
 				text_draw(title->text, (short)(x0 + width / 8), (short)(x1 - width / 8), (short)(y0 + height * 3 / 5), height, 2, alpha);
 			text_red = text_green = text_blue = 1.0f;
+			text_title_style = FALSE;
 		}
 	}
 	if (cinematic_in_progress())

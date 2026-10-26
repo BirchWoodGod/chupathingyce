@@ -1047,10 +1047,20 @@ static void bsp_switch(short index)
 {
 	boolean switched = FALSE;
 
+	boolean other = index >= 0 && index < bsp_count() && index != global_structure_bsp_index_get();
+
 	if (h2_scripts_globals.bsp_switcher)
 		switched = h2_scripts_globals.bsp_switcher(index);
 	else if (index >= 0 && index < bsp_count() && bsp_count() > 1)
 		switched = index == global_structure_bsp_index_get() || scenario_switch_structure_bsp(index);
+	/* (another BSP loaded: "Loading... done", as Halo 2 says at an area's
+	switch - this engine's HUD's loading message, as its own switch says it) */
+	if (switched && other && index == global_structure_bsp_index_get())
+	{
+		void hud_load(boolean load);
+
+		hud_load(FALSE);
+	}
 	if (!switched)
 		platform_log("h2 scripts: switch_bsp %d asked for, not switched (%d BSPs): remembered for structure_bsp_index", index, bsp_count());
 	h2_scripts_globals.requested_bsp = index;

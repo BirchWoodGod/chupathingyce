@@ -40,6 +40,7 @@ the screen in four mirrored quarters, dim, red).
 #include "memory/data.h"
 #include "render/render_cameras_internal.h"
 #include "h2_projectiles.h"
+#include "cutscene/cinematics.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1481,6 +1482,9 @@ real h2_hud_weapon_icon_draw(long definition_index, real x, real bottom, real he
 /* the HUDs of the unit (unit TRUE) or of the weapon: a weapon's state its
 own, the primary weapon's if it is the unit's right weapon, the
 secondary's if its left */
+/* (the holstered weapon's HUD being drawn: weapon state "backpack") */
+static boolean h2_hud_backpack;
+
 static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *state, long weapon_index, boolean unit, char const *vehicle_owner)
 {
 	long weapon_definition_index = NONE;
@@ -1498,7 +1502,7 @@ static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *stat
 			goto hud_list;
 		definition = weapon_definition_get(weapon->definition_index);
 		weapon_definition_index = weapon->definition_index;
-		state->weapon = (unsigned short)(weapon->object.parent_object_index != NONE &&
+		state->weapon = (unsigned short)(h2_hud_backpack ? 1 << 2 : weapon->object.parent_object_index != NONE &&
 			dual_wield_left_weapon(weapon->object.parent_object_index) == weapon_index ? 1 << 1 : 1 << 0);
 		state->clip = weapon->weapon.magazines[0].rounds_loaded;
 		state->total = weapon->weapon.magazines[0].rounds_total;
@@ -1567,6 +1571,10 @@ hud_list:
 			struct h2_hud_widget const *widget = &h2_hud.widgets[w];
 
 			if (!h2_hud_shown(&widget->file, state))
+				continue;
+			/* (the holstered weapon's HUD: its backpack widgets alone - its
+			icon beside the weapon panel) */
+			if (h2_hud_backpack && !((widget->file.draw_flags[4] | (widget->file.draw_flags[5] << 8)) & (1 << 2)))
 				continue;
 			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 10) == 0)
 				platform_log("h2 hud: %s drawn (unit %04x weapon %04x)", widget->file.name, state->unit, state->weapon);
@@ -1761,6 +1769,25 @@ int h2_hud_draw(
 	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE, NULL);
 	if (left_weapon_index != NONE)
 		h2_hud_draw_huds(local_player_index, &state, left_weapon_index, FALSE, NULL);
+	/* the holstered weapon's icon (its HUD's backpack widget: MCC's small
+	icon beside the weapon panel), not while dual wielding */
+	else
+	{
+		short slot;
+
+		for (slot = 0; slot < (short)NUMBEROF(unit->unit.weapon_object_indices); slot++)
+		{
+			long holstered = unit->unit.weapon_object_indices[slot];
+
+			if (holstered != NONE && holstered != weapon_index)
+			{
+				h2_hud_backpack = TRUE;
+				h2_hud_draw_huds(local_player_index, &state, holstered, FALSE, NULL);
+				h2_hud_backpack = FALSE;
+				break;
+			}
+		}
+	}
 	/* the gun of the vehicle this unit aims (a Ghost's driver, a Warthog's
 	gunner, a turret's): Halo 2's vehicle HUD, its reticle and meters */
 	{

@@ -62,6 +62,7 @@ Halo 2's quaternions turn the other way to this engine's
 #include "items/weapon_definitions.h"
 #include "items/h2_weapon_fields.h"
 #include "h2_damage.h"
+#include "h2_vehicle_damage.h"
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
 #include "objects/damage_effect_definitions.h"
@@ -83,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 78,   /* (78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 84,   /* (84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -2750,7 +2751,7 @@ H2_ALIGN static boolean h2w_animation_decode(struct build *build, unsigned long 
 {
 	struct h2_cache *cache = build->cache;
 	unsigned char const *e = h2_cache_at(cache, entry, 0x60);
-	unsigned long size, address, static_size;
+	unsigned long size, address, static_size, animated_size;
 	unsigned char const *d;
 	long static_flag_bytes, animated_flag_bytes;
 
@@ -2769,8 +2770,16 @@ H2_ALIGN static boolean h2w_animation_decode(struct build *build, unsigned long 
 	{
 		return FALSE;
 	}
+	/* (the data: the static codec, the animated codec - its size at 0x3C -,
+	the static and the animated node flags, then any movement data: the
+	flags are not at the end when the animation moves - frame info, the
+	Elite's single SMG first_person:fire_1 -, as h2_animation.c reads them) */
+	animated_size = read32(e + 0x3C);
 	{
-		unsigned char const *flags = d + size - static_flag_bytes - animated_flag_bytes;
+		unsigned char const *flags =
+			animated_size <= size && static_size + animated_size + static_flag_bytes + animated_flag_bytes <= size ?
+				d + static_size + animated_size :
+				d + size - static_flag_bytes - animated_flag_bytes;
 
 		if (static_size && static_flag_bytes &&
 			!h2w_codec_read(d, size, 0, flags, static_flag_bytes / 3, FALSE, s))
@@ -3799,7 +3808,9 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	for (i = 0; i < 4; i++)
 		w->age_penalties[i] = h2w_read_real(cache, t.address + 0x254 + 4 * i);
 	/* its melee: the damage pyramid (0x1B0 width, 0x1B4 height, 0x1B8
-	depth), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
+	depth: the width and height its extents at that depth in world units -
+	the kit's angles stored as tan(angle) x depth -, used halved over five
+	rays each way as unit_object_type.cpp function_cf3d0 does, units.c), its first hit's damage (0x1BC) and its lunge's (0x1EC) */
 	for (i = 0; i < 3; i++)
 		w->melee_pyramid[i] = h2w_read_real(cache, t.address + 0x1B0 + 4 * i);
 	for (i = 0; i < 2; i++)
@@ -4853,6 +4864,58 @@ H2_ALIGN static long h2w_effect_damage_copy(struct region *r, unsigned long inst
 	return damage_parts;
 }
 
+/* a damage effect's screen flashes Halo 2's: its player responses (0x6C,
+0x4C each: response type - 0 shielded, 1 unshielded, 2 both - at 0, the
+flash's type and priority at 4 and 6, duration 8, fade function 0xC,
+maximum intensity 0x10, colour a r g b 0x14) - the unshielded one this
+engine's screen flash, the shielded one beside it (damage_effect_definitions.h:
+player_effects.c shows it while the shields hold). The stand-in's own
+Halo CE flash is cleared: Halo 2 flashes for these alone (HALO_H2_NO_DAMAGE_FLASH:
+none) */
+H2_ALIGN static void h2w_damage_screen_flashes(struct h2_cache *cache, unsigned long damage, struct region *r, unsigned long root)
+{
+	unsigned long flash = root + offsetof(struct damage_effect_definition, screen_flash);
+	unsigned long shielded = root + offsetof(struct damage_effect_definition, unused1);
+	long count = 0, k;
+	unsigned long responses = 0;
+#define H2W_READ16(a) (h2_cache_at(cache, (a), 2) ? (short)(((unsigned char const *)h2_cache_at(cache, (a), 2))[0] | \
+	((unsigned char const *)h2_cache_at(cache, (a), 2))[1] << 8) : (short)0)
+
+	memset(region_at(r, flash), 0, sizeof(struct screen_flash_definition));
+	memset(region_at(r, shielded), 0, sizeof(struct h2_shielded_screen_flash));
+	if (getenv("HALO_H2_NO_DAMAGE_FLASH") || !h2_cache_block(cache, damage + 0x6C, 0x4C, &count, &responses))
+		return;
+	for (k = 0; k < count && k < 4; k++)
+	{
+		unsigned long e = responses + 0x4C * (unsigned long)k;
+		short response = H2W_READ16(e), type = H2W_READ16(e + 4);
+		unsigned long to[2];
+		int n = 0, i, c;
+
+		if (type <= 0 || type > 6)
+			continue;
+		if (response == 1 || response == 2)
+			to[n++] = flash;
+		if (response == 0 || response == 2)
+		{
+			write32(region_at(r, shielded), H2_SHIELDED_SCREEN_FLASH_MAGIC);
+			to[n++] = shielded + offsetof(struct h2_shielded_screen_flash, screen_flash);
+		}
+		for (i = 0; i < n; i++)
+		{
+			write16(region_at(r, to[i] + offsetof(struct screen_flash_definition, type)), type);
+			write16(region_at(r, to[i] + offsetof(struct screen_flash_definition, priority)), H2W_READ16(e + 6));
+			writef(region_at(r, to[i] + offsetof(struct screen_flash_definition, duration)), h2w_read_real(cache, e + 8));
+			write16(region_at(r, to[i] + offsetof(struct screen_flash_definition, fade_function)), H2W_READ16(e + 0xC));
+			writef(region_at(r, to[i] + offsetof(struct screen_flash_definition, max_intensity)), h2w_read_real(cache, e + 0x10));
+			for (c = 0; c < 4; c++)
+				writef(region_at(r, to[i] + offsetof(struct screen_flash_definition, screen_flash_color) + 4 * (unsigned long)c),
+					h2w_read_real(cache, e + 0x14 + 4 * (unsigned long)c));
+		}
+	}
+#undef H2W_READ16
+}
+
 /* a damage effect in slot: the kit's base (a jpt!; NONE: one of its own,
 its materials all taking damage) with Halo 2's damage_tag's damage (its
 bounds and multipliers h2_damage.c's), radius, impulse and stun */
@@ -4894,6 +4957,7 @@ H2_ALIGN static void h2w_damage_make(struct build *build, struct region *r, unsi
 
 		write32(region_at(r, root + offsetof(struct damage_effect_definition, damage.flags)), (flags & 0x3FF) | ((flags & 2) ? 1UL << 11 : 0));
 	}
+	h2w_damage_screen_flashes(cache, d.address, r, root);
 }
 
 /* a projectile made Halo 2's (its root a copy of the kit's stand-in's): its
@@ -5148,9 +5212,9 @@ H2_ALIGN static void h2w_melee_write(struct build *build, struct region *r, unsi
 		w->lunge_hit[2] > 0.0f ? tag_id(weapon_index + H2W_TAG_LUNGE) : 0xFFFFFFFFUL);
 	flags = read32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)));
 	write32(region_at(r, root + offsetof(struct weapon_definition, weapon.flags)), flags | FLAG(_weapon_h2_melee_bit));
-	platform_log("h2 weapons: %s melee %.0f/%.0f-%.0f, lunge %.0f/%.0f-%.0f, pyramid %.1fx%.1f degrees, %.2f deep", w->name,
+	platform_log("h2 weapons: %s melee %.0f/%.0f-%.0f, lunge %.0f/%.0f-%.0f, pyramid %.3fx%.3f wu at %.2f deep", w->name,
 		w->melee_hit[0], w->melee_hit[1], w->melee_hit[2], w->lunge_hit[0], w->lunge_hit[1], w->lunge_hit[2],
-		w->melee_pyramid[0] * 57.29578f, w->melee_pyramid[1] * 57.29578f, w->melee_pyramid[2]);
+		w->melee_pyramid[0], w->melee_pyramid[1], w->melee_pyramid[2]);
 }
 
 /* the damage root an effect's parts name (the first damage), 0 if none */
@@ -5190,6 +5254,40 @@ H2_ALIGN static unsigned long h2w_effect_damage(struct region *r, unsigned long 
 	return 0;
 }
 
+/* an effect's (a kit tag) damage parts but those naming keep: none */
+H2_ALIGN static void h2w_effect_other_damage_none(struct region *r, unsigned long instances, long effect, long keep)
+{
+	unsigned long root = effect >= 0 ? h2w_root(r, instances, effect) : 0, events;
+	long event_count, e;
+
+	if (!root)
+		return;
+	event_count = (long)read32(region_at(r, root + offsetof(struct effect_definition, events)));
+	events = read32(region_at(r, root + offsetof(struct effect_definition, events) + 4));
+	for (e = 0; e < event_count && events; e++)
+	{
+		unsigned long event = events - r->link + sizeof(struct effect_event_definition) * e;
+		long part_count = (long)read32(region_at(r, event + offsetof(struct effect_event_definition, parts))), p;
+		unsigned long parts = read32(region_at(r, event + offsetof(struct effect_event_definition, parts) + 4));
+
+		for (p = 0; p < part_count && parts; p++)
+		{
+			unsigned long reference = parts - r->link + sizeof(struct effect_part_definition) * p +
+				offsetof(struct effect_part_definition, reference);
+
+			if (read32(region_at(r, reference)) != 'jpt!' || read32(region_at(r, reference + 12)) == 0xFFFFFFFFUL ||
+				(short)read16(region_at(r, reference + 12)) == keep)
+			{
+				continue;
+			}
+			if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_GRENADE_LOG"))
+				fprintf(stderr, "h2 grenade: effect %ld: damage part %d (event %ld part %ld) none\n", effect,
+					(int)(short)read16(region_at(r, reference + 12)), e, p);
+			region_reference(r, reference, 0, 0xFFFFFFFFUL);
+		}
+	}
+}
+
 /* a damage written with Halo 2's: the radii, the damage at the middle (its
 upper bound) and at the edge (its lower bound, this engine's minimum) */
 H2_ALIGN static void h2w_grenade_jpt_write(struct region *r, unsigned long damage_root, struct h2w_grenade_jpt const *j)
@@ -5226,6 +5324,12 @@ H2_ALIGN static void h2w_grenades_write(struct build *build, struct region *r, u
 			if (read32(region_at(r, root + offsetof(struct projectile_definition, projectile.effect) + 12)) == 0xFFFFFFFFUL)
 				effect = NONE;
 			damage_root = h2w_effect_damage(r, instances, effect, &damage_tag);
+			/* (Halo 2's detonation damages once, its explosion's: the
+			kit's effect's other damage parts - the plasma grenade's
+			second, this engine's explosion of 120 and its own multipliers
+			on top of Halo 2's - none) */
+			if (damage_root && !getenv("HALO_H2_GRENADE_PARTS_AS_IS"))
+				h2w_effect_other_damage_none(r, instances, effect, damage_tag);
 		}
 		/* (the stuck damage's tag: the explosion's copy, or an empty one) */
 		attached_root = damage_root ? h2w_tag_copy(r, damage_root, sizeof(struct damage_effect_definition), 'jpt!') :
@@ -5736,7 +5840,14 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				}
 				region_reference(r, at, 'weap', made != NONE ? tag_id(first + made) : 0xFFFFFFFFUL);
 				write16(region_at(r, at + 0x10), made != NONE ? read16(h + (k ? 0x3C : 0x30)) : 0);
-				write16(region_at(r, at + 0x12), made != NONE ? read16(h + (k ? 0x3E : 0x32)) : 0);
+				/* (Halo 2's "rounds total" counts the loaded ones too - its
+				weapons keep total minus loaded unloaded -, this engine's
+				profile the unloaded ones: 03a's battle rifle 36 + 108) */
+				{
+					int unloaded = (short)read16(h + (k ? 0x3E : 0x32)) - (short)read16(h + (k ? 0x3C : 0x30));
+
+					write16(region_at(r, at + 0x12), made != NONE && unloaded > 0 ? unloaded : 0);
+				}
 				platform_log("h2 weapons: campaign start %s: %s", k ? "secondary" : "primary",
 					made != NONE ? name : name ? "(not made here: none)" : "none");
 			}
@@ -6070,8 +6181,11 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 				if (w->barrel_flags & (1UL << k))
 					flags |= 1UL << barrel_bits[k];
 			}
-			/* (Halo 2's latch: one shot a pull) */
-			if (w->trigger_behavior == 1 || w->trigger_behavior == 5)
+			/* (Halo 2's latch: one shot - one burst - a pull; its
+			latch-zoom, 4, the battle rifle's and carbine's, latches too:
+			MCC's battle rifle fires one 3-round burst a pull, held or
+			tapped - the owner's Outskirts footage) */
+			if (w->trigger_behavior == 1 || w->trigger_behavior == 4 || w->trigger_behavior == 5)
 				flags |= FLAG(_weapon_trigger_latched_bit);
 			else
 				flags &= ~FLAG(_weapon_trigger_latched_bit);
