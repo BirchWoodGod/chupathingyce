@@ -8999,7 +8999,8 @@ static char const *lan_map_title(char const *map)
 		if (leaf && !_stricmp(leaf + 1, map))
 			return h3_level_names[index];
 	}
-	return map;
+	/* (a Halo 2 level: its own title, from this machine's copy of it) */
+	return custom_edition_maps_level_title(map);
 }
 
 /* the browser's games: the System Link list's, as the online browser's

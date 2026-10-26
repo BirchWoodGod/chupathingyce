@@ -10880,11 +10880,38 @@ H2_ALIGN static void kit_compact_free(struct kit_compact *c)
 
 /* ---------- public code */
 
+/* whether a level's name is a plain file name - letters, digits, '_',
+'-' and '.' but never "..", at most 63 of them: never a path. A name
+another machine sends (a host's game settings, a listing) reaches the
+functions that open maps_directory/name.map */
+H2_ALIGN boolean h2_level_name_plain(
+	char const *name)
+{
+	long k;
+
+	if (!name || !name[0] || strstr(name, ".."))
+		return FALSE;
+	for (k = 0; name[k]; k++)
+	{
+		char c = name[k];
+
+		if (k >= 63 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+			c == '.'))
+		{
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 H2_ALIGN boolean h2_level_is_halo2_map(
 	char const *maps_directory,
 	char const *name)
 {
 	char path[512];
+
+	if (!h2_level_name_plain(name))
+		return FALSE;
 
 	snprintf(path, sizeof(path), "%s%s.map", maps_directory, name);
 	return h2_cache_file_is_halo2(path);
@@ -15203,6 +15230,8 @@ H2_ALIGN unsigned long h2_level_network_identity(
 	FILE *file;
 	unsigned long i;
 
+	if (!h2_level_name_plain(name))
+		return 0;
 	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
 	file = fopen(source, "rb");
 	if (!file)
@@ -15246,6 +15275,14 @@ H2_ALIGN boolean h2_level_cache_path(
 	char source[512];
 	unsigned long source_size = 0;
 
+	/* (a name from another machine: a plain file name, never a path - the
+	level is made at t:\\h2\\<name>.map) */
+	if (!h2_level_name_plain(name))
+	{
+		memset(result, 0, sizeof(*result));
+		snprintf(result->why, sizeof(result->why), "its name is not a plain file name");
+		return FALSE;
+	}
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);

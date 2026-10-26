@@ -1790,6 +1790,9 @@ struct rt_squad
 	signed char location_seats[MAXIMUM_CE_STARTING_LOCATIONS];
 	real location_yaws[MAXIMUM_CE_STARTING_LOCATIONS];
 	long last_vehicle;    /* the vehicle its last placement made (gunners and passengers ride it) */
+	/* (a location of a vehicle and no one - seat type 6, "no driver": 06b's
+	Spectre and Ghosts the Arbiter takes) the vehicle placed there, empty */
+	long location_objects[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* the reference frame each location is in (NONE: the world's) */
 	short location_frames[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* (its placement scripts: each location's command script, else the
@@ -2677,6 +2680,8 @@ H2_ALIGN void h2_ai_map_loaded(
 				location_count = 0;
 			s->location_count = (short)MIN(location_count, MAXIMUM_CE_STARTING_LOCATIONS);
 			s->last_vehicle = NONE;
+			for (k = 0; k < MAXIMUM_CE_STARTING_LOCATIONS; k++)
+				s->location_objects[k] = NONE;
 			s->script = command_script_valid(cache, &scenario, (char const *)squad + 0x50, get16(squad + 0x70));
 			for (k = 0; k < s->location_count; k++)
 			{
@@ -3365,6 +3370,45 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			platform_log("h2 ai: %s: weapon label '%s', the graph's %s", s->name, label, types);
 		}
 	}
+	/* (its locations of a vehicle and no one: the vehicle alone, empty -
+	Halo 2's "no driver" seat type with no character; at most its count's
+	when one is given) */
+	{
+		short k, made = 0, first = location != NONE ? location : 0, end = location != NONE ? location + 1 : s->location_count;
+
+		for (k = first; k < end && k < s->location_count; k++)
+		{
+			struct object_placement_data placement;
+			real_point3d at = s->locations[k];
+			long vehicle;
+
+			if (s->location_seats[k] != 6 || s->location_vehicles[k] == NONE || (count >= 0 && location == NONE && made >= count))
+				continue;
+			if (s->location_objects[k] != NONE && object_try_and_get(s->location_objects[k]) &&
+				object_get(s->location_objects[k])->definition_index == s->location_vehicles[k])
+			{
+				continue;
+			}
+			if (s->location_frames[k] != NONE && !frame_transform(s->location_frames[k], &at))
+				continue;
+			object_placement_data_new(&placement, s->location_vehicles[k], NONE);
+			placement.position = at;
+			placement.position.z += 0.25f;
+			placement.forward.i = (real)cos(s->location_yaws[k]);
+			placement.forward.j = (real)sin(s->location_yaws[k]);
+			placement.forward.k = 0.0f;
+			placement.up.i = placement.up.j = 0.0f;
+			placement.up.k = 1.0f;
+			vehicle = object_new(&placement);
+			s->location_objects[k] = vehicle;
+			if (vehicle == NONE)
+				continue;
+			made++;
+			rt.vehicles_made++;
+			if (getenv("HALO_H2_AI_DEBUG"))
+				platform_log("h2 ai: %s location %d: %s placed, empty (no driver)", s->name, k, tag_get_name(s->location_vehicles[k]));
+		}
+	}
 	if (placed && s->order == NONE)
 	{
 		short order = s->initial_order, at = s->parent, depth = 0;
@@ -3805,6 +3849,26 @@ H2_ALIGN static void ai_get_object_evaluate(short function_index, long thread_in
 		struct object_datum *object = object_get(result);
 
 		result = object->object.parent_object_index;
+	}
+	/* (no one there: the empty vehicle its location placed - squad_place) */
+	if (result == NONE && function && !strncmp(function->name, "ai_vehicle_get", 14) && a[0] != NONE &&
+		((unsigned long)a[0] >> 30) != 2 && a[0] != RT_AI_CURRENT_ACTOR && a[0] != RT_AI_CURRENT_SQUAD && ai_actor_of(a[0]) == NONE)
+	{
+		short squads[MAXIMUM_SQUADS], squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS), i, q;
+
+		for (i = 0; i < squad_count && result == NONE; i++)
+		{
+			struct rt_squad *s = &rt.squads[squads[i]];
+
+			for (q = 0; q < s->location_count && result == NONE; q++)
+			{
+				if ((((unsigned long)a[0] >> 30) != 3 || q == (short)(a[0] & 0xFFFF)) && s->location_objects[q] != NONE &&
+					object_try_and_get(s->location_objects[q]) && object_get(s->location_objects[q])->definition_index == s->location_vehicles[q])
+				{
+					result = s->location_objects[q];
+				}
+			}
+		}
 	}
 	hs_return(thread_index, result);
 }
@@ -6756,6 +6820,17 @@ H2_ALIGN void h2_ai_update(
 							actor->control.current_fire_target_visible, actor->output.control_flags, actor->output.analog_primary_trigger,
 							weapon != NONE && object_try_and_get(weapon) ? tag_get_name(object_get(weapon)->definition_index) : "none",
 							u->object.body_vitality, u->object.shield_vitality);
+						if (actor->input.vehicle_index != NONE && object_try_and_get(actor->input.vehicle_index))
+						{
+							struct unit_datum *v = unit_get(actor->input.vehicle_index);
+
+							platform_log("h2 ai:     in %s: driver type %d, gunner %d (the vehicle's driver %lx gunner %lx, this %lx), its weapon %s",
+								tag_get_name(v->definition_index), actor->input.vehicle_driver_type, actor->input.vehicle_gunner,
+								v->unit.driver_object_index, v->unit.gunner_object_index, actor->meta.unit_index,
+								unit_inventory_get_weapon(actor->input.vehicle_index, (word)v->unit.current_weapon_index) != NONE ?
+								tag_get_name(object_get(unit_inventory_get_weapon(actor->input.vehicle_index,
+								(word)v->unit.current_weapon_index))->definition_index) : "none");
+						}
 					}
 					{
 						long players[4];
