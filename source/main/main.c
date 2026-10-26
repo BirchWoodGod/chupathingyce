@@ -4874,6 +4874,15 @@ static void main_test_commands_update(
 
 			hs_runtime_log_threads();
 		}
+		/* "@particles": the live particles counted by tag (particles.c) */
+		else if (!strcmp(commands[index].command, "@particles"))
+		{
+			void halo_particles_census(void);
+			void halo_particle_systems_census(void);
+
+			halo_particles_census();
+			halo_particle_systems_census();
+		}
 		else if (!strcmp(commands[index].command, "@census"))
 		{
 			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",

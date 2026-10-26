@@ -2226,6 +2226,37 @@ H2_ALIGN static void unit_set_active_camo_evaluate(short function_index, long th
 	hs_return(thread_index, 0);
 }
 
+/* interpolator_start (name value seconds): Halo 2's scenario interpolators
+drive its screen effects - 03a's, 04a's and 07a's "blurry_vision", their
+effects\screen_effects\blur (a convolution of 8 at half resolution): this
+engine's cinematic screen effect's blur, from where it is to the value over
+the seconds. HALO_H2_NO_SCREEN_BLUR: none (as before) */
+void rasterizer_screen_effect_start(boolean clear);
+void rasterizer_screen_effect_set_convolution(short convolution_extra_passes, short convolution_type, real convolution_radius_lower_bound,
+	real convolution_radius_upper_bound, real convolution_time);
+
+H2_ALIGN static void interpolator_start_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	static real blur;
+	long *a = arguments_get(function_index, thread_index, initialize);
+	char const *name;
+
+	if (!a)
+		return;
+	name = a[0] ? (char const *)a[0] : "";
+	if (!getenv("HALO_H2_NO_SCREEN_BLUR") && (strstr(name, "blur") || strstr(name, "vision")))
+	{
+		real target = PIN(argument_real(a, 1), 0.f, 1.f) * 4.f;
+		real seconds = argument_real(a, 2);
+
+		rasterizer_screen_effect_start(FALSE);
+		rasterizer_screen_effect_set_convolution(1, 1, blur, target, seconds > 0.f ? seconds : 0.f);
+		blur = target;
+		platform_log("h2 scripts: interpolator %s to %.2f over %.2f s: the screen's blur %.2f", name, argument_real(a, 1), seconds, target);
+	}
+	hs_return(thread_index, 0);
+}
+
 H2_ALIGN static void cheat_camouflage_by_player_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
@@ -2526,6 +2557,7 @@ static struct native_function const native_functions[] =
 	{ "object_set_shield_stun_infinite", _hs_type_void, object_shield_stun_infinite_evaluate, 1, { _hs_type_object } },
 	{ "object_destroy_type_mask", _hs_type_void, object_destroy_type_mask_evaluate, 1, { _hs_type_long_integer } },
 	{ "unit_set_active_camo", _hs_type_void, unit_set_active_camo_evaluate, 3, { _hs_type_unit, _hs_type_boolean, _hs_type_real } },
+	{ "interpolator_start", _hs_type_void, interpolator_start_evaluate, 3, { _hs_type_string, _hs_type_real, _hs_type_real } },
 	{ "cheat_active_camouflage_by_player", _hs_type_void, cheat_camouflage_by_player_evaluate, 2, { _hs_type_short_integer, _hs_type_boolean } },
 	{ "unit_has_weapon", _hs_type_boolean, unit_has_weapon_evaluate, 2, { _hs_type_unit, _hs_type_object_definition } },
 	{ "device_group_set", _hs_type_boolean, device_group_set_evaluate, 3, { _hs_type_device, _hs_type_device_group, _hs_type_real } },
@@ -2649,7 +2681,7 @@ static char const *const no_op_prefixes[] =
 	/* (weather, flocks, training hints, movies and the outro: none here;
 	the warthog's chaingun light, a debug drop, screen interpolators) */
 	"weather_", "flock_", "player_training_activate_", "cinematic_start_movie", "cinematic_outro_start",
-	"cinematic_set_far_clip_distance", "weapon_enable_warthog_chaingun_light", "drop", "interpolator_start",
+	"cinematic_set_far_clip_distance", "weapon_enable_warthog_chaingun_light", "drop",
 	"game_can_use_flashlights",
 };
 
