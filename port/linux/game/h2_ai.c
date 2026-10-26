@@ -2197,8 +2197,10 @@ colours (object 0xAC, 0x10 each: initial permutations at 0, 0x20 each -
 weight, lower and upper colour, the variant's name) whose permutations
 name the variant (else those naming none), one at random by weight, a
 colour between its bounds - an Elite major's red, a Jackal major's
-orange. Halo 2's first (primary) colour is this engine's third (C), the
-one the made bipeds' model shaders change (h2_biped.c) */
+orange. Halo 2's primary and secondary colours are this engine's C and D,
+as h2_biped.c writes the bipeds' change colours and objects.c picks them
+for a placement's variant (this, for a variant chosen after the object is
+made: an AI's character's) */
 H2_ALIGN static void variant_change_colours(struct object_datum *object, short biped, char const *variant)
 {
 	struct h2_cache *cache = h2_scripts_cache();
@@ -2211,8 +2213,10 @@ H2_ALIGN static void variant_change_colours(struct object_datum *object, short b
 	{
 		return;
 	}
-	for (i = 0; i < count && i < 1; i++)
+	for (i = 0; i < count && i < 2; i++)
 	{
+		short slot = i == 0 ? _object_change_color_c : _object_change_color_d;
+
 		long permutation_count, k, pass;
 		unsigned long permutations;
 		float total = 0.0f, pick;
@@ -2253,9 +2257,9 @@ H2_ALIGN static void variant_change_colours(struct object_datum *object, short b
 				continue;
 			}
 			a = real_random_range(0.0f, 1.0f);
-			object->object.base_change_colors[_object_change_color_c].red = readf(cache, at + 4) + a * (readf(cache, at + 0x10) - readf(cache, at + 4));
-			object->object.base_change_colors[_object_change_color_c].green = readf(cache, at + 8) + a * (readf(cache, at + 0x14) - readf(cache, at + 8));
-			object->object.base_change_colors[_object_change_color_c].blue = readf(cache, at + 0xC) + a * (readf(cache, at + 0x18) - readf(cache, at + 0xC));
+			object->object.base_change_colors[slot].red = readf(cache, at + 4) + a * (readf(cache, at + 0x10) - readf(cache, at + 4));
+			object->object.base_change_colors[slot].green = readf(cache, at + 8) + a * (readf(cache, at + 0x14) - readf(cache, at + 8));
+			object->object.base_change_colors[slot].blue = readf(cache, at + 0xC) + a * (readf(cache, at + 0x18) - readf(cache, at + 0xC));
 			break;
 		}
 	}
@@ -2292,7 +2296,12 @@ H2_ALIGN void h2_ai_object_variant(
 
 			object->object.region_permutations[v->regions[r].region] = (byte)v->regions[r].choices[k];
 		}
-		variant_change_colours(object, b, v->name);
+		/* (not the players' Spartan and Elite: their colours the players') */
+		if (b >= H2_BIPED_FIRST_CAMPAIGN)
+		{
+			object->object.variant_number = (short)(chosen + 1);
+			variant_change_colours(object, b, v->name);
+		}
 		rt_variants_applied++;
 	}
 }
