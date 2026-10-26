@@ -5690,6 +5690,8 @@ H2_ALIGN static short cluster_base_sky(struct build *build, unsigned char const 
 colour at 4, maximum density 0x18, start 0x1C, opaque distance 0x20; a
 cluster with none takes its sky's): the jungles', swamps', canyons' and
 labs' thick fog. NONE: none, or one past the table */
+H2_ALIGN static boolean sky_atmospheric_fog(struct build *build, short which, float fog[6]);
+
 H2_ALIGN static long cluster_fog_sky(struct build *build, unsigned char const *h2, boolean add)
 {
 	struct h2_cache *cache = build->cache;
@@ -5701,18 +5703,36 @@ H2_ALIGN static long cluster_fog_sky(struct build *build, unsigned char const *h
 	unsigned char const *e;
 	float fog[6];
 
-	if (entry < 0 || getenv("HALO_H2_NO_CLUSTER_FOG") ||
-		!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
-		!h2_cache_block(cache, scenario.address + 0x340, 0xF4, &count, &palette) || entry >= count ||
-		(e = h2_cache_at(cache, palette + 0xF4UL * (unsigned long)entry, 0x24)) == NULL)
-	{
+	if (getenv("HALO_H2_NO_CLUSTER_FOG") || !h2)
 		return NONE;
+	if (entry < 0)
+	{
+		/* (no fog of its own: its sky's (0x6C) - which the sky drawn, its
+		visible sky (0x6E), is not always: 06b's swamp shows the open sky
+		and is fogged by its dark one's thick fog) */
+		signed char sky = (signed char)h2[0x6C], visible = (signed char)h2[0x6E];
+
+		if (sky < 0 || visible < 0 || sky == visible || getenv("HALO_H2_FOG_FROM_VISIBLE_SKY") ||
+			!sky_atmospheric_fog(build, sky, fog))
+		{
+			return NONE;
+		}
+		entry = (signed char)(64 + sky);
 	}
-	for (k = 0; k < 3; k++)
-		fog[k] = readf(e + 4 + 4 * k);
-	fog[3] = readf(e + 0x18);
-	fog[4] = readf(e + 0x1C);
-	fog[5] = readf(e + 0x20);
+	else
+	{
+		if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+			!h2_cache_block(cache, scenario.address + 0x340, 0xF4, &count, &palette) || entry >= count ||
+			(e = h2_cache_at(cache, palette + 0xF4UL * (unsigned long)entry, 0x24)) == NULL)
+		{
+			return NONE;
+		}
+		for (k = 0; k < 3; k++)
+			fog[k] = readf(e + 4 + 4 * k);
+		fog[3] = readf(e + 0x18);
+		fog[4] = readf(e + 0x1C);
+		fog[5] = readf(e + 0x20);
+	}
 	/* (a usable one: some density and colour - 04b's patchy-only entry, all
 	zero, is none) */
 	if (!(fog[3] > 0.0f && fog[3] <= 1.0f && fog[5] > fog[4] && fog[5] < 100000.0f && fog[4] > -1000.0f))
