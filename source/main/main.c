@@ -5754,6 +5754,22 @@ static void main_test_commands_update(
 			else
 				platform_log("test command: bipedcam: no biped");
 		}
+		/* "@bipedfind text": @bipedcam's biped the first whose tag's name has
+		text in it (one the level or its scripts made) */
+		else if (!strncmp(commands[index].command, "@bipedfind ", 11))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			main_test_biped = NONE;
+			object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL && main_test_biped == NONE)
+			{
+				if (strstr(tag_get_name(object->definition_index), commands[index].command + 11))
+					main_test_biped = iterator.index;
+			}
+			platform_log("test command: bipedfind %s: %08lx", commands[index].command + 11, (unsigned long)main_test_biped);
+		}
 		/* "@bipedgone": the last biped @biped made deleted */
 		else if (!strcmp(commands[index].command, "@bipedgone"))
 		{
@@ -6239,12 +6255,25 @@ static void main_test_commands_update(
 			}
 			if (name[0])
 			{
+				/* (a Halo 2 level's own weapon first - h2\\weapons\\needler -, else
+				the first so named: the kit's stand-in weapons\\needler\\needler has
+				no models there, an empty first person) */
 				tag_iterator_new(&tags, 'weap');
-				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				while ((tag_index = tag_iterator_next(&tags)) != NONE)
 				{
 					if (strstr(tag_get_name(tag_index), name))
-						definition_index = tag_index;
+					{
+						if (!strncmp(tag_get_name(tag_index), "h2\\", 3))
+						{
+							definition_index = tag_index;
+							break;
+						}
+						if (definition_index == NONE)
+							definition_index = tag_index;
+					}
 				}
+				if (definition_index != NONE)
+					platform_log("test command: weapon %s", tag_get_name(definition_index));
 			}
 			data_iterator_new(&iterator, player_data);
 			while (definition_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
