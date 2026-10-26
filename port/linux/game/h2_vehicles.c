@@ -286,6 +286,8 @@ static struct h2v_seat_name const h2v_pelican_seats[] = { { "G-driver", "pelican
 static struct h2v_seat_name const h2v_throne_seats[] = { { "G-driver", "throne_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d", NULL }, { NULL, NULL, NULL } };
 static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
+/* (the campaign's mounted machine gun - Outskirts' -, objects\weapons\fixed\h_turret_mp) */
+static struct h2v_seat_name const h2v_machine_gun_seats[] = { { "W-gunner", "h_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
 
 static struct h2v_seat_name const h2v_scorpion_seats[] =
 {
@@ -414,6 +416,17 @@ static struct h2v_kind
 		},
 		"objects\\weapons\\fixed\\plasma_cannon\\plasma_cannon", FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE,
 		h2v_plasma_cannon_seats, TRUE,
+	},
+	{
+		/* (the mounted machine gun the campaign places - Outskirts' plaza
+		and courtyards -: the plasma cannon's kind, Halo 2's own rig,
+		collision and seat camera) */
+		"h_turret_mp", "vehicles\\warthog\\warthog", h2v_plasma_cannon_skeleton, 18, h2v_plasma_cannon_names,
+		{
+			{ "objects\\weapons\\fixed\\h_turret_mp\\h_turret_mp", { 0.0f, 0.0f, 0.0f } },
+		},
+		"objects\\weapons\\fixed\\h_turret_mp\\h_turret_mp", FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE,
+		h2v_machine_gun_seats, TRUE,
 	},
 };
 
@@ -2588,7 +2601,7 @@ H2_ALIGN static unsigned long h2v_instance_id(struct region *r, unsigned long in
 plasma cannon): type 6, fixed, its gunner's seat alone */
 H2_ALIGN static boolean h2v_turret(struct h2v_vehicle const *v)
 {
-	return !strcmp(v->name, "h_turret_ap") || !strcmp(v->name, "c_turret_mp");
+	return !strcmp(v->name, "h_turret_ap") || !strcmp(v->name, "c_turret_mp") || !strcmp(v->name, "h_turret_mp");
 }
 
 /* whether the vehicle has its own collision model and seat camera (its
