@@ -237,6 +237,7 @@ int h2_hud_motion_sensor(real *range, real *minimum_speed)
 struct h2_hud_state
 {
 	unsigned short unit;        /* draw flags' unit bits */
+	real camo;                  /* (the camouflage meter's: 1 full) */
 	unsigned char extra;
 	/* (its bits 0x100 a lockable target in the reticle, 0x200 locking,
 	0x400 locked: the rocket launcher's lock, h2_projectiles.c) */
@@ -325,6 +326,9 @@ static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
 		case 0x01: return 1.0f;
 		case 0x10: case 0x16: return state->shield;
 		case 0x11: return state->body;
+		/* (the Arbiter's camouflage meter, "unit camo value": its energy -
+		full while he is seen; this engine's camouflage drawing it down) */
+		case 0x18: return state->camo;
 		case 0x14: return (real)state->frag_count;
 		case 0x15: return (real)state->plasma_count;
 		case 0x31: return (real)state->clip;
@@ -1639,7 +1643,9 @@ hud_list:
 			if (h2_hud_backpack && !((widget->file.draw_flags[4] | (widget->file.draw_flags[5] << 8)) & (1 << 2)))
 				continue;
 			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 10) == 0)
-				platform_log("h2 hud: %s drawn (unit %04x weapon %04x)", widget->file.name, state->unit, state->weapon);
+				platform_log("h2 hud: %s drawn (unit %04x weapon %04x; type %d shader %d inputs %02x %02x %02x %02x special %ld)", widget->file.name,
+					state->unit, state->weapon, widget->file.type, widget->file.shader, widget->file.inputs[0], widget->file.inputs[1],
+					widget->file.inputs[2], widget->file.inputs[3], (long)widget->file.special);
 			if (widget->file.type == H2_HUD_WIDGET_TEXT)
 				h2_hud_draw_text(local_player_index, widget, state);
 			else
@@ -1779,6 +1785,7 @@ int h2_hud_draw(
 		(unit->object.shield_stun_ticks == 0 && unit->object.shield_vitality < 1.0f))
 		state.shield_flash = 2;
 	state.body = unit->object.body_vitality;
+	state.camo = 1.0f - PIN(unit->unit.active_camouflage, 0.0f, 1.0f);
 	/* (tests: HALO_H2_VITALITY_LOG, the player's shield and body each 2 s) */
 	if (getenv("HALO_H2_VITALITY_LOG") && (game_time_get() % 60) == 0)
 		platform_log("h2 hud: tick %ld shield %.3f body %.3f (stun %d)", (long)game_time_get(), unit->object.shield_vitality,
