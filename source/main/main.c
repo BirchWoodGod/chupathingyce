@@ -2678,6 +2678,20 @@ static void main_won_map_private(
 void main_set_map_name(
 	char const *map_name)
 {
+#ifdef HALO_LINUX
+	/* port: a campaign level of the Xbox's the machine has no map for, in the
+	Halo content folder (MCC's), as the classic menus' level lists and the
+	new campaign name them (custom_edition_cache.c) */
+	{
+		extern boolean custom_edition_cache_campaign_level_translate(char const *level_name, char *out, long out_size);
+		char translated[64];
+
+		if (map_name && custom_edition_cache_campaign_level_translate(map_name, translated, sizeof(translated)))
+		{
+			map_name = translated;
+		}
+	}
+#endif
 	main_globals.want_to_be_at_main_menu = FALSE;
 	csstrncpy(main_globals.soloplayer_map_name, map_name, NUMBEROF(main_globals.soloplayer_map_name) - 1);
 	main_globals.soloplayer_map_name[NUMBEROF(main_globals.soloplayer_map_name) - 1] = 0;
@@ -5026,6 +5040,24 @@ static void main_test_commands_update(
 
 			platform_test_key(commands[index].command + 5);
 		}
+		/* (@hold NAME MS: a key, mouse button or wheel notch held for MS
+		milliseconds - "Mouse Left 300", "G 200" -, the keyboard and mouse's
+		bindings: run_pc_controls_test.sh; the desktop's) */
+#ifndef HALO_ANDROID
+		else if (!strncmp(commands[index].command, "@hold ", 6))
+		{
+			int platform_test_input_hold(char const *name, int milliseconds);
+			char name[64];
+			char const *last = strrchr(commands[index].command + 6, ' ');
+
+			if (last)
+			{
+				snprintf(name, sizeof(name), "%.*s", (int)(last - (commands[index].command + 6)),
+					commands[index].command + 6);
+				platform_test_input_hold(name, atoi(last + 1));
+			}
+		}
+#endif
 #endif
 		else if (!strcmp(commands[index].command, "@seat"))
 		{
@@ -6143,8 +6175,19 @@ static void main_test_commands_update(
 			struct tag_iterator iterator;
 			long tag_index;
 
-			name[0] = '\0';
-			sscanf(commands[index].command + 7, "%127s %ld", name, &wanted);
+			/* (the name is all of it but a trailing number, so a name with
+			spaces ("sound\sfx\weapons\assault rifle\fire") can be named) */
+			strncpy(name, commands[index].command + 7, sizeof(name) - 1);
+			name[sizeof(name) - 1] = '\0';
+			{
+				char *last_space = strrchr(name, ' ');
+				char *end;
+
+				if (last_space && last_space[1] && (wanted = strtol(last_space + 1, &end, 10), !*end))
+					*last_space = '\0';
+				else
+					wanted = 0;
+			}
 			tag_iterator_new(&iterator, 'snd!');
 			while ((tag_index = tag_iterator_next(&iterator)) != NONE)
 			{
@@ -6676,6 +6719,7 @@ void main_loop(
 			tag table grown, between frames: scene_packs.c) */
 			void scene_packs_update(void);
 			void player_models_update(void);
+			void player_cosmetics_update(void);
 			void forge_net_frame(void);
 			void game_rules_net_frame(void);
 
@@ -6690,6 +6734,9 @@ void main_loop(
 			looked through once, the settings panel's choice taken:
 			player_models.c) */
 			player_models_update();
+			/* (the settings panel's armour and visor colours taken:
+			player_cosmetics.c) */
+			player_cosmetics_update();
 		}
 		main_host_commands_update();
 		{
@@ -6757,6 +6804,13 @@ void main_loop(
 
 			if (main_globals.want_to_be_at_main_menu)
 			{
+#ifdef HALO_LINUX
+				/* port: a game left with the menus' live background chosen
+				fades to black first (port/linux/game/menu_backdrop.c) */
+				int menu_backdrop_leave_hold(void);
+
+				if (!menu_backdrop_leave_hold())
+#endif
 				main_menu_load();
 			}
 

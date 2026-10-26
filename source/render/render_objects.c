@@ -423,6 +423,7 @@ struct render_lighting *object_get_cached_render_lighting(
 in the frames fine_profile.h picks (HALO_PROFILE_SAMPLE) */
 #include <stdlib.h>
 #include "fine_profile.h"
+#include "player_cosmetics.h"
 void platform_log(const char *format, ...);
 void halo_render_model_profile_report(unsigned long frames);
 enum
@@ -558,7 +559,8 @@ static int render_object_shadow_quality(
 
 	if (quality < 0 || settings_seen != halo_settings_generation)
 	{
-		const char *setting = getenv("HALO_VITA_SHADOWS");
+		extern char const *menu_backdrop_render_setting(char const *variable); /* (the live backdrop's own quality: menu_backdrop.c) */
+		const char *setting = menu_backdrop_render_setting("HALO_VITA_SHADOWS");
 
 		settings_seen = halo_settings_generation;
 		quality = setting && *setting ? atoi(setting) : 2;
@@ -924,7 +926,8 @@ static real render_object_minimum_pixels(
 
 	if (minimum_pixels < 0.0f || settings_seen != halo_settings_generation)
 	{
-		const char *setting = getenv("HALO_MIN_OBJECT_PIXELS");
+		extern char const *menu_backdrop_render_setting(char const *variable); /* (the live backdrop's own quality: menu_backdrop.c) */
+		const char *setting = menu_backdrop_render_setting("HALO_MIN_OBJECT_PIXELS");
 
 		settings_seen = halo_settings_generation;
 		minimum_pixels = setting ? (real)atof(setting) : 0.0f;
@@ -1178,6 +1181,10 @@ static void render_object_list(
 					}
 					if (big_enough && OBJECTS_PROFILE_ON())
 						objects_profile_models++;
+#ifdef HALO_LINUX
+					/* (the platform's visor colour: player_cosmetics.h) */
+					player_cosmetics_render_object_begin(object_index);
+#endif
 					if (big_enough)
 					render_model(
 						definition->object.model.index,
@@ -1202,6 +1209,9 @@ static void render_object_list(
 						object_index,
 						object->object.forced_shader_permutation_index,
 						data->no_planar_fog ? FLAG(_render_model_no_planar_fog_bit) : 0);
+#ifdef HALO_LINUX
+					player_cosmetics_render_object_end();
+#endif
 					OBJECTS_PROFILE_ADD(_objects_profile_models, model_before);
 #ifdef HALO_LINUX
 					if (big_enough && legs)

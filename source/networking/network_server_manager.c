@@ -481,6 +481,7 @@ symbols in this file:
 #include "party_net.h"
 #include "network_wire.h"
 #include "net_fuzz_twin.h"
+#include "player_cosmetics.h"
 #endif
 
 #include "cache/cache_files.h"
@@ -2733,10 +2734,12 @@ void network_game_server_flame_claim(
 	/* (the tests' modified host claims it for everyone: p2p_flame.inc) */
 	extern int p2p_flame_forging_host(void);
 
-	if (player->icon_index != NETWORK_PLAYER_FLAME_CLAIM)
-		player->icon_index = NONE;
+	/* (the flame's claim, or the platform's cosmetics with it:
+	player_cosmetics.h; anything else NONE) */
+	player->icon_index = player_cosmetics_icon_clean(player->icon_index);
 	if (p2p_flame_forging_host())
-		player->icon_index = NETWORK_PLAYER_FLAME_CLAIM;
+		player->icon_index = player_cosmetics_icon_encode(TRUE, player_cosmetics_icon_color(player->icon_index),
+			player_cosmetics_icon_visor(player->icon_index));
 }
 
 boolean network_game_server_add_player_to_game(
@@ -3763,6 +3766,10 @@ boolean server_has_a_player_on_each_machine(
 	return TRUE;
 }
 
+#if defined(HALO_LINUX) && !defined(HALO_DEDICATED_SERVER)
+static long network_game_server_fill_people(struct network_game_server *server);
+#endif
+
 boolean server_has_enough_machines(
 	struct network_game_server *server)
 {
@@ -3786,6 +3793,16 @@ boolean server_has_enough_machines(
 	}
 
 	has_enough_machines = machine_count >= minimum_machine_count;
+#if defined(HALO_LINUX) && !defined(HALO_DEDICATED_SERVER)
+	/* (port) a player-hosted online game its bots (Bots online) fill: the
+	host's own machine is enough, the bots being players of machines that
+	are not connections; never with nobody in it */
+	if (!has_enough_machines && machine_count >= 1 && network_game_server_dedicated_bot_count() > 0 &&
+		network_game_server_fill_people(server) > 0)
+	{
+		has_enough_machines = TRUE;
+	}
+#endif
 #ifdef HALO_DEDICATED_SERVER
 	/* (port) bots playing an empty server (sv_bots_when_empty): its own
 	machine's game is enough */
@@ -4699,6 +4716,11 @@ void network_game_server_update_countdown(
 				{
 					if (network_game_should_accept_remote_connections() == FALSE ||
 						network_game_server_get_client_machine_count(server) > 1
+#if defined(HALO_LINUX) && !defined(HALO_DEDICATED_SERVER)
+						/* (port) the host's online bots fill its game: no other
+						machine needed */
+						|| (network_game_server_dedicated_bot_count() > 0 && network_game_server_fill_people(server) > 0)
+#endif
 #ifdef HALO_DEDICATED_SERVER
 						/* (port) bots playing an empty server
 						(sv_bots_when_empty): no other machine needed */
@@ -5396,7 +5418,11 @@ so every build, 1.1.0's too, sees bots as other players.
   joins the smaller team, leaves the larger (on a tie, the team of the
   person who joined last), and the teams are kept within one of each other
   by a bot leaving the larger and another joining the smaller. Infection's
-  sides are its own (infection.c). Free for all: the most less one alone.
+  sides are its own (infection.c). Free for all: the same total.
+  A dedicated server fills to the most players less two, rounded down to
+  an even number (16 most: 14 players, so 2 people play with 12 bots), so
+  two slots stay free and the teams come out equal; a host's Online bots
+  keep the most less one.
 - In the game in progress, a bot joins at most every
   BOTS_INGAME_JOIN_INTERVAL; not while it ends or is loading. */
 
@@ -5413,6 +5439,17 @@ teams, the bot that leaves is that team's */
 static long network_game_server_fill_last_person_team = NONE;
 /* the fill as last logged (the most bots; NONE: never) */
 static long network_game_server_fill_said = NONE;
+/* (port) the bots added and dropped by hand (add_bot, drop_bot...: the
+dedicated server's console, a host's settings panel, the console): the
+fill's bots more (or fewer) by this many; the teams the next to join and
+to leave are of (NONE: as the fill chooses), and whether a team was asked
+for (the fill then keeps the teams as they were asked, not even) */
+static long network_game_server_fill_extra;
+static long network_game_server_fill_join_teams[BOTS_MAXIMUM];
+static long network_game_server_fill_join_count;
+static long network_game_server_fill_leave_teams[BOTS_MAXIMUM];
+static long network_game_server_fill_leave_count;
+static boolean network_game_server_fill_teams_asked;
 
 /* the most bots the host fills its game with now (0: no fill) */
 static long network_game_server_fill_cap(
@@ -5435,10 +5472,27 @@ static long network_game_server_fill_cap(
 	if (cap != network_game_server_fill_said)
 	{
 		network_game_server_fill_said = cap;
-		platform_log("server: bots: %s", cap > 0 ? "the game is filled with bots to its most players less one" :
+		platform_log("server: bots: %s", cap > 0 ? "the game is filled with bots (two slots free on a dedicated server, one on a host)" :
 			"no bot fill");
 	}
 	return cap;
+}
+
+/* the players (people and bots) the fill makes the game: a dedicated server
+leaves two slots free and keeps the total even (16 most: 14, so 2 people
+play with 12 bots; an odd most takes the even number below), so that the
+teams of a team game come out equal; a host's Online bots keep one slot
+free (the most less one) */
+static long network_game_server_fill_total(
+	long maximum_players)
+{
+#ifdef HALO_DEDICATED_SERVER
+	long total = maximum_players - 2;
+
+	return total > 0 ? total & ~1L : 0;
+#else
+	return maximum_players - 1;
+#endif
 }
 
 /* whether the bots play while nobody is in (the dedicated server's
@@ -5693,6 +5747,17 @@ static boolean network_game_server_fill_bot_join(
 	network_game_server_fill_team_counts(server, team_counts, bot_team_counts);
 	team_index = team_counts[1] < team_counts[0] ? 1 : team_counts[0] < team_counts[1] ? 0 :
 		bot_team_counts[1] < bot_team_counts[0] ? 1 : 0;
+	/* (port: a team asked for by hand, add_bot_red / add_bot_blue) */
+	if (network_game_server_fill_join_count > 0)
+	{
+		long asked = network_game_server_fill_join_teams[0];
+
+		network_game_server_fill_join_count--;
+		csmemmove(network_game_server_fill_join_teams, network_game_server_fill_join_teams + 1,
+			sizeof(long) * (size_t)network_game_server_fill_join_count);
+		if (VALID_INDEX(asked, NUMBER_OF_MULTIPLAYER_TEAMS) && network_game_server_fill_teams(server))
+			team_index = asked;
+	}
 	/* (Infection: a human, as a bot joins the round under way: infection.c) */
 	if (infection_variant(&server->game.variant))
 		team_index = infection_network_join_team(FALSE);
@@ -5755,6 +5820,10 @@ static void network_game_server_fill_bots(
 	unsigned long now = system_milliseconds();
 	long bot_index;
 
+	/* (port: bots added by hand play without the fill too, up to the most
+	players less two on a dedicated server, less one on a host) */
+	if (cap <= 0 && network_game_server_fill_extra > 0)
+		cap = BOTS_MAXIMUM;
 	if ((cap <= 0 && bots == 0) || !network_game_server_fill_changeable(server))
 		return;
 	/* (Infection's lobby: everyone a human, on the humans' team, as the
@@ -5787,16 +5856,35 @@ static void network_game_server_fill_bots(
 	{
 		return;
 	}
-	if (cap > 0 && (people > 0 || network_game_server_fill_when_empty()))
-		wanted = PIN((long)server->game.maximum_players - 1 - people, 0, cap);
+	if (cap > 0 && (people > 0 || network_game_server_fill_when_empty()) && network_game_server_fill_cap(server) > 0)
+		wanted = PIN(network_game_server_fill_total((long)server->game.maximum_players) - people, 0, cap);
+	/* (port: the bots added or dropped by hand: more or fewer than the
+	fill's, never more than the fill's total of players - with the fill, its
+	even total - nor fewer than none) */
+	if (network_game_server_fill_extra)
+	{
+		wanted = PIN(wanted + network_game_server_fill_extra, 0,
+			MIN(cap, network_game_server_fill_total((long)server->game.maximum_players) - people));
+		wanted = MAX(wanted, 0);
+	}
 	if (bots > wanted)
 	{
-		long slot = network_game_server_fill_bot_to_leave(server, slot_of_bot, NONE);
+		long team = NONE, slot;
+
+		/* (port: a team asked for by hand, drop_bot_red / drop_bot_blue) */
+		if (network_game_server_fill_leave_count > 0)
+		{
+			team = network_game_server_fill_leave_teams[0];
+			network_game_server_fill_leave_count--;
+			csmemmove(network_game_server_fill_leave_teams, network_game_server_fill_leave_teams + 1,
+				sizeof(long) * (size_t)network_game_server_fill_leave_count);
+		}
+		slot = network_game_server_fill_bot_to_leave(server, slot_of_bot, team);
 
 		if (slot != NONE)
 		{
-			network_game_server_fill_bot_leave(server, slot, cap <= 0 ? "no bot fill" : people > 0 ?
-				"a player's slot" : "nobody is in");
+			network_game_server_fill_bot_leave(server, slot, team != NONE || network_game_server_fill_extra < 0 ||
+				network_game_server_fill_cap(server) <= 0 ? "dropped by hand" : cap <= 0 ? "no bot fill" : people > 0 ? "a player's slot" : "nobody is in");
 		}
 		return;
 	}
@@ -5804,7 +5892,7 @@ static void network_game_server_fill_bots(
 	bot joining the smaller team when the fill wants one more, else one
 	leaving the larger: a person who left is made up for by a join, not a
 	bot leaving as well) */
-	if (bots > 0 && bots >= wanted && network_game_server_fill_teams(server))
+	if (bots > 0 && bots >= wanted && network_game_server_fill_teams(server) && !network_game_server_fill_teams_asked)
 	{
 		long team_counts[NUMBER_OF_MULTIPLAYER_TEAMS], bot_team_counts[NUMBER_OF_MULTIPLAYER_TEAMS];
 		long larger;
@@ -5840,6 +5928,105 @@ static void network_game_server_fill_bots(
 			return;
 		}
 	}
+}
+
+/* (port) the bots added or dropped by hand: add_bot [n], add_bot_red [n],
+add_bot_blue [n], drop_bot [n], drop_bot_red [n], drop_bot_blue [n] (and
+bots_reset: the fill's again) - the dedicated server's console and
+init.txt, a host's console and its settings panel (Players page). The fill
+then has more or fewer bots than it would (with sv_bots_fill, never more
+than its even total of players: two slots stay free; without it, bots
+added by hand play anyway, two slots free on a dedicated server, one on a
+host), the bots joining and leaving one at a time as the fill's do; a team
+asked for is the next bot's to join or leave (red the first team, blue the
+second), and the teams are then left as asked, not evened. Into `answer`
+what was done; FALSE for no such command */
+boolean network_game_server_port_bots_command(
+	char const *word,
+	char const *arguments,
+	char *answer,
+	long answer_size)
+{
+	long count = 1, team = NONE, index;
+	boolean add;
+	struct network_game_server *server = global_network_game_server_get();
+
+	if (!csstrcmp(word, "bots_reset") || !csstrcmp(word, "sv_bots_reset"))
+	{
+		network_game_server_fill_extra = 0;
+		network_game_server_fill_join_count = network_game_server_fill_leave_count = 0;
+		network_game_server_fill_teams_asked = FALSE;
+		snprintf(answer, (size_t)answer_size, "bots: the fill's own again");
+		return TRUE;
+	}
+	if (!strncmp(word, "sv_", 3))
+		word += 3;
+	if (!strncmp(word, "add_bot", 7))
+		add = TRUE;
+	else if (!strncmp(word, "drop_bot", 8))
+		add = FALSE;
+	else
+		return FALSE;
+	word += add ? 7 : 8;
+	if (!csstrcmp(word, "_red"))
+		team = 0;
+	else if (!csstrcmp(word, "_blue"))
+		team = 1;
+	else if (word[0])
+		return FALSE;
+	if (arguments)
+	{
+		while (*arguments == ' ' || *arguments == '\t')
+			arguments++;
+		if (*arguments >= '0' && *arguments <= '9')
+			count = PIN(atol(arguments), 1, BOTS_MAXIMUM);
+	}
+	if (!server || network_game_is_splitscreen_local())
+	{
+		snprintf(answer, (size_t)answer_size, "%s: only in a game this machine hosts", add ? "add_bot" : "drop_bot");
+		return TRUE;
+	}
+	/* (no more than there is room for - the fill's even total of players,
+	or without it the most less two on a dedicated server, less one on a
+	host - nor fewer than none) */
+	{
+		long slot_of_bot[BOTS_MAXIMUM];
+		long bots = network_game_server_fill_bot_slots(server, slot_of_bot);
+		long people = network_game_server_fill_people(server);
+		long room = network_game_server_fill_total((long)server->game.maximum_players) - people - bots;
+
+		if (add)
+			count = MIN(count, MIN(room, BOTS_MAXIMUM - bots));
+		else
+			count = MIN(count, bots);
+		if (count <= 0)
+		{
+			snprintf(answer, (size_t)answer_size, add ? "add_bot: no room (%ld bots and %ld people of %ld; two slots kept free)" :
+				"drop_bot: no bots in the game", bots, people, (long)server->game.maximum_players);
+			return TRUE;
+		}
+	}
+	for (index = 0; index < count; index++)
+	{
+		network_game_server_fill_extra += add ? 1 : -1;
+		if (team != NONE)
+		{
+			long *queue = add ? network_game_server_fill_join_teams : network_game_server_fill_leave_teams;
+			long *queued = add ? &network_game_server_fill_join_count : &network_game_server_fill_leave_count;
+
+			if (*queued < BOTS_MAXIMUM)
+				queue[(*queued)++] = team;
+			network_game_server_fill_teams_asked = TRUE;
+		}
+	}
+	network_game_server_fill_extra = PIN(network_game_server_fill_extra, -BOTS_MAXIMUM, BOTS_MAXIMUM);
+	if (!network_game_server_fill_extra)
+		network_game_server_fill_teams_asked = network_game_server_fill_join_count + network_game_server_fill_leave_count > 0;
+	snprintf(answer, (size_t)answer_size, "bots: %s %ld%s (by hand %+ld on the fill's; %ld in now)", add ? "adding" : "dropping",
+		count, team == 0 ? " of red" : team == 1 ? " of blue" : "", network_game_server_fill_extra,
+		network_game_server_dedicated_bot_count());
+	platform_log("server: %s", answer);
+	return TRUE;
 }
 #endif
 static boolean network_game_server_setup_game_from_playlist(

@@ -19,6 +19,7 @@ matched case-insensitively, like the Xbox's FATX volumes.
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -30,7 +31,9 @@ matched case-insensitively, like the Xbox's FATX volumes.
 #ifdef HALO_VITA
 #include "vita_host.h"
 #endif
+#include "lang.h"
 #include "load_profile.h"
+#include "mcc_paths.h"
 
 /* ---------- the file calls' time, and the memory card
 
@@ -227,6 +230,30 @@ static void io_card_request(unsigned long long bytes)
 	io_card_request_write(bytes, 0);
 }
 
+/* (scene_packs.c) a call made outside these - a scene pack's build reads
+and writes with stdio - given to the harness's card (HALO_IO_THROTTLE_KBPS)
+after it is made: the card held for as long as it would have taken, every
+thread's calls behind it; nothing without the setting, nor on the Vita */
+void platform_file_card_hold(unsigned long long bytes, int write)
+{
+#ifndef HALO_VITA
+	io_card_request_write(bytes, write);
+#else
+	(void)bytes;
+	(void)write;
+#endif
+}
+
+/* (scene_packs.c) whether another thread's file call here is under way or
+ended in the last BACKGROUND_GAP_US - the game thread's come in bursts: a
+long build's reads and writes give the card way to them, as a map copy's
+pieces do (io_background_piece) */
+int platform_file_foreground_busy(void)
+{
+	return __atomic_load_n(&io_foreground_calls, __ATOMIC_RELAXED) > 0 ||
+		vita_host_time_us() - __atomic_load_n(&io_foreground_last_us, __ATOMIC_RELAXED) < BACKGROUND_GAP_US;
+}
+
 /* (every call's start, paired with its file_call_done: never 0, so that
 each call's end is reached; 1 when the load profile is off) */
 static unsigned long long file_call_started(void)
@@ -272,6 +299,10 @@ static void trim_separators(char *path)
 	while (strlen(path) > 1 && path[strlen(path) - 1] == '/')
 		path[strlen(path) - 1] = '\0';
 }
+
+#ifndef HALO_NOT_DESKTOP
+static int mcc_available_at_start(char *found);
+#endif
 
 const char *platform_data_root(void)
 {
@@ -333,14 +364,34 @@ const char *platform_data_root(void)
 				}
 			}
 #ifndef HALO_NOT_DESKTOP
-			if (!has_maps(root) && executable_directory[0] && platform_offer_game_data(executable_directory) &&
-				has_maps(executable_directory))
+			if (!has_maps(root) && executable_directory[0])
 			{
-				snprintf(root, sizeof(root), "%s", executable_directory);
+				char mcc[MAX_PATH];
+
+				/* (no Xbox maps folder, but the player's Halo MCC: its
+				Halo CE files alone, no disc image asked for; the folder
+				next to the executable keeps the log, and an empty maps
+				folder there, which the game's start asks for) */
+				if (mcc_available_at_start(mcc))
+				{
+					char maps[MAX_PATH + 8];
+
+					platform_log("no maps/ folder: Halo MCC is at %s, the game plays its Halo CE files (no Xbox disc "
+						"image needed)", mcc);
+					snprintf(root, sizeof(root), "%s", executable_directory);
+					snprintf(maps, sizeof(maps), "%s/maps", executable_directory);
+					if (!has_maps(root) && posix_make_directory(maps) == 0)
+						platform_log("made an empty %s for the game's start (the maps are MCC's)", maps);
+				}
+				else if (platform_offer_game_data(executable_directory) && has_maps(executable_directory))
+				{
+					snprintf(root, sizeof(root), "%s", executable_directory);
+				}
 			}
 #endif
 			if (!has_maps(root))
-				platform_log("no maps/ folder found; set paths.data in config.toml to the folder that holds maps/");
+				platform_log("no maps/ folder found; set paths.data in config.toml to the folder that holds maps/, "
+					"or paths.content to Halo MCC's folder");
 		}
 		trim_separators(root);
 		platform_log("data root: %s (the game's log: debug.txt there)", root);
@@ -400,11 +451,333 @@ const char *platform_save_root(void)
 	return root;
 }
 
+/* ---------- (port) the Halo content folder
+
+The Halo content folder (port/linux/game/mcc_content.c) is the player's own
+Halo: The Master Chief Collection folder, the one holding halo1 (halo2,
+halo3 ... beside it), which the game names d:\mcc\. Where it is, first
+found first taken (docs/mcc_cea_maps.md, "Where it looks"):
+1. paths.content (HALO_CONTENT_ROOT, the settings panel's, read anew when
+   it changes): "auto" or "" (the default) looks for it as below; "none"
+   (or "off") has none; a folder is taken (MCC's folder, its halo1,
+   halo1/maps or halo1/maps/custom_edition, or a Steam library holding
+   it). On a PC a folder named there that is gone, or holds no Halo CE map
+   of MCC's, is said in the log and MCC is looked for as with "auto"; the
+   PS Vita keeps it as it is (none found).
+2. the data root's mcc (the PS Vita's ux0:data/haloce-vita/mcc).
+3. (PC) Steam's libraries: on Linux the native Steam's, ~/.steam/steam's,
+   ~/.steam/root's, the Flatpak's and the Snap's folders, each with the
+   libraries its libraryfolders.vdf names; on Windows the folders the
+   registry, Program Files and each fixed drive say (win32_mcc.c), then
+   Steam's uninstall entry of MCC and the Xbox app's XboxGames folders.
+   The first MCC folder whose halo1/maps holds a stock map with MCC's
+   header (mcc_paths.c) is taken.
+It is only read: every call here that writes, makes, moves or deletes a
+file or folder refuses a path in it (platform_host_path_is_mcc). Looked
+for once, again when the setting changes or after platform_mcc_root_forget
+when none was found.
+
+The Xbox maps folder and the Halo content folder are not either/or: with
+both, the maps folder's files come first where both have one (its ui.map
+for the menus, mcc_content_menu_source_choose; its bitmaps.map, loc.map
+and sounds.map, platform_halo_pc_resource_map) and MCC's levels join the
+lists. A PC with no maps folder but MCC found starts with MCC's alone,
+without asking for an Xbox disc image (platform_data_root). */
+
+static pthread_mutex_t mcc_root_lock = PTHREAD_MUTEX_INITIALIZER;
+static char mcc_root[MAX_PATH];
+/* 0 not looked for, 1 found, -1 not found; and the setting it was found for */
+static int mcc_root_state;
+static char mcc_root_setting[MAX_PATH];
+/* (PC) whether the search found nothing with the setting "auto" (the main
+menu says so: platform_mcc_menu_notice) */
+static int mcc_root_missing;
+
+/* whether `path` is a content folder: a game folder of it has maps */
+static int mcc_root_valid(const char *path)
+{
+	char game[MAX_PATH + 16];
+
+	snprintf(game, sizeof(game), "%s/halo1", path);
+	return has_maps(game);
+}
+
+static int mcc_root_try(const char *path)
+{
+	if (!path || !path[0] || !mcc_root_valid(path))
+		return 0;
+	snprintf(mcc_root, sizeof(mcc_root), "%s", path);
+	trim_separators(mcc_root);
+	return 1;
+}
+
+static const char *mcc_root_setting_now(void)
+{
+	const char *setting = getenv("HALO_CONTENT_ROOT");
+
+	if (!setting)
+		setting = config_string("paths.content");
+	/* (the Vita panel's Found by itself) */
+	return setting && strcasecmp(setting, "auto") ? setting : "";
+}
+
+/* the setting "none" or "off": no content folder, none looked for */
+static int mcc_setting_none(const char *setting)
+{
+	return setting && (!strcasecmp(setting, "none") || !strcasecmp(setting, "off"));
+}
+
+#ifndef HALO_NOT_DESKTOP
+static void mcc_search_log(const char *format, ...)
+{
+	char line[1024];
+	va_list arguments;
+
+	va_start(arguments, format);
+	vsnprintf(line, sizeof(line), format, arguments);
+	va_end(arguments);
+	platform_log("%s", line);
+}
+
+/* (PC) MCC's folder where Steam and Windows keep it (mcc_paths.c), into
+`out` (MAX_PATH); nothing of the game's state is used, so that
+platform_data_root may ask it too */
+static int mcc_search_installed(char *out, int quiet)
+{
+	static char steams[MCC_PATHS_MAXIMUM_PLACES][MCC_PATHS_BYTES];
+	static char roots[MCC_PATHS_MAXIMUM_PLACES][MCC_PATHS_BYTES];
+	char found[MCC_PATHS_BYTES];
+	int steam_count = 0, root_count = 0;
+
+#ifdef _WIN32
+	mcc_paths_windows_places(steams, &steam_count, roots, &root_count, MCC_PATHS_MAXIMUM_PLACES);
+#else
+	steam_count = mcc_paths_linux_steam_folders(getenv("HOME"), steams, MCC_PATHS_MAXIMUM_PLACES);
+#endif
+	if (!mcc_paths_search(steams, steam_count, roots, root_count, found, quiet ? NULL : mcc_search_log))
+		return 0;
+	snprintf(out, MAX_PATH, "%s", found);
+	return 1;
+}
+#endif
+
+static void mcc_root_find(void)
+{
+	const char *setting = mcc_root_setting_now();
+	char path[MAX_PATH];
+
+	mcc_root[0] = 0;
+	mcc_root_missing = 0;
+	snprintf(mcc_root_setting, sizeof(mcc_root_setting), "%s", setting ? setting : "");
+	if (mcc_setting_none(setting))
+	{
+		mcc_root_state = -1;
+		platform_log("content: no Halo content folder (paths.content is \"%s\"): the Xbox maps alone", setting);
+		return;
+	}
+	if (setting && *setting)
+	{
+		const char *slash;
+
+#ifndef HALO_NOT_DESKTOP
+		/* (a PC: MCC's folder, its halo1, maps or custom_edition, or a
+		Steam library; one gone or not MCC's, the search instead) */
+		if (mcc_paths_root_of(setting, path, sizeof(path)) && mcc_root_try(path))
+		{
+			mcc_root_state = 1;
+			platform_log("content: the Halo content folder (paths.content): %s", mcc_root);
+			return;
+		}
+		platform_log("content: paths.content is %s, but no Halo MCC folder is there (gone, or no halo1/maps with "
+			"MCC's maps): looking for MCC by itself", setting);
+		goto search;
+#endif
+		/* (the player's: taken as it is, found or not; its halo1 folder
+		named, the folder holding it) */
+		snprintf(mcc_root, sizeof(mcc_root), "%s", setting);
+		trim_separators(mcc_root);
+		slash = strrchr(mcc_root, '/');
+		if (!mcc_root_valid(mcc_root) && has_maps(mcc_root) && slash && !strcasecmp(slash + 1, "halo1"))
+			mcc_root[slash - mcc_root] = 0;
+		mcc_root_state = mcc_root_valid(mcc_root) ? 1 : -1;
+		platform_log("content: the Halo content folder (paths.content): %s%s", mcc_root,
+			mcc_root_state > 0 ? "" : " (no halo1/maps there)");
+		return;
+	}
+#ifndef HALO_NOT_DESKTOP
+search:
+#endif
+	snprintf(path, sizeof(path), "%s/mcc", platform_data_root());
+	if (mcc_root_try(path))
+		goto found;
+#ifndef HALO_NOT_DESKTOP
+	if (mcc_search_installed(path, 0) && mcc_root_try(path))
+		goto found;
+	mcc_root_missing = 1;
+	platform_log("content: Halo MCC not found (paths.content; %s/mcc; Steam's libraries%s): the Xbox maps alone. "
+		"Set paths.content in config.toml to MCC's folder (the one with halo1 in it), or \"none\" not to look",
+		platform_data_root(),
+#ifdef _WIN32
+		", the registry, the Xbox app's XboxGames"
+#else
+		""
+#endif
+		);
+	mcc_root_state = -1;
+	return;
+#endif
+	mcc_root_state = -1;
+	platform_log("content: no Halo content folder (paths.content; %s/mcc; Steam's libraries): the Xbox maps alone",
+		platform_data_root());
+	return;
+found:
+	mcc_root_state = 1;
+	platform_log("content: the Halo content folder: %s", mcc_root);
+}
+
+/* (PC) whether a start with no maps folder may go on with MCC's files
+alone (platform_data_root): the setting's folder, or one found */
+#ifndef HALO_NOT_DESKTOP
+static int mcc_available_at_start(char *found)
+{
+	const char *setting = mcc_root_setting_now();
+
+	if (mcc_setting_none(setting))
+		return 0;
+	if (setting && *setting && mcc_paths_root_of(setting, found, MAX_PATH))
+		return 1;
+	return mcc_search_installed(found, 1);
+}
+#endif
+
+const char *platform_mcc_menu_notice(int short_form)
+{
+#ifndef HALO_NOT_DESKTOP
+	int missing;
+
+	if (!platform_mcc_root(NULL, 0))
+	{
+		pthread_mutex_lock(&mcc_root_lock);
+		missing = mcc_root_missing;
+		pthread_mutex_unlock(&mcc_root_lock);
+		if (missing)
+			return short_form ? T("Halo MCC not found") :
+				T("Halo MCC not found: set its folder in\nconfig.toml, paths.content (\"none\": don't look)");
+	}
+#else
+	(void)short_form;
+#endif
+	return NULL;
+}
+
+int platform_mcc_root(char *out, unsigned long out_size)
+{
+	int found;
+	const char *setting = mcc_root_setting_now();
+
+	pthread_mutex_lock(&mcc_root_lock);
+	if (!mcc_root_state || strcmp(setting ? setting : "", mcc_root_setting))
+		mcc_root_find();
+	found = mcc_root_state > 0;
+	if (out && out_size)
+		snprintf(out, out_size, "%s", found ? mcc_root : "");
+	pthread_mutex_unlock(&mcc_root_lock);
+	return found;
+}
+
+void platform_mcc_root_forget(void)
+{
+	pthread_mutex_lock(&mcc_root_lock);
+	if (mcc_root_state < 0)
+		mcc_root_state = 0;
+	pthread_mutex_unlock(&mcc_root_lock);
+}
+
+int platform_host_path_is_mcc(const char *host_path)
+{
+	char root[MAX_PATH];
+	unsigned long length;
+
+	/* (only once found: a folder not found was never read through d:\mcc\,
+	and a first write elsewhere looks for none) */
+	pthread_mutex_lock(&mcc_root_lock);
+	snprintf(root, sizeof(root), "%s", mcc_root_state > 0 ? mcc_root : "");
+	pthread_mutex_unlock(&mcc_root_lock);
+	if (!host_path || !root[0])
+		return 0;
+	length = strlen(root);
+	return !strncmp(host_path, root, length) && (host_path[length] == '/' || host_path[length] == '\\' || !host_path[length]);
+}
+
+/* (the calls that write) FALSE, and the error set, for a path in MCC's
+folder */
+static int mcc_write_refused(const char *host_path)
+{
+	if (!platform_host_path_is_mcc(host_path))
+		return 0;
+	platform_log("content: refused: a write to the Halo content folder (%s); it is only read", host_path);
+	SetLastError(ERROR_ACCESS_DENIED);
+	errno = EACCES;
+	return 1;
+}
+
+/* (port) The Halo PC files the Halo 3 and OpenCE menus and Custom Edition
+maps read (bitmaps.map, loc.map, sounds.map): the maps folder's <name>.map
+when it is there, else the Halo content folder's own copy,
+halo1\maps\custom_edition\<name>.map (NOT halo1\maps\bitmaps.map, which is
+another file of the same name: MCC's own maps' pixels). `maps_directory` is
+the Xbox-style maps folder ("d:\maps\"). Into `path` (Xbox-style, the
+maps folder's when neither is there); TRUE when a file is there. */
+int platform_halo_pc_resource_map(const char *maps_directory, const char *name, char *path, unsigned long path_size)
+{
+	char host[1024];
+	char content[256];
+	struct posix_file_information information;
+
+	if (!path || !path_size)
+		return 0;
+	snprintf(path, path_size, "%s%s.map", maps_directory ? maps_directory : "", name);
+	platform_translate_path(path, host, sizeof(host));
+	if (posix_stat(host, &information) == 0)
+		return 1;
+	if (!platform_mcc_root(NULL, 0))
+		return 0;
+	snprintf(content, sizeof(content), "d:\\mcc\\halo1\\maps\\custom_edition\\%s.map", name);
+	platform_translate_path(content, host, sizeof(host));
+	if (posix_stat(host, &information) != 0)
+		return 0;
+	snprintf(path, path_size, "%s", content);
+	{
+		/* (said once for each file) */
+		static char said[8][16];
+		int slot;
+
+		for (slot = 0; slot < 8 && said[slot][0] && strcmp(said[slot], name); slot++)
+			;
+		if (slot < 8 && !said[slot][0])
+		{
+			snprintf(said[slot], sizeof(said[slot]), "%s", name);
+			platform_log("content: Halo PC file %s.map: not in the maps folder, the Halo content folder's custom_edition one", name);
+		}
+	}
+	return 1;
+}
+
+int platform_xbox_path_write_refused(const char *xbox_path)
+{
+	char path[1024];
+
+	platform_translate_path(xbox_path, path, sizeof(path));
+	return mcc_write_refused(path);
+}
+
 void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size)
 {
 	char resolved[1024];
 	const char *cursor = xbox_path;
 	unsigned long length;
+	/* (port) where ".." stops: MCC's folder's end (d:\mcc\), else the root's */
+	unsigned long dot_dot_floor = 0;
 
 	halo_load_profile_path_lookup();
 
@@ -435,6 +808,23 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 			if (maps_root && !*maps_root)
 				maps_root = NULL;
 		}
+		/* (port) d:\mcc\: the Halo content folder, wherever it is (above) */
+		if (!strcmp(resolved, platform_data_root()))
+		{
+			const char *name = cursor;
+
+			while (*name == '\\' || *name == '/')
+				name++;
+			if (!strncasecmp(name, "mcc", 3) && (name[3] == '\\' || name[3] == '/' || !name[3]))
+			{
+				if (!platform_mcc_root(resolved, sizeof(resolved)))
+					snprintf(resolved, sizeof(resolved), "%s/mcc", platform_data_root());
+				cursor = name + 3;
+				/* (and never above it: ".." stops there) */
+				dot_dot_floor = strlen(resolved);
+				goto components;
+			}
+		}
 		if (maps_root && !strcmp(resolved, platform_data_root()))
 		{
 			const char *name = cursor;
@@ -449,6 +839,7 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 		}
 	}
 
+components:
 	while (*cursor)
 	{
 		char component[256];
@@ -470,7 +861,7 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 			/* resolved here: the Vita's file system takes ".." as a name */
 			char *slash = strrchr(resolved, '/');
 
-			if (slash && slash != resolved && slash[-1] != ':')
+			if (slash && slash != resolved && slash[-1] != ':' && (unsigned long)(slash - resolved) >= dot_dot_floor)
 				*slash = '\0';
 			continue;
 		}
@@ -574,6 +965,8 @@ static void file_destroy(struct platform_handle *handle)
 	struct platform_file *file = handle->data;
 	unsigned long long started = file_call_started();
 
+	if (platform_file_trace_level() >= 2)
+		platform_file_trace("CloseHandle", file->descriptor, file->path, -1, 0);
 	close(file->descriptor);
 	file_call_done(started, "close", file->path, 0);
 	free(file);
@@ -614,6 +1007,15 @@ static HANDLE create_file(LPCSTR file_name, DWORD desired_access, DWORD share_mo
 	}
 
 	platform_translate_path(file_name, path, sizeof(path));
+	/* (port: MCC's folder is only read) */
+	if (((desired_access & GENERIC_WRITE) || creation_disposition != OPEN_EXISTING) && mcc_write_refused(path))
+		return INVALID_HANDLE_VALUE;
+	if (((desired_access & GENERIC_WRITE) || creation_disposition != OPEN_EXISTING) &&
+		platform_host_path_write_protected(path))
+	{
+		SetLastError(ERROR_ACCESS_DENIED);
+		return INVALID_HANDLE_VALUE;
+	}
 	io_card_request(0);
 	existed = posix_stat(path, &information) == 0;
 
@@ -673,6 +1075,9 @@ static HANDLE create_file(LPCSTR file_name, DWORD desired_access, DWORD share_mo
 	}
 	file->descriptor = descriptor;
 	snprintf(file->path, sizeof(file->path), "%s", path);
+	if (platform_file_trace_level() >= 2)
+		platform_file_trace((desired_access & GENERIC_WRITE) ? "CreateFile (write)" : "CreateFile (read)", descriptor, path,
+			-1, 0);
 
 	/* Win32 reports whether an OPEN_ALWAYS/CREATE_ALWAYS target existed */
 	SetLastError((existed && (creation_disposition == OPEN_ALWAYS || creation_disposition == CREATE_ALWAYS)) ?
@@ -861,6 +1266,9 @@ static BOOL write_at(struct platform_file *file, LPCVOID buffer, DWORD count, LP
 {
 	DWORD total = 0;
 	unsigned long long started = file_call_started();
+
+	if (platform_file_trace_level() >= 2)
+		platform_file_trace("WriteFile", file->descriptor, file->path, positioned ? (long long)offset : -1, count);
 
 	while (total < count)
 	{
@@ -1256,6 +1664,8 @@ static BOOL set_file_attributes(LPCSTR file_name, DWORD attributes)
 	struct posix_file_information information;
 
 	platform_translate_path(file_name, path, sizeof(path));
+	if (mcc_write_refused(path))
+		return FALSE;
 	if (posix_stat(path, &information) != 0)
 	{
 		platform_set_last_error_from_errno(errno);
@@ -1292,6 +1702,10 @@ static BOOL delete_file(LPCSTR file_name)
 	char path[1024];
 
 	platform_translate_path(file_name, path, sizeof(path));
+	if (mcc_write_refused(path) || platform_host_path_write_protected(path))
+		return FALSE;
+	if (platform_file_trace_level() >= 2)
+		platform_file_trace("DeleteFile", -1, path, -1, 0);
 	if (unlink(path) != 0)
 	{
 		platform_set_last_error_from_errno(errno);
@@ -1324,6 +1738,11 @@ static BOOL move_file(LPCSTR existing_file_name, LPCSTR new_file_name)
 
 	platform_translate_path(existing_file_name, from, sizeof(from));
 	platform_translate_path(new_file_name, to, sizeof(to));
+	if (mcc_write_refused(from) || mcc_write_refused(to) || platform_host_path_write_protected(from) ||
+		platform_host_path_write_protected(to))
+		return FALSE;
+	if (platform_file_trace_level() >= 2)
+		platform_file_trace("MoveFile", -1, to, -1, 0);
 	if (posix_stat(to, &information) == 0)
 	{
 		SetLastError(ERROR_ALREADY_EXISTS);
@@ -1363,6 +1782,10 @@ static BOOL copy_file(LPCSTR existing_file_name, LPCSTR new_file_name, BOOL fail
 
 	platform_translate_path(existing_file_name, from, sizeof(from));
 	platform_translate_path(new_file_name, to, sizeof(to));
+	if (mcc_write_refused(to) || platform_host_path_write_protected(to))
+		return FALSE;
+	if (platform_file_trace_level() >= 2)
+		platform_file_trace("CopyFile", -1, to, -1, 0);
 	source = open(from, O_RDONLY | O_CLOEXEC);
 	if (source < 0)
 	{
@@ -1426,6 +1849,8 @@ static BOOL create_directory(LPCSTR path_name, LPSECURITY_ATTRIBUTES security_at
 
 	(void)security_attributes;
 	platform_translate_path(path_name, path, sizeof(path));
+	if (mcc_write_refused(path))
+		return FALSE;
 	if (posix_make_directory(path) != 0)
 	{
 		platform_set_last_error_from_errno(errno);
@@ -1456,6 +1881,8 @@ static BOOL remove_directory(LPCSTR path_name)
 	char path[1024];
 
 	platform_translate_path(path_name, path, sizeof(path));
+	if (mcc_write_refused(path))
+		return FALSE;
 	if (rmdir(path) != 0)
 	{
 		platform_set_last_error_from_errno(errno);

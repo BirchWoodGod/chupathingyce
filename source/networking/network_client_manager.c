@@ -397,6 +397,7 @@ symbols in this file:
 #include "tag_files/tag_files.h"
 #include "custom_edition_maps.h"
 #include "custom_edition_cache.h" /* port: custom_edition_level_name */
+#include "mcc_content.h" /* port: MCC's own maps */
 #include "network_wire.h"
 #include "crossplay_maps.h"
 #include "network_game_record.h"
@@ -405,6 +406,7 @@ symbols in this file:
 #include "map_share.h"
 #include "party_net.h"
 #include "net_fuzz_twin.h"
+#include "player_cosmetics.h"
 /* (port/linux/src/lang.h, through the -iquote port/linux/game path) */
 #include "../src/lang.h"
 void platform_show_message(char const *title, char const *message);
@@ -1476,6 +1478,12 @@ enum network_game_client_map_check
 	/* crossplay: a PC host's map this machine does not play (why: the
 	check's crossplay verdict, crossplay_maps.h) */
 	_network_game_client_map_crossplay_refused,
+	/* (port) one of MCC's own maps (mcc_content.h) that this machine does
+	not have (no Halo content folder, or no such file in it), or whose file
+	is not the host's (another MCC version), or a host that does not say
+	which it plays: never downloaded */
+	_network_game_client_map_mcc_missing,
+	_network_game_client_map_mcc_different,
 };
 
 static short network_game_client_map_check(
@@ -1512,6 +1520,19 @@ static short network_game_client_map_check(
 		if (!cache_files_map_plays_multiplayer(map->name, build))
 			return _network_game_client_map_build_unsupported;
 		return _network_game_client_map_playable;
+	}
+	/* port: one of MCC's own maps (the Halo content folder,
+	mcc_content.h): this machine's own MCC file, the same as the host's
+	(its identity, as a custom map's, and one the host must give); never
+	asked of the host, which shares none */
+	{
+		char mcc_stem[MCC_CONTENT_STEM_BYTES];
+
+		if (mcc_content_name_stem(map->name, mcc_stem) != _mcc_content_none && !global_network_game_server_get())
+		{
+			if (!map->version || !custom_edition_maps_host_copy_matches(map->name, (unsigned long)map->version, &missing))
+				return map->version && missing ? _network_game_client_map_mcc_missing : _network_game_client_map_mcc_different;
+		}
 	}
 	/* 1. the build */
 	if (!cache_files_map_plays_multiplayer(map->name, build))
@@ -1565,6 +1586,16 @@ static void network_game_client_map_refusal_show(
 	case _network_game_client_map_custom_different:
 		length = snprintf(message, sizeof(message),
 			T("The host's custom map %s isn't the same as yours. Copy the host's map to your maps folder."), name);
+		break;
+	case _network_game_client_map_mcc_missing:
+		length = snprintf(message, sizeof(message),
+			T("The host is playing %s from its MCC files. To join, set the Halo content folder (Multiplayer > Modded "
+			"maps) to your own copy of Halo: The Master Chief Collection's folder."), name);
+		break;
+	case _network_game_client_map_mcc_different:
+		length = snprintf(message, sizeof(message),
+			T("The host's %s from its MCC files isn't the same as yours (another MCC version?). MCC maps are never "
+			"downloaded."), name);
 		break;
 	case _network_game_client_map_custom_needs_pc_maps:
 		length = snprintf(message, sizeof(message),
@@ -1854,6 +1885,11 @@ boolean network_game_client_game_settings_updated(
 	return FALSE;
 }
 
+#ifdef HALO_LINUX
+#define NETWORK_LISTED_LATE_MILLISECONDS 750
+static unsigned long client_listed_forgotten_at;
+#endif
+
 void network_game_client_new_advertised_game(
 	struct network_game_client *client,
 	struct message_server_game_advertise *message_packet)
@@ -1863,10 +1899,34 @@ void network_game_client_new_advertised_game(
 		0x2FC,
 		client && message_packet);
 
+#ifdef HALO_LINUX
+	/* port: the network just switched (network_game_client_forget_listed_
+	games): an advertisement still in flight from the one before let go */
+	if (client_listed_forgotten_at &&
+		(long)(system_milliseconds() - client_listed_forgotten_at) < NETWORK_LISTED_LATE_MILLISECONDS)
+	{
+		return;
+	}
+#endif
 	add_advertised_game(client->available_games, message_packet);
 
 	return;
 }
+
+#ifdef HALO_LINUX
+/* port (the server browser's network tabs): every game listed so far let
+go - another network's - and the late ones of it after */
+void network_game_client_forget_listed_games(void)
+{
+	struct network_game_client *client = global_network_game_client_get();
+
+	client_listed_forgotten_at = system_milliseconds();
+	if (!client_listed_forgotten_at)
+		client_listed_forgotten_at = 1;
+	if (client)
+		csmemset(client->available_games, 0, sizeof(client->available_games));
+}
+#endif
 
 boolean network_game_client_request_remove_player(
 	struct network_game_client *client,
@@ -2061,7 +2121,27 @@ boolean network_game_client_add_player(
 	{
 		extern boolean friends_game_flame_claim(short local_player_index);
 
-		player.icon_index = friends_game_flame_claim(local_player_index) ? NETWORK_PLAYER_FLAME_CLAIM : NONE;
+		boolean flame = friends_game_flame_claim(local_player_index);
+
+		player.icon_index = flame ? NETWORK_PLAYER_FLAME_CLAIM : NONE;
+		/* port: the platform's cosmetics (player_cosmetics.h), between this
+		project's builds alone: the record's colour the nearest of the
+		eighteen, the extended colour and the visor in icon_index; on the
+		crossplay wire nothing more (the nearest colour, the stock visor) */
+		if (!network_wire_crossplay())
+		{
+			short color = player_cosmetics_profile_color(player_ui_get_active_player_profile_index(local_player_index),
+				profile.primary_color_index);
+
+			player.icon_index = player_cosmetics_icon_encode(flame, color,
+				player_cosmetics_profile_visor(player_ui_get_active_player_profile_index(local_player_index)));
+			if (player.icon_index != NONE && player.icon_index != NETWORK_PLAYER_FLAME_CLAIM)
+			{
+				platform_log("cosmetics: player %d sent with colour %d, visor %d (0x%04X)", local_player_index,
+					player_cosmetics_icon_color(player.icon_index), player_cosmetics_icon_visor(player.icon_index),
+					(unsigned short)player.icon_index);
+			}
+		}
 	}
 	player.team_index = NONE;
 	player.player_list_index = NONE;
