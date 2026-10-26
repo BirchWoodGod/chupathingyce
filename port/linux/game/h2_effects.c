@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 22,   /* (22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 23,   /* (23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -271,6 +271,7 @@ struct h2fx_lens
 	short sheet;
 	float occlusion_radius, near_fade, far_fade;
 	float corona_scale[2];      /* (0x34: its first reflection stretched - the anamorphic streaks) */
+	boolean third_person_only;  /* (its flags 0x28, bit 3: not on a first-person weapon) */
 	long reflection_count;
 	struct h2fx_reflection { short sequence; float position, rotation, radius[2], brightness[2], color[3]; } reflections[4];
 };
@@ -1561,6 +1562,7 @@ H2_ALIGN static short h2fx_lens_for(struct build *build, long tag)
 	l->occlusion_radius = h2fx_read_real(cache, t.address + 0x10);
 	l->near_fade = h2fx_read_real(cache, t.address + 0x18);
 	l->far_fade = h2fx_read_real(cache, t.address + 0x1C);
+	l->third_person_only = (h2fx_read_short(cache, t.address + 0x28) & 8) != 0;
 	l->corona_scale[0] = h2fx_read_real(cache, t.address + 0x34);
 	l->corona_scale[1] = h2fx_read_real(cache, t.address + 0x38);
 	if (l->corona_scale[0] <= 0.0f || l->corona_scale[1] <= 0.0f)
@@ -2369,7 +2371,9 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			Halo 2's attached flare is; one scaled by a function this
 			engine's object has not - a plasma weapon's heat vents by its
 			readiness - left out) */
-			short light = scale[0] || group == 'weap' || getenv("HALO_H2_NO_ATTACHED_FLARES") ? NONE : h2fx_light_for(build, type);
+			/* (a weapon's by its readiness - "ready": this engine's weapon is
+			always ready, its export 1 - as always on) */
+			short light = (scale[0] && strcmp(scale, "ready")) || getenv("HALO_H2_NO_ATTACHED_FLARES") ? NONE : h2fx_light_for(build, type);
 
 			if (light != NONE)
 				h2fx_attachment_add(build, tag, name, group, NONE, NONE, light, NONE, marker, scale);
@@ -3969,6 +3973,7 @@ H2_ALIGN static void h2fx_lens_write(struct region *r, unsigned long root, struc
 	writef(o + 0x10, l->occlusion_radius > 0.0f ? l->occlusion_radius : 0.1f);
 	writef(o + 0x18, l->near_fade);
 	writef(o + 0x1C, l->far_fade);
+	write16(o + 0x30, l->third_person_only ? 0x8000 : 0);
 	writef(o + 0xA0, l->corona_scale[0]);
 	writef(o + 0xA4, l->corona_scale[1]);
 	for (k = 0; k < l->reflection_count; k++)
