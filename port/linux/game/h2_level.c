@@ -148,7 +148,8 @@ enum
 
 /* (a campaign level's skies made at most) */
 enum { H2_MAXIMUM_LEVEL_SKIES = 8 };
-enum { H2_MAXIMUM_PLANAR_FOGS = 4 };   /* (the fogs a level's fog planes use: planar_fogs_gather) */
+enum { H2_MAXIMUM_PLANAR_FOGS = 4 };
+enum { H2_MAXIMUM_FOG_SKIES = 8 };   /* (the clusters' own atmospheric fogs: atmospheric_fogs_gather) */   /* (the fogs a level's fog planes use: planar_fogs_gather) */
 
 /* ---------- structures */
 
@@ -479,6 +480,16 @@ struct build
 	/* (the planar fogs the BSPs' fog planes use - planar_fogs_gather: each
 	a fog tag of this engine's, in this order; the scenario's planar fog
 	palette entry, Halo 2's fog tag's values, water or not) */
+	/* (the scenario's atmospheric fog palette entries the clusters name -
+	a sky of this engine's each, after the level's own skies, its base sky's
+	model and the entry's fog: atmospheric_fogs_gather) */
+	long fog_sky_count;
+	struct
+	{
+		short base;             /* this engine's sky index the cluster had (its model), NONE none */
+		short entry;            /* the palette entry */
+		float fog[6];           /* colour, maximum density, start, opaque distance */
+	} fog_skies[H2_MAXIMUM_FOG_SKIES];
 	long planar_fog_count;
 	struct
 	{
@@ -5645,6 +5656,85 @@ H2_ALIGN static void planar_fogs_gather(struct build *build)
 	}
 }
 
+/* (a cluster's base sky, as bsp_write writes it: its visible sky's (else
+its sky's) among the level's, NONE none) */
+H2_ALIGN static short cluster_base_sky(struct build *build, unsigned char const *h2)
+{
+	short want, k;
+
+	if (!h2 || ((signed char)h2[0x6C] < 0 && (signed char)h2[0x6E] < 0))
+		return NONE;
+	if (build->sky_count <= 1)
+		return 0;
+	want = (signed char)h2[0x6E] >= 0 ? (signed char)h2[0x6E] : (signed char)h2[0x6C];
+	for (k = 0; k < (short)build->sky_count; k++)
+	{
+		if (build->sky_h2_index[k] == want)
+			return k;
+	}
+	return 0;
+}
+
+/* the fog sky of a cluster with its own atmospheric fog (Halo 2's cluster
+0x6F: the scenario's atmospheric fog palette, at 0x340, 0xF4 each - its
+colour at 4, maximum density 0x18, start 0x1C, opaque distance 0x20; a
+cluster with none takes its sky's): the jungles', swamps', canyons' and
+labs' thick fog. NONE: none, or one past the table */
+H2_ALIGN static long cluster_fog_sky(struct build *build, unsigned char const *h2, boolean add)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario;
+	long count = 0, k;
+	unsigned long palette = 0;
+	signed char entry = h2 ? (signed char)h2[0x6F] : -1;
+	short base;
+	unsigned char const *e;
+	float fog[6];
+
+	if (entry < 0 || getenv("HALO_H2_NO_CLUSTER_FOG") ||
+		!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + 0x340, 0xF4, &count, &palette) || entry >= count ||
+		(e = h2_cache_at(cache, palette + 0xF4UL * (unsigned long)entry, 0x24)) == NULL)
+	{
+		return NONE;
+	}
+	for (k = 0; k < 3; k++)
+		fog[k] = readf(e + 4 + 4 * k);
+	fog[3] = readf(e + 0x18);
+	fog[4] = readf(e + 0x1C);
+	fog[5] = readf(e + 0x20);
+	/* (a usable one: some density and colour - 04b's patchy-only entry, all
+	zero, is none) */
+	if (!(fog[3] > 0.0f && fog[3] <= 1.0f && fog[5] > fog[4] && fog[5] < 100000.0f && fog[4] > -1000.0f))
+		return NONE;
+	base = cluster_base_sky(build, h2);
+	for (k = 0; k < build->fog_sky_count; k++)
+	{
+		if (build->fog_skies[k].base == base && build->fog_skies[k].entry == entry)
+			return k;
+	}
+	if (!add || build->fog_sky_count >= H2_MAXIMUM_FOG_SKIES)
+		return NONE;
+	build->fog_skies[build->fog_sky_count].base = base;
+	build->fog_skies[build->fog_sky_count].entry = entry;
+	memcpy(build->fog_skies[build->fog_sky_count].fog, fog, sizeof(fog));
+	platform_log("h2 level: atmospheric fog %d (sky %d): colour %.3f %.3f %.3f, density %.2f, %.1f to %.1f", entry, base,
+		fog[0], fog[1], fog[2], fog[3], fog[4], fog[5]);
+	return build->fog_sky_count++;
+}
+
+/* the current BSP's clusters' own atmospheric fogs gathered (cluster_fog_sky) */
+H2_ALIGN static void atmospheric_fogs_gather(struct build *build)
+{
+	long count = 0, i;
+	unsigned long clusters = 0;
+
+	if (!h2_cache_block(build->cache, build->sbsp + H2_SBSP_CLUSTERS, H2_CLUSTER_SIZE, &count, &clusters))
+		return;
+	for (i = 0; i < count; i++)
+		cluster_fog_sky(build, h2_cache_at(build->cache, clusters + H2_CLUSTER_SIZE * (unsigned long)i, H2_CLUSTER_SIZE), TRUE);
+}
+
 H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct tag_ids const *ids)
 {
 	struct h2_cache *cache = build->cache;
@@ -6125,9 +6215,17 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 					write16(o, (short)k3);
 			}
 		}
+		/* (its own atmospheric fog: its fog sky, after the level's skies) */
+		if (h2 && ids->sky != 0xFFFFFFFFUL)
+		{
+			long fog_sky = cluster_fog_sky(build, h2, FALSE);
+
+			if (fog_sky != NONE)
+				write16(o, (short)((build->sky_count > 1 ? build->sky_count : 1) + fog_sky));
+		}
 		if (getenv("HALO_H2_DEBUG") && h2)
-			fprintf(stderr, "h2 level: cluster %ld sky %d visible %d (written %d)\n", i, (signed char)h2[0x6C], (signed char)h2[0x6E],
-				read16(o));
+			fprintf(stderr, "h2 level: cluster %ld sky %d visible %d fog %d (written %d)\n", i, (signed char)h2[0x6C], (signed char)h2[0x6E],
+				(signed char)h2[0x6F], read16(o));
 		/* (a fog plane: what is below it fogged as seen from here - the
 		plane's index with the top bit - in every cluster that is in its fog
 		volume (Halo 2's planar fog designator, 0x70: -1 none, else the
@@ -8797,6 +8895,7 @@ H2_ALIGN static boolean level_gather(struct build *build)
 					build->water_cluster = sky_cluster;
 			}
 			planar_fogs_gather(build);
+			atmospheric_fogs_gather(build);
 			/* (the main menu's scene - no water, no rim sampled -: its haze,
 			and what no geometry covers - the frame is cleared to it -, the
 			sky's own colour (its tag's at 0x34), not black where the camera
@@ -11679,7 +11778,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	/* (the planar fogs' tags: planar_fogs_gather) */
 	fog_index = build->planar_fog_count > 0 ? itmc_first + itmc_count : NONE;
 	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + build->planar_fog_count : NONE;
-	sky_tag_count = build->sky_count > 1 ? build->sky_count : 1;
+	sky_tag_count = (build->sky_count > 1 ? build->sky_count : 1) + build->fog_sky_count;
 	h2w_first = itmc_first + itmc_count + build->planar_fog_count + (haze_index != NONE ? sky_tag_count : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
@@ -12814,7 +12913,10 @@ H2_ALIGN static boolean h2_level_build_made(
 			for (k4 = 0; k4 < sky_tag_count && !tags.b.failed; k4++)
 			{
 				unsigned long root = region_alloc(&tags, 0xD0);
-				long model_plus1 = build->sky_count > 1 ? build->sky_models_plus1[k4] : build->sky_model_plus1;
+				long base_count = build->sky_count > 1 ? build->sky_count : 1;
+				long fog_k = k4 - base_count;
+				short base_sky = fog_k >= 0 ? build->fog_skies[fog_k].base : (short)k4;
+				long model_plus1 = base_sky < 0 ? 0 : build->sky_count > 1 ? build->sky_models_plus1[base_sky] : build->sky_model_plus1;
 				unsigned char *o;
 				int c;
 
@@ -12831,19 +12933,29 @@ H2_ALIGN static boolean h2_level_build_made(
 				at most -, else the dome rim's haze) */
 				{
 					float fog[6], ambient[3];
-					short which = build->sky_count >= 1 ? build->sky_h2_index[k4 < build->sky_count ? k4 : 0] : 0;
+					short which = build->sky_count >= 1 ? build->sky_h2_index[base_sky >= 0 && base_sky < build->sky_count ? base_sky : 0] : 0;
 
 					/* (its outdoor ambient: this engine's sky's outdoor ambient
 					radiosity colour (0x48, its power 0x54 one), which only
 					the objects' light of a Halo 2 level reads - object_lights.c,
 					h2_lighting_object_sky) */
-					if (!getenv("HALO_H2_NO_SKY_AMBIENT") && sky_outdoor_ambient(build, which, ambient))
+					if (!getenv("HALO_H2_NO_SKY_AMBIENT") && base_sky >= 0 && sky_outdoor_ambient(build, which, ambient))
 					{
 						for (c = 0; c < 3; c++)
 							writef(o + 0x48 + 4 * c, ambient[c]);
 						writef(o + 0x54, 1.0f);
 					}
 
+					/* (a fog sky: its cluster's own atmospheric fog) */
+					if (fog_k >= 0)
+					{
+						for (c = 0; c < 3; c++)
+							writef(o + 0x58 + 4 * c, build->fog_skies[fog_k].fog[c]);
+						writef(o + 0x6C, build->fog_skies[fog_k].fog[3]);
+						writef(o + 0x70, build->fog_skies[fog_k].fog[4]);
+						writef(o + 0x74, build->fog_skies[fog_k].fog[5]);
+						continue;
+					}
 					if (!getenv("HALO_H2_HAZE_FROM_DOME") && sky_atmospheric_fog(build, which, fog))
 					{
 						for (c = 0; c < 3; c++)
