@@ -74,6 +74,8 @@ struct place
 	real_vector3d forward;
 	real_vector3d left;
 	real_vector3d up;
+	/* (its children's places scaled by it - Cortana's hologram in 01b's
+	x02 too; 0 is 1) */
 	real scale;
 };
 
@@ -157,6 +159,9 @@ static void place_compose(struct place const *parent, struct place const *child,
 {
 	struct place r;
 
+	real parent_scale = parent->scale > 0.0f ? parent->scale : 1.0f;
+	real child_scale = child->scale > 0.0f ? child->scale : 1.0f;
+
 #define AXIS(v) \
 	{ parent->forward.i * (v).i + parent->left.i * (v).j + parent->up.i * (v).k, \
 	  parent->forward.j * (v).i + parent->left.j * (v).j + parent->up.j * (v).k, \
@@ -165,20 +170,20 @@ static void place_compose(struct place const *parent, struct place const *child,
 		real_vector3d f = child->forward, l = child->left, u = child->up;
 		real_vector3d p;
 
-		p.i = child->position.x, p.j = child->position.y, p.k = child->position.z;
+		p.i = child->position.x * parent_scale, p.j = child->position.y * parent_scale, p.k = child->position.z * parent_scale;
 		{
 			real fi[3] = AXIS(f), li[3] = AXIS(l), ui[3] = AXIS(u), pi[3] = AXIS(p);
 
 			r.forward.i = fi[0], r.forward.j = fi[1], r.forward.k = fi[2];
 			r.left.i = li[0], r.left.j = li[1], r.left.k = li[2];
 			r.up.i = ui[0], r.up.j = ui[1], r.up.k = ui[2];
-			r.position.x = parent->position.x + parent->scale * pi[0];
-			r.position.y = parent->position.y + parent->scale * pi[1];
-			r.position.z = parent->position.z + parent->scale * pi[2];
-			r.scale = parent->scale * child->scale;
+			r.position.x = parent->position.x + pi[0];
+			r.position.y = parent->position.y + pi[1];
+			r.position.z = parent->position.z + pi[2];
 		}
 	}
 #undef AXIS
+	r.scale = parent_scale * child_scale;
 	*out = r;
 }
 
@@ -662,6 +667,35 @@ void h2_cinematics_update(void)
 		if (valid_real_vector3d_axes2(&place.forward, &place.up) && fabsf(place.position.x) < 5000.0f &&
 			fabsf(place.position.y) < 5000.0f && fabsf(place.position.z) < 5000.0f)
 		{
+			/* (an object attached to another - 05a's Regret hologram on its
+			projector - keeps its place in its parent node's space: the world
+			place written there was transformed again, thousands of units
+			off, and halted object_compute_node_matrices) */
+			struct object_datum *object = object_get(a->object_index);
+
+			if (object->object.parent_object_index != NONE)
+			{
+				real_matrix4x3 inverse;
+				struct place world = place;
+
+				matrix4x3_inverse(object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index),
+					&inverse);
+				matrix4x3_transform_point(&inverse, &world.position, &place.position);
+				matrix4x3_transform_normal(&inverse, &world.forward, &place.forward);
+				matrix4x3_transform_normal(&inverse, &world.up, &place.up);
+				/* (made orthonormal again: the parent's matrix's rounding and
+				scale left them a little off, and the node matrices' check is
+				strict) */
+				normalize3d(&place.forward);
+				{
+					real along = dot_product3d(&place.up, &place.forward);
+
+					place.up.i -= along * place.forward.i;
+					place.up.j -= along * place.forward.j;
+					place.up.k -= along * place.forward.k;
+				}
+				normalize3d(&place.up);
+			}
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
 			/* (its scale the animation's: Halo 2's cinematic sets are models
 			shrunk by their animations - x01's ships and matte paintings;
@@ -712,7 +746,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 		{
 			struct model_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, i, struct model_node);
 			short k = a->node_map[i], parent = node->parent_node_index;
-			float rotation[4], translation[3];
+			float rotation[4], translation[3], scale = 1.0f;
 			struct place local;
 
 			if (done[i])
@@ -742,15 +776,11 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 					memcpy(rotation, pose->rotation, sizeof(rotation));
 				if (a->track.sets[k] & 2)
 					memcpy(translation, (a->in_place && k == 0 ? &a->track.poses[k] : pose)->translation, sizeof(translation));
+				if ((a->track.sets[k] & 4) && pose->scale > 0.001f && pose->scale < 100.0f && !getenv("HALO_H2_CINEMATIC_NO_SCALE"))
+					scale = pose->scale;
 			}
 			place_from_quaternion(rotation, translation, &local);
-			if (k != NONE && k < a->track.node_count && a->track.scaled && (a->track.sets[k] & 4))
-			{
-				float scale = a->track.poses[(long)a->track.node_count * frame + k].scale;
-
-				if (scale > 0.0001f && scale < 10000.0f)
-					local.scale = scale;
-			}
+			local.scale = scale;
 			place_compose(parent >= 0 && parent < count ? &world[parent] : &a->anchor, &local, &world[i]);
 			done[i] = TRUE;
 		}
@@ -797,7 +827,7 @@ void h2_cinematics_node_matrices(long object_index, real_matrix4x3 *matrices, sh
 	{
 		if (!done[i] || !valid_real_vector3d_axes2(&world[i].forward, &world[i].up))
 			continue;
-		matrices[i].scale = world[i].scale;
+		matrices[i].scale = world[i].scale > 0.0f ? world[i].scale : 1.0f;
 		matrices[i].forward = world[i].forward;
 		matrices[i].left = world[i].left;
 		matrices[i].up = world[i].up;

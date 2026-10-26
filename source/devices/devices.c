@@ -1012,6 +1012,15 @@ boolean device_set_desired_position(
 				device->device.position_group_index,
 				position);
 		}
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's device in no group moved by its scripts
+		(h2_scripts.c) */
+		{
+			boolean h2_scripts_device_move(long device_index, real position);
+
+			return h2_scripts_device_move(device_index, position);
+		}
+#endif
 	}
 
 	return FALSE;

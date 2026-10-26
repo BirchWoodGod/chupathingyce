@@ -52,6 +52,10 @@ enum
 
 /* ---------- structures */
 
+/* (the Arbiter's unit HUD's owner: drawn in place of the unit's, "", while
+the player is an Elite) */
+#define H2_HUD_OWNER_ELITE "unit:elite"
+
 struct h2_hud_file_header
 {
 	unsigned long signature;

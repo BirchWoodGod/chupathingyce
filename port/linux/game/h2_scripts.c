@@ -44,6 +44,9 @@ is used for. No Bungie text is kept here.
 
 #include "cseries.h"
 #include "h2_scripts.h"
+#include "game/cheats.h"
+#include "units/bipeds.h"
+#include "devices/device_definitions.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
 #include "h2_campaign.h"
@@ -410,7 +413,7 @@ static long no_op_statements_remove(unsigned char *raw, long count, char const *
 			before = child & 0xFFFF;
 		}
 	}
-	for (i = 0; i < count && used - removed > H2_SCRIPTS_MAXIMUM_NODES; i++)
+	for (i = 0; i < count && used - removed > H2_SCRIPTS_MAXIMUM_NODES - H2_SCRIPTS_CONSOLE_ROOM; i++)
 	{
 		unsigned char *n = raw + H2_NODE_SIZE * i;
 		unsigned long name_offset, parent_name_offset;
@@ -481,11 +484,14 @@ H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_h
 		if (get16(h))
 			used++;
 	}
-	if (count > H2_SCRIPTS_MAXIMUM_NODES)
+	/* (room kept for the console's own commands: 04b's scripts filled the
+	array and every console command failed, "i couldn't allocate a syntax
+	node") */
+	if (count > H2_SCRIPTS_MAXIMUM_NODES - H2_SCRIPTS_CONSOLE_ROOM)
 	{
 		long new_count = 0;
 
-		if (used > H2_SCRIPTS_MAXIMUM_NODES)
+		if (used > H2_SCRIPTS_MAXIMUM_NODES - H2_SCRIPTS_CONSOLE_ROOM)
 			removed = no_op_statements_remove(raw, count, strings, string_bytes, used);
 		if (used - removed > H2_SCRIPTS_MAXIMUM_NODES)
 		{
@@ -525,6 +531,8 @@ H2_ALIGN static boolean syntax_write(struct h2_cache *cache, struct h2_objanim_h
 		used = new_count;
 	}
 	maximum = count > CE_SHIPPED_NODES ? (unsigned long)count : CE_SHIPPED_NODES;
+	if ((long)maximum < used + H2_SCRIPTS_CONSOLE_ROOM)
+		maximum = (unsigned long)MIN(used + H2_SCRIPTS_CONSOLE_ROOM, H2_SCRIPTS_MAXIMUM_NODES);
 	size = CE_DATA_ARRAY_HEADER + maximum * H2_NODE_SIZE;
 	syntax = calloc(size, 1);
 	if (!syntax)
@@ -1503,23 +1511,162 @@ H2_ALIGN static void sound_impulse_language_time_evaluate(short function_index, 
 	hs_return(thread_index, ticks);
 }
 
+/* the devices device_animate_position moves, in time as Halo 2 does:
+from where each was to the position over the seconds given (also a device
+in no position group - 03b's Scarab -, which device_set_desired_position
+cannot move) */
+enum { H2_DEVICE_ANIMATIONS = 64 };
+static struct
+{
+	long device_index;
+	real from, to;
+	long start, ticks;
+} h2_device_animations[H2_DEVICE_ANIMATIONS];
+
+/* a device's position set now: through its group, or (a device in none:
+03b's Scarab) its own */
+static void device_position_set(long device_index, real position)
+{
+	struct device_datum *device = device_get(device_index);
+
+	if (device->device.position_group_index != NONE)
+		device_set_actual_position(device_index, position);
+	else
+	{
+		device->device.position = position;
+		device->device.position_velocity = 0.0f;
+		device->device.flags |= FLAG(2); /* (devices.c's position changed bit) */
+	}
+}
+
+static void device_animations_update(void)
+{
+	long now = game_time_get();
+	short k;
+
+	for (k = 0; k < H2_DEVICE_ANIMATIONS; k++)
+	{
+		real t;
+
+		if (h2_device_animations[k].device_index == NONE || !h2_device_animations[k].ticks)
+			continue;
+		if (!object_try_and_get(h2_device_animations[k].device_index) ||
+			!TEST_FLAG(_object_mask_device, object_get(h2_device_animations[k].device_index)->object.type))
+		{
+			h2_device_animations[k].ticks = 0;
+			continue;
+		}
+		t = (real)(now - h2_device_animations[k].start) / (real)h2_device_animations[k].ticks;
+		if (t >= 1.0f || t < 0.0f)
+		{
+			t = 1.0f;
+			h2_device_animations[k].ticks = 0;
+		}
+		/* (at the end exactly the position asked for: scripts test it with
+		=, 05b's go1to2 waits for (= (device_get_position elev_under) .103)) */
+		device_position_set(h2_device_animations[k].device_index, t >= 1.0f ? h2_device_animations[k].to :
+			h2_device_animations[k].from + (h2_device_animations[k].to - h2_device_animations[k].from) * t);
+	}
+}
+
+static void device_animation_start(long device_index, real to, real seconds)
+{
+	short k, free_slot = NONE;
+	long ticks = (long)(seconds * 30.0f + 0.5f);
+
+	for (k = 0; k < H2_DEVICE_ANIMATIONS; k++)
+	{
+		if (h2_device_animations[k].ticks && h2_device_animations[k].device_index == device_index)
+			break;
+		if (free_slot == NONE && !h2_device_animations[k].ticks)
+			free_slot = k;
+	}
+	if (k == H2_DEVICE_ANIMATIONS)
+		k = free_slot;
+	if (getenv("HALO_H2_DEVICE_LOG"))
+		platform_log("h2 scripts: device %lx (%s) from %.3f to %.3f over %ld ticks (slot %d)", device_index,
+			tag_get_name(object_get(device_index)->definition_index), (double)device_get_position(device_index), (double)to,
+			ticks, (int)k);
+	if (ticks <= 0 || k == NONE)
+	{
+		if (k != NONE)
+			h2_device_animations[k].ticks = 0;
+		device_position_set(device_index, to);
+		return;
+	}
+	h2_device_animations[k].device_index = device_index;
+	h2_device_animations[k].from = device_get_position(device_index);
+	h2_device_animations[k].to = to;
+	h2_device_animations[k].start = game_time_get();
+	h2_device_animations[k].ticks = ticks;
+}
+
+/* (devices.c, device_set_desired_position) a device in no position group on
+a Halo 2 level moved to the position at its own speed (its powered
+position transition time a whole turn): 03a's insertion pods' inserters,
+which device_set_position moves; FALSE: not one of those */
+boolean h2_scripts_device_move(long device_index, real position)
+{
+	struct device_datum *device;
+	struct device_definition *definition;
+	real seconds;
+
+	if (!h2_scripts_globals.count || device_index == NONE || !object_try_and_get(device_index))
+		return FALSE;
+	device = device_get(device_index);
+	if (device->device.position_group_index != NONE)
+		return FALSE;
+	definition = device_definition_get(device->definition_index);
+	seconds = definition->device.powered_position_transition_time;
+	if (seconds <= 0.0f)
+		seconds = 1.0f;
+	object_set_automatic_deactivation(device_index, FALSE);
+	device_animation_start(device_index, position, seconds * fabsf(position - device_get_position(device_index)));
+	return TRUE;
+}
+
 /* device_animate_position (device position seconds acceleration
-deceleration interpolate): the device moved to the position at its own
-speed (Halo 2 times it; this engine's devices move at their definitions'
-rate) */
+deceleration interpolate): the device moved to the position over the
+seconds (its group, if it has one, told too, so it stays there) */
 H2_ALIGN static void device_animate_position_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
 
 	if (!a)
 		return;
-	if (a[0] != NONE)
+	if (a[0] != NONE && object_try_and_get(a[0]))
+	{
+		device_animation_start(a[0], argument_real(a, 1), argument_real(a, 2));
+		/* (a device a script animates keeps updating outside the players'
+		view and the loaded BSP: 03b's Scarab, teleported to where it waits
+		on the next BSP's street, was deactivated and never moved, its
+		script waiting on its position for ever - Halo 2's pvs_set_object
+		keeps it going) */
+		object_set_automatic_deactivation(a[0], FALSE);
 		device_set_desired_position(a[0], argument_real(a, 1));
+	}
 	hs_return(thread_index, 0);
 }
 
-/* device_set_position_track (device track interpolation): the device's
-one position animation kept (this engine's devices have one); true */
+/* device_set_position_track (device track interpolation): a new track
+starts at its beginning (this engine's devices have one animation: the
+position goes back to 0, so a script's track-by-track walk - set track,
+animate to 1, wait for 1 - waits on each in turn); true */
+H2_ALIGN static void device_set_position_track_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get(a[0]))
+	{
+		object_set_automatic_deactivation(a[0], FALSE);
+		device_animation_start(a[0], 0.0f, 0.0f);
+	}
+	hs_return(thread_index, return_boolean(TRUE));
+}
+
+/* (the other functions that only return true) */
 H2_ALIGN static void true_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
@@ -1536,19 +1683,37 @@ names do) */
 H2_ALIGN static void vehicle_unload_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
-	struct h2_function *function = function_from_index(function_index);
 	short count = 0;
 
 	if (!a)
 		return;
 	if (a[0] != NONE && object_try_and_get_and_verify_type(a[0], _object_mask_unit))
 	{
-		/* (a dropship's cargo - a Ghost in a Phantom: h2_ai.c) */
-		if (!function || function->definition.parameter_count != 3)
-			count = h2_ai_vehicle_unload_cargo(a[0], (char const *)a[1]);
-		count += function && function->definition.parameter_count == 3 ?
-			vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]) :
-			vehicle_scripting_unload(a[0], (char const *)a[1]);
+		/* (a carrier's cargo - a Ghost in a Phantom or a Shadow: h2_ai.c) */
+		count = h2_ai_vehicle_unload_cargo(a[0], (char const *)a[1]);
+		count += vehicle_scripting_unload(a[0], (char const *)a[1]);
+	}
+	hs_return(thread_index, return_short(count));
+}
+
+/* (vehicle_load_magic's arguments evaluated as their own types: its units a
+list, or one object passed as itself - h2_scripts_postprocess -, which a
+cast to a list here would have lost) */
+H2_ALIGN static void vehicle_load_magic_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count = 0, given;
+	long *a = hs_runtime_arguments_evaluate_all(thread_index, 3, &given, initialize);
+
+	if (!a)
+		return;
+	function_called(function_index, thread_index);
+	if (given == 3 && a[0] != NONE && object_try_and_get_and_verify_type(a[0], _object_mask_unit))
+	{
+		/* (vehicles carried as cargo, h2_ai.c; this engine seats no vehicle
+		in a vehicle) */
+		count = h2_ai_vehicle_load_cargo(a[0], (char const *)a[1], a[2]);
+		if (!count && !object_try_and_get(a[2]))
+			count = vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]);
 	}
 	hs_return(thread_index, return_short(count));
 }
@@ -1586,6 +1751,62 @@ H2_ALIGN static void object_hide_evaluate(short function_index, long thread_inde
 		}
 		else if (!argument_boolean(a, 1) && i < h2_scripts_globals.hidden_count)
 			h2_scripts_globals.hidden[i] = h2_scripts_globals.hidden[--h2_scripts_globals.hidden_count];
+	}
+	hs_return(thread_index, 0);
+}
+
+/* an argument that names an object: an object name's index made the
+object, else the object itself */
+static long object_argument(long value)
+{
+	struct scenario *scenario = global_scenario_get();
+
+	if (value >= 0 && value < scenario->object_names.count)
+		return object_index_from_name_index((short)value);
+	return value != NONE && object_try_and_get(value) ? value : NONE;
+}
+
+/* a string argument: one of the scripts' string constants (a marker's
+name), else "" (no marker: the object's origin) */
+static char const *script_string(long value)
+{
+	struct scenario *scenario = global_scenario_get();
+	char const *base = (char const *)scenario->hs_string_constants.address;
+
+	if (!value || !base || (char const *)value < base || (char const *)value >= base + scenario->hs_string_constants.size)
+		return "";
+	return (char const *)value;
+}
+
+/* objects_attach (parent marker child marker) / objects_detach (parent
+child): the engine's attach (a Halo 2 level's item on a rack left free,
+objects.c) and its detach - 03a's insertion pods (the Elite in the pod, the
+pod on its inserter, let go at the impact) */
+H2_ALIGN static void objects_attach_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct h2_function *function = function_from_index(function_index);
+	short count;
+	long *a = hs_runtime_arguments_evaluate_all(thread_index, 4, &count, initialize);
+
+	if (!a)
+		return;
+	function_called(function_index, thread_index);
+	if (function && strstr(function->definition.name, "detach"))
+	{
+		long parent = count > 0 ? object_argument(a[0]) : NONE, child = count > 1 ? object_argument(a[1]) : NONE;
+
+		if (child != NONE && object_get(child)->object.parent_object_index != NONE &&
+			(parent == NONE || object_get(child)->object.parent_object_index == parent))
+		{
+			object_detach(child);
+		}
+	}
+	else if (count >= 4)
+	{
+		long parent = object_argument(a[0]), child = object_argument(a[2]);
+
+		if (parent != NONE && child != NONE && parent != child)
+			objects_scripting_attach(parent, script_string(a[1]), child, script_string(a[3]));
 	}
 	hs_return(thread_index, 0);
 }
@@ -2326,9 +2547,11 @@ static struct native_function const native_functions[] =
 	{ "effect_new", _hs_type_void, effect_new_evaluate, 2, { _hs_type_effect, _hs_type_cutscene_flag } },
 	{ "effect_new_on_object_marker", _hs_type_void, effect_new_evaluate, 3, { _hs_type_effect, _hs_type_object, _hs_type_string } },
 	{ "vehicle_unload", _hs_type_short_integer, vehicle_unload_evaluate, 2, { _hs_type_object, _hs_type_string } },
-	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_unload_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
+	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_load_magic_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "objects_attach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
+	{ "objects_detach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
 	{ "kill_volume_enable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
 	{ "kill_volume_disable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
 	{ "hud_set_training_text", _hs_type_void, text_evaluate, 1, { _hs_type_string } },
@@ -2341,7 +2564,7 @@ static struct native_function const native_functions[] =
 	{ "hud_enable_training", _hs_type_void, nothing_evaluate, 1, { _hs_type_boolean } },
 	{ "device_animate_position", _hs_type_void, device_animate_position_evaluate, 6,
 		{ _hs_type_device, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_boolean } },
-	{ "device_set_position_track", _hs_type_boolean, true_evaluate, 3, { _hs_type_device, _hs_type_string, _hs_type_real } },
+	{ "device_set_position_track", _hs_type_boolean, device_set_position_track_evaluate, 3, { _hs_type_device, _hs_type_string, _hs_type_real } },
 	{ "sound_impulse_start", _hs_type_void, sound_impulse_start_evaluate, 3, { _hs_type_sound, _hs_type_object, _hs_type_real } },
 	{ "sound_impulse_start_effect", _hs_type_void, sound_impulse_start_evaluate, 4,
 		{ _hs_type_sound, _hs_type_object, _hs_type_real, _hs_type_string } },
@@ -2514,6 +2737,7 @@ struct conversion
 	long calls[NUMBER_OF_KINDS];
 	long made_inert;
 	long casts_inert;
+	long objects_as_lists;
 };
 
 static struct hs_syntax_node *node_get(struct conversion const *c, long index)
@@ -3000,8 +3224,14 @@ when none is so named) */
 			node_make_inert(&c, node);
 			/* (the AI's constants Halo 2 keeps as engine globals: their
 			values, h2_ai.c) */
-			if (name && h2_ai_external_global_value(name, &value))
+			/* (ai_current_actor and ai_current_squad name an actor only as
+			an AI value: cast to an object list - Halo 2 casts AI to lists,
+			04a's volume tests - they stay the list's default, none) */
+			if (name && h2_ai_external_global_value(name, &value) &&
+				(node->type != _hs_type_object_list || strncmp(name, "ai_current_", 11)))
+			{
 				node->data = value;
+			}
 		}
 		else if (node->short_value < 0 || node->short_value >= scenario->hs_globals.count)
 			return FALSE;
@@ -3017,6 +3247,32 @@ when none is so named) */
 		{
 			platform_log("h2 scripts: script node %ld names no function; the scripts won't run", i);
 			return FALSE;
+		}
+	}
+	/* (vehicle_load_magic's units given as one object - 03a's Ghosts loaded
+	into its Shadows -: the object itself passed, its evaluation, h2_ai.c,
+	telling an object from a list) */
+	for (i = 0; i < c.node_count; i++)
+	{
+		struct hs_syntax_node *node = &c.nodes[i], *name_node, *argument;
+		char const *name;
+		short n;
+
+		if (!node->datum_header || (node->flags & (NODE_PRIMITIVE | NODE_SCRIPT)) ||
+			!(name_node = node_get(&c, node->data)) || !(name = string_at(&c, name_node->string_offset)) ||
+			strcmp(name, "vehicle_load_magic"))
+		{
+			continue;
+		}
+		for (argument = name_node, n = 0; argument && n < 3; n++)
+			argument = node_get(&c, argument->next_node_index);
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 scripts: vehicle_load_magic's units: node type %d, actual %d", argument ? argument->type : -1,
+				argument ? node_actual_type(&c, argument) : -1);
+		if (argument && argument->type == _hs_type_object_list && HS_TYPE_IS_OBJECT(node_actual_type(&c, argument)))
+		{
+			argument->type = node_actual_type(&c, argument);
+			c.objects_as_lists++;
 		}
 	}
 	/* the constants: a string's value its text's address; a value a cast
@@ -3133,9 +3389,78 @@ static void report(char const *why)
 }
 
 /* the players' units in an enabled kill volume killed */
+/* a player's unit outside the loaded structure BSP (fallen out of the
+world, or put there) a second: killed, as Halo 2 kills a player who falls
+out of its level - or, with cheat_deathless_player, put back where it last
+stood in the world. Nothing halts on a unit left outside */
+static void players_out_of_world_update(void)
+{
+	enum { PLAYERS = 4 };
+	static real_point3d last_inside[PLAYERS];
+	static long outside_ticks[PLAYERS];
+	static boolean inside_seen[PLAYERS];
+	static void const *scenario_seen;
+	long player_index;
+	short k = 0;
+
+	if (scenario_seen != global_scenario_get())
+	{
+		scenario_seen = global_scenario_get();
+		memset(outside_ticks, 0, sizeof(outside_ticks));
+		memset(inside_seen, 0, sizeof(inside_seen));
+	}
+	if (cinematic_in_progress())
+		return;
+	for (player_index = data_next_index(player_data, NONE); player_index != NONE && k < PLAYERS;
+		player_index = data_next_index(player_data, player_index), k++)
+	{
+		struct player_datum *player = player_get(player_index);
+		struct object_datum *unit;
+
+		if (player->unit_index == NONE || !(unit = object_try_and_get(player->unit_index)) || object_dead(unit) ||
+			unit->object.parent_object_index != NONE)
+		{
+			outside_ticks[k] = 0;
+			continue;
+		}
+		if (unit->object.location.cluster_index != NONE)
+		{
+			outside_ticks[k] = 0;
+			last_inside[k] = unit->object.position;
+			inside_seen[k] = TRUE;
+			continue;
+		}
+		/* (falling: a unit outside the loaded BSP's clusters but on its feet -
+		05a's temple door seam - is left alone) */
+		if (unit->object.type == _object_type_biped && biped_get(player->unit_index)->biped.airborne_ticks < 30)
+		{
+			outside_ticks[k] = 0;
+			continue;
+		}
+		if (++outside_ticks[k] < 30)
+			continue;
+		outside_ticks[k] = 0;
+		if (cheat.deathless_player && inside_seen[k])
+		{
+			platform_log("h2 scripts: player %ld outside the world: put back at %.1f %.1f %.1f", player_index,
+				last_inside[k].x, last_inside[k].y, last_inside[k].z);
+			object_set_position(player->unit_index, &last_inside[k], NULL, NULL);
+		}
+		else if (!cheat.deathless_player)
+		{
+			platform_log("h2 scripts: player %ld outside the world: killed", player_index);
+			unit_kill(player->unit_index);
+		}
+	}
+}
+
 static void kill_volumes_update(void)
 {
 	long player_index;
+
+	/* (cheat_deathless_player: no kill volume kills the players either) */
+	if (cheat.deathless_player)
+		return;
 
 	for (player_index = data_next_index(player_data, NONE); player_index != NONE;
 		player_index = data_next_index(player_data, player_index))
@@ -3191,6 +3516,8 @@ void h2_scripts_update(void)
 	h2_ai_update();
 	if (!h2_scripts_globals.count)
 		return;
+	device_animations_update();
+	players_out_of_world_update();
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
 	h2_cinematics_update();
@@ -3216,6 +3543,7 @@ void h2_scripts_update(void)
 void h2_scripts_dispose_from_old_map(void)
 {
 	h2_ai_dispose_from_old_map();
+	memset(h2_device_animations, 0, sizeof(h2_device_animations));
 	report("map left");
 	h2_scripts_runtime_cache_close();
 	h2_scripts_globals.count = 0;

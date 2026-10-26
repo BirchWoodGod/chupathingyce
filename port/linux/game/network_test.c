@@ -132,6 +132,9 @@ _network_game_client_state_pregame) */
 #include "../src/crossplay_guard.h"
 #include "network_wire.h"
 #include "forge.h"
+/* (after the game's own headers: source/networking/network_connection.h
+shares its guard) */
+#include "network_connection.h"
 
 /* the platform layer's (port/linux/src/port_config.c) */
 const char *config_string(char const *name);
@@ -243,6 +246,11 @@ static struct
 	game, joined by its listing's id, with the password given) */
 	boolean by_code;
 	boolean code_joined;
+	/* (Halo 2's main menu's game: not begun before the connection it chose -
+	Xbox Live's Online, System Link's Same Wi-Fi - runs; network_connection.c
+	switches only with no client and no server) */
+	boolean wait_connection;
+	boolean wait_said;
 	/* join-friend: a friend's joinable game, joined from their presence
 	(p2p_friends.h); join-invite: a friend's invite, accepted at the menus
 	(friends_game.c, HALO_TEST_FRIENDS_ANSWER), then searched for as a code's
@@ -471,7 +479,39 @@ void network_test_request(char const *map, char const *variant, int local)
 	}
 	snprintf(network_test.map_name, sizeof(network_test.map_name), "%s", map);
 	snprintf(network_test.variant_name, sizeof(network_test.variant_name), "%s", variant);
+	network_test.wait_connection = !local;
+	network_test.wait_said = FALSE;
 	platform_log("network test: %s:%s:%s asked for (Halo 2's main menu)", local ? "local" : "host", map, variant);
+}
+
+/* (Halo 2's main menu, Xbox Live's Quick Match and OptiMatch) the first
+public game of internet play's server browser joined, as "join-public"
+does, once the Online connection runs */
+void network_test_request_join_public(void)
+{
+	memset(network_test.code, 0, sizeof(network_test.code));
+	memset(network_test.lobby_id, 0, sizeof(network_test.lobby_id));
+	memset(network_test.lobby_password, 0, sizeof(network_test.lobby_password));
+	memset(network_test.lobby_name, 0, sizeof(network_test.lobby_name));
+	network_test.checked = TRUE;
+	network_test.mode = _network_test_join;
+	network_test.local = FALSE;
+	network_test.set_up = FALSE;
+	network_test.menu_seconds = 0.0f;
+	network_test.setup_seconds = 0.0f;
+	network_test.started = FALSE;
+	network_test.joined = FALSE;
+	network_test.player_added = FALSE;
+	network_test.team_set = FALSE;
+	network_test.by_code = TRUE;
+	network_test.code_joined = FALSE;
+	network_test.by_friend = FALSE;
+	network_test.by_invite = FALSE;
+	network_test.lobby_join_asked = FALSE;
+	network_test.browse_seconds = 0.0f;
+	network_test.wait_connection = TRUE;
+	network_test.wait_said = FALSE;
+	platform_log("network test: join-public asked for (Halo 2's main menu)");
 }
 
 static void network_test_read_settings(
@@ -2298,6 +2338,20 @@ void network_test_update(
 	/* (the main menu settling first) */
 	if (network_test.menu_seconds < 2.0f)
 		return;
+	/* (a game of Halo 2's main menu: its connection running first) */
+	if (network_test.wait_connection && !network_test.set_up)
+	{
+		if (network_connection_running() != network_connection_wanted())
+		{
+			if (!network_test.wait_said)
+			{
+				network_test.wait_said = TRUE;
+				platform_log("network test: waiting for the connection chosen");
+			}
+			return;
+		}
+		network_test.wait_connection = FALSE;
+	}
 
 	switch (network_test.mode)
 	{

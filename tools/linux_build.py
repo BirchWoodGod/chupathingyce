@@ -461,6 +461,12 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                    # the desktop's took the PC tier, its sidecar's and F10's
                    # GL calls among it, and did not link)
                    + (["-DHALO_GXM_NULL=1"] if getattr(sln, "linux_d3d", "gl") == "gxm-null" else [])
+                   # (and its tag cache relocated where it loads, as the
+                   # Vita's and the Pi's are: a Halo 2 level too big for the
+                   # fixed 22 MB loads into a large one, as on the Vita -
+                   # source/cache/physical_memory_map.h; the fixed address
+                   # build refused every campaign level past it)
+                   + (["-DHALO_RELOCATABLE_TAG_CACHE=1"] if getattr(sln, "linux_d3d", "gl") == "gxm-null" else [])
                    # (configure.py --vita-version: the PC build says the
                    # version the Vita's does)
                    + version_defines(sln))
