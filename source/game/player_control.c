@@ -456,6 +456,13 @@ void player_control_aim_test_command(
 	char word[16] = "";
 
 	sscanf(arguments, " %15s", word);
+	/* (a scripted fight's turns and trigger pulls wait out a cutscene, as
+	a player watching it would: a press there skips it) */
+	if ((!strcmp(word, "face") || !strcmp(word, "near") || !strcmp(word, "pad")) && strstr(arguments, " fight") &&
+		cinematic_in_progress())
+	{
+		return;
+	}
 	if (!strcmp(word, "log"))
 	{
 		player_control_aim_assist_log();
@@ -827,6 +834,13 @@ choose an item. The buttons still held as it closes are let go of first
 static boolean player_control_menu_has_controller(
 	short local_player_index)
 {
+#ifdef HALO_LINUX
+	/* (and Halo 2's own pause: port/linux/game/h2_menu.c) */
+	extern boolean h2_menu_pause_has_controller(short local_player_index);
+
+	if (h2_menu_pause_has_controller(local_player_index) && local_player_get_player_index(local_player_index) != NONE)
+		return TRUE;
+#endif
 	return local_player_get_player_index(local_player_index) != NONE &&
 		local_player_index >= 0 && local_player_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS &&
 		ui_widgets_active_for_local_player(local_player_index);

@@ -1717,6 +1717,18 @@ char const *custom_edition_maps_level_title(
 	char const *name = level_name ? tag_name_strip_path(level_name) : "";
 	short index;
 
+#ifdef HALO_LINUX
+	{
+		/* (a Halo 2 level played from MCC's folder: its own name -
+		h2_level.h; Beaver Creek, not this engine's Battle Creek) */
+		char const *h2_level_title(char const *maps_directory, char const *name);
+		char const *directory = cache_files_map_directory();
+		char const *title = name[0] && directory ? h2_level_title(directory, name) : NULL;
+
+		if (title)
+			return title;
+	}
+#endif
 	for (index = 0; index < NUMBEROF(xbox_level_names); index++)
 	{
 		if (!csstrcasecmp(name, xbox_level_names[index]))

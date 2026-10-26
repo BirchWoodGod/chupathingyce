@@ -51,6 +51,9 @@ skin's words' height below the one before.
 #include "scenario/scenario_definitions.h"
 #include "interface/player_ui.h"
 #include "saved games/player_profile.h"
+#include "rasterizer/rasterizer_cinematics.h"
+#include "networking/network_game_globals.h"
+#include "saved games/game_state.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -105,9 +108,30 @@ static struct
 	unsigned long next_repeat[NUMBER_OF_H2_MENU_INPUTS];
 	boolean asked;              /* (the main menu asked for the level once) */
 	boolean leaving;
+	boolean pause;              /* (a Halo 2 level's: its pause open) */
+	boolean pause_paused;       /* (... and it paused the game's time: the campaign's) */
+	char const *pause_fallback; /* (this engine's pause screen to open, between frames: Settings) */
 	boolean returning;          /* (a game started here: this menu again after it) */
 	boolean away;               /* (... and that game since begun) */
 } h2_menu = { NONE };
+
+/* (the tint's scale: Halo 2's desaturate template brightens what it
+tints; this engine's filter multiplies the scene's grey by the tint) */
+#define H2_MENU_GRADE_SCALE 2.0f
+
+/* the game shell's background (game_shell_background: its frame 1303
+texels high, at 654, its bars' middles 97 and 1092 texels down, at a
+scale of 1.078) drawn at this of the menu's scale - its bars then at the
+screen's top and bottom, where Halo 2 has them (the Xbox's, 4:3) -, and
+those bars' middles in units: the header in the top one, the button key
+in the bottom one, H2_MENU_BAR_INSET from the screen's sides */
+#define H2_MENU_BACKGROUND_SCALE 0.775f
+/* (the game shell's screens: over its background, their header and
+button key in its bars - not the main menu, not a level's pause) */
+#define H2_MENU_SHELL_SCREEN(index) ((index) != H2_MENU_SCREEN_MAIN && (index) < H2_MENU_SCREEN_MP_PAUSE)
+#define H2_MENU_TOP_BAR_Y 426.0f
+#define H2_MENU_BOTTOM_BAR_Y (-405.0f)
+#define H2_MENU_BAR_INSET 150.0f
 
 /* ---------- private code */
 
@@ -150,6 +174,7 @@ static void h2_menu_load(void)
 	h2_menu.loaded = FALSE;
 	h2_menu.depth = 1;
 	h2_menu.stack[0] = H2_MENU_SCREEN_MAIN;
+	h2_menu.pause = FALSE;
 	memset(h2_menu.focus, 0, sizeof(h2_menu.focus));
 	h2_menu.difficulty = 1;
 	h2_menu.start_time = h2_menu.focus_time = system_milliseconds();
@@ -228,6 +253,14 @@ static void h2_menu_frame_get(struct h2_menu_frame *frame)
 	frame->scale = height / 960.0f;
 	frame->x = (real)render.camera.viewport_bounds.x0 + 0.5f * width;
 	frame->y = (real)render.camera.viewport_bounds.y0 + 0.5f * height;
+}
+
+/* half the screen's width in units */
+static real h2_menu_half_width(struct h2_menu_frame const *frame)
+{
+	real width = (real)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
+
+	return frame->scale > 0.0f ? 0.5f * width / frame->scale : 640.0f;
 }
 
 static pixel32 h2_menu_color(real alpha, real red, real green, real blue)
@@ -343,12 +376,15 @@ static void h2_menu_draw_line(struct h2_menu_frame const *frame, struct h2_menu_
 		g = &font->glyphs[c];
 		if (g->width && g->height)
 		{
+			/* (a button icon: its own colours, the text's alpha) */
+			pixel32 glyph_color = c >= H2_MENU_FIRST_ICON - H2_MENU_FIRST_GLYPH ? ((color & 0xFF000000) | 0x00FFFFFF) : color;
+
 			real gx = frame->x + (pen - (real)g->origin_x) * frame->scale;
 			real gy = frame->y - (baseline + (real)g->origin_y) * frame->scale;
 
 			h2_menu_quad(page, gx, gy, gx + (real)g->width * frame->scale, gy + (real)g->height * frame->scale,
 				(real)g->x / (real)font->page_width, (real)g->y / (real)font->page_height,
-				(real)(g->x + g->width) / (real)font->page_width, (real)(g->y + g->height) / (real)font->page_height, color,
+				(real)(g->x + g->width) / (real)font->page_width, (real)(g->y + g->height) / (real)font->page_height, glyph_color,
 				H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
 		}
 		pen += (real)g->advance;
@@ -519,6 +555,16 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *frame, short index, 
 	long focus = h2_menu.focus[index];
 	real height = skin && skin->item_height > 0 ? (real)skin->item_height : 50.0f;
 
+	/* (every screen but the main menu over the game shell's background:
+	its frame's bars at the screen's top and bottom, as Halo 2 shows them -
+	its frame and bands drawn at H2_MENU_BACKGROUND_SCALE) */
+	if (H2_MENU_SHELL_SCREEN(index))
+	{
+		struct h2_menu_frame background = *frame;
+
+		background.scale *= H2_MENU_BACKGROUND_SCALE;
+		h2_menu_draw_bitmaps(&background, H2_MENU_OWNER_BACKGROUND, TRUE, 0.0f, 0.0f, 1.0f, seconds);
+	}
 	h2_menu_draw_bitmaps(frame, (unsigned char)index, TRUE, 0.0f, 0.0f, 1.0f, seconds);
 	for (k = 0; k < f->text_count; k++)
 	{
@@ -553,7 +599,40 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *frame, short index, 
 				header.bounds[2] = (short)(screen->list_y + 60);
 				header.bounds[1] = (short)screen->list_x;
 				header.bounds[3] = (short)(screen->list_x + 800);
+				/* (over the background: in its frame's top bar, at the left) */
+				if (H2_MENU_SHELL_SCREEN(index))
+				{
+					real left = -h2_menu_half_width(frame) + H2_MENU_BAR_INSET;
+
+					header.bounds[0] = (short)(H2_MENU_TOP_BAR_Y + 22);
+					header.bounds[2] = (short)(H2_MENU_TOP_BAR_Y - 22);
+					header.bounds[1] = (short)left;
+					header.bounds[3] = (short)(left + 900);
+				}
 				h2_menu_draw_text(frame, &header, screen->header, 0.0f, 0.0f, 1.0f);
+				break;
+			}
+		}
+	}
+	/* (its button key - "A SELECT B BACK" - in the frame's bottom bar, at
+	the right: the list's skin's font) */
+	if (screen->buttons[0] && skin && H2_MENU_SHELL_SCREEN(index))
+	{
+		for (k = 0; k < f->text_count; k++)
+		{
+			if (f->texts[k].owner == skin_owner)
+			{
+				struct h2_menu_file_text buttons = f->texts[k];
+				real right = h2_menu_half_width(frame) - H2_MENU_BAR_INSET;
+
+				buttons.flags = 2;
+				buttons.color[0] = 1.0f;
+				buttons.color[1] = buttons.color[2] = buttons.color[3] = 1.0f;
+				buttons.bounds[0] = (short)(H2_MENU_BOTTOM_BAR_Y + 24);
+				buttons.bounds[2] = (short)(H2_MENU_BOTTOM_BAR_Y - 24);
+				buttons.bounds[1] = (short)(right - 900);
+				buttons.bounds[3] = (short)right;
+				h2_menu_draw_text(frame, &buttons, screen->buttons, 0.0f, 0.0f, 1.0f);
 				break;
 			}
 		}
@@ -700,12 +779,13 @@ static boolean h2_menu_input_down(short input)
 				input_key_is_down(_key_down_arrow);
 			break;
 		case _h2_menu_accept:
-			down = (pad && (pad->buttons[_gamepad_analog_button_a] || pad->buttons[_gamepad_binary_button_start])) ||
+			down = (pad && (pad->buttons[_gamepad_analog_button_a] || (!h2_menu.pause && pad->buttons[_gamepad_binary_button_start]))) ||
 				input_key_is_down(_key_return);
 			break;
 		case _h2_menu_back:
-			down = (pad && (pad->buttons[_gamepad_analog_button_b] || pad->buttons[_gamepad_binary_button_back])) ||
-				input_key_is_down(_key_escape);
+			/* (the pause: Start resumes as B does) */
+			down = (pad && (pad->buttons[_gamepad_analog_button_b] || pad->buttons[_gamepad_binary_button_back] ||
+				(h2_menu.pause && pad->buttons[_gamepad_binary_button_start]))) || input_key_is_down(_key_escape);
 			break;
 	}
 	return down;
@@ -893,6 +973,54 @@ static char const *h2_menu_variant(char const *game)
 
 /* an item chosen: the next screen, a setting set, a level or a game started,
 or logged */
+/* Halo 2's pause closed (the game's time going again, when it stopped it) */
+static void h2_menu_pause_close(char const *why)
+{
+	if (!h2_menu.pause)
+		return;
+	h2_menu.pause = FALSE;
+	if (h2_menu.pause_paused)
+		game_time_set_paused(FALSE);
+	h2_menu.pause_paused = FALSE;
+	platform_log("h2 pause: closed (%s)", why);
+}
+
+/* an item of Halo 2's pause chosen: what this engine's pause does for it
+(Settings: this engine's own pause screen, its settings there) */
+static void h2_menu_pause_choose(short screen, char const *id)
+{
+	if (!strcmp(id, "continue"))
+		h2_menu_pause_close("continue");
+	else if (!strcmp(id, "settings") || !strcmp(id, "controller_settings"))
+	{
+		h2_menu_pause_close("settings: this engine's pause");
+		/* (opened by the main loop, not here in the HUD's drawing) */
+		h2_menu.pause_fallback = screen == H2_MENU_SCREEN_MP_PAUSE ? "ui\\shell\\multiplayer_game\\pause_game\\1p_pause_game" :
+			"ui\\shell\\solo_game\\pause_game\\pause_game";
+	}
+	else if (!strcmp(id, "end_game"))
+	{
+		h2_menu_pause_close("end game");
+		network_game_client_local_player_quit(0);
+	}
+	else if (!strcmp(id, "revert_to_last_save"))
+	{
+		h2_menu_pause_close("revert to the last checkpoint");
+		main_revert_map();
+	}
+	else if (!strcmp(id, "restart_level"))
+	{
+		h2_menu_pause_close("restart the level");
+		main_reset_map();
+	}
+	else if (!strcmp(id, "save_and_quit"))
+	{
+		h2_menu_pause_close("save and quit");
+		game_state_save_to_persistent_storage();
+		main_goto_main_menu();
+	}
+}
+
 static void h2_menu_choose(short screen, long item)
 {
 	struct h2_menu_file_screen const *s = &h2_menu.file->screens[screen];
@@ -914,6 +1042,10 @@ static void h2_menu_choose(short screen, long item)
 	}
 	switch (screen)
 	{
+		case H2_MENU_SCREEN_MP_PAUSE:
+		case H2_MENU_SCREEN_SP_PAUSE:
+			h2_menu_pause_choose(screen, id);
+			return;
 		case H2_MENU_SCREEN_DIFFICULTY:
 			h2_menu.difficulty = (short)item;
 			h2_menu_open(H2_MENU_SCREEN_LEVELS);
@@ -1023,6 +1155,8 @@ static void h2_menu_update(unsigned long now)
 			h2_menu_back();
 			platform_log("h2 menu: back to %s", h2_menu.file->screens[h2_menu_screen()].name);
 		}
+		else if (h2_menu.pause)
+			h2_menu_pause_close("resumed");
 		else
 		{
 			platform_log("h2 menu: back: this engine's main menu");
@@ -1034,6 +1168,29 @@ static void h2_menu_update(unsigned long now)
 
 /* ---------- public code */
 
+/* the scene behind the menu graded as Halo 2's is - desaturated to the
+dark blue of its desaturate screen effect - by this engine's cinematic
+screen effect's desaturation filter (rasterizer_cinematics.c), set once
+a load (a script's screen effect would take it over; this level's
+scripts set none). HALO_H2_MENU_GRADE=0: not graded; =<scale>: the tint
+times that */
+static void h2_menu_grade_update(void)
+{
+	static unsigned long graded;
+	char const *setting = getenv("HALO_H2_MENU_GRADE");
+	real scale = setting && setting[0] ? (real)atof(setting) : H2_MENU_GRADE_SCALE;
+
+	if (graded == h2_menu.start_time || h2_menu.file->grade[3] <= 0.0f || scale <= 0.0f)
+		return;
+	graded = h2_menu.start_time;
+	rasterizer_screen_effect_start(TRUE);
+	rasterizer_screen_effect_set_filter(0.0f, 0.0f, 1.0f, 1.0f, FALSE, 0.0f);
+	rasterizer_screen_effect_set_filter_desaturation_tint(MIN(1.0f, h2_menu.file->grade[0] * scale),
+		MIN(1.0f, h2_menu.file->grade[1] * scale), MIN(1.0f, h2_menu.file->grade[2] * scale));
+	platform_log("h2 menu: the scene graded (desaturated to %.3f %.3f %.3f times %.2f)", h2_menu.file->grade[0],
+		h2_menu.file->grade[1], h2_menu.file->grade[2], scale);
+}
+
 int h2_menu_draw(void)
 {
 	struct h2_menu_frame frame;
@@ -1041,13 +1198,29 @@ int h2_menu_draw(void)
 	real seconds;
 
 	if (!h2_menu_scene())
-		return FALSE;
+	{
+		/* (a Halo 2 level's pause, drawn in place of the HUD) */
+		if (!h2_menu.pause)
+			return FALSE;
+		if (h2_menu.scenario_index != global_scenario_index || !h2_menu.loaded || !game_in_progress())
+		{
+			h2_menu.pause = FALSE;
+			return FALSE;
+		}
+		h2_menu_update(now);
+		if (!h2_menu.pause)
+			return FALSE;
+		h2_menu_frame_get(&frame);
+		h2_menu_draw_screen(&frame, h2_menu_screen(), now, (real)(now - h2_menu.start_time) / 1000.0f);
+		return TRUE;
+	}
 	h2_menu_load();
 	if (!h2_menu.loaded)
 		return TRUE;
 	seconds = (real)(now - h2_menu.start_time) / 1000.0f;
 	h2_menu_update(now);
 	h2_menu_music_update();
+	h2_menu_grade_update();
 	/* (tests: the flythrough's camera, twice a second - HALO_H2_MENU_CAMERA_LOG=1) */
 	if (getenv("HALO_H2_MENU_CAMERA_LOG"))
 	{
@@ -1066,9 +1239,57 @@ int h2_menu_draw(void)
 	return TRUE;
 }
 
+boolean h2_menu_pause_open(void)
+{
+	char const *name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	char const *setting = getenv("HALO_H2_PAUSE");
+	short screen;
+	int k;
+
+	if (!name || strncmp(name, "h2\\", 3) || h2_menu_scene() || (setting && !strcmp(setting, "0")))
+		return FALSE;
+	if (h2_menu.pause)
+		return TRUE;
+	h2_menu_load();
+	if (!h2_menu.loaded)
+		return FALSE;
+	screen = h2_menu.file->screens[H2_MENU_SCREEN_MP_PAUSE].item_count > 0 ? H2_MENU_SCREEN_MP_PAUSE :
+		h2_menu.file->screens[H2_MENU_SCREEN_SP_PAUSE].item_count > 0 ? H2_MENU_SCREEN_SP_PAUSE : NONE;
+	if (screen == NONE)
+		return FALSE;
+	h2_menu.pause = TRUE;
+	h2_menu.leaving = FALSE;
+	h2_menu.depth = 1;
+	h2_menu.stack[0] = screen;
+	h2_menu.focus[screen] = 0;
+	h2_menu.start_time = h2_menu.focus_time = system_milliseconds();
+	/* (the press that opened it is not its first: held until let go) */
+	for (k = 0; k < NUMBER_OF_H2_MENU_INPUTS; k++)
+		h2_menu.held[k] = TRUE;
+	h2_menu.pause_paused = screen == H2_MENU_SCREEN_SP_PAUSE && !game_time_get_paused();
+	if (h2_menu.pause_paused)
+		game_time_set_paused(TRUE);
+	platform_log("h2 pause: %s opened (%ld items)", h2_menu.file->screens[screen].name, h2_menu.file->screens[screen].item_count);
+	return TRUE;
+}
+
+boolean h2_menu_pause_has_controller(short local_player_index)
+{
+	return h2_menu.pause && local_player_index == 0;
+}
+
 void h2_menu_main_menu_update(void)
 {
 	static unsigned long main_menu_since;
+
+	if (h2_menu.pause_fallback)
+	{
+		char const *name = h2_menu.pause_fallback;
+
+		h2_menu.pause_fallback = NULL;
+		platform_log("h2 pause: this engine's pause %s", ui_widget_load_by_name_or_tag(name, NONE, NULL, 0, NONE, NONE, NONE) ?
+			"opened" : "not opened");
+	}
 
 	/* (a game started from this menu: once it has begun - a level not this
 	menu's, this engine's main menu gone - and this engine's main menu is up

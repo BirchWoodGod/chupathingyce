@@ -1718,6 +1718,76 @@ void lights_queue_lens_flare(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port) the light a converted Halo 2 level's own decal (a sign, a
+hazard stripe: structure_runtime_decals.c) is drawn in: the lightmap where
+the ray from origin along direction meets the structure, its luminance as
+Halo 2 lights its lit decals (halo2-decomp unknown_180d80.cpp: the cluster
+query's colour, 0.299 red 0.587 green 0.114 blue), the overbright tier's
+lightmap doubled as the environment's is (checked against the owner's MCC
+shots of Zanzibar's generator room: its hazard sign and caution label).
+FALSE on this engine's own levels (their decals' colours as they are) */
+boolean structure_decal_light(
+	real_point3d const *origin,
+	real_vector3d const *direction,
+	real_rgb_color *light)
+{
+	short lightmap_index;
+	short material_index;
+	long surface_index;
+	real s;
+	real t;
+	real_point3d collision_point;
+	struct structure_bsp *structure = global_structure_bsp_get();
+	struct structure_lightmap *lightmap;
+	struct structure_material *material;
+	struct bitmap_data *lightmap_bitmap;
+	real luminance;
+	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+
+	/* (a converted level's scenario is h2\<name>: h2_level.c) */
+	if (!scenario || strncmp(scenario, "h2\\", 3))
+		return FALSE;
+	/* (where the lightmap under it cannot be read - the classic tier's
+	structure, a ray that meets nothing - an interior's light, about what
+	the overbright tier finds on Zanzibar's walls) */
+	light->red = light->green = light->blue = 0.6f;
+	if (!h2_lighting_overbright() ||
+		!structure_test_vector(origin, direction, &collision_point, &lightmap_index, &material_index, &surface_index, &s, &t) ||
+		structure->lightmap_group.index == NONE || lightmap_index < 0 || lightmap_index >= structure->lightmaps.count)
+	{
+		return TRUE;
+	}
+	lightmap = TAG_BLOCK_GET_ELEMENT(&structure->lightmaps, lightmap_index, struct structure_lightmap);
+	if (lightmap->bitmap_index == NONE || material_index < 0 || material_index >= lightmap->materials.count ||
+		surface_index < 0 || surface_index >= structure->surfaces.count)
+	{
+		return TRUE;
+	}
+	material = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, material_index, struct structure_material);
+	lightmap_bitmap = bitmap_group_try_and_get_bitmap(structure->lightmap_group.index, lightmap->bitmap_index);
+	if (!lightmap_bitmap || !texture_cache_bitmap_load(lightmap_bitmap))
+		return TRUE;
+	sample_lightmap(material, lightmap_bitmap,
+		TAG_BLOCK_GET_ELEMENT(&structure->surfaces, surface_index, struct structure_surface), s, t, light);
+	{
+		float c[3];
+
+		c[0] = light->red, c[1] = light->green, c[2] = light->blue;
+		h2_lighting_object_lightmap_color(c);
+		/* (and doubled again: the light a surface facing it has, as the
+		environment's lightmap pass gives it - Halo 2's lightmap times one
+		plus its incident intensity, about one, h2_level.c lightmaps_begin) */
+		luminance = 2.0f * (0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]);
+	}
+	luminance = PIN(luminance, 0.0f, 1.0f);
+	light->red = light->green = light->blue = luminance;
+
+	return TRUE;
+}
+
+#endif
+
 void light_particle(
 	real_point3d const *position,
 	real_rgb_color *light,

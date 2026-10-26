@@ -79,12 +79,21 @@ static struct
 {
 	void *base;
 	unsigned long size;
+	/* (the window's layout: the texture cache's home and the fixed tag cache
+	above it the large one, the texture cache moved below; NULL: a memory
+	block of its own) its relocation bits, and the texture cache moved */
+	void *texture_moved;
+	unsigned char *bits;
 } large_tag_cache;
 
 /* (port/linux/src/xbox_memory.c) zeroed memory outside the window, which
 the GPU may read (its structure BSP's vertices are drawn where they are) */
 void *halo_large_tag_cache_acquire(unsigned long bytes);
 void halo_large_tag_cache_release(void *address);
+/* (cache/xbox_texture_cache.c) whether the texture cache may be moved now
+(none of its memory stolen) */
+int texture_cache_rebase_allowed(void);
+char *getenv(const char *name);
 #endif
 
 /* ---------- public code */
@@ -220,10 +229,63 @@ unsigned char *physical_memory_tag_cache_relocation_bits(
 {
 #ifdef HALO_RELOCATABLE_TAG_CACHE
 	if (large_tag_cache.base)
-		return (unsigned char *)large_tag_cache.base + large_tag_cache.size;
+		return large_tag_cache.bits;
 #endif
 	return NULL;
 }
+
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+/* the large tag cache given back (the texture cache home again) */
+static void large_tag_cache_release(
+	void)
+{
+	if (!large_tag_cache.base)
+		return;
+	if (large_tag_cache.texture_moved)
+	{
+		XPhysicalFree(large_tag_cache.texture_moved);
+		XPhysicalFree(large_tag_cache.bits);
+	}
+	else
+		halo_large_tag_cache_release(large_tag_cache.base);
+	csmemset(&large_tag_cache, 0, sizeof(large_tag_cache));
+}
+
+/* a large tag cache of bytes in the window, at an address every run has:
+the texture cache's home and the fixed tag cache right above it (laid out
+so at start-up: physical_memory_allocate), the texture cache moved to
+another block of the window while it is (the cache is closed and opened
+again around this - cache_files.c). A campaign save keeps pointers into
+the tags: there they are where the save left them the next time */
+static boolean large_tag_cache_in_window(
+	unsigned long bytes)
+{
+	byte *texture_home = (byte *)physical_memory_map_globals.texture_cache_base_address;
+	byte *tag_home = (byte *)physical_memory_map_globals.tag_cache_base_address;
+	unsigned long size = TAG_CACHE_FIXED_SIZE + TEXTURE_CACHE_SIZE;
+	void *moved;
+	unsigned char *bits;
+
+	if (getenv("HALO_LARGE_TAG_CACHE_BLOCK") || texture_home + TEXTURE_CACHE_SIZE != tag_home || bytes > size ||
+		!texture_cache_rebase_allowed())
+		return FALSE;
+	moved = XPhysicalAlloc(TEXTURE_CACHE_SIZE, -1, 0, PAGE_READWRITE | PAGE_WRITECOMBINE);
+	if (!moved)
+		return FALSE;
+	bits = XPhysicalAlloc(size / 32, -1, 0, PAGE_READWRITE);
+	if (!bits)
+	{
+		XPhysicalFree(moved);
+		return FALSE;
+	}
+	csmemset(bits, 0, size / 32);
+	large_tag_cache.base = texture_home;
+	large_tag_cache.size = size;
+	large_tag_cache.texture_moved = moved;
+	large_tag_cache.bits = bits;
+	return TRUE;
+}
+#endif
 
 int physical_memory_tag_cache_fit(
 	unsigned long bytes)
@@ -237,9 +299,7 @@ int physical_memory_tag_cache_fit(
 		{
 			platform_log("tag cache: the large one (%lu KB) given back: the map's %lu KB fit the fixed one",
 				large_tag_cache.size / 1024, bytes / 1024);
-			halo_large_tag_cache_release(large_tag_cache.base);
-			large_tag_cache.base = NULL;
-			large_tag_cache.size = 0;
+			large_tag_cache_release();
 		}
 #endif
 		return TRUE;
@@ -256,13 +316,16 @@ int physical_memory_tag_cache_fit(
 	bytes = (bytes + 0xFFFFFUL) & ~0xFFFFFUL;
 	if (large_tag_cache.base && large_tag_cache.size >= bytes)
 		return TRUE;
-	if (large_tag_cache.base)
+	large_tag_cache_release();
+	if (large_tag_cache_in_window(bytes))
 	{
-		halo_large_tag_cache_release(large_tag_cache.base);
-		large_tag_cache.base = NULL;
-		large_tag_cache.size = 0;
+		platform_log("tag cache: a large one of %lu KB at %p in the window (the texture cache's home and the fixed tag "
+			"cache; the texture cache moved to %p)", large_tag_cache.size / 1024, large_tag_cache.base,
+			large_tag_cache.texture_moved);
+		return TRUE;
 	}
-	/* (and its relocation bits after it: one a word) */
+	/* (no room in the window for the texture cache moved: a memory block of
+	its own, and its relocation bits after it) */
 	large_tag_cache.base = halo_large_tag_cache_acquire(bytes + bytes / 32);
 	if (!large_tag_cache.base)
 	{
@@ -270,8 +333,9 @@ int physical_memory_tag_cache_fit(
 		return FALSE;
 	}
 	large_tag_cache.size = bytes;
-	platform_log("tag cache: a large one of %lu KB at %p (the fixed one's %lu KB at %p unused while it is)", bytes / 1024,
-		large_tag_cache.base, (unsigned long)TAG_CACHE_FIXED_SIZE / 1024, physical_memory_map_globals.tag_cache_base_address);
+	large_tag_cache.bits = (unsigned char *)large_tag_cache.base + bytes;
+	platform_log("tag cache: a large one of %lu KB at %p, a memory block of its own (no room in the window to move the "
+		"texture cache: its campaign saves do not resume after a restart)", bytes / 1024, large_tag_cache.base);
 	return TRUE;
 #else
 	return FALSE;
@@ -282,8 +346,24 @@ int physical_memory_tag_cache_fit(
 void *physical_memory_get_texture_cache_base_address(
 	void)
 {
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+	if (large_tag_cache.texture_moved)
+		return large_tag_cache.texture_moved;
+#endif
 	return physical_memory_map_globals.texture_cache_base_address;
 }
+
+#ifdef HALO_LINUX
+int physical_memory_tag_cache_pinned(
+	void)
+{
+#ifdef HALO_RELOCATABLE_TAG_CACHE
+	return !large_tag_cache.base || large_tag_cache.texture_moved != NULL;
+#else
+	return TRUE;
+#endif
+}
+#endif
 
 void *physical_memory_get_sound_cache_base_address(
 	void)

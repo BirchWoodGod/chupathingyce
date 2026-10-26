@@ -28,16 +28,18 @@ level ("h2\menu\...").
 enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
-	H2_MENU_FILE_VERSION = 3,
+	H2_MENU_FILE_VERSION = 6,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
 	H2_MENU_MAXIMUM_FONTS = 5,
 	H2_MENU_MAXIMUM_ANIMATIONS = 8,
 	H2_MENU_MAXIMUM_SKINS = 6,
-	/* (the glyphs kept: characters 32..127) */
+	/* (the glyphs kept: characters 32..127, then the button icons U+E100..
+	U+E103 - A, B, X, Y - as the bytes 0x80..0x83) */
 	H2_MENU_FIRST_GLYPH = 32,
-	H2_MENU_GLYPHS = 96,
+	H2_MENU_GLYPHS = 100,
+	H2_MENU_FIRST_ICON = 0x80,
 	H2_MENU_WORDS = 64,
 	H2_MENU_DESCRIPTION = 256,
 
@@ -57,7 +59,14 @@ enum
 	H2_MENU_SCREEN_LIVE,
 	H2_MENU_SCREEN_GAME_SELECT,
 	H2_MENU_SCREEN_MAP_SELECT,
+	/* (a level's own: Halo 2's pause - a multiplayer game's GAME MENU, the
+	campaign's GAME PAUSED -, shared.map's screens, in its level's file) */
+	H2_MENU_SCREEN_MP_PAUSE,
+	H2_MENU_SCREEN_SP_PAUSE,
 	H2_MENU_SCREENS,
+	/* (the owner of the game shell's background - its frame and its
+	scrolling bands -, drawn under every screen but the main menu) */
+	H2_MENU_OWNER_BACKGROUND = H2_MENU_SCREENS,
 
 	/* a widget's owner: a screen (its index), or a skin's (this bit and
 	the skin's index) */
@@ -147,6 +156,7 @@ struct h2_menu_file_screen
 	multiplayer map's: its file's name) */
 	char item_ids[H2_MENU_MAXIMUM_ITEMS][96];
 	char descriptions[H2_MENU_MAXIMUM_ITEMS][H2_MENU_DESCRIPTION];
+	char buttons[H2_MENU_WORDS];  /* its button key's words, the icons 0x80.. ("" none) */
 };
 
 struct h2_menu_file
@@ -155,6 +165,9 @@ struct h2_menu_file
 	unsigned long version;
 	long bitmap_count, text_count, font_count, skin_count;
 	char music[128];            /* the menu's music (a looping sound's tag name, Halo 2's) */
+	float grade[4];             /* the scene behind it desaturated to this tint (its screen effect
+				       effects\screen_effects\desaturate's shader's colour): red, green,
+				       blue, and 1 (0: none) */
 	struct h2_menu_file_screen screens[H2_MENU_SCREENS];
 	struct h2_menu_file_skin skins[H2_MENU_MAXIMUM_SKINS];
 	struct h2_menu_file_bitmap bitmaps[H2_MENU_MAXIMUM_BITMAPS];
@@ -173,6 +186,15 @@ boolean h2_menu_wanted(void);
 /* (hud.c) the menu drawn over the scene in place of the HUD when the level
 is Halo 2's main menu: TRUE then */
 int h2_menu_draw(void);
+
+/* (ui_widget.c, Start pressed in a game) Halo 2's own pause opened over a
+Halo 2 level, when its file has one: TRUE then (HALO_H2_PAUSE=0: never -
+this engine's pause screen) */
+boolean h2_menu_pause_open(void);
+
+/* (player_control.c) whether Halo 2's pause has the local player's
+controller */
+boolean h2_menu_pause_has_controller(short local_player_index);
 
 /* (main.c, each frame) the main menu asks for Halo 2's once, when the dev
 switch is on */
