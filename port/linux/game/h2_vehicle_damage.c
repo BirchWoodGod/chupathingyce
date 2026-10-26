@@ -34,6 +34,10 @@ HALO_H2_NO_VEHICLE_DAMAGE: none of it.
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
+#include "units/unit_definitions.h"
+#include "game/game_globals.h"
+#include "items/projectiles.h"
+#include "models/model_animation_definitions.h"
 
 #include "h2_particle_styles.h"
 
@@ -645,5 +649,222 @@ void h2_vehicle_damage_debris_update(void)
 		/* (followed five seconds) */
 		if (now - h2vd.motion[m].born > 5 * 30)
 			h2vd.motion[m].object = NONE;
+	}
+}
+
+/* ---------- a tank's hull boarders */
+
+/* Halo 2's tanks are not jacked: a boarder on the Wraith's or the
+Scorpion's hull (its hull seats - wraith_b_l/_r, scorpion_b_d_l/_r,
+scorpion_b_b: UNIT_SEAT_BEATING_MAGIC, h2_vehicles.c) beats on the hatch
+with the melee button - its seat's "melee", Halo 2's boarding melee damage
+(the Spartan's masterchief_boarding_melee, "h2\vehicles\boarding melee")
+on the driver at the blow - or drops a grenade in with the grenade button
+- its seat's "throw_grenade", one of its grenades stuck at Halo 2's
+boarding grenade marker - and gets off when the driver is gone or its grenade is in. The
+animations are the boarder's graph's seat's user1 and user2
+(h2_animation.c); the blow lands at the melee's middle, the grenade
+leaves the hand at the throw's (Halo 2's own frames are not read). */
+
+enum
+{
+	H2VD_MAXIMUM_HULL_BOARDERS = 16,
+	H2VD_SEAT_ANIMATION_MELEE = 14,             /* (the seat's user1) */
+	H2VD_SEAT_ANIMATION_THROW_GRENADE = 15,     /* (its user2) */
+};
+
+static struct
+{
+	long unit;
+	long busy_until;            /* game time its blow or throw ends */
+	long strike_at;             /* game time it lands (NONE: landed) */
+	short action;               /* 0 melee, 1 grenade, 2 its grenade dropped */
+	unsigned long held;         /* its control flags last tick */
+	long scenario;
+	unsigned long generation;
+} h2vd_boarders[H2VD_MAXIMUM_HULL_BOARDERS];
+
+/* Halo 2's boarding grenade marker of a hull seat (vehi seats' "boarding
+grenade marker") */
+static char const *h2vd_hull_grenade_marker(char const *label)
+{
+	if (!strncmp(label, "wraith_b", 8))
+		return "grenade driver";
+	if (!strcmp(label, "scorpion_b_b"))
+		return "grenade engine";
+	return "driver grenade";
+}
+
+/* the boarder's seat animation in slot (its graph's seat it sits in),
+its frames; NULL none */
+static char const *h2vd_seat_animation(struct unit_datum *unit, long graph_index, short slot, short *frames)
+{
+	struct animation_graph *graph;
+	struct animation_graph_unit_seat *seat;
+	short animation_index;
+	struct animation *animation;
+
+	if (graph_index == NONE)
+		return NULL;
+	graph = animation_graph_definition_get(graph_index);
+	if (!VALID_INDEX(unit->unit.animation.seat_index, graph->unit_seats.count))
+		return NULL;
+	seat = TAG_BLOCK_GET_ELEMENT(&graph->unit_seats, unit->unit.animation.seat_index, struct animation_graph_unit_seat);
+	if (seat->animations.count <= slot)
+		return NULL;
+	animation_index = animation_graph_animation_index_get(&seat->animations)[slot].animation_index;
+	if (!VALID_INDEX(animation_index, graph->animations.count))
+		return NULL;
+	animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, animation_index, struct animation);
+	*frames = animation->frame_count;
+	return animation->name;
+}
+
+/* the blow: Halo 2's boarding melee damage on the driver */
+static void h2vd_hull_blow(long unit_index, long occupant_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	long damage_index = tag_loaded('jpt!', "h2\\vehicles\\boarding melee");
+	struct damage_data damage;
+
+	if (damage_index == NONE)
+		return;
+	damage_data_new(&damage, damage_index);
+	damage.owner_object_index = unit_index;
+	damage.owner_player_index = unit->unit.player_index;
+	damage.owner_team_index = unit->object.owner_team_index;
+	object_get_origin(unit_index, &damage.origin);
+	object_get_origin(occupant_index, &damage.epicenter);
+	vector_from_points3d(&damage.origin, &damage.epicenter, &damage.direction);
+	if (normalize3d(&damage.direction) == 0.0f)
+		damage.direction = *global_up3d;
+	damage.origin = damage.epicenter;
+	scenario_location_from_point(&damage.location, &damage.origin);
+	object_cause_damage(&damage, occupant_index, NONE, NONE, NONE, NULL);
+	if (getenv("HALO_H2_VEHICLE_LOG"))
+		platform_log("h2 hull: %08lx beats on the hatch: %08lx body %.2f shield %.2f", (unsigned long)unit_index, (unsigned long)occupant_index,
+			object_get(occupant_index)->object.body_vitality, object_get(occupant_index)->object.shield_vitality);
+}
+
+/* the grenade: one of the boarder's, stuck at the hatch's grenade marker */
+static void h2vd_hull_grenade(long unit_index, long vehicle_index, short seat_index, short target_seat_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	struct unit_definition *vehicle_definition = unit_definition_get(object_get(vehicle_index)->definition_index);
+	struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&vehicle_definition->unit.seats, seat_index, struct unit_seat);
+	struct game_globals *globals = scenario_get_game_globals();
+	struct game_globals_grenade *grenade;
+	struct object_placement_data placement;
+	struct object_marker marker;
+	short type = unit->unit.current_grenade_index;
+	long grenade_index;
+
+	if (type < 0 || type >= globals->grenades.count || type >= NUMBER_OF_UNIT_GRENADE_TYPES || unit->unit.grenade_counts[type] <= 0)
+		return;
+	if (!object_get_marker_by_name(vehicle_index, h2vd_hull_grenade_marker(seat->label), &marker, 1))
+		return;
+	grenade = TAG_BLOCK_GET_ELEMENT(&globals->grenades, type, struct game_globals_grenade);
+	object_placement_data_new(&placement, grenade->projectile.index, unit_index);
+	SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
+	placement.position = marker.matrix.position;
+	if ((grenade_index = object_new(&placement)) == NONE)
+		return;
+	unit->unit.grenade_counts[type]--;
+	/* (stuck to the driver inside, at the marker: its blast the driver's
+	own - its attached damage, or its area's at the seat's direct scale -
+	not the hull's, whose transfer to the driver is a fraction) */
+	{
+		long occupant_index = unit_seat_occupant(vehicle_index, target_seat_index);
+
+		if (occupant_index != NONE)
+			projectile_attach_at(grenade_index, occupant_index, 0, &marker.matrix.position);
+		else
+			projectile_attach_at(grenade_index, vehicle_index, marker.node_index, &marker.matrix.position);
+	}
+	if (getenv("HALO_H2_VEHICLE_LOG"))
+		platform_log("h2 hull: %08lx drops a grenade in at '%s' of %08lx", (unsigned long)unit_index, h2vd_hull_grenade_marker(seat->label),
+			(unsigned long)vehicle_index);
+}
+
+/* (units.c's units_boarding_update, the host's: each boarder seated on a
+tank's hull, its board done) */
+void h2_vehicle_hull_boarder(long unit_index, long vehicle_index, short seat_index, short target_seat_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	long occupant_index = unit_seat_occupant(vehicle_index, target_seat_index);
+	long now = game_time_get(), k, free_slot = NONE, graph_index;
+	unsigned long pressed;
+
+	for (k = 0; k < H2VD_MAXIMUM_HULL_BOARDERS; k++)
+	{
+		if (h2vd_boarders[k].scenario != global_scenario_index || h2vd_boarders[k].generation != halo_map_generation)
+			h2vd_boarders[k].unit = NONE;
+		if (h2vd_boarders[k].unit == unit_index)
+			break;
+		if (free_slot == NONE && (h2vd_boarders[k].unit == NONE || h2vd_boarders[k].unit == 0 || !object_try_and_get(h2vd_boarders[k].unit) ||
+			object_get(h2vd_boarders[k].unit)->object.parent_object_index == NONE))
+		{
+			free_slot = k;
+		}
+	}
+	if (k == H2VD_MAXIMUM_HULL_BOARDERS)
+	{
+		if (free_slot == NONE)
+			return;
+		k = free_slot;
+		h2vd_boarders[k].unit = unit_index;
+		h2vd_boarders[k].busy_until = now;
+		h2vd_boarders[k].strike_at = NONE;
+		h2vd_boarders[k].action = 0;
+		h2vd_boarders[k].held = unit->unit.control_flags;
+		h2vd_boarders[k].scenario = global_scenario_index;
+		h2vd_boarders[k].generation = halo_map_generation;
+	}
+	/* (its blow or grenade lands) */
+	if (h2vd_boarders[k].strike_at != NONE && now >= h2vd_boarders[k].strike_at)
+	{
+		h2vd_boarders[k].strike_at = NONE;
+		if (h2vd_boarders[k].action == 0 && occupant_index != NONE)
+			h2vd_hull_blow(unit_index, occupant_index);
+		else if (h2vd_boarders[k].action == 1)
+		{
+			h2vd_hull_grenade(unit_index, vehicle_index, seat_index, target_seat_index);
+			h2vd_boarders[k].action = 2;    /* (then off the hull, its throw done) */
+		}
+	}
+	pressed = unit->unit.control_flags & ~h2vd_boarders[k].held;
+	h2vd_boarders[k].held = unit->unit.control_flags;
+	if (now < h2vd_boarders[k].busy_until)
+		return;
+	/* (the driver gone, or a grenade dropped in: off the hull) */
+	if (occupant_index == NONE || object_get(occupant_index)->object.body_vitality <= 0.0f || h2vd_boarders[k].action == 2)
+	{
+		h2vd_boarders[k].unit = NONE;
+		unit_try_and_exit_seat(unit_index);
+		return;
+	}
+	graph_index = unit_definition_get(unit->definition_index)->object.animation_graph.index;
+	if (TEST_FLAG(pressed, _unit_control_use_equipment_bit) || TEST_FLAG(pressed, _unit_control_throw_grenade_bit))
+	{
+		short action = TEST_FLAG(pressed, _unit_control_use_equipment_bit) ? 0 : 1;
+		short frames = 0;
+		char const *name;
+
+		if (action == 1 && (unit->unit.current_grenade_index < 0 || unit->unit.current_grenade_index >= NUMBER_OF_UNIT_GRENADE_TYPES ||
+			unit->unit.grenade_counts[unit->unit.current_grenade_index] <= 0))
+		{
+			return;
+		}
+		name = h2vd_seat_animation(unit, graph_index, action ? H2VD_SEAT_ANIMATION_THROW_GRENADE : H2VD_SEAT_ANIMATION_MELEE, &frames);
+		if (name && !unit_start_user_animation(unit_index, graph_index, name, FALSE))
+			name = NULL;
+		if (frames < 2)
+			frames = 30;
+		h2vd_boarders[k].action = action;
+		h2vd_boarders[k].busy_until = now + frames;
+		h2vd_boarders[k].strike_at = now + frames / 2;
+		if (getenv("HALO_H2_VEHICLE_LOG"))
+			platform_log("h2 hull: %08lx %s (%s, %d frames)", (unsigned long)unit_index, action ? "drops a grenade" : "beats on the hatch",
+				name ? name : "no animation", (int)frames);
 	}
 }

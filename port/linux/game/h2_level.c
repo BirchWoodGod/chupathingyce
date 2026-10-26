@@ -76,6 +76,11 @@ no NULL and which calloc is not: this file's memory is all its own) */
 #undef free
 #undef realloc
 
+/* (the Vita tier: what a level's build allocates is the builder's own
+heap's, not the C heap's - h2_build_heap.h) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 /* (the game's callers' stacks are aligned to 4 bytes, as the Xbox's were;
 this file's SSE moves want 16: every function realigns its own) */
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
@@ -219,6 +224,7 @@ struct shader
 	second map (sky_bitmap2) multiplied in or its alpha's mask */
 	short sky_kind;
 	long sky_bitmap2;
+	float map_scale[2];         /* (a sky's) its moving map's u and v repeats; 0: 1 */
 	/* (S7: a powerup's - h2_weapons.c h2w_shell_shaders) 'spla', Halo 2's
 	plasma_shield: its colours facing and glancing (r, g, b, a each), its
 	two noise maps' scales and their movement a second; 'sgla', Halo 2's
@@ -627,6 +633,17 @@ H2_ALIGN static void window_free(void *p, unsigned long size)
 		free(p);
 }
 
+/* the memory window's, else the C library's (the Vita tier: the build's own
+heap's, h2_build_heap.h) - for a buffer the scene pack's builder takes
+(kit_load: it falls back to the C heap's itself, which on the Vita has no
+room for the source map's tag data) */
+H2_ALIGN static void *window_or_heap_alloc(unsigned long size)
+{
+	void *p = window_alloc(size);
+
+	return p ? p : malloc(size);
+}
+
 /* (the sound loader, h2_sound.c: its maps' inflated pieces) window_alloc and window_free */
 H2_ALIGN void *h2_level_window_alloc(unsigned long size)
 {
@@ -681,6 +698,30 @@ H2_ALIGN static void *bytes_grow(struct bytes *b, unsigned long size)
 	b->size += size;
 
 	return b->data + b->size - size;
+}
+
+/* (the Vita tier) a buffer's room made at once: the level's tag data, grown
+a quarter at a time, held its old and new copies together as it moved
+(Zanzibar's 15.6 and 19.5 MB: the build's peak); made at the fixed tag
+cache's size first, a multiplayer level's never moves */
+H2_ALIGN static void bytes_reserve(struct bytes *b, unsigned long capacity)
+{
+	unsigned char *data;
+
+	if (b->failed || b->capacity >= capacity)
+		return;
+	data = window_alloc(capacity);
+	if (!data)
+		data = malloc(capacity);
+	/* (no room for it at once: it grows as it would have) */
+	if (!data)
+		return;
+	if (b->size)
+		memcpy(data, b->data, b->size);
+	if (b->data)
+		window_free(b->data, b->capacity);
+	b->data = data;
+	b->capacity = capacity;
 }
 
 H2_ALIGN static boolean bytes_put(struct bytes *b, void const *data, unsigned long size)
@@ -2699,7 +2740,68 @@ H2_ALIGN static int h2_level_blue_windshield(void)
 	return config_boolean("game.h2_blue_windshield");
 }
 
-/* a three-channel glow map (illum_3_channel: its red, green and blue each
+/* a shader's map animations as its compiled postprocess definition has
+them (0x20, 0x7C each): its animation properties (0x3C, 0x14 each: input
+name, range name, time period 8, function data 0xC) and their references
+(0x44, 4 each: the property's type in the high half - 1 scale x, 2 scale
+y, 4 translation x, 5 translation y -, its index in the low). A
+translation whose function ramps (its first byte 0, its bounds at 4 and 8)
+slides a repeat each period; a scale's constant (its first byte 1) is at 4.
+Read off Zanzibar's clouds_low against its H2EK tag (cloud_map: translation
+x 20 s, y 30 s, scale 5 x 5). The first of each kind is kept (the template's
+first map's, its moving one) */
+H2_ALIGN static void shader_map_animation(struct build *build, unsigned long shader_address, float *scroll_u, float *scroll_v,
+	float *scale_u, float *scale_v)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, property_count, reference_count, k;
+	unsigned long definitions, properties, references;
+
+	*scroll_u = *scroll_v = 0.0f;
+	*scale_u = *scale_v = 1.0f;
+	if (!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties) ||
+		!h2_cache_block(cache, definitions + 0x44, 4, &reference_count, &references))
+	{
+		return;
+	}
+	for (k = 0; k < reference_count; k++)
+	{
+		unsigned long reference = h2_cache_read32(cache, references + 4 * k);
+		long type = (long)(reference >> 16), index = (long)(reference & 0xFFFF);
+		unsigned char const *property = index < property_count ? h2_cache_at(cache, properties + 0x14 * index, 0x14) : NULL;
+		long data_size;
+		unsigned char const *data;
+		float period, low, high, value;
+
+		if (!property)
+			continue;
+		memcpy(&period, property + 8, 4);
+		data_size = read32(property + 0xC);
+		data = data_size >= 12 ? h2_cache_at(cache, read32(property + 0x10), 12) : NULL;
+		if (!data)
+			continue;
+		memcpy(&low, data + 4, 4);
+		memcpy(&high, data + 8, 4);
+		memcpy(&value, data + 4, 4);
+		if ((type == 4 || type == 5) && data[0] == 0 && period > 0.0f && high != low)
+		{
+			float *scroll = type == 4 ? scroll_u : scroll_v;
+
+			if (*scroll == 0.0f)
+				*scroll = period / fabsf(high - low);
+		}
+		else if ((type == 1 || type == 2) && data[0] == 1 && value > 0.0f && value < 1000.0f)
+		{
+			float *scale = type == 1 ? scale_u : scale_v;
+
+			if (*scale == 1.0f)
+				*scale = value;
+		}
+	}
+}
+
+/* a three-channel glow map (illum_3_channel:/* a three-channel glow map (illum_3_channel: its red, green and blue each
 a channel the shader colours - Desolation's jump pads) made one map of a
 colour: each texel's brightest channel times colour, 32-bit; NONE if it
 cannot be */
@@ -2863,8 +2965,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				s->sky_kind = _sky_kind_alpha_clouds;
 				s->sky_bitmap2 = map_count > 1 ? maps[1] : NONE;
 				s->blend = 0 | 0x100;
-				/* (coag_cloudcover's cloud_map: across once in 120 s) */
-				s->scroll_u = 120.0f;
+				/* (its cloud map's own animation: coag_cloudcover's across
+				in 120 s; Zanzibar's clouds_low 20 s along u, 30 s along v,
+				tiled 5 times; its sky_dome still - a fixed 120 s along u
+				turned the dome about the zenith) */
+				if (!getenv("HALO_H2_SKY_SCROLL_OLD"))
+					shader_map_animation(build, t.address, &s->scroll_u, &s->scroll_v, &s->map_scale[0], &s->map_scale[1]);
+				else
+					s->scroll_u = 120.0f;
 			}
 			else if (strstr(template_name, "sky_two_add"))
 			{
@@ -5619,7 +5727,7 @@ replicate), added; add_two: the two multiplied, added; alpha_clouds: the
 cloud map's colour times the mask's, the mask's alpha, alpha blended. The
 first map drifts along u a repeat each scroll_u seconds */
 H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, short kind, unsigned long first_id,
-	unsigned long second_id, short blend, float scroll_u, float scroll_v)
+	unsigned long second_id, short blend, float scroll_u, float scroll_v, float const *scale)
 {
 	unsigned long maps;
 	int k;
@@ -5676,6 +5784,10 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 			write16(o + 0xB6, 6);
 			writef(o + 0xB8, scroll_v);
 		}
+		if (scale && scale[0] > 0.0f)
+			writef(o + 0x54, scale[0]);
+		if (scale && scale[1] > 0.0f)
+			writef(o + 0x58, scale[1]);
 	}
 }
 
@@ -6154,12 +6266,14 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 				inside_placed += in_placed;
 				inside_as_is += in_as_is;
 			}
-			/* (a node turned in its bind pose: its vertices its node's,
-			placed - the crane's raised arm, whose placed vertices lie outside
-			the bounds of the model's stored pose; a node only moved: placed
-			only if that keeps most of them in the model's bounds - 60%) */
+			/* (placed if that keeps most of its vertices - 60% - in the
+			model's bounds: the crane's raised arm 80 of 132. A node turned
+			in its bind pose was placed whatever (round 2): Zanzibar's awning
+			panels (awning_def's node "awning", 6 of 24) then hung twisted off
+			their frames as floating sheets and arcs; HALO_H2_RIGID_TURNED_PLACED
+			gives that rule) */
 			turned = fabsf(m[0] - 1.0f) > 0.001f || fabsf(m[4] - 1.0f) > 0.001f || fabsf(m[8] - 1.0f) > 0.001f;
-			placed = own_compression || turned || inside_placed * 10 >= inside_as_is * 6 || getenv("HALO_H2_RIGID_ALWAYS_PLACED");
+			placed = own_compression || (turned && getenv("HALO_H2_RIGID_TURNED_PLACED")) || inside_placed * 10 >= inside_as_is * 6 || getenv("HALO_H2_RIGID_ALWAYS_PLACED");
 			if (getenv("HALO_H2_DEBUG") && (t[0] != 0.0f || t[1] != 0.0f || t[2] != 0.0f || m[0] < 0.999f || m[4] < 0.999f))
 				fprintf(stderr, "h2 level: rigid section of node %d (%ld vertices): %s, in the model's bounds placed %ld, as is %ld - %s\n",
 					rigid, s->vertex_count, turned ? "turned" : "moved", inside_placed, inside_as_is, placed ? "placed by its node" : "already the model's");
@@ -8271,9 +8385,9 @@ H2_ALIGN static unsigned char *kit_load(struct build *build, char const *maps_di
 			}
 			fclose(source);
 		}
-		scratch = window_alloc(scratch_size);
+		scratch = window_or_heap_alloc(scratch_size);
 
-		scene_pack_big_alloc = window_alloc;
+		scene_pack_big_alloc = window_or_heap_alloc;
 		scene_pack_big_free = window_free;
 		built = scene_pack_build(recipe, maps_directory, path, scratch, scratch ? scratch_size : 0, NULL, &result);
 		scene_pack_big_alloc = NULL;
@@ -8402,7 +8516,10 @@ static unsigned long heap_in_use(void)
 #endif
 static unsigned long heap_base, heap_peak;
 #define HEAP_SAMPLE() do { unsigned long in_use_ = heap_in_use(); if (in_use_ > heap_peak) heap_peak = in_use_; \
-	if (getenv("HALO_H2_DEBUG")) fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB)\n", __LINE__, (in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024); } while (0)
+	if (getenv("HALO_H2_DEBUG")) { unsigned long own_, own_peak_, own_blocks_; h2_build_heap_figures(&own_, &own_peak_, &own_blocks_); \
+	fprintf(stderr, "h2 level: heap at line %d: %lu KB, window %lu KB (peak %lu KB), own heap %lu KB (peak %lu KB)\n", __LINE__, \
+		(in_use_ - heap_base) / 1024, bytes_window_in_use / 1024, bytes_window_peak / 1024, own_ / 1024, own_peak_ / 1024); \
+	if (getenv("HALO_H2_TRACE_LINE") && atoi(getenv("HALO_H2_TRACE_LINE")) == __LINE__) h2_build_heap_trace_log("a heap sample"); } } while (0)
 
 H2_ALIGN static unsigned long tag_id(long index)
 {
@@ -9821,7 +9938,7 @@ H2_ALIGN static void sidecar_end(struct build *build, char const *output_path, b
 	build->sidecar_entries = NULL;
 }
 
-H2_ALIGN boolean h2_level_build(
+H2_ALIGN static boolean h2_level_build_made(
 	char const *maps_directory,
 	char const *name,
 	char const *output_path,
@@ -10307,7 +10424,8 @@ H2_ALIGN boolean h2_level_build(
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	vessel_first = fx_first + h2_effects_tag_count();
-	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS;
+	/* (after the vessels: the music's sound tags and the looping sounds, h2_sound.c's) */
+	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS;
 	tag_count = ai_first + h2_ai_tag_count(h2ai);
 	/* (a campaign level's other structure BSPs: their sbsp tags last) */
 	bsp_extra_first = tag_count;
@@ -10320,6 +10438,9 @@ H2_ALIGN boolean h2_level_build(
 	}
 	tag_count += bsp_extra_count;
 	result->tag_count = tag_count;
+#if H2_BUILD_HEAP
+	bytes_reserve(&tags.b, (unsigned long)TAG_CACHE_FIXED_SIZE);
+#endif
 	{
 		unsigned long header = region_alloc(&tags, XBOX_TAG_HEADER_SIZE);
 		unsigned long instances = region_alloc(&tags, XBOX_TAG_INSTANCE_SIZE * (unsigned long)tag_count);
@@ -10438,6 +10559,10 @@ H2_ALIGN boolean h2_level_build(
 				group = 'fog ', snprintf(text, sizeof(text), "h2\\%s_underwater_fog", h2_cache_name(build->cache));
 			else if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS)
 				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_VESSEL_NAME, i - vessel_first);
+			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS && i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS)
+				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_MUSIC_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS);
+			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && i < ai_first)
+				group = 'lsnd', snprintf(text, sizeof(text), H2_SOUND_LOOP_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS - H2_SOUND_MUSIC_TAGS);
 			else if (i >= ai_first)
 				h2_ai_tag_describe(h2ai, i - ai_first, &group, text, sizeof(text));
 			else if (i >= fx_first)
@@ -10474,7 +10599,21 @@ H2_ALIGN boolean h2_level_build(
 					reference_names[i] = tags.link + name_offset;
 				/* (a vessel: a copy of the kit's announcer sound, its
 				permutations shared until h2_sound.c gives it Halo 2's) */
-				if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS && vessel_kit >= 0 && vessel_kit < count)
+				/* (a looping sound of the scripts' or the clusters': no tracks
+				until h2_sound.c gives it Halo 2's) */
+				if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && i < ai_first)
+				{
+					unsigned long root = region_alloc(&tags, sizeof(struct looping_sound_definition));
+
+					if (tags.b.failed)
+						break;
+					write32(region_at(&tags, root + offsetof(struct looping_sound_definition, runtime_scripting_sound_index)), 0xFFFFFFFFUL);
+					region_reference(&tags, root + offsetof(struct looping_sound_definition, continuous_damage_effect), 0, 0xFFFFFFFFUL);
+					instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
+					write32(instance + 20, tags.link + root);
+				}
+				/* (a vessel or a music sound) */
+				if (i >= vessel_first && i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && vessel_kit >= 0 && vessel_kit < count)
 				{
 					unsigned long from = read32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * vessel_kit + 20));
 					unsigned long root = region_alloc(&tags, 0xA4);
@@ -10650,9 +10789,16 @@ H2_ALIGN boolean h2_level_build(
 					{
 						unsigned long field = profiles + 104 * count + (k ? 0x3C : 0x28);
 
+						/* (Halo 2's rounds total counts the loaded ones too, as
+						its magazines' do - the battle rifle's 144 its most,
+						36 loaded and 108 more -; this engine's profile's is
+						the rest) */
+						short loaded = weapon[k] != NONE ? (short)read16(h + (k ? 0x3C : 0x30)) : 0;
+						short total = weapon[k] != NONE ? (short)read16(h + (k ? 0x3E : 0x32)) : 0;
+
 						region_reference(&tags, field, 'weap', weapon[k] != NONE ? read32(region_at(&tags, instances + 32 * weapon[k] + 12)) : 0xFFFFFFFFUL);
-						write16(region_at(&tags, field + 0x10), weapon[k] != NONE ? read16(h + (k ? 0x3C : 0x30)) : 0);
-						write16(region_at(&tags, field + 0x12), weapon[k] != NONE ? read16(h + (k ? 0x3E : 0x32)) : 0);
+						write16(region_at(&tags, field + 0x10), loaded);
+						write16(region_at(&tags, field + 0x12), total > loaded ? total - loaded : 0);
 					}
 					{
 						unsigned char *o = region_at(&tags, profiles + 104 * count);
@@ -12390,7 +12536,7 @@ H2_ALIGN boolean h2_level_build(
 			{
 				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
 					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
-					build->shaders[i].scroll_v);
+					build->shaders[i].scroll_v, build->shaders[i].map_scale);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi')
@@ -12430,6 +12576,30 @@ H2_ALIGN boolean h2_level_build(
 		}
 		/* (the effects' sprite sheets: their sequences and images) */
 		h2_effects_bitmaps_write(build, &tags, instances, bitmap_first);
+		/* (the weapons', vehicles', player models', AI's and effects' gathered
+		data are written: let go before the structure BSPs are made, the
+		build's peak) */
+		h2_weapons_dispose();
+		h2_effects_dispose();
+		h2_bipeds_free(bipeds);
+		bipeds = NULL;
+		h2_ai_free(h2ai);
+		h2ai = NULL;
+		/* (and the models' vertices, strips and nodes: their tags written) */
+		for (i = 0; i < build->model_count; i++)
+		{
+			long p;
+
+			for (p = 0; p < build->models[i].part_count; p++)
+			{
+				free(build->models[i].parts[p].vertices);
+				free(build->models[i].parts[p].strip);
+				free(build->models[i].parts[p].nodes);
+				build->models[i].parts[p].vertices = NULL;
+				build->models[i].parts[p].strip = NULL;
+				build->models[i].parts[p].nodes = NULL;
+			}
+		}
 		/* the lightmaps' bitmap: an image an atlas */
 		{
 			unsigned long root = region_alloc(&tags, 108);
@@ -12702,6 +12872,10 @@ done:
 	free(build->instances);
 	free(build->definition_scenery);
 	free(build);
+	/* (the tags' names for the references: this build's only) */
+	free(reference_names);
+	reference_names = NULL;
+	reference_name_count = 0;
 	h2_weapons_dispose();
 	h2_effects_dispose();
 	if (getenv("HALO_H2_CENSUS"))
@@ -12720,6 +12894,22 @@ done:
 		result->surfaces, result->vertices, result->materials, result->clusters, result->instances,
 		ok ? "" : ": ", ok ? "" : result->why);
 
+	return ok;
+}
+
+/* a level made (h2_level_build_made) with the builder's own heap
+(h2_build_heap.h: the Vita tier's) */
+H2_ALIGN boolean h2_level_build(
+	char const *maps_directory,
+	char const *name,
+	char const *output_path,
+	struct h2_level_build_result *result)
+{
+	boolean ok;
+
+	h2_build_heap_begin();
+	ok = h2_level_build_made(maps_directory, name, output_path, result);
+	h2_build_heap_end();
 	return ok;
 }
 

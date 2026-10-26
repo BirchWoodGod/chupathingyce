@@ -764,6 +764,44 @@ extern long const _hs_type_device_default;
 extern long const _hs_type_scenery_default;
 extern short const _hs_type_object_name_default;
 
+#ifdef HALO_LINUX
+/* port (Halo 2 levels, h2_scripts.c): a Halo 2 level has more startup and
+dormant scripts than the 256 threads (08b: 289), and Halo 2's AI command
+scripts take threads too (h2_ai.c). A dormant script gets its thread when
+it is first woken, and a startup or dormant one lets it go when it ends,
+remembered as ended in the hs globals' last datums (in the game state, as
+the threads are: checkpoints keep it) so that a wake does not run it
+again. The shipped maps' (and Custom Edition maps') threads are as before */
+enum
+{
+	HS_H2_ENDED_FIRST_GLOBAL = 0x3F0,
+	HS_H2_ENDED_GLOBALS = 0x10,           /* 32 scripts each: 512 */
+};
+
+static boolean hs_h2_threads_on_demand(
+	void)
+{
+	return h2_scripts_level() && global_scenario_get()->hs_globals.count + hs_external_global_count < HS_H2_ENDED_FIRST_GLOBAL;
+}
+
+static boolean hs_h2_script_ended(
+	short script_index,
+	boolean set)
+{
+	struct hs_global_datum *datum;
+	long global_index = HS_H2_ENDED_FIRST_GLOBAL + script_index / 32;
+
+	if (script_index < 0 || script_index >= 32 * HS_H2_ENDED_GLOBALS ||
+		!(datum = datum_try_and_get(hs_global_data, DATUM_INDEX_NEW(global_index, 0xaced))))
+	{
+		return FALSE;
+	}
+	if (set)
+		datum->value.long_integer |= (long)(1UL << (script_index % 32));
+	return (datum->value.long_integer >> (script_index % 32)) & 1;
+}
+#endif
+
 /* ---------- public code */
 
 void hs_runtime_initialize(
@@ -869,6 +907,21 @@ void hs_runtime_initialize_for_new_map(
 		}
 
 		hs_thread_delete(internal_thread_index);
+#ifdef HALO_LINUX
+		/* (a Halo 2 level's ended scripts: none yet) */
+		if (hs_h2_threads_on_demand())
+		{
+			long k;
+
+			for (k = 0; k < HS_H2_ENDED_GLOBALS; k++)
+			{
+				long datum_index = datum_new_at_index(hs_global_data, DATUM_INDEX_NEW(HS_H2_ENDED_FIRST_GLOBAL + k, 0xaced));
+
+				if (datum_index != NONE)
+					((struct hs_global_datum *)datum_get(hs_global_data, datum_index))->value.long_integer = 0;
+			}
+		}
+#endif
 
 		for (script_index = 0;
 			script_index<scenario->hs_scripts.count;
@@ -883,7 +936,12 @@ void hs_runtime_initialize_for_new_map(
 			scripts may not (hs_scenario_functions_check) */
 			if (script->script_type!=_hs_script_static &&
 				script->script_type!=_hs_script_stub &&
-				!hs_scenario_script_disabled(script_index))
+				!hs_scenario_script_disabled(script_index)
+#ifdef HALO_LINUX
+				/* (a Halo 2 level's dormant ones: when woken) */
+				&& !(script->script_type==_hs_script_dormant && hs_h2_threads_on_demand())
+#endif
+				)
 			{
 				if (hs_thread_new(_hs_thread_type_script, script_index)==NONE)
 					error(_error_immediate, "ran out of script threads.");
@@ -1391,6 +1449,21 @@ void hs_evaluate_wake(
 		script_name_node->type==_hs_type_script);
 
 	wake_thread_index = hs_find_thread_by_script((short)script_name_node->data);
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's dormant script's thread made as it is first
+	woken (not again once it has ended) */
+	if (wake_thread_index == NONE && hs_h2_threads_on_demand() &&
+		(short)script_name_node->data >= 0 && (short)script_name_node->data < global_scenario_get()->hs_scripts.count &&
+		TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, (short)script_name_node->data, struct hs_script)->script_type ==
+			_hs_script_dormant &&
+		!hs_h2_script_ended((short)script_name_node->data, FALSE))
+	{
+		wake_thread_index = hs_thread_new(_hs_thread_type_script, (short)script_name_node->data);
+		if (wake_thread_index == NONE)
+			error(_error_silent, "ran out of script threads waking %s",
+				TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, (short)script_name_node->data, struct hs_script)->name);
+	}
+#endif
 	if (wake_thread_index != NONE)
 		hs_wake(wake_thread_index);
 	hs_return(thread_index, 0);
@@ -3104,6 +3177,15 @@ static void hs_thread_main(
 				script->script_type==_hs_script_dormant)
 			{
 				thread->sleep_until = NONE;
+#ifdef HALO_LINUX
+				/* port: a Halo 2 level's ended script lets its thread go */
+				if (hs_h2_threads_on_demand())
+				{
+					hs_h2_script_ended((short)thread->script_index, TRUE);
+					/* (hs_thread_delete keeps script threads) */
+					datum_delete(hs_thread_data, thread_index);
+				}
+#endif
 			}
 		}
 		else if (thread->type==_hs_thread_type_console_command)

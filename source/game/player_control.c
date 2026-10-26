@@ -203,6 +203,7 @@ symbols in this file:
 #include "main/main.h"
 #include "objects/objects.h"
 #include "physics/collision_usage.h"
+#include "physics/collisions.h"
 #include "saved games/game_state.h"
 #include "scenario/scenario.h"
 #include "units/bipeds.h"
@@ -507,6 +508,20 @@ void player_control_aim_test_command(
 				continue;
 			}
 			vector_from_points3d(&camera->position, &object->object.bounding_sphere_center, &direction);
+			/* ("face visible": only an enemy the level's structure does not
+			hide, the campaign playthroughs' scripted fights) */
+			if (strstr(arguments, "visible"))
+			{
+				struct collision_result collision;
+
+				/* (a hit at the target's own bounds is no wall between) */
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&camera->position, &direction, NONE, &collision) &&
+					collision.t * magnitude3d(&direction) < magnitude3d(&direction) - object->object.bounding_sphere_radius)
+				{
+					continue;
+				}
+			}
 			distance = normalize3d(&direction);
 			if (distance > 0.f && (nearest_index == NONE || distance < nearest_distance))
 			{

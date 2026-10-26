@@ -39,6 +39,11 @@ Variants (Halo 2's next variant sibling) are this engine's permutations.
 #undef free
 #undef realloc
 
+/* (the Vita tier: what a level's build allocates is the builder's own
+heap's, not the C heap's - h2_build_heap.h) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
@@ -1326,6 +1331,11 @@ static struct
 	{ "spectre_b_d", { "spectre_b_d", NULL } },
 	{ "spectre_b_g", { "spectre_b_g", NULL } },
 	{ "spectre_b_p_l", { "spectre_b_p_l", NULL } },
+	{ "spectre_b_p_r", { "spectre_b_p_r", NULL } },
+	/* (a tank's hull: its boarder beats on the hatch, h2_vehicle_damage.c) */
+	{ "scorpion_b_b", { "scorpion_b_b", NULL } },
+	{ "wraith_b_l", { "wraith_b_l", NULL } },
+	{ "wraith_b_r", { "wraith_b_r", NULL } },
 };
 
 /* the stock weapons' types (their labels: this engine's weapons' label
@@ -1500,9 +1510,12 @@ H2_ALIGN static struct ce_seat *seat_make(struct h2_graph *graph, long label, un
 	itself: units.c finds it there) */
 	if (h2_caps_boarding())
 	{
-		static struct { short slot; char const *h2; short make; } const ejection[] = { { 13, "ejection", _make_base } };
+		/* (and a tank's hull seat's blow on the hatch and its grenade
+		dropped in, user1 and user2: h2_vehicle_damage.c) */
+		static struct { short slot; char const *h2; short make; } const ejection[] = { { 13, "ejection", _make_base },
+			{ 14, "melee", _make_base }, { 15, "throw_grenade", _make_base } };
 
-		slots_fill(graph, any_type, 0, seat->animations, CE_SEAT_ANIMATIONS, ejection, 1, NONE, NONE);
+		slots_fill(graph, any_type, 0, seat->animations, CE_SEAT_ANIMATIONS, ejection, 3, NONE, NONE);
 	}
 	if (combat && combat != mode)
 	{

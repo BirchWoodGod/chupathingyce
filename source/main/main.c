@@ -1003,6 +1003,15 @@ void main_won_map(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, game.c) whether the game is lost, its revert asked for */
+boolean main_port_map_lost(
+	void)
+{
+	return main_globals.lost_map;
+}
+#endif
+
 void main_lost_map(
 	void)
 {
@@ -4203,6 +4212,14 @@ void halt_and_catch_fire(
 		platform_log("halt_and_catch_fire: a fatal error (see the lines above); crashing for the dump");
 		*(volatile int *)8 = 0;
 	}
+	/* (the error screen from here on: what it shows, its last lines, in the
+	log too - a headless run's asserts were seen nowhere else) */
+	{
+		char const *text = error_get();
+		size_t length = text ? strlen(text) : 0;
+
+		platform_log("halt_and_catch_fire: the game halts on an error: ...%s", length > 1200 ? text + length - 1200 : text ? text : "");
+	}
 #endif
 	if (!global_screenshot_count.halt_recursion_lock)
 	{
@@ -4552,7 +4569,7 @@ char halo_screenshot_name[64];
 
 static void main_test_camera(char const *arguments);
 static void main_test_field_of_view(void);
-static void main_test_trigger_volume(char const *name);
+static void main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
 static void main_test_bsp_switch_trigger(char const *arguments);
 /* damage.c's */
@@ -5144,7 +5161,9 @@ static void main_test_commands_update(
 			update_check_request();
 		}
 		else if (!strncmp(commands[index].command, "@tv ", 4))
-			main_test_trigger_volume(commands[index].command + 4);
+			main_test_trigger_volume(commands[index].command + 4, FALSE);
+		else if (!strncmp(commands[index].command, "@tvs ", 5))
+			main_test_trigger_volume(commands[index].command + 5, TRUE);
 		/* "@goto x y z" puts every player's unit there, "@pos" logs where
 		they are (the Halo 2 levels' walking tests: h2_level.c) */
 		else if (!strncmp(commands[index].command, "@goto ", 6) || !strcmp(commands[index].command, "@pos"))
@@ -6225,7 +6244,8 @@ static void main_test_commands_update(
 }
 
 static void main_test_trigger_volume(
-	char const *name)
+	char const *name,
+	boolean stand)
 {
 	struct scenario *scenario = global_scenario_get();
 	short index;
@@ -6286,6 +6306,64 @@ static void main_test_trigger_volume(
 				}
 				centre = found;
 			}
+		}
+		/* ("@tvs name": a place to stand in it - over a floor, with room
+		for a unit above it - nearest its middle, rather than the middle,
+		which can be in a wall or the air: the campaign playthroughs) */
+		if (stand)
+		{
+			int i, j, k;
+			real best = 1e30f;
+			real_point3d found = centre;
+			boolean any = FALSE;
+
+			for (i = 1; i < 10; i++)
+			{
+				for (j = 1; j < 10; j++)
+				{
+					for (k = 1; k < 10; k++)
+					{
+						real_point3d world;
+						real_vector3d down = { 0.0f, 0.0f, -4.0f }, up = { 0.0f, 0.0f, 1.8f };
+						struct collision_result collision;
+						real d;
+
+						if (volume->type == _scenario_trigger_volume_type_axis_aligned)
+						{
+							world.x = volume->bounds.x0 + (volume->bounds.x1 - volume->bounds.x0) * i / 10.0f;
+							world.y = volume->bounds.y0 + (volume->bounds.y1 - volume->bounds.y0) * j / 10.0f;
+							world.z = volume->bounds.z0 + (volume->bounds.z1 - volume->bounds.z0) * k / 10.0f;
+						}
+						else
+						{
+							real_matrix4x3 matrix;
+							real_point3d local = { volume->extents.i * i / 10.0f, volume->extents.j * j / 10.0f,
+								volume->extents.k * k / 10.0f };
+
+							matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+							matrix4x3_transform_point(&matrix, &local, &world);
+						}
+						d = (world.x - centre.x) * (world.x - centre.x) + (world.y - centre.y) * (world.y - centre.y) +
+							(world.z - centre.z) * (world.z - centre.z);
+						if (d >= best || scenario_leaf_index_from_point(&world) == NONE ||
+							!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+								&world, &down, NONE, &collision) || collision.plane.n.k < 0.7f)
+						{
+							continue;
+						}
+						world = collision.point;
+						world.z += 0.15f;
+						if (collision_test_vector(FLAG(_collision_test_structure_bit), &world, &up, NONE, &collision))
+							continue;
+						world.z -= 0.1f;
+						best = d;
+						found = world;
+						any = TRUE;
+					}
+				}
+			}
+			if (any)
+				centre = found;
 		}
 		platform_log("test command: %s at %.2f %.2f %.2f", name, centre.x, centre.y, centre.z);
 		data_iterator_new(&iterator, player_data);
