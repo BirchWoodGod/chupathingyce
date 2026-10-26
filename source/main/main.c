@@ -6668,6 +6668,39 @@ static boolean main_test_trigger_volume(
 	return FALSE;
 }
 
+/* how many switches lead from BSP `from` to BSP `to` (0 the same, 99 none) */
+static short main_test_bsp_distance(
+	struct scenario *scenario,
+	short from,
+	short to)
+{
+	unsigned long reached = 1UL << from;
+	short steps, n;
+
+	for (steps = 0; steps < 16; steps++)
+	{
+		unsigned long next = reached;
+
+		if (reached & (1UL << to))
+			return steps;
+		for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+		{
+			struct main_test_bsp_switch_trigger_volume *v = TAG_BLOCK_GET_ELEMENT(&scenario->bsp_switch_trigger_volumes, n,
+				struct main_test_bsp_switch_trigger_volume);
+
+			if (v->source_structure_bsp_index >= 0 && v->source_structure_bsp_index < 32 && (reached & (1UL << v->source_structure_bsp_index)) &&
+				v->destination_structure_bsp_index >= 0 && v->destination_structure_bsp_index < 32)
+			{
+				next |= 1UL << v->destination_structure_bsp_index;
+			}
+		}
+		if (next == reached)
+			break;
+		reached = next;
+	}
+	return 99;
+}
+
 /* whether switch volumes lead from BSP `from` to BSP `to` (in any number
 of switches) */
 static boolean main_test_bsp_reaches(
@@ -6741,8 +6774,9 @@ static void main_test_autoplay(
 
 			if (switch_volume->source_structure_bsp_index != global_structure_bsp_index_get())
 				continue;
-			if (switch_volume->destination_structure_bsp_index == wanted ||
-				main_test_bsp_reaches(scenario, switch_volume->destination_structure_bsp_index, wanted))
+			/* (the switch one step nearer to it: no going back and forth) */
+			if (main_test_bsp_distance(scenario, switch_volume->destination_structure_bsp_index, wanted) <
+				main_test_bsp_distance(scenario, global_structure_bsp_index_get(), wanted))
 			{
 				char arguments[32];
 
@@ -6852,7 +6886,10 @@ static void main_test_autoplay(
 		visits[volumes[best]]++;
 		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
 			(int)visits[volumes[best]]);
-		if (!main_test_trigger_volume(volume->name, TRUE))
+		/* (outside the loaded BSP: stood in it anyway the first times -
+		Halo 2's volumes are tested by position, the BSP loaded or not - then
+		a switch trigger pulled) */
+		if (!main_test_trigger_volume(volume->name, TRUE) && visits[volumes[best]] > 2)
 		{
 			char arguments[32];
 
