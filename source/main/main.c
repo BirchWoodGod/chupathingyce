@@ -5472,6 +5472,41 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vspawn name distance": a new vehicle of tag h2\vehicles\<name>
+		that far in front of the first local player's unit (a vehicle the
+		level places only through its squads: its seats' tests) */
+		else if (!strncmp(commands[index].command, "@vspawn ", 8))
+		{
+			char name[64], path[96];
+			float distance = 4.0f;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			long definition, made = NONE;
+
+			if (player && player->unit_index != NONE && sscanf(commands[index].command + 8, "%63s %f", name, &distance) >= 1)
+			{
+				struct object_placement_data placement;
+				real yaw = player_control_get(0)->desired_angles.yaw;
+
+				snprintf(path, sizeof(path), "h2\\vehicles\\%s", name);
+				definition = tag_loaded('vehi', path);
+				if (definition != NONE)
+				{
+					object_placement_data_new(&placement, definition, NONE);
+					object_get_origin(player->unit_index, &placement.position);
+					placement.position.x += distance * (real)cos(yaw);
+					placement.position.y += distance * (real)sin(yaw);
+					placement.position.z += 0.5f;
+					placement.forward.i = -(real)sin(yaw);
+					placement.forward.j = (real)cos(yaw);
+					placement.forward.k = 0.0f;
+					placement.up.i = placement.up.j = 0.0f;
+					placement.up.k = 1.0f;
+					made = object_new(&placement);
+				}
+			}
+			platform_log("test command: vspawn %s: %08lx", name, (unsigned long)made);
+		}
 		/* "@allyfront distance": the nearest friendly AI biped on foot stood
 		that far in front of the first local player's unit, facing it, and
 		what each holds logged (Halo 2's "take ally's weapon" tests) */
