@@ -880,6 +880,14 @@ void physics_compute_new(
 			normal_velocity = dot_product3d(&mass_point->velocity, &mass_point->ground_plane.n);
 			mass_point->normal_force_magnitude = physics->mass*
 				(global_gravity/ground_depth*mass_point->ground_depth - normal_velocity*ground_damp_fraction);
+#ifdef HALO_LINUX
+			/* port: a hull sphere of no mass (a Halo 2 vehicle's, its physics
+			model's shapes: h2_vehicles.c) pushes as a share of the body, not
+			the whole of it - many of them on the ground at once threw a
+			Shadow over */
+			if (mass_point_definition->mass <= 0.0f && mass_point_definition->relative_mass <= 0.0f && physics->mass_points.count > 0)
+				mass_point->normal_force_magnitude /= (real)physics->mass_points.count;
+#endif
 			scale_vector3d(&mass_point->ground_plane.n, mass_point->normal_force_magnitude, &mass_point->normal_force);
 
 			scale_vector3d(&mass_point->ground_plane.n, -normal_velocity, &mass_point->velocity_relative_to_ground);
@@ -1883,6 +1891,10 @@ static void physics_update_old(
 			mass_point->normal_force_magnitude = physics->mass*(
 				global_gravity/physics->ground_depth*mass_point->ground_depth -
 				normal_velocity*physics->ground_damp_fraction);
+#ifdef HALO_LINUX
+			if (mass_point_definition->mass <= 0.0f && mass_point_definition->relative_mass <= 0.0f && physics->mass_points.count > 0)
+				mass_point->normal_force_magnitude /= (real)physics->mass_points.count;
+#endif
 			scale_vector3d(
 				&mass_point->ground_plane.n,
 				mass_point->normal_force_magnitude,

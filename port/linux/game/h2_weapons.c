@@ -4125,6 +4125,28 @@ H2_ALIGN static boolean h2w_level_uses(struct h2_cache *cache, char const *weapo
 {
 	long i;
 
+	/* (a campaign level's weapon palette too - 0x98, 0x28 each: the
+	weapons it places and its squads' and characters' start with, the
+	Marines' Halo 2 weapons a player can take, players.c) */
+	if (strstr(h2_cache_scenario_path(cache), "\\solo\\") && !getenv("HALO_H2_AI_STAND_IN_WEAPONS"))
+	{
+		struct h2_cache_tag scenario;
+		long count;
+		unsigned long palette;
+
+		if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) &&
+			h2_cache_block(cache, scenario.address + 0x98, 0x28, &count, &palette))
+		{
+			for (i = 0; i < count; i++)
+			{
+				long tag = h2_cache_reference(cache, palette + 0x28 * (unsigned long)i);
+
+				if (tag != NONE && !strcmp(h2_cache_tag_name(cache, tag), weapon))
+					return TRUE;
+			}
+		}
+	}
+
 	for (i = 0; i < h2_cache_tag_count(cache); i++)
 	{
 		struct h2_cache_tag c;
