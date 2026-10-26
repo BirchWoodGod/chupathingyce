@@ -236,6 +236,11 @@ struct shader
 	g, b, a), its cube map cube_bitmap, its alpha blend map bitmap */
 	float shell_colors[2][4];
 	float noise_scale[2], noise_velocity[2][3];
+	/* ('smet': a Halo 2 weapon's meter - h2_weapons.c h2w_meter_shader) its
+	on colour and the weapon's value it shows (weapon_export_function_mode:
+	heat, primary ammunition, charge) */
+	float meter_colour[3];
+	short meter_mode;
 	char path[256];
 };
 
@@ -7006,6 +7011,33 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 	}
 }
 
+/* a Halo 2 weapon's meter (shader_transparent_meter, 0x104 bytes): its map's
+alpha the meter's gradient (0 outside its shape: not drawn), filled to the
+weapon's value in its on colour, added; its value read live by the
+renderer ('h2mv' and the mode after the flash extension source:
+rasterizer_xbox_transparent_geometry.c, weapons.c weapon_h2_meter_value) */
+H2_ALIGN static void meter_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, float const colour[3],
+	short mode)
+{
+	unsigned char *o;
+	int c;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 9);      /* shader type: transparent meter */
+	region_reference(r, root + 0x4C, 'bitm', bitmap_id);
+	o = region_at(r, root);
+	write16(o + 0x28, 1 << 1);                  /* two-sided */
+	for (c = 0; c < 3; c++)
+	{
+		writef(o + 0x7C + 4 * c, colour[c]);    /* gradient min */
+		writef(o + 0x88 + 4 * c, colour[c]);    /* gradient max */
+		writef(o + 0xAC + 4 * c, 1.0f);         /* tint: white (the framebuffer kept, the meter added) */
+	}
+	writef(o + 0xB8, 1.0f);                     /* meter transparency */
+	write32(o + 0xE4, 0x766D3268UL);            /* 'h2mv' */
+	write16(o + 0xE8, (unsigned short)mode);
+}
+
 /* a Halo 2 sky's shader of two maps (sky_kind): a transparent chicago
 shader (shader_transparent_chicago_preprocessor.c: map k's functions
 combine what the maps before made with map k + 1) - illum_detail: the
@@ -12477,7 +12509,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 
 				write32(instance, group);
-				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' ||
+				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' || group == 'smet' ||
 					group == 'spla' || group == 'sgla' ? 'shdr' : group == 'scen' ? 'obje' :
 					group == 'mach' || group == 'ctrl' ? 'devi' : group == 'bipd' ? 'unit' : 0xFFFFFFFFUL);
 				write32(instance + 8, group == 'mach' || group == 'ctrl' || group == 'bipd' ? 'obje' : 0xFFFFFFFFUL);
@@ -14631,7 +14663,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			if (h2w_shell_shader_write(&tags, instances, shader_first + i, &build->shaders[i], bitmap_first))
 				continue;
 			unsigned long root = region_alloc(&tags, build->shaders[i].group == 'schi' ? 108 :
-				build->shaders[i].group == 'swat' ? 0x140 : 836);
+				build->shaders[i].group == 'swat' ? 0x140 : build->shaders[i].group == 'smet' ? 0x104 : 836);
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), tags.link + root);
 			unsigned long bitmap = build->shaders[i].bitmap != NONE && !getenv("HALO_H2_NO_BASE_MAPS") ?
@@ -14654,6 +14686,11 @@ H2_ALIGN static boolean h2_level_build_made(
 				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
 					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
 					build->shaders[i].scroll_v, build->shaders[i].map_scale);
+				continue;
+			}
+			if (build->shaders[i].group == 'smet')
+			{
+				meter_shader_write(&tags, root, bitmap, build->shaders[i].meter_colour, build->shaders[i].meter_mode);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi')
