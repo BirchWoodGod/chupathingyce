@@ -1657,6 +1657,11 @@ static void hud_messaging_draw_dual_wield_prompt(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (hud.c) the local player's swap prompt is for an ally's weapon */
+boolean hud_h2_ally_swap[MAXIMUM_LOCAL_PLAYERS];
+#endif
+
 void hud_messaging_update(
 	short local_player_index)
 {
@@ -1865,6 +1870,29 @@ void hud_messaging_update(
 								text_position * sizeof(wchar_t),
 								element->data * sizeof(wchar_t));
 							rectangle2d text_bounds;
+#ifdef HALO_LINUX
+							/* port: (Halo 2's "take ally's weapon") the swap
+							prompt's words Halo 2's ps_swap_ai's ("to take
+							ally's", h2_hud.c) for a weapon an ally holds (hud.c) */
+							extern wchar_t const *h2_hud_ally_swap_words(void);
+							static wchar_t ally_text[64];
+
+							if (hud_h2_ally_swap[render.local_player_index] && wcsstr(text, L"swap for"))
+							{
+								wchar_t const *words = h2_hud_ally_swap_words();
+								size_t n = 0;
+
+								ally_text[n++] = L' ';
+								while (words[n - 1] && n < NUMBEROF(ally_text) - 2)
+								{
+									ally_text[n] = words[n - 1];
+									n++;
+								}
+								ally_text[n++] = L' ';
+								ally_text[n] = 0;
+								text = ally_text;
+							}
+#endif
 
 							draw_string_set_indents(line_cursor.x0 - line_bounds.x0, 0);
 							draw_unicode_string_compute_bounds(

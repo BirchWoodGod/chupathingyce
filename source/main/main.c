@@ -5472,6 +5472,98 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vspawn name distance": a new vehicle of tag h2\vehicles\<name>
+		that far in front of the first local player's unit (a vehicle the
+		level places only through its squads: its seats' tests) */
+		else if (!strncmp(commands[index].command, "@vspawn ", 8))
+		{
+			char name[64], path[96];
+			float distance = 4.0f;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			long definition, made = NONE;
+
+			if (player && player->unit_index != NONE && sscanf(commands[index].command + 8, "%63s %f", name, &distance) >= 1)
+			{
+				struct object_placement_data placement;
+				real yaw = player_control_get(0)->desired_angles.yaw;
+
+				snprintf(path, sizeof(path), "h2\\vehicles\\%s", name);
+				definition = tag_loaded('vehi', path);
+				if (definition != NONE)
+				{
+					object_placement_data_new(&placement, definition, NONE);
+					object_get_origin(player->unit_index, &placement.position);
+					placement.position.x += distance * (real)cos(yaw);
+					placement.position.y += distance * (real)sin(yaw);
+					placement.position.z += 0.5f;
+					placement.forward.i = -(real)sin(yaw);
+					placement.forward.j = (real)cos(yaw);
+					placement.forward.k = 0.0f;
+					placement.up.i = placement.up.j = 0.0f;
+					placement.up.k = 1.0f;
+					made = object_new(&placement);
+				}
+			}
+			platform_log("test command: vspawn %s: %08lx", name, (unsigned long)made);
+		}
+		/* "@allyfront distance": the nearest friendly AI biped on foot stood
+		that far in front of the first local player's unit, facing it, and
+		what each holds logged (Halo 2's "take ally's weapon" tests) */
+		else if (!strncmp(commands[index].command, "@allyfront ", 11))
+		{
+			float distance = (float)atof(commands[index].command + 11);
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			struct object_datum *unit = player && player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+			long best = NONE;
+
+			if (unit)
+			{
+				struct object_iterator iterator;
+				struct object_datum *object;
+				real best_distance = 1e30f;
+
+				object_iterator_new(&iterator, _object_mask_biped, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					struct unit_datum *ally = (struct unit_datum *)object;
+					real d = distance_squared3d(&object->object.position, &unit->object.position);
+
+					if (iterator.index != player->unit_index && ally->unit.actor_index != NONE && ally->unit.player_index == NONE &&
+						object->object.parent_object_index == NONE && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+						!game_team_is_enemy(unit->object.owner_team_index, object->object.owner_team_index) && d < best_distance)
+					{
+						best = iterator.index;
+						best_distance = d;
+					}
+				}
+			}
+			if (best != NONE)
+			{
+				struct unit_datum *ally = unit_get(best);
+				struct unit_datum *me = unit_get(player->unit_index);
+				real yaw = player_control_get(0)->desired_angles.yaw;
+				real_point3d position = unit->object.position;
+				real_vector3d forward, up = { 0.0f, 0.0f, 1.0f };
+
+				position.x += distance * (real)cos(yaw);
+				position.y += distance * (real)sin(yaw);
+				forward.i = -(real)cos(yaw);
+				forward.j = -(real)sin(yaw);
+				forward.k = 0.0f;
+				object_set_position(best, &position, &forward, &up);
+				player_control_get(0)->desired_angles.pitch = 0.0f;
+				platform_log("test command: allyfront %08lx %s holding %s; the player holding %s", (unsigned long)best,
+					tag_get_name(ally->definition_index),
+					ally->unit.current_weapon_index >= 0 && ally->unit.weapon_object_indices[ally->unit.current_weapon_index] != NONE ?
+					tag_get_name(object_get(ally->unit.weapon_object_indices[ally->unit.current_weapon_index])->definition_index) : "nothing",
+					me->unit.current_weapon_index >= 0 && me->unit.weapon_object_indices[me->unit.current_weapon_index] != NONE ?
+					tag_get_name(object_get(me->unit.weapon_object_indices[me->unit.current_weapon_index])->definition_index) : "nothing");
+			}
+			else
+				platform_log("test command: allyfront: no ally");
+		}
 		/* "@vray name": the first vehicle so named's collision footprint
 		(rays down onto it, h2_vehicle_damage.c) */
 		else if (!strncmp(commands[index].command, "@vray ", 6))
