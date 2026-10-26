@@ -4218,7 +4218,18 @@ void halt_and_catch_fire(
 		char const *text = error_get();
 		size_t length = text ? strlen(text) : 0;
 
-		platform_log("halt_and_catch_fire: the game halts on an error: ...%s", length > 1200 ? text + length - 1200 : text ? text : "");
+		/* (the first line too when the text is longer than the log keeps:
+		the error itself, the lines after it what followed - 03a's surfaces,
+		the reason only in debug.txt) */
+		if (length > 1200)
+		{
+			size_t first = strcspn(text, "\r\n");
+
+			platform_log("halt_and_catch_fire: the first error: %.*s%s", (int)(first > 1000 ? 1000 : first), text,
+				first > 1000 ? "..." : "");
+		}
+		platform_log("halt_and_catch_fire: the game halts on an error: %s%s", length > 1200 ? "..." : "",
+			length > 1200 ? text + length - 1200 : text ? text : "");
 	}
 #endif
 	if (!global_screenshot_count.halt_recursion_lock)

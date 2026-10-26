@@ -66,10 +66,14 @@ more than the Xbox's 131072 (Old Mombasa's first 166343, Delta Cliffs'
 it: its size costs the card's room (three slots, 51 MB more than the
 Xbox's), not memory */
 #define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x04000000 /* (0x02F00000) */
+/* and the PC tier's surfaces a structure bsp: Old Mombasa's first has 166343,
+Delta Cliffs' 137359 (the render's surface flags bits: 32 KB at this size,
+the visibility's decorator and surface sets 32 KB each) */
+#define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x40000 /* (0x20000) */
 #else
 #define HALO_PORT_MULTIPLAYER_CACHE_FILE_SIZE 0x02F00000 /* (0x02F00000) */
-#endif
 #define HALO_PORT_MAXIMUM_SURFACES_PER_STRUCTURE 0x20000 /* (0x20000) */
+#endif
 #endif
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0xFC0000 /* (0x305000) */
 #define HALO_PORT_GAME_STATE_GPU_SIZE 0x40000 /* (0x40000) */
