@@ -29,12 +29,15 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 8,
+	H2_MENU_FILE_VERSION = 9,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
 	H2_MENU_MAXIMUM_FONTS = 5,
 	H2_MENU_MAXIMUM_ANIMATIONS = 8,
+	/* the shared UI globals' element animations (wigl 0x120) and their keyframes */
+	H2_MENU_MAXIMUM_MOTIONS = 64,
+	H2_MENU_MOTION_KEYFRAMES = 6,
 	H2_MENU_MAXIMUM_SKINS = 6,
 	/* (the glyphs kept: characters 32..127, then the button icons U+E100..
 	U+E103 - A, B, X, Y - as the bytes 0x80..0x83) */
@@ -76,6 +79,8 @@ enum
 	/* a widget's owner: a screen (its index), or a skin's (this bit and
 	the skin's index) */
 	H2_MENU_OWNER_SKIN = 0x80,
+	/* (drawn by what names it - a skin's arrows -, never by an owner's loop) */
+	H2_MENU_OWNER_NONE = 0xFF,
 
 	/* Halo 2's blend methods */
 	H2_MENU_BLEND_STANDARD = 0,
@@ -95,6 +100,8 @@ struct h2_menu_file_bitmap
 	unsigned long flags;        /* Halo 2's */
 	short x, y;                 /* Halo 2's "top-left" */
 	short bias;                 /* render depth bias */
+	short animation;            /* Halo 2's animation index (the file's motions; NONE none) */
+	short unused2;
 	short unused;               /* (an item's picture - a multiplayer map's -: its item's index and one; 0 none) */
 	float scale[2];             /* render scale (0: 1) */
 	float wraps[2];             /* texture wraps a second */
@@ -112,6 +119,8 @@ struct h2_menu_file_text
 	float color[4];             /* alpha, red, green, blue */
 	short bias;
 	short description;          /* (a screen's) TRUE: it shows the focused item's description */
+	short animation;            /* Halo 2's animation index (the file's motions; NONE none) */
+	short unused;
 	char words[H2_MENU_DESCRIPTION];   /* its string ("" none) */
 };
 
@@ -139,10 +148,26 @@ struct h2_menu_file_animation
 	float alpha[2];             /* first and last keyframes' */
 };
 
+/* an element's animation as its screen opens - Halo 2's transition in:
+its keyframes evenly over its period, each an alpha and an offset (x, y
+in the screen's units; z away from the viewer, drawn at the projection
+plane's distance over its own) */
+struct h2_menu_file_motion
+{
+	long period;                /* milliseconds (0: none) */
+	short count, unused;
+	float alpha[H2_MENU_MOTION_KEYFRAMES];
+	float x[H2_MENU_MOTION_KEYFRAMES], y[H2_MENU_MOTION_KEYFRAMES], z[H2_MENU_MOTION_KEYFRAMES];
+};
+
 struct h2_menu_file_skin
 {
 	char name[128];
 	short item_height;          /* (its words' bounds') */
+	/* its scroll arrows: the file's bitmaps (up, down; NONE none - their
+	owner H2_MENU_OWNER_NONE) and their offsets from the list's point */
+	short arrows[2];
+	short arrow_offsets[2][2];
 	short animation_count;
 	struct h2_menu_file_animation animations[H2_MENU_MAXIMUM_ANIMATIONS];
 };
@@ -155,6 +180,7 @@ struct h2_menu_file_screen
 	/* the list: Halo 2's flags, skin (the file's), visible items, its point */
 	unsigned long list_flags;
 	short list_skin, list_visible, list_x, list_y;
+	short list_animation, list_delay;  /* (its animation index, its intro's delay in milliseconds) */
 	long item_count;
 	char items[H2_MENU_MAXIMUM_ITEMS][H2_MENU_WORDS];
 	/* an item's id (its string id's name; a level's: its scenario's path; a
@@ -173,6 +199,9 @@ struct h2_menu_file
 	float grade[4];             /* the scene behind it desaturated to this tint (its screen effect
 				       effects\screen_effects\desaturate's shader's colour): red, green,
 				       blue, and 1 (0: none) */
+	float projection;           /* the UI's projection plane's distance (wigl 0x64; 0 none) */
+	long motion_count;
+	struct h2_menu_file_motion motions[H2_MENU_MAXIMUM_MOTIONS];
 	struct h2_menu_file_screen screens[H2_MENU_SCREENS];
 	struct h2_menu_file_skin skins[H2_MENU_MAXIMUM_SKINS];
 	struct h2_menu_file_bitmap bitmaps[H2_MENU_MAXIMUM_BITMAPS];
@@ -204,5 +233,14 @@ boolean h2_menu_pause_has_controller(short local_player_index);
 /* (main.c, each frame) the main menu asks for Halo 2's once, when the dev
 switch is on */
 void h2_menu_main_menu_update(void);
+
+/* (h2_script_text.c) a text drawn on a Halo 2 level's HUD in one of
+Halo 2's own fonts (its index in the font table: 2 the titles' Handel
+Gothic, 9 Conduit), from its level's menu file: its lines ('\n') ending
+on `bottom` (pixels, down), between x0 and x1, justified (0 left, 1
+right, 2 centred), `scale` pixels a font unit; FALSE when the level's
+file has no such font */
+boolean h2_menu_hud_text(short custom_font, char const *text, real x0, real x1, real bottom, short justification, real red,
+	real green, real blue, real alpha, real scale);
 
 #endif

@@ -57,7 +57,13 @@ enum
 	H2M_TEXT_SIZE = 0x2C,
 	H2M_BITMAP_SIZE = 0x38,
 	H2M_SKIN_ARROWS = 0x04,
+	H2M_SKIN_UP_ARROW = 0x0C,
+	H2M_SKIN_DOWN_ARROW = 0x10,
 	H2M_SKIN_ANIMATIONS = 0x14,
+	H2M_WIGL_PROJECTION = 0x64,
+	H2M_WIGL_MOTIONS = 0x120,
+	H2M_MOTION_SIZE = 0x2C,
+	H2M_KEYFRAME_SIZE = 0x14,
 	H2M_SKIN_TEXTS = 0x1C,
 	H2M_SKIN_BITMAPS = 0x24,
 	H2M_ANIMATION_SIZE = 0x14,
@@ -138,8 +144,18 @@ H2_ALIGN static long h2m_image(struct build *build, long bitmap_tag, short image
 	unsigned short format;
 	unsigned char *pixels, *canvas, *out;
 
-	snprintf(path, (size_t)path_size, "h2\\menu\\%s#%d", bitmap_tag != NONE ? tag_short_name(h2_cache_tag_name(cache, bitmap_tag)) : "",
-		image);
+	/* (named by its folder and its own name: the list skins' "arrows" are
+	several bitmaps) */
+	{
+		char const *name = bitmap_tag != NONE ? h2_cache_tag_name(cache, bitmap_tag) : "";
+		char const *last = strrchr(name, '\\');
+		long end = last ? (long)(last - name) : 0, start = end;
+
+		while (start > 0 && name[start - 1] != '\\')
+			start--;
+		snprintf(path, (size_t)path_size, "h2\\menu\\%.*s%s%.30s#%d", (int)MIN(16, end - start), name + start,
+			end > start ? "_" : "", last ? last + 1 : name, image);
+	}
 	for (i = 0; i < h2m.count && !h2m.fresh; i++)
 	{
 		if (h2m.images[i].bitmap_tag == bitmap_tag && h2m.images[i].image == image)
@@ -587,6 +603,7 @@ H2_ALIGN static void h2m_bitmaps(struct build *build, struct h2_menu_file *menu,
 		bitmap->wraps[0] = readf(b + 0x10);
 		bitmap->wraps[1] = readf(b + 0x14);
 		bitmap->bias = read16(b + 0x20);
+		bitmap->animation = read16(b + 4);
 		bitmap->scale[0] = readf(b + 0x30);
 		bitmap->scale[1] = readf(b + 0x34);
 		if (tag == NONE || h2m_image(build, tag, bitmap->frame, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height,
@@ -641,6 +658,7 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 		}
 		string_id = read32(b + 0x24);
 		text->bias = read16(b + 0x28);
+		text->animation = read16(b + 4);
 		if (!(owner & H2_MENU_OWNER_SKIN))
 		{
 			size_t n;
@@ -667,6 +685,64 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 		text->font = h2m_font(build, menu, fonts, text->custom_font);
 		menu->text_count++;
 	}
+}
+
+/* the shared UI globals' element animations (wigl 0x120, 0x2C each: flags,
+the transition in's period 4 and keyframes 8, the transition out's 0x10
+and 0x14; a keyframe 0x14: alpha 4, x 8, y 0xC, z 0x10) - the in ones,
+the screens' texts, bitmaps and lists name them by index - and the
+projection plane's distance (wigl 0x64), into the menu */
+H2_ALIGN static void h2m_motions(struct build *build, struct h2_menu_file *menu)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag globals;
+	unsigned long motions;
+	long wigl = NONE, count, k;
+
+	for (k = 0; k < h2_cache_tag_count(cache) && wigl == NONE; k++)
+	{
+		struct h2_cache_tag c;
+
+		if (h2_cache_tag_get(cache, k, &c) && c.group_tag == 'wigl')
+			wigl = k;
+	}
+	if (wigl == NONE || !h2_cache_tag_get(cache, wigl, &globals))
+		return;
+	{
+		unsigned char const *p = h2_cache_at(cache, globals.address + H2M_WIGL_PROJECTION, 4);
+
+		menu->projection = p ? readf(p) : 0.0f;
+	}
+	if (!h2_cache_block(cache, globals.address + H2M_WIGL_MOTIONS, H2M_MOTION_SIZE, &count, &motions))
+		return;
+	for (k = 0; k < count && menu->motion_count < H2_MENU_MAXIMUM_MOTIONS; k++)
+	{
+		struct h2_menu_file_motion *motion = &menu->motions[menu->motion_count++];
+		unsigned char const *a = h2_cache_at(cache, motions + H2M_MOTION_SIZE * (unsigned long)k, H2M_MOTION_SIZE);
+		unsigned long keyframes;
+		long frames, f;
+
+		memset(motion, 0, sizeof(*motion));
+		if (!a || !h2_cache_block(cache, motions + H2M_MOTION_SIZE * (unsigned long)k + 8, H2M_KEYFRAME_SIZE, &frames, &keyframes) ||
+			frames < 1)
+		{
+			continue;
+		}
+		motion->period = (long)read32(a + 4);
+		for (f = 0; f < frames && f < H2_MENU_MOTION_KEYFRAMES; f++)
+		{
+			unsigned char const *q = h2_cache_at(cache, keyframes + H2M_KEYFRAME_SIZE * (unsigned long)f, H2M_KEYFRAME_SIZE);
+
+			if (!q)
+				break;
+			motion->alpha[f] = readf(q + 4);
+			motion->x[f] = readf(q + 8);
+			motion->y[f] = readf(q + 0xC);
+			motion->z[f] = readf(q + 0x10);
+			motion->count = (short)(f + 1);
+		}
+	}
+	platform_log("h2 menu: %ld element animations, projection plane %.0f", menu->motion_count, menu->projection);
 }
 
 /* a list skin (the shared UI globals' skins, wigl 0x138, by index) into the
@@ -713,6 +789,39 @@ H2_ALIGN static long h2m_skin(struct build *build, struct h2_menu_file *menu, ch
 		short height = (short)abs(menu->texts[k].bounds[0] - menu->texts[k].bounds[2]);
 
 		made->item_height = height > made->item_height ? height : made->item_height;
+	}
+	/* (its scroll arrows: the arrows bitmap's first image up, its second
+	down - or the first again -, at the up and down offsets) */
+	{
+		long arrows = h2_cache_reference(cache, skin_tag.address + H2M_SKIN_ARROWS);
+		int a;
+
+		for (a = 0; a < 2; a++)
+		{
+			unsigned char const *o = h2_cache_at(cache, skin_tag.address + (a ? H2M_SKIN_DOWN_ARROW : H2M_SKIN_UP_ARROW), 4);
+			struct h2_menu_file_bitmap *bitmap = &menu->bitmaps[menu->bitmap_count];
+
+			made->arrows[a] = NONE;
+			if (arrows == NONE || !o || menu->bitmap_count >= H2_MENU_MAXIMUM_BITMAPS)
+				continue;
+			memset(bitmap, 0, sizeof(*bitmap));
+			bitmap->owner = H2_MENU_OWNER_NONE;
+			bitmap->animation = NONE;
+			bitmap->frame = (short)a;
+			if (h2m_image(build, arrows, bitmap->frame, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height,
+				&bitmap->canvas_width, &bitmap->canvas_height) == NONE)
+			{
+				bitmap->frame = 0;
+				if (h2m_image(build, arrows, 0, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height,
+					&bitmap->canvas_width, &bitmap->canvas_height) == NONE)
+				{
+					continue;
+				}
+			}
+			made->arrow_offsets[a][0] = read16(o);
+			made->arrow_offsets[a][1] = read16(o + 2);
+			made->arrows[a] = (short)menu->bitmap_count++;
+		}
 	}
 	if (h2_cache_block(cache, skin_tag.address + H2M_SKIN_ANIMATIONS, H2M_ANIMATION_SIZE, &count, &animations))
 	{
@@ -890,10 +999,11 @@ static char const *const h2m_levels[] =
 {
 	"00a_introduction", "01a_tutorial", "01b_spacestation", "03a_oldmombasa", "03b_newmombasa", "04a_gasgiant",
 	"04b_floodlab", "05a_deltaapproach", "05b_deltatowers", "06a_sentinelwalls", "06b_floodzone", "07a_highcharity",
-	"07b_forerunnership", "08a_deltacliffs", "08b_deltacontrol",
+	"08a_deltacliffs", "07b_forerunnership", "08b_deltacontrol",
 };
 
 /* (and the multiplayer maps: each its file's name the item's id) */
+/* (the maps looked for; listed by their own sort order, h2m_level_items) */
 static char const *const h2m_multiplayer_maps[] =
 {
 	"ascension", "backwash", "beavercreek", "burial_mounds", "coagulation", "colossus", "containment", "cyclotron",
@@ -913,7 +1023,11 @@ enum
 	H2M_LEVEL_MULTIPLAYER = 0x10,
 	H2M_MULTIPLAYER_NAME = 0x0C,
 	H2M_MULTIPLAYER_DESCRIPTION = 0x24C,
-	H2M_MULTIPLAYER_SIZE = H2M_MULTIPLAYER_DESCRIPTION + 2 * 256,
+	/* (after the nine languages' descriptions (wchar[128] each) the map's
+	path (char[256]) and its sort order, the map select's (MCC's files:
+	Lockout 10, Ascension 20 ... - the Xbox's order; 0 none) */
+	H2M_MULTIPLAYER_SORT_ORDER = 0xC4C,
+	H2M_MULTIPLAYER_SIZE = H2M_MULTIPLAYER_SORT_ORDER + 4,
 };
 
 H2_ALIGN static void h2m_utf16(unsigned char const *p, long characters, char *out, size_t size)
@@ -948,7 +1062,7 @@ H2_ALIGN static void h2m_utf16(unsigned char const *p, long characters, char *ou
 }
 
 H2_ALIGN static boolean h2m_multiplayer_level(struct h2_cache *level, char *name, size_t name_size,
-	char *description, size_t description_size, long *picture)
+	char *description, size_t description_size, long *picture, long *sort_order)
 {
 	long scenario = h2_cache_scenario_tag(level), count;
 	struct h2_cache_tag t;
@@ -962,6 +1076,8 @@ H2_ALIGN static boolean h2m_multiplayer_level(struct h2_cache *level, char *name
 		return FALSE;
 	if (picture)
 		*picture = h2_cache_reference(level, multiplayer + 4);
+	if (sort_order)
+		memcpy(sort_order, p + H2M_MULTIPLAYER_SORT_ORDER, 4);
 	h2m_utf16(p + H2M_MULTIPLAYER_NAME, 32, name, name_size);
 	h2m_utf16(p + H2M_MULTIPLAYER_DESCRIPTION, 256, description, description_size);
 	return name[0] != 0;
@@ -973,6 +1089,7 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 	char const *const *names = multiplayer ? h2m_multiplayer_maps : h2m_levels;
 	long name_count = multiplayer ? (long)NUMBEROF(h2m_multiplayer_maps) : (long)NUMBEROF(h2m_levels);
 	long l, k, first_item = screen->item_count;
+	long sort_orders[H2_MENU_MAXIMUM_ITEMS];
 
 	for (l = 0; l < name_count && screen->item_count < H2_MENU_MAXIMUM_ITEMS; l++)
 	{
@@ -1003,7 +1120,10 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 		{
 			long picture = NONE;
 
-			h2m_multiplayer_level(level, words, sizeof(words), screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION, &picture);
+			sort_orders[screen->item_count - first_item] = 0;
+
+			h2m_multiplayer_level(level, words, sizeof(words), screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION, &picture,
+				&sort_orders[screen->item_count - first_item]);
 			/* (its picture - its level data's bitmap, the map's own -: in
 			place of the screen's unknown map's, while it is focused) */
 			if (picture != NONE && menu->bitmap_count < H2_MENU_MAXIMUM_BITMAPS)
@@ -1054,16 +1174,20 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 		screen->item_count++;
 		h2_cache_close(level);
 	}
-	/* (the multiplayer maps in their names' order, as Halo 2 lists them -
-	not their files': Ivory Tower is cyclotron) */
+	/* (the multiplayer maps in their files' sort order, as Halo 2's map
+	select lists them - none (0) last -, not their names' or files') */
 	if (multiplayer)
 	{
 		for (l = first_item + 1; l < screen->item_count; l++)
 		{
-			for (k = l; k > first_item && strcmp(screen->items[k - 1], screen->items[k]) > 0; k--)
+			for (k = l; k > first_item; k--)
 			{
+				long a = sort_orders[k - 1 - first_item], b = sort_orders[k - first_item];
 				char words[H2_MENU_WORDS], id[96], description[H2_MENU_DESCRIPTION];
 
+				if (!((a <= 0 && b > 0) || (a > 0 && b > 0 && b < a)))
+					break;
+				sort_orders[k - 1 - first_item] = b, sort_orders[k - first_item] = a;
 				memcpy(words, screen->items[k], sizeof(words));
 				memcpy(screen->items[k], screen->items[k - 1], sizeof(words));
 				memcpy(screen->items[k - 1], words, sizeof(words));
@@ -1162,6 +1286,7 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 	if (h2_cache_block(cache, panes + H2M_PANE_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
 		h2m_texts(build, menu, fonts, blocks, count, (unsigned char)index, first, strings);
 	screen->list_skin = NONE;
+	screen->list_animation = NONE;
 	if (h2_cache_block(cache, panes + H2M_PANE_LISTS, H2M_LIST_SIZE, &count, &blocks) && count > 0 &&
 		(p = h2_cache_at(cache, blocks, H2M_LIST_SIZE)) != NULL)
 	{
@@ -1169,6 +1294,8 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 		screen->list_visible = read16(p + 6);
 		screen->list_x = read16(p + 8);
 		screen->list_y = read16(p + 0xA);
+		screen->list_animation = read16(p + 0xC);
+		screen->list_delay = read16(p + 0xE);
 		screen->list_skin = (short)h2m_skin(build, menu, fonts, read16(p + 4));
 	}
 	if (index == H2_MENU_SCREEN_LEVELS || index == H2_MENU_SCREEN_MAP_SELECT)
@@ -1232,6 +1359,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	menu->signature = H2_MENU_FILE_SIGNATURE;
 	menu->version = H2_MENU_FILE_VERSION;
 	have_fonts = h2m_fonts_directory(build, fonts, sizeof(fonts));
+	h2m_motions(build, menu);
 	if (!have_fonts)
 		platform_log("h2 menu: no h2_fonts folder beside the maps (HALO_H2_FONTS names one): no words drawn");
 	/* (another level: its pause only - shared.map's screen, as the level's
@@ -1241,7 +1369,14 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 		short pause = build->multiplayer ? H2_MENU_SCREEN_MP_PAUSE : H2_MENU_SCREEN_SP_PAUSE;
 
 		if (have_fonts)
+		{
 			h2m_screen(build, menu, fonts, pause);
+			/* (the HUD's titles' faces - the location cards' Handel Gothic,
+			the chapter titles' Conduit (font table 2 and 9) -, drawn by
+			h2_script_text.c through h2_menu_hud_text) */
+			h2m_font(build, menu, fonts, 2);
+			h2m_font(build, menu, fonts, 9);
+		}
 		CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 		snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 		if ((file = fopen(path, "wb")) != NULL)
@@ -1380,7 +1515,7 @@ char const *h2_level_title(char const *maps_directory, char const *name)
 	kept[i].title[0] = 0;
 	if (!h2_level_is_halo2_map(maps_directory, name) || !(level = h2_cache_open(maps_directory, name, why, sizeof(why))))
 		return NULL;
-	if (!h2m_multiplayer_level(level, kept[i].title, sizeof(kept[i].title), description, sizeof(description), NULL))
+	if (!h2m_multiplayer_level(level, kept[i].title, sizeof(kept[i].title), description, sizeof(description), NULL, NULL))
 	{
 		for (k = 0; k < h2_cache_tag_count(level) && !kept[i].title[0]; k++)
 		{

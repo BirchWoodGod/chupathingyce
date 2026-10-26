@@ -2388,6 +2388,24 @@ static void main_save_map_private(
 			if (debug_game_save)
 				console_printf(FALSE, "unsafe save");
 			save_map = TRUE;
+#ifdef HALO_LINUX
+			/* port: on a Halo 2 level, an unsafe save (a script's
+			game_save_immediate, a cinematic's skip save) is not taken while
+			the game is lost (every player dead): it would bring the dead back
+			after each revert - 04b looped on one checkpoint, dying right
+			after each revert */
+			{
+				boolean h2_scripts_level(void);
+				boolean main_port_map_lost(void);
+
+				if (h2_scripts_level() && main_port_map_lost())
+				{
+					platform_log("checkpoint: an unsafe save not taken: the game is lost");
+					save_map = FALSE;
+					main_globals.saving_map = FALSE;
+				}
+			}
+#endif
 		}
 
 		if (save_map)
@@ -2448,6 +2466,24 @@ static boolean main_death_timer_expired(
 static void main_lost_map_private(
 	void)
 {
+#ifdef HALO_LINUX
+	/* port: on a Halo 2 campaign level the death camera stays on the body
+	about 6 s before the cut back to the checkpoint (the Xbox's footage: ~5 s
+	on the body, a straight cut), not 3 s */
+	{
+		boolean h2_scripts_level(void);
+
+		if (h2_scripts_level() && main_globals.loss_timer < 92)
+		{
+			long now = game_time_get();
+
+			if (now < main_loss_last_tick)
+				main_loss_last_tick = now;
+			if (now - main_loss_last_tick < 180)
+				return;
+		}
+	}
+#endif
 	if (main_death_timer_expired(
 		&main_globals.loss_timer, &main_loss_last_tick,
 		!game_time_get_paused()))
@@ -4579,10 +4615,13 @@ void platform_log(const char *format, ...);
 char halo_screenshot_name[64];
 
 static void main_test_camera(char const *arguments);
+/* (@biped's last biped made, @bipedcam's) */
+static long main_test_biped = NONE;
 static void main_test_field_of_view(void);
-static void main_test_trigger_volume(char const *name, boolean stand);
+static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
 static void main_test_bsp_switch_trigger(char const *arguments);
+static void main_test_autoplay(void);
 /* damage.c's */
 void damage_kill_object_for_player(long object_index, long player_index);
 
@@ -5245,6 +5284,8 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@tv ", 4))
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
+		else if (!strcmp(commands[index].command, "@autoplay"))
+			main_test_autoplay();
 		else if (!strncmp(commands[index].command, "@tvs ", 5))
 			main_test_trigger_volume(commands[index].command + 5, TRUE);
 		/* "@goto x y z" puts every player's unit there, "@pos" logs where
@@ -5606,6 +5647,144 @@ static void main_test_commands_update(
 					}
 					break;
 				}
+			}
+		}
+		/* "@biped name [distance [side [height]]]": one of Halo 2's bipeds
+		made of the level's (h2_biped.c: tag h2\\characters\\<name>_mp\\<name>_mp)
+		made there in front of the first player's unit, facing it, AI-less (a
+		character to look at, hurt and kill: Halo 2's characters' tests);
+		"@bipedhurt N damage": each biped not a player's hit N times by the
+		first damage effect so named, its vitality and death logged */
+		else if (!strncmp(commands[index].command, "@biped ", 7))
+		{
+			char name[48], tag_name[128];
+			float distance = 3.0f, side = 0.0f, height = 0.0f;
+			long definition, viewer_unit = NONE;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			name[0] = '\0';
+			sscanf(commands[index].command + 7, "%47s %f %f %f", name, &distance, &side, &height);
+			snprintf(tag_name, sizeof(tag_name), "h2\\characters\\%s_mp\\%s_mp", name, name);
+			definition = tag_loaded('bipd', tag_name);
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL && viewer_unit == NONE)
+				viewer_unit = player->unit_index;
+			if (definition != NONE && viewer_unit != NONE)
+			{
+				struct object_placement_data data;
+				struct object_datum *viewer = object_get(viewer_unit);
+				long made;
+
+				real_vector3d forward = viewer->object.forward;
+				int turn;
+
+				object_placement_data_new(&data, definition, NONE);
+				/* (the first of eight ways around the unit, from its facing,
+				whose place is in the map: not in a wall) */
+				for (turn = 0; turn < 8; turn++)
+				{
+					real angle = (real)atan2(viewer->object.forward.j, viewer->object.forward.i) + (real)turn * 0.785398f;
+
+					forward.i = cosine(angle);
+					forward.j = sine(angle);
+					data.position = viewer->object.position;
+					data.position.x += distance * forward.i - side * forward.j;
+					data.position.y += distance * forward.j + side * forward.i;
+					data.position.z += height;
+					if (scenario_leaf_index_from_point(&data.position) != NONE)
+						break;
+				}
+				data.forward.i = -forward.i;
+				data.forward.j = -forward.j;
+				data.forward.k = 0.0f;
+				normalize3d(&data.forward);
+				made = object_new(&data);
+				main_test_biped = made;
+				platform_log("test command: biped %s made %08lx at %.2f %.2f %.2f (body %.1f shield %.1f)", tag_name, (unsigned long)made,
+					data.position.x, data.position.y, data.position.z, made != NONE ? object_get(made)->object.maximum_body_vitality : 0.0f,
+					made != NONE ? object_get(made)->object.maximum_shield_vitality : 0.0f);
+			}
+			else
+				platform_log("test command: biped %s: %s", tag_name, definition == NONE ? "not in the level" : "no player");
+		}
+		/* "@bipedcam distance yaw pitch [height]": the debug camera on the
+		last biped @biped made, as @orbit (yaw 0 in front of it) */
+		else if (!strncmp(commands[index].command, "@bipedcam ", 10))
+		{
+			float distance, yaw, pitch, height = 0.0f;
+
+			if (sscanf(commands[index].command + 10, "%f %f %f %f", &distance, &yaw, &pitch, &height) >= 3 && main_test_biped != NONE &&
+				object_try_and_get_and_verify_type(main_test_biped, _object_mask_biped))
+			{
+				struct object_datum *object = object_get(main_test_biped);
+				real_point3d center = object->object.bounding_sphere_center;
+				real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+				real up = DEGREES_TO_RADIANS(pitch);
+				char text[160];
+
+				center.z += height;
+				snprintf(text, sizeof(text), "%f %f %f %f %f",
+					center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+					center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+				platform_log("test command: bipedcam: biped at %.2f %.2f %.2f (centre %.2f %.2f %.2f, %s), camera %s", object->object.position.x,
+					object->object.position.y, object->object.position.z, center.x, center.y, center.z,
+					TEST_FLAG(object->object.flags, _object_outside_of_map_bit) ? "outside the map" : "in the map", text);
+				main_test_camera(text);
+			}
+			else
+				platform_log("test command: bipedcam: no biped");
+		}
+		/* "@bipedgone": the last biped @biped made deleted */
+		else if (!strcmp(commands[index].command, "@bipedgone"))
+		{
+			if (main_test_biped != NONE && object_try_and_get_and_verify_type(main_test_biped, _object_mask_biped))
+				object_delete(main_test_biped);
+			main_test_biped = NONE;
+		}
+		else if (!strncmp(commands[index].command, "@bipedhurt ", 11))
+		{
+			extern void hs_damage_object(long damage_effect_index, long object_index);
+			long times = 0, definition_index = NONE, tag_index;
+			char name[64];
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 11, "%ld %63[^;]", &times, name) == 2)
+			{
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			if (definition_index == NONE)
+			{
+				long logged = 0;
+
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && logged++ < 400)
+					platform_log("test command: bipedhurt: no %s; there is %s", name, tag_get_name(tag_index));
+			}
+			object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				long k;
+				real body, shield;
+
+				if (((struct unit_datum *)object)->unit.player_index != NONE)
+					continue;
+				body = object->object.body_vitality;
+				shield = object->object.shield_vitality;
+				for (k = 0; k < times; k++)
+					hs_damage_object(definition_index, iterator.index);
+				platform_log("test command: biped %s hit %ld x %s: body %.3f -> %.3f (of %.1f) shield %.3f -> %.3f (of %.1f)%s",
+					tag_get_name(object->definition_index), times, tag_get_name(definition_index), body, object->object.body_vitality,
+					object->object.maximum_body_vitality, shield, object->object.shield_vitality, object->object.maximum_shield_vitality,
+					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
 			}
 		}
 		/* "@front P Q distance [side [height]]": player Q's unit stands
@@ -6284,6 +6463,25 @@ static void main_test_commands_update(
 		whose name has `name` in it, on its body's first material (or its
 		head's), and how many it took (Halo 2's damage model: h2_damage.c);
 		@vitals: each biped's shield and body */
+		else if (!strcmp(commands[index].command, "@weapons"))
+		{
+			/* (harness) the local player's unit's weapons, by tag */
+			long player_index = local_player_get_player_index(0), k;
+
+			if (player_index != NONE && player_get(player_index)->unit_index != NONE)
+			{
+				struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
+
+				platform_log("weapons: unit %s, current %d", tag_get_name(object_get(player_get(player_index)->unit_index)->definition_index), unit->unit.current_weapon_index);
+				for (k = 0; k < MAXIMUM_WEAPONS_PER_UNIT; k++)
+				{
+					if (unit->unit.weapon_object_indices[k] != NONE)
+						platform_log("weapons: %ld %s", k, tag_get_name(object_get(unit->unit.weapon_object_indices[k])->definition_index));
+				}
+			}
+			else
+				platform_log("weapons: no player unit");
+		}
 		else if (!strncmp(commands[index].command, "@pain ", 6) || !strcmp(commands[index].command, "@vitals"))
 		{
 			boolean vitals = commands[index].command[1] == 'v';
@@ -6602,7 +6800,15 @@ static void main_test_commands_update(
 	}
 }
 
-static void main_test_trigger_volume(
+struct main_test_bsp_switch_trigger_volume
+{
+	short trigger_volume_index;
+	short source_structure_bsp_index;
+	short destination_structure_bsp_index;
+	short cutscene_flag_index;
+};
+
+static boolean main_test_trigger_volume(
 	char const *name,
 	boolean stand)
 {
@@ -6619,6 +6825,30 @@ static void main_test_trigger_volume(
 
 		if (strcmp(volume->name, name))
 			continue;
+		/* (a Halo 2 volume attached to an object's node: its middle where the
+		node is now - 03b's Scarab -, as scenario.c tests it) */
+		if (*(unsigned short const *)volume->unused == 0xB7B7)
+		{
+			real_matrix4x3 const *h2_trigger_volume_node_matrix(short trigger_volume_index);
+			real_matrix4x3 const *node = h2_trigger_volume_node_matrix(index);
+			real_matrix4x3 matrix;
+			real_point3d middle = { volume->extents.i / 2.0f, volume->extents.j / 2.0f, volume->extents.k / 2.0f };
+
+			if (!node)
+			{
+				platform_log("test command: %s's object is not there", name);
+				return FALSE;
+			}
+			matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+			matrix4x3_transform_point(&matrix, &middle, &centre);
+			matrix4x3_transform_point(node, &centre, &centre);
+			platform_log("test command: %s (on its object) at %.2f %.2f %.2f", name, centre.x, centre.y, centre.z);
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				if (player->unit_index != NONE)
+					object_set_position(player->unit_index, &centre, NULL, NULL);
+			return TRUE;
+		}
 		if (volume->type == _scenario_trigger_volume_type_axis_aligned)
 		{
 			centre.x = (volume->bounds.x0 + volume->bounds.x1) / 2.0f;
@@ -6744,9 +6974,292 @@ static void main_test_trigger_volume(
 		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 			if (player->unit_index != NONE)
 				object_set_position(player->unit_index, &centre, NULL, NULL);
-		return;
+		return scenario_leaf_index_from_point(&centre) != NONE;
 	}
 	platform_log("test command: no trigger volume %s", name);
+	return FALSE;
+}
+
+/* how many switches lead from BSP `from` to BSP `to` (0 the same, 99 none) */
+static short main_test_bsp_distance(
+	struct scenario *scenario,
+	short from,
+	short to)
+{
+	unsigned long reached = 1UL << from;
+	short steps, n;
+
+	for (steps = 0; steps < 16; steps++)
+	{
+		unsigned long next = reached;
+
+		if (reached & (1UL << to))
+			return steps;
+		for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+		{
+			struct main_test_bsp_switch_trigger_volume *v = TAG_BLOCK_GET_ELEMENT(&scenario->bsp_switch_trigger_volumes, n,
+				struct main_test_bsp_switch_trigger_volume);
+
+			if (v->source_structure_bsp_index >= 0 && v->source_structure_bsp_index < 32 && (reached & (1UL << v->source_structure_bsp_index)) &&
+				v->destination_structure_bsp_index >= 0 && v->destination_structure_bsp_index < 32)
+			{
+				next |= 1UL << v->destination_structure_bsp_index;
+			}
+		}
+		if (next == reached)
+			break;
+		reached = next;
+	}
+	return 99;
+}
+
+/* whether switch volumes lead from BSP `from` to BSP `to` (in any number
+of switches) */
+static boolean main_test_bsp_reaches(
+	struct scenario *scenario,
+	short from,
+	short to)
+{
+	unsigned long reached = 1UL << from, before = 0;
+	short n;
+
+	while (reached != before && !(reached & (1UL << to)))
+	{
+		before = reached;
+		for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+		{
+			struct main_test_bsp_switch_trigger_volume *v = TAG_BLOCK_GET_ELEMENT(&scenario->bsp_switch_trigger_volumes, n,
+				struct main_test_bsp_switch_trigger_volume);
+
+			if (v->source_structure_bsp_index >= 0 && v->source_structure_bsp_index < 32 && (reached & (1UL << v->source_structure_bsp_index)) &&
+				v->destination_structure_bsp_index >= 0 && v->destination_structure_bsp_index < 32)
+			{
+				reached |= 1UL << v->destination_structure_bsp_index;
+			}
+		}
+	}
+	return (reached & (1UL << to)) != 0;
+}
+
+/* whether a trigger volume has a point in the loaded structure BSP (one
+attached to an object: wherever the object is) */
+static boolean main_test_volume_in_loaded_bsp(
+	struct scenario_trigger_volume const *volume)
+{
+	int i, j, k;
+	real_matrix4x3 matrix;
+
+	if (*(unsigned short const *)volume->unused == 0xB7B7 || volume->type == _scenario_trigger_volume_type_axis_aligned)
+		return TRUE;
+	matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+	for (i = 1; i < 10; i += 2)
+	{
+		for (j = 1; j < 10; j += 2)
+		{
+			for (k = 1; k < 10; k += 2)
+			{
+				real_point3d local = { volume->extents.i * i / 10.0f, volume->extents.j * j / 10.0f, volume->extents.k * k / 10.0f };
+				real_point3d world;
+
+				matrix4x3_transform_point(&matrix, &local, &world);
+				if (scenario_leaf_index_from_point(&world) != NONE)
+					return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
+/* (@autoplay: a scripted playthrough's next step) the players stood in a
+trigger volume a sleeping script waits for them in (hs_runtime.c), the one
+least often gone to, the mission's own threads first; one outside the loaded
+structure BSP: a BSP switch trigger from this BSP pulled instead, in turn */
+static void main_test_autoplay(
+	void)
+{
+	long hs_runtime_waited_volumes(short *volumes, char const **scripts, long maximum);
+	static unsigned char visits[1024];
+	static unsigned long generation = (unsigned long)-1;
+	static int switch_turn;
+	short volumes[64];
+	char const *scripts[64];
+	long count = hs_runtime_waited_volumes(volumes, scripts, 64), k, best = NONE, best_score = 0x7FFFFFFF;
+	struct scenario *scenario = global_scenario_get();
+
+	if (generation != main_test_maps_loaded)
+	{
+		generation = main_test_maps_loaded;
+		memset(visits, 0, sizeof(visits));
+		switch_turn = 0;
+	}
+	/* (a structure BSP the mission waits for, not the loaded one: the
+	switch trigger from here to it pulled) */
+	for (k = 0; k < count; k++)
+	{
+		short wanted = (short)(-2 - volumes[k]);
+		short n, nth = 0;
+
+		/* (only the mission's own threads: housekeeping loops - kill
+		volumes, music, breadcrumbs - wait on every BSP in turn) */
+		if (volumes[k] > -2 || wanted == global_structure_bsp_index_get() || !scripts[k] ||
+			strstr(scripts[k], "kill") || strstr(scripts[k], "breadcrumb") || strstr(scripts[k], "music") ||
+			strstr(scripts[k], "save") || strstr(scripts[k], "flavor") || strstr(scripts[k], "spawner") ||
+			strstr(scripts[k], "reminder"))
+		{
+			continue;
+		}
+		for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+		{
+			struct main_test_bsp_switch_trigger_volume *switch_volume = TAG_BLOCK_GET_ELEMENT(
+				&scenario->bsp_switch_trigger_volumes, n, struct main_test_bsp_switch_trigger_volume);
+
+			if (switch_volume->source_structure_bsp_index != global_structure_bsp_index_get())
+				continue;
+			/* (the switch one step nearer to it: no going back and forth) */
+			if (main_test_bsp_distance(scenario, switch_volume->destination_structure_bsp_index, wanted) <
+				main_test_bsp_distance(scenario, global_structure_bsp_index_get(), wanted))
+			{
+				char arguments[32];
+
+				snprintf(arguments, sizeof(arguments), "0 %d", nth);
+				platform_log("autoplay: %s waits for BSP %d: switch trigger %s (to %d)", scripts[k] ? scripts[k] : "", wanted,
+					arguments, switch_volume->destination_structure_bsp_index);
+				main_test_bsp_switch_trigger(arguments);
+				return;
+			}
+			nth++;
+		}
+		/* (no switch volumes lead there - a script's elevator or cutscene
+		switches to it: switched to, as the levels' own cheat scripts do) */
+		if (wanted < scenario->structure_bsp_references.count)
+		{
+
+			platform_log("autoplay: %s waits for BSP %d, which no switch volume reaches: switched to it", scripts[k] ? scripts[k] : "",
+				wanted);
+			scenario_switch_structure_bsp(wanted);
+			return;
+		}
+	}
+	for (k = 0; k < count; k++)
+	{
+		long score;
+		char const *script = scripts[k] ? scripts[k] : "";
+
+		if (volumes[k] < 0)
+			continue;
+
+		if (volumes[k] < 0 || volumes[k] >= scenario->trigger_volumes.count || volumes[k] >= (long)sizeof(visits) || visits[volumes[k]] >= 12)
+			continue;
+		/* (encounters' threads first; the mission thread's own wait - often
+		the level's end volume, waited for from the start (07b's tv_e12_end)
+		- last, so the encounters are played on the way) */
+		score = visits[volumes[k]] * 10 - ((strstr(script, "_main") || strstr(script, "start")) ? 5 : 0) +
+			(!strncmp(script, "mission", 7) ? 15 : 0);
+		/* (one outside the loaded BSP last: going there switches BSPs, often
+		back to an earlier encounter's) */
+		{
+			struct scenario_trigger_volume *volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[k],
+				struct scenario_trigger_volume);
+			real_point3d centre = volume->position;
+
+			if (volume->type != _scenario_trigger_volume_type_axis_aligned &&
+				*(unsigned short const *)volume->unused != 0xB7B7)
+			{
+				real_matrix4x3 matrix;
+				real_point3d middle = { volume->extents.i / 2.0f, volume->extents.j / 2.0f, volume->extents.k / 2.0f };
+
+				matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+				matrix4x3_transform_point(&matrix, &middle, &centre);
+				if (scenario_leaf_index_from_point(&centre) == NONE)
+					score += 25;
+			}
+		}
+		if (score < best_score)
+			best_score = score, best = k;
+	}
+	if (best == NONE)
+	{
+		/* (a vehicle the players are waited for in: the nearest one with a
+		free seat, its first) */
+		for (k = 0; k < count && volumes[k] != -1; k++)
+			;
+		if (k < count && local_player_get_player_index(0) != NONE)
+		{
+			long unit_index = player_get(local_player_get_player_index(0))->unit_index;
+			struct object_iterator iterator;
+			struct object_datum *object;
+			long nearest = NONE;
+			real nearest_distance = 1.0e9f;
+
+			if (unit_index != NONE && object_get(unit_index)->object.parent_object_index == NONE)
+			{
+				object_iterator_new(&iterator, _object_mask_vehicle, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					real d = distance_squared3d(&object->object.position, &object_get(unit_index)->object.position);
+
+					if (d < nearest_distance)
+						nearest_distance = d, nearest = iterator.index;
+				}
+				if (nearest != NONE)
+				{
+					struct unit_definition const *definition = (struct unit_definition const *)tag_get('vehi',
+						object_get(nearest)->definition_index);
+					short seat;
+					boolean entered = FALSE;
+
+					for (seat = 0; definition && seat < definition->unit.seats.count && !entered; seat++)
+						entered = unit_enter_seat(unit_index, nearest, seat);
+					platform_log("autoplay: %s waits for a vehicle: %s %s (%.1f m)", scripts[k] ? scripts[k] : "",
+						tag_get_name(object_get(nearest)->definition_index), entered ? "entered" : "not entered",
+						(double)sqrtf(nearest_distance));
+					return;
+				}
+			}
+		}
+		platform_log("autoplay: nothing waited for (%ld volumes)", count);
+		return;
+	}
+	{
+		struct scenario_trigger_volume *volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, volumes[best],
+			struct scenario_trigger_volume);
+
+		visits[volumes[best]]++;
+		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
+			(int)visits[volumes[best]]);
+		/* (outside the loaded BSP: a switch trigger pulled instead - stood
+		there, the player falls out of the world and dies, reverting the level
+		(06a, 07a); the next step stands in it once its BSP is loaded) */
+		if (!main_test_volume_in_loaded_bsp(volume) || !main_test_trigger_volume(volume->name, TRUE))
+		{
+			char arguments[32];
+
+			short n, from_here = 0;
+
+			for (n = 0; n < scenario->bsp_switch_trigger_volumes.count; n++)
+			{
+				from_here += TAG_BLOCK_GET_ELEMENT(&scenario->bsp_switch_trigger_volumes, n,
+					struct main_test_bsp_switch_trigger_volume)->source_structure_bsp_index == global_structure_bsp_index_get();
+			}
+			/* (switch volumes from here in turn, every third time - or none
+			lead out of this BSP - the next BSP switched to, as the levels'
+			cheat scripts do: 06a and 07a's BSP 2 has no way out) */
+			if (from_here && switch_turn % 3 != 2)
+			{
+				snprintf(arguments, sizeof(arguments), "0 %d", switch_turn % from_here);
+				platform_log("autoplay: %s is outside the loaded BSP: switch trigger %s", volume->name, arguments);
+				main_test_bsp_switch_trigger(arguments);
+			}
+			else
+			{
+				short next = (short)((global_structure_bsp_index_get() + 1) % scenario->structure_bsp_references.count);
+
+				platform_log("autoplay: %s is outside the loaded BSP: switched to BSP %d", volume->name, next);
+				scenario_switch_structure_bsp(next);
+			}
+			switch_turn++;
+		}
+	}
 }
 
 static void main_test_goto(
@@ -6789,14 +7302,6 @@ static void main_test_goto(
 /* "@bsp P K": player P (-1 every player) stands in the middle of the Kth
 switch trigger volume whose source is the loaded structure BSP (a
 scenario's block of them, as players.c has it) */
-struct main_test_bsp_switch_trigger_volume
-{
-	short trigger_volume_index;
-	short source_structure_bsp_index;
-	short destination_structure_bsp_index;
-	short cutscene_flag_index;
-};
-
 static void main_test_bsp_switch_trigger(
 	char const *arguments)
 {
