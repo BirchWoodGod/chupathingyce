@@ -4692,6 +4692,9 @@ H2_ALIGN void h2_ai_actor_output(
 		platform_log("h2 ai: driver %lx of %s at %.1f %.1f to %.1f %.1f (%s), throttle %.2f; %ld unstuck so far", actor_index,
 			tag_get_name(vehicle->definition_index), origin.x, origin.y, target.x, target.y,
 			actor->control.moving && actor->control.path.path.valid ? "its path" : "straight", actor->output.throttle.i, rt.drive_unsticks);
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+		platform_log("h2 ai:   its pathfinding surface %ld, destination %d (surface %ld), path valid %d, moving %d", actor->input.pathfinding_surface_index,
+			actor->orders.move.destination.destination_type, c ? c->move_surface : -2L, actor->control.path.path.valid, actor->control.moving);
 }
 
 /* ---------- the runtime: the orders' endings */
@@ -5183,7 +5186,13 @@ H2_ALIGN static void cs_approach_player_evaluate(short function_index, long thre
 	c->flags |= CS_MOVE;
 	c->flags &= ~CS_MOVE_BY;
 	c->move_point = best_point;
-	c->move_surface = NONE;
+	/* (the player's floor, again each half second) */
+	if (game_time_get() % 15 == 0 || c->move_surface == NONE)
+	{
+		short cluster;
+
+		point_resolve(&c->move_point, &cluster, &c->move_surface);
+	}
 	hs_runtime_thread_sleep(thread_index, 1);
 	(void)function_index;
 }
