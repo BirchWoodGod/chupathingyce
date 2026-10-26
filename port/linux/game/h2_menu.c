@@ -1670,6 +1670,48 @@ static void h2_menu_choose(short screen, long item)
 	platform_log("h2 menu: nothing behind %s yet", id);
 }
 
+/* (debug, test builds) HALO_TEST_H2_MENU="id id ... start:N": the menu's
+items chosen by their ids, one each 2.5 s once its screen has it, as A on
+them; "start:N" the lobby's START GAME by its host once N players are in -
+the online tests' host and joiner (run_netns_online_test.sh h2menuhost,
+h2quickmatch), whose slow frames lost and doubled the test pad's presses */
+static struct
+{
+	boolean parsed;
+	char steps[16][32];
+	long count, index;
+	unsigned long next;
+} h2_menu_test;
+
+static char const *h2_menu_test_step(unsigned long now)
+{
+#ifndef HALO_RELEASE
+	if (!h2_menu_test.parsed)
+	{
+		char text[512];
+		char *token, *end;
+
+		h2_menu_test.parsed = TRUE;
+		snprintf(text, sizeof(text), "%s", getenv("HALO_TEST_H2_MENU") ? getenv("HALO_TEST_H2_MENU") : "");
+		for (token = strtok_r(text, " ", &end); token && h2_menu_test.count < 16; token = strtok_r(NULL, " ", &end))
+			snprintf(h2_menu_test.steps[h2_menu_test.count++], 32, "%s", token);
+		h2_menu_test.next = now + 2500;
+	}
+	if (h2_menu_test.index < h2_menu_test.count && (long)(now - h2_menu_test.next) >= 0)
+		return h2_menu_test.steps[h2_menu_test.index];
+#else
+	(void)now;
+#endif
+	return NULL;
+}
+
+static void h2_menu_test_step_done(unsigned long now)
+{
+	platform_log("h2 menu: test step %s", h2_menu_test.steps[h2_menu_test.index]);
+	h2_menu_test.index++;
+	h2_menu_test.next = now + 2500;
+}
+
 static void h2_menu_update(unsigned long now)
 {
 	short screen = h2_menu_screen();
@@ -1680,6 +1722,21 @@ static void h2_menu_update(unsigned long now)
 
 	if (h2_menu.leaving)
 		return;
+	{
+		char const *step = h2_menu_test_step(now);
+		long k;
+
+		for (k = 0; step && strncmp(step, "start:", 6) && k < count; k++)
+		{
+			if (!strcmp(s->item_ids[k], step))
+			{
+				*focus = k;
+				h2_menu_test_step_done(now);
+				h2_menu_choose(screen, k);
+				return;
+			}
+		}
+	}
 	if (count > 0 && h2_menu_pressed(_h2_menu_up, now))
 	{
 		long next = *focus > 0 ? *focus - 1 : wraps ? count - 1 : 0;
@@ -1868,6 +1925,17 @@ static void h2_menu_lobby_update(void)
 	}
 	if (h2_menu.lobby)
 	{
+		char const *step = h2_menu_test_step(now);
+		struct network_game *game = network_game_get_game();
+
+		if (step && !strncmp(step, "start:", 6) && global_network_game_server_get() && game &&
+			game->player_count >= atol(step + 6))
+		{
+			h2_menu_test_step_done(now);
+			platform_log("h2 lobby: start game (the host)");
+			network_game_client_request_immediate_start();
+			return;
+		}
 		if (h2_menu_pressed(_h2_menu_up, now) || h2_menu_pressed(_h2_menu_down, now))
 		{
 			h2_menu.lobby_tab = (short)!h2_menu.lobby_tab;

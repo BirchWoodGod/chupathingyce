@@ -1513,17 +1513,17 @@ menushost|pickjoin)
 	;;
 h2menuhost|h2quickmatch)
 	# (Halo 2's main menu, HALO_H2_MENU=1, the player's MCC maps in
-	# HALO_TEST_DATA: XBOX LIVE (down, A) chooses the Online connection,
-	# CUSTOM GAME (down down A), SLAYER (A), the first map (A): the lobby,
-	# Halo 2's drawn over this engine's, says its join code; A starts the game
-	# once the joiner is in. h2menuhost: the joiner joins by that code;
-	# h2quickmatch: the joiner's own Halo 2 main menu, XBOX LIVE, QUICK MATCH
-	# (A): the first public game). No scripted player on a copy at Halo 2's
-	# menu: its level is a level, the player's stick would move the focus)
-	h2wait=${HALO_TEST_H2_MENU_WAIT:-4000}
-	pad="level:100:$h2wait down a:150:2500 down down a:150:2500 a:150:2500 a:150:${HALO_TEST_H2_LOBBY_WAIT:-60000} a:150:4000"
+	# HALO_TEST_DATA, its items chosen by HALO_TEST_H2_MENU: XBOX LIVE chooses
+	# the Online connection (each copy starts on Same Wi-Fi), CREATE PARTY,
+	# SLAYER, a map (HALO_TEST_H2_MAP, zanzibar): the lobby, Halo 2's drawn
+	# over this engine's, says its join code; its START GAME once the joiner
+	# is in. h2menuhost: the joiner joins by that code; h2quickmatch: the
+	# joiner's own Halo 2 main menu, XBOX LIVE, QUICK MATCH: the first public
+	# game. No scripted player on a copy at Halo 2's menu: its level is a
+	# level, the player's stick would move the focus)
 	run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=false HALO_H2_MENU=1 HALO_CUSTOM_EDITION=1 \
-		HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=H2Host "HALO_TEST_PAD=$pad" \
+		HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=H2Host \
+		"HALO_TEST_H2_MENU=xbox_live custom_game slayer ${HALO_TEST_H2_MAP:-zanzibar} start:2" \
 		HALO_NETWORK_TEST_SCORE=${HALO_TEST_SCORE:-25}; host_pid=$last_pid
 	code=$(wait_code)
 	[ -n "$code" ] || { fail "the host never showed a code"; grep -aE "h2 menu|h2 lobby|network|test pad" "$out/host/run.log" | tail -30; exit 1; }
@@ -1533,7 +1533,7 @@ h2menuhost|h2quickmatch)
 			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2; join_pid=$last_pid
 	else
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=false HALO_H2_MENU=1 \
-			HALO_CUSTOM_EDITION=1 "HALO_TEST_PAD=level:100:$h2wait down a:150:2500 a:150:2500"; join_pid=$last_pid
+			HALO_CUSTOM_EDITION=1 "HALO_TEST_H2_MENU=xbox_live quickmatch"; join_pid=$last_pid
 	fi
 	wait $join_pid $host_pid 2>/dev/null
 	hl=$out/host/run.log jl=$out/joiner/run.log
