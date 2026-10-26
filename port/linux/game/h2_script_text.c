@@ -51,6 +51,7 @@ void platform_log(char const *format, ...);
 long game_time_get(void);
 long hud_get_font_index(void);
 int config_boolean(const char *name);
+const char *config_string(const char *name);
 void rasterizer_draw_unicode_string(rectangle2d const *bounds, rectangle2d const *clip, point2d *cursor_reference, short height_adjust,
 	wchar_t const *string);
 boolean cinematic_in_progress(void);
@@ -592,10 +593,14 @@ boolean h2_script_text_subtitle(char const *name, real seconds)
 
 	if (!text)
 		return FALSE;
-	/* (subtitles off - Halo 2's profiles' default, game.h2_subtitles -:
-	the line known, not shown) */
-	if (!config_boolean("game.h2_subtitles"))
-		return TRUE;
+	/* (subtitles not on - Halo 2's profiles' Automatic, their default, or
+	Off; game.h2_subtitles -: the line known, not shown) */
+	{
+		char const *setting = config_string("game.h2_subtitles");
+
+		if (!setting || (strcmp(setting, "on") && strcmp(setting, "true")))
+			return TRUE;
+	}
 	text_from_utf8(text, h2_text.subtitle, TEXT_CHARACTERS);
 	h2_text.subtitle_until = game_time_get() + (long)(seconds * 30.0f + 0.5f);
 	return TRUE;
