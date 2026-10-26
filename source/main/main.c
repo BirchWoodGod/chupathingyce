@@ -1003,6 +1003,15 @@ void main_won_map(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, game.c) whether the game is lost, its revert asked for */
+boolean main_port_map_lost(
+	void)
+{
+	return main_globals.lost_map;
+}
+#endif
+
 void main_lost_map(
 	void)
 {
@@ -1452,7 +1461,18 @@ boolean main_current_level_is_custom_campaign(
 	char const *name = main_globals.soloplayer_map_name;
 
 	return main_globals.connection == _game_connection_local && !game_engine_running() &&
-		(custom_edition_level_name(name) || custom_edition_mods_level_name(name));
+		(custom_edition_level_name(name) || custom_edition_mods_level_name(name) || main_current_level_is_h2_campaign());
+}
+
+/* (port) whether the level being played alone is a Halo 2 campaign level
+(h2_level.c makes it from the player's own map): it saves and resumes as
+a custom campaign map does, in a save of its own (savegame_h2.bin) */
+boolean main_current_level_is_h2_campaign(
+	void)
+{
+	boolean h2_rules_level(void);
+
+	return main_globals.connection == _game_connection_local && !game_engine_running() && h2_rules_level();
 }
 #endif
 
@@ -2637,6 +2657,14 @@ static void main_won_map_private(
 		its next map */
 		char const *next_level_name = custom_edition_maps_campaign_next_level(main_globals.soloplayer_map_name);
 
+		/* port: a Halo 2 campaign level goes on to Halo 2's next
+		(h2_campaign.c) */
+		if (!next_level_name)
+		{
+			char const *h2_campaign_next_level(char const *map_name);
+
+			next_level_name = h2_campaign_next_level(main_globals.soloplayer_map_name);
+		}
 		if (next_level_name)
 		{
 			error(_error_silent, "won '%s': on to '%s'", main_globals.soloplayer_map_name, next_level_name);
@@ -2659,6 +2687,20 @@ static void main_won_map_private(
 void main_set_map_name(
 	char const *map_name)
 {
+#ifdef HALO_LINUX
+	/* port: a campaign level of the Xbox's the machine has no map for, in the
+	Halo content folder (MCC's), as the classic menus' level lists and the
+	new campaign name them (custom_edition_cache.c) */
+	{
+		extern boolean custom_edition_cache_campaign_level_translate(char const *level_name, char *out, long out_size);
+		char translated[64];
+
+		if (map_name && custom_edition_cache_campaign_level_translate(map_name, translated, sizeof(translated)))
+		{
+			map_name = translated;
+		}
+	}
+#endif
 	main_globals.want_to_be_at_main_menu = FALSE;
 	csstrncpy(main_globals.soloplayer_map_name, map_name, NUMBEROF(main_globals.soloplayer_map_name) - 1);
 	main_globals.soloplayer_map_name[NUMBEROF(main_globals.soloplayer_map_name) - 1] = 0;
@@ -4170,6 +4212,14 @@ void halt_and_catch_fire(
 		platform_log("halt_and_catch_fire: a fatal error (see the lines above); crashing for the dump");
 		*(volatile int *)8 = 0;
 	}
+	/* (the error screen from here on: what it shows, its last lines, in the
+	log too - a headless run's asserts were seen nowhere else) */
+	{
+		char const *text = error_get();
+		size_t length = text ? strlen(text) : 0;
+
+		platform_log("halt_and_catch_fire: the game halts on an error: ...%s", length > 1200 ? text + length - 1200 : text ? text : "");
+	}
 #endif
 	if (!global_screenshot_count.halt_recursion_lock)
 	{
@@ -4519,7 +4569,7 @@ char halo_screenshot_name[64];
 
 static void main_test_camera(char const *arguments);
 static void main_test_field_of_view(void);
-static void main_test_trigger_volume(char const *name);
+static void main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
 static void main_test_bsp_switch_trigger(char const *arguments);
 /* damage.c's */
@@ -4594,7 +4644,7 @@ static void main_test_commands_update(
 	static float pan[7];
 	static long pan_start;
 	static int parsed = 0;
-	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; } commands[160];
+	static struct { long tick; char command[120]; boolean done; boolean in_level; boolean after_map; } commands[4000];
 	static short command_count;
 	/* ("M" commands: the maps loaded when the last one ran) */
 	static unsigned long after_map_generation;
@@ -4766,6 +4816,14 @@ static void main_test_commands_update(
 		/* (@census: how many objects of each type there are, and how many
 		of them stand in the loaded BSP - a Halo 2 campaign level's
 		placements per BSP, h2_campaign.h) */
+		/* (@threads: the running script threads and what each waits on,
+		hs_runtime.c: a level's playthrough blockers) */
+		else if (!strcmp(commands[index].command, "@threads"))
+		{
+			void hs_runtime_log_threads(void);
+
+			hs_runtime_log_threads();
+		}
 		else if (!strcmp(commands[index].command, "@census"))
 		{
 			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",
@@ -4999,6 +5057,24 @@ static void main_test_commands_update(
 
 			platform_test_key(commands[index].command + 5);
 		}
+		/* (@hold NAME MS: a key, mouse button or wheel notch held for MS
+		milliseconds - "Mouse Left 300", "G 200" -, the keyboard and mouse's
+		bindings: run_pc_controls_test.sh; the desktop's) */
+#ifndef HALO_ANDROID
+		else if (!strncmp(commands[index].command, "@hold ", 6))
+		{
+			int platform_test_input_hold(char const *name, int milliseconds);
+			char name[64];
+			char const *last = strrchr(commands[index].command + 6, ' ');
+
+			if (last)
+			{
+				snprintf(name, sizeof(name), "%.*s", (int)(last - (commands[index].command + 6)),
+					commands[index].command + 6);
+				platform_test_input_hold(name, atoi(last + 1));
+			}
+		}
+#endif
 #endif
 		else if (!strcmp(commands[index].command, "@seat"))
 		{
@@ -5085,7 +5161,9 @@ static void main_test_commands_update(
 			update_check_request();
 		}
 		else if (!strncmp(commands[index].command, "@tv ", 4))
-			main_test_trigger_volume(commands[index].command + 4);
+			main_test_trigger_volume(commands[index].command + 4, FALSE);
+		else if (!strncmp(commands[index].command, "@tvs ", 5))
+			main_test_trigger_volume(commands[index].command + 5, TRUE);
 		/* "@goto x y z" puts every player's unit there, "@pos" logs where
 		they are (the Halo 2 levels' walking tests: h2_level.c) */
 		else if (!strncmp(commands[index].command, "@goto ", 6) || !strcmp(commands[index].command, "@pos"))
@@ -5729,6 +5807,13 @@ static void main_test_commands_update(
 						(long)player->network_player_data.machine_index, tag_get_name(definition_index),
 						weapon_index != NONE && unit_add_weapon_to_inventory(player->unit_index, weapon_index,
 							_unit_add_weapon_replace) ? "held" : "not taken");
+					/* (why not: the unit, its seat's label and the weapon's) */
+					if (weapon_index != NONE && object_get(weapon_index)->object.parent_object_index != player->unit_index)
+						platform_log("test command: unit %s (parent %lx), weapon label '%s', connected %d, usable %d",
+							tag_get_name(object_get(player->unit_index)->definition_index),
+							(unsigned long)object_get(player->unit_index)->object.parent_object_index, weapon_get_label(weapon_index),
+							TEST_FLAG(object_get(weapon_index)->object.flags, _object_connected_to_map_bit) ? 1 : 0,
+							(int)unit_can_use_weapon(player->unit_index, weapon_index));
 				}
 			}
 			if (definition_index == NONE)
@@ -6109,8 +6194,19 @@ static void main_test_commands_update(
 			struct tag_iterator iterator;
 			long tag_index;
 
-			name[0] = '\0';
-			sscanf(commands[index].command + 7, "%127s %ld", name, &wanted);
+			/* (the name is all of it but a trailing number, so a name with
+			spaces ("sound\sfx\weapons\assault rifle\fire") can be named) */
+			strncpy(name, commands[index].command + 7, sizeof(name) - 1);
+			name[sizeof(name) - 1] = '\0';
+			{
+				char *last_space = strrchr(name, ' ');
+				char *end;
+
+				if (last_space && last_space[1] && (wanted = strtol(last_space + 1, &end, 10), !*end))
+					*last_space = '\0';
+				else
+					wanted = 0;
+			}
 			tag_iterator_new(&iterator, 'snd!');
 			while ((tag_index = tag_iterator_next(&iterator)) != NONE)
 			{
@@ -6148,7 +6244,8 @@ static void main_test_commands_update(
 }
 
 static void main_test_trigger_volume(
-	char const *name)
+	char const *name,
+	boolean stand)
 {
 	struct scenario *scenario = global_scenario_get();
 	short index;
@@ -6209,6 +6306,79 @@ static void main_test_trigger_volume(
 				}
 				centre = found;
 			}
+		}
+		/* ("@tvs name": a place to stand in it - over a floor, with room
+		for a unit above it - nearest its middle, rather than the middle,
+		which can be in a wall or the air: the campaign playthroughs) */
+		if (stand)
+		{
+			int i, j, k;
+			real best = 1e30f;
+			real_point3d found = centre;
+			boolean any = FALSE;
+
+			for (i = 1; i < 10; i++)
+			{
+				for (j = 1; j < 10; j++)
+				{
+					for (k = 1; k < 10; k++)
+					{
+						real_point3d world;
+						real_vector3d down = { 0.0f, 0.0f, -4.0f }, up = { 0.0f, 0.0f, 1.8f };
+						struct collision_result collision;
+						real d;
+
+						if (volume->type == _scenario_trigger_volume_type_axis_aligned)
+						{
+							world.x = volume->bounds.x0 + (volume->bounds.x1 - volume->bounds.x0) * i / 10.0f;
+							world.y = volume->bounds.y0 + (volume->bounds.y1 - volume->bounds.y0) * j / 10.0f;
+							world.z = volume->bounds.z0 + (volume->bounds.z1 - volume->bounds.z0) * k / 10.0f;
+						}
+						else
+						{
+							real_matrix4x3 matrix;
+							real_point3d local = { volume->extents.i * i / 10.0f, volume->extents.j * j / 10.0f,
+								volume->extents.k * k / 10.0f };
+
+							matrix4x3_from_point_and_vectors(&matrix, &volume->position, &volume->forward, &volume->up);
+							matrix4x3_transform_point(&matrix, &local, &world);
+						}
+						d = (world.x - centre.x) * (world.x - centre.x) + (world.y - centre.y) * (world.y - centre.y) +
+							(world.z - centre.z) * (world.z - centre.z);
+						if (d >= best || scenario_leaf_index_from_point(&world) == NONE ||
+							!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+								&world, &down, NONE, &collision) || collision.plane.n.k < 0.7f)
+						{
+							continue;
+						}
+						world = collision.point;
+						world.z += 0.15f;
+						if (collision_test_vector(FLAG(_collision_test_structure_bit), &world, &up, NONE, &collision))
+							continue;
+						world.z -= 0.1f;
+						/* (the unit's middle, about 0.6 over its feet, must be
+						in the volume for volume_test_objects; else a little
+						higher) */
+						{
+							real_point3d middle = world;
+
+							middle.z += 0.6f;
+							if (!scenario_trigger_volume_test_point(index, &middle))
+							{
+								middle.z += 0.5f;
+								if (!scenario_trigger_volume_test_point(index, &middle))
+									continue;
+								world.z += 0.5f;
+							}
+						}
+						best = d;
+						found = world;
+						any = TRUE;
+					}
+				}
+			}
+			if (any)
+				centre = found;
 		}
 		platform_log("test command: %s at %.2f %.2f %.2f", name, centre.x, centre.y, centre.z);
 		data_iterator_new(&iterator, player_data);
@@ -6642,6 +6812,7 @@ void main_loop(
 			tag table grown, between frames: scene_packs.c) */
 			void scene_packs_update(void);
 			void player_models_update(void);
+			void player_cosmetics_update(void);
 			void forge_net_frame(void);
 			void game_rules_net_frame(void);
 
@@ -6656,6 +6827,9 @@ void main_loop(
 			looked through once, the settings panel's choice taken:
 			player_models.c) */
 			player_models_update();
+			/* (the settings panel's armour and visor colours taken:
+			player_cosmetics.c) */
+			player_cosmetics_update();
 		}
 		main_host_commands_update();
 		{
@@ -6723,6 +6897,13 @@ void main_loop(
 
 			if (main_globals.want_to_be_at_main_menu)
 			{
+#ifdef HALO_LINUX
+				/* port: a game left with the menus' live background chosen
+				fades to black first (port/linux/game/menu_backdrop.c) */
+				int menu_backdrop_leave_hold(void);
+
+				if (!menu_backdrop_leave_hold())
+#endif
 				main_menu_load();
 			}
 

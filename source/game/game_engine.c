@@ -601,11 +601,13 @@ real_argb_color *hud_get_text_color(real_argb_color *color);
 #ifdef HALO_LINUX
 #include "latency_meter.h"
 #include "infection.h" /* port: port/linux/game/infection.c */
+#include "player_cosmetics.h" /* port: port/linux/game/player_cosmetics.c */
 #endif
 #include "../../port/linux/src/lang.h" /* port: port/linux/src/lang.c */
 
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
+void platform_log(char const *format, ...);
 /* port/linux/game/network_distributed.c's */
 void network_distributed_player_killed(long *killing_player_index, long *killing_object_index,
 	long dead_player_index, boolean *friendly_fire);
@@ -3430,6 +3432,21 @@ static void game_engine_post_rasterize_in_game(
 	}
 
 	fade = PIN(fade, 0.0f, 1.0f);
+#ifdef HALO_LINUX
+	/* port: the Halo 3 scoreboard stands for it while Back is held (Menu
+	style Halo 3, menus.scoreboard: port/linux/game/menu_functions.c "port
+	h3 scoreboard", drawn with the menus over this player's view) */
+	{
+		boolean menu_functions_scoreboard_replaces(short local_player_index);
+
+		if (menu_functions_scoreboard_replaces((short)local_player_index))
+		{
+			fade = 0.0f;
+			/* (drawn, as far as the automated tests count) */
+			game_engine_in_game_score_draws++;
+		}
+	}
+#endif
 	if (fade > 0.0f)
 	{
 		real alpha = linear_to_non_linear_alpha(fade);
@@ -6571,6 +6588,16 @@ real_rgb_color *game_engine_player_get_change_color(
 	{
 		long color_index = player->network_player_data.primary_color_index;
 
+#ifdef HALO_LINUX
+		/* port: the platform's colours (player_cosmetics.h): this machine's
+		players their profiles', the others' what their machines sent */
+		{
+			short extended = player_cosmetics_player_color(player_index);
+
+			if (extended != NONE)
+				color_index = extended;
+		}
+#endif
 		if (debug_player_color != NONE)
 			color_index = debug_player_color;
 
@@ -7316,6 +7343,32 @@ void game_engine_variant_set_generic_starting_equipment(
 }
 #endif
 
+/* port: Infection's shotgun (shotgun TRUE) or pistol, the map's own tags
+from the game's weapon list; if the map has no shotgun the pistol, if no
+pistol the weapon asked about (logged once) */
+long game_engine_infection_weapon(
+	boolean shotgun,
+	long fallback_definition_index)
+{
+	static boolean reported[2];
+	long result = list_index_to_weapon_definition_index(shotgun ? _weapon_list_shotgun : _weapon_list_pistol);
+
+	if (result == NONE)
+	{
+		if (!reported[shotgun ? 1 : 0])
+		{
+			reported[shotgun ? 1 : 0] = TRUE;
+			platform_log("infection: this map's weapon list has no %s: %s instead",
+				shotgun ? "shotgun" : "pistol", shotgun ? "the pistol" : "the weapon as it is");
+		}
+		if (shotgun)
+			result = list_index_to_weapon_definition_index(_weapon_list_pistol);
+		if (result == NONE)
+			result = fallback_definition_index;
+	}
+	return result;
+}
+
 long game_engine_remap_weapon(
 	long weapon_definition_index)
 {
@@ -7323,11 +7376,22 @@ long game_engine_remap_weapon(
 		weapon_definition_index_to_list_index(weapon_definition_index);
 
 	if (weapon_list_index == _weapon_list_ball ||
-		weapon_list_index == _weapon_list_flag ||
-		weapon_list_index == NONE)
+		weapon_list_index == _weapon_list_flag)
 	{
 		return weapon_definition_index;
 	}
+
+	/* port: Infection's humans have shotguns and pistols alone, every
+	weapon the game makes (the map's, a starting one) one of them */
+	if (infection_active() && !network_game_distributed_client() &&
+		weapon_definition_index != get_ball_definition_index())
+	{
+		return game_engine_infection_weapon(weapon_list_index == _weapon_list_pistol ||
+			weapon_list_index == _weapon_list_plasma_pistol ? FALSE : TRUE, weapon_definition_index);
+	}
+
+	if (weapon_list_index == NONE)
+		return weapon_definition_index;
 
 	/* port: the dedicated server's SWAT and Snipers: every weapon the one */
 	if (game_engine_sole_weapon_list_index() != NONE)
@@ -9089,6 +9153,31 @@ long game_engine_postgame_ranking(
 	if (!game_engine || !player_data)
 		return 0;
 	count = populate_statistic_buffer_of(entries, _postgame_statistic_ranking, FALSE, FALSE);
+	for (index = 0; index < count && index < maximum; index++)
+	{
+		player_indices[index] = entries[index].player_index;
+		places[index] = place_get_position(&entries[index]);
+		tied[index] = is_place_tied(&entries[index]);
+	}
+	return index;
+}
+
+/* (port: the Halo 3 scoreboard, carnage_report_read_in_game) the same for
+the game being played: its players still in it (not those who quit), ranked
+and placed among themselves as the in-game score ranks them */
+long game_engine_in_game_ranking(
+	long *player_indices,
+	long *places,
+	boolean *tied,
+	long maximum)
+{
+	struct statistic_buffer entries[MULTIPLAYER_MAXIMUM_PLAYERS];
+	long count;
+	long index;
+
+	if (!game_engine || !player_data)
+		return 0;
+	count = populate_statistic_buffer_of(entries, _postgame_statistic_ranking, FALSE, TRUE);
 	for (index = 0; index < count && index < maximum; index++)
 	{
 		player_indices[index] = entries[index].player_index;

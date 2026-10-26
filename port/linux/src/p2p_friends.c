@@ -39,6 +39,7 @@ steps, comma-separated (test_steps below); everything is logged as
 #include "port_config.h"
 #include "p2p_internal.h"
 #include "p2p_friends.h"
+#include <unistd.h>
 #include "p2p_party.h"
 #include "lang.h"
 #include "halo_port_limits.h"
@@ -1066,6 +1067,8 @@ static int file_read(const char *path, unsigned char *bytes, int capacity)
 	return (int)count;
 }
 
+/* (the libc's own fileno, not the Xbox shim's _fileno) */
+#undef fileno
 static int file_write(const char *path, const unsigned char *bytes, int size)
 {
 	FILE *file = fopen(path, "wb");
@@ -1074,6 +1077,9 @@ static int file_write(const char *path, const unsigned char *bytes, int size)
 	if (!file)
 		return 0;
 	written = fwrite(bytes, 1, (size_t)size, file) == (size_t)size;
+	/* (on the card before the old file is moved aside) */
+	if (written && fflush(file) == 0)
+		fsync(fileno(file));
 	if (fclose(file) != 0)
 		written = 0;
 	if (!written)
@@ -1092,9 +1098,10 @@ static int file_exists(const char *path)
 }
 
 /* bytes written to <name>: a .tmp written, read back and compared, the old
-file renamed .old, the new one renamed in, the old one deleted (a file
-system that does not rename over a file - the Vita's - is served the same
-way). Whatever fails, the old file is where it was. Under
+file renamed .prev (the last good copy, kept: a file that was read back
+whole or passed its checks at load; a load falls back to it), the new one
+renamed in (a file system that does not rename over a file - the Vita's - is
+served the same way). Whatever fails, the old file is where it was. Under
 friends_file_lock */
 static int file_put(const char *name, const unsigned char *bytes, int size)
 {
@@ -1103,7 +1110,7 @@ static int file_put(const char *name, const unsigned char *bytes, int size)
 	int replaced = 0, result;
 
 	if (!friends_folder(folder, sizeof(folder)) || !file_path(name, "", path, sizeof(path)) ||
-		!file_path(name, ".tmp", temporary, sizeof(temporary)) || !file_path(name, ".old", old, sizeof(old)))
+		!file_path(name, ".tmp", temporary, sizeof(temporary)) || !file_path(name, ".prev", old, sizeof(old)))
 	{
 		return 0;
 	}
@@ -1144,8 +1151,6 @@ static int file_put(const char *name, const unsigned char *bytes, int size)
 			rename(old, path);
 		return 0;
 	}
-	if (replaced)
-		remove(old);
 	return 1;
 }
 
@@ -1625,15 +1630,21 @@ static int marks_decode(const unsigned char *bytes, int size)
 	return 1;
 }
 
-/* a file's bytes, the file itself or (a write cut short between its
-renames) its .old; -1 if neither */
-static int file_take(const char *name, unsigned char *bytes, int capacity, int old)
+/* a file's bytes: source 0 the file itself, 1 its .prev (the last good copy),
+2 an older build's .old (a write cut short between renames); -1 if absent */
+static int file_take(const char *name, unsigned char *bytes, int capacity, int source)
 {
 	char path[PATH_SIZE];
 
-	if (!file_path(name, old ? ".old" : "", path, sizeof(path)))
+	if (!file_path(name, source == 0 ? "" : source == 1 ? ".prev" : ".old", path, sizeof(path)))
 		return -1;
 	return file_read(path, bytes, capacity);
+}
+
+static void file_restored(const char *name, int source)
+{
+	if (source > 0)
+		platform_log("friends: %s restored from the last good copy (%s)", name, source == 1 ? ".prev" : ".old");
 }
 
 /* keeps a file that failed its checks as <name>.bad, for a report */
@@ -1681,13 +1692,15 @@ static void load(void)
 		return;
 	friends->loaded = 1;
 	pthread_mutex_lock(&friends_file_lock);
-	for (old = 0; old < 2 && !taken; old++)
+	for (old = 0; old < 3 && !taken; old++)
 	{
 		size = file_take("identity.dat", bytes, IDENTITY_SIZE + 1, old);
 		if (size >= 0)
 		{
 			taken = identity_decode(bytes, size, friends->seed, &friends->epoch);
-			if (!taken && !old)
+			if (taken)
+				file_restored("identity.dat", old);
+			else if (!old)
 				file_set_aside("identity.dat");
 		}
 	}
@@ -1707,25 +1720,29 @@ static void load(void)
 		platform_log("friends: the identity could not be written; friends will see this run's messages, not keep it");
 	tester_id_write();
 	taken = 0;
-	for (old = 0; old < 2 && !taken; old++)
+	for (old = 0; old < 3 && !taken; old++)
 	{
 		size = file_take("friends.dat", bytes, sizeof(bytes), old);
 		if (size >= 0)
 		{
 			taken = list_decode(bytes, size);
-			if (!taken && !old)
+			if (taken)
+				file_restored("friends.dat", old);
+			else if (!old)
 				file_set_aside("friends.dat");
 		}
 	}
 	/* (the marks: none, a file an older build left, read as none) */
 	taken = 0;
-	for (old = 0; old < 2 && !taken; old++)
+	for (old = 0; old < 3 && !taken; old++)
 	{
 		size = file_take("marks.dat", bytes, MAXIMUM_MARKS_SIZE + 1, old);
 		if (size >= 0)
 		{
 			taken = marks_decode(bytes, size);
-			if (!taken && !old)
+			if (taken)
+				file_restored("marks.dat", old);
+			else if (!old)
 				file_set_aside("marks.dat");
 		}
 	}
@@ -4670,6 +4687,75 @@ static void test_show(struct p2p_friend_entry *entries, int count)
 }
 #endif
 
+#ifndef HALO_RELEASE
+/* (the menus' pictures, HALO_TEST_FRIENDS_SHOW=fake: with no one on the
+list, a made-up one - a request, an invite, friends online and offline, a
+request sent, a blocked player - as the lists would show it; nothing is sent
+or heard, and acting on one finds no one) */
+static int test_fake(struct p2p_friend_entry *entries, int count, int maximum_count)
+{
+	static const struct { int kind, online, state, joinable; char const *name, *code; } fake[] =
+	{
+		{ P2P_FRIEND_KIND_REQUEST, 0, 0, 0, "Kestrel", "KQ7M-2RTX-9HVA" },
+		{ P2P_FRIEND_KIND_INVITE, 1, P2P_FRIEND_STATE_MULTIPLAYER, 1, "Bravo", "B4NC-8JWE-3LPQ" },
+		{ P2P_FRIEND_KIND_FRIEND, 1, P2P_FRIEND_STATE_MULTIPLAYER, 1, "Bravo", "B4NC-8JWE-3LPQ" },
+		{ P2P_FRIEND_KIND_FRIEND, 1, P2P_FRIEND_STATE_COOP, 0, "Juniper", "J2XD-6MFA-7TRC" },
+		{ P2P_FRIEND_KIND_FRIEND, 1, P2P_FRIEND_STATE_MENUS, 0, "Osprey", "O9GE-4KHN-1WZB" },
+		{ P2P_FRIEND_KIND_FRIEND, 0, P2P_FRIEND_STATE_OFFLINE, 0, "Marlin", "M3VT-5QYC-8DKE" },
+		{ P2P_FRIEND_KIND_OUTGOING, 0, 0, 0, "R7PA-1NXM-4GHL", "R7PA-1NXM-4GHL" },
+		{ P2P_FRIEND_KIND_BLOCKED, 0, 0, 0, "Grumble", "G6WL-3EZF-2CJU" },
+	};
+	const char *setting = getenv("HALO_TEST_FRIENDS_SHOW");
+	int index;
+
+	if (!setting || strcmp(setting, "fake") || count)
+		return count;
+	for (index = 0; index < (int)(sizeof(fake) / sizeof(fake[0])) && count < maximum_count; index++)
+	{
+		struct p2p_friend_entry *entry = &entries[count++];
+
+		memset(entry, 0, sizeof(*entry));
+		snprintf(entry->id, sizeof(entry->id), "fake-%d", index);
+		entry->kind = fake[index].kind;
+		entry->online = fake[index].online;
+		entry->state = fake[index].state;
+		entry->joinable = fake[index].joinable;
+		snprintf(entry->name, sizeof(entry->name), "%s", fake[index].name);
+		snprintf(entry->code, sizeof(entry->code), "%s", fake[index].code);
+		switch (entry->kind)
+		{
+		case P2P_FRIEND_KIND_REQUEST:
+			snprintf(entry->activity, sizeof(entry->activity), "%s", T("Wants to be your friend"));
+			break;
+		case P2P_FRIEND_KIND_OUTGOING:
+			snprintf(entry->activity, sizeof(entry->activity), "%s", T("Request sent"));
+			break;
+		case P2P_FRIEND_KIND_BLOCKED:
+			snprintf(entry->activity, sizeof(entry->activity), "%s", T("Blocked"));
+			break;
+		default:
+			if (entry->state == P2P_FRIEND_STATE_MULTIPLAYER)
+			{
+				entry->players = 5;
+				entry->maximum = 16;
+				p2p_friends_activity_text(entry->activity, sizeof(entry->activity), entry->state, "bloodgulch", "Slayer",
+					2, -1, 0);
+			}
+			else if (entry->state == P2P_FRIEND_STATE_COOP)
+			{
+				entry->players = 2;
+				entry->maximum = 4;
+				p2p_friends_activity_text(entry->activity, sizeof(entry->activity), entry->state, "a10", "", 0, 3, 0);
+			}
+			else
+				p2p_friends_activity_text(entry->activity, sizeof(entry->activity), entry->state, "", "", 0, -1, 0);
+			break;
+		}
+	}
+	return count;
+}
+#endif
+
 int p2p_friends_list(struct p2p_friend_entry *entries, int maximum_count)
 {
 	int count = 0, index, first_friend;
@@ -4746,6 +4832,7 @@ int p2p_friends_list(struct p2p_friend_entry *entries, int maximum_count)
 	pthread_mutex_unlock(&friends_lock);
 #ifndef HALO_RELEASE
 	test_show(entries, count);
+	count = test_fake(entries, count, maximum_count);
 #endif
 	return count;
 }

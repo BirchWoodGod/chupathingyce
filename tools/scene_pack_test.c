@@ -150,6 +150,19 @@ long scene_pack_find(void *tags, unsigned long group_tag, char const *path);
 
 /* ---------- the game's few functions the objects call */
 
+/* (tag_relocate.c: the game's current tag cache - the fixed one here; a
+Halo 2 level's large one, source/cache/physical_memory_map.c, is the game's
+only) */
+unsigned char *physical_memory_tag_cache_relocation_bits(void)
+{
+	return NULL;
+}
+
+long physical_memory_tag_cache_size(void)
+{
+	return 0x1600000;
+}
+
 static int quiet;
 
 void tag_validate_report(char const *message)
@@ -226,6 +239,19 @@ FILE *halo_linux_fopen(const char *path, const char *mode)
 int halo_linux_remove(const char *path)
 {
 	return remove(path);
+}
+
+/* (the game's fwrite and fclose, msvc_crt.c's in the game: HALO_TRACE_FILES) */
+#undef fwrite
+#undef fclose
+size_t halo_linux_fwrite(const void *buffer, size_t size, size_t count, FILE *stream)
+{
+	return fwrite(buffer, size, count, stream);
+}
+
+int halo_linux_fclose(FILE *stream)
+{
+	return fclose(stream);
 }
 
 int halo_linux_rename(const char *old_path, const char *new_path)

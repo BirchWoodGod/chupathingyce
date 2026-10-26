@@ -203,6 +203,7 @@ symbols in this file:
 #include "main/main.h"
 #include "objects/objects.h"
 #include "physics/collision_usage.h"
+#include "physics/collisions.h"
 #include "saved games/game_state.h"
 #include "scenario/scenario.h"
 #include "units/bipeds.h"
@@ -446,6 +447,9 @@ player turned to the nearest living enemy biped's centre, from its camera;
 on the desktop harness, "gyro yaw pitch": a turn of its stand-in for the
 Vita's gyro (HALO_TEST_GYRO, port/linux/src/xinput_sdl.c), and "pad lx ly
 rx ry rt reads": the sticks and the right trigger held */
+static long aim_test_last = NONE, aim_test_ignored = NONE, aim_test_ignored_until, aim_test_repeats;
+static real aim_test_last_body;
+
 void player_control_aim_test_command(
 	char const *arguments)
 {
@@ -479,7 +483,7 @@ void player_control_aim_test_command(
 		}
 #endif
 	}
-	else if (!strcmp(word, "face"))
+	else if (!strcmp(word, "face") || !strcmp(word, "near"))
 	{
 		long player_index = local_player_get_player_index(0);
 		struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
@@ -495,6 +499,16 @@ void player_control_aim_test_command(
 			platform_log("aim test: no player to turn");
 			return;
 		}
+		/* (from the player's own head, not the camera's - a cinematic's or
+		the debug camera can be far away) */
+		{
+			static struct observer_result eye;
+
+			eye = *camera;
+			object_get_origin(player->unit_index, &eye.position);
+			eye.position.z += 0.6f;
+			camera = &eye;
+		}
 		object_iterator_new(&iterator, _object_mask_biped, 0);
 		while ((object = object_iterator_next(&iterator)) != NULL)
 		{
@@ -502,13 +516,28 @@ void player_control_aim_test_command(
 			real distance;
 
 			if (iterator.index == player->unit_index || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
-				!game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+				!game_team_is_enemy((short)player->team_index, object->object.owner_team_index) ||
+				(iterator.index == aim_test_ignored && game_time_get() < aim_test_ignored_until))
 			{
 				continue;
 			}
 			vector_from_points3d(&camera->position, &object->object.bounding_sphere_center, &direction);
+			/* ("face visible": only an enemy the level's structure does not
+			hide, the campaign playthroughs' scripted fights) */
+			if (strstr(arguments, "visible"))
+			{
+				struct collision_result collision;
+
+				/* (a hit at the target's own bounds is no wall between) */
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&camera->position, &direction, NONE, &collision) &&
+					collision.t * magnitude3d(&direction) < magnitude3d(&direction) - object->object.bounding_sphere_radius)
+				{
+					continue;
+				}
+			}
 			distance = normalize3d(&direction);
-			if (distance > 0.f && (nearest_index == NONE || distance < nearest_distance))
+			if (distance > 0.f && distance < 80.f && (nearest_index == NONE || distance < nearest_distance))
 			{
 				nearest_index = iterator.index;
 				nearest_distance = distance;
@@ -520,13 +549,57 @@ void player_control_aim_test_command(
 			platform_log("aim test: no enemy to face");
 			return;
 		}
+		/* ("near": the player first stood 5 m short of it on the way
+		there, where the level has room - a campaign playthrough's player
+		walking up to the fight) */
+		if (!strcmp(word, "near") && nearest_distance > 6.f)
+		{
+			real_point3d at;
+			struct collision_result collision;
+			real_vector3d down = { 0.f, 0.f, -3.f };
+
+			point_from_line3d(&camera->position, &nearest_direction, nearest_distance - 5.f, &at);
+			at.z += 0.5f;
+			if (scenario_leaf_index_from_point(&at) != NONE &&
+				collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&at, &down, NONE, &collision))
+			{
+				at = collision.point;
+				at.z += 0.05f;
+				object_set_position(player->unit_index, &at, NULL, NULL);
+				vector_from_points3d(&at, &object_get(nearest_index)->object.bounding_sphere_center, &nearest_direction);
+				at.z += 0.6f;
+				vector_from_points3d(&at, &object_get(nearest_index)->object.bounding_sphere_center, &nearest_direction);
+				nearest_distance = normalize3d(&nearest_direction);
+			}
+		}
+		if (!valid_real_normal3d(&nearest_direction))
+			return;
 		player_control_get(0)->desired_angles.yaw = (real)atan2(nearest_direction.j, nearest_direction.i);
 		/* (in 0..2pi, as the desired angles are kept: atan2's negative
 		half failed player_control_modify_desired_angles' assert) */
 		if (player_control_get(0)->desired_angles.yaw < 0.f)
 			player_control_get(0)->desired_angles.yaw += 2.f * _pi;
 		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(nearest_direction.k, -1.f, 1.f));
-		platform_log("aim test: facing %lx at %.2f", (unsigned long)nearest_index, (double)nearest_distance);
+		/* (one faced again and again and not hurt - behind something the
+		ray missed -: left alone a while) */
+		if (nearest_index == aim_test_last && object_get(nearest_index)->object.body_vitality >= aim_test_last_body)
+		{
+			if (++aim_test_repeats > 8)
+			{
+				aim_test_ignored = nearest_index;
+				aim_test_ignored_until = game_time_get() + 900;
+				aim_test_repeats = 0;
+			}
+		}
+		else
+			aim_test_repeats = 0;
+		aim_test_last = nearest_index;
+		aim_test_last_body = object_get(nearest_index)->object.body_vitality;
+		platform_log("aim test: facing %lx at %.2f (%s, body %.2f shield %.2f, parent %lx)", (unsigned long)nearest_index,
+			(double)nearest_distance, tag_get_name(object_get(nearest_index)->definition_index),
+			(double)object_get(nearest_index)->object.body_vitality, (double)object_get(nearest_index)->object.shield_vitality,
+			(unsigned long)object_get(nearest_index)->object.parent_object_index);
 	}
 #if !defined(HALO_RELEASE) && !defined(HALO_VITA)
 	else if (!strcmp(word, "gyro"))
@@ -1219,6 +1292,83 @@ void player_control_new_unit(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: (get_local_player_input_blob) the keyboard's action key held with
+nothing to act on, this tick */
+static boolean player_control_keyboard_action_only[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
+
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+/* (tests only) HALO_TEST_ACTION_LOG=1: the first local player's actions
+as the game takes them, each logged as it starts ("action: fire"): what
+each key of the keyboard does in play (run_pc_controls_test.sh) */
+static void player_control_test_action_log(
+	short local_player_index,
+	struct input_blob const *input,
+	boolean action_only)
+{
+	static struct
+	{
+		unsigned long flag;
+		boolean player_flag;
+		char const *name;
+	} const actions[] =
+	{
+		{ FLAG(_unit_control_weapon_primary_trigger_bit), FALSE, "fire" },
+		{ FLAG(_unit_control_throw_grenade_bit), FALSE, "throw_grenade" },
+		{ FLAG(_player_control_input_zoom_bit), TRUE, "zoom" },
+		{ FLAG(_unit_control_use_equipment_bit), FALSE, "melee" },
+		{ FLAG(_unit_control_action_bit), FALSE, "action" },
+		{ FLAG(_unit_control_weapon_reload_bit), FALSE, "reload" },
+		{ FLAG(_unit_control_jump_bit), FALSE, "jump" },
+		{ FLAG(_unit_control_crouch_modifier_bit), FALSE, "crouch" },
+		{ FLAG(_unit_control_integrated_light_bit), FALSE, "flashlight" },
+		{ FLAG(_player_control_rotate_weapons_bit), TRUE, "switch_weapon" },
+		{ FLAG(_player_control_rotate_grenades_bit), TRUE, "switch_grenade" },
+	};
+	static unsigned long last_unit, last_player;
+	static short last_move;
+	static int checked, wanted;
+	short move = 0, index;
+
+	if (!checked)
+	{
+		char const *setting = getenv("HALO_TEST_ACTION_LOG");
+
+		checked = 1;
+		wanted = setting && atoi(setting);
+	}
+	if (!wanted || local_player_index != 0)
+		return;
+	for (index = 0; index < (short)NUMBEROF(actions); index++)
+	{
+		unsigned long now = actions[index].player_flag ? input->player_control_flags :
+			input->unit_control_flags | (action_only ? FLAG(_unit_control_action_bit) : 0);
+		unsigned long last = actions[index].player_flag ? last_player : last_unit;
+
+		if ((now & actions[index].flag) && !(last & actions[index].flag))
+		{
+			platform_log("action: %s%s", actions[index].name,
+				action_only && actions[index].flag == FLAG(_unit_control_action_bit) && !actions[index].player_flag ?
+				" (nothing to act on: no reload)" : "");
+		}
+	}
+	if (input->throttle.i > 0.5f) move = 1;
+	else if (input->throttle.i < -0.5f) move = 2;
+	else if (input->throttle.j > 0.5f) move = 3;
+	else if (input->throttle.j < -0.5f) move = 4;
+	if (move && move != last_move)
+	{
+		static char const *const moves[] = { "", "move_forward", "move_backward", "strafe_left", "strafe_right" };
+
+		platform_log("action: %s", moves[move]);
+	}
+	last_move = move;
+	last_unit = input->unit_control_flags | (action_only ? FLAG(_unit_control_action_bit) : 0);
+	last_player = input->player_control_flags;
+}
+#endif
+#endif
+
 static void get_local_player_input_blob(
 	short local_player_index,
 	real time_delta_sec,
@@ -1227,6 +1377,9 @@ static void get_local_player_input_blob(
 	long player_index = local_player_get_player_index(local_player_index);
 
 	player_action_clear(input);
+#ifdef HALO_LINUX
+	player_control_keyboard_action_only[local_player_index] = FALSE;
+#endif
 #ifdef HALO_LINUX
 	/* port: (player_control_unassisted) none unless its pad says so */
 	player_control_unassisted[local_player_index] = FALSE;
@@ -1602,11 +1755,18 @@ static void get_local_player_input_blob(
 					full stick (port/linux/game/h2_vehicle_boost.c) */
 					extern boolean h2_vehicle_boost_capable(long vehicle_index);
 					extern boolean h2_vehicle_crouch_button(long vehicle_index, long unit_index);
+					/* port: the keyboard's crouch key crouches while walking too,
+					as Halo PC's: its keys always push the stick all the way, past
+					where the controller's crouch stops counting
+					(port/linux/src/xinput_sdl.c) */
+					extern int halo_keyboard_crouch_held(short gamepad_index);
 #endif
-
 					if (biped &&
 						(controls_enable_crouch ||
 						TEST_FLAG(biped->biped.flags, _biped_airborne_bit) ||
+#ifdef HALO_LINUX
+						halo_keyboard_crouch_held(gamepad_index) ||
+#endif
 						magnitude_squared2d(&input->throttle) < 0.98f * 0.98f
 #ifdef HALO_LINUX
 						|| h2_vehicle_crouch_button(biped->object.parent_object_index, player->unit_index)
@@ -1652,6 +1812,32 @@ static void get_local_player_input_blob(
 					input->unit_control_flags,
 					_unit_control_action_bit,
 					effective_buttons[_button_action_reload]);
+#ifdef HALO_LINUX
+				{
+					/* port: the keyboard's RELOAD and ACTION apart, as on Halo PC
+					(port/linux/include/halo_key_bindings.h): its reload key
+					reloads, and its action key acts, never reloading when there is
+					nothing to act on (the controller's X falls back to reloading:
+					players.c). The action is still the scripts' to see (the
+					tutorial's "press the action"): it is taken off after they
+					have (player_control_keyboard_action_only, below) */
+					extern int halo_keyboard_reload_held(short gamepad_index);
+					extern int halo_keyboard_action_held(short gamepad_index);
+
+					if (!TEST_FLAG(control->inhibited_button_bit_vector, _button_action_reload) &&
+						halo_keyboard_reload_held(gamepad_index))
+					{
+						SET_FLAG(input->unit_control_flags, _unit_control_weapon_reload_bit, TRUE);
+					}
+					if (TEST_FLAG(input->unit_control_flags, _unit_control_action_bit) &&
+						halo_keyboard_action_held(gamepad_index) && player->unit_index != NONE &&
+						player->action_result == _player_action_result_reload &&
+						unit_get(player->unit_index)->object.parent_object_index == NONE)
+					{
+						player_control_keyboard_action_only[local_player_index] = TRUE;
+					}
+				}
+#endif
 				SET_FLAG(
 					input->unit_control_flags,
 					_unit_control_swap_weapons_bit,
@@ -1845,6 +2031,15 @@ static void get_local_player_input_blob(
 	}
 
 	player_control_action_test_check_reset_input_blob(input);
+#ifdef HALO_LINUX
+	/* port: (the keyboard's action key with nothing to act on) the scripts
+	have seen it; the unit is not to reload for it */
+	if (player_control_keyboard_action_only[local_player_index])
+		SET_FLAG(input->unit_control_flags, _unit_control_action_bit, FALSE);
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+	player_control_test_action_log(local_player_index, input, player_control_keyboard_action_only[local_player_index]);
+#endif
+#endif
 	match_assert_valid_real(
 		"c:\\halo\\SOURCE\\game\\player_control.c",
 		0x2B6,
@@ -2041,6 +2236,28 @@ void player_control_action_test_note(
 	}
 }
 
+/* port: the reverts there had been when the skip button was last seen up:
+a press skips a cinematic only if the button has been let go since the last
+revert. A cinematic is skipped by reverting to its checkpoint, and a revert
+takes the game back to the cinematic it skips (a10's start checkpoint is its
+opening cinematic's): the press held on - the skip's own, or Cross/A that
+took the pause's REVERT TO CHECKPOINT - skipped it again each tick it was
+held, ~9 reverts for one (both menu styles, insider.20 and .21) */
+static unsigned long player_control_skip_up_reverts;
+
+static boolean player_control_skip_press_new(
+	boolean held)
+{
+	unsigned long reverts = game_state_port_revert_count();
+
+	if (!held)
+	{
+		player_control_skip_up_reverts = reverts;
+		return FALSE;
+	}
+	return player_control_skip_up_reverts == reverts;
+}
+
 static void player_control_action_test_check_reset_input_blob(
 	struct input_blob *input)
 {
@@ -2053,8 +2270,9 @@ static void player_control_action_test_check_reset_input_blob(
 	(network_coop.c). */
 	{
 		const struct gamepad_state *gamepad = input_get_gamepad_state(0);
+		boolean fresh = player_control_skip_press_new(gamepad && gamepad->buttons[_gamepad_binary_button_start]);
 
-		if (gamepad && gamepad->buttons[_gamepad_binary_button_start] == 1 &&
+		if (fresh && gamepad->buttons[_gamepad_binary_button_start] == 1 &&
 			(cinematic_can_be_skipped() || network_coop_skip_offered()))
 		{
 			if (!network_coop_vote_skip())
@@ -2062,7 +2280,8 @@ static void player_control_action_test_check_reset_input_blob(
 		}
 	}
 #else
-	if (input->accept && (cinematic_can_be_skipped() || network_coop_skip_offered()))
+	if (player_control_skip_press_new(input->accept != 0) &&
+		(cinematic_can_be_skipped() || network_coop_skip_offered()))
 	{
 		/* port: in network co-op the players vote to skip (network_coop.c) */
 		if (!network_coop_vote_skip())

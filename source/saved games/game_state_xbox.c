@@ -159,12 +159,14 @@ static unsigned long game_state_persistent_storage_generation = 1;
 /* (port) the save file's name without its extension: the campaign's
 (savegame) unless game_state_set_persistent_storage_custom chose the
 custom campaign maps' own (savegame_custom: a Custom Edition or MCC mod
-campaign map's Save and Quit, kept apart from the stock campaign's) */
+campaign map's Save and Quit, kept apart from the stock campaign's; 2 a
+Halo 2 campaign level's, savegame_h2) */
 static boolean game_state_persistent_storage_custom;
 static char const *game_state_persistent_storage_name(
 	void)
 {
-	return game_state_persistent_storage_custom ? "savegame_custom" : "savegame";
+	return game_state_persistent_storage_custom == 2 ? "savegame_h2" :
+		game_state_persistent_storage_custom ? "savegame_custom" : "savegame";
 }
 static struct
 {
@@ -318,6 +320,7 @@ finish before it overwrites the copy, and anything that reads or closes
 the file waits for the write too. Without the memory for the copy, the
 file is written and read as on the Xbox. */
 #include <pthread.h>
+#include "halo_cond.h"
 #include <stdlib.h>
 #ifdef HALO_VITA
 #include <psp2/kernel/sysmem.h>
@@ -340,7 +343,7 @@ static struct
 	boolean write_pending;
 	boolean writing;
 	pthread_mutex_t lock;
-	pthread_cond_t changed;
+	halo_cond_t changed;
 	pthread_t thread;
 	unsigned long writes;
 } game_state_writer;
@@ -374,7 +377,7 @@ static void *game_state_writer_thread(
 
 		pthread_mutex_lock(&game_state_writer.lock);
 		while (!game_state_writer.write_pending)
-			pthread_cond_wait(&game_state_writer.changed, &game_state_writer.lock);
+			halo_cond_wait(&game_state_writer.changed, &game_state_writer.lock);
 		game_state_writer.write_pending = FALSE;
 		game_state_writer.writing = TRUE;
 		pthread_mutex_unlock(&game_state_writer.lock);
@@ -410,7 +413,7 @@ static void *game_state_writer_thread(
 
 		pthread_mutex_lock(&game_state_writer.lock);
 		game_state_writer.writing = FALSE;
-		pthread_cond_broadcast(&game_state_writer.changed);
+		halo_cond_broadcast(&game_state_writer.changed);
 		pthread_mutex_unlock(&game_state_writer.lock);
 	}
 	return NULL;
@@ -445,7 +448,7 @@ static boolean game_state_writer_ready(
 		return FALSE;
 	}
 	pthread_mutex_init(&game_state_writer.lock, NULL);
-	pthread_cond_init(&game_state_writer.changed, NULL);
+	halo_cond_init(&game_state_writer.changed);
 	{
 		pthread_attr_t attributes;
 		int created;
@@ -475,7 +478,7 @@ static void game_state_writer_wait(
 		return;
 	pthread_mutex_lock(&game_state_writer.lock);
 	while (game_state_writer.write_pending || game_state_writer.writing)
-		pthread_cond_wait(&game_state_writer.changed, &game_state_writer.lock);
+		halo_cond_wait(&game_state_writer.changed, &game_state_writer.lock);
 	pthread_mutex_unlock(&game_state_writer.lock);
 }
 #endif
@@ -636,7 +639,7 @@ boolean game_state_write_to_file(
 		xbox_game_state_globals.file_valid_for_read = TRUE;
 		pthread_mutex_lock(&game_state_writer.lock);
 		game_state_writer.write_pending = TRUE;
-		pthread_cond_broadcast(&game_state_writer.changed);
+		halo_cond_broadcast(&game_state_writer.changed);
 		pthread_mutex_unlock(&game_state_writer.lock);
 
 		return TRUE;
@@ -832,7 +835,8 @@ boolean game_state_set_persistent_storage_custom(
 {
 	boolean previous = game_state_persistent_storage_custom;
 
-	game_state_persistent_storage_custom = custom ? TRUE : FALSE;
+	/* (2: a Halo 2 campaign level's, savegame_h2) */
+	game_state_persistent_storage_custom = custom == 2 ? 2 : custom ? TRUE : FALSE;
 	return previous;
 }
 

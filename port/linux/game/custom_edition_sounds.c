@@ -147,6 +147,7 @@ as silence.
 #include "../src/port_config.h"
 
 #include <pthread.h>
+#include "halo_cond.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -378,8 +379,8 @@ void vita_host_thread_priority_set(int priority);
 static struct
 {
 	pthread_mutex_t lock;
-	pthread_cond_t wake;
-	pthread_cond_t done;
+	halo_cond_t wake;
+	halo_cond_t done;
 	boolean thread_started;
 	boolean thread_failed;
 
@@ -455,7 +456,7 @@ static struct
 	unsigned long long background_microseconds;
 	unsigned long held_at_open;
 	unsigned long entries_refused;
-} custom_edition_sounds_globals = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER };
+} custom_edition_sounds_globals = { PTHREAD_MUTEX_INITIALIZER, HALO_COND_INITIALIZER, HALO_COND_INITIALIZER };
 
 static boolean failure_reported[MAXIMUM_WAITING_SOUNDS];
 /* (the decoding thread's: a piece of 16-bit PCM, or of a stream; and the
@@ -600,6 +601,9 @@ static uint32_t permutation_whole_bytes(
 
 	if (transcoding == _transcoding_ogg_vorbis)
 		return permutation->sample_buffer_size == SOUND_BUFFER_UNPLAYABLE ? 0 : (uint32_t)permutation->sample_buffer_size;
+	/* (a Halo 2 one: the Xbox ADPCM h2_sound.c worked out, the whole of it) */
+	if (transcoding == _transcoding_h2)
+		return (uint32_t)permutation->sample_buffer_size;
 	if (transcoding == _transcoding_none || !permutation->sample_buffer_size || !size)
 		return 0;
 	if (transcoding == _transcoding_adpcm_halved)
@@ -1465,8 +1469,9 @@ static void h2_decode(struct decoding *decoding)
 	memset(&made, 0, sizeof(made));
 	if (have_stream && work)
 	{
-		status = h2_sound_codec_transcode(&stream, h2_codec_read, decoding, work, work_bytes, sound->rate, sound->channels, staging,
-			sizeof(staging), sound->destination_bytes, decoding_sink, decoding, &made);
+		/* (a link of a chain: from its first frame) */
+		status = h2_sound_codec_transcode_from(&stream, h2_codec_read, decoding, work, work_bytes, sound->rate, sound->channels, staging,
+			sizeof(staging), sound->destination_bytes, sound->first_frame, decoding_sink, decoding, &made);
 	}
 	else
 	{
@@ -1740,14 +1745,14 @@ static void *decoder_thread(void *parameter)
 			sound_cache_file_open();
 			pthread_mutex_lock(&custom_edition_sounds_globals.lock);
 			custom_edition_sounds_globals.running = FALSE;
-			pthread_cond_broadcast(&custom_edition_sounds_globals.done);
+			halo_cond_broadcast(&custom_edition_sounds_globals.done);
 			continue;
 		}
 		if (custom_edition_sounds_globals.waiting_count == 0)
 		{
 			if (!background_next(&sound))
 			{
-				pthread_cond_wait(&custom_edition_sounds_globals.wake, &custom_edition_sounds_globals.lock);
+				halo_cond_wait(&custom_edition_sounds_globals.wake, &custom_edition_sounds_globals.lock);
 				continue;
 			}
 			background = TRUE;
@@ -1793,7 +1798,7 @@ static void *decoder_thread(void *parameter)
 			__atomic_store_n(sound.loaded, TRUE, __ATOMIC_RELEASE);
 		custom_edition_sounds_globals.running = FALSE;
 		custom_edition_sounds_globals.running_loaded = NULL;
-		pthread_cond_broadcast(&custom_edition_sounds_globals.done);
+		halo_cond_broadcast(&custom_edition_sounds_globals.done);
 	}
 	return NULL;
 }
@@ -2030,7 +2035,7 @@ static void sound_cache_map_loaded(
 	}
 	custom_edition_sounds_globals.cache_state = _sound_cache_opening;
 	if (decoder_thread_start())
-		pthread_cond_signal(&custom_edition_sounds_globals.wake);
+		halo_cond_signal(&custom_edition_sounds_globals.wake);
 	else
 		custom_edition_sounds_globals.cache_state = _sound_cache_failed;
 	pthread_mutex_unlock(&custom_edition_sounds_globals.lock);
@@ -2040,6 +2045,8 @@ static void sound_cache_map_loaded(
 /* a Halo 2 level's streams (h2_sound.c) listed for its sound cache file,
 and the file opened on the decoding thread: the streams that are made, not
 copied as they lie in the dat, in the order of their dat offsets */
+static void chains_map_loaded(boolean h2);
+
 void custom_edition_sounds_h2_loaded(void)
 {
 	char stem[CUSTOM_EDITION_SOUND_CACHE_NAME_BYTES];
@@ -2053,6 +2060,9 @@ void custom_edition_sounds_h2_loaded(void)
 	byte version[4];
 	struct h2_sound_source_info info;
 
+	/* (its permutations too long for the sound cache - the music's - made
+	chains, as a Custom Edition map's: its links read or made in turn) */
+	chains_map_loaded(TRUE);
 	if (!setting_get("HALO_SOUND_CACHE", 1) || !config_boolean("audio.enabled") ||
 		!h2_sound_cache_source(stem, sizeof(stem), &map_bytes, &map_crc, &dat_bytes))
 	{
@@ -2060,7 +2070,7 @@ void custom_edition_sounds_h2_loaded(void)
 	}
 	for (index = 0; index < total; index++)
 	{
-		if (h2_sound_source_get(index, &info) && !info.copied && info.permutation)
+		if (h2_sound_source_get(index, &info) && !info.copied && info.permutation && info.adpcm_bytes <= OGG_SOUND_MAXIMUM_ADPCM_BYTES)
 			count++;
 	}
 	if (!count || count > SOUND_CACHE_MAXIMUM_ENTRIES)
@@ -2087,7 +2097,8 @@ void custom_edition_sounds_h2_loaded(void)
 		struct sound_cache_entry *entry = &custom_edition_sounds_globals.entries[count];
 		byte bytes[16];
 
-		if (!h2_sound_source_get(index, &info) || info.copied || !info.permutation)
+		/* (a chained one has no entry: its links are made as they load) */
+		if (!h2_sound_source_get(index, &info) || info.copied || !info.permutation || info.adpcm_bytes > OGG_SOUND_MAXIMUM_ADPCM_BYTES)
 			continue;
 		entry->source_offset = (uint32_t)info.dat_offset;
 		entry->source_bytes = (uint32_t)info.raw_bytes;
@@ -2324,9 +2335,10 @@ static long range_chains_make(
 	return count;
 }
 
-/* the map's long sounds made chains (custom_edition_sounds_map_loaded) */
+/* the map's long sounds made chains (custom_edition_sounds_map_loaded; a
+Halo 2 level's, its Halo 2 sounds': custom_edition_sounds_h2_loaded) */
 static void chains_map_loaded(
-	void)
+	boolean h2)
 {
 	struct tag_iterator iterator;
 	long tag_index;
@@ -2340,7 +2352,7 @@ static void chains_map_loaded(
 	long index;
 
 	/* (a map without sound plays none: the dedicated server) */
-	if (!custom_edition_cache_tags_loaded() || !config_boolean("audio.enabled") ||
+	if ((!h2 && !custom_edition_cache_tags_loaded()) || !config_boolean("audio.enabled") ||
 		custom_edition_sounds_globals.chain_memory)
 	{
 		return;
@@ -2479,7 +2491,7 @@ void custom_edition_sounds_map_loaded(
 	they are before the chains take their pitch ranges' places (a link is
 	kept in no sound cache file: custom_edition_sound_load) */
 	sound_cache_map_loaded();
-	chains_map_loaded();
+	chains_map_loaded(FALSE);
 	return;
 }
 
@@ -2528,7 +2540,7 @@ boolean custom_edition_sound_load(
 		without the lock) */
 		__atomic_store_n(&custom_edition_sounds_globals.waiting_count, custom_edition_sounds_globals.waiting_count + 1,
 			__ATOMIC_RELEASE);
-		pthread_cond_signal(&custom_edition_sounds_globals.wake);
+		halo_cond_signal(&custom_edition_sounds_globals.wake);
 	}
 	pthread_mutex_unlock(&custom_edition_sounds_globals.lock);
 	if (!queued)
@@ -2578,7 +2590,7 @@ void custom_edition_sounds_stop(
 	{
 		custom_edition_sounds_globals.running_cancelled = TRUE;
 		while (custom_edition_sounds_globals.running)
-			pthread_cond_wait(&custom_edition_sounds_globals.done, &custom_edition_sounds_globals.lock);
+			halo_cond_wait(&custom_edition_sounds_globals.done, &custom_edition_sounds_globals.lock);
 	}
 	for (index = 0; index < custom_edition_sounds_globals.entry_count; index++)
 	{

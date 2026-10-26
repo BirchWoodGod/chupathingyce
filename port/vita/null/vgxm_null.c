@@ -98,19 +98,40 @@ int vita_host_thread_start_priority(const char *name, void (*function)(void *), 
 }
 
 /* (vita_host.h) the Vita's kernel semaphores as POSIX ones */
-#define WAKE_COUNT 16
+#define WAKE_COUNT 1024
 #define WAKE_MAXIMUM 8
 static sem_t wakes[WAKE_COUNT];
-static int wake_count;
+/* the slots taken (halo_cond.h's come and go with the Xbox handles) */
+static unsigned char wake_used[WAKE_COUNT];
+static pthread_mutex_t wake_slots = PTHREAD_MUTEX_INITIALIZER;
 
 int vita_host_wake_create(const char *name)
 {
-	int id = __atomic_fetch_add(&wake_count, 1, __ATOMIC_ACQ_REL);
+	int id;
 
 	(void)name;
-	if (id >= WAKE_COUNT || sem_init(&wakes[id], 0, 0) != 0)
-		return -1;
+	pthread_mutex_lock(&wake_slots);
+	for (id = 0; id < WAKE_COUNT && wake_used[id]; id++)
+		;
+	if (id < WAKE_COUNT && sem_init(&wakes[id], 0, 0) == 0)
+		wake_used[id] = 1;
+	else
+		id = -1;
+	pthread_mutex_unlock(&wake_slots);
 	return id;
+}
+
+void vita_host_wake_delete(int id)
+{
+	if (id < 0 || id >= WAKE_COUNT)
+		return;
+	pthread_mutex_lock(&wake_slots);
+	if (wake_used[id])
+	{
+		sem_destroy(&wakes[id]);
+		wake_used[id] = 0;
+	}
+	pthread_mutex_unlock(&wake_slots);
 }
 
 int vita_host_wake_wait(int id, unsigned long timeout_us)
@@ -475,8 +496,20 @@ unsigned long vgxm_shader_get(const char *source, int fragment)
 	return ++null.shader_count;
 }
 
+/* (tests) HALO_NULL_REFUSE=text: a program whose Cg holds the text does
+not compile, as the device's compiler refuses one (run_wrapped_coordinates_test.sh) */
 unsigned long vgxm_shader_request(const char *source, int fragment)
 {
+	static const char *refuse = (const char *)-1;
+
+	if (refuse == (const char *)-1)
+	{
+		refuse = getenv("HALO_NULL_REFUSE");
+		if (refuse && !*refuse)
+			refuse = NULL;
+	}
+	if (refuse && strstr(source, refuse))
+		return 0;
 	return vgxm_shader_get(source, fragment);
 }
 
@@ -705,11 +738,55 @@ void vgxm_frame_submit_begin(void)
 {
 }
 
+/* (no GPU to time: d3d8_gxm.c's HALO_DYNRES_SIM stands in for the dynamic
+resolution) HALO_NULL_GPU_US_PER_DRAW=n: a stand-in GPU time of n us a draw
+for each presented frame, numbered as the Vita's, for the GPU census's test
+(HALO_GPU_CENSUS) */
+static struct
+{
+	int us_per_draw;
+	unsigned long frame_draws, tag;
+	unsigned int written, read;
+	struct vgxm_gpu_frame frames[16];
+} null_gpu = { -1 };
+
+static void null_gpu_present(void)
+{
+	if (null_gpu.us_per_draw < 0)
+	{
+		const char *setting = getenv("HALO_NULL_GPU_US_PER_DRAW");
+
+		null_gpu.us_per_draw = setting && atoi(setting) > 0 ? atoi(setting) : 0;
+	}
+	if (null_gpu.us_per_draw)
+	{
+		struct vgxm_gpu_frame *frame = &null_gpu.frames[null_gpu.written % 16];
+
+		memset(frame, 0, sizeof(*frame));
+		frame->frame = (unsigned int)null.presents + 1;
+		frame->gpu_ms = (float)null_gpu.frame_draws * (float)null_gpu.us_per_draw / 1000.0f;
+		frame->tail_ms = frame->gpu_ms;
+		frame->interval_ms = 33.3f;
+		frame->scale = 1.0f;
+		frame->tag = null_gpu.tag;
+		null_gpu.written++;
+		if (null_gpu.written - null_gpu.read > 16)
+			null_gpu.read = null_gpu.written - 16;
+	}
+	null_gpu.frame_draws = 0;
+}
+
+void vgxm_frame_tag(unsigned long tag)
+{
+	null_gpu.tag = tag;
+}
+
 int vgxm_gpu_frame_next(struct vgxm_gpu_frame *frame)
 {
-	/* (no GPU to time: d3d8_gxm.c's HALO_DYNRES_SIM stands in) */
-	(void)frame;
-	return 0;
+	if (null_gpu.read == null_gpu.written)
+		return 0;
+	*frame = null_gpu.frames[null_gpu.read++ % 16];
+	return 1;
 }
 
 void vgxm_overlay_dynamic(int dynamic)
@@ -1617,6 +1694,7 @@ void vgxm_draw(const struct vgxm_draw *draw)
 		return;
 	null.draws++;
 	null.scene_draws++;
+	null_gpu.frame_draws++;
 	scene_ensure();
 	if (draw_hash_enabled() && !draw_writes_nothing(draw))
 		draw_hash_add(draw);
@@ -1760,6 +1838,7 @@ void vgxm_present(unsigned long color_target, unsigned long width, unsigned long
 		draw_hash = 1469598103934665603ull;
 		draw_hash_draws = 0;
 	}
+	null_gpu_present();
 	null.presents++;
 	null.scene_draws = 0;
 	null_worker_index = (null_worker_index + 1) % RING_COUNT;

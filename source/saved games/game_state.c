@@ -442,6 +442,14 @@ void game_state_save(
 	return;
 }
 
+/* port: the game time the last checkpoint was taken at (NONE: none yet;
+game.c, a Halo 2 level's 10 s between checkpoints) */
+long game_state_port_checkpoint_tick(
+	void)
+{
+	return game_state_checkpoint_tick;
+}
+
 /* port: whether game_state_revert has a saved state to go back to */
 boolean game_state_port_saved_game_valid(
 	void)
@@ -458,9 +466,22 @@ void game_state_port_restamp_revert_time(
 	game_state_globals.revert_time = game_time_get();
 }
 
+/* port: the reverts so far (player_control.c: a cinematic skip's press is
+one revert, never one more for each tick it is held - a10's start checkpoint
+is its opening cinematic's, and the press that took the pause's REVERT TO
+CHECKPOINT, held on, skipped it again and again) */
+static unsigned long game_state_revert_count;
+
+unsigned long game_state_port_revert_count(
+	void)
+{
+	return game_state_revert_count;
+}
+
 void game_state_revert(
 	void)
 {
+	game_state_revert_count++;
 	if (!game_state_globals.saved_game_valid && !recover_saved_games_hack)
 	{
 #ifdef HALO_LINUX
@@ -539,7 +560,8 @@ void game_state_save_to_persistent_storage(
 			error(_error_silent, "save and quit: not a campaign level, not saved (the campaign save is kept)");
 			return;
 		}
-		custom = TRUE;
+		/* (a Halo 2 campaign level's: savegame_h2) */
+		custom = main_current_level_is_h2_campaign() ? 2 : TRUE;
 	}
 #endif
 	if (player_spawn_count==1)
@@ -565,6 +587,7 @@ void game_state_save_to_persistent_storage(
 		game_state_set_persistent_storage_custom(previous);
 		platform_log("save and quit: %s at tick %ld written to %s (debug.txt says whether it was)",
 			tag_get_name(global_scenario_index), (long)game_time_get(),
+			custom == 2 ? "savegame_h2.bin, the Halo 2 campaign levels' save" :
 			custom ? "savegame_custom.bin, the custom campaign maps' save" : "savegame.bin, the campaign save");
 #else
 			0x345000);
@@ -1393,7 +1416,12 @@ void game_state_try_and_load_from_persistent_storage(
 	void)
 {
 	boolean custom = main_get_current_solo_level() == NONE && main_current_level_is_custom_campaign();
-	boolean previous = game_state_set_persistent_storage_custom(custom);
+	boolean previous;
+
+	/* (a Halo 2 campaign level's: savegame_h2) */
+	if (custom && main_current_level_is_h2_campaign())
+		custom = 2;
+	previous = game_state_set_persistent_storage_custom(custom);
 
 	if (custom && !game_state_persistent_storage_exists())
 		platform_log("campaign save: none to resume (no custom campaign maps' save)");

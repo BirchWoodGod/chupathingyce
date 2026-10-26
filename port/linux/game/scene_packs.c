@@ -107,7 +107,6 @@ slow memory card's rate on the thread that makes them.
 #include "scene_pack.h"
 #include "scene_packs.h"
 #include "tag_schema.h"
-#include "h2_level.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -548,37 +547,44 @@ static unsigned char *tag_cache_room(unsigned char **room_end)
 /* the slot's pack file checked against its recipe and source map now (its
 header, scene_pack_open; its source map, the one it was built from, still
 one of the recipe's and of the same identity): TRUE if it may be loaded */
-static boolean pack_current(struct scene_pack_slot *slot)
+static boolean pack_current_into(struct scene_pack_slot const *slot, struct scene_pack_info *info, char *why,
+	long why_size)
 {
 	unsigned long long source_hash;
 	char map[SCENE_PACK_NAME_SIZE];
 
-	if (!scene_pack_open(slot->path, &slot->info, slot->why, sizeof(slot->why)))
+	if (!scene_pack_open(slot->path, info, why, why_size))
 		return FALSE;
-	if (slot->info.recipe_hash != slot->recipe->hash || slot->info.builder_version != SCENE_PACK_BUILDER_VERSION)
+	if (info->recipe_hash != slot->recipe->hash || info->builder_version != SCENE_PACK_BUILDER_VERSION)
 	{
-		snprintf(slot->why, sizeof(slot->why), "its recipe or builder changed");
+		snprintf(why, (size_t)why_size, "its recipe or builder changed");
 		return FALSE;
 	}
 	/* (an Xbox map's: any of the recipe's maps it was built from, as it was;
 	a Custom Edition map's: the first there of the identity it gives) */
 	if (slot->recipe->custom_edition_map_count ?
 		(!scene_pack_source_check(slot->recipe, cache_files_map_directory(), map, sizeof(map), &source_hash, NULL, 0) ||
-			strcmp(map, slot->info.source_map)) :
-		!scene_pack_source_identity(slot->recipe, cache_files_map_directory(), slot->info.source_map, &source_hash))
+			strcmp(map, info->source_map)) :
+		!scene_pack_source_identity(slot->recipe, cache_files_map_directory(), info->source_map, &source_hash))
 	{
-		snprintf(slot->why, sizeof(slot->why), "its source map changed");
+		snprintf(why, (size_t)why_size, "its source map changed");
 		return FALSE;
 	}
-	if (source_hash != slot->info.source_hash)
+	if (source_hash != info->source_hash)
 	{
-		snprintf(slot->why, sizeof(slot->why), "its source map changed");
+		snprintf(why, (size_t)why_size, "its source map changed");
 		return FALSE;
 	}
 	return TRUE;
 }
 
+static boolean pack_current(struct scene_pack_slot *slot)
+{
+	return pack_current_into(slot, &slot->info, slot->why, sizeof(slot->why));
+}
+
 static void stamp_remove(struct scene_pack_slot const *slot);
+static void stamp_write(struct scene_pack_slot const *slot);
 
 /* (the worker; or the caller of scene_packs_load_now) a build's end, for
 a slot: logged, and the pack built checked as any (pack_current) */
@@ -605,6 +611,11 @@ static boolean pack_built(struct scene_pack_slot *slot, struct scene_pack_build_
 		platform_log("scene packs: %s: the pack built cannot be opened: %s", slot->name, slot->why);
 		return FALSE;
 	}
+	/* (its data's CRC was made from the bytes as the build wrote them, the
+	header's says it: its record kept now, its load not reading its data
+	whole again - 30 MB, 9 s on the Vita for the menus' backdrop; its tags
+	are checked at its load as ever) */
+	stamp_write(slot);
 	return TRUE;
 }
 
@@ -682,6 +693,110 @@ ready, or failed (its why). only_first: the first slot's group alone, the
 others left needing it (*left: how many). shared: a map the most others
 also name chosen first (a prebuild's: one read for them all), else the
 first slot's own choice (a pack wanted now: no larger read for it) */
+/* (the menus' backdrop's build) a big buffer - its source map's tag data,
+its structure bsp, the pack it makes - in the memory window (the physical
+memory the game's caches come from), which has room at the main menu, not
+the C heap the system's libraries share, which on the Vita has not: NULL
+(then the C heap) for a small one or when the window has no room */
+/* The build's part of the window is bounded: a block is given only if
+PACK_WINDOW_RESERVE stays free beside it in one piece, for the game's own
+blocks meanwhile (insider.25: a tester's build from an a30.map read in
+place took the window to 114368 KB of 114688, its structure bsp's 6 MB and
+its tags' blob of 6 MB and 8 MB at once - the blob is grown in place now,
+pack_window_grow). A build refused its room fails ("no room in the memory
+window": the backdrop's dark screen says it cannot come), never the C
+heap's (scene_pack_big_only) */
+enum
+{
+	PACK_WINDOW_MINIMUM = 256 * 1024,
+	PACK_WINDOW_PAGE = 4096,
+	PACK_WINDOW_RESERVE = 2 * 1024 * 1024
+};
+
+void *platform_contiguous_alloc(unsigned long size, unsigned long alignment, unsigned long physical_address, DWORD protect);
+void platform_contiguous_free(void *address);
+BOOL platform_is_contiguous(const void *address);
+unsigned long platform_contiguous_largest_free(void);
+void *platform_contiguous_grow_down(void *address, unsigned long size);
+
+/* whether the window has room for more bytes of the build's, the reserve
+left (the first time it has not said in the log) */
+static boolean pack_window_room(unsigned long more)
+{
+	static __thread boolean said;
+	unsigned long largest = platform_contiguous_largest_free();
+
+	if (largest >= more && largest - more >= PACK_WINDOW_RESERVE)
+		return TRUE;
+	if (!said)
+		platform_log("scene packs: the memory window has %lu KB free in one piece: %lu KB more for a build would leave "
+			"less than %lu KB", largest / 1024, more / 1024, (unsigned long)PACK_WINDOW_RESERVE / 1024);
+	said = TRUE;
+	return FALSE;
+}
+
+/* (the worker's) the build's blocks: their bytes now, their most at once,
+and the least the window had free in one piece meanwhile - said at the
+build's end (packs_prepare) */
+static unsigned long pack_window_held, pack_window_held_most, pack_window_free_least;
+
+static unsigned long pack_window_rounded(unsigned long size)
+{
+	return (size + PACK_WINDOW_PAGE - 1) & ~(unsigned long)(PACK_WINDOW_PAGE - 1);
+}
+
+static void pack_window_note(long change)
+{
+	unsigned long largest = platform_contiguous_largest_free();
+
+	pack_window_held += (unsigned long)change;
+	pack_window_held_most = MAX(pack_window_held_most, pack_window_held);
+	pack_window_free_least = MIN(pack_window_free_least, largest);
+}
+
+static void *pack_window_alloc(unsigned long size)
+{
+	void *data;
+
+	if (size < PACK_WINDOW_MINIMUM)
+		return NULL;
+	size = pack_window_rounded(size);
+	if (!pack_window_room(size))
+		return NULL;
+	/* (0xFFFFFFFF: anywhere; 4: PAGE_READWRITE) */
+	data = platform_contiguous_alloc(size, PACK_WINDOW_PAGE, 0xFFFFFFFFUL, 4);
+	if (data)
+		pack_window_note((long)size);
+	return data;
+}
+
+/* (scene_pack_big_grow) a block of pack_window_alloc's grown down into the
+free pages below it, its bytes moved to its new start */
+static void *pack_window_grow(void *data, unsigned long size, unsigned long new_size)
+{
+	unsigned char *grown;
+
+	if (!platform_is_contiguous(data) || new_size <= size || !pack_window_room(new_size - size))
+		return NULL;
+	grown = platform_contiguous_grow_down(data, new_size);
+	if (grown && grown != data)
+		memmove(grown, data, size);
+	if (grown)
+		pack_window_note((long)(pack_window_rounded(new_size) - pack_window_rounded(size)));
+	return grown;
+}
+
+static void pack_window_free(void *data, unsigned long size)
+{
+	if (data && platform_is_contiguous(data))
+	{
+		platform_contiguous_free(data);
+		pack_window_note(-(long)pack_window_rounded(size));
+	}
+	else
+		free(data);
+}
+
 static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned char *scratch, unsigned long scratch_size,
 	boolean only_first, boolean shared, short *left)
 {
@@ -774,20 +889,31 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 			;
 		if (index < group_count)
 		{
-			scene_pack_big_alloc = h2_level_window_alloc;
-			scene_pack_big_free = h2_level_window_free;
+			scene_pack_big_alloc = pack_window_alloc;
+			scene_pack_big_free = pack_window_free;
+			scene_pack_big_grow = pack_window_grow;
+			scene_pack_big_only = TRUE;
 		}
 		/* (a source map's tag data larger than the tag cache's free room -
 the menus' backdrop loaded beside the menus takes 8.7 MB of it - read into
 the memory window, not the C heap) */
-		scene_pack_scratch_alloc = h2_level_window_alloc;
-		scene_pack_scratch_free = h2_level_window_free;
+		scene_pack_scratch_alloc = pack_window_alloc;
+		scene_pack_scratch_free = pack_window_free;
+		pack_window_held = pack_window_held_most = 0;
+		pack_window_free_least = platform_contiguous_largest_free();
 		built = scene_pack_build_many(recipes, group_count, map, cache_files_map_directory(), paths, scratch, scratch_size,
 			&scene_packs.cancel, scene_packs_build_results);
+		if (pack_window_held_most)
+		{
+			platform_log("scene packs: %s's build: %lu KB of the memory window at most at once, %lu KB of it free in one "
+				"piece at the least", group[0]->name, pack_window_held_most / 1024, pack_window_free_least / 1024);
+		}
 		scene_pack_scratch_alloc = NULL;
 		scene_pack_scratch_free = NULL;
 		scene_pack_big_alloc = NULL;
 		scene_pack_big_free = NULL;
+		scene_pack_big_grow = NULL;
+		scene_pack_big_only = FALSE;
 		(void)built;
 		for (index = 0; index < group_count; index++)
 		{
@@ -1085,16 +1211,39 @@ static void *worker_thread(void *context)
 }
 
 /* (scene_pack_io_hook) a build's or a load's read or write done: paced in
-the tests (slow_io_pace); on the worker, paused while the game wants it to
-(a map copied to the cache partition, a network game; a prebuild also
-while the game's own reads are waiting), and a prebuild's spaced out, as
-is a build wanted now that shares the card with a map's copy */
-static void worker_io(unsigned long bytes, boolean source)
+the tests (slow_io_pace; the harness's card, HALO_IO_THROTTLE_KBPS, held for
+it as for the game's own calls); on the worker, paused while the game wants
+it to (a map copied to the cache partition, a network game; a prebuild also
+while the game's own reads are waiting), and every build's and load's reads
+and writes on the worker given the card's turns: after each GIVE_WAY_BYTES
+read or GIVE_WAY_WRITE_BYTES written a pause, then a wait while another
+thread's file call is under way or just ended
+(platform_file_foreground_busy, as a map copy's pieces wait: xbox_files.c),
+up to GIVE_WAY_WAIT_MS. The memory card serves one request at a time:
+insider.25's backdrop build from an a30.map read in place, at the card's
+full speed, held the game thread's file calls (117 looks at the maps'
+attributes, 1200 ms in one frame) and then, in one 9 MB write of its tags,
+the network thread's (which held its lock, the game thread waiting on it)
+for over 8 s - the watchdog. Each pause also counts as progress for the
+watchdog (halo_progress_heartbeat): a build moving */
+enum
 {
-	static __thread unsigned long since_yield;
+	GIVE_WAY_BYTES = 64 * 1024,
+	GIVE_WAY_WRITE_BYTES = 16 * 1024,
+	GIVE_WAY_PAUSE_MS = 2,
+	GIVE_WAY_WAIT_MS = 40
+};
+
+void platform_file_card_hold(unsigned long long bytes, int write);
+int platform_file_foreground_busy(void);
+
+static void worker_io(unsigned long bytes, boolean source, boolean write)
+{
+	static __thread unsigned long since_yield, since_give_way;
 	int cache_files_reads_pending(void);
 
 	slow_io_pace(bytes, source);
+	platform_file_card_hold(bytes, write);
 	/* (a pack read on the game thread - scene_packs_load_now at a map's
 	load - is progress, not a hang: the Vita's watchdog) */
 	if (!scene_packs_on_worker)
@@ -1113,6 +1262,22 @@ static void worker_io(unsigned long bytes, boolean source)
 		Sleep(20);
 	}
 	__atomic_store_n(&scene_packs.held, 0, __ATOMIC_RELEASE);
+	/* (every build's and load's on the worker: the card's turns - a
+	write's sooner, the card's writes as slow as 750 KB/s) */
+	since_give_way += write ? bytes * (GIVE_WAY_BYTES / GIVE_WAY_WRITE_BYTES) : bytes;
+	if (since_give_way >= GIVE_WAY_BYTES)
+	{
+		long waited = 0;
+
+		since_give_way = 0;
+		halo_progress_heartbeat();
+		Sleep(GIVE_WAY_PAUSE_MS);
+		while (!scene_packs.cancel && waited < GIVE_WAY_WAIT_MS && platform_file_foreground_busy())
+		{
+			Sleep(1);
+			waited++;
+		}
+	}
 	if (scene_packs.job.low || __atomic_load_n(&scene_packs.card_shared, __ATOMIC_ACQUIRE))
 	{
 		since_yield += bytes;
@@ -1890,6 +2055,24 @@ boolean scene_packs_recipe_covered(
 	return covered;
 }
 
+boolean scene_packs_file_current(
+	char const *name)
+{
+	struct scene_pack_slot *slot = name ? slot_find(name) : NULL;
+	struct scene_pack_info info;
+	char why[SCENE_PACK_WHY_SIZE];
+	short state;
+
+	if (!slot)
+		return FALSE;
+	state = state_get(slot);
+	if (state == _scene_pack_state_ready || state == _scene_pack_state_loaded)
+		return TRUE;
+	/* (the slot's own fields are the worker's while it checks or builds the
+	pack: its file read here into locals, and the recipe, read only) */
+	return pack_current_into(slot, &info, why, sizeof(why));
+}
+
 boolean scene_packs_load_now(
 	char const *name)
 {
@@ -1954,18 +2137,38 @@ boolean scene_packs_load_now(
 	return state_get(slot) == _scene_pack_state_loaded;
 }
 
-boolean scene_packs_textures_ready(
-	char const *name)
+/* (scene_packs_textures_ready) the bytes of a pack's pixels whose reads may be
+under way at once. Each texture cache block taken for a read evicts the
+least recently used ones, and a block still being read is evicted only once
+its read is done - under the cache lock (texture_cache_delete_block_proc). The
+live backdrop's 14 MB of pictures, all asked for in one frame, filled the
+whole cache with reads under way: each later frame's asks evicted the
+blocks begun the frame before and waited for the memory card, the menus at
+4 to 10 frames a second for five seconds (insider.25, Cass, the return
+from a multiplayer game). A few at a time, the blocks evicted are old ones
+whose reads are done, and the game thread never waits for the card */
+#define SCENE_PACK_TEXTURE_READS_BYTES (1536 * 1024)
+/* (xbox_texture_cache.c's _bitmap_cached_bit: a bitmap the texture cache
+reads; one without it has its pixels in place) */
+#define SCENE_PACK_BITMAP_CACHED_BIT 7
+#define SCENE_PACK_BITMAP_BEGUN(data) \
+	(!TEST_FLAG((data)->flags, SCENE_PACK_BITMAP_CACHED_BIT) || (data)->cache_block_index != NONE)
+
+/* each of a loaded pack's bitmaps: in, its read under way, or begun now while
+SCENE_PACK_TEXTURE_READS_BYTES allow; the bytes in and in all */
+static boolean scene_packs_textures_step(
+	struct scene_pack_slot *slot,
+	long *in_bytes,
+	long *total_bytes)
 {
 	void *_texture_cache_bitmap_get_hardware_format(struct bitmap_data *bitmap, boolean block, boolean load);
-	struct scene_pack_slot *slot = name ? slot_find(name) : NULL;
 	unsigned char *instances;
-	long count, index;
+	long count, index, reading = 0;
 	boolean ready = TRUE;
 
-	if (!slot || state_get(slot) != _scene_pack_state_loaded)
-		return FALSE;
+	*in_bytes = *total_bytes = 0;
 	instances = scene_pack_instances(slot->tags, &count);
+	/* (those under way first: the room left for new ones) */
 	for (index = 0; index < count; index++)
 	{
 		unsigned char const *instance = instances + index * TAG_INSTANCE_BYTES;
@@ -1975,17 +2178,106 @@ boolean scene_packs_textures_ready(
 			struct bitmap_group *group = bitmap_group_get((long)*(unsigned long const *)(instance + 12));
 			long bitmap;
 
-			/* (each one's read begun, if it was not: none waited for) */
 			for (bitmap = 0; bitmap < group->bitmaps.count; bitmap++)
 			{
 				struct bitmap_data *data = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap, struct bitmap_data);
 
-				if (data->pixels_size > 0 && !_texture_cache_bitmap_get_hardware_format(data, FALSE, TRUE))
+				if (data->pixels_size <= 0)
+					continue;
+				*total_bytes += data->pixels_size;
+				/* (begun before - its block taken: in, or read now; the
+				lookup touches it, so it is not the next evicted) */
+				if (SCENE_PACK_BITMAP_BEGUN(data))
+				{
+					if (_texture_cache_bitmap_get_hardware_format(data, FALSE, FALSE))
+						*in_bytes += data->pixels_size;
+					else
+					{
+						reading += data->pixels_size;
+						ready = FALSE;
+					}
+				}
+				else
 					ready = FALSE;
 			}
 		}
 	}
-	return ready;
+	if (ready)
+		return TRUE;
+	for (index = 0; index < count && reading < SCENE_PACK_TEXTURE_READS_BYTES; index++)
+	{
+		unsigned char const *instance = instances + index * TAG_INSTANCE_BYTES;
+
+		if (*(unsigned long const *)instance == BITMAP_GROUP_TAG)
+		{
+			struct bitmap_group *group = bitmap_group_get((long)*(unsigned long const *)(instance + 12));
+			long bitmap;
+
+			for (bitmap = 0; bitmap < group->bitmaps.count && reading < SCENE_PACK_TEXTURE_READS_BYTES; bitmap++)
+			{
+				struct bitmap_data *data = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap, struct bitmap_data);
+
+				if (data->pixels_size <= 0 || SCENE_PACK_BITMAP_BEGUN(data))
+					continue;
+				/* (its read begun, none waited for; in at once if it was
+				read in place) */
+				if (_texture_cache_bitmap_get_hardware_format(data, FALSE, TRUE))
+					*in_bytes += data->pixels_size;
+				/* (one the cache would not take - none begun - counts for
+				nothing) */
+				else if (data->cache_block_index != NONE)
+					reading += data->pixels_size;
+			}
+		}
+	}
+	return FALSE;
+}
+
+boolean scene_packs_textures_ready(
+	char const *name)
+{
+	struct scene_pack_slot *slot = name ? slot_find(name) : NULL;
+	long in_bytes, total_bytes;
+
+	if (!slot || state_get(slot) != _scene_pack_state_loaded)
+		return FALSE;
+	return scene_packs_textures_step(slot, &in_bytes, &total_bytes);
+}
+
+long scene_packs_textures_percent(
+	char const *name)
+{
+	struct scene_pack_slot *slot = name ? slot_find(name) : NULL;
+	unsigned char *instances;
+	long count, index;
+	long long in_bytes = 0, total_bytes = 0;
+
+	if (!slot || state_get(slot) != _scene_pack_state_loaded)
+		return -1;
+	instances = scene_pack_instances(slot->tags, &count);
+	for (index = 0; index < count; index++)
+	{
+		unsigned char const *instance = instances + index * TAG_INSTANCE_BYTES;
+
+		if (*(unsigned long const *)instance == BITMAP_GROUP_TAG)
+		{
+			void *_texture_cache_bitmap_get_hardware_format(struct bitmap_data *bitmap, boolean block, boolean load);
+			struct bitmap_group *group = bitmap_group_get((long)*(unsigned long const *)(instance + 12));
+			long bitmap;
+
+			for (bitmap = 0; bitmap < group->bitmaps.count; bitmap++)
+			{
+				struct bitmap_data *data = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap, struct bitmap_data);
+
+				if (data->pixels_size <= 0)
+					continue;
+				total_bytes += data->pixels_size;
+				if (SCENE_PACK_BITMAP_BEGUN(data) && _texture_cache_bitmap_get_hardware_format(data, FALSE, FALSE))
+					in_bytes += data->pixels_size;
+			}
+		}
+	}
+	return total_bytes ? (long)(in_bytes * 100 / total_bytes) : 100;
 }
 
 long scene_packs_tag(
@@ -2038,6 +2330,31 @@ void scene_packs_update(
 	}
 	scene_packs_update_internal();
 	game_thread_time("the frame's update", NULL, started);
+#if !defined(HALO_VITA) && !defined(HALO_RELEASE)
+	/* (tests, the harness: HALO_TEST_BUILD_FILE_PROBE=n) while a pack is
+	built, the game thread looks at a map's attributes n times a frame, as
+	insider.25's settings panel did (117 looks in one frame): with the card
+	made like the Vita's (HALO_IO_THROTTLE_KBPS), the frame-hitch and
+	frame-timing lines say how long the build's reads and writes kept it */
+	{
+		static long probes = -1;
+		short index;
+
+		if (probes < 0)
+			probes = getenv("HALO_TEST_BUILD_FILE_PROBE") ? atol(getenv("HALO_TEST_BUILD_FILE_PROBE")) : 0;
+		for (index = 0; probes > 0 && index < scene_packs.pack_count; index++)
+		{
+			if (state_get(&scene_packs.packs[index]) == _scene_pack_state_building)
+			{
+				long probe;
+
+				for (probe = 0; probe < probes; probe++)
+					GetFileAttributesA("d:\\maps\\wizard.map");
+				break;
+			}
+		}
+	}
+#endif
 }
 
 /* (the game thread) the worker's pauses: a map copied to the cache

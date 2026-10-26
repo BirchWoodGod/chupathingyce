@@ -134,6 +134,12 @@ int vita_host_wake_poll(int id)
 	return sceKernelPollSema(id, 1) < 0;
 }
 
+void vita_host_wake_delete(int id)
+{
+	if (id >= 0)
+		sceKernelDeleteSema(id);
+}
+
 void vita_host_wake_signal(int id)
 {
 	/* (past the most it refuses: the waiter has a signal already) */
@@ -247,6 +253,19 @@ void vita_host_block_free(int uid)
 {
 	if (uid >= 0)
 		sceKernelFreeMemBlock(uid);
+}
+
+/* the system's free user RAM now (the Halo 2 level builder's heap sizes
+itself by it: port/linux/game/h2_build_heap.c) */
+unsigned long vita_host_free_user_bytes(void)
+{
+	SceKernelFreeMemorySizeInfo info;
+
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	if (sceKernelGetFreeMemorySize(&info) < 0)
+		return 0;
+	return (unsigned long)info.size_user;
 }
 
 unsigned long long vita_host_time_us(void)

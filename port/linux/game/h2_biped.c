@@ -61,6 +61,11 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #undef free
 #undef realloc
 
+/* (the Vita tier: what a level's build allocates is the builder's own
+heap's, not the C heap's - h2_build_heap.h) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
@@ -2424,6 +2429,19 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 			continue;
 		}
 		biped->h2_biped_tag = h2_cache_tag_find(host->cache, 'bipd', biped_sources[b].biped);
+		/* (a campaign level has no multiplayer bipeds: its player's own -
+		the Master Chief's, the Arbiter's - stand for them, the campaign's
+		player, h2_bipeds_write) */
+		if (biped->h2_biped_tag == NONE && (b == H2_BIPED_SPARTAN || b == H2_BIPED_ELITE) &&
+			strstr(h2_cache_scenario_path(host->cache), "\\solo\\"))
+		{
+			char const *campaign = b == H2_BIPED_SPARTAN ? "objects\\characters\\masterchief\\masterchief" :
+				"objects\\characters\\dervish\\dervish";
+
+			biped->h2_biped_tag = h2_cache_tag_find(host->cache, 'bipd', campaign);
+			if (biped->h2_biped_tag != NONE)
+				snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", campaign);
+		}
 		if (biped->h2_biped_tag == NONE || !h2_cache_tag_get(host->cache, biped->h2_biped_tag, &t) ||
 			(hlmt_tag = h2_cache_reference(host->cache, t.address + 0x34)) == NONE ||
 			!h2_cache_tag_get(host->cache, hlmt_tag, &hlmt))
@@ -2677,6 +2695,43 @@ H2_ALIGN static void globals_write(struct h2_biped_host const *host, long kit_gl
 					p->look_autolevel_scale, readf(o + 0x1C));
 		}
 	}
+	/* the difficulty's scales (H2: block at 0xF8, laid out as this engine's:
+	easy, normal, heroic, legendary of each value - enemy damage, vitality,
+	shield, recharge, the friends' the same, the AI's rate of fire, errors,
+	delays, grenades, upgrades -, game_globals.c): a campaign level's, so
+	the enemies hit the player and recharge as Halo 2's do on each
+	difficulty (a multiplayer level keeps the stock ones). Taken whole when
+	its first value is enemy damage's - rising from easy to legendary */
+	if (strstr(h2_cache_scenario_path(cache), "\\solo\\") &&
+		h2_cache_block(cache, t.address + 0xF8, sizeof(struct game_globals_difficulty_information), &count, &address) &&
+		count > 0 && (g = h2_cache_at(cache, address, sizeof(struct game_globals_difficulty_information))) != NULL)
+	{
+		unsigned long field = globals + offsetof(struct game_globals, difficulty_information);
+		long own = (long)read32(host->at(c, field));
+		unsigned long block = read32(host->at(c, field + 4));
+		float easy = readf(g), legendary = readf(g + 12);
+
+		if (own > 0 && block >= host->link && easy > 0.0f && easy <= legendary && legendary < 10.0f)
+		{
+			struct game_globals_difficulty_information *d =
+				(struct game_globals_difficulty_information *)host->at(c, block - host->link);
+			short v, k;
+
+			for (v = 0; v < NUMBER_OF_GAME_DIFFICULTY_VALUES; v++)
+				for (k = 0; k < 4; k++)
+					d->values[v][k] = readf(g + 16 * v + 4 * k);
+			platform_log("h2 difficulty: Halo 2's scales (enemy damage %.2f/%.2f/%.2f/%.2f, enemy recharge %.2f/%.2f/%.2f/%.2f, "
+				"rate of fire %.2f/%.2f/%.2f/%.2f)", d->values[_game_difficulty_value_enemy_damage][0],
+				d->values[_game_difficulty_value_enemy_damage][1], d->values[_game_difficulty_value_enemy_damage][2],
+				d->values[_game_difficulty_value_enemy_damage][3], d->values[_game_difficulty_value_enemy_recharge][0],
+				d->values[_game_difficulty_value_enemy_recharge][1], d->values[_game_difficulty_value_enemy_recharge][2],
+				d->values[_game_difficulty_value_enemy_recharge][3], d->values[_game_difficulty_value_rate_of_fire][0],
+				d->values[_game_difficulty_value_rate_of_fire][1], d->values[_game_difficulty_value_rate_of_fire][2],
+				d->values[_game_difficulty_value_rate_of_fire][3]);
+		}
+		else
+			platform_log("h2 difficulty: Halo 2's block not taken (count %ld, first %.2f..%.2f)", count, easy, legendary);
+	}
 	/* falling damage (H2: block at 0x140: harmful from 0x8, to 0xC, deadly at 0x20) */
 	if (h2_cache_block(cache, t.address + 0x140, 0x4C, &count, &address) && count > 0 && (g = h2_cache_at(cache, address, 0x24)) != NULL)
 	{
@@ -2875,6 +2930,39 @@ H2_ALIGN boolean h2_bipeds_write(
 			host->reference(c, information - host->link + offsetof(struct game_globals_multiplayer_information, unit), 'bipd',
 				host->tag_id(c, bipeds->bipeds[H2_BIPED_SPARTAN].first_tag + _tag_biped));
 			platform_log("h2 bipeds: the multiplayer unit is Halo 2's Spartan");
+		}
+	}
+	/* a campaign level's player: Halo 2's, as its first starting location's
+	campaign player type says (0x2C of the scenario's starting locations,
+	0x100: 0 the Master Chief, 1 the Arbiter) - the Spartan or the Elite made
+	here, which carry Halo 2's weapons (this engine's campaign cyborg, the
+	stock player, cannot: none of its labels) */
+	if (spartan && kit_globals != NONE && strstr(h2_cache_scenario_path(host->cache), "\\solo\\") && !getenv("HALO_H2_STOCK_PLAYER"))
+	{
+		unsigned long globals = host->root_of(c, kit_globals);
+		unsigned long field = globals + offsetof(struct game_globals, player_information);
+		long count = (long)read32(host->at(c, field));
+		unsigned long information = read32(host->at(c, field + 4));
+		struct h2_cache_tag scenario;
+		long starts = 0;
+		unsigned long start_elements;
+		short type = 0, biped = H2_BIPED_SPARTAN;
+
+		if (h2_cache_tag_get(host->cache, h2_cache_scenario_tag(host->cache), &scenario) &&
+			h2_cache_block(host->cache, scenario.address + 0x100, 0x34, &starts, &start_elements) && starts > 0)
+		{
+			unsigned char const *start = h2_cache_at(host->cache, start_elements, 0x34);
+
+			type = start ? (short)read16(start + 0x2C) : 0;
+		}
+		if (type == 1 && bipeds->bipeds[H2_BIPED_ELITE].made)
+			biped = H2_BIPED_ELITE;
+		if (count > 0 && information >= host->link)
+		{
+			host->reference(c, information - host->link + offsetof(struct game_globals_player_information, player_unit), 'bipd',
+				host->tag_id(c, bipeds->bipeds[biped].first_tag + _tag_biped));
+			platform_log("h2 bipeds: the campaign's player is Halo 2's %s (campaign player type %d)",
+				biped == H2_BIPED_ELITE ? "Elite" : "Spartan", (int)type);
 		}
 	}
 	return !host->failed(c);

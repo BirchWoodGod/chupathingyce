@@ -90,6 +90,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "saved games/saved_game_files.h"
 #include "tag_files/files.h"
 #include "cache/cache_files.h"
+#include "controls_menu.h"
 #include "halo_menus.h"
 #include "../src/lang.h"
 #include "../src/p2p.h"
@@ -115,6 +116,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "networking/network_game_globals.h"
 #include "networking/network_game_manager.h"
 #include "networking/network_server_manager.h"
+#include "dedicated_server.h"
 #include "network_connection.h"
 #include "player_models.h"
 #include "game/players.h"
@@ -134,6 +136,8 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "infection.h"
 #include "map_share.h"
 #include "carnage_report.h"
+#include "latency_meter.h"
+#include "game/game.h"
 #include "cutscene/cinematics.h"
 
 #include <math.h>
@@ -144,11 +148,13 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include <string.h>
 
 #include "../../vita/include/vita_version.h"
+#include "player_cosmetics.h"
 
 /* the platform layer's */
 void platform_log(char const *format, ...);
 int setenv(const char *name, const char *value, int overwrite);
 unsigned long system_milliseconds(void);
+unsigned long long vita_host_time_us(void);
 void platform_show_message(char const *title, char const *message);
 void platform_ask_question(char const *title, char const *text);
 int platform_question_answer(void);
@@ -164,8 +170,17 @@ struct widget_instance *ui_widget_port_active_screen(short local_player_index);
 void ui_widget_port_go_back(short screen_index);
 boolean ui_widget_port_join_advertised_game(struct widget_instance *list, void const *server, boolean *widget_deleted);
 boolean transport_network_available(void);
+boolean menu_functions_forge_host(short map_index, char const *variant_file, char *why, int why_size);
 /* menu_tags.c's: a screen of the set by its widget's name (NONE: none) */
 long menu_tags_ingame_screen(char const *name);
+/* (ui_widget.c: a screen held up over a player's view; the pointer) */
+struct widget_instance *ui_widget_port_held_screen_show(short local_player_index, long tag_index, short x, short y);
+void ui_widget_port_held_screen_hide(short local_player_index);
+struct widget_instance *ui_widget_port_held_screen(short local_player_index);
+boolean ui_widget_port_pointer(short *x, short *y, boolean *held);
+void ui_widget_port_pointer_drag(boolean dragging);
+/* (flaming_helmet.c) */
+boolean flaming_helmet_player_shown(long player_index);
 extern int (*halo_test_setting_hook)(const char *variable, const char *value);
 extern volatile unsigned long halo_settings_generation;
 
@@ -265,6 +280,7 @@ enum
 	_function_h3_campaign_focus,
 	_function_h3_scene,
 	_function_settings_panel,
+	_function_settings_panel_multiplayer,
 	_function_h3_profiles_campaign,
 	_function_h3_profiles_customize,
 	_function_h3_profile_play,
@@ -394,6 +410,14 @@ enum
 	_function_h3_dialog_ok,
 	_function_h3_dialog_yes,
 	_function_h3_dialog_no,
+	_function_ce_pregame_init,
+	_function_ce_variant_next,
+	_function_ce_custom,
+	_function_h3_scoreboard_act,
+	_function_h3_scoreboard_option,
+	_function_h3_scoreboard_close,
+	_function_h3_scoreboard_page_up,
+	_function_h3_scoreboard_page_down,
 	/* (Menu style Online: CUSTOMIZATION's tabs, menus/online/customize.xml) */
 	_function_online_custom_tab_next,
 	_function_online_custom_tab_previous,
@@ -406,6 +430,26 @@ enum
 	_function_online_switch_multiplayer,
 	_function_online_switch_forge,
 	_function_online_switch_campaign,
+	/* (Menu style Online: CAMPAIGN with the current profile, no SELECT
+	PROFILE) */
+	_function_h3_profile_current,
+	/* (Menu style Online: CUSTOMIZATION's PROFILE tab) */
+	_function_online_profile_choose,
+	_function_online_profile_delete_ask,
+	/* (Menu style Online: the SERVER BROWSER's network tabs and filters) */
+	_function_online_browser_network_next,
+	_function_online_browser_network_previous,
+	_function_online_browser_filter_next,
+	_function_online_browser_filter_previous,
+	/* (Menu style Online: the lobbies' HOST SETTINGS, menus/online/host.xml) */
+	_function_online_host_multiplayer,
+	_function_online_host_forge,
+	_function_online_host_campaign,
+	_function_online_host_next,
+	_function_online_host_previous,
+	_function_online_host_edit,
+	/* (Menu style Online: CUSTOMIZATION's colour grid) */
+	_function_online_custom_grid,
 };
 
 /* in port_game_data_input_names' order */
@@ -468,12 +512,19 @@ enum
 	_input_h3_gametype_options,
 	_input_h3_carnage,
 	_input_h3_dialog,
+	_input_ce_lobby,
+	_input_ce_profile,
+	_input_h3_scoreboard,
+	_input_h3_scoreboard_options,
 	/* (Menu style Online: the main menu's version, CUSTOMIZATION's tabs) */
 	_input_online_version,
 	_input_online_custom,
 	/* (Menu style Online: the lobbies' switcher and map card) */
 	_input_online_switch,
 	_input_online_lobby,
+	/* (Menu style Online: HOST SETTINGS' rows) */
+	_input_online_host,
+	_input_h3_content_notice,
 };
 
 /* what a line of typing is for */
@@ -592,7 +643,7 @@ static struct
 	chosen (its id stays its own as the list changes). The Vitas' games
 	first, then the PCs', a header row before each group (browser_list_group:
 	two more than the games) */
-	struct p2p_lobby_entry games[P2P_LOBBY_MAXIMUM_ENTRIES + 2];
+	struct p2p_lobby_entry games[P2P_LOBBY_MAXIMUM_ENTRIES + P2P_LOBBY_MAXIMUM_OTHER_ENTRIES + 2];
 	long game_count;
 	short sort;
 	short page;
@@ -641,6 +692,9 @@ static struct
 	boolean open_system_link;
 	/* (FRIENDS' PARTY row) the PARTY screen opened at the next frame */
 	boolean open_party;
+	/* (Menu style Halo CE: FRIENDS' ADD FRIEND row) its own screen opened at
+	the next frame (menus/classic/friends.xml classic/friends/add) */
+	boolean open_classic_add;
 	/* (the Halo 3 lobby's Square on ONLINE) GAME OPTIONS opened at the next
 	frame, over the lobby */
 	boolean open_game_options;
@@ -774,6 +828,27 @@ static struct widget_instance *screen_of(struct widget_instance *widget)
 port's text is (a translation's, lang.h, and the game list's), made the
 game's UTF-16 (halo_menus_utf16); at most 480 characters (Forge's controls
 are the longest) */
+static void h3_dialog_text_wrapped(struct widget_instance *widget, char const *text);
+
+/* (Menu style Halo CE's FRIENDS, PARTY, ADD FRIEND and INVITE FRIENDS:
+menus/classic/friends.xml, ce/<screen>/) whether a text box is one of
+theirs, whose text is broken into lines that fit its width - their field is
+narrower than the Halo 3 set's lines */
+static boolean classic_text_wraps(struct widget_instance *widget)
+{
+	static char const *const prefixes[] = { "pc\\ce\\friends\\", "pc\\ce\\party\\", "pc\\ce\\add\\",
+		"pc\\ce\\invite\\" };
+	char const *name = widget->definition_tag_index != NONE ? tag_get_name(widget->definition_tag_index) : NULL;
+	int index;
+
+	for (index = 0; name && index < (int)NUMBEROF(prefixes); index++)
+	{
+		if (!strncmp(name, prefixes[index], strlen(prefixes[index])))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static void text_show(struct widget_instance *widget, char const *text)
 {
 	unsigned short characters[481];
@@ -781,6 +856,11 @@ static void text_show(struct widget_instance *widget, char const *text)
 
 	if (!widget || widget->type != _ui_widget_type_text_box)
 		return;
+	if (classic_text_wraps(widget))
+	{
+		h3_dialog_text_wrapped(widget, text ? text : "");
+		return;
+	}
 	length = halo_menus_utf16(text ? text : "", characters, (long)NUMBEROF(characters));
 	widget->parameters.text_box.text = ui_widget_realloc(widget->parameters.text_box.text,
 		(word)(length * sizeof(wchar_t)), __FILE__, __LINE__);
@@ -1049,6 +1129,64 @@ static char const *const h3_level_names[NUMBER_OF_SINGLE_PLAYER_LEVELS] =
 	"Assault on the Control Room", "343 Guilty Spark", "The Library", "Two Betrayals", "Keyes", "The Maw",
 };
 static char const *const h3_difficulty_names[4] = { "Easy", "Normal", "Heroic", "Legendary" };
+/* (port) with a Halo content folder (mcc_content.h), each mission whose map
+it has is MCC's own campaign map, as the mods' (custom_edition_mods.c),
+else the Xbox's: played on this machine alone, every one open (they keep
+no profile progress), saved in the custom campaign maps' save,
+savegame_custom.bin. Looked at as the lobby opens (h3_mcc_levels_find) */
+static char const *const h3_mcc_level_paths[NUMBER_OF_SINGLE_PLAYER_LEVELS] =
+{
+	"mods\\mcc_a10", "mods\\mcc_a30", "mods\\mcc_a50", "mods\\mcc_b30", "mods\\mcc_b40",
+	"mods\\mcc_c10", "mods\\mcc_c20", "mods\\mcc_c40", "mods\\mcc_d20", "mods\\mcc_d40",
+};
+boolean game_state_set_persistent_storage_custom(boolean custom);
+boolean custom_edition_cache_playable(char const *map_name);
+
+static boolean h3_mcc_levels[NUMBER_OF_SINGLE_PLAYER_LEVELS];
+static boolean h3_mcc_any;
+
+/* which missions the Halo content folder has (as the loader takes them) */
+static void h3_mcc_levels_find(void)
+{
+	short level;
+
+	h3_mcc_any = FALSE;
+	for (level = 0; level < NUMBER_OF_SINGLE_PLAYER_LEVELS; level++)
+	{
+		h3_mcc_levels[level] = halo_content_library_found() && custom_edition_cache_playable(h3_mcc_level_paths[level]);
+		h3_mcc_any |= h3_mcc_levels[level];
+	}
+	if (h3_mcc_any)
+		platform_log("menus: h3 campaign: the missions of the Halo content folder are MCC's");
+}
+
+static boolean h3_mcc_campaign(void)
+{
+	return h3_mcc_any;
+}
+
+static boolean h3_mcc_level(short level)
+{
+	return h3_mcc_levels[PIN(level, 0, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1)];
+}
+
+/* the mission's level name: MCC's own, else the Xbox level's */
+static char const *h3_level_path(short level)
+{
+	level = (short)PIN(level, 0, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1);
+	return h3_mcc_levels[level] ? h3_mcc_level_paths[level] : h3_level_paths[level];
+}
+
+/* whether the mission can be played (map_checks.c; MCC's own: found as the
+lobby opened), `why` not */
+static short h3_mission_check(short level, char *why, long why_size)
+{
+	if (!h3_mcc_level(level))
+		return map_check(h3_level_paths[level], why, why_size);
+	if (why && why_size > 0)
+		why[0] = 0;
+	return _map_check_playable;
+}
 
 /* ---- ad hoc play in the Halo 3 lobbies (the multiplayer lobby's AD HOC,
 the campaign lobby's AD HOC CO-OP). Choosing it switches the connection to
@@ -1248,6 +1386,9 @@ static short h3_campaign_unlocked(void)
 	struct player_profile profile;
 	short level = NONE, difficulty;
 
+	/* (MCC's own: all ten, which keep no profile progress) */
+	if (h3_mcc_campaign())
+		return NUMBER_OF_SINGLE_PLAYER_LEVELS;
 	if (h3_profile(&profile))
 		player_profile_get_highest_completed_solo_level(&profile, &level, &difficulty);
 	return (short)PIN(level + 2, 1, NUMBER_OF_SINGLE_PLAYER_LEVELS);
@@ -1312,7 +1453,7 @@ static void h3_mission_title_update(struct widget_instance *widget)
 	short level;
 
 	for (level = 0; level < NUMBER_OF_SINGLE_PLAYER_LEVELS && map; level++)
-		if (!_stricmp(map, h3_level_paths[level]))
+		if (!_stricmp(map, h3_level_paths[level]) || !_stricmp(map, h3_mcc_level_paths[level]))
 			name = T(h3_level_names[level]);
 	if (!name)
 	{
@@ -1329,7 +1470,10 @@ was chosen since, after */
 static void h3_campaign_initialize(void)
 {
 	struct player_profile profile;
-	short unlocked = h3_campaign_unlocked();
+	short unlocked;
+
+	h3_mcc_levels_find();
+	unlocked = h3_campaign_unlocked();
 
 	if (!h3_campaign.initialized || h3_campaign.profile_index != player_ui_get_active_player_profile_index(0))
 	{
@@ -1348,9 +1492,14 @@ static void h3_campaign_initialize(void)
 	{
 		boolean corrupted = FALSE;
 
+		/* (MCC's own: the custom campaign maps' save, which an MCC mission
+		on its difficulty resumes) */
+		boolean previous = game_state_set_persistent_storage_custom(h3_mcc_campaign());
+
 		h3_campaign.saved_map[0] = 0;
 		h3_campaign.saved = game_state_test_persistent_storage(h3_campaign.saved_map, &h3_campaign.saved_difficulty,
 			&corrupted) && !corrupted;
+		game_state_set_persistent_storage_custom(previous);
 		h3_campaign.damaged = corrupted;
 		if (corrupted)
 			platform_log("menus: h3 campaign: the saved game is damaged: it can't be loaded");
@@ -1407,7 +1556,7 @@ static void h3_missions_why(struct widget_instance *list)
 	}
 	if (focused < 0 || focused >= NUMBER_OF_SINGLE_PLAYER_LEVELS)
 		return;
-	playable = map_check(h3_level_paths[focused], why, sizeof(why)) == _map_check_playable;
+	playable = h3_mission_check(focused, why, sizeof(why)) == _map_check_playable;
 	if ((found = named(screen, "mission_text")) != NULL)
 		widget_instance_set_visibility_recursive(found, playable);
 	if ((found = named(screen, "mission_why")) != NULL)
@@ -1468,6 +1617,8 @@ static void h3_campaign_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas on your Wi-Fi."));
 	else if (h3_campaign.network == _h3_campaign_adhoc)
 		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas near you."));
+	else if (h3_mcc_level(h3_campaign.level))
+		snprintf(text, sizeof(text), "%s", T("MCC files, on this PS Vita alone. Sound effects only for now."));
 	else
 		snprintf(text, sizeof(text), "%s", T("This party is local to this PS Vita."));
 	/* (the mission's level cannot be played: why; START GAME then says it
@@ -1475,8 +1626,10 @@ static void h3_campaign_update(struct widget_instance *widget)
 	{
 		char why[160];
 
-		if (map_check(h3_level_paths[h3_campaign.level], why, sizeof(why)) != _map_check_playable)
+		if (h3_mission_check(h3_campaign.level, why, sizeof(why)) != _map_check_playable)
 			snprintf(text, sizeof(text), "%s", why);
+		else if (h3_mcc_level(h3_campaign.level) && h3_campaign.network != _h3_campaign_local)
+			snprintf(text, sizeof(text), "%s", T("MCC missions play on this machine alone: LOCAL."));
 	}
 	text_show(named(screen, "ready_sub"), text);
 	snprintf(text, sizeof(text), "%s: %s", T("MISSION"), T(h3_level_names[h3_campaign.level]));
@@ -1492,7 +1645,7 @@ static void h3_campaign_update(struct widget_instance *widget)
 		/* (co-op starts the level at its start, the saved game left as it is) */
 		boolean coop = h3_campaign.network != _h3_campaign_local;
 		boolean same_level = !coop && h3_campaign.saved &&
-			!_stricmp(h3_campaign.saved_map, h3_level_paths[h3_campaign.level]);
+			!_stricmp(h3_campaign.saved_map, h3_level_path(h3_campaign.level));
 		boolean resumes = same_level && h3_campaign.saved_difficulty == h3_campaign.difficulty;
 		struct widget_instance *warning = named(screen, "warning");
 
@@ -1594,6 +1747,12 @@ static boolean h3_campaign_host(struct widget_instance *widget, struct event_rec
 
 	if (h3_campaign.network == _h3_campaign_local)
 		return FALSE;
+	/* (MCC's own missions are never hosted, as no mod's map is) */
+	if (h3_mcc_level(h3_campaign.level))
+	{
+		platform_log("menus: h3 campaign: co-op not hosted: MCC missions play on this machine alone");
+		return FALSE;
+	}
 	platform_log("menus: h3 campaign: host co-op %s on %s (%s)", level, h3_difficulty_names[h3_campaign.difficulty],
 		h3_campaign.network == _h3_campaign_online ? "online" : h3_campaign.network == _h3_campaign_adhoc ? "ad hoc" :
 		"system link");
@@ -1666,6 +1825,34 @@ static struct
 	none, which kept and cut back to left the main menu in the void,
 	insider.21) */
 	boolean ring_flown;
+	/* the live backdrop's camera shown now (shown_valid: one is), so that
+	a screen whose camera is elsewhere fades through black to it: the whole
+	screen faded out (menu_functions_fade_draw, over the menus) with the old
+	camera, the new one put in once it is black (fade_held, until
+	fade_until: vita_host_time_us), and faded in (fade_phase, from
+	fade_start) */
+	boolean shown_valid;
+	char shown_point[32];
+	real shown_camera[5];
+	real shown_field_of_view;
+	boolean fade_held;
+	unsigned long long fade_until;
+	short fade_phase;
+	unsigned long long fade_start;
+	/* a screen opened at black (menu_functions_screen_open_deferred): what
+	to open, and its scene then put in at once (the fade in after) */
+	boolean open_pending;
+	long open_tag;
+	short open_local_player;
+	long open_invoking_tag;
+	long open_focus_parent_tag;
+	short open_focus_index;
+	boolean open_back;
+	boolean opening;
+	boolean cut_next;
+	/* (opened at black: held black until its scene is made, then in) */
+	boolean loading;
+	unsigned long long loading_since;
 } h3_scenes;
 
 static void h3_scene_keep_ring(void);
@@ -1816,6 +2003,52 @@ void menu_functions_scenes_refresh(void)
 		active = ui_widget_port_active_screen(index);
 	if (active)
 		h3_scene_request(active);
+}
+
+/* a camera point's orientation for a camera looking along forward, up its
+up: camera_set reads a point's yaw, pitch and roll as the game's euler
+angles (matrix4x3_rotation_from_angles: its pitch turns about the world's
+y, not the camera's right, and its roll follows), not as a heading and an
+elevation: a scene's "yaw pitch" (heading, elevation above level, the
+camera saves' forward) written as they are looks level, and leaned, along
+the world's y (a camera at yaw 90 with pitch 25 looked level and rolled
+25 degrees); turned into the euler angles of that forward and a level up,
+the camera looks where the scene says (and where menu_scene_objects.c
+places its characters) */
+static void h3_scene_point_orient(struct scenario_cutscene_camera_point *point, real_vector3d const *forward,
+	real_vector3d const *up)
+{
+	/* (the matrix's rows forward, left (up x forward) and up:
+	matrix4x3_rotation_to_angles) */
+	real left_i = up->j * forward->k - up->k * forward->j;
+	real cosine_pitch;
+
+	point->orientation.pitch = (real)-asin(PIN(up->i, -1.f, 1.f));
+	cosine_pitch = (real)cos(point->orientation.pitch);
+	if (cosine_pitch > 0.0001f)
+	{
+		point->orientation.roll = (real)atan2(-up->j / cosine_pitch, up->k / cosine_pitch);
+		point->orientation.yaw = (real)atan2(-left_i / cosine_pitch, forward->i / cosine_pitch);
+	}
+	else
+	{
+		point->orientation.roll = 0.f;
+		point->orientation.yaw = (real)atan2(forward->j, forward->i);
+	}
+}
+
+/* the same for a heading and an elevation (radians), its up level */
+static void h3_scene_point_orient_angles(struct scenario_cutscene_camera_point *point, real yaw, real pitch)
+{
+	real_vector3d forward, up;
+
+	forward.i = (real)(cos(yaw) * cos(pitch));
+	forward.j = (real)(sin(yaw) * cos(pitch));
+	forward.k = (real)sin(pitch);
+	up.i = (real)(-sin(pitch) * cos(yaw));
+	up.j = (real)(-sin(pitch) * sin(yaw));
+	up.k = (real)cos(pitch);
+	h3_scene_point_orient(point, &forward, &up);
 }
 
 static struct scenario_cutscene_camera_point *h3_scene_point(char const *name)
@@ -2003,10 +2236,222 @@ int menu_functions_prebuild_settled(void)
 	return TRUE;
 }
 
+/* the fade between two of the live backdrop's spots: the whole screen,
+the menus with the backdrop, out to black over H3_SCENE_FADE_OUT_US (the
+old camera behind), the new camera put in, then in over
+H3_SCENE_FADE_IN_US - each frame's black a full-screen quad over
+everything (menu_functions_fade_draw, interface.c's overlays: draw_quad,
+the letterbox's, no shader of its own), eased, at the frame rate, not the
+ticks'. A screen opened from the menus whose camera is elsewhere is not
+opened at once (menu_functions_screen_open_deferred, B's too): the old
+screen stays and fades out, the new one is opened at black, its scene put
+in and made (packs, textures, poses: menu_scene_objects_ready), black held
+till then, and only then faded in; the pad is let go meanwhile. HALO_MENU_FADE=0: cut at once, as before */
+#define H3_SCENE_FADE_OUT_US 250000ULL
+#define H3_SCENE_FADE_IN_US 350000ULL
+/* (a screen opened at black: black held at least this long - a frame or
+two drawn with it, the camera cut -, and at most this long for its scene) */
+#define H3_SCENE_LOAD_LEAST_US 60000ULL
+#define H3_SCENE_LOAD_MOST_US 6000000ULL
+int menu_scene_objects_ready(void);
+void ui_widget_port_focus_child_by_index(long focused_child_parent_widget_tag, struct widget_instance *widget,
+	short focused_child_index);
+
+enum
+{
+	_h3_scene_fade_none,
+	_h3_scene_fade_out,
+	_h3_scene_fade_in,
+};
+
+static boolean h3_scene_fade_enabled(void)
+{
+	char const *setting = getenv("HALO_MENU_FADE");
+
+	return !(setting && *setting && (!strcmp(setting, "0") || !_stricmp(setting, "false")));
+}
+
+/* whether the scene taken goes to another of the backdrop's spots than the
+one shown (then it fades) */
+static boolean h3_scene_moves_backdrop(void)
+{
+	short index;
+
+	if (!h3_scenes.shown_valid || h3_scenes.ring || !h3_scenes.has_camera || !menu_backdrop_active() ||
+		!h3_scene_fade_enabled())
+	{
+		return FALSE;
+	}
+	if (strcmp(h3_scenes.point, h3_scenes.shown_point) || h3_scenes.field_of_view != h3_scenes.shown_field_of_view)
+		return TRUE;
+	for (index = 0; index < 5; index++)
+	{
+		if (h3_scenes.camera[index] != h3_scenes.shown_camera[index])
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void h3_scene_apply(void);
+real menu_functions_fade_alpha(void);
+
+/* (ui_widget.c, a screen about to open) a screen whose live backdrop's
+camera is elsewhere than the one shown: not opened now - the old screen
+stays and fades to black, and it opens at black (menu_functions_scenes_update),
+its camera put in then, and fades in: no frame of it before the black.
+One at a time: another asked for meanwhile is let go (no double opens). TRUE
+when it waits */
+int menu_functions_screen_open_deferred(long tag_index, short local_player_index, long invoking_widget_tag,
+	long focused_child_parent_widget_tag, short focused_child_index);
+
+/* (ui_widget.c, B: back to the screen behind) the same, the screen behind
+opened at black with the focus it had */
+int menu_functions_screen_back_deferred(long tag_index, short local_player_index, long focused_child_parent_widget_tag,
+	short focused_child_index)
+{
+	if (!menu_functions_screen_open_deferred(tag_index, local_player_index, NONE, focused_child_parent_widget_tag,
+		focused_child_index))
+	{
+		return FALSE;
+	}
+	h3_scenes.open_back = TRUE;
+	return TRUE;
+}
+
+/* (ui_widget.c's events) the pad let go while a screen opens at black */
+int menu_functions_fade_input_held(void)
+{
+	/* (the live background's way in: menu_backdrop.c) */
+	int menu_backdrop_input_held(void);
+
+	return h3_scenes.open_pending || h3_scenes.loading || menu_backdrop_input_held();
+}
+
+int menu_functions_screen_open_deferred(long tag_index, short local_player_index, long invoking_widget_tag,
+	long focused_child_parent_widget_tag, short focused_child_index)
+{
+	struct halo_menus const *menus;
+	char const *tag_name, *backdrop = NULL;
+	char point[32];
+	float values[7];
+	int count, used = 0;
+	long index;
+
+	if (h3_scenes.opening || !halo_menu_style_halo3() || !menu_backdrop_active() || !halo_main_menu_loaded() ||
+		!h3_scene_fade_enabled())
+	{
+		return FALSE;
+	}
+	if (h3_scenes.open_pending)
+		return TRUE;
+	if (!h3_scenes.shown_valid || !(menus = halo_menus_load()) ||
+		!(tag_name = tag_get_name(tag_index)) || strncmp(tag_name, "pc\\", 3))
+	{
+		return FALSE;
+	}
+	tag_name += 3;
+	for (index = 0; index < menus->widget_count && !backdrop; index++)
+	{
+		struct halo_menu_widget const *widget = &menus->widgets[index];
+		char const *a = widget->name, *b = tag_name;
+
+		if (!widget->backdrop || !a)
+			continue;
+		while (*a && *b && (*a == *b || (*a == '/' && *b == '\\')))
+			a++, b++;
+		if (!*a && !*b)
+			backdrop = widget->backdrop;
+	}
+	if (!backdrop || sscanf(backdrop, "%31s%n", point, &used) != 1)
+		return FALSE;
+	count = sscanf(backdrop + used, "%f %f %f %f %f %f %f", &values[0], &values[1], &values[2], &values[3], &values[4],
+		&values[5], &values[6]);
+	if (count >= 5 && !strcmp(point, h3_scenes.shown_point) && values[0] == h3_scenes.shown_camera[0] &&
+		values[1] == h3_scenes.shown_camera[1] && values[2] == h3_scenes.shown_camera[2] &&
+		values[3] == h3_scenes.shown_camera[3] && values[4] == h3_scenes.shown_camera[4])
+	{
+		return FALSE;
+	}
+	h3_scenes.open_pending = TRUE;
+	h3_scenes.open_back = FALSE;
+	h3_scenes.open_tag = tag_index;
+	h3_scenes.open_local_player = local_player_index;
+	h3_scenes.open_invoking_tag = invoking_widget_tag;
+	h3_scenes.open_focus_parent_tag = focused_child_parent_widget_tag;
+	h3_scenes.open_focus_index = focused_child_index;
+	{
+		real black = menu_functions_fade_alpha();
+
+		h3_scenes.fade_phase = _h3_scene_fade_out;
+		h3_scenes.fade_start = vita_host_time_us() - (unsigned long long)(black * (real)H3_SCENE_FADE_OUT_US);
+		h3_scenes.fade_until = h3_scenes.fade_start + H3_SCENE_FADE_OUT_US;
+	}
+	platform_log("menus: h3 scene: %s opens at black (the old screen fading out)", tag_get_name(tag_index));
+	return TRUE;
+}
+
+/* how black the screen is now, 0 to 1 (eased: smoothstep) */
+real menu_functions_fade_alpha(void)
+{
+	unsigned long long now = vita_host_time_us();
+	real amount;
+
+	if (h3_scenes.fade_phase == _h3_scene_fade_none)
+		return 0.f;
+	if (!halo_main_menu_loaded())
+	{
+		h3_scenes.fade_phase = _h3_scene_fade_none;
+		return 0.f;
+	}
+	if (h3_scenes.fade_phase == _h3_scene_fade_out && h3_scenes.loading)
+		return 1.f;
+	if (h3_scenes.fade_phase == _h3_scene_fade_out)
+	{
+		amount = now <= h3_scenes.fade_start ? 0.f : (real)(now - h3_scenes.fade_start) / (real)H3_SCENE_FADE_OUT_US;
+		amount = PIN(amount, 0.f, 1.f);
+	}
+	else
+	{
+		amount = now <= h3_scenes.fade_start ? 0.f : (real)(now - h3_scenes.fade_start) / (real)H3_SCENE_FADE_IN_US;
+		if (amount >= 1.f)
+		{
+			h3_scenes.fade_phase = _h3_scene_fade_none;
+			return 0.f;
+		}
+		amount = 1.f - PIN(amount, 0.f, 1.f);
+	}
+	return amount * amount * (3.f - 2.f * amount);
+}
+
+/* (interface.c's full-screen overlays, last: over the 3D and the menus)
+the fade's black */
+void menu_functions_fade_draw(void)
+{
+	void draw_quad(rectangle2d *rectangle, pixel32 color);
+	/* (and the live background's way in and out, a game left, the
+	main menu held black till it is up: menu_backdrop.c) */
+	real menu_backdrop_fade_alpha(void);
+	void menu_backdrop_fade_line_draw(void);
+	real alpha = MAX(menu_functions_fade_alpha(), menu_backdrop_fade_alpha());
+	rectangle2d bounds;
+	unsigned long level;
+
+	if (alpha <= 0.f)
+		return;
+	level = (unsigned long)(alpha * 255.f + 0.5f);
+	if (level > 255)
+		level = 255;
+	/* (well past the screen on every side: the interface's coordinates are
+	the 4:3 menus' on a wide screen, the display's edges outside them) */
+	bounds.x0 = bounds.y0 = -2048;
+	bounds.x1 = bounds.y1 = 4096;
+	draw_quad(&bounds, (pixel32)(level << 24));
+	menu_backdrop_fade_line_draw();
+}
+
 void menu_functions_scenes_update(void)
 {
-	struct scenario_cutscene_camera_point *point;
-	char command[96];
+	boolean taken;
 
 	h3_prebuild_update();
 
@@ -2018,12 +2463,131 @@ void menu_functions_scenes_update(void)
 		h3_scenes.ring_asleep = FALSE;
 		platform_log("menus: h3 scene: the scenes are off now: the ring's own flight");
 	}
-	if (!__atomic_exchange_n(&h3_scenes.pending, 0, __ATOMIC_ACQUIRE))
+	taken = __atomic_exchange_n(&h3_scenes.pending, 0, __ATOMIC_ACQUIRE);
+	/* (a screen to open at black: the old one faded out under it, now
+	opened - its scene then put in at once and faded in) */
+	if (h3_scenes.open_pending)
+	{
+		if (!halo_main_menu_loaded())
+		{
+			h3_scenes.open_pending = FALSE;
+			h3_scenes.loading = FALSE;
+			h3_scenes.fade_phase = _h3_scene_fade_none;
+			return;
+		}
+		if (vita_host_time_us() < h3_scenes.fade_until)
+			return;
+		struct widget_instance *opened;
+
+		h3_scenes.open_pending = FALSE;
+		h3_scenes.cut_next = TRUE;
+		h3_scenes.opening = TRUE;
+		opened = ui_widget_load_by_name_or_tag(NULL, h3_scenes.open_tag, NULL, h3_scenes.open_local_player,
+			h3_scenes.open_invoking_tag, h3_scenes.open_back ? NONE : h3_scenes.open_focus_parent_tag,
+			h3_scenes.open_back ? NONE : h3_scenes.open_focus_index);
+		if (!opened)
+			platform_log("menus: h3 scene: the screen faded to did not open");
+		else if (h3_scenes.open_back)
+		{
+			platform_log("menus: h3 scene: back, focus %d of %s", h3_scenes.open_focus_index,
+				h3_scenes.open_focus_parent_tag != NONE ? tag_get_name(h3_scenes.open_focus_parent_tag) : "none");
+			ui_widget_port_focus_child_by_index(h3_scenes.open_focus_parent_tag, opened, h3_scenes.open_focus_index);
+		}
+		h3_scenes.opening = FALSE;
+		/* (its scene, asked for as it was made: at once; black held while
+		it is made - packs, textures, poses -, then the fade in) */
+		taken = __atomic_exchange_n(&h3_scenes.pending, 0, __ATOMIC_ACQUIRE) || taken;
+		if (taken)
+		{
+			h3_scene_apply();
+			h3_scenes.cut_next = FALSE;
+		}
+		h3_scenes.loading = TRUE;
+		h3_scenes.loading_since = vita_host_time_us();
+		return;
+	}
+	/* (black held till the screen opened at black has its scene made) */
+	if (h3_scenes.loading)
+	{
+		unsigned long long now = vita_host_time_us();
+
+		if (taken || h3_scenes.cut_next)
+		{
+			h3_scenes.cut_next = FALSE;
+			h3_scene_apply();
+			h3_scenes.loading_since = now;
+			return;
+		}
+		if (halo_main_menu_loaded() && now - h3_scenes.loading_since < H3_SCENE_LOAD_MOST_US &&
+			(now - h3_scenes.loading_since < H3_SCENE_LOAD_LEAST_US || !menu_scene_objects_ready()))
+		{
+			return;
+		}
+		platform_log("menus: h3 scene: %s ready at black after %.1f ms, fading in", h3_scenes.screen,
+			(double)(now - h3_scenes.loading_since) / 1000.0);
+		h3_scenes.loading = FALSE;
+		h3_scenes.fade_phase = _h3_scene_fade_in;
+		h3_scenes.fade_start = now;
+		return;
+	}
+	/* (fading out: the new camera put in once black - the latest screen's,
+	one asked for meanwhile replacing it -, then faded in) */
+	if (h3_scenes.fade_held)
+	{
+		if (!halo_main_menu_loaded())
+		{
+			h3_scenes.fade_held = FALSE;
+			h3_scenes.fade_phase = _h3_scene_fade_none;
+			h3_scenes.shown_valid = FALSE;
+			return;
+		}
+		if (vita_host_time_us() < h3_scenes.fade_until)
+			return;
+		h3_scenes.fade_held = FALSE;
+		h3_scene_apply();
+		h3_scenes.fade_phase = _h3_scene_fade_in;
+		h3_scenes.fade_start = vita_host_time_us();
+		return;
+	}
+	if (!taken)
 		return;
 	/* (the main menu gone meanwhile: a level loading, a network game's
 	map; a network game's lobby at the main menu keeps its scenes) */
 	if (!halo_main_menu_loaded())
+	{
+		h3_scenes.shown_valid = FALSE;
 		return;
+	}
+	if (h3_scenes.cut_next)
+	{
+		h3_scenes.cut_next = FALSE;
+		h3_scene_apply();
+		return;
+	}
+	if (h3_scene_moves_backdrop())
+	{
+		unsigned long long now = vita_host_time_us();
+		real black = menu_functions_fade_alpha();
+
+		/* (from the black there is: a fade in under way turned back) */
+		h3_scenes.fade_held = TRUE;
+		h3_scenes.fade_phase = _h3_scene_fade_out;
+		h3_scenes.fade_start = now - (unsigned long long)(black * (real)H3_SCENE_FADE_OUT_US);
+		h3_scenes.fade_until = h3_scenes.fade_start + H3_SCENE_FADE_OUT_US;
+		platform_log("menus: h3 scene: %s: fading the backdrop out to its new spot", h3_scenes.screen);
+		return;
+	}
+	h3_scene_apply();
+}
+
+/* the scene taken put in: ui.map's ring flight, or its camera written into
+its point and cut to, with who stands there */
+static void h3_scene_apply(void)
+{
+	struct scenario_cutscene_camera_point *point;
+	char command[96];
+
+	h3_scenes.shown_valid = FALSE;
 	if (h3_scenes.ring)
 	{
 		if (h3_scenes.ring_asleep)
@@ -2050,9 +2614,8 @@ void menu_functions_scenes_update(void)
 		point->position.x = h3_scenes.camera[0];
 		point->position.y = h3_scenes.camera[1];
 		point->position.z = h3_scenes.camera[2];
-		point->orientation.yaw = h3_scenes.camera[3] * (real)(3.14159265358979 / 180.0);
-		point->orientation.pitch = h3_scenes.camera[4] * (real)(3.14159265358979 / 180.0);
-		point->orientation.roll = 0.f;
+		h3_scene_point_orient_angles(point, h3_scenes.camera[3] * (real)(3.14159265358979 / 180.0),
+			h3_scenes.camera[4] * (real)(3.14159265358979 / 180.0));
 		/* (camera_set reads it: 0 for the game's own) */
 		point->field_of_view = h3_scenes.field_of_view * (real)(3.14159265358979 / 180.0);
 	}
@@ -2061,11 +2624,33 @@ void menu_functions_scenes_update(void)
 		h3_scene_keep_ring();
 	/* (who stands there: menu_scene_objects.c, which makes them before the
 	tick) */
-	menu_scene_objects_want(h3_scenes.screen, h3_scenes.has_objects ? h3_scenes.objects : NULL, TRUE,
-		point->position.x, point->position.y, point->position.z, point->orientation.yaw, point->orientation.pitch);
+	{
+		/* (the characters in the camera's frame: its heading and elevation) */
+		real yaw = h3_scenes.camera[3] * (real)(3.14159265358979 / 180.0);
+		real pitch = h3_scenes.camera[4] * (real)(3.14159265358979 / 180.0);
+
+		if (!h3_scenes.has_camera)
+		{
+			real_vector3d forward, up;
+
+			vectors3d_from_euler_angles3d(&forward, &up, &point->orientation);
+			yaw = (real)atan2(forward.j, forward.i);
+			pitch = (real)atan2(forward.k, sqrt(forward.i * forward.i + forward.j * forward.j));
+		}
+		menu_scene_objects_want(h3_scenes.screen, h3_scenes.has_objects ? h3_scenes.objects : NULL, TRUE,
+			point->position.x, point->position.y, point->position.z, yaw, pitch);
+	}
 	main_request_host_command_from("(sleep -1 ring_loop)", "menu scene");
 	snprintf(command, sizeof(command), "(camera_set %s %ld)", h3_scenes.point, h3_scenes.ticks);
 	main_request_host_command_from(command, "menu scene");
+	/* (the backdrop's spot shown now: another screen's elsewhere fades) */
+	if (h3_scenes.has_camera && menu_backdrop_active())
+	{
+		h3_scenes.shown_valid = TRUE;
+		snprintf(h3_scenes.shown_point, sizeof(h3_scenes.shown_point), "%s", h3_scenes.point);
+		memcpy(h3_scenes.shown_camera, h3_scenes.camera, sizeof(h3_scenes.shown_camera));
+		h3_scenes.shown_field_of_view = h3_scenes.field_of_view;
+	}
 	h3_scenes.ring_asleep = TRUE;
 	{
 		char field_of_view[40] = "";
@@ -2074,8 +2659,9 @@ void menu_functions_scenes_update(void)
 			snprintf(field_of_view, sizeof(field_of_view), ", field of view %.0f", h3_scenes.field_of_view);
 		platform_log("menus: h3 scene: %s: camera point %s at %.2f %.2f %.2f, yaw %.1f pitch %.1f, over %ld ticks%s",
 			h3_scenes.screen, h3_scenes.point, point->position.x, point->position.y, point->position.z,
-			point->orientation.yaw * (real)(180.0 / 3.14159265358979),
-			point->orientation.pitch * (real)(180.0 / 3.14159265358979), h3_scenes.ticks, field_of_view);
+			h3_scenes.has_camera ? h3_scenes.camera[3] : point->orientation.yaw * (real)(180.0 / 3.14159265358979),
+			h3_scenes.has_camera ? h3_scenes.camera[4] : point->orientation.pitch * (real)(180.0 / 3.14159265358979),
+			h3_scenes.ticks, field_of_view);
 	}
 }
 
@@ -2085,7 +2671,6 @@ static void h3_scene_keep_ring(void)
 {
 	struct scenario_cutscene_camera_point *point = h3_scene_point("settings");
 	struct observer_result const *camera = observer_get_camera(0);
-	real horizontal;
 
 	h3_scenes.ring_kept = FALSE;
 	if (!point || !camera)
@@ -2104,11 +2689,8 @@ static void h3_scene_keep_ring(void)
 			camera->position.z);
 		return;
 	}
-	horizontal = (real)sqrt(camera->forward.i * camera->forward.i + camera->forward.j * camera->forward.j);
 	point->position = camera->position;
-	point->orientation.yaw = (real)atan2(camera->forward.j, camera->forward.i);
-	point->orientation.pitch = (real)atan2(camera->forward.k, horizontal);
-	point->orientation.roll = 0.f;
+	h3_scene_point_orient(point, &camera->forward, &camera->up);
 	h3_scenes.ring_kept = TRUE;
 }
 
@@ -2744,9 +3326,14 @@ static char const *h3_buttons(char const *text)
 		{
 			char const *word = T(playstation[index]);
 			size_t word_length = strlen(word);
-			char after = text[word_length];
+			char after;
 
-			if (!strncmp(text, word, word_length) && !isalpha((unsigned char)after) && !(after & 0x80))
+			/* (the byte after the word is read only when the text holds the word: past a shorter text's
+			end it was a read beyond the string) */
+			if (strncmp(text, word, word_length))
+				continue;
+			after = text[word_length];
+			if (!isalpha((unsigned char)after) && !(after & 0x80))
 			{
 				char const *name = names == keyboard && index < 1 ? T(names[index]) : names[index];
 				int name_length = (int)strlen(name);
@@ -3249,9 +3836,11 @@ static void h3_mp_lobby_update(struct widget_instance *widget)
 	/* (Halo 3's: "Slayer on Valhalla") */
 	snprintf(text, sizeof(text), T("%s on %s"), h3_mp_gametype_name(), h3_mp_map_name());
 	text_show(named(screen, "caption"), text);
-	/* ("1 Player (16 max)": the most players a game of that network takes) */
-	maximum = h3_mp.network == _h3_network_offline ? 4 : h3_mp.network != _h3_network_online ? 16 :
-		(int)PIN(atol(setting_get("HALO_NET_MAX_PLAYERS", "16")), 2, 16);
+	/* ("1 Player (16 max)": the most players a game of that network takes -
+	network.max_players on every network a game is hosted on, its 0 the
+	Xbox's 16: network_server_manager.c; HOST SETTINGS' MAX PLAYERS) */
+	maximum = (int)atol(setting_get("HALO_NET_MAX_PLAYERS", "16"));
+	maximum = h3_mp.network == _h3_network_offline ? 4 : maximum < 2 ? 16 : (int)PIN(maximum, 2, 16);
 	h3_party_players_text(text, (int)sizeof(text), maximum);
 	text_show(named(screen, "players"), text);
 	text_show(named(screen, "ready"), T("Ready"));
@@ -3830,13 +4419,16 @@ enum
 	/* (port: the tester's flaming helmet, a listed tester's alone:
 	port/linux/src/p2p_flame.inc; player.flaming_helmet, not the profile's) */
 	_h3_custom_flame,
+	/* (port: the platform's visor colour, player_cosmetics.h: Menu style
+	Online's COLORS and the settings panel) */
+	_h3_custom_visor,
 	NUMBER_OF_H3_CUSTOM_ROWS
 };
 
 static char const *const h3_custom_rows[NUMBER_OF_H3_CUSTOM_ROWS] =
 {
 	"op_name", "op_color", "op_model", "op_stick", "op_buttons", "op_look", "op_invert", "op_flight", "op_autocenter",
-	"op_vibration", "op_flame",
+	"op_vibration", "op_flame", "op_visor",
 };
 /* (the game's colours, in its order: player_profile.c profile_color_table) */
 static char const *const h3_color_names[H3_SWATCH_FRAMES] =
@@ -3922,7 +4514,44 @@ static struct
 	boolean flame_asked;
 	short help_offset;
 	boolean help_offset_kept;
+	/* (Menu style Halo CE) opened from the Xbox's profile settings (MORE
+	OPTIONS): the profile's editing theirs, never ended here */
+	boolean classic;
+	/* (port) the armour colour chosen (player_cosmetics.h's: the game's
+	eighteen, then the platform's; NONE random) and the visor (0 the stock
+	gold), and the profile's when it opened (saved with Circle when they
+	differ: the profile's file's extension) */
+	short color;
+	short color_saved;
+	short visor;
+	short visor_saved;
 } h3_custom;
+
+/* (port) the editor's colour set: the profile's record takes its nearest of
+the eighteen (what every other build reads) */
+static void h3_custom_set_color(struct player_profile *profile, short color)
+{
+	h3_custom.color = color >= 0 && color < PLAYER_COSMETICS_COLORS ? color : NONE;
+	profile->primary_color_index = h3_custom.color == NONE ? NONE : player_cosmetics_nearest_classic(h3_custom.color);
+}
+
+/* (port) the editor's colour, kept with the profile's record: another
+screen (the Xbox's colour list) that changed the record wins */
+static short h3_custom_color_of(struct player_profile const *profile)
+{
+	if (h3_custom.color == NONE ? profile->primary_color_index != NONE :
+		player_cosmetics_nearest_classic(h3_custom.color) != profile->primary_color_index)
+	{
+		h3_custom.color = profile->primary_color_index;
+	}
+	return h3_custom.color;
+}
+
+static void h3_custom_begin(long profile_index, struct player_profile *profile, char const *name);
+/* (Menu style Halo CE's additions: the Xbox's pregame) */
+static void ce_pregame_initialize(void);
+static boolean ce_variant_next(void);
+static void ce_lobby_update(struct widget_instance *list);
 
 static void h3_profiles_spartan(struct widget_instance *screen, struct player_profile const *profile,
 	long profile_index);
@@ -4118,6 +4747,64 @@ static boolean h3_profile_play(short item, short controller_index)
 	return TRUE;
 }
 
+/* the current profile - the one the nameplate and CUSTOMIZATION show: the
+first player's active one, else the one chosen or saved this session, the
+last used, the first there is - or, with none at all, a new one named
+"Player" (as CREATE NEW PROFILE makes one); NONE if there is none and none
+could be made */
+static long h3_profile_current(short controller_index)
+{
+	char status[96];
+	wchar_t name[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
+	struct player_profile profile;
+	long profile_index;
+	short attempt;
+
+	h3_plate.changed = TRUE;
+	h3_nameplate_read();
+	profile_index = h3_plate.shown;
+	if (profile_index != NONE && player_profile_get(profile_index, &profile))
+		return profile_index;
+	for (attempt = 1; attempt <= 9; attempt++)
+	{
+		char typed[16];
+
+		snprintf(typed, sizeof(typed), attempt == 1 ? "Player" : "Player %d", attempt);
+		if (!h3_profile_name_check(typed, name, NULL, status, sizeof(status)))
+			continue;
+		profile_index = player_profile_new(controller_index != NONE ? controller_index : 0, name);
+		if (profile_index == NONE)
+			break;
+		platform_log("menus: h3 profiles: no profile: created %s", typed);
+		h3_nameplate_changed(profile_index);
+		return profile_index;
+	}
+	platform_log("menus: h3 profiles: no profile, and none could be made");
+	return NONE;
+}
+
+/* (CAMPAIGN, Menu style Online: SELECT PROFILE only in CUSTOMIZATION) the
+current profile played as SELECT PROFILE's Cross plays one (h3_profile_play:
+the campaign's controller, the active profile, the session's); FALSE: none
+(SELECT PROFILE then, as before) */
+static boolean h3_profile_play_current(short controller_index)
+{
+	struct player_profile profile;
+	long profile_index = h3_profile_current(controller_index);
+	char name[48];
+
+	if (profile_index == NONE || !player_profile_get(profile_index, &profile))
+		return FALSE;
+	player_ui_reset_single_player_local_player_controllers();
+	player_ui_set_single_player_local_player_controller(0, (short)(controller_index != NONE ? controller_index : 0));
+	player_ui_set_active_player_profile(0, profile_index, &profile);
+	h3_nameplate_changed(profile_index);
+	h3_session_profile_chosen((short)(controller_index != NONE ? controller_index : 0), profile_index);
+	h3_profile_name(name, sizeof(name), &profile);
+	platform_log("menus: h3 profiles: %s (current) plays the campaign: no SELECT PROFILE", name);
+	return TRUE;
+}
+
 /* the profile of an item chosen to customize, edited as the Xbox's "player
 profile begin editing" edits it; TRUE when it is, and the editor opens */
 static boolean h3_profile_edit(short item)
@@ -4144,7 +4831,16 @@ static boolean h3_profile_edit(short item)
 		h3_profiles.status_item = -2;
 		return FALSE;
 	}
-	h3_custom.index = h3_profiles.indices[item];
+	h3_custom.classic = FALSE;
+	h3_custom_begin(h3_profiles.indices[item], profile, name);
+	return TRUE;
+}
+
+/* the editor on the profile being edited (profile_index, read: profile),
+named name */
+static void h3_custom_begin(long profile_index, struct player_profile *profile, char const *name)
+{
+	h3_custom.index = profile_index;
 	h3_custom.flame_asked = FALSE;
 	h3_custom.status[0] = 0;
 	h3_custom.said[0] = 0;
@@ -4154,6 +4850,9 @@ static boolean h3_profile_edit(short item)
 	player_models_scan(TRUE);
 	h3_custom.model = h3_custom.model_saved = player_models_profile_choice(h3_custom.index);
 	h3_custom.model_said[0] = 0;
+	h3_custom.color = h3_custom.color_saved = player_cosmetics_profile_color(profile_index, profile->primary_color_index);
+	h3_custom.visor = h3_custom.visor_saved = player_cosmetics_profile_visor(profile_index);
+	player_cosmetics_preview_visor(h3_custom.visor);
 	platform_log("menus: h3 customize: %d player models in the maps folder's Custom Edition maps; this profile's: %d",
 		player_models_count(), h3_custom.model);
 	platform_log("menus: h3 customize: editing %s: color %d, stick %d, buttons %d, look %d, invert %d, flight %d, "
@@ -4161,7 +4860,67 @@ static boolean h3_profile_edit(short item)
 		profile->controller_settings.button_preset, profile->controller_settings.look_sensitivity,
 		profile->controller_settings.invert_look, profile->controller_settings.flight_stick_aircraft_controls,
 		profile->controller_settings.autocenter, profile->controller_settings.vibration_disabled ? "off" : "on");
+}
+
+/* (Menu style Halo CE: the Xbox's profile settings' MORE OPTIONS, port ce
+custom) the Halo 3 editor on the profile the Xbox's screens edit - its
+model, flaming helmet and the rest -, its edits theirs: Circle saves the
+profile (what the Xbox's rows changed too) and the Xbox's screen goes on
+editing it (h3_custom.classic: the editing not ended) */
+static boolean ce_custom_open(void)
+{
+	long index = player_ui_get_edit_profile_index();
+	struct player_profile *profile = player_ui_get_edit_player_profile();
+	char name[48];
+
+	if (index == NONE || !profile)
+	{
+		platform_log("menus: ce customize: no profile being edited");
+		return FALSE;
+	}
+	h3_profile_name(name, sizeof(name), profile);
+	h3_custom.classic = TRUE;
+	h3_custom_begin(index, profile, name);
+	platform_log("menus: ce customize: MORE OPTIONS for %s (the Xbox's profile settings)", name);
 	return TRUE;
+}
+
+/* (port ce profile: Menu style Halo CE's profile settings, a widget of
+ours on them) the list's description as the Xbox's "plyr prof edit select
+menu upd8" sets it - its words and picture by the focused row - counting the
+Xbox's rows alone; on MORE OPTIONS (its row: more) the panel with the port's
+words (more_help) */
+static void ce_profile_description_update(struct widget_instance *widget)
+{
+	struct widget_instance *list = named(screen_of(widget), "profile_edit_select_list");
+	struct widget_instance *description, *child, *help;
+	boolean more, keys;
+	short index = 0;
+
+	if (!list || !list->focused_child || !(description = list->parameters.list.extended_description) ||
+		!description->child || !description->child->next)
+	{
+		return;
+	}
+	for (child = list->child; child && child != list->focused_child; child = child->next)
+	{
+		if (!child->name || (strcmp(child->name, "more") && strcmp(child->name, "keys")))
+			index++;
+	}
+	/* (MORE OPTIONS and KEYBOARD & MOUSE: the panel, their own words in it -
+	more_help, keys_help -, not the Xbox's picture and words) */
+	more = list->focused_child->name && !strcmp(list->focused_child->name, "more");
+	keys = list->focused_child->name && !strcmp(list->focused_child->name, "keys");
+	widget_instance_set_visibility_recursive(description, !more && !keys);
+	description->visible = TRUE;
+	if ((help = named(screen_of(widget), "more_help")) != NULL)
+		widget_instance_set_visibility_recursive(help, more);
+	if ((help = named(screen_of(widget), "keys_help")) != NULL)
+		widget_instance_set_visibility_recursive(help, keys);
+	if (more || keys)
+		return;
+	description->child->parameters.text_box.string_list_index = index;
+	description->child->next->animation.current_frame_index = index;
 }
 
 /* (CREATE NEW PROFILE, Triangle) its name asked for */
@@ -4510,7 +5269,10 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 		h3_profile_name(text, size, profile);
 		break;
 	case _h3_custom_color:
-		snprintf(text, size, "%s", T(h3_color_names[h3_swatch_frame(profile->primary_color_index)]));
+		snprintf(text, size, "%s", T(player_cosmetics_color_name(h3_custom_color_of(profile))));
+		break;
+	case _h3_custom_visor:
+		snprintf(text, size, "%s", T(player_cosmetics_visor_name(h3_custom.visor)));
 		break;
 	case _h3_custom_model:
 	{
@@ -4592,11 +5354,12 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 		typing_begin(_typing_profile_name, T("Player name"), text, MAXIMUM_PLAYER_PROFILE_NAME_LENGTH - 1, FALSE);
 		return TRUE;
 	case _h3_custom_color:
-		/* (none, then the game's colours: frame - 1) */
-		profile->primary_color_index = (short)(h3_custom_step(h3_swatch_frame(profile->primary_color_index),
-			H3_SWATCH_FRAMES, step) - 1);
-		if (profile->primary_color_index < 0)
-			profile->primary_color_index = NONE;
+		/* (none, then the game's colours, then the platform's: frame - 1) */
+		h3_custom_set_color(profile, (short)(h3_custom_step(h3_custom_color_of(profile) + 1, PLAYER_COSMETICS_COLORS + 1,
+			step) - 1));
+		break;
+	case _h3_custom_visor:
+		h3_custom.visor = (short)h3_custom_step(h3_custom.visor, PLAYER_COSMETICS_VISORS, step);
 		break;
 	case _h3_custom_model:
 		/* (the Spartan, then each model found: index + 1) */
@@ -4659,7 +5422,7 @@ top; kept whether the flame is on or off, so it never jumps) */
 #define H3_CUSTOM_SPARTAN_FLAME_PLACEMENT "1.75 0.645 -0.33 20"
 /* (Menu style Online: large at the right, as the online CUSTOMIZATION's,
 no window around it; online/customize.xml's camera) */
-#define ONLINE_CUSTOM_SPARTAN_PLACEMENT "0.85 0.5 -0.42 20"
+#define ONLINE_CUSTOM_SPARTAN_PLACEMENT "0.85 0.27 -0.42 20"
 
 /* (debug: HALO_ONLINE_SPARTAN_PLACEMENT="<distance> <right> <up> <facing>"
 in its place, to try others) */
@@ -4783,7 +5546,11 @@ static void h3_custom_update(struct widget_instance *list)
 			h3_custom.help_offset_kept = TRUE;
 			h3_custom.help_offset = found->vertical_offset;
 		}
-		found->vertical_offset = (short)(h3_custom.help_offset + (h3_custom.flame_listed ? 18 : 0));
+		/* (and a row lower for KEYBOARD & MOUSE, a PC's, in the Halo 3 editor:
+		controls_menu.c; Menu style Online's stacks its rows - its PROFILE
+		tab's pr_1 - and keeps its help where it is) */
+		found->vertical_offset = (short)(h3_custom.help_offset + (h3_custom.flame_listed ? 18 : 0) +
+			(controls_menu_available() && !named(list, "pr_1") ? 20 : 0));
 	}
 	for (row = 0; row < NUMBER_OF_H3_CUSTOM_ROWS; row++)
 	{
@@ -4809,7 +5576,8 @@ static void h3_custom_update(struct widget_instance *list)
 		found->animation.current_frame_index = h3_swatch_frame(profile->primary_color_index);
 	if ((found = named(screen, "preview_swatch")) != NULL)
 		found->animation.current_frame_index = h3_swatch_frame(profile->primary_color_index);
-	h3_custom_spartan_preview(screen, profile->primary_color_index);
+	h3_custom_spartan_preview(screen, h3_custom_color_of(profile));
+	player_cosmetics_preview_visor(h3_custom.visor);
 	/* (under the preview: the colour's name, or how the model's pack is
 	coming: built the first time, or why it cannot be) */
 	{
@@ -4818,7 +5586,10 @@ static void h3_custom_update(struct widget_instance *list)
 		long progress = 0;
 		short state = menu_scene_spartan_state(&progress, why, sizeof(why));
 
-		snprintf(line, sizeof(line), "%s", T(h3_color_names[h3_swatch_frame(profile->primary_color_index)]));
+		/* (Menu style Online: the colour's name is COLORS' heading; the
+		corner says only how a model's pack is coming) */
+		snprintf(line, sizeof(line), "%s", halo_menu_style_online() ? "" :
+			T(player_cosmetics_color_name(h3_custom_color_of(profile))));
 		if (player_models_get(h3_custom.model, &model))
 		{
 			if (state == _scene_pack_state_building)
@@ -4836,7 +5607,9 @@ static void h3_custom_update(struct widget_instance *list)
 		}
 		text_show(named(screen, "preview_name"), line);
 	}
-	string_show(named(screen, "custom_help"), focused);
+	/* (KEYBOARD & MOUSE's help: the strings' after the rows') */
+	string_show(named(screen, "custom_help"), list->focused_child && list->focused_child->name &&
+		!strcmp(list->focused_child->name, "op_keys") ? NUMBER_OF_H3_CUSTOM_ROWS : focused);
 	/* (the settings panel's Invert look flips the stick again, on this
 	Vita: with both on, said) */
 	if (!h3_custom.status[0] && profile->controller_settings.invert_look && atoi(setting_get("XV_INVERT_Y", "0")))
@@ -4887,9 +5660,21 @@ static void h3_custom_save(void)
 		if (kept)
 			h3_custom.model_saved = h3_custom.model;
 	}
+	/* (port: the platform's colour and visor, in the profile file's
+	extension: player_cosmetics.h) */
+	h3_custom_color_of(&saved);
+	if (h3_custom.color != h3_custom.color_saved || h3_custom.visor != h3_custom.visor_saved)
+	{
+		if (player_cosmetics_profile_save(h3_custom.index, h3_custom.color, h3_custom.visor))
+		{
+			h3_custom.color_saved = h3_custom.color;
+			h3_custom.visor_saved = h3_custom.visor;
+		}
+	}
 	if (!player_ui_edit_profile_is_dirty())
 	{
-		player_ui_end_editing_profile();
+		if (!h3_custom.classic)
+			player_ui_end_editing_profile();
 		platform_log("menus: h3 customize: %s: no changes", name);
 		return;
 	}
@@ -4898,6 +5683,12 @@ static void h3_custom_save(void)
 		platform_log("menus: h3 customize: %s could not be saved", name);
 		return;
 	}
+	/* (opened from the Xbox's profile settings: player_ui_save_profile ends the
+	editing, which those screens still need - their B read it and closed the
+	screen, "no saved game file is being edited" -; the saved profile taken up
+	again, nothing changed in it yet) */
+	if (h3_custom.classic)
+		player_ui_begin_editing_profile(h3_custom.index);
 	if (h3_profile_same(player_ui_get_active_player_profile_index(0), h3_custom.index))
 		player_ui_set_active_player_profile(0, player_ui_get_active_player_profile_index(0), &saved);
 	h3_profiles.focus_index = h3_custom.index;
@@ -4921,10 +5712,23 @@ controller settings) -, L and R (the triggers) changing the tab. The rows of
 the other tabs are hidden and passed over; the tab's are stacked from the
 list's top. */
 #define ONLINE_CUSTOM_ROW_HEIGHT 19
-#define ONLINE_CUSTOM_TABS 3
-#define ONLINE_CUSTOM_GRID_COLUMNS 3
-#define ONLINE_CUSTOM_GRID_WIDTH 34
-#define ONLINE_CUSTOM_GRID_HEIGHT 18
+#define ONLINE_CUSTOM_TABS 4
+/* (the tabs: PROFILE, ARMORY - the one it opens on -, COLORS, CONTROLS) */
+enum
+{
+	_online_custom_tab_profile,
+	_online_custom_tab_armory,
+	_online_custom_tab_colors,
+	_online_custom_tab_controls,
+};
+/* (PROFILE's rows: the first profiles, then CREATE NEW PROFILE) */
+#define ONLINE_CUSTOM_PROFILE_ROWS 8
+/* (the grids: the colours' - RANDOM, the game's eighteen, the platform's
+(player_cosmetics.h) - and the visors', six to a row) */
+#define ONLINE_CUSTOM_GRID_COLUMNS 6
+#define ONLINE_CUSTOM_GRID_WIDTH 26
+#define ONLINE_CUSTOM_GRID_HEIGHT 16
+#define ONLINE_CUSTOM_GRID_CELLS (PLAYER_COSMETICS_COLORS + 1)
 
 static struct
 {
@@ -4932,7 +5736,21 @@ static struct
 	short tab;
 	short shown_tab;
 	short help_row;
+	/* (PROFILE's delete question up: the editor it replaced keeps editing,
+	and comes back on PROFILE) */
+	boolean deleting;
+	/* (COLORS: Cross on ARMOR PRIMARY or ARMOR VISOR) picking in its grid
+(_online_custom_grid_*): left and right a colour, up and down a row,
+Cross again done */
+	short grid;
 } online_custom;
+
+enum
+{
+	_online_custom_grid_none,
+	_online_custom_grid_colors,
+	_online_custom_grid_visors,
+};
 
 static struct
 {
@@ -4944,25 +5762,37 @@ static struct
 	char const *label;
 } const online_custom_rows[] =
 {
-	{ "op_name", 0, NULL, N_("PLAYER NAME") },
-	{ "na_tag", 0, N_("A service tag beside your name. Not in this version yet."), N_("SERVICE TAG") },
-	{ "op_model", 0, NULL, N_("MODEL") },
-	{ "na_helmet", 0, N_("Helmets need armor models Halo CE does not have.\nNot in this version yet: MODEL picks who you\nplay as."), N_("HELMET") },
-	{ "na_rshoulder", 0, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("RIGHT SHOULDER") },
-	{ "na_lshoulder", 0, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("LEFT SHOULDER") },
-	{ "na_chest", 0, N_("Chest pieces need armor models Halo CE does not\nhave. Not in this version yet."), N_("CHEST") },
-	{ "op_flame", 0, NULL, N_("FLAMING HELMET") },
-	{ "op_color", 1, NULL, N_("ARMOR PRIMARY") },
-	{ "na_secondary", 1, N_("Halo CE armor takes one colour: the primary.\nNot in this version yet."), N_("ARMOR SECONDARY") },
-	{ "na_visor", 1, N_("The visor's tint. Not in this version yet."), N_("ARMOR VISOR") },
-	{ "na_lights", 1, N_("The armor's lights. Not in this version yet."), N_("ARMOR LIGHTS") },
-	{ "op_stick", 2, NULL, N_("STICK LAYOUT") },
-	{ "op_buttons", 2, NULL, N_("BUTTON LAYOUT") },
-	{ "op_look", 2, NULL, N_("LOOK SENSITIVITY") },
-	{ "op_invert", 2, NULL, N_("INVERT LOOK") },
-	{ "op_flight", 2, NULL, N_("INVERT FLIGHT") },
-	{ "op_autocenter", 2, NULL, N_("AUTO-CENTER") },
-	{ "op_vibration", 2, NULL, N_("VIBRATION") },
+	{ "pr_1", 0, NULL, N_("PROFILE") },
+	{ "pr_2", 0, NULL, N_("PROFILE") },
+	{ "pr_3", 0, NULL, N_("PROFILE") },
+	{ "pr_4", 0, NULL, N_("PROFILE") },
+	{ "pr_5", 0, NULL, N_("PROFILE") },
+	{ "pr_6", 0, NULL, N_("PROFILE") },
+	{ "pr_7", 0, NULL, N_("PROFILE") },
+	{ "pr_8", 0, NULL, N_("PROFILE") },
+	{ "pr_new", 0, NULL, N_("CREATE NEW PROFILE") },
+	{ "op_name", 1, NULL, N_("PLAYER NAME") },
+	{ "na_tag", 1, N_("A service tag beside your name. Not in this version yet."), N_("SERVICE TAG") },
+	{ "op_model", 1, NULL, N_("MODEL") },
+	{ "na_helmet", 1, N_("Helmets need armor models Halo CE does not have.\nNot in this version yet: MODEL picks who you\nplay as."), N_("HELMET") },
+	{ "na_rshoulder", 1, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("RIGHT SHOULDER") },
+	{ "na_lshoulder", 1, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("LEFT SHOULDER") },
+	{ "na_chest", 1, N_("Chest pieces need armor models Halo CE does not\nhave. Not in this version yet."), N_("CHEST") },
+	{ "op_flame", 1, NULL, N_("FLAMING HELMET") },
+	{ "op_color", 2, NULL, N_("ARMOR PRIMARY") },
+	{ "na_secondary", 2, N_("Halo CE armor takes one colour: the primary.\nNot in this version yet."), N_("ARMOR SECONDARY") },
+	{ "op_visor", 2, NULL, N_("ARMOR VISOR") },
+	{ "na_lights", 2, N_("The armor's lights. Not in this version yet."), N_("ARMOR LIGHTS") },
+	{ "op_stick", 3, NULL, N_("STICK LAYOUT") },
+	{ "op_buttons", 3, NULL, N_("BUTTON LAYOUT") },
+	{ "op_look", 3, NULL, N_("LOOK SENSITIVITY") },
+	{ "op_invert", 3, NULL, N_("INVERT LOOK") },
+	{ "op_flight", 3, NULL, N_("INVERT FLIGHT") },
+	{ "op_autocenter", 3, NULL, N_("AUTO-CENTER") },
+	{ "op_vibration", 3, NULL, N_("VIBRATION") },
+	/* (a PC's: the keyboard and mouse's page, controls_menu.c; none on the
+	Vita) */
+	{ "op_keys", 3, NULL, N_("KEYBOARD & MOUSE") },
 };
 
 /* (the game's colours, profile_color_table's, as tools/halo3_menu_art.py
@@ -5104,9 +5934,10 @@ static void online_switch_update(struct widget_instance *list)
 	}
 	if (online_switch.open && focused == NONE && first)
 	{
-		/* (opened: on the lobby it is, MULTIPLAYER or FORGE) */
+		/* (opened: on the lobby it is, MULTIPLAYER, FORGE or CAMPAIGN) */
 		char const *screen_name = tag_get_name(screen->definition_tag_index);
-		short current = screen_name && strstr(screen_name, "\\forge\\") ? 1 : 0;
+		short current = screen_name && strstr(screen_name, "\\forge\\") ? 1 :
+			screen_name && strstr(screen_name, "\\campaign\\") ? 2 : 0;
 
 		snprintf(name, sizeof(name), "switch_%d", current);
 		focus = named(list, name);
@@ -5150,22 +5981,258 @@ static void online_custom_tab_step(int step)
 	platform_log("menus: online customize: tab %d", online_custom.tab);
 }
 
+/* ---- CUSTOMIZATION's PROFILE tab (Menu style Online): the profiles - the
+one edited marked CURRENT -, CREATE NEW PROFILE; Cross switches to one (the
+edits saved first, as Circle saves them; then it is the profile played, as
+SELECT PROFILE's Cross makes it: the nameplate, the Spartan, the campaign's
+and the games'), Square deletes one (the question, profiles.xml's; never the
+one edited), Triangle makes one (its name typed) and switches to it. Its
+card - level, difficulty, controls - in the help's place. CUSTOMIZATION
+opens on the current profile (pc_menu_functions_profile_skip), no SELECT
+PROFILE before it. */
+
+static boolean h3_profile_play_current(short controller_index);
+
+/* the profile played now: the one the editor edits */
+static void online_profile_make_current(long profile_index)
+{
+	struct player_profile profile;
+
+	if (profile_index == NONE || !player_profile_get(profile_index, &profile))
+		return;
+	player_ui_set_active_player_profile(0, profile_index, &profile);
+	h3_nameplate_changed(profile_index);
+	h3_session_profile_chosen(0, profile_index);
+}
+
+/* the PROFILE row's item (pr_<n>: n-1; pr_new: the count), NONE for none */
+static short online_profile_item(struct widget_instance *widget)
+{
+	if (!widget || !widget->name || strncmp(widget->name, "pr_", 3))
+		return NONE;
+	if (!strcmp(widget->name, "pr_new"))
+		return h3_profiles.count;
+	return (short)(atoi(widget->name + 3) - 1);
+}
+
+/* (CUSTOMIZATION opening, Menu style Online) the current profile edited -
+made if there is none -: FALSE when none can be (SELECT PROFILE then) */
+static boolean online_custom_begin_current(void)
+{
+	long current;
+	short index;
+
+	online_custom.deleting = FALSE;
+	if (!h3_profile_play_current(NONE))
+		return FALSE;
+	current = player_ui_get_active_player_profile_index(0);
+	h3_profiles_initialize(_h3_profiles_customize);
+	for (index = 0; index < h3_profiles.count; index++)
+	{
+		if (h3_profile_same(h3_profiles.indices[index], current))
+		{
+			if (!h3_profile_edit(index))
+				return FALSE;
+			online_custom.list = NULL;
+			platform_log("menus: online customize: opened on the current profile, no SELECT PROFILE");
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (Cross on a profile) switched to it */
+static boolean online_profile_choose(struct widget_instance *widget)
+{
+	short item = online_profile_item(widget);
+	char name[48];
+
+	if (item < 0 || item >= h3_profiles.count)
+		return FALSE;
+	if (h3_profile_same(h3_profiles.indices[item], h3_custom.index))
+		return TRUE;
+	h3_custom_save();
+	h3_custom_spartan_hide();
+	if (!h3_profile_edit(item))
+	{
+		snprintf(h3_custom.status, sizeof(h3_custom.status), "%s", h3_profiles.status);
+		return FALSE;
+	}
+	online_profile_make_current(h3_profiles.indices[item]);
+	h3_profile_name(name, sizeof(name), &h3_profiles.profiles[item]);
+	platform_log("menus: online customize: switched to %s", name);
+	h3_profiles.read = FALSE;
+	return TRUE;
+}
+
+/* (Square on a profile) the question asked: not of the one edited */
+static boolean online_profile_delete_ask(struct widget_instance *list)
+{
+	short item = online_profile_item(list ? list->focused_child : NULL);
+
+	if (online_custom.tab != _online_custom_tab_profile || item < 0 || item >= h3_profiles.count)
+		return FALSE;
+	if (h3_profile_same(h3_profiles.indices[item], h3_custom.index))
+	{
+		snprintf(h3_custom.status, sizeof(h3_custom.status), "%s",
+			T("This is the profile you are using.\nSwitch to another to delete it."));
+		return FALSE;
+	}
+	h3_custom.status[0] = 0;
+	h3_profiles.cursor = item;
+	if (!h3_profile_delete_ask())
+		return FALSE;
+	online_custom.deleting = TRUE;
+	return TRUE;
+}
+
+/* (PROFILE's frame) the list read again when it changed; a new profile's
+name typed: the edits saved, the profile made, switched to */
+static void online_profile_tab_update(void)
+{
+	char text[64];
+
+	if (typing_done(_typing_profile_new, text, sizeof(text)))
+	{
+		h3_custom_save();
+		h3_custom_spartan_hide();
+		h3_profiles.mode = _h3_profiles_customize;
+		h3_profile_create(text);
+		h3_profiles.open_pending = FALSE;
+		if (player_ui_get_edit_player_profile())
+			online_profile_make_current(h3_custom.index);
+		else
+			snprintf(h3_custom.status, sizeof(h3_custom.status), "%s", h3_profiles.status);
+		h3_profiles.read = FALSE;
+	}
+	if (!h3_profiles.read)
+	{
+		h3_profiles.mode = _h3_profiles_customize;
+		h3_profiles_read();
+	}
+}
+
+/* a PROFILE row shown (a profile there is, or CREATE NEW PROFILE), its name
+and its note */
+static boolean online_profile_row_show(struct widget_instance *row)
+{
+	short item = online_profile_item(row);
+	char text[64];
+
+	/* (pr_<n> a profile there is; pr_new CREATE NEW PROFILE) */
+	if (item == NONE || (strcmp(row->name, "pr_new") && (item >= h3_profiles.count || item >= ONLINE_CUSTOM_PROFILE_ROWS)))
+		return FALSE;
+	if (item == h3_profiles.count)
+		snprintf(text, sizeof(text), "%s", T("CREATE NEW PROFILE"));
+	else
+	{
+		h3_profile_name(text, sizeof(text), &h3_profiles.profiles[item]);
+		h3_capitals(text);
+	}
+	text_show(named(row, "pr_label"), text);
+	text_show(named(row, "pr_value"), item == h3_profiles.count ? "" :
+		h3_profile_same(h3_profiles.indices[item], h3_custom.index) ? T("CURRENT") :
+		h3_profiles.damaged[item] ? T("DAMAGED") : "");
+	return TRUE;
+}
+
+/* (PROFILE) the focused profile's card in the help's place: its level, its
+difficulty, its controls */
+static void online_profile_card(struct widget_instance *screen, short focused_row)
+{
+	struct widget_instance *found;
+	struct widget_instance *focused = online_custom.list ? online_custom.list->focused_child : NULL;
+	short item = online_profile_item(focused);
+	char heading[64], text[384];
+
+	(void)focused_row;
+	if ((found = named(screen, "grid")) != NULL)
+		widget_instance_set_visibility_recursive(found, FALSE);
+	if ((found = named(screen, "custom_help")) != NULL)
+		widget_instance_set_visibility_recursive(found, FALSE);
+	heading[0] = text[0] = 0;
+	if (item >= 0 && item < h3_profiles.count)
+	{
+		struct player_profile *profile = &h3_profiles.profiles[item];
+		short level, difficulty;
+		char level_name[64], controls[96];
+
+		h3_profile_name(heading, sizeof(heading), profile);
+		h3_capitals(heading);
+		if (h3_profiles.damaged[item])
+			snprintf(text, sizeof(text), "%s", T("This profile's file is damaged: it can't be\nloaded or played. Delete it, or make a new one."));
+		else
+		{
+			player_profile_get_highest_completed_solo_level(profile, &level, &difficulty);
+			level = (short)MIN(level + 1, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1);
+			snprintf(level_name, sizeof(level_name), "%s", T(h3_level_names[PIN(level, 0, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1)]));
+			h3_capitals(level_name);
+			snprintf(controls, sizeof(controls), "%s%s%s",
+				T(h3_stick_names[PIN(profile->controller_settings.joystick_preset, 0, NUMBER_OF_JOYSTICK_PRESETS - 1)]),
+				profile->controller_settings.invert_look ? ", " : "",
+				profile->controller_settings.invert_look ? T("INVERTED") : "");
+			snprintf(text, sizeof(text), "%s: %s\n%s: %s\n%s: %s\n%s", T("CURRENT LEVEL"), level_name, T("DIFFICULTY"),
+				T(h3_difficulty_names[PIN(difficulty, 0, 3)]), T("CONTROLS"), controls,
+				h3_profile_same(h3_profiles.indices[item], h3_custom.index) ? T("The profile you are using.") :
+				T("Cross: use this profile. Square: delete it."));
+		}
+	}
+	else
+	{
+		snprintf(heading, sizeof(heading), "%s", T("NEW PROFILE"));
+		snprintf(text, sizeof(text), "%s", T("Make a profile of your own: type its name.\nYou switch to it once it is made."));
+	}
+	text_show(named(screen, "colour_name"), heading);
+	if ((found = named(screen, "na_help")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, TRUE);
+		text_show(found, text);
+	}
+}
+
+/* (a grid's cell one row down or up, in its column: past the last row it
+wraps to the first, and past the first to the column's last cell - the last
+row can be short) */
+static short online_custom_grid_step(short at, short cells, boolean down)
+{
+	short column = (short)(at % ONLINE_CUSTOM_GRID_COLUMNS);
+
+	if (down)
+		return (short)(at + ONLINE_CUSTOM_GRID_COLUMNS < cells ? at + ONLINE_CUSTOM_GRID_COLUMNS : column);
+	if (at >= ONLINE_CUSTOM_GRID_COLUMNS)
+		return (short)(at - ONLINE_CUSTOM_GRID_COLUMNS);
+	while (column + ONLINE_CUSTOM_GRID_COLUMNS < cells)
+		column = (short)(column + ONLINE_CUSTOM_GRID_COLUMNS);
+	return column;
+}
+
 /* (port online custom: the editor's list, after port h3 custom) */
 static void online_custom_update(struct widget_instance *list)
 {
 	struct widget_instance *screen = screen_of(list);
 	struct player_profile *profile = player_ui_get_edit_player_profile();
 	struct widget_instance *child, *first = NULL, *found;
-	short slot = 0, focused_row = NONE, index;
+	short slot = 0, focused_row = NONE, index, grid_slot = NONE, focused_slot = NONE;
 	char text[64];
 
 	if (list != online_custom.list)
 	{
 		/* (the editor opened again: its first tab) */
 		online_custom.list = list;
-		online_custom.tab = 0;
+		online_custom.tab = online_custom.deleting ? _online_custom_tab_profile : _online_custom_tab_armory;
 		online_custom.shown_tab = NONE;
+		/* (back from the delete question: the Spartan asked for again) */
+		if (online_custom.deleting)
+		{
+			online_custom.deleting = FALSE;
+			h3_custom.preview_asked = FALSE;
+			h3_custom.preview_shown = FALSE;
+			h3_profiles.read = FALSE;
+		}
 	}
+	/* (PROFILE: the profiles read, a new one's name typed) */
+	if (online_custom.tab == _online_custom_tab_profile)
+		online_profile_tab_update();
 	for (child = list->child; child; child = child->next)
 	{
 		short row = online_custom_row_index(child->name);
@@ -5173,10 +6240,22 @@ static void online_custom_update(struct widget_instance *list)
 
 		if (row != NONE && !strcmp(child->name, "op_flame"))
 			shown = shown && h3_custom.flame_listed;
+		/* (KEYBOARD & MOUSE: a PC's, controls_menu.c) */
+		if (row != NONE && !strcmp(child->name, "op_keys"))
+			shown = shown && controls_menu_available();
+		if (shown && !strncmp(child->name, "pr_", 3))
+			shown = online_profile_row_show(child);
 		widget_instance_set_visibility_recursive(child, shown);
 		child->disabled = !shown;
 		if (!shown)
 			continue;
+		if (online_custom.grid && !strcmp(child->name, online_custom.grid == _online_custom_grid_visors ?
+			"op_visor" : "op_color"))
+		{
+			grid_slot = slot;
+		}
+		if (child == list->focused_child)
+			focused_slot = slot;
 		child->vertical_offset = (short)(slot++ * ONLINE_CUSTOM_ROW_HEIGHT);
 		/* (the arrows the focused row's alone, as h3_custom_update has them:
 		shown again above with the row) */
@@ -5190,8 +6269,39 @@ static void online_custom_update(struct widget_instance *list)
 			focused_row = row;
 		if (online_custom_rows[row].not_yet)
 		{
-			text_show(named(child, "value"), T("NOT YET"));
+			text_show(named(child, "value"), T("N/A"));
 			child->animation.current_frame_index = child == list->focused_child ? 1 : 0;
+		}
+	}
+	/* (a grid picked in: up and down a row - the list stepped to the row
+under or above; the focus back on the grid's row) */
+	if (online_custom.tab != _online_custom_tab_colors)
+		online_custom.grid = _online_custom_grid_none;
+	else if (online_custom.grid && profile && list->focused_child)
+	{
+		boolean visors = online_custom.grid == _online_custom_grid_visors;
+		char const *grid_row = visors ? "op_visor" : "op_color";
+		short focused = online_custom_row_index(list->focused_child->name);
+
+		if (strcmp(list->focused_child->name, grid_row) && focused != NONE && grid_slot != NONE && focused_slot != NONE)
+		{
+			/* (up or down by where the list put the focus among the shown
+			rows, wrapping: Up from the first row lands on the last, which
+			is a row up, not down) */
+			boolean down = (focused_slot - grid_slot + slot) % slot == 1;
+			short cells = visors ? PLAYER_COSMETICS_VISORS : ONLINE_CUSTOM_GRID_CELLS;
+			short at = visors ? h3_custom.visor : (short)(h3_custom_color_of(profile) + 1);
+
+			at = online_custom_grid_step(at, cells, down);
+			if (visors)
+				h3_custom.visor = at;
+			else
+				h3_custom_set_color(profile, (short)(at - 1));
+			platform_log("menus: online customize: %s grid %s to cell %d", visors ? "visor" : "colour", down ? "down" : "up",
+				at);
+			if ((found = named(list, grid_row)) != NULL)
+				ui_widget_port_give_focus(list, found);
+			focused_row = online_custom_row_index(grid_row);
 		}
 	}
 	/* (a new tab: its first row) */
@@ -5228,27 +6338,54 @@ static void online_custom_update(struct widget_instance *list)
 			platform_log("menus: online customize: row %s", online_custom_rows[focused_row].row);
 		}
 	}
-	/* (COLORS: the grid, its chosen colour framed, and the colour's hex) */
+	/* (PROFILE's buttons in the foot: Square deletes, Triangle makes one) */
+	{
+		static char const *const profile_foot[] = { "x_butn", "delete", "y_butn", "new" };
+
+		for (index = 0; index < (short)NUMBEROF(profile_foot); index++)
+		{
+			if ((found = named(screen, profile_foot[index])) != NULL)
+				widget_instance_set_visibility_recursive(found, online_custom.tab == _online_custom_tab_profile);
+		}
+	}
+	/* (PROFILE: the focused profile's card in the help's place) */
+	if (online_custom.tab == _online_custom_tab_profile && focused_row != NONE)
+	{
+		online_profile_card(screen, focused_row);
+		return;
+	}
+	/* (COLORS: the grids, their chosen colour and visor framed, and the
+	colour's hex) */
 	if ((found = named(screen, "grid")) != NULL)
-		widget_instance_set_visibility_recursive(found, online_custom.tab == 1);
+		widget_instance_set_visibility_recursive(found, online_custom.tab == _online_custom_tab_colors);
 	if (profile)
 	{
-		short frame = h3_swatch_frame(profile->primary_color_index);
+		short color = h3_custom_color_of(profile);
+		short frame = (short)(color + 1);
+		boolean visor_row = focused_row != NONE && !strcmp(online_custom_rows[focused_row].row, "op_visor");
 
 		if ((found = named(screen, "grid_select")) != NULL)
 		{
 			found->horizontal_offset = (short)((frame % ONLINE_CUSTOM_GRID_COLUMNS) * ONLINE_CUSTOM_GRID_WIDTH);
 			found->vertical_offset = (short)((frame / ONLINE_CUSTOM_GRID_COLUMNS) * ONLINE_CUSTOM_GRID_HEIGHT);
 		}
-		if (frame > 0)
-			snprintf(text, sizeof(text), "#%06lX", online_custom_colours[frame - 1]);
+		if ((found = named(screen, "visor_select")) != NULL)
+		{
+			found->horizontal_offset = (short)((h3_custom.visor % ONLINE_CUSTOM_GRID_COLUMNS) * ONLINE_CUSTOM_GRID_WIDTH);
+			found->vertical_offset = (short)((h3_custom.visor / ONLINE_CUSTOM_GRID_COLUMNS) * ONLINE_CUSTOM_GRID_HEIGHT);
+		}
+		if (visor_row)
+			snprintf(text, sizeof(text), "#%06lX", player_cosmetics_visor_rgb(h3_custom.visor));
+		else if (frame > 0)
+			snprintf(text, sizeof(text), "#%06lX", player_cosmetics_color_rgb(color));
 		else
 			snprintf(text, sizeof(text), "%s", T("RANDOM"));
 		text_show(named(screen, "hex"), text);
-		/* (the heading over the help: the colour's name on COLORS, else the
-		row's) */
-		if (online_custom.tab == 1)
-			snprintf(text, sizeof(text), "%s", T(h3_color_names[frame]));
+		/* (the heading over the help: the colour's or visor's name on
+		COLORS, else the row's) */
+		if (online_custom.tab == _online_custom_tab_colors)
+			snprintf(text, sizeof(text), online_custom.grid ? T("%s - D-PAD PICKS, CROSS DONE") : "%s",
+				visor_row ? T(player_cosmetics_visor_name(h3_custom.visor)) : T(player_cosmetics_color_name(color)));
 		else
 			snprintf(text, sizeof(text), "%s", focused_row != NONE ? T(online_custom_rows[focused_row].label) : "");
 		text_show(named(screen, "colour_name"), text);
@@ -7563,7 +8700,7 @@ static void join_watch(void)
 /* ---- the Multiplayer screen */
 
 /* (each item's description and picture: by its place in the list) */
-static short const multiplayer_pictures[] = { 0, 1, 0, 0, 1, 0, 1, 2 };
+static short const multiplayer_pictures[] = { 0, 1, 0, 0, 1, 0, 1, 2, 2 };
 
 static void multiplayer_update(struct widget_instance *list)
 {
@@ -7637,6 +8774,22 @@ static boolean row_column(struct widget_instance *row, char const *name, char co
 	return cut;
 }
 
+/* a browser row greyed (a game of another network version, never joined:
+p2p_lobby_other_entries) or not, as the scoreboard greys a dead player's row */
+static void row_dim(struct widget_instance *row, boolean dim)
+{
+	static char const *const parts[] = { "row_name", "row_map", "row_game", "row_players", "row_badge", "row_lock" };
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(parts); index++)
+	{
+		struct widget_instance *part = named(row, parts[index]);
+
+		if (part)
+			part->alpha_modifier = dim ? 0.45f : 1.0f;
+	}
+}
+
 /* (automated tests only, never in release builds) HALO_TEST_BROWSER_GAMES=N:
 N made-up games after those listed, for the browser's scrolling and sorts
 (run_netns_online_test.sh browserscroll); not joinable. With
@@ -7702,6 +8855,9 @@ static void browser_test_games(void)
 		snprintf(entry->gametype, sizeof(entry->gametype), "%s", gametypes[index % 4]);
 		entry->players = (int)(index * 7 % 16);
 		entry->maximum = 16;
+		/* (HALO_TEST_BROWSER_BOTS=N: N of each game's players are bots, as a dedicated server's listing says) */
+		if (getenv("HALO_TEST_BROWSER_BOTS") && atoi(getenv("HALO_TEST_BROWSER_BOTS")) > 0)
+			entry->bots = MIN(atoi(getenv("HALO_TEST_BROWSER_BOTS")), entry->players);
 		entry->open = entry->compatible = 1;
 		snprintf(entry->tag, sizeof(entry->tag), "%s", crossplay_guard_tag(CROSSPLAY_PLATFORM_VITA));
 		snprintf(entry->badge, sizeof(entry->badge), "%s", entry->tag);
@@ -7725,6 +8881,16 @@ static void browser_test_games(void)
 			crossplay_guard_host_badge(entry->badge, (int)sizeof(entry->badge), entry->platform, entry->marks,
 				entry->crossplay, 0, CROSSPLAY_GUARD_OK, network_wire_this_platform() == NETWORK_PLATFORM_VITA_PC);
 			entry->locked = index % 3 == 2 && (!menu_functions.lan || lan_with_online());
+		}
+		/* (HALO_TEST_BROWSER_SERVERS=1: every fourth one a dedicated
+		server's, some of its players bots: the SERVERS and BOTS filters) */
+		if (getenv("HALO_TEST_BROWSER_SERVERS") && atoi(getenv("HALO_TEST_BROWSER_SERVERS")) && index % 4 == 3)
+		{
+			entry->dedicated = 1;
+			entry->bots = (int)(index % 5) + 1;
+			if (entry->players < entry->bots)
+				entry->players = entry->bots + 2;
+			snprintf(entry->rules, sizeof(entry->rules), "%s on %s: under way (DEDICATED)", entry->gametype, entry->map);
 		}
 		/* (the filter's, as the real lists') */
 		if (!network_wire_browser_shows(crossplay_guard_vita_game(entry->platform, entry->marks)))
@@ -7923,6 +9089,10 @@ static void lan_entries(void)
 		menu_functions.lan_online_count = p2p_lobby_entries(menu_functions.games + menu_functions.game_count,
 			P2P_LOBBY_MAXIMUM_ENTRIES - (int)menu_functions.game_count);
 		menu_functions.game_count += menu_functions.lan_online_count;
+		/* (and the public games of another network version, greyed: never
+		joined, their rules line saying why - the owner wants to see them) */
+		menu_functions.game_count += p2p_lobby_other_entries(menu_functions.games + menu_functions.game_count,
+			P2P_LOBBY_MAXIMUM_ENTRIES + P2P_LOBBY_MAXIMUM_OTHER_ENTRIES - (int)menu_functions.game_count);
 		/* (a game both System Link and online - an internet play peer's,
 		whose broadcasts reach the System Link search too: one row, its
 		online one) */
@@ -8016,6 +9186,271 @@ System Link list joins it (the game's checks; its lobby next, the browser
 deleted: *widget_deleted) */
 static boolean lan_join(struct widget_instance *widget, boolean *widget_deleted);
 
+/* ---- the SERVER BROWSER of Menu style Online (menus/online/browser.xml,
+standing for the LAN browser): the networks as tabs, L and R - the
+connection itself, as HOST SETTINGS and the settings panel's Connection
+choose it (network_connection_choose, h3_mp.network: one choice) -; the
+filters, the D-pad's left and right: ALL, VITA and PC the browsers' own
+(network.browser_filter, the settings panel's Browser shows), SERVERS a
+dedicated server's games, BOTS the games with bots in them; the chosen
+game's card at the right. (A Forge game is never listed, and the lists do
+not say a friend's game: no such filters.) */
+enum
+{
+	_online_browser_all,
+	_online_browser_vita,
+	_online_browser_pc,
+	_online_browser_servers,
+	_online_browser_bots,
+	NUMBER_OF_ONLINE_BROWSER_FILTERS
+};
+
+static struct
+{
+	short filter;
+	char said[96];
+	/* a network tab switched, its search not started yet: since when */
+	unsigned long restart_since;
+} online_browser;
+
+static short const online_browser_networks[] = { _h3_network_online, _h3_network_system_link, _h3_network_adhoc };
+
+/* (L and R) the next network: the connection switched, the lists looked
+through again */
+static void online_browser_network_step(int step)
+{
+	short current = h3_mp_network_of_connection(), index, at = 0, count = (short)NUMBEROF(online_browser_networks);
+
+	for (index = 0; index < count; index++)
+	{
+		if (online_browser_networks[index] == current)
+			at = index;
+	}
+	at = (short)(((at + step) % count + count) % count);
+	/* (as the lobbies' NETWORK picker chooses one, h3_mp_network_set: a
+	party plays online alone; the connection switched live, the lobby's
+	network that one) */
+	if (h3_party_refuses(online_browser_networks[at] == _h3_network_online))
+		return;
+	if (online_browser_networks[at] != h3_mp.network)
+		h3_live_close("another network chosen");
+	h3_live_retry();
+	network_connection_choose(online_browser_networks[at] == _h3_network_online ? NETWORK_CONNECTION_ONLINE :
+		online_browser_networks[at] == _h3_network_adhoc ? NETWORK_CONNECTION_ADHOC : NETWORK_CONNECTION_WIFI);
+	h3_mp.network = online_browser_networks[at];
+	menu_functions.status[0] = 0;
+	menu_functions.chosen_valid = FALSE;
+	menu_functions.lan_since = system_milliseconds();
+	/* (the network before's games gone at once - the list and the card -,
+	its late answers let go: "Searching..." until this one's come) */
+	network_game_client_forget_listed_games();
+	menu_functions.game_count = 0;
+	menu_functions.lan_online_count = 0;
+	browser_view_reset(&menu_functions.view);
+	/* the connection switches only with no network game open (network_
+	connection.c connection_safe) - the browser's own search client one: it
+	is let go, the connection switched on the next frames (the Vita's ad hoc
+	group joined by the host's thread, the brokers reached), and the search
+	started again on the new network (online_browser_network_poll); the
+	previous network's online listing stopped now */
+	p2p_lobby_browse(0);
+	dispose_global_network_game_client();
+	dispose_global_network_game_server();
+	online_browser.restart_since = system_milliseconds();
+	if (!online_browser.restart_since)
+		online_browser.restart_since = 1;
+	platform_log("menus: online server browser: network %s", h3_network_name(online_browser_networks[at]));
+}
+
+/* (each frame, the browser's) a network tab's search started once the
+connection is the new one's: the System Link search client made again (the
+game's own "initialize net game server list": it listens for, and asks
+for, the games on that network), the online listing browsed. Ad hoc: once
+the group is joined, given up after a minute (Square starts the search);
+any other: given up after ten seconds */
+static void online_browser_network_poll(void)
+{
+	short wanted = network_connection_wanted();
+	boolean adhoc = wanted == NETWORK_CONNECTION_ADHOC;
+	unsigned long waited;
+
+	if (!online_browser.restart_since)
+		return;
+	waited = system_milliseconds() - online_browser.restart_since;
+	/* (a client made meanwhile - Square's refresh - would keep the
+	connection from switching) */
+	if (network_connection_running() != wanted && (global_network_game_client_get() || global_network_game_server_get()))
+	{
+		dispose_global_network_game_client();
+		dispose_global_network_game_server();
+	}
+	if (network_connection_running() == wanted && (!adhoc ||
+		__atomic_load_n(&halo_adhoc_group, __ATOMIC_ACQUIRE) == HALO_ADHOC_GROUP_IN))
+	{
+		dispose_global_network_game_client();
+		dispose_global_network_game_server();
+		if (create_global_network_game_client())
+			game_connection_set(1);
+		else
+			platform_log("menus: online server browser: the search client was not made");
+		p2p_lobby_browse(internet_play() ? 1 : 0);
+		if (internet_play())
+			p2p_lobby_refresh();
+		/* (looking from now: the answers come after this) */
+		menu_functions.lan_since = system_milliseconds();
+		online_browser.restart_since = 0;
+		platform_log("menus: online server browser: %s search started after %lu ms", adhoc ? "ad hoc" :
+			internet_play() ? "online" : "system link", waited);
+	}
+	else if (waited > (adhoc ? 60000UL : 10000UL))
+	{
+		online_browser.restart_since = 0;
+		platform_log("menus: online server browser: the %s search not started (the connection is %d, wanted %d)",
+			adhoc ? "ad hoc" : "other network's", network_connection_running(), wanted);
+	}
+	else
+		menu_functions.lan_since = system_milliseconds();
+}
+
+/* (the D-pad) the next filter (ONLINE's alone: System Link and ad hoc list
+Vitas' games) */
+static void online_browser_filter_step(int step)
+{
+	static char const *const wire[] = { "all", "vita", "pc", "all", "all" };
+
+	if (h3_mp_network_of_connection() != _h3_network_online)
+		return;
+	online_browser.filter = (short)(((online_browser.filter + step) % NUMBER_OF_ONLINE_BROWSER_FILTERS +
+		NUMBER_OF_ONLINE_BROWSER_FILTERS) % NUMBER_OF_ONLINE_BROWSER_FILTERS);
+	setting_set("HALO_NET_BROWSER_FILTER", wire[online_browser.filter]);
+	menu_functions.chosen_valid = FALSE;
+	browser_view_reset(&menu_functions.view);
+	platform_log("menus: online server browser: filter %d", online_browser.filter);
+}
+
+/* the games SERVERS and BOTS keep (the browser's list before its groups) */
+static void online_browser_filter_games(void)
+{
+	long from, to = 0;
+
+	if (!halo_menu_style_online() || h3_mp_network_of_connection() != _h3_network_online ||
+		online_browser.filter < _online_browser_servers)
+	{
+		return;
+	}
+	for (from = 0; from < menu_functions.game_count; from++)
+	{
+		struct p2p_lobby_entry const *entry = &menu_functions.games[from];
+
+		if (online_browser.filter == _online_browser_servers ? !entry->dedicated : entry->bots <= 0)
+			continue;
+		if (to != from)
+			menu_functions.games[to] = *entry;
+		to++;
+	}
+	menu_functions.game_count = to;
+}
+
+/* the screen's parts of its own: the tabs, the filters, the chosen game's
+card (its map's picture, name, what it plays) */
+static void online_browser_screen_update(struct widget_instance *screen, long target)
+{
+	struct widget_instance *found;
+	short network = h3_mp_network_of_connection(), index;
+	boolean online = network == _h3_network_online;
+	char name[24], text[192];
+
+	if (!named(screen, "net_tab_0"))
+		return;
+	/* (the filter the settings panel set, when it is one of its own) */
+	if (online_browser.filter < _online_browser_servers)
+		online_browser.filter = (short)network_wire_browser_filter();
+	for (index = 0; index < (short)NUMBEROF(online_browser_networks); index++)
+	{
+		snprintf(name, sizeof(name), "net_tab_%d", index);
+		if ((found = named(screen, name)) != NULL)
+			found->animation.current_frame_index = online_browser_networks[index] == network ? 1 : 0;
+	}
+	for (index = 0; index < NUMBER_OF_ONLINE_BROWSER_FILTERS; index++)
+	{
+		snprintf(name, sizeof(name), "filter_%d", index);
+		if ((found = named(screen, name)) != NULL)
+		{
+			widget_instance_set_visibility_recursive(found, online);
+		}
+	}
+	/* (the chosen filter's own bar, its label's width) */
+	for (index = 0; index < NUMBER_OF_ONLINE_BROWSER_FILTERS; index++)
+	{
+		snprintf(name, sizeof(name), "filter_bar_%d", index);
+		if ((found = named(screen, name)) != NULL)
+		{
+			widget_instance_set_visibility_recursive(found, online && index == online_browser.filter);
+			found->animation.current_frame_index = 1;
+		}
+	}
+	if ((found = named(screen, "filter_butn")) != NULL)
+		widget_instance_set_visibility_recursive(found, online);
+	if ((found = named(screen, "filter_hint")) != NULL)
+		widget_instance_set_visibility_recursive(found, online);
+	/* the card */
+	{
+		boolean card = target != NONE && menu_functions.chosen_valid && !menu_functions.chosen.header;
+		static char const *const parts[] = { "map_picture", "card_name", "card_info", "ticker_players_label",
+			"ticker_players_value", "ticker_rules_label", "ticker_rules_value" };
+
+		for (index = 0; index < (short)NUMBEROF(parts); index++)
+		{
+			if ((found = named(screen, parts[index])) != NULL)
+				widget_instance_set_visibility_recursive(found, card);
+		}
+		if (!card)
+			return;
+		if ((found = named(screen, "map_picture")) != NULL)
+		{
+			short picture = H3_MAP_OTHER_PICTURE;
+
+			for (index = 0; index < H3_MAP_COUNT; index++)
+			{
+				if (!_stricmp(T(h3_map_names[index]), menu_functions.chosen.map) ||
+					!_stricmp(h3_map_names[index], menu_functions.chosen.map))
+				{
+					picture = index;
+				}
+			}
+			found->animation.current_frame_index = picture;
+		}
+		text_show(named(screen, "card_name"), menu_functions.chosen.name);
+		{
+			char version[48] = "";
+
+			/* (a game of another network version: which, and that it is not joined) */
+			if (!menu_functions.chosen.compatible)
+				snprintf(version, sizeof(version), T(", network %d: can't join"), menu_functions.chosen.version);
+			snprintf(text, sizeof(text), "%s%s%s\n%s%s%s%s", menu_functions.chosen.gametype[0] ?
+				menu_functions.chosen.gametype : (menu_functions.chosen.coop ? T("Co-op") : ""),
+				menu_functions.chosen.map[0] ? T(" on ") : "", menu_functions.chosen.map, menu_functions.chosen.tag,
+				menu_functions.chosen.dedicated ? T(", dedicated server") : "",
+				menu_functions.chosen.locked ? T(", password") : "", version);
+		}
+		text_show(named(screen, "card_info"), text);
+		/* (a listing that names no players: their count) */
+		if (!menu_functions.chosen.players_line[0])
+		{
+			snprintf(text, sizeof(text), T("%d of %d"), menu_functions.chosen.players, menu_functions.chosen.maximum);
+			text_show(named(screen, "ticker_players_value"), text);
+		}
+	}
+	snprintf(text, sizeof(text), "%d %d %s", network, online_browser.filter,
+		menu_functions.chosen_valid ? menu_functions.chosen.name : "-");
+	if (strcmp(text, online_browser.said))
+	{
+		snprintf(online_browser.said, sizeof(online_browser.said), "%s", text);
+		platform_log("menus: online server browser: network %s, filter %d, chosen %s", h3_network_name(network),
+			online_browser.filter, menu_functions.chosen_valid ? menu_functions.chosen.name : "none");
+	}
+}
+
 static void browser_update(struct widget_instance *list)
 {
 	struct widget_instance *screen = screen_of(list);
@@ -8030,8 +9465,12 @@ static void browser_update(struct widget_instance *list)
 		join_watch();
 		browser_large_watch();
 		menu_functions.game_count = p2p_lobby_entries(menu_functions.games, P2P_LOBBY_MAXIMUM_ENTRIES);
+		/* (the games of another network version after them, greyed) */
+		menu_functions.game_count += p2p_lobby_other_entries(menu_functions.games + menu_functions.game_count,
+			P2P_LOBBY_MAXIMUM_ENTRIES + P2P_LOBBY_MAXIMUM_OTHER_ENTRIES - (int)menu_functions.game_count);
 	}
 	browser_test_games();
+	online_browser_filter_games();
 	browser_list_sort(menu_functions.games, (int)menu_functions.game_count, menu_functions.sort);
 	/* (the groups: VITA GAMES, then PC GAMES, each its header with its count) */
 	menu_functions.game_count = browser_list_group(menu_functions.games, (int)menu_functions.game_count,
@@ -8080,6 +9519,9 @@ static void browser_update(struct widget_instance *list)
 		entry = &menu_functions.entries[index];
 		widget_instance_set_visibility_recursive(child, TRUE);
 		child->disabled = FALSE;
+		/* (a game of another network version: its row greyed, chosen and
+		shown but never joined - browser_join) */
+		row_dim(child, !entry->header && !entry->compatible);
 		/* (a group's header: its name and count alone, no badge, lock or
 		columns; never chosen, browser_view_follow_groups) */
 		if (entry->header)
@@ -8211,6 +9653,24 @@ static void browser_update(struct widget_instance *list)
 				}
 			}
 		}
+		/* (Menu style Halo CE's server browser, OpenCE's rows: the people and
+		the bots apart too, "6+5/16", in its narrow column) */
+		else if (entry->bots > 0 && entry->bots <= entry->players)
+		{
+			char bots_text[24];
+
+			/* (said as "6+5 bots" while that fits the column, else "6+5/16": the Players line under
+			the list names them both) */
+			snprintf(bots_text, sizeof(bots_text), T("%d bots"), entry->bots);
+			snprintf(text, sizeof(text), "%d+%s", entry->players - entry->bots, bots_text);
+			if (row_column(child, "row_players", text))
+			{
+				if (entry->maximum > 0)
+					snprintf(text, sizeof(text), "%d+%d/%d", entry->players - entry->bots, entry->bots, entry->maximum);
+				else
+					snprintf(text, sizeof(text), "%d+%d", entry->players - entry->bots, entry->bots);
+			}
+		}
 		row_column(child, "row_players", text);
 #ifndef HALO_RELEASE
 		/* (the tests': each row as shown, said as it changes) */
@@ -8266,6 +9726,8 @@ static void browser_update(struct widget_instance *list)
 	list's own space (the browser_message line): the brokers out of reach,
 	or reached with no public games (p2p_lobby_browse_status) */
 	message[0] = 0;
+	if (menu_functions.lan)
+		online_browser_network_poll();
 	if (menu_functions.lan)
 		lan_status(screen, line, (int)sizeof(line), message, (int)sizeof(message));
 	else if (menu_functions.status[0])
@@ -8328,6 +9790,7 @@ static void browser_update(struct widget_instance *list)
 	}
 	text_show(named(screen, "browser_status"), line);
 	text_show(named(screen, "browser_message"), message);
+	online_browser_screen_update(screen, target);
 	/* (said in the log as it changes) */
 	if (strcmp(message, menu_functions.message_logged))
 	{
@@ -8411,6 +9874,15 @@ static boolean browser_join(struct widget_instance *widget, boolean *widget_dele
 	menu_functions.chosen = *entry;
 	menu_functions.chosen_valid = TRUE;
 	menu_functions.status[0] = 0;
+	/* (a game of another network version: shown, never joined - its rules
+	line says why) */
+	if (!entry->compatible)
+	{
+		snprintf(menu_functions.status, sizeof(menu_functions.status), "%s", entry->rules);
+		platform_log("menus: the public game %s is of network version %d: not joined (%s)", entry->name, entry->version,
+			entry->rules);
+		return TRUE;
+	}
 	if (entry->own)
 	{
 		snprintf(menu_functions.status, sizeof(menu_functions.status), "%s", T("That is your own game"));
@@ -10128,6 +11600,9 @@ static struct
 	struct p2p_friend_entry options_entry;
 	int options[3];
 	int option_count;
+	/* (the options' screen opened from the list: closing it opens the list's
+	screen again, whose init keeps the chosen row, not the top's) */
+	boolean options_returning;
 	char options_title[64];
 	char options_text[256];
 	/* the lobbies' panel: its own copy, refreshed each second */
@@ -10186,8 +11661,13 @@ static void h3_friends_initialize(void)
 	browser_view_reset(&h3_friends.view);
 	h3_friends.page = 0;
 	h3_friends.message[0] = 0;
-	h3_friends.chosen_item = 0;
-	h3_friends.chosen_id[0] = 0;
+	if (h3_friends.options_returning)
+		h3_friends.options_returning = FALSE;
+	else
+	{
+		h3_friends.chosen_item = 0;
+		h3_friends.chosen_id[0] = 0;
+	}
 	h3_friends_refresh(TRUE);
 	h3_friends_said();
 }
@@ -10346,6 +11826,7 @@ static void h3_backup_question(char const *title, char const *text, int first, i
 	h3_friends.options[1] = second;
 	h3_friends.option_count = 2;
 	h3_backup.question_time = 0;
+	h3_friends.options_returning = TRUE;
 	menu_functions.open_friends_question = TRUE;
 }
 
@@ -10785,6 +12266,14 @@ static void h3_friends_act(struct widget_instance *widget)
 		switch (item)
 		{
 		case _h3_friends_row_add:
+			/* (Menu style Halo CE: the list's row opens ADD FRIEND's screen,
+			whose own row types the code) */
+			if (halo_menu_style_classic_plus() && screen_of(widget) && strcmp(screen_of(widget)->name, "add") &&
+				menu_tags_ingame_screen("classic/friends/add") != NONE)
+			{
+				menu_functions.open_classic_add = TRUE;
+				break;
+			}
 			typing_begin(_typing_friend_code, T("Friend code"), "", P2P_FRIEND_CODE_SIZE - 1, FALSE);
 			break;
 		case _h3_friends_row_offline:
@@ -10907,6 +12396,7 @@ static boolean h3_friends_options_ask(void)
 		break;
 	}
 	platform_log("menus: h3 friends: options for %s %s", h3_friends_kind_name(entry->kind), entry->name);
+	h3_friends.options_returning = h3_friends.option_count > 0;
 	return h3_friends.option_count > 0;
 }
 
@@ -11467,6 +12957,16 @@ static void h3_party_refresh(boolean now)
 		return;
 	h3_party.refreshed_time = time ? time : 1;
 	h3_party.member_count = p2p_party_members(h3_party.members, P2P_PARTY_MAXIMUM);
+#ifndef HALO_RELEASE
+	/* (the tests' made-up party on the PARTY screen too: its pictures) */
+	if (h3_party.member_count < 2 && getenv("HALO_TEST_PARTY_SCREEN"))
+	{
+		int fake = h3_party_plates_fake(h3_party.members, P2P_PARTY_MAXIMUM);
+
+		if (fake > 1)
+			h3_party.member_count = fake;
+	}
+#endif
 	h3_party.invite_count = p2p_party_invites(h3_party.invites, P2P_FRIEND_INVITES_MAXIMUM);
 	p2p_party_status(status, sizeof(status));
 	snprintf(line, sizeof(line), "%s", status);
@@ -12326,6 +13826,8 @@ int menu_functions_players_open(boolean main_menu_loaded)
 	return 1;
 }
 
+static boolean h3_scoreboard_takes_triangle(void);
+
 /* Triangle in the game's lobby, on the carnage report, or with the
 scoreboard up (Back held): the PLAYERS screen */
 void menu_functions_players_button(boolean main_menu_loaded)
@@ -12350,6 +13852,13 @@ void menu_functions_players_button(boolean main_menu_loaded)
 		if (active && ((pregame != NONE && active->definition_tag_index == pregame) ||
 			(h3_pregame_tag != NONE && active->definition_tag_index == h3_pregame_tag)))
 			menu_functions_players_open(TRUE);
+	}
+	/* (the Halo 3 scoreboard held: its Triangle opens it, whose rows have
+	the players' options: h3_scoreboard_frame) */
+	else if (!active && !game_engine_showing_postgame() && pad->buttons[_gamepad_binary_button_back] &&
+		h3_scoreboard_takes_triangle())
+	{
+		return;
 	}
 	else if (!active && (game_engine_showing_postgame() || pad->buttons[_gamepad_binary_button_back]))
 		menu_functions_players_open(FALSE);
@@ -12457,11 +13966,24 @@ static long h3_carnage_continue_seconds(void)
 static boolean h3_carnage_wanted(void)
 {
 	/* (its variable, live; else config.toml's) */
-	char const *report = getenv("HALO_CARNAGE_REPORT");
+	char const *report;
 
+	/* (Menu style Halo CE: the game's own unless menus.classic_carnage_report -
+	HALO_CLASSIC_CARNAGE_REPORT - is "halo3") */
+	/* (Menu style Classic: the game's own, always - the owner, insider.25) */
+	if (halo_menu_style_original())
+		return FALSE;
+	if (!halo_menu_style_halo3())
+	{
+		report = getenv("HALO_CLASSIC_CARNAGE_REPORT");
+		if (!report)
+			report = config_string("menus.classic_carnage_report");
+		return !strcmp(report, "halo3");
+	}
+	report = getenv("HALO_CARNAGE_REPORT");
 	if (!report)
 		report = config_string("menus.carnage_report");
-	return halo_menu_style_halo3() && strcmp(report, "classic") != 0;
+	return strcmp(report, "classic") != 0;
 }
 
 /* this machine's network game, not split screen's (PLAYERS, LEAVE) */
@@ -12810,7 +14332,7 @@ static void h3_carnage_frame(boolean main_menu_loaded)
 		h3_carnage.end_said = TRUE;
 		platform_log("menus: h3 carnage: the game is over: %s", h3_carnage_wanted() ? "the Halo 3 carnage report" :
 			halo_menu_style_halo3() ? "the game's own report (menus.carnage_report classic)" :
-			"the game's own report (Menu style Halo CE)");
+			"the game's own report (Menu style Halo CE, menus.classic_carnage_report classic)");
 	}
 	if (h3_carnage.leave_pending)
 	{
@@ -12881,6 +14403,1242 @@ static void h3_carnage_frame(boolean main_menu_loaded)
 	}
 	h3_carnage.last_frame = now;
 #endif
+}
+
+/* ---- port h3 scoreboard: the Halo 3 SCOREBOARD (halo3/scoreboard.xml) in
+the place of the game's own scores (game_engine.c
+game_engine_rasterize_in_game_score) while Back is held in a multiplayer
+game, with Menu style Halo 3 and menus.scoreboard (HALO_SCOREBOARD) not
+"classic": every network (local and split screen, System Link, ad hoc,
+online, a dedicated server's or a PC host's), each local player's own in
+their view (split screen's smaller one, scoreboard_split). Held, it is a
+screen held up without being open (ui_widget_port_held_screen_show): the
+player plays on, nothing of the controller is taken, Back let go and it is
+gone. Triangle while it is held (one player on this machine) opens it as a
+screen of the player's own, where the D-pad, the stick, L and R and a drag
+on the touch screen scroll it and Cross on a player opens their options
+(MUTE CHAT, ADD FRIEND or the friend's state, KICK for the game's host: its
+network_anticheat_drop, which refuses any machine not hosting); Circle, or
+Back pressed again, closes it. The rows are the game's own ranking and
+statistics (carnage_report_read_in_game: on a joined machine the host's, as
+the distributed netcode sends them), read a few times a second
+(H3_SCOREBOARD_READ_MILLISECONDS), the widgets' text set again only when
+they or the rows shown changed: nothing is made each frame */
+
+#define H3_SCOREBOARD_SCREEN "h3/scoreboard/screen"
+#define H3_SCOREBOARD_SPLIT_SCREEN "h3/scoreboard_split/screen"
+#define H3_SCOREBOARD_READ_MILLISECONDS 250
+#define H3_SCOREBOARD_MESSAGE_MILLISECONDS 5000
+/* (a drag on the touch screen: how far before it is one, and a row's
+height, as the list's rows are placed) */
+#define H3_SCOREBOARD_DRAG_SLOP 10
+#define H3_SCOREBOARD_ROW_PITCH 15
+/* (the open screen's list, on the menus' 640x480: a drag starts there; the
+panel's left, and the first row's top) */
+#define H3_SCOREBOARD_LIST_LEFT 141
+#define H3_SCOREBOARD_LIST_TOP 36
+#define H3_SCOREBOARD_LIST_RIGHT 499
+#define H3_SCOREBOARD_LIST_BOTTOM 306
+/* (held, the compact panel - 288 of the open panel's 396 - in the middle of
+the screen: the open layout's left part, moved right by this) */
+#define H3_SCOREBOARD_HELD_SHIFT 35
+/* (held: with more players than this, the leaders and the player's own row,
+and how many more) */
+#define H3_SCOREBOARD_HELD_PLAYERS 16
+/* (the views whose rows were last filled: the held ones, a local player
+each, and the open screen) */
+#define H3_SCOREBOARD_VIEWS (MAXIMUM_LOCAL_PLAYERS + 1)
+
+/* the row frames (h3/scoreboard_row) */
+enum
+{
+	_h3_scoreboard_row_plain,
+	_h3_scoreboard_row_cursor,
+	_h3_scoreboard_row_own,
+};
+
+struct h3_scoreboard_row
+{
+	/* a team's band (its score) or a player's row */
+	boolean team_row;
+	short team;
+	/* a team's place (1 the leading team) */
+	short rank;
+	/* the emblem's colour (the game's eighteen; the team's in a team
+	game; NONE) */
+	short color;
+	long player_index;
+	short machine;
+	/* this machine's player (NONE: another machine's) */
+	short local_player_index;
+	boolean bot;
+	boolean party;
+	boolean flame;
+	boolean host;
+	/* dead (respawning) or out of lives: dimmed */
+	boolean dead;
+	/* the ping's bars (0 none known), NONE where no ping is shown (not a
+	network game, a bot) */
+	short ping_bars;
+	char name[48];
+	char score[24];
+	long kills;
+	long deaths;
+	long assists;
+};
+
+/* a list whose rows were filled: what for (the rows read, the first row
+shown, the cursor's row) */
+struct h3_scoreboard_view
+{
+	struct widget_instance *list;
+	long creation_time;
+	unsigned long generation;
+	long offset;
+	long cursor;
+	short local_player_index;
+};
+
+static struct
+{
+	/* the game's rows as last read (H3_SCOREBOARD_READ_MILLISECONDS), and
+	the title and rules over them */
+	struct carnage_report report;
+	struct h3_scoreboard_row rows[CARNAGE_REPORT_MAXIMUM_ROWS];
+	long row_count;
+	long player_count;
+	boolean teams;
+	boolean network;
+	boolean hosting;
+	unsigned long generation;
+	unsigned long read_time;
+	boolean read_once;
+	char title[128];
+	char rules[96];
+	/* (each local player) Back held now, Triangle's last state, its held
+	view shown */
+	boolean back_down[MAXIMUM_LOCAL_PLAYERS];
+	boolean y_down[MAXIMUM_LOCAL_PLAYERS];
+	boolean held[MAXIMUM_LOCAL_PLAYERS];
+	/* the screen's pictures were read (at the game's start, not at the first
+	hold); the set is not in this map */
+	boolean warmed;
+	boolean unavailable;
+	struct h3_scoreboard_view views[H3_SCOREBOARD_VIEWS];
+	/* the open screen: its local player, Back let go since it opened, the
+	view, the player chosen (their player index and name), a page asked */
+	boolean open;
+	short open_local_player;
+	boolean open_back_released;
+	struct browser_view view;
+	short page;
+	long chosen_player;
+	char chosen_name[48];
+	/* the selector's last text (the open screen: set again when it changes) */
+	char selector_key[64];
+	/* a drag on the touch screen: started at, the row chosen then */
+	boolean touching;
+	boolean dragging;
+	short drag_start_y;
+	long drag_start_row;
+	char message[160];
+	unsigned long message_time;
+	boolean message_new;
+	boolean message_shown;
+	/* (what halo.log was last told: the tests read it) */
+	char said_rows[1024];
+	char said_options[160];
+} h3_scoreboard;
+
+static boolean h3_scoreboard_other_person(struct h3_scoreboard_row const *row);
+
+/* (Menu style Halo 3, and menus.scoreboard - HALO_SCOREBOARD - not
+"classic") whether Halo 3's scoreboard stands for the game's own */
+static boolean h3_scoreboard_wanted(void)
+{
+	/* (its variable, live; else config.toml's) */
+	char const *board;
+
+	/* (Menu style Halo CE: the game's own unless menus.classic_scoreboard -
+	HALO_CLASSIC_SCOREBOARD - is "halo3") */
+	/* (Menu style Classic: the game's own, always - the owner, insider.25) */
+	if (halo_menu_style_original())
+		return FALSE;
+	if (!halo_menu_style_halo3())
+	{
+		board = getenv("HALO_CLASSIC_SCOREBOARD");
+		if (!board)
+			board = config_string("menus.classic_scoreboard");
+		return !strcmp(board, "halo3");
+	}
+	board = getenv("HALO_SCOREBOARD");
+	if (!board)
+		board = config_string("menus.scoreboard");
+	return strcmp(board, "classic") != 0;
+}
+
+/* (tests, never in release builds) HALO_TEST_SCOREBOARD_PARTY and
+HALO_TEST_SCOREBOARD_FLAME: names (commas between them) marked as the
+party's and as wearing the flame, as a party and a checked tester would be;
+HALO_TEST_SCOREBOARD_SPLIT=1 the split screen's view with one player */
+static boolean h3_scoreboard_test_name(char const *variable, char const *name)
+{
+#ifndef HALO_RELEASE
+	char const *names = getenv(variable);
+	size_t length = strlen(name);
+
+	while (names && *names && length)
+	{
+		char const *end = strchr(names, ',');
+		size_t size = end ? (size_t)(end - names) : strlen(names);
+
+		if (size == length && !strncmp(names, name, length))
+			return TRUE;
+		names = end ? end + 1 : NULL;
+	}
+#else
+	(void)variable;
+	(void)name;
+#endif
+	return FALSE;
+}
+
+static boolean h3_scoreboard_test_split(void)
+{
+#ifndef HALO_RELEASE
+	char const *split = getenv("HALO_TEST_SCOREBOARD_SPLIT");
+
+	return split && split[0] == '1';
+#else
+	return FALSE;
+#endif
+}
+
+static boolean h3_scoreboard_split(void)
+{
+	return local_player_count() > 1 || h3_scoreboard_test_split();
+}
+
+static void h3_scoreboard_say(char const *text)
+{
+	snprintf(h3_scoreboard.message, sizeof(h3_scoreboard.message), "%s", text);
+	h3_scoreboard.message_time = system_milliseconds();
+	h3_scoreboard.message_new = TRUE;
+	platform_log("menus: h3 scoreboard: %s", text);
+}
+
+/* the game's rows, the title (the game type on the map) and the rules (the
+score to win, the time left), read again when they are older than
+H3_SCOREBOARD_READ_MILLISECONDS */
+static void h3_scoreboard_read(boolean now)
+{
+	struct carnage_report *report = &h3_scoreboard.report;
+	struct network_game_client *client = global_network_game_client_get();
+	struct network_game *game = network_game_get_game();
+	unsigned long time = system_milliseconds();
+	boolean in_party;
+	long index, teams_seen = 0;
+	char name[64], map[96];
+
+	if (!now && h3_scoreboard.read_once && time - h3_scoreboard.read_time < H3_SCOREBOARD_READ_MILLISECONDS)
+		return;
+	h3_scoreboard.read_once = TRUE;
+	h3_scoreboard.read_time = time;
+	h3_scoreboard.generation++;
+	h3_scoreboard.network = client && !network_game_is_splitscreen_local();
+	h3_scoreboard.hosting = h3_scoreboard.network && global_network_game_server_get() != NULL;
+	in_party = p2p_party_in_party() != 0;
+	if (!carnage_report_read_in_game(report))
+		report->row_count = 0;
+	h3_scoreboard.teams = report->teams;
+	h3_scoreboard.player_count = report->player_count;
+	h3_scoreboard.row_count = 0;
+	for (index = 0; index < report->row_count; index++)
+	{
+		struct carnage_report_row const *source = &report->rows[index];
+		struct h3_scoreboard_row *row = &h3_scoreboard.rows[h3_scoreboard.row_count++];
+		struct player_datum *player;
+
+		memset(row, 0, sizeof(*row));
+		row->team_row = source->team_row;
+		row->team = source->team;
+		if (row->team_row)
+			row->rank = (short)(++teams_seen);
+		row->color = source->color;
+		row->player_index = source->player_index;
+		row->machine = source->machine;
+		row->local_player_index = source->local_player_index;
+		row->ping_bars = NONE;
+		snprintf(row->name, sizeof(row->name), "%s", source->name);
+		snprintf(row->score, sizeof(row->score), "%s", source->score[0] ? source->score : "0");
+		row->kills = source->kills;
+		row->deaths = source->deaths;
+		row->assists = source->assists;
+		if (row->team_row)
+			continue;
+		player = row->player_index != NONE ? player_try_and_get(row->player_index) : NULL;
+		row->bot = bots_player_is_bot(row->player_index) != 0;
+		row->dead = player && (player->unit_index == NONE || game_engine_player_is_out_of_lives(row->player_index));
+		row->flame = flaming_helmet_player_shown(row->player_index) ||
+			h3_scoreboard_test_name("HALO_TEST_SCOREBOARD_FLAME", row->name);
+		if (!row->bot)
+		{
+			/* (this machine's own players are in its party when it is in one;
+			another machine's by their card or name: p2p_party_player_member) */
+			row->party = (row->local_player_index != NONE ? in_party :
+				h3_scoreboard.network && p2p_party_player_member(row->machine, row->name)) ||
+				h3_scoreboard_test_name("HALO_TEST_SCOREBOARD_PARTY", row->name);
+			if (h3_scoreboard.network && latency_meter_shown())
+			{
+				long ping = NONE;
+
+				row->ping_bars = latency_meter_player_bars((short)DATUM_INDEX_TO_ABSOLUTE_INDEX(row->player_index), &ping);
+				/* (the host's players: this machine's on the host; on a joined
+				machine those the host's table times at 0 ms, its own) */
+				row->host = h3_scoreboard.hosting ? row->local_player_index != NONE :
+					row->local_player_index == NONE && ping == 0;
+			}
+			else
+				row->host = h3_scoreboard.hosting && row->local_player_index != NONE;
+		}
+	}
+#ifndef HALO_RELEASE
+	/* (tests) HALO_TEST_SCOREBOARD_EXTRA=N: N more bots' rows at the end (a
+	free for all; the game itself holds sixteen players here): the scoreboard's
+	more-than-sixteen view */
+	if (!h3_scoreboard.teams && getenv("HALO_TEST_SCOREBOARD_EXTRA"))
+	{
+		long extra = MIN(atol(getenv("HALO_TEST_SCOREBOARD_EXTRA")), 40), more;
+
+		for (more = 0; more < extra && h3_scoreboard.row_count < CARNAGE_REPORT_MAXIMUM_ROWS; more++)
+		{
+			struct h3_scoreboard_row *row = &h3_scoreboard.rows[h3_scoreboard.row_count++];
+
+			memset(row, 0, sizeof(*row));
+			row->player_index = NONE;
+			row->machine = NONE;
+			row->local_player_index = NONE;
+			row->color = (short)(more % 18);
+			row->bot = TRUE;
+			row->ping_bars = NONE;
+			snprintf(row->name, sizeof(row->name), "Extra%02ld", more + 1);
+			snprintf(row->score, sizeof(row->score), "0");
+			h3_scoreboard.player_count++;
+		}
+	}
+#endif
+	/* the game type on the map, the score to win, the time left */
+	name[0] = map[0] = 0;
+	if (game)
+	{
+		h3_mp_game_name(game, name, (int)sizeof(name));
+		snprintf(map, sizeof(map), "%s", custom_edition_maps_level_title(game->map.name));
+	}
+	snprintf(h3_scoreboard.title, sizeof(h3_scoreboard.title), name[0] && map[0] ? T("%s on %s") : "%s%s", name, map);
+	h3_capitals(h3_scoreboard.title);
+	h3_scoreboard.rules[0] = 0;
+	if (game && game->variant.universal_variant.score_to_win > 0)
+		snprintf(h3_scoreboard.rules, sizeof(h3_scoreboard.rules), T("TO WIN %ld"),
+			(long)game->variant.universal_variant.score_to_win);
+	if (game_variant_options_get()->time_limit > 0 && game_engine_in_play())
+	{
+		long left = game_variant_options_get()->time_limit * 60L * TICKS_PER_SECOND - game_time_get();
+		char time_text[32], line[64];
+
+		left = MAX(left, 0) / TICKS_PER_SECOND;
+		snprintf(time_text, sizeof(time_text), "%ld:%02ld", left / 60, left % 60);
+		snprintf(line, sizeof(line), T("%s LEFT"), time_text);
+		snprintf(h3_scoreboard.rules + strlen(h3_scoreboard.rules), sizeof(h3_scoreboard.rules) - strlen(h3_scoreboard.rules),
+			"%s%s", h3_scoreboard.rules[0] ? " \xc2\xb7 " : "", line);
+	}
+	/* (said when the rows change: the tests compare the machines') */
+#ifndef HALO_RELEASE
+	{
+		char line[sizeof(h3_scoreboard.said_rows)];
+		size_t used;
+
+		used = (size_t)snprintf(line, sizeof(line), "%ld rows, %s:", h3_scoreboard.row_count,
+			h3_scoreboard.teams ? "teams" : "free for all");
+		for (index = 0; index < h3_scoreboard.row_count && used < sizeof(line) - 1; index++)
+		{
+			struct h3_scoreboard_row const *row = &h3_scoreboard.rows[index];
+
+			if (row->team_row)
+				used += (size_t)snprintf(line + used, sizeof(line) - used, " | team %s %s", row->name, row->score);
+			else
+				used += (size_t)snprintf(line + used, sizeof(line) - used, " | %s %s %ld/%ld/%ld%s%s%s%s%s%s", row->name,
+					row->score, row->kills, row->deaths, row->assists, row->local_player_index != NONE ? " own" : "",
+					row->bot ? " bot" : "", row->host ? " host" : "", row->party ? " party" : "",
+					row->flame ? " flame" : "", row->dead ? " dead" : "");
+		}
+		if (strcmp(line, h3_scoreboard.said_rows))
+		{
+			snprintf(h3_scoreboard.said_rows, sizeof(h3_scoreboard.said_rows), "%s", line);
+			platform_log("menus: h3 scoreboard: %s", line);
+		}
+	}
+#endif
+}
+
+/* the row of the player chosen (-1: gone) */
+static long h3_scoreboard_chosen_row(void)
+{
+	long index;
+
+	for (index = 0; index < h3_scoreboard.row_count; index++)
+	{
+		struct h3_scoreboard_row const *row = &h3_scoreboard.rows[index];
+
+		if (!row->team_row && row->player_index == h3_scoreboard.chosen_player &&
+			!strcmp(row->name, h3_scoreboard.chosen_name))
+		{
+			return index;
+		}
+	}
+	return -1;
+}
+
+static void h3_scoreboard_choose(long index)
+{
+	if (index < 0 || index >= h3_scoreboard.row_count)
+		return;
+	h3_scoreboard.chosen_player = h3_scoreboard.rows[index].team_row ? NONE : h3_scoreboard.rows[index].player_index;
+	snprintf(h3_scoreboard.chosen_name, sizeof(h3_scoreboard.chosen_name), "%s", h3_scoreboard.rows[index].name);
+}
+
+/* the list's view entry (made for a list not seen before: its rows filled
+whole at once) */
+static struct h3_scoreboard_view *h3_scoreboard_view_of(struct widget_instance *list, short local_player_index)
+{
+	struct h3_scoreboard_view *free_view = NULL;
+	long index;
+
+	for (index = 0; index < H3_SCOREBOARD_VIEWS; index++)
+	{
+		struct h3_scoreboard_view *view = &h3_scoreboard.views[index];
+
+		if (view->list == list && view->creation_time == list->creation_time)
+			return view;
+		if (!free_view && (!view->list || view->local_player_index == local_player_index))
+			free_view = view;
+	}
+	if (!free_view)
+		free_view = &h3_scoreboard.views[0];
+	memset(free_view, 0, sizeof(*free_view));
+	free_view->list = list;
+	free_view->creation_time = list->creation_time;
+	free_view->offset = -1;
+	free_view->cursor = -1;
+	free_view->local_player_index = local_player_index;
+	return free_view;
+}
+
+/* the views of a local player's lists forgotten (a screen made again: its
+rows filled whole) */
+static void h3_scoreboard_forget_views(short local_player_index)
+{
+	long index;
+
+	for (index = 0; index < H3_SCOREBOARD_VIEWS; index++)
+		if (h3_scoreboard.views[index].local_player_index == local_player_index)
+			memset(&h3_scoreboard.views[index], 0, sizeof(h3_scoreboard.views[index]));
+}
+
+/* (open) a drag on the touch screen scrolls the rows under the finger: the
+first row shown moved a row for each row's height it went (the choice kept
+on a row shown); TRUE while it drags, *offset the first row */
+static boolean h3_scoreboard_drag(long rows, long *offset)
+{
+	short x, y;
+	boolean held;
+
+	if (!ui_widget_port_pointer(&x, &y, &held) || !held)
+	{
+		h3_scoreboard.touching = FALSE;
+		h3_scoreboard.dragging = FALSE;
+		return FALSE;
+	}
+	if (!h3_scoreboard.touching)
+	{
+		/* (down on the list: a drag may start) */
+		if (x < H3_SCOREBOARD_LIST_LEFT || x >= H3_SCOREBOARD_LIST_RIGHT || y < H3_SCOREBOARD_LIST_TOP ||
+			y >= H3_SCOREBOARD_LIST_BOTTOM)
+		{
+			return FALSE;
+		}
+		h3_scoreboard.touching = TRUE;
+		h3_scoreboard.dragging = FALSE;
+		h3_scoreboard.drag_start_y = y;
+		h3_scoreboard.drag_start_row = h3_scoreboard.view.offset;
+		return FALSE;
+	}
+	if (!h3_scoreboard.dragging)
+	{
+		if (ABS(y - h3_scoreboard.drag_start_y) < H3_SCOREBOARD_DRAG_SLOP)
+			return FALSE;
+		/* (a drag: the finger's moves and lift are its, no highlight or tap) */
+		h3_scoreboard.dragging = TRUE;
+		ui_widget_port_pointer_drag(TRUE);
+		platform_log("menus: h3 scoreboard: a drag on the rows");
+	}
+	*offset = PIN(h3_scoreboard.drag_start_row + (h3_scoreboard.drag_start_y - y) / H3_SCOREBOARD_ROW_PITCH, 0,
+		MAX(0, h3_scoreboard.row_count - rows));
+	return TRUE;
+}
+
+static void h3_scoreboard_show(struct widget_instance *widget, boolean shown)
+{
+	if (widget)
+		widget_instance_set_visibility_recursive(widget, shown);
+}
+
+/* a row's widgets: what shows, its pictures' frames, its text. Held (not
+open, not split screen's) the compact panel's: the narrow band and tint, the
+own row's yellow outline of its own, no kills, deaths or assists */
+static void h3_scoreboard_fill_row(struct widget_instance *child, struct h3_scoreboard_row const *row, boolean split,
+	boolean open, boolean teams)
+{
+	struct widget_instance *found;
+	boolean compact = !open && !split, team = row->team_row, player = !team;
+	char text[32];
+
+	h3_scoreboard_show(named(child, "row_band"), team && !compact);
+	h3_scoreboard_show(named(child, "row_band_n"), team && compact);
+	h3_scoreboard_show(named(child, "row_tint"), player && !compact);
+	h3_scoreboard_show(named(child, "row_tint_n"), player && compact);
+	h3_scoreboard_show(named(child, "row_own_n"), player && compact && row->local_player_index != NONE);
+	h3_scoreboard_show(named(child, "row_rank"), team);
+	h3_scoreboard_show(named(child, "row_team"), team);
+	h3_scoreboard_show(named(child, "row_team_score"), team);
+	h3_scoreboard_show(named(child, "row_emblem"), player);
+	h3_scoreboard_show(named(child, "row_name"), player);
+	h3_scoreboard_show(named(child, "row_score"), player);
+	h3_scoreboard_show(named(child, "row_kills"), player && open);
+	h3_scoreboard_show(named(child, "row_deaths"), player && open);
+	h3_scoreboard_show(named(child, "row_assists"), player && open);
+	h3_scoreboard_show(named(child, "row_host"), player && row->host);
+	h3_scoreboard_show(named(child, "row_party"), player && row->party);
+	h3_scoreboard_show(named(child, "row_flame"), player && row->flame);
+	h3_scoreboard_show(named(child, "row_bot"), player && row->bot);
+	/* (split screen's: the ping's place is BOT's on a bot's row) */
+	h3_scoreboard_show(named(child, "row_ping"), player && row->ping_bars != NONE && !(split && row->bot));
+	child->alpha_modifier = player && row->dead ? 0.45f : 1.0f;
+	if (team)
+	{
+		short frame = (short)PIN(row->team, 0, 7);
+
+		if ((found = named(child, "row_band")) != NULL)
+			found->animation.current_frame_index = frame;
+		if ((found = named(child, "row_band_n")) != NULL)
+			found->animation.current_frame_index = frame;
+		snprintf(text, sizeof(text), "%d", row->rank);
+		text_show(named(child, "row_rank"), text);
+		text_show(named(child, "row_team"), row->name);
+		text_show(named(child, "row_team_score"), row->score);
+		return;
+	}
+	/* (a team game's rows in their team's colour, a free for all's steel) */
+	if ((found = named(child, "row_tint")) != NULL)
+		found->animation.current_frame_index = (short)(teams ? PIN(row->team, 0, 7) : 8);
+	if ((found = named(child, "row_tint_n")) != NULL)
+		found->animation.current_frame_index = (short)(teams ? PIN(row->team, 0, 7) : 8);
+	if ((found = named(child, "row_emblem")) != NULL)
+		found->animation.current_frame_index = (short)(row->color < 0 || row->color >= 18 ? 0 : row->color + 1);
+	if ((found = named(child, "row_ping")) != NULL)
+		found->animation.current_frame_index = (short)PIN(row->ping_bars, 0, 4);
+	text_show(named(child, "row_name"), row->name);
+	text_show(named(child, "row_score"), row->score);
+	snprintf(text, sizeof(text), "%ld", row->kills);
+	text_show(named(child, "row_kills"), text);
+	snprintf(text, sizeof(text), "%ld", row->deaths);
+	text_show(named(child, "row_deaths"), text);
+	snprintf(text, sizeof(text), "%ld", row->assists);
+	text_show(named(child, "row_assists"), text);
+}
+
+/* (the open screen) what was said shown for a while, then gone; its text
+set when it is said (h3_scoreboard_say marks it) */
+static void h3_scoreboard_message_update(struct widget_instance *screen)
+{
+	boolean shown = h3_scoreboard.message[0] &&
+		system_milliseconds() - h3_scoreboard.message_time < H3_SCOREBOARD_MESSAGE_MILLISECONDS;
+	struct widget_instance *message;
+
+	if (h3_scoreboard.message_shown == shown && !h3_scoreboard.message_new)
+		return;
+	message = named(screen, "message");
+	if (message)
+	{
+		if (h3_scoreboard.message_new)
+			text_show(message, h3_scoreboard.message);
+		widget_instance_set_visibility_recursive(message, shown);
+	}
+	h3_scoreboard.message_shown = shown;
+	h3_scoreboard.message_new = FALSE;
+}
+
+/* a widget of the screen put at a place of it (its left and top are 0 in the
+XML: the rows' end is not known there) */
+static void h3_scoreboard_place(struct widget_instance *screen, char const *name, short x, short y)
+{
+	struct widget_instance *widget = named(screen, name);
+
+	if (widget)
+	{
+		widget->horizontal_offset = x;
+		widget->vertical_offset = y;
+	}
+}
+
+/* (the open screen) the selector strip: the player Cross acts on - their
+emblem and name; set again only when they change, or when the rows were */
+static void h3_scoreboard_selector_update(struct widget_instance *screen, boolean force)
+{
+	long chosen = h3_scoreboard_chosen_row();
+	char key[sizeof(h3_scoreboard.selector_key)];
+	struct widget_instance *emblem = named(screen, "selector_emblem");
+
+	snprintf(key, sizeof(key), "%d:%s", chosen >= 0 ? h3_scoreboard.rows[chosen].color : NONE,
+		chosen >= 0 ? h3_scoreboard.rows[chosen].name : "");
+	if (!force && !strcmp(key, h3_scoreboard.selector_key))
+		return;
+	snprintf(h3_scoreboard.selector_key, sizeof(h3_scoreboard.selector_key), "%s", key);
+	text_show(named(screen, "selector_name"), chosen >= 0 ? h3_scoreboard.rows[chosen].name : "");
+	if (emblem)
+	{
+		widget_instance_set_visibility_recursive(emblem, chosen >= 0);
+		if (chosen >= 0)
+			emblem->animation.current_frame_index = (short)(h3_scoreboard.rows[chosen].color < 0 ||
+				h3_scoreboard.rows[chosen].color >= 18 ? 0 : h3_scoreboard.rows[chosen].color + 1);
+	}
+}
+
+/* (port h3 scoreboard: a held view's list or the open screen's, as it is
+drawn) the rows read when due, the rows shown, the cursor's (open), the
+title and rules */
+static void h3_scoreboard_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	short local_player_index = screen ? (short)PIN(screen->local_player_index, 0, MAXIMUM_LOCAL_PLAYERS - 1) : 0;
+	boolean open = screen && screen != ui_widget_port_held_screen(local_player_index);
+	boolean split = list->type != _ui_widget_type_column_list;
+	struct h3_scoreboard_view *view;
+	struct widget_instance *child, *focus = NULL;
+	long rows = 0, cap, index, offset, cursor = -1, own = -1, focused_row = -1, pinned = -1;
+	boolean refill;
+	char text[160];
+
+	h3_scoreboard_read(FALSE);
+	view = h3_scoreboard_view_of(list, local_player_index);
+	for (child = list->child; child; child = child->next)
+	{
+		if (strncmp(child->name, "row_", 4))
+			continue;
+		if (child == list->focused_child)
+			focused_row = rows;
+		rows++;
+	}
+	cap = rows;
+	/* (this local player's own row: its place in view when held) */
+	for (index = 0; index < h3_scoreboard.row_count; index++)
+		if (!h3_scoreboard.rows[index].team_row && h3_scoreboard.rows[index].local_player_index == local_player_index)
+			own = index;
+	if (open)
+	{
+		long chosen = h3_scoreboard_chosen_row(), target;
+		boolean dragged;
+
+		if (view->offset < 0)
+		{
+			/* (opened: the cursor on the player's own row) */
+			browser_view_reset(&h3_scoreboard.view);
+			focused_row = -1;
+			if (chosen < 0)
+				chosen = own >= 0 ? own : 0;
+#ifndef HALO_RELEASE
+			/* (tests) HALO_TEST_SCOREBOARD_CHOOSE=other: the cursor on the
+			first other machine's person */
+			if (getenv("HALO_TEST_SCOREBOARD_CHOOSE") && !strcmp(getenv("HALO_TEST_SCOREBOARD_CHOOSE"), "other"))
+			{
+				for (index = 0; index < h3_scoreboard.row_count; index++)
+					if (h3_scoreboard_other_person(&h3_scoreboard.rows[index]))
+					{
+						chosen = index;
+						break;
+					}
+			}
+#endif
+		}
+		{
+			long dragged_offset = h3_scoreboard.view.offset;
+
+			dragged = h3_scoreboard_drag(rows, &dragged_offset);
+			if (dragged)
+			{
+				/* (the rows moved; the choice on a row still shown) */
+				long current = chosen >= 0 ? chosen : h3_scoreboard.view.offset + MAX(h3_scoreboard.view.row, 0);
+
+				h3_scoreboard.view.offset = (int)dragged_offset;
+				chosen = PIN(current, dragged_offset, MIN(dragged_offset + rows, h3_scoreboard.row_count) - 1);
+			}
+		}
+		target = browser_view_follow(&h3_scoreboard.view, (int)rows, (int)h3_scoreboard.row_count,
+			dragged ? -1 : (int)focused_row, (int)chosen, h3_scoreboard.page);
+		h3_scoreboard.page = 0;
+		if (target >= 0)
+			h3_scoreboard_choose(target);
+		offset = h3_scoreboard.view.offset;
+		cursor = h3_scoreboard.view.row;
+	}
+	else
+	{
+		/* (held: the first rows - the leaders -, the player's own in the last
+		row when it is further down) */
+		offset = 0;
+		if (!split && h3_scoreboard.player_count > H3_SCOREBOARD_HELD_PLAYERS)
+			cap = MIN(rows, H3_SCOREBOARD_HELD_PLAYERS + 1);
+		if (own >= cap)
+			pinned = own;
+	}
+	refill = view->generation != h3_scoreboard.generation || view->offset != offset || view->cursor != pinned;
+	view->generation = h3_scoreboard.generation;
+	view->offset = offset;
+	view->cursor = pinned;
+	for (index = 0, child = list->child; child; child = child->next)
+	{
+		struct h3_scoreboard_row const *row;
+
+		if (strncmp(child->name, "row_", 4))
+			continue;
+		if (offset + index >= h3_scoreboard.row_count || index >= cap)
+		{
+			if (refill)
+			{
+				widget_instance_set_visibility_recursive(child, FALSE);
+				child->disabled = TRUE;
+			}
+			index++;
+			continue;
+		}
+		row = &h3_scoreboard.rows[pinned >= 0 && index == cap - 1 ? pinned : offset + index];
+		/* (the row's widgets set again only when the rows or those shown
+		changed: each frame, only the cursor's) */
+		if (refill)
+		{
+			widget_instance_set_visibility_recursive(child, TRUE);
+			child->disabled = FALSE;
+			h3_scoreboard_fill_row(child, row, split, open, h3_scoreboard.teams);
+		}
+		if (open && index == cursor)
+		{
+			focus = child;
+			child->animation.current_frame_index = _h3_scoreboard_row_cursor;
+		}
+		else
+			/* (held: the own row's outline is the narrow widget's) */
+			child->animation.current_frame_index = !row->team_row && row->local_player_index != NONE &&
+				(open || split) ? _h3_scoreboard_row_own : _h3_scoreboard_row_plain;
+		index++;
+	}
+	if (open && focus && focus != list->focused_child)
+		ui_widget_port_give_focus(list, focus);
+#ifndef HALO_RELEASE
+	/* (the open screen's rows shown and the cursor's, said as they change:
+	the tests read them) */
+	if (open)
+	{
+		static char said[160];
+		char line[160];
+		long chosen = h3_scoreboard_chosen_row();
+
+		snprintf(line, sizeof(line), "rows %ld-%ld of %ld shown, the cursor on %s", offset + 1,
+			MIN(offset + rows, h3_scoreboard.row_count), h3_scoreboard.row_count,
+			chosen >= 0 ? h3_scoreboard.rows[chosen].name : "a team");
+		if (strcmp(line, said))
+		{
+			snprintf(said, sizeof(said), "%s", line);
+			platform_log("menus: h3 scoreboard: %s", line);
+		}
+	}
+#endif
+	if (!screen)
+		return;
+	if (!refill)
+	{
+		/* (between reads, only what was said and the selector, open) */
+		if (open)
+		{
+			h3_scoreboard_message_update(screen);
+			h3_scoreboard_selector_update(screen, FALSE);
+		}
+		return;
+	}
+	{
+		boolean compact = !open && !split;
+		long shown_rows = MAX(0, MIN(h3_scoreboard.row_count - offset, cap)), shown_players = 0, more;
+		short y = (short)(H3_SCOREBOARD_LIST_TOP + shown_rows * H3_SCOREBOARD_ROW_PITCH + 4);
+		short left = H3_SCOREBOARD_LIST_LEFT;
+		boolean truncated = compact && h3_scoreboard.row_count > cap;
+
+		for (index = 0; index < shown_rows; index++)
+			if (!h3_scoreboard.rows[pinned >= 0 && index == cap - 1 ? pinned : offset + index].team_row)
+				shown_players++;
+		more = MAX(0, h3_scoreboard.player_count - shown_players);
+		text_show(named(screen, "title"), h3_scoreboard.title);
+		text_show(named(screen, "rules"), h3_scoreboard.rules);
+		text_show(named(screen, "rules_n"), h3_scoreboard.rules);
+		if (h3_scoreboard.row_count > rows && (open || split))
+		{
+			snprintf(text, sizeof(text), T("%ld-%ld of %ld"), offset + 1, MIN(offset + rows - (pinned >= 0 ? 1 : 0),
+				h3_scoreboard.row_count), h3_scoreboard.row_count);
+			text_show(named(screen, "scroll"), text);
+		}
+		else
+			text_show(named(screen, "scroll"), "");
+		/* (the compact panel's captions and column names; the open one's wider; split
+		screen's own are always shown) */
+		if (!split)
+		{
+			h3_scoreboard_show(named(screen, "caption"), open);
+			h3_scoreboard_show(named(screen, "caption_n"), compact);
+			h3_scoreboard_show(named(screen, "title"), open);
+			h3_scoreboard_show(named(screen, "rules"), open);
+			h3_scoreboard_show(named(screen, "rules_n"), compact);
+			h3_scoreboard_show(named(screen, "header_band"), open);
+			h3_scoreboard_show(named(screen, "header_band_n"), compact);
+			h3_scoreboard_show(named(screen, "header_kills"), open);
+			h3_scoreboard_show(named(screen, "header_deaths"), open);
+			h3_scoreboard_show(named(screen, "header_assists"), open);
+			/* (held: "Hold [Triangle] to activate", or "+N more - Hold [Triangle] to
+			open" when the leaders and the player's own row are all it shows, under the
+			last row; the words' widths, as the small font sets them: the glyph and the
+			rest after the language's words) */
+			snprintf(text, sizeof(text), T("+%ld more - Hold"), more);
+			h3_scoreboard_place(screen, "hold_a", left, y);
+			h3_scoreboard_place(screen, "hold_butn", (short)(left + (short)strlen(T("Hold")) * 7 + 6), y);
+			h3_scoreboard_place(screen, "hold_b", (short)(left + (short)strlen(T("Hold")) * 7 + 24), y);
+			text_show(named(screen, "more_a"), text);
+			h3_scoreboard_place(screen, "more_a", left, y);
+			h3_scoreboard_place(screen, "more_b", (short)(left + (short)strlen(text) * 7 + 24), y);
+			h3_scoreboard_show(named(screen, "hold_a"), compact && !truncated);
+			h3_scoreboard_show(named(screen, "hold_butn"), compact);
+			h3_scoreboard_show(named(screen, "hold_b"), compact && !truncated);
+			h3_scoreboard_show(named(screen, "more_a"), truncated);
+			h3_scoreboard_show(named(screen, "more_b"), truncated);
+			if (truncated)
+				h3_scoreboard_place(screen, "hold_butn", (short)(left + (short)strlen(text) * 7 + 6), y);
+			/* (open: the selector as a small row under the panel, the buttons' line
+			under it, the rows shown and what was said under that) */
+			h3_scoreboard_place(screen, "selector", left + 69, y);
+			h3_scoreboard_place(screen, "selector_emblem", left + 74, y + 1);
+			h3_scoreboard_place(screen, "selector_name", left + 92, y);
+			h3_scoreboard_place(screen, "selector_arrows", left + 270, y + 1);
+			h3_scoreboard_place(screen, "a_butn", left, y + 19);
+			h3_scoreboard_place(screen, "a_label", left + 16, y + 18);
+			h3_scoreboard_place(screen, "dpad_butn", left + 100, y + 19);
+			h3_scoreboard_place(screen, "dpad_label", left + 116, y + 18);
+			h3_scoreboard_place(screen, "b_butn", left + 200, y + 19);
+			h3_scoreboard_place(screen, "b_label", left + 216, y + 18);
+			h3_scoreboard_place(screen, "scroll", left, y + 36);
+			h3_scoreboard_place(screen, "message", left + 96, y + 36);
+			h3_scoreboard_show(named(screen, "selector"), open);
+			h3_scoreboard_show(named(screen, "selector_emblem"), open);
+			h3_scoreboard_show(named(screen, "selector_name"), open);
+			h3_scoreboard_show(named(screen, "selector_arrows"), open);
+			h3_scoreboard_show(named(screen, "a_butn"), open);
+			h3_scoreboard_show(named(screen, "a_label"), open);
+			h3_scoreboard_show(named(screen, "dpad_butn"), open);
+			h3_scoreboard_show(named(screen, "dpad_label"), open);
+			h3_scoreboard_show(named(screen, "b_butn"), open);
+			h3_scoreboard_show(named(screen, "b_label"), open);
+		}
+	}
+	if (open)
+	{
+		/* (a screen made again, or the rows read: what was said set again) */
+		h3_scoreboard.message_new = TRUE;
+		h3_scoreboard_message_update(screen);
+		h3_scoreboard_selector_update(screen, TRUE);
+	}
+	else
+		h3_scoreboard_show(named(screen, "message"), FALSE);
+}
+
+/* (port h3 scoreboard act: Cross on a row) the player chosen, their options
+to open; a team's band opens none */
+static boolean h3_scoreboard_act(struct widget_instance *widget)
+{
+	long index = -1;
+
+	if (widget && !strncmp(widget->name, "row_", 4) && widget->name[4] >= '0' && widget->name[4] <= '9')
+	{
+		long row = atol(widget->name + 4) - 1;
+
+		if (row >= 0 && h3_scoreboard.view.offset + row < h3_scoreboard.row_count)
+			index = h3_scoreboard.view.offset + row;
+	}
+	if (index < 0)
+		index = h3_scoreboard_chosen_row();
+	if (index < 0 || h3_scoreboard.rows[index].team_row)
+		return FALSE;
+	h3_scoreboard_choose(index);
+	h3_scoreboard.said_options[0] = 0;
+	platform_log("menus: h3 scoreboard: options for %s", h3_scoreboard.rows[index].name);
+	return TRUE;
+}
+
+/* another machine's person (not a bot, not this machine's own) */
+static boolean h3_scoreboard_other_person(struct h3_scoreboard_row const *row)
+{
+	return h3_scoreboard.network && !row->team_row && !row->bot && row->local_player_index == NONE;
+}
+
+/* (port h3 scoreboard options) the box's title, words and rows: MUTE CHAT
+and ADD FRIEND for another machine's person, KICK for the game's host */
+static void h3_scoreboard_options_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list), *child;
+	long index = h3_scoreboard_chosen_row();
+	struct h3_scoreboard_row const *row;
+	boolean other, kick;
+	int state = P2P_FRIENDS_PLAYER_NONE;
+	char text[160], said[160];
+
+	if (index < 0)
+		return;
+	row = &h3_scoreboard.rows[index];
+	other = h3_scoreboard_other_person(row);
+	/* (KICK: the host's alone, never a joined machine's - a dedicated
+	server's players kick no one; its admin does) */
+	kick = other && h3_scoreboard.hosting;
+	if (other)
+		state = p2p_friends_player_state(row->machine);
+	text_show(named(screen, "options_title"), row->name);
+	if (row->local_player_index != NONE)
+		snprintf(text, sizeof(text), "%s", T("You, on this PS Vita"));
+	else if (row->bot)
+		snprintf(text, sizeof(text), "%s", T("A bot: it plays on the host's machine"));
+	else if (!h3_scoreboard.network)
+		snprintf(text, sizeof(text), "%s", T("A player of this game"));
+	else
+		snprintf(text, sizeof(text), "%s", h3_players_state_text(state)[0] ? h3_players_state_text(state) :
+			T("Add friend sends a friend request: they accept or decline."));
+	text_show(named(screen, "options_text"), text);
+	for (child = list->child; child; child = child->next)
+	{
+		boolean shown = TRUE;
+
+		if (strstr(child->name, "option_mute"))
+		{
+			shown = other;
+			if (shown)
+				text_show(child, game_chat_name_muted(row->name) ? T("UNMUTE CHAT") : T("MUTE CHAT"));
+		}
+		else if (strstr(child->name, "option_friend"))
+		{
+			shown = other;
+			if (shown)
+				text_show(child, state == P2P_FRIENDS_PLAYER_FRIEND ? T("VIEW FRIEND") : T("ADD FRIEND"));
+		}
+		else if (strstr(child->name, "option_kick"))
+			shown = kick;
+		widget_instance_set_visibility_recursive(child, shown);
+		child->disabled = !shown;
+		child->animation.current_frame_index = child == list->focused_child ? _h3_scoreboard_row_cursor :
+			_h3_scoreboard_row_plain;
+	}
+	snprintf(said, sizeof(said), "%s: back%s%s%s", row->name, other ? ", mute" : "", other ?
+		(state == P2P_FRIENDS_PLAYER_FRIEND ? ", view friend" : ", add friend") : "", kick ? ", kick" : "");
+	if (strcmp(said, h3_scoreboard.said_options))
+	{
+		snprintf(h3_scoreboard.said_options, sizeof(h3_scoreboard.said_options), "%s", said);
+		platform_log("menus: h3 scoreboard: options %s", said);
+	}
+}
+
+/* KICK, as the options' row does: the game's host alone (its
+network_anticheat_drop, which every machine is told of; a joined machine is
+refused here and there) */
+static void h3_scoreboard_kick(struct h3_scoreboard_row const *row)
+{
+	char text[160];
+
+	if (!h3_scoreboard.network || !global_network_game_server_get() || network_game_is_splitscreen_local())
+		snprintf(text, sizeof(text), "%s", T("Only the game's host can kick a player"));
+	else if (!h3_scoreboard_other_person(row) || !network_anticheat_drop(row->machine, _anticheat_drop_kick, NULL))
+		snprintf(text, sizeof(text), "%s", T("That player is not in the game"));
+	else
+		snprintf(text, sizeof(text), T("Kicked %s"), row->name);
+	h3_scoreboard_say(text);
+}
+
+/* (port h3 scoreboard option: a row of the options) */
+static void h3_scoreboard_option(struct widget_instance *widget)
+{
+	long index = h3_scoreboard_chosen_row();
+	struct h3_scoreboard_row const *row;
+	char text[256];
+
+	if (!widget || index < 0)
+		return;
+	row = &h3_scoreboard.rows[index];
+	if (strstr(widget->name, "option_mute"))
+	{
+		if (!h3_scoreboard_other_person(row))
+			return;
+		snprintf(text, sizeof(text), game_chat_mute_name(row->name, !game_chat_name_muted(row->name)) ?
+			T("%s muted: their chat is hidden here") : T("%s unmuted"), row->name);
+		h3_scoreboard_say(text);
+	}
+	else if (strstr(widget->name, "option_friend"))
+	{
+		int state, outcome;
+
+		if (!h3_scoreboard_other_person(row))
+			return;
+		state = p2p_friends_player_state(row->machine);
+		if (state == P2P_FRIENDS_PLAYER_FRIEND)
+		{
+			/* (VIEW FRIEND: what the friends list says of them) */
+			static struct p2p_friend_entry entries[P2P_FRIEND_ENTRIES_MAXIMUM];
+			char id[P2P_FRIEND_ID_SIZE];
+			int count, entry;
+
+			snprintf(text, sizeof(text), T("%s is your friend"), row->name);
+			if (p2p_friends_player_friend_id(row->machine, id))
+			{
+				count = p2p_friends_list(entries, (int)NUMBEROF(entries));
+				for (entry = 0; entry < count; entry++)
+					if (!strcmp(entries[entry].id, id) && entries[entry].activity[0])
+						snprintf(text, sizeof(text), "%s: %s", entries[entry].name, entries[entry].activity);
+			}
+		}
+		else
+		{
+			outcome = p2p_friends_player_ask(row->machine, P2P_FRIENDS_PLAYER_ADD);
+			if (outcome == P2P_FRIENDS_DONE)
+				snprintf(text, sizeof(text), T("Asking %s to be friends..."), row->name);
+			else
+				snprintf(text, sizeof(text), "%s", p2p_friends_outcome_text(outcome));
+		}
+		h3_scoreboard_say(text);
+	}
+	else if (strstr(widget->name, "option_kick"))
+		h3_scoreboard_kick(row);
+}
+
+/* the open screen opened for the local player (Triangle with the scoreboard
+held): 1 if it opened */
+static boolean h3_scoreboard_open(short local_player_index, long tag)
+{
+	ui_widget_port_held_screen_hide(local_player_index);
+	h3_scoreboard.held[local_player_index] = FALSE;
+	h3_scoreboard.chosen_player = NONE;
+	h3_scoreboard.chosen_name[0] = 0;
+	h3_scoreboard.message[0] = 0;
+	h3_scoreboard.page = 0;
+	browser_view_reset(&h3_scoreboard.view);
+	h3_scoreboard_forget_views(local_player_index);
+	if (!ui_widget_load_by_name_or_tag(NULL, tag, NULL, local_player_index, NONE, NONE, NONE))
+	{
+		platform_log("menus: h3 scoreboard: the screen did not open");
+		return FALSE;
+	}
+	h3_scoreboard.open = TRUE;
+	h3_scoreboard.open_local_player = local_player_index;
+	h3_scoreboard.open_back_released = FALSE;
+	platform_log("menus: h3 scoreboard: opened (local player %d)", local_player_index);
+	return TRUE;
+}
+
+/* (each frame, pc_menu_functions_update) each local player's scoreboard
+held up while their Back is (and for every player as the game ends, as the
+game's own shows), gone when it is let go or a screen of theirs opens;
+Triangle while it is held opens it; Back pressed again closes the open
+one */
+static void h3_scoreboard_frame(boolean main_menu_loaded)
+{
+#ifndef HALO_DEDICATED_SERVER
+	boolean in_round = !main_menu_loaded && game_engine_running() && !game_engine_force_single_screen();
+	boolean wanted = in_round && h3_scoreboard_wanted() && !h3_scoreboard.unavailable;
+	short count = in_round ? local_player_count() : 0;
+	long tag = NONE, open_tag = NONE;
+	short index;
+
+	if (!in_round)
+	{
+		/* (the game over with the scoreboard open: closed, for the carnage
+		report and the game's own scores) */
+		if (h3_scoreboard.open && !main_menu_loaded)
+		{
+			struct widget_instance *active = ui_widget_port_active_screen(h3_scoreboard.open_local_player);
+			long screen_tag = menu_tags_ingame_screen(H3_SCOREBOARD_SCREEN);
+			long options_tag = menu_tags_ingame_screen("h3/scoreboard/options");
+
+			if (active && active->definition_tag_index != NONE && (active->definition_tag_index == screen_tag ||
+				active->definition_tag_index == options_tag))
+			{
+				platform_log("menus: h3 scoreboard: the game is over: closed");
+				ui_widgets_close_all_for_local_player(h3_scoreboard.open_local_player);
+			}
+		}
+		if (h3_scoreboard.warmed || h3_scoreboard.unavailable || h3_scoreboard.open)
+		{
+			for (index = 0; index < MAXIMUM_LOCAL_PLAYERS; index++)
+				ui_widget_port_held_screen_hide(index);
+			memset(h3_scoreboard.views, 0, sizeof(h3_scoreboard.views));
+			memset(h3_scoreboard.held, 0, sizeof(h3_scoreboard.held));
+			h3_scoreboard.warmed = FALSE;
+			h3_scoreboard.unavailable = FALSE;
+			h3_scoreboard.open = FALSE;
+			h3_scoreboard.read_once = FALSE;
+			h3_scoreboard.said_rows[0] = 0;
+		}
+		return;
+	}
+	if (wanted)
+	{
+		open_tag = menu_tags_ingame_screen(H3_SCOREBOARD_SCREEN);
+		tag = h3_scoreboard_split() ? menu_tags_ingame_screen(H3_SCOREBOARD_SPLIT_SCREEN) : open_tag;
+		if (tag == NONE)
+		{
+			h3_scoreboard.unavailable = TRUE;
+			platform_log("menus: h3 scoreboard: not in this map's menus: the game's own scores");
+		}
+		else if (!h3_scoreboard.warmed)
+		{
+			/* (its pictures read with the game's start, not at the first hold) */
+			h3_scoreboard.warmed = TRUE;
+			platform_log("menus: h3 scoreboard: ready (%s)", h3_scoreboard_split() ? "split screen's" : "full screen");
+		}
+	}
+	/* (the open screen: gone when it is not the player's screen any more;
+	Back let go, then pressed again, closes it) */
+	if (h3_scoreboard.open)
+	{
+		short player = h3_scoreboard.open_local_player;
+		struct widget_instance *active = ui_widget_port_active_screen(player);
+		struct gamepad_state const *pad = input_has_gamepad(player) ? input_get_gamepad_state(player) : NULL;
+		boolean back = pad && pad->buttons[_gamepad_binary_button_back];
+
+		if (!active)
+		{
+			h3_scoreboard.open = FALSE;
+			h3_scoreboard.touching = h3_scoreboard.dragging = FALSE;
+			ui_widget_port_pointer_drag(FALSE);
+			platform_log("menus: h3 scoreboard: closed");
+		}
+		else if (!back)
+			h3_scoreboard.open_back_released = TRUE;
+		else if (h3_scoreboard.open_back_released && open_tag != NONE && active->definition_tag_index == open_tag)
+		{
+			platform_log("menus: h3 scoreboard: Back again: closed");
+			ui_widget_port_go_back(player);
+		}
+	}
+	for (index = 0; index < MAXIMUM_LOCAL_PLAYERS; index++)
+	{
+		struct gamepad_state const *pad = index < count && input_has_gamepad(index) ? input_get_gamepad_state(index) : NULL;
+		boolean back = pad && pad->buttons[_gamepad_binary_button_back];
+		boolean y = pad && pad->buttons[_gamepad_analog_button_y];
+		boolean y_pressed = y && !h3_scoreboard.y_down[index];
+		boolean show;
+
+		h3_scoreboard.y_down[index] = y;
+		h3_scoreboard.back_down[index] = back;
+		show = wanted && tag != NONE && index < count && (back || !game_engine_in_play()) &&
+			!ui_widget_port_active_screen(index);
+		/* (Triangle while it is held: open, one player on this machine) */
+		if (show && back && y_pressed && count == 1 && !h3_scoreboard_split() && open_tag != NONE &&
+			h3_scoreboard_open(index, open_tag))
+		{
+			continue;
+		}
+		if (show)
+		{
+			boolean split = h3_scoreboard_split();
+			/* (split screen's: in the middle of a view as wide as the screen -
+			two players', the first of three -, at the left of a quarter) */
+			short x = split ? (count <= 2 || (count == 3 && index == 0)) ? 160 : 0 : H3_SCOREBOARD_HELD_SHIFT;
+			short y_offset = split && count == 1 ? 120 : 0;
+
+			if (!h3_scoreboard.held[index])
+				h3_scoreboard_forget_views(index);
+			if (!ui_widget_port_held_screen_show(index, tag, x, y_offset))
+			{
+				h3_scoreboard.unavailable = TRUE;
+				platform_log("menus: h3 scoreboard: the screen could not be held up: the game's own scores");
+				show = FALSE;
+			}
+			else if (!h3_scoreboard.held[index])
+			{
+				h3_scoreboard_read(TRUE);
+				platform_log("menus: h3 scoreboard: held up (local player %d, %s)", index,
+					split ? "split screen's" : "full screen");
+			}
+		}
+		if (!show && h3_scoreboard.held[index])
+			ui_widget_port_held_screen_hide(index);
+		h3_scoreboard.held[index] = show;
+	}
+#ifndef HALO_RELEASE
+	/* (tests) HALO_TEST_SCOREBOARD_KICK=1: with the scoreboard held, the
+	first other machine's person kicked once, as their options' KICK does:
+	a joined machine must be refused */
+	{
+		static boolean kicked;
+		char const *kick = getenv("HALO_TEST_SCOREBOARD_KICK");
+
+		if (!kicked && kick && kick[0] == '1' && h3_scoreboard.held[0])
+		{
+			long row;
+
+			for (row = 0; row < h3_scoreboard.row_count; row++)
+			{
+				if (h3_scoreboard_other_person(&h3_scoreboard.rows[row]))
+				{
+					kicked = TRUE;
+					platform_log("menus: h3 scoreboard: test: KICK %s (%s)", h3_scoreboard.rows[row].name,
+						h3_scoreboard.hosting ? "the host" : "joined");
+					h3_scoreboard_kick(&h3_scoreboard.rows[row]);
+					break;
+				}
+			}
+		}
+	}
+#endif
+#else
+	(void)main_menu_loaded;
+#endif
+}
+
+/* (game_engine.c) whether the Halo 3 scoreboard is up for the local player,
+held or open: the game's own scores are not drawn */
+boolean menu_functions_scoreboard_replaces(short local_player_index)
+{
+	struct widget_instance *active;
+
+	if (local_player_index < 0 || local_player_index >= MAXIMUM_LOCAL_PLAYERS)
+		return FALSE;
+	if (ui_widget_port_held_screen(local_player_index))
+		return TRUE;
+	active = h3_scoreboard.open && h3_scoreboard.open_local_player == local_player_index ?
+		ui_widget_port_active_screen(local_player_index) : NULL;
+	return active != NULL;
+}
+
+/* (xinput_sdl.c, the tests' scripted player) whether the open scoreboard,
+or its options, is up */
+boolean menu_functions_scoreboard_is_open(void)
+{
+	return h3_scoreboard.open;
+}
+
+/* (menu_functions_players_button) whether Triangle with Back held is the
+scoreboard's (it opens it) rather than PLAYERS' */
+static boolean h3_scoreboard_takes_triangle(void)
+{
+	return h3_scoreboard_wanted() && !h3_scoreboard.unavailable;
 }
 
 /* ---------- public code */
@@ -13270,6 +16028,16 @@ static boolean h3_session_profile_join(void)
 	long entry = NONE;
 	short index;
 
+	/* (Menu style Online: SELECT PROFILE only in CUSTOMIZATION - none chosen
+	this run, the current one, the first controller's) */
+	if (h3_session.profile == NONE && halo_menu_style_online())
+	{
+		long current = h3_profile_current(0);
+
+		if (current != NONE)
+			h3_session_profile_chosen(0, current);
+		plate = h3_session.plate;
+	}
 	if (h3_session.profile == NONE || plate < 0 || plate >= H3_JOIN_PLATES)
 		return FALSE;
 	player_profiles_enumerate_available_to_local_player_index(plate, &count, entries, TRUE);
@@ -13789,7 +16557,7 @@ static short h3_pregame_level(char const *map_name)
 
 	for (index = 0; map_name && index < (short)NUMBEROF(h3_level_paths); index++)
 	{
-		if (!_stricmp(map_name, h3_level_paths[index]))
+		if (!_stricmp(map_name, h3_level_paths[index]) || !_stricmp(map_name, h3_mcc_level_paths[index]))
 			return index;
 	}
 	return NONE;
@@ -14036,7 +16804,11 @@ static void h3_forge_lobby_network_update(struct widget_instance *screen)
 	/* (not live: the network's words; live: the game's, h3_live) */
 	if (!h3_live_forge_live())
 	{
-		h3_party_players_text(text, (int)sizeof(text), 0);
+		/* (a network's: "1 Player (8 max)", network.max_players as a network
+		Forge game takes it - 8 at most -, HOST SETTINGS' MAX PLAYERS) */
+		int maximum = (int)atol(setting_get("HALO_NET_MAX_PLAYERS", "16"));
+
+		h3_party_players_text(text, (int)sizeof(text), local ? 0 : MIN(maximum < 2 ? 16 : maximum, 8));
 		text_show(named(screen, "players"), text);
 		text_show(named(screen, "ready"), T("Ready"));
 		text_show(named(screen, "ready_sub"), local ? T("This party is local to this PS Vita.") :
@@ -14883,19 +17655,25 @@ static void h3_pregame_update(struct widget_instance *widget)
 	struct network_game *game = network_game_get_game();
 	struct network_game_client *client = global_network_game_client_get();
 	struct network_game_server *server = global_network_game_server_get();
-	boolean cooperative, host = server != NULL, online, waiting, listed = FALSE, password = FALSE;
+	boolean cooperative, host = server != NULL, online, waiting, listed = FALSE;
+	/* (an int: p2p_lobby_hosting_listed writes one - through a boolean's address it wrote four bytes
+	over the locals beside it on every frame of an online host's lobby) */
+	int password = 0;
 	short local_machine = client ? network_game_client_get_local_machine_index() : NONE;
 	short seconds = client ? network_game_client_get_seconds_to_game_start(client) : -1;
 	int reach_state = P2P_LOBBY_BROWSE_OFF, hosting_state = P2P_LOBBY_HOSTING_NONE;
 	char text[192], code[32], line[384];
 	wchar_t wide[64];
 	long index, row = 0;
+	short build_percent = 0;
 
 	if (!game)
 		return;
 	cooperative = coop_menu_game_is_cooperative(game);
 	online = config_boolean("network.online") && p2p_running();
-	waiting = host && game->machine_count < 2;
+	/* (the host's bots - Bots online - are players of machines of their own,
+	not in the count: a host with them is not alone) */
+	waiting = host && game->machine_count < 2 && network_game_server_dedicated_bot_count() == 0;
 	code[0] = 0;
 	if (host && online)
 		p2p_hosting_code(code, (int)sizeof(code));
@@ -14927,6 +17705,11 @@ static void h3_pregame_update(struct widget_instance *widget)
 		if (host && forge_net_server_holds_start(server, builder, (int)sizeof(builder), &percent))
 			snprintf(text, sizeof(text), T("Waiting for %s to build the extra objects (%d%%)"),
 				builder[0] ? builder : "?", (int)percent);
+		/* (a joiner: its own build, which the host waits for: it saw
+		"Starting..." for minutes, nothing said, and gave up) */
+		else if (!host && forge_net_client_building_status(&percent))
+			snprintf(text, sizeof(text), T("Building the extra objects (%d%%)"),
+				(int)percent);
 		else
 			snprintf(text, sizeof(text), "%s", T("Starting..."));
 	}
@@ -14935,6 +17718,8 @@ static void h3_pregame_update(struct widget_instance *widget)
 			T("Waiting for other players"));
 	else if (host)
 		snprintf(text, sizeof(text), "%s", h3_buttons(T("Ready: Cross starts the game")));
+	else if (forge_net_client_building_status(&build_percent))
+		snprintf(text, sizeof(text), T("Building the extra objects (%d%%)"), (int)build_percent);
 	else
 		snprintf(text, sizeof(text), "%s", T("Waiting for the host to start"));
 	text_show(named(screen, "status"), text);
@@ -15763,12 +18548,519 @@ static void h3_dialog_port_update(void)
 	}
 }
 
+/* ---- HOST SETTINGS (Menu style Online: menus/online/host.xml, the owner
+Oct 24 2026): one page for the three lobbies' HOST SETTINGS row, Halo
+Online's server settings laid out our way. Each row is a setting the game
+already has and already applies, set as the settings panel, GAME OPTIONS
+and the FRIENDS screen set it (setting_set: on the Vita kept in
+settings.txt), nothing new on the wire:
+- NETWORK: the lobby's network picker (the multiplayer and Forge lobbies'
+  SELECT NETWORK, the campaign's co-op one), the connection switched live
+  as before.
+- LOBBY NAME (network.lobby_name) and PASSWORD (network.lobby_password,
+  typed in the system's text box as Server Setup types it, never logged).
+- PRIVACY: PUBLIC lists the game in the server browser (network.host_public;
+  co-op network.coop_public, as X on co-op's waiting screen sets it);
+  FRIENDS keeps it unlisted with Friends can join on (friends.join: a
+  friend joins from FRIENDS in one press); INVITE ONLY unlisted with it off.
+  The game's code and invites join it in all three, as before. The live
+  lobby on ONLINE takes it as the host's choice (h3_live_public_chosen).
+- WHO CAN JOIN (network.who_can_join; Forge Vitas only, forge_net.inc), as
+  GAME OPTIONS' (the live lobby hosted again on its wire by h3_live).
+- MAX PLAYERS (network.max_players, 2 to 16; Forge's 8 at most) or the
+  campaign's CO-OP PLAYERS (network.coop_players: 2 to 4 on the Vitas).
+- ONLINE BOTS (bots.online), the multiplayer lobby's on ONLINE.
+Rows a network does not use are left out: OFFLINE and LOCAL keep NETWORK
+alone; PRIVACY, WHO CAN JOIN, PASSWORD and ONLINE BOTS are ONLINE's. */
+
+enum
+{
+	_online_host_multiplayer,
+	_online_host_forge,
+	_online_host_campaign,
+};
+
+enum
+{
+	_online_host_row_network,
+	_online_host_row_campnet,
+	_online_host_row_name,
+	_online_host_row_privacy,
+	_online_host_row_who,
+	_online_host_row_max,
+	_online_host_row_coop,
+	_online_host_row_password,
+	_online_host_row_bots,
+	NUMBER_OF_ONLINE_HOST_ROWS
+};
+
+static char const *const online_host_rows[NUMBER_OF_ONLINE_HOST_ROWS] =
+{
+	"op_network", "op_campnet", "op_name", "op_privacy", "op_who", "op_max", "op_coop", "op_password", "op_bots",
+};
+
+enum
+{
+	_online_host_public,
+	_online_host_friends,
+	_online_host_invite,
+	NUMBER_OF_ONLINE_HOST_PRIVACIES
+};
+
+#define ONLINE_HOST_ROW_SPACING 19
+/* (Forge: a network Forge game takes 8 at most, network_server_manager.c) */
+#define ONLINE_HOST_FORGE_PLAYERS 8
+#if defined(HALO_VITA) || defined(HALO_NET_AS_VITA)
+/* (co-op: 2, 3 and 4 experimental on the Vitas, the settings panel's) */
+#define ONLINE_HOST_COOP_PLAYERS 4
+#else
+#define ONLINE_HOST_COOP_PLAYERS 16
+#endif
+
+static struct
+{
+	/* the lobby that opened the page (port host multiplayer, forge, campaign) */
+	short lobby;
+	/* the page as said last (the tests read it) */
+	char said[256];
+} online_host;
+
+static short online_host_row(struct widget_instance *widget)
+{
+	short row;
+
+	for (row = 0; widget && widget->name && row < NUMBER_OF_ONLINE_HOST_ROWS; row++)
+	{
+		if (!strcmp(widget->name, online_host_rows[row]))
+			return row;
+	}
+	return NONE;
+}
+
+/* the lobby's network now, as the lobby shows it (the co-op networks as
+the multiplayer ones: LOCAL as OFFLINE) */
+static short online_host_network(void)
+{
+	if (online_host.lobby == _online_host_campaign)
+	{
+		if (h3_campaign.network != _h3_campaign_local)
+			h3_campaign.network = h3_campaign_network_of_connection();
+		return h3_campaign.network == _h3_campaign_online ? _h3_network_online :
+			h3_campaign.network == _h3_campaign_adhoc ? _h3_network_adhoc :
+			h3_campaign.network == _h3_campaign_system_link ? _h3_network_system_link : _h3_network_offline;
+	}
+	if (!h3_mp.initialized)
+		h3_mp_initialize();
+	if (online_host.lobby == _online_host_forge)
+	{
+		if (h3_forge.network_set && h3_forge.network != _h3_network_offline)
+			h3_forge.network = h3_mp_network_of_connection();
+		return h3_forge.network_set ? h3_forge.network : _h3_network_offline;
+	}
+	if (h3_mp.network != _h3_network_offline)
+		h3_mp.network = h3_mp_network_of_connection();
+	return h3_mp.network;
+}
+
+/* whether the row is the page's for the lobby and its network */
+static boolean online_host_row_shown(short row, short network)
+{
+	boolean campaign = online_host.lobby == _online_host_campaign;
+
+	switch (row)
+	{
+	case _online_host_row_network:
+		return !campaign;
+	case _online_host_row_campnet:
+		return campaign;
+	case _online_host_row_name:
+		return network != _h3_network_offline;
+	case _online_host_row_max:
+		return network != _h3_network_offline && !campaign;
+	case _online_host_row_coop:
+		return network != _h3_network_offline && campaign;
+	case _online_host_row_privacy:
+	case _online_host_row_password:
+		return network == _h3_network_online;
+	case _online_host_row_who:
+		return network == _h3_network_online && !campaign;
+	case _online_host_row_bots:
+		return network == _h3_network_online && online_host.lobby == _online_host_multiplayer;
+	}
+	return FALSE;
+}
+
+/* (PRIVACY) the game listed in the server browser: co-op's own setting; the
+multiplayer and Forge lobbies' private on ONLINE until the host chooses
+(h3_live_private_by_default) */
+static boolean online_host_listed(void)
+{
+	if (online_host.lobby == _online_host_campaign)
+		return p2p_lobby_coop_public(NULL) != 0;
+	return h3_live.public_chosen && strcmp(setting_get("HALO_NET_HOST_PUBLIC", "true"), "false") != 0 &&
+		config_boolean("network.public_lobby");
+}
+
+static short online_host_privacy(void)
+{
+	if (online_host_listed())
+		return _online_host_public;
+	return config_boolean_live("friends.join", "HALO_FRIENDS_JOIN") ? _online_host_friends : _online_host_invite;
+}
+
+static void online_host_privacy_set(short privacy)
+{
+	boolean listed = privacy == _online_host_public;
+
+	setting_set("HALO_FRIENDS_JOIN", privacy == _online_host_invite ? "false" : "true");
+	if (online_host.lobby == _online_host_campaign)
+	{
+		/* (as X on co-op's waiting screen sets it: coop_menu.c) */
+		if (!halo_test_setting_hook || !halo_test_setting_hook("HALO_NET_COOP_PUBLIC", listed ? "true" : "false"))
+		{
+			if (!config_write_boolean("network.coop_public", listed))
+				platform_log("menus: host settings: could not write network.coop_public to config.toml");
+		}
+		p2p_lobby_set_coop_public(listed);
+	}
+	else
+	{
+		setting_set("HALO_NET_HOST_PUBLIC", listed ? "true" : "false");
+		/* (the live lobby's, or the one hosted next: the host's choice) */
+		h3_live_public_chosen();
+	}
+}
+
+/* the most players: the setting's, in the lobby's range */
+static int online_host_players_range(int *least)
+{
+	*least = 2;
+	return online_host.lobby == _online_host_campaign ? ONLINE_HOST_COOP_PLAYERS :
+		online_host.lobby == _online_host_forge ? ONLINE_HOST_FORGE_PLAYERS : 16;
+}
+
+static int online_host_players(void)
+{
+	int least, most = online_host_players_range(&least);
+	long value;
+
+	if (online_host.lobby == _online_host_campaign)
+	{
+		char const *setting = getenv("HALO_NET_COOP_PLAYERS");
+
+		value = setting && setting[0] ? atol(setting) : config_integer("network.coop_players");
+	}
+	else
+	{
+		/* (0: the Xbox's 16, network_server_manager.c) */
+		value = atol(setting_get("HALO_NET_MAX_PLAYERS", "16"));
+		if (value < 2)
+			value = 16;
+	}
+	return (int)PIN(value, least, most);
+}
+
+static void online_host_players_set(int players)
+{
+	char value[8];
+
+	snprintf(value, sizeof(value), "%d", players);
+	if (online_host.lobby == _online_host_campaign)
+	{
+		setting_set("HALO_NET_COOP_PLAYERS", value);
+		/* (read as co-op is hosted: network_server_manager.c) */
+		config_set_override("network.coop_players", value);
+	}
+	else
+		setting_set("HALO_NET_MAX_PLAYERS", value);
+}
+
+/* (WHO CAN JOIN) the choices: the PC build's from VITA PC; Forge's never
+EVERYONE (Forge is played on the Vitas' wire) */
+static int online_host_audience_last(void)
+{
+	return online_host.lobby == _online_host_forge ? NETWORK_AUDIENCE_EVERYONE - 1 : NUMBER_OF_NETWORK_AUDIENCES - 1;
+}
+
+static char const *online_host_audience_name(int audience)
+{
+	return audience == NETWORK_AUDIENCE_EVERYONE ? T("EVERYONE") : audience == NETWORK_AUDIENCE_VITA_PC ?
+		T("VITA PC") : T("VITA");
+}
+
+/* (port host multiplayer, forge, campaign: the lobby's HOST SETTINGS row) */
+static boolean online_host_open(short lobby)
+{
+	online_host.lobby = lobby;
+	online_host.said[0] = 0;
+	platform_log("menus: host settings: opened from the %s lobby", lobby == _online_host_campaign ? "campaign" :
+		lobby == _online_host_forge ? "Forge" : "multiplayer");
+	return TRUE;
+}
+
+/* (port host next and previous: A, right and left on a row of choices) */
+static boolean online_host_change(struct widget_instance *widget, int step)
+{
+	short row = online_host_row(widget);
+	char value[16];
+
+	switch (row)
+	{
+	case _online_host_row_privacy:
+	{
+		short privacy = online_host_privacy();
+
+		do
+			privacy = (short)h3_custom_step(privacy, NUMBER_OF_ONLINE_HOST_PRIVACIES, step);
+		while (privacy == _online_host_public && !config_boolean("network.public_lobby"));
+		online_host_privacy_set(privacy);
+		platform_log("menus: host settings: privacy %s", privacy == _online_host_public ? "public" :
+			privacy == _online_host_friends ? "friends" : "invite only");
+		return TRUE;
+	}
+	case _online_host_row_who:
+	{
+		int first = network_wire_audience_first(), last = online_host_audience_last();
+		int audience = PIN(network_wire_host_audience(), first, last);
+
+		audience = first + (int)h3_custom_step(audience - first, last - first + 1, step);
+		setting_set("HALO_NET_WHO_CAN_JOIN", network_wire_audience_value(audience));
+		platform_log("menus: host settings: who can join %s", network_wire_audience_value(audience));
+		return TRUE;
+	}
+	case _online_host_row_max:
+	case _online_host_row_coop:
+	{
+		int least, most = online_host_players_range(&least);
+		int players = least + (int)h3_custom_step(online_host_players() - least, most - least + 1, step);
+
+		online_host_players_set(players);
+		platform_log("menus: host settings: %s %d", online_host.lobby == _online_host_campaign ? "co-op players" :
+			"max players", players);
+		return TRUE;
+	}
+	case _online_host_row_bots:
+	{
+		short bots = (short)h3_custom_step(setup_bots_index(), (long)NUMBEROF(setup_bots_values), step);
+
+		snprintf(value, sizeof(value), "%s", setup_bots_values[bots]);
+		setting_set("HALO_BOTS_ONLINE", value);
+		platform_log("menus: host settings: online bots %s", value);
+		return TRUE;
+	}
+	}
+	return TRUE;
+}
+
+/* (port host edit: A on LOBBY NAME or PASSWORD) typed in the system's text
+box, as Server Setup types them */
+static boolean online_host_edit(struct widget_instance *widget)
+{
+	short row = online_host_row(widget);
+	char now[P2P_LOBBY_PASSWORD_SIZE];
+
+	if (row == _online_host_row_name)
+	{
+		sanitize(now, sizeof(now), setting_get("HALO_NET_LOBBY_NAME", ""));
+		typing_begin(_typing_lobby_name, T("Lobby name"), now, LOBBY_NAME_LENGTH, FALSE);
+	}
+	else if (row == _online_host_row_password)
+	{
+		sanitize(now, sizeof(now), setting_get("HALO_NET_LOBBY_PASSWORD", ""));
+		typing_begin(_typing_lobby_password, T("Password (empty: none)"), now, PASSWORD_LENGTH, TRUE);
+		memset(now, 0, sizeof(now));
+	}
+	return TRUE;
+}
+
+/* a row's value as shown */
+static void online_host_value(short row, short network, char *text, int size)
+{
+	char typed[P2P_LOBBY_PASSWORD_SIZE];
+
+	text[0] = 0;
+	switch (row)
+	{
+	case _online_host_row_network:
+		snprintf(text, (size_t)size, "%s", online_host.lobby == _online_host_forge && network == _h3_network_offline ?
+			T("LOCAL") : h3_network_name(network));
+		break;
+	case _online_host_row_campnet:
+		snprintf(text, (size_t)size, "%s", h3_campaign_network_name(h3_campaign.network));
+		break;
+	case _online_host_row_name:
+		sanitize(typed, sizeof(typed), setting_get("HALO_NET_LOBBY_NAME", ""));
+		snprintf(text, (size_t)size, "%s", typed[0] ? typed : T("YOUR PROFILE'S NAME"));
+		break;
+	case _online_host_row_privacy:
+	{
+		short privacy = online_host_privacy();
+
+		snprintf(text, (size_t)size, "%s", privacy == _online_host_public ? T("PUBLIC") :
+			privacy == _online_host_friends ? T("FRIENDS") : T("INVITE ONLY"));
+		break;
+	}
+	case _online_host_row_who:
+		snprintf(text, (size_t)size, "%s", online_host_audience_name(PIN(network_wire_host_audience(),
+			network_wire_audience_first(), online_host_audience_last())));
+		break;
+	case _online_host_row_max:
+	case _online_host_row_coop:
+		snprintf(text, (size_t)size, "%d", online_host_players());
+		break;
+	case _online_host_row_password:
+		/* (never the password itself: its stars) */
+		stars(typed, sizeof(typed), setting_get("HALO_NET_LOBBY_PASSWORD", ""));
+		snprintf(text, (size_t)size, "%s", typed[0] ? typed : T("NONE"));
+		break;
+	case _online_host_row_bots:
+		snprintf(text, (size_t)size, "%s", setup_bots_values[setup_bots_index()]);
+		h3_capitals(text);
+		break;
+	}
+	memset(typed, 0, sizeof(typed));
+}
+
+static char const *online_host_help(short row)
+{
+	boolean campaign = online_host.lobby == _online_host_campaign;
+
+	switch (row)
+	{
+	case _online_host_row_network:
+	case _online_host_row_campnet:
+		return campaign ? T("Where your co-op is hosted: LOCAL plays on this PS Vita alone; the co-op networks switch\n"
+			"the connection, as the settings panel's Connection does.") :
+			T("Where your game is hosted: ONLINE on the Internet, SYSTEM LINK for the PS Vitas on your\n"
+			"Wi-Fi, AD HOC for those near you, OFFLINE on this PS Vita alone.");
+	case _online_host_row_name:
+		return T("The name the server browser and the System Link list show for your games (15 letters).");
+	case _online_host_row_privacy:
+		return T("PUBLIC: listed in everyone's server browser. FRIENDS: not listed; your friends join from\n"
+			"FRIENDS in one press. INVITE ONLY: your invites alone. Your game's code always joins.");
+	case _online_host_row_who:
+		return online_host.lobby == _online_host_forge ?
+			T("VITA: PS Vitas only. VITA PC: PS Vitas and Halo CE Vita on PC. Forge is played on the\n"
+			"Vitas' own network, never with EVERYONE.") :
+			T("VITA: PS Vitas only. VITA PC: PS Vitas and Halo CE Vita on PC. EVERYONE: OpenCE players\n"
+			"on PC too, listed in both browsers. The lobby is hosted again as it changes.");
+	case _online_host_row_max:
+	case _online_host_row_coop:
+		return campaign ? T("The most players your co-op takes. You run the campaign for everyone: 3 and 4 are\n"
+			"experimental on a PS Vita.") : online_host.lobby == _online_host_forge ?
+			T("The most players your games take (Forge takes 8 at most).") :
+			T("The most players your games take, 2 to 16.");
+	case _online_host_row_password:
+		return T("Asked of those who join from the server browser or from FRIENDS; your invites and your\n"
+			"game's code need none. Empty: none.");
+	case _online_host_row_bots:
+		return T("FULL: bots fill every slot but one and leave as players join. OFF: none. Or the most bots.\n"
+			"None while EVERYONE can join.");
+	}
+	return "";
+}
+
+/* (port host: its list) the rows the lobby and its network take, one under
+another, their values, the focused one's arrows and help, the connection */
+static void online_host_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child, *found;
+	short network = online_host_network();
+	short shown = 0, focused = NONE;
+	short base = 0;
+	char text[160], typed[P2P_LOBBY_PASSWORD_SIZE], said[256];
+
+	if (list->type != _ui_widget_type_column_list)
+		return;
+	/* (typed: LOBBY NAME, its first 15; PASSWORD, empty for none) */
+	if (typing_done(_typing_lobby_name, typed, sizeof(typed)) && typed[0])
+	{
+		snprintf(text, sizeof(text), "%.*s", LOBBY_NAME_LENGTH, typed);
+		setting_set("HALO_NET_LOBBY_NAME", text);
+		platform_log("menus: host settings: lobby name %s", text);
+	}
+	if (typing_done(_typing_lobby_password, typed, sizeof(typed)))
+	{
+		setting_set("HALO_NET_LOBBY_PASSWORD", typed);
+		platform_log("menus: host settings: password %s", typed[0] ? "set" : "none");
+	}
+	memset(typed, 0, sizeof(typed));
+	/* (the first row's place: the rows below it laid out from there) */
+	for (child = list->child; child; child = child->next)
+	{
+		if (child->vertical_offset < base || child == list->child)
+			base = child->vertical_offset;
+	}
+	if (list->focused_child && !online_host_row_shown(online_host_row(list->focused_child), network))
+	{
+		for (child = list->child; child; child = child->next)
+		{
+			if (online_host_row_shown(online_host_row(child), network))
+			{
+				ui_widget_port_give_focus(list, child);
+				break;
+			}
+		}
+	}
+	snprintf(said, sizeof(said), "%s", online_host.lobby == _online_host_campaign ? "campaign" :
+		online_host.lobby == _online_host_forge ? "forge" : "multiplayer");
+	for (child = list->child; child; child = child->next)
+	{
+		short row = online_host_row(child);
+		boolean visible = row != NONE && online_host_row_shown(row, network);
+		boolean has_focus = child == list->focused_child;
+		boolean choices = row == _online_host_row_privacy || row == _online_host_row_who || row == _online_host_row_max ||
+			row == _online_host_row_coop || row == _online_host_row_bots;
+
+		widget_instance_set_visibility_recursive(child, visible);
+		child->disabled = !visible;
+		if (!visible)
+			continue;
+		child->vertical_offset = (short)(base + shown++ * ONLINE_HOST_ROW_SPACING);
+		if (has_focus)
+			focused = row;
+		online_host_value(row, network, text, (int)sizeof(text));
+		text_show(named(child, "value"), text);
+		if ((found = named(child, "arrow_left")) != NULL)
+			widget_instance_set_visibility_recursive(found, has_focus && choices);
+		if ((found = named(child, "arrow_right")) != NULL)
+			widget_instance_set_visibility_recursive(found, has_focus && choices);
+		child->animation.current_frame_index = has_focus ? 1 : 0;
+		snprintf(said + strlen(said), sizeof(said) - strlen(said), ", %s %s", online_host_rows[row] + 3, text);
+	}
+	/* (the subtitle: the lobby's; the connection under the rows, as the
+	lobby's HOST SETTINGS row says it) */
+	text_show(named(screen, "subtitle"), online_host.lobby == _online_host_campaign ? T("CAMPAIGN LOBBY") :
+		online_host.lobby == _online_host_forge ? T("FORGE LOBBY") : T("MULTIPLAYER LOBBY"));
+	if (network != _h3_network_offline)
+		network_connection_status(text, (int)sizeof(text));
+	else
+		snprintf(text, sizeof(text), "%s", T("On this PS Vita only"));
+	{
+		char line[192];
+
+		snprintf(line, sizeof(line), "%s: %s", T("Connection"), text);
+		text_show(named(screen, "status"), line);
+	}
+	text_show(named(screen, "help"), focused != NONE ? online_host_help(focused) : "");
+	/* (said when it changes: the tests read it; the password as stars) */
+	if (strcmp(said, online_host.said))
+	{
+		snprintf(online_host.said, sizeof(online_host.said), "%s", said);
+		platform_log("menus: host settings: %s", said);
+	}
+}
+
 boolean pc_menu_event_function_invoke(
 	struct widget_instance *widget,
 	struct event_record *event,
 	long function_index,
 	boolean *widget_deleted)
 {
+	/* (the KEYBOARD & MOUSE page's: controls_menu.c) */
+	if (function_index >= CONTROLS_MENU_FUNCTION_FIRST)
+		return controls_menu_event(widget, event, function_index - CONTROLS_MENU_FUNCTION_FIRST, widget_deleted);
 	switch (function_index)
 	{
 	case _function_mp_screen_init:
@@ -15908,6 +19200,17 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: the settings panel asked for (none on this build)");
 		return TRUE;
 #endif
+	/* (the classic Multiplayer screens that say internet play is off: A opens the panel at
+	its Multiplayer tab, where Connection is; the handler fails, as above) */
+	case _function_settings_panel_multiplayer:
+#ifdef HALO_VITA
+		__atomic_store_n(&halo_settings_panel_request, HALO_SETTINGS_PANEL_MULTIPLAYER, __ATOMIC_RELEASE);
+		platform_log("menus: the settings panel's Multiplayer tab asked for");
+		return FALSE;
+#else
+		platform_log("menus: the settings panel's Multiplayer tab asked for (none on this build)");
+		return TRUE;
+#endif
 	case _function_h3_campaign_init:
 		h3_campaign_initialize();
 		return TRUE;
@@ -15917,7 +19220,7 @@ boolean pc_menu_event_function_invoke(
 		char why[160];
 
 		/* (a level that cannot be played: not chosen, its reason shown) */
-		if (map_check(h3_level_paths[level], why, sizeof(why)) != _map_check_playable)
+		if (h3_mission_check(level, why, sizeof(why)) != _map_check_playable)
 		{
 			platform_log("menus: h3 campaign: %s can't be chosen: %s", h3_level_names[level], why);
 			return FALSE;
@@ -15955,9 +19258,9 @@ boolean pc_menu_event_function_invoke(
 	case _function_h3_campaign_start:
 		/* (then the game's own "main menu switch to solo game", the next
 		handler, as the Xbox's difficulty list does after "set difficulty") */
-		main_set_map_name((char *)h3_level_paths[h3_campaign.level]);
+		main_set_map_name((char *)h3_level_path(h3_campaign.level));
 		main_set_difficulty((word)h3_campaign.difficulty);
-		platform_log("menus: h3 campaign: start %s on %s", h3_level_paths[h3_campaign.level],
+		platform_log("menus: h3 campaign: start %s on %s", h3_level_path(h3_campaign.level),
 			h3_difficulty_names[h3_campaign.difficulty]);
 		return TRUE;
 	case _function_forge_lobby_init:
@@ -16027,6 +19330,33 @@ boolean pc_menu_event_function_invoke(
 		network not ready, no profile -: said, nothing opened) */
 		if (h3_forge.network == _h3_network_offline || !forge_map_available(h3_forge.map))
 			return FALSE;
+		/* (Menu style Halo CE, the lobby opened from the Xbox main menu's
+		FORGE: no live lobby there - the settings panel's network Forge game's
+		way, the profile, then the game hosted and the Xbox's pregame) */
+		if (!halo_menu_style_halo3())
+		{
+			if (!transport_network_available())
+			{
+				snprintf(h3_forge.note, sizeof(h3_forge.note), "%s",
+					T("No network: wait for it, or choose\nNETWORK: LOCAL."));
+				platform_log("menus: forge lobby: START FORGE (Halo CE menus): no network");
+				return FALSE;
+			}
+			if (h3_forge.network == _h3_network_online && !internet_play())
+			{
+				snprintf(h3_forge.note, sizeof(h3_forge.note), "%s", T("Internet play is off"));
+				return FALSE;
+			}
+			platform_log("menus: forge lobby: START FORGE (Halo CE menus): the profile, then the game hosted on %s",
+				forge_map_name(h3_forge.map));
+			{
+				/* (its own copy: menu_functions_forge_host writes the lobby's) */
+				char variant[sizeof(h3_forge.variant_file)];
+
+				snprintf(variant, sizeof(variant), "%s", h3_forge.variant_file);
+				return menu_functions_forge_host(h3_forge.map, variant, h3_forge.note, sizeof(h3_forge.note));
+			}
+		}
 		if (h3_forge.network == _h3_network_online)
 			h3_live_open_now("START FORGE");
 		if (h3_live_forge_start())
@@ -16307,18 +19637,32 @@ boolean pc_menu_event_function_invoke(
 		h3_profiles.page = 1;
 		return TRUE;
 	case _function_h3_custom_next:
-		return h3_custom_change(widget, 1);
 	case _function_h3_custom_previous:
-		return h3_custom_change(widget, -1);
+		/* (ElDewrito's COLORS: ARMOR PRIMARY and ARMOR VISOR picked in
+		their swatch grids alone - left and right step only while one is
+		picked in, Cross; the owner) */
+		if (halo_menu_style_online() && online_custom.tab == _online_custom_tab_colors && !online_custom.grid &&
+			widget && widget->name && (!strcmp(widget->name, "op_color") || !strcmp(widget->name, "op_visor")))
+		{
+			return TRUE;
+		}
+		return h3_custom_change(widget, function_index == _function_h3_custom_next ? 1 : -1);
 	case _function_h3_custom_save:
 		h3_custom_save();
 		return TRUE;
 	/* (the editor gone without its Circle: nothing saved, as the Xbox's
 	edit screen left without SAVE CHANGES) */
 	case _function_h3_custom_close:
+		/* (Online's PROFILE tab: the delete question over it, the editing
+		kept for its return) */
+		if (online_custom.deleting)
+			return TRUE;
 		h3_custom_spartan_hide();
-		if (player_ui_get_edit_player_profile())
+		player_cosmetics_preview_visor(NONE);
+		/* (opened from the Xbox's profile settings: theirs to end) */
+		if (player_ui_get_edit_player_profile() && !h3_custom.classic)
 			player_ui_end_editing_profile();
+		h3_custom.classic = FALSE;
 		return TRUE;
 	case _function_forge_map_pick:
 		return h3_forge_map_pick(widget);
@@ -16358,6 +19702,14 @@ boolean pc_menu_event_function_invoke(
 		return TRUE;
 	/* (the multiplayer pause's PARTY: on the Vita the settings panel's
 	Party page, its chat and quick chat) */
+	/* (Menu style Halo CE's additions: menus/classic) */
+	case _function_ce_pregame_init:
+		ce_pregame_initialize();
+		return TRUE;
+	case _function_ce_variant_next:
+		return ce_variant_next();
+	case _function_ce_custom:
+		return ce_custom_open();
 	case _function_h3_mp_pause_party:
 #ifdef HALO_VITA
 		__atomic_store_n(&halo_settings_panel_request, HALO_SETTINGS_PANEL_PARTY, __ATOMIC_RELEASE);
@@ -16609,6 +19961,21 @@ boolean pc_menu_event_function_invoke(
 	case _function_h3_dialog_no:
 		h3_dialog_answer(function_index);
 		return TRUE;
+	/* (the Halo 3 scoreboard: halo3/scoreboard.xml) */
+	case _function_h3_scoreboard_act:
+		return h3_scoreboard_act(widget);
+	case _function_h3_scoreboard_option:
+		h3_scoreboard_option(widget);
+		return TRUE;
+	case _function_h3_scoreboard_close:
+		platform_log("menus: h3 scoreboard: Circle: closed");
+		return TRUE;
+	case _function_h3_scoreboard_page_up:
+		h3_scoreboard.page = -1;
+		return TRUE;
+	case _function_h3_scoreboard_page_down:
+		h3_scoreboard.page = 1;
+		return TRUE;
 	case _function_online_custom_tab_next:
 		online_custom_tab_step(1);
 		return TRUE;
@@ -16646,8 +20013,42 @@ boolean pc_menu_event_function_invoke(
 		online_menus.switch_to = function_index == _function_online_switch_multiplayer ?
 			"ui\\shell\\main_menu\\multiplayer_type_select\\multiplayer_type_select_screen" :
 			function_index == _function_online_switch_forge ? "pc\\h3\\forge\\lobby" :
+			h3_profile_play_current(event ? event->controller_index : NONE) ?
+			"ui\\shell\\main_menu\\solo_level_select\\solo_level_select_screen" :
 			"ui\\shell\\main_menu\\load_campaign_player_profile";
 		return TRUE;
+	case _function_h3_profile_current:
+		return h3_profile_play_current(event ? event->controller_index : NONE);
+	case _function_online_profile_choose:
+		return online_profile_choose(widget);
+	case _function_online_profile_delete_ask:
+		return online_profile_delete_ask(widget);
+	case _function_online_browser_network_next:
+	case _function_online_browser_network_previous:
+		online_browser_network_step(function_index == _function_online_browser_network_next ? 1 : -1);
+		return TRUE;
+	case _function_online_custom_grid:
+		online_custom.grid = online_custom.grid ? _online_custom_grid_none :
+			widget && !strcmp(widget->name, "op_visor") ? _online_custom_grid_visors : _online_custom_grid_colors;
+		platform_log("menus: online customize: the %s grid %s", online_custom.grid == _online_custom_grid_visors ?
+			"visor" : "colour", online_custom.grid ? "picked in" : "left");
+		return TRUE;
+	case _function_online_browser_filter_next:
+	case _function_online_browser_filter_previous:
+		online_browser_filter_step(function_index == _function_online_browser_filter_next ? 1 : -1);
+		return TRUE;
+	case _function_online_host_multiplayer:
+		return online_host_open(_online_host_multiplayer);
+	case _function_online_host_forge:
+		return online_host_open(_online_host_forge);
+	case _function_online_host_campaign:
+		return online_host_open(_online_host_campaign);
+	case _function_online_host_next:
+		return online_host_change(widget, 1);
+	case _function_online_host_previous:
+		return online_host_change(widget, -1);
+	case _function_online_host_edit:
+		return online_host_edit(widget);
 	case _function_online_exit:
 		platform_log("menus: online EXIT: the game closes");
 		exit(EXIT_SUCCESS);
@@ -16663,6 +20064,11 @@ void pc_menu_game_data_function_invoke(
 	struct widget_instance *widget,
 	long function)
 {
+	if (function >= CONTROLS_MENU_FUNCTION_FIRST)
+	{
+		controls_menu_game_data(widget, function - CONTROLS_MENU_FUNCTION_FIRST);
+		return;
+	}
 	switch (function)
 	{
 	case _input_mp_update_desc:
@@ -16723,6 +20129,16 @@ void pc_menu_game_data_function_invoke(
 		/* (AD HOC: the PS Vitas' own, none on a PC) */
 		h3_pick_update(widget, NUMBER_OF_H3_NETWORKS, config_adhoc_offered() ? NONE : _h3_network_adhoc, "network_picture",
 			"network_text");
+		/* (the Forge lobby's NETWORK picker: OFFLINE is Forge alone on this Vita, not the
+		multiplayer lobby's split screen - the list's extra words) */
+		if (h3_forge.lobby_last)
+		{
+			struct widget_instance *words = named(screen_of(widget), "network_text");
+
+			if (words && words->type == _ui_widget_type_text_box &&
+				words->parameters.text_box.string_list_index == _h3_network_offline)
+				string_show(words, NUMBER_OF_H3_NETWORKS);
+		}
 		break;
 	case _input_h3_maps:
 		if (widget->type == _ui_widget_type_column_list)
@@ -16801,6 +20217,20 @@ void pc_menu_game_data_function_invoke(
 	case _input_h3_dialog:
 		h3_dialog_update(widget);
 		break;
+	case _input_ce_profile:
+		ce_profile_description_update(widget);
+		break;
+	case _input_ce_lobby:
+		if (widget->type == _ui_widget_type_column_list)
+			ce_lobby_update(widget);
+		break;
+	case _input_h3_scoreboard:
+		h3_scoreboard_update(widget);
+		break;
+	case _input_h3_scoreboard_options:
+		if (widget->type == _ui_widget_type_column_list)
+			h3_scoreboard_options_update(widget);
+		break;
 	case _input_online_version:
 		online_main_update(widget);
 		break;
@@ -16815,6 +20245,18 @@ void pc_menu_game_data_function_invoke(
 	case _input_online_lobby:
 		online_lobby_update(screen_of(widget));
 		break;
+	case _input_online_host:
+		online_host_update(widget);
+		break;
+	case _input_h3_content_notice:
+	{
+		/* (the Halo 3 main menu's, PC: Halo MCC looked for and not found,
+		port/linux/src/xbox_files.c; empty otherwise and on the PS Vita) */
+		const char *platform_mcc_menu_notice(int short_form);
+
+		text_show(widget, platform_mcc_menu_notice(FALSE));
+		break;
+	}
 	case _input_h3_players:
 		if (widget->type == _ui_widget_type_column_list)
 			h3_players_update(widget);
@@ -16890,6 +20332,199 @@ void pc_menu_game_data_function_invoke(
 the Halo CE menus too) a network Forge game of that map and map variant
 hosted once the System Link screen's profile is chosen, its lobby (the
 game's) next; FALSE with why if the map cannot be */
+/* ---- Menu style Halo CE's additions (menus/classic: the Xbox screens with
+the port's rows, menu_tags.c classic_patch) */
+
+/* (LOBBY OPTIONS' rows, as OpenCE's Multiplayer screen's) */
+#define CE_LOBBY_ROW_SPACING 33
+
+/* the Xbox's pregame (connected_pregame_screen) of a game this machine
+hosts: the map variant its game is played with, chosen on its LOBBY
+OPTIONS' MAP VARIANT (menus/classic/pregame.xml) among its map's (none
+first), as the Halo 3 lobby's MAP picker chooses one - forge_play_host_begin,
+the joiners asked to play it */
+static struct
+{
+	/* the variant chosen (its file and title; none: "") and whether this
+	pregame hosts it (forge_play_host_begin), the map it was chosen for */
+	char file[FORGE_FILE_NAME_SIZE];
+	char title[FORGE_FILE_TITLE_SIZE];
+	boolean hosted;
+	short map;
+	char note[160];
+	char said[256];
+} ce_pregame = { "", "", FALSE, NONE, "", "" };
+
+/* the game hosted here, in its lobby (else NULL) */
+static struct network_game_server *ce_hosted_server(void)
+{
+	struct network_game_server *server = global_network_game_server_get();
+
+	return server && network_game_server_port_in_lobby(server) ? server : NULL;
+}
+
+/* the lobby map (forge.c's) of the game hosted, NONE for one not in it */
+static short ce_hosted_map(void)
+{
+	char const *map = main_get_multiplayer_map_name();
+	short index;
+
+	for (index = 0; map && map[0] && index < forge_map_count(); index++)
+	{
+		char const *path = forge_map_path(index);
+
+		if (path && !_stricmp(path, map))
+			return index;
+	}
+	return NONE;
+}
+
+/* (the pregame's created: port ce pregame init) a variant hosted before -
+the game since ended, another map - forgotten */
+static void ce_pregame_initialize(void)
+{
+	ce_pregame.note[0] = 0;
+	if (ce_pregame.hosted && (!forge_net_hosting() || !ce_hosted_server() || ce_hosted_map() != ce_pregame.map))
+		ce_pregame.hosted = FALSE;
+	if (!ce_pregame.hosted)
+		ce_pregame.file[0] = ce_pregame.title[0] = 0;
+}
+
+/* (port ce variant next: LOBBY OPTIONS' MAP VARIANT) the hosted map's next
+map variant, after the last none again */
+static boolean ce_variant_next(void)
+{
+	short map = ce_hosted_map();
+	char why[FORGE_STORE_WHY_SIZE];
+	int index, next = 0;
+
+	ce_pregame.note[0] = 0;
+	if (!ce_hosted_server() || map == NONE)
+		return FALSE;
+	/* (a network Forge game hosted: its own variant, not this) */
+	if (forge_net_hosting() && !ce_pregame.hosted)
+		return FALSE;
+	h3_variants_list(_variants_lobby, forge_map_short(map), TRUE);
+	/* (the one after the chosen one; none after the last) */
+	for (index = 0; index < h3_variants.count; index++)
+	{
+		if (!h3_variants.entries[index].damaged && ce_pregame.file[0] &&
+			!strcmp(h3_variants.entries[index].file_name, ce_pregame.file))
+		{
+			next = index + 1;
+			break;
+		}
+	}
+	while (next < h3_variants.count && h3_variants.entries[next].damaged)
+		next++;
+	if (next >= h3_variants.count || !h3_variants.count)
+	{
+		if (ce_pregame.hosted)
+			forge_net_host_end();
+		ce_pregame.hosted = FALSE;
+		ce_pregame.file[0] = ce_pregame.title[0] = 0;
+		platform_log("menus: ce pregame: no map variant: %s as it is", forge_map_name(map));
+		return TRUE;
+	}
+	/* (the one played before let go first: one variant's session at a time) */
+	if (ce_pregame.hosted)
+		forge_net_host_end();
+	ce_pregame.hosted = FALSE;
+	if (!forge_play_host_begin(forge_map_path(map), h3_variants.entries[next].file_name, why, (int)sizeof(why)))
+	{
+		snprintf(ce_pregame.note, sizeof(ce_pregame.note), "%s", why);
+		/* (kept, so that the next press goes on past it) */
+		snprintf(ce_pregame.file, sizeof(ce_pregame.file), "%s", h3_variants.entries[next].file_name);
+		ce_pregame.title[0] = 0;
+		platform_log("menus: ce pregame: the map variant %s can't be played: %s", h3_variants.entries[next].title, why);
+		return TRUE;
+	}
+	snprintf(ce_pregame.file, sizeof(ce_pregame.file), "%s", h3_variants.entries[next].file_name);
+	snprintf(ce_pregame.title, sizeof(ce_pregame.title), "%s", h3_variants.entries[next].title);
+	ce_pregame.hosted = TRUE;
+	ce_pregame.map = map;
+	platform_log("menus: ce pregame: the map variant %s is played on %s", ce_pregame.title, forge_map_name(map));
+	return TRUE;
+}
+
+/* (port ce lobby: the pregame's LOBBY OPTIONS, its list) PLAYERS for
+everyone; the host's INVITE FRIENDS (a game hosted online) and MAP VARIANT
+(a map of the lobby's, not a network Forge game), a hidden row's place taken
+by the rows under it; the description's panel: the hosted map's picture and
+name, the map variant played, the focused row's words */
+static void ce_lobby_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *row, *child, *found;
+	struct network_game_server *server = ce_hosted_server();
+	short map = ce_hosted_map();
+	boolean invite = server && internet_play() && !network_game_is_splitscreen_local();
+	boolean variant = server && map != NONE && (!forge_net_hosting() || ce_pregame.hosted);
+	char text[256];
+	short index = 0, shown = 0, base;
+
+	if ((row = named(screen, "op_invite")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(row, invite);
+		row->disabled = !invite;
+	}
+	if ((row = named(screen, "op_variant")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(row, variant);
+		row->disabled = !variant;
+	}
+	/* (the rows shown one under the other, as the list's first stands) */
+	base = list->child ? list->child->vertical_offset : 0;
+	for (child = list->child; child; child = child->next)
+	{
+		if (child->visible)
+			child->vertical_offset = (short)(base + shown++ * CE_LOBBY_ROW_SPACING);
+	}
+	if ((found = named(screen, "map_picture")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, map != NONE);
+		if (map != NONE)
+			found->animation.current_frame_index = map;
+	}
+	text_show(named(screen, "map_name"), map != NONE ? T(forge_map_name(map)) : "");
+	if (variant)
+	{
+		snprintf(text, sizeof(text), "%s:\r\n%s", T("MAP VARIANT"), ce_pregame.note[0] ? ce_pregame.note :
+			ce_pregame.title[0] ? ce_pregame.title : T("NONE"));
+		text_show(named(screen, "variant_value"), text);
+	}
+	else
+		text_show(named(screen, "variant_value"), "");
+	/* (a game hosted online: its code and PUBLIC or PRIVATE, in the panel under the
+	words: its code only once the brokers have it, as the Halo 3 lobby's) */
+	text[0] = 0;
+	if (server && config_boolean("network.online") && p2p_running())
+	{
+		char code[32], reach[160];
+		int password = 0;
+
+		code[0] = 0;
+		p2p_hosting_code(code, (int)sizeof(code));
+		if (p2p_lobby_brokers_status(reach, (int)sizeof(reach)) != P2P_LOBBY_BROWSE_EMPTY ||
+			p2p_lobby_hosting_status(reach, (int)sizeof(reach)) == P2P_LOBBY_HOSTING_UNREACHABLE)
+			code[0] = 0;
+		if (code[0])
+			snprintf(text, sizeof(text), "%s %s  %s", T("CODE:"), code,
+				p2p_lobby_hosting_listed(&password) ? T("PUBLIC") : T("PRIVATE"));
+	}
+	text_show(named(screen, "code_value"), text);
+	for (child = list->child; child && child != list->focused_child; child = child->next)
+		index++;
+	string_show(named(screen, "lobby_help"), index);
+	snprintf(text, sizeof(text), "PLAYERS%s%s%s%s", invite ? ", INVITE FRIENDS" : "", variant ? ", MAP VARIANT " : "",
+		variant ? (ce_pregame.title[0] ? ce_pregame.title : "NONE") : "", ce_pregame.note[0] ? " (not played)" : "");
+	if (strcmp(ce_pregame.said, text))
+	{
+		snprintf(ce_pregame.said, sizeof(ce_pregame.said), "%s", text);
+		platform_log("menus: ce lobby options: %s", text);
+	}
+}
+
 boolean menu_functions_forge_host(
 	short map_index,
 	char const *variant_file,
@@ -17010,6 +20645,19 @@ long pc_menu_functions_profile_skip(
 {
 	long list;
 
+	/* (Menu style Online: CUSTOMIZATION opens on the current profile, its
+	PROFILE tab for the others - no SELECT PROFILE before it -; SELECT
+	PROFILE only when no profile can be had) */
+	if (tag_index != NONE && halo_menu_style_online() &&
+		tag_index == tag_loaded(UI_WIDGET_DEFINITION_TAG,
+			"ui\\shell\\main_menu\\settings_select\\player_setup\\player_profile_select_screen"))
+	{
+		long editor = tag_loaded(UI_WIDGET_DEFINITION_TAG, "pc\\h3\\custom\\screen");
+
+		if (editor != NONE && online_custom_begin_current())
+			return editor;
+		return tag_index;
+	}
 	if (tag_index == NONE || tag_index != tag_loaded(UI_WIDGET_DEFINITION_TAG, profiles_screen))
 		return tag_index;
 	/* (START GAME on a live lobby: its game's lobby, the player in it
@@ -17074,13 +20722,220 @@ static void h3_adhoc_go_on(void)
 
 /* (each frame, the main loop) the screens the functions asked for, opened
 outside the widgets' own events */
+/* ---- the mouse on the ElDewrito screens (source/interface/ui_widget.c's
+pointer: the rows are the d-pad's items already, clicked as A): the parts
+the screens pick themselves - CUSTOMIZATION's tabs and its colours' grid,
+the SERVER BROWSER's network tabs and filters, the L and R of the hints -
+and a focused row's value arrows */
+static short mouse_number_after(char const *name, char const *prefix)
+{
+	size_t length = strlen(prefix);
+
+	if (!name || strncmp(name, prefix, length) || name[length] < '0' || name[length] > '9')
+		return NONE;
+	return (short)atoi(name + length);
+}
+
+static boolean mouse_on_screen(struct widget_instance *widget, char const *screen_tag)
+{
+	struct widget_instance *screen = screen_of(widget);
+	char const *name = screen ? tag_get_name(screen->definition_tag_index) : NULL;
+
+	return name && !strcmp(name, screen_tag);
+}
+
+int menu_functions_mouse_kind(struct widget_instance *widget)
+{
+	char const *name = widget ? widget->name : NULL;
+
+	if (!name || !halo_menu_style_online())
+		return 0;
+	if (!strcmp(name, "arrow_left") || !strcmp(name, "arrow_right"))
+	{
+		/* (the focused row's: the arrows show on it alone) */
+		if (!widget->parent || !widget->parent->parent || widget->parent->parent->focused_child != widget->parent)
+			return 0;
+		return !strcmp(name, "arrow_left") ? 2 : 3;
+	}
+	if (mouse_on_screen(widget, "pc\\online\\custom\\screen"))
+	{
+		if (mouse_number_after(name, "tab_label_") != NONE || mouse_number_after(name, "tab_") != NONE ||
+			((mouse_number_after(name, "cell_") != NONE || mouse_number_after(name, "vcell_") != NONE) &&
+				online_custom.tab == _online_custom_tab_colors) ||
+			!strcmp(name, "l_butn") || !strcmp(name, "r_butn"))
+		{
+			return 1;
+		}
+	}
+	if (mouse_on_screen(widget, "pc\\online\\lan\\screen"))
+	{
+		if (mouse_number_after(name, "net_tab_") != NONE || mouse_number_after(name, "net_label_") != NONE ||
+			mouse_number_after(name, "filter_") != NONE || !strcmp(name, "l_butn") || !strcmp(name, "r_butn"))
+		{
+			return 1;
+		}
+	}
+	return 0;
+}
+
+void menu_functions_mouse_click(struct widget_instance *widget)
+{
+	char const *name = widget ? widget->name : NULL;
+	short number;
+
+	if (!name)
+		return;
+	if (mouse_on_screen(widget, "pc\\online\\custom\\screen"))
+	{
+		struct player_profile *profile = player_ui_get_edit_player_profile();
+
+		if ((number = mouse_number_after(name, "tab_label_")) != NONE || (number = mouse_number_after(name, "tab_")) != NONE)
+			online_custom_tab_step(number - online_custom.tab);
+		else if (!strcmp(name, "l_butn") || !strcmp(name, "r_butn"))
+			online_custom_tab_step(!strcmp(name, "l_butn") ? -1 : 1);
+		else if ((number = mouse_number_after(name, "cell_")) != NONE && profile && number < ONLINE_CUSTOM_GRID_CELLS)
+		{
+			/* (a colour of the grid: cell_0 RANDOM, then the game's, then
+			the platform's) */
+			h3_custom_set_color(profile, (short)(number - 1));
+			platform_log("menus: online customize: colour %d from the grid", h3_custom.color);
+		}
+		else if ((number = mouse_number_after(name, "vcell_")) != NONE && profile && number < PLAYER_COSMETICS_VISORS)
+		{
+			h3_custom.visor = number;
+			platform_log("menus: online customize: visor %d from the grid", h3_custom.visor);
+		}
+		return;
+	}
+	if (mouse_on_screen(widget, "pc\\online\\lan\\screen"))
+	{
+		short network = h3_mp_network_of_connection(), at = 0, index;
+
+		for (index = 0; index < (short)NUMBEROF(online_browser_networks); index++)
+		{
+			if (online_browser_networks[index] == network)
+				at = index;
+		}
+		if ((number = mouse_number_after(name, "net_label_")) != NONE || (number = mouse_number_after(name, "net_tab_")) != NONE)
+		{
+			if (number != at)
+				online_browser_network_step(number - at);
+		}
+		else if (!strcmp(name, "l_butn") || !strcmp(name, "r_butn"))
+			online_browser_network_step(!strcmp(name, "l_butn") ? -1 : 1);
+		else if ((number = mouse_number_after(name, "filter_")) != NONE && number != online_browser.filter)
+			online_browser_filter_step(number - online_browser.filter);
+	}
+}
+
+/* ---- the Menu style changed (the settings panel's Game, Menus, Menu style;
+config.toml's menus.style): live - at the main menu, the menus closed and
+the main menu opened again, in the new style (menu_tags.c reads the style
+as each screen opens; the live backdrop comes or goes with it,
+menu_backdrop.c; a lobby's characters let go with the scenes). A lobby's
+network game is closed first (the party kept). In a game (no main menu) it
+takes at the next main menu, as before. HALO_TEST_MENU_STYLE_SWITCH
+("<ms>:<style>,...", never a release): the tests' changes, that long after
+the main menu is first up */
+static struct
+{
+	char style[16];
+	boolean known;
+	unsigned long first_up;
+	int test_next;
+} menu_style_watch;
+
+/* (d3d8_gl.c screen_mode_choose) the narrowest the screen is drawn while
+the menus are up: Menu style ElDewrito's screens are laid out over 800
+columns (80 each side of the 640, as a 16:9 display shows them); on a
+narrower display (4:3) they are drawn that wide, letterboxed, nothing cut
+off. 640 otherwise (a game, the other styles) */
+int halo_menus_minimum_width(void)
+{
+	return halo_menu_style_online() && halo_main_menu_loaded() ? 800 : 640;
+}
+
+void ui_widgets_close_all(void);
+
+static void menu_style_current(char *style, int size)
+{
+	char const *value = getenv("HALO_MENU_STYLE");
+
+	snprintf(style, (size_t)size, "%s", halo_menu_style_original() ? "original" : !halo_menu_style_halo3() ? "classic" :
+		value && !strcmp(value, "online") ? "online" : "halo3");
+}
+
+static void menu_style_update(boolean main_menu_loaded)
+{
+	char style[16];
+	long main_menu;
+
+	if (!main_menu_loaded)
+		return;
+#ifndef HALO_RELEASE
+	{
+		char const *switches = getenv("HALO_TEST_MENU_STYLE_SWITCH");
+
+		if (!menu_style_watch.first_up)
+			menu_style_watch.first_up = system_milliseconds();
+		if (switches)
+		{
+			char const *cursor = switches;
+			int index = 0;
+
+			while (cursor && *cursor)
+			{
+				unsigned long at = strtoul(cursor, NULL, 10);
+				char const *colon = strchr(cursor, ':'), *comma = strchr(cursor, ',');
+				char value[16];
+
+				if (!colon)
+					break;
+				snprintf(value, sizeof(value), "%.*s", (int)(comma ? comma - colon - 1 : (long)strlen(colon + 1)), colon + 1);
+				if (index == menu_style_watch.test_next && system_milliseconds() - menu_style_watch.first_up >= at)
+				{
+					setenv("HALO_MENU_STYLE", value, 1);
+					menu_style_watch.test_next++;
+					platform_log("menus: test: Menu style %s", value);
+					break;
+				}
+				index++;
+				cursor = comma ? comma + 1 : NULL;
+			}
+		}
+	}
+#endif
+	menu_style_current(style, (int)sizeof(style));
+	if (!menu_style_watch.known)
+	{
+		menu_style_watch.known = TRUE;
+		snprintf(menu_style_watch.style, sizeof(menu_style_watch.style), "%s", style);
+		return;
+	}
+	if (!strcmp(style, menu_style_watch.style))
+		return;
+	platform_log("menus: Menu style %s -> %s: the main menu again, in it", menu_style_watch.style, style);
+	snprintf(menu_style_watch.style, sizeof(menu_style_watch.style), "%s", style);
+	/* (a lobby's game closed first; the lobby's characters let go) */
+	h3_live_close("the menu style changed");
+	menu_scene_objects_want(NULL, NULL, FALSE, 0.f, 0.f, 0.f, 0.f, 0.f);
+	main_menu = tag_loaded(UI_WIDGET_DEFINITION_TAG, "ui\\shell\\main_menu\\main_menu");
+	if (main_menu == NONE)
+		return;
+	ui_widgets_close_all();
+	if (!ui_widget_load_by_name_or_tag(NULL, main_menu, NULL, NONE, NONE, NONE, NONE))
+		platform_log("menus: Menu style changed: the main menu did not open");
+}
+
 void pc_menu_functions_update(
 	boolean main_menu_loaded)
 {
+	menu_style_update(main_menu_loaded);
 	h3_dialog_port_update();
 	h3_live_update(main_menu_loaded);
 	h3_mp_local_update(main_menu_loaded);
 	h3_carnage_frame(main_menu_loaded);
+	h3_scoreboard_frame(main_menu_loaded);
 	/* (a join the host's map refused: the games browser again once the
 	main menu is up - the Xbox's error over it dismissed -, not the main
 	menu; given up after 30 s) */
@@ -17117,6 +20972,16 @@ void pc_menu_functions_update(
 		menu_functions.open_party = FALSE;
 		h3_party_open();
 	}
+	if (main_menu_loaded && menu_functions.open_classic_add)
+	{
+		long screen = menu_tags_ingame_screen("classic/friends/add");
+		struct widget_instance *active = ui_widget_port_active_screen(0);
+
+		menu_functions.open_classic_add = FALSE;
+		if (screen == NONE || !active || !ui_widget_load_by_name_or_tag(NULL, screen, NULL, active->local_player_index,
+			active->definition_tag_index, NONE, NONE))
+			platform_log("menus: the ADD FRIEND screen did not open");
+	}
 	/* (FRIEND CODE BACKUP's question, over FRIENDS) */
 	if (main_menu_loaded && menu_functions.open_friends_question)
 	{
@@ -17152,6 +21017,7 @@ void pc_menu_functions_update(
 	if (!main_menu_loaded)
 	{
 		menu_functions.open_party = FALSE;
+		menu_functions.open_classic_add = FALSE;
 		menu_functions.open_friends_question = FALSE;
 		menu_functions.open_game_options = FALSE;
 		menu_functions.open_system_link = FALSE;

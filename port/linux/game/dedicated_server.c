@@ -181,11 +181,11 @@ static struct
 	/* sv_starting_weapons generic: every gametype's players start with the
 	generic weapons (an assault rifle and a pistol), never the map's own */
 	boolean generic_starting_weapons;
-	/* sv_bots_fill: bots fill the game to its most players less one while
-	anyone is in (network_server_manager.c) */
+	/* sv_bots_fill: bots fill the game to its most players less two (an
+	even total, 14 of 16) while anyone is in (network_server_manager.c) */
 	boolean bots_fill;
 	/* sv_bots_when_empty: ... and while nobody is in (the server plays its
-	cycle with bots alone, one slot free all the time: it never looks
+	cycle with bots alone, two slots free all the time: it never looks
 	empty); 0, only while people are in */
 	boolean bots_when_empty;
 	struct join_address joins[MAXIMUM_JOIN_ADDRESSES];
@@ -602,10 +602,14 @@ static void command_help(
 		"                                   or the map's own (the default); from the next game",
 		"  sv_coop <level> [difficulty 0-3] co-op on a campaign level (a10...) instead of the cycle",
 		"  sv_map_download <0|1>            joiners may download the cycle's custom maps (0)",
-		"  sv_bots_fill <0|1>               bots fill the game to its most players less one, a slot always",
-		"                                   free, and leave as players join (0)",
+		"  sv_bots_fill <0|1>               bots fill the game to its most players less two (even), two slots",
+		"                                   always free, and leave as players join (0)",
 		"  sv_bots_when_empty <0|1>         the bots play while nobody is in too (1), or only with people (0)",
 		"  sv_bots_skill <easy|normal|heroic|legendary> the bots' skill (normal)",
+		"  add_bot [n], add_bot_red, add_bot_blue  a bot more (of that team), joining at once; with",
+		"                                   sv_bots_fill, never past its even total",
+		"  drop_bot [n], drop_bot_red, drop_bot_blue  a bot fewer (of that team)",
+		"  bots_reset                       the bots added or dropped by hand forgotten: the fill's again",
 		"  sv_port <port>                   internet play's UDP port (init.txt only; -port)",
 		"  sv_game_port <port>              the game's ports on this machine, <port> and the next",
 		"                                   (init.txt only; -gameport; default 5150 for sv_port 2302,",
@@ -1341,7 +1345,7 @@ static void command(
 		if (integer_argument(name, argument, 0, 1, &value))
 		{
 			dedicated.bots_fill = (boolean)value;
-			say(value ? "bots fill the game to its most players less one" : "no bots");
+			say(value ? "bots fill the game to its most players less two, an even total" : "no bots");
 		}
 	}
 	else if (!csstrcmp(name, "sv_bots_when_empty"))
@@ -1411,6 +1415,20 @@ static void command(
 			say("sv_say: give the text");
 		else if (!network_distributed_say(text))
 			say("sv_say: only in a game (the lobby's players hear nothing of it)");
+	}
+	/* port: the bots added and dropped by hand (network_server_manager.c) */
+	else if (!strncmp(name, "add_bot", 7) || !strncmp(name, "drop_bot", 8) || !strncmp(name, "sv_add_bot", 10) ||
+		!strncmp(name, "sv_drop_bot", 11) || !csstrcmp(name, "bots_reset") || !csstrcmp(name, "sv_bots_reset"))
+	{
+		boolean network_game_server_port_bots_command(char const *word, char const *arguments, char *answer,
+			long answer_size);
+		char answer[160];
+
+		answer[0] = 0;
+		if (!network_game_server_port_bots_command(name, argument, answer, sizeof(answer)))
+			say("%s: not a command (help lists them)", name);
+		else
+			say("%s", answer);
 	}
 	else if (!csstrcmp(name, "sv_rcon_password") || !csstrcmp(name, "rcon") || !csstrcmp(name, "sv_rcon"))
 		say("%s: there is no remote console; commands are typed here, on the server's machine", name);

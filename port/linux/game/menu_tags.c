@@ -50,6 +50,7 @@ is let go in scenario_tags_unload, before the next map's tags load.
 #include "memory/zlib/zlib.h"
 #include "cache_file_formats.h"
 
+#include "controls_menu.h"
 #include "halo_menus.h"
 #include "../src/lang.h"
 
@@ -59,6 +60,7 @@ is let go in scenario_tags_unload, before the next map's tags load.
 /* the platform layer's (port/linux/src) */
 void platform_log(char const *format, ...);
 void platform_heap_usage(unsigned long *in_use, unsigned long *capacity);
+int platform_halo_pc_resource_map(const char *maps_directory, const char *name, char *path, unsigned long path_size);
 void platform_contiguous_usage(unsigned long *used, unsigned long *free_bytes);
 unsigned long long vita_host_time_us(void);
 
@@ -124,9 +126,14 @@ version's own menus have) */
 /* the Halo 3 set's screens that stand for an Xbox one (main menu, campaign,
 their pickers...) */
 #define MAXIMUM_H3_SCREENS 64
+/* the Xbox screens' widgets Menu style Halo CE adds rows to (classic_patch=) */
+#define MAXIMUM_CLASSIC_PATCHES 32
 /* (Menu style Online: the menus/online widgets that stand for a Halo 3 set's
 widget of the same name under h3/) */
 #define MAXIMUM_ONLINE_SCREENS 512
+/* (Menu style Halo CE: the menus/classic widgets classic/<name> that stand
+for a Halo 3 set's widget h3/<name> - FRIENDS, PARTY, INVITE FRIENDS in the
+original menus' look) */
 
 /* the layout of a bitmap tag and a string list tag held by a Custom Edition
 resource map (the item is the whole tag, its addresses counting from the
@@ -382,7 +389,7 @@ static char const *const port_function_names[] =
 	"port h3 browse system link", "port h3 map set", "port h3 map focus", "port h3 gametype set",
 	"port h3 gametype focus", "port h3 gametype page up", "port h3 gametype page down", "port h3 setup hold",
 	"port h3 campaign network set", "port h3 campaign network focus", "port h3 campaign host",
-	"port h3 campaign focus", "port h3 scene", "port settings panel",
+	"port h3 campaign focus", "port h3 scene", "port settings panel", "port settings panel multiplayer",
 	"port h3 profiles campaign", "port h3 profiles customize", "port h3 profile play", "port h3 profile edit",
 	"port h3 profile create", "port h3 profile delete ask", "port h3 profile delete", "port h3 profile page up",
 	"port h3 profile page down", "port h3 custom next", "port h3 custom previous", "port h3 custom save",
@@ -422,9 +429,19 @@ static char const *const port_function_names[] =
 	"port h3 carnage init", "port h3 carnage continue", "port h3 carnage leave ask", "port h3 carnage leave",
 	"port h3 carnage players", "port h3 carnage page", "port h3 carnage up", "port h3 carnage down",
 	"port h3 dialog ok", "port h3 dialog yes", "port h3 dialog no",
+	"port ce pregame init", "port ce variant next", "port ce custom",
+	"port h3 scoreboard act", "port h3 scoreboard option", "port h3 scoreboard close", "port h3 scoreboard page up",
+	"port h3 scoreboard page down",
 	"port online custom tab next", "port online custom tab previous", "port online exit",
 	"port online switch open", "port online switch close", "port online lobby leave",
 	"port online switch multiplayer", "port online switch forge", "port online switch campaign",
+	"port h3 profile current",
+	"port online profile choose", "port online profile delete ask",
+	"port online browser network next", "port online browser network previous",
+	"port online browser filter next", "port online browser filter previous",
+	"port host multiplayer", "port host forge", "port host campaign", "port host next", "port host previous",
+	"port host edit",
+	"port online custom grid",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -453,7 +470,11 @@ static char const *const port_game_data_input_names[] =
 	"port h3 gametype editor", "port h3 gametype options",
 	"port h3 carnage",
 	"port h3 dialog",
+	"port ce lobby", "port ce profile",
+	"port h3 scoreboard", "port h3 scoreboard options",
 	"port online version", "port online custom", "port online switch", "port online lobby",
+	"port host",
+	"port h3 content notice",
 };
 
 static struct
@@ -489,6 +510,14 @@ static struct
 	char const *h3_root[MAXIMUM_H3_SCREENS];
 	char const *h3_replaces[MAXIMUM_H3_SCREENS];
 	boolean h3_left_out_said;
+	/* Menu style Halo CE's additions (classic_patch="true"): the map's
+	widget, its own definition and ours, which stands for it while Menu style
+	is Halo CE (classic_patches_apply); whether ours are in place now */
+	long classic_count;
+	long classic_tags[MAXIMUM_CLASSIC_PATCHES];
+	void *classic_original[MAXIMUM_CLASSIC_PATCHES];
+	void *classic_patched[MAXIMUM_CLASSIC_PATCHES];
+	int classic_applied;
 	/* Menu style Online (menus/online): each Halo 3 widget that has an
 	online/ widget of the same name, and that widget, which opens in its
 	place - the Halo 3 set's flows and functions, the online set's look */
@@ -496,6 +525,13 @@ static struct
 	long online_from[MAXIMUM_ONLINE_SCREENS];
 	long online_to[MAXIMUM_ONLINE_SCREENS];
 	boolean online_said[MAXIMUM_ONLINE_SCREENS];
+	/* (Menu style Classic+: a cp/<name> widget stands for h3/<name> - the
+	port's screens in the Xbox menus' look, menus/classic -, as the online
+	set's do for ElDewrito: menu_tags_online) */
+	long classic_set_count;
+	long classic_set_from[MAXIMUM_ONLINE_SCREENS];
+	long classic_set_to[MAXIMUM_ONLINE_SCREENS];
+	boolean classic_set_said[MAXIMUM_ONLINE_SCREENS];
 } menu_tags;
 
 /* the build under way */
@@ -695,6 +731,10 @@ static long function_index(char const *name, char const *file, long line)
 	index = name_index(name, port_function_names, NUMBEROF(port_function_names));
 	if (index != NONE)
 		return PC_MENU_FUNCTION_BASE + index;
+	/* (the KEYBOARD & MOUSE page's: controls_menu.c) */
+	index = controls_menu_function_index(name);
+	if (index != NONE)
+		return PC_MENU_FUNCTION_BASE + CONTROLS_MENU_FUNCTION_FIRST + index;
 	for (index = 0; (function_name = ui_widget_event_handler_function_name(index)) != NULL; index++)
 	{
 		if (!strcmp(name, function_name))
@@ -711,6 +751,9 @@ static long game_data_input_index(char const *name, char const *file, long line)
 	index = name_index(name, port_game_data_input_names, NUMBEROF(port_game_data_input_names));
 	if (index != NONE)
 		return PC_MENU_FUNCTION_BASE + index;
+	index = controls_menu_game_data_input_index(name);
+	if (index != NONE)
+		return PC_MENU_FUNCTION_BASE + CONTROLS_MENU_FUNCTION_FIRST + index;
 	index = name_index(name, game_data_input_names, NUMBEROF(game_data_input_names));
 	if (index != NONE)
 		return index;
@@ -1315,6 +1358,110 @@ static long event_words_count(char const *text)
 	return count;
 }
 
+/* a block of the map's widget's followed by ours (or ours alone, the map's
+dropped) */
+static void block_join(struct tag_block *joined, struct tag_block const *map, struct tag_block const *ours,
+	long element_size, boolean dropped)
+{
+	long map_count = dropped ? 0 : map->count;
+	long count = map_count + ours->count;
+	byte *elements;
+
+	joined->count = 0;
+	joined->address = NULL;
+	if (!count)
+		return;
+	elements = allocate(count * element_size);
+	if (!elements)
+		return;
+	if (map_count)
+		memcpy(elements, map->address, map_count * element_size);
+	if (ours->count)
+		memcpy(elements + map_count * element_size, ours->address, ours->count * element_size);
+	joined->count = count;
+	joined->address = elements;
+}
+
+static boolean drop_named(struct halo_menu_widget const *source, char const *what)
+{
+	return source->drop && strstr(source->drop, what) != NULL;
+}
+
+/* (extends=) the map's widget's definition with what the element gives in
+its place (halo_menus.h), built as ours is (built); the map without the
+widget (a level's map: its screens differ): ours alone, said */
+static void *widget_extend(struct halo_menu_widget const *source, struct menu_widget_definition *built)
+{
+	long tag_index = tag_loaded(UI_WIDGET_DEFINITION_TAG, source->extends);
+	struct menu_widget_definition const *map;
+	struct menu_widget_definition *definition;
+
+	if (tag_index == NONE || !(map = tag_get(UI_WIDGET_DEFINITION_TAG, tag_index)))
+		return built;
+	definition = allocate(sizeof(*definition));
+	if (!definition)
+		return built;
+	*definition = *map;
+	/* (an Xbox screen's widget it stands for keeps its name: the logs, and
+	the Xbox's own code that looks for it by name, see the map's) */
+	if (!source->classic_patch)
+		memcpy(definition->name, built->name, sizeof(definition->name));
+	if (source->bitmap)
+		definition->background_bitmap = built->background_bitmap;
+	if (source->flags)
+		definition->flags = built->flags;
+	if (source->font)
+		definition->text_font = built->text_font;
+	if (source->color)
+		definition->text_color = built->text_color;
+	if (source->align)
+		definition->justification = built->justification;
+	if (source->text || source->string_list || source->strings)
+	{
+		definition->text_label_string_list = built->text_label_string_list;
+		definition->string_list_index = built->string_list_index;
+	}
+	if (source->text_x)
+		definition->horizontal_offset = built->horizontal_offset;
+	if (source->text_y)
+		definition->vertical_offset = built->vertical_offset;
+	if (source->has_width)
+		definition->bounds.x1 = (short)(definition->bounds.x0 + source->width);
+	if (source->has_height)
+		definition->bounds.y1 = (short)(definition->bounds.y0 + source->height);
+	if (source->description)
+		definition->extended_description_widget = built->extended_description_widget;
+	/* (a widget of ours - not a classic patch, which keeps the map's tag and
+	so its trust, ui_widget_function_denied - takes the map's look alone:
+	never its events or data inputs, which would run as ours, the port's
+	functions and the main menu's allowed - a level's map is the player's,
+	maybe a Custom Edition one) */
+	block_join(&definition->child_widgets, &map->child_widgets, &built->child_widgets,
+		sizeof(struct ui_widget_child_reference), drop_named(source, "children"));
+	block_join(&definition->event_handlers, &map->event_handlers, &built->event_handlers,
+		sizeof(struct ui_widget_event_handler_reference), !source->classic_patch || drop_named(source, "handlers"));
+	block_join(&definition->game_data_inputs, &map->game_data_inputs, &built->game_data_inputs,
+		sizeof(struct ui_widget_game_data_input_reference), !source->classic_patch || drop_named(source, "inputs"));
+	if (source->classic_patch)
+	{
+		long index;
+
+		for (index = 0; index < menu_tags.classic_count && menu_tags.classic_tags[index] != tag_index; index++)
+			;
+		if (index < menu_tags.classic_count || menu_tags.classic_count == MAXIMUM_CLASSIC_PATCHES)
+			problem(source->file, source->line, index < menu_tags.classic_count ?
+				"two widgets patch the map's" : "too many classic patches:", source->extends);
+		else
+		{
+			menu_tags.classic_tags[index] = tag_index;
+			menu_tags.classic_original[index] = (void *)map;
+			menu_tags.classic_patched[index] = definition;
+			menu_tags.classic_count++;
+		}
+	}
+	return definition;
+}
+
 static void *widget_build(long widget_index)
 {
 	struct halo_menus const *menus = build.menus;
@@ -1327,6 +1474,16 @@ static void *widget_build(long widget_index)
 		return NULL;
 	strncpy(definition->name, leaf, sizeof(definition->name) - 1);
 	definition->type = _widget_type_container;
+	/* (extends= a widget this map has not - a level's map of another kind:
+	the multiplayer pause's rows on a campaign map -: an empty widget, its
+	children, events and inputs not looked for, and nothing stands for the
+	map's; said once, the set still added) */
+	if (source->extends && tag_loaded(UI_WIDGET_DEFINITION_TAG, source->extends) == NONE)
+	{
+		platform_log("menus: %s:%ld: this map has no %s for %s to extend: left out here", source->file, source->line,
+			source->extends, source->name);
+		return definition;
+	}
 	if (source->type)
 	{
 		long type = name_index(source->type, widget_type_names, NUMBEROF(widget_type_names));
@@ -1353,7 +1510,7 @@ static void *widget_build(long widget_index)
 	definition->milliseconds_to_auto_close = source->auto_close;
 	definition->auto_close_fade_time = source->auto_close_fade;
 	reference_clear(&definition->background_bitmap, BITMAP_GROUP_TAG);
-	if (source->bitmap)
+	if (source->bitmap && strcmp(source->bitmap, "none"))
 	{
 		reference_set(&definition->background_bitmap, BITMAP_GROUP_TAG,
 			tag_named(BITMAP_GROUP_TAG, source->bitmap, source->file, source->line));
@@ -1552,6 +1709,8 @@ static void *widget_build(long widget_index)
 			}
 		}
 	}
+	if (source->extends)
+		return widget_extend(source, definition);
 	return definition;
 }
 
@@ -1656,6 +1815,35 @@ static void menu_tags_release(void)
 	menu_tags.root_tag = menu_tags.xbox_root_tag = NONE;
 }
 
+/* (Menu style Halo CE's additions) the Xbox screens' widgets the port adds
+rows to: ours while Menu style is Halo CE, the map's own while it is Halo 3
+(a style changed in the settings panel takes at the next screen, as the Halo
+3 set's does) */
+static void classic_patches_apply(void)
+{
+	/* (Menu style Classic+ alone: Classic, "original", keeps the map's own
+	screens as they shipped) */
+	int classic = halo_menu_style_classic_plus();
+	struct cache_file_tag_instance *instances;
+	long count, index;
+
+	if (!menu_tags.classic_count || menu_tags.classic_applied == (classic ? 1 : -1))
+		return;
+	instances = cache_files_tag_instances(&count);
+	if (!instances)
+		return;
+	for (index = 0; index < menu_tags.classic_count; index++)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(menu_tags.classic_tags[index]);
+
+		if (absolute >= 0 && absolute < count)
+			instances[absolute].base_address = classic ? menu_tags.classic_patched[index] : menu_tags.classic_original[index];
+	}
+	menu_tags.classic_applied = classic ? 1 : -1;
+	platform_log("menus: Menu style %s: the Xbox screens' %ld widgets %s", classic ? "Halo CE" : "Halo 3",
+		menu_tags.classic_count, classic ? "with the port's rows" : "as the map has them");
+}
+
 /* ---------- the player's Halo PC data */
 
 struct menu_resource_file
@@ -1689,6 +1877,8 @@ static int menu_resource_read(void *context, uint32_t offset, uint32_t size, voi
 	return done == size;
 }
 
+void platform_show_message(char const *title, char const *message);
+
 /* the maps folder's <name>.map, a Custom Edition resource map of the type */
 static boolean menu_resource_open(struct menu_resource_file *file, char const *name, enum resource_map_type type,
 	boolean index)
@@ -1698,7 +1888,8 @@ static boolean menu_resource_open(struct menu_resource_file *file, char const *n
 	enum cache_file_status status;
 
 	memset(file, 0, sizeof(*file));
-	snprintf(path, sizeof(path), "%s%s.map", cache_files_map_directory(), name);
+	/* (the maps folder's, else the Halo content folder's custom_edition one) */
+	platform_halo_pc_resource_map(cache_files_map_directory(), name, path, sizeof(path));
 	file->handle = CreateFileA(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
 	if (file->handle == INVALID_HANDLE_VALUE)
 		return FALSE;
@@ -1732,6 +1923,23 @@ static boolean menu_resource_open(struct menu_resource_file *file, char const *n
 	if (status != _cache_file_status_ok)
 	{
 		platform_log("menus: %s: %s", path, cache_file_status_describe(status));
+		/* (a file the player must copy again: said on the screen once, not
+		only in the log - the menus fall back to the game's own screens) */
+		if (status == _cache_file_status_bad_resource_map_header || status == _cache_file_status_wrong_resource_map_type ||
+			status == _cache_file_status_file_too_small)
+		{
+			static boolean said;
+
+			if (!said)
+			{
+				char text[300];
+
+				said = TRUE;
+				snprintf(text, sizeof(text), T("%s.map in your maps folder is damaged: copy it again from your Halo "
+					"files. Until then the game's own menus are shown."), name);
+				platform_show_message(T("Halo PC files"), text);
+			}
+		}
 		CloseHandle(file->handle);
 		file->opened = FALSE;
 		return FALSE;
@@ -1991,7 +2199,9 @@ static byte *png_decode(byte const *data, unsigned long size, long width, long h
 	}
 	if (!ended || !channels || !idat)
 	{
-		free(idat);
+		/* (none read: no free - the debug allocator's free asserts on NULL) */
+		if (idat)
+			free(idat);
 		return NULL;
 	}
 	row_bytes = width * channels;
@@ -2057,14 +2267,45 @@ static byte *png_decode(byte const *data, unsigned long size, long width, long h
 	return pixels;
 }
 
+/* a PNG's path with "{lang}" in it: the language's (lang_current, as the
+menus load: menus/classic's words drawn in each language), else English's
+(en) - the language having none of its own; NULL: the path as written */
+static char const *menu_png_language_path(char const *png, char const *code, char *path, int size)
+{
+	char const *at = strstr(png, "{lang}");
+
+	if (!at)
+		return NULL;
+	snprintf(path, (size_t)size, "%.*s%s%s", (int)(at - png), png, code, at + 6);
+	return path;
+}
+
+unsigned char *menu_words_frame(char const *png, long width, long height);
+
 static boolean menu_png_frame_load(struct menu_png_frame const *frame)
 {
 	struct bitmap_data *bitmap = frame->bitmap;
 	unsigned long size = 0;
-	byte *data = halo_menus_art_png(frame->png, &size);
+	char path[256];
+	char const *png = menu_png_language_path(frame->png, lang_current(), path, (int)sizeof(path));
+	byte *data = png ? NULL : halo_menus_art_png(frame->png, &size);
 	byte *pixels;
 
-	if (!data)
+	/* (the main menu's new rows: the game's own letters, menu_words.c) */
+	pixels = menu_words_frame(frame->png, bitmap->width, bitmap->height);
+	if (pixels)
+	{
+		if (data)
+			halo_menus_file_free(data);
+		goto made;
+	}
+	if (png)
+	{
+		data = halo_menus_file_read(png, &size);
+		if (!data)
+			data = halo_menus_file_read(menu_png_language_path(frame->png, "en", path, (int)sizeof(path)), &size);
+	}
+	else if (!data)
 		data = halo_menus_file_read(frame->png, &size);
 	pixels = data && size <= MAXIMUM_PNG_BYTES ? png_decode(data, size, bitmap->width, bitmap->height) : NULL;
 
@@ -2075,6 +2316,7 @@ static boolean menu_png_frame_load(struct menu_png_frame const *frame)
 			"the frame's size):", frame->png);
 		return FALSE;
 	}
+made:
 	bitmap->base_address = pixels;
 	if (!rasterizer_bitmap_new(bitmap) || !bitmap->hardware_format)
 	{
@@ -2138,6 +2380,17 @@ static boolean menu_tags_art_load(void)
 	return success;
 }
 
+/* menu_tags_art_load, and once more if it fails - its reads then made
+anew, the read-ahead's let go (insider.25: one bad read dropped the whole
+Halo 3 set for the run) */
+static boolean menu_tags_art_load_retried(void)
+{
+	if (menu_tags_art_load())
+		return TRUE;
+	platform_log("menus: the Halo PC pictures and text could not be read: read again, without the read-ahead");
+	return menu_tags_art_load();
+}
+
 /* the reads menu_tags_art_load will make, begun on a thread of their own
 now that the screens are added (halo_menus_art_preread) */
 static void menu_tags_art_preread(void)
@@ -2163,9 +2416,16 @@ static void menu_tags_art_preread(void)
 		paths[at++] = menu_tags.string_resources[index].path;
 	plan.string_count = menu_tags.string_resource_count;
 	plan.png_names = paths + at;
+	/* (a language's PNG, "{lang}": read when it loads, the language's then) */
+	plan.png_count = 0;
 	for (index = 0; index < menu_tags.png_frame_count; index++)
-		paths[at++] = menu_tags.png_frames[index].png;
-	plan.png_count = menu_tags.png_frame_count;
+	{
+		if (!strstr(menu_tags.png_frames[index].png, "{lang}"))
+		{
+			paths[at++] = menu_tags.png_frames[index].png;
+			plan.png_count++;
+		}
+	}
 	plan.bitmaps_block_offset = RESOURCE_BITMAP_BITMAPS_OFFSET;
 	plan.bitmap_data_bytes = RESOURCE_BITMAP_DATA_BYTES;
 	plan.pixels_offset_offset = offsetof(struct bitmap_data, pixels_offset);
@@ -2177,7 +2437,8 @@ static void menu_tags_art_preread(void)
 	free(paths);
 }
 
-/* whether the maps folder has a bitmaps.map and a loc.map (a quick look:
+/* whether the maps folder (or the Halo content folder's custom_edition) has a
+bitmaps.map and a loc.map (a quick look:
 no file opened) */
 static boolean menu_resource_files_present(void)
 {
@@ -2189,7 +2450,7 @@ static boolean menu_resource_files_present(void)
 		char path[300];
 		DWORD attributes;
 
-		snprintf(path, sizeof(path), "%s%s.map", cache_files_map_directory(), names[index]);
+		platform_halo_pc_resource_map(cache_files_map_directory(), names[index], path, sizeof(path));
 		attributes = GetFileAttributesA(path);
 		if (attributes == (DWORD)-1 || (attributes & FILE_ATTRIBUTE_DIRECTORY))
 			return FALSE;
@@ -2338,6 +2599,8 @@ void menu_tags_loaded(
 
 	menu_tags_changes++;
 	menu_tags.root_tag = menu_tags.xbox_root_tag = NONE;
+	menu_tags.classic_count = 0;
+	menu_tags.classic_applied = 0;
 	/* (until they are added: the Xbox's menus) */
 	if (!ingame)
 		halo_pc_menus_state = -1;
@@ -2552,6 +2815,36 @@ void menu_tags_loaded(
 		menu_tags.online_to[menu_tags.online_count] = build.widget_tags[index];
 		menu_tags.online_count++;
 	}
+	/* (the classic set: a cp/<name> widget stands for h3/<name> while Menu
+	style is Classic+ - menus/classic's screens for the port's features) */
+	menu_tags.classic_set_count = 0;
+	for (index = 0; index < widget_count; index++)
+	{
+		char const *name = menus->widgets[index].name;
+		char h3_name[160];
+		long h3_widget;
+
+		/* (cp/: Classic+'s Forge, Customization, File Share, Mod Manager;
+		classic/: its friends, party and invite screens - one set) */
+		if (!name || (strncmp(name, "cp/", 3) && strncmp(name, "classic/", 8)))
+			continue;
+		snprintf(h3_name, sizeof(h3_name), "h3/%s", name + (name[0] == 'c' && name[1] == 'p' ? 3 : 8));
+		if ((h3_widget = widget_named(h3_name)) == NONE)
+			continue;
+		if (menu_tags.classic_set_count == MAXIMUM_ONLINE_SCREENS)
+		{
+			problem(menus->widgets[index].file, menus->widgets[index].line, "too many classic widgets stand for "
+				"Halo 3 ones", name);
+			break;
+		}
+		menu_tags.classic_set_said[menu_tags.classic_set_count] = FALSE;
+		menu_tags.classic_set_from[menu_tags.classic_set_count] = build.widget_tags[h3_widget];
+		menu_tags.classic_set_to[menu_tags.classic_set_count] = build.widget_tags[index];
+		menu_tags.classic_set_count++;
+	}
+	if (menu_tags.classic_set_count)
+		platform_log("menus: classic set: %ld widgets stand for Halo 3 ones (Menu style %s)",
+			menu_tags.classic_set_count, halo_menu_style_classic_plus() ? "Classic+" : "not Classic+");
 	if (menu_tags.online_count)
 		platform_log("menus: online set: %ld widgets stand for Halo 3 ones (Menu style %s)", menu_tags.online_count,
 			halo_menu_style_online() ? "Online" : "not Online");
@@ -2575,6 +2868,7 @@ void menu_tags_loaded(
 		platform_log("menus: Halo 3 set: %ld of %ld screens (Menu style %s)", menu_tags.h3_count, menus->screen_count,
 			halo_menu_style_halo3() ? "Halo 3" : "Halo CE");
 	menu_tags.loaded = TRUE;
+	classic_patches_apply();
 	if (!ingame)
 		halo_pc_menus_state = 1;
 	menu_tags_art_preread();
@@ -2714,6 +3008,23 @@ static long menu_tags_online(
 {
 	long index;
 
+	/* (Menu style Classic+: the classic set's, for the screens it has) */
+	if (tag_index != NONE && menu_tags.classic_set_count && halo_menu_style_classic_plus())
+	{
+		for (index = 0; index < menu_tags.classic_set_count; index++)
+		{
+			if (menu_tags.classic_set_from[index] != tag_index)
+				continue;
+			if (!menu_tags.classic_set_said[index])
+			{
+				menu_tags.classic_set_said[index] = TRUE;
+				platform_log("menus: classic screen %s for %s", tag_get_name(menu_tags.classic_set_to[index]),
+					tag_get_name(tag_index));
+			}
+			return menu_tags.classic_set_to[index];
+		}
+		return tag_index;
+	}
 	if (tag_index == NONE || !menu_tags.online_count || !halo_menu_style_online())
 		return tag_index;
 	for (index = 0; index < menu_tags.online_count; index++)
@@ -2744,6 +3055,8 @@ long menu_tags_screen(
 		menu_tags_dump(tag_index, 0);
 	if (!menu_tags.loaded || tag_index == NONE)
 		return tag_index;
+	/* (the Xbox screens with Menu style Halo CE's rows, or without) */
+	classic_patches_apply();
 	/* (a Forge game: its menu for the level's pause screen, which would
 	save the game and offer the campaign's checkpoints) */
 	if (forge_game_active())
@@ -2786,7 +3099,7 @@ long menu_tags_screen(
 			if (forge_game_active() && !strcmp(menu_tags.h3_root[index], H3_MULTIPLAYER_PAUSE_SCREEN))
 				return tag_index;
 			if (!menu_tags.art)
-				menu_tags.art = menu_tags_art_load() ? 1 : -1;
+				menu_tags.art = menu_tags_art_load_retried() ? 1 : -1;
 			if (menu_tags.art < 0)
 			{
 				if (!menu_tags.h3_left_out_said)
@@ -2801,12 +3114,16 @@ long menu_tags_screen(
 			return menu_tags_online(menu_tags.h3_to[index]);
 		}
 	}
+	/* (Menu style Classic: the Xbox's own screens, as they shipped - not
+	OpenCE's Multiplayer screen nor the screens its flows open) */
+	if (halo_menu_style_original())
+		return tag_index;
 	/* (a level's map has no Multiplayer screen: NONE) */
 	if (tag_index != NONE && tag_index == menu_tags.xbox_root_tag && menu_tags.art >= 0)
 	{
 		if (!menu_tags.art)
 		{
-			menu_tags.art = menu_tags_art_load() ? 1 : -1;
+			menu_tags.art = menu_tags_art_load_retried() ? 1 : -1;
 			if (menu_tags.art < 0)
 			{
 				halo_pc_menus_state = -1;
@@ -2853,7 +3170,7 @@ long menu_tags_ingame_screen(
 	if (tag_index == NONE || !pc_menu_tag(tag_index))
 		return NONE;
 	if (!menu_tags.art)
-		menu_tags.art = menu_tags_art_load() ? 1 : -1;
+		menu_tags.art = menu_tags_art_load_retried() ? 1 : -1;
 	return menu_tags.art > 0 ? menu_tags_online(tag_index) : NONE;
 }
 
@@ -2864,9 +3181,21 @@ boolean pc_menu_tag(
 		DATUM_INDEX_TO_ABSOLUTE_INDEX(tag_index) >= menu_tags.original_count;
 }
 
+/* (Menu style Halo CE: Start on the main menu opens the settings panel, as Halo 3's does -
+the Xbox's list is the map's widget, which runs no port function but this one, which opens a
+panel and changes nothing: menu_functions.c's "port settings panel") */
+boolean pc_menu_function_is_settings_panel(
+	long function_index)
+{
+	return function_index >= 0 && function_index < (long)NUMBEROF(port_function_names) &&
+		!strcmp(port_function_names[function_index], "port settings panel");
+}
+
 char const *pc_menu_function_name(
 	long function_index)
 {
+	if (function_index >= CONTROLS_MENU_FUNCTION_FIRST)
+		return controls_menu_function_name(function_index - CONTROLS_MENU_FUNCTION_FIRST);
 	return function_index >= 0 && function_index < (long)NUMBEROF(port_function_names) ?
 		port_function_names[function_index] : NULL;
 }
@@ -2874,6 +3203,8 @@ char const *pc_menu_function_name(
 char const *pc_menu_game_data_input_name(
 	long function_index)
 {
+	if (function_index >= CONTROLS_MENU_FUNCTION_FIRST)
+		return controls_menu_game_data_input_name(function_index - CONTROLS_MENU_FUNCTION_FIRST);
 	return function_index >= 0 && function_index < (long)NUMBEROF(port_game_data_input_names) ?
 		port_game_data_input_names[function_index] : NULL;
 }

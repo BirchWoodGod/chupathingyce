@@ -201,6 +201,15 @@ mods folder has a folder in it) lets the Campaign's level list offer a
 Halo: The Master Chief Collection mod's Halo: CE Anniversary maps from
 ux0:data/haloce-vita/mods, played alone and offline
 (port/linux/game/custom_edition_mods.c, docs/mcc_cea_maps.md).
+"Halo content folder" (HALO_CONTENT_ROOT): where the player's own Halo: The
+Master Chief Collection folder is (halo1 in it): Found by itself, the
+default, ux0:data/haloce-vita/mcc, or ux0:, uma0: or imc0:data/mcc. Its
+maps are listed with the others, as "(MCC)" levels (the campaign's after
+its ten levels, the Halo 3 campaign lobby's missions MCC's where it has
+them, the multiplayer maps first among the custom maps); there is no
+switch, and without one the Xbox maps alone. The page's lines say where
+the content is read from and what of it is played
+(port/linux/game/mcc_content.c, docs/mcc_cea_maps.md).
 "PC map vehicles" (HALO_PC_MAP_VEHICLES, shown while PC maps is on): a
 Custom Edition map's vehicles in a game of this Vita's alone (split screen,
 offline, with or without bots; never a network game's): Xbox, the default,
@@ -276,7 +285,7 @@ int network_wire_crossplay(void);
 #define SETTINGS_END "HALO_SETTINGS_END"
 /* where the system writes its crash dumps (psp2core-*.psp2dmp) */
 #define DUMP_DIRECTORY "ux0:data"
-#define MAXIMUM_CHOICES 24
+#define MAXIMUM_CHOICES 48
 /* the language files (lang.c): in the game's package */
 #define LANG_DIRECTORY "app0:lang"
 /* a code's characters as typed (p2p.h shows them ABCD-EFGH) */
@@ -382,7 +391,6 @@ static const struct
 	{ TAB_CONTROLS, "Rear touch guard", N_("Touch") },
 	{ TAB_GRAPHICS, "Profile", N_("Quality") },
 	{ TAB_GRAPHICS, "Aspect ratio", N_("Screen") },
-	{ TAB_GRAPHICS, "Detail", N_("More") },
 	{ TAB_MULTIPLAYER, "Connection", N_("Network") },
 	{ TAB_MULTIPLAYER, "Bots", N_("Bots") },
 	{ TAB_MULTIPLAYER, "Co-op players", N_("Games") },
@@ -431,6 +439,10 @@ enum
 	/* (the Players page) the machines this host banned for the session, and
 	those its anti-cheat dropped, let in again */
 	ACTION_CLEAR_BANS,
+	/* (the Players page) a bot more, or fewer, in the game this Vita hosts
+	(its add_bot and drop_bot: network_server_manager.c) */
+	ACTION_ADD_BOT,
+	ACTION_DROP_BOT,
 };
 
 struct setting
@@ -499,6 +511,13 @@ static struct setting settings[] = {
 	at the render resolution. On by default, in no profile. Live) */
 	{ "Sharp interface", "HALO_SHARP_UI", 0, 2, { "1", "0" }, { "On", "Off" },
 		"HUD, menus and text at full resolution", 0, TAB_GRAPHICS },
+	/* (port_config.c halo_brightness_curve: a curve on the 3D picture in the
+	blit that puts it on the display (vita_gxm.c blit), no pass of its own;
+	the interface layer is not changed. 5: as the game draws it. In no
+	profile. Live) */
+	{ "Brightness", "HALO_BRIGHTNESS", 0, 11, { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" },
+		{ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" },
+		"Lifts or deepens the 3D picture; 5 is as drawn", 5, TAB_GRAPHICS },
 	PAGE_ROW("Detail", "Models, shadows, lights, effects, particles", TAB_GRAPHICS, PAGE_GRAPHICS_DETAIL),
 	PAGE_ROW("Performance", "Update rates, AI think rate, fourth core helpers", TAB_GRAPHICS,
 		PAGE_GRAPHICS_PERFORMANCE),
@@ -581,24 +600,54 @@ static struct setting settings[] = {
 	/* (the menus: Halo CE's own, or the Halo 3-style ones over the same
 	animated Halo ring - port/vita/app0/menus/halo3, menu_tags.c, which
 	reads it each time a screen opens: live) */
-	PAGE_ROW("Menus", "Menu style, the multiplayer game's carnage report", TAB_GAME, PAGE_MENUS),
-	/* (Online: the Halo 3 menus' flows in the online set's look,
-	port/vita/app0/menus/online - a prototype, menu_tags.c menu_tags_online) */
-	{ "Menu style", "HALO_MENU_STYLE", 0, 3, { "classic", "halo3", "online" }, { "Halo CE", "Halo 3", "Online" },
-		"Halo 3: the new menus over the Halo ring. Halo CE: the original menus.", 1, PAGE_MENUS },
+	PAGE_ROW("Menus", "Menu style, the carnage report and scoreboard", TAB_GAME, PAGE_MENUS),
+	/* (ElDewrito, "online": the Halo 3 menus' flows in the online set's look,
+	port/vita/app0/menus/online, menu_tags.c menu_tags_online - in place of
+	the Halo 3 style since insider.25 (the owner): a saved "halo3" is
+	ElDewrito (find_choice); HALO_MENU_HALO3=1 in env.txt still shows the
+	Halo 3 set for a test (menu_files.c)) */
+#ifndef VITA_SETTINGS_TEST_HALO3_STYLE
+	/* (Classic, "original": the Xbox menus as they shipped, the port's
+	features here alone; Classic+, "classic" - the Halo CE style before
+	insider.25, so a saved one keeps its rows -: the Xbox menus with the
+	port's rows and screens in their look. The owner, insider.25) */
+	{ "Menu style", "HALO_MENU_STYLE", 0, 3, { "original", "classic", "online" }, { "Classic", "Classic+", "ElDewrito" },
+		"ElDewrito: Halo Online style. Classic: as shipped. Classic+: with the new rows.", 2, PAGE_MENUS },
+#else
+	/* (vita_settings_test.c: the panel's every page as the hidden Halo 3
+	style lays it out - its checks were written for it) */
+	{ "Menu style", "HALO_MENU_STYLE", 0, 4, { "classic", "halo3", "online", "original" }, { "Halo CE", "Halo 3", "ElDewrito", "Classic" },
+		"ElDewrito: Halo Online style. Halo 3: the ring. Halo CE: the original.", 1, PAGE_MENUS },
+#endif
 	/* (menu_functions.c h3_carnage_wanted, config.toml's menus.carnage_report:
 	a multiplayer game's end, Halo 3's CARNAGE REPORT or the game's own;
 	read when the scores come up: live. Shown with Menu style Halo 3 - Halo
-	CE always shows the game's own -: setting_shown. On this page, with
+	CE has its own two below -: setting_shown. On this page, with
 	Menu style, as the Game tab is a screen's height) */
-	{ "Carnage report", "HALO_CARNAGE_REPORT", 0, 2, { "classic", "halo3" }, { "Classic", "Halo 3" },
-		"A multiplayer game's end: Halo 3's report, or the original", 1, PAGE_MENUS },
+	{ "Carnage report", "HALO_CARNAGE_REPORT", 0, 2, { "classic", "halo3" }, { "Original", "ElDewrito" },
+		"A multiplayer game's end: ElDewrito's report, or the original", 1, PAGE_MENUS },
+	/* (menu_functions.c h3_scoreboard_wanted, config.toml's menus.scoreboard:
+	the scores while Back is held in a multiplayer game, Halo 3's scoreboard
+	or the game's own; read each frame: live. Shown with Menu style Halo 3, as
+	Carnage report is - Halo CE has its own two below -: setting_shown) */
+	{ "Scoreboard", "HALO_SCOREBOARD", 0, 2, { "classic", "halo3" }, { "Original", "ElDewrito" },
+		"Scores in a game: ElDewrito's scoreboard, or the original", 1, PAGE_MENUS },
 	/* (menu_backdrop.c, config.toml's menus.backdrop: the campaign level
 	Halo behind the Online menus, made once from the player's a30.map; Off,
 	the ring. Read each frame at the main menu: live. Shown with Menu style
 	Online: setting_shown) */
-	{ "Live backdrop", "HALO_MENU_BACKDROP", 0, 2, { "0", "1" }, { "Off", "On" },
-		"Online menus: the level Halo behind them (your a30.map), or the ring", 1, PAGE_MENUS },
+	{ "Menu background", "HALO_MENU_BACKDROP", 0, 2, { "0", "1" }, { "Ring", "Halo (live)" },
+		"ElDewrito menus: the level Halo behind them (your a30.map), or the ring", 1, PAGE_MENUS },
+	/* (the same two for Menu style Halo CE - the owner, Oct 24: the original
+	scores and report by default, Halo 3's as an option, so that the report's
+	DETAILS and the scoreboard's player options (mute, add friend, kick) are
+	reachable from the original menus too - menu_functions.c h3_carnage_wanted,
+	h3_scoreboard_wanted; menus.classic_carnage_report, menus.classic_scoreboard.
+	Shown with Menu style Halo CE: setting_shown. Live) */
+	{ "Carnage report", "HALO_CLASSIC_CARNAGE_REPORT", 0, 2, { "classic", "halo3" }, { "Original", "ElDewrito" },
+		"A multiplayer game's end: the original, or ElDewrito's report", 0, PAGE_MENUS },
+	{ "Scoreboard", "HALO_CLASSIC_SCOREBOARD", 0, 2, { "classic", "halo3" }, { "Original", "ElDewrito" },
+		"Scores in a game: the original, or ElDewrito's with player options", 0, PAGE_MENUS },
 	/* (Forge and File Share for the original menus - the owner: everything
 	in the overlay -: the Forge page, under Menus (Interface; it was Game's
 	last row, under Updates, insider.21), shown with Menu style Halo CE; the
@@ -636,6 +685,15 @@ static struct setting settings[] = {
 	colour; the next spawn) */
 	{ "Halo 2 species", "HALO_H2_PLAYER_SPECIES", 0, 2, { "spartan", "elite" }, { "Spartan", "Elite" },
 		"Halo 2 levels: play as a Spartan or an Elite (next spawn)", 0, TAB_GAME },
+	/* (port/linux/game/player_cosmetics.c: the first local player's
+	profile's armour colour - the game's eighteen and the platform's own -
+	and visor colour, as CUSTOMIZATION's COLORS chooses them; kept in the
+	profile, never in settings.txt; the choices filled when the panel opens:
+	cosmetics_choices. On Game's Menus page: the Game tab has no room) */
+	{ "Armor color", "HALO_ARMOR_COLOR", 0, 1, { "0" }, { "RANDOM" },
+		"Other games see the nearest of the first eighteen", 0, PAGE_MENUS },
+	{ "Visor color", "HALO_VISOR_COLOR", 0, 1, { "0" }, { "GOLD" },
+		"Seen by this game's PS Vita and PC players; others see gold", 0, PAGE_MENUS },
 	/* (port/linux/src/p2p_flame.inc: the tester's blue flaming helmet,
 	shown only while this Vita's friend identity is on the owner's signed
 	tester list, p2p_flame_listed; CUSTOMIZATION has it too. The next game
@@ -662,6 +720,12 @@ static struct setting settings[] = {
 		"Experimental: betas too. Stable: releases only", 1, TAB_GAME },
 	{ "Show dev settings", "HALO_DEV_SETTINGS", 0, 2, { "0", "1" }, { "Off", "On" },
 		"The Dev tab: switches for testers, Save report", 0, TAB_GAME },
+	/* (menu_backdrop.c, config.toml's menus.backdrop_music: the menu music's
+	level under the live backdrop - the level's ambience under it -; read
+	each frame: live. Shown with Menu style ElDewrito: setting_shown) */
+	{ "Menu music", "HALO_MENU_MUSIC", 0, 7, { "100", "70", "50", "40", "30", "20", "0" },
+		{ "100%", "70%", "50%", "40%", "30%", "20%", "Off" },
+		"Under the ElDewrito menus' live backdrop: the level's ambience comes through", 4, TAB_AUDIO },
 	{ "Sound voices", "HALO_SOUND_CHANNELS", 1, 4, { "16", "24", "32", "0" },
 		{ "16", "24", "32", "Original" }, "Fewer is faster; the AI then differs (after a restart)", 3, TAB_AUDIO },
 	{ "Sound occlusion", "HALO_SOUND_OBSTRUCTION_TICKS", 0, 3, { "1", "3", "6" },
@@ -846,6 +910,12 @@ static struct setting settings[] = {
 		"On: cheaters are dropped from your games a while", 0, PAGE_PLAYERS },
 	{ "Clear bans", NULL, 0, 0, { NULL }, { NULL }, "Let banned and dropped players join again", 0,
 		PAGE_PLAYERS, KIND_ACTION, ACTION_CLEAR_BANS },
+	/* (bots in the game you host, mid-game too: a bot more or fewer than
+	Online bots fills it with, joining or leaving at once) */
+	{ "Add a bot", NULL, 0, 0, { NULL }, { NULL }, "The game you host: a bot joins, mid-game too", 0,
+		PAGE_PLAYERS, KIND_ACTION, ACTION_ADD_BOT },
+	{ "Drop a bot", NULL, 0, 0, { NULL }, { NULL }, "The game you host: a bot leaves", 0,
+		PAGE_PLAYERS, KIND_ACTION, ACTION_DROP_BOT },
 	/* (friends.appear_offline: nothing sent to friends; live) */
 	{ "Appear offline", "HALO_FRIENDS_APPEAR_OFFLINE", 0, 2, { "false", "true" }, { "Off", "On" },
 		"On: friends see you offline; you still see them", 0, PAGE_FRIENDS },
@@ -944,6 +1014,13 @@ static struct setting settings[] = {
 	PAGE_ROW("Mod manager", "Custom maps and MCC mods: check, on, off, delete", PAGE_MAPS, PAGE_MODS),
 	{ "PC maps", "HALO_CUSTOM_EDITION", 0, 2, { "0", "1" }, { "Off", "On" },
 		"Experimental: Custom Edition maps in the map list", 0, PAGE_MAPS },
+	/* (the Halo content folder, port/linux/game/mcc_content.c: the
+	player's own MCC folder, halo1 in it, its maps listed with the others;
+	found by itself in ux0:data/haloce-vita/mcc, or one of these. No
+	switch: the page's lines say where the content is read from) */
+	{ "Halo content folder", "HALO_CONTENT_ROOT", 0, 4, { "auto", "ux0:data/mcc", "uma0:data/mcc", "imc0:data/mcc" },
+		{ "Found by itself", "ux0:data/mcc", "uma0:data/mcc", "imc0:data/mcc" },
+		"Your MCC folder with halo1 in it; only read. Default: haloce-vita/mcc", 0, PAGE_MAPS },
 	/* (a mod's Halo: CE Anniversary maps in ux0:data/haloce-vita/mods,
 	offered after the campaign's levels and played alone, offline:
 	port/linux/game/custom_edition_mods.c; off by default, and shown only
@@ -1245,6 +1322,10 @@ static int maps_installer_state;
 /* whether the mods folder (DATA_DIRECTORY/mods) has a folder in it: the
 MCC mods row is shown then */
 static int maps_mods_present;
+/* (the Halo content folder: where it is read from, and Halo CE's maps in it,
+-1 for no such folder) */
+static char maps_content_folder[64];
+static int maps_content_halo1;
 static char maps_installer[64];
 /* the maps turned off: their names, commas between (HALO_MAPS_DISABLED) */
 static char maps_disabled[1024];
@@ -1376,6 +1457,26 @@ void player_models_panel_choose(int index);
 static char player_model_values[MAXIMUM_CHOICES][4];
 static char player_model_names[MAXIMUM_CHOICES][48];
 
+/* ---------- the Armor color and Visor color rows
+(port/linux/game/player_cosmetics.c) */
+int player_cosmetics_panel_color_count(void);
+const char *player_cosmetics_panel_color_name(int index);
+int player_cosmetics_panel_visor_count(void);
+const char *player_cosmetics_panel_visor_name(int index);
+int player_cosmetics_panel_color_chosen(void);
+int player_cosmetics_panel_visor_chosen(void);
+void player_cosmetics_panel_choose_color(int index);
+void player_cosmetics_panel_choose_visor(int index);
+
+static char cosmetics_values[2][MAXIMUM_CHOICES][4];
+
+/* (the rows the profile keeps, not settings.txt) */
+static int profile_row(const char *variable)
+{
+	return variable && (!strcmp(variable, "HALO_PLAYER_MODEL") || !strcmp(variable, "HALO_ARMOR_COLOR") ||
+		!strcmp(variable, "HALO_VISOR_COLOR"));
+}
+
 /* ---------- Forge and File Share (the Forge page) */
 
 /* forge.c's maps (the lobby's: the Xbox's multiplayer maps), by index: how
@@ -1461,6 +1562,9 @@ static int find_choice(const struct setting *setting, const char *value)
 	for (index = 0; index < setting->count; index++)
 		if (strcmp(setting->values[index], value) == 0)
 			return index;
+	/* (Menu style Halo 3, saved by an older build: ElDewrito replaced it) */
+	if (setting->variable && !strcmp(setting->variable, "HALO_MENU_STYLE") && !strcmp(value, "halo3"))
+		return find_choice(setting, "online");
 	/* (a value not on the list, from env.txt: the nearest by number) */
 	{
 		double wanted = atof(value), best_distance = 1e30;
@@ -1675,6 +1779,8 @@ minimum while Render resolution is Dynamic (each keeps its value
 meanwhile) */
 static int classic_panel(void);
 static int online_panel_style(void);
+static int original_style(void);
+static int pc_menus_shown(void);
 
 static int setting_shown(const struct setting *setting)
 {
@@ -1683,11 +1789,19 @@ static int setting_shown(const struct setting *setting)
 	if (setting->action == ACTION_PAGE && setting->opens == PAGE_FORGE)
 		return classic_panel();
 	/* (the Halo 3 menus' report: with Menu style Halo 3) */
-	if (setting->variable && !strcmp(setting->variable, "HALO_CARNAGE_REPORT"))
+	if (setting->variable && (!strcmp(setting->variable, "HALO_CARNAGE_REPORT") ||
+		!strcmp(setting->variable, "HALO_SCOREBOARD")))
 		return !classic_panel();
 	/* (the live backdrop: the Online menus') */
 	if (setting->variable && !strcmp(setting->variable, "HALO_MENU_BACKDROP"))
 		return online_panel_style();
+	/* (the menu music's level under the live backdrop: ElDewrito's) */
+	if (setting->variable && !strcmp(setting->variable, "HALO_MENU_MUSIC"))
+		return online_panel_style();
+	/* (and Menu style Halo CE's own two) */
+	if (setting->variable && (!strcmp(setting->variable, "HALO_CLASSIC_CARNAGE_REPORT") ||
+		!strcmp(setting->variable, "HALO_CLASSIC_SCOREBOARD")))
+		return classic_panel() && !original_style();
 	if ((setting->variable && !strcmp(setting->variable, "HALO_ADHOC_ROOM")) || setting->action == ACTION_ADHOC_JOIN)
 		return network_is("adhoc");
 	if (setting->action == ACTION_PAGE && setting->opens == PAGE_CROSSPLAY)
@@ -1720,13 +1834,13 @@ static int setting_shown(const struct setting *setting)
 	/* (a code typed in: online, on a Vita whose game has not got the PC
 	menus' Direct Link, menu_tags.c) */
 	if (setting->action == ACTION_JOIN_CODE)
-		return network_is("online") && halo_pc_menus_state != 1;
+		return network_is("online") && !pc_menus_shown();
 	/* (friends: their presence, joins and invites go through internet play;
 	in the code row's place, which the PC menus' Direct Link leaves out: the
 	tab is a screen's height, and a game with the PC menus is one whose
 	menus join friends' games. Online chosen and running) */
 	if (setting->action == ACTION_PAGE && setting->opens == PAGE_FRIENDS)
-		return !strcmp(running_network, "online") && !strcmp(chosen_network(), "online") && halo_pc_menus_state == 1;
+		return !strcmp(running_network, "online") && !strcmp(chosen_network(), "online") && (pc_menus_shown() || original_style());
 	if (setting->action == ACTION_BROWSE)
 		return network_is("online");
 	/* (a network Forge game hosted: never listed, its lobby's only - no
@@ -1767,9 +1881,9 @@ static void apply_value(const struct setting *setting)
 {
 	const char *value = setting->values[setting->choice];
 
-	/* (the profile's, which the game keeps: player_models.c; changed only
-by a press, change) */
-	if (strcmp(setting->variable, "HALO_PLAYER_MODEL") == 0)
+	/* (the profile's, which the game keeps: player_models.c,
+player_cosmetics.c; changed only by a press, change) */
+	if (profile_row(setting->variable))
 		return;
 	if (strcmp(setting->variable, PERFORMANCE_LOG) == 0)
 	{
@@ -1931,7 +2045,7 @@ static void save_lines(struct save_output *output)
 	save_put(output, "HALO_SETTINGS_BUILD=%s\n", HALO_VITA_VERSION);
 	for (index = 0; index < SETTING_COUNT; index++)
 		if (settings[index].kind == KIND_CHOICE && !(settings[index].dev && settings[index].choice == 0) &&
-			strcmp(settings[index].variable, "HALO_PLAYER_MODEL"))
+			!profile_row(settings[index].variable))
 		{
 			save_put(output, "%s=%s\n", settings[index].variable, settings[index].values[settings[index].choice]);
 		}
@@ -1954,6 +2068,17 @@ longer old file after a shorter new one; the Vita's rename does not write
 over a file). Whenever the game stops - a crash, the battery, the power
 button held - one of the three is whole (settings_source reads the one
 that is); nonzero if it was put in place */
+/* what a settings file is (settings_source_kind) */
+enum
+{
+	SETTINGS_SOURCE_NONE,
+	SETTINGS_SOURCE_GARBAGE,
+	SETTINGS_SOURCE_PARTIAL,
+	SETTINGS_SOURCE_WHOLE
+};
+
+static int settings_source_kind(const char *path);
+
 static int save_file(const char *text)
 {
 	FILE *file;
@@ -1981,8 +2106,22 @@ static int save_file(const char *text)
 		remove(SETTINGS_FILE ".new");
 		return 0;
 	}
-	remove(SETTINGS_FILE ".bak");
-	kept = rename(SETTINGS_FILE, SETTINGS_FILE ".bak") == 0;
+	/* (only a whole file becomes the last good copy: a damaged one, the real
+	case after a power loss, is kept as .bad and the .bak stays) */
+	kept = 0;
+	if (settings_source_kind(SETTINGS_FILE) == SETTINGS_SOURCE_NONE)
+		kept = 0;
+	else if (settings_source_kind(SETTINGS_FILE) == SETTINGS_SOURCE_WHOLE ||
+		settings_source_kind(SETTINGS_FILE ".bak") != SETTINGS_SOURCE_WHOLE)
+	{
+		remove(SETTINGS_FILE ".bak");
+		kept = rename(SETTINGS_FILE, SETTINGS_FILE ".bak") == 0;
+	}
+	else
+	{
+		remove(SETTINGS_FILE ".bad");
+		rename(SETTINGS_FILE, SETTINGS_FILE ".bad");
+	}
 	if (!kept)
 		remove(SETTINGS_FILE);
 	ok = rename(SETTINGS_FILE ".new", SETTINGS_FILE) == 0;
@@ -2226,14 +2365,6 @@ the rest is the defaults, said in halo.log. */
 /* what a file of settings is: none, there but no line of settings in it
 (garbage, empty), lines but not the last (an older build's - before
 insider.21 none had it - or one cut short), or whole */
-enum
-{
-	SETTINGS_SOURCE_NONE,
-	SETTINGS_SOURCE_GARBAGE,
-	SETTINGS_SOURCE_PARTIAL,
-	SETTINGS_SOURCE_WHOLE
-};
-
 /* whether line (NAME=value, its end trimmed) is one a build of this game
 could have written: a name of capitals, digits and '_' */
 static int settings_line_named(const char *line)
@@ -2905,6 +3036,33 @@ static void maps_scan(void)
 	if (map_scroll >= map_count)
 		map_scroll = 0;
 	maps_installer_state = maps_missing[0] ? vita_ce_installer_state(maps_installer, sizeof(maps_installer)) : 0;
+	{
+		/* (the Halo content folder, as the game finds it on the Vita:
+		port/linux/src/xbox_files.c) */
+		const struct setting *content = setting_named("HALO_CONTENT_ROOT");
+		const char *chosen = content ? content->values[content->choice] : NULL;
+		char halo1[96];
+		DIR *maps_folder;
+
+		snprintf(maps_content_folder, sizeof(maps_content_folder), "%s",
+			chosen && *chosen && strcmp(chosen, "auto") ? chosen : DATA_DIRECTORY "/mcc");
+		snprintf(halo1, sizeof(halo1), "%s/halo1/maps", maps_content_folder);
+		maps_content_halo1 = -1;
+		maps_folder = opendir(halo1);
+		if (maps_folder)
+		{
+			maps_content_halo1 = 0;
+			while ((entry = readdir(maps_folder)) != NULL)
+			{
+				size_t length = strlen(entry->d_name);
+
+				if (length > 4 && !strcasecmp(entry->d_name + length - 4, ".map") &&
+					strcasecmp(entry->d_name, "bitmaps.map") && strcasecmp(entry->d_name, "ui.map"))
+					maps_content_halo1++;
+			}
+			closedir(maps_folder);
+		}
+	}
 	maps_mods_present = 0;
 	folder = opendir(DATA_DIRECTORY "/mods");
 	while (folder && !maps_mods_present && (entry = readdir(folder)) != NULL)
@@ -3609,6 +3767,9 @@ static void host_players_refresh(void)
 
 		if (host_player_asked == HALO_HOST_PLAYER_CLEAR_BANS)
 			set_notice("%s", T("Banned players can join again"));
+		else if (host_player_asked == HALO_HOST_PLAYER_ADD_BOT || host_player_asked == HALO_HOST_PLAYER_DROP_BOT)
+			set_notice("%s", answer != HALO_HOST_ANSWER_DONE ? T("Only in a game you host") :
+				host_player_asked == HALO_HOST_PLAYER_ADD_BOT ? T("A bot joins") : T("A bot leaves"));
 		else if (answer != HALO_HOST_ANSWER_DONE)
 			set_notice("%s", T("That player is not in the game"));
 		else if (host_player_asked == HALO_HOST_PLAYER_KICK)
@@ -3854,6 +4015,17 @@ static int page_lines(struct line *lines)
 					T("(halocesetup*.exe) to ux0:data/haloce-vita"));
 			}
 		}
+		/* (where the content is read from: the Halo content folder, or the
+		Xbox maps alone) */
+		lines[count].type = LINE_INFO;
+		if (maps_content_halo1 > 0)
+		{
+			snprintf(lines[count++].text, sizeof(lines[0].text), T("Content: %.30s"), maps_content_folder);
+			lines[count].type = LINE_INFO;
+			snprintf(lines[count++].text, sizeof(lines[0].text), T("Halo CE: %d MCC maps (no sound yet)"), maps_content_halo1);
+		}
+		else
+			snprintf(lines[count++].text, sizeof(lines[0].text), "%s", T("Content: the Xbox maps (no MCC folder)"));
 		if (!map_count)
 		{
 			lines[count].type = LINE_INFO;
@@ -4612,7 +4784,24 @@ static int classic_panel(void)
 {
 	const struct setting *style = setting_named("HALO_MENU_STYLE");
 
-	return style && !strcmp(style->values[style->choice], "classic");
+	return style && (!strcmp(style->values[style->choice], "classic") || !strcmp(style->values[style->choice], "original"));
+}
+
+/* Menu style Classic ("original"): the Xbox menus as they shipped - no
+OpenCE Multiplayer screen, so its Direct Link and FRIENDS are not in the
+menus: the panel has them */
+static int original_style(void)
+{
+	const struct setting *style = setting_named("HALO_MENU_STYLE");
+
+	return style && !strcmp(style->values[style->choice], "original");
+}
+
+/* the PC menus (OpenCE's Multiplayer screen: menu_tags.c) are what the
+menus show: read, and not Menu style Classic */
+static int pc_menus_shown(void)
+{
+	return halo_pc_menus_state == 1 && !original_style();
 }
 
 /* the page's text, as vita_gxm.c menu_build draws it: the tab bar ('\t'),
@@ -5562,6 +5751,10 @@ static void change(struct setting *setting, int step)
 	apply_value(setting);
 	if (strcmp(setting->variable, "HALO_PLAYER_MODEL") == 0)
 		player_models_panel_choose(choice);
+	if (strcmp(setting->variable, "HALO_ARMOR_COLOR") == 0)
+		player_cosmetics_panel_choose_color(choice);
+	if (strcmp(setting->variable, "HALO_VISOR_COLOR") == 0)
+		player_cosmetics_panel_choose_visor(choice);
 	/* (a row that applies after a restart says so on its help line from
 	now on, and every line does for a few seconds) */
 	if (setting->restart)
@@ -6005,6 +6198,15 @@ static void act(const struct setting *setting)
 		{
 			party_message_pending = 1;
 			vgxm_menu_set(NULL, 0);
+		}
+		break;
+	case ACTION_ADD_BOT:
+	case ACTION_DROP_BOT:
+		if (!__atomic_load_n(&halo_host_player_request, __ATOMIC_ACQUIRE))
+		{
+			host_player_asked = setting->action == ACTION_ADD_BOT ? HALO_HOST_PLAYER_ADD_BOT : HALO_HOST_PLAYER_DROP_BOT;
+			__atomic_store_n(&halo_host_player_request, host_player_asked << 8, __ATOMIC_RELEASE);
+			vita_host_log(setting->action == ACTION_ADD_BOT ? "settings: players: a bot added" : "settings: players: a bot dropped");
 		}
 		break;
 	case ACTION_CLEAR_BANS:
@@ -7019,10 +7221,40 @@ static void player_models_choices(void)
 		setting->choice = 0;
 }
 
+/* the Armor color and Visor color rows' choices (the game's names) and the
+profile's choice among them */
+static void cosmetics_choices(void)
+{
+	static const char *const variables[2] = { "HALO_ARMOR_COLOR", "HALO_VISOR_COLOR" };
+	int row;
+
+	for (row = 0; row < 2; row++)
+	{
+		struct setting *setting = setting_named(variables[row]);
+		int index, count = row ? player_cosmetics_panel_visor_count() : player_cosmetics_panel_color_count();
+
+		if (!setting)
+			continue;
+		if (count > MAXIMUM_CHOICES)
+			count = MAXIMUM_CHOICES;
+		for (index = 0; index < count; index++)
+		{
+			snprintf(cosmetics_values[row][index], sizeof(cosmetics_values[row][index]), "%d", index);
+			setting->values[index] = cosmetics_values[row][index];
+			setting->names[index] = row ? player_cosmetics_panel_visor_name(index) : player_cosmetics_panel_color_name(index);
+		}
+		setting->count = count;
+		setting->choice = row ? player_cosmetics_panel_visor_chosen() : player_cosmetics_panel_color_chosen();
+		if (setting->choice < 0 || setting->choice >= count)
+			setting->choice = 0;
+	}
+}
+
 static void panel_begin(void)
 {
 	panel_open = 1;
 	player_models_choices();
+	cosmetics_choices();
 	/* (Dev hidden since: the first tab) */
 	if (!tab_shown(tab))
 		tab = page = TAB_GAME;
@@ -7220,6 +7452,14 @@ int vita_settings_input(const struct vita_host_pad *pad)
 				screen = SCREEN_LIST;
 				notice[0] = 0;
 				vita_host_log("settings: party: the Party page (the multiplayer pause's PARTY)");
+			}
+			else if (request == HALO_SETTINGS_PANEL_MULTIPLAYER)
+			{
+				tab = TAB_MULTIPLAYER;
+				page = TAB_MULTIPLAYER;
+				screen = SCREEN_LIST;
+				notice[0] = 0;
+				vita_host_log("settings: the Multiplayer tab (the offline Multiplayer screen's A)");
 			}
 			panel_begin();
 			return 1;

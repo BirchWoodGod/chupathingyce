@@ -116,6 +116,8 @@ short main_get_current_solo_level(
 #ifdef HALO_LINUX
 boolean main_current_level_is_custom_campaign(
 	void);
+boolean main_current_level_is_h2_campaign(
+	void);
 #endif
 
 char const *main_get_solo_level_name(

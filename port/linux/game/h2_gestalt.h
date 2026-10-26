@@ -47,7 +47,7 @@ enum
 
 	/* the most chunks and permutations a sound may have for this port */
 	H2_SOUND_MAXIMUM_PERMUTATIONS = 256,
-	H2_SOUND_MAXIMUM_CHUNKS = 64,
+	H2_SOUND_MAXIMUM_CHUNKS = 256,
 	H2_SOUND_LANGUAGES = 9
 };
 

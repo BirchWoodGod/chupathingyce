@@ -57,6 +57,11 @@ exports' field names; private references, nothing of them kept here):
 #undef realloc
 #undef calloc
 
+/* (the Vita tier: what a level's build allocates is the builder's own
+heap's, not the C heap's - h2_build_heap.h) */
+#define H2_BUILD_HEAP_WRAP
+#include "h2_build_heap.h"
+
 #define H2_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
@@ -1700,6 +1705,8 @@ boolean main_checkpoint_pending(void);
 enum
 {
 	RT_MAXIMUM_POINT_SETS = 256,
+	RT_MAXIMUM_FRAME_BSPS = 16,
+	RT_MAXIMUM_FRAMES = 256,
 	RT_MAXIMUM_COMMAND_SCRIPTS = 48,
 	RT_THREADS_KEPT_FREE = 6,
 	RT_MAXIMUM_ACTORS = 256,
@@ -1742,6 +1749,8 @@ struct rt_squad
 	signed char location_seats[MAXIMUM_CE_STARTING_LOCATIONS];
 	real location_yaws[MAXIMUM_CE_STARTING_LOCATIONS];
 	long last_vehicle;    /* the vehicle its last placement made (gunners and passengers ride it) */
+	/* the reference frame each location is in (NONE: the world's) */
+	short location_frames[MAXIMUM_CE_STARTING_LOCATIONS];
 	short placed;         /* actors placed so far (ai_spawn_count) */
 	short living_seen;    /* (the log: deaths) */
 	short order;          /* its order now (NONE) */
@@ -1792,6 +1801,20 @@ struct rt_point_set
 {
 	long count;
 	real_point3d *points;
+	short *frames;        /* each point's reference frame (NONE: the world's) */
+};
+
+/* a Halo 2 reference frame: a node of a moving machine (an elevator, the
+tram) that starting locations and script points are placed relative to.
+The structure BSP's pathfinding data lists the "mobile" objects (its
+object refs, flags bit 0), each with its nodes' frame indices; the mobile
+objects are the scenario's machines whose tag's pathfinding policy is
+"sectors", in placement order (H2EK: 01a's hinge, tram car, elevator) */
+struct rt_frame
+{
+	char tag[96];             /* the machine's tag (Halo 2's name) */
+	real_point3d position;    /* where it is placed */
+	short node;
 };
 
 struct rt_command_script
@@ -1824,6 +1847,9 @@ static struct
 	long orders_ended, conditions_unknown;
 	struct rt_point_set point_sets[RT_MAXIMUM_POINT_SETS];
 	short point_set_count;
+	/* each BSP's reference frames (by frame index) */
+	struct rt_frame *frames[RT_MAXIMUM_FRAME_BSPS];
+	short frame_count[RT_MAXIMUM_FRAME_BSPS];
 	/* this engine's encounter and squad: Halo 2's squad (NONE) */
 	short squad_of[128][MAXIMUM_SQUADS_PER_ENCOUNTER_H2];
 	/* each encounter's firing positions resolved for (its BSP, NONE) */
@@ -1832,7 +1858,7 @@ static struct
 	short actor_location[RT_MAXIMUM_ACTORS];
 	struct rt_command_script command_scripts[RT_MAXIMUM_COMMAND_SCRIPTS];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
-	long go_to_arrived, go_to_timed_out;
+	long go_to_arrived, go_to_timed_out, go_to_glides;
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
@@ -2198,9 +2224,146 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 	free(rt.orders);
 	free(rt.triggers);
 	for (i = 0; i < rt.point_set_count; i++)
+	{
 		free(rt.point_sets[i].points);
+		free(rt.point_sets[i].frames);
+	}
+	for (i = 0; i < RT_MAXIMUM_FRAME_BSPS; i++)
+		free(rt.frames[i]);
 	memset(&rt, 0, sizeof(rt));
 	rt.pending_bsp = NONE;
+}
+
+/* the level's reference frames (struct rt_frame) read from each structure
+BSP's pathfinding data: scenario machines 0xA8 (0x48: palette 0, position
+8), machine palette 0xB0 (0x28: reference 0), a machine tag's pathfinding
+policy 0x130 (1 sectors); a structure BSP's pathfinding data 0xC4, its
+object refs 0x30 (0x1C: flags 0, nodes 0x14 - 4 each: frame index 0) */
+H2_ALIGN static void frames_read(struct h2_cache *cache, unsigned long scenario)
+{
+	enum { MAXIMUM_MOBILE = 64 };
+	struct { long tag; real_point3d position; } mobile[MAXIMUM_MOBILE];
+	short mobile_count = 0;
+	long machine_count, palette_count, k, b, bsp_count = h2_cache_structure_count(cache);
+	unsigned long machines, palette;
+
+	if (!h2_cache_block(cache, scenario + 0xA8, 0x48, &machine_count, &machines) ||
+		!h2_cache_block(cache, scenario + 0xB0, 0x28, &palette_count, &palette))
+	{
+		return;
+	}
+	for (k = 0; k < machine_count && mobile_count < MAXIMUM_MOBILE; k++)
+	{
+		unsigned char const *m = h2_cache_at(cache, machines + 0x48 * k, 0x14);
+		struct h2_cache_tag tag;
+		short type;
+		unsigned char const *policy;
+
+		if (!m || (type = get16(m)) < 0 || type >= palette_count ||
+			!h2_cache_tag_get(cache, h2_cache_reference(cache, palette + 0x28 * type), &tag) ||
+			!(policy = h2_cache_at(cache, tag.address + 0x130, 2)) || get16(policy) != 1)
+		{
+			continue;
+		}
+		mobile[mobile_count].tag = h2_cache_reference(cache, palette + 0x28 * type);
+		memcpy(&mobile[mobile_count].position, m + 8, 12);
+		mobile_count++;
+	}
+	for (b = 0; b < bsp_count && b < RT_MAXIMUM_FRAME_BSPS; b++)
+	{
+		struct h2_cache_tag bsp;
+		long data_count, ref_count, r;
+		unsigned long data, refs;
+		short m = 0;
+
+		if (!h2_cache_tag_get(cache, h2_cache_structure_tag(cache, b), &bsp) ||
+			!h2_cache_block(cache, bsp.address + 0xC4, 0x38, &data_count, &data) || data_count < 1 ||
+			!h2_cache_block(cache, data + 0x30, 0x1C, &ref_count, &refs))
+		{
+			continue;
+		}
+		for (r = 0; r < ref_count; r++)
+		{
+			unsigned char const *ref = h2_cache_at(cache, refs + 0x1C * r, 0x1C);
+			long node_count, n;
+			unsigned long nodes;
+
+			if (!ref || !(get16(ref) & 1))
+				continue;
+			if (m < mobile_count && h2_cache_block(cache, refs + 0x1C * r + 0x14, 4, &node_count, &nodes))
+			{
+				for (n = 0; n < node_count; n++)
+				{
+					unsigned char const *node = h2_cache_at(cache, nodes + 4 * n, 2);
+					short frame = node ? get16(node) : NONE;
+
+					if (frame < 0 || frame >= RT_MAXIMUM_FRAMES)
+						continue;
+					if (!rt.frames[b] && !(rt.frames[b] = calloc(RT_MAXIMUM_FRAMES, sizeof(struct rt_frame))))
+						return;
+					snprintf(rt.frames[b][frame].tag, sizeof(rt.frames[b][frame].tag), "%s",
+						h2_cache_tag_name(cache, mobile[m].tag) ? h2_cache_tag_name(cache, mobile[m].tag) : "");
+					rt.frames[b][frame].position = mobile[m].position;
+					rt.frames[b][frame].node = (short)n;
+					if (frame >= rt.frame_count[b])
+						rt.frame_count[b] = frame + 1;
+				}
+			}
+			m++;
+		}
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: bsp %ld: %d reference frames, %d mobile object refs, %d sectors machines", b, rt.frame_count[b], m,
+				mobile_count);
+	}
+}
+
+/* a point in reference frame `frame` (the loaded BSP's) put in the world:
+the frame's machine (this engine's machine of the same tag nearest where
+Halo 2 places it) and its node; FALSE: the frame or machine is not here */
+H2_ALIGN static boolean frame_transform(short frame, real_point3d *point)
+{
+	short bsp = global_structure_bsp_index;
+	struct rt_frame const *f;
+	char const *base;
+	struct object_iterator iterator;
+	struct object_datum *object;
+	long best_object = NONE;
+	real best = 1.0e9f;
+
+	if (frame < 0 || bsp < 0 || bsp >= RT_MAXIMUM_FRAME_BSPS || frame >= rt.frame_count[bsp] || !rt.frames[bsp] ||
+		!rt.frames[bsp][frame].tag[0])
+	{
+		return FALSE;
+	}
+	f = &rt.frames[bsp][frame];
+	base = strrchr(f->tag, '\\') ? strrchr(f->tag, '\\') + 1 : f->tag;
+	object_iterator_new(&iterator, _object_mask_machine, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		char const *name = tag_get_name(object->definition_index);
+		char const *own = name && strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
+		real_point3d origin;
+		real d;
+
+		if (!own || strcmp(own, base))
+			continue;
+		object_get_origin(iterator.index, &origin);
+		d = (origin.x - f->position.x) * (origin.x - f->position.x) + (origin.y - f->position.y) * (origin.y - f->position.y) +
+			(origin.z - f->position.z) * (origin.z - f->position.z);
+		if (d < best)
+			best = d, best_object = iterator.index;
+	}
+	if (best_object == NONE)
+		return FALSE;
+	{
+		struct object_definition *definition = object_definition_get(object_get(best_object)->definition_index);
+		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+		short node = model && f->node < model->nodes.count ? f->node : 0;
+		real_point3d local = *point;
+
+		matrix4x3_transform_point(object_get_node_matrix(best_object, node), &local, point);
+	}
+	return TRUE;
 }
 
 /* (h2_scripts.h) Halo 2's scripts' switch_bsp and structure_bsp_index on a
@@ -2326,6 +2489,7 @@ H2_ALIGN void h2_ai_map_loaded(
 
 				s->location_vehicles[k] = NONE;
 				s->location_seats[k] = 7;
+				s->location_frames[k] = NONE;
 				if (l)
 				{
 					short vehicle = get16(l + 0x28);
@@ -2337,6 +2501,7 @@ H2_ALIGN void h2_ai_map_loaded(
 					if (vehicle == NONE)
 						vehicle = get16(squad + 0x34);
 					s->location_vehicles[k] = s->location_seats[k] != 7 ? vehicle_tag_of(cache, &scenario, vehicle) : NONE;
+					s->location_frames[k] = get16(l + 0x10);
 				}
 			}
 		}
@@ -2458,21 +2623,28 @@ H2_ALIGN void h2_ai_map_loaded(
 				if (!h2_cache_block(cache, sets + 0x30 * i + 0x20, 0x3C, &point_count, &points) || point_count <= 0 || point_count > 1024)
 					continue;
 				rt.point_sets[i].points = malloc(sizeof(real_point3d) * (size_t)point_count);
-				if (!rt.point_sets[i].points)
+				rt.point_sets[i].frames = malloc(sizeof(short) * (size_t)point_count);
+				if (!rt.point_sets[i].points || !rt.point_sets[i].frames)
 					continue;
 				rt.point_sets[i].count = point_count;
 				for (k = 0; k < point_count; k++)
 				{
-					unsigned char const *p = h2_cache_at(cache, points + 0x3C * k + 0x20, 12);
+					/* (position 0x20, reference frame 0x2C) */
+					unsigned char const *p = h2_cache_at(cache, points + 0x3C * k + 0x20, 14);
 
+					rt.point_sets[i].frames[k] = NONE;
 					if (p)
+					{
 						memcpy(&rt.point_sets[i].points[k], p, 12);
+						rt.point_sets[i].frames[k] = get16(p + 12);
+					}
 				}
 			}
 		}
 	}
 	variants_read(cache);
 	dialogue_read(cache);
+	frames_read(cache, scenario.address);
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE;
@@ -2854,6 +3026,21 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 				best = d, location = k;
 		}
 		rt.actor_location[absolute] = location;
+		/* (a location in a reference frame - Johnson in 01a's elevator - is
+		written as Halo 2 keeps it, relative to the frame: the actor put
+		where the frame's machine is) */
+		if (location != NONE && s->location_frames[location] != NONE)
+		{
+			real_point3d at = s->locations[location];
+
+			if (frame_transform(s->location_frames[location], &at))
+			{
+				object_set_position(actor->meta.unit_index, &at, NULL, NULL);
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: %s location %d in frame %d: at %.2f %.2f %.2f", s->name, location,
+						s->location_frames[location], at.x, at.y, at.z);
+			}
+		}
 		if (location != NONE)
 			squad_vehicle_board(s, location, actor->meta.unit_index);
 		/* (debug: the weapon its variant gives and whether its unit's graph
@@ -3479,6 +3666,8 @@ H2_ALIGN static void cs_run_command_script_evaluate(short function_index, long t
 		c->abort_status = NONE;
 		c->body_vitality = object_get(actor_get(actors[k])->meta.unit_index)->object.body_vitality;
 		command_script_start(c);
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: command script %d for actor %lx: thread %lx", c->script, c->actor_index, c->thread_index);
 		for (i = 0; i < RT_MAXIMUM_COMMAND_SCRIPTS; i++)
 			waiting += rt.command_scripts[i].actor_index != NONE && rt.command_scripts[i].thread_index == NONE;
 		if (waiting > rt.command_scripts_waiting_max)
@@ -3517,6 +3706,9 @@ static boolean point_get(long reference, real_point3d *point)
 	if (set < 0 || set >= rt.point_set_count || index < 0 || index >= rt.point_sets[set].count)
 		return FALSE;
 	*point = rt.point_sets[set].points[index];
+	/* (a point on a moving machine: where its node is now) */
+	if (rt.point_sets[set].frames && rt.point_sets[set].frames[index] != NONE)
+		frame_transform(rt.point_sets[set].frames[index], point);
 	return TRUE;
 }
 
@@ -3563,6 +3755,9 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	c = command_script_of_thread(thread_index);
 	if (!c || count < 1 || !point_get(a[0], &point) || !command_script_unit_origin(c, &origin))
 	{
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: %s skipped: command script %d, point %lx (%s), unit %d", name, c != NULL, count > 0 ? a[0] : -1L,
+				count > 0 && point_get(a[0], &point) ? "found" : "not found", c && command_script_unit_origin(c, &origin));
 		if (c)
 			c->flags &= ~CS_MOVE;
 		hs_return(thread_index, 0);
@@ -3573,6 +3768,9 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		short cluster;
 
 		*started = game_time_get();
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: %s %.2f %.2f %.2f from %.2f %.2f %.2f (actor %lx)", name, point.x, point.y, point.z, origin.x, origin.y,
+				origin.z, c->actor_index);
 		c->flags |= CS_MOVE;
 		c->move_point = point;
 		point_resolve(&point, &cluster, &c->move_surface);
@@ -3598,6 +3796,43 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 		c->flags &= ~CS_MOVE;
 		hs_return(thread_index, 0);
 		return;
+	}
+	/* (no path there - a point on a moving machine, the tram's or an
+	elevator's floor, which this engine's pathfinding does not walk; Halo 2
+	paths over a mobile object's own sectors: the actor walks straight to
+	it, a walking pace a tick, when it has had a moment to find a path and
+	stands still without one) */
+	if (game_time_get() - *started > 20 && actor_alive(c->actor_index))
+	{
+		struct actor_datum *actor = actor_get(c->actor_index);
+
+		if (!actor->control.path.path.valid && !actor->control.moving && actor->meta.unit_index != NONE &&
+			distance_squared(&origin, &point) < 10.0f * 10.0f)
+		{
+			real_vector3d step = { point.x - origin.x, point.y - origin.y, point.z - origin.z };
+			real length = (real)sqrt(step.i * step.i + step.j * step.j + step.k * step.k);
+			real_vector3d forward = { step.i, step.j, 0.0f };
+			real flat = (real)sqrt(forward.i * forward.i + forward.j * forward.j);
+			real_point3d next;
+
+			if (length > 0.0f)
+			{
+				real move = MIN(length, 0.08f) / length;
+
+				next.x = origin.x + step.i * move;
+				next.y = origin.y + step.j * move;
+				next.z = origin.z + step.k * move;
+				if (flat > 0.001f)
+				{
+					forward.i /= flat, forward.j /= flat;
+					object_set_position(actor->meta.unit_index, &next, &forward, NULL);
+				}
+				else
+					object_set_position(actor->meta.unit_index, &next, NULL, NULL);
+				if (!rt.go_to_glides++ && getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: %s: no path to %.2f %.2f %.2f, walking straight", name, point.x, point.y, point.z);
+			}
+		}
 	}
 	if (game_time_get() - *started > RT_GO_TO_TIMEOUT)
 	{
@@ -4023,15 +4258,13 @@ H2_ALIGN void h2_ai_actor_orders(
 	if (!c || c->thread_index == NONE)
 		return;
 	actor = actor_get(actor_index);
+	/* (through the engine's own moves: they also set the path's
+	destination and look for a path, which writing the orders alone, after
+	the action's moves this tick, did not - the actor stood still) */
 	if (c->flags & CS_MOVE)
-	{
-		actor->orders.move.destination.destination_type = _destination_raw_location;
-		actor->orders.move.destination.keep_moving = FALSE;
-		actor->orders.move.destination.raw.point = c->move_point;
-		actor->orders.move.destination.raw.surface_index = c->move_surface;
-	}
-	else if (c->flags & CS_NO_MOVING)
-		actor->orders.move.destination.destination_type = _destination_halt;
+		actor_move_to_point(actor_index, &c->move_point, c->move_surface, NONE);
+	else if ((c->flags & CS_NO_MOVING) && actor->control.path.destination_orders.destination_type != _destination_halt)
+		actor_move_halt(actor_index);
 	if (c->look_object != NONE && object_try_and_get(c->look_object))
 	{
 		object_get_origin(c->look_object, &c->look_point);
@@ -4048,6 +4281,10 @@ H2_ALIGN void h2_ai_actor_orders(
 		actor->orders.combat.shoot_at_target = FALSE;
 	if (c->flags & CS_CROUCH)
 		actor->orders.move.stationary_crouch = TRUE;
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+		platform_log("h2 ai: orders of actor %lx: command script %d flags %x, destination %d, path surface %ld, action %d", actor_index,
+			c->script, c->flags, actor->orders.move.destination.destination_type, actor->input.pathfinding_surface_index,
+			actor->state.action);
 }
 
 /* ---------- the runtime: the orders' endings */
@@ -4906,6 +5143,16 @@ H2_ALIGN void h2_ai_update(
 									tag_get_name(object_get(collision.object_index)->definition_index) : "",
 								hit ? collision.surface_index : NONE, hit ? collision.point.x : 0.0f,
 								hit ? collision.point.y : 0.0f, hit ? collision.point.z : 0.0f);
+							/* (a machine in the way: whether it opens by itself) */
+							if (hit && collision.type == _collision_result_object && object_try_and_get(collision.object_index) &&
+								object_get(collision.object_index)->object.type == _object_type_machine)
+							{
+								struct machine_datum *machine = (struct machine_datum *)object_get(collision.object_index);
+
+								platform_log("h2 ai:     in the way: machine %lx flags %lx device flags %lx power %.2f position %.2f",
+									collision.object_index, machine->machine.flags, machine->device.flags, machine->device.power,
+									machine->device.position);
+							}
 						}
 					}
 					{

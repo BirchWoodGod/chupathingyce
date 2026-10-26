@@ -46,6 +46,7 @@ is used for. No Bungie text is kept here.
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
+#include "h2_campaign.h"
 #include "h2_ai.h"
 #include "h2_menu.h"
 #include "cache/cache_files.h"
@@ -59,6 +60,7 @@ is used for. No Bungie text is kept here.
 #include "objects/object_types.h"
 #include "game/player_control.h"
 #include "sound/game_sound.h"
+#include "sound/sound_manager.h"
 #include "devices/devices.h"
 #include "interface/interface.h"
 #include "interface/hud_definitions.h"
@@ -93,6 +95,7 @@ void hud_deactivate_team_nav_point_with_object(short team_index, long object_ind
 void hud_deactivate_team_nav_point_with_flag(short team_index, short flag_index);
 long player_index_from_unit_index(long unit_index);
 void device_set_power(long device_index, real power);
+unsigned long long vita_host_time_us(void);
 boolean scripted_show_hud(boolean show);
 void director_script_camera(boolean scripted);
 boolean device_set_desired_position(long device_index, real position);
@@ -833,6 +836,13 @@ static struct
 	impulses played and not (no pool sound) */
 	struct { unsigned long handle; char const *name; } sounds[512];
 	long sound_count;
+	/* the scripts' looping sounds: Halo 2's tag handle and its name (the
+	maps'), the looping sound tag carrying it (h2_sound.c; NONE: none), and
+	the starts played and not */
+	struct { unsigned long handle; char const *name; } loops[128];
+	long loop_count;
+	long loops_started;
+	long loops_not_carried;
 	long sounds_played;
 	long sounds_not_carried;
 	/* the scripts' effects: Halo 2's handle, this engine's effect tag made of
@@ -1323,6 +1333,38 @@ static long sound_carried(unsigned long handle, real *seconds)
 	return tag_index;
 }
 
+/* a script's sound played as scripted_sound_new does; on a dead unit
+(Halo 2's scripts play a line or a cry on a body: 00a's council) attached
+to it without its speech, which a dead unit refuses - this engine's
+unit_notify_impulse_sound asserts that the speech took it */
+static void script_sound_play(long tag_index, long object_index, real scale)
+{
+	struct object_datum *object = object_index != NONE ?
+		(struct object_datum *)object_try_and_get_and_verify_type(object_index, _object_mask_unit) : NULL;
+	struct sound_definition *definition;
+	struct object_marker marker;
+	real_point3d position = *global_origin3d;
+	real_vector3d forward = *global_forward3d;
+	short node_index = 0;
+
+	if (!object || !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+	{
+		scripted_sound_new(tag_index, object_index, scale);
+		return;
+	}
+	definition = sound_definition_get(tag_index);
+	sound_stop_impulse(definition->scripting_sound_index);
+	definition->scripting_time = game_time_get() + (long)definition->longest_permutation_length * 30 / 1000;
+	if (object_get_marker_by_name(object_index, "head", &marker, 1))
+	{
+		node_index = marker.node_index;
+		position = marker.node_matrix.position;
+		forward = marker.node_matrix.forward;
+	}
+	definition->scripting_sound_index = object_impulse_sound_new(object_index, tag_index, node_index, &position, &forward,
+		PIN(scale, 0.f, 1.f));
+}
+
 /* sound_impulse_start (sound object scale), _start_effect (... effect
 name), _trigger (... flags): played as this engine's scripted sound when a
 pool sound carries it (h2_sound.c gives the scripts' sounds the pool sounds
@@ -1338,11 +1380,94 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
 	if (tag_index != NONE)
 	{
-		scripted_sound_new(tag_index, a[1], argument_real(a, 2));
+		script_sound_play(tag_index, a[1], argument_real(a, 2));
 		h2_scripts_globals.sounds_played++;
 	}
 	else if (a[0] != NONE)
 		h2_scripts_globals.sounds_not_carried++;
+	hs_return(thread_index, 0);
+}
+
+/* sound_impulse_stop (sound): the carried sound's scripted play stopped */
+H2_ALIGN static void sound_impulse_stop_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long i;
+
+	if (!a)
+		return;
+	for (i = 0; a[0] != NONE && i < h2_scripts_globals.sound_count; i++)
+	{
+		if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+		{
+			long tag_index = h2_sound_vessel(h2_scripts_globals.sounds[i].name);
+
+			if (tag_index != NONE)
+				scripted_sound_stop(tag_index);
+			break;
+		}
+	}
+	hs_return(thread_index, 0);
+}
+
+/* a script's looping sound (Halo 2's handle) as the level's looping sound
+tag carrying it (h2_sound.c), or NONE */
+static long looping_carried(unsigned long handle)
+{
+	long i;
+
+	for (i = 0; i < h2_scripts_globals.loop_count; i++)
+	{
+		if (h2_scripts_globals.loops[i].handle == handle)
+			return h2_sound_looping(h2_scripts_globals.loops[i].name);
+	}
+	return NONE;
+}
+
+/* sound_looping_start (looping_sound object scale), sound_looping_stop
+(looping_sound), sound_looping_set_alternate (looping_sound boolean): this
+engine's scripted looping sounds (game_sound.c) - the music, a cutscene's
+foley, a horn on its vehicle - their tracks Halo 2's (h2_sound.c). HALO_H2_LOOP_LOG=1
+logs each, with the tick */
+H2_ALIGN static void sound_looping_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	char const *name = function ? function->name : "";
+	long tag_index;
+
+	if (!a)
+		return;
+	tag_index = a[0] != NONE ? looping_carried((unsigned long)a[0]) : NONE;
+	if (getenv("HALO_H2_LOOP_LOG"))
+	{
+		long i;
+		char const *loop_name = "?";
+
+		for (i = 0; i < h2_scripts_globals.loop_count; i++)
+		{
+			if (h2_scripts_globals.loops[i].handle == (unsigned long)a[0])
+				loop_name = h2_scripts_globals.loops[i].name;
+		}
+		platform_log("h2 script loop: tick %ld (%.2f s) %s %s%s", (long)game_time_get(), (double)vita_host_time_us() / 1e6, name, loop_name,
+			tag_index == NONE ? " (not carried)" : "");
+	}
+	if (tag_index != NONE)
+	{
+		if (!strcmp(name, "sound_looping_start"))
+		{
+			long object = a[1] != NONE && object_try_and_get(a[1]) ? a[1] : NONE;
+
+			scripted_looping_sound_start(tag_index, object, PIN(argument_real(a, 2), 0.f, 1.f));
+			h2_scripts_globals.loops_started++;
+		}
+		else if (!strcmp(name, "sound_looping_stop"))
+			scripted_looping_sound_stop(tag_index);
+		else if (!strcmp(name, "sound_looping_set_alternate"))
+			scripted_looping_sound_set_alternate(tag_index, argument_boolean(a, 1));
+	}
+	else if (a[0] != NONE && !strcmp(name, "sound_looping_start"))
+		h2_scripts_globals.loops_not_carried++;
 	hs_return(thread_index, 0);
 }
 
@@ -2205,6 +2330,10 @@ static struct native_function const native_functions[] =
 	{ "sound_impulse_trigger", _hs_type_void, sound_impulse_start_evaluate, 4,
 		{ _hs_type_sound, _hs_type_object, _hs_type_real, _hs_type_long_integer } },
 	{ "sound_impulse_language_time", _hs_type_long_integer, sound_impulse_language_time_evaluate, 1, { _hs_type_sound } },
+	{ "sound_impulse_stop", _hs_type_void, sound_impulse_stop_evaluate, 1, { _hs_type_sound } },
+	{ "sound_looping_start", _hs_type_void, sound_looping_evaluate, 3, { _hs_type_looping_sound, _hs_type_object, _hs_type_real } },
+	{ "sound_looping_stop", _hs_type_void, sound_looping_evaluate, 1, { _hs_type_looping_sound } },
+	{ "sound_looping_set_alternate", _hs_type_void, sound_looping_evaluate, 2, { _hs_type_looping_sound, _hs_type_boolean } },
 	{ "player0_looking_up", _hs_type_boolean, player0_looking_evaluate, 0, { 0 } },
 	{ "player0_looking_down", _hs_type_boolean, player0_looking_evaluate, 0, { 0 } },
 	{ "player_action_test_lookstick_forward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
@@ -2225,7 +2354,10 @@ static struct
 	global_scripts' cinematic_skip_start / _stop, which revert when it ends
 	too: the level as it was before the cinematic, its BSP and the player
 	where the level starts) */
-	{ "game_save_immediate", "game_save" },
+	/* (Halo 2's game_save_immediate saves now, safe or not: this engine's
+	totally unsafe one; game_save waits for a safe moment, 8 s at most, as
+	Halo 2's) */
+	{ "game_save_immediate", "game_save_totally_unsafe" },
 	{ "game_save_cinematic_skip", "game_save_totally_unsafe" },
 	{ "cinematic_show_letterbox_immediate", "cinematic_show_letterbox" },
 	{ "object_create_clone", "object_create" },
@@ -2514,7 +2646,21 @@ static boolean call_convert(struct conversion *c, struct hs_syntax_node *call)
 		if (k < ai_count)
 			entry = function_for_name(name, _kind_halo2, NONE, &ai_natives[k]);
 		else
-			entry = function_for_name(name, stand_in_kind(name), NONE, NULL);
+		{
+			/* (h2_campaign.c's: starting profiles, nav points) */
+			long campaign_count = 0;
+			struct native_function const *campaign_natives = h2_campaign_natives(&campaign_count);
+
+			for (k = 0; k < campaign_count; k++)
+			{
+				if (!strcmp(name, campaign_natives[k].name) && native_call_fits(c, &campaign_natives[k], name_node))
+					break;
+			}
+			if (k < campaign_count)
+				entry = function_for_name(name, _kind_halo2, NONE, &campaign_natives[k]);
+			else
+				entry = function_for_name(name, stand_in_kind(name), NONE, NULL);
+		}
 	}
 	if (entry == NONE)
 		return FALSE;
@@ -2690,6 +2836,113 @@ when none is so named) */
 			}
 		}
 	}
+	h2_scripts_globals.loop_count = 0;
+	h2_scripts_globals.loops_started = 0;
+	h2_scripts_globals.loops_not_carried = 0;
+	for (i = 0; i < c.node_count && h2_scripts_globals.loop_count < (long)NUMBEROF(h2_scripts_globals.loops); i++)
+	{
+		struct hs_syntax_node const *node = &c.nodes[i];
+		char const *name;
+		long k;
+
+		if (!node->datum_header || !(node->flags & NODE_PRIMITIVE) || (node->flags & NODE_GLOBAL) ||
+			node->constant_type != _hs_type_looping_sound || node->data == NONE || !(name = string_at(&c, node->string_offset)))
+		{
+			continue;
+		}
+		for (k = 0; k < h2_scripts_globals.loop_count && h2_scripts_globals.loops[k].handle != (unsigned long)node->data; k++)
+			;
+		if (k < h2_scripts_globals.loop_count)
+			continue;
+		h2_scripts_globals.loops[k].handle = (unsigned long)node->data;
+		h2_scripts_globals.loops[k].name = name;
+		h2_scripts_globals.loop_count++;
+	}
+	/* (HALO_H2_SCRIPT_DUMP=<script>: its compiled tree logged as text, the
+	names its nodes have - the MCC map's own script, for a test) */
+	if (getenv("HALO_H2_SCRIPT_DUMP"))
+	{
+		long script_index;
+
+		for (script_index = 0; script_index < scenario->hs_scripts.count; script_index++)
+		{
+			struct hs_script const *script = TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, script_index, struct hs_script);
+			static char text[16384];
+			long length = 0;
+			long stack[512], depth = 0, visited = 0;
+
+			if (strcmp(script->name, getenv("HALO_H2_SCRIPT_DUMP")))
+				continue;
+			/* (a node index, or -2 for a closing parenthesis) */
+			stack[depth++] = script->root_expression_index & 0xFFFF;
+			while (depth > 0 && visited++ < 65536 && length < (long)sizeof(text) - 300)
+			{
+				long index = stack[--depth];
+				struct hs_syntax_node const *node;
+				char const *name;
+
+				if (index == -2)
+				{
+					length += snprintf(text + length, sizeof(text) - length, ")");
+					continue;
+				}
+				if (index < 0 || index >= c.node_count)
+					continue;
+				node = &c.nodes[index];
+				if (node->next_node_index != NONE && depth < (long)NUMBEROF(stack))
+					stack[depth++] = node->next_node_index & 0xFFFF;
+				if (!(node->flags & NODE_PRIMITIVE))
+				{
+					length += snprintf(text + length, sizeof(text) - length, " (");
+					if (depth < (long)NUMBEROF(stack))
+						stack[depth++] = -2;
+					if (node->data != NONE && depth < (long)NUMBEROF(stack))
+						stack[depth++] = node->data & 0xFFFF;
+				}
+				else
+				{
+					name = string_at(&c, node->string_offset);
+					length += snprintf(text + length, sizeof(text) - length, " %.120s", name ? name : "?");
+				}
+			}
+			platform_log("h2 script dump: %.32s:%s", script->name, text);
+		}
+	}
+	/* (HALO_H2_LOOP_LOG: which script names which looping sound, to wake it in a test) */
+	if (getenv("HALO_H2_LOOP_LOG"))
+	{
+		long script_index;
+
+		for (script_index = 0; script_index < scenario->hs_scripts.count; script_index++)
+		{
+			struct hs_script const *script = TAG_BLOCK_GET_ELEMENT(&scenario->hs_scripts, script_index, struct hs_script);
+			long stack[256], depth = 0, visited = 0;
+
+			stack[depth++] = script->root_expression_index & 0xFFFF;
+			while (depth > 0 && visited++ < 65536)
+			{
+				long index = stack[--depth];
+				struct hs_syntax_node const *node;
+				char const *name;
+
+				if (index < 0 || index >= c.node_count)
+					continue;
+				node = &c.nodes[index];
+				if (node->next_node_index != NONE && depth < (long)NUMBEROF(stack))
+					stack[depth++] = node->next_node_index & 0xFFFF;
+				if (!(node->flags & NODE_PRIMITIVE))
+				{
+					if (node->data != NONE && depth < (long)NUMBEROF(stack))
+						stack[depth++] = node->data & 0xFFFF;
+				}
+				else if (!(node->flags & NODE_GLOBAL) && node->constant_type == _hs_type_looping_sound &&
+					(name = string_at(&c, node->string_offset)) != NULL && strchr(name, '\\'))
+				{
+					platform_log("h2 script loop: script %.32s names %s", script->name, name);
+				}
+			}
+		}
+	}
 	h2_scripts_globals.requested_bsp = 0;
 	h2_scripts_globals.total_calls = 0;
 	h2_scripts_globals.calls_at_last_report = 0;
@@ -2837,11 +3090,11 @@ static void report(char const *why)
 	if (file)
 		fclose(file);
 	platform_log("h2 scripts: %s (%s): calls of Halo 2's functions %ld, no-ops %ld, stand-ins ai %ld cinematic %ld sound %ld other %ld; "
-		"script sounds played %ld, not carried by a pool sound %ld; effects made %ld, not made here %ld; "
+		"script sounds played %ld, not carried by a pool sound %ld; looping sounds started %ld, not carried %ld; effects made %ld, not made here %ld; "
 		"cinematic animations played %ld, not found %ld, of objects not there %ld",
 		h2_scripts_globals.map_name, why, kinds[_kind_halo2], kinds[_kind_no_op], kinds[_kind_ai], kinds[_kind_cinematic],
 		kinds[_kind_sound], kinds[_kind_other], h2_scripts_globals.sounds_played, h2_scripts_globals.sounds_not_carried,
-		h2_scripts_globals.effects_played, h2_scripts_globals.effects_missing, cinematic_counts[0], cinematic_counts[1], cinematic_counts[2]);
+		h2_scripts_globals.loops_started, h2_scripts_globals.loops_not_carried, h2_scripts_globals.effects_played, h2_scripts_globals.effects_missing, cinematic_counts[0], cinematic_counts[1], cinematic_counts[2]);
 	{
 		char line[1024];
 		int used = 0, shown = 0;
@@ -3007,6 +3260,58 @@ long h2_scripts_sound_names(char const **names, long maximum)
 		extern long h2_ai_dialogue_sound_names(char const **names, long maximum);
 
 		count += h2_ai_dialogue_sound_names(names + count, maximum - count);
+	}
+	return count;
+}
+
+/* (h2_sound.c) the looping sounds the loaded scenario's scripts name (music,
+cutscene foley, horns), each once, in their order, as the maps name them */
+long h2_scripts_looping_sound_names(char const **names, long maximum);
+long h2_scripts_looping_sound_names(char const **names, long maximum)
+{
+	struct tag_iterator iterator;
+	long scenario_index, i, count = 0;
+	struct scenario *scenario;
+	struct data_array const *syntax;
+	struct hs_syntax_node const *nodes;
+	char const *strings;
+	long string_bytes;
+
+	if (getenv("HALO_H2_NO_SCRIPT_LOOPS"))
+		return 0;
+	tag_iterator_new(&iterator, SCENARIO_TAG);
+	scenario_index = tag_iterator_next(&iterator);
+	if (scenario_index == NONE || strncmp(tag_get_name(scenario_index), "h2\\", 3))
+		return 0;
+	scenario = (struct scenario *)tag_get(SCENARIO_TAG, scenario_index);
+	syntax = (struct data_array const *)scenario->hs_syntax_data.address;
+	strings = scenario->hs_string_constants.address;
+	string_bytes = scenario->hs_string_constants.size;
+	if (!syntax || !strings || scenario->hs_syntax_data.size < (long)sizeof(*syntax) || syntax->size != sizeof(struct hs_syntax_node) ||
+		scenario->hs_syntax_data.size < (long)sizeof(*syntax) + syntax->count * (long)sizeof(struct hs_syntax_node))
+	{
+		return 0;
+	}
+	nodes = (struct hs_syntax_node const *)(syntax + 1);
+	for (i = 0; i < syntax->count && count < maximum; i++)
+	{
+		char const *name;
+		long k;
+
+		if (!nodes[i].datum_header || !(nodes[i].flags & NODE_PRIMITIVE) || (nodes[i].flags & NODE_GLOBAL) ||
+			nodes[i].constant_type != _hs_type_looping_sound || nodes[i].string_offset < 0 || nodes[i].string_offset >= string_bytes ||
+			!memchr(strings + nodes[i].string_offset, 0, string_bytes - nodes[i].string_offset))
+		{
+			continue;
+		}
+		name = strings + nodes[i].string_offset;
+		/* (a tag's name has a folder: a function's name node is not one) */
+		if (!strchr(name, '\\'))
+			continue;
+		for (k = 0; k < count && strcmp(names[k], name); k++)
+			;
+		if (k == count)
+			names[count++] = name;
 	}
 	return count;
 }

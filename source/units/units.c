@@ -3113,14 +3113,27 @@ short unit_seat_boarding_target(
 		struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat);
 		unsigned long word = (unsigned long)seat->unused[0];
 
-		if ((word & 0xFFFFFF00UL) == UNIT_SEAT_BOARDING_MAGIC && (short)(word & 0xFF) < definition->unit.seats.count &&
-			(short)(word & 0xFF) != seat_index)
+		if (((word & 0xFFFFFF00UL) == UNIT_SEAT_BOARDING_MAGIC || (word & 0xFFFFFF00UL) == UNIT_SEAT_BEATING_MAGIC) &&
+			(short)(word & 0xFF) < definition->unit.seats.count && (short)(word & 0xFF) != seat_index)
 		{
 			target = (short)(word & 0xFF);
 		}
 	}
 
 	return target;
+}
+
+/* port: (a made Halo 2 level's tank) whether a boarding seat is one on its
+hull, whose boarder beats on the hatch (UNIT_SEAT_BEATING_MAGIC) */
+boolean unit_seat_boarding_beats(
+	long vehicle_index,
+	short seat_index)
+{
+	struct unit_definition *definition = unit_definition_get(object_get(vehicle_index)->definition_index);
+
+	return seat_index >= 0 && seat_index < definition->unit.seats.count &&
+		((unsigned long)TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat)->unused[0] & 0xFFFFFF00UL) ==
+		UNIT_SEAT_BEATING_MAGIC;
 }
 
 /* port: the boarding seat that boards a vehicle's seat, NONE for none */
@@ -5752,6 +5765,16 @@ void units_boarding_update(
 		if (vehicle_index == NONE || unit->unit.parent_seat_index == NONE ||
 			(target = unit_seat_boarding_target(vehicle_index, unit->unit.parent_seat_index)) == NONE)
 		{
+			continue;
+		}
+		/* (a tank's hull: its boarder stays, beating on the hatch -
+		h2_vehicle_damage.c) */
+		if (unit_seat_boarding_beats(vehicle_index, unit->unit.parent_seat_index))
+		{
+			extern void h2_vehicle_hull_boarder(long unit_index, long vehicle_index, short seat_index, short target_seat_index);
+
+			if (unit->unit.animation.state != _unit_state_entering_seat)
+				h2_vehicle_hull_boarder(unit_index, vehicle_index, unit->unit.parent_seat_index, target);
 			continue;
 		}
 		if (unit_boarders[absolute].unit_index != unit_index)
@@ -11568,6 +11591,10 @@ short unit_update_animation(
 	struct unit_seat *seat;
 	real_vector3d exit_velocity;
 	real_matrix4x3 old_world_matrix;
+#ifdef HALO_LINUX
+	boolean scene_looped = FALSE;
+	extern boolean menu_scene_objects_loops(long object_index);
+#endif
 
 	unit = unit_get(unit_index);
 	unit_definition = unit_definition_get(unit->definition_index);
@@ -11788,6 +11815,23 @@ short unit_update_animation(
 				--unit->object.animation.state.frame_index;
 				break;
 
+#ifdef HALO_LINUX
+			case _unit_state_user_animation:
+				/* port: a menu scene's character (the lobbies' Spartans,
+				port/linux/game/menu_scene_objects.c) plays its animation
+				again from the start in this tick, at once: it was started
+				again by the menus' update once per frame, and a frame of
+				several ticks (a Vita frame that ran long) ran it to its end
+				first, the unit stood in its idle pose for that frame: it
+				twitched */
+				if (menu_scene_objects_loops(unit_index))
+				{
+					unit->object.animation.state.frame_index = 0;
+					scene_looped = TRUE;
+				}
+				break;
+#endif
+
 			case _unit_state_entering_seat:
 				parent_unit = unit_get(unit->object.parent_object_index);
 				parent_definition = unit_definition_get(parent_unit->definition_index);
@@ -11809,7 +11853,11 @@ short unit_update_animation(
 				break;
 			}
 
-			if (!unit_animation_state_loops(&unit->unit.animation))
+			if (!unit_animation_state_loops(&unit->unit.animation)
+#ifdef HALO_LINUX
+				&& !scene_looped
+#endif
+				)
 			{
 				apply_state = TRUE;
 			}

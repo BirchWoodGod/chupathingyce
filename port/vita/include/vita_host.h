@@ -18,6 +18,8 @@ multiple of 64 KB; NULL when there is no room, else its id is stored
 through uid for vita_host_block_free */
 void *vita_host_block_alloc(const char *name, unsigned long size, int *uid);
 void vita_host_block_free(int uid);
+/* the system's free user RAM now */
+unsigned long vita_host_free_user_bytes(void);
 
 /* the game reads a file (counted: vita_gxm.c's clean-up of old shader
 caches removes files only while the game reads none) */
@@ -95,6 +97,8 @@ int vita_host_wake_poll(int id);
 /* one signal given (none past the semaphore's most, 8: a waiter is woken
 by any) */
 void vita_host_wake_signal(int id);
+/* the semaphore deleted (halo_cond.h's, as a condition variable goes) */
+void vita_host_wake_delete(int id);
 
 /* ---------- the clocks (port/vita/host/vita_clocks.c) */
 
