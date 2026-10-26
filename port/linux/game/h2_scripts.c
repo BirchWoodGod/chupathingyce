@@ -1536,19 +1536,37 @@ names do) */
 H2_ALIGN static void vehicle_unload_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
-	struct h2_function *function = function_from_index(function_index);
 	short count = 0;
 
 	if (!a)
 		return;
 	if (a[0] != NONE && object_try_and_get_and_verify_type(a[0], _object_mask_unit))
 	{
-		/* (a dropship's cargo - a Ghost in a Phantom: h2_ai.c) */
-		if (!function || function->definition.parameter_count != 3)
-			count = h2_ai_vehicle_unload_cargo(a[0], (char const *)a[1]);
-		count += function && function->definition.parameter_count == 3 ?
-			vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]) :
-			vehicle_scripting_unload(a[0], (char const *)a[1]);
+		/* (a carrier's cargo - a Ghost in a Phantom or a Shadow: h2_ai.c) */
+		count = h2_ai_vehicle_unload_cargo(a[0], (char const *)a[1]);
+		count += vehicle_scripting_unload(a[0], (char const *)a[1]);
+	}
+	hs_return(thread_index, return_short(count));
+}
+
+/* (vehicle_load_magic's arguments evaluated as their own types: its units a
+list, or one object passed as itself - h2_scripts_postprocess -, which a
+cast to a list here would have lost) */
+H2_ALIGN static void vehicle_load_magic_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count = 0, given;
+	long *a = hs_runtime_arguments_evaluate_all(thread_index, 3, &given, initialize);
+
+	if (!a)
+		return;
+	function_called(function_index, thread_index);
+	if (given == 3 && a[0] != NONE && object_try_and_get_and_verify_type(a[0], _object_mask_unit))
+	{
+		/* (vehicles carried as cargo, h2_ai.c; this engine seats no vehicle
+		in a vehicle) */
+		count = h2_ai_vehicle_load_cargo(a[0], (char const *)a[1], a[2]);
+		if (!count && !object_try_and_get(a[2]))
+			count = vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]);
 	}
 	hs_return(thread_index, return_short(count));
 }
@@ -2321,7 +2339,7 @@ static struct native_function const native_functions[] =
 	{ "effect_new", _hs_type_void, effect_new_evaluate, 2, { _hs_type_effect, _hs_type_cutscene_flag } },
 	{ "effect_new_on_object_marker", _hs_type_void, effect_new_evaluate, 3, { _hs_type_effect, _hs_type_object, _hs_type_string } },
 	{ "vehicle_unload", _hs_type_short_integer, vehicle_unload_evaluate, 2, { _hs_type_object, _hs_type_string } },
-	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_unload_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
+	{ "vehicle_load_magic", _hs_type_short_integer, vehicle_load_magic_evaluate, 3, { _hs_type_object, _hs_type_string, _hs_type_object_list } },
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
 	{ "kill_volume_enable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
@@ -2509,6 +2527,7 @@ struct conversion
 	long calls[NUMBER_OF_KINDS];
 	long made_inert;
 	long casts_inert;
+	long objects_as_lists;
 };
 
 static struct hs_syntax_node *node_get(struct conversion const *c, long index)
@@ -3012,6 +3031,32 @@ when none is so named) */
 		{
 			platform_log("h2 scripts: script node %ld names no function; the scripts won't run", i);
 			return FALSE;
+		}
+	}
+	/* (vehicle_load_magic's units given as one object - 03a's Ghosts loaded
+	into its Shadows -: the object itself passed, its evaluation, h2_ai.c,
+	telling an object from a list) */
+	for (i = 0; i < c.node_count; i++)
+	{
+		struct hs_syntax_node *node = &c.nodes[i], *name_node, *argument;
+		char const *name;
+		short n;
+
+		if (!node->datum_header || (node->flags & (NODE_PRIMITIVE | NODE_SCRIPT)) ||
+			!(name_node = node_get(&c, node->data)) || !(name = string_at(&c, name_node->string_offset)) ||
+			strcmp(name, "vehicle_load_magic"))
+		{
+			continue;
+		}
+		for (argument = name_node, n = 0; argument && n < 3; n++)
+			argument = node_get(&c, argument->next_node_index);
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 scripts: vehicle_load_magic's units: node type %d, actual %d", argument ? argument->type : -1,
+				argument ? node_actual_type(&c, argument) : -1);
+		if (argument && argument->type == _hs_type_object_list && HS_TYPE_IS_OBJECT(node_actual_type(&c, argument)))
+		{
+			argument->type = node_actual_type(&c, argument);
+			c.objects_as_lists++;
 		}
 	}
 	/* the constants: a string's value its text's address; a value a cast

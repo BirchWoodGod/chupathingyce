@@ -1895,6 +1895,7 @@ struct rt_command_script
 	short abort_status;   /* (cs_abort_on_combat_status: NONE) */
 	real body_vitality;
 	real speed;           /* (cs_vehicle_speed: its vehicle's top speed's fraction) */
+	short queued;         /* (cs_queue_command_script: the script run after it, NONE) */
 };
 
 static struct
@@ -3929,6 +3930,7 @@ static boolean command_script_run(long actor_index, short script, long caller_th
 	c->look_object = NONE;
 	c->abort_status = NONE;
 	c->speed = 1.0f;
+	c->queued = NONE;
 	c->body_vitality = object_get(actor_get(actor_index)->meta.unit_index)->object.body_vitality;
 	command_script_start(c);
 	if (getenv("HALO_H2_AI_DEBUG"))
@@ -3955,6 +3957,17 @@ H2_ALIGN static void cs_run_command_script_evaluate(short function_index, long t
 	actor_count = count > 1 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
 	for (k = 0; k < actor_count; k++)
 	{
+		struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+		struct rt_command_script *running = command_script_of_actor(actors[k]);
+
+		/* (cs_queue_command_script: after the one it runs - 03a e13's
+		Shadows' decisions after their drives) */
+		if (function && !strcmp(function->name, "cs_queue_command_script") && running &&
+			!(running->thread_index != NONE && DATUM_INDEX_TO_ABSOLUTE_INDEX(running->thread_index) == DATUM_INDEX_TO_ABSOLUTE_INDEX(thread_index)))
+		{
+			running->queued = argument_short(a[1]);
+			continue;
+		}
 		if (!command_script_run(actors[k], argument_short(a[1]), thread_index))
 			break;
 	}
@@ -5805,6 +5818,95 @@ static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d c
 	return count;
 }
 
+/* (h2_scripts.c's vehicle_load_magic) the vehicles of the list carried by
+the carrier at a seat whose label holds the name (Halo 2 loads a Ghost into
+a Shadow's creep_sc01 or a Phantom's phantom_sc): how many */
+H2_ALIGN short h2_ai_vehicle_load_cargo(
+	long vehicle_index,
+	char const *seat_name,
+	long object_list)
+{
+	long reference, object;
+	short count = 0;
+	struct unit_definition *carrier;
+
+	if (getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: vehicle_load_magic %lx %s list %lx", vehicle_index, seat_name ? seat_name : "", object_list);
+	if (!rt.loaded || vehicle_index == NONE || !object_try_and_get(vehicle_index) || object_list == NONE ||
+		object_get(vehicle_index)->object.type != _object_type_vehicle)
+	{
+		return 0;
+	}
+	carrier = unit_definition_get(object_get(vehicle_index)->definition_index);
+	/* (one vehicle passed as itself - h2_scripts.c - or a list of them) */
+	{
+		struct object_datum *one = object_try_and_get(object_list);
+
+		reference = NONE;
+		object = one && one->object.type == _object_type_vehicle ? object_list : NONE;
+	}
+	if (object == NONE)
+		object = object_list_get_first(object_list, &reference);
+	for (; object != NONE; object = reference != NONE ? object_list_get_next(object_list, &reference) : NONE)
+	{
+		short q;
+
+		if (!object_try_and_get(object) || object_get(object)->object.type != _object_type_vehicle || object == vehicle_index)
+			continue;
+		for (q = 0; q < carrier->unit.seats.count && rt.cargo_count < (short)NUMBEROF(rt.cargo); q++)
+		{
+			struct unit_seat *seat = TAG_BLOCK_GET_ELEMENT(&carrier->unit.seats, q, struct unit_seat);
+			short n;
+
+			if (seat_name && seat_name[0] && !strstr(seat->label, seat_name))
+				continue;
+			for (n = 0; n < rt.cargo_count && !(rt.cargo[n].carrier == vehicle_index && !strcmp(rt.cargo[n].label, seat->label)) &&
+				rt.cargo[n].cargo != object; n++)
+				;
+			if (n < rt.cargo_count)
+				continue;
+			rt.cargo[rt.cargo_count].carrier = vehicle_index;
+			rt.cargo[rt.cargo_count].cargo = object;
+			snprintf(rt.cargo[rt.cargo_count].label, sizeof(rt.cargo[0].label), "%s", seat->label);
+			snprintf(rt.cargo[rt.cargo_count].marker, sizeof(rt.cargo[0].marker), "%s", seat->marker_name);
+			rt.cargo_count++;
+			count++;
+			break;
+		}
+	}
+	if (count && getenv("HALO_H2_AI_DEBUG"))
+		platform_log("h2 ai: vehicle_load_magic %s: %d vehicles carried by %s", seat_name ? seat_name : "", count,
+			tag_get_name(object_get(vehicle_index)->definition_index));
+	return count;
+}
+
+/* the cargo of carriers that are not scripted fliers (a Shadow's Ghost):
+held at its seat's marker as it was last drawn, moving with it */
+static void ground_cargo_update(void)
+{
+	short q;
+
+	for (q = 0; q < rt.cargo_count; q++)
+	{
+		struct object_datum *carrier = object_try_and_get(rt.cargo[q].carrier), *cargo = object_try_and_get(rt.cargo[q].cargo);
+		struct object_marker marker;
+		real_point3d at;
+
+		if (!carrier || !cargo || vehicle_scripted_flier(rt.cargo[q].carrier))
+			continue;
+		if (object_get_marker_by_name(rt.cargo[q].carrier, rt.cargo[q].marker, &marker, 1) >= 1)
+			at = marker.matrix.position;
+		else
+		{
+			object_get_origin(rt.cargo[q].carrier, &at);
+			at.z += 1.0f;
+		}
+		object_set_position(rt.cargo[q].cargo, &at, &carrier->object.forward, &carrier->object.up);
+		cargo->object.translational_velocity = carrier->object.translational_velocity;
+		cargo->object.angular_velocity.i = cargo->object.angular_velocity.j = cargo->object.angular_velocity.k = 0.0f;
+	}
+}
+
 /* ---------- the runtime: scripted fliers */
 
 /* (a campaign dropship: Halo 2's Phantom and Pelican, h2_vehicles.c's
@@ -6615,10 +6717,16 @@ H2_ALIGN void h2_ai_update(
 		}
 		if (c->thread_index != NONE && !hs_runtime_thread_alive(c->thread_index))
 		{
+			long actor_index = c->actor_index;
+			short queued = c->queued;
+
 			actor_guard_refresh(c->actor_index);
 			memset(c, 0, sizeof(*c));
 			c->actor_index = NONE;
 			c->thread_index = NONE;
+			/* (the one queued after it begins) */
+			if (queued != NONE && queued != 0)
+				command_script_run(actor_index, queued, NONE);
 			continue;
 		}
 		if (c->abort_status != NONE)
@@ -6643,4 +6751,5 @@ H2_ALIGN void h2_ai_update(
 			command_script_start(c);
 	}
 	flyers_update();
+	ground_cargo_update();
 }
