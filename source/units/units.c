@@ -6892,6 +6892,34 @@ boolean unit_update(
 		SET_FLAG(unit->unit.flags, _unit_desired_integrated_light_off_bit, FALSE);
 	}
 
+#ifdef HALO_LINUX
+	/* port: the Arbiter (a Halo 2 campaign level's Elite player) has active
+	camouflage on the flashlight button, as Halo 2's: about 10 s of camo,
+	the button again after it has worn off and 5 s have passed; no light */
+	if (unit->unit.player_index != NONE && TEST_FLAG(unit->unit.control_flags, _unit_control_integrated_light_bit))
+	{
+		boolean h2_scripts_level(void);
+		char const *name = h2_scripts_level() ? tag_get_name(unit->definition_index) : NULL;
+
+		if (name && strstr(name, "\\elite_mp"))
+		{
+			static long ready_at[4];
+			short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(unit->unit.player_index) & 3);
+			struct player_datum *player = player_get(unit->unit.player_index);
+			void player_handle_powerup_minor(long player_index, short powerup_type, short duration);
+
+			if (game_time_get() < ready_at[slot] - 900)
+				ready_at[slot] = 0; /* (a revert or a new level) */
+			if (game_time_get() >= ready_at[slot] && player->powerup_durations[0] == 0)
+			{
+				player_handle_powerup_minor(unit->unit.player_index, 0, 300);
+				error(_error_silent, "the Arbiter's active camouflage on (%ld)", (long)game_time_get());
+				ready_at[slot] = game_time_get() + 300 + 150;
+			}
+			SET_FLAG(unit->unit.control_flags, _unit_control_integrated_light_bit, FALSE);
+		}
+	}
+#endif
 	if (allow_integrated_lights &&
 		TEST_FLAG(unit->unit.control_flags, _unit_control_integrated_light_bit) ||
 		unit->unit.integrated_light_battery <= 0.f ||

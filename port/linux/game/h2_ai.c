@@ -413,6 +413,12 @@ static short biped_for_unit(char const *unit, short ce_type)
 H2_ALIGN short h2_ai_biped_for_unit_name(
 	char const *name)
 {
+	/* (the cinematics' Master Chief and Arbiter - "chief" in 03a's intro -:
+	the campaign's player bipeds, h2_biped.c's Spartan and Elite slots) */
+	if (name && strstr(name, "\\masterchief\\masterchief") && !strstr(name, "_mp"))
+		return H2_BIPED_SPARTAN;
+	if (name && strstr(name, "\\dervish\\dervish"))
+		return H2_BIPED_ELITE;
 	if (!name || !(strstr(name, "\\elite\\") || strstr(name, "\\grunt\\") || strstr(name, "\\jackal\\") ||
 		strstr(name, "\\hunter\\") || strstr(name, "\\bugger\\") || strstr(name, "\\marine\\") ||
 		strstr(name, "\\miranda\\") || strstr(name, "\\cortana\\") || strstr(name, "\\brute\\") || strstr(name, "\\prophet\\mercy\\") ||
@@ -494,6 +500,21 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 	c->h2_type = c->general ? read16(cache, c->general + 4) : 7;
 	c->ce_type = ce_actor_type(c->h2_type);
 	c->team = team_for_type(c->ce_type);
+	/* (its unit's default team, 0xC0 - Halo 2's heretics are Elites and
+	Grunts of team heretic, 6, not covenant: 04a's were the Arbiter's allies,
+	none to fight, its scripts waiting on their deaths) */
+	if (unit != NONE)
+	{
+		struct h2_cache_tag unit_tag;
+
+		if (h2_cache_tag_get(cache, unit, &unit_tag))
+		{
+			short team = read16(cache, unit_tag.address + 0xC0);
+
+			if (team >= 2 && team <= 6)
+				c->team = team;
+		}
+	}
 	c->biped = biped_for_unit(unit != NONE ? h2_cache_tag_name(cache, unit) : NULL, c->ce_type);
 	/* its first weapon (the character's own block, else its parents') */
 	c->default_weapon = NONE;
@@ -1787,6 +1808,7 @@ struct rt_condition
 
 struct rt_trigger
 {
+	char name[32];
 	short combination;          /* 0 OR, 1 AND */
 	short condition_count;
 	struct rt_condition conditions[RT_MAXIMUM_CONDITIONS];
@@ -1940,6 +1962,7 @@ static struct
 	struct rt_command_script command_scripts[RT_MAXIMUM_COMMAND_SCRIPTS];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
+	boolean trigger_test_logged;
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
@@ -2739,6 +2762,13 @@ H2_ALIGN void h2_ai_map_loaded(
 			unsigned long conditions;
 
 			o->combination = read16(cache, elements + H2_TRIGGER_SIZE * i + 0x24);
+			{
+				/* (its name 0, for ai_trigger_test) */
+				unsigned char const *n = h2_cache_at(cache, elements + H2_TRIGGER_SIZE * i, 32);
+
+				if (n)
+					memcpy(o->name, n, 31);
+			}
 			if (!h2_cache_block(cache, elements + H2_TRIGGER_SIZE * i + 0x28, H2_CONDITION_SIZE, &condition_count, &conditions))
 				continue;
 			o->condition_count = (short)MIN(condition_count, RT_MAXIMUM_CONDITIONS);
@@ -5161,6 +5191,39 @@ H2_ALIGN static boolean trigger_test(short trigger, short self)
 	return t->condition_count > 0 && (t->combination == 1 ? all : any);
 }
 
+/* (ai_trigger_test <trigger> <ai>): the scenario's trigger (by name: a
+script's value is its name's string id) tested for the squad - 05a's
+old_temple_start, tower1_start, 05b's tower3_cortana_comment wait on it */
+H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, squads[MAXIMUM_SQUADS], squad_count, k, trigger = NONE;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	char name[64];
+
+	if (!a)
+		return;
+	if (count > 0 && a[0] >= 0 && a[0] < rt.trigger_count)
+		trigger = (short)a[0];
+	else if (count > 0 && h2_scripts_cache() && h2_cache_string(h2_scripts_cache(), (unsigned long)a[0], name, sizeof(name)))
+	{
+		for (k = 0; k < rt.trigger_count && trigger == NONE; k++)
+		{
+			if (!strcmp(rt.triggers[k].name, name))
+				trigger = k;
+		}
+	}
+	squad_count = count > 1 ? squads_of(a[1], squads, MAXIMUM_SQUADS) : 0;
+	if (getenv("HALO_H2_AI_DEBUG") || !rt.trigger_test_logged)
+	{
+		rt.trigger_test_logged = TRUE;
+		platform_log("h2 ai: ai_trigger_test %lx (%s) -> trigger %d, squad %d of %d: %d", count > 0 ? a[0] : 0L,
+			trigger != NONE ? rt.triggers[trigger].name : "?", trigger, squad_count > 0 ? squads[0] : -1, squad_count,
+			trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE));
+	}
+	hs_return(thread_index, value_boolean(trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE)));
+	(void)function_index;
+}
+
 /* a squad's order's endings tested: the first whose triggers hold (for its
 delay) gives the squad its next order */
 H2_ALIGN static void squad_endings_update(short h2_squad)
@@ -5456,6 +5519,7 @@ static struct h2_scripts_native const ai_natives[] =
 {
 	{ "ai_place", _hs_type_void, ai_place_evaluate, NONE, { 0 } },
 	{ "ai_living_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
+	{ "ai_trigger_test", _hs_type_boolean, ai_trigger_test_evaluate, NONE, { 0 } },
 	{ "ai_scene", _hs_type_boolean, ai_scene_evaluate, NONE, { 0 } },
 	{ "object_get_ai", _hs_type_ai, object_get_ai_evaluate, NONE, { 0 } },
 	{ "cs_approach_player", _hs_type_void, cs_approach_player_evaluate, NONE, { 0 } },

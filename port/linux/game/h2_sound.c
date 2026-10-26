@@ -774,7 +774,10 @@ static long source_add(
 	s.first_chunk = (uint16_t)*pool_count;
 	s.chunk_count = (uint16_t)permutation->chunk_count;
 	if (*pool_count + permutation->chunk_count > CHUNK_POOL_MAXIMUM)
+	{
+		source_why = "the chunk pool full";
 		return NONE;
+	}
 	for (k = 0; k < permutation->chunk_count; k++)
 	{
 		if (!h2_gestalt_chunk(gestalt, 0, permutation->first_chunk + k, &chunk) || !chunk.bytes)
@@ -847,7 +850,10 @@ static long source_add(
 		uint32_t out = h2_sound_codec_output_frames(s.frames, rate, out_rate);
 
 		if (!out)
+		{
+			source_why = "no output frames";
 			return NONE;
+		}
 		s.adpcm_bytes = (uint32_t)((out + XBOX_ADPCM_BLOCK_SAMPLES - 1) / XBOX_ADPCM_BLOCK_SAMPLES * XBOX_ADPCM_BLOCK_BYTES *
 			(unsigned long)out_channels);
 	}
@@ -874,7 +880,10 @@ static long source_add(
 		}
 	}
 	if (*source_count >= SOURCE_MAXIMUM)
+	{
+		source_why = "the sources full";
 		return NONE;
+	}
 	*pool_count += permutation->chunk_count;
 	sources[*source_count] = s;
 	return (*source_count)++;
@@ -2211,7 +2220,7 @@ void h2_sounds_map_loaded(
 				if (!h2_sound_find(sound_names, sound_name_count, name, &which, &tag) || !caches.gestalt[which] ||
 					!h2_gestalt_sound(caches.gestalt[which], tag.address, &snd) || snd.range_count < 1 ||
 					!h2_gestalt_range(caches.gestalt[which], snd.first_range, &range) || range.permutation_count <= permutation_index ||
-					!h2_gestalt_permutation(caches.gestalt[which], range.first_permutation, permutation_index, &candidates[candidate_count].permutation))
+					!h2_gestalt_permutation(caches.gestalt[which], range.first_permutation + permutation_index, 0, &candidates[candidate_count].permutation))
 				{
 					missing_h2++;
 					if (dump)
@@ -2264,6 +2273,9 @@ void h2_sounds_map_loaded(
 				if (source == NONE)
 				{
 					skipped_permutations++;
+					platform_log("h2 sound: script sound %s: permutation skipped: %s (codec %d, %d chunks, %lu bytes decoded)",
+						bare_name, source_why, (int)candidates[chosen].snd.codec, (int)candidates[chosen].permutation.chunk_count,
+						(unsigned long)candidates[chosen].permutation.decoded_bytes);
 					continue;
 				}
 				pending_permutations[pending_permutation_count].source = (uint32_t)source;

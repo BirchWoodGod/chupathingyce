@@ -205,4 +205,13 @@ boolean h2_menu_pause_has_controller(short local_player_index);
 switch is on */
 void h2_menu_main_menu_update(void);
 
+/* (h2_script_text.c) a text drawn on a Halo 2 level's HUD in one of
+Halo 2's own fonts (its index in the font table: 2 the titles' Handel
+Gothic, 9 Conduit), from its level's menu file: its lines ('\n') ending
+on `bottom` (pixels, down), between x0 and x1, justified (0 left, 1
+right, 2 centred), `scale` pixels a font unit; FALSE when the level's
+file has no such font */
+boolean h2_menu_hud_text(short custom_font, char const *text, real x0, real x1, real bottom, short justification, real red,
+	real green, real blue, real alpha, real scale);
+
 #endif
