@@ -8603,6 +8603,7 @@ static struct
 	{ "pelican_", 'vehi', "h2\\not made" },
 	{ "pelican", 'vehi', "h2\\made only" },
 	{ "gravity_throne", 'vehi', "h2\\made only" },
+	{ "phantom", 'vehi', "h2\\made only" },
 	{ "warthog_gauss", 'vehi', "vehicles\\warthog\\warthog" },
 	/* (no stand-in: placed when h2_vehicles.c makes it) */
 	{ "h_turret_ap", 'vehi', "h2\\made only" },

@@ -1347,6 +1347,17 @@ static struct
 	/* (the campaign's: the Pelican's pilot, a Prophet on his throne) */
 	{ "pelican_d", { "pelican_d", NULL } },
 	{ "throne_d", { "throne_d", NULL } },
+	/* (the Phantom's troops, each seat its own mode: their idle and their
+	jump out - exit) */
+	{ "phantom_p_a01", { "phantom_p_a01", NULL } },
+	{ "phantom_p_a02", { "phantom_p_a02", NULL } },
+	{ "phantom_p_a03", { "phantom_p_a03", NULL } },
+	{ "phantom_p_b01", { "phantom_p_b01", NULL } },
+	{ "phantom_p_b02", { "phantom_p_b02", NULL } },
+	{ "phantom_p_b03", { "phantom_p_b03", NULL } },
+	{ "phantom_p_c01", { "phantom_p_c01", NULL } },
+	{ "phantom_p_c02", { "phantom_p_c02", NULL } },
+	{ "phantom_p_c03", { "phantom_p_c03", NULL } },
 	/* (boarding, h2_caps_boarding: the vehicles' boarding seats' labels) */
 	{ "warthog_b_d", { "warthog_b_d", NULL } },
 	{ "warthog_b_p", { "warthog_b_p", NULL } },
