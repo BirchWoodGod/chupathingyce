@@ -4009,12 +4009,6 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 			free(remap);
 			continue;
 		}
-		if (getenv("S1_WHERE_SHADER") && strstr(build->shaders[shader].path, getenv("S1_WHERE_SHADER")) && s->positions)
-		{ /* S1DIAG */
-			float lo[3] = {1e9f,1e9f,1e9f}, hi[3] = {-1e9f,-1e9f,-1e9f}; long z; int a2;
-			for (z = 0; z < s->vertex_count; z++) if (remap[z] >= 0) for (a2 = 0; a2 < 3; a2++) { float v = s->positions[3*z+a2]; if (matrix) v = matrix[9+a2] + matrix[12]*(s->positions[3*z]*matrix[a2] + s->positions[3*z+1]*matrix[3+a2] + s->positions[3*z+2]*matrix[6+a2]); if (v<lo[a2]) lo[a2]=v; if (v>hi[a2]) hi[a2]=v; }
-			fprintf(stderr, "S1 where %s cluster %d: %.1f..%.1f %.1f..%.1f %.1f..%.1f (%ld tris)%s\n", build->shaders[shader].path, cluster, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], count/3, matrix ? " instance" : "");
-		}
 		m = material_for(build, shader, page->atlas, used, count / 3);
 		if (!m)
 		{
