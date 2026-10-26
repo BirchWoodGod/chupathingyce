@@ -350,6 +350,22 @@ void cinematic_render(
 			viewport_height = (real)(
 				render.camera.viewport_bounds.y1 -
 				render.camera.viewport_bounds.y0);
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's: its cutscenes framed 16:9 - bars only
+			as tall as a screen narrower than that needs (none on a wide
+			one, as MCC shows them; port/linux/game/h2_level.c) */
+			{
+				char const *scenario_name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+
+				if (scenario_name && !strncmp(scenario_name, "h2\\", 3) && viewport_height > 0.0f)
+				{
+					real viewport_width = (real)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
+					real wide = 0.5f * (1.0f - (viewport_width * 9.0f / 16.0f) / viewport_height);
+
+					bar_height = cinematic_globals->letterbox_amount * (wide > 0.0f ? wide : 0.0f);
+				}
+			}
+#endif
 
 			bar.x0 = (short)fast_ftol((real)render.camera.viewport_bounds.x0);
 			bar.x1 = (short)fast_ftol((real)render.camera.viewport_bounds.x1);
