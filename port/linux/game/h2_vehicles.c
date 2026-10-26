@@ -4122,6 +4122,14 @@ Halo 2's is) */
 		/* (the anti-personnel turret: Halo 2's turret, type 6, fixed where
 		it stands - no physics -, nothing to collide with - the stand-in's
 		is a Warthog's -, its gunner's seat alone) */
+		/* (the insertion pod: no physics of its own - the level's machine
+		carries it down and leaves it standing where it lands, upright; on
+		a Ghost's body it fell on its side) */
+		if (!strcmp(v->name, "insertion_pod") && !getenv("HALO_H2_POD_PHYSICS"))
+		{
+			write16(region_at(r, root + 0x2F4), 6);
+			region_reference(r, root + offsetof(struct unit_definition, object.physics), 0, 0xFFFFFFFFUL);
+		}
 		if (h2v_turret(v))
 		{
 			write16(region_at(r, root + 0x2F4), 6);
