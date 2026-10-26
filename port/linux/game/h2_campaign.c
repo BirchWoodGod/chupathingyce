@@ -438,12 +438,13 @@ H2_ALIGN struct h2_scripts_native const *h2_campaign_natives(
 	return campaign_natives;
 }
 
-/* Halo 2's campaign in order (its maps' names: no 02, which Halo 2 cut) */
+/* Halo 2's campaign in order (its maps' names: no 02, which Halo 2 cut; Uprising
+(08a) comes before High Charity (07b)) */
 static char const *const h2_campaign_levels[] =
 {
 	"00a_introduction", "01a_tutorial", "01b_spacestation", "03a_oldmombasa", "03b_newmombasa", "04a_gasgiant",
 	"04b_floodlab", "05a_deltaapproach", "05b_deltatowers", "06a_sentinelwalls", "06b_floodzone", "07a_highcharity",
-	"07b_forerunnership", "08a_deltacliffs", "08b_deltacontrol",
+	"08a_deltacliffs", "07b_forerunnership", "08b_deltacontrol",
 };
 
 char const *h2_campaign_next_level(
