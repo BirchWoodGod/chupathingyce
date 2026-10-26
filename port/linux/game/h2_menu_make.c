@@ -890,7 +890,7 @@ static char const *const h2m_levels[] =
 {
 	"00a_introduction", "01a_tutorial", "01b_spacestation", "03a_oldmombasa", "03b_newmombasa", "04a_gasgiant",
 	"04b_floodlab", "05a_deltaapproach", "05b_deltatowers", "06a_sentinelwalls", "06b_floodzone", "07a_highcharity",
-	"07b_forerunnership", "08a_deltacliffs", "08b_deltacontrol",
+	"08a_deltacliffs", "07b_forerunnership", "08b_deltacontrol",
 };
 
 /* (and the multiplayer maps: each its file's name the item's id) */
