@@ -236,6 +236,11 @@ struct shader
 	g, b, a), its cube map cube_bitmap, its alpha blend map bitmap */
 	float shell_colors[2][4];
 	float noise_scale[2], noise_velocity[2][3];
+	/* ('smet': a Halo 2 weapon's meter - h2_weapons.c h2w_meter_shader) its
+	on colour and the weapon's value it shows (weapon_export_function_mode:
+	heat, primary ammunition, charge) */
+	float meter_colour[3];
+	short meter_mode;
 	char path[256];
 };
 
@@ -1534,6 +1539,26 @@ if none */
 static short shader_index(struct build *build, long tag);
 
 /* the shader an H2 BSP material draws with (its index), NONE if none */
+H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, struct shader *sh);
+
+/* whether a one_alpha_env shader has a cube of its own (its first map not
+a default bitmap): glass - Zanzibar's windows -, not a decal or a blur card
+over the default cube (the rocket ammunition's decal, the chaingun's
+barrels' blur), which glassy were reflective sheets */
+H2_ALIGN static boolean glass_cube_own(struct build *build, unsigned long shader_address)
+{
+	long definition_count, bitmap_count, b;
+	unsigned long definitions, bitmaps;
+
+	if (!h2_cache_block(build->cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 1)
+	{
+		return FALSE;
+	}
+	b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps));
+	return b != NONE && !strstr(h2_cache_tag_name(build->cache, b), "default_");
+}
+
 H2_ALIGN static short shader_for(struct build *build, long tag)
 {
 	short index = shader_index(build, tag);
@@ -2168,6 +2193,67 @@ H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsi
 {
 	return image_decoded_limit(build, tag, w, h, 256);
 }
+
+/* image_decoded with DXT3/5's alpha decoded too (image_decoded leaves it
+whole): a meter's gradient is its map's alpha */
+H2_ALIGN static unsigned char *image_decoded_alpha(struct build *build, long tag, unsigned short *w, unsigned short *h)
+{
+	unsigned long size = 0, bx, by, x, y;
+	unsigned short format = 0, ww = 0, hh = 0;
+	unsigned char *raw = image_pixels(build, tag, &ww, &hh, &format, &size);
+	unsigned char *rgba = image_decoded(build, tag, w, h);
+
+	if (rgba && raw && (format == 15 || format == 16) && *w == ww && *h == hh && size >= (unsigned long)ww * hh)
+	{
+		for (by = 0; by < (unsigned long)hh / 4; by++)
+		{
+			for (bx = 0; bx < (unsigned long)ww / 4; bx++)
+			{
+				unsigned char const *b = raw + 16 * (by * (ww / 4) + bx);
+				unsigned char table[8];
+
+				if (format == 16)
+				{
+					int k;
+
+					table[0] = b[0];
+					table[1] = b[1];
+					for (k = 2; k < 8; k++)
+						table[k] = b[0] > b[1] ? (unsigned char)(((8 - k) * b[0] + (k - 1) * b[1]) / 7) :
+							k < 6 ? (unsigned char)(((6 - k) * b[0] + (k - 1) * b[1]) / 5) : (k == 6 ? 0 : 255);
+				}
+				for (y = 0; y < 4; y++)
+				{
+					for (x = 0; x < 4; x++)
+					{
+						unsigned long i = y * 4 + x;
+						unsigned char a;
+
+						if (format == 15)
+						{
+							unsigned char nibble = (unsigned char)((b[i / 2] >> (4 * (i & 1))) & 15);
+
+							a = (unsigned char)(nibble * 17);
+						}
+						else
+						{
+							unsigned long long bits = 0;
+							int k;
+
+							for (k = 0; k < 6; k++)
+								bits |= (unsigned long long)b[2 + k] << (8 * k);
+							a = table[(bits >> (3 * i)) & 7];
+						}
+						rgba[4 * ((by * 4 + y) * ww + bx * 4 + x) + 3] = a;
+					}
+				}
+			}
+		}
+	}
+	free(raw);
+	return rgba;
+}
+
 
 H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
 {
@@ -3596,6 +3682,23 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		boolean additive = strstr(template_name, "_add") != NULL || translucent == NONE;
 		long map = additive ? emissive : translucent;
 		boolean foam = FALSE;
+
+		/* (glass - one_alpha_env: windows, canopies, the Covenant's glassy
+		domes: this engine's glass (sgla, the kit's camouflage shell's copy):
+		its cube's reflection tinted facing and glancing, added, over its
+		alpha blend map blended; drawn as one map it was a flat multiply.
+		Opt-in, HALO_H2_GLASS: Zanzibar's window panes came out pale and
+		opaque, its dark smoked panel solid - this engine's glass draws its
+		diffuse map not as Halo 2's alpha blend does; not yet matched) */
+		if (strstr(template_name, "\\transparent\\one_alpha_env") && !strstr(template_name, "one_alpha_env_") &&
+			getenv("HALO_H2_GLASS") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 level: glass %s: reflection %.2f %.2f %.2f to %.2f %.2f %.2f, cube %ld, alpha blend map %ld",
+					h2_cache_tag_name(build->cache, tag), s->shell_colors[0][0], s->shell_colors[0][1], s->shell_colors[0][2],
+					s->shell_colors[1][0], s->shell_colors[1][1], s->shell_colors[1][2], s->cube_bitmap, s->bitmap);
+			goto transparent_done;
+		}
 
 		/* (a three-channel hologram - 01b's tactical display, the bridge's
 		holo glass: its glow map's three channels each its colour, added;
@@ -6327,6 +6430,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				o = region_at(r, materials + 256 * (n - i));
 				write32(o + 0x14, material_first[n]);
 				write32(o + 0x18, m->triangle_count);
+				if (getenv("HALO_H2_DEBUG") && build->shaders[m->shader].group == 'sgla' && m->vertex_count)
+					fprintf(stderr, "h2 level: glass material %s at %.1f %.1f %.1f (%ld triangles)\n", build->shaders[m->shader].path,
+						m->centroid[0] / m->vertex_count, m->centroid[1] / m->vertex_count, m->centroid[2] / m->vertex_count, (long)m->triangle_count);
 				for (k = 0; k < 3; k++)
 					writef(o + 0x1C + 4 * k, m->vertex_count ? (float)(m->centroid[k] / m->vertex_count) : 0.0f);
 				writef(o + 0x28, 0.2f); writef(o + 0x2C, 0.2f); writef(o + 0x30, 0.2f);
@@ -7004,6 +7110,33 @@ H2_ALIGN static void transparent_shader_write(struct region *r, unsigned long ro
 		write16(o + 0xB6, 6);
 		writef(o + 0xB8, scroll_v);
 	}
+}
+
+/* a Halo 2 weapon's meter (shader_transparent_meter, 0x104 bytes): its map's
+alpha the meter's gradient (0 outside its shape: not drawn), filled to the
+weapon's value in its on colour, added; its value read live by the
+renderer ('h2mv' and the mode after the flash extension source:
+rasterizer_xbox_transparent_geometry.c, weapons.c weapon_h2_meter_value) */
+H2_ALIGN static void meter_shader_write(struct region *r, unsigned long root, unsigned long bitmap_id, float const colour[3],
+	short mode)
+{
+	unsigned char *o;
+	int c;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 9);      /* shader type: transparent meter */
+	region_reference(r, root + 0x4C, 'bitm', bitmap_id);
+	o = region_at(r, root);
+	write16(o + 0x28, 1 << 1);                  /* two-sided */
+	for (c = 0; c < 3; c++)
+	{
+		writef(o + 0x7C + 4 * c, colour[c]);    /* gradient min */
+		writef(o + 0x88 + 4 * c, colour[c]);    /* gradient max */
+		writef(o + 0xAC + 4 * c, 1.0f);         /* tint: white (the framebuffer kept, the meter added) */
+	}
+	writef(o + 0xB8, 1.0f);                     /* meter transparency */
+	write32(o + 0xE4, 0x766D3268UL);            /* 'h2mv' */
+	write16(o + 0xE8, (unsigned short)mode);
 }
 
 /* a Halo 2 sky's shader of two maps (sky_kind): a transparent chicago
@@ -9963,6 +10096,17 @@ H2_ALIGN static long ai_lookup_weapon(void *context, long h2_weapon)
 	h2_animation.c) */
 	if (k == NONE && name && strstr(name, "hunter_particle_cannon"))
 		k = netgame_stand_in("rocket_launcher");
+	/* (the Sentinels' own guns - no models of their own in a campaign map:
+	the aggressor's and the eliminator's beams the Sentinel Beam's stand-in
+	(else the plasma rifle's), the Enforcer's needler the needler's) */
+	if (k == NONE && name && strstr(name, "\\characters\\sentinel_") && strstr(name, "needler"))
+		k = netgame_stand_in("needler");
+	if (k == NONE && name && strstr(name, "\\characters\\sentinel_aggressor\\weapons\\beam"))
+	{
+		k = netgame_stand_in("sentinel_beam");
+		if (k != NONE && c->stand_in_kit[k] == NONE)
+			k = netgame_stand_in("plasma_rifle");
+	}
 
 	return k != NONE && netgame_stand_ins[k].group == 'weap' ? c->stand_in_kit[k] : NONE;
 }
@@ -12477,7 +12621,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				unsigned char *instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 
 				write32(instance, group);
-				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' ||
+				write32(instance + 4, group == 'senv' || group == 'schi' || group == 'swat' || group == 'soso' || group == 'smet' ||
 					group == 'spla' || group == 'sgla' ? 'shdr' : group == 'scen' ? 'obje' :
 					group == 'mach' || group == 'ctrl' ? 'devi' : group == 'bipd' ? 'unit' : 0xFFFFFFFFUL);
 				write32(instance + 8, group == 'mach' || group == 'ctrl' || group == 'bipd' ? 'obje' : 0xFFFFFFFFUL);
@@ -14631,7 +14775,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			if (h2w_shell_shader_write(&tags, instances, shader_first + i, &build->shaders[i], bitmap_first))
 				continue;
 			unsigned long root = region_alloc(&tags, build->shaders[i].group == 'schi' ? 108 :
-				build->shaders[i].group == 'swat' ? 0x140 : 836);
+				build->shaders[i].group == 'swat' ? 0x140 : build->shaders[i].group == 'smet' ? 0x104 : 836);
 
 			write32(region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * (shader_first + i) + 20), tags.link + root);
 			unsigned long bitmap = build->shaders[i].bitmap != NONE && !getenv("HALO_H2_NO_BASE_MAPS") ?
@@ -14654,6 +14798,11 @@ H2_ALIGN static boolean h2_level_build_made(
 				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
 					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
 					build->shaders[i].scroll_v, build->shaders[i].map_scale);
+				continue;
+			}
+			if (build->shaders[i].group == 'smet')
+			{
+				meter_shader_write(&tags, root, bitmap, build->shaders[i].meter_colour, build->shaders[i].meter_mode);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi')
