@@ -1365,6 +1365,15 @@ static struct
 	{ "scorpion_b_b", { "scorpion_b_b", NULL } },
 	{ "wraith_b_l", { "wraith_b_l", NULL } },
 	{ "wraith_b_r", { "wraith_b_r", NULL } },
+	/* (the Shadow's ten passengers and its scripted seat, h2_vehicles.c:
+	Halo 2's Elites, Brutes and Jackals ride it in their creep_p_l01, its
+	Grunts in their creep_p_r02 - each seat label that mode's) */
+	{ "creep_p_l01", { "creep_p_l01", "creep_p_l02", "creep_p_l03", "creep_p_l04" } },
+	{ "creep_p_l01", { "creep_p_l05", "creep_p_r01", "creep_p_r02", "creep_p_r03" } },
+	{ "creep_p_l01", { "creep_p_r04", "creep_p_r05", "creep_sc01", NULL } },
+	{ "creep_p_r02", { "creep_p_l01", "creep_p_l02", "creep_p_l03", "creep_p_l04" } },
+	{ "creep_p_r02", { "creep_p_l05", "creep_p_r01", "creep_p_r02", "creep_p_r03" } },
+	{ "creep_p_r02", { "creep_p_r04", "creep_p_r05", "creep_sc01", NULL } },
 };
 
 /* the stock weapons' types (their labels: this engine's weapons' label

@@ -8824,6 +8824,7 @@ static struct
 	{ "h_turret_mp", 'vehi', "h2\\made only" },
 	{ "c_turret_ap", 'vehi', "h2\\made only" },
 	{ "cov_guntower_turret", 'vehi', "h2\\made only" },
+	{ "creep", 'vehi', "h2\\made only" },
 	{ "warthog", 'vehi', "vehicles\\warthog\\warthog" },
 	{ "ghost", 'vehi', "vehicles\\ghost\\ghost_mp" },
 	{ "banshee", 'vehi', "vehicles\\ghost\\ghost_mp" },
