@@ -574,6 +574,9 @@ static wchar_t const *button_name(short button)
 }
 
 static void text_line_draw(wchar_t const *text, short x0, short x1, short y, short height, short justification, real alpha);
+/* (a chapter title drawn: text_line_draw's style for it) */
+static boolean text_title_style;
+long tag_loaded(long group_tag, char const *name);
 
 /* a line with button markers: its runs of text and its icons one after
 another, centred (justification 2) or from the left */
@@ -665,6 +668,19 @@ static void text_line_draw(wchar_t const *text, short x0, short x1, short y, sho
 			text_line_icons_draw(text, x0, x1, y, height, justification, alpha);
 			return;
 		}
+	}
+	/* (a chapter title: as MCC's Halo 2 draws it - small, thin, light
+	grey, no shadow -: the menus' small face, pc\h3\font_small, where the
+	map has it; the rest with the HUD's font and a shadow) */
+	if (text_title_style)
+	{
+		long font = tag_loaded('font', "pc\\h3\\font_small");
+
+		color.alpha = alpha, color.red = text_red, color.green = text_green, color.blue = text_blue;
+		bounds.x0 = x0, bounds.x1 = x1, bounds.y0 = y, bounds.y1 = (short)(y + height);
+		draw_string_set_draw_mode(font != NONE ? font : hud_get_font_index(), NONE, justification, 0, &color);
+		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, text);
+		return;
 	}
 	color.alpha = alpha * 0.8f, color.red = 0.0f, color.green = 0.0f, color.blue = 0.0f;
 	bounds.x0 = (short)(x0 + 1), bounds.x1 = (short)(x1 + 1), bounds.y0 = (short)(y + 1), bounds.y1 = (short)(y + height + 1);
@@ -776,13 +792,16 @@ void h2_script_text_draw(short local_player_index)
 			text_red = title->red;
 			text_green = title->green;
 			text_blue = title->blue;
-			if (text_red + text_green + text_blue < 0.05f)
-				text_red = text_green = text_blue = 1.0f;
+			/* (none or white: MCC's light grey) */
+			if (text_red + text_green + text_blue < 0.05f || text_red + text_green + text_blue > 2.9f)
+				text_red = text_green = text_blue = 0.8f;
+			text_title_style = TRUE;
 			if (top < bottom && x0 < right)
 				text_draw(title->text, x0, right, top, height, justification, alpha);
 			else
 				text_draw(title->text, (short)(x0 + width / 8), (short)(x1 - width / 8), (short)(y0 + height * 3 / 5), height, 2, alpha);
 			text_red = text_green = text_blue = 1.0f;
+			text_title_style = FALSE;
 		}
 	}
 	if (cinematic_in_progress())
