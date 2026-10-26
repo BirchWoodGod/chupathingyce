@@ -929,6 +929,54 @@ boolean h2_vehicle_damage_owns_death(long vehicle_index)
 	return FALSE;
 }
 
+/* the converted vehicles' names in Halo 2's words (its HUD strings'
+"<vehicle>_flip": "to flip Shadow"), for the prompts' vehicle names
+(hud.c): the builder's, h2_vehicle_prompt_name_define */
+static struct
+{
+	char vehicle[48];
+	wchar_t name[32];
+} h2vd_prompt_names[H2VD_MAXIMUM_DEFINITIONS];
+static long h2vd_prompt_name_count;
+
+void h2_vehicle_prompt_names_clear(void)
+{
+	h2vd_prompt_name_count = 0;
+}
+
+void h2_vehicle_prompt_name_define(char const *vehicle, char const *name)
+{
+	long i;
+
+	if (h2vd_prompt_name_count >= H2VD_MAXIMUM_DEFINITIONS)
+		return;
+	snprintf(h2vd_prompt_names[h2vd_prompt_name_count].vehicle, sizeof(h2vd_prompt_names[0].vehicle), "%s", vehicle);
+	for (i = 0; name[i] && i < 31; i++)
+		h2vd_prompt_names[h2vd_prompt_name_count].name[i] = (wchar_t)(unsigned char)name[i];
+	h2vd_prompt_names[h2vd_prompt_name_count].name[i] = 0;
+	h2vd_prompt_name_count++;
+}
+
+/* (hud.c) a Halo 2 level's vehicle's name in Halo 2's words; NULL none */
+wchar_t const *h2_vehicle_prompt_name(long definition_index)
+{
+	char const *name;
+	long i;
+
+	if (definition_index == NONE)
+		return NULL;
+	h2vd_level();
+	if (!h2vd.halo2)
+		return NULL;
+	name = tag_get_name(definition_index);
+	for (i = 0; i < h2vd_prompt_name_count; i++)
+	{
+		if (!strcmp(h2vd_prompt_names[i].vehicle, name))
+			return h2vd_prompt_names[i].name;
+	}
+	return NULL;
+}
+
 void h2_vehicle_damage_define(struct h2vd_definition const *definition)
 {
 	struct h2vd_definition *copy;
