@@ -111,7 +111,7 @@ of the factor not found, the factor chosen against those frames (1 plain,
 its reflection added whole by Halo 2, here within the lit reflection -
 chosen against the Xbox's 04a: the plasma rifle's prongs' violet sheen;
 HALO_H2_MODEL_ENV_PASS) */
-#define H2_MODEL_ENVIRONMENT_PASS_GAIN 3.0f
+#define H2_MODEL_ENVIRONMENT_PASS_GAIN 2.0f
 
 /* ---------- private code */
 

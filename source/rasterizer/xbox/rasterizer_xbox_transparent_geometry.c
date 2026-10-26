@@ -3427,6 +3427,34 @@ void rasterizer_transparent_geometry_group_draw(
 										meter->flash_extension_source-1];
 							}
 
+#ifdef HALO_LINUX
+							/* port: a Halo 2 weapon's meter (h2_weapons.c: 'h2mv' and its
+							mode after the flash extension source): its value the weapon's
+							own - the plasma rifle's heat, the carbine's rounds - read live */
+							{
+								unsigned char const *extra = (unsigned char const *)meter->reserved_after_flash_extension_source;
+								unsigned long magic = extra[0] | (extra[1] << 8) | (extra[2] << 16) | ((unsigned long)extra[3] << 24);
+
+								if (magic == 0x766D3268UL)
+								{
+									extern real weapon_h2_meter_value(long object_index, short mode);
+
+									/* (the model's object: models.c's unique identifier - the
+									weapon, first person and held) */
+									meter_value = group->object_index != NONE && group->object_index != 0 ?
+										weapon_h2_meter_value(group->object_index, (short)(extra[4] | (extra[5] << 8))) : 0.0f;
+									if (getenv("HALO_H2_METER_TEST"))
+									{
+										static long reported;
+
+										if (reported++ < 20)
+											fprintf(stderr, "h2 meter: object %08lx mode %d value %.2f\n", (unsigned long)group->object_index,
+												extra[4] | (extra[5] << 8), meter_value);
+										meter_value = (real)atof(getenv("HALO_H2_METER_TEST"));
+									}
+								}
+							}
+#endif
 							if (rasterizer_debug_options.debug_meter_shader)
 							{
 								real debug_value = periodic_function_evaluate(
