@@ -106,6 +106,7 @@ enum
 	CE_MODEL_SHADER_SIZE = 0x20,
 	CE_SHADER_MODEL_SIZE = 0x1B8,
 	CE_SHADER_CHICAGO_SIZE = 108,
+	CE_SHADER_PLASMA_SIZE = 0x14C,
 	CE_COLLISION_SIZE = 0x298,
 	CE_COLLISION_NODE_SIZE = 0x40,
 	CE_COLLISION_BSP_SIZE = 0x60,
@@ -150,6 +151,10 @@ struct made_shader
 	transparent chicago shader of its first map, two-sided) */
 	boolean transparent;
 	boolean alpha_blended;      /* (Halo 2's alpha ones - eyes, lashes, wings: their map alpha blended as it is) */
+	/* (Halo 2's plasma_shield - a Sentinel's shield -: a copy of the
+	kit's plasma, the cyborg's shield hit, its colour Halo 2's tint) */
+	boolean plasma;
+	float plasma_colour[3];
 	char name[64];
 	/* (Halo 2's material, h2_materials.c: its detail map and environment
 	cube, the level's bitmaps, NONE) */
@@ -1269,6 +1274,12 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		}
 		if (mask != NONE)
 			diffuse = mask;
+		if (strstr(template_name, "\\plasma_shield"))
+		{
+			s->plasma = TRUE;
+			memcpy(s->plasma_colour, tint, sizeof(tint));
+			diffuse = NONE;
+		}
 		if (diffuse != NONE)
 			s->base_bitmap = tinted_make(host, s->name, diffuse, tint);
 		if (getenv("HALO_H2_DEBUG"))
@@ -1279,7 +1290,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		s->base_bitmap = host->bitmap_for(host->context, diffuse);
 	if (s->transparent)
 	{
-		if (s->base_bitmap == NONE)
+		if (s->base_bitmap == NONE && !s->plasma)
 			s->skipped = TRUE;
 		return (short)biped->shader_count++;
 	}
@@ -1398,6 +1409,45 @@ H2_ALIGN static void node_collapse(struct made_biped *biped)
 					remap[n] = kept++;
 			}
 		}
+	}
+	/* (still too many - the Gravemind's tentacles, flood Regret's: the
+	deepest kept leaf left out, one at a time, until the renderer skins
+	them all; a leaf's vertices its parent's) */
+	if (kept > RENDERER_NODES)
+	{
+		short depth[MAXIMUM_NODES];
+		boolean out[MAXIMUM_NODES];
+
+		for (n = 0; n < count; n++)
+		{
+			short p = biped->node_parent[n];
+
+			out[n] = remap[n] == NONE;
+			for (depth[n] = 0; p != NONE && depth[n] < MAXIMUM_NODES; p = biped->node_parent[p])
+				depth[n]++;
+		}
+		while (kept > RENDERER_NODES)
+		{
+			short best = NONE, c;
+
+			for (n = 1; n < count; n++)
+			{
+				boolean leaf = TRUE;
+
+				if (out[n])
+					continue;
+				for (c = 0; c < count && leaf; c++)
+					leaf = out[c] || biped->node_parent[c] != n;
+				if (leaf && (best == NONE || depth[n] >= depth[best]))
+					best = n;
+			}
+			if (best == NONE)
+				break;
+			out[best] = TRUE;
+			kept--;
+		}
+		for (n = 0, kept = 0; n < count; n++)
+			remap[n] = out[n] ? NONE : kept++;
 	}
 	if (kept == 0 || kept == count || kept > RENDERER_NODES)
 	{
@@ -1882,6 +1932,35 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		unsigned long root, maps;
 		unsigned char *o;
 
+		if (s->plasma)
+		{
+			long kit = host->kit_find(c, 'spla', "characters\\cyborg\\shaders\\shield hit");
+			unsigned long from = kit != NONE ? host->root_of(c, kit) : 0;
+			int k;
+
+			/* (no kit plasma: an empty one, nothing drawn) */
+			root = host->alloc(c, CE_SHADER_PLASMA_SIZE);
+			if (host->failed(c))
+				return;
+			if (from)
+			{
+				memcpy(host->at(c, root), host->at(c, from), CE_SHADER_PLASMA_SIZE);
+				deep_copy(host, halo_tag_layout_root('spla'), root, 0);
+			}
+			host->set_root(c, biped->first_tag + _tag_shaders + i, root);
+			o = host->at(c, root);
+			/* (its colour facing and glancing Halo 2's tint, a half's alpha
+			facing; no colour source) */
+			writef(o + 0x60, 0.5f);
+			writef(o + 0x70, 1.0f);
+			for (k = 0; k < 3; k++)
+			{
+				writef(o + 0x64 + 4 * k, 0.5f * s->plasma_colour[k]);
+				writef(o + 0x74 + 4 * k, s->plasma_colour[k]);
+			}
+			write16(o + 0x80, 0);
+			continue;
+		}
 		if (s->transparent)
 		{
 			/* (an added transparent chicago shader, two-sided: its one map) */
@@ -2088,7 +2167,8 @@ H2_ALIGN static boolean model_write(struct h2_biped_host const *host, struct mad
 	for (i = 0; i < biped->shader_count && !host->failed(c); i++)
 	{
 		if (shader_slot[i] != NONE)
-			host->reference(c, shaders + CE_MODEL_SHADER_SIZE * shader_slot[i], biped->shaders[i].transparent ? 'schi' : 'soso',
+			host->reference(c, shaders + CE_MODEL_SHADER_SIZE * shader_slot[i],
+				biped->shaders[i].plasma ? 'spla' : biped->shaders[i].transparent ? 'schi' : 'soso',
 				host->tag_id(c, biped->first_tag + _tag_shaders + i));
 	}
 	/* geometries: parts, their vertices and strips in the tag data, a
@@ -2979,7 +3059,7 @@ H2_ALIGN boolean h2_bipeds_tag_describe(
 			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\%s", biped->name, biped->name);
 			break;
 		default:
-			*group = biped->shaders[local - _tag_shaders].transparent ? 'schi' : 'soso';
+			*group = biped->shaders[local - _tag_shaders].plasma ? 'spla' : biped->shaders[local - _tag_shaders].transparent ? 'schi' : 'soso';
 			snprintf(name, (size_t)name_size, "h2\\characters\\%s_mp\\shaders\\%s", biped->name, biped->shaders[local - _tag_shaders].name);
 			break;
 		}
