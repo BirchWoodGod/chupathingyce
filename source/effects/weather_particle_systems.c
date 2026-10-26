@@ -1009,6 +1009,25 @@ static void weather_particle_update_physics(
 		point_from_line3d((real_point3d *)&particle->velocity, &particle->acceleration, system->time_delta_sec, (real_point3d *)&particle->velocity);
 	}
 
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's weather (h2_effects.c sets the flags' top
+	bit): its particles fall at Halo 2's speed, the type's first unused
+	word, a little each its own way - this engine's point physics stops a
+	particle this small at once (its air friction) */
+	if (type_definition->flags & 0x80000000UL)
+	{
+		real fall = *(real const *)&type_definition->unused[0];
+		unsigned long seed = particle_index;
+		real jitter = 0.85f + 0.3f * (real)(seed_random(&seed) & 0xFF) / 255.f;
+
+		particle->velocity.i = 0.05f * fall * (real)((long)(particle_index % 7) - 3) / 3.f;
+		particle->velocity.j = 0.05f * fall * (real)((long)(particle_index % 5) - 2) / 2.f;
+		particle->velocity.k = -fall * jitter;
+		point_from_line3d(&particle->position, &particle->velocity, system->time_delta_sec, &particle->position);
+		weather_particle_system_wrap_point(type->box_width, &particle->position, &particle->position);
+		return;
+	}
+#endif
 	{
 		unsigned long seed = particle_index;
 

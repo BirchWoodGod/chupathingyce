@@ -161,7 +161,7 @@ static void h2_hud_load(void)
 		}
 		hud.owner[sizeof(hud.owner) - 1] = 0;
 		snprintf(loaded->owner, sizeof(loaded->owner), "%s", hud.owner);
-		loaded->owner_tag = hud.owner[0] ? tag_loaded('weap', hud.owner) : NONE;
+		loaded->owner_tag = hud.owner[0] && strncmp(hud.owner, "unit:", 5) ? tag_loaded('weap', hud.owner) : NONE;
 		loaded->low_clip = hud.low_clip;
 		loaded->low_total = hud.low_total;
 		loaded->first = h2_hud.widget_count;
@@ -237,6 +237,7 @@ int h2_hud_motion_sensor(real *range, real *minimum_speed)
 struct h2_hud_state
 {
 	unsigned short unit;        /* draw flags' unit bits */
+	real camo;                  /* (the camouflage meter's: 1 full) */
 	unsigned char extra;
 	/* (its bits 0x100 a lockable target in the reticle, 0x200 locking,
 	0x400 locked: the rocket launcher's lock, h2_projectiles.c) */
@@ -325,6 +326,9 @@ static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
 		case 0x01: return 1.0f;
 		case 0x10: case 0x16: return state->shield;
 		case 0x11: return state->body;
+		/* (the Arbiter's camouflage meter, "unit camo value": its energy -
+		full while he is seen; this engine's camouflage drawing it down) */
+		case 0x18: return state->camo;
 		case 0x14: return (real)state->frag_count;
 		case 0x15: return (real)state->plasma_count;
 		case 0x31: return (real)state->clip;
@@ -1515,6 +1519,26 @@ secondary's if its left */
 /* (the holstered weapon's HUD being drawn: weapon state "backpack") */
 static boolean h2_hud_backpack;
 
+/* whether a HUD is the player's unit's: the Arbiter's (the file's "unit:elite")
+while the player is an Elite and the level has it, else the Chief's ("") */
+static boolean h2_hud_unit_hud(struct h2_hud_loaded const *hud)
+{
+	static long checked_count = -1;
+	static boolean have_elite;
+	long h;
+
+	if (checked_count != h2_hud.hud_count)
+	{
+		checked_count = h2_hud.hud_count;
+		have_elite = FALSE;
+		for (h = 0; h < h2_hud.hud_count; h++)
+			have_elite = have_elite || !strcmp(h2_hud.huds[h].owner, H2_HUD_OWNER_ELITE);
+	}
+	if (h2_hud_elite && have_elite)
+		return !strcmp(hud->owner, H2_HUD_OWNER_ELITE);
+	return !hud->owner[0];
+}
+
 static void h2_hud_draw_huds(short local_player_index, struct h2_hud_state *state, long weapon_index, boolean unit, char const *vehicle_owner)
 {
 	long weapon_definition_index = NONE;
@@ -1586,9 +1610,10 @@ hud_list:
 			if (unit || strcmp(hud->owner, vehicle_owner))
 				continue;
 		}
-		else if (unit ? hud->owner[0] != 0 : (!hud->owner[0] || hud->owner_tag == NONE || hud->owner_tag != weapon_definition_index))
+		else if (unit ? !h2_hud_unit_hud(hud) : (!hud->owner[0] || hud->owner_tag == NONE || hud->owner_tag != weapon_definition_index ||
+			!strcmp(hud->owner, H2_HUD_OWNER_ELITE)))
 			continue;
-		if (hud->owner[0])
+		if (hud->owner[0] && strcmp(hud->owner, H2_HUD_OWNER_ELITE))
 		{
 			state->weapon &= ~((1 << 4) | (1 << 5));
 			if (hud->low_clip > 0 && state->clip < hud->low_clip)
@@ -1601,13 +1626,26 @@ hud_list:
 			struct h2_hud_widget const *widget = &h2_hud.widgets[w];
 
 			if (!h2_hud_shown(&widget->file, state))
+			{
+				/* (tests: HALO_H2_HUD_LOG=2 the widgets not shown too, their draw flags) */
+				if (getenv("HALO_H2_HUD_LOG") && !strcmp(getenv("HALO_H2_HUD_LOG"), "2") && (game_time_get() % 30) == 0)
+				{
+					unsigned char const *d = widget->file.draw_flags;
+
+					platform_log("h2 hud: %s not shown (do %02x%02x %02x%02x %02x%02x %02x%02x, not %02x%02x %02x%02x %02x%02x %02x%02x; unit %04x extra %04x weapon %04x engine %04x)",
+						widget->file.name, d[1], d[0], d[3], d[2], d[5], d[4], d[7], d[6], d[9], d[8], d[11], d[10], d[13], d[12], d[15], d[14],
+						state->unit, state->extra, state->weapon, state->engine);
+				}
 				continue;
+			}
 			/* (the holstered weapon's HUD: its backpack widgets alone - its
 			icon beside the weapon panel) */
 			if (h2_hud_backpack && !((widget->file.draw_flags[4] | (widget->file.draw_flags[5] << 8)) & (1 << 2)))
 				continue;
 			if (getenv("HALO_H2_HUD_LOG") && (game_time_get() % 10) == 0)
-				platform_log("h2 hud: %s drawn (unit %04x weapon %04x)", widget->file.name, state->unit, state->weapon);
+				platform_log("h2 hud: %s drawn (unit %04x weapon %04x; type %d shader %d inputs %02x %02x %02x %02x special %ld)", widget->file.name,
+					state->unit, state->weapon, widget->file.type, widget->file.shader, widget->file.inputs[0], widget->file.inputs[1],
+					widget->file.inputs[2], widget->file.inputs[3], (long)widget->file.special);
 			if (widget->file.type == H2_HUD_WIDGET_TEXT)
 				h2_hud_draw_text(local_player_index, widget, state);
 			else
@@ -1615,7 +1653,7 @@ hud_list:
 				h2_hud_draw_bitmap(local_player_index, widget, state);
 				/* this engine's blips on Halo 2's motion sensor (its middle;
 				a campaign level's enemies and allies too) */
-				if (!hud->owner[0] && !strcmp(widget->file.name, "motion_tracker_background"))
+				if (h2_hud_unit_hud(hud) && !strcmp(widget->file.name, "motion_tracker_background"))
 				{
 					point2d point;
 					real scale;
@@ -1733,6 +1771,9 @@ int h2_hud_draw(
 	/* the player's state */
 	csmemset(&state, 0, sizeof(state));
 	state.unit = (1 << 0) | (1 << 4) | (1 << 11) | (1 << 12);
+	/* (Halo 2's unit flag 13, "dervish": the Arbiter's - his camouflage meter) */
+	if (h2_hud_elite)
+		state.unit |= 1 << 13;
 	state.unit |= unit->unit.current_zoom_level == NONE ? 1 << 6 : unit->unit.current_zoom_level == 0 ? 1 << 7 : 1 << 8;
 	state.frag_count = unit->unit.grenade_counts[0];
 	state.plasma_count = unit->unit.grenade_counts[1];
@@ -1744,13 +1785,16 @@ int h2_hud_draw(
 		(unit->object.shield_stun_ticks == 0 && unit->object.shield_vitality < 1.0f))
 		state.shield_flash = 2;
 	state.body = unit->object.body_vitality;
+	state.camo = 1.0f - PIN(unit->unit.active_camouflage, 0.0f, 1.0f);
 	/* (tests: HALO_H2_VITALITY_LOG, the player's shield and body each 2 s) */
 	if (getenv("HALO_H2_VITALITY_LOG") && (game_time_get() % 60) == 0)
 		platform_log("h2 hud: tick %ld shield %.3f body %.3f (stun %d)", (long)game_time_get(), unit->object.shield_vitality,
 			unit->object.body_vitality, (int)unit->object.shield_stun_ticks);
 	state.target = player_control_get_target_object_index(local_player_index) != NONE &&
 		player_control_get_autoaim_level(local_player_index) > 0.0f;
-	state.engine = game_engine_has_teams() ? 1 << 3 : 1 << 2;
+	/* (Halo 2's engine flags: 0 the campaign alone, 1 the campaign in
+	co-op, 2 a free for all, 3 a team game) */
+	state.engine = game_engine_running() ? (game_engine_has_teams() ? 1 << 3 : 1 << 2) : game_is_cooperative() ? 1 << 1 : 1 << 0;
 	state.engine |= 1 << 7;
 	/* (the scoreboard's: the player's or its team's score, the best other
 	player's or team's) */

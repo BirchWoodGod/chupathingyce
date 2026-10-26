@@ -1082,6 +1082,53 @@ void weapon_export_function_values(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: a Halo 2 weapon's meter (its heat gauge, charge or ammunition
+display - h2_weapons.c's shader_transparent_meter, its value by mode): the
+weapon's value, the object a weapon or a unit holding one */
+real weapon_h2_meter_value(
+	long object_index,
+	short mode)
+{
+	struct weapon_datum *weapon = weapon_try_and_get(object_index);
+	struct weapon_definition *weapon_definition;
+	long weapon_index = object_index;
+
+	if (!weapon)
+	{
+		struct unit_datum *unit = unit_try_and_get(object_index);
+
+		if (!unit || unit->unit.current_weapon_index == NONE)
+			return 0.0f;
+		weapon_index = unit_inventory_get_weapon(object_index, unit->unit.current_weapon_index);
+		weapon = weapon_try_and_get(weapon_index);
+		if (!weapon)
+			return 0.0f;
+	}
+	weapon_definition = weapon_definition_get(weapon->definition_index);
+	switch (mode)
+	{
+	case _weapon_function_heat:
+		return PIN(weapon->weapon.heat, 0.0f, 1.0f);
+	case _weapon_function_primary_ammunition:
+		if (weapon_definition->weapon.magazines.count > 0)
+		{
+			struct weapon_magazine_definition *magazine_definition =
+				TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.magazines, 0, struct weapon_magazine_definition);
+
+			if (magazine_definition->rounds_loaded_maximum)
+				return PIN((real)weapon->weapon.magazines[0].rounds_loaded / magazine_definition->rounds_loaded_maximum, 0.0f, 1.0f);
+		}
+		return 0.0f;
+	case _weapon_function_primary_charged:
+		return weapon_definition->weapon.triggers.count > 0 ? PIN(weapon_trigger_get_charged_fraction(weapon_index, 0), 0.0f, 1.0f) : 0.0f;
+	case _weapon_function_age:
+		return PIN(1.0f - weapon->weapon.age, 0.0f, 1.0f);
+	}
+	return 0.0f;
+}
+#endif
+
 boolean weapon_handle_potential_inventory_item(
 	long weapon_index,
 	long item_object_index,
@@ -2608,9 +2655,15 @@ static void trigger_create_projectiles(
 					{
 						real dot= PIN(dot_product3d(&forward, &data.forward), -1.0f, 1.0f);
 
-						platform_log("spread: tick %ld %s local %d trigger %d error %.3f aim error %.3f deg shot %.3f deg%s", (long)game_time_get(),
+						platform_log("spread: tick %ld %s local %d trigger %d error %.3f aim error %.3f deg shot %.3f deg%s owner %08lx %s projectile %s x%d from %.2f %.2f %.2f (owner at %.2f %.2f %.2f)", (long)game_time_get(),
 							tag_get_name(weapon->definition_index), (int)(owner_object_index!=NONE ? unit_get_local_player_index(owner_object_index) : NONE), (int)trigger_index, (double)trigger->error, (double)(error*57.29578f),
-							(double)(acos(dot)*57.29578), h2_dual ? " dual" : "");
+							(double)(acos(dot)*57.29578), h2_dual ? " dual" : "", (unsigned long)owner_object_index,
+							owner_object_index!=NONE ? tag_get_name(object_get(owner_object_index)->definition_index) : "-",
+							data.definition_index!=NONE ? tag_get_name(data.definition_index) : "-", (int)projectile_count,
+							(double)data.position.x, (double)data.position.y, (double)data.position.z,
+							owner_object_index!=NONE ? (double)object_get(owner_object_index)->object.position.x : 0.0,
+							owner_object_index!=NONE ? (double)object_get(owner_object_index)->object.position.y : 0.0,
+							owner_object_index!=NONE ? (double)object_get(owner_object_index)->object.position.z : 0.0);
 					}
 				}
 

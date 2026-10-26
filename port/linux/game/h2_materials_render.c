@@ -107,6 +107,11 @@ of the factor not found, the factor chosen against those frames (1 plain,
 /* (an environment mapped template's specular share: Halo 2's env pass is half the shiny pass; its masks run near whole (no detail map) and the Ghost read hot pink at half - 0.15 matches the owner's frames) */
 #define H2_MODEL_ENV_SPECULAR 0.15f
 #define H2_MODEL_ENVIRONMENT_GAIN 1.0f
+/* (a template with an environment map pass of its own - tex_bump_dprs_env:
+its reflection added whole by Halo 2, here within the lit reflection -
+chosen against the Xbox's 04a: the plasma rifle's prongs' violet sheen;
+HALO_H2_MODEL_ENV_PASS) */
+#define H2_MODEL_ENVIRONMENT_PASS_GAIN 2.0f
 
 /* ---------- private code */
 
@@ -607,7 +612,7 @@ float h2_material_model_environment_gain(
 {
 	extern volatile unsigned long halo_settings_generation;
 	static unsigned long settings_seen;
-	static float gain = -1.0f;
+	static float gain = -1.0f, pass_gain = 1.0f;
 
 	if (!extension || h2_materials_tier() != _h2_materials_full)
 		return 1.0f;
@@ -617,6 +622,8 @@ float h2_material_model_environment_gain(
 
 		settings_seen = halo_settings_generation;
 		gain = setting ? (float)atof(setting) : H2_MODEL_ENVIRONMENT_GAIN;
+		setting = getenv("HALO_H2_MODEL_ENV_PASS");
+		pass_gain = setting ? (float)atof(setting) : H2_MODEL_ENVIRONMENT_PASS_GAIN;
 	}
-	return gain;
+	return (extension->flags & _h2_model_material_env_pass_bit) ? gain * pass_gain : gain;
 }

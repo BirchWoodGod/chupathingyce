@@ -416,8 +416,9 @@ boolean h2_lighting_object_terms(
 		static int count;
 
 		if ((count++ & 15) == 0)
-			platform_log("h2 lighting: object light %.2f %.2f %.2f accuracy %.2f: ambient %.2f direct %.2f bounce %.2f",
-				light[0], light[1], light[2], a, ambient[1], direct[1], bounce[1]);
+			platform_log("h2 lighting: object light %.2f %.2f %.2f accuracy %.2f: ambient %.2f %.2f %.2f direct %.2f bounce %.2f (sky %d %.2f %.2f %.2f)",
+				light[0], light[1], light[2], a, ambient[0], ambient[1], ambient[2], direct[1], bounce[1], (int)h2_lighting_sky_set,
+				h2_lighting_sky[0], h2_lighting_sky[1], h2_lighting_sky[2]);
 	}
 	return TRUE;
 }

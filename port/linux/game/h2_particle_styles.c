@@ -64,7 +64,8 @@ void h2_particle_style_write(void *definition, struct h2_particle_style const *s
 
 	memcpy(p + STYLE_MARK, &mark, 4);
 	p[STYLE_FLAGS] = (unsigned char)style->flags;
-	p[STYLE_FLAGS + 1] = p[STYLE_FLAGS + 2] = p[STYLE_FLAGS + 3] = 0;
+	p[STYLE_FLAGS + 1] = (style->flags & H2_PARTICLE_STYLE_TINT) ? style_byte(style->tint_white) : 0;
+	p[STYLE_FLAGS + 2] = p[STYLE_FLAGS + 3] = 0;
 	for (s = 0; s < H2_PARTICLE_STYLE_SAMPLES; s++)
 	{
 		p[STYLE_SCALE + s] = style_byte(style->scale[s]);
@@ -133,6 +134,18 @@ int h2_particle_style_apply(void const *definition, float age_fraction, float *s
 
 		for (c = 0; c < 3; c++)
 			color_rgb[c] *= style_sample(p + STYLE_COLOR, 3, age_fraction, c);
+	}
+	/* (Halo 2's particle_additive_tint: its pass draws the texel T times
+	the colour D plus T^4 times 1 - D - a bright texel white whatever the
+	colour, a dim one tinted. One colour a sprite here: D drawn toward
+	white by a weight standing for T^3 over the sprite's bright part) */
+	if (flags & H2_PARTICLE_STYLE_TINT)
+	{
+		float w = p[STYLE_FLAGS + 1] / 255.0f;
+		int c;
+
+		for (c = 0; c < 3; c++)
+			color_rgb[c] += (1.0f - color_rgb[c]) * w;
 	}
 	/* (capped: no bigger than a share of the screen - the overdraw) */
 	if (h2_particle_style_tier() == H2_PARTICLE_STYLE_TIER_CAPPED && screen_height > 0.0f && pixels > 0.0f)

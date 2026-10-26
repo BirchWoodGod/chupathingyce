@@ -1074,7 +1074,13 @@ void unit_dialogue_update(
 							(short)unit->unit.speech.current.vocalization_type);
 
 						if (line)
+						{
+							extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+
 							unit->unit.speech.impulse_sound_index = h2_sound_play_on_object(line, unit_index, NULL);
+							/* (its lip-sync on its face, as Halo 2's: h2_cinematics.c) */
+							h2_cinematics_face_start(unit_index, line);
+						}
 						if (line && getenv("HALO_H2_VOICE_LOG"))
 						{
 							void platform_log(char const *format, ...);

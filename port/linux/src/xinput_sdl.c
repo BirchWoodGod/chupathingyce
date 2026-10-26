@@ -865,7 +865,8 @@ none, "level" none until a level (not the main menu) has run three
 seconds' frames, its hold and pause counted from then (a map's load takes
 as long as it takes), "carnage" none until a multiplayer game's Halo 3
 carnage report is up (port/linux/game/carnage_report.c: a game's end comes
-when it comes), "until/TEXT" none until the screen open is one whose tag's
+when it comes), "postgame" none until a game's classic scores are shown
+after its end, "until/TEXT" none until the screen open is one whose tag's
 name has TEXT in it (a message box: "until/dlg\error"), and "@name" none,
 the next frame saved as name.bmp
 (HALO_SCREENSHOT_DIR, as HALO_TEST_COMMANDS' @shot). halo.log says each
@@ -1066,6 +1067,18 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 			!strncmp(test_pad.steps[test_pad.index].name, "level:", 6))
 		{
 			if (test_pad_level_frames < 90)
+			{
+				test_pad.started = now;
+				return;
+			}
+		}
+		/* ("postgame": until a game is over, its scores shown - the classic
+		report, where the host's A starts the lobby again) */
+		if (!strcmp(test_pad.steps[test_pad.index].name, "postgame"))
+		{
+			extern unsigned char game_engine_showing_postgame(void);
+
+			if (!game_engine_showing_postgame())
 			{
 				test_pad.started = now;
 				return;

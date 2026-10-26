@@ -4874,6 +4874,15 @@ static void main_test_commands_update(
 
 			hs_runtime_log_threads();
 		}
+		/* "@particles": the live particles counted by tag (particles.c) */
+		else if (!strcmp(commands[index].command, "@particles"))
+		{
+			void halo_particles_census(void);
+			void halo_particle_systems_census(void);
+
+			halo_particles_census();
+			halo_particle_systems_census();
+		}
 		else if (!strcmp(commands[index].command, "@census"))
 		{
 			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",
@@ -4904,8 +4913,9 @@ static void main_test_commands_update(
 		/* (@vstat: each vehicle's place, speed in world units a second,
 		turn rate in degrees a second, uprightness in degrees and body;
 		Halo 2's vehicles' handling and damage tests, h2_vehicles.c) */
-		else if (!strcmp(commands[index].command, "@vstat"))
+		else if (!strcmp(commands[index].command, "@vstat") || !strcmp(commands[index].command, "@vstat!"))
 		{
+			boolean every = commands[index].command[6] == '!';
 			struct object_iterator iterator;
 			struct object_datum *object;
 
@@ -4916,7 +4926,7 @@ static void main_test_commands_update(
 				real_vector3d const *w = &object->object.angular_velocity;
 
 				/* (the ones driven, moving, hurt or not upright) */
-				if (((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f && object->object.up.k > 0.95f &&
+				if (!every && ((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f && object->object.up.k > 0.95f &&
 					object->object.body_vitality >= 1.0f && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 				{
 					continue;
@@ -5465,8 +5475,11 @@ static void main_test_commands_update(
 		entrance of seat `seat` of the nearest vehicle so named, facing it
 		(a seat's action - entering, evicting a friendly rider - tested
 		as a player does it: the action button held next) */
-		else if (!strncmp(commands[index].command, "@seatgo ", 8))
+		else if (!strncmp(commands[index].command, "@seatgo ", 8) || !strncmp(commands[index].command, "@seatin ", 8))
 		{
+			/* ("@seatin name seat": the unit put in that seat, as a script's
+			unit_enter_vehicle) */
+			boolean seat_in = commands[index].command[5] == 'i';
 			extern boolean unit_get_seat_entrance_point(long unit_index, long target_unit_index, short seat_index,
 				real_point3d *entry_position, real_point3d *exit_position, real_point3d *seat_transform);
 			char name[64];
@@ -5495,7 +5508,13 @@ static void main_test_commands_update(
 					}
 				}
 			}
-			if (best != NONE)
+			if (best != NONE && seat_in)
+			{
+				boolean entered = unit_enter_seat(player->unit_index, best, (short)seat);
+
+				platform_log("test command: seatin %08lx seat %d: %s", (unsigned long)best, seat, entered ? "entered" : "not entered");
+			}
+			else if (best != NONE)
 			{
 				real_point3d entry, exit_point;
 
@@ -5734,6 +5753,31 @@ static void main_test_commands_update(
 			}
 			else
 				platform_log("test command: bipedcam: no biped");
+		}
+		/* "@bipedfind text": @bipedcam's biped the first whose tag's name has
+		text in it (one the level or its scripts made) */
+		else if (!strncmp(commands[index].command, "@bipedfind ", 11))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			main_test_biped = NONE;
+			object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL && main_test_biped == NONE)
+			{
+				if (strstr(tag_get_name(object->definition_index), commands[index].command + 11))
+					main_test_biped = iterator.index;
+			}
+			platform_log("test command: bipedfind %s: %08lx", commands[index].command + 11, (unsigned long)main_test_biped);
+		}
+		/* "@bipedsay sound[#permutation]": @bipedcam's biped's face says the
+		Halo 2 line (its lip-sync, h2_cinematics.c; not its sound) */
+		else if (!strncmp(commands[index].command, "@bipedsay ", 10))
+		{
+			extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+
+			platform_log("test command: bipedsay %s: %s", commands[index].command + 10,
+				main_test_biped != NONE && h2_cinematics_face_start(main_test_biped, commands[index].command + 10) ? "its face moves" : "no face");
 		}
 		/* "@bipedgone": the last biped @biped made deleted */
 		else if (!strcmp(commands[index].command, "@bipedgone"))
@@ -6220,12 +6264,25 @@ static void main_test_commands_update(
 			}
 			if (name[0])
 			{
+				/* (a Halo 2 level's own weapon first - h2\\weapons\\needler -, else
+				the first so named: the kit's stand-in weapons\\needler\\needler has
+				no models there, an empty first person) */
 				tag_iterator_new(&tags, 'weap');
-				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				while ((tag_index = tag_iterator_next(&tags)) != NONE)
 				{
 					if (strstr(tag_get_name(tag_index), name))
-						definition_index = tag_index;
+					{
+						if (!strncmp(tag_get_name(tag_index), "h2\\", 3))
+						{
+							definition_index = tag_index;
+							break;
+						}
+						if (definition_index == NONE)
+							definition_index = tag_index;
+					}
 				}
+				if (definition_index != NONE)
+					platform_log("test command: weapon %s", tag_get_name(definition_index));
 			}
 			data_iterator_new(&iterator, player_data);
 			while (definition_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)

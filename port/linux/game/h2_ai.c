@@ -1250,8 +1250,12 @@ H2_ALIGN static void variant_write(struct h2_ai const *ai, struct character cons
 		r->special_fire_mode = 0;
 	if (r->special_fire_situation < 0 || r->special_fire_situation > 3)
 		r->special_fire_situation = 0;
+	/* (Halo 2's rate of fire 0: the trigger held down through the burst -
+the SMG's, the Warthog chaingun's, the battle rifle's: this engine's 0 the
+same, actor_combat.c; 4 a second only with no firing pattern at all -
+4 a second made 03a's Marines' SMGs fire at 3.75 rounds a second) */
 	rate = readf_or(cache, f ? f + 0x00 : 0, 4.0f);
-	r->rate_of_fire = rate > 0.0f ? rate : 4.0f;
+	r->rate_of_fire = rate > 0.0f ? rate : f ? 0.0f : 4.0f;
 	r->target_track_fraction = readf_or(cache, f ? f + 0x04 : 0, 1.0f);
 	r->target_lead_fraction = readf_or(cache, f ? f + 0x08 : 0, 1.0f);
 	r->burst_geometry.burst_origin_radius = readf_or(cache, f ? f + 0x0C : 0, 0.5f);
@@ -1808,6 +1812,9 @@ struct rt_squad
 	signed char location_seats[MAXIMUM_CE_STARTING_LOCATIONS];
 	real location_yaws[MAXIMUM_CE_STARTING_LOCATIONS];
 	long last_vehicle;    /* the vehicle its last placement made (gunners and passengers ride it) */
+	/* (a location of a vehicle and no one - seat type 6, "no driver": 06b's
+	Spectre and Ghosts the Arbiter takes) the vehicle placed there, empty */
+	long location_objects[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* the reference frame each location is in (NONE: the world's) */
 	short location_frames[MAXIMUM_CE_STARTING_LOCATIONS];
 	/* (its placement scripts: each location's command script, else the
@@ -2383,6 +2390,10 @@ H2_ALIGN static short dialogue_play(char const *line, long object_index)
 				(rt_dialogue.lines[i].radio && h2_sound_play_unspatialized(rt_dialogue.lines[i].sound, &seconds) != NONE && seconds > 0.0f))
 			{
 				rt_dialogue.played++;
+				/* (a line said by its speaker: its lip-sync on the speaker's
+				face, h2_cinematics.c) */
+				if (rt_dialogue.lines[i].radio != 1)
+					h2_cinematics_face_start(object_index, rt_dialogue.lines[i].sound);
 				if (getenv("HALO_H2_AI_DEBUG"))
 					platform_log("h2 ai: line '%s' (%s)%s", line, rt_dialogue.lines[i].sound,
 						rt_dialogue.lines[i].radio == 1 ? " on the radio" : rt_dialogue.lines[i].radio ? " (radio near or far)" : "");
@@ -2709,6 +2720,8 @@ H2_ALIGN void h2_ai_map_loaded(
 				location_count = 0;
 			s->location_count = (short)MIN(location_count, MAXIMUM_CE_STARTING_LOCATIONS);
 			s->last_vehicle = NONE;
+			for (k = 0; k < MAXIMUM_CE_STARTING_LOCATIONS; k++)
+				s->location_objects[k] = NONE;
 			s->script = command_script_valid(cache, &scenario, (char const *)squad + 0x50, get16(squad + 0x70));
 			for (k = 0; k < s->location_count; k++)
 			{
@@ -3279,6 +3292,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 	struct encounter_definition *encounter;
 	struct squad_definition *squad;
 	unsigned long before[RT_MAXIMUM_ACTORS / 32];
+	boolean location_taken[MAXIMUM_CE_STARTING_LOCATIONS];
 	short minimum, maximum, placed = 0;
 	struct ai_script_actor_reference_iterator iterator;
 	struct actor_datum *actor;
@@ -3294,6 +3308,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		squad->min_count = squad->max_count = count;
 	encounter_actors_mark(s->encounter, before);
 	s->last_vehicle = NONE;
+	memset(location_taken, 0, sizeof(location_taken));
 	if (location != NONE)
 	{
 		/* (Halo 2's squad/location: that location's actor - the squad's
@@ -3352,7 +3367,10 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			}
 		}
 		if (location != NONE)
+		{
 			squad_vehicle_board(s, location, actor->meta.unit_index);
+			location_taken[location] = TRUE;
+		}
 		/* (its placement script: its location's, else its squad's - Halo 2
 		runs it as the actor's command script when it is placed) */
 		{
@@ -3396,6 +3414,49 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 				snprintf(types + strlen(types), sizeof(types) - strlen(types), "]");
 			}
 			platform_log("h2 ai: %s: weapon label '%s', the graph's %s", s->name, label, types);
+		}
+	}
+	/* (its locations of a vehicle and no one: the vehicle alone, empty -
+	Halo 2's "no driver" seat type with no character; at most its count's
+	when one is given) */
+	{
+		short k, made = 0, first = location != NONE ? location : 0, end = location != NONE ? location + 1 : s->location_count;
+
+		for (k = first; k < end && k < s->location_count; k++)
+		{
+			struct object_placement_data placement;
+			real_point3d at = s->locations[k];
+			long vehicle;
+
+			/* (an actor placed there: its vehicle squad_vehicle_board's) */
+			if (s->location_seats[k] != 6 || s->location_vehicles[k] == NONE || location_taken[k] ||
+				(count >= 0 && location == NONE && made >= count))
+			{
+				continue;
+			}
+			if (s->location_objects[k] != NONE && object_try_and_get(s->location_objects[k]) &&
+				object_get(s->location_objects[k])->definition_index == s->location_vehicles[k])
+			{
+				continue;
+			}
+			if (s->location_frames[k] != NONE && !frame_transform(s->location_frames[k], &at))
+				continue;
+			object_placement_data_new(&placement, s->location_vehicles[k], NONE);
+			placement.position = at;
+			placement.position.z += 0.25f;
+			placement.forward.i = (real)cos(s->location_yaws[k]);
+			placement.forward.j = (real)sin(s->location_yaws[k]);
+			placement.forward.k = 0.0f;
+			placement.up.i = placement.up.j = 0.0f;
+			placement.up.k = 1.0f;
+			vehicle = object_new(&placement);
+			s->location_objects[k] = vehicle;
+			if (vehicle == NONE)
+				continue;
+			made++;
+			rt.vehicles_made++;
+			if (getenv("HALO_H2_AI_DEBUG"))
+				platform_log("h2 ai: %s location %d: %s placed, empty (no driver)", s->name, k, tag_get_name(s->location_vehicles[k]));
 		}
 	}
 	if (placed && s->order == NONE)
@@ -3838,6 +3899,26 @@ H2_ALIGN static void ai_get_object_evaluate(short function_index, long thread_in
 		struct object_datum *object = object_get(result);
 
 		result = object->object.parent_object_index;
+	}
+	/* (no one there: the empty vehicle its location placed - squad_place) */
+	if (result == NONE && function && !strncmp(function->name, "ai_vehicle_get", 14) && a[0] != NONE &&
+		((unsigned long)a[0] >> 30) != 2 && a[0] != RT_AI_CURRENT_ACTOR && a[0] != RT_AI_CURRENT_SQUAD && ai_actor_of(a[0]) == NONE)
+	{
+		short squads[MAXIMUM_SQUADS], squad_count = squads_of(a[0], squads, MAXIMUM_SQUADS), i, q;
+
+		for (i = 0; i < squad_count && result == NONE; i++)
+		{
+			struct rt_squad *s = &rt.squads[squads[i]];
+
+			for (q = 0; q < s->location_count && result == NONE; q++)
+			{
+				if ((((unsigned long)a[0] >> 30) != 3 || q == (short)(a[0] & 0xFFFF)) && s->location_objects[q] != NONE &&
+					object_try_and_get(s->location_objects[q]) && object_get(s->location_objects[q])->definition_index == s->location_vehicles[q])
+				{
+					result = s->location_objects[q];
+				}
+			}
+		}
 	}
 	hs_return(thread_index, result);
 }
@@ -4447,6 +4528,21 @@ H2_ALIGN static void object_set_permutation_evaluate(short function_index, long 
 		if (permutation != NONE)
 			object->object.region_permutations[region] = (byte)permutation;
 	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (unit_set_emotional_state <unit> <string_id emotion> <real weight>
+<short ticks>): the emotion on its face, over the ticks (h2_cinematics.c) */
+H2_ALIGN static void unit_set_emotional_state_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 4, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 3 && a[0] != NONE && a[1])
+		h2_cinematics_emotion(a[0], (char const *)a[1], argument_real(a[2]), (long)(short)a[3]);
 	hs_return(thread_index, 0);
 	(void)function_index;
 }
@@ -5671,6 +5767,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_pause", _hs_type_void, cs_pause_evaluate, NONE, { 0 } },
 	{ "object_set_permutation", _hs_type_void, object_set_permutation_evaluate, NONE, { 0 } },
 	{ "object_set_variant", _hs_type_void, object_set_variant_evaluate, NONE, { 0 } },
+	{ "unit_set_emotional_state", _hs_type_void, unit_set_emotional_state_evaluate, NONE, { 0 } },
 	{ "ai_play_line", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
 	{ "ai_play_line_at_player", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
 	{ "ai_play_line_on_object", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
