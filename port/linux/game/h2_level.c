@@ -3038,6 +3038,90 @@ H2_ALIGN static long three_channel_glow_bitmap(struct build *build, long tag, un
 	return bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
 }
 
+/* a 4x4 black bitmap (made once): a pure glow template's base */
+H2_ALIGN static long black_bitmap(struct build *build)
+{
+	long k;
+	unsigned char *black;
+
+	for (k = 0; k < build->bitmap_count; k++)
+	{
+		if (!strcmp(build->bitmaps[k].path, "h2\\bitmaps\\black"))
+			return k;
+	}
+	if ((black = calloc(4 * 4 * 4, 1)) == NULL)
+		return NONE;
+	for (k = 0; k < 16; k++)
+		black[4 * k + 3] = 255;
+	return bitmap_made(build, "h2\\bitmaps\\black", 4, 4, 11, 0, 0, black, 4 * 4 * 4);
+}
+
+/* each self-illuminated opaque template's glow map (its postprocess
+bitmaps' index) and its colour (its pixel constant, -1 white), read off
+MCC's constants against the H2EK's parameters over all its maps
+(round 3, ~/halo-test-out/h2r03a/tools/pcmap_all.py): pure, a template
+that is its glow alone (its base drawn black - lit, the glow map drew
+twice as bright as Halo 2's in a lit room); three, its map's three
+channels each a colour (three_channel_glow_bitmap) */
+static struct
+{
+	char const *name;
+	signed char map, colour;
+	boolean pure, three;
+} const illum_templates[] =
+{
+	{ "illum", 0, 0, TRUE, FALSE },
+	{ "illum_clamped", 0, 0, TRUE, FALSE },
+	{ "illum_opaque", 0, 0, TRUE, FALSE },
+	{ "illum_detail", 0, 0, TRUE, FALSE },
+	{ "illum_bloom", 0, 0, TRUE, FALSE },
+	{ "illum_bloom_opaque", 0, 0, TRUE, FALSE },
+	{ "illum_bloom_masked", 0, 0, TRUE, FALSE },
+	{ "illum_bloom_3_channel_opaque", 0, 2, TRUE, TRUE },
+	{ "illum_3_channel_opaque", 0, 3, TRUE, TRUE },
+	{ "tex_bump_illum", 3, 2, FALSE, FALSE },
+	{ "tex_bump_illum_bloom", 3, 2, FALSE, FALSE },
+	{ "tex_bump_illum_detail", 3, 0, FALSE, FALSE },
+	{ "tex_bump_illum_detail_honor_guard", 3, -1, FALSE, FALSE },
+	{ "tex_bump_illum_no_specular", 3, -1, FALSE, FALSE },
+	{ "tex_bump_illum_3_channel", 3, 8, FALSE, TRUE },
+	{ "tex_bump_illum_alpha_test", 5, 0, FALSE, FALSE },
+	{ "tex_bump_illum_alpha_test_illum", 5, -1, FALSE, FALSE },
+	{ "tex_bump_illum_alpha_test_single_pass", 2, -1, FALSE, FALSE },
+	{ "tex_bump_env_illum", 5, 7, FALSE, FALSE },
+	{ "tex_bump_env_illum_combined", 5, 7, FALSE, FALSE },
+	{ "tex_bump_env_illum_3_channel", 4, 1, FALSE, TRUE },
+	{ "tex_bump_env_illum_3_channel_combined", 4, 4, FALSE, TRUE },
+	{ "tex_bump_env_illum_3_channel_occlusion_combined", 4, 6, FALSE, TRUE },
+	{ "tex_bump_env_illum_detail_honor_guard", 3, 1, FALSE, FALSE },
+	{ "tex_bump_env_illum_tiling_specular", 6, 3, FALSE, FALSE },
+	{ "tex_bump_env_illum_two_change_color", 6, -1, FALSE, FALSE },
+	{ "tex_bump_env_illum_two_change_color_combined", 5, -1, FALSE, FALSE },
+	{ "tex_bump_env_two_change_color_multiply_map_self_illum", 6, 1, FALSE, FALSE },
+	{ "tex_bump_dprs_env_illum", 4, 0, FALSE, FALSE },
+	{ "tex_illum", 2, 1, FALSE, FALSE },
+	{ "tex_illum_bloom", 2, 1, FALSE, FALSE },
+	{ "tex_env_3_channel_illum", 3, 0, FALSE, TRUE },
+	{ "prt_simple_lm_emissive", 3, 2, FALSE, FALSE },
+};
+
+/* the illum_templates entry of a template's name (its last part), NONE */
+H2_ALIGN static long illum_template_find(char const *template_name)
+{
+	char const *slash = strrchr(template_name, '\\');
+	char const *name = slash ? slash + 1 : template_name;
+	long i;
+
+	if (!strstr(template_name, "\\opaque\\") || getenv("HALO_H2_ILLUM_OLD"))
+		return NONE;
+	for (i = 0; i < (long)(sizeof(illum_templates) / sizeof(illum_templates[0])); i++)
+	{
+		if (!strcmp(illum_templates[i].name, name))
+			return i;
+	}
+	return NONE;
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -3586,6 +3670,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						s->illum_color[0] = s->illum_color[1] = s->illum_color[2] = 1.0f;
 					}
 				}
+				long illum_entry = illum_template_find(template_name);
+
 				for (k = 0; k < bitmap_count; k++)
 				{
 					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
@@ -3594,6 +3680,35 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 
 					if (b == NONE || strstr(name, "\\default_"))
 						continue;
+					/* (a template of the table's: its glow map, its colour) */
+					if (illum_entry != NONE && k == illum_templates[illum_entry].map && s->illum_bitmap == NONE &&
+						!getenv("HALO_H2_NO_ILLUM"))
+					{
+						signed char ci = illum_templates[illum_entry].colour;
+						unsigned long colour = ci >= 0 && ci < colour_count ? colours[ci] : 0xFFFFFFUL;
+						int c;
+
+						made = illum_templates[illum_entry].three ? three_channel_glow_bitmap(build, b, colour) : bitmap_for(build, b);
+						if (made != NONE && build->bitmaps[made].type == 0)
+						{
+							s->illum_bitmap = made;
+							for (c = 0; c < 3; c++)
+								s->illum_color[c] = illum_templates[illum_entry].three ? 1.0f : ((colour >> (16 - 8 * c)) & 255) / 255.0f;
+							h2_material_glow_colour(h2_cache_tag_name(build->cache, tag), s->illum_color);
+							if (!illum_templates[illum_entry].three)
+								s->multipurpose_bitmap = multipurpose_from_glow(build, b);
+							/* (a glow alone: nothing lit under it) */
+							if (illum_templates[illum_entry].pure && (made = black_bitmap(build)) != NONE)
+								s->bitmap = made;
+						}
+						continue;
+					}
+					if (illum_entry != NONE && strstr(template_name, "illum"))
+					{
+						/* (its other maps: the cube below; not the old index rule) */
+						if (!((strstr(template_name, "env") || strstr(template_name, "\\prt_")) && s->cube_bitmap == NONE))
+							continue;
+					}
 					/* (a cube map only: the template's other maps - its bump map,
 					its active camouflage's - are not made, which took their
 					room in the cache file for nothing) */
@@ -3609,7 +3724,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 							s->cube_tint[1][c] = colour_count > 1 ? ((colours[1] >> (16 - 8 * c)) & 255) / 255.0f : 0.5f;
 						}
 					}
-					else if (strstr(template_name, "illum") && k == (strstr(template_name, "tex_bump_env_illum") ? 5 : 3) &&
+					else if (illum_entry == NONE && strstr(template_name, "illum") && k == (strstr(template_name, "tex_bump_env_illum") ? 5 : 3) &&
 						s->illum_bitmap == NONE && !getenv("HALO_H2_NO_ILLUM") &&
 						(made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
 					{
