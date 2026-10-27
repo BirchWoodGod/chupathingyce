@@ -4,8 +4,8 @@
 
 # Project Ark (development)
 
-**Halo: Combat Evolved for the PS Vita and PC, and Halo 2 running on the same
-Halo CE engine.** Private repository for the developers and testers.
+**Every Halo game running in the Halo CE engine**, on PC and the PS Vita.
+Private repository for the developers and testers.
 
 [For testers](#for-testers) ·
 [For developers](#for-developers) ·
@@ -16,10 +16,17 @@ Halo CE engine.** Private repository for the developers and testers.
 
 </div>
 
-Project Ark is the next name of
+**The goal: all the Halo games running in the Halo CE engine.** Halo:
+Combat Evolved runs natively from its decompilation; each later game is
+played by the same engine, reading the player's own copy of that game
+(*Halo: The Master Chief Collection*) and converting it at runtime. Halo 2
+is the first, and it's well along. The plan after that is a collection menu
+that starts each game in its own original menus.
+
+Project Ark grew out of
 [Halo CE for PS Vita](https://github.com/BirchWoodGod/halo-ce-vita) (the
-public repository and its releases). From update **1.1.2** the app is
-called Project Ark. This repository is where that work happens before it is
+public repository and its releases); from update **1.1.2** the app is
+called Project Ark. This repository is where the work happens before it is
 released.
 
 ## What's in it
