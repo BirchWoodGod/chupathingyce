@@ -983,10 +983,39 @@ static unsigned long network_game_server_client_machine_join_times[MAXIMUM_NETWO
 enum
 {
 	NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT = 15 * MILLISECONDS_PER_SECOND,
+	/* (port) ... and one that has not precached the game's Halo 2 level:
+	making it from its MCC map as it joins, its game stopped meanwhile -
+	a minute or two on a Vita (network_game_server_playerless_timeout) */
+	NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT = 180 * MILLISECONDS_PER_SECOND,
 	/* the connections of one address that have not joined yet a server
 	takes (network_game_server_add_new_client) */
 	MAXIMUM_WAITING_CONNECTIONS_PER_ADDRESS = 2,
 };
+
+/* port: how long a machine in the lobby may go without a player: one that
+has not precached the game's Halo 2 level yet longer (it makes the level from
+its own MCC map as it joins, and the joiner's game stops meanwhile: 50 s on a
+PC test build held as long as a Vita's, run_netns_online_test.sh h2latestart);
+any other the Xbox's */
+static unsigned long network_game_server_playerless_timeout(
+	struct network_game_server *server,
+	struct network_game_server_client_machine *machine)
+{
+#ifdef HALO_LINUX
+	boolean custom_edition_maps_h2_level(char const *level_name);
+
+	if (!TEST_FLAG(machine->flags, _network_client_machine_precached_bit) &&
+		custom_edition_maps_h2_level(server->game.map.name))
+	{
+		return NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT;
+	}
+#else
+	(void)server;
+	(void)machine;
+#endif
+	return NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT;
+}
+
 
 /* port: the players added to the game in progress from each client
 machine's address (a machine joins from one address, and joining again
@@ -2501,6 +2530,17 @@ boolean network_game_server_accept_client_machine_into_game(
 					"server added machine @ %s to the game at machine index #%d",
 					transport_address_to_string(&address),
 					machine_index);
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+				/* port: (tests) a hostile host's map name in the settings
+				this machine is accepted with (network_game_server_test_hostile_map) */
+				if (machine_index > 0 && getenv("HALO_TEST_HOST_MAP_NAME") && getenv("HALO_TEST_HOST_MAP_NAME")[0])
+				{
+					csstrncpy(server->game.map.name, getenv("HALO_TEST_HOST_MAP_NAME"), NETWORK_GAME_MAP_NAME_LENGTH - 1);
+					server->game.map.name[NETWORK_GAME_MAP_NAME_LENGTH - 1] = 0;
+					network_event("test: the game settings name the map '%s' as machine #%d joins (a hostile host's)",
+						server->game.map.name, machine_index);
+				}
+#endif
 
 				SET_FLAG(
 					machine->flags,
@@ -6650,7 +6690,7 @@ static boolean network_game_server_idle_pregame_tasks(
 #endif
 				(!network_game_has_free_player_slot(&server->game) ||
 					system_milliseconds() - network_game_server_client_machine_join_times[client_machine->machine_index] >
-						NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT))
+						network_game_server_playerless_timeout(server, client_machine)))
 			{
 				network_game_server_refuse_late_joiner(server, client_machine,
 					network_game_has_free_player_slot(&server->game) ? _rejection_code_game_is_closed :
