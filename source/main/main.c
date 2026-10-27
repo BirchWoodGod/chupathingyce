@@ -7281,6 +7281,12 @@ static void main_test_autoplay(
 							!TEST_FLAG(object_get(child)->object.damage_flags, _object_dead_bit))
 							manned = TRUE;
 					}
+					/* (and no dropship: 04a's Phantom, its crew killed in the intro) */
+					if (strstr(tag_get_name(object->definition_index), "phantom") ||
+						strstr(tag_get_name(object->definition_index), "pelican"))
+					{
+						manned = TRUE;
+					}
 					if (!manned && d < nearest_distance)
 						nearest_distance = d, nearest = iterator.index;
 				}
