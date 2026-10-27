@@ -107,6 +107,28 @@ void build_sprite(
 	unsigned long flags);
 void build_sprites_end(
 	struct build_sprite_data *data);
+#ifdef HALO_LINUX
+/* (port) a Halo 2 particle model's mesh (h2_particle_styles.h) drawn for a
+particle: its model (of the mesh's) at the origin, turned to the direction
+by the orientation and spun by the rotation, scale world units to one of
+its own, textured by the sprite's bounds; each triangle a quad of the
+group's (its last vertex twice). The quads it needs: build_sprite_mesh_quads */
+void build_sprite_mesh(
+	struct build_sprite_data *data,
+	void const *mesh,
+	short model,
+	short orientation,
+	short sequence_index,
+	short sprite_index,
+	real_point3d const *untransformed_origin,
+	real_vector3d const *untransformed_direction,
+	real rotation,
+	real scale,
+	real_argb_color const *color,
+	real fade);
+short build_sprite_mesh_quads(
+	void const *mesh);
+#endif
 void build_sprite_prepare_for_window(
 	void);
 real build_sprite_compute_vertex_fade(

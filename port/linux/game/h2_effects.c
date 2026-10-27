@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 24,   /* (24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 26,   /* (26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -105,6 +105,9 @@ enum
 	H2FX_EFFECT_LOCATIONS = 0x28,
 	H2FX_EFFECT_EVENTS = 0x34,
 	H2FX_EVENT_SIZE = 0x44,
+	H2FX_DAMAGE_REGION_SIZE = 0x54,            /* (damage.c's damage_region) */
+	H2FX_DAMAGE_REGION_DESTROYED_EFFECT = 0x38,
+	H2FX_COLLISION_BODY_DESTROYED_EFFECT = 0xBC,   /* (a collision model's: damage.c's assert) */
 	H2FX_EVENT_PARTS = 0x2C,
 	H2FX_EVENT_PARTICLES = 0x38,
 	H2FX_PART_SIZE = 0x68,
@@ -127,6 +130,7 @@ its header's shader layout is not this file's to include) */
 enum
 {
 	PART_FLAGS = 0x00,
+	PART_MESH = 0x34,                   /* (reserved34: a particle model's mesh, h2_particle_styles.h) */
 	PART_BITMAP = 0x04,
 	PART_PHYSICS = 0x14,
 	PART_COLLISION_MATERIAL_EFFECTS = 0x24,
@@ -169,7 +173,10 @@ enum h2fx_target_kind
 	_h2fx_target_vehicle_destroyed,     /* a vehicle's collision model's body depleted effect */
 	_h2fx_target_vehicle_damaged,       /* its body damaged effect */
 	_h2fx_target_named,                 /* none: found by name at run time (h2_vehicle_wrecks.c) */
-	_h2fx_target_projectile_attachments /* a projectile's attachments: Halo 2's effects and contrails (its lights and sounds kept) */
+	_h2fx_target_projectile_attachments, /* a projectile's attachments: Halo 2's effects and contrails (its lights and sounds kept) */
+	_h2fx_target_biped_shield,          /* a biped's collision model's shield damaged (material 0), depleted (1), recharging (2) effect */
+	_h2fx_target_biped_region,          /* a biped's collision model's region (marker: its name) destroyed effect */
+	_h2fx_target_object_destroyed       /* a level object's collision model's body destroyed effect (an explosive's) */
 };
 
 /* this engine's material types and Halo 2's material names that stand for
@@ -362,6 +369,7 @@ struct h2fx_emitter
 	short effect, event;
 	/* the particle */
 	long prt3;
+	long mesh;                  /* (a particle model, PRTM: the prt3 field's tag; its mesh drawn - render_sprite.c) NONE */
 	char name[48];              /* (its tag's: Halo 2's particle's) */
 	short sheet;
 	short blend;                /* this engine's framebuffer blend function */
@@ -451,6 +459,10 @@ static struct
 	struct h2fx_target *targets;
 	long effect_capacity, emitter_capacity, sheet_capacity, target_capacity;
 	long left_out_beams, left_out_distortion, left_out_systems, left_out_emitters, left_out_light_volumes;
+	long left_out_models;           /* (particle models not drawn: the Vita's tier, none of their map) */
+	long mesh_count;                /* (h2_effects_write) the particle models' meshes written */
+	long mesh_tags[64];
+	unsigned long mesh_roots[64];
 	long contrail_count, contrail_capacity;
 	long left_out_boost;
 	struct h2fx_contrail *contrails;
@@ -1135,6 +1147,132 @@ H2_ALIGN static void h2fx_motion(struct h2_cache *cache, long pmov, float *gravi
 		*drag = 6.0f;
 }
 
+/* a particle model's (PRTM) shader's map and blend for an emitter: its
+shader (0x18) - its template's blend (an alpha test's alpha blend, an
+additive or plasma's add), its first map (its runtime properties' (0xC,
+0x50 each) first reference, else its postprocess definition's (0x20, 0x7C
+each) first bitmap, 4: 0xC each, the handle first); FALSE if none */
+H2_ALIGN static boolean h2fx_mesh_model(struct build *build, struct h2fx_emitter *m, long prtm, struct h2_cache_tag const *p)
+{
+	struct h2_cache *cache = build->cache;
+	long shader = h2_cache_reference(cache, p->address + 0x18), count, i, bitmap = NONE, vertices, indices;
+	unsigned long block;
+	struct h2_cache_tag st;
+	char const *template_name;
+	long template_tag;
+
+	if (shader == NONE || !h2_cache_tag_get(cache, shader, &st) ||
+		!h2_cache_block(cache, p->address + 0x88, 56, &vertices, &block) || vertices < 3 || vertices > 4096 ||
+		!h2_cache_block(cache, p->address + 0x90, 2, &indices, &block) || indices < 3)
+	{
+		return FALSE;
+	}
+	template_tag = h2_cache_reference(cache, st.address);
+	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
+	if (strstr(template_name, "distortion"))
+		return FALSE;
+	m->blend = strstr(template_name, "additive") || strstr(template_name, "plasma") || strstr(template_name, "_add") ? 3 :
+		strstr(template_name, "multiply") ? 1 : 0;
+	if (h2_cache_block(cache, st.address + 0x0C, 0x50, &count, &block) && count > 0)
+		bitmap = h2_cache_reference(cache, block);
+	if (bitmap == NONE)
+	{
+		long definition_count;
+		unsigned long definitions;
+
+		if (h2_cache_block(cache, st.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+			h2_cache_block(cache, definitions + 4, 0xC, &count, &block))
+		{
+			for (i = 0; i < count && bitmap == NONE; i++)
+				bitmap = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, block + 0xC * (unsigned long)i));
+		}
+	}
+	m->sheet = bitmap != NONE ? h2fx_sheet_for(build, bitmap) : NONE;
+	if (m->sheet == NONE)
+		return FALSE;
+	m->mesh = prtm;
+	return TRUE;
+}
+
+/* a particle model's mesh written (once a model) into the tag data: a
+header (its models, vertices and indices, short each, and a zero), its
+models (index start and count, short each), its vertices (position and
+texture coordinates, 5 floats), its indices (shorts, a triangle list) -
+h2_particle_styles.h's; its offset in r, 0 none */
+H2_ALIGN static unsigned long h2fx_mesh_write(struct h2_cache *cache, struct region *r, long prtm)
+{
+	struct h2_cache_tag p;
+	long model_count, vertex_count, index_count, i;
+	unsigned long models, vertices, indices, root, at;
+
+	for (i = 0; i < h2fx.mesh_count; i++)
+	{
+		if (h2fx.mesh_tags[i] == prtm)
+			return h2fx.mesh_roots[i];
+	}
+	if (!h2_cache_tag_get(cache, prtm, &p) || !h2_cache_block(cache, p.address + 0x80, 8, &model_count, &models) ||
+		!h2_cache_block(cache, p.address + 0x88, 56, &vertex_count, &vertices) ||
+		!h2_cache_block(cache, p.address + 0x90, 2, &index_count, &indices) ||
+		vertex_count < 3 || vertex_count > 4096 || index_count < 3 || index_count > 30000)
+	{
+		return 0;
+	}
+	if (model_count < 1 || model_count > 16)
+		model_count = 0;
+	root = region_alloc(r, 8 + 4 * (unsigned long)(model_count ? model_count : 1) + 20 * (unsigned long)vertex_count +
+		2 * (unsigned long)index_count + 4);
+	if (r->b.failed)
+		return 0;
+	write16(region_at(r, root), (unsigned short)(model_count ? model_count : 1));
+	write16(region_at(r, root + 2), (unsigned short)vertex_count);
+	write16(region_at(r, root + 4), (unsigned short)index_count);
+	write16(region_at(r, root + 6), 0);
+	at = root + 8;
+	if (model_count)
+	{
+		for (i = 0; i < model_count; i++, at += 4)
+		{
+			long start = h2fx_read_short(cache, models + 8 * (unsigned long)i + 4);
+			long count = h2fx_read_short(cache, models + 8 * (unsigned long)i + 6);
+
+			if (start < 0 || start >= index_count)
+				start = 0;
+			if (count < 0 || start + count > index_count)
+				count = index_count - start;
+			write16(region_at(r, at), (unsigned short)start);
+			write16(region_at(r, at + 2), (unsigned short)(count - count % 3));
+		}
+	}
+	else
+	{
+		write16(region_at(r, at), 0);
+		write16(region_at(r, at + 2), (unsigned short)(index_count - index_count % 3));
+		at += 4;
+	}
+	for (i = 0; i < vertex_count; i++, at += 20)
+	{
+		unsigned long v = vertices + 56 * (unsigned long)i;
+
+		writef(region_at(r, at), h2fx_read_real(cache, v));
+		writef(region_at(r, at + 4), h2fx_read_real(cache, v + 4));
+		writef(region_at(r, at + 8), h2fx_read_real(cache, v + 8));
+		writef(region_at(r, at + 12), h2fx_read_real(cache, v + 48));
+		writef(region_at(r, at + 16), h2fx_read_real(cache, v + 52));
+	}
+	for (i = 0; i < index_count; i++, at += 2)
+	{
+		long index = (unsigned short)h2fx_read_short(cache, indices + 2 * (unsigned long)i);
+
+		write16(region_at(r, at), (unsigned short)(index < vertex_count ? index : 0));
+	}
+	if (h2fx.mesh_count < (long)NUMBEROF(h2fx.mesh_tags))
+	{
+		h2fx.mesh_tags[h2fx.mesh_count] = prtm;
+		h2fx.mesh_roots[h2fx.mesh_count++] = root;
+	}
+	return root;
+}
+
 /* an emitter of a particle system made (h2fx.emitters'): FALSE if it is
 not drawn here */
 H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effect *e, short effect_index, short event_index,
@@ -1160,26 +1298,43 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	m->effect = effect_index;
 	m->event = event_index;
 	m->prt3 = prt3;
+	m->mesh = NONE;
 	snprintf(m->name, sizeof(m->name), "%s", tag_short_name(h2_cache_tag_name(cache, prt3)));
 	/* (HALO_H2_SKIP_EMITTERS=name: particles so named left out - tests) */
 	if (getenv("HALO_H2_SKIP_EMITTERS") && strstr(m->name, getenv("HALO_H2_SKIP_EMITTERS")))
 		return FALSE;
-	m->blend = h2fx_blend(cache, (long)p.address);
-	if (m->blend == NONE)
+	/* (a particle model - PRTM: chunks of concrete and Covenant metal, the
+	explosions' blast rings, the shields' recharge shell - its mesh drawn
+	for the particle, textured by its shader's map: the PC tier;
+	HALO_H2_NO_PARTICLE_MODELS none) */
+	if (p.group_tag == 'PRTM')
 	{
-		h2fx.left_out_distortion++;
-		return FALSE;
+		if (h2fx.tier == H2_PARTICLE_STYLE_TIER_CAPPED || getenv("HALO_H2_NO_PARTICLE_MODELS") ||
+			!h2fx_mesh_model(build, m, prt3, &p))
+		{
+			h2fx.left_out_models++;
+			return FALSE;
+		}
 	}
-	/* its bitmap: the shader's first bitmap parameter */
-	m->sheet = NONE;
-	if (h2_cache_block(cache, p.address + 0x14, 0x28, &count, &parameters))
+	else
 	{
-		for (i = 0; i < count && m->sheet == NONE; i++)
-			m->sheet = h2fx_sheet_for(build, h2_cache_reference(cache, parameters + 0x28 * (unsigned long)i + 8));
+		m->blend = h2fx_blend(cache, (long)p.address);
+		if (m->blend == NONE)
+		{
+			h2fx.left_out_distortion++;
+			return FALSE;
+		}
+		/* its bitmap: the shader's first bitmap parameter */
+		m->sheet = NONE;
+		if (h2_cache_block(cache, p.address + 0x14, 0x28, &count, &parameters))
+		{
+			for (i = 0; i < count && m->sheet == NONE; i++)
+				m->sheet = h2fx_sheet_for(build, h2_cache_reference(cache, parameters + 0x28 * (unsigned long)i + 8));
+		}
 	}
 	if (m->sheet == NONE)
 		return FALSE;
-	prt3_flags = h2_cache_read32(cache, p.address);
+	prt3_flags = m->mesh != NONE ? 0 : h2_cache_read32(cache, p.address);
 	m->orientation = h2fx_read_short(cache, p.address + 4);
 	if (m->orientation < 0 || m->orientation > 2)
 		m->orientation = 0;
@@ -1193,10 +1348,22 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	h2fx_function_read(cache, emitter + 0x68, &alpha);
 	h2fx_function_read(cache, emitter + 0x7C, &radius);
 	h2fx_function_read(cache, emitter + 0x8C, &angle);
-	h2fx_function_read(cache, p.address + 0x1C, &color);
-	h2fx_function_read(cache, p.address + 0x2C, &p_alpha);
-	h2fx_function_read(cache, p.address + 0x3C, &p_scale);
-	h2fx_function_read(cache, p.address + 0x5C, &frame);
+	if (m->mesh == NONE)
+	{
+		h2fx_function_read(cache, p.address + 0x1C, &color);
+		h2fx_function_read(cache, p.address + 0x2C, &p_alpha);
+		h2fx_function_read(cache, p.address + 0x3C, &p_scale);
+		h2fx_function_read(cache, p.address + 0x5C, &frame);
+	}
+	else
+	{
+		/* (a model's own functions - its scale on each axis, its spin -
+		are not read: one, and the emitter's) */
+		memset(&color, 0, sizeof(color));
+		memset(&p_alpha, 0, sizeof(p_alpha));
+		memset(&p_scale, 0, sizeof(p_scale));
+		memset(&frame, 0, sizeof(frame));
+	}
 	shape = h2fx_read_short(cache, emitter + 0x78);
 
 	/* its life */
@@ -1460,6 +1627,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	/* (an additive tint's - its template's modulation_factor 0, the
 	default: white stays white - its colour toward white: HALO_H2_TINT_WHITE,
 	0.5; 0 none) */
+	if (m->mesh == NONE)
 	{
 		long template_tag = h2_cache_reference(cache, p.address + 0xC);
 
@@ -2761,6 +2929,80 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			}
 		}
 	}
+	/* the bipeds' shields: Halo 2's model's shield damaged, depleted and
+	recharging effects (its damage info, 0x60: 0xA4, 0xAC, 0xB4) on the
+	made biped's collision model ("h2\\characters\\<name>_mp\\<name>_mp") -
+	the Elite's flare, the shields' pop and their recharge's shimmer.
+	HALO_H2_NO_BIPED_EFFECTS: the stand-in's */
+	if (!getenv("HALO_H2_NO_BIPED_EFFECTS"))
+	{
+		short b;
+
+		for (b = 0; h2_bipeds_source_name(b); b++)
+		{
+			long biped = h2_bipeds_made_from(cache, b), model, count, k;
+			struct h2_cache_tag bt, mt;
+			unsigned long info;
+
+			if (biped == NONE || !h2_cache_tag_get(cache, biped, &bt) || (model = h2_cache_reference(cache, bt.address + 0x34)) == NONE ||
+				!h2_cache_tag_get(cache, model, &mt) || !h2_cache_block(cache, mt.address + 0x60, 0xF8, &count, &info) || count < 1)
+			{
+				continue;
+			}
+			snprintf(name, sizeof(name), "h2\\characters\\%s_mp\\%s_mp", h2_bipeds_source_name(b), h2_bipeds_source_name(b));
+			/* (its damage sections' (0xBC, 0x38 each) instant responses (0xC,
+			0x50 each) destroying a region (its name a string id at 0x1C) with
+			a transition effect (0xC): the Marine's helmet thrown off at a
+			headshot - on the collision model's region of that name) */
+			{
+				long section_count, response_count, s2, j2;
+				unsigned long sections, responses;
+
+				if (h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+				{
+					for (s2 = 0; s2 < section_count; s2++)
+					{
+						if (!h2_cache_block(cache, sections + 0x38 * (unsigned long)s2 + 0xC, 0x50, &response_count, &responses))
+							continue;
+						for (j2 = 0; j2 < response_count; j2++)
+						{
+							unsigned long response = responses + 0x50 * (unsigned long)j2;
+							long effect = h2_cache_reference(cache, response + 0xC);
+							char region[32];
+							short made;
+
+							if (effect == NONE)
+								continue;
+							h2_cache_string(cache, h2_cache_read32(cache, response + 0x1C), region, sizeof(region));
+							if (!region[0])
+								continue;
+							made = h2fx_effect_for(build, effect, NONE);
+							if (made == NONE)
+								continue;
+							h2fx_target_add(_h2fx_target_biped_region, 0, name, 'bipd', made);
+							if (h2fx.target_count > 0 && h2fx.targets[h2fx.target_count - 1].effect == made)
+								snprintf(h2fx.targets[h2fx.target_count - 1].marker, sizeof(h2fx.targets[0].marker), "%s", region);
+							if (getenv("HALO_H2_DEBUG"))
+								fprintf(stderr, "h2 effects: %s region %s destroyed effect %ld -> %d\n", name, region, effect, made);
+						}
+					}
+				}
+			}
+			for (k = 0; k < 3; k++)
+			{
+				long effect = h2_cache_reference(cache, info + 0xA4 + 8 * (unsigned long)k);
+
+				if (effect != NONE)
+				{
+					short made = h2fx_effect_for(build, effect, NONE);
+
+					if (getenv("HALO_H2_DEBUG"))
+						fprintf(stderr, "h2 effects: %s shield effect %ld: %ld -> %d\n", name, k, effect, made);
+					h2fx_target_add(_h2fx_target_biped_shield, (short)k, name, 'bipd', made);
+				}
+			}
+		}
+	}
 	/* (found by name at run time: a burning wreck's fire and smoke,
 	h2_vehicle_wrecks.c) */
 	h2fx_target_add(_h2fx_target_named, 0, "", 0,
@@ -2799,6 +3041,43 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		if (count)
 			platform_log("h2 effects: %ld of the scripts' effects made", count);
 	}
+	/* (the level's explosive objects - the fusion coils, 03a's battery:
+	their damage sections' responses' (0xBC: 0x38, 0xC: 0x50) transition
+	effect (0xC) destroying them, their collision model's body destroyed
+	effect, the stand-in explosion's damage and sound kept) */
+	if (!getenv("HALO_H2_NO_OBJECT_DESTROYED_EFFECTS"))
+	{
+		long i;
+
+		for (i = 0; i < build->object_count; i++)
+		{
+			struct h2_cache_tag ot, mt;
+			long model, info_count, section_count, response_count, s2, j2, effect = NONE;
+			unsigned long info, sections, responses;
+			char object_name[96];
+
+			if (!build->objects[i].explosive || build->objects[i].collision == NONE ||
+				!h2_cache_tag_get(cache, build->objects[i].h2_tag, &ot) || (model = h2_cache_reference(cache, ot.address + 0x34)) == NONE ||
+				!h2_cache_tag_get(cache, model, &mt) || !h2_cache_block(cache, mt.address + 0x60, 0xF8, &info_count, &info) || info_count < 1 ||
+				!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+			{
+				continue;
+			}
+			for (s2 = 0; s2 < section_count && effect == NONE; s2++)
+			{
+				if (!h2_cache_block(cache, sections + 0x38 * (unsigned long)s2 + 0xC, 0x50, &response_count, &responses))
+					continue;
+				for (j2 = 0; j2 < response_count && effect == NONE; j2++)
+					effect = h2_cache_reference(cache, responses + 0x50 * (unsigned long)j2 + 0xC);
+			}
+			if (effect == NONE)
+				continue;
+			snprintf(object_name, sizeof(object_name), "h2\\objects\\%s collision", build->objects[i].name);
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 effects: %s destroyed effect %ld\n", object_name, effect);
+			h2fx_target_add(_h2fx_target_object_destroyed, 0, object_name, 'coll', h2fx_effect_for(build, effect, NONE));
+		}
+	}
 	/* (the level's objects' own attachments - the teleporters' plasma
 	drift: on h2\objects\NAME, looping while it stands) */
 	if (!getenv("HALO_H2_NO_OBJECT_ATTACHMENTS"))
@@ -2814,6 +3093,9 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		}
 	}
 }
+
+/* (a collision model's damage resistance) */
+#define H2FX_COLLISION_RESISTANCE (H2FX_COLLISION_BODY_DESTROYED_EFFECT - offsetof(struct damage_resistance, body_destroyed_effect))
 
 /* ---------- private code: debris */
 
@@ -3119,9 +3401,10 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 		for (i = first_bitmap; i < build->bitmap_count; i++)
 			bytes += (long)build->bitmaps[i].size;
 		platform_log("h2 effects: %ld effects, %ld particles, %ld sprite sheets (%ld images, %ld KB as stored) for %ld places; "
-			"%ld contrails; left out: %ld beams, %ld distortion particles, %ld emitters, %ld light volumes, %ld boost attachments", h2fx.effect_count,
+			"%ld contrails; left out: %ld beams, %ld distortion particles, %ld emitters, %ld light volumes, %ld boost attachments, %ld particle models", h2fx.effect_count,
 			h2fx.emitter_count, h2fx.sheet_count, build->bitmap_count - first_bitmap, bytes / 1024, h2fx.target_count, h2fx.contrail_count,
-			h2fx.left_out_beams, h2fx.left_out_distortion, h2fx.left_out_emitters, h2fx.left_out_light_volumes, h2fx.left_out_boost);
+			h2fx.left_out_beams, h2fx.left_out_distortion, h2fx.left_out_emitters, h2fx.left_out_light_volumes, h2fx.left_out_boost,
+			h2fx.left_out_models);
 		platform_log("h2 effects: %ld lights, %ld lens flares, %ld light volumes, %ld effect decals, %ld effects' parts (lights, decals); "
 			"left out: %ld parts", h2fx.light_count, h2fx.lens_count, h2fx.volume_count, h2fx.effect_decal_count, h2fx.part_count,
 			h2fx.left_out_parts);
@@ -3308,6 +3591,7 @@ H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, s
 	region_reference(r, root + PART_SHADER_SECONDARY_MAP, 0, 0xFFFFFFFFUL);
 	p = region_at(r, root);
 	write32(p + PART_FLAGS, m->flags);
+	write32(p + PART_MESH, 0);
 	writef(p + PART_LIFE, m->life[0]);
 	writef(p + PART_LIFE + 4, m->life[1]);
 	writef(p + PART_FADE_IN, 0.0f);
@@ -3906,6 +4190,43 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 				}
 			}
 			break;
+		case _h2fx_target_biped_shield:
+			if (root)
+			{
+				long coll = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12));
+				unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
+
+				if (coll_root)
+					fields[field_count++] = coll_root + (t->material == 0 ? offsetof(struct damage_resistance, shield_damaged_effect) :
+						t->material == 1 ? offsetof(struct damage_resistance, shield_depleted_effect) :
+						offsetof(struct damage_resistance, shield_recharging_effect));
+			}
+			break;
+		case _h2fx_target_biped_region:
+			if (root)
+			{
+				long coll = (short)read16(region_at(r, root + offsetof(struct unit_definition, object.collision_model) + 12));
+				unsigned long coll_root = coll >= 0 ? h2w_root(r, instances, coll) : 0;
+				long count = coll_root ? (long)read32(region_at(r, coll_root + H2FX_COLLISION_RESISTANCE + offsetof(struct damage_resistance, regions))) : 0;
+				unsigned long regions = coll_root ? read32(region_at(r, coll_root + H2FX_COLLISION_RESISTANCE + offsetof(struct damage_resistance, regions) + 4)) : 0;
+
+				for (i = 0; i < count && regions >= r->link && field_count < (long)NUMBEROF(fields); i++)
+				{
+					unsigned long region = regions - r->link + H2FX_DAMAGE_REGION_SIZE * (unsigned long)i;
+
+					if (!strcmp((char const *)region_at(r, region), t->marker))
+					{
+						fields[field_count++] = region + H2FX_DAMAGE_REGION_DESTROYED_EFFECT;
+						if (getenv("HALO_H2_DEBUG"))
+							fprintf(stderr, "h2 effects: %s region %s (%ld of %ld): threshold %.2f\n", t->name, t->marker, i, count, readf(region_at(r, region + 0x28)));
+					}
+				}
+			}
+			break;
+		case _h2fx_target_object_destroyed:
+			if (root)
+				fields[field_count++] = root + H2FX_COLLISION_BODY_DESTROYED_EFFECT;
+			break;
 		case _h2fx_target_vehicle_destroyed:
 		case _h2fx_target_vehicle_damaged:
 			if (root)
@@ -4142,6 +4463,7 @@ H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, uns
 		return;
 	}
 	/* the particles */
+	h2fx.mesh_count = 0;
 	for (i = 0; i < h2fx.emitter_count && !r->b.failed; i++)
 	{
 		struct h2fx_emitter const *m = &h2fx.emitters[i];
@@ -4150,6 +4472,12 @@ H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, uns
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)(particle_first + i) + 20), r->link + root);
 		h2fx_particle_write(r, root, m, tag_id(bitmap_first + h2fx.sheets[m->sheet].images[0]),
 			(long)build->bitmaps[h2fx.sheets[m->sheet].images[0]].width);
+		if (m->mesh != NONE)
+		{
+			unsigned long mesh = h2fx_mesh_write(build->cache, r, m->mesh);
+
+			write32(region_at(r, root + PART_MESH), mesh ? r->link + mesh : 0);
+		}
 	}
 	/* the contrails (copies of the kit's) */
 	for (i = 0; i < h2fx.contrail_count && !r->b.failed; i++)
