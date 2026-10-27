@@ -807,6 +807,12 @@ static char const *game_h2_unsafe_to_save(
 		return "not_enough_time_since_last_save";
 	if (main_port_map_lost())
 		return "game_is_lost";
+	/* (a skippable cutscene - between cinematic_skip_start and _stop - is
+	saved at its start and reverted to at its end: a checkpoint taken inside
+	it is the one reverted to, again and again - 04b's bottling_secondtime
+	looped on a save taken during banshee_sin_02) */
+	if (cinematic_can_be_skipped())
+		return "cinematic_can_be_skipped";
 	return NULL;
 }
 #endif

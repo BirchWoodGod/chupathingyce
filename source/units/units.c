@@ -1637,6 +1637,34 @@ void unit_scripting_can_blink(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: the Arbiter's active camouflage meter (unit_update) */
+static struct
+{
+	real energy;
+	boolean on;
+	boolean seen;
+	long last_tick;
+} h2_arbiter_camo[4];
+
+/* port: the Arbiter's camo meter for a player, 0..1 (1 full, ready); -1 when
+the player is no Arbiter on a Halo 2 level */
+real h2_arbiter_camo_energy(
+	long player_index)
+{
+	boolean h2_scripts_level(void);
+	struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+	short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) & 3);
+
+	if (!player || player->unit_index == NONE || !h2_scripts_level() ||
+		!strstr(tag_get_name(object_get(player->unit_index)->definition_index), "\\elite_mp"))
+	{
+		return -1.f;
+	}
+	return h2_arbiter_camo[slot].seen ? h2_arbiter_camo[slot].energy : 1.f;
+}
+#endif
+
 void unit_set_desired_flashlight_state(
 	long unit_index,
 	boolean desired_state)
@@ -6894,27 +6922,73 @@ boolean unit_update(
 
 #ifdef HALO_LINUX
 	/* port: the Arbiter (a Halo 2 campaign level's Elite player) has active
-	camouflage on the flashlight button, as Halo 2's: about 10 s of camo,
-	the button again after it has worn off and 5 s have passed; no light */
-	if (unit->unit.player_index != NONE && TEST_FLAG(unit->unit.control_flags, _unit_control_integrated_light_bit))
+	camouflage on the flashlight button, as Halo 2's (no light). It runs on
+	a meter: a press with the meter full turns it on, it drains while on
+	(10 s from full), a press or an empty meter turns it off, and it
+	recharges while off (5 s from empty). Halo 2's tags hold no camo
+	timing (globals' player information has only its four sounds; the
+	dervish biped none), so the times are the game's as played.
+	h2_arbiter_camo_energy gives the meter, for the HUD */
+	if (unit->unit.player_index != NONE)
 	{
 		boolean h2_scripts_level(void);
 		char const *name = h2_scripts_level() ? tag_get_name(unit->definition_index) : NULL;
 
 		if (name && strstr(name, "\\elite_mp"))
 		{
-			static long ready_at[4];
 			short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(unit->unit.player_index) & 3);
 			struct player_datum *player = player_get(unit->unit.player_index);
+			boolean pressed = TEST_FLAG(unit->unit.control_flags, _unit_control_integrated_light_bit);
 			void player_handle_powerup_minor(long player_index, short powerup_type, short duration);
 
-			if (game_time_get() < ready_at[slot] - 900)
-				ready_at[slot] = 0; /* (a revert or a new level) */
-			if (game_time_get() >= ready_at[slot] && player->powerup_durations[0] == 0)
+			/* (a revert or a new level: time went back) */
+			if (game_time_get() < h2_arbiter_camo[slot].last_tick || !h2_arbiter_camo[slot].seen)
 			{
-				player_handle_powerup_minor(unit->unit.player_index, 0, 300);
-				error(_error_silent, "the Arbiter's active camouflage on (%ld)", (long)game_time_get());
-				ready_at[slot] = game_time_get() + 300 + 150;
+				h2_arbiter_camo[slot].energy = 1.f;
+				h2_arbiter_camo[slot].on = FALSE;
+				h2_arbiter_camo[slot].seen = TRUE;
+			}
+			if (game_time_get() != h2_arbiter_camo[slot].last_tick)
+			{
+				h2_arbiter_camo[slot].last_tick = game_time_get();
+				if (h2_arbiter_camo[slot].on)
+				{
+					h2_arbiter_camo[slot].energy -= 1.f / (10.f * TICKS_PER_SECOND);
+					if (h2_arbiter_camo[slot].energy <= 0.f || pressed)
+					{
+						h2_arbiter_camo[slot].energy = MAX(h2_arbiter_camo[slot].energy, 0.f);
+						h2_arbiter_camo[slot].on = FALSE;
+						player->powerup_durations[0] = MIN(player->powerup_durations[0], 1);
+						error(_error_silent, "the Arbiter's active camouflage off (%ld, meter %.2f)", (long)game_time_get(),
+							(double)h2_arbiter_camo[slot].energy);
+						pressed = FALSE;
+					}
+					else
+					{
+						/* (kept on while the meter lasts) */
+						if (player->powerup_durations[0] < 2)
+							player_handle_powerup_minor(unit->unit.player_index, 0, 2);
+						player->powerup_durations[0] = MAX(player->powerup_durations[0], 2);
+					}
+				}
+				else
+				{
+					h2_arbiter_camo[slot].energy = MIN(1.f, h2_arbiter_camo[slot].energy + 1.f / (5.f * TICKS_PER_SECOND));
+				}
+				if (pressed && !h2_arbiter_camo[slot].on)
+				{
+					if (h2_arbiter_camo[slot].energy >= 1.f)
+					{
+						h2_arbiter_camo[slot].on = TRUE;
+						player_handle_powerup_minor(unit->unit.player_index, 0, 2);
+						error(_error_silent, "the Arbiter's active camouflage on (%ld)", (long)game_time_get());
+					}
+					else
+					{
+						error(_error_silent, "the Arbiter's active camouflage not ready (meter %.2f)",
+							(double)h2_arbiter_camo[slot].energy);
+					}
+				}
 			}
 			SET_FLAG(unit->unit.control_flags, _unit_control_integrated_light_bit, FALSE);
 		}

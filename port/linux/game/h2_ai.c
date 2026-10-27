@@ -3807,6 +3807,25 @@ H2_ALIGN static void ai_count_evaluate(short function_index, long thread_index, 
 	hs_return(thread_index, result);
 }
 
+/* (the harness's @autoplay) an ai value's squads killed - an encounter a
+script waits to be cleared, (<= (ai_living_count squad) 0); how many */
+H2_ALIGN short h2_ai_harness_kill(long ai_index)
+{
+	short squads[MAXIMUM_SQUADS], squad_count = squads_of(ai_index, squads, MAXIMUM_SQUADS), i, killed = 0;
+
+	for (i = 0; i < squad_count; i++)
+	{
+		long reference = squad_reference(squads[i]);
+
+		if (reference != NONE)
+		{
+			ai_scripting_kill(reference);
+			killed++;
+		}
+	}
+	return killed;
+}
+
 /* each squad's reference given to one of this engine's functions:
 ai_erase, ai_kill, ai_kill_silent, ai_renew, ai_vehicle_exit */
 H2_ALIGN static void ai_each_evaluate(short function_index, long thread_index, boolean initialize)

@@ -1786,6 +1786,14 @@ int h2_hud_draw(
 		state.shield_flash = 2;
 	state.body = unit->object.body_vitality;
 	state.camo = 1.0f - PIN(unit->unit.active_camouflage, 0.0f, 1.0f);
+	/* (the Arbiter's camouflage meter as it drains and recharges, units.c) */
+	{
+		real h2_arbiter_camo_energy(long player_index);
+		real energy = unit->unit.player_index != NONE ? h2_arbiter_camo_energy(unit->unit.player_index) : -1.0f;
+
+		if (energy >= 0.0f)
+			state.camo = energy;
+	}
 	/* (tests: HALO_H2_VITALITY_LOG, the player's shield and body each 2 s) */
 	if (getenv("HALO_H2_VITALITY_LOG") && (game_time_get() % 60) == 0)
 		platform_log("h2 hud: tick %ld shield %.3f body %.3f (stun %d)", (long)game_time_get(), unit->object.shield_vitality,
