@@ -69,6 +69,7 @@ symbols in this file:
 #include "effects/weather_particle_systems.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 #include "bitmaps/bitmap_group.h"
 #include "bitmaps/bitmaps.h"
@@ -579,6 +580,66 @@ static void weather_particle_system_render(
 			type_index,
 			struct weather_particle_type_definition);
 
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 background plate (the flags' bit 30, h2_effects.c):
+		a plane across the view at its distance (unused[1]), its texture
+		tiled by its scale (unused[5]) about the world and moving at its
+		speed (unused[2..4], world units a second) - the far rain or snow
+		beyond the near particles; the depth test leaves it behind what is
+		nearer */
+		if (type_definition->flags & 0x40000000UL)
+		{
+			real distance = *(real const *)&type_definition->unused[1];
+			real const *speed = (real const *)&type_definition->unused[2];
+			real scale = *(real const *)&type_definition->unused[5];
+			real half = distance*1.6f;
+			real_vector3d const *forward = &render.frustum.view_to_world.forward;
+			real_vector3d const *left = &render.frustum.view_to_world.left;
+			real_vector3d const *up = &render.frustum.view_to_world.up;
+			real_point3d corners[4];
+			real_point2d coordinates[4];
+			struct build_sprite_data sprite_data;
+			real moved_left = system->time*(speed[0]*left->i + speed[1]*left->j + speed[2]*left->k);
+			real moved_up = system->time*(speed[0]*up->i + speed[1]*up->j + speed[2]*up->k);
+			short corner;
+
+			/* (HALO_H2_PLATE_TEST=distance: every plate that near - tests) */
+			if (getenv("HALO_H2_PLATE_TEST"))
+				distance = (real)atof(getenv("HALO_H2_PLATE_TEST"));
+			half = distance*1.6f;
+			if (distance <= 0.0f || !(scale > 0.0f))
+				continue;
+			{
+				static int logged;
+				void platform_log(const char *format, ...);
+
+				if (!logged && getenv("HALO_H2_DEBUG"))
+				{
+					logged = 1;
+					platform_log("weather: background plate %d at %.1f, scale %.3f, speed %.1f %.1f %.1f, opacity %.2f",
+						type_index, distance, scale, speed[0], speed[1], speed[2], type_definition->color_lower_bound.alpha);
+				}
+			}
+			for (corner = 0; corner < 4; corner++)
+			{
+				real a = (corner == 1 || corner == 2) ? 1.0f : -1.0f;
+				real b = corner >= 2 ? 1.0f : -1.0f;
+				real_point3d *p = &corners[corner];
+
+				p->x = render.camera.position.x + forward->i*distance + left->i*a*half + up->i*b*half;
+				p->y = render.camera.position.y + forward->j*distance + left->j*a*half + up->j*b*half;
+				p->z = render.camera.position.z + forward->k*distance + left->k*a*half + up->k*b*half;
+				/* (about the world: its point along the view's left and up,
+				less how far it has moved) */
+				coordinates[corner].x = ((p->x*left->i + p->y*left->j + p->z*left->k) - moved_left)*scale;
+				coordinates[corner].y = -((p->x*up->i + p->y*up->j + p->z*up->k) - moved_up)*scale;
+			}
+			build_sprites_begin(&sprite_data, 1, type_definition->bitmap.index, &type_definition->shader, 0);
+			build_sprite_quad(&sprite_data, corners, coordinates, &type_definition->color_lower_bound);
+			build_sprites_end(&sprite_data);
+			continue;
+		}
+#endif
 		if (type->particle_count)
 		{
 			real_plane3d clipping_planes[NUMBER_OF_WEATHER_PARTICLE_CLIPPING_PLANES];
@@ -1009,6 +1070,25 @@ static void weather_particle_update_physics(
 		point_from_line3d((real_point3d *)&particle->velocity, &particle->acceleration, system->time_delta_sec, (real_point3d *)&particle->velocity);
 	}
 
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's weather (h2_effects.c sets the flags' top
+	bit): its particles fall at Halo 2's speed, the type's first unused
+	word, a little each its own way - this engine's point physics stops a
+	particle this small at once (its air friction) */
+	if (type_definition->flags & 0x80000000UL)
+	{
+		real fall = *(real const *)&type_definition->unused[0];
+		unsigned long seed = particle_index;
+		real jitter = 0.85f + 0.3f * (real)(seed_random(&seed) & 0xFF) / 255.f;
+
+		particle->velocity.i = 0.05f * fall * (real)((long)(particle_index % 7) - 3) / 3.f;
+		particle->velocity.j = 0.05f * fall * (real)((long)(particle_index % 5) - 2) / 2.f;
+		particle->velocity.k = -fall * jitter;
+		point_from_line3d(&particle->position, &particle->velocity, system->time_delta_sec, &particle->position);
+		weather_particle_system_wrap_point(type->box_width, &particle->position, &particle->position);
+		return;
+	}
+#endif
 	{
 		unsigned long seed = particle_index;
 

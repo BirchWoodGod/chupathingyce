@@ -654,6 +654,34 @@ static void first_person_weapon_draw_hand(
 					{
 						model_effect.type= _render_model_effect_type_none;
 					}
+#ifdef HALO_LINUX
+					/* (port) a Halo 2 biped's overshield in first person
+					(render_objects.c's; its first-person shader the same but
+					for keeping its brightness under the camouflage) */
+					if (unit->object.shield_vitality>1.0f && !getenv("HALO_H2_NO_FP_OVERSHIELD"))
+					{
+						extern long h2_bipeds_overshield_shader(long definition_index);
+						extern void h2_bipeds_overshield_colour(float amount, float colour[3]);
+						static real_rgb_color fp_overshield_colors[4];
+						static real fp_overshield_values[4];
+						long shader_index= h2_bipeds_overshield_shader(unit->definition_index);
+
+						if (shader_index!=NONE)
+						{
+							float colour[3];
+
+							h2_bipeds_overshield_colour((unit->object.shield_vitality-1.0f)*0.5f, colour);
+							fp_overshield_colors[0].red= colour[0];
+							fp_overshield_colors[0].green= colour[1];
+							fp_overshield_colors[0].blue= colour[2];
+							fp_overshield_values[0]= 1.0f;
+							model_effect.modifier_shader= shader_definition_get(shader_index);
+							/* (the reserved render_animation: its colours then its values) */
+							((real_rgb_color const **)model_effect.reserved0020)[0]= fp_overshield_colors;
+							((real const **)model_effect.reserved0020)[1]= fp_overshield_values;
+						}
+					}
+#endif
 
 					if (first_person_weapon->weapon_node_remapping_table_valid &&
 						FIRST_PERSON_MODEL(weapon_definition)!=NONE)

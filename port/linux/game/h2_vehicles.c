@@ -558,6 +558,8 @@ struct h2v_vehicle
 		float maximum_relative_velocity;
 		float entry_radius;         /* (0x98) how near a unit is to enter it (Halo 2's 1.25..2; this engine's 1) */
 		unsigned long flags;
+		char camera_marker[32];     /* (0x60, as h2w_name writes it) its camera's marker */
+		float camera_pitch[2];      /* (0x6C, 0x70) its camera's pitch range */
 	} seats[16];
 	/* (its sliding: maximum left and right slide, acceleration and
 	deceleration, a Ghost's strafe) */
@@ -2270,6 +2272,10 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 							v->seats[v->seat_count].marker[0] = 0;
 						v->seats[v->seat_count].flags = h2_cache_read32(cache, at);
 						v->seats[v->seat_count].entry_radius = h2w_read_real(cache, at + 0x98);
+						h2w_name(cache, h2_cache_read32(cache, at + 0x60), v->seats[v->seat_count].camera_marker,
+							sizeof(v->seats[0].camera_marker));
+						v->seats[v->seat_count].camera_pitch[0] = h2w_read_real(cache, at + 0x6C);
+						v->seats[v->seat_count].camera_pitch[1] = h2w_read_real(cache, at + 0x70);
 						if (getenv("HALO_H2_DEBUG"))
 							platform_log("h2 vehicles: %s seat %s: flags %lx, entry radius %.2f, maximum relative velocity %.2f", v->name,
 								v->seats[v->seat_count].label, v->seats[v->seat_count].flags, v->seats[v->seat_count].entry_radius,
@@ -3096,6 +3102,29 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			seats[count].seat_huds.count = 0;
 			seats[count].seat_huds.address = 0;
 			seats[count].built_in_actor_reference.index = NONE;
+			/* (its camera Halo 2's seat's marker and pitch range, where the
+			model has the marker - the Shadow gunner's creep_g_camera, above
+			the turret: the stand-in Ghost driver's camera put it inside the
+			hull) */
+			for (k = 0; k < v->seat_count && strcmp(v->seats[k].label, n->h2); k++)
+				;
+			if (k < v->seat_count && v->seats[k].camera_marker[0])
+			{
+				float place[3];
+
+				if (h2v_marker_place(&v->model, v->seats[k].camera_marker, place))
+				{
+					snprintf(seats[count].camera.marker_name, sizeof(seats[count].camera.marker_name), "%s", v->seats[k].camera_marker);
+					if (v->seats[k].camera_pitch[1] > v->seats[k].camera_pitch[0])
+					{
+						seats[count].camera.pitch_minimum = v->seats[k].camera_pitch[0];
+						seats[count].camera.pitch_maximum = v->seats[k].camera_pitch[1];
+					}
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 vehicles: %s seat %s: camera '%s' %s", v->name, n->h2, v->seats[k].camera_marker,
+						seats[count].camera.marker_name[0] && !strcmp(seats[count].camera.marker_name, v->seats[k].camera_marker) ? "used" : "not on the model");
+			}
 			count++;
 		}
 	}
@@ -3451,7 +3480,7 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 
 				if (r->b.failed || !field || !collision_convert(build, r, temporary, bsp + 4, 0))
 					return FALSE;
-				if (collision_merge(r, field - r->link, temporary))
+				if (collision_merge_tail(r, field - r->link, temporary))
 					platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' merged into its first", v->name, n, name);
 				else
 					platform_log("h2 vehicles: %s: collision BSP %ld of node '%s' left out (it could not be merged)", v->name, n, name);
@@ -3793,6 +3822,29 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		the boost power (vehicles.c: mode 13, the one the enum leaves free), a third function
 		passes it out (c_out) beside the kit's two, and the shader fades by c_out
 		(h2_level.c); HALO_H2_GHOST_GLOW_ALWAYS keeps the old steady glow */
+		if (getenv("HALO_H2_DEBUG_FUNCTIONS"))
+		{
+			short const *um = (short const *)region_at(r, root + offsetof(struct unit_definition, unit.function_modes));
+			short const *om = (short const *)region_at(r, root + offsetof(struct unit_definition, object.function_modes));
+
+			platform_log("h2 vehicles: %s (%s): object in %d %d %d %d, unit in %d %d %d %d, vehicle in %d %d %d %d, %ld functions", v->name,
+				h2v_kinds[v->kind].base, om[0], om[1], om[2], om[3], um[0], um[1], um[2], um[3],
+				read16(region_at(r, root + 0x31C)), read16(region_at(r, root + 0x31E)), read16(region_at(r, root + 0x320)),
+				read16(region_at(r, root + 0x322)), (long)read32(region_at(r, root + offsetof(struct unit_definition, object.functions))));
+			{
+				long count = (long)read32(region_at(r, root + offsetof(struct unit_definition, object.functions))), q;
+				unsigned long old = read32(region_at(r, root + offsetof(struct unit_definition, object.functions) + 4));
+
+				for (q = 0; q < count && old; q++)
+				{
+					struct object_function_definition const *f = (struct object_function_definition const *)region_at(r, old - r->link +
+						(unsigned long)q * sizeof(struct object_function_definition));
+
+					platform_log("h2 vehicles: %s: function %ld: flags %lx type %d input %d period %.2f bounds %.2f %.2f usage %s", v->name, q,
+						f->flags, f->function_type, f->scale_function_by_function_index, f->period, f->lower_bound, f->upper_bound, f->usage);
+				}
+			}
+		}
 		if ((!strncmp(v->name, "ghost", 5) || v->physics.boost_peak_power > 1.0f) && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
 		{
 			unsigned long old = read32(region_at(r, root + offsetof(struct unit_definition, object.functions) + 4));

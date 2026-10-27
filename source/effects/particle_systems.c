@@ -1874,3 +1874,22 @@ void particle_systems_render(
 
 	return;
 }
+
+#ifdef HALO_LINUX
+void platform_log(const char *format, ...);
+
+/* (main.c's @particles) the live particle systems, by their tag, logged */
+void halo_particle_systems_census(void)
+{
+	long index;
+
+	if (!particle_systems || !particle_systems->valid)
+		return;
+	for (index = data_next_index(particle_systems, NONE); index != NONE; index = data_next_index(particle_systems, index))
+	{
+		struct particle_system_datum *system = (struct particle_system_datum *)datum_get(particle_systems, index);
+
+		platform_log("particles: system %s on object %08lx", tag_get_name(system->definition_index), (unsigned long)system->object_index);
+	}
+}
+#endif

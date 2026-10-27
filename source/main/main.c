@@ -4647,6 +4647,8 @@ void platform_log(const char *format, ...);
 char halo_screenshot_name[64];
 
 static void main_test_camera(char const *arguments);
+/* (@biped's last biped made, @bipedcam's) */
+static long main_test_biped = NONE;
 static void main_test_field_of_view(void);
 static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
@@ -4904,6 +4906,15 @@ static void main_test_commands_update(
 
 			hs_runtime_log_threads();
 		}
+		/* "@particles": the live particles counted by tag (particles.c) */
+		else if (!strcmp(commands[index].command, "@particles"))
+		{
+			void halo_particles_census(void);
+			void halo_particle_systems_census(void);
+
+			halo_particles_census();
+			halo_particle_systems_census();
+		}
 		else if (!strcmp(commands[index].command, "@census"))
 		{
 			static char const *const type_names[NUMBER_OF_OBJECT_TYPES] = { "biped", "vehicle", "weapon", "equipment",
@@ -4934,8 +4945,9 @@ static void main_test_commands_update(
 		/* (@vstat: each vehicle's place, speed in world units a second,
 		turn rate in degrees a second, uprightness in degrees and body;
 		Halo 2's vehicles' handling and damage tests, h2_vehicles.c) */
-		else if (!strcmp(commands[index].command, "@vstat"))
+		else if (!strcmp(commands[index].command, "@vstat") || !strcmp(commands[index].command, "@vstat!"))
 		{
+			boolean every = commands[index].command[6] == '!';
 			struct object_iterator iterator;
 			struct object_datum *object;
 
@@ -4946,7 +4958,7 @@ static void main_test_commands_update(
 				real_vector3d const *w = &object->object.angular_velocity;
 
 				/* (the ones driven, moving, hurt or not upright) */
-				if (((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f && object->object.up.k > 0.95f &&
+				if (!every && ((struct unit_datum *)object)->unit.driver_object_index == NONE && magnitude3d(v) < 0.001f && object->object.up.k > 0.95f &&
 					object->object.body_vitality >= 1.0f && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
 				{
 					continue;
@@ -4958,6 +4970,9 @@ static void main_test_commands_update(
 					(double)RADIANS_TO_DEGREES(acos(PIN(object->object.up.k, -1.0f, 1.0f))), (double)object->object.body_vitality,
 					(double)object->object.maximum_body_vitality,
 					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+				platform_log("vstat %lx functions out %.2f %.2f %.2f %.2f", (unsigned long)iterator.index,
+					(double)object->object.outgoing_function_values[0], (double)object->object.outgoing_function_values[1],
+					(double)object->object.outgoing_function_values[2], (double)object->object.outgoing_function_values[3]);
 			}
 		}
 		/* (@vface: the first local player's view turned the way its
@@ -5495,8 +5510,11 @@ static void main_test_commands_update(
 		entrance of seat `seat` of the nearest vehicle so named, facing it
 		(a seat's action - entering, evicting a friendly rider - tested
 		as a player does it: the action button held next) */
-		else if (!strncmp(commands[index].command, "@seatgo ", 8))
+		else if (!strncmp(commands[index].command, "@seatgo ", 8) || !strncmp(commands[index].command, "@seatin ", 8))
 		{
+			/* ("@seatin name seat": the unit put in that seat, as a script's
+			unit_enter_vehicle) */
+			boolean seat_in = commands[index].command[5] == 'i';
 			extern boolean unit_get_seat_entrance_point(long unit_index, long target_unit_index, short seat_index,
 				real_point3d *entry_position, real_point3d *exit_position, real_point3d *seat_transform);
 			char name[64];
@@ -5525,7 +5543,13 @@ static void main_test_commands_update(
 					}
 				}
 			}
-			if (best != NONE)
+			if (best != NONE && seat_in)
+			{
+				boolean entered = unit_enter_seat(player->unit_index, best, (short)seat);
+
+				platform_log("test command: seatin %08lx seat %d: %s", (unsigned long)best, seat, entered ? "entered" : "not entered");
+			}
+			else if (best != NONE)
 			{
 				real_point3d entry, exit_point;
 
@@ -5677,6 +5701,201 @@ static void main_test_commands_update(
 					}
 					break;
 				}
+			}
+		}
+		/* "@biped name [distance [side [height]]]": one of Halo 2's bipeds
+		made of the level's (h2_biped.c: tag h2\\characters\\<name>_mp\\<name>_mp)
+		made there in front of the first player's unit, facing it, AI-less (a
+		character to look at, hurt and kill: Halo 2's characters' tests);
+		"@bipedhurt N damage": each biped not a player's hit N times by the
+		first damage effect so named, its vitality and death logged */
+		else if (!strncmp(commands[index].command, "@biped ", 7))
+		{
+			char name[48], tag_name[128];
+			float distance = 3.0f, side = 0.0f, height = 0.0f;
+			long definition, viewer_unit = NONE;
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			name[0] = '\0';
+			sscanf(commands[index].command + 7, "%47s %f %f %f", name, &distance, &side, &height);
+			snprintf(tag_name, sizeof(tag_name), "h2\\characters\\%s_mp\\%s_mp", name, name);
+			definition = tag_loaded('bipd', tag_name);
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL && viewer_unit == NONE)
+				viewer_unit = player->unit_index;
+			if (definition != NONE && viewer_unit != NONE)
+			{
+				struct object_placement_data data;
+				struct object_datum *viewer = object_get(viewer_unit);
+				long made;
+
+				real_vector3d forward = viewer->object.forward;
+				int turn;
+
+				object_placement_data_new(&data, definition, NONE);
+				/* (the first of eight ways around the unit, from its facing,
+				whose place is in the map: not in a wall) */
+				for (turn = 0; turn < 8; turn++)
+				{
+					real angle = (real)atan2(viewer->object.forward.j, viewer->object.forward.i) + (real)turn * 0.785398f;
+
+					forward.i = cosine(angle);
+					forward.j = sine(angle);
+					data.position = viewer->object.position;
+					data.position.x += distance * forward.i - side * forward.j;
+					data.position.y += distance * forward.j + side * forward.i;
+					data.position.z += height;
+					if (scenario_leaf_index_from_point(&data.position) != NONE)
+						break;
+				}
+				data.forward.i = -forward.i;
+				data.forward.j = -forward.j;
+				data.forward.k = 0.0f;
+				normalize3d(&data.forward);
+				made = object_new(&data);
+				main_test_biped = made;
+				platform_log("test command: biped %s made %08lx at %.2f %.2f %.2f (body %.1f shield %.1f)", tag_name, (unsigned long)made,
+					data.position.x, data.position.y, data.position.z, made != NONE ? object_get(made)->object.maximum_body_vitality : 0.0f,
+					made != NONE ? object_get(made)->object.maximum_shield_vitality : 0.0f);
+			}
+			else
+				platform_log("test command: biped %s: %s", tag_name, definition == NONE ? "not in the level" : "no player");
+		}
+		/* "@bipedcam distance yaw pitch [height]": the debug camera on the
+		last biped @biped made, as @orbit (yaw 0 in front of it) */
+		else if (!strncmp(commands[index].command, "@bipedcam ", 10))
+		{
+			float distance, yaw, pitch, height = 0.0f;
+
+			if (sscanf(commands[index].command + 10, "%f %f %f %f", &distance, &yaw, &pitch, &height) >= 3 && main_test_biped != NONE &&
+				object_try_and_get_and_verify_type(main_test_biped, _object_mask_biped))
+			{
+				struct object_datum *object = object_get(main_test_biped);
+				real_point3d center = object->object.bounding_sphere_center;
+				real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+				real up = DEGREES_TO_RADIANS(pitch);
+				char text[160];
+
+				center.z += height;
+				snprintf(text, sizeof(text), "%f %f %f %f %f",
+					center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+					center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+				platform_log("test command: bipedcam: biped at %.2f %.2f %.2f (centre %.2f %.2f %.2f, %s), camera %s", object->object.position.x,
+					object->object.position.y, object->object.position.z, center.x, center.y, center.z,
+					TEST_FLAG(object->object.flags, _object_outside_of_map_bit) ? "outside the map" : "in the map", text);
+				main_test_camera(text);
+			}
+			else
+				platform_log("test command: bipedcam: no biped");
+		}
+		/* "@bipedfind text": @bipedcam's biped the first whose tag's name has
+		text in it (one the level or its scripts made) */
+		else if (!strncmp(commands[index].command, "@bipedfind ", 11))
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			main_test_biped = NONE;
+			object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+			while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL && main_test_biped == NONE)
+			{
+				if (strstr(tag_get_name(object->definition_index), commands[index].command + 11))
+					main_test_biped = iterator.index;
+			}
+			platform_log("test command: bipedfind %s: %08lx", commands[index].command + 11, (unsigned long)main_test_biped);
+		}
+		/* "@bipedsay sound[#permutation]": @bipedcam's biped's face says the
+		Halo 2 line (its lip-sync, h2_cinematics.c; not its sound) */
+		else if (!strncmp(commands[index].command, "@bipedsay ", 10))
+		{
+			extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+
+			platform_log("test command: bipedsay %s: %s", commands[index].command + 10,
+				main_test_biped != NONE && h2_cinematics_face_start(main_test_biped, commands[index].command + 10) ? "its face moves" : "no face");
+		}
+		/* "@bipedvariant name": @bipedcam's biped shows its model's variant so
+		named (h2_ai.c) */
+		else if (!strncmp(commands[index].command, "@bipedvariant ", 14))
+		{
+			extern boolean h2_ai_object_variant_named(long object_index, char const *name);
+
+			platform_log("test command: bipedvariant %s: %s", commands[index].command + 14,
+				h2_ai_object_variant_named(main_test_biped, commands[index].command + 14) ? "shown" : "no such variant");
+		}
+		/* "@bipedregion name": @bipedcam's biped's damage region of that name
+		destroyed, as its damage would (its "~damaged" permutation shown) */
+		else if (!strncmp(commands[index].command, "@bipedregion ", 13))
+		{
+			extern void object_destroy_region_test(long object_index, short region_index);
+			struct object_datum *object = main_test_biped != NONE ? object_try_and_get(main_test_biped) : NULL;
+			long collision = object ? object_definition_get(object->definition_index)->object.collision_model.index : NONE;
+			short r, found = NONE;
+
+			if (collision != NONE)
+			{
+				struct collision_model *model = collision_model_definition_get(collision);
+
+				for (r = 0; r < MIN(model->resistance.regions.count, MAXIMUM_REGIONS_PER_OBJECT) && found == NONE; r++)
+				{
+					if (!strcmp((char const *)model->resistance.regions.address + 0x54 * r, commands[index].command + 13))
+						found = r;
+				}
+			}
+			if (found != NONE)
+				object_destroy_region_test(main_test_biped, found);
+			platform_log("test command: bipedregion %s: %s", commands[index].command + 13, found != NONE ? "destroyed" : "no such region");
+		}
+		/* "@bipedgone": the last biped @biped made deleted */
+		else if (!strcmp(commands[index].command, "@bipedgone"))
+		{
+			if (main_test_biped != NONE && object_try_and_get_and_verify_type(main_test_biped, _object_mask_biped))
+				object_delete(main_test_biped);
+			main_test_biped = NONE;
+		}
+		else if (!strncmp(commands[index].command, "@bipedhurt ", 11))
+		{
+			extern void hs_damage_object(long damage_effect_index, long object_index);
+			long times = 0, definition_index = NONE, tag_index;
+			char name[64];
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			name[0] = '\0';
+			if (sscanf(commands[index].command + 11, "%ld %63[^;]", &times, name) == 2)
+			{
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (strstr(tag_get_name(tag_index), name))
+						definition_index = tag_index;
+				}
+			}
+			if (definition_index == NONE)
+			{
+				long logged = 0;
+
+				tag_iterator_new(&tags, 'jpt!');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && logged++ < 400)
+					platform_log("test command: bipedhurt: no %s; there is %s", name, tag_get_name(tag_index));
+			}
+			object_iterator_new(&iterator, FLAG(_object_type_biped), 0);
+			while (definition_index != NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+			{
+				long k;
+				real body, shield;
+
+				if (((struct unit_datum *)object)->unit.player_index != NONE)
+					continue;
+				body = object->object.body_vitality;
+				shield = object->object.shield_vitality;
+				for (k = 0; k < times; k++)
+					hs_damage_object(definition_index, iterator.index);
+				platform_log("test command: biped %s hit %ld x %s: body %.3f -> %.3f (of %.1f) shield %.3f -> %.3f (of %.1f)%s",
+					tag_get_name(object->definition_index), times, tag_get_name(definition_index), body, object->object.body_vitality,
+					object->object.maximum_body_vitality, shield, object->object.shield_vitality, object->object.maximum_shield_vitality,
+					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
 			}
 		}
 		/* "@front P Q distance [side [height]]": player Q's unit stands
@@ -6112,12 +6331,25 @@ static void main_test_commands_update(
 			}
 			if (name[0])
 			{
+				/* (a Halo 2 level's own weapon first - h2\\weapons\\needler -, else
+				the first so named: the kit's stand-in weapons\\needler\\needler has
+				no models there, an empty first person) */
 				tag_iterator_new(&tags, 'weap');
-				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				while ((tag_index = tag_iterator_next(&tags)) != NONE)
 				{
 					if (strstr(tag_get_name(tag_index), name))
-						definition_index = tag_index;
+					{
+						if (!strncmp(tag_get_name(tag_index), "h2\\", 3))
+						{
+							definition_index = tag_index;
+							break;
+						}
+						if (definition_index == NONE)
+							definition_index = tag_index;
+					}
 				}
+				if (definition_index != NONE)
+					platform_log("test command: weapon %s", tag_get_name(definition_index));
 			}
 			data_iterator_new(&iterator, player_data);
 			while (definition_index != NONE && (player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
@@ -6171,7 +6403,32 @@ static void main_test_commands_update(
 			long tag_index, definition_index = NONE;
 			struct tag_iterator tags;
 
-			if (sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
+			/* ("@effect name ahead D [up]": where the first local player's
+			view meets the world within D world units (else D along it), up
+			above that) */
+			float ahead = 0.0f, up = 0.0f;
+			boolean on_ground = sscanf(commands[index].command + 8, "%95s ahead %f %f", name, &ahead, &up) >= 2;
+
+			if (on_ground)
+			{
+				struct observer_result const *camera = observer_get_camera(0);
+				real_vector3d ray;
+				struct collision_result collision;
+				real reach = ahead;
+
+				ray.i = camera->forward.i * ahead;
+				ray.j = camera->forward.j * ahead;
+				ray.k = camera->forward.k * ahead;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+					&camera->position, &ray, NONE, &collision))
+				{
+					reach = ahead * collision.t - 0.05f;
+				}
+				x = camera->position.x + camera->forward.i * reach;
+				y = camera->position.y + camera->forward.j * reach;
+				z = camera->position.z + camera->forward.k * reach + up;
+			}
+			if (on_ground || sscanf(commands[index].command + 8, "%95s %f %f %f %f %f", name, &x, &y, &z, &yaw, &pitch) >= 4)
 			{
 				char *plus;
 
@@ -6330,6 +6587,25 @@ static void main_test_commands_update(
 		whose name has `name` in it, on its body's first material (or its
 		head's), and how many it took (Halo 2's damage model: h2_damage.c);
 		@vitals: each biped's shield and body */
+		else if (!strcmp(commands[index].command, "@weapons"))
+		{
+			/* (harness) the local player's unit's weapons, by tag */
+			long player_index = local_player_get_player_index(0), k;
+
+			if (player_index != NONE && player_get(player_index)->unit_index != NONE)
+			{
+				struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
+
+				platform_log("weapons: unit %s, current %d", tag_get_name(object_get(player_get(player_index)->unit_index)->definition_index), unit->unit.current_weapon_index);
+				for (k = 0; k < MAXIMUM_WEAPONS_PER_UNIT; k++)
+				{
+					if (unit->unit.weapon_object_indices[k] != NONE)
+						platform_log("weapons: %ld %s", k, tag_get_name(object_get(unit->unit.weapon_object_indices[k])->definition_index));
+				}
+			}
+			else
+				platform_log("weapons: no player unit");
+		}
 		else if (!strncmp(commands[index].command, "@pain ", 6) || !strcmp(commands[index].command, "@vitals"))
 		{
 			boolean vitals = commands[index].command[1] == 'v';

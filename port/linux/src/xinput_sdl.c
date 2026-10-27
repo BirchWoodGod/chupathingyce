@@ -865,7 +865,8 @@ none, "level" none until a level (not the main menu) has run three
 seconds' frames, its hold and pause counted from then (a map's load takes
 as long as it takes), "carnage" none until a multiplayer game's Halo 3
 carnage report is up (port/linux/game/carnage_report.c: a game's end comes
-when it comes), "until/TEXT" none until the screen open is one whose tag's
+when it comes), "postgame" none until a game's classic scores are shown
+after its end, "until/TEXT" none until the screen open is one whose tag's
 name has TEXT in it (a message box: "until/dlg\error"), and "@name" none,
 the next frame saved as name.bmp
 (HALO_SCREENSHOT_DIR, as HALO_TEST_COMMANDS' @shot). halo.log says each
@@ -878,6 +879,8 @@ static struct
 	Uint64 started;
 	/* (the "until/" step whose screen was open: going on) */
 	int until_index;
+	/* (the step's press given to a poll) */
+	int seen_down;
 	struct
 	{
 		char name[48];
@@ -1069,6 +1072,18 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 				return;
 			}
 		}
+		/* ("postgame": until a game is over, its scores shown - the classic
+		report, where the host's A starts the lobby again) */
+		if (!strcmp(test_pad.steps[test_pad.index].name, "postgame"))
+		{
+			extern unsigned char game_engine_showing_postgame(void);
+
+			if (!game_engine_showing_postgame())
+			{
+				test_pad.started = now;
+				return;
+			}
+		}
 		/* ("carnage": until the carnage report is up) */
 		if (!strcmp(test_pad.steps[test_pad.index].name, "carnage"))
 		{
@@ -1082,8 +1097,20 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 		}
 		elapsed = now - test_pad.started;
 
+		/* (a press with buttons seen by one poll at least, however long the
+		frames - a slow build's 100-800 ms ones missed a 150 ms press, as a
+		player's tap never is -, and released at the next poll once its hold
+		is over: never seen held two frames apart, a menu's repeat) */
+		if (elapsed >= test_pad.steps[test_pad.index].hold_ms && !test_pad.seen_down &&
+			(test_pad.steps[test_pad.index].buttons || test_pad.steps[test_pad.index].digital ||
+			test_pad.steps[test_pad.index].sticks))
+		{
+			test_pad.started = now - test_pad.steps[test_pad.index].hold_ms + 1;
+			elapsed = test_pad.steps[test_pad.index].hold_ms - 1;
+		}
 		if (elapsed < test_pad.steps[test_pad.index].hold_ms)
 		{
+			test_pad.seen_down = 1;
 			for (analog = 0; analog < 8; analog++)
 			{
 				if (test_pad.steps[test_pad.index].buttons & (1 << analog))
@@ -1108,6 +1135,7 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 			return;
 		test_pad.started += test_pad.steps[test_pad.index].hold_ms + test_pad.steps[test_pad.index].pause_ms;
 		test_pad.index++;
+		test_pad.seen_down = 0;
 		if (test_pad.index < test_pad.count)
 			test_pad_step_begin();
 		else

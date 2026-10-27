@@ -455,6 +455,39 @@ static void rasterizer_active_camouflage_copy_screen(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port: render_particles' Halo 2 distortion particles - h2_particle_styles.c
+holds the fragment program's setter) */
+extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+
+boolean rasterizer_distortion_available(
+	void)
+{
+	return halo_custom_fragment_program != NULL &&
+		global_window_parameters.rasterizer_target == _rasterizer_target_render_primary;
+}
+
+boolean rasterizer_distortion_copy_screen(
+	void)
+{
+	if (!rasterizer_distortion_available())
+		return FALSE;
+	rasterizer_active_camouflage_copy_screen();
+	return TRUE;
+}
+
+void rasterizer_distortion_set_texture(
+	short stage)
+{
+	rasterizer_set_target_as_texture(stage, _rasterizer_target_render_secondary, 0);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MIPFILTER, D3DTEXF_POINT);
+}
+#endif
+
 void rasterizer_active_camouflage_cache_primary_render_target(
 	void)
 {

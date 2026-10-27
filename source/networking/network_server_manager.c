@@ -877,6 +877,51 @@ start, or joining the game in progress) gets the host's game update every
 tick; after that once a second (network_game_server_update_ticks) */
 static long network_game_server_frequent_updates_until[MAXIMUM_NETWORK_MACHINE_COUNT];
 
+#ifdef HALO_LINUX
+/* port: a start asked for (the host's start at once, a player's A) while the
+lobby may not count down - a machine joined that has no player yet: a
+joiner still making a Halo 2 level from its MCC map, or precaching a large
+one - is kept, and the countdown begins once every machine has its player
+(network_game_server_idle_pregame_tasks); the Xbox game dropped it, and the
+lobby waited for another press that a scripted start never gave. Let go
+with a stop, and with the start of a game */
+static short network_game_server_start_pending = NONE;
+#endif
+
+#ifdef HALO_LINUX
+/* port: (tests, test builds) a hostile host's map as the game settings send
+it: HALO_TEST_HOST_MAP_NAME the map's name (a path, a long name),
+HALO_TEST_HOST_MAP_VERSION its identity (0: none) - the joiners must refuse
+them (run_netns_online_test.sh h2hostile). The host's own game is not
+played on them */
+static void network_game_server_test_hostile_map(
+	struct network_game_server *server)
+{
+#ifndef HALO_RELEASE
+	char const *name = getenv("HALO_TEST_HOST_MAP_NAME");
+	char const *version = getenv("HALO_TEST_HOST_MAP_VERSION");
+
+	/* (a hostile name once another machine has joined, with its next
+	settings: before, the game's code record named it, and no joiner found
+	the game to be told it) */
+	if (name && name[0] && network_game_server_get_client_machine_count(server) < 2)
+		name = NULL;
+	if (name && name[0])
+	{
+		csstrncpy(server->game.map.name, name, NETWORK_GAME_MAP_NAME_LENGTH - 1);
+		server->game.map.name[NETWORK_GAME_MAP_NAME_LENGTH - 1] = 0;
+	}
+	if (version && version[0])
+		server->game.map.version = (long)strtoul(version, NULL, 0);
+	if ((name && name[0]) || (version && version[0]))
+		network_event("test: the game settings name the map '%s', identity 0x%08lX (a hostile host's)",
+			server->game.map.name, (unsigned long)server->game.map.version);
+#else
+	(void)server;
+#endif
+}
+#endif
+
 /* port: the client machines that have slowed this countdown (once each:
 network_game_server_client_machine_may_slow_countdown) */
 static boolean network_game_server_countdown_slowed[MAXIMUM_NETWORK_MACHINE_COUNT];
@@ -938,10 +983,39 @@ static unsigned long network_game_server_client_machine_join_times[MAXIMUM_NETWO
 enum
 {
 	NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT = 15 * MILLISECONDS_PER_SECOND,
+	/* (port) ... and one that has not precached the game's Halo 2 level:
+	making it from its MCC map as it joins, its game stopped meanwhile -
+	a minute or two on a Vita (network_game_server_playerless_timeout) */
+	NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT = 180 * MILLISECONDS_PER_SECOND,
 	/* the connections of one address that have not joined yet a server
 	takes (network_game_server_add_new_client) */
 	MAXIMUM_WAITING_CONNECTIONS_PER_ADDRESS = 2,
 };
+
+/* port: how long a machine in the lobby may go without a player: one that
+has not precached the game's Halo 2 level yet longer (it makes the level from
+its own MCC map as it joins, and the joiner's game stops meanwhile: 50 s on a
+PC test build held as long as a Vita's, run_netns_online_test.sh h2latestart);
+any other the Xbox's */
+static unsigned long network_game_server_playerless_timeout(
+	struct network_game_server *server,
+	struct network_game_server_client_machine *machine)
+{
+#ifdef HALO_LINUX
+	boolean custom_edition_maps_h2_level(char const *level_name);
+
+	if (!TEST_FLAG(machine->flags, _network_client_machine_precached_bit) &&
+		custom_edition_maps_h2_level(server->game.map.name))
+	{
+		return NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT;
+	}
+#else
+	(void)server;
+	(void)machine;
+#endif
+	return NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT;
+}
+
 
 /* port: the players added to the game in progress from each client
 machine's address (a machine joins from one address, and joining again
@@ -1556,6 +1630,8 @@ void network_game_server_dispose(
 #ifdef HALO_LINUX
 	/* port: no longer choosing a map (its held joins go with it) */
 	network_game_server_map_pending_server = NULL;
+	/* (nor a start kept for it) */
+	network_game_server_start_pending = NONE;
 #endif
 	/* port: a won co-op round's next level belongs to this server alone */
 	network_game_server_cooperative_next_map[0] = 0;
@@ -2099,6 +2175,9 @@ boolean network_game_server_start_network_game(
 
 	match_assert(NETWORK_SERVER_MANAGER_FILE, 0x2DE, server);
 
+#ifdef HALO_LINUX
+	network_game_server_start_pending = NONE;
+#endif
 	if (server->sent_start_game_message == FALSE)
 	{
 		struct message_server_begin_game begin_game = { 0 };
@@ -2451,6 +2530,17 @@ boolean network_game_server_accept_client_machine_into_game(
 					"server added machine @ %s to the game at machine index #%d",
 					transport_address_to_string(&address),
 					machine_index);
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+				/* port: (tests) a hostile host's map name in the settings
+				this machine is accepted with (network_game_server_test_hostile_map) */
+				if (machine_index > 0 && getenv("HALO_TEST_HOST_MAP_NAME") && getenv("HALO_TEST_HOST_MAP_NAME")[0])
+				{
+					csstrncpy(server->game.map.name, getenv("HALO_TEST_HOST_MAP_NAME"), NETWORK_GAME_MAP_NAME_LENGTH - 1);
+					server->game.map.name[NETWORK_GAME_MAP_NAME_LENGTH - 1] = 0;
+					network_event("test: the game settings name the map '%s' as machine #%d joins (a hostile host's)",
+						server->game.map.name, machine_index);
+				}
+#endif
 
 				SET_FLAG(
 					machine->flags,
@@ -4252,6 +4342,7 @@ void network_game_server_change_map_name(
 	theirs with (port/linux/game/custom_edition_maps.c); 0, as January sent,
 	for the Xbox levels */
 	server->game.map.version = (long)custom_edition_maps_network_identity(server->game.map.name);
+	network_game_server_test_hostile_map(server);
 #endif
 
 	if (!network_game_server_send_game_data_pregame(server))
@@ -4650,6 +4741,20 @@ void network_game_server_update_countdown(
 	match_assert(NETWORK_SERVER_MANAGER_FILE, 0x66E,
 		server && server->state == _network_game_server_state_pregame);
 
+#ifdef HALO_LINUX
+	if (countdown_event == _network_game_server_countdown_event_stop)
+		network_game_server_start_pending = NONE;
+	else if (!server->countdown_state.active && !server->countdown_state.paused && !server_ok_to_countdown(server) &&
+		(countdown_event == _network_game_server_countdown_event_start_immediately ||
+			countdown_event == _network_game_server_countdown_event_player_joined))
+	{
+		if (network_game_server_start_pending != countdown_event)
+			network_event("a start asked for while a machine has no player yet: kept until it has one");
+		/* (the host's start at once outranks an A) */
+		if (network_game_server_start_pending != _network_game_server_countdown_event_start_immediately)
+			network_game_server_start_pending = countdown_event;
+	}
+#endif
 	if (server->countdown_state.paused == FALSE)
 	{
 		boolean ok_to_countdown = server_ok_to_countdown(server);
@@ -6051,6 +6156,7 @@ static boolean network_game_server_setup_game_from_playlist(
 		server->game.name[NETWORK_GAME_NAME_LENGTH - 1] = L'\0';
 #ifdef HALO_LINUX
 		server->game.map.version = (long)custom_edition_maps_network_identity(server->game.map.name);
+		network_game_server_test_hostile_map(server);
 #else
 		server->game.map.version = 0;
 #endif
@@ -6584,7 +6690,7 @@ static boolean network_game_server_idle_pregame_tasks(
 #endif
 				(!network_game_has_free_player_slot(&server->game) ||
 					system_milliseconds() - network_game_server_client_machine_join_times[client_machine->machine_index] >
-						NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT))
+						network_game_server_playerless_timeout(server, client_machine)))
 			{
 				network_game_server_refuse_late_joiner(server, client_machine,
 					network_game_has_free_player_slot(&server->game) ? _rejection_code_game_is_closed :
@@ -6592,6 +6698,28 @@ static boolean network_game_server_idle_pregame_tasks(
 			}
 		}
 
+#ifdef HALO_LINUX
+#ifndef HALO_RELEASE
+		/* port: (tests) a hostile host's map name, once a joiner is in */
+		if (getenv("HALO_TEST_HOST_MAP_NAME") && strcmp(server->game.map.name, getenv("HALO_TEST_HOST_MAP_NAME")) &&
+			network_game_server_get_client_machine_count(server) > 1)
+		{
+			network_game_server_test_hostile_map(server);
+			network_game_server_send_game_data_pregame(server);
+		}
+#endif
+		/* port: a start kept while a machine had no player (above): begun
+		once every machine has one */
+		if (network_game_server_start_pending != NONE && !server->countdown_state.active &&
+			!server->countdown_state.paused && server_ok_to_countdown(server))
+		{
+			short pending = network_game_server_start_pending;
+
+			network_game_server_start_pending = NONE;
+			network_event("every machine has its player: the start kept begins");
+			network_game_server_update_countdown(server, pending);
+		}
+#endif
 		/* port: co-op hosted from the campaign's menus starts once the
 		first other player is in, with no one pressing A (the lobby's own
 		countdown: the host's A shortens it, and it stops if the others

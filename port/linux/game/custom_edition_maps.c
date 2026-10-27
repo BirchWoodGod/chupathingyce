@@ -1461,7 +1461,7 @@ static boolean halo2_level_map(
 	char file[300];
 	short format;
 
-	if (!name || !name[0])
+	if (!name || !name[0] || !h2_level_name_plain(name))
 		return FALSE;
 	snprintf(file, sizeof(file), "%s%s.map", cache_files_map_directory(), name);
 	format = map_format_of_file(file);
@@ -1529,6 +1529,46 @@ static boolean other_game_map(
 	return format != _map_format_unknown && format != _map_format_halo1;
 }
 
+/* (p2p_lobby.c's map titles, the browser's rows: a listing's map, a
+peer's words) a Halo 2 level's own title, when the name is a plain file
+name (halo2_level_map: never a path) of a Halo 2 map in this machine's maps
+folder; else NULL */
+static const char *halo2_listing_map_title(
+	const char *leaf)
+{
+	char const *title;
+
+	if (!halo2_level_map(leaf))
+	{
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("custom maps: listing map '%s': not a Halo 2 map here", leaf ? leaf : "");
+		return NULL;
+	}
+	title = custom_edition_maps_level_title(leaf);
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("custom maps: listing map '%s': %s", leaf, title ? title : "(none)");
+	return title && title != leaf && strcmp(title, leaf) ? title : NULL;
+}
+
+/* (the browser's rows: a Halo 2 level's own title, p2p_lobby.c's hook -
+set before the game starts: a joiner from Halo 2's menu browses before the
+maps folder's list is ever looked at) */
+extern const char *(*p2p_lobby_map_title_hook)(const char *leaf);
+
+__attribute__((constructor)) static void halo2_listing_map_title_hook_set(
+	void)
+{
+	p2p_lobby_map_title_hook = halo2_listing_map_title;
+}
+
+/* whether a level's name is a Halo 2 level's this machine makes from its
+own MCC map (the server's patience with a joiner making it) */
+boolean custom_edition_maps_h2_level(
+	char const *level_name)
+{
+	return level_name && halo2_level_map(tag_name_strip_path(level_name));
+}
+
 boolean custom_edition_maps_h2_level_differs(
 	char const *level_name,
 	unsigned long host_identity)
@@ -1539,14 +1579,22 @@ boolean custom_edition_maps_h2_level_differs(
 	if (!halo2_level_map(name))
 		return FALSE;
 	identity = h2_level_network_identity(cache_files_map_directory(), name);
-	if (host_identity && identity != host_identity)
+	/* (a host that names no level - none of this project's builds that
+	play Halo 2 levels, which all send it -: never played on its word, its
+	objects' tags may be another level's) */
+	if (!host_identity)
+	{
+		error(_error_silent, "custom maps: the host plays the Halo 2 level '%s' without saying which: refused", name);
+		return TRUE;
+	}
+	if (identity != host_identity)
 	{
 		error(_error_silent, "custom maps: this machine's Halo 2 level '%s' (0x%08lX) is not the host's (0x%08lX): "
 			"another MCC map, game version or tier", name, identity, host_identity);
 		return TRUE;
 	}
-	error(_error_silent, "custom maps: the host plays the Halo 2 level '%s', made here from this machine's map%s", name,
-		host_identity ? " (the same level)" : " (the host does not say which)");
+	error(_error_silent, "custom maps: the host plays the Halo 2 level '%s', made here from this machine's map (the same level)",
+		name);
 	return FALSE;
 }
 
@@ -1793,6 +1841,7 @@ boolean custom_edition_maps_is_xbox_level(
 void custom_edition_maps_look_again(
 	void)
 {
+
 	custom_edition_maps_globals.looked_for = FALSE;
 	/* (and the Xbox levels' files looked at again: map_checks.c; port: and
 	MCC's folder looked for again, when none was found) */
