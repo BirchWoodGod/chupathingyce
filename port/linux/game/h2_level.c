@@ -171,6 +171,7 @@ struct section
 	unsigned long *packed;       /* normal, binormal, tangent each */
 	float *lightmap_coordinates; /* 2 each, or NULL */
 	float *incident;             /* (MCC 0x2F) 3 each: toward the light, or NULL (h2_lighting.h) */
+	float *prt;                  /* (a PRT model's) 4 each: its transfer's first four SH coefficients, or NULL (prt_read) */
 	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
 	long index_count;
 	unsigned short *indices;
@@ -396,6 +397,7 @@ struct model_made
 	struct h2_objanim const *anim;  /* (an animated object's: its nodes, h2_objanim.c) */
 	struct model_regions_made *regions;     /* NULL: one region, one permutation */
 	long h2_render_model_plus1;             /* (a level object's) its Halo 2 render model tag + 1, its markers' (model_markers_write) */
+	boolean prt_vertices;                   /* (a PRT model's) its vertices' binormal and tangent its transfer (prt_read) */
 };
 
 /* one of the scenario's objects' definitions (scenery, crates, machines,
@@ -1177,10 +1179,151 @@ H2_ALIGN static void section_free(struct section *s)
 	free(s->packed);
 	free(s->lightmap_coordinates);
 	free(s->incident);
+	free(s->prt);
 	free(s->nodes);
 	free(s->indices);
 	free(s->parts);
 	memset(s, 0, sizeof(*s));
+}
+
+/* a PRT model's per-vertex transfer (Halo 2's precomputed radiance
+transfer, D3DX's compressed form): the render model's PRT info (0x74 -
+SH order, cluster count and PCA vectors per cluster as shorts at 0, 2,
+4; its LODs' section info at 0x14 (0xC each: cluster offset, then a block
+of section index and PCA data offset), the cluster basis at 0x1C (floats:
+each cluster its mean, then its PCA vectors, each order^2 coefficients a
+channel, 3 channels), its PCA data a resource (laid out as a section's
+geometry from 0x0C: reference at 0x34, size 0x38, section size 0x3C,
+resources 0x44) - each vertex its cluster and weights. Each vertex's
+transfer: its cluster's mean plus its weights times the PCA vectors -
+kept here as its first channel's first four coefficients (order 2: the
+constant and the linear terms). NULL if the section has none */
+H2_ALIGN static float *prt_read(struct build *build, unsigned long model, long section, long vertex_count)
+{
+	struct h2_cache *cache = build->cache;
+	long info_count, lod_count, section_count, basis_count, k, n;
+	unsigned long info, lods, section_infos, basis;
+	unsigned char const *p;
+	short order, clusters, pca;
+	unsigned long pca_offset = 0;
+	unsigned char *raw;
+	unsigned long reference, size, section_size, resources;
+	long resource_count;
+	unsigned char const *data = NULL;
+	unsigned long data_size = 0;
+	float *out;
+	boolean found = FALSE;
+
+	if (vertex_count <= 0 || getenv("HALO_H2_NO_PRT_VERTICES") ||
+		!h2_cache_block(cache, model + 0x74, 0x58, &info_count, &info) || info_count < 1 || !(p = h2_cache_at(cache, info, 0x58)))
+	{
+		return NULL;
+	}
+	order = read16(p);
+	clusters = read16(p + 2);
+	pca = read16(p + 4);
+	if (order < 2 || order > 4 || clusters < 1 || pca < 0 || pca > 24 ||
+		!h2_cache_block(cache, info + 0x14, 0xC, &lod_count, &lods) || lod_count < 1 ||
+		!h2_cache_block(cache, info + 0x1C, 4, &basis_count, &basis) ||
+		basis_count < (long)clusters * (pca + 1) * order * order * 3)
+	{
+		return NULL;
+	}
+	/* (its section in the first LOD's: the PCA data's offset) */
+	if (h2_cache_block(cache, lods + 4, 8, &section_count, &section_infos))
+	{
+		for (k = 0; k < section_count && !found; k++)
+		{
+			if (h2_cache_read32(cache, section_infos + 8 * k) == (unsigned long)section)
+			{
+				pca_offset = h2_cache_read32(cache, section_infos + 8 * k + 4);
+				found = TRUE;
+			}
+		}
+	}
+	if (!found)
+		return NULL;
+	reference = h2_cache_read32(cache, info + 0x34);
+	size = h2_cache_read32(cache, info + 0x38);
+	section_size = h2_cache_read32(cache, info + 0x3C);
+	if (h2_cache_is_mcc(cache) && reference != 0xFFFFFFFFUL && !(reference >> 30))
+		reference |= (unsigned long)h2_cache_address_source(cache, info) << 30;
+	if (!size || reference == 0xFFFFFFFFUL || size > H2_SECTION_MAXIMUM_BYTES || section_size > size ||
+		!h2_cache_block(cache, info + 0x44, 16, &resource_count, &resources) || resource_count < 1)
+	{
+		return NULL;
+	}
+	raw = malloc(size);
+	if (!raw || !h2_cache_resource_read(cache, reference, raw, size) || memcmp(raw, "hklb", 4) != 0 || 8 + section_size > size)
+	{
+		free(raw);
+		return NULL;
+	}
+	{
+		unsigned char const *r = h2_cache_at(cache, resources, 16);
+		unsigned long rsize = read32(r + 8), roffset = read32(r + 12), at = 8 + section_size;
+
+		if (roffset <= size - at && rsize <= size - at - roffset)
+			data = raw + at + roffset, data_size = rsize;
+	}
+	if (getenv("HALO_H2_DEBUG_PRT") && data)
+	{
+		char hex[200] = "";
+		unsigned long q;
+
+		for (q = 0; q < 36 && q < data_size; q++)
+			snprintf(hex + strlen(hex), sizeof(hex) - strlen(hex), "%02x%s", data[q], (q % 4) == 3 ? " " : "");
+		platform_log("h2 level: PRT section %ld: order %d, %d clusters, %d PCA vectors, %ld vertices, data %lu bytes at %lu: %s",
+			section, order, clusters, pca, vertex_count, data_size, pca_offset, hex);
+	}
+	out = NULL;
+	{
+		long stride = 4 + 2 * pca, first = pca_offset / (pca + 1), coefficients = (long)order * order;
+		long cluster_size = (long)(pca + 1) * coefficients * 3;
+		long cluster_offset = (long)h2_cache_read32(cache, lods);
+		float const *b = (float const *)h2_cache_at(cache, basis, (unsigned long)basis_count * 4);
+		double sum0 = 0.0;
+
+		if (data && b && (unsigned long)(first + vertex_count) * (unsigned long)stride <= data_size &&
+			(out = malloc((size_t)vertex_count * 4 * sizeof(float))) != NULL)
+		{
+			for (n = 0; n < vertex_count; n++)
+			{
+				unsigned char const *v = data + (unsigned long)(first + n) * (unsigned long)stride;
+				float cluster_value, weights[24];
+				long cluster, j, q;
+
+				memcpy(&cluster_value, v, 4);
+				cluster = (long)(cluster_value + 0.5f) + cluster_offset;
+				for (q = 0; q < pca; q++)
+					weights[q] = (float)read16(v + 4 + 2 * q) / 32767.0f;
+				if (cluster < 0 || cluster >= clusters || (cluster + 1) * cluster_size > basis_count)
+				{
+					for (j = 0; j < 4; j++)
+						out[4 * n + j] = 0.0f;
+					out[4 * n] = 0.282f;
+					continue;
+				}
+				for (j = 0; j < 4; j++)
+				{
+					/* (the first channel's: each vector's coefficients, then the
+					next channel's - the three alike in Halo 2's) */
+					float const *mean = b + cluster * cluster_size;
+					float t = mean[j];
+
+					for (q = 0; q < pca; q++)
+						t += weights[q] * mean[(q + 1) * coefficients * 3 + j];
+					out[4 * n + j] = t;
+				}
+				sum0 += out[4 * n];
+			}
+			if (getenv("HALO_H2_DEBUG_PRT"))
+				platform_log("h2 level: PRT section %ld: %ld vertices, mean DC transfer %.3f, first %.3f %.3f %.3f %.3f", section, vertex_count,
+					sum0 / vertex_count, out[0], out[1], out[2], out[3]);
+		}
+	}
+	free(raw);
+	return out;
 }
 
 /* a cluster's or instance definition's render geometry (geometry: its
@@ -1257,6 +1400,9 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 		unsigned char const *b = buffers[i];
 		unsigned long bs = buffer_sizes[i];
 		long n;
+
+		if (getenv("HALO_H2_DEBUG_BUFFERS"))
+			platform_log("h2 level: section buffer %ld: type %02x stride %d bytes %lu", i, type, descriptors[32 * i + 1], bs);
 
 		if (!b)
 			continue;
@@ -3479,7 +3625,17 @@ H2_ALIGN static long illum_template_find(char const *template_name)
 /* a bitmap's copy times a colour (R G B), 32-bit, made once a bitmap and
 colour: an overlay's tint (decal_letters_red/_blue over decal_letters);
 NONE if it cannot be */
+H2_ALIGN static long tinted_bitmap_made(struct build *build, long tag, unsigned long colour, boolean grey_by_alpha);
+
 H2_ALIGN static long tinted_bitmap(struct build *build, long tag, unsigned long colour)
+{
+	return tinted_bitmap_made(build, tag, colour, FALSE);
+}
+
+/* (grey_by_alpha: Halo 2's decal_simple_double_multiply - the tinted map
+where its alpha is, mid grey (a double multiply's nothing) where not,
+opaque) */
+H2_ALIGN static long tinted_bitmap_made(struct build *build, long tag, unsigned long colour, boolean grey_by_alpha)
 {
 	unsigned short w = 0, h = 0;
 	unsigned char *rgba = image_decoded_alpha(build, tag, &w, &h), *out;
@@ -3487,7 +3643,8 @@ H2_ALIGN static long tinted_bitmap(struct build *build, long tag, unsigned long 
 	char path[256];
 	long i;
 
-	snprintf(path, sizeof(path), "h2\\bitmaps\\%s %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s %06lx%s", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour,
+		grey_by_alpha ? " decal" : "");
 	for (i = 0; i < build->bitmap_count; i++)
 	{
 		if (!strcmp(build->bitmaps[i].path, path))
@@ -3508,6 +3665,15 @@ H2_ALIGN static long tinted_bitmap(struct build *build, long tag, unsigned long 
 		rgba[4 * k + 0] = (unsigned char)(rgba[4 * k + 0] * (colour & 255) / 255);
 		rgba[4 * k + 1] = (unsigned char)(rgba[4 * k + 1] * ((colour >> 8) & 255) / 255);
 		rgba[4 * k + 2] = (unsigned char)(rgba[4 * k + 2] * ((colour >> 16) & 255) / 255);
+		if (grey_by_alpha)
+		{
+			unsigned a = rgba[4 * k + 3];
+			int c;
+
+			for (c = 0; c < 3; c++)
+				rgba[4 * k + c] = (unsigned char)((rgba[4 * k + c] * a + 128 * (255 - a)) / 255);
+			rgba[4 * k + 3] = 255;
+		}
 	}
 	out = malloc(n * 4);
 	if (!out)
@@ -3608,7 +3774,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		/* (its maps in its template's order - the postprocess definition's
 		bitmaps, defaults left out: sky_one_add_illum_detail self_illum_map,
 		detail_map; sky_two_alpha_clouds cloud_map, cloud_mask) */
-		long maps[4], map_count = 0, definition_count, bitmap_count;
+		long maps[4], map_tags[4], map_count = 0, definition_count, bitmap_count;
 		unsigned long definitions, bitmaps;
 
 		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) &&
@@ -3624,6 +3790,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				{
 					continue;
 				}
+				map_tags[map_count] = bitmap;
 				maps[map_count++] = bitmap_for(build, bitmap);
 				if (getenv("HALO_H2_DEBUG"))
 					fprintf(stderr, "h2 level: sky shader map %ld: %s (format %d)\n", map_count - 1, name,
@@ -3683,6 +3850,30 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				over what is behind it; one without alpha simply added) */
 				s->sky_kind = _sky_kind_alpha_env;
 				s->blend = 0 | 0x100;
+				/* (its alpha_blend_color - the second pixel constant: the
+				Derelict sky's green, High Plains' brown city backing, the
+				Earth matte's grey -: its map times it. Its environment and
+				self-illumination terms: no sky shader in the 38 maps has a
+				cube or glow map of its own - nothing to add) */
+				if (strstr(template_name, "sky_one_alpha_env") && !getenv("HALO_H2_SKY_TINT_OLD"))
+				{
+					long definition_count2, constant_count;
+					unsigned long definitions2, constants;
+
+					if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count2, &definitions2) && definition_count2 > 0 &&
+						h2_cache_block(build->cache, definitions2 + 0xC, 4, &constant_count, &constants) && constant_count > 1)
+					{
+						unsigned long colour = h2_cache_read32(build->cache, constants + 4) & 0xFFFFFFUL;
+
+						if (colour != 0xFFFFFFUL)
+						{
+							long tinted = tinted_bitmap(build, map_tags[0], colour);
+
+							if (tinted != NONE)
+								s->bitmap = tinted;
+						}
+					}
+				}
 			}
 		}
 		else
@@ -4664,6 +4855,27 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		}
 		if (s->material.known)
 			shader_material_apply(build, s);
+	}
+	/* (opaque\\decal_simple - Headlong's signs: Halo 2's
+	decal_simple_double_multiply - its map times tint_color (the first pixel
+	constant) where its alpha is, grey where not, a double multiply over
+	the wall; drawn as an opaque base map it was a flat untinted panel) */
+	if (strstr(template_name, "\\opaque\\decal_simple") && diffuse != NONE && !getenv("HALO_H2_DECAL_SIMPLE_OLD"))
+	{
+		long definition_count, constant_count, made;
+		unsigned long definitions, constants, colour = 0xFFFFFFUL;
+
+		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+			h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+			colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
+		made = tinted_bitmap_made(build, diffuse, colour, TRUE);
+		if (made != NONE)
+		{
+			memset(&s->material, 0, sizeof(s->material));
+			s->bitmap = made;
+			s->group = 'schi';
+			s->blend = 2;
+		}
 	}
 	s->rendered = s->bitmap != NONE;
 	/* (a glow's bloom shell Halo 2 fades by the object's health - the fusion
@@ -8374,6 +8586,22 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 			unpack_vector(s->packed[3 * n + 1], binormal);
 			unpack_vector(s->packed[3 * n + 2], tangent);
 			write32(out + 12, compress_model_vector(normal));
+			/* (a PRT model's: its transfer's four coefficients, twice over,
+			in the binormal's and tangent's places - this engine's model
+			vertex shaders read neither; nv2a_vsh.c lights by them) */
+			if (s->prt)
+			{
+				float a[3], b2[3];
+
+				a[0] = 2.0f * s->prt[4 * n];
+				a[1] = 2.0f * s->prt[4 * n + 1];
+				a[2] = 2.0f * s->prt[4 * n + 2];
+				b2[0] = 2.0f * s->prt[4 * n + 3];
+				b2[1] = b2[2] = 0.0f;
+				binormal[0] = a[0], binormal[1] = a[1], binormal[2] = a[2];
+				tangent[0] = b2[0], tangent[1] = b2[1], tangent[2] = b2[2];
+				model->prt_vertices = TRUE;
+			}
 			write32(out + 16, compress_model_vector(binormal));
 			write32(out + 20, compress_model_vector(tangent));
 			/* (texture coordinates over the model's scale, set later: kept
@@ -8535,6 +8763,9 @@ H2_ALIGN static long model_from_render_model(struct build *build, long tag)
 		done[section] = 1;
 		if (!section_read(build, sections + 0x5C * section + 0x10, &s))
 			continue;
+		s.prt = prt_read(build, t.address, section, s.vertex_count);
+		if (s.prt && getenv("HALO_H2_DEBUG_PRT"))
+			platform_log("h2 level: PRT model %s section %d: %ld vertices", h2_cache_tag_name(cache, tag), section, s.vertex_count);
 		if (render_section_prepare(build, t.address, sections + 0x5C * section, &s))
 			model_add_section(build, &s, &model);
 		section_free(&s);
@@ -14706,6 +14937,10 @@ H2_ALIGN static boolean h2_level_build_made(
 					lighting environment - model flags' top bit) */
 					if (sh->material.prt && !getenv("HALO_H2_NO_PRT_LIGHT"))
 						write32(region_at(&tags, root + 0x00), read32(region_at(&tags, root + 0x00)) | 0x80000000UL);
+					/* (and its vertices' own transfer: 0x40000000 - models.c and
+					nv2a_vsh.c light each vertex by it) */
+					if (sh->material.prt && model->prt_vertices && !getenv("HALO_H2_NO_PRT_LIGHT"))
+						write32(region_at(&tags, root + 0x00), read32(region_at(&tags, root + 0x00)) | 0x40000000UL);
 					if (sh->group == 'senv' && shader_soso[part->shader] != NONE)
 						region_reference(&tags, shaders + 0x20 * entry, 'soso', tag_id(soso_first + shader_soso[part->shader]));
 					else
