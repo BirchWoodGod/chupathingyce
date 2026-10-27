@@ -484,6 +484,26 @@ static struct cycle_entry const *next_entry(
 	return &fallback;
 }
 
+/* the lobby's next game a Halo 2 level's: its joins held until its map is
+set (apply_entry), as the menus' Create Game holds them while its host
+chooses the map - meanwhile the lobby is on the map it had (at the start,
+the menus' Halo CE map), and a joiner that cannot play the Halo 2 level was
+let into it, heard its settings, then was refused as the map was set
+(network_server_manager.c's network_game_server_halo2_drop_outsiders).
+Halo CE games are answered as before */
+static void hold_joins_for_halo2(
+	struct network_game_server *server)
+{
+	boolean custom_edition_maps_h2_level(char const *level_name);
+	char path[128];
+
+	if (!server || dedicated.coop)
+		return;
+	level_path(next_entry()->map, path, sizeof(path));
+	if (custom_edition_maps_h2_level(path))
+		network_game_server_port_map_pending(server);
+}
+
 /* sets the lobby's map and gametype (the server's lobby: pregame) */
 static boolean apply_entry(
 	struct cycle_entry const *entry)
@@ -1645,6 +1665,7 @@ void dedicated_server_update(
 		dedicated.lobby_seconds = 0.0f;
 		dedicated.map_checked_seconds = 0.0f;
 		dedicated.back_to_lobby = FALSE;
+		hold_joins_for_halo2(global_network_game_server_get());
 		/* (the settings' password and visibility, as the commands left them:
 		sv_public a co-op game's too, which is otherwise private unless chosen) */
 		p2p_lobby_set_public(config_boolean("network.host_public"));
@@ -1689,6 +1710,7 @@ void dedicated_server_update(
 			dedicated.map_set = FALSE;
 			dedicated.lobby_seconds = 0.0f;
 			dedicated.map_checked_seconds = 0.0f;
+			hold_joins_for_halo2(server);
 			/* (as picking the next game's map does: the scores' map choice
 			holds the countdown) */
 			network_game_server_pause_countdown(server, FALSE);

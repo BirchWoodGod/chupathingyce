@@ -2454,7 +2454,19 @@ void network_test_update(
 				if (global_network_game_server_get() && network_test.local_after > 0.0f)
 					network_game_server_pause_countdown(global_network_game_server_get(), TRUE);
 				if (global_network_game_server_get())
+				{
+					boolean custom_edition_maps_h2_level(char const *level_name);
+
 					platform_log("network test: hosting %s", network_test.map_name);
+					/* (a Halo 2 level's game: open, and its joins held until
+					its map is chosen below, as the menus' Create Game holds
+					them - meanwhile it is the menus' map's, Halo CE's, and a
+					joiner let in heard its lobby, then was refused as the
+					map became the Halo 2 level: run_netns_online_test.sh
+					h2blockers) */
+					if (custom_edition_maps_h2_level(network_test.map_name))
+						network_game_server_port_map_pending(global_network_game_server_get());
+				}
 				else
 				{
 					/* (not hosted: the game's ports taken, by another program
