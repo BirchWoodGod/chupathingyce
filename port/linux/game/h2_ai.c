@@ -1936,6 +1936,7 @@ H2_ALIGN static void nav_read(struct h2_cache *cache);
 static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room);
 static long nav_locate(struct rt_nav const *n, real_point3d const *point);
 H2_ALIGN static void flood_read(struct h2_cache *cache);
+H2_ALIGN static void flood_feign_read(struct h2_cache *cache);
 static void flood_ready(void);
 
 struct rt_command_script
@@ -2042,11 +2043,20 @@ static struct
 	real carrier_spawn_velocity;
 	long carriers_burst, infection_spawned;
 	long flood_infection_biped;
-	struct { long biped, variant; } flood_combat[4];
+	struct { long biped, variant; short kind; } flood_combat[4];
 	short flood_combat_count;
 	long reanimated;
 	real_point3d reanimation_bodies[16];
 	short reanimation_bodies_count;
+	unsigned long unit_spawn_count_offset;
+	/* (the combat forms' feign death: Halo 2's elite and human forms') */
+	struct { real time, chance, repeat; } feign[2];
+	/* (the bodies feigning: up again when due) */
+	struct { long body; long due; long encounter; short squad; long variant; } feigning[16];
+	short feigning_count;
+	long risen[32];
+	short risen_count;
+	long feigns;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -3047,6 +3057,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	frames_read(cache, scenario.address);
 	nav_read(cache);
 	flood_read(cache);
+	flood_feign_read(cache);
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE;
@@ -5677,6 +5688,34 @@ H2_ALIGN static void kills_update(void)
 
 		if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
 			continue;
+		/* (a Flood combat form dying may feign it - Halo 2's feign death
+		chance, its repeat chance once it has got up -: down for its feign
+		death time, then up again, flood_update) */
+		if (unit && unit->object.type == _object_type_biped && rt.flood_combat_count && rt.feigning_count < (short)NUMBEROF(rt.feigning))
+		{
+			short q, r;
+			boolean risen = FALSE;
+
+			for (q = 0; q < rt.flood_combat_count && rt.flood_combat[q].biped != unit->definition_index; q++)
+				;
+			for (r = 0; r < rt.risen_count && !risen; r++)
+				risen = rt.risen[r] == rt.watched[k].unit_index;
+			if (q < rt.flood_combat_count)
+			{
+				real chance = risen ? rt.feign[rt.flood_combat[q].kind].repeat : rt.feign[rt.flood_combat[q].kind].chance;
+
+				if (real_seed_random(get_global_random_seed_address()) < chance)
+				{
+					rt.feigning[rt.feigning_count].body = rt.watched[k].unit_index;
+					rt.feigning[rt.feigning_count].due = game_time_get() +
+						MAX(15, (long)(rt.feign[rt.flood_combat[q].kind].time * 30.0f));
+					rt.feigning[rt.feigning_count].encounter = rt.watched[k].encounter;
+					rt.feigning[rt.feigning_count].squad = rt.watched[k].ce_squad;
+					rt.feigning[rt.feigning_count].variant = rt.flood_combat[q].variant;
+					rt.feigning_count++;
+				}
+			}
+		}
 		/* (a Flood carrier bursts as it dies - Halo 2's "spawn death
 		children on destroy": its body destroyed, its infection forms out,
 		flood_ready) */
@@ -6405,6 +6444,7 @@ static void flood_ready(void)
 		{
 			rt.flood_combat[q].biped = biped;
 			rt.flood_combat[q].variant = tag;
+			rt.flood_combat[q].kind = strstr(name, "floodcombat_elite") ? 0 : 1;
 			rt.flood_combat_count++;
 		}
 	}
@@ -6429,6 +6469,45 @@ static void flood_ready(void)
 death spawn character's reference (the infection form's character), and
 its spawned velocity - searched for, the unit's layout not otherwise read
 here */
+/* (at load, after the carrier's) the combat forms' feign death: Halo 2's
+unit fields before its spawned turret character - feign death threshold,
+time, ..., chance and repeat chance (the kit's order: the spawned actor
+count found in the carrier's tag 8 bytes after that reference, the same
+unit layout in every biped) */
+H2_ALIGN static void flood_feign_read(struct h2_cache *cache)
+{
+	static char const *const bipeds[2] =
+	{
+		"objects\\characters\\floodcombat_elite\\floodcombat_elite", "objects\\characters\\floodcombat_human\\floodcombat_human",
+	};
+	short b;
+
+	for (b = 0; b < 2; b++)
+	{
+		long tag = h2_cache_tag_find(cache, 'bipd', bipeds[b]);
+		struct h2_cache_tag t;
+		unsigned long reference = rt.unit_spawn_count_offset - 8;
+		unsigned char const *p;
+
+		rt.feign[b].chance = 0.0f;
+		if (!rt.unit_spawn_count_offset || tag == NONE || !h2_cache_tag_get(cache, tag, &t) ||
+			!(p = h2_cache_at(cache, t.address + reference - 28, 28)))
+		{
+			continue;
+		}
+		rt.feign[b].time = getf(p + 4);
+		rt.feign[b].chance = getf(p + 20);
+		rt.feign[b].repeat = getf(p + 24);
+		if (!(rt.feign[b].chance >= 0.0f && rt.feign[b].chance <= 1.0f && rt.feign[b].repeat >= 0.0f && rt.feign[b].repeat <= 1.0f &&
+			rt.feign[b].time >= 0.0f && rt.feign[b].time < 30.0f))
+		{
+			rt.feign[b].chance = 0.0f;
+		}
+		platform_log("h2 ai: %s: feign death chance %.2f (again %.2f), down %.1f s", bipeds[b], rt.feign[b].chance, rt.feign[b].repeat,
+			rt.feign[b].time);
+	}
+}
+
 H2_ALIGN static void flood_read(struct h2_cache *cache)
 {
 	long carrier = h2_cache_tag_find(cache, 'bipd', "objects\\characters\\floodcarrier\\floodcarrier");
@@ -6463,6 +6542,7 @@ H2_ALIGN static void flood_read(struct h2_cache *cache)
 		if (p && lower > 0 && upper >= lower && upper < 32 && v > 0.5f && v < 20.0f)
 		{
 			rt.carrier_spawn_velocity = v;
+			rt.unit_spawn_count_offset = offset;
 			break;
 		}
 	}
@@ -6479,6 +6559,55 @@ static void flood_update(void)
 	long infection[16];
 	short infection_count = 0, k;
 
+	/* (the feigning get up when due: a combat form of their own variant
+	where the body lies, the body gone) */
+	for (k = 0; k < rt.feigning_count;)
+	{
+		struct object_datum *body = object_try_and_get(rt.feigning[k].body);
+
+		if (body && game_time_get() < rt.feigning[k].due)
+		{
+			k++;
+			continue;
+		}
+		if (body && TEST_FLAG(body->object.damage_flags, _object_dead_bit) && body->object.type == _object_type_biped &&
+			unit_get(rt.feigning[k].body)->unit.actor_index == NONE && unit_get(rt.feigning[k].body)->unit.swarm_actor_index == NONE)
+		{
+			struct unit_datum *dead = unit_get(rt.feigning[k].body);
+			real_point3d at;
+
+			object_get_origin(rt.feigning[k].body, &at);
+			dead->unit.fake_encounter_index = (short)rt.feigning[k].encounter;
+			dead->unit.fake_squad_index = rt.feigning[k].squad;
+			if (actors_spawn_from_unit(rt.feigning[k].body, rt.feigning[k].variant, 1, 0.0f) > 0)
+			{
+				struct object_iterator newest;
+				struct object_datum *n;
+				long made = NONE;
+
+				object_iterator_new(&newest, FLAG(_object_type_biped), 0);
+				while ((n = object_iterator_next(&newest)) != NULL)
+				{
+					if (n->definition_index == body->definition_index && !TEST_FLAG(n->object.damage_flags, _object_dead_bit) &&
+						distance_squared(&n->object.position, &at) < 2.0f)
+					{
+						made = newest.index;
+					}
+				}
+				if (made != NONE)
+				{
+					object_set_position(made, &at, &body->object.forward, NULL);
+					if (rt.risen_count < (short)NUMBEROF(rt.risen))
+						rt.risen[rt.risen_count++] = made;
+				}
+				object_delete(rt.feigning[k].body);
+				rt.feigns++;
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: a combat form feigning death gets up (%ld so far)", rt.feigns);
+			}
+		}
+		rt.feigning[k] = rt.feigning[--rt.feigning_count];
+	}
 	if (rt.flood_infection_biped == NONE || !rt.flood_combat_count)
 		return;
 	/* (each tick: an infection form with a dead combat form within 12 wu
@@ -6971,6 +7100,8 @@ H2_ALIGN void h2_ai_game_state_reverted(
 		rt.flyers[i].used = FALSE;
 	rt.dropped_count = 0;
 	rt.cargo_count = 0;
+	rt.feigning_count = 0;
+	rt.risen_count = 0;
 	rt.watched_count = 0;
 	rt.last_report_time = 0;
 	platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
@@ -7094,7 +7225,7 @@ H2_ALIGN void h2_ai_update(
 				if (strlen(rt.squads[q].name) == length && !strncmp(rt.squads[q].name, colon + 1, length) && squad_reference(q) != NONE)
 				{
 					ai_scripting_kill(squad_reference(q));
-					platform_log("h2 ai: test kill: %s", rt.squads[q].name);
+					platform_log("h2 ai: test kill: %s (%d watched)", rt.squads[q].name, rt.watched_count);
 				}
 			}
 			at = *end ? end + 1 : end;
