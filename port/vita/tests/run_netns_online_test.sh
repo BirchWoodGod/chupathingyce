@@ -242,18 +242,22 @@
 #            HALO_TEST_HOST_MAP_NAME, HALO_TEST_HOST_MAP_VERSION): the joiner
 #            must refuse each - no file opened or written outside its maps and
 #            t:\h2 folders, no level made under the hostile name, no crash
-#   hostfuzzh2  hostfuzz on a Halo 2 level (HALO_TEST_H2_MAP, coagulation:
+#   hostfuzzh2  hostfuzzjoin on a Halo 2 level (HALO_TEST_H2_MAP, coagulation:
 #            Warthogs, Ghosts, Banshees; the player's MCC maps in
-#            HALO_TEST_DATA), and the joiner a fuzz build too
-#            (HALO_TEST_FUZZ_JOINER: the AddressSanitizer one's precache of
-#            a Halo 2 level outlasted the host's wait; a UBSan one), twinning
-#            one in HALO_TEST_FUZZ_JOIN_RATE (4) of the distributed netcode's
-#            messages its host sends it (HALO_TEST_FUZZ_JOIN_KINDS, 0-255:
-#            mutated twins of the lobby's own packets - its settings - left
-#            the join waiting for a map that was not the game's) (the game's
-#            messages, the distributed netcode's objects, units, seats and
-#            weapons of Halo 2's kinds): neither may have a sanitizer memory
-#            error or crash, and the joiner must play on (not in all)
+#            HALO_TEST_DATA): the host's start at 75 s, once the joiner has
+#            made its level (HALO_TEST_FUZZ_START), no scripted player at its
+#            lobby; the joiner best build/linux/halo-fuzz-ub (the ASan one's
+#            precache of a Halo 2 level outlasted the host's wait) (not in all)
+#   hostfuzzjoin  hostfuzz, and the joiner a fuzz build too
+#            (HALO_TEST_FUZZ_JOINER, the host's by default; build/linux/
+#            halo-fuzz-ub, UBSan alone, loads quicker) twinning one in
+#            HALO_TEST_FUZZ_JOIN_RATE (4) of what its host sends it
+#            (HALO_TEST_FUZZ_JOIN_KINDS, 0-255: the game's messages, the
+#            distributed netcode's objects, units, seats and weapons), on
+#            HALO_TEST_FUZZ_GAME (host:bloodgulch:slayer;
+#            host:sidewinder:team_slayer+vehicles for vehicles): neither may
+#            have a sanitizer memory error, crash or assertion, and the joiner
+#            must play on (not in all)
 #   hostfuzz the host's side fuzzed on the Vitas' own wire (not in all): the
 #            host HALO_TEST_FUZZ_HOST, an AddressSanitizer + UBSan
 #            HALO_NET_FUZZ_TWIN build, twins one in HALO_TEST_FUZZ_RATE (2) of
@@ -2110,7 +2114,7 @@ PY
 	case $verdict in *removed=None*) fail "the host's slot was not emptied at the switch" ;; esac
 	case $verdict in *late=0) ;; *) fail "the host listed something after its slot was emptied" ;; esac
 	;;
-hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
+hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2)
 	fuzz_host=${HALO_TEST_FUZZ_HOST:-}
 	[ -x "$fuzz_host" ] || { echo "SKIP ($mode): HALO_TEST_FUZZ_HOST is not an ASan HALO_NET_FUZZ_TWIN build"; exit 0; }
 	# (hostfuzzforge: a network Forge game, the joiner editing - every edit a
@@ -2141,17 +2145,21 @@ hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
 		fuzz_host_env=HALO_CUSTOM_EDITION=1
 		fuzz_join_env="HALO_CUSTOM_EDITION=1 HALO_MAP_SHARE_ANSWER=yes"
 	fi
-	# (hostfuzzh2: a Halo 2 level, both copies the fuzz build, the joiner
-	# twinning its host's messages)
-	fuzz_joiner=${HALO_TEST_VITA_JOINER:-$vita}
+	# (hostfuzzjoin: the joiner the fuzz build too, twinning its host's
+	# messages)
+	if [ "$mode" = hostfuzzjoin ]; then
+		fuzz_game=${HALO_TEST_FUZZ_GAME:-host:bloodgulch:slayer}
+		fuzz_joiner=${HALO_TEST_FUZZ_JOINER:-$fuzz_host}
+	fi
+	# (hostfuzzh2: hostfuzzjoin on a Halo 2 level)
 	if [ "$mode" = hostfuzzh2 ]; then
 		fuzz_game=host:${HALO_TEST_H2_MAP:-coagulation}:slayer
 		# (no scripted player at the host's lobby: the fuzz build's joiner
-		# makes the level slowly, and the host's pad left the lobby meanwhile)
-		# (its start once the joiner has made its level and is in: a start
-		# asked while a slow joiner precached never began)
+		# makes the level slowly, and the host's pad left the lobby meanwhile;
+		# its start once the joiner has made its level and is in)
 		fuzz_host_env="HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_TEST_INPUT= HALO_NETWORK_TEST_START=${HALO_TEST_FUZZ_START:-75}"
 		fuzz_joiner=${HALO_TEST_FUZZ_JOINER:-$fuzz_host}
+		fuzz_join_env="HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc"
 	fi
 	if [ "$mode" = hostfuzzforge ]; then
 		fuzz_game=host:bloodgulch:forge
@@ -2173,16 +2181,17 @@ hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
 	if [ "$mode" = hostfuzzmap ]; then
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true \
 			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_RETRY=5 $fuzz_join_env
+	elif [ "$mode" = hostfuzzjoin ] || [ "$mode" = hostfuzzh2 ]; then
+		run_copy joiner "$join_machine" "$fuzz_joiner" "$cpu_b" HALO_NET_ONLINE=true \
+			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_AIM=1 HALO_NETWORK_TEST_SHOOT=3 \
+			HALO_NETWORK_TEST_RETRY=5 HALO_NET_ANTICHEAT=false \
+			HALO_NET_FUZZ_RATE=${HALO_TEST_FUZZ_JOIN_RATE:-4} HALO_NET_FUZZ_KINDS=${HALO_TEST_FUZZ_JOIN_KINDS:-0-255} \
+			HALO_NET_FUZZ_DUMP=fuzz-dump.bin \
+			ASAN_OPTIONS=detect_leaks=0:halt_on_error=0:log_path=asan UBSAN_OPTIONS=print_stacktrace=1:log_path=ubsan \
+			$fuzz_join_env
 	elif [ -n "$fuzz_join" ]; then
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true \
 			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_RETRY=5 "$fuzz_join"
-	elif [ "$mode" = hostfuzzh2 ]; then
-		run_copy joiner "$join_machine" "$fuzz_joiner" "$cpu_b" HALO_NET_ONLINE=true \
-			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=${HALO_TEST_FUZZ_JOIN_INPUT-bot:2} HALO_NETWORK_TEST_AIM=1 \
-			HALO_NETWORK_TEST_SHOOT=3 HALO_NETWORK_TEST_RETRY=5 HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NET_ANTICHEAT=false \
-			HALO_NET_FUZZ_RATE=${HALO_TEST_FUZZ_JOIN_RATE:-4} HALO_NET_FUZZ_KINDS=${HALO_TEST_FUZZ_JOIN_KINDS:-0-255} \
-			HALO_NET_FUZZ_DUMP=fuzz-dump.bin \
-			ASAN_OPTIONS=detect_leaks=0:halt_on_error=0:log_path=asan UBSAN_OPTIONS=print_stacktrace=1:log_path=ubsan
 	else
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true \
 			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_AIM=1 HALO_NETWORK_TEST_SHOOT=3 \
@@ -2229,18 +2238,25 @@ hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
 	[ "${ticks:-0}" -ge 60 ] || fail "the host played ${ticks:-0} s (60 wanted)"
 	[ -n "$twins" ] || fail "no twins made (not a HALO_NET_FUZZ_TWIN build?)"
 	if [ "$mode" = hostfuzzh2 ]; then
-		grep -aqE "h2 level: ${HALO_TEST_H2_MAP:-coagulation} (made|is made|current)" "$out/host/run.log" "$out/joiner/run.log" ||
-			grep -aq "h2 level: ${HALO_TEST_H2_MAP:-coagulation}" "$out/joiner/run.log" || fail "no Halo 2 level made"
+		grep -aq "h2 level: ${HALO_TEST_H2_MAP:-coagulation}" "$out/joiner/run.log" || fail "no Halo 2 level made"
+	fi
+	if [ "$mode" = hostfuzzjoin ] || [ "$mode" = hostfuzzh2 ]; then
 		jtwins=$(grep -ahoE "net fuzz twin: [0-9]+ twins" "$out/joiner/run.log" "$out/joiner/data/debug.txt" 2>/dev/null | tail -1)
 		jreached=$(grep -ahoE "net fuzz twin: .*messages .*" "$out/joiner/run.log" 2>/dev/null | tail -1)
 		jasan=$(cat "$out/joiner"/asan* "$out/joiner/data"/asan* 2>/dev/null | grep -ac "ERROR: AddressSanitizer")
 		jcrash=$(grep -aEc "egmentation fault|SIGSEGV|SIGABRT|EXCEPTION halt|stack trace" "$out/joiner/run.log" 2>/dev/null)
+		# (an assertion the render thread skips is one the tick's would
+		# halt on, and a read past its block on a build without them)
+		jskip=$(grep -a "render assertion skipped" "$out/joiner/run.log" "$out/joiner/data/debug.txt" 2>/dev/null |
+			sed 's/^[^:]*://' | sort -u)
 		jub=$(cat "$out/joiner"/ubsan* "$out/joiner/data"/ubsan* 2>/dev/null | grep -a "runtime error" | sed 's/:[0-9]*:[0-9]*:/:/' |
 			sort | uniq -c | sort -rn | head -8)
 		echo "--- the joiner: ${jtwins:-no twin count}; reached: ${jreached:-nothing logged}; AddressSanitizer errors ${jasan:-0}; crashes ${jcrash:-0}"
 		[ -n "$jub" ] && echo "$jub" | sed 's/^/  UBSan (joiner): /'
+		[ -n "$jskip" ] && echo "$jskip" | sed 's/^/  (joiner) /'
 		[ "${jasan:-0}" = 0 ] || fail "the joiner: AddressSanitizer: $jasan errors"
 		[ "${jcrash:-0}" = 0 ] || fail "the joiner crashed"
+		[ -z "$jskip" ] || fail "the joiner's render thread skipped assertions"
 		[ -n "$jtwins" ] || fail "the joiner made no twins"
 	fi
 	;;
@@ -6068,7 +6084,7 @@ forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forge
 	forge_case
 	;;
 *)
-	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2latestart|h2hostile|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2" >&2
+	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2latestart|h2hostile|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|carnageold|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2" >&2
 	exit 2
 	;;
 esac
