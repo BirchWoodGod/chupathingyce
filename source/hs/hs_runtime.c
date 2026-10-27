@@ -1344,7 +1344,26 @@ static void hs_runtime_collect_object_values(
 	if (expression_index == NONE || depth > 24 || *count >= maximum)
 		return;
 	name = hs_runtime_node_function_name(expression_index);
-	if (!name || !strcmp(name, "not") || !strcmp(name, "if") || !strcmp(name, "cond") || !strcmp(name, "begin") ||
+	/* (a loop's condition, its begin's last value: 05a's bridge waits
+	(begin (set bridge_state (device_get_position da_bridge)) (sleep 15)
+	(< (device_get_position da_bridge) bridge_state)) - the bridge lowered) */
+	if (name && !strcmp(name, "begin"))
+	{
+		long last = NONE;
+
+		for (child = hs_syntax_get(hs_syntax_get(expression_index)->data)->next_node_index; child != NONE;
+			child = hs_syntax_get(child)->next_node_index)
+		{
+			last = child;
+		}
+		if (last != NONE && hs_runtime_node_function_name(last) &&
+			(!strcmp(hs_runtime_node_function_name(last), "<") || !strcmp(hs_runtime_node_function_name(last), ">")))
+		{
+			hs_runtime_collect_object_values(last, names, kinds, values, count, maximum, depth + 1);
+		}
+		return;
+	}
+	if (!name || !strcmp(name, "not") || !strcmp(name, "if") || !strcmp(name, "cond") ||
 		!strcmp(name, "set") || !strcmp(name, "sleep"))
 	{
 		return;
@@ -1378,14 +1397,19 @@ static void hs_runtime_collect_object_values(
 			}
 			return;
 		}
+		/* (a device's position against a global - the bridge's last
+		position -: below it, all the way down; above, all the way up) */
+		boolean against_global = what && !strcmp(what, "device_get_position") && (name[0] == '<' || name[0] == '>') &&
+			TEST_FLAG(constant->flags, _hs_syntax_node_primitive_bit) && TEST_FLAG(constant->flags, _hs_syntax_node_global_bit);
+
 		if (what && (!strcmp(what, "object_get_health") || !strcmp(what, "device_get_position") ||
 			!strcmp(what, "device_group_get")) &&
-			TEST_FLAG(constant->flags, _hs_syntax_node_primitive_bit) && !TEST_FLAG(constant->flags, _hs_syntax_node_global_bit) &&
-			constant->type == _hs_type_real)
+			(against_global || (TEST_FLAG(constant->flags, _hs_syntax_node_primitive_bit) &&
+			!TEST_FLAG(constant->flags, _hs_syntax_node_global_bit) && constant->type == _hs_type_real)))
 		{
 			long argument = hs_syntax_get(hs_syntax_get(child)->data)->next_node_index;
 			struct hs_syntax_node *object = argument != NONE ? hs_syntax_get(argument) : NULL;
-			real value = constant->real_value;
+			real value = against_global ? (name[0] == '<' ? 0.02f : 0.98f) : constant->real_value;
 
 			if (object && TEST_FLAG(object->flags, _hs_syntax_node_primitive_bit) &&
 				!TEST_FLAG(object->flags, _hs_syntax_node_global_bit) && object->short_value >= 0 &&

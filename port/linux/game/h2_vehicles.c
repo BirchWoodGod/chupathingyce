@@ -3046,6 +3046,11 @@ static struct
 	{ "spectre", "spectre_g", "spectre_b_g", "spectre b g enter board" },
 	{ "spectre", "spectre_p_l", "spectre_b_p_l", "spectre b p l enter board" },
 	{ "spectre", "spectre_p_r", "spectre_b_p_r", "spectre b p r enter board" },
+	/* (a Prophet's gravity throne - 05b's Regret -: its boarder beats on
+	the Prophet, Halo 2's throne_b_l/_r, their melee the seat's
+	"training_melee") */
+	{ "gravity_throne", "throne_d", "throne_b_l", "throne b l", TRUE, "driver grenade" },
+	{ "gravity_throne", "throne_d", "throne_b_r", "throne b r", TRUE, "driver grenade" },
 };
 
 static short h2v_seat_text_gunner = NONE, h2v_seat_text_passenger = NONE;

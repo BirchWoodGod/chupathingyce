@@ -5440,7 +5440,18 @@ short unit_find_nearby_seat(
 				seat_index,
 				&unit_entrance_position,
 				&seat_position,
-				NULL))
+				NULL)
+#ifdef HALO_LINUX
+				/* port: (Halo 2's boarding) a taken seat the unit has no
+				mode for - a Prophet's throne_d - reached at its nearest
+				boarding seat's entrance (throne_b_l, throne_b_r) */
+				|| (unit_seat_occupant(target_unit_index, seat_index) != NONE &&
+					unit_seat_boarding_seat_nearest(unit_index, target_unit_index, seat_index) != NONE &&
+					unit_get_seat_entrance_point(unit_index, target_unit_index,
+						unit_seat_boarding_seat_nearest(unit_index, target_unit_index, seat_index),
+						&unit_entrance_position, &seat_position, NULL))
+#endif
+				)
 			{
 				real entrance_distance = distance3d(
 					&unit_entrance_position,
@@ -5501,11 +5512,24 @@ short unit_find_nearby_seat(
 					(!TEST_FLAG(seat->flags, _unit_seat_requires_driver_bit) ||
 						target_unit->unit.driver_object_index != NONE) &&
 					seat->label[0] != 0 &&
-					unit_set_or_test_seat_and_weapon_label(
+					(unit_set_or_test_seat_and_weapon_label(
 						unit_index,
 						seat->label,
 						NULL,
-						FALSE))
+						FALSE)
+#ifdef HALO_LINUX
+					/* port: (Halo 2's boarding) a taken seat the unit could
+					not sit in itself - a Prophet's gravity throne, throne_d -
+					is still boarded through a boarding seat it has a mode
+					for (throne_b_l) */
+					|| (unit_seat_occupant(target_unit_index, seat_index) != NONE &&
+						unit_seat_boarding_seat_nearest(unit_index, target_unit_index, seat_index) != NONE &&
+						unit_set_or_test_seat_and_weapon_label(unit_index,
+							TAG_BLOCK_GET_ELEMENT(&target_unit_definition->unit.seats,
+								unit_seat_boarding_seat_nearest(unit_index, target_unit_index, seat_index), struct unit_seat)->label,
+							NULL, FALSE))
+#endif
+					))
 				{
 					long occupant_unit_index = NONE;
 					short seat_state = _unit_nearby_seat_none;
@@ -5596,8 +5620,10 @@ short unit_find_nearby_seat(
 	*parent_seat_index = best_seat_index;
 #ifdef HALO_LINUX
 	if (getenv("HALO_LOG_BOARDING") && unit->unit.player_index != NONE && game_time_get() % 15 == 0)
-		platform_log("boarding: unit %08lx nearby seat of %08lx: state %d seat %d", (unsigned long)unit_index, (unsigned long)target_unit_index,
-			(int)best_state, (int)best_seat_index);
+		platform_log("boarding: unit %08lx nearby seat of %08lx: state %d seat %d (dead %d, not enterable by players %d, %d seats)",
+			(unsigned long)unit_index, (unsigned long)target_unit_index, (int)best_state, (int)best_seat_index,
+			(int)TEST_FLAG(target_unit->object.damage_flags, _object_dead_bit),
+			(int)TEST_FLAG(target_unit->unit.flags, _unit_not_enterable_by_player_bit), (int)target_unit_definition->unit.seats.count);
 #endif
 
 	return best_state;
