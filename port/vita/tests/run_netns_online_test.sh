@@ -254,7 +254,14 @@
 #            (its own words), before any of the game's data (no "host's map"
 #            heard). old111, old110: release builds of before Halo 2
 #            (HALO_TEST_OLD_111, HALO_TEST_OLD_110: skipped without) refused as
-#            too old (#0). browser: no MCC maps, browsing: the game's row HALO 2,
+#            too old (#0). nomcc, otherbuild, lan, old111 and old110 join as
+#            the host's server starts, its map chosen
+#            HALO_TEST_BLOCKERS_MAP_DELAY (25) s later (HALO_NETWORK_TEST_MAP_DELAY):
+#            the join held until then (the game on the menus' Halo CE map
+#            meanwhile, which let the joiner in to hear its lobby before the
+#            refusal: a race a loaded machine hit), then refused, the joiner
+#            never accepted nor told the game's settings.
+#            browser: no MCC maps, browsing: the game's row HALO 2,
 #            greyed, never joined. wire: a host for everyone (the crossplay
 #            wire) moves its Halo 2 game to the Vitas' wire, listed there;
 #            this build with the MCC maps joins and plays
@@ -1622,23 +1629,31 @@ h2blockers)
 	for blocker in $cases; do
 		h=host_$blocker j=joiner_$blocker
 		host_extra= join_bin=$vita join_extra= join_how=join-code join_on=$join_machine host_online=true
+		# (early: the joiner started as the host's server starts, and the
+		# host's map chosen HALO_TEST_BLOCKERS_MAP_DELAY (25) s after, so that
+		# the join comes while the game is on no Halo 2 level yet - the
+		# menus' map, Halo CE's - every run, not only when a loaded machine
+		# made the joiner that quick: held until the map is chosen, then
+		# refused, never let into the lobby before)
+		early=0
 		case $blocker in
 		pass) ;;
-		nomcc) eval "copy_data_$j=\$cedata" ;;
-		otherbuild) join_extra="HALO_TEST_H2_COMPAT=0x1234" ;;
+		nomcc) eval "copy_data_$j=\$cedata"; early=1 ;;
+		otherbuild) join_extra="HALO_TEST_H2_COMPAT=0x1234"; early=1 ;;
 		# (the release builds by System Link: their internet play's codes are
 		# another version's; standing in for the Vita 1.1.0 was, and 1.1.1's PC)
 		old111) join_bin=${HALO_TEST_OLD_111:-}; [ -x "$join_bin" ] || { echo "--- old111: skipped (no HALO_TEST_OLD_111)"; continue; }
-			lan_once; join_on=$lan join_how=join host_online=false ;;
+			lan_once; join_on=$lan join_how=join host_online=false early=1 ;;
 		old110) join_bin=${HALO_TEST_OLD_110:-}; [ -x "$join_bin" ] || { echo "--- old110: skipped (no HALO_TEST_OLD_110)"; continue; }
-			lan_once; join_on=$lan join_how=join host_online=false join_extra="HALO_TEST_PLATFORM=vita" ;;
+			lan_once; join_on=$lan join_how=join host_online=false join_extra="HALO_TEST_PLATFORM=vita" early=1 ;;
 		lan)
-			eval "copy_data_$j=\$cedata"
+			eval "copy_data_$j=\$cedata"; early=1
 			lan_once; join_on=$lan join_how=join host_online=false ;;
 		browser) eval "copy_data_$j=\$cedata"; join_how=join-public; host_extra="HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=H2Blocked" ;;
 		wire) host_extra="HALO_NET_WHO_CAN_JOIN=everyone" ;;
 		*) fail "no such case: $blocker"; continue ;;
 		esac
+		[ $early = 1 ] && host_extra="$host_extra HALO_NETWORK_TEST_MAP_DELAY=${HALO_TEST_BLOCKERS_MAP_DELAY:-25}"
 		seconds=${HALO_TEST_SECONDS:-100} run_copy "$h" "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=$host_online \
 			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=host:$map:slayer HALO_NETWORK_TEST_START=40 \
 			HALO_NETWORK_TEST_SCORE=50 HALO_TEST_INPUT=bot:1 $host_extra
@@ -1646,12 +1661,21 @@ h2blockers)
 		code=
 		# (once the host's game is on its Halo 2 level: the network test's
 		# server is made on the menus' map, and its game moved to the Vitas'
-		# wire with the level - a joiner of before that joined another game)
-		for i in $(seq 1 90); do
-			grep -aq "network test: map $map" "$out/$h/run.log" 2>/dev/null && break
+		# wire with the level - a joiner of before that joined another game;
+		# early: once its server is made, the map not chosen yet. A host that
+		# never gets there fails the case: the joiner is not started at
+		# whatever moment the wait gave up, as it was before)
+		waited="network test: map $map"
+		[ $early = 1 ] && waited="network test: hosting $map"
+		reached=
+		for i in $(seq 1 ${HALO_TEST_BLOCKERS_WAIT:-180}); do
+			grep -aq "$waited" "$out/$h/run.log" 2>/dev/null && { reached=1; break; }
 			sleep 1
 		done
-		sleep 3
+		[ -n "$reached" ] || { fail "$blocker: the host never logged \"$waited\""; kill $hp 2>/dev/null; wait $hp 2>/dev/null; continue; }
+		[ $early = 1 ] && grep -aq "network test: map $map" "$out/$h/run.log" &&
+			fail "$blocker: the host chose its map before the joiner started (HALO_TEST_BLOCKERS_MAP_DELAY too short)"
+		[ $early = 1 ] || sleep 3
 		if [ $join_how = join-code ]; then
 			for i in $(seq 1 90); do
 				code=$(sed -n 's/.*others join with the code \([A-Z0-9]\{4\}-[A-Z0-9]\{4\}\).*/\1/p' "$out/$h/run.log" | head -1)
@@ -1674,6 +1698,17 @@ h2blockers)
 		[ "${crash:-0}" = 0 ] || fail "$blocker: a crash"
 		two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
 		heard=$(grep -ac "join: the host's map is" "$jl")
+		# (the joiner's own record of what came: never accepted, never a
+		# settings record - its map, players, variant -, before the
+		# refusal or after it)
+		accepted=$(grep -ac "successfully joined a net game" "$jd")
+		settings=$(grep -ac "received updated game settings" "$jd")
+		if [ $early = 1 ]; then
+			grep -aq "holding machine #[0-9]*'s join until the host chooses the map" "$out/$h/run.log" ||
+				fail "$blocker: the joiner's join did not come while the host chose its map (the race this case makes)"
+			grep -a "holding machine #\|network test: map $map\|refusing a machine from this Halo 2" "$out/$h/run.log" "$hd" |
+				sed 's/^[^:]*://' | head -3
+		fi
 		case $blocker in
 		pass)
 			[ "$two" -ge 20 ] || fail "pass: this build with the MCC maps played $two s (20 wanted)" ;;
@@ -1681,11 +1716,15 @@ h2blockers)
 			grep -aq "unable to join game: reason= #8/_rejection_code_halo2" "$jd" || fail "$blocker: not refused as a Halo 2 game (#8)"
 			grep -aq "refusing a machine from this Halo 2 game" "$hd" || fail "$blocker: the host never refused it"
 			[ "$heard" = 0 ] || fail "$blocker: the joiner heard the game's settings (its map) before the refusal"
+			[ "$accepted" = 0 ] && [ "$settings" = 0 ] ||
+				fail "$blocker: the joiner was let in ($accepted) or told the game's settings ($settings) before the refusal"
 			[ "$two" = 0 ] || fail "$blocker: the joiner played ($two s)" ;;
 		old111|old110)
 			grep -aq "unable to join game: reason= #0" "$jd" || fail "$blocker: not refused as too old (#0)"
 			grep -aq "a build that does not play Halo 2" "$hd" || fail "$blocker: the host never refused it as one without Halo 2"
 			[ "$heard" = 0 ] || fail "$blocker: the joiner heard the game's settings (its map) before the refusal"
+			[ "$accepted" = 0 ] && [ "$settings" = 0 ] ||
+				fail "$blocker: the joiner was let in ($accepted) or told the game's settings ($settings) before the refusal"
 			[ "$two" = 0 ] || fail "$blocker: the joiner played ($two s)" ;;
 		browser)
 			grep -aq 'browser row \[VITA (PC) HALO 2\] "H2Blocked"' "$jl" || fail "browser: the game's row not marked HALO 2"
