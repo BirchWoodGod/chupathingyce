@@ -1477,6 +1477,20 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 				menu->grade[1], menu->grade[2]);
 		}
 	}
+	/* (the screens join by code and OptiMatch would take, if the map has
+	them: the Xbox's virtual keyboard, Halo 2's PC game browser) */
+	{
+		static char const *const wanted[] =
+		{
+			"ui\\screens\\game_shell\\virtual_keyboard\\virtual_keyboard",
+			"ui\\screens\\game_shell\\live_game_browser\\live_game_browser",
+		};
+		long w;
+
+		for (w = 0; w < (long)NUMBEROF(wanted); w++)
+			platform_log("h2 menu: %s %s (%s)", wanted[w], h2_cache_tag_find(cache, 'wgit', wanted[w]) != NONE ? "is there" :
+				"is not there", h2_cache_name(cache));
+	}
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 	snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
 	if ((file = fopen(path, "wb")) != NULL)

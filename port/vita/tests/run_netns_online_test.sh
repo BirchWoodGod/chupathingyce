@@ -1579,8 +1579,28 @@ h2latestart)
 	;;
 h2blockers)
 	map=${HALO_TEST_H2_MAP:-zanzibar}
-	# (Halo CE's maps alone, no MCC Halo 2 maps: HALO_TEST_CE_DATA's)
-	cedata=${HALO_TEST_CE_DATA:-$root/../triage/menus/data}
+	# (Halo CE's maps alone, no MCC Halo 2 maps: HALO_TEST_CE_DATA's, its
+	# links to MCC's files left out)
+	cedata=$out/cedata
+	mkdir -p "$cedata/maps"
+	for f in "${HALO_TEST_CE_DATA:-$root/../triage/menus/data}"/maps/*; do
+		case $(readlink -f "$f") in *"Master Chief Collection"*) continue ;; esac
+		ln -sfn "$(readlink -f "$f")" "$cedata/maps/$(basename "$f")"
+	done
+	# (the System Link machine: on the host's LAN, made once)
+	lan=
+	lan_once() {
+		[ -n "$lan" ] && return
+		holder; lan=$held
+		in_ns "$host_router" ip link add l2_host type veth peer name m2_host
+		in_ns "$host_router" ip link set m2_host netns "$lan"
+		in_ns "$host_router" ip link set l2_host master b_host
+		in_ns "$host_router" ip link set l2_host up
+		in_ns "$lan" ip link set lo up
+		in_ns "$lan" ip addr add 192.168.1.3/24 broadcast 192.168.1.255 dev m2_host
+		in_ns "$lan" ip link set m2_host up
+		in_ns "$lan" ip route add default via 192.168.1.1
+	}
 	cases=${HALO_TEST_BLOCKERS:-all}
 	[ "$cases" = all ] && cases="pass nomcc otherbuild old111 old110 lan browser wire"
 	for blocker in $cases; do
@@ -1590,20 +1610,15 @@ h2blockers)
 		pass) ;;
 		nomcc) eval "copy_data_$j=\$cedata" ;;
 		otherbuild) join_extra="HALO_TEST_H2_COMPAT=0x1234" ;;
-		old111) join_bin=${HALO_TEST_OLD_111:-}; [ -x "$join_bin" ] || { echo "--- old111: skipped (no HALO_TEST_OLD_111)"; continue; } ;;
-		old110) join_bin=${HALO_TEST_OLD_110:-}; [ -x "$join_bin" ] || { echo "--- old110: skipped (no HALO_TEST_OLD_110)"; continue; } ;;
+		# (the release builds by System Link: their internet play's codes are
+		# another version's; standing in for the Vita 1.1.0 was, and 1.1.1's PC)
+		old111) join_bin=${HALO_TEST_OLD_111:-}; [ -x "$join_bin" ] || { echo "--- old111: skipped (no HALO_TEST_OLD_111)"; continue; }
+			lan_once; join_on=$lan join_how=join host_online=false ;;
+		old110) join_bin=${HALO_TEST_OLD_110:-}; [ -x "$join_bin" ] || { echo "--- old110: skipped (no HALO_TEST_OLD_110)"; continue; }
+			lan_once; join_on=$lan join_how=join host_online=false join_extra="HALO_TEST_PLATFORM=vita" ;;
 		lan)
 			eval "copy_data_$j=\$cedata"
-			holder; lan=$held
-			in_ns "$host_router" ip link add l2_host type veth peer name m2_host
-			in_ns "$host_router" ip link set m2_host netns "$lan"
-			in_ns "$host_router" ip link set l2_host master b_host
-			in_ns "$host_router" ip link set l2_host up
-			in_ns "$lan" ip link set lo up
-			in_ns "$lan" ip addr add 192.168.1.3/24 broadcast 192.168.1.255 dev m2_host
-			in_ns "$lan" ip link set m2_host up
-			in_ns "$lan" ip route add default via 192.168.1.1
-			join_on=$lan join_how=join host_online=false ;;
+			lan_once; join_on=$lan join_how=join host_online=false ;;
 		browser) eval "copy_data_$j=\$cedata"; join_how=join-public; host_extra="HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=H2Blocked" ;;
 		wire) host_extra="HALO_NET_WHO_CAN_JOIN=everyone" ;;
 		*) fail "no such case: $blocker"; continue ;;
@@ -1655,8 +1670,12 @@ h2blockers)
 			grep -aq "network test: joining the public game" "$jl" && fail "browser: a game it cannot play was joined from the browser"
 			[ "$two" = 0 ] || fail "browser: the joiner played ($two s)" ;;
 		wire)
-			grep -aq "hosting a Halo 2 level for Vitas and Vita PC" "$hd" "$out/$h/run.log" ||
+			# (a build that plays as a Vita - configure.py --linux-net-vita - would
+			# host for everyone on the crossplay wire; the legacy wire's choice
+			# is said only when it changes)
+			grep -aq "listing is being published .*the Vitas' wire" "$out/$h/run.log" ||
 				fail "wire: the Halo 2 game was not hosted on the Vitas' wire"
+			grep -aq "the crossplay wire" "$out/$h/run.log" && fail "wire: the Halo 2 game was hosted on the crossplay wire"
 			[ "$two" -ge 20 ] || fail "wire: this build with the MCC maps played $two s (20 wanted)" ;;
 		esac
 	done
