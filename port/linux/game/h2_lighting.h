@@ -140,6 +140,25 @@ elsewhere (this engine's own) */
 ambient colour (NULL or black: none - the fixed sky light, Zanzibar's),
 object_lights.c's, read by h2_lighting_object_terms */
 void h2_lighting_object_sky(float const rgb[3]);
+/* the object being lit's type (objects.h: biped 0, vehicle 1, weapon 2...):
+Halo 2's ambient weights its light's brightness by it */
+void h2_lighting_object_type(short type);
+/* whether an object's light sample is left out: a static object's (scenery,
+machines, controls...) over a texel all but black (HALO_H2_OBJECT_DARK, the
+luminance under which) */
+boolean h2_lighting_object_reject(float const light[3]);
+struct h2_cache;
+/* a lightmap group's lighting environment (Halo 2's PRT objects' light: its
+samples at 0x38, 0xDC each - position, then 9 spherical harmonic
+coefficients of red, green and blue - averaged) as this engine's default
+lighting (lighting: ambient, pad, light 0 colour and direction, light 1
+colour and direction); without samples Halo 2's own default, a white light
+straight down */
+void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_group, float lighting[16]);
+/* whether Halo 2's own object light is used (HALO_H2_OBJECT_LIGHT_OLD: the
+tuned shares): its secondary light then comes from the side away from its
+primary - object_lights.c turns it */
+boolean h2_lighting_object_halo2(void);
 boolean h2_lighting_object_terms(float const light[3], float accuracy, float const diffuse[3],
 	float ambient[3], float direct[3], float bounce[3], float shadow[3]);
 

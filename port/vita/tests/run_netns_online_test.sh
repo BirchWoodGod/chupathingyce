@@ -231,10 +231,26 @@
 #            moves, deletes and undoes objects, and sends volleys of malformed,
 #            replayed and too many requests; its Forge answer (38) and requests
 #            twinned too (not in all)
+#   h2latestart code on a Halo 2 level (HALO_TEST_H2_MAP, zanzibar), the
+#            joiner's level made as slowly as a Vita makes it
+#            (HALO_TEST_H2_BUILD_SECONDS, 45): its machine is in the lobby with
+#            no player yet when the host starts the game (its START at 20 s).
+#            The start must be kept, not dropped (the lobby waited for ever),
+#            and the game begin once the joiner has its player; both play
+#   h2hostile  a hostile host's Halo 2 level name or identity (HALO_TEST_HOSTILE:
+#            all, or one of dotdot, absolute, long, noid; test builds'
+#            HALO_TEST_HOST_MAP_NAME, HALO_TEST_HOST_MAP_VERSION): the joiner
+#            must refuse each - no file opened or written outside its maps and
+#            t:\h2 folders, no level made under the hostile name, no crash
 #   hostfuzzh2  hostfuzz on a Halo 2 level (HALO_TEST_H2_MAP, coagulation:
 #            Warthogs, Ghosts, Banshees; the player's MCC maps in
-#            HALO_TEST_DATA), and the joiner the fuzz build too, twinning one in
-#            HALO_TEST_FUZZ_RATE of what its host sends it (the game's
+#            HALO_TEST_DATA), and the joiner a fuzz build too
+#            (HALO_TEST_FUZZ_JOINER: the AddressSanitizer one's precache of
+#            a Halo 2 level outlasted the host's wait; a UBSan one), twinning
+#            one in HALO_TEST_FUZZ_JOIN_RATE (4) of the distributed netcode's
+#            messages its host sends it (HALO_TEST_FUZZ_JOIN_KINDS, 0-255:
+#            mutated twins of the lobby's own packets - its settings - left
+#            the join waiting for a map that was not the game's) (the game's
 #            messages, the distributed netcode's objects, units, seats and
 #            weapons of Halo 2's kinds): neither may have a sanitizer memory
 #            error or crash, and the joiner must play on (not in all)
@@ -868,6 +884,9 @@ case $mode in lan|adhoc|h3lan|h3adhoc) export HALO_TEST_ENV_host="HALO_BOTS_ONLI
 [ "$mode" = partyfollow ] && seconds=${HALO_TEST_SECONDS:-210}
 [ "$mode" = friendsbackup ] && seconds=${HALO_TEST_SECONDS:-200}
 [ "$mode" = chat ] && seconds=${HALO_TEST_SECONDS:-250}
+# (h2menuhost, h2quickmatch: Halo 2's menu, its level made on each machine,
+# a game to 3 and its lobby again, on a test build's slow frames)
+case $mode in h2menuhost|h2quickmatch) seconds=${HALO_TEST_SECONDS:-540} ;; esac
 # (chat: a team game, long enough for every line)
 if [ "$mode" = chat ]; then
 	HALO_TEST_HOST_GAME=${HALO_TEST_HOST_GAME:-host:bloodgulch:team_slayer}
@@ -1518,6 +1537,86 @@ menushost|pickjoin)
 		fail "the host's game was not opened as its server started"
 	[ $mode = pickjoin ] && check_pick_join
 	;;
+h2latestart)
+	map=${HALO_TEST_H2_MAP:-zanzibar}
+	run_copy host "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=true HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc \
+		HALO_NETWORK_TEST=host:$map:slayer HALO_NETWORK_TEST_START=20 HALO_NETWORK_TEST_SCORE=25 HALO_TEST_INPUT=bot:1
+	host_pid=$last_pid
+	code=$(wait_code)
+	[ -n "$code" ] || { fail "the host never showed a code"; tail -20 "$out/host/run.log"; exit 1; }
+	run_copy joiner "$join_machine" "$vita" "$cpu_b" HALO_NET_ONLINE=true HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc \
+		HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_TEST_H2_BUILD_SECONDS=${HALO_TEST_H2_BUILD_SECONDS:-45}
+	join_pid=$last_pid
+	wait $join_pid $host_pid 2>/dev/null
+	hl=$out/host/run.log jl=$out/joiner/run.log hd=$out/host/data/debug.txt
+	echo "--- host"; grep -ah "network test: starting\|a start asked for\|the start kept begins" "$hl" "$hd" | head -6
+	grep -aq "the build held" "$jl" || fail "the joiner's build was not held (HALO_TEST_H2_BUILD_SECONDS)"
+	grep -aq "a start asked for while a machine has no player yet" "$hd" ||
+		fail "the host's start did not come while the joiner had no player (the race this tests)"
+	grep -aq "the start kept begins" "$hd" || fail "the start kept never began"
+	two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
+	echo "joiner's seconds with two players playing: $two"
+	[ "$two" -ge 30 ] || fail "the joiner played the host's game for $two s with two players (30 wanted)"
+	;;
+h2hostile)
+	# (each case a host and a joiner of their own, one after another: the
+	# host plays zanzibar and its game settings name the hostile map; a
+	# canary beside the joiner's maps folder - a Halo 2 map, so that only
+	# the name stands between it and the joiner's level builder - and the
+	# files the builder would write under the hostile name are looked for)
+	maps_real=$(readlink -f "$data/maps")
+	canary=$(dirname "$maps_real")/h2hostile_canary.map
+	ln -sfn "$maps_real/${HALO_TEST_H2_MAP:-zanzibar}.map" "$canary"
+	long=$(printf 'a%.0s' $(seq 1 120))
+	cases=${HALO_TEST_HOSTILE:-all}
+	[ "$cases" = all ] && cases="dotdot absolute long noid"
+	for hostile in $cases; do
+		case $hostile in
+		dotdot) hostile_env="HALO_TEST_HOST_MAP_NAME=../h2hostile_canary" ;;
+		absolute) hostile_env="HALO_TEST_HOST_MAP_NAME=${canary%.map}" ;;
+		long) hostile_env="HALO_TEST_HOST_MAP_NAME=$long" ;;
+		noid) hostile_env="HALO_TEST_HOST_MAP_VERSION=0" ;;
+		*) fail "no such hostile case: $hostile"; continue ;;
+		esac
+		h=host_$hostile j=joiner_$hostile
+		seconds=${HALO_TEST_SECONDS:-90} run_copy "$h" "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=true HALO_CUSTOM_EDITION=1 \
+			HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=host:${HALO_TEST_H2_MAP:-zanzibar}:slayer HALO_NETWORK_TEST_START=300 \
+			$hostile_env
+		hp=$last_pid
+		code=
+		for i in $(seq 1 90); do
+			code=$(sed -n 's/.*others join with the code \([A-Z0-9]\{4\}-[A-Z0-9]\{4\}\).*/\1/p' "$out/$h/run.log" | head -1)
+			[ -n "$code" ] && break
+			sleep 1
+		done
+		[ -n "$code" ] || { fail "$hostile: the host never showed a code"; kill $hp 2>/dev/null; continue; }
+		seconds=$((${HALO_TEST_SECONDS:-90} - 10)) run_copy "$j" "$join_machine" "$vita" "$cpu_b" HALO_NET_ONLINE=true \
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2
+		jp=$last_pid
+		wait $jp $hp 2>/dev/null
+		jl=$out/$j/run.log jd=$out/$j/data/debug.txt
+		echo "--- $hostile"
+		grep -ah "test: the game settings name" "$out/$h/data/debug.txt" | head -1
+		grep -ahE "custom maps: .*(refused|not the host|Halo 2 level)|host's map is|Couldn|isn't in your maps|isn't the same|MCC files" "$jl" "$jd" |
+			sort -u | head -4
+		crash=$(grep -aEc "egmentation fault|SIGSEGV|SIGABRT|EXCEPTION halt|halt_and_catch_fire" "$jl")
+		[ "$crash" = 0 ] || fail "$hostile: the joiner crashed"
+		two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
+		[ "$two" = 0 ] || fail "$hostile: the joiner played the hostile host's game ($two s)"
+		# (nothing made under the hostile name: the level builder's files in
+		# t:\h2, or anywhere above it)
+		made=$(grep -aE "h2 level: [^ ]*(\.\.|/|aaaaaaaaaa)[^ ]* (made|not made)" "$jl" | head -1)
+		[ -z "$made" ] || fail "$hostile: the joiner made a level under the hostile name: $made"
+		stray=$(find "$out/$j/save" -name 'h2hostile_canary*' -o -name 'aaaaaaaaaa*' 2>/dev/null | head -1)
+		[ -z "$stray" ] || fail "$hostile: a file written under the hostile name: $stray"
+		[ ! -e "$(dirname "$maps_real")/h2hostile_canary.h2hud" ] && [ ! -e "$out/$j/save/t/h2hostile_canary.map" ] ||
+			fail "$hostile: a file written outside t:\\h2"
+		if [ "$hostile" = noid ]; then
+			grep -aq "without saying which: refused" "$jd" || fail "noid: the joiner did not refuse the level with no identity"
+		fi
+	done
+	rm -f "$canary"
+	;;
 h2menuhost|h2quickmatch)
 	# (Halo 2's main menu, HALO_H2_MENU=1, the player's MCC maps in
 	# HALO_TEST_DATA, its items chosen by HALO_H2_MENU_PATH: XBOX LIVE chooses
@@ -2047,8 +2146,12 @@ hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
 	fuzz_joiner=${HALO_TEST_VITA_JOINER:-$vita}
 	if [ "$mode" = hostfuzzh2 ]; then
 		fuzz_game=host:${HALO_TEST_H2_MAP:-coagulation}:slayer
-		fuzz_host_env="HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc"
-		fuzz_joiner=$fuzz_host
+		# (no scripted player at the host's lobby: the fuzz build's joiner
+		# makes the level slowly, and the host's pad left the lobby meanwhile)
+		# (its start once the joiner has made its level and is in: a start
+		# asked while a slow joiner precached never began)
+		fuzz_host_env="HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_TEST_INPUT= HALO_NETWORK_TEST_START=${HALO_TEST_FUZZ_START:-75}"
+		fuzz_joiner=${HALO_TEST_FUZZ_JOINER:-$fuzz_host}
 	fi
 	if [ "$mode" = hostfuzzforge ]; then
 		fuzz_game=host:bloodgulch:forge
@@ -2075,9 +2178,10 @@ hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2)
 			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_RETRY=5 "$fuzz_join"
 	elif [ "$mode" = hostfuzzh2 ]; then
 		run_copy joiner "$join_machine" "$fuzz_joiner" "$cpu_b" HALO_NET_ONLINE=true \
-			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2 HALO_NETWORK_TEST_AIM=1 HALO_NETWORK_TEST_SHOOT=3 \
-			HALO_NETWORK_TEST_RETRY=5 HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NET_ANTICHEAT=false \
-			HALO_NET_FUZZ_RATE=${HALO_TEST_FUZZ_RATE:-2} HALO_NET_FUZZ_DUMP=fuzz-dump.bin \
+			HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=${HALO_TEST_FUZZ_JOIN_INPUT-bot:2} HALO_NETWORK_TEST_AIM=1 \
+			HALO_NETWORK_TEST_SHOOT=3 HALO_NETWORK_TEST_RETRY=5 HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NET_ANTICHEAT=false \
+			HALO_NET_FUZZ_RATE=${HALO_TEST_FUZZ_JOIN_RATE:-4} HALO_NET_FUZZ_KINDS=${HALO_TEST_FUZZ_JOIN_KINDS:-0-255} \
+			HALO_NET_FUZZ_DUMP=fuzz-dump.bin \
 			ASAN_OPTIONS=detect_leaks=0:halt_on_error=0:log_path=asan UBSAN_OPTIONS=print_stacktrace=1:log_path=ubsan
 	else
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true \
@@ -5964,7 +6068,7 @@ forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forge
 	forge_case
 	;;
 *)
-	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2" >&2
+	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2latestart|h2hostile|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzh2" >&2
 	exit 2
 	;;
 esac

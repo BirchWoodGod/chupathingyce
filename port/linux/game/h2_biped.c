@@ -112,6 +112,8 @@ enum
 	CE_SHADER_PLASMA_SIZE = 0x14C,
 	CE_COLLISION_SIZE = 0x298,
 	CE_COLLISION_NODE_SIZE = 0x40,
+	CE_DAMAGE_REGION_SIZE = 0x54,
+	CE_DAMAGE_REGIONS = 8,      /* (an object's: MAXIMUM_REGIONS_PER_OBJECT) */
 	CE_COLLISION_BSP_SIZE = 0x60,
 	CE_PATHFINDING_SPHERE_SIZE = 0x20,
 	VERTEX_SIZE = 32,
@@ -198,6 +200,11 @@ struct made_marker
 struct made_region
 {
 	char name[32];
+	/* (its destroyed state's permutation - a variant's state 4 -: written
+	"~damaged", the one this engine shows a region its damage destroyed;
+	none: no destroyed state) */
+	boolean destroyable;
+	char destroyed[32];
 	long permutation_count;
 	struct { char name[32]; short geometry[H2_BIPED_DETAIL_LEVELS]; } permutations[H2_BIPED_MAXIMUM_PERMUTATIONS];
 };
@@ -2021,6 +2028,75 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 				region->permutations[region->permutation_count].geometry[level] = NONE;
 			region->permutation_count++;
 		}
+		/* (its destroyed state: the first variant's permutation state 4 of
+		this region - Halo 2's hlmt variants 0x50, 0x38 each, regions 0x14,
+		0x14 each: name, permutations 8, 0x20 each, their states 0xC, 0x18
+		each: permutation name, state 6 -; an empty name a hidden region: a
+		permutation of none made for it) */
+		if (region->permutation_count && region->permutation_count < H2_BIPED_MAXIMUM_PERMUTATIONS &&
+			!getenv("HALO_H2_NO_DAMAGE_REGIONS"))
+		{
+			struct h2_cache_tag h;
+			long variant_count, v;
+			unsigned long variants;
+
+			if (h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) && h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants))
+			{
+				for (v = 0; v < variant_count && !region->destroyable; v++)
+				{
+					long rc, r, pc, k, sc, q;
+					unsigned long rs, ps, ss;
+
+					if (!h2_cache_block(cache, variants + 0x38 * (unsigned long)v + 0x14, 0x14, &rc, &rs))
+						continue;
+					for (r = 0; r < rc && !region->destroyable; r++)
+					{
+						char name[64];
+
+						name_of(cache, h2_cache_read32(cache, rs + 0x14 * (unsigned long)r), name, sizeof(name));
+						if (strcmp(name, region->name) || !h2_cache_block(cache, rs + 0x14 * (unsigned long)r + 8, 0x20, &pc, &ps))
+							continue;
+						for (k = 0; k < pc && !region->destroyable; k++)
+						{
+							if (!h2_cache_block(cache, ps + 0x20 * (unsigned long)k + 0xC, 0x18, &sc, &ss))
+								continue;
+							for (q = 0; q < sc && !region->destroyable; q++)
+							{
+								unsigned char const *st = h2_cache_at(cache, ss + 0x18 * (unsigned long)q, 0x18);
+
+								if (st && read16(st + 6) == 4)
+								{
+									region->destroyable = TRUE;
+									name_of(cache, read32(st), region->destroyed, sizeof(region->destroyed));
+								}
+							}
+						}
+					}
+				}
+			}
+			if (region->destroyable)
+			{
+				long k;
+
+				for (k = 0; k < region->permutation_count && strcmp(region->permutations[k].name, region->destroyed); k++)
+					;
+				/* (none of that name - an empty one: the region hidden -: one
+				made) */
+				if (k == region->permutation_count || !region->destroyed[0])
+				{
+					int level;
+
+					k = region->permutation_count++;
+					for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+						region->permutations[k].geometry[level] = NONE;
+				}
+				/* (the first permutation stays what an object shows) */
+				if (k == 0)
+					region->destroyable = FALSE;
+				else
+					snprintf(region->permutations[k].name, sizeof(region->permutations[k].name), "%s", "~damaged");
+			}
+		}
 		if (region->permutation_count)
 			biped->region_count++;
 	}
@@ -2082,7 +2158,11 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 		where its weapons go: this engine's units hold theirs at "right
 		hand" - an alias of each where the model has no marker so named) */
 		{
-			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" } };
+			/* (the Enforcer's guns' triggers - its needler's and rockets' -
+			this engine's weapons' "primary trigger" and "secondary trigger",
+			where its built-in guns fire from: h2_weapons.c) */
+			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" },
+				{ "needler trigger", "primary trigger" }, { "rocket trigger", "secondary trigger" } };
 			long a, k;
 
 			for (a = 0; a < (long)(sizeof(aliases) / sizeof(aliases[0])) && biped->marker_count < MAXIMUM_MARKERS; a++)
@@ -2624,6 +2704,9 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	long region_count, i, j, k, material_count;
 	unsigned long regions, h2_materials;
 	short material_map[MAXIMUM_MATERIALS];
+	short material_region[MAXIMUM_MATERIALS];
+	float region_threshold[CE_DAMAGE_REGIONS];
+	boolean damage_regions = FALSE;
 	long node_bsps[MAXIMUM_NODES];
 	short coll_node[MAXIMUM_NODES];
 
@@ -2753,6 +2836,96 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 				node_bsps[node]++;
 		}
 	}
+	/* Halo 2's damage sections that destroy a region of the model - a
+Flood form's arms, head, torso -: each collision material's (by name, the
+hlmt's materials 0x58, 0x14 each: damage section 6) section (the damage
+info's 0x60, sections 0xBC, 0x38 each: vitality 8, instant responses 0xC,
+0x50 each: region 0x1C, new state 0x20 - 4 destroyed) as this engine's
+damage region - the model's region of that name, its damage threshold the
+section's vitality: its "~damaged" permutation shown when it is reached
+(damage.c) -, a collision node's region the one most of its surfaces'
+materials name */
+	{
+		struct h2_cache_tag h;
+		long hlmt_materials = 0, info_count = 0, section_count = 0;
+		unsigned long hlmt_material_block = 0, info = 0, sections = 0;
+
+		for (i = 0; i < MAXIMUM_MATERIALS; i++)
+			material_region[i] = NONE;
+		for (i = 0; i < CE_DAMAGE_REGIONS; i++)
+			region_threshold[i] = 0.0f;
+		damage_regions = FALSE;
+		if (!getenv("HALO_H2_NO_DAMAGE_REGIONS") && h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) &&
+			h2_cache_block(cache, h.address + 0x58, 0x14, &hlmt_materials, &hlmt_material_block) &&
+			h2_cache_block(cache, h.address + 0x60, 0xF8, &info_count, &info) && info_count > 0 &&
+			h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+		{
+			long material_count;
+			unsigned long h2_materials;
+
+			if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
+			{
+				for (i = 0; i < material_count && i < MAXIMUM_MATERIALS; i++)
+				{
+					char name[64], other[64];
+					long m, response_count, k2;
+					short section = NONE;
+					unsigned long responses;
+
+					name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
+					for (m = 0; m < hlmt_materials && section == NONE; m++)
+					{
+						name_of(cache, h2_cache_read32(cache, hlmt_material_block + 0x14 * (unsigned long)m), other, sizeof(other));
+						if (!strcmp(name, other))
+							section = read16(h2_cache_at(cache, hlmt_material_block + 0x14 * (unsigned long)m + 6, 2));
+					}
+					if (section < 0 || section >= section_count ||
+						!h2_cache_block(cache, sections + 0x38 * (unsigned long)section + 0xC, 0x50, &response_count, &responses))
+					{
+						continue;
+					}
+					for (k2 = 0; k2 < response_count && material_region[i] == NONE; k2++)
+					{
+						unsigned long response = responses + 0x50 * (unsigned long)k2;
+						short r;
+
+						if (read16(h2_cache_at(cache, response + 0x20, 2)) != 4)
+							continue;
+						name_of(cache, h2_cache_read32(cache, response + 0x1C), other, sizeof(other));
+						for (r = 0; r < biped->region_count && r < CE_DAMAGE_REGIONS && other[0]; r++)
+						{
+							if (biped->regions[r].destroyable && !strcmp(biped->regions[r].name, other))
+							{
+								float vitality = readf(h2_cache_at(cache, sections + 0x38 * (unsigned long)section + 8, 4));
+
+								material_region[i] = r;
+								region_threshold[r] = vitality > 0.0f && vitality < 1.0f ? vitality : 1.0f;
+								damage_regions = TRUE;
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (damage_regions)
+		{
+			short r, region_total = (short)MIN(biped->region_count, CE_DAMAGE_REGIONS);
+			unsigned long out = host->block(c, root + offsetof(struct collision_model, resistance.regions), region_total, CE_DAMAGE_REGION_SIZE);
+
+			for (r = 0; r < region_total && !host->failed(c); r++)
+			{
+				unsigned char *o = host->at(c, out + CE_DAMAGE_REGION_SIZE * r);
+
+				name_copy(o, biped->regions[r].name);
+				writef(o + 0x28, region_threshold[r]);
+				host->reference(c, out + CE_DAMAGE_REGION_SIZE * r + 0x38, 'effe', 0xFFFFFFFFUL);
+				host->block(c, out + CE_DAMAGE_REGION_SIZE * r + 0x48, 0, 0x34);
+			}
+			platform_log("h2 bipeds: %s: damage regions: %d of its model's regions, their damage sections' %s", biped->name,
+				(int)region_total, "thresholds");
+		}
+	}
 	nodes = host->block(c, root + 0x28C, biped->node_count, CE_COLLISION_NODE_SIZE);
 	for (i = 0; i < biped->node_count && !host->failed(c); i++)
 	{
@@ -2770,8 +2943,11 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 		unsigned long bsps_out;
 		long written = 0, r;
 
+		long votes[CE_DAMAGE_REGIONS];
+
 		if (!node_bsps[i])
 			continue;
+		memset(votes, 0, sizeof(votes));
 		bsps_out = host->block(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x34, node_bsps[i], CE_COLLISION_BSP_SIZE);
 		for (r = 0; r < region_count && !host->failed(c); r++)
 		{
@@ -2800,11 +2976,25 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 						unsigned char *s = host->at(c, surfaces + 12 * k);
 						short material = read16(s + 10);
 
+						if (material >= 0 && material < MAXIMUM_MATERIALS && material_region[material] != NONE)
+							votes[material_region[material]]++;
 						write16(s + 10, material >= 0 && material < MAXIMUM_MATERIALS ? material_map[material] : 1);
 					}
 				}
 				written++;
 			}
+		}
+		/* (its damage region: its surfaces' most) */
+		if (damage_regions)
+		{
+			short r, best = NONE;
+
+			for (r = 0; r < CE_DAMAGE_REGIONS; r++)
+			{
+				if (votes[r] && (best == NONE || votes[r] > votes[best]))
+					best = r;
+			}
+			write16(host->at(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x20), best != NONE ? best : 0);
 		}
 	}
 	/* pathfinding spheres: Halo 2's (0x24, 0x14 each: node, flags,

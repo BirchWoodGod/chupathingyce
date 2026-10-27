@@ -1082,6 +1082,55 @@ void weapon_export_function_values(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: a Halo 2 weapon's meter (its heat gauge, charge or ammunition
+display - h2_weapons.c's shader_transparent_meter, its value by mode): the
+weapon's value, the object a weapon or a unit holding one */
+real weapon_h2_meter_value(
+	long object_index,
+	short mode)
+{
+	struct weapon_datum *weapon = weapon_try_and_get(object_index);
+	struct weapon_definition *weapon_definition;
+	long weapon_index = object_index;
+
+	if (!weapon)
+	{
+		struct unit_datum *unit = unit_try_and_get(object_index);
+
+		if (!unit || unit->unit.current_weapon_index == NONE)
+			return 0.0f;
+		weapon_index = unit_inventory_get_weapon(object_index, unit->unit.current_weapon_index);
+		weapon = weapon_try_and_get(weapon_index);
+		if (!weapon)
+			return 0.0f;
+	}
+	weapon_definition = weapon_definition_get(weapon->definition_index);
+	switch (mode)
+	{
+	case _weapon_function_heat:
+		/* (Halo 2's heat gauges show what is left: whole when cool - the
+		Xbox's 04a plasma rifle's violet band at rest -, emptied by heat) */
+		return PIN(1.0f - weapon->weapon.heat, 0.0f, 1.0f);
+	case _weapon_function_primary_ammunition:
+		if (weapon_definition->weapon.magazines.count > 0)
+		{
+			struct weapon_magazine_definition *magazine_definition =
+				TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.magazines, 0, struct weapon_magazine_definition);
+
+			if (magazine_definition->rounds_loaded_maximum)
+				return PIN((real)weapon->weapon.magazines[0].rounds_loaded / magazine_definition->rounds_loaded_maximum, 0.0f, 1.0f);
+		}
+		return 0.0f;
+	case _weapon_function_primary_charged:
+		return weapon_definition->weapon.triggers.count > 0 ? PIN(weapon_trigger_get_charged_fraction(weapon_index, 0), 0.0f, 1.0f) : 0.0f;
+	case _weapon_function_age:
+		return PIN(1.0f - weapon->weapon.age, 0.0f, 1.0f);
+	}
+	return 0.0f;
+}
+#endif
+
 boolean weapon_handle_potential_inventory_item(
 	long weapon_index,
 	long item_object_index,

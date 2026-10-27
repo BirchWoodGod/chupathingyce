@@ -202,6 +202,7 @@ reconnects a light it believes disconnected (the assertion at 0x4F9) */
 #include "structures/structure_vector_tests.h"
 #include "structures/structure_visibility.h"
 #include "tag_files/tag_groups.h"
+#include "models/model_definitions.h"
 #include "units/units.h"
 #ifdef HALO_LINUX
 #include <stdlib.h>
@@ -634,6 +635,54 @@ void sample_lightmap(
 	pixel32_to_real_rgb_color(
 		bitmap_2d_get_pixel(bitmap, &texcoord, 1.0f),
 		color);
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's black texel - an atlas page's gutter, or a
+	face the lightmap left unlit, under the object: the lit texels about it
+	(a 5 by 5 texel neighbourhood's, black ones left out) */
+	if (h2_lighting_overbright() && color->red + color->green + color->blue < 0.01f && bitmap->width > 0 &&
+		!getenv("HALO_H2_SAMPLE_ONE_TEXEL"))
+	{
+		real_rgb_color sum = { 0 };
+		long lit = 0, dx, dy;
+
+		for (dy = -2; dy <= 2; dy++)
+		{
+			for (dx = -2; dx <= 2; dx++)
+			{
+				real_point2d at;
+				real_rgb_color tap;
+
+				at.x = texcoord.x + (real)dx / bitmap->width;
+				at.y = texcoord.y + (real)dy / bitmap->height;
+				pixel32_to_real_rgb_color(bitmap_2d_get_pixel(bitmap, &at, 1.0f), &tap);
+				if (tap.red + tap.green + tap.blue >= 0.01f)
+				{
+					sum.red += tap.red;
+					sum.green += tap.green;
+					sum.blue += tap.blue;
+					lit++;
+				}
+			}
+		}
+		if (lit)
+		{
+			color->red = sum.red / lit;
+			color->green = sum.green / lit;
+			color->blue = sum.blue / lit;
+		}
+	}
+#endif
+#ifdef HALO_LINUX
+	if (getenv("HALO_H2_SAMPLE_LOG"))
+	{
+		static int count;
+
+		if ((count++ & 31) == 0)
+			error(_error_silent, "lightmap sample: uv %.4f %.4f bitmap %dx%d format %d flags %04x mips %d base %p: %.3f %.3f %.3f",
+				texcoord.x, texcoord.y, bitmap->width, bitmap->height, bitmap->format, bitmap->flags, bitmap->mipmap_count,
+				bitmap->base_address, color->red, color->green, color->blue);
+	}
+#endif
 
 	return;
 }
@@ -3057,6 +3106,10 @@ static void build_distant_lights(
 			lighting->distant_lights[0].color = terms[1];
 			lighting->distant_lights[1].color = terms[2];
 			lighting->shadow_color = terms[3];
+			/* (Halo 2's secondary light from the side away from the primary:
+			its direction the primary's turned back) */
+			if (h2_lighting_object_halo2())
+				lighting->distant_lights[1].direction = *radiosity_normal;
 		}
 	}
 #endif
@@ -3273,6 +3326,18 @@ boolean lights_distant_lighting_at_point(
 							&lightmap_color,
 							lighting);
 						result = TRUE;
+#ifdef HALO_LINUX
+						/* (port) a static Halo 2 object over a dark texel - its
+						own shadow in the lightmap under it (Halo 2 lights its
+						scenery from baked light of its own): not a sample; with
+						none the BSP's lighting environment lights it */
+						if (h2_lighting_object_reject(lightmap_color.n))
+						{
+							*lighting = structure_bsp->default_lighting;
+							lighting->distant_light_count = 2;
+							result = FALSE;
+						}
+#endif
 					}
 				}
 			}
@@ -3305,6 +3370,75 @@ void lights_prepare_for_object_static(
 	has no lightmap under them (menu_scene_objects.c) */
 	if (menu_scene_objects_lighting(object_index, lighting))
 		return;
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 cinematic's lit object: its lights the script's
+	(h2_scripts.c: cinematic_lighting_set_*), HALO_H2_CINEMATIC_LIGHT_GAIN
+	times them */
+	{
+		extern boolean h2_scripts_cinematic_lighting(long object_index, float ambient[3], float primary_direction[3],
+			float primary[3], float secondary_direction[3], float secondary[3]);
+		float ambient[3], directions[2][3], colours[2][3];
+
+		if (h2_scripts_cinematic_lighting(object_index, ambient, directions[0], colours[0], directions[1], colours[1]))
+		{
+			static float gain = -1.0f;
+			int k, c;
+
+			if (gain < 0.0f)
+				gain = getenv("HALO_H2_CINEMATIC_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_CINEMATIC_LIGHT_GAIN")) : 2.0f;
+			csmemset(lighting, 0, sizeof(struct render_lighting));
+			lighting->distant_light_count = 2;
+			for (c = 0; c < 3; c++)
+				lighting->ambient_color.n[c] = PIN(ambient[c] * gain, 0.0f, 1.0f);
+			for (k = 0; k < 2; k++)
+			{
+				for (c = 0; c < 3; c++)
+				{
+					lighting->distant_lights[k].color.n[c] = PIN(colours[k][c] * gain, 0.0f, 1.0f);
+					lighting->distant_lights[k].direction.n[c] = directions[k][c];
+				}
+			}
+			lighting->shadow_vector = lighting->distant_lights[0].direction;
+			lighting->shadow_color.red = lighting->shadow_color.green = lighting->shadow_color.blue = 1.0f;
+			lighting->reflection_tint_color.alpha = 1.0f;
+			lighting->reflection_tint_color.red = lighting->reflection_tint_color.green = lighting->reflection_tint_color.blue = 1.0f;
+			return;
+		}
+	}
+#endif
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 PRT object (its model flagged by h2_level.c - the
+	Scarab, the flywheels, the windmill): lit by its BSP's lighting
+	environment, Halo 2's spherical harmonics as the BSP's default lighting
+	(h2_lighting_prt_environment), times HALO_H2_PRT_LIGHT_GAIN */
+	{
+		struct object_definition const *definition = object_definition_get(object->definition_index);
+		struct structure_bsp *bsp = global_structure_bsp_get();
+
+		if (definition->object.model.index != NONE && bsp && h2_lighting_overbright() &&
+			(model_definition_get(definition->object.model.index)->flags & 0x80000000UL))
+		{
+			static float gain = -1.0f;
+			int k, c;
+
+			if (gain < 0.0f)
+				gain = getenv("HALO_H2_PRT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_PRT_LIGHT_GAIN")) : 1.0f;
+			*lighting = bsp->default_lighting;
+			lighting->distant_light_count = 2;
+			for (c = 0; c < 3; c++)
+			{
+				lighting->ambient_color.n[c] = PIN(lighting->ambient_color.n[c] * gain, 0.0f, 1.0f);
+				for (k = 0; k < 2; k++)
+					lighting->distant_lights[k].color.n[c] = PIN(lighting->distant_lights[k].color.n[c] * gain, 0.0f, 1.0f);
+			}
+			lighting->shadow_vector = lighting->distant_lights[0].direction;
+			lighting->shadow_color.red = lighting->shadow_color.green = lighting->shadow_color.blue = 1.0f;
+			lighting->reflection_tint_color.alpha = 1.0f;
+			lighting->reflection_tint_color.red = lighting->reflection_tint_color.green = lighting->reflection_tint_color.blue = 1.0f;
+			return;
+		}
+	}
+#endif
 	if (TEST_FLAG(object->object.flags, _object_static_lighting_raycast_sideways_bit))
 	{
 		SET_FLAG(flags, _distant_lighting_raycast_sideways_bit, TRUE);
@@ -3314,6 +3448,9 @@ void lights_prepare_for_object_static(
 	{
 		SET_FLAG(flags, _distant_lighting_brighten_bit, TRUE);
 	}
+#ifdef HALO_LINUX
+	h2_lighting_object_type(object->object.type);
+#endif
 	sampled = lights_distant_lighting_at_point(
 		flags,
 		&object->object.bounding_sphere_center,

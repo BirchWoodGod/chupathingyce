@@ -336,6 +336,7 @@ H2_ALIGN boolean h2_material_read(
 		colour_count = 0;
 
 	material->known = TRUE;
+	material->prt = strstr(template_name, "\\prt_") != NULL;
 	material->blended = t->blended;
 	material->lightmap_type = t->lightmap_type;
 	/* (the shader's own lightmap type - after its light response (0x34),

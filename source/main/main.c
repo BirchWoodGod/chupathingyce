@@ -5770,6 +5770,47 @@ static void main_test_commands_update(
 			}
 			platform_log("test command: bipedfind %s: %08lx", commands[index].command + 11, (unsigned long)main_test_biped);
 		}
+		/* "@bipedsay sound[#permutation]": @bipedcam's biped's face says the
+		Halo 2 line (its lip-sync, h2_cinematics.c; not its sound) */
+		else if (!strncmp(commands[index].command, "@bipedsay ", 10))
+		{
+			extern boolean h2_cinematics_face_start(long object_index, char const *sound_name);
+
+			platform_log("test command: bipedsay %s: %s", commands[index].command + 10,
+				main_test_biped != NONE && h2_cinematics_face_start(main_test_biped, commands[index].command + 10) ? "its face moves" : "no face");
+		}
+		/* "@bipedvariant name": @bipedcam's biped shows its model's variant so
+		named (h2_ai.c) */
+		else if (!strncmp(commands[index].command, "@bipedvariant ", 14))
+		{
+			extern boolean h2_ai_object_variant_named(long object_index, char const *name);
+
+			platform_log("test command: bipedvariant %s: %s", commands[index].command + 14,
+				h2_ai_object_variant_named(main_test_biped, commands[index].command + 14) ? "shown" : "no such variant");
+		}
+		/* "@bipedregion name": @bipedcam's biped's damage region of that name
+		destroyed, as its damage would (its "~damaged" permutation shown) */
+		else if (!strncmp(commands[index].command, "@bipedregion ", 13))
+		{
+			extern void object_destroy_region_test(long object_index, short region_index);
+			struct object_datum *object = main_test_biped != NONE ? object_try_and_get(main_test_biped) : NULL;
+			long collision = object ? object_definition_get(object->definition_index)->object.collision_model.index : NONE;
+			short r, found = NONE;
+
+			if (collision != NONE)
+			{
+				struct collision_model *model = collision_model_definition_get(collision);
+
+				for (r = 0; r < MIN(model->resistance.regions.count, MAXIMUM_REGIONS_PER_OBJECT) && found == NONE; r++)
+				{
+					if (!strcmp((char const *)model->resistance.regions.address + 0x54 * r, commands[index].command + 13))
+						found = r;
+				}
+			}
+			if (found != NONE)
+				object_destroy_region_test(main_test_biped, found);
+			platform_log("test command: bipedregion %s: %s", commands[index].command + 13, found != NONE ? "destroyed" : "no such region");
+		}
 		/* "@bipedgone": the last biped @biped made deleted */
 		else if (!strcmp(commands[index].command, "@bipedgone"))
 		{

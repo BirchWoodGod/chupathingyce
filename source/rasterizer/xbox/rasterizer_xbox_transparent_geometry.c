@@ -3512,6 +3512,9 @@ void rasterizer_transparent_geometry_group_draw(
 							real meter_brightness = 1.0f;
 							real flash_brightness = 1.0f;
 							real meter_value = 1.0f;
+#ifdef HALO_LINUX
+							boolean h2_meter = FALSE;
+#endif
 							real gradient_value = 1.0f;
 							real flash_extension = 1.0f;
 							real_rgb_color flash_color;
@@ -3543,6 +3546,37 @@ void rasterizer_transparent_geometry_group_draw(
 										meter->flash_extension_source-1];
 							}
 
+#ifdef HALO_LINUX
+							/* port: a Halo 2 weapon's meter (h2_weapons.c: 'h2mv' and its
+							mode after the flash extension source): its value the weapon's
+							own - the plasma rifle's heat, the carbine's rounds - read live */
+							{
+								unsigned char const *extra = (unsigned char const *)meter->reserved_after_flash_extension_source;
+								unsigned long magic = extra[0] | (extra[1] << 8) | (extra[2] << 16) | ((unsigned long)extra[3] << 24);
+
+								if (magic == 0x766D3268UL)
+								{
+									h2_meter = TRUE;
+									extern real weapon_h2_meter_value(long object_index, short mode);
+
+									/* (the model's object: models.c's unique identifier - the
+									weapon, first person and held) */
+									meter_value = group->object_index != NONE && group->object_index != 0 ?
+										weapon_h2_meter_value(group->object_index, (short)(extra[4] | (extra[5] << 8))) : 0.0f;
+									if (getenv("HALO_H2_METER_TEST"))
+									{
+										static long reported;
+
+										if (reported++ < 20)
+											fprintf(stderr, "h2 meter: object %08lx mode %d value %.2f\n", (unsigned long)group->object_index,
+												extra[4] | (extra[5] << 8), meter_value);
+										meter_value = (real)atof(getenv("HALO_H2_METER_TEST"));
+										if (getenv("HALO_H2_METER_NO_Z"))
+											SetRenderStateSmart(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+									}
+								}
+							}
+#endif
 							if (rasterizer_debug_options.debug_meter_shader)
 							{
 								real debug_value = periodic_function_evaluate(
@@ -3724,8 +3758,35 @@ void rasterizer_transparent_geometry_group_draw(
 							pixel_shader.final_combiner_inputs_abcd = 0x0C180000;
 							pixel_shader.final_combiner_inputs_efg = 0x1C00;
 
-							if (rasterizer_debug_options.debug_meter_shader &&
-								rasterizer_debug_options.transparent_geometry_index)
+#ifdef HALO_LINUX
+							/* port: a Halo 2 meter (its map's colour the meter's, its alpha
+							the gradient - h2_weapons.c): the map's colour added where
+							its gradient is at or under the value (alpha test), else
+							nothing - this engine's meter combiner drew none of it */
+							if (h2_meter && !getenv("HALO_H2_METER_COMBINER"))
+							{
+								long reference = (long)(PIN(meter_value, 0.0f, 1.0f) * 255.0f + 0.5f);
+
+								csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+								SetTextureStageStateSmart(0, D3DTSS_ALPHAKILL, D3DTALPHAKILL_DISABLE);
+								SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, TRUE);
+								SetRenderStateSmart(D3DRS_SRCBLEND, D3DBLEND_ONE);
+								SetRenderStateSmart(D3DRS_DESTBLEND, D3DBLEND_ONE);
+								SetRenderStateSmart(D3DRS_ALPHATESTENABLE, reference > 0);
+								SetRenderStateSmart(D3DRS_ALPHAFUNC, D3DCMP_LESSEQUAL);
+								SetRenderStateSmart(D3DRS_ALPHAREF, reference);
+								pixel_shader.texture_modes = 1;
+								pixel_shader.combiner_count = 1;
+								pixel_shader.final_combiner_inputs_abcd = 8;
+								rasterizer_set_pixel_shader(&pixel_shader);
+								if (reference > 0)
+									rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+								SetRenderStateSmart(D3DRS_ALPHATESTENABLE, FALSE);
+								continue;
+							}
+#endif
+							if ((rasterizer_debug_options.debug_meter_shader &&
+								rasterizer_debug_options.transparent_geometry_index) || getenv("HALO_H2_METER_RAW"))
 							{
 								csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 								SetTextureStageStateSmart(0, D3DTSS_ALPHAKILL, D3DTALPHAKILL_DISABLE);
