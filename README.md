@@ -5,8 +5,10 @@
 # Project Ark (development)
 
 **Halo: Combat Evolved for the PS Vita and PC, and Halo 2 running on the same
-Halo CE engine.** Private development repository.
+Halo CE engine.** Private repository for the developers and testers.
 
+[For testers](#for-testers) ·
+[For developers](#for-developers) ·
 [Lanes](LANES.md) ·
 [Contributing](CONTRIBUTING.md) ·
 [Roadmap](ROADMAP.md) ·
@@ -52,7 +54,55 @@ Raspberry Pi, then the PS Vita.
 - **Vita:** Zanzibar has run on a real Vita; most campaign levels don't fit
   its memory yet. That work waits for the PC game.
 
-## Branches
+## For testers
+
+Test builds come from this repository and are posted in the Discord's
+**#testing** channel (Tester role). PS Vita builds are VPKs; PC builds are
+for Windows and Linux. Please don't pass test builds on: they are
+unfinished and may break saves.
+
+**What you need**
+
+- PS Vita: your own Xbox copy of Halo: Combat Evolved, set up as in the
+  [player guide](docs/PLAYER-GUIDE.md#install). Install a test VPK with
+  VitaShell over your current one; maps, saves and settings carry over.
+- Halo 2 (PC): *Halo: The Master Chief Collection* on Steam with Halo 2
+  installed. The game finds MCC by itself (or set `paths.content` in
+  `config.toml` next to the game). Start it with `HALO_H2_MENU=1` for Halo 2's
+  own menus (Linux: `HALO_H2_MENU=1 ./halo`; Windows: `set HALO_H2_MENU=1`
+  then `halo.exe`). The first start of each level takes a while: the level
+  is built from your MCC files and kept for next time.
+
+**What to test**
+
+Each test build's post says what changed and what to check. Always useful:
+a full campaign level start to end, online games with other testers (host
+and join), and anything that looks or plays differently from MCC. For
+Halo 2, a screenshot of ours next to MCC at the same spot says more than a
+description.
+
+**Reporting a problem**
+
+Post in #testing (or open an issue here) with:
+
+1. **The build**: the first line of the log.
+2. **What happened and what you did just before**: level or map, place,
+   weapon or vehicle, online or offline, host or joiner.
+3. **The logs**, grabbed before you start the game again (each start
+   writes over them):
+   - Vita: `ux0:data/haloce-vita/halo.log` and `halo-prev.log`; after a
+     crash also the newest `ux0:data/psp2core-*.psp2dmp` (give the Vita a
+     minute after the crash to finish writing it).
+   - PC: `debug.txt` in the data root (the game prints the data root in the
+     terminal at start-up).
+4. **A screenshot or a short clip** if it's something you can see.
+
+A crash without its dump and logs usually can't be found, so those come
+first.
+
+## For developers
+
+### Branches
 
 | Branch | What |
 |---|---|
@@ -63,7 +113,7 @@ Raspberry Pi, then the PS Vita.
 | `eval/jolt` | The Jolt Physics prototype. |
 | others | Work in progress by lane (render, effects, AI, characters, menus, online, campaign). |
 
-## Getting started
+### Getting started
 
 1. Read **[LANES.md](LANES.md)** and pick a lane; tell BirchWood which.
 2. Read **[CONTRIBUTING.md](CONTRIBUTING.md)**: the rules (no Bungie or
