@@ -97,6 +97,11 @@ enum
 	_h2_menu_down,
 	_h2_menu_accept,
 	_h2_menu_back,
+	/* (the virtual keyboard's left and right; Xbox Live's Y: join by code) */
+	_h2_menu_left,
+	_h2_menu_right,
+	_h2_menu_y,
+	_h2_menu_x,
 	NUMBER_OF_H2_MENU_INPUTS
 };
 
@@ -139,6 +144,17 @@ static struct
 	boolean returning;          /* (a game started here: this menu again after it) */
 	boolean away;               /* (... and that game since begun) */
 } h2_menu = { NONE };
+
+/* (join by code: the virtual keyboard's - h2_menu_keyboard_update -) */
+static struct
+{
+	char code[16];              /* the letters and digits typed (no dash), at most 8 */
+	char hint[96];              /* (our words under it: what to type, why DONE did not join) */
+	char error[256];            /* the error dialog's words */
+	boolean looking_up;         /* (a code joined from here: its lookup watched at this engine's menus) */
+	unsigned long looked_up_at;
+	boolean held_keys[64];
+} h2_menu_keyboard;
 
 /* (the tint's scale: Halo 2's desaturate template brightens what it
 tints; this engine's filter multiplies the scene's grey by the tint) */
@@ -394,6 +410,15 @@ static void h2_menu_load(void)
 		{
 			h2_menu.stack[1] = h2_menu.reopen;
 			h2_menu.depth = 2;
+			/* (the error dialog: over Xbox Live, a code's) */
+			if (h2_menu.reopen == H2_MENU_SCREEN_ERROR)
+			{
+				h2_menu.stack[1] = H2_MENU_SCREEN_LIVE;
+				h2_menu.stack[2] = H2_MENU_SCREEN_ERROR;
+				h2_menu.depth = 3;
+				platform_log("h2 menu: %s opened over Xbox Live", h2_menu.file->screens[H2_MENU_SCREEN_ERROR].name);
+				platform_log("h2 menu: error: %s", h2_menu_keyboard.error);
+			}
 			h2_menu.reopen = NONE;
 		}
 		/* (the run's first main menu: Halo 2 Vista's attract screen first,
@@ -1079,6 +1104,8 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 	}
 }
 
+static char const *h2_menu_browser_column(long item, long column);
+
 static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, unsigned long now, real seconds)
 {
 	/* (a game shell screen whose top would reach into the frame's top bar
@@ -1122,6 +1149,41 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 		h2_menu_lobby_contents(bars, frame);
 		return;
 	}
+	/* (the virtual keyboard's keys: each its image, the focused one's its
+	other - or brighter -, and its words in its middle) */
+	if (index == H2_MENU_SCREEN_KEYBOARD && !h2_menu_motion_out)
+	{
+		for (k = 0; k < f->key_count; k++)
+		{
+			struct h2_menu_file_key const *key = &f->keys[k];
+			boolean focused = k == focus;
+			struct h2_menu_file_text words;
+
+			if (key->bitmap >= 0 && key->bitmap < f->bitmap_count)
+			{
+				long tag = focused && h2_menu.bitmap_other_tags[key->bitmap] != NONE ? h2_menu.bitmap_other_tags[key->bitmap] :
+					h2_menu.bitmap_tags[key->bitmap];
+
+				if (tag != NONE)
+				{
+					h2_menu_draw_bitmap(frame, &f->bitmaps[key->bitmap], tag, (real)f->bitmaps[key->bitmap].x,
+						(real)f->bitmaps[key->bitmap].y, focused ? 1.0f : 0.7f, seconds);
+				}
+			}
+			memset(&words, 0, sizeof(words));
+			words.font = (unsigned char)key->font;
+			words.flags = 0;
+			words.color[0] = 1.0f;
+			words.color[1] = focused ? 1.0f : 0.39f;
+			words.color[2] = focused ? 1.0f : 0.58f;
+			words.color[3] = focused ? 1.0f : 0.76f;
+			words.bounds[0] = (short)(key->bounds[0] - 12);
+			words.bounds[1] = key->bounds[1];
+			words.bounds[2] = key->bounds[2];
+			words.bounds[3] = key->bounds[3];
+			h2_menu_draw_text(frame, &words, key->words[0] ? key->words : key->id, 0.0f, 0.0f, 1.0f);
+		}
+	}
 	for (k = 0; k < f->text_count; k++)
 	{
 		struct h2_menu_file_text const *t = &f->texts[k];
@@ -1141,6 +1203,41 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 			shown.color[0] = 1.0f;
 			if (focus >= 0 && focus < count)
 				h2_menu_draw_text(frame, &shown, screen->descriptions[focus], 0.0f, 0.0f, 1.0f);
+		}
+		else if (!t->words[0] && (index == H2_MENU_SCREEN_KEYBOARD || index == H2_MENU_SCREEN_ERROR))
+		{
+			/* (the keyboard's: its first text the code typed - "ABCD-EFGH",
+			its places to come "_" -, its second what to do; the error
+			dialog's the error) */
+			struct h2_menu_file_text shown = *t;
+			char text[256];
+			boolean first = TRUE;
+			long j;
+
+			for (j = 0; j < k; j++)
+			{
+				if (f->texts[j].owner == index && !f->texts[j].words[0])
+					first = FALSE;
+			}
+			shown.color[0] = 1.0f;
+			if (index == H2_MENU_SCREEN_ERROR)
+				snprintf(text, sizeof(text), "%s", h2_menu_keyboard.error);
+			else if (first)
+			{
+				long n = 0, c;
+
+				for (c = 0; c < 8; c++)
+				{
+					if (c == 4)
+						text[n++] = '-';
+					text[n++] = h2_menu_keyboard.code[c] ? h2_menu_keyboard.code[c] : '_';
+					text[n++] = ' ';
+				}
+				text[n] = 0;
+			}
+			else
+				snprintf(text, sizeof(text), "%s", h2_menu_keyboard.hint[0] ? h2_menu_keyboard.hint : "Type the host's code, then DONE");
+			h2_menu_draw_text(frame, &shown, text, 0.0f, 0.0f, 1.0f);
 		}
 		else if (!t->words[0] && index == H2_MENU_SCREEN_SP_PAUSE)
 		{
@@ -1284,6 +1381,27 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 
 				if (t->owner != skin_owner)
 					continue;
+				/* (the game browser's: its columns - name, map, game type,
+				players -, the skin's texts left to right) */
+				if (index == H2_MENU_SCREEN_BROWSER)
+				{
+					long column = 0, j;
+					char const *words;
+
+					for (j = 0; j < k; j++)
+					{
+						if (f->texts[j].owner == skin_owner)
+							column++;
+					}
+					if ((words = h2_menu_browser_column(item, column)) != NULL)
+					{
+						struct h2_menu_file_text shown = *t;
+
+						shown.color[0] = 1.0f;
+						h2_menu_draw_text(frame, &shown, words, x, y, alpha);
+					}
+					continue;
+				}
 				if (k != first_text && first_text != NONE && MIN(t->bounds[1], t->bounds[3]) >
 					MIN(f->texts[first_text].bounds[1], f->texts[first_text].bounds[3]) + 200)
 				{
@@ -1429,6 +1547,20 @@ static boolean h2_menu_input_down(short input)
 			down = (pad && (pad->buttons[_gamepad_analog_button_b] || pad->buttons[_gamepad_binary_button_back] ||
 				(h2_menu.pause && pad->buttons[_gamepad_binary_button_start]))) || input_key_is_down(_key_escape);
 			break;
+		case _h2_menu_left:
+			down = (pad && (pad->buttons[_gamepad_binary_button_dpad_left] || pad->sticks[_gamepad_stick_left].x < -H2_MENU_STICK_PUSH)) ||
+				input_key_is_down(_key_left_arrow);
+			break;
+		case _h2_menu_right:
+			down = (pad && (pad->buttons[_gamepad_binary_button_dpad_right] || pad->sticks[_gamepad_stick_left].x > H2_MENU_STICK_PUSH)) ||
+				input_key_is_down(_key_right_arrow);
+			break;
+		case _h2_menu_x:
+			down = pad && pad->buttons[_gamepad_analog_button_x];
+			break;
+		case _h2_menu_y:
+			down = (pad && pad->buttons[_gamepad_analog_button_y]) || input_key_is_down(_key_y);
+			break;
 	}
 	return down;
 }
@@ -1443,7 +1575,8 @@ static boolean h2_menu_pressed(short input, unsigned long now)
 		pressed = TRUE;
 		h2_menu.next_repeat[input] = now + H2_MENU_REPEAT_FIRST_MS;
 	}
-	else if (down && (input == _h2_menu_up || input == _h2_menu_down) && (long)(now - h2_menu.next_repeat[input]) >= 0)
+	else if (down && (input == _h2_menu_up || input == _h2_menu_down || input == _h2_menu_left || input == _h2_menu_right) &&
+		(long)(now - h2_menu.next_repeat[input]) >= 0)
 	{
 		pressed = TRUE;
 		h2_menu.next_repeat[input] = now + H2_MENU_REPEAT_MS;
@@ -1550,7 +1683,9 @@ static void h2_menu_profile_set(short look_sensitivity, short invert_look)
 /* a screen opened over the one open */
 static void h2_menu_open(short screen)
 {
-	if (h2_menu.depth < H2_MENU_STACK && h2_menu.file->screens[screen].item_count > 0)
+	if (h2_menu.depth < H2_MENU_STACK && (h2_menu.file->screens[screen].item_count > 0 ||
+		(screen == H2_MENU_SCREEN_KEYBOARD && h2_menu.file->key_count > 0) || screen == H2_MENU_SCREEN_ERROR ||
+		screen == H2_MENU_SCREEN_BROWSER))
 	{
 		long current = h2_menu_current_choice(screen);
 
@@ -1733,6 +1868,9 @@ static void h2_menu_pause_choose(short screen, char const *id)
 	}
 }
 
+static void h2_menu_browser_open(void);
+static void h2_menu_browser_choose(long item);
+
 static void h2_menu_choose(short screen, long item)
 {
 	struct h2_menu_file_screen const *s = &h2_menu.file->screens[screen];
@@ -1850,7 +1988,12 @@ static void h2_menu_choose(short screen, long item)
 			/* (Quick Match and OptiMatch: the first public game of internet
 			play's server browser joined - its lobby Halo 2's, as a hosted
 			game's) */
-			if (!strcmp(id, "quickmatch") || !strcmp(id, "optimatch"))
+			if (!strcmp(id, "optimatch"))
+			{
+				h2_menu_browser_open();
+				return;
+			}
+			if (!strcmp(id, "quickmatch"))
 			{
 				platform_log("h2 menu: joining the first public game (%s)", id);
 				h2_menu.game_kind = 2;
@@ -1862,6 +2005,9 @@ static void h2_menu_choose(short screen, long item)
 				return;
 			}
 			break;
+		case H2_MENU_SCREEN_BROWSER:
+			h2_menu_browser_choose(item);
+			return;
 		case H2_MENU_SCREEN_GAME_SELECT:
 			if (!h2_menu_variant(id))
 			{
@@ -1928,6 +2074,410 @@ static void h2_menu_test_step_done(unsigned long now)
 	h2_menu_test.next = now + 2500;
 }
 
+/* ---- join by code: the Xbox's virtual keyboard (Y on Xbox Live; the owner,
+Oct 27 2026) - a host's code typed on its keys (or the PC's), DONE joining
+its game as the settings panel's Join by code does - and a wrong code said
+in Halo 2's error dialog */
+
+void network_test_request_join_code(char const *code);
+void network_test_request_cancel(void);
+int p2p_status(char *text, int size);
+
+
+/* (a code's letters and digits: p2p.h's, no 0, 1, I or O, which read alike) */
+static char h2_menu_code_character(char c)
+{
+	c = c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c;
+	if ((c >= 'A' && c <= 'Z' && c != 'I' && c != 'O') || (c >= '2' && c <= '9'))
+		return c;
+	return 0;
+}
+
+/* a key's character ("lowercase_a" 'a', "numeral_one" '1'), 0 for none */
+static char h2_menu_key_character(char const *id)
+{
+	static char const *const numerals[] = { "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine" };
+	int k;
+
+	if (!strncmp(id, "lowercase_", 10) && id[10] && !id[11])
+		return id[10];
+	if (!strncmp(id, "uppercase_", 10) && id[10] && !id[11])
+		return id[10];
+	if (!strncmp(id, "numeral_", 8))
+	{
+		for (k = 0; k < 10; k++)
+		{
+			if (!strcmp(id + 8, numerals[k]))
+				return (char)('0' + k);
+		}
+	}
+	return 0;
+}
+
+static void h2_menu_keyboard_type(char c)
+{
+	size_t length = strlen(h2_menu_keyboard.code);
+
+	c = h2_menu_code_character(c);
+	if (!c)
+	{
+		snprintf(h2_menu_keyboard.hint, sizeof(h2_menu_keyboard.hint), "%s", "A code has no 0, 1, I or O");
+		h2_menu_sound(_h2_menu_sound_error);
+		return;
+	}
+	if (length >= 8)
+	{
+		h2_menu_sound(_h2_menu_sound_error);
+		return;
+	}
+	h2_menu_keyboard.code[length] = c;
+	h2_menu_keyboard.code[length + 1] = 0;
+	h2_menu_keyboard.hint[0] = 0;
+}
+
+static void h2_menu_keyboard_open(void)
+{
+	long k;
+
+	memset(h2_menu_keyboard.code, 0, sizeof(h2_menu_keyboard.code));
+	snprintf(h2_menu_keyboard.hint, sizeof(h2_menu_keyboard.hint), "%s", "Type the host's code, then DONE");
+	h2_menu_open(H2_MENU_SCREEN_KEYBOARD);
+	/* (the focus on its first letter) */
+	h2_menu.focus[H2_MENU_SCREEN_KEYBOARD] = 0;
+	for (k = 0; k < h2_menu.file->key_count; k++)
+	{
+		if (h2_menu_key_character(h2_menu.file->keys[k].id) && !isdigit((unsigned char)h2_menu_key_character(h2_menu.file->keys[k].id)))
+		{
+			h2_menu.focus[H2_MENU_SCREEN_KEYBOARD] = k;
+			break;
+		}
+	}
+}
+
+/* the error dialog over Xbox Live, saying text */
+static void h2_menu_error_open(char const *text)
+{
+	snprintf(h2_menu_keyboard.error, sizeof(h2_menu_keyboard.error), "%s", text);
+	platform_log("h2 menu: error: %s", text);
+	h2_menu_sound(_h2_menu_sound_error);
+	h2_menu_open(H2_MENU_SCREEN_ERROR);
+}
+
+/* DONE: the code joined (this engine's join, as Quick Match's), or why not */
+static void h2_menu_keyboard_done(void)
+{
+	char code[16];
+
+	if (strlen(h2_menu_keyboard.code) != 8)
+	{
+		snprintf(h2_menu_keyboard.hint, sizeof(h2_menu_keyboard.hint), "%s", "A code has 8 letters and digits");
+		h2_menu_sound(_h2_menu_sound_error);
+		return;
+	}
+	snprintf(code, sizeof(code), "%.4s-%.4s", h2_menu_keyboard.code, h2_menu_keyboard.code + 4);
+	platform_log("h2 menu: joining the code %s", code);
+	h2_menu_sound(_h2_menu_sound_forward);
+	h2_menu.game_kind = 2;
+	h2_menu_keyboard.looking_up = TRUE;
+	h2_menu_keyboard.looked_up_at = system_milliseconds();
+	network_test_request_join_code(code);
+	h2_menu.leaving = TRUE;
+	h2_menu.returning = TRUE;
+	h2_menu.away = FALSE;
+	main_goto_main_menu();
+}
+
+static void h2_menu_keyboard_press(long key)
+{
+	char const *id = h2_menu.file->keys[key].id;
+	char c = h2_menu_key_character(id);
+
+	if (c)
+	{
+		h2_menu_sound(_h2_menu_sound_cursor);
+		h2_menu_keyboard_type(c);
+	}
+	else if (!strcmp(id, "backspace"))
+	{
+		size_t length = strlen(h2_menu_keyboard.code);
+
+		h2_menu_sound(_h2_menu_sound_back);
+		if (length)
+			h2_menu_keyboard.code[length - 1] = 0;
+	}
+	else if (!strcmp(id, "done"))
+		h2_menu_keyboard_done();
+}
+
+/* the key nearest the focused one in a direction (dx, dy: Halo 2's units,
+y up), the focused one if none */
+static long h2_menu_key_toward(long from, int dx, int dy)
+{
+	struct h2_menu_file const *f = h2_menu.file;
+	real cx = 0.5f * (f->keys[from].bounds[1] + f->keys[from].bounds[3]), cy = 0.5f * (f->keys[from].bounds[0] + f->keys[from].bounds[2]);
+	real best_score = 1.0e9f;
+	long best = from, k;
+
+	for (k = 0; k < f->key_count; k++)
+	{
+		real x = 0.5f * (f->keys[k].bounds[1] + f->keys[k].bounds[3]) - cx;
+		real y = 0.5f * (f->keys[k].bounds[0] + f->keys[k].bounds[2]) - cy;
+		real along = x * dx + y * dy, across = dx ? (real)fabs(y) : (real)fabs(x), score;
+
+		if (k == from || along <= 1.0f)
+			continue;
+		score = along + 3.0f * across;
+		if (score < best_score)
+			best_score = score, best = k;
+	}
+	return best;
+}
+
+static void h2_menu_keyboard_update(unsigned long now)
+{
+	/* (the PC's keys typed as they are: the letters and digits, Backspace,
+	Enter DONE) */
+	static struct { short key; char c; } const typed[] =
+	{
+		{ _key_q, 'q' }, { _key_w, 'w' }, { _key_e, 'e' }, { _key_r, 'r' }, { _key_t, 't' }, { _key_y, 'y' }, { _key_u, 'u' },
+		{ _key_p, 'p' }, { _key_a, 'a' }, { _key_s, 's' }, { _key_d, 'd' }, { _key_f, 'f' }, { _key_g, 'g' }, { _key_h, 'h' },
+		{ _key_j, 'j' }, { _key_k, 'k' }, { _key_l, 'l' }, { _key_z, 'z' }, { _key_x, 'x' }, { _key_c, 'c' }, { _key_v, 'v' },
+		{ _key_b, 'b' }, { _key_n, 'n' }, { _key_m, 'm' }, { _key_2, '2' }, { _key_3, '3' }, { _key_4, '4' }, { _key_5, '5' },
+		{ _key_6, '6' }, { _key_7, '7' }, { _key_8, '8' }, { _key_9, '9' }, { _key_i, 'i' }, { _key_o, 'o' }, { _key_1, '1' },
+		{ _key_0, '0' }, { _key_backspace, 8 },
+	};
+	long *focus = &h2_menu.focus[H2_MENU_SCREEN_KEYBOARD];
+	long k, next = *focus;
+
+	for (k = 0; k < (long)NUMBEROF(typed); k++)
+	{
+		boolean down = input_key_is_down(typed[k].key);
+
+		if (down && !h2_menu_keyboard.held_keys[k])
+		{
+			if (typed[k].c == 8)
+			{
+				size_t length = strlen(h2_menu_keyboard.code);
+
+				if (length)
+					h2_menu_keyboard.code[length - 1] = 0;
+			}
+			else
+				h2_menu_keyboard_type(typed[k].c);
+		}
+		h2_menu_keyboard.held_keys[k] = down;
+	}
+	/* (X: backspace, as the Xbox's - its key shows it) */
+	if (h2_menu_pressed(_h2_menu_x, now))
+	{
+		size_t length = strlen(h2_menu_keyboard.code);
+
+		h2_menu_sound(_h2_menu_sound_back);
+		if (length)
+			h2_menu_keyboard.code[length - 1] = 0;
+	}
+	if (h2_menu_pressed(_h2_menu_up, now))
+		next = h2_menu_key_toward(*focus, 0, 1);
+	if (h2_menu_pressed(_h2_menu_down, now))
+		next = h2_menu_key_toward(*focus, 0, -1);
+	if (h2_menu_pressed(_h2_menu_left, now))
+		next = h2_menu_key_toward(*focus, -1, 0);
+	if (h2_menu_pressed(_h2_menu_right, now))
+		next = h2_menu_key_toward(*focus, 1, 0);
+	if (next != *focus)
+	{
+		*focus = next;
+		h2_menu.focus_time = now;
+		h2_menu_sound(_h2_menu_sound_cursor);
+	}
+	if (h2_menu_pressed(_h2_menu_accept, now))
+	{
+		/* (Enter on the PC's keyboard: DONE, whatever the focus) */
+		if (input_key_is_down(_key_return))
+			h2_menu_keyboard_done();
+		else if (*focus >= 0 && *focus < h2_menu.file->key_count)
+			h2_menu_keyboard_press(*focus);
+	}
+	if (!h2_menu.leaving && h2_menu_pressed(_h2_menu_back, now))
+	{
+		h2_menu_sound(_h2_menu_sound_back);
+		h2_menu_back();
+	}
+}
+
+/* (at this engine's menus, a code joined from Halo 2's: its lookup failed -
+"no game has code ..." - its join let go and Halo 2's menu again, the
+error dialog over Xbox Live saying why) */
+static void h2_menu_code_watch(void)
+{
+	char status[256];
+
+	if (!h2_menu_keyboard.looking_up)
+		return;
+	char dashed[16];
+	boolean ours, lost;
+
+	status[0] = 0;
+	p2p_status(status, sizeof(status));
+	snprintf(dashed, sizeof(dashed), "%.4s-%.4s", h2_menu_keyboard.code, h2_menu_keyboard.code + 4);
+	/* (this code's - not an earlier status left -: found, or not) */
+	ours = strstr(status, dashed) != NULL;
+	lost = ours && (strstr(status, "no game has code") || strstr(status, "cannot reach the signalling"));
+	/* (a game of the browser's - no code -: gone from the listings) */
+	if (!h2_menu_keyboard.code[0])
+		lost = p2p_lobby_join_state() == P2P_LOBBY_JOIN_GONE;
+	/* (reached: Halo 2's lobby; or a minute and a half with no answer and
+	no host reached - Online never connected -) */
+	if (h2_menu.lobby)
+	{
+		h2_menu_keyboard.looking_up = FALSE;
+		return;
+	}
+	if (lost || (system_milliseconds() - h2_menu_keyboard.looked_up_at > 90000 && !strstr(status, "connected to")))
+	{
+		h2_menu_keyboard.looking_up = FALSE;
+		network_test_request_cancel();
+		snprintf(h2_menu_keyboard.error, sizeof(h2_menu_keyboard.error), "%s",
+			lost && !h2_menu_keyboard.code[0] ? "That game has gone: its host stopped hosting." :
+			lost && strstr(status, "no game has code") ? "No game has that code. Check it with the host: it may have stopped hosting." :
+				"The online servers can't be reached, so the code could not be looked up. Check your connection and try again.");
+		platform_log("h2 menu: the code joined from Halo 2's menu: %s", status[0] ? status : "no answer");
+		/* (Halo 2's menu again, at its error dialog over Xbox Live) */
+		h2_menu.returning = h2_menu.away = FALSE;
+		h2_menu.asked = FALSE;
+		h2_menu.scenario_index = NONE;
+		h2_menu.reopen = H2_MENU_SCREEN_ERROR;
+	}
+}
+
+/* ---- OptiMatch: the live game browser - internet play's public games of
+Halo 2 (p2p_lobby.c's listings, NETWORK_WIRE_STAMP_HALO2), its rows made
+from them each second; one chosen joined, as the server browser joins it */
+
+void network_test_request_join_lobby(char const *id, char const *name);
+
+static struct
+{
+	unsigned long refreshed;
+	boolean said_empty;
+	long listed;
+	struct p2p_lobby_entry entries[H2_MENU_MAXIMUM_ITEMS];
+} h2_menu_browser;
+
+static void h2_menu_browser_fill(unsigned long now)
+{
+	struct h2_menu_file_screen *screen = &h2_menu.file->screens[H2_MENU_SCREEN_BROWSER];
+	struct p2p_lobby_entry entry;
+	char focused[96];
+	long count = 0, index;
+
+	if (now - h2_menu_browser.refreshed < 1000 && h2_menu_browser.refreshed)
+		return;
+	h2_menu_browser.refreshed = now | 1;
+	snprintf(focused, sizeof(focused), "%s", h2_menu.focus[H2_MENU_SCREEN_BROWSER] < screen->item_count ?
+		screen->item_ids[h2_menu.focus[H2_MENU_SCREEN_BROWSER]] : "");
+	p2p_lobby_browse(TRUE);
+	for (index = 0; count < H2_MENU_MAXIMUM_ITEMS && p2p_lobby_entry((int)index, &entry); index++)
+	{
+		/* (Halo 2's games only: a Halo CE game is the classic browser's) */
+		if (!entry.halo2 || entry.own)
+			continue;
+		h2_menu_browser.entries[count] = entry;
+		snprintf(screen->items[count], H2_MENU_WORDS, "%.22s  %.18s  %d/%d%s", entry.name, entry.map, entry.players, entry.maximum,
+			!entry.compatible ? "  (can't join)" : entry.locked ? "  (password)" : "");
+		snprintf(screen->item_ids[count], sizeof(screen->item_ids[count]), "%s", entry.id);
+		snprintf(screen->descriptions[count], H2_MENU_DESCRIPTION, "%s. %s", entry.rules, entry.players_line);
+		count++;
+	}
+	if (count != h2_menu_browser.listed)
+	{
+		long k;
+
+		platform_log("h2 menu: the game browser: %ld Halo 2 games", count);
+		for (k = 0; k < count; k++)
+			platform_log("h2 menu: the game browser's row \"%s\"", screen->items[k]);
+	}
+	h2_menu_browser.listed = count;
+	if (!count)
+	{
+		snprintf(screen->items[0], H2_MENU_WORDS, "%s", "NO HALO 2 GAMES FOUND");
+		snprintf(screen->item_ids[0], sizeof(screen->item_ids[0]), "%s", "none");
+		screen->descriptions[0][0] = 0;
+		count = 1;
+	}
+	screen->item_count = count;
+	h2_menu.focus[H2_MENU_SCREEN_BROWSER] = 0;
+	for (index = 0; index < count; index++)
+	{
+		if (!strcmp(screen->item_ids[index], focused))
+			h2_menu.focus[H2_MENU_SCREEN_BROWSER] = index;
+	}
+}
+
+static char const *h2_menu_browser_column(long item, long column)
+{
+	static char players[16];
+	struct p2p_lobby_entry const *entry;
+
+	if (item < 0 || item >= h2_menu_browser.listed)
+		return column == 0 && item == 0 ? h2_menu.file->screens[H2_MENU_SCREEN_BROWSER].items[0] : NULL;
+	entry = &h2_menu_browser.entries[item];
+	switch (column)
+	{
+		case 0:
+			return entry->name;
+		case 1:
+			return entry->map;
+		case 2:
+			return !entry->compatible ? "can't join" : entry->locked ? "password" : entry->gametype;
+		case 4:
+			snprintf(players, sizeof(players), "%d/%d", entry->players, entry->maximum);
+			return players;
+	}
+	return NULL;
+}
+
+static void h2_menu_browser_open(void)
+{
+	struct h2_menu_file_screen *screen = &h2_menu.file->screens[H2_MENU_SCREEN_BROWSER];
+
+	h2_menu_browser.refreshed = 0;
+	h2_menu_browser.listed = -1;
+	screen->item_count = 0;
+	h2_menu_browser_fill(system_milliseconds());
+	h2_menu_open(H2_MENU_SCREEN_BROWSER);
+}
+
+/* a row chosen: its game joined - or why not, Halo 2's error dialog */
+static void h2_menu_browser_choose(long item)
+{
+	struct p2p_lobby_entry const *entry;
+
+	if (item < 0 || item >= h2_menu_browser.listed)
+		return;
+	entry = &h2_menu_browser.entries[item];
+	if (!entry->compatible)
+	{
+		h2_menu_error_open(entry->rules);
+		return;
+	}
+	if (entry->locked)
+	{
+		h2_menu_error_open("That game has a password: ask its host for its code, then press Y on Xbox Live to type it.");
+		return;
+	}
+	platform_log("h2 menu: joining the listed game \"%s\"", entry->name);
+	h2_menu.game_kind = 2;
+	h2_menu_keyboard.code[0] = 0;
+	h2_menu_keyboard.looking_up = TRUE;
+	h2_menu_keyboard.looked_up_at = system_milliseconds();
+	network_test_request_join_lobby(entry->id, entry->name);
+	h2_menu.leaving = TRUE;
+	h2_menu.returning = TRUE;
+	h2_menu.away = FALSE;
+	main_goto_main_menu();
+}
+
 static void h2_menu_update(unsigned long now)
 {
 	short screen = h2_menu_screen();
@@ -1954,6 +2504,11 @@ static void h2_menu_update(unsigned long now)
 			platform_log("h2 menu: the attract screen left for the main menu");
 		}
 		return;
+	}
+	if (screen == H2_MENU_SCREEN_BROWSER)
+	{
+		h2_menu_browser_fill(now);
+		count = s->item_count;
 	}
 	/* (tests: HALO_H2_MENU_PATH="campaign,coop,..." - each item by its id
 	focused, then chosen ("!" the focused one; "<" back), a second and a half apart:
@@ -1988,6 +2543,38 @@ static void h2_menu_update(unsigned long now)
 					h2_menu_back();
 					step++;
 				}
+				/* ("Y": Xbox Live's join by code; on the keyboard a key by its
+				id; "ok": the error dialog closed) */
+				else if (!strcmp(id, "Y") && screen == H2_MENU_SCREEN_LIVE)
+				{
+					platform_log("h2 menu path: Y");
+					h2_menu_keyboard_open();
+					step++;
+				}
+				else if (screen == H2_MENU_SCREEN_KEYBOARD)
+				{
+					for (k = 0; k < h2_menu.file->key_count && strcmp(h2_menu.file->keys[k].id, id); k++)
+						;
+					if (k < h2_menu.file->key_count)
+					{
+						h2_menu.focus[screen] = k;
+						platform_log("h2 menu path: key %s", id);
+						h2_menu_keyboard_press(k);
+						step++;
+					}
+				}
+				/* (the game browser: no step until a game is listed) */
+				else if (screen == H2_MENU_SCREEN_BROWSER && h2_menu_browser.listed <= 0)
+				{
+					next_step = now + 1500;
+					return;
+				}
+				else if (!strcmp(id, "ok") && screen == H2_MENU_SCREEN_ERROR)
+				{
+					platform_log("h2 menu path: ok");
+					h2_menu_back();
+					step++;
+				}
 				else if (id[0] == '+')
 				{
 					*focus = MIN(count - 1, *focus + atol(id + 1));
@@ -2013,6 +2600,37 @@ static void h2_menu_update(unsigned long now)
 				return;
 			}
 		}
+	}
+	if (screen == H2_MENU_SCREEN_KEYBOARD)
+	{
+		h2_menu_keyboard_update(now);
+		return;
+	}
+	if (screen == H2_MENU_SCREEN_ERROR)
+	{
+		if (h2_menu_pressed(_h2_menu_accept, now) || h2_menu_pressed(_h2_menu_back, now))
+		{
+			h2_menu_sound(_h2_menu_sound_back);
+			h2_menu_back();
+		}
+		return;
+	}
+	if (screen == H2_MENU_SCREEN_BROWSER)
+	{
+		if (h2_menu_pressed(_h2_menu_y, now))
+		{
+			platform_log("h2 menu: the game browser refreshed");
+			h2_menu_sound(_h2_menu_sound_forward);
+			p2p_lobby_refresh();
+			h2_menu_browser.refreshed = 0;
+		}
+		count = s->item_count;
+	}
+	if (screen == H2_MENU_SCREEN_LIVE && h2_menu_pressed(_h2_menu_y, now))
+	{
+		h2_menu_sound(_h2_menu_sound_forward);
+		h2_menu_keyboard_open();
+		return;
 	}
 	if (count > 0 && h2_menu_pressed(_h2_menu_up, now))
 	{
@@ -2159,12 +2777,21 @@ int h2_menu_draw(void)
 			h2_menu_draw_screen(&vista, H2_MENU_SCREEN_MAIN, now, seconds);
 			h2_menu_fade = 1.0f;
 		}
+		/* (the error dialog: the screen it is over - Xbox Live - faint behind it) */
+		if (index == H2_MENU_SCREEN_ERROR && h2_menu.depth >= 2)
+		{
+			h2_menu_fade = H2_MENU_BEHIND_DIALOG_FADE;
+			h2_menu_motion_on = FALSE;
+			h2_menu_draw_screen(&frame, h2_menu.stack[h2_menu.depth - 2], now, seconds);
+			h2_menu_fade = 1.0f;
+		}
 		/* (the screen just left: its elements' animations out, the files',
 		under the one opening - not the main menu under its dialog, kept
 		faint) */
 		if (h2_menu.closing >= 0 && h2_menu.closing < H2_MENU_SCREENS && h2_menu.closing != index &&
 			(real)(now - h2_menu.close_time) < (real)H2_MENU_CLOSING_MS * h2_menu_motion_slow() && h2_menu.closing != H2_MENU_SCREEN_LOBBY &&
-			!(h2_menu.closing == H2_MENU_SCREEN_MAIN && index == H2_MENU_SCREEN_CAMPAIGN_OPTIONS))
+			!(h2_menu.closing == H2_MENU_SCREEN_MAIN && index == H2_MENU_SCREEN_CAMPAIGN_OPTIONS) &&
+			index != H2_MENU_SCREEN_ERROR)
 		{
 			h2_menu_motion_on = TRUE;
 			h2_menu_motion_out = TRUE;
@@ -2459,6 +3086,7 @@ void h2_menu_main_menu_update(void)
 	static unsigned long main_menu_since;
 
 	h2_menu_lobby_update();
+	h2_menu_code_watch();
 	if (h2_menu.pause_fallback)
 	{
 		char const *name = h2_menu.pause_fallback;

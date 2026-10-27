@@ -212,8 +212,10 @@ at rest to wake, world units */
 /* (the host takes further than a client puts right: between the two they
 would disagree for good) */
 #define HOST_VEHICLE_ACCEPT_TOLERANCE 5.0f
-/* how far from the origin an object is (world units) */
-#define OBJECT_WORLD_BOUND 32768.0f
+/* how far from the origin an object is (world units): the world's, as the
+camera that follows it has it (observer.c's valid_world_real: a host's
+object or rider further out halted the client's camera) */
+#define OBJECT_WORLD_BOUND 5000.0f
 /* how fast a client's own player's vehicle moves (world units, radians a
 tick) */
 #define MAXIMUM_PREDICTED_VEHICLE_SPEED 3.0f
@@ -629,7 +631,7 @@ static boolean distributed_vector_valid(
 /* (a message's velocities: past these no object of an honest host moves -
 a projectile's 1200 wu/s at most, a spin of a few turns a tick; a finite but
 huge one overflowed an item's spin, its rotation NaN: an assertion halted
-the client, run_netns_online_test.sh hostfuzzh2) */
+the client, run_netns_online_test.sh hostfuzzjoin) */
 #define DISTRIBUTED_VELOCITY_BOUND 10000.0f
 #define DISTRIBUTED_ANGULAR_VELOCITY_BOUND 1000.0f
 
@@ -2908,10 +2910,16 @@ static void distributed_client_apply_inventory(
 	/* Halo 2's dual wielding: the left weapon the host's (its ammunition
 	with it) */
 	{
-		short last = MAXIMUM_WEAPONS_PER_UNIT - 1;
+		short last = MAXIMUM_WEAPONS_PER_UNIT - 1, other;
 		long left = (inventory->pad & 1) ? inventory->weapon_indices[last] : NONE;
+		boolean in_both = FALSE;
 
-		if (left != NONE && (!network_objects_client_has(left) || !object_try_and_get_and_verify_type(left, _object_mask_weapon)))
+		/* (a weapon the message also puts in a right-hand slot: not in two
+		hands at once - a hostile host's; refused as one not here yet is) */
+		for (other = 0; left != NONE && other < last; other++)
+			in_both = in_both || inventory->weapon_indices[other] == left;
+		if (left != NONE && (in_both || !network_objects_client_has(left) ||
+			!object_try_and_get_and_verify_type(left, _object_mask_weapon)))
 			left = dual_wield_left_weapon(inventory->unit_index);
 		else
 		{

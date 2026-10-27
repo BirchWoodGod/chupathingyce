@@ -246,6 +246,8 @@ static struct
 	game, joined by its listing's id, with the password given) */
 	boolean by_code;
 	boolean code_joined;
+	/* (Halo 2's menu: a Halo 2 game only - Quick Match's, its browser's) */
+	boolean halo2_only;
 	/* (Halo 2's main menu's game: not begun before the connection it chose -
 	Xbox Live's Online, System Link's Same Wi-Fi - runs; network_connection.c
 	switches only with no client and no server) */
@@ -515,7 +517,46 @@ void network_test_request_join_public(void)
 	network_test.browse_seconds = 0.0f;
 	network_test.wait_connection = TRUE;
 	network_test.wait_said = FALSE;
+	network_test.halo2_only = TRUE;
 	platform_log("network test: join-public asked for (Halo 2's main menu)");
+}
+
+/* (Halo 2's main menu, Xbox Live's virtual keyboard - Y -) the game of
+`code` ("ABCD-EFGH") joined, as "join-code:" does */
+void network_test_request_join_code(char const *code)
+{
+	network_test_request_join_public();
+	snprintf(network_test.code, sizeof(network_test.code), "%s", code);
+	platform_log("network test: join-code:%s asked for (Halo 2's main menu)", code);
+}
+
+/* (Halo 2's main menu, OptiMatch's game browser) the listed game `id`
+(named `name`) joined, as "join-public" joins one */
+void network_test_request_join_lobby(char const *id, char const *name)
+{
+	network_test_request_join_public();
+	snprintf(network_test.lobby_id, sizeof(network_test.lobby_id), "%s", id);
+	snprintf(network_test.lobby_name, sizeof(network_test.lobby_name), "%s", name);
+	network_test.halo2_only = TRUE;
+	platform_log("network test: the listed game \"%s\" asked for (Halo 2's game browser)", name);
+}
+
+/* (... its code not found) the join given up: this engine's menus left as
+they are */
+void network_test_request_cancel(void)
+{
+	network_test.mode = _network_test_off;
+	network_test.code_joined = FALSE;
+	memset(network_test.code, 0, sizeof(network_test.code));
+	/* (its client - made to search - gone: this machine's own game again,
+	its main menu's level loadable) */
+	if (network_test.set_up)
+	{
+		dispose_global_network_game_client();
+		game_connection_set(_game_connection_local);
+		network_test.set_up = FALSE;
+	}
+	platform_log("network test: the join given up (Halo 2's main menu)");
 }
 
 static void network_test_read_settings(
@@ -1341,7 +1382,10 @@ static void network_test_aim_and_cheat(
 			facing.i = to.x - from.x;
 			facing.j = to.y - from.y;
 			facing.k = to.z - from.z;
-			if (normalize3d(&facing) > 0.0f)
+			/* (not straight up or down: player_control.c's pitch ends at
+			85.5 degrees, and one past it asserted at the next look - a
+			target under the player, hostfuzzjoin) */
+			if (normalize3d(&facing) > 0.0f && facing.k < 0.99f && facing.k > -0.99f)
 				player_control_set_facing(player->local_player_index, &facing);
 			/* (the ammo cheat's trigger: pressed for its shots alone, below,
 			so that a weapon that fires once a press fires each, and the
@@ -2598,7 +2642,7 @@ void network_test_update(
 				}
 				for (index = 0; !network_test.lobby_id[0] && p2p_lobby_entry(index, &entry); index++)
 				{
-					if (entry.compatible && !entry.own &&
+					if (entry.compatible && !entry.own && (!network_test.halo2_only || entry.halo2) &&
 						(!network_test.lobby_name[0] || !strcmp(entry.name, network_test.lobby_name) ||
 						/* ("tag:<tag>": the first game of that tag, crossplay_guard.h's -
 						a PC host's name is its own: run_netns_crossplay_test.sh) */

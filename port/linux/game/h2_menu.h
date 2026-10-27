@@ -29,18 +29,18 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 13,
-	H2_MENU_MAXIMUM_BITMAPS = 256,
+	H2_MENU_FILE_VERSION = 14,
+	H2_MENU_MAXIMUM_BITMAPS = 512,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
-	H2_MENU_MAXIMUM_FONTS = 5,
+	H2_MENU_MAXIMUM_FONTS = 8,
 	H2_MENU_MAXIMUM_ANIMATIONS = 8,
 	/* the shared UI globals' element animations (wigl 0x120) and their keyframes */
 	H2_MENU_MAXIMUM_MOTIONS = 64,
 	/* a pane's buttons (the pregame lobby's START GAME, GAME SETUP ...) */
 	H2_MENU_MAXIMUM_TABS = 6,
 	H2_MENU_MOTION_KEYFRAMES = 6,
-	H2_MENU_MAXIMUM_SKINS = 6,
+	H2_MENU_MAXIMUM_SKINS = 8,
 	/* (the glyphs kept: characters 32..127, then the button icons U+E100..
 	U+E103 - A, B, X, Y - as the bytes 0x80..0x83) */
 	H2_MENU_FIRST_GLYPH = 32,
@@ -48,6 +48,8 @@ enum
 	H2_MENU_FIRST_ICON = 0x80,
 	H2_MENU_WORDS = 64,
 	H2_MENU_DESCRIPTION = 256,
+	/* the virtual keyboard's keys (the Xbox's: 49) */
+	H2_MENU_MAXIMUM_KEYS = 64,
 
 	/* the screens */
 	H2_MENU_SCREEN_MAIN = 0,
@@ -75,6 +77,13 @@ enum
 	H2_MENU_SCREEN_CAMPAIGN_OPTIONS,
 	/* (the profile's Subtitles: on or off - game.h2_subtitles) */
 	H2_MENU_SCREEN_SUBTITLES,
+	/* (the Xbox's virtual keyboard - Y on Xbox Live: a host's code typed, the
+	game joined by it - and its error dialog, a wrong code's) */
+	H2_MENU_SCREEN_KEYBOARD,
+	H2_MENU_SCREEN_ERROR,
+	/* (OptiMatch: Halo 2 Vista's live game browser - internet play's public
+	Halo 2 games, this engine's listings, its items made as they come) */
+	H2_MENU_SCREEN_BROWSER,
 	/* (the attract screen before the main menu: Halo 2 Vista's "PRESS ANY
 	KEY TO CONTINUE", start_screen) */
 	H2_MENU_SCREEN_START,
@@ -219,6 +228,20 @@ struct h2_menu_file_screen
 	} tabs[H2_MENU_MAXIMUM_TABS];
 };
 
+/* a key of the virtual keyboard: its button widget's bounds (Halo 2's
+rectangle: top, left, bottom, right), its image (the file's bitmap: owner
+H2_MENU_OWNER_NONE; NONE none - its focused frame the bitmap's tag_other),
+its string id's name ("lowercase_a", "numeral_one", "backspace", "done")
+and its words ("a", "1") */
+struct h2_menu_file_key
+{
+	short bounds[4];
+	short bitmap;
+	short font;                 /* (the file's: its custom font's) */
+	char id[32];
+	char words[16];
+};
+
 struct h2_menu_file
 {
 	unsigned long signature;
@@ -236,6 +259,8 @@ struct h2_menu_file
 	struct h2_menu_file_bitmap bitmaps[H2_MENU_MAXIMUM_BITMAPS];
 	struct h2_menu_file_text texts[H2_MENU_MAXIMUM_TEXTS];
 	struct h2_menu_file_font fonts[H2_MENU_MAXIMUM_FONTS];
+	long key_count;
+	struct h2_menu_file_key keys[H2_MENU_MAXIMUM_KEYS];
 };
 
 /* ---------- prototypes/H2_MENU.C */

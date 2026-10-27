@@ -142,6 +142,10 @@ enum
 	CROSSPLAY_HOST_PC_BUILD = 1,
 	/* its game takes Vitas only (Who can join): the PC build is refused */
 	CROSSPLAY_HOST_VITAS_ONLY = 2,
+	/* its game is a Halo 2 level's (network_wire.h's
+	NETWORK_WIRE_ADVERTISED_HALO2_FLAG): this project's builds with Halo 2
+	alone join it */
+	CROSSPLAY_HOST_HALO2 = 4,
 };
 /* the tag of a host with those marks: "VITA (PC)" for the PC build's,
 else crossplay_guard_tag's */

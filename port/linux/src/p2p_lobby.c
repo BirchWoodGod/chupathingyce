@@ -283,6 +283,9 @@ struct listing
 	int stamp;
 	/* (the stamp's second byte) the players who are bots */
 	int bots;
+	/* (NETWORK_WIRE_STAMP_HALO2: the stamp's third and fourth bytes) the
+	host's Halo 2 compatibility; 0 a Halo CE game */
+	int halo2;
 	/* the signed part's size */
 	int signed_size;
 };
@@ -373,6 +376,8 @@ static struct
 	int player_count, maximum_player_count;
 	/* of the players, the dedicated server's bots (p2p_set_game_bot_count) */
 	int bot_count;
+	/* a Halo 2 level's game: this machine's Halo 2 compatibility (0 none) */
+	int halo2;
 	/* the password's key (p2p_lobby_set_password), if it has one; while a
 	new password's is worked out (password_pending), the game is not listed */
 	int has_password;
@@ -582,6 +587,8 @@ static unsigned char listing_stamp(int crossplay)
 		stamp |= NETWORK_WIRE_STAMP_PC_HOST;
 	if (!crossplay && network_wire_host_audience() == NETWORK_AUDIENCE_VITAS)
 		stamp |= NETWORK_WIRE_STAMP_VITAS_ONLY;
+	if (!crossplay && lobby.halo2)
+		stamp |= NETWORK_WIRE_STAMP_HALO2;
 	return stamp;
 }
 
@@ -669,6 +676,12 @@ static int listing_make(unsigned char *bytes, int flags)
 		size += put_text(bytes + size, lobby.players[index], LISTED_PLAYER_NAME_SIZE);
 	memset(bytes + size, 0, STAMP_SIZE);
 	bytes[size] = listing_stamp(0);
+	/* (a Halo 2 level's game: its host's compatibility) */
+	if (lobby.halo2)
+	{
+		bytes[size + 2] = (unsigned char)(lobby.halo2 >> 8);
+		bytes[size + 3] = (unsigned char)lobby.halo2;
+	}
 	/* (the players who are bots: none in a tombstone) */
 	if (!(flags & _listing_closed))
 		bytes[size + 1] = (unsigned char)(lobby.bot_count < 0 ? 0 : lobby.bot_count > lobby.player_count ?
@@ -775,6 +788,10 @@ static int p2p_lobby_listing_read(int crossplay, const unsigned char *bytes, int
 	listing->stamp = bytes[offset];
 	/* (no more bots than players) */
 	listing->bots = bytes[offset + 1] > listing->player_count ? listing->player_count : bytes[offset + 1];
+	listing->halo2 = (listing->stamp & NETWORK_WIRE_STAMP_HALO2) ? ((bytes[offset + 2] << 8) | bytes[offset + 3]) & 0x7FFF : 0;
+	/* (a Halo 2 game says a compatibility: one of 0 is taken for any) */
+	if ((listing->stamp & NETWORK_WIRE_STAMP_HALO2) && !listing->halo2)
+		listing->halo2 = 0x7FFF;
 	offset += STAMP_SIZE;
 	if (offset + P2P_SIGNATURE_SIZE != size)
 		return 0;
@@ -1608,6 +1625,7 @@ static void listing_fill(struct p2p_listing *shown, const unsigned char *key_has
 	shown->version = (unsigned short)listing->version;
 	shown->other_version = (unsigned char)!joinable;
 	shown->kind = (unsigned char)(listing->crossplay && listing->version >= 37 ? listing->stamp : 0);
+	shown->halo2 = (unsigned short)(listing->crossplay ? 0 : listing->halo2);
 }
 
 /* a queued listing, its signature checked: taken or not */
@@ -2426,6 +2444,20 @@ void p2p_set_game_listing(const char *name, const char *map, const char *gametyp
 	pthread_mutex_unlock(&p2p_lock);
 }
 
+int (*p2p_lobby_halo2_compat_hook)(void);
+
+void p2p_set_game_listing_halo2(int compat)
+{
+	compat = compat < 0 ? 0 : compat & 0x7FFF;
+	if (compat == lobby.halo2)
+		return;
+	pthread_mutex_lock(&p2p_lock);
+	lobby.halo2 = compat;
+	if (lobby.listed)
+		republish_soon(0);
+	pthread_mutex_unlock(&p2p_lock);
+}
+
 void p2p_set_game_bot_count(int count)
 {
 	count = count < 0 ? 0 : count > 255 ? 255 : count;
@@ -2849,6 +2881,26 @@ static void entry_from_listing(const struct p2p_listing *listing, struct p2p_lob
 				snprintf(entry->badge + badge_length, sizeof(entry->badge) - (size_t)badge_length, " %s", kind);
 			snprintf(entry->rules, sizeof(entry->rules), T("Can't join: OpenCE's %s game type, which this build "
 				"does not play"), kind);
+			goto players_line;
+		}
+	}
+	/* (a Halo 2 level's game: HALO 2 on its row; one this machine cannot play
+	- no MCC Halo 2 maps, another Halo 2 build - shown, never joined: its
+	host would refuse it, network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK) */
+	entry->halo2 = listing->halo2;
+	if (listing->halo2)
+	{
+		int badge_length = (int)strlen(entry->badge);
+		int own = p2p_lobby_halo2_compat_hook ? p2p_lobby_halo2_compat_hook() : 0;
+
+		if (badge_length < (int)sizeof(entry->badge))
+			snprintf(entry->badge + badge_length, sizeof(entry->badge) - (size_t)badge_length, "%s", T(" HALO 2"));
+		if (own != listing->halo2)
+		{
+			entry->compatible = 0;
+			snprintf(entry->rules, sizeof(entry->rules), "%s", own ?
+				T("Can't join: a Halo 2 game of another version or other MCC files") :
+				T("Can't join: a Halo 2 game, which needs Halo 2's maps from your own MCC"));
 			goto players_line;
 		}
 	}

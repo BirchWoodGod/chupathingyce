@@ -796,6 +796,8 @@ void network_game_client_request_immediate_start(
 }
 
 
+boolean custom_edition_maps_h2_level(char const *level_name);
+
 boolean create_global_network_game_server(
 	void)
 {
@@ -811,7 +813,15 @@ boolean create_global_network_game_server(
 	crossplay wire: network.who_can_join); a local game's
 	(split screen, bots) is no network game, on the legacy wire. For the
 	game's whole life: nothing switches under it */
-	if (bss_004566dc.accept_remote_connections)
+	/* (a Halo 2 level: this project's builds with Halo 2 alone join it, on
+	its own wire - never the crossplay one, whose joiners say nothing of
+	Halo 2: network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK) */
+	if (bss_004566dc.accept_remote_connections && custom_edition_maps_h2_level(main_get_multiplayer_map_name()))
+	{
+		network_wire_choose(0, 0, network_wire_host_audience() == NETWORK_AUDIENCE_VITAS ? "hosting a Halo 2 level for Vitas" :
+			"hosting a Halo 2 level for Vitas and Vita PC");
+	}
+	else if (bss_004566dc.accept_remote_connections)
 	{
 		/* (a test's stand-in for a PC host is OpenCE's: 2, crossplay_guard.h's
 		CROSSPLAY_PLATFORM_OPENCE) */

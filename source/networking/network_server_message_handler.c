@@ -437,6 +437,12 @@ struct message_server_game_advertise
 	byte join_game_token[JOIN_GAME_TOKEN_LENGTH];
 };
 
+#ifdef HALO_LINUX
+/* (port: network_server_manager.c's) */
+void network_game_server_set_machine_halo2(struct network_game_server_client_machine *machine, int compat);
+boolean network_game_server_halo2_refuses(struct network_game_server *server, int compat, word *reason);
+#endif
+
 struct message_client_join_game_request
 {
 	wchar_t machine_name[MAXIMUM_MACHINE_NAME_LENGTH];
@@ -1905,6 +1911,13 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 				advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] |= NETWORK_WIRE_ADVERTISED_PC_HOST_FLAG;
 			if (network_wire_host_audience() == NETWORK_AUDIENCE_VITAS)
 				advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] |= NETWORK_WIRE_ADVERTISED_VITAS_ONLY_FLAG;
+			/* (a Halo 2 level's game: the lists show it as one) */
+			{
+				boolean custom_edition_maps_h2_level(char const *level_name);
+
+				if (custom_edition_maps_h2_level(game->map.name))
+					advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] |= NETWORK_WIRE_ADVERTISED_HALO2_FLAG;
+			}
 #endif
 			}
 			/* (co-op: the lists show the level and its difficulty; the legacy
@@ -2118,6 +2131,19 @@ static boolean network_game_server_handle_message_client_join_game_request(
 			int joiner_platform = network_wire_join_platform_of_mark(
 				(unsigned short)join_game_request.machine_name[NUMBEROF(join_game_request.machine_name) - 1]);
 			boolean vitas_only = network_wire_host_refuses(joiner_platform) != 0;
+#ifdef HALO_LINUX
+			/* port: and whether it plays Halo 2 levels, with which
+			compatibility (the name's third and second characters from the
+			end, network_wire.h): a host playing a Halo 2 level takes its own
+			alone - refused here, before any of the game's data */
+			int joiner_halo2 = network_wire_join_halo2_of_name(
+				(unsigned short const *)join_game_request.machine_name, NUMBEROF(join_game_request.machine_name));
+			word halo2_reason = 0;
+			boolean halo2_refused = network_game_server_halo2_refuses(server, joiner_halo2, &halo2_reason);
+#else
+			boolean halo2_refused = FALSE;
+			word halo2_reason = 0;
+#endif
 			/* port: a lobby with no player slot free (its machines' players
 			fill it) is full: a machine that joined could add none, and held
 			the countdown for ever */
@@ -2133,6 +2159,9 @@ static boolean network_game_server_handle_message_client_join_game_request(
 				csmemcpy(hardware_id, join_game_request.hardware_id, sizeof(join_game_request.hardware_id));
 				hardware_id[sizeof(join_game_request.hardware_id)] = 0;
 				network_game_server_set_machine_hardware_id(server_client_machine, hardware_id);
+#ifdef HALO_LINUX
+				network_game_server_set_machine_halo2(server_client_machine, joiner_halo2);
+#endif
 			}
 			/* (the name comes from the wire, and need not end, nor be text
 			that draws: kept to what does; then in ASCII, for the log) */
@@ -2161,7 +2190,7 @@ static boolean network_game_server_handle_message_client_join_game_request(
 					/* (the Xbox game refused a machine not named in the
 					development kit's d:\hosts.txt: a stray file of that name
 					on a PC refused machines) */
-					if (!vitas_only && network_game_server_accept_client_machine_into_game(server, server_client_machine))
+					if (!vitas_only && !halo2_refused && network_game_server_accept_client_machine_into_game(server, server_client_machine))
 					{
 						struct message_server_machine_accepted acceptance;
 						struct network_message *reply;
@@ -2188,6 +2217,10 @@ static boolean network_game_server_handle_message_client_join_game_request(
 						/* (port: a party token of the machine that had this
 						index before forgotten: party_net.h) */
 						party_net_server_machine_joined(machine_index);
+#ifdef HALO_LINUX
+						/* (port: its Halo 2 compatibility, at its index now) */
+						network_game_server_set_machine_halo2(server_client_machine, joiner_halo2);
+#endif
 						acceptance.machine_index = (short)machine_index;
 						acceptance.random_seed = network_game_get_random_seed();
 						reply = create_network_game_message(
@@ -2254,7 +2287,8 @@ static boolean network_game_server_handle_message_client_join_game_request(
 
 						/* port: a banned machine is told so (it was told the
 						game is not open); the PC build, a game for Vitas only */
-						rejection.reason = vitas_only ? _rejection_code_vitas_only : network_game_server_last_refusal_code();
+						rejection.reason = vitas_only ? _rejection_code_vitas_only : halo2_refused ? halo2_reason :
+							network_game_server_last_refusal_code();
 						if (vitas_only)
 							network_event("refusing the PC build's machine: this game is for Vitas only (Who can join)");
 						network_event(

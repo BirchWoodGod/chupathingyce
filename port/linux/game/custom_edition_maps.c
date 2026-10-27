@@ -612,6 +612,28 @@ static void halo2_display_name(
 	}
 }
 
+/* (port) whether name is one of Halo 2's own levels' names - its
+multiplayer maps' (halo2_display_name's), its campaign's (01a_tutorial ...
+08b_deltacontrol, 00a_introduction) - whether or not this machine has it: a
+joiner without it is told it needs its own MCC files, and never asks the
+host for a download (network_client_manager.c) */
+boolean custom_edition_maps_h2_level_name(
+	char const *level_name)
+{
+	char const *name = level_name ? tag_name_strip_path(level_name) : "";
+	wchar_t title[MAXIMUM_DISPLAY_NAME_LENGTH + 1];
+
+	/* (Beaver Creek's file is named as Halo CE's Battle Creek: that one is
+	never taken for it) */
+	if (!name[0] || custom_edition_maps_is_xbox_level(name))
+		return FALSE;
+	if (name[0] == '0' && name[1] >= '0' && name[1] <= '8' && name[2] >= 'a' && name[2] <= 'e' && name[3] == '_' && name[4])
+		return TRUE;
+	title[0] = 0;
+	halo2_display_name(name, title);
+	return title[0] != 0;
+}
+
 /* Adds the map the file `name`.`extension` of the maps folder holds, when it
 is a Custom Edition multiplayer or campaign map not added yet (as a .map and
 a .yelo of one name are, which the loader reads the .map of). With `date`,
@@ -1555,10 +1577,20 @@ set before the game starts: a joiner from Halo 2's menu browses before the
 maps folder's list is ever looked at) */
 extern const char *(*p2p_lobby_map_title_hook)(const char *leaf);
 
+/* (... and which Halo 2 games it can join: this machine's compatibility) */
+extern int (*p2p_lobby_halo2_compat_hook)(void);
+
+static int halo2_listing_compat(
+	void)
+{
+	return (int)h2_level_network_compat(cache_files_map_directory());
+}
+
 __attribute__((constructor)) static void halo2_listing_map_title_hook_set(
 	void)
 {
 	p2p_lobby_map_title_hook = halo2_listing_map_title;
+	p2p_lobby_halo2_compat_hook = halo2_listing_compat;
 }
 
 /* whether a level's name is a Halo 2 level's this machine makes from its

@@ -980,6 +980,8 @@ static long network_game_server_kicked_address_next;
 added no player this long after holds the lobby's countdown (a machine's
 player is asked for as it joins) */
 static unsigned long network_game_server_client_machine_join_times[MAXIMUM_NETWORK_MACHINE_COUNT];
+/* (port) ... and when each said it had precached the game's level (0 not yet) */
+static unsigned long network_game_server_client_machine_precache_times[MAXIMUM_NETWORK_MACHINE_COUNT];
 enum
 {
 	NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT = 15 * MILLISECONDS_PER_SECOND,
@@ -1004,10 +1006,18 @@ static unsigned long network_game_server_playerless_timeout(
 #ifdef HALO_LINUX
 	boolean custom_edition_maps_h2_level(char const *level_name);
 
-	if (!TEST_FLAG(machine->flags, _network_client_machine_precached_bit) &&
-		custom_edition_maps_h2_level(server->game.map.name))
+	if (custom_edition_maps_h2_level(server->game.map.name) && VALID_INDEX(machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
 	{
-		return NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT;
+		unsigned long joined = network_game_server_client_machine_join_times[machine->machine_index];
+		unsigned long precached = network_game_server_client_machine_precache_times[machine->machine_index];
+
+		if (!TEST_FLAG(machine->flags, _network_client_machine_precached_bit))
+			return NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT;
+		/* (made since: the Xbox's time for its player from then - its level
+		made, then loaded, on a loaded machine -, no more than the building
+		one's in all) */
+		if (precached && precached - joined < NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT)
+			return MIN(precached - joined + NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT, NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT);
 	}
 #else
 	(void)server;
@@ -1259,6 +1269,74 @@ void network_game_server_set_machine_hardware_id(
 			P2P_HARDWARE_ID_SIZE, hardware_id);
 	}
 }
+
+#ifdef HALO_LINUX
+/* port: each client machine's Halo 2 compatibility as its join told it
+(network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK; NETWORK_WIRE_JOIN_HALO2_NONE:
+no mark), by slot: a game moved to a Halo 2 level lets go of those that
+cannot play it (network_game_server_halo2_drop_outsiders) */
+static int network_game_server_halo2_compats[MAXIMUM_NETWORK_MACHINE_COUNT];
+
+void network_game_server_set_machine_halo2(
+	struct network_game_server_client_machine *machine,
+	int compat)
+{
+	if (machine && VALID_INDEX(machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
+		network_game_server_halo2_compats[machine->machine_index] = compat;
+}
+
+/* port: whether this server's game is a Halo 2 level's - only this project's
+builds with Halo 2 and this machine's compatibility join it (the owner,
+Oct 27 2026) - and whether a joiner of that compatibility is refused, its
+rejection's reason in reason: one with no mark (an older build, OpenCE, a
+build of before Halo 2) as too old, which every build shows; another
+compatibility (or none: no MCC Halo 2 maps) _rejection_code_halo2 */
+boolean network_game_server_halo2_refuses(
+	struct network_game_server *server,
+	int compat,
+	word *reason)
+{
+	boolean custom_edition_maps_h2_level(char const *level_name);
+	unsigned short h2_level_network_compat(char const *maps_directory);
+	char const *cache_files_map_directory(void);
+	unsigned short own;
+
+	if (!server || !custom_edition_maps_h2_level(server->game.map.name))
+		return FALSE;
+	own = h2_level_network_compat(cache_files_map_directory());
+	if (compat != NETWORK_WIRE_JOIN_HALO2_NONE && compat != 0 && compat == (int)own)
+		return FALSE;
+	if (reason)
+		*reason = compat == NETWORK_WIRE_JOIN_HALO2_NONE ? _rejection_code_version_too_old : _rejection_code_halo2;
+	network_event("refusing a machine from this Halo 2 game: %s (its Halo 2 compatibility %d, this machine's %d)",
+		compat == NETWORK_WIRE_JOIN_HALO2_NONE ? "a build that does not play Halo 2" :
+			compat == 0 ? "no MCC Halo 2 maps" : "another Halo 2 build", compat, (int)own);
+	return TRUE;
+}
+
+/* port: the game moved to a Halo 2 level: its machines that cannot play it
+told so and let go (a lobby of Halo CE players the host's map choice took to
+Halo 2) */
+static void network_game_server_halo2_drop_outsiders(
+	struct network_game_server *server)
+{
+	long index;
+
+	for (index = 0; index < MAXIMUM_NETWORK_MACHINE_COUNT; index++)
+	{
+		struct network_game_server_client_machine *machine = &server->client_machines[index];
+		word reason;
+
+		if (network_game_server_client_machine_is_joined_to_game(server, machine) &&
+			!network_game_server_client_machine_is_local(server, machine) &&
+			VALID_INDEX(machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT) &&
+			network_game_server_halo2_refuses(server, network_game_server_halo2_compats[machine->machine_index], &reason))
+		{
+			network_game_server_refuse_late_joiner(server, machine, reason);
+		}
+	}
+}
+#endif
 
 /* port: ... and as the distributed netcode logs it (empty if none told) */
 char const *network_game_server_machine_hardware_id(
@@ -1770,6 +1848,12 @@ static void network_game_server_list(
 	char gametype[NUMBEROF(game->variant.human_readable_game_description) + 1];
 	char players[sizeof(last.players)];
 	char const *map = tag_name_strip_path(game->map.name);
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+	/* (tests, test builds) HALO_TEST_HOST_LISTING_MAP: a hostile host's
+	listing's map (run_netns_online_test.sh h2hostile listing) */
+	if (getenv("HALO_TEST_HOST_LISTING_MAP") && getenv("HALO_TEST_HOST_LISTING_MAP")[0])
+		map = getenv("HALO_TEST_HOST_LISTING_MAP");
+#endif
 	/* (loading: its start sent, still in the pregame) */
 	boolean in_progress = state != _network_game_server_state_pregame || server->sent_start_game_message;
 	boolean open = state == _network_game_server_state_ingame ? network_game_server_accepts_late_joins(server) :
@@ -1796,6 +1880,16 @@ static void network_game_server_list(
 		strncpy(last.map_checked, game->map.name, sizeof(last.map_checked) - 1);
 		last.pc_map = custom_edition_cache_is_custom_edition(game->map.name) ? 1 : 0;
 		last.told = FALSE;
+		/* (a Halo 2 level's game: its listing says so, with this machine's
+		compatibility - the others' browsers show it as one) */
+		{
+			void p2p_set_game_listing_halo2(int compat);
+			boolean custom_edition_maps_h2_level(char const *level_name);
+			unsigned short h2_level_network_compat(char const *maps_directory);
+
+			p2p_set_game_listing_halo2(custom_edition_maps_h2_level(game->map.name) ?
+				(int)h2_level_network_compat(cache_files_map_directory()) : 0);
+		}
 	}
 	if (!last.told || game->variant.universal_variant.score_to_win != last.score || difficulty != last.difficulty ||
 		strcmp(players, last.players))
@@ -2365,7 +2459,16 @@ void network_game_server_client_machine_is_precached(
 	char const *multiplayer_map_name = main_get_multiplayer_map_name();
 
 	if (!csstrcmp(multiplayer_map_name, map_name))
+	{
+#ifdef HALO_LINUX
+		if (!TEST_FLAG(client_machine->flags, _network_client_machine_precached_bit) &&
+			VALID_INDEX(client_machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
+		{
+			network_game_server_client_machine_precache_times[client_machine->machine_index] = system_milliseconds();
+		}
+#endif
 		SET_FLAG(client_machine->flags, _network_client_machine_precached_bit, TRUE);
+	}
 
 	return;
 }
@@ -2576,6 +2679,7 @@ boolean network_game_server_accept_client_machine_into_game(
 				csmemset(&network_game_server_datagram_sources[machine_index], 0,
 					sizeof(network_game_server_datagram_sources[machine_index]));
 				network_game_server_client_machine_join_times[machine_index] = system_milliseconds();
+				network_game_server_client_machine_precache_times[machine_index] = 0;
 			}
 			else
 			{
@@ -4341,8 +4445,35 @@ void network_game_server_change_map_name(
 	/* port: which copy of a custom map this is, for the players to compare
 	theirs with (port/linux/game/custom_edition_maps.c); 0, as January sent,
 	for the Xbox levels */
+	/* port: a Halo 2 level: on the Vitas' wire (a server made for everyone
+	before its map was chosen, the crossplay wire, carries no level identity -
+	the identity below is the Vitas' wire's -:
+	moved, its other machines told to join again), and the machines that
+	cannot play it let go */
+	{
+		boolean custom_edition_maps_h2_level(char const *level_name);
+
+		if (custom_edition_maps_h2_level(server->game.map.name) && network_wire_crossplay())
+		{
+			long index;
+
+			for (index = 0; index < MAXIMUM_NETWORK_MACHINE_COUNT; index++)
+			{
+				struct network_game_server_client_machine *machine = &server->client_machines[index];
+
+				if (network_game_server_client_machine_is_joined_to_game(server, machine) &&
+					!network_game_server_client_machine_is_local(server, machine))
+				{
+					network_game_server_refuse_late_joiner(server, machine, _rejection_code_game_is_closed);
+				}
+			}
+			network_wire_choose(0, 0, network_wire_host_audience() == NETWORK_AUDIENCE_VITAS ? "hosting a Halo 2 level for Vitas" :
+				"hosting a Halo 2 level for Vitas and Vita PC");
+		}
+	}
 	server->game.map.version = (long)custom_edition_maps_network_identity(server->game.map.name);
 	network_game_server_test_hostile_map(server);
+	network_game_server_halo2_drop_outsiders(server);
 #endif
 
 	if (!network_game_server_send_game_data_pregame(server))

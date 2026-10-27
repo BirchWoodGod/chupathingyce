@@ -50,6 +50,9 @@ enum
 	H2M_WGIT_PANES = 0x20,
 	H2M_WGIT_HEADER = 0x2C,
 	H2M_PANE_SIZE = 0x4C,
+	/* (a pane's button widgets - the virtual keyboard's keys -: 0x3C each, a
+	text block's fields to its bounds, 0x1C, then its bitmap 0x24, its
+	bitmap's offset 0x2C, its string id 0x30) */
 	H2M_PANE_BUTTONS = 0x04,
 	H2M_BUTTON_SIZE = 0x3C,
 	H2M_PANE_LISTS = 0x0C,
@@ -669,7 +672,7 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 
 			/* (none: left out - but the campaign pause's, its objectives'
 			place, kept empty) */
-			if (!string_id && owner != H2_MENU_SCREEN_SP_PAUSE)
+			if (!string_id && owner != H2_MENU_SCREEN_SP_PAUSE && owner != H2_MENU_SCREEN_KEYBOARD && owner != H2_MENU_SCREEN_ERROR)
 				continue;
 			name[0] = 0;
 			h2_cache_string(cache, string_id, name, sizeof(name));
@@ -1019,6 +1022,9 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\singleplayer\\dialog_pause\\dialog_pause",
 	"ui\\screens\\game_shell\\campaign_options\\campaign_options_dialog",
 	"ui\\screens\\game_shell\\settings_screen\\player_profile\\subtitles",
+	"ui\\screens\\game_shell\\virtual_keyboard\\virtual_keyboard",
+	"ui\\screens\\misc\\error_dialog_ok",
+	"ui\\screens\\game_shell\\live_game_browser\\live_game_browser",
 	"ui\\screens\\game_shell\\start_screen\\start_screen",
 };
 
@@ -1340,7 +1346,8 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 	/* (its first pane's buttons: words, bounds and bitmap images - each
 	image 0 unfocused, 1 focused where the bitmap has it) */
 	screen->tab_count = 0;
-	if (h2_cache_block(cache, panes + H2M_PANE_BUTTONS, H2M_BUTTON_SIZE, &count, &blocks))
+	/* (not the virtual keyboard's: its keys, below) */
+	if (index != H2_MENU_SCREEN_KEYBOARD && h2_cache_block(cache, panes + H2M_PANE_BUTTONS, H2M_BUTTON_SIZE, &count, &blocks))
 	{
 		for (k = 0; k < count && screen->tab_count < H2_MENU_MAXIMUM_TABS; k++)
 		{
@@ -1384,6 +1391,50 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 		h2m_bitmaps(build, menu, blocks, count, (unsigned char)index);
 	if (h2_cache_block(cache, panes + H2M_PANE_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
 		h2m_texts(build, menu, fonts, blocks, count, (unsigned char)index, first, strings);
+	/* (the virtual keyboard's keys: its button widgets) */
+	if (index == H2_MENU_SCREEN_KEYBOARD && h2_cache_block(cache, panes + H2M_PANE_BUTTONS, H2M_BUTTON_SIZE, &count, &blocks))
+	{
+		for (k = 0; k < count && menu->key_count < H2_MENU_MAXIMUM_KEYS; k++)
+		{
+			unsigned char const *b = h2_cache_at(cache, blocks + H2M_BUTTON_SIZE * k, H2M_BUTTON_SIZE);
+			struct h2_menu_file_key *key = &menu->keys[menu->key_count];
+			long tag, j;
+
+			if (!b)
+				continue;
+			memset(key, 0, sizeof(*key));
+			for (j = 0; j < 4; j++)
+				key->bounds[j] = read16(b + 0x1C + 2 * j);
+			h2_cache_string(cache, read32(b + 0x30), key->id, sizeof(key->id));
+			if (!key->id[0])
+				continue;
+			h2m_words(cache, first, strings, read32(b + 0x30), NULL, key->words, sizeof(key->words));
+			key->font = h2m_font(build, menu, fonts, read16(b + 0xA));
+			key->bitmap = NONE;
+			tag = h2_cache_reference(cache, blocks + H2M_BUTTON_SIZE * k + 0x24);
+			if (tag != NONE && menu->bitmap_count < H2_MENU_MAXIMUM_BITMAPS)
+			{
+				struct h2_menu_file_bitmap *bitmap = &menu->bitmaps[menu->bitmap_count];
+				unsigned short w, h, cw, ch;
+
+				memset(bitmap, 0, sizeof(*bitmap));
+				bitmap->owner = H2_MENU_OWNER_NONE;
+				bitmap->x = (short)(key->bounds[1] + read16(b + 0x2C));
+				bitmap->y = (short)(key->bounds[0] + read16(b + 0x2E));
+				bitmap->animation = NONE;
+				if (h2m_image(build, tag, 0, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height, &bitmap->canvas_width,
+					&bitmap->canvas_height) != NONE)
+				{
+					/* (its focused look: the bitmap's next image, if any) */
+					if (h2m_image(build, tag, 1, bitmap->tag_other, sizeof(bitmap->tag_other), &w, &h, &cw, &ch) == NONE)
+						bitmap->tag_other[0] = 0;
+					key->bitmap = (short)menu->bitmap_count++;
+				}
+			}
+			menu->key_count++;
+		}
+		platform_log("h2 menu: the virtual keyboard: %ld keys of %ld buttons", menu->key_count, count);
+	}
 	screen->list_skin = NONE;
 	screen->list_animation = NONE;
 	screen->player_skin = NONE;
@@ -1543,6 +1594,9 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	}
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_CAMPAIGN_OPTIONS);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_SUBTITLES);
+	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_KEYBOARD);
+	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_ERROR);
+	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_BROWSER);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_START);
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
@@ -1578,6 +1632,20 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 			platform_log("h2 menu: the scene graded to %.3f %.3f %.3f (the desaturate screen effect)", menu->grade[0],
 				menu->grade[1], menu->grade[2]);
 		}
+	}
+	/* (the screens join by code and OptiMatch would take, if the map has
+	them: the Xbox's virtual keyboard, Halo 2's PC game browser) */
+	{
+		static char const *const wanted[] =
+		{
+			"ui\\screens\\game_shell\\virtual_keyboard\\virtual_keyboard",
+			"ui\\screens\\game_shell\\live_game_browser\\live_game_browser",
+		};
+		long w;
+
+		for (w = 0; w < (long)NUMBEROF(wanted); w++)
+			platform_log("h2 menu: %s %s (%s)", wanted[w], h2_cache_tag_find(cache, 'wgit', wanted[w]) != NONE ? "is there" :
+				"is not there", h2_cache_name(cache));
 	}
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
 	snprintf(path, sizeof(path), "%s\\%s.h2menu", H2_LEVEL_FOLDER, h2_cache_name(cache));
