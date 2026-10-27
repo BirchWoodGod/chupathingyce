@@ -1900,6 +1900,23 @@ static void network_test_use_profile(
 		platform_log("network test: no profile to play");
 }
 
+/* (test builds) HALO_NETWORK_TEST_MAP_DELAY=<seconds>: a hosted game's map
+chosen that long after its server starts (1 s otherwise), so that a joiner
+started as the server does joins while it is still being chosen, every run
+(run_netns_online_test.sh h2blockers: a game that will be a Halo 2 level's
+answers no joiner before its map is chosen) */
+static real network_test_map_delay(
+	void)
+{
+#ifndef HALO_RELEASE
+	char const *setting = getenv("HALO_NETWORK_TEST_MAP_DELAY");
+
+	if (setting && atof(setting) > 1.0)
+		return (real)atof(setting);
+#endif
+	return 1.0f;
+}
+
 /* "watch" with debug.network_test_score, this machine hosting the game its
 menus made (the Halo 3 live lobby's tests): a short game as a host's own -
 its kills (debug.network_test_kill), that score winning, and after the
@@ -2461,7 +2478,8 @@ void network_test_update(
 				network_test.map_set = TRUE;
 				platform_log("network test: co-op on %s (the server's co-op setting)", config_string("network.coop_level"));
 			}
-			if (!network_test.map_set && network_test.setup_seconds >= 1.0f && global_network_game_server_get())
+			if (!network_test.map_set && network_test.setup_seconds >= network_test_map_delay() &&
+				global_network_game_server_get())
 			{
 				char path[128];
 				char map_name[64];
