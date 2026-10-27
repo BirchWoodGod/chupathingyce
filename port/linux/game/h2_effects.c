@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 26,   /* (26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 28,   /* (28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -294,6 +294,7 @@ struct h2fx_volume
 	char name[48];              /* (its tag's short name) */
 	long volume;                /* (Halo 2's volume index) */
 	char marker[32];            /* (its attachment's) */
+	boolean world;              /* (Halo 2's "scaled by marker", flag 5: its radius world units - the Phantom's antigrav glow) */
 	short sheet, sequence;
 	short count;
 	float near_fade, far_fade;
@@ -382,6 +383,8 @@ struct h2fx_emitter
 	short physics;              /* h2fx_physics' */
 	struct h2_particle_style style;
 	boolean tint_white_pass;    /* (particle_additive_tint: its pass's white stays white, shader flag 14) */
+	boolean distortion;         /* (a distortion particle: the screen behind it offset, shader flag 13 - the desktop's) */
+	float distortion_scale;     /* (its Halo 2 distortion_scale parameter) */
 	/* the effect's entry */
 	short location;
 	short camera_mode;
@@ -1319,6 +1322,27 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	else
 	{
 		m->blend = h2fx_blend(cache, (long)p.address);
+		/* (a distortion particle - the heat haze over plasma, a shock
+		wave's ring: the screen behind it drawn again offset by its bump
+		map, render's shader flag 13 - the desktop's tier; its distortion
+		scale its parameter's) */
+		if (m->blend == NONE && h2fx.tier != H2_PARTICLE_STYLE_TIER_CAPPED && !getenv("HALO_H2_NO_DISTORTION") &&
+			h2_cache_block(cache, p.address + 0x14, 0x28, &count, &parameters))
+		{
+			m->distortion = TRUE;
+			m->distortion_scale = 5.0f;
+			for (i = 0; i < count; i++)
+			{
+				char parameter[48];
+
+				if (h2_cache_string(cache, h2_cache_read32(cache, parameters + 0x28 * (unsigned long)i), parameter, sizeof(parameter)) &&
+					!strcmp(parameter, "distortion_scale"))
+				{
+					m->distortion_scale = h2fx_read_real(cache, parameters + 0x28 * (unsigned long)i + 0x10);
+				}
+			}
+			m->blend = 0;
+		}
 		if (m->blend == NONE)
 		{
 			h2fx.left_out_distortion++;
@@ -1887,6 +1911,16 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 		o->h2_tag = tag;
 		snprintf(o->name, sizeof(o->name), "%s", tag_short_name(h2_cache_tag_name(cache, tag)));
 		o->volume = i;
+		/* (its radius: world units on an object's marker - the Pelican's
+		thrusters, the watchtowers' antigrav beams, the Scarab's lights, and
+		any Halo 2 scales by its marker -, a fraction of the view on a
+		projectile (no marker: the plasma bolts' glows, which at world units
+		are a pixel or two). As fractions of the view the 03a intro's
+		Pelicans and Phantoms wore white discs filling the frame) */
+		o->world = ((h2fx_read_short(cache, v) & (1 << 5)) != 0 || marker[0]) && !getenv("HALO_H2_VOLUMES_ALL_VIEW");
+		/* (HALO_H2_SKIP_VOLUMES=name: those so named left out - tests) */
+		if (getenv("HALO_H2_SKIP_VOLUMES") && strstr(o->name, getenv("HALO_H2_SKIP_VOLUMES")))
+			continue;
 		snprintf(o->marker, sizeof(o->marker), "%s", marker);
 		o->sheet = sheet;
 		o->sequence = 0;
@@ -1905,8 +1939,8 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 		if (o->radius[0] <= 0.0f && o->radius[1] <= 0.0f)
 			continue;
 		if (getenv("HALO_H2_DEBUG"))
-			fprintf(stderr, "h2 effects: light volume %s %ld at '%s': %d sprites offset %.3f..%.3f radius %.3f..%.3f alpha %.2f..%.2f "
-				"colour %.2f %.2f %.2f\n", h2_cache_tag_name(cache, tag), i, marker, o->count, o->offset[0], o->offset[1], o->radius[0],
+			fprintf(stderr, "h2 effects: light volume%s %s %ld at '%s': %d sprites offset %.3f..%.3f radius %.3f..%.3f alpha %.2f..%.2f "
+				"colour %.2f %.2f %.2f\n", o->world ? " (world units)" : "", h2_cache_tag_name(cache, tag), i, marker, o->count, o->offset[0], o->offset[1], o->radius[0],
 				o->radius[1], o->alpha[0], o->alpha[1], o->color[0][0], o->color[0][1], o->color[0][2]);
 		for (k = 0; k < 2; k++)
 			o->radius[k] *= 1.0f;
@@ -3616,13 +3650,18 @@ H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, s
 	colour - this engine's shader flag 15, render: h2_particle_styles.h) */
 	/* (and a particle_additive_tint's pass, white staying white: flag 14 -
 	rasterizer_xbox_transparent_geometry.c) */
-	write16(p + PART_SHADER_FLAGS, (m->blend == 3 ? (1 << 15) : 0) | (m->tint_white_pass ? (1 << 14) : 0));
+	write16(p + PART_SHADER_FLAGS, (m->blend == 3 ? (1 << 15) : 0) | (m->tint_white_pass ? (1 << 14) : 0) |
+		(m->distortion ? (1 << 13) : 0));
 	write16(p + PART_SHADER_BLEND, m->blend);
 	write16(p + PART_SHADER_FADE, 0);
 	write16(p + PART_SHADER_MAP_FLAGS, 0);
 	memset(p + PART_SHADER_RESERVED, 0, 28);
 	memset(p + PART_SHADER_RESERVED_AFTER, 0, 20);
 	h2_particle_style_write(p, &m->style);
+	/* (a distortion particle's scale: its shader's reserved bytes after the
+	alpha samples - rasterizer_xbox_transparent_geometry.c reads it) */
+	if (m->distortion)
+		writef(p + PART_SHADER_RESERVED_AFTER + 8, m->distortion_scale);
 }
 
 /* an effect's location by name in a locations list being made (added) */
@@ -4416,8 +4455,11 @@ H2_ALIGN static void h2fx_volume_write(struct region *r, unsigned long root, str
 		return;
 	o = region_at(r, root);
 	memcpy(o, v->marker, 31);
-	/* (its sprites' radius a fraction of the view's width: light_volumes.c) */
-	write16(o + 0x22, 0x8000);
+	/* (its sprites' radius a fraction of the view's width: light_volumes.c;
+	one scaled by its marker in world units - the Phantom's antigrav glow,
+	the Scarab's lights: at a fraction of the view, white discs filling the
+	03a intro) */
+	write16(o + 0x22, v->world ? 0 : 0x8000);
 	writef(o + 0x34, v->near_fade);
 	writef(o + 0x38, v->far_fade > v->near_fade ? v->far_fade : 0.0f);
 	writef(o + 0x3C, 1.0f);

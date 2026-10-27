@@ -32,6 +32,11 @@ enum
 	STYLE_MARK_VALUE = ('h' << 24) | ('2' << 16) | ('f' << 8) | 'x',
 };
 
+/* (the desktop's d3d8_gl.c sets it: a draw's fragment program of the
+caller's own - rasterizer_xbox_transparent_geometry.c's Halo 2 distortion
+particles; NULL elsewhere, and they are not drawn) */
+void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count) = NULL;
+
 /* ---------- private code */
 
 static unsigned char style_byte(float value)

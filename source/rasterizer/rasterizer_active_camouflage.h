@@ -30,6 +30,16 @@ boolean rasterizer_scope_camera_hold_first_person(
 void rasterizer_scope_camera_first_person_draw(
 	void);
 extern boolean rasterizer_first_person_depth_nearest;
+/* (Halo 2's distortion particles, the desktop's: h2_effects.c) the screen
+as drawn so far copied into the secondary target (the active camouflage's
+copy) and stage bound to it, clamped and filtered; FALSE if there is no
+fragment program to draw them with (the Vita, OpenGL ES) */
+boolean rasterizer_distortion_copy_screen(
+	void);
+boolean rasterizer_distortion_available(
+	void);
+void rasterizer_distortion_set_texture(
+	short stage);
 void rasterizer_scope_camera_set_texture(
 	short stage,
 	real *u_transform,

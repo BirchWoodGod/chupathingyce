@@ -11128,7 +11128,26 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 			unsigned long k, n = (unsigned long)b->width * b->height;
 			unsigned char *argb = malloc(n * 4);
 
-			if (argb)
+			/* (an effect's - the distortion particles' offset maps,
+			h2_effects.c: the offsets kept, u in red and v in green about
+			one half, their length in alpha - the desktop's distortion
+			fragment program reads them) */
+			boolean offsets = b->h2_tag != NONE && !strncmp(h2_cache_tag_name(build->cache, b->h2_tag), "effects\\", 8);
+
+			if (argb && offsets)
+			{
+				for (k = 0; k < n; k++)
+				{
+					int du = (signed char)p[2 * k], dv = (signed char)p[2 * k + 1];
+					float length = sqrtf((float)(du * du + dv * dv)) / 127.0f;
+
+					argb[4 * k + 0] = 128;
+					argb[4 * k + 1] = (unsigned char)(dv + 128);
+					argb[4 * k + 2] = (unsigned char)(du + 128);
+					argb[4 * k + 3] = (unsigned char)(length >= 1.0f ? 255 : (int)(length * 255.0f));
+				}
+			}
+			else if (argb)
 			{
 				for (k = 0; k < n; k++)
 				{
@@ -11146,6 +11165,9 @@ H2_ALIGN static boolean bitmap_pixels(struct build *build, struct bitmap *b, uns
 					}
 					argb[4 * k + 3] = (unsigned char)(getenv("HALO_H2_WATER_OPACITY") ? atoi(getenv("HALO_H2_WATER_OPACITY")) : 205);
 				}
+			}
+			if (argb)
+			{
 				window_free(p, 0);
 				p = argb;
 				got = n * 4;
