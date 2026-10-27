@@ -3191,7 +3191,12 @@ when none is so named) */
 				else
 				{
 					name = string_at(&c, node->string_offset);
-					length += snprintf(text + length, sizeof(text) - length, " %.120s", name ? name : "?");
+					if (name && *name)
+						length += snprintf(text + length, sizeof(text) - length, " %.120s", name);
+					else if (node->type == _hs_type_real)
+						length += snprintf(text + length, sizeof(text) - length, " %g", (double)*(float const *)&node->data);
+					else
+						length += snprintf(text + length, sizeof(text) - length, " #%ld", (long)node->data);
 				}
 			}
 			platform_log("h2 script dump: %.32s:%s", script->name, text);
