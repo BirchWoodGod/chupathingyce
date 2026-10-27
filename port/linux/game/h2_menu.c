@@ -120,6 +120,7 @@ static struct
 	char variant[32];           /* (the game type chosen: this engine's variant) */
 	unsigned long focus_time;   /* (when the focus came to it: its animation) */
 	unsigned long open_time;    /* (when the screen on top opened: its elements' animations in) */
+	boolean attract_shown;      /* (the attract screen shown this run) */
 	short closing;              /* (the screen just left - closed or covered -: its animations out; NONE) */
 	unsigned long close_time;
 	unsigned long start_time;
@@ -142,9 +143,9 @@ static struct
 /* (the tint's scale: Halo 2's desaturate template brightens what it
 tints; this engine's filter multiplies the scene's grey by the tint) */
 #define H2_MENU_GRADE_SCALE 2.0f
-/* (and each channel's: the original Xbox's menu, the owner's capture, a
-deeper blue - its scene's mean about 9, 17, 36; ours with these over the
-fly-through's loop 9, 16, 35) */
+/* (and each channel's: the owner's choice, the darker blue - the scene's
+mean about 9, 16, 35 over the loop, as the Xbox's -, over Halo 2
+Vista's paler grey-blue (its median 29, 40, 64: 1.34, 1.37, 1.21 here)) */
 #define H2_MENU_GRADE_RED 0.48f
 #define H2_MENU_GRADE_GREEN 0.7f
 #define H2_MENU_GRADE_BLUE 0.82f
@@ -173,6 +174,7 @@ button key inside their own frame) */
 /* (the main menu behind a dialog: faint, as the Xbox's - the files say
 nothing of it) */
 #define H2_MENU_BEHIND_DIALOG_FADE 0.18f
+#define H2_MENU_VISTA_MAIN_SCALE 0.79f
 /* (the longest of the files' transitions out: a closed screen drawn so long) */
 #define H2_MENU_CLOSING_MS 600
 #define H2_MENU_DIALOG_SCREEN(index) ((index) == H2_MENU_SCREEN_GAME_SELECT || (index) == H2_MENU_SCREEN_MAP_SELECT)
@@ -394,6 +396,15 @@ static void h2_menu_load(void)
 			h2_menu.depth = 2;
 			h2_menu.reopen = NONE;
 		}
+		/* (the run's first main menu: Halo 2 Vista's attract screen first,
+		"PRESS ANY KEY TO CONTINUE" - its start_screen; HALO_H2_START_SCREEN=0
+		none) */
+		else if (!h2_menu.lobby_loading && !h2_menu.attract_shown && f->screens[H2_MENU_SCREEN_START].name[0] &&
+			!(getenv("HALO_H2_START_SCREEN") && !strcmp(getenv("HALO_H2_START_SCREEN"), "0")))
+		{
+			h2_menu.attract_shown = TRUE;
+			h2_menu.stack[0] = H2_MENU_SCREEN_START;
+		}
 		platform_log("h2 menu: %ld bitmaps, %ld texts, %ld fonts, %ld skins", f->bitmap_count, f->text_count, f->font_count,
 			f->skin_count);
 	}
@@ -607,7 +618,7 @@ static void h2_menu_draw_line(struct h2_menu_frame const *frame, struct h2_menu_
 			/* (a button icon: its own colours, the text's alpha) */
 			pixel32 glyph_color = c >= H2_MENU_FIRST_ICON - H2_MENU_FIRST_GLYPH ? ((color & 0xFF000000) | 0x00FFFFFF) : color;
 
-			real gx = frame->x + (pen - (real)g->origin_x) * frame->scale;
+			real gx = frame->x + (pen + (real)g->origin_x) * frame->scale;
 			real gy = frame->y - (baseline + (real)g->origin_y) * frame->scale;
 
 			h2_menu_quad(page, gx, gy, gx + (real)g->width * frame->scale, gy + (real)g->height * frame->scale,
@@ -746,7 +757,7 @@ static void h2_menu_draw_bitmaps(struct h2_menu_frame const *frame, unsigned cha
 			focused, in place of the unknown map's) */
 			if (owner < H2_MENU_SCREENS && b->unused > 0 && b->unused - 1 != h2_menu.focus[owner])
 				continue;
-			if (owner < H2_MENU_SCREENS && strstr(b->tag, "unknown_map") && h2_menu_item_picture(owner))
+			if (owner < H2_MENU_SCREENS && (strstr(b->tag, "unknown_map") || strstr(b->tag, "load_level_load_level")) && h2_menu_item_picture(owner))
 				continue;
 			/* (the lobby's slots a player's each - their speakers, their
 			downloads -: drawn by its rows, h2_menu_lobby_contents) */
@@ -900,15 +911,37 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 		(short)(H2_MENU_BOTTOM_BAR_Y - 24), (short)(h2_menu_half_width(bars) - H2_MENU_BAR_INSET), 1.0f, 1.0f, 1.0f,
 		h2_menu_lobby_words(seconds > 0 ? (host ? "button_key_countdown_in_progress_cancel" : "button_key_countdown_in_progress") :
 			host ? "button_key_squad_leader_teams_disabled" : "button_key_peon_teams_disabled"));
-	/* (the tabs) */
-	for (k = 0; k < 2; k++)
+	/* (its buttons - START GAME, GAME SETUP, FIND GAMES, PLAYERS and the
+	chat's panel -: the files' button widgets, their own bitmap - its first
+	image, the focused one its second - at its offset from their words'
+	bounds; START GAME and GAME SETUP the tabs this lobby has) */
 	{
-		short left = (short)(-650 + 300 * k);
-		boolean focused = h2_menu.lobby_tab == k;
+		struct h2_menu_file_screen const *lobby = &h2_menu.file->screens[H2_MENU_SCREEN_LOBBY];
 
-		h2_menu_lobby_bitmap(frame, "item_background", (real)left - 20.0f, 430.0f, 280.0f, focused ? 1.0f : 0.5f);
-		h2_menu_lobby_text(frame, body, 0, 425, left, 393, (short)(left + 240), focused ? 1.0f : light[0], focused ? 1.0f : light[1],
-			focused ? 1.0f : light[2], h2_menu_lobby_words(k == 0 ? "start_game" : "game_setup"));
+		for (k = 0; k < lobby->tab_count && k < H2_MENU_MAXIMUM_TABS; k++)
+		{
+			struct h2_menu_file_tab const *tab = &lobby->tabs[k];
+			boolean focused = h2_menu.lobby_tab == k;
+			short b = tab->bitmap[focused ? 1 : 0];
+			short top = MAX(tab->bounds[0], tab->bounds[2]), left = MIN(tab->bounds[1], tab->bounds[3]);
+
+			if (b >= 0 && b < h2_menu.file->bitmap_count && h2_menu.bitmap_tags[b] != NONE)
+				h2_menu_draw_bitmap(frame, &h2_menu.file->bitmaps[b], h2_menu.bitmap_tags[b], (real)(left + tab->offset[0]),
+					(real)(top - tab->offset[1]), 1.0f, (real)(system_milliseconds() - h2_menu.start_time) / 1000.0f);
+			if (tab->words[0])
+			{
+				struct h2_menu_file_text words;
+
+				memset(&words, 0, sizeof(words));
+				words.font = tab->font != 0xFF ? tab->font : body;
+				memcpy(words.bounds, tab->bounds, sizeof(words.bounds));
+				words.color[0] = 1.0f;
+				words.color[1] = focused ? 1.0f : light[0];
+				words.color[2] = focused ? 1.0f : light[1];
+				words.color[3] = focused ? 1.0f : light[2];
+				h2_menu_draw_text(frame, &words, tab->words, 0.0f, 0.0f, 1.0f);
+			}
+		}
 	}
 	if (!game)
 		return;
@@ -1014,6 +1047,32 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 			else
 				red = 0.45f, green = 0.65f, blue = 1.0f;
 		}
+		/* (the files' player list: its skin's bitmaps and words a row each,
+		from its point, a step apart - the row's team's colour its words') */
+		{
+			struct h2_menu_file_screen const *lobby = &h2_menu.file->screens[H2_MENU_SCREEN_LOBBY];
+			short skin = lobby->player_skin;
+
+			if (skin >= 0 && skin < h2_menu.file->skin_count)
+			{
+				unsigned char owner = (unsigned char)(H2_MENU_OWNER_SKIN | skin);
+				real x = (real)lobby->player_x, y = (real)lobby->player_y + (real)lobby->player_step * (real)row;
+				long t;
+
+				h2_menu_draw_bitmaps(frame, owner, row == 0, x, y, 1.0f, (real)(system_milliseconds() - h2_menu.start_time) / 1000.0f);
+				for (t = 0; t < h2_menu.file->text_count; t++)
+				{
+					struct h2_menu_file_text shown = h2_menu.file->texts[t];
+
+					if (shown.owner != owner)
+						continue;
+					shown.color[0] = 1.0f, shown.color[1] = red, shown.color[2] = green, shown.color[3] = blue;
+					h2_menu_draw_text(frame, &shown, name, x, y, 1.0f);
+					break;
+				}
+				continue;
+			}
+		}
 		h2_menu_lobby_bitmap(frame, "item_background", 130.0f, top, 0.0f, 0.8f);
 		h2_menu_lobby_bitmap(frame, "speaker", 100.0f, top, 0.0f, 1.0f);
 		h2_menu_lobby_text(frame, body, 1, (short)(top - 4.0f), 150, (short)(top - 36.0f), 450, red, green, blue, name);
@@ -1035,24 +1094,14 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 	long focus = h2_menu.focus[index];
 	real height = skin && skin->item_height > 0 ? (real)skin->item_height : 50.0f;
 
-	if (H2_MENU_SHELL_SCREEN(index))
-	{
-		real top = (real)screen->list_y + height;
-
-		for (k = 0; k < f->bitmap_count; k++)
-		{
-			if (f->bitmaps[k].owner == index && (real)f->bitmaps[k].y > top && f->bitmaps[k].y < 480)
-				top = (real)f->bitmaps[k].y;
-		}
-		/* (the lobby's layout reaches 600 units up and down - its party's
-		rows, its count -: drawn at H2_MENU_LOBBY_SCALE) */
-		boolean lobby_screen = index == H2_MENU_SCREEN_LOBBY;
-
-		if (top > H2_MENU_CONTENT_TOP && !lobby_screen && !H2_MENU_DIALOG_SCREEN(index))
-			shifted.y += (top - H2_MENU_CONTENT_TOP) * shifted.scale;
-		if (lobby_screen)
-			shifted.scale *= H2_MENU_LOBBY_SCALE;
-	}
+	/* (the menu's screens - not the main menu's and the attract screen's,
+	drawn so by h2_menu_draw, nor a level's pause - as Halo 2 Vista lays
+	the files' 640x480 screens on a widescreen one: four fifths of their
+	size about the screen's centre, the game shell's bars across it at
+	their own size (the owner's Vista captures: the map select's dialog
+	half the width at 16:9, the lobby's as wide as its bars' header)) */
+	if (index != H2_MENU_SCREEN_MAIN && index != H2_MENU_SCREEN_START && !h2_menu.pause)
+		shifted.scale *= H2_MENU_VISTA_MAIN_SCALE;
 	/* (every screen but the main menu over the game shell's background:
 	its frame's bars at the screen's top and bottom, as Halo 2 shows them -
 	its frame and bands drawn at H2_MENU_BACKGROUND_SCALE) */
@@ -1889,6 +1938,23 @@ static void h2_menu_update(unsigned long now)
 
 	if (h2_menu.leaving)
 		return;
+	/* (the attract screen: any press - or a test's menu path - the main
+	menu, its transitions played) */
+	if (screen == H2_MENU_SCREEN_START)
+	{
+		boolean any = h2_menu_pressed(_h2_menu_accept, now) | h2_menu_pressed(_h2_menu_back, now) |
+			h2_menu_pressed(_h2_menu_up, now) | h2_menu_pressed(_h2_menu_down, now);
+
+		if (any || (getenv("HALO_H2_MENU_PATH") && getenv("HALO_H2_MENU_PATH")[0] && now - h2_menu.open_time >= 1000))
+		{
+			h2_menu.stack[0] = H2_MENU_SCREEN_MAIN;
+			h2_menu.closing = H2_MENU_SCREEN_START;
+			h2_menu.close_time = h2_menu.open_time = h2_menu.focus_time = now;
+			h2_menu_sound(_h2_menu_sound_forward);
+			platform_log("h2 menu: the attract screen left for the main menu");
+		}
+		return;
+	}
 	/* (tests: HALO_H2_MENU_PATH="campaign,coop,..." - each item by its id
 	focused, then chosen ("!" the focused one; "<" back), a second and a half apart:
 	the menus' screens reached on a loaded machine, where a test pad's
@@ -2077,13 +2143,20 @@ int h2_menu_draw(void)
 		from then - not the file's load) */
 		if (started != h2_menu.start_time)
 			started = h2_menu.start_time, h2_menu.open_time = now;
+		/* (the main menu and the attract screen as Halo 2 Vista draws them -
+		MCC's files are its -: about four fifths of the files' size about
+		the screen's centre, the owner's 1080p capture: its logo 546 of
+		1280 against our 692, its items 30 lines apart against 37) */
+		struct h2_menu_frame vista = frame;
+
+		vista.scale *= H2_MENU_VISTA_MAIN_SCALE;
 		/* (a dialog over the main menu - CAMPAIGN OPTIONS -: the main menu
 		faint behind it, still, as the Xbox's) */
 		if (index == H2_MENU_SCREEN_CAMPAIGN_OPTIONS)
 		{
 			h2_menu_fade = H2_MENU_BEHIND_DIALOG_FADE;
 			h2_menu_motion_on = FALSE;
-			h2_menu_draw_screen(&frame, H2_MENU_SCREEN_MAIN, now, seconds);
+			h2_menu_draw_screen(&vista, H2_MENU_SCREEN_MAIN, now, seconds);
 			h2_menu_fade = 1.0f;
 		}
 		/* (the screen just left: its elements' animations out, the files',
@@ -2097,7 +2170,8 @@ int h2_menu_draw(void)
 			h2_menu_motion_out = TRUE;
 			h2_menu_motion_start = h2_menu.close_time;
 			h2_menu_motion_now = now;
-			h2_menu_draw_screen(&frame, h2_menu.closing, now, seconds);
+			h2_menu_draw_screen(h2_menu.closing == H2_MENU_SCREEN_MAIN || h2_menu.closing == H2_MENU_SCREEN_START ? &vista : &frame,
+				h2_menu.closing, now, seconds);
 			h2_menu_motion_out = FALSE;
 		}
 		/* (the screen on top: its elements' own animations, the files', from
@@ -2105,7 +2179,7 @@ int h2_menu_draw(void)
 		h2_menu_motion_on = TRUE;
 		h2_menu_motion_start = h2_menu.open_time;
 		h2_menu_motion_now = now;
-		h2_menu_draw_screen(&frame, index, now, seconds);
+		h2_menu_draw_screen(index == H2_MENU_SCREEN_MAIN || index == H2_MENU_SCREEN_START ? &vista : &frame, index, now, seconds);
 		h2_menu_motion_on = FALSE;
 	}
 	return TRUE;
