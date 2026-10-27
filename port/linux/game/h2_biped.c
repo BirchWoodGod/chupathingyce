@@ -2028,73 +2028,84 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 				region->permutations[region->permutation_count].geometry[level] = NONE;
 			region->permutation_count++;
 		}
-		/* (its destroyed state: the first variant's permutation state 4 of
-		this region - Halo 2's hlmt variants 0x50, 0x38 each, regions 0x14,
-		0x14 each: name, permutations 8, 0x20 each, their states 0xC, 0x18
-		each: permutation name, state 6 -; an empty name a hidden region: a
-		permutation of none made for it) */
+		/* (its destroyed state: the permutation the model's variants' state
+		4 names most for this region, an empty name - the region hidden -
+		first among equals (Halo 2's hlmt variants 0x50, 0x38 each, regions
+		0x14, 0x14 each: name, permutations 8, 0x20 each, their states 0xC,
+		0x18 each: permutation name, state 6): a Marine's helmet gone, a
+		Flood form's arm its stump. Made a permutation of its own,
+		"~damaged" - the one this engine shows a region its damage
+		destroyed -, a copy of that one's geometry (none: nothing drawn),
+		the permutations the variants show kept as they are named) */
 		if (region->permutation_count && region->permutation_count < H2_BIPED_MAXIMUM_PERMUTATIONS &&
 			!getenv("HALO_H2_NO_DAMAGE_REGIONS"))
 		{
 			struct h2_cache_tag h;
 			long variant_count, v;
 			unsigned long variants;
+			char names[8][32];
+			long votes[8], name_count = 0, best = NONE;
 
 			if (h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) && h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants))
 			{
-				for (v = 0; v < variant_count && !region->destroyable; v++)
+				for (v = 0; v < variant_count; v++)
 				{
 					long rc, r, pc, k, sc, q;
 					unsigned long rs, ps, ss;
 
 					if (!h2_cache_block(cache, variants + 0x38 * (unsigned long)v + 0x14, 0x14, &rc, &rs))
 						continue;
-					for (r = 0; r < rc && !region->destroyable; r++)
+					for (r = 0; r < rc; r++)
 					{
 						char name[64];
 
 						name_of(cache, h2_cache_read32(cache, rs + 0x14 * (unsigned long)r), name, sizeof(name));
 						if (strcmp(name, region->name) || !h2_cache_block(cache, rs + 0x14 * (unsigned long)r + 8, 0x20, &pc, &ps))
 							continue;
-						for (k = 0; k < pc && !region->destroyable; k++)
+						for (k = 0; k < pc; k++)
 						{
 							if (!h2_cache_block(cache, ps + 0x20 * (unsigned long)k + 0xC, 0x18, &sc, &ss))
 								continue;
-							for (q = 0; q < sc && !region->destroyable; q++)
+							for (q = 0; q < sc; q++)
 							{
 								unsigned char const *st = h2_cache_at(cache, ss + 0x18 * (unsigned long)q, 0x18);
+								char destroyed[32];
+								long n;
 
-								if (st && read16(st + 6) == 4)
+								if (!st || read16(st + 6) != 4)
+									continue;
+								name_of(cache, read32(st), destroyed, sizeof(destroyed));
+								for (n = 0; n < name_count && strcmp(names[n], destroyed); n++)
+									;
+								if (n == name_count && name_count < 8)
 								{
-									region->destroyable = TRUE;
-									name_of(cache, read32(st), region->destroyed, sizeof(region->destroyed));
+									snprintf(names[name_count], sizeof(names[0]), "%s", destroyed);
+									votes[name_count++] = 0;
 								}
+								if (n < name_count)
+									votes[n]++;
 							}
 						}
 					}
 				}
 			}
-			if (region->destroyable)
+			for (v = 0; v < name_count; v++)
 			{
-				long k;
+				if (best == NONE || votes[v] > votes[best] || (votes[v] == votes[best] && !names[v][0]))
+					best = v;
+			}
+			if (best != NONE)
+			{
+				long k, made = region->permutation_count++;
+				int level;
 
-				for (k = 0; k < region->permutation_count && strcmp(region->permutations[k].name, region->destroyed); k++)
+				region->destroyable = TRUE;
+				snprintf(region->destroyed, sizeof(region->destroyed), "%s", names[best]);
+				for (k = 0; k < made && (!names[best][0] || strcmp(region->permutations[k].name, names[best])); k++)
 					;
-				/* (none of that name - an empty one: the region hidden -: one
-				made) */
-				if (k == region->permutation_count || !region->destroyed[0])
-				{
-					int level;
-
-					k = region->permutation_count++;
-					for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
-						region->permutations[k].geometry[level] = NONE;
-				}
-				/* (the first permutation stays what an object shows) */
-				if (k == 0)
-					region->destroyable = FALSE;
-				else
-					snprintf(region->permutations[k].name, sizeof(region->permutations[k].name), "%s", "~damaged");
+				for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+					region->permutations[made].geometry[level] = k < made ? region->permutations[k].geometry[level] : NONE;
+				snprintf(region->permutations[made].name, sizeof(region->permutations[made].name), "%s", "~damaged");
 			}
 		}
 		if (region->permutation_count)
