@@ -1054,6 +1054,22 @@ H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, str
 		sh->shell_colors[1][c] = h2w_read_real(cache, vertices + 0x10 + 4 * c);
 	}
 	sh->shell_colors[0][3] = sh->shell_colors[1][3] = 1.0f;
+	/* (its alpha blend map in Halo 2's alpha blend colour - the second pixel
+	constant, Zanzibar's glass's pale blue-green ADD1D6 - as the map's
+	colour: a DXT5's) */
+	{
+		long pixel_count;
+		unsigned long pixels;
+
+		if (sh->bitmap != NONE && build->bitmaps[sh->bitmap].format == 16 &&
+			h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels) && pixel_count > 1)
+		{
+			unsigned long colour = h2_cache_read32(cache, pixels + 4);
+
+			build->bitmaps[sh->bitmap].tint = (unsigned short)((((colour >> 16) & 255) >> 3) << 11 |
+				(((colour >> 8) & 255) >> 2) << 5 | ((colour & 255) >> 3));
+		}
+	}
 	return TRUE;
 }
 

@@ -99,6 +99,7 @@ boolean h2_lighting_incident_directions(void)
 boolean h2_lighting_encode(float const light[3], unsigned char out[3])
 {
 	static int constant = -2;
+	static float knee[2] = { -2.0f, 1.0f };
 	float exposure, gamma, saturation, grey, value[3];
 	int k;
 
@@ -113,6 +114,12 @@ boolean h2_lighting_encode(float const light[3], unsigned char out[3])
 	}
 	/* (the texel holds half the light: the texture pass doubles it) */
 	exposure = setting_real("HALO_H2_LIGHTMAP_EXPOSURE", 2.0f) * 0.5f;
+	if (knee[0] == -2.0f)
+	{
+		knee[0] = -1.0f;
+		if (getenv("HALO_H2_LIGHTMAP_KNEE"))
+			sscanf(getenv("HALO_H2_LIGHTMAP_KNEE"), "%f%*[ ,]%f", &knee[0], &knee[1]);
+	}
 	gamma = setting_real("HALO_H2_LIGHTMAP_GAMMA", 1.0f);
 	saturation = setting_real("HALO_H2_LIGHTMAP_SATURATION", 1.0f);
 	for (k = 0; k < 3; k++)
@@ -122,6 +129,10 @@ boolean h2_lighting_encode(float const light[3], unsigned char out[3])
 	{
 		float v = (grey + (value[k] - grey) * saturation) * exposure;
 
+		/* (a test: HALO_H2_LIGHTMAP_KNEE="k s" - the texel above k
+		compressed by s) */
+		if (knee[0] >= 0.0f && v > knee[0])
+			v = knee[0] + (v - knee[0]) * knee[1];
 		if (v < 0.0f)
 			v = 0.0f;
 		if (v > 1.0f)
