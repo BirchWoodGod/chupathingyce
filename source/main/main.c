@@ -4975,6 +4975,65 @@ static void main_test_commands_update(
 					(double)object->object.outgoing_function_values[2], (double)object->object.outgoing_function_values[3]);
 			}
 		}
+		/* (@weapdump: each Halo 2 weapon's fields as this engine holds them -
+		triggers, magazines, heat, zoom, melee, projectile and its damage -
+		for the weapons audit against Halo 2's) */
+		else if (!strcmp(commands[index].command, "@weapdump"))
+		{
+			void weapons_debug_dump(void);
+
+			weapons_debug_dump();
+		}
+		/* (@objgo name distance: the first local player's unit stood that far
+		from the nearest object whose tag's name has name in it, on the side
+		it stands, turned to face it - a switch or control pressed by a held
+		action key: 05b's gondola switch) */
+		else if (!strncmp(commands[index].command, "@objgo ", 7))
+		{
+			char name[64];
+			float distance = 1.0f;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+			long best = NONE;
+
+			if (player && player->unit_index != NONE && sscanf(commands[index].command + 7, "%63s %f", name, &distance) >= 1)
+			{
+				struct object_iterator iterator;
+				struct object_datum *object;
+				real best_distance = 1e30f;
+				real_point3d origin, at, target;
+				real_vector3d to;
+
+				object_get_origin(player->unit_index, &origin);
+				object_iterator_new(&iterator, -1, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					real d = distance_squared3d(&object->object.position, &origin);
+
+					if (iterator.index != player->unit_index && strstr(tag_get_name(object->definition_index), name) && d < best_distance)
+					{
+						best = iterator.index;
+						best_distance = d;
+					}
+				}
+				if (best != NONE)
+				{
+					target = object_get(best)->object.position;
+					vector_from_points3d(&target, &origin, &to);
+					to.k = 0.0f;
+					if (normalize3d(&to) <= 0.0f)
+						to.i = 1.0f, to.j = 0.0f;
+					at.x = target.x + distance * to.i;
+					at.y = target.y + distance * to.j;
+					at.z = target.z;
+					object_set_position(player->unit_index, &at, NULL, NULL);
+					player_control_get(0)->desired_angles.yaw = (real)atan2(-to.j, -to.i) < 0.0f ? (real)atan2(-to.j, -to.i) + 2.0f * _pi :
+						(real)atan2(-to.j, -to.i);
+					player_control_get(0)->desired_angles.pitch = 0.0f;
+				}
+			}
+			platform_log("test command: objgo %s", best != NONE ? tag_get_name(object_get(best)->definition_index) : "(nothing)");
+		}
 		/* (@vface: the first local player's view turned the way its
 		vehicle faces, level - a vehicle steers to the view) */
 		else if (!strcmp(commands[index].command, "@vface"))
