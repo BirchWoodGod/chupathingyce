@@ -16,7 +16,8 @@ CE_MAPS=${CE_MAPS:?set CE_MAPS to a folder of Halo CE maps}
 dir=$PWD/runs/$name
 rm -rf "$dir"; mkdir -p "$dir/data/maps" "$dir/shots" "$dir/save"
 for f in "$CE_MAPS"/*.map; do ln -sf "$f" "$dir/data/maps/"; done
-for f in ${MAP:-zanzibar} shared single_player_shared; do ln -sf "$MCC/$f.map" "$dir/data/maps/"; done
+# (a Halo CE map, bloodgulch: from CE_MAPS, already linked)
+for f in ${MAP:-zanzibar} shared single_player_shared; do [ -f "$MCC/$f.map" ] && ln -sf "$MCC/$f.map" "$dir/data/maps/"; done
 for f in textures.dat sounds_neutral.dat sounds_en.dat; do ln -sf "$MCC/$f" "$dir/data/maps/"; done
 if [ -n "$CAMPAIGN" ]; then
 	# (a campaign level: loaded by its scenario path from the main menu's first ticks; later commands count from that load, L<tick>)
