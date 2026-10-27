@@ -4161,7 +4161,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					char input[32] = "";
 
 					h2_cache_string(build->cache, h2_cache_read32(build->cache, animated + 0x14 * k3), input, sizeof(input));
-					if (!strcmp(input, "driver_seat_power"))
+					/* ("power" - the Spectre's lights: its vehicle's function
+					passing driver_seat_power on as power) */
+					if (!strcmp(input, "driver_seat_power") ||
+						(!strcmp(input, "power") && strstr(h2_cache_tag_name(build->cache, tag), "objects\\vehicles\\")))
 					{
 						s->fade_source = 1;
 						if (getenv("HALO_H2_DEBUG"))
