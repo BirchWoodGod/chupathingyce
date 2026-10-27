@@ -160,6 +160,10 @@ enum
 	CE_TEAM_FLOOD = 4,
 	CE_TEAM_SENTINEL = 5,
 	CE_TEAM_HERETIC = 6,
+	/* (Halo 2's prophet team - the Brutes, Tartarus, the Prophets -: its own,
+	CE's unused 7; 08b's ai_allegiance player covenant left Tartarus the
+	Arbiter's ally as a covenant) */
+	CE_TEAM_PROPHET = 7,
 
 	/* this engine's actor states */
 	CE_STATE_NONE = 0,
@@ -516,7 +520,7 @@ H2_ALIGN static short character_gather(struct h2_ai *ai, long tag)
 		{
 			short team = read16(cache, unit_tag.address + 0xC0);
 
-			if (team >= 2 && team <= 6)
+			if (team >= 2 && team <= 7)
 				c->team = team;
 		}
 	}
@@ -883,7 +887,7 @@ H2_ALIGN struct h2_ai *h2_ai_gather(
 				s->character = ai->palette_character[location_palette];
 		}
 		s->variant = variant_for(ai, s->character, s->weapon);
-		s->team_ce = s->team > 0 && s->team <= 5 ? s->team : s->team == 6 ? CE_TEAM_HERETIC : s->team > 6 ? CE_TEAM_COVENANT :
+		s->team_ce = s->team > 0 && s->team <= 5 ? s->team : s->team == 6 ? CE_TEAM_HERETIC : s->team == 7 ? CE_TEAM_PROPHET : s->team > 6 ? CE_TEAM_COVENANT :
 			s->character != NONE ? ai->characters[s->character].team : CE_TEAM_COVENANT;
 		/* the orders: its own initial order, its groups' */
 		squad_order_add(s, s->initial_order, ai->order_count);
@@ -1761,6 +1765,7 @@ void ai_scripting_exit_vehicle(long ai_reference);
 void ai_scripting_allegiance_remove(short team1_index, short team2_index);
 void main_switch_structure_bsp(short structure_bsp_index);
 boolean main_checkpoint_pending(void);
+boolean main_checkpoint_pending_immediate(void);
 
 enum
 {
@@ -2054,6 +2059,9 @@ static struct
 	/* (the bodies feigning: up again when due) */
 	struct { long body; long due; long encounter; short squad; long variant; } feigning[16];
 	short feigning_count;
+	/* (ai_trigger_test: its ai's squads, condition_squads) */
+	short trigger_self[MAXIMUM_SQUADS];
+	short trigger_self_count;
 	long risen[32];
 	short risen_count;
 	long feigns;
@@ -2750,6 +2758,19 @@ H2_ALIGN static boolean bsp_switcher(short h2_bsp_index)
 	/* (a tick later: a checkpoint the same script asked for - Halo 2's
 	cinematic_skip_start saves, then its cutscene switches - is taken first,
 	in the BSP it was asked in) */
+	/* (no checkpoint to be taken at once before it: switched between this
+	tick and the next, as Halo 2's (switch_bsp n) (sleep 1) expects - 08b's
+	boss_setup teleports the players and places Tartarus a tick after;
+	a safe game_save waits, taken in the BSP switched to) */
+	if (!main_checkpoint_pending_immediate())
+	{
+		if (h2_bsp_index != global_structure_bsp_index)
+			main_switch_structure_bsp(h2_bsp_index);
+		if (getenv("HALO_H2_AI_DEBUG"))
+			platform_log("h2 ai: switch_bsp %d sent at tick %ld", h2_bsp_index, game_time_get());
+		rt.pending_bsp = NONE;
+		return TRUE;
+	}
 	rt.pending_bsp = h2_bsp_index;
 	rt.pending_bsp_time = game_time_get();
 	return TRUE;
@@ -2770,7 +2791,7 @@ static void bsp_pending_update(void)
 		rt.pending_bsp = NONE;
 		return;
 	}
-	if (game_time_get() > rt.pending_bsp_time && (!main_checkpoint_pending() || game_time_get() > rt.pending_bsp_time + 60))
+	if (game_time_get() > rt.pending_bsp_time && (!main_checkpoint_pending_immediate() || game_time_get() > rt.pending_bsp_time + 60))
 	{
 		if (rt.pending_bsp != global_structure_bsp_index)
 			main_switch_structure_bsp(rt.pending_bsp);
@@ -3720,7 +3741,7 @@ static short team_from_h2(short team)
 {
 	if (team >= 0 && team <= 5)
 		return team;
-	return team == 6 ? CE_TEAM_HERETIC : CE_TEAM_COVENANT;
+	return team == 6 ? CE_TEAM_HERETIC : team == 7 ? CE_TEAM_PROPHET : CE_TEAM_COVENANT;
 }
 
 static boolean actor_alive(long actor_index)
@@ -4810,6 +4831,30 @@ H2_ALIGN static void cannot_die_evaluate(short function_index, long thread_index
 	hs_return(thread_index, 0);
 }
 
+/* (ai_vitality_pinned <ai>): one of its actors held alive - ai_cannot_die,
+object_cannot_die - with its body spent (Halo 2's bosses: 05b's Regret,
+08b's Tartarus, a fight's end when it is) */
+H2_ALIGN static void ai_vitality_pinned_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, k, actor_count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+	long actors[RT_MAXIMUM_ACTORS];
+	boolean pinned = FALSE;
+
+	if (!a)
+		return;
+	actor_count = count > 0 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
+	for (k = 0; k < actor_count && !pinned; k++)
+	{
+		long unit_index = actor_get(actors[k])->meta.unit_index;
+
+		pinned = unit_index != NONE && object_try_and_get(unit_index) && h2_ai_object_cannot_die(unit_index) &&
+			object_get(unit_index)->object.body_vitality <= 0.0f;
+	}
+	hs_return(thread_index, value_boolean(pinned));
+	(void)function_index;
+}
+
 /* (ai_set_active_camo <ai> <boolean>): its units camouflaged */
 H2_ALIGN static void ai_set_active_camo_evaluate(short function_index, long thread_index, boolean initialize)
 {
@@ -5337,6 +5382,13 @@ static short condition_squads(struct rt_condition const *c, short self, short *o
 				out[count++] = s;
 		}
 	}
+	/* (ai_trigger_test's ai: every squad of it - a group's, 05b's
+	gondola_01_enemies -, not its first alone) */
+	else if (rt.trigger_self_count > 0)
+	{
+		for (s = 0; s < rt.trigger_self_count && count < room; s++)
+			out[count++] = rt.trigger_self[s];
+	}
 	else
 		out[count++] = self;
 	return count;
@@ -5542,7 +5594,25 @@ H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_
 
 	if (!a)
 		return;
-	if (count > 0 && a[0] >= 0 && a[0] < rt.trigger_count)
+	{
+		struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+
+		/* (its trigger a string - Halo 2's (ai_trigger_test "done_fighting"
+		gondola_01_enemies), 05a's and 05b's -: the string's text) */
+		if (count > 0 && function && (function->parameter_count <= 0 || function->parameter_types[0] == _hs_type_string) &&
+			(unsigned long)a[0] >= 0x10000UL && a[0] != NONE)
+		{
+			snprintf(name, sizeof(name), "%s", (char const *)a[0]);
+			for (k = 0; k < rt.trigger_count && trigger == NONE; k++)
+			{
+				if (!strcmp(rt.triggers[k].name, name))
+					trigger = k;
+			}
+		}
+	}
+	if (trigger != NONE)
+		;
+	else if (count > 0 && a[0] >= 0 && a[0] < rt.trigger_count)
 		trigger = (short)a[0];
 	else if (count > 0 && h2_scripts_cache() && h2_cache_string(h2_scripts_cache(), (unsigned long)a[0], name, sizeof(name)))
 	{
@@ -5553,6 +5623,8 @@ H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_
 		}
 	}
 	squad_count = count > 1 ? squads_of(a[1], squads, MAXIMUM_SQUADS) : 0;
+	rt.trigger_self_count = squad_count;
+	memcpy(rt.trigger_self, squads, sizeof(short) * MIN(squad_count, MAXIMUM_SQUADS));
 	if (getenv("HALO_H2_AI_DEBUG") || !rt.trigger_test_logged)
 	{
 		rt.trigger_test_logged = TRUE;
@@ -5560,7 +5632,15 @@ H2_ALIGN static void ai_trigger_test_evaluate(short function_index, long thread_
 			trigger != NONE ? rt.triggers[trigger].name : "?", trigger, squad_count > 0 ? squads[0] : -1, squad_count,
 			trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE));
 	}
-	hs_return(thread_index, value_boolean(trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE)));
+	{
+		boolean result;
+
+		rt.trigger_self_count = squad_count;
+		memcpy(rt.trigger_self, squads, sizeof(short) * MIN(squad_count, MAXIMUM_SQUADS));
+		result = trigger != NONE && trigger_test(trigger, squad_count > 0 ? squads[0] : NONE);
+		rt.trigger_self_count = 0;
+		hs_return(thread_index, value_boolean(result));
+	}
 	(void)function_index;
 }
 
@@ -5991,6 +6071,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "ai_play_line_on_object", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
 	{ "cs_play_line", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },
 	{ "ai_cannot_die", _hs_type_void, cannot_die_evaluate, NONE, { 0 } },
+	{ "ai_vitality_pinned", _hs_type_boolean, ai_vitality_pinned_evaluate, NONE, { 0 } },
 	{ "object_cannot_die", _hs_type_void, cannot_die_evaluate, NONE, { 0 } },
 	{ "ai_set_active_camo", _hs_type_void, ai_set_active_camo_evaluate, NONE, { 0 } },
 	{ "ai_place_in_vehicle", _hs_type_void, ai_place_in_vehicle_evaluate, NONE, { 0 } },

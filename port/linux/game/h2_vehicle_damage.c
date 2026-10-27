@@ -1224,6 +1224,8 @@ void h2_vehicle_damage_debris_update(void)
 	}
 }
 
+#include "physics/collision_model_definitions.h"
+
 /* ---------- a tank's hull boarders */
 
 /* Halo 2's tanks are not jacked: a boarder on the Wraith's or the
@@ -1293,7 +1295,7 @@ static char const *h2vd_seat_animation(struct unit_datum *unit, long graph_index
 }
 
 /* the blow: Halo 2's boarding melee damage on the driver */
-static void h2vd_hull_blow(long unit_index, long occupant_index)
+static void h2vd_hull_blow(long unit_index, long occupant_index, boolean past_shields)
 {
 	struct unit_datum *unit = unit_get(unit_index);
 	long damage_index = tag_loaded('jpt!', "h2\\vehicles\\boarding melee");
@@ -1312,10 +1314,24 @@ static void h2vd_hull_blow(long unit_index, long occupant_index)
 		damage.direction = *global_up3d;
 	damage.origin = damage.epicenter;
 	scenario_location_from_point(&damage.location, &damage.origin);
+	/* (a Prophet beaten on his throne: past his shield - Regret's recharges
+	in a tenth of a second, and 05b's regret_death gives a boarder five
+	seconds to pin him, ai_vitality_pinned) */
+	if (past_shields)
+		SET_FLAG(damage.flags, _damage_bypasses_shields_bit, TRUE);
 	object_cause_damage(&damage, occupant_index, NONE, NONE, NONE, NULL);
 	if (getenv("HALO_H2_VEHICLE_LOG"))
-		platform_log("h2 hull: %08lx beats on the hatch: %08lx body %.2f shield %.2f", (unsigned long)unit_index, (unsigned long)occupant_index,
-			object_get(occupant_index)->object.body_vitality, object_get(occupant_index)->object.shield_vitality);
+	{
+		struct object_definition const *od = object_definition_get(object_get(occupant_index)->definition_index);
+		struct collision_model const *cm = od->object.collision_model.index != NONE ?
+			collision_model_definition_get(od->object.collision_model.index) : NULL;
+
+		platform_log("h2 hull: %08lx beats on the hatch: %08lx body %.2f shield %.2f (recharge %.4f a tick, stun %d, collision %s)",
+			(unsigned long)unit_index, (unsigned long)occupant_index,
+			object_get(occupant_index)->object.body_vitality, object_get(occupant_index)->object.shield_vitality,
+			cm ? cm->resistance.runtime_shield_recharge_velocity : -1.0f, (int)object_get(occupant_index)->object.shield_stun_ticks,
+			od->object.collision_model.index != NONE ? tag_get_name(od->object.collision_model.index) : "none");
+	}
 }
 
 /* the grenade: one of the boarder's, stuck at the hatch's grenade marker */
@@ -1397,7 +1413,12 @@ void h2_vehicle_hull_boarder(long unit_index, long vehicle_index, short seat_ind
 	{
 		h2vd_boarders[k].strike_at = NONE;
 		if (h2vd_boarders[k].action == 0 && occupant_index != NONE)
-			h2vd_hull_blow(unit_index, occupant_index);
+		{
+			struct unit_definition *vd = unit_definition_get(object_get(vehicle_index)->definition_index);
+
+			h2vd_hull_blow(unit_index, occupant_index, VALID_INDEX(seat_index, vd->unit.seats.count) &&
+				!strncmp(TAG_BLOCK_GET_ELEMENT(&vd->unit.seats, seat_index, struct unit_seat)->label, "throne_b", 8));
+		}
 		else if (h2vd_boarders[k].action == 1)
 		{
 			h2vd_hull_grenade(unit_index, vehicle_index, seat_index, target_seat_index);

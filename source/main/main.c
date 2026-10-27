@@ -1089,6 +1089,14 @@ boolean main_checkpoint_pending(
 {
 	return main_globals.saving_map;
 }
+
+/* port (h2_ai.c): whether that checkpoint is one taken at once (game_save_immediate,
+cinematic_skip_start's), not when safe */
+boolean main_checkpoint_pending_immediate(
+	void)
+{
+	return main_globals.saving_map && !main_globals.save_map_safely;
+}
 #endif
 
 void main_skip_cinematic(

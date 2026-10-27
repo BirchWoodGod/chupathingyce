@@ -1388,6 +1388,8 @@ static struct
 	{ "scorpion_b_b", { "scorpion_b_b", NULL } },
 	{ "wraith_b_l", { "wraith_b_l", NULL } },
 	{ "wraith_b_r", { "wraith_b_r", NULL } },
+	{ "throne_b_l", { "throne_b_l", NULL } },
+	{ "throne_b_r", { "throne_b_r", NULL } },
 	/* (the Shadow's ten passengers and its scripted seat, h2_vehicles.c:
 	Halo 2's Elites, Brutes and Jackals ride it in their creep_p_l01, its
 	Grunts in their creep_p_r02 - each seat label that mode's) */
