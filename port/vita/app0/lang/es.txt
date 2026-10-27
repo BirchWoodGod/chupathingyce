@@ -63,8 +63,11 @@
 "Testers: your blue flame; other players' games check it's yours" = "Testers: tu llama azul; el juego de los demás comprueba que es tuya"
 "Armor color" = "Color de armadura"
 "Visor color" = "Color del visor"
-"Other games see the nearest of the first eighteen" = "Otros juegos ven el más cercano de los dieciocho primeros"
-"Seen by this game's PS Vita and PC players; others see gold" = "Lo ven los jugadores de PS Vita y PC de este juego; los demás, dorado"
+"Appearance" = "Apariencia"
+"Your player model, armor and visor colors" = "Tu modelo de jugador y los colores de armadura y visor"
+"Your armor and visor colors" = "Tus colores de armadura y visor"
+"Players on older versions see the closest standard color" = "Quien tenga una versión anterior ve el color estándar más parecido"
+"Players on older versions see the standard gold" = "Quien tenga una versión anterior ve el dorado estándar"
 "GOLD" = "DORADO"
 "Player model" = "Modelo de jugador"
 "Offline: you, or a Custom Edition map's player" = "Sin conexión: tú, o el jugador de un mapa de Custom Edition"
@@ -793,6 +796,7 @@
 "The host is playing the custom map %s, but your copy isn't a multiplayer map this game can load." = "El anfitrión está jugando el mapa personalizado %s, pero tu copia no es un mapa multijugador que este juego pueda cargar."
 "Halo: cannot join this game" = "Halo: no se puede unir a esta partida"
 "The game is full: it has as many players as its host allows. Try another game." = "La partida está llena: tiene tantos jugadores como permite el anfitrión. Prueba otra partida."
+"The host refused your player name. Change it in your profile and try again." = "El anfitrión rechazó tu nombre de jugador. Cámbialo en tu perfil y vuelve a intentarlo."
 "This host is not a PlayStation Vita.\n\nOnline play on the Vita is Vita-only: join a game hosted on another Vita." = "Este anfitrión no es una PlayStation Vita.\n\nEl juego en línea en la Vita es solo entre Vitas: únete a una partida creada en otra Vita."
 "This host is a PlayStation Vita.\n\nOnline play on the Vita is Vita-only: PCs cannot join Vita games." = "Este anfitrión es una PlayStation Vita.\n\nEl juego en línea en la Vita es solo entre Vitas: las PC no pueden unirse a partidas de Vita."
 "The host is using the lockstep network code, which this version no longer has.\n\nAsk the host to update the game." = "El anfitrión usa el código de red lockstep, que esta versión ya no tiene.\n\nPídele al anfitrión que actualice el juego."
@@ -2698,6 +2702,7 @@
 "Your friends online: invite them into\nthis game." = "Tus amigos conectados: invítalos a\nesta partida."
 "Play one of your Forge map variants of\nthis map (FORGE, then FILE SHARE): each\n%a-button the next, then NONE." = "Juega una de tus variantes de Forja de\neste mapa (FORJA, luego ARCHIVOS\nCOMPARTIDOS): cada %a-button la siguiente."
 "Your player model, the flaming helmet,\nlook sensitivity, invert flight and the\nrest of this profile's settings." = "Tu modelo de jugador, el casco en llamas,\nla sensibilidad, el vuelo invertido y el\nresto de ajustes de este perfil."
+"Look sensitivity, invert flight, the\nflaming helmet and the rest of this\nprofile's settings." = "La sensibilidad, el vuelo invertido, el\ncasco en llamas y el resto de ajustes\nde este perfil."
 
 # ---------- the Halo 3 SCOREBOARD (halo3/scoreboard.xml, menu_functions.c "port h3 scoreboard"):
 # its columns' names are one or two letters (K: kills, D: deaths, A: assists)
@@ -2800,6 +2805,7 @@
 "A service tag beside your name. Not in this version yet." = "Una etiqueta junto a tu nombre. Aún no en esta versión."
 "HELMET" = "CASCO"
 "Helmets need armor models Halo CE does not have.\nNot in this version yet: MODEL picks who you\nplay as." = "Los cascos necesitan modelos que Halo CE no tiene.\nAún no en esta versión: MODELO elige con\nquién juegas."
+"Helmets need armor models Halo CE does not have.\nNot in this version yet." = "Los cascos necesitan modelos que Halo CE no tiene.\nAún no en esta versión."
 "RIGHT SHOULDER" = "HOMBRO DERECHO"
 "LEFT SHOULDER" = "HOMBRO IZQUIERDO"
 "Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet." = "Las hombreras necesitan modelos que Halo CE\nno tiene. Aún no en esta versión."

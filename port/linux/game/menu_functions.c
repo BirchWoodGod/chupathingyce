@@ -979,7 +979,8 @@ static void h3_nameplate_read(void)
 		if (!h3_plate.name[0])
 			continue;
 		h3_plate.shown = candidates[index];
-		h3_plate.color = profile.primary_color_index;
+		/* (the armour's own colour: one of the platform's too) */
+		h3_plate.color = player_cosmetics_profile_color(candidates[index], profile.primary_color_index);
 		break;
 	}
 }
@@ -1006,6 +1007,8 @@ static void h3_player_name(char *name, int size)
 			getenv("HALO_NET_PLAYER_NAME") : "Player");
 }
 
+static short h3_swatch_frame(short color);
+
 static void h3_nameplate_update(struct widget_instance *widget)
 {
 	char name[64];
@@ -1013,9 +1016,9 @@ static void h3_nameplate_update(struct widget_instance *widget)
 	short frame;
 
 	h3_player_name(name, sizeof(name));
-	/* (the bar's frame: 0 Halo 3's green for none, then the game's colours
-	in its order, as the swatches) */
-	frame = (short)(h3_plate.color < 0 || h3_plate.color >= 18 ? 0 : h3_plate.color + 1);
+	/* (the bar's frame: 0 Halo 3's green for none, then the colours in
+	their order, as the swatches) */
+	frame = h3_swatch_frame(h3_plate.color);
 	text_show(widget, name);
 	if (widget)
 		widget->animation.current_frame_index = frame;
@@ -4509,6 +4512,8 @@ static struct
 	short model;
 	short model_saved;
 	char model_said[160];
+	/* (the list the MODEL row was last said N/A for, player models off) */
+	struct widget_instance *model_off_said;
 	/* (port) the flaming helmet's row shown (a listed tester: p2p_flame_listed,
 	asked as the editor opens), the help's place without it */
 	boolean flame_listed;
@@ -4577,10 +4582,12 @@ static void h3_profile_name(char *out, int size, struct player_profile const *pr
 	h3_utf8(out, size, name);
 }
 
-/* the swatch frame of a profile's colour (0: none) */
+/* the frame of a profile's or player's colour in the swatches, nameplates
+and scoreboard emblems (0: none): the game's eighteen, then the platform's
+own (player_cosmetics.h; the owner, RC4: a nameplate in the armour's colour) */
 static short h3_swatch_frame(short color)
 {
-	return (short)(color < 0 || color >= H3_SWATCH_FRAMES - 1 ? 0 : color + 1);
+	return (short)(color < 0 || color >= PLAYER_COSMETICS_COLORS ? 0 : color + 1);
 }
 
 /* the profiles, read again (the Xbox's list initialize), the item chosen on
@@ -5066,7 +5073,8 @@ static void h3_profiles_update(struct widget_instance *list)
 		{
 			widget_instance_set_visibility_recursive(found, profile);
 			if (profile)
-				found->animation.current_frame_index = h3_swatch_frame(h3_profiles.profiles[item].primary_color_index);
+				found->animation.current_frame_index = h3_swatch_frame(player_cosmetics_profile_color(h3_profiles.indices[item],
+					h3_profiles.profiles[item].primary_color_index));
 		}
 		if (index == h3_profiles.view.row)
 			focus = child;
@@ -5103,7 +5111,8 @@ static void h3_profiles_update(struct widget_instance *list)
 			if ((found = named(screen, "info_swatch")) != NULL)
 			{
 				widget_instance_set_visibility_recursive(found, TRUE);
-				found->animation.current_frame_index = h3_swatch_frame(profile->primary_color_index);
+				found->animation.current_frame_index = h3_swatch_frame(player_cosmetics_profile_color(h3_profiles.indices[target],
+					profile->primary_color_index));
 			}
 			player_profile_get_highest_completed_solo_level((struct player_profile *)profile, &level, &difficulty);
 			level = (short)MIN(level + 1, NUMBER_OF_SINGLE_PLAYER_LEVELS - 1);
@@ -5279,7 +5288,10 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 	{
 		struct player_model model;
 
-		if (player_models_get(h3_custom.model, &model))
+		/* (off in 1.1.1: player_models_enabled) */
+		if (!player_models_enabled())
+			snprintf(text, size, "%s", T("N/A"));
+		else if (player_models_get(h3_custom.model, &model))
 			snprintf(text, size, "%s", model.name);
 		else
 			snprintf(text, size, "%s", T("SPARTAN"));
@@ -5363,6 +5375,13 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 		h3_custom.visor = (short)h3_custom_step(h3_custom.visor, PLAYER_COSMETICS_VISORS, step);
 		break;
 	case _h3_custom_model:
+		/* (off in 1.1.1: N/A, not changed - the refusal's sound) */
+		if (!player_models_enabled())
+		{
+			ui_play_audio_feedback_sound(4);
+			platform_log("menus: h3 customize: MODEL N/A, not changed (player models off)");
+			return TRUE;
+		}
 		/* (the Spartan, then each model found: index + 1) */
 		h3_custom.model = (short)(h3_custom_step(h3_custom.model + 1, player_models_count() + 1, step) - 1);
 		h3_custom.model_said[0] = 0;
@@ -5526,6 +5545,16 @@ static void h3_custom_update(struct widget_instance *list)
 		else
 			platform_log("menus: h3 customize: the name \"%s\" was refused: %s", text, h3_custom.status);
 	}
+	/* (MODEL, the player models' row: off in 1.1.1 (player_models_enabled),
+	shown as N/A and not changed - h3_custom_value, h3_custom_change; the
+	owner, RC4: the row kept, not hidden. Said once for each opening of the
+	list) */
+	if (!player_models_enabled() && (found = named(list, h3_custom_rows[_h3_custom_model])) != NULL &&
+		h3_custom.model_off_said != list)
+	{
+		h3_custom.model_off_said = list;
+		platform_log("menus: h3 customize: MODEL row N/A (player models off)");
+	}
 	/* (the flaming helmet's row: a listed tester's alone; the help a row
 	lower for it) */
 	if (!h3_custom.flame_asked)
@@ -5574,9 +5603,9 @@ static void h3_custom_update(struct widget_instance *list)
 	h3_capitals(text);
 	text_show(named(screen, "profile_name"), text);
 	if ((found = named(screen, "swatch")) != NULL)
-		found->animation.current_frame_index = h3_swatch_frame(profile->primary_color_index);
+		found->animation.current_frame_index = h3_swatch_frame(h3_custom_color_of(profile));
 	if ((found = named(screen, "preview_swatch")) != NULL)
-		found->animation.current_frame_index = h3_swatch_frame(profile->primary_color_index);
+		found->animation.current_frame_index = h3_swatch_frame(h3_custom_color_of(profile));
 	h3_custom_spartan_preview(screen, h3_custom_color_of(profile));
 	player_cosmetics_preview_visor(h3_custom.visor);
 	/* (under the preview: the colour's name, or how the model's pack is
@@ -5775,7 +5804,7 @@ static struct
 	{ "op_name", 1, NULL, N_("PLAYER NAME") },
 	{ "na_tag", 1, N_("A service tag beside your name. Not in this version yet."), N_("SERVICE TAG") },
 	{ "op_model", 1, NULL, N_("MODEL") },
-	{ "na_helmet", 1, N_("Helmets need armor models Halo CE does not have.\nNot in this version yet: MODEL picks who you\nplay as."), N_("HELMET") },
+	{ "na_helmet", 1, N_("Helmets need armor models Halo CE does not have.\nNot in this version yet."), N_("HELMET") },
 	{ "na_rshoulder", 1, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("RIGHT SHOULDER") },
 	{ "na_lshoulder", 1, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("LEFT SHOULDER") },
 	{ "na_chest", 1, N_("Chest pieces need armor models Halo CE does not\nhave. Not in this version yet."), N_("CHEST") },
@@ -6241,6 +6270,18 @@ static void online_custom_update(struct widget_instance *list)
 
 		if (row != NONE && !strcmp(child->name, "op_flame"))
 			shown = shown && h3_custom.flame_listed;
+		/* (MODEL: the player models', off in 1.1.1 (player_models_enabled):
+		shown as N/A, not changed - h3_custom_value, h3_custom_change) */
+		if (shown && !strcmp(child->name, "op_model") && !player_models_enabled())
+		{
+			static struct widget_instance *said_list;
+
+			if (said_list != list)
+			{
+				said_list = list;
+				platform_log("menus: online customize: MODEL row N/A (player models off)");
+			}
+		}
 		/* (KEYBOARD & MOUSE: a PC's, controls_menu.c) */
 		if (row != NONE && !strcmp(child->name, "op_keys"))
 			shown = shown && controls_menu_available();
@@ -9054,6 +9095,7 @@ static void lan_entries(void)
 #endif
 		if (game->pc_coop)
 			entry->coop = TRUE;
+		entry->dedicated = game->dedicated;
 		{
 			int verdict = entry->platform == CROSSPLAY_PLATFORM_VITA ? CROSSPLAY_GUARD_OK :
 				crossplay_guard_judge(entry->coop, entry->players, entry->maximum);
@@ -9061,7 +9103,7 @@ static void lan_entries(void)
 			entry->experimental = verdict != CROSSPLAY_GUARD_OK;
 			snprintf(entry->tag, sizeof(entry->tag), "%s", crossplay_guard_host_tag(entry->platform, entry->marks));
 			crossplay_guard_host_badge(entry->badge, (int)sizeof(entry->badge), entry->platform, entry->marks,
-				entry->crossplay, 0, verdict, network_wire_this_platform() == NETWORK_PLATFORM_VITA_PC);
+				entry->crossplay, entry->dedicated, verdict, network_wire_this_platform() == NETWORK_PLATFORM_VITA_PC);
 		}
 		/* the Rules line, as the online browser's: "Slayer on Blood Gulch",
 		"Co-op: The Pillar of Autumn, Heroic", ": full or starting" */
@@ -14260,7 +14302,7 @@ static void h3_carnage_update(struct widget_instance *lines)
 		snprintf(text, sizeof(text), "%s%s", row->name, row->quit ? T(" (left)") : "");
 		row_column(child, "row_name", text);
 		if ((found = named(child, "row_name")) != NULL)
-			found->animation.current_frame_index = (short)(row->color < 0 || row->color >= 18 ? 0 : row->color + 1);
+			found->animation.current_frame_index = h3_swatch_frame(row->color);
 		for (column = 0; column < H3_CARNAGE_COLUMNS; column++)
 		{
 			char value[32];
@@ -14961,7 +15003,7 @@ static void h3_scoreboard_fill_row(struct widget_instance *child, struct h3_scor
 	if ((found = named(child, "row_tint_n")) != NULL)
 		found->animation.current_frame_index = (short)(teams ? PIN(row->team, 0, 7) : 8);
 	if ((found = named(child, "row_emblem")) != NULL)
-		found->animation.current_frame_index = (short)(row->color < 0 || row->color >= 18 ? 0 : row->color + 1);
+		found->animation.current_frame_index = h3_swatch_frame(row->color);
 	if ((found = named(child, "row_ping")) != NULL)
 		found->animation.current_frame_index = (short)PIN(row->ping_bars, 0, 4);
 	text_show(named(child, "row_name"), row->name);
@@ -15026,8 +15068,7 @@ static void h3_scoreboard_selector_update(struct widget_instance *screen, boolea
 	{
 		widget_instance_set_visibility_recursive(emblem, chosen >= 0);
 		if (chosen >= 0)
-			emblem->animation.current_frame_index = (short)(h3_scoreboard.rows[chosen].color < 0 ||
-				h3_scoreboard.rows[chosen].color >= 18 ? 0 : h3_scoreboard.rows[chosen].color + 1);
+			emblem->animation.current_frame_index = h3_swatch_frame(h3_scoreboard.rows[chosen].color);
 	}
 }
 
@@ -15952,7 +15993,8 @@ static void h3_join_update(struct widget_instance *widget)
 			if (player_profile_get(h3_join.profiles[plate][h3_join.cursor[plate]], &profile))
 			{
 				h3_join_profile_name(&profile, name, (int)sizeof(name));
-				color = profile.primary_color_index;
+				color = player_cosmetics_profile_color(h3_join.profiles[plate][h3_join.cursor[plate]],
+					profile.primary_color_index);
 			}
 			if (!name[0])
 				snprintf(name, sizeof(name), "%s", T("Default profile"));
@@ -17121,7 +17163,13 @@ static long h3_roster_show(struct widget_instance *screen, struct network_game c
 		widget_instance_set_visibility_recursive(row_widget, TRUE);
 		text_show(named(row_widget, "row_name"), name);
 		if ((found = named(row_widget, "row_swatch")) != NULL)
-			found->animation.current_frame_index = h3_swatch_frame(player->primary_color_index);
+		{
+			/* (the platform's colour its machine sent, else the record's:
+			a crossplay player's is the nearest classic) */
+			short color = player_cosmetics_icon_color(player->icon_index);
+
+			found->animation.current_frame_index = h3_swatch_frame(color != NONE ? color : player->primary_color_index);
+		}
 		note[0] = 0;
 		if (game->variant.universal_variant.teams)
 			snprintf(note, sizeof(note), "%s", player->team_index == 0 ? T("RED") : player->team_index == 1 ? T("BLUE") : "");

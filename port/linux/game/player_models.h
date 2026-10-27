@@ -36,6 +36,13 @@ struct player_model
 	char name[PLAYER_MODEL_NAME_SIZE];
 };
 
+/* the feature on (config.toml's menus.player_models, HALO_PLAYER_MODELS=1;
+off by default in 1.1.1, until Halo 2's models come): off, no maps folder
+scan, no model, no pack, no MODEL rows, a saved choice ignored (its file
+kept) and every player the stock Spartan */
+boolean player_models_enabled(
+	void);
+
 /* the maps folder looked through (again, if again; else once a session):
 the game's thread's, at the top of a frame or in the menus */
 void player_models_scan(
@@ -81,6 +88,8 @@ at the top of a frame) */
 int player_models_panel_count(void);
 const char *player_models_panel_name(int index);
 int player_models_panel_chosen(void);
+/* (the settings panel: the models on; off, its row shows N/A) */
+int player_models_panel_enabled(void);
 void player_models_panel_choose(int index);
 
 /* (main.c, the top of a frame: scene_packs_update) the scan made and the

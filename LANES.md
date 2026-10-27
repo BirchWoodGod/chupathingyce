@@ -10,7 +10,8 @@ converts them; nothing of Bungie's ships. The order is fixed:
 3. **The PS Vita.**
 
 Each lane has one owner at a time. Pick a lane, tell BirchWood, and work on
-a branch named `lane/<your-name>/<topic>`. See CONTRIBUTING.md for building,
+a branch named `lane/<your-name>/<topic>`, based on `1.1.2` (pull requests go
+into `1.1.2`). See CONTRIBUTING.md for building,
 testing and the rules.
 
 Agents (Claude, run by BirchWood) keep these areas, so please don't take them
