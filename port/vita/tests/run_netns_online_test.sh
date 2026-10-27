@@ -2646,9 +2646,13 @@ lan|uptime)
 	in_ns "$lan" ip addr add 192.168.1.3/24 broadcast 192.168.1.255 dev m2_host
 	in_ns "$lan" ip link set m2_host up
 	in_ns "$lan" ip route add default via 192.168.1.1
-	run_copy host "$host_machine" "$vita" "$cpu_a" $host_env HALO_NET_ONLINE=false; host_pid=$last_pid
+	# (HALO_TEST_LAN_HOST, HALO_TEST_LAN_JOINER: another build either side -
+	# a release build of before Halo 2 with this one, a Halo CE game's
+	# interop: the joiner's Halo 2 mark, network_wire.h, ignored by the older
+	# host)
+	run_copy host "$host_machine" "${HALO_TEST_LAN_HOST:-$vita}" "$cpu_a" $host_env HALO_NET_ONLINE=false; host_pid=$last_pid
 	sleep 5
-	run_copy joiner "$lan" "$vita" "$cpu_b" HALO_NET_ONLINE=false HALO_NETWORK_TEST=join HALO_TEST_INPUT=bot:2
+	run_copy joiner "$lan" "${HALO_TEST_LAN_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=false HALO_NETWORK_TEST=join HALO_TEST_INPUT=bot:2
 	join_pid=$last_pid
 	wait $join_pid $host_pid 2>/dev/null
 	two=$(grep -a "network test: tick" "$out/joiner/run.log" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
