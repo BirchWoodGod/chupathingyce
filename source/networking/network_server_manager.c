@@ -1260,6 +1260,74 @@ void network_game_server_set_machine_hardware_id(
 	}
 }
 
+#ifdef HALO_LINUX
+/* port: each client machine's Halo 2 compatibility as its join told it
+(network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK; NETWORK_WIRE_JOIN_HALO2_NONE:
+no mark), by slot: a game moved to a Halo 2 level lets go of those that
+cannot play it (network_game_server_halo2_drop_outsiders) */
+static int network_game_server_halo2_compats[MAXIMUM_NETWORK_MACHINE_COUNT];
+
+void network_game_server_set_machine_halo2(
+	struct network_game_server_client_machine *machine,
+	int compat)
+{
+	if (machine && VALID_INDEX(machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
+		network_game_server_halo2_compats[machine->machine_index] = compat;
+}
+
+/* port: whether this server's game is a Halo 2 level's - only this project's
+builds with Halo 2 and this machine's compatibility join it (the owner,
+Oct 27 2026) - and whether a joiner of that compatibility is refused, its
+rejection's reason in reason: one with no mark (an older build, OpenCE, a
+build of before Halo 2) as too old, which every build shows; another
+compatibility (or none: no MCC Halo 2 maps) _rejection_code_halo2 */
+boolean network_game_server_halo2_refuses(
+	struct network_game_server *server,
+	int compat,
+	word *reason)
+{
+	boolean custom_edition_maps_h2_level(char const *level_name);
+	unsigned short h2_level_network_compat(char const *maps_directory);
+	char const *cache_files_map_directory(void);
+	unsigned short own;
+
+	if (!server || !custom_edition_maps_h2_level(server->game.map.name))
+		return FALSE;
+	own = h2_level_network_compat(cache_files_map_directory());
+	if (compat != NETWORK_WIRE_JOIN_HALO2_NONE && compat != 0 && compat == (int)own)
+		return FALSE;
+	if (reason)
+		*reason = compat == NETWORK_WIRE_JOIN_HALO2_NONE ? _rejection_code_version_too_old : _rejection_code_halo2;
+	network_event("refusing a machine from this Halo 2 game: %s (its Halo 2 compatibility %d, this machine's %d)",
+		compat == NETWORK_WIRE_JOIN_HALO2_NONE ? "a build that does not play Halo 2" :
+			compat == 0 ? "no MCC Halo 2 maps" : "another Halo 2 build", compat, (int)own);
+	return TRUE;
+}
+
+/* port: the game moved to a Halo 2 level: its machines that cannot play it
+told so and let go (a lobby of Halo CE players the host's map choice took to
+Halo 2) */
+static void network_game_server_halo2_drop_outsiders(
+	struct network_game_server *server)
+{
+	long index;
+
+	for (index = 0; index < MAXIMUM_NETWORK_MACHINE_COUNT; index++)
+	{
+		struct network_game_server_client_machine *machine = &server->client_machines[index];
+		word reason;
+
+		if (network_game_server_client_machine_is_joined_to_game(server, machine) &&
+			!network_game_server_client_machine_is_local(server, machine) &&
+			VALID_INDEX(machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT) &&
+			network_game_server_halo2_refuses(server, network_game_server_halo2_compats[machine->machine_index], &reason))
+		{
+			network_game_server_refuse_late_joiner(server, machine, reason);
+		}
+	}
+}
+#endif
+
 /* port: ... and as the distributed netcode logs it (empty if none told) */
 char const *network_game_server_machine_hardware_id(
 	long machine_index)
@@ -1802,6 +1870,16 @@ static void network_game_server_list(
 		strncpy(last.map_checked, game->map.name, sizeof(last.map_checked) - 1);
 		last.pc_map = custom_edition_cache_is_custom_edition(game->map.name) ? 1 : 0;
 		last.told = FALSE;
+		/* (a Halo 2 level's game: its listing says so, with this machine's
+		compatibility - the others' browsers show it as one) */
+		{
+			void p2p_set_game_listing_halo2(int compat);
+			boolean custom_edition_maps_h2_level(char const *level_name);
+			unsigned short h2_level_network_compat(char const *maps_directory);
+
+			p2p_set_game_listing_halo2(custom_edition_maps_h2_level(game->map.name) ?
+				(int)h2_level_network_compat(cache_files_map_directory()) : 0);
+		}
 	}
 	if (!last.told || game->variant.universal_variant.score_to_win != last.score || difficulty != last.difficulty ||
 		strcmp(players, last.players))
@@ -4349,6 +4427,8 @@ void network_game_server_change_map_name(
 	for the Xbox levels */
 	server->game.map.version = (long)custom_edition_maps_network_identity(server->game.map.name);
 	network_game_server_test_hostile_map(server);
+	/* port: a Halo 2 level: the machines that cannot play it let go */
+	network_game_server_halo2_drop_outsiders(server);
 #endif
 
 	if (!network_game_server_send_game_data_pregame(server))

@@ -423,6 +423,10 @@ struct p2p_listing
 	seven bits (1 SWAT, 2 Infection, 3 Gun Game), Hardcore in bit 7; 0 a
 	stock game (ChupathingyCE 251bba5c, GPL) */
 	unsigned char kind;
+	/* (this project's) a Halo 2 level's game: its host's Halo 2
+	compatibility (network_wire.h's NETWORK_WIRE_STAMP_HALO2); 0 a Halo CE
+	game */
+	unsigned short halo2;
 };
 
 /* a copy of the public games found, in the order shown (the most players

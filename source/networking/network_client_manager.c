@@ -897,6 +897,8 @@ static int network_game_client_advertised_marks(
 			marks |= CROSSPLAY_HOST_PC_BUILD;
 		if (flags & NETWORK_WIRE_ADVERTISED_VITAS_ONLY_FLAG)
 			marks |= CROSSPLAY_HOST_VITAS_ONLY;
+		if (flags & NETWORK_WIRE_ADVERTISED_HALO2_FLAG)
+			marks |= CROSSPLAY_HOST_HALO2;
 	}
 	else if (game_wire == 1 && (flags & NETWORK_WIRE_ADVERTISED_CROSSPLAY_PC_HOST_FLAG))
 	{
@@ -1539,6 +1541,18 @@ static short network_game_client_map_check(
 	downloaded */
 	if (!global_network_game_server_get() && custom_edition_maps_h2_level_differs(map->name, (unsigned long)map->version))
 		return _network_game_client_map_mcc_different;
+	/* port: ... and one this machine has not (no MCC Halo 2 map of that
+	name): its own MCC files needed, never a download asked of the host */
+	{
+		boolean custom_edition_maps_h2_level_name(char const *level_name);
+		boolean custom_edition_maps_h2_level(char const *level_name);
+
+		if (!global_network_game_server_get() && custom_edition_maps_h2_level_name(map->name) &&
+			!custom_edition_maps_h2_level(map->name) && !custom_edition_cache_is_custom_edition(map->name))
+		{
+			return _network_game_client_map_mcc_missing;
+		}
+	}
 	/* 1. the build */
 	if (!cache_files_map_plays_multiplayer(map->name, build))
 		return _network_game_client_map_build_unsupported;
@@ -2965,6 +2979,10 @@ struct network_game_client *network_game_client_create(
 	return client;
 }
 
+#ifdef HALO_LINUX
+static unsigned short network_game_client_halo2_compat(void);
+#endif
+
 void network_game_client_rejected_by_game(
 	struct network_game_client *client,
 	struct transport_address *source_address,
@@ -3012,6 +3030,10 @@ void network_game_client_rejected_by_game(
 	case _rejection_code_vitas_only:
 		reason = "_rejection_code_vitas_only";
 		break;
+
+	case _rejection_code_halo2:
+		reason = "_rejection_code_halo2";
+		break;
 	}
 
 	network_event(
@@ -3029,6 +3051,16 @@ void network_game_client_rejected_by_game(
 	/* (a host for Vitas only refused the PC build: network_wire.h) */
 	if (rejection_code == _rejection_code_vitas_only)
 		platform_show_message(T("Halo: cannot join this game"), crossplay_guard_vitas_only_text());
+	/* (a host playing a Halo 2 level refused this machine: another Halo 2
+	build, or no MCC Halo 2 maps here) */
+	if (rejection_code == _rejection_code_halo2)
+	{
+		platform_show_message(T("Halo: cannot join this game"), network_game_client_halo2_compat() ?
+			T("This is a Halo 2 game, made by another version of the game or from other MCC files. Update both to the "
+				"same version, with the same Halo: The Master Chief Collection files.") :
+			T("This is a Halo 2 game: it needs Halo 2's maps from your own copy of Halo: The Master Chief Collection "
+				"(the Halo content folder). They are never downloaded."));
+	}
 #endif
 	/* port: the join went to the pregame screen at once (and a machine
 	refused a game in progress, network_game_server_refuse_late_joiner, is in
@@ -3611,6 +3643,24 @@ static boolean network_game_client_idle_searching(
 	return success;
 }
 
+#ifdef HALO_LINUX
+/* port: this machine's Halo 2 compatibility as a join says it (network_wire.h:
+0, no MCC Halo 2 maps). (tests, test builds) HALO_TEST_H2_COMPAT another,
+for a joiner of another Halo 2 build (run_netns_online_test.sh h2blockers) */
+static unsigned short network_game_client_halo2_compat(
+	void)
+{
+	unsigned short h2_level_network_compat(char const *maps_directory);
+	char const *cache_files_map_directory(void);
+
+#ifndef HALO_RELEASE
+	if (getenv("HALO_TEST_H2_COMPAT") && getenv("HALO_TEST_H2_COMPAT")[0])
+		return (unsigned short)(strtoul(getenv("HALO_TEST_H2_COMPAT"), NULL, 0) & 0x7FFF);
+#endif
+	return h2_level_network_compat(cache_files_map_directory());
+}
+#endif
+
 static boolean network_game_client_idle_joining(
 	struct network_game_client *client)
 {
@@ -3636,6 +3686,21 @@ static boolean network_game_client_idle_joining(
 				{
 					join_game_request.machine_name[NUMBEROF(join_game_request.machine_name) - 1] =
 						(wchar_t)network_wire_join_platform_mark();
+				}
+#endif
+#ifdef HALO_LINUX
+				/* port: and that it plays Halo 2 levels, with its compatibility
+				(0: no MCC Halo 2 maps), where an older host ends the name
+				first: a host playing a Halo 2 level takes only its own
+				(network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK) */
+				if (!network_wire_crossplay())
+				{
+					unsigned short h2_level_network_compat(char const *maps_directory);
+
+					join_game_request.machine_name[NUMBEROF(join_game_request.machine_name) - 3] =
+						(wchar_t)NETWORK_WIRE_JOIN_HALO2_MARK;
+					join_game_request.machine_name[NUMBEROF(join_game_request.machine_name) - 2] =
+						(wchar_t)(0x8000 | network_game_client_halo2_compat());
 				}
 #endif
 				csmemcpy(

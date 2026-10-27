@@ -141,6 +141,13 @@ it as they change (calling it with the same again costs little). The
 Vita's listings also carry the score to win (0: none), a co-op game's
 difficulty (0 to 3; -1: not co-op), whether the map is a Halo PC (Custom
 Edition) one, and the players' names (each ended by a newline) */
+/* the game hosted is a Halo 2 level's: this machine's Halo 2 compatibility
+(h2_level_network_compat), 0 a Halo CE game's - its listing says so
+(network_wire.h's NETWORK_WIRE_STAMP_HALO2) */
+void p2p_set_game_listing_halo2(int compat);
+/* (the game's: this machine's Halo 2 compatibility, 0 none - which Halo 2
+games of the browser it can join; NULL in builds of this file alone) */
+extern int (*p2p_lobby_halo2_compat_hook)(void);
 void p2p_set_game_listing(const char *name, const char *map, const char *gametype, int engine_type, int open,
 	int in_progress, int has_teams);
 void p2p_set_game_listing_details(int score_limit, int coop_difficulty, int pc_map, const char *player_names);
@@ -267,6 +274,10 @@ struct p2p_lobby_entry
 	int locked;
 	/* on a Halo PC (Custom Edition) map */
 	int pc_map;
+	/* a Halo 2 level's game (network_wire.h's NETWORK_WIRE_STAMP_HALO2): its
+	host's Halo 2 compatibility, 0 a Halo CE game. One this machine cannot
+	play (no MCC Halo 2 maps, another compatibility) is not compatible */
+	int halo2;
 	/* taking players; started; teams; joining it failed this run */
 	int open, in_progress, has_teams, failed;
 	/* hosted by a dedicated server (port/linux/DEDICATED_SERVER.md), whose

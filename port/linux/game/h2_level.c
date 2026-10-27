@@ -15776,6 +15776,33 @@ H2_ALIGN unsigned long h2_level_network_identity(
 	return hash ? hash : 1;
 }
 
+/* this build's Halo 2 compatibility, as a join and a listing say it
+(network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK): what every level it makes
+depends on but the map itself - this builder's versions, the tier, the
+effects', lighting's and materials' keys, the models' detail, the player's
+MCC sound files - hashed to 15 bits, never 0; 0 when maps_directory has no
+MCC Halo 2 maps (no shared.map of Halo 2's: this machine plays Halo CE
+alone). Two machines of different ones never play one Halo 2 level alike */
+H2_ALIGN unsigned short h2_level_network_compat(
+	char const *maps_directory)
+{
+	unsigned long words[7], hash = 2166136261UL, i;
+
+	if (!maps_directory || !h2_level_is_halo2_map(maps_directory, "shared"))
+		return 0;
+	words[0] = H2_LEVEL_BUILDER_VERSION + 1000 * H2_WEAPONS_BUILDER_VERSION + 100000 * H2_OBJANIM_BUILDER_VERSION;
+	words[1] = kit_sound_dats(maps_directory);
+	words[2] = h2_lighting_build_key();
+	words[3] = h2_effects_signature();
+	words[4] = h2_caps_level_word();
+	words[5] = H2_MATERIALS_BUILDER_VERSION;
+	words[6] = (unsigned long)model_lod();
+	for (i = 0; i < sizeof(words); i++)
+		hash = (hash ^ ((unsigned char const *)words)[i]) * 16777619UL;
+	hash = (hash ^ (hash >> 15) ^ (hash >> 30)) & 0x7FFF;
+	return (unsigned short)(hash ? hash : 1);
+}
+
 H2_ALIGN boolean h2_level_cache_path(
 	char const *maps_directory,
 	char const *name,

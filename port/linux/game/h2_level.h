@@ -83,6 +83,10 @@ let go (the window's or the C heap's) */
 void *h2_level_window_alloc(unsigned long size);
 void h2_level_window_free(void *p, unsigned long size);
 
+/* this build's Halo 2 compatibility (15 bits, never 0), 0 with no MCC Halo 2
+maps in maps_directory: a join's and a listing's (network_wire.h) */
+unsigned short h2_level_network_compat(char const *maps_directory);
+
 /* whether name is a plain file name, never a path (a name from another
 machine opens nothing outside the maps folder) */
 boolean h2_level_name_plain(char const *name);

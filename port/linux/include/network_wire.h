@@ -219,11 +219,17 @@ int network_wire_this_platform(void);
 /* the listing's stamp (its first byte; older builds read none of it) */
 #define NETWORK_WIRE_STAMP_PC_HOST 0x01
 #define NETWORK_WIRE_STAMP_VITAS_ONLY 0x02
+/* the game is a Halo 2 level's: only this project's builds with Halo 2 and
+the same compatibility join it (NETWORK_WIRE_JOIN_HALO2_MARK); the listing's
+second and third bytes then the host's compatibility, high byte first */
+#define NETWORK_WIRE_STAMP_HALO2 0x04
 /* the System Link advertisement's flags on the legacy wire (bits older
 builds ignore; HALO_PORT_ADVERTISED_* has 0x01, 0x02 and 0x04): the host is
 the PC build; its game takes Vitas only */
 #define NETWORK_WIRE_ADVERTISED_PC_HOST_FLAG 0x08
 #define NETWORK_WIRE_ADVERTISED_VITAS_ONLY_FLAG 0x10
+/* ... the game is a Halo 2 level's (NETWORK_WIRE_STAMP_HALO2) */
+#define NETWORK_WIRE_ADVERTISED_HALO2_FLAG 0x20
 /* ... on the crossplay wire, past NETWORK_WIRE_ADVERTISED_VITA_HOST_FLAG
 (docs/crossplay.md 4.1 reserves 0x40 and 0x80 for ours): the Vita host is
 the PC build */
@@ -238,6 +244,20 @@ platform a mark tells (NETWORK_WIRE_JOIN_PLATFORM_UNKNOWN: none, an older
 build's, which is taken for a Vita) */
 unsigned short network_wire_join_platform_mark(void);
 int network_wire_join_platform_of_mark(unsigned short mark);
+/* ... and a build that plays Halo 2 levels (round 10, the owner: "we do
+need blockers of people trying to join our lobbies if we are running Halo
+2"): the name's third character from the end this mark, the second
+0x8000 | the joiner's Halo 2 compatibility (h2_level_network_compat: 15
+bits, 0 for none - no MCC Halo 2 maps). A host playing a Halo 2 level takes
+only joiners whose compatibility is its own; one with no mark (an older
+build, OpenCE, a build of before Halo 2) is refused as too old, one with the
+mark and another compatibility with _rejection_code_halo2. Older hosts end
+the name before them (player_name_clean): no change to a Halo CE game */
+#define NETWORK_WIRE_JOIN_HALO2_MARK 0x4832
+#define NETWORK_WIRE_JOIN_HALO2_NONE (-1)
+/* the joiner's Halo 2 compatibility from a join request's name
+(NETWORK_WIRE_JOIN_HALO2_NONE: no mark) */
+int network_wire_join_halo2_of_name(unsigned short const *name, int length);
 
 /* ---------- who can join (network.who_can_join, "Who can join"; the owner,
 Oct 20 2026) */

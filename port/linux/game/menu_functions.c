@@ -106,6 +106,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "forge_blocks.h"
 #include "mod_manager.h"
 #include "custom_edition_maps.h"
+#include "h2_level.h"
 #include "map_checks.h"
 #include "../src/port_config.h"
 #include "../src/pc_text_entry.h"
@@ -9078,6 +9079,22 @@ static void lan_entries(void)
 		if (!entry->open)
 			snprintf(entry->rules + length, sizeof(entry->rules) - (size_t)length, "%s", T(": full or starting"));
 		snprintf(entry->players_line, sizeof(entry->players_line), T("%d of %d"), entry->players, entry->maximum);
+		/* (a Halo 2 level's game: HALO 2 on its row; with no MCC Halo 2 maps
+		here, greyed, never joined - its host refuses this machine) */
+		if (entry->marks & CROSSPLAY_HOST_HALO2)
+		{
+			int badge_length = (int)strlen(entry->badge);
+
+			entry->halo2 = 1;
+			if (badge_length < (int)sizeof(entry->badge))
+				snprintf(entry->badge + badge_length, sizeof(entry->badge) - (size_t)badge_length, "%s", T(" HALO 2"));
+			if (!h2_level_network_compat(cache_files_map_directory()))
+			{
+				entry->compatible = 0;
+				snprintf(entry->rules, sizeof(entry->rules), "%s",
+					T("Can't join: a Halo 2 game, which needs Halo 2's maps from your own MCC"));
+			}
+		}
 	}
 	/* (Online: the public games after them; their joins watched as the
 	server browser's) */

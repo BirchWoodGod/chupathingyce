@@ -296,6 +296,13 @@ unsigned short network_wire_join_platform_mark(void)
 	return (unsigned short)(NETWORK_WIRE_JOIN_PLATFORM_MARK | (network_wire_this_platform() + 1));
 }
 
+int network_wire_join_halo2_of_name(unsigned short const *name, int length)
+{
+	if (!name || length < 3 || name[length - 3] != NETWORK_WIRE_JOIN_HALO2_MARK || !(name[length - 2] & 0x8000))
+		return NETWORK_WIRE_JOIN_HALO2_NONE;
+	return name[length - 2] & 0x7FFF;
+}
+
 int network_wire_join_platform_of_mark(unsigned short mark)
 {
 	int low = mark & 0xFF;

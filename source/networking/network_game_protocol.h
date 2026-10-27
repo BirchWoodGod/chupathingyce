@@ -28,6 +28,10 @@ enum
 	/* port: a game for Vitas only, and the joiner said it is the PC build
 	(network_wire.h); an older client shows its generic refusal */
 	_rejection_code_vitas_only,
+	/* port: a game on a Halo 2 level, and the joiner (a build that plays
+	them: network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK) has another Halo 2
+	compatibility or none; one with no mark is refused as too old */
+	_rejection_code_halo2,
 	NUMBER_OF_SERVER_REJECTION_CODES,
 };
 

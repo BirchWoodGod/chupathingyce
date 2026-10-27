@@ -242,6 +242,21 @@
 #            HALO_TEST_HOST_MAP_NAME, HALO_TEST_HOST_MAP_VERSION): the joiner
 #            must refuse each - no file opened or written outside its maps and
 #            t:\h2 folders, no level made under the hostile name, no crash
+#   h2blockers  who may join a Halo 2 game (the owner, Oct 27 2026: "we do need
+#            blockers of people trying to join our lobbies if we are running
+#            Halo 2"): a host on a Halo 2 level (HALO_TEST_H2_MAP, zanzibar),
+#            one joiner a case (HALO_TEST_BLOCKERS: all, or some of pass,
+#            nomcc, otherbuild, old111, old110, lan, browser, wire). pass: this
+#            build with the MCC maps joins and plays. nomcc: this build with
+#            Halo CE's maps alone (no MCC Halo 2 maps), by code; otherbuild:
+#            another Halo 2 build (HALO_TEST_H2_COMPAT); lan: no MCC maps, by
+#            System Link: each refused at the join with _rejection_code_halo2
+#            (its own words), before any of the game's data (no "host's map"
+#            heard). old111, old110: release builds of before Halo 2
+#            (HALO_TEST_OLD_111, HALO_TEST_OLD_110: skipped without) refused as
+#            too old (#0). browser: no MCC maps, browsing: the game's row HALO 2,
+#            greyed, never joined. wire: the host asked to host for everyone
+#            (the crossplay wire) hosts its Halo 2 level on the Vitas' wire
 #   hostfuzzh2  hostfuzzjoin on a Halo 2 level (HALO_TEST_H2_MAP, coagulation:
 #            Warthogs, Ghosts, Banshees; the player's MCC maps in
 #            HALO_TEST_DATA): the host's start at 75 s, once the joiner has
@@ -1561,6 +1576,90 @@ h2latestart)
 	two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
 	echo "joiner's seconds with two players playing: $two"
 	[ "$two" -ge 30 ] || fail "the joiner played the host's game for $two s with two players (30 wanted)"
+	;;
+h2blockers)
+	map=${HALO_TEST_H2_MAP:-zanzibar}
+	# (Halo CE's maps alone, no MCC Halo 2 maps: HALO_TEST_CE_DATA's)
+	cedata=${HALO_TEST_CE_DATA:-$root/../triage/menus/data}
+	cases=${HALO_TEST_BLOCKERS:-all}
+	[ "$cases" = all ] && cases="pass nomcc otherbuild old111 old110 lan browser wire"
+	for blocker in $cases; do
+		h=host_$blocker j=joiner_$blocker
+		host_extra= join_bin=$vita join_extra= join_how=join-code join_on=$join_machine host_online=true
+		case $blocker in
+		pass) ;;
+		nomcc) eval "copy_data_$j=\$cedata" ;;
+		otherbuild) join_extra="HALO_TEST_H2_COMPAT=0x1234" ;;
+		old111) join_bin=${HALO_TEST_OLD_111:-}; [ -x "$join_bin" ] || { echo "--- old111: skipped (no HALO_TEST_OLD_111)"; continue; } ;;
+		old110) join_bin=${HALO_TEST_OLD_110:-}; [ -x "$join_bin" ] || { echo "--- old110: skipped (no HALO_TEST_OLD_110)"; continue; } ;;
+		lan)
+			eval "copy_data_$j=\$cedata"
+			holder; lan=$held
+			in_ns "$host_router" ip link add l2_host type veth peer name m2_host
+			in_ns "$host_router" ip link set m2_host netns "$lan"
+			in_ns "$host_router" ip link set l2_host master b_host
+			in_ns "$host_router" ip link set l2_host up
+			in_ns "$lan" ip link set lo up
+			in_ns "$lan" ip addr add 192.168.1.3/24 broadcast 192.168.1.255 dev m2_host
+			in_ns "$lan" ip link set m2_host up
+			in_ns "$lan" ip route add default via 192.168.1.1
+			join_on=$lan join_how=join host_online=false ;;
+		browser) eval "copy_data_$j=\$cedata"; join_how=join-public; host_extra="HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=H2Blocked" ;;
+		wire) host_extra="HALO_NET_WHO_CAN_JOIN=everyone" ;;
+		*) fail "no such case: $blocker"; continue ;;
+		esac
+		seconds=${HALO_TEST_SECONDS:-100} run_copy "$h" "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=$host_online \
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=host:$map:slayer HALO_NETWORK_TEST_START=40 \
+			HALO_NETWORK_TEST_SCORE=50 HALO_TEST_INPUT=bot:1 $host_extra
+		hp=$last_pid
+		code=
+		if [ $join_how = join-code ]; then
+			for i in $(seq 1 90); do
+				code=$(sed -n 's/.*others join with the code \([A-Z0-9]\{4\}-[A-Z0-9]\{4\}\).*/\1/p' "$out/$h/run.log" | head -1)
+				[ -n "$code" ] && break
+				sleep 1
+			done
+			[ -n "$code" ] || { fail "$blocker: the host never showed a code"; wait $hp; continue; }
+			join_how=join-code:$code
+		else
+			sleep 15
+		fi
+		seconds=$((${HALO_TEST_SECONDS:-100} - 15)) run_copy "$j" "$join_on" "$join_bin" "$cpu_b" HALO_NET_ONLINE=$host_online \
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=$join_how HALO_TEST_INPUT=bot:2 $join_extra
+		jp=$last_pid
+		wait $jp $hp 2>/dev/null
+		jl=$out/$j/run.log jd=$out/$j/data/debug.txt hd=$out/$h/data/debug.txt
+		echo "--- $blocker"
+		grep -ah "refusing a machine from this Halo 2 game\|hosting a Halo 2 level" "$hd" "$out/$h/run.log" | sort -u | head -2
+		grep -ah "unable to join game: reason\|This is a Halo 2 game\|browser row .*H2Blocked\|join: the host's map is" "$jl" "$jd" |
+			sort -u | head -3
+		crash=$(grep -aEc "egmentation fault|SIGSEGV|EXCEPTION halt|halt_and_catch_fire" "$jl" "$out/$h/run.log" | awk -F: '{s+=$NF} END {print s}')
+		[ "${crash:-0}" = 0 ] || fail "$blocker: a crash"
+		two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
+		heard=$(grep -ac "join: the host's map is" "$jl")
+		case $blocker in
+		pass)
+			[ "$two" -ge 20 ] || fail "pass: this build with the MCC maps played $two s (20 wanted)" ;;
+		nomcc|otherbuild|lan)
+			grep -aq "unable to join game: reason= #8/_rejection_code_halo2" "$jd" || fail "$blocker: not refused as a Halo 2 game (#8)"
+			grep -aq "refusing a machine from this Halo 2 game" "$hd" || fail "$blocker: the host never refused it"
+			[ "$heard" = 0 ] || fail "$blocker: the joiner heard the game's settings (its map) before the refusal"
+			[ "$two" = 0 ] || fail "$blocker: the joiner played ($two s)" ;;
+		old111|old110)
+			grep -aq "unable to join game: reason= #0" "$jd" || fail "$blocker: not refused as too old (#0)"
+			grep -aq "a build that does not play Halo 2" "$hd" || fail "$blocker: the host never refused it as one without Halo 2"
+			[ "$heard" = 0 ] || fail "$blocker: the joiner heard the game's settings (its map) before the refusal"
+			[ "$two" = 0 ] || fail "$blocker: the joiner played ($two s)" ;;
+		browser)
+			grep -aq 'browser row \[VITA (PC) HALO 2\] "H2Blocked"' "$jl" || fail "browser: the game's row not marked HALO 2"
+			grep -aq "network test: joining the public game" "$jl" && fail "browser: a game it cannot play was joined from the browser"
+			[ "$two" = 0 ] || fail "browser: the joiner played ($two s)" ;;
+		wire)
+			grep -aq "hosting a Halo 2 level for Vitas and Vita PC" "$hd" "$out/$h/run.log" ||
+				fail "wire: the Halo 2 game was not hosted on the Vitas' wire"
+			[ "$two" -ge 20 ] || fail "wire: this build with the MCC maps played $two s (20 wanted)" ;;
+		esac
+	done
 	;;
 h2hostile)
 	# (each case a host and a joiner of their own, one after another: the
@@ -6107,7 +6206,7 @@ forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forge
 	forge_case
 	;;
 *)
-	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2latestart|h2hostile|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|carnageold|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2" >&2
+	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2latestart|h2hostile|h2blockers|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|carnageold|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2" >&2
 	exit 2
 	;;
 esac
