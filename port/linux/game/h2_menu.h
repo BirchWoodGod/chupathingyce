@@ -29,7 +29,7 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 12,
+	H2_MENU_FILE_VERSION = 13,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -37,6 +37,8 @@ enum
 	H2_MENU_MAXIMUM_ANIMATIONS = 8,
 	/* the shared UI globals' element animations (wigl 0x120) and their keyframes */
 	H2_MENU_MAXIMUM_MOTIONS = 64,
+	/* a pane's buttons (the pregame lobby's START GAME, GAME SETUP ...) */
+	H2_MENU_MAXIMUM_TABS = 6,
 	H2_MENU_MOTION_KEYFRAMES = 6,
 	H2_MENU_MAXIMUM_SKINS = 6,
 	/* (the glyphs kept: characters 32..127, then the button icons U+E100..
@@ -198,6 +200,23 @@ struct h2_menu_file_screen
 	char item_ids[H2_MENU_MAXIMUM_ITEMS][96];
 	char descriptions[H2_MENU_MAXIMUM_ITEMS][H2_MENU_DESCRIPTION];
 	char buttons[H2_MENU_WORDS];  /* its button key's words, the icons 0x80.. ("" none) */
+	/* its first pane's buttons (Halo 2's button widgets, 0x3C each: their
+	words in bounds 0x1C, their bitmap 0x24 at an offset 0x2C from the
+	bounds' top left, their string id 0x30): the file's bitmaps of their
+	images 0 and 1 (NONE none) */
+	/* its player list (a pane's player block, 0x44: its skin 4, its point
+	0xC, its rows' step 0x14 - the pregame lobby's party): the file's skin
+	(NONE none) */
+	short player_skin, player_x, player_y, player_step;
+	short tab_count, tab_unused;
+	struct h2_menu_file_tab
+	{
+		short bounds[4];        /* top, left, bottom, right */
+		short offset[2];
+		short bitmap[2];
+		unsigned char font, unused[3];
+		char words[H2_MENU_WORDS];
+	} tabs[H2_MENU_MAXIMUM_TABS];
 };
 
 struct h2_menu_file
