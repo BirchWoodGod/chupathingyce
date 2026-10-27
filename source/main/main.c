@@ -4662,6 +4662,10 @@ static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
 static void main_test_bsp_switch_trigger(char const *arguments);
 static void main_test_autoplay(void);
+static void main_test_autoplay_toward_bsp(struct scenario *scenario, short wanted, char const *why);
+/* (@autoplay's own commands, run by the list: a command and the ticks it waits) */
+static struct { long delay; char command[120]; } main_test_injected[48];
+static short main_test_injected_count;
 /* damage.c's */
 void damage_kill_object_for_player(long object_index, long player_index);
 
@@ -4775,6 +4779,27 @@ static void main_test_commands_update(
 	}
 	if (!command_count || !game_in_progress())
 		return;
+	/* (commands the harness itself queued - @autoplay's boss helpers - run as
+	if listed: each in a spent slot, else a new one) */
+	while (main_test_injected_count > 0)
+	{
+		short slot = NONE, n;
+
+		main_test_injected_count--;
+		for (n = 0; n < command_count && slot == NONE; n++)
+		{
+			if (commands[n].done && !commands[n].after_map)
+				slot = n;
+		}
+		if (slot == NONE && command_count < NUMBEROF(commands))
+			slot = command_count++;
+		if (slot == NONE)
+			break;
+		commands[slot].tick = game_time_get() + main_test_injected[main_test_injected_count].delay;
+		strncpy(commands[slot].command, main_test_injected[main_test_injected_count].command, sizeof(commands[slot].command) - 1);
+		commands[slot].command[sizeof(commands[slot].command) - 1] = 0;
+		commands[slot].done = commands[slot].in_level = commands[slot].after_map = FALSE;
+	}
 	for (index = 0; index < command_count; index++)
 	{
 		/* ("M<tick>:": in turn, each in the next map loaded after the one
@@ -7362,6 +7387,227 @@ static short main_test_autoplay_volume_bsp(
 	return best == global_structure_bsp_index_get() ? NONE : best;
 }
 
+/* (@autoplay) a command for the test list, run `delay` ticks from now */
+static void main_test_inject(
+	char const *command,
+	long delay)
+{
+	if (main_test_injected_count < NUMBEROF(main_test_injected))
+	{
+		main_test_injected[main_test_injected_count].delay = delay;
+		strncpy(main_test_injected[main_test_injected_count].command, command,
+			sizeof(main_test_injected[0].command) - 1);
+		main_test_injected[main_test_injected_count].command[sizeof(main_test_injected[0].command) - 1] = 0;
+		main_test_injected_count++;
+	}
+}
+
+/* (@autoplay: the three boss levels' fights, which the levels' scripts wait
+on and the general rules do not reach; harness only) returns TRUE when it took
+the step. 04b: the Heretic Leader's shield (his thread waits on it): the player
+a ranged weapon when he holds only a sword or a hammer. 08b: tv_boss_platform
+(e13_main waits there for the player) stood in first and then kept, instead of
+the e1 threads' volumes. 05b: Regret (temple_center_start waits on his deaths):
+his gravity throne's seat boarded as the player's action does, again every
+step, and the action pressed to board */
+static boolean main_test_autoplay_boss(
+	void)
+{
+	long hs_runtime_waits_for_text(char const *needle);
+	boolean h2_scripts_level(void);
+	static unsigned long generation = (unsigned long)-1;
+	static boolean platform_reached;
+	static short cinematic_steps;
+	char const *level;
+	long player_index = local_player_get_player_index(0);
+
+	if (generation != main_test_maps_loaded)
+	{
+		generation = main_test_maps_loaded;
+		platform_reached = FALSE;
+	}
+	/* (04b: the boss fight's two cinematics, outro1 and outro2, hide the players and end by
+	a revert; a step into another BSP in them - breadcrumb volumes - kills the unit) */
+	if (h2_scripts_level() && strstr(tag_get_name(global_scenario_index), "04b_floodlab") && cinematic_in_progress())
+	{
+		/* (only for as long as those take: a cinematic that does not end is stepped through) */
+		if (cinematic_steps++ < 6)
+			return TRUE;
+	}
+	else
+		cinematic_steps = 0;
+	if (h2_scripts_level() && player_index != NONE && (player_get(player_index)->unit_index == NONE ||
+		object_try_and_get(player_get(player_index)->unit_index) == NULL))
+	{
+		platform_log("autoplay: the player has no unit (respawn timer %ld, dead unit %lx, unit %lx)",
+			(long)player_get(player_index)->respawn_timer, (unsigned long)player_get(player_index)->dead_unit_index,
+			(unsigned long)player_get(player_index)->unit_index);
+	}
+	if (!h2_scripts_level() || player_index == NONE || player_get(player_index)->unit_index == NONE ||
+		object_try_and_get(player_get(player_index)->unit_index) == NULL)
+	{
+		return FALSE;
+	}
+	level = tag_get_name(global_scenario_index);
+	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("(object_get_shield (list_get"))
+	{
+		struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
+		short slot;
+		boolean ranged = FALSE;
+
+		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+		{
+			if (unit->unit.weapon_object_indices[slot] != NONE &&
+				object_try_and_get(unit->unit.weapon_object_indices[slot]))
+			{
+				char const *weapon = tag_get_name(object_get(unit->unit.weapon_object_indices[slot])->definition_index);
+
+				if (!strstr(weapon, "sword") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
+					ranged = TRUE;
+			}
+		}
+		if (!ranged && unit->object.parent_object_index == NONE)
+		{
+			platform_log("autoplay: the Heretic Leader's shield is waited for and the player holds only melee: a plasma rifle");
+			main_test_inject("@weapon 0 plasma_rifle", 1);
+		}
+		return FALSE;
+	}
+	/* (04a: the mission waits for the player in a seat of a squad's starting-location
+	vehicle - the ledge Banshees; the nearest empty Banshee, its pilot's seat) */
+	if (strstr(level, "04a_gasgiant") && hs_runtime_waits_for_text("ai_vehicle_get_from_starting_location"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object, *player_unit = object_get(player_get(player_index)->unit_index);
+		long nearest = NONE;
+		real nearest_distance = 1.0e9f;
+
+		if (player_unit->object.parent_object_index == NONE)
+		{
+			long child;
+
+			object_iterator_new(&iterator, _object_mask_vehicle, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				real d = distance_squared3d(&object->object.position, &player_unit->object.position);
+				boolean manned = FALSE;
+
+				for (child = object->object.first_child_object_index; child != NONE;
+					child = object_get(child)->object.next_object_index)
+				{
+					if (object_get(child)->object.type == _object_type_biped &&
+						!TEST_FLAG(object_get(child)->object.damage_flags, _object_dead_bit))
+						manned = TRUE;
+				}
+				platform_log("autoplay: vehicle %s at %.0f m%s%s", tag_get_name(object->definition_index),
+					(double)sqrtf(d), manned ? ", manned" : "", TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? ", dead" : "");
+				if (strstr(tag_get_name(object->definition_index), "banshee") && !manned &&
+					!TEST_FLAG(object->object.damage_flags, _object_dead_bit) && d < nearest_distance)
+				{
+					nearest_distance = d;
+					nearest = iterator.index;
+				}
+			}
+			if (nearest != NONE)
+			{
+				struct unit_definition const *definition = (struct unit_definition const *)tag_get('vehi',
+					object_get(nearest)->definition_index);
+				short seat;
+				boolean entered = FALSE;
+
+				for (seat = 0; definition && seat < definition->unit.seats.count && !entered; seat++)
+					entered = unit_enter_seat(player_get(player_index)->unit_index, nearest, seat);
+				platform_log("autoplay: the mission waits for the player in a starting-location vehicle's seat: %s %s (%.1f m)",
+					tag_get_name(object_get(nearest)->definition_index), entered ? "entered" : "not entered",
+					(double)sqrtf(nearest_distance));
+				return entered;
+			}
+		}
+		return FALSE;
+	}
+	if (strstr(level, "08b_deltacontrol"))
+	{
+		if (hs_runtime_waits_for_text("tv_boss_platform") || platform_reached)
+		{
+			/* (once there it is kept: the fight is what is played) */
+			if (!platform_reached)
+			{
+				platform_reached = TRUE;
+				platform_log("autoplay: tv_boss_platform is waited for: stood there (the boss fight)");
+				main_test_inject("@tvs tv_boss_platform", 1);
+			}
+			return TRUE;
+		}
+		/* (e7's scarab loop - it rears back, then waits for the Brutes dead and BSP 0 -
+		is left in the wrong BSP by the BSP waits of the threads that watch every BSP:
+		back to BSP 0 while e8 is waited for) */
+		/* (not while it waits for Johnson aboard: tv_e7_on_ledge, the general rules') */
+		if (hs_runtime_waits_for_text("g_e8_started") && !hs_runtime_waits_for_text("g_e7_mars_johnson_aboard"))
+		{
+			if (global_structure_bsp_index_get() != 0)
+			{
+				platform_log("autoplay: e8 is waited for (e7's scarab loop) and BSP %d is loaded: back to BSP 0",
+					(int)global_structure_bsp_index_get());
+				main_test_autoplay_toward_bsp(global_scenario_get(), 0, "e7's scarab loop");
+			}
+			else
+			{
+				/* (kept in BSP 0 - the loop waits for the Brutes dead and a safe save - and the enemies cleared) */
+				struct player_datum *player = player_get(player_index);
+				struct object_iterator iterator;
+				struct object_datum *object;
+				long killed = 0;
+
+				object_iterator_new(&iterator, _object_mask_biped, 0);
+				while ((object = object_iterator_next(&iterator)) != NULL)
+				{
+					if (iterator.index != player->unit_index && !TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+						game_team_is_enemy((short)player->team_index, object->object.owner_team_index))
+					{
+						unit_kill(iterator.index);
+						killed++;
+					}
+				}
+				/* (the Brutes by name too: the units killed above stay up while the AI holds them) */
+				hs_compile_and_evaluate("ai_kill e7_pro");
+				hs_compile_and_evaluate("ai_kill e7_cov");
+				platform_log("autoplay: e8 is waited for (e7's scarab loop), BSP 0 kept: %ld enemies killed, e7_pro and e7_cov ai_kill", killed);
+			}
+			return TRUE;
+		}
+		return FALSE;
+	}
+	if (strstr(level, "05b_deltatowers") && hs_runtime_waits_for_text("regret_times_dead"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+		boolean throne = FALSE;
+
+		object_iterator_new(&iterator, _object_mask_vehicle, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			if (strstr(tag_get_name(object->definition_index), "gravity_throne"))
+				throne = TRUE;
+		}
+		if (throne)
+		{
+			short n;
+
+			platform_log("autoplay: Regret is waited for: the player on the gravity throne's boarding seat, the action pressed");
+			main_test_inject("@board 0 gravity_throne 1", 1);
+			for (n = 0; n < 16; n++)
+			{
+				char command[48];
+
+				snprintf(command, sizeof(command), "@aim pad 0 0 0 0 16 2");
+				main_test_inject(command, 20 + n * 25);
+			}
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 /* (@autoplay: a scripted playthrough's next step) the players stood in a
 trigger volume a sleeping script waits for them in (hs_runtime.c), the one
 least often gone to, the mission's own threads first; one outside the loaded
@@ -7385,6 +7631,8 @@ static void main_test_autoplay(
 		memset(object_tries, 0, sizeof(object_tries));
 		switch_turn = 0;
 	}
+	if (main_test_autoplay_boss())
+		return;
 	/* (an object value waited for - a cable shot down to no health, 04b; a
 	device moved to a position, 04b's elevator, 05b's gondola - of an object
 	in the loaded BSP: a health one shot at by the player, its first tries,

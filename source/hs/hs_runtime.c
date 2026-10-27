@@ -1560,6 +1560,46 @@ long hs_runtime_waited_object_values(
 	return count;
 }
 
+/* (@autoplay) the number of sleeping script threads whose sleep_until
+condition's text has `needle` in it: how the harness knows a level waits on its
+boss (04b's Heretic Leader, 05b's Regret, 08b's g_mission_over) */
+long hs_runtime_waits_for_text(
+	char const *needle)
+{
+	long thread_index, count = 0;
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+		struct hs_stack_frame *frame;
+		int depth;
+
+		if (thread->sleep_until <= 0)
+			continue;
+		for (frame = thread->stack, depth = 0;
+			frame && frame != (struct hs_stack_frame *)thread->stack_data && depth < 16;
+			frame = frame->previous, depth++)
+		{
+			char const *name = frame->expression_index != NONE ? hs_runtime_node_function_name(frame->expression_index) : NULL;
+
+			if (name && !strcmp(name, "sleep_until"))
+			{
+				char text[600];
+
+				text[0] = 0;
+				hs_runtime_expression_text(hs_syntax_get(hs_syntax_get(frame->expression_index)->data)->next_node_index, text,
+					sizeof(text), 0);
+				if (strstr(text, needle))
+					count++;
+				break;
+			}
+		}
+	}
+	return count;
+}
+
 void hs_runtime_log_threads(
 	void)
 {
