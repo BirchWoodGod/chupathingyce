@@ -143,6 +143,14 @@ void h2_lighting_object_sky(float const rgb[3]);
 /* the object being lit's type (objects.h: biped 0, vehicle 1, weapon 2...):
 Halo 2's ambient weights its light's brightness by it */
 void h2_lighting_object_type(short type);
+struct h2_cache;
+/* a lightmap group's lighting environment (Halo 2's PRT objects' light: its
+samples at 0x38, 0xDC each - position, then 9 spherical harmonic
+coefficients of red, green and blue - averaged) as this engine's default
+lighting (lighting: ambient, pad, light 0 colour and direction, light 1
+colour and direction); without samples Halo 2's own default, a white light
+straight down */
+void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_group, float lighting[16]);
 /* whether Halo 2's own object light is used (HALO_H2_OBJECT_LIGHT_OLD: the
 tuned shares): its secondary light then comes from the side away from its
 primary - object_lights.c turns it */

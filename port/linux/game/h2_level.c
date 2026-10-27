@@ -6153,11 +6153,17 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	region_reference(r, root + 0x00, 'bitm', ids->lightmap_bitmap);
 	memcpy(region_at(r, root + 0x10), h2_cache_at(cache, build->sbsp + H2_SBSP_VEHICLE_FLOOR, 8), 8);
 	{
-		static float const lighting[] = {
+		float lighting[] = {
 			0.2f, 0.2f, 0.2f, 0.0f,                         /* ambient (+ pad) */
 			1.0f, 1.0f, 1.0f, -0.577f, -0.577f, -0.577f,    /* distant light 0 */
 			0.4f, 0.4f, 0.5f, 1.0f, 0.0f, 0.0f,             /* distant light 1 */
 		};
+
+		/* (a Halo 2 level: its PRT objects' light - the Scarab, the
+		flywheels, the windmill (object_lights.c: a model flagged PRT is lit
+		by its BSP's default lighting) - Halo 2's lighting environment's
+		spherical harmonics, h2_lighting_prt_environment) */
+		h2_lighting_prt_environment(cache, build->lightmap_group, lighting);
 		for (k = 0; k < 3; k++)
 			writef(region_at(r, root + 0x2C + 4 * k), lighting[k]);
 		for (k = 0; k < 12; k++)
@@ -14382,6 +14388,10 @@ H2_ALIGN static boolean h2_level_build_made(
 						for (copy = 1; (other = model_regions_part(&tags, root, model, k, copy)) != 0; copy++)
 							memcpy(region_at(&tags, other), o, 0x68);
 					}
+					/* (a PRT model - Halo 2's prt_ templates: lit by its BSP's
+					lighting environment - model flags' top bit) */
+					if (sh->material.prt && !getenv("HALO_H2_NO_PRT_LIGHT"))
+						write32(region_at(&tags, root + 0x00), read32(region_at(&tags, root + 0x00)) | 0x80000000UL);
 					if (sh->group == 'senv' && shader_soso[part->shader] != NONE)
 						region_reference(&tags, shaders + 0x20 * entry, 'soso', tag_id(soso_first + shader_soso[part->shader]));
 					else
