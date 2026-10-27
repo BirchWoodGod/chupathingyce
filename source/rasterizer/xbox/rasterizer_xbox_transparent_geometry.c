@@ -3781,7 +3781,12 @@ void rasterizer_transparent_geometry_group_draw(
 								rasterizer_set_pixel_shader(&pixel_shader);
 								if (reference > 0)
 									rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+								/* (the engine's alpha test is GREATER from 0 everywhere else, set once
+								at startup - left LESSEQUAL it turned every later cut-out inside out:
+								the trees' leaf cards drawn as solid squares) */
 								SetRenderStateSmart(D3DRS_ALPHATESTENABLE, FALSE);
+								SetRenderStateSmart(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
+								SetRenderStateSmart(D3DRS_ALPHAREF, 0);
 								continue;
 							}
 #endif
