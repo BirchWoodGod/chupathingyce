@@ -255,8 +255,8 @@
 #            heard). old111, old110: release builds of before Halo 2
 #            (HALO_TEST_OLD_111, HALO_TEST_OLD_110: skipped without) refused as
 #            too old (#0). browser: no MCC maps, browsing: the game's row HALO 2,
-#            greyed, never joined. wire: the host asked to host for everyone
-#            (the crossplay wire) hosts its Halo 2 level on the Vitas' wire
+#            greyed, never joined. wire: a host for everyone (the crossplay
+#            wire): this build with the MCC maps still joins and plays
 #   hostfuzzh2  hostfuzzjoin on a Halo 2 level (HALO_TEST_H2_MAP, coagulation:
 #            Warthogs, Ghosts, Banshees; the player's MCC maps in
 #            HALO_TEST_DATA): the host's start at 75 s, once the joiner has
@@ -1670,12 +1670,10 @@ h2blockers)
 			grep -aq "network test: joining the public game" "$jl" && fail "browser: a game it cannot play was joined from the browser"
 			[ "$two" = 0 ] || fail "browser: the joiner played ($two s)" ;;
 		wire)
-			# (a build that plays as a Vita - configure.py --linux-net-vita - would
-			# host for everyone on the crossplay wire; the legacy wire's choice
-			# is said only when it changes)
-			grep -aq "listing is being published .*the Vitas' wire" "$out/$h/run.log" ||
-				fail "wire: the Halo 2 game was not hosted on the Vitas' wire"
-			grep -aq "the crossplay wire" "$out/$h/run.log" && fail "wire: the Halo 2 game was hosted on the crossplay wire"
+			# (hosting for everyone - the crossplay wire, as the network test's
+			# server is made before its map - this project's builds with Halo 2
+			# still join, saying so to a Vita's game on it, and everyone else is
+			# refused: an OpenCE client says nothing of Halo 2)
 			[ "$two" -ge 20 ] || fail "wire: this build with the MCC maps played $two s (20 wanted)" ;;
 		esac
 	done

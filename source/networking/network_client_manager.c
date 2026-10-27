@@ -3692,8 +3692,10 @@ static boolean network_game_client_idle_joining(
 				/* port: and that it plays Halo 2 levels, with its compatibility
 				(0: no MCC Halo 2 maps), where an older host ends the name
 				first: a host playing a Halo 2 level takes only its own
-				(network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK) */
-				if (!network_wire_crossplay())
+				(network_wire.h's NETWORK_WIRE_JOIN_HALO2_MARK). On the crossplay
+				wire to a Vita's game alone - this project's builds' - never
+				to OpenCE's or ChupathingyCE's hosts */
+				if (!network_wire_crossplay() || network_wire_host_vita())
 				{
 					unsigned short h2_level_network_compat(char const *maps_directory);
 
