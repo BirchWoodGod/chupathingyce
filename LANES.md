@@ -1,0 +1,102 @@
+# Project Ark: lanes for Halo 2 in Halo CE
+
+Halo 2 runs on our own native Halo CE engine port (the one behind Halo CE
+for PS Vita). The game reads the player's own MCC Halo 2 maps at runtime and
+converts them; nothing of Bungie's ships. The order is fixed:
+
+1. **The full game on PC** (Linux/Windows): everything below that isn't ARM
+   or Vita.
+2. **ARM on the Raspberry Pi**: correctness and speed on ARM.
+3. **The PS Vita.**
+
+Each lane has one owner at a time. Pick a lane, tell BirchWood, and work on
+a branch named `lane/<your-name>/<topic>`. See CONTRIBUTING.md for building,
+testing and the rules.
+
+Agents (Claude, run by BirchWood) keep these areas, so please don't take them
+without asking: **online and security** (lobbies, who may join a Halo 2 game,
+the netcode, fuzzing), **vehicles and weapons**, and **integration** (merging
+and testing every branch, yours included).
+
+## Open lanes
+
+### 1. Campaign and AI
+Make the 15 campaign levels play like Halo 2.
+- AI: Banshee and Phantom flight, Wraith mortar aim, Grunts panicking when a
+  Brute leader dies (today only Elite leaders), Flood infection forms going
+  to bodies (today a straight push), Enforcer and Heretic behaviour.
+- Play each level by hand against MCC and file what differs (agents only run
+  scripted playthroughs).
+- Files: `port/linux/game/h2_ai.c`, `h2_scripts.c`, `h2_campaign.c`,
+  `h2_cinematics.c`. Halo 2's scripts: the level's compiled scripts in the map
+  (dump them with `HALO_H2_SCRIPT_DUMP=*`).
+
+### 2. Visual parity with MCC
+- Glass (`one_alpha_env`, off by default: `HALO_H2_GLASS=1`), the bright
+  rubble at Outskirts' start, distant rain/snow layers (off:
+  `HALO_H2_WEATHER_PLATES=1`), the plasma rifle's muzzle flame lean, the
+  Scarab's material colour, and the ~11% of shaders whose templates aren't
+  translated yet (the log names them as unknown templates when a level loads).
+- Work from side-by-sides: MCC (Halo 2 Classic) next to ours at the same
+  spot.
+- Files: `h2_materials*.c`, `h2_level.c`, `h2_effects.c`, the renderer
+  (`source/rasterizer`, `port/linux` d3d8/GL).
+
+### 3. Live screens in cutscenes
+- 7 cutscenes (Cairo, Metropolis, Delta Halo, Regret, The Great Journey,
+  High Charity, the Sentinel Walls) show a live camera view on an in-world
+  screen (`texture_camera` shaders). Needs a second render of the scene into
+  a texture from the script's camera, plus the script calls. Several days,
+  PC first.
+
+### 4. Jolt physics
+- Switch Halo 2 from the CE engine's physics (fed Halo 2's values) to Jolt
+  Physics. A working prototype is on branch `eval/jolt`
+  (`HALO_PHYSICS_ENGINE=jolt`: props and vehicle hulls). Tune against MCC
+  (props, vehicles, ragdolls). Never Havok, never Havok code.
+
+### 5. Multiplayer rules and feel
+- Every game type against Halo 2's rules (Slayer, CTF, Assault, Territories,
+  King of the Hill, Oddball, Juggernaut), spawns, Containment's 6 unset
+  vehicle spots (what MCC Slayer spawns there), bots on Halo 2 maps.
+
+### 6. Sound and music
+- Mixing and volumes against MCC, music cues, dialogue variety, anything
+  missing or too loud.
+
+### 7. Menus and HUD finish
+- Video and Audio options (values and layout), a live 3D player model on the
+  Appearance screen, player rows (colour, emblem, rank), Select Variant,
+  pickup prompts. Rule: MCC's files first, then Halo 2 Vista for anything the
+  files don't decide (MCC runs on the Vista build). The main menu keeps the
+  darker blue on purpose.
+
+### 8. Halo 2 content inside Halo CE
+- Halo 2 maps, weapons and vehicles (and dual wield, boarding) playable inside
+  Halo CE itself, from the player's own files.
+
+### 9. Collection hub
+- One menu that launches Halo CE or Halo 2, each opening its own original
+  main menu.
+
+## Later lanes: wait for the PC game to be finished
+
+These are listed so you can read up and plan, but **don't start the work
+until BirchWood says the PC game is done.** Fixing for ARM or the Vita now
+means doing it twice, because the PC lanes above still change memory use,
+rendering and timing.
+
+### 10. ARM / Raspberry Pi
+- Build and run Halo 2 on the Pi (ARM). Find ARM-only bugs (alignment,
+  signedness, float rounding), then speed. Earlier Halo work ran headless on
+  the Pi, so the tooling exists.
+
+### 11. PS Vita
+- Memory: most campaign levels don't fit the Vita's tag cache yet (a fit
+  test, `port/vita/tests/run_h2_levels_fit_test.sh`, reports each level),
+  District's map is over its slot, and known savings are listed (duplicate
+  Scarab collision, Halo CE animations left in Halo 2 levels, per-weapon arm
+  models).
+- Rendering fallbacks: per-vertex PRT, distortion and mesh particles are PC
+  only today.
+- Frame rate on real hardware. Jolt on the Vita (owner wants it).
