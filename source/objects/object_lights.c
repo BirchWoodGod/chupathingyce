@@ -635,6 +635,54 @@ void sample_lightmap(
 	pixel32_to_real_rgb_color(
 		bitmap_2d_get_pixel(bitmap, &texcoord, 1.0f),
 		color);
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's black texel - an atlas page's gutter, or a
+	face the lightmap left unlit, under the object: the lit texels about it
+	(a 5 by 5 texel neighbourhood's, black ones left out) */
+	if (h2_lighting_overbright() && color->red + color->green + color->blue < 0.01f && bitmap->width > 0 &&
+		!getenv("HALO_H2_SAMPLE_ONE_TEXEL"))
+	{
+		real_rgb_color sum = { 0 };
+		long lit = 0, dx, dy;
+
+		for (dy = -2; dy <= 2; dy++)
+		{
+			for (dx = -2; dx <= 2; dx++)
+			{
+				real_point2d at;
+				real_rgb_color tap;
+
+				at.x = texcoord.x + (real)dx / bitmap->width;
+				at.y = texcoord.y + (real)dy / bitmap->height;
+				pixel32_to_real_rgb_color(bitmap_2d_get_pixel(bitmap, &at, 1.0f), &tap);
+				if (tap.red + tap.green + tap.blue >= 0.01f)
+				{
+					sum.red += tap.red;
+					sum.green += tap.green;
+					sum.blue += tap.blue;
+					lit++;
+				}
+			}
+		}
+		if (lit)
+		{
+			color->red = sum.red / lit;
+			color->green = sum.green / lit;
+			color->blue = sum.blue / lit;
+		}
+	}
+#endif
+#ifdef HALO_LINUX
+	if (getenv("HALO_H2_SAMPLE_LOG"))
+	{
+		static int count;
+
+		if ((count++ & 31) == 0)
+			error(_error_silent, "lightmap sample: uv %.4f %.4f bitmap %dx%d format %d flags %04x mips %d base %p: %.3f %.3f %.3f",
+				texcoord.x, texcoord.y, bitmap->width, bitmap->height, bitmap->format, bitmap->flags, bitmap->mipmap_count,
+				bitmap->base_address, color->red, color->green, color->blue);
+	}
+#endif
 
 	return;
 }
@@ -3278,6 +3326,18 @@ boolean lights_distant_lighting_at_point(
 							&lightmap_color,
 							lighting);
 						result = TRUE;
+#ifdef HALO_LINUX
+						/* (port) a static Halo 2 object over a dark texel - its
+						own shadow in the lightmap under it (Halo 2 lights its
+						scenery from baked light of its own): not a sample; with
+						none the BSP's lighting environment lights it */
+						if (h2_lighting_object_reject(lightmap_color.n))
+						{
+							*lighting = structure_bsp->default_lighting;
+							lighting->distant_light_count = 2;
+							result = FALSE;
+						}
+#endif
 					}
 				}
 			}
