@@ -419,6 +419,16 @@ void h2_lighting_object_type(short type)
 	h2_lighting_type = type;
 }
 
+boolean h2_lighting_object_reject(float const light[3])
+{
+	static float dark = -1.0f;
+
+	if (dark < 0.0f)
+		dark = getenv("HALO_H2_OBJECT_DARK") ? (float)atof(getenv("HALO_H2_OBJECT_DARK")) : 0.06f;
+	return h2_lighting_object_halo2() && h2_lighting_type >= 6 &&
+		light[0] * 0.299f + light[1] * 0.587f + light[2] * 0.114f < dark;
+}
+
 boolean h2_lighting_object_halo2(void)
 {
 	static int halo2 = -1;
@@ -448,8 +458,10 @@ static void h2_lighting_halo2_terms(float const light[3], float a, float const d
 
 	if (gain < 0.0f)
 		gain = getenv("HALO_H2_OBJECT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_OBJECT_LIGHT_GAIN")) : 2.0f;
+	/* (globals\\global_lighting_default's "Min lightmap sample", 0.06,
+	every object type's) */
 	for (i = 0; i < 3; i++)
-		c[i] = light[i] * gain;
+		c[i] = light[i] * gain < 0.06f ? 0.06f : light[i] * gain;
 	luma = c[0] * 0.299f + c[1] * 0.587f + c[2] * 0.114f;
 	for (i = 0; i < 3; i++)
 	{

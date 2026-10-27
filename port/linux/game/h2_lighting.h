@@ -143,6 +143,10 @@ void h2_lighting_object_sky(float const rgb[3]);
 /* the object being lit's type (objects.h: biped 0, vehicle 1, weapon 2...):
 Halo 2's ambient weights its light's brightness by it */
 void h2_lighting_object_type(short type);
+/* whether an object's light sample is left out: a static object's (scenery,
+machines, controls...) over a texel all but black (HALO_H2_OBJECT_DARK, the
+luminance under which) */
+boolean h2_lighting_object_reject(float const light[3]);
 struct h2_cache;
 /* a lightmap group's lighting environment (Halo 2's PRT objects' light: its
 samples at 0x38, 0xDC each - position, then 9 spherical harmonic
