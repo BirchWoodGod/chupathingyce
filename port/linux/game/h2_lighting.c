@@ -347,6 +347,15 @@ void h2_lighting_object_sky(float const rgb[3])
 		memcpy(h2_lighting_sky, rgb, sizeof(h2_lighting_sky));
 }
 
+static int h2_prt_old_signs(void)
+{
+	static int old = -1;
+
+	if (old < 0)
+		old = getenv("HALO_H2_PRT_SH_SIGNS_OLD") != NULL;
+	return old;
+}
+
 void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_group, float lighting[16])
 {
 	long count = 0, i;
@@ -396,8 +405,11 @@ void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_
 		float w = c == 0 ? 0.299f : c == 1 ? 0.587f : 0.114f;
 
 		luma_dc += w * l[c][0];
-		luma_dir[0] += w * l[c][3];
-		luma_dir[1] += w * l[c][1];
+		/* (D3DX's signs, as the PRT transfers' (round 17): L1-1 = -y,
+		L10 = z, L11 = -x - the light was turned half round about z;
+		HALO_H2_PRT_SH_SIGNS_OLD: as before) */
+		luma_dir[0] += w * (h2_prt_old_signs() ? l[c][3] : -l[c][3]);
+		luma_dir[1] += w * (h2_prt_old_signs() ? l[c][1] : -l[c][1]);
 		luma_dir[2] += w * l[c][2];
 	}
 	length = (float)sqrt(luma_dir[0] * luma_dir[0] + luma_dir[1] * luma_dir[1] + luma_dir[2] * luma_dir[2]);

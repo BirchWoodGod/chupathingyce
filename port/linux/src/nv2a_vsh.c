@@ -362,6 +362,10 @@ char *nv2a_vertex_shader_to_glsl(const DWORD *instructions, unsigned long instru
 		"\tgl_Position.z = 2.0 * gl_Position.z - gl_Position.w;\n"
 #endif
 		"\tgl_PointSize = oPts.x;\n"
+		/* (port) a Halo 2 PRT model's vertex lit by its own transfer (its
+		binormal and tangent - rasterizer_xbox_models.c's
+		rasterizer_model_prt_constants, c[50..54]) */
+		"\tif (c[50].w > 0.5) oD0.xyz = c[50].x * (v2.x * c[51].xyz + v2.y * c[52].xyz + v2.z * c[53].xyz + v3.x * c[54].xyz);\n"
 		"\txD0 = clamp(oD0, 0.0, 1.0);\n"
 		"\txD1 = clamp(oD1, 0.0, 1.0);\n"
 		"\txB0 = clamp(oB0, 0.0, 1.0);\n"

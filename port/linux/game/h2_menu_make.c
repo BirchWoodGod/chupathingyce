@@ -56,6 +56,8 @@ enum
 	H2M_PANE_BUTTONS = 0x04,
 	H2M_BUTTON_SIZE = 0x3C,
 	H2M_PANE_LISTS = 0x0C,
+	H2M_PANE_PLAYERS = 0x44,
+	H2M_PLAYERS_SIZE = 0x18,
 	H2M_PANE_TEXTS = 0x1C,
 	H2M_PANE_BITMAPS = 0x24,
 	H2M_LIST_SIZE = 0x18,
@@ -450,8 +452,8 @@ H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory
 		if (!g || w < 0 || h < 0 || w > 256 || h > 256)
 			continue;
 		font->glyphs[c].advance = read16(g);
-		font->glyphs[c].origin_x = (signed char)g[8];
-		font->glyphs[c].origin_y = (signed char)g[10];
+		font->glyphs[c].origin_x = (short)read16(g + 8);
+		font->glyphs[c].origin_y = (short)read16(g + 10);
 		font->glyphs[c].width = (unsigned short)w;
 		font->glyphs[c].height = (unsigned short)h;
 		if (x + w + 1 > H2M_FONT_PAGE_WIDTH)
@@ -678,9 +680,11 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 			/* (the focused item's description: "..._description", or a
 			dialog's "..._help") */
 			text->description = (n > 12 && !strcmp(name + n - 12, "_description")) || (n > 5 && !strcmp(name + n - 5, "_help"));
-			/* (the map select's "no maps found" text: the slot under the
-			picture where the focused map's description goes) */
-			if (owner == H2_MENU_SCREEN_MAP_SELECT && !strcmp(name, "mp_map_select_no_maps_found"))
+			/* (the map select's "no maps found" text, the level select's "not
+			yet unlocked": the slot under the picture where the focused map's
+			or level's description goes) */
+			if ((owner == H2_MENU_SCREEN_MAP_SELECT && !strcmp(name, "mp_map_select_no_maps_found")) ||
+				(owner == H2_MENU_SCREEN_LEVELS && !strcmp(name, "solo_level_select_unavailable")))
 			{
 				text->description = TRUE;
 			}
@@ -757,13 +761,14 @@ H2_ALIGN static void h2m_motions(struct build *build, struct h2_menu_file *menu)
 
 /* a list skin (the shared UI globals' skins, wigl 0x138, by index) into the
 menu, once: its index among the file's (NONE: none) */
+H2_ALIGN static long h2m_skin_tag(struct build *build, struct h2_menu_file *menu, char const *fonts, long skin);
+
 H2_ALIGN static long h2m_skin(struct build *build, struct h2_menu_file *menu, char const *fonts, short index)
 {
 	struct h2_cache *cache = build->cache;
-	long wigl = NONE, skin = NONE, skin_count, count, k, first_text = menu->text_count;
-	struct h2_cache_tag globals, skin_tag;
-	unsigned long skins, blocks, animations;
-	struct h2_menu_file_skin *made;
+	long wigl = NONE, skin = NONE, skin_count, k;
+	struct h2_cache_tag globals;
+	unsigned long skins;
 
 	for (k = 0; k < h2_cache_tag_count(cache) && wigl == NONE; k++)
 	{
@@ -777,6 +782,19 @@ H2_ALIGN static long h2m_skin(struct build *build, struct h2_menu_file *menu, ch
 	{
 		skin = h2_cache_reference(cache, skins + 8 * index);
 	}
+	return h2m_skin_tag(build, menu, fonts, skin);
+}
+
+/* a skin - a list's or a player list's - into the menu, once, by its tag:
+its index among the file's (NONE: none) */
+H2_ALIGN static long h2m_skin_tag(struct build *build, struct h2_menu_file *menu, char const *fonts, long skin)
+{
+	struct h2_cache *cache = build->cache;
+	long count, k, first_text = menu->text_count;
+	struct h2_cache_tag skin_tag;
+	unsigned long blocks, animations;
+	struct h2_menu_file_skin *made;
+
 	if (skin == NONE || !h2_cache_tag_get(cache, skin, &skin_tag) || skin_tag.group_tag != 'skin')
 		return NONE;
 	for (k = 0; k < menu->skin_count; k++)
@@ -1007,6 +1025,7 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\game_shell\\virtual_keyboard\\virtual_keyboard",
 	"ui\\screens\\misc\\error_dialog_ok",
 	"ui\\screens\\game_shell\\live_game_browser\\live_game_browser",
+	"ui\\screens\\game_shell\\start_screen\\start_screen",
 };
 
 /* the campaign's levels the maps folder has (the player's own maps, as MCC
@@ -1100,6 +1119,24 @@ H2_ALIGN static boolean h2m_multiplayer_level(struct h2_cache *level, char *name
 	return name[0] != 0;
 }
 
+/* a campaign level's map shot: its scenario's level data's campaign
+block (level data +8, its elements: campaign 0, map id 4, its bitmap 8, its
+names from 0x10) - ui\\global_bitmaps\\map_shots\\<level> (NONE none) */
+H2_ALIGN static long h2m_campaign_level_picture(struct h2_cache *level)
+{
+	long scenario = h2_cache_scenario_tag(level), count;
+	struct h2_cache_tag t;
+	unsigned long data, campaign;
+
+	if (scenario == NONE || !h2_cache_tag_get(level, scenario, &t) ||
+		!h2_cache_block(level, t.address + H2M_SCNR_LEVEL_DATA, H2M_LEVEL_DATA_SIZE, &count, &data) || count < 1 ||
+		!h2_cache_block(level, data + 8, 0x10, &count, &campaign) || count < 1)
+	{
+		return NONE;
+	}
+	return h2_cache_reference(level, campaign + 8);
+}
+
 H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *menu, short index, struct h2_menu_file_screen *screen,
 	boolean multiplayer)
 {
@@ -1133,24 +1170,32 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 			continue;
 		}
 		words[0] = 0;
-		if (multiplayer)
 		{
 			long picture = NONE;
 
-			sort_orders[screen->item_count - first_item] = 0;
-
-			h2m_multiplayer_level(level, words, sizeof(words), screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION, &picture,
-				&sort_orders[screen->item_count - first_item]);
-			/* (its picture - its level data's bitmap, the map's own -: in
-			place of the screen's unknown map's, while it is focused) */
+			if (multiplayer)
+			{
+				sort_orders[screen->item_count - first_item] = 0;
+				h2m_multiplayer_level(level, words, sizeof(words), screen->descriptions[screen->item_count], H2_MENU_DESCRIPTION, &picture,
+					&sort_orders[screen->item_count - first_item]);
+			}
+			else
+				picture = h2m_campaign_level_picture(level);
+			/* (its picture - its level data's bitmap, the map's own, a
+			campaign level's map shot -: in place of the screen's
+			placeholder - the map select's unknown map, the level select's
+			load_level -, while it is focused) */
 			if (picture != NONE && menu->bitmap_count < H2_MENU_MAXIMUM_BITMAPS)
 			{
 				long b;
 
 				for (b = 0; b < menu->bitmap_count; b++)
 				{
-					if (menu->bitmaps[b].owner == index && strstr(menu->bitmaps[b].tag, "unknown_map"))
+					if (menu->bitmaps[b].owner == index &&
+						strstr(menu->bitmaps[b].tag, multiplayer ? "unknown_map" : "load_level_load_level"))
+					{
 						break;
+					}
 				}
 				if (b < menu->bitmap_count)
 				{
@@ -1165,7 +1210,7 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 					{
 						/* (its item's by its id once the items are in order) */
 						bitmap->unused = 1;
-						snprintf(bitmap->tag_other, sizeof(bitmap->tag_other), "%s", names[l]);
+						snprintf(bitmap->tag_other, sizeof(bitmap->tag_other), "%s", multiplayer ? names[l] : h2_cache_scenario_path(level));
 						menu->bitmap_count++;
 					}
 					h2m.fresh = FALSE;
@@ -1216,18 +1261,18 @@ H2_ALIGN static void h2m_level_items(struct build *build, struct h2_menu_file *m
 				memcpy(screen->descriptions[k - 1], description, sizeof(description));
 			}
 		}
-		/* (the pictures to their items, as they now are) */
-		for (l = 0; l < menu->bitmap_count; l++)
-		{
-			struct h2_menu_file_bitmap *bitmap = &menu->bitmaps[l];
+	}
+	/* (the pictures to their items, as they now are) */
+	for (l = 0; l < menu->bitmap_count; l++)
+	{
+		struct h2_menu_file_bitmap *bitmap = &menu->bitmaps[l];
 
-			if (bitmap->owner != index || !bitmap->unused || !bitmap->tag_other[0])
-				continue;
-			for (k = first_item; k < screen->item_count && strcmp(screen->item_ids[k], bitmap->tag_other); k++)
-				;
-			bitmap->unused = (short)(k < screen->item_count ? k + 1 : 0);
-			bitmap->tag_other[0] = 0;
-		}
+		if (bitmap->owner != index || !bitmap->unused || !bitmap->tag_other[0])
+			continue;
+		for (k = first_item; k < screen->item_count && strcmp(screen->item_ids[k], bitmap->tag_other); k++)
+			;
+		bitmap->unused = (short)(k < screen->item_count ? k + 1 : 0);
+		bitmap->tag_other[0] = 0;
 	}
 }
 
@@ -1298,6 +1343,50 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 	if ((p = h2_cache_at(cache, t.address, 4)) != NULL && !(read32(p) & 4) && (p = h2_cache_at(cache, t.address + H2M_WGIT_HEADER, 4)))
 		h2m_words(cache, first, strings, read32(p), NULL, screen->header, sizeof(screen->header));
 	h2m_buttons(cache, t.address, screen->buttons, sizeof(screen->buttons));
+	/* (its first pane's buttons: words, bounds and bitmap images - each
+	image 0 unfocused, 1 focused where the bitmap has it) */
+	screen->tab_count = 0;
+	/* (not the virtual keyboard's: its keys, below) */
+	if (index != H2_MENU_SCREEN_KEYBOARD && h2_cache_block(cache, panes + H2M_PANE_BUTTONS, H2M_BUTTON_SIZE, &count, &blocks))
+	{
+		for (k = 0; k < count && screen->tab_count < H2_MENU_MAXIMUM_TABS; k++)
+		{
+			unsigned char const *b = h2_cache_at(cache, blocks + H2M_BUTTON_SIZE * (unsigned long)k, H2M_BUTTON_SIZE);
+			struct h2_menu_file_tab *tab = &screen->tabs[screen->tab_count];
+			long tag = h2_cache_reference(cache, blocks + H2M_BUTTON_SIZE * (unsigned long)k + 0x24);
+			int j, image;
+
+			if (!b)
+				continue;
+			memset(tab, 0, sizeof(*tab));
+			for (j = 0; j < 4; j++)
+				tab->bounds[j] = read16(b + 0x1C + 2 * j);
+			tab->offset[0] = read16(b + 0x2C);
+			tab->offset[1] = read16(b + 0x2E);
+			tab->font = fonts ? h2m_font(build, menu, fonts, read16(b + 0xA)) : 0xFF;
+			h2m_words(cache, first, strings, read32(b + 0x30), NULL, tab->words, sizeof(tab->words));
+			for (image = 0; image < 2; image++)
+			{
+				struct h2_menu_file_bitmap *bitmap = &menu->bitmaps[menu->bitmap_count];
+
+				tab->bitmap[image] = NONE;
+				if (tag == NONE || menu->bitmap_count >= H2_MENU_MAXIMUM_BITMAPS)
+					continue;
+				memset(bitmap, 0, sizeof(*bitmap));
+				bitmap->owner = H2_MENU_OWNER_NONE;
+				bitmap->animation = NONE;
+				bitmap->frame = (short)image;
+				if (h2m_image(build, tag, (short)image, bitmap->tag, sizeof(bitmap->tag), &bitmap->width, &bitmap->height,
+					&bitmap->canvas_width, &bitmap->canvas_height) != NONE)
+				{
+					tab->bitmap[image] = (short)menu->bitmap_count++;
+				}
+			}
+			if (tab->bitmap[1] == NONE)
+				tab->bitmap[1] = tab->bitmap[0];
+			screen->tab_count++;
+		}
+	}
 	if (h2_cache_block(cache, panes + H2M_PANE_BITMAPS, H2M_BITMAP_SIZE, &count, &blocks))
 		h2m_bitmaps(build, menu, blocks, count, (unsigned char)index);
 	if (h2_cache_block(cache, panes + H2M_PANE_TEXTS, H2M_TEXT_SIZE, &count, &blocks))
@@ -1348,6 +1437,17 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 	}
 	screen->list_skin = NONE;
 	screen->list_animation = NONE;
+	screen->player_skin = NONE;
+	if (h2_cache_block(cache, panes + H2M_PANE_PLAYERS, H2M_PLAYERS_SIZE, &count, &blocks) && count > 0 &&
+		(p = h2_cache_at(cache, blocks, H2M_PLAYERS_SIZE)) != NULL)
+	{
+		screen->player_skin = (short)h2m_skin_tag(build, menu, fonts, h2_cache_reference(cache, blocks + 4));
+		screen->player_x = read16(p + 0xC);
+		screen->player_y = read16(p + 0xE);
+		screen->player_step = read16(p + 0x14);
+		platform_log("h2 menu: %s: its player list skin %d at %d %d, rows %d apart", screen->name, screen->player_skin,
+			screen->player_x, screen->player_y, screen->player_step);
+	}
 	if (h2_cache_block(cache, panes + H2M_PANE_LISTS, H2M_LIST_SIZE, &count, &blocks) && count > 0 &&
 		(p = h2_cache_at(cache, blocks, H2M_LIST_SIZE)) != NULL)
 	{
@@ -1497,6 +1597,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_KEYBOARD);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_ERROR);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_BROWSER);
+	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_START);
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
 	{

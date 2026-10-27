@@ -1799,6 +1799,14 @@ void render_model(
 		}
 		SET_FLAG(model_parameters.geometry_flags, _rasterizer_geometry_atmospheric_fog_but_no_planar_fog_bit, TEST_FLAG(flags, _render_model_no_planar_fog_bit));
 		SET_FLAG(model_parameters.geometry_flags, _rasterizer_geometry_first_person_bit, TEST_FLAG(flags, _render_model_first_person_bit));
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 PRT model with its vertices' own transfer (model
+		flags 0x40000000, h2_level.c): bit 30 - rasterizer_xbox_models.c
+		gives its vertex shader the lighting in the model's frame, nv2a_vsh.c
+		lights each vertex by its transfer */
+		if (model->flags & 0x40000000UL)
+			model_parameters.geometry_flags |= 0x40000000UL;
+#endif
 
 		if (TEST_FLAG(flags, _render_model_shadow_bit))
 		{
