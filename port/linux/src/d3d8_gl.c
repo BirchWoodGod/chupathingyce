@@ -4343,7 +4343,12 @@ extern char halo_screenshot_name[64];
 
 #ifndef HALO_NOT_DESKTOP
 /* (the port's sys/stat.h is the guest's, without it) */
+#ifndef _WIN32
 extern int mkdir(const char *path, unsigned int mode);
+#else
+#define mkdir(path, mode) _mkdir(path)
+#define localtime_r(now, local) (localtime_s((local), (now)) ? NULL : (local))
+#endif
 static volatile int screenshot_key_pending;
 #define screenshot_key_wanted() (screenshot_key_pending)
 

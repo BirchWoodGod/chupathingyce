@@ -10,7 +10,9 @@
 #include "map_loaders.h"
 #include "h2_level.h"
 
+#ifndef _WIN32
 #include <dirent.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -188,6 +190,45 @@ LOADER_ALIGN struct map_loader const *map_loader_for_file(char const *path, stru
 	return loader;
 }
 
+#ifdef _WIN32
+/* (the windows build: FindFirstFileA, as there is no dirent.h) */
+LOADER_ALIGN long map_loaders_list(char const *directory,
+	void (*found)(struct map_loader_entry const *entry, char const *path, void *context), void *context)
+{
+	char pattern[1024];
+	WIN32_FIND_DATAA data;
+	HANDLE find;
+	long count = 0;
+
+	if (snprintf(pattern, sizeof(pattern), "%s*.map", directory) >= (int)sizeof(pattern))
+		return 0;
+	find = FindFirstFileA(pattern, &data);
+	if (find == INVALID_HANDLE_VALUE)
+		return 0;
+	do
+	{
+		char path[1024];
+		struct map_loader_entry entry;
+		char const *name = data.cFileName;
+
+		if (!strcmp(name, "shared.map") || !strcmp(name, "single_player_shared.map") ||
+			!strcmp(name, "mainmenu.map") || !strcmp(name, "campaign.map"))
+		{
+			continue;
+		}
+		if (snprintf(path, sizeof(path), "%s%s", directory, name) >= (int)sizeof(path))
+			continue;
+		if (map_loader_for_file(path, &entry))
+		{
+			if (found)
+				found(&entry, path, context);
+			count++;
+		}
+	} while (FindNextFileA(find, &data));
+	CloseHandle(find);
+	return count;
+}
+#else
 LOADER_ALIGN long map_loaders_list(char const *directory,
 	void (*found)(struct map_loader_entry const *entry, char const *path, void *context), void *context)
 {
@@ -222,6 +263,7 @@ LOADER_ALIGN long map_loaders_list(char const *directory,
 	closedir(dir);
 	return count;
 }
+#endif
 
 LOADER_ALIGN boolean map_loaders_resolve(char const *maps_directory, char const *name, char *path, long path_size,
 	char *why, long why_size)

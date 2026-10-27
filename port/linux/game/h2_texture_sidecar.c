@@ -19,7 +19,12 @@ use (h2_texture_sidecar.h); h2_level.c makes it.
 #include <zlib.h>
 
 void platform_log(const char *format, ...);
+#ifndef _WIN32
 void SwitchToThread(void);
+#else
+/* (the guest's, stdcall, under halo_windows_api_names.h's name) */
+int __stdcall SwitchToThread(void);
+#endif
 
 /* ---------- constants */
 
