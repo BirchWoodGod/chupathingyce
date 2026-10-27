@@ -3923,6 +3923,39 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				goto transparent_done;
 			}
 		}
+		/* (two_add_clouds - Halo 2's add_clouds_simple_transparent pass:
+		its cloud map times its mask, doubled, added (an Elite's jetpack
+		exhaust, the reentry fire, smoke and steam cards); drawn as the
+		cloud map alone it was a whole square of noise. The cloud map's
+		scroll its own. HALO_H2_CLOUDS_OLD: the cloud map) */
+		if (strstr(template_name, "\\transparent\\two_add_clouds") && !getenv("HALO_H2_CLOUDS_OLD"))
+		{
+			long definition_count, bitmap_count;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) && bitmap_count >= 2)
+			{
+				long cloud = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps));
+				long mask = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC));
+				long cloud_made = cloud != NONE ? bitmap_for(build, cloud) : NONE;
+				long mask_made = mask != NONE ? bitmap_for(build, mask) : NONE;
+
+				if (cloud_made != NONE && mask_made != NONE)
+				{
+					s->bitmap = cloud_made;
+					s->sky_bitmap2 = mask_made;
+					s->sky_kind = _sky_kind_add_two_double;
+					s->group = 'schi';
+					s->blend = 3;
+					shader_map_animation(build, t.address, &s->scroll_u, &s->scroll_v, &s->map_scale[0], &s->map_scale[1]);
+					/* (the Ghost's vents - by its boost, as below) */
+					if (strstr(h2_cache_tag_name(build->cache, tag), "\\ghost\\shaders\\plasma_vent") && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
+						s->fade_source = 3;
+					goto transparent_done;
+				}
+			}
+		}
 		/* (two_add_detail_masked - the Forerunner holo panels and elevator
 		controls: the base map times twice its double-multiply detail (the
 		static noise, at its own scale - the third vertex constant), added;
