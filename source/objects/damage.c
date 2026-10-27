@@ -3095,3 +3095,14 @@ void damage_kill_object_for_player(
 	object_cause_damage(&damage, object_index, NONE, NONE, NONE, NULL);
 }
 #endif
+
+#ifdef HALO_LINUX
+/* port: (tests: main.c's @bipedregion) a region destroyed as its damage
+would destroy it */
+void object_destroy_region_test(
+	long object_index,
+	short region_index)
+{
+	object_destroy_region(object_index, region_index);
+}
+#endif

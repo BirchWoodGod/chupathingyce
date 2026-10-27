@@ -2224,6 +2224,84 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 	}
 }
 
+/* a character's colours for its variant: its Halo 2 biped's change
+colours (object 0xAC, 0x10 each: initial permutations at 0, 0x20 each -
+weight, lower and upper colour, the variant's name) whose permutations
+name the variant (else those naming none), one at random by weight, a
+colour between its bounds - an Elite major's red, a Jackal major's
+orange. Halo 2's primary and secondary colours are this engine's C and D,
+as h2_biped.c writes the bipeds' change colours and objects.c picks them
+for a placement's variant (this, for a variant chosen after the object is
+made: an AI's character's) */
+H2_ALIGN static void variant_change_colours(struct object_datum *object, short biped, char const *variant)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	long tag, count, i;
+	unsigned long colours;
+	struct h2_cache_tag t;
+
+	if (!cache || getenv("HALO_H2_NO_VARIANT_COLOURS") || (tag = h2_bipeds_made_from(cache, biped)) == NONE || !h2_cache_tag_get(cache, tag, &t) ||
+		!h2_cache_block(cache, t.address + 0xAC, 0x10, &count, &colours) || count < 1)
+	{
+		return;
+	}
+	for (i = 0; i < count && i < 2; i++)
+	{
+		short slot = i == 0 ? _object_change_color_c : _object_change_color_d;
+
+		long permutation_count, k, pass;
+		unsigned long permutations;
+		float total = 0.0f, pick;
+
+		if (!h2_cache_block(cache, colours + 0x10 * (unsigned long)i, 0x20, &permutation_count, &permutations) || permutation_count < 1)
+			continue;
+		/* (those naming the variant; else those naming none) */
+		for (pass = 0; pass < 2 && total <= 0.0f; pass++)
+		{
+			for (k = 0; k < permutation_count; k++)
+			{
+				char name[64];
+				float weight = readf(cache, permutations + 0x20 * (unsigned long)k);
+
+				h2_cache_string(cache, h2_cache_read32(cache, permutations + 0x20 * (unsigned long)k + 0x1C), name, sizeof(name));
+				if (pass == 0 ? !strcmp(name, variant) : !name[0])
+					total += weight > 0.0f ? weight : 1.0f;
+			}
+			if (total > 0.0f)
+				break;
+		}
+		if (total <= 0.0f)
+			continue;
+		pick = real_random_range(0.0f, total);
+		for (k = 0; k < permutation_count; k++)
+		{
+			char name[64];
+			unsigned long at = permutations + 0x20 * (unsigned long)k;
+			float weight = readf(cache, at), a;
+
+			h2_cache_string(cache, h2_cache_read32(cache, at + 0x1C), name, sizeof(name));
+			if (pass == 0 ? strcmp(name, variant) : name[0] != 0)
+				continue;
+			weight = weight > 0.0f ? weight : 1.0f;
+			if (pick > weight && k + 1 < permutation_count)
+			{
+				pick -= weight;
+				continue;
+			}
+			a = real_random_range(0.0f, 1.0f);
+			object->object.base_change_colors[slot].red = readf(cache, at + 4) + a * (readf(cache, at + 0x10) - readf(cache, at + 4));
+			object->object.base_change_colors[slot].green = readf(cache, at + 8) + a * (readf(cache, at + 0x14) - readf(cache, at + 8));
+			object->object.base_change_colors[slot].blue = readf(cache, at + 0xC) + a * (readf(cache, at + 0x18) - readf(cache, at + 0xC));
+			/* (and what is drawn: objects.c makes it from the base colours
+			once, when the object is made - a variant shown since) */
+			object->object.outgoing_change_colors[slot].red = PIN(object->object.base_change_colors[slot].red, 0.0f, 1.0f);
+			object->object.outgoing_change_colors[slot].green = PIN(object->object.base_change_colors[slot].green, 0.0f, 1.0f);
+			object->object.outgoing_change_colors[slot].blue = PIN(object->object.base_change_colors[slot].blue, 0.0f, 1.0f);
+			break;
+		}
+	}
+}
+
 /* (objects.c, an object made: its regions' permutations chosen) a
 character's variant: the one its placement names (variant_number, the
 variant's index + 1), else one of its defaults */
@@ -2255,11 +2333,79 @@ H2_ALIGN void h2_ai_object_variant(
 
 			object->object.region_permutations[v->regions[r].region] = (byte)v->regions[r].choices[k];
 		}
+		/* (not the players' Spartan and Elite: their colours the players') */
+		if (b >= H2_BIPED_FIRST_CAMPAIGN)
+		{
+			object->object.variant_number = (short)(chosen + 1);
+			variant_change_colours(object, b, v->name);
+		}
 		rt_variants_applied++;
 	}
 }
 
 /* (object_set_variant <object> <string_id>) */
+H2_ALIGN static short variant_find(long object_index, char const *name);
+
+/* a placed actor's unit shows one of its Halo 2 character's variants
+(the character's variants block, 0x2C, 0xC each: the variant's name -
+an Elite major's major_scl or major_dog, its rank's armour -; else its
+parent's, up the chain), at random; its actor variant's tag names the
+character (h2_ai_tag_describe: "h2\\ai\\<character> <weapon> <n>") */
+H2_ALIGN static void character_variant_apply(struct actor_datum const *actor)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	char character[96];
+	char const *name;
+	long tag = NONE, i, guard;
+
+	if (!cache || actor->meta.unit_index == NONE || actor->meta.variant_definition_index == NONE || getenv("HALO_H2_NO_CHARACTER_VARIANTS"))
+		return;
+	name = tag_get_name(actor->meta.variant_definition_index);
+	if (strncmp(name, "h2\\ai\\", 6))
+		return;
+	snprintf(character, sizeof(character), "%s", name + 6);
+	if (strchr(character, ' '))
+		*strchr(character, ' ') = '\0';
+	for (i = 0; i < h2_cache_tag_count(cache) && tag == NONE; i++)
+	{
+		struct h2_cache_tag t;
+		char const *n;
+		size_t a, b;
+
+		if (!h2_cache_tag_get(cache, i, &t) || t.group_tag != 'char')
+			continue;
+		n = h2_cache_tag_name(cache, i);
+		a = strlen(n), b = strlen(character);
+		if (a > b && n[a - b - 1] == '\\' && !strcmp(n + a - b, character))
+			tag = i;
+	}
+	for (guard = 0; tag != NONE && guard < MAXIMUM_INHERITANCE; guard++)
+	{
+		struct h2_cache_tag t;
+		long count;
+		unsigned long variants;
+
+		if (!h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'char')
+			return;
+		if (h2_cache_block(cache, t.address + 0x2C, 0xC, &count, &variants) && count > 0)
+		{
+			char text[64];
+			short number;
+
+			i = count == 1 ? 0 : random_range(0, (short)MIN(count, 32000));
+			if (h2_cache_string(cache, h2_cache_read32(cache, variants + 0xC * (unsigned long)i), text, sizeof(text)) &&
+				(number = variant_find(actor->meta.unit_index, text)) != NONE)
+			{
+				h2_ai_object_variant(actor->meta.unit_index, number);
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: %s shows variant %s", h2_cache_tag_name(cache, tag), text);
+			}
+			return;
+		}
+		tag = h2_cache_reference(cache, t.address + H2C_PARENT);
+	}
+}
+
 H2_ALIGN static short variant_find(long object_index, char const *name)
 {
 	struct object_datum *object = object_get(object_index);
@@ -3341,6 +3487,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		placed++;
 		if (actor->meta.unit_index == NONE)
 			continue;
+		character_variant_apply(actor);
 		object_get_origin(actor->meta.unit_index, &origin);
 		for (k = 0; k < s->location_count; k++)
 		{
@@ -4545,6 +4692,19 @@ H2_ALIGN static void unit_set_emotional_state_evaluate(short function_index, lon
 		h2_cinematics_emotion(a[0], (char const *)a[1], argument_real(a[2]), (long)(short)a[3]);
 	hs_return(thread_index, 0);
 	(void)function_index;
+}
+
+/* (tests: @bipedvariant) a character shows the variant so named; FALSE if
+its model has none */
+H2_ALIGN boolean h2_ai_object_variant_named(
+	long object_index,
+	char const *name)
+{
+	short variant = object_index != NONE && object_try_and_get(object_index) ? variant_find(object_index, name) : NONE;
+
+	if (variant != NONE)
+		h2_ai_object_variant(object_index, variant);
+	return variant != NONE;
 }
 
 /* (object_set_variant <object> <string_id>): a character shows that
