@@ -2400,7 +2400,7 @@ static void h2_menu_browser_fill(unsigned long now)
 	h2_menu_browser.listed = count;
 	if (!count)
 	{
-		snprintf(screen->items[0], H2_MENU_WORDS, "%s", "NO HALO 2 GAMES FOUND (Y TO REFRESH)");
+		snprintf(screen->items[0], H2_MENU_WORDS, "%s", "NO HALO 2 GAMES FOUND");
 		snprintf(screen->item_ids[0], sizeof(screen->item_ids[0]), "%s", "none");
 		screen->descriptions[0][0] = 0;
 		count = 1;
