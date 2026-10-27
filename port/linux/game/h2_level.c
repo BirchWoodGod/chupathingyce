@@ -4141,6 +4141,36 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 			}
 		}
+		/* (a vehicle's lit dash - the Ghost's, Wraith's and Spectre's dashes,
+		the Wraith's glow, a headlight: its self_illum_color animated by
+		driver_seat_power, black empty, white driven (one of its postprocess
+		definition's animated parameters - 0x3C, 0x14 each, the input's name
+		first): lit only while it is driven - faded by the vehicle's A out,
+		which the stand-ins' first function passes their driver's seat power
+		to (h2_vehicles.c); drawn always it glowed on every empty vehicle) */
+		if (s->bitmap != NONE && strstr(template_name, "\\transparent\\") && !s->fade_source && !getenv("HALO_H2_DASH_ALWAYS"))
+		{
+			long definition_count, animated_count, k3;
+			unsigned long definitions, animated;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 0x3C, 0x14, &animated_count, &animated))
+			{
+				for (k3 = 0; k3 < animated_count; k3++)
+				{
+					char input[32] = "";
+
+					h2_cache_string(build->cache, h2_cache_read32(build->cache, animated + 0x14 * k3), input, sizeof(input));
+					if (!strcmp(input, "driver_seat_power"))
+					{
+						s->fade_source = 1;
+						if (getenv("HALO_H2_DEBUG"))
+							platform_log("h2 level: %s: lit by its vehicle's driver (A out)", h2_cache_tag_name(build->cache, tag));
+						break;
+					}
+				}
+			}
+		}
 		/* (two_alpha_env_detail - Halo 2's default_transparent_detail pass:
 		its alpha_blend_map times 2x its detail times alpha_blend_color, over
 		what is behind by the map's alpha times alpha_blend_opacity (the
