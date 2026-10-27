@@ -1109,7 +1109,9 @@ real weapon_h2_meter_value(
 	switch (mode)
 	{
 	case _weapon_function_heat:
-		return PIN(weapon->weapon.heat, 0.0f, 1.0f);
+		/* (Halo 2's heat gauges show what is left: whole when cool - the
+		Xbox's 04a plasma rifle's violet band at rest -, emptied by heat) */
+		return PIN(1.0f - weapon->weapon.heat, 0.0f, 1.0f);
 	case _weapon_function_primary_ammunition:
 		if (weapon_definition->weapon.magazines.count > 0)
 		{

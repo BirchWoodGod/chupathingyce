@@ -202,6 +202,7 @@ reconnects a light it believes disconnected (the assertion at 0x4F9) */
 #include "structures/structure_vector_tests.h"
 #include "structures/structure_visibility.h"
 #include "tag_files/tag_groups.h"
+#include "models/model_definitions.h"
 #include "units/units.h"
 #ifdef HALO_LINUX
 #include <stdlib.h>
@@ -3336,6 +3337,39 @@ void lights_prepare_for_object_static(
 					lighting->distant_lights[k].color.n[c] = PIN(colours[k][c] * gain, 0.0f, 1.0f);
 					lighting->distant_lights[k].direction.n[c] = directions[k][c];
 				}
+			}
+			lighting->shadow_vector = lighting->distant_lights[0].direction;
+			lighting->shadow_color.red = lighting->shadow_color.green = lighting->shadow_color.blue = 1.0f;
+			lighting->reflection_tint_color.alpha = 1.0f;
+			lighting->reflection_tint_color.red = lighting->reflection_tint_color.green = lighting->reflection_tint_color.blue = 1.0f;
+			return;
+		}
+	}
+#endif
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 PRT object (its model flagged by h2_level.c - the
+	Scarab, the flywheels, the windmill): lit by its BSP's lighting
+	environment, Halo 2's spherical harmonics as the BSP's default lighting
+	(h2_lighting_prt_environment), times HALO_H2_PRT_LIGHT_GAIN */
+	{
+		struct object_definition const *definition = object_definition_get(object->definition_index);
+		struct structure_bsp *bsp = global_structure_bsp_get();
+
+		if (definition->object.model.index != NONE && bsp && h2_lighting_overbright() &&
+			(model_definition_get(definition->object.model.index)->flags & 0x80000000UL))
+		{
+			static float gain = -1.0f;
+			int k, c;
+
+			if (gain < 0.0f)
+				gain = getenv("HALO_H2_PRT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_PRT_LIGHT_GAIN")) : 1.0f;
+			*lighting = bsp->default_lighting;
+			lighting->distant_light_count = 2;
+			for (c = 0; c < 3; c++)
+			{
+				lighting->ambient_color.n[c] = PIN(lighting->ambient_color.n[c] * gain, 0.0f, 1.0f);
+				for (k = 0; k < 2; k++)
+					lighting->distant_lights[k].color.n[c] = PIN(lighting->distant_lights[k].color.n[c] * gain, 0.0f, 1.0f);
 			}
 			lighting->shadow_vector = lighting->distant_lights[0].direction;
 			lighting->shadow_color.red = lighting->shadow_color.green = lighting->shadow_color.blue = 1.0f;
