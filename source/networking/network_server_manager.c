@@ -4427,7 +4427,31 @@ void network_game_server_change_map_name(
 	for the Xbox levels */
 	server->game.map.version = (long)custom_edition_maps_network_identity(server->game.map.name);
 	network_game_server_test_hostile_map(server);
-	/* port: a Halo 2 level: the machines that cannot play it let go */
+	/* port: a Halo 2 level: on the Vitas' wire (a server made for everyone
+	before its map was chosen, the crossplay wire, carries no level identity:
+	moved, its other machines told to join again), and the machines that
+	cannot play it let go */
+	{
+		boolean custom_edition_maps_h2_level(char const *level_name);
+
+		if (custom_edition_maps_h2_level(server->game.map.name) && network_wire_crossplay())
+		{
+			long index;
+
+			for (index = 0; index < MAXIMUM_NETWORK_MACHINE_COUNT; index++)
+			{
+				struct network_game_server_client_machine *machine = &server->client_machines[index];
+
+				if (network_game_server_client_machine_is_joined_to_game(server, machine) &&
+					!network_game_server_client_machine_is_local(server, machine))
+				{
+					network_game_server_refuse_late_joiner(server, machine, _rejection_code_game_is_closed);
+				}
+			}
+			network_wire_choose(0, 0, network_wire_host_audience() == NETWORK_AUDIENCE_VITAS ? "hosting a Halo 2 level for Vitas" :
+				"hosting a Halo 2 level for Vitas and Vita PC");
+		}
+	}
 	network_game_server_halo2_drop_outsiders(server);
 #endif
 
