@@ -980,6 +980,8 @@ static long network_game_server_kicked_address_next;
 added no player this long after holds the lobby's countdown (a machine's
 player is asked for as it joins) */
 static unsigned long network_game_server_client_machine_join_times[MAXIMUM_NETWORK_MACHINE_COUNT];
+/* (port) ... and when each said it had precached the game's level (0 not yet) */
+static unsigned long network_game_server_client_machine_precache_times[MAXIMUM_NETWORK_MACHINE_COUNT];
 enum
 {
 	NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT = 15 * MILLISECONDS_PER_SECOND,
@@ -1004,10 +1006,18 @@ static unsigned long network_game_server_playerless_timeout(
 #ifdef HALO_LINUX
 	boolean custom_edition_maps_h2_level(char const *level_name);
 
-	if (!TEST_FLAG(machine->flags, _network_client_machine_precached_bit) &&
-		custom_edition_maps_h2_level(server->game.map.name))
+	if (custom_edition_maps_h2_level(server->game.map.name) && VALID_INDEX(machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
 	{
-		return NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT;
+		unsigned long joined = network_game_server_client_machine_join_times[machine->machine_index];
+		unsigned long precached = network_game_server_client_machine_precache_times[machine->machine_index];
+
+		if (!TEST_FLAG(machine->flags, _network_client_machine_precached_bit))
+			return NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT;
+		/* (made since: the Xbox's time for its player from then - its level
+		made, then loaded, on a loaded machine -, no more than the building
+		one's in all) */
+		if (precached && precached - joined < NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT)
+			return MIN(precached - joined + NETWORK_GAME_SERVER_PLAYERLESS_MACHINE_TIMEOUT, NETWORK_GAME_SERVER_H2_BUILDING_MACHINE_TIMEOUT);
 	}
 #else
 	(void)server;
@@ -2449,7 +2459,16 @@ void network_game_server_client_machine_is_precached(
 	char const *multiplayer_map_name = main_get_multiplayer_map_name();
 
 	if (!csstrcmp(multiplayer_map_name, map_name))
+	{
+#ifdef HALO_LINUX
+		if (!TEST_FLAG(client_machine->flags, _network_client_machine_precached_bit) &&
+			VALID_INDEX(client_machine->machine_index, MAXIMUM_NETWORK_MACHINE_COUNT))
+		{
+			network_game_server_client_machine_precache_times[client_machine->machine_index] = system_milliseconds();
+		}
+#endif
 		SET_FLAG(client_machine->flags, _network_client_machine_precached_bit, TRUE);
+	}
 
 	return;
 }
@@ -2660,6 +2679,7 @@ boolean network_game_server_accept_client_machine_into_game(
 				csmemset(&network_game_server_datagram_sources[machine_index], 0,
 					sizeof(network_game_server_datagram_sources[machine_index]));
 				network_game_server_client_machine_join_times[machine_index] = system_milliseconds();
+				network_game_server_client_machine_precache_times[machine_index] = 0;
 			}
 			else
 			{
