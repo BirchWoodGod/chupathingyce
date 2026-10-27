@@ -33,7 +33,7 @@ enum
 	H2_MENU_MAXIMUM_BITMAPS = 512,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
-	H2_MENU_MAXIMUM_FONTS = 5,
+	H2_MENU_MAXIMUM_FONTS = 8,
 	H2_MENU_MAXIMUM_ANIMATIONS = 8,
 	/* the shared UI globals' element animations (wigl 0x120) and their keyframes */
 	H2_MENU_MAXIMUM_MOTIONS = 64,

@@ -1104,6 +1104,8 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 	}
 }
 
+static char const *h2_menu_browser_column(long item, long column);
+
 static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, unsigned long now, real seconds)
 {
 	/* (a game shell screen whose top would reach into the frame's top bar
@@ -1379,6 +1381,27 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 
 				if (t->owner != skin_owner)
 					continue;
+				/* (the game browser's: its columns - name, map, game type,
+				players -, the skin's texts left to right) */
+				if (index == H2_MENU_SCREEN_BROWSER)
+				{
+					long column = 0, j;
+					char const *words;
+
+					for (j = 0; j < k; j++)
+					{
+						if (f->texts[j].owner == skin_owner)
+							column++;
+					}
+					if ((words = h2_menu_browser_column(item, column)) != NULL)
+					{
+						struct h2_menu_file_text shown = *t;
+
+						shown.color[0] = 1.0f;
+						h2_menu_draw_text(frame, &shown, words, x, y, alpha);
+					}
+					continue;
+				}
 				if (k != first_text && first_text != NONE && MIN(t->bounds[1], t->bounds[3]) >
 					MIN(f->texts[first_text].bounds[1], f->texts[first_text].bounds[3]) + 200)
 				{
@@ -2389,6 +2412,29 @@ static void h2_menu_browser_fill(unsigned long now)
 		if (!strcmp(screen->item_ids[index], focused))
 			h2_menu.focus[H2_MENU_SCREEN_BROWSER] = index;
 	}
+}
+
+static char const *h2_menu_browser_column(long item, long column)
+{
+	static char players[16];
+	struct p2p_lobby_entry const *entry;
+
+	if (item < 0 || item >= h2_menu_browser.listed)
+		return column == 0 && item == 0 ? h2_menu.file->screens[H2_MENU_SCREEN_BROWSER].items[0] : NULL;
+	entry = &h2_menu_browser.entries[item];
+	switch (column)
+	{
+		case 0:
+			return entry->name;
+		case 1:
+			return entry->map;
+		case 2:
+			return !entry->compatible ? "can't join" : entry->locked ? "password" : entry->gametype;
+		case 4:
+			snprintf(players, sizeof(players), "%d/%d", entry->players, entry->maximum);
+			return players;
+	}
+	return NULL;
 }
 
 static void h2_menu_browser_open(void)
