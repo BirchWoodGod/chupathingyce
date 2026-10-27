@@ -15344,6 +15344,18 @@ H2_ALIGN boolean h2_level_build(
 	h2_build_heap_begin();
 	ok = h2_level_build_made(maps_directory, name, output_path, result);
 	h2_build_heap_end();
+#ifndef HALO_RELEASE
+	/* (tests, test builds) HALO_TEST_H2_BUILD_SECONDS: the build as slow as
+	a Vita's, which takes a minute and more - a joiner still making its
+	level as its host starts the game (run_netns_online_test.sh
+	h2latestart) */
+	if (getenv("HALO_TEST_H2_BUILD_SECONDS") && atol(getenv("HALO_TEST_H2_BUILD_SECONDS")) > 0)
+	{
+		platform_log("h2 level: %s: the build held %ld s more (HALO_TEST_H2_BUILD_SECONDS)", name,
+			atol(getenv("HALO_TEST_H2_BUILD_SECONDS")));
+		Sleep((DWORD)(atol(getenv("HALO_TEST_H2_BUILD_SECONDS")) * 1000));
+	}
+#endif
 	return ok;
 }
 
