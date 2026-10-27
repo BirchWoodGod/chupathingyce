@@ -534,6 +534,55 @@ short build_sprite_mesh_quads(
 	return (short)(most/3);
 }
 
+void build_sprite_quad(
+	struct build_sprite_data *data,
+	real_point3d const corners[4],
+	real_point2d const coordinates[4],
+	real_argb_color const *color)
+{
+	struct bitmap_group *bitmap_group = bitmap_group_get(data->bitmap_group_index);
+	struct bitmap_group_sequence *sequence;
+	struct bitmap_group_sprite *sprite;
+	struct bitmap_data *bitmap;
+	struct build_sprite_group *group;
+	short group_index, corner;
+	struct build_sprite_vertex *out;
+	pixel32 pixel;
+
+	if (TEST_FLAG(data->flags, _build_sprites_screen_space_bit) || bitmap_group->sequences.count < 1)
+		return;
+	sequence = TAG_BLOCK_GET_ELEMENT(&bitmap_group->sequences, 0, struct bitmap_group_sequence);
+	if (sequence->first_bitmap_index == NONE || sequence->sprites.count < 1)
+		return;
+	sprite = TAG_BLOCK_GET_ELEMENT(&sequence->sprites, 0, struct bitmap_group_sprite);
+	if (sprite->bitmap_index == NONE)
+		return;
+	bitmap = TAG_BLOCK_GET_ELEMENT(&bitmap_group->bitmaps, sprite->bitmap_index, struct bitmap_data);
+	group_index = build_sprite_get_group(data, bitmap);
+	if (group_index == NONE)
+		return;
+	group = &data->groups[group_index];
+	if (group->sprite_count + group->pad0A + 1 > data->maximum_sprite_count)
+		return;
+	pixel = real_argb_color_to_pixel32(color ? color : global_real_argb_white);
+	out = &((struct build_sprite_vertex *)group->vertices)[NUMBER_OF_VERTICES_PER_QUADRILATERAL*(group->sprite_count + group->pad0A)];
+	for (corner = 0; corner < NUMBER_OF_VERTICES_PER_QUADRILATERAL; corner++, out++)
+	{
+		real_point3d point;
+
+		matrix4x3_transform_point(&render.frustum.world_to_view, &corners[corner], &point);
+		out->point = point;
+		out->texture_coordinates.x = coordinates[corner].x;
+		out->texture_coordinates.y = coordinates[corner].y;
+		out->color = pixel;
+		data->centroid.x += point.x*0.25f;
+		data->centroid.y += point.y*0.25f;
+		data->centroid.z += point.z*0.25f;
+	}
+	group->sprite_count++;
+	data->sprite_count++;
+}
+
 void build_sprite_mesh(
 	struct build_sprite_data *data,
 	void const *mesh,

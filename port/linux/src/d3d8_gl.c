@@ -383,6 +383,20 @@ static struct
 	int uniform_count;
 } custom_program;
 
+/* (port/linux/game: Halo 2's distortion particles, the desktop's) the
+draws while it is set keep their translated vertex program but use the
+caller's fragment program (the translated programs' inputs xD0..xT3, tex0-3,
+texture_scale, and h2u: the caller's uniforms; h2u[0] is filled here with
+the viewport in the target's pixels, x y width height, as gl_FragCoord
+counts them). NULL: the translated fragment programs again */
+static struct
+{
+	const char *source, *compiled_source;
+	GLuint fragment;
+	float uniforms[8][4];
+	int uniform_count;
+} custom_fragment;
+
 /* ---------- render targets */
 
 struct render_target_entry
@@ -1235,6 +1249,18 @@ static void custom_program_set(const char *vertex_source, const char *fragment_s
 	custom_program.uniform_count = vec4_count;
 }
 
+static void custom_fragment_set(const char *source, const float *uniforms, int vec4_count)
+{
+	custom_fragment.source = source;
+	if (vec4_count > 7)
+		vec4_count = 7;
+	custom_fragment.uniform_count = source ? vec4_count + 1 : 0;
+	if (source && uniforms && vec4_count > 0)
+		memcpy(&custom_fragment.uniforms[1][0], uniforms, sizeof(float) * 4 * (size_t)vec4_count);
+}
+
+extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+
 /* (port/linux/game/h2_materials_render.c: set here, where there is GLSL
 to run - not on the Vita, nor in OpenGL ES) */
 extern void (*h2_materials_custom_program)(const char *vertex_source, const char *fragment_source,
@@ -1252,6 +1278,7 @@ HRESULT WINAPI Direct3D_CreateDevice(UINT adapter, D3DDEVTYPE device_type, void 
 	(void)behavior_flags;
 #ifndef HALO_ANDROID
 	h2_materials_custom_program = custom_program_set;
+	halo_custom_fragment_program = custom_fragment_set;
 #endif
 	if (!device.created)
 	{
@@ -2864,6 +2891,15 @@ static struct program_entry *prepare_draw(BOOL immediate)
 		}
 		entry = program_get(custom_program.vertex, custom_program.fragment);
 	}
+	else if (custom_fragment.source)
+	{
+		if (custom_fragment.compiled_source != custom_fragment.source)
+		{
+			custom_fragment.compiled_source = custom_fragment.source;
+			custom_fragment.fragment = compile_shader(GL_FRAGMENT_SHADER, custom_fragment.source, "custom fragment");
+		}
+		entry = program_get(vertex_shader_get(program, immediate), custom_fragment.fragment);
+	}
 	else
 		entry = program_get(vertex_shader_get(program, immediate), fragment_shader_get(&key));
 	if (!entry)
@@ -2927,6 +2963,14 @@ static struct program_entry *prepare_draw(BOOL immediate)
 
 	if (custom_program.vertex_source && entry->custom_uniforms >= 0 && custom_program.uniform_count > 0)
 		glUniform4fv(entry->custom_uniforms, custom_program.uniform_count, custom_program.uniforms);
+	else if (custom_fragment.source && entry->custom_uniforms >= 0)
+	{
+		custom_fragment.uniforms[0][0] = (float)target_pixel((float)device.viewport.X, 0);
+		custom_fragment.uniforms[0][1] = (float)target_pixel((float)device.viewport.Y, 1);
+		custom_fragment.uniforms[0][2] = (float)target_pixel((float)(device.viewport.X + device.viewport.Width), 0) - custom_fragment.uniforms[0][0];
+		custom_fragment.uniforms[0][3] = (float)target_pixel((float)(device.viewport.Y + device.viewport.Height), 1) - custom_fragment.uniforms[0][1];
+		glUniform4fv(entry->custom_uniforms, custom_fragment.uniform_count, &custom_fragment.uniforms[0][0]);
+	}
 
 	/* the state the other uniforms come from: most draws share it with the
 	draw before them, and so share its uniforms */

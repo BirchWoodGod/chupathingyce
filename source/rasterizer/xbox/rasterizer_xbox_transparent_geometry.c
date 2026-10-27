@@ -164,6 +164,82 @@ symbols in this file:
 #include "rasterizer/xbox/rasterizer_xbox_water.h"
 #include "rasterizer/xbox/shader_transparent_chicago_preprocessor.h"
 
+#ifdef HALO_LINUX
+#include <stdlib.h>
+/* (port) Halo 2's distortion particles (shader flag 13, the desktop's tier:
+h2_effects.c): the screen drawn before them (the active camouflage's copy,
+tex1) drawn again offset by their map's normal (tex0: its red and green
+about one half) times their distortion scale and alpha (v1's: the sprite's
+colour), blended by how much it moves - the heat haze over a plasma bolt,
+an explosion's shock wave. h2u[0] the viewport in the target's pixels
+(d3d8_gl.c's); h2u[1]: the offset's scale (a fraction of the view), whether
+the copy is upside down */
+extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+
+static char const distortion_fragment_source[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xB0;\n"
+	"in vec4 xB1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 h2u[2];\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 n = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"	vec2 d = n.rg * 2.0 - 1.0;\n"
+	"	float a = clamp(xD1.a, 0.0, 1.0);\n"
+	"	vec2 uv = (gl_FragCoord.xy - h2u[0].xy) / max(h2u[0].zw, vec2(1.0));\n"
+	"	vec2 o = d * h2u[1].x * a;\n"
+	"	if (h2u[1].y > 0.5) { uv.y = 1.0 - uv.y; o.y = -o.y; }\n"
+	"	vec3 c = texture(tex1, clamp(uv + o, vec2(0.002), vec2(0.998))).rgb;\n"
+	"	float m = clamp(n.a * 3.0, 0.0, 1.0) * a;\n"
+	"	if (h2u[1].z > 2.5) { fragment_color = vec4(n.rgb, 1.0); return; }\n"
+	"	if (h2u[1].z > 1.5) { fragment_color = vec4(texture(tex1, uv).rgb, 1.0); return; }\n"
+	"	if (h2u[1].z > 0.5) { fragment_color = vec4(1.0, 0.0, 0.0, 0.3 + 0.7 * m); return; }\n"
+	"	fragment_color = vec4(c, m);\n"
+	"}\n";
+
+/* (HALO_H2_DISTORTION: the offset's strength, a fraction of the view for
+each unit of Halo 2's distortion scale; HALO_H2_DISTORTION_FLIP=0/1 the
+copy's way up, tests) */
+static float halo_distortion_strength(void)
+{
+	static float strength = -1.0f;
+
+	if (strength < 0.0f)
+	{
+		char const *setting = getenv("HALO_H2_DISTORTION");
+
+		strength = setting ? (float)atof(setting) : 0.004f;
+		if (strength < 0.0f)
+			strength = 0.0f;
+	}
+	return strength;
+}
+
+static float halo_distortion_flip(void)
+{
+	static int flip = -1;
+
+	if (flip < 0)
+	{
+		char const *setting = getenv("HALO_H2_DISTORTION_FLIP");
+
+		flip = setting ? atoi(setting) != 0 : 1;
+	}
+	return (float)flip;
+}
+#endif
+
 /* ---------- constants */
 
 enum
@@ -1109,6 +1185,9 @@ void rasterizer_transparent_geometry_group_draw(
 {
 	boolean success = TRUE;
 	boolean draw_active_camouflage_groups2 = FALSE;
+#ifdef HALO_LINUX
+	int distortion = 0;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_transparent_geometry.c",
@@ -1494,6 +1573,18 @@ void rasterizer_transparent_geometry_group_draw(
 						rasterizer_set_model_lighting(group->lighting);
 				}
 
+#ifdef HALO_LINUX
+				/* (port) a Halo 2 distortion particle (shader flag 13, the
+				desktop's tier only: h2_effects.c): the screen drawn so far
+				copied first - it draws that copy offset by its map - or, with
+				no fragment program for it, not drawn */
+				distortion = 0;
+				if (group->shader && group->shader->base.type == _shader_type_effect &&
+					TEST_FLAG(((struct shader_effect_definition const *)group->shader)->flags, 13))
+				{
+					distortion = rasterizer_distortion_copy_screen() ? 1 : -1;
+				}
+#endif
 				if (TEST_FLAG(group->geometry_flags, _rasterizer_geometry_no_zbuffer_bit))
 				{
 					if (global_window_parameters.rasterizer_target == 0)
@@ -1518,6 +1609,10 @@ void rasterizer_transparent_geometry_group_draw(
 					pass < RASTERIZER_TRANSPARENT_GEOMETRY_MAXIMUM_PASSES;
 					pass++)
 				{
+#ifdef HALO_LINUX
+					if (distortion < 0)
+						break;
+#endif
 					if (TEST_FLAG(group->geometry_flags, _rasterizer_geometry_first_person_bit))
 					{
 						if (group->effect_type == _render_model_effect_type_active_camouflage)
@@ -1970,6 +2065,27 @@ void rasterizer_transparent_geometry_group_draw(
 									combiner_index++;
 								}
 								pixel_shader.combiner_count = combiner_index;
+#ifdef HALO_LINUX
+								if (distortion > 0)
+								{
+									float distortion_uniforms[1][4];
+									real scale;
+
+									csmemcpy(&scale, shader_effect->reserved_after_secondary_map_zsprite_radius_scale + 8, sizeof(scale));
+									rasterizer_distortion_set_texture(1);
+									/* (its stage read, as the device binds it) */
+									pixel_shader.texture_modes = PS_TEXTUREMODES(
+										PS_TEXTUREMODES_PROJECT2D,
+										PS_TEXTUREMODES_PROJECT2D,
+										PS_TEXTUREMODES_NONE,
+										PS_TEXTUREMODES_NONE);
+									distortion_uniforms[0][0] = (scale > 0.0f && scale < 100.0f ? scale : 5.0f)*halo_distortion_strength();
+									distortion_uniforms[0][1] = halo_distortion_flip();
+									distortion_uniforms[0][2] = getenv("HALO_H2_DISTORTION_DEBUG") ? (float)atoi(getenv("HALO_H2_DISTORTION_DEBUG")) : 0.0f;
+									distortion_uniforms[0][3] = 0.0f;
+									halo_custom_fragment_program(distortion_fragment_source, &distortion_uniforms[0][0], 1);
+								}
+#endif
 
 							}
 							break;
@@ -3701,6 +3817,10 @@ void rasterizer_transparent_geometry_group_draw(
 
 					rasterizer_set_pixel_shader(&pixel_shader);
 					rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+#ifdef HALO_LINUX
+					if (distortion > 0)
+						halo_custom_fragment_program(NULL, NULL, 0);
+#endif
 				}
 
 				if (TEST_FLAG(group->geometry_flags, _rasterizer_geometry_no_zbuffer_bit) &&
