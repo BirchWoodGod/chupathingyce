@@ -4425,10 +4425,9 @@ void network_game_server_change_map_name(
 	/* port: which copy of a custom map this is, for the players to compare
 	theirs with (port/linux/game/custom_edition_maps.c); 0, as January sent,
 	for the Xbox levels */
-	server->game.map.version = (long)custom_edition_maps_network_identity(server->game.map.name);
-	network_game_server_test_hostile_map(server);
 	/* port: a Halo 2 level: on the Vitas' wire (a server made for everyone
-	before its map was chosen, the crossplay wire, carries no level identity:
+	before its map was chosen, the crossplay wire, carries no level identity -
+	the identity below is the Vitas' wire's -:
 	moved, its other machines told to join again), and the machines that
 	cannot play it let go */
 	{
@@ -4452,6 +4451,8 @@ void network_game_server_change_map_name(
 				"hosting a Halo 2 level for Vitas and Vita PC");
 		}
 	}
+	server->game.map.version = (long)custom_edition_maps_network_identity(server->game.map.name);
+	network_game_server_test_hostile_map(server);
 	network_game_server_halo2_drop_outsiders(server);
 #endif
 

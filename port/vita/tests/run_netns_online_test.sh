@@ -256,7 +256,8 @@
 #            (HALO_TEST_OLD_111, HALO_TEST_OLD_110: skipped without) refused as
 #            too old (#0). browser: no MCC maps, browsing: the game's row HALO 2,
 #            greyed, never joined. wire: a host for everyone (the crossplay
-#            wire): this build with the MCC maps still joins and plays
+#            wire) moves its Halo 2 game to the Vitas' wire, listed there;
+#            this build with the MCC maps joins and plays
 #   hostfuzzh2  hostfuzzjoin on a Halo 2 level (HALO_TEST_H2_MAP, coagulation:
 #            Warthogs, Ghosts, Banshees; the player's MCC maps in
 #            HALO_TEST_DATA): the host's start at 75 s, once the joiner has
@@ -1628,6 +1629,14 @@ h2blockers)
 			HALO_NETWORK_TEST_SCORE=50 HALO_TEST_INPUT=bot:1 $host_extra
 		hp=$last_pid
 		code=
+		# (once the host's game is on its Halo 2 level: the network test's
+		# server is made on the menus' map, and its game moved to the Vitas'
+		# wire with the level - a joiner of before that joined another game)
+		for i in $(seq 1 90); do
+			grep -aq "network test: map $map" "$out/$h/run.log" 2>/dev/null && break
+			sleep 1
+		done
+		sleep 3
 		if [ $join_how = join-code ]; then
 			for i in $(seq 1 90); do
 				code=$(sed -n 's/.*others join with the code \([A-Z0-9]\{4\}-[A-Z0-9]\{4\}\).*/\1/p' "$out/$h/run.log" | head -1)
@@ -1636,8 +1645,6 @@ h2blockers)
 			done
 			[ -n "$code" ] || { fail "$blocker: the host never showed a code"; wait $hp; continue; }
 			join_how=join-code:$code
-		else
-			sleep 15
 		fi
 		seconds=$((${HALO_TEST_SECONDS:-100} - 15)) run_copy "$j" "$join_on" "$join_bin" "$cpu_b" HALO_NET_ONLINE=$host_online \
 			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=$join_how HALO_TEST_INPUT=bot:2 $join_extra
@@ -1670,10 +1677,14 @@ h2blockers)
 			grep -aq "network test: joining the public game" "$jl" && fail "browser: a game it cannot play was joined from the browser"
 			[ "$two" = 0 ] || fail "browser: the joiner played ($two s)" ;;
 		wire)
-			# (hosting for everyone - the crossplay wire, as the network test's
-			# server is made before its map - this project's builds with Halo 2
-			# still join, saying so to a Vita's game on it, and everyone else is
-			# refused: an OpenCE client says nothing of Halo 2)
+			# (hosting for everyone - the crossplay wire, the network test's
+			# server made before its map: moved to the Vitas' wire as its map
+			# becomes a Halo 2 level, which the crossplay wire's games carry no
+			# identity of)
+			grep -aq "the legacy Vita wire (hosting a Halo 2 level" "$out/$h/run.log" ||
+				fail "wire: the Halo 2 game was not moved to the Vitas' wire"
+			grep -aq "listing is being published .*the Vitas' wire" "$out/$h/run.log" ||
+				fail "wire: the Halo 2 game was not listed on the Vitas' wire"
 			[ "$two" -ge 20 ] || fail "wire: this build with the MCC maps played $two s (20 wanted)" ;;
 		esac
 	done
