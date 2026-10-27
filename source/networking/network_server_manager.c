@@ -901,6 +901,11 @@ static void network_game_server_test_hostile_map(
 	char const *name = getenv("HALO_TEST_HOST_MAP_NAME");
 	char const *version = getenv("HALO_TEST_HOST_MAP_VERSION");
 
+	/* (a hostile name once another machine has joined, with its next
+	settings: before, the game's code record named it, and no joiner found
+	the game to be told it) */
+	if (name && name[0] && network_game_server_get_client_machine_count(server) < 2)
+		name = NULL;
 	if (name && name[0])
 	{
 		csstrncpy(server->game.map.name, name, NETWORK_GAME_MAP_NAME_LENGTH - 1);
@@ -6654,6 +6659,15 @@ static boolean network_game_server_idle_pregame_tasks(
 		}
 
 #ifdef HALO_LINUX
+#ifndef HALO_RELEASE
+		/* port: (tests) a hostile host's map name, once a joiner is in */
+		if (getenv("HALO_TEST_HOST_MAP_NAME") && strcmp(server->game.map.name, getenv("HALO_TEST_HOST_MAP_NAME")) &&
+			network_game_server_get_client_machine_count(server) > 1)
+		{
+			network_game_server_test_hostile_map(server);
+			network_game_server_send_game_data_pregame(server);
+		}
+#endif
 		/* port: a start kept while a machine had no player (above): begun
 		once every machine has one */
 		if (network_game_server_start_pending != NONE && !server->countdown_state.active &&
