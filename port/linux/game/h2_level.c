@@ -2883,6 +2883,25 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 			s->detail_bitmap[1] != NONE ? " + " : "", s->detail_bitmap[1] != NONE ? build->bitmaps[s->detail_bitmap[1]].path : "",
 			m->bump_tag != NONE ? h2_cache_tag_name(build->cache, m->bump_tag) : "-", m->bump_scale[0], m->bump_scale[1],
 			m->specular_color, m->specular_glancing_color, m->shader_lightmap_type);
+	if (getenv("HALO_H2_DEBUG_DETAIL") && m->base_tag != NONE)
+	{
+		unsigned short dw = 0, dh = 0;
+		unsigned char *d = image_decoded_alpha(build, m->base_tag, &dw, &dh);
+
+		if (d)
+		{
+			unsigned long q, sum[4] = { 0, 0, 0, 0 };
+
+			for (q = 0; q < (unsigned long)dw * dh; q++)
+			{
+				sum[0] += d[4 * q]; sum[1] += d[4 * q + 1]; sum[2] += d[4 * q + 2]; sum[3] += d[4 * q + 3];
+			}
+			fprintf(stderr, "h2 materials: %s: base %s %ux%u mean %lu %lu %lu alpha %lu\n", h2_cache_tag_name(build->cache, s->h2_tag),
+				h2_cache_tag_name(build->cache, m->base_tag), dw, dh, sum[2] / (dw * dh), sum[1] / (dw * dh), sum[0] / (dw * dh),
+				sum[3] / (dw * dh));
+			free(d);
+		}
+	}
 	if (getenv("HALO_H2_DEBUG_DETAIL") && m->detail_tag != NONE)
 	{
 		unsigned short dw = 0, dh = 0;
