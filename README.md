@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.png" alt="Project Ark logo: a white A with a ring through it, on blue" width="160">
+<img src="docs/logo-dev.png" alt="Project Ark DEV logo: a white A with a ring through it, on blue, an orange DEV ribbon across the corner" width="160">
 
 # Project Ark (development)
 
