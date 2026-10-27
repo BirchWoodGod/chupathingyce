@@ -30,7 +30,7 @@ enum
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
 	H2_MENU_FILE_VERSION = 14,
-	H2_MENU_MAXIMUM_BITMAPS = 384,
+	H2_MENU_MAXIMUM_BITMAPS = 512,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
 	H2_MENU_MAXIMUM_FONTS = 5,
@@ -40,7 +40,7 @@ enum
 	/* a pane's buttons (the pregame lobby's START GAME, GAME SETUP ...) */
 	H2_MENU_MAXIMUM_TABS = 6,
 	H2_MENU_MOTION_KEYFRAMES = 6,
-	H2_MENU_MAXIMUM_SKINS = 6,
+	H2_MENU_MAXIMUM_SKINS = 8,
 	/* (the glyphs kept: characters 32..127, then the button icons U+E100..
 	U+E103 - A, B, X, Y - as the bytes 0x80..0x83) */
 	H2_MENU_FIRST_GLYPH = 32,
