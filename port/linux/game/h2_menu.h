@@ -29,7 +29,7 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 11,
+	H2_MENU_FILE_VERSION = 12,
 	H2_MENU_MAXIMUM_BITMAPS = 256,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -73,6 +73,9 @@ enum
 	H2_MENU_SCREEN_CAMPAIGN_OPTIONS,
 	/* (the profile's Subtitles: on or off - game.h2_subtitles) */
 	H2_MENU_SCREEN_SUBTITLES,
+	/* (the attract screen before the main menu: Halo 2 Vista's "PRESS ANY
+	KEY TO CONTINUE", start_screen) */
+	H2_MENU_SCREEN_START,
 	H2_MENU_SCREENS,
 	/* (the owner of the game shell's background - its frame and its
 	scrolling bands -, drawn under every screen but the main menu) */

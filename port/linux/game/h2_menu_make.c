@@ -999,6 +999,7 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\singleplayer\\dialog_pause\\dialog_pause",
 	"ui\\screens\\game_shell\\campaign_options\\campaign_options_dialog",
 	"ui\\screens\\game_shell\\settings_screen\\player_profile\\subtitles",
+	"ui\\screens\\game_shell\\start_screen\\start_screen",
 };
 
 /* the campaign's levels the maps folder has (the player's own maps, as MCC
@@ -1442,6 +1443,7 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	}
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_CAMPAIGN_OPTIONS);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_SUBTITLES);
+	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_START);
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
 	{

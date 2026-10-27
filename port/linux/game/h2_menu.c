@@ -120,6 +120,7 @@ static struct
 	char variant[32];           /* (the game type chosen: this engine's variant) */
 	unsigned long focus_time;   /* (when the focus came to it: its animation) */
 	unsigned long open_time;    /* (when the screen on top opened: its elements' animations in) */
+	boolean attract_shown;      /* (the attract screen shown this run) */
 	short closing;              /* (the screen just left - closed or covered -: its animations out; NONE) */
 	unsigned long close_time;
 	unsigned long start_time;
@@ -142,12 +143,13 @@ static struct
 /* (the tint's scale: Halo 2's desaturate template brightens what it
 tints; this engine's filter multiplies the scene's grey by the tint) */
 #define H2_MENU_GRADE_SCALE 2.0f
-/* (and each channel's: the original Xbox's menu, the owner's capture, a
-deeper blue - its scene's mean about 9, 17, 36; ours with these over the
-fly-through's loop 9, 16, 35) */
-#define H2_MENU_GRADE_RED 0.48f
-#define H2_MENU_GRADE_GREEN 0.7f
-#define H2_MENU_GRADE_BLUE 0.82f
+/* (and each channel's: Halo 2 Vista's menu - MCC's files are its -, a
+paler grey-blue than the Xbox's: its scene's median about 29, 40, 64
+and 95th percentile 38, 50, 79 over the loop (the owner's capture);
+ours with these within a few of both) */
+#define H2_MENU_GRADE_RED 1.34f
+#define H2_MENU_GRADE_GREEN 1.37f
+#define H2_MENU_GRADE_BLUE 1.21f
 
 /* the game shell's background (game_shell_background: its frame 1303
 texels high, at 654, its bars' middles 97 and 1092 texels down, at a
@@ -173,6 +175,7 @@ button key inside their own frame) */
 /* (the main menu behind a dialog: faint, as the Xbox's - the files say
 nothing of it) */
 #define H2_MENU_BEHIND_DIALOG_FADE 0.18f
+#define H2_MENU_VISTA_MAIN_SCALE 0.79f
 /* (the longest of the files' transitions out: a closed screen drawn so long) */
 #define H2_MENU_CLOSING_MS 600
 #define H2_MENU_DIALOG_SCREEN(index) ((index) == H2_MENU_SCREEN_GAME_SELECT || (index) == H2_MENU_SCREEN_MAP_SELECT)
@@ -393,6 +396,15 @@ static void h2_menu_load(void)
 			h2_menu.stack[1] = h2_menu.reopen;
 			h2_menu.depth = 2;
 			h2_menu.reopen = NONE;
+		}
+		/* (the run's first main menu: Halo 2 Vista's attract screen first,
+		"PRESS ANY KEY TO CONTINUE" - its start_screen; HALO_H2_START_SCREEN=0
+		none) */
+		else if (!h2_menu.lobby_loading && !h2_menu.attract_shown && f->screens[H2_MENU_SCREEN_START].name[0] &&
+			!(getenv("HALO_H2_START_SCREEN") && !strcmp(getenv("HALO_H2_START_SCREEN"), "0")))
+		{
+			h2_menu.attract_shown = TRUE;
+			h2_menu.stack[0] = H2_MENU_SCREEN_START;
 		}
 		platform_log("h2 menu: %ld bitmaps, %ld texts, %ld fonts, %ld skins", f->bitmap_count, f->text_count, f->font_count,
 			f->skin_count);
@@ -1889,6 +1901,23 @@ static void h2_menu_update(unsigned long now)
 
 	if (h2_menu.leaving)
 		return;
+	/* (the attract screen: any press - or a test's menu path - the main
+	menu, its transitions played) */
+	if (screen == H2_MENU_SCREEN_START)
+	{
+		boolean any = h2_menu_pressed(_h2_menu_accept, now) | h2_menu_pressed(_h2_menu_back, now) |
+			h2_menu_pressed(_h2_menu_up, now) | h2_menu_pressed(_h2_menu_down, now);
+
+		if (any || (getenv("HALO_H2_MENU_PATH") && getenv("HALO_H2_MENU_PATH")[0] && now - h2_menu.open_time >= 1000))
+		{
+			h2_menu.stack[0] = H2_MENU_SCREEN_MAIN;
+			h2_menu.closing = H2_MENU_SCREEN_START;
+			h2_menu.close_time = h2_menu.open_time = h2_menu.focus_time = now;
+			h2_menu_sound(_h2_menu_sound_forward);
+			platform_log("h2 menu: the attract screen left for the main menu");
+		}
+		return;
+	}
 	/* (tests: HALO_H2_MENU_PATH="campaign,coop,..." - each item by its id
 	focused, then chosen ("!" the focused one; "<" back), a second and a half apart:
 	the menus' screens reached on a loaded machine, where a test pad's
@@ -2077,13 +2106,20 @@ int h2_menu_draw(void)
 		from then - not the file's load) */
 		if (started != h2_menu.start_time)
 			started = h2_menu.start_time, h2_menu.open_time = now;
+		/* (the main menu and the attract screen as Halo 2 Vista draws them -
+		MCC's files are its -: about four fifths of the files' size about
+		the screen's centre, the owner's 1080p capture: its logo 546 of
+		1280 against our 692, its items 30 lines apart against 37) */
+		struct h2_menu_frame vista = frame;
+
+		vista.scale *= H2_MENU_VISTA_MAIN_SCALE;
 		/* (a dialog over the main menu - CAMPAIGN OPTIONS -: the main menu
 		faint behind it, still, as the Xbox's) */
 		if (index == H2_MENU_SCREEN_CAMPAIGN_OPTIONS)
 		{
 			h2_menu_fade = H2_MENU_BEHIND_DIALOG_FADE;
 			h2_menu_motion_on = FALSE;
-			h2_menu_draw_screen(&frame, H2_MENU_SCREEN_MAIN, now, seconds);
+			h2_menu_draw_screen(&vista, H2_MENU_SCREEN_MAIN, now, seconds);
 			h2_menu_fade = 1.0f;
 		}
 		/* (the screen just left: its elements' animations out, the files',
@@ -2097,7 +2133,8 @@ int h2_menu_draw(void)
 			h2_menu_motion_out = TRUE;
 			h2_menu_motion_start = h2_menu.close_time;
 			h2_menu_motion_now = now;
-			h2_menu_draw_screen(&frame, h2_menu.closing, now, seconds);
+			h2_menu_draw_screen(h2_menu.closing == H2_MENU_SCREEN_MAIN || h2_menu.closing == H2_MENU_SCREEN_START ? &vista : &frame,
+				h2_menu.closing, now, seconds);
 			h2_menu_motion_out = FALSE;
 		}
 		/* (the screen on top: its elements' own animations, the files', from
@@ -2105,7 +2142,7 @@ int h2_menu_draw(void)
 		h2_menu_motion_on = TRUE;
 		h2_menu_motion_start = h2_menu.open_time;
 		h2_menu_motion_now = now;
-		h2_menu_draw_screen(&frame, index, now, seconds);
+		h2_menu_draw_screen(index == H2_MENU_SCREEN_MAIN || index == H2_MENU_SCREEN_START ? &vista : &frame, index, now, seconds);
 		h2_menu_motion_on = FALSE;
 	}
 	return TRUE;
