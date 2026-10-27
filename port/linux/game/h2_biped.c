@@ -812,6 +812,56 @@ H2_ALIGN static long tinted_make(struct h2_biped_host const *host, char const *o
 	return made;
 }
 
+/* Cortana's two passes baked (shader_make): the map's colour times the
+alpha blend colour, plus the traces' sharp colour by the map's brightness
+(her glowing lines), its alpha the map's times the opacity - 128 square,
+A4R4G4B4 */
+H2_ALIGN static long cortana_make(struct h2_biped_host const *host, char const *owner, char const *name, long bitmap_tag,
+	unsigned long colour, unsigned long opacity, unsigned long sharp)
+{
+	unsigned long w = 0, h = 0, x, y, side = 128;
+	unsigned char *rgba = bitmap_rgba(host->cache, bitmap_tag, &w, &h);
+	unsigned char *out;
+	char path[256];
+	float gain = getenv("HALO_H2_CORTANA_TRACES") ? (float)atof(getenv("HALO_H2_CORTANA_TRACES")) : 2.0f;
+
+	if (!rgba || !w || !h)
+	{
+		free(rgba);
+		return NONE;
+	}
+	out = malloc(side * side * 2);
+	if (!out)
+	{
+		free(rgba);
+		return NONE;
+	}
+	for (y = 0; y < side; y++)
+	{
+		for (x = 0; x < side; x++)
+		{
+			unsigned char const *t = rgba + 4 * ((y * h / side) * w + x * w / side);
+			float level = (t[0] + t[1] + t[2]) / (3.0f * 255.0f);
+			unsigned long c[3], a;
+			int k;
+
+			for (k = 0; k < 3; k++)
+			{
+				float base = t[k] / 255.0f * ((colour >> (16 - 8 * k)) & 255) / 255.0f;
+				float trace = gain * level * level * ((sharp >> (16 - 8 * k)) & 255) / 255.0f;
+				float v = base + trace;
+
+				c[k] = (unsigned long)(v <= 0.0f ? 0 : v >= 1.0f ? 15 : v * 15.0f + 0.5f);
+			}
+			a = (unsigned long)(t[3] * opacity / 255UL) >> 4;
+			write16(out + 2 * morton(x, y), (long)((a << 12) | (c[0] << 8) | (c[1] << 4) | c[2]));
+		}
+	}
+	free(rgba);
+	snprintf(path, sizeof(path), "h2\\characters\\bitmaps\\%s %s cortana", owner, name);
+	return host->bitmap_made(host->context, path, (unsigned short)side, (unsigned short)side, 9, 0, out, side * side * 2);
+}
+
 /* ---------- private code: the render model */
 
 /* a section's raw resource read: its parts, strips, descriptors, buffers
@@ -1455,6 +1505,49 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	}
 	else if (diffuse != NONE)
 		s->base_bitmap = host->bitmap_for(host->context, diffuse);
+	/* (Cortana - transparent\\cortana, its pass
+	cortana_default_transparent_one_sided: alpha_blend_map (the third map,
+	cortana_alpha) times alpha_blend_color (the second pixel constant) over
+	what is behind by its alpha times alpha_blend_opacity (the third's
+	alpha, a half) - premultiplied, an alpha blend - and the trace plasma
+	(trace_a, trace_b by color_wide, _medium, _sharp, the sixth, seventh
+	and ninth constants) over it, added, masked by the alpha map: here its
+	two baked together - the map, tinted, its alpha halved; where the map
+	glows, the traces' sharp colour added. Added whole she was a saturated
+	blue figure; Halo 2's is pale lavender, half see-through.
+	HALO_H2_CORTANA_OLD: as before) */
+	if (s->transparent && strstr(template_name, "\\transparent\\cortana") && !getenv("HALO_H2_CORTANA_OLD") &&
+		h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0)
+	{
+		long bitmap_count, constant_count;
+		unsigned long bitmaps, constants;
+		long map = NONE;
+		unsigned long colour = 0xFFFFFFUL, opacity = 0x80, sharp = 0x6C74D0UL;
+
+		if (h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) && bitmap_count > 2)
+			map = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * 2));
+		if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants))
+		{
+			if (constant_count > 2)
+			{
+				colour = h2_cache_read32(cache, constants + 4) & 0xFFFFFFUL;
+				opacity = h2_cache_read32(cache, constants + 8) >> 24;
+			}
+			if (constant_count > 8)
+				sharp = h2_cache_read32(cache, constants + 32) & 0xFFFFFFUL;
+		}
+		if (map != NONE)
+		{
+			long made = cortana_make(host, biped->name, s->name, map, colour, opacity, sharp);
+
+			if (made != NONE)
+			{
+				s->base_bitmap = made;
+				s->alpha_blended = TRUE;
+				diffuse = map;
+			}
+		}
+	}
 	s->h2_diffuse = diffuse;
 	if (s->transparent)
 	{
