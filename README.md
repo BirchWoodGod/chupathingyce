@@ -4,7 +4,7 @@
 
 # Project Ark (development)
 
-**Every Halo game running in the Halo CE engine**, on PC and the PS Vita.
+**Every Halo game running in the Halo CE engine, on every platform.**
 Private repository for the developers and testers.
 
 [For testers](#for-testers) ·
@@ -16,7 +16,9 @@ Private repository for the developers and testers.
 
 </div>
 
-**The goal: all the Halo games running in the Halo CE engine.** Halo:
+**The goal: all the Halo games running in the Halo CE engine, on every
+platform it runs on** (today Windows, Linux, the PS Vita, and ARM boards such as
+the Raspberry Pi; Android's port is in the tree). Halo:
 Combat Evolved runs natively from its decompilation; each later game is
 played by the same engine, reading the player's own copy of that game
 (*Halo: The Master Chief Collection*) and converting it at runtime. Halo 2
