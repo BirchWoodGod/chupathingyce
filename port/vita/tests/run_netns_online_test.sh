@@ -906,7 +906,7 @@ case $mode in lan|adhoc|h3lan|h3adhoc) export HALO_TEST_ENV_host="HALO_BOTS_ONLI
 [ "$mode" = chat ] && seconds=${HALO_TEST_SECONDS:-250}
 # (h2menuhost, h2quickmatch: Halo 2's menu, its level made on each machine,
 # a game to 3 and its lobby again, on a test build's slow frames)
-case $mode in h2menuhost|h2quickmatch) seconds=${HALO_TEST_SECONDS:-540} ;; esac
+case $mode in h2menuhost|h2quickmatch|h2codekeys|h2optimatch) seconds=${HALO_TEST_SECONDS:-540} ;; esac
 # (chat: a team game, long enough for every line)
 if [ "$mode" = chat ]; then
 	HALO_TEST_HOST_GAME=${HALO_TEST_HOST_GAME:-host:bloodgulch:team_slayer}
@@ -1016,7 +1016,7 @@ side join 10.10.2 192.168.2
 # (infection: three players, a second joiner unless told otherwise)
 [ "$mode" = infection ] && export HALO_TEST_SECOND_JOINER=${HALO_TEST_SECOND_JOINER:-1}
 { [ "${HALO_TEST_SECOND_JOINER:-0}" = 1 ] || [ "$mode" = badmap ] || [ "$mode" = splitscreen ] || [ "$mode" = party ] || [ "$mode" = chat ] ||
-	[ "$mode" = partyfollow ] ||
+	[ "$mode" = partyfollow ] || [ "$mode" = h2codekeys ] ||
 	[ "$mode" = partyserver ] ||
 	[ "$mode" = hostbots ] || [ "$mode" = h3scoreboard ] ||
 	[ "$mode" = friendsbackup ] ||
@@ -1771,7 +1771,7 @@ h2hostile)
 	done
 	rm -f "$canary"
 	;;
-h2menuhost|h2quickmatch)
+h2menuhost|h2quickmatch|h2codekeys|h2optimatch)
 	# (Halo 2's main menu, HALO_H2_MENU=1, the player's MCC maps in
 	# HALO_TEST_DATA, its items chosen by HALO_H2_MENU_PATH: XBOX LIVE chooses
 	# the Online connection (each copy starts on Same Wi-Fi), CREATE PARTY,
@@ -1789,12 +1789,41 @@ h2menuhost|h2quickmatch)
 	code=$(wait_code)
 	[ -n "$code" ] || { fail "the host never showed a code"; grep -aE "h2 menu|h2 lobby|network|test pad" "$out/host/run.log" | tail -30; exit 1; }
 	echo "host's code: $code"
+	# (h2codekeys: XBOX LIVE, Y - the virtual keyboard -, the code's keys,
+	# DONE; and a second joiner's code that no game has: Halo 2's error
+	# dialog over XBOX LIVE, closed)
+	keys_of() { # keys_of CODE: the keyboard's keys that type it, then DONE
+		local c k n=(zero one two three four five six seven eight nine) out=
+		for ((k = 0; k < ${#1}; k++)); do
+			c=${1:k:1}
+			case $c in -) continue ;; [0-9]) out="$out,numeral_${n[$c]}" ;; *) out="$out,lowercase_${c,,}" ;; esac
+		done
+		echo "${out#,},done"
+	}
 	if [ $mode = h2menuhost ]; then
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=true HALO_CUSTOM_EDITION=1 \
 			HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2; join_pid=$last_pid
-	else
+	elif [ $mode = h2codekeys ]; then
+		bad=ZZZZ-ZZZZ
+		[ "$code" = $bad ] && bad=YYYY-YYYY
+		seconds=150 run_copy joiner2 "$join2_machine" "$vita" "${cpu_c:-$cpu_b}" HALO_NET_ONLINE=false HALO_H2_MENU=1 \
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc "HALO_H2_MENU_PATH=xbox_live,Y,$(keys_of $bad),ok"; bad_pid=$last_pid
 		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=false HALO_H2_MENU=1 \
-			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc "HALO_H2_MENU_PATH=xbox_live,quickmatch"; join_pid=$last_pid
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc "HALO_H2_MENU_PATH=xbox_live,Y,$(keys_of $code)"; join_pid=$last_pid
+		wait $bad_pid 2>/dev/null
+		bl=$out/joiner2/run.log
+		echo "--- the wrong code's joiner"; grep -aE "h2 menu: (joining the code|error|the code joined)|error_dialog_ok opened|h2 menu path: ok" "$bl" | head
+		grep -aq "h2 menu: joining the code $bad" "$bl" || fail "the wrong code's joiner never typed $bad on the keyboard"
+		grep -aq "h2 menu: error: No game has that code" "$bl" || fail "a wrong code did not bring Halo 2's error dialog"
+		grep -aq "error_dialog_ok opened" "$bl" || fail "the error dialog never opened"
+		grep -aq "h2 menu path: ok" "$bl" || fail "the error dialog was not closed"
+	else
+		# (h2optimatch: OPTIMATCH, the live game browser - Halo 2's public
+		# games -, its first row chosen)
+		path=xbox_live,quickmatch
+		[ $mode = h2optimatch ] && path=xbox_live,optimatch,!
+		run_copy joiner "$join_machine" "${HALO_TEST_VITA_JOINER:-$vita}" "$cpu_b" HALO_NET_ONLINE=false HALO_H2_MENU=1 \
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc "HALO_H2_MENU_PATH=$path"; join_pid=$last_pid
 	fi
 	wait $join_pid $host_pid 2>/dev/null
 	hl=$out/host/run.log jl=$out/joiner/run.log
@@ -1806,6 +1835,15 @@ h2menuhost|h2quickmatch)
 	grep -aq "h2 menu: starting .* (hosted)" "$hl" || fail "the host's game was not started from Halo 2's menu"
 	grep -aq "h2 lobby: shown" "$hl" || fail "the host never showed Halo 2's lobby"
 	grep -aq "h2 lobby: join code [A-Z0-9]*-" "$hl" || fail "the host's lobby never showed its join code"
+	if [ $mode = h2optimatch ]; then
+		grep -aq "h2 menu: the game browser's row \"H2Host" "$jl" || fail "the game browser never listed the host's game"
+		grep -aq "h2 menu: joining the listed game \"H2Host\"" "$jl" || fail "the joiner never chose the host's game in the browser"
+		grep -aq "h2 lobby: shown" "$jl" || fail "the joiner never showed Halo 2's lobby"
+	fi
+	if [ $mode = h2codekeys ]; then
+		grep -aq "h2 menu: joining the code $code" "$jl" || fail "the joiner never typed the host's code on the keyboard"
+		grep -aq "h2 lobby: shown" "$jl" || fail "the joiner never showed Halo 2's lobby"
+	fi
 	if [ $mode = h2quickmatch ]; then
 		grep -aq "h2 menu: joining the first public game (quickmatch)" "$jl" || fail "the joiner never chose QUICK MATCH"
 		grep -aq 'network test: the public games list ".*H2Host' "$jl" || fail "the joiner never listed the host's game"
@@ -1816,7 +1854,7 @@ h2menuhost|h2quickmatch)
 	[ "$two" -ge 30 ] || fail "the joiner played the host's game for $two s with two players (30 wanted)"
 	# (the PC build's game, a Halo 2 level's own title: the browser's row)
 	if [ $mode = h2quickmatch ]; then
-		grep -aq 'network test: the public games list ".*H2Host" badge VITA (PC): .* on Zanzibar' "$jl" ||
+		grep -aq 'network test: the public games list ".*H2Host" badge VITA (PC) HALO 2: .* on Zanzibar' "$jl" ||
 			fail "the joiner's browser did not list the game as the PC build's on Zanzibar"
 	fi
 	# (the game to 3, the host's scripted kills: its end - the host's A on
@@ -6238,7 +6276,7 @@ forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forge
 	forge_case
 	;;
 *)
-	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2latestart|h2hostile|h2blockers|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|carnageold|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2" >&2
+	echo "usage: $0 code|infection|infectionold|relay|latency|lobby|lobbypw|lobbyflap|lobbydns|menus|menuspw|browserscroll|menushost|pickjoin|h2menuhost|h2quickmatch|h2codekeys|h2optimatch|h2latestart|h2hostile|h2blockers|lan|pc|pchost|adhoc|many|solo|coop|coopstarts|coopmenu|h3coopmenu|h3lan|h3adhoc|h3mppause|carnage|carnageold|h3scoreboard|h3live|h3liveleave|h3liveagain|h3liveonline|h3liveinvite|h3liveprivate|h3online|h3onlinelan|h3pickjoin|netswitch|coopmenuonline|busyport|dedicated|dedicatedpc|dedicatedban|dedicatedfill|dedicatedbots|dedicatedcompat|partyserver|hostbots|dedicatedcoop|fullcache|badmap|dedicatedmulti|scoreboard|dedicatedfullcache|dedicatedreload|splitscreen|pings|pingsmixed|unjoinable|mapmid|mapmidmixed|swat|swatmixed|friends|friendsdecline|friendsblock|friendsinvite|friendsoffline|friendsforged|friendsplayers|friendsplayersoff|friendsplayersnone|friendsbackup|party|partyfollow|chat|friendsprivate|friendsprivatepw|forge|forge3|forgemp|forgeold|forgeleave|h3forge|h3forgeadhoc|forgepanel|h3forgeonline|h3forgeslow|h3forgeskip|h3variant|vitapc|vitaonly|hostfuzz|hostfuzzforge|hostfuzzmap|hostfuzzjoin|hostfuzzh2" >&2
 	exit 2
 	;;
 esac

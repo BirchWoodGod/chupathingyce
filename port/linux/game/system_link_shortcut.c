@@ -344,7 +344,13 @@ void system_link_shortcut_update(
 	char build[0x20];
 
 	system_link_shortcut_status(main_menu_loaded);
-	network_connection_update(main_menu_loaded);
+	/* (Halo 2's main menu - a level - as this engine's: its XBOX LIVE's
+	Online connection started there, OptiMatch's browser listing at once) */
+	{
+		boolean h2_menu_scene(void);
+
+		network_connection_update(main_menu_loaded || h2_menu_scene());
+	}
 	system_link_shortcut_adhoc();
 	/* (the host an invite, a code or the server browser joined, once
 	reached: its game joined as soon as the System Link list shows it, as A
