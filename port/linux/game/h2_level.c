@@ -3476,6 +3476,50 @@ H2_ALIGN static long illum_template_find(char const *template_name)
 	return NONE;
 }
 
+/* a bitmap's copy times a colour (R G B), 32-bit, made once a bitmap and
+colour: an overlay's tint (decal_letters_red/_blue over decal_letters);
+NONE if it cannot be */
+H2_ALIGN static long tinted_bitmap(struct build *build, long tag, unsigned long colour)
+{
+	unsigned short w = 0, h = 0;
+	unsigned char *rgba = image_decoded_alpha(build, tag, &w, &h), *out;
+	unsigned long k, n;
+	char path[256];
+	long i;
+
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour);
+	for (i = 0; i < build->bitmap_count; i++)
+	{
+		if (!strcmp(build->bitmaps[i].path, path))
+		{
+			free(rgba);
+			return i;
+		}
+	}
+	if (!rgba || (w & (w - 1)) || (h & (h - 1)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	n = (unsigned long)w * h;
+	for (k = 0; k < n; k++)
+	{
+		/* (B G R A) */
+		rgba[4 * k + 0] = (unsigned char)(rgba[4 * k + 0] * (colour & 255) / 255);
+		rgba[4 * k + 1] = (unsigned char)(rgba[4 * k + 1] * ((colour >> 8) & 255) / 255);
+		rgba[4 * k + 2] = (unsigned char)(rgba[4 * k + 2] * ((colour >> 16) & 255) / 255);
+	}
+	out = malloc(n * 4);
+	if (!out)
+	{
+		free(rgba);
+		return NONE;
+	}
+	swizzle_into(out, rgba, w, h, 4);
+	free(rgba);
+	return bitmap_made(build, path, w, h, 11, 0, 0, out, n * 4);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -3715,6 +3759,26 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			if (!strstr(template_name, "edge"))
 				build->bitmaps[s->bitmap].alpha = 190;
 		}
+	}
+	else if (overlay && diffuse != NONE)
+	{
+		/* (an overlay: Halo 2's overlay pass - SRCCOLOR the base map (times
+		its detail, 2x) times diffuse_color, blended src x dstcolor + dst x
+		srccolor: a double multiply over the surface, 0.5 neutral - the
+		grime darkens, the decal letters take their colour (the first pixel
+		constant, each shader its own over a shared map): this engine's
+		transparent chicago, double multiply) */
+		long definition_count, constant_count;
+		unsigned long definitions, constants, colour = 0xFFFFFFUL;
+
+		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+			h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+			colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
+		s->bitmap = colour != 0xFFFFFFUL ? tinted_bitmap(build, diffuse, colour) : bitmap_for(build, diffuse);
+		if (s->bitmap == NONE)
+			s->bitmap = bitmap_for(build, diffuse);
+		s->group = 'schi';
+		s->blend = 2;   /* double multiply */
 	}
 	else if (strstr(template_name, "\\transparent\\"))
 	{
@@ -4112,7 +4176,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	else if (diffuse != NONE)
 	{
 		s->bitmap = bitmap_for(build, diffuse);
-		s->alpha_tested = strstr(template_name, "alpha_test") != NULL || overlay;
+		s->alpha_tested = strstr(template_name, "alpha_test") != NULL;
 		/* (Halo 2's other maps, from its postprocess definition (0x20, 0x7C
 		each): its bitmaps (0x04, 0xC each) in the template's order - the
 		bump map (named so), the base, then detail maps; their scales the
