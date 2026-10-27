@@ -3859,6 +3859,43 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				goto transparent_done;
 			}
 		}
+		/* (two_add_detail_masked - the Forerunner holo panels and elevator
+		controls: the base map times twice its double-multiply detail (the
+		static noise, at its own scale - the third vertex constant), added;
+		drawn as the base map alone it was a flat bright panel. Its masked
+		readout left out. HALO_H2_HOLO_OLD: the base map) */
+		if (strstr(template_name, "\\transparent\\two_add_detail_masked") && !getenv("HALO_H2_HOLO_OLD"))
+		{
+			long definition_count, bitmap_count, vertex_count;
+			unsigned long definitions, bitmaps, vertices;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) && bitmap_count >= 2)
+			{
+				long base = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps));
+				long detail = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC));
+				long base_made = base != NONE ? bitmap_for(build, base) : NONE;
+				long detail_made = detail != NONE && !strstr(h2_cache_tag_name(build->cache, detail), "\\default_") ?
+					bitmap_for(build, detail) : NONE;
+
+				if (base_made != NONE && detail_made != NONE)
+				{
+					s->bitmap = detail_made;
+					s->sky_bitmap2 = base_made;
+					s->sky_kind = _sky_kind_add_two_double;
+					s->group = 'schi';
+					s->blend = 3;
+					if (h2_cache_block(build->cache, definitions + 0x14, 0x10, &vertex_count, &vertices) && vertex_count >= 4)
+					{
+						unsigned long u = h2_cache_read32(build->cache, vertices + 0x20), v = h2_cache_read32(build->cache, vertices + 0x34);
+
+						memcpy(&s->map_scale[0], &u, 4);
+						memcpy(&s->map_scale[1], &v, 4);
+					}
+					goto transparent_done;
+				}
+			}
+		}
 		/* (one_add_illum_detail - Waterworks' sunlight volumes: as the sky's
 		sun beams, its detail map times its self_illum_map's alpha (the
 		volume's shape; its colour is flat), added - the whole map added
