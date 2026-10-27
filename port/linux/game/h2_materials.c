@@ -169,6 +169,23 @@ static struct material_template const material_templates[] =
 	{ "tex_bump_env_illum_detail_honor_guard", 0, 1, 2, -1, 5, 0, 2, -1, C_PC(2), C_PC(2), C_VC(6), C_VC(7), V_VC(8, 3), V_VC(9, 3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_illum_3_channel_occlusion_combined", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(13), C_PC(14), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_dprs_env_illum", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(0), C_PC(5), C_PC(5), -1, -1, _h2_lightmap_type_default, FALSE },
+	/* (round 16: the blended terrains the multiplayer maps' ground uses -
+	read off their MCC constants against the H2EK's parameters, private
+	tools/tmpl_dump.py. tex_bump_detail_blend_detail: bump, base, blend
+	details 1 and 2, overlay detail (left out); scales bump 0, base 1,
+	details 2, 3, overlay 4.zw; colours -, -, specular, glancing - Beaver
+	Creek's, Burial Mounds' ground. tex_bump_three_detail_blend: bump,
+	base, details a, b, c (c left out: this engine blends two by the base's
+	alpha); scales as it; specular, glancing first - Backwash's, Dune's.
+	tex_detail_blend: base, detail, secondary, no bump (map 3 a flat
+	vector); scales detail 2, secondary 3. tex_bump_env_clamped_combined:
+	bump, base, detail, cube; detail scale 0; env tint, glancing tint 1, 2,
+	brightnesses 3, 4, specular 5, 6. Read as generic they drew their base
+	map alone) */
+	{ "tex_bump_detail_blend_detail", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	{ "tex_bump_three_detail_blend", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	{ "tex_detail_blend", 3, 0, 1, 2, -1, -1, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	{ "tex_bump_env_clamped_combined", 0, 1, 2, -1, 3, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
 	/* no bump: the cut-out foliage - its alpha test map 0, base 1, detail 2 */
 	{ "tex_alpha_test", -1, 1, 2, -1, -1, -1, 1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
 };

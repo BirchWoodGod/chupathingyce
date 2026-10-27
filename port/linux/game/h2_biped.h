@@ -244,6 +244,14 @@ char const *h2_bipeds_source_path(
 /* the Halo 2 biped (or creature) a biped is made of on the cache's level
 (a campaign level's Spartan and Elite: the Master Chief and the Arbiter),
 NONE */
+/* a biped definition's (its tag's id) Halo 2 overshield shader's tag id,
+NONE; its colour by the overshield's amount (0 to 1) */
+long h2_bipeds_overshield_shader(
+	long definition_index);
+void h2_bipeds_overshield_colour(
+	float amount,
+	float colour[3]);
+
 long h2_bipeds_made_from(
 	struct h2_cache *cache,
 	short biped);

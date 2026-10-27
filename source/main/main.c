@@ -4938,6 +4938,9 @@ static void main_test_commands_update(
 					(double)RADIANS_TO_DEGREES(acos(PIN(object->object.up.k, -1.0f, 1.0f))), (double)object->object.body_vitality,
 					(double)object->object.maximum_body_vitality,
 					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+				platform_log("vstat %lx functions out %.2f %.2f %.2f %.2f", (unsigned long)iterator.index,
+					(double)object->object.outgoing_function_values[0], (double)object->object.outgoing_function_values[1],
+					(double)object->object.outgoing_function_values[2], (double)object->object.outgoing_function_values[3]);
 			}
 		}
 		/* (@vface: the first local player's view turned the way its

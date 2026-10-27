@@ -3822,6 +3822,29 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		the boost power (vehicles.c: mode 13, the one the enum leaves free), a third function
 		passes it out (c_out) beside the kit's two, and the shader fades by c_out
 		(h2_level.c); HALO_H2_GHOST_GLOW_ALWAYS keeps the old steady glow */
+		if (getenv("HALO_H2_DEBUG_FUNCTIONS"))
+		{
+			short const *um = (short const *)region_at(r, root + offsetof(struct unit_definition, unit.function_modes));
+			short const *om = (short const *)region_at(r, root + offsetof(struct unit_definition, object.function_modes));
+
+			platform_log("h2 vehicles: %s (%s): object in %d %d %d %d, unit in %d %d %d %d, vehicle in %d %d %d %d, %ld functions", v->name,
+				h2v_kinds[v->kind].base, om[0], om[1], om[2], om[3], um[0], um[1], um[2], um[3],
+				read16(region_at(r, root + 0x31C)), read16(region_at(r, root + 0x31E)), read16(region_at(r, root + 0x320)),
+				read16(region_at(r, root + 0x322)), (long)read32(region_at(r, root + offsetof(struct unit_definition, object.functions))));
+			{
+				long count = (long)read32(region_at(r, root + offsetof(struct unit_definition, object.functions))), q;
+				unsigned long old = read32(region_at(r, root + offsetof(struct unit_definition, object.functions) + 4));
+
+				for (q = 0; q < count && old; q++)
+				{
+					struct object_function_definition const *f = (struct object_function_definition const *)region_at(r, old - r->link +
+						(unsigned long)q * sizeof(struct object_function_definition));
+
+					platform_log("h2 vehicles: %s: function %ld: flags %lx type %d input %d period %.2f bounds %.2f %.2f usage %s", v->name, q,
+						f->flags, f->function_type, f->scale_function_by_function_index, f->period, f->lower_bound, f->upper_bound, f->usage);
+				}
+			}
+		}
 		if ((!strncmp(v->name, "ghost", 5) || v->physics.boost_peak_power > 1.0f) && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
 		{
 			unsigned long old = read32(region_at(r, root + offsetof(struct unit_definition, object.functions) + 4));
