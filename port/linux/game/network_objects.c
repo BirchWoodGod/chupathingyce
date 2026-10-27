@@ -212,8 +212,10 @@ at rest to wake, world units */
 /* (the host takes further than a client puts right: between the two they
 would disagree for good) */
 #define HOST_VEHICLE_ACCEPT_TOLERANCE 5.0f
-/* how far from the origin an object is (world units) */
-#define OBJECT_WORLD_BOUND 32768.0f
+/* how far from the origin an object is (world units): the world's, as the
+camera that follows it has it (observer.c's valid_world_real: a host's
+object or rider further out halted the client's camera) */
+#define OBJECT_WORLD_BOUND 5000.0f
 /* how fast a client's own player's vehicle moves (world units, radians a
 tick) */
 #define MAXIMUM_PREDICTED_VEHICLE_SPEED 3.0f
@@ -629,7 +631,7 @@ static boolean distributed_vector_valid(
 /* (a message's velocities: past these no object of an honest host moves -
 a projectile's 1200 wu/s at most, a spin of a few turns a tick; a finite but
 huge one overflowed an item's spin, its rotation NaN: an assertion halted
-the client, run_netns_online_test.sh hostfuzzh2) */
+the client, run_netns_online_test.sh hostfuzzjoin) */
 #define DISTRIBUTED_VELOCITY_BOUND 10000.0f
 #define DISTRIBUTED_ANGULAR_VELOCITY_BOUND 1000.0f
 
