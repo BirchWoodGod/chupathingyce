@@ -3794,3 +3794,86 @@ boolean weapon_update(
 
 	return TRUE;
 }
+
+#ifdef HALO_LINUX
+#include "game_globals.h"
+#include "damage_effect_definitions.h"
+#endif
+
+#ifdef HALO_LINUX
+/* port: (harness, @weapdump - main.c) each Halo 2 weapon's fields as this
+engine holds them: triggers, magazines, heat, zoom, melee, projectile and
+its damage - the weapons audit against Halo 2's */
+void weapons_debug_dump(void)
+{
+	struct tag_iterator tags;
+	long tag_index;
+	
+	tag_iterator_new(&tags, WEAPON_DEFINITION_TAG);
+	while ((tag_index = tag_iterator_next(&tags)) != NONE)
+	{
+		struct weapon_definition *w = weapon_definition_get(tag_index);
+		short t;
+	
+		if (strncmp(tag_get_name(tag_index), "h2\\", 3))
+			continue;
+		platform_log("weapdump %s: label %s flags %08lx zoom %d %.2f..%.2f heat recovery %.2f overheated %.2f loss %.2f/s "
+			"melee %s autoaim %.1f deg %.1f wu magnetism %.1f deg %.1f wu deviation %.1f deg movement %.2f %.2f",
+			tag_get_name(tag_index), w->weapon.label, (unsigned long)w->weapon.flags, w->weapon.zoom_level_count,
+			w->weapon.zoom_magnification_minimum, w->weapon.zoom_magnification_maximum, w->weapon.heat_recovery_threshold,
+			w->weapon.heat_overheated_threshold, w->weapon.heat_loss_per_second,
+			w->weapon.melee_attack_damage.index != NONE ? tag_get_name(w->weapon.melee_attack_damage.index) : "-",
+			w->weapon.aim_assist_parameters.autoaim_angle * 57.29578f, w->weapon.aim_assist_parameters.autoaim_distance,
+			w->weapon.aim_assist_parameters.magnetism_angle * 57.29578f, w->weapon.aim_assist_parameters.magnetism_distance,
+			w->weapon.aim_assist_parameters.deviation_angle * 57.29578f,
+			w->weapon.forward_movement_penalty, w->weapon.sideways_movement_penalty);
+		if (w->weapon.melee_attack_damage.index != NONE)
+		{
+			struct damage_effect_definition *d = damage_effect_definition_get(w->weapon.melee_attack_damage.index);
+	
+			platform_log("weapdump %s: melee damage %.1f..%.1f (min %.1f)", tag_get_name(tag_index), d->damage.damage_lower_bound,
+				d->damage.damage_upper_bound, d->damage.damage_minimum);
+		}
+		for (t = 0; t < w->weapon.magazines.count; t++)
+		{
+			struct weapon_magazine_definition *m = TAG_BLOCK_GET_ELEMENT(&w->weapon.magazines, t, struct weapon_magazine_definition);
+	
+			platform_log("weapdump %s: magazine %d: loaded %d initial %d maximum %d reloaded %d reload %.2f s chamber %.2f s recharged %d/s",
+				tag_get_name(tag_index), t, m->rounds_loaded_maximum, m->rounds_total_initial, m->rounds_total_maximum, m->rounds_reloaded,
+				m->reload_time, m->chamber_time, m->rounds_recharged_per_second);
+		}
+		for (t = 0; t < w->weapon.triggers.count; t++)
+		{
+			struct weapon_trigger_definition *g = TAG_BLOCK_GET_ELEMENT(&w->weapon.triggers, t, struct weapon_trigger_definition);
+			struct projectile_definition *pd = g->projectile.index != NONE && tag_get_group_tag(g->projectile.index) == PROJECTILE_DEFINITION_TAG ?
+				projectile_definition_get(g->projectile.index) : NULL;
+	
+			platform_log("weapdump %s: trigger %d: flags %08lx rate %.2f..%.2f/s (accel %.2f decel %.2f) burst %d recovery %.2f "
+				"rounds/shot %d projectiles/shot %d magazine %d error %.2f..%.2f (accel %.2f decel %.2f) angle %.2f..%.2f deg inner %.2f "
+				"distribution %.2f deg charging %.2f charged %.2f heat/round %.3f age/round %.4f projectile %s",
+				tag_get_name(tag_index), t, (unsigned long)g->flags, g->initial_rate_of_fire, g->final_rate_of_fire,
+				g->rate_of_fire_acceleration_time, g->rate_of_fire_deceleration_time,
+				g->port_burst_tag == WEAPON_TRIGGER_BURST_TAG ? g->burst_shots : 0,
+				g->port_burst_tag == WEAPON_TRIGGER_BURST_TAG ? g->burst_recovery_time : 0.0f,
+				g->rounds_per_shot, g->projectiles_per_shot, g->magazine_index, g->initial_error, g->final_error,
+				g->error_acceleration_time, g->error_deceleration_time, g->projectile_error_angle_lower_bound * 57.29578f,
+				g->projectile_error_angle_upper_bound * 57.29578f, g->projectile_error_inner_cone_angle * 57.29578f,
+				g->projectile_distribution_angle * 57.29578f, g->charging_time, g->charged_time, g->heat_generated_per_round,
+				g->age_generated_per_round, g->projectile.index != NONE ? tag_get_name(g->projectile.index) : "-");
+			if (pd)
+			{
+				struct damage_effect_definition *d = pd->projectile.impact_damage.index != NONE ?
+					damage_effect_definition_get(pd->projectile.impact_damage.index) : NULL;
+				struct damage_effect_definition *a = pd->projectile.attached_detonation_damage.index != NONE ?
+					damage_effect_definition_get(pd->projectile.attached_detonation_damage.index) : NULL;
+	
+				platform_log("weapdump %s: trigger %d projectile: velocity %.1f..%.1f wu/s impact damage %s %.1f..%.1f, detonation damage %s %.1f..%.1f",
+					tag_get_name(tag_index), t, pd->projectile.initial_velocity * 30.0f, pd->projectile.final_velocity * 30.0f,
+					d ? tag_get_name(pd->projectile.impact_damage.index) : "-", d ? d->damage.damage_lower_bound : 0.0f,
+					d ? d->damage.damage_upper_bound : 0.0f, a ? tag_get_name(pd->projectile.attached_detonation_damage.index) : "-",
+					a ? a->damage.damage_lower_bound : 0.0f, a ? a->damage.damage_upper_bound : 0.0f);
+			}
+		}
+	}
+}
+#endif
