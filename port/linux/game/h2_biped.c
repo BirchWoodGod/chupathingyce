@@ -183,6 +183,11 @@ struct made_shader
 	kit's plasma, the cyborg's shield hit, its colour Halo 2's tint) */
 	boolean plasma;
 	float plasma_colour[3];
+	/* (Halo 2's overshield - the model's damage info's overshield shader:
+	a plasma over the whole biped while its shields are overcharged, its
+	colour by the overshield's amount, drawn as the object's modifier shader
+	(render_objects.c, h2_bipeds_overshield_*); no part draws it) */
+	boolean overshield;
 	char name[64];
 	/* (Halo 2's material, h2_materials.c: its detail map and environment
 	cube, the level's bitmaps, NONE) */
@@ -218,6 +223,7 @@ struct made_biped
 	unsigned long h2_group;     /* its Halo 2 tag's: 'bipd', 'crea' */
 	char name[H2_BIPED_NAME_SIZE];
 	char h2_biped[128];
+	short overshield_shader;    /* (its overshield's shader, NONE) */
 	long h2_biped_tag;
 	long h2_model_tag;
 	long h2_coll_tag;
@@ -2308,6 +2314,26 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 				writef(o + 0x74 + 4 * k, s->plasma_colour[k]);
 			}
 			write16(o + 0x80, 0);
+			if (s->overshield)
+			{
+				/* (Halo 2's overshield pass: noise coloured facing by its
+				colour - the overshield's amount's, given as the modifier's
+				colour A - and glancing by its glancing colour (0, 0.25, 0.25),
+				added; its brightness the modifier's value A: on whenever it
+				is drawn) */
+				write16(o + 0x2C, 1);
+				writef(o + 0x30, 1.0f);
+				write16(o + 0x34, 0);
+				writef(o + 0x60, 1.0f);
+				writef(o + 0x70, 1.0f);
+				writef(o + 0x64, 1.0f);
+				writef(o + 0x68, 1.0f);
+				writef(o + 0x6C, 1.0f);
+				writef(o + 0x74, 0.0f);
+				writef(o + 0x78, 0.5f);
+				writef(o + 0x7C, 0.5f);
+				write16(o + 0x80, 1);
+			}
 			continue;
 		}
 		if (s->transparent)
@@ -3024,6 +3050,11 @@ materials name */
 
 /* the biped: the stock multiplayer biped's root, its model, graph and
 collision model these, its nodes' places in them */
+/* the overshield shaders made: a biped tag's id and its overshield's
+shader's (h2_bipeds_overshield_shader) */
+static struct { unsigned long biped, shader; } overshields[NUMBER_OF_H2_BIPEDS];
+static short overshield_count = 0;
+
 H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct made_biped *biped, struct made_biped const *model,
 	long graph_tag, long kit_biped, boolean collision_made)
 {
@@ -3041,6 +3072,12 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 	memcpy(host->at(c, root), host->at(c, kit_root), sizeof(struct biped_definition));
 	deep_copy(host, halo_tag_layout_root('bipd'), root, 0);
 	host->set_root(c, biped->first_tag + _tag_biped, root);
+	if (model->overshield_shader != NONE && overshield_count < NUMBER_OF_H2_BIPEDS)
+	{
+		overshields[overshield_count].biped = host->tag_id(c, biped->first_tag + _tag_biped);
+		overshields[overshield_count].shader = host->tag_id(c, model->first_tag + _tag_shaders + model->overshield_shader);
+		overshield_count++;
+	}
 	host->reference(c, root + offsetof(struct biped_definition, object.model), 'mode', host->tag_id(c, model->first_tag + _tag_model));
 	host->reference(c, root + offsetof(struct biped_definition, object.animation_graph), 'antr',
 		host->tag_id(c, graph_tag));
@@ -3390,6 +3427,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
 		snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", biped_sources[b].biped);
 		biped->shares = NONE;
+		biped->overshield_shader = NONE;
 		biped->h2_group = biped_sources[b].group;
 		if (getenv("HALO_H2_BIPEDS") && !strstr(getenv("HALO_H2_BIPEDS"), biped->name))
 			continue;
@@ -3485,6 +3523,29 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 				}
 				platform_log("h2 bipeds: %s: a hologram (%s, tint %.2f %.2f %.2f)", biped->name, h2_cache_tag_name(host->cache, hologram),
 					tint[0], tint[1], tint[2]);
+			}
+		}
+		/* (its overshield: the model's damage info (0x60, 0xF8 each) its
+		overshield shader at 0xF0 (third person; 0xE8 the first person's,
+		the same but for its brightness under camouflage) - a shader of its
+		own, a plasma, if there is room) */
+		{
+			long info_count;
+			unsigned long info;
+
+			if (h2_cache_block(host->cache, hlmt.address + 0x60, 0xF8, &info_count, &info) && info_count > 0 &&
+				h2_cache_reference(host->cache, info + 0xF0) != NONE && biped->shader_count < MAXIMUM_MATERIALS &&
+				!getenv("HALO_H2_NO_OVERSHIELD"))
+			{
+				struct made_shader *s = &biped->shaders[biped->shader_count];
+
+				memset(s, 0, sizeof(*s));
+				s->plasma = TRUE;
+				s->overshield = TRUE;
+				s->base_bitmap = s->multipurpose_bitmap = s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
+				s->h2_diffuse = NONE;
+				snprintf(s->name, sizeof(s->name), "overshield");
+				biped->overshield_shader = (short)biped->shader_count++;
 			}
 		}
 		if (getenv("HALO_H2_DEBUG"))
@@ -3629,6 +3690,48 @@ H2_ALIGN void h2_bipeds_free(
 	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
 		biped_free(&bipeds->bipeds[b]);
 	free(bipeds);
+}
+
+/* the overshield shaders made: a biped tag's id and its overshield's
+shader's (render_objects.c) */
+
+H2_ALIGN long h2_bipeds_overshield_shader(
+	long definition_index)
+{
+	short i;
+
+	for (i = 0; i < overshield_count; i++)
+	{
+		if (overshields[i].biped == (unsigned long)definition_index)
+			return (long)overshields[i].shader;
+	}
+	return NONE;
+}
+
+/* an overshield's colour by its amount (0 to 1: the overcharge, of two
+more shields): Halo 2's colour function's four colours - black, (86, 41,
+41) twice, (127, 127, 127) - in turn */
+H2_ALIGN void h2_bipeds_overshield_colour(
+	float amount,
+	float colour[3])
+{
+	static float const stops[4][3] = { { 0.0f, 0.0f, 0.0f }, { 86 / 255.0f, 41 / 255.0f, 41 / 255.0f },
+		{ 86 / 255.0f, 41 / 255.0f, 41 / 255.0f }, { 127 / 255.0f, 127 / 255.0f, 127 / 255.0f } };
+	static float gain = -1.0f;
+	float x;
+	int k, c;
+
+	if (gain < 0.0f)
+		gain = getenv("HALO_H2_OVERSHIELD_GAIN") ? (float)atof(getenv("HALO_H2_OVERSHIELD_GAIN")) : 2.0f;
+	x = (amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount) * 3.0f;
+	k = x >= 3.0f ? 2 : (int)x;
+	x -= (float)k;
+	for (c = 0; c < 3; c++)
+	{
+		colour[c] = gain * (stops[k][c] + (stops[k + 1][c] - stops[k][c]) * x);
+		if (colour[c] > 1.0f)
+			colour[c] = 1.0f;
+	}
 }
 
 H2_ALIGN long h2_bipeds_tag_count(
@@ -3906,6 +4009,7 @@ H2_ALIGN boolean h2_bipeds_write(
 	short b;
 	boolean spartan = FALSE;
 
+	overshield_count = 0;
 	globals_write(host, kit_globals);
 	if (!bipeds)
 		return TRUE;
