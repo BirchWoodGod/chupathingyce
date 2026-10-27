@@ -3514,8 +3514,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	/* (a sky's: its base map its postprocess definition's (0x20, 0x7C
 	each) first bitmap (0x04, 0xC each, the tag's handle first) that is not a
 	default one) */
+	/* (an overlay - opaque\\overlay: Halo 2's decals on its structure and
+	models, Zanzibar's Camp Froman sign, the military crates' markings - has
+	no diffuse map in its runtime properties: its base map, the postprocess
+	definition's first, was none and the overlay not drawn; drawn alpha
+	tested by its base map's alpha, lit as the surface under it) */
+	boolean overlay = strstr(template_name, "\\opaque\\overlay") != NULL && !getenv("HALO_H2_NO_OVERLAYS");
 	if ((strstr(template_name, "\\sky_") || strstr(template_name, "\\water\\") ||
-			strstr(template_name, "\\transparent\\")) && diffuse == NONE)
+			strstr(template_name, "\\transparent\\") || overlay) && diffuse == NONE)
 	{
 		long definition_count, bitmap_count;
 		unsigned long definitions, bitmaps;
@@ -4069,7 +4075,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	else if (diffuse != NONE)
 	{
 		s->bitmap = bitmap_for(build, diffuse);
-		s->alpha_tested = strstr(template_name, "alpha_test") != NULL;
+		s->alpha_tested = strstr(template_name, "alpha_test") != NULL || overlay;
 		/* (Halo 2's other maps, from its postprocess definition (0x20, 0x7C
 		each): its bitmaps (0x04, 0xC each) in the template's order - the
 		bump map (named so), the base, then detail maps; their scales the
@@ -4819,6 +4825,10 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		long used = 0;
 
 		/* opaque parts (2, 3) and transparent ones of shaders drawn so */
+		if (getenv("HALO_H2_DEBUG_PARTS"))
+			fprintf(stderr, "h2 level: cluster %d part %ld type %d material %d shader %s\n", cluster, p, part->type, part->material,
+				part->material >= 0 && part->material < build->material_count && build->material_shader[part->material] != NONE ?
+					build->shaders[build->material_shader[part->material]].path : "(none)");
 		if (part->type < 2 || part->type > 4 || part->material < 0 || part->material >= build->material_count)
 			continue;
 		shader = build->material_shader[part->material];
@@ -6474,6 +6484,9 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				o = region_at(r, materials + 256 * (n - i));
 				write32(o + 0x14, material_first[n]);
 				write32(o + 0x18, m->triangle_count);
+				if (getenv("HALO_H2_FIND") && strstr(build->shaders[m->shader].path, getenv("HALO_H2_FIND")) && m->vertex_count)
+					fprintf(stderr, "h2 level: found %s at %.1f %.1f %.1f (%ld triangles)\n", build->shaders[m->shader].path,
+						m->centroid[0] / m->vertex_count, m->centroid[1] / m->vertex_count, m->centroid[2] / m->vertex_count, (long)m->triangle_count);
 				if (getenv("HALO_H2_DEBUG") && build->shaders[m->shader].group == 'sgla' && m->vertex_count)
 					fprintf(stderr, "h2 level: glass material %s at %.1f %.1f %.1f (%ld triangles)\n", build->shaders[m->shader].path,
 						m->centroid[0] / m->vertex_count, m->centroid[1] / m->vertex_count, m->centroid[2] / m->vertex_count, (long)m->triangle_count);
