@@ -5559,8 +5559,22 @@ static void main_test_commands_update(
 						real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
 						real up = DEGREES_TO_RADIANS(pitch);
 						char text[160];
+						real_vector3d offset;
+						struct collision_result collision;
 
 						center.z += height;
+						/* (pulled in short of the ground or a wall between the unit and the
+						camera, so the shot never looks from inside the structure) */
+						offset.i = distance * cosine(facing) * cosine(up);
+						offset.j = distance * sine(facing) * cosine(up);
+						offset.k = distance * sine(up);
+						if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+								&center, &offset, NONE, &collision))
+						{
+							distance = collision.t * distance - 0.3f;
+							if (distance < 0.4f)
+								distance = 0.4f;
+						}
 						snprintf(text, sizeof(text), "%f %f %f %f %f",
 							center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
 							center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
