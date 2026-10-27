@@ -1586,6 +1586,10 @@ h2hostile)
 		*) fail "no such hostile case: $hostile"; continue ;;
 		esac
 		h=host_$hostile j=joiner_$hostile
+		# (and beside the joiner's own maps folder as the game's paths
+		# resolve "..": by name, d:\maps\..\ its data root)
+		mkdir -p "$out/$j/data"
+		ln -sfn "$maps_real/${HALO_TEST_H2_MAP:-zanzibar}.map" "$out/$j/data/h2hostile_canary.map"
 		seconds=${HALO_TEST_SECONDS:-90} run_copy "$h" "$host_machine" "$vita" "$cpu_a" HALO_NET_ONLINE=true HALO_CUSTOM_EDITION=1 \
 			HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=host:${HALO_TEST_H2_MAP:-zanzibar}:slayer HALO_NETWORK_TEST_START=300 \
 			$hostile_env
@@ -1615,7 +1619,8 @@ h2hostile)
 		# t:\h2, or anywhere above it)
 		made=$(grep -aE "h2 level: [^ ]*(\.\.|/|aaaaaaaaaa)[^ ]* (made|not made)" "$jl" | head -1)
 		[ -z "$made" ] || fail "$hostile: the joiner made a level under the hostile name: $made"
-		stray=$(find "$out/$j/save" -name 'h2hostile_canary*' -o -name 'aaaaaaaaaa*' 2>/dev/null | head -1)
+		stray=$(find "$out/$j/save" "$out/$j/data" \( -name 'h2hostile_canary*' -o -name 'aaaaaaaaaa*' \) ! -name h2hostile_canary.map \
+			2>/dev/null | head -1)
 		[ -z "$stray" ] || fail "$hostile: a file written under the hostile name: $stray"
 		[ ! -e "$(dirname "$maps_real")/h2hostile_canary.h2hud" ] && [ ! -e "$out/$j/save/t/h2hostile_canary.map" ] ||
 			fail "$hostile: a file written outside t:\\h2"
