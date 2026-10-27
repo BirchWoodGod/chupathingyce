@@ -2910,10 +2910,16 @@ static void distributed_client_apply_inventory(
 	/* Halo 2's dual wielding: the left weapon the host's (its ammunition
 	with it) */
 	{
-		short last = MAXIMUM_WEAPONS_PER_UNIT - 1;
+		short last = MAXIMUM_WEAPONS_PER_UNIT - 1, other;
 		long left = (inventory->pad & 1) ? inventory->weapon_indices[last] : NONE;
+		boolean in_both = FALSE;
 
-		if (left != NONE && (!network_objects_client_has(left) || !object_try_and_get_and_verify_type(left, _object_mask_weapon)))
+		/* (a weapon the message also puts in a right-hand slot: not in two
+		hands at once - a hostile host's; refused as one not here yet is) */
+		for (other = 0; left != NONE && other < last; other++)
+			in_both = in_both || inventory->weapon_indices[other] == left;
+		if (left != NONE && (in_both || !network_objects_client_has(left) ||
+			!object_try_and_get_and_verify_type(left, _object_mask_weapon)))
 			left = dual_wield_left_weapon(inventory->unit_index);
 		else
 		{
