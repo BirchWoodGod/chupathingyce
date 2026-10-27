@@ -1770,6 +1770,12 @@ static void network_game_server_list(
 	char gametype[NUMBEROF(game->variant.human_readable_game_description) + 1];
 	char players[sizeof(last.players)];
 	char const *map = tag_name_strip_path(game->map.name);
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+	/* (tests, test builds) HALO_TEST_HOST_LISTING_MAP: a hostile host's
+	listing's map (run_netns_online_test.sh h2hostile listing) */
+	if (getenv("HALO_TEST_HOST_LISTING_MAP") && getenv("HALO_TEST_HOST_LISTING_MAP")[0])
+		map = getenv("HALO_TEST_HOST_LISTING_MAP");
+#endif
 	/* (loading: its start sent, still in the pregame) */
 	boolean in_progress = state != _network_game_server_state_pregame || server->sent_start_game_message;
 	boolean open = state == _network_game_server_state_ingame ? network_game_server_accepts_late_joins(server) :

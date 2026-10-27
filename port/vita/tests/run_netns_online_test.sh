@@ -1573,9 +1573,12 @@ h2hostile)
 	ln -sfn "$maps_real/${HALO_TEST_H2_MAP:-zanzibar}.map" "$canary"
 	long=$(printf 'a%.0s' $(seq 1 120))
 	cases=${HALO_TEST_HOSTILE:-all}
-	[ "$cases" = all ] && cases="dotdot absolute long noid"
+	[ "$cases" = all ] && cases="dotdot absolute long noid listing"
 	for hostile in $cases; do
+		join_how=join-code
 		case $hostile in
+		listing) hostile_env="HALO_TEST_HOST_LISTING_MAP=../h2hostile_canary HALO_NET_HOST_PUBLIC=true HALO_NET_LOBBY_NAME=Hostile"
+			join_how=join-public ;;
 		dotdot) hostile_env="HALO_TEST_HOST_MAP_NAME=../h2hostile_canary" ;;
 		absolute) hostile_env="HALO_TEST_HOST_MAP_NAME=${canary%.map}" ;;
 		long) hostile_env="HALO_TEST_HOST_MAP_NAME=$long" ;;
@@ -1595,7 +1598,8 @@ h2hostile)
 		done
 		[ -n "$code" ] || { fail "$hostile: the host never showed a code"; kill $hp 2>/dev/null; continue; }
 		seconds=$((${HALO_TEST_SECONDS:-90} - 10)) run_copy "$j" "$join_machine" "$vita" "$cpu_b" HALO_NET_ONLINE=true \
-			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=join-code:$code HALO_TEST_INPUT=bot:2
+			HALO_CUSTOM_EDITION=1 HALO_TEST_PLATFORM=pc HALO_NETWORK_TEST=$join_how$([ $join_how = join-code ] && echo ":$code") \
+			HALO_TEST_INPUT=bot:2
 		jp=$last_pid
 		wait $jp $hp 2>/dev/null
 		jl=$out/$j/run.log jd=$out/$j/data/debug.txt
@@ -1606,7 +1610,7 @@ h2hostile)
 		crash=$(grep -aEc "egmentation fault|SIGSEGV|SIGABRT|EXCEPTION halt|halt_and_catch_fire" "$jl")
 		[ "$crash" = 0 ] || fail "$hostile: the joiner crashed"
 		two=$(grep -a "network test: tick" "$jl" | grep -a "| playing" | grep -aEc "player [0-9]+:.* player [0-9]+:")
-		[ "$two" = 0 ] || fail "$hostile: the joiner played the hostile host's game ($two s)"
+		[ "$two" = 0 ] || [ "$hostile" = listing ] || fail "$hostile: the joiner played the hostile host's game ($two s)"
 		# (nothing made under the hostile name: the level builder's files in
 		# t:\h2, or anywhere above it)
 		made=$(grep -aE "h2 level: [^ ]*(\.\.|/|aaaaaaaaaa)[^ ]* (made|not made)" "$jl" | head -1)
@@ -1615,6 +1619,20 @@ h2hostile)
 		[ -z "$stray" ] || fail "$hostile: a file written under the hostile name: $stray"
 		[ ! -e "$(dirname "$maps_real")/h2hostile_canary.h2hud" ] && [ ! -e "$out/$j/save/t/h2hostile_canary.map" ] ||
 			fail "$hostile: a file written outside t:\\h2"
+		if [ "$hostile" = listing ]; then
+			# (the listing's map a path to a Halo 2 map - the canary, a copy of
+			# zanzibar - beside the maps folder: its row says the name as
+			# written, never the canary's own title read from it)
+			row=$(grep -a "network test: browser row .*Hostile" "$jl" | head -1)
+			echo "$row"
+			[ -n "$row" ] || fail "listing: the joiner never listed the hostile game"
+			case $row in *Zanzibar*) fail "listing: the browser read the canary outside the maps folder for its title" ;; esac
+			continue
+		fi
+		# (refused: the settings with a path for a map name by the client's
+		# own check of them, a plain long name as a map not in the folder)
+		grep -aqE "invalid message_server_game_settings_update|isn't in your maps folder|isn't the same as yours" "$jl" "$jd" ||
+			fail "$hostile: the joiner never refused the hostile settings"
 		if [ "$hostile" = noid ]; then
 			grep -aq "without saying which: refused" "$jd" || fail "noid: the joiner did not refuse the level with no identity"
 		fi
