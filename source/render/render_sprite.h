@@ -128,6 +128,13 @@ void build_sprite_mesh(
 	real fade);
 short build_sprite_mesh_quads(
 	void const *mesh);
+/* (port) one quad of world corners (in order about it) and texture
+coordinates of the caller's (the weather's background plates, tiled) */
+void build_sprite_quad(
+	struct build_sprite_data *data,
+	real_point3d const corners[4],
+	real_point2d const coordinates[4],
+	real_argb_color const *color);
 #endif
 void build_sprite_prepare_for_window(
 	void);
