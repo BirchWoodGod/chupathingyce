@@ -169,6 +169,23 @@ static struct material_template const material_templates[] =
 	{ "tex_bump_env_illum_detail_honor_guard", 0, 1, 2, -1, 5, 0, 2, -1, C_PC(2), C_PC(2), C_VC(6), C_VC(7), V_VC(8, 3), V_VC(9, 3), _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_env_illum_3_channel_occlusion_combined", 0, 1, -1, -1, 3, -1, -1, -1, C_PC(0), C_PC(1), C_PC(13), C_PC(14), -1, -1, _h2_lightmap_type_default, FALSE },
 	{ "tex_bump_dprs_env_illum", 0, 1, 2, -1, 3, -1, 2, -1, C_PC(0), C_PC(0), C_PC(5), C_PC(5), -1, -1, _h2_lightmap_type_default, FALSE },
+	/* (round 16: the blended terrains the multiplayer maps' ground uses -
+	read off their MCC constants against the H2EK's parameters, private
+	tools/tmpl_dump.py. tex_bump_detail_blend_detail: bump, base, blend
+	details 1 and 2, overlay detail (left out); scales bump 0, base 1,
+	details 2, 3, overlay 4.zw; colours -, -, specular, glancing - Beaver
+	Creek's, Burial Mounds' ground. tex_bump_three_detail_blend: bump,
+	base, details a, b, c (c left out: this engine blends two by the base's
+	alpha); scales as it; specular, glancing first - Backwash's, Dune's.
+	tex_detail_blend: base, detail, secondary, no bump (map 3 a flat
+	vector); scales detail 2, secondary 3. tex_bump_env_clamped_combined:
+	bump, base, detail, cube; detail scale 0; env tint, glancing tint 1, 2,
+	brightnesses 3, 4, specular 5, 6. Read as generic they drew their base
+	map alone) */
+	{ "tex_bump_detail_blend_detail", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	{ "tex_bump_three_detail_blend", 0, 1, 2, 3, -1, 0, 2, 3, C_PC(0), C_PC(1), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	{ "tex_detail_blend", 3, 0, 1, 2, -1, -1, 2, 3, C_PC(2), C_PC(3), ENV_NONE, _h2_lightmap_type_default, TRUE },
+	{ "tex_bump_env_clamped_combined", 0, 1, 2, -1, 3, -1, 0, -1, C_PC(5), C_PC(6), C_PC(1), C_PC(2), V_PC(3), V_PC(4), _h2_lightmap_type_default, FALSE },
 	/* no bump: the cut-out foliage - its alpha test map 0, base 1, detail 2 */
 	{ "tex_alpha_test", -1, 1, 2, -1, -1, -1, 1, -1, -1, -1, ENV_NONE, _h2_lightmap_type_default, FALSE },
 };
@@ -336,6 +353,7 @@ H2_ALIGN boolean h2_material_read(
 		colour_count = 0;
 
 	material->known = TRUE;
+	material->prt = strstr(template_name, "\\prt_") != NULL;
 	material->blended = t->blended;
 	material->lightmap_type = t->lightmap_type;
 	/* (the shader's own lightmap type - after its light response (0x34),
@@ -386,6 +404,7 @@ H2_ALIGN boolean h2_material_read(
 	if (material->cube_tag != NONE)
 	{
 		material->has_env = TRUE;
+		material->env_pass = strstr(template_name, "_dprs_") != NULL;
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_tint,
 			material->env_tint);
 		material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count, t->env_glancing_tint,
@@ -587,7 +606,8 @@ H2_ALIGN void h2_material_model_shader_write(
 	write_long(extension + 16, material->specular_color);
 	write_long(extension + 20, material->specular_glancing_color);
 	extension[24] = material->lightmap_type;
-	extension[25] = material->has_env ? _h2_model_material_env_specular_bit : 0;
+	extension[25] = (material->has_env ? _h2_model_material_env_specular_bit : 0) |
+		(material->has_env && material->env_pass ? _h2_model_material_env_pass_bit : 0);
 }
 
 H2_ALIGN void h2_material_model_detail_alpha_write(

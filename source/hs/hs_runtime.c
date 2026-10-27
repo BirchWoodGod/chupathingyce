@@ -1325,6 +1325,217 @@ long hs_runtime_waited_volumes(
 	return count;
 }
 
+/* (@autoplay) an object value a sleeping script waits for: (<= (object_get_health
+cable) 0), (= (device_get_position gondola) 1), (> (device_group_get g) 0): the
+object's name index (a device group's index), 0 health, 1 a device's position or
+2 a device group's value, and a value that meets the wait */
+static void hs_runtime_collect_object_values(
+	long expression_index,
+	short *names,
+	char *kinds,
+	real *values,
+	long *count,
+	long maximum,
+	int depth)
+{
+	char const *name;
+	long child, other;
+
+	if (expression_index == NONE || depth > 24 || *count >= maximum)
+		return;
+	name = hs_runtime_node_function_name(expression_index);
+	if (!name || !strcmp(name, "not") || !strcmp(name, "if") || !strcmp(name, "cond") || !strcmp(name, "begin") ||
+		!strcmp(name, "set") || !strcmp(name, "sleep"))
+	{
+		return;
+	}
+	child = hs_syntax_get(hs_syntax_get(expression_index)->data)->next_node_index;
+	other = child != NONE ? hs_syntax_get(child)->next_node_index : NONE;
+	if (other != NONE && (!strcmp(name, "<=") || !strcmp(name, "<") || !strcmp(name, "=") || !strcmp(name, ">") ||
+		!strcmp(name, ">=")))
+	{
+		char const *what = hs_runtime_node_function_name(child);
+		struct hs_syntax_node *constant = hs_syntax_get(other);
+
+		/* (the players near an object: (< (objects_distance_to_object
+		(players) holo) 7), 07a's end) */
+		if (what && !strcmp(what, "objects_distance_to_object") && name[0] == '<' &&
+			TEST_FLAG(constant->flags, _hs_syntax_node_primitive_bit) && constant->type == _hs_type_real)
+		{
+			long list = hs_syntax_get(hs_syntax_get(child)->data)->next_node_index;
+			long argument = list != NONE ? hs_syntax_get(list)->next_node_index : NONE;
+			char const *list_name = list != NONE ? hs_runtime_node_function_name(list) : NULL;
+			struct hs_syntax_node *object = argument != NONE ? hs_syntax_get(argument) : NULL;
+
+			if (list_name && (!strcmp(list_name, "players") || !strncmp(list_name, "player", 6)) && object &&
+				TEST_FLAG(object->flags, _hs_syntax_node_primitive_bit) && !TEST_FLAG(object->flags, _hs_syntax_node_global_bit) &&
+				object->short_value >= 0 && object->short_value < global_scenario_get()->object_names.count)
+			{
+				names[*count] = object->short_value;
+				kinds[*count] = 3;
+				values[*count] = constant->real_value;
+				(*count)++;
+			}
+			return;
+		}
+		if (what && (!strcmp(what, "object_get_health") || !strcmp(what, "device_get_position") ||
+			!strcmp(what, "device_group_get")) &&
+			TEST_FLAG(constant->flags, _hs_syntax_node_primitive_bit) && !TEST_FLAG(constant->flags, _hs_syntax_node_global_bit) &&
+			constant->type == _hs_type_real)
+		{
+			long argument = hs_syntax_get(hs_syntax_get(child)->data)->next_node_index;
+			struct hs_syntax_node *object = argument != NONE ? hs_syntax_get(argument) : NULL;
+			real value = constant->real_value;
+
+			if (object && TEST_FLAG(object->flags, _hs_syntax_node_primitive_bit) &&
+				!TEST_FLAG(object->flags, _hs_syntax_node_global_bit) && object->short_value >= 0 &&
+				(!strcmp(what, "device_group_get") || object->short_value < global_scenario_get()->object_names.count))
+			{
+				if (name[0] == '<')
+					value = name[1] == '=' ? value : value - 0.02f;
+				else if (name[0] == '>')
+					value = name[1] == '=' ? value : value + 0.02f;
+				names[*count] = object->short_value;
+				kinds[*count] = (char)(!strcmp(what, "device_group_get") ? 2 : !strcmp(what, "device_get_position"));
+				values[*count] = PIN(value, 0.f, 1.f);
+				(*count)++;
+			}
+			return;
+		}
+	}
+	for (; child != NONE; child = hs_syntax_get(child)->next_node_index)
+		hs_runtime_collect_object_values(child, names, kinds, values, count, maximum, depth + 1);
+}
+
+/* (@autoplay) the ai values a sleeping script waits to be few: (<=
+(ai_living_count squad) n), (<= (ai_strength squad) x) - an encounter to be
+cleared */
+static void hs_runtime_collect_ai(
+	long expression_index,
+	long *ai,
+	long *count,
+	long maximum,
+	int depth)
+{
+	char const *name;
+	long child;
+
+	if (expression_index == NONE || depth > 24 || *count >= maximum)
+		return;
+	name = hs_runtime_node_function_name(expression_index);
+	if (!name || !strcmp(name, "not") || !strcmp(name, "if") || !strcmp(name, "cond") || !strcmp(name, "begin") ||
+		!strcmp(name, "set") || !strcmp(name, "sleep"))
+	{
+		return;
+	}
+	child = hs_syntax_get(hs_syntax_get(expression_index)->data)->next_node_index;
+	if ((!strcmp(name, "<=") || !strcmp(name, "<")) && child != NONE)
+	{
+		char const *what = hs_runtime_node_function_name(child);
+
+		if (what && (!strcmp(what, "ai_living_count") || !strcmp(what, "ai_strength") || !strcmp(what, "ai_living_fraction")))
+		{
+			long argument = hs_syntax_get(hs_syntax_get(child)->data)->next_node_index;
+			struct hs_syntax_node *squad = argument != NONE ? hs_syntax_get(argument) : NULL;
+
+			if (squad && TEST_FLAG(squad->flags, _hs_syntax_node_primitive_bit) &&
+				!TEST_FLAG(squad->flags, _hs_syntax_node_global_bit))
+			{
+				ai[(*count)++] = squad->data;
+			}
+			return;
+		}
+	}
+	for (; child != NONE; child = hs_syntax_get(child)->next_node_index)
+		hs_runtime_collect_ai(child, ai, count, maximum, depth + 1);
+}
+
+long hs_runtime_waited_ai(
+	long *ai,
+	char const **scripts,
+	long maximum)
+{
+	long thread_index;
+	long count = 0;
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE && count < maximum;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+		struct hs_stack_frame *frame;
+		int depth = 0;
+
+		if (thread->sleep_until <= 0)
+			continue;
+		for (frame = thread->stack;
+			frame && frame != (struct hs_stack_frame *)thread->stack_data && depth < 16;
+			frame = frame->previous, depth++)
+		{
+			char const *name;
+
+			if (frame->expression_index == NONE)
+				continue;
+			name = hs_runtime_node_function_name(frame->expression_index);
+			if (name && !strcmp(name, "sleep_until"))
+			{
+				long before = count, k;
+				long condition = hs_syntax_get(hs_syntax_get(frame->expression_index)->data)->next_node_index;
+
+				hs_runtime_collect_ai(condition, ai, &count, maximum, 0);
+				for (k = before; k < count; k++)
+					scripts[k] = thread->type == _hs_thread_type_script ? hs_thread_format(thread_index) : "";
+				break;
+			}
+		}
+	}
+	return count;
+}
+
+long hs_runtime_waited_object_values(
+	short *names,
+	char *kinds,
+	real *values,
+	char const **scripts,
+	long maximum)
+{
+	long thread_index;
+	long count = 0;
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE && count < maximum;
+		thread_index = data_next_index(hs_thread_data, thread_index))
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+		struct hs_stack_frame *frame;
+		int depth = 0;
+
+		if (thread->sleep_until <= 0)
+			continue;
+		for (frame = thread->stack;
+			frame && frame != (struct hs_stack_frame *)thread->stack_data && depth < 16;
+			frame = frame->previous, depth++)
+		{
+			char const *name;
+
+			if (frame->expression_index == NONE)
+				continue;
+			name = hs_runtime_node_function_name(frame->expression_index);
+			if (name && !strcmp(name, "sleep_until"))
+			{
+				long before = count, k;
+				long condition = hs_syntax_get(hs_syntax_get(frame->expression_index)->data)->next_node_index;
+
+				hs_runtime_collect_object_values(condition, names, kinds, values, &count, maximum, 0);
+				for (k = before; k < count; k++)
+					scripts[k] = thread->type == _hs_thread_type_script ? hs_thread_format(thread_index) : "";
+				break;
+			}
+		}
+	}
+	return count;
+}
+
 void hs_runtime_log_threads(
 	void)
 {

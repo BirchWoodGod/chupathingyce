@@ -31,6 +31,7 @@ enum
 	H2_PARTICLE_STYLE_ALPHA = 1 << 1,     /* its alpha over its life */
 	H2_PARTICLE_STYLE_COLOR = 1 << 2,     /* its colour over its life */
 	H2_PARTICLE_STYLE_MOTION = 1 << 3,    /* Halo 2's particle physics: gravity and drag (not the point physics') */
+	H2_PARTICLE_STYLE_TINT = 1 << 4,      /* Halo 2's additive tint: "white stays white" - its colour drawn toward white by the weight */
 
 	H2_PARTICLE_STYLE_TIER_FULL = 0,
 	H2_PARTICLE_STYLE_TIER_CAPPED,
@@ -50,9 +51,27 @@ struct h2_particle_style
 	float color[H2_PARTICLE_STYLE_SAMPLES][3];  /* 0..1, times its tint */
 	float gravity;                              /* (motion) of the world's: 1 falls, -0.3 rises */
 	float drag;                                 /* (motion) its velocity's loss a second */
+	float tint_white;                           /* (tint) how far its colour goes toward white, 0..1 */
 };
 
 /* ---------- prototypes */
+
+/* a Halo 2 particle model's mesh (its tag's reserved34 points at it, the
+level builder's h2_effects.c): drawn for the particle in place of its
+sprite (render_sprite.c's build_sprite_mesh). After the header: its models
+(index start and count, a short each: a particle draws one), its vertices
+(x, y, z, u, v: floats; u and v of its sprite's bounds), its indices
+(shorts, a triangle list) */
+struct h2_particle_mesh
+{
+	unsigned short model_count;
+	unsigned short vertex_count;
+	unsigned short index_count;
+	unsigned short pad;
+};
+
+/* the particle tag's mesh, NULL none (a sprite) */
+struct h2_particle_mesh const *h2_particle_style_mesh(void const *definition);
 
 /* the style packed into a particle tag's reserved bytes (definition: a
 struct particle_definition, 0x164 bytes) */

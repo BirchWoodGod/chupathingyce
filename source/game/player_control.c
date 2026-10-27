@@ -185,6 +185,7 @@ symbols in this file:
 #include "game/game.h"
 #undef limit2d
 #include "game/player_control.h"
+#include "scenario/scenario_definitions.h" /* port: @aim object */
 #include "units/dual_wield.h"
 #include "game/player_control_runtime.h"
 #include "players.h"
@@ -489,6 +490,46 @@ void player_control_aim_test_command(
 			platform_mouse_state_log();
 		}
 #endif
+	}
+	else if (!strcmp(word, "object"))
+	{
+		/* ("object <name>": the player turned to face a named object - a
+		target a script waits to be shot, 04b's cables) */
+		char name[40] = "";
+		long player_index = local_player_get_player_index(0);
+		struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+		struct scenario *scenario = global_scenario_get();
+		long object_index = NONE;
+		short n;
+
+		sscanf(arguments, " %*s %39s", name);
+		for (n = 0; n < scenario->object_names.count && object_index == NONE; n++)
+		{
+			if (!strcmp(TAG_BLOCK_GET_ELEMENT(&scenario->object_names, n, struct scenario_object_name)->name, name))
+				object_index = object_index_from_name_index(n);
+		}
+		if (!player || player->unit_index == NONE || object_index == NONE)
+		{
+			platform_log("aim test: no %s to face", name);
+			return;
+		}
+		{
+			real_point3d eye;
+			real_vector3d direction;
+
+			object_get_origin(player->unit_index, &eye);
+			eye.z += 0.6f;
+			vector_from_points3d(&eye, &object_get(object_index)->object.bounding_sphere_center, &direction);
+			if (normalize3d(&direction) <= 0.f || !valid_real_normal3d(&direction))
+				return;
+			player_control_get(0)->desired_angles.yaw = (real)atan2(direction.j, direction.i);
+			if (player_control_get(0)->desired_angles.yaw < 0.f)
+				player_control_get(0)->desired_angles.yaw += 2.f * _pi;
+			if (!(player_control_get(0)->desired_angles.yaw >= 0.f && player_control_get(0)->desired_angles.yaw < 2.f * _pi))
+				player_control_get(0)->desired_angles.yaw = 0.f;
+			player_control_get(0)->desired_angles.pitch = (real)asin(PIN(direction.k, -0.98f, 0.98f));
+			platform_log("aim test: facing %s", name);
+		}
 	}
 	else if (!strcmp(word, "face") || !strcmp(word, "near"))
 	{

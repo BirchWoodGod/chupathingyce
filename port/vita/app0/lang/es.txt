@@ -133,6 +133,8 @@
 "Smoke, sparks, debris drawn (your gun's: all)" = "Humo, chispas, escombros dibujados (los de tu arma: todos)"
 "Ragdolls" = "Cuerpos con física"
 "Dead bodies fall limp where they land" = "Los cuerpos caen inertes donde aterrizan"
+"Physics props" = "Objetos con física"
+"Halo 2 maps: crates, drums and lights move" = "Mapas de Halo 2: cajas, bidones y luces se mueven"
 "HUD size" = "Tamaño del HUD"
 "The Halo 2 HUD's size on the screen" = "El tamaño del HUD de Halo 2 en la pantalla"
 "100% (Halo 2)" = "100% (Halo 2)"

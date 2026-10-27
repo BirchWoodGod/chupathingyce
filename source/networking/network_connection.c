@@ -1684,6 +1684,12 @@ static boolean network_connection_idle_server_reliable_endpoint(
 	return success;
 }
 
+#ifdef HALO_LINUX
+/* (port) until when every connection's silence is timed from now: a stall of
+this machine's just ended (network_connection_idle) */
+static unsigned long network_connection_stall_until;
+#endif
+
 boolean network_connection_idle(
 	struct network_connection *connection,
 	long timeout,
@@ -1699,6 +1705,26 @@ boolean network_connection_idle(
 		connection);
 
 	SET_FLAG(connection->flags, _connection_going_stale_bit, FALSE);
+#ifdef HALO_LINUX
+	/* port: this machine's own stall - no connection looked at for seconds:
+	a Halo 2 level made from its MCC map as it joins (a minute on a Vita),
+	a map loaded - is not the other's silence: what it sent meanwhile waits
+	to be read. Timed from now, not from before the stall (a joiner timed
+	its host out as soon as its level was made) */
+	{
+		static unsigned long last_idle_time;
+
+		if (last_idle_time && current_time - last_idle_time > MILLISECONDS_PER_SECOND * 5)
+		{
+			error(_error_silent, "connections not looked at for %lu ms (this machine's stall): their silence timed from now",
+				current_time - last_idle_time);
+			network_connection_stall_until = current_time + MILLISECONDS_PER_SECOND;
+		}
+		last_idle_time = current_time;
+		if ((long)(network_connection_stall_until - current_time) > 0)
+			connection->last_keep_alive_time = current_time;
+	}
+#endif
 	if (timeout)
 	{
 		/* (differences, which the millisecond clock's wrap leaves right) */

@@ -112,6 +112,8 @@ enum
 	CE_SHADER_PLASMA_SIZE = 0x14C,
 	CE_COLLISION_SIZE = 0x298,
 	CE_COLLISION_NODE_SIZE = 0x40,
+	CE_DAMAGE_REGION_SIZE = 0x54,
+	CE_DAMAGE_REGIONS = 8,      /* (an object's: MAXIMUM_REGIONS_PER_OBJECT) */
 	CE_COLLISION_BSP_SIZE = 0x60,
 	CE_PATHFINDING_SPHERE_SIZE = 0x20,
 	VERTEX_SIZE = 32,
@@ -167,6 +169,8 @@ struct made_shader
 	upper end, steady)) */
 	boolean illum;
 	float illum_lower[3], illum_upper[3], illum_period;
+	boolean illum_shield;
+	boolean illum_full;         /* (an illum template - the inset lights: the whole of its base map glowing) */       /* (its glow by the shields: Halo 2's shield_vitality input - colour A, darkened by them) */
 	boolean alpha_tested;       /* (lit alpha blended hair - Tartarus' mane: cut out by its base map's alpha) */
 	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
 	/* (Halo 2's transparent and hologram templates - a Jackal's and a
@@ -179,6 +183,11 @@ struct made_shader
 	kit's plasma, the cyborg's shield hit, its colour Halo 2's tint) */
 	boolean plasma;
 	float plasma_colour[3];
+	/* (Halo 2's overshield - the model's damage info's overshield shader:
+	a plasma over the whole biped while its shields are overcharged, its
+	colour by the overshield's amount, drawn as the object's modifier shader
+	(render_objects.c, h2_bipeds_overshield_*); no part draws it) */
+	boolean overshield;
 	char name[64];
 	/* (Halo 2's material, h2_materials.c: its detail map and environment
 	cube, the level's bitmaps, NONE) */
@@ -196,6 +205,11 @@ struct made_marker
 struct made_region
 {
 	char name[32];
+	/* (its destroyed state's permutation - a variant's state 4 -: written
+	"~damaged", the one this engine shows a region its damage destroyed;
+	none: no destroyed state) */
+	boolean destroyable;
+	char destroyed[32];
 	long permutation_count;
 	struct { char name[32]; short geometry[H2_BIPED_DETAIL_LEVELS]; } permutations[H2_BIPED_MAXIMUM_PERMUTATIONS];
 };
@@ -209,6 +223,7 @@ struct made_biped
 	unsigned long h2_group;     /* its Halo 2 tag's: 'bipd', 'crea' */
 	char name[H2_BIPED_NAME_SIZE];
 	char h2_biped[128];
+	short overshield_shader;    /* (its overshield's shader, NONE) */
 	long h2_biped_tag;
 	long h2_model_tag;
 	long h2_coll_tag;
@@ -564,7 +579,7 @@ side, A4R4G4B4, swizzled - given to the level as a bitmap (its index) */
 averaged) */
 H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsigned long cw, unsigned long ch,
 	unsigned char const *base, unsigned long bw, unsigned long bh, unsigned char const *illum, unsigned long iw,
-	unsigned long ih, unsigned long side)
+	unsigned long ih, boolean glow_full, unsigned long side)
 {
 	unsigned char *out = malloc(side * side * 2);
 	unsigned long x, y;
@@ -614,6 +629,10 @@ H2_ALIGN static unsigned char *multipurpose_pixels(unsigned char const *cc, unsi
 				turned the armour's blue) */
 				b = b * (255 - l) / 255;
 			}
+			/* (a glow throughout - Halo 2's illum templates, the Elite's inset
+			lights: its map the base, all of it lit) */
+			if (glow_full)
+				g = 15;
 			write16(out + 2 * morton(x, y), (long)((a << 12) | (r << 8) | (g << 4) | b));
 		}
 	}
@@ -650,6 +669,9 @@ H2_ALIGN static boolean illum_colours(struct h2_cache *cache, unsigned long shad
 			s->illum_lower[c] = f[4 + 2 - c] / 255.0f;
 			s->illum_upper[c] = f[16 + 2 - c] / 255.0f;
 		}
+		/* (an input - the Elite's arm and leg lights' shield_vitality -:
+		its glow by the shields, black without them) */
+		s->illum_shield = f[0] != 3 && f0 && read32(f0) != 0 && !getenv("HALO_H2_BIPED_GLOW_STEADY");
 		if (f[0] == 3 && f0)
 		{
 			union { unsigned long u; float f; } period;
@@ -692,7 +714,7 @@ H2_ALIGN static boolean illum_colours(struct h2_cache *cache, unsigned long shad
 }
 
 H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char const *name, long change_colour_tag,
-	long base_tag, long illum_tag)
+	long base_tag, long illum_tag, boolean glow_full)
 {
 	unsigned long cw = 0, ch = 0, bw = 0, bh = 0, iw = 0, ih = 0;
 	unsigned char *illum = illum_tag != NONE ? bitmap_rgba(host->cache, illum_tag, &iw, &ih) : NULL;
@@ -717,7 +739,7 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		cw = bw;
 		ch = bh;
 	}
-	out = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, side);
+	out = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, glow_full, side);
 	if (!out)
 	{
 		free(cc);
@@ -733,7 +755,7 @@ H2_ALIGN static long multipurpose_make(struct h2_biped_host const *host, char co
 		full *= 2;
 	if (made != NONE && host->sidecar_made && full > side)
 	{
-		unsigned char *large = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, full);
+		unsigned char *large = multipurpose_pixels(cc, cc ? cw : 0, cc ? ch : 0, base, bw, bh, illum, iw, ih, glow_full, full);
 
 		if (large)
 			host->sidecar_made(host->context, made, (unsigned short)full, (unsigned short)full, large, full * full * 2);
@@ -1377,7 +1399,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 				if (bitmap == NONE)
 					continue;
 				if (illum == NONE && strstr(template_name, "illum") && !strstr(name, "default_") &&
-					(strstr(name, "illum") || strstr(name, "glow")))
+					(strstr(name, "illum") || strstr(name, "glow") || (length > 6 && !strcmp(name + length - 6, "_light"))))
 				{
 					illum = bitmap;
 				}
@@ -1440,13 +1462,41 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			s->skipped = TRUE;
 		return (short)biped->shader_count++;
 	}
-	if (illum != NONE && !getenv("HALO_H2_BIPED_NO_ILLUM"))
+	/* (Halo 2's illum templates - opaque\\illum, illum_clamped...: the Elite's
+	inset lights, the honor guards' orange ones - their map (the base) all
+	glowing in their first pixel constant's colour) */
+	if (illum == NONE && diffuse != NONE && strstr(template_name, "\\opaque\\illum") && !getenv("HALO_H2_BIPED_NO_ILLUM"))
+	{
+		long constant_count;
+		unsigned long constants;
+		int c;
+
+		illum = diffuse;
+		s->illum = TRUE;
+		s->illum_full = TRUE;
+		s->illum_period = 0.0f;
+		for (c = 0; c < 3; c++)
+			s->illum_lower[c] = s->illum_upper[c] = 1.0f;
+		if (h2_cache_block(cache, t.address + 0x20, 0x7C, &count, &definitions) && count > 0 &&
+			h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+		{
+			unsigned long colour = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+
+			for (c = 0; c < 3; c++)
+				s->illum_lower[c] = s->illum_upper[c] = ((colour >> (16 - 8 * c)) & 255) / 255.0f;
+		}
+	}
+	else if (illum != NONE && !getenv("HALO_H2_BIPED_NO_ILLUM"))
 		s->illum = illum_colours(cache, t.address, illum, s);
 	if (change_colour != NONE && strstr(template_name, "change_color"))
 	{
-		s->multipurpose_bitmap = multipurpose_make(host, s->name, change_colour, diffuse, s->illum ? illum : NONE);
+		s->multipurpose_bitmap = multipurpose_make(host, s->name, change_colour, diffuse, s->illum ? illum : NONE, FALSE);
 		s->change_colour = s->multipurpose_bitmap != NONE;
 	}
+	/* (a glow without a change colour map - the inset lights, a Brute's
+	gear: its multipurpose map the glow alone) */
+	if (s->illum && s->multipurpose_bitmap == NONE && diffuse != NONE)
+		s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse, s->illum_full ? NONE : illum, s->illum_full);
 	if (s->base_bitmap == NONE)
 		s->skipped = TRUE;
 	/* (its detail map and environment cube - the armour's metal - as
@@ -1465,7 +1515,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 		if (s->material.has_env && s->multipurpose_bitmap == NONE && diffuse != NONE && !getenv("HALO_H2_NO_ENV") &&
 			!getenv("HALO_H2_NO_VISOR_ENV"))
 		{
-			s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse, NONE);
+			s->multipurpose_bitmap = multipurpose_make(host, s->name, NONE, diffuse, s->illum && !s->illum_full ? illum : NONE, s->illum_full);
 		}
 		if (s->material.has_env && s->multipurpose_bitmap != NONE && !getenv("HALO_H2_NO_ENV"))
 			s->cube_bitmap = host->bitmap_for(host->context, s->material.cube_tag);
@@ -1984,6 +2034,86 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 				region->permutations[region->permutation_count].geometry[level] = NONE;
 			region->permutation_count++;
 		}
+		/* (its destroyed state: the permutation the model's variants' state
+		4 names most for this region, an empty name - the region hidden -
+		first among equals (Halo 2's hlmt variants 0x50, 0x38 each, regions
+		0x14, 0x14 each: name, permutations 8, 0x20 each, their states 0xC,
+		0x18 each: permutation name, state 6): a Marine's helmet gone, a
+		Flood form's arm its stump. Made a permutation of its own,
+		"~damaged" - the one this engine shows a region its damage
+		destroyed -, a copy of that one's geometry (none: nothing drawn),
+		the permutations the variants show kept as they are named) */
+		if (region->permutation_count && region->permutation_count < H2_BIPED_MAXIMUM_PERMUTATIONS &&
+			!getenv("HALO_H2_NO_DAMAGE_REGIONS"))
+		{
+			struct h2_cache_tag h;
+			long variant_count, v;
+			unsigned long variants;
+			char names[8][32];
+			long votes[8], name_count = 0, best = NONE;
+
+			if (h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) && h2_cache_block(cache, h.address + 0x50, 0x38, &variant_count, &variants))
+			{
+				for (v = 0; v < variant_count; v++)
+				{
+					long rc, r, pc, k, sc, q;
+					unsigned long rs, ps, ss;
+
+					if (!h2_cache_block(cache, variants + 0x38 * (unsigned long)v + 0x14, 0x14, &rc, &rs))
+						continue;
+					for (r = 0; r < rc; r++)
+					{
+						char name[64];
+
+						name_of(cache, h2_cache_read32(cache, rs + 0x14 * (unsigned long)r), name, sizeof(name));
+						if (strcmp(name, region->name) || !h2_cache_block(cache, rs + 0x14 * (unsigned long)r + 8, 0x20, &pc, &ps))
+							continue;
+						for (k = 0; k < pc; k++)
+						{
+							if (!h2_cache_block(cache, ps + 0x20 * (unsigned long)k + 0xC, 0x18, &sc, &ss))
+								continue;
+							for (q = 0; q < sc; q++)
+							{
+								unsigned char const *st = h2_cache_at(cache, ss + 0x18 * (unsigned long)q, 0x18);
+								char destroyed[32];
+								long n;
+
+								if (!st || read16(st + 6) != 4)
+									continue;
+								name_of(cache, read32(st), destroyed, sizeof(destroyed));
+								for (n = 0; n < name_count && strcmp(names[n], destroyed); n++)
+									;
+								if (n == name_count && name_count < 8)
+								{
+									snprintf(names[name_count], sizeof(names[0]), "%s", destroyed);
+									votes[name_count++] = 0;
+								}
+								if (n < name_count)
+									votes[n]++;
+							}
+						}
+					}
+				}
+			}
+			for (v = 0; v < name_count; v++)
+			{
+				if (best == NONE || votes[v] > votes[best] || (votes[v] == votes[best] && !names[v][0]))
+					best = v;
+			}
+			if (best != NONE)
+			{
+				long k, made = region->permutation_count++;
+				int level;
+
+				region->destroyable = TRUE;
+				snprintf(region->destroyed, sizeof(region->destroyed), "%s", names[best]);
+				for (k = 0; k < made && (!names[best][0] || strcmp(region->permutations[k].name, names[best])); k++)
+					;
+				for (level = 0; level < H2_BIPED_DETAIL_LEVELS; level++)
+					region->permutations[made].geometry[level] = k < made ? region->permutations[k].geometry[level] : NONE;
+				snprintf(region->permutations[made].name, sizeof(region->permutations[made].name), "%s", "~damaged");
+			}
+		}
 		if (region->permutation_count)
 			biped->region_count++;
 	}
@@ -2045,7 +2175,11 @@ H2_ALIGN static boolean model_make(struct h2_biped_host const *host, struct made
 		where its weapons go: this engine's units hold theirs at "right
 		hand" - an alias of each where the model has no marker so named) */
 		{
-			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" } };
+			/* (the Enforcer's guns' triggers - its needler's and rockets' -
+			this engine's weapons' "primary trigger" and "secondary trigger",
+			where its built-in guns fire from: h2_weapons.c) */
+			static char const *const aliases[][2] = { { "right hand elite", "right hand" }, { "left hand elite", "left hand" },
+				{ "needler trigger", "primary trigger" }, { "rocket trigger", "secondary trigger" } };
 			long a, k;
 
 			for (a = 0; a < (long)(sizeof(aliases) / sizeof(aliases[0])) && biped->marker_count < MAXIMUM_MARKERS; a++)
@@ -2191,6 +2325,26 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 				writef(o + 0x74 + 4 * k, s->plasma_colour[k]);
 			}
 			write16(o + 0x80, 0);
+			if (s->overshield)
+			{
+				/* (Halo 2's overshield pass: noise coloured facing by its
+				colour - the overshield's amount's, given as the modifier's
+				colour A - and glancing by its glancing colour (0, 0.25, 0.25),
+				added; its brightness the modifier's value A: on whenever it
+				is drawn) */
+				write16(o + 0x2C, 1);
+				writef(o + 0x30, 1.0f);
+				write16(o + 0x34, 0);
+				writef(o + 0x60, 1.0f);
+				writef(o + 0x70, 1.0f);
+				writef(o + 0x64, 1.0f);
+				writef(o + 0x68, 1.0f);
+				writef(o + 0x6C, 1.0f);
+				writef(o + 0x74, 0.0f);
+				writef(o + 0x78, 0.5f);
+				writef(o + 0x7C, 0.5f);
+				write16(o + 0x80, 1);
+			}
 			continue;
 		}
 		if (s->transparent)
@@ -2245,7 +2399,7 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		{
 			int k;
 
-			write16(o + 0x70, 0);                                   /* no colour source */
+			write16(o + 0x70, s->illum_shield ? 1 : 0);             /* colour A (the shields'), else none */
 			write16(o + 0x72, s->illum_period > 0.0f ? 2 : 0);       /* cosine, else one */
 			writef(o + 0x74, s->illum_period > 0.0f ? s->illum_period : 1.0f);
 			for (k = 0; k < 3; k++)
@@ -2587,6 +2741,9 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 	long region_count, i, j, k, material_count;
 	unsigned long regions, h2_materials;
 	short material_map[MAXIMUM_MATERIALS];
+	short material_region[MAXIMUM_MATERIALS];
+	float region_threshold[CE_DAMAGE_REGIONS];
+	boolean damage_regions = FALSE;
 	long node_bsps[MAXIMUM_NODES];
 	short coll_node[MAXIMUM_NODES];
 
@@ -2716,6 +2873,96 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 				node_bsps[node]++;
 		}
 	}
+	/* Halo 2's damage sections that destroy a region of the model - a
+Flood form's arms, head, torso -: each collision material's (by name, the
+hlmt's materials 0x58, 0x14 each: damage section 6) section (the damage
+info's 0x60, sections 0xBC, 0x38 each: vitality 8, instant responses 0xC,
+0x50 each: region 0x1C, new state 0x20 - 4 destroyed) as this engine's
+damage region - the model's region of that name, its damage threshold the
+section's vitality: its "~damaged" permutation shown when it is reached
+(damage.c) -, a collision node's region the one most of its surfaces'
+materials name */
+	{
+		struct h2_cache_tag h;
+		long hlmt_materials = 0, info_count = 0, section_count = 0;
+		unsigned long hlmt_material_block = 0, info = 0, sections = 0;
+
+		for (i = 0; i < MAXIMUM_MATERIALS; i++)
+			material_region[i] = NONE;
+		for (i = 0; i < CE_DAMAGE_REGIONS; i++)
+			region_threshold[i] = 0.0f;
+		damage_regions = FALSE;
+		if (!getenv("HALO_H2_NO_DAMAGE_REGIONS") && h2_cache_tag_get(cache, biped->h2_hlmt_tag, &h) &&
+			h2_cache_block(cache, h.address + 0x58, 0x14, &hlmt_materials, &hlmt_material_block) &&
+			h2_cache_block(cache, h.address + 0x60, 0xF8, &info_count, &info) && info_count > 0 &&
+			h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+		{
+			long material_count;
+			unsigned long h2_materials;
+
+			if (h2_cache_block(cache, t.address + 0x14, 4, &material_count, &h2_materials))
+			{
+				for (i = 0; i < material_count && i < MAXIMUM_MATERIALS; i++)
+				{
+					char name[64], other[64];
+					long m, response_count, k2;
+					short section = NONE;
+					unsigned long responses;
+
+					name_of(cache, h2_cache_read32(cache, h2_materials + 4 * i), name, sizeof(name));
+					for (m = 0; m < hlmt_materials && section == NONE; m++)
+					{
+						name_of(cache, h2_cache_read32(cache, hlmt_material_block + 0x14 * (unsigned long)m), other, sizeof(other));
+						if (!strcmp(name, other))
+							section = read16(h2_cache_at(cache, hlmt_material_block + 0x14 * (unsigned long)m + 6, 2));
+					}
+					if (section < 0 || section >= section_count ||
+						!h2_cache_block(cache, sections + 0x38 * (unsigned long)section + 0xC, 0x50, &response_count, &responses))
+					{
+						continue;
+					}
+					for (k2 = 0; k2 < response_count && material_region[i] == NONE; k2++)
+					{
+						unsigned long response = responses + 0x50 * (unsigned long)k2;
+						short r;
+
+						if (read16(h2_cache_at(cache, response + 0x20, 2)) != 4)
+							continue;
+						name_of(cache, h2_cache_read32(cache, response + 0x1C), other, sizeof(other));
+						for (r = 0; r < biped->region_count && r < CE_DAMAGE_REGIONS && other[0]; r++)
+						{
+							if (biped->regions[r].destroyable && !strcmp(biped->regions[r].name, other))
+							{
+								float vitality = readf(h2_cache_at(cache, sections + 0x38 * (unsigned long)section + 8, 4));
+
+								material_region[i] = r;
+								region_threshold[r] = vitality > 0.0f && vitality < 1.0f ? vitality : 1.0f;
+								damage_regions = TRUE;
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (damage_regions)
+		{
+			short r, region_total = (short)MIN(biped->region_count, CE_DAMAGE_REGIONS);
+			unsigned long out = host->block(c, root + offsetof(struct collision_model, resistance.regions), region_total, CE_DAMAGE_REGION_SIZE);
+
+			for (r = 0; r < region_total && !host->failed(c); r++)
+			{
+				unsigned char *o = host->at(c, out + CE_DAMAGE_REGION_SIZE * r);
+
+				name_copy(o, biped->regions[r].name);
+				writef(o + 0x28, region_threshold[r]);
+				host->reference(c, out + CE_DAMAGE_REGION_SIZE * r + 0x38, 'effe', 0xFFFFFFFFUL);
+				host->block(c, out + CE_DAMAGE_REGION_SIZE * r + 0x48, 0, 0x34);
+			}
+			platform_log("h2 bipeds: %s: damage regions: %d of its model's regions, their damage sections' %s", biped->name,
+				(int)region_total, "thresholds");
+		}
+	}
 	nodes = host->block(c, root + 0x28C, biped->node_count, CE_COLLISION_NODE_SIZE);
 	for (i = 0; i < biped->node_count && !host->failed(c); i++)
 	{
@@ -2733,8 +2980,11 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 		unsigned long bsps_out;
 		long written = 0, r;
 
+		long votes[CE_DAMAGE_REGIONS];
+
 		if (!node_bsps[i])
 			continue;
+		memset(votes, 0, sizeof(votes));
 		bsps_out = host->block(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x34, node_bsps[i], CE_COLLISION_BSP_SIZE);
 		for (r = 0; r < region_count && !host->failed(c); r++)
 		{
@@ -2763,11 +3013,25 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 						unsigned char *s = host->at(c, surfaces + 12 * k);
 						short material = read16(s + 10);
 
+						if (material >= 0 && material < MAXIMUM_MATERIALS && material_region[material] != NONE)
+							votes[material_region[material]]++;
 						write16(s + 10, material >= 0 && material < MAXIMUM_MATERIALS ? material_map[material] : 1);
 					}
 				}
 				written++;
 			}
+		}
+		/* (its damage region: its surfaces' most) */
+		if (damage_regions)
+		{
+			short r, best = NONE;
+
+			for (r = 0; r < CE_DAMAGE_REGIONS; r++)
+			{
+				if (votes[r] && (best == NONE || votes[r] > votes[best]))
+					best = r;
+			}
+			write16(host->at(c, nodes + CE_COLLISION_NODE_SIZE * i + 0x20), best != NONE ? best : 0);
 		}
 	}
 	/* pathfinding spheres: Halo 2's (0x24, 0x14 each: node, flags,
@@ -2797,6 +3061,11 @@ H2_ALIGN static boolean collision_write(struct h2_biped_host const *host, struct
 
 /* the biped: the stock multiplayer biped's root, its model, graph and
 collision model these, its nodes' places in them */
+/* the overshield shaders made: a biped tag's id and its overshield's
+shader's (h2_bipeds_overshield_shader) */
+static struct { unsigned long biped, shader; } overshields[NUMBER_OF_H2_BIPEDS];
+static short overshield_count = 0;
+
 H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct made_biped *biped, struct made_biped const *model,
 	long graph_tag, long kit_biped, boolean collision_made)
 {
@@ -2814,6 +3083,12 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 	memcpy(host->at(c, root), host->at(c, kit_root), sizeof(struct biped_definition));
 	deep_copy(host, halo_tag_layout_root('bipd'), root, 0);
 	host->set_root(c, biped->first_tag + _tag_biped, root);
+	if (model->overshield_shader != NONE && overshield_count < NUMBER_OF_H2_BIPEDS)
+	{
+		overshields[overshield_count].biped = host->tag_id(c, biped->first_tag + _tag_biped);
+		overshields[overshield_count].shader = host->tag_id(c, model->first_tag + _tag_shaders + model->overshield_shader);
+		overshield_count++;
+	}
 	host->reference(c, root + offsetof(struct biped_definition, object.model), 'mode', host->tag_id(c, model->first_tag + _tag_model));
 	host->reference(c, root + offsetof(struct biped_definition, object.animation_graph), 'antr',
 		host->tag_id(c, graph_tag));
@@ -3032,8 +3307,34 @@ change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 		boolean from_tag = h2 && !getenv("HALO_H2_BIPED_OLD_COLOURS") && h2_change_colours_read(host->cache, biped->h2_biped_tag, h2);
 		int slots = from_tag && h2->count[3] ? 4 : 3;
 		unsigned long colours = host->block(c, root + offsetof(struct biped_definition, object.change_colors), slots, 0x2C);
+		short shield_function = 0;
 		int k, j;
 
+		/* (a glow by the shields - the Elite's lights: change colour A, white,
+		darkened by an incoming function of the shields' vitality - its own,
+		else a free one made so) */
+		for (k = 0; k < model->shader_count && !shield_function; k++)
+		{
+			if (model->shaders[k].illum_shield && model->shaders[k].illum)
+			{
+				unsigned char *d = host->at(c, root);
+				short *modes = (short *)(d + offsetof(struct biped_definition, object.function_modes));
+
+				for (j = 0; j < 4 && !shield_function; j++)
+				{
+					if (read16((unsigned char *)&modes[j]) == 2)   /* (objects.h: _object_function_shield_vitality) */
+						shield_function = (short)(j + 1);
+				}
+				for (j = 0; j < 4 && !shield_function; j++)
+				{
+					if (read16((unsigned char *)&modes[j]) == 0)
+					{
+						write16((unsigned char *)&modes[j], 2);   /* shield vitality */
+						shield_function = (short)(j + 1);
+					}
+				}
+			}
+		}
 		for (k = 0; k < slots && !host->failed(c); k++)
 		{
 			long count = from_tag && k >= 2 ? h2->count[k] : 1, p;
@@ -3042,6 +3343,8 @@ change colour block (0x2C each), permutations (0x1C: weight, lower, upper)) */
 			if (host->failed(c))
 				break;
 			o = host->at(c, colours + 0x2C * k);
+			if (k == 0 && shield_function)
+				write16(o, shield_function);   /* darken by */
 			for (j = 0; j < 3; j++)
 			{
 				writef(o + 8 + 4 * j, defaults[k < 3 ? k : 0][j]);
@@ -3135,6 +3438,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
 		snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", biped_sources[b].biped);
 		biped->shares = NONE;
+		biped->overshield_shader = NONE;
 		biped->h2_group = biped_sources[b].group;
 		if (getenv("HALO_H2_BIPEDS") && !strstr(getenv("HALO_H2_BIPEDS"), biped->name))
 			continue;
@@ -3230,6 +3534,29 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 				}
 				platform_log("h2 bipeds: %s: a hologram (%s, tint %.2f %.2f %.2f)", biped->name, h2_cache_tag_name(host->cache, hologram),
 					tint[0], tint[1], tint[2]);
+			}
+		}
+		/* (its overshield: the model's damage info (0x60, 0xF8 each) its
+		overshield shader at 0xF0 (third person; 0xE8 the first person's,
+		the same but for its brightness under camouflage) - a shader of its
+		own, a plasma, if there is room) */
+		{
+			long info_count;
+			unsigned long info;
+
+			if (h2_cache_block(host->cache, hlmt.address + 0x60, 0xF8, &info_count, &info) && info_count > 0 &&
+				h2_cache_reference(host->cache, info + 0xF0) != NONE && biped->shader_count < MAXIMUM_MATERIALS &&
+				!getenv("HALO_H2_NO_OVERSHIELD"))
+			{
+				struct made_shader *s = &biped->shaders[biped->shader_count];
+
+				memset(s, 0, sizeof(*s));
+				s->plasma = TRUE;
+				s->overshield = TRUE;
+				s->base_bitmap = s->multipurpose_bitmap = s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
+				s->h2_diffuse = NONE;
+				snprintf(s->name, sizeof(s->name), "overshield");
+				biped->overshield_shader = (short)biped->shader_count++;
 			}
 		}
 		if (getenv("HALO_H2_DEBUG"))
@@ -3374,6 +3701,48 @@ H2_ALIGN void h2_bipeds_free(
 	for (b = 0; b < NUMBER_OF_H2_BIPEDS; b++)
 		biped_free(&bipeds->bipeds[b]);
 	free(bipeds);
+}
+
+/* the overshield shaders made: a biped tag's id and its overshield's
+shader's (render_objects.c) */
+
+H2_ALIGN long h2_bipeds_overshield_shader(
+	long definition_index)
+{
+	short i;
+
+	for (i = 0; i < overshield_count; i++)
+	{
+		if (overshields[i].biped == (unsigned long)definition_index)
+			return (long)overshields[i].shader;
+	}
+	return NONE;
+}
+
+/* an overshield's colour by its amount (0 to 1: the overcharge, of two
+more shields): Halo 2's colour function's four colours - black, (86, 41,
+41) twice, (127, 127, 127) - in turn */
+H2_ALIGN void h2_bipeds_overshield_colour(
+	float amount,
+	float colour[3])
+{
+	static float const stops[4][3] = { { 0.0f, 0.0f, 0.0f }, { 86 / 255.0f, 41 / 255.0f, 41 / 255.0f },
+		{ 86 / 255.0f, 41 / 255.0f, 41 / 255.0f }, { 127 / 255.0f, 127 / 255.0f, 127 / 255.0f } };
+	static float gain = -1.0f;
+	float x;
+	int k, c;
+
+	if (gain < 0.0f)
+		gain = getenv("HALO_H2_OVERSHIELD_GAIN") ? (float)atof(getenv("HALO_H2_OVERSHIELD_GAIN")) : 2.0f;
+	x = (amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount) * 3.0f;
+	k = x >= 3.0f ? 2 : (int)x;
+	x -= (float)k;
+	for (c = 0; c < 3; c++)
+	{
+		colour[c] = gain * (stops[k][c] + (stops[k + 1][c] - stops[k][c]) * x);
+		if (colour[c] > 1.0f)
+			colour[c] = 1.0f;
+	}
 }
 
 H2_ALIGN long h2_bipeds_tag_count(
@@ -3651,6 +4020,7 @@ H2_ALIGN boolean h2_bipeds_write(
 	short b;
 	boolean spartan = FALSE;
 
+	overshield_count = 0;
 	globals_write(host, kit_globals);
 	if (!bipeds)
 		return TRUE;

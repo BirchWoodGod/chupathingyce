@@ -1090,6 +1090,40 @@ static void render_object_list(
 								unit->unit.active_camouflage_super_amount;
 						}
 					}
+#ifdef HALO_LINUX
+					/* (port) a Halo 2 biped's overshield (h2_biped.c): while its
+					shields are overcharged its model drawn over with Halo 2's
+					overshield plasma, in place of the stock shield's, coloured
+					by the overcharge (of two more shields) - and, third person,
+					dimmed to a quarter under the camouflage, as its shader's
+					active_camo_brightness has it */
+					if (object->object.shield_vitality > 1.f && TEST_FLAG(_object_mask_unit, object->object.type))
+					{
+						extern long h2_bipeds_overshield_shader(long definition_index);
+						extern void h2_bipeds_overshield_colour(float amount, float colour[3]);
+						static real_rgb_color overshield_colors[32][4];
+						static real overshield_values[32][4];
+						static long overshield_slot = 0;
+						long shader_index = h2_bipeds_overshield_shader(object->definition_index);
+
+						if (shader_index != NONE)
+						{
+							long slot = overshield_slot++ & 31;
+							float colour[3];
+							real camouflage = unit_get(object_index)->unit.active_camouflage;
+
+							h2_bipeds_overshield_colour((object->object.shield_vitality - 1.f) * 0.5f, colour);
+							overshield_colors[slot][0].red = colour[0];
+							overshield_colors[slot][0].green = colour[1];
+							overshield_colors[slot][0].blue = colour[2];
+							overshield_values[slot][0] = PIN(1.f - camouflage + 0.25f, 0.f, 1.f);
+							overshield_values[slot][1] = overshield_values[slot][2] = overshield_values[slot][3] = 0.f;
+							model_effect.modifier_shader = shader_definition_get(shader_index);
+							model_effect.modifier_animation.colors = overshield_colors[slot];
+							model_effect.modifier_animation.values = overshield_values[slot];
+						}
+					}
+#endif
 
 					if (TEST_FLAG(
 						definition->object.flags,

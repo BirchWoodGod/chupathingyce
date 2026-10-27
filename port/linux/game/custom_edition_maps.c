@@ -1561,6 +1561,14 @@ __attribute__((constructor)) static void halo2_listing_map_title_hook_set(
 	p2p_lobby_map_title_hook = halo2_listing_map_title;
 }
 
+/* whether a level's name is a Halo 2 level's this machine makes from its
+own MCC map (the server's patience with a joiner making it) */
+boolean custom_edition_maps_h2_level(
+	char const *level_name)
+{
+	return level_name && halo2_level_map(tag_name_strip_path(level_name));
+}
+
 boolean custom_edition_maps_h2_level_differs(
 	char const *level_name,
 	unsigned long host_identity)

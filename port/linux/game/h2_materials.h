@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 11,
+	H2_MATERIALS_BUILDER_VERSION = 14,   /* (14 (r03a r16): detail blend terrains, env clamped combined; 13 (r03a r7): prt templates marked; 12 (r03a r4): tex_bump_dprs_env's own environment map pass flagged) */
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -72,6 +72,10 @@ enum
 	/* (an environment mapped template's) Halo 2's lightmap_tex_env pass:
 	its specular light half the shiny pass's (no 2x on the tinted light) */
 	_h2_model_material_env_specular_bit = 0x01,
+	/* (an environment map pass of its own - tex_bump_dprs_env, the Covenant
+	weapons' purple metal: Halo 2 adds its reflection whole, not within the
+	lit lightmap pass - the plasma rifle's prongs' violet sheen) */
+	_h2_model_material_env_pass_bit = 0x02,
 };
 
 /* Halo 2's lightmap types (the passes' $lightmap_type) */
@@ -148,6 +152,8 @@ struct h2_material
 	long cube_tag;
 	long change_colour_tag;     /* (change colour templates) its mask map: red the primary colour's, green the secondary's; NONE */
 	boolean has_env;
+	boolean env_pass;           /* (its template has an environment map pass of its own: tex_bump_dprs_env) */
+	boolean prt;                /* (a prt_ template: lit by the lighting environment, h2_lighting_prt_environment) */
 	float env_tint[3], env_glancing_tint[3];
 	float env_brightness, env_glancing_brightness;
 	/* (alpha test templates) the map whose alpha the template tests - the

@@ -450,9 +450,22 @@ void render_particles(
 					unsigned long long group_from = PARTICLES_PROFILE_NOW();
 #endif
 
+#ifdef HALO_LINUX
+					/* (port) a Halo 2 particle model's: its mesh's triangles
+					a quad each (render_sprite.c's build_sprite_mesh), at
+					most 4096 quads a group */
+					struct h2_particle_mesh const *mesh = h2_particle_style_mesh(definition);
+					short quads_each = mesh ? build_sprite_mesh_quads(mesh) : 1;
+					long group_quads = (long)particle_count*(quads_each > 0 ? quads_each : 1);
+#endif
+
 					build_sprites_begin(
 						&sprite_data,
+#ifdef HALO_LINUX
+						(short)(mesh ? (group_quads > 4096 ? 4096 : group_quads) : particle_count),
+#else
 						particle_count,
+#endif
 						definition->bitmap.index,
 						&definition->shader,
 						rendered_particle->attached_to_first_person_weapon
@@ -650,7 +663,30 @@ void render_particles(
 								}
 								/* (port) the particle's frame is the tick's, read
 								mid-change once: not drawn this frame (render_epoch.h) */
-								if (particle->sequence_index >= 0 && particle->frame_index >= 0)
+								if (mesh && particle->sequence_index >= 0 && particle->frame_index >= 0)
+								{
+									/* (its model's size: the particle's radius
+									(Halo 2's size), times the style's scale over
+									its life) */
+									real unstyled = (radius + radius)*definition->runtime_oo_width;
+
+									if (diameter < definition->minimum_pixels)
+										unstyled = (definition->minimum_pixels/diameter)*unstyled;
+									build_sprite_mesh(
+										&sprite_data,
+										mesh,
+										(short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(rendered_particle->particle_index) & 0x7FFF),
+										definition->sprite_orientation,
+										particle->sequence_index,
+										particle->frame_index,
+										&position,
+										&direction,
+										particle->rotation,
+										unstyled > 0.0f ? radius*scale/unstyled : radius,
+										color,
+										fade);
+								}
+								else if (particle->sequence_index >= 0 && particle->frame_index >= 0)
 #endif
 								build_sprite(
 									&sprite_data,

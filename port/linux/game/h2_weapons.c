@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 94,   /* (94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 100,   /* (100: h2/characters 59a8df3d - Sentinels' built-in guns, merged on h2engine/play; 99 (r03a r7): the meters' maps their colour, outside black; 98 (r03a r6): the meters' maps their DXT alpha; 97 (r03a r5): the meters made shader_transparent_meter, filled live; 96: play 95 + r03a 95 merged - r03a: the plasma current in bands; 95: fix/h2-vehicle-damage 4d0f35bc 6c420e0b - the Hunter's assault cannon, long bursts, merged on h2engine/play; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -438,6 +438,27 @@ static struct
 	arm; the kit's rocket launcher it is made on, which Hunters carried) */
 	{ "hunter_particle_cannon", "objects\\characters\\hunter\\hunter_particle_cannon\\hunter_particle_cannon",
 		"weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "rl", TRUE },
+	/* (the Sentinels' guns, built into their bodies as Halo 2 has them: no
+	model of their own a Sentinel holds - the Enforcer's needler, beam and
+	rockets have none; the aggressors' beams' gun model is the multiplayer
+	Sentinel Beam's, never drawn on a Sentinel, whose own body has the gun
+	- an AI's only each, fired from the Sentinel's "primary_trigger" (the
+	Enforcer's needler and rocket triggers, h2_biped.c), its graph's "sen"
+	type (h2_animation.c). Their projectiles, beams and firing Halo 2's on
+	the kit's needler, plasma rifle and rocket launcher. Their collections
+	as h2_level.c's stand-ins look them up: a part of their tags' names) */
+	{ "sentinel_enforcer_needler", "objects\\characters\\sentinel_enforcer\\weapons\\needler\\sentinel_enforcer_needler",
+		"weapons\\needler\\needler", FALSE, FALSE, "sen", TRUE },
+	{ "sentinel_enforcer_beam", "objects\\characters\\sentinel_enforcer\\weapons\\beam\\sentinel_enforcer_beam",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
+	{ "sentinel_enforcer_rocket", "objects\\characters\\sentinel_enforcer\\weapons\\rocket\\sentinel_enforcer_rocket",
+		"weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "sen", TRUE },
+	{ "sentinel_aggressor_welder", "objects\\characters\\sentinel_aggressor\\weapons\\welder\\sentinel_aggressor_welder",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
+	{ "beam\\sentinel_aggressor_beam", "objects\\characters\\sentinel_aggressor\\weapons\\beam\\sentinel_aggressor_beam",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
+	{ "sent_agg_beam_elim", "objects\\characters\\sentinel_aggressor\\weapons\\beam_elim\\sent_agg_beam_elim",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -994,6 +1015,64 @@ orb's offset (a 0.01 unit throb, vertex constant 8) is left out. */
 H2_ALIGN static unsigned long h2w_root(struct region *r, unsigned long instances, long index);
 H2_ALIGN static unsigned long h2w_tag_copy(struct region *r, unsigned long from, unsigned long size, unsigned long group);
 
+/* a Halo 2 one_alpha_env shader's glass (sgla) fields filled into sh: its
+reflection the cube (its first map), tinted facing and glancing (vertex
+constants 0 and 1), its alpha blend map (its third) the diffuse map; FALSE
+if it cannot be - the powerups' shells, and the levels' glass (windows,
+canopies, visors' glass: h2_level.c) */
+H2_ALIGN static boolean h2w_glass_fill(struct build *build, long shader_tag, struct shader *sh)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, vertex_count, i;
+	unsigned long definitions, bitmaps, vertices;
+	int c;
+
+	if (!h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x4, 0xC, &bitmap_count, &bitmaps) ||
+		!h2_cache_block(cache, definitions + 0x14, 0x10, &vertex_count, &vertices) || vertex_count < 2 || bitmap_count < 3)
+	{
+		return FALSE;
+	}
+	sh->group = 'sgla';
+	for (i = 0; i < bitmap_count; i++)
+	{
+		long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
+		long made;
+
+		if (b == NONE)
+			continue;
+		if (i == 0 && bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
+			sh->cube_bitmap = made;
+		else if (i == 2 && !bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
+			sh->bitmap = made;
+	}
+	for (c = 0; c < 3; c++)
+	{
+		sh->shell_colors[0][c] = h2w_read_real(cache, vertices + 4 * c);
+		sh->shell_colors[1][c] = h2w_read_real(cache, vertices + 0x10 + 4 * c);
+	}
+	sh->shell_colors[0][3] = sh->shell_colors[1][3] = 1.0f;
+	/* (its alpha blend map in Halo 2's alpha blend colour - the second pixel
+	constant, Zanzibar's glass's pale blue-green ADD1D6 - as the map's
+	colour: a DXT5's) */
+	{
+		long pixel_count;
+		unsigned long pixels;
+
+		if (sh->bitmap != NONE && build->bitmaps[sh->bitmap].format == 16 &&
+			h2_cache_block(cache, definitions + 0xC, 4, &pixel_count, &pixels) && pixel_count > 1)
+		{
+			unsigned long colour = h2_cache_read32(cache, pixels + 4);
+
+			build->bitmaps[sh->bitmap].tint = (unsigned short)((((colour >> 16) & 255) >> 3) << 11 |
+				(((colour >> 8) & 255) >> 2) << 5 | ((colour & 255) >> 3));
+		}
+	}
+	return TRUE;
+}
+
 /* a powerup's shell shader for a Halo 2 shader of the template (its index
 in build->shaders), NONE if it is not one */
 H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, char const *template_name)
@@ -1110,29 +1189,8 @@ H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, cha
 	{
 		int c;
 
-		if (vertex_count < 2 || bitmap_count < 3)
+		if (!h2w_glass_fill(build, shader_tag, sh))
 			return NONE;
-		sh->group = 'sgla';
-		/* (its reflection: the cube, tinted facing and glancing, at the
-		template's brightness, 1; its alpha blend map the diffuse map) */
-		for (i = 0; i < bitmap_count; i++)
-		{
-			long b = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * i));
-			long made;
-
-			if (b == NONE)
-				continue;
-			if (i == 0 && bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 2)
-				sh->cube_bitmap = made;
-			else if (i == 2 && !bitmap_tag_is_cube(build, b) && (made = bitmap_for(build, b)) != NONE && build->bitmaps[made].type == 0)
-				sh->bitmap = made;
-		}
-		for (c = 0; c < 3; c++)
-		{
-			sh->shell_colors[0][c] = v[0][c];
-			sh->shell_colors[1][c] = v[1][c];
-		}
-		sh->shell_colors[0][3] = sh->shell_colors[1][3] = 1.0f;
 		platform_log("h2 weapons: %s: glass, reflection %.2f %.2f %.2f to %.2f %.2f %.2f, cube %ld, alpha blend map %ld", sh->path,
 			sh->shell_colors[0][0], sh->shell_colors[0][1], sh->shell_colors[0][2], sh->shell_colors[1][0], sh->shell_colors[1][1],
 			sh->shell_colors[1][2], sh->cube_bitmap, sh->bitmap);
@@ -1445,6 +1503,161 @@ H2_ALIGN static short h2w_digit_shader(struct build *build, long shader_tag, int
 	return (short)(first + 10 * place);
 }
 
+/* a Halo 2 meter (meter_active_camo: the plasma rifle's heat gauge, the
+plasma pistol's, the carbine's rounds display) made this engine's
+shader_transparent_meter: its map's alpha the meter map's gradient inside
+its alpha map's shape (0 outside: not drawn), its colour the shader's
+brightest pixel constant (the masks 00FF00 and FF0000 left out), its value
+the weapon's (mode: weapon_export_function_mode - the carbine's rounds,
+the others' heat), read live; NONE if it cannot be (HALO_H2_NO_METERS:
+none - not drawn, as at rest) */
+H2_ALIGN static short h2w_meter_shader(struct build *build, long shader_tag, char const *name)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag t;
+	long definition_count, bitmap_count, constant_count, k, meter = NONE, shape = NONE;
+	unsigned long definitions, bitmaps, constants, best = 0, best_sum = 0;
+	unsigned short w = 0, h = 0, sw = 0, sh_ = 0;
+	unsigned char *gradient, *mask, *argb, *pixels;
+	struct shader *sh;
+	char path[128];
+	long b;
+	boolean gradient_alpha = FALSE, mask_alpha = FALSE;
+	static struct { long build; long shader_tag; short shader; } made[32];
+	static long made_count;
+
+	/* (one a shader: the first-person and world models share it) */
+	for (k = 0; k < made_count; k++)
+	{
+		/* (and still this build's: its shader there, named so - a build
+		made at the same address keeps no stale index) */
+		if (made[k].build == (long)(unsigned long)build && made[k].shader_tag == shader_tag &&
+			made[k].shader < build->shader_count && build->shaders[made[k].shader].group == 'smet' &&
+			strstr(build->shaders[made[k].shader].path, tag_short_name(h2_cache_tag_name(cache, shader_tag))))
+		{
+			return made[k].shader;
+		}
+	}
+	if (getenv("HALO_H2_NO_METERS") || build->shader_count >= MAXIMUM_SHADERS || !h2_cache_tag_get(cache, shader_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 2)
+	{
+		return NONE;
+	}
+	for (k = 0; k < bitmap_count && k < 2; k++)
+	{
+		long candidate = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+		char const *n = candidate != NONE ? h2_cache_tag_name(cache, candidate) : "";
+		size_t length = strlen(n);
+
+		if (candidate == NONE)
+			continue;
+		if ((length > 6 && !strcmp(n + length - 6, "_alpha")) || (shape == NONE && meter != NONE && strstr(h2_cache_tag_name(cache, meter), "_illum")))
+			shape = candidate;
+		else if (meter == NONE && !(length > 6 && !strcmp(n + length - 6, "_alpha")))
+			meter = candidate;
+		else
+			shape = candidate;
+	}
+	if (meter == NONE || shape == NONE)
+		return NONE;
+	if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants))
+	{
+		for (k = 0; k < constant_count; k++)
+		{
+			unsigned long colour = h2_cache_read32(cache, constants + 4 * k) & 0xFFFFFFUL;
+			unsigned long sum = ((colour >> 16) & 255) + ((colour >> 8) & 255) + (colour & 255);
+
+			if (colour != 0x00FF00UL && colour != 0xFF0000UL && sum > best_sum)
+				best = colour, best_sum = sum;
+		}
+	}
+	if (!best_sum)
+		best = 0xFFFFFFUL;
+	gradient = image_decoded_alpha(build, meter, &w, &h);
+	mask = image_decoded_alpha(build, shape, &sw, &sh_);
+	if (!gradient || !mask || !w || !h || !sw || !sh_ || !(argb = malloc((unsigned long)w * h * 4)))
+	{
+		free(gradient);
+		free(mask);
+		return NONE;
+	}
+	/* (each map's alpha when it varies, else its brightness) */
+	for (k = 1; k < (long)w * h && !gradient_alpha; k++)
+		gradient_alpha = gradient[4 * k + 3] != gradient[3];
+	for (k = 1; k < (long)sw * sh_ && !mask_alpha; k++)
+		mask_alpha = mask[4 * k + 3] != mask[3];
+	for (k = 0; k < (long)w * h; k++)
+	{
+		long x = k % w, y = k / w;
+		unsigned char const *g = gradient + 4 * k, *m = mask + 4 * ((y * sh_ / h) * sw + x * sw / w);
+		int level = gradient_alpha ? g[3] : (g[0] > g[1] ? (g[0] > g[2] ? g[0] : g[2]) : (g[1] > g[2] ? g[1] : g[2]));
+		int inside = mask_alpha ? m[3] : (m[0] > m[1] ? (m[0] > m[2] ? m[0] : m[2]) : (m[1] > m[2] ? m[1] : m[2]));
+
+		/* (its colour the meter's - B G R -, its alpha the gradient; 0
+		outside: never shown) */
+		argb[4 * k + 0] = (unsigned char)(best & 255);
+		argb[4 * k + 1] = (unsigned char)((best >> 8) & 255);
+		argb[4 * k + 2] = (unsigned char)((best >> 16) & 255);
+		argb[4 * k + 3] = inside < 64 ? 255 : (unsigned char)(level < 1 ? 1 : level > 254 ? 254 : level);
+		if (inside < 64)
+			argb[4 * k + 0] = argb[4 * k + 1] = argb[4 * k + 2] = 0;
+	}
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		long shown = 0, lo = 255, hi = 0;
+
+		for (k = 0; k < (long)w * h; k++)
+		{
+			if (argb[4 * k + 0] | argb[4 * k + 1] | argb[4 * k + 2])
+			{
+				shown++;
+				lo = argb[4 * k + 3] < lo ? argb[4 * k + 3] : lo;
+				hi = argb[4 * k + 3] > hi ? argb[4 * k + 3] : hi;
+			}
+		}
+		platform_log("h2 weapons: meter %s: %ld of %ld texels inside, gradient %ld..%ld", name, shown, (long)w * h, lo, hi);
+	}
+	free(gradient);
+	free(mask);
+	if (!(pixels = malloc((unsigned long)w * h * 4)))
+	{
+		free(argb);
+		return NONE;
+	}
+	swizzle_into(pixels, argb, w, h, 4);
+	free(argb);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s meter", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	b = bitmap_made(build, path, w, h, 11, 0, 0, pixels, (unsigned long)w * h * 4);
+	if (b == NONE)
+		return NONE;
+	sh = &build->shaders[build->shader_count];
+	memset(sh, 0, sizeof(*sh));
+	sh->h2_tag = NONE;
+	sh->bitmap = b;
+	sh->alpha_bitmap = sh->ripple_bitmap = sh->reflection_bitmap = NONE;
+	sh->detail_bitmap[0] = sh->detail_bitmap[1] = sh->bump_bitmap = NONE;
+	sh->cube_bitmap = sh->illum_bitmap = sh->multipurpose_bitmap = sh->specular_multipurpose = NONE;
+	sh->group = 'smet';
+	sh->rendered = TRUE;
+	sh->meter_colour[0] = ((best >> 16) & 255) / 255.0f;
+	sh->meter_colour[1] = ((best >> 8) & 255) / 255.0f;
+	sh->meter_colour[2] = (best & 255) / 255.0f;
+	sh->meter_mode = strstr(name, "carbine") || strstr(name, "display") ? 2 : 1;   /* primary ammunition, else heat */
+	snprintf(sh->path, sizeof(sh->path), "h2\\shaders\\%s meter", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 weapons: %s: a meter of %s inside %s (%s, %s), %ux%u, colour %06lx, mode %d", h2_cache_tag_name(cache, shader_tag),
+			h2_cache_tag_name(cache, meter), h2_cache_tag_name(cache, shape), gradient_alpha ? "alpha" : "brightness",
+			mask_alpha ? "alpha" : "brightness", w, h, best, sh->meter_mode);
+	if (made_count < 32)
+	{
+		made[made_count].build = (long)(unsigned long)build;
+		made[made_count].shader_tag = shader_tag;
+		made[made_count++].shader = (short)build->shader_count;
+	}
+	return (short)build->shader_count++;
+}
+
 /* a Halo 2 plasma shader's glow made from its mask (the shader's first
 bitmap named "mask": its brightness the glow's, times the colour - kind 0
 light blue, 1 the needler's pink, 2 a sword's blade, blue to white): a
@@ -1492,6 +1705,7 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 	solid cyan sheet) */
 	boolean current = FALSE;
 	unsigned long current_colour = 0x9EE7E7UL;
+	unsigned long current_colours[4] = { 0x9EE7E7UL, 0x00409FUL, 0, 0xE1FFFFUL };
 
 	for (k = 0; k < made_count; k++)
 	{
@@ -1527,7 +1741,13 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 				mask = candidate;
 				current = TRUE;
 				if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count >= 1)
+				{
+					long c;
+
 					current_colour = h2_cache_read32(cache, constants) & 0xFFFFFFUL;
+					for (c = 0; c < 4 && c < constant_count; c++)
+						current_colours[c] = h2_cache_read32(cache, constants + 4 * c) & 0xFFFFFFUL;
+				}
 			}
 		}
 	}
@@ -1641,14 +1861,35 @@ H2_ALIGN static short h2w_plasma_masked(struct build *build, long shader_tag, in
 		}
 		if (current)
 		{
-			/* (the current: its noise's light in its colour, added - its
-			darks a fifth, its lights whole and its middles lifted, as the
-			coil glows bright on Halo 2's) */
-			light = (int)(255.0f * sqrtf(light / 255.0f));
-			light = 50 + light * (255 - 50) / 255;
-			p[0] = (unsigned char)((current_colour & 255) * light / 255);
-			p[1] = (unsigned char)(((current_colour >> 8) & 255) * light / 255);
-			p[2] = (unsigned char)(((current_colour >> 16) & 255) * light / 255);
+			/* (the current: Halo 2's plasma - bands about its noise's
+			middle, where its two scrolling noises meet: a sharp core near
+			white (the fourth constant), a medium band its first colour, a
+			wide one its second, dark blue; nothing between the arcs - drawn
+			as its noise's light it was a broad pale sheet, the Xbox's coil
+			thin bright arcs) */
+			float d = (float)light / 255.0f, sharp, medium, wide, rgb[3];
+			int c;
+
+			d = d > 0.5f ? (d - 0.5f) * 2.0f : (0.5f - d) * 2.0f;
+			sharp = d < 0.06f ? 1.0f - d / 0.06f : 0.0f;
+			medium = d < 0.18f ? 1.0f - d / 0.18f : 0.0f;
+			wide = d < 0.40f ? 1.0f - d / 0.40f : 0.0f;
+			for (c = 0; c < 3; c++)
+			{
+				int shift = 16 - 8 * c;
+
+				rgb[c] = ((current_colours[3] >> shift) & 255) * sharp + ((current_colours[0] >> shift) & 255) * medium * 0.8f +
+					((current_colours[1] >> shift) & 255) * wide * 0.6f;
+				rgb[c] = rgb[c] > 255.0f ? 255.0f : rgb[c];
+			}
+			if (getenv("HALO_H2_PLASMA_CURRENT_SHEET"))
+			{
+				for (c = 0; c < 3; c++)
+					rgb[c] = ((current_colour >> (16 - 8 * c)) & 255) * light / 255.0f;
+			}
+			p[0] = (unsigned char)rgb[2];
+			p[1] = (unsigned char)rgb[1];
+			p[2] = (unsigned char)rgb[0];
 			p[3] = 255;
 			continue;
 		}
@@ -2349,7 +2590,7 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			long template_tag = h2_cache_tag_get(cache, shader, &shader_tag) ? h2_cache_reference(cache, shader_tag.address) : NONE;
 
 			if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\meter"))
-				shaders[i] = NONE;
+				shaders[i] = h2w_meter_shader(build, shader, h2_cache_tag_name(cache, shader));
 			/* (a powerup's orb and shell, S7: h2w_shell_shaders) */
 			else if (h2w_powerup_materials && template_tag != NONE &&
 				h2w_shell_shader(build, shader, h2_cache_tag_name(cache, template_tag)) != NONE)
@@ -3736,8 +3977,9 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 	h2w_model_begin(&w->world);
 	h2w_model_begin(&w->first_person);
-	/* the world model (object 0x34: its hlmt, the render model first) */
-	if (h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
+	/* the world model (object 0x34: its hlmt, the render model first; an
+	AI's only none - the Sentinels' beams: their body's gun) */
+	if (!h2w_kinds[kind].ai_only && h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
 	{
 		/* (the world model at Halo 2's low detail: a weapon held or lying is
 		small on the Vita's screen) */
@@ -3745,7 +3987,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			h2w_model_finish(build, &w->world);
 	}
 	/* the first-person model and graph (0x2A8: the Master Chief's first) */
-	if (h2_cache_block(cache, t.address + 0x2A8, 0x10, &count, &block) && count > 0)
+	if (!h2w_kinds[kind].ai_only && h2_cache_block(cache, t.address + 0x2A8, 0x10, &count, &block) && count > 0)
 	{
 		long first_person_model = h2_cache_reference(cache, block);
 		long jmad = h2_cache_reference(cache, block + 8);
@@ -4568,7 +4810,11 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 
 		/* (only the weapons the level can hand out: its item collections',
 		and the multiplayer start's - the cache file's room) */
-		if (!h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
+		/* (an AI's only: a campaign level's, where its tag is - what its
+		characters carry, their variants' too) */
+		if (h2w_kinds[k].ai_only && !strstr(h2_cache_scenario_path(build->cache), "\\solo\\"))
+			continue;
+		if (!h2w_kinds[k].ai_only && !h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
 			strcmp(h2w_kinds[k].collection, "battle_rifle") && strcmp(h2w_kinds[k].collection, "smg") &&
 			/* (the oddball: the game type's own, in no collection) */
 			strcmp(h2w_kinds[k].collection, "ball") &&
