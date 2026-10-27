@@ -3479,7 +3479,17 @@ H2_ALIGN static long illum_template_find(char const *template_name)
 /* a bitmap's copy times a colour (R G B), 32-bit, made once a bitmap and
 colour: an overlay's tint (decal_letters_red/_blue over decal_letters);
 NONE if it cannot be */
+H2_ALIGN static long tinted_bitmap_made(struct build *build, long tag, unsigned long colour, boolean grey_by_alpha);
+
 H2_ALIGN static long tinted_bitmap(struct build *build, long tag, unsigned long colour)
+{
+	return tinted_bitmap_made(build, tag, colour, FALSE);
+}
+
+/* (grey_by_alpha: Halo 2's decal_simple_double_multiply - the tinted map
+where its alpha is, mid grey (a double multiply's nothing) where not,
+opaque) */
+H2_ALIGN static long tinted_bitmap_made(struct build *build, long tag, unsigned long colour, boolean grey_by_alpha)
 {
 	unsigned short w = 0, h = 0;
 	unsigned char *rgba = image_decoded_alpha(build, tag, &w, &h), *out;
@@ -3487,7 +3497,8 @@ H2_ALIGN static long tinted_bitmap(struct build *build, long tag, unsigned long 
 	char path[256];
 	long i;
 
-	snprintf(path, sizeof(path), "h2\\bitmaps\\%s %06lx", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s %06lx%s", tag_short_name(h2_cache_tag_name(build->cache, tag)), colour,
+		grey_by_alpha ? " decal" : "");
 	for (i = 0; i < build->bitmap_count; i++)
 	{
 		if (!strcmp(build->bitmaps[i].path, path))
@@ -3508,6 +3519,15 @@ H2_ALIGN static long tinted_bitmap(struct build *build, long tag, unsigned long 
 		rgba[4 * k + 0] = (unsigned char)(rgba[4 * k + 0] * (colour & 255) / 255);
 		rgba[4 * k + 1] = (unsigned char)(rgba[4 * k + 1] * ((colour >> 8) & 255) / 255);
 		rgba[4 * k + 2] = (unsigned char)(rgba[4 * k + 2] * ((colour >> 16) & 255) / 255);
+		if (grey_by_alpha)
+		{
+			unsigned a = rgba[4 * k + 3];
+			int c;
+
+			for (c = 0; c < 3; c++)
+				rgba[4 * k + c] = (unsigned char)((rgba[4 * k + c] * a + 128 * (255 - a)) / 255);
+			rgba[4 * k + 3] = 255;
+		}
 	}
 	out = malloc(n * 4);
 	if (!out)
@@ -3608,7 +3628,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		/* (its maps in its template's order - the postprocess definition's
 		bitmaps, defaults left out: sky_one_add_illum_detail self_illum_map,
 		detail_map; sky_two_alpha_clouds cloud_map, cloud_mask) */
-		long maps[4], map_count = 0, definition_count, bitmap_count;
+		long maps[4], map_tags[4], map_count = 0, definition_count, bitmap_count;
 		unsigned long definitions, bitmaps;
 
 		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) &&
@@ -3624,6 +3644,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				{
 					continue;
 				}
+				map_tags[map_count] = bitmap;
 				maps[map_count++] = bitmap_for(build, bitmap);
 				if (getenv("HALO_H2_DEBUG"))
 					fprintf(stderr, "h2 level: sky shader map %ld: %s (format %d)\n", map_count - 1, name,
@@ -3683,6 +3704,30 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				over what is behind it; one without alpha simply added) */
 				s->sky_kind = _sky_kind_alpha_env;
 				s->blend = 0 | 0x100;
+				/* (its alpha_blend_color - the second pixel constant: the
+				Derelict sky's green, High Plains' brown city backing, the
+				Earth matte's grey -: its map times it. Its environment and
+				self-illumination terms: no sky shader in the 38 maps has a
+				cube or glow map of its own - nothing to add) */
+				if (strstr(template_name, "sky_one_alpha_env") && !getenv("HALO_H2_SKY_TINT_OLD"))
+				{
+					long definition_count2, constant_count;
+					unsigned long definitions2, constants;
+
+					if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count2, &definitions2) && definition_count2 > 0 &&
+						h2_cache_block(build->cache, definitions2 + 0xC, 4, &constant_count, &constants) && constant_count > 1)
+					{
+						unsigned long colour = h2_cache_read32(build->cache, constants + 4) & 0xFFFFFFUL;
+
+						if (colour != 0xFFFFFFUL)
+						{
+							long tinted = tinted_bitmap(build, map_tags[0], colour);
+
+							if (tinted != NONE)
+								s->bitmap = tinted;
+						}
+					}
+				}
 			}
 		}
 		else
@@ -4664,6 +4709,27 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		}
 		if (s->material.known)
 			shader_material_apply(build, s);
+	}
+	/* (opaque\\decal_simple - Headlong's signs: Halo 2's
+	decal_simple_double_multiply - its map times tint_color (the first pixel
+	constant) where its alpha is, grey where not, a double multiply over
+	the wall; drawn as an opaque base map it was a flat untinted panel) */
+	if (strstr(template_name, "\\opaque\\decal_simple") && diffuse != NONE && !getenv("HALO_H2_DECAL_SIMPLE_OLD"))
+	{
+		long definition_count, constant_count, made;
+		unsigned long definitions, constants, colour = 0xFFFFFFUL;
+
+		if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+			h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+			colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
+		made = tinted_bitmap_made(build, diffuse, colour, TRUE);
+		if (made != NONE)
+		{
+			memset(&s->material, 0, sizeof(s->material));
+			s->bitmap = made;
+			s->group = 'schi';
+			s->blend = 2;
+		}
 	}
 	s->rendered = s->bitmap != NONE;
 	/* (a glow's bloom shell Halo 2 fades by the object's health - the fusion
