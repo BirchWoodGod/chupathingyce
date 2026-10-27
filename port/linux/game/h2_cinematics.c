@@ -183,6 +183,7 @@ graph's "emotions" overlay, two frames an emotion - the emotion's
 repulsed, disappointed, shocked, scared, arrogant, annoyed, angry, pensive,
 pain - the AI dialogue globals' speaker emotion values and the engine's
 string ids, in that order) less one, times two -, its first frame's change
+(its second's while the unit speaks a line: the pair differ in the jaw)
 to each of the overlay's nodes, the weight reached over the ticks */
 
 static char const *const emotion_names[] =
@@ -849,7 +850,21 @@ H2_ALIGN static void emotion_pose(struct emotion const *e, short model_node, flo
 	{
 		return;
 	}
-	pose = &e->poses[(long)e->node_count * e->frame + k];
+	/* (speaking - a line's lip-sync playing on it -: the pair's second
+	frame, the emotion's talking face) */
+	{
+		struct face const *face = h2_faces.count ? face_of(e->object_index) : NULL;
+		short frame = e->frame;
+
+		if (face && !getenv("HALO_H2_EMOTION_FIRST_FRAME"))
+		{
+			float seconds = (float)(game_time_get() - face->start_time) / 30.0f;
+
+			if (seconds >= 0.0f && seconds <= face->seconds && frame + 1 < e->frame_count)
+				frame++;
+		}
+		pose = &e->poses[(long)e->node_count * frame + k];
+	}
 	c = pose->rotation[3] < 0.0f ? -1.0f : 1.0f;
 	for (i = 0; i < 3; i++)
 		q[i] = w * c * pose->rotation[i];

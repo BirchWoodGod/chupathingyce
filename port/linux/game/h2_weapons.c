@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 99,   /* (99 (r03a r7): the meters' maps their colour, outside black; 98 (r03a r6): the meters' maps their DXT alpha; 97 (r03a r5): the meters made shader_transparent_meter, filled live; 96: play 95 + r03a 95 merged - r03a: the plasma current in bands; 95: fix/h2-vehicle-damage 4d0f35bc 6c420e0b - the Hunter's assault cannon, long bursts, merged on h2engine/play; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 100,   /* (100: h2/characters 59a8df3d - Sentinels' built-in guns, merged on h2engine/play; 99 (r03a r7): the meters' maps their colour, outside black; 98 (r03a r6): the meters' maps their DXT alpha; 97 (r03a r5): the meters made shader_transparent_meter, filled live; 96: play 95 + r03a 95 merged - r03a: the plasma current in bands; 95: fix/h2-vehicle-damage 4d0f35bc 6c420e0b - the Hunter's assault cannon, long bursts, merged on h2engine/play; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -438,6 +438,27 @@ static struct
 	arm; the kit's rocket launcher it is made on, which Hunters carried) */
 	{ "hunter_particle_cannon", "objects\\characters\\hunter\\hunter_particle_cannon\\hunter_particle_cannon",
 		"weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "rl", TRUE },
+	/* (the Sentinels' guns, built into their bodies as Halo 2 has them: no
+	model of their own a Sentinel holds - the Enforcer's needler, beam and
+	rockets have none; the aggressors' beams' gun model is the multiplayer
+	Sentinel Beam's, never drawn on a Sentinel, whose own body has the gun
+	- an AI's only each, fired from the Sentinel's "primary_trigger" (the
+	Enforcer's needler and rocket triggers, h2_biped.c), its graph's "sen"
+	type (h2_animation.c). Their projectiles, beams and firing Halo 2's on
+	the kit's needler, plasma rifle and rocket launcher. Their collections
+	as h2_level.c's stand-ins look them up: a part of their tags' names) */
+	{ "sentinel_enforcer_needler", "objects\\characters\\sentinel_enforcer\\weapons\\needler\\sentinel_enforcer_needler",
+		"weapons\\needler\\needler", FALSE, FALSE, "sen", TRUE },
+	{ "sentinel_enforcer_beam", "objects\\characters\\sentinel_enforcer\\weapons\\beam\\sentinel_enforcer_beam",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
+	{ "sentinel_enforcer_rocket", "objects\\characters\\sentinel_enforcer\\weapons\\rocket\\sentinel_enforcer_rocket",
+		"weapons\\rocket launcher\\rocket launcher", FALSE, FALSE, "sen", TRUE },
+	{ "sentinel_aggressor_welder", "objects\\characters\\sentinel_aggressor\\weapons\\welder\\sentinel_aggressor_welder",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
+	{ "beam\\sentinel_aggressor_beam", "objects\\characters\\sentinel_aggressor\\weapons\\beam\\sentinel_aggressor_beam",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
+	{ "sent_agg_beam_elim", "objects\\characters\\sentinel_aggressor\\weapons\\beam_elim\\sent_agg_beam_elim",
+		"weapons\\plasma rifle\\plasma rifle", FALSE, FALSE, "sen", TRUE },
 };
 
 /* the first-person animations' names (Halo 2's state, this engine's slot) */
@@ -3940,8 +3961,9 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 	snprintf(w->name, sizeof(w->name), "%s", tag_short_name(h2w_kinds[kind].h2));
 	h2w_model_begin(&w->world);
 	h2w_model_begin(&w->first_person);
-	/* the world model (object 0x34: its hlmt, the render model first) */
-	if (h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
+	/* the world model (object 0x34: its hlmt, the render model first; an
+	AI's only none - the Sentinels' beams: their body's gun) */
+	if (!h2w_kinds[kind].ai_only && h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + 0x34), &model_tag))
 	{
 		/* (the world model at Halo 2's low detail: a weapon held or lying is
 		small on the Vita's screen) */
@@ -3949,7 +3971,7 @@ H2_ALIGN static struct h2w_weapon *h2w_weapon_make(struct build *build, long kin
 			h2w_model_finish(build, &w->world);
 	}
 	/* the first-person model and graph (0x2A8: the Master Chief's first) */
-	if (h2_cache_block(cache, t.address + 0x2A8, 0x10, &count, &block) && count > 0)
+	if (!h2w_kinds[kind].ai_only && h2_cache_block(cache, t.address + 0x2A8, 0x10, &count, &block) && count > 0)
 	{
 		long first_person_model = h2_cache_reference(cache, block);
 		long jmad = h2_cache_reference(cache, block + 8);
@@ -4772,7 +4794,11 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 
 		/* (only the weapons the level can hand out: its item collections',
 		and the multiplayer start's - the cache file's room) */
-		if (!h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
+		/* (an AI's only: a campaign level's, where its tag is - what its
+		characters carry, their variants' too) */
+		if (h2w_kinds[k].ai_only && !strstr(h2_cache_scenario_path(build->cache), "\\solo\\"))
+			continue;
+		if (!h2w_kinds[k].ai_only && !h2w_level_uses(build->cache, h2w_kinds[k].h2) &&
 			strcmp(h2w_kinds[k].collection, "battle_rifle") && strcmp(h2w_kinds[k].collection, "smg") &&
 			/* (the oddball: the game type's own, in no collection) */
 			strcmp(h2w_kinds[k].collection, "ball") &&

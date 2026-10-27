@@ -9851,6 +9851,15 @@ static struct
 	char const *ce;
 } const netgame_stand_ins[] =
 {
+	/* (the Sentinels' guns built into their bodies, AI's only, made by
+	h2_weapons.c where a campaign level has them - before the needler's and
+	rocket launcher's, whose names are in theirs) */
+	{ "sentinel_enforcer_needler", 'weap', "h2\\made only" },
+	{ "sentinel_enforcer_beam", 'weap', "h2\\made only" },
+	{ "sentinel_enforcer_rocket", 'weap', "h2\\made only" },
+	{ "sentinel_aggressor_welder", 'weap', "h2\\made only" },
+	{ "beam\\sentinel_aggressor_beam", 'weap', "h2\\made only" },
+	{ "sent_agg_beam_elim", 'weap', "h2\\made only" },
 	/* (S7: the ammunition boxes - before the weapons, whose names theirs
 	hold: "ammo_battle_rifle" spawned a battle rifle -, each its weapon's
 	made box, h2_weapons.c; none made - its weapon not made -: left out) */
@@ -10132,6 +10141,11 @@ H2_ALIGN static long ai_lookup_weapon(void *context, long h2_weapon)
 	struct ai_lookup_context *c = context;
 	char const *name = h2_weapon != NONE ? h2_cache_tag_name(c->cache, h2_weapon) : NULL;
 	long k = name ? netgame_stand_in(name) : NONE;
+
+	/* (one of Halo 2's own made only - the Sentinels' guns - not made:
+	the stand-ins below) */
+	if (k != NONE && c->stand_in_kit[k] == NONE && !strcmp(netgame_stand_ins[k].ce, "h2\\made only"))
+		k = NONE;
 
 	/* (the campaign's names for the multiplayer's weapons) */
 	if (k == NONE && name && strstr(name, "energy_blade"))
@@ -15392,6 +15406,18 @@ H2_ALIGN boolean h2_level_build(
 	h2_build_heap_begin();
 	ok = h2_level_build_made(maps_directory, name, output_path, result);
 	h2_build_heap_end();
+#ifndef HALO_RELEASE
+	/* (tests, test builds) HALO_TEST_H2_BUILD_SECONDS: the build as slow as
+	a Vita's, which takes a minute and more - a joiner still making its
+	level as its host starts the game (run_netns_online_test.sh
+	h2latestart) */
+	if (getenv("HALO_TEST_H2_BUILD_SECONDS") && atol(getenv("HALO_TEST_H2_BUILD_SECONDS")) > 0)
+	{
+		platform_log("h2 level: %s: the build held %ld s more (HALO_TEST_H2_BUILD_SECONDS)", name,
+			atol(getenv("HALO_TEST_H2_BUILD_SECONDS")));
+		Sleep((DWORD)(atol(getenv("HALO_TEST_H2_BUILD_SECONDS")) * 1000));
+	}
+#endif
 	return ok;
 }
 

@@ -4,6 +4,7 @@ H2_PARTICLE_STYLES.C
 (port) Halo 2's particles' size, alpha and colour over their lives, in
 their tags' reserved bytes: h2_particle_styles.h. The layout (offsets of
 the particle tag, struct particle_definition):
+0x34  a particle model's mesh's address (h2_particle_mesh), 0 a sprite
 0x6C  'h2fx'
 0x70  flags (H2_PARTICLE_STYLE_*), a byte; then 3 zero bytes
 0xA0  scale samples, a byte each (255: 1)        (reservedA0[2])
@@ -27,6 +28,7 @@ enum
 	STYLE_ALPHA = 0x150,
 	STYLE_GRAVITY = 0x7C,   /* (reserved7C) */
 	STYLE_DRAG = 0x94,      /* (reserved94) */
+	STYLE_MESH = 0x34,      /* (reserved34) a particle model's mesh's address, 0 none */
 	STYLE_MARK_VALUE = ('h' << 24) | ('2' << 16) | ('f' << 8) | 'x',
 };
 
@@ -100,6 +102,18 @@ int h2_particle_style_motion(void const *definition, float velocity[3], float dt
 		velocity[2] *= keep;
 	}
 	return 1;
+}
+
+struct h2_particle_mesh const *h2_particle_style_mesh(void const *definition)
+{
+	unsigned char const *p = (unsigned char const *)definition;
+	unsigned long mark, mesh;
+
+	memcpy(&mark, p + STYLE_MARK, 4);
+	if (mark != STYLE_MARK_VALUE)
+		return NULL;
+	memcpy(&mesh, p + STYLE_MESH, 4);
+	return (struct h2_particle_mesh const *)(unsigned long)mesh;
 }
 
 int h2_particle_style_apply(void const *definition, float age_fraction, float *scale, float *fade,

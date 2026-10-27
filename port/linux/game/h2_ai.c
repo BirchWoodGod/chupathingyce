@@ -1936,6 +1936,7 @@ H2_ALIGN static void nav_read(struct h2_cache *cache);
 static short nav_path(struct rt_nav *n, real_point3d const *from, real_point3d const *to, real width, real_point3d *out, short room);
 static long nav_locate(struct rt_nav const *n, real_point3d const *point);
 H2_ALIGN static void flood_read(struct h2_cache *cache);
+H2_ALIGN static void flood_feign_read(struct h2_cache *cache);
 static void flood_ready(void);
 
 struct rt_command_script
@@ -2042,11 +2043,20 @@ static struct
 	real carrier_spawn_velocity;
 	long carriers_burst, infection_spawned;
 	long flood_infection_biped;
-	struct { long biped, variant; } flood_combat[4];
+	struct { long biped, variant; short kind; } flood_combat[4];
 	short flood_combat_count;
 	long reanimated;
 	real_point3d reanimation_bodies[16];
 	short reanimation_bodies_count;
+	unsigned long unit_spawn_count_offset;
+	/* (the combat forms' feign death: Halo 2's elite and human forms') */
+	struct { real time, chance, repeat; } feign[2];
+	/* (the bodies feigning: up again when due) */
+	struct { long body; long due; long encounter; short squad; long variant; } feigning[16];
+	short feigning_count;
+	long risen[32];
+	short risen_count;
+	long feigns;
 } rt;
 
 /* ---------- the runtime: the characters' variants */
@@ -2224,6 +2234,84 @@ H2_ALIGN static void variants_read(struct h2_cache *cache)
 	}
 }
 
+/* a character's colours for its variant: its Halo 2 biped's change
+colours (object 0xAC, 0x10 each: initial permutations at 0, 0x20 each -
+weight, lower and upper colour, the variant's name) whose permutations
+name the variant (else those naming none), one at random by weight, a
+colour between its bounds - an Elite major's red, a Jackal major's
+orange. Halo 2's primary and secondary colours are this engine's C and D,
+as h2_biped.c writes the bipeds' change colours and objects.c picks them
+for a placement's variant (this, for a variant chosen after the object is
+made: an AI's character's) */
+H2_ALIGN static void variant_change_colours(struct object_datum *object, short biped, char const *variant)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	long tag, count, i;
+	unsigned long colours;
+	struct h2_cache_tag t;
+
+	if (!cache || getenv("HALO_H2_NO_VARIANT_COLOURS") || (tag = h2_bipeds_made_from(cache, biped)) == NONE || !h2_cache_tag_get(cache, tag, &t) ||
+		!h2_cache_block(cache, t.address + 0xAC, 0x10, &count, &colours) || count < 1)
+	{
+		return;
+	}
+	for (i = 0; i < count && i < 2; i++)
+	{
+		short slot = i == 0 ? _object_change_color_c : _object_change_color_d;
+
+		long permutation_count, k, pass;
+		unsigned long permutations;
+		float total = 0.0f, pick;
+
+		if (!h2_cache_block(cache, colours + 0x10 * (unsigned long)i, 0x20, &permutation_count, &permutations) || permutation_count < 1)
+			continue;
+		/* (those naming the variant; else those naming none) */
+		for (pass = 0; pass < 2 && total <= 0.0f; pass++)
+		{
+			for (k = 0; k < permutation_count; k++)
+			{
+				char name[64];
+				float weight = readf(cache, permutations + 0x20 * (unsigned long)k);
+
+				h2_cache_string(cache, h2_cache_read32(cache, permutations + 0x20 * (unsigned long)k + 0x1C), name, sizeof(name));
+				if (pass == 0 ? !strcmp(name, variant) : !name[0])
+					total += weight > 0.0f ? weight : 1.0f;
+			}
+			if (total > 0.0f)
+				break;
+		}
+		if (total <= 0.0f)
+			continue;
+		pick = real_random_range(0.0f, total);
+		for (k = 0; k < permutation_count; k++)
+		{
+			char name[64];
+			unsigned long at = permutations + 0x20 * (unsigned long)k;
+			float weight = readf(cache, at), a;
+
+			h2_cache_string(cache, h2_cache_read32(cache, at + 0x1C), name, sizeof(name));
+			if (pass == 0 ? strcmp(name, variant) : name[0] != 0)
+				continue;
+			weight = weight > 0.0f ? weight : 1.0f;
+			if (pick > weight && k + 1 < permutation_count)
+			{
+				pick -= weight;
+				continue;
+			}
+			a = real_random_range(0.0f, 1.0f);
+			object->object.base_change_colors[slot].red = readf(cache, at + 4) + a * (readf(cache, at + 0x10) - readf(cache, at + 4));
+			object->object.base_change_colors[slot].green = readf(cache, at + 8) + a * (readf(cache, at + 0x14) - readf(cache, at + 8));
+			object->object.base_change_colors[slot].blue = readf(cache, at + 0xC) + a * (readf(cache, at + 0x18) - readf(cache, at + 0xC));
+			/* (and what is drawn: objects.c makes it from the base colours
+			once, when the object is made - a variant shown since) */
+			object->object.outgoing_change_colors[slot].red = PIN(object->object.base_change_colors[slot].red, 0.0f, 1.0f);
+			object->object.outgoing_change_colors[slot].green = PIN(object->object.base_change_colors[slot].green, 0.0f, 1.0f);
+			object->object.outgoing_change_colors[slot].blue = PIN(object->object.base_change_colors[slot].blue, 0.0f, 1.0f);
+			break;
+		}
+	}
+}
+
 /* (objects.c, an object made: its regions' permutations chosen) a
 character's variant: the one its placement names (variant_number, the
 variant's index + 1), else one of its defaults */
@@ -2255,11 +2343,79 @@ H2_ALIGN void h2_ai_object_variant(
 
 			object->object.region_permutations[v->regions[r].region] = (byte)v->regions[r].choices[k];
 		}
+		/* (not the players' Spartan and Elite: their colours the players') */
+		if (b >= H2_BIPED_FIRST_CAMPAIGN)
+		{
+			object->object.variant_number = (short)(chosen + 1);
+			variant_change_colours(object, b, v->name);
+		}
 		rt_variants_applied++;
 	}
 }
 
 /* (object_set_variant <object> <string_id>) */
+H2_ALIGN static short variant_find(long object_index, char const *name);
+
+/* a placed actor's unit shows one of its Halo 2 character's variants
+(the character's variants block, 0x2C, 0xC each: the variant's name -
+an Elite major's major_scl or major_dog, its rank's armour -; else its
+parent's, up the chain), at random; its actor variant's tag names the
+character (h2_ai_tag_describe: "h2\\ai\\<character> <weapon> <n>") */
+H2_ALIGN static void character_variant_apply(struct actor_datum const *actor)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	char character[96];
+	char const *name;
+	long tag = NONE, i, guard;
+
+	if (!cache || actor->meta.unit_index == NONE || actor->meta.variant_definition_index == NONE || getenv("HALO_H2_NO_CHARACTER_VARIANTS"))
+		return;
+	name = tag_get_name(actor->meta.variant_definition_index);
+	if (strncmp(name, "h2\\ai\\", 6))
+		return;
+	snprintf(character, sizeof(character), "%s", name + 6);
+	if (strchr(character, ' '))
+		*strchr(character, ' ') = '\0';
+	for (i = 0; i < h2_cache_tag_count(cache) && tag == NONE; i++)
+	{
+		struct h2_cache_tag t;
+		char const *n;
+		size_t a, b;
+
+		if (!h2_cache_tag_get(cache, i, &t) || t.group_tag != 'char')
+			continue;
+		n = h2_cache_tag_name(cache, i);
+		a = strlen(n), b = strlen(character);
+		if (a > b && n[a - b - 1] == '\\' && !strcmp(n + a - b, character))
+			tag = i;
+	}
+	for (guard = 0; tag != NONE && guard < MAXIMUM_INHERITANCE; guard++)
+	{
+		struct h2_cache_tag t;
+		long count;
+		unsigned long variants;
+
+		if (!h2_cache_tag_get(cache, tag, &t) || t.group_tag != 'char')
+			return;
+		if (h2_cache_block(cache, t.address + 0x2C, 0xC, &count, &variants) && count > 0)
+		{
+			char text[64];
+			short number;
+
+			i = count == 1 ? 0 : random_range(0, (short)MIN(count, 32000));
+			if (h2_cache_string(cache, h2_cache_read32(cache, variants + 0xC * (unsigned long)i), text, sizeof(text)) &&
+				(number = variant_find(actor->meta.unit_index, text)) != NONE)
+			{
+				h2_ai_object_variant(actor->meta.unit_index, number);
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: %s shows variant %s", h2_cache_tag_name(cache, tag), text);
+			}
+			return;
+		}
+		tag = h2_cache_reference(cache, t.address + H2C_PARENT);
+	}
+}
+
 H2_ALIGN static short variant_find(long object_index, char const *name)
 {
 	struct object_datum *object = object_get(object_index);
@@ -2901,6 +3057,7 @@ H2_ALIGN void h2_ai_map_loaded(
 	frames_read(cache, scenario.address);
 	nav_read(cache);
 	flood_read(cache);
+	flood_feign_read(cache);
 	h2_cache_close(cache);
 	for (i = 0; i < RT_MAXIMUM_ACTORS; i++)
 		rt.actor_location[i] = NONE;
@@ -3341,6 +3498,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		placed++;
 		if (actor->meta.unit_index == NONE)
 			continue;
+		character_variant_apply(actor);
 		object_get_origin(actor->meta.unit_index, &origin);
 		for (k = 0; k < s->location_count; k++)
 		{
@@ -4547,6 +4705,19 @@ H2_ALIGN static void unit_set_emotional_state_evaluate(short function_index, lon
 	(void)function_index;
 }
 
+/* (tests: @bipedvariant) a character shows the variant so named; FALSE if
+its model has none */
+H2_ALIGN boolean h2_ai_object_variant_named(
+	long object_index,
+	char const *name)
+{
+	short variant = object_index != NONE && object_try_and_get(object_index) ? variant_find(object_index, name) : NONE;
+
+	if (variant != NONE)
+		h2_ai_object_variant(object_index, variant);
+	return variant != NONE;
+}
+
 /* (object_set_variant <object> <string_id>): a character shows that
 variant of its model's */
 H2_ALIGN static void object_set_variant_evaluate(short function_index, long thread_index, boolean initialize)
@@ -5517,6 +5688,34 @@ H2_ALIGN static void kills_update(void)
 
 		if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
 			continue;
+		/* (a Flood combat form dying may feign it - Halo 2's feign death
+		chance, its repeat chance once it has got up -: down for its feign
+		death time, then up again, flood_update) */
+		if (unit && unit->object.type == _object_type_biped && rt.flood_combat_count && rt.feigning_count < (short)NUMBEROF(rt.feigning))
+		{
+			short q, r;
+			boolean risen = FALSE;
+
+			for (q = 0; q < rt.flood_combat_count && rt.flood_combat[q].biped != unit->definition_index; q++)
+				;
+			for (r = 0; r < rt.risen_count && !risen; r++)
+				risen = rt.risen[r] == rt.watched[k].unit_index;
+			if (q < rt.flood_combat_count)
+			{
+				real chance = risen ? rt.feign[rt.flood_combat[q].kind].repeat : rt.feign[rt.flood_combat[q].kind].chance;
+
+				if (real_seed_random(get_global_random_seed_address()) < chance)
+				{
+					rt.feigning[rt.feigning_count].body = rt.watched[k].unit_index;
+					rt.feigning[rt.feigning_count].due = game_time_get() +
+						MAX(15, (long)(rt.feign[rt.flood_combat[q].kind].time * 30.0f));
+					rt.feigning[rt.feigning_count].encounter = rt.watched[k].encounter;
+					rt.feigning[rt.feigning_count].squad = rt.watched[k].ce_squad;
+					rt.feigning[rt.feigning_count].variant = rt.flood_combat[q].variant;
+					rt.feigning_count++;
+				}
+			}
+		}
 		/* (a Flood carrier bursts as it dies - Halo 2's "spawn death
 		children on destroy": its body destroyed, its infection forms out,
 		flood_ready) */
@@ -6245,6 +6444,7 @@ static void flood_ready(void)
 		{
 			rt.flood_combat[q].biped = biped;
 			rt.flood_combat[q].variant = tag;
+			rt.flood_combat[q].kind = strstr(name, "floodcombat_elite") ? 0 : 1;
 			rt.flood_combat_count++;
 		}
 	}
@@ -6269,6 +6469,45 @@ static void flood_ready(void)
 death spawn character's reference (the infection form's character), and
 its spawned velocity - searched for, the unit's layout not otherwise read
 here */
+/* (at load, after the carrier's) the combat forms' feign death: Halo 2's
+unit fields before its spawned turret character - feign death threshold,
+time, ..., chance and repeat chance (the kit's order: the spawned actor
+count found in the carrier's tag 8 bytes after that reference, the same
+unit layout in every biped) */
+H2_ALIGN static void flood_feign_read(struct h2_cache *cache)
+{
+	static char const *const bipeds[2] =
+	{
+		"objects\\characters\\floodcombat_elite\\floodcombat_elite", "objects\\characters\\floodcombat_human\\floodcombat_human",
+	};
+	short b;
+
+	for (b = 0; b < 2; b++)
+	{
+		long tag = h2_cache_tag_find(cache, 'bipd', bipeds[b]);
+		struct h2_cache_tag t;
+		unsigned long reference = rt.unit_spawn_count_offset - 8;
+		unsigned char const *p;
+
+		rt.feign[b].chance = 0.0f;
+		if (!rt.unit_spawn_count_offset || tag == NONE || !h2_cache_tag_get(cache, tag, &t) ||
+			!(p = h2_cache_at(cache, t.address + reference - 28, 28)))
+		{
+			continue;
+		}
+		rt.feign[b].time = getf(p + 4);
+		rt.feign[b].chance = getf(p + 20);
+		rt.feign[b].repeat = getf(p + 24);
+		if (!(rt.feign[b].chance >= 0.0f && rt.feign[b].chance <= 1.0f && rt.feign[b].repeat >= 0.0f && rt.feign[b].repeat <= 1.0f &&
+			rt.feign[b].time >= 0.0f && rt.feign[b].time < 30.0f))
+		{
+			rt.feign[b].chance = 0.0f;
+		}
+		platform_log("h2 ai: %s: feign death chance %.2f (again %.2f), down %.1f s", bipeds[b], rt.feign[b].chance, rt.feign[b].repeat,
+			rt.feign[b].time);
+	}
+}
+
 H2_ALIGN static void flood_read(struct h2_cache *cache)
 {
 	long carrier = h2_cache_tag_find(cache, 'bipd', "objects\\characters\\floodcarrier\\floodcarrier");
@@ -6303,6 +6542,7 @@ H2_ALIGN static void flood_read(struct h2_cache *cache)
 		if (p && lower > 0 && upper >= lower && upper < 32 && v > 0.5f && v < 20.0f)
 		{
 			rt.carrier_spawn_velocity = v;
+			rt.unit_spawn_count_offset = offset;
 			break;
 		}
 	}
@@ -6319,6 +6559,55 @@ static void flood_update(void)
 	long infection[16];
 	short infection_count = 0, k;
 
+	/* (the feigning get up when due: a combat form of their own variant
+	where the body lies, the body gone) */
+	for (k = 0; k < rt.feigning_count;)
+	{
+		struct object_datum *body = object_try_and_get(rt.feigning[k].body);
+
+		if (body && game_time_get() < rt.feigning[k].due)
+		{
+			k++;
+			continue;
+		}
+		if (body && TEST_FLAG(body->object.damage_flags, _object_dead_bit) && body->object.type == _object_type_biped &&
+			unit_get(rt.feigning[k].body)->unit.actor_index == NONE && unit_get(rt.feigning[k].body)->unit.swarm_actor_index == NONE)
+		{
+			struct unit_datum *dead = unit_get(rt.feigning[k].body);
+			real_point3d at;
+
+			object_get_origin(rt.feigning[k].body, &at);
+			dead->unit.fake_encounter_index = (short)rt.feigning[k].encounter;
+			dead->unit.fake_squad_index = rt.feigning[k].squad;
+			if (actors_spawn_from_unit(rt.feigning[k].body, rt.feigning[k].variant, 1, 0.0f) > 0)
+			{
+				struct object_iterator newest;
+				struct object_datum *n;
+				long made = NONE;
+
+				object_iterator_new(&newest, FLAG(_object_type_biped), 0);
+				while ((n = object_iterator_next(&newest)) != NULL)
+				{
+					if (n->definition_index == body->definition_index && !TEST_FLAG(n->object.damage_flags, _object_dead_bit) &&
+						distance_squared(&n->object.position, &at) < 2.0f)
+					{
+						made = newest.index;
+					}
+				}
+				if (made != NONE)
+				{
+					object_set_position(made, &at, &body->object.forward, NULL);
+					if (rt.risen_count < (short)NUMBEROF(rt.risen))
+						rt.risen[rt.risen_count++] = made;
+				}
+				object_delete(rt.feigning[k].body);
+				rt.feigns++;
+				if (getenv("HALO_H2_AI_DEBUG"))
+					platform_log("h2 ai: a combat form feigning death gets up (%ld so far)", rt.feigns);
+			}
+		}
+		rt.feigning[k] = rt.feigning[--rt.feigning_count];
+	}
 	if (rt.flood_infection_biped == NONE || !rt.flood_combat_count)
 		return;
 	/* (each tick: an infection form with a dead combat form within 12 wu
@@ -6811,6 +7100,8 @@ H2_ALIGN void h2_ai_game_state_reverted(
 		rt.flyers[i].used = FALSE;
 	rt.dropped_count = 0;
 	rt.cargo_count = 0;
+	rt.feigning_count = 0;
+	rt.risen_count = 0;
 	rt.watched_count = 0;
 	rt.last_report_time = 0;
 	platform_log("h2 ai: the game reverted to tick %ld: the AI's own state let go", game_time_get());
@@ -6934,7 +7225,7 @@ H2_ALIGN void h2_ai_update(
 				if (strlen(rt.squads[q].name) == length && !strncmp(rt.squads[q].name, colon + 1, length) && squad_reference(q) != NONE)
 				{
 					ai_scripting_kill(squad_reference(q));
-					platform_log("h2 ai: test kill: %s", rt.squads[q].name);
+					platform_log("h2 ai: test kill: %s (%d watched)", rt.squads[q].name, rt.watched_count);
 				}
 			}
 			at = *end ? end + 1 : end;
