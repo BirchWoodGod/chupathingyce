@@ -153,7 +153,7 @@ By default the window has a classic look: Tk's own grey widgets in its
 Windows 95/98-style theme, a white header band, the steps as a list with
 check boxes, and for each page a small pixelated picture of the port
 running on a PS Vita. The pictures are the project's own screenshots
-(`docs/screenshots`, the ones the README shows), shrunk to 76x43 pixels and
+(once `docs/screenshots`, since removed; the pictures stay in `pictures/`), shrunk to 76x43 pixels and
 a few colours by `make_pictures.py` into `pictures/` (about 10 KB in all) and
 zoomed by whole pixels in the window. There is no box art, logo or other
 artwork. Without the `pictures` folder the window works the same, without
