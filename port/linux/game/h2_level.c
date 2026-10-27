@@ -4118,7 +4118,28 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 			(s->blend & 0xFF) == 3 &&
 			!getenv("HALO_H2_ILLUM_ADD_WHOLE"))
 		{
+			long definition_count, constant_count;
+			unsigned long definitions, constants;
+
 			s->blend = (short)(7 | (s->blend & 0x100));
+			/* (its self_illum_color - the fourth pixel constant: the carbine's
+			switch red - times the map, where it is a colour; 0, a colour
+			Halo 2 animates (the Ghost's and Wraith's dashes by their power):
+			the map's own) */
+			if (map != NONE && !getenv("HALO_H2_ILLUM_UNTINTED") &&
+				h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 3)
+			{
+				unsigned long colour = h2_cache_read32(build->cache, constants + 12) & 0xFFFFFFUL;
+
+				if (colour && colour != 0xFFFFFFUL)
+				{
+					long tinted = tinted_bitmap(build, map, colour);
+
+					if (tinted != NONE)
+						s->bitmap = tinted;
+				}
+			}
 		}
 		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 2)
 		{
