@@ -4141,6 +4141,31 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 			}
 		}
+		/* (one_add_illum - the teleporters' luminous parts, the Banshee's
+		glow: its map times its colour, the first pixel constant (the
+		two-way teleporter's 6FA2FF blue), added; drawn as its map alone it was
+		white) */
+		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 0 && map != NONE &&
+			strstr(template_name, "\\transparent\\one_add_illum") && !strstr(template_name, "one_add_illum_") &&
+			!getenv("HALO_H2_ILLUM_UNTINTED"))
+		{
+			long definition_count, constant_count;
+			unsigned long definitions, constants;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 0xC, 4, &constant_count, &constants) && constant_count > 0)
+			{
+				unsigned long colour = h2_cache_read32(build->cache, constants) & 0xFFFFFFUL;
+
+				if (colour && colour != 0xFFFFFFUL)
+				{
+					long tinted = tinted_bitmap(build, map, colour);
+
+					if (tinted != NONE)
+						s->bitmap = tinted;
+				}
+			}
+		}
 		if (s->bitmap != NONE && build->bitmaps[s->bitmap].type == 2)
 		{
 			long definition_count, constant_count;
