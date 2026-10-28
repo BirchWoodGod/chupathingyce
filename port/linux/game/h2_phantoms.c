@@ -861,6 +861,88 @@ void h2_phantoms_map_loaded(
 	h2_cache_close(cache);
 }
 
+long h2_phantoms_lift_slots(
+	void)
+{
+	return h2_phantoms.kind_count ? (long)(h2_phantoms.object_count + h2_phantoms.placement_count) * PHANTOM_SHAPES_MAXIMUM : 0;
+}
+
+boolean h2_phantoms_lift_get(
+	long slot,
+	real_point3d *bottom,
+	real_point3d *top)
+{
+	struct phantom_frame frame;
+	struct phantom_kind const *kind;
+	struct phantom_shape const *shape;
+	struct phantom_type const *type;
+	real_point3d marker;
+	real_vector3d direction;
+	short o = (short)(slot / PHANTOM_SHAPES_MAXIMUM), s = (short)(slot % PHANTOM_SHAPES_MAXIMUM);
+	boolean found = FALSE;
+	real along;
+
+	if (slot < 0 || slot >= h2_phantoms_lift_slots())
+		return FALSE;
+	if (o < h2_phantoms.object_count)
+	{
+		struct object_datum const *owner_object = object_try_and_get(h2_phantoms.objects[o]);
+
+		if (!owner_object)
+			return FALSE;
+		h2_phantoms_object_frame(owner_object, &frame);
+		kind = &h2_phantoms.kinds[h2_phantoms.object_kinds[o]];
+	}
+	else
+	{
+		short p = (short)(o - h2_phantoms.object_count);
+
+		if (!h2_phantoms.placement_static[p])
+			return FALSE;
+		frame = h2_phantoms.placements[p];
+		kind = &h2_phantoms.kinds[h2_phantoms.placement_kinds[p]];
+	}
+	if (s >= kind->shape_count)
+		return FALSE;
+	shape = &kind->shapes[s];
+	type = &kind->types[shape->type];
+	/* (one that lifts a player: up, and none of players, bipeds) */
+	if ((type->flags & (FLAG(_h2_phantom_ignores_players_bit) | FLAG(_h2_phantom_ignores_bipeds_bit))) ||
+		type->direction_maximum <= 0.f)
+	{
+		return FALSE;
+	}
+	h2_phantoms_to_world(&frame, &type->marker_position, &marker);
+	h2_phantoms_direction_to_world(&frame, &type->marker_forward, &direction);
+	normalize3d(&direction);
+	if (direction.k < 0.7f)
+		return FALSE;
+	/* (its column: the lowest and highest points of the marker's line in
+	the shape) */
+	for (along = -3.f; along <= 30.f; along += 0.25f)
+	{
+		real_point3d point;
+
+		point.x = marker.x + direction.i * along;
+		point.y = marker.y + direction.j * along;
+		point.z = marker.z + direction.k * along;
+		if (h2_phantoms_shape_contains(kind, shape, &frame, &point, 0.1f))
+		{
+			if (!found)
+				*bottom = point;
+			*top = point;
+			found = TRUE;
+		}
+	}
+	return found;
+}
+
+boolean h2_phantoms_riding(
+	long object_index)
+{
+	return h2_phantoms.kind_count && h2_phantoms_was_riding(object_index);
+}
+
 void h2_phantoms_tick(
 	void)
 {

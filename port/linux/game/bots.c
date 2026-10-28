@@ -280,6 +280,8 @@ and left, the defenders' posts. The map's teleporters are logged once.
 #include "ai/path.h"
 #include "devices/devices.h"
 #include "devices/device_definitions.h"
+#include "devices/device_machines.h"
+#include "devices/device_controls.h"
 #include "tag_files/tag_groups.h"
 #include "tag_files/tag_files.h"
 #include "cache/cache_files.h"
@@ -294,6 +296,7 @@ and left, the defenders' posts. The map's teleporters are logged once.
 #include <pthread.h>
 #include "halo_cond.h"
 #include "h2_rules.h"
+#include "h2_phantoms.h"
 #include <stdio.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -405,6 +408,9 @@ enum
 	_bots_goal_item,
 	/* a vehicle's seat to get into (or a vehicle on its side to right) */
 	_bots_goal_vehicle,
+	/* port: (a Halo 2 level) a door's switch to press, its way shut by the
+	door (bots_doors) */
+	_bots_goal_switch,
 };
 
 /* port: what stands before a stuck bot (bots_stuck_obstacle) */
@@ -673,10 +679,21 @@ struct bots_bot
 	struct path_result path;
 	long path_tick;
 	long path_failures;
+	/* port: (a Halo 2 level) the door (bots_doors') whose switch it goes to
+	press (NONE: none), that switch, since when, its presses; when it may go
+	for a door's switch again after one it did not press */
+	long door_index;
+	long door_control_index;
+	long door_tick;
+	short door_presses;
+	long door_rest_until_tick;
 	/* off a surface closed to the searches (beside a door): away from what
 	closed it, until then */
 	long escape_until_tick;
 	real escape_direction;
+	/* port: (a Halo 2 level) the escapes in a row, still on a closed
+	surface after each */
+	short escapes_in_row;
 	/* its path goes to a teleporter (its goal is beyond, on ground the
 	search does not walk to): onto it at the path's end, since then */
 	boolean via_teleporter;
@@ -833,6 +850,22 @@ struct bots_bot
 	long hop_index;
 	long hop_serial;
 	long hop_take_tick;
+	/* port: (a Halo 2 level) the times it went straight to its hop's
+	entrance, its search finding no way there (bots_search_take) */
+	short hop_straight_tries;
+	/* port: (a Halo 2 level) the hop whose entrance it last found no way
+	to, and when (not gone for again by it as the last way, a while) */
+	long hop_failed_index;
+	long hop_failed_tick;
+	/* port: (a Halo 2 level) the ground it last stood on (a walkable
+	region's), and a lift it rides (h2_phantoms.c) from there, since when:
+	learnt as a hop where it lands (bots_lift_learn) */
+	real_point3d ground_last;
+	long ground_last_surface_index;
+	boolean lift_riding;
+	real_point3d lift_from;
+	long lift_from_surface_index;
+	long lift_tick;
 	long hop_jump_tick;
 	boolean hop_press_jump;
 	boolean hop_crouch;
@@ -959,6 +992,15 @@ static struct
 	long search_unavoided;
 	/* the paths whose smoothing went nowhere, taken unsmoothed */
 	long search_unsmoothed;
+	/* port: (a Halo 2 level) hops' entrances gone straight to, no search
+	finding the way */
+	long hop_straight;
+	/* port: (a Halo 2 level) lifts learnt from the bots' rides */
+	long lifts_learnt;
+	/* port: (a Halo 2 level) the lifts' hops made from their columns
+	(bots_lifts_seed), once a map */
+	boolean lifts_seeded;
+	long lifts_seeded_count;
 	long flag_grabs;
 	long ball_grabs;
 	/* CTF: the times a bot stood at the other team's flag stand (with the
@@ -1125,6 +1167,9 @@ static struct
 		real_point3d ground;
 		long surface_index;
 		long period_ticks;
+		/* port: its netgame equipment's index (a Halo 2 level's item timer:
+		h2_rules_item_next_tick) */
+		long equipment_index;
 		short kind;
 		long definitions[BOTS_SPAWN_DEFINITIONS];
 		long definition_count;
@@ -2165,6 +2210,7 @@ static void bots_spawns_prepare(void)
 		}
 		collection = (struct item_collection_definition *)tag_get(ITEM_COLLECTION_DEFINITION_TAG, equipment->item_collection.index);
 		csmemset(&bots_spawns.spawns[spawn], 0, sizeof(bots_spawns.spawns[spawn]));
+		bots_spawns.spawns[spawn].equipment_index = index;
 		for (permutation = 0; permutation < collection->permutations.count; permutation++)
 		{
 			struct item_permutation_definition *item =
@@ -2325,6 +2371,14 @@ the next multiple of its period) */
 static long bots_spawn_next_tick(long spawn, long now)
 {
 	long period = bots_spawns.spawns[spawn].period_ticks;
+	long tick;
+
+	/* port: (a Halo 2 level) its timer, which starts as the last is taken
+	(h2_rules.c, Halo 2's rule): the period's multiples sent bots to wait at
+	an empty spawn whose item was a minute and more off, half a minute at a
+	time (Relic's shotgun); none due, none waited for (an hour off) */
+	if (h2_rules_item_next_tick(bots_spawns.spawns[spawn].equipment_index, &tick))
+		return tick != NONE ? MAX(tick, now) : now + TICKS_PER_SECOND * 3600;
 
 	return (now / period + 1) * period;
 }
@@ -2510,25 +2564,40 @@ static long bots_surface_corners(struct collision_bsp const *bsp, long surface_i
 /* whether the object stands across the surface: a line over it at a biped's
 knees or chest, from its middle to a little past an edge's, meets it, or
 its middle is under it */
+static boolean bots_surface_blocked_at(long object_index, real_point3d const *corners, long corner_count,
+	real_point3d const *middle, real const *heights, long height_count, real above);
+static long bots_blocked_why;
+static real bots_blocked_t;
+
 static boolean bots_surface_blocked(long object_index, real_point3d const *corners, long corner_count,
 	real_point3d const *middle)
 {
 	static real const heights[] = { 0.35f, 1.0f };
+
+	return bots_surface_blocked_at(object_index, corners, corner_count, middle, heights, NUMBEROF(heights), 1.6f);
+}
+
+/* port: the same, at the heights given, with the object this high above
+the middle at most */
+static boolean bots_surface_blocked_at(long object_index, real_point3d const *corners, long corner_count,
+	real_point3d const *middle, real const *heights, long height_count, real above)
+{
 	unsigned long flags = FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
 		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
 		FLAG(_collision_test_objects_machines_bit);
 	struct collision_result collision;
 	real_point3d start = *middle;
-	real_vector3d up = { 0.0f, 0.0f, 1.6f };
+	real_vector3d up = { 0.0f, 0.0f, above };
 	long height, corner;
 
 	start.z += 0.05f;
 	if (collision_test_vector(flags, &start, &up, NONE, &collision) && collision.type == _collision_result_object &&
 		collision.object_index == object_index)
 	{
+		bots_blocked_why = -1;
 		return TRUE;
 	}
-	for (height = 0; height < (long)NUMBEROF(heights); height++)
+	for (height = 0; height < height_count; height++)
 	{
 		start.z = middle->z + heights[height];
 		for (corner = 0; corner < corner_count; corner++)
@@ -2551,6 +2620,8 @@ static boolean bots_surface_blocked(long object_index, real_point3d const *corne
 			if (collision_test_vector(flags, &start, &vector, NONE, &collision) &&
 				collision.type == _collision_result_object && collision.object_index == object_index)
 			{
+				bots_blocked_why = height * 100 + corner;
+				bots_blocked_t = collision.t;
 				return TRUE;
 			}
 		}
@@ -2650,6 +2721,9 @@ static void bots_paths_close_object(long object_index, char const *why)
 				object->object.bounding_sphere_radius + reach + 0.5f &&
 			bots_surface_blocked(object_index, corners, corner_count, &middle))
 		{
+			if (getenv("HALO_BOT_TRACE"))
+				platform_log("bots: trace closed s%ld at (%.1f %.1f %.1f) by %ld (t %.2f)", surface_index, middle.x, middle.y, middle.z,
+					bots_blocked_why, bots_blocked_t);
 			bots_paths.walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
 			bots_paths.vehicle_walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
 			closed++;
@@ -2877,6 +2951,8 @@ static boolean bots_object_supports(long object_index, real_point3d const *point
 		collision.type == _collision_result_object && collision.object_index == object_index;
 }
 
+static boolean bots_door_of(long object_index);
+
 static long bots_paths_learn(real_point3d const *position, real_point3d const *goal)
 {
 	struct object_iterator iterator;
@@ -2898,7 +2974,7 @@ static long bots_paths_learn(real_point3d const *position, real_point3d const *g
 			fabs(object->object.bounding_sphere_center.z - position->z) > object->object.bounding_sphere_radius + 2.0f ||
 			(bots_object_holds(object, position) && bots_object_supports(iterator.index, position)) ||
 			bots_object_holds(object, goal) ||
-			bots_paths_learned(iterator.index) || bots_object_marks_place(object))
+			bots_paths_learned(iterator.index) || bots_object_marks_place(object) || bots_door_of(iterator.index))
 		{
 			continue;
 		}
@@ -2909,6 +2985,8 @@ static long bots_paths_learn(real_point3d const *position, real_point3d const *g
 }
 
 /* the way off a closed surface: away from the nearest of what closed it */
+static boolean bots_door_escape(real_point3d const *position, real *direction);
+
 static boolean bots_paths_escape_direction(real_point3d const *position, real *direction)
 {
 	long index, nearest = NONE;
@@ -2928,8 +3006,9 @@ static boolean bots_paths_escape_direction(real_point3d const *position, real *d
 			nearest = index;
 		}
 	}
+	/* port: (a Halo 2 level: a walled door's surface, away from its middle) */
 	if (nearest == NONE)
-		return FALSE;
+		return bots_door_escape(position, direction);
 	{
 		struct object_datum *object = object_get(bots_paths.learned[nearest]);
 
@@ -2938,6 +3017,9 @@ static boolean bots_paths_escape_direction(real_point3d const *position, real *d
 	}
 	return TRUE;
 }
+
+static void bots_doors_find(void);
+static void bots_doors_update(void);
 
 /* the bots' searches' walkable surfaces, the structure's to begin with,
 less those of a machine its definition calls a pathfinding obstacle (not an
@@ -2962,6 +3044,490 @@ static void bots_prepare_paths(void)
 		}
 		bots_paths_close_object(iterator.index, "a machine in the way:");
 	}
+	/* port: (a Halo 2 level) the doors a switch opens, walled while shut */
+	bots_doors_find();
+	bots_doors_update();
+}
+
+/* port: (a Halo 2 level) the doors and gates a switch opens: a machine of
+the door type, not opened by a unit coming near (its placement's "does not
+operate automatically"), with a position group. Containment's base gates are
+shut until a switch is pressed (their device groups start at 0, as in the
+kit), and the machine's own tag calls it no pathfinding obstacle: the bots'
+searches went through the closed gate, the shortest way, and the bots walked
+into it (the sweep's Containment run: a bot there 73 s). Each such door's
+walkable surfaces - those its closed collision stands across (the test
+bots_paths_close_object makes, made once, the first time the door is shut) -
+are closed to the bots' searches while it is less than nine tenths open,
+and opened again once it is open; and the surfaces beside them (its rim) are
+known, so that a search that came up to a closed door and not to its goal
+(bots_doors_blocking) sends the bot to press the door's switch - a control
+of the door's position group, as a player presses it (bots_door_errand) - or
+gives the goal up a while when it has none. halo.log has the doors found,
+each walled and opened, and the bots' switch presses. CE maps: none (their
+doors keep the machine tag's pathfinding flags, bots_prepare_paths) */
+#define BOTS_DOORS 16
+#define BOTS_DOOR_SURFACES 128
+#define BOTS_DOOR_RIM 96
+#define BOTS_DOOR_CONTROLS 4
+#define BOTS_DOOR_OPEN 0.9f
+#define BOTS_DOOR_SHUT 0.05f
+
+struct bots_door
+{
+	long object_index;
+	short group_index;
+	/* its surfaces found (at its closed pose), the ramps among them too
+	(bots_nav.c's, once known) */
+	boolean known;
+	boolean ramps_known;
+	boolean walled;
+	long surface_count;
+	long surfaces[BOTS_DOOR_SURFACES];
+	real_point3d middles[BOTS_DOOR_SURFACES];
+	/* what the wall cleared of each: bit 0 the bots' walk, bit 1 the
+	vehicles' (opened again, those alone) */
+	byte cleared[BOTS_DOOR_SURFACES];
+	long rim_count;
+	long rim[BOTS_DOOR_RIM];
+	/* (each rim surface's way to the door: its edge's middle nearest the
+	door's, a little out from it) */
+	real_point3d rim_points[BOTS_DOOR_RIM];
+	real_point3d middle;
+	/* its surfaces left out of the regions (bots_nav_close_surface: the
+	ground either side regions of their own), and the hops across it made
+	(bots_nav_add_door, two a pair of the rim's regions) */
+	boolean nav_closed;
+	boolean hops_made;
+	long hop_count;
+	long hops[8];
+	long control_count;
+	long controls[BOTS_DOOR_CONTROLS];
+};
+
+static struct
+{
+	long count;
+	struct bots_door doors[BOTS_DOORS];
+	/* halo.log's: searches stopped at one, switches gone for, pressed, given
+	up, and goals given up for a door with no switch */
+	long blocked, errands, presses, errands_failed, no_switch;
+} bots_doors;
+
+static boolean bots_doors_level(void)
+{
+	return bots_doors.count > 0;
+}
+
+/* a surface the doors take: walkable in the level, or a ramp (bots_nav.c) */
+static boolean bots_door_walk_surface(struct collision_bsp const *bsp, long surface_index, real_point3d *corners,
+	long *corner_count, real_point3d *middle, real *reach)
+{
+	struct structure_bsp const *structure = bots_paths.source;
+	long corner;
+
+	if (!structure || surface_index >= structure->pathfinding_surfaces.count ||
+		(!TEST_FLAG(((byte const *)structure->pathfinding_surfaces.address)[surface_index], BOTS_PATHFINDING_WALKABLE_BIT) &&
+			!bots_nav_ramp(surface_index)))
+	{
+		return FALSE;
+	}
+	*corner_count = bots_surface_corners(bsp, surface_index, corners);
+	if (*corner_count < 3)
+		return FALSE;
+	middle->x = middle->y = middle->z = 0.0f;
+	for (corner = 0; corner < *corner_count; corner++)
+	{
+		middle->x += corners[corner].x / (real)*corner_count;
+		middle->y += corners[corner].y / (real)*corner_count;
+		middle->z += corners[corner].z / (real)*corner_count;
+	}
+	*reach = 0.0f;
+	for (corner = 0; corner < *corner_count; corner++)
+		*reach = MAX(*reach, bots_distance3d(middle, &corners[corner]));
+	return TRUE;
+}
+
+static boolean bots_door_has_surface(struct bots_door const *door, long surface_index)
+{
+	long index;
+
+	for (index = 0; index < door->surface_count; index++)
+	{
+		if (door->surfaces[index] == surface_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* the wall put up (the surfaces closed, again those something opened since:
+the ramps opened to the searches) or taken down */
+static void bots_door_wall(struct bots_door *door, boolean walled)
+{
+	long index;
+	boolean changed = FALSE;
+
+	if (!bots_paths.walkable || !bots_paths.vehicle_walkable)
+		return;
+	for (index = 0; index < door->surface_count; index++)
+	{
+		long surface_index = door->surfaces[index];
+
+		if (walled)
+		{
+			if (TEST_FLAG(bots_paths.walkable[surface_index], BOTS_PATHFINDING_WALKABLE_BIT))
+			{
+				bots_paths.walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
+				door->cleared[index] |= 1;
+				changed = TRUE;
+			}
+			if (TEST_FLAG(bots_paths.vehicle_walkable[surface_index], BOTS_PATHFINDING_WALKABLE_BIT))
+			{
+				bots_paths.vehicle_walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
+				door->cleared[index] |= 2;
+				changed = TRUE;
+			}
+		}
+		else if (door->cleared[index])
+		{
+			if (door->cleared[index] & 1)
+				bots_paths.walkable[surface_index] |= (byte)FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
+			if (door->cleared[index] & 2)
+				bots_paths.vehicle_walkable[surface_index] |= (byte)FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
+			door->cleared[index] = 0;
+			changed = TRUE;
+		}
+	}
+	door->walled = walled;
+	for (index = 0; index < door->hop_count; index++)
+		bots_nav_hop_set_closed(door->hops[index], walled);
+	if (changed)
+		path_pathfinding_surfaces_generation++;
+}
+
+/* the door's surfaces (it shut now) and its rim, found */
+static void bots_door_survey(struct bots_door *door)
+{
+	struct object_datum *object = object_get(door->object_index);
+	struct collision_bsp const *bsp;
+	unsigned long long started = vita_host_time_us();
+	long surface_index, index;
+	/* (a door is in the way at the knees, or stands on the surface: not
+	its frame over a walkway beside it - Containment's gates' tops over
+	their bases' upper floors, which joined the bases to the rest) */
+	real const knee = 0.35f;
+
+	if (!bots_paths_copy())
+		return;
+	if (door->walled)
+		bots_door_wall(door, FALSE);
+	door->surface_count = 0;
+	door->rim_count = 0;
+	door->middle.x = door->middle.y = door->middle.z = 0.0f;
+	bsp = TAG_BLOCK_GET_ELEMENT(&bots_paths.structure.collision_bsp, 0, struct collision_bsp);
+	for (surface_index = 0; surface_index < bsp->surfaces.count && door->surface_count < BOTS_DOOR_SURFACES; surface_index++)
+	{
+		real_point3d corners[BOTS_SURFACE_CORNERS], middle;
+		real reach;
+		long corner_count;
+
+		if (bots_door_walk_surface(bsp, surface_index, corners, &corner_count, &middle, &reach) &&
+			bots_distance3d(&middle, &object->object.bounding_sphere_center) <
+				object->object.bounding_sphere_radius + reach + 0.5f &&
+			bots_surface_blocked_at(door->object_index, corners, corner_count, &middle, &knee, 1, 0.5f))
+		{
+			door->cleared[door->surface_count] = 0;
+			door->middles[door->surface_count] = middle;
+			door->surfaces[door->surface_count++] = surface_index;
+		}
+	}
+	/* (the door's foot: those no higher than a biped's height over its
+	lowest - Containment's gates are long slabs whose far top corners meet
+	their bases' upper walkways, three units up, which a knee-high line
+	then met: those walkways joined the bases to the rest) */
+	{
+		real lowest = REAL_MAX;
+		long kept = 0;
+
+		for (index = 0; index < door->surface_count; index++)
+			lowest = MIN(lowest, door->middles[index].z);
+		for (index = 0; index < door->surface_count; index++)
+		{
+			if (door->middles[index].z > lowest + 1.5f)
+				continue;
+			if (getenv("HALO_BOT_TRACE"))
+				platform_log("bots: trace door surface %ld at (%.1f %.1f %.1f)", door->surfaces[index], door->middles[index].x,
+					door->middles[index].y, door->middles[index].z);
+			door->surfaces[kept] = door->surfaces[index];
+			door->middles[kept] = door->middles[index];
+			door->middle.x += door->middles[index].x;
+			door->middle.y += door->middles[index].y;
+			door->middle.z += door->middles[index].z;
+			kept++;
+		}
+		door->surface_count = kept;
+	}
+	if (door->surface_count)
+	{
+		door->middle.x /= (real)door->surface_count;
+		door->middle.y /= (real)door->surface_count;
+		door->middle.z /= (real)door->surface_count;
+	}
+	else
+		door->middle = object->object.bounding_sphere_center;
+	/* (the rim: the walkable surfaces across their edges, not the door's) */
+	for (index = 0; index < door->surface_count; index++)
+	{
+		struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, door->surfaces[index], struct collision_surface);
+		long edge_index = surface->first_edge_index, edges = 0;
+
+		while (VALID_INDEX(edge_index, bsp->edges.count) && edges++ < BOTS_SURFACE_CORNERS)
+		{
+			struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+			boolean right = edge->surface_indices[1] == door->surfaces[index];
+			long other = edge->surface_indices[!right], rim;
+			real_point3d corners[BOTS_SURFACE_CORNERS], middle;
+			real reach;
+			long corner_count;
+
+			if (other != door->surfaces[index] && VALID_INDEX(other, bsp->surfaces.count) &&
+				!bots_door_has_surface(door, other) &&
+				bots_door_walk_surface(bsp, other, corners, &corner_count, &middle, &reach) &&
+				VALID_INDEX(edge->vertex_indices[0], bsp->vertices.count) && VALID_INDEX(edge->vertex_indices[1], bsp->vertices.count))
+			{
+				real_point3d const *a = &TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[0], struct collision_vertex)->point;
+				real_point3d const *b = &TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[1], struct collision_vertex)->point;
+				real_point3d point;
+				real length;
+
+				point.x = 0.5f * (a->x + b->x);
+				point.y = 0.5f * (a->y + b->y);
+				point.z = 0.5f * (a->z + b->z);
+				/* (a little out from the door, onto the rim's surface: towards
+				its middle) */
+				length = bots_distance2d(&middle, &point);
+				if (length > 0.01f)
+				{
+					real out = MIN(0.6f, length) / length;
+
+					point.x += (middle.x - point.x) * out;
+					point.y += (middle.y - point.y) * out;
+					point.z += (middle.z - point.z) * out;
+				}
+				for (rim = 0; rim < door->rim_count && door->rim[rim] != other; rim++)
+					;
+				if (rim == door->rim_count && door->rim_count < BOTS_DOOR_RIM)
+				{
+					door->rim_points[rim] = point;
+					door->rim[door->rim_count++] = other;
+				}
+				else if (rim < door->rim_count &&
+					bots_distance2d(&point, &door->middle) < bots_distance2d(&door->rim_points[rim], &door->middle))
+				{
+					door->rim_points[rim] = point;
+				}
+			}
+			edge_index = edge->edge_indices[right];
+			if (edge_index == surface->first_edge_index)
+				break;
+		}
+	}
+	/* (the first time, as the map begins: left out of the regions) */
+	if (!door->known && !door->nav_closed && door->surface_count)
+	{
+		door->nav_closed = TRUE;
+		for (index = 0; index < door->surface_count; index++)
+			door->nav_closed &= bots_nav_close_surface(door->surfaces[index]);
+	}
+	door->known = TRUE;
+	door->ramps_known = bots_paths.ramps_opened;
+	platform_log("bots: door %s at (%.1f %.1f %.1f): %ld walkable surfaces%s, %ld beside them, %ld switches (%.1f ms)",
+		tag_get_name(object->definition_index), door->middle.x, door->middle.y, door->middle.z, door->surface_count,
+		door->ramps_known ? " (ramps too)" : "", door->rim_count, door->control_count,
+		(double)(vita_host_time_us() - started) / 1000.0);
+}
+
+/* the level's doors, and their switches (the controls of their position
+group), found as the bots' paths are made */
+static void bots_doors_find(void)
+{
+	struct object_iterator iterator;
+
+	csmemset(&bots_doors, 0, sizeof(bots_doors));
+	if (!h2_rules_level())
+		return;
+	object_iterator_new(&iterator, _object_mask_machine, 0);
+	while (object_iterator_next(&iterator) && bots_doors.count < BOTS_DOORS)
+	{
+		struct machine_datum *machine = machine_get(iterator.index);
+		struct machine_definition *definition = machine_definition_get(machine->definition_index);
+		struct bots_door *door;
+		struct object_iterator controls;
+
+		if (definition->machine.type != 0 || TEST_FLAG(definition->machine.flags, _machine_is_elevator_bit) ||
+			definition->object.collision_model.index == NONE || machine->device.position_group_index == NONE ||
+			!TEST_FLAG(machine->machine.flags, _machine_does_not_operate_automatically_bit))
+		{
+			continue;
+		}
+		door = &bots_doors.doors[bots_doors.count++];
+		door->object_index = iterator.index;
+		door->group_index = machine->device.position_group_index;
+		object_iterator_new(&controls, _object_mask_control, 0);
+		while (object_iterator_next(&controls) && door->control_count < BOTS_DOOR_CONTROLS)
+		{
+			struct control_datum *control = control_get(controls.index);
+
+			if (control->device.position_group_index == door->group_index)
+			{
+				door->controls[door->control_count++] = controls.index;
+				platform_log("bots: door %s's switch %s at (%.2f %.2f %.2f) radius %.2f", tag_get_name(machine->definition_index),
+					tag_get_name(control->definition_index), control->object.bounding_sphere_center.x,
+					control->object.bounding_sphere_center.y, control->object.bounding_sphere_center.z,
+					control->object.bounding_sphere_radius);
+			}
+		}
+		platform_log("bots: door %s at (%.1f %.1f %.1f) group %d position %.2f", tag_get_name(machine->definition_index),
+			machine->object.position.x, machine->object.position.y, machine->object.position.z, (int)door->group_index,
+			machine->device.position);
+	}
+}
+
+/* the hops across a door (its surfaces left out of the regions): from
+each region of its rim to each other, the rim's point nearest the door's
+middle in each */
+static void bots_door_make_hops(struct bots_door *door, long door_index)
+{
+	long regions[4], points[4], count = 0, rim, a, b;
+
+	door->hops_made = TRUE;
+	for (rim = 0; rim < door->rim_count; rim++)
+	{
+		long region = bots_nav_region(door->rim[rim]), slot;
+
+		if (region == NONE)
+			continue;
+		for (slot = 0; slot < count && regions[slot] != region; slot++)
+			;
+		if (slot == count)
+		{
+			if (count == NUMBEROF(regions))
+				continue;
+			regions[count] = region;
+			points[count++] = rim;
+		}
+		else if (bots_distance2d(&door->rim_points[rim], &door->middle) <
+			bots_distance2d(&door->rim_points[points[slot]], &door->middle))
+		{
+			points[slot] = rim;
+		}
+	}
+	for (a = 0; a < count; a++)
+	{
+		for (b = 0; b < count; b++)
+		{
+			long hop_index;
+
+			if (a == b || door->hop_count >= (long)NUMBEROF(door->hops))
+				continue;
+			hop_index = bots_nav_add_door(door_index, &door->rim_points[points[a]], door->rim[points[a]], &door->middle,
+				&door->rim_points[points[b]], door->rim[points[b]]);
+			if (hop_index == NONE)
+				continue;
+			door->hops[door->hop_count++] = hop_index;
+			bots_nav_hop_set_closed(hop_index, door->walled);
+		}
+	}
+	platform_log("bots: door %s: %ld regions beside it, %ld hops across", tag_get_name(object_get(door->object_index)->definition_index),
+		count, door->hop_count);
+}
+
+/* once a tick: each door walled while it is shut, opened once it is open
+(its surfaces found the first time it is shut, again with the ramps once
+those are known) */
+static void bots_doors_update(void)
+{
+	long index;
+
+	for (index = 0; index < bots_doors.count; index++)
+	{
+		struct bots_door *door = &bots_doors.doors[index];
+		real position;
+		boolean walled;
+
+		if (!object_try_and_get(door->object_index))
+		{
+			if (door->walled)
+				bots_door_wall(door, FALSE);
+			continue;
+		}
+		position = device_get_position(door->object_index);
+		if (position <= BOTS_DOOR_SHUT && (!door->known || (!door->ramps_known && bots_paths.ramps_opened)))
+			bots_door_survey(door);
+		if (door->nav_closed && !door->hops_made && bots_nav_ready())
+			bots_door_make_hops(door, index);
+		/* (once the ramps are open to the searches: before, the way out of
+		Containment's bases was the gate's floor alone - every search from
+		them came up to the gate, every goal given up) */
+		walled = door->known && door->surface_count > 0 && position < BOTS_DOOR_OPEN &&
+			(bots_paths.ramps_opened || bots_nav_phase() == 6);
+		if (walled != door->walled)
+		{
+			platform_log("bots: door %s %s at tick %ld (position %.2f)", tag_get_name(object_get(door->object_index)->definition_index),
+				walled ? "walled" : "open", game_time_get(), position);
+			bots_door_wall(door, walled);
+		}
+		/* (walled: again any surface opened since - the ramps) */
+		else if (walled && bots_paths.ramps_opened && game_time_get() % TICKS_PER_SECOND == index)
+			bots_door_wall(door, TRUE);
+	}
+}
+
+static struct bots_door *bots_door_walled_at(real_point3d const *point, real within);
+
+/* the way off a walled door's surface: away from its middle */
+static boolean bots_door_escape(real_point3d const *position, real *direction)
+{
+	struct bots_door const *door = bots_door_walled_at(position, 4.0f);
+
+	if (!door)
+		return FALSE;
+	*direction = (real)atan2(position->y - door->middle.y, position->x - door->middle.x);
+	return TRUE;
+}
+
+/* whether the object is one of the doors */
+static boolean bots_door_of(long object_index)
+{
+	long index;
+
+	for (index = 0; index < bots_doors.count; index++)
+	{
+		if (bots_doors.doors[index].object_index == object_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* the walled door nearest the point (its middle within the reach given) */
+static struct bots_door *bots_door_walled_at(real_point3d const *point, real within)
+{
+	long index;
+	struct bots_door *nearest = NULL;
+	real nearest_distance = within;
+
+	for (index = 0; index < bots_doors.count; index++)
+	{
+		struct bots_door *door = &bots_doors.doors[index];
+		real distance = bots_distance2d(&door->middle, point);
+
+		if (door->walled && distance < nearest_distance)
+		{
+			nearest_distance = distance;
+			nearest = door;
+		}
+	}
+	return nearest;
 }
 
 /* port: the level's ladders, among the teleporters (bots_search_teleporter
@@ -3127,6 +3693,8 @@ static void bots_prepare_map(void)
 	long index;
 
 	bots_globals.map_ready = TRUE;
+	bots_globals.lifts_seeded = FALSE;
+	bots_globals.lifts_seeded_count = 0;
 	bots_globals.roam_point_count = 0;
 	bots_prepare_paths();
 	/* port: the map's weapons known at once (halo.log names its precision
@@ -3566,6 +4134,9 @@ static void bots_shortcut_drop(struct bots_bot *bot, char const *why);
 static void bots_vehicle_forget(struct bots_bot *bot);
 static void bots_vehicle_avoid(struct bots_bot *bot, long vehicle_index, long ticks);
 
+static void bots_door_errand_start(struct bots_bot *bot, struct bots_door *door, real_point3d const *start, char const *how);
+static void bots_door_errand_end(struct bots_bot *bot, boolean pressed, char const *why);
+
 /* port: a goal the bot finds no way to (bots_nav.c: no hop joins its
 region to the bot's): given up, and not gone for again a while - an item
 left be, the game's goals rested from, an enemy's place, a roaming place
@@ -3585,6 +4156,10 @@ static void bots_goal_unreachable(struct bots_bot *bot, long now)
 		break;
 	case _bots_goal_objective:
 		bot->objective_rest_until_tick = now + TICKS_PER_SECOND * 10;
+		break;
+	/* port: (a door's switch: the errand over) */
+	case _bots_goal_switch:
+		bots_door_errand_end(bot, FALSE, "no way to the switch");
 		break;
 	case _bots_goal_enemy:
 		bot->hunt_rest_until_tick = now + TICKS_PER_SECOND * 4;
@@ -3626,10 +4201,33 @@ static boolean bots_hop_choose(struct bots_bot *bot, long start_surface_index, r
 	if (!bots_nav_ready())
 		return TRUE;
 	hop_index = bots_nav_route(start_surface_index, start, bot->goal_surface_index, &bot->goal_point, now, &cost);
+	/* port: (a Halo 2 level) no way but by a hop resting after a failure:
+	that one - the turret ledges' few drops, one bot's failure resting them
+	a while, left the others there with no way down (every goal given up,
+	the ledge paced) */
+	if (hop_index == BOTS_NAV_NO_WAY && h2_rules_level())
+	{
+		hop_index = bots_nav_route_resting(start_surface_index, start, bot->goal_surface_index, &bot->goal_point, now, &cost);
+		/* (not the one this bot itself found no way to: the same failure
+		over and over - Lockout's lift from its middle floor) */
+		if (hop_index >= 0 && hop_index == bot->hop_failed_index && now - bot->hop_failed_tick < TICKS_PER_SECOND * 20)
+			hop_index = BOTS_NAV_NO_WAY;
+	}
 	if (hop_index == NONE)
 		return TRUE;
 	if (hop_index == BOTS_NAV_NO_WAY)
 	{
+		long door_hop = NONE;
+
+		/* port: (a Halo 2 level) the way shut by a door: its switch */
+		if (bots_doors_level() && bot->goal_kind != _bots_goal_switch && bot->goal_kind != _bots_goal_none &&
+			bots_nav_route_closed(start_surface_index, start, bot->goal_surface_index, &bot->goal_point, now, &door_hop) >= 0 &&
+			door_hop != NONE && bots_nav_hop_get(door_hop) &&
+			VALID_INDEX(bots_nav_hop_get(door_hop)->teleporter_index, bots_doors.count))
+		{
+			bots_door_errand_start(bot, &bots_doors.doors[bots_nav_hop_get(door_hop)->teleporter_index], start, "its route");
+			return FALSE;
+		}
 		bots_goal_unreachable(bot, now);
 		return FALSE;
 	}
@@ -3637,6 +4235,7 @@ static boolean bots_hop_choose(struct bots_bot *bot, long start_surface_index, r
 	bot->hop_serial = bot->goal_serial;
 	bot->hop_take_tick = 0;
 	bot->hop_jump_tick = 0;
+	bot->hop_straight_tries = 0;
 	if (getenv("HALO_BOT_TRACE"))
 	{
 		hop = bots_nav_hop_get(hop_index);
@@ -3670,18 +4269,34 @@ static void bots_search_ask(struct bots_bot *bot, long unit_index)
 	start_surface_index = vehicle_index != NONE ? vehicle_find_pathfinding_surface_index(vehicle_index, &start) :
 		bots_unit_surface(unit_index, &start);
 	if (start_surface_index == NONE || bot->goal_surface_index == NONE)
+	{
+		if (getenv("HALO_BOT_TRACE") && game_time_get() % TICKS_PER_SECOND == 0)
+			platform_log("bots: trace bot %ld searches from no ground at (%.1f %.1f %.1f): start s%ld goal s%ld",
+				(long)(bot - bots_globals.bots) + 1, start.x, start.y, start.z, start_surface_index, bot->goal_surface_index);
 		return;
+	}
 	/* (on a surface closed to the searches, whose way out may be closed
 	too: away from what closed it first, a second) */
 	if (vehicle_index == NONE && bots_paths.walkable && start_surface_index < bots_paths.structure.pathfinding_surfaces.count &&
-		!TEST_FLAG(bots_paths.walkable[start_surface_index], BOTS_PATHFINDING_WALKABLE_BIT) &&
-		bots_paths_escape_direction(&start, &bot->escape_direction))
+		!TEST_FLAG(bots_paths.walkable[start_surface_index], BOTS_PATHFINDING_WALKABLE_BIT))
 	{
-		bot->escape_until_tick = game_time_get() + TICKS_PER_SECOND;
-		bot->path.valid = FALSE;
-		bot->path_tick = game_time_get();
-		return;
+		/* port: (a Halo 2 level: three escapes in a row and still on a
+		closed surface - Warlock's turret ledges, the surfaces about their
+		instanced pillars closed, each escape away from the nearest of
+		them onto another closed one, a bot paced the ledge a minute and
+		more, searching never -: the search asked from where it is, which
+		walks on to the open surfaces beside) */
+		if ((!h2_rules_level() || bot->escapes_in_row < 3) && bots_paths_escape_direction(&start, &bot->escape_direction))
+		{
+			bot->escapes_in_row++;
+			bot->escape_until_tick = game_time_get() + TICKS_PER_SECOND;
+			bot->path.valid = FALSE;
+			bot->path_tick = game_time_get();
+			return;
+		}
 	}
+	else
+		bot->escapes_in_row = 0;
 	/* port: a goal in another region: the way there by the hops, the first
 	hop's entrance searched for (none: the goal given up); not while a
 	teleporter shortcut is under way (its goal is in the bot's region) */
@@ -4555,6 +5170,176 @@ static boolean bots_search_build(struct bots_bot *bot, struct bots_search *searc
 	return TRUE;
 }
 
+static void bots_set_goal(struct bots_bot *bot, short kind, real_point3d const *point, long surface_index);
+
+/* port: (a Halo 2 level) the walled door a search came up to and not past
+to its goal: one of its rim's surfaces walked to, and the search spent (the
+goal on none it walks to) or ending by the door; the nearest such door to
+the goal, NULL for none */
+static struct bots_door *bots_door_blocking(struct bots_search *search)
+{
+	struct path_state *state = &search->state_memory;
+	boolean spent = state->heap_count <= 1 && state->node_count < PATH_NODE_LIST_SIZE;
+	struct bots_door *best = NULL;
+	real best_distance = REAL_MAX;
+	long index;
+
+	for (index = 0; index < bots_doors.count; index++)
+	{
+		struct bots_door *door = &bots_doors.doors[index];
+		long rim, surface;
+		boolean near = spent;
+
+		if (!door->walled)
+			continue;
+		for (rim = 0; rim < door->rim_count; rim++)
+		{
+			if (path_node_from_hash_table(state, door->rim[rim]) != NONE)
+				break;
+		}
+		if (rim == door->rim_count)
+			continue;
+		for (surface = 0; surface < door->surface_count && !near; surface++)
+			near = bots_distance2d(&door->middles[surface], &state->closest_point) < 3.0f;
+		if (near && bots_distance3d(&door->middle, &search->goal_point) < best_distance)
+		{
+			best_distance = bots_distance3d(&door->middle, &search->goal_point);
+			best = door;
+		}
+	}
+	return best;
+}
+
+/* port: (a Halo 2 level) the bot's switch errand over: pressed (the door
+opening), or not (no way there, not pressed in time: no other switch errand
+a while) */
+static void bots_door_errand_end(struct bots_bot *bot, boolean pressed, char const *why)
+{
+	long now = game_time_get();
+
+	if (bot->door_index == NONE)
+		return;
+	if (!pressed)
+	{
+		bots_doors.errands_failed++;
+		bot->door_rest_until_tick = now + TICKS_PER_SECOND * 30;
+	}
+	if (getenv("HALO_BOT_TRACE"))
+		platform_log("bots: trace bot %ld's switch errand for door %ld over at tick %ld: %s (%d presses, %ld ticks)",
+			(long)(bot - bots_globals.bots) + 1, bot->door_index, now, why, (int)bot->door_presses, now - bot->door_tick);
+	bot->door_index = NONE;
+	bot->door_control_index = NONE;
+	if (bot->goal_kind == _bots_goal_switch)
+	{
+		bot->goal_kind = _bots_goal_none;
+		bot->path.valid = FALSE;
+		bot->path_tick = now - TICKS_PER_SECOND;
+	}
+}
+
+/* port: (a Halo 2 level) the door's group opening (a switch pressed, by
+anyone) */
+static boolean bots_door_opening(struct bots_door const *door)
+{
+	return device_group_get_value(door->group_index) > 0.5f;
+}
+
+/* port: (a Halo 2 level) the bot's way to its goal shut by a walled door:
+the door opening already, the bot waits for it (a new search in a second);
+else it goes to press the door's switch, the nearest it may press (a control
+of its position group: device_can_change_position) from where it is; none,
+the goal is given up a while (bots_goal_unreachable), as one no way reaches */
+static void bots_door_errand_start(struct bots_bot *bot, struct bots_door *door, real_point3d const *start, char const *how)
+{
+	long now = game_time_get();
+	long index, best = NONE;
+	real best_distance = 80.0f;
+	real_point3d ground, best_ground;
+	long surface_index, best_surface_index = NONE;
+
+	bots_doors.blocked++;
+	if (bots_door_opening(door))
+	{
+		bot->path.valid = FALSE;
+		bot->path_tick = now;
+		return;
+	}
+	for (index = 0; now >= bot->door_rest_until_tick && index < door->control_count; index++)
+	{
+		struct control_datum *control = control_try_and_get(door->controls[index]);
+		real distance;
+
+		if (!control || !device_can_change_position(door->controls[index]))
+			continue;
+		distance = bots_distance3d(&control->object.bounding_sphere_center, start);
+		surface_index = bots_surface_below(&control->object.bounding_sphere_center, &ground);
+		if (surface_index != NONE && distance < best_distance)
+		{
+			best = door->controls[index];
+			best_distance = distance;
+			best_ground = ground;
+			best_surface_index = surface_index;
+		}
+	}
+	if (getenv("HALO_BOT_TRACE"))
+		platform_log("bots: trace bot %ld's way to its goal %d (%.1f %.1f %.1f) shut by door %ld at (%.1f %.1f %.1f) (%s): %s",
+			(long)(bot - bots_globals.bots) + 1, (int)bot->goal_kind, bot->goal_point.x, bot->goal_point.y, bot->goal_point.z,
+			(long)(door - bots_doors.doors), door->middle.x, door->middle.y, door->middle.z, how,
+			best != NONE ? "to its switch" : "given up");
+	if (best == NONE)
+	{
+		bots_doors.no_switch++;
+		bots_goal_unreachable(bot, now);
+		return;
+	}
+	bots_doors.errands++;
+	/* (the goal it had left: an item it goes for again later, a vehicle
+	forgotten) */
+	if (bot->goal_kind == _bots_goal_vehicle)
+		bots_vehicle_forget(bot);
+	bots_set_goal(bot, _bots_goal_switch, &best_ground, best_surface_index);
+	bot->door_index = (long)(door - bots_doors.doors);
+	bot->door_control_index = best;
+	bot->door_tick = now;
+	bot->door_presses = 0;
+	bot->path_tick = now - TICKS_PER_SECOND;
+}
+
+/* port: (a Halo 2 level) a search answered that came up to a walled door
+(bots_door_blocking), its goal not on the regions' other side of it (a ramp
+of its, joined after the regions): as bots_door_errand_start. TRUE when the
+answer is taken so */
+static boolean bots_door_blocked(struct bots_bot *bot, struct bots_search *search)
+{
+	struct bots_door *door;
+
+	if (!bots_doors_level() || bot->goal_kind == _bots_goal_switch || bot->goal_kind == _bots_goal_none ||
+		bots_unit_vehicle(bot->unit_index) != NONE || !(door = bots_door_blocking(search)))
+	{
+		return FALSE;
+	}
+	bots_door_errand_start(bot, door, &search->start_point, "its search");
+	return TRUE;
+}
+
+/* port: (a Halo 2 level) a switch errand going on: the door still walled
+and shut, its switch there, in time (25 seconds); else over */
+static boolean bots_door_errand_on(struct bots_bot *bot)
+{
+	struct bots_door *door;
+
+	if (bot->door_index == NONE)
+		return FALSE;
+	door = &bots_doors.doors[bot->door_index];
+	if (bot->door_index >= bots_doors.count || !control_try_and_get(bot->door_control_index))
+		bots_door_errand_end(bot, FALSE, "its switch gone");
+	else if (bots_door_opening(door) || !door->walled)
+		bots_door_errand_end(bot, TRUE, "the door opening");
+	else if (game_time_get() - bot->door_tick > TICKS_PER_SECOND * 25)
+		bots_door_errand_end(bot, FALSE, "out of time");
+	return bot->door_index != NONE;
+}
+
 /* a search's answer taken (in the tick: the path's smoothing and the
 objects it goes around are the tick's), into the bot's path */
 static void bots_search_take(struct bots_bot *bot, boolean alive)
@@ -4590,14 +5375,58 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 
 		/* port: (no way to the hop's entrance after all - its surface closed
 		to the searches since: the hop failed, the way again next) */
-		if (to_hop && !reached && state->heap_count <= 1 && state->node_count < PATH_NODE_LIST_SIZE)
+		if (to_hop && !reached && state->heap_count <= 1 && state->node_count < PATH_NODE_LIST_SIZE &&
+			!bots_door_blocking(search))
 		{
+			struct bots_nav_hop const *hop = bots_nav_hop_get(bot->hop_index);
+
+			/* port: (a Halo 2 level) the bot on a few surfaces its searches
+			do not leave, closed about it (Warlock's turret ledges: the
+			surfaces beside the instanced pillars there closed as in the
+			way), the hop's entrance in its region and near: straight
+			there, three times at most, before the hop is failed - a failed
+			hop is gone for again by no bot a while, and three failures
+			drop it for the map, which left the bots on the ledge with no
+			way down, pacing it a minute and more */
+			if (h2_rules_level() && hop && bot->hop_straight_tries < 3 &&
+				bots_nav_region(search->start_surface_index) != NONE &&
+				bots_nav_region(search->start_surface_index) == bots_nav_region(hop->entrance_surface_index) &&
+				bots_distance3d(&search->start_point, &hop->entrance) < 12.0f)
+			{
+				bot->hop_straight_tries++;
+				bots_globals.hop_straight++;
+				if (getenv("HALO_BOT_TRACE"))
+					platform_log("bots: trace bot %ld goes straight to hop %ld's entrance (%.1f %.1f %.1f) from (%.1f %.1f %.1f), try %d",
+						(long)(bot - bots_globals.bots) + 1, bot->hop_index, hop->entrance.x, hop->entrance.y, hop->entrance.z,
+						search->start_point.x, search->start_point.y, search->start_point.z, (int)bot->hop_straight_tries);
+				csmemset(&bot->path, 0, sizeof(bot->path));
+				bot->path.valid = TRUE;
+				bot->path.steps_finish_path = TRUE;
+				bot->path.step_count = 1;
+				bot->path.steps[0].point = hop->entrance;
+				bot->path.steps[0].surface_index = hop->entrance_surface_index;
+				bot->path_short = FALSE;
+				bot->path_failures = 0;
+				bot->path_tick = game_time_get();
+				bot->search_slot = NONE;
+				bots_search_set_state(search, _bots_search_idle);
+				return;
+			}
 			if (getenv("HALO_BOT_TRACE"))
-				platform_log("bots: trace bot %ld finds no way to hop %ld's entrance (%.1f %.1f %.1f) s%ld from (%.1f %.1f %.1f) s%ld",
+				platform_log("bots: trace bot %ld finds no way to hop %ld's entrance (%.1f %.1f %.1f) s%ld from (%.1f %.1f %.1f) s%ld "
+					"(walkable %d/%d, level's %d/%d, ramp %d/%d, region %ld/%ld; nodes %d)",
 					(long)(bot - bots_globals.bots) + 1, bot->hop_index, search->goal_point.x, search->goal_point.y,
 					search->goal_point.z, search->goal_surface_index, search->start_point.x, search->start_point.y,
-					search->start_point.z, search->start_surface_index);
+					search->start_point.z, search->start_surface_index,
+					(int)TEST_FLAG(bots_paths.walkable[search->start_surface_index], BOTS_PATHFINDING_WALKABLE_BIT),
+					(int)TEST_FLAG(bots_paths.walkable[search->goal_surface_index], BOTS_PATHFINDING_WALKABLE_BIT),
+					(int)TEST_FLAG(((byte *)bots_paths.source->pathfinding_surfaces.address)[search->start_surface_index], BOTS_PATHFINDING_WALKABLE_BIT),
+					(int)TEST_FLAG(((byte *)bots_paths.source->pathfinding_surfaces.address)[search->goal_surface_index], BOTS_PATHFINDING_WALKABLE_BIT),
+					(int)bots_nav_ramp(search->start_surface_index), (int)bots_nav_ramp(search->goal_surface_index),
+					bots_nav_region(search->start_surface_index), bots_nav_region(search->goal_surface_index), (int)state->node_count);
 			bots_nav_hop_result(bot->hop_index, FALSE, game_time_get());
+			bot->hop_failed_index = bot->hop_index;
+			bot->hop_failed_tick = game_time_get();
 			bot->hop_index = NONE;
 			bot->path.valid = FALSE;
 			bot->path_tick = game_time_get() - TICKS_PER_SECOND;
@@ -4619,6 +5448,18 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 		}
 		if (state->node_count >= PATH_NODE_LIST_SIZE)
 			bots_globals.search_overflows++;
+		/* port: (a Halo 2 level: up to a walled door and not past it, to
+		its goal: its switch, or the goal given up; the errand's own search
+		so, the errand over) */
+		if (!reached && bot->goal_kind == _bots_goal_switch && bots_door_blocking(search))
+			bots_door_errand_end(bot, FALSE, "no way to the switch");
+		else if (!reached && !entrance && bots_door_blocked(bot, search))
+		{
+			bot->hop_index = NONE;
+			bot->search_slot = NONE;
+			bots_search_set_state(search, _bots_search_idle);
+			return;
+		}
 		if (!reached)
 		{
 			bots_globals.search_partials++;
@@ -5803,6 +6644,9 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 	long now = game_time_get();
 
 	bot->goal_exact = FALSE;
+	/* port: (a Halo 2 level) a door's switch to press first */
+	if (bot->goal_kind == _bots_goal_switch && bots_door_errand_on(bot))
+		return;
 	/* port: off its vantage point when it is time, whatever it goes for
 	(bots_tactics.h) */
 	bots_tactics_check((long)(bot - bots_globals.bots), player_index);
@@ -6053,6 +6897,28 @@ static boolean bots_hop_take(struct bots_bot *bot, long unit_index, real_point3d
 	}
 	to_edge = bots_distance2d(&hop->edge, position);
 	*direction = (real)atan2(hop->exit.y - position->y, hop->exit.x - position->x);
+	/* port: (a lift's: on towards its landing while it lifts the bot, until
+	it stands there, eight seconds at most) */
+	if (hop->kind == _bots_hop_lift)
+	{
+		if ((!airborne && bots_distance2d(&hop->exit, position) < 1.5f && fabs(hop->exit.z - position->z) < 1.0f) ||
+			now - bot->hop_take_tick > TICKS_PER_SECOND * 8)
+		{
+			bots_hop_end(bot, bot->hop_index, unit_index, now);
+			return FALSE;
+		}
+		return TRUE;
+	}
+	/* port: (a door's: walked through to beyond it, four seconds at most) */
+	if (hop->kind == _bots_hop_door)
+	{
+		if (bots_distance2d(&hop->exit, position) < 0.7f || now - bot->hop_take_tick > TICKS_PER_SECOND * 4)
+		{
+			bots_hop_end(bot, bot->hop_index, unit_index, now);
+			return FALSE;
+		}
+		return TRUE;
+	}
 	if (!bot->hop_jump_tick)
 	{
 		/* (at the edge, or a moment on: up; a drop: walked off, or hopped
@@ -6374,6 +7240,9 @@ static void bots_bot_reset(struct bots_bot *bot, long player_index, long bot_ind
 	bot->hop_via = NONE;
 	bot->plan_spawn = NONE;
 	bot->plan_avoid_spawn = NONE;
+	bot->door_index = NONE;
+	bot->door_control_index = NONE;
+	bot->hop_failed_index = NONE;
 	bots_tactics_bot_reset(bot_index, player_index);
 }
 
@@ -6950,6 +7819,187 @@ static void bots_grenade_update(struct bots_bot *bot, struct bots_tick *tick)
 
 /* walking to the goal, looking where it goes; there, a look about (and the
 last bit straight onto a spot or an item); a reload when no one is about */
+/* port: (a Halo 2 level) the lifts, fans and jump pads that push a player
+up (h2_phantoms.c: their columns), made hops once the regions are known:
+from the ground at a column's foot to the walkable ground nearest its top,
+in another region, higher than the bots jump, that the top sees - the
+landing a rider steers to as it rises (bots_hop_take). Lockout's lift tube
+is the way to its upper floors: the routes there found none (Lockout, 150 s:
+42 routes asked of 57 found no way) */
+static void bots_lifts_seed(void)
+{
+	long slot, slots = h2_phantoms_lift_slots();
+
+	bots_globals.lifts_seeded = TRUE;
+	for (slot = 0; slot < slots; slot++)
+	{
+		real_point3d bottom, top, start, entrance, best_exit;
+		long entrance_surface_index, best_surface_index = NONE, ring, angle, hop_index;
+
+		if (!h2_phantoms_lift_get(slot, &bottom, &top))
+			continue;
+		start = bottom;
+		start.z += 1.0f;
+		entrance_surface_index = bots_surface_below(&start, &entrance);
+		if (entrance_surface_index == NONE || bots_nav_region(entrance_surface_index) == NONE ||
+			top.z < entrance.z + bots_nav_jump_height() + 0.3f)
+		{
+			continue;
+		}
+		for (ring = 1; ring <= 8 && best_surface_index == NONE; ring++)
+		{
+			real radius = 0.5f * (real)ring;
+
+			for (angle = 0; angle < 16 && best_surface_index == NONE; angle++)
+			{
+				real_point3d point, ground, eye;
+				real_vector3d vector;
+				struct collision_result collision;
+				long surface_index;
+
+				point.x = top.x + radius * (real)cos(angle * 6.2831853f / 16.0f);
+				point.y = top.y + radius * (real)sin(angle * 6.2831853f / 16.0f);
+				point.z = top.z + 1.5f;
+				surface_index = bots_surface_below(&point, &ground);
+				if (surface_index == NONE || bots_nav_region(surface_index) == NONE ||
+					bots_nav_region(surface_index) == bots_nav_region(entrance_surface_index) ||
+					ground.z < entrance.z + bots_nav_jump_height() + 0.3f || ground.z > top.z + 1.5f)
+				{
+					continue;
+				}
+				/* (the top sees it: no wall between) */
+				eye = top;
+				eye.z = MAX(top.z, ground.z) + 0.5f;
+				vector.i = ground.x - eye.x;
+				vector.j = ground.y - eye.y;
+				vector.k = ground.z + 0.5f - eye.z;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_back_facing_surfaces_bit), &eye, &vector, NONE, &collision))
+				{
+					continue;
+				}
+				best_surface_index = surface_index;
+				best_exit = ground;
+			}
+		}
+		if (best_surface_index == NONE)
+		{
+			platform_log("bots: a lift's column (%.1f %.1f %.1f) to (%.1f %.1f %.1f): no landing found", bottom.x, bottom.y, bottom.z,
+				top.x, top.y, top.z);
+			continue;
+		}
+		hop_index = bots_nav_add_lift(&entrance, entrance_surface_index, &best_exit, best_surface_index);
+		if (hop_index != NONE)
+			bots_globals.lifts_seeded_count++;
+		platform_log("bots: a lift (hop %ld): its column (%.1f %.1f %.1f) to (%.1f %.1f %.1f), from (%.1f %.1f %.1f) region %ld to "
+			"(%.1f %.1f %.1f) region %ld", hop_index, bottom.x, bottom.y, bottom.z, top.x, top.y, top.z, entrance.x, entrance.y,
+			entrance.z, bots_nav_region(entrance_surface_index), best_exit.x, best_exit.y, best_exit.z,
+			bots_nav_region(best_surface_index));
+	}
+}
+
+/* port: (a Halo 2 level) the lifts, fans and jump pads (h2_phantoms.c),
+learnt as the bots ride them: the ground a bot last stood on before one
+took it, and where it landed - in another region, higher than it jumps - a
+hop (bots_nav_add_lift), the way up the bots' routes then take (walked into,
+on to the landing). Lockout's lift tube, Warlock's fans, Coagulation's
+powerhaus... are no walkable surfaces' way: before, the regions they lead
+to were reached by stairs or not at all */
+static void bots_lift_learn(struct bots_bot *bot, struct bots_tick *tick)
+{
+	struct biped_datum *biped = biped_try_and_get(tick->player->unit_index);
+	boolean riding = h2_phantoms_riding(tick->player->unit_index);
+	boolean grounded = biped && !TEST_FLAG(biped->biped.flags, _biped_airborne_bit) &&
+		biped->biped.support_surface_index != NONE;
+
+	if (!biped)
+		return;
+	if (riding && !bot->lift_riding)
+	{
+		bot->lift_riding = TRUE;
+		bot->lift_from = bot->ground_last;
+		bot->lift_from_surface_index = bot->ground_last_surface_index;
+		bot->lift_tick = tick->now;
+	}
+	if (grounded && !riding)
+	{
+		long surface_index = biped->biped.support_surface_index;
+
+		if (bot->lift_riding && tick->now - bot->lift_tick < TICKS_PER_SECOND * 10 &&
+			bot->lift_from_surface_index != NONE && bots_nav_region(surface_index) != NONE &&
+			bots_nav_region(surface_index) != bots_nav_region(bot->lift_from_surface_index) &&
+			tick->position.z > bot->lift_from.z + bots_nav_jump_height() + 0.3f)
+		{
+			long hop_index = bots_nav_add_lift(&bot->lift_from, bot->lift_from_surface_index, &tick->position, surface_index);
+
+			if (hop_index != NONE)
+			{
+				bots_globals.lifts_learnt++;
+				platform_log("bots: a lift learnt (hop %ld): from (%.1f %.1f %.1f) region %ld to (%.1f %.1f %.1f) region %ld, "
+					"bot %ld's ride", hop_index, bot->lift_from.x, bot->lift_from.y, bot->lift_from.z,
+					bots_nav_region(bot->lift_from_surface_index), tick->position.x, tick->position.y, tick->position.z,
+					bots_nav_region(surface_index), (long)(bot - bots_globals.bots) + 1);
+			}
+		}
+		bot->lift_riding = FALSE;
+		if (bots_nav_region(surface_index) != NONE)
+		{
+			bot->ground_last = tick->position;
+			bot->ground_last_surface_index = surface_index;
+		}
+	}
+	else if (bot->lift_riding && tick->now - bot->lift_tick > TICKS_PER_SECOND * 10)
+		bot->lift_riding = FALSE;
+}
+
+/* port: (a Halo 2 level) at its switch (its path done, or near it): up to
+it, facing it - the action is a control's that the player's aim meets
+(player_examine_nearby_device) - and the action button pressed, as a player
+presses it; three seconds of presses at most */
+static void bots_door_press(struct bots_bot *bot, struct bots_tick *tick)
+{
+	struct control_datum *control;
+	real_point3d const *eye;
+	real_vector3d to;
+	real flat;
+
+	if (bot->goal_kind != _bots_goal_switch || bot->door_index == NONE ||
+		!(control = control_try_and_get(bot->door_control_index)))
+	{
+		return;
+	}
+	if (bots_distance2d(&control->object.bounding_sphere_center, &tick->position) > 1.6f ||
+		(bot->path.valid && bot->path.step_index < bot->path.step_count - 1))
+	{
+		return;
+	}
+	eye = bots_tick_eye(tick);
+	to.i = control->object.bounding_sphere_center.x - eye->x;
+	to.j = control->object.bounding_sphere_center.y - eye->y;
+	to.k = control->object.bounding_sphere_center.z - eye->z;
+	flat = (real)sqrt(to.i * to.i + to.j * to.j);
+	bot->yaw = (real)atan2(to.j, to.i);
+	bot->pitch = (real)atan2(to.k, MAX(flat, 0.01f));
+	/* (close enough that its body meets the switch: on up to it) */
+	if (flat > 0.5f)
+	{
+		tick->move_direction = bot->yaw;
+		tick->moving = TRUE;
+		tick->throttle_scale = 0.5f;
+	}
+	if (flat < 1.2f)
+	{
+		tick->flags |= FLAG(_unit_control_action_bit);
+		if (!TEST_FLAG(bot->previous_control_flags, _unit_control_action_bit))
+		{
+			bot->door_presses++;
+			bots_doors.presses++;
+		}
+	}
+	if (bot->door_presses > 45)
+		bots_door_errand_end(bot, FALSE, "pressed, the door shut still");
+}
+
 static void bots_bot_walk(struct bots_bot *bot, struct bots_tick *tick)
 {
 	real direction;
@@ -8711,6 +9761,8 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->hop_index = NONE;
 		bot->hop_via = NONE;
 		bot->crouch_until_tick = 0;
+		bot->door_index = NONE;
+		bot->door_control_index = NONE;
 		return;
 	}
 	tick.unit = unit_get(tick.player->unit_index);
@@ -8743,6 +9795,8 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->hop_index = NONE;
 		bot->hop_via = NONE;
 		bot->slow_ticks = 0;
+		bot->lift_riding = FALSE;
+		bot->ground_last_surface_index = NONE;
 		bot->plan_spawn = NONE;
 		bot->vehicle_check_tick = 0;
 		bot->last_body_vitality = tick.object->object.body_vitality;
@@ -8778,6 +9832,15 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->stuck_position = tick.position;
 	}
 	bot->last_position = tick.position;
+	/* port: (a Halo 2 level) the lifts it rides learnt */
+	if (vehicle_index == NONE && h2_rules_level() && bots_nav_ready())
+	{
+		if (!bots_globals.lifts_seeded && bots_nav_phase() >= 5)
+			bots_lifts_seed();
+		bots_lift_learn(bot, &tick);
+	}
+	else
+		bot->lift_riding = FALSE;
 
 	/* hurt: it turns to look for who did it */
 	vitality = tick.object->object.body_vitality + tick.object->object.shield_vitality;
@@ -8878,6 +9941,7 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		if (!tick.fighting)
 		{
 			bots_bot_walk(bot, &tick);
+			bots_door_press(bot, &tick);
 			bots_bot_yield(bot, bot_index, &tick);
 		}
 		else if (bot->goal_kind == _bots_goal_objective || bot->goal_kind == _bots_goal_item ||
@@ -9088,6 +10152,14 @@ static void bots_report(void)
 		bots_globals.play.grenades_by_reason[_bots_grenade_reason_stick], bots_globals.play.grenades_by_reason[_bots_grenade_reason_range],
 		bots_globals.play.grenades_held_back);
 	bots_nav_report(now);
+	/* port: (a Halo 2 level's doors a switch opens) */
+	if (h2_rules_level())
+	{
+		platform_log("bots: halo 2 ways at tick %ld: hops' entrances gone straight to %ld; lifts %ld, learnt %ld; doors %ld, ways shut by one %ld, "
+			"switches gone for %ld, presses %ld, errands failed %ld, goals given up (no switch) %ld", now,
+			bots_globals.hop_straight, bots_globals.lifts_seeded_count, bots_globals.lifts_learnt, bots_doors.count, bots_doors.blocked, bots_doors.errands, bots_doors.presses,
+			bots_doors.errands_failed, bots_doors.no_switch);
+	}
 	/* port: (the lanes, vantage points and posts: bots_tactics.h) */
 	bots_tactics_report(now);
 	if (bots_profile.enabled > 0)
@@ -9151,6 +10223,9 @@ void bots_update_actions(struct player_action *actions)
 			if (bots_powerups.found_tick == game_time_get())
 				bots_spawns_find();
 			bots_paths_scan();
+			/* port: (a Halo 2 level) the doors a switch opens: walled while
+			shut, opened once open */
+			bots_doors_update();
 			/* port: the map's lanes and vantage points (a bounded step a
 			tick), the roles (bots_tactics.h) */
 			bots_tactics_update();
