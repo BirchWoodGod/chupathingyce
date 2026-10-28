@@ -13573,8 +13573,18 @@ H2_ALIGN static boolean h2_level_build_made(
 
 				n = collection_name ? netgame_stand_in(collection_name) : NONE;
 				if (getenv("HALO_H2_DEBUG"))
-					platform_log("h2 level: netgame item %ld: %s -> %s", i, collection_name ? collection_name : "(none)",
-						n == NONE ? "no stand-in" : stand_in_kit[n] == NONE ? "stand-in missing" : netgame_stand_ins[n].h2);
+				{
+					/* (and its four game types, classification and place: the
+					maps' placements checked against what a game spawns) */
+					unsigned char const *h = h2_cache_at(build->cache, netgame_items + 0x90 * i, 0x90);
+
+					platform_log("h2 level: netgame item %ld: %s -> %s (game types %d %d %d %d, classification %d, at %.2f %.2f %.2f)", i,
+						collection_name ? collection_name : "(none)",
+						n == NONE ? "no stand-in" : stand_in_kit[n] == NONE ? "stand-in missing" : netgame_stand_ins[n].h2,
+						h ? (short)read16(h + 4) : -1, h ? (short)read16(h + 6) : -1, h ? (short)read16(h + 8) : -1,
+						h ? (short)read16(h + 10) : -1, h ? (signed char)h[0x14] : -1, h ? readf(h + 0x40) : 0.0f,
+						h ? readf(h + 0x44) : 0.0f, h ? readf(h + 0x48) : 0.0f);
+				}
 				if (n == NONE || stand_in_kit[n] == NONE)
 					continue;
 				if (netgame_stand_ins[n].group == 'vehi')
