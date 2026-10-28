@@ -91,7 +91,10 @@ struct _machine_definition
 	short type;
 	word flags;
 	real door_open_time;
-	unsigned long unused1[20];
+	/* port: a converted Halo 2 level's machine's "apply collision damage
+	scale" (h2_objanim.c; port/linux/game/h2_machine_riders.c), 0 elsewhere */
+	real h2_collision_damage_scale;
+	unsigned long unused1[19];
 	short collision_response;
 	short elevator_node_index;
 	unsigned int unused2[13];

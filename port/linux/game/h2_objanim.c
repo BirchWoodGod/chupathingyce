@@ -67,6 +67,7 @@ enum
 {
 	/* Halo 2's */
 	OBJECT_MODEL = 0x34,
+	OBJECT_APPLY_COLLISION_DAMAGE_SCALE = 0x6C,
 	DEVICE_FLAGS = 0xBC,
 	DEVICE_POWER_SPEED = 0xC0,
 	DEVICE_POWER_ACCELERATION = 0xC4,
@@ -200,6 +201,9 @@ struct h2_objanim
 	unsigned short machine_flags;
 	float door_open_time;
 	short collision_response, elevator_node;
+	/* (the object's "apply collision damage scale": Terminal's train's
+	100 - what its moving collision meets dies) */
+	float collision_damage_scale;
 	short control_type, triggers_when;
 	float call_value;
 	/* (a control) its action's text, this engine's prompt's part after
@@ -1159,6 +1163,9 @@ H2_ALIGN struct h2_objanim *h2_objanim_make(
 		anim->door_open_time = readf(p + MACHINE_DOOR_OPEN_TIME);
 		anim->collision_response = read16(p + MACHINE_COLLISION_RESPONSE);
 		anim->elevator_node = read16(p + MACHINE_ELEVATOR_NODE);
+		anim->collision_damage_scale = readf(p + OBJECT_APPLY_COLLISION_DAMAGE_SCALE);
+		if (!(anim->collision_damage_scale > 0.0f && anim->collision_damage_scale < 1e6f))
+			anim->collision_damage_scale = 0.0f;
 	}
 	else
 	{
@@ -1475,6 +1482,9 @@ H2_ALIGN void h2_objanim_write_device(
 		write16(o + 0x2EA, (anim->machine_flags & 4) && anim->elevator_node >= 0 && anim->elevator_node < anim->node_count ?
 			anim->elevator_node : -1);
 		write32(o + 0x320, (unsigned long)(long)(anim->door_open_time * TICKS_A_SECOND));
+		/* (the first of the machine's unused words: h2_machine_riders.c's
+		collision damage) */
+		writef(o + CE_MACHINE + 0x08, anim->collision_damage_scale);
 	}
 	else
 	{
