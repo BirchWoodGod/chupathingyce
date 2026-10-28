@@ -5494,6 +5494,88 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@device [name]": every device (machine, control) whose tag's name
+		holds name logged - its power, position and their groups' values;
+		"@face name [player]": player's (none: the first local) unit turned to
+		look at the middle of the nearest such control (pressed by
+		"@hold E 300" next: the Halo 2 levels' device tests) */
+		else if (!strncmp(commands[index].command, "@device", 7) || !strncmp(commands[index].command, "@face ", 6))
+		{
+			boolean face = commands[index].command[1] == 'f';
+			char name[64] = "";
+			int player_absolute_index = 0;
+			struct object_iterator iterator;
+			struct device_datum *device;
+			struct player_datum *player = NULL;
+			struct data_iterator players;
+			long nearest = NONE;
+			real nearest_distance = 0.0f;
+			real_point3d eye = { 0 };
+			extern real device_group_get_value(short group_index);
+
+			player_absolute_index = NONE;
+			sscanf(commands[index].command + (face ? 6 : 7), "%63s %d", name, &player_absolute_index);
+			data_iterator_new(&players, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&players)) != NULL)
+			{
+				/* (none named: this machine's first local player) */
+				if (player_absolute_index == NONE ? player->local_player_index == 0 :
+					DATUM_INDEX_TO_ABSOLUTE_INDEX(players.datum_index) == player_absolute_index)
+				{
+					break;
+				}
+			}
+			if (player && player->unit_index != NONE)
+				unit_get_camera_position(player->unit_index, &eye);
+			/* (@face: the controls alone - a switch's machine, Containment's
+			and Relic's, shares its control's place and name) */
+			object_iterator_new(&iterator, face ? _object_mask_control : _object_mask_device, 0);
+			while ((device = object_iterator_next(&iterator)) != NULL)
+			{
+				real_vector3d d;
+
+				if (name[0] && !strstr(tag_get_name(device->definition_index), name))
+					continue;
+				vector_from_points3d(&eye, &device->object.bounding_sphere_center, &d);
+				if (!face)
+				{
+					platform_log("test command: @device %s %08lx type %d at %.2f %.2f %.2f (middle %.2f %.2f %.2f r %.2f): power %.3f (group %d %.3f), position %.3f v %.4f (group %d %.3f), flags %lx",
+						tag_get_name(device->definition_index), (unsigned long)iterator.index, (int)device->object.type,
+						device->object.position.x, device->object.position.y, device->object.position.z,
+						device->object.bounding_sphere_center.x, device->object.bounding_sphere_center.y,
+						device->object.bounding_sphere_center.z, device->object.bounding_sphere_radius,
+						device->device.power, (int)device->device.power_group_index,
+						device->device.power_group_index != NONE ? device_group_get_value(device->device.power_group_index) : -1.0f,
+						device->device.position, device->device.position_velocity, (int)device->device.position_group_index,
+						device->device.position_group_index != NONE ? device_group_get_value(device->device.position_group_index) : -1.0f,
+						(unsigned long)device->device.flags);
+				}
+				else if (nearest == NONE || magnitude3d(&d) < nearest_distance)
+				{
+					nearest = iterator.index;
+					nearest_distance = magnitude3d(&d);
+				}
+			}
+			if (face && nearest != NONE && player && player->unit_index != NONE)
+			{
+				real_vector3d d;
+				/* (a network client's own player can have no local index here:
+				its first local player's control turned) */
+				short local = player->local_player_index != NONE ? player->local_player_index : 0;
+
+				vector_from_points3d(&eye, &object_get(nearest)->object.bounding_sphere_center, &d);
+				if (local != NONE)
+				{
+					real yaw = (real)atan2(d.j, d.i);
+
+					/* (0 to 2 pi: valid_euler_angles2d) */
+					player_control_get(local)->desired_angles.yaw = yaw < 0.0f ? yaw + 2.0f * (real)M_PI : yaw;
+					player_control_get(local)->desired_angles.pitch = (real)atan2(d.k, sqrtf(d.i * d.i + d.j * d.j));
+				}
+				platform_log("test command: @face %08lx (local player %d) at %.2f m, yaw %.1f pitch %.1f", (unsigned long)nearest, (int)local, nearest_distance,
+					RADIANS_TO_DEGREES(atan2(d.j, d.i)), RADIANS_TO_DEGREES(atan2(d.k, sqrtf(d.i * d.i + d.j * d.j))));
+			}
+		}
 		/* network co-op (port/linux/game/network_coop.c): "@vote" is this
 		machine's press of skip in a cinematic; "@bsp P K" stands player P
 		(its absolute index, -1 every player) in the Kth of the loaded BSP's
@@ -8016,14 +8098,19 @@ static void main_test_goto(
 	struct data_iterator iterator;
 	struct player_datum *player;
 	float yaw = 0.0f;
-	int fields = command[1] == 'g' ? sscanf(command + 6, "%f %f %f %f", &point.x, &point.y, &point.z, &yaw) : 0;
+	char who[8] = "";
+	int fields = command[1] == 'g' ? sscanf(command + 6, "%f %f %f %f %7s", &point.x, &point.y, &point.z, &yaw, who) : 0;
 	boolean go = fields >= 3;
 
 	/* ("@goto x y z yaw": the first local player's view turned to yaw
-	degrees, level, too) */
+	degrees, level, too; "@goto x y z yaw local" or "... remote": this
+	machine's players alone moved, or the other machines', the view not
+	turned - a network game's players apart) */
 	if (fields == 4)
 	{
-		player_control_get(0)->desired_angles.yaw = DEGREES_TO_RADIANS(yaw);
+		/* (0 to 360: valid_euler_angles2d halts on a negative yaw) */
+		yaw = fmodf(yaw, 360.0f);
+		player_control_get(0)->desired_angles.yaw = DEGREES_TO_RADIANS(yaw < 0.0f ? yaw + 360.0f : yaw);
 		player_control_get(0)->desired_angles.pitch = 0.0f;
 	}
 
@@ -8031,6 +8118,8 @@ static void main_test_goto(
 	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 	{
 		if (player->unit_index == NONE)
+			continue;
+		if (go && who[0] && (who[0] == 'l') != (player->local_player_index != NONE))
 			continue;
 		if (go)
 			object_set_position(player->unit_index, &point, NULL, NULL);
