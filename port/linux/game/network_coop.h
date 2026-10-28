@@ -50,6 +50,14 @@ copy this machine made from the host's names (network_coop_handle_object_names):
 at an object index of its own, not the host's - its own hits on it are not
 reported (network_damage.c: the host would find another object there) */
 boolean network_coop_object_index_local(long object_index);
+/* a Halo 2 level's multiplayer game names the objects its scripts make on the
+wire (their index is each machine's own): the object's wire index (its own
+index for any other, or when it has no name here; NONE for a copy that lost
+its name when copies_only), whether an index is one of those, and the object
+here that one names (NONE for none: no such name, no such object now) */
+long network_coop_script_object_to_wire(long object_index, boolean copies_only);
+boolean network_coop_script_object_is_wire(long wire_index);
+long network_coop_script_object_from_wire(long wire_index);
 /* whether the players collide with each other: FALSE in a co-op game whose
 host set PLAYER COLLISIONS off (its record's cooperative_flags, which only
 the crossplay wire carries: OpenCE's Server Setup; bipeds.c, collisions.c;

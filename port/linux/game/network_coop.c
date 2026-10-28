@@ -3670,6 +3670,53 @@ boolean network_coop_object_index_local(
 		client_named_copies[absolute_index] == object_index && object_index != 0 && scripted_client();
 }
 
+/* On the wire of a Halo 2 level's multiplayer game an object the scripts made
+goes by its name (the same on every machine) in place of its index (each
+machine made its own at an index of its own): the name's index + 1 in the low
+half of an object index whose identifier (the high half) is 0. No object has
+that identifier (distributed_object_index_valid), so a peer that does not know
+this reads one as an object that is not there. */
+long network_coop_script_object_to_wire(
+	long object_index,
+	boolean copies_only)
+{
+	struct object_datum *object;
+	short name_index;
+
+	if (!scripted_game() || object_index == NONE || (copies_only && !network_coop_object_index_local(object_index)))
+		return object_index;
+	object = (struct object_datum *)object_try_and_get_and_verify_type(object_index, -1);
+	if (!object)
+		return copies_only ? NONE : object_index;
+	name_index = object->object.name_index;
+	if (name_index < 0 || name_index >= MIN(global_scenario_get()->object_names.count, MAXIMUM_OBJECT_NAMES_PER_SCENARIO) ||
+		object_index_from_name_index(name_index) != object_index)
+	{
+		/* (a copy that lost its name is not one to name: no report) */
+		return copies_only ? NONE : object_index;
+	}
+	return (long)name_index + 1;
+}
+
+boolean network_coop_script_object_is_wire(
+	long wire_index)
+{
+	return wire_index > 0 && wire_index <= 0xFFFF;
+}
+
+long network_coop_script_object_from_wire(
+	long wire_index)
+{
+	long name_index = wire_index - 1;
+
+	if (!scripted_game() || !network_coop_script_object_is_wire(wire_index) || name_index < 0 ||
+		name_index >= MIN(global_scenario_get()->object_names.count, MAXIMUM_OBJECT_NAMES_PER_SCENARIO))
+	{
+		return NONE;
+	}
+	return object_index_from_name_index((short)name_index);
+}
+
 /* Client: creates or deletes named scenery and devices to match the host.
 A difference must show up twice in a row, on the same BSP, so a message
 that crosses a BSP switch or a script's create can't cause a false one. */
