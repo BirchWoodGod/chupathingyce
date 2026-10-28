@@ -59,8 +59,8 @@ order -, and only one machine steps them, so there is nothing to keep in
 step but the host's word.
 
 The hinged props (the main crane's arm and its link, the hinge lights,
-the awnings) are only the picture, as the ragdolls are
-(ragdolls_props_pose_override): later in this file.
+the awnings) turn about their joints instead, later in this file: the
+host's too, sent as their angles in the same message.
 
 HALO_H2_PHYSICS_LOG=1: a line each time a prop wakes, sleeps or is moved
 by the network, its cost every ten seconds while any is awake; =2 the
@@ -269,7 +269,11 @@ struct props_joint
 	short parent;               /* ... the body it hangs from (NONE: the world) */
 	real_point3d pivot;         /* in the body's node space */
 	real_vector3d axis;         /* a hinge's, in the body's node space */
-	real minimum, maximum;      /* radians */
+	/* a hinge's angle's zero: frame A's forward in the body's node space,
+	frame B's in its parent body's (the world's: the object's) */
+	real_vector3d reference;
+	real_vector3d parent_reference;
+	real minimum, maximum;      /* radians, Halo 2's (Havok's: B's turn from A) */
 	real mass;
 	real_point3d center_of_mass;   /* in the body's node space */
 	real inertia;               /* about the axis */
@@ -381,6 +385,23 @@ struct props_network_state
 
 typedef char props_network_state_size_assert[sizeof(struct props_network_state) == 36 ? 1 : -1];
 
+/* a swinging prop's state, in a props message's slot (its flags where a
+prop's are, the swing bit set): its joints' angles, each joint's axes in
+turn (the main crane's arm and link, a light's two, an awning's one) */
+struct props_network_swing_state
+{
+	long object_index;
+	long definition_index;
+	real angles[PROPS_MAXIMUM_JOINTS * 2];
+	byte unused[8];
+	word flags;
+	word pad;
+};
+
+typedef char props_network_swing_state_size_assert[
+	sizeof(struct props_network_swing_state) == sizeof(struct props_network_state) &&
+	offsetof(struct props_network_swing_state, flags) == offsetof(struct props_network_state, flags) ? 1 : -1];
+
 struct props_network_message
 {
 	struct distributed_message_header header;
@@ -390,6 +411,8 @@ struct props_network_message
 enum
 {
 	_props_network_state_at_rest_bit = 0,
+	/* (a swinging prop's: struct props_network_swing_state) */
+	_props_network_state_swing_bit = 1,
 };
 
 /* Halo 2's physics materials (shared.map's globals, matg at 0x150, 0xB4
@@ -417,6 +440,8 @@ static void props_swing_note_damage(long object_index, struct damage_data const 
 static void props_turn(real_vector3d const *v, real_vector3d const *axis, real angle, real_vector3d *result);
 static void props_matrix_point(real_matrix4x3 const *m, real_point3d const *local, real_point3d *world);
 static boolean props_swing_posed(long object_index);
+static short props_swings_network_states(struct props_network_state *states, short room, short *cursor, boolean refresh);
+static void props_swing_network_apply(struct props_network_swing_state const *state);
 
 /* ---------- globals */
 
@@ -830,6 +855,16 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		joint->pivot.z = frame[2];
 		if (hinge)
 		{
+			/* (frame A's forward at 0x0C, frame B's at 0x40: the angle the
+			limits hold, B's forward from A's about A's up) */
+			props_read_vector(cache, entry + 0x0C, frame);
+			joint->reference.i = frame[0];
+			joint->reference.j = frame[1];
+			joint->reference.k = frame[2];
+			props_read_vector(cache, entry + 0x40, frame);
+			joint->parent_reference.i = frame[0];
+			joint->parent_reference.j = frame[1];
+			joint->parent_reference.k = frame[2];
 			joint->minimum = props_read_real(cache, entry + 0x7C) * 0.017453292f;
 			joint->maximum = props_read_real(cache, entry + 0x80) * 0.017453292f;
 		}
@@ -1849,7 +1884,7 @@ void ragdolls_props_note_damage(
 
 	if (!damage || damage->definition_index == NONE || props_tier() == _props_tier_off)
 		return;
-	/* (a swinging prop: each machine's own picture) */
+	/* (a swinging prop: the host's, its clients sent its angles) */
 	props_swing_note_damage(object_index, damage);
 	if (!props_authority())
 		return;
@@ -2873,8 +2908,11 @@ void ragdolls_props_network_host_tick(
 	short count = 0, index;
 	boolean refresh;
 
-	if (game_connection() != _game_connection_network_server || !props.count || network_wire_crossplay())
+	if (game_connection() != _game_connection_network_server || (!props.count && !props_swings_network_states(NULL, 0, NULL, FALSE)) ||
+		network_wire_crossplay())
+	{
 		return;
+	}
 	refresh = game_time_get() % PROPS_REFRESH_TICKS == 0;
 	for (index = 0; index < props.count; index++)
 	{
@@ -2892,6 +2930,21 @@ void ragdolls_props_network_host_tick(
 		props_network_state_make(prop, object, &message.states[count++]);
 		if (count == PROPS_STATES_PER_MESSAGE)
 		{
+			distributed_send(&message, _distributed_message_props_states, count,
+				(word)(sizeof(message.header) + count * sizeof(struct props_network_state)), _distributed_to_clients);
+			props_stats.sent += count;
+			count = 0;
+		}
+	}
+	/* (the swinging props: their angles) */
+	{
+		short cursor = 0;
+
+		for (;;)
+		{
+			count += props_swings_network_states(message.states + count, PROPS_STATES_PER_MESSAGE - count, &cursor, refresh);
+			if (count < PROPS_STATES_PER_MESSAGE)
+				break;
 			distributed_send(&message, _distributed_message_props_states, count,
 				(word)(sizeof(message.header) + count * sizeof(struct props_network_state)), _distributed_to_clients);
 			props_stats.sent += count;
@@ -2922,6 +2975,11 @@ void ragdolls_props_network_handle_states(
 		struct object_datum *object;
 		real_vector3d forward, up;
 
+		if (TEST_FLAG(state->flags, _props_network_state_swing_bit))
+		{
+			props_swing_network_apply((struct props_network_swing_state const *)state);
+			continue;
+		}
 		if (!distributed_object_index_valid(state->object_index) ||
 			!(object = object_try_and_get_and_verify_type(state->object_index, _object_mask_scenery)) ||
 			object->definition_index != state->definition_index || object->object.parent_object_index != NONE)
@@ -2956,7 +3014,7 @@ void ragdolls_props_network_handle_states(
 	}
 }
 
-/* ---------- the hinged props: only the picture (each machine's own)
+/* ---------- the hinged props (the host's)
 
 The main crane's arm (hinged to the world) and its link (hinged to the
 arm), the hinge lights (hung on a ball and socket), the awnings (hinged
@@ -2968,8 +3026,10 @@ damping, its limits (a stop that takes most of the motion), the blows
 that strike it (a shot's, an explosion's turn about the pivot, by its
 inertia); the link carried by the arm's turn. A swing sleeps once it
 moves less than 0.02 degrees a tick for a second. Drawn by
-ragdolls_props_pose_override over the game's nodes, which keep the
-level's placement - its collision as Halo 2's at rest. */
+ragdolls_props_pose_override, and its game nodes - its collision - put
+where it is drawn (ragdolls_props_swing_nodes_apply). Only the machine
+that runs the game steps them; it sends its clients their angles
+(ragdolls_props_network_host_tick), as it sends the props' places. */
 
 struct props_swing_joint
 {
@@ -2997,6 +3057,10 @@ struct props_swing
 	boolean awake;
 	boolean posed;
 	short still_ticks;
+	/* (the host's: it has moved since the map began - sent again every
+	PROPS_REFRESH_TICKS -, and the ticks since it came to rest) */
+	boolean ever_moved;
+	short rest_ticks;
 	struct props_swing_joint joints[PROPS_MAXIMUM_JOINTS];
 	/* a hanging light's spotlight (the PC's full tier): a lasting light on
 	the lamp's node, pointing down from its bulb - it swings with it */
@@ -3192,9 +3256,38 @@ static void props_swings_find(
 				reach = props_length(&joint->arm);
 				if (k->type == _props_joint_hinge)
 				{
+					real_vector3d a, b, a_cross_b;
+					real bind = 0.f;
+
 					joint->axes = 1;
 					props_matrix_vector(body, &k->axis, &joint->axis[0]);
 					props_normalize(&joint->axis[0]);
+					/* (Halo 2's limits hold Havok's hinge angle: frame B's turn
+					from frame A's about A's axis - the parent's from the
+					body's. The body turned by an angle here turns that one
+					back by it: its range here the limits' mirror about the
+					angle at rest. Read as they were, the main crane's arm
+					(0 to 75: B from A) leant back past upright, held there by
+					its weight, and never fell; Halo 2's falls 75 degrees, from
+					15 short of upright to level, its link folding out flat
+					beside it: Zanzibar's falling bridge) */
+					props_matrix_vector(body, &k->reference, &a);
+					props_matrix_vector(k->render_parent >= 0 && k->render_parent < node_count ? &nodes[k->render_parent] :
+						&nodes[0], &k->parent_reference, &b);
+					/* (each square to the axis) */
+					{
+						real da = props_dot(&a, &joint->axis[0]), db = props_dot(&b, &joint->axis[0]);
+
+						a.i -= da * joint->axis[0].i; a.j -= da * joint->axis[0].j; a.k -= da * joint->axis[0].k;
+						b.i -= db * joint->axis[0].i; b.j -= db * joint->axis[0].j; b.k -= db * joint->axis[0].k;
+					}
+					if (props_normalize(&a) > 1e-3f && props_normalize(&b) > 1e-3f)
+					{
+						props_cross(&a, &b, &a_cross_b);
+						bind = atan2f(props_dot(&a_cross_b, &joint->axis[0]), props_dot(&a, &b));
+					}
+					joint->minimum = bind - k->maximum;
+					joint->maximum = bind - k->minimum;
 				}
 				else
 				{
@@ -3202,9 +3295,9 @@ static void props_swings_find(
 					joint->axes = 2;
 					joint->axis[0] = *global_forward3d;
 					joint->axis[1] = *global_left3d;
+					joint->minimum = k->minimum;
+					joint->maximum = k->maximum;
 				}
-				joint->minimum = k->minimum;
-				joint->maximum = k->maximum;
 				joint->inertia = MAX(k->inertia, k->mass * reach * reach + 0.05f * k->mass);
 				joint->damping = PIN(k->damping, 0.02f, 2.f);
 				/* (the nodes it carries: its node and every node below it) */
@@ -3239,10 +3332,11 @@ static void props_swings_find(
 					(int)joint->node, (double)nodes[joint->node].position.x, (double)nodes[joint->node].position.y,
 					(double)nodes[joint->node].position.z);
 				platform_log("h2 physics: swing %08lx %s joint %d node %d: pivot %.2f %.2f %.2f axis %.2f %.2f %.2f arm %.2f "
-					"%.2f %.2f, inertia %.1f, nodes %08lx", (unsigned long)iterator.index, kind->name, (int)j,
+					"%.2f %.2f, inertia %.1f, nodes %08lx, turns %.1f to %.1f degrees", (unsigned long)iterator.index, kind->name, (int)j,
 					(int)joint->node, (double)joint->pivot.x, (double)joint->pivot.y, (double)joint->pivot.z,
 					(double)joint->axis[0].i, (double)joint->axis[0].j, (double)joint->axis[0].k, (double)joint->arm.i,
-					(double)joint->arm.j, (double)joint->arm.k, (double)joint->inertia, joint->subtree);
+					(double)joint->arm.j, (double)joint->arm.k, (double)joint->inertia, joint->subtree,
+					(double)(joint->minimum * 57.29578f), (double)(joint->maximum * 57.29578f));
 			}
 		}
 		props_swings.count++;
@@ -3422,6 +3516,8 @@ static void props_swing_step(
 			(double)swing->joints[0].velocity[1], (double)swing->joints[1].velocity[0], (double)swing->joints[1].velocity[1]);
 	}
 	props_swing_pose(swing);
+	swing->ever_moved = TRUE;
+	swing->rest_ticks = 0;
 	props_swings.steps++;
 	swing->still_ticks = most < PROPS_SWING_STILL ? swing->still_ticks + 1 : 0;
 	if (swing->still_ticks >= PROPS_SWING_SLEEP_TICKS)
@@ -3562,14 +3658,22 @@ static void props_swings_tick(
 			swing->awake = swing->posed = FALSE;
 			continue;
 		}
-		props_swing_unit_contacts(swing);
-		if (swing->awake)
-			props_swing_step(swing);
+		/* (a client's swings are the host's: ragdolls_props_network_handle_
+		states poses them; stepped here as well, its own walking into one
+		would let its own crane down - its bridge where the host's is not) */
+		if (props_authority())
+		{
+			props_swing_unit_contacts(swing);
+			if (swing->awake)
+				props_swing_step(swing);
+			else if (swing->ever_moved && swing->rest_ticks < 1000)
+				swing->rest_ticks++;
+		}
 		props_swing_light(swing);
 	}
 }
 
-/* (ragdolls_props_note_damage) a blow to a swing: each machine's own */
+/* (ragdolls_props_note_damage) a blow to a swing: the host's alone */
 static void props_swing_note_damage(
 	long object_index,
 	struct damage_data const *damage)
@@ -3581,7 +3685,7 @@ static void props_swing_note_damage(
 	real speed;
 	boolean explosion, melee;
 
-	if (!swing || props_tier() == _props_tier_off ||
+	if (!swing || props_tier() == _props_tier_off || !props_authority() ||
 		!(effect = damage_effect_definition_get(damage->definition_index)))
 	{
 		return;
@@ -3676,6 +3780,93 @@ real_matrix4x3 *ragdolls_props_live_node_matrices(
 	struct props_swing *swing = props_swing_of_object(object_index);
 
 	return swing && swing->posed ? swing->pose : NULL;
+}
+
+/* (the host's network tick) the swings due to be sent, from *cursor, as
+many as there is room for: each moving every tick, one come to rest three
+times as it does, every one ever moved on a refresh (a joiner, a lost
+message). With no room (states NULL): how many swings there are */
+static short props_swings_network_states(
+	struct props_network_state *states,
+	short room,
+	short *cursor,
+	boolean refresh)
+{
+	short count = 0;
+
+	if (!states)
+		return props_swings.count;
+	for (; *cursor < props_swings.count && count < room; (*cursor)++)
+	{
+		struct props_swing const *swing = &props_swings.swings[*cursor];
+		struct props_network_swing_state *state = (struct props_network_swing_state *)&states[count];
+		short j, k, n = 0;
+
+		if (swing->object_index == NONE || !swing->ever_moved ||
+			!(swing->awake || refresh || (swing->rest_ticks > 0 &&
+				swing->rest_ticks <= PROPS_REST_REPEATS * PROPS_REST_REPEAT_TICKS && swing->rest_ticks % PROPS_REST_REPEAT_TICKS == 0)))
+		{
+			continue;
+		}
+		memset(state, 0, sizeof(*state));
+		state->object_index = swing->object_index;
+		state->definition_index = swing->definition_index;
+		for (j = 0; j < swing->joint_count; j++)
+		{
+			for (k = 0; k < swing->joints[j].axes && n < NUMBEROF(state->angles); k++)
+				state->angles[n++] = swing->joints[j].angle[k];
+		}
+		SET_FLAG(state->flags, _props_network_state_swing_bit, TRUE);
+		SET_FLAG(state->flags, _props_network_state_at_rest_bit, !swing->awake);
+		count++;
+	}
+	return count;
+}
+
+/* (a client) the host's angles for one of its swings: posed so, its
+collision with it (ragdolls_props_swing_nodes_apply) */
+static void props_swing_network_apply(
+	struct props_network_swing_state const *state)
+{
+	struct props_swing *swing;
+	short j, k, n = 0;
+
+	if (game_connection() != _game_connection_network_client || !distributed_object_index_valid(state->object_index))
+		return;
+	if (!props_swings.found || props_swings.map_generation != halo_map_generation)
+		props_swings_find();
+	if (!(swing = props_swing_of_object(state->object_index)) || swing->definition_index != state->definition_index)
+		return;
+	for (j = 0; j < swing->joint_count; j++)
+	{
+		struct props_swing_joint *joint = &swing->joints[j];
+
+		for (k = 0; k < joint->axes && n < NUMBEROF(state->angles); k++, n++)
+		{
+			/* (a value no joint takes - a damaged message - left alone) */
+			if (!(state->angles[n] >= joint->minimum - 0.01f && state->angles[n] <= joint->maximum + 0.01f))
+				return;
+		}
+	}
+	for (j = 0, n = 0; j < swing->joint_count; j++)
+	{
+		struct props_swing_joint *joint = &swing->joints[j];
+
+		for (k = 0; k < joint->axes && n < NUMBEROF(state->angles); k++, n++)
+		{
+			joint->angle[k] = state->angles[n];
+			joint->velocity[k] = 0.f;
+		}
+	}
+	props_swing_pose(swing);
+	swing->ever_moved = TRUE;
+	props_stats.received++;
+	if (props_log_level() >= 3)
+	{
+		platform_log("h2 physics: the host turned swing %08lx (%s) to %.3f %.3f%s", (unsigned long)state->object_index,
+			props.kinds[swing->kind].name, (double)state->angles[0], (double)state->angles[1],
+			TEST_FLAG(state->flags, _props_network_state_at_rest_bit) ? " (at rest)" : "");
+	}
 }
 
 /* ---------- tests */
