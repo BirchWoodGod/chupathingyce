@@ -1836,6 +1836,19 @@ void network_coop_handle_map_weather(
 	{
 		return;
 	}
+	/* (tests, HALO_NAMES_LOG: the host's weather as it changes) */
+	if (getenv("HALO_NAMES_LOG"))
+	{
+		static struct h2_scripts_weather last;
+
+		if (weather.on_target != last.on_target || weather.intensity_target != last.intensity_target)
+		{
+			platform_log("weather: client tick %ld: on %.2f to %.2f in %d ticks, intensity %.2f to %.2f in %d ticks",
+				game_time_get(), (double)weather.on, (double)weather.on_target, (int)weather.on_ticks, (double)weather.intensity,
+				(double)weather.intensity_target, (int)weather.intensity_ticks);
+		}
+		last = weather;
+	}
 	h2_scripts_weather_set(&weather);
 }
 
