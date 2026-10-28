@@ -569,6 +569,10 @@ struct h2v_vehicle
 	float flip[2];
 	/* (splatter: its collision damage transfer scale, obje +0x6C) */
 	float collision_transfer_scale;
+	/* (its acceleration scale, obje +0x14: how far a damage's or an
+	effect's push moves it - damage.cpp function_d9640, the effects'
+	function_179fb0) */
+	float acceleration_scale;
 	struct
 	{
 		char label[32];
@@ -1394,7 +1398,7 @@ H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehi
 					char marker[64];
 					long m;
 
-					if (acceleration <= 0.0f || acceleration > 50.0f || location < 0 || location >= location_count)
+					if (acceleration == 0.0f || fabsf(acceleration) > 50.0f || location < 0 || location >= location_count)
 						continue;
 					h2w_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)location), marker, sizeof(marker));
 					for (m = 0; m < v->model.marker_count && strcmp(v->model.markers[m].name, marker); m++)
@@ -1420,11 +1424,12 @@ H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehi
 							p->death_push_direction[c] = world[c];
 					}
 					p->death_push_acceleration = acceleration;
+					p->death_push_inner = h2w_read_real(cache, at + 0xC);
 					p->death_push_cone = h2w_read_real(cache, at + 0x10);
 					p->has_death_push = 1;
-					platform_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, a cone of %.0f degrees): %s",
+					platform_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, turned %.1f to %.1f): %s",
 						v->name, acceleration, marker, p->death_push_position[0], p->death_push_position[1], p->death_push_position[2],
-						p->death_push_direction[0], p->death_push_direction[1], p->death_push_direction[2], p->death_push_cone,
+						p->death_push_direction[0], p->death_push_direction[1], p->death_push_direction[2], p->death_push_inner, p->death_push_cone,
 						h2_cache_tag_name(cache, effect));
 				}
 			}
@@ -2258,6 +2263,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			v->flip[0] = h2w_read_real(cache, t.address + 0x23C);
 			v->flip[1] = h2w_read_real(cache, t.address + 0x240);
 			v->collision_transfer_scale = h2w_read_real(cache, t.address + 0x6C);
+			v->acceleration_scale = h2w_read_real(cache, t.address + 0x14);
 			/* (its seats at 0x1C8, 0xB0 each: the label at 4, the maximum
 			relative velocity at 0xA4) */
 			if (h2_cache_block(cache, t.address + 0x1C8, 0xB0, &count, &seats))
@@ -3971,6 +3977,17 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		transfer scale and the players' collision damage limits - their
 		minimum and maximum force and damage scale -, Halo 2's, in the
 		vehicle definition's unused 0x348) */
+		/* (its acceleration scale Halo 2's, not the stand-in's: the
+		pushes of damage and of its death's effects, damage.c and
+		h2_vehicle_physics.c, times it - the Scorpion 0.1, the Warthog
+		0.75, the Ghost 1, the Banshee 1.25) */
+		if (v->acceleration_scale >= 0.0f && v->acceleration_scale < 100.0f)
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 vehicles: %s: acceleration scale %.3f (the stand-in's %.3f)", v->name, v->acceleration_scale,
+					readf(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale))));
+			writef(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale)), v->acceleration_scale);
+		}
 		if (v->collision_transfer_scale > 0.0f && h2v.splatter[1] > h2v.splatter[0])
 		{
 			int q;
