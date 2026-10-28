@@ -93,6 +93,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "cache/cache_files.h"
 #include "render_epoch.h"
 #include "objects/object_lights.h"
+#include "effects/effects.h"
 #include "network_distributed.h"
 #include "network_wire.h"
 
@@ -274,6 +275,11 @@ struct props_joint
 	real_vector3d reference;
 	real_vector3d parent_reference;
 	real minimum, maximum;      /* radians, Halo 2's (Havok's: B's turn from A) */
+	/* a hinge's name (a string id), and whether a damage section holds it
+	fast until that section is destroyed (the model's damage constraints:
+	the main crane's arm, held by its pin) */
+	unsigned long name_sid;
+	boolean held;
 	real mass;
 	real_point3d center_of_mass;   /* in the body's node space */
 	real inertia;               /* about the axis */
@@ -289,6 +295,16 @@ struct props_joint
 struct props_kind
 {
 	char name[64];
+	/* the damage section that holds joints fast (props_joint held): its
+	vitality, Halo 2's (the model's maximum vitality times the section's
+	share), the damage left when its response fires (its threshold), its
+	region's name (a render node of the name: where it is struck), its
+	transition effect's tag name */
+	boolean holds;
+	real hold_vitality;
+	real hold_threshold;
+	char hold_region[32];
+	char hold_effect[128];
 	real mass;
 	real linear_damping, angular_damping;
 	short motion_type;
@@ -413,6 +429,8 @@ enum
 	_props_network_state_at_rest_bit = 0,
 	/* (a swinging prop's: struct props_network_swing_state) */
 	_props_network_state_swing_bit = 1,
+	/* (a swing's: its holding section destroyed) */
+	_props_network_state_released_bit = 2,
 };
 
 /* Halo 2's physics materials (shared.map's globals, matg at 0x150, 0xB4
@@ -836,6 +854,7 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 
 		memset(joint, 0, sizeof(*joint));
 		joint->type = hinge ? _props_joint_hinge : _props_joint_ball;
+		joint->name_sid = h2_cache_read32(cache, entry);
 		joint->node = props_read_short(cache, entry + 4);
 		joint->parent = props_read_short(cache, entry + 6);
 		/* (frame A, in the body's node: its up the hinge's axis, its
@@ -907,6 +926,67 @@ static void props_kind_read(struct h2_cache *cache, long crate_tag, struct props
 		}
 		props_joint_body(cache, bodies, body_count, joint);
 		kind->joint_count++;
+	}
+	/* (the joints a damage section holds fast: the model's damage info
+(hlmt 0x60, 0xF8 each: maximum vitality 0x28, damage sections 0xBC -
+0x38 each: name, flags, vitality share 8, instant responses 0xC, 0x50
+each: constraint damage type 2 - 3 loosen one, 4 loosen its group -,
+damage threshold 8, transition effect 0xC, region 0x1C, constraint group
+0x3C - and damage constraints 0xE0, 0x14 each: the physics model's
+constraint's name 0, its group 8). Halo 2 keeps such a constraint rigid
+until the response fires: the main crane's hinge01, in group "iluvcock"
+of the pin's section, loosened when the pin is shot away) */
+	{
+		long info_count = 0, section_count = 0, constraint_count = 0, c, sc, r;
+		unsigned long info, sections, constraints;
+
+		if (h2_cache_block(cache, model.address + 0x60, 0xF8, &info_count, &info) && info_count > 0 &&
+			h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections) &&
+			h2_cache_block(cache, info + 0xE0, 0x14, &constraint_count, &constraints))
+		{
+			real maximum = props_read_real(cache, info + 0x28);
+
+			for (c = 0; c < constraint_count && c < 8; c++)
+			{
+				unsigned long constraint_sid = h2_cache_read32(cache, constraints + 0x14 * c);
+				unsigned long group_sid = h2_cache_read32(cache, constraints + 0x14 * c + 8);
+				short j;
+
+				for (sc = 0; sc < section_count; sc++)
+				{
+					long response_count = 0;
+					unsigned long responses;
+
+					if (!h2_cache_block(cache, sections + 0x38 * sc + 0xC, 0x50, &response_count, &responses))
+						continue;
+					for (r = 0; r < response_count; r++)
+					{
+						unsigned long response = responses + 0x50 * r;
+						short type = props_read_short(cache, response + 2);
+
+						if ((type != 3 && type != 4) || h2_cache_read32(cache, response + 0x3C) != group_sid)
+							continue;
+						for (j = 0; j < kind->joint_count; j++)
+						{
+							if (kind->joints[j].type == _props_joint_hinge && kind->joints[j].name_sid == constraint_sid)
+								kind->joints[j].held = TRUE;
+						}
+						if (!kind->holds && maximum > 0.f)
+						{
+							long effect = h2_cache_reference(cache, response + 0xC);
+							char const *effect_name = effect != NONE ? h2_cache_tag_name(cache, effect) : NULL;
+
+							kind->holds = TRUE;
+							kind->hold_vitality = maximum * PIN(props_read_real(cache, sections + 0x38 * sc + 8), 0.f, 1.f);
+							kind->hold_threshold = PIN(props_read_real(cache, response + 8), 0.f, 1.f);
+							h2_cache_string(cache, h2_cache_read32(cache, response + 0x1C), kind->hold_region,
+								sizeof(kind->hold_region));
+							snprintf(kind->hold_effect, sizeof(kind->hold_effect), "%s", effect_name ? effect_name : "");
+						}
+					}
+				}
+			}
+		}
 	}
 	/* (a loose crate: one moving body, no joints) */
 	kind->dynamic = body_count == 1 && kind->joint_count == 0 && kind->motion_type != 4 && kind->motion_type != 5 &&
@@ -3045,6 +3125,7 @@ struct props_swing_joint
 	real angle[2];
 	real velocity[2];
 	unsigned long subtree;      /* the nodes it carries (bits) */
+	boolean held;               /* fast until its holding section is destroyed */
 };
 
 struct props_swing
@@ -3061,6 +3142,13 @@ struct props_swing
 	PROPS_REFRESH_TICKS -, and the ticks since it came to rest) */
 	boolean ever_moved;
 	short rest_ticks;
+	/* (its kind's holding section: the damage it has taken, and where it is
+	struck - its region's node's collision, a sphere in the world at rest) */
+	real hold_damage;
+	boolean released;
+	short hold_node;            /* (NONE: none of its region's name) */
+	real_point3d hold_centre;
+	real hold_radius;
 	struct props_swing_joint joints[PROPS_MAXIMUM_JOINTS];
 	/* a hanging light's spotlight (the PC's full tier): a lasting light on
 	the lamp's node, pointing down from its bulb - it swings with it */
@@ -3298,6 +3386,7 @@ static void props_swings_find(
 					joint->minimum = k->minimum;
 					joint->maximum = k->maximum;
 				}
+				joint->held = k->held;
 				joint->inertia = MAX(k->inertia, k->mass * reach * reach + 0.05f * k->mass);
 				joint->damping = PIN(k->damping, 0.02f, 2.f);
 				/* (the nodes it carries: its node and every node below it) */
@@ -3315,6 +3404,72 @@ static void props_swings_find(
 		}
 		if (!swing->joint_count)
 			continue;
+		/* (its holding section's region: the node of its name, its collision's
+		middle - the main crane's pin) */
+		if (kind->holds)
+		{
+			struct object_definition const *definition = object_definition_get(object->definition_index);
+			struct model const *model = definition->object.model.index != NONE ?
+				model_definition_get(definition->object.model.index) : NULL;
+			short hold_node = NONE;
+
+			for (n = 0; model && n < node_count && n < model->nodes.count; n++)
+			{
+				if (!strcmp(TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node)->name, kind->hold_region))
+					hold_node = n;
+			}
+			swing->hold_node = hold_node;
+			swing->hold_centre = hold_node != NONE ? nodes[hold_node].position : object->object.bounding_sphere_center;
+			swing->hold_radius = 0.5f;
+			if (hold_node != NONE && definition->object.collision_model.index != NONE)
+			{
+				struct collision_model const *collision = collision_model_definition_get(definition->object.collision_model.index);
+
+				if (collision->nodes.count == node_count)
+				{
+					struct collision_node const *cnode = TAG_BLOCK_GET_ELEMENT(&collision->nodes, hold_node, struct collision_node);
+					real_point3d low = { 1e9f, 1e9f, 1e9f }, high = { -1e9f, -1e9f, -1e9f };
+					long vertex_count = 0;
+					short b;
+
+					for (b = 0; b < cnode->bsps.count; b++)
+					{
+						struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&cnode->bsps, b, struct collision_bsp);
+						long v;
+
+						for (v = 0; v < bsp->vertices.count; v++)
+						{
+							real_point3d world;
+
+							props_matrix_point(&nodes[hold_node], (real_point3d const *)TAG_BLOCK_GET_ELEMENT(&bsp->vertices, v,
+								struct collision_vertex), &world);
+							low.x = MIN(low.x, world.x); high.x = MAX(high.x, world.x);
+							low.y = MIN(low.y, world.y); high.y = MAX(high.y, world.y);
+							low.z = MIN(low.z, world.z); high.z = MAX(high.z, world.z);
+							vertex_count++;
+						}
+					}
+					if (vertex_count >= 4)
+					{
+						real_vector3d half;
+
+						swing->hold_centre.x = 0.5f * (low.x + high.x);
+						swing->hold_centre.y = 0.5f * (low.y + high.y);
+						swing->hold_centre.z = 0.5f * (low.z + high.z);
+						props_between(&swing->hold_centre, &high, &half);
+						swing->hold_radius = MAX(0.25f, props_length(&half));
+					}
+				}
+			}
+			if (props_log_level() >= 2)
+			{
+				platform_log("h2 physics: swing %08lx %s held by its section '%s' (%.1f vitality, fires at %.0f%%, %s) "
+					"at %.2f %.2f %.2f r %.2f", (unsigned long)iterator.index, kind->name, kind->hold_region,
+					(double)kind->hold_vitality, (double)(kind->hold_threshold * 100.f), kind->hold_effect,
+					(double)swing->hold_centre.x, (double)swing->hold_centre.y, (double)swing->hold_centre.z,
+					(double)swing->hold_radius);
+			}
+		}
 		if (props_log_level() >= 2)
 		{
 			for (j = 0; j < swing->joint_count; j++)
@@ -3370,6 +3525,11 @@ static void props_swing_pose(
 			m.position = joint->pivot;
 			props_move(&m.position, &offset, 1.f);
 		}
+		/* (its holding section destroyed: its region's node, the pin, gone -
+		Halo 2's region in its destroyed state, nothing drawn - shrunk to
+		nothing where it was, its collision with it) */
+		if (swing->released && n == swing->hold_node)
+			m.scale = 0.001f;
 		swing->pose[n] = m;
 	}
 	swing->posed = TRUE;
@@ -3416,6 +3576,9 @@ static void props_swing_push(
 		real_point3d centre;
 		real distance;
 
+		/* (a joint held fast turns with nothing) */
+		if (swing->joints[j].held)
+			continue;
 		props_swing_centre(swing, j, &centre);
 		distance = props_distance(&centre, point);
 		if (distance < nearest_distance)
@@ -3477,6 +3640,11 @@ static void props_swing_step(
 		real mass = kind->joints[joint->kind_joint].mass;
 		real_vector3d arm, torque;
 
+		if (joint->held)
+		{
+			joint->velocity[0] = joint->velocity[1] = 0.f;
+			continue;
+		}
 		props_joint_turn(joint, &joint->arm, &arm);
 		props_cross(&arm, &gravity, &torque);
 		for (k = 0; k < joint->axes; k++)
@@ -3673,6 +3841,24 @@ static void props_swings_tick(
 	}
 }
 
+/* the holding section's transition effect (h2_effects.c made Halo 2's
+effects this level's tags, h2\<its name>), where it was */
+static void props_swing_hold_effect(
+	struct props_swing const *swing)
+{
+	char path[160];
+	long effect;
+	char const *names[1] = { "" };
+
+	if (!props.kinds[swing->kind].hold_effect[0])
+		return;
+	snprintf(path, sizeof(path), "h2\\%s", props.kinds[swing->kind].hold_effect);
+	if ((effect = tag_loaded('effe', path)) == NONE)
+		return;
+	effect_new_unattached_from_markers(effect, swing->object_index, global_zero_vector3d, 1, names, &swing->hold_centre,
+		global_up3d, 1.0f, 1.0f, NULL, NULL, FALSE);
+}
+
 /* (ragdolls_props_note_damage) a blow to a swing: the host's alone */
 static void props_swing_note_damage(
 	long object_index,
@@ -3724,6 +3910,39 @@ static void props_swing_note_damage(
 		at = damage->origin;
 		speed = melee ? PROPS_MELEE_SPEED : MAX(PROPS_SHOT_SPEED,
 			MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND);
+	}
+	/* (its holding section struck - a shot at it, a blast that reaches it -:
+	its damage, Halo 2's; past its response's threshold the section is
+	destroyed and what it held let go: the main crane's arm falls) */
+	if (props.kinds[swing->kind].holds && !swing->released)
+	{
+		struct props_kind const *kind = &props.kinds[swing->kind];
+		real reach = explosion ? effect->cutoff_radius : 0.3f;
+		real_point3d struck = explosion ? damage->epicenter : damage->origin;
+
+		if (props_distance(&struck, &swing->hold_centre) <= swing->hold_radius + reach)
+		{
+			swing->hold_damage += MAX(0.f, effect->damage.damage_upper_bound) * (explosion ? PIN(damage->scale, 0.f, 1.f) : 1.f);
+			if (props_log_level())
+			{
+				platform_log("h2 physics: swing %08lx %s: its '%s' struck, %.1f of %.1f", (unsigned long)swing->object_index,
+					kind->name, kind->hold_region, (double)swing->hold_damage, (double)kind->hold_vitality);
+			}
+			if (swing->hold_damage >= kind->hold_vitality * (1.f - kind->hold_threshold))
+			{
+				short j;
+
+				swing->released = TRUE;
+				for (j = 0; j < swing->joint_count; j++)
+					swing->joints[j].held = FALSE;
+				swing->awake = TRUE;
+				swing->still_ticks = 0;
+				props_swing_pose(swing);
+				props_swing_hold_effect(swing);
+				platform_log("h2 physics: swing %08lx %s: its '%s' destroyed, let go", (unsigned long)swing->object_index,
+					kind->name, kind->hold_region);
+			}
+		}
 	}
 	props_swing_push(swing, &at, &direction, speed);
 }
@@ -3817,6 +4036,7 @@ static short props_swings_network_states(
 				state->angles[n++] = swing->joints[j].angle[k];
 		}
 		SET_FLAG(state->flags, _props_network_state_swing_bit, TRUE);
+		SET_FLAG(state->flags, _props_network_state_released_bit, swing->released);
 		SET_FLAG(state->flags, _props_network_state_at_rest_bit, !swing->awake);
 		count++;
 	}
@@ -3857,6 +4077,11 @@ static void props_swing_network_apply(
 			joint->angle[k] = state->angles[n];
 			joint->velocity[k] = 0.f;
 		}
+	}
+	if (TEST_FLAG(state->flags, _props_network_state_released_bit) && !swing->released)
+	{
+		swing->released = TRUE;
+		props_swing_hold_effect(swing);
 	}
 	props_swing_pose(swing);
 	swing->ever_moved = TRUE;
