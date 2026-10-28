@@ -191,6 +191,7 @@ struct game_options;
 
 /* network_game_globals.c's */
 boolean network_game_distributed_client(void);
+boolean h2_rules_level(void);
 /* port: a client drives the host's actors' units as the host sent them (port/linux/game/network_actors.c) */
 void network_actors_drive(void);
 
@@ -591,8 +592,10 @@ void game_tick(
 #endif
 	/* port: in network co-op only the host runs the scripts. A client running
 	them would place the map's actors and objects a second time and make
-	decisions that belong to the host. */
-	if (!(network_game_distributed_client() && network_coop_active()))
+	decisions that belong to the host. A Halo 2 level's too, in any network
+	game: its multiplayer scripts (Terminal's train, Colossus's cans) are the
+	host's, what they make and move sent to the clients (network_coop.c) */
+	if (!(network_game_distributed_client() && (network_coop_active() || h2_rules_level())))
 		hs_update();
 #ifdef HALO_LINUX
 	tick_phase_end(7, "hs_update");
@@ -793,7 +796,6 @@ player in the air or dead, a vehicle moving near one); its vehicle about
 to detonate has no counterpart here. NULL when they pass */
 long game_state_port_checkpoint_tick(void);
 boolean main_port_map_lost(void);
-boolean h2_rules_level(void);
 
 static char const *game_h2_unsafe_to_save(
 	void)

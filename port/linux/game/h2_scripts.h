@@ -58,6 +58,19 @@ struct h2_scripts_native
 	short parameter_types[8];
 };
 
+/* the scripts' weather (weather_start, weather_stop,
+weather_change_intensity): how much falls, on times its intensity, now and
+where each is going, in how many ticks - the host's, for its clients */
+struct h2_scripts_weather
+{
+	real on;
+	real on_target;
+	real intensity;
+	real intensity_target;
+	short on_ticks;
+	short intensity_ticks;
+};
+
 /* ---------- prototypes/H2_SCRIPTS.C */
 
 struct h2_cache;
@@ -112,6 +125,14 @@ boolean h2_scripts_object_function_value(long object_index, char const *name, re
 void h2_scripts_object_function_slot_set(long definition_index, short slot, char const *name);
 void h2_scripts_object_function_values(long object_index, long definition_index, real *incoming);
 void h2_script_text_objectives_clear(void);
+
+/* (weather_particle_systems.c) how much of the level's weather falls (1:
+all of it, as a level whose scripts never touch it); (network_coop.c) the
+host's state, TRUE when its scripts have set it (changes: counted, to send
+it as it changes), and a client's made the host's */
+real h2_scripts_weather_scale(void);
+boolean h2_scripts_weather_get(struct h2_scripts_weather *weather, long *changes);
+void h2_scripts_weather_set(struct h2_scripts_weather const *weather);
 
 /* (render_objects.c) whether object_hide hid the object or what carries it */
 boolean h2_scripts_object_hidden(long object_index);

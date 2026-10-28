@@ -321,6 +321,12 @@ real const one_over_char_max = 1.f/255.f;
 
 boolean weather = TRUE;
 
+#ifdef HALO_LINUX
+/* port/linux/game/h2_scripts.c: how much of a Halo 2 level's weather its
+scripts let fall (1: all, any other level's) */
+real h2_scripts_weather_scale(void);
+#endif
+
 static struct weather_particle_system_globals weather_particle_system_globals = { 0 };
 
 /* ---------- public code */
@@ -540,6 +546,12 @@ static void weather_particle_system_update(
 		real scale = system->scale;
 		long particle_index;
 
+#ifdef HALO_LINUX
+		/* (port: a Halo 2 level's scripted weather - Backwash's rain eased
+		in and out, light or heavy) */
+		scale*= h2_scripts_weather_scale();
+#endif
+
 		scale*= PIN(
 			(height - type_definition->height_fadein_start)/(type_definition->height_fadein_end - type_definition->height_fadein_start),
 			0.f, 1.f);
@@ -634,9 +646,17 @@ static void weather_particle_system_render(
 				coordinates[corner].x = ((p->x*left->i + p->y*left->j + p->z*left->k) - moved_left)*scale;
 				coordinates[corner].y = -((p->x*up->i + p->y*up->j + p->z*up->k) - moved_up)*scale;
 			}
-			build_sprites_begin(&sprite_data, 1, type_definition->bitmap.index, &type_definition->shader, 0);
-			build_sprite_quad(&sprite_data, corners, coordinates, &type_definition->color_lower_bound);
-			build_sprites_end(&sprite_data);
+			{
+				/* (as the scripts let the weather fall) */
+				real_argb_color color = type_definition->color_lower_bound;
+
+				color.alpha*= h2_scripts_weather_scale();
+				if (!(color.alpha > 0.0f))
+					continue;
+				build_sprites_begin(&sprite_data, 1, type_definition->bitmap.index, &type_definition->shader, 0);
+				build_sprite_quad(&sprite_data, corners, coordinates, &color);
+				build_sprites_end(&sprite_data);
+			}
 			continue;
 		}
 #endif

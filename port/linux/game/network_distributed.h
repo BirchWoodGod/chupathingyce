@@ -79,6 +79,10 @@ enum
 	actor_states, clear of upstream's (78-86), OpenCE's chat (87-89) and
 	aim assist (90): a build without it drops it as a kind it does not know */
 	_distributed_message_props_states = 50,
+	/* a Halo 2 level's scripted weather (Backwash's rain), the host's, as it
+	changes and every second (network_coop.c, h2_scripts.c); after the
+	props' number: a build without it drops it as a kind it does not know */
+	_distributed_message_map_weather,
 	/* the host's actors' units: their control and state (network_actors.c).
 	A number of its own, clear of the kinds upstream adds: a build without
 	it drops the message as a kind it does not know, so the network version
@@ -366,6 +370,8 @@ void network_coop_handle_object_looks(void const *entries, short count);
 word network_coop_screen_effect_entry_size(void);
 word network_coop_device_state_entry_size(void);
 void network_coop_handle_device_states(void const *entries, short count);
+word network_coop_map_weather_entry_size(void);
+void network_coop_handle_map_weather(void const *entries);
 void network_coop_handle_screen_effect(void const *entries, short count);
 word network_actors_damage_entry_size(void);
 void network_actors_handle_damage(void const *entries, short count);

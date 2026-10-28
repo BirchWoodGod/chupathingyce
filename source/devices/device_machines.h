@@ -67,6 +67,19 @@ boolean machine_elevator_carry_begin(
 void machine_elevator_carry_end(
 	long machine_index,
 	real_point3d const *before);
+/* port: a Halo 2 level's turning gear (Terminal's train) turns from when
+it was made: the scripts' object_create makes one at the start of its turn,
+as Halo 2's does, where one the map placed turns from the map's start (the
+game time every machine agrees on). made_by_name (objects.c's
+object_new_by_name): the object just made, its turn begun now if it is
+such a gear; gear_phase_set (a client, network_coop.c): its turn put where
+the host's is (position, its power), TRUE if it is such a gear */
+void machine_port_made_by_name(
+	long object_index);
+boolean machine_port_gear_phase_set(
+	long machine_index,
+	real power,
+	real position);
 #ifndef HALO_RELEASE
 /* (automated tests only, after each tick: HALO_TEST_ELEVATOR_RIDE) */
 void machine_elevator_test_tick(

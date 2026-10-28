@@ -59,6 +59,15 @@ because the netcode needs it to only go forward (network_coop_reverted).
 A failed mission (game_lost, or the scripts' game_revert) reverts the same
 way, rather than leaving the players stuck in the failure's cutscene.
 
+A Halo 2 level's multiplayer game (Slayer, CTF... on Terminal, Colossus,
+Elongation, Backwash) runs its map's scripts on the host alone too (game.c):
+Terminal's train, Colossus's recycling cans, Elongation's crates. What they
+make and destroy goes to the clients as co-op's named objects do, with the
+named devices' states (a train's place on its track) at the same pace, every
+OBJECT_NAMES_INTERVAL_TICKS, so a late joiner has them within a second
+(the props' places: ragdolls_props.c, by name; the weather: h2_scripts.c).
+Never in crossplay: a Halo 2 level is this build's alone.
+
 Objects (scenery and devices) that aren't synced by network_objects.c are
 found on a client by their scenario name, or, unnamed, by their object
 index and tag, since the map placed them at the same index everywhere.
@@ -74,6 +83,7 @@ index and tag, since the map placed them at the same index everywhere.
 #include "camera/observer.h"
 #include "cutscene/cinematics.h"
 #include "devices/devices.h"
+#include "devices/device_machines.h"
 #include "effects/effect_definitions.h"
 #include "effects/player_effects.h"
 #include "game/game.h"
@@ -114,7 +124,10 @@ index and tag, since the map placed them at the same index everywhere.
 #include "coop_spectate.h"
 #include "network_coop.h"
 #include "network_distributed.h"
+#include "network_wire.h"
+#include "h2_scripts.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 #ifdef HALO_LINUX
@@ -641,6 +654,31 @@ static boolean coop_client(
 	void)
 {
 	return game_connection() == _game_connection_network_client && coop_game();
+}
+
+boolean h2_rules_level(void);
+
+/* (a Halo 2 level's multiplayer game: its scripts' named objects and devices
+go from the host to the clients) */
+static boolean scripted_game(
+	void)
+{
+	short connection = game_connection();
+
+	return (connection == _game_connection_network_server || connection == _game_connection_network_client) &&
+		game_engine_running() && h2_rules_level() && global_scenario && !network_wire_crossplay();
+}
+
+static boolean scripted_host(
+	void)
+{
+	return game_connection() == _game_connection_network_server && scripted_game();
+}
+
+static boolean scripted_client(
+	void)
+{
+	return game_connection() == _game_connection_network_client && scripted_game();
 }
 
 /* (any other network game - Slayer, CTF...: the scenario's device groups go
@@ -1653,6 +1691,35 @@ static struct
 } host_looping_sounds[MAXIMUM_LOOPING_SOUNDS];
 static short host_looping_sound_count;
 
+void platform_log(char const *format, ...);
+
+/* (tests, HALO_NAMES_LOG) the named objects made and destroyed since the
+last call, logged */
+void network_coop_names_log(
+	char const *who)
+{
+	static byte last[2][OBJECT_NAME_BYTES];
+	byte *seen = last[who[0] == 'c' ? 1 : 0];
+	short name_count = (short)MIN(global_scenario_get()->object_names.count, MAXIMUM_OBJECT_NAMES_PER_SCENARIO);
+	char line[512];
+	int length = 0;
+	short name_index;
+
+	for (name_index = 0; name_index < name_count && length < (int)sizeof(line) - 48; name_index++)
+	{
+		byte bit = (byte)(1 << (name_index % 8));
+		boolean here = object_index_from_name_index(name_index) != NONE;
+
+		if (here == ((seen[name_index / 8] & bit) != 0))
+			continue;
+		seen[name_index / 8] ^= bit;
+		length += snprintf(line + length, sizeof(line) - length, " %c%s", here ? '+' : '-',
+			TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->object_names, name_index, struct scenario_object_name)->name);
+	}
+	if (length)
+		platform_log("names: %s tick %ld:%s", who, game_time_get(), line);
+}
+
 static void host_send_object_names(
 	void)
 {
@@ -1668,7 +1735,120 @@ static void host_send_object_names(
 		if (object_index_from_name_index(name_index) != NONE)
 			names->present[name_index / 8] |= (byte)(1 << (name_index % 8));
 	}
+	/* (tests, HALO_NAMES_LOG: what the scripts made and destroyed since the
+	last send) */
+	if (getenv("HALO_NAMES_LOG"))
+		network_coop_names_log("host");
 	send_to_clients(&message, _distributed_message_coop_object_names, 1, sizeof(message.names));
+}
+
+/* host (a Halo 2 level's multiplayer game): each named device's position
+and power (a train's place on its track, a gate's), sent with the names;
+the client puts its copy there (network_coop_handle_device_states) */
+static void host_send_named_devices(
+	void)
+{
+	struct scenario *scenario = global_scenario_get();
+	short name_count = (short)MIN(scenario->object_names.count, MAXIMUM_OBJECT_NAMES_PER_SCENARIO);
+	short name_index;
+
+	host_object_sends.device_state_count = 0;
+	for (name_index = 0; name_index < name_count; name_index++)
+	{
+		long object_index = object_index_from_name_index(name_index);
+		struct device_datum *device = object_index != NONE ?
+			(struct device_datum *)object_try_and_get_and_verify_type(object_index, _object_mask_device) : NULL;
+		struct distributed_coop_device_state *state;
+
+		if (!device)
+			continue;
+		state = &host_object_sends.device_states.states[host_object_sends.device_state_count++];
+		state->name_index = name_index;
+		state->moving = (byte)(device->device.position_velocity != 0.0f);
+		state->pad = 0;
+		state->object_index = object_index;
+		state->definition_index = device->definition_index;
+		state->position = device->device.position;
+		state->power = device->device.power;
+		if (host_object_sends.device_state_count == MAXIMUM_DEVICE_STATES_PER_MESSAGE)
+		{
+			send_to_clients(&host_object_sends.device_states, _distributed_message_coop_device_states,
+				host_object_sends.device_state_count, sizeof(host_object_sends.device_states.states[0]));
+			host_object_sends.device_state_count = 0;
+		}
+	}
+	if (host_object_sends.device_state_count > 0)
+	{
+		send_to_clients(&host_object_sends.device_states, _distributed_message_coop_device_states,
+			host_object_sends.device_state_count, sizeof(host_object_sends.device_states.states[0]));
+	}
+	host_object_sends.device_state_count = 0;
+}
+
+/* ---------- a Halo 2 level's scripted weather (h2_scripts.c): the host's
+when its scripts change it and every second, for a client that joined
+since or missed it */
+
+struct distributed_map_weather_message
+{
+	struct distributed_message_header header;
+	struct h2_scripts_weather weather;
+};
+
+static long host_sent_weather_changes = NONE;
+
+static void host_send_map_weather(
+	void)
+{
+	struct distributed_map_weather_message message;
+	long changes;
+
+	csmemset(&message.weather, 0, sizeof(message.weather));
+	if (!h2_scripts_weather_get(&message.weather, &changes))
+	{
+		host_sent_weather_changes = NONE;
+		return;
+	}
+	if (changes == host_sent_weather_changes && !host_resend.joined && game_time_get() % TICKS_PER_SECOND != 0)
+		return;
+	host_sent_weather_changes = changes;
+	send_to_clients(&message, _distributed_message_map_weather, 1, sizeof(message.weather));
+}
+
+word network_coop_map_weather_entry_size(
+	void)
+{
+	return sizeof(struct h2_scripts_weather);
+}
+
+void network_coop_handle_map_weather(
+	void const *entries)
+{
+	struct h2_scripts_weather weather;
+
+	if (!coop_client() && !scripted_client())
+		return;
+	csmemcpy(&weather, entries, sizeof(weather));
+	if (!distributed_real_valid(weather.on) || !distributed_real_valid(weather.on_target) ||
+		!distributed_real_valid(weather.intensity) || !distributed_real_valid(weather.intensity_target) ||
+		weather.on_ticks < 0 || weather.intensity_ticks < 0)
+	{
+		return;
+	}
+	/* (tests, HALO_NAMES_LOG: the host's weather as it changes) */
+	if (getenv("HALO_NAMES_LOG"))
+	{
+		static struct h2_scripts_weather last;
+
+		if (weather.on_target != last.on_target || weather.intensity_target != last.intensity_target)
+		{
+			platform_log("weather: client tick %ld: on %.2f to %.2f in %d ticks, intensity %.2f to %.2f in %d ticks",
+				game_time_get(), (double)weather.on, (double)weather.on_target, (int)weather.on_ticks, (double)weather.intensity,
+				(double)weather.intensity_target, (int)weather.intensity_ticks);
+		}
+		last = weather;
+	}
+	h2_scripts_weather_set(&weather);
 }
 
 static void skip_vote_clear(
@@ -3190,9 +3370,21 @@ void network_coop_host_tick(
 
 	if (!coop_game())
 	{
-		/* (a multiplayer game: the scenario's device groups only) */
+		/* (a multiplayer game: the scenario's device groups only; a Halo 2
+		level's also its scripts' named objects and devices) */
 		if (devices_host())
 			COOP_DETAIL("coop:device_groups", host_send_device_groups());
+		if (scripted_host())
+		{
+			COOP_DETAIL("coop:resend", host_resend_update());
+			/* (a level whose scenario names nothing: nothing to send) */
+			if ((host_resend.joined || game_time_get() % OBJECT_NAMES_INTERVAL_TICKS == 0) &&
+				global_scenario_get()->object_names.count > 0)
+			{
+				COOP_DETAIL("coop:names", host_send_object_names(); host_send_named_devices());
+			}
+			COOP_DETAIL("coop:weather", host_send_map_weather());
+		}
 		return;
 	}
 	COOP_DETAIL("coop:resend", host_resend_update());
@@ -3207,6 +3399,7 @@ void network_coop_host_tick(
 	if (host_resend.joined || game_time_get() % OBJECT_NAMES_INTERVAL_TICKS == 0)
 		COOP_DETAIL("coop:names", host_send_object_names());
 	COOP_DETAIL("coop:rest", host_send_screen_effect();
+		host_send_map_weather();
 		host_send_attachments();
 		host_send_looping_sounds();
 		host_send_hud_state();
@@ -3299,7 +3492,7 @@ void network_coop_handle_device_states(
 	struct distributed_coop_device_state const *states = entries;
 	short index;
 
-	if (!coop_client())
+	if (!coop_client() && !scripted_client())
 		return;
 	for (index = 0; index < count; index++)
 	{
@@ -3312,6 +3505,10 @@ void network_coop_handle_device_states(
 		if (device_index == NONE || !distributed_real_valid(state->position) || !distributed_real_valid(state->power))
 			continue;
 		device = object_get_and_verify_type(device_index, _object_mask_device);
+		/* (a turning gear's, Terminal's train: its turn from where the
+		host's is, device_machines.c) */
+		if (machine_port_gear_phase_set(device_index, state->power, state->position))
+			continue;
 		difference = device->device.position - state->position;
 		if (difference < 0.0f)
 			difference = -difference;
@@ -3460,6 +3657,19 @@ void network_coop_handle_device_groups(
 	}
 }
 
+/* (a client of a Halo 2 level's multiplayer game) the copies made from the
+host's names, by their absolute index: the object index each was made at */
+static long client_named_copies[MAXIMUM_OBJECTS_PER_MAP];
+
+boolean network_coop_object_index_local(
+	long object_index)
+{
+	long absolute_index = object_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) : NONE;
+
+	return absolute_index >= 0 && absolute_index < MAXIMUM_OBJECTS_PER_MAP &&
+		client_named_copies[absolute_index] == object_index && object_index != 0 && scripted_client();
+}
+
 /* Client: creates or deletes named scenery and devices to match the host.
 A difference must show up twice in a row, on the same BSP, so a message
 that crosses a BSP switch or a script's create can't cause a false one. */
@@ -3469,7 +3679,7 @@ void network_coop_handle_object_names(
 	struct distributed_coop_object_names const *names = entries;
 	short name_index;
 
-	if (!coop_client())
+	if (!coop_client() && !scripted_client())
 		return;
 	if (names->structure_bsp_index != global_structure_bsp_index_get() ||
 		names->name_count != MIN(global_scenario_get()->object_names.count, MAXIMUM_OBJECT_NAMES_PER_SCENARIO))
@@ -3498,10 +3708,20 @@ void network_coop_handle_object_names(
 		}
 		*differing &= (byte)~bit;
 		if (host_has)
-			object_new_by_name(name_index);
+		{
+			long made_index = object_new_by_name(name_index);
+
+			if (made_index != NONE && DATUM_INDEX_TO_ABSOLUTE_INDEX(made_index) >= 0 &&
+				DATUM_INDEX_TO_ABSOLUTE_INDEX(made_index) < MAXIMUM_OBJECTS_PER_MAP)
+			{
+				client_named_copies[DATUM_INDEX_TO_ABSOLUTE_INDEX(made_index)] = made_index;
+			}
+		}
 		else if (!object_holds_player(object_index))
 			object_delete(object_index);
 	}
+	if (getenv("HALO_NAMES_LOG"))
+		network_coop_names_log("client");
 }
 
 /* client: applies each event once, in order */
