@@ -1151,6 +1151,9 @@ static struct
 		real_point3d ground;
 		long surface_index;
 		long period_ticks;
+		/* port: its netgame equipment's index (a Halo 2 level's item timer:
+		h2_rules_item_next_tick) */
+		long equipment_index;
 		short kind;
 		long definitions[BOTS_SPAWN_DEFINITIONS];
 		long definition_count;
@@ -2191,6 +2194,7 @@ static void bots_spawns_prepare(void)
 		}
 		collection = (struct item_collection_definition *)tag_get(ITEM_COLLECTION_DEFINITION_TAG, equipment->item_collection.index);
 		csmemset(&bots_spawns.spawns[spawn], 0, sizeof(bots_spawns.spawns[spawn]));
+		bots_spawns.spawns[spawn].equipment_index = index;
 		for (permutation = 0; permutation < collection->permutations.count; permutation++)
 		{
 			struct item_permutation_definition *item =
@@ -2351,6 +2355,14 @@ the next multiple of its period) */
 static long bots_spawn_next_tick(long spawn, long now)
 {
 	long period = bots_spawns.spawns[spawn].period_ticks;
+	long tick;
+
+	/* port: (a Halo 2 level) its timer, which starts as the last is taken
+	(h2_rules.c, Halo 2's rule): the period's multiples sent bots to wait at
+	an empty spawn whose item was a minute and more off, half a minute at a
+	time (Relic's shotgun); none due, none waited for (an hour off) */
+	if (h2_rules_item_next_tick(bots_spawns.spawns[spawn].equipment_index, &tick))
+		return tick != NONE ? MAX(tick, now) : now + TICKS_PER_SECOND * 3600;
 
 	return (now / period + 1) * period;
 }

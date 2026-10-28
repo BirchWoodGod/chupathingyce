@@ -1120,6 +1120,36 @@ boolean h2_rules_update_items(
 	return TRUE;
 }
 
+boolean h2_rules_item_next_tick(
+	long equipment_index,
+	long *tick)
+{
+	struct scenario *scenario = global_scenario_get();
+	struct h2_item_state const *state;
+	long now = game_time_get();
+
+	if (!h2_rules_game() || !scenario)
+		return FALSE;
+	*tick = NONE;
+	if (equipment_index < 0 || equipment_index >= scenario->netgame_equipment.count || equipment_index >= H2_RULES_ITEMS ||
+		!h2_rules.started)
+	{
+		return TRUE;
+	}
+	state = &h2_rules.items[equipment_index];
+	/* (its timer counts down once a second, at the second's tick of the
+	item's index) */
+	if (state->timer > 0)
+	{
+		long phase = (equipment_index - now) % TICKS_PER_SECOND;
+
+		if (phase < 0)
+			phase += TICKS_PER_SECOND;
+		*tick = now + phase + (long)(state->timer - 1) * TICKS_PER_SECOND;
+	}
+	return TRUE;
+}
+
 boolean h2_rules_starting_grenades(
 	long *fragmentation,
 	long *plasma)
