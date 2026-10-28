@@ -9020,6 +9020,15 @@ H2_ALIGN static void campaign_placement_write(unsigned char *o, unsigned short b
 	write16(o + 2, name >= 0 && name < name_count ? name : -1);
 }
 
+/* (a multiplayer level's) a placement of this engine's given its name and
+"not automatically" (a script makes it, by its name); no BSP mark: the
+level has one */
+H2_ALIGN static void multiplayer_placement_write(unsigned char *o, boolean not_automatic, short name, long name_count)
+{
+	write16(o + 4, (read16(o + 4) & ~1) | (not_automatic ? 1 : 0));
+	write16(o + 2, name >= 0 && name < name_count ? name : -1);
+}
+
 /* a Halo 2 object placement's (the scenario's object datum: its palette
 entry at 0, name 2, placement flags 4, position 8, rotation 0x14, scale
 0x20, manual BSP flags 0x24, origin BSP 0x2C, BSP policy 0x30) BSPs, a bit
@@ -13299,8 +13308,10 @@ H2_ALIGN static boolean h2_level_build_made(
 			/* the scenario's scripts (h2_scripts.c): its compiled scripts and
 			globals, and the cutscene flags and camera points they name, in
 			Halo 2's order (its object names and trigger volumes, named by
-			the scripts too, are written below). A multiplayer level's are not run (yet): an empty script
-			node array, as for a level with none */
+			the scripts too, are written below). A multiplayer level's run
+			on the machine that runs the game only (h2_scripts_run_here):
+			Terminal's train, Colossus's cans, Elongation's crates, Backwash's
+			weather */
 			{
 				struct objanim_host_context scripts_context;
 				struct h2_objanim_host scripts_host;
@@ -13309,7 +13320,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				scripts_context.build = build;
 				scripts_context.tags = &tags;
 				objanim_host_make(&scripts_host, &scripts_context);
-				if (!h2_scripts_write(build->cache, &scripts_host, scenario_root, !multiplayer, scripts_why, sizeof(scripts_why)))
+				if (!h2_scripts_write(build->cache, &scripts_host, scenario_root, TRUE, scripts_why, sizeof(scripts_why)))
 					platform_log("h2 scripts: %s: none (%s)", h2_cache_name(build->cache), scripts_why);
 			}
 			bsps = read32(region_at(&tags, scenario_root + 0x5A4 + 4)) - tags.link;
@@ -13450,13 +13461,14 @@ H2_ALIGN static boolean h2_level_build_made(
 				write16(o + 0x4E, 48);
 				o[0x50] = 2;
 			}
-			/* (a campaign level's) its trigger volumes, Halo 2's (0x108, 0x44
+			/* its trigger volumes, Halo 2's (0x108, 0x44
 			each: a string id its name, forward at 0xC, up 0x18, the corner
 			0x24, extents 0x30 - an oriented box as this engine's), and its
 			BSP switch trigger volumes (0x130, 0xE each: the trigger volume,
 			the BSP it switches from, the one it switches to), which the
-			players' update follows (players.c) */
-			if (build->bsps && !tags.b.failed)
+			players' update follows (players.c) - a multiplayer level's too,
+			which its scripts name (Colossus's can_kill_volume) */
+			if ((build->bsps || multiplayer) && !tags.b.failed)
 			{
 				long volume_count = 0, switch_count = 0, valid = 0, n;
 				unsigned long h2_volumes = 0, h2_switches = 0, volumes, switches;
@@ -14459,9 +14471,13 @@ H2_ALIGN static boolean h2_level_build_made(
 					o[0x24] = 0xFF;
 				}
 				/* (a campaign level's: its BSPs, its name, made only by a
-				script - h2_campaign.h) */
+				script - h2_campaign.h; a multiplayer level's (one BSP): its
+				name and "not automatically", Halo 2's - Colossus's cans and
+				Elongation's crates wait for the scripts to make them) */
 				if (build->bsps)
 					campaign_placement_write(o, p->bsps, p->not_automatic, p->name, object_name_count);
+				else if (multiplayer)
+					multiplayer_placement_write(o, p->not_automatic, p->name, object_name_count);
 
 			}
 #undef OBJECT_KIND
