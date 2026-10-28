@@ -130,4 +130,13 @@ void h2_damage_transferring(boolean transferring);
 /* (damage.c, HALO_H2_DAMAGE_LOG) one damage's log line */
 void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
 
+/* (damage.c, a Halo 2 level's vehicle whose body would run out) Halo 2's
+riders rule (damage.cpp function_d8cb0): a vehicle with a living rider -
+in its seats or its turret's - does not die; its body held at none, it
+dies when its last rider dies in it, and is whole again to a quarter
+when its last rider gets out alive (function_d6800, function_db670;
+h2_damage_body_update watches its riders). TRUE: held.
+HALO_H2_VEHICLE_DIES_WITH_RIDERS: none of it. */
+boolean h2_damage_vehicle_hold(long vehicle_index);
+
 #endif

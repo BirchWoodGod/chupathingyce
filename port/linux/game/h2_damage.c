@@ -7,7 +7,10 @@ damage info (hlmt), the globals' damage table and global materials (matg),
 a damage effect's damage groups (jpt!). The rules are the upstream
 decompilation's (damage.cpp: function_d5bc0 the table, function_d9110 the
 shield, function_d8cb0 the body, function_d5de0 the recharge), reimplemented
-on this engine's damage.c.
+on this engine's damage.c. A vehicle with a living rider does not die
+(function_d8cb0's riders rule: function_db110): its body held at none, it
+dies once its last rider dies in it (function_d6800) and is whole again to
+a quarter once its last rider gets out alive (function_db670).
 
 HALO_H2_DAMAGE_LOG: each damage a Halo 2 level's biped takes, logged (its
 damage effect, shield and body before and after).
@@ -55,6 +58,10 @@ enum
 	/* a damage effect's damage groups (general, specific) */
 	H2D_DAMAGE_GENERAL = 0x50,
 	H2D_DAMAGE_SPECIFIC = 0x54,
+	/* (the game) vehicles held alive by their riders at once, and the
+	riders of one counted */
+	H2D_MAXIMUM_HELD = 32,
+	H2D_MAXIMUM_RIDERS = 16,
 };
 
 /* each species' biped and the material types this engine's tags give its
@@ -398,6 +405,15 @@ static struct
 		long object;
 		short stun_ticks;
 	} bodies[MAXIMUM_OBJECTS_PER_MAP];
+	/* vehicles whose body ran out with riders in them, alive until their
+	last rider goes (damage.cpp function_d8cb0's riders rule): each one's
+	living riders as last seen */
+	struct
+	{
+		long vehicle;
+		short rider_count;
+		long riders[H2D_MAXIMUM_RIDERS];
+	} held[H2D_MAXIMUM_HELD];
 } h2d = { NONE };
 
 static void h2d_level(void)
@@ -416,6 +432,106 @@ static void h2d_level(void)
 	{
 		h2d.bodies[i].object = NONE;
 		h2d.bodies[i].stun_ticks = 0;
+	}
+	for (i = 0; i < H2D_MAXIMUM_HELD; i++)
+		h2d.held[i].vehicle = NONE;
+}
+
+/* a vehicle's living riders - units in its seats, and in its children's
+(a turret's gunner) - up to `maximum` of them in riders; how many
+(damage.cpp function_db110: any unit seated in it or what it carries) */
+static short h2d_riders(long vehicle_index, long *riders, short count, short maximum)
+{
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+	long child_index = vehicle ? vehicle->object.first_child_object_index : NONE;
+
+	while (child_index != NONE)
+	{
+		struct object_datum *child = object_get(child_index);
+
+		if (TEST_FLAG(_object_mask_unit, child->object.type) && ((struct unit_datum *)child)->unit.parent_seat_index != NONE &&
+			!TEST_FLAG(child->object.damage_flags, _object_dead_bit) && child->object.body_vitality > 0.0f)
+		{
+			if (count < maximum)
+				riders[count] = child_index;
+			count++;
+		}
+		if (child->object.type == _object_type_vehicle)
+			count = h2d_riders(child_index, riders, count, maximum);
+		child_index = child->object.next_object_index;
+	}
+	return count;
+}
+
+static long h2d_held_slot(long vehicle_index, boolean add)
+{
+	long i, free_slot = NONE;
+
+	for (i = 0; i < H2D_MAXIMUM_HELD; i++)
+	{
+		if (h2d.held[i].vehicle == vehicle_index)
+			return i;
+		if (free_slot == NONE && (h2d.held[i].vehicle == NONE || !object_try_and_get(h2d.held[i].vehicle)))
+			free_slot = i;
+	}
+	if (add && free_slot != NONE)
+	{
+		h2d.held[free_slot].vehicle = vehicle_index;
+		h2d.held[free_slot].rider_count = 0;
+	}
+	return add ? free_slot : NONE;
+}
+
+/* a held vehicle each tick: its riders as they are; once the last is gone,
+dead it dies, out alive it is whole again to a quarter (function_d6800's
+last rider's death, function_db670's last rider's exit) */
+static void h2d_held_update(long vehicle_index)
+{
+	long slot = h2d_held_slot(vehicle_index, FALSE), riders[H2D_MAXIMUM_RIDERS];
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+	short count, k;
+	boolean died = FALSE;
+
+	if (slot == NONE)
+		return;
+	if (!vehicle || TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) || vehicle->object.body_vitality > 0.0f)
+	{
+		h2d.held[slot].vehicle = NONE;
+		return;
+	}
+	count = h2d_riders(vehicle_index, riders, 0, H2D_MAXIMUM_RIDERS);
+	if (count > 0)
+	{
+		h2d.held[slot].rider_count = MIN(count, H2D_MAXIMUM_RIDERS);
+		csmemcpy(h2d.held[slot].riders, riders, sizeof(long) * h2d.held[slot].rider_count);
+		return;
+	}
+	/* (the last gone: dead, or out alive) */
+	for (k = 0; k < h2d.held[slot].rider_count; k++)
+	{
+		struct object_datum *rider = object_try_and_get(h2d.held[slot].riders[k]);
+
+		if (!rider || TEST_FLAG(rider->object.damage_flags, _object_dead_bit) || rider->object.body_vitality <= 0.0f)
+			died = TRUE;
+	}
+	h2d.held[slot].vehicle = NONE;
+	if (died)
+	{
+		extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area, long owner_player_index);
+
+		if (h2d.log)
+			platform_log("h2 damage: %08lx's last rider died: it dies", (unsigned long)vehicle_index);
+		vehicle->object.body_vitality = -0.001f;
+		h2_vehicle_damage_body(vehicle_index, 0.0f, &vehicle->object.bounding_sphere_center, TRUE, NONE);
+		object_deplete_body(vehicle_index);
+	}
+	else
+	{
+		if (vehicle->object.body_vitality < 0.25f)
+			vehicle->object.body_vitality = 0.25f;
+		if (h2d.log)
+			platform_log("h2 damage: %08lx's last rider got out: its body back to %.2f", (unsigned long)vehicle_index,
+				vehicle->object.body_vitality);
 	}
 }
 
@@ -540,6 +656,27 @@ void h2_damage_body_damaged(long object_index, real damage)
 	}
 }
 
+boolean h2_damage_vehicle_hold(long vehicle_index)
+{
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+	long riders[H2D_MAXIMUM_RIDERS], slot;
+	short count;
+
+	if (!vehicle || vehicle->object.type != _object_type_vehicle || vehicle->object.body_vitality >= 0.0f ||
+		TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) || !h2_damage_rules() || getenv("HALO_H2_VEHICLE_DIES_WITH_RIDERS"))
+	{
+		return FALSE;
+	}
+	if ((count = h2d_riders(vehicle_index, riders, 0, H2D_MAXIMUM_RIDERS)) <= 0 || (slot = h2d_held_slot(vehicle_index, TRUE)) == NONE)
+		return FALSE;
+	if (h2d.log && h2d.held[slot].rider_count == 0)
+		platform_log("h2 damage: %08lx's body gone with %d riders in it: held until they go", (unsigned long)vehicle_index, (int)count);
+	h2d.held[slot].rider_count = MIN(count, H2D_MAXIMUM_RIDERS);
+	csmemcpy(h2d.held[slot].riders, riders, sizeof(long) * h2d.held[slot].rider_count);
+	vehicle->object.body_vitality = 0.0f;
+	return TRUE;
+}
+
 void h2_damage_body_update(long object_index)
 {
 	struct object_datum *object;
@@ -547,7 +684,10 @@ void h2_damage_body_update(long object_index)
 	long slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
 	real fraction;
 
-	if (!h2_damage_rules() || slot >= MAXIMUM_OBJECTS_PER_MAP || !(resistance = h2d_regenerates(object_index, &object)))
+	if (!h2_damage_rules() || slot >= MAXIMUM_OBJECTS_PER_MAP)
+		return;
+	h2d_held_update(object_index);
+	if (!(resistance = h2d_regenerates(object_index, &object)))
 		return;
 	if (h2d.bodies[slot].object != object_index)
 	{
