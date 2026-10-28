@@ -176,6 +176,9 @@ extern int forge_placing_exact;
 boolean network_objects_may_delete(long object_index);
 /* port/linux/game/network_coop.c's: the co-op host's object census looks at each object made */
 void network_coop_note_object_new(long object_index);
+/* port/linux/game/ragdolls_props.c: an object a script made, a loose crate's
+physics from the next tick */
+void ragdolls_props_note_made_by_name(long object_index);
 /* port/linux/game/first_person_legs.c's (from OpenCE): the last map's
 waist and mesh forgotten */
 void first_person_legs_reset(void);
@@ -4717,6 +4720,7 @@ long object_new_by_name(
 		long object_index = object_new_from_scenario(object, palette);
 
 		machine_port_made_by_name(object_index);
+		ragdolls_props_note_made_by_name(object_index);
 		return object_index;
 	}
 #else

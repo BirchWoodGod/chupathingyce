@@ -31,6 +31,10 @@ void ragdolls_props_map_loaded(char const *map_name);
 void ragdolls_props_reset(void);
 /* (game_time.c) after each game tick, before its poses are copied */
 void ragdolls_props_tick(void);
+/* (objects.c, object_new_by_name) an object a script made by its name
+(Colossus's cans, Elongation's crates; a client's copy the host's names
+made): a prop from the next tick if it is a loose crate */
+void ragdolls_props_note_made_by_name(long object_index);
 /* (ragdolls_note_damage) a blow to an object */
 void ragdolls_props_note_damage(long object_index, struct damage_data const *damage);
 

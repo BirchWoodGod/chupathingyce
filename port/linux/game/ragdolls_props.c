@@ -62,6 +62,22 @@ The hinged props (the main crane's arm and its link, the hinge lights,
 the awnings) turn about their joints instead, later in this file: the
 host's too, sent as their angles in the same message.
 
+Conveyors (Elongation's crate belts, Colossus's can belts): a Halo 2
+structure BSP's collision material may name a conveyor surface (its
+conveyor surface index, 0x0A; the BSP's conveyor surfaces at 0xB4, 0x18
+each: u, v - the world's step for a unit of its texture's u and v). The
+belt moves as its shader's base map slides (the shader's map animations:
+"bitmap translation x" and "y", a ramp each period): its velocity is
+-(u x the u slide's rate + v x the v slide's), world units a second
+(Elongation's 0.48, Colossus's 0.45 to 0.66: each crate carried toward
+its eraser, each can toward the pit). A prop on one rides it, carried each
+tick by the belt's motion - awake, as it is stepped; asleep, its object
+moved and the belt under it looked at again every few ticks, woken to
+fall when it is gone. Its clients carry it too, between the host's
+places. The props a script makes (object_create: the cans, the crates)
+are found as they are made, the host wakes them to fall, and they are not
+put back when they fall far (the pit's kill volume deletes them).
+
 HALO_H2_PHYSICS_LOG=1: a line each time a prop wakes, sleeps or is moved
 by the network, its cost every ten seconds while any is awake; =2 the
 props found at a map's start; =3 each awake prop every tenth tick.
@@ -385,9 +401,22 @@ struct props_prop
 	the owner's MCC frames show pallets flat and tires lying where the
 	scenario has them tilted or a little above the ground) */
 	boolean settled;
+	/* riding a conveyor: its motion, world units a tick (ticks until the
+	belt under it is looked at again, asleep); made by a script, by its
+	name (it falls as far as it falls) */
+	boolean riding;
+	real_vector3d belt;
+	short belt_check_ticks;
+	boolean made_by_name;
+	/* (awake settling as the map began: not carried - a crate the level
+	placed on a belt stays, as Havok's resting bodies do, till knocked) */
+	boolean settling;
 };
 
-/* one prop's place on the wire (36 bytes) */
+/* one prop's place on the wire (36 bytes); a named prop's name, + 1 (0:
+none): one a Halo 2 level's scripts make (Colossus's cans, Elongation's
+crates) is made on each machine as it is told, at an object index of its
+own, and found by its name */
 struct props_network_state
 {
 	long object_index;
@@ -396,7 +425,7 @@ struct props_network_state
 	struct distributed_vector forward;
 	struct distributed_vector up;
 	word flags;
-	word pad;
+	word name;
 };
 
 typedef char props_network_state_size_assert[sizeof(struct props_network_state) == 36 ? 1 : -1];
@@ -431,6 +460,8 @@ enum
 	_props_network_state_swing_bit = 1,
 	/* (a swing's: its holding section destroyed) */
 	_props_network_state_released_bit = 2,
+	/* riding a conveyor: the client carries it on between the host's places */
+	_props_network_state_riding_bit = 3,
 };
 
 /* Halo 2's physics materials (shared.map's globals, matg at 0x150, 0xB4
@@ -481,6 +512,31 @@ static struct
 	/* the props still to settle as the map began */
 	short unsettled;
 } props;
+
+/* the level's conveyors (ragdolls_props_map_loaded): each BSP's collision
+materials that move, their velocity (world units a second) */
+enum
+{
+	PROPS_MAXIMUM_CONVEYORS = 64,
+	/* (asleep, riding: the belt under it looked at this often) */
+	PROPS_BELT_CHECK_TICKS = 6,
+	/* (riding: its place sent this often; the client carries it between) */
+	PROPS_RIDING_SEND_TICKS = 10,
+	/* the objects a script made since the last tick (props_made_by_name) */
+	PROPS_MAXIMUM_MADE = 32,
+};
+
+static struct
+{
+	short count;
+	struct { short bsp; short material; real_vector3d velocity; } entries[PROPS_MAXIMUM_CONVEYORS];
+} props_conveyors;
+
+static struct
+{
+	short count;
+	long objects[PROPS_MAXIMUM_MADE];
+} props_made;
 
 static struct
 {
@@ -1047,6 +1103,122 @@ of the pin's section, loosened when the pin is shot away) */
 	}
 }
 
+/* a shader's base map's slide: its map animations (its first postprocess
+definition, 0x20, 0x7C each: animation properties at 0x3C, 0x14 each -
+time period at 8, function data at 0xC -, references at 0x44, a word
+each: the property's type in the high half, 4 translation x, 5 translation
+y), a ramp's (its function's first byte 0) from its low (4) to its high (8)
+each period: texture units a second, u and v (h2_level.c's
+shader_map_animation reads the same, unsigned) */
+static void props_shader_slide(
+	struct h2_cache *cache,
+	long shader_tag,
+	real *rate_u,
+	real *rate_v)
+{
+	struct h2_cache_tag shader;
+	long definition_count, property_count, reference_count, k;
+	unsigned long definitions, properties, references;
+
+	*rate_u = *rate_v = 0.f;
+	if (!h2_cache_tag_get(cache, shader_tag, &shader) ||
+		!h2_cache_block(cache, shader.address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties) ||
+		!h2_cache_block(cache, definitions + 0x44, 4, &reference_count, &references))
+	{
+		return;
+	}
+	for (k = 0; k < reference_count; k++)
+	{
+		unsigned long reference = h2_cache_read32(cache, references + 4 * k);
+		long type = (long)(reference >> 16), index = (long)(reference & 0xFFFF);
+		unsigned char const *property = index < property_count ? h2_cache_at(cache, properties + 0x14 * index, 0x14) : NULL;
+		unsigned char const *data;
+		real period, low, high, *rate;
+		unsigned long data_size = 0, data_address = 0;
+
+		if (!property || (type != 4 && type != 5))
+			continue;
+		memcpy(&period, property + 8, 4);
+		memcpy(&data_size, property + 0xC, 4);
+		memcpy(&data_address, property + 0x10, 4);
+		data = data_size >= 12 ? h2_cache_at(cache, data_address, 12) : NULL;
+		if (!data || data[0] != 0 || !(period > 0.f && period < 3600.f))
+			continue;
+		memcpy(&low, data + 4, 4);
+		memcpy(&high, data + 8, 4);
+		rate = type == 4 ? rate_u : rate_v;
+		if (*rate == 0.f && high == high && low == low && fabsf(high - low) < 1000.f)
+			*rate = (high - low) / period;
+	}
+}
+
+/* the level's conveyors: each structure BSP's collision materials (0x0C,
+0x14 each: the conveyor surface index at 0x0A, the shader at 0x0C) that
+name a conveyor surface (0xB4, 0x18 each: u, v), their velocity */
+static void props_conveyors_read(
+	struct h2_cache *cache)
+{
+	long bsp_count = h2_cache_structure_count(cache), bsp;
+
+	props_conveyors.count = 0;
+	for (bsp = 0; bsp < bsp_count && bsp < MAXIMUM_STRUCTURE_BSPS_PER_SCENARIO; bsp++)
+	{
+		unsigned long sbsp, lightmap, materials, surfaces;
+		long material_count, surface_count, material;
+		char why[160];
+
+		if (!h2_cache_structure_load(cache, bsp, &sbsp, &lightmap, why, sizeof(why)) ||
+			!h2_cache_block(cache, sbsp + 0xB4, 0x18, &surface_count, &surfaces) || surface_count <= 0 ||
+			!h2_cache_block(cache, sbsp + 0x0C, 0x14, &material_count, &materials))
+		{
+			continue;
+		}
+		for (material = 0; material < material_count && material <= SHORT_MAX &&
+			props_conveyors.count < PROPS_MAXIMUM_CONVEYORS; material++)
+		{
+			unsigned char const *entry = h2_cache_at(cache, materials + 0x14 * material, 0x14);
+			short conveyor = entry ? (short)(entry[0x0A] | (entry[0x0B] << 8)) : NONE;
+			long shader_tag;
+			real u[3], v[3], rate_u, rate_v;
+			unsigned char const *surface;
+			real_vector3d *velocity;
+
+			if (conveyor < 0 || conveyor >= surface_count ||
+				!(surface = h2_cache_at(cache, surfaces + 0x18 * conveyor, 0x18)))
+			{
+				continue;
+			}
+			memcpy(u, surface, 12);
+			memcpy(v, surface + 12, 12);
+			shader_tag = h2_cache_reference(cache, materials + 0x14 * material + 0x0C);
+			if (shader_tag == NONE)
+				shader_tag = h2_cache_reference(cache, materials + 0x14 * material);
+			props_shader_slide(cache, shader_tag, &rate_u, &rate_v);
+			if (rate_u == 0.f && rate_v == 0.f)
+				continue;
+			props_conveyors.entries[props_conveyors.count].bsp = (short)bsp;
+			props_conveyors.entries[props_conveyors.count].material = (short)material;
+			velocity = &props_conveyors.entries[props_conveyors.count].velocity;
+			/* (the texture slides by the rate: the surface it is drawn on
+			moves against it) */
+			velocity->i = -(u[0] * rate_u + v[0] * rate_v);
+			velocity->j = -(u[1] * rate_u + v[1] * rate_v);
+			velocity->k = -(u[2] * rate_u + v[2] * rate_v);
+			if (!props_finite((real_point3d const *)velocity) || props_length(velocity) > 20.f)
+				continue;
+			props_conveyors.count++;
+			if (props_log_level())
+			{
+				platform_log("h2 physics: conveyor: BSP %ld material %ld (surface %d): %.3f %.3f %.3f world units a second",
+					bsp, material, (int)conveyor, (double)velocity->i, (double)velocity->j, (double)velocity->k);
+			}
+		}
+	}
+	if (props_conveyors.count)
+		platform_log("h2 physics: %d conveyor materials", (int)props_conveyors.count);
+}
+
 void ragdolls_props_map_loaded(
 	char const *map_name)
 {
@@ -1060,6 +1232,8 @@ void ragdolls_props_map_loaded(
 	props.kind_count = 0;
 	props.map_name[0] = 0;
 	props.found = FALSE;
+	props_conveyors.count = 0;
+	props_made.count = 0;
 	if (!map_name || !directory || !h2_level_is_halo2_map(directory, map_name))
 		return;
 	cache = h2_cache_open(directory, map_name, why, sizeof(why));
@@ -1204,6 +1378,7 @@ void ragdolls_props_map_loaded(
 			props.kind_count++;
 		}
 	}
+	props_conveyors_read(cache);
 	h2_cache_close(cache);
 	platform_log("h2 physics: %s: %d crate kinds with physics (tier %s)", map_name, (int)props.kind_count,
 		props_tier() == _props_tier_full ? "full" : props_tier() == _props_tier_reduced ? "reduced" : "off");
@@ -1517,6 +1692,60 @@ static void props_release_all(
 	props.unsettled = 0;
 }
 
+/* the scenery object a prop if its kind is a loose crate's (a free slot's,
+else a new one), asleep; NULL if it is not one */
+static struct props_prop *props_add(
+	long object_index,
+	struct object_datum *object)
+{
+	short kind = props_kind_of_definition(object->definition_index);
+	long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+	struct props_prop *prop;
+	short slot;
+
+	if (kind == NONE || !props.kinds[kind].dynamic || object->object.parent_object_index != NONE ||
+		absolute_index < 0 || absolute_index >= MAXIMUM_OBJECTS_PER_MAP)
+	{
+		return NULL;
+	}
+	/* (one a script made: a slot a deleted one left, else the next) */
+	for (slot = 0; slot < props.count && props.props[slot].state != _prop_free; slot++)
+		;
+	if (slot == PROPS_MAXIMUM || slot >= 255)
+		return NULL;
+	prop = &props.props[slot];
+	memset(prop, 0, sizeof(*prop));
+	prop->object_index = object_index;
+	prop->definition_index = object->definition_index;
+	prop->kind = kind;
+	prop->state = _prop_asleep;
+	prop->body = NONE;
+	prop->rest_ticks = NONE;
+	prop->client_moved_time = NONE;
+	prop->placed = object->object.position;
+	prop->placed_forward = object->object.forward;
+	prop->placed_up = object->object.up;
+	if (!props_shape(prop, object))
+	{
+		prop->state = _prop_free;
+		return NULL;
+	}
+	props.slot_by_object[absolute_index] = (unsigned char)(slot + 1);
+	prop->settled = getenv("HALO_H2_PHYSICS_NO_SETTLE") != NULL;
+	if (!prop->settled)
+		props.unsettled++;
+	if (props_log_level() >= 2)
+	{
+		platform_log("h2 physics: prop %d %08lx %s at %.2f %.2f %.2f: %d particles, radius %.2f, mass %.0f",
+			(int)slot, (unsigned long)object_index, props.kinds[kind].name, (double)object->object.position.x,
+			(double)object->object.position.y, (double)object->object.position.z, (int)prop->particle_count,
+			(double)prop->radius, (double)props.kinds[kind].mass);
+	}
+	if (slot == props.count)
+		props.count++;
+	return prop;
+}
+
 /* the level's loose crates, as it placed them (each asleep) */
 static void props_find(
 	void)
@@ -1547,43 +1776,7 @@ static void props_find(
 		return;
 	object_iterator_new(&iterator, _object_mask_scenery, 0);
 	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL && props.count < PROPS_MAXIMUM)
-	{
-		short kind = props_kind_of_definition(object->definition_index);
-		long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.index);
-		struct props_prop *prop;
-
-		if (kind == NONE || !props.kinds[kind].dynamic || object->object.parent_object_index != NONE ||
-			absolute_index < 0 || absolute_index >= MAXIMUM_OBJECTS_PER_MAP)
-		{
-			continue;
-		}
-		prop = &props.props[props.count];
-		memset(prop, 0, sizeof(*prop));
-		prop->object_index = iterator.index;
-		prop->definition_index = object->definition_index;
-		prop->kind = kind;
-		prop->state = _prop_asleep;
-		prop->body = NONE;
-		prop->rest_ticks = NONE;
-		prop->client_moved_time = NONE;
-		prop->placed = object->object.position;
-		prop->placed_forward = object->object.forward;
-		prop->placed_up = object->object.up;
-		if (!props_shape(prop, object))
-			continue;
-		props.slot_by_object[absolute_index] = (unsigned char)(props.count + 1);
-		prop->settled = getenv("HALO_H2_PHYSICS_NO_SETTLE") != NULL;
-		if (!prop->settled)
-			props.unsettled++;
-		if (props_log_level() >= 2)
-		{
-			platform_log("h2 physics: prop %d %08lx %s at %.2f %.2f %.2f: %d particles, radius %.2f, mass %.0f",
-				(int)props.count, (unsigned long)iterator.index, props.kinds[kind].name, (double)object->object.position.x,
-				(double)object->object.position.y, (double)object->object.position.z, (int)prop->particle_count,
-				(double)prop->radius, (double)props.kinds[kind].mass);
-		}
-		props.count++;
-	}
+		props_add(iterator.index, object);
 	platform_log("h2 physics: %d loose props on %s", (int)props.count, props.map_name);
 }
 
@@ -1602,6 +1795,148 @@ static struct props_prop *props_of_object(
 	return prop->object_index == object_index && prop->state != _prop_free ? prop : NULL;
 }
 
+/* ---------- conveyors */
+
+/* the conveyor under the point within reach below it (the structure's
+ground there, a moving material of the loaded BSP's): its motion along the
+ground, world units a tick; FALSE: none */
+static boolean props_conveyor_under(
+	real_point3d const *point,
+	real reach,
+	long ignore_object,
+	real_vector3d *belt)
+{
+	struct collision_result collision;
+	real_vector3d down = { 0.f, 0.f, 0.f };
+	short bsp, k;
+
+	if (!props_conveyors.count)
+		return FALSE;
+	down.k = -reach;
+	bsp = global_structure_bsp_index_get();
+	props_stats.rays++;
+	if (!collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			point, &down, ignore_object, &collision) ||
+		collision.type != _collision_result_structure || collision.plane.n.k < 0.5f)
+	{
+		return FALSE;
+	}
+	for (k = 0; k < props_conveyors.count; k++)
+	{
+		if (props_conveyors.entries[k].bsp == bsp && props_conveyors.entries[k].material == collision.material_index)
+		{
+			real_vector3d const *v = &props_conveyors.entries[k].velocity;
+			real into = props_dot(v, &collision.plane.n);
+
+			belt->i = (v->i - collision.plane.n.i * into) / TICKS_PER_SECOND;
+			belt->j = (v->j - collision.plane.n.j * into) / TICKS_PER_SECOND;
+			belt->k = (v->k - collision.plane.n.k * into) / TICKS_PER_SECOND;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* the conveyor under the prop anywhere along its length (its middle, and
+either way along its object's forward and left axes, 0.6 of its radius
+out: a long can lying across a belt's edge rides it) */
+static boolean props_conveyor_under_prop(
+	struct props_prop const *prop,
+	real_point3d const *middle,
+	struct object_datum const *object,
+	real_vector3d *belt)
+{
+	real reach = prop->particle_radius + 0.3f + MAX(0.f, middle->z - object->object.position.z);
+	real out = 0.6f * prop->radius;
+	real_vector3d axes[3];
+	short probe;
+
+	if (!props_conveyors.count)
+		return FALSE;
+	props_object_axes(&object->object.forward, &object->object.up, axes);
+	for (probe = 0; probe < 5; probe++)
+	{
+		real_point3d point = *middle;
+
+		if (probe)
+			props_move(&point, &axes[(probe - 1) / 2], (probe & 1) ? out : -out);
+		if (props_conveyor_under(&point, MAX(reach, 0.5f * prop->radius + 0.3f), prop->object_index, belt))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* the prop's object moved along by its belt (asleep: its particles are
+none; a client's copy between the host's places) */
+static void props_object_carry(
+	struct props_prop *prop,
+	struct object_datum *object)
+{
+	real_point3d position = object->object.position;
+
+	position.x += prop->belt.i;
+	position.y += prop->belt.j;
+	position.z += prop->belt.k;
+	object_set_position(prop->object_index, &position, NULL, NULL);
+}
+
+/* off a conveyor's end: going on at the belt's speed (each particle's
+motion a substep its share of the belt's a tick), as off a moving belt */
+static void props_belt_momentum(
+	struct props_prop *prop,
+	real_vector3d const *belt)
+{
+	short index;
+
+	if (!prop->particles)
+		return;
+	for (index = 0; index < prop->particle_count; index++)
+		props_move(&prop->particles[index].previous, belt, -1.f / PROPS_SUBSTEPS);
+}
+
+/* (objects.c) an object a script made by its name: looked at next tick */
+void ragdolls_props_note_made_by_name(
+	long object_index)
+{
+	if (object_index != NONE && props.kind_count && props_made.count < PROPS_MAXIMUM_MADE)
+		props_made.objects[props_made.count++] = object_index;
+}
+
+static boolean props_wake(struct props_prop *prop, char const *why);
+
+/* the objects scripts made since the last tick, those that are loose
+crates made props (the host wakes them: they fall where they were made,
+onto a belt or into a pit) */
+static void props_made_update(
+	void)
+{
+	short index;
+
+	for (index = 0; index < props_made.count; index++)
+	{
+		long object_index = props_made.objects[index];
+		struct object_datum *object = object_try_and_get_and_verify_type(object_index, _object_mask_scenery);
+		struct props_prop *prop;
+
+		if (!object)
+			continue;
+		/* (made before the map's first tick found the props: one already) */
+		if ((prop = props_of_object(object_index)) == NULL && (prop = props_add(object_index, object)) == NULL)
+			continue;
+		prop->made_by_name = TRUE;
+		prop->settling = FALSE;
+		/* (not settled as the map began: woken now) */
+		if (!prop->settled)
+		{
+			prop->settled = TRUE;
+			props.unsettled--;
+		}
+		if (props_authority() && prop->state == _prop_asleep)
+			props_wake(prop, "made by a script");
+	}
+	props_made.count = 0;
+}
+
 /* ---------- waking, pushing */
 
 static void props_sleep(
@@ -1610,6 +1945,7 @@ static void props_sleep(
 {
 	prop->state = _prop_asleep;
 	prop->rest_ticks = 0;
+	prop->settling = FALSE;
 	props_stats.slept++;
 	/* (its body back to the pool) */
 	if (prop->body >= 0 && prop->body < PROPS_BODIES)
@@ -2473,6 +2809,26 @@ static void props_step(
 	static struct ragdolls_solver_friction const slippery = { 0.03f, 0.02f };
 
 	props_middle(prop, &middle_start, NULL);
+	/* (on a conveyor: carried along by its motion this tick, particles and
+	all, its velocity its own) */
+	if (props_conveyors.count)
+	{
+		boolean was_riding = prop->riding;
+		real_vector3d was_belt = prop->belt;
+
+		prop->riding = !prop->settling && props_conveyor_under_prop(prop, &middle_start, object, &prop->belt);
+		if (prop->riding)
+		{
+			for (index = 0; index < prop->particle_count; index++)
+			{
+				props_move(&prop->particles[index].position, &prop->belt, 1.f);
+				props_move(&prop->particles[index].previous, &prop->belt, 1.f);
+			}
+			props_move(&middle_start, &prop->belt, 1.f);
+		}
+		else if (was_riding)
+			props_belt_momentum(prop, &was_belt);
+	}
 	/* (on the ground on its curved side: one vector down from its middle
 	finds the ground and its slope) */
 	if (prop->round_axis >= -1)
@@ -2787,7 +3143,20 @@ static void props_step(
 
 		if (most >= 0.f)
 			props_middle(prop, &middle, NULL);
-		if (most < 0.f || props_distance(&middle, &prop->placed) > PROPS_LOST_DISTANCE || middle.z < prop->placed.z - 30.f)
+		/* (one a script made falls as far as it falls - Colossus's cans
+		into the pit, where its kill volume deletes them -; out of the world
+		altogether, deleted) */
+		if (most >= 0.f && prop->made_by_name)
+		{
+			if (middle.z < prop->placed.z - 200.f)
+			{
+				platform_log("h2 physics: %s %08lx fell out of the world: deleted", kind->name, (unsigned long)prop->object_index);
+				props_sleep(prop, "fallen out of the world");
+				object_delete(prop->object_index);
+				return;
+			}
+		}
+		else if (most < 0.f || props_distance(&middle, &prop->placed) > PROPS_LOST_DISTANCE || middle.z < prop->placed.z - 30.f)
 		{
 			props_stats.lost++;
 			platform_log("h2 physics: %s %08lx lost: put back where it was placed", kind->name,
@@ -2857,6 +3226,9 @@ void ragdolls_props_tick(
 	if (!props.found || props.map_generation != halo_map_generation)
 		props_find();
 	props_swings_tick();
+	/* (the crates scripts made since: props too, on every machine) */
+	if (props_made.count && props_tier() != _props_tier_off)
+		props_made_update();
 	if (!props.count || props_tier() == _props_tier_off)
 		return;
 	for (index = 0; index < props.count; index++)
@@ -2865,9 +3237,24 @@ void ragdolls_props_tick(
 	/* (on every machine: its own vehicles - a client's own Warthog is its
 	to drive - pass the light props alike) */
 	props_vehicle_passage(props_authority());
-	/* (a client follows its host) */
+	/* (a client follows its host; the props the host says ride a conveyor
+	it carries on between the host's places) */
 	if (!props_authority())
+	{
+		for (index = 0; props_conveyors.count && index < props.count; index++)
+		{
+			struct props_prop *prop = &props.props[index];
+			struct object_datum *object;
+
+			if (prop->state == _prop_free || !prop->riding || !(object = object_try_and_get(prop->object_index)) ||
+				object->definition_index != prop->definition_index)
+			{
+				continue;
+			}
+			props_object_carry(prop, object);
+		}
 		return;
+	}
 	/* (as the map began: the props not settled yet woken, as many as there
 	is room for among the awake, each to come to rest) */
 	if (props.unsettled > 0)
@@ -2884,6 +3271,7 @@ void ragdolls_props_tick(
 				continue;
 			prop->settled = TRUE;
 			props.unsettled--;
+			prop->settling = TRUE;
 			if (props_wake(prop, "settling as the map begins"))
 				awake_now++;
 		}
@@ -2911,6 +3299,31 @@ void ragdolls_props_tick(
 		{
 			if (prop->rest_ticks != NONE)
 				prop->rest_ticks++;
+			/* (asleep on a conveyor: carried along, the belt under it looked
+			at again now and then - gone, woken to fall off its end) */
+			if (props_conveyors.count && --prop->belt_check_ticks <= 0)
+			{
+				boolean was_riding = prop->riding;
+
+				prop->belt_check_ticks = PROPS_BELT_CHECK_TICKS;
+				prop->riding = prop->made_by_name &&
+					props_conveyor_under_prop(prop, &object->object.bounding_sphere_center, object, &prop->belt);
+				if (was_riding && !prop->riding)
+				{
+					real_vector3d belt = prop->belt;
+
+					/* (prop->belt is the last belt's: the probe found none) */
+					if (props_wake(prop, "off the end of a conveyor"))
+						props_belt_momentum(prop, &belt);
+					continue;
+				}
+			}
+			if (prop->riding)
+			{
+				props_object_carry(prop, object);
+				prop->ever_moved = TRUE;
+				prop->moved = props.ticks % PROPS_RIDING_SEND_TICKS == 0;
+			}
 			continue;
 		}
 		awake++;
@@ -2950,7 +3363,7 @@ boolean ragdolls_props_object_moving(
 
 	if (!prop)
 		return props_swing_posed(object_index);
-	if (prop->state == _prop_awake || prop->moved)
+	if (prop->state == _prop_awake || prop->moved || prop->riding)
 		return TRUE;
 	/* (a client's copy the host moved lately; asleep a moment: its last
 	poses copied, so its interpolation ends where it rests) */
@@ -2979,6 +3392,9 @@ static void props_network_state_make(
 	distributed_vector_pack(&object->object.forward, DISTRIBUTED_UNIT_SCALE, &state->forward);
 	distributed_vector_pack(&object->object.up, DISTRIBUTED_UNIT_SCALE, &state->up);
 	SET_FLAG(state->flags, _props_network_state_at_rest_bit, prop->state != _prop_awake);
+	SET_FLAG(state->flags, _props_network_state_riding_bit, prop->riding);
+	if (object->object.name_index >= 0 && object->object.name_index < MAXIMUM_OBJECT_NAMES_PER_SCENARIO)
+		state->name = (word)(object->object.name_index + 1);
 }
 
 void ragdolls_props_network_host_tick(
@@ -3054,14 +3470,19 @@ void ragdolls_props_network_handle_states(
 		struct props_prop *prop;
 		struct object_datum *object;
 		real_vector3d forward, up;
+		long object_index;
 
 		if (TEST_FLAG(state->flags, _props_network_state_swing_bit))
 		{
 			props_swing_network_apply((struct props_network_swing_state const *)state);
 			continue;
 		}
-		if (!distributed_object_index_valid(state->object_index) ||
-			!(object = object_try_and_get_and_verify_type(state->object_index, _object_mask_scenery)) ||
+		/* (a named one: this machine's of that name) */
+		object_index = state->name ?
+			(state->name <= global_scenario_get()->object_names.count ? object_index_from_name_index((short)(state->name - 1)) : NONE) :
+			distributed_object_index_valid(state->object_index) ? state->object_index : NONE;
+		if (object_index == NONE ||
+			!(object = object_try_and_get_and_verify_type(object_index, _object_mask_scenery)) ||
 			object->definition_index != state->definition_index || object->object.parent_object_index != NONE)
 		{
 			continue;
@@ -3076,18 +3497,24 @@ void ragdolls_props_network_handle_states(
 			object->object.position.z == state->position.z && props_dot(&object->object.forward, &forward) > 0.99999f &&
 			props_dot(&object->object.up, &up) > 0.99999f)
 		{
+			if (!TEST_FLAG(state->flags, _props_network_state_riding_bit) && (prop = props_of_object(object_index)) != NULL)
+				prop->riding = FALSE;
 			continue;
 		}
-		object_set_position(state->object_index, &state->position, &forward, &up);
-		prop = props_of_object(state->object_index);
+		object_set_position(object_index, &state->position, &forward, &up);
+		prop = props_of_object(object_index);
 		if (prop)
 		{
 			prop->client_moved_time = game_time_get();
 			prop->ever_moved = TRUE;
+			/* (riding a conveyor: carried on from here, by the belt this
+			machine finds under it) */
+			prop->riding = TEST_FLAG(state->flags, _props_network_state_riding_bit) &&
+				props_conveyor_under_prop(prop, &object->object.bounding_sphere_center, object, &prop->belt);
 		}
 		if (props_log_level() >= 3)
 		{
-			platform_log("h2 physics: the host moved %08lx to %.3f %.3f %.3f%s", (unsigned long)state->object_index,
+			platform_log("h2 physics: the host moved %08lx to %.3f %.3f %.3f%s", (unsigned long)object_index,
 				(double)state->position.x, (double)state->position.y, (double)state->position.z,
 				TEST_FLAG(state->flags, _props_network_state_at_rest_bit) ? " (at rest)" : "");
 		}
