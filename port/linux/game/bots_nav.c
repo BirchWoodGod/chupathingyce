@@ -95,6 +95,9 @@ least (else the walk is beside it) */
 #define NAV_SAME_REGION_RISE 0.8f
 /* the start regions whose reach is kept */
 #define NAV_REACH_CACHE 16
+/* port: the surfaces closed to the regions (bots.c's doors, shut as the
+map begins) */
+#define NAV_MAXIMUM_CLOSED 512
 
 enum
 {
@@ -196,6 +199,11 @@ static struct
 	long work;
 	long edge_cursor;
 
+	/* port: the surfaces closed to the regions (bots_nav_close_surface), a
+	byte each once the regions begin */
+	long closed[NAV_MAXIMUM_CLOSED];
+	long closed_count;
+	byte *closed_map;
 	/* halo.log's line */
 	long routes_asked;
 	long routes_found;
@@ -227,11 +235,17 @@ static struct collision_bsp const *nav_bsp(void)
 	return TAG_BLOCK_GET_ELEMENT(&nav.structure->collision_bsp, 0, struct collision_bsp);
 }
 
+static boolean nav_closed(long surface_index)
+{
+	return nav.closed_map && surface_index >= 0 && surface_index < nav.surface_count && nav.closed_map[surface_index];
+}
+
 static boolean nav_walkable(long surface_index)
 {
 	byte const *flags = (byte const *)nav.structure->pathfinding_surfaces.address;
 
-	return surface_index >= 0 && surface_index < nav.surface_count && TEST_FLAG(flags[surface_index], NAV_WALKABLE_BIT);
+	return surface_index >= 0 && surface_index < nav.surface_count && TEST_FLAG(flags[surface_index], NAV_WALKABLE_BIT) &&
+		!nav_closed(surface_index);
 }
 
 /* a surface's corners (its ring of edges) and the surface across each edge
@@ -336,6 +350,9 @@ static void nav_free(void)
 		free(nav.region_first_hop);
 	if (nav.ramp)
 		free(nav.ramp);
+	if (nav.closed_map)
+		free(nav.closed_map);
+	nav.closed_map = NULL;
 	for (index = 0; index < NAV_REACH_CACHE; index++)
 	{
 		if (nav.reach[index].bits)
@@ -429,6 +446,16 @@ static boolean nav_begin(void)
 	nav.region = (long *)malloc(sizeof(long) * (size_t)nav.surface_count);
 	nav.parent = (long *)malloc(sizeof(long) * (size_t)nav.surface_count);
 	nav.ramp = (byte *)nav_zeroed((size_t)nav.surface_count, 1);
+	/* port: (the surfaces closed to the regions: bots.c's doors) */
+	if (nav.closed_count)
+	{
+		nav.closed_map = (byte *)nav_zeroed((size_t)nav.surface_count, 1);
+		for (index = 0; nav.closed_map && index < nav.closed_count; index++)
+		{
+			if (nav.closed[index] >= 0 && nav.closed[index] < nav.surface_count)
+				nav.closed_map[nav.closed[index]] = 1;
+		}
+	}
 	/* (the grid's and the jumps' memory taken as their steps begin, each a
 	tick of its own: all at once was the making's longest tick) */
 	if (!nav.region || !nav.parent || !nav.ramp)
@@ -484,7 +511,7 @@ static boolean nav_ramp_surface(struct collision_bsp const *bsp, long surface_in
 	long count, index, previous;
 	real length;
 
-	if (surface_index < 0 || surface_index >= nav.surface_count || nav_walkable(surface_index))
+	if (surface_index < 0 || surface_index >= nav.surface_count || nav_walkable(surface_index) || nav_closed(surface_index))
 		return FALSE;
 	count = nav_corners(bsp, surface_index, corners, NULL);
 	if (count < 3)
@@ -509,7 +536,7 @@ under a wall, which joined rooms the wall parts - Chiron TL34's) */
 static boolean nav_standable(long surface_index)
 {
 	return surface_index >= 0 && surface_index < nav.surface_count && nav.ramp[surface_index] != 2 &&
-		(nav.ramp[surface_index] == 1 || nav_walkable(surface_index));
+		!nav_closed(surface_index) && (nav.ramp[surface_index] == 1 || nav_walkable(surface_index));
 }
 
 #define NAV_ROOFS_A_TICK 16
@@ -1301,11 +1328,58 @@ struct bots_nav_hop *bots_nav_hop_get(long hop_index)
 	return hop_index >= 0 && hop_index < nav.hop_count ? &nav.hops[hop_index] : NULL;
 }
 
+/* (a route through closed doors asked: bots_nav_route_closed) */
+static boolean nav_through_closed;
+
 boolean bots_nav_hop_usable(long hop_index, long now)
 {
 	struct bots_nav_hop const *hop = bots_nav_hop_get(hop_index);
 
-	return hop && now >= hop->rest_until_tick && !(hop->failures >= 3 && !hop->successes);
+	return hop && now >= hop->rest_until_tick && !(hop->failures >= 3 && !hop->successes) &&
+		(!hop->closed || nav_through_closed);
+}
+
+boolean bots_nav_close_surface(long surface_index)
+{
+	if (nav.phase != _nav_phase_idle || nav.closed_count >= NAV_MAXIMUM_CLOSED || surface_index < 0)
+		return FALSE;
+	nav.closed[nav.closed_count++] = surface_index;
+	return TRUE;
+}
+
+long bots_nav_add_door(long door_index, real_point3d const *entrance, long entrance_surface_index,
+	real_point3d const *edge, real_point3d const *exit, long exit_surface_index)
+{
+	struct bots_nav_hop *hop;
+
+	if (nav.hop_count >= BOTS_NAV_MAXIMUM_HOPS || entrance_surface_index == NONE || exit_surface_index == NONE ||
+		!nav.region)
+	{
+		return NONE;
+	}
+	hop = &nav.hops[nav.hop_count++];
+	csmemset(hop, 0, sizeof(*hop));
+	hop->kind = _bots_hop_door;
+	hop->teleporter_index = door_index;
+	hop->entrance = *entrance;
+	hop->entrance_surface_index = entrance_surface_index;
+	hop->exit = *exit;
+	hop->exit_surface_index = exit_surface_index;
+	hop->edge = *edge;
+	hop->cost = nav_distance3d(entrance, exit);
+	nav_index_hops();
+	return nav.hop_count - 1;
+}
+
+void bots_nav_hop_set_closed(long hop_index, boolean closed)
+{
+	struct bots_nav_hop *hop = bots_nav_hop_get(hop_index);
+
+	if (hop && hop->closed != closed)
+	{
+		hop->closed = closed;
+		nav.hop_generation++;
+	}
 }
 
 void bots_nav_hop_result(long hop_index, boolean success, long now)
@@ -1336,7 +1410,7 @@ long bots_nav_next_jump_from(long region, long *cursor)
 	{
 		long hop_index = nav.hop_order[nav.region_first_hop[region] + (*cursor)++];
 
-		if (nav.hops[hop_index].kind >= _bots_hop_jump_up)
+		if (nav.hops[hop_index].kind >= _bots_hop_jump_up && nav.hops[hop_index].kind <= _bots_hop_gap)
 			return hop_index;
 	}
 	return NONE;
@@ -1390,18 +1464,43 @@ static struct nav_heap_item nav_heap_pop(struct nav_heap_item *heap, long *count
 	return top;
 }
 
+static long nav_route(long start_surface_index, real_point3d const *start, long goal_surface_index,
+	real_point3d const *goal, long now, real *cost, long *door_hop);
+
 long bots_nav_route(long start_surface_index, real_point3d const *start, long goal_surface_index,
 	real_point3d const *goal, long now, real *cost)
+{
+	return nav_route(start_surface_index, start, goal_surface_index, goal, now, cost, NULL);
+}
+
+long bots_nav_route_closed(long start_surface_index, real_point3d const *start, long goal_surface_index,
+	real_point3d const *goal, long now, long *door_hop)
+{
+	long hop_index;
+
+	nav_through_closed = TRUE;
+	hop_index = nav_route(start_surface_index, start, goal_surface_index, goal, now, NULL, door_hop);
+	nav_through_closed = FALSE;
+	return hop_index;
+}
+
+/* the way (port: and the first closed door on it, *door_hop: NONE for
+none) */
+static long nav_route(long start_surface_index, real_point3d const *start, long goal_surface_index,
+	real_point3d const *goal, long now, real *cost, long *door_hop)
 {
 	/* (each hop, and the goal, pushed at most a few times) */
 	static struct nav_heap_item heap[BOTS_NAV_MAXIMUM_HOPS * 4 + 8];
 	real arrive[BOTS_NAV_MAXIMUM_HOPS];
 	long first[BOTS_NAV_MAXIMUM_HOPS];
+	static long first_door[BOTS_NAV_MAXIMUM_HOPS];
 	long heap_count = 0, index;
 	long start_region = bots_nav_region(start_surface_index), goal_region = bots_nav_region(goal_surface_index);
 	real best = REAL_MAX;
 	long best_first = BOTS_NAV_NO_WAY;
 
+	if (door_hop)
+		*door_hop = NONE;
 	if (start_region == NONE || goal_region == NONE || start_region == goal_region || !nav.hops_indexed ||
 		!nav.region_first_hop)
 	{
@@ -1425,6 +1524,7 @@ long bots_nav_route(long start_surface_index, real_point3d const *start, long go
 		{
 			arrive[hop_index] = key;
 			first[hop_index] = hop_index;
+			first_door[hop_index] = nav.hops[hop_index].closed ? hop_index : NONE;
 			nav_heap_push(heap, &heap_count, key, hop_index);
 		}
 	}
@@ -1440,6 +1540,8 @@ long bots_nav_route(long start_surface_index, real_point3d const *start, long go
 		{
 			best = item.key;
 			best_first = first[-item.hop - 1];
+			if (door_hop)
+				*door_hop = first_door[-item.hop - 1];
 			break;
 		}
 		if (item.key > arrive[item.hop])
@@ -1465,6 +1567,8 @@ long bots_nav_route(long start_surface_index, real_point3d const *start, long go
 			{
 				arrive[hop_index] = key;
 				first[hop_index] = first[item.hop];
+				first_door[hop_index] = first_door[item.hop] != NONE ? first_door[item.hop] :
+					nav.hops[hop_index].closed ? hop_index : NONE;
 				nav_heap_push(heap, &heap_count, key, hop_index);
 			}
 		}
@@ -1556,10 +1660,11 @@ void bots_nav_report(long now)
 	if (nav.phase != _nav_phase_done)
 		return;
 	platform_log("bots: nav at tick %ld: routes asked %ld, found %ld, none %ld; hops taken/failed: teleporter %ld/%ld, ladder %ld/%ld, "
-		"up %ld/%ld, drop %ld/%ld, gap %ld/%ld", now, nav.routes_asked, nav.routes_found, nav.routes_none,
+		"up %ld/%ld, drop %ld/%ld, gap %ld/%ld, door %ld/%ld", now, nav.routes_asked, nav.routes_found, nav.routes_none,
 		nav.hop_successes[_bots_hop_teleporter], nav.hop_failures[_bots_hop_teleporter],
 		nav.hop_successes[_bots_hop_ladder], nav.hop_failures[_bots_hop_ladder],
 		nav.hop_successes[_bots_hop_jump_up], nav.hop_failures[_bots_hop_jump_up],
 		nav.hop_successes[_bots_hop_drop], nav.hop_failures[_bots_hop_drop],
-		nav.hop_successes[_bots_hop_gap], nav.hop_failures[_bots_hop_gap]);
+		nav.hop_successes[_bots_hop_gap], nav.hop_failures[_bots_hop_gap],
+		nav.hop_successes[_bots_hop_door], nav.hop_failures[_bots_hop_door]);
 }
