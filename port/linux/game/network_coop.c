@@ -64,7 +64,8 @@ Elongation, Backwash) runs its map's scripts on the host alone too (game.c):
 Terminal's train, Colossus's recycling cans, Elongation's crates. What they
 make and destroy goes to the clients as co-op's named objects do, with the
 named devices' states (a train's place on its track) at the same pace, every
-OBJECT_NAMES_INTERVAL_TICKS, so a late joiner has them within a second.
+OBJECT_NAMES_INTERVAL_TICKS, so a late joiner has them within a second
+(the props' places: ragdolls_props.c, by name; the weather: h2_scripts.c).
 Never in crossplay: a Halo 2 level is this build's alone.
 
 Objects (scenery and devices) that aren't synced by network_objects.c are
@@ -124,6 +125,7 @@ index and tag, since the map placed them at the same index everywhere.
 #include "network_coop.h"
 #include "network_distributed.h"
 #include "network_wire.h"
+#include "h2_scripts.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1784,6 +1786,59 @@ static void host_send_named_devices(
 	host_object_sends.device_state_count = 0;
 }
 
+/* ---------- a Halo 2 level's scripted weather (h2_scripts.c): the host's
+when its scripts change it and every second, for a client that joined
+since or missed it */
+
+struct distributed_map_weather_message
+{
+	struct distributed_message_header header;
+	struct h2_scripts_weather weather;
+};
+
+static long host_sent_weather_changes = NONE;
+
+static void host_send_map_weather(
+	void)
+{
+	struct distributed_map_weather_message message;
+	long changes;
+
+	csmemset(&message.weather, 0, sizeof(message.weather));
+	if (!h2_scripts_weather_get(&message.weather, &changes))
+	{
+		host_sent_weather_changes = NONE;
+		return;
+	}
+	if (changes == host_sent_weather_changes && !host_resend.joined && game_time_get() % TICKS_PER_SECOND != 0)
+		return;
+	host_sent_weather_changes = changes;
+	send_to_clients(&message, _distributed_message_map_weather, 1, sizeof(message.weather));
+}
+
+word network_coop_map_weather_entry_size(
+	void)
+{
+	return sizeof(struct h2_scripts_weather);
+}
+
+void network_coop_handle_map_weather(
+	void const *entries)
+{
+	struct h2_scripts_weather weather;
+
+	if (!coop_client() && !scripted_client())
+		return;
+	csmemcpy(&weather, entries, sizeof(weather));
+	if (!distributed_real_valid(weather.on) || !distributed_real_valid(weather.on_target) ||
+		!distributed_real_valid(weather.intensity) || !distributed_real_valid(weather.intensity_target) ||
+		weather.on_ticks < 0 || weather.intensity_ticks < 0)
+	{
+		return;
+	}
+	h2_scripts_weather_set(&weather);
+}
+
 static void skip_vote_clear(
 	void)
 {
@@ -3312,6 +3367,7 @@ void network_coop_host_tick(
 			COOP_DETAIL("coop:resend", host_resend_update());
 			if (host_resend.joined || game_time_get() % OBJECT_NAMES_INTERVAL_TICKS == 0)
 				COOP_DETAIL("coop:names", host_send_object_names(); host_send_named_devices());
+			COOP_DETAIL("coop:weather", host_send_map_weather());
 		}
 		return;
 	}
@@ -3327,6 +3383,7 @@ void network_coop_host_tick(
 	if (host_resend.joined || game_time_get() % OBJECT_NAMES_INTERVAL_TICKS == 0)
 		COOP_DETAIL("coop:names", host_send_object_names());
 	COOP_DETAIL("coop:rest", host_send_screen_effect();
+		host_send_map_weather();
 		host_send_attachments();
 		host_send_looping_sounds();
 		host_send_hud_state();

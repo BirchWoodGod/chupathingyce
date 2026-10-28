@@ -1900,6 +1900,124 @@ H2_ALIGN static void kill_volume_evaluate(short function_index, long thread_inde
 	hs_return(thread_index, 0);
 }
 
+/* ---------- the weather (weather_start, weather_stop,
+weather_change_intensity: Backwash's rain)
+
+How much of the level's weather (its BSP's weather particle systems,
+h2_effects.c) falls: on (0..1, weather_start / weather_stop) times its
+intensity (weather_change_intensity), each eased over the seconds the
+script gives. A level whose scripts never touch it keeps all of it, as
+before. The scripts run on the machine that runs the game; its clients are
+sent the state (network_coop.c, h2_scripts_weather_get / _set) */
+
+struct h2_weather_change
+{
+	real from;
+	real to;
+	long start_time;
+	long ticks;
+};
+
+static struct
+{
+	boolean scripted;
+	long changes;
+	struct h2_weather_change on;
+	struct h2_weather_change intensity;
+} h2_weather;
+
+static real weather_change_value(struct h2_weather_change const *change, long now)
+{
+	if (change->ticks <= 0 || now >= change->start_time + change->ticks)
+		return change->to;
+	if (now <= change->start_time)
+		return change->from;
+	return change->from + (change->to - change->from) * (real)(now - change->start_time) / (real)change->ticks;
+}
+
+static void weather_change_begin(struct h2_weather_change *change, real to, real seconds, long now)
+{
+	change->from = weather_change_value(change, now);
+	change->to = PIN(to, 0.0f, 1.0f);
+	change->start_time = now;
+	change->ticks = seconds > 0.0f && seconds < 3600.0f ? (long)(seconds * (real)TICKS_PER_SECOND + 0.5f) : 0;
+}
+
+static void weather_reset(void)
+{
+	memset(&h2_weather, 0, sizeof(h2_weather));
+	h2_weather.on.from = h2_weather.on.to = 1.0f;
+	h2_weather.intensity.from = h2_weather.intensity.to = 1.0f;
+}
+
+/* weather_start (seconds), weather_stop (seconds), weather_change_intensity
+(seconds, intensity) */
+H2_ALIGN static void weather_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	long now = game_time_get();
+
+	if (!a)
+		return;
+	if (function && !strcmp(function->name, "weather_change_intensity"))
+		weather_change_begin(&h2_weather.intensity, argument_real(a, 1), argument_real(a, 0), now);
+	else if (function)
+		weather_change_begin(&h2_weather.on, !strcmp(function->name, "weather_start") ? 1.0f : 0.0f, argument_real(a, 0), now);
+	h2_weather.scripted = TRUE;
+	h2_weather.changes++;
+	platform_log("h2 scripts: tick %ld %s: weather on %.2f to %.2f, intensity %.2f to %.2f, over %ld and %ld ticks", now,
+		function ? function->name : "weather", (double)h2_weather.on.from, (double)h2_weather.on.to,
+		(double)h2_weather.intensity.from, (double)h2_weather.intensity.to, h2_weather.on.ticks, h2_weather.intensity.ticks);
+	hs_return(thread_index, 0);
+}
+
+real h2_scripts_weather_scale(void)
+{
+	long now;
+
+	if (!h2_weather.scripted || !h2_rules_level())
+		return 1.0f;
+	now = game_time_get();
+	return weather_change_value(&h2_weather.on, now) * weather_change_value(&h2_weather.intensity, now);
+}
+
+boolean h2_scripts_weather_get(struct h2_scripts_weather *weather, long *changes)
+{
+	long now = game_time_get();
+	long left;
+
+	if (!h2_weather.scripted || !h2_rules_level())
+		return FALSE;
+	weather->on = weather_change_value(&h2_weather.on, now);
+	weather->on_target = h2_weather.on.to;
+	left = h2_weather.on.start_time + h2_weather.on.ticks - now;
+	weather->on_ticks = (short)PIN(left, 0, SHORT_MAX);
+	weather->intensity = weather_change_value(&h2_weather.intensity, now);
+	weather->intensity_target = h2_weather.intensity.to;
+	left = h2_weather.intensity.start_time + h2_weather.intensity.ticks - now;
+	weather->intensity_ticks = (short)PIN(left, 0, SHORT_MAX);
+	*changes = h2_weather.changes;
+	return TRUE;
+}
+
+void h2_scripts_weather_set(struct h2_scripts_weather const *weather)
+{
+	long now = game_time_get();
+
+	if (!h2_rules_level())
+		return;
+	h2_weather.scripted = TRUE;
+	h2_weather.on.from = PIN(weather->on, 0.0f, 1.0f);
+	h2_weather.on.to = PIN(weather->on_target, 0.0f, 1.0f);
+	h2_weather.on.start_time = now;
+	h2_weather.on.ticks = PIN(weather->on_ticks, 0, SHORT_MAX);
+	h2_weather.intensity.from = PIN(weather->intensity, 0.0f, 1.0f);
+	h2_weather.intensity.to = PIN(weather->intensity_target, 0.0f, 1.0f);
+	h2_weather.intensity.start_time = now;
+	h2_weather.intensity.ticks = PIN(weather->intensity_ticks, 0, SHORT_MAX);
+}
+
 /* hud_cinematic_fade (opacity, seconds): this engine's HUD shown or not
 (it has no opacity) once the fade is half done */
 H2_ALIGN static void hud_cinematic_fade_evaluate(short function_index, long thread_index, boolean initialize)
@@ -2650,6 +2768,9 @@ static struct native_function const native_functions[] =
 	{ "cinematic_lighting_set_ambient_light", _hs_type_void, cinematic_lighting_evaluate, 3, { _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "objects_attach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
 	{ "objects_detach", _hs_type_void, objects_attach_evaluate, NONE, { 0 } },
+	{ "weather_start", _hs_type_void, weather_evaluate, 1, { _hs_type_real } },
+	{ "weather_stop", _hs_type_void, weather_evaluate, 1, { _hs_type_real } },
+	{ "weather_change_intensity", _hs_type_void, weather_evaluate, 2, { _hs_type_real, _hs_type_real } },
 	{ "kill_volume_enable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
 	{ "kill_volume_disable", _hs_type_void, kill_volume_evaluate, 1, { _hs_type_trigger_volume } },
 	{ "hud_set_training_text", _hs_type_void, text_evaluate, 1, { _hs_type_string } },
@@ -2729,9 +2850,10 @@ static char const *const no_op_prefixes[] =
 	"loading_screen_fade_to_white", "texture_camera_", "cinematic_enable_ambience_details", "object_type_predict_high",
 	/* (debug: Halo 2's release builds draw no time code) */
 	"time_code_",
-	/* (weather, flocks, training hints, movies and the outro: none here;
-	the warthog's chaingun light, a debug drop, screen interpolators) */
-	"weather_", "flock_", "player_training_activate_", "cinematic_start_movie", "cinematic_outro_start",
+	/* (flocks, training hints, movies and the outro: none here; the
+	warthog's chaingun light, a debug drop, screen interpolators. The
+	weather is this file's: weather_evaluate) */
+	"flock_", "player_training_activate_", "cinematic_start_movie", "cinematic_outro_start",
 	"cinematic_set_far_clip_distance", "weapon_enable_warthog_chaingun_light", "drop",
 	"game_can_use_flashlights",
 };
@@ -3100,6 +3222,7 @@ boolean h2_scripts_postprocess(
 	h2_scripts_globals.cinematic_lit_count = 0;
 	h2_scripts_globals.kill_volume_count = 0;
 	h2_scripts_globals.kills = 0;
+	weather_reset();
 	h2_scripts_globals.variable_count = 0;
 	h2_scripts_object_function_slots_clear();
 	h2_scripts_globals.effect_count = 0;
