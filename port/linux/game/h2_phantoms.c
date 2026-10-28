@@ -27,7 +27,12 @@ as ever: the rider rises at direction acc less gravity.
 
 The phantoms are read from the level's Halo 2 map when it loads (the
 scenario's scenery, crates and machines palettes); the objects are those the
-level builder named h2\objects\<the Halo 2 tag's name>.
+level builder named h2\objects\<the Halo 2 tag's name>, and where the level
+has none (an object of no model drawn, which the builder leaves out: most of
+the MP maps' lifts are such invisible crates) the scenario's placement of it
+is a fixed volume. The shapes are pills, boxes and polyhedra (convex, their
+planes: Lockout's, Warlock's and Desolation's lifts, Relic's tower); a
+biped is in one when its middle or its feet are.
 
 HALO_H2_PHANTOM_LOG=1 logs the phantoms found and each object entering one;
 =2 also every tick of an object in one. HALO_H2_PHANTOMS=0 turns them off.
@@ -65,7 +70,13 @@ enum
 	PHANTOM_KINDS_MAXIMUM = 16,
 	PHANTOM_TYPES_MAXIMUM = 8,
 	PHANTOM_SHAPES_MAXIMUM = 8,
+	/* (a kind's polyhedra's planes, all of them: a phantom's are among
+	every polyhedron's, in turn) */
+	PHANTOM_PLANES_MAXIMUM = 256,
 	PHANTOM_OBJECTS_MAXIMUM = 32,
+	/* the scenario's placements of the kinds (those the level has no
+	object for kept: static_frames) */
+	PHANTOM_PLACEMENTS_MAXIMUM = 32,
 	/* who is in one, remembered for the log */
 	PHANTOM_RIDERS_MAXIMUM = 64
 };
@@ -82,7 +93,10 @@ at 4, the marker's name at 8, the alignment marker's at 0x0C, hooke's law
 0x28/0x2C, direction 0x30/0x34), materials at 0x40 (0x0C each: name, the
 global material's, the phantom type 8), spheres 0x48, pills 0x58 (0x60
 each: name, material 4, bottom 0x40, radius 0x4C, top 0x50), boxes 0x60;
-a render model's marker groups at 0x58 (0x0C each: name, markers at 4 -
+polyhedra 0x70 (0x120 each: name, material 4, the
+box around it - half extents 0x40, middle 0x50 -, its planes' count 0x110)
+and their planes 0x80 (0x10 each: i j k d, inside where i j k . p + d is
+not above 0; each polyhedron's in turn); a render model's marker groups at 0x58 (0x0C each: name, markers at 4 -
 0x24 each: region, permutation, node, translation 4, rotation 0x10)) */
 #define H2_PHMO_PHANTOM_TYPES 0x28
 #define H2_PHMO_PHANTOM_TYPE_SIZE 0x68
@@ -93,6 +107,9 @@ a render model's marker groups at 0x58 (0x0C each: name, markers at 4 -
 #define H2_PHMO_PILL_SIZE 0x60
 #define H2_PHMO_BOXES 0x60
 #define H2_PHMO_BOX_SIZE 0xB0
+#define H2_PHMO_POLYHEDRA 0x70
+#define H2_PHMO_POLYHEDRON_SIZE 0x120
+#define H2_PHMO_POLYHEDRON_PLANES 0x80
 #define H2_RENDER_MODEL_MARKER_GROUPS 0x58
 /* (a phantom type's flags: what it leaves alone, and gravity) */
 enum
@@ -108,8 +125,10 @@ enum
 	_h2_phantom_ignores_dead_bipeds_bit = 27
 };
 
-/* (the scenario's palettes, 0x28 each: scenery, crates, machines) */
+/* (the scenario's palettes, 0x28 each: scenery, crates, machines; and
+their placements: the block, the size of one) */
 static unsigned long const h2_scenario_palettes[] = { 0x58, 0x330, 0xB0 };
+static unsigned long const h2_scenario_placements[][2] = { { 0x50, 0x5C }, { 0x328, 0x4C }, { 0xA8, 0x48 } };
 
 /* ---------- structures */
 
@@ -129,10 +148,14 @@ struct phantom_type
 };
 
 /* a phantom shape, in the object's space: a pill (a capsule, bottom to
-top, radius) or a box (its middle, its axes, its half extents) */
+top, radius), a box (its middle, its axes, its half extents) or a
+polyhedron (its planes, the kind's from plane_first: Lockout's, Warlock's,
+Desolation's and Colossus's lifts, Relic's tower) */
 struct phantom_shape
 {
 	boolean box;
+	boolean polyhedron;
+	short plane_first, plane_count;
 	real_point3d bottom, top;
 	real radius;
 	real_point3d middle;
@@ -148,6 +171,20 @@ struct phantom_kind
 	short shape_count;
 	struct phantom_type types[PHANTOM_TYPES_MAXIMUM];
 	struct phantom_shape shapes[PHANTOM_SHAPES_MAXIMUM];
+	short plane_count;
+	real planes[PHANTOM_PLANES_MAXIMUM][4];
+};
+
+/* where a phantom's object is: its place, its axes and scale, and the
+sphere around it (a level object's, or a placement's the level has no
+object for) */
+struct phantom_frame
+{
+	real_point3d position;
+	real_vector3d forward, up;
+	real scale;
+	real_point3d middle;
+	real radius;
 };
 
 static struct
@@ -160,6 +197,16 @@ static struct
 	long objects[PHANTOM_OBJECTS_MAXIMUM];
 	short object_kinds[PHANTOM_OBJECTS_MAXIMUM];
 	long objects_found_at;
+	/* the scenario's placements of the kinds; those the level has no
+	object of the kind at (found with the objects) pushed as fixed volumes:
+	a crate or machine of no model drawn the level builder leaves out -
+	Warlock's, Foundation's, Tombstone's and Backwash's lifts, Coagulation's
+	powerhaus, Gemini's jump pad, Elongation's cushions (h2_level.c's
+	object_for) */
+	short placement_count;
+	short placement_kinds[PHANTOM_PLACEMENTS_MAXIMUM];
+	struct phantom_frame placements[PHANTOM_PLACEMENTS_MAXIMUM];
+	boolean placement_static[PHANTOM_PLACEMENTS_MAXIMUM];
 	/* (the log) who was in one last tick */
 	short rider_count;
 	long riders[PHANTOM_RIDERS_MAXIMUM];
@@ -245,7 +292,7 @@ static boolean h2_phantoms_marker(struct h2_cache *cache, unsigned long render_m
 	return FALSE;
 }
 
-static void h2_phantoms_kind_read(struct h2_cache *cache, long tag)
+static short h2_phantoms_kind_read(struct h2_cache *cache, long tag)
 {
 	struct h2_cache_tag object, model, physics, render;
 	char const *name = h2_cache_tag_name(cache, tag);
@@ -262,12 +309,12 @@ static void h2_phantoms_kind_read(struct h2_cache *cache, long tag)
 		!h2_cache_block(cache, physics.address + H2_PHMO_PHANTOM_TYPES, H2_PHMO_PHANTOM_TYPE_SIZE, &type_count, &types) ||
 		type_count < 1)
 	{
-		return;
+		return NONE;
 	}
 	for (kind_index = 0; kind_index < h2_phantoms.kind_count; kind_index++)
 	{
 		if (!strcmp(h2_phantoms.kinds[kind_index].name, slash ? slash + 1 : name))
-			return;
+			return kind_index;
 	}
 	kind = &h2_phantoms.kinds[h2_phantoms.kind_count];
 	memset(kind, 0, sizeof(*kind));
@@ -351,6 +398,53 @@ static void h2_phantoms_kind_read(struct h2_cache *cache, long tag)
 			kind->shape_count++;
 		}
 	}
+	/* (and polyhedra: their planes, each polyhedron's after the one
+	before's) */
+	if (h2_cache_block(cache, physics.address + H2_PHMO_POLYHEDRA, H2_PHMO_POLYHEDRON_SIZE, &pill_count, &pills))
+	{
+		unsigned long planes;
+		long plane_total = 0, plane_at = 0;
+
+		h2_cache_block(cache, physics.address + H2_PHMO_POLYHEDRON_PLANES, 0x10, &plane_total, &planes);
+		for (k = 0; k < pill_count; k++)
+		{
+			unsigned long polyhedron = pills + H2_PHMO_POLYHEDRON_SIZE * k;
+			short material = h2_phantoms_read_short(cache, polyhedron + 4);
+			short type = material >= 0 && material < material_count ?
+				h2_phantoms_read_short(cache, materials + H2_PHMO_MATERIAL_SIZE * material + 8) : NONE;
+			long plane_count = (long)h2_cache_read32(cache, polyhedron + 0x110);
+			struct phantom_shape *shape = &kind->shapes[kind->shape_count];
+			long n;
+
+			if (plane_count < 0 || plane_at + plane_count > plane_total)
+				break;
+			plane_at += plane_count;
+			if (type < 0 || type >= kind->type_count || kind->shape_count >= PHANTOM_SHAPES_MAXIMUM ||
+				plane_count < 4 || kind->plane_count + plane_count > PHANTOM_PLANES_MAXIMUM)
+			{
+				if (type >= 0 && type < kind->type_count)
+					platform_log("h2 phantoms: %s polyhedron %ld (%ld planes) left out", kind->name, k, plane_count);
+				continue;
+			}
+			memset(shape, 0, sizeof(*shape));
+			shape->polyhedron = TRUE;
+			shape->type = type;
+			h2_phantoms_read_point(cache, polyhedron + 0x50, &shape->middle);
+			for (n = 0; n < 3; n++)
+				shape->half_extents[n] = h2_phantoms_read_real(cache, polyhedron + 0x40 + 4 * n);
+			shape->plane_first = kind->plane_count;
+			shape->plane_count = (short)plane_count;
+			for (n = 0; n < plane_count; n++)
+			{
+				short c;
+
+				for (c = 0; c < 4; c++)
+					kind->planes[kind->plane_count][c] = h2_phantoms_read_real(cache, planes + 0x10 * (plane_at - plane_count + n) + 4 * c);
+				kind->plane_count++;
+			}
+			kind->shape_count++;
+		}
+	}
 	{
 		long sphere_count = 0, box_count = 0;
 		unsigned long elements;
@@ -364,7 +458,7 @@ static void h2_phantoms_kind_read(struct h2_cache *cache, long tag)
 			h2_phantoms_dump(cache, h2_cache_read32(cache, physics.address + H2_PHMO_SPHERES + 4), 0x80, "spheres");
 	}
 	if (!kind->shape_count)
-		return;
+		return NONE;
 	h2_phantoms.kind_count++;
 	if (h2_phantoms_log_level())
 	{
@@ -385,7 +479,13 @@ static void h2_phantoms_kind_read(struct h2_cache *cache, long tag)
 		{
 			struct phantom_shape const *shape = &kind->shapes[k];
 
-			if (shape->box)
+			if (shape->polyhedron)
+			{
+				platform_log("h2 phantoms: %s shape %ld (type %d): polyhedron of %d planes around %.2f %.2f %.2f, half %.2f %.2f %.2f",
+					kind->name, k, (int)shape->type, (int)shape->plane_count, (double)shape->middle.x, (double)shape->middle.y,
+					(double)shape->middle.z, (double)shape->half_extents[0], (double)shape->half_extents[1], (double)shape->half_extents[2]);
+			}
+			else if (shape->box)
 			{
 				platform_log("h2 phantoms: %s shape %ld (type %d): box at %.2f %.2f %.2f, half %.2f %.2f %.2f", kind->name, k,
 					(int)shape->type, (double)shape->middle.x, (double)shape->middle.y, (double)shape->middle.z,
@@ -399,6 +499,34 @@ static void h2_phantoms_kind_read(struct h2_cache *cache, long tag)
 			}
 		}
 	}
+	return (short)(h2_phantoms.kind_count - 1);
+}
+
+/* how far from its object's origin a kind's shapes reach */
+static real h2_phantoms_kind_reach(struct phantom_kind const *kind)
+{
+	real reach = 0.f;
+	short s;
+
+	for (s = 0; s < kind->shape_count; s++)
+	{
+		struct phantom_shape const *shape = &kind->shapes[s];
+		real r;
+
+		if (shape->box || shape->polyhedron)
+		{
+			r = sqrtf(shape->middle.x * shape->middle.x + shape->middle.y * shape->middle.y + shape->middle.z * shape->middle.z) +
+				sqrtf(shape->half_extents[0] * shape->half_extents[0] + shape->half_extents[1] * shape->half_extents[1] +
+				shape->half_extents[2] * shape->half_extents[2]);
+		}
+		else
+		{
+			r = shape->radius + MAX(sqrtf(shape->bottom.x * shape->bottom.x + shape->bottom.y * shape->bottom.y + shape->bottom.z * shape->bottom.z),
+				sqrtf(shape->top.x * shape->top.x + shape->top.y * shape->top.y + shape->top.z * shape->top.z));
+		}
+		reach = MAX(reach, r);
+	}
+	return reach;
 }
 
 /* the level's objects of the phantoms' kinds (h2\objects\<kind>) */
@@ -433,25 +561,62 @@ static void h2_phantoms_objects_find(void)
 			}
 		}
 	}
+	/* (each placement the level has no object of its kind at: a fixed
+	volume there) */
+	{
+		short p;
+
+		for (p = 0; p < h2_phantoms.placement_count; p++)
+		{
+			boolean covered = FALSE;
+			short o;
+
+			for (o = 0; o < h2_phantoms.object_count && !covered; o++)
+			{
+				struct object_datum const *owner = object_try_and_get(h2_phantoms.objects[o]);
+
+				covered = owner && h2_phantoms.object_kinds[o] == h2_phantoms.placement_kinds[p] &&
+					distance3d(&owner->object.position, &h2_phantoms.placements[p].position) < 1.f;
+			}
+			if (h2_phantoms_log_level() && h2_phantoms.placement_static[p] != !covered)
+			{
+				platform_log("h2 phantoms: %s placed at %.2f %.2f %.2f: %s", h2_phantoms.kinds[h2_phantoms.placement_kinds[p]].name,
+					(double)h2_phantoms.placements[p].position.x, (double)h2_phantoms.placements[p].position.y,
+					(double)h2_phantoms.placements[p].position.z, covered ? "its object's" : "no object, a fixed volume");
+			}
+			h2_phantoms.placement_static[p] = !covered;
+		}
+	}
+}
+
+/* a level object's frame */
+static void h2_phantoms_object_frame(struct object_datum const *object, struct phantom_frame *frame)
+{
+	frame->position = object->object.position;
+	frame->forward = object->object.forward;
+	frame->up = object->object.up;
+	frame->scale = object->object.scale > 0.001f ? object->object.scale : 1.f;
+	frame->middle = object->object.bounding_sphere_center;
+	frame->radius = object->object.bounding_sphere_radius;
 }
 
 /* a point of the object's space in the world (and a direction) */
-static void h2_phantoms_to_world(struct object_datum const *object, real_point3d const *local, real_point3d *world)
+static void h2_phantoms_to_world(struct phantom_frame const *frame, real_point3d const *local, real_point3d *world)
 {
 	real_vector3d left;
-	real scale = object->object.scale > 0.001f ? object->object.scale : 1.f;
-	real_vector3d const *f = &object->object.forward, *u = &object->object.up;
+	real scale = frame->scale;
+	real_vector3d const *f = &frame->forward, *u = &frame->up;
 
 	cross_product3d(u, f, &left);
-	world->x = object->object.position.x + scale * (f->i * local->x + left.i * local->y + u->i * local->z);
-	world->y = object->object.position.y + scale * (f->j * local->x + left.j * local->y + u->j * local->z);
-	world->z = object->object.position.z + scale * (f->k * local->x + left.k * local->y + u->k * local->z);
+	world->x = frame->position.x + scale * (f->i * local->x + left.i * local->y + u->i * local->z);
+	world->y = frame->position.y + scale * (f->j * local->x + left.j * local->y + u->j * local->z);
+	world->z = frame->position.z + scale * (f->k * local->x + left.k * local->y + u->k * local->z);
 }
 
-static void h2_phantoms_direction_to_world(struct object_datum const *object, real_vector3d const *local, real_vector3d *world)
+static void h2_phantoms_direction_to_world(struct phantom_frame const *frame, real_vector3d const *local, real_vector3d *world)
 {
 	real_vector3d left;
-	real_vector3d const *f = &object->object.forward, *u = &object->object.up;
+	real_vector3d const *f = &frame->forward, *u = &frame->up;
 
 	cross_product3d(u, f, &left);
 	world->i = f->i * local->i + left.i * local->j + u->i * local->k;
@@ -540,6 +705,64 @@ static boolean h2_phantoms_ignores(unsigned long flags, struct object_datum cons
 	return FALSE;
 }
 
+/* whether point is in a shape of a kind (its object's frame), or no
+further out than reach */
+static boolean h2_phantoms_shape_contains(struct phantom_kind const *kind, struct phantom_shape const *shape,
+	struct phantom_frame const *owner, real_point3d const *point, real reach)
+{
+	real_point3d bottom, top;
+
+	if (shape->polyhedron)
+	{
+		/* (the point in the object's space, inside each plane
+		or no further out than reach) */
+		real_vector3d to, left;
+		real_point3d local;
+		real scale = owner->scale;
+		short n;
+
+		vector_from_points3d(&owner->position, point, &to);
+		cross_product3d(&owner->up, &owner->forward, &left);
+		local.x = dot_product3d(&to, &owner->forward) / scale;
+		local.y = dot_product3d(&to, &left) / scale;
+		local.z = dot_product3d(&to, &owner->up) / scale;
+		for (n = 0; n < shape->plane_count; n++)
+		{
+			real const *plane = kind->planes[shape->plane_first + n];
+
+			if (plane[0] * local.x + plane[1] * local.y + plane[2] * local.z + plane[3] > reach / scale)
+				break;
+		}
+		if (n < shape->plane_count)
+			return FALSE;
+	}
+	else if (shape->box)
+	{
+		real_point3d box_middle;
+		real_vector3d to, axis;
+		short a;
+		boolean inside = TRUE;
+
+		h2_phantoms_to_world(owner, &shape->middle, &box_middle);
+		vector_from_points3d(&box_middle, point, &to);
+		for (a = 0; a < 3 && inside; a++)
+		{
+			h2_phantoms_direction_to_world(owner, &shape->axes[a], &axis);
+			inside = fabsf(dot_product3d(&to, &axis)) <= shape->half_extents[a] + reach;
+		}
+		if (!inside)
+			return FALSE;
+	}
+	else
+	{
+		h2_phantoms_to_world(owner, &shape->bottom, &bottom);
+		h2_phantoms_to_world(owner, &shape->top, &top);
+		if (h2_phantoms_segment_distance(point, &bottom, &top) > shape->radius + reach)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static boolean h2_phantoms_was_riding(long object_index)
 {
 	short k;
@@ -577,17 +800,61 @@ void h2_phantoms_map_loaded(
 	{
 		for (p = 0; p < (short)NUMBEROF(h2_scenario_palettes); p++)
 		{
-			unsigned long palette;
-			long count = 0, index;
+			unsigned long palette, placements;
+			long count = 0, index, placed = 0;
+			short palette_kinds[256];
 
 			if (!h2_cache_block(cache, scenario.address + h2_scenario_palettes[p], 0x28, &count, &palette))
 				continue;
-			for (index = 0; index < count; index++)
+			for (index = 0; index < count && index < (long)NUMBEROF(palette_kinds); index++)
 			{
 				long tag = h2_cache_reference(cache, palette + 0x28 * index);
 
-				if (tag != NONE)
-					h2_phantoms_kind_read(cache, tag);
+				palette_kinds[index] = tag != NONE ? h2_phantoms_kind_read(cache, tag) : NONE;
+			}
+			/* (and the palette's placements of them: placement flags at 4 -
+			not placed automatically 0, never placed 6 -, position 8,
+			rotation 0x14 (yaw, pitch, roll), scale 0x20) */
+			if (!h2_cache_block(cache, scenario.address + h2_scenario_placements[p][0], h2_scenario_placements[p][1], &placed,
+				&placements))
+			{
+				continue;
+			}
+			for (index = 0; index < placed && h2_phantoms.placement_count < PHANTOM_PLACEMENTS_MAXIMUM; index++)
+			{
+				unsigned long at = placements + h2_scenario_placements[p][1] * index;
+				short entry = h2_phantoms_read_short(cache, at);
+				struct phantom_frame *frame = &h2_phantoms.placements[h2_phantoms.placement_count];
+				real yaw, pitch, roll, scale;
+				real_vector3d left0, up0, left;
+
+				if (entry < 0 || entry >= count || entry >= (short)NUMBEROF(palette_kinds) || palette_kinds[entry] == NONE ||
+					(h2_cache_read32(cache, at + 4) & ((1 << 0) | (1 << 6))))
+				{
+					continue;
+				}
+				h2_phantoms_read_point(cache, at + 8, &frame->position);
+				yaw = h2_phantoms_read_real(cache, at + 0x14);
+				pitch = h2_phantoms_read_real(cache, at + 0x18);
+				roll = h2_phantoms_read_real(cache, at + 0x1C);
+				scale = h2_phantoms_read_real(cache, at + 0x20);
+				frame->scale = scale > 0.001f ? scale : 1.f;
+				frame->forward.i = cosf(yaw) * cosf(pitch);
+				frame->forward.j = sinf(yaw) * cosf(pitch);
+				frame->forward.k = sinf(pitch);
+				left0.i = -sinf(yaw);
+				left0.j = cosf(yaw);
+				left0.k = 0.f;
+				cross_product3d(&frame->forward, &left0, &up0);
+				left.i = cosf(roll) * left0.i + sinf(roll) * up0.i;
+				left.j = cosf(roll) * left0.j + sinf(roll) * up0.j;
+				left.k = cosf(roll) * left0.k + sinf(roll) * up0.k;
+				cross_product3d(&frame->forward, &left, &frame->up);
+				frame->middle = frame->position;
+				frame->radius = frame->scale * h2_phantoms_kind_reach(&h2_phantoms.kinds[palette_kinds[entry]]);
+				h2_phantoms.placement_kinds[h2_phantoms.placement_count] = palette_kinds[entry];
+				h2_phantoms.placement_static[h2_phantoms.placement_count] = FALSE;
+				h2_phantoms.placement_count++;
 			}
 		}
 	}
@@ -618,7 +885,7 @@ void h2_phantoms_tick(
 		boolean vehicle = object->object.type == _object_type_vehicle;
 		boolean biped = object->object.type == _object_type_biped;
 		real reach;
-		real_point3d middle = object->object.bounding_sphere_center;
+		real_point3d middle = object->object.bounding_sphere_center, feet;
 		real_vector3d velocity;
 		boolean in = FALSE, upward, negate_gravity = FALSE;
 
@@ -628,53 +895,56 @@ void h2_phantoms_tick(
 		half its sphere, an item's middle) */
 		reach = biped ? MAX(0.1f, biped_definition_get(object->definition_index)->biped.collision_radius) :
 			vehicle ? MIN(1.f, 0.5f * object->object.bounding_sphere_radius) : 0.05f;
+		feet = object->object.position;
+		feet.z += reach;
 		velocity.i = object->object.translational_velocity.i * TICKS_PER_SECOND;
 		velocity.j = object->object.translational_velocity.j * TICKS_PER_SECOND;
 		velocity.k = object->object.translational_velocity.k * TICKS_PER_SECOND;
-		for (o = 0; o < h2_phantoms.object_count; o++)
+		for (o = 0; o < h2_phantoms.object_count + h2_phantoms.placement_count; o++)
 		{
-			struct object_datum const *owner = object_try_and_get(h2_phantoms.objects[o]);
-			struct phantom_kind const *kind = &h2_phantoms.kinds[h2_phantoms.object_kinds[o]];
+			struct phantom_frame frame;
+			struct phantom_frame const *owner = &frame;
+			struct phantom_kind const *kind;
 			short s;
 
-			if (!owner || distance3d(&owner->object.bounding_sphere_center, &middle) >
-				owner->object.bounding_sphere_radius + object->object.bounding_sphere_radius + 8.f)
+			/* (the level's objects, then the placements none is at) */
+			if (o < h2_phantoms.object_count)
 			{
-				continue;
+				struct object_datum const *owner_object = object_try_and_get(h2_phantoms.objects[o]);
+
+				if (!owner_object)
+					continue;
+				h2_phantoms_object_frame(owner_object, &frame);
+				kind = &h2_phantoms.kinds[h2_phantoms.object_kinds[o]];
 			}
+			else
+			{
+				short p = (short)(o - h2_phantoms.object_count);
+
+				if (!h2_phantoms.placement_static[p])
+					continue;
+				frame = h2_phantoms.placements[p];
+				kind = &h2_phantoms.kinds[h2_phantoms.placement_kinds[p]];
+			}
+			if (distance3d(&owner->middle, &middle) > owner->radius + object->object.bounding_sphere_radius + 8.f)
+				continue;
 			for (s = 0; s < kind->shape_count; s++)
 			{
 				struct phantom_shape const *shape = &kind->shapes[s];
 				struct phantom_type const *type = &kind->types[shape->type];
-				real_point3d bottom, top, marker;
+				real_point3d marker;
 				real_vector3d direction, offset, axis_offset;
 				real along;
 
 				if (h2_phantoms_ignores(type->flags, object))
 					continue;
-				if (shape->box)
+				/* (its middle in the shape, or a biped's feet - the bottom of its
+				capsule: Havok's phantom finds the whole of it, and Gemini's
+				jump pads are lower than a standing player's middle) */
+				if (!h2_phantoms_shape_contains(kind, shape, owner, &middle, reach) &&
+					(!biped || !h2_phantoms_shape_contains(kind, shape, owner, &feet, reach)))
 				{
-					real_point3d box_middle;
-					real_vector3d to, axis;
-					short a;
-					boolean inside = TRUE;
-
-					h2_phantoms_to_world(owner, &shape->middle, &box_middle);
-					vector_from_points3d(&box_middle, &middle, &to);
-					for (a = 0; a < 3 && inside; a++)
-					{
-						h2_phantoms_direction_to_world(owner, &shape->axes[a], &axis);
-						inside = fabsf(dot_product3d(&to, &axis)) <= shape->half_extents[a] + reach;
-					}
-					if (!inside)
-						continue;
-				}
-				else
-				{
-					h2_phantoms_to_world(owner, &shape->bottom, &bottom);
-					h2_phantoms_to_world(owner, &shape->top, &top);
-					if (h2_phantoms_segment_distance(&middle, &bottom, &top) > shape->radius + reach)
-						continue;
+					continue;
 				}
 				in = TRUE;
 				if (type->flags & FLAG(_h2_phantom_negates_gravity_bit))
