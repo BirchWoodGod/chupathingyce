@@ -701,6 +701,30 @@ H2_ALIGN static long h2v_tag_named(struct h2_cache *cache, unsigned long group, 
 	return NONE;
 }
 
+/* the model tag (hlmt) of a piece's render model when it has no hlmt of its
+name (the Spectre's plasma gun: render model "plasma", its model
+"plasma_turret"): the first hlmt whose render model it is, preferring one
+with a collision model */
+H2_ALIGN static long h2v_piece_hlmt(struct h2_cache *cache, char const *render_model)
+{
+	long exact = h2v_tag_named(cache, 'hlmt', render_model), render = h2v_tag_named(cache, 'mode', render_model), i, found = NONE;
+	struct h2_cache_tag c;
+
+	if (exact != NONE)
+		return exact;
+	for (i = 0; render != NONE && i < h2_cache_tag_count(cache); i++)
+	{
+		if (h2_cache_tag_get(cache, i, &c) && c.group_tag == 'hlmt' && h2_cache_reference(cache, c.address + 0x0) == render)
+		{
+			if (h2_cache_reference(cache, c.address + 0x8) != NONE)
+				return i;
+			if (found == NONE)
+				found = i;
+		}
+	}
+	return found;
+}
+
 /* the model's nodes put in the skeleton's order (those it lacks made, with
 the skeleton's defaults and no vertices), its vertices' nodes and markers
 moved with them; FALSE if a node of the model is not the skeleton's.
@@ -1981,8 +2005,60 @@ H2_ALIGN static void h2v_child_parts_read(struct h2_cache *cache, struct h2v_veh
 	long first_count = 0, p;
 
 	v->physics.child_node_count = 0;
+	if (k->own_graph && !getenv("HALO_H2_NO_TURRET_COLLISION"))
+	{
+		/* (its own rig: Halo 2's nodes as they are - the nodes of the model of
+		each piece past the first, not the first's, are its child object's) */
+		for (p = 1; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model; p++)
+		{
+			long hlmt = h2v_piece_hlmt(cache, k->pieces[p].render_model), render = h2v_tag_named(cache, 'mode', k->pieces[p].render_model);
+			long count, node_count, n, e;
+			struct h2_cache_tag t, first_model;
+			unsigned long nodes, first_nodes, info;
+			long first_render = h2v_tag_named(cache, 'mode', k->pieces[0].render_model), first_count = 0;
+
+			if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &t) && h2_cache_block(cache, t.address + 0x60, 0xF8, &count, &info) && count > 0)
+				h2v_damage_seats_read(cache, v, info, TRUE);
+			if (render == NONE || !h2_cache_tag_get(cache, render, &t) || !h2_cache_block(cache, t.address + 0x48, 0x60, &node_count, &nodes))
+				continue;
+			if (first_render != NONE && h2_cache_tag_get(cache, first_render, &first_model))
+				h2_cache_block(cache, first_model.address + 0x48, 0x60, &first_count, &first_nodes);
+			for (n = 0; n < node_count; n++)
+			{
+				char name[64], other[64];
+				long d;
+
+				h2w_name(cache, h2_cache_read32(cache, nodes + 0x60 * (unsigned long)n), name, sizeof(name));
+				for (e = 0; e < first_count; e++)
+				{
+					h2w_name(cache, h2_cache_read32(cache, first_nodes + 0x60 * (unsigned long)e), other, sizeof(other));
+					if (!strcmp(name, other))
+						break;
+				}
+				if (e < first_count)
+					continue;
+				for (d = 0; d < v->physics.child_node_count && strcmp(v->physics.child_nodes[d], name); d++)
+					;
+				if (d == v->physics.child_node_count && d < H2VP_MAXIMUM_CHILD_NODES)
+				{
+					snprintf(v->physics.child_nodes[d], sizeof(v->physics.child_nodes[d]), "%s", name);
+					v->physics.child_node_count++;
+				}
+			}
+		}
+	}
 	if (k->own_graph || !k->names)
+	{
+		long d;
+
+		if (getenv("HALO_H2_DEBUG"))
+		{
+			for (d = 0; d < v->physics.child_node_count; d++)
+				platform_log("h2 vehicles: %s: node '%s' its child object's (damage info flags %lx)", v->name, v->physics.child_nodes[d],
+					v->physics.damage_info_flags);
+		}
 		return;
+	}
 	for (p = 0; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model; p++)
 	{
 		long render = h2v_tag_named(cache, 'mode', k->pieces[p].render_model), node_count, n;
@@ -2016,7 +2092,7 @@ H2_ALIGN static void h2v_child_parts_read(struct h2_cache *cache, struct h2v_veh
 				continue;
 			for (d = 0; d < v->physics.child_node_count && strcmp(v->physics.child_nodes[d], k->names[q].ce); d++)
 				;
-			if (d == v->physics.child_node_count && d < 8)
+			if (d == v->physics.child_node_count && d < H2VP_MAXIMUM_CHILD_NODES)
 			{
 				snprintf(v->physics.child_nodes[d], sizeof(v->physics.child_nodes[d]), "%s", k->names[q].ce);
 				v->physics.child_node_count++;
@@ -3493,7 +3569,7 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 	struct h2_cache *cache = build->cache;
 	struct h2v_kind const *k = &h2v_kinds[v->kind];
 	struct h2_cache_tag t, model;
-	long region_count, node_count = 0, i, n, kept = 0;
+	long region_count, node_count = 0, i, n, kept = 0, source;
 	unsigned long regions, h2_nodes = 0, nodes;
 	boolean has_bsp[H2W_MAXIMUM_NODES];
 	char names[H2W_MAXIMUM_NODES][32];
@@ -3517,6 +3593,11 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 	nodes = region_block(r, root + 0x28C, skeleton_count, 64);
 	if (r->b.failed)
 		return FALSE;
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		for (i = 0; i < skeleton_count; i++)
+			platform_log("h2 vehicles: %s: collision node %ld '%s' parent %d", v->name, i, names[i], (int)parents[i]);
+	}
 	for (i = 0; i < skeleton_count; i++)
 	{
 		unsigned long node = nodes + 64 * (unsigned long)i;
@@ -3532,6 +3613,28 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 		write16(region_at(r, node + 0x24), (unsigned short)(sibling < skeleton_count ? sibling : -1));
 		write16(region_at(r, node + 0x26), (unsigned short)(child < skeleton_count ? child : -1));
 		has_bsp[i] = FALSE;
+	}
+	/* (source 0 the vehicle's own collision model; then - its own rig -
+	each child object's, its turret's: the Wraith's mortar, the Spectre's
+	plasma gun, whose BSPs go on the turret's nodes, which the driver's aim
+	turns, and are the turret's to be hit) */
+	for (source = 0; source < H2V_MAXIMUM_PIECES; source++)
+	{
+	if (source > 0)
+	{
+		long hlmt = k->own_graph && k->pieces[source].render_model && !getenv("HALO_H2_NO_TURRET_COLLISION") ? h2v_piece_hlmt(cache, k->pieces[source].render_model) : NONE;
+		struct h2_cache_tag piece_model;
+		long piece_collision, piece_render;
+
+		if (hlmt == NONE)
+			break;
+		if (!h2_cache_tag_get(cache, hlmt, &piece_model) || (piece_render = h2_cache_reference(cache, piece_model.address + 0x0)) == NONE ||
+			(piece_collision = h2_cache_reference(cache, piece_model.address + 0x8)) == NONE ||
+			!h2_cache_tag_get(cache, piece_collision, &t) || !h2_cache_block(cache, t.address + 0x1C, 0xC, &region_count, &regions) ||
+			!h2_cache_tag_get(cache, piece_render, &model) || !h2_cache_block(cache, model.address + 0x48, 0x60, &node_count, &h2_nodes))
+		{
+			continue;
+		}
 	}
 	for (i = 0; i < region_count; i++)
 	{
@@ -3595,7 +3698,10 @@ H2_ALIGN static boolean h2v_collision_nodes_write(struct build *build, struct re
 			write16(region_at(r, nodes + 64 * (unsigned long)s2 + 0x20), 0);
 			has_bsp[s2] = TRUE;
 			kept++;
+			if (source > 0)
+				platform_log("h2 vehicles: %s: its child object %ld's collision BSP of node '%s' on its node %ld", v->name, source, name, s2);
 		}
+	}
 	}
 	platform_log("h2 vehicles: %s: its collision model's %ld BSPs on its nodes", v->name, kept);
 	return !r->b.failed && kept > 0;

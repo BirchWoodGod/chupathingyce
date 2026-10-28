@@ -5874,6 +5874,19 @@ static void main_test_commands_update(
 
 			h2_vehicle_damage_test_rays(commands[index].command + 6);
 		}
+		/* "@vdrop name projectile forward left height [k]": a projectile made
+		at that place in the k-th vehicle's frame, falling straight down onto
+		it (h2_vehicle_damage.c: the vehicles' parts' hits) */
+		else if (!strncmp(commands[index].command, "@vdrop ", 7))
+		{
+			extern void h2_vehicle_damage_test_drop(char const *name, char const *projectile_name, real forward, real left, real height, long nth);
+			char name[64], projectile_name[64];
+			float forward, left, height;
+			long nth = 0;
+
+			if (sscanf(commands[index].command + 7, "%63s %63s %f %f %f %ld", name, projectile_name, &forward, &left, &height, &nth) >= 5)
+				h2_vehicle_damage_test_drop(name, projectile_name, forward, left, height, nth);
+		}
 		/* "@vorbit name distance yaw pitch [k]": the debug camera on the k-th
 		(0 the first) vehicle whose tag's name has name in it, as @orbit puts
 		it on a player's unit (the vehicles' damage states' pictures) */

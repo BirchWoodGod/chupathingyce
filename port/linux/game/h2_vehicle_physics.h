@@ -16,7 +16,8 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 8UL
+#define H2VP_VERSION 9UL
+#define H2VP_MAXIMUM_CHILD_NODES 16
 
 enum
 {
@@ -130,7 +131,7 @@ struct h2vp_definition
 	h2_vehicle_physics_child_part) */
 	unsigned long damage_info_flags;
 	long child_node_count;
-	char child_nodes[8][32];
+	char child_nodes[H2VP_MAXIMUM_CHILD_NODES][32];
 	long has_death_push;
 	/* the havok vehicle physics (0x2AC) */
 	unsigned long physics_flags;        /* +0 */

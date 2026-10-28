@@ -1515,7 +1515,7 @@ void h2_vehicle_damage_test_projectiles(void)
 /* (main.c's @vray name) rays straight down onto the first vehicle so named
 (its model's frame: from 3 world units over it), a grid of 0.2 over
 forward -2.4..2.4 and left -1.6..1.6: its collision model's footprint, a
-line of the log a row ('#' it, '.' none) */
+line of the log a row ('#' it, '.' none; a node past the hull's its number) */
 void h2_vehicle_damage_test_rays(char const *name)
 {
 	struct object_iterator iterator;
@@ -1545,12 +1545,78 @@ void h2_vehicle_damage_test_rays(char const *name)
 				down.i = -3.0f * object->object.up.i * 2.0f;
 				down.j = -3.0f * object->object.up.j * 2.0f;
 				down.k = -3.0f * object->object.up.k * 2.0f;
+				/* ('#' its hull's node, else the node's number: 1-9, then a-z) */
 				row[n++] = collision_test_vector(FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_vehicles_bit) |
-					FLAG(_collision_test_front_facing_surfaces_bit), &from, &down, NONE, &result) && result.object_index == iterator.index ? '#' : '.';
+					FLAG(_collision_test_front_facing_surfaces_bit), &from, &down, NONE, &result) && result.object_index == iterator.index ?
+					(result.node_index <= 0 ? '#' : result.node_index < 10 ? (char)('0' + result.node_index) :
+					result.node_index < 36 ? (char)('a' + result.node_index - 10) : '+') : '.';
 			}
 			row[n] = 0;
 			platform_log("vray %+5.1f %s", x, row);
 		}
 		break;
 	}
+}
+
+/* (main.c's @vdrop name projectile forward left height [k]) a projectile
+whose tag's name has `projectile` in it made at that place in the k-th
+vehicle's frame (name in its tag's name), flying straight down at its own
+speed (1 world unit a tick if it is made at rest): a real hit on the part
+of the vehicle under that place - its impact and its detonation - and the
+node of its collision model that took it (HALO_H2_DAMAGE_LOG, damage.c) */
+void h2_vehicle_damage_test_drop(char const *name, char const *projectile_name, real forward, real left, real height, long nth)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	struct tag_iterator tags;
+	long tag_index, definition_index = NONE, seen = 0;
+
+	tag_iterator_new(&tags, 'proj');
+	while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+	{
+		if (strstr(tag_get_name(tag_index), projectile_name))
+			definition_index = tag_index;
+	}
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while (definition_index != NONE && (object = object_iterator_next(&iterator)) != NULL)
+	{
+		struct object_placement_data placement;
+		real_point3d local, at;
+		long projectile_index;
+
+		if (!strstr(tag_get_name(object->definition_index), name) || seen++ != nth)
+			continue;
+		local.x = forward;
+		local.y = left;
+		local.z = height;
+		h2vd_world(object, &local, &at);
+		object_placement_data_new(&placement, definition_index, NONE);
+		placement.position = at;
+		placement.forward.i = 0.0f;
+		placement.forward.j = 0.0f;
+		placement.forward.k = -1.0f;
+		placement.up.i = 1.0f;
+		placement.up.j = 0.0f;
+		placement.up.k = 0.0f;
+		projectile_index = object_new(&placement);
+		if (projectile_index != NONE)
+		{
+			struct object_datum *projectile = object_get(projectile_index);
+			real speed = magnitude3d(&projectile->object.translational_velocity);
+			real_vector3d velocity, change;
+
+			if (speed < 0.01f)
+				speed = 1.0f;
+			velocity.i = 0.0f;
+			velocity.j = 0.0f;
+			velocity.k = -speed;
+			subtract_vectors3d(&velocity, &projectile->object.translational_velocity, &change);
+			projectile_accelerate(projectile_index, &change);
+		}
+		platform_log("test command: vdrop %s at %s %08lx (forward %.2f left %.2f height %.2f; body %.3f of %.0f): %s", tag_get_name(definition_index),
+			tag_get_name(object->definition_index), (unsigned long)iterator.index, forward, left, height, object->object.body_vitality,
+			object->object.maximum_body_vitality, projectile_index != NONE ? "made" : "not made");
+		return;
+	}
+	platform_log("test command: vdrop: no %s", definition_index == NONE ? "such projectile" : "such vehicle");
 }

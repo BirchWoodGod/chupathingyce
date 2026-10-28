@@ -2016,11 +2016,11 @@ boolean h2_vehicle_physics_child_part(
 	struct object_definition *object_definition;
 	struct collision_model *collision_model;
 	char const *name;
+	boolean child = FALSE;
 	long i;
 
 	if (!vehicle || vehicle->object.type != _object_type_vehicle || node_index < 0 ||
-		(d = h2vp_definition_of(vehicle->definition_index)) == NULL || d->child_node_count <= 0 || TEST_FLAG(d->damage_info_flags, 1) ||
-		getenv("HALO_H2_TURRET_HITS_HURT"))
+		(d = h2vp_definition_of(vehicle->definition_index)) == NULL)
 	{
 		return FALSE;
 	}
@@ -2031,12 +2031,13 @@ boolean h2_vehicle_physics_child_part(
 	if (node_index >= collision_model->nodes.count)
 		return FALSE;
 	name = TAG_BLOCK_GET_ELEMENT(&collision_model->nodes, node_index, struct collision_node)->name;
-	for (i = 0; i < d->child_node_count && i < 8; i++)
-	{
-		if (!strcmp(d->child_nodes[i], name))
-			return TRUE;
-	}
-	return FALSE;
+	for (i = 0; i < d->child_node_count && i < H2VP_MAXIMUM_CHILD_NODES && !child; i++)
+		child = !strcmp(d->child_nodes[i], name);
+	/* (HALO_H2_DAMAGE_LOG: each direct hit on a vehicle and whose it is) */
+	if (getenv("HALO_H2_DAMAGE_LOG"))
+		platform_log("h2 vehicle hit: %s node %d '%s': %s", tag_get_name(vehicle->definition_index), (int)node_index, name,
+			child && !TEST_FLAG(d->damage_info_flags, 1) ? "its child object's (the turret's)" : "its body's");
+	return child && !TEST_FLAG(d->damage_info_flags, 1) && !getenv("HALO_H2_TURRET_HITS_HURT");
 }
 
 /* (damage.c) an impulse (a velocity, a tick's) on a Halo 2 force model's
