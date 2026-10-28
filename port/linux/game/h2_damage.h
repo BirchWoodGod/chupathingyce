@@ -47,6 +47,8 @@ enum
 	this, then its direct scale, fall-off radius, maximum and minimum
 	transfer scales (reals) */
 	H2_DAMAGE_SEAT_MAGIC = 0x48325344UL,
+	/* (a seat of the vehicle's child object in Halo 2: its turret's) */
+	H2_DAMAGE_SEAT_MAGIC_CHILD = 0x48325354UL,
 };
 
 #define H2_DAMAGE_RIDER_MAGIC (-7331.0f)
@@ -138,5 +140,9 @@ when its last rider gets out alive (function_d6800, function_db670;
 h2_damage_body_update watches its riders). TRUE: held.
 HALO_H2_VEHICLE_DIES_WITH_RIDERS: none of it. */
 boolean h2_damage_vehicle_hold(long vehicle_index);
+
+/* (damage.c) whether a rider's seat is its vehicle's child object's in
+Halo 2 (the Warthog's gunner's: the chaingun's) */
+boolean h2_damage_rider_child_seat(long rider_index);
 
 #endif

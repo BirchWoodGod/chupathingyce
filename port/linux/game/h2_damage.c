@@ -583,7 +583,7 @@ static boolean h2d_seat_scales(long rider_index, long *vehicle_index, real scale
 	if (seat_index >= definition->unit.seats.count)
 		return FALSE;
 	seat = TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat);
-	if ((unsigned long)seat->unused3[0] != H2_DAMAGE_SEAT_MAGIC)
+	if ((unsigned long)seat->unused3[0] != H2_DAMAGE_SEAT_MAGIC && (unsigned long)seat->unused3[0] != H2_DAMAGE_SEAT_MAGIC_CHILD)
 		return FALSE;
 	for (k = 0; k < 4; k++)
 		memcpy(&scales[k], &seat->unused3[1 + k], sizeof(real));
@@ -633,6 +633,23 @@ real h2_damage_rider_transfer_scale(long definition_index, long rider_index, rea
 	if (origin && distance_squared3d(&rider->object.bounding_sphere_center, origin) < seat[1] * seat[1])
 		return seat[2] * effect[1];
 	return seat[3] * effect[2];
+}
+
+boolean h2_damage_rider_child_seat(long rider_index)
+{
+	struct unit_datum *rider = unit_try_and_get(rider_index);
+	struct object_datum *vehicle;
+	struct unit_definition *definition;
+	short seat_index;
+
+	if (!rider || rider->object.parent_object_index == NONE || (seat_index = rider->unit.parent_seat_index) < 0 ||
+		!(vehicle = object_try_and_get(rider->object.parent_object_index)) || vehicle->object.type != _object_type_vehicle)
+	{
+		return FALSE;
+	}
+	definition = unit_definition_get(vehicle->definition_index);
+	return seat_index < definition->unit.seats.count &&
+		(unsigned long)TAG_BLOCK_GET_ELEMENT(&definition->unit.seats, seat_index, struct unit_seat)->unused3[0] == H2_DAMAGE_SEAT_MAGIC_CHILD;
 }
 
 void h2_damage_transferring(boolean transferring)

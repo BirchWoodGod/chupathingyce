@@ -61,7 +61,9 @@ HALO_H2_VEHICLE_LOG: each driven vehicle's state every 5 ticks.
 #include "math/matrix_math.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#include "physics/collision_bsp_definitions.h"
 #include "physics/collision_features.h"
+#include "physics/collision_model_definitions.h"
 #include "physics/collisions.h"
 #include "physics/physics.h"
 #include "physics/physics_definitions.h"
@@ -1996,6 +1998,45 @@ boolean h2_vehicle_physics_death_push(
 			vehicle->object.translational_velocity.i * TICKS_PER_SECOND, vehicle->object.translational_velocity.j * TICKS_PER_SECOND,
 			vehicle->object.translational_velocity.k * TICKS_PER_SECOND, RADIANS_TO_DEGREES(h2vp_length(&vehicle->object.angular_velocity) * TICKS_PER_SECOND));
 	return TRUE;
+}
+
+/* (damage.c, a hit on a Halo 2 level's vehicle) whether the collision
+node it struck is one of its Halo 2 child object's - the Scorpion's cannon,
+the Warthog's turret - and its damage info does not take body damage for
+its children (flag 1): Halo 2 deals such a hit to the child alone
+(damage.cpp function_d7b80: a parent's body only for a child's hit when it
+takes body damage for children; the turrets cannot die from damage), and
+passes it on to the child's riders alone (function_db210) */
+boolean h2_vehicle_physics_child_part(
+	long vehicle_index,
+	short node_index)
+{
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+	struct h2vp_definition const *d;
+	struct object_definition *object_definition;
+	struct collision_model *collision_model;
+	char const *name;
+	long i;
+
+	if (!vehicle || vehicle->object.type != _object_type_vehicle || node_index < 0 ||
+		(d = h2vp_definition_of(vehicle->definition_index)) == NULL || d->child_node_count <= 0 || TEST_FLAG(d->damage_info_flags, 1) ||
+		getenv("HALO_H2_TURRET_HITS_HURT"))
+	{
+		return FALSE;
+	}
+	object_definition = object_definition_get(vehicle->definition_index);
+	if (object_definition->object.collision_model.index == NONE)
+		return FALSE;
+	collision_model = collision_model_definition_get(object_definition->object.collision_model.index);
+	if (node_index >= collision_model->nodes.count)
+		return FALSE;
+	name = TAG_BLOCK_GET_ELEMENT(&collision_model->nodes, node_index, struct collision_node)->name;
+	for (i = 0; i < d->child_node_count && i < 8; i++)
+	{
+		if (!strcmp(d->child_nodes[i], name))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* (damage.c) an impulse (a velocity, a tick's) on a Halo 2 force model's
