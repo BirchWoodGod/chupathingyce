@@ -20,6 +20,12 @@ enum
 	_bots_hop_jump_up,
 	_bots_hop_drop,
 	_bots_hop_gap,
+	/* port: (a Halo 2 level) across a door a switch opens (bots.c's doors,
+	by its index there): walked through while it is open */
+	_bots_hop_door,
+	/* port: (a Halo 2 level) a lift, fan or jump pad (h2_phantoms.c) a bot
+	rode from one region up to another: walked into, on to its landing */
+	_bots_hop_lift,
 	NUMBER_OF_BOTS_HOPS,
 };
 
@@ -47,6 +53,8 @@ struct bots_nav_hop
 	long successes;
 	long failures;
 	long rest_until_tick;
+	/* port: a door's, shut now (bots_nav_hop_set_closed): no way */
+	boolean closed;
 };
 
 /* a map's start (all forgotten, the memory let go) and its end */
@@ -80,6 +88,26 @@ long bots_nav_route(long start_surface_index, real_point3d const *start, long go
 /* whether a goal's surface is one a bot on start's can get to (TRUE when
 not known) */
 boolean bots_nav_reachable(long start_surface_index, long goal_surface_index, long now);
+/* port: (a Halo 2 level: bots.c's doors) a surface left out of the regions
+(a door's, shut as the map begins: FALSE once the regions are begun), so
+that the ground either side of it are regions of their own; a hop across
+it, each way (NONE for none), shut or not; the way when the doors shut on it
+were open, and the first of those on it (*door_hop) */
+boolean bots_nav_close_surface(long surface_index);
+long bots_nav_add_door(long door_index, real_point3d const *entrance, long entrance_surface_index,
+	real_point3d const *edge, real_point3d const *exit, long exit_surface_index);
+void bots_nav_hop_set_closed(long hop_index, boolean closed);
+long bots_nav_route_closed(long start_surface_index, real_point3d const *start, long goal_surface_index,
+	real_point3d const *goal, long now, long *door_hop);
+/* port: the way with the hops resting after a failure taken too (none
+else: Warlock's turret ledges, whose few drops one failure rested a while
+for every bot) */
+long bots_nav_route_resting(long start_surface_index, real_point3d const *start, long goal_surface_index,
+	real_point3d const *goal, long now, real *cost);
+/* port: (a Halo 2 level) a lift a bot rode, learnt: its hop (NONE when
+the map has one from near there to the same region already, or no room) */
+long bots_nav_add_lift(real_point3d const *entrance, long entrance_surface_index, real_point3d const *exit,
+	long exit_surface_index);
 /* the map's hops */
 long bots_nav_hop_count(void);
 struct bots_nav_hop *bots_nav_hop_get(long hop_index);

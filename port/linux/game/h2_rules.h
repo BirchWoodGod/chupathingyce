@@ -51,4 +51,11 @@ its home died that a new one comes: its placement's Halo 2 spawn time,
 else ticks (the default) */
 long h2_rules_vehicle_respawn_ticks(long definition_index, real_point3d const *home, long ticks);
 
+/* (bots.c) the tick a Halo 2 level's netgame item (by its index in the
+scenario's netgame equipment) next comes: its timer's (started when the
+last was picked up or moved, Halo 2's rule, not the CE engine's every
+multiple of its period); NONE while none is due (the last still lies
+there, or its timer has yet to start). FALSE when not a Halo 2 level's game */
+boolean h2_rules_item_next_tick(long equipment_index, long *tick);
+
 #endif
