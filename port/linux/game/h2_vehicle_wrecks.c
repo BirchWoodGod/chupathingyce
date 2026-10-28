@@ -411,12 +411,12 @@ void h2_vehicle_wreck_update(long unit_index)
 			/* (its time up: the explosion - the body depleted, this
 			engine's death and its depleted effect, Halo 2's
 			hull_destroyed_damage; the death's model responses) */
-			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point);
+			extern void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const *point, boolean area, long owner_player_index);
 
 			if (getenv("HALO_H2_WRECK_TRACE"))
 				platform_log("h2 wrecks: %08lx warm-up over after %ld ticks: it blows up", (unsigned long)unit_index, now - wreck->warming);
 			object->object.body_vitality = -0.01f;
-			h2_vehicle_damage_body(unit_index, 0.0f, &object->object.position);
+			h2_vehicle_damage_body(unit_index, 0.0f, &object->object.position, FALSE, NONE);
 			object_deplete_body(unit_index);
 		}
 		return;

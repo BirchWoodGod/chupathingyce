@@ -569,11 +569,16 @@ struct h2v_vehicle
 	float flip[2];
 	/* (splatter: its collision damage transfer scale, obje +0x6C) */
 	float collision_transfer_scale;
+	/* (its acceleration scale, obje +0x14: how far a damage's or an
+	effect's push moves it - damage.cpp function_d9640, the effects'
+	function_179fb0) */
+	float acceleration_scale;
 	struct
 	{
 		char label[32];
 		float scales[4];
-	} damage_seats[8];
+		boolean child;          /* (a seat of one of its child objects' - the Warthog's gunner's, its turret's) */
+	} damage_seats[12];
 	struct h2_lock_port lock;   /* (its model's targets locked by tracking: h2_projectiles.h; tag 0 none) */
 	short blip_size;            /* (its motion sensor blip's size, 0x194: 0 medium, 1 small, 2 large; -1 none read) */
 	/* Halo 2's force model's values (h2_vehicle_physics.c; its tag after
@@ -1394,7 +1399,7 @@ H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehi
 					char marker[64];
 					long m;
 
-					if (acceleration <= 0.0f || acceleration > 50.0f || location < 0 || location >= location_count)
+					if (acceleration == 0.0f || fabsf(acceleration) > 50.0f || location < 0 || location >= location_count)
 						continue;
 					h2w_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)location), marker, sizeof(marker));
 					for (m = 0; m < v->model.marker_count && strcmp(v->model.markers[m].name, marker); m++)
@@ -1420,11 +1425,12 @@ H2_ALIGN static void h2v_death_push_read(struct h2_cache *cache, struct h2v_vehi
 							p->death_push_direction[c] = world[c];
 					}
 					p->death_push_acceleration = acceleration;
+					p->death_push_inner = h2w_read_real(cache, at + 0xC);
 					p->death_push_cone = h2w_read_real(cache, at + 0x10);
 					p->has_death_push = 1;
-					platform_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, a cone of %.0f degrees): %s",
+					platform_log("h2 vehicles: %s: its death pushes it %.2f at '%s' (%.2f %.2f %.2f, facing %.2f %.2f %.2f, turned %.1f to %.1f): %s",
 						v->name, acceleration, marker, p->death_push_position[0], p->death_push_position[1], p->death_push_position[2],
-						p->death_push_direction[0], p->death_push_direction[1], p->death_push_direction[2], p->death_push_cone,
+						p->death_push_direction[0], p->death_push_direction[1], p->death_push_direction[2], p->death_push_inner, p->death_push_cone,
 						h2_cache_tag_name(cache, effect));
 				}
 			}
@@ -1933,6 +1939,100 @@ H2_ALIGN static void h2v_damage_region(struct h2_cache *cache, struct h2v_vehicl
 	}
 }
 
+/* (h2v_vehicle_make) a damage info's (an hlmt's, at info) damage seats
+(0xD8, 0x14 each: the seat's label, its direct damage scale, transfer
+fall-off radius, maximum and minimum transfer scales), kept for the seats
+of those labels; child: its child object's */
+H2_ALIGN static void h2v_damage_seats_read(struct h2_cache *cache, struct h2v_vehicle *v, unsigned long info, boolean child)
+{
+	long seat_count, i;
+	unsigned long seats;
+
+	if (!h2_cache_block(cache, info + 0xD8, 0x14, &seat_count, &seats))
+		return;
+	for (i = 0; i < seat_count && v->damage_seat_count < (long)(sizeof(v->damage_seats) / sizeof(v->damage_seats[0])); i++)
+	{
+		unsigned long at = seats + 0x14 * (unsigned long)i;
+		long n = v->damage_seat_count, d;
+		int q;
+
+		if (!h2_cache_string(cache, h2_cache_read32(cache, at), v->damage_seats[n].label, sizeof(v->damage_seats[n].label)))
+			continue;
+		for (d = 0; d < n && strcmp(v->damage_seats[d].label, v->damage_seats[n].label); d++)
+			;
+		if (d < n)
+			continue;
+		for (q = 0; q < 4; q++)
+			v->damage_seats[n].scales[q] = h2w_read_real(cache, at + 4 + 4 * (unsigned long)q);
+		v->damage_seats[n].child = child;
+		v->damage_seat_count++;
+	}
+}
+
+/* (h2v_vehicle_make) the vehicle's pieces past its first - Halo 2's child
+objects, its turret -: their hlmts' damage seats, and the nodes of its
+rig only they are renamed to (the Scorpion's turret rotator, turret,
+aiming gun and cannon; the Warthog's gun mount base, chain, gun and
+barrels), h2vp_definition's child_nodes */
+H2_ALIGN static void h2v_child_parts_read(struct h2_cache *cache, struct h2v_vehicle *v)
+{
+	struct h2v_kind const *k = &h2v_kinds[v->kind];
+	char first[64][32];
+	long first_count = 0, p;
+
+	v->physics.child_node_count = 0;
+	if (k->own_graph || !k->names)
+		return;
+	for (p = 0; p < H2V_MAXIMUM_PIECES && k->pieces[p].render_model; p++)
+	{
+		long render = h2v_tag_named(cache, 'mode', k->pieces[p].render_model), node_count, n;
+		long hlmt = p > 0 ? h2v_tag_named(cache, 'hlmt', k->pieces[p].render_model) : NONE, count;
+		struct h2_cache_tag t;
+		unsigned long nodes, info;
+
+		if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &t) && h2_cache_block(cache, t.address + 0x60, 0xF8, &count, &info) && count > 0)
+			h2v_damage_seats_read(cache, v, info, TRUE);
+		if (render == NONE || !h2_cache_tag_get(cache, render, &t) || !h2_cache_block(cache, t.address + 0x48, 0x60, &node_count, &nodes))
+			continue;
+		for (n = 0; n < node_count; n++)
+		{
+			char name[64];
+			long q, d;
+
+			h2w_name(cache, h2_cache_read32(cache, nodes + 0x60 * (unsigned long)n), name, sizeof(name));
+			for (q = 0; k->names[q].h2 && strcmp(k->names[q].h2, name); q++)
+				;
+			if (!k->names[q].h2)
+				continue;
+			if (p == 0)
+			{
+				if (first_count < 64)
+					snprintf(first[first_count++], sizeof(first[0]), "%s", k->names[q].ce);
+				continue;
+			}
+			for (d = 0; d < first_count && strcmp(first[d], k->names[q].ce); d++)
+				;
+			if (d < first_count)
+				continue;
+			for (d = 0; d < v->physics.child_node_count && strcmp(v->physics.child_nodes[d], k->names[q].ce); d++)
+				;
+			if (d == v->physics.child_node_count && d < 8)
+			{
+				snprintf(v->physics.child_nodes[d], sizeof(v->physics.child_nodes[d]), "%s", k->names[q].ce);
+				v->physics.child_node_count++;
+			}
+		}
+	}
+	if (getenv("HALO_H2_DEBUG") && v->physics.child_node_count > 0)
+	{
+		long d;
+
+		for (d = 0; d < v->physics.child_node_count; d++)
+			platform_log("h2 vehicles: %s: node '%s' its child object's (damage info flags %lx)", v->name, v->physics.child_nodes[d],
+				v->physics.damage_info_flags);
+	}
+}
+
 /* (h2v_vehicle_make, its model made) Halo 2's damage of the vehicle: its
 hlmt's damage info's (0x60, 0xF8 each) indirect damage section (8),
 sections (0xBC, 0x38 each: name, flags 4, vitality 8, instant responses
@@ -2258,6 +2358,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			v->flip[0] = h2w_read_real(cache, t.address + 0x23C);
 			v->flip[1] = h2w_read_real(cache, t.address + 0x240);
 			v->collision_transfer_scale = h2w_read_real(cache, t.address + 0x6C);
+			v->acceleration_scale = h2w_read_real(cache, t.address + 0x14);
 			/* (its seats at 0x1C8, 0xB0 each: the label at 4, the maximum
 			relative velocity at 0xA4) */
 			if (h2_cache_block(cache, t.address + 0x1C8, 0xB0, &count, &seats))
@@ -2353,9 +2454,6 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 
 		if (hlmt != NONE && h2_cache_tag_get(cache, hlmt, &t) && h2_cache_block(cache, t.address + 0x60, 0xF8, &count, &info) && count > 0)
 		{
-			long seat_count, i;
-			unsigned long seats;
-
 			v->vitality = h2w_read_real(cache, info + 0x28);
 			/* (its body's stun and recharge: 0x2C..0x38) */
 			{
@@ -2368,23 +2466,15 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 				for (q = 1; q < 4; q++)
 					v->shield[q] = h2w_read_real(cache, info + 0x94 + 4 * (unsigned long)(q - 1));
 			}
+			v->physics.damage_info_flags = h2_cache_read32(cache, info);
 			/* (its damage seats at 0xD8, 0x14 each) */
-			if (h2_cache_block(cache, info + 0xD8, 0x14, &seat_count, &seats))
-			{
-				for (i = 0; i < seat_count && v->damage_seat_count < 8; i++)
-				{
-					unsigned long at = seats + 0x14 * (unsigned long)i;
-					long n = v->damage_seat_count;
-					int q;
-
-					if (!h2_cache_string(cache, h2_cache_read32(cache, at), v->damage_seats[n].label, sizeof(v->damage_seats[n].label)))
-						continue;
-					for (q = 0; q < 4; q++)
-						v->damage_seats[n].scales[q] = h2w_read_real(cache, at + 4 + 4 * (unsigned long)q);
-					v->damage_seat_count++;
-				}
-			}
+			h2v_damage_seats_read(cache, v, info, FALSE);
 		}
+		/* (its child objects' - its turret's: the Warthog's gunner's seat is
+		the chaingun's in Halo 2, damage.cpp function_db210 passes the
+		vehicle's damage on to them) damage seats, and the nodes that are
+		theirs alone */
+		h2v_child_parts_read(cache, v);
 		/* its damage sections, their responses and its regions' damage
 		states (h2_vehicle_damage.c) */
 		if (hlmt != NONE && !getenv("HALO_H2_NO_VEHICLE_DAMAGE"))
@@ -3308,7 +3398,7 @@ H2_ALIGN static void h2v_seats_write(struct region *r, unsigned long root, struc
 			{
 				int q;
 
-				seats[i].unused3[0] = (long)H2_DAMAGE_SEAT_MAGIC;
+				seats[i].unused3[0] = (long)(v->damage_seats[d].child ? H2_DAMAGE_SEAT_MAGIC_CHILD : H2_DAMAGE_SEAT_MAGIC);
 				for (q = 0; q < 4; q++)
 					memcpy(&seats[i].unused3[1 + q], &v->damage_seats[d].scales[q], sizeof(float));
 				if (getenv("HALO_H2_DEBUG"))
@@ -3971,6 +4061,17 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		transfer scale and the players' collision damage limits - their
 		minimum and maximum force and damage scale -, Halo 2's, in the
 		vehicle definition's unused 0x348) */
+		/* (its acceleration scale Halo 2's, not the stand-in's: the
+		pushes of damage and of its death's effects, damage.c and
+		h2_vehicle_physics.c, times it - the Scorpion 0.1, the Warthog
+		0.75, the Ghost 1, the Banshee 1.25) */
+		if (v->acceleration_scale >= 0.0f && v->acceleration_scale < 100.0f)
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 vehicles: %s: acceleration scale %.3f (the stand-in's %.3f)", v->name, v->acceleration_scale,
+					readf(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale))));
+			writef(region_at(r, root + offsetof(struct unit_definition, object.acceleration_scale)), v->acceleration_scale);
+		}
 		if (v->collision_transfer_scale > 0.0f && h2v.splatter[1] > h2v.splatter[0])
 		{
 			int q;

@@ -61,7 +61,9 @@ HALO_H2_VEHICLE_LOG: each driven vehicle's state every 5 ticks.
 #include "math/matrix_math.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#include "physics/collision_bsp_definitions.h"
 #include "physics/collision_features.h"
+#include "physics/collision_model_definitions.h"
 #include "physics/collisions.h"
 #include "physics/physics.h"
 #include "physics/physics_definitions.h"
@@ -1916,14 +1918,19 @@ void h2_vehicle_seat_aim_limits(
 
 /* (h2_vehicle_wrecks.c, as a vehicle dies, on the machine that runs the
 game) its death's push: Halo 2's destroyed response's transition effect's
-acceleration (the Warthog's trans_main_destroyed: 2 at its "explosion"
-marker, facing up), taken as that velocity change (a second's) along the
-marker's facing at the marker - the body lifted there, and turned by the
-point's place about its centre of mass (the Warthog's explosion behind
-its centre: its tail kicks up). The Ghost's too (3 at its cockpit,
-backward: "it didn't jump around in the air the way it does in Halo 2", the
-owner's Oct 25 play test; HALO_H2_DEATH_PUSH_NO_SCOUT leaves it out).
-FALSE: none (HALO_H2_NO_DEATH_PUSH) */
+acceleration, as Halo 2's effects give it their object (function_179fb0):
+the location's direction (the marker's forward) turned by an angle between
+the acceleration's inner and outer cone angles, as the tag has them, about
+an axis square to it picked at random (random_vector_in_cone: the angle
+goes to sin and cos as it is - the Warthog's 0 to 180 and the Ghost's 120
+to 180 turn it every way), times the acceleration and the vehicle's
+acceleration scale (the Warthog 2 x 0.75, the Ghost 3 x 1, the Scorpion
+-30 x 0.1), taken as that velocity change (a second's) at the marker - the
+body thrown and turned about its centre of mass by where the marker is.
+"it didn't jump around in the air the way it does in Halo 2", the owner's
+play tests (Oct 25, Oct 27): the push was along the marker alone, the
+Ghost's backward and flat. HALO_H2_DEATH_PUSH_NO_SCOUT leaves the Ghost's
+out. FALSE: none (HALO_H2_NO_DEATH_PUSH) */
 boolean h2_vehicle_physics_death_push(
 	long vehicle_index)
 {
@@ -1959,15 +1966,77 @@ boolean h2_vehicle_physics_death_push(
 	direction.k = vehicle->object.forward.k * facing[0] + left.k * facing[1] + vehicle->object.up.k * facing[2];
 	if (h2vp_normalize(&direction) <= 0.0f)
 		return FALSE;
+	/* (random_vector_in_cone: a random unit vector, the axis square to
+	the direction and it, the direction turned about it by the angle) */
+	{
+		real_vector3d random, axis, across;
+		real z = real_random_range(-1.0f, 1.0f), around = real_random_range(0.0f, 2.0f * (real)M_PI), flat = (real)sqrt(1.0f - z * z);
+		real angle, sine, cosine;
+
+		random.i = flat * (real)cos(around);
+		random.j = flat * (real)sin(around);
+		random.k = z;
+		h2vp_cross(&direction, &random, &axis);
+		if (h2vp_normalize(&axis) > 0.0001f)
+		{
+			angle = real_random_range(d->death_push_inner, d->death_push_cone);
+			sine = (real)sin(angle);
+			cosine = (real)cos(angle);
+			h2vp_cross(&axis, &direction, &across);
+			direction.i = direction.i * cosine + across.i * sine;
+			direction.j = direction.j * cosine + across.j * sine;
+			direction.k = direction.k * cosine + across.k * sine;
+			h2vp_normalize(&direction);
+		}
+	}
 	change = direction;
-	h2vp_scale(&change, d->death_push_acceleration / (real)TICKS_PER_SECOND);
+	h2vp_scale(&change, d->death_push_acceleration * object_definition->object.acceleration_scale / (real)TICKS_PER_SECOND);
 	h2vp_point_impulse(vehicle_index, &at, &change);
 	if (getenv("HALO_H2_WRECK_TRACE"))
-		platform_log("h2 wrecks: %08lx death push %.2f wu/s along %.2f %.2f %.2f at %.2f %.2f %.2f: velocity %.2f %.2f %.2f, spin %.1f deg/s",
-			(unsigned long)vehicle_index, d->death_push_acceleration, direction.i, direction.j, direction.k, at.x, at.y, at.z,
+		platform_log("h2 wrecks: %08lx death push %.2f x %.2f wu/s along %.2f %.2f %.2f at %.2f %.2f %.2f: velocity %.2f %.2f %.2f, spin %.1f deg/s",
+			(unsigned long)vehicle_index, d->death_push_acceleration, object_definition->object.acceleration_scale, direction.i, direction.j, direction.k, at.x, at.y, at.z,
 			vehicle->object.translational_velocity.i * TICKS_PER_SECOND, vehicle->object.translational_velocity.j * TICKS_PER_SECOND,
 			vehicle->object.translational_velocity.k * TICKS_PER_SECOND, RADIANS_TO_DEGREES(h2vp_length(&vehicle->object.angular_velocity) * TICKS_PER_SECOND));
 	return TRUE;
+}
+
+/* (damage.c, a hit on a Halo 2 level's vehicle) whether the collision
+node it struck is one of its Halo 2 child object's - the Scorpion's cannon,
+the Warthog's turret - and its damage info does not take body damage for
+its children (flag 1): Halo 2 deals such a hit to the child alone
+(damage.cpp function_d7b80: a parent's body only for a child's hit when it
+takes body damage for children; the turrets cannot die from damage), and
+passes it on to the child's riders alone (function_db210) */
+boolean h2_vehicle_physics_child_part(
+	long vehicle_index,
+	short node_index)
+{
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+	struct h2vp_definition const *d;
+	struct object_definition *object_definition;
+	struct collision_model *collision_model;
+	char const *name;
+	long i;
+
+	if (!vehicle || vehicle->object.type != _object_type_vehicle || node_index < 0 ||
+		(d = h2vp_definition_of(vehicle->definition_index)) == NULL || d->child_node_count <= 0 || TEST_FLAG(d->damage_info_flags, 1) ||
+		getenv("HALO_H2_TURRET_HITS_HURT"))
+	{
+		return FALSE;
+	}
+	object_definition = object_definition_get(vehicle->definition_index);
+	if (object_definition->object.collision_model.index == NONE)
+		return FALSE;
+	collision_model = collision_model_definition_get(object_definition->object.collision_model.index);
+	if (node_index >= collision_model->nodes.count)
+		return FALSE;
+	name = TAG_BLOCK_GET_ELEMENT(&collision_model->nodes, node_index, struct collision_node)->name;
+	for (i = 0; i < d->child_node_count && i < 8; i++)
+	{
+		if (!strcmp(d->child_nodes[i], name))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* (damage.c) an impulse (a velocity, a tick's) on a Halo 2 force model's

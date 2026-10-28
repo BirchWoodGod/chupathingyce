@@ -16,7 +16,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 6UL
+#define H2VP_VERSION 8UL
 
 enum
 {
@@ -114,13 +114,23 @@ struct h2vp_definition
 	char boost_sounds[2][96];
 	/* (its death's push: its model's main section's destroyed response's
 	transition effect's acceleration - the Warthog's trans_main_destroyed,
-	2 at its "explosion" marker, a cone of 180 degrees: its place in the
+	2 at its "explosion" marker, cone angles 0 and 180: its place in the
 	model's space and the marker's direction, the acceleration, the cone's
-	outer angle in degrees; has_death_push 0 none) */
+	inner and outer angles as the tag has them; has_death_push 0 none) */
 	float death_push_position[3];
 	float death_push_direction[3];
 	float death_push_acceleration;
 	float death_push_cone;
+	float death_push_inner;
+	/* (its child objects in Halo 2 - the Scorpion's cannon, the Warthog's
+	chaingun or gauss turret, the Wraith's mortar -, made a part of it
+	here: its damage info's flags (hlmt +0x60 +0) - bit 0 it takes shield
+	damage for its children, bit 1 body damage - and the nodes only they
+	have, by their name here; a hit on them is theirs, not its:
+	h2_vehicle_physics_child_part) */
+	unsigned long damage_info_flags;
+	long child_node_count;
+	char child_nodes[8][32];
 	long has_death_push;
 	/* the havok vehicle physics (0x2AC) */
 	unsigned long physics_flags;        /* +0 */

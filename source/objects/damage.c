@@ -161,6 +161,9 @@ void h2_damage_body_damaged(long object_index, real damage);
 void h2_damage_body_update(long object_index);
 void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
 real h2_damage_rider_direct_scale(long definition_index, long rider_index);
+boolean h2_damage_vehicle_hold(long vehicle_index);
+boolean h2_damage_rider_child_seat(long rider_index);
+boolean h2_vehicle_physics_child_part(long vehicle_index, short node_index);
 real h2_damage_rider_transfer_scale(long definition_index, long rider_index, real_point3d const *origin);
 void h2_damage_transferring(boolean transferring);
 
@@ -1340,7 +1343,8 @@ static void object_damage_body(
 
 	maximum_body_vitality = object_get_maximum_body_vitality(object_index, ignore_difficulty);
 	if (object->object.type == _object_type_vehicle && getenv("HALO_LOG_VEHICLE_DAMAGE"))
-		platform_log("vehicle damage: %08lx total %.2f material x%.2f -> %.2f of %.1f (body %.3f)", (unsigned long)object_index,
+		platform_log("vehicle damage: %08lx %s by %s: total %.2f material x%.2f -> %.2f of %.1f (body %.3f)", (unsigned long)object_index,
+			tag_get_name(object->definition_index), damage->definition_index != NONE ? tag_get_name(damage->definition_index) : "(none)",
 			total_damage, damage_material->body_damage_multiplier, damage_amount, maximum_body_vitality, object->object.body_vitality);
 	if (maximum_body_vitality > 0.f)
 		inverse_maximum_body_vitality = 1.f/maximum_body_vitality;
@@ -1417,6 +1421,9 @@ static void object_damage_body(
 			/* (and a critical Ghost's warm-up before it blows up: held at
 			none, alive, port/linux/game/h2_vehicle_wrecks.c) */
 			h2_vehicle_warmup_hold(object_index, actual_damage);
+			/* (and one with riders in it does not die: held at none until
+			they go, Halo 2's riders rule, h2_damage.c) */
+			h2_damage_vehicle_hold(object_index);
 			h2_vehicle_damage_body(object_index, actual_damage, &damage->epicenter, object_normal == NULL, damage->owner_player_index);
 		}
 #endif
@@ -1618,6 +1625,9 @@ void object_cause_damage(
 	long damaged_object_indices[16];
 #ifdef HALO_LINUX
 	real h2_shield_before = 0.f, h2_body_before = 0.f;
+	/* (a Halo 2 level's hit on a vehicle's Halo 2 child object - its
+	turret -: the child's alone, h2_vehicle_physics.c) */
+	boolean h2_child_hit = FALSE;
 #endif
 
 #ifdef HALO_LINUX
@@ -1633,6 +1643,13 @@ void object_cause_damage(
 
 	/* port: a player who is gone is credited with nothing */
 	damage_data_validate_owner(damage);
+#ifdef HALO_LINUX
+	if (node_index != NONE && !TEST_FLAG(damage->flags, _damage_area_of_effect_bit) && h2_damage_rules() &&
+		object_get(object_index)->object.type == _object_type_vehicle)
+	{
+		h2_child_hit = h2_vehicle_physics_child_part(object_index, node_index);
+	}
+#endif
 
 	damage_effect = damage_effect_definition_get(damage->definition_index);
 	damage_definition = &damage_effect->damage;
@@ -1779,7 +1796,8 @@ void object_cause_damage(
 			damaged_object_count++;
 		}
 
-		if (!TEST_FLAG(damage->flags, _damage_area_of_effect_bit) &&
+		/* (port: on a Halo 2 level an area damage's too, h2_damage.c) */
+		if ((!TEST_FLAG(damage->flags, _damage_area_of_effect_bit) || h2_damage_rules()) &&
 			object->object.type == _object_type_vehicle)
 		{
 			struct unit_datum *vehicle = unit_get(object_index);
@@ -1799,7 +1817,8 @@ void object_cause_damage(
 					struct object_datum *child_object = object_get(child_object_index);
 					long next_object_index = child_object->object.next_object_index;
 					real scale = TEST_FLAG(_object_mask_unit, child_object->object.type) &&
-						damage_definition->damage_upper_bound > 0.f ?
+						damage_definition->damage_upper_bound > 0.f &&
+						(!h2_child_hit || h2_damage_rider_child_seat(child_object_index)) ?
 						h2_damage_rider_transfer_scale(damage->definition_index, child_object_index, &damage->origin) : 0.f;
 
 					if (scale > 0.f)
@@ -2019,6 +2038,14 @@ void object_cause_damage(
 					TEST_FLAG(_object_mask_unit, current_object->object.type) && h2_damage_rules())
 				{
 					total_damage *= h2_damage_rider_direct_scale(damage->definition_index, current_object_index);
+				}
+				/* port: a hit on a Halo 2 vehicle's turret - its child object
+				in Halo 2, which cannot die from damage - is not its body's */
+				if (h2_child_hit && current_object_index == object_index)
+				{
+					if (getenv("HALO_LOG_VEHICLE_DAMAGE"))
+						platform_log("vehicle damage: %08lx's turret struck (node %d): its body takes none", (unsigned long)object_index, (int)node_index);
+					total_damage = 0.f;
 				}
 #endif
 				if (!TEST_FLAG(damage->flags, _damage_bypasses_shields_bit) &&
@@ -2827,6 +2854,17 @@ static void area_of_effect_cause_damage_to_object(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* port: on a Halo 2 level a rider in a vehicle's seat is not hit by an
+	area damage by itself: its vehicle, hit, passes it its seat's share
+	(damage.cpp function_db210; object_cause_damage, h2_damage.c) */
+	if (can_damage && TEST_FLAG(_object_mask_unit, object->object.type) && object->object.parent_object_index != NONE &&
+		((struct unit_datum *)object)->unit.parent_seat_index != NONE &&
+		object_get(object->object.parent_object_index)->object.type == _object_type_vehicle && h2_damage_rules())
+	{
+		can_damage = FALSE;
+	}
+#endif
 	SET_FLAG(damage->flags, _damage_area_of_effect_bit, TRUE);
 	if (can_damage)
 	{
