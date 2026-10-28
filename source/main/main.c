@@ -396,6 +396,7 @@ void platform_log(const char *format, ...);
 #include "models/model_definitions.h"
 #include "objects/object_definitions.h"
 #include "objects/damage.h"
+#include "items/projectiles.h"
 #include "physics/collision_model_definitions.h"
 #include "devices/devices.h" /* port: @where logs the devices */
 #ifdef HALO_LINUX
@@ -5335,6 +5336,24 @@ static void main_test_commands_update(
 		}
 #endif
 #endif
+		/* "@out P": player P's unit gets out of its seat as the action
+		button has it (a vehicle's riders' tests) */
+		else if (!strncmp(commands[index].command, "@out ", 5))
+		{
+			long player_absolute_index = atol(commands[index].command + 5);
+			struct data_iterator iterator;
+			struct player_datum *player;
+
+			data_iterator_new(&iterator, player_data);
+			while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+			{
+				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == player_absolute_index && player->unit_index != NONE)
+				{
+					platform_log("out: player %ld: %s", player_absolute_index,
+						unit_try_and_exit_seat(player->unit_index) ? "getting out" : "cannot get out");
+				}
+			}
+		}
 		else if (!strcmp(commands[index].command, "@seat"))
 		{
 			struct data_iterator iterator;
@@ -6687,6 +6706,93 @@ static void main_test_commands_update(
 					object->object.body_vitality = body;
 				}
 			}
+		}
+		/* @vshoot name projectile distance [height [k]]: a projectile whose
+		tag's name has `projectile` in it (proj only; "?" lists them) made
+		that far from the k-th vehicle whose tag's name has `name` in it,
+		`height` over its middle, flying at its middle at the projectile's
+		own speed - a real hit: its impact and its detonation (the vehicles'
+		hits to kill, h2_vehicle_damage.c) */
+		else if (!strncmp(commands[index].command, "@vshoot ", 8))
+		{
+			char name[64], projectile_name[64] = "";
+			float distance = 6.0f, height = 0.0f;
+			long nth = 0, definition_index = NONE, tag_index, vehicle_index = NONE, found = 0;
+			struct tag_iterator tags;
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 8, "%63s %63s %f %f %ld", name, projectile_name, &distance, &height, &nth) >= 2)
+			{
+				char *plus;
+
+				for (plus = projectile_name; *plus; plus++)
+				{
+					if (*plus == '+')
+						*plus = ' ';
+				}
+				tag_iterator_new(&tags, 'proj');
+				while ((tag_index = tag_iterator_next(&tags)) != NONE && definition_index == NONE)
+				{
+					if (!strcmp(projectile_name, "?"))
+						platform_log("test command: vshoot projectile %s", tag_get_name(tag_index));
+					else if (strstr(tag_get_name(tag_index), projectile_name))
+						definition_index = tag_index;
+				}
+				object_iterator_new(&iterator, FLAG(_object_type_vehicle), 0);
+				while (vehicle_index == NONE && (object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+				{
+					if (strstr(tag_get_name(object->definition_index), name) && found++ == nth)
+						vehicle_index = iterator.index;
+				}
+			}
+			if (definition_index != NONE && vehicle_index != NONE)
+			{
+				struct object_datum *vehicle = object_get(vehicle_index);
+				struct object_placement_data placement;
+				real_point3d middle;
+				real_vector3d toward;
+				long projectile_index;
+
+				middle = vehicle->object.bounding_sphere_center;
+				/* (from its side, along the world's x) */
+				object_placement_data_new(&placement, definition_index, NONE);
+				placement.position.x = middle.x - distance;
+				placement.position.y = middle.y;
+				placement.position.z = middle.z + height;
+				vector_from_points3d(&placement.position, &middle, &toward);
+				normalize3d(&toward);
+				placement.forward = toward;
+				/* (its up square to its forward) */
+				{
+					real_vector3d left;
+
+					cross_product3d(global_up3d, &toward, &left);
+					if (normalize3d(&left) == 0.0f)
+						left = *global_left3d;
+					cross_product3d(&toward, &left, &placement.up);
+					normalize3d(&placement.up);
+				}
+				projectile_index = object_new(&placement);
+				if (projectile_index != NONE)
+				{
+					struct object_datum *projectile = object_get(projectile_index);
+					real speed = magnitude3d(&projectile->object.translational_velocity);
+					real_vector3d velocity, change;
+
+					/* (its initial speed, or 1 wu a tick if made at rest) */
+					if (speed < 0.01f)
+						speed = 1.0f;
+					scale_vector3d(&toward, speed, &velocity);
+					subtract_vectors3d(&velocity, &projectile->object.translational_velocity, &change);
+					projectile_accelerate(projectile_index, &change);
+				}
+				platform_log("test command: vshoot %s at %s %08lx (body %.3f of %.0f): %s", tag_get_name(definition_index),
+					tag_get_name(vehicle->definition_index), (unsigned long)vehicle_index, vehicle->object.body_vitality,
+					vehicle->object.maximum_body_vitality, projectile_index != NONE ? "made" : "not made");
+			}
+			else if (strcmp(projectile_name, "?"))
+				platform_log("test command: vshoot: no %s", definition_index == NONE ? "such projectile" : "such vehicle");
 		}
 		/* @pain N name [head]: the first living biped not the first local
 		player's damaged up to N times (until it dies) by the damage effect

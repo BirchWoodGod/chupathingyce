@@ -1340,7 +1340,8 @@ static void object_damage_body(
 
 	maximum_body_vitality = object_get_maximum_body_vitality(object_index, ignore_difficulty);
 	if (object->object.type == _object_type_vehicle && getenv("HALO_LOG_VEHICLE_DAMAGE"))
-		platform_log("vehicle damage: %08lx total %.2f material x%.2f -> %.2f of %.1f (body %.3f)", (unsigned long)object_index,
+		platform_log("vehicle damage: %08lx %s by %s: total %.2f material x%.2f -> %.2f of %.1f (body %.3f)", (unsigned long)object_index,
+			tag_get_name(object->definition_index), damage->definition_index != NONE ? tag_get_name(damage->definition_index) : "(none)",
 			total_damage, damage_material->body_damage_multiplier, damage_amount, maximum_body_vitality, object->object.body_vitality);
 	if (maximum_body_vitality > 0.f)
 		inverse_maximum_body_vitality = 1.f/maximum_body_vitality;
