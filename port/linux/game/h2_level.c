@@ -8454,7 +8454,20 @@ H2_ALIGN static boolean render_section_prepare(struct build *build, unsigned lon
 			their frames as floating sheets and arcs; HALO_H2_RIGID_TURNED_PLACED
 			gives that rule) */
 			turned = fabsf(m[0] - 1.0f) > 0.001f || fabsf(m[4] - 1.0f) > 0.001f || fabsf(m[8] - 1.0f) > 0.001f;
-			placed = own_compression || (turned && getenv("HALO_H2_RIGID_TURNED_PLACED")) || inside_placed * 10 >= inside_as_is * 6 || getenv("HALO_H2_RIGID_ALWAYS_PLACED");
+			/* (a node turned in its bind pose: its section's vertices are the
+			model's whatever the bounds say - the bounds hold the stored
+			vertices by construction, so "placed 60% of them" proves nothing.
+			The main crane's arm, 80 of 132 placed: stored they run 7.4 along
+			z, leaning 15 degrees toward +x, exactly its collision's BSP
+			(a long axis along its node's x) turned by its node - the arm
+			raised at 75 degrees, its link 37.5 down toward the pin; placed
+			by its node as well they turned a second time, the arm at 150
+			degrees, back over its tower, the link up, and the node's turn
+			let it down again to 75 degrees, upright, where its collision lay
+			level: a bridge drawn standing and walked on unseen. HALO_H2_RIGID_
+			TURNED_PLACED gives the old rule) */
+			placed = own_compression || (turned ? getenv("HALO_H2_RIGID_TURNED_PLACED") != NULL :
+				inside_placed * 10 >= inside_as_is * 6) || getenv("HALO_H2_RIGID_ALWAYS_PLACED");
 			if (getenv("HALO_H2_DEBUG") && (t[0] != 0.0f || t[1] != 0.0f || t[2] != 0.0f || m[0] < 0.999f || m[4] < 0.999f))
 				fprintf(stderr, "h2 level: rigid section of node %d (%ld vertices): %s, in the model's bounds placed %ld, as is %ld - %s\n",
 					rigid, s->vertex_count, turned ? "turned" : "moved", inside_placed, inside_as_is, placed ? "placed by its node" : "already the model's");
