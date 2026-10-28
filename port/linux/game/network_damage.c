@@ -554,6 +554,8 @@ static boolean distributed_damage_to_data(
 	return TRUE;
 }
 
+static void distributed_log_script_hit(char const *what, long wire_index, long object_index, real body_vitality);
+
 /* whether the object is scenery or a device that damage can destroy, or,
 in a crossplay game of OpenCE's network version 34 or later
 (network_wire_v34_rules), one that is a shield alone (Rat Race's energy
@@ -776,13 +778,18 @@ boolean network_damage_deals(
 			!(network_wire_v34_rules() && damage->owner_object_index != NONE &&
 				static_target(damage->owner_object_index)) &&
 			(network_objects_client_has(object_index) ||
-				(static_target(object_index) && !network_coop_object_index_local(object_index))) &&
+				(static_target(object_index) &&
+					network_coop_script_object_to_wire(object_index, TRUE) != NONE)) &&
 			damage_report_count < MAXIMUM_HIT_REPORTS_PER_TICK)
 		{
 			struct distributed_hit_report *report = &damage_reports[damage_report_count++];
 
 			csmemset(report, 0, sizeof(*report));
-			report->object_index = object_index;
+			/* (a Halo 2 level's script-made object, which this machine made at
+			an index of its own: by its name, which the host's is made at) */
+			report->object_index = network_coop_script_object_to_wire(object_index, TRUE);
+			if (report->object_index != object_index && getenv("HALO_NAMES_LOG"))
+				distributed_log_script_hit("client sends", report->object_index, object_index, -1.0f);
 			distributed_damage_from_data(damage, &report->damage);
 			/* (in the world: a rider's own position is its seat's) */
 			object_get_origin(object_index, &report->target_position);
@@ -2361,6 +2368,19 @@ static short distributed_report_valid(
 	return NONE;
 }
 
+void platform_log(char const *format, ...);
+
+/* (tests, HALO_NAMES_LOG) a script-made object's hit as it goes by its name */
+static void distributed_log_script_hit(
+	char const *what,
+	long wire_index,
+	long object_index,
+	real body_vitality)
+{
+	platform_log("script hit: %s wire %ld object %lx body %.3f", what, wire_index, (unsigned long)object_index,
+		(double)body_vitality);
+}
+
 void network_damage_handle_reports(
 	long machine_index,
 	void const *entries,
@@ -2372,12 +2392,32 @@ void network_damage_handle_reports(
 	for (index = 0; index < count; index++)
 	{
 		struct distributed_hit_report const *report = &reports[index];
+		struct distributed_hit_report named;
 		struct damage_data damage;
+		short refused;
+		boolean named_none = FALSE;
+		boolean wire_logged = FALSE;
 
-		short refused = distributed_report_valid(machine_index, report, &damage);
+		/* a Halo 2 level's script-made object, which a client names (the
+		index it made its copy at is its own): the host's object of that
+		name, a static target; no name, or none by it, is not a hit on one
+		of the host's: refused like any report of an object that is not there */
+		if (network_coop_script_object_is_wire(report->object_index))
+		{
+			long host_index = network_coop_script_object_from_wire(report->object_index);
+
+			named = *report;
+			named.object_index = host_index;
+			named_none = host_index == NONE || !static_target(host_index);
+			report = &named;
+		}
+		wire_logged = network_coop_script_object_is_wire(reports[index].object_index) && getenv("HALO_NAMES_LOG");
+		refused = named_none ? _anticheat_hit_refused : distributed_report_valid(machine_index, report, &damage);
 
 		if (refused != NONE)
 		{
+			if (wire_logged)
+				distributed_log_script_hit("host refused", reports[index].object_index, report->object_index, -1.0f);
 			damage_rejected_reports++;
 			/* (counted against the machine: a report comes over its stream
 			alone, network_distributed.c) */
@@ -2389,6 +2429,13 @@ void network_damage_handle_reports(
 		object_cause_damage(&damage, report->object_index, report->node_index, report->region_index,
 			report->material_index, report->has_normal ? &report->object_normal : NULL);
 		damage_dealing_report = FALSE;
+		if (wire_logged)
+		{
+			struct object_datum *hit = (struct object_datum *)object_try_and_get_and_verify_type(report->object_index, -1);
+
+			distributed_log_script_hit("host dealt", reports[index].object_index, report->object_index,
+				hit ? hit->object.body_vitality : -1.0f);
+		}
 	}
 }
 
@@ -2573,7 +2620,15 @@ void network_damage_host_tick(
 		{
 			if (!distributed_event_goes_to(index, machine_index))
 				continue;
-			message.events[count++] = damage_events[index];
+			message.events[count] = damage_events[index];
+			/* (a Halo 2 level's script-made object by its name: each machine
+			made its copy at an index of its own) */
+			if (message.events[count].kind == _damage_event_static)
+			{
+				message.events[count].object_index =
+					network_coop_script_object_to_wire(message.events[count].object_index, FALSE);
+			}
+			count++;
 			if (count == limit)
 			{
 				distributed_send_to_machine(machine_index, &message, _distributed_message_damage_events, count,
@@ -2675,6 +2730,16 @@ void network_damage_handle_events(
 		{
 			long object_index = event->object_index;
 
+			/* (a Halo 2 level's script-made object comes by its name: the
+			copy here, none when there is none yet) */
+			if (network_coop_script_object_is_wire(object_index))
+			{
+				long wire_index = object_index;
+
+				object_index = network_coop_script_object_from_wire(object_index);
+				if (getenv("HALO_NAMES_LOG"))
+					distributed_log_script_hit("client event", wire_index, object_index, -1.0f);
+			}
 			/* (34 on: an index that names no object here is the host's own
 			copy of one made during play, taken for the nearest static target
 			to where the damage is from, within reach; an index that names
@@ -2716,6 +2781,30 @@ void network_damage_client_tick(
 	for (index = 0; index < damage_report_count; index++)
 	{
 		message.reports[count++] = damage_reports[index];
+#if !defined(HALO_RELEASE) && !defined(HALO_VITA)
+		/* (tests, HALO_TEST_FORGED_WIRE=n,n...: each report also sent naming
+		each of those objects - a script object's wire index or anything -
+		which the host must ignore or refuse, never deal) */
+		if (getenv("HALO_TEST_FORGED_WIRE"))
+		{
+			char const *list = getenv("HALO_TEST_FORGED_WIRE");
+
+			while (*list)
+			{
+				char *end;
+				long forged = strtol(list, &end, 0);
+
+				if (end == list)
+					break;
+				if (count < limit)
+				{
+					message.reports[count] = damage_reports[index];
+					message.reports[count++].object_index = forged;
+				}
+				list = *end == ',' ? end + 1 : end;
+			}
+		}
+#endif
 		if (count == limit)
 		{
 			distributed_send(&message, _distributed_message_hit_reports, count,
