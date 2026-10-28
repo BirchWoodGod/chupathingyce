@@ -1328,14 +1328,16 @@ struct bots_nav_hop *bots_nav_hop_get(long hop_index)
 	return hop_index >= 0 && hop_index < nav.hop_count ? &nav.hops[hop_index] : NULL;
 }
 
-/* (a route through closed doors asked: bots_nav_route_closed) */
+/* (a route through closed doors asked: bots_nav_route_closed; through
+the hops resting after a failure: bots_nav_route_resting) */
 static boolean nav_through_closed;
+static boolean nav_through_resting;
 
 boolean bots_nav_hop_usable(long hop_index, long now)
 {
 	struct bots_nav_hop const *hop = bots_nav_hop_get(hop_index);
 
-	return hop && now >= hop->rest_until_tick && !(hop->failures >= 3 && !hop->successes) &&
+	return hop && (now >= hop->rest_until_tick || nav_through_resting) && !(hop->failures >= 3 && !hop->successes) &&
 		(!hop->closed || nav_through_closed);
 }
 
@@ -1481,6 +1483,17 @@ long bots_nav_route_closed(long start_surface_index, real_point3d const *start, 
 	nav_through_closed = TRUE;
 	hop_index = nav_route(start_surface_index, start, goal_surface_index, goal, now, NULL, door_hop);
 	nav_through_closed = FALSE;
+	return hop_index;
+}
+
+long bots_nav_route_resting(long start_surface_index, real_point3d const *start, long goal_surface_index,
+	real_point3d const *goal, long now, real *cost)
+{
+	long hop_index;
+
+	nav_through_resting = TRUE;
+	hop_index = nav_route(start_surface_index, start, goal_surface_index, goal, now, cost, NULL);
+	nav_through_resting = FALSE;
 	return hop_index;
 }
 

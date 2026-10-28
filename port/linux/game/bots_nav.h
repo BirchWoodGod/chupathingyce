@@ -96,6 +96,11 @@ long bots_nav_add_door(long door_index, real_point3d const *entrance, long entra
 void bots_nav_hop_set_closed(long hop_index, boolean closed);
 long bots_nav_route_closed(long start_surface_index, real_point3d const *start, long goal_surface_index,
 	real_point3d const *goal, long now, long *door_hop);
+/* port: the way with the hops resting after a failure taken too (none
+else: Warlock's turret ledges, whose few drops one failure rested a while
+for every bot) */
+long bots_nav_route_resting(long start_surface_index, real_point3d const *start, long goal_surface_index,
+	real_point3d const *goal, long now, real *cost);
 /* the map's hops */
 long bots_nav_hop_count(void);
 struct bots_nav_hop *bots_nav_hop_get(long hop_index);
