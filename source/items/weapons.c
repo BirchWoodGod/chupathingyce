@@ -259,6 +259,9 @@ enum weapon_trigger_flags
 
 	/* port: (a Halo 2 weapon's burst) the shots left in the burst under
 	way, four bits from this one (weapon_trigger_burst_after_shot) */
+	/* port: (a Halo 2 weapon's) the next shot's interval the longer of its
+	two (weapon_trigger_can_fire_again: a half tick carried) */
+	_weapon_trigger_half_tick_owed_bit = 7,
 	_weapon_trigger_burst_shots_left_first_bit = 8,
 	WEAPON_TRIGGER_BURST_SHOTS_LEFT_MASK = 0xF,
 };
@@ -2038,6 +2041,23 @@ static boolean weapon_trigger_can_fire_again(
 	rate_of_fire = (trigger_definition->final_rate_of_fire - trigger_definition->initial_rate_of_fire) *
 		fraction + trigger_definition->initial_rate_of_fire;
 	required_ticks = rate_of_fire > 0.0001f ? TICKS_PER_SECOND / rate_of_fire : 0.0f;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 weapon's shots at Halo 2's own whole ticks, MCC's 60 a
+	second: an interval rounded up to a 60th (60/rate), carried here as a
+	half tick every other shot - the plasma rifle at 9 a second 7/60 s
+	apart (8.6 a second, Halo 2 Vista's measured 8.6), the carbine's 0.14 s
+	9/60 (6.67, Vista's 6.66), the plasma pistol's 20 3/60 (20); at this
+	engine's 30 the whole ticks gave Halo 2 Xbox's 7.5, 6 and 15.
+	HALO_H2_FIRE_TICKS_30=1: this engine's own */
+	if (required_ticks > 0.0f && h2_weapon_fields_get(weapon->definition_index) && !getenv("HALO_H2_FIRE_TICKS_30"))
+	{
+		real sixtieths = (real)ceil(2.0f * TICKS_PER_SECOND / rate_of_fire - 0.001f);
+
+		required_ticks = (real)floor(sixtieths * 0.5f);
+		if ((long)sixtieths & 1)
+			required_ticks += TEST_FLAG(trigger->flags, _weapon_trigger_half_tick_owed_bit) ? 1.0f : 0.0f;
+	}
+#endif
 
 	if (weapon_definition->weapon.age_rate_of_fire_penalty > 0.0f)
 	{
@@ -3065,6 +3085,12 @@ static void weapon_trigger_fire(
 	}
 
 	SET_FLAG(trigger->flags, _weapon_trigger_released_since_last_shot_bit, FALSE);
+#ifdef HALO_LINUX
+	/* port: (a Halo 2 weapon's 60ths, weapon_trigger_can_fire_again) the
+	half tick carried to every other shot */
+	if (h2_weapon_fields_get(weapon->definition_index))
+		trigger->flags ^= FLAG(_weapon_trigger_half_tick_owed_bit);
+#endif
 	weapon_effect_new(weapon_index, effect_index, effect_scale, effect_error);
 
 	return;
