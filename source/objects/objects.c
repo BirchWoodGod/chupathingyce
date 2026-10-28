@@ -4710,9 +4710,20 @@ long object_new_by_name(
 			name->runtime_scenario_datum_index,
 			placement_tag_block_element_size);
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's gear made by a script turns from now
+	(device_machines.h) */
+	{
+		long object_index = object_new_from_scenario(object, palette);
+
+		machine_port_made_by_name(object_index);
+		return object_index;
+	}
+#else
 	return object_new_from_scenario(
 		object,
 		palette);
+#endif
 }
 
 void objects_scripting_attach(

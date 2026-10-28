@@ -54,6 +54,7 @@ is used for. No Bungie text is kept here.
 #include "h2_menu.h"
 #include "cache/cache_files.h"
 #include "game/game.h"
+#include "game/game_engine.h"
 #include "hs/hs.h"
 #include "hs/hs_scenario_definitions.h"
 #include "hs/object_lists.h"
@@ -91,6 +92,7 @@ is used for. No Bungie text is kept here.
 
 void platform_log(char const *format, ...);
 boolean h2_rules_level(void);
+void network_coop_names_log(char const *who);
 long game_time_get(void);
 void hud_activate_team_nav_point_with_object(short nav_index, short team_index, long object_index, float vertical_offset);
 void hud_activate_team_nav_point_with_flag(short nav_index, short team_index, short flag_index, float vertical_offset);
@@ -3665,7 +3667,13 @@ void h2_scripts_update(void)
 	if (!h2_scripts_globals.count)
 		return;
 	device_animations_update();
-	players_out_of_world_update();
+	/* (a campaign level's: a multiplayer game's rules keep their own) */
+	if (!game_engine_running())
+		players_out_of_world_update();
+	/* (tests, HALO_NAMES_LOG: what the scripts make and destroy, a local
+	game's - a network game's host logs it as it sends it) */
+	if (game_connection() == _game_connection_local && getenv("HALO_NAMES_LOG") && game_time_get() % 15 == 0)
+		network_coop_names_log("local");
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
 	h2_cinematics_update();

@@ -45,6 +45,7 @@ symbols in this file:
 void network_coop_note_device_group(short group_index);
 /* (network_coop.c) the game time a network game's machines agree on */
 long network_shared_game_time(void);
+boolean h2_rules_level(void);
 #endif
 
 /* ---------- constants */
@@ -197,6 +198,48 @@ void machine_try_to_open_with_damage(
 }
 
 #ifdef HALO_LINUX
+/* (port) a Halo 2 level's gear (a powered platform: its position's turn
+from a time, machine_update) */
+static struct machine_datum *machine_port_gear(
+	long object_index)
+{
+	struct machine_datum *machine = object_index != NONE && h2_rules_level() ?
+		(struct machine_datum *)object_try_and_get_and_verify_type(object_index, _object_mask_machine) : NULL;
+	struct machine_definition *definition = machine ? machine_definition_get(machine->definition_index) : NULL;
+
+	if (!definition || definition->machine.type != _machine_type_platform ||
+		!(definition->device.runtime_maximum_powered_position_velocity > 0.0f))
+	{
+		return NULL;
+	}
+	return machine;
+}
+
+void machine_port_made_by_name(
+	long object_index)
+{
+	struct machine_datum *machine = machine_port_gear(object_index);
+
+	if (machine)
+		machine->machine.door_open_ticks = network_shared_game_time();
+}
+
+boolean machine_port_gear_phase_set(
+	long machine_index,
+	real power,
+	real position)
+{
+	struct machine_datum *machine = machine_port_gear(machine_index);
+	real velocity;
+
+	if (!machine || power != 1.0f || machine->device.power != 1.0f || !(position >= 0.0f && position <= 1.0f))
+		return FALSE;
+	velocity = machine_definition_get(machine->definition_index)->device.runtime_maximum_powered_position_velocity;
+	/* (the time its turn began, here: so far through its turn now) */
+	machine->machine.door_open_ticks = network_shared_game_time() - (long)floor((double)position / (double)velocity + 0.5);
+	return TRUE;
+}
+
 /* (port) whether this machine's game carries an elevator's riders by the
 same tick's movement (OpenCE's 30: network_wire_v30_rules); in test builds
 also HALO_TEST_ELEVATOR_CARRY=same (a single player or legacy game played
@@ -472,8 +515,14 @@ boolean machine_update(
 		for one never deactivated) */
 		if (machine->device.power == 1.0f && definition->device.runtime_maximum_powered_position_velocity > 0.0f)
 		{
-			machine->device.position = (real)fmod(
-				(double)network_shared_game_time() * (double)definition->device.runtime_maximum_powered_position_velocity, 1.0);
+			/* (a Halo 2 level's gear made since: from when it was made,
+			machine_port_made_by_name - its door ticks, which only a door
+			counts, hold that time) */
+			long origin = h2_rules_level() ? machine->machine.door_open_ticks : 0;
+			double turn = fmod((double)(network_shared_game_time() - origin) *
+				(double)definition->device.runtime_maximum_powered_position_velocity, 1.0);
+
+			machine->device.position = (real)(turn < 0.0 ? turn + 1.0 : turn);
 		}
 		else
 #endif
