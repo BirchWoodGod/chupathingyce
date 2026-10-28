@@ -57,6 +57,8 @@ being hit looks and feels like on the clients).
 #include "units/units.h"
 #include "network_distributed.h"
 #include "network_coop.h"
+
+boolean h2_rules_level(void);
 #include "network_anticheat.h"
 #include "network_wire.h"
 #include "physics/collisions.h"
@@ -2198,7 +2200,16 @@ static short distributed_report_valid(
 	reach = target->object.bounding_sphere_radius + REPORT_IMPACT_TOLERANCE;
 	if (area)
 		reach += definition->cutoff_radius;
-	if (!(distributed_distance_squared(&report->damage.origin, &report->target_position) <= reach * reach))
+	/* (port: a Halo 2 level's static target - its instanced geometry made
+	scenery, Colossus's mirrored walls: its origin many world units from its
+	middle - is reached from its middle, the host's own: about its origin a
+	hit on it was taken for a forged one) */
+	if (h2_rules_level() && static_target(report->object_index))
+	{
+		if (!(distributed_distance_squared(&report->damage.origin, &target->object.bounding_sphere_center) <= reach * reach))
+			return _anticheat_hit_forged;
+	}
+	else if (!(distributed_distance_squared(&report->damage.origin, &report->target_position) <= reach * reach))
 		return _anticheat_hit_forged;
 	/* what only a grenade of theirs deals, from one the host saw them throw
 	that has not gone off: its explosion once (the explosion's other objects
