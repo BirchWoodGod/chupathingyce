@@ -4672,6 +4672,44 @@ void ragdolls_props_test_command(
 		area_of_effect_cause_damage(&damage, NONE);
 		return;
 	}
+	/* (pin n [effect]: the first swing's holding section shot n times,
+	a battle rifle's rounds: the main crane let go) */
+	if (!strcmp(word, "pin"))
+	{
+		struct props_swing *swing = NULL;
+		short s, shots = (short)MAX(1, nth);
+		long effect;
+
+		for (s = 0; s < props_swings.count; s++)
+		{
+			if (props_swings.swings[s].object_index != NONE && props.kinds[props_swings.swings[s].kind].holds &&
+				!props_swings.swings[s].released)
+			{
+				swing = &props_swings.swings[s];
+				break;
+			}
+		}
+		effect = props_test_effect("battle rifle\\bullet", FALSE);
+		if (!swing || effect == NONE)
+		{
+			platform_log("props test: no held swing or no effect");
+			return;
+		}
+		for (s = 0; s < shots; s++)
+		{
+			struct damage_data damage;
+
+			damage_data_new(&damage, effect);
+			damage.origin = swing->hold_centre;
+			damage.epicenter = damage.origin;
+			damage.direction = *global_forward3d;
+			scenario_location_from_point(&damage.location, &damage.origin);
+			damage.scale = 1.f;
+			object_cause_damage(&damage, swing->object_index, NONE, NONE, NONE, NULL);
+		}
+		platform_log("props test: %d shots at the pin of %s", (int)shots, props.kinds[swing->kind].name);
+		return;
+	}
 	/* (swing n speed [dx dy dz]: swinging prop n struck at its part's centre
 along (dx dy dz), speed m/s; look swing|prop n distance yaw pitch: the
 debug camera that far from it, looking at it) */
