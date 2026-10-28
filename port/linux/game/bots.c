@@ -293,6 +293,7 @@ and left, the defenders' posts. The map's teleporters are logged once.
 #include <math.h>
 #include <pthread.h>
 #include "halo_cond.h"
+#include "h2_rules.h"
 #include <stdio.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -357,6 +358,10 @@ the Master Chief stands 0.7), the heights a stuck bot looks for a wall at;
 a wall below the chest is one a jump clears */
 #define BOTS_KNEE_HEIGHT 0.15f
 #define BOTS_CHEST_HEIGHT 0.4f
+/* port: (a Halo 2 level's) how near where it was first stuck, and how soon
+after, being stuck again counts on toward giving the goal up */
+#define BOTS_STUCK_AREA 2.0f
+#define BOTS_STUCK_AREA_TICKS (20 * TICKS_PER_SECOND)
 /* port: the items a bot remembers it found no way to, at once (one before:
 a weapon set aside put back the powerup set aside before it, gone for again
 every second - Sidewinder's overshield and camouflage under the bridge) */
@@ -731,6 +736,10 @@ struct bots_bot
 	real_point3d stuck_position;
 	long stuck_tick;
 	short stuck_count;
+	/* port: where and when it was first stuck of stuck_count (a Halo 2
+	level's: stuck again near there soon after counts on) */
+	real_point3d stuck_origin;
+	long stuck_origin_tick;
 	long unstick_until_tick;
 	real unstick_direction;
 	/* port: since when it gets past, and whether with a jump */
@@ -7226,6 +7235,16 @@ static void bots_goal_give_up(struct bots_bot *bot, struct bots_tick *tick)
 	case _bots_goal_enemy:
 		bot->hunt_rest_until_tick = now + TICKS_PER_SECOND * 3;
 		break;
+	case _bots_goal_vehicle:
+		/* (port: a Halo 2 level's: the vehicle left be a while, as one
+		too long on the way - Containment's Banshees behind their base's
+		closed gate were gone for again at once) */
+		if (h2_rules_level() && bot->vehicle_index != NONE)
+		{
+			bots_vehicle_avoid(bot, bot->vehicle_index, TICKS_PER_SECOND * 30);
+			bots_vehicle_forget(bot);
+		}
+		break;
 	default:
 		break;
 	}
@@ -7316,6 +7335,11 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 				bots_globals.stuck_tall++;
 			else
 				bots_globals.stuck_clear++;
+			if (!bot->stuck_count)
+			{
+				bot->stuck_origin = tick->position;
+				bot->stuck_origin_tick = now;
+			}
 			bot->stuck_count++;
 			if (getenv("HALO_BOT_STUCK_LOG"))
 				platform_log("bots: stuck bot %ld at (%.1f %.1f %.1f) dir %.0f goal %d (%.1f %.1f %.1f) %.1f away path %s %d/%d%s%s%s obstacle %d count %d",
@@ -7365,8 +7389,17 @@ static void bots_bot_unstick(struct bots_bot *bot, struct bots_tick *tick)
 			}
 			bot->unstick_from_tick = now;
 		}
-		else
+		/* (moving again: the count starts over - on a Halo 2 level only
+		once it is away from where it was first stuck, or a while after:
+		a closed gate - Containment's base gates, shut until their switch
+		is pressed, whose way the walkable graph has - stopped a bot, it
+		sidestepped, walked back into it, a minute and more, never stuck
+		twice in a row and so never giving the goal up) */
+		else if (!h2_rules_level() || bots_distance2d(&tick->position, &bot->stuck_origin) > BOTS_STUCK_AREA ||
+			now - bot->stuck_origin_tick > BOTS_STUCK_AREA_TICKS)
+		{
 			bot->stuck_count = 0;
+		}
 		bot->stuck_position = tick->position;
 		bot->stuck_tick = now;
 	}
