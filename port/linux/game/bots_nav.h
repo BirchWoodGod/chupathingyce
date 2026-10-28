@@ -23,6 +23,9 @@ enum
 	/* port: (a Halo 2 level) across a door a switch opens (bots.c's doors,
 	by its index there): walked through while it is open */
 	_bots_hop_door,
+	/* port: (a Halo 2 level) a lift, fan or jump pad (h2_phantoms.c) a bot
+	rode from one region up to another: walked into, on to its landing */
+	_bots_hop_lift,
 	NUMBER_OF_BOTS_HOPS,
 };
 
@@ -101,6 +104,10 @@ else: Warlock's turret ledges, whose few drops one failure rested a while
 for every bot) */
 long bots_nav_route_resting(long start_surface_index, real_point3d const *start, long goal_surface_index,
 	real_point3d const *goal, long now, real *cost);
+/* port: (a Halo 2 level) a lift a bot rode, learnt: its hop (NONE when
+the map has one from near there to the same region already, or no room) */
+long bots_nav_add_lift(real_point3d const *entrance, long entrance_surface_index, real_point3d const *exit,
+	long exit_surface_index);
 /* the map's hops */
 long bots_nav_hop_count(void);
 struct bots_nav_hop *bots_nav_hop_get(long hop_index);

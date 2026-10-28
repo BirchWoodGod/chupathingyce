@@ -296,6 +296,7 @@ and left, the defenders' posts. The map's teleporters are logged once.
 #include <pthread.h>
 #include "halo_cond.h"
 #include "h2_rules.h"
+#include "h2_phantoms.h"
 #include <stdio.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -856,6 +857,15 @@ struct bots_bot
 	to, and when (not gone for again by it as the last way, a while) */
 	long hop_failed_index;
 	long hop_failed_tick;
+	/* port: (a Halo 2 level) the ground it last stood on (a walkable
+	region's), and a lift it rides (h2_phantoms.c) from there, since when:
+	learnt as a hop where it lands (bots_lift_learn) */
+	real_point3d ground_last;
+	long ground_last_surface_index;
+	boolean lift_riding;
+	real_point3d lift_from;
+	long lift_from_surface_index;
+	long lift_tick;
 	long hop_jump_tick;
 	boolean hop_press_jump;
 	boolean hop_crouch;
@@ -985,6 +995,12 @@ static struct
 	/* port: (a Halo 2 level) hops' entrances gone straight to, no search
 	finding the way */
 	long hop_straight;
+	/* port: (a Halo 2 level) lifts learnt from the bots' rides */
+	long lifts_learnt;
+	/* port: (a Halo 2 level) the lifts' hops made from their columns
+	(bots_lifts_seed), once a map */
+	boolean lifts_seeded;
+	long lifts_seeded_count;
 	long flag_grabs;
 	long ball_grabs;
 	/* CTF: the times a bot stood at the other team's flag stand (with the
@@ -3677,6 +3693,8 @@ static void bots_prepare_map(void)
 	long index;
 
 	bots_globals.map_ready = TRUE;
+	bots_globals.lifts_seeded = FALSE;
+	bots_globals.lifts_seeded_count = 0;
 	bots_globals.roam_point_count = 0;
 	bots_prepare_paths();
 	/* port: the map's weapons known at once (halo.log names its precision
@@ -6879,6 +6897,18 @@ static boolean bots_hop_take(struct bots_bot *bot, long unit_index, real_point3d
 	}
 	to_edge = bots_distance2d(&hop->edge, position);
 	*direction = (real)atan2(hop->exit.y - position->y, hop->exit.x - position->x);
+	/* port: (a lift's: on towards its landing while it lifts the bot, until
+	it stands there, eight seconds at most) */
+	if (hop->kind == _bots_hop_lift)
+	{
+		if ((!airborne && bots_distance2d(&hop->exit, position) < 1.5f && fabs(hop->exit.z - position->z) < 1.0f) ||
+			now - bot->hop_take_tick > TICKS_PER_SECOND * 8)
+		{
+			bots_hop_end(bot, bot->hop_index, unit_index, now);
+			return FALSE;
+		}
+		return TRUE;
+	}
 	/* port: (a door's: walked through to beyond it, four seconds at most) */
 	if (hop->kind == _bots_hop_door)
 	{
@@ -7789,6 +7819,139 @@ static void bots_grenade_update(struct bots_bot *bot, struct bots_tick *tick)
 
 /* walking to the goal, looking where it goes; there, a look about (and the
 last bit straight onto a spot or an item); a reload when no one is about */
+/* port: (a Halo 2 level) the lifts, fans and jump pads that push a player
+up (h2_phantoms.c: their columns), made hops once the regions are known:
+from the ground at a column's foot to the walkable ground nearest its top,
+in another region, higher than the bots jump, that the top sees - the
+landing a rider steers to as it rises (bots_hop_take). Lockout's lift tube
+is the way to its upper floors: the routes there found none (Lockout, 150 s:
+42 routes asked of 57 found no way) */
+static void bots_lifts_seed(void)
+{
+	long slot, slots = h2_phantoms_lift_slots();
+
+	bots_globals.lifts_seeded = TRUE;
+	for (slot = 0; slot < slots; slot++)
+	{
+		real_point3d bottom, top, start, entrance, best_exit;
+		long entrance_surface_index, best_surface_index = NONE, ring, angle, hop_index;
+
+		if (!h2_phantoms_lift_get(slot, &bottom, &top))
+			continue;
+		start = bottom;
+		start.z += 1.0f;
+		entrance_surface_index = bots_surface_below(&start, &entrance);
+		if (entrance_surface_index == NONE || bots_nav_region(entrance_surface_index) == NONE ||
+			top.z < entrance.z + bots_nav_jump_height() + 0.3f)
+		{
+			continue;
+		}
+		for (ring = 1; ring <= 8 && best_surface_index == NONE; ring++)
+		{
+			real radius = 0.5f * (real)ring;
+
+			for (angle = 0; angle < 16 && best_surface_index == NONE; angle++)
+			{
+				real_point3d point, ground, eye;
+				real_vector3d vector;
+				struct collision_result collision;
+				long surface_index;
+
+				point.x = top.x + radius * (real)cos(angle * 6.2831853f / 16.0f);
+				point.y = top.y + radius * (real)sin(angle * 6.2831853f / 16.0f);
+				point.z = top.z + 1.5f;
+				surface_index = bots_surface_below(&point, &ground);
+				if (surface_index == NONE || bots_nav_region(surface_index) == NONE ||
+					bots_nav_region(surface_index) == bots_nav_region(entrance_surface_index) ||
+					ground.z < entrance.z + bots_nav_jump_height() + 0.3f || ground.z > top.z + 1.5f)
+				{
+					continue;
+				}
+				/* (the top sees it: no wall between) */
+				eye = top;
+				eye.z = MAX(top.z, ground.z) + 0.5f;
+				vector.i = ground.x - eye.x;
+				vector.j = ground.y - eye.y;
+				vector.k = ground.z + 0.5f - eye.z;
+				if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+					FLAG(_collision_test_back_facing_surfaces_bit), &eye, &vector, NONE, &collision))
+				{
+					continue;
+				}
+				best_surface_index = surface_index;
+				best_exit = ground;
+			}
+		}
+		if (best_surface_index == NONE)
+		{
+			platform_log("bots: a lift's column (%.1f %.1f %.1f) to (%.1f %.1f %.1f): no landing found", bottom.x, bottom.y, bottom.z,
+				top.x, top.y, top.z);
+			continue;
+		}
+		hop_index = bots_nav_add_lift(&entrance, entrance_surface_index, &best_exit, best_surface_index);
+		if (hop_index != NONE)
+			bots_globals.lifts_seeded_count++;
+		platform_log("bots: a lift (hop %ld): its column (%.1f %.1f %.1f) to (%.1f %.1f %.1f), from (%.1f %.1f %.1f) region %ld to "
+			"(%.1f %.1f %.1f) region %ld", hop_index, bottom.x, bottom.y, bottom.z, top.x, top.y, top.z, entrance.x, entrance.y,
+			entrance.z, bots_nav_region(entrance_surface_index), best_exit.x, best_exit.y, best_exit.z,
+			bots_nav_region(best_surface_index));
+	}
+}
+
+/* port: (a Halo 2 level) the lifts, fans and jump pads (h2_phantoms.c),
+learnt as the bots ride them: the ground a bot last stood on before one
+took it, and where it landed - in another region, higher than it jumps - a
+hop (bots_nav_add_lift), the way up the bots' routes then take (walked into,
+on to the landing). Lockout's lift tube, Warlock's fans, Coagulation's
+powerhaus... are no walkable surfaces' way: before, the regions they lead
+to were reached by stairs or not at all */
+static void bots_lift_learn(struct bots_bot *bot, struct bots_tick *tick)
+{
+	struct biped_datum *biped = biped_try_and_get(tick->player->unit_index);
+	boolean riding = h2_phantoms_riding(tick->player->unit_index);
+	boolean grounded = biped && !TEST_FLAG(biped->biped.flags, _biped_airborne_bit) &&
+		biped->biped.support_surface_index != NONE;
+
+	if (!biped)
+		return;
+	if (riding && !bot->lift_riding)
+	{
+		bot->lift_riding = TRUE;
+		bot->lift_from = bot->ground_last;
+		bot->lift_from_surface_index = bot->ground_last_surface_index;
+		bot->lift_tick = tick->now;
+	}
+	if (grounded && !riding)
+	{
+		long surface_index = biped->biped.support_surface_index;
+
+		if (bot->lift_riding && tick->now - bot->lift_tick < TICKS_PER_SECOND * 10 &&
+			bot->lift_from_surface_index != NONE && bots_nav_region(surface_index) != NONE &&
+			bots_nav_region(surface_index) != bots_nav_region(bot->lift_from_surface_index) &&
+			tick->position.z > bot->lift_from.z + bots_nav_jump_height() + 0.3f)
+		{
+			long hop_index = bots_nav_add_lift(&bot->lift_from, bot->lift_from_surface_index, &tick->position, surface_index);
+
+			if (hop_index != NONE)
+			{
+				bots_globals.lifts_learnt++;
+				platform_log("bots: a lift learnt (hop %ld): from (%.1f %.1f %.1f) region %ld to (%.1f %.1f %.1f) region %ld, "
+					"bot %ld's ride", hop_index, bot->lift_from.x, bot->lift_from.y, bot->lift_from.z,
+					bots_nav_region(bot->lift_from_surface_index), tick->position.x, tick->position.y, tick->position.z,
+					bots_nav_region(surface_index), (long)(bot - bots_globals.bots) + 1);
+			}
+		}
+		bot->lift_riding = FALSE;
+		if (bots_nav_region(surface_index) != NONE)
+		{
+			bot->ground_last = tick->position;
+			bot->ground_last_surface_index = surface_index;
+		}
+	}
+	else if (bot->lift_riding && tick->now - bot->lift_tick > TICKS_PER_SECOND * 10)
+		bot->lift_riding = FALSE;
+}
+
 /* port: (a Halo 2 level) at its switch (its path done, or near it): up to
 it, facing it - the action is a control's that the player's aim meets
 (player_examine_nearby_device) - and the action button pressed, as a player
@@ -9632,6 +9795,8 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->hop_index = NONE;
 		bot->hop_via = NONE;
 		bot->slow_ticks = 0;
+		bot->lift_riding = FALSE;
+		bot->ground_last_surface_index = NONE;
 		bot->plan_spawn = NONE;
 		bot->vehicle_check_tick = 0;
 		bot->last_body_vitality = tick.object->object.body_vitality;
@@ -9667,6 +9832,15 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bot->stuck_position = tick.position;
 	}
 	bot->last_position = tick.position;
+	/* port: (a Halo 2 level) the lifts it rides learnt */
+	if (vehicle_index == NONE && h2_rules_level() && bots_nav_ready())
+	{
+		if (!bots_globals.lifts_seeded && bots_nav_phase() >= 5)
+			bots_lifts_seed();
+		bots_lift_learn(bot, &tick);
+	}
+	else
+		bot->lift_riding = FALSE;
 
 	/* hurt: it turns to look for who did it */
 	vitality = tick.object->object.body_vitality + tick.object->object.shield_vitality;
@@ -9981,9 +10155,9 @@ static void bots_report(void)
 	/* port: (a Halo 2 level's doors a switch opens) */
 	if (h2_rules_level())
 	{
-		platform_log("bots: halo 2 ways at tick %ld: hops' entrances gone straight to %ld; doors %ld, ways shut by one %ld, "
+		platform_log("bots: halo 2 ways at tick %ld: hops' entrances gone straight to %ld; lifts %ld, learnt %ld; doors %ld, ways shut by one %ld, "
 			"switches gone for %ld, presses %ld, errands failed %ld, goals given up (no switch) %ld", now,
-			bots_globals.hop_straight, bots_doors.count, bots_doors.blocked, bots_doors.errands, bots_doors.presses,
+			bots_globals.hop_straight, bots_globals.lifts_seeded_count, bots_globals.lifts_learnt, bots_doors.count, bots_doors.blocked, bots_doors.errands, bots_doors.presses,
 			bots_doors.errands_failed, bots_doors.no_switch);
 	}
 	/* port: (the lanes, vantage points and posts: bots_tactics.h) */

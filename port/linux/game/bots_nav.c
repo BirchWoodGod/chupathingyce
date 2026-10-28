@@ -1373,6 +1373,41 @@ long bots_nav_add_door(long door_index, real_point3d const *entrance, long entra
 	return nav.hop_count - 1;
 }
 
+long bots_nav_add_lift(real_point3d const *entrance, long entrance_surface_index, real_point3d const *exit,
+	long exit_surface_index)
+{
+	struct bots_nav_hop *hop;
+	long index, exit_region = bots_nav_region(exit_surface_index);
+
+	if (nav.hop_count >= BOTS_NAV_MAXIMUM_HOPS || entrance_surface_index == NONE || exit_region == NONE ||
+		bots_nav_region(entrance_surface_index) == NONE || !nav.region)
+	{
+		return NONE;
+	}
+	for (index = 0; index < nav.hop_count; index++)
+	{
+		if (nav.hops[index].kind == _bots_hop_lift && nav_distance3d(&nav.hops[index].entrance, entrance) < 3.0f &&
+			bots_nav_region(nav.hops[index].exit_surface_index) == exit_region)
+		{
+			return NONE;
+		}
+	}
+	hop = &nav.hops[nav.hop_count++];
+	csmemset(hop, 0, sizeof(*hop));
+	hop->kind = _bots_hop_lift;
+	hop->teleporter_index = NONE;
+	hop->entrance = *entrance;
+	hop->entrance_surface_index = entrance_surface_index;
+	hop->exit = *exit;
+	hop->exit_surface_index = exit_surface_index;
+	hop->edge = *entrance;
+	/* (a ride a bot came out of where it goes: one success) */
+	hop->successes = 1;
+	hop->cost = nav_distance3d(entrance, exit) + 2.0f;
+	nav_index_hops();
+	return nav.hop_count - 1;
+}
+
 void bots_nav_hop_set_closed(long hop_index, boolean closed)
 {
 	struct bots_nav_hop *hop = bots_nav_hop_get(hop_index);
@@ -1673,11 +1708,12 @@ void bots_nav_report(long now)
 	if (nav.phase != _nav_phase_done)
 		return;
 	platform_log("bots: nav at tick %ld: routes asked %ld, found %ld, none %ld; hops taken/failed: teleporter %ld/%ld, ladder %ld/%ld, "
-		"up %ld/%ld, drop %ld/%ld, gap %ld/%ld, door %ld/%ld", now, nav.routes_asked, nav.routes_found, nav.routes_none,
+		"up %ld/%ld, drop %ld/%ld, gap %ld/%ld, door %ld/%ld, lift %ld/%ld", now, nav.routes_asked, nav.routes_found, nav.routes_none,
 		nav.hop_successes[_bots_hop_teleporter], nav.hop_failures[_bots_hop_teleporter],
 		nav.hop_successes[_bots_hop_ladder], nav.hop_failures[_bots_hop_ladder],
 		nav.hop_successes[_bots_hop_jump_up], nav.hop_failures[_bots_hop_jump_up],
 		nav.hop_successes[_bots_hop_drop], nav.hop_failures[_bots_hop_drop],
 		nav.hop_successes[_bots_hop_gap], nav.hop_failures[_bots_hop_gap],
-		nav.hop_successes[_bots_hop_door], nav.hop_failures[_bots_hop_door]);
+		nav.hop_successes[_bots_hop_door], nav.hop_failures[_bots_hop_door],
+		nav.hop_successes[_bots_hop_lift], nav.hop_failures[_bots_hop_lift]);
 }
