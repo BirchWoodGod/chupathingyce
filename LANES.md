@@ -90,6 +90,11 @@ to play.
   files), then its missions and difficulty as today. Each campaign keeps
   its own saved game / last checkpoint and its own lobby scene, and
   remembers the last campaign picked.
+- **Seamless saga:** finishing a campaign carries straight on into the next
+  game's (Halo CE's The Maw and its credits, then Halo 2's opening), at the
+  same difficulty, with the save following along, so the games play as one
+  story. The player can still pick any campaign on its own, and a setting
+  turns the carry-on off.
 
 For SELECT MAP, a folder system:
 - Top-level folders, e.g. **Halo CE**, **Halo 2**, **Custom maps**,
