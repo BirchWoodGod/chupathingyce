@@ -80,6 +80,25 @@ Make the 15 campaign levels play like Halo 2.
 - One menu that launches Halo CE or Halo 2, each opening its own original
   main menu.
 
+### 12. Map picker folders (ElDewrito menus)
+With Halo CE's maps, Halo 2's 25 multiplayer maps, custom maps and MCC
+mods, the ElDewrito ("Online" style) SELECT MAP list is far too long to
+scroll on a Vita. Give it a folder system:
+- Top-level folders, e.g. **Halo CE**, **Halo 2**, **Custom maps**,
+  **Mods** (MCC Workshop), and **Recent** / **Favourites**; a folder only
+  shows when it has maps.
+- Inside a folder: the maps in a sensible order (the game's own order for
+  stock maps), with the map's picture and text as today.
+- Fast with a pad: L/R (or the shoulder buttons) jump between folders, the
+  list remembers the folder and map last used, B goes up a level.
+- The same for the Forge lobby's map picker and anywhere else a long map
+  list shows (game type lists if they get long too).
+- Classic and Classic+ keep the original Xbox list (classic stays classic);
+  the settings panel keeps every option reachable.
+- Files: `port/vita/app0/menus/online/multiplayer.xml` (the lobby's
+  pickers), `port/linux/game/menu_functions.c` (the h3/online lobby's map
+  list), the map list builders for custom maps and mods.
+
 ## Later lanes: wait for the PC game to be finished
 
 These are listed so you can read up and plan, but **don't start the work
