@@ -8811,6 +8811,10 @@ static void bots_bot_update(struct bots_bot *bot, long bot_index, struct player_
 		bots_shortcut_drop(bot, "riding");
 		bots_bot_ride(bot, &tick, vehicle_index);
 	}
+	/* (debug) HALO_BOT_STILL=2: a bot on foot stands where it is put too,
+	doing nothing (the weapons tests' target: @pos) */
+	else if (getenv("HALO_BOT_STILL") && atoi(getenv("HALO_BOT_STILL")) == 2)
+		tick.moving = FALSE;
 	else
 	{
 		if (bot->target_player_index != NONE && tick.now - bot->target_seen_tick <= TICKS_PER_SECOND / 2)
