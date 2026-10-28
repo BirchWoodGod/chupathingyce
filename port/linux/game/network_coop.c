@@ -666,8 +666,7 @@ static boolean scripted_game(
 	short connection = game_connection();
 
 	return (connection == _game_connection_network_server || connection == _game_connection_network_client) &&
-		game_engine_running() && h2_rules_level() && global_scenario && global_scenario->object_names.count > 0 &&
-		!network_wire_crossplay();
+		game_engine_running() && h2_rules_level() && global_scenario && !network_wire_crossplay();
 }
 
 static boolean scripted_host(
@@ -3378,8 +3377,12 @@ void network_coop_host_tick(
 		if (scripted_host())
 		{
 			COOP_DETAIL("coop:resend", host_resend_update());
-			if (host_resend.joined || game_time_get() % OBJECT_NAMES_INTERVAL_TICKS == 0)
+			/* (a level whose scenario names nothing: nothing to send) */
+			if ((host_resend.joined || game_time_get() % OBJECT_NAMES_INTERVAL_TICKS == 0) &&
+				global_scenario_get()->object_names.count > 0)
+			{
 				COOP_DETAIL("coop:names", host_send_object_names(); host_send_named_devices());
+			}
 			COOP_DETAIL("coop:weather", host_send_map_weather());
 		}
 		return;
