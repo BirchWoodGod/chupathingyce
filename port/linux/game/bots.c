@@ -690,6 +690,9 @@ struct bots_bot
 	closed it, until then */
 	long escape_until_tick;
 	real escape_direction;
+	/* port: (a Halo 2 level) the escapes in a row, still on a closed
+	surface after each */
+	short escapes_in_row;
 	/* its path goes to a teleporter (its goal is beyond, on ground the
 	search does not walk to): onto it at the path's end, since then */
 	boolean via_teleporter;
@@ -849,6 +852,10 @@ struct bots_bot
 	/* port: (a Halo 2 level) the times it went straight to its hop's
 	entrance, its search finding no way there (bots_search_take) */
 	short hop_straight_tries;
+	/* port: (a Halo 2 level) the hop whose entrance it last found no way
+	to, and when (not gone for again by it as the last way, a while) */
+	long hop_failed_index;
+	long hop_failed_tick;
 	long hop_jump_tick;
 	boolean hop_press_jump;
 	boolean hop_crouch;
@@ -4169,7 +4176,13 @@ static boolean bots_hop_choose(struct bots_bot *bot, long start_surface_index, r
 	a while, left the others there with no way down (every goal given up,
 	the ledge paced) */
 	if (hop_index == BOTS_NAV_NO_WAY && h2_rules_level())
+	{
 		hop_index = bots_nav_route_resting(start_surface_index, start, bot->goal_surface_index, &bot->goal_point, now, &cost);
+		/* (not the one this bot itself found no way to: the same failure
+		over and over - Lockout's lift from its middle floor) */
+		if (hop_index >= 0 && hop_index == bot->hop_failed_index && now - bot->hop_failed_tick < TICKS_PER_SECOND * 20)
+			hop_index = BOTS_NAV_NO_WAY;
+	}
 	if (hop_index == NONE)
 		return TRUE;
 	if (hop_index == BOTS_NAV_NO_WAY)
@@ -4235,14 +4248,25 @@ static void bots_search_ask(struct bots_bot *bot, long unit_index)
 	/* (on a surface closed to the searches, whose way out may be closed
 	too: away from what closed it first, a second) */
 	if (vehicle_index == NONE && bots_paths.walkable && start_surface_index < bots_paths.structure.pathfinding_surfaces.count &&
-		!TEST_FLAG(bots_paths.walkable[start_surface_index], BOTS_PATHFINDING_WALKABLE_BIT) &&
-		bots_paths_escape_direction(&start, &bot->escape_direction))
+		!TEST_FLAG(bots_paths.walkable[start_surface_index], BOTS_PATHFINDING_WALKABLE_BIT))
 	{
-		bot->escape_until_tick = game_time_get() + TICKS_PER_SECOND;
-		bot->path.valid = FALSE;
-		bot->path_tick = game_time_get();
-		return;
+		/* port: (a Halo 2 level: three escapes in a row and still on a
+		closed surface - Warlock's turret ledges, the surfaces about their
+		instanced pillars closed, each escape away from the nearest of
+		them onto another closed one, a bot paced the ledge a minute and
+		more, searching never -: the search asked from where it is, which
+		walks on to the open surfaces beside) */
+		if ((!h2_rules_level() || bot->escapes_in_row < 3) && bots_paths_escape_direction(&start, &bot->escape_direction))
+		{
+			bot->escapes_in_row++;
+			bot->escape_until_tick = game_time_get() + TICKS_PER_SECOND;
+			bot->path.valid = FALSE;
+			bot->path_tick = game_time_get();
+			return;
+		}
 	}
+	else
+		bot->escapes_in_row = 0;
 	/* port: a goal in another region: the way there by the hops, the first
 	hop's entrance searched for (none: the goal given up); not while a
 	teleporter shortcut is under way (its goal is in the bot's region) */
@@ -5371,6 +5395,8 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 					(int)bots_nav_ramp(search->start_surface_index), (int)bots_nav_ramp(search->goal_surface_index),
 					bots_nav_region(search->start_surface_index), bots_nav_region(search->goal_surface_index), (int)state->node_count);
 			bots_nav_hop_result(bot->hop_index, FALSE, game_time_get());
+			bot->hop_failed_index = bot->hop_index;
+			bot->hop_failed_tick = game_time_get();
 			bot->hop_index = NONE;
 			bot->path.valid = FALSE;
 			bot->path_tick = game_time_get() - TICKS_PER_SECOND;
@@ -7174,6 +7200,7 @@ static void bots_bot_reset(struct bots_bot *bot, long player_index, long bot_ind
 	bot->plan_avoid_spawn = NONE;
 	bot->door_index = NONE;
 	bot->door_control_index = NONE;
+	bot->hop_failed_index = NONE;
 	bots_tactics_bot_reset(bot_index, player_index);
 }
 
