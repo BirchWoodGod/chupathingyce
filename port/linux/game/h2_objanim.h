@@ -55,7 +55,8 @@ struct h2_cache;
 enum
 {
 	/* (part of the level cache's builder version: h2_level.c) */
-	H2_OBJANIM_BUILDER_VERSION = 6,
+	/* (7: a machine's apply collision damage scale, in its first unused word) */
+	H2_OBJANIM_BUILDER_VERSION = 7,
 
 	H2_OBJANIM_MAXIMUM_NODES = 32,
 	H2_OBJANIM_NAME_SIZE = 32,

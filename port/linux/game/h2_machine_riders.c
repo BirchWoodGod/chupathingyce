@@ -25,6 +25,15 @@ machine reset) is not followed.
 
 A converted Halo 2 level only (h2_shadows_level); HALO_H2_MACHINE_RIDE=0
 turns it off.
+
+A machine whose Halo 2 object has an "apply collision damage scale"
+(Terminal's trains: 100) kills what its moving collision meets: Halo 2's
+Havok contact with it is collision damage times that scale, more than any
+unit lives through. This engine's machines pass through what they meet, so
+the machine that runs the game looks, each tick such a machine moves, for
+the units (bipeds on foot, vehicles) whose middle - or a biped's feet, its
+head - is inside its collision, and kills each as a fall does (no one's
+kill). HALO_H2_MACHINE_DAMAGE=0 turns it off.
 */
 
 /* ---------- headers */
@@ -33,6 +42,10 @@ turns it off.
 #include "math/real_math.h"
 #include "objects/objects.h"
 #include "physics/collisions.h"
+#include "physics/collision_models.h"
+#include "devices/devices.h"
+#include "devices/device_definitions.h"
+#include "game/game.h"
 #include "h2_machine_riders.h"
 #include "h2_shadows.h"
 
@@ -73,9 +86,19 @@ static struct
 	real_matrix4x3 nodes[MAXIMUM_NODES];
 } before;
 
+/* (the killing machines' positions last tick: one moved this tick) */
+enum { MAXIMUM_KILLING_MACHINES = 16 };
+static struct
+{
+	long machine_index;
+	real position;
+} killing[MAXIMUM_KILLING_MACHINES];
+
 /* ---------- private code */
 
 void platform_log(char const *format, ...);
+/* damage.c: killed as a fall kills (NONE: nobody's) */
+void damage_kill_object_for_player(long object_index, long player_index);
 
 /* (HALO_H2_MACHINE_RIDE_LOG=1: each contact and carry logged) */
 static boolean logging(
@@ -195,11 +218,95 @@ void h2_machine_riders_begin(
 	before.machine_index = machine_index;
 }
 
+/* a machine of collision damage moved: what its collision now holds killed */
+static void machine_collision_damage(
+	long machine_index)
+{
+	static int setting = -1;
+	struct machine_datum *machine;
+	struct machine_definition const *definition;
+	struct collision_model_instance instance;
+	struct object_iterator iterator;
+	struct object_datum *unit;
+	long slot = NONE, k;
+	boolean moved;
+
+	if (setting < 0)
+		setting = !getenv("HALO_H2_MACHINE_DAMAGE") || atoi(getenv("HALO_H2_MACHINE_DAMAGE")) != 0;
+	if (!setting || game_connection() == _game_connection_network_client || !h2_shadows_level() ||
+		!(machine = (struct machine_datum *)object_try_and_get_and_verify_type(machine_index, _object_mask_machine)))
+	{
+		return;
+	}
+	definition = machine_definition_get(machine->definition_index);
+	if (!(definition->machine.h2_collision_damage_scale > 0.0f))
+		return;
+	/* (moved since last tick: its position changed) */
+	for (k = 0; k < MAXIMUM_KILLING_MACHINES; k++)
+	{
+		if (killing[k].machine_index == machine_index)
+		{
+			slot = k;
+			break;
+		}
+		if (slot == NONE && (killing[k].machine_index == 0 || killing[k].machine_index == NONE ||
+			!object_try_and_get(killing[k].machine_index)))
+		{
+			slot = k;
+		}
+	}
+	if (slot == NONE)
+		return;
+	moved = killing[slot].machine_index == machine_index && killing[slot].position != machine->device.position;
+	killing[slot].machine_index = machine_index;
+	killing[slot].position = machine->device.position;
+	if (!moved || !collision_model_instance_new(&instance, machine_index))
+		return;
+	object_iterator_new(&iterator, _object_mask_unit, 0);
+	while ((unit = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
+	{
+		real_vector3d d;
+		real_point3d points[3];
+		short n, point_count = 1;
+
+		if (unit->object.parent_object_index != NONE || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+			continue;
+		vector_from_points3d(&machine->object.bounding_sphere_center, &unit->object.bounding_sphere_center, &d);
+		if (magnitude3d(&d) > machine->object.bounding_sphere_radius + unit->object.bounding_sphere_radius)
+			continue;
+		points[0] = unit->object.bounding_sphere_center;
+		if (unit->object.type == _object_type_biped)
+		{
+			points[1] = unit->object.position;
+			points[1].z += 0.1f;
+			points[2] = unit->object.bounding_sphere_center;
+			points[2].z += 0.5f * unit->object.bounding_sphere_radius;
+			point_count = 3;
+		}
+		for (n = 0; n < point_count; n++)
+		{
+			if (collision_model_test_point(&instance, &points[n]))
+				break;
+		}
+		if (n == point_count)
+			continue;
+		if (logging())
+		{
+			platform_log("h2 machine damage: %08lx (%s) killed by %08lx (%s) at %.2f %.2f %.2f", (unsigned long)iterator.index,
+				tag_get_name(unit->definition_index), (unsigned long)machine_index, tag_get_name(machine->definition_index),
+				points[n].x, points[n].y, points[n].z);
+		}
+		damage_kill_object_for_player(iterator.index, NONE);
+	}
+}
+
 void h2_machine_riders_end(
 	long machine_index)
 {
 	struct object_datum *machine;
 	long k;
+
+	machine_collision_damage(machine_index);
 
 	if (before.machine_index != machine_index || machine_index == NONE ||
 		!(machine = object_try_and_get_and_verify_type(machine_index, _object_mask_machine)))
