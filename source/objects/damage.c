@@ -1380,6 +1380,17 @@ static void object_damage_body(
 	{
 		damage_material_type_error(damage_material->material_type);
 	}
+#ifdef HALO_LINUX
+	/* (HALO_H2_DAMAGE_LOG=2: a biped's body damage's material, its scales) */
+	if (object->object.type == _object_type_biped && getenv("HALO_H2_DAMAGE_LOG") && atoi(getenv("HALO_H2_DAMAGE_LOG")) >= 2)
+		platform_log("h2 damage body: %08lx %s by %s: region %d node %d material '%s' type %d%s, total %.2f x%.2f x%.2f (modifier) -> %.2f of %.0f",
+			(unsigned long)object_index, tag_get_name(object->definition_index),
+			damage->definition_index != NONE ? tag_get_name(damage->definition_index) : "(none)", (int)region_index, (int)node_index,
+			damage_material->name, (int)damage_material->material_type, TEST_FLAG(damage_material->flags, _damage_material_head_bit) ? " (head)" : "",
+			total_damage, damage_material->body_damage_multiplier,
+			VALID_INDEX(damage_material->material_type, NUMBER_OF_MATERIAL_TYPES) ? damage_definition->material_modifiers[damage_material->material_type] : 1.0f,
+			actual_damage * maximum_body_vitality, maximum_body_vitality);
+#endif
 
 	if (!TEST_FLAG(object->object.damage_flags, _object_cannot_take_damage_bit))
 	{
@@ -1408,6 +1419,14 @@ static void object_damage_body(
 
 		object->object.body_vitality -= actual_damage;
 #ifdef HALO_LINUX
+		/* port: on a Halo 2 level a body brought to exactly none is gone
+		(damage.cpp function_d8cb0 depletes it at maximum x body <= 0; this
+		engine at below none): two of a rocket's 200-point blasts kill
+		Halo 2's 400-point Scorpion, a 45-point hit a 45-point body. Just
+		below none - the holds after (the riders rule, a Ghost's warm-up,
+		a character kept alive) still catch it */
+		if (actual_damage > 0.f && object->object.body_vitality == 0.f && h2_damage_rules())
+			object->object.body_vitality = -1.0e-6f;
 		/* port: a Halo 2 level's body regeneration stunned */
 		if (actual_damage > 0.f)
 			h2_damage_body_damaged(object_index, actual_damage * maximum_body_vitality);
