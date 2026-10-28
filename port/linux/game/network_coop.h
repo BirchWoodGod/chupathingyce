@@ -45,6 +45,11 @@ enum
 /* whether this is a network co-op game (not its lobby, whose menu scene also
 has no game engine) */
 boolean network_coop_active(void);
+/* (a client of a Halo 2 level's multiplayer game) whether the object is a
+copy this machine made from the host's names (network_coop_handle_object_names):
+at an object index of its own, not the host's - its own hits on it are not
+reported (network_damage.c: the host would find another object there) */
+boolean network_coop_object_index_local(long object_index);
 /* whether the players collide with each other: FALSE in a co-op game whose
 host set PLAYER COLLISIONS off (its record's cooperative_flags, which only
 the crossplay wire carries: OpenCE's Server Setup; bipeds.c, collisions.c;

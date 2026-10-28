@@ -56,6 +56,7 @@ being hit looks and feels like on the clients).
 #include "scenario/scenario.h"
 #include "units/units.h"
 #include "network_distributed.h"
+#include "network_coop.h"
 #include "network_anticheat.h"
 #include "network_wire.h"
 #include "physics/collisions.h"
@@ -772,7 +773,8 @@ boolean network_damage_deals(
 		if (distributed_player_is_local(damage->owner_player_index) &&
 			!(network_wire_v34_rules() && damage->owner_object_index != NONE &&
 				static_target(damage->owner_object_index)) &&
-			(network_objects_client_has(object_index) || static_target(object_index)) &&
+			(network_objects_client_has(object_index) ||
+				(static_target(object_index) && !network_coop_object_index_local(object_index))) &&
 			damage_report_count < MAXIMUM_HIT_REPORTS_PER_TICK)
 		{
 			struct distributed_hit_report *report = &damage_reports[damage_report_count++];

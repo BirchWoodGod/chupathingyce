@@ -3641,6 +3641,19 @@ void network_coop_handle_device_groups(
 	}
 }
 
+/* (a client of a Halo 2 level's multiplayer game) the copies made from the
+host's names, by their absolute index: the object index each was made at */
+static long client_named_copies[MAXIMUM_OBJECTS_PER_MAP];
+
+boolean network_coop_object_index_local(
+	long object_index)
+{
+	long absolute_index = object_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) : NONE;
+
+	return absolute_index >= 0 && absolute_index < MAXIMUM_OBJECTS_PER_MAP &&
+		client_named_copies[absolute_index] == object_index && object_index != 0 && scripted_client();
+}
+
 /* Client: creates or deletes named scenery and devices to match the host.
 A difference must show up twice in a row, on the same BSP, so a message
 that crosses a BSP switch or a script's create can't cause a false one. */
@@ -3679,7 +3692,15 @@ void network_coop_handle_object_names(
 		}
 		*differing &= (byte)~bit;
 		if (host_has)
-			object_new_by_name(name_index);
+		{
+			long made_index = object_new_by_name(name_index);
+
+			if (made_index != NONE && DATUM_INDEX_TO_ABSOLUTE_INDEX(made_index) >= 0 &&
+				DATUM_INDEX_TO_ABSOLUTE_INDEX(made_index) < MAXIMUM_OBJECTS_PER_MAP)
+			{
+				client_named_copies[DATUM_INDEX_TO_ABSOLUTE_INDEX(made_index)] = made_index;
+			}
+		}
 		else if (!object_holds_player(object_index))
 			object_delete(object_index);
 	}
