@@ -1981,8 +1981,9 @@ int h2_hud_draw(
 	if (left_weapon_index != NONE)
 		h2_hud_draw_huds(local_player_index, &state, left_weapon_index, FALSE, NULL);
 	/* the holstered weapon's icon (its HUD's backpack widget: MCC's small
-	icon beside the weapon panel), not while dual wielding */
-	else
+	icon beside the weapon panel) - while dual wielding too, the weapon on
+	the back (its "draw if backpack weapon" alone: MCC's frames, the SMG's
+	icon beside a pair of needlers') */
 	{
 		short slot;
 
@@ -1990,7 +1991,7 @@ int h2_hud_draw(
 		{
 			long holstered = unit->unit.weapon_object_indices[slot];
 
-			if (holstered != NONE && holstered != weapon_index)
+			if (holstered != NONE && holstered != weapon_index && holstered != left_weapon_index)
 			{
 				h2_hud_backpack = TRUE;
 				h2_hud_draw_huds(local_player_index, &state, holstered, FALSE, NULL);
