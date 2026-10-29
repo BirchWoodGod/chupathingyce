@@ -825,6 +825,10 @@ void _rasterizer_models_end(
 	return;
 }
 
+#ifdef HALO_LINUX
+static void rasterizer_model_prt_constants_off(void);
+#endif
+
 void _rasterizer_model_end(
 	void)
 {
@@ -849,6 +853,7 @@ void _rasterizer_model_end(
 		local_parameters = NULL;
 #ifdef HALO_LINUX
 		local_part_state_valid = FALSE;
+		rasterizer_model_prt_constants_off();
 #endif
 	}
 
@@ -869,10 +874,30 @@ exit radiance pi times the transfer's dot product, as the engine's own
 lights give irradiance); nv2a_vsh.c lights the vertex by them. Off for
 every other model. HALO_H2_PRT_VERTEX_GAIN scales it, HALO_H2_NO_PRT_VERTEX
 leaves the even lighting */
+static boolean rasterizer_model_prt_on = FALSE;
+
+/* (port) the PRT switch off again, c[50] cleared: after each model, so that
+nothing drawn after a PRT model - the transparent geometry, the effects,
+the HUD's screen quads, whose vertex shaders take the same path (nv2a_vsh.c)
+- has its colour replaced by the model's lighting. Left on, the last PRT
+model's (the first-person weapon's) lighting coloured the Halo 2 HUD: grey
+outdoors, black indoors, as the weapon's lighting faded to the room's */
+static void rasterizer_model_prt_constants_off(
+	void)
+{
+	float constants[4];
+
+	if (rasterizer_model_prt_on)
+	{
+		memset(constants, 0, sizeof(constants));
+		D3DDevice_SetVertexShaderConstant(50 - 96, constants, 1);
+		rasterizer_model_prt_on = FALSE;
+	}
+}
+
 static void rasterizer_model_prt_constants(
 	struct rasterizer_model_begin_parameters const *parameters)
 {
-	static boolean on = FALSE;
 	static float gain = -1.0f;
 	float constants[5][4];
 	int c, k;
@@ -882,12 +907,7 @@ static void rasterizer_model_prt_constants(
 	if (!(parameters->geometry_flags & 0x40000000UL) || getenv("HALO_H2_NO_PRT_VERTEX") ||
 		parameters->effect.type != _render_model_effect_type_none)
 	{
-		if (on)
-		{
-			memset(constants, 0, sizeof(constants));
-			D3DDevice_SetVertexShaderConstant(50 - 96, constants, 1);
-			on = FALSE;
-		}
+		rasterizer_model_prt_constants_off();
 		return;
 	}
 	memset(constants, 0, sizeof(constants));
@@ -937,7 +957,7 @@ static void rasterizer_model_prt_constants(
 		constants[1][c] = (a + constants[1][c]) / 0.886f;
 	}
 	D3DDevice_SetVertexShaderConstant(50 - 96, constants, 5);
-	on = TRUE;
+	rasterizer_model_prt_on = TRUE;
 	if (getenv("HALO_H2_DEBUG_PRT"))
 	{
 		static long logged = 0;
