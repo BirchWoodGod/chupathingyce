@@ -410,6 +410,30 @@ static real h2_hud_user_scale(void)
 	return value;
 }
 
+/* the HUD's scale (the view's units a unit of Halo 2's 640x480 layout, the
+player's size times) on a view so tall: MCC's classic HUD is the display's
+height over 960 display pixels a unit on a display 960 lines or more (the
+owner's 1080-line frames: 1.125, the weapon panel 231 pixels of its 206
+units) and one pixel a unit on a shorter one - not made smaller (MCC in a
+1280x720 window, 696 lines: the panel 204 pixels, the motion sensor and the
+reticle as big against 1080 lines' as 1/1.125). A view shared by players'
+(a split screen) keeps its height's, and so does the Vita's 544-line screen
+(MCC has no such small screen: there it would be 1.76 times its size now) */
+float halo_ui_pixel_scale(void);
+
+static real h2_hud_view_scale(real height)
+{
+	real s = height / 960.0f, pixels = (real)halo_ui_pixel_scale();
+
+#ifndef HALO_VITA
+	if (pixels > 0.0f && s * pixels < 1.0f && local_player_count() <= 1)
+		s = 1.0f / pixels;
+#else
+	(void)pixels;
+#endif
+	return s * h2_hud_user_scale();
+}
+
 static void h2_hud_point(short local_player_index, struct h2_hud_file_widget const *widget, point2d *point, real *scale)
 {
 	/* (the whole view, not this engine's title-safe window: Halo 2's HUD
@@ -418,10 +442,9 @@ static void h2_hud_point(short local_player_index, struct h2_hud_file_widget con
 	real x0 = 0.0f, y0 = 0.0f;
 	real width = (real)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
 	real height = (real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
-	/* (MCC's classic HUD: Halo 2's layout at 1080/960 = 1.125 pixels a
-	unit on the owner's 1080-line frames - the weapon panel 231 of 206
-	units - so the view's height over 960) */
-	real s = height / 960.0f * h2_hud_user_scale(), margin = 0.05f * height, x, y;
+	/* (MCC's classic HUD: h2_hud_view_scale; its corners 5% of the view's
+	height in at any size - MCC's 696 and 1080-line frames) */
+	real s = h2_hud_view_scale(height), margin = 0.05f * height, x, y;
 
 	(void)local_player_index;
 	switch (widget->anchor)
@@ -1845,7 +1868,7 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 	}
 	/* (Halo 2's HUD size: its 640x480 layout over the view's height, as
 	the widgets; an image halved shift times drawn as many times twice) */
-	scale = height / 960.0f * h2_hud_user_scale() * (real)(1 << waypoint->shift[image]);
+	scale = h2_hud_view_scale(height) * (real)(1 << waypoint->shift[image]);
 	half_wide = 0.5f * (real)waypoint->width[image] * scale;
 	half_high = 0.5f * (real)waypoint->height[image] * scale;
 	c = (real)cos(theta);
