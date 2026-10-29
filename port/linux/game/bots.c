@@ -3170,10 +3170,6 @@ static void bots_paths_scan(void)
 				{
 					continue;
 				}
-				if (getenv("HALO_BOT_TRACE_ROOF") && sample < 0)
-					platform_log("bots: trace roofed s%ld at (%.2f %.2f %.2f) by s%ld plane (%.2f %.2f %.2f) at %.3f up",
-						surface_index, middle.x, middle.y, middle.z, collision.surface_index, collision.plane.n.i,
-						collision.plane.n.j, collision.plane.n.k, collision.t * 0.35f);
 				if (sample < 0)
 				{
 					covered = corner_count;
@@ -10486,7 +10482,7 @@ static void bots_report(void)
 		bots_globals.play.grenades_by_reason[_bots_grenade_reason_stick], bots_globals.play.grenades_by_reason[_bots_grenade_reason_range],
 		bots_globals.play.grenades_held_back);
 	bots_nav_report(now);
-	if (getenv("HALO_BOT_CONNECT") && now > 0 && now % 600 == 0)
+	if (now > 0 && now % 600 == 0 && getenv("HALO_BOT_CONNECT"))
 		bots_trace_connect(now);
 	/* port: (a Halo 2 level's doors a switch opens) */
 	if (h2_rules_level())
