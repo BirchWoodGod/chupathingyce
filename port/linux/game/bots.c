@@ -5089,6 +5089,50 @@ static void bots_jump_shortcut(struct bots_bot *bot, struct bots_search *search)
 			best_through = through;
 		}
 	}
+	/* port: (a Halo 2 level) a lift up as a shortcut: ridden, and back
+	down into the walk's region by a drop or a jump from where it lands -
+	Lockout's lift from the bottom floor to the bridge over the top one */
+	if (h2_rules_level())
+	{
+		for (hop_index = 0; hop_index < bots_nav_hop_count(); hop_index++)
+		{
+			struct bots_nav_hop const *lift = bots_nav_hop_get(hop_index);
+			long top_region, back;
+			real entrance;
+
+			if (lift->kind != _bots_hop_lift || bots_nav_region(lift->entrance_surface_index) != region ||
+				!bots_nav_hop_usable(hop_index, now))
+			{
+				continue;
+			}
+			entrance = bots_search_walk(state, lift->entrance_surface_index, &lift->entrance);
+			top_region = bots_nav_region(lift->exit_surface_index);
+			if (entrance < 0.0f || top_region == NONE)
+				continue;
+			for (back = 0; back < bots_nav_hop_count(); back++)
+			{
+				struct bots_nav_hop const *hop = bots_nav_hop_get(back);
+				real through;
+
+				if (top_region == region)
+					hop = lift;
+				else if (bots_nav_region(hop->entrance_surface_index) != top_region || bots_nav_region(hop->exit_surface_index) != region ||
+					hop->kind < _bots_hop_jump_up || hop->kind > _bots_hop_gap || !bots_nav_hop_usable(back, now))
+				{
+					continue;
+				}
+				through = entrance + lift->cost + (hop == lift ? 0.0f : bots_distance3d(&lift->exit, &hop->entrance) + hop->cost) +
+					bots_distance3d(&hop->exit, &search->goal_point) * 1.5f;
+				if (through <= walk * 0.7f && walk - through >= 8.0f && through < best_through)
+				{
+					best = hop_index;
+					best_through = through;
+				}
+				if (top_region == region)
+					break;
+			}
+		}
+	}
 	if (best == NONE)
 		return;
 	bot->hop_index = best;
