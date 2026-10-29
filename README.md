@@ -27,7 +27,7 @@ that starts each game in its own original menus.
 
 Project Ark grew out of
 [Halo CE for PS Vita](https://github.com/BirchWoodGod/halo-ce-vita) (the
-public repository and its releases); from update **1.1.2** the app is
+public repository and its releases); from update **1.2.0** the app is
 called Project Ark. This repository is where the work happens before it is
 released.
 
@@ -115,10 +115,10 @@ first.
 
 | Branch | What |
 |---|---|
-| `1.1.2` | **The development line** (default): Halo CE fixes and Halo 2. Pull requests go here. |
+| `1.2.0` | **The development line** (default): Project Ark 1.2.0 - Halo CE and Halo 2. Pull requests go here. |
 | `release-1.1.1` | The 1.1.1 release. |
 | `halo-ce-main` | The public repository's `main`. |
-| `h2engine/play` | The Halo 2 line's old name; kept in step with `1.1.2`. |
+| `h2engine/play` | The Halo 2 line's old name; kept in step with `1.2.0`. |
 | `eval/jolt` | The Jolt Physics prototype. |
 | others | Work in progress by lane (render, effects, AI, characters, menus, online, campaign). |
 
@@ -128,8 +128,8 @@ first.
 2. Read **[CONTRIBUTING.md](CONTRIBUTING.md)**: the rules (no Bungie or
    MCC files and no Halo 2 Editing Kit data in the repo, no Havok, nothing
    copied from post-AGPL OpenCE), building and testing.
-3. Branch from `1.1.2` as `lane/<your-name>/<topic>` and open a pull request
-   into `1.1.2`. Every pull request is built and tested before it's merged.
+3. Branch from `1.2.0` as `lane/<your-name>/<topic>` and open a pull request
+   into `1.2.0`. Every pull request is built and tested before it's merged.
 
 Build (Linux, 32-bit PC build):
 

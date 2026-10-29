@@ -24,8 +24,8 @@ Read LANES.md first and pick a lane.
 
 ## Branches and merging
 
-- Work on `lane/<your-name>/<topic>`, based on `1.1.2`.
-- Open a pull request into `1.1.2`. The integrator builds and tests it
+- Work on `lane/<your-name>/<topic>`, based on `1.2.0`.
+- Open a pull request into `1.2.0`. The integrator builds and tests it
   (PC build, Vita build compiles, Zanzibar with bots, Blood Gulch, 01a, 03a,
   0 asserts) before merging. Keep Halo CE maps unchanged: gate Halo 2-only
   behaviour on Halo 2 levels.
