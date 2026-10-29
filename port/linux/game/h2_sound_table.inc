@@ -333,3 +333,8 @@ H2_SOUND_VESSEL("weapons\\energy_sword\\sword_impact_character", 0.0f)
 H2_SOUND_VESSEL("weapons\\energy_sword\\sword_impact_env", 0.0f)
 /* the critical Ghost's 8 s warm-up before it blows up: its whine (h2_vehicle_wrecks.c) */
 H2_SOUND_VESSEL("vehicles\\ghost\\ghost_initial_destroyed", 0.0f)
+/* Territories' announcer: the multiplayer globals' territories events (h2_territories.c) */
+H2_SOUND_VESSEL("S:dialog\\multiplayer\\games\\names\\territories", 0.0f)
+H2_SOUND_VESSEL("S:dialog\\multiplayer\\games\\territories\\territory_controlled", 0.0f)
+H2_SOUND_VESSEL("S:dialog\\multiplayer\\games\\territories\\territory_lost", 0.0f)
+H2_SOUND_VESSEL("S:dialog\\multiplayer\\games\\territories\\land_grab", 0.0f)
