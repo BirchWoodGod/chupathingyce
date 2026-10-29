@@ -645,6 +645,20 @@ static void ctf_engine_player_update(
 	return;
 }
 
+/* the ticks a dropped flag lies before it goes home: CTF_FLAG_RETURN_TIME,
+or (port) a Halo 2 level's MCC flag reset time (port/linux/game/h2_rules.c) */
+static long ctf_flag_return_time(
+	void)
+{
+#ifdef HALO_LINUX
+	extern long h2_rules_ctf_flag_return_ticks(long ticks);
+
+	return h2_rules_ctf_flag_return_ticks(CTF_FLAG_RETURN_TIME);
+#else
+	return CTF_FLAG_RETURN_TIME;
+#endif
+}
+
 static void ctf_engine_weapon_update(
 	long weapon_index,
 	struct weapon_datum *weapon)
@@ -692,7 +706,7 @@ static void ctf_engine_weapon_update(
 
 	ticks = game_time_get();
 	if (!network_game_distributed_client() &&
-		(unsigned long)(ticks - weapon->item.last_owned_time) > CTF_FLAG_RETURN_TIME &&
+		(unsigned long)(ticks - weapon->item.last_owned_time) > (unsigned long)ctf_flag_return_time() &&
 		weapon_is_flag(weapon_index))
 	{
 		boolean connected_to_map = TEST_FLAG(
@@ -705,6 +719,15 @@ static void ctf_engine_weapon_update(
 
 			if (TEST_FLAG(weapon->weapon.flags, _ctf_weapon_handled_bit))
 			{
+#ifdef HALO_LINUX
+				/* port: (the tests) when a dropped flag went home */
+				{
+					void platform_log(char const *format, ...);
+
+					platform_log("ctf: team %ld's flag went home %ld s after it was dropped",
+						return_team_index, (long)(ticks - weapon->item.last_owned_time) / TICKS_PER_SECOND);
+				}
+#endif
 				ctf_show_untouched_return(return_team_index);
 				if (VALID_INDEX(return_team_index, NUMBER_OF_CTF_TEAMS))
 				{

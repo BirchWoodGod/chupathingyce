@@ -46,6 +46,9 @@ void h2_rules_variant_defaults(struct game_variant *variant);
 /* the time limit in minutes a game plays to: the options' (MCC's default
 Halo 2 variants have none) */
 short h2_rules_time_limit(short options_time_limit);
+/* (game_engine_ctf.c) the ticks a dropped CTF flag lies before it goes
+home: a Halo 2 level's MCC flag reset time (30 s), else ticks */
+long h2_rules_ctf_flag_return_ticks(long ticks);
 
 /* (h2_vehicle_wrecks.c) the ticks after a vehicle of this definition at
 its home died that a new one comes: its placement's Halo 2 spawn time,

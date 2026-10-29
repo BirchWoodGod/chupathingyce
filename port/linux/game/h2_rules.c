@@ -33,6 +33,10 @@ running over a level h2_level.c built from the player's Halo 2 map).
   25 kills, Team Slayer to 50, Team King to 60 s on the hill, Juggernaut
   to 15, no time limit in any (MCC's are 0 - variant_defaults_initialize's
   480 is not what MCC ships), and their respawn and suicide penalty times.
+  The CTF flag goes home 30 s after it was dropped (MCC's flag reset time,
+  @0xF4; upstream unknown_2420a0.cpp v24 starts that count when the flag
+  leaves its carrier), not the CE engine's 17 s, and touching one's own
+  dropped flag does not return it (MCC's "flag may be returned" off).
 
 HALO_H2_SPAWN_LOG=1 logs each spawn's weighing; HALO_H2_ITEM_LOG=1 each
 item's and vehicle's respawn; HALO_H2_RESPAWN_ON_EMPTY=seconds (tests) the
@@ -1233,6 +1237,12 @@ void h2_rules_variant_defaults(
 		variant->universal_variant.score_to_win = stock[k].score_to_win;
 		variant->universal_variant.respawn_time = stock[k].respawn_seconds * TICKS_PER_SECOND;
 		variant->universal_variant.suicide_penalty = stock[k].suicide_seconds * TICKS_PER_SECOND;
+		/* (CTF: MCC's multi flag CTF's flags (@0xF0) 2, sudden death
+		alone - "flag may be returned" (bit 2) off: touching one's own
+		dropped flag does not send it home, its reset time does,
+		h2_rules_ctf_flag_return_ticks) */
+		if (variant->game_engine_index == game_engine_ctf)
+			variant->game_engine_variant.ctf.flag_must_reset = TRUE;
 		platform_log("h2 rules: the stock game type as MCC's Halo 2 %s: score to win %ld, %ld s respawn, %ld s suicide penalty, no time limit",
 			stock[k].mcc, stock[k].score_to_win, stock[k].respawn_seconds, stock[k].suicide_seconds);
 		break;
@@ -1244,6 +1254,13 @@ short h2_rules_time_limit(
 {
 	/* (MCC's default variants have none: the options') */
 	return options_time_limit;
+}
+
+long h2_rules_ctf_flag_return_ticks(
+	long ticks)
+{
+	/* (MCC's multi flag CTF: flag reset time 30 s) */
+	return h2_rules_level() ? 30 * TICKS_PER_SECOND : ticks;
 }
 
 long h2_rules_vehicle_respawn_ticks(
