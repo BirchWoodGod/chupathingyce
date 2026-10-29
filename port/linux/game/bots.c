@@ -7225,6 +7225,18 @@ static boolean bots_hop_take(struct bots_bot *bot, long unit_index, real_point3d
 		bot->hop_index = NONE;
 		return FALSE;
 	}
+	/* port: (a Halo 2 level) a hop whose end went unseen - its bot fought
+	on the way, and no path was followed: where it is now says nothing of
+	the hop (Foundation's drops, failed from the balcony a lift had thrown
+	the bot back up to): let go, neither taken nor failed */
+	if (h2_rules_level() && bot->hop_take_tick && now - bot->hop_take_tick > TICKS_PER_SECOND * 9)
+	{
+		bot->hop_index = NONE;
+		bot->hop_take_tick = 0;
+		bot->path.valid = FALSE;
+		bot->path_tick = now - TICKS_PER_SECOND;
+		return FALSE;
+	}
 	to_edge = bots_distance2d(&hop->edge, position);
 	*direction = (real)atan2(hop->exit.y - position->y, hop->exit.x - position->x);
 	/* port: (a lift's: on towards its landing while it lifts the bot, until
@@ -8181,6 +8193,15 @@ static void bots_lifts_seed(void)
 
 		if (!h2_phantoms_lift_get(slot, &bottom, &top))
 			continue;
+		/* (a drop into its column: thrown back up, Lockout's lift beside
+		its top's balcony) */
+		{
+			long forgotten = bots_nav_forget_jumps_into(&bottom, &top, 1.2f);
+
+			if (forgotten)
+				platform_log("bots: a lift's column (%.1f %.1f %.1f): %ld jumps landing in it left out", bottom.x, bottom.y, bottom.z,
+					forgotten);
+		}
 		start = bottom;
 		start.z += 1.0f;
 		entrance_surface_index = bots_surface_below(&start, &entrance);

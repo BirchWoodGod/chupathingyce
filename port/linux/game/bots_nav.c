@@ -1373,6 +1373,54 @@ static boolean nav_tests_step(void)
 
 /* ---------- the hops by region */
 
+/* port: (a Halo 2 level) the jumps into a region no hop leads back out of
+to the level's largest region (its main floor): a ledge, a pit, a slab's
+top - a jump there strands its bot (Ascension's, once the running jumps
+and the rims' drops were found): left out of the ways, unless the bot is
+stranded already. The regions that reach the largest found backwards over
+the hops (a lift, a teleporter, a drop out of it) */
+static void nav_mark_traps(void)
+{
+	byte *home;
+	long index, traps = 0;
+	boolean grown = TRUE;
+
+	if (!nav.h2 || nav.region_count <= 1 || nav.largest_region < 0 || nav.largest_region >= nav.region_count)
+		return;
+	home = (byte *)nav_zeroed((size_t)nav.region_count, 1);
+	if (!home)
+		return;
+	home[nav.largest_region] = 1;
+	while (grown)
+	{
+		grown = FALSE;
+		for (index = 0; index < nav.hop_count; index++)
+		{
+			long from = nav.hop_from_region[index], to = nav.hop_to_region[index];
+
+			if (from != NONE && to != NONE && home[to] && !home[from] &&
+				!(nav.hops[index].failures >= 3 && !nav.hops[index].successes))
+			{
+				home[from] = 1;
+				grown = TRUE;
+			}
+		}
+	}
+	for (index = 0; index < nav.hop_count; index++)
+	{
+		long from = nav.hop_from_region[index], to = nav.hop_to_region[index];
+		struct bots_nav_hop *hop = &nav.hops[index];
+
+		hop->trap = hop->kind >= _bots_hop_jump_up && hop->kind <= _bots_hop_gap && from != NONE && to != NONE && home[from] &&
+			!home[to];
+		traps += hop->trap;
+	}
+	if (nav.phase == _nav_phase_done && traps != nav.traps)
+		platform_log("bots: nav: %ld jumps into regions with no way back to the largest left out", traps);
+	nav.traps = traps;
+	free(home);
+}
+
 static void nav_index_hops(void)
 {
 	long index, region;
@@ -1412,6 +1460,7 @@ static void nav_index_hops(void)
 	}
 	nav.hops_indexed = TRUE;
 	nav.hop_generation++;
+	nav_mark_traps();
 }
 
 /* ---------- the tick's step */
@@ -1566,7 +1615,7 @@ boolean bots_nav_hop_usable(long hop_index, long now)
 {
 	struct bots_nav_hop const *hop = bots_nav_hop_get(hop_index);
 
-	return hop && (now >= hop->rest_until_tick || nav_through_resting) && !(hop->failures >= 3 && !hop->successes) &&
+	return hop && (now >= hop->rest_until_tick || nav_through_resting) && !(hop->failures >= 3 && !hop->successes) && !hop->trap &&
 		(!hop->closed || nav_through_closed);
 }
 
@@ -1635,6 +1684,32 @@ long bots_nav_add_lift(real_point3d const *entrance, long entrance_surface_index
 	hop->cost = nav_distance3d(entrance, exit) + 2.0f;
 	nav_index_hops();
 	return nav.hop_count - 1;
+}
+
+long bots_nav_forget_jumps_into(real_point3d const *bottom, real_point3d const *top, real radius)
+{
+	long index, count = 0;
+
+	for (index = 0; index < nav.hop_count; index++)
+	{
+		struct bots_nav_hop *hop = &nav.hops[index];
+
+		if (hop->kind < _bots_hop_jump_up || hop->kind > _bots_hop_gap || hop->exit.z < MIN(bottom->z, top->z) - 0.5f ||
+			hop->exit.z > MAX(bottom->z, top->z) + 0.5f ||
+			(nav_distance2d(&hop->exit, bottom) > radius && nav_distance2d(&hop->exit, top) > radius))
+		{
+			continue;
+		}
+		hop->failures = 3;
+		hop->successes = 0;
+		count++;
+	}
+	if (count)
+	{
+		nav.hop_generation++;
+		nav_mark_traps();
+	}
+	return count;
 }
 
 void bots_nav_hop_set_closed(long hop_index, boolean closed)
@@ -1901,7 +1976,7 @@ static unsigned long const *nav_reach(long start_region, long now)
 			long to = nav.hop_to_region[hop_index];
 
 			/* (a hop resting now is one still: the reach is the map's) */
-			if (to == NONE || (nav.hops[hop_index].failures >= 3 && !nav.hops[hop_index].successes))
+			if (to == NONE || (nav.hops[hop_index].failures >= 3 && !nav.hops[hop_index].successes) || nav.hops[hop_index].trap)
 				continue;
 			if (!(bits[to / 32] & (1UL << (to % 32))))
 			{

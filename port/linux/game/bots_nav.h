@@ -82,6 +82,10 @@ void bots_nav_add_teleporter(long teleporter_index, boolean ladder, real_point3d
 one the biped walks on (facing up, no steeper than it climbs), joined to the
 regions (bots.c opens them to its searches) */
 boolean bots_nav_ramp(long surface_index);
+/* port: (a Halo 2 level) the jumps and drops that land in a lift's column
+(bots.c's lifts, h2_phantoms.c): the lift throws the bot back up - never
+taken; how many */
+long bots_nav_forget_jumps_into(real_point3d const *bottom, real_point3d const *top, real radius);
 /* the region of a walkable surface (NONE: not walkable, or not known yet) */
 long bots_nav_region(long surface_index);
 /* the way from a point on one walkable surface to a point on another: NONE
