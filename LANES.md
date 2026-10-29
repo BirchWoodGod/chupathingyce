@@ -112,6 +112,29 @@ For SELECT MAP, a folder system:
   pickers), `port/linux/game/menu_functions.c` (the h3/online lobby's map
   list), the map list builders for custom maps and mods.
 
+### 13. HaloMaps in File Share (custom map downloads)
+From a tester's suggestion (Mister Anderson): get Custom Edition maps from
+HaloMaps instead of needing the exact file already, built into **File
+Share** as a new source beside friends' shares.
+- **Map index (our Linode):** a small service listing HaloMaps' Custom
+  Edition maps - name, HaloMaps download link, and the map's fingerprint
+  (the hash the game compares when joining). Only fingerprints and links
+  are stored: no maps re-hosted. Ask HaloMaps' admins first (their
+  bandwidth); they may prefer to give us a list.
+- **Join a PC game with a map you don't have:** the game asks the index for
+  that exact fingerprint; if HaloMaps has it, "Download <map> from HaloMaps
+  (size)?" - HTTPS download, unpack the .map (.zip first; .rar and installer
+  .exe skipped), the fingerprint must match the host's exactly, then the
+  same safety checks as map sharing (map validator), installed to maps/,
+  joined.
+- **File Share's HaloMaps tab:** browse/search the index, download, play,
+  delete; mark maps known not to fit the Vita's memory.
+- Security first: nothing installs unless its fingerprint matches and it
+  passes the map checks; the index service is ours, HTTPS, signed list.
+- Files: File Share's menus and `port/linux/game/map_share*.c`, the map validator, the Vita HTTPS download code
+  (`posix_https.c`, `vita_update_download.c` patterns), a new service in the
+  monitor-bot/Linode tools.
+
 ## Later lanes: wait for the PC game to be finished
 
 These are listed so you can read up and plan, but **don't start the work
