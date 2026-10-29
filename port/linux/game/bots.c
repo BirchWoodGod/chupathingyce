@@ -317,6 +317,7 @@ extern unsigned long halo_map_generation;
 extern unsigned long halo_structure_bsp_generation;
 /* game_engine.c's (port): the nav points a player is shown */
 long game_engine_port_player_goals(long player_index, real_point3d *positions, long maximum);
+long game_engine_network_player_score(long player_index);
 /* units.c's: where a unit stands to get into a seat (the seat's entrance),
 the seat, and the entrance's hint */
 boolean unit_get_seat_entrance_point(long unit_index, long target_unit_index, short seat_index,
@@ -10542,14 +10543,14 @@ static void bots_report(void)
 		fired += player->statistics.shots_fired;
 		hit += player->statistics.shots_hit;
 		if (length < (int)sizeof(line) - 40)
-			length += snprintf(line + length, sizeof(line) - (size_t)length, " %ld:%d/%d", index + 1,
-				(int)player->statistics.kills[0], (int)player->statistics.deaths);
+			length += snprintf(line + length, sizeof(line) - (size_t)length, " %ld:%d/%d score %ld", index + 1,
+				(int)player->statistics.kills[0], (int)player->statistics.deaths, game_engine_network_player_score(bot->player_index));
 	}
 	line[length] = 0;
 	if (!count || !bots_globals.ticks)
 		return;
 	platform_log("bots: tick %ld, %ld bots (%s): %.0f us/tick (%.1f a bot), searches %ld (%ld failed, %ld short, %ld full, %ld unavoided, %ld unsmoothed, tick %.0f us, "
-		"helper %.0f us), shots %ld hit %ld, flag taken %ld (enemy stand reached %ld), ball taken %ld, kills/deaths%s", now, count,
+		"helper %.0f us), shots %ld hit %ld, flag taken %ld (enemy stand reached %ld), ball taken %ld, kills/deaths, score%s", now, count,
 		bots_skills[bots_skill()].name,
 		(double)bots_globals.tick_us / (double)bots_globals.ticks,
 		bots_globals.bot_ticks ? (double)bots_globals.tick_us / (double)bots_globals.bot_ticks : 0.0,

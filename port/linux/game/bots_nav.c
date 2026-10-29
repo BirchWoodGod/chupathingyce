@@ -220,6 +220,10 @@ static struct
 	long routes_asked;
 	long routes_found;
 	long routes_none;
+	/* port: (halo.log) the routes asked and found none as the jumps were
+	made: those after, the ways the made jumps give */
+	long routes_asked_made;
+	long routes_none_made;
 	long hop_successes[NUMBER_OF_BOTS_HOPS];
 	long hop_failures[NUMBER_OF_BOTS_HOPS];
 } nav;
@@ -1522,6 +1526,8 @@ void bots_nav_update(void)
 		{
 			nav.phase = _nav_phase_done;
 			nav.made_tick = now;
+			nav.routes_asked_made = nav.routes_asked;
+			nav.routes_none_made = nav.routes_none;
 			nav_index_hops();
 			/* (the memory of the making let go) */
 			free(nav.candidates);
@@ -2011,8 +2017,10 @@ void bots_nav_report(long now)
 {
 	if (nav.phase != _nav_phase_done)
 		return;
-	platform_log("bots: nav at tick %ld: routes asked %ld, found %ld, none %ld; hops taken/failed: teleporter %ld/%ld, ladder %ld/%ld, "
+	platform_log("bots: nav at tick %ld: routes asked %ld, found %ld, none %ld (since the jumps were made at tick %ld: asked %ld, none %ld); "
+		"hops taken/failed: teleporter %ld/%ld, ladder %ld/%ld, "
 		"up %ld/%ld, drop %ld/%ld, gap %ld/%ld, door %ld/%ld, lift %ld/%ld", now, nav.routes_asked, nav.routes_found, nav.routes_none,
+		nav.made_tick, nav.routes_asked - nav.routes_asked_made, nav.routes_none - nav.routes_none_made,
 		nav.hop_successes[_bots_hop_teleporter], nav.hop_failures[_bots_hop_teleporter],
 		nav.hop_successes[_bots_hop_ladder], nav.hop_failures[_bots_hop_ladder],
 		nav.hop_successes[_bots_hop_jump_up], nav.hop_failures[_bots_hop_jump_up],
