@@ -939,8 +939,9 @@ its goal index, so every player needs a goal slot */
 struct netgame_goal global_goal[MAX(32, MULTIPLAYER_MAXIMUM_PLAYERS)] = { 0 };
 struct game_variant global_variant = { 0 };
 
-/* the game's time limit in minutes (0: none): the options', or (port) a
-Halo 2 level's base Slayer's (port/linux/game/h2_rules.c) */
+/* the game's time limit in minutes (0: none): the options' (port: through
+port/linux/game/h2_rules.c, which a Halo 2 level's stock game types keep -
+MCC's default Halo 2 variants have none) */
 static short game_engine_time_limit(
 	void)
 {
@@ -6827,8 +6828,8 @@ void game_engine_initialize_for_new_map(
 	if (game_engine)
 	{
 #ifdef HALO_LINUX
-		/* port: a Halo 2 level's stock Slayer is Halo 2's base Slayer, on
-		every machine alike (port/linux/game/h2_rules.c) */
+		/* port: a Halo 2 level's stock game types are MCC's default Halo 2
+		variants of them, on every machine alike (port/linux/game/h2_rules.c) */
 		{
 			extern void h2_rules_variant_defaults(struct game_variant *variant);
 

@@ -25,9 +25,14 @@ running over a level h2_level.c built from the player's Halo 2 map).
   while the last one still lies there. Vehicles left away from home, empty
   and with nobody near, for their "respawn on empty" time come back home.
 - Starting grenades: the multiplayer globals' default counts (0 and 0).
-- The base Slayer variant (unknown_19d220.h variant_defaults_initialize,
-  type 0): 25 kills, a time limit of 480 (seconds: 8 minutes), 5 s
-  respawn, 5 s suicide penalty, for the stock Slayer and Team Slayer.
+- The stock game types (this engine's Slayer, Team Slayer, King, Crazy
+  King, Team King, Oddball, Team Oddball, Juggernaut and CTF) play as
+  MCC's own default Halo 2 variants of them (halo2/game_variants/*.bin,
+  the s_game_variant of unknown_19d220.h: score to win @0x50, round time
+  limit @0x54 in seconds, respawn @0x80, suicide penalty @0x84): Slayer to
+  25 kills, Team Slayer to 50, Team King to 60 s on the hill, Juggernaut
+  to 15, no time limit in any (MCC's are 0 - variant_defaults_initialize's
+  480 is not what MCC ships), and their respawn and suicide penalty times.
 
 HALO_H2_SPAWN_LOG=1 logs each spawn's weighing; HALO_H2_ITEM_LOG=1 each
 item's and vehicle's respawn; HALO_H2_RESPAWN_ON_EMPTY=seconds (tests) the
@@ -68,6 +73,13 @@ extern unsigned long halo_map_generation;
 long game_engine_random_item(long item_collection_index);
 struct game_variant *build_game_variant_slayer(struct game_variant *variant);
 struct game_variant *build_game_variant_team_slayer(struct game_variant *variant);
+struct game_variant *build_game_variant_king(struct game_variant *variant);
+struct game_variant *build_game_variant_crazy_king(struct game_variant *variant);
+struct game_variant *build_game_variant_team_king(struct game_variant *variant);
+struct game_variant *build_game_variant_oddball(struct game_variant *variant);
+struct game_variant *build_game_variant_team_oddball(struct game_variant *variant);
+struct game_variant *build_game_variant_juggernaut(struct game_variant *variant);
+struct game_variant *build_game_variant_ctf(struct game_variant *variant);
 
 /* (the CE layouts h2_level.c writes Halo 2's fields into) */
 typedef char h2_rules_starting_equipment_offset_assert[offsetof(struct scenario, scenario_starting_equipment) == 0x390 ? 1 : -1];
@@ -195,9 +207,6 @@ static struct
 	boolean died[H2_RULES_PLAYERS];
 	real_point3d death_position[H2_RULES_PLAYERS];
 	long spawn_logs;
-
-	/* the variant (h2_rules_variant_defaults) */
-	boolean stock_slayer;
 } h2_rules;
 
 /* ---------- private code: reading the level's Halo 2 map */
@@ -1184,32 +1193,56 @@ boolean h2_rules_vehicle_placement_allowed(
 void h2_rules_variant_defaults(
 	struct game_variant *variant)
 {
-	struct game_variant slayer, team_slayer;
+	/* MCC's default Halo 2 variants (halo2/game_variants): the stock
+	variant of this engine each stands for, its score to win (Slayer and
+	Juggernaut kills, CTF captures; King and Oddball this engine's minutes,
+	MCC's seconds / 60), respawn and suicide penalty in seconds. MCC's round
+	time limit is 0 (none) in every one */
+	static struct
+	{
+		struct game_variant *(*build)(struct game_variant *variant);
+		char const *mcc;
+		long score_to_win;
+		long respawn_seconds;
+		long suicide_seconds;
+	} const stock[] =
+	{
+		{ build_game_variant_slayer, "01_slayer", 25, 5, 5 },
+		{ build_game_variant_team_slayer, "02_team_slayer", 50, 5, 5 },
+		{ build_game_variant_ctf, "09_multi_flag_ctf", 3, 10, 10 },
+		{ build_game_variant_king, "13_king", 120 / 60, 5, 5 },
+		{ build_game_variant_team_king, "14_team_king", 60 / 60, 10, 5 },
+		{ build_game_variant_crazy_king, "16_crazy_king", 120 / 60, 5, 5 },
+		{ build_game_variant_oddball, "18_oddball", 120 / 60, 5, 5 },
+		{ build_game_variant_team_oddball, "21_team_ball", 120 / 60, 10, 5 },
+		{ build_game_variant_juggernaut, "24_2_on_1", 15, 5, 5 },
+	};
+	long k;
 
-	h2_rules.stock_slayer = FALSE;
 	if (!variant || !h2_rules_level())
 		return;
-	build_game_variant_slayer(&slayer);
-	build_game_variant_team_slayer(&team_slayer);
-	if (!memcmp(variant, &slayer, sizeof(slayer)) || !memcmp(variant, &team_slayer, sizeof(team_slayer)))
+	for (k = 0; k < (long)NUMBEROF(stock); k++)
 	{
-		/* (unknown_19d220.h variant_defaults_initialize, type 0: score
-		0x19, respawn 5 s (0x80), suicide penalty 5 s (0x84); the time limit,
-		0x1E0, h2_rules_time_limit) */
-		variant->universal_variant.score_to_win = 25;
-		variant->universal_variant.respawn_time = 5 * TICKS_PER_SECOND;
-		variant->universal_variant.suicide_penalty = 5 * TICKS_PER_SECOND;
-		h2_rules.stock_slayer = TRUE;
-		platform_log("h2 rules: Halo 2's base %s: to 25 kills, 8 minutes, 5 s respawn, 5 s suicide penalty",
-			variant->universal_variant.teams ? "Team Slayer" : "Slayer");
+		struct game_variant built;
+
+		stock[k].build(&built);
+		/* (whatever vehicles it places: "+vehicles", the big team's) */
+		built.universal_variant.vehicle_set = variant->universal_variant.vehicle_set;
+		if (memcmp(variant, &built, sizeof(built)))
+			continue;
+		variant->universal_variant.score_to_win = stock[k].score_to_win;
+		variant->universal_variant.respawn_time = stock[k].respawn_seconds * TICKS_PER_SECOND;
+		variant->universal_variant.suicide_penalty = stock[k].suicide_seconds * TICKS_PER_SECOND;
+		platform_log("h2 rules: the stock game type as MCC's Halo 2 %s: score to win %ld, %ld s respawn, %ld s suicide penalty, no time limit",
+			stock[k].mcc, stock[k].score_to_win, stock[k].respawn_seconds, stock[k].suicide_seconds);
+		break;
 	}
 }
 
 short h2_rules_time_limit(
 	short options_time_limit)
 {
-	if (options_time_limit == 0 && h2_rules.stock_slayer && h2_rules_level())
-		return 8;
+	/* (MCC's default variants have none: the options') */
 	return options_time_limit;
 }
 

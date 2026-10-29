@@ -39,11 +39,12 @@ level's vehicle placement is placed in the running game type */
 boolean h2_rules_vehicle_placement_allowed(struct scenario_object_datum const *placement);
 
 /* (game_engine.c game_engine_initialize_for_new_map) a Halo 2 level's
-stock Slayer variant as Halo 2's base Slayer (25 kills, 5 s respawn, 5 s
-suicide penalty) */
+stock game type (Slayer, Team Slayer, King, Crazy King, Team King,
+Oddball, Team Oddball, Juggernaut, CTF) as MCC's default Halo 2 variant of
+it: its score to win, respawn and suicide penalty */
 void h2_rules_variant_defaults(struct game_variant *variant);
-/* the time limit in minutes a game plays to: Halo 2's base Slayer's 8
-minutes for a stock Slayer variant with none, else the options' */
+/* the time limit in minutes a game plays to: the options' (MCC's default
+Halo 2 variants have none) */
 short h2_rules_time_limit(short options_time_limit);
 
 /* (h2_vehicle_wrecks.c) the ticks after a vehicle of this definition at
