@@ -1195,6 +1195,8 @@ static struct
 	struct structure_bsp const *source;
 	struct structure_bsp structure;
 	byte *walkable;
+	/* port: (HALO_BOT_TRACE) what closed each surface: an object's index, -2 no room above it */
+	long *closed_by;
 	/* port: the vehicles' copy, their searches': the same, less what a
 	vehicle stuck at (a bank a biped walks up, a ledge's foot) */
 	struct structure_bsp vehicle_structure;
@@ -2483,6 +2485,9 @@ static void bots_paths_release(void)
 	if (bots_paths.walkable)
 		free(bots_paths.walkable);
 	bots_paths.walkable = NULL;
+	if (bots_paths.closed_by)
+		free(bots_paths.closed_by);
+	bots_paths.closed_by = NULL;
 	path_pathfinding_surfaces_generation++;
 	if (bots_paths.vehicle_walkable)
 		free(bots_paths.vehicle_walkable);
@@ -2561,6 +2566,11 @@ static long bots_surface_corners(struct collision_bsp const *bsp, long surface_i
 	return count;
 }
 
+#define BOTS_H2_KNEE 0.2f
+#define BOTS_H2_CHEST 0.5f
+#define BOTS_H2_HEAD 0.7f
+static boolean bots_h2_marking(void);
+
 /* whether the object stands across the surface: a line over it at a biped's
 knees or chest, from its middle to a little past an edge's, meets it, or
 its middle is under it */
@@ -2573,7 +2583,13 @@ static boolean bots_surface_blocked(long object_index, real_point3d const *corne
 	real_point3d const *middle)
 {
 	static real const heights[] = { 0.35f, 1.0f };
+	static real const h2_heights[] = { BOTS_H2_KNEE, BOTS_H2_CHEST };
 
+	/* port: (a Halo 2 level) at a biped's own height: the Master Chief stands 0.7, so what hangs a metre or more
+	over the ground (a beam, a bridge's edge, a railing's top) is no more in the way than the sky */
+	if (bots_h2_marking())
+		return bots_surface_blocked_at(object_index, corners, corner_count, middle, h2_heights, NUMBEROF(h2_heights),
+			BOTS_H2_HEAD);
 	return bots_surface_blocked_at(object_index, corners, corner_count, middle, heights, NUMBEROF(heights), 1.6f);
 }
 
@@ -2653,6 +2669,12 @@ static boolean bots_paths_copy(void)
 		bots_paths.walkable = bots_paths.vehicle_walkable = NULL;
 		return FALSE;
 	}
+	if (getenv("HALO_BOT_TRACE"))
+	{
+		bots_paths.closed_by = (long *)malloc((size_t)count * sizeof(long));
+		if (bots_paths.closed_by)
+			csmemset(bots_paths.closed_by, 0xFF, (size_t)count * sizeof(long));
+	}
 	csmemcpy(bots_paths.walkable, structure->pathfinding_surfaces.address, (size_t)count);
 	csmemcpy(bots_paths.vehicle_walkable, structure->pathfinding_surfaces.address, (size_t)count);
 	bots_paths.structure = *structure;
@@ -2698,8 +2720,297 @@ static boolean bots_paths_walkable_surface(struct collision_bsp const *bsp, long
 	return TRUE;
 }
 
+/* port: (a Halo 2 level) the surface marking that follows what blocks walking; HALO_BOT_OLDMARK=1 turns it off (for before/after runs) */
+static boolean bots_h2_marking(void)
+{
+	static long old = -1;
+
+	if (old < 0)
+		old = getenv("HALO_BOT_OLDMARK") != NULL;
+	return h2_rules_level() && !old;
+}
+
+/* port: (HALO_BOT_TRACE) a spent search's edge: the closed surfaces beside the ones it walked, and what closed each */
+static void bots_trace_boundary(struct path_state *state)
+{
+	struct collision_bsp const *bsp;
+	long node, shown = 0;
+
+	if (!bots_paths.closed_by || !bots_paths.source)
+		return;
+	bsp = TAG_BLOCK_GET_ELEMENT(&bots_paths.structure.collision_bsp, 0, struct collision_bsp);
+	for (node = 0; node < state->node_count && shown < 24; node++)
+	{
+		long surface_index = state->node_list[node].surface_index, edge_index, first;
+		struct collision_surface const *surface;
+
+		if (surface_index < 0 || surface_index >= bsp->surfaces.count)
+			continue;
+		surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
+		edge_index = first = surface->first_edge_index;
+		do
+		{
+			struct collision_edge const *edge;
+			long other;
+
+			if (!VALID_INDEX(edge_index, bsp->edges.count))
+				break;
+			edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+			other = edge->surface_indices[0] == surface_index ? edge->surface_indices[1] : edge->surface_indices[0];
+			if (VALID_INDEX(other, bots_paths.structure.pathfinding_surfaces.count) && bots_paths.closed_by[other] != NONE &&
+				path_node_from_hash_table(state, other) == NONE)
+			{
+				real_point3d corners[BOTS_SURFACE_CORNERS], middle;
+				long count = bots_surface_corners(bsp, other, corners), corner;
+
+				middle.x = middle.y = middle.z = 0.0f;
+				for (corner = 0; corner < count; corner++)
+				{
+					middle.x += corners[corner].x / (real)count;
+					middle.y += corners[corner].y / (real)count;
+					middle.z += corners[corner].z / (real)count;
+				}
+				platform_log("bots: trace boundary: s%ld (%.1f %.1f %.1f) closed by %ld %s", other, middle.x, middle.y, middle.z,
+					bots_paths.closed_by[other], bots_paths.closed_by[other] >= 0 ?
+						tag_get_name(object_get(bots_paths.closed_by[other])->definition_index) : "no room above");
+				shown++;
+			}
+			edge_index = edge->edge_indices[edge->surface_indices[1] == surface_index];
+		} while (edge_index != first && shown < 24);
+	}
+}
+
+/* port: (HALO_BOT_CONNECT) every 10 s: from each lift hop's foot, over the open walkable surfaces, how many of the surfaces in
+its region are not reached (the regions are the level's; the open surfaces are what the searches walk) */
+static void bots_trace_connect(long now)
+{
+	struct collision_bsp const *bsp;
+	long hop, count, surface, reached, regional, head, tail, *queue;
+	byte *seen;
+
+	if (!bots_paths.walkable || !bots_paths.source || !bots_nav_ready())
+		return;
+	bsp = TAG_BLOCK_GET_ELEMENT(&bots_paths.structure.collision_bsp, 0, struct collision_bsp);
+	count = bots_paths.structure.pathfinding_surfaces.count;
+	queue = (long *)malloc((size_t)count * sizeof(long));
+	seen = (byte *)malloc((size_t)count);
+	if (!queue || !seen)
+		return;
+	for (hop = 0; hop < bots_nav_hop_count(); hop++)
+	{
+		struct bots_nav_hop *h = bots_nav_hop_get(hop);
+		long region;
+
+		if (h->kind != _bots_hop_lift)
+			continue;
+		region = bots_nav_region(h->entrance_surface_index);
+		csmemset(seen, 0, (size_t)count);
+		head = tail = 0;
+		queue[tail++] = h->entrance_surface_index;
+		seen[h->entrance_surface_index] = 1;
+		while (head < tail)
+		{
+			long surface_index = queue[head++], edge_index, first;
+			struct collision_surface const *s = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
+
+			edge_index = first = s->first_edge_index;
+			do
+			{
+				struct collision_edge const *edge;
+				long other;
+
+				if (!VALID_INDEX(edge_index, bsp->edges.count))
+					break;
+				edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+				other = edge->surface_indices[0] == surface_index ? edge->surface_indices[1] : edge->surface_indices[0];
+				if (VALID_INDEX(other, count) && !seen[other] && TEST_FLAG(bots_paths.walkable[other], BOTS_PATHFINDING_WALKABLE_BIT))
+				{
+					seen[other] = 1;
+					queue[tail++] = other;
+				}
+				edge_index = edge->edge_indices[edge->surface_indices[1] == surface_index];
+			} while (edge_index != first);
+		}
+		reached = regional = 0;
+		for (surface = 0; surface < count; surface++)
+		{
+			if (bots_nav_region(surface) == region)
+			{
+				regional++;
+				reached += seen[surface];
+			}
+		}
+		/* (what stands at the edge of the reached ground: the closed surfaces beside it, by what closed them) */
+		if (bots_paths.closed_by && reached < regional)
+		{
+			long edge_count = 0, who[64], who_count = 0, w;
+
+			for (surface = 0; surface < count; surface++)
+			{
+				struct collision_surface const *s;
+				long edge_index, first;
+
+				if (!seen[surface])
+					continue;
+				s = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface, struct collision_surface);
+				edge_index = first = s->first_edge_index;
+				do
+				{
+					struct collision_edge const *edge;
+					long other;
+
+					if (!VALID_INDEX(edge_index, bsp->edges.count))
+						break;
+					edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+					other = edge->surface_indices[0] == surface ? edge->surface_indices[1] : edge->surface_indices[0];
+					if (VALID_INDEX(other, count) && !seen[other] && bots_paths.closed_by[other] != NONE &&
+						bots_nav_region(other) == region)
+					{
+						for (w = 0; w < who_count && who[w] != bots_paths.closed_by[other]; w++);
+						if (w == who_count && who_count < 64)
+							who[who_count++] = bots_paths.closed_by[other];
+						edge_count++;
+					}
+					edge_index = edge->edge_indices[edge->surface_indices[1] == surface];
+				} while (edge_index != first);
+			}
+			for (w = 0; w < who_count; w++)
+			{
+				struct object_datum *o = who[w] >= 0 || who[w] < -2 ? object_try_and_get(who[w]) : NULL;
+
+				if (o)
+					platform_log("bots: connect: edge closed by %s at (%.1f %.1f %.1f) radius %.2f", tag_get_name(o->definition_index),
+						o->object.bounding_sphere_center.x, o->object.bounding_sphere_center.y,
+						o->object.bounding_sphere_center.z, o->object.bounding_sphere_radius);
+				else
+					platform_log("bots: connect: edge closed by %s", who[w] == -2 ? "no room above" : "an object gone");
+			}
+			platform_log("bots: connect: %ld closed edges", edge_count);
+		}
+		platform_log("bots: connect at tick %ld: lift hop %ld foot s%ld region %ld: %ld of %ld surfaces of its region reached (%ld closed by objects, %ld roofed)",
+			now, hop, h->entrance_surface_index, region, reached, regional, bots_paths.closed_count, bots_paths.roofed_count);
+	}
+	free(queue);
+	free(seen);
+}
+
+/* port: (a Halo 2 level) whether a biped can still get across the surface past the object: a lane from one of its
+edges to another, each edge one an open walkable surface lies beyond, three points along each, a biped's width (the
+lane and one to each side of it) at its knees and its chest, and a clear way overhead, none meeting the object. The
+bounding sphere and one line from the surface's middle said the whole surface was in the way when an object stood on
+a part of it, and a corridor's surface closed so cut the ground either side of it (Lockout's, by a power module: the
+middle floor's way to the lift's foot) */
+static boolean bots_surface_passable(long surface_index, long object_index, real_point3d const *corners, long corner_count)
+{
+	static real const along[] = { 0.2f, 0.5f, 0.8f };
+	static real const heights[] = { BOTS_H2_KNEE, BOTS_H2_CHEST };
+	static real const sides[] = { 0.0f, -0.3f, 0.3f };
+	unsigned long flags = FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_back_facing_surfaces_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit);
+	struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&bots_paths.structure.collision_bsp, 0, struct collision_bsp);
+	boolean open[BOTS_SURFACE_CORNERS];
+	long first, edge_index, count = 0, a, b;
+
+	if (!VALID_INDEX(surface_index, bsp->surfaces.count))
+		return FALSE;
+	/* (corner c to c + 1 is the surface's c'th edge, bots_surface_corners) */
+	first = edge_index = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface)->first_edge_index;
+	do
+	{
+		struct collision_edge const *edge;
+		boolean right;
+		long other;
+
+		if (!VALID_INDEX(edge_index, bsp->edges.count) || count >= corner_count)
+			return FALSE;
+		edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+		right = edge->surface_indices[1] == surface_index;
+		other = edge->surface_indices[!right];
+		open[count++] = VALID_INDEX(other, bots_paths.structure.pathfinding_surfaces.count) &&
+			TEST_FLAG(bots_paths.walkable[other], BOTS_PATHFINDING_WALKABLE_BIT);
+		edge_index = edge->edge_indices[right];
+	} while (edge_index != first && count < corner_count);
+	if (count != corner_count)
+		return FALSE;
+	for (a = 0; a < corner_count; a++)
+	{
+		for (b = a + 1; b < corner_count; b++)
+		{
+			long ta, tb;
+
+			if (!open[a] || !open[b])
+				continue;
+			for (ta = 0; ta < (long)NUMBEROF(along); ta++)
+			{
+				for (tb = 0; tb < (long)NUMBEROF(along); tb++)
+				{
+					real_point3d p, q;
+					real_vector2d side;
+					real length;
+					long height, lateral;
+					boolean clear = TRUE;
+					real_point3d const *a0 = &corners[a], *a1 = &corners[(a + 1) % corner_count];
+					real_point3d const *b0 = &corners[b], *b1 = &corners[(b + 1) % corner_count];
+
+					p.x = a0->x + along[ta] * (a1->x - a0->x);
+					p.y = a0->y + along[ta] * (a1->y - a0->y);
+					p.z = a0->z + along[ta] * (a1->z - a0->z);
+					q.x = b0->x + along[tb] * (b1->x - b0->x);
+					q.y = b0->y + along[tb] * (b1->y - b0->y);
+					q.z = b0->z + along[tb] * (b1->z - b0->z);
+					length = (real)sqrt((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y));
+					if (length < 0.05f)
+						continue;
+					side.i = -(q.y - p.y) / length;
+					side.j = (q.x - p.x) / length;
+					for (lateral = 0; clear && lateral < (long)NUMBEROF(sides); lateral++)
+					{
+						for (height = 0; clear && height < (long)NUMBEROF(heights); height++)
+						{
+							struct collision_result collision;
+							real_point3d start = p;
+							real_vector3d vector;
+
+							start.x += side.i * sides[lateral];
+							start.y += side.j * sides[lateral];
+							start.z += heights[height];
+							vector.i = q.x - p.x;
+							vector.j = q.y - p.y;
+							vector.k = q.z - p.z;
+							clear = !(collision_test_vector(flags, &start, &vector, NONE, &collision) &&
+								collision.type == _collision_result_object && collision.object_index == object_index);
+						}
+					}
+					if (clear)
+					{
+						/* (and the head clear along it: up from its ends and middle) */
+						long end;
+
+						for (end = 0; clear && end < 3; end++)
+						{
+							struct collision_result collision;
+							real_point3d start;
+							real_vector3d up = { 0.0f, 0.0f, BOTS_H2_HEAD };
+
+							start.x = p.x + (q.x - p.x) * 0.5f * (real)end;
+							start.y = p.y + (q.y - p.y) * 0.5f * (real)end;
+							start.z = p.z + (q.z - p.z) * 0.5f * (real)end + 0.05f;
+							clear = !(collision_test_vector(flags, &start, &up, NONE, &collision) &&
+								collision.type == _collision_result_object && collision.object_index == object_index);
+						}
+					}
+					if (clear)
+						return TRUE;
+				}
+			}
+		}
+	}
+	return FALSE;
+}
+
 /* the walkable surfaces an object stands across closed to the bots' searches */
-static void bots_paths_close_object(long object_index, char const *why)
+static void bots_paths_close_object(long object_index, char const *why, boolean by_footprint)
 {
 	struct object_datum *object = object_get(object_index);
 	struct collision_bsp const *bsp;
@@ -2719,13 +3030,16 @@ static void bots_paths_close_object(long object_index, char const *why)
 		if (bots_paths_walkable_surface(bsp, surface_index, corners, &corner_count, &middle, &reach) &&
 			bots_distance3d(&middle, &object->object.bounding_sphere_center) <
 				object->object.bounding_sphere_radius + reach + 0.5f &&
-			bots_surface_blocked(object_index, corners, corner_count, &middle))
+			bots_surface_blocked(object_index, corners, corner_count, &middle) &&
+			!(by_footprint && bots_h2_marking() && bots_surface_passable(surface_index, object_index, corners, corner_count)))
 		{
 			if (getenv("HALO_BOT_TRACE"))
 				platform_log("bots: trace closed s%ld at (%.1f %.1f %.1f) by %ld (t %.2f)", surface_index, middle.x, middle.y, middle.z,
 					bots_blocked_why, bots_blocked_t);
 			bots_paths.walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
 			bots_paths.vehicle_walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
+			if (bots_paths.closed_by)
+				bots_paths.closed_by[surface_index] = object_index;
 			closed++;
 		}
 	}
@@ -2844,6 +3158,22 @@ static void bots_paths_scan(void)
 			point.z += 0.05f;
 			if (collision_test_vector(flags, &point, &up, NONE, &collision))
 			{
+				/* port: (a Halo 2 level: what is over a surface is a roof when it
+				faces down; a wall the point lies on, or another walkable
+				surface a step above, is not - Lockout's middle floor, its
+				edge strips closed, was cut from the rest by them) */
+				if (bots_h2_marking() &&
+					(fabs(collision.plane.n.k) < 0.2f ||
+						(collision.plane.n.k > 0.0f && VALID_INDEX(collision.surface_index, bots_paths.structure.pathfinding_surfaces.count) &&
+							TEST_FLAG(((byte const *)bots_paths.source->pathfinding_surfaces.address)[collision.surface_index],
+								BOTS_PATHFINDING_WALKABLE_BIT))))
+				{
+					continue;
+				}
+				if (getenv("HALO_BOT_TRACE_ROOF") && sample < 0)
+					platform_log("bots: trace roofed s%ld at (%.2f %.2f %.2f) by s%ld plane (%.2f %.2f %.2f) at %.3f up",
+						surface_index, middle.x, middle.y, middle.z, collision.surface_index, collision.plane.n.i,
+						collision.plane.n.j, collision.plane.n.k, collision.t * 0.35f);
 				if (sample < 0)
 				{
 					covered = corner_count;
@@ -2857,6 +3187,8 @@ static void bots_paths_scan(void)
 			bots_paths.walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
 			bots_paths.vehicle_walkable[surface_index] &= (byte)~FLAG(BOTS_PATHFINDING_WALKABLE_BIT);
 			bots_paths.roofed_count++;
+			if (bots_paths.closed_by)
+				bots_paths.closed_by[surface_index] = -2;
 			path_pathfinding_surfaces_generation++;
 		}
 	}
@@ -2978,7 +3310,7 @@ static long bots_paths_learn(real_point3d const *position, real_point3d const *g
 		{
 			continue;
 		}
-		bots_paths_close_object(iterator.index, "in the way:");
+		bots_paths_close_object(iterator.index, "in the way:", TRUE);
 		learned++;
 	}
 	return learned;
@@ -3042,7 +3374,7 @@ static void bots_prepare_paths(void)
 		{
 			continue;
 		}
-		bots_paths_close_object(iterator.index, "a machine in the way:");
+		bots_paths_close_object(iterator.index, "a machine in the way:", FALSE);
 	}
 	/* port: (a Halo 2 level) the doors a switch opens, walled while shut */
 	bots_doors_find();
@@ -5412,6 +5744,8 @@ static void bots_search_take(struct bots_bot *bot, boolean alive)
 				bots_search_set_state(search, _bots_search_idle);
 				return;
 			}
+			if (getenv("HALO_BOT_TRACE"))
+				bots_trace_boundary(state);
 			if (getenv("HALO_BOT_TRACE"))
 				platform_log("bots: trace bot %ld finds no way to hop %ld's entrance (%.1f %.1f %.1f) s%ld from (%.1f %.1f %.1f) s%ld "
 					"(walkable %d/%d, level's %d/%d, ramp %d/%d, region %ld/%ld; nodes %d)",
@@ -8991,7 +9325,7 @@ static void bots_bot_drive(struct bots_bot *bot, struct bots_tick *tick, long ve
 				object_definition_get(object_get(collision.object_index)->definition_index)->object.collision_model.index != NONE &&
 				!bots_paths_learned(collision.object_index) && !bots_object_marks_place(object_get(collision.object_index)))
 			{
-				bots_paths_close_object(collision.object_index, "in a vehicle's way:");
+				bots_paths_close_object(collision.object_index, "in a vehicle's way:", FALSE);
 			}
 			/* (the level before it, a second time: the way closed to vehicles) */
 			else if (hit && collision.type == _collision_result_structure && !bot->ride_reversing && bot->ride_stuck_count >= 1)
@@ -10152,6 +10486,8 @@ static void bots_report(void)
 		bots_globals.play.grenades_by_reason[_bots_grenade_reason_stick], bots_globals.play.grenades_by_reason[_bots_grenade_reason_range],
 		bots_globals.play.grenades_held_back);
 	bots_nav_report(now);
+	if (getenv("HALO_BOT_CONNECT") && now > 0 && now % 600 == 0)
+		bots_trace_connect(now);
 	/* port: (a Halo 2 level's doors a switch opens) */
 	if (h2_rules_level())
 	{
