@@ -24,7 +24,9 @@ Never on the crossplay wire (a PC host or client has none of it).
 #define GAME_RULES_NET_VERSION 1
 /* the rules a machine plays (its answer's bits) */
 #define GAME_RULES_INFECTION 0x00000001u
-#define GAME_RULES_KNOWN GAME_RULES_INFECTION
+/* Halo 2's Territories (h2_territories.c): an older build plays it as King */
+#define GAME_RULES_TERRITORIES 0x00000002u
+#define GAME_RULES_KNOWN (GAME_RULES_INFECTION | GAME_RULES_TERRITORIES)
 /* how long a joiner has to answer the host's hello, and how often the host
 says it again until it does */
 #define GAME_RULES_HELLO_MILLISECONDS 6000
@@ -70,8 +72,9 @@ void game_rules_net_server_handle_message(
 	unsigned short *message,
 	short message_size);
 /* (the host, network_distributed.c) whether the machine (the game's index)
-said it plays Infection: the game type's state it is sent is the whole, else
-Slayer's part alone (a dedicated server's machine of a build without it) */
+said it plays the game's rules (Infection, Territories): the game type's
+state it is sent is the whole, else Slayer's (King's) part alone (a dedicated
+server's machine of a build without them) */
 int game_rules_net_machine_plays_infection(
 	long machine_index);
 /* (tests: HALO_GAME_RULES_NET=0 makes a machine one that does not answer,

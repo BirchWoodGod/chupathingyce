@@ -17,6 +17,10 @@ units come with their side's team and colours; the game type's state it is
 sent is Slayer's part alone, the only one it reads
 (game_rules_net_machine_plays_infection, network_distributed.c). A machine
 hosting from the menus refuses it as before.
+
+Halo 2's Territories (h2_territories.c, a King variant) is asked the same
+way (GAME_RULES_TERRITORIES): an older build would play it as King of the
+Hill; a dedicated server's such machine is sent King's part of the state.
 */
 
 #include "cseries.h"
@@ -79,7 +83,24 @@ static uint32_t game_rules_net_needed(struct network_game_server *server)
 	game = network_game_server_get_game(server);
 	if (!game)
 		return 0;
-	return infection_variant(&game->variant) ? GAME_RULES_INFECTION : 0;
+	if (infection_variant(&game->variant))
+		return GAME_RULES_INFECTION;
+	/* (Halo 2's Territories: h2_territories.c) */
+	if (territories_variant(&game->variant))
+		return GAME_RULES_TERRITORIES;
+	return 0;
+}
+
+/* the game's rules' names, for the log: the game, and what a build without
+them plays it as */
+static char const *game_rules_net_game(uint32_t rules)
+{
+	return rules == GAME_RULES_TERRITORIES ? "Territories" : "Infection";
+}
+
+static char const *game_rules_net_fallback(uint32_t rules)
+{
+	return rules == GAME_RULES_TERRITORIES ? "King" : "Team Slayer";
 }
 
 static boolean game_rules_net_send(long machine_index, struct game_rules_net_message const *message)
@@ -123,7 +144,8 @@ void game_rules_net_frame(
 	if (game_rules_net.rules != needed)
 	{
 		game_rules_net.rules = needed;
-		platform_log("game rules net: the game hosted is Infection: each machine joining is asked whether it plays it");
+		platform_log("game rules net: the game hosted is %s: each machine joining is asked whether it plays it",
+			game_rules_net_game(needed));
 	}
 	if (network_game_client_get_local_machine_index() == NONE)
 		return;
@@ -165,13 +187,15 @@ void game_rules_net_frame(
 		if (now - game_rules_net.machines[machine_index].joined_time >= GAME_RULES_HELLO_MILLISECONDS)
 		{
 #ifdef HALO_DEDICATED_SERVER
-			platform_log("game rules net: machine %ld did not answer in %d ms (a build without Infection): it plays "
-				"the Infection game as Team Slayer", machine_index, GAME_RULES_HELLO_MILLISECONDS);
+			platform_log("game rules net: machine %ld did not answer in %d ms (a build without %s): it plays "
+				"the %s game as %s", machine_index, GAME_RULES_HELLO_MILLISECONDS, game_rules_net_game(needed),
+				game_rules_net_game(needed), game_rules_net_fallback(needed));
 			game_rules_net.machines[machine_index].legacy = TRUE;
 			continue;
 #endif
-			platform_log("game rules net: machine %ld did not answer in %d ms (a build without Infection): "
-				"refused from the Infection game", machine_index, GAME_RULES_HELLO_MILLISECONDS);
+			platform_log("game rules net: machine %ld did not answer in %d ms (a build without %s): "
+				"refused from the %s game", machine_index, GAME_RULES_HELLO_MILLISECONDS, game_rules_net_game(needed),
+				game_rules_net_game(needed));
 			game_rules_net.machines[machine_index].refused = TRUE;
 			network_game_server_port_refuse_machine(machine_index, _rejection_code_version_too_old);
 			continue;
@@ -271,8 +295,9 @@ void game_rules_net_server_handle_message(
 	if ((answer.rules & game_rules_net.rules) != game_rules_net.rules)
 	{
 #ifdef HALO_DEDICATED_SERVER
-		platform_log("game rules net: machine %ld plays rules %x, not the game's %x: it plays the Infection game as "
-			"Team Slayer", machine_index, (unsigned)answer.rules, (unsigned)game_rules_net.rules);
+		platform_log("game rules net: machine %ld plays rules %x, not the game's %x: it plays the %s game as "
+			"%s", machine_index, (unsigned)answer.rules, (unsigned)game_rules_net.rules,
+			game_rules_net_game(game_rules_net.rules), game_rules_net_fallback(game_rules_net.rules));
 		game_rules_net.machines[machine_index].legacy = TRUE;
 		return;
 #endif
@@ -283,7 +308,7 @@ void game_rules_net_server_handle_message(
 		return;
 	}
 	game_rules_net.machines[machine_index].answered = TRUE;
-	platform_log("game rules net: machine %ld plays Infection", machine_index);
+	platform_log("game rules net: machine %ld plays %s", machine_index, game_rules_net_game(game_rules_net.rules));
 }
 
 int game_rules_net_machine_plays_infection(

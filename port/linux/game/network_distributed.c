@@ -4028,8 +4028,10 @@ static void distributed_send_game_state(
 		byte data[MAXIMUM_GAME_STATE_SIZE];
 	} message;
 	long size = game_engine_write_network_state(message.data, sizeof(message.data));
-	/* (Infection's part, after Slayer's: infection.c) */
-	long tail = infection_active() ? infection_network_state_size() : 0;
+	/* (Infection's part, after Slayer's: infection.c; Territories', after
+	King's: h2_territories.c) */
+	long tail = infection_active() ? infection_network_state_size() :
+		territories_active() ? territories_network_state_size() : 0;
 	unsigned long checksum;
 
 	if (size <= 0)
@@ -4056,11 +4058,12 @@ static void distributed_send_game_state(
 		csmemcpy(&distributed_game_state_postgame, message.data, sizeof(long));
 	distributed_game_state_checksum = checksum;
 	distributed_game_state_time = game_time_get();
-	/* port: a dedicated server's Infection played by builds without it
-	(infection_net.c: the dedicated server takes them, as Team Slayer):
-	those are sent Slayer's part alone, which is all they read (they refuse
-	a state of another size, and with it the scores and the game's end);
-	the others the whole. Every other game, every machine the same */
+	/* port: a dedicated server's Infection (Territories) played by builds
+	without it (infection_net.c: the dedicated server takes them, as Team
+	Slayer, as King): those are sent Slayer's (King's) part alone, which is
+	all they read (they refuse a state of another size, and with it the
+	scores and the game's end); the others the whole. Every other game,
+	every machine the same */
 	if (tail)
 	{
 		long machine_indices[HALO_PORT_MAXIMUM_NETWORK_MACHINES];
