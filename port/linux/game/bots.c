@@ -6967,6 +6967,64 @@ static boolean bots_spawn_goal(struct bots_bot *bot, struct unit_datum *unit, re
 
 /* where the bot goes: the game's nav points for it, the enemy last seen, or
 about the map (port: or a vehicle it goes for, or a powerup) */
+/* port: (a Halo 2 level) whether a biped stands at a point on the ground:
+nothing of the level in its height over it */
+static boolean bots_room_to_stand(real_point3d const *ground)
+{
+	struct collision_result collision;
+	real_point3d start = *ground;
+	real_vector3d up = { 0.0f, 0.0f, 0.6f };
+
+	start.z += 0.1f;
+	return !collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_back_facing_surfaces_bit), &start, &up, NONE, &collision);
+}
+
+/* port: (a Halo 2 level) where in a hill the bot stands: its middle, but
+where that is in the way or no way goes to it - Warlock's hill is its
+middle platform, and its middle the top of a pillar's foot no jump goes
+onto - a place on its ground about it, the bot's own side of it (its
+index's: the bots spread about it, each always the same), NONE for none */
+static long bots_hill_ground(struct bots_bot const *bot, real_point3d const *position, real_point3d const *middle,
+	real_point3d *ground)
+{
+	static real const radii[] = { 1.2f, 1.6f, 2.0f };
+	long surface_index = bots_surface_below(middle, ground), radius, turn, now = game_time_get();
+	real start = (real)(bot - bots_globals.bots) * 0.785398f;
+	real_point3d standing;
+	long standing_surface;
+	/* (the hill's floor: under its middle, else its middle's height) */
+	real level = surface_index != NONE ? ground->z : middle->z;
+
+	if (!h2_rules_level())
+		return surface_index;
+	standing_surface = bots_surface_below(position, &standing);
+	if (surface_index != NONE && bots_room_to_stand(ground) &&
+		(standing_surface == NONE || bots_nav_reachable(standing_surface, surface_index, now)))
+	{
+		return surface_index;
+	}
+	for (radius = 0; radius < (long)NUMBEROF(radii); radius++)
+	{
+		for (turn = 0; turn < 8; turn++)
+		{
+			real angle = start + (real)turn * 0.785398f;
+			real_point3d point = { middle->x + radii[radius] * (real)cos(angle), middle->y + radii[radius] * (real)sin(angle), middle->z };
+			real_point3d below;
+			long below_surface = bots_surface_below(&point, &below);
+
+			if (below_surface != NONE && fabs(below.z - level) < 0.6f && bots_nav_region(below_surface) != NONE &&
+				bots_room_to_stand(&below) &&
+				(standing_surface == NONE || bots_nav_reachable(standing_surface, below_surface, now)))
+			{
+				*ground = below;
+				return below_surface;
+			}
+		}
+	}
+	return surface_index;
+}
+
 static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point3d const *position, boolean fighting)
 {
 	real_point3d goals[8];
@@ -7074,8 +7132,12 @@ static void bots_choose_goal(struct bots_bot *bot, long player_index, real_point
 			bots_set_goal(bot, _bots_goal_objective, &ground, surface_index);
 			return;
 		}
-		/* (a nav point floats above its place) */
-		surface_index = bots_surface_below(&goals[nearest], &ground);
+		/* (a nav point floats above its place; port: a hill's middle in the
+		way, a place about it) */
+		if (game_engine_get_variant()->game_engine_index == game_engine_king)
+			surface_index = bots_hill_ground(bot, position, &goals[nearest], &ground);
+		else
+			surface_index = bots_surface_below(&goals[nearest], &ground);
 		if (surface_index != NONE)
 		{
 			bots_set_goal(bot, _bots_goal_objective, &ground, surface_index);
