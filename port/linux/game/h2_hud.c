@@ -1689,6 +1689,20 @@ short h2_hud_waypoint_index(char const *name)
 	return NONE;
 }
 
+/* (game_engine_render_nav_points) the next nav points' colour (0xRRGGBB:
+a Territories territory's, its holder's; NONE the waypoint's own) */
+static long h2_hud_nav_tint = NONE;
+
+void h2_hud_nav_point_tint(long rgb)
+{
+	h2_hud_nav_tint = rgb;
+}
+
+long h2_hud_nav_point_tint_get(void)
+{
+	return h2_hud_nav_tint;
+}
+
 int h2_hud_nav_point_draw(short local_player_index, short nav_index, short screen_type, real x, real y, real theta,
 	real distance)
 {
@@ -1733,6 +1747,8 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 	s = (real)sin(theta);
 	opacity = waypoint->opacity > 0.0f && waypoint->opacity <= 1.0f ? waypoint->opacity : 1.0f;
 	r = (waypoint->color >> 16) & 255, g = (waypoint->color >> 8) & 255, b = waypoint->color & 255;
+	if (h2_hud_nav_tint != NONE)
+		r = ((unsigned long)h2_hud_nav_tint >> 16) & 255, g = ((unsigned long)h2_hud_nav_tint >> 8) & 255, b = (unsigned long)h2_hud_nav_tint & 255;
 	a = (unsigned long)(255.0f * opacity + 0.5f);
 	for (k = 0; k < 4; k++)
 	{
@@ -1833,6 +1849,14 @@ int h2_hud_draw(
 					state.other_score = other_score;
 				state.other_score_valid = TRUE;
 			}
+		}
+		/* (King's and Territories' scores are ticks and their score to win
+		minutes: both in seconds, as Halo 2 counts them) */
+		if (global_variant.game_engine_index == game_engine_king)
+		{
+			state.score /= TICKS_PER_SECOND;
+			state.other_score /= TICKS_PER_SECOND;
+			state.score_limit *= 60;
 		}
 		state.engine |= state.score >= state.other_score ? 1 << 4 : 1 << 5;
 		state.engine |= state.other_score_valid ? 1 << 8 : 1 << 9;

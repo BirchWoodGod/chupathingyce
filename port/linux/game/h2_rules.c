@@ -37,6 +37,11 @@ running over a level h2_level.c built from the player's Halo 2 map).
   @0xF4; upstream unknown_2420a0.cpp v24 starts that count when the flag
   leaves its carrier), not the CE engine's 17 s, and touching one's own
   dropped flag does not return it (MCC's "flag may be returned" off).
+- Territories (h2_territories.c): its territories read from the map here;
+  the starting locations, items, vehicles and spawn zones of Territories
+  (Halo 2's game type 8, its engine's zone bit 7) and the "all" ones, not
+  King's; the territories a player's side holds weigh on his spawn
+  ("controlled territory").
 
 HALO_H2_SPAWN_LOG=1 logs each spawn's weighing; HALO_H2_ITEM_LOG=1 each
 item's and vehicle's respawn; HALO_H2_RESPAWN_ON_EMPTY=seconds (tests) the
@@ -63,6 +68,7 @@ vehicles' respawn-on-empty time in place of the map's.
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 #include "h2_rules.h"
+#include "h2_territories.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -522,6 +528,9 @@ static void h2_influence_add_type(struct h2_influence_list *list, short type, re
 2, CTF 3, race 4) for the running game type, function_23b170 */
 static boolean h2_zone_game(unsigned long games)
 {
+	/* (Territories, Halo 2's engine 8: bit 7) */
+	if (territories_active())
+		return TEST_FLAG(games, 7);
 	switch (h2_game_type_running())
 	{
 	case game_engine_slayer:
@@ -567,6 +576,15 @@ static void h2_influences_collect(long player_index, boolean initial, struct h2_
 			continue;
 		h2_influence_add(list, &zone->position, zone->inner_radius, zone->outer_radius,
 			zone->upper_height, zone->lower_height, zone->weight);
+	}
+	/* (Territories) the territories the player's side holds (the engine's
+	influences, unknown_2bd960.cpp 0x2bf740: "controlled territory") */
+	{
+		real_point3d held[MAXIMUM_TERRITORIES];
+		long count = h2_territories_held(player_index, held, MAXIMUM_TERRITORIES);
+
+		for (k = 0; k < count; k++)
+			h2_influence_add_type(list, _influence_controlled_territory, &held[k]);
 	}
 	/* the vehicles (enemy, friendly, empty; a moving one where it will be)
 	and the live grenades where they will be (function_23b500) */
@@ -686,6 +704,24 @@ static real h2_influences_weight(struct h2_influence_list const *list, real_poin
 	return total;
 }
 
+/* whether a placement's game types (h2_level.c: Halo 2's, this engine's
+values, Territories 8) have the running game: Territories' those of
+Territories, all games, all but CTF, all but CTF and race (as Halo 2's
+function_23b170 reads its engine 8), not King's */
+static boolean h2_match_game_type(long count, short const *game_types)
+{
+	long k;
+
+	if (!territories_active())
+		return match_game_type(h2_game_type_running(), count, game_types);
+	for (k = 0; k < count; k++)
+	{
+		if (game_types[k] == 8 || game_types[k] == 12 || game_types[k] == 13 || game_types[k] == 14)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* whether a location's game types and spawn types fit this spawn */
 static boolean h2_location_fits(struct player_starting_location const *location, boolean initial)
 {
@@ -694,7 +730,7 @@ static boolean h2_location_fits(struct player_starting_location const *location,
 
 	for (k = 0; k < 4; k++)
 	{
-		if (match_game_type(h2_game_type_running(), 1, &location->game_types[k]) &&
+		if (h2_match_game_type(1, &location->game_types[k]) &&
 			(spawn_types[k] == 0 || (spawn_types[k] == 1 && initial) || (spawn_types[k] == 2 && !initial)))
 		{
 			return TRUE;
@@ -791,7 +827,7 @@ static void h2_items_update(void)
 		byte h2_flags = h2[0x18];
 		struct object_datum *object;
 
-		if (!match_game_type(h2_game_type_running(), NUMBEROF(equipment->game_type), equipment->game_type))
+		if (!h2_match_game_type(NUMBEROF(equipment->game_type), equipment->game_type))
 			continue;
 		/* (the game's first tick: every item placed) */
 		if (!h2_rules.started)
@@ -985,6 +1021,7 @@ void h2_rules_map_loaded(
 	h2_rules.loaded = FALSE;
 	h2_rules.map_name[0] = 0;
 	h2_rules.generation = 0;
+	h2_territories_map_cleared();
 	if (!map_name || !directory || !h2_level_is_halo2_map(directory, map_name))
 		return;
 	cache = h2_cache_open(directory, map_name, why, sizeof(why));
@@ -1007,6 +1044,8 @@ void h2_rules_map_loaded(
 	}
 	h2_rules.respawn_zone_count = h2_rules.initial_zone_count = 0;
 	h2_rules_read_scenario(cache);
+	/* (its territories: h2_territories.c) */
+	h2_territories_map_loaded(cache, map_name);
 	if (shared)
 		h2_cache_close(shared);
 	h2_cache_close(cache);
@@ -1180,6 +1219,9 @@ boolean h2_rules_vehicle_placement_allowed(
 	word flags = *(word const *)((byte const *)placement + 0x5A);
 	short bit;
 
+	/* (Territories: h2_level.c's bit 5) */
+	if (territories_active())
+		return TEST_FLAG(flags, 5) || TEST_FLAG(flags, 13);
 	switch (h2_game_type_running())
 	{
 	case game_engine_slayer: bit = 0; break;

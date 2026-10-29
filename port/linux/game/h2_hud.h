@@ -150,5 +150,9 @@ viewport's pixels), turned theta (off screen), its image the screen type's
 units). FALSE when the level has no Halo 2 HUD (this engine's is drawn) */
 int h2_hud_nav_point_draw(short local_player_index, short nav_index, short screen_type, real x, real y, real theta,
 	real distance);
+/* (game_engine_render_nav_points) the colour (0xRRGGBB) the next nav
+points are drawn in, NONE their arrow's own (a Territories territory's: its
+holder's) */
+void h2_hud_nav_point_tint(long rgb);
 
 #endif

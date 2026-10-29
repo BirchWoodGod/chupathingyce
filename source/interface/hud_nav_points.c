@@ -964,6 +964,17 @@ void custom_render_nav_point(
 			point.y = (short)(long)screen_point.y;
 			alpha = (byte)PIN(fast_ftol_C(arrow->opacity)*255, 0, 255);
 			pixel32_to_real_rgb_color(arrow->color, &color);
+#ifdef HALO_LINUX
+			/* port: a Territories territory's in its holder's colour
+			(game_engine_render_nav_points, h2_hud_nav_point_tint) */
+			{
+				extern long h2_hud_nav_point_tint_get(void);
+				long tint = h2_hud_nav_point_tint_get();
+
+				if (tint != NONE)
+					pixel32_to_real_rgb_color((pixel32)tint, &color);
+			}
+#endif
 			fade = 1.0f-arrow->fade;
 			color.red *= PIN(fade, 0.0f, 1.0f);
 			color.green *= PIN(fade, 0.0f, 1.0f);

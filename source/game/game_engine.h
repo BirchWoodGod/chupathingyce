@@ -153,9 +153,33 @@ struct slayer_variant
 	struct infection_settings infection;
 };
 
+/* port: Halo 2's Territories (port/linux/game/h2_territories.c) on a Halo
+2 level: King of the Hill's variant with Territories' magic and settings
+past King's one switch (zeros in every other King variant), as Infection is
+a Slayer variant; MCC's s_game_variant has them at 0xF0 (territory count),
+0xF2 (contest time) and 0xF4 (control time). An older build, or a Halo CE
+map, plays it as King. */
+enum
+{
+	/* 'TERR' */
+	TERRITORIES_VARIANT_MAGIC = 0x52524554,
+	TERRITORIES_VARIANT_VERSION = 1,
+	MAXIMUM_TERRITORIES = 8,
+};
+
 struct king_variant
 {
 	boolean moving_hill;
+	/* port: Territories' (TERRITORIES_VARIANT_VERSION), its territories in
+	play (1 to MAXIMUM_TERRITORIES) and its magic */
+	byte territories_version;
+	byte territory_count;
+	byte territories_reserved;
+	unsigned long territories_magic;
+	/* seconds to undo an enemy's control of a territory, and to take a
+	neutral one (1 to 600 each) */
+	short territory_contest_seconds;
+	short territory_control_seconds;
 };
 
 /* the balls of an oddball game */
@@ -833,6 +857,39 @@ long infection_write_network_state(
 	byte *buffer,
 	long size);
 boolean infection_read_network_state(
+	byte const *buffer,
+	long size,
+	boolean first);
+
+/* port: Halo 2's Territories (port/linux/game/h2_territories.c), King's
+variant with Territories' magic, played on a Halo 2 level */
+boolean territories_variant(
+	struct game_variant const *variant);
+void territories_variant_clamp(
+	struct game_variant *variant);
+struct game_engine *territories_engine_get(
+	void);
+boolean territories_active(
+	void);
+/* (game_engine_render_nav_points) a territory's nav point colour (0xRRGGBB)
+for the player (FALSE: the nav point's own) */
+boolean territories_goal_color(
+	long player_index,
+	long goal_index,
+	unsigned long *rgb);
+/* (game_engine_port_player_goals) where a bot goes: the territories its side
+does not hold; how many */
+long territories_bot_goals(
+	long player_index,
+	real_point3d *positions,
+	long maximum);
+/* the distributed netcode: Territories' part after King's */
+long territories_network_state_size(
+	void);
+long territories_write_network_state(
+	byte *buffer,
+	long size);
+boolean territories_read_network_state(
 	byte const *buffer,
 	long size,
 	boolean first);
