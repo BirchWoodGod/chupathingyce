@@ -292,8 +292,9 @@ static boolean h2_hud_elite;
 
 static void h2_hud_tint_for(long unit_index)
 {
-	static real const spartan[5][3] = { { 0.020f, 0.486f, 0.941f }, { 0.424f, 0.698f, 0.973f }, { 0.250f, 0.590f, 0.920f }, { 0.094f, 0.550f, 1.000f }, { 0.051f, 0.129f, 0.224f } };
-	static real const elite[5][3] = { { 0.643f, 0.341f, 0.824f }, { 0.737f, 0.502f, 0.816f }, { 0.700f, 0.430f, 0.860f }, { 0.690f, 0.375f, 0.840f }, { 0.160f, 0.070f, 0.160f } };
+	/* (the motion sensor's disc: MCC's 3,54,101 at 0.23 - h2_hud_make.c) */
+	static real const spartan[5][3] = { { 0.020f, 0.486f, 0.941f }, { 0.424f, 0.698f, 0.973f }, { 0.250f, 0.590f, 0.920f }, { 0.094f, 0.550f, 1.000f }, { 0.012f, 0.212f, 0.396f } };
+	static real const elite[5][3] = { { 0.643f, 0.341f, 0.824f }, { 0.737f, 0.502f, 0.816f }, { 0.700f, 0.430f, 0.860f }, { 0.690f, 0.375f, 0.840f }, { 0.250f, 0.090f, 0.290f } };
 	struct unit_datum *unit = unit_index != NONE ? unit_try_and_get(unit_index) : NULL;
 	char const *name = unit ? tag_get_name(unit->definition_index) : "";
 	boolean is_elite = (name && (strstr(name, "elite") || strstr(name, "dervish"))) || getenv("HALO_H2_HUD_ELITE") ||
@@ -999,6 +1000,38 @@ static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget cons
 
 		h2_hud_font_draw(text, (real)point.x - (score && f->justification == 2 ? 8.0f * scale : 0.0f),
 			(real)point.y + (score ? 11.6f : 10.2f) * scale, (score ? 20.0f : 22.4f) * scale, f->justification, color, 0.0f);
+	}
+}
+
+/* the motion sensor's ping: a ring from its middle to its edge, fading,
+each sweep of the sensor (motion_sensor.c's: 2.1 seconds, as MCC's frames -
+the ring out to the edge in about 0.9 of them, soft-edged, then nothing),
+drawn as three strokes of the HUD's mark colour about the point, the disc's
+radius (pixels) */
+static void h2_hud_motion_ping(point2d const *center, real radius)
+{
+	long white_tag = tag_loaded('bitm', "h2\\hud\\white");
+	struct bitmap_data *white = white_tag != NONE ? bitmap_group_get_bitmap_from_sequence(white_tag, 0, 0) : NULL;
+	real t = (real)fmod((real)game_time_get() / (real)TICKS_PER_SECOND, 2.1f) / 0.9f;
+	real points[48][2];
+	long band, k;
+
+	if (!white || t >= 1.0f || radius <= 2.0f)
+		return;
+	for (band = 0; band < 3; band++)
+	{
+		real r = radius * (0.06f + 0.88f * t) + (real)(band - 1) * radius * 0.035f;
+		real opacity = (1.0f - t) * (band == 1 ? 0.55f : 0.25f);
+		pixel32 color = h2_hud_tinted(((unsigned long)(255.0f * opacity + 0.5f) << 24) | 0xFFFFFFUL, 1);
+
+		if (r <= 0.0f)
+			continue;
+		for (k = 0; k < 48; k++)
+		{
+			points[k][0] = (real)center->x + r * (real)cos(k * 2.0 * 3.14159265 / 48.0);
+			points[k][1] = (real)center->y + r * (real)sin(k * 2.0 * 3.14159265 / 48.0);
+		}
+		h2_hud_font_stroke(white, (real const (*)[2])points, 48, TRUE, radius * 0.04f, color);
 	}
 }
 
@@ -1791,6 +1824,7 @@ hud_list:
 						scale *= (real)(1 << widget->file.unused[0]);
 					point.x = (short)(point.x + 0.5f * widget->file.width * scale);
 					point.y = (short)(point.y + 0.5f * widget->file.height * scale);
+					h2_hud_motion_ping(&point, 0.5f * widget->file.width * scale);
 					motion_sensor_draw_screen(local_player_index, local_player_count() > 1, &point);
 				}
 			}

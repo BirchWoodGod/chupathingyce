@@ -293,9 +293,11 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 			else if (kind == H2_HUD_SHADER_NORMAL)
 			{
 				/* (the motion sensor's disc: its alpha channel's 0.14 is
-				drawn about 0.5 over the view) */
-				alpha = motion_sensor ? (a * 7 / 2 > 128 ? 128 : a * 7 / 2) : a;
-				light = 158 + (97 * g) / 255;
+				drawn 0.23 over the view, one colour - MCC's frames, over a
+				dark ground and a light one; its green the ping's gradient,
+				h2_hud.c draws the ping) */
+				alpha = motion_sensor ? (a * 13 / 8 > 255 ? 255 : a * 13 / 8) : a;
+				light = motion_sensor ? 255 : 158 + (97 * g) / 255;
 			}
 			else if (kind == H2_HUD_SHADER_LIGHT)
 			{
