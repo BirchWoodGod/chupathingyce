@@ -58,6 +58,7 @@ halo.log has the regions and jumps found and, each minute, the hops taken.
 #include "tag_files/tag_files.h"
 
 #include "bots_nav.h"
+#include "h2_rules.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -123,6 +124,8 @@ struct nav_candidate
 	real distance;
 	real rise;
 	short kind;
+	/* port: (a Halo 2 level) a running jump across a gap */
+	boolean running;
 };
 
 /* ---------- globals */
@@ -172,6 +175,15 @@ static struct
 	real crouch_gain;
 	real safe_drop;
 	real up_maximum;
+	/* port: (a Halo 2 level) running jumps across a gap: the run's speed (a
+	tick's, the globals' player information), whether they are looked for */
+	boolean long_jumps;
+	real run_speed;
+	/* port: a Halo 2 level (its walkable surfaces the level builder's:
+	h2_level.c, a short riser walkable too) */
+	boolean h2;
+	/* port: (a Halo 2 level) the jumps left out as traps (nav_mark_traps) */
+	long traps;
 	/* the least up a surface's normal is that the biped walks on (its tag's
 	runtime minimum), and the surfaces so joined to the regions: a ramp the
 	AI's walkable surfaces leave out (Prisoner's, Wizard's) */
@@ -378,6 +390,25 @@ void bots_nav_reset(void)
 	nav.phase = _nav_phase_idle;
 }
 
+/* port: (a Halo 2 level) how far across a running jump carries the bot
+onto ground this much higher (lower: negative), from the edge to where it
+lands: the time in the air (the jump's velocity up against the gravity) at
+the run's speed, kept well short of it (the run up is not straight, the
+landing wants its feet on the ground); 0 for none */
+static real nav_long_reach(real rise)
+{
+	real velocity, discriminant, ticks;
+
+	if (!nav.long_jumps || global_gravity <= 0.0f || rise > nav.jump_height * 0.85f)
+		return 0.0f;
+	velocity = (real)sqrt(2.0f * global_gravity * nav.jump_height);
+	discriminant = velocity * velocity - 2.0f * global_gravity * rise;
+	if (discriminant <= 0.0f)
+		return 0.0f;
+	ticks = (velocity + (real)sqrt(discriminant)) / global_gravity;
+	return MAX(0.0f, nav.run_speed * ticks * 0.9f - 0.2f);
+}
+
 void bots_nav_set_biped(long biped_definition_index)
 {
 	struct biped_definition const *definition;
@@ -407,6 +438,24 @@ void bots_nav_set_biped(long biped_definition_index)
 		(real)cos(definition->biped.maximum_slope_angle);
 	if (nav.minimum_normal_k < 0.3f || nav.minimum_normal_k > 0.99f)
 		nav.minimum_normal_k = 0.7f;
+	/* port: (a Halo 2 level) the running jumps across a gap a Halo 2
+	player makes - Warlock's onto its middle platform from the raised floor
+	about it - at the run's speed (the globals' player information, what the
+	biped moves at here) */
+	nav.h2 = h2_rules_level();
+	nav.long_jumps = nav.h2 && nav.jump_height > 0.3f;
+	nav.run_speed = 2.25f / TICKS_PER_SECOND;
+	if (globals && globals->player_information.count > 0)
+	{
+		struct game_globals_player_information const *information =
+			TAG_BLOCK_GET_ELEMENT(&globals->player_information, 0, struct game_globals_player_information);
+
+		if (information->run_forward_speed > 0.5f && information->run_forward_speed < 10.0f)
+			nav.run_speed = information->run_forward_speed / TICKS_PER_SECOND;
+	}
+	if (nav.long_jumps)
+		platform_log("bots: nav: running jumps across gaps: the run %.2f a second, %.2f across level, %.2f onto %.2f higher",
+			nav.run_speed * TICKS_PER_SECOND, nav_long_reach(0.0f), nav_long_reach(0.5f), 0.5f);
 	nav.biped_known = TRUE;
 	platform_log("bots: nav: the biped jumps %.2f (velocity %.3f, gravity %.5f), crouched %.2f higher, falls %.2f unharmed; "
 		"jumps up %.2f at most, drops %.2f; walks up slopes of normal %.2f", nav.jump_height, velocity, global_gravity,
@@ -710,6 +759,26 @@ static boolean nav_regions_step(void)
 			}
 			free(sizes);
 		}
+		/* (debug: HALO_BOT_NAV_DUMP=1, every surface of the level's
+		collision in halo.log: its region, whether a ramp and walkable, its
+		corners) */
+		if (getenv("HALO_BOT_NAV_DUMP"))
+		{
+			for (index = 0; index < (long)bsp->surfaces.count; index++)
+			{
+				real_point3d corners[NAV_CORNERS];
+				long count = nav_corners(bsp, index, corners, NULL), corner, used;
+				boolean inside = index < nav.surface_count;
+				char line[NAV_CORNERS * 32 + 64];
+
+				used = snprintf(line, sizeof(line), "%ld %ld %d %d", index, inside ? nav.region[index] : NONE,
+					inside ? (int)nav.ramp[index] : 0, inside ? (int)nav_walkable(index) : 0);
+				for (corner = 0; corner < count && used < (long)sizeof(line) - 40; corner++)
+					used += snprintf(line + used, sizeof(line) - (size_t)used, " %.3f %.3f %.3f", corners[corner].x,
+						corners[corner].y, corners[corner].z);
+				platform_log("bots: navdump %s", line);
+			}
+		}
 	}
 	free(nav.parent);
 	nav.parent = NULL;
@@ -858,10 +927,82 @@ static void nav_candidate_add(struct nav_candidate const *candidate)
 	nav.dropped++;
 }
 
+/* port: (a Halo 2 level) whether a surface stands on edge (a wall, a
+step's riser): its corners' plane nearer upright than lying */
+static boolean nav_steep(struct collision_bsp const *bsp, long surface_index)
+{
+	real_point3d corners[NAV_CORNERS];
+	real_vector3d normal = { 0.0f, 0.0f, 0.0f };
+	long count = nav_corners(bsp, surface_index, corners, NULL), index, previous;
+	real length;
+
+	nav.work++;
+	if (count < 3)
+		return TRUE;
+	for (index = 0, previous = count - 1; index < count; previous = index++)
+	{
+		real_point3d const *a = &corners[previous], *b = &corners[index];
+
+		normal.i += (a->y - b->y) * (a->z + b->z);
+		normal.j += (a->z - b->z) * (a->x + b->x);
+		normal.k += (a->x - b->x) * (a->y + b->y);
+	}
+	length = (real)sqrt(normal.i * normal.i + normal.j * normal.j + normal.k * normal.k);
+	return length < 1e-6f || (real)fabs(normal.k) / length < 0.5f;
+}
+
+/* port: (a Halo 2 level) whether a walkable riser beside an edge is a
+step's (it joins ground at another height: the next tread) or only a
+ledge's rim - the level builder makes a short upright face walkable, a
+slab's edge too (Warlock's raised floors about its middle): the edge to
+the rim is open, the ground beyond looked for. Two of the riser's pieces
+looked through */
+static boolean nav_rim(struct collision_bsp const *bsp, long riser, long from, real edge_z)
+{
+	long pieces[3] = { riser, NONE, NONE }, piece_count = 1, piece;
+
+	if (!nav.h2 || !nav_steep(bsp, riser))
+		return FALSE;
+	for (piece = 0; piece < piece_count; piece++)
+	{
+		real_point3d corners[NAV_CORNERS];
+		long neighbours[NAV_CORNERS];
+		long count = nav_corners(bsp, pieces[piece], corners, neighbours), corner;
+
+		for (corner = 0; corner < count; corner++)
+		{
+			long next = neighbours[corner], other;
+
+			if (next == from || next == pieces[0] || next == pieces[1] || !nav_standable(next))
+				continue;
+			if (nav_steep(bsp, next))
+			{
+				if (piece_count < (long)NUMBEROF(pieces))
+					pieces[piece_count++] = next;
+				continue;
+			}
+			/* (a tread at another height: a step) */
+			{
+				real_point3d tread[NAV_CORNERS];
+				long tread_count = nav_corners(bsp, next, tread, NULL);
+				real z = 0.0f;
+
+				for (other = 0; other < tread_count; other++)
+					z += tread[other].z / (real)MAX(tread_count, 1);
+				if (tread_count >= 3 && fabs(z - edge_z) > 0.1f)
+					return FALSE;
+			}
+		}
+	}
+	return TRUE;
+}
+
 /* a step of the surfaces' open edges: the ground beyond each looked for */
 static boolean nav_edges_step(void)
 {
-	static real const steps[] = { 0.45f, 0.9f, 1.5f, 2.1f };
+	static real const steps[] = { 0.45f, 0.9f, 1.5f, 2.1f, 2.4f, 2.7f, 3.0f, 3.3f, 3.6f, 4.0f, 4.5f };
+	/* (Halo CE's: the first four; a Halo 2 level's running jumps, all) */
+	long step_count = nav.long_jumps ? (long)NUMBEROF(steps) : 4;
 	struct collision_bsp const *bsp = nav_bsp();
 	long last = MIN(nav.cursor + NAV_EDGES_A_TICK, nav.surface_count);
 
@@ -878,6 +1019,10 @@ static boolean nav_edges_step(void)
 			continue;
 		count = nav_corners(bsp, nav.cursor, corners, neighbours);
 		if (count < 3)
+			continue;
+		/* port: (a Halo 2 level) a riser is not jumped from: its rim's
+		ground is, beyond it */
+		if (nav.h2 && nav_steep(bsp, nav.cursor))
 			continue;
 		for (corner = 0; corner < count; corner++)
 		{
@@ -902,8 +1047,11 @@ static boolean nav_edges_step(void)
 
 			/* (an edge to another walkable surface, or a ramp, is walked
 			across) */
-			if (nav_standable(neighbours[corner]) || length < 0.3f)
+			if ((nav_standable(neighbours[corner]) && !nav_rim(bsp, neighbours[corner], nav.cursor, (a->z + b->z) * 0.5f)) ||
+				length < 0.3f)
+			{
 				continue;
+			}
 			out.i = dy / length;
 			out.j = -dx / length;
 			out.k = 0.0f;
@@ -918,28 +1066,50 @@ static boolean nav_edges_step(void)
 				real along = ((real)sample + 0.5f) / (real)samples;
 				struct nav_candidate candidate;
 				long step;
+				/* port: (a running jump's) the ground under the gap first
+				found, how far below the edge (none: REAL_MAX) */
+				real below = REAL_MAX;
 
 				candidate.edge.x = a->x + (b->x - a->x) * along;
 				candidate.edge.y = a->y + (b->y - a->y) * along;
 				candidate.edge.z = a->z + (b->z - a->z) * along;
-				for (step = 0; step < (long)NUMBEROF(steps); step++)
+				for (step = 0; step < step_count; step++)
 				{
 					real x = candidate.edge.x + out.i * steps[step], y = candidate.edge.y + out.j * steps[step], z;
 					long surface_index = nav_ground_at(x, y, candidate.edge.z, nav.up_maximum, nav.safe_drop, nav.cursor, &z);
 					long to_region;
 					real rise;
+					boolean running = FALSE;
 
 					if (surface_index == NONE)
 						continue;
 					to_region = nav.region[surface_index];
 					rise = z - candidate.edge.z;
+					/* port: (a Halo 2 level) past the drop beside the edge,
+					higher ground across the gap a running jump reaches: a
+					platform, the floor beyond a pit; the gap's own floor
+					and the edge's own region looked past) */
+					if (below != REAL_MAX)
+					{
+						/* (and the fall after the jump's rise unharmed) */
+						if (to_region == from_region || rise < below + 0.8f || rise < nav.jump_height - nav.safe_drop)
+							continue;
+						if (steps[step] > nav_long_reach(rise))
+							break;
+						running = TRUE;
+					}
 					/* (ground beside the edge, a step's height: walked onto
 					already, or the wall's foot's own floor) */
-					if (to_region == from_region && fabs(rise) < NAV_SAME_REGION_RISE)
+					else if (to_region == from_region && fabs(rise) < NAV_SAME_REGION_RISE)
 						break;
-					/* (up and across far: none; a level gap a short way only) */
-					if ((rise > 0.25f && steps[step] > 1.6f) || (fabs(rise) <= 0.25f && steps[step] > 1.6f))
-						break;
+					/* (up and across far: none; a level gap a short way only;
+					port: a Halo 2 level's running jump, as far as it carries) */
+					else if ((rise > 0.25f && steps[step] > 1.6f) || (fabs(rise) <= 0.25f && steps[step] > 1.6f))
+					{
+						if (steps[step] > nav_long_reach(rise) || rise < nav.jump_height - nav.safe_drop)
+							break;
+						running = TRUE;
+					}
 					candidate.from_surface = nav.cursor;
 					candidate.to_surface = surface_index;
 					candidate.from_region = from_region;
@@ -952,6 +1122,7 @@ static boolean nav_edges_step(void)
 					candidate.distance = steps[step];
 					candidate.rise = rise;
 					candidate.kind = rise > 0.25f ? _bots_hop_jump_up : rise < -0.5f ? _bots_hop_drop : _bots_hop_gap;
+					candidate.running = running;
 					/* (the landing a little further on, when that is on it too) */
 					{
 						real further_z;
@@ -965,6 +1136,13 @@ static boolean nav_edges_step(void)
 						}
 					}
 					nav_candidate_add(&candidate);
+					/* port: (a Halo 2 level: a drop beside the edge, and on
+					across for a running jump over it) */
+					if (nav.long_jumps && !running && rise < -0.5f)
+					{
+						below = rise;
+						continue;
+					}
 					break;
 				}
 			}
@@ -988,6 +1166,9 @@ static boolean nav_ray(real_point3d const *from, real_point3d const *to)
 		FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit), from, &vector, NONE, &collision);
 }
 
+/* (the surface nav_region_below found last) */
+static long nav_below_surface;
+
 /* the ground under a point (rays: the level alone), its walkable region,
 NONE for none */
 static long nav_region_below(real_point3d const *point, real depth, real *z)
@@ -1004,6 +1185,7 @@ static long nav_region_below(real_point3d const *point, real depth, real *z)
 		return NONE;
 	}
 	*z = collision.point.z;
+	nav_below_surface = collision.surface_index;
 	return collision.surface_index >= 0 && collision.surface_index < nav.surface_count ? nav.region[collision.surface_index] : NONE;
 }
 
@@ -1014,6 +1196,7 @@ the edge and the ground below it, room to stand at the landing; the hop
 made of it. FALSE for none */
 static boolean nav_candidate_test(struct nav_candidate const *candidate, struct bots_nav_hop *hop)
 {
+	long takeoff_surface = candidate->from_surface;
 	real_point3d takeoff, a, b;
 	real z, top;
 	boolean needs_jump = FALSE;
@@ -1042,7 +1225,51 @@ static boolean nav_candidate_test(struct nav_candidate const *candidate, struct 
 	b.z += 0.65f;
 	if (!nav_ray(&a, &b))
 		return FALSE;
-	if (candidate->kind == _bots_hop_jump_up)
+	/* port: (a Halo 2 level) a running jump: taken from a run up further
+	back on its ground, as far as there is (two units at most); room to rise
+	at the edge, and the arc over the gap clear - up to over the higher of
+	the two floors, across, and down onto the landing */
+	if (candidate->running)
+	{
+		static real const backs[] = { 2.0f, 1.4f, 0.9f };
+		real_point3d top_middle, top_edge;
+		long back;
+
+		for (back = 0; back < (long)NUMBEROF(backs); back++)
+		{
+			real_point3d run = { candidate->edge.x - candidate->out.i * backs[back], candidate->edge.y - candidate->out.j * backs[back],
+				candidate->edge.z };
+			real run_z;
+
+			if (nav_region_below(&run, 0.6f, &run_z) != candidate->from_region || fabs(run_z - takeoff.z) > 0.35f)
+				continue;
+			a = run;
+			a.z = run_z + 0.3f;
+			b = takeoff;
+			b.z += 0.3f;
+			if (!nav_ray(&a, &b))
+				continue;
+			takeoff = run;
+			takeoff.z = run_z;
+			takeoff_surface = nav_below_surface;
+			break;
+		}
+		top = MAX(candidate->edge.z, candidate->landing.z) + 0.5f;
+		top = MIN(top, candidate->edge.z + nav.jump_height * 0.9f);
+		top_edge = candidate->edge;
+		top_edge.z = top;
+		top_middle.x = (candidate->edge.x + candidate->landing.x) * 0.5f;
+		top_middle.y = (candidate->edge.y + candidate->landing.y) * 0.5f;
+		top_middle.z = top;
+		a = candidate->edge;
+		a.z += 0.3f;
+		b = candidate->landing;
+		b.z += 0.3f;
+		if (!nav_ray(&a, &top_edge) || !nav_ray(&top_edge, &top_middle) || !nav_ray(&top_middle, &b))
+			return FALSE;
+		needs_jump = TRUE;
+	}
+	else if (candidate->kind == _bots_hop_jump_up)
 	{
 		/* (room to rise at the edge, up to over the landing's floor with
 		the body; then across at a knee's height over it) */
@@ -1094,10 +1321,11 @@ static boolean nav_candidate_test(struct nav_candidate const *candidate, struct 
 	hop->needs_jump = needs_jump;
 	hop->teleporter_index = NONE;
 	hop->entrance = takeoff;
-	hop->entrance_surface_index = candidate->from_surface;
+	hop->entrance_surface_index = takeoff_surface;
 	hop->exit = candidate->landing;
 	hop->exit_surface_index = candidate->to_surface;
 	hop->edge = candidate->edge;
+	hop->running = candidate->running;
 	hop->cost = nav_distance3d(&takeoff, &candidate->landing) + 1.0f;
 	return TRUE;
 }
@@ -1106,7 +1334,8 @@ static boolean nav_tests_step(void)
 {
 	long tests;
 
-	for (tests = 0; tests < NAV_TESTS_A_TICK && nav.cursor < nav.candidate_count * 2; nav.cursor++)
+	/* port: (a Halo 2 level: its running jumps more to test, two a tick) */
+	for (tests = 0; tests < NAV_TESTS_A_TICK * (nav.long_jumps ? 2 : 1) && nav.cursor < nav.candidate_count * 2; nav.cursor++)
 	{
 		/* (those between regions first, those within one after) */
 		long index = nav.cursor % nav.candidate_count;
@@ -1134,9 +1363,9 @@ static boolean nav_tests_step(void)
 			nav.kept_joining++;
 		/* (debug: HALO_BOT_NAV_LOG, each jump kept) */
 		if (getenv("HALO_BOT_NAV_LOG"))
-			platform_log("bots: nav: hop %ld %s%s from (%.2f %.2f %.2f) r%ld to (%.2f %.2f %.2f) r%ld, %.2f across, %+.2f",
+			platform_log("bots: nav: hop %ld %s%s%s from (%.2f %.2f %.2f) r%ld to (%.2f %.2f %.2f) r%ld, %.2f across, %+.2f",
 				nav.hop_count, hop.kind == _bots_hop_jump_up ? "up" : hop.kind == _bots_hop_drop ? "drop" : "gap",
-				hop.needs_jump ? " (jumped)" : "", hop.entrance.x, hop.entrance.y, hop.entrance.z, candidate->from_region,
+				hop.needs_jump ? " (jumped)" : "", hop.running ? " (running)" : "", hop.entrance.x, hop.entrance.y, hop.entrance.z, candidate->from_region,
 				hop.exit.x, hop.exit.y, hop.exit.z, candidate->to_region, candidate->distance, candidate->rise);
 	}
 	return nav.cursor >= nav.candidate_count * 2;

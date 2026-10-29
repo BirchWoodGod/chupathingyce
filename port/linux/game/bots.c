@@ -7256,11 +7256,24 @@ static boolean bots_hop_take(struct bots_bot *bot, long unit_index, real_point3d
 		/* (port: at the edge itself - the wall's foot for a jump up - with
 		the speed the walk there gave: from further back the jump rose and
 		came down where it began, Wizard's platforms) */
-		if (hop->needs_jump && (to_edge < 0.15f || now - bot->hop_take_tick > TICKS_PER_SECOND * 2 / 3) && !airborne)
+		/* port: (a Halo 2 level's running jump: from its run up, jumped as
+		the bot comes up to the edge, wherever along it, and not crouched -
+		a crouch slows the run the jump carries on) */
+		boolean at_edge = to_edge < 0.15f;
+
+		if (hop->running)
+		{
+			real dx = hop->exit.x - hop->entrance.x, dy = hop->exit.y - hop->entrance.y;
+			real length = (real)sqrt(dx * dx + dy * dy);
+
+			at_edge = length > 0.01f && ((position->x - hop->edge.x) * dx + (position->y - hop->edge.y) * dy) / length > -0.2f;
+		}
+		if (hop->needs_jump && (at_edge || now - bot->hop_take_tick > (hop->running ? TICKS_PER_SECOND * 2 : TICKS_PER_SECOND * 2 / 3)) &&
+			!airborne)
 		{
 			bot->hop_press_jump = TRUE;
 			bot->hop_jump_tick = now;
-			if (hop->kind == _bots_hop_jump_up || bots_distance2d(&hop->edge, &hop->exit) > 0.8f)
+			if (!hop->running && (hop->kind == _bots_hop_jump_up || bots_distance2d(&hop->edge, &hop->exit) > 0.8f))
 			{
 				bot->crouch_from_tick = now + 3;
 				bot->crouch_until_tick = now + 18;
@@ -7274,7 +7287,7 @@ static boolean bots_hop_take(struct bots_bot *bot, long unit_index, real_point3d
 		bots_hop_end(bot, bot->hop_index, unit_index, now);
 		return FALSE;
 	}
-	if (now - bot->hop_take_tick > TICKS_PER_SECOND * 3)
+	if (now - bot->hop_take_tick > TICKS_PER_SECOND * (hop->running ? 5 : 3))
 	{
 		bots_hop_end(bot, bot->hop_index, unit_index, now);
 		return FALSE;

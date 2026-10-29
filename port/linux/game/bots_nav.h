@@ -55,6 +55,12 @@ struct bots_nav_hop
 	long rest_until_tick;
 	/* port: a door's, shut now (bots_nav_hop_set_closed): no way */
 	boolean closed;
+	/* port: (a Halo 2 level) a running jump across a gap: its entrance a
+	run up back from the edge, jumped at the edge at full speed */
+	boolean running;
+	/* port: (a Halo 2 level) a jump into a region with no way back to the
+	level's largest (bots_nav.c's nav_mark_traps): no way */
+	boolean trap;
 };
 
 /* a map's start (all forgotten, the memory let go) and its end */
