@@ -31,12 +31,19 @@ enum
 {
 	H2H_MAXIMUM_IMAGES = 256,
 	H2H_MAXIMUM_HUDS = 24,
+	/* (a meter image's marks at most: the SMG's 60 rounds) */
+	H2H_MAXIMUM_IMAGE_CELLS = 96,
 };
 
 static struct
 {
 	long count;
-	struct h2h_image { long bitmap_tag; short image; unsigned char kind; unsigned char shift; long made; unsigned short width, height, canvas_width, canvas_height; } images[H2H_MAXIMUM_IMAGES];
+	struct h2h_image { long bitmap_tag; short image; unsigned char kind; unsigned char shift; long made; unsigned short width, height, canvas_width, canvas_height;
+		short cell_first, cell_count; } images[H2H_MAXIMUM_IMAGES];
+	/* the meters' marks (h2h_meter_cells), and the last image's (h2h_image) */
+	long cell_count;
+	struct h2_hud_file_cell cells[H2_HUD_MAXIMUM_CELLS];
+	short last_cell_first, last_cell_count;
 	long hud_count;
 	struct h2h_made_hud { long nhdt; char owner[64]; } huds[H2H_MAXIMUM_HUDS];
 } h2h;
@@ -77,6 +84,125 @@ H2_ALIGN static void h2h_dxt5_block(unsigned char const *texels, unsigned char *
 	h2w_dxt1_block(texels, out + 8);
 }
 
+/* a meter image's marks (B8G8R8A8 texels, w by h): Halo 2's ammunition
+meters draw each round in the green channel and number the order they empty
+in in the blue one (each round one value, the first to go the highest - the
+SMG's top row from the left); its shader lights a texel while the meter's
+input is at least its blue, the rest drawn dim. The rounds found - the
+green's separate shapes, each one value of blue - are added to the marks
+(their rectangles halved shift times); none when the image is one gradient
+(the shield's and the plasma weapons' bars, filled from the left) */
+H2_ALIGN static void h2h_meter_cells(unsigned char const *pixels, unsigned long w, unsigned long h, unsigned char shift,
+	short *first, short *count)
+{
+	short *label = w && h && w * h <= 1024UL * 1024UL ? malloc(w * h * sizeof(short)) : NULL;
+	long *stack = label ? malloc(w * h * sizeof(long)) : NULL;
+	struct h2_hud_file_cell found[H2H_MAXIMUM_IMAGE_CELLS];
+	long n = 0, k, i;
+	boolean ok = label && stack;
+
+	*first = 0;
+	*count = 0;
+	if (ok)
+	{
+		for (k = 0; k < (long)(w * h); k++)
+			label[k] = -1;
+	}
+	for (k = 0; ok && k < (long)(w * h); k++)
+	{
+		long top = 0, x0 = w, y0 = h, x1 = 0, y1 = 0, core = -1, lo = 255, hi = 0;
+
+		if (label[k] >= 0 || pixels[4 * k + 1] < 64)
+			continue;
+		if (n >= H2H_MAXIMUM_IMAGE_CELLS)
+		{
+			ok = FALSE;
+			break;
+		}
+		label[k] = (short)n;
+		stack[top++] = k;
+		while (top > 0)
+		{
+			long at = stack[--top], x = at % (long)w, y = at / (long)w, d;
+			int blue = pixels[4 * at];
+
+			x0 = x < x0 ? x : x0, x1 = x > x1 ? x : x1;
+			y0 = y < y0 ? y : y0, y1 = y > y1 ? y : y1;
+			if (core < 0 || pixels[4 * at + 1] > pixels[4 * core + 1])
+				core = at;
+			lo = blue < lo ? blue : lo, hi = blue > hi ? blue : hi;
+			for (d = 0; d < 4; d++)
+			{
+				long nx = x + (d == 0) - (d == 1), ny = y + (d == 2) - (d == 3), next = ny * (long)w + nx;
+
+				if (nx < 0 || ny < 0 || nx >= (long)w || ny >= (long)h || label[next] >= 0 || pixels[4 * next + 1] < 64)
+					continue;
+				label[next] = (short)n;
+				stack[top++] = next;
+			}
+		}
+		/* (a gradient, not a round: no marks) */
+		if (hi - lo > 12)
+		{
+			ok = FALSE;
+			break;
+		}
+		memset(&found[n], 0, sizeof(found[n]));
+		found[n].x0 = (unsigned char)((x0 >> shift) > 255 ? 255 : x0 >> shift);
+		found[n].y0 = (unsigned char)((y0 >> shift) > 255 ? 255 : y0 >> shift);
+		found[n].x1 = (unsigned char)((x1 >> shift) > 255 ? 255 : x1 >> shift);
+		found[n].y1 = (unsigned char)((y1 >> shift) > 255 ? 255 : y1 >> shift);
+		found[n].threshold = pixels[4 * core];
+		n++;
+	}
+	free(label);
+	free(stack);
+	if (!ok || n < 2 || h2h.cell_count + n > H2_HUD_MAXIMUM_CELLS)
+		return;
+	/* (the rounds' rectangles may not overlap: each drawn lit or dim once) */
+	for (k = 0; k < n; k++)
+	{
+		for (i = k + 1; i < n; i++)
+		{
+			if (found[k].x0 <= found[i].x1 && found[i].x0 <= found[k].x1 && found[k].y0 <= found[i].y1 && found[i].y0 <= found[k].y1)
+				return;
+		}
+	}
+	/* (each grown a texel round where it meets no other: the rounds' soft
+	edges, under the shape's half, drawn too) */
+	for (k = 0; k < n; k++)
+	{
+		int side;
+
+		for (side = 0; side < 4; side++)
+		{
+			struct h2_hud_file_cell grown = found[k];
+			boolean clear = TRUE;
+
+			if (side == 0 && grown.x0 > 0)
+				grown.x0--;
+			else if (side == 1 && grown.x1 < 255 && (unsigned long)grown.x1 + 1 < (w >> shift))
+				grown.x1++;
+			else if (side == 2 && grown.y0 > 0)
+				grown.y0--;
+			else if (side == 3 && grown.y1 < 255 && (unsigned long)grown.y1 + 1 < (h >> shift))
+				grown.y1++;
+			else
+				continue;
+			for (i = 0; i < n && clear; i++)
+			{
+				clear = i == k || !(grown.x0 <= found[i].x1 && found[i].x0 <= grown.x1 && grown.y0 <= found[i].y1 && found[i].y0 <= grown.y1);
+			}
+			if (clear)
+				found[k] = grown;
+		}
+	}
+	*first = (short)h2h.cell_count;
+	*count = (short)n;
+	memcpy(&h2h.cells[h2h.cell_count], found, n * sizeof(found[0]));
+	h2h.cell_count += n;
+}
+
 /* the bitmap of an image of a Halo 2 bitmap (made once): its index among
 the build's bitmaps, NONE */
 H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image, unsigned char kind, unsigned short *width,
@@ -101,6 +227,8 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 			*width = h2h.images[i].width, *height = h2h.images[i].height;
 			*canvas_width = h2h.images[i].canvas_width, *canvas_height = h2h.images[i].canvas_height;
 			*shift = h2h.images[i].shift;
+			h2h.last_cell_first = h2h.images[i].cell_first;
+			h2h.last_cell_count = h2h.images[i].cell_count;
 			return h2h.images[i].made;
 		}
 	}
@@ -119,6 +247,18 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 		!(pixels = h2_cache_texture_read(cache, reference, size, &got)) || got < w * h * 4)
 	{
 		return NONE;
+	}
+	/* (a meter's rounds, before its channels are made the colour drawn;
+	its halvings as below) */
+	h2h.last_cell_first = h2h.last_cell_count = 0;
+	if (kind == H2_HUD_SHADER_METER)
+	{
+		unsigned long tw = w, th = h;
+		unsigned char halvings = 0;
+
+		while (tw > 256UL || th > 256UL)
+			halvings++, tw /= 2, th /= 2;
+		h2h_meter_cells(pixels, w, h, halvings, &h2h.last_cell_first, &h2h.last_cell_count);
 	}
 	/* its channels made the colour drawn (Halo 2's HUD shaders' work,
 	approximated: they pick a bitmap's channels - a panel's fill its alpha,
@@ -292,6 +432,8 @@ H2_ALIGN static long h2h_image(struct build *build, long bitmap_tag, short image
 	h2h.images[h2h.count].kind = kind;
 	h2h.images[h2h.count].made = made;
 	h2h.images[h2h.count].shift = *shift;
+	h2h.images[h2h.count].cell_first = h2h.last_cell_first;
+	h2h.images[h2h.count].cell_count = h2h.last_cell_count;
 	*width = h2h.images[h2h.count].width = (unsigned short)w;
 	*height = h2h.images[h2h.count].height = (unsigned short)h;
 	*canvas_width = h2h.images[h2h.count].canvas_width = (unsigned short)cw;
@@ -423,6 +565,12 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 			}
 			if (bitmap != NONE && h2h_image(build, bitmap, image, wd.shader, &wd.width, &wd.height, &wd.canvas_width, &wd.canvas_height, &wd.unused[0]) != NONE)
 			{
+				/* (a meter's rounds) */
+				if (wd.shader == H2_HUD_SHADER_METER)
+				{
+					wd.cell_first = h2h.last_cell_first;
+					wd.cell_count = (unsigned char)h2h.last_cell_count;
+				}
 				snprintf(wd.bitmap, sizeof(wd.bitmap), "h2\\hud\\%s#%d.%d", tag_short_name(h2_cache_tag_name(cache, bitmap)), image, wd.shader);
 				if (wd.shader == H2_HUD_SHADER_NORMAL)
 				{
@@ -583,6 +731,7 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 
 	h2h.count = 0;
 	h2h.hud_count = 0;
+	h2h.cell_count = 0;
 	if (getenv("HALO_H2_NO_HUD") || !h2_cache_is_mcc(cache))
 		return;
 	unit_hud = h2v_tag_named(cache, 'nhdt', "ui\\hud\\masterchief");
@@ -684,12 +833,18 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 		}
 	}
 	header.waypoint_count = h2h_waypoints(build, NULL);
+	/* (the meters' rounds: found as their images are made, by the HUDs
+	written - so written after them, the header again) */
 	fwrite(&header, sizeof(header), 1, file);
 	for (i = 0; i < h2h.hud_count; i++)
 		h2h_write_hud(build, file, h2h.huds[i].nhdt, h2h.huds[i].owner);
 	h2h_waypoints(build, file);
+	header.cell_count = h2h.cell_count;
+	fwrite(h2h.cells, sizeof(h2h.cells[0]), (size_t)h2h.cell_count, file);
+	fseek(file, 0, SEEK_SET);
+	fwrite(&header, sizeof(header), 1, file);
 	fclose(file);
-	platform_log("h2 hud: %ld HUDs, %ld bitmaps made (%s)", h2h.hud_count, h2h.count, path);
+	platform_log("h2 hud: %ld HUDs, %ld bitmaps made, %ld meter rounds (%s)", h2h.hud_count, h2h.count, h2h.cell_count, path);
 }
 
 #else

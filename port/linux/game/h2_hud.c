@@ -106,6 +106,9 @@ static struct
 	short waypoint_count;
 	struct h2_hud_file_waypoint waypoints[H2_HUD_MAXIMUM_WAYPOINTS];
 	long waypoint_tags[H2_HUD_MAXIMUM_WAYPOINTS][H2_HUD_WAYPOINT_IMAGES];
+	/* the meters' rounds (h2_hud_file_cell) */
+	long cell_count;
+	struct h2_hud_file_cell cells[H2_HUD_MAXIMUM_CELLS];
 } h2_hud;
 
 void platform_log(char const *format, ...);
@@ -136,6 +139,7 @@ static void h2_hud_load(void)
 	h2_hud.widget_count = 0;
 	h2_hud.motion_range = h2_hud.motion_minimum_speed = 0.0f;
 	h2_hud.waypoint_count = 0;
+	h2_hud.cell_count = 0;
 	snprintf(path, sizeof(path), "t:\\h2\\%s.h2hud", h2_hud.level);
 	file = fopen(path, "rb");
 	if (!file)
@@ -205,6 +209,20 @@ static void h2_hud_load(void)
 			}
 			h2_hud.waypoint_count++;
 		}
+		/* the meters' rounds (after every waypoint arrow of the file) */
+		if (h2_hud.waypoint_count == header.waypoint_count && header.cell_count > 0 && header.cell_count <= H2_HUD_MAXIMUM_CELLS &&
+			fread(h2_hud.cells, sizeof(h2_hud.cells[0]), (size_t)header.cell_count, file) == (size_t)header.cell_count)
+		{
+			h2_hud.cell_count = header.cell_count;
+		}
+	}
+	/* (a widget's rounds within the file's) */
+	for (h = 0; h < h2_hud.widget_count; h++)
+	{
+		struct h2_hud_file_widget *f = &h2_hud.widgets[h].file;
+
+		if (f->cell_count && (f->cell_first < 0 || f->cell_first + f->cell_count > h2_hud.cell_count))
+			f->cell_count = 0;
 	}
 	fclose(file);
 	h2_hud.loaded = h2_hud.hud_count > 0;
@@ -331,12 +349,17 @@ static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
 		case 0x18: return state->camo;
 		case 0x14: return (real)state->frag_count;
 		case 0x15: return (real)state->plasma_count;
-		case 0x31: return (real)state->clip;
+		/* (Halo 2's weapon inputs: 0x30 clip ammo, 0x31 heat - the plasma
+		rifle's heat meter's -, 0x32 battery, 0x33 total ammo, 0x36 clip
+		ammo fraction, 0x37 time on overheat, 0x38 battery fraction, 0x39
+		locking fraction) */
+		case 0x30: return (real)state->clip;
+		case 0x31: return state->heat;
 		/* (a battery weapon's charge, a percent) */
 		case 0x32: return 100.0f * state->battery;
 		case 0x33: return (real)state->total;
 		case 0x34: return (real)state->total;
-		case 0x28: case 0x35: return state->heat;
+		case 0x28: return state->heat;
 		case 0x36: return state->clip_maximum > 0 ? (real)state->clip / (real)state->clip_maximum : 0.0f;
 		case 0x38: return state->battery;
 		/* (the lock's progress) */
@@ -417,8 +440,8 @@ static void h2_hud_point(short local_player_index, struct h2_hud_file_widget con
 /* a bitmap's rectangle (texture coordinates u0..u1, v0..v1: reversed ones
 mirror it) drawn over the screen's x0..x1, y0..y1 (hud_draw.c's
 hud_draw_bitmap_internal, with any texture rectangle) */
-static void h2_hud_quad_blend(struct bitmap_data *bitmap, real x0, real y0, real x1, real y1, real u0, real v0, real u1, real v1,
-	pixel32 color, short blend)
+static void h2_hud_quad_shaded(struct bitmap_data *bitmap, real x0, real y0, real x1, real y1, real u0, real v0, real u1, real v1,
+	pixel32 left, pixel32 right, short blend)
 {
 	struct dynamic_screen_vertex vertices[4];
 	struct rasterizer_dynamic_screen_geometry_parameters parameters;
@@ -426,13 +449,13 @@ static void h2_hud_quad_blend(struct bitmap_data *bitmap, real x0, real y0, real
 
 	for (k = 0; k < 4; k++)
 	{
-		boolean right = ((k + 1) & 2) != 0, bottom = k > 1;
+		boolean right_side = ((k + 1) & 2) != 0, bottom = k > 1;
 
-		vertices[k].position.x = right ? x1 : x0;
+		vertices[k].position.x = right_side ? x1 : x0;
 		vertices[k].position.y = bottom ? y1 : y0;
-		vertices[k].texture_coordinates.x = right ? u1 : u0;
+		vertices[k].texture_coordinates.x = right_side ? u1 : u0;
 		vertices[k].texture_coordinates.y = bottom ? v1 : v0;
-		vertices[k].color = color;
+		vertices[k].color = right_side ? right : left;
 	}
 	csmemset(&parameters, 0, sizeof(parameters));
 	parameters.map_texture_scale[0].i = parameters.map_texture_scale[0].j = 1.0f;
@@ -440,6 +463,12 @@ static void h2_hud_quad_blend(struct bitmap_data *bitmap, real x0, real y0, real
 	parameters.framebuffer_blend_function = blend; /* (7 alpha multiply add: hud_draw.c's; 0 alpha blend) */
 	parameters.map[0] = bitmap;
 	rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
+}
+
+static void h2_hud_quad_blend(struct bitmap_data *bitmap, real x0, real y0, real x1, real y1, real u0, real v0, real u1, real v1,
+	pixel32 color, short blend)
+{
+	h2_hud_quad_shaded(bitmap, x0, y0, x1, y1, u0, v0, u1, v1, color, color, blend);
 }
 
 static void h2_hud_quad(struct bitmap_data *bitmap, real x0, real y0, real x1, real y1, real u0, real v0, real u1, real v1,
@@ -473,6 +502,51 @@ static real h2_hud_texel_scale(struct h2_hud_file_widget const *f, struct bitmap
 		(real)f->canvas_width / (real)bitmap->width : 1.0f;
 }
 
+/* a meter of rounds (its image's marks, h2_hud_file_cell) drawn from the
+point: each round lit while the meter's fraction is at least its place in
+the order they empty in (Halo 2's meter gradient: the SMG's top row from
+the left first), else dim - MCC's frames: a spent round a darker shade of
+the lit one's, about half over the view (0.55 of 0.65 of it) */
+static void h2_hud_draw_rounds(struct bitmap_data *bitmap, struct h2_hud_file_widget const *f, point2d const *point, real scale,
+	real fraction, pixel32 color)
+{
+	real lit = fraction * 255.0f + 0.5f;
+	pixel32 dim = h2_hud_tinted(0x8CA6A6A6UL, 2);
+	long c;
+
+	/* (a flash - the reticle's red and the like - lights the spent ones as
+	the rest) */
+	if ((color & 0x00FFFFFFUL) != (h2_hud_tinted(0xFFFFFFFFUL, 2) & 0x00FFFFFFUL))
+		dim = (color & 0x00FFFFFFUL) | 0x8C000000UL;
+	for (c = f->cell_first; c < f->cell_first + f->cell_count; c++)
+	{
+		struct h2_hud_file_cell const *cell = &h2_hud.cells[c];
+		real x0 = (real)cell->x0, x1 = (real)cell->x1 + 1.0f, y0 = (real)cell->y0, y1 = (real)cell->y1 + 1.0f;
+		real u0 = x0 / (real)f->canvas_width, u1 = x1 / (real)f->canvas_width;
+		real v0 = y0 / (real)f->canvas_height, v1 = y1 / (real)f->canvas_height;
+		real sx0, sx1, sy0, sy1;
+
+		/* (flipped: mirrored in the image's own rectangle) */
+		if (f->flags & 1)
+		{
+			real t = u0;
+
+			x0 = (real)f->width - ((real)cell->x1 + 1.0f), x1 = (real)f->width - (real)cell->x0;
+			u0 = u1, u1 = t;
+		}
+		if (f->flags & 2)
+		{
+			real t = v0;
+
+			y0 = (real)f->height - ((real)cell->y1 + 1.0f), y1 = (real)f->height - (real)cell->y0;
+			v0 = v1, v1 = t;
+		}
+		sx0 = (real)floor(point->x + x0 * scale + 0.5f), sx1 = (real)floor(point->x + x1 * scale + 0.5f);
+		sy0 = (real)floor(point->y + y0 * scale + 0.5f), sy1 = (real)floor(point->y + y1 * scale + 0.5f);
+		h2_hud_quad_blend(bitmap, sx0, sy0, sx1, sy1, u0, v0, u1, v1, (real)cell->threshold <= lit ? color : dim, 0);
+	}
+}
+
 static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget const *widget, struct h2_hud_state const *state)
 {
 	struct h2_hud_file_widget const *f = &widget->file;
@@ -483,7 +557,8 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 	real scale, u1, v1;
 	real_rectangle2d clip;
 	pixel32 color = 0xFFFFFFFF;
-	boolean flashing = FALSE;
+	boolean flashing = FALSE, rounds = FALSE;
+	real rounds_fraction = 0.0f;
 
 	/* (the Elite's panels: the sequence's second image, its own size) */
 	if (h2_hud_elite && widget->bitmap_alt_tag != NONE && widget->file.alt_canvas_width)
@@ -573,7 +648,8 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		clip.x0 = u1, clip.x1 = 0.0f;
 	if (f->flags & 2)
 		clip.y0 = v1, clip.y1 = 0.0f;
-	/* a meter: filled by its input from the left */
+	/* a meter: filled by its input from the left - or, a meter of rounds
+(a magazine's), each round lit or dim by its input */
 	if (f->shader == H2_HUD_SHADER_METER || f->shader == H2_HUD_SHADER_SHIELD || f->special == 5)
 	{
 		real fraction = f->special == 5 || f->shader == H2_HUD_SHADER_SHIELD ? state->shield : h2_hud_input(f->inputs[0], state);
@@ -582,6 +658,11 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 			fraction = 0.0f;
 		if (fraction > 1.0f)
 			fraction = 1.0f;
+		if (f->cell_count && f->shader == H2_HUD_SHADER_METER)
+		{
+			rounds = TRUE;
+			rounds_fraction = fraction;
+		}
 		/* (the scoreboard's: its empty part dim) */
 		if (f->inputs[0] == 0x40 || f->inputs[0] == 0x41)
 		{
@@ -591,15 +672,20 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 			at.y = (short)(at.y - f->registration[1] * f->height * scale);
 			h2_hud_image(bitmap, f, &at, scale, &clip, 0x80A0A8A8UL);
 		}
-		if (fraction <= 0.0f)
-			return;
-		clip.x1 = clip.x0 + (clip.x1 - clip.x0) * fraction;
+		if (!rounds)
+		{
+			if (fraction <= 0.0f)
+				return;
+			clip.x1 = clip.x0 + (clip.x1 - clip.x0) * fraction;
+		}
 	}
 	if (f->shader == H2_HUD_SHADER_DIM)
 		color = 0x80FFFFFF;   /* (half) */
 	/* the flashes (Halo 2's HUD shaders' flash colours, approximated): the
-	shield meter red while it is hit, brightening as it recharges; a weapon's
-	panel and meter blinking red with its clip low */
+	shield meter red while it is hit, brightening as it recharges. (A
+	weapon's panel and meter do not flash with its clip low: their shaders'
+	flash amount is their input 1, zero in every weapon's HUD - MCC's
+	frames, a battle rifle's last rounds and none left to load) */
 	{
 		real t = (real)game_time_get() / (real)TICKS_PER_SECOND;
 		boolean shield = f->shader == H2_HUD_SHADER_SHIELD || f->special == 5;
@@ -608,9 +694,6 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 			color = (fmod(t * 6.0f, 1.0f) < 0.5f) ? 0xFFFF6060 : 0xFFFFA0A0, flashing = TRUE;
 		else if (shield && state->shield_flash == 2)
 			color = 0xFF000000 | (0x010101 * (unsigned long)(0xC0 + 0x3F * (0.5f + 0.5f * (real)sin(t * 12.0f))));
-		else if (state->weapon_hud && (state->weapon & (1 << 4)) && !(state->weapon & (1 << 7)) &&
-			(strstr(f->name, "background") || strstr(f->name, "meter")) && fmod(t * 3.0f, 1.0f) < 0.5f)
-			color = 0xFFFF7070, flashing = TRUE;
 	}
 	/* (the registration point: its place in the bitmap) */
 	point.x = (short)(point.x - f->registration[0] * f->width * scale + 0.5f);
@@ -626,6 +709,28 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		boolean panel = f->shader == H2_HUD_SHADER_NORMAL || f->shader == H2_HUD_SHADER_DIM;
 
 		color = h2_hud_tinted(color, strstr(f->bitmap, "motion_sensor") ? 4 : f->shader == H2_HUD_SHADER_SHIELD ? 3 : panel ? 0 : f->shader == H2_HUD_SHADER_METER ? 2 : 1);
+	}
+	if (rounds)
+	{
+		h2_hud_draw_rounds(bitmap, f, &point, scale, rounds_fraction, color);
+		return;
+	}
+	/* (a heat meter - the plasma rifle's, input 0x31 -: its gradient's
+	colour from a light blue at none to red at full, as far as it is filled
+	- MCC's frames: about 100,162,226 at its left end, 145,130,170 at a
+	third) */
+	if (f->shader == H2_HUD_SHADER_METER && f->inputs[0] == 0x31 && !flashing && clip.x1 != clip.x0)
+	{
+		real fraction = (real)fabs(clip.x1 - clip.x0) * (real)f->canvas_width / (real)(f->width ? f->width : 1);
+		real x0 = (real)point.x, y0 = (real)point.y;
+		real wide = (real)fabs(clip.x1 - clip.x0) * (real)f->canvas_width * scale;
+		real high = (real)fabs(clip.y1 - clip.y0) * (real)f->canvas_height * scale;
+		unsigned long r = (unsigned long)(100.0f + 129.0f * fraction + 0.5f), g = (unsigned long)(162.0f - 91.0f * fraction + 0.5f),
+			b = (unsigned long)(226.0f - 160.0f * fraction + 0.5f);
+
+		h2_hud_quad_shaded(bitmap, x0, y0, (real)floor(x0 + wide + 0.5f), (real)floor(y0 + high + 0.5f), clip.x0, clip.y0, clip.x1, clip.y1,
+			0xFF64A2E2UL, 0xFF000000UL | (r << 16) | (g << 8) | b, 0);
+		return;
 	}
 	h2_hud_image(bitmap, f, &point, scale, &clip, color);
 	if (foreground_tag != NONE)

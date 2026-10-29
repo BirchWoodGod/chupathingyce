@@ -17,7 +17,9 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 7,
+	H2_HUD_FILE_VERSION = 8,
+	/* (the most marks - a magazine's rounds - a meter's image has, h2_hud_file_cell) */
+	H2_HUD_MAXIMUM_CELLS = 2048,
 	/* (the waypoints' images: on screen, off screen, occluded) */
 	H2_HUD_WAYPOINT_IMAGES = 3,
 	H2_HUD_MAXIMUM_WAYPOINTS = 16,
@@ -68,6 +70,19 @@ struct h2_hud_file_header
 	/* (the HUD globals' waypoint arrows - the nav points' looks, after the
 	HUDs: h2_hud_file_waypoint each) */
 	long waypoint_count;
+	/* (the meters' marks, after the waypoints: h2_hud_file_cell each) */
+	long cell_count;
+};
+
+/* a mark of a meter's image (a round of a magazine's ammunition meter): its
+rectangle in the image's texels (x1, y1 its last), and its place in the
+order the meter empties in - Halo 2's meter gradient, the image's blue
+channel: lit while the meter's input is at least it (0..255 of 1) */
+struct h2_hud_file_cell
+{
+	unsigned char x0, y0, x1, y1;
+	unsigned char threshold;
+	unsigned char unused[3];
 };
 
 /* a nav point's look (Halo 2's HUD globals' waypoint arrow, its name the
@@ -127,7 +142,11 @@ struct h2_hud_file_widget
 	canvas and halvings; "" none) */
 	char bitmap_alt[64], bitmap_alt_fg[64];
 	unsigned short alt_width, alt_height, alt_canvas_width, alt_canvas_height;
-	unsigned char alt_shift, alt_unused[3];
+	unsigned char alt_shift;
+	/* (a meter of marks - rounds -: its marks, the file's cells from
+	cell_first; 0 a meter filled from the left) */
+	unsigned char cell_count;
+	short cell_first;
 };
 
 /* ---------- prototypes/H2_HUD.C */
