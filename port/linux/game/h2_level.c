@@ -10445,12 +10445,15 @@ static struct
 starting locations and starting equipment, four each) as this engine's
 (match_game_type): the two enums agree on none, CTF, slayer, oddball, king
 and race and on the three "all" entries (12 all games, 13 all except CTF,
-14 all except CTF and race); Halo 2's own (headhunter, juggernaut,
-territories, stub, ignored, medic, VIP, infection) have no game of this
+14 all except CTF and race); Territories (8) is kept as it is - no engine
+of this one's is 8, so match_game_type matches it to no game, and h2_rules.c
+reads it for a Territories game (h2_territories.c: Turf's 24 starting
+locations of Territories alone) -; Halo 2's other own (headhunter,
+juggernaut, stub, ignored, medic, VIP, infection) have no game of this
 engine's here, so none (0: matches no game) */
 static short h2_game_type(short game_type)
 {
-	return (game_type >= 0 && game_type <= 5) || (game_type >= 12 && game_type <= 14) ? game_type : 0;
+	return (game_type >= 0 && game_type <= 5) || game_type == 8 || (game_type >= 12 && game_type <= 14) ? game_type : 0;
 }
 
 /* a Halo 2 netgame placement's spawn time in seconds: its own (0x0E),
@@ -10574,8 +10577,9 @@ static float h2_hill_area(long count, long const *index, float const *x, float c
 /* a Halo 2 placement's four game types as this engine's vehicle
 placement's multiplayer spawn flags (0x5A: the game types it is placed in
 by default, bit 0 slayer, 1 CTF, 2 king, 3 oddball, then the same bits
-eight higher, allowed - custom_edition_objects.c; bit 4, race, is this
-port's, read by game_engine_vehicle_placement_allowed for a Halo 2 level) */
+eight higher, allowed - custom_edition_objects.c; bits 4, race, and 5,
+Territories, are this port's, read by game_engine_vehicle_placement_allowed
+for a Halo 2 level) */
 static unsigned short h2_vehicle_spawn_flags(unsigned char const *game_types)
 {
 	static unsigned char const bits[6] = { 0, 1 << 1, 1 << 0, 1 << 3, 1 << 2, 1 << 4 };
@@ -10588,12 +10592,14 @@ static unsigned short h2_vehicle_spawn_flags(unsigned char const *game_types)
 
 		if (game_type >= 1 && game_type <= 5)
 			flags |= bits[game_type];
+		else if (game_type == 8)
+			flags |= 1 << 5;
 		else if (game_type == 12)
-			flags |= 0x1F;
+			flags |= 0x3F;
 		else if (game_type == 13)
-			flags |= 0x1D;
+			flags |= 0x3D;
 		else if (game_type == 14)
-			flags |= 0x0D;
+			flags |= 0x2D;
 	}
 	return (unsigned short)(flags | (flags << 8));
 }
@@ -13767,7 +13773,7 @@ H2_ALIGN static boolean h2_level_build_made(
 					/* (a test's: HALO_H2_VEHICLES_EVERY_GAME - every vehicle in
 					every game, Containment's CTF Scorpions in a Slayer test) */
 					if (getenv("HALO_H2_VEHICLES_EVERY_GAME"))
-						write16(o + 0x5A, 0x1F1F);
+						write16(o + 0x5A, 0x3F3F);
 					if (getenv("HALO_H2_DEBUG"))
 						platform_log("h2 level: vehicle placement %ld (%s): game types %d %d %d %d, spawn flags %04x", i, netgame_stand_ins[n].h2,
 							(short)read16(h + 4), (short)read16(h + 6), (short)read16(h + 8), (short)read16(h + 10), read16(o + 0x5A));
