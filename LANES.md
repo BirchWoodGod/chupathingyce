@@ -115,7 +115,9 @@ For SELECT MAP, a folder system:
 ### 13. HaloMaps in File Share (custom map downloads)
 From a tester's suggestion (Mister Anderson): get Custom Edition maps from
 HaloMaps instead of needing the exact file already, built into **File
-Share** as a new source beside friends' shares.
+Share** as a new source beside friends' shares. **Target: the Halo CE Vita
+1.1.x line** (1.1.2 or a later 1.1.x, branch from `release-1.1.1`, not `1.2.0`),
+then carried into 1.2.0.
 - **Map index (our Linode):** a small service listing HaloMaps' Custom
   Edition maps - name, HaloMaps download link, and the map's fingerprint
   (the hash the game compares when joining). Only fingerprints and links
