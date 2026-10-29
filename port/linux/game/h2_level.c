@@ -10472,6 +10472,105 @@ static short h2_netgame_spawn_time(struct h2_cache *cache, unsigned char const *
 	return spawn_time > 0 ? spawn_time : 0;
 }
 
+/* this engine's king hills: at most this many points a hill
+(game_engine_king.c MAXIMUM_HILL_POINTS; its network state holds them) */
+#define H2_HILL_POINTS_MAXIMUM 12
+
+/* a Halo 2 king hill's points (count of them, their x and y) as the ones
+this engine's king game takes: the corners of their convex hull (its hill
+is the hull of its points, game_engine_king.c find_hill), at most
+H2_HILL_POINTS_MAXIMUM - the corner whose loss takes the least area
+dropped while there are more. Halo 2's hills have up to 18 points (their
+outline, Ascension's, Warlock's) and this engine read the first 12 of them,
+a hill of part of its outline. Writes the indices kept (in order around
+the hull) to keep; returns their count */
+static long h2_hill_corners(long count, float const *x, float const *y, long *keep)
+{
+	long order[64], hull[130], n = 0, i, k;
+
+	if (count > 64)
+		count = 64;
+	if (count <= 2)
+	{
+		for (i = 0; i < count; i++)
+			keep[i] = i;
+		return count;
+	}
+	/* (Andrew's monotone chain: the points by x, then y) */
+	for (i = 0; i < count; i++)
+	{
+		long j = i;
+
+		while (j > 0 && (x[order[j - 1]] > x[i] || (x[order[j - 1]] == x[i] && y[order[j - 1]] > y[i])))
+		{
+			order[j] = order[j - 1];
+			j--;
+		}
+		order[j] = i;
+	}
+	for (i = 0; i < count; i++)
+	{
+		while (n >= 2 && (x[hull[n - 1]] - x[hull[n - 2]]) * (y[order[i]] - y[hull[n - 2]]) -
+			(y[hull[n - 1]] - y[hull[n - 2]]) * (x[order[i]] - x[hull[n - 2]]) <= 0.0f)
+		{
+			n--;
+		}
+		hull[n++] = order[i];
+	}
+	for (i = count - 2, k = n + 1; i >= 0; i--)
+	{
+		while (n >= k && (x[hull[n - 1]] - x[hull[n - 2]]) * (y[order[i]] - y[hull[n - 2]]) -
+			(y[hull[n - 1]] - y[hull[n - 2]]) * (x[order[i]] - x[hull[n - 2]]) <= 0.0f)
+		{
+			n--;
+		}
+		hull[n++] = order[i];
+	}
+	n--;
+	if (n < 3)
+	{
+		/* (all in a line: two ends, as the engine has them) */
+		for (i = 0; i < n && i < H2_HILL_POINTS_MAXIMUM; i++)
+			keep[i] = hull[i];
+		return i;
+	}
+	while (n > H2_HILL_POINTS_MAXIMUM)
+	{
+		long best = 0;
+		float best_area = 0.0f;
+
+		for (i = 0; i < n; i++)
+		{
+			long a = hull[(i + n - 1) % n], b = hull[i], c = hull[(i + 1) % n];
+			float area = fabsf((x[b] - x[a]) * (y[c] - y[a]) - (y[b] - y[a]) * (x[c] - x[a]));
+
+			if (i == 0 || area < best_area)
+				best = i, best_area = area;
+		}
+		for (i = best; i < n - 1; i++)
+			hull[i] = hull[i + 1];
+		n--;
+	}
+	for (i = 0; i < n; i++)
+		keep[i] = hull[i];
+	return n;
+}
+
+/* (the log) the area of the polygon of these points, in order */
+static float h2_hill_area(long count, long const *index, float const *x, float const *y)
+{
+	float area = 0.0f;
+	long i;
+
+	for (i = 0; i < count; i++)
+	{
+		long a = index[i], b = index[(i + 1) % count];
+
+		area += x[a] * y[b] - x[b] * y[a];
+	}
+	return fabsf(area) * 0.5f;
+}
+
 /* a Halo 2 placement's four game types as this engine's vehicle
 placement's multiplayer spawn flags (0x5A: the game types it is placed in
 by default, bit 0 slayer, 1 CTF, 2 king, 3 oddball, then the same bits
@@ -14002,6 +14101,38 @@ H2_ALIGN static boolean h2_level_build_made(
 			{
 				if (flag_count > 256)
 					flag_count = 256;
+				/* (the log: how many of each of Halo 2's netgame flag types
+				the map has - its game types' objectives, the ones made here
+				and the ones of game types this engine has not: CTF and
+				assault returns, assault bombs, territories, race,
+				headhunter) */
+				{
+					static char const *const names[19] =
+					{
+						"ctf flag", "ctf return", "bomb", "bomb return", "oddball", "unused", "race", "teleporter",
+						"teleporter exit", "headhunter", "territory", "hill 0", "hill 1", "hill 2", "hill 3", "hill 4",
+						"hill 5", "hill 6", "hill 7",
+					};
+					long counts[19] = { 0 }, t;
+					char text[512];
+					int length = 0;
+
+					for (i = 0; i < flag_count; i++)
+					{
+						unsigned char const *h = h2_cache_at(build->cache, flags + 0x20 * i, 0x20);
+						short type = h ? read16(h + 0x10) : NONE;
+
+						if (type >= 0 && type < 19)
+							counts[type]++;
+					}
+					text[0] = 0;
+					for (t = 0; t < 19 && length < (int)sizeof(text) - 32; t++)
+					{
+						if (counts[t])
+							length += snprintf(text + length, sizeof(text) - length, "%s%s %ld", length ? ", " : "", names[t], counts[t]);
+					}
+					platform_log("h2 level: netgame flags: %s", text);
+				}
 				/* (twice: counted, then written) */
 				for (pass = 0; pass < 2 && !tags.b.failed; pass++)
 				{
@@ -14039,24 +14170,77 @@ H2_ALIGN static boolean h2_level_build_made(
 					}
 					for (hill = 0; hill < 8 && !tags.b.failed; hill++)
 					{
+						long points[64], keep[H2_HILL_POINTS_MAXIMUM], point_count = 0, kept, k;
+						float px[64], py[64], low = 0.0f, high = 0.0f, kept_low = 0.0f, kept_high = 0.0f;
+
 						for (identifier = 0; identifier < 64 && !tags.b.failed; identifier++)
 						{
-							for (i = 0; i < flag_count && !tags.b.failed; i++)
+							for (i = 0; i < flag_count && point_count < 64; i++)
 							{
 								unsigned char const *h = h2_cache_at(build->cache, flags + 0x20 * i, 0x20);
 
 								if (!h || read16(h + 0x10) != 11 + hill || read16(h + 0x14) != identifier)
 									continue;
-								if (pass == 1)
-								{
-									unsigned char *o = region_at(&tags, out + 148 * made);
-
-									memcpy(o, h, 16);
-									write16(o + 0x10, 8);
-									write16(o + 0x12, (short)hill);
-								}
-								made++;
+								px[point_count] = readf(h);
+								py[point_count] = readf(h + 4);
+								low = point_count == 0 || readf(h + 8) < low ? readf(h + 8) : low;
+								high = point_count == 0 || readf(h + 8) > high ? readf(h + 8) : high;
+								points[point_count++] = i;
 							}
+						}
+						/* (the corners of the hill's hull first, at most this
+						engine's twelve, which its king game reads -
+						h2_hill_corners -, then the hill's other points, in
+						their order: the hill's heights (game_engine_king.c
+						find_hill on a Halo 2 level) and the bots' places have
+						them all) */
+						kept = h2_hill_corners(point_count, px, py, keep);
+						for (k = 0; k < point_count && !tags.b.failed; k++)
+						{
+							long point = k < kept ? keep[k] : NONE, m;
+							unsigned char const *h;
+
+							if (k >= kept)
+							{
+								/* (the k - kept'th point not a corner) */
+								long left = k - kept;
+
+								for (m = 0; m < point_count; m++)
+								{
+									long c;
+
+									for (c = 0; c < kept && keep[c] != m; c++);
+									if (c == kept && left-- == 0)
+										break;
+								}
+								point = m;
+							}
+							h = h2_cache_at(build->cache, flags + 0x20 * points[point], 0x20);
+							if (k < kept)
+							{
+								kept_low = k == 0 || readf(h + 8) < kept_low ? readf(h + 8) : kept_low;
+								kept_high = k == 0 || readf(h + 8) > kept_high ? readf(h + 8) : kept_high;
+							}
+							if (pass == 1)
+							{
+								unsigned char *o = region_at(&tags, out + 148 * made);
+
+								memcpy(o, h, 16);
+								write16(o + 0x10, 8);
+								write16(o + 0x12, (short)hill);
+							}
+							made++;
+						}
+						if (pass == 1 && point_count > 0)
+						{
+							/* (and the area the engine's first twelve points
+							alone made, as it read them before) */
+							long first[H2_HILL_POINTS_MAXIMUM];
+							long first_kept = h2_hill_corners(MIN(point_count, H2_HILL_POINTS_MAXIMUM), px, py, first);
+
+							platform_log("h2 level: king hill %ld: %ld points, %ld hull corners kept, area %.1f (the first 12 points' %.1f); heights %.2f..%.2f, kept %.2f..%.2f",
+								hill, point_count, kept, h2_hill_area(kept, keep, px, py), h2_hill_area(first_kept, first, px, py),
+								low, high, kept_low, kept_high);
 						}
 					}
 				}

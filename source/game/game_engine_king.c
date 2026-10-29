@@ -919,6 +919,47 @@ static void find_hill(
 		king_globals.hill_center.x = (maximum.x + minimum.x)*0.5f;
 		king_globals.hill_center.y = (maximum.y + minimum.y)*0.5f;
 		king_globals.hill_center.z = (maximum.z + minimum.z)*0.5f;
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's hill (port/linux/game/h2_level.c writes
+		the corners of its outline's hull first, then its other points) spans
+		the heights of all its points - its outline's and the two of its
+		bottom and top (Halo 2's hill points of identifier 1 and 2: Coagulation's
+		tower hill from the ground to above its roof) -, not its corners'
+		alone; its middle (the nav point, which the bots go to the ground
+		under) stays its corners' */
+		{
+			extern boolean h2_rules_level(void);
+			long all_indices[64];
+			long all_count;
+			real bottom = minimum.z;
+			real top = maximum.z;
+
+			if (h2_rules_level())
+			{
+				all_count = find_netgame_flags(NULL, 0.0f, 0.0f, _netgame_flag_hill,
+					(short)king_globals.hill_id, NUMBEROF(all_indices), all_indices);
+				for (i = 0; i < all_count; i++)
+				{
+					struct scenario_netgame_flag *flag = TAG_BLOCK_GET_ELEMENT(
+						&scenario->netgame_flags,
+						all_indices[i],
+						struct scenario_netgame_flag);
+
+					bottom = MIN(bottom, flag->position.z);
+					top = MAX(top, flag->position.z);
+				}
+				king_globals.hill_bottom = bottom - 0.1f;
+				king_globals.hill_top = top + 0.8f;
+				{
+					void platform_log(char const *format, ...);
+
+					platform_log("king: hill %ld at (%.2f %.2f %.2f) of %ld points, %d corners, heights %.2f..%.2f",
+						king_globals.hill_id, king_globals.hill_center.x, king_globals.hill_center.y, king_globals.hill_center.z,
+						all_count, hull_point_count, bottom, top);
+				}
+			}
+		}
+#endif
 	}
 
 	return;
