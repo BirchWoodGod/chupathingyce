@@ -132,6 +132,7 @@ _network_game_client_state_pregame) */
 #include "../src/crossplay_guard.h"
 #include "network_wire.h"
 #include "forge.h"
+#include "h2_territories.h"
 /* (after the game's own headers: source/networking/network_connection.h
 shares its guard) */
 #include "network_connection.h"
@@ -337,6 +338,9 @@ static void network_test_variant_by_name(struct game_variant *variant, char cons
 		{ "team_rally", build_game_variant_team_rally },
 		{ "crazy_king", build_game_variant_crazy_king },
 		{ "juggernaut", build_game_variant_juggernaut },
+		/* (Halo 2's Territories, a Halo 2 level's: h2_territories.c) */
+		{ "territories", build_game_variant_territories },
+		{ "ffa_territories", build_game_variant_ffa_territories },
 	};
 	size_t index;
 	/* "<variant>+vehicles": the variant with every vehicle the map places

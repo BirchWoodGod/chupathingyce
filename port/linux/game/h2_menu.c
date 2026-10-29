@@ -1754,6 +1754,7 @@ static char const *h2_menu_variant(char const *game)
 		{ "oddball", "oddball" },
 		{ "juggernaut", "juggernaut" },
 		{ "ctf", "ctf" },
+		{ "territories", "territories" },
 	};
 	long k;
 

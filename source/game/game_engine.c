@@ -2883,6 +2883,9 @@ long game_engine_port_player_goals(
 
 	if (!player)
 		return 0;
+	/* (Territories: the territories the bot's side does not hold) */
+	if (territories_active())
+		return territories_bot_goals(player_index, positions, maximum);
 	for (goal_index = 0; goal_index < (long)NUMBEROF(global_goal) && count < maximum; goal_index++)
 	{
 		if (goal_matches_player(player, player_index, goal_index))
@@ -5225,12 +5228,23 @@ void game_engine_render_nav_points(
 							&head_position,
 							&global_goal[goal_index].position,
 							NONE);
+#ifdef HALO_LINUX
+						/* port: a territory's nav point in its holder's
+						colour (h2_territories.c, on Halo 2's HUD) */
+						extern void h2_hud_nav_point_tint(long rgb);
+						unsigned long tint;
+
+						h2_hud_nav_point_tint(territories_goal_color(player_index, goal_index, &tint) ? (long)tint : NONE);
+#endif
 
 						custom_render_nav_point(
 							local_player_index,
 							&global_goal[goal_index].position,
 							global_goal[goal_index].nav_index,
 							render_type);
+#ifdef HALO_LINUX
+						h2_hud_nav_point_tint(NONE);
+#endif
 					}
 				}
 			}
@@ -6692,6 +6706,12 @@ void game_engine_variant_cleanup(
 		}
 		break;
 
+	case game_engine_king:
+		/* port: Territories' settings in their ranges (a host's, a file's) */
+		if (territories_variant(variant))
+			territories_variant_clamp(variant);
+		break;
+
 	case game_engine_oddball:
 		/* port: the balls' arrays and goals hold no more */
 		variant->game_engine_variant.oddball.ball_spawn_count =
@@ -6817,6 +6837,11 @@ void game_engine_initialize(
 		on top (port/linux/game/infection.c) */
 		if (infection_variant(&global_variant))
 			game_engine = infection_engine_get();
+		/* port: a Territories game type plays King with Halo 2's
+		Territories' rules over it (port/linux/game/h2_territories.c; King
+		on a Halo CE map: game_engine_initialize_for_new_map) */
+		if (territories_variant(&global_variant))
+			game_engine = territories_engine_get();
 	}
 
 	return;
@@ -6834,6 +6859,14 @@ void game_engine_initialize_for_new_map(
 			extern void h2_rules_variant_defaults(struct game_variant *variant);
 
 			h2_rules_variant_defaults(&global_variant);
+		}
+		/* port: Territories on a Halo 2 level alone (its territories are
+		the Halo 2 map's netgame flags); on a Halo CE map, King */
+		if (territories_variant(&global_variant))
+		{
+			extern boolean h2_rules_level(void);
+
+			game_engine = h2_rules_level() ? territories_engine_get() : game_engines[game_engine_king];
 		}
 #endif
 		game_engine_verify_current_map();
@@ -9228,7 +9261,16 @@ long game_engine_write_network_state(
 		}
 		break;
 	case game_engine_oddball: written = game_engine_oddball_write_network_state(buffer, size); break;
-	case game_engine_king: written = game_engine_king_write_network_state(buffer, size); break;
+	case game_engine_king:
+		written = game_engine_king_write_network_state(buffer, size);
+		/* port: Territories' part after King's (h2_territories.c) */
+		if (written > 0 && territories_active())
+		{
+			long territories_written = territories_write_network_state(buffer + written, size - written);
+
+			written = territories_written > 0 ? written + territories_written : 0;
+		}
+		break;
 	case game_engine_race: written = game_engine_race_write_network_state(buffer, size); break;
 	default: written = 0; break;
 	}
@@ -9266,7 +9308,18 @@ void game_engine_read_network_state(
 			read = game_engine_slayer_read_network_state(buffer, size, first);
 		break;
 	case game_engine_oddball: read = game_engine_oddball_read_network_state(buffer, size, first); break;
-	case game_engine_king: read = game_engine_king_read_network_state(buffer, size, first); break;
+	case game_engine_king:
+		/* port: Territories' part after King's (h2_territories.c), each read whole */
+		if (territories_active())
+		{
+			long tail = territories_network_state_size();
+
+			read = size >= tail && game_engine_king_read_network_state(buffer, size - tail, first) &&
+				territories_read_network_state(buffer + size - tail, tail, first);
+		}
+		else
+			read = game_engine_king_read_network_state(buffer, size, first);
+		break;
 	case game_engine_race: read = game_engine_race_read_network_state(buffer, size, first); break;
 	default: read = TRUE; break;
 	}
