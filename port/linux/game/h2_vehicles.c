@@ -1858,18 +1858,24 @@ H2_ALIGN static short h2v_damage_effect(struct h2_cache *cache, struct h2vd_defi
 }
 
 /* the garbage a Halo 2 effect throws (its events' parts, 0x14 and 0x18,
-0x38 each, naming a crate or garbage object): this engine's debris names
-(h2v_debris_names', else one made of its render model's name, added to
-the debris made: h2v.extra_debris) in out; how many */
-H2_ALIGN static long h2v_damage_debris(struct h2_cache *cache, long effect, struct h2vd_definition *d, struct h2v_vehicle *v, short *out,
-	long maximum)
+0x38 each, naming a crate or garbage object - type at 0xC, velocity bounds
+0x14, cone angle 0x1C, angular velocity bounds 0x20 -, each at its location,
+the effect's locations 0xC, a marker name each - "replace" its response's
+effect marker, replace_marker): this engine's debris names (h2v_debris_names',
+else one made of its render model's name, added to the debris made:
+h2v.extra_debris), each part's own (the Warthog's hull_destroyed throws a
+sailpanel from each side and its winch), in out; how many */
+H2_ALIGN static long h2v_damage_debris(struct h2_cache *cache, long effect, struct h2vd_definition *d, struct h2v_vehicle *v,
+	struct h2vd_definition_debris *out, long maximum, unsigned long replace_marker)
 {
 	struct h2_cache_tag t;
-	long event_count, e, found = 0;
-	unsigned long events;
+	long event_count, e, found = 0, location_count;
+	unsigned long events, locations;
 
 	if (effect == NONE || !h2_cache_tag_get(cache, effect, &t) || !h2_cache_block(cache, t.address + 0x14, 0x38, &event_count, &events))
 		return 0;
+	if (!h2_cache_block(cache, t.address + 0xC, 4, &location_count, &locations))
+		location_count = 0;
 	for (e = 0; e < event_count && found < maximum; e++)
 	{
 		long part_count, p;
@@ -1879,16 +1885,17 @@ H2_ALIGN static long h2v_damage_debris(struct h2_cache *cache, long effect, stru
 			continue;
 		for (p = 0; p < part_count && found < maximum; p++)
 		{
-			unsigned long o;
+			unsigned long o, part = parts + 0x38 * (unsigned long)p;
 
 			/* (its type reference: a tag of the crate or garbage group) */
 			for (o = 0; o + 8 <= 0x38 && found < maximum; o += 4)
 			{
-				long object = h2_cache_reference(cache, parts + 0x38 * (unsigned long)p + o);
+				long object = h2_cache_reference(cache, part + o);
 				struct h2_cache_tag object_tag, model_tag;
 				long hlmt, render, k;
 				char const *render_name, *last;
 				char name[32];
+				short location;
 
 				if (object == NONE || !h2_cache_tag_get(cache, object, &object_tag) ||
 					(object_tag.group_tag != 'bloc' && object_tag.group_tag != 'garb') ||
@@ -1918,15 +1925,31 @@ H2_ALIGN static long h2v_damage_debris(struct h2_cache *cache, long effect, stru
 						h2v.extra_debris_count++;
 					}
 				}
+				out[found].name = h2v_damage_name(d, v, 'd', name, NONE);
+				if (out[found].name == NONE)
+					break;
+				/* (its location's marker: the part's location, 4) */
+				out[found].marker[0] = 0;
+				location = h2w_read_short(cache, part + 4);
+				if (location >= 0 && location < location_count)
 				{
-					short n = h2v_damage_name(d, v, 'd', name, NONE);
-					long q;
+					char marker[32];
 
-					for (q = 0; q < found && out[q] != n; q++)
-						;
-					if (n != NONE && q == found)
-						out[found++] = n;
+					h2w_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)location), marker, sizeof(marker));
+					if (!strcmp(marker, "replace"))
+					{
+						marker[0] = 0;
+						if (replace_marker)
+							h2w_name(cache, replace_marker, marker, sizeof(marker));
+					}
+					snprintf(out[found].marker, sizeof(out[found].marker), "%s", marker);
 				}
+				out[found].velocity[0] = h2w_read_real(cache, part + o + 8);
+				out[found].velocity[1] = h2w_read_real(cache, part + o + 0xC);
+				out[found].cone = h2w_read_real(cache, part + o + 0x10);
+				out[found].angular_velocity[0] = h2w_read_real(cache, part + o + 0x14);
+				out[found].angular_velocity[1] = h2w_read_real(cache, part + o + 0x18);
+				found++;
 				break;
 			}
 		}
@@ -2183,14 +2206,27 @@ H2_ALIGN static void h2v_damage_read(struct build *build, struct h2v_vehicle *v,
 				response->eject[0] = 0;
 			response->total_threshold = h2w_read_real(cache, a + 0x4C);
 			for (q = 0; q < H2VD_DEFINITION_DEBRIS; q++)
-				response->debris[q] = NONE;
-			n = h2v_damage_debris(cache, h2_cache_reference(cache, a + 0xC), d, v, response->debris, H2VD_DEFINITION_DEBRIS);
+				response->debris[q].name = NONE;
+			/* (its transition effect's marker, 0x24: its location "replace") */
+			response->effect_marker[0] = 0;
+			if (h2_cache_read32(cache, a + 0x24))
+				h2w_name(cache, h2_cache_read32(cache, a + 0x24), response->effect_marker, sizeof(response->effect_marker));
+			n = h2v_damage_debris(cache, h2_cache_reference(cache, a + 0xC), d, v, response->debris, H2VD_DEFINITION_DEBRIS,
+				h2_cache_read32(cache, a + 0x24));
 			if (getenv("HALO_H2_DEBUG"))
 				platform_log("h2 vehicles: %s damage: section %s (%.3f, flags %lx) response type %d at %.2f (total %.2f): %s -> state %d, "
 					"effect %s, delay %.2f, eject '%s', flags %lx, %ld pieces", v->name, section->name, section->vitality, section->flags,
 					(int)response->type, response->threshold, response->total_threshold, response->region[0] ? response->region : "(none)",
 					(int)response->state, response->effect != NONE ? d->names[response->effect] + 1 : "(none)", response->delay,
 					response->eject, response->flags, n);
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				for (q = 0; q < n; q++)
+					platform_log("h2 vehicles: %s damage:   piece %s at '%s' (effect at '%s'), %.2f..%.2f wu/s in %.1f deg, spin %.0f..%.0f deg/s",
+						v->name, d->names[response->debris[q].name] + 1, response->debris[q].marker, response->effect_marker,
+						response->debris[q].velocity[0], response->debris[q].velocity[1], response->debris[q].cone * 57.29578f,
+						response->debris[q].angular_velocity[0] * 57.29578f, response->debris[q].angular_velocity[1] * 57.29578f);
+			}
 		}
 	}
 	/* (its default variant - else its first: its regions' damage states) */
@@ -2252,9 +2288,14 @@ H2_ALIGN static void h2v_damage_read(struct build *build, struct h2v_vehicle *v,
 						continue;
 					snprintf(region->permutations[state], sizeof(region->permutations[state]), "%s", permutation);
 					region->looping_effects[state] = h2v_damage_effect(cache, d, v, a + 8);
+					/* (its looping effect marker name, 0x10) */
+					region->looping_markers[state][0] = 0;
+					if (h2_cache_read32(cache, a + 0x10))
+						h2w_name(cache, h2_cache_read32(cache, a + 0x10), region->looping_markers[state], sizeof(region->looping_markers[state]));
 					if (getenv("HALO_H2_DEBUG"))
-						platform_log("h2 vehicles: %s damage: region %s state %d: permutation '%s', looping %s", v->name, region->name, (int)state,
-							region->permutations[state], region->looping_effects[state] != NONE ? d->names[region->looping_effects[state]] + 1 : "(none)");
+						platform_log("h2 vehicles: %s damage: region %s state %d: permutation '%s', looping %s at '%s'", v->name, region->name, (int)state,
+							region->permutations[state], region->looping_effects[state] != NONE ? d->names[region->looping_effects[state]] + 1 : "(none)",
+							region->looping_markers[state]);
 				}
 				d->region_count++;
 			}
@@ -3961,10 +4002,17 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 
 			if (r->b.failed)
 				break;
-			entry = region_block(r, list, 1, 20);
+			/* (and its damage definition packed, the second string: a level
+			read back from its cached file has it, h2_vehicle_damage.c) */
+			static unsigned char packed[sizeof(struct h2vd_definition) + sizeof(struct h2vd_definition) / 2 + 64];
+			long packed_size = v->damage ? h2_vehicle_damage_pack(v->damage, packed, (long)sizeof(packed)) : 0;
+
+			entry = region_block(r, list, packed_size > 0 ? 2 : 1, 20);
 			if (r->b.failed)
 				break;
 			region_data(r, entry, &v->physics, sizeof(v->physics));
+			if (packed_size > 0)
+				region_data(r, entry + 20, packed, packed_size);
 			write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * physics_index + 20), r->link + list);
 		}
 		/* (own collision) Halo 2's collision model made this engine's as a

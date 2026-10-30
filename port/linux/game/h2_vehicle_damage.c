@@ -33,6 +33,7 @@ HALO_H2_NO_VEHICLE_DAMAGE: none of it.
 #include "objects/objects.h"
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
+#include "text/text_group.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
 #include "game/game_globals.h"
@@ -56,7 +57,7 @@ enum
 	H2VD_MAXIMUM_RESPONSES = 6,
 	H2VD_MAXIMUM_DEBRIS = 16,          /* (the room; at most h2vd_debris_cap() at once) */
 	H2VD_DEATH = H2VD_MAXIMUM_SECTIONS,     /* (fired: the main section's responses, the vehicle's death) */
-	H2VD_MAXIMUM_DEFINITIONS = 16,
+	H2VD_MAXIMUM_DEFINITIONS = 32,
 	H2VD_MAXIMUM_PENDING = 32,          /* delayed responses waiting */
 	H2VD_LOOP_PERIOD = 60,              /* ticks between a damaged region's looping effects (each emits for about its event's 2 s) */
 	H2VD_LOOPS_A_TICK = 6,              /* looping effects begun in a tick, at most */
@@ -197,6 +198,7 @@ static struct
 /* the converted vehicles' damage (the builder's, h2_vehicle_damage_define) */
 static struct h2vd_definition *h2vd_definitions[H2VD_MAXIMUM_DEFINITIONS];
 static long h2vd_definition_count;
+static short h2vd_definition_from_level(long definition_index);
 
 /* Halo 2's effects this engine plays elsewhere (the collision model's
 damaged and depleted effects, h2_vehicle_wrecks.c's burning and the Ghost's
@@ -321,43 +323,94 @@ static real h2vd_random(void)
 	return (real)((h2vd.seed >> 8) & 0xFFFF) / 65535.0f;
 }
 
-/* a piece thrown off the vehicle from its region's middle: up and out,
+/* a unit vector, the game's random (h2vd_random) */
+static void h2vd_random_direction(real_vector3d *direction)
+{
+	real z = 2.0f * h2vd_random() - 1.0f, around = 6.2831853f * h2vd_random(), flat = sqrtf(MAX(0.0f, 1.0f - z * z));
+
+	direction->i = flat * (real)cos(around);
+	direction->j = flat * (real)sin(around);
+	direction->k = z;
+}
+
+/* a piece thrown off the vehicle. Halo 2's (piece, the part of the
+response's transition effect that throws it: effect_part_create's 'obje'
+case, unknown_175bd0.cpp 0x17a8a0 with 0x177d10 and 0x177f60) at its
+location's marker, facing the marker's way, its speed between the part's
+velocity bounds along the marker's forward turned about a random axis by
+up to its cone angle, the vehicle's velocity added, spinning about a random
+axis at between its angular velocity bounds; without its marker (or a
+piece of the written-out kinds) from its region's middle, up and out,
 tumbling */
-static void h2vd_debris(long vehicle_index, struct object_datum *object, struct model *model, short region, char const *name)
+static void h2vd_debris(long vehicle_index, struct object_datum *object, struct model *model, short region, char const *name,
+	struct h2vd_definition_debris const *piece)
 {
 	char path[96];
 	long definition, made, i;
 	struct object_placement_data data;
 	real_point3d local, from;
 	real radius, out, speed;
+	struct object_marker marker;
+	boolean at_marker;
 
 	snprintf(path, sizeof(path), "h2\\vehicles\\debris\\%s", name);
 	definition = tag_loaded('garb', path);
 	if (definition == NONE)
 		return;
-	h2vd_region_sphere(model, region, &local, &radius);
-	h2vd_world(object, &local, &from);
 	object_placement_data_new(&data, definition, NONE);
-	data.position = from;
-	data.position.z += 0.08f;
-	out = sqrtf(local.x * local.x + local.y * local.y);
-	/* (a tick's: about 2 to 4 m a second out, 6 up) */
-	speed = (0.6f + 0.6f*h2vd_random()) / 30.0f;
+	at_marker = piece && piece->marker[0] && !getenv("HALO_H2_DEBRIS_OLD") &&
+		object_get_marker_by_name(vehicle_index, piece->marker, &marker, 1) > 0;
+	if (at_marker)
 	{
-		real_point3d direction = { out > 0.05f ? local.x / out : h2vd_random() - 0.5f, out > 0.05f ? local.y / out : h2vd_random() - 0.5f, 0.0f };
-		real_point3d world_direction, origin = { 0.0f, 0.0f, 0.0f }, world_origin;
+		real_vector3d direction = marker.matrix.forward, axis;
+		real angle = piece->cone * h2vd_random();
 
-		h2vd_world(object, &direction, &world_direction);
-		h2vd_world(object, &origin, &world_origin);
-		data.translational_velocity.i = (world_direction.x - world_origin.x) * speed + object->object.translational_velocity.i;
-		data.translational_velocity.j = (world_direction.y - world_origin.y) * speed + object->object.translational_velocity.j;
-		data.translational_velocity.k = (1.6f + 0.8f*h2vd_random()) / 30.0f + object->object.translational_velocity.k;
+		speed = (piece->velocity[0] + (piece->velocity[1] - piece->velocity[0]) * h2vd_random()) / 30.0f;
+		if (angle != 0.0f)
+		{
+			h2vd_random_direction(&axis);
+			rotate_vector_about_axis(&direction, &axis, (real)sin(angle), (real)cos(angle));
+		}
+		data.position = marker.matrix.position;
+		data.forward = marker.matrix.forward;
+		data.up = marker.matrix.up;
+		data.translational_velocity.i = direction.i * speed + object->object.translational_velocity.i;
+		data.translational_velocity.j = direction.j * speed + object->object.translational_velocity.j;
+		data.translational_velocity.k = direction.k * speed + object->object.translational_velocity.k;
+		{
+			real spin = (piece->angular_velocity[0] + (piece->angular_velocity[1] - piece->angular_velocity[0]) * h2vd_random()) / 30.0f;
+
+			h2vd_random_direction(&data.angular_velocity);
+			data.angular_velocity.i *= spin;
+			data.angular_velocity.j *= spin;
+			data.angular_velocity.k *= spin;
+		}
 	}
-	data.forward = object->object.forward;
-	data.up = object->object.up;
-	data.angular_velocity.i = 0.3f*(h2vd_random() - 0.5f);
-	data.angular_velocity.j = 0.3f*(h2vd_random() - 0.5f);
-	data.angular_velocity.k = 0.3f*(h2vd_random() - 0.5f);
+	else
+	{
+		h2vd_region_sphere(model, region, &local, &radius);
+		h2vd_world(object, &local, &from);
+		data.position = from;
+		data.position.z += 0.08f;
+		out = sqrtf(local.x * local.x + local.y * local.y);
+		/* (a tick's: about 2 to 4 m a second out, 6 up) */
+		speed = (0.6f + 0.6f*h2vd_random()) / 30.0f;
+		{
+			real_point3d direction = { out > 0.05f ? local.x / out : h2vd_random() - 0.5f, out > 0.05f ? local.y / out : h2vd_random() - 0.5f, 0.0f };
+			real_point3d world_direction, origin = { 0.0f, 0.0f, 0.0f }, world_origin;
+
+			h2vd_world(object, &direction, &world_direction);
+			h2vd_world(object, &origin, &world_origin);
+			data.translational_velocity.i = (world_direction.x - world_origin.x) * speed + object->object.translational_velocity.i;
+			data.translational_velocity.j = (world_direction.y - world_origin.y) * speed + object->object.translational_velocity.j;
+			data.translational_velocity.k = (1.6f + 0.8f*h2vd_random()) / 30.0f + object->object.translational_velocity.k;
+		}
+		data.forward = object->object.forward;
+		data.up = object->object.up;
+		data.angular_velocity.i = 0.3f*(h2vd_random() - 0.5f);
+		data.angular_velocity.j = 0.3f*(h2vd_random() - 0.5f);
+		data.angular_velocity.k = 0.3f*(h2vd_random() - 0.5f);
+	}
 	/* (the oldest gone when there are as many as there may be) */
 	for (i = 0; i < h2vd_debris_cap() && h2vd.debris[i] != NONE && object_try_and_get(h2vd.debris[i]); i++)
 		;
@@ -405,8 +458,12 @@ static void h2vd_debris(long vehicle_index, struct object_datum *object, struct 
 			h2vd.motion[free_motion].launch = magnitude3d(&data.translational_velocity);
 		}
 	}
-	if (getenv("HALO_H2_DEBUG"))
-		platform_log("h2 vehicle damage: %08lx threw %s (%08lx)", (unsigned long)vehicle_index, name, (unsigned long)made);
+	if (getenv("HALO_H2_DEBUG") || getenv("HALO_H2_VEHICLE_DAMAGE_LOG"))
+		platform_log("h2 vehicle damage: %08lx threw %s (%08lx) from %s at %.2f %.2f %.2f, %.2f wu/s (%.2f %.2f %.2f), spin %.0f deg/s",
+			(unsigned long)vehicle_index, name, (unsigned long)made, at_marker ? piece->marker : "its region's middle",
+			data.position.x, data.position.y, data.position.z, magnitude3d(&data.translational_velocity) * 30.0f,
+			data.translational_velocity.i * 30.0f, data.translational_velocity.j * 30.0f, data.translational_velocity.k * 30.0f,
+			magnitude3d(&data.angular_velocity) * 30.0f * 57.29578f);
 }
 
 /* a response fired: its region's permutation (if worse) and its piece */
@@ -436,7 +493,7 @@ static void h2vd_respond(long vehicle_index, struct object_datum *object, struct
 		}
 	}
 	if (response->debris)
-		h2vd_debris(vehicle_index, object, model, region, response->debris);
+		h2vd_debris(vehicle_index, object, model, region, response->debris, NULL);
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 vehicle damage: %08lx %s -> %s", (unsigned long)vehicle_index, response->region,
 			response->permutation ? response->permutation : "(as it is)");
@@ -461,7 +518,11 @@ static long h2vd_slot(long vehicle_index, struct object_datum *object, struct mo
 
 		for (d = 0; d < h2vd_definition_count && strcmp(h2vd_definitions[d]->vehicle, name); d++)
 			;
-		definition = d < h2vd_definition_count && !getenv("HALO_H2_VEHICLE_DAMAGE_OLD") ? (short)d : NONE;
+		/* (none made this run - its level read back from its cached file -:
+		the level's) */
+		if (d == h2vd_definition_count)
+			d = h2vd_definition_from_level(object->definition_index);
+		definition = d >= 0 && d < h2vd_definition_count && !getenv("HALO_H2_VEHICLE_DAMAGE_OLD") ? (short)d : NONE;
 	}
 	for (kind = 0; kind < (short)NUMBEROF(h2vd_kinds) && h2vd_region(model, h2vd_kinds[kind].region) == NONE; kind++)
 		;
@@ -530,17 +591,25 @@ static long h2vd_effect_tag(struct h2vd_definition const *d, short name)
 	return tag_loaded('effe', path);
 }
 
-/* an effect at a point of the vehicle (its region's middle; its own
-middle) */
-static void h2vd_effect_at(long effect, long vehicle_index, struct object_datum *object, struct model *model, short region)
+/* an effect at a point of the vehicle (at marker - Halo 2's response's
+effect marker, the effect's "replace" -, facing its way: function_d9d60;
+else its region's middle; its own middle) */
+static void h2vd_effect_at_marker(long effect, long vehicle_index, struct object_datum *object, struct model *model, short region,
+	char const *marker_name)
 {
 	char const *names[1] = { "" };
 	real_point3d point = object->object.bounding_sphere_center;
 	real_vector3d up = object->object.up;
+	struct object_marker marker;
 
 	if (effect == NONE)
 		return;
-	if (region != NONE)
+	if (marker_name && marker_name[0] && object_get_marker_by_name(vehicle_index, marker_name, &marker, 1) > 0)
+	{
+		point = marker.matrix.position;
+		up = marker.matrix.forward;
+	}
+	else if (region != NONE)
 	{
 		real_point3d local;
 		real radius;
@@ -550,6 +619,11 @@ static void h2vd_effect_at(long effect, long vehicle_index, struct object_datum 
 	}
 	effect_new_unattached_from_markers(effect, vehicle_index, &object->object.translational_velocity, 1, names, &point, &up, 1.0f, 1.0f,
 		NULL, NULL, FALSE);
+}
+
+static void h2vd_effect_at(long effect, long vehicle_index, struct object_datum *object, struct model *model, short region)
+{
+	h2vd_effect_at_marker(effect, vehicle_index, object, model, region, NULL);
 }
 
 /* the section's region on the model (a region of its name; else its first
@@ -611,6 +685,21 @@ static short h2vd_looping_effect(struct h2vd_definition const *d, struct model *
 	return NONE;
 }
 
+/* the marker the region's looping effect for its state plays at (Halo 2's
+looping effect marker name); NULL none */
+static char const *h2vd_looping_marker(struct h2vd_definition const *d, struct model *model, short region, short state)
+{
+	struct model_region *r = TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region);
+	short k;
+
+	for (k = 0; k < d->region_count; k++)
+	{
+		if (!strcmp(d->regions[k].name, r->name))
+			return d->regions[k].looping_markers[state];
+	}
+	return NULL;
+}
+
 /* a response fired now: its region's damage state (only ever a worse
 one), its transition effect, its pieces, its seat's rider out; with
 kill, the vehicle's body gone (its kills-object flags, in a damage) */
@@ -646,12 +735,12 @@ static void h2vd_definition_respond(long slot, struct object_datum *object, stru
 
 		if (effect != NONE)
 		{
-			h2vd_effect_at(effect, vehicle_index, object, model, region);
+			h2vd_effect_at_marker(effect, vehicle_index, object, model, region, response->effect_marker);
 			h2vd.vehicles[slot].effects_this_tick++;
 		}
 	}
-	for (k = 0; k < H2VD_DEFINITION_DEBRIS && response->debris[k] != NONE; k++)
-		h2vd_debris(vehicle_index, object, model, region != NONE ? region : 0, d->names[response->debris[k]] + 1);
+	for (k = 0; k < H2VD_DEFINITION_DEBRIS && response->debris[k].name != NONE; k++)
+		h2vd_debris(vehicle_index, object, model, region != NONE ? region : 0, d->names[response->debris[k].name] + 1, &response->debris[k]);
 	/* (its transition damage effect: Halo 2's blast - the Scorpion's
 	large_trans_damage as it blows up - an area damage at its region,
 	its wreck left alone; owned by whoever killed it) */
@@ -794,8 +883,15 @@ static void h2vd_definition_damage(long slot, struct object_datum *object, struc
 		for (k = 0; k < section->response_count; k++)
 		{
 			struct h2vd_definition_response const *response = &section->responses[k];
-			boolean kind = response->type == _h2vd_response_all_damage || (response->type == _h2vd_response_area_damage && area) ||
-				(response->type == _h2vd_response_local_damage && !area);
+			/* (whatever the damage: Halo 2 fires a section's responses as its
+			health falls past them, area damage or a hit - damage.cpp
+			function_daaa0 and function_dae60 never test a response's type
+			(+0): a Ghost's bolts tear the Warthog's hull, its "receives area
+			effect damage" responses, and throw its sail panels and winch, the
+			owner's MCC frames. HALO_H2_RESPONSE_TYPES: only the damage its
+			type names, as before) */
+			boolean kind = !getenv("HALO_H2_RESPONSE_TYPES") || response->type == _h2vd_response_all_damage ||
+				(response->type == _h2vd_response_area_damage && area) || (response->type == _h2vd_response_local_damage && !area);
 			boolean due = response->total_threshold > 0.0f ? damage >= response->total_threshold :
 				hit != main && h2vd.vehicles[slot].definition_health[hit] <= response->threshold;
 
@@ -891,7 +987,7 @@ static void h2vd_definitions_update(void)
 				effect = h2vd_effect_tag(d, h2vd_looping_effect(d, model, region, state));
 				if (effect == NONE)
 					continue;
-				h2vd_effect_at(effect, h2vd.vehicles[k].vehicle, object, model, region);
+				h2vd_effect_at_marker(effect, h2vd.vehicles[k].vehicle, object, model, region, h2vd_looping_marker(d, model, region, state));
 				played++;
 				h2vd.loops_this_tick++;
 			}
@@ -975,6 +1071,187 @@ wchar_t const *h2_vehicle_prompt_name(long definition_index)
 			return h2vd_prompt_names[i].name;
 	}
 	return NULL;
+}
+
+/* ---------- public code: a definition kept in the level */
+
+/* A vehicle's damage definition rides in its level's tags (the second
+string of its "<name> physics" list, h2_vehicles.c), so a level read back
+from its cached file - the builder not run - has Halo 2's damage sections:
+without it a second launch had none (the Banshee, the Scorpion, the Spectre
+nothing; the Warthog and the Ghost the written-out kinds). Packed: a
+header (H2VD_PACKED_MAGIC, H2VD_PACKED_VERSION, the definition's size),
+then its bytes, a run of zeros as a 0 and the run's length, two zeros after
+(the level's reading ends a string list's string with two) and to whole
+words */
+enum
+{
+	H2VD_PACKED_MAGIC = 0x68327664,     /* 'h2vd' */
+	H2VD_PACKED_VERSION = 1,
+	H2VD_PACKED_HEADER = 12
+};
+
+long h2_vehicle_damage_pack(struct h2vd_definition const *definition, unsigned char *out, long size)
+{
+	unsigned char const *in = (unsigned char const *)definition;
+	long length = (long)sizeof(*definition), i = 0, n = H2VD_PACKED_HEADER;
+	unsigned long header[3] = { H2VD_PACKED_MAGIC, H2VD_PACKED_VERSION, (unsigned long)sizeof(*definition) };
+
+	if (size < H2VD_PACKED_HEADER)
+		return 0;
+	memcpy(out, header, H2VD_PACKED_HEADER);
+	while (i < length)
+	{
+		if (n + 2 > size)
+			return 0;
+		if (in[i])
+			out[n++] = in[i++];
+		else
+		{
+			long run = 0;
+
+			while (i < length && !in[i] && run < 255)
+			{
+				i++;
+				run++;
+			}
+			out[n++] = 0;
+			out[n++] = (unsigned char)run;
+		}
+	}
+	/* (two zeros after it - a string list's string has its last two bytes
+	made its end as the level is read -, then whole words) */
+	while ((n & 3) || out[n - 1] || out[n - 2])
+	{
+		if (n >= size)
+			return 0;
+		out[n++] = 0;
+	}
+	return n;
+}
+
+/* a packed definition read back (h2_vehicle_damage_pack's), checked as
+anything read from a file is: its sizes, its counts within their room, its
+names' indices within its names, its text ended. FALSE: not one */
+static boolean h2vd_unpack(unsigned char const *in, long size, struct h2vd_definition *d)
+{
+#define H2VD_UNPACK_FAIL(n) do { if (getenv("HALO_H2_DEBUG")) platform_log("h2 vehicle damage: a packed definition not one (%d)", n); return FALSE; } while (0)
+	unsigned char *out = (unsigned char *)d;
+	long length = (long)sizeof(*d), i = H2VD_PACKED_HEADER, n = 0, s, k, q;
+	unsigned long header[3];
+
+	if (!in || size < H2VD_PACKED_HEADER)
+		H2VD_UNPACK_FAIL(1);
+	memcpy(header, in, H2VD_PACKED_HEADER);
+	if (header[0] != H2VD_PACKED_MAGIC || header[1] != H2VD_PACKED_VERSION || header[2] != (unsigned long)sizeof(*d))
+		H2VD_UNPACK_FAIL(2);
+	while (i < size && n < length)
+	{
+		if (in[i])
+			out[n++] = in[i++];
+		else
+		{
+			long run;
+
+			if (i + 1 >= size || (run = in[i + 1]) == 0 || n + run > length)
+			{
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 vehicle damage: unpack stopped at %ld of %ld (out %ld of %ld): %02x %02x %02x %02x", i, size, n, length,
+						in[i], i + 1 < size ? in[i + 1] : 0, i + 2 < size ? in[i + 2] : 0, i + 3 < size ? in[i + 3] : 0);
+				H2VD_UNPACK_FAIL(3);
+			}
+			memset(out + n, 0, (size_t)run);
+			n += run;
+			i += 2;
+		}
+	}
+	/* (its padding, zeros) */
+	while (n == length && i < size && size - i < 8 && !in[i])
+		i++;
+	if (n != length || i != size)
+		H2VD_UNPACK_FAIL(4);
+#define H2VD_NAME_OK(x) ((x) == NONE || ((x) >= 0 && (x) < d->name_count))
+#define H2VD_TEXT_END(t) ((t)[sizeof(t) - 1] = 0)
+	if (d->section_count < 0 || d->section_count > H2VD_DEFINITION_SECTIONS || d->region_count < 0 || d->region_count > H2VD_DEFINITION_REGIONS ||
+		d->name_count < 0 || d->name_count > H2VD_DEFINITION_NAMES || d->indirect_section >= d->section_count)
+	{
+		H2VD_UNPACK_FAIL(5);
+	}
+	H2VD_TEXT_END(d->vehicle);
+	for (k = 0; k < d->name_count; k++)
+		H2VD_TEXT_END(d->names[k]);
+	for (s = 0; s < d->section_count; s++)
+	{
+		struct h2vd_definition_section *section = &d->sections[s];
+
+		H2VD_TEXT_END(section->name);
+		if (section->response_count < 0 || section->response_count > H2VD_DEFINITION_RESPONSES)
+			H2VD_UNPACK_FAIL(6);
+		for (k = 0; k < section->response_count; k++)
+		{
+			struct h2vd_definition_response *response = &section->responses[k];
+
+			H2VD_TEXT_END(response->region);
+			H2VD_TEXT_END(response->eject);
+			H2VD_TEXT_END(response->effect_marker);
+			if (!H2VD_NAME_OK(response->effect) || !H2VD_NAME_OK(response->damage_effect) || !H2VD_NAME_OK(response->delay_effect) ||
+				response->state < 0 || response->state >= H2VD_STATES || !(response->delay >= 0.0f && response->delay < 600.0f))
+			{
+				H2VD_UNPACK_FAIL(7);
+			}
+			for (q = 0; q < H2VD_DEFINITION_DEBRIS; q++)
+			{
+				H2VD_TEXT_END(response->debris[q].marker);
+				if (!H2VD_NAME_OK(response->debris[q].name))
+					H2VD_UNPACK_FAIL(8);
+			}
+		}
+	}
+	for (k = 0; k < d->region_count; k++)
+	{
+		H2VD_TEXT_END(d->regions[k].name);
+		for (q = 0; q < H2VD_STATES; q++)
+		{
+			H2VD_TEXT_END(d->regions[k].permutations[q]);
+			H2VD_TEXT_END(d->regions[k].looping_markers[q]);
+			if (!H2VD_NAME_OK(d->regions[k].looping_effects[q]))
+				H2VD_UNPACK_FAIL(9);
+		}
+	}
+#undef H2VD_NAME_OK
+#undef H2VD_TEXT_END
+#undef H2VD_UNPACK_FAIL
+	return TRUE;
+}
+
+/* (h2vd_slot) the vehicle's definition from its level's tags, kept with
+the builder's; NONE none */
+static short h2vd_definition_from_level(long definition_index)
+{
+	char name[256];
+	long list;
+	struct string_list *strings;
+	struct string_list_entry *entry;
+	struct h2vd_definition *d;
+	short made = NONE;
+
+	snprintf(name, sizeof(name), "%s physics", tag_get_name(definition_index));
+	if ((list = tag_loaded('str#', name)) == NONE || !(strings = (struct string_list *)tag_get('str#', list)) || strings->strings.count < 2)
+		return NONE;
+	entry = TAG_BLOCK_GET_ELEMENT(&strings->strings, 1, struct string_list_entry);
+	if (!(d = calloc(1, sizeof(*d))))
+		return NONE;
+	if (h2vd_unpack((unsigned char const *)entry->string.address, entry->string.size, d) && !strcmp(d->vehicle, tag_get_name(definition_index)) &&
+		h2vd_definition_count < H2VD_MAXIMUM_DEFINITIONS)
+	{
+		made = (short)h2vd_definition_count;
+		h2vd_definitions[h2vd_definition_count++] = d;
+		platform_log("h2 vehicle damage: %s: its damage Halo 2's, from the level (%d sections)", d->vehicle, (int)d->section_count);
+		return made;
+	}
+	platform_log("h2 vehicle damage: %s: its level's damage not read (%ld bytes)", tag_get_name(definition_index), (long)entry->string.size);
+	free(d);
+	return NONE;
 }
 
 void h2_vehicle_damage_define(struct h2vd_definition const *definition)

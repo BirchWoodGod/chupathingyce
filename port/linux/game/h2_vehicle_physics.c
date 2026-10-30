@@ -253,7 +253,8 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 	{
 		struct string_list *strings = (struct string_list *)tag_get('str#', list);
 
-		if (strings->strings.count == 1)
+		/* (its first string; a second is its damage definition, h2_vehicle_damage.c) */
+		if (strings->strings.count >= 1)
 		{
 			struct string_list_entry *entry = TAG_BLOCK_GET_ELEMENT(&strings->strings, 0, struct string_list_entry);
 			struct h2vp_definition const *candidate = (struct h2vp_definition const *)entry->string.address;
