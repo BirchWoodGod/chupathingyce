@@ -1777,7 +1777,7 @@ static int biped_trace_jump(void)
 	static int trace = -1;
 
 	if (trace < 0)
-		trace = getenv("HALO_TRACE_JUMP") != NULL;
+		trace = getenv("HALO_TRACE_JUMP") ? MAX(1, atoi(getenv("HALO_TRACE_JUMP"))) : 0;
 	return trace;
 }
 #endif
@@ -4163,6 +4163,21 @@ static void biped_update_physics(
 	}
 
 	SET_FLAG(physics->out_flags, _biped_physics_out_splatter_bit, collision_count >= 16);
+#ifdef HALO_LINUX
+	/* port, debug: HALO_TRACE_JUMP=2 logs a player's pill move each tick */
+	if (biped_trace_jump() >= 2 && object_get(physics->biped_index)->object.owner_player_index != NONE)
+	{
+		short c;
+
+		platform_log("pill trace: in %x v %.4f %.4f %.4f move %.4f %.4f %.4f at %.3f %.3f %.3f -> %.3f %.3f %.3f clipped %.4f %.4f %.4f, %d hits",
+			(unsigned)physics->in_flags, physics->velocity.i, physics->velocity.j, physics->velocity.k, velocity.i, velocity.j, velocity.k,
+			position.x, position.y, position.z, clipped_position.x, clipped_position.y, clipped_position.z,
+			clipped_velocity.i, clipped_velocity.j, clipped_velocity.k, (int)collision_count);
+		for (c = 0; c < collision_count && c < 4; c++)
+			platform_log("pill trace:   hit %d n %.2f %.2f %.2f d %.3f surface %ld object %lx flags %x", (int)c, collisions[c].plane.n.i, collisions[c].plane.n.j,
+				collisions[c].plane.n.k, collisions[c].plane.d, collisions[c].surface_index, (unsigned long)collisions[c].object_index, (unsigned)collisions[c].flags);
+	}
+#endif
 	physics->stick_surface_index = NONE;
 	if (!collision_count && physics->existing_support_surface_index != NONE)
 	{
