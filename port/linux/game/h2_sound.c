@@ -33,7 +33,9 @@ scenery of the scenario (Halo 2's sound_scenery placements, each a looping
 sound or a sound whose "details" are played at random times) is played here,
 at its place, as positioned impulse sounds that start again as the last one
 ends (a looping sound has no object in this port to be attached to), and the
-machines' loops (the fan's blades, the wheels) at the machines' places; the
+machines' loops (the fan's blades, the wheels) at the machines' places, and
+on a multiplayer level a named machine's attached looping sounds on the
+machine itself while it exists (Terminal's trains' passing sound); the
 level's ambience bed (the Zanzibar sound) is played unspatialized.
 
 Everything this file keeps comes in one block of the Custom Edition memory,
@@ -80,6 +82,8 @@ tag of the level (name, class, permutations, rate) and each row's outcome.
 #include "hs/hs_scenario_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "game/players.h"
+#include "objects/objects.h"
+#include "sound/sound_manager.h"
 #include "camera/observer.h"
 #include "h2_sound.h"
 #include "h2_gestalt.h"
@@ -462,6 +466,12 @@ struct emitter
 	/* the ambience bed: 1 heard outside, 2 inside */
 	int bed_side;
 	double next_time;
+	/* (a named machine's loop, emitter_plan's) its object name's index + 1,
+	the object it plays on now and its sound (NONE: none), its gain */
+	short follow_name;
+	long object_index;
+	long sound_index;
+	real scale;
 };
 
 /* ---------- globals */
@@ -1122,6 +1132,11 @@ struct emitter_plan
 	real period_maximum;
 	/* the ambience bed: 1 heard outside, 2 inside */
 	int bed_side;
+	/* (a named machine's attached loop) its Halo 2 object name's index + 1:
+	played on that object while it exists, not at a place; 0 none */
+	short follow_name;
+	/* (that) the track's gain, as a scale */
+	real scale;
 };
 
 /* the tags of `group` a tag refers to (references are a group and a handle, found by scanning its bytes) */
@@ -1345,6 +1360,58 @@ static long emitter_plans_read(struct h2_cache const *cache, struct emitter_plan
 				object = h2_cache_reference(cache, machine_palette + 0x28UL * (unsigned long)palette_index);
 				if (object == NONE)
 					continue;
+				/* (a named machine's attached looping sounds that no function
+				scales - Terminal's trains' passing sound, on the train the
+				script makes and destroys: Halo 2 plays an object's attachments
+				while it exists. Its tracks' loops, each with the track's gain;
+				played on the object, h2_sounds_update. A multiplayer level's
+				alone - its netgame flags -: the campaign's machines are left
+				as they were) */
+				{
+					short name_index = (short)(p[2] | p[3] << 8);
+					struct h2_cache_tag t;
+					long attachment_count = 0, a, netgame_flags = 0;
+					unsigned long attachments, flags;
+
+					if (name_index >= 0 && h2_cache_block(cache, scenario.address + 0x118, 0x20, &netgame_flags, &flags) &&
+						netgame_flags > 0 && h2_cache_tag_get(cache, object, &t) &&
+						h2_cache_block(cache, t.address + 0x94, 0x18, &attachment_count, &attachments))
+					{
+						for (a = 0; a < attachment_count && count < maximum; a++)
+						{
+							unsigned long q = attachments + 0x18UL * (unsigned long)a;
+							long lsnd = h2_cache_reference(cache, q), tracks;
+							struct h2_cache_tag l;
+							unsigned long track;
+
+							if (lsnd == NONE || !h2_cache_tag_get(cache, lsnd, &l) || l.group_tag != 'lsnd' ||
+								h2_cache_read32(cache, q + 0xC) || h2_cache_read32(cache, q + 0x10) || h2_cache_read32(cache, q + 0x14) ||
+								!h2_cache_block(cache, l.address + 0x24, 0x58, &tracks, &track))
+							{
+								continue;
+							}
+							for (; tracks > 0 && count < maximum; tracks--, track += 0x58)
+							{
+								long loop = h2_cache_reference(cache, track + 0x1C);
+								char const *name = loop != NONE ? h2_cache_tag_name(cache, loop) : "";
+								union { unsigned long bits; float value; } gain;
+
+								if (strncmp(name, "sound\\", 6))
+									continue;
+								gain.bits = h2_cache_read32(cache, track + 8);
+								snprintf(plans[count].name, sizeof(plans[count].name), "%s", name + 6);
+								memcpy(&plans[count].position, p + 8, 12);
+								plans[count].loop = TRUE;
+								plans[count].bed_side = 0;
+								plans[count].unspatialized = FALSE;
+								plans[count].period_minimum = plans[count].period_maximum = 0;
+								plans[count].follow_name = (short)(name_index + 1);
+								plans[count].scale = (real)pow(10.0, (double)gain.value / 20.0);
+								count++;
+							}
+						}
+					}
+				}
 				for (m = 0; machine_loops[m].machine; m++)
 				{
 					if (strstr(h2_cache_tag_name(cache, object), machine_loops[m].machine))
@@ -2695,6 +2762,9 @@ void h2_sounds_map_loaded(
 					e->period_maximum = plans[p].period_maximum;
 					/* (spread: the scenery does not all start at once) */
 					e->next_time = random_unit() * (e->loop ? 0.5 : (double)e->period_minimum);
+					e->follow_name = plans[p].follow_name;
+					e->object_index = e->sound_index = NONE;
+					e->scale = plans[p].scale;
 					break;
 				}
 			}
@@ -2967,6 +3037,38 @@ static double permutation_seconds(struct sound_definition const *d, long k)
 
 /* one of a vessel's permutations started: at a place, or unspatialized; the
 seconds it lasts, 0 if it could not be heard (too far) */
+/* a vessel's sound played on an object (at its origin) at a gain: its
+length in seconds, 0 when not played; its sound index */
+static double object_fire(long tag_index, long object_index, real scale, long *sound_index)
+{
+	struct sound_definition *d;
+	struct sound_pitch_range *range;
+	real_point3d origin = { 0.0f, 0.0f, 0.0f };
+	real_vector3d forward = { 1.0f, 0.0f, 0.0f };
+	long k;
+
+	*sound_index = NONE;
+	if (tag_index == NONE)
+		return 0.0;
+	d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index);
+	if (d->pitch_ranges.count < 1)
+		return 0.0;
+	range = TAG_BLOCK_GET_ELEMENT(&d->pitch_ranges, 0, struct sound_pitch_range);
+	if (range->permutations.count < 1)
+		return 0.0;
+	k = (long)(random_unit() * (double)range->permutations.count);
+	if (k >= range->permutations.count)
+		k = range->permutations.count - 1;
+	range->forced_permutation_index = (short)k;
+	*sound_index = object_impulse_sound_new(object_index, tag_index, 0, &origin, &forward, scale);
+	if (*sound_index == NONE)
+	{
+		range->forced_permutation_index = NONE;
+		return 0.0;
+	}
+	return permutation_seconds(d, k);
+}
+
 static double vessel_fire(long tag_index, real_point3d const *position, boolean unspatialized)
 {
 	struct sound_definition *d;
@@ -3090,6 +3192,31 @@ void h2_sounds_update(
 		struct emitter *e = &h2_sound_globals.emitters[i];
 		double length;
 
+		/* (a named machine's loop: on its object while it exists, from the
+		tick it is made; stopped as it goes) */
+		if (e->follow_name)
+		{
+			long object_index = object_index_from_name_index((short)(e->follow_name - 1));
+
+			if (object_index != e->object_index)
+			{
+				if (e->sound_index != NONE)
+					sound_stop_impulse(e->sound_index);
+				e->sound_index = NONE;
+				e->object_index = object_index;
+				e->next_time = h2_sound_globals.time;
+			}
+			if (object_index == NONE || h2_sound_globals.time < e->next_time)
+				continue;
+			length = object_fire(h2_sound_globals.vessels[e->vessel].tag_index, object_index, e->scale, &e->sound_index);
+			if (setting("HALO_H2_SOUND_DUMP", 0))
+			{
+				platform_log("h2 sound: %s on %08lx (name %d) at %.1f s: %.1f s long, gain %.2f", h2_sound_globals.vessels[e->vessel].name,
+					(unsigned long)object_index, (int)e->follow_name - 1, h2_sound_globals.time, length, e->scale);
+			}
+			e->next_time = h2_sound_globals.time + (length > 0.0 ? length - 0.04 : 0.3);
+			continue;
+		}
 		if (h2_sound_globals.time < e->next_time)
 			continue;
 		/* (the bed has an outside and an inside: the other is not started) */
