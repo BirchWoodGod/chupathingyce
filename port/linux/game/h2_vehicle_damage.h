@@ -66,6 +66,21 @@ enum
 
 /* ---------- structures */
 
+/* a piece of garbage a response's transition effect throws (Halo 2's
+effect part of a crate or garbage object: effect_part_create's 'obje' case,
+unknown_175bd0.cpp 0x17a8a0 - made at its location's marker, facing the
+marker's way, its speed between the part's velocity bounds along the
+marker's forward turned by up to its cone angle, its spin a random axis at
+between its angular velocity bounds, the effect's velocity added) */
+struct h2vd_definition_debris
+{
+	short name;                     /* (names[]: h2\vehicles\debris\<name>; NONE: none) */
+	char marker[24];                /* its location's marker (the effect's "replace" its response's effect marker; empty: its region's middle) */
+	float velocity[2];              /* world units a second */
+	float cone;                     /* radians */
+	float angular_velocity[2];      /* radians a second */
+};
+
 struct h2vd_definition_response
 {
 	short type;                     /* _h2vd_response_... */
@@ -78,7 +93,8 @@ struct h2vd_definition_response
 	short effect;                   /* its transition effect (names[]; NONE none) */
 	short damage_effect;            /* its transition damage effect (names[]; NONE) */
 	short delay_effect;             /* (names[]; NONE) */
-	short debris[H2VD_DEFINITION_DEBRIS];   /* garbage its transition effect throws (names[]: h2\vehicles\debris\<name>; NONE) */
+	struct h2vd_definition_debris debris[H2VD_DEFINITION_DEBRIS];   /* garbage its transition effect throws (name NONE: no more) */
+	char effect_marker[24];         /* the marker its transition effect is made at (Halo 2's effect marker name; empty: its region's middle) */
 	char eject[24];                 /* the seat whose rider it throws out (empty: none) */
 };
 
@@ -96,6 +112,7 @@ struct h2vd_definition_region
 	char name[24];
 	char permutations[H2VD_STATES][24];     /* its base permutation's permutation for each state (empty: none) */
 	short looping_effects[H2VD_STATES];     /* (names[]; NONE) */
+	char looping_markers[H2VD_STATES][24];  /* the marker each plays at (its state's looping effect marker name; empty: the region's middle) */
 };
 
 struct h2vd_definition
@@ -118,6 +135,10 @@ void h2_vehicle_damage_define(struct h2vd_definition const *definition);
 /* (the builder) a vehicle's (its tag's) name in Halo 2's words */
 void h2_vehicle_prompt_name_define(char const *vehicle, char const *name);
 void h2_vehicle_prompt_names_clear(void);
+/* (the builder) a definition packed to be kept in the level (the second
+string of the vehicle's "<name> physics" list): its bytes in out; 0 if
+size is too small */
+long h2_vehicle_damage_pack(struct h2vd_definition const *definition, unsigned char *out, long size);
 /* (the builder) the definitions forgotten: a new level is being made */
 void h2_vehicle_damage_definitions_clear(void);
 

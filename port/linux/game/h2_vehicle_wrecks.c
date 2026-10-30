@@ -209,16 +209,29 @@ static void h2_wrecks_effect(long definition, long object_index)
 	char const *names[1] = { "replace" };
 	real_point3d point = object->object.position;
 	real_vector3d forward = object->object.forward;
+	struct object_marker marker;
 
 	/* (a Ghost's - its torn hull's sparks -: its middle, however it lies) */
 	if (definition == h2_wrecks.h2_ghost_wreck || h2_wrecks_is_ghost(object->definition_index))
 		point = object->object.bounding_sphere_center;
+	/* (Halo 2's: the hull's damaged states' looping effects - perm_minor_hull,
+	perm_medium_hull, looping_engine_smoke - at the model's "engine" marker,
+	the variant's permutation states' looping effect marker name) */
+	else if (object_get_marker_by_name(object_index, "engine", &marker, 1) > 0 && !getenv("HALO_H2_WRECK_FIRE_OLD"))
+	{
+		point = marker.matrix.position;
+		forward = marker.matrix.forward;
+	}
 	else
 	{
 		point.x += 0.55f*forward.i + 0.35f*object->object.up.i;
 		point.y += 0.55f*forward.j + 0.35f*object->object.up.j;
 		point.z += 0.55f*forward.k + 0.35f*object->object.up.k;
 	}
+	if (getenv("HALO_H2_WRECK_TRACE"))
+		platform_log("h2 wrecks: %08lx %s at %.2f %.2f %.2f facing %.2f %.2f %.2f (its origin %.2f %.2f %.2f)", (unsigned long)object_index,
+			tag_get_name(definition), point.x, point.y, point.z, forward.i, forward.j, forward.k,
+			object->object.position.x, object->object.position.y, object->object.position.z);
 	effect_new_unattached_from_markers(definition, object_index, NULL, 1, names, &point, &forward, 1.0f, 1.0f, NULL, NULL, FALSE);
 }
 
@@ -313,13 +326,18 @@ void h2_vehicle_wreck_update(long unit_index)
 	struct object_datum *object = object_try_and_get(unit_index);
 	long now = game_time_get(), slot, i, burning = 0;
 	struct h2_wreck *wreck;
-	boolean ghost;
+	boolean ghost, own_effects;
 	real body;
 
 	if (!object || object->object.type != _object_type_vehicle)
 		return;
 	h2_wrecks_level();
 	if (!h2_wrecks.halo2)
+		return;
+	/* (a wreck being removed - h2_vehicle_wrecks_respawn, its slot given up
+	as it goes -: no new wreck of it. It was taken for a new death, its push
+	and its explosion's effect again where it lay as it vanished) */
+	if (TEST_FLAG(object_header_get(unit_index)->flags, _object_header_being_deleted_bit))
 		return;
 	/* (a level's own vehicle, Halo 2's - not a menu scene's, held still -
 	where it stood as it was first seen) */
@@ -344,6 +362,13 @@ void h2_vehicle_wreck_update(long unit_index)
 	}
 	body = object->object.body_vitality;
 	ghost = h2_wrecks_is_ghost(object->definition_index);
+	/* (Halo 2's effects made: a vehicle neither a Warthog nor a Ghost - the
+	Banshee, the Scorpion, the Wraith, the Spectre - smokes and burns with
+	its own model's damage states' looping effects alone, h2_vehicle_damage.c
+	(the Banshee's perm_hull_destroyed_damage...), never the Warthog's
+	burning engine and wheel smoke, which a dead Banshee wore here) */
+	own_effects = !ghost && h2_wrecks.h2_burn != NONE && !strstr(tag_get_name(object->definition_index), "warthog") &&
+		!getenv("HALO_H2_WRECK_ANY_BURNS");
 	/* (HALO_H2_WRECK_TRACE: a hurt or dead vehicle's motion every 3 ticks) */
 	if (body < 0.5f && getenv("HALO_H2_WRECK_TRACE") && (now % 3) == 0)
 	{
@@ -427,6 +452,8 @@ void h2_vehicle_wreck_update(long unit_index)
 	blows up) */
 	if (body > 0.0f)
 	{
+		if (own_effects)
+			return;
 		if (!ghost && h2_wrecks.h2_burn != NONE && burning < H2_WRECKS_BURNING)
 		{
 			extern long h2_vehicle_damage_state(long vehicle_index, char const *region_name);
@@ -496,6 +523,8 @@ void h2_vehicle_wreck_update(long unit_index)
 				h2_wrecks_debris(object, &metal);
 		}
 	}
+	if (own_effects)
+		return;
 	/* (a dead Ghost: Halo 2's destroyed hull - sparks and smoke at its torn
 	shell - again and again while it burns, then the smoke; never the
 	Warthog's burning engine, which on a Ghost went off over it as a second
