@@ -174,6 +174,7 @@ struct made_shader
 	boolean illum_full;         /* (an illum template - the inset lights: the whole of its base map glowing) */       /* (its glow by the shields: Halo 2's shield_vitality input - colour A, darkened by them) */
 	boolean alpha_tested;       /* (lit alpha blended hair - Tartarus' mane: cut out by its base map's alpha) */
 	boolean skipped;            /* (not drawn) */
+	boolean emblem;             /* (an emblem's overlay: its map clamped, the pass's border address) */
 	/* (Halo 2's transparent and hologram templates - a Jackal's and a
 	Sentinel's shield, Cortana, the holograms, eyes' glow -: an added
 	transparent chicago shader of its first map, two-sided) */
@@ -1444,6 +1445,7 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	{
 		s->transparent = TRUE;
 		s->alpha_blended = TRUE;
+		s->emblem = TRUE;
 		s->base_bitmap = emblem_stand_in(host);
 		s->skipped = s->base_bitmap == NONE;
 		return (short)biped->shader_count++;
@@ -2486,6 +2488,9 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 			if (host->failed(c))
 				return;
 			o = host->at(c, maps);
+			/* (u and v clamped: _shader_transparent_chicago_map_flag_*_clamped_bit) */
+			if (s->emblem)
+				write16(o, (1 << 2) | (1 << 3));
 			writef(o + 0x54, 1.0f);
 			writef(o + 0x58, 1.0f);
 			writef(o + 0xA8, 1.0f);

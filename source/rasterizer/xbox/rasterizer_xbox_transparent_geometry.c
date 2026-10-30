@@ -2893,6 +2893,11 @@ void rasterizer_transparent_geometry_group_draw(
 
 								if (emblem)
 									rasterizer_set_texture_bitmap_data(0, emblem);
+								/* (the map exactly on the part, the pass's: a
+								wrapped map's whole offset of 1 would be off it,
+								clamped as the pass's border) */
+								vsh_constants__texanim[0][3] = 0.0f;
+								vsh_constants__texanim[1][3] = 0.0f;
 							}
 #endif
 							result = IDirect3DDevice8_SetVertexShaderConstant(
