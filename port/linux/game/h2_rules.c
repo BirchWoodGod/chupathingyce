@@ -43,9 +43,22 @@ running over a level h2_level.c built from the player's Halo 2 map).
   King's; the territories a player's side holds weigh on his spawn
   ("controlled territory").
 
+- Teleporters (upstream teleporters.cpp): one per key 0..15, the key's
+  first entrance and first exit; each tick the nearest player within half
+  a unit of an entrance, riding nothing (a vehicle's rider is not sent),
+  goes to the exit turned by the markers' angles, unless he has come
+  through one and not left every entrance since; then the teleporter
+  rests the multiplayer globals' recharge time (MCC's: 0 s). A filled
+  exit (the pill test at the exit, the unit itself left out) holds him,
+  with the HUD's blocked message every 4 s; no telefrag, no screen flash
+  (Halo 2's "teleporter used" event is its sound alone, to that player).
+  This engine's "left the source" latch, telefrag and flash stay the CE
+  maps'.
+
 HALO_H2_SPAWN_LOG=1 logs each spawn's weighing; HALO_H2_ITEM_LOG=1 each
 item's and vehicle's respawn; HALO_H2_RESPAWN_ON_EMPTY=seconds (tests) the
-vehicles' respawn-on-empty time in place of the map's.
+vehicles' respawn-on-empty time in place of the map's;
+HALO_H2_TELEPORTER_LOG=1 each teleporter's sends and blocked exits.
 */
 
 #include "cseries.h"
@@ -69,6 +82,10 @@ vehicles' respawn-on-empty time in place of the map's.
 #include "units/units.h"
 #include "h2_rules.h"
 #include "h2_territories.h"
+#include "interface/hud_messaging.h"
+#include "physics/collision_features.h"
+#include "units/bipeds.h"
+#include "game/player_control.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -107,6 +124,11 @@ enum
 	H2_RULES_VEHICLES = 32,
 	H2_RULES_PLAYERS = 16,
 	H2_RULES_INFLUENCES = 0x80,
+	/* (Halo 2's teleporter keys, 0..15: teleporters_initialize) */
+	H2_RULES_TELEPORTERS = 16,
+	/* (game_engine.c's _multiplayer_sound_teleporter_activate, which
+	h2_sound.c plays as Halo 2's teleporter_activate) */
+	H2_RULES_TELEPORTER_SOUND = 0x1B,
 
 	/* the influence types (mulg runtime 0x180 + 0x1C each) */
 	_influence_enemy = 0,
@@ -201,6 +223,11 @@ static struct
 	real vehicle_minimum_speed, vehicle_weight, vehicle_radius, vehicle_lead;
 	real vehicle_nearby_distance;
 	short default_fragmentation, default_plasma;
+	/* the teleporters' (mulg runtime constants: "teleporter recharge
+	time" @4, "blocked teleporter string" @0xF8, its text in the HUD's
+	messages, ui\hud\hud_messages) */
+	real teleporter_recharge_seconds;
+	wchar_t teleporter_blocked_text[128];
 	long respawn_zone_count, initial_zone_count;
 	struct h2_zone respawn_zones[H2_RULES_ZONES];
 	struct h2_zone initial_zones[H2_RULES_ZONES];
@@ -215,6 +242,14 @@ static struct
 	struct h2_vehicle_state vehicles[H2_RULES_VEHICLES];
 	boolean spawned[H2_RULES_PLAYERS];
 	boolean died[H2_RULES_PLAYERS];
+	/* the teleporters' (one per key, Halo 2's 16): resting ticks left
+	after one was used, the blocked message's ticks left; each player's
+	near an entrance this tick, and gone through and not off every
+	entrance since */
+	long teleporter_recharge_ticks[H2_RULES_TELEPORTERS];
+	long teleporter_blocked_ticks[H2_RULES_TELEPORTERS];
+	boolean near_entrance[H2_RULES_PLAYERS];
+	boolean teleported[H2_RULES_PLAYERS];
 	real_point3d death_position[H2_RULES_PLAYERS];
 	long spawn_logs;
 } h2_rules;
@@ -246,6 +281,46 @@ static short h2_rules_short(struct h2_cache *cache, unsigned long address)
 	unsigned char const *p = h2_cache_at(cache, address, 2);
 
 	return p ? (short)((unsigned short)p[0] | ((unsigned short)p[1] << 8)) : 0;
+}
+
+/* the text of the HUD's message with the string id (ui\hud\hud_messages,
+the HUD globals' strings - where the multiplayer globals' blocked
+teleporter string is), English, into the teleporters' blocked text; left
+as it is when the cache has no such message */
+static void h2_rules_blocked_text(struct h2_cache *cache, unsigned long string_id)
+{
+	long unic = h2_cache_tag_find(cache, 'unic', "ui\\hud\\hud_messages");
+	struct h2_cache_tag list;
+	unsigned char const *p;
+	long first, count, q;
+
+	if (unic == NONE || !h2_cache_tag_get(cache, unic, &list) || (p = h2_cache_at(cache, list.address + 0x10, 4)) == NULL)
+		return;
+	first = p[0] | p[1] << 8;
+	count = p[2] | p[3] << 8;
+	for (q = 0; q < count; q++)
+	{
+		unsigned long id = 0;
+		char words[128];
+		unsigned char const *in;
+		long length = 0;
+
+		if (!h2_cache_localized_string(cache, 0, first + q, &id, words, sizeof(words)) || id != string_id)
+			continue;
+		/* (UTF-8 to the game's 16-bit characters) */
+		for (in = (unsigned char const *)words; *in && length < (long)NUMBEROF(h2_rules.teleporter_blocked_text) - 1; in++)
+		{
+			unsigned long c = *in;
+
+			if (c >= 0xE0 && in[1] && in[2])
+				c = (c & 0x0F) << 12 | (in[1] & 0x3F) << 6 | (in[2] & 0x3F), in += 2;
+			else if (c >= 0xC0 && in[1])
+				c = (c & 0x1F) << 6 | (in[1] & 0x3F), in++;
+			h2_rules.teleporter_blocked_text[length++] = (wchar_t)c;
+		}
+		h2_rules.teleporter_blocked_text[length] = 0;
+		return;
+	}
 }
 
 /* the multiplayer globals' spawn influences, constants and default
@@ -286,6 +361,9 @@ static boolean h2_rules_read_globals(struct h2_cache *cache)
 		h2_rules.vehicle_radius = h2_rules_real(cache, constants + 0x20);
 		h2_rules.vehicle_lead = h2_rules_real(cache, constants + 0x24);
 		h2_rules.vehicle_nearby_distance = h2_rules_real(cache, constants + 0x28);
+		h2_rules.teleporter_recharge_seconds = h2_rules_real(cache, constants + 0x04);
+		if (h2_cache_at(cache, constants + 0xF8, 4))
+			h2_rules_blocked_text(cache, (unsigned long)h2_rules_long(cache, constants + 0xF8));
 	}
 	return TRUE;
 }
@@ -471,6 +549,10 @@ static void h2_rules_game_check(void)
 	memset(h2_rules.items, 0, sizeof(h2_rules.items));
 	memset(h2_rules.spawned, 0, sizeof(h2_rules.spawned));
 	memset(h2_rules.died, 0, sizeof(h2_rules.died));
+	memset(h2_rules.teleporter_recharge_ticks, 0, sizeof(h2_rules.teleporter_recharge_ticks));
+	memset(h2_rules.teleporter_blocked_ticks, 0, sizeof(h2_rules.teleporter_blocked_ticks));
+	memset(h2_rules.near_entrance, 0, sizeof(h2_rules.near_entrance));
+	memset(h2_rules.teleported, 0, sizeof(h2_rules.teleported));
 }
 
 /* (each tick) where each player died, while he is dead */
@@ -1036,6 +1118,8 @@ void h2_rules_map_loaded(
 	h2_rules.grenade_weight = h2_rules.vehicle_weight = 0.0f;
 	h2_rules.vehicle_nearby_distance = 4.0f;
 	h2_rules.default_fragmentation = h2_rules.default_plasma = 0;
+	h2_rules.teleporter_recharge_seconds = 0.0f;
+	h2_rules.teleporter_blocked_text[0] = 0;
 	globals = h2_rules_read_globals(cache);
 	if (!globals && strcmp(map_name, "shared"))
 	{
@@ -1064,6 +1148,16 @@ void h2_rules_map_loaded(
 		h2_rules.upper_height, h2_rules.lower_height, h2_rules.random_bias, h2_rules.grenade_weight, h2_rules.grenade_inner,
 		h2_rules.grenade_outer, h2_rules.vehicle_weight, h2_rules.respawn_zone_count, h2_rules.initial_zone_count,
 		h2_rules.default_fragmentation, h2_rules.default_plasma);
+	{
+		char text[128];
+		long c;
+
+		for (c = 0; c < (long)sizeof(text) - 1 && h2_rules.teleporter_blocked_text[c]; c++)
+			text[c] = h2_rules.teleporter_blocked_text[c] < 0x80 ? (char)h2_rules.teleporter_blocked_text[c] : '?';
+		text[c] = 0;
+		platform_log("h2 rules: %s: teleporters rest %.2f s after use; blocked message \"%s\"", map_name,
+			h2_rules.teleporter_recharge_seconds, text);
+	}
 	for (k = 0; k < NUMBER_OF_INFLUENCE_TYPES; k++)
 	{
 		if (getenv("HALO_H2_SPAWN_LOG"))
@@ -1169,6 +1263,188 @@ boolean h2_rules_update_items(
 	if (h2_rules.started)
 		h2_vehicles_update();
 	h2_rules.started = TRUE;
+	return TRUE;
+}
+
+/* a player's unit where Halo 2's teleporters see it: its place in the
+world, and FALSE when it rides in or on another object (in a vehicle's
+seat), which no teleporter sends */
+static boolean h2_teleporter_unit(struct player_datum const *player, real_point3d *position)
+{
+	struct object_datum *unit = player->unit_index != NONE ? object_try_and_get(player->unit_index) : NULL;
+
+	if (!unit || unit->object.parent_object_index != NONE)
+		return FALSE;
+	object_get_origin(player->unit_index, position);
+	return TRUE;
+}
+
+/* (Halo 2's teleporter_exit_blocked) whether something fills the exit
+where the player's unit would stand: the features about the unit's pill
+there (a sphere half its height and its radius above the exit), the
+structure and the objects but the unit itself, holding the point its
+radius above the exit */
+static boolean h2_teleporter_exit_blocked(struct player_datum const *player, real_point3d const *exit)
+{
+	struct collision_feature_list features;
+	struct collision_plane result;
+	real_point3d base, center, point;
+	real height, radius, extent;
+
+	biped_get_physics_pill(player->unit_index, &base, &height, &radius);
+	extent = height * 0.5f + radius;
+	center = point = *exit;
+	center.z += extent;
+	point.z += radius;
+	return collision_get_features_in_sphere(0x200380, &center, extent, height, radius, player->unit_index, &features) &&
+		collision_features_test_point(&features, &point, &result);
+}
+
+boolean h2_rules_update_teleporters(
+	void)
+{
+	struct scenario *scenario = global_scenario_get();
+	struct data_iterator iterator;
+	struct player_datum *player;
+	long entrances[H2_RULES_TELEPORTERS], exits[H2_RULES_TELEPORTERS];
+	long key, k;
+
+	if (!h2_rules_level() || !game_engine_running() || !scenario)
+		return FALSE;
+	h2_rules_game_check();
+	/* (Halo 2's teleporters_initialize: each key's first entrance and
+	first exit, which the level builder wrote as the netgame flags'
+	teleporter sources and targets, the key their team index) */
+	for (key = 0; key < H2_RULES_TELEPORTERS; key++)
+		entrances[key] = exits[key] = NONE;
+	for (k = 0; k < scenario->netgame_flags.count; k++)
+	{
+		struct scenario_netgame_flag const *flag = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, k, struct scenario_netgame_flag);
+
+		key = flag->team_index;
+		if (key < 0 || key >= H2_RULES_TELEPORTERS)
+			continue;
+		if (flag->type == _netgame_flag_teleporter_source && entrances[key] == NONE)
+			entrances[key] = k;
+		else if (flag->type == _netgame_flag_teleporter_target && exits[key] == NONE)
+			exits[key] = k;
+	}
+	/* (teleporters_update: who stands near an entrance that is not
+	resting; whoever stands near none may be sent again) */
+	memset(h2_rules.near_entrance, 0, sizeof(h2_rules.near_entrance));
+	for (key = 0; key < H2_RULES_TELEPORTERS; key++)
+	{
+		struct scenario_netgame_flag const *entrance;
+
+		if (entrances[key] == NONE || exits[key] == NONE || h2_rules.teleporter_recharge_ticks[key] > 0)
+			continue;
+		entrance = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, entrances[key], struct scenario_netgame_flag);
+		data_iterator_new(&iterator, player_data);
+		while ((player = data_iterator_next(&iterator)) != NULL)
+		{
+			long index = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+			real_point3d position;
+
+			if (index >= 0 && index < H2_RULES_PLAYERS && h2_teleporter_unit(player, &position) &&
+				distance_squared(&position, &entrance->position) < 0.25f)
+			{
+				h2_rules.near_entrance[index] = TRUE;
+			}
+		}
+	}
+	for (k = 0; k < H2_RULES_PLAYERS; k++)
+	{
+		if (!h2_rules.near_entrance[k])
+			h2_rules.teleported[k] = FALSE;
+	}
+	/* (teleporter_update, each in turn: the nearest player within half a
+	unit of a teleporter that is not resting goes to its exit, unless he
+	has just come through one, or something fills the exit - then he is
+	told so every 4 seconds. No telefrag: Halo 2 has none, the player
+	waits) */
+	for (key = 0; key < H2_RULES_TELEPORTERS; key++)
+	{
+		struct scenario_netgame_flag const *entrance, *exit;
+		long closest = NONE;
+		real closest_distance = 0.25f;
+
+		if (entrances[key] == NONE || exits[key] == NONE)
+			continue;
+		if (h2_rules.teleporter_recharge_ticks[key] > 0)
+		{
+			h2_rules.teleporter_recharge_ticks[key]--;
+			continue;
+		}
+		entrance = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, entrances[key], struct scenario_netgame_flag);
+		exit = TAG_BLOCK_GET_ELEMENT(&scenario->netgame_flags, exits[key], struct scenario_netgame_flag);
+		data_iterator_new(&iterator, player_data);
+		while ((player = data_iterator_next(&iterator)) != NULL)
+		{
+			real_point3d position;
+			real distance;
+
+			if (!h2_teleporter_unit(player, &position))
+				continue;
+			distance = distance_squared(&position, &entrance->position);
+			if (distance < closest_distance)
+			{
+				closest = iterator.datum_index;
+				closest_distance = distance;
+			}
+		}
+		if (closest != NONE)
+		{
+			long index = DATUM_INDEX_TO_ABSOLUTE_INDEX(closest);
+
+			player = player_get(closest);
+			if (index >= 0 && index < H2_RULES_PLAYERS && !h2_rules.teleported[index])
+			{
+				if (!h2_teleporter_exit_blocked(player, &exit->position))
+				{
+					struct object_datum *unit = object_get(player->unit_index);
+					real_vector3d forward = unit->object.forward;
+					real angle = arctangent(forward.j, forward.i) + exit->facing - entrance->facing;
+
+					h2_rules.teleported[index] = TRUE;
+					/* (the "teleporter used" event: its sound to the player sent) */
+					if (player->local_player_index != NONE)
+						game_engine_play_multiplayer_sound(H2_RULES_TELEPORTER_SOUND);
+					forward.i = cosine(angle);
+					forward.j = sine(angle);
+					forward.k = 0.0f;
+					normalize3d(&forward);
+					object_set_position(player->unit_index, &exit->position, &forward, NULL);
+					if (player->local_player_index != NONE)
+						player_control_set_facing(player->local_player_index, &forward);
+					h2_rules.teleporter_recharge_ticks[key] = (long)floorf(h2_rules.teleporter_recharge_seconds * TICKS_PER_SECOND + 0.5f);
+					if (getenv("HALO_H2_TELEPORTER_LOG"))
+					{
+						platform_log("h2 teleporter %ld: player %ld sent from %.2f %.2f %.2f to %.2f %.2f %.2f (rests %ld ticks)", key,
+							index, entrance->position.x, entrance->position.y, entrance->position.z, exit->position.x,
+							exit->position.y, exit->position.z, h2_rules.teleporter_recharge_ticks[key]);
+					}
+				}
+				else
+				{
+					if (h2_rules.teleporter_blocked_ticks[key] > 0)
+						h2_rules.teleporter_blocked_ticks[key]--;
+					else
+					{
+						h2_rules.teleporter_blocked_ticks[key] = TICKS_PER_SECOND * 4;
+						if (player->local_player_index != NONE && h2_rules.teleporter_blocked_text[0])
+							hud_print_message(player->local_player_index, h2_rules.teleporter_blocked_text);
+						if (getenv("HALO_H2_TELEPORTER_LOG"))
+						{
+							platform_log("h2 teleporter %ld: player %ld waits, its exit %.2f %.2f %.2f blocked", key, index,
+								exit->position.x, exit->position.y, exit->position.z);
+						}
+					}
+					continue;
+				}
+			}
+		}
+		h2_rules.teleporter_blocked_ticks[key] = 0;
+	}
 	return TRUE;
 }
 

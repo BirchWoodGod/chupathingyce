@@ -4152,12 +4152,22 @@ void game_engine_update(
 
 		{
 			struct data_iterator player_iterator;
+#ifdef HALO_LINUX
+			/* (port: a Halo 2 level's teleporters by Halo 2's rules, all at
+			once - h2_rules.c - in place of this engine's player by player) */
+			extern boolean h2_rules_update_teleporters(void);
+			boolean h2_teleporters = h2_rules_update_teleporters();
+#endif
 
 			data_iterator_new(&player_iterator, player_data);
 			while (data_iterator_next(&player_iterator))
 			{
 				game_engine_update_player_no_shield(player_iterator.datum_index);
 				game_engine_update_player_always_invis(player_iterator.datum_index);
+#ifdef HALO_LINUX
+				/* (port: a Halo 2 level's teleporters, h2_rules.c, above) */
+				if (!h2_teleporters)
+#endif
 				game_engine_update_teleporter(player_iterator.datum_index);
 
 				/* (on a client of the distributed netcode each game type

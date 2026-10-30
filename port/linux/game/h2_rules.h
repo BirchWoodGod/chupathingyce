@@ -29,6 +29,14 @@ boolean h2_rules_spawn_location(long player_index, long *location_index);
 vehicles' respawn by Halo 2's rules: TRUE when done (a Halo 2 level) */
 boolean h2_rules_update_items(void);
 
+/* (game_engine.c game_engine_update) a Halo 2 level's teleporters for
+the tick, by Halo 2's rules (teleporters.cpp): each key's first entrance
+and exit, the nearest player standing within half a unit of an entrance
+and riding nothing sent, a teleporter resting its recharge time after,
+a filled exit holding the player with its message every 4 seconds (no
+telefrag); FALSE when not a Halo 2 level's game (this engine's) */
+boolean h2_rules_update_teleporters(void);
+
 /* (game_engine.c game_engine_postspawn_player_update) the grenades a
 player starts with, before the starting equipment's flags: the
 multiplayer globals' defaults; FALSE when not a Halo 2 level */
