@@ -219,6 +219,8 @@ static boolean system_link_shortcut_open_campaign(
 		ui_widget_load_by_name_or_tag(NULL, campaign, NULL, NONE, main_menu, NONE, NONE);
 }
 
+boolean h2_menu_scene(void);
+
 /* (debug) HALO_SYSTEM_LINK_TEST: the panel's request, once, 3 s into the
 main menu */
 static void system_link_shortcut_test(
@@ -236,7 +238,8 @@ static void system_link_shortcut_test(
 		done = TRUE;
 		return;
 	}
-	if (!main_menu_loaded)
+	/* ("hub": 3 s into Halo 2's main menu too, which is a level) */
+	if (!main_menu_loaded && !(!strcmp(test, "hub") && h2_menu_scene()))
 	{
 		since = 0;
 		return;
@@ -247,6 +250,12 @@ static void system_link_shortcut_test(
 		return;
 	done = TRUE;
 	platform_log("system link: HALO_SYSTEM_LINK_TEST=%s", test);
+	/* ("hub": the panel's Open the game hub, menu_functions.c hub) */
+	if (!strcmp(test, "hub"))
+	{
+		__atomic_store_n(&halo_hub_request, 1, __ATOMIC_RELEASE);
+		return;
+	}
 	if (!strncmp(test, "forge:", 6) || !strncmp(test, "forgenet:", 9))
 	{
 		/* ("forgenet:<map>[:<variant>]": the network Forge game) */

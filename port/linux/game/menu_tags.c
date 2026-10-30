@@ -476,7 +476,7 @@ static char const *const port_game_data_input_names[] =
 	"port online version", "port online custom", "port online switch", "port online lobby",
 	"port host",
 	"port h3 content notice",
-	"port hub",
+	"port hub", "port hub version",
 };
 
 static struct

@@ -295,6 +295,8 @@ static short h2_menu_screen(void)
 	return h2_menu.stack[h2_menu.depth - 1];
 }
 
+static void h2_menu_leave_for_hub(char const *why);
+
 /* ---- the lobby's art (over this engine's lobby, on ui.map: the main
 menu level's bitmaps are not there - its art file's images made textures
 of their own, h2_menu_make.c's t:\h2\mainmenu.h2art) */
@@ -2746,19 +2748,42 @@ static void h2_menu_update(unsigned long now)
 		else if (h2_menu.pause)
 			h2_menu_pause_close("resumed");
 		else
-		{
-			/* (asked for by the hub: the hub again over this engine's
-			main menu, menu_functions.c; by the dev switch: that menu) */
-			platform_log("h2 menu: back: %s", h2_menu.hub ? "the game hub" : "this engine's main menu");
-			h2_menu.leaving = TRUE;
-			if (h2_menu.hub)
-			{
-				h2_menu.hub_return = TRUE;
-				h2_menu.hub = FALSE;
-			}
-			main_goto_main_menu();
-		}
+			h2_menu_leave_for_hub("back");
 	}
+}
+
+/* this menu left (its main menu's B; the settings panel's Open the game
+hub): asked for by the hub, the hub again over this engine's main menu
+(menu_functions.c); by the dev switch, that menu */
+static void h2_menu_leave_for_hub(char const *why)
+{
+	if (h2_menu.leaving)
+		return;
+	platform_log("h2 menu: %s: %s", why, h2_menu.hub ? "the game hub" : "this engine's main menu");
+	h2_menu.leaving = TRUE;
+	if (h2_menu.hub)
+	{
+		h2_menu.hub_return = TRUE;
+		h2_menu.hub = FALSE;
+	}
+	main_goto_main_menu();
+}
+
+void h2_menu_hub_leave(void)
+{
+	if (!h2_menu_scene() || !h2_menu.loaded)
+		return;
+	/* (asked for from the dev switch's menu too: the hub wanted then) */
+	h2_menu.hub = TRUE;
+	/* (a game being started from here: left alone) */
+	if (h2_menu.leaving)
+		return;
+	/* (the screens over the main menu closed with it: the pause stays as
+	it is - a game's) */
+	if (h2_menu.pause)
+		return;
+	h2_menu_sound(_h2_menu_sound_back);
+	h2_menu_leave_for_hub("the settings panel's Open the game hub");
 }
 
 /* ---------- public code */

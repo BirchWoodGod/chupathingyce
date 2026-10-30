@@ -284,6 +284,10 @@ menu at once (h2_menu_main_menu_update); its B then wants the hub again
 void h2_menu_hub_request(void);
 void h2_menu_hub_release(void);
 boolean h2_menu_hub_return_take(void);
+/* (the settings panel's Open the game hub, menu_functions.c) this menu
+left for the hub, as its main menu's B leaves it: this engine's main menu
+with the hub over it */
+void h2_menu_hub_leave(void);
 
 /* (hud.c) the menu drawn over the scene in place of the HUD when the level
 is Halo 2's main menu: TRUE then */

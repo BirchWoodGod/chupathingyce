@@ -532,8 +532,10 @@ enum
 	/* (Menu style Online: HOST SETTINGS' rows) */
 	_input_online_host,
 	_input_h3_content_notice,
-	/* (the game hub's list: its rows shown, the card at the right) */
+	/* (the game hub's list: its rows shown, the card at the right; its
+	version line) */
 	_input_hub,
+	_input_hub_version,
 };
 
 /* what a line of typing is for */
@@ -5914,6 +5916,49 @@ static struct
 
 static char const hub_screen_name[] = "pc\\online\\hub\\screen";
 
+/* (the settings panel's Open the game hub: system_link_shortcut.h) */
+volatile int halo_hub_request;
+
+/* (port hub version: the hub's version line) the collection's name and
+this build's version, "PROJECT ARK 1.2.0" - a PC build's with " (PC)" -;
+the games' own menus keep their own */
+static void hub_version_update(struct widget_instance *widget)
+{
+	text_show(widget, "PROJECT ARK " HALO_VITA_VERSION_SHOWN);
+}
+
+/* (each frame) the settings panel's Open the game hub answered: the hub
+over this engine's main menu (hub.pending), Halo 2's menu left for it (as
+its B does), or - in play, or at a menu that is not the main menu's -
+said and not opened */
+static void hub_request_update(boolean main_menu_up)
+{
+	if (!__atomic_load_n(&halo_hub_request, __ATOMIC_ACQUIRE))
+		return;
+	if (h2_menu_scene())
+	{
+		__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+		platform_log("menus: hub: the settings panel asked for it: Halo 2's menu left for it");
+		h2_menu_hub_leave();
+		return;
+	}
+	if (!main_menu_is_active())
+	{
+		__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+		platform_log("menus: hub: the settings panel asked for it in play: not opened");
+		platform_show_message(T("GAME HUB"), T("Leave the game first: the hub opens over the main menu."));
+		return;
+	}
+	/* (the main menu up, but a message box or the title over it: waited
+	for; a lobby or another screen: that screen stays, the hub opens over
+	it as it opens over the main menu) */
+	if (!main_menu_up)
+		return;
+	__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+	platform_log("menus: hub: the settings panel asked for it: opened");
+	hub.pending = TRUE;
+}
+
 /* the hub's rows, in the list's order; the first four have a badge (the
 card's heading, a frame each), the rest a plain heading */
 static char const *const hub_rows[] =
@@ -5996,6 +6041,15 @@ static void hub_menus_update(void)
 
 	for (index = 0; index < 4 && !active; index++)
 		active = ui_widget_port_active_screen((short)index);
+	{
+		/* (this engine's main menu the screen up - not a message box or the
+		title -, or the hub itself) */
+		char const *name = active && active->definition_tag_index != NONE ? tag_get_name(active->definition_tag_index) : "";
+		boolean at_main = !strcmp(name, "ui\\shell\\main_menu\\main_menu") || !strcmp(name, "pc\\online\\main\\screen") ||
+			!strcmp(name, "pc\\h3\\main\\screen") || !strcmp(name, hub_screen_name);
+
+		hub_request_update(active && main_menu_is_active() && at_main);
+	}
 	if (!active || !main_menu_is_active())
 		return;
 	if (h2_menu_hub_return_take())
@@ -20492,6 +20546,9 @@ void pc_menu_game_data_function_invoke(
 	case _input_hub:
 		if (widget->type == _ui_widget_type_column_list)
 			hub_update(widget);
+		break;
+	case _input_hub_version:
+		hub_version_update(widget);
 		break;
 	case _input_online_custom:
 		if (widget->type == _ui_widget_type_column_list)

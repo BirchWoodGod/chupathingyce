@@ -110,8 +110,9 @@ Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
 	<widget name="online/hub/heading" type="text" left="282" top="172" width="340" height="40" font="online/font_header" color="#FFF0F4F8" string_list="online/hub_items" string_index="4"/>
 	<widget name="online/hub/text" type="text" left="282" top="256" width="340" height="120" font="online/font_small" color="#FFDCE4EE" string_list="online/hub_text" string_index="0"/>
 	<widget name="online/hub/status" type="text" left="282" top="404" width="340" height="14" font="online/font_small" color="#FF8EA2BC" string_list="online/hub_status" string_index="0"/>
+	<!-- (the collection's version, "PROJECT ARK <version>": the games' own menus keep their own) -->
 	<widget name="online/hub/version" type="text" left="18" top="429" width="222" height="14" align="right" font="online/font_small" color="#FF8EA2BC">
-		<data input="port online version"/>
+		<data input="port hub version"/>
 	</widget>
 	<widget name="online/hub/foot" left="16" top="446" width="226" height="26" bitmap="online/footer"/>
 	<widget name="online/hub/rule" left="16" top="446" width="226" height="1" bitmap="online/rule"/>
