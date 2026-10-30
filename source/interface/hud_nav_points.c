@@ -1150,6 +1150,14 @@ void hud_render_nav_points(
 	}
 
 	game_engine_render_nav_points(local_player_index);
+#ifdef HALO_LINUX
+	/* port: a Halo 2 team game's allies' emblems (port/linux/game/h2_hud.c) */
+	{
+		extern void h2_hud_ally_nav_points(short local_player_index);
+
+		h2_hud_ally_nav_points(local_player_index);
+	}
+#endif
 
 	return;
 }

@@ -71,6 +71,7 @@ static long const fuzz_structure_sizes[NUMBER_OF_NETWORK_GAME_MESSAGE_TYPES] =
 	sizeof(message_server_map_download_data), sizeof(message_client_forge), sizeof(message_server_forge),
 	sizeof(message_client_game_rules), sizeof(message_server_game_rules),
 	sizeof(message_client_flame), sizeof(message_server_flame), sizeof(message_client_party),
+	sizeof(message_client_emblem), sizeof(message_server_emblem),
 };
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)

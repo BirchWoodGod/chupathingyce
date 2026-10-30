@@ -26,6 +26,7 @@ the decompilation (halo2-decomp, GPL-3.0-or-later):
 #include "emblem_net.h"
 #include "h2_cache.h"
 #include "h2_level.h"
+#include "player_cosmetics.h"
 #include "bitmaps/bitmaps.h"
 #include "bitmaps/bitmaps_internal.h"
 #include "bitmaps/bitmap_group.h"
@@ -678,6 +679,36 @@ void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem)
 	byte values[7];
 
 	h2_emblem_default(emblem);
+	/* (a profile that has chosen none: the Halo 2 colour nearest its armour's) */
+	if (profile_index != NONE && !player_profile_emblem_get(profile_index, values) && h2_emblem_load())
+	{
+		struct player_profile profile;
+
+		if (player_profile_get(profile_index, &profile))
+		{
+			unsigned long wanted = player_cosmetics_color_rgb(player_cosmetics_profile_color(profile_index, profile.primary_color_index));
+			long best = 0x7FFFFFFF;
+			short k;
+
+			if (player_cosmetics_profile_color(profile_index, profile.primary_color_index) != NONE)
+			{
+				for (k = 0; k < H2_EMBLEM_COLORS; k++)
+				{
+					unsigned long rgb = h2_emblem.header.colors[k];
+					long dr = (long)((rgb >> 16) & 255) - (long)((wanted >> 16) & 255);
+					long dg = (long)((rgb >> 8) & 255) - (long)((wanted >> 8) & 255);
+					long db = (long)(rgb & 255) - (long)(wanted & 255);
+					long distance = dr * dr + dg * dg + db * db;
+
+					if (distance < best)
+					{
+						best = distance;
+						emblem->colors[0] = (uint8_t)k;
+					}
+				}
+			}
+		}
+	}
 	if (profile_index == NONE || !player_profile_emblem_get(profile_index, values))
 		return;
 	{
@@ -764,6 +795,25 @@ boolean h2_emblem_player(long player_index, struct h2_emblem *emblem)
 		return TRUE;
 	}
 	return h2_emblem_network_player(&player->network_player_data, emblem);
+}
+
+boolean h2_emblem_armour_color(long player_index, real_rgb_color *color)
+{
+	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	struct player_datum *player;
+	struct h2_emblem emblem;
+	unsigned long rgb;
+
+	if (!scenario || strncmp(scenario, "h2\\", 3) || !h2_emblem_load() || bots_player_is_bot(player_index) ||
+		!(player = player_get(player_index)) || !h2_emblem_player(player_index, &emblem))
+	{
+		return FALSE;
+	}
+	rgb = h2_emblem.header.colors[emblem.colors[0]];
+	color->red = (real)((rgb >> 16) & 255) / 255.0f;
+	color->green = (real)((rgb >> 8) & 255) / 255.0f;
+	color->blue = (real)(rgb & 255) / 255.0f;
+	return TRUE;
 }
 
 /* ---------- objects */

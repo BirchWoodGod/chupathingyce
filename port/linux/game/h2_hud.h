@@ -24,6 +24,10 @@ enum
 	H2_HUD_WAYPOINT_IMAGES = 3,
 	H2_HUD_MAXIMUM_WAYPOINTS = 16,
 
+	/* (an ally's emblem over its head: emblem_dummy, 64 units, by the scale
+	its scoreboard widgets give it) */
+	H2_HUD_ALLY_EMBLEM_SIZE = 32,
+
 	H2_HUD_WIDGET_BITMAP = 0,
 	H2_HUD_WIDGET_TEXT,
 	/* (a player's emblem on the scoreboard, h2_emblem.h: its special 1 this

@@ -1908,6 +1908,9 @@ long h2_hud_nav_point_tint_get(void)
 	return h2_hud_nav_tint;
 }
 
+/* (h2_hud_ally_nav_points) the ally whose emblem the next nav point is */
+static long h2_hud_nav_emblem_player = NONE;
+
 int h2_hud_nav_point_draw(short local_player_index, short nav_index, short screen_type, real x, real y, real theta,
 	real distance)
 {
@@ -1926,6 +1929,18 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 	h2_hud_load();
 	if (!h2_hud.loaded || !h2_hud.waypoint_count)
 		return FALSE;
+	/* (an ally: Halo 2's HUD globals' "ally" waypoint, waypoint_emblem over
+	emblem_dummy: its emblem, on screen or hidden) */
+	if (h2_hud_nav_emblem_player != NONE)
+	{
+		struct h2_emblem emblem;
+		real half = 0.5f * H2_HUD_ALLY_EMBLEM_SIZE * h2_hud_view_scale(height);
+
+		h2_emblem_player(h2_hud_nav_emblem_player, &emblem);
+		if ((bitmap = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+			h2_hud_quad(bitmap, x - half, y - half, x + half, y + half, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFUL);
+		return TRUE;
+	}
 	/* (a navpoint not of the file's: its first, "default") */
 	if (nav_index < 0 || nav_index >= h2_hud.waypoint_count)
 		nav_index = 0;
@@ -1976,6 +1991,47 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 		platform_log("h2 hud: nav point '%s' %s at %.0f %.0f turned %.2f, %.1f away", waypoint->name,
 			image == 0 ? "on screen" : image == 1 ? "off screen" : "occluded", x, y, theta, distance);
 	return TRUE;
+}
+
+/* (hud_render_nav_points) a team game's living allies' emblems over their
+heads (Halo 2's HUD globals: "ally", shown on screen and occluded, never off
+it); FALSE-free: nothing on another level */
+void h2_hud_ally_nav_points(short local_player_index)
+{
+	long player_index = local_player_get_player_index(local_player_index), unit_index;
+	struct data_iterator iterator;
+	struct player_datum *player, *own;
+	real_point3d head;
+	short nav_index;
+
+	h2_hud_load();
+	if (!h2_hud.loaded || !game_engine_running() || !game_engine_has_teams() || player_index == NONE ||
+		(nav_index = h2_hud_waypoint_index("ally")) == NONE || !(own = player_try_and_get(player_index)))
+	{
+		return;
+	}
+	unit_index = *(volatile long *)&own->unit_index;
+	if (unit_index == NONE || !object_try_and_get_and_verify_type(unit_index, _object_mask_unit))
+		return;
+	unit_get_head_position(unit_index, &head);
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long ally_unit = *(volatile long *)&player->unit_index;
+		real_point3d position;
+
+		if (iterator.datum_index == player_index || player->team_index != own->team_index || ally_unit == NONE ||
+			!object_try_and_get_and_verify_type(ally_unit, _object_mask_unit))
+		{
+			continue;
+		}
+		unit_get_head_position(ally_unit, &position);
+		position.z += 0.2f;
+		h2_hud_nav_emblem_player = iterator.datum_index;
+		custom_render_nav_point(local_player_index, &position, nav_index,
+			hud_get_nav_point_render_type(local_player_index, &head, &position, NONE));
+		h2_hud_nav_emblem_player = NONE;
+	}
 }
 
 int h2_hud_draw(
