@@ -729,6 +729,26 @@ void render_particles(
 						secondary_map_radius = built_particle_count ?
 						total_radius / built_particle_count : 0.0f;
 #ifdef HALO_LINUX
+					/* (port) a Halo 2 particle's sort bias (its system's,
+					h2_particle_styles.h): its group's centroid - what the
+					transparent groups are sorted by - that far along the
+					view, a negative one toward the camera: an explosion's
+					fire (-10) drawn over its own smoke (4, 6) where the
+					groups' centroids alone put either first */
+					if (sprite_data.sprite_count > 0)
+					{
+						real bias = h2_particle_style_sort_bias(definition);
+
+						if (bias != 0.0f)
+						{
+							real_vector3d along;
+
+							matrix4x3_transform_normal(&render.frustum.world_to_view, &render.camera.forward, &along);
+							sprite_data.centroid.x += along.i*bias*(real)sprite_data.sprite_count;
+							sprite_data.centroid.y += along.j*bias*(real)sprite_data.sprite_count;
+							sprite_data.centroid.z += along.k*bias*(real)sprite_data.sprite_count;
+						}
+					}
 					PARTICLES_PROFILE_ADD(2, group_from);
 					particles_profile_counts[2] += (unsigned long)built_particle_count;
 					group_from = PARTICLES_PROFILE_NOW();

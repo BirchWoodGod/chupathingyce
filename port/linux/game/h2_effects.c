@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 33,   /* (33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 34,   /* (34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -397,6 +397,8 @@ struct h2fx_emitter
 	boolean tint_white_pass;    /* (particle_additive_tint: its pass's white stays white, shader flag 14) */
 	boolean distortion;         /* (a distortion particle: the screen behind it offset, shader flag 13 - the desktop's) */
 	float distortion_scale;     /* (its Halo 2 distortion_scale parameter) */
+	long death_h2, collision_h2;    /* (Halo 2's prt3 death and collision effects - effe alone -, NONE) */
+	long death_target, collision_target;    /* (h2fx_particle_effects: their targets' (named) indices, NONE) */
 	/* the effect's entry */
 	short location;
 	short camera_mode;
@@ -1336,6 +1338,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	m->event = event_index;
 	m->prt3 = prt3;
 	m->mesh = NONE;
+	m->death_h2 = m->collision_h2 = m->death_target = m->collision_target = NONE;
 	snprintf(m->name, sizeof(m->name), "%s", tag_short_name(h2_cache_tag_name(cache, prt3)));
 	/* (HALO_H2_SKIP_EMITTERS=name[,name...]: particles so named left out;
 	HALO_H2_ONLY_EMITTERS=name[,name...]: those alone - tests) */
@@ -1397,6 +1400,20 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	if (m->sheet == NONE)
 		return FALSE;
 	prt3_flags = m->mesh != NONE ? 0 : h2_cache_read32(cache, p.address);
+	/* (its collision effect 0x6C and death effect 0x74 - the dirt clumps'
+	shrapnel and puff as they die, the blood's splash as it lands -: the
+	effects alone, h2fx_particle_effects; sounds and material effects not.
+	HALO_H2_NO_PARTICLE_EFFECTS none) */
+	if (m->mesh == NONE && !getenv("HALO_H2_NO_PARTICLE_EFFECTS"))
+	{
+		struct h2_cache_tag et;
+		long death = h2_cache_reference(cache, p.address + 0x74), collision = h2_cache_reference(cache, p.address + 0x6C);
+
+		if (death != NONE && h2_cache_tag_get(cache, death, &et) && et.group_tag == 'effe')
+			m->death_h2 = death;
+		if (collision != NONE && h2_cache_tag_get(cache, collision, &et) && et.group_tag == 'effe')
+			m->collision_h2 = collision;
+	}
 	m->orientation = h2fx_read_short(cache, p.address + 4);
 	if (m->orientation < 0 || m->orientation > 2)
 		m->orientation = 0;
@@ -1703,6 +1720,12 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		m->environment = h2fx_read_short(cache, system + 0xE);
 		m->disposition = h2fx_read_short(cache, system + 0x10);
 		m->camera_mode = h2fx_read_short(cache, system + 0x12);
+		/* (its sort bias, 0x14 - Halo 2's "-10 to 10, nearer and
+		farther": an explosion's fire -10, its smoke 4 and 6 - drawn
+		over its own smoke, not under it; render_particles.c) */
+		m->style.sort_bias = (float)h2fx_read_short(cache, system + 0x14);
+		if (m->style.sort_bias < -100.0f || m->style.sort_bias > 100.0f)
+			m->style.sort_bias = 0.0f;
 		if (m->environment < 0 || m->environment > 3)
 			m->environment = 0;
 		if (m->disposition < 0 || m->disposition > 2)
@@ -1742,12 +1765,12 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	{
 		fprintf(stderr, "h2 effects: %s event %d: %s blend %d orient %d seq %d+%d fps %.1f%s life %.2f-%.2f count %d-%d dist %d "
 			"radius %.3f-%.3f velocity %.2f-%.2f cone %.2f emission %.2f-%.2f tint a%.2f/%.2f rgb %.2f %.2f %.2f / %.2f %.2f %.2f "
-			"attached %d camera %d physics %d direction %.1f %.1f offset %.2f %.2f %.2f\n", h2_cache_tag_name(cache, e->sources[0]), event_index, m->name, m->blend,
+			"attached %d camera %d physics %d direction %.1f %.1f offset %.2f %.2f %.2f sort %.0f\n", h2_cache_tag_name(cache, e->sources[0]), event_index, m->name, m->blend,
 			m->orientation, m->first_sequence, m->sequence_count, m->frames_per_second, m->random_frame ? " random" : "", m->life[0],
 			m->life[1], m->count[0], m->count[1], m->distribution, m->radius[0], m->radius[1], m->velocity[0], m->velocity[1], m->cone,
 			m->emission_radius[0], m->emission_radius[1], m->tint[0][0], m->tint[1][0], m->tint[0][1], m->tint[0][2], m->tint[0][3],
 			m->tint[1][1], m->tint[1][2], m->tint[1][3], m->attached, m->camera_mode, m->physics, m->direction[0] * 57.29578f,
-			m->direction[1] * 57.29578f, m->offset[0], m->offset[1], m->offset[2]);
+			m->direction[1] * 57.29578f, m->offset[0], m->offset[1], m->offset[2], m->style.sort_bias);
 		for (i = 0; i < H2_PARTICLE_STYLE_SAMPLES; i++)
 			fprintf(stderr, "    %ld: scale %.2f alpha %.2f rgb %.2f %.2f %.2f\n", i, m->style.scale[i], m->style.alpha[i],
 				m->style.color[i][0], m->style.color[i][1], m->style.color[i][2]);
@@ -2223,11 +2246,15 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 
 			h2fx_marker_name(cache, h2_cache_read32(cache, locations + 4 * (unsigned long)k), name, sizeof(name));
 			/* (an impact's "forward" - the way the projectile went, into the
-			surface - is this engine's "incident": a decal along it meets
-			the surface; unmatched, a location is the first, "normal",
-			away from it - Halo 2's bullet holes made none) */
+			surface - is this engine's "negative incident" (projectiles.c:
+			its "incident" the way back out, toward the shooter): a decal
+			along it meets the surface; along "incident" its ray (the
+			part's velocity, 0.5 wu) went back out and met nothing - Halo
+			2's bullet holes were never made. Unmatched, a location is the
+			first, "normal", away from it too. HALO_H2_FORWARD_INCIDENT:
+			"incident", as before) */
 			if (!strcmp(name, "forward") && !getenv("HALO_H2_FORWARD_AS_IS"))
-				snprintf(name, sizeof(name), "incident");
+				snprintf(name, sizeof(name), getenv("HALO_H2_FORWARD_INCIDENT") ? "incident" : "negative incident");
 			location_map[k] = h2fx_location(e, name);
 		}
 		if (location_count == 0)
@@ -2890,6 +2917,50 @@ H2_ALIGN static void h2fx_projectile_purposes(struct build *build, long tag, cha
 					h2fx_effect_for(build, effect != NONE ? effect : sweetener, effect != NONE ? sweetener : NONE));
 		}
 	}
+}
+
+/* the particles' death and collision effects (Halo 2's prt3's: the dirt
+clumps' terrain_clumps_death - shrapnel and a puff as each dies -, the
+blood's collision splash): each made, a tag of its own found by name
+(_h2fx_target_named), the particle's death effect (this engine's particle
+'effect', played as it dies: particles.c's particle_die) or collision effect.
+Those the made effects' own particles have, in turn (the list grows as it
+is walked) */
+H2_ALIGN static void h2fx_particle_effects(struct build *build)
+{
+	long i, made = 0;
+
+	for (i = 0; i < h2fx.emitter_count; i++)
+	{
+		long k;
+
+		for (k = 0; k < 2; k++)
+		{
+			long h2 = k ? h2fx.emitters[i].collision_h2 : h2fx.emitters[i].death_h2, n, target = NONE;
+			short effect;
+
+			if (h2 == NONE)
+				continue;
+			/* (made: h2fx.emitters may move) */
+			effect = h2fx_effect_for(build, h2, NONE);
+			if (effect == NONE)
+				continue;
+			h2fx_target_add(_h2fx_target_named, 0, "", 0, effect);
+			for (n = 0; n < h2fx.target_count && target == NONE; n++)
+			{
+				if (h2fx.targets[n].kind == _h2fx_target_named && h2fx.targets[n].effect == effect)
+					target = n;
+			}
+			if (k)
+				h2fx.emitters[i].collision_target = target;
+			else
+				h2fx.emitters[i].death_target = target;
+			if (target != NONE)
+				made++;
+		}
+	}
+	if (made)
+		platform_log("h2 effects: %ld particles' death and collision effects", made);
 }
 
 /* the effects this level's weapons, projectiles and vehicles have of Halo
@@ -3603,6 +3674,7 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 		return;
 	h2fx.enabled = TRUE;
 	h2fx_purposes_gather(build);
+	h2fx_particle_effects(build);
 	h2fx_weather_gather(build);
 	{
 		long bytes = 0, i;
@@ -3784,7 +3856,7 @@ H2_ALIGN static void h2fx_kit_find(struct region *r, unsigned long instances, lo
 
 /* an emitter's particle tag written (its root at root, a copy of the kit's) */
 H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, struct h2fx_emitter const *m, unsigned long bitmap_id,
-	long pixels_across)
+	long pixels_across, long first)
 {
 	struct h2fx_sheet const *sh = &h2fx.sheets[m->sheet];
 	struct h2fx_sprite const *sprite = &sh->sprites[sh->sequences[m->first_sequence].first];
@@ -3795,8 +3867,10 @@ H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, s
 	region_reference(r, root + PART_BITMAP, 'bitm', bitmap_id);
 	region_reference(r, root + PART_PHYSICS, 'pphy', physics != NONE ? tag_id(physics) : 0xFFFFFFFFUL);
 	region_reference(r, root + PART_COLLISION_MATERIAL_EFFECTS, 0, 0xFFFFFFFFUL);
-	region_reference(r, root + PART_COLLISION_EFFECT, 0, 0xFFFFFFFFUL);
-	region_reference(r, root + PART_EFFECT, 0, 0xFFFFFFFFUL);
+	region_reference(r, root + PART_COLLISION_EFFECT, m->collision_target != NONE ? 'effe' : 0,
+		m->collision_target != NONE ? tag_id(first + m->collision_target) : 0xFFFFFFFFUL);
+	region_reference(r, root + PART_EFFECT, m->death_target != NONE ? 'effe' : 0,
+		m->death_target != NONE ? tag_id(first + m->death_target) : 0xFFFFFFFFUL);
 	region_reference(r, root + PART_SHADER_SECONDARY_MAP, 0, 0xFFFFFFFFUL);
 	p = region_at(r, root);
 	write32(p + PART_FLAGS, m->flags);
@@ -4776,7 +4850,7 @@ H2_ALIGN static void h2_effects_write(struct build *build, struct region *r, uns
 
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)(particle_first + i) + 20), r->link + root);
 		h2fx_particle_write(r, root, m, tag_id(bitmap_first + h2fx.sheets[m->sheet].images[0]),
-			(long)build->bitmaps[h2fx.sheets[m->sheet].images[0]].width);
+			(long)build->bitmaps[h2fx.sheets[m->sheet].images[0]].width, first);
 		if (m->mesh != NONE)
 		{
 			unsigned long mesh = h2fx_mesh_write(build->cache, r, m->mesh);
