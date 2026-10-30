@@ -3369,6 +3369,37 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 			}
 			if (autoaim >= 0.0f && autoaim < 1.0f)
 				writef(o + offsetof(struct biped_definition, biped.autoaim_width), autoaim);
+			/* its turning (the moving turning speed at 0x1EC, radians a
+			second; the stationary turning threshold at 0x1F4, the angle
+			past which a standing biped turns its body - this engine keeps
+			its cosine) and its crouch transition time (0x220; this engine
+			keeps its velocity a tick), as the stock values' runtime fields
+			were computed by the kit's tool (bipeds.c reads the runtime
+			ones alone) */
+			{
+				float turning_speed = readf(h + 0x1EC), turning_threshold = readf(h + 0x1F4), crouch_time = readf(h + 0x220);
+
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 bipeds: %s: stock turning %.4f rad/s threshold cos %.4f crouch transition %.3f s (%.4f a tick)",
+						biped->name, d->biped.moving_turning_speed, d->biped.runtime_cosine_stationary_turning_threshold,
+						d->biped.crouch_transition_time, d->biped.runtime_crouch_transition_velocity);
+				if (turning_speed > 0.1f && turning_speed < 100.0f)
+					writef(o + offsetof(struct biped_definition, biped.moving_turning_speed), turning_speed);
+				if (turning_threshold > 0.0f && turning_threshold < 3.1416f)
+				{
+					writef(o + offsetof(struct biped_definition, biped.stationary_turning_threshold), turning_threshold);
+					writef(o + offsetof(struct biped_definition, biped.runtime_cosine_stationary_turning_threshold), (float)cos(turning_threshold));
+				}
+				if (crouch_time > 0.01f && crouch_time < 5.0f)
+				{
+					writef(o + offsetof(struct biped_definition, biped.crouch_transition_time), crouch_time);
+					writef(o + offsetof(struct biped_definition, biped.runtime_crouch_transition_velocity), 1.0f / (crouch_time * 30.0f));
+				}
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 bipeds: %s: now turning %.4f rad/s threshold cos %.4f crouch transition %.3f s (%.4f a tick)",
+						biped->name, d->biped.moving_turning_speed, d->biped.runtime_cosine_stationary_turning_threshold,
+						d->biped.crouch_transition_time, d->biped.runtime_crouch_transition_velocity);
+			}
 			/* (the object's acceleration scale - what a damage's
 			instantaneous acceleration is multiplied by, damage.c: the
 			Spartan 1.2, the Elite 1.3) */
