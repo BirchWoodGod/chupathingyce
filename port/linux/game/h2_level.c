@@ -13831,6 +13831,17 @@ H2_ALIGN static boolean h2_level_build_made(
 							write16(o + 0x26, read16(h + 4));
 							write32(o + 0x28, read32(h + 8));
 						}
+						/* (a volume of Halo 2's scenario kill triggers - its
+						kill trigger index at 0x40, none -1: Lockout's kill_pit,
+						Zanzibar's sea, Ascension's and Warlock's drops - kept
+						in the unused bytes 0x2C: a mark, the index; h2_scripts.c
+						enables them all as the level begins, as Halo 2 does -
+						upstream halo2-decompiled unknown_1eb8a0.cpp) */
+						if (h && read16(h + 0x40) >= 0)
+						{
+							write16(o + 0x2C, 0xB7B8);
+							write16(o + 0x2E, read16(h + 0x40));
+						}
 					}
 				}
 				else

@@ -1871,8 +1871,11 @@ H2_ALIGN static void objects_attach_evaluate(short function_index, long thread_i
 	hs_return(thread_index, 0);
 }
 
-/* kill_volume_enable / kill_volume_disable (trigger volume): the players'
-units in an enabled one die (h2_scripts_update, each tick) */
+static void kill_volumes_forget(void);
+
+/* kill_volume_enable / kill_volume_disable (trigger volume): the bipeds
+in an enabled one die, the objects in it go (kill_volumes_update, each
+tick); the scenario's kill triggers start enabled (kill_volumes_defaults) */
 H2_ALIGN static void kill_volume_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	long *a = arguments_get(function_index, thread_index, initialize);
@@ -3220,7 +3223,7 @@ boolean h2_scripts_postprocess(
 	h2_scripts_globals.sound_count = 0;
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.cinematic_lit_count = 0;
-	h2_scripts_globals.kill_volume_count = 0;
+	kill_volumes_forget();
 	h2_scripts_globals.kills = 0;
 	weather_reset();
 	h2_scripts_globals.variable_count = 0;
@@ -3681,34 +3684,100 @@ static void players_out_of_world_update(void)
 	}
 }
 
+/* (the scenario loaded: its kill triggers enabled) Halo 2's scenario kill
+triggers (its scenario's block at 0x230, each a trigger volume; the
+volume's own kill index at 0x40, which h2_level.c marks in this engine's
+volume's unused bytes 0x2C) are all enabled as a level begins (upstream
+halo2-decompiled unknown_1eb8a0.cpp 0x1ec480: its disabled bits cleared);
+kill_volume_disable sets a volume's bit, kill_volume_enable clears it. A
+multiplayer level's - Lockout's pit, Zanzibar's sea, Ascension's and
+Warlock's drops - as a campaign level's */
+static struct scenario const *kill_volumes_scenario_seen;
+
+static void kill_volumes_defaults(void)
+{
+	struct scenario const *scenario = global_scenario_get();
+	long k, count = 0;
+
+	if (scenario == kill_volumes_scenario_seen)
+		return;
+	kill_volumes_scenario_seen = scenario;
+	h2_scripts_globals.kill_volume_count = 0;
+	if (!scenario || !h2_rules_level())
+		return;
+	for (k = 0; k < scenario->trigger_volumes.count && k < (long)NUMBEROF(h2_scripts_globals.kill_volumes); k++)
+	{
+		struct scenario_trigger_volume const *volume = TAG_BLOCK_GET_ELEMENT(&scenario->trigger_volumes, k,
+			struct scenario_trigger_volume);
+
+		if (*(unsigned short const *)(volume->unused + 8) == 0xB7B8)
+		{
+			h2_scripts_globals.kill_volumes[h2_scripts_globals.kill_volume_count++] = (short)k;
+			count++;
+		}
+	}
+	if (count)
+		platform_log("h2 scripts: %ld kill volume%s enabled (the scenario's kill triggers)", count, count == 1 ? "" : "s");
+}
+
+/* (h2_scripts_game_state_reverted, a map left) the defaults read again
+at the next update */
+static void kill_volumes_forget(void)
+{
+	h2_scripts_globals.kill_volume_count = 0;
+	kill_volumes_scenario_seen = NULL;
+}
+
+/* Halo 2's kill volumes (upstream halo2-decompiled unknown_1eb8a0.cpp
+function_1ec500, bipeds.cpp 0x118b80's biped update, unknown_118e80.cpp
+0x118b80's object update): every biped in an enabled one - a player's, a
+bot's, an AI's, riding or not - dies (Halo 2 deals it the globals' kill
+damage); every other object with physics in one - a vehicle driven off
+Zanzibar's sea wall, a weapon dropped into Lockout's pit - is flagged
+away and gone. The machine that runs the game alone: the deaths and the
+objects' going reach a joiner as every other's */
 static void kill_volumes_update(void)
 {
-	long player_index;
+	struct object_iterator iterator;
+	struct object_datum *object;
 
 	/* (cheat_deathless_player: no kill volume kills the players either) */
-	if (cheat.deathless_player)
+	if (cheat.deathless_player || game_connection() == _game_connection_network_client)
 		return;
 
-	for (player_index = data_next_index(player_data, NONE); player_index != NONE;
-		player_index = data_next_index(player_data, player_index))
+	object_iterator_new(&iterator, _object_mask_unit | _object_mask_item, 0);
+	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL)
 	{
-		struct player_datum *player = player_get(player_index);
 		long k;
 
-		if (player->unit_index == NONE || !object_try_and_get(player->unit_index) ||
-			object_dead(object_get(player->unit_index)))
+		if (object->object.type == _object_type_biped)
 		{
-			continue;
+			if (object_dead(object))
+				continue;
 		}
+		else if (object->object.parent_object_index != NONE)
+			continue;
 		for (k = 0; k < h2_scripts_globals.kill_volume_count; k++)
 		{
-			if (scenario_trigger_volume_test_object(h2_scripts_globals.kill_volumes[k], player->unit_index))
+			if (!scenario_trigger_volume_test_object(h2_scripts_globals.kill_volumes[k], iterator.index))
+				continue;
+			if (object->object.type == _object_type_biped)
 			{
-				platform_log("h2 scripts: kill volume %d killed player %ld", h2_scripts_globals.kill_volumes[k], player_index);
-				unit_kill(player->unit_index);
+				long player_index = ((struct unit_datum *)object)->unit.player_index;
+
+				platform_log("h2 scripts: kill volume %d killed %s %08lx%s", h2_scripts_globals.kill_volumes[k],
+					tag_get_name(object->definition_index), (unsigned long)iterator.index,
+					player_index != NONE ? " (a player's)" : "");
+				unit_kill(iterator.index);
 				h2_scripts_globals.kills++;
-				break;
 			}
+			else
+			{
+				platform_log("h2 scripts: kill volume %d took %s %08lx", h2_scripts_globals.kill_volumes[k],
+					tag_get_name(object->definition_index), (unsigned long)iterator.index);
+				object_delete(iterator.index);
+			}
+			break;
 		}
 	}
 }
@@ -3787,8 +3856,15 @@ void h2_scripts_update(void)
 
 	/* (the AI's orders and command scripts: h2_ai.c) */
 	h2_ai_update();
+	/* (the scenario's kill triggers: a level with no scripts has them too -
+	Lockout's pit) */
+	kill_volumes_defaults();
 	if (!h2_scripts_globals.count)
+	{
+		if (h2_scripts_globals.kill_volume_count)
+			kill_volumes_update();
 		return;
+	}
 	device_animations_update();
 	/* (a campaign level's: a multiplayer game's rules keep their own) */
 	if (!game_engine_running())
@@ -3828,7 +3904,7 @@ void h2_scripts_dispose_from_old_map(void)
 	h2_scripts_globals.count = 0;
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.cinematic_lit_count = 0;
-	h2_scripts_globals.kill_volume_count = 0;
+	kill_volumes_forget();
 }
 
 /* (h2_sound.c, as a Halo 2 level loads, before its scripts are made
@@ -3947,7 +4023,7 @@ void h2_scripts_game_state_reverted(void)
 	h2_scripts_globals.variable_count = 0;
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.cinematic_lit_count = 0;
-	h2_scripts_globals.kill_volume_count = 0;
+	kill_volumes_forget();
 	h2_cinematics_reset();
 	/* (the AI's command scripts and orders: h2_ai.c) */
 	h2_ai_game_state_reverted();
