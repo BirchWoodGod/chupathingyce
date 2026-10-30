@@ -104,7 +104,11 @@ enum
 	/* port: a converted Halo 2 level's sea drawn by Halo 2's water_static
 	pass (h2_water_pass_draw); its fresnel map in the base map's slot, its
 	reflection map a 2D map */
-	_shader_transparent_water_h2_pass_bit
+	_shader_transparent_water_h2_pass_bit,
+	/* port: its reflection map a 2D map of the sky by azimuth (u, a whole
+	turn) and elevation (v, the horizon to the zenith), looked up along the
+	eye's reflection; else the Xbox's screen-space map */
+	_shader_transparent_water_h2_sky_equirect_bit
 };
 
 enum
@@ -640,12 +644,15 @@ the shader's (tex1, in the base map's slot), the scene tex2. The eye vector
 and the ripple frame are the water reflection vertex shader's (xT1..3:
 the frame's rows, their w the eye vector), as the cube path reads them.
 h2u[1]: the bump offset (a fraction of the screen a unit of normal),
-whether the copy is upside down, the specular power; h2u[2]:
-toward the sun, its glitter's strength; h2u[3]: the glitter's colour, the
-debug view; h2u[4..6]: the camera's forward (w the field of view's
+whether the copy is upside down, the bump map's world scale; h2u[2]:
+toward the sun, the camera's x; h2u[3]: the glitter's strength, the
+camera's y, the ripples' reach, the debug view; h2u[4..6]: the camera's forward (w the field of view's
 tangent), right (w the aspect) and up (w the camera's height over the
 water) - each pixel's eye vector and its ray's length; h2u[7]: the
-atmospheric fog's start and opaque distances and greatest density */
+atmospheric fog's start and opaque distances and greatest density. The ripple lookup is at the world x y where the pixel's ray
+meets the water (Halo 2's bump coordinates), the fresnel map along its
+radius (the map is radial; its rim's compression noise read around it
+made columns) */
 extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
 boolean h2_shadows_sun_get(real_vector3d *toward);
 
@@ -669,24 +676,34 @@ static char const h2_water_fragment_source[] =
 	"uniform vec4 h2u[8];\n"
 	"void main()\n"
 	"{\n"
-	"	vec4 b = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
-	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
-	"	vec3 n = normalize(bn);\n"
 	"	vec2 uv = (gl_FragCoord.xy - h2u[0].xy) / max(h2u[0].zw, vec2(1.0));\n"
 	"	vec2 ndc = uv * 2.0 - 1.0;\n"
 	"	vec3 d = normalize(h2u[4].xyz + h2u[5].xyz * (ndc.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc.y * h2u[4].w));\n"
 	"	vec3 e = -d;\n"
+	"	float along = h2u[6].w / max(-d.z, 0.001);\n"
+	"	vec2 world = vec2(h2u[2].w, h2u[3].g) + d.xy * along;\n"
+	"	vec2 tc = world * h2u[1].z;\n"
+	"	vec4 b = textureLod(tex0, tc, min(textureQueryLod(tex0, tc).x, 2.0));\n"
+	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
+	"	bn.xy /= 1.0 + along * h2u[3].b;\n"
+	"	vec3 n = normalize(bn);\n"
 	"	vec2 off = n.xy * h2u[1].x;\n"
 	"	vec2 suv = uv;\n"
 	"	if (h2u[1].y > 0.5) { suv.y = 1.0 - suv.y; off.y = -off.y; }\n"
 	"	vec3 scene = texture(tex2, clamp(suv + off, vec2(0.002), vec2(0.998))).rgb;\n"
-	"	vec3 refl = texture(tex3, uv + off).rgb;\n"
-	"	vec4 f = texture(tex1, clamp(vec2(0.5) + 0.5 * e.xy, vec2(0.0), vec2(1.0)));\n"
+	"	vec3 refl;\n"
+	"	if (h2u[1].w > 0.5) {\n"
+	"		vec3 r = reflect(d, n);\n"
+	"		float el = asin(clamp(r.z, 0.02, 1.0)) / 1.5707963;\n"
+	"		float az = atan(r.y, r.x) / 6.2831853 + 0.5;\n"
+	"		refl = texture(tex3, vec2(az, el)).rgb;\n"
+	"	} else refl = texture(tex3, uv + off).rgb;\n"
+	"	vec4 f = texture(tex1, vec2(0.5 + 0.5 * min(length(e.xy), 1.0), 0.5));\n"
 	"	vec3 fn = normalize(f.rgb * 2.0 - 1.0);\n"
 	"	vec3 l = h2u[2].xyz;\n"
-	"	float glitter = pow(max(dot(fn, l), 0.0), h2u[1].z) * h2u[2].w;\n"
-	"	vec3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].rgb;\n"
-	"	float dist = h2u[6].w / max(-d.z, 0.001);\n"
+	"	float glitter = pow(max(dot(fn, l), 0.0), 8.0);\n"
+	"	vec3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].r;\n"
+	"	float dist = along;\n"
 	"	float fogged = clamp((dist - h2u[7].x) / max(h2u[7].y - h2u[7].x, 0.001), 0.0, 1.0) * h2u[7].z;\n"
 	"	if (h2u[3].a > 7.5) { fragment_color = vec4(c, 1.0); return; }\n"
 	"	if (h2u[3].a > 6.5) { fragment_color = vec4(vec3(fogged), 1.0); return; }\n"
@@ -721,13 +738,17 @@ static char const h2_water_fragment_source_cube[] =
 	"uniform vec4 h2u[8];\n"
 	"void main()\n"
 	"{\n"
-	"	vec4 b = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
-	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
-	"	vec3 n = normalize(bn);\n"
 	"	vec2 uv = (gl_FragCoord.xy - h2u[0].xy) / max(h2u[0].zw, vec2(1.0));\n"
 	"	vec2 ndc = uv * 2.0 - 1.0;\n"
 	"	vec3 d = normalize(h2u[4].xyz + h2u[5].xyz * (ndc.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc.y * h2u[4].w));\n"
 	"	vec3 e = -d;\n"
+	"	float along = h2u[6].w / max(-d.z, 0.001);\n"
+	"	vec2 world = vec2(h2u[2].w, h2u[3].g) + d.xy * along;\n"
+	"	vec2 tc = world * h2u[1].z;\n"
+	"	vec4 b = textureLod(tex0, tc, min(textureQueryLod(tex0, tc).x, 2.0));\n"
+	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
+	"	bn.xy /= 1.0 + along * h2u[3].b;\n"
+	"	vec3 n = normalize(bn);\n"
 	"	vec2 off = n.xy * h2u[1].x;\n"
 	"	vec2 suv = uv;\n"
 	"	if (h2u[1].y > 0.5) { suv.y = 1.0 - suv.y; off.y = -off.y; }\n"
@@ -735,12 +756,12 @@ static char const h2_water_fragment_source_cube[] =
 	"	vec3 r = reflect(d, n);\n"
 	"	if (r.z < 0.02) r.z = 0.02;\n"
 	"	vec3 refl = texture(tex3, r).rgb;\n"
-	"	vec4 f = texture(tex1, clamp(vec2(0.5) + 0.5 * e.xy, vec2(0.0), vec2(1.0)));\n"
+	"	vec4 f = texture(tex1, vec2(0.5 + 0.5 * min(length(e.xy), 1.0), 0.5));\n"
 	"	vec3 fn = normalize(f.rgb * 2.0 - 1.0);\n"
 	"	vec3 l = h2u[2].xyz;\n"
-	"	float glitter = pow(max(dot(fn, l), 0.0), h2u[1].z) * h2u[2].w;\n"
-	"	vec3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].rgb;\n"
-	"	float dist = h2u[6].w / max(-d.z, 0.001);\n"
+	"	float glitter = pow(max(dot(fn, l), 0.0), 8.0);\n"
+	"	vec3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].r;\n"
+	"	float dist = along;\n"
 	"	float fogged = clamp((dist - h2u[7].x) / max(h2u[7].y - h2u[7].x, 0.001), 0.0, 1.0) * h2u[7].z;\n"
 	"	if (h2u[3].a > 7.5) { fragment_color = vec4(c, 1.0); return; }\n"
 	"	if (h2u[3].a > 3.5) { fragment_color = vec4(refl, 1.0); return; }\n"
@@ -787,7 +808,8 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	for (stage = 1; stage < 4; stage += 2)
 	{
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSU, stage == 1 ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP);
-		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSV, stage == 1 ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP);
+		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSV,
+			stage == 1 || TEST_FLAG(water->flags, _shader_transparent_water_h2_sky_equirect_bit) ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
 		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
@@ -812,13 +834,21 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	h2_shadows_sun_get(&sun);
 	uniforms[0][0] = h2_water_env("HALO_H2_WATER_BUMP", 0.03f);
 	uniforms[0][1] = h2_water_env("HALO_H2_DISTORTION_FLIP", 1.0f);
-	uniforms[0][2] = h2_water_env("HALO_H2_WATER_GLITTER_POWER", 8.0f);
-	uniforms[0][3] = 0.0f;
+	/* (the bump map at the world's x y times its scale: Halo 2's 0.2 - one
+	repeat each 5 units; the ripple target repeats as the ripple map does) */
+	uniforms[0][2] = h2_water_env("HALO_H2_WATER_BUMP_SCALE", 0.2f);
+	uniforms[0][3] = TEST_FLAG(water->flags, _shader_transparent_water_h2_sky_equirect_bit) ? 1.0f : 0.0f;
 	uniforms[1][0] = sun.i;
 	uniforms[1][1] = sun.j;
 	uniforms[1][2] = sun.k;
-	uniforms[1][3] = h2_water_env("HALO_H2_WATER_GLITTER", 0.6f);
-	uniforms[2][0] = uniforms[2][1] = uniforms[2][2] = 1.0f;
+	uniforms[1][3] = camera->position.x;
+	uniforms[2][0] = h2_water_env("HALO_H2_WATER_GLITTER", 0.6f);
+	uniforms[2][1] = camera->position.y;
+	/* (the ripples' tilt eased with the ray's length, as a bump map's finer
+	mips average out to flat with distance - this engine's ripple target
+	has 4 levels, its last pre-faded: read past level 2 it drew a hard band
+	across the sea where the level changed) */
+	uniforms[2][2] = 1.0f / h2_water_env("HALO_H2_WATER_RIPPLE_REACH", 60.0f);
 	uniforms[2][3] = h2_water_env("HALO_H2_WATER_PASS_DEBUG", 0.0f);
 	/* (the eye vector of each pixel from the camera: forward, right and up,
 	the vertical field of view's tangent, the viewport's aspect - the water

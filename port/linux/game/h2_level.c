@@ -492,6 +492,7 @@ struct build
 	long water_ripple_bitmap, water_reflection_bitmap;
 	long water_fresnel_bitmap;  /* (the sea's Halo 2 fresnel map, + 1; 0 none: the cube path) */
 	boolean water_pass;         /* (the sea drawn by Halo 2's water_static pass - rasterizer_xbox_water.c) */
+	boolean water_sky_equirect; /* (its reflection the sky by azimuth and elevation, a 2D map: flag bit 6) */
 	boolean adding_plane;       /* (plane_add running: its parts are not the BSP's sea copies) */
 	boolean water_ce;           /* (the sea is this engine's water shader) */
 	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
@@ -2969,12 +2970,64 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 			}
 			swizzle_into(faces + 4UL * FACE * FACE * face, linear, FACE, FACE, 4);
 		}
+		/* (the pass reflects the sky as a map by azimuth and elevation
+		(256 x 64, the dome's colours as above): a cube's faces met in thin
+		seams at the horizon, columns in the sea; HALO_H2_WATER_SKY_CUBE=1
+		the cube) */
+		if (build->water_pass && !getenv("HALO_H2_WATER_SKY_CUBE"))
+		{
+			enum { AZ = 256, EL = 64 };
+			unsigned char *sky = malloc((unsigned long)AZ * EL * 4), *swizzled = malloc((unsigned long)AZ * EL * 4);
+			unsigned long ax, ey;
+
+			if (sky && swizzled)
+			{
+				for (ey = 0; ey < EL; ey++)
+				{
+					/* (the dome as a fisheye: its zenith its middle, its horizon its
+					rim - the hazy band there is what the sea reflects near the
+					horizon; the cube path's cloud band at 0.4 made columns) */
+					float elevation = 1.5707963f * (ey + 0.5f) / EL;
+					float r = 0.495f * (1.0f - elevation / 1.5707963f);
+
+					for (ax = 0; ax < AZ; ax++)
+					{
+						float angle = 6.2831853f * ((ax + 0.5f) / AZ - 0.5f);
+						float u = 0.5f + cosf(angle) * r, v = 0.5f + sinf(angle) * r;
+						unsigned char *out = sky + 4 * (ey * AZ + ax);
+						int k;
+
+						if (dome)
+						{
+							unsigned long px = (unsigned long)(u * (w - 1)), py = (unsigned long)(v * (h - 1));
+							unsigned char const *texel = dome + 4 * (py * w + px);
+
+							for (k = 0; k < 3; k++)
+								out[k] = texel[k];
+						}
+						else
+						{
+							out[0] = 200; out[1] = (unsigned char)(170.0f - 40.0f * (0.5f - r)); out[2] = (unsigned char)(150.0f - 60.0f * (0.5f - r));
+						}
+						out[3] = 255;
+					}
+				}
+				swizzle_into(swizzled, sky, AZ, EL, 4);
+				*reflection = bitmap_made(build, "h2\\bitmaps\\water sky", AZ, EL, 11, 0, 0, swizzled, (unsigned long)AZ * EL * 4);
+				swizzled = NULL;
+				build->water_sky_equirect = *reflection != NONE;
+			}
+			free(sky);
+			free(swizzled);
+		}
 		free(linear);
 		free(dome);
 		free(reflection_map);
-		if (faces)
+		if (faces && !build->water_sky_equirect)
 			*reflection = bitmap_made(build, "h2\\bitmaps\\water reflection", FACE, FACE, 11, 0, 2, faces,
 				6UL * FACE * FACE * 4);
+		else
+			free(faces);
 	}
 	build->water_ripple_bitmap = *ripple + 1;
 	build->water_reflection_bitmap = *reflection + 1;
@@ -3475,7 +3528,9 @@ H2_ALIGN static void shader_map_animation(struct build *build, unsigned long sha
 		memcpy(&low, data + 4, 4);
 		memcpy(&high, data + 8, 4);
 		memcpy(&value, data + 4, 4);
-		if ((type == 4 || type == 5) && data[0] == 0 && period > 0.0f && high != low)
+		/* (a ramp (0) or a periodic function (4: the shore foam's
+		waves_shorline, 0 to 1 each 20 s) slides a repeat each period) */
+		if ((type == 4 || type == 5) && (data[0] == 0 || data[0] == 4) && period > 0.0f && high != low)
 		{
 			float *scroll = type == 4 ? scroll_u : scroll_v;
 
@@ -4361,6 +4416,47 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 						foam = TRUE;
 					}
 				}
+			}
+		}
+		/* (two_alpha_clouds off the sky - Zanzibar's shore foam, zanzibar_waves:
+		Halo 2's pass clouds_simple_transparent draws cloud_map x cloud_mask,
+		alpha their product, the cloud map (waves_shorline, the white swirls)
+		translated by its animation (a 20 s period); the mask (its alpha the
+		bands' shape) still. Drawn as the mask alone at 3/4 alpha the swirls
+		were faint bands next to MCC's (h2mapfx round 3)) */
+		if (foam && strstr(template_name, "two_alpha_clouds") && !getenv("HALO_H2_FOAM_OLD") && count > 0)
+		{
+			long definition_count, bitmap_count, k, cloud = NONE, mask = NONE;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count && k < 2; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b == NONE || strstr(name, "\\color_") || strstr(name, "\\default_"))
+						continue;
+					if (k == 0)
+						cloud = bitmap_for(build, b);
+					else
+						mask = bitmap_for(build, b);
+				}
+			}
+			if (cloud != NONE && mask != NONE)
+			{
+				s->bitmap = cloud;
+				s->sky_bitmap2 = mask;
+				s->sky_kind = _sky_kind_alpha_clouds;
+				s->group = 'schi';
+				s->blend = 0 | 0x400;   /* (alpha blended; 0x400: alpha the maps' product - sky_shader_write) */
+				shader_map_animation(build, t.address, &s->scroll_u, &s->scroll_v, &s->map_scale[0], &s->map_scale[1]);
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 level: foam %s: cloud map %s x mask %s, scroll %.1f %.1f s", h2_cache_tag_name(build->cache, tag),
+						build->bitmaps[cloud].path, build->bitmaps[mask].path, s->scroll_u, s->scroll_v);
+				goto transparent_done;
 			}
 		}
 		/* (transparent\\waves - the waterfalls and water walls (Sanctuary,
@@ -7834,7 +7930,7 @@ over what is behind it as blend says (FramebufferBlendFunction) */
 b30's sea has them), the reflection cube, the view's tints - looking down
 mostly the sea's colour and what is under it, along it mostly the sky */
 H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, unsigned long ripple_id,
-	unsigned long reflection_id, boolean pool, unsigned long fresnel_id)
+	unsigned long reflection_id, boolean pool, unsigned long fresnel_id, boolean sky_equirect)
 {
 	unsigned long ripples;
 	unsigned char *o;
@@ -7857,7 +7953,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	boolean h2_rule = !pool && fresnel_id != 0xFFFFFFFFUL;
 
 	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) :
-		(h2_rule ? (1 << 5) : 0) | (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
+		(h2_rule ? (1 << 5) : 0) | (h2_rule && sky_equirect ? (1 << 6) : 0) | (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
 	region_reference(r, root + 0x4C, 'bitm', h2_rule ? fresnel_id : 0xFFFFFFFFUL);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
@@ -8026,7 +8122,7 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		if (kind == _sky_kind_alpha_clouds)
 		{
 			write16(o + 0x2C, 2);   /* colour: times the next map's */
-			write16(o + 0x2E, 1);   /* alpha: the next map's */
+			write16(o + 0x2E, (blend & 0x400) ? 2 : 1);   /* alpha: the next map's; 0x400 (the shore foam) times it */
 		}
 		else if (kind == _sky_kind_add_illum_detail)
 		{
@@ -10230,8 +10326,10 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 			/* (under this engine's water, which shows what is under it: a sea
 			floor everywhere, so the open sea is not black below) */
 			if (build->water_ce && floor_shader != NONE && !getenv("HALO_H2_NO_SEA_FLOOR"))
+				/* (as fine a grid as the water's: the vertex fog over two giant
+				triangles drew a hard band across the sea where they met) */
 				plane_add(build, cluster, x0, x1, y0, y1, height - (getenv("HALO_H2_SEA_FLOOR_DEPTH") ?
-					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f), floor_shader, 8.0f, 1);
+					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f), floor_shader, 8.0f, grid);
 		}
 	}
 }
@@ -15984,7 +16082,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
 					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
 					build->water_pass && build->water_fresnel_bitmap && build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ?
-						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL);
+						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
