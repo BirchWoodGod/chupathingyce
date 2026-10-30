@@ -206,6 +206,11 @@ static boolean particle_update_frame_time(
 static boolean particle_update_physics(
 	long particle_index,
 	real dt);
+#ifdef HALO_LINUX
+static void particle_h2_children(
+	long particle_index,
+	real dt);
+#endif
 
 /* ---------- globals */
 
@@ -762,6 +767,117 @@ static boolean particle_update_frame_time(
 	return result;
 }
 
+#ifdef HALO_LINUX
+/* (port) a Halo 2 particle's attached particle system (its tag's
+h2_particle_child, h2_effects.c): the rocket's fallout sparks trail flint
+sparks, debris trails smoke. Halo 2 runs the attached system's emitter
+from each particle as an effect's; here the child's rate a tick (its
+fractions accumulated in the particle's spare byte) makes that many
+children at the particle, flying from it along its own direction within
+the cone at the child's velocity, at the child's radius. Not past three
+quarters of the particles' data (a shower keeps room for the game's own
+particles). Only drawing: particles are not in the game state */
+static byte particle_h2_fractions[HALO_PORT_MAXIMUM_PARTICLES];
+
+static void particle_h2_children(
+	long particle_index,
+	real dt)
+{
+	/* (the particle may have died in its physics this tick - a collision,
+	rest -: gone, none) */
+	struct particle_datum *particle = (struct particle_datum *)datum_try_and_get(particle_data, particle_index);
+	struct particle_definition const *definition;
+	struct h2_particle_child child;
+	real expected, fraction;
+	long count, i, absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(particle_index);
+	real_point3d position;
+	real_vector3d direction;
+
+	if (!particle)
+		return;
+	definition = particle_definition_get(particle->definition_index);
+	if (!h2_particle_style_child(definition, &child))
+		return;
+	/* (not past three quarters of a local game's 1024: the game's own
+	particles keep their room) */
+	if (particle_data->count > 768 || absolute_index < 0 || absolute_index >= HALO_PORT_MAXIMUM_PARTICLES)
+		return;
+	/* (the fraction of a child carried over, 0..255 of one: beside the
+	particle, not in it - the datum has no spare byte - and no part of the
+	game state) */
+	expected = child.rate * dt * TICKS_PER_SECOND + particle_h2_fractions[absolute_index] / 255.0f;
+	count = (long)expected;
+	fraction = expected - (real)count;
+	particle_h2_fractions[absolute_index] = (byte)(fraction * 255.0f);
+	if (count <= 0)
+		return;
+	if (count > 8)
+		count = 8;
+	if (particle->object_index != NONE)
+	{
+		matrix4x3_transform_point(
+			object_get_node_matrix(particle->object_index, particle->node_index),
+			&particle->position,
+			&position);
+	}
+	else
+	{
+		position = particle->position;
+	}
+	direction = particle->translational_velocity;
+	if (normalize3d(&direction) <= 0.0001f)
+	{
+		direction = particle->direction;
+		if (normalize3d(&direction) <= 0.0001f)
+			set_real_vector3d(&direction, 0.0f, 0.0f, 1.0f);
+	}
+	for (i = 0; i < count; i++)
+	{
+		struct new_particle_data data;
+		real_vector3d random, fly;
+		real z = real_local_random_range(-1.0f, 1.0f), phi = real_local_random_range(0.0f, 2.0f * _pi);
+		real r = square_root(1.0f - z * z), speed, angle;
+
+		memset(&data, 0, sizeof(data));
+		data.definition_index = child.definition_index;
+		data.object_index = NONE;
+		data.node_index = NONE;
+		data.local_player_index = NONE;
+		data.position = position;
+		/* (a direction within the cone: the particle's turned toward a
+		random one by a random part of the cone's angle) */
+		set_real_vector3d(&random, r * cosine(phi), r * sine(phi), z);
+		angle = real_local_random_range(0.0f, child.cone);
+		if (child.cone >= _pi - 0.01f)
+		{
+			fly = random;
+		}
+		else
+		{
+			real along = dot_product3d(&random, &direction);
+
+			random.i -= along * direction.i;
+			random.j -= along * direction.j;
+			random.k -= along * direction.k;
+			if (normalize3d(&random) <= 0.0001f)
+				random = direction;
+			fly.i = direction.i * cosine(angle) + random.i * sine(angle);
+			fly.j = direction.j * cosine(angle) + random.j * sine(angle);
+			fly.k = direction.k * cosine(angle) + random.k * sine(angle);
+		}
+		speed = real_local_random_range(child.velocity[0], child.velocity[1]);
+		data.direction = fly;
+		scale_vector3d(&fly, speed, &data.velocity);
+		data.initial_impulse = *global_zero_vector3d;
+		data.rotation = real_local_random_range(0.0f, 2.0f * _pi);
+		data.angular_velocity = 0.0f;
+		data.radius = real_local_random_range(child.radius[0], child.radius[1]);
+		data.color.alpha = data.color.rgb.red = data.color.rgb.green = data.color.rgb.blue = 1.0f;
+		particle_new(&data);
+	}
+}
+#endif
+
 static boolean particle_update_physics(
 	long particle_index,
 	real dt)
@@ -1048,6 +1164,11 @@ void particle_new(
 #endif
 
 	particle = particle_get(particle_index);
+#ifdef HALO_LINUX
+	/* (port) its attached system's carried fraction starts over (particle_h2_children) */
+	if (DATUM_INDEX_TO_ABSOLUTE_INDEX(particle_index) >= 0 && DATUM_INDEX_TO_ABSOLUTE_INDEX(particle_index) < HALO_PORT_MAXIMUM_PARTICLES)
+		particle_h2_fractions[DATUM_INDEX_TO_ABSOLUTE_INDEX(particle_index)] = 0;
+#endif
 
 	particle->flags = 0;
 	if (TEST_FLAG(definition->flags, _particle_definition_can_animate_backwards_bit))
@@ -1256,6 +1377,12 @@ void particles_update(
 			{
 				if (particle_update_frame_time(particle_index, dt))
 					particle_update_physics(particle_index, dt);
+#ifdef HALO_LINUX
+				/* (port) a Halo 2 particle's attached particle system: its
+				children made from it (h2_particle_styles.h) */
+				if (!was_new)
+					particle_h2_children(particle_index, dt);
+#endif
 			}
 		}
 	}

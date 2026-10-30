@@ -36,6 +36,22 @@ enum
 
 	H2_PARTICLE_STYLE_TIER_FULL = 0,
 	H2_PARTICLE_STYLE_TIER_CAPPED,
+
+	/* an effect's particles entry made from a Halo 2 emitter (h2_effects.c)
+	carries the emitter's emission shape at its unused06a and this mark at
+	its unused078[0]: effects.c places the particle by the shape */
+	H2_EFFECT_SHAPE_MARK = ('h' << 24) | ('2' << 16) | ('s' << 8) | 'h',
+	H2_EMISSION_SHAPE_SPRAYER = 0,
+	H2_EMISSION_SHAPE_DISC = 1,
+	H2_EMISSION_SHAPE_GLOBE = 2,
+	H2_EMISSION_SHAPE_IMPLODE = 3,
+	H2_EMISSION_SHAPE_TUBE = 4,
+	H2_EMISSION_SHAPE_HALO = 5,
+	H2_EMISSION_SHAPE_IMPACT_CONTOUR = 6,
+	H2_EMISSION_SHAPE_IMPACT_AREA = 7,
+	H2_EMISSION_SHAPE_DEBRIS = 8,
+	H2_EMISSION_SHAPE_LINE = 9,
+	H2_EMISSION_SHAPE_CUSTOM_POINTS = 10,
 };
 
 /* (capped: the largest a Halo 2 particle is drawn, a fraction of the
@@ -56,7 +72,27 @@ struct h2_particle_style
 	float sort_bias;                            /* Halo 2's particle system's sort bias (-10..10: negative nearer), world units */
 };
 
+/* a Halo 2 particle's attached particle system (its prt3's "attached
+particle systems": the rocket's fallout sparks' flint, debris' smoke
+trails), made a particle tag of its own by h2_effects.c and kept in the
+parent's tag: particles.c emits it from each live particle at rate a tick,
+flying from the particle along its velocity within cone at velocity[0..1]
+world units a second, radius[0..1] across */
+struct h2_particle_child
+{
+	long definition_index;      /* the child's particle tag, NONE */
+	float rate;                 /* children a tick (fractions accumulate) */
+	float velocity[2];
+	float cone;                 /* radians, the half angle */
+	float radius[2];
+};
+
 /* ---------- prototypes */
+
+/* the child written into a parent's tag (after its style); read back:
+whether it has one, and its values */
+void h2_particle_style_child_write(void *definition, struct h2_particle_child const *child);
+int h2_particle_style_child(void const *definition, struct h2_particle_child *child);
 
 /* a Halo 2 particle model's mesh (its tag's reserved34 points at it, the
 level builder's h2_effects.c): drawn for the particle in place of its
