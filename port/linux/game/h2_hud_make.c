@@ -30,7 +30,7 @@ checked against the owner's shared.map). A bitmap's sequences at 0x3C
 enum
 {
 	H2H_MAXIMUM_IMAGES = 256,
-	H2H_MAXIMUM_HUDS = 24,
+	H2H_MAXIMUM_HUDS = 32,
 	/* (a meter image's marks at most: the SMG's 60 rounds) */
 	H2H_MAXIMUM_IMAGE_CELLS = 96,
 };
@@ -783,19 +783,41 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 			{ "chaingun", "objects\\vehicles\\warthog\\turrets\\chaingun\\weapon\\chaingun_turret" },
 			{ "gauss", "objects\\vehicles\\warthog\\turrets\\gauss\\weapon\\gauss_turret" },
 			{ "turret", "objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap" },
+			/* (the rest of Halo 2's vehicle guns with a HUD: the Banshee's,
+			the Scorpion's cannon - the multiplayer one's too -, the Wraith's
+			mortar, the Covenant turret's, the Shadow's turret) */
+			{ "banshee", "objects\\vehicles\\banshee\\weapon\\banshee_gun" },
+			{ "scorpion", "objects\\vehicles\\scorpion\\turrets\\cannon\\weapon\\cannon_turret_mp" },
+			{ "scorpion", "objects\\vehicles\\scorpion\\turrets\\cannon\\weapon\\cannon_turret" },
+			{ "wraith", "objects\\vehicles\\wraith\\turrets\\mortar\\mortar_turret_mp" },
+			{ "wraith", "objects\\vehicles\\wraith\\turrets\\mortar\\mortar_turret" },
+			{ "c_turret", "objects\\vehicles\\c_turret_ap\\weapon\\big_needler" },
+			{ "creep", "objects\\vehicles\\creep\\plasma_turret\\weapons\\creep_turret" },
 		};
-		long g;
+		long g, made_count = 0;
 
-		for (g = 0; g < 4 && h2h.hud_count < H2H_MAXIMUM_HUDS; g++)
+		for (g = 0; g < (long)(sizeof(guns) / sizeof(guns[0])) && h2h.hud_count < H2H_MAXIMUM_HUDS; g++)
 		{
 			long weapon = h2v_tag_named(cache, 'weap', guns[g].weapon), nhdt;
 			struct h2_cache_tag t;
 
+			long k;
+
 			if (weapon == NONE || !h2_cache_tag_get(cache, weapon, &t) || (nhdt = h2_cache_reference(cache, t.address + 0x2B0)) == NONE)
+				continue;
+			/* (one HUD a kind: the first of its weapons the level has) */
+			for (k = 0; k < h2h.hud_count; k++)
+			{
+				if (!strncmp(h2h.huds[k].owner, "vehicle:", 8) && !strcmp(h2h.huds[k].owner + 8, guns[g].kind))
+					break;
+			}
+			if (k < h2h.hud_count)
 				continue;
 			h2h.huds[h2h.hud_count].nhdt = nhdt;
 			snprintf(h2h.huds[h2h.hud_count++].owner, 64, "vehicle:%s", guns[g].kind);
+			made_count++;
 		}
+		(void)made_count;
 	}
 	/* (a white texel's bitmap: the scoreboard's rows' backgrounds, h2_hud.c) */
 	{
