@@ -4641,7 +4641,8 @@ where its pickup prompt shows), ("@front P Q distance [side [height]]" stands pl
 front of player P's, facing it, "@orbit P distance yaw pitch" puts the debug
 camera on player P's unit, "@anim P name [frame]" plays an animation of its
 graph on player P's unit, "@marker P name" logs where one of its markers
-is and "@enter P name seat" seats it in the nearest vehicle so named: the
+is and "@enter P name seat" seats it in the nearest vehicle so named ("last":
+the one @vspawn made last): the
 player models' tests). In a desktop test
 build "@mouse dx dy" and "@key name" push a
 motion of the mouse or a key's press into SDL's queue, as the real ones
@@ -4658,6 +4659,8 @@ char halo_screenshot_name[64];
 static void main_test_camera(char const *arguments);
 /* (@biped's last biped made, @bipedcam's) */
 static long main_test_biped = NONE;
+/* (@vspawn's last vehicle made, "@enter P last seat"'s) */
+static long main_test_vehicle = NONE;
 static void main_test_field_of_view(void);
 static boolean main_test_trigger_volume(char const *name, boolean stand);
 static void main_test_goto(char const *command);
@@ -4736,6 +4739,9 @@ static void main_test_commands_update(
 	static boolean pan_active;
 	static boolean flamecam_active;
 	static float flamecam[2];
+	static boolean ridecam_active;
+	static float ridecam[4];
+	static long ridecam_player;
 	static float pan[7];
 	static long pan_start;
 	static int parsed = 0;
@@ -5713,6 +5719,42 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@ridecam P distance yaw pitch [height]": from then on the debug
+		camera follows player P's unit's vehicle (its unit when on foot) each
+		frame, distance away at yaw degrees from the way the vehicle faces (0
+		in front, 90 its left) and pitch degrees up, aimed that far above the
+		unit's middle; "@ridecam off" stops it. "@vlook yaw pitch": the
+		first local player looks yaw degrees from the way its vehicle faces
+		(0 ahead, 90 left) and pitch degrees up - the riders' aim and look
+		overlays' tests (HALO_LOG_SEAT_AIM, units.c) */
+		else if (!strncmp(commands[index].command, "@ridecam ", 9))
+		{
+			ridecam_active = sscanf(commands[index].command + 9, "%ld %f %f %f %f", &ridecam_player, &ridecam[0], &ridecam[1],
+				&ridecam[2], &ridecam[3]) >= 4;
+			if (ridecam_active && sscanf(commands[index].command + 9, "%*ld %*f %*f %*f %f", &ridecam[3]) != 1)
+				ridecam[3] = 0.0f;
+		}
+		else if (!strncmp(commands[index].command, "@vlook ", 7))
+		{
+			float yaw = 0.0f, pitch = 0.0f;
+			long player_index = local_player_get_player_index(0);
+			struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+
+			if (player && player->unit_index != NONE && sscanf(commands[index].command + 7, "%f %f", &yaw, &pitch) >= 1)
+			{
+				struct object_datum *object = object_get(player->unit_index);
+				struct player_control *control = player_control_get(0);
+				real facing;
+
+				while (object->object.parent_object_index != NONE)
+					object = object_get(object->object.parent_object_index);
+				facing = (real)atan2(object->object.forward.j, object->object.forward.i);
+				control->desired_angles.yaw = (real)fmod(facing + DEGREES_TO_RADIANS(yaw) + 4.0f * M_PI, 2.0f * M_PI);
+				control->desired_angles.pitch = DEGREES_TO_RADIANS(pitch);
+				platform_log("test command: vlook %.0f %.0f: the vehicle faces %.1f, the player looks %.1f", yaw, pitch,
+					RADIANS_TO_DEGREES(facing), RADIANS_TO_DEGREES(control->desired_angles.yaw));
+			}
+		}
 		/* "@seatgo name seat": the first local player's unit stood at the
 		entrance of seat `seat` of the nearest vehicle so named, facing it
 		(a seat's action - entering, evicting a friendly rider - tested
@@ -5807,6 +5849,7 @@ static void main_test_commands_update(
 					made = object_new(&placement);
 				}
 			}
+			main_test_vehicle = made;
 			platform_log("test command: vspawn %s: %08lx", name, (unsigned long)made);
 		}
 		/* "@allyfront distance": the nearest friendly AI biped on foot stood
@@ -6393,6 +6436,9 @@ static void main_test_commands_update(
 							best_distance = distance;
 						}
 					}
+					/* (the name "last": the vehicle @vspawn made last) */
+					if (!strcmp(name, "last"))
+						best = main_test_vehicle != NONE && object_try_and_get(main_test_vehicle) ? main_test_vehicle : NONE;
 					/* (on foot, into a seat its vehicle has) */
 					{
 						struct object_datum *vehicle = best != NONE ? object_try_and_get(best) : NULL;
@@ -7219,6 +7265,35 @@ static void main_test_commands_update(
 
 		if (flaming_helmet_test_camera(line, (int)sizeof(line), flamecam[0], flamecam[1]))
 			main_test_camera(line);
+	}
+	if (ridecam_active)
+	{
+		/* (@ridecam: the camera beside player P's vehicle, each frame) */
+		struct data_iterator iterator;
+		struct player_datum *player;
+
+		data_iterator_new(&iterator, player_data);
+		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == ridecam_player && player->unit_index != NONE)
+			{
+				struct object_datum *object = object_get(player->unit_index);
+				/* (aimed at the rider, from the way its vehicle faces) */
+				real_point3d center = object->object.bounding_sphere_center;
+				real facing, up;
+				char line[160];
+
+				while (object->object.parent_object_index != NONE)
+					object = object_get(object->object.parent_object_index);
+				center.z += ridecam[3];
+				facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(ridecam[1]);
+				up = DEGREES_TO_RADIANS(ridecam[2]);
+				snprintf(line, sizeof(line), "%f %f %f %f %f", center.x + ridecam[0] * cosine(facing) * cosine(up),
+					center.y + ridecam[0] * sine(facing) * cosine(up), center.z + ridecam[0] * sine(up),
+					RADIANS_TO_DEGREES(facing) + 180.0f, -ridecam[2]);
+				main_test_camera(line);
+			}
+		}
 	}
 	if (pan_active)
 	{
