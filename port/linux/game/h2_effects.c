@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 32,   /* (32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 33,   /* (33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -393,6 +393,7 @@ struct h2fx_emitter
 	float life[2];
 	short physics;              /* h2fx_physics' */
 	struct h2_particle_style style;
+	boolean spins;              /* (Halo 2's prt3 flag 0: turned any way as it is born; else upright) */
 	boolean tint_white_pass;    /* (particle_additive_tint: its pass's white stays white, shader flag 14) */
 	boolean distortion;         /* (a distortion particle: the screen behind it offset, shader flag 13 - the desktop's) */
 	float distortion_scale;     /* (its Halo 2 distortion_scale parameter) */
@@ -1490,6 +1491,16 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	h2fx_bounds(&spin, 0.0f, m->angular_velocity);
 	m->angular_velocity[0] *= 3.14159265f / 180.0f;
 	m->angular_velocity[1] *= 3.14159265f / 180.0f;
+	/* (one that does not spin - Halo 2's prt3 flag 0 - keeps its sprite
+	upright: the dirt bursts, authored vertically (flag 13) as a spray
+	rising from a flat foot, drawn turned any way showed that foot as a
+	straight hard edge at any angle - the rocket's and grenades' "dust
+	cards". HALO_H2_SPIN_ALL: every one turned any way, as before) */
+	m->spins = m->mesh != NONE || (prt3_flags & 1) || getenv("HALO_H2_SPIN_ALL");
+	if (!m->spins)
+		m->angular_velocity[0] = m->angular_velocity[1] = 0.0f;
+	if (m->mesh == NONE && (prt3_flags & (1UL << 13)) && m->orientation != 0)
+		m->style.flags |= H2_PARTICLE_STYLE_VERTICAL;
 	h2fx_bounds(&angle, 0.0f, bounds);
 	m->cone = bounds[1] * 3.14159265f / 180.0f;
 	/* (a globe, implosion, halo or debris: every way) */
@@ -2519,6 +2530,7 @@ H2_ALIGN static short h2fx_glint_for(struct build *build, long lens, char const 
 	m->count[0] = m->count[1] = 1;
 	m->repeat = 1;
 	m->attached = TRUE;
+	m->spins = TRUE;   /* (turned any way, as it was) */
 	m->radius[0] = m->radius[1] = radius * h2_particle_style_size_scale();
 	m->tint[0][0] = m->tint[1][0] = brightness > 0.0f ? (brightness > 1.0f ? 1.0f : brightness) : 1.0f;
 	for (k = 0; k < 3; k++)
@@ -4073,7 +4085,7 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 			writef(o + 0x28, sinf(pitch));
 			/* (attached: it moves with its marker - a muzzle flash; random
 			orientation: a screen-facing sprite turned any way) */
-			write32(o + 0x64, (m->attached ? 1UL : 0) | (m->orientation == 0 ? 2UL : 0));
+			write32(o + 0x64, (m->attached ? 1UL : 0) | (m->orientation == 0 && m->spins ? 2UL : 0));
 			write16(o + 0x68, m->distribution);
 			write16(o + 0x6C, m->count[0]);
 			write16(o + 0x6E, m->count[1]);

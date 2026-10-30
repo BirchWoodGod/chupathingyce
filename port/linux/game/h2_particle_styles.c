@@ -109,6 +109,15 @@ int h2_particle_style_motion(void const *definition, float velocity[3], float dt
 	return 1;
 }
 
+int h2_particle_style_vertical(void const *definition)
+{
+	unsigned char const *p = (unsigned char const *)definition;
+	unsigned long mark;
+
+	memcpy(&mark, p + STYLE_MARK, 4);
+	return mark == STYLE_MARK_VALUE && (p[STYLE_FLAGS] & H2_PARTICLE_STYLE_VERTICAL) && !getenv("HALO_H2_NO_VERTICAL");
+}
+
 struct h2_particle_mesh const *h2_particle_style_mesh(void const *definition)
 {
 	unsigned char const *p = (unsigned char const *)definition;
