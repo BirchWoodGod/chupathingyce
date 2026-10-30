@@ -195,6 +195,22 @@ struct h2_shielded_screen_flash
 	struct screen_flash_definition screen_flash;
 };
 
+/* (port) a converted Halo 2 damage effect's shake radius (h2_weapons.c:
+Halo 2's "shake radius", the decompilation's player radius): players past
+the damage's cutoff radius but within it are shaken at no damage, their
+shake scaled by 1 - distance / shake radius (damage.c's
+area_of_effect_cause_damage). Zero in every Halo CE damage effect */
+#define H2_AREA_SHAKE_MAGIC 0x68327368UL   /* 'h2sh' */
+
+struct h2_area_shake
+{
+	unsigned long magic;
+	real shake_radius;
+};
+
+typedef char h2_area_shake_size_assert[
+	sizeof(struct h2_area_shake) <= sizeof(((struct damage_effect_definition *)0)->area_of_effect_unused) ? 1 : -1];
+
 typedef char h2_shielded_screen_flash_size_assert[
 	sizeof(struct h2_shielded_screen_flash) <= sizeof(((struct damage_effect_definition *)0)->unused1) ? 1 : -1];
 

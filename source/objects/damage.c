@@ -2254,6 +2254,65 @@ void area_of_effect_cause_damage(
 		}
 	}
 
+#ifdef HALO_LINUX
+	/* (port) Halo 2's shake radius (h2_area_shake, h2_weapons.c; the
+	decompilation's damage.cpp function_d6c80 and its player radius): a
+	player's unit past the damage's cutoff radius but within the shake
+	radius takes no damage and has its screen shaken, at 1 - distance /
+	shake radius (the unit's root's - a rider's vehicle's - bounding radius
+	added to both radii, as Halo 2 adds it). The rocket shakes to 12 world
+	units, its damage reaching 2. Halo CE's damage effects have no shake
+	radius, and nothing changes for them */
+	if (h2_damage_rules())
+	{
+		struct h2_area_shake const *area = (struct h2_area_shake const *)definition->area_of_effect_unused;
+
+		if (area->magic == H2_AREA_SHAKE_MAGIC && area->shake_radius > definition->cutoff_radius)
+		{
+			long player_index;
+
+			for (player_index = data_next_index(player_data, NONE);
+				player_index != NONE;
+				player_index = data_next_index(player_data, player_index))
+			{
+				struct player_datum *player = player_get(player_index);
+				struct unit_datum *unit = player->unit_index != NONE ? unit_try_and_get(player->unit_index) : NULL;
+				struct object_datum *root;
+				real distance, inner, outer, shake_scale;
+				struct damage_data shake_damage;
+
+				if (!unit)
+					continue;
+				root = object_get(object_get_ultimate_parent(player->unit_index));
+				distance = distance3d(&root->object.bounding_sphere_center, &damage->origin);
+				inner = definition->cutoff_radius + root->object.bounding_sphere_radius;
+				outer = area->shake_radius + root->object.bounding_sphere_radius;
+				if (distance <= inner || distance > outer)
+					continue;
+				shake_scale = 1.0f - PIN(distance / area->shake_radius, 0.0f, 1.0f);
+				if (shake_scale <= 0.0f)
+					continue;
+				shake_damage = *damage;
+				shake_damage.scale = shake_scale;
+				vector_from_points3d(&damage->origin, &root->object.bounding_sphere_center, &shake_damage.direction);
+				if (normalize3d(&shake_damage.direction) <= 0.0f)
+					shake_damage.direction = damage->direction;
+				network_damage_player_effect(player_index, &shake_damage, 0.0f);
+				if (!network_damage_replaying_kill())
+					player_effect_start(player_index, &shake_damage, &shake_damage.direction, shake_scale, 0.0f);
+				if (getenv("HALO_H2_SHAKE_LOG"))
+				{
+					void platform_log(char const *format, ...);
+
+					platform_log("h2 damage: %s shakes player %ld at %.2f (%.2f of its shake radius %.2f, damage radius %.2f)",
+						tag_get_name(damage->definition_index), player_index & 0xFFFF, shake_scale, distance, area->shake_radius,
+						definition->cutoff_radius);
+				}
+			}
+		}
+	}
+#endif
+
 	breakable_surface_damage_area_of_effect(damage);
 	return;
 }
