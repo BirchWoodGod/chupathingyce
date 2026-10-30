@@ -1848,6 +1848,70 @@ boolean structure_decal_light(
 
 #endif
 
+#ifdef HALO_LINUX
+/* (port) the light a converted Halo 2 level's particle takes from the
+lightmap under it (Halo 2's "receive lightmap lighting" particles: the
+dust, rocks, impact bursts and blood, h2_effects.c): the lightmap's colour
+there as Halo 2's lit things are drawn in it - the overbright tier's texel
+doubled (h2_lighting_object_lightmap_color), then doubled again as a
+surface facing the light is (structure_decal_light's) - clamped to one.
+This engine's own reading (the texel plus a tenth) left them about half as
+bright as the ground: the dirt clumps black. Where it cannot be read, an
+interior's light. FALSE on this engine's own levels */
+static boolean light_particle_halo2(
+	real_point3d const *position,
+	real_rgb_color *light,
+	boolean block)
+{
+	short lightmap_index;
+	short material_index;
+	long surface_index;
+	real s;
+	real t;
+	real_point3d collision_point;
+	struct structure_bsp *structure;
+	struct structure_lightmap *lightmap;
+	struct structure_material *material;
+	struct bitmap_data *lightmap_bitmap;
+	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+	float c[3];
+	short k;
+
+	/* (a converted level's scenario is h2\<name>: h2_level.c) */
+	if (!scenario || strncmp(scenario, "h2\\", 3) || getenv("HALO_H2_PARTICLE_LIGHT_OLD"))
+		return FALSE;
+	light->red = light->green = light->blue = 0.6f;
+	structure = global_structure_bsp_get();
+	if (!h2_lighting_overbright() ||
+		!structure_test_vector(position, &lightmap_sample_raycast_down, &collision_point, &lightmap_index, &material_index, &surface_index, &s, &t) ||
+		structure->lightmap_group.index == NONE || lightmap_index < 0 || lightmap_index >= structure->lightmaps.count)
+	{
+		return TRUE;
+	}
+	lightmap = TAG_BLOCK_GET_ELEMENT(&structure->lightmaps, lightmap_index, struct structure_lightmap);
+	if (lightmap->bitmap_index == NONE || material_index < 0 || material_index >= lightmap->materials.count ||
+		surface_index < 0 || surface_index >= structure->surfaces.count)
+	{
+		return TRUE;
+	}
+	material = TAG_BLOCK_GET_ELEMENT(&lightmap->materials, material_index, struct structure_material);
+	lightmap_bitmap = bitmap_group_try_and_get_bitmap(structure->lightmap_group.index, lightmap->bitmap_index);
+	if (!lightmap_bitmap || !((block && texture_cache_bitmap_load(lightmap_bitmap)) ||
+		_texture_cache_bitmap_get_hardware_format(lightmap_bitmap, FALSE, FALSE)))
+	{
+		return TRUE;
+	}
+	sample_lightmap(material, lightmap_bitmap,
+		TAG_BLOCK_GET_ELEMENT(&structure->surfaces, surface_index, struct structure_surface), s, t, light);
+	c[0] = light->red, c[1] = light->green, c[2] = light->blue;
+	h2_lighting_object_lightmap_color(c);
+	for (k = 0; k < 3; k++)
+		c[k] = PIN(2.0f * c[k], 0.0f, 1.0f);
+	light->red = c[0], light->green = c[1], light->blue = c[2];
+	return TRUE;
+}
+#endif
+
 void light_particle(
 	real_point3d const *position,
 	real_rgb_color *light,
@@ -1863,6 +1927,10 @@ void light_particle(
 
 	*light = *global_real_rgb_grey;
 	*diffuse = *global_real_rgb_grey;
+#ifdef HALO_LINUX
+	if (light_particle_halo2(position, light, block))
+		return;
+#endif
 	if (structure_test_vector(
 		position,
 		&lightmap_sample_raycast_down,
