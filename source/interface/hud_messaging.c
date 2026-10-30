@@ -2329,7 +2329,7 @@ void hud_messaging_update(
 					message->text);
 			}
 			message->valid = (real)(now - message->time) <
-				(hud_msg_def->fade_time + hud_msg_def->up_time) * TICKS_PER_SECOND;
+				(fade_time + up_time) * TICKS_PER_SECOND;
 			if (!message->valid)
 				message->time = NONE;
 		}
