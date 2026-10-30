@@ -3661,7 +3661,14 @@ boolean unit_should_autopick_weapon(
 	if ((unit_approve_weapon_pickup(unit_index, weapon_index) &&
 		TEST_FLAG(weapon_definition->weapon.flags, _weapon_doesnt_count_toward_maximum_bit)) ||
 		weapon_count == 0 ||
-		(!game_engine_running() &&
+		/* port: not on a Halo 2 level - Halo 2 never takes a weapon walked
+		over, in its campaign either: a weapon is taken by the action
+		button's request alone (upstream unknown_0a76b0.cpp
+		unit_action_pickup_weapon, the player's candidate of
+		unknown_1502e0.cpp function_151780 that the HUD's prompt names;
+		no autopick path), where this engine's campaign player takes a
+		second weapon by walking over it */
+		(!game_engine_running() && !h2_rules_level() &&
 			unit_approve_weapon_pickup(unit_index, weapon_index) &&
 			weapon_count < 2) ||
 		game_engine_force_autopickup(unit_index, weapon_index))

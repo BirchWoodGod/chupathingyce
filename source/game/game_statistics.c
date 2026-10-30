@@ -83,6 +83,10 @@ void game_statistics_record_damage(
 	return;
 }
 
+/* port: the kills in a row the last dead player had before his death
+(read by game_engine_player_killed, called from the kill below) */
+short game_statistics_victim_kills_in_a_row = 0;
+
 void game_statistics_record_kill(
 	long dead_unit_index,
 	long killing_player_index,
@@ -129,6 +133,9 @@ void game_statistics_record_kill(
 				dead_player->statistics.suicides++;
 
 			dead_player->statistics.deaths++;
+			/* port: the dead player's spree as it ends (a Halo 2 level's
+			"ended your killing spree" lines, game_engine_player_killed) */
+			game_statistics_victim_kills_in_a_row = dead_player->statistics.kills_in_a_row;
 			dead_player->statistics.kills_in_a_row = 0;
 			dead_player->statistics.last_kill_time = NONE;
 			dead_player->statistics.multiple_kills = 0;
