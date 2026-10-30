@@ -84,7 +84,7 @@ enum
 {
 	/* (the made levels' files are made again when it changes: their
 	header's builder version is h2_level.h's plus a thousand times it) */
-	H2_WEAPONS_BUILDER_VERSION = 102,   /* (102: fix/h2-mp-core2 - the rate of fire's rise and fall times Halo 2's (the plasma rifles' spin), its movement penalties Halo 2's (none); 101: h2ai a5b0c978 - the gravity throne boarding seats in the vehicle table, merged on h2engine/play; 100: h2/characters 59a8df3d - Sentinels' built-in guns, merged on h2engine/play; 99 (r03a r7): the meters' maps their colour, outside black; 98 (r03a r6): the meters' maps their DXT alpha; 97 (r03a r5): the meters made shader_transparent_meter, filled live; 96: play 95 + r03a 95 merged - r03a: the plasma current in bands; 95: fix/h2-vehicle-damage 4d0f35bc 6c420e0b - the Hunter's assault cannon, long bursts, merged on h2engine/play; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
+	H2_WEAPONS_BUILDER_VERSION = 103,   /* (103: fix/h2-weapon-look - Halo 2's muzzle lights (radius, colour, marker, illumination recovery) in place of the stand-ins', a detonation damage part where the stand-in's detonation has none (the needler), damage effects' camera impulse and shaking Halo 2's; 102: fix/h2-mp-core2 - the rate of fire's rise and fall times Halo 2's (the plasma rifles' spin), its movement penalties Halo 2's (none); 101: h2ai a5b0c978 - the gravity throne boarding seats in the vehicle table, merged on h2engine/play; 100: h2/characters 59a8df3d - Sentinels' built-in guns, merged on h2engine/play; 99 (r03a r7): the meters' maps their colour, outside black; 98 (r03a r6): the meters' maps their DXT alpha; 97 (r03a r5): the meters made shader_transparent_meter, filled live; 96: play 95 + r03a 95 merged - r03a: the plasma current in bands; 95: fix/h2-vehicle-damage 4d0f35bc 6c420e0b - the Hunter's assault cannon, long bursts, merged on h2engine/play; 94: play 91 + r03a 93 merged - r03a: the plasma currents their noise in their colour, h2cc's plasma noise cards undrawn; 91: fix/h2-vehicle-damage d14065e9 - extra seat cameras, merged on h2engine/play; 90: fix/h2-vehicle-damage 8fc03ccd e47aa1d2 - only the weapons a level starts with, no dead collision copies, merged on h2engine/play; 89: fix/h2-vehicle-damage 7e5b38ea - a campaign level's weapon palette made Halo 2's, Shadow seats, merged on h2engine/play; 88: h2ai/squad-vehicles ae8ac2b9 - the Phantom's turret, merged on h2engine/play; 87: fix/h2-vehicle-damage - the Shadow and the insertion pod, nearest-door seats, merged on h2engine/play; 86: h2ai/squad-vehicles - the Phantom and Pelican rigs and seats, merged on h2engine/play; 85: fix/h2-vehicle-damage b8359040 - the Covenant and gun tower turrets, 12 vehicle kinds, merged on h2engine/play; 84: r03a merged - 83 (r03a): damage effects' screen flashes from Halo 2's player responses; 83: fix/h2-vehicle-damage 2f9fcb27 799a9d9d - h_turret_mp, one burst a pull, merged on h2engine/play; 82: h2mcc/03a-fixes - a campaign starting profile's unloaded rounds Halo 2's total minus loaded; 81: fix/h2-vehicle-damage 0b44cdb6 - the plasma cannon gunner seat c_turret_mp_d, merged on h2engine/play; 80: fix/h2-vehicle-damage - armor, damage sections, collision spheres, death blasts, merged on h2engine/play; 79: fix/h2-props-weapon-physics e0076c82 - first-person animation node flags, merged on h2engine/play; 78: T5 - a campaign level's starting profile Halo 2's weapons, merged on h2engine/play; 77: S2 merged; 74: S2 - the tanks' hull boarding seats, the boarding melee damage (S2); 76: S2 merged; 73: S2 - the Banshee bomb's own damage (S2); 75: S2 merged; 72 (S2): the vehicles' hatches and canopies; 74: T1 merged; 73 (T1): no zoom where Halo 2 has none; 72 (T1): the carbine, beam rifle and Brute plasma rifle made, a trigger's own barrel; 72: S8 - the Pelican and the gravity thrones on campaign levels, merged on h2engine/play; 71: S2 - seat rules, the Banshee bomb tag, boarding seats, merged on h2engine/play; 70: S2 - the vehicles' own rigs and graphs, merged on h2engine/play; 69: S7 - the powerups' plasma orbs and glass shells; 68: S7 - Halo 2's powerups' models; 67: S7 - the Sentinel Beam, battery ages, the random powerup; 62: pitch_and_turn, the first-person sway; 63: the oddball Halo 2's; 64: the weapons' animation labels Halo 2's types; 65: merged with projectiles + scope lens; 66: the vehicles' force model tags, h2_vehicle_physics.h) */
 
 	H2W_MAXIMUM_NODES = 43,             /* (the renderer's skinned nodes, less one) */
 	H2W_MAXIMUM_MARKERS = 128,           /* (the Warthog has 96 with its turret's and its "left hand" copies) */
@@ -369,6 +369,16 @@ struct h2w_weapon
 	barrel's firing effects, at most two */
 	long firing_effect_count;
 	short firing_sounds[H2W_FIRING_EFFECTS];
+	/* its muzzle light: Halo 2's light (ligh) attachment scaled by its
+	"illumination" (weap @94; the light's radius @18, diffuse colour's upper
+	bound @64 times its brightness's upper bound @74), at that marker, and
+	its barrel's illumination recovery time (@A0) - h2w_light_read. NONE
+	none (the stand-in's muzzle light kept); its tag h2w_light_first()'s
+	light_slot */
+	long light_tag;
+	long light_slot;
+	char light_marker[32];
+	float light_radius, light_color[3], light_recovery;
 	/* the kit's tags it is made from */
 	long base_weapon;
 };
@@ -610,6 +620,10 @@ static struct
 	glass (the Custom Edition camouflage's shell) the powerups' shell
 	shaders are copies of (NONE: none - the shaders are written plain) */
 	long kit_plasma, kit_glass;
+	/* the weapons' muzzle lights made (h2w_light_read): light tags after
+	the ammunition boxes', each its weapon's (h2w.weapons') */
+	long light_count;
+	long light_weapons[H2W_MAXIMUM_WEAPONS];
 	long loop_count;
 	struct h2w_loop
 	{
@@ -4797,6 +4811,59 @@ H2_ALIGN static void h2w_ammo_read(struct build *build, long weapon)
 		w->ammo_model.model = NONE;
 }
 
+/* a made weapon's (h2w.weapons' index) muzzle light: Halo 2's weapon
+lights its surroundings by a light attached to it (weap @94, 0x18 each:
+the type at 0, its marker at 8, its primary scale's function name at 0x10)
+scaled by its "illumination" - full as a round fires, back to none over its
+barrel's illumination recovery time (@A0 of the barrel) - the needler's
+plasma_rifle\muzzle_flash, a pink light 0.8 units wide, the battle rifle's
+orange, 0.85. Its light (ligh): radius @18, diffuse colour's upper bound
+@64 (its lower bound none), brightness bounds @70 (the upper taken). The
+stand-in's own muzzle light (the kit's: 2 units wide, the sniper rifle's
+3, at full colour - the needler's magenta) is made Halo 2's
+(h2w_light_attach, h2w_lights_write). Not an AI's only weapon's (of no
+model); HALO_H2_STAND_IN_FIRING_LIGHTS: the stand-in's kept */
+H2_ALIGN static void h2w_light_read(struct h2_cache *cache, long weapon)
+{
+	struct h2w_weapon *w = h2w.weapons[weapon];
+	struct h2_cache_tag t, l;
+	long count, i;
+	unsigned long attachments;
+
+	w->light_tag = NONE;
+	w->light_slot = NONE;
+	if (getenv("HALO_H2_STAND_IN_FIRING_LIGHTS") || h2w_kinds[w->kind].ai_only || !h2_cache_tag_get(cache, w->h2_tag, &t) ||
+		!h2_cache_block(cache, t.address + 0x94, 0x18, &count, &attachments))
+	{
+		return;
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned long q = attachments + 0x18 * (unsigned long)i;
+		long light = h2_cache_reference(cache, q);
+		char scale[64];
+		float brightness;
+		int k;
+
+		h2w_name(cache, h2_cache_read32(cache, q + 0x10), scale, sizeof(scale));
+		if (light == NONE || !h2_cache_tag_get(cache, light, &l) || l.group_tag != 'ligh' || strcmp(scale, "illumination"))
+			continue;
+		w->light_tag = light;
+		h2w_name(cache, h2_cache_read32(cache, q + 8), w->light_marker, sizeof(w->light_marker));
+		w->light_radius = h2w_read_real(cache, l.address + 0x18);
+		brightness = h2w_read_real(cache, l.address + 0x74);
+		for (k = 0; k < 3; k++)
+			w->light_color[k] = h2w_read_real(cache, l.address + 0x64 + 4 * (unsigned long)k) * brightness;
+		w->light_recovery = w->barrel ? h2w_read_real(cache, w->barrel + 0xA0) : 0.0f;
+		w->light_slot = h2w.light_count;
+		h2w.light_weapons[h2w.light_count++] = weapon;
+		platform_log("h2 weapons: %s: its muzzle light %s at '%s': radius %.2f colour %.2f %.2f %.2f (brightness %.2f), "
+			"illumination recovery %.3f s", w->name, h2_cache_tag_name(cache, light), w->light_marker, w->light_radius,
+			w->light_color[0], w->light_color[1], w->light_color[2], brightness, w->light_recovery);
+		break;
+	}
+}
+
 H2_ALIGN static void h2_weapons_gather(struct build *build)
 {
 	long k;
@@ -4807,6 +4874,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 	h2w.sound_count = 0;
 	h2w.loop_count = 0;
 	h2w.ammo_count = 0;
+	h2w.light_count = 0;
 	if (getenv("HALO_H2_NO_WEAPONS") || !h2_cache_is_mcc(build->cache))
 		return;
 	for (k = 0; k < (long)(sizeof(h2w_kinds) / sizeof(h2w_kinds[0])) && h2w.count < H2W_MAXIMUM_WEAPONS; k++)
@@ -4837,6 +4905,7 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 			h2w.weapons[h2w.count++] = w;
 			h2w_loops_read(build->cache, h2w.count - 1);
 			h2w_ammo_read(build, h2w.count - 1);
+			h2w_light_read(build->cache, h2w.count - 1);
 		}
 		else if (w)
 		{
@@ -4924,6 +4993,13 @@ H2_ALIGN static void h2_weapons_gather(struct build *build)
 H2_ALIGN static long h2_weapons_tag_count(void)
 {
 	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count() + h2w.sound_count + H2W_GRENADE_COUNT + h2w.loop_count +
+		h2w.ammo_count + h2w.light_count;
+}
+
+/* the muzzle lights' first tag (from the weapons' first), after the ammunition boxes */
+H2_ALIGN static long h2w_light_first(void)
+{
+	return h2w.count * H2W_TAGS_PER_WEAPON + h2_vehicles_tag_count() + h2w.sound_count + H2W_GRENADE_COUNT + h2w.loop_count +
 		h2w.ammo_count;
 }
 
@@ -4950,6 +5026,13 @@ H2_ALIGN static void h2_weapons_tag_name(long index, unsigned long *group, char 
 {
 	struct h2w_weapon const *w;
 
+	/* (after the ammunition boxes: the muzzle lights) */
+	if (index >= h2w_light_first())
+	{
+		*group = 'ligh';
+		snprintf(text, size, "h2\\weapons\\%s muzzle light", h2w.weapons[h2w.light_weapons[index - h2w_light_first()]]->name);
+		return;
+	}
 	/* (after the looping sounds: the ammunition boxes) */
 	if (index >= h2w_ammo_first())
 	{
@@ -5356,6 +5439,33 @@ H2_ALIGN static long h2w_effect_damage_copy(struct region *r, unsigned long inst
 				region_reference(r, reference, 0, 0xFFFFFFFFUL);
 		}
 	}
+	/* (a stand-in's detonation of no damage part - the needler's -: one
+	added to its first event at its first location. Halo 2 damages the
+	area about every detonation by its projectile's detonation damage,
+	stuck or not - after the stuck one's parent takes its attached damage
+	(projectiles.cpp function_fc330); this engine's area damage is its
+	detonation effect's damage part's (effects.c). HALO_H2_NO_DETONATION_PART:
+	none added, as before) */
+	if (damage_id != 0xFFFFFFFFUL && !damage_parts && event_count > 0 && events &&
+		read32(region_at(r, root + offsetof(struct effect_definition, locations))) > 0 && !getenv("HALO_H2_NO_DETONATION_PART"))
+	{
+		unsigned long event = events - r->link;
+		unsigned long field = event + offsetof(struct effect_event_definition, parts);
+		long part_count = (long)read32(region_at(r, field));
+		unsigned long old = read32(region_at(r, field + 4)), block, part;
+
+		block = region_block(r, field, part_count + 1, sizeof(struct effect_part_definition));
+		if (r->b.failed)
+			return 0;
+		if (part_count > 0 && old)
+			memcpy(region_at(r, block), region_at(r, old - r->link), sizeof(struct effect_part_definition) * (unsigned long)part_count);
+		part = block + sizeof(struct effect_part_definition) * (unsigned long)part_count;
+		memset(region_at(r, part), 0, sizeof(struct effect_part_definition));
+		write32(region_at(r, part + offsetof(struct effect_part_definition, runtime_base_class_tag)), 'jpt!');
+		region_reference(r, part + offsetof(struct effect_part_definition, reference), 'jpt!', damage_id);
+		damage_parts = 1;
+		platform_log("h2 weapons: detonation effect %ld: a damage part added (its stand-in's had none)", slot);
+	}
 	return damage_parts;
 }
 
@@ -5411,6 +5521,74 @@ H2_ALIGN static void h2w_damage_screen_flashes(struct h2_cache *cache, unsigned 
 #undef H2W_READ16
 }
 
+/* Halo 2's transition functions (linear, late, very late, early, very
+early, cosine, zero, one) as this engine's (linear, early, very early,
+late, very late, cosine); zero and one linear */
+H2_ALIGN static short h2w_transition_function(short h2)
+{
+	static short const map[6] = { 0, 3, 4, 1, 2, 5 };
+
+	return h2 >= 0 && h2 < 6 ? map[h2] : 0;
+}
+
+/* a damage effect's camera impulse and shaking Halo 2's (its jpt! at
+damage, read with the kit's field names: after the player responses
+(0x6C) its camera impulse - duration 0x74, fade function 0x78, rotation
+0x7C, pushback 0x80, jitter bounds 0x84 - and camera shaking - duration
+0x8C, falloff function 0x90, random translation 0x94, random rotation
+0x98, wobble function 0x9C, its period 0xA0 and weight 0xA4) into this
+engine's camera impulse (temporary: duration, transition, rotation,
+translation, jitter; no permanent) and camera shake (duration, falloff,
+random translation and rotation, periodic function, period, weight).
+Halo 2 has no zero scale factors (none: the effect scales to nothing).
+The stand-in's own (a Custom Edition grenade's, rocket's) replaced;
+HALO_H2_NO_DAMAGE_CAMERA: kept. Not Halo 2's shake radius (0x64: its
+shaking reaches past the damage radius - this engine shakes those it
+damages) */
+H2_ALIGN static void h2w_damage_camera(struct h2_cache *cache, unsigned long damage, struct region *r, unsigned long root, long tag)
+{
+	unsigned long impulse = root + offsetof(struct damage_effect_definition, camera_impulse);
+	unsigned long shake = root + offsetof(struct damage_effect_definition, camera_shake);
+	float period;
+
+	if (getenv("HALO_H2_NO_DAMAGE_CAMERA"))
+		return;
+	memset(region_at(r, impulse), 0, sizeof(struct camera_impulse_definition));
+	memset(region_at(r, shake), 0, sizeof(struct camera_shake_definition));
+	writef(region_at(r, impulse + offsetof(struct camera_impulse_definition, temporary_duration)), h2w_read_real(cache, damage + 0x74));
+	write16(region_at(r, impulse + offsetof(struct camera_impulse_definition, temporary_transition)),
+		h2w_transition_function(h2w_read_short(cache, damage + 0x78)));
+	writef(region_at(r, impulse + offsetof(struct camera_impulse_definition, temporary_rotation)), h2w_read_real(cache, damage + 0x7C));
+	writef(region_at(r, impulse + offsetof(struct camera_impulse_definition, temporary_translation)), h2w_read_real(cache, damage + 0x80));
+	writef(region_at(r, impulse + offsetof(struct camera_impulse_definition, temporary_jitter_lower_bound)), h2w_read_real(cache, damage + 0x84));
+	writef(region_at(r, impulse + offsetof(struct camera_impulse_definition, temporary_jitter_upper_bound)), h2w_read_real(cache, damage + 0x88));
+	writef(region_at(r, shake + offsetof(struct camera_shake_definition, duration)), h2w_read_real(cache, damage + 0x8C));
+	write16(region_at(r, shake + offsetof(struct camera_shake_definition, falloff_transition_function)),
+		h2w_transition_function(h2w_read_short(cache, damage + 0x90)));
+	writef(region_at(r, shake + offsetof(struct camera_shake_definition, random_translation_magnitude)), h2w_read_real(cache, damage + 0x94));
+	writef(region_at(r, shake + offsetof(struct camera_shake_definition, random_rotation_magnitude)), h2w_read_real(cache, damage + 0x98));
+	{
+		short wobble = h2w_read_short(cache, damage + 0x9C);
+
+		write16(region_at(r, shake + offsetof(struct camera_shake_definition, periodic_function)),
+			wobble >= 0 && wobble <= 11 ? wobble : 0);
+	}
+	/* (a period of none: one - player_effects.c divides the time by it;
+	its weight none then, as Halo 2's are) */
+	period = h2w_read_real(cache, damage + 0xA0);
+	writef(region_at(r, shake + offsetof(struct camera_shake_definition, periodic_period)), period > 0.0f ? period : 1.0f);
+	writef(region_at(r, shake + offsetof(struct camera_shake_definition, periodic_weight)), h2w_read_real(cache, damage + 0xA4));
+	if (getenv("HALO_H2_WEAPON_LOG"))
+		platform_log("h2 weapon fields: %s camera: impulse %.2f s fn %d rotation %.4f pushback %.3f jitter %.3f..%.3f; "
+			"shake %.2f s fn %d translation %.3f rotation %.4f wobble %d period %.2f weight %.2f; shake radius %.2f, "
+			"breaking forward %.1f outward %.1f", h2_cache_tag_name(cache, tag), h2w_read_real(cache, damage + 0x74),
+			h2w_read_short(cache, damage + 0x78), h2w_read_real(cache, damage + 0x7C), h2w_read_real(cache, damage + 0x80),
+			h2w_read_real(cache, damage + 0x84), h2w_read_real(cache, damage + 0x88), h2w_read_real(cache, damage + 0x8C),
+			h2w_read_short(cache, damage + 0x90), h2w_read_real(cache, damage + 0x94), h2w_read_real(cache, damage + 0x98),
+			h2w_read_short(cache, damage + 0x9C), h2w_read_real(cache, damage + 0xA0), h2w_read_real(cache, damage + 0xA4),
+			h2w_read_real(cache, damage + 0x64), h2w_read_real(cache, damage + 0xB0), h2w_read_real(cache, damage + 0xBC));
+}
+
 /* a damage effect in slot: the kit's base (a jpt!; NONE: one of its own,
 its materials all taking damage) with Halo 2's damage_tag's damage (its
 bounds and multipliers h2_damage.c's), radius, impulse and stun */
@@ -5453,6 +5631,7 @@ H2_ALIGN static void h2w_damage_make(struct build *build, struct region *r, unsi
 		write32(region_at(r, root + offsetof(struct damage_effect_definition, damage.flags)), (flags & 0x3FF) | ((flags & 2) ? 1UL << 11 : 0));
 	}
 	h2w_damage_screen_flashes(cache, d.address, r, root);
+	h2w_damage_camera(cache, d.address, r, root, damage_tag);
 }
 
 /* a projectile made Halo 2's (its root a copy of the kit's stand-in's): its
@@ -5984,6 +6163,115 @@ H2_ALIGN static void h2w_ammo_attach(struct region *r, unsigned long magazines, 
 	region_reference(r, box + offsetof(struct weapon_ammunition_object, object), 'eqip', tag_id(first + h2w_ammo_first() + w->ammo_slot));
 }
 
+H2_ALIGN static boolean h2w_export_attach(struct region *r, unsigned long root, long weapon, char const *what, short mode,
+	unsigned long group, unsigned long id, char const *marker);
+
+/* a made weapon's (h2w.weapons' index weapon, its weap root) muzzle
+light attached (its tag id): the stand-in's own - a light attachment
+scaled by an object function of the weapon's illumination export, the
+assault rifle's and needler's at 'primary trigger' - made Halo 2's light at
+Halo 2's marker; where the stand-in has none, an attachment of its own on
+the illumination (h2w_export_attach). FALSE if neither can be */
+H2_ALIGN static boolean h2w_light_attach(struct region *r, unsigned long instances, unsigned long root, long weapon, unsigned long id)
+{
+	struct h2w_weapon const *w = h2w.weapons[weapon];
+	unsigned long modes = root + offsetof(struct weapon_definition, weapon.function_modes);
+	unsigned long functions = read32(region_at(r, root + offsetof(struct weapon_definition, object.functions) + 4));
+	unsigned long attachments = read32(region_at(r, root + offsetof(struct weapon_definition, object.attachments) + 4));
+	long function_count = (long)read32(region_at(r, root + offsetof(struct weapon_definition, object.functions)));
+	long attachment_count = (long)read32(region_at(r, root + offsetof(struct weapon_definition, object.attachments)));
+	long k, made = 0;
+
+	for (k = 0; k < attachment_count && attachments && functions; k++)
+	{
+		unsigned long a = attachments - r->link + sizeof(struct object_attachment_definition) * (unsigned long)k;
+		short scale = (short)read16(region_at(r, a + offsetof(struct object_attachment_definition, primary_scale_function_reference)));
+		short input;
+		long old;
+
+		if (read32(region_at(r, a)) != 'ligh' || scale < 1 || scale > function_count)
+			continue;
+		input = (short)read16(region_at(r, functions - r->link + sizeof(struct object_function_definition) * (unsigned long)(scale - 1) +
+			offsetof(struct object_function_definition, scale_function_by_function_index)));
+		if (input < 1 || input > 4 || (short)read16(region_at(r, modes + 2 * (input - 1))) != _weapon_function_illumination)
+			continue;
+		old = (short)read16(region_at(r, a + 12));
+		if (old >= 0 && h2w_root(r, instances, old))
+		{
+			unsigned long o = h2w_root(r, instances, old);
+
+			platform_log("h2 weapons: %s: the stand-in's muzzle light at '%.31s' (radius %.2f colour %.2f %.2f %.2f) made Halo 2's at '%s'",
+				w->name, (char const *)region_at(r, a + offsetof(struct object_attachment_definition, marker_name)),
+				readf(region_at(r, o + 4)), readf(region_at(r, o + 0x4C)), readf(region_at(r, o + 0x50)), readf(region_at(r, o + 0x54)),
+				w->light_marker);
+		}
+		region_reference(r, a, 'ligh', id);
+		snprintf((char *)region_at(r, a + offsetof(struct object_attachment_definition, marker_name)), TAG_STRING_LENGTH + 1, "%s",
+			w->light_marker);
+		made++;
+	}
+	return made > 0 || h2w_export_attach(r, root, weapon, "muzzle light", _weapon_function_illumination, 'ligh', id, w->light_marker);
+}
+
+/* the muzzle lights' tags (h2w.light_weapons', from first +
+h2w_light_first()): a point light (0x160, object_lights.c's
+point_light_definition) as h2_effects.c writes Halo 2's lights - lighting
+the world and objects, every way - of Halo 2's radius and of its colour
+from none to Halo 2's at its brightness by its attachment's scale (the
+weapon's illumination); brighter than white as h2_effects.c's: the colour
+at most white, the radius wider by the root of the excess, at most
+twice */
+H2_ALIGN static void h2w_lights_write(struct region *r, unsigned long instances, long first)
+{
+	long i, k;
+
+	for (i = 0; i < h2w.light_count && !r->b.failed; i++)
+	{
+		struct h2w_weapon const *w = h2w.weapons[h2w.light_weapons[i]];
+		unsigned long root = region_alloc(r, 0x160);
+		unsigned char *o;
+		float most = 0.0f, radius = w->light_radius;
+
+		if (r->b.failed)
+			return;
+		for (k = 0; k < 3; k++)
+			most = w->light_color[k] > most ? w->light_color[k] : most;
+		if (most > 1.0f)
+			radius *= most > 4.0f ? 2.0f : sqrtf(most);
+		region_reference(r, root + 0x64, 'bitm', 0xFFFFFFFFUL);
+		region_reference(r, root + 0x7C, 'bitm', 0xFFFFFFFFUL);
+		region_reference(r, root + 0xAC, 'lens', 0xFFFFFFFFUL);
+		o = region_at(r, root);
+		write32(o + 0x00, 1);               /* (dynamic) */
+		writef(o + 0x04, radius);
+		writef(o + 0x08, 1.0f);             /* (radius modifier bounds: its radius at any scale) */
+		writef(o + 0x0C, 1.0f);
+		writef(o + 0x10, 3.14159265f);      /* (falloff and cutoff angles: a sphere) */
+		writef(o + 0x14, 3.14159265f);
+		writef(o + 0x1C, -1.0f);
+		writef(o + 0x20, -1.0f);
+		writef(o + 0x24, 1.0f);             /* (specular radius multiplier) */
+		/* (the colour's bounds: none at scale 0, Halo 2's at 1 - their alphas
+		none: an alpha blends an attached light's colour towards its change
+		colour, white, bitmap_utilities.c rgb_colors_interpolate_and_scale) */
+		for (k = 0; k < 3; k++)
+		{
+			float c = most > 1.0f ? w->light_color[k] / most : w->light_color[k];
+
+			writef(o + 0x4C + 4 * k, c < 0.0f ? 0.0f : c > 1.0f ? 1.0f : c);
+		}
+		/* (the gel's animation periods: none, but never 0 - the rasterizer's
+		check) */
+		writef(o + 0x78, 1.0f);
+		writef(o + 0x90, 1.0f);
+		writef(o + 0x98, 1.0f);
+		writef(o + 0xA0, 1.0f);
+		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * (unsigned long)(first + h2w_light_first() + i) + 20), r->link + root);
+		platform_log("h2 weapons: %s: its muzzle light made: radius %.2f colour %.2f %.2f %.2f, on its illumination (%.3f s)", w->name,
+			radius, readf(o + 0x4C), readf(o + 0x50), readf(o + 0x54), w->light_recovery);
+	}
+}
+
 /* the looping sounds' tags (h2w.loops', from first + h2w_loop_first()):
 a track each, Halo 2's in, loop and out (their sound tags h2w.sounds',
 from sound_first), gain and fades; heard as far as the weapons' sounds'
@@ -6024,6 +6312,113 @@ H2_ALIGN static void h2w_loops_write(struct region *r, unsigned long instances, 
 	}
 }
 
+/* an attachment (group, its tag id; at marker, NULL the origin) on a
+made weapon's (h2w.weapons' index weapon, its weap root) function of its
+own - the weapon's export mode (function_modes: an A..D in), an object
+function (A..D out) of that in alone; FALSE where its four of either are
+taken (logged: what is left out) */
+H2_ALIGN static boolean h2w_export_attach(struct region *r, unsigned long root, long weapon, char const *what, short mode,
+	unsigned long group, unsigned long id, char const *marker)
+{
+	unsigned long modes = root + offsetof(struct weapon_definition, weapon.function_modes);
+	unsigned long functions_field = root + offsetof(struct weapon_definition, object.functions);
+	unsigned long attachments_field = root + offsetof(struct weapon_definition, object.attachments);
+	long function_count = (long)read32(region_at(r, functions_field));
+	long attachment_count = (long)read32(region_at(r, attachments_field));
+	unsigned long old, block, function;
+	short input = NONE, k;
+
+	for (k = 0; k < 4 && input == NONE; k++)
+	{
+		if ((short)read16(region_at(r, modes + 2 * k)) == mode)
+			input = k;
+	}
+	for (k = 0; k < 4 && input == NONE; k++)
+	{
+		if ((short)read16(region_at(r, modes + 2 * k)) == _weapon_function_none)
+		{
+			write16(region_at(r, modes + 2 * k), mode);
+			input = k;
+		}
+	}
+	if (getenv("HALO_H2_WEAPON_LOG"))
+	{
+		unsigned long fs = read32(region_at(r, functions_field + 4));
+
+		platform_log("h2 weapon fields: %s exports %d %d %d %d", h2w.weapons[weapon]->name, (short)read16(region_at(r, modes)),
+			(short)read16(region_at(r, modes + 2)), (short)read16(region_at(r, modes + 4)), (short)read16(region_at(r, modes + 6)));
+		for (k = 0; k < function_count && fs; k++)
+		{
+			struct object_function_definition *f = (struct object_function_definition *)region_at(r, fs - r->link +
+				sizeof(struct object_function_definition) * (unsigned long)k);
+
+			platform_log("h2 weapon fields: %s function %d: flags %lx type %d scale by %d period by %d add %d result by %d map %d "
+				"bounds %d %.2f..%.2f wobble %.2f square %.2f off with %d usage '%.31s'", h2w.weapons[weapon]->name, k,
+				(unsigned long)read32(&f->flags), (short)read16(&f->function_type), (short)read16(&f->scale_function_by_function_index),
+				(short)read16(&f->scale_period_by_function_index), (short)read16(&f->add_function_index),
+				(short)read16(&f->scale_result_by_function_index), (short)read16(&f->map_result_to_transition_function),
+				(short)read16(&f->bounds_mode), readf(&f->lower_bound), readf(&f->upper_bound), readf(&f->wobble_magnitude),
+				readf(&f->square_wave_threshold), (short)read16(&f->turn_off_with_function_index), f->usage);
+		}
+		fs = read32(region_at(r, attachments_field + 4));
+		for (k = 0; k < attachment_count && fs; k++)
+		{
+			unsigned char *a = region_at(r, fs - r->link + sizeof(struct object_attachment_definition) * (unsigned long)k);
+
+			platform_log("h2 weapon fields: %s attachment %d: %.4s '%.31s' scales %d %d color %d", h2w.weapons[weapon]->name, k,
+				(char const *)a, (char const *)a + 0x10, (short)read16(a + 0x30), (short)read16(a + 0x32), (short)read16(a + 0x34));
+		}
+	}
+	if (input == NONE || function_count >= 4 || function_count < 0)
+	{
+		platform_log("h2 weapons: %s: its %s left out (no function free: %ld object functions)", h2w.weapons[weapon]->name, what,
+			function_count);
+		return FALSE;
+	}
+	/* (the functions: the stand-in's and one more) */
+	old = read32(region_at(r, functions_field + 4));
+	block = region_block(r, functions_field, function_count + 1, sizeof(struct object_function_definition));
+	if (r->b.failed)
+		return FALSE;
+	if (function_count && old)
+		memcpy(region_at(r, block), region_at(r, old - r->link), sizeof(struct object_function_definition) * (unsigned long)function_count);
+	function = block + sizeof(struct object_function_definition) * (unsigned long)function_count;
+	{
+		struct object_function_definition *f = (struct object_function_definition *)region_at(r, function);
+
+		write16(&f->function_type, 0);                       /* (one) */
+		write16(&f->scale_function_by_function_index, (short)(input + 1));
+		write16(&f->map_result_to_transition_function, 0);   /* (linear) */
+		writef(&f->lower_bound, 0.0f);
+		writef(&f->upper_bound, 1.0f);
+		writef(&f->runtime_reciprocal_bounds_range, 1.0f);
+		write16(&f->turn_off_with_function_index, NONE);
+		snprintf(f->usage, sizeof(f->usage), "%s", what);
+	}
+	/* (the attachments: the stand-in's and this one, at its marker (none:
+	the object's origin), scaled by the function) */
+	old = read32(region_at(r, attachments_field + 4));
+	block = region_block(r, attachments_field, attachment_count + 1, sizeof(struct object_attachment_definition));
+	if (r->b.failed)
+		return FALSE;
+	if (attachment_count && old)
+		memcpy(region_at(r, block), region_at(r, old - r->link),
+			sizeof(struct object_attachment_definition) * (unsigned long)attachment_count);
+	{
+		unsigned long o = block + sizeof(struct object_attachment_definition) * (unsigned long)attachment_count;
+
+		memset(region_at(r, o), 0, sizeof(struct object_attachment_definition));
+		region_reference(r, o, group, id);
+		snprintf((char *)region_at(r, o + offsetof(struct object_attachment_definition, marker_name)), TAG_STRING_LENGTH + 1, "%s",
+			marker ? marker : "");
+		write16(region_at(r, o + offsetof(struct object_attachment_definition, primary_scale_function_reference)),
+			(short)(function_count + 1));
+	}
+	platform_log("h2 weapons: %s: its %s on its export %c in, object function %c out", h2w.weapons[weapon]->name, what,
+		'A' + input, (int)('A' + function_count));
+	return TRUE;
+}
+
 /* a made weapon's (h2w.weapons' index weapon, its weap root) looping
 sounds attached: each on a function of its own - the weapon's export
 (function_modes: an A..D in) of its firing or overheat, an object function
@@ -6057,102 +6452,9 @@ H2_ALIGN static void h2w_loops_attach(struct region *r, unsigned long root, long
 	for (i = 0; i < h2w.loop_count && !r->b.failed; i++)
 	{
 		struct h2w_loop const *l = &h2w.loops[i];
-		unsigned long modes = root + offsetof(struct weapon_definition, weapon.function_modes);
-		unsigned long functions_field = root + offsetof(struct weapon_definition, object.functions);
-		unsigned long attachments_field = root + offsetof(struct weapon_definition, object.attachments);
-		long function_count = (long)read32(region_at(r, functions_field));
-		long attachment_count = (long)read32(region_at(r, attachments_field));
-		unsigned long old, block, function;
-		short input = NONE, k;
 
-		if (l->weapon != weapon)
-			continue;
-		for (k = 0; k < 4 && input == NONE; k++)
-		{
-			if ((short)read16(region_at(r, modes + 2 * k)) == l->mode)
-				input = k;
-		}
-		for (k = 0; k < 4 && input == NONE; k++)
-		{
-			if ((short)read16(region_at(r, modes + 2 * k)) == _weapon_function_none)
-			{
-				write16(region_at(r, modes + 2 * k), l->mode);
-				input = k;
-			}
-		}
-		if (getenv("HALO_H2_WEAPON_LOG"))
-		{
-			unsigned long fs = read32(region_at(r, functions_field + 4));
-
-			platform_log("h2 weapon fields: %s exports %d %d %d %d", h2w.weapons[weapon]->name, (short)read16(region_at(r, modes)),
-				(short)read16(region_at(r, modes + 2)), (short)read16(region_at(r, modes + 4)), (short)read16(region_at(r, modes + 6)));
-			for (k = 0; k < function_count && fs; k++)
-			{
-				struct object_function_definition *f = (struct object_function_definition *)region_at(r, fs - r->link +
-					sizeof(struct object_function_definition) * (unsigned long)k);
-
-				platform_log("h2 weapon fields: %s function %d: flags %lx type %d scale by %d period by %d add %d result by %d map %d "
-					"bounds %d %.2f..%.2f wobble %.2f square %.2f off with %d usage '%.31s'", h2w.weapons[weapon]->name, k,
-					(unsigned long)read32(&f->flags), (short)read16(&f->function_type), (short)read16(&f->scale_function_by_function_index),
-					(short)read16(&f->scale_period_by_function_index), (short)read16(&f->add_function_index),
-					(short)read16(&f->scale_result_by_function_index), (short)read16(&f->map_result_to_transition_function),
-					(short)read16(&f->bounds_mode), readf(&f->lower_bound), readf(&f->upper_bound), readf(&f->wobble_magnitude),
-					readf(&f->square_wave_threshold), (short)read16(&f->turn_off_with_function_index), f->usage);
-			}
-			fs = read32(region_at(r, attachments_field + 4));
-			for (k = 0; k < attachment_count && fs; k++)
-			{
-				unsigned char *a = region_at(r, fs - r->link + sizeof(struct object_attachment_definition) * (unsigned long)k);
-
-				platform_log("h2 weapon fields: %s attachment %d: %.4s '%.31s' scales %d %d color %d", h2w.weapons[weapon]->name, k,
-					(char const *)a, (char const *)a + 0x10, (short)read16(a + 0x30), (short)read16(a + 0x32), (short)read16(a + 0x34));
-			}
-		}
-		if (input == NONE || function_count >= 4 || function_count < 0)
-		{
-			platform_log("h2 weapons: %s: its %s left out (no function free: %ld object functions)", h2w.weapons[weapon]->name, l->name,
-				function_count);
-			continue;
-		}
-		/* (the functions: the stand-in's and one more) */
-		old = read32(region_at(r, functions_field + 4));
-		block = region_block(r, functions_field, function_count + 1, sizeof(struct object_function_definition));
-		if (r->b.failed)
-			return;
-		if (function_count && old)
-			memcpy(region_at(r, block), region_at(r, old - r->link), sizeof(struct object_function_definition) * (unsigned long)function_count);
-		function = block + sizeof(struct object_function_definition) * (unsigned long)function_count;
-		{
-			struct object_function_definition *f = (struct object_function_definition *)region_at(r, function);
-
-			write16(&f->function_type, 0);                       /* (one) */
-			write16(&f->scale_function_by_function_index, (short)(input + 1));
-			write16(&f->map_result_to_transition_function, 0);   /* (linear) */
-			writef(&f->lower_bound, 0.0f);
-			writef(&f->upper_bound, 1.0f);
-			writef(&f->runtime_reciprocal_bounds_range, 1.0f);
-			write16(&f->turn_off_with_function_index, NONE);
-			snprintf(f->usage, sizeof(f->usage), "%s", l->name);
-		}
-		/* (the attachments: the stand-in's and the loop, at the object's
-		origin, scaled by the function) */
-		old = read32(region_at(r, attachments_field + 4));
-		block = region_block(r, attachments_field, attachment_count + 1, sizeof(struct object_attachment_definition));
-		if (r->b.failed)
-			return;
-		if (attachment_count && old)
-			memcpy(region_at(r, block), region_at(r, old - r->link),
-				sizeof(struct object_attachment_definition) * (unsigned long)attachment_count);
-		{
-			unsigned long o = block + sizeof(struct object_attachment_definition) * (unsigned long)attachment_count;
-
-			memset(region_at(r, o), 0, sizeof(struct object_attachment_definition));
-			region_reference(r, o, 'lsnd', tag_id(first + h2w_loop_first() + i));
-			write16(region_at(r, o + offsetof(struct object_attachment_definition, primary_scale_function_reference)),
-				(short)(function_count + 1));
-		}
-		platform_log("h2 weapons: %s: its %s on its export %c in, object function %c out", h2w.weapons[weapon]->name, l->name,
-			'A' + input, (int)('A' + function_count));
+		if (l->weapon == weapon)
+			h2w_export_attach(r, root, weapon, l->name, l->mode, 'lsnd', tag_id(first + h2w_loop_first() + i), NULL);
 	}
 }
 
@@ -6387,6 +6689,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		unsigned long base_projectile_root = 0, base_damage_root = 0;
 		long base_projectile = NONE, base_damage = NONE;
 		long k;
+		boolean own_light = FALSE;
 
 		/* the models' nodes and markers */
 		if (w->world.model != NONE)
@@ -6425,6 +6728,8 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 20), r->link + root);
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 4), 'item');
 		write32(region_at(r, instances + XBOX_TAG_INSTANCE_SIZE * weapon_index + 8), 'obje');
+		/* its muzzle light: Halo 2's, on its illumination (h2w_light_read) */
+		own_light = w->light_slot != NONE && h2w_light_attach(r, instances, root, i, tag_id(first + h2w_light_first() + w->light_slot));
 		/* its firing effects: the stand-in's first trigger's firing effect
 		copied twice, with Halo 2's firing sounds (a burst's second silent:
 		Halo 2 plays a burst's sound once) */
@@ -6734,6 +7039,23 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 			magazine is never loaded, one a shot it never fired, its trigger
 			locked at the first pull) */
 			write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, rounds_per_shot)), w->rounds_loaded > 0 ? 1 : 0);
+			/* (its illumination - its muzzle light's scale: full as a round
+			fires, none again after Halo 2's barrel's recovery time, items/
+			weapons.c - on each trigger; none recovers in a tick) */
+			if (own_light)
+			{
+				long trigger_count = (long)read32(region_at(r, root + offsetof(struct weapon_definition, weapon.triggers)));
+				float recovery = w->light_recovery > 0.0f ? w->light_recovery : 1.0f / 30.0f;
+
+				for (k = 0; k < trigger_count && k < 2; k++)
+				{
+					unsigned long at = triggers + sizeof(struct weapon_trigger_definition) * k;
+
+					writef(region_at(r, at + offsetof(struct weapon_trigger_definition, illumination_recovery_time)), recovery);
+					writef(region_at(r, at + offsetof(struct weapon_trigger_definition, runtime_illumination_recovery_time)),
+						h2w_per_tick(recovery));
+				}
+			}
 			write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectiles_per_shot)),
 				w->projectiles_per_shot > 0 ? w->projectiles_per_shot : 1);
 			writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectile_distribution_angle)), w->distribution_angle);
@@ -6896,6 +7218,7 @@ H2_ALIGN static void h2_weapons_write(struct build *build, struct region *r, uns
 	h2w_sounds_write(r, instances, first + h2w_sound_first());
 	h2w_loops_write(r, instances, first);
 	h2w_ammo_write(build, r, instances, first, model_first);
+	h2w_lights_write(r, instances, first);
 }
 
 H2_ALIGN static void h2_weapons_dispose(void)
