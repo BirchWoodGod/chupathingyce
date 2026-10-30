@@ -6693,6 +6693,7 @@ static void widget_instance_render_recursive(
 	struct bitmap_data *bitmap;
 #ifdef HALO_LINUX
 	struct bitmap_data *custom_edition_picture;
+	struct bitmap_data *h2_emblem_picture;
 	short frame_index;
 #endif
 
@@ -6733,10 +6734,10 @@ static void widget_instance_render_recursive(
 	(port/linux/game/h2_emblem.h) */
 	{
 		extern struct bitmap_data *h2_emblem_widget_bitmap(void const *widget, char const *name);
-		struct bitmap_data *emblem = bitmap ? h2_emblem_widget_bitmap(widget, widget->name) : NULL;
 
-		if (emblem)
-			bitmap = emblem;
+		h2_emblem_picture = bitmap ? h2_emblem_widget_bitmap(widget, widget->name) : NULL;
+		if (h2_emblem_picture)
+			bitmap = h2_emblem_picture;
 	}
 #else
 	bitmap = bitmap_group_get_bitmap_from_sequence(
@@ -6799,8 +6800,8 @@ static void widget_instance_render_recursive(
 			extern boolean menu_tags_bitmap_fits_widget(long bitmap_tag_index);
 			/* (a menus folder picture drawn whole into the widget, scaled:
 			menu_tags.c, <bitmap fit="widget">) */
-			boolean fit = !custom_edition_picture &&
-				menu_tags_bitmap_fits_widget(definition->background_bitmap.index);
+			boolean fit = h2_emblem_picture || (!custom_edition_picture &&
+				menu_tags_bitmap_fits_widget(definition->background_bitmap.index));
 
 			if (margin > 0 && bounds.x0 <= 0 && bounds.x1 >= 640)
 			{
