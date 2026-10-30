@@ -1101,6 +1101,19 @@ static boolean should_draw_object(
 			motion_sensor_object_moving), not this engine's squared test */
 			if (h2_hud_motion_sensor(NULL, &minimum_speed))
 			{
+				/* (a player's unit - his biped, or the vehicle he drives or
+				guns -: Halo 2's 1.05 x the globals' sneak forward speed, a
+				crouched walk below it; port/linux/game/h2_hud.c) */
+				extern int h2_hud_motion_sensor_player_speed(real *per_tick);
+				real player_speed;
+				long rider = object_index;
+
+				if (vehicle_try_and_get(object_index))
+				{
+					rider = unit->unit.driver_object_index != NONE ? unit->unit.driver_object_index : unit->unit.gunner_object_index;
+				}
+				if (rider != NONE && player_index_from_unit_index(rider) != NONE && h2_hud_motion_sensor_player_speed(&player_speed))
+					minimum_speed = player_speed;
 				velocity.k *= 0.33f;
 				moving = (boolean)(
 					magnitude_squared3d(&velocity) >= minimum_speed * minimum_speed ||
