@@ -278,6 +278,46 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 		h2vp.definitions[h2vp.definition_count++].physics = physics;
 	}
 	platform_log("h2 vehicle physics: %s: %s", tag_get_name(definition_index), physics ? "Halo 2's force model" : "the stand-in's");
+	/* (the audit's: its Halo 2 handling values as the level read them) */
+	if (physics)
+	{
+		long g;
+
+		platform_log("h2 vehicle physics: %s: type %d control %d specific %d, speed %.2f/%.2f wu/s accel %.2f/%.2f, slide %.2f/%.2f accel %.2f/%.2f, "
+			"turn %.1f/%.1f deg at %.1f deg/s, overdampen %.1f^%.2f, turn scale %.2f, engine %.2f rad/s momentum %.3f, %ld gears, "
+			"ground friction %.2f moving %.2f depth %.3f damp %.2f slope %.2f..%.2f, gravity scale %.2f, mass %.1f, damping %.3f/%.3f, flags %lx/%lx",
+			tag_get_name(definition_index), (int)physics->type, (int)physics->control, (int)physics->specific_type, physics->speed[0], physics->speed[1],
+			physics->speed[2], physics->speed[3], physics->slide[0], physics->slide[1], physics->slide[2], physics->slide[3], physics->turn_angles[0],
+			physics->turn_angles[1], physics->turn_rate, physics->overdampen_cusp, physics->overdampen_exponent, physics->turn_scale,
+			physics->engine_maximum_angular_velocity, physics->engine_momentum, physics->gear_count, physics->ground_friction,
+			physics->ground_moving_friction, physics->ground_depth, physics->ground_damp, physics->slope[0], physics->slope[1], physics->gravity_scale,
+			physics->mass, physics->linear_damping, physics->angular_damping, physics->vehicle_flags, physics->physics_flags);
+		for (g = 0; g < physics->gear_count; g++)
+		{
+			struct h2vp_gear const *gear = &physics->gears[g];
+
+			platform_log("h2 vehicle physics: %s: gear %ld ratio %.3f up after %.2f s over %.2f, down after %.2f s under %.2f, loaded %.1f..%.1f peak %.2f^%.2f max %.1f 2x %.1f, cruising %.1f..%.1f peak %.2f^%.2f max %.1f 2x %.1f",
+				tag_get_name(definition_index), g, gear->ratio, gear->minimum_upshift_time, gear->upshift_scale, gear->minimum_downshift_time,
+				gear->downshift_scale, gear->loaded[0], gear->loaded[1], gear->loaded[2], gear->loaded[3], gear->loaded[4], gear->loaded[5],
+				gear->cruising[0], gear->cruising[1], gear->cruising[2], gear->cruising[3], gear->cruising[4], gear->cruising[5]);
+		}
+		for (g = 0; g < physics->friction_count; g++)
+		{
+			struct h2vp_friction_point const *f = &physics->friction[g];
+
+			platform_log("h2 vehicle physics: %s: friction point %ld at %.3f %.3f %.3f flags %lx fraction %.3f radius %.3f moving dv %.2f e-brake %.2f/%.2f dv %.2f",
+				tag_get_name(definition_index), g, f->position[0], f->position[1], f->position[2], f->flags, f->fraction, f->radius,
+				f->moving_velocity_difference, f->e_brake_friction, f->e_brake_moving_friction, f->e_brake_moving_velocity_difference);
+		}
+		for (g = 0; g < physics->antigrav_count; g++)
+		{
+			struct h2vp_antigrav_point const *a = &physics->antigrav[g];
+
+			platform_log("h2 vehicle physics: %s: anti-gravity point %ld at %.3f %.3f %.3f flags %lx strength %.2f height %.3f damp %.2f radius %.3f normal %.2f..%.2f error %.2f",
+				tag_get_name(definition_index), g, a->position[0], a->position[1], a->position[2], a->flags, a->strength, a->height, a->damp,
+				a->radius, a->normal_k0, a->normal_k1, a->error);
+		}
+	}
 	return physics;
 }
 
