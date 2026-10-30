@@ -1290,6 +1290,25 @@ H2_ALIGN static unsigned long h2fx_mesh_write(struct h2_cache *cache, struct reg
 	return root;
 }
 
+/* (tests) whether a name has one of a comma-separated list's in it */
+H2_ALIGN static boolean h2fx_name_listed(char const *name, char const *list)
+{
+	char item[64];
+
+	while (list && *list)
+	{
+		size_t n = strcspn(list, ",");
+
+		snprintf(item, sizeof(item), "%.*s", (int)(n < sizeof(item) - 1 ? n : sizeof(item) - 1), list);
+		if (item[0] && strstr(name, item))
+			return TRUE;
+		list += n;
+		if (*list == ',')
+			list++;
+	}
+	return FALSE;
+}
+
 /* an emitter of a particle system made (h2fx.emitters'): FALSE if it is
 not drawn here */
 H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effect *e, short effect_index, short event_index,
@@ -1317,9 +1336,13 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	m->prt3 = prt3;
 	m->mesh = NONE;
 	snprintf(m->name, sizeof(m->name), "%s", tag_short_name(h2_cache_tag_name(cache, prt3)));
-	/* (HALO_H2_SKIP_EMITTERS=name: particles so named left out - tests) */
-	if (getenv("HALO_H2_SKIP_EMITTERS") && strstr(m->name, getenv("HALO_H2_SKIP_EMITTERS")))
+	/* (HALO_H2_SKIP_EMITTERS=name[,name...]: particles so named left out;
+	HALO_H2_ONLY_EMITTERS=name[,name...]: those alone - tests) */
+	if (h2fx_name_listed(m->name, getenv("HALO_H2_SKIP_EMITTERS")) ||
+		(getenv("HALO_H2_ONLY_EMITTERS") && !h2fx_name_listed(m->name, getenv("HALO_H2_ONLY_EMITTERS"))))
+	{
 		return FALSE;
+	}
 	/* (a particle model - PRTM: chunks of concrete and Covenant metal, the
 	explosions' blast rings, the shields' recharge shell - its mesh drawn
 	for the particle, textured by its shader's map: the PC tier;
