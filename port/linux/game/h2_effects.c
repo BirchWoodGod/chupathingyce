@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 30,   /* (30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 31,   /* (31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, tint from diffuse 8, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -1615,20 +1615,36 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		}
 	}
 
-	/* this engine's particle flags: self-illuminated unless Halo 2's
-	takes the lightmap's light (bit 6); mirrors (1, 2); dies at rest (8),
-	on structure (9) */
+	/* this engine's particle flags from Halo 2's (prt3 flags, as the kit's
+	tags name them: 0 spins, 1 and 2 random u and v mirror, 3 frame
+	animation one shot, 4 select random sequence, 5 disable frame blending,
+	6 can animate backwards, 7 receive lightmap lighting, 8 tint from
+	diffuse texture, 9 dies at rest, 10 dies on structure collision, 11
+	dies in media, 12 dies in air): self-illuminated unless it takes the
+	lightmap's light; the mirrors; its colour of the ground's texture under
+	it (this engine's own tint from diffuse, bit 6); its deaths (at rest 4,
+	on structure 5, in water 7, in air 8); animating backwards (0). (Bit 6,
+	animating backwards, was read as the lightmap's light: the casings,
+	metal chips and shrapnel sparks lit black) */
 	m->flags = 1UL << 9;
-	if (prt3_flags & (1UL << 6))
+	if (prt3_flags & (1UL << 7))
 		m->flags = 0;
 	if (prt3_flags & (1UL << 1))
 		m->flags |= 1UL << 10;
 	if (prt3_flags & (1UL << 2))
 		m->flags |= 1UL << 11;
-	if (prt3_flags & (1UL << 8))
-		m->flags |= 1UL << 4;
+	if (prt3_flags & (1UL << 6))
+		m->flags |= 1UL << 0;
+	if ((prt3_flags & (1UL << 8)) && !getenv("HALO_H2_NO_DIFFUSE_TINT"))
+		m->flags |= 1UL << 6;
 	if (prt3_flags & (1UL << 9))
+		m->flags |= 1UL << 4;
+	if (prt3_flags & (1UL << 10))
 		m->flags |= 1UL << 5;
+	if (prt3_flags & (1UL << 11))
+		m->flags |= 1UL << 7;
+	if (prt3_flags & (1UL << 12))
+		m->flags |= 1UL << 8;
 	if (m->random_frame)
 		m->flags |= 1UL << 2;
 	m->physics = h2fx_physics_kind(cache, h2_cache_reference(cache, emitter));
