@@ -104,6 +104,7 @@ enum
 	H2_SBSP_INSTANCES = 0x140,
 	H2_CLUSTER_SIZE = 0xB0,
 	H2_SBSP_BACKGROUND_PALETTE = 0xD4,
+	H2_SBSP_SOUND_ENVIRONMENT_PALETTE = 0xDC,
 	H2_INSTANCE_DEFINITION_SIZE = 0xC8,
 	H2_INSTANCE_SIZE = 0x58,
 	H2_PORTAL_SIZE = 0x24,
@@ -6817,7 +6818,7 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 	unsigned long header = region_alloc(r, 0x18);
 	unsigned long root = region_alloc(r, 0x288);
 	unsigned long field, cluster_field = 0;
-	long background_palette_count = 0;
+	long background_palette_count = 0, environment_palette_count = 0;
 	long i, k, count;
 	unsigned long elements;
 	long total_surfaces = 0, total_vertices = 0;
@@ -7277,6 +7278,31 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			background_palette_count = palette_count;
 		}
 	}
+	/* the sound environment palette the same (0x48 an entry: its name, its
+	reverb's reference): port/linux/game/h2_sound.c gives the entries' names
+	the level's sound environment tags, with Halo 2's reverbs - this engine
+	plays a cluster's background sound only where its sound environment is
+	one (scenario_get_sound_environment) */
+	{
+		long palette_count = 0;
+		unsigned long palette_elements = 0;
+
+		if (h2_cache_block(cache, build->sbsp + H2_SBSP_SOUND_ENVIRONMENT_PALETTE, 0x48, &palette_count, &palette_elements) &&
+			palette_count > 0 && palette_count <= 64)
+		{
+			unsigned long palette = region_block(r, root + 0x208, palette_count, 0x50);
+
+			for (k = 0; k < palette_count && !r->b.failed; k++)
+			{
+				void const *name = h2_cache_at(cache, palette_elements + 0x48UL * (unsigned long)k, 0x20);
+
+				if (name)
+					memcpy(region_at(r, palette + 0x50UL * (unsigned long)k), name, 0x20);
+				region_reference(r, palette + 0x50UL * (unsigned long)k + 0x20, 'snde', 0xFFFFFFFFUL);
+			}
+			environment_palette_count = palette_count;
+		}
+	}
 	field = region_block(r, root + 0x134, build->cluster_count, 104);
 	cluster_field = field;
 	/* (the fog planes some cluster is in - a designator with its top bit: a
@@ -7367,7 +7393,12 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 			write16(o + 4, sound >= 0 && sound < background_palette_count ? sound : -1);
 		}
-		write16(o + 6, -1);
+		/* (and its sound environment: Halo 2's at 0x74) */
+		{
+			short environment = h2 ? (short)(h2[0x74] | h2[0x75] << 8) : -1;
+
+			write16(o + 6, environment >= 0 && environment < environment_palette_count ? environment : -1);
+		}
 		write16(o + 8, -1);
 		/* (the sea's cluster: marked in its unused bytes, drawn whatever
 		the portals show - structure_visibility.c. Halo 2 draws its water
@@ -13337,8 +13368,8 @@ H2_ALIGN static boolean h2_level_build_made(
 	biped_first = h2w_first + h2_weapons_tag_count();
 	fx_first = biped_first + h2_bipeds_tag_count(bipeds);
 	vessel_first = fx_first + h2_effects_tag_count();
-	/* (after the vessels: the music's sound tags and the looping sounds, h2_sound.c's) */
-	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS;
+	/* (after the vessels: the music's sound tags, the looping sounds and the sound environments, h2_sound.c's) */
+	ai_first = vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS + H2_SOUND_ENVIRONMENT_TAGS;
 	tag_count = ai_first + h2_ai_tag_count(h2ai);
 	/* (the scenario's decals: decals_gather) */
 	decal_first = tag_count;
@@ -13506,8 +13537,12 @@ H2_ALIGN static boolean h2_level_build_made(
 				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_VESSEL_NAME, i - vessel_first);
 			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS && i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS)
 				group = 'snd!', snprintf(text, sizeof(text), H2_SOUND_MUSIC_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS);
-			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && i < ai_first)
+			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS &&
+				i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS)
 				group = 'lsnd', snprintf(text, sizeof(text), H2_SOUND_LOOP_NAME, i - vessel_first - H2_SOUND_VESSEL_TAGS - H2_SOUND_MUSIC_TAGS);
+			else if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS && i < ai_first)
+				group = 'snde', snprintf(text, sizeof(text), H2_SOUND_ENVIRONMENT_NAME,
+					i - vessel_first - H2_SOUND_VESSEL_TAGS - H2_SOUND_MUSIC_TAGS - H2_SOUND_LOOP_TAGS);
 			else if (i >= decal_first && i < decal_first + build->decal_count)
 				group = 'deca', snprintf(text, sizeof(text), "h2\\decals\\%s",
 					tag_short_name(h2_cache_tag_name(build->cache, build->decals[i - decal_first].h2_tag)));
@@ -13549,7 +13584,8 @@ H2_ALIGN static boolean h2_level_build_made(
 				permutations shared until h2_sound.c gives it Halo 2's) */
 				/* (a looping sound of the scripts' or the clusters': no tracks
 				until h2_sound.c gives it Halo 2's) */
-				if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS && i < ai_first)
+				if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS &&
+					i < vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS)
 				{
 					unsigned long root = region_alloc(&tags, sizeof(struct looping_sound_definition));
 
@@ -13557,6 +13593,17 @@ H2_ALIGN static boolean h2_level_build_made(
 						break;
 					write32(region_at(&tags, root + offsetof(struct looping_sound_definition, runtime_scripting_sound_index)), 0xFFFFFFFFUL);
 					region_reference(&tags, root + offsetof(struct looping_sound_definition, continuous_damage_effect), 0, 0xFFFFFFFFUL);
+					instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
+					write32(instance + 20, tags.link + root);
+				}
+				/* (a sound environment of the clusters' palettes: this engine's
+				0x48, empty until h2_sound.c gives it Halo 2's reverb) */
+				if (i >= vessel_first + H2_SOUND_VESSEL_TAGS + H2_SOUND_MUSIC_TAGS + H2_SOUND_LOOP_TAGS && i < ai_first)
+				{
+					unsigned long root = region_alloc(&tags, 0x48);
+
+					if (tags.b.failed)
+						break;
 					instance = region_at(&tags, instances + XBOX_TAG_INSTANCE_SIZE * i);
 					write32(instance + 20, tags.link + root);
 				}

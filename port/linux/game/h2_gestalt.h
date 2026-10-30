@@ -8,9 +8,12 @@ sounds_neutral.dat (the dat is read by the sound cache: h2_sound.c).
 
 A sound tag is 28 bytes: flags at +0, the sound class at +2, the platform
 codec at +3, the playback parameters' index at +6, the first pitch range's
-at +8, the pitch ranges' count at +10, the longest play time (ms) at +16. The
+at +8, the pitch ranges' count at +10, the scale parameters' index at +11,
+the longest play time (ms) at +16. The
 gestalt, 15 blocks of (count, address) at its tag data's start, keeps the
-playback parameters (block 1, 56 bytes each), the pitch ranges (block 5, 12
+playback parameters (block 1, 56 bytes each), the scale parameters (block 2,
+20 bytes: the gain, pitch and skip fraction modifiers a sound's scale picks
+between), the pitch ranges (block 5, 12
 bytes: the permutations' first index and count at +8 and +10), the
 permutations (block 6, 16 bytes: a name at +0, the address of the per-
 language records at +12, 9 of 8 bytes: decoded bytes, first chunk, chunk
@@ -64,7 +67,24 @@ struct h2_snd
 	short playback_index;
 	short first_range;
 	short range_count;
+	/* (block 2's; NONE when the tag has none) */
+	short scale_index;
 	long maximum_play_ms;
+};
+
+/* a scale parameters record (block 2): what a sound's scale (0 to 1: an
+object function's value, an effect part's scale) adds to its gain (dB),
+pitch (cents) and skip fraction - the lower bound at scale 0, the upper at 1
+(Halo 2's sound_definition_gain_lower/upper, halo2-upstream-work
+src/unknown_218c60.cpp) */
+struct h2_snd_scale
+{
+	float gain_lower_db;
+	float gain_upper_db;
+	short pitch_lower_cents;
+	short pitch_upper_cents;
+	float skip_lower;
+	float skip_upper;
 };
 
 /* a playback parameters record (block 1): the distances (0: the class's),
@@ -131,6 +151,10 @@ boolean h2_gestalt_playback(
 	struct h2_gestalt const *gestalt,
 	long index,
 	struct h2_snd_playback *playback);
+boolean h2_gestalt_scale(
+	struct h2_gestalt const *gestalt,
+	long index,
+	struct h2_snd_scale *scale);
 boolean h2_gestalt_range(
 	struct h2_gestalt const *gestalt,
 	long index,
