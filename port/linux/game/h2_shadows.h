@@ -63,6 +63,7 @@ its scenario's first sky's first light's direction (yaw and pitch, in
 radians: Zanzibar's 168 and 36 degrees); FALSE if it has none */
 struct h2_cache;
 boolean h2_shadows_sun_from_cache(struct h2_cache *cache, float *yaw, float *pitch);
+boolean h2_shadows_sun_get(real_vector3d *toward);
 
 /* the level cache's header words the sun is kept in (h2_level.c writes
 them; a level made before they were is given them from its map once, by
