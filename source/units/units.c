@@ -12603,7 +12603,18 @@ static boolean unit_animation_set_state(
 			interpolation_frame_count = 6;
 			changed_state = TRUE;
 
-			if (old_state_is_none)
+			/* port: (a made Halo 2 level's player graph) the look overlay
+			the unit's seat has, chosen again with its aim overlay: a seat
+			taken through its enter animation (or left through its exit)
+			never passes through no state, and the seat before's stayed -
+			the standing seat's look played in the Warthog driver's seat,
+			which has none and no looking screen, so its first frame, the
+			head turned hard right and down, whatever the player looked at */
+			if (old_state_is_none
+#ifdef HALO_LINUX
+				|| unit_h2_graph(unit_definition->object.animation_graph.index)
+#endif
+				)
 			{
 			long animation_index;
 
