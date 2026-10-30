@@ -85,12 +85,20 @@ enum
 any tag the H2EK has): chosen against MCC's Zanzibar (HALO_H2_SPECULAR) */
 #define H2_SPECULAR_BRIGHTNESS 0.12f
 
-/* the models' specular: Halo 2's dynamic pass is 4 times the light's
-specular colour, but the objects' light here is already doubled (the
-lighting's, h2_lighting.c) and Halo 2's mask is the base's alpha times the
-detail's; and their environment maps' gain (HALO_H2_MODEL_SPECULAR,
-HALO_H2_MODEL_ENV; chosen against the owner's MCC frames: dark rusted
-gates, olive arms with mild highlights) */
+/* the models' specular: Halo 2's object light pass (H2EK shaders\
+shader_passes\light_response\default_light_combined_tex, read for its
+field names and combiner program) is the light's specular colour times the
+highlight, scaled by the light's overbrightness (1, 2 or 4; the lightmap
+pass's doubling "to emulate stupid bug that the artists like"); the
+objects' light here is already doubled (the lighting's, h2_lighting.c), the
+light's specular colour and overbrightness are not in any tag the H2EK has
+- their product the one factor chosen against the owner's MCC frames with
+the pass drawn as Halo 2's: 1.5 (6 was chosen before, when the pass's tint
+ran to the glancing colour over the whole gun; the first-person SMG and
+battle rifle were chrome, and at 2.5 their flat tops still a white band;
+MCC's are matte with a faint line along the top edge, its Warthog a dark
+green with the hood's highlights alone); and their environment maps' gain
+(HALO_H2_MODEL_SPECULAR, HALO_H2_MODEL_ENV) */
 /* the level's lightmap relief (its bump map's directional term) twice the
 pass's formula: Halo 2's term as disassembled (h2_lighting.h) drawn here
 measured weaker than MCC's - the owner's Zanzibar frames' cliffs (the dome,
@@ -102,10 +110,16 @@ of the factor not found, the factor chosen against those frames (1 plain,
 4 too black). The full tier only: the cheap tier's pass has no relief */
 #define H2_LEVEL_RELIEF 2
 
-#define H2_MODEL_SPECULAR_BRIGHTNESS 6.0f
+#define H2_MODEL_SPECULAR_BRIGHTNESS 1.5f
 #define H2_MODEL_SPECULAR_SKY 1.0f
-/* (an environment mapped template's specular share: Halo 2's env pass is half the shiny pass; its masks run near whole (no detail map) and the Ghost read hot pink at half - 0.15 matches the owner's frames) */
-#define H2_MODEL_ENV_SPECULAR 0.15f
+/* (an environment mapped template's specular share: Halo 2's object light
+pass reads the same program for every template, but its mask is the
+texaccum's alpha, which the environment mapped templates' own passes write
+(their reflection's mask), not the base map's alpha this engine masks by;
+whole, the plasma rifle's body blew out white at 1.5 - 0.15 was chosen
+with the brightness at 6 (0.9 whole), 0.3 here (0.45): the owner's frames'
+plasma rifle, a mild purple sheen) */
+#define H2_MODEL_ENV_SPECULAR 0.3f
 #define H2_MODEL_ENVIRONMENT_GAIN 1.0f
 /* (a template with an environment map pass of its own - tex_bump_dprs_env:
 its reflection added whole by Halo 2, here within the lit reflection -
@@ -394,12 +408,13 @@ lightmap lights a surface, over the model's own per-vertex light
 (_h2_model_pass_relief: their ratio - the ambient light lit by the bump
 map's z as Halo 2's is, a floor of a part of the light under both - half of
 it: the blend is the 2x
-modulate, DESTCOLOR SRCCOLOR); the main light's specular (Halo 2's
-2(N.L)(N.E) - L.E to its power, its colour from the specular towards the
-glancing as N.E falls - linearly, Halo 2's dynamic lightmap pass's), 4 times
-(its two doublings: "to emulate stupid bug that the artists like"), masked
-by the base map's alpha (tex0)
-(_h2_model_pass_specular, added) */
+modulate, DESTCOLOR SRCCOLOR); the main light's specular as Halo 2's
+object light pass draws it (2(N.L)(N.E) - L.E to the shader's specular
+type's curve, its colour from the specular towards the glancing as N.E
+falls - linearly -, the mask the base map's alpha (tex0) times 8 N.L; over
+first-person geometry its first-person implementation, the eye's light:
+(N.E)^2's curve), times the light's specular colour and brightness
+(_h2_model_pass_specular, _h2_model_pass_specular_first_person, added) */
 static char const model_pass_fragment_source[] =
 	"#version 450 core\n"
 	"uniform sampler2D tex0;\n"
@@ -432,9 +447,6 @@ static char const model_pass_fragment_source[] =
 	"	else\n"
 	"	{\n"
 	"		vec3 e = normalize(xE);\n"
-	/* (the reflection term clamped to 1 as Halo 2's combiners hold it: lit
-	from behind - the light facing the camera - 2(N.L)(N.E) - L.E passes 1
-	and its eighth power ran away, the Ghosts hot pink in its glancing tint) */
 	/* (Halo 2's specular light: the lightmap's dominant incident direction
 	and colour - here the sun's and the sky's lights, each by its strength,
 	the sky's share h2u[2].w) */
@@ -442,13 +454,38 @@ static char const model_pass_fragment_source[] =
 	"		float w0 = dot(h2u[1].rgb, luma), w1 = dot(h2u[3].rgb, luma) * h2u[2].w;\n"
 	"		vec3 ls = normalize(l0 * w0 + l1 * w1 + vec3(0.0, 0.0, 1e-4));\n"
 	"		vec3 cs = h2u[1].rgb + h2u[3].rgb * h2u[2].w;\n"
-	"		float r = clamp(2.0 * dot(n, ls) * dot(n, e) - dot(ls, e), 0.0, 1.0);\n"
-	"		float r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;\n"
-	"		float s = h2u[7].a < 1.5 ? r8 : h2u[7].a < 2.5 ? r4 : clamp(4.0 * r8 - 3.0, 0.0, 1.0);\n"
-	"		s *= step(0.0, dot(n, ls));\n"
-	"		float facing = max(dot(n, e), 0.0);\n"
-	"		vec3 tint = facing * h2u[6].rgb + (1.0 - facing) * h2u[7].rgb;\n"
-	"		float mask = texture(tex0, xT0.xy * texture_scale[0].xy).a;\n"
+	"		float nl = clamp(dot(n, ls), 0.0, 1.0), ne = clamp(dot(n, e), 0.0, 1.0);\n"
+	/* Halo 2's object light pass (H2EK shaders\shader_passes\light_response\
+	default_light_combined_tex, its combined implementation, read for its
+	field names and combiner program): R = 2(N.L)(N.E) - L.E held in 0..1
+	as its combiners hold it (lit from behind, the light facing the camera,
+	it passes 1 and its eighth power ran away: the Ghosts hot pink in their
+	glancing tint); the highlight's curve switched on the shader's specular
+	type - none, R^8, R^2 (dull), 4(R^8 - 192/255) (shiny) -; its tint from
+	the specular colour towards the glancing colour as N.E falls, linearly;
+	the specular mask (the base map's alpha) times the self-shadowing term
+	8 N.L; all times the light's specular colour */
+	/* its first-person implementation (lightaccum_frustum_tex_first_person:
+	"we have L=E in first-person so this simplifies into (2(N.L)^2 - 1)^k" -
+	the first-person light is the eye's: 4((N.E)^2 - 192/255) in the
+	reflection's place, its curve the same switch over that - the square for
+	default -, its tint mixed by N.E; the highlight on what faces the
+	camera, never along a gun's top seen edge-on) */
+	"		float r, s;\n"
+	"		if (h2u[8].z > 1.5)\n"
+	"		{\n"
+	"			nl = ne;\n"
+	"			r = clamp(4.0 * (ne * ne - 0.7529), 0.0, 1.0);\n"
+	"			s = h2u[7].a < 0.5 ? 0.0 : h2u[7].a < 1.5 ? r * r : h2u[7].a < 2.5 ? r : clamp(4.0 * (r * r - 0.7529), 0.0, 1.0);\n"
+	"		}\n"
+	"		else\n"
+	"		{\n"
+	"			r = clamp(2.0 * dot(n, ls) * dot(n, e) - dot(ls, e), 0.0, 1.0);\n"
+	"			float r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;\n"
+	"			s = h2u[7].a < 0.5 ? 0.0 : h2u[7].a < 1.5 ? r8 : h2u[7].a < 2.5 ? r2 : clamp(4.0 * (r8 - 0.7529), 0.0, 1.0);\n"
+	"		}\n"
+	"		vec3 tint = ne * h2u[6].rgb + (1.0 - ne) * h2u[7].rgb;\n"
+	"		float mask = texture(tex0, xT0.xy * texture_scale[0].xy).a * clamp(8.0 * nl, 0.0, 1.0);\n"
 	"		fragment_color = vec4(cs * tint * (s * mask * h2u[6].a), 1.0);\n"
 	"	}\n"
 	"}\n";
@@ -568,7 +605,8 @@ void h2_material_model_pass_program(
 		}
 		uniforms[2][3] = sky;
 	}
-	uniforms[7][3] = (float)(extension->lightmap_type == _h2_lightmap_type_none ? _h2_lightmap_type_default : extension->lightmap_type);
+	/* (the shader's specular type: the highlight's curve) */
+	uniforms[7][3] = (float)extension->specular_type;
 	memcpy(&uniforms[8][0], &extension->bump_scale[0], sizeof(float));
 	memcpy(&uniforms[8][1], &extension->bump_scale[1], sizeof(float));
 	uniforms[8][2] = (float)mode;

@@ -47,7 +47,7 @@ enum
 	H2_MATERIAL_EXTENSION_SIZE = 0x18,
 	/* the materials' part of the level builder's version (the level file's
 	header 0x710): a file made by another is made again */
-	H2_MATERIALS_BUILDER_VERSION = 14,   /* (14 (r03a r16): detail blend terrains, env clamped combined; 13 (r03a r7): prt templates marked; 12 (r03a r4): tex_bump_dprs_env's own environment map pass flagged) */
+	H2_MATERIALS_BUILDER_VERSION = 15,   /* (15: model shaders carry their own specular type; 14 (r03a r16): detail blend terrains, env clamped combined; 13 (r03a r7): prt templates marked; 12 (r03a r4): tex_bump_dprs_env's own environment map pass flagged) */
 	/* a model shader's (shader_model) extension: in its reserved bytes after
 	the change colour source (0x4E-0x6B, zero in every Halo CE shader) */
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
@@ -76,6 +76,17 @@ enum
 	weapons' purple metal: Halo 2 adds its reflection whole, not within the
 	lit lightmap pass - the plasma rifle's prongs' violet sheen) */
 	_h2_model_material_env_pass_bit = 0x02,
+};
+
+/* Halo 2's specular types (the shader's "specular type", the object light
+passes' $specular_type): the highlight's curve of R = 2(N.L)(N.E) - L.E -
+none, R^8, R^2 (dull), 4(R^8 - 0.75) (shiny) */
+enum
+{
+	_h2_specular_type_none = 0,
+	_h2_specular_type_default,
+	_h2_specular_type_dull,
+	_h2_specular_type_shiny,
 };
 
 /* Halo 2's lightmap types (the passes' $lightmap_type) */
@@ -122,7 +133,9 @@ struct h2_model_material_extension
 	float bump_scale[2];
 	unsigned long specular_color;   /* X8R8G8B8 */
 	unsigned long specular_glancing_color;
-	unsigned char lightmap_type;    /* _h2_lightmap_type_* */
+	/* the shader's own "specular type" (the H2EK's; what Halo 2's object
+	light pass switches its highlight's curve on): _h2_specular_type_* */
+	unsigned char specular_type;
 	unsigned char flags;
 	unsigned short detail_alpha;    /* its detail map's mean alpha, a part of the specular mask (65535 whole); 0 unknown, whole */
 };
@@ -147,6 +160,9 @@ struct h2_material
 	/* (the shader's own "lightmap type", 0x40: 0 diffuse - no lightmap
 	specular -, 1 default, 2 dull, 3 shiny specular; -1 not read) */
 	signed char shader_lightmap_type;
+	/* (the shader's own "specular type", 0x3E: _h2_specular_type_*, the
+	object light passes' curve; -1 not read) */
+	signed char shader_specular_type;
 	/* (environment mapped templates) the cube, its tints and brightnesses,
 	looking along the surface (glancing) and into it */
 	long cube_tag;
@@ -275,6 +291,9 @@ enum
 	H2_MODEL_PASS_UNIFORMS = 10,
 	_h2_model_pass_relief = 0,
 	_h2_model_pass_specular,
+	/* (the specular pass over first-person geometry: Halo 2's first-person
+	implementation of the light pass) */
+	_h2_model_pass_specular_first_person,
 };
 
 /* the gain on a model shader's environment map's brightness (1 for none
