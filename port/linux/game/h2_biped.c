@@ -4008,6 +4008,35 @@ H2_ALIGN static void globals_write(struct h2_biped_host const *host, long kit_gl
 			p->minimum_autolevel_enabled_ticks = (short)read16(g + 0x6E);
 			writef(o + 0x18, readf(g + 0x18));
 			writef(o + 0x1C, readf(g + 0x1C));
+			/* the aim assist's magnetism (friction 0.6, adhesion 0.7, the
+			inconsequential target scale 0.5: player_control.c's magnetism
+			and aim_assist.c's targets read them) and the action button's
+			hold (Halo 2's "minimum action hold time", 0x7C, 0.2333 s in
+			MCC - the kit's own is 0 -: how long the action button is held
+			before it swaps a weapon for one on the ground, or takes a
+			second one in the left hand, player_control.c's minimum weapon
+			swap ticks; a press short of it picks a weapon up into a free
+			hand, enters a vehicle, uses a switch) */
+			{
+				float friction = readf(g + 0x00), adhesion = readf(g + 0x04), inconsequential = readf(g + 0x08);
+				float hold = readf(g + 0x7C);
+
+				platform_log("h2 player control: stock magnetism friction %.2f adhesion %.2f inconsequential %.2f, action hold %d ticks",
+					p->magnetism_friction, p->magnetism_adhesion, p->magnetism_inconsequential_target_scale,
+					(int)p->minimum_weapon_swap_ticks);
+				if (friction >= 0.0f && friction <= 1.0f && adhesion >= 0.0f && adhesion <= 1.0f && inconsequential >= 0.0f &&
+					inconsequential <= 1.0f)
+				{
+					p->magnetism_friction = friction;
+					p->magnetism_adhesion = adhesion;
+					p->magnetism_inconsequential_target_scale = inconsequential;
+				}
+				if (hold >= 0.0f && hold < 5.0f)
+					p->minimum_weapon_swap_ticks = (short)(hold * 30.0f + 0.5f);
+				platform_log("h2 player control: Halo 2's magnetism friction %.2f adhesion %.2f inconsequential %.2f, action hold %d ticks (%.4f s)",
+					p->magnetism_friction, p->magnetism_adhesion, p->magnetism_inconsequential_target_scale,
+					(int)p->minimum_weapon_swap_ticks, hold);
+			}
 			if (h2_cache_block(cache, address + 0x74, 4, &points, &curve) && points >= 2 && points <= 32)
 			{
 				unsigned long out = host->block(c, block - host->link + offsetof(struct game_globals_player_control, look_function), points, 4);
