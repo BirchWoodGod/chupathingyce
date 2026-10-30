@@ -30,6 +30,16 @@ enum
 	STYLE_GRAVITY = 0x7C,   /* (reserved7C) */
 	STYLE_DRAG = 0x94,      /* (reserved94) */
 	STYLE_MESH = 0x34,      /* (reserved34) a particle model's mesh's address, 0 none */
+	/* an attached particle system (h2_particle_child): the child's tag
+	index after the colour samples; its rate a tick after the distortion
+	scale; its velocity (a twentieth of a world unit a second, 0..12.75),
+	the lower bound's fraction of it, its cone (of a half turn) and its
+	radius (hundredths of a world unit, 0..2.55) bytes; the radius's lower
+	bound's fraction of it in the style's spare byte */
+	STYLE_CHILD = 0xF8,
+	STYLE_CHILD_RATE = 0x15C,
+	STYLE_CHILD_BYTES = 0x160,
+	STYLE_CHILD_RADIUS_RATIO = 0x73,
 	STYLE_MARK_VALUE = ('h' << 24) | ('2' << 16) | ('f' << 8) | 'x',
 };
 
@@ -88,6 +98,42 @@ void h2_particle_style_write(void *definition, struct h2_particle_style const *s
 	}
 	memcpy(p + STYLE_GRAVITY, &style->gravity, 4);
 	memcpy(p + STYLE_DRAG, &style->drag, 4);
+}
+
+void h2_particle_style_child_write(void *definition, struct h2_particle_child const *child)
+{
+	unsigned char *p = (unsigned char *)definition;
+	unsigned long index = (unsigned long)child->definition_index;
+	float v1 = child->velocity[1] < 0.0f ? 0.0f : child->velocity[1], r1 = child->radius[1] < 0.0f ? 0.0f : child->radius[1];
+
+	memcpy(p + STYLE_CHILD, &index, 4);
+	memcpy(p + STYLE_CHILD_RATE, &child->rate, 4);
+	p[STYLE_CHILD_BYTES] = (unsigned char)(v1 * 20.0f > 255.0f ? 255 : (int)(v1 * 20.0f + 0.5f));
+	p[STYLE_CHILD_BYTES + 1] = style_byte(v1 > 0.0f ? child->velocity[0] / v1 : 1.0f);
+	p[STYLE_CHILD_BYTES + 2] = style_byte(child->cone / 3.14159265f);
+	p[STYLE_CHILD_BYTES + 3] = (unsigned char)(r1 * 100.0f > 255.0f ? 255 : (int)(r1 * 100.0f + 0.5f));
+	p[STYLE_CHILD_RADIUS_RATIO] = style_byte(r1 > 0.0f ? child->radius[0] / r1 : 1.0f);
+}
+
+int h2_particle_style_child(void const *definition, struct h2_particle_child *child)
+{
+	unsigned char const *p = (unsigned char const *)definition;
+	unsigned long mark, index;
+
+	memcpy(&mark, p + STYLE_MARK, 4);
+	if (mark != STYLE_MARK_VALUE)
+		return 0;
+	memcpy(&index, p + STYLE_CHILD, 4);
+	if (index == 0 || index == 0xFFFFFFFFUL)
+		return 0;
+	child->definition_index = (long)index;
+	memcpy(&child->rate, p + STYLE_CHILD_RATE, 4);
+	child->velocity[1] = p[STYLE_CHILD_BYTES] / 20.0f;
+	child->velocity[0] = child->velocity[1] * p[STYLE_CHILD_BYTES + 1] / 255.0f;
+	child->cone = p[STYLE_CHILD_BYTES + 2] / 255.0f * 3.14159265f;
+	child->radius[1] = p[STYLE_CHILD_BYTES + 3] / 100.0f;
+	child->radius[0] = child->radius[1] * p[STYLE_CHILD_RADIUS_RATIO] / 255.0f;
+	return child->rate > 0.0f && child->radius[1] > 0.0f;
 }
 
 int h2_particle_style_motion(void const *definition, float velocity[3], float dt)

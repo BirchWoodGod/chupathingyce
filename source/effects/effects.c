@@ -152,6 +152,9 @@ symbols in this file:
 #include "effects/particle_system_definitions.h"
 #include "effects/particle_systems.h"
 #include "effects/particles.h"
+#ifdef HALO_LINUX
+#include "h2_particle_styles.h"
+#endif
 #include "game/game.h"
 #include "game/players.h"
 #include "interface/first_person_weapons.h"
