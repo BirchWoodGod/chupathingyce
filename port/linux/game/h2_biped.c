@@ -3994,6 +3994,83 @@ H2_ALIGN static void globals_write(struct h2_biped_host const *host, long kit_gl
 					p->look_autolevel_scale, readf(o + 0x1C));
 		}
 	}
+	/* the player information (H2: block at 0x130, one element laid out as
+	this engine's game_globals_player_information from 0x24: walking speed,
+	the double-speed multiplier, run forward / backward / sideways, run
+	acceleration, sneak forward / backward / sideways, sneak acceleration,
+	airborne acceleration, the grenade origin at 0x60 and the stun penalties
+	at 0x78 - movement, turning, jumping, the stun times): Halo 2's player
+	runs 2.25 / 2.0 / 2.0 a second, accelerates at 9.6, crouches at 0.9 /
+	0.65 / 0.6 accelerating at 4.8, steers in the air at 1.05, and a stun
+	slows and turns him 0.8 for up to 1.25 s (MCC's globals; the 2004 kit's
+	the same). Checked against the kit's stock globals (logged below): Halo
+	CE's are the same numbers, so a Halo 2 level's player already ran as
+	Halo 2's - these are written from the player's own map so MCC's values
+	rule. This engine's cache keeps the three accelerations a tick (the
+	kit's tool divided them by 30: 9.6 is stored 0.32, as bipeds.c's own
+	fallback has it), so Halo 2's a second are divided here. bipeds.c reads
+	these for a player's biped every tick (biped_update_control). The two
+	speed multipliers (MCC's are 0) are left this engine's: the double-speed
+	cheat and the multiplayer-only scale this engine applies to every player */
+	if (h2_cache_block(cache, t.address + 0x130, 0xA0, &count, &address) && count > 0 &&
+		(g = h2_cache_at(cache, address, 0xA0)) != NULL)
+	{
+		unsigned long field = globals + offsetof(struct game_globals, player_information);
+		long own = (long)read32(host->at(c, field));
+		unsigned long block = read32(host->at(c, field + 4));
+		float run_forward = readf(g + 0x2C), run_backward = readf(g + 0x30), run_sideways = readf(g + 0x34);
+		float run_acceleration = readf(g + 0x38), sneak_forward = readf(g + 0x3C), sneak_backward = readf(g + 0x40);
+		float sneak_sideways = readf(g + 0x44), sneak_acceleration = readf(g + 0x48), airborne = readf(g + 0x4C);
+
+		if (own > 0 && block >= host->link && run_forward > 0.5f && run_forward < 10.0f && run_backward > 0.0f &&
+			run_backward <= run_forward && run_sideways > 0.0f && run_sideways <= run_forward && run_acceleration > 0.0f &&
+			run_acceleration < 100.0f && sneak_forward > 0.0f && sneak_forward <= run_forward && sneak_backward > 0.0f &&
+			sneak_backward <= run_forward && sneak_sideways > 0.0f && sneak_sideways <= run_forward && sneak_acceleration > 0.0f &&
+			sneak_acceleration < 100.0f && airborne >= 0.0f && airborne < 100.0f)
+		{
+			struct game_globals_player_information *p = (struct game_globals_player_information *)host->at(c, block - host->link);
+			float stun_movement = readf(g + 0x78), stun_turning = readf(g + 0x7C), stun_jumping = readf(g + 0x80);
+			float minimum_stun = readf(g + 0x84), maximum_stun = readf(g + 0x88);
+
+			platform_log("h2 player information: stock walk %.3f run %.2f/%.2f/%.2f accel %.2f sneak %.2f/%.2f/%.2f accel %.2f "
+				"airborne %.2f stun %.2f/%.2f/%.2f %.2f..%.2f s grenade origin %.2f %.2f %.2f",
+				p->walking_speed, p->run_forward_speed, p->run_backward_speed, p->run_sideways_speed, p->run_acceleration,
+				p->sneak_forward_speed, p->sneak_backward_speed, p->sneak_sideways_speed, p->sneak_acceleration,
+				p->airborne_acceleration, p->stun_movement_penalty, p->stun_turning_penalty, p->stun_jumping_penalty,
+				p->minimum_stun_time, p->maximum_stun_time, p->grenade_origin.i, p->grenade_origin.j, p->grenade_origin.k);
+			p->walking_speed = readf(g + 0x24);
+			p->run_forward_speed = run_forward;
+			p->run_backward_speed = run_backward;
+			p->run_sideways_speed = run_sideways;
+			p->run_acceleration = run_acceleration / 30.0f;
+			p->sneak_forward_speed = sneak_forward;
+			p->sneak_backward_speed = sneak_backward;
+			p->sneak_sideways_speed = sneak_sideways;
+			p->sneak_acceleration = sneak_acceleration / 30.0f;
+			p->airborne_acceleration = airborne / 30.0f;
+			p->grenade_origin.i = readf(g + 0x60);
+			p->grenade_origin.j = readf(g + 0x64);
+			p->grenade_origin.k = readf(g + 0x68);
+			if (stun_movement >= 0.0f && stun_movement <= 1.0f && stun_turning >= 0.0f && stun_turning <= 1.0f &&
+				stun_jumping >= 0.0f && stun_jumping <= 1.0f && minimum_stun >= 0.0f && maximum_stun >= minimum_stun && maximum_stun < 60.0f)
+			{
+				p->stun_movement_penalty = stun_movement;
+				p->stun_turning_penalty = stun_turning;
+				p->stun_jumping_penalty = stun_jumping;
+				p->minimum_stun_time = minimum_stun;
+				p->maximum_stun_time = maximum_stun;
+			}
+			platform_log("h2 player information: Halo 2's walk %.3f run %.2f/%.2f/%.2f accel %.2f sneak %.2f/%.2f/%.2f accel %.2f "
+				"airborne %.2f stun %.2f/%.2f/%.2f %.2f..%.2f s grenade origin %.2f %.2f %.2f",
+				p->walking_speed, p->run_forward_speed, p->run_backward_speed, p->run_sideways_speed, p->run_acceleration,
+				p->sneak_forward_speed, p->sneak_backward_speed, p->sneak_sideways_speed, p->sneak_acceleration,
+				p->airborne_acceleration, p->stun_movement_penalty, p->stun_turning_penalty, p->stun_jumping_penalty,
+				p->minimum_stun_time, p->maximum_stun_time, p->grenade_origin.i, p->grenade_origin.j, p->grenade_origin.k);
+		}
+		else
+			platform_log("h2 player information: Halo 2's block not taken (count %ld, run %.2f/%.2f/%.2f)", count, run_forward,
+				run_backward, run_sideways);
+	}
 	/* the difficulty's scales (H2: block at 0xF8, laid out as this engine's:
 	easy, normal, heroic, legendary of each value - enemy damage, vitality,
 	shield, recharge, the friends' the same, the AI's rate of fire, errors,
