@@ -3686,6 +3686,195 @@ H2_ALIGN static long tinted_bitmap_made(struct build *build, long tag, unsigned 
 	return bitmap_made(build, path, w, h, 11, 0, 0, out, n * 4);
 }
 
+/* a postprocess definition's vertex constant (0x14, 0x10 each: four
+reals), its component c */
+H2_ALIGN static float shader_vertex_constant(struct build *build, unsigned long vertices, long count, long index, int c,
+	float otherwise)
+{
+	unsigned long bits;
+	float value;
+
+	if (index >= count)
+		return otherwise;
+	bits = h2_cache_read32(build->cache, vertices + 0x10 * index + 4 * c);
+	memcpy(&value, &bits, 4);
+	return value == value ? value : otherwise;
+}
+
+/* (transparent\two_alpha_env_multichannel - the vehicles' glass, the
+Warthog's windshield and its broken one, glass_damage: Halo 2's
+default_transparent_multichannel pass, done here into one 32-bit map
+drawn alpha blended. Its multichannel map is four masks - red the
+transparent colour's (half grey the colour itself), green the detail's,
+blue the opacity, alpha the reflection's -, never a colour: drawn as a
+map and added (glass_damage: red and blue cracks) it was magenta.
+MCC's constants (~/halo-test-out/h2r03a pcmap): its maps environment
+cube, multichannel, detail; its pixel constants environment_color,
+transparency (alpha), transparent_color; its vertex constants the maps'
+transforms (multichannel 0-1, detail 2-3), tint_color 4,
+glancing_tint_color 5, brightness 6.w. Per texel, as the pass:
+  T2 = detail x green + (1 - green) / 2
+  colour = 2 (2 red x transparent_color) T2 + 2 (environment x
+    environment_color) x alpha x (1 - green + detail alpha)
+  over what is behind: colour x tint, by blue x transparency x
+    brightness x T2's blue
+the environment cube its average colour, the tint the facing one (the
+vertex shader's fresnel to the glancing one left out). NONE if it cannot
+be made) */
+H2_ALIGN static long multichannel_glass_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, bitmap_count, constant_count, vertex_count, maps[3] = { NONE, NONE, NONE }, k;
+	unsigned long definitions, bitmaps, constants, vertices = 0, pc[3] = { 0xFFFFFFUL, 0xFF000000UL, 0xFFFFFFUL };
+	unsigned short w = 0, h = 0, dw = 0, dh = 0, ew = 0, eh = 0;
+	unsigned char *mc, *detail = NULL, *env, *out, *pixels;
+	float environment[3] = { 0.5f, 0.5f, 0.5f }, tint[3], brightness, mc_scale[2], mc_offset[2], d_scale[2], d_offset[2];
+	unsigned long ow, oh, x, y;
+	char path[256];
+
+	if (!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 2)
+	{
+		return NONE;
+	}
+	for (k = 0; k < 3 && k < bitmap_count; k++)
+		maps[k] = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+	if (maps[1] == NONE)
+		return NONE;
+	if (h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants))
+	{
+		for (k = 0; k < 3 && k < constant_count; k++)
+			pc[k] = h2_cache_read32(cache, constants + 4 * k);
+	}
+	if (!h2_cache_block(cache, definitions + 0x14, 0x10, &vertex_count, &vertices))
+		vertex_count = 0;
+	/* (the maps' transforms: their scale and offset) */
+	mc_scale[0] = shader_vertex_constant(build, vertices, vertex_count, 0, 0, 1.0f);
+	mc_offset[0] = shader_vertex_constant(build, vertices, vertex_count, 0, 3, 0.0f);
+	mc_scale[1] = shader_vertex_constant(build, vertices, vertex_count, 1, 1, 1.0f);
+	mc_offset[1] = shader_vertex_constant(build, vertices, vertex_count, 1, 3, 0.0f);
+	d_scale[0] = shader_vertex_constant(build, vertices, vertex_count, 2, 0, 1.0f);
+	d_offset[0] = shader_vertex_constant(build, vertices, vertex_count, 2, 3, 0.0f);
+	d_scale[1] = shader_vertex_constant(build, vertices, vertex_count, 3, 1, 1.0f);
+	d_offset[1] = shader_vertex_constant(build, vertices, vertex_count, 3, 3, 0.0f);
+	for (k = 0; k < 3; k++)
+		tint[k] = shader_vertex_constant(build, vertices, vertex_count, 4, (int)k, 1.0f);
+	brightness = shader_vertex_constant(build, vertices, vertex_count, 6, 3, 1.0f);
+	snprintf(path, sizeof(path), "h2\\bitmaps\\%s multichannel", tag_short_name(h2_cache_tag_name(cache, shader_tag)));
+	for (k = 0; k < build->bitmap_count; k++)
+	{
+		if (!strcmp(build->bitmaps[k].path, path))
+			return k;
+	}
+	if (!(mc = image_decoded_alpha(build, maps[1], &w, &h)))
+		return NONE;
+	if ((w & (w - 1)) || (h & (h - 1)))
+	{
+		free(mc);
+		return NONE;
+	}
+	/* (the environment cube's average: its first face) */
+	if (maps[0] != NONE && (env = image_decoded_limit(build, maps[0], &ew, &eh, 1024)) != NULL)
+	{
+		double sum[3] = { 0.0, 0.0, 0.0 };
+		unsigned long n = (unsigned long)ew * eh, i;
+
+		for (i = 0; i < n; i++)
+		{
+			sum[0] += env[4 * i + 2];
+			sum[1] += env[4 * i + 1];
+			sum[2] += env[4 * i + 0];
+		}
+		for (k = 0; k < 3; k++)
+			environment[k] = (float)(sum[k] / (255.0 * n));
+		free(env);
+	}
+	if (maps[2] != NONE && !strstr(h2_cache_tag_name(cache, maps[2]), "\\default_"))
+		detail = image_decoded_alpha(build, maps[2], &dw, &dh);
+	/* (the detail drawn at its own scale over the multichannel map's: the
+	map made as large as the detail's texels across it, 256 at most - the
+	multiplayer cache's room) */
+	ow = w, oh = h;
+	if (detail && mc_scale[0] > 0.0f && mc_scale[1] > 0.0f)
+	{
+		while (ow < 256 && ow < (unsigned long)(dw * d_scale[0] / mc_scale[0]))
+			ow *= 2;
+		while (oh < 256 && oh < (unsigned long)(dh * d_scale[1] / mc_scale[1]))
+			oh *= 2;
+	}
+	if (!(out = malloc(ow * oh * 4)))
+	{
+		free(mc);
+		free(detail);
+		return NONE;
+	}
+	for (y = 0; y < oh; y++)
+	{
+		for (x = 0; x < ow; x++)
+		{
+			unsigned char const *m = mc + 4 * ((y * h / oh) * w + x * w / ow);   /* B G R A */
+			float red = m[2] / 255.0f, green = m[1] / 255.0f, blue = m[0] / 255.0f, alpha = m[3] / 255.0f;
+			/* (no detail: default_detail's grey) */
+			float d[4] = { 0.5f, 0.5f, 0.5f, 0.5f }, t2[3], t2a, colour[3], opacity;
+			int c;
+
+			if (detail && mc_scale[0] > 0.0f && mc_scale[1] > 0.0f)
+			{
+				/* (this texel's place on the model's uv, then the detail's) */
+				float u = ((x + 0.5f) / ow - mc_offset[0]) / mc_scale[0], v = ((y + 0.5f) / oh - mc_offset[1]) / mc_scale[1];
+				float du = u * d_scale[0] + d_offset[0], dv = v * d_scale[1] + d_offset[1];
+				long dx = (long)floorf((du - floorf(du)) * dw), dy = (long)floorf((dv - floorf(dv)) * dh);
+				unsigned char const *q;
+
+				dx = dx < 0 ? 0 : dx >= dw ? dw - 1 : dx;
+				dy = dy < 0 ? 0 : dy >= dh ? dh - 1 : dy;
+				q = detail + 4 * (dy * dw + dx);
+				d[0] = q[2] / 255.0f, d[1] = q[1] / 255.0f, d[2] = q[0] / 255.0f, d[3] = q[3] / 255.0f;
+			}
+			t2a = 1.0f - green + d[3];
+			t2a = t2a > 1.0f ? 1.0f : t2a;
+			for (c = 0; c < 3; c++)
+			{
+				float transparent = ((pc[2] >> (16 - 8 * c)) & 255) / 255.0f;
+				float environment_colour = ((pc[0] >> (16 - 8 * c)) & 255) / 255.0f;
+				float t3 = 2.0f * red * transparent, shiny, stuff;
+
+				t2[c] = d[c] * green + 0.5f * (1.0f - green);
+				t2[c] = t2[c] > 1.0f ? 1.0f : t2[c];
+				t3 = t3 > 1.0f ? 1.0f : t3;
+				stuff = 2.0f * t3 * t2[c];
+				stuff = stuff > 1.0f ? 1.0f : stuff;
+				shiny = 2.0f * environment[c] * environment_colour * alpha * t2a;
+				shiny = shiny > 1.0f ? 1.0f : shiny;
+				colour[c] = (shiny + stuff) * (tint[c] < 0.0f ? 0.0f : tint[c]);
+				colour[c] = colour[c] > 1.0f ? 1.0f : colour[c];
+			}
+			opacity = blue * ((pc[1] >> 24) / 255.0f) * brightness * t2[2];
+			opacity = opacity < 0.0f ? 0.0f : opacity > 1.0f ? 1.0f : opacity;
+			out[4 * (y * ow + x) + 0] = (unsigned char)(colour[2] * 255.0f + 0.5f);
+			out[4 * (y * ow + x) + 1] = (unsigned char)(colour[1] * 255.0f + 0.5f);
+			out[4 * (y * ow + x) + 2] = (unsigned char)(colour[0] * 255.0f + 0.5f);
+			out[4 * (y * ow + x) + 3] = (unsigned char)(opacity * 255.0f + 0.5f);
+		}
+	}
+	free(mc);
+	free(detail);
+	if (!(pixels = malloc(ow * oh * 4)))
+	{
+		free(out);
+		return NONE;
+	}
+	swizzle_into(pixels, out, ow, oh, 4);
+	free(out);
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 level: %s: multichannel %s %ux%u, detail %s x%.2f %.2f, environment %08lx (cube average %.2f %.2f %.2f), "
+			"transparency %08lx, transparent %08lx, tint %.2f %.2f %.2f, brightness %.2f: %lux%lu", h2_cache_tag_name(cache, shader_tag),
+			h2_cache_tag_name(cache, maps[1]), w, h, detail ? h2_cache_tag_name(cache, maps[2]) : "-",
+			d_scale[0], d_scale[1], pc[0], environment[0], environment[1], environment[2], pc[1], pc[2], tint[0], tint[1], tint[2],
+			brightness, ow, oh);
+	return bitmap_made(build, path, (unsigned short)ow, (unsigned short)oh, 11, 0, 0, pixels, ow * oh * 4);
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -4027,6 +4216,30 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					s->blend = 3;
 					goto transparent_done;
 				}
+			}
+		}
+
+		/* (two_alpha_env_multichannel - the vehicles' glass: its masks made
+		Halo 2's pass, alpha blended (multichannel_glass_bitmap). The
+		Warthog's broken windshield, glass_damage, had its multichannel
+		map added - magenta cracks; the whole one and its broken lights,
+		their environment colour a flat sheet. HALO_H2_MULTICHANNEL_OLD:
+		as before; game.h2_blue_windshield keeps a whole windshield its
+		earlier blue sheet, below. The whole windshield, glass, has the
+		hull's 512 map warthog_standard as its multichannel map, past what
+		image_decoded reads (256): it stays the tinted sheet below, as
+		matched to MCC before) */
+		if (strstr(template_name, "\\transparent\\two_alpha_env_multichannel") && !getenv("HALO_H2_MULTICHANNEL_OLD") &&
+			!(h2_level_blue_windshield() && !strcmp(tag_short_name(h2_cache_tag_name(build->cache, tag)), "glass")))
+		{
+			long made = multichannel_glass_bitmap(build, tag, t.address);
+
+			if (made != NONE)
+			{
+				s->bitmap = made;
+				s->group = 'schi';
+				s->blend = 0;
+				goto transparent_done;
 			}
 		}
 
