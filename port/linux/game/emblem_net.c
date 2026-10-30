@@ -28,6 +28,7 @@ flood the others.
 #include <string.h>
 
 boolean network_game_client_send_to_server(struct network_game_client *client, void *message);
+void platform_log(char const *format, ...);
 unsigned long system_milliseconds(void);
 boolean network_game_is_splitscreen_local(void);
 
@@ -80,10 +81,13 @@ void emblem_net_client_handle_message(struct network_game_client *client, unsign
 		network_event("emblem net: a host's message that could not be taken");
 		return;
 	}
-	if (present)
-		emblem_net_table_set(&emblem_net.table, machine, controller, &emblem);
-	else
-		emblem_net_table_clear(&emblem_net.table, machine, controller);
+	if (present ? emblem_net_table_set(&emblem_net.table, machine, controller, &emblem) :
+		emblem_net_table_clear(&emblem_net.table, machine, controller))
+	{
+		platform_log("emblem net: the host says machine %d player %d: %s foreground %d background %d flags %d colours %d %d %d %d", machine,
+			controller, present ? "has" : "gone,", emblem.foreground, emblem.background, emblem.flags, emblem.colors[0],
+			emblem.colors[1], emblem.colors[2], emblem.colors[3]);
+	}
 }
 
 void emblem_net_server_handle_message(struct network_game_server *server,
@@ -107,7 +111,11 @@ void emblem_net_server_handle_message(struct network_game_server *server,
 		network_event("emblem net: a joiner's message that could not be taken");
 		return;
 	}
-	emblem_net_table_set(&emblem_net.table, (int)machine_index, controller, &emblem);
+	if (emblem_net_table_set(&emblem_net.table, (int)machine_index, controller, &emblem))
+	{
+		platform_log("emblem net: machine %ld player %d: foreground %d background %d flags %d colours %d %d %d %d", machine_index, controller,
+			emblem.foreground, emblem.background, emblem.flags, emblem.colors[0], emblem.colors[1], emblem.colors[2], emblem.colors[3]);
+	}
 }
 
 struct h2_emblem const *emblem_net_player(int machine, int controller)

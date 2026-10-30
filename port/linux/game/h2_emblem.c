@@ -812,25 +812,6 @@ boolean h2_emblem_player(long player_index, struct h2_emblem *emblem)
 	return h2_emblem_network_player(&player->network_player_data, emblem);
 }
 
-boolean h2_emblem_armour_color(long player_index, real_rgb_color *color)
-{
-	char const *scenario = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
-	struct player_datum *player;
-	struct h2_emblem emblem;
-	unsigned long rgb;
-
-	if (!scenario || strncmp(scenario, "h2\\", 3) || !h2_emblem_load() || bots_player_is_bot(player_index) ||
-		!(player = player_get(player_index)) || !h2_emblem_player(player_index, &emblem))
-	{
-		return FALSE;
-	}
-	rgb = h2_emblem.header.colors[emblem.colors[0]];
-	color->red = (real)((rgb >> 16) & 255) / 255.0f;
-	color->green = (real)((rgb >> 8) & 255) / 255.0f;
-	color->blue = (real)(rgb & 255) / 255.0f;
-	return TRUE;
-}
-
 /* ---------- objects */
 
 static void h2_emblem_object_bind(long object_index, struct h2_emblem_look const *look)
@@ -934,6 +915,40 @@ void h2_emblem_map_unloaded(void)
 	h2_emblem.level[0] = 0;
 }
 
+/* ---------- the armour's colours */
+
+static void h2_emblem_rgb_to_real(unsigned long rgb, real_rgb_color *color)
+{
+	color->red = (real)((rgb >> 16) & 255) / 255.0f;
+	color->green = (real)((rgb >> 8) & 255) / 255.0f;
+	color->blue = (real)(rgb & 255) / 255.0f;
+}
+
+/* a player's unit its Halo 2 colours (function_7f790: in a team game the
+primary the team's and the secondary the player's primary), over what the
+biped's variant chose: change colours C and D (h2_biped.c) */
+static void h2_emblem_armour_colours(struct player_datum *player, struct h2_emblem const *emblem)
+{
+	struct object_datum *object = object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
+	real_rgb_color primary, secondary;
+	struct h2_emblem clean = *emblem;
+
+	if (!object || !h2_emblem_valid(&clean))
+		return;
+	if (game_engine_has_teams() && player->team_index >= 0 && player->team_index < H2_EMBLEM_TEAMS)
+	{
+		h2_emblem_rgb_to_real(h2_emblem.header.teams[player->team_index], &primary);
+		h2_emblem_rgb_to_real(h2_emblem.header.colors[clean.colors[0]], &secondary);
+	}
+	else
+	{
+		h2_emblem_rgb_to_real(h2_emblem.header.colors[clean.colors[0]], &primary);
+		h2_emblem_rgb_to_real(h2_emblem.header.colors[clean.colors[1]], &secondary);
+	}
+	object->object.base_change_colors[2] = object->object.outgoing_change_colors[2] = primary;
+	object->object.base_change_colors[3] = object->object.outgoing_change_colors[3] = secondary;
+}
+
 /* ---------- the frame */
 
 void h2_emblem_update(void)
@@ -986,6 +1001,7 @@ void h2_emblem_update(void)
 				h2_emblem_player(iterator.datum_index, &emblem);
 				h2_emblem_look_of(&emblem, H2_EMBLEM_ARMOUR, &look);
 				h2_emblem_object_bind(player->unit_index, &look);
+				h2_emblem_armour_colours(player, &emblem);
 			}
 		}
 	}

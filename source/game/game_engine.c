@@ -6627,15 +6627,6 @@ real_rgb_color *game_engine_player_get_change_color(
 			color_index = debug_player_color;
 
 		result = player_profile_get_rgb_color(color_index);
-#ifdef HALO_LINUX
-		/* port: a Halo 2 level: the player's Halo 2 primary colour
-		(port/linux/game/h2_emblem.c: its appearance's, not its Halo CE one) */
-		{
-			extern boolean h2_emblem_armour_color(long player_index, real_rgb_color *color);
-
-			h2_emblem_armour_color(player_index, &result);
-		}
-#endif
 	}
 
 	*change_color = result;
