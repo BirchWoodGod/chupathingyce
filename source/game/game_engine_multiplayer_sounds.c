@@ -346,6 +346,8 @@ static boolean multiplayer_sounds_level_is_halo2(
 }
 #endif
 
+void game_engine_play_h2_announcement(char const *h2_name);
+
 void game_engine_play_multiplayer_sound(
 	long sound_index)
 {
@@ -354,6 +356,14 @@ void game_engine_play_multiplayer_sound(
 	(port/linux/game/h2_hud.c's events), not by the stock count of them */
 	if (multiplayer_sounds_level_is_halo2())
 	{
+		/* (its game type lines Halo 2's own: the multiplayer globals'
+		events' announcer sounds - kind, event - from the player's map,
+		port/linux/game/h2_hud.c; a sound Halo 2 has not: nothing) */
+		extern char const *h2_hud_mp_event_sound(int kind, int event);
+		enum { general = 0, slayer = 2, ctf = 3, oddball = 4, king = 5, juggernaut = 6 };
+		int kind = NONE, event = NONE;
+		char const *name;
+
 		switch (sound_index)
 		{
 		case _multiplayer_sound_double_kill:
@@ -361,6 +371,40 @@ void game_engine_play_multiplayer_sound(
 		case _multiplayer_sound_killtacular:
 		case _multiplayer_sound_running_riot:
 		case _multiplayer_sound_killing_spree:
+			return;
+		case _multiplayer_sound_play_ball: kind = oddball, event = 4; break;
+		case _multiplayer_sound_game_over: kind = general, event = 19; break;
+		case _multiplayer_sound_one_minute_to_win: kind = general, event = 7; break;
+		case _multiplayer_sound_30_seconds_to_win: kind = general, event = 9; break;
+		case _multiplayer_sound_red_team_minute_to_win:
+		case _multiplayer_sound_blue_team_minute_to_win: kind = general, event = 8; break;
+		case _multiplayer_sound_red_team_30_seconds_to_win:
+		case _multiplayer_sound_blue_team_30_seconds_to_win: kind = general, event = 10; break;
+		case _multiplayer_sound_blue_team_has_the_flag:
+		case _multiplayer_sound_red_team_has_the_flag: kind = ctf, event = 1; break;
+		case _multiplayer_sound_blue_team_flag_returned:
+		case _multiplayer_sound_red_team_flag_returned: kind = ctf, event = 3; break;
+		case _multiplayer_sound_blue_team_score:
+		case _multiplayer_sound_red_team_score: kind = ctf, event = 5; break;
+		case _multiplayer_sound_flag_failure: kind = ctf, event = 7; break;
+		case _multiplayer_sound_oddball:
+		case _multiplayer_sound_team_oddball: kind = oddball, event = 0; break;
+		case _multiplayer_sound_slayer:
+		case _multiplayer_sound_team_slayer: kind = slayer, event = 0; break;
+		case _multiplayer_sound_capture_the_flag:
+		case _multiplayer_sound_blue_team_ctf:
+		case _multiplayer_sound_red_team_ctf: kind = ctf, event = 0; break;
+		case _multiplayer_sound_king_of_the_hill:
+		case _multiplayer_sound_team_king_of_the_hill: kind = king, event = 0; break;
+		case _multiplayer_sound_hill_move: kind = king, event = 4; break;
+		case _multiplayer_sound_hill_contested: kind = king, event = 2; break;
+		case _multiplayer_sound_hill_controlled: kind = king, event = 1; break;
+		default: break;
+		}
+		if (kind != NONE)
+		{
+			if ((name = h2_hud_mp_event_sound(kind, event)) != NULL)
+				game_engine_play_h2_announcement(name);
 			return;
 		}
 	}
