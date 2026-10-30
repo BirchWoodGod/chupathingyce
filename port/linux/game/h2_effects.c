@@ -4404,6 +4404,9 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		if (t->kind != _h2fx_target_projectile_attachments || strcmp(t->name, name) || t->volume != NONE)
 			continue;
 		o = block + 72 * (unsigned long)n++;
+		if (getenv("HALO_H2_DEBUG"))
+			fprintf(stderr, "h2 effects: %s attachment at '%s' by '%s': effect %d contrail %d light %d\n", name, t->marker, t->scale, t->effect,
+				t->contrail, t->light);
 		if (t->contrail != NONE)
 			region_reference(r, o, 'cont', tag_id(contrail_first + t->contrail));
 		else if (t->light != NONE)

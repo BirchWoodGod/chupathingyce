@@ -5719,6 +5719,28 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vorbit distance yaw pitch": the debug camera on the vehicle @vspawn
+		made last, as @orbit on a unit (yaw from the way it faces, 0 in front):
+		an empty vehicle's look (Halo 2's vehicles' lights' tests) */
+		else if (!strncmp(commands[index].command, "@vorbit ", 8))
+		{
+			float distance, yaw, pitch;
+			struct object_datum *object = main_test_vehicle != NONE ? object_try_and_get(main_test_vehicle) : NULL;
+
+			if (object && sscanf(commands[index].command + 8, "%f %f %f", &distance, &yaw, &pitch) == 3)
+			{
+				real_point3d center = object->object.bounding_sphere_center;
+				real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+				real up = DEGREES_TO_RADIANS(pitch);
+				char text[160];
+
+				snprintf(text, sizeof(text), "%f %f %f %f %f",
+					center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+					center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+				platform_log("vorbit: vehicle at %.2f %.2f %.2f: camera %s", center.x, center.y, center.z, text);
+				main_test_camera(text);
+			}
+		}
 		/* "@ridecam P distance yaw pitch [height]": from then on the debug
 		camera follows player P's unit's vehicle (its unit when on foot) each
 		frame, distance away at yaw degrees from the way the vehicle faces (0
