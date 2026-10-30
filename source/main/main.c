@@ -8707,6 +8707,7 @@ void main_loop(
 			void scene_packs_update(void);
 			void player_models_update(void);
 			void player_cosmetics_update(void);
+			void h2_emblem_update(void);
 			void forge_net_frame(void);
 			void game_rules_net_frame(void);
 
@@ -8724,6 +8725,8 @@ void main_loop(
 			/* (the settings panel's armour and visor colours taken:
 			player_cosmetics.c) */
 			player_cosmetics_update();
+			/* (Halo 2 emblems: each player's unit given its own, h2_emblem.c) */
+			h2_emblem_update();
 		}
 		main_host_commands_update();
 		{

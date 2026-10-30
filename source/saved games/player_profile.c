@@ -250,6 +250,9 @@ static struct
 {
 	long indices[PLAYER_PROFILE_EXTENSION_CACHE_SIZE];
 	byte values[PLAYER_PROFILE_EXTENSION_CACHE_SIZE][2];
+	/* (a Halo 2 emblem's: its first byte whether there is one, then the seven
+	values: player_profile_emblem_get) */
+	byte emblems[PLAYER_PROFILE_EXTENSION_CACHE_SIZE][8];
 	long count;
 	long next;
 } player_profile_extension_cache;
@@ -343,8 +346,17 @@ profiles (any index: a read that found none holds zeros) */
 #define PLAYER_PROFILE_EXTENSION_VERSION 1
 #define PLAYER_PROFILE_EXTENSION_SIZE 8
 
+/* port: a Halo 2 emblem (port/linux/game/h2_emblem.h) in the same bytes, past
+the cosmetics': a mark, a version, the appearance's seven values, a check
+byte; a build without it reads the stock profile and writes it away */
+#define PLAYER_PROFILE_EMBLEM_MARK "HCEM"
+#define PLAYER_PROFILE_EMBLEM_VERSION 1
+#define PLAYER_PROFILE_EMBLEM_VALUES 7
+#define PLAYER_PROFILE_EMBLEM_SIZE 13
+
 /* (the write thread's: the extension written with the request's profile) */
 static byte player_profile_write_extension[2];
+static byte player_profile_write_emblem[8];
 
 static void player_profile_extension_store(
 	long player_profile_index,
@@ -370,6 +382,10 @@ static void player_profile_extension_store(
 			player_profile_extension_cache.next = (player_profile_extension_cache.next + 1) %
 				PLAYER_PROFILE_EXTENSION_CACHE_SIZE;
 		}
+	}
+	if (player_profile_extension_cache.indices[i] != player_profile_index)
+	{
+		csmemset(player_profile_extension_cache.emblems[i], 0, sizeof(player_profile_extension_cache.emblems[i]));
 	}
 	player_profile_extension_cache.indices[i] = player_profile_index;
 	player_profile_extension_cache.values[i][0] = color_plus_one;
@@ -441,6 +457,132 @@ static void player_profile_extension_build(
 	extension[5] = values[0];
 	extension[6] = values[1];
 	extension[7] = player_profile_extension_check(extension);
+}
+
+boolean player_profile_extension_get(
+	long player_profile_index,
+	byte *color_plus_one,
+	byte *visor);
+
+static byte player_profile_emblem_check(
+	byte const *extension)
+{
+	byte check = 0x5A;
+	long i;
+
+	for (i = 4; i < PLAYER_PROFILE_EMBLEM_SIZE - 1; i++)
+	{
+		check = (byte)(check ^ (extension[i] * (2 * i + 1)));
+	}
+	return check;
+}
+
+/* (a file's block) its emblem into emblem (byte 0 whether there is one) */
+static void player_profile_emblem_parse(
+	byte const *block,
+	byte *emblem)
+{
+	byte const *extension = block + sizeof(struct player_profile) + sizeof(XCALCSIG_SIGNATURE) +
+		PLAYER_PROFILE_EXTENSION_SIZE;
+
+	csmemset(emblem, 0, 8);
+	if (!csmemcmp(extension, PLAYER_PROFILE_EMBLEM_MARK, 4) &&
+		extension[4] == PLAYER_PROFILE_EMBLEM_VERSION &&
+		extension[PLAYER_PROFILE_EMBLEM_SIZE - 1] == player_profile_emblem_check(extension))
+	{
+		emblem[0] = 1;
+		csmemcpy(emblem + 1, extension + 5, PLAYER_PROFILE_EMBLEM_VALUES);
+	}
+}
+
+static void player_profile_emblem_build(
+	byte *block,
+	byte const *emblem)
+{
+	byte *extension = block + sizeof(struct player_profile) + sizeof(XCALCSIG_SIGNATURE) +
+		PLAYER_PROFILE_EXTENSION_SIZE;
+
+	if (!emblem[0])
+	{
+		return;
+	}
+	csmemcpy(extension, PLAYER_PROFILE_EMBLEM_MARK, 4);
+	extension[4] = PLAYER_PROFILE_EMBLEM_VERSION;
+	csmemcpy(extension + 5, emblem + 1, PLAYER_PROFILE_EMBLEM_VALUES);
+	extension[PLAYER_PROFILE_EMBLEM_SIZE - 1] = player_profile_emblem_check(extension);
+}
+
+/* the emblem kept for a profile, read from its file the first time (byte 0
+of emblem whether there is one) */
+static boolean player_profile_emblem_cached(
+	long player_profile_index,
+	byte *emblem)
+{
+	long i;
+
+	for (i = 0; i < player_profile_extension_cache.count; i++)
+	{
+		if (player_profile_extension_cache.indices[i] == player_profile_index)
+		{
+			csmemcpy(emblem, player_profile_extension_cache.emblems[i], 8);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* (values: seven, port/linux/game/h2_emblem.c; FALSE: the profile has none) */
+boolean player_profile_emblem_get(
+	long player_profile_index,
+	byte *values)
+{
+	byte emblem[8];
+	byte color_plus_one, visor;
+
+	if (player_profile_index == NONE)
+	{
+		return FALSE;
+	}
+	if (!player_profile_emblem_cached(player_profile_index, emblem))
+	{
+		player_profile_extension_get(player_profile_index, &color_plus_one, &visor);
+		if (!player_profile_emblem_cached(player_profile_index, emblem))
+		{
+			return FALSE;
+		}
+	}
+	if (!emblem[0])
+	{
+		return FALSE;
+	}
+	csmemcpy(values, emblem + 1, PLAYER_PROFILE_EMBLEM_VALUES);
+	return TRUE;
+}
+
+boolean player_profile_emblem_set(
+	long player_profile_index,
+	byte const *values)
+{
+	struct player_profile profile;
+	byte color_plus_one, visor;
+	long i;
+
+	if (player_profile_index == NONE || !player_profile_get(player_profile_index, &profile))
+	{
+		return FALSE;
+	}
+	player_profile_extension_get(player_profile_index, &color_plus_one, &visor);
+	for (i = 0; i < player_profile_extension_cache.count; i++)
+	{
+		if (player_profile_extension_cache.indices[i] == player_profile_index)
+		{
+			player_profile_extension_cache.emblems[i][0] = 1;
+			csmemcpy(player_profile_extension_cache.emblems[i] + 1, values, PLAYER_PROFILE_EMBLEM_VALUES);
+			break;
+		}
+	}
+	player_profile_write(player_profile_index, &profile);
+	return TRUE;
 }
 
 boolean player_profile_extension_get(
@@ -1047,6 +1189,20 @@ static boolean player_profile_read(
 
 							player_profile_extension_parse(block, &color_plus_one, &visor);
 							player_profile_extension_store(player_profile_index, color_plus_one, visor);
+							{
+								byte emblem[8];
+								long held;
+
+								player_profile_emblem_parse(block, emblem);
+								for (held = 0; held < player_profile_extension_cache.count; held++)
+								{
+									if (player_profile_extension_cache.indices[held] == player_profile_index)
+									{
+										csmemcpy(player_profile_extension_cache.emblems[held], emblem, sizeof(emblem));
+										break;
+									}
+								}
+							}
 						}
 #endif
 					}
@@ -1156,6 +1312,7 @@ static unsigned long __stdcall player_profile_write_thread_proc(
 		saved_game_file_generate_checksum(&block.profile, sizeof(block.profile),
 			&block.checksum);
 		player_profile_extension_build((byte *)&block, player_profile_write_extension);
+		player_profile_emblem_build((byte *)&block, player_profile_write_emblem);
 		if (!saved_game_file_write_block(player_profile_index, &block, sizeof(block.profile)))
 		{
 			error(_error_silent, "failed to write player profile to file (the file before it kept)");
@@ -1367,6 +1524,8 @@ static void player_profile_write(
 	not held: the write must not lose them) */
 	player_profile_extension_get(player_profile_index, &player_profile_write_extension[0],
 		&player_profile_write_extension[1]);
+	csmemset(player_profile_write_emblem, 0, sizeof(player_profile_write_emblem));
+	player_profile_emblem_cached(player_profile_index, player_profile_write_emblem);
 #endif
 	player_profile_globals.write_request.player_profile_index = player_profile_index;
 	csmemcpy(

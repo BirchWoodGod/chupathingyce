@@ -88,6 +88,12 @@ enum network_game_message_type
 	bots puts a party's members on one team. A build without it drops it as
 	an unknown packet type. Never sent on the crossplay wire */
 	_message_client_party,
+	/* port: Halo 2 emblems (port/linux/game/emblem_net.h): a joiner's players'
+	to the host, the host's checked and sent on to every machine, in any
+	state of any network game. A build without them drops them as unknown
+	packet types. Never sent on the crossplay wire */
+	_message_client_emblem,
+	_message_server_emblem,
 	NUMBER_OF_NETWORK_GAME_MESSAGE_TYPES,
 };
 

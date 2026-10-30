@@ -1014,6 +1014,9 @@ void rasterizer_transparent_geometry_dispose_aux_buffer(
 /* ---------- private code */
 
 #ifdef HALO_LINUX
+boolean h2_emblem_stand_in(long bitmap_tag);
+struct bitmap_data *h2_emblem_object_bitmap(long object_index);
+
 /* (port) whether a transparent chicago shader is a Halo 2 scope's screen:
 its first map the camera's stand-in (rasterizer_scope_camera_map) */
 static boolean transparent_geometry_scope_camera(
@@ -2875,6 +2878,21 @@ void rasterizer_transparent_geometry_group_draw(
 									0,
 									vsh_constants__texanim[0],
 									vsh_constants__texanim[1]);
+							}
+							/* (port) a Halo 2 player's emblem on its armour: the
+							object's own texture for the shader's stand-in, which
+							shows nothing (port/linux/game/h2_emblem.h) */
+							if (shader_transparent_chicago->chicago.maps.count > 0 &&
+								h2_emblem_stand_in(
+									TAG_BLOCK_GET_ELEMENT(
+										&shader_transparent_chicago->chicago.maps,
+										0,
+										struct shader_transparent_chicago_map)->map.index))
+							{
+								struct bitmap_data *emblem = h2_emblem_object_bitmap(group->object_index);
+
+								if (emblem)
+									rasterizer_set_texture_bitmap_data(0, emblem);
 							}
 #endif
 							result = IDirect3DDevice8_SetVertexShaderConstant(

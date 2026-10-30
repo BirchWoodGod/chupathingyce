@@ -48,6 +48,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
+#include "h2_emblem.h"
 #include "h2_ai.h"
 #include "h2_damage.h"
 #include "h2_caps.h"
@@ -16503,6 +16504,8 @@ H2_ALIGN boolean h2_level_cache_path(
 	}
 	snprintf(h2_level_last_maps_directory, sizeof(h2_level_last_maps_directory), "%s", maps_directory);
 	CreateDirectoryA(H2_LEVEL_FOLDER, NULL);
+	/* (the emblems' file, this machine's own: made once, h2_emblem.h) */
+	h2_emblem_pack_make(maps_directory);
 	snprintf(path, (size_t)path_size, "%s\\%s.map", H2_LEVEL_FOLDER, name);
 	snprintf(source, sizeof(source), "%s%s.map", maps_directory, name);
 	file = fopen(source, "rb");
