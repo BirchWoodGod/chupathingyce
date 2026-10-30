@@ -10823,9 +10823,15 @@ secondary light land, 3 primary heavy land, 4 primary flying, 5 secondary
 heavy land, 6 primary turret, 7 secondary turret), which the game variant's
 vehicle set fills ("map default"): Containment's two secondary light land,
 two primary heavy land (all games but CTF) and two secondary turret spots.
-What Halo 2 spawns there by default is not in the tags or the decompilation
-read so far: each classification's vehicle collection's last name here (as
-"multiplayer\single_vehicles\<name>"), none until it is known from MCC.
+What Halo 2 spawns there is the variant's choice for the classification
+(upstream halo2-decompiled unknown_157450.cpp c_engine_equipment::choose,
+0x15a4d0: the variant's vehicle options at 0x209..0x20f, one a
+classification - option 0, "map default", keeps the placement's own
+collection, which these spots have none of; the others pick the
+multiplayer globals' vehicles: Warthogs, Ghosts, Banshees, tanks...). MCC's
+stock variants play map default, so nothing stands on them, as here: each
+classification's vehicle collection's last name here (as
+"multiplayer\single_vehicles\<name>"), none for map default.
 HALO_H2_CLASS_VEHICLES="2:ghost,3:wraith,7:c_turret_mp" (a test's) sets
 them */
 static char const *const h2_classification_vehicles[8] =
@@ -13830,6 +13836,17 @@ H2_ALIGN static boolean h2_level_build_made(
 							write16(o + 0x24, 0xB7B7);
 							write16(o + 0x26, read16(h + 4));
 							write32(o + 0x28, read32(h + 8));
+						}
+						/* (a volume of Halo 2's scenario kill triggers - its
+						kill trigger index at 0x40, none -1: Lockout's kill_pit,
+						Zanzibar's sea, Ascension's and Warlock's drops - kept
+						in the unused bytes 0x2C: a mark, the index; h2_scripts.c
+						enables them all as the level begins, as Halo 2 does -
+						upstream halo2-decompiled unknown_1eb8a0.cpp) */
+						if (h && read16(h + 0x40) >= 0)
+						{
+							write16(o + 0x2C, 0xB7B8);
+							write16(o + 0x2E, read16(h + 0x40));
 						}
 					}
 				}
