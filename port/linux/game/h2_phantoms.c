@@ -580,9 +580,12 @@ static void h2_phantoms_objects_find(void)
 			}
 			if (h2_phantoms_log_level() && h2_phantoms.placement_static[p] != !covered)
 			{
-				platform_log("h2 phantoms: %s placed at %.2f %.2f %.2f: %s", h2_phantoms.kinds[h2_phantoms.placement_kinds[p]].name,
+				platform_log("h2 phantoms: %s placed at %.2f %.2f %.2f forward %.2f %.2f %.2f: %s",
+					h2_phantoms.kinds[h2_phantoms.placement_kinds[p]].name,
 					(double)h2_phantoms.placements[p].position.x, (double)h2_phantoms.placements[p].position.y,
-					(double)h2_phantoms.placements[p].position.z, covered ? "its object's" : "no object, a fixed volume");
+					(double)h2_phantoms.placements[p].position.z, (double)h2_phantoms.placements[p].forward.i,
+					(double)h2_phantoms.placements[p].forward.j, (double)h2_phantoms.placements[p].forward.k,
+					covered ? "its object's" : "no object, a fixed volume");
 			}
 			h2_phantoms.placement_static[p] = !covered;
 		}

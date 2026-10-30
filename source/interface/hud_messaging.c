@@ -2210,19 +2210,34 @@ void hud_messaging_update(
 			long now;
 			long elapsed;
 			real_argb_color text_color;
+			real up_time, fade_time;
 			rectangle2d message_bounds;
 
 			if (!message->valid)
 				break;
 			now = game_time_get();
 			text_color = hud_msg_def->text_color;
+			up_time = hud_msg_def->up_time;
+			fade_time = hud_msg_def->fade_time;
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's printed messages ("Teleporter is
+			blocked", the pickups) in its HUD globals' messaging text colour
+			- MCC's half-clear light blue - and its up and fade times, not
+			the kit's HUD's (port/linux/game/h2_rules.c reads them from the
+			map's hudg) */
+			{
+				extern boolean h2_rules_hud_message_style(real_argb_color *color, real *up_seconds, real *fade_seconds);
+
+				h2_rules_hud_message_style(&text_color, &up_time, &fade_time);
+			}
+#endif
 			elapsed = now - message->time;
-			if ((real)elapsed > hud_msg_def->up_time * TICKS_PER_SECOND)
+			if ((real)elapsed > up_time * TICKS_PER_SECOND)
 			{
 				real fade = PIN(
 					1.0f -
-						((real)elapsed - hud_msg_def->up_time * TICKS_PER_SECOND) /
-						(hud_msg_def->fade_time * TICKS_PER_SECOND),
+						((real)elapsed - up_time * TICKS_PER_SECOND) /
+						(fade_time * TICKS_PER_SECOND),
 					0.0f,
 					1.0f);
 
