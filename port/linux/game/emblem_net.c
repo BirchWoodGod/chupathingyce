@@ -249,7 +249,7 @@ void emblem_net_update(void)
 	emblem_net.in_game = TRUE;
 	own_machine = client ? network_game_client_get_machine_index(client) : NONE;
 #ifndef HALO_DEDICATED_SERVER
-	if (VALID_INDEX(own_machine, EMBLEM_NET_MACHINES) && h2_emblem_available())
+	if (VALID_INDEX(own_machine, EMBLEM_NET_MACHINES) && h2_emblem_ready())
 		emblem_net_own_players(client, server, game, own_machine);
 #endif
 	if (server)

@@ -6729,6 +6729,15 @@ static void widget_instance_render_recursive(
 		definition->background_bitmap.index,
 		0,
 		frame_index);
+	/* a player's Halo 2 emblem in place of its row's swatch
+	(port/linux/game/h2_emblem.h) */
+	{
+		extern struct bitmap_data *h2_emblem_widget_bitmap(void const *widget, char const *name);
+		struct bitmap_data *emblem = bitmap ? h2_emblem_widget_bitmap(widget, widget->name) : NULL;
+
+		if (emblem)
+			bitmap = emblem;
+	}
 #else
 	bitmap = bitmap_group_get_bitmap_from_sequence(
 		definition->background_bitmap.index,

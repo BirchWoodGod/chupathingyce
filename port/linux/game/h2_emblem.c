@@ -93,6 +93,8 @@ enum
 	/* the objects remembered (a body keeps its player's emblem, as Halo 2
 	copies the appearance into the object, function_14bfc0) */
 	H2_EMBLEM_OBJECTS = 128,
+	/* the menu widgets drawn as emblems */
+	H2_EMBLEM_WIDGETS = 64,
 };
 
 /* ---------- structures */
@@ -133,6 +135,13 @@ static struct
 		boolean known;
 	} objects[H2_EMBLEM_OBJECTS];
 	long next_object;
+	struct
+	{
+		void const *widget;
+		char const *name;
+		struct h2_emblem emblem;
+	} widgets[H2_EMBLEM_WIDGETS];
+	long next_widget;
 	unsigned long frame;
 	long made_this_frame;
 	long stand_in_tag;
@@ -420,6 +429,11 @@ static boolean h2_emblem_load(void)
 	return TRUE;
 }
 
+boolean h2_emblem_ready(void)
+{
+	return h2_emblem_load();
+}
+
 boolean h2_emblem_available(void)
 {
 	static boolean made_tried;
@@ -431,7 +445,8 @@ boolean h2_emblem_available(void)
 	made_tried = TRUE;
 	/* (a machine with MCC's Halo 2 whose file is not made yet) */
 	{
-		char const *maps = h2_level_maps_directory();
+		char const *cache_files_map_directory(void);
+		char const *maps = cache_files_map_directory();
 
 		if (maps && maps[0] && h2_level_is_halo2_map(maps, "shared"))
 			h2_emblem_pack_make(maps);
@@ -852,6 +867,50 @@ struct bitmap_data *h2_emblem_object_bitmap(long object_index)
 	return NULL;
 }
 
+void h2_emblem_widget_set(void const *widget, char const *name, struct h2_emblem const *emblem)
+{
+	long i, slot = NONE;
+
+	for (i = 0; i < H2_EMBLEM_WIDGETS; i++)
+	{
+		if (h2_emblem.widgets[i].widget == widget)
+		{
+			slot = i;
+			break;
+		}
+	}
+	if (!emblem)
+	{
+		if (slot != NONE)
+			h2_emblem.widgets[slot].widget = NULL;
+		return;
+	}
+	if (slot == NONE)
+	{
+		slot = h2_emblem.next_widget;
+		h2_emblem.next_widget = (h2_emblem.next_widget + 1) % H2_EMBLEM_WIDGETS;
+	}
+	h2_emblem.widgets[slot].widget = widget;
+	h2_emblem.widgets[slot].name = name;
+	h2_emblem.widgets[slot].emblem = *emblem;
+}
+
+struct bitmap_data *h2_emblem_widget_bitmap(void const *widget, char const *name)
+{
+	long i;
+
+	for (i = 0; i < H2_EMBLEM_WIDGETS; i++)
+	{
+		if (h2_emblem.widgets[i].widget == widget)
+		{
+			if (h2_emblem.widgets[i].name != name)
+				return NULL;
+			return h2_emblem_bitmap(&h2_emblem.widgets[i].emblem, H2_EMBLEM_WHOLE);
+		}
+	}
+	return NULL;
+}
+
 boolean h2_emblem_stand_in(long bitmap_tag)
 {
 	return bitmap_tag != NONE && bitmap_tag == h2_emblem.stand_in_tag;
@@ -869,6 +928,8 @@ void h2_emblem_map_unloaded(void)
 	}
 	memset(h2_emblem.objects, 0, sizeof(h2_emblem.objects));
 	h2_emblem.next_object = 0;
+	memset(h2_emblem.widgets, 0, sizeof(h2_emblem.widgets));
+	h2_emblem.next_widget = 0;
 	h2_emblem.stand_in_tag = NONE;
 	h2_emblem.level[0] = 0;
 }
@@ -881,6 +942,7 @@ void h2_emblem_update(void)
 
 	h2_emblem.frame++;
 	h2_emblem.made_this_frame = 0;
+	h2_emblem_load();
 	if (h2_emblem_panel_row != NONE)
 	{
 		int row = h2_emblem_panel_row, index = h2_emblem_panel_index;

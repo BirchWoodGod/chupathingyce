@@ -285,7 +285,7 @@ int network_wire_crossplay(void);
 #define SETTINGS_END "HALO_SETTINGS_END"
 /* where the system writes its crash dumps (psp2core-*.psp2dmp) */
 #define DUMP_DIRECTORY "ux0:data"
-#define MAXIMUM_CHOICES 48
+#define MAXIMUM_CHOICES 64
 /* the language files (lang.c): in the game's package */
 #define LANG_DIRECTORY "app0:lang"
 /* a code's characters as typed (p2p.h shows them ABCD-EFGH) */
@@ -709,6 +709,24 @@ static struct setting settings[] = {
 		"Players on older versions see the closest standard color", 0, PAGE_APPEARANCE },
 	{ "Visor color", "HALO_VISOR_COLOR", 0, 1, { "0" }, { "GOLD" },
 		"Players on older versions see the standard gold", 0, PAGE_APPEARANCE },
+	/* (port/linux/game/h2_emblem.c: the first local player's profile's Halo 2
+	emblem and four colours, as Halo 2's Appearance list and CUSTOMIZATION's
+	EMBLEM choose them; kept in the profile; shown when this machine has
+	Halo 2; the choices filled as the panel opens: emblem_choices) */
+	{ "Emblem foreground", "HALO_H2_EMBLEM_FOREGROUND", 0, 1, { "0" }, { "0" },
+		"Your Halo 2 emblem's icon", 0, PAGE_APPEARANCE },
+	{ "Emblem background", "HALO_H2_EMBLEM_BACKGROUND", 0, 1, { "0" }, { "0" },
+		"The shape behind the icon", 0, PAGE_APPEARANCE },
+	{ "Emblem color 1", "HALO_H2_EMBLEM_COLOR_C", 0, 1, { "0" }, { "0" },
+		"The color of the icon's top layer", 0, PAGE_APPEARANCE },
+	{ "Emblem color 2", "HALO_H2_EMBLEM_COLOR_D", 0, 1, { "0" }, { "0" },
+		"The color of the layer under the icon's top one", 0, PAGE_APPEARANCE },
+	{ "Emblem icon", "HALO_H2_EMBLEM_TOGGLE", 0, 1, { "0" }, { "On" },
+		"The icon's top layer on or off, as X on Halo 2's emblem screen", 0, PAGE_APPEARANCE },
+	{ "Halo 2 color 1", "HALO_H2_EMBLEM_COLOR_A", 0, 1, { "0" }, { "0" },
+		"Your armor in Halo 2 levels and the emblem background's first color", 0, PAGE_APPEARANCE },
+	{ "Halo 2 color 2", "HALO_H2_EMBLEM_COLOR_B", 0, 1, { "0" }, { "0" },
+		"The emblem background's second color", 0, PAGE_APPEARANCE },
 	/* (port/linux/src/p2p_flame.inc: the tester's blue flaming helmet,
 	shown only while this Vita's friend identity is on the owner's signed
 	tester list, p2p_flame_listed; CUSTOMIZATION has it too. The next game
@@ -1488,8 +1506,21 @@ static char cosmetics_values[2][MAXIMUM_CHOICES][4];
 static int profile_row(const char *variable)
 {
 	return variable && (!strcmp(variable, "HALO_PLAYER_MODEL") || !strcmp(variable, "HALO_ARMOR_COLOR") ||
-		!strcmp(variable, "HALO_VISOR_COLOR"));
+		!strcmp(variable, "HALO_VISOR_COLOR") || !strncmp(variable, "HALO_H2_EMBLEM_", 15));
 }
+
+/* the Halo 2 emblem's rows (port/linux/game/h2_emblem.c), by h2_emblem.h's
+rows: this table's order H2_EMBLEM_ROW_* */
+static const char *const emblem_variables[7] = {
+	"HALO_H2_EMBLEM_COLOR_A", "HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D",
+	"HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_TOGGLE",
+};
+static char emblem_values[7][MAXIMUM_CHOICES][4];
+int h2_emblem_panel_offered(void);
+int h2_emblem_panel_count(int row);
+const char *h2_emblem_panel_name(int row, int index);
+int h2_emblem_panel_chosen(int row);
+void h2_emblem_panel_choose(int row, int index);
 
 /* ---------- Forge and File Share (the Forge page) */
 
@@ -1830,6 +1861,9 @@ static int setting_shown(const struct setting *setting)
 	the owner, RC4: the row kept, not hidden) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_PLAYER_MODEL"))
 		return setting->count > 1 || !player_models_panel_enabled();
+	/* (Halo 2's emblem: on a machine that has Halo 2) */
+	if (setting->variable && !strncmp(setting->variable, "HALO_H2_EMBLEM_", 15))
+		return h2_emblem_panel_offered();
 	/* (Halo 2's species: while a Halo 2 level is loaded, or Elite is
 	chosen - h2_player_models.c) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES"))
@@ -5781,6 +5815,15 @@ static void change(struct setting *setting, int step)
 		player_cosmetics_panel_choose_color(choice);
 	if (strcmp(setting->variable, "HALO_VISOR_COLOR") == 0)
 		player_cosmetics_panel_choose_visor(choice);
+	{
+		int emblem_row;
+
+		for (emblem_row = 0; emblem_row < 7; emblem_row++)
+		{
+			if (strcmp(setting->variable, emblem_variables[emblem_row]) == 0)
+				h2_emblem_panel_choose(emblem_row, choice);
+		}
+	}
 	/* (a row that applies after a restart says so on its help line from
 	now on, and every line does for a few seconds) */
 	if (setting->restart)
@@ -7276,11 +7319,39 @@ static void cosmetics_choices(void)
 	}
 }
 
+/* the Halo 2 emblem's rows' choices and the profile's choice among them */
+static void emblem_choices(void)
+{
+	int row;
+
+	for (row = 0; row < 7 && h2_emblem_panel_offered(); row++)
+	{
+		struct setting *setting = setting_named(emblem_variables[row]);
+		int index, count = h2_emblem_panel_count(row);
+
+		if (!setting)
+			continue;
+		if (count > MAXIMUM_CHOICES)
+			count = MAXIMUM_CHOICES;
+		for (index = 0; index < count; index++)
+		{
+			snprintf(emblem_values[row][index], sizeof(emblem_values[row][index]), "%d", index);
+			setting->values[index] = emblem_values[row][index];
+			setting->names[index] = h2_emblem_panel_name(row, index);
+		}
+		setting->count = count;
+		setting->choice = h2_emblem_panel_chosen(row);
+		if (setting->choice < 0 || setting->choice >= count)
+			setting->choice = 0;
+	}
+}
+
 static void panel_begin(void)
 {
 	panel_open = 1;
 	player_models_choices();
 	cosmetics_choices();
+	emblem_choices();
 	/* (Dev hidden since: the first tab) */
 	if (!tab_shown(tab))
 		tab = page = TAB_GAME;

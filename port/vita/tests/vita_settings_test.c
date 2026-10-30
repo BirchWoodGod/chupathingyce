@@ -190,6 +190,11 @@ static int test_model_count = 1, test_model_chosen, test_model_choice = -2;
 static const char *const test_model_names[3] = { "Spartan", "Spartan (Extinction)", "Covenant V Marines Beta 5" };
 int player_models_panel_count(void) { return test_model_count; }
 int h2_player_models_species_offered(void) { return 0; }
+int h2_emblem_panel_offered(void) { return 0; }
+int h2_emblem_panel_count(int row) { (void)row; return 1; }
+const char *h2_emblem_panel_name(int row, int index) { (void)row; (void)index; return ""; }
+int h2_emblem_panel_chosen(int row) { (void)row; return 0; }
+void h2_emblem_panel_choose(int row, int index) { (void)row; (void)index; }
 const char *player_models_panel_name(int index) { return index >= 0 && index < 3 ? test_model_names[index] : "Spartan"; }
 int player_models_panel_chosen(void) { return test_model_chosen; }
 void player_models_panel_choose(int index) { test_model_choice = test_model_chosen = index; }
@@ -3428,6 +3433,14 @@ static void test_tab_layouts(void)
 		{ PAGE_APPEARANCE, "Halo 2 species", "HALO_H2_PLAYER_SPECIES", "spartan|elite", 0, "spartan" },
 		{ PAGE_APPEARANCE, "Armor color", "HALO_ARMOR_COLOR", "0", 0, "0" },
 		{ PAGE_APPEARANCE, "Visor color", "HALO_VISOR_COLOR", "0", 0, "0" },
+		/* (shown when this machine has Halo 2: h2_emblem.c) */
+		{ PAGE_APPEARANCE, "Emblem foreground", "HALO_H2_EMBLEM_FOREGROUND", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem background", "HALO_H2_EMBLEM_BACKGROUND", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem color 1", "HALO_H2_EMBLEM_COLOR_C", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem color 2", "HALO_H2_EMBLEM_COLOR_D", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem icon", "HALO_H2_EMBLEM_TOGGLE", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Halo 2 color 1", "HALO_H2_EMBLEM_COLOR_A", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Halo 2 color 2", "HALO_H2_EMBLEM_COLOR_B", "0", 0, "0" },
 		{ PAGE_APPEARANCE, "Flaming helmet", "HALO_FLAMING_HELMET", "false|true", 0, "true" },
 		{ TAB_GAME, "Check for updates", NULL, NULL, 0, NULL, ACTION_UPDATE_CHECK },
 		{ TAB_GAME, "Update channel", "HALO_UPDATE_CHANNEL", "experimental|stable", 0, channel },
@@ -3732,7 +3745,9 @@ static void test_variables_kept(void)
 		"HALO_BOT_VEHICLES", "HALO_BOT_ROUTES", "HALO_BOT_PLAYLIST", "HALO_NET_COOP_PLAYERS", "HALO_NET_REMOTE_LOD",
 		"HALO_LANGUAGE", "HALO_UPDATE_CHANNEL", "HALO_PARTICLE_BUDGET", "HALO_FIRST_PERSON_LEGS", "HALO_RAGDOLLS", "HALO_H2_PHYSICS", "HALO_HUD_SCALE",
 		"HALO_MCC_MODS", "HALO_CONTENT_ROOT", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_H2_PLAYER_SPECIES",
-		"HALO_ARMOR_COLOR", "HALO_VISOR_COLOR", "HALO_FRIENDS_APPEAR_OFFLINE",
+		"HALO_ARMOR_COLOR", "HALO_VISOR_COLOR", "HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_COLOR_A",
+		"HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D", "HALO_H2_EMBLEM_TOGGLE",
+		"HALO_FRIENDS_APPEAR_OFFLINE",
 		"HALO_FRIENDS_JOIN", "HALO_NET_BLOCK_MOUSE_AIM_ASSIST", "HALO_NET_ANTICHEAT",
 		"HALO_INFECTION_ZOMBIES", "HALO_INFECTION_SPEED", "HALO_INFECTION_TIME", "HALO_INFECTION_RESPAWN",
 		"HALO_INFECTION_SHIELDS", "HALO_INFECTION_TOUGH",

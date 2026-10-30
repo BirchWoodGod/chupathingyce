@@ -46,6 +46,14 @@ folder's own (tools/halo3_menu_art.py). -->
 		<!-- (ARMOR VISOR's, then KEYBOARD & MOUSE's: after the rows', menu_functions.c) -->
 		<string text="Your visor's color. Players on this game's PS Vita\nand PC builds see it; other games show the gold."/>
 		<string text="This PC's keys and mouse buttons for each action,\nthe mouse's sensitivity and the rest (every profile)."/>
+	<!-- (Halo 2's emblem's rows, after those) -->
+		<string text="The icon of your Halo 2 emblem: on your armor in\nHalo 2 multiplayer levels, and beside your name\nin lobbies and scoreboards."/>
+		<string text="The shape behind the emblem's icon."/>
+		<string text="The icon's top layer. OFF shows only the layer\nunder it, as X on Halo 2's Choose Emblem screen."/>
+		<string text="The color of the icon's top layer."/>
+		<string text="The color of the layer under the icon's top one."/>
+		<string text="Your armor in Halo 2 levels, and the emblem\nbackground's first color. In team games your\narmor takes your team's color."/>
+		<string text="The emblem background's second color."/>
 	</strings>
 
 	<!-- the profiles first: SELECT PROFILE's screen, titled CUSTOMIZATION; a profile's Cross opens

@@ -65,6 +65,9 @@ seen, unless the object drawn has an emblem */
 /* the file made, if this machine has MCC's Halo 2 and it is not made yet:
 FALSE if there is none to be had (no Halo 2: no emblem rows anywhere) */
 boolean h2_emblem_available(void);
+/* the file is there (made by the first Halo 2 level or the first look at
+the emblem's own screens; never made here) */
+boolean h2_emblem_ready(void);
 /* the same, maps_directory given (the level builder's) */
 void h2_emblem_pack_make(char const *maps_directory);
 
@@ -97,6 +100,14 @@ struct bitmap_data *h2_emblem_bitmap(struct h2_emblem const *emblem, short kind)
 struct bitmap_data *h2_emblem_object_bitmap(long object_index);
 /* (the renderer) a chicago shader's first map is the emblem stand-in */
 boolean h2_emblem_stand_in(long bitmap_tag);
+
+/* (menu_functions.c) a menu widget drawn as the emblem, whole, in place of
+its bitmap, until set again (NULL: its bitmap) - the rows of a lobby and a
+scoreboard, the Customization preview; name the widget's own, so that a widget
+made later at the same address is not taken for it. (ui_widget.c) that
+widget's texture; NULL its own */
+void h2_emblem_widget_set(void const *widget, char const *name, struct h2_emblem const *emblem);
+struct bitmap_data *h2_emblem_widget_bitmap(void const *widget, char const *name);
 
 /* (main.c, each frame) each player's unit given its emblem, the local
 players' told to the game (emblem_net.c) */
