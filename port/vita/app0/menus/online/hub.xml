@@ -8,7 +8,9 @@ FRIENDS (with PARTY), FILE SHARE, MOD MANAGER, CUSTOMIZATION; Start the settings
 at the right shows the focused row's name, what it is and what was found of the player's files
 (menu_functions.c hub_update: "port hub"). A game's row shows only when its files are there. The
 art is this folder's own (tools/hub_menu_art.py, Saira Semi Condensed, SIL OFL: the wordmark and
-the badges are our own lettering, no logo of any game's) and the Online set's. The last game
+the badges are our own lettering, no logo of any game's) and the Online set's. Everything is laid
+out within the 640 columns (nothing in the wide screen's margins), as the Classic styles draw the
+Xbox's 4:3 frame and clip what is outside it; the nameplates keep the margin. The last game
 picked is kept (HALO_HUB_LAST) and the hub opens on it; Start in: Last game (HALO_HUB_START=last)
 skips the hub for that game's menu. Opened at start by menu_functions.c online_menus_update, by
 Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
@@ -57,6 +59,7 @@ Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
 		<string text="Press Cross to open it"/>
 		<string text="Its files were not found: Halo 2 shows here once they are"/>
 		<string text="Cross: Halo CE's menu   Circle on a game's menu: back here"/>
+		<string text="Fan-made port. Not endorsed by or affiliated with Microsoft, Bungie or 343."/>
 	</strings>
 
 	<!-- the rows: the games, then what every game shares -->
@@ -97,30 +100,30 @@ Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
 	</widget>
 
 	<widget name="online/hub/haze" left="0" top="0" width="640" height="480" bitmap="online/haze"/>
-	<widget name="online/hub/title" left="-56" top="28" width="300" height="75" bitmap="online/ark_title"/>
-	<widget name="online/hub/subtitle" type="text" left="-40" top="104" width="140" height="14" font="online/font_small" color="#FF8EA2BC" string_list="online/hub_items" string_index="9"/>
-	<widget name="online/hub/panel" left="-64" top="140" width="226" height="200" bitmap="online/main_panel"/>
+	<widget name="online/hub/title" left="8" top="28" width="300" height="75" bitmap="online/ark_title"/>
+	<widget name="online/hub/subtitle" type="text" left="24" top="104" width="140" height="14" font="online/font_small" color="#FF8EA2BC" string_list="online/hub_items" string_index="9"/>
+	<widget name="online/hub/panel" left="16" top="140" width="226" height="200" bitmap="online/main_panel"/>
 	<!-- (the rule between the games and the shared rows) -->
-	<widget name="online/hub/divider" left="-58" top="220" width="214" height="1" bitmap="online/rule"/>
-	<widget name="online/hub/card" left="200" top="140" width="430" height="290" bitmap="online/hub_card"/>
-	<widget name="online/hub/badge" left="215" top="150" width="400" height="100" bitmap="online/hub_badges"/>
-	<widget name="online/hub/heading" type="text" left="220" top="172" width="400" height="40" font="online/font_header" color="#FFF0F4F8" string_list="online/hub_items" string_index="4"/>
-	<widget name="online/hub/text" type="text" left="220" top="256" width="400" height="120" font="online/font_small" color="#FFDCE4EE" string_list="online/hub_text" string_index="0"/>
-	<widget name="online/hub/status" type="text" left="220" top="404" width="400" height="14" font="online/font_small" color="#FF8EA2BC" string_list="online/hub_status" string_index="0"/>
-	<widget name="online/hub/version" type="text" left="-62" top="429" width="222" height="14" align="right" font="online/font_small" color="#FF8EA2BC">
+	<widget name="online/hub/divider" left="22" top="220" width="214" height="1" bitmap="online/rule"/>
+	<widget name="online/hub/card" left="262" top="140" width="372" height="290" bitmap="online/hub_card"/>
+	<widget name="online/hub/badge" left="272" top="152" width="352" height="88" bitmap="online/hub_badges"/>
+	<widget name="online/hub/heading" type="text" left="282" top="172" width="340" height="40" font="online/font_header" color="#FFF0F4F8" string_list="online/hub_items" string_index="4"/>
+	<widget name="online/hub/text" type="text" left="282" top="256" width="340" height="120" font="online/font_small" color="#FFDCE4EE" string_list="online/hub_text" string_index="0"/>
+	<widget name="online/hub/status" type="text" left="282" top="404" width="340" height="14" font="online/font_small" color="#FF8EA2BC" string_list="online/hub_status" string_index="0"/>
+	<widget name="online/hub/version" type="text" left="18" top="429" width="222" height="14" align="right" font="online/font_small" color="#FF8EA2BC">
 		<data input="port online version"/>
 	</widget>
-	<widget name="online/hub/foot" left="-64" top="446" width="226" height="26" bitmap="online/footer"/>
-	<widget name="online/hub/rule" left="-64" top="446" width="226" height="1" bitmap="online/rule"/>
-	<widget name="online/hub/start_butn" left="-58" top="451" width="16" height="16" bitmap="h3/glyph_start"/>
-	<widget name="online/hub/settings" type="text" left="-38" top="450" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/hub_items" string_index="8"/>
-	<widget name="online/hub/legal" type="text" left="200" top="452" width="540" height="14" font="online/font_small" color="#FF7C8CA2" string_list="online/title_text" string_index="6"/>
+	<widget name="online/hub/foot" left="16" top="446" width="226" height="26" bitmap="online/footer"/>
+	<widget name="online/hub/rule" left="16" top="446" width="226" height="1" bitmap="online/rule"/>
+	<widget name="online/hub/start_butn" left="22" top="451" width="16" height="16" bitmap="h3/glyph_start"/>
+	<widget name="online/hub/settings" type="text" left="42" top="450" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/hub_items" string_index="8"/>
+	<widget name="online/hub/legal" type="text" left="262" top="456" width="384" height="14" font="online/font_small" color="#FF7C8CA2" string_list="online/hub_status" string_index="3"/>
 	<!-- (the controls beside Choose a game, as the title screen has them; the nameplate and the
 	party's plates keep the top right) -->
-	<widget name="online/hub/dpad" left="110" top="103" width="16" height="16" bitmap="online/hub_dpad_ud"/>
-	<widget name="online/hub/move" type="text" left="130" top="103" width="50" height="16" font="online/font_small" color="#FFDCE4EE" text_y="1" string_list="online/title_text" string_index="1"/>
-	<widget name="online/hub/a_butn" left="176" top="103" width="16" height="16" bitmap="h3/glyph_cross"/>
-	<widget name="online/hub/select" type="text" left="196" top="103" width="50" height="16" font="online/font_small" color="#FFDCE4EE" text_y="1" string_list="online/title_text" string_index="2"/>
+	<widget name="online/hub/dpad" left="150" top="103" width="16" height="16" bitmap="online/hub_dpad_ud"/>
+	<widget name="online/hub/move" type="text" left="170" top="103" width="50" height="16" font="online/font_small" color="#FFDCE4EE" text_y="1" string_list="online/title_text" string_index="1"/>
+	<widget name="online/hub/a_butn" left="216" top="103" width="16" height="16" bitmap="h3/glyph_cross"/>
+	<widget name="online/hub/select" type="text" left="236" top="103" width="50" height="16" font="online/font_small" color="#FFDCE4EE" text_y="1" string_list="online/title_text" string_index="2"/>
 
 	<!-- (scene="ring": the ring's own flight behind, as the main menu; B does nothing: the hub is
 	the first screen) -->
@@ -150,6 +153,6 @@ Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
 		<child widget="online/hub/select"/>
 		<child widget="online/lobby/main/nameplate"/>
 		<child widget="online/lobby/main/party_plates"/>
-		<child widget="online/hub/list" x="-64" y="142"/>
+		<child widget="online/hub/list" x="16" y="142"/>
 	</widget>
 </menus>

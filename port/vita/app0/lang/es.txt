@@ -2925,6 +2925,7 @@
 "Press Cross to open it" = "Pulsa Cruz para abrirlo"
 "Its files were not found: Halo 2 shows here once they are" = "No se encontraron sus archivos: Halo 2 aparecerá aquí cuando estén"
 "Cross: Halo CE's menu   Circle on a game's menu: back here" = "Cruz: el menú de Halo CE   Círculo en el menú de un juego: volver aquí"
+"Fan-made port. Not endorsed by or affiliated with Microsoft, Bungie or 343." = "Port hecho por fans. Sin respaldo ni relación con Microsoft, Bungie o 343."
 "SWITCH GAME" = "CAMBIAR DE JUEGO"
 "Start in" = "Iniciar en"
 "Game hub" = "Centro de juegos"
