@@ -36,6 +36,22 @@ enum
 
 	H2_PARTICLE_STYLE_TIER_FULL = 0,
 	H2_PARTICLE_STYLE_TIER_CAPPED,
+
+	/* an effect's particles entry made from a Halo 2 emitter (h2_effects.c)
+	carries the emitter's emission shape at its unused06a and this mark at
+	its unused078[0]: effects.c places the particle by the shape */
+	H2_EFFECT_SHAPE_MARK = ('h' << 24) | ('2' << 16) | ('s' << 8) | 'h',
+	H2_EMISSION_SHAPE_SPRAYER = 0,
+	H2_EMISSION_SHAPE_DISC = 1,
+	H2_EMISSION_SHAPE_GLOBE = 2,
+	H2_EMISSION_SHAPE_IMPLODE = 3,
+	H2_EMISSION_SHAPE_TUBE = 4,
+	H2_EMISSION_SHAPE_HALO = 5,
+	H2_EMISSION_SHAPE_IMPACT_CONTOUR = 6,
+	H2_EMISSION_SHAPE_IMPACT_AREA = 7,
+	H2_EMISSION_SHAPE_DEBRIS = 8,
+	H2_EMISSION_SHAPE_LINE = 9,
+	H2_EMISSION_SHAPE_CUSTOM_POINTS = 10,
 };
 
 /* (capped: the largest a Halo 2 particle is drawn, a fraction of the

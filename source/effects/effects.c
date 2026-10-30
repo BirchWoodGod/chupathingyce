@@ -510,6 +510,51 @@ static void effect_generate_parts(
 	struct effect_datum *effect);
 
 // effect_generate_particles: effect is passed in edi
+#ifdef HALO_LINUX
+/* (port) a Halo 2 emitter's emission shape (h2_particle_styles.h: the
+kit's names; Halo 2 ran its emission on the Xbox's GPU, no spawn code of
+its to read): the particle's offset from the emitter, in the emitter's
+frame (direction the entry's), for a shape this engine's sphere does not
+place: a line over +-radius along the direction, a disc's (and a tube's,
+a disc moved along its direction by its velocity) random point across
+it, a halo's point on its ring. FALSE for the rest (a sprayer, globe,
+implosion, debris, impacts: the sphere as before) */
+static boolean h2_effect_emission_shape(
+	short shape,
+	real_vector3d const *direction,
+	real radius,
+	real_vector3d *offset)
+{
+	real_vector3d forward = *direction, side, up;
+	real angle, along, across;
+
+	if (shape != H2_EMISSION_SHAPE_LINE && shape != H2_EMISSION_SHAPE_DISC &&
+		shape != H2_EMISSION_SHAPE_TUBE && shape != H2_EMISSION_SHAPE_HALO)
+	{
+		return FALSE;
+	}
+	if (normalize3d(&forward) < 0.0001f)
+		set_real_vector3d(&forward, 1.0f, 0.0f, 0.0f);
+	if (shape == H2_EMISSION_SHAPE_LINE)
+	{
+		along = real_seed_random_range(get_global_local_random_seed_address(), -radius, radius);
+		scale_vector3d(&forward, along, offset);
+		return TRUE;
+	}
+	perpendicular3d(&forward, &side);
+	normalize3d(&side);
+	cross_product3d(&forward, &side, &up);
+	angle = real_seed_random_range(get_global_local_random_seed_address(), 0.0f, 2.0f * _pi);
+	across = shape == H2_EMISSION_SHAPE_HALO
+		? radius
+		: radius * square_root(real_seed_random_range(get_global_local_random_seed_address(), 0.0f, 1.0f));
+	offset->i = (side.i * cosine(angle) + up.i * sine(angle)) * across;
+	offset->j = (side.j * cosine(angle) + up.j * sine(angle)) * across;
+	offset->k = (side.k * cosine(angle) + up.k * sine(angle)) * across;
+	return TRUE;
+}
+#endif
+
 static void effect_generate_particles(
 	struct effect_datum *effect);
 
@@ -2073,6 +2118,22 @@ static void effect_generate_particles(
 					_effect_particle_distribution_radius_bit);
 
 				local_random_direction3d(&random_direction);
+#ifdef HALO_LINUX
+				/* (port) a Halo 2 emitter's emission shape (its entry marked
+				by h2_effects.c): a line's particles along its direction
+				over its radius, a disc's or tube's across it, a halo's on
+				its ring - not this engine's sphere (the Warthog wreck's
+				hood fire, a line, burned from one point) */
+				if ((unsigned long)particles->unused078[0] == H2_EFFECT_SHAPE_MARK &&
+					h2_effect_emission_shape(particles->unused06a, &particles->runtime_direction, emission_radius, &random_direction))
+				{
+					real_vector3d world_offset;
+
+					matrix4x3_transform_vector(&instance->matrix, &random_direction, &world_offset);
+					random_direction = world_offset;
+					emission_radius = 1.0f;
+				}
+#endif
 				matrix4x3_transform_vector(
 					&instance->matrix,
 					&particles->offset,
