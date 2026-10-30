@@ -2040,8 +2040,17 @@ static void rasterizer_model_h2_pass(
 		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
 	for (pass = _h2_model_pass_relief; pass <= _h2_model_pass_specular; pass++)
 	{
-		if (pass == _h2_model_pass_specular && !(extension->specular_color & 0xFFFFFF))
+		/* (no specular: a shader whose specular type is none, or a black
+		specular colour; first-person geometry: Halo 2's first-person
+		implementation of its light pass) */
+		int mode = pass;
+
+		if (pass == _h2_model_pass_specular &&
+			(!(extension->specular_color & 0xFFFFFF) || extension->specular_type == _h2_specular_type_none))
 			break;
+		if (pass == _h2_model_pass_specular &&
+			TEST_FLAG(local_parameters->geometry_flags, _rasterizer_geometry_first_person_bit))
+			mode = _h2_model_pass_specular_first_person;
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND,
 			pass == _h2_model_pass_relief ? D3DBLEND_DESTCOLOR : D3DBLEND_ONE);
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND,
@@ -2053,7 +2062,7 @@ static void rasterizer_model_h2_pass(
 			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);
 		}
 		h2_material_model_pass_program(extension, (float const (*)[3])directions, (float const (*)[3])colors,
-			light_count, ambient, camera, pass, uniforms[pass]);
+			light_count, ambient, camera, mode, uniforms[pass]);
 		rasterizer_draw(
 			triangle_buffer,
 			dynamic_triangle_buffer_index,

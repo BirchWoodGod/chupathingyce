@@ -364,6 +364,9 @@ H2_ALIGN boolean h2_material_read(
 		short type = p ? (short)(p[0] | p[1] << 8) : -1;
 
 		material->shader_lightmap_type = type >= 0 && type <= 3 ? (signed char)type : -1;
+		p = h2_cache_at(cache, shader_address + 0x3E, 2);
+		type = p ? (short)(p[0] | p[1] << 8) : -1;
+		material->shader_specular_type = type >= 0 && type <= 3 ? (signed char)type : -1;
 	}
 	material->bump_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_bump);
 	material->base_tag = material_bitmap(cache, bitmap_tags, bitmap_count, t->map_base);
@@ -605,7 +608,14 @@ H2_ALIGN void h2_material_model_shader_write(
 	write_float(extension + 12, material->bump_scale[1]);
 	write_long(extension + 16, material->specular_color);
 	write_long(extension + 20, material->specular_glancing_color);
-	extension[24] = material->lightmap_type;
+	/* (Halo 2's object light passes switch their highlight's curve on the
+	shader's own specular type - the H2EK's "specular type", not its lightmap
+	type: a shader with a diffuse lightmap can still have a dull or shiny
+	highlight under the dynamic light (the battle rifle's plastic, the sniper
+	rifle's grip); one not read: the template's lightmap type's curve) */
+	extension[24] = material->shader_specular_type >= 0 ? (unsigned char)material->shader_specular_type :
+		material->lightmap_type == _h2_lightmap_type_dull ? _h2_specular_type_dull :
+		material->lightmap_type == _h2_lightmap_type_shiny ? _h2_specular_type_shiny : _h2_specular_type_default;
 	extension[25] = (material->has_env ? _h2_model_material_env_specular_bit : 0) |
 		(material->has_env && material->env_pass ? _h2_model_material_env_pass_bit : 0);
 }
