@@ -1561,17 +1561,17 @@ boolean h2_vehicle_physics_update(
 
 	/* (the controls: the jump button the brake, as the stand-in's) */
 	brake_control = TEST_FLAG(vehicle->unit.control_flags, _unit_control_jump_bit) != 0;
-	/* (ef4f0: a fighter's throttle is at most the fighter throttle, 0.4
-	(0x4678d4) - a stick pushed past it, or pulled back, is 0.4: the Banshee
-	cruises at 0.4 of its maximum forward speed, and neither stops nor backs
-	up while the stick is held) */
-	if (d->type == H2VP_VEHICLE_TYPE_FIGHTER)
-	{
-		real clamped = PIN(vehicle->unit.throttle.i, 0.0f, H2VP_FIGHTER_THROTTLE);
-
-		if (clamped != vehicle->unit.throttle.i)
-			vehicle->unit.throttle.i = H2VP_FIGHTER_THROTTLE;
-	}
+	/* (ef4f0: a fighter's throttle is at least the fighter throttle, 0.4
+	(0x4678d4): the stick let go or pulled back still flies the Banshee
+	forward at 0.4 of its maximum forward speed - it neither stops nor backs
+	up -, a push past it flies it faster, to its 4.5 wu/s, and its boost
+	(peak power 2.5) past that. The decompilation reads the clamp as a
+	ceiling too (anything outside 0..0.4 made 0.4); the tags say otherwise:
+	the Banshee's strafe is 3.5 wu/s and the Ghost flies 5.0, so a 1.8 wu/s
+	Banshee that strafes faster than it flies, and boosts to 4.5 while a
+	Ghost boosts to 8.25, is not Halo 2's - a floor of 0.4 is) */
+	if (d->type == H2VP_VEHICLE_TYPE_FIGHTER && vehicle->unit.throttle.i < H2VP_FIGHTER_THROTTLE)
+		vehicle->unit.throttle.i = H2VP_FIGHTER_THROTTLE;
 	throttle = vehicle->unit.throttle.i;
 	power = vehicle->unit.seat_power[0];
 
