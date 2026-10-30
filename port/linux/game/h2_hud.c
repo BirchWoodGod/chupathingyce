@@ -279,6 +279,9 @@ struct h2_hud_state
 	boolean leading;
 	long rival_player_index;
 	real self_rgb[3], rival_rgb[3];
+	/* (King's, Oddball's and Territories' scores are times: Halo 2 writes
+	them m:ss, ":05" under a minute - game_engine_format_time, modes 3, 4, 8) */
+	boolean time_scores;
 	/* (the flashes: the shield's - 1 damaged, 2 recharging -, the weapon's
 	panel when its clip is low) */
 	short shield_flash;
@@ -1037,6 +1040,16 @@ static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget cons
 		(long)h2_hud_input(f->inputs[f->text_input - 1], state);
 	if (value < 0)
 		value = 0;
+	if (state->time_scores && (f->text_input == H2_HUD_TEXT_PLAYER_SCORE || f->text_input == H2_HUD_TEXT_OTHER_SCORE))
+	{
+		/* (Halo 2's time: ":05", "1:05" - the walkthroughs' Oddball ":00",
+		the Vista footage's ":05") */
+		if (value >= 60)
+			snprintf(text, sizeof(text), "%ld:%02ld", value / 60, value % 60);
+		else
+			snprintf(text, sizeof(text), ":%02ld", value);
+	}
+	else
 	snprintf(text, sizeof(text), "%ld", value);
 	h2_hud_point(local_player_index, f, &point, &scale);
 	/* (the stroke font, h2_hud_font.inc: a counter's digits 21.8 units tall,
@@ -2680,11 +2693,12 @@ int h2_hud_draw(
 		}
 		/* (King's and Territories' scores are ticks and their score to win
 		minutes: both in seconds, as Halo 2 counts them) */
-		if (global_variant.game_engine_index == game_engine_king)
+		if (global_variant.game_engine_index == game_engine_king || global_variant.game_engine_index == game_engine_oddball)
 		{
 			state.score /= TICKS_PER_SECOND;
 			state.other_score /= TICKS_PER_SECOND;
 			state.score_limit *= 60;
+			state.time_scores = TRUE;
 		}
 		/* (leading while no one has more: function_159460's; a tie keeps
 		this player's row on top) */
