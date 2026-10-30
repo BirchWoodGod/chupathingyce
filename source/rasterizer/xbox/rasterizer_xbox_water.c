@@ -51,6 +51,7 @@ symbols in this file:
 #include "cseries/errors.h"
 #include "game/game_globals.h"
 #include "interface/hud_draw.h"
+#include "bitmaps/bitmap_group.h"
 #include "bitmaps/bitmaps_inlines.h"
 #include "math/real_math.h"
 #include "rasterizer/common/rasterizer_common.h"
@@ -99,7 +100,11 @@ enum
 	written - what is under it (powerups, effects, transparent objects,
 	drawn after the level's transparent geometry) shows through as
 	Halo 2's does. No Halo CE shader sets the bit */
-	_shader_transparent_water_no_depth_write_bit
+	_shader_transparent_water_no_depth_write_bit,
+	/* port: a converted Halo 2 level's sea drawn by Halo 2's water_static
+	pass (h2_water_pass_draw); its fresnel map in the base map's slot, its
+	reflection map a 2D map */
+	_shader_transparent_water_h2_pass_bit
 };
 
 enum
@@ -621,6 +626,227 @@ void rasterizer_water_build_bumpmap(
 	return;
 }
 
+#ifdef HALO_LINUX
+#include <stdlib.h>
+#include "rasterizer/rasterizer_active_camouflage.h"
+/* (port) Halo 2's water_static pass for a converted level's sea (flag bit
+5, h2_level.c water_maps): the scene drawn so far copied (the distortion
+particles' copy), then the water drawn over it by Halo 2's rule - fresnel
+x the reflection map + (1 - fresnel) x the scene, both looked up at the
+screen's coordinates moved by the ripple normal, plus the sun's glitter,
+fogged; the ripple normal this engine's (tex0, the 4 ripple layers'
+target), the reflection map the shader's own 2D map (tex3), the fresnel map
+the shader's (tex1, in the base map's slot), the scene tex2. The eye vector
+and the ripple frame are the water reflection vertex shader's (xT1..3:
+the frame's rows, their w the eye vector), as the cube path reads them.
+h2u[1]: the bump offset (a fraction of the screen a unit of normal),
+whether the copy is upside down, the specular power; h2u[2]:
+toward the sun, its glitter's strength; h2u[3]: the glitter's colour, the
+debug view; h2u[4..6]: the camera's forward (w the field of view's
+tangent), right (w the aspect) and up (w the camera's height over the
+water) - each pixel's eye vector and its ray's length; h2u[7]: the
+atmospheric fog's start and opaque distances and greatest density */
+extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+boolean h2_shadows_sun_get(real_vector3d *toward);
+
+static char const h2_water_fragment_source[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform sampler2D tex2;\n"
+	"uniform sampler2D tex3;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 fog_color;\n"
+
+	"uniform vec4 h2u[8];\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 b = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
+	"	vec3 n = normalize(bn);\n"
+	"	vec2 uv = (gl_FragCoord.xy - h2u[0].xy) / max(h2u[0].zw, vec2(1.0));\n"
+	"	vec2 ndc = uv * 2.0 - 1.0;\n"
+	"	vec3 d = normalize(h2u[4].xyz + h2u[5].xyz * (ndc.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc.y * h2u[4].w));\n"
+	"	vec3 e = -d;\n"
+	"	vec2 off = n.xy * h2u[1].x;\n"
+	"	vec2 suv = uv;\n"
+	"	if (h2u[1].y > 0.5) { suv.y = 1.0 - suv.y; off.y = -off.y; }\n"
+	"	vec3 scene = texture(tex2, clamp(suv + off, vec2(0.002), vec2(0.998))).rgb;\n"
+	"	vec3 refl = texture(tex3, uv + off).rgb;\n"
+	"	vec4 f = texture(tex1, clamp(vec2(0.5) + 0.5 * e.xy, vec2(0.0), vec2(1.0)));\n"
+	"	vec3 fn = normalize(f.rgb * 2.0 - 1.0);\n"
+	"	vec3 l = h2u[2].xyz;\n"
+	"	float glitter = pow(max(dot(fn, l), 0.0), h2u[1].z) * h2u[2].w;\n"
+	"	vec3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].rgb;\n"
+	"	float dist = h2u[6].w / max(-d.z, 0.001);\n"
+	"	float fogged = clamp((dist - h2u[7].x) / max(h2u[7].y - h2u[7].x, 0.001), 0.0, 1.0) * h2u[7].z;\n"
+	"	if (h2u[3].a > 7.5) { fragment_color = vec4(c, 1.0); return; }\n"
+	"	if (h2u[3].a > 6.5) { fragment_color = vec4(vec3(fogged), 1.0); return; }\n"
+	"	c = mix(c, fog_color.rgb, fogged);\n"
+	"	if (h2u[3].a > 5.5) { fragment_color = vec4(b.rgb, 1.0); return; }\n"
+	"	if (h2u[3].a > 4.5) { fragment_color = vec4(1.0, 0.0, 1.0, 1.0); return; }\n"
+	"	if (h2u[3].a > 3.5) { fragment_color = vec4(refl, 1.0); return; }\n"
+	"	if (h2u[3].a > 2.5) { fragment_color = vec4(f.aaa, 1.0); return; }\n"
+	"	if (h2u[3].a > 1.5) { fragment_color = vec4(n * 0.5 + 0.5, 1.0); return; }\n"
+	"	if (h2u[3].a > 0.5) { fragment_color = vec4(scene, 1.0); return; }\n"
+	"	fragment_color = vec4(c, 1.0);\n"
+	"}\n";
+
+/* (the same with the reflection a cube - the sky dome's -, looked up along
+the eye's reflection off the rippled water: MCC's live sky reflection) */
+static char const h2_water_fragment_source_cube[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform sampler2D tex2;\n"
+	"uniform samplerCube tex3;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 fog_color;\n"
+	"uniform vec4 h2u[8];\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 b = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
+	"	vec3 n = normalize(bn);\n"
+	"	vec2 uv = (gl_FragCoord.xy - h2u[0].xy) / max(h2u[0].zw, vec2(1.0));\n"
+	"	vec2 ndc = uv * 2.0 - 1.0;\n"
+	"	vec3 d = normalize(h2u[4].xyz + h2u[5].xyz * (ndc.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc.y * h2u[4].w));\n"
+	"	vec3 e = -d;\n"
+	"	vec2 off = n.xy * h2u[1].x;\n"
+	"	vec2 suv = uv;\n"
+	"	if (h2u[1].y > 0.5) { suv.y = 1.0 - suv.y; off.y = -off.y; }\n"
+	"	vec3 scene = texture(tex2, clamp(suv + off, vec2(0.002), vec2(0.998))).rgb;\n"
+	"	vec3 r = reflect(d, n);\n"
+	"	if (r.z < 0.02) r.z = 0.02;\n"
+	"	vec3 refl = texture(tex3, r).rgb;\n"
+	"	vec4 f = texture(tex1, clamp(vec2(0.5) + 0.5 * e.xy, vec2(0.0), vec2(1.0)));\n"
+	"	vec3 fn = normalize(f.rgb * 2.0 - 1.0);\n"
+	"	vec3 l = h2u[2].xyz;\n"
+	"	float glitter = pow(max(dot(fn, l), 0.0), h2u[1].z) * h2u[2].w;\n"
+	"	vec3 c = f.a * refl + (1.0 - f.a) * scene + glitter * h2u[3].rgb;\n"
+	"	float dist = h2u[6].w / max(-d.z, 0.001);\n"
+	"	float fogged = clamp((dist - h2u[7].x) / max(h2u[7].y - h2u[7].x, 0.001), 0.0, 1.0) * h2u[7].z;\n"
+	"	if (h2u[3].a > 7.5) { fragment_color = vec4(c, 1.0); return; }\n"
+	"	if (h2u[3].a > 3.5) { fragment_color = vec4(refl, 1.0); return; }\n"
+	"	if (h2u[3].a > 2.5) { fragment_color = vec4(f.aaa, 1.0); return; }\n"
+	"	if (h2u[3].a > 0.5) { fragment_color = vec4(scene, 1.0); return; }\n"
+	"	c = mix(c, fog_color.rgb, fogged);\n"
+	"	fragment_color = vec4(c, 1.0);\n"
+	"}\n";
+
+static float h2_water_env(char const *name, float fallback)
+{
+	char const *value = getenv(name);
+
+	return value ? (float)atof(value) : fallback;
+}
+
+/* the pass drawn, TRUE; FALSE if it cannot be here (no scene copy: the
+cube path draws) */
+static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
+	struct shader_transparent_water_definition *water, short vertex_type, short permutation_index, boolean write_depth)
+{
+	float uniforms[7][4];
+	struct render_fog const *fog = &global_window_parameters.fog;
+	real_vector3d sun = { 0.0f, 0.0f, 1.0f };
+	struct render_camera const *camera = &global_window_parameters.camera;
+	real_vector3d right;
+	long width = camera->viewport_bounds.x1 - camera->viewport_bounds.x0;
+	long height = camera->viewport_bounds.y1 - camera->viewport_bounds.y0;
+	boolean cube;
+	int stage;
+
+	/* (the scene was copied before the ripples were bound: the caller.
+	The fresnel map, clamped; the scene; the reflection map, repeating) */
+	rasterizer_set_texture(1, 0, 0, water->base_map.index, group->shader_permutation_index);
+	rasterizer_distortion_set_texture(2);
+	/* (the reflection: the sky dome's cube, or the shader's 2D map) */
+	{
+		struct bitmap_group const *group_definition = water->reflection_map.index != NONE ?
+			(struct bitmap_group const *)tag_get('bitm', water->reflection_map.index) : NULL;
+
+		cube = group_definition && group_definition->type == 2;
+	}
+	rasterizer_set_texture(3, cube ? 2 : 0, 0, water->reflection_map.index, group->shader_permutation_index);
+	for (stage = 1; stage < 4; stage += 2)
+	{
+		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSU, stage == 1 ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP);
+		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_ADDRESSV, stage == 1 ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP);
+		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+		IDirect3DDevice8_SetTextureStageState(global_d3d_device, stage, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+	}
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_CULLMODE, D3DCULL_NONE);
+	SetRenderStateSmart(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+	SetRenderStateSmart(D3DRS_ALPHABLENDENABLE, FALSE);
+	SetRenderStateSmart(D3DRS_ALPHATESTENABLE, FALSE);
+	SetRenderStateSmart(D3DRS_ZENABLE, TRUE);
+	SetRenderStateSmart(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	SetRenderStateSmart(D3DRS_ZWRITEENABLE, write_depth);
+	rasterizer_set_vertex_shader_permutation(_vertex_shader_transparent_water_reflection, vertex_type, permutation_index);
+	/* (the device binds a stage's texture by the pixel shader's texture
+	modes: all four project2d (0x01 each; 0x11 binds none) - d3d8_gl.c bind_textures) */
+	{
+		struct pixel_shader_definition pixel_shader;
+
+		csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+		pixel_shader.texture_modes = 0x01 | (0x01 << 5) | (0x01 << 10) | (0x01 << 15);
+		rasterizer_set_pixel_shader(&pixel_shader);
+	}
+	h2_shadows_sun_get(&sun);
+	uniforms[0][0] = h2_water_env("HALO_H2_WATER_BUMP", 0.03f);
+	uniforms[0][1] = h2_water_env("HALO_H2_DISTORTION_FLIP", 1.0f);
+	uniforms[0][2] = h2_water_env("HALO_H2_WATER_GLITTER_POWER", 8.0f);
+	uniforms[0][3] = 0.0f;
+	uniforms[1][0] = sun.i;
+	uniforms[1][1] = sun.j;
+	uniforms[1][2] = sun.k;
+	uniforms[1][3] = h2_water_env("HALO_H2_WATER_GLITTER", 0.6f);
+	uniforms[2][0] = uniforms[2][1] = uniforms[2][2] = 1.0f;
+	uniforms[2][3] = h2_water_env("HALO_H2_WATER_PASS_DEBUG", 0.0f);
+	/* (the eye vector of each pixel from the camera: forward, right and up,
+	the vertical field of view's tangent, the viewport's aspect - the water
+	is flat, no world position is needed) */
+	cross_product3d(&camera->forward, &camera->up, &right);
+	uniforms[3][0] = camera->forward.i, uniforms[3][1] = camera->forward.j, uniforms[3][2] = camera->forward.k;
+	uniforms[3][3] = (float)tan(camera->vertical_field_of_view * 0.5f);
+	uniforms[4][0] = right.i, uniforms[4][1] = right.j, uniforms[4][2] = right.k;
+	uniforms[4][3] = height > 0 ? (float)width / (float)height : 1.0f;
+	uniforms[5][0] = camera->up.i, uniforms[5][1] = camera->up.j, uniforms[5][2] = camera->up.k;
+	/* (Halo 2 fogs its water by the atmospheric fog (its pass's FOG term):
+	the frame's atmospheric fog - its start and opaque distances, its
+	greatest density, the device's fog colour - over the ray's length to the
+	water plane (the camera's height over it along the ray). This engine's
+	water vertex shader hands the fragment no fog) */
+	uniforms[5][3] = magnitude3d(&group->plane.n) > 0.0f ?
+		(float)fabs((double)(dot_product3d((real_vector3d const *)&camera->position, &group->plane.n) - group->plane.d)) : 0.0f;
+	uniforms[6][0] = fog->atmospheric_minimum_distance;
+	uniforms[6][1] = fog->atmospheric_maximum_distance;
+	uniforms[6][2] = TEST_FLAG(water->flags, _shader_transparent_water_atmospheric_fog_bit) ? fog->atmospheric_maximum_density : 0.0f;
+	uniforms[6][3] = 0.0f;
+	halo_custom_fragment_program(cube ? h2_water_fragment_source_cube : h2_water_fragment_source, &uniforms[0][0], 7);
+	rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
+	halo_custom_fragment_program(NULL, NULL, 0);
+	return TRUE;
+}
+#endif
+
 void rasterizer_water_draw(
 	struct transparent_geometry_group const *group)
 {
@@ -629,6 +855,9 @@ void rasterizer_water_draw(
 	short vertex_type;
 	short permutation_index;
 	boolean write_depth;
+#ifdef HALO_LINUX
+	boolean h2_pass = FALSE;
+#endif
 	boolean draw_depth_only;
 	real reflection_amount;
 	union
@@ -883,6 +1112,12 @@ void rasterizer_water_draw(
 				rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
 			}
 
+#ifdef HALO_LINUX
+			/* (port) Halo 2's pass: the scene copied first - the copy draws
+			through stage 0, which the ripples take below */
+			h2_pass = TEST_FLAG(water->flags, _shader_transparent_water_h2_pass_bit) &&
+				!getenv("HALO_H2_WATER_PASS_OFF") && rasterizer_distortion_copy_screen();
+#endif
 			rasterizer_set_target_as_texture(
 				0,
 				_rasterizer_target_water_bumpmap,
@@ -912,6 +1147,9 @@ void rasterizer_water_draw(
 				0,
 				D3DTSS_MIPFILTER,
 				D3DTEXF_LINEAR);
+#ifdef HALO_LINUX
+			if (!h2_pass)
+#endif
 			rasterizer_set_texture(
 				3,
 				2,
@@ -998,6 +1236,11 @@ void rasterizer_water_draw(
 					3);
 			}
 
+#ifdef HALO_LINUX
+			/* (port) a converted Halo 2 level's sea: Halo 2's own pass */
+			if (h2_pass && h2_water_pass_draw(group, water, vertex_type, permutation_index, write_depth))
+				return;
+#endif
 			csmemset(&pixel_shader, 0, sizeof(pixel_shader));
 			pixel_shader.texture_modes = 0x64621;
 			pixel_shader.dot_mapping = 0x111;
