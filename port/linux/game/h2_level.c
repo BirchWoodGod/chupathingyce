@@ -2342,12 +2342,13 @@ H2_ALIGN static unsigned char *image_decoded(struct build *build, long tag, unsi
 
 /* image_decoded with DXT3/5's alpha decoded too (image_decoded leaves it
 whole): a meter's gradient is its map's alpha */
-H2_ALIGN static unsigned char *image_decoded_alpha(struct build *build, long tag, unsigned short *w, unsigned short *h)
+H2_ALIGN static unsigned char *image_decoded_alpha_limit(struct build *build, long tag, unsigned short *w, unsigned short *h,
+	unsigned short limit)
 {
 	unsigned long size = 0, bx, by, x, y;
 	unsigned short format = 0, ww = 0, hh = 0;
 	unsigned char *raw = image_pixels(build, tag, &ww, &hh, &format, &size);
-	unsigned char *rgba = image_decoded(build, tag, w, h);
+	unsigned char *rgba = image_decoded_limit(build, tag, w, h, limit);
 
 	if (rgba && raw && (format == 15 || format == 16) && *w == ww && *h == hh && size >= (unsigned long)ww * hh)
 	{
@@ -2400,6 +2401,10 @@ H2_ALIGN static unsigned char *image_decoded_alpha(struct build *build, long tag
 	return rgba;
 }
 
+H2_ALIGN static unsigned char *image_decoded_alpha(struct build *build, long tag, unsigned short *w, unsigned short *h)
+{
+	return image_decoded_alpha_limit(build, tag, w, h, 256);
+}
 
 H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
 {
@@ -3766,7 +3771,11 @@ H2_ALIGN static long multichannel_glass_bitmap(struct build *build, long shader_
 		if (!strcmp(build->bitmaps[k].path, path))
 			return k;
 	}
-	if (!(mc = image_decoded_alpha(build, maps[1], &w, &h)))
+	/* (the whole Warthog windshield's multichannel map is the hull's 512
+	warthog_standard: read whole, made at 256 below - Halo 2 draws the
+	windshield by the same pass as its broken one (h2mapfx: it was a flat
+	40% sheet, MCC's is near clear) */
+	if (!(mc = image_decoded_alpha_limit(build, maps[1], &w, &h, 1024)))
 		return NONE;
 	if ((w & (w - 1)) || (h & (h - 1)))
 	{
@@ -3794,7 +3803,7 @@ H2_ALIGN static long multichannel_glass_bitmap(struct build *build, long shader_
 	/* (the detail drawn at its own scale over the multichannel map's: the
 	map made as large as the detail's texels across it, 256 at most - the
 	multiplayer cache's room) */
-	ow = w, oh = h;
+	ow = w > 256 ? 256 : w, oh = h > 256 ? 256 : h;
 	if (detail && mc_scale[0] > 0.0f && mc_scale[1] > 0.0f)
 	{
 		while (ow < 256 && ow < (unsigned long)(dw * d_scale[0] / mc_scale[0]))
