@@ -488,6 +488,7 @@ struct build
 	unsigned long long skies_shown;
 	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
+	long water_base_bitmap;     /* (the sea's: a flat 1 - Halo 2's gradient alpha, multiplied over what is under it; + 1, 0 none) */
 	boolean water_ce;           /* (the sea is this engine's water shader) */
 	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
 	boolean has_water;          /* (the sea: its height, its fog's colour) */
@@ -2724,6 +2725,38 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 		unsigned char *dome = NULL;
 		unsigned char *reflection_map = NULL;
 		unsigned short rw = 0, rh = 0;
+		/* (Halo 2's water_static/ocean_static pass (its combiner program, read
+		off the H2EK's shader_passes\water\water_static for the rule, nothing
+		copied): colour = fresnel x reflection map + (1 - fresnel) x the
+		"refraction" map + a specular term, alpha the refraction map's alpha,
+		over what is under it. Its maps in the template's order: bump, the
+		reflection map (Zanzibar's sky_00, a 2D cloud map, DXT1), the
+		refraction map (rasterizer\gradients: a 16 x 16 ramp of grey and
+		alpha, looked up at the bump's offset 0.5 + 0.2 x the ripple normal
+		- the vertex constant 0.2 0.2 0.5 0.5 - so 0.5 grey at 0.5 alpha on
+		the average, brighter and more opaque where the ripples tilt), the
+		fresnel map (a radial map: its alpha 0 looking straight down, 0.72 at
+		its rim, read here along its radius). This engine's water adds its
+		reflection cube (bent by the ripples) over what is under it times its
+		base map: the cube holds Halo 2's fresnel x reflection + (1 - fresnel)
+		x grey at the gradient's alpha, by the reflected ray's elevation (its
+		fresnel radius the cosine of the elevation), the base map the flat
+		1 - alpha: HALO_H2_WATER_RULE=1, opt-in - tried against the owner's
+		MCC frames (h2mapfx), it came out a flat dark grey-beige: without the
+		pass's specular term (D0.T3 to the eighth, the sun's glitter) and the
+		gradient's alpha and grey rising where the ripples tilt (the lookup
+		moves 0.2 across a ramp from 0 to 1), the mean alone is too dark.
+		Default: the reflection map is Halo 2's own - the shader's sky_00 laid
+		over the sky as a plane, which gives the sea the bright and dark
+		ripple patches MCC's has - through the tints below (0.08 looking down
+		to 0.85 along the water by the camera's angle, the sky dome's rim
+		colour 70% toward a sea colour of our own (0.39, 0.36, 0.28): a hand
+		match, kept). HALO_H2_WATER_OLD=1: the sky dome alone as before,
+		blue and flat next to MCC's) */
+		boolean h2_rule = getenv("HALO_H2_WATER_RULE") != NULL;
+		unsigned char *fresnel_map = NULL;
+		unsigned short fw = 0, fh = 0;
+		float gradient_grey = 0.5f, gradient_alpha = 0.5f;
 
 		/* (Halo 2's water reflects its reflection map (the water shader's
 		postprocess bitmap named so: Zanzibar's sky_00, DXT1), bent by the
@@ -2733,27 +2766,39 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 			long count, definitions_count, k2;
 			unsigned long definitions, bitmaps;
 
-			if (getenv("HALO_H2_WATER_SKY_00") &&
+			if ((h2_rule || !getenv("HALO_H2_WATER_OLD") || getenv("HALO_H2_WATER_SKY_00")) &&
 				h2_cache_block(build->cache, shader_address + 0x20, 0x7C, &definitions_count, &definitions) &&
 				definitions_count > 0 && h2_cache_block(build->cache, definitions + 4, 0xC, &count, &bitmaps))
 			{
-				for (k2 = 0; k2 < count && !reflection_map; k2++)
+				for (k2 = 0; k2 < count; k2++)
 				{
 					long bitmap = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k2));
+					char const *name = bitmap != NONE ? h2_cache_tag_name(build->cache, bitmap) : "";
 					unsigned short f;
 					unsigned long got;
 					unsigned char *p;
 
-					if (bitmap == NONE || !strstr(h2_cache_tag_name(build->cache, bitmap), "sky"))
+					if (bitmap == NONE || strstr(name, "\\default_"))
 						continue;
-					p = image_pixels(build, bitmap, &rw, &rh, &f, &got);
-					if (p && f == 14 && got >= (unsigned long)((rw + 3) / 4) * ((rh + 3) / 4) * 8 &&
-						(reflection_map = malloc((unsigned long)rw * rh * 4)) != NULL)
+					/* (the template's second map is the reflection map; its fourth
+					the fresnel map) */
+					if (k2 == 1 && !reflection_map)
 					{
-						dxt1_decode(p, rw, rh, reflection_map);
+						p = image_pixels(build, bitmap, &rw, &rh, &f, &got);
+						if (p && f == 14 && got >= (unsigned long)((rw + 3) / 4) * ((rh + 3) / 4) * 8 &&
+							(reflection_map = malloc((unsigned long)rw * rh * 4)) != NULL)
+						{
+							dxt1_decode(p, rw, rh, reflection_map);
+						}
+						free(p);
 					}
-					free(p);
+					else if (k2 == 3 && h2_rule && !fresnel_map)
+						fresnel_map = image_decoded_alpha(build, bitmap, &fw, &fh);
 				}
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 level: water: reflection map %s %dx%d, fresnel map %s %dx%d (rim alpha %d)\n",
+						reflection_map ? "read" : "none", rw, rh, fresnel_map ? "read" : "none", fw, fh,
+						fresnel_map && fw > 0 ? fresnel_map[4 * ((unsigned long)(fh / 2) * fw + fw - 1) + 3] : -1);
 			}
 		}
 		dome = image_pixels(build, sky_dome_bitmap_tag(build), &w, &h, &format, &size);
@@ -2872,6 +2917,33 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 						/* (no dome: a pale sky, bluer up) */
 						c[0] = 200.0f; c[1] = 170.0f - 40.0f * (0.5f - r); c[2] = 150.0f - 60.0f * (0.5f - r);
 					}
+					if (h2_rule)
+					{
+						/* (Halo 2's rule: fresnel x the reflection + (1 - fresnel) x
+						the gradient's grey, at the gradient's alpha - the fresnel at
+						the radius cos(elevation) of the reflected ray; below the
+						horizon as at it) */
+						float radius = d[2] > 0.0f ? sqrtf(d[0] * d[0] + d[1] * d[1]) : 1.0f, fresnel;
+
+						if (fresnel_map && fw > 1)
+						{
+							float fx = 0.5f + 0.5f * (radius > 1.0f ? 1.0f : radius) * (fw - 1);
+							unsigned long x0 = (unsigned long)fx, x1 = x0 + 1 < fw ? x0 + 1 : x0;
+							float t = fx - (float)x0;
+							unsigned char const *row = fresnel_map + 4 * (unsigned long)(fh / 2) * fw;
+
+							fresnel = ((1.0f - t) * row[4 * x0 + 3] + t * row[4 * x1 + 3]) / 255.0f;
+						}
+						else
+							fresnel = 0.72f * radius * radius * radius * radius;
+						for (k = 0; k < 3; k++)
+						{
+							float value = gradient_alpha * ((1.0f - fresnel) * gradient_grey + fresnel * c[k] / 255.0f);
+
+							linear[4 * (y * FACE + x) + k] = (unsigned char)(255.0f * (value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value));
+						}
+					}
+					else
 					/* (the sea's reflection is the sky seen in green-blue
 					water: tinted so, B G R) */
 					{
@@ -2905,9 +2977,32 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 		free(linear);
 		free(dome);
 		free(reflection_map);
+		free(fresnel_map);
 		if (faces)
 			*reflection = bitmap_made(build, "h2\\bitmaps\\water reflection", FACE, FACE, 11, 0, 2, faces,
 				6UL * FACE * FACE * 4);
+		/* (the base map: a flat 1 - the gradient's alpha, A4R4G4B4, multiplied
+		over what is under the water - water_shader_write) */
+		if (h2_rule)
+		{
+			unsigned char *pixels = malloc(4 * 4 * 2);
+
+			if (pixels)
+			{
+				unsigned short grey = (unsigned short)((1.0f - gradient_alpha) * 15.0f + 0.5f);
+				unsigned short texel = (unsigned short)(0xF000 | (grey << 8) | (grey << 4) | grey);
+				long made;
+				int k2;
+
+				for (k2 = 0; k2 < 16; k2++)
+				{
+					pixels[2 * k2] = (unsigned char)(texel & 0xFF);
+					pixels[2 * k2 + 1] = (unsigned char)(texel >> 8);
+				}
+				made = bitmap_made(build, "h2\\bitmaps\\water base", 4, 4, 9, 0, 0, pixels, 4 * 4 * 2);
+				build->water_base_bitmap = made != NONE ? made + 1 : 0;
+			}
+		}
 	}
 	build->water_ripple_bitmap = *ripple + 1;
 	build->water_reflection_bitmap = *reflection + 1;
@@ -7731,7 +7826,7 @@ over what is behind it as blend says (FramebufferBlendFunction) */
 b30's sea has them), the reflection cube, the view's tints - looking down
 mostly the sea's colour and what is under it, along it mostly the sky */
 H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, unsigned long ripple_id,
-	unsigned long reflection_id, boolean pool)
+	unsigned long reflection_id, boolean pool, unsigned long base_id)
 {
 	unsigned long ripples;
 	unsigned char *o;
@@ -7748,8 +7843,14 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x22), 0x13);   /* material: water */
 	write16(region_at(r, root + 0x24), 7);      /* shader type: transparent water */
-	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) : (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
-	region_reference(r, root + 0x4C, 'bitm', 0xFFFFFFFFUL);
+	/* (the sea by Halo 2's rule - water_maps: its base map, the flat 1 -
+	alpha, multiplies what is under it (base map colour modulates
+	background), its cube added whole: the tints white) */
+	boolean h2_rule = !pool && base_id != 0xFFFFFFFFUL;
+
+	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) :
+		(h2_rule ? (1 << 1) : 0) | (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
+	region_reference(r, root + 0x4C, 'bitm', h2_rule ? base_id : 0xFFFFFFFFUL);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
 	o = region_at(r, root);
@@ -7783,6 +7884,16 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 			writef(o + 0x70, 0.77f * down); writef(o + 0x74, 0.81f * down); writef(o + 0x78, 0.99f * down);
 			writef(o + 0x7C, 0.6f);
 			writef(o + 0x80, 0.75f * along); writef(o + 0x84, 0.82f * along); writef(o + 0x88, 0.98f * along);
+		}
+		if (h2_rule)
+		{
+			int c;
+
+			for (c = 0; c < 3; c++)
+			{
+				writef(o + 0x70 + 4 * c, 1.0f);
+				writef(o + 0x80 + 4 * c, 1.0f);
+			}
 		}
 	}
 	writef(o + 0xBC, 4.712389f);   /* ripple animation angle */
@@ -15813,7 +15924,8 @@ H2_ALIGN static boolean h2_level_build_made(
 			if (build->shaders[i].group == 'swat')
 			{
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
-					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool);
+					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
+					build->water_base_bitmap ? tag_id(bitmap_first + build->water_base_bitmap - 1) : 0xFFFFFFFFUL);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
