@@ -6,7 +6,8 @@ their tags' reserved bytes: h2_particle_styles.h. The layout (offsets of
 the particle tag, struct particle_definition):
 0x34  a particle model's mesh's address (h2_particle_mesh), 0 a sprite
 0x6C  'h2fx'
-0x70  flags (H2_PARTICLE_STYLE_*), a byte; then 3 zero bytes
+0x70  flags (H2_PARTICLE_STYLE_*), a byte; the tint's weight, a byte; the
+      sort bias, a signed byte (world units); a zero byte
 0xA0  scale samples, a byte each (255: 1)        (reservedA0[2])
 0xE0  colour samples, red, green, blue a byte    (its shader's reserved bytes before the secondary map)
 0x150 alpha samples, a byte each                 (its shader's reserved bytes after the zsprite scale)
@@ -72,7 +73,12 @@ void h2_particle_style_write(void *definition, struct h2_particle_style const *s
 	memcpy(p + STYLE_MARK, &mark, 4);
 	p[STYLE_FLAGS] = (unsigned char)style->flags;
 	p[STYLE_FLAGS + 1] = (style->flags & H2_PARTICLE_STYLE_TINT) ? style_byte(style->tint_white) : 0;
-	p[STYLE_FLAGS + 2] = p[STYLE_FLAGS + 3] = 0;
+	{
+		float bias = style->sort_bias < -127.0f ? -127.0f : style->sort_bias > 127.0f ? 127.0f : style->sort_bias;
+
+		p[STYLE_FLAGS + 2] = (unsigned char)(signed char)(bias < 0.0f ? bias - 0.5f : bias + 0.5f);
+	}
+	p[STYLE_FLAGS + 3] = 0;
 	for (s = 0; s < H2_PARTICLE_STYLE_SAMPLES; s++)
 	{
 		p[STYLE_SCALE + s] = style_byte(style->scale[s]);
@@ -116,6 +122,21 @@ int h2_particle_style_vertical(void const *definition)
 
 	memcpy(&mark, p + STYLE_MARK, 4);
 	return mark == STYLE_MARK_VALUE && (p[STYLE_FLAGS] & H2_PARTICLE_STYLE_VERTICAL) && !getenv("HALO_H2_NO_VERTICAL");
+}
+
+float h2_particle_style_sort_bias(void const *definition)
+{
+	unsigned char const *p = (unsigned char const *)definition;
+	unsigned long mark;
+	static int disabled = -1;
+
+	memcpy(&mark, p + STYLE_MARK, 4);
+	if (mark != STYLE_MARK_VALUE)
+		return 0.0f;
+	/* (HALO_H2_NO_SORT_BIAS: the groups sorted by their centroids alone, as before) */
+	if (disabled < 0)
+		disabled = getenv("HALO_H2_NO_SORT_BIAS") != NULL;
+	return disabled ? 0.0f : (float)(signed char)p[STYLE_FLAGS + 2];
 }
 
 struct h2_particle_mesh const *h2_particle_style_mesh(void const *definition)

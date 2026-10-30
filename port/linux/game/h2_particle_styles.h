@@ -53,6 +53,7 @@ struct h2_particle_style
 	float gravity;                              /* (motion) of the world's: 1 falls, -0.3 rises */
 	float drag;                                 /* (motion) its velocity's loss a second */
 	float tint_white;                           /* (tint) how far its colour goes toward white, 0..1 */
+	float sort_bias;                            /* Halo 2's particle system's sort bias (-10..10: negative nearer), world units */
 };
 
 /* ---------- prototypes */
@@ -89,6 +90,11 @@ int h2_particle_style_apply(void const *definition, float age_fraction, float *s
 one (parallel or perpendicular to its direction) is turned a quarter, its
 height along the direction (render_particles.c) */
 int h2_particle_style_vertical(void const *definition);
+
+/* a Halo 2 particle's sort bias (its particle system's: render_particles.c
+draws its group as if that much farther from the camera, a negative one
+nearer - an explosion's fire over its own smoke); 0 none or not Halo 2's */
+float h2_particle_style_sort_bias(void const *definition);
 
 /* (particles.c, a free particle's physics) a Halo 2 particle's own
 movement: its velocity (world units a second) changed for dt seconds;
