@@ -1087,8 +1087,17 @@ struct h2_sound_classes
 	float maximum[SOUND_CLASS_COUNT];
 	float gain_lower_db[SOUND_CLASS_COUNT];
 	float gain_upper_db[SOUND_CLASS_COUNT];
+	/* its sounds at once of one tag (+0) and of one tag from one object
+	(+2), its preemption time (ms, +4), its priority (+12) */
+	short per_tag[SOUND_CLASS_COUNT];
+	short per_object[SOUND_CLASS_COUNT];
+	long preemption[SOUND_CLASS_COUNT];
+	short priority[SOUND_CLASS_COUNT];
 	boolean read;
 };
+
+/* (the level's: h2_sound_classes_halo2 sets this engine's classes from it) */
+static struct h2_sound_classes classes;
 
 static void sound_classes_read(struct h2_caches const *caches, struct h2_sound_classes *classes)
 {
@@ -1133,6 +1142,11 @@ static void sound_classes_read(struct h2_caches const *caches, struct h2_sound_c
 						classes->gain_lower_db[k] = u.value >= -64.f && u.value <= 12.f ? u.value : 0.f;
 						u.bits = (unsigned long)p[36] | (unsigned long)p[37] << 8 | (unsigned long)p[38] << 16 | (unsigned long)p[39] << 24;
 						classes->gain_upper_db[k] = u.value >= -64.f && u.value <= 12.f ? u.value : 0.f;
+						classes->per_tag[k] = (short)(p[0] | p[1] << 8);
+						classes->per_object[k] = (short)(p[2] | p[3] << 8);
+						classes->preemption[k] = (long)((unsigned long)p[4] | (unsigned long)p[5] << 8 | (unsigned long)p[6] << 16 |
+							(unsigned long)p[7] << 24);
+						classes->priority[k] = (short)(p[12] | p[13] << 8);
 					}
 					classes->read = TRUE;
 					return;
@@ -2120,7 +2134,6 @@ void h2_sounds_map_loaded(
 	unsigned long arena_bytes, offset;
 	char why[160];
 	boolean dump = setting("HALO_H2_SOUND_DUMP", 0) != 0;
-	static struct h2_sound_classes classes;
 	float const *class_minimum = classes.minimum, *class_maximum = classes.maximum;
 	long pool_tags[MAXIMUM_POOL];
 	long pool_count_tags = 0, pool_next = 0, script_sounds_carried = 0;
@@ -3187,6 +3200,34 @@ void h2_sounds_map_loaded(
 				d->gain_modifier = 0.f;
 		}
 	}
+	/* (test: HALO_H2_SOUND_SOLO_CLASS="<class>,<class>,..." - every sound
+	not of those classes (this engine's numbers, Halo 2's for the first 36)
+	silent, to measure a class's part of the mix) */
+	if (getenv("HALO_H2_SOUND_SOLO_CLASS"))
+	{
+		struct tag_iterator iterator;
+		long tag_index;
+		char const *list = getenv("HALO_H2_SOUND_SOLO_CLASS");
+
+		tag_iterator_new(&iterator, SOUND_DEFINITION_TAG);
+		while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+		{
+			struct sound_definition *d = (struct sound_definition *)tag_get(SOUND_DEFINITION_TAG, tag_index);
+			char const *cursor = list;
+			boolean kept = FALSE;
+
+			while (*cursor && !kept)
+			{
+				kept = atoi(cursor) == d->sound_class;
+				while (*cursor && *cursor != ',')
+					cursor++;
+				if (*cursor == ',')
+					cursor++;
+			}
+			if (!kept)
+				d->gain_modifier = 0.f;
+		}
+	}
 	custom_edition_sounds_h2_loaded();
 	{
 		unsigned long inflated = 0, evicted = 0;
@@ -3234,13 +3275,15 @@ done:
 	}
 }
 
-/* Halo 2's own sound classes' limits where they are not this engine's
-(shared.map's sound\sound_classes, 0x78 a class: its sounds at once of one
-tag, and of one tag from one object): a weapon's fire 8 and 2 (Halo 1's 4
+/* Halo 2's own sound classes' limits (shared.map's sound\sound_classes,
+0x78 a class: its sounds at once of one tag and of one tag from one object,
+its preemption time and priority) set on this engine's classes of the same
+numbers (0 to 35, and 44 to 47, the dialogue's) while a Halo 2 level's
+sounds are loaded; Halo 1's again after. A weapon's fire 8 and 2 (Halo 1's 4
 and 1) - a battle rifle's burst sound, a second long, plays on as the next
 burst starts (with one an object, each burst cut the last off: choppy), as
-an SMG's and plasma rifle's shots overlap -, its reloads the same. Set
-while a Halo 2 level's sounds are loaded; Halo 1's again after
+an SMG's and plasma rifle's shots overlap -, a vehicle's engine 8 and 3,
+footsteps 4 and 2. Without the table (an old map), the two classes below
 (HALO_SOUND_TRACE=1 logs a sound cutting its own off) */
 static struct
 {
@@ -3251,8 +3294,17 @@ static struct
 	{ 6, 8, 2 },    /* weapon_reload */
 };
 #define H2_SOUND_CLASS_LIMIT_COUNT ((long)(sizeof(h2_sound_class_limits) / sizeof(h2_sound_class_limits[0])))
-static short h2_sound_class_saved[H2_SOUND_CLASS_LIMIT_COUNT][2];
+static struct sound_class_definition h2_sound_class_saved[SOUND_CLASS_COUNT];
 static boolean h2_sound_class_limits_set = FALSE;
+
+static boolean h2_sound_class_shared(long c)
+{
+	/* (sound_classes.c: a class this engine has not is unnamed - its
+	sound_class_get asserts) */
+	extern char const *sound_class_names[];
+
+	return (c <= 35 || (c >= 44 && c <= 47)) && sound_class_names[c] && sound_class_names[c][0];
+}
 
 static void h2_sound_classes_halo2(boolean halo2)
 {
@@ -3261,21 +3313,49 @@ static void h2_sound_classes_halo2(boolean halo2)
 	/* (HALO_H2_SOUND_CLASSES=0 keeps Halo 1's: a test's) */
 	if (halo2 == h2_sound_class_limits_set || (halo2 && !setting("HALO_H2_SOUND_CLASSES", 1)))
 		return;
-	for (i = 0; i < H2_SOUND_CLASS_LIMIT_COUNT; i++)
+	if (halo2)
 	{
-		struct sound_class_definition *definition = sound_class_get(h2_sound_class_limits[i].sound_class);
-
-		if (halo2)
+		for (i = 0; i < SOUND_CLASS_COUNT; i++)
 		{
-			h2_sound_class_saved[i][0] = definition->maximum_number_per_definition;
-			h2_sound_class_saved[i][1] = definition->maximum_number_per_object;
-			definition->maximum_number_per_definition = h2_sound_class_limits[i].per_definition;
-			definition->maximum_number_per_object = h2_sound_class_limits[i].per_object;
+			if (h2_sound_class_shared(i))
+				h2_sound_class_saved[i] = *sound_class_get((short)i);
+		}
+		if (classes.read)
+		{
+			for (i = 0; i < SOUND_CLASS_COUNT; i++)
+			{
+				struct sound_class_definition *definition;
+
+				if (!h2_sound_class_shared(i) || classes.per_tag[i] < 1 || classes.per_tag[i] > 16 || classes.per_object[i] < 1 ||
+					classes.per_object[i] > 16)
+				{
+					continue;
+				}
+				definition = sound_class_get((short)i);
+				definition->maximum_number_per_definition = classes.per_tag[i];
+				definition->maximum_number_per_object = classes.per_object[i];
+				if (classes.preemption[i] >= 0 && classes.preemption[i] < 10000)
+					definition->preemption_time = classes.preemption[i];
+				definition->priority = classes.priority[i];
+			}
 		}
 		else
 		{
-			definition->maximum_number_per_definition = h2_sound_class_saved[i][0];
-			definition->maximum_number_per_object = h2_sound_class_saved[i][1];
+			for (i = 0; i < H2_SOUND_CLASS_LIMIT_COUNT; i++)
+			{
+				struct sound_class_definition *definition = sound_class_get(h2_sound_class_limits[i].sound_class);
+
+				definition->maximum_number_per_definition = h2_sound_class_limits[i].per_definition;
+				definition->maximum_number_per_object = h2_sound_class_limits[i].per_object;
+			}
+		}
+	}
+	else
+	{
+		for (i = 0; i < SOUND_CLASS_COUNT; i++)
+		{
+			if (h2_sound_class_shared(i))
+				*sound_class_get((short)i) = h2_sound_class_saved[i];
 		}
 	}
 	h2_sound_class_limits_set = halo2;
@@ -3286,6 +3366,17 @@ static void h2_sound_classes_halo2(boolean halo2)
 		extern long sound_steal_fade_milliseconds;
 
 		sound_steal_fade_milliseconds = halo2 ? setting("HALO_SOUND_STEAL_FADE_MS", 80) : 0;
+	}
+	/* (and Halo 2's distance falloff - inverse distance to nothing at the
+	maximum distance, its sound_get_distance_gain - in the sound manager and
+	the SDL mixer; HALO_H2_SOUND_FALLOFF=0 keeps DirectSound's, held beyond
+	the maximum: a test's) */
+	{
+		extern boolean sound_distance_falloff_halo2;
+		extern int dsound_sdl_falloff_halo2;
+
+		sound_distance_falloff_halo2 = halo2 && setting("HALO_H2_SOUND_FALLOFF", 1);
+		dsound_sdl_falloff_halo2 = sound_distance_falloff_halo2;
 	}
 }
 
