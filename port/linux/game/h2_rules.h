@@ -63,6 +63,9 @@ long h2_rules_ctf_flag_return_ticks(long ticks);
 its home died that a new one comes: its placement's Halo 2 spawn time,
 else ticks (the default) */
 long h2_rules_vehicle_respawn_ticks(long definition_index, real_point3d const *home, long ticks);
+/* (h2_vehicle_wrecks.c) whether Halo 2 keeps the dead vehicle a second
+longer as its timer runs out: someone sits in it, or a player stands near */
+boolean h2_rules_vehicle_respawn_held(long vehicle_index);
 
 /* (bots.c) the tick a Halo 2 level's netgame item (by its index in the
 scenario's netgame equipment) next comes: its timer's (started when the

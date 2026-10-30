@@ -1610,3 +1610,18 @@ long h2_rules_vehicle_respawn_ticks(
 	}
 	return best != NONE && h2_rules.vehicles[best].spawn_time > 0 ? h2_rules.vehicles[best].spawn_time * TICKS_PER_SECOND : ticks;
 }
+
+boolean h2_rules_vehicle_respawn_held(
+	long vehicle_index)
+{
+	struct object_datum *vehicle = object_try_and_get(vehicle_index);
+
+	/* (function_15ae70 as a placement's timer runs out with "destroy
+	existing on new spawn": a vehicle that is sat in, or that a player
+	stands within the globals' vehicle nearby distance of, is kept and
+	the timer tried again a second later) */
+	if (!h2_rules_game() || !vehicle)
+		return FALSE;
+	return h2_vehicle_occupied(vehicle_index, NONE, NULL) ||
+		h2_player_near(&vehicle->object.position, h2_rules.vehicle_nearby_distance);
+}
