@@ -1051,6 +1051,8 @@ static void unit_h2_overlays_update(long unit_index);
 static void unit_h2_overlays_apply(long unit_index, struct animation_graph *animation_graph, short model_node_count,
 	struct real_orientation *node_orientations);
 static boolean unit_h2_graph(long graph_index);
+static void unit_h2_seat_aim_log(long unit_index, struct animation_graph_unit_seat const *unit_seat,
+	struct animation_graph_weapon_class const *weapon_class, real_euler_angles2d const *aiming, real_euler_angles2d const *looking);
 static void unit_h2_move_blend(long unit_index, struct animation_graph *animation_graph, short model_node_count,
 	struct real_orientation *node_orientations);
 /* port: Halo 2's own class actions of a weapon type (the plasma rifle's
@@ -11267,6 +11269,76 @@ static boolean unit_h2_graph(
 	return graph_index != NONE && !strncmp(tag_get_name(graph_index), "h2\\characters\\", 14);
 }
 
+/* (debug) HALO_LOG_SEAT_AIM=1: a seated unit's aim and look overlays'
+inputs (degrees, relative to the unit; the look's relative to the aim, as
+they are applied) once a second, for a made Halo 2 level's graph - the
+vehicles' riders' tests */
+static void unit_h2_seat_aim_log(
+	long unit_index,
+	struct animation_graph_unit_seat const *unit_seat,
+	struct animation_graph_weapon_class const *weapon_class,
+	real_euler_angles2d const *aiming,
+	real_euler_angles2d const *looking)
+{
+	static long logged_ticks[64];
+	static int enabled = -1;
+	struct animation_graph *graph;
+	struct unit_datum *unit;
+	long tick;
+	void platform_log(char const *format, ...);
+
+	if (enabled < 0)
+		enabled = getenv("HALO_LOG_SEAT_AIM") != NULL;
+	if (!enabled)
+		return;
+	unit = unit_get(unit_index);
+	tick = game_time_get();
+	if (unit->object.parent_object_index == NONE ||
+		!unit_h2_graph(unit_definition_get(unit->definition_index)->object.animation_graph.index) ||
+		(tick - logged_ticks[unit_index & 63] < TICKS_PER_SECOND && tick >= logged_ticks[unit_index & 63]))
+	{
+		return;
+	}
+	logged_ticks[unit_index & 63] = tick;
+	graph = animation_graph_definition_get(unit_definition_get(unit->definition_index)->object.animation_graph.index);
+	platform_log("seat aim: tick %ld unit %08lx (%s) in %s seat '%s' class '%s' state %d: aim yaw %.1f pitch %.1f (screen %d %s), "
+		"look yaw %.1f pitch %.1f (screen %d %s)", tick, (unsigned long)unit_index,
+		unit->unit.player_index != NONE ? "player" : "ai", tag_name_strip_path(tag_get_name(
+		object_get(unit->object.parent_object_index)->definition_index)), unit_seat->label, weapon_class->label,
+		(int)unit->unit.animation.state, RADIANS_TO_DEGREES(aiming->yaw), RADIANS_TO_DEGREES(aiming->pitch),
+		(int)unit->unit.animation.aiming_screen_index, VALID_INDEX(unit->unit.animation.aiming_screen_index, graph->animations.count) ?
+		TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->unit.animation.aiming_screen_index, struct animation)->name : "-",
+		looking ? RADIANS_TO_DEGREES(looking->yaw) : 0.0f,
+		looking ? RADIANS_TO_DEGREES(looking->pitch) : 0.0f, (int)unit->unit.animation.looking_screen_index,
+		VALID_INDEX(unit->unit.animation.looking_screen_index, graph->animations.count) ?
+		TAG_BLOCK_GET_ELEMENT(&graph->animations, unit->unit.animation.looking_screen_index, struct animation)->name : "-");
+	{
+		struct animation_aiming_screen_bounds const *a = &weapon_class->aiming_screen_bounds;
+		struct animation_aiming_screen_bounds const *l = &unit_seat->looking_screen_bounds;
+
+		platform_log("seat aim: tick %ld unit %08lx screens: aim yaw -%.0fx%d..%.0fx%d pitch -%.0fx%d..%.0fx%d, "
+			"look yaw -%.0fx%d..%.0fx%d pitch -%.0fx%d..%.0fx%d", tick, (unsigned long)unit_index,
+			RADIANS_TO_DEGREES(a->negative_yaw_delta), a->negative_yaw_frame_count, RADIANS_TO_DEGREES(a->positive_yaw_delta),
+			a->positive_yaw_frame_count, RADIANS_TO_DEGREES(a->negative_pitch_delta), a->negative_pitch_frame_count,
+			RADIANS_TO_DEGREES(a->positive_pitch_delta), a->positive_pitch_frame_count,
+			RADIANS_TO_DEGREES(l->negative_yaw_delta), l->negative_yaw_frame_count, RADIANS_TO_DEGREES(l->positive_yaw_delta),
+			l->positive_yaw_frame_count, RADIANS_TO_DEGREES(l->negative_pitch_delta), l->negative_pitch_frame_count,
+			RADIANS_TO_DEGREES(l->positive_pitch_delta), l->positive_pitch_frame_count);
+	}
+	{
+		struct object_datum *vehicle = object_get(unit->object.parent_object_index);
+
+		platform_log("seat aim: tick %ld unit %08lx world yaw: unit %.1f vehicle %.1f aiming %.1f looking %.1f desired aiming %.1f "
+			"desired looking %.1f", tick, (unsigned long)unit_index,
+			RADIANS_TO_DEGREES(atan2(unit->object.forward.j, unit->object.forward.i)),
+			RADIANS_TO_DEGREES(atan2(vehicle->object.forward.j, vehicle->object.forward.i)),
+			RADIANS_TO_DEGREES(atan2(unit->unit.aiming_vector.j, unit->unit.aiming_vector.i)),
+			RADIANS_TO_DEGREES(atan2(unit->unit.looking_vector.j, unit->unit.looking_vector.i)),
+			RADIANS_TO_DEGREES(atan2(unit->unit.desired_aiming_vector.j, unit->unit.desired_aiming_vector.i)),
+			RADIANS_TO_DEGREES(atan2(unit->unit.desired_looking_vector.j, unit->unit.desired_looking_vector.i)));
+	}
+}
+
 /* the unit's seat, class and type (NULL: one of them not valid) */
 static struct animation_graph_weapon_type *unit_h2_weapon_type_get(
 	long unit_index,
@@ -12934,6 +13006,11 @@ void unit_preprocess_node_orientations(
 					&unit_seat->weapon_classes,
 					unit->unit.animation.weapon_index,
 					struct animation_graph_weapon_class);
+#ifdef HALO_LINUX
+			/* (HALO_LOG_SEAT_AIM: the overlays' inputs, logged below) */
+			real_euler_angles2d logged_looking_angles = *global_zero_angles2d;
+			boolean logged_looking = FALSE;
+#endif
 
 			relative_aiming_angles = *global_zero_angles2d;
 
@@ -13071,8 +13148,16 @@ void unit_preprocess_node_orientations(
 						relative_looking_angles.yaw,
 						relative_looking_angles.pitch,
 						node_orientations);
+#ifdef HALO_LINUX
+					logged_looking_angles = relative_looking_angles;
+					logged_looking = TRUE;
+#endif
 				}
 			}
+#ifdef HALO_LINUX
+			unit_h2_seat_aim_log(unit_index, unit_seat, weapon_class, &relative_aiming_angles,
+				logged_looking ? &logged_looking_angles : NULL);
+#endif
 		}
 	}
 
