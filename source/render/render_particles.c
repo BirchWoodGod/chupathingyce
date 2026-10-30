@@ -695,7 +695,17 @@ void render_particles(
 									particle->frame_index,
 									&position,
 									&direction,
+#ifdef HALO_LINUX
+									/* (port) a Halo 2 particle authored
+									vertically and oriented: its height
+									along its direction (a bullet's dirt
+									burst standing out of the ground, not
+									lying across it) */
+									particle->rotation + (definition->sprite_orientation != 0 &&
+										h2_particle_style_vertical(definition) ? 1.5707964f : 0.0f),
+#else
 									particle->rotation,
+#endif
 									scale,
 #ifdef HALO_LINUX
 									color,

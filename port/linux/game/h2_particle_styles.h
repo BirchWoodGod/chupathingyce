@@ -32,6 +32,7 @@ enum
 	H2_PARTICLE_STYLE_COLOR = 1 << 2,     /* its colour over its life */
 	H2_PARTICLE_STYLE_MOTION = 1 << 3,    /* Halo 2's particle physics: gravity and drag (not the point physics') */
 	H2_PARTICLE_STYLE_TINT = 1 << 4,      /* Halo 2's additive tint: "white stays white" - its colour drawn toward white by the weight */
+	H2_PARTICLE_STYLE_VERTICAL = 1 << 5,  /* its bitmap authored vertically: drawn along its direction by its height (an oriented one) */
 
 	H2_PARTICLE_STYLE_TIER_FULL = 0,
 	H2_PARTICLE_STYLE_TIER_CAPPED,
@@ -83,6 +84,11 @@ multiplied, colour (in, the particle's) multiplied. pixels: its drawn
 diameter in pixels (the cap's), screen_height the view's */
 int h2_particle_style_apply(void const *definition, float age_fraction, float *scale, float *fade,
 	float color_rgb[3], float pixels, float screen_height);
+
+/* whether a Halo 2 particle's sprite is authored vertically: an oriented
+one (parallel or perpendicular to its direction) is turned a quarter, its
+height along the direction (render_particles.c) */
+int h2_particle_style_vertical(void const *definition);
 
 /* (particles.c, a free particle's physics) a Halo 2 particle's own
 movement: its velocity (world units a second) changed for dt seconds;
