@@ -2,7 +2,7 @@
 <!-- Menu style Online (a preview): CUSTOMIZATION's editor. It opens in place of the Halo 3 editor
 (h3/custom/screen: menu_tags.c menu_tags_online) and edits the same profile with the same rows and
 functions (menu_functions.c "port h3 custom ..."), laid out the online way: the header band with
-CUSTOMIZATION and its tabs - ARMORY, COLORS, CONTROLS, EMBLEM (Halo 2's, when the player has its
+CUSTOMIZATION and its tabs - ARMORY, COLORS, CONTROLS, HALO 2 (Halo 2's player customization, when the player has its
 files), L and R change them -, the tab's rows at the
 left with the orange bar, their values beside them, the help under them, the profile's Spartan
 large at the right, the buttons at the foot. ARMORY: PLAYER NAME, MODEL (the Spartan or a Custom
@@ -223,10 +223,11 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<string text="EMBLEM FOREGROUND"/>
 		<string text="EMBLEM BACKGROUND"/>
 		<string text="FOREGROUND ICON"/>
-		<string text="EMBLEM PRIMARY"/>
-		<string text="EMBLEM SECONDARY"/>
-		<string text="HALO 2 PRIMARY"/>
-		<string text="HALO 2 SECONDARY"/>
+		<string text="PRIMARY EMBLEM COLOR"/>
+		<string text="SECONDARY EMBLEM COLOR"/>
+		<string text="PRIMARY PLAYER COLOR"/>
+		<string text="SECONDARY PLAYER COLOR"/>
+		<string text="PLAYER MODEL"/>
 	</strings>
 	<strings name="online/custom_text">
 		<string text="CUSTOMIZATION"/>
@@ -239,7 +240,7 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<string text="PROFILE"/>
 		<string text="Delete"/>
 		<string text="New Profile"/>
-		<string text="EMBLEM"/>
+		<string text="HALO 2"/>
 	</strings>
 
 	<!-- the rows: a label, the value beside it (the focused row's arrows), as the Halo 3 editor's
@@ -515,6 +516,16 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<child widget="online/custom/arrow_left"/>
 		<child widget="online/custom/arrow_right"/>
 	</widget>
+	<widget name="online/custom/op_emmodel_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="27"/>
+	<widget name="online/custom/op_emmodel" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a" run="port h3 custom next"/>
+		<on event="right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_emmodel_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
+	</widget>
 	<widget name="online/custom/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<data input="port h3 custom"/>
 		<data input="port online custom"/>
@@ -550,13 +561,14 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<child widget="online/custom/op_flight" x="0" y="0"/>
 		<child widget="online/custom/op_autocenter" x="0" y="0"/>
 		<child widget="online/custom/op_vibration" x="0" y="0"/>
-		<child widget="online/custom/op_emfg" x="0" y="0"/>
-		<child widget="online/custom/op_embg" x="0" y="0"/>
-		<child widget="online/custom/op_emtoggle" x="0" y="0"/>
-		<child widget="online/custom/op_emc2" x="0" y="0"/>
-		<child widget="online/custom/op_emc3" x="0" y="0"/>
+		<child widget="online/custom/op_emmodel" x="0" y="0"/>
 		<child widget="online/custom/op_emc0" x="0" y="0"/>
 		<child widget="online/custom/op_emc1" x="0" y="0"/>
+		<child widget="online/custom/op_emc2" x="0" y="0"/>
+		<child widget="online/custom/op_emc3" x="0" y="0"/>
+		<child widget="online/custom/op_emfg" x="0" y="0"/>
+		<child widget="online/custom/op_emtoggle" x="0" y="0"/>
+		<child widget="online/custom/op_embg" x="0" y="0"/>
 		<child widget="online/custom/op_keys" x="0" y="0"/>
 	</widget>
 

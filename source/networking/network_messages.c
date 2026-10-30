@@ -669,13 +669,13 @@ static struct network_game_message_packet_definitions data_0030aa68 =
 	NETWORK_GAME_MESSAGE_DEFINITION(client_party, "message_client_party_packet", message_client_party),
 	{
 		DATA_PACKET_FIELD(_data_packet_field_shorts, 1),
-		DATA_PACKET_FIELD(_data_packet_field_bytes, 10),
+		DATA_PACKET_FIELD(_data_packet_field_bytes, 12),
 		DATA_PACKET_FIELD_END,
 	},
 	NETWORK_GAME_MESSAGE_DEFINITION(client_emblem, "message_client_emblem_packet", message_client_emblem),
 	{
 		DATA_PACKET_FIELD(_data_packet_field_shorts, 1),
-		DATA_PACKET_FIELD(_data_packet_field_bytes, 10),
+		DATA_PACKET_FIELD(_data_packet_field_bytes, 12),
 		DATA_PACKET_FIELD_END,
 	},
 	NETWORK_GAME_MESSAGE_DEFINITION(server_emblem, "message_server_emblem_packet", message_server_emblem),

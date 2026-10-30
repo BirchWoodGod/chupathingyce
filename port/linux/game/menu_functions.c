@@ -4436,13 +4436,14 @@ enum
 	_h3_custom_emblem_secondary,
 	_h3_custom_h2_primary,
 	_h3_custom_h2_secondary,
+	_h3_custom_h2_model,
 	NUMBER_OF_H3_CUSTOM_ROWS
 };
 
 static char const *const h3_custom_rows[NUMBER_OF_H3_CUSTOM_ROWS] =
 {
 	"op_name", "op_color", "op_model", "op_stick", "op_buttons", "op_look", "op_invert", "op_flight", "op_autocenter",
-	"op_vibration", "op_flame", "op_visor", "op_emfg", "op_embg", "op_emtoggle", "op_emc2", "op_emc3", "op_emc0", "op_emc1",
+	"op_vibration", "op_flame", "op_visor", "op_emfg", "op_embg", "op_emtoggle", "op_emc2", "op_emc3", "op_emc0", "op_emc1", "op_emmodel",
 };
 /* (the game's colours, in its order: player_profile.c profile_color_table) */
 static char const *const h3_color_names[H3_SWATCH_FRAMES] =
@@ -5320,6 +5321,9 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 	case _h3_custom_h2_secondary:
 		snprintf(text, size, "%s", h2_emblem_color_name(h3_custom.emblem.colors[1]));
 		break;
+	case _h3_custom_h2_model:
+		snprintf(text, size, "%s", T(h3_custom.emblem.model ? "Covenant Elite" : "Spartan"));
+		break;
 	case _h3_custom_model:
 	{
 		struct player_model model;
@@ -5430,6 +5434,9 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 		break;
 	case _h3_custom_h2_secondary:
 		h3_custom.emblem.colors[1] = (uint8_t)h3_custom_step(h3_custom.emblem.colors[1], H2_EMBLEM_COLORS, step);
+		break;
+	case _h3_custom_h2_model:
+		h3_custom.emblem.model = (uint8_t)h3_custom_step(h3_custom.emblem.model, H2_EMBLEM_MODELS, step);
 		break;
 	case _h3_custom_model:
 		/* (off in 1.1.1: N/A, not changed - the refusal's sound) */
@@ -5892,14 +5899,16 @@ static struct
 	/* (a PC's: the keyboard and mouse's page, controls_menu.c; none on the
 	Vita) */
 	{ "op_keys", 3, NULL, N_("KEYBOARD & MOUSE") },
-	/* (Halo 2's Appearance list, its words; X on Choose Emblem a row here) */
+	/* (Halo 2's Appearance list, its words and order; X on Choose Emblem a
+	row here) */
+	{ "op_emmodel", 4, NULL, N_("PLAYER MODEL") },
+	{ "op_emc0", 4, NULL, N_("PRIMARY PLAYER COLOR") },
+	{ "op_emc1", 4, NULL, N_("SECONDARY PLAYER COLOR") },
+	{ "op_emc2", 4, NULL, N_("PRIMARY EMBLEM COLOR") },
+	{ "op_emc3", 4, NULL, N_("SECONDARY EMBLEM COLOR") },
 	{ "op_emfg", 4, NULL, N_("EMBLEM FOREGROUND") },
-	{ "op_embg", 4, NULL, N_("EMBLEM BACKGROUND") },
 	{ "op_emtoggle", 4, NULL, N_("FOREGROUND ICON") },
-	{ "op_emc2", 4, NULL, N_("EMBLEM PRIMARY") },
-	{ "op_emc3", 4, NULL, N_("EMBLEM SECONDARY") },
-	{ "op_emc0", 4, NULL, N_("HALO 2 PRIMARY") },
-	{ "op_emc1", 4, NULL, N_("HALO 2 SECONDARY") },
+	{ "op_embg", 4, NULL, N_("EMBLEM BACKGROUND") },
 };
 
 /* (the game's colours, profile_color_table's, as tools/halo3_menu_art.py

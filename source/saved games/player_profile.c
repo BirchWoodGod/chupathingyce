@@ -250,9 +250,9 @@ static struct
 {
 	long indices[PLAYER_PROFILE_EXTENSION_CACHE_SIZE];
 	byte values[PLAYER_PROFILE_EXTENSION_CACHE_SIZE][2];
-	/* (a Halo 2 emblem's: its first byte whether there is one, then the seven
+	/* (a Halo 2 emblem's: its first byte whether there is one, then the eight
 	values: player_profile_emblem_get) */
-	byte emblems[PLAYER_PROFILE_EXTENSION_CACHE_SIZE][8];
+	byte emblems[PLAYER_PROFILE_EXTENSION_CACHE_SIZE][9];
 	long count;
 	long next;
 } player_profile_extension_cache;
@@ -351,12 +351,12 @@ the cosmetics': a mark, a version, the appearance's seven values, a check
 byte; a build without it reads the stock profile and writes it away */
 #define PLAYER_PROFILE_EMBLEM_MARK "HCEM"
 #define PLAYER_PROFILE_EMBLEM_VERSION 1
-#define PLAYER_PROFILE_EMBLEM_VALUES 7
-#define PLAYER_PROFILE_EMBLEM_SIZE 13
+#define PLAYER_PROFILE_EMBLEM_VALUES 8
+#define PLAYER_PROFILE_EMBLEM_SIZE 14
 
 /* (the write thread's: the extension written with the request's profile) */
 static byte player_profile_write_extension[2];
-static byte player_profile_write_emblem[8];
+static byte player_profile_write_emblem[9];
 
 static void player_profile_extension_store(
 	long player_profile_index,
@@ -485,7 +485,7 @@ static void player_profile_emblem_parse(
 	byte const *extension = block + sizeof(struct player_profile) + sizeof(XCALCSIG_SIGNATURE) +
 		PLAYER_PROFILE_EXTENSION_SIZE;
 
-	csmemset(emblem, 0, 8);
+	csmemset(emblem, 0, 9);
 	if (!csmemcmp(extension, PLAYER_PROFILE_EMBLEM_MARK, 4) &&
 		extension[4] == PLAYER_PROFILE_EMBLEM_VERSION &&
 		extension[PLAYER_PROFILE_EMBLEM_SIZE - 1] == player_profile_emblem_check(extension))
@@ -524,19 +524,19 @@ static boolean player_profile_emblem_cached(
 	{
 		if (player_profile_extension_cache.indices[i] == player_profile_index)
 		{
-			csmemcpy(emblem, player_profile_extension_cache.emblems[i], 8);
+			csmemcpy(emblem, player_profile_extension_cache.emblems[i], 9);
 			return TRUE;
 		}
 	}
 	return FALSE;
 }
 
-/* (values: seven, port/linux/game/h2_emblem.c; FALSE: the profile has none) */
+/* (values: eight, port/linux/game/h2_emblem.c; FALSE: the profile has none) */
 boolean player_profile_emblem_get(
 	long player_profile_index,
 	byte *values)
 {
-	byte emblem[8];
+	byte emblem[9];
 	byte color_plus_one, visor;
 
 	if (player_profile_index == NONE)
@@ -1190,7 +1190,7 @@ static boolean player_profile_read(
 							player_profile_extension_parse(block, &color_plus_one, &visor);
 							player_profile_extension_store(player_profile_index, color_plus_one, visor);
 							{
-								byte emblem[8];
+								byte emblem[9];
 								long held;
 
 								player_profile_emblem_parse(block, emblem);

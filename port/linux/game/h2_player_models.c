@@ -22,6 +22,9 @@ object's: network_objects.c).
 #include "objects/object_definitions.h"
 
 #include "h2_player_models.h"
+#include "h2_emblem.h"
+
+int bots_player_is_bot(long player_index);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,9 +106,12 @@ static long model_tag(short model)
 HALO_H2_PLAYER_SPECIES: "spartan", the default, or "elite") */
 static short chosen_model(void)
 {
-	char const *setting = getenv("HALO_H2_PLAYER_SPECIES");
+	struct h2_emblem emblem;
 
-	return setting && !strcmp(setting, "elite") ? H2_PLAYER_MODEL_ELITE : H2_PLAYER_MODEL_SPARTAN;
+	/* (the profile's Halo 2 appearance: h2_emblem.h; HALO_H2_PLAYER_SPECIES for
+	a profile that has none) */
+	h2_emblem_local(0, &emblem);
+	return emblem.model ? H2_PLAYER_MODEL_ELITE : H2_PLAYER_MODEL_SPARTAN;
 }
 
 /* the species a player plays without a look of its own: a local player
@@ -296,7 +302,18 @@ film, the map's unit) */
 		model = h2_player_models.remote[DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) & (MAXIMUM_PLAYERS - 1)];
 	}
 	else
+	{
+		/* (a remote player's: the appearance its machine told this host,
+		checked: emblem_net.c) */
+		struct h2_emblem emblem;
+
 		model = default_model(player_index, player->local_player_index != NONE);
+		if (player->local_player_index == NONE && !bots_player_is_bot(player_index) &&
+			h2_emblem_network_player(&player->network_player_data, &emblem))
+		{
+			model = emblem.model ? H2_PLAYER_MODEL_ELITE : H2_PLAYER_MODEL_SPARTAN;
+		}
+	}
 	biped = h2_player_models_biped(model);
 	if (getenv("HALO_H2_DEBUG"))
 		platform_log("h2 player models: player %ld (local %d) spawns as the %s", (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index),

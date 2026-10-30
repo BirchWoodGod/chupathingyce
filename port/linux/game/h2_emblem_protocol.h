@@ -10,8 +10,8 @@ it in the game's messages; h2_emblem.c draws it.
 The appearance is Halo 2's (s_player_appearance; the checks function_153750,
 the decompilation's src/unknown_153750.cpp): four indices into the globals'
 18 profile colours - primary and secondary player colour, primary and
-secondary emblem colour -, a foreground of 64, a background of 32 and its
-flags (bit 0: the foreground's "a" layer off, X on Halo 2's Choose Emblem
+secondary emblem colour -, the player model, a foreground of 64, a background
+of 32 and its flags (bit 0: the foreground's "a" layer off, X on Halo 2's Choose Emblem
 screen, src/unknown_2c4e9c.cpp; bits 1 and 2 the map flips, 3 "show it in a
 campaign", which this project's builds never set or take). Nothing else about
 a player's look crosses the network: no bitmap, no text, no colour value.
@@ -26,6 +26,9 @@ a player's look crosses the network: no bitmap, no text, no colour value.
 #define H2_EMBLEM_BACKGROUNDS 32
 #define H2_EMBLEM_COLORS 18
 #define H2_EMBLEM_CHANGE_COLORS 4
+/* (the player models Halo 2's Choose Player Model lists, c_choose_model_list:
+Spartan, Covenant Elite. function_153750 lets -1..3 by; a list of 2 picks) */
+#define H2_EMBLEM_MODELS 2
 /* (Halo 2's: the top four bits never set; below that, what this project's
 builds take: bit 3 dropped) */
 #define H2_EMBLEM_FLAGS_INVALID 0xF0
@@ -48,9 +51,10 @@ struct h2_emblem
 	uint8_t foreground;
 	uint8_t background;
 	uint8_t flags;
+	uint8_t model;
 };
 
-/* both ways (12 bytes): a joiner's own (machine ignored by the host, which
+/* both ways (14 bytes): a joiner's own (machine ignored by the host, which
 knows who sent it), the host's for any player; present 0: that player has
 none any more (host to joiner alone) */
 struct emblem_net_message
@@ -63,9 +67,11 @@ struct emblem_net_message
 	uint8_t background;
 	uint8_t flags;
 	uint8_t colors[H2_EMBLEM_CHANGE_COLORS];
+	uint8_t model;
+	uint8_t reserved;
 };
 
-typedef char emblem_net_message_size_assert[sizeof(struct emblem_net_message) == 12 ? 1 : -1];
+typedef char emblem_net_message_size_assert[sizeof(struct emblem_net_message) == 14 ? 1 : -1];
 
 struct emblem_net_entry
 {
@@ -92,8 +98,8 @@ struct emblem_net_rate
 src/player_profile_storage.cpp) */
 void h2_emblem_default(struct h2_emblem *emblem);
 /* Halo 2's checks (function_153750), for what came from a file or the wire:
-every colour one of the 18, the foreground and background in range, no
-unknown flag. 0: not an emblem to keep */
+every colour one of the 18, the model one of the 2, the foreground and
+background in range, no unknown flag. 0: not an emblem to keep */
 int h2_emblem_valid(struct h2_emblem const *emblem);
 /* a player the network does not name (a bot): an appearance of Halo 2's
 player_profile_make's ranges (16 colours, 64 foregrounds, 32 backgrounds)

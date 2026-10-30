@@ -46,7 +46,7 @@ int main(void)
 
 	/* a round trip */
 	h2_emblem_default(&emblem);
-	emblem.foreground = 20; emblem.background = 9; emblem.flags = 1; emblem.colors[2] = 5;
+	emblem.foreground = 20; emblem.background = 9; emblem.flags = 1; emblem.colors[2] = 5; emblem.model = 1;
 	emblem_net_encode(&message, 7, 3, 1, &emblem);
 	CHECK(emblem_net_decode(&message, &machine, &controller, &present, &out));
 	CHECK(machine == 7 && controller == 3 && present == 1 && !memcmp(&out, &emblem, sizeof(out)));
@@ -72,6 +72,12 @@ int main(void)
 	CHECK(!emblem_net_decode(&message, &machine, &controller, &present, &out));
 	emblem_net_encode(&message, 7, 3, 1, &emblem);
 	message.colors[3] = 18;
+	CHECK(!emblem_net_decode(&message, &machine, &controller, &present, &out));
+	emblem_net_encode(&message, 7, 3, 1, &emblem);
+	message.model = 2;
+	CHECK(!emblem_net_decode(&message, &machine, &controller, &present, &out));
+	emblem_net_encode(&message, 7, 3, 1, &emblem);
+	message.reserved = 1;
 	CHECK(!emblem_net_decode(&message, &machine, &controller, &present, &out));
 	emblem_net_encode(&message, 7, 3, 1, &emblem);
 	message.flags = 0x80;

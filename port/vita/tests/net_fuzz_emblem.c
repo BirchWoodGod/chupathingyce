@@ -5,7 +5,7 @@ A fuzz target for Halo 2 emblems' messages (port/linux/game/h2_emblem_protocol.c
 what another machine's emblem messages carry, as the host and a joiner take
 them. The handlers themselves (emblem_net.c) only pass decoded bytes here.
 
-An input is a list of 12-byte messages, each after a byte that says who took
+An input is a list of 14-byte messages, each after a byte that says who took
 it: bit 0 a host (else a joiner), bits 1-7 the milliseconds since the last
 one in tens. Checked after every message: whatever came in, nothing out of
 range is in the table, every emblem in it is valid, its flags only what is
@@ -38,7 +38,8 @@ static void check_table(struct emblem_net_table const *table)
 
 			if (entry->known)
 			{
-				if (!emblem || !h2_emblem_valid(emblem) || (emblem->flags & ~H2_EMBLEM_FLAGS_KEPT))
+				if (!emblem || !h2_emblem_valid(emblem) || (emblem->flags & ~H2_EMBLEM_FLAGS_KEPT) ||
+					emblem->model >= H2_EMBLEM_MODELS)
 					abort();
 			}
 			else if (emblem)
@@ -106,7 +107,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 /* (without libFuzzer too) inputs from a fixed seed, many near a valid message */
 int net_fuzz_checks(void)
 {
-	static uint8_t input[13 * 64];
+	static uint8_t input[15 * 64];
 	uint32_t state = 0x6A09E667u;
 	int round;
 
@@ -116,14 +117,14 @@ int net_fuzz_checks(void)
 
 		for (i = 0; i < count; i++)
 		{
-			uint8_t *at = input + 13 * i;
+			uint8_t *at = input + 15 * i;
 			struct emblem_net_message message;
 			struct h2_emblem emblem;
 			int k;
 
 			state = state * 1664525u + 1013904223u;
 			at[0] = (uint8_t)(state >> 24);
-			for (k = 0; k < 12; k++)
+			for (k = 0; k < 14; k++)
 			{
 				state = state * 1664525u + 1013904223u;
 				at[1 + k] = (uint8_t)(state >> 16);
@@ -135,10 +136,10 @@ int net_fuzz_checks(void)
 				emblem_net_encode(&message, (int)((state >> 8) & 127), (int)((state >> 4) & 3), (state >> 3) & 1, &emblem);
 				memcpy(at + 1, &message, sizeof(message));
 				if (!(state & 7))
-					at[1 + (state >> 12) % 12] = (uint8_t)(state >> 20);
+					at[1 + (state >> 12) % 14] = (uint8_t)(state >> 20);
 			}
 		}
-		LLVMFuzzerTestOneInput(input, (size_t)(13 * count));
+		LLVMFuzzerTestOneInput(input, (size_t)(15 * count));
 	}
 	return 0;
 }

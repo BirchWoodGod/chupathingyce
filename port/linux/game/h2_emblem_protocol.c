@@ -28,6 +28,7 @@ int h2_emblem_valid(struct h2_emblem const *emblem)
 			return 0;
 	}
 	return emblem->foreground < H2_EMBLEM_FOREGROUNDS && emblem->background < H2_EMBLEM_BACKGROUNDS &&
+		emblem->model < H2_EMBLEM_MODELS &&
 		!(emblem->flags & H2_EMBLEM_FLAGS_INVALID);
 }
 
@@ -46,6 +47,7 @@ void h2_emblem_from_seed(unsigned long seed, struct h2_emblem *emblem)
 	state = state * 1664525u + 1013904223u;
 	emblem->background = (uint8_t)((state >> 16) % H2_EMBLEM_BACKGROUNDS);
 	emblem->flags = 0;
+	emblem->model = 0;
 }
 
 void emblem_net_encode(struct emblem_net_message *message, int machine, int controller, int present,
@@ -61,6 +63,7 @@ void emblem_net_encode(struct emblem_net_message *message, int machine, int cont
 		message->foreground = emblem->foreground;
 		message->background = emblem->background;
 		message->flags = (uint8_t)(emblem->flags & H2_EMBLEM_FLAGS_KEPT);
+		message->model = emblem->model;
 		memcpy(message->colors, emblem->colors, H2_EMBLEM_CHANGE_COLORS);
 	}
 }
@@ -69,7 +72,7 @@ int emblem_net_decode(struct emblem_net_message const *message, int *machine, in
 	struct h2_emblem *emblem)
 {
 	if (message->version != EMBLEM_NET_VERSION || message->machine >= EMBLEM_NET_MACHINES ||
-		message->controller >= EMBLEM_NET_PLAYERS || message->present > 1)
+		message->controller >= EMBLEM_NET_PLAYERS || message->present > 1 || message->reserved)
 	{
 		return 0;
 	}
@@ -79,6 +82,7 @@ int emblem_net_decode(struct emblem_net_message const *message, int *machine, in
 		emblem->foreground = message->foreground;
 		emblem->background = message->background;
 		emblem->flags = message->flags;
+		emblem->model = message->model;
 		memcpy(emblem->colors, message->colors, H2_EMBLEM_CHANGE_COLORS);
 		if (!h2_emblem_valid(emblem))
 			return 0;
@@ -88,7 +92,7 @@ int emblem_net_decode(struct emblem_net_message const *message, int *machine, in
 	{
 		static uint8_t const zeros[H2_EMBLEM_CHANGE_COLORS];
 
-		if (message->foreground || message->background || message->flags ||
+		if (message->foreground || message->background || message->flags || message->model ||
 			memcmp(message->colors, zeros, H2_EMBLEM_CHANGE_COLORS))
 		{
 			return 0;

@@ -726,7 +726,7 @@ static struct setting settings[] = {
 	{ "Halo 2 color 1", "HALO_H2_EMBLEM_COLOR_A", 0, 1, { "0" }, { "0" },
 		"Your armor in Halo 2 levels and the emblem background's first color", 0, PAGE_APPEARANCE },
 	{ "Halo 2 color 2", "HALO_H2_EMBLEM_COLOR_B", 0, 1, { "0" }, { "0" },
-		"The emblem background's second color", 0, PAGE_APPEARANCE },
+		"Your armor's second color and the emblem background's", 0, PAGE_APPEARANCE },
 	/* (port/linux/src/p2p_flame.inc: the tester's blue flaming helmet,
 	shown only while this Vita's friend identity is on the owner's signed
 	tester list, p2p_flame_listed; CUSTOMIZATION has it too. The next game
@@ -1867,7 +1867,7 @@ static int setting_shown(const struct setting *setting)
 	/* (Halo 2's species: while a Halo 2 level is loaded, or Elite is
 	chosen - h2_player_models.c) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES"))
-		return h2_player_models_species_offered() || choice_of("HALO_H2_PLAYER_SPECIES");
+		return h2_player_models_species_offered() || h2_emblem_panel_offered() || choice_of("HALO_H2_PLAYER_SPECIES");
 	/* (the tester's flaming helmet: a listed tester's alone) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_FLAMING_HELMET"))
 		return p2p_flame_listed();
@@ -5813,6 +5813,9 @@ static void change(struct setting *setting, int step)
 		player_models_panel_choose(choice);
 	if (strcmp(setting->variable, "HALO_ARMOR_COLOR") == 0)
 		player_cosmetics_panel_choose_color(choice);
+	/* (the profile's Halo 2 model too: Halo 2's Player Model row, h2_emblem.c) */
+	if (strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES") == 0)
+		h2_emblem_panel_choose(7, choice);
 	if (strcmp(setting->variable, "HALO_VISOR_COLOR") == 0)
 		player_cosmetics_panel_choose_visor(choice);
 	{
@@ -7343,6 +7346,13 @@ static void emblem_choices(void)
 		setting->choice = h2_emblem_panel_chosen(row);
 		if (setting->choice < 0 || setting->choice >= count)
 			setting->choice = 0;
+	}
+	if (h2_emblem_panel_offered())
+	{
+		struct setting *setting = setting_named("HALO_H2_PLAYER_SPECIES");
+
+		if (setting)
+			setting->choice = h2_emblem_panel_chosen(7) ? 1 : 0;
 	}
 }
 

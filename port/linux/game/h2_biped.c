@@ -2563,6 +2563,10 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		{
 			h2_material_model_shader_write(host->at(c, root), &s->material,
 				s->bump_bitmap != NONE ? host->bitmap_tag_id(c, s->bump_bitmap) : 0xFFFFFFFFUL);
+			/* (a multiplayer armour's secondary colour: h2_materials.h) */
+			if (s->change_colour && s->multipurpose_bitmap != NONE && !strstr(h2_cache_scenario_path(host->cache), "\\solo\\"))
+				host->at(c, root)[H2_MODEL_MATERIAL_EXTENSION_OFFSET + offsetof(struct h2_model_material_extension, flags)] |=
+					_h2_model_material_secondary_bit;
 			if (host->mean_alpha && s->material.detail_tag != NONE && !getenv("HALO_H2_NO_DETAIL_MASK"))
 			{
 				float alpha = host->mean_alpha(host->context, s->material.detail_tag);

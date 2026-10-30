@@ -55,6 +55,8 @@ enum
 	H2_EMBLEM_ROW_BACKGROUND,
 	/* (X on Choose Emblem: Halo 2 has no row of it) */
 	H2_EMBLEM_ROW_TOGGLE,
+	/* (Halo 2's first row; the settings panel's "Halo 2 species") */
+	H2_EMBLEM_ROW_MODEL,
 	H2_EMBLEM_ROWS,
 };
 
