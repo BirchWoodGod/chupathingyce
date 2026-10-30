@@ -2941,3 +2941,8 @@
 "Your armor's second color and the emblem background's" = "El segundo color de tu coraza y del fondo del emblema"
 "The emblem background's second color, and your\narmor's second color in Halo 2 levels." = "El segundo color del fondo del emblema, y de tu\ncoraza en los niveles de Halo 2."
 "Who you play as in Halo 2 multiplayer. Halo CE\nlevels and the campaign are not changed." = "Con quién juegas en multijugador de Halo 2. Halo CE\ny la campaña no cambian."
+"EMBLEM PRIMARY" = "EMBLEMA COLOR 1"
+"EMBLEM SECONDARY" = "EMBLEMA COLOR 2"
+"PRIMARY COLOR" = "COLOR 1"
+"SECONDARY COLOR" = "COLOR 2"
+"HALO 2" = "HALO 2"

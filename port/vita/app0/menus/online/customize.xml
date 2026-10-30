@@ -223,10 +223,10 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<string text="EMBLEM FOREGROUND"/>
 		<string text="EMBLEM BACKGROUND"/>
 		<string text="FOREGROUND ICON"/>
-		<string text="PRIMARY EMBLEM COLOR"/>
-		<string text="SECONDARY EMBLEM COLOR"/>
-		<string text="PRIMARY PLAYER COLOR"/>
-		<string text="SECONDARY PLAYER COLOR"/>
+		<string text="EMBLEM PRIMARY"/>
+		<string text="EMBLEM SECONDARY"/>
+		<string text="PRIMARY COLOR"/>
+		<string text="SECONDARY COLOR"/>
 		<string text="PLAYER MODEL"/>
 	</strings>
 	<strings name="online/custom_text">
