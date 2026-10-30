@@ -15,9 +15,9 @@ the decompilation (halo2-decomp, GPL-3.0-or-later):
 - hud\waypoint_emblem (a whole emblem): the background's colour Va Cp + Vb Cs,
   its alpha Aa + Ab, its map at uv x 1.2 - 0.1 with a border of nothing (the
   shader's constants), under the foreground as above;
-- a player's four colours and its team's: function_7f790,
-  src/unknown_07f720.cpp: in a team game the primary is the team's colour and
-  the secondary the player's primary.
+- an armour's colours: function_7f790, src/unknown_07f720.cpp: in a team game
+  the primary is the team's colour and the secondary the player's primary
+  (the emblem's own two are the same in every game).
 */
 
 #include "cseries.h"
@@ -596,7 +596,7 @@ H2_ALIGN static boolean h2_emblem_texture_make(struct h2_emblem_texture *texture
 	return TRUE;
 }
 
-static void h2_emblem_look_of(struct h2_emblem const *emblem, short team, short kind, struct h2_emblem_look *look)
+static void h2_emblem_look_of(struct h2_emblem const *emblem, short kind, struct h2_emblem_look *look)
 {
 	struct h2_emblem clean = *emblem;
 	int k;
@@ -606,11 +606,6 @@ static void h2_emblem_look_of(struct h2_emblem const *emblem, short team, short 
 		h2_emblem_default(&clean);
 	for (k = 0; k < H2_EMBLEM_CHANGE_COLORS; k++)
 		look->rgb[k] = h2_emblem.header.colors[clean.colors[k]];
-	if (team >= 0 && team < H2_EMBLEM_TEAMS)
-	{
-		look->rgb[1] = look->rgb[0];
-		look->rgb[0] = h2_emblem.header.teams[team];
-	}
 	look->foreground = clean.foreground;
 	look->background = clean.background;
 	look->off = (clean.flags & H2_EMBLEM_FLAG_FOREGROUND_A_OFF) != 0;
@@ -666,13 +661,13 @@ static struct bitmap_data *h2_emblem_texture_get(struct h2_emblem_look const *lo
 	return &free_slot->bitmap;
 }
 
-struct bitmap_data *h2_emblem_bitmap(struct h2_emblem const *emblem, short team, short kind)
+struct bitmap_data *h2_emblem_bitmap(struct h2_emblem const *emblem, short kind)
 {
 	struct h2_emblem_look look;
 
 	if (!h2_emblem_load())
 		return NULL;
-	h2_emblem_look_of(emblem, team, kind, &look);
+	h2_emblem_look_of(emblem, kind, &look);
 	return h2_emblem_texture_get(&look);
 }
 
@@ -877,7 +872,7 @@ void h2_emblem_update(void)
 				struct h2_emblem_look look;
 
 				h2_emblem_player(iterator.datum_index, &emblem);
-				h2_emblem_look_of(&emblem, NONE, H2_EMBLEM_ARMOUR, &look);
+				h2_emblem_look_of(&emblem, H2_EMBLEM_ARMOUR, &look);
 				h2_emblem_object_bind(player->unit_index, &look);
 			}
 		}
@@ -951,6 +946,11 @@ char const *h2_emblem_background_name(short index)
 char const *h2_emblem_color_name(short index)
 {
 	return index >= 0 && index < H2_EMBLEM_COLORS ? h2_emblem_name(H2_EMBLEM_FOREGROUNDS + H2_EMBLEM_BACKGROUNDS + index) : "";
+}
+
+unsigned long h2_emblem_team_rgb(short team)
+{
+	return team >= 0 && team < H2_EMBLEM_TEAMS && h2_emblem_load() ? h2_emblem.header.teams[team] : 0xFFFFFF;
 }
 
 unsigned long h2_emblem_color_rgb(short index)

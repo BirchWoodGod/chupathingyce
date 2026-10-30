@@ -17,7 +17,7 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 8,
+	H2_HUD_FILE_VERSION = 9,
 	/* (the most marks - a magazine's rounds - a meter's image has, h2_hud_file_cell) */
 	H2_HUD_MAXIMUM_CELLS = 2048,
 	/* (the waypoints' images: on screen, off screen, occluded) */
@@ -26,6 +26,9 @@ enum
 
 	H2_HUD_WIDGET_BITMAP = 0,
 	H2_HUD_WIDGET_TEXT,
+	/* (a player's emblem on the scoreboard, h2_emblem.h: its special 1 this
+	player's, 2 the best other's; justification 1 a team's plain square) */
+	H2_HUD_WIDGET_EMBLEM,
 
 	H2_HUD_SHADER_NORMAL = 0,
 	H2_HUD_SHADER_DIM,

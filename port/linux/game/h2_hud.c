@@ -15,6 +15,7 @@ the screen in four mirrored quarters, dim, red).
 
 #include "cseries.h"
 #include "h2_hud.h"
+#include "h2_emblem.h"
 #include "h2_player_models.h"
 #include "h2_level.h"
 #include "game/game.h"
@@ -269,6 +270,8 @@ struct h2_hud_state
 	game's score to win */
 	long score, other_score, score_limit;
 	boolean other_score_valid;
+	/* (the scoreboard's emblems: this player, the best other) */
+	long player_index, other_player_index;
 	/* (the flashes: the shield's - 1 damaged, 2 recharging -, the weapon's
 	panel when its clip is low) */
 	short shield_flash;
@@ -568,6 +571,44 @@ static void h2_hud_draw_rounds(struct bitmap_data *bitmap, struct h2_hud_file_wi
 		sx0 = (real)floor(point->x + x0 * scale + 0.5f), sx1 = (real)floor(point->x + x1 * scale + 0.5f);
 		sy0 = (real)floor(point->y + y0 * scale + 0.5f), sy1 = (real)floor(point->y + y1 * scale + 0.5f);
 		h2_hud_quad_blend(bitmap, sx0, sy0, sx1, sy1, u0, v0, u1, v1, (real)cell->threshold <= lit ? color : dim, 0);
+	}
+}
+
+/* a scoreboard row's emblem, left of its meter (Halo 2's scoreboard: the
+player's row, the file's -68, the other's -32 - what the widgets' offsets and
+their effects come to with hud_input2 at 1, where this file's meters stand);
+a free for all's the emblem (waypoint_emblem), a team game's a plain square
+of the player's team's colour */
+static void h2_hud_draw_emblem(short local_player_index, struct h2_hud_file_widget const *f, struct h2_hud_state const *state)
+{
+	long player_index = f->special == 2 ? state->other_player_index : state->player_index;
+	struct player_datum *player = player_index != NONE ? player_try_and_get(player_index) : NULL;
+	struct h2_hud_file_widget at = *f;
+	point2d point;
+	real scale, size;
+
+	if (!player)
+		return;
+	at.offset[1] = f->special == 2 ? -32 : -68;
+	h2_hud_point(local_player_index, &at, &point, &scale);
+	size = (real)f->width * scale;
+	if (f->justification)
+	{
+		long white = tag_loaded('bitm', "h2\\hud\\white");
+		struct bitmap_data *bitmap = white != NONE ? bitmap_group_get_bitmap_from_sequence(white, 0, 0) : NULL;
+
+		if (bitmap)
+			h2_hud_quad(bitmap, (real)point.x, (real)point.y, (real)point.x + size, (real)point.y + size, 0.0f, 0.0f, 0.0f, 0.0f,
+				0xFF000000UL | h2_emblem_team_rgb((short)player->team_index));
+	}
+	else
+	{
+		struct h2_emblem emblem;
+		struct bitmap_data *bitmap;
+
+		h2_emblem_player(player_index, &emblem);
+		if ((bitmap = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+			h2_hud_quad(bitmap, (real)point.x, (real)point.y, (real)point.x + size, (real)point.y + size, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFUL);
 	}
 }
 
@@ -1809,6 +1850,8 @@ hud_list:
 					widget->file.inputs[2], widget->file.inputs[3], (long)widget->file.special);
 			if (widget->file.type == H2_HUD_WIDGET_TEXT)
 				h2_hud_draw_text(local_player_index, widget, state);
+			else if (widget->file.type == H2_HUD_WIDGET_EMBLEM)
+				h2_hud_draw_emblem(local_player_index, &widget->file, state);
 			else
 			{
 				h2_hud_draw_bitmap(local_player_index, widget, state);
@@ -1994,6 +2037,8 @@ int h2_hud_draw(
 
 		state.score_limit = global_variant.universal_variant.score_to_win;
 		state.other_score = 0;
+		state.player_index = player_index;
+		state.other_player_index = NONE;
 		if (player)
 		{
 			state.score = teams ? game_engine_get_team_score(player->team_index) :
@@ -2008,7 +2053,10 @@ int h2_hud_draw(
 				other_score = teams ? game_engine_get_team_score(other->team_index) :
 					game_engine->get_player_score(iterator.datum_index, _get_score_individual);
 				if (!state.other_score_valid || other_score > state.other_score)
+				{
 					state.other_score = other_score;
+					state.other_player_index = iterator.datum_index;
+				}
 				state.other_score_valid = TRUE;
 			}
 		}

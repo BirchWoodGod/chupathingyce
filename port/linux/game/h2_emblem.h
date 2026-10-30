@@ -73,8 +73,9 @@ made); a name in the language chosen where the file has it */
 char const *h2_emblem_foreground_name(short index);
 char const *h2_emblem_background_name(short index);
 char const *h2_emblem_color_name(short index);
-/* 0xRRGGBB */
+/* 0xRRGGBB: a colour's, a team's (the multiplayer globals') */
 unsigned long h2_emblem_color_rgb(short index);
+unsigned long h2_emblem_team_rgb(short team);
 
 /* a profile's emblem (Halo 2's new profile's, h2_emblem_default, if it has
 none), saved */
@@ -87,11 +88,11 @@ boolean h2_emblem_player(long player_index, struct h2_emblem *emblem);
 /* the machine's and controller's, as a lobby's rows have them; FALSE: none */
 boolean h2_emblem_network_player(struct network_player const *player, struct h2_emblem *emblem);
 
-/* the emblem's texture (a team, NONE none: in a team game Halo 2's primary
-is the team's colour and its secondary the player's primary, function_7f790,
-src/unknown_07f720.cpp). NULL while it is not made (at most a few are made a
-frame) or there is no file. Good for this frame */
-struct bitmap_data *h2_emblem_bitmap(struct h2_emblem const *emblem, short team, short kind);
+/* the emblem's texture, in the appearance's own four colours (Halo 2's menus
+and HUD: function_7f790 with no team, function_1392f8, src/unknown_139296.cpp).
+NULL while it is not made (at most a few are made a frame) or there is no
+file. Good for this frame */
+struct bitmap_data *h2_emblem_bitmap(struct h2_emblem const *emblem, short kind);
 /* (the renderer) the armour's emblem of the object drawn; NULL none */
 struct bitmap_data *h2_emblem_object_bitmap(long object_index);
 /* (the renderer) a chicago shader's first map is the emblem stand-in */
