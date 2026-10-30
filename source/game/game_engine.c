@@ -8713,13 +8713,14 @@ void game_engine_postspawn_player_update(
 		long starting_plasma_grenade_count = 0;
 
 #ifdef HALO_LINUX
-		/* port: a Halo 2 level's: the multiplayer globals' default counts
-		(Halo 2's none), then the map's starting equipment's flags
+		/* port: a Halo 2 level's: its limit of frags (2; 1 of 9 or more
+		players) and no plasma, then the map's starting equipment's flags
 		(port/linux/game/h2_rules.c) */
 		{
-			extern boolean h2_rules_starting_grenades(long *fragmentation, long *plasma);
+			extern boolean h2_rules_starting_grenades(boolean nine_or_more_players, long *fragmentation, long *plasma);
 
-			h2_rules_starting_grenades(&starting_fragmentation_grenade_count, &starting_plasma_grenade_count);
+			h2_rules_starting_grenades(
+				TEST_FLAG(game_engine_globals.flags, _game_engine_9_or_more_players_bit), &starting_fragmentation_grenade_count, &starting_plasma_grenade_count);
 		}
 #endif
 		if (!TEST_FLAG(global_variant.universal_variant.flags, _game_variant_generic_starting_equipment_bit))
@@ -8784,6 +8785,17 @@ void game_engine_postspawn_player_update(
 			unit->unit.grenade_counts[
 				_unit_grenade_covenant_plasma] =
 				(char)starting_plasma_grenade_count;
+#ifdef HALO_LINUX
+			{
+				extern boolean h2_rules_level(void);
+				extern char *getenv(char const *name);
+
+				if (getenv("HALO_H2_SPAWN_LOG") && h2_rules_level())
+					platform_log("h2 rules: player %ld spawned with %ld frag %ld plasma grenades",
+						(long)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index), starting_fragmentation_grenade_count,
+						starting_plasma_grenade_count);
+			}
+#endif
 		}
 	}
 

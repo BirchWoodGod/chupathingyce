@@ -38,9 +38,10 @@ telefrag); FALSE when not a Halo 2 level's game (this engine's) */
 boolean h2_rules_update_teleporters(void);
 
 /* (game_engine.c game_engine_postspawn_player_update) the grenades a
-player starts with, before the starting equipment's flags: the
-multiplayer globals' defaults; FALSE when not a Halo 2 level */
-boolean h2_rules_starting_grenades(long *fragmentation, long *plasma);
+player starts with, before the starting equipment's flags: Halo 2's
+limit (2 frags, 1 in a game of 9 or more players) and no plasma; FALSE
+when not a Halo 2 level */
+boolean h2_rules_starting_grenades(boolean nine_or_more_players, long *fragmentation, long *plasma);
 
 /* (game_engine.c game_engine_vehicle_placement_allowed) whether a Halo 2
 level's vehicle placement is placed in the running game type */
