@@ -107,6 +107,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "mod_manager.h"
 #include "custom_edition_maps.h"
 #include "h2_level.h"
+#include "h2_menu.h"
 #include "map_checks.h"
 #include "../src/port_config.h"
 #include "../src/pc_text_entry.h"
@@ -451,6 +452,11 @@ enum
 	_function_online_host_edit,
 	/* (Menu style Online: CUSTOMIZATION's colour grid) */
 	_function_online_custom_grid,
+	/* (Project Ark's game hub, menus/online/hub.xml: the games' rows and
+	THE COLLECTION) */
+	_function_hub_halo1,
+	_function_hub_halo2,
+	_function_hub_collection,
 };
 
 /* in port_game_data_input_names' order */
@@ -526,6 +532,8 @@ enum
 	/* (Menu style Online: HOST SETTINGS' rows) */
 	_input_online_host,
 	_input_h3_content_notice,
+	/* (the game hub's list: its rows shown, the card at the right) */
+	_input_hub,
 };
 
 /* what a line of typing is for */
@@ -5881,8 +5889,168 @@ static void online_main_update(struct widget_instance *widget)
 #endif
 }
 
+/* ---- Project Ark's game hub (menus/online/hub.xml): the first screen,
+over this engine's main menu, where the game is picked. HALO: COMBAT
+EVOLVED closes it (this engine's main menu under it, whatever Menu style
+is); HALO 2 asks for Halo 2's own main menu (h2_menu.c), whose B wants the
+hub again; THE COLLECTION opens the shared multiplayer lobby (its SELECT
+MAP lists both games' maps). The rows under them are what every game
+shares. The hub opens at start (not with the dev switch HALO_H2_MENU=1,
+which asks for Halo 2's menu as before; not with Start in: Last game,
+HALO_HUB_START=last, which opens the last game's menu straight away), when
+Halo 2's menu is left by B, and from the Online main menu's SWITCH GAME.
+The last game picked is kept (HALO_HUB_LAST, the settings panel's Last
+game) and the hub opens on its row. A game's row shows only when its files
+are there (HALO_HUB_SHOW_HALO3=1: HALO 3's row shown for a look, as it
+will be). */
+static struct
+{
+	boolean start_done;         /* (the start's choice made this run) */
+	boolean pending;            /* (to open over the main menu at the frame's update) */
+	boolean shown;              /* (opened this run: the title screen stands down) */
+	boolean focus_pending;      /* (just opened: the focus to the last game's row) */
+	short said;                 /* (the row said: the tests read it) */
+} hub;
+
+static char const hub_screen_name[] = "pc\\online\\hub\\screen";
+
+/* the hub's rows, in the list's order; the first four have a badge (the
+card's heading, a frame each), the rest a plain heading */
+static char const *const hub_rows[] =
+{
+	"halo1", "halo2", "collection", "halo3", "friends", "fileshare", "mods", "customization"
+};
+/* (each game row's badge: the bitmap's frame) */
+static short const hub_badges[] = { 0, 1, 3, 2 };
+#define HUB_GAME_ROWS 4
+
+static boolean hub_row_shown(short index)
+{
+	char const *show_halo3 = getenv("HALO_HUB_SHOW_HALO3");
+
+	if (index == 1)
+		return h2_menu_available();
+	if (index == 3)
+		return show_halo3 && atoi(show_halo3);
+	return TRUE;
+}
+
+/* (port hub: the hub's list) the rows shown, the focus on the last game's
+row as it opens, the card at the right the focused row's */
+static void hub_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list), *child, *found, *focus = NULL;
+	short index, focused = NONE;
+	char const *last = setting_get("HALO_HUB_LAST", "halo1");
+
+	for (index = 0; index < (short)NUMBEROF(hub_rows); index++)
+	{
+		boolean shown = hub_row_shown(index);
+
+		if ((child = named(list, hub_rows[index])) == NULL)
+			continue;
+		widget_instance_set_visibility_recursive(child, shown);
+		child->disabled = !shown;
+		if (child == list->focused_child)
+			focused = index;
+		if (hub.focus_pending && shown && !strcmp(hub_rows[index], last))
+			focus = child;
+	}
+	if (hub.focus_pending)
+	{
+		hub.focus_pending = FALSE;
+		if (focus && focus != list->focused_child)
+		{
+			ui_widget_port_give_focus(list, focus);
+			focused = (short)(focus == named(list, "halo2") ? 1 : 0);
+		}
+	}
+	if (focused == NONE)
+		focused = 0;
+	/* (the card: the game's badge, or the shared row's heading) */
+	if ((found = named(screen, "badge")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, focused < HUB_GAME_ROWS);
+		found->animation.current_frame_index = hub_badges[MIN(focused, HUB_GAME_ROWS - 1)];
+	}
+	if ((found = named(screen, "heading")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, focused >= HUB_GAME_ROWS);
+		string_show(found, focused);
+	}
+	string_show(named(screen, "text"), focused);
+	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 : focused == 0 ? 2 : 0);
+	if (focused != hub.said)
+	{
+		hub.said = focused;
+		platform_log("menus: hub: row %s", hub_rows[focused]);
+	}
+}
+
+/* (each frame, with the main menu's others) the hub opened over the main
+menu: at start, back from Halo 2's menu, as asked */
+static void hub_menus_update(void)
+{
+	struct widget_instance *active = NULL;
+	long index;
+
+	for (index = 0; index < 4 && !active; index++)
+		active = ui_widget_port_active_screen((short)index);
+	if (!active || !main_menu_is_active())
+		return;
+	if (h2_menu_hub_return_take())
+		hub.pending = TRUE;
+	if (!hub.start_done)
+	{
+		char const *start = setting_get("HALO_HUB_START", "hub");
+		char const *last = setting_get("HALO_HUB_LAST", "halo1");
+		char const *name = active->definition_tag_index != NONE ? tag_get_name(active->definition_tag_index) : "";
+
+		/* (once this engine's main menu is the screen up: not a message box
+		or the title) */
+		if (strcmp(name, "ui\\shell\\main_menu\\main_menu") && strcmp(name, "pc\\online\\main\\screen") &&
+			strcmp(name, "pc\\h3\\main\\screen"))
+			return;
+		hub.start_done = TRUE;
+		if (h2_menu_dev_switch())
+			platform_log("menus: hub: not at start (HALO_H2_MENU asks for Halo 2's menu)");
+		else if (!strcmp(start, "last"))
+		{
+			platform_log("menus: hub: not at start (Start in: Last game, %s)", last);
+			if (!strcmp(last, "halo2"))
+				h2_menu_hub_request();
+		}
+		else
+			hub.pending = TRUE;
+	}
+	if (hub.pending)
+	{
+		long tag = tag_loaded(UI_WIDGET_DEFINITION_TAG, hub_screen_name);
+
+		if (tag == NONE)
+		{
+			platform_log("menus: hub: no screen (menus/online/hub.xml not read): this engine's main menu");
+			hub.pending = FALSE;
+			return;
+		}
+		if (active->definition_tag_index == tag)
+		{
+			hub.pending = FALSE;
+			return;
+		}
+		platform_log("menus: hub: open over %s", tag_get_name(active->definition_tag_index));
+		ui_widget_load_by_name_or_tag(NULL, tag, NULL, active->local_player_index, active->definition_tag_index, NONE, NONE);
+		hub.pending = FALSE;
+		hub.shown = TRUE;
+		hub.focus_pending = TRUE;
+		hub.said = NONE;
+		online_menus.title_pending = FALSE;
+	}
+}
+
 static void online_menus_update(void)
 {
+	hub_menus_update();
 	if (online_menus.switch_to)
 	{
 		long target = tag_loaded(UI_WIDGET_DEFINITION_TAG, online_menus.switch_to);
@@ -5910,7 +6078,7 @@ static void online_menus_update(void)
 		online_menus.title_pending = FALSE;
 		for (index = 0; index < 4 && !active; index++)
 			active = ui_widget_port_active_screen((short)index);
-		if (title != NONE && active && halo_menu_style_online())
+		if (title != NONE && active && halo_menu_style_online() && !hub.shown)
 		{
 			platform_log("menus: online title screen");
 			ui_widget_load_by_name_or_tag(NULL, title, NULL, active->local_player_index, active->definition_tag_index,
@@ -20119,6 +20287,27 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: online EXIT: the game closes");
 		exit(EXIT_SUCCESS);
 		return TRUE;
+	/* (the game hub: HALO: COMBAT EVOLVED - the hub closes, back="true" -,
+	HALO 2 - Halo 2's own menu asked for -, THE COLLECTION - the shared
+	multiplayer lobby opens -; the game picked kept as the last) */
+	case _function_hub_halo1:
+		setting_set("HALO_HUB_LAST", "halo1");
+		h2_menu_hub_release();
+		platform_log("menus: hub: Halo CE: this engine's main menu");
+		return TRUE;
+	case _function_hub_halo2:
+		if (!h2_menu_available())
+		{
+			platform_log("menus: hub: Halo 2: its files are not there");
+			return TRUE;
+		}
+		setting_set("HALO_HUB_LAST", "halo2");
+		h2_menu_hub_request();
+		platform_log("menus: hub: Halo 2: its main menu");
+		return TRUE;
+	case _function_hub_collection:
+		platform_log("menus: hub: THE COLLECTION: the shared multiplayer lobby");
+		return TRUE;
 	case _function_coop_campaign:
 	case _function_unwired:
 	default:
@@ -20299,6 +20488,10 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_online_version:
 		online_main_update(widget);
+		break;
+	case _input_hub:
+		if (widget->type == _ui_widget_type_column_list)
+			hub_update(widget);
 		break;
 	case _input_online_custom:
 		if (widget->type == _ui_widget_type_column_list)

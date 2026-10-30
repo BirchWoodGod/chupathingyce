@@ -48,6 +48,7 @@ skin's words' height below the one before.
 #include "sound/sound_definitions.h"
 #include "sound/sound_manager.h"
 #include "cache/cache_files.h"
+#include "h2_cache.h"
 #include "scenario/scenario_definitions.h"
 #include "interface/player_ui.h"
 #include "saved games/player_profile.h"
@@ -143,6 +144,11 @@ static struct
 	char const *pause_fallback; /* (this engine's pause screen to open, between frames: Settings) */
 	boolean returning;          /* (a game started here: this menu again after it) */
 	boolean away;               /* (... and that game since begun) */
+	/* (Project Ark's game hub, menu_functions.c: HALO 2 picked there asks
+	for this menu as the dev switch does; its B then goes back to the hub) */
+	boolean hub;                /* (asked for by the hub, this run) */
+	boolean hub_now;            /* (... just now: the main menu's wait skipped) */
+	boolean hub_return;         /* (B on the main menu: the hub wanted again; taken by the hub) */
 } h2_menu = { NONE };
 
 /* (join by code: the virtual keyboard's - h2_menu_keyboard_update -) */
@@ -207,7 +213,74 @@ boolean h2_menu_wanted(void)
 
 		wanted = value && *value && strcmp(value, "0") != 0;
 	}
-	return wanted != 0;
+	return wanted != 0 || h2_menu.hub;
+}
+
+boolean h2_menu_dev_switch(void)
+{
+	char const *value = getenv("HALO_H2_MENU");
+
+	return value && *value && strcmp(value, "0") != 0;
+}
+
+/* (the hub) whether the player's files hold Halo 2's main menu: the maps
+folder's mainmenu.map and shared.map, Halo 2's (the Xbox's or MCC's cache
+header); looked at once, as the maps folder is set for the run */
+boolean h2_menu_available(void)
+{
+	static int available = -1;
+
+	if (available < 0)
+	{
+		char path[1024];
+		char const *directory = cache_files_map_directory();
+		boolean menu, shared;
+
+		snprintf(path, sizeof(path), "%smainmenu.map", directory);
+		menu = h2_cache_file_is_halo2(path);
+		snprintf(path, sizeof(path), "%sshared.map", directory);
+		shared = h2_cache_file_is_halo2(path);
+		available = menu && shared;
+		platform_log("h2 menu: Halo 2's main menu %s in %s (mainmenu.map %s, shared.map %s)",
+			available ? "found" : "not found", directory, menu ? "Halo 2's" : "none", shared ? "Halo 2's" : "none");
+	}
+	return available > 0;
+}
+
+void h2_menu_hub_request(void)
+{
+	if (!h2_menu_available())
+	{
+		platform_log("h2 menu: the hub asked for Halo 2's main menu, whose files are not there");
+		return;
+	}
+	h2_menu.hub = TRUE;
+	h2_menu.hub_now = TRUE;
+	h2_menu.hub_return = FALSE;
+	h2_menu.asked = FALSE;
+	h2_menu.returning = FALSE;
+	h2_menu.away = FALSE;
+	h2_menu.scenario_index = NONE;
+	platform_log("h2 menu: Halo 2's main menu asked for (the hub)");
+}
+
+void h2_menu_hub_release(void)
+{
+	if (h2_menu.hub)
+		platform_log("h2 menu: let go (the hub picked Halo CE)");
+	h2_menu.hub = FALSE;
+	h2_menu.hub_now = FALSE;
+	h2_menu.hub_return = FALSE;
+	h2_menu.returning = FALSE;
+	h2_menu.away = FALSE;
+}
+
+boolean h2_menu_hub_return_take(void)
+{
+	boolean result = h2_menu.hub_return;
+
+	h2_menu.hub_return = FALSE;
+	return result;
 }
 
 boolean h2_menu_scene(void)
@@ -2674,8 +2747,15 @@ static void h2_menu_update(unsigned long now)
 			h2_menu_pause_close("resumed");
 		else
 		{
-			platform_log("h2 menu: back: this engine's main menu");
+			/* (asked for by the hub: the hub again over this engine's
+			main menu, menu_functions.c; by the dev switch: that menu) */
+			platform_log("h2 menu: back: %s", h2_menu.hub ? "the game hub" : "this engine's main menu");
 			h2_menu.leaving = TRUE;
+			if (h2_menu.hub)
+			{
+				h2_menu.hub_return = TRUE;
+				h2_menu.hub = FALSE;
+			}
 			main_goto_main_menu();
 		}
 	}
@@ -3131,9 +3211,9 @@ void h2_menu_main_menu_update(void)
 		main_menu_since = system_milliseconds() | 1;
 	/* (and a scripted pad's run, HALO_TEST_PAD: once its start - the main
 	menu up a second, xinput_sdl.c - is met) */
-	if (system_milliseconds() - main_menu_since < 2500)
+	if (system_milliseconds() - main_menu_since < 2500 && !h2_menu.hub_now)
 		return;
-	if (getenv("HALO_TEST_PAD") && getenv("HALO_TEST_PAD")[0])
+	if (getenv("HALO_TEST_PAD") && getenv("HALO_TEST_PAD")[0] && !h2_menu.hub_now)
 	{
 		int test_input_main_menu_ready(void);
 
@@ -3141,7 +3221,8 @@ void h2_menu_main_menu_update(void)
 			return;
 	}
 	h2_menu.asked = TRUE;
-	platform_log("h2 menu: Halo 2's main menu asked for (HALO_H2_MENU)");
+	h2_menu.hub_now = FALSE;
+	platform_log("h2 menu: Halo 2's main menu asked for (%s)", h2_menu.hub ? "the hub" : "HALO_H2_MENU");
 	main_set_map_name("scenarios\\ui\\mainmenu\\mainmenu");
 }
 

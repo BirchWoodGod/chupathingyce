@@ -442,6 +442,7 @@ static char const *const port_function_names[] =
 	"port host multiplayer", "port host forge", "port host campaign", "port host next", "port host previous",
 	"port host edit",
 	"port online custom grid",
+	"port hub halo1", "port hub halo2", "port hub collection",
 };
 
 /* the port's game data functions (menu_functions.c), from
@@ -475,6 +476,7 @@ static char const *const port_game_data_input_names[] =
 	"port online version", "port online custom", "port online switch", "port online lobby",
 	"port host",
 	"port h3 content notice",
+	"port hub",
 };
 
 static struct

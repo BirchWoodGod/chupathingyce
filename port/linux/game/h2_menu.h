@@ -268,8 +268,22 @@ struct h2_menu_file
 /* whether the loaded level is Halo 2's main menu scene */
 boolean h2_menu_scene(void);
 
-/* whether the dev switch asks for it (HALO_H2_MENU=1) */
+/* whether the dev switch asks for it (HALO_H2_MENU=1), or the game hub did */
 boolean h2_menu_wanted(void);
+
+/* whether the dev switch alone does (HALO_H2_MENU=1: no hub, as before) */
+boolean h2_menu_dev_switch(void);
+
+/* (Project Ark's game hub, menu_functions.c) whether the player's files
+hold Halo 2's main menu (the maps folder's mainmenu.map and shared.map) */
+boolean h2_menu_available(void);
+
+/* (the hub) HALO 2 picked: this menu is asked for from this engine's main
+menu at once (h2_menu_main_menu_update); its B then wants the hub again
+(h2_menu_hub_return_take: TRUE once). HALO CE picked: let go */
+void h2_menu_hub_request(void);
+void h2_menu_hub_release(void);
+boolean h2_menu_hub_return_take(void);
 
 /* (hud.c) the menu drawn over the scene in place of the HUD when the level
 is Halo 2's main menu: TRUE then */

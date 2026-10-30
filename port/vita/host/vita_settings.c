@@ -625,6 +625,14 @@ static struct setting settings[] = {
 	{ "Menu style", "HALO_MENU_STYLE", 0, 4, { "classic", "halo3", "online", "original" }, { "Halo CE", "Halo 3", "ElDewrito", "Classic" },
 		"ElDewrito: Halo Online style. Halo 3: the ring. Halo CE: the original.", 1, PAGE_MENUS },
 #endif
+	/* (Project Ark's game hub, menus/online/hub.xml, menu_functions.c hub:
+	the first screen, where the game is picked - Halo CE's own menu or
+	Halo 2's -, or the last game's menu straight away; the game picked is
+	kept here as Last game, the row the hub opens on. Live) */
+	{ "Start in", "HALO_HUB_START", 0, 2, { "hub", "last" }, { "Game hub", "Last game" },
+		"Game hub: pick the game at start. Last game: its menu straight away", 0, PAGE_MENUS },
+	{ "Last game", "HALO_HUB_LAST", 0, 2, { "halo1", "halo2" }, { "Halo CE", "Halo 2" },
+		"The game the hub opens on, set as you pick one", 0, PAGE_MENUS },
 	/* (menu_functions.c h3_carnage_wanted, config.toml's menus.carnage_report:
 	a multiplayer game's end, Halo 3's CARNAGE REPORT or the game's own;
 	read when the scores come up: live. Shown with Menu style Halo 3 - Halo
