@@ -1596,6 +1596,11 @@ static struct
 	struct h2_hud_mp_event events[H2_HUD_MP_EVENTS];
 	/* (the teams' names, "Red Team" and "Blue Team": the pack's "red" and "blue") */
 	wchar_t team_names[2][32];
+	/* Halo 2's HUD globals' messages (hudg ui\hud\default: up time at 0x58,
+	fade time at 0x5C, seconds; the text's colour at 0x70, a, r, g, b): how
+	long a HUD message stands, then fades, and its colour; up_time 0 none read */
+	float up_time, fade_time;
+	float text_color[4];
 } h2_hud_mp;
 
 char const *cache_files_map_directory(void);
@@ -1707,34 +1712,63 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 	return h2_hud_mp.count > 0;
 }
 
-/* the level's events read once (the level's map, else shared.map) */
+/* the HUD globals' message times and colour read from a cache that has them */
+static boolean h2_hud_mp_read_globals(struct h2_cache *cache)
+{
+	long tag = h2_cache_tag_find(cache, 'hudg', "ui\\hud\\default");
+	struct h2_cache_tag hudg;
+	unsigned char const *p;
+	float values[6];
+	long k;
+
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &hudg) || !(p = h2_cache_at(cache, hudg.address + 0x58, 0x28)))
+		return FALSE;
+	for (k = 0; k < 2; k++)
+		memcpy(&values[k], p + 4 * k, 4);
+	for (k = 0; k < 4; k++)
+		memcpy(&values[2 + k], p + 0x18 + 4 * k, 4);
+	if (!(values[0] > 0.0f && values[0] < 60.0f && values[1] >= 0.0f && values[1] < 60.0f))
+		return FALSE;
+	h2_hud_mp.up_time = values[0];
+	h2_hud_mp.fade_time = values[1];
+	for (k = 0; k < 4; k++)
+		h2_hud_mp.text_color[k] = PIN(values[2 + k], 0.0f, 1.0f);
+	return TRUE;
+}
+
+/* the level's events and HUD globals read once (shared.map, else the level's map) */
 static void h2_hud_mp_load(void)
 {
 	char const *directory = cache_files_map_directory();
 	struct h2_cache *cache;
 	char why[160];
-	boolean read = FALSE;
+	boolean read = FALSE, globals = FALSE;
 	long k, with_text = 0, with_sound = 0;
+	short attempt;
 
 	h2_hud_load();
 	if (!h2_hud.loaded || !strcmp(h2_hud_mp.level, h2_hud.level))
 		return;
 	snprintf(h2_hud_mp.level, sizeof(h2_hud_mp.level), "%s", h2_hud.level);
 	h2_hud_mp.count = 0;
+	h2_hud_mp.up_time = h2_hud_mp.fade_time = 0.0f;
 	if (!directory)
 		return;
 	/* (a multiplayer map's globals are shared.map's, read there: its sounds'
 	references are that file's handles; a level's own otherwise) */
-	if ((cache = h2_cache_open(directory, "shared", why, sizeof(why))) != NULL)
+	for (attempt = 0; attempt < 2 && !(read && globals); attempt++)
 	{
-		read = h2_hud_mp_read(cache);
+		if ((cache = h2_cache_open(directory, attempt == 0 ? "shared" : h2_hud.level, why, sizeof(why))) == NULL)
+			continue;
+		if (!read)
+			read = h2_hud_mp_read(cache);
+		if (!globals)
+			globals = h2_hud_mp_read_globals(cache);
 		h2_cache_close(cache);
 	}
-	if (!read && (cache = h2_cache_open(directory, h2_hud.level, why, sizeof(why))) != NULL)
-	{
-		read = h2_hud_mp_read(cache);
-		h2_cache_close(cache);
-	}
+	if (globals)
+		platform_log("h2 hud: %s: Halo 2's HUD messages stand %.1f s and fade %.1f s, colour %.2f %.2f %.2f at %.2f", h2_hud.level,
+			h2_hud_mp.up_time, h2_hud_mp.fade_time, h2_hud_mp.text_color[1], h2_hud_mp.text_color[2], h2_hud_mp.text_color[3], h2_hud_mp.text_color[0]);
 	for (k = 0; k < h2_hud_mp.count; k++)
 	{
 		with_text += h2_hud_mp.events[k].text[0] != 0;
@@ -1756,6 +1790,32 @@ static void h2_hud_mp_load(void)
 				event->sound[0] ? event->sound : "-");
 		}
 	}
+}
+
+/* (hud_messaging.c) a Halo 2 level's HUD messages' times - standing, then
+fading, seconds - and the text's colour (a, r, g, b), Halo 2's HUD globals'
+read from the player's map; FALSE: not a Halo 2 level, or none read (this
+engine's HUD globals') */
+int h2_hud_message_style(real *up_time, real *fade_time, real text_color[4])
+{
+	short k;
+
+	h2_hud_load();
+	if (!h2_hud.loaded)
+		return FALSE;
+	h2_hud_mp_load();
+	if (h2_hud_mp.up_time <= 0.0f)
+		return FALSE;
+	if (up_time)
+		*up_time = h2_hud_mp.up_time;
+	if (fade_time)
+		*fade_time = h2_hud_mp.fade_time;
+	if (text_color)
+	{
+		for (k = 0; k < 4; k++)
+			text_color[k] = h2_hud_mp.text_color[k];
+	}
+	return TRUE;
 }
 
 static void h2_hud_mp_append(wchar_t *out, long out_count, wchar_t const *text)

@@ -2211,18 +2211,35 @@ void hud_messaging_update(
 			long elapsed;
 			real_argb_color text_color;
 			rectangle2d message_bounds;
+			real up_time, fade_time;
 
 			if (!message->valid)
 				break;
 			now = game_time_get();
 			text_color = hud_msg_def->text_color;
+			/* port: a Halo 2 level's messages stand and fade Halo 2's HUD
+			globals' times, in its text colour (port/linux/game/h2_hud.c) */
+			{
+				extern int h2_hud_message_style(real *up_time, real *fade_time, real text_color[4]);
+				real h2_color[4];
+
+				up_time = hud_msg_def->up_time;
+				fade_time = hud_msg_def->fade_time;
+				if (h2_hud_message_style(&up_time, &fade_time, h2_color))
+				{
+					text_color.alpha = h2_color[0];
+					text_color.red = h2_color[1];
+					text_color.green = h2_color[2];
+					text_color.blue = h2_color[3];
+				}
+			}
 			elapsed = now - message->time;
-			if ((real)elapsed > hud_msg_def->up_time * TICKS_PER_SECOND)
+			if ((real)elapsed > up_time * TICKS_PER_SECOND)
 			{
 				real fade = PIN(
 					1.0f -
-						((real)elapsed - hud_msg_def->up_time * TICKS_PER_SECOND) /
-						(hud_msg_def->fade_time * TICKS_PER_SECOND),
+						((real)elapsed - up_time * TICKS_PER_SECOND) /
+						(fade_time * TICKS_PER_SECOND),
 					0.0f,
 					1.0f);
 
@@ -2314,7 +2331,7 @@ void hud_messaging_update(
 					message->text);
 			}
 			message->valid = (real)(now - message->time) <
-				(hud_msg_def->fade_time + hud_msg_def->up_time) * TICKS_PER_SECOND;
+				(fade_time + up_time) * TICKS_PER_SECOND;
 			if (!message->valid)
 				message->time = NONE;
 		}
