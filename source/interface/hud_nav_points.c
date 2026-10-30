@@ -802,7 +802,12 @@ void custom_render_nav_point(
 	/* port: a Halo 2 campaign level's nav point is its HUD's waypoint
 	arrow, drawn by h2_hud.c (nav_index its HUD globals' arrow's, not this
 	engine's; a multiplayer game's are this engine's, as before) */
-	halo2 = !game_engine_running() && h2_hud_waypoint_count() > 0;
+	{
+		extern long h2_hud_nav_emblem_player_get(void);
+
+		/* (a multiplayer game's: an ally's emblem alone, h2_hud_ally_nav_points) */
+		halo2 = (!game_engine_running() || h2_hud_nav_emblem_player_get() != NONE) && h2_hud_waypoint_count() > 0;
+	}
 	arrow = halo2 ? NULL : TAG_BLOCK_GET_ELEMENT(
 		&hud_globals->waypoint.arrows,
 		nav_index,

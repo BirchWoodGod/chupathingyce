@@ -1911,6 +1911,11 @@ long h2_hud_nav_point_tint_get(void)
 /* (h2_hud_ally_nav_points) the ally whose emblem the next nav point is */
 static long h2_hud_nav_emblem_player = NONE;
 
+long h2_hud_nav_emblem_player_get(void)
+{
+	return h2_hud_nav_emblem_player;
+}
+
 int h2_hud_nav_point_draw(short local_player_index, short nav_index, short screen_type, real x, real y, real theta,
 	real distance)
 {
@@ -2002,11 +2007,10 @@ void h2_hud_ally_nav_points(short local_player_index)
 	struct data_iterator iterator;
 	struct player_datum *player, *own;
 	real_point3d head;
-	short nav_index;
 
 	h2_hud_load();
 	if (!h2_hud.loaded || !game_engine_running() || !game_engine_has_teams() || player_index == NONE ||
-		(nav_index = h2_hud_waypoint_index("ally")) == NONE || !(own = player_try_and_get(player_index)))
+		!(own = player_try_and_get(player_index)))
 	{
 		return;
 	}
@@ -2027,8 +2031,14 @@ void h2_hud_ally_nav_points(short local_player_index)
 		}
 		unit_get_head_position(ally_unit, &position);
 		position.z += 0.2f;
+		{
+			static int said;
+
+			if (!said++)
+				platform_log("h2 hud: ally emblems drawn");
+		}
 		h2_hud_nav_emblem_player = iterator.datum_index;
-		custom_render_nav_point(local_player_index, &position, nav_index,
+		custom_render_nav_point(local_player_index, &position, 0,
 			hud_get_nav_point_render_type(local_player_index, &head, &position, NONE));
 		h2_hud_nav_emblem_player = NONE;
 	}
