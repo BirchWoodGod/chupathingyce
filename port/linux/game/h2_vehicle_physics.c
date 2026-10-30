@@ -158,8 +158,6 @@ struct h2vp_vehicle
 	real ground;
 	/* (the e-brake held, this tick) */
 	boolean e_brake;
-	/* (a tank's: the way its stick last drove it, 1 forward, -1 back) */
-	signed char gear_direction;
 	/* (a fighter's trick, f4800: its kind and its ticks since it began -
 	or since the last one did) */
 	unsigned char trick;
@@ -278,6 +276,46 @@ static struct h2vp_definition const *h2vp_definition_of(long definition_index)
 		h2vp.definitions[h2vp.definition_count++].physics = physics;
 	}
 	platform_log("h2 vehicle physics: %s: %s", tag_get_name(definition_index), physics ? "Halo 2's force model" : "the stand-in's");
+	/* (the audit's: its Halo 2 handling values as the level read them) */
+	if (physics)
+	{
+		long g;
+
+		platform_log("h2 vehicle physics: %s: type %d control %d specific %d, speed %.2f/%.2f wu/s accel %.2f/%.2f, slide %.2f/%.2f accel %.2f/%.2f, "
+			"turn %.1f/%.1f deg at %.1f deg/s, overdampen %.1f^%.2f, turn scale %.2f, engine %.2f rad/s momentum %.3f, %ld gears, "
+			"ground friction %.2f moving %.2f depth %.3f damp %.2f slope %.2f..%.2f, gravity scale %.2f, mass %.1f, damping %.3f/%.3f, flags %lx/%lx",
+			tag_get_name(definition_index), (int)physics->type, (int)physics->control, (int)physics->specific_type, physics->speed[0], physics->speed[1],
+			physics->speed[2], physics->speed[3], physics->slide[0], physics->slide[1], physics->slide[2], physics->slide[3], physics->turn_angles[0],
+			physics->turn_angles[1], physics->turn_rate, physics->overdampen_cusp, physics->overdampen_exponent, physics->turn_scale,
+			physics->engine_maximum_angular_velocity, physics->engine_momentum, physics->gear_count, physics->ground_friction,
+			physics->ground_moving_friction, physics->ground_depth, physics->ground_damp, physics->slope[0], physics->slope[1], physics->gravity_scale,
+			physics->mass, physics->linear_damping, physics->angular_damping, physics->vehicle_flags, physics->physics_flags);
+		for (g = 0; g < physics->gear_count; g++)
+		{
+			struct h2vp_gear const *gear = &physics->gears[g];
+
+			platform_log("h2 vehicle physics: %s: gear %ld ratio %.3f up after %.2f s over %.2f, down after %.2f s under %.2f, loaded %.1f..%.1f peak %.2f^%.2f max %.1f 2x %.1f, cruising %.1f..%.1f peak %.2f^%.2f max %.1f 2x %.1f",
+				tag_get_name(definition_index), g, gear->ratio, gear->minimum_upshift_time, gear->upshift_scale, gear->minimum_downshift_time,
+				gear->downshift_scale, gear->loaded[0], gear->loaded[1], gear->loaded[2], gear->loaded[3], gear->loaded[4], gear->loaded[5],
+				gear->cruising[0], gear->cruising[1], gear->cruising[2], gear->cruising[3], gear->cruising[4], gear->cruising[5]);
+		}
+		for (g = 0; g < physics->friction_count; g++)
+		{
+			struct h2vp_friction_point const *f = &physics->friction[g];
+
+			platform_log("h2 vehicle physics: %s: friction point %ld at %.3f %.3f %.3f flags %lx fraction %.3f radius %.3f moving dv %.2f e-brake %.2f/%.2f dv %.2f",
+				tag_get_name(definition_index), g, f->position[0], f->position[1], f->position[2], f->flags, f->fraction, f->radius,
+				f->moving_velocity_difference, f->e_brake_friction, f->e_brake_moving_friction, f->e_brake_moving_velocity_difference);
+		}
+		for (g = 0; g < physics->antigrav_count; g++)
+		{
+			struct h2vp_antigrav_point const *a = &physics->antigrav[g];
+
+			platform_log("h2 vehicle physics: %s: anti-gravity point %ld at %.3f %.3f %.3f flags %lx strength %.2f height %.3f damp %.2f radius %.3f normal %.2f..%.2f error %.2f",
+				tag_get_name(definition_index), g, a->position[0], a->position[1], a->position[2], a->flags, a->strength, a->height, a->damp,
+				a->radius, a->normal_k0, a->normal_k1, a->error);
+		}
+	}
 	return physics;
 }
 
@@ -477,7 +515,10 @@ static boolean h2vp_braking(struct h2vp_vehicle const *s, boolean brake_control)
 	return s->brake_ticks && (s->brake_ticks * H2VP_DT < 0.5f || brake_control);
 }
 
-/* (f1740) the gear to shift to */
+/* (f1740) the gear to shift to: neutral coasting slowly; a wheeled vehicle's
+(type 1) reverse or first gear as the throttle's direction, up and down at
+its engine's shift points; a tank's (type 0) as it is - its control's,
+h2vp_tank_controls */
 static long h2vp_gear_choose(struct h2vp_vehicle *s, real throttle_input, boolean brake_control, long driver)
 {
 	struct h2vp_definition const *d = s->definition;
@@ -493,6 +534,9 @@ static long h2vp_gear_choose(struct h2vp_vehicle *s, real throttle_input, boolea
 		{
 			return H2VP_NO_GEAR;
 		}
+	}
+	else if (d->type != H2VP_VEHICLE_TYPE_JEEP)
+	{
 	}
 	else if (throttle < 0.0f)
 	{
@@ -1040,7 +1084,14 @@ static void h2vp_scout(struct h2vp_vehicle *s, struct vehicle_datum const *vehic
 the driver's facing, the camera's), the vehicle turning toward it - its
 turn the angle to it x the turn scale, at most 45 degrees, x the maximum
 turn (0x22C), slewed at its rates - and driving forward, or backward when
-it lies more than 110 degrees behind; the stick's push its throttle, signed */
+it lies more than 110 degrees behind an axis between the hull's forward and
+the facing (forward x (1 - forward . facing) + facing: with the camera
+turned 130 degrees from the hull the axis lies 37 degrees toward it, so
+the stick pushed that way still drives forward, turning; backward only
+from about 142 degrees), the gear the control's own, 1 forward or 0
+reverse, while the stick is pushed (the gear chooser shifts a wheeled
+vehicle's gears, f1740's "type 1", never a tank's); the stick's push its
+throttle, signed by the gear */
 static real h2vp_tank_controls(struct h2vp_vehicle *s, struct vehicle_datum const *vehicle, struct h2vp_step const *step)
 {
 	struct h2vp_definition const *d = s->definition;
@@ -1048,6 +1099,7 @@ static real h2vp_tank_controls(struct h2vp_vehicle *s, struct vehicle_datum cons
 	real forward_x = step->forward.i, forward_y = step->forward.j;
 	real stick_x = vehicle->unit.throttle.i, stick_y = vehicle->unit.throttle.j;
 	real input_x, input_y, angle, magnitude = (real)sqrt(stick_x * stick_x + stick_y * stick_y), steer, bound;
+	real blend_x, blend_y, k;
 	boolean reversing;
 
 	h2vp_normalize2d(&facing_x, &facing_y);
@@ -1055,18 +1107,25 @@ static real h2vp_tank_controls(struct h2vp_vehicle *s, struct vehicle_datum cons
 	/* (the stick in the world: forward along the facing, left to its left) */
 	input_x = facing_x * stick_x - facing_y * stick_y;
 	input_y = facing_y * stick_x + facing_x * stick_y;
+	/* (the reversing axis: the forward leaned toward the facing) */
+	k = 1.0f - (facing_x * forward_x + facing_y * forward_y);
+	blend_x = forward_x * k + facing_x;
+	blend_y = forward_y * k + facing_y;
+	if (h2vp_normalize2d(&blend_x, &blend_y) == 0.0f)
+	{
+		blend_x = forward_x;
+		blend_y = forward_y;
+	}
+	reversing = !((real)fabs(atan2(input_y * blend_x - blend_y * input_x, blend_x * input_x + blend_y * input_y)) < 1.9198622f);
 	angle = (real)atan2(input_y * forward_x - forward_y * input_x, forward_x * input_x + forward_y * input_y);
-	reversing = (real)fabs(angle) >= 1.9198622f;
-	if (magnitude > 0.0f)
-		s->gear_direction = reversing ? -1 : 1;
 	if (reversing)
 		angle += angle > 0.0f ? -H2VP_PI : H2VP_PI;
-	if (magnitude <= 0.0f)
-		angle = 0.0f;
+	if (magnitude > 0.0f)
+		s->gear = reversing ? 0 : 1;
 	steer = PIN(d->turn_scale * angle, -0.78539819f, 0.78539819f) * 1.2732395f;
 	bound = (steer < 0.0f ? d->slide[1] : d->slide[0]) * steer;
 	h2vp_approach(&s->turn, d->slide, bound);
-	return MIN(magnitude, 1.0f) * (s->gear_direction < 0 ? -1.0f : 1.0f);
+	return MIN(magnitude, 1.0f) * (s->gear == 0 ? -1.0f : 1.0f);
 }
 
 /* (f1380) the acceleration taking velocity to target in a tick, at most

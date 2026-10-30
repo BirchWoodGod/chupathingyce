@@ -65,6 +65,24 @@ long unattached_impulse_sound_new(
 long unspatialized_impulse_sound_new(
 	long definition_index,
 	real scale);
+/* port: at a gain too (port/linux/game/h2_sound.c) */
+long object_impulse_sound_new_gain(
+	long object_index,
+	long definition_index,
+	short node_index,
+	real_point3d const *position,
+	real_vector3d const *forward,
+	real scale,
+	real gain);
+long unattached_impulse_sound_new_gain(
+	long definition_index,
+	struct sound_location const *location,
+	real scale,
+	real gain);
+long unspatialized_impulse_sound_new_gain(
+	long definition_index,
+	real scale,
+	real gain);
 long unattached_looping_sound_start(
 	long definition_index,
 	long source_object_index,

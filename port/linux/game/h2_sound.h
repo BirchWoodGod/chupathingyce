@@ -163,11 +163,16 @@ enum
 	scripts start (sound_looping_start) and the clusters' background sound
 	palettes name */
 	H2_SOUND_MUSIC_TAGS = 96,
-	H2_SOUND_LOOP_TAGS = 32
+	H2_SOUND_LOOP_TAGS = 32,
+	/* the sound environments (empty: h2_sound.c gives them Halo 2's reverbs)
+	the structure BSPs' sound environment palettes name - this engine plays a
+	cluster's background sound only where its sound environment is one */
+	H2_SOUND_ENVIRONMENT_TAGS = 16
 };
 #define H2_SOUND_VESSEL_NAME "h2\\sound\\vessel %ld"
 #define H2_SOUND_MUSIC_NAME "h2\\sound\\music %ld"
 #define H2_SOUND_LOOP_NAME "h2\\sound\\loop %ld"
+#define H2_SOUND_ENVIRONMENT_NAME "h2\\sound\\environment %ld"
 
 /* TRUE if the table gives this stand-in sound (a tag name of the globals'
 pack's) Halo 2's sounds in place of its own (a plain row: not the pool's);

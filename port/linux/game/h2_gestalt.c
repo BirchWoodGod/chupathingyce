@@ -24,11 +24,13 @@ enum
 	GESTALT_CODEC_BLOCK = 0,
 	GESTALT_CODECS = 16,
 	GESTALT_PLAYBACK_BLOCK = 1,
+	GESTALT_SCALE_BLOCK = 2,
 	GESTALT_RANGE_BLOCK = 5,
 	GESTALT_PERMUTATION_BLOCK = 6,
 	GESTALT_CHUNK_BLOCK = 12,
 
 	PLAYBACK_BYTES = 56,
+	SCALE_BYTES = 20,
 	RANGE_BYTES = 12,
 	PERMUTATION_BYTES = 16,
 	LANGUAGE_RECORD_BYTES = 8,
@@ -259,6 +261,7 @@ boolean h2_gestalt_sound(
 	sound->playback_index = le16s(p + 6);
 	sound->first_range = le16s(p + 8);
 	sound->range_count = (signed char)p[10];
+	sound->scale_index = (signed char)p[11];
 	sound->maximum_play_ms = (long)le32(p + 16);
 	return TRUE;
 }
@@ -286,6 +289,31 @@ boolean h2_gestalt_playback(
 #undef FLOAT_AT
 	playback->pitch_lower_cents = le16s(p + 24);
 	playback->pitch_upper_cents = le16s(p + 26);
+	return TRUE;
+}
+
+boolean h2_gestalt_scale(
+	struct h2_gestalt const *gestalt,
+	long index,
+	struct h2_snd_scale *scale)
+{
+	unsigned char const *p = element(gestalt, GESTALT_SCALE_BLOCK, index, SCALE_BYTES);
+	union
+	{
+		unsigned long bits;
+		float value;
+	} u;
+
+	if (!p)
+		return FALSE;
+#define FLOAT_AT(offset) (u.bits = le32(p + (offset)), u.value)
+	scale->gain_lower_db = FLOAT_AT(0);
+	scale->gain_upper_db = FLOAT_AT(4);
+	scale->skip_lower = FLOAT_AT(12);
+	scale->skip_upper = FLOAT_AT(16);
+#undef FLOAT_AT
+	scale->pitch_lower_cents = le16s(p + 8);
+	scale->pitch_upper_cents = le16s(p + 10);
 	return TRUE;
 }
 

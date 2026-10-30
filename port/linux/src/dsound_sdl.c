@@ -285,6 +285,9 @@ static float dot3(const float *a, const float *b)
 	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+/* (port/linux/game/h2_sound.c) a Halo 2 level's distance law, below */
+int dsound_sdl_falloff_halo2 = 0;
+
 static void spatialize(const struct sdl_stream *stream, float *left, float *right)
 {
 	float offset[3], right_axis[3], distance, attenuation, pan, side, ahead;
@@ -313,14 +316,30 @@ static void spatialize(const struct sdl_stream *stream, float *left, float *righ
 	here put every 3D sound 3 times as far away, up to 10 dB quieter */
 	distance = sqrtf(dot3(offset, offset));
 
-	/* DirectSound's inverse distance law, held beyond the maximum distance */
+	/* DirectSound's inverse distance law, held beyond the maximum distance;
+	or, on a Halo 2 level (dsound_sdl_falloff_halo2: port/linux/game/
+	h2_sound.c), Halo 2's: the inverse distance times a fall from 1 at the
+	minimum distance to nothing at the maximum (its sound_get_distance_gain,
+	halo2-upstream-work src/unknown_124f90.cpp: minimum / max(minimum,
+	distance) times function_12aff0(maximum, minimum, distance)) */
 	attenuation = 1.0f;
 	if (distance > stream->minimum_distance && stream->minimum_distance > 0.0f)
 	{
-		float clamped = distance < stream->maximum_distance ? distance : stream->maximum_distance;
+		if (dsound_sdl_falloff_halo2 && stream->maximum_distance > stream->minimum_distance && stream->maximum_distance < 1.0e9f)
+		{
+			float fall = (stream->maximum_distance - distance) / (stream->maximum_distance - stream->minimum_distance);
 
-		attenuation = stream->minimum_distance /
-			(stream->minimum_distance + listener.rolloff_factor * (clamped - stream->minimum_distance));
+			if (fall < 0.0f)
+				fall = 0.0f;
+			attenuation = stream->minimum_distance / distance * fall;
+		}
+		else
+		{
+			float clamped = distance < stream->maximum_distance ? distance : stream->maximum_distance;
+
+			attenuation = stream->minimum_distance /
+				(stream->minimum_distance + listener.rolloff_factor * (clamped - stream->minimum_distance));
+		}
 	}
 
 	/* equal power pan; close sources and sources straight ahead or behind

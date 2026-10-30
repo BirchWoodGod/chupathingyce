@@ -351,7 +351,7 @@ void game_engine_play_multiplayer_sound(
 {
 #ifdef HALO_LINUX
 	/* port: a Halo 2 level's kills and sprees are said by its own announcer
-	(game_engine_h2_kill_announcements), not by the stock count of them */
+	(port/linux/game/h2_hud.c's events), not by the stock count of them */
 	if (multiplayer_sounds_level_is_halo2())
 	{
 		switch (sound_index)
@@ -422,53 +422,9 @@ void game_engine_play_h2_announcement(
 	return;
 }
 
-/* port: Halo 2's kill and spree lines (the multiplayer globals' flavor events:
-double kill, triple kill, killtacular, kill frenzy, killtrocity, killimanjaro
-for 2 to 7 kills inside the 4 seconds the statistics give a multiple kill, and
-killing spree, running riot, in the zone, untouchable, un-frikin-believable
-for 5, 10, 15, 20, 25 in a row) for the local player who made the kill. The
-"broke killing spree" events have no sound in the globals: nothing to say. */
-void game_engine_h2_kill_announcements(
-	long killing_player_index,
-	short multiple_kills,
-	short kills_in_a_row)
-{
-	static char const *const multiple_names[] =
-	{
-		"double_kill", "triple_kill", "killtacular", "kill_frenzy", "killtrocity", "killimanjaro",
-	};
-	static char const *const spree_names[] =
-	{
-		"killing_spree", "running_riot", "in_the_zone", "untouchable", "un_frikin_believable",
-	};
-	char name[128];
-	short local;
-	boolean mine = FALSE;
-
-	if (!multiplayer_sounds_level_is_halo2())
-		return;
-	for (local = 0; local < 4; local++)
-	{
-		if (local_player_get_player_index(local) == killing_player_index)
-			mine = TRUE;
-	}
-	if (!mine)
-		return;
-	if (multiple_kills >= 2)
-	{
-		long i = multiple_kills - 2 < (long)NUMBEROF(multiple_names) ? multiple_kills - 2 : (long)NUMBEROF(multiple_names) - 1;
-
-		snprintf(name, sizeof(name), "dialog\\multiplayer\\flavor\\%s", multiple_names[i]);
-		game_engine_play_h2_announcement(name);
-	}
-	if (kills_in_a_row >= 5 && kills_in_a_row <= 25 && kills_in_a_row % 5 == 0)
-	{
-		snprintf(name, sizeof(name), "dialog\\multiplayer\\flavor\\%s", spree_names[kills_in_a_row / 5 - 1]);
-		game_engine_play_h2_announcement(name);
-	}
-
-	return;
-}
+/* (Halo 2's kill and spree lines - its multiplayer globals' flavor events,
+one a kill - are told by port/linux/game/h2_hud.c's h2_hud_player_killed,
+with their text, from the player's own map) */
 #endif
 
 void game_engine_intialize_queued_sounds(

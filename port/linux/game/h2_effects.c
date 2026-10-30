@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 34,   /* (34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 35,   /* (35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -398,12 +398,15 @@ struct h2fx_emitter
 	boolean distortion;         /* (a distortion particle: the screen behind it offset, shader flag 13 - the desktop's) */
 	float distortion_scale;     /* (its Halo 2 distortion_scale parameter) */
 	long death_h2, collision_h2;    /* (Halo 2's prt3 death and collision effects - effe alone -, NONE) */
+	long child;                 /* (its attached particle system's emitter, h2fx.emitters' - made with no event of its own: a tag alone, emitted by particles.c from each particle; NONE) */
+	float child_rate;           /* (a child: Halo 2's rate, particles a tick) */
 	long death_target, collision_target;    /* (h2fx_particle_effects: their targets' (named) indices, NONE) */
 	/* the effect's entry */
 	short location;
 	short camera_mode;
 	short environment, disposition;
 	boolean attached;
+	short shape;                /* Halo 2's emission shape (0 sprayer, 1 disc, 2 globe, 3 implode, 4 tube, 5 halo, 6 impact contour, 7 impact area, 8 debris, 9 line, 10 custom points): effects.c places the particle by it */
 	short count[2];
 	short repeat;               /* entries written of it (its count each) */
 	short distribution;
@@ -480,6 +483,7 @@ static struct
 	long mesh_count;                /* (h2_effects_write) the particle models' meshes written */
 	long mesh_tags[64];
 	unsigned long mesh_roots[64];
+	long child_count, left_out_children;   /* (attached particle systems made; the systems and emitters past the first) */
 	long contrail_count, contrail_capacity;
 	long left_out_boost;
 	struct h2fx_contrail *contrails;
@@ -1314,6 +1318,9 @@ H2_ALIGN static boolean h2fx_name_listed(char const *name, char const *list)
 
 /* an emitter of a particle system made (h2fx.emitters'): FALSE if it is
 not drawn here */
+/* (an attached particle system's emitter being made: one deep) */
+static int h2fx_child_depth;
+
 H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effect *e, short effect_index, short event_index,
 	unsigned long system, unsigned long emitter, float event_duration, boolean looping)
 {
@@ -1339,6 +1346,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	m->prt3 = prt3;
 	m->mesh = NONE;
 	m->death_h2 = m->collision_h2 = m->death_target = m->collision_target = NONE;
+	m->child = NONE;
 	snprintf(m->name, sizeof(m->name), "%s", tag_short_name(h2_cache_tag_name(cache, prt3)));
 	/* (HALO_H2_SKIP_EMITTERS=name[,name...]: particles so named left out;
 	HALO_H2_ONLY_EMITTERS=name[,name...]: those alone - tests) */
@@ -1444,6 +1452,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		memset(&frame, 0, sizeof(frame));
 	}
 	shape = h2fx_read_short(cache, emitter + 0x78);
+	m->shape = shape >= 0 && shape <= 10 ? shape : 0;
 
 	/* its life */
 	h2fx_bounds(&life, 1.0f, m->life);
@@ -1479,6 +1488,10 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 			if (n[i] < 0.0f)
 				n[i] = 0.0f;
 		}
+		/* (a child - an attached system's, made over one tick: its rate a
+		tick kept whole, the fractions of it accumulating in particles.c) */
+		if (h2fx_child_depth)
+			m->child_rate = 0.5f * (n[0] + n[1]);
 		m->repeat = (short)(n[1] > H2FX_ENTRY_COUNT ? (long)(n[1] / H2FX_ENTRY_COUNT) + 1 : 1);
 		if (m->repeat > most)
 			m->repeat = (short)most;
@@ -1776,6 +1789,59 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 				m->style.color[i][0], m->style.color[i][1], m->style.color[i][2]);
 	}
 	h2fx.emitter_count++;
+	/* (its attached particle systems, 0x84 - the prt3's own emitters, as
+	an effect's: the rocket's fallout sparks trailing flint, debris'
+	smoke -: the first system's first emitter made a particle tag with no
+	entry in any event (event NONE), kept in this particle's tag for
+	particles.c to emit from each particle alive. One deep: a child's own
+	are not made. HALO_H2_NO_ATTACHED_SYSTEMS: none, as before) */
+	if (m->mesh == NONE && !h2fx_child_depth && !getenv("HALO_H2_NO_ATTACHED_SYSTEMS"))
+	{
+		long self = h2fx.emitter_count - 1, systems_count;
+		unsigned long systems;
+
+		if (h2_cache_block(cache, p.address + 0x84, H2FX_H2_SYSTEM_SIZE, &systems_count, &systems) && systems_count > 0)
+		{
+			long n, made = 0;
+
+			for (n = 0; n < systems_count && !made; n++)
+			{
+				unsigned long child_system = systems + H2FX_H2_SYSTEM_SIZE * (unsigned long)n, child_emitters;
+				long child_emitter_count, j;
+				unsigned long child_flags = h2_cache_read32(cache, child_system + 0x16) & 0xFFFF;
+
+				/* (one disabled for debugging, bit 3, or not rendered, bit
+				5, as Halo 2 leaves it: the rocket's fallout sparks' flint
+				is disabled in the MCC data - the multiplayer maps' only
+				attached system; Outskirts' flak bursts and the Wraith
+				mortar's spill have theirs on) */
+				if ((child_flags & ((1UL << 3) | (1UL << 5))) ||
+					!h2_cache_block(cache, child_system + 0x30, H2FX_H2_EMITTER_SIZE, &child_emitter_count, &child_emitters))
+				{
+					continue;
+				}
+				for (j = 0; j < child_emitter_count && !made; j++)
+				{
+					long child_index = h2fx.emitter_count;
+
+					h2fx_child_depth++;
+					if (h2fx_emitter_make(build, e, effect_index, NONE, child_system,
+						child_emitters + H2FX_H2_EMITTER_SIZE * (unsigned long)j, 1.0f / 30.0f, FALSE))
+					{
+						h2fx.emitters[self].child = child_index;
+						made = 1;
+					}
+					h2fx_child_depth--;
+					if (getenv("HALO_H2_DEBUG"))
+						fprintf(stderr, "h2 effects: %s: attached system %ld emitter %ld: %s\n", m->name, n, j, made ? "made" : "not made");
+				}
+				if (systems_count > 1 || child_emitter_count > 1)
+					h2fx.left_out_children += (systems_count - 1) + (child_emitter_count - 1);
+			}
+			if (made)
+				h2fx.child_count++;
+		}
+	}
 	return TRUE;
 }
 
@@ -3682,8 +3748,8 @@ H2_ALIGN static void h2_effects_gather(struct build *build)
 		for (i = first_bitmap; i < build->bitmap_count; i++)
 			bytes += (long)build->bitmaps[i].size;
 		platform_log("h2 effects: %ld effects, %ld particles, %ld sprite sheets (%ld images, %ld KB as stored) for %ld places; "
-			"%ld contrails; left out: %ld beams, %ld distortion particles, %ld emitters, %ld light volumes, %ld boost attachments, %ld particle models", h2fx.effect_count,
-			h2fx.emitter_count, h2fx.sheet_count, build->bitmap_count - first_bitmap, bytes / 1024, h2fx.target_count, h2fx.contrail_count,
+			"%ld contrails, %ld attached particle systems (%ld more left out); left out: %ld beams, %ld distortion particles, %ld emitters, %ld light volumes, %ld boost attachments, %ld particle models", h2fx.effect_count,
+			h2fx.emitter_count, h2fx.sheet_count, build->bitmap_count - first_bitmap, bytes / 1024, h2fx.target_count, h2fx.contrail_count, h2fx.child_count, h2fx.left_out_children,
 			h2fx.left_out_beams, h2fx.left_out_distortion, h2fx.left_out_emitters, h2fx.left_out_light_volumes, h2fx.left_out_boost,
 			h2fx.left_out_models);
 		platform_log("h2 effects: %ld lights, %ld lens flares, %ld light volumes, %ld effect decals, %ld effects' parts (lights, decals); "
@@ -3907,6 +3973,20 @@ H2_ALIGN static void h2fx_particle_write(struct region *r, unsigned long root, s
 	memset(p + PART_SHADER_RESERVED, 0, 28);
 	memset(p + PART_SHADER_RESERVED_AFTER, 0, 20);
 	h2_particle_style_write(p, &m->style);
+	if (m->child != NONE)
+	{
+		struct h2fx_emitter const *c = &h2fx.emitters[m->child];
+		struct h2_particle_child child;
+
+		child.definition_index = (long)tag_id(first + h2fx.target_count + m->child);
+		child.rate = c->child_rate;
+		child.velocity[0] = c->velocity[0];
+		child.velocity[1] = c->velocity[1];
+		child.cone = c->cone;
+		child.radius[0] = c->radius[0];
+		child.radius[1] = c->radius[1];
+		h2_particle_style_child_write(p, &child);
+	}
 	/* (a distortion particle's scale: its shader's reserved bytes after the
 	alpha samples - rasterizer_xbox_transparent_geometry.c reads it) */
 	if (m->distortion)
@@ -4161,6 +4241,12 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 			orientation: a screen-facing sprite turned any way) */
 			write32(o + 0x64, (m->attached ? 1UL : 0) | (m->orientation == 0 && m->spins ? 2UL : 0));
 			write16(o + 0x68, m->distribution);
+			/* (Halo 2's emission shape, for effects.c's placing of the
+			particle - a line along the direction, a disc or tube's disc
+			across it, a halo's ring -, marked as Halo 2's: no Halo CE
+			effect has the mark, and it places as before) */
+			write16(o + 0x6A, m->shape);
+			write32(o + 0x78, H2_EFFECT_SHAPE_MARK);
 			write16(o + 0x6C, m->count[0]);
 			write16(o + 0x6E, m->count[1]);
 			if (h2fx_scale_counts)

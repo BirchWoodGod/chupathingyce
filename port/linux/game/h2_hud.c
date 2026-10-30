@@ -40,9 +40,12 @@ the screen in four mirrored quarters, dim, red).
 #include "memory/data.h"
 #include "render/render_cameras_internal.h"
 #include "h2_projectiles.h"
+#include "h2_cache.h"
 #include "cutscene/cinematics.h"
+#include "interface/hud_messaging.h"
 
 #include <math.h>
+#include <wchar.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1499,6 +1502,518 @@ int h2_hud_event_text(int event, wchar_t const *cause, wchar_t const *effect, wc
 	}
 	out[length] = 0;
 	return TRUE;
+}
+
+/* ---------- Halo 2's multiplayer events */
+
+/* Halo 2's multiplayer events, as its multiplayer globals list them (mulg,
+the runtime block's general, flavor and game type event blocks): each an
+event of its kind told to an audience - the cause player, his team, the
+effect player, his team, or everyone - as a line of its display string
+(the players' names put in for #cause_player and #effect_player, the teams'
+for #cause_team and #effect_team) and the announcer's line. Read from the
+player's own map when a Halo 2 level's first event comes (MCC's shared.map:
+the runtime block at mulg 0x8, its event blocks at 0x98 on, 0xA8 bytes an
+event - event at 4, audience at 6, display string at 0xC, the English
+sound's reference at 0x44 (the sound flags at 0x40); the texts the globals' language pack,
+h2_cache_localized_string); nothing of Halo 2's is kept here. Halo 2's
+rules of the kill events: the decompilation's unknown_157450.cpp (the
+player's death: the kill event by its damage, then one flavor event - the
+chain's, else the streak's, else the broken spree's). */
+enum
+{
+	H2_HUD_EVENTS_GENERAL = 0,
+	H2_HUD_EVENTS_FLAVOR,
+	H2_HUD_EVENTS_SLAYER,
+	H2_HUD_EVENTS_CTF,
+	H2_HUD_EVENTS_ODDBALL,
+	H2_HUD_EVENTS_KING,
+	H2_HUD_EVENTS_JUGGERNAUT,
+	H2_HUD_EVENTS_TERRITORIES,
+	H2_HUD_EVENTS_ASSAULT,
+	H2_HUD_EVENTS_KINDS,
+
+	/* Halo 2's audiences */
+	H2_HUD_AUDIENCE_CAUSE_PLAYER = 0,
+	H2_HUD_AUDIENCE_CAUSE_TEAM,
+	H2_HUD_AUDIENCE_EFFECT_PLAYER,
+	H2_HUD_AUDIENCE_EFFECT_TEAM,
+	H2_HUD_AUDIENCE_ALL,
+
+	/* Halo 2's general events used here */
+	H2_HUD_GENERAL_KILL = 0,
+	H2_HUD_GENERAL_SUICIDE = 1,
+	H2_HUD_GENERAL_KILL_TEAMMATE = 2,
+	H2_HUD_GENERAL_KILLED_BY_UNKNOWN = 13,
+	H2_HUD_GENERAL_KILL_FALLING = 34,
+	H2_HUD_GENERAL_KILL_COLLISION = 35,
+	H2_HUD_GENERAL_KILL_MELEE = 36,
+	H2_HUD_GENERAL_KILL_STICKY = 41,
+	H2_HUD_GENERAL_KILL_SNIPER = 42,
+	H2_HUD_GENERAL_KILL_SNEAK_MELEE = 43,
+	/* its flavor events */
+	H2_HUD_FLAVOR_DOUBLE_KILL = 0,
+	H2_HUD_FLAVOR_TRIPLE_KILL = 1,
+	H2_HUD_FLAVOR_KILLTACULAR = 2,
+	H2_HUD_FLAVOR_KILLING_SPREE = 3,
+	H2_HUD_FLAVOR_RUNNING_RIOT = 4,
+	H2_HUD_FLAVOR_BROKE_SPREE = 6,
+	H2_HUD_FLAVOR_KILL_FRENZY = 7,
+	H2_HUD_FLAVOR_KILLTROCITY = 8,
+	H2_HUD_FLAVOR_KILLIMANJARO = 9,
+	H2_HUD_FLAVOR_15_IN_A_ROW = 10,
+	H2_HUD_FLAVOR_20_IN_A_ROW = 11,
+	H2_HUD_FLAVOR_25_IN_A_ROW = 12,
+
+	H2_HUD_MP_EVENTS = 192,
+	H2_HUD_MP_EVENT_TEXT = 96,
+	H2_HUD_MP_EVENT_SOUND = 96,
+	H2_HUD_MP_STRING_IDS = 256,
+
+	/* (damage.c's damage categories - Halo 2's jpt! category enum is this
+	engine's, h2_weapons.c) */
+	H2_HUD_DAMAGE_FALLING = 1,
+	H2_HUD_DAMAGE_SNIPER = 5,
+	H2_HUD_DAMAGE_MELEE = 6,
+	H2_HUD_DAMAGE_VEHICLE = 9,
+};
+
+static void h2_hud_wide_append(wchar_t *out, long out_count, wchar_t const *text);
+
+struct h2_hud_mp_event
+{
+	unsigned char kind, audience;
+	short event;
+	unsigned long string_id;                /* (its display string, while read) */
+	wchar_t text[H2_HUD_MP_EVENT_TEXT];     /* ("" none: a sound alone) */
+	char sound[H2_HUD_MP_EVENT_SOUND];      /* (the English sound's tag name; "" none) */
+};
+
+static struct
+{
+	char level[64];             /* (the level read for; "" none) */
+	long count;
+	struct h2_hud_mp_event events[H2_HUD_MP_EVENTS];
+	/* (the teams' names, "Red Team" and "Blue Team": the pack's "red" and "blue") */
+	wchar_t team_names[2][32];
+	/* Halo 2's HUD globals' messages (hudg ui\hud\default: up time at 0x58,
+	fade time at 0x5C, seconds; the text's colour at 0x70, a, r, g, b): how
+	long a HUD message stands, then fades, and its colour; up_time 0 none read */
+	float up_time, fade_time;
+	float text_color[4];
+} h2_hud_mp;
+
+char const *cache_files_map_directory(void);
+void game_engine_play_h2_announcement(char const *h2_name);
+
+/* a pack string's UTF-8 as the game's characters, without Halo 2's medal
+glyphs (its private-use characters, a font this engine has not) and the
+spaces before the words */
+static void h2_hud_mp_text(char const *words, wchar_t *out, long out_count)
+{
+	unsigned char const *in = (unsigned char const *)words;
+	long length = 0;
+
+	for (; *in && length < out_count - 1; in++)
+	{
+		unsigned long c = *in;
+
+		if (c >= 0xE0 && in[1] && in[2])
+			c = (c & 0x0F) << 12 | (in[1] & 0x3F) << 6 | (in[2] & 0x3F), in += 2;
+		else if (c >= 0xC0 && in[1])
+			c = (c & 0x1F) << 6 | (in[1] & 0x3F), in++;
+		if (c >= 0xE000 && c <= 0xF8FF)
+			continue;
+		if (c == ' ' && length == 0)
+			continue;
+		out[length++] = (wchar_t)c;
+	}
+	out[length] = 0;
+}
+
+/* the events read from a cache that has the multiplayer globals (FALSE: it
+has not) */
+static boolean h2_hud_mp_read(struct h2_cache *cache)
+{
+	static unsigned long const block_offsets[H2_HUD_EVENTS_KINDS] = { 0x98, 0xA0, 0xA8, 0xB0, 0xB8, 0xC8, 0xD8, 0xE0, 0xE8 };
+	long tag = h2_cache_tag_find(cache, 'mulg', "multiplayer\\multiplayer_globals");
+	struct h2_cache_tag mulg;
+	unsigned long runtime, elements;
+	long count, kind, k, index, left, misses;
+	unsigned long wanted[H2_HUD_MP_STRING_IDS];
+	long wanted_count = 0;
+
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &mulg) || mulg.group_tag != 'mulg' ||
+		!h2_cache_block(cache, mulg.address + 8, 0x540, &count, &runtime) || count < 1)
+	{
+		return FALSE;
+	}
+	h2_hud_mp.count = 0;
+	for (kind = 0; kind < H2_HUD_EVENTS_KINDS; kind++)
+	{
+		if (!h2_cache_block(cache, runtime + block_offsets[kind], 0xA8, &count, &elements))
+			continue;
+		for (k = 0; k < count && h2_hud_mp.count < H2_HUD_MP_EVENTS; k++)
+		{
+			unsigned char const *e = h2_cache_at(cache, elements + 0xA8 * (unsigned long)k, 0xA8);
+			struct h2_hud_mp_event *event = &h2_hud_mp.events[h2_hud_mp.count];
+			long sound;
+
+			if (!e)
+				break;
+			memset(event, 0, sizeof(*event));
+			event->kind = (unsigned char)kind;
+			event->event = (short)(e[4] | (e[5] << 8));
+			event->audience = e[6];
+			event->string_id = (unsigned long)e[0xC] | (unsigned long)e[0xD] << 8 | (unsigned long)e[0xE] << 16 | (unsigned long)e[0xF] << 24;
+			sound = h2_cache_reference(cache, elements + 0xA8 * (unsigned long)k + 0x44);
+			if (sound != NONE)
+			{
+				char const *name = h2_cache_tag_name(cache, sound);
+
+				snprintf(event->sound, sizeof(event->sound), "%s", !strncmp(name, "sound\\", 6) ? name + 6 : name);
+			}
+			if (event->string_id && event->string_id != 0xFFFFFFFFUL && wanted_count < H2_HUD_MP_STRING_IDS)
+				wanted[wanted_count++] = event->string_id;
+			h2_hud_mp.count++;
+		}
+	}
+	/* their texts (the pack's strings with their ids), and the teams' names */
+	h2_hud_mp.team_names[0][0] = h2_hud_mp.team_names[1][0] = 0;
+	left = wanted_count + 2;
+	for (index = 0, misses = 0; left > 0 && index < 8192 && misses < 64; index++)
+	{
+		unsigned long id = 0xFFFFFFFFUL;
+		char words[4 * H2_HUD_MP_EVENT_TEXT];
+		boolean ok = h2_cache_localized_string(cache, 0, index, &id, words, sizeof(words));
+
+		if (!ok)
+		{
+			/* (past the pack's end: no id read) */
+			if (id == 0xFFFFFFFFUL)
+				misses++;
+			continue;
+		}
+		misses = 0;
+		/* (the teams' names: the strings named red and blue) */
+		if (!strcmp(words, "Red Team") && !h2_hud_mp.team_names[0][0])
+			h2_hud_mp_text(words, h2_hud_mp.team_names[0], NUMBEROF(h2_hud_mp.team_names[0])), left--;
+		else if (!strcmp(words, "Blue Team") && !h2_hud_mp.team_names[1][0])
+			h2_hud_mp_text(words, h2_hud_mp.team_names[1], NUMBEROF(h2_hud_mp.team_names[1])), left--;
+		for (k = 0; k < h2_hud_mp.count; k++)
+		{
+			if (h2_hud_mp.events[k].string_id == id && !h2_hud_mp.events[k].text[0])
+			{
+				h2_hud_mp_text(words, h2_hud_mp.events[k].text, H2_HUD_MP_EVENT_TEXT);
+				left--;
+			}
+		}
+	}
+	return h2_hud_mp.count > 0;
+}
+
+/* the HUD globals' message times and colour read from a cache that has them */
+static boolean h2_hud_mp_read_globals(struct h2_cache *cache)
+{
+	long tag = h2_cache_tag_find(cache, 'hudg', "ui\\hud\\default");
+	struct h2_cache_tag hudg;
+	unsigned char const *p;
+	float values[6];
+	long k;
+
+	if (tag == NONE || !h2_cache_tag_get(cache, tag, &hudg) || !(p = h2_cache_at(cache, hudg.address + 0x58, 0x28)))
+		return FALSE;
+	for (k = 0; k < 2; k++)
+		memcpy(&values[k], p + 4 * k, 4);
+	for (k = 0; k < 4; k++)
+		memcpy(&values[2 + k], p + 0x18 + 4 * k, 4);
+	if (!(values[0] > 0.0f && values[0] < 60.0f && values[1] >= 0.0f && values[1] < 60.0f))
+		return FALSE;
+	h2_hud_mp.up_time = values[0];
+	h2_hud_mp.fade_time = values[1];
+	for (k = 0; k < 4; k++)
+		h2_hud_mp.text_color[k] = PIN(values[2 + k], 0.0f, 1.0f);
+	return TRUE;
+}
+
+/* the level's events and HUD globals read once (shared.map, else the level's map) */
+static void h2_hud_mp_load(void)
+{
+	char const *directory = cache_files_map_directory();
+	struct h2_cache *cache;
+	char why[160];
+	boolean read = FALSE, globals = FALSE;
+	long k, with_text = 0, with_sound = 0;
+	short attempt;
+
+	h2_hud_load();
+	if (!h2_hud.loaded || !strcmp(h2_hud_mp.level, h2_hud.level))
+		return;
+	snprintf(h2_hud_mp.level, sizeof(h2_hud_mp.level), "%s", h2_hud.level);
+	h2_hud_mp.count = 0;
+	h2_hud_mp.up_time = h2_hud_mp.fade_time = 0.0f;
+	if (!directory)
+		return;
+	/* (a multiplayer map's globals are shared.map's, read there: its sounds'
+	references are that file's handles; a level's own otherwise) */
+	for (attempt = 0; attempt < 2 && !(read && globals); attempt++)
+	{
+		if ((cache = h2_cache_open(directory, attempt == 0 ? "shared" : h2_hud.level, why, sizeof(why))) == NULL)
+			continue;
+		if (!read)
+			read = h2_hud_mp_read(cache);
+		if (!globals)
+			globals = h2_hud_mp_read_globals(cache);
+		h2_cache_close(cache);
+	}
+	if (globals)
+		platform_log("h2 hud: %s: Halo 2's HUD messages stand %.1f s and fade %.1f s, colour %.2f %.2f %.2f at %.2f", h2_hud.level,
+			h2_hud_mp.up_time, h2_hud_mp.fade_time, h2_hud_mp.text_color[1], h2_hud_mp.text_color[2], h2_hud_mp.text_color[3], h2_hud_mp.text_color[0]);
+	for (k = 0; k < h2_hud_mp.count; k++)
+	{
+		with_text += h2_hud_mp.events[k].text[0] != 0;
+		with_sound += h2_hud_mp.events[k].sound[0] != 0;
+	}
+	platform_log("h2 hud: %s: %ld multiplayer events read (%ld with text, %ld with a sound)", h2_hud.level, h2_hud_mp.count, with_text, with_sound);
+	if (getenv("HALO_H2_EVENT_LOG"))
+	{
+		for (k = 0; k < h2_hud_mp.count; k++)
+		{
+			struct h2_hud_mp_event const *event = &h2_hud_mp.events[k];
+			char text[H2_HUD_MP_EVENT_TEXT];
+			long i;
+
+			for (i = 0; i < H2_HUD_MP_EVENT_TEXT - 1 && event->text[i]; i++)
+				text[i] = event->text[i] < 0x80 ? (char)event->text[i] : '?';
+			text[i] = 0;
+			platform_log("h2 hud: event kind %d event %d audience %d: \"%s\" sound %s", event->kind, event->event, event->audience, text,
+				event->sound[0] ? event->sound : "-");
+		}
+	}
+}
+
+/* (hud_messaging.c) a Halo 2 level's HUD messages' times - standing, then
+fading, seconds - and the text's colour (a, r, g, b), Halo 2's HUD globals'
+read from the player's map; FALSE: not a Halo 2 level, or none read (this
+engine's HUD globals') */
+int h2_hud_message_style(real *up_time, real *fade_time, real text_color[4])
+{
+	short k;
+
+	h2_hud_load();
+	if (!h2_hud.loaded)
+		return FALSE;
+	h2_hud_mp_load();
+	if (h2_hud_mp.up_time <= 0.0f)
+		return FALSE;
+	if (up_time)
+		*up_time = h2_hud_mp.up_time;
+	if (fade_time)
+		*fade_time = h2_hud_mp.fade_time;
+	if (text_color)
+	{
+		for (k = 0; k < 4; k++)
+			text_color[k] = h2_hud_mp.text_color[k];
+	}
+	return TRUE;
+}
+
+static void h2_hud_mp_append(wchar_t *out, long out_count, wchar_t const *text)
+{
+	h2_hud_wide_append(out, out_count, text);
+}
+
+/* an event's line with its names put in */
+static void h2_hud_mp_line(struct h2_hud_mp_event const *event, long cause_player_index, long effect_player_index, wchar_t *out, long out_count)
+{
+	wchar_t const *text = event->text;
+	struct player_datum *cause = cause_player_index != NONE ? player_try_and_get(cause_player_index) : NULL;
+	struct player_datum *effect = effect_player_index != NONE ? player_try_and_get(effect_player_index) : NULL;
+	long length = 0;
+
+	out[0] = 0;
+	while (*text && length < out_count - 1)
+	{
+		wchar_t const *name = NULL;
+		long skip = 0;
+
+		if (!wcsncmp(text, L"#cause_player", 13))
+			name = cause ? cause->name : L"", skip = 13;
+		else if (!wcsncmp(text, L"#effect_player", 14))
+			name = effect ? effect->name : L"", skip = 14;
+		else if (!wcsncmp(text, L"#cause_team", 11))
+			name = cause && cause->team_index >= 0 && cause->team_index < 2 ? h2_hud_mp.team_names[cause->team_index] : L"", skip = 11;
+		else if (!wcsncmp(text, L"#effect_team", 12))
+			name = effect && effect->team_index >= 0 && effect->team_index < 2 ? h2_hud_mp.team_names[effect->team_index] : L"", skip = 12;
+		if (name)
+		{
+			out[length] = 0;
+			h2_hud_mp_append(out, out_count, name);
+			length = (long)wcslen(out);
+			text += skip;
+		}
+		else
+			out[length++] = *text++;
+	}
+	out[length] = 0;
+}
+
+/* (game_engine.c) a Halo 2 multiplayer event (kind H2_HUD_EVENTS_..., the
+block's event number) told as Halo 2 tells it: each local player the line
+of the most particular audience he is in - his own as the cause or effect
+player, else his team's (a team game's, not as the player it names), else
+everyone's -, and the announcer's line of the audience's event once if a
+local player is in it. cause/effect NONE where the event has none. */
+void h2_hud_mp_event(int kind, int event, long cause_player_index, long effect_player_index)
+{
+	short local;
+	char const *sound = NULL;
+	boolean teams = game_engine_has_teams();
+	struct player_datum *cause = cause_player_index != NONE ? player_try_and_get(cause_player_index) : NULL;
+	struct player_datum *effect = effect_player_index != NONE ? player_try_and_get(effect_player_index) : NULL;
+
+	h2_hud_mp_load();
+	if (!h2_hud_mp.count)
+		return;
+	for (local = 0; local < 4; local++)
+	{
+		long player_index = local_player_get_player_index(local);
+		struct player_datum *player = player_index != NONE ? player_try_and_get(player_index) : NULL;
+		unsigned char audiences[5];
+		long audience_count = 0, a, k;
+		struct h2_hud_mp_event const *found = NULL;
+
+		if (!player)
+			continue;
+		if (cause && player_index == cause_player_index)
+			audiences[audience_count++] = H2_HUD_AUDIENCE_CAUSE_PLAYER;
+		if (effect && player_index == effect_player_index)
+			audiences[audience_count++] = H2_HUD_AUDIENCE_EFFECT_PLAYER;
+		if (teams && cause && player_index != cause_player_index && player_index != effect_player_index && player->team_index == cause->team_index)
+			audiences[audience_count++] = H2_HUD_AUDIENCE_CAUSE_TEAM;
+		if (teams && effect && player_index != cause_player_index && player_index != effect_player_index && player->team_index == effect->team_index)
+			audiences[audience_count++] = H2_HUD_AUDIENCE_EFFECT_TEAM;
+		audiences[audience_count++] = H2_HUD_AUDIENCE_ALL;
+		for (a = 0; a < audience_count && !found; a++)
+		{
+			for (k = 0; k < h2_hud_mp.count && !found; k++)
+			{
+				struct h2_hud_mp_event const *e = &h2_hud_mp.events[k];
+
+				if (e->kind == kind && e->event == event && e->audience == audiences[a])
+					found = e;
+			}
+		}
+		if (!found)
+			continue;
+		if (found->text[0])
+		{
+			wchar_t line[256];
+
+			h2_hud_mp_line(found, cause_player_index, effect_player_index, line, NUMBEROF(line));
+			if (line[0])
+				hud_print_message(local, line);
+			if (getenv("HALO_H2_EVENT_LOG"))
+			{
+				char text[256];
+				long i;
+
+				for (i = 0; i < 255 && line[i]; i++)
+					text[i] = line[i] < 0x80 ? (char)line[i] : '?';
+				text[i] = 0;
+				platform_log("h2 hud: event kind %d event %d to local player %d (audience %d): \"%s\"%s%s", kind, event, (int)local,
+					(int)found->audience, text, found->sound[0] ? " sound " : "", found->sound[0] ? found->sound : "");
+			}
+		}
+		if (found->sound[0] && !sound)
+			sound = found->sound;
+	}
+	if (sound)
+	{
+		if (getenv("HALO_H2_EVENT_LOG"))
+		{
+			extern long h2_sound_vessel(char const *h2_name);
+
+			platform_log("h2 hud: event kind %d event %d: announcer %s (%s)", kind, event, sound, h2_sound_vessel(sound) != NONE ? "in the level" : "NOT IN THE LEVEL");
+		}
+		game_engine_play_h2_announcement(sound);
+	}
+}
+
+/* (game_engine.c) a Halo 2 level's kill told as Halo 2 tells it: the kill
+event of its damage - a melee's, a vehicle's (a splatter), the sniper
+rifle's or beam rifle's, a fall's, no one's -, a suicide's or a teammate's;
+then one flavor event, the chain's (a double kill and up, within the
+statistics' window), else the streak's (5, 10, 15, 20, then every 5), else
+the dead player's broken spree (5 and up): unknown_157450.cpp. The dead
+unit's last damage category tells the kill's kind (h2_weapons.c keeps Halo
+2's category in each damage effect, the sniper rifle's and beam rifle's
+damage the sniper's). */
+void h2_hud_player_killed(long killing_player_index, long killing_object_index, long dead_player_index, int friendly_fire,
+	short multiple_kills, short kills_in_a_row, short victim_kills_in_a_row)
+{
+	struct player_datum *dead = dead_player_index != NONE ? player_try_and_get(dead_player_index) : NULL;
+	struct unit_datum *dead_unit = dead && dead->unit_index != NONE ? unit_try_and_get(dead->unit_index) : NULL;
+	short category = dead_unit ? dead_unit->unit.last_damage_category : 0;
+	int event = H2_HUD_GENERAL_KILL, flavor = NONE;
+
+	(void)killing_object_index;
+	if (!dead)
+		return;
+	if (killing_player_index == NONE)
+	{
+		event = category == H2_HUD_DAMAGE_FALLING ? H2_HUD_GENERAL_KILL_FALLING : H2_HUD_GENERAL_KILLED_BY_UNKNOWN;
+		h2_hud_mp_event(H2_HUD_EVENTS_GENERAL, event, NONE, dead_player_index);
+		return;
+	}
+	if (killing_player_index == dead_player_index)
+	{
+		h2_hud_mp_event(H2_HUD_EVENTS_GENERAL, H2_HUD_GENERAL_SUICIDE, dead_player_index, dead_player_index);
+		return;
+	}
+	if (friendly_fire)
+	{
+		h2_hud_mp_event(H2_HUD_EVENTS_GENERAL, H2_HUD_GENERAL_KILL_TEAMMATE, killing_player_index, dead_player_index);
+		return;
+	}
+	switch (category)
+	{
+		case H2_HUD_DAMAGE_MELEE: event = H2_HUD_GENERAL_KILL_MELEE; break;
+		case H2_HUD_DAMAGE_VEHICLE: event = H2_HUD_GENERAL_KILL_COLLISION; break;
+		case H2_HUD_DAMAGE_SNIPER: event = H2_HUD_GENERAL_KILL_SNIPER; break;
+		default: break;
+	}
+	h2_hud_mp_event(H2_HUD_EVENTS_GENERAL, event, killing_player_index, dead_player_index);
+	if (multiple_kills >= 7)
+		flavor = H2_HUD_FLAVOR_KILLIMANJARO;
+	else if (multiple_kills == 6)
+		flavor = H2_HUD_FLAVOR_KILLTROCITY;
+	else if (multiple_kills == 5)
+		flavor = H2_HUD_FLAVOR_KILL_FRENZY;
+	else if (multiple_kills == 4)
+		flavor = H2_HUD_FLAVOR_KILLTACULAR;
+	else if (multiple_kills == 3)
+		flavor = H2_HUD_FLAVOR_TRIPLE_KILL;
+	else if (multiple_kills == 2)
+		flavor = H2_HUD_FLAVOR_DOUBLE_KILL;
+	else if (kills_in_a_row == 5)
+		flavor = H2_HUD_FLAVOR_KILLING_SPREE;
+	else if (kills_in_a_row == 10)
+		flavor = H2_HUD_FLAVOR_RUNNING_RIOT;
+	else if (kills_in_a_row == 15)
+		flavor = H2_HUD_FLAVOR_15_IN_A_ROW;
+	else if (kills_in_a_row == 20)
+		flavor = H2_HUD_FLAVOR_20_IN_A_ROW;
+	else if (kills_in_a_row > 20 && kills_in_a_row % 5 == 0)
+		flavor = H2_HUD_FLAVOR_25_IN_A_ROW;
+	else if (victim_kills_in_a_row >= 5)
+		flavor = H2_HUD_FLAVOR_BROKE_SPREE;
+	if (getenv("HALO_H2_EVENT_LOG"))
+		platform_log("h2 hud: kill by %08lx of %08lx: category %d -> event %d, chain %d streak %d victim's %d -> flavor %d",
+			(unsigned long)killing_player_index, (unsigned long)dead_player_index, (int)category, event, (int)multiple_kills,
+			(int)kills_in_a_row, (int)victim_kills_in_a_row, flavor);
+	if (flavor != NONE)
+		h2_hud_mp_event(H2_HUD_EVENTS_FLAVOR, flavor, killing_player_index, dead_player_index);
 }
 
 /* the words' entry of a weapon definition (NONE: not Halo 2's) */

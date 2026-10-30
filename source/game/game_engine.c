@@ -4387,6 +4387,7 @@ void game_engine_player_killed(
 	boolean same_player;
 	boolean valid_players;
 	long message = NONE;
+	boolean h2_level = FALSE;
 
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game_engine.c",
@@ -4452,7 +4453,26 @@ void game_engine_player_killed(
 	dead_player->respawn_timer = MAX(dead_player->respawn_timer, 90);
 	dead_player = player_get(dead_player_index);
 
-	if (!dead_player->quit_out_of_game)
+	/* port: a Halo 2 level's kill told as Halo 2 tells it (its own lines
+	and announcer from the player's map, port/linux/game/h2_hud.c), not as
+	this engine's messages */
+	{
+		extern boolean h2_rules_level(void);
+
+		h2_level = h2_rules_level();
+	}
+	if (h2_level && !dead_player->quit_out_of_game)
+	{
+		extern void h2_hud_player_killed(long killing_player_index, long killing_object_index, long dead_player_index,
+			int friendly_fire, short multiple_kills, short kills_in_a_row, short victim_kills_in_a_row);
+		extern short game_statistics_victim_kills_in_a_row;
+		struct player_datum *killing_player = killing_player_index != NONE ? player_get(killing_player_index) : NULL;
+
+		h2_hud_player_killed(killing_player_index, killing_object_index, dead_player_index, friendly_fire,
+			killing_player ? killing_player->statistics.multiple_kills : 0, killing_player ? killing_player->statistics.kills_in_a_row : 0,
+			game_statistics_victim_kills_in_a_row);
+	}
+	else if (!dead_player->quit_out_of_game)
 	{
 		if (killing_player_index == NONE)
 		{
@@ -4483,28 +4503,6 @@ void game_engine_player_killed(
 			message =
 				_game_engine_message_killed_by_player + (friendly_fire != FALSE);
 
-#ifdef HALO_LINUX
-		/* port: Halo 2's announcer says it to a local player who killed a
-		teammate, was killed by one, or killed himself (port/linux/game/h2_sound.c) */
-		{
-			extern void game_engine_play_h2_announcement(char const *h2_name);
-			short local;
-
-			for (local = 0; local < 4; local++)
-			{
-				long local_index = local_player_get_player_index(local);
-
-				if (local_index == NONE)
-					continue;
-				if (message == _game_engine_message_killed_by_self && local_index == dead_player_index)
-					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\suicide");
-				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == killing_player_index)
-					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayal");
-				else if (message == _game_engine_message_killed_by_friendly_fire && local_index == dead_player_index)
-					game_engine_play_h2_announcement("dialog\\multiplayer\\general\\misc\\betrayed");
-			}
-		}
-#endif
 		game_show_score_extended(
 			dead_player_index,
 			message,
@@ -4524,7 +4522,11 @@ void game_engine_player_killed(
 		}
 	}
 
-	if (message == _game_engine_message_killed_by_friendly_fire)
+	if (h2_level)
+	{
+		/* (told above, Halo 2's way) */
+	}
+	else if (message == _game_engine_message_killed_by_friendly_fire)
 	{
 		if (killing_player_index != NONE)
 		{
@@ -4552,16 +4554,6 @@ void game_engine_player_killed(
 		struct player_datum *killing_player =
 			player_get(killing_player_index);
 
-#ifdef HALO_LINUX
-		{
-			extern void game_engine_h2_kill_announcements(long killing_player_index, short multiple_kills, short kills_in_a_row);
-
-			game_engine_h2_kill_announcements(
-				killing_player_index,
-				killing_player->statistics.multiple_kills,
-				killing_player->statistics.kills_in_a_row);
-		}
-#endif
 		if (killing_player->statistics.multiple_kills >= 4)
 		{
 			message = _game_engine_message_multi_kill;

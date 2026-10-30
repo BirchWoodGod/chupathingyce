@@ -1160,6 +1160,13 @@ static void render_blip(
 			(real_vector2d const *)&blip_position,
 			1.0f / distance,
 			(real_vector2d *)&blip_position);
+		/* port: a Halo 2 level's blips sit at their distance's own fraction
+		of the range (Halo 2's sample: (offset / range + 1) * 32 on its 64
+		unit disc - unknown_1a1c3e.cpp motion_sensor_build_sample), not this
+		engine's 0.7 power that moves the far ones out */
+		if (h2_hud_motion_sensor(NULL, NULL))
+			distance_scale = distance / motion_sensor_range();
+		else
 		distance_scale = (real)pow(
 			distance / motion_sensor_range(),
 			0.7);
