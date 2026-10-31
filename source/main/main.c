@@ -7889,6 +7889,8 @@ a ranged weapon when he holds only a sword or a hammer. 08b: tv_boss_platform
 the e1 threads' volumes. 05b: Regret (temple_center_start waits on his deaths):
 his gravity throne's seat boarded as the player's action does, again every
 step, and the action pressed to board */
+static boolean main_test_boss_fight_seen;
+
 static boolean main_test_autoplay_boss(
 	void)
 {
@@ -7928,8 +7930,66 @@ static boolean main_test_autoplay_boss(
 		return FALSE;
 	}
 	level = tag_get_name(global_scenario_index);
+	/* (06a's last waves: at the Covenant camp, in BSP 2, whatever a housekeeping
+	volume last asked for - the Flood of an unloaded BSP cannot be fought) */
+	if (strstr(level, "06a_sentinelwalls") && hs_runtime_waits_for_text("g_qz_cov_def_spawn"))
+	{
+		if (global_structure_bsp_index != 2)
+			hs_compile_and_evaluate("(begin (switch_bsp 2) (object_teleport (player0) cov_defense_a))");
+		else
+			hs_compile_and_evaluate("(ai_kill qz_cov_def_flood)");
+		return TRUE;
+	}
+	/* (04b's end: the Heretic Leader dead; @fight does not chase him) */
+	if (strstr(level, "04b_floodlab") && main_test_boss_fight_seen && hs_runtime_waits_for_text("(= (ai_living_count"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, _object_mask_biped, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			if (strstr(tag_get_name(object->definition_index), "heretic_") && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			{
+				platform_log("autoplay: %s killed", tag_get_name(object->definition_index));
+				unit_kill(iterator.index);
+			}
+		}
+		return TRUE;
+	}
+	/* (same: past the cable room the volume is not one a player walks to) */
+	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("vol_hangar_cutscene_start"))
+		hs_compile_and_evaluate("(set in_cable_room false)");
 	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("(object_get_shield (list_get"))
 	{
+		/* (a player who left the cable room by a teleport never set this: its suck
+		killer goes on destroying what is in a volume over the hangar - the player) */
+		hs_compile_and_evaluate("(set in_cable_room false)");
+		/* (the fight's harness: @fight shoots what is nearest, not the one hl_respawner
+		reads - after a while, as for a health waited on, put at no shield) */
+		{
+			static short boss_steps;
+
+			if (++boss_steps > 16)
+			{
+				main_test_boss_fight_seen = TRUE;
+				platform_log("autoplay: the Heretic Leader's shield put down");
+				{
+					struct object_iterator iterator;
+					struct object_datum *object;
+
+					object_iterator_new(&iterator, _object_mask_biped, 0);
+					while ((object = object_iterator_next(&iterator)) != NULL)
+					{
+						if (strstr(tag_get_name(object->definition_index), "heretic_") && !strstr(tag_get_name(object->definition_index), "grunt"))
+						{
+							object->object.shield_vitality = 0.f;
+							object->object.shield_stun_ticks = 300;
+						}
+					}
+				}
+			}
+		}
 		struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
 		short slot;
 		boolean ranged = FALSE;
@@ -7941,16 +8001,27 @@ static boolean main_test_autoplay_boss(
 			{
 				char const *weapon = tag_get_name(object_get(unit->unit.weapon_object_indices[slot])->definition_index);
 
-				if (!strstr(weapon, "sword") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
+				if (!strstr(weapon, "sword") && !strstr(weapon, "blade") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
 					ranged = TRUE;
 			}
+		}
+		/* (the weapon in hand decides: an empty rifle in the other slot is no help) */
+		if (unit->unit.current_weapon_index >= 0 && unit->unit.weapon_object_indices[unit->unit.current_weapon_index] != NONE &&
+			object_try_and_get(unit->unit.weapon_object_indices[unit->unit.current_weapon_index]))
+		{
+			char const *held = tag_get_name(object_get(unit->unit.weapon_object_indices[unit->unit.current_weapon_index])->definition_index);
+
+			ranged = !strstr(held, "sword") && !strstr(held, "blade") && !strstr(held, "hammer");
 		}
 		if (!ranged && unit->object.parent_object_index == NONE)
 		{
 			platform_log("autoplay: the Heretic Leader's shield is waited for and the player holds only melee: a plasma rifle");
 			main_test_inject("@weapon 0 plasma_rifle", 1);
 		}
-		return FALSE;
+		/* (the player stays in the fight: a step to a volume elsewhere switched the
+		BSP from under it - s8's run lost the player's unit there, and the fight
+		never ended) */
+		return TRUE;
 	}
 	/* (04a: the mission waits for the player in a seat of a squad's starting-location
 	vehicle - the ledge Banshees; the nearest empty Banshee, its pilot's seat) */
@@ -8457,6 +8528,14 @@ static void main_test_autoplay(
 			struct scenario_trigger_volume);
 
 		visits[volumes[best]]++;
+		/* (a music thread's volume in another BSP: not worth leaving the fight the
+		mission waits on - 06a's last wave stayed unkilled in BSP 2 while the player
+		went back for tv_ins_slide_bottom) */
+		if (strstr(scripts[best], "music") && visits[volumes[best]] > 0)
+		{
+			platform_log("autoplay: %s stays (only %s waits on %s)", "the player", scripts[best], volume->name);
+			return;
+		}
 		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
 			(int)visits[volumes[best]]);
 		/* (who is in it as the step begins: a script's wait on an actor there -

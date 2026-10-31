@@ -12659,6 +12659,9 @@ static struct
 	/* (the Sentinels' guns built into their bodies, AI's only, made by
 	h2_weapons.c where a campaign level has them - before the needler's and
 	rocket launcher's, whose names are in theirs) */
+	/* (Halo 2's skulls: h2_skulls.c; a level's script creates them) */
+	{ "ball\\head_sp", 'weap', "h2\\made only" },
+	{ "ball\\head", 'weap', "h2\\made only" },
 	{ "sentinel_enforcer_needler", 'weap', "h2\\made only" },
 	{ "sentinel_enforcer_beam", 'weap', "h2\\made only" },
 	{ "sentinel_enforcer_rocket", 'weap', "h2\\made only" },
