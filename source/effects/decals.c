@@ -272,7 +272,8 @@ enum
 enum
 {
 	_decal_locked_bit,
-	_decal_permanent_bit
+	_decal_permanent_bit,
+	_decal_h2_instance_bit      /* (port) on a Halo 2 instance: drawn with no culling (rasterizer_xbox_decals.c) */
 };
 
 enum
@@ -2393,6 +2394,8 @@ void decal_new_from_collision(
 
 #ifdef HALO_LINUX
 							decal->position = decal_object_matrix ? decal_object_world_point : collision->point;
+							if (decal_object_matrix)
+								SET_FLAG(decal->flags, _decal_h2_instance_bit, TRUE);
 							decal_last_placed = TRUE;
 							if (decals_h2_log && decal_object_matrix)
 							{

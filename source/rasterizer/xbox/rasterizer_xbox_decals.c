@@ -206,6 +206,7 @@ enum
 /* ---------- macros */
 
 #define DECAL_GET(index) ((struct decal_datum *)datum_get(global_decal_data, (index)))
+static boolean decal_cull_none;     /* (fix/h2-decals) the pass's cull mode is NONE now (an instance's decal) */
 
 /* ---------- structures */
 
@@ -628,6 +629,7 @@ void _rasterizer_decals_begin(
 		global_d3d_device,
 		D3DRS_CULLMODE,
 		decal_zalways_diagnostic() >= 2 ? D3DCULL_NONE : D3DCULL_CCW);
+	decal_cull_none = decal_zalways_diagnostic() >= 2;
 	IDirect3DDevice8_SetRenderState(
 		global_d3d_device,
 		D3DRS_ALPHABLENDENABLE,
@@ -1285,6 +1287,23 @@ void _rasterizer_decals_draw(
 		/* (a block with no pages - first_page_index NONE right after a
 		structure bsp switch - has an offset outside the buffer: its
 		vertices are not there to copy) */
+		/* (fix/h2-decals) a decal on a Halo 2 instance (decals.c's
+		_decal_h2_instance_bit, bit 2) is drawn with no culling: with
+		D3DCULL_CCW its quads never show though placed right (AUDIT.md) */
+		{
+			boolean wants = TEST_FLAG(decal->flags, 2) != 0;
+
+			if (wants != decal_cull_none)
+			{
+				if (decal_batch_open)
+				{
+					decal_batch_flush();
+					decal_batch_open = FALSE;
+				}
+				IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_CULLMODE, wants ? D3DCULL_NONE : D3DCULL_CCW);
+				decal_cull_none = wants;
+			}
+		}
 		if (decal_batch_vertices && decal->quad_count > 0 && decal->quad_count * 4 <= DECAL_BATCH_VERTICES &&
 			vertex_data_offset < DECAL_VERTEX_CACHE_SIZE &&
 			vertex_data_offset + decal->quad_count * 4 * sizeof(struct decal_vertex) <= DECAL_VERTEX_CACHE_SIZE)
