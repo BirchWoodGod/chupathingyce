@@ -796,6 +796,14 @@ static void render_window(
 		RENDER_PHASE_BEGIN_ID(35, "transparent_rest");
 		rasterizer_transparent_geometry_draw(FALSE);
 		rasterizer_transparent_geometry_stop();
+#ifdef HALO_LINUX
+		{
+			/* (a Halo 2 level's weather plates, over the frame) */
+			extern void weather_plates_draw(void);
+
+			weather_plates_draw();
+		}
+#endif
 		RENDER_PHASE_END(35, "transparent_rest");
 #ifdef HALO_LINUX
 		/* (fix/h2-decals, diagnostic) HALO_H2_DECAL_LATE=1: the primary and
