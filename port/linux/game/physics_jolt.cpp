@@ -26,6 +26,9 @@ the caller's thread.
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -240,6 +243,10 @@ class contacts final : public ContactListener
 					hull.contacts[index].slot = side ? slot_b : slot_a;
 					hull.contacts[index].other = (side ? hull_a : hull_b) ? (side ? slot_a : slot_b) : -1;
 					hull.contacts[index].speed = closing;
+					Vec3 point(at), normal = side ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
+
+					point.StoreFloat3((Float3 *)hull.contacts[index].point);
+					normal.StoreFloat3((Float3 *)hull.contacts[index].normal);
 				}
 			}
 		}
@@ -690,6 +697,15 @@ void physics_jolt_add_angular_impulse(int body, float const impulse[3])
 	BodyID id = body_id(body);
 	if (!id.IsInvalid())
 		the_world->system.GetBodyInterfaceNoLock().AddAngularImpulse(id, vec(impulse));
+}
+
+float physics_jolt_ray(float const origin[3], float const direction[3])
+{
+	if (!the_world)
+		return -1.f;
+	RRayCast ray { RVec3(vec(origin)), vec(direction) };
+	RayCastResult hit;
+	return the_world->system.GetNarrowPhaseQuery().CastRay(ray, hit) ? hit.mFraction : -1.f;
 }
 
 int physics_jolt_take_contacts(struct physics_jolt_contact *contacts, int most)

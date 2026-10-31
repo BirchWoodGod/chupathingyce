@@ -36,6 +36,7 @@ hull sees it; HALO_H2_HULL_LOG=1 logs each new body and contact.
 #include "math/real_math.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#include "physics/collisions.h"
 #include "physics/physics.h"
 #include "physics/physics_definitions.h"
 #include "scenario/scenario.h"
@@ -47,6 +48,7 @@ hull sees it; HALO_H2_HULL_LOG=1 logs each new body and contact.
 #include "ragdolls_props.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -346,6 +348,50 @@ boolean h2_jolt_hull_begin(long vehicle_index, struct h2vp_definition const *d, 
 		return hull != NULL;
 	}
 	hull->updated_tick = game_time_get();
+	/* (a test's: HALO_H2_HULL_PROBE="x0_y0_x1_y1_step": the height of the
+	game's collision and of Jolt's world over that grid, where they differ) */
+	if (getenv("HALO_H2_HULL_PROBE"))
+	{
+		static int probes;
+		char text[128], *c;
+		float x0, y0, x1, y1, grid, x, y;
+
+		snprintf(text, sizeof(text), "%s", getenv("HALO_H2_HULL_PROBE"));
+		for (c = text; *c; c++)
+		{
+			if (*c == '_')
+				*c = ' ';
+		}
+		if ((game_time_get() % 300) == 0 && probes < 3 && sscanf(text, "%f %f %f %f %f", &x0, &y0, &x1, &y1, &grid) == 5 && grid > 0.0f)
+		{
+			long compared = 0, differ = 0;
+
+			probes++;
+			for (y = y0; y <= y1; y += grid)
+			{
+				for (x = x0; x <= x1; x += grid)
+				{
+					real_point3d top = { x, y, 30.0f };
+					real_vector3d down = { 0.0f, 0.0f, -80.0f };
+					struct collision_result collision;
+					float origin[3] = { x * H2JH_METRES, y * H2JH_METRES, 30.0f * H2JH_METRES };
+					float way[3] = { 0.0f, 0.0f, -80.0f * H2JH_METRES };
+					boolean game = collision_test_vector(_collision_test_for_vehicles_flags, &top, &down, vehicle_index, &collision);
+					float t = physics_jolt_ray(origin, way);
+					float a = game ? collision.point.z : -999.0f, b = t >= 0.0f ? 30.0f - 80.0f * t : -999.0f;
+
+					compared++;
+					if (fabsf(a - b) > 0.1f)
+					{
+						differ++;
+						if (differ <= 40)
+							platform_log("h2 hull probe %.1f %.1f: game %.2f%s jolt %.2f", (double)x, (double)y, (double)a, game && collision.object_index != NONE ? "*" : "", (double)b);
+					}
+				}
+			}
+			platform_log("h2 hull probe t%ld: %ld points, %ld differ over 0.1 wu", (long)game_time_get(), compared, differ);
+		}
+	}
 	if (h2jh_log() >= 3)
 		platform_log("h2 hull %08lx t%ld: out %d resting %d flags %lx parent %lx at %.2f %.2f %.2f", (unsigned long)vehicle_index, (long)game_time_get(), (int)hull->out_of_world,
 			(int)hull->resting, (unsigned long)object->object.flags, (unsigned long)object->object.parent_object_index, (double)object->object.position.x, (double)object->object.position.y,
@@ -560,7 +606,9 @@ void h2_jolt_hulls_after_step(void)
 		if (hull->object == NONE)
 			continue;
 		if (h2jh_log())
-			platform_log("h2 hull %08lx: a new contact closing at %.2f wu/s (%s)", (unsigned long)hull->object, (double)speed, contact->other < 0 ? "fixed" : "another hull");
+			platform_log("h2 hull %08lx: a new contact closing at %.2f wu/s (%s) at %.2f %.2f %.2f normal %.2f %.2f %.2f", (unsigned long)hull->object, (double)speed,
+				contact->other < 0 ? "fixed" : "another hull", (double)(contact->point[0] / H2JH_METRES), (double)(contact->point[1] / H2JH_METRES), (double)(contact->point[2] / H2JH_METRES),
+				(double)contact->normal[0], (double)contact->normal[1], (double)contact->normal[2]);
 		if (contact->other >= 0 && h2jh.hulls[contact->other].object != NONE)
 		{
 			struct h2jh_hull const *other = &h2jh.hulls[contact->other];

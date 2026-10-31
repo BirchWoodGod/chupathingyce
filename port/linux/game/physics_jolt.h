@@ -116,6 +116,7 @@ struct physics_jolt_contact
 {
 	int slot, other;
 	float speed;
+	float point[3], normal[3];
 };
 
 int physics_jolt_add_hull(struct physics_jolt_hull_desc const *desc);
@@ -123,6 +124,9 @@ int physics_jolt_add_hull(struct physics_jolt_hull_desc const *desc);
 void physics_jolt_hull_material(float friction, float restitution);
 /* a torque's impulse (kg m^2 / s) */
 void physics_jolt_add_angular_impulse(int body, float const impulse[3]);
+/* (a test's) a ray against the level and everything in the world: the
+fraction of it to the first hit, or -1 */
+float physics_jolt_ray(float const origin[3], float const direction[3]);
 /* the last step's new contacts (they are forgotten); how many */
 int physics_jolt_take_contacts(struct physics_jolt_contact *contacts, int most);
 /* whether the hull of a slot touched anything in the last step */

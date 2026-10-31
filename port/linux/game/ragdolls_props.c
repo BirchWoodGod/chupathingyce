@@ -3828,6 +3828,15 @@ static long props_jolt_level_mesh(
 			continue;
 		}
 		model = collision_model_definition_get(definition->object.collision_model.index);
+		if (getenv("HALO_H2_HULL_MESH_LOG"))
+		{
+			real_matrix4x3 const *m = object_get_node_matrix(iterator.index, 0);
+
+			platform_log("h2 mesh: %08lx %s at %.2f %.2f %.2f flags %lx scale %.3f, node 0 %.2f %.2f %.2f forward %.2f %.2f %.2f scale %.3f, %d nodes",
+				(unsigned long)iterator.index, tag_get_name(object->definition_index), (double)object->object.position.x, (double)object->object.position.y,
+				(double)object->object.position.z, (unsigned long)object->object.flags, (double)object->object.scale, (double)m->position.x, (double)m->position.y, (double)m->position.z,
+				(double)m->forward.i, (double)m->forward.j, (double)m->forward.k, (double)m->scale, (int)model->nodes.count);
+		}
 		for (node_index = 0; node_index < model->nodes.count; node_index++)
 		{
 			struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
