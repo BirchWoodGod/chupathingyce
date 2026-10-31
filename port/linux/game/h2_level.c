@@ -14325,6 +14325,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	/* (the netgame items' collections: one a stand-in item used) */
 	long object_collision_first, object_collision_count = 0, object_collision[MAXIMUM_LEVEL_OBJECTS];
 	long haze_index = NONE, sky_tag_count = 1;
+	boolean sky_fog_only = FALSE;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	/* (each stand-in's Halo 2 collection, the first placed: its
@@ -14802,7 +14803,15 @@ H2_ALIGN static boolean h2_level_build_made(
 	}
 	/* (the planar fogs' tags: planar_fogs_gather) */
 	fog_index = build->planar_fog_count > 0 ? itmc_first + itmc_count : NONE;
-	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + build->planar_fog_count : NONE;
+	/* (a sky with no dome drawn but an atmospheric fog of its own - Backwash's
+	swamp: a black dome, its murk the fog, colour 0.21 0.21 0.11 at density 1
+	from 5 to 20 - still gets its sky tag, so the clusters take the fog) */
+	{
+		float fog[6];
+
+		sky_fog_only = !build->has_haze && !build->sky_model_plus1 && sky_atmospheric_fog(build, 0, fog);
+	}
+	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1 || sky_fog_only) ? itmc_first + itmc_count + build->planar_fog_count : NONE;
 	sky_tag_count = (build->sky_count > 1 ? build->sky_count : 1) + build->fog_sky_count;
 	h2w_first = itmc_first + itmc_count + build->planar_fog_count + (haze_index != NONE ? sky_tag_count : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
