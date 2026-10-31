@@ -386,12 +386,12 @@
 #            multiplayer lobby on OFFLINE, not split screen's postgame map list, the game let
 #            go; START GAME there starts a new local game (HALO_TEST_PROFILE; skipped without)
 #   h3offline  the Halo 3 multiplayer lobby on OFFLINE (HALO_TEST_PROFILE's profile; skipped
-#            without): NETWORK OFFLINE, GAME ODDBALL, MAP CHILL OUT, START GAME: split screen's
+#            without): NETWORK OFFLINE, GAME TYPE ODDBALL, MAP CHILL OUT, START GAME: split screen's
 #            SELECT PROFILE (A joins, A the profile, A), then the local game started at once with
 #            the lobby's GAME and MAP and the settings' offline bot (HALO_BOTS) - none of the
 #            Xbox's split screen map list, game type list or lobby -; in the game the pause says
 #            Oddball on Chill Out. Then a saved game type: Infection copied in GAME TYPES (Vita
-#            Infect), the lobby's GAME on it, Blood Gulch, START GAME: the local game plays
+#            Infect), the lobby's GAME TYPE on it, Blood Gulch, START GAME: the local game plays
 #            Infection. Then alone (no bots): started (a Vita's build, --linux-net-vita: one
 #            player is enough) or, where a local game needs two, split screen's own lobby after
 #            5 s (HALO_TEST_SHOTS: the pictures)
@@ -3204,7 +3204,7 @@ PY
 			echo "--- h3offline"; echo "SKIP: no HALO_TEST_PROFILE"; continue
 		fi
 		# (MULTIPLAYER; NETWORK, A: its picker on SYSTEM LINK, down two to OFFLINE (past AD HOC: the
-		# harness is a Vita's, config_adhoc_offered), A; down to GAME, A: its
+		# harness is a Vita's, config_adhoc_offered), A; down to GAME TYPE, A: its
 		# picker on SLAYER, down seven to ODDBALL, A; down to MAP, A, down six to CHILL OUT, A; down to
 		# START GAME, A: split screen's SELECT PROFILE; A joins, A the profile, A: the game; in it,
 		# Start: the pause)
@@ -3248,7 +3248,7 @@ PY
 				fail $name "the Xbox's split screen map or game type list opened (above)"
 		done
 		log=$out/h3offline/run.log
-		grep -aq "menus: h3 mp lobby: NETWORK: OFFLINE, GAME: ODDBALL, MAP: CHILL OUT" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: OFFLINE, GAME TYPE: ODDBALL, MAP: CHILL OUT" "$log" ||
 			fail h3offline "the lobby was not OFFLINE with ODDBALL on CHILL OUT"
 		grep -aq "menus: h3 mp: the local game: Oddball on Chill Out (the lobby's GAME and MAP)" "$log" ||
 			fail h3offline "SELECT PROFILE's Cross did not set up the local game with the lobby's GAME and MAP"
@@ -3258,12 +3258,16 @@ PY
 		grep -aq "menus: the in-game screens: .* added to chillout.map" "$log" || fail h3offline "Chill Out did not load"
 		grep -aq "menus: h3 mp pause: Oddball on Chill Out, free for all, the host, 2 players" "$log" ||
 			fail h3offline "the game played was not Oddball on Chill Out with the player and the bot"
-		grep -a "ui: screen" "$log" | grep -av "pc.h3" && fail h3offline "a screen not of the Halo 3 set opened (above)"
+		# (the main menu's hub - the game's pick: Halo CE's row, then the collection's shared lobby -
+		# opens first, then the Halo 3 set's screens)
+		grep -aq "menus: hub: THE COLLECTION: the shared multiplayer lobby" "$log" ||
+			fail h3offline "the hub did not open the shared multiplayer lobby"
+		grep -a "ui: screen" "$log" | grep -av "pc.h3\|pc.online.hub" && fail h3offline "a screen not of the Halo 3 set or the hub opened (above)"
 		log=$out/h3offline_infection/run.log
 		grep -aq "menus: h3 gametypes: Infection copied as Vita Infect." "$out/h3offline_copy/run.log" ||
 			fail h3offline_infection "GAME TYPES did not copy Infection"
-		grep -aq "menus: h3 mp lobby: NETWORK: OFFLINE, GAME: VITA INFECT, MAP: BLOOD GULCH" "$log" ||
-			fail h3offline_infection "the lobby's GAME was not the saved game type on Blood Gulch"
+		grep -aq "menus: h3 mp lobby: NETWORK: OFFLINE, GAME TYPE: VITA INFECT, MAP: BLOOD GULCH" "$log" ||
+			fail h3offline_infection "the lobby's GAME TYPE was not the saved game type on Blood Gulch"
 		grep -aq "menus: h3 mp: the local game starts: Vita Infect on Blood Gulch, 1 player, 3 bots" "$log" ||
 			fail h3offline_infection "the local game of the saved game type was not started"
 		grep -aq "infection: the round begins" "$log" || fail h3offline_infection "the local game did not play Infection"

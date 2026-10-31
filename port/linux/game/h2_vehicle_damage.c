@@ -1403,6 +1403,25 @@ void h2_vehicle_network_body(long vehicle_index, real body)
 		object->object.body_vitality = body;
 }
 
+/* (network_objects.c, a client) the host says a vehicle is dead: its death's
+responses first - its sections' looks, what they throw off -, as the host
+plays them before its body is depleted (h2_vehicle_wrecks.c's warm-up end).
+Its depleted effect finds the model's markers as the host's did: a Ghost's
+cockpit light and seat effect gone with its destroyed seat; made on a client
+before them it drew a second light and blob there, a yellow flash with it */
+void h2_vehicle_network_death(long vehicle_index)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+
+	if (!object || object->object.type != _object_type_vehicle || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+		object->object.body_vitality < 0.f)
+	{
+		return;
+	}
+	object->object.body_vitality = -0.01f;
+	h2_vehicle_damage_body(vehicle_index, 0.0f, &object->object.position, FALSE, NONE);
+}
+
 /* (main.c's @hit) the damage dealt the vehicle at a point of its model's
 (forward, left, up) */
 void h2_vehicle_damage_test_hit(long vehicle_index, long damage_definition_index, real const *at)

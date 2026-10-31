@@ -1705,6 +1705,8 @@ static void h3_missions_why(struct widget_instance *list)
 	}
 }
 
+static int text_show_two_lines(struct widget_instance *widget, char const *text);
+
 static void h3_campaign_update(struct widget_instance *widget)
 {
 	struct widget_instance *screen = screen_of(widget);
@@ -1772,7 +1774,8 @@ static void h3_campaign_update(struct widget_instance *widget)
 		else if (h3_mcc_level(h3_campaign.level) && h3_campaign.network != _h3_campaign_local)
 			snprintf(text, sizeof(text), "%s", T("MCC missions play on this machine alone: LOCAL."));
 	}
-	text_show(named(screen, "ready_sub"), text);
+	/* (a line wider than the box goes on two: the box is two lines tall) */
+	text_show_two_lines(named(screen, "ready_sub"), text);
 	if (h3_campaign_h2())
 		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), h3_campaign_h2_name());
 	else
@@ -3931,6 +3934,17 @@ map_value), the rows each network offers (start_online, start_link,
 start_adhoc, start_offline, browse_online, browse_link, browse_adhoc,
 code_row), the map's picture (map_picture: ui.map's mp_map_grafix), the
 caption, the players and the status (players, ready, ready_sub) */
+/* (the lobby's GAME switched to a Halo 2 level not made yet: making it holds the frame, a minute and more
+on a Vita - h3_mp_map_choose does -, so the lobby says the game is starting for a few frames first, then
+h3_mp_lobby_update switches) the frames left, the map (its index) and the game (its folder) */
+static struct
+{
+	short wait;
+	short index;
+	short folder;
+} h3_mp_switch;
+static void h3_mp_game_switch_finish(void);
+
 static void h3_mp_lobby_update(struct widget_instance *widget)
 {
 	static char const *const rows[] = { "start_online", "start_link", "start_adhoc", "start_offline", "browse_online",
@@ -3946,6 +3960,9 @@ static void h3_mp_lobby_update(struct widget_instance *widget)
 
 	if (!h3_mp.initialized)
 		h3_mp_initialize();
+	/* (the switch the screen said was starting: made now) */
+	if (h3_mp_switch.wait && --h3_mp_switch.wait == 0)
+		h3_mp_game_switch_finish();
 	/* (the connection's networks follow it: the settings panel's change
 	shows) */
 	h3_party_online("the multiplayer lobby");
@@ -4022,10 +4039,19 @@ static void h3_mp_lobby_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s", T("Play with the PS Vitas near you."));
 	else
 		snprintf(text, sizeof(text), "%s", T("This party is local to this PS Vita."));
+	/* (a Halo 2 level about to be made by the GAME switch) */
+	if (h3_mp_switch.wait)
+		snprintf(text, sizeof(text), "%s", T("Starting the game..."));
 	text_show(named(screen, "ready_sub"), text);
 	/* (the live lobby's players and status over these: h3_live) */
 	if (named(screen, "network_row"))
 		h3_live_lobby_show(screen);
+	/* (a Halo 2 level about to be made by the GAME switch: said over the live lobby's status too) */
+	if (h3_mp_switch.wait)
+	{
+		text_show(named(screen, "ready"), T("Starting the game..."));
+		text_show(named(screen, "ready_sub"), "");
+	}
 	/* (said when it changes: the tests read it) */
 	if (named(screen, "network_row") && strcmp(said, h3_mp.said))
 	{
@@ -4492,6 +4518,19 @@ static boolean h3_mp_game_switch(void)
 	{
 		if (h3_mp.map_kinds[index] == next && map_check(h3_mp.map_paths[index], NULL, 0) == _map_check_playable)
 		{
+			/* (a Halo 2 level not made yet: the lobby says so first, and the switch is made a few frames on) */
+			if (custom_edition_maps_h2_level(h3_mp.map_paths[index]) && !cache_files_precache_map_loaded(h3_mp.map_paths[index]))
+			{
+				if (!h3_mp_switch.wait)
+				{
+					h3_mp_switch.wait = 3;
+					h3_mp_switch.index = index;
+					h3_mp_switch.folder = next;
+					platform_log("menus: h3 mp: game %s (%s): to be made, the lobby says the game is starting", h3_mp_folder_name(next),
+						h3_mp.map_names[index]);
+				}
+				return TRUE;
+			}
 			h3_mp.folder = next;
 			h3_mp_map_choose(index, NULL, NULL);
 			platform_log("menus: h3 mp: game %s (%s)", h3_mp_folder_name(next), h3_mp.map_names[index]);
@@ -4500,6 +4539,17 @@ static boolean h3_mp_game_switch(void)
 	}
 	platform_log("menus: h3 mp: game %s: none of its maps can be played", h3_mp_folder_name(next));
 	return TRUE;
+}
+
+static void h3_mp_game_switch_finish(void)
+{
+	short index = h3_mp_switch.index;
+
+	if (index < 0 || index >= h3_mp.map_count)
+		return;
+	h3_mp.folder = h3_mp_switch.folder;
+	h3_mp_map_choose(index, NULL, NULL);
+	platform_log("menus: h3 mp: game %s (%s)", h3_mp_folder_name(h3_mp.folder), h3_mp.map_names[index]);
 }
 
 /* (port h3 network status: the lobbies' line under NETWORK) the connection's

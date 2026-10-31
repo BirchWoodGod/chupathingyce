@@ -1827,6 +1827,38 @@ static void hud_messaging_draw_dual_wield_prompt(
 }
 
 #ifdef HALO_LINUX
+/* (a message of a Halo 2 control whose name, in the scenario's names, begins with the
+hold verb's mark, h2_objanim.c) whether it is one: its custom text's first character */
+static boolean hud_messaging_control_holds(struct hud_state_message_runtime_definition const *state,
+	struct hud_message_text_definition *hud_messages, struct hud_state_message_definition *message)
+{
+	short element_index;
+
+	if (state->state_message != message || global_scenario_get()->custom_object_names.index == NONE)
+		return FALSE;
+	for (element_index = 0; element_index < message->element_count; element_index++)
+	{
+		struct hud_state_message_element *element = TAG_BLOCK_GET_ELEMENT(
+			&hud_messages->elements, message->element_start_index + element_index, struct hud_state_message_element);
+
+		if (element->type == _hud_message_type_icon && element->data >= _icon_custom_1 && element->data <= _icon_custom_8)
+		{
+			short custom_index = element->data - _icon_custom_1;
+
+			if (TEST_FLAG(state->is_text_flags, custom_index) && state->info[custom_index].text.uses_scenario_names &&
+				state->info[custom_index].text.string_index != NONE)
+			{
+				wchar_t const *name = unicode_string_list_get_string(global_scenario_get()->custom_object_names.index,
+					state->info[custom_index].text.string_index);
+
+				if (name && name[0] == 0xE47C)
+					return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
 /* (hud.c) the local player's swap prompt is for an ally's weapon */
 boolean hud_h2_ally_swap[MAXIMUM_LOCAL_PLAYERS];
 /* (hud.c) the local player's prompt's object's name in Halo 2's words (a
@@ -2079,6 +2111,29 @@ void hud_messaging_update(
 							}
 #endif
 
+#ifdef HALO_LINUX
+							/* port: (Halo 2's control: "Hold [E] to open the gate") its
+							verb is its name's first character, U+E47C (h2_objanim.c): the
+							message's "Press" says "Hold" for it */
+							static wchar_t hold_text[64];
+							wchar_t const *verb = wcsstr(text, L"Press");
+
+							if (verb && verb - text <= 1 && hud_messaging_control_holds(&datum->state_message, hud_messages, message))
+							{
+								size_t n = 0;
+
+								for (; text < verb && n < NUMBEROF(hold_text) - 1; text++)
+									hold_text[n++] = *text;
+								hold_text[n++] = L'H';
+								hold_text[n++] = L'o';
+								hold_text[n++] = L'l';
+								hold_text[n++] = L'd';
+								for (text = verb + 5; *text && n < NUMBEROF(hold_text) - 1; text++)
+									hold_text[n++] = *text;
+								hold_text[n] = 0;
+								text = hold_text;
+							}
+#endif
 							draw_string_set_indents(line_cursor.x0 - line_bounds.x0, 0);
 							draw_unicode_string_compute_bounds(
 								&line_bounds,
@@ -2165,12 +2220,19 @@ void hud_messaging_update(
 													0x460,
 													global_scenario_get()->custom_object_names.index != NONE,
 													"global_scenario_get()->custom_object_names.index!=NONE");
+												wchar_t const *name = unicode_string_list_get_string(
+													global_scenario_get()->custom_object_names.index,
+													string_index);
+
+#ifdef HALO_LINUX
+												/* (a Halo 2 control's hold mark, said as "Hold" above) */
+												if (name && name[0] == 0xE47C)
+													name++;
+#endif
 												render_state_text(
 													&line_bounds,
 													&line_cursor,
-													unicode_string_list_get_string(
-														global_scenario_get()->custom_object_names.index,
-														string_index),
+													name,
 													FALSE);
 											}
 											else
