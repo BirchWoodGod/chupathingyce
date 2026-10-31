@@ -570,6 +570,7 @@ struct decal_recent
 };
 
 static struct decal_recent decal_recent[H2_DECAL_RECENT_COUNT];
+static long decals_refused_pool_full = 0;                      /* (the stress's report) */
 
 static boolean decal_h2_overlap_allows(
 	long definition_index,
@@ -3083,14 +3084,22 @@ void decal_new(
 on the ground around the first local player every frame (as impacts and
 explosions do), so that they expire, are evicted and are inserted into the
 same cluster lists all the time: the decals' share of the grenade crash
-(rasterizer_decals_update_for_frame, rasterizer_xbox.c) */
+(rasterizer_decals_update_for_frame, rasterizer_xbox.c).
+HALO_STRESS_DECALS_ANY=1 uses every decal definition of the level, however long
+it lasts, so the records fill up (chains placed as any decal's are);
+HALO_STRESS_DECALS_SPREAD=n scatters them n world units around the player (4
+by default) from high up. HALO_STRESS_DECALS_ANY also logs the table every 5 s
+and checks that each vertex block has its decal and each decal its block. */
 void decals_stress_update(
 	void)
 {
 	static int wanted = -1;
-	static long definitions[32];
+	static int every_definition = -1;
+	static int spread = 4;
+	static long definitions[256];
 	static short definition_count;
 	static unsigned long generation;
+	static long frames;
 	long player_index;
 	long unit_index;
 	short index;
@@ -3100,6 +3109,11 @@ void decals_stress_update(
 		const char *setting = getenv("HALO_STRESS_DECALS");
 
 		wanted = setting ? atoi(setting) : 0;
+		every_definition = getenv("HALO_STRESS_DECALS_ANY") != NULL;
+		if (getenv("HALO_STRESS_DECALS_SPREAD"))
+			spread = atoi(getenv("HALO_STRESS_DECALS_SPREAD"));
+		if (spread < 1)
+			spread = 1;
 	}
 	if (wanted <= 0 || !global_decal_data || !global_decal_data->valid)
 		return;
@@ -3116,7 +3130,7 @@ void decals_stress_update(
 			struct decal_definition *definition = decal_definition_get(tag_index);
 
 			/* (seconds) */
-			if (definition->lifetime_upper_bound > 0.0f && definition->lifetime_upper_bound < 10.0f)
+			if (every_definition || (definition->lifetime_upper_bound > 0.0f && definition->lifetime_upper_bound < 10.0f))
 				definitions[definition_count++] = tag_index;
 		}
 		platform_log("HALO_STRESS_DECALS: %d decals a frame from %d short-lived decal definitions", wanted, definition_count);
@@ -3132,10 +3146,35 @@ void decals_stress_update(
 		real_point3d origin = object_get(unit_index)->object.position;
 		real_vector3d ray = { 0.0f, 0.0f, -4.0f };
 
-		origin.x += (real)(rand() % 400 - 200) / 50.0f;
-		origin.y += (real)(rand() % 400 - 200) / 50.0f;
-		origin.z += 1.0f;
+		origin.x += (real)(rand() % (spread * 100) - spread * 50) / 50.0f;
+		origin.y += (real)(rand() % (spread * 100) - spread * 50) / 50.0f;
+		if (spread > 4)
+		{
+			origin.z += 6.0f;
+			ray.k = -30.0f;
+		}
+		else
+			origin.z += 1.0f;
 		decal_new(definitions[rand() % definition_count], &origin, &ray, 1.0f, FALSE, NONE, NULL);
+	}
+	if (every_definition && ++frames % 150 == 0)
+	{
+		struct data_iterator iterator;
+		struct decal_datum *decal;
+		long locked = 0;
+		long permanent = 0;
+		long blocks = 0;
+		long unmatched = 0;
+
+		data_iterator_new(&iterator, global_decal_data);
+		while ((decal = (struct decal_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			locked += TEST_FLAG(decal->flags, _decal_locked_bit) ? 1 : 0;
+			permanent += TEST_FLAG(decal->flags, _decal_permanent_bit) ? 1 : 0;
+		}
+		rasterizer_decals_stress_check(&blocks, &unmatched);
+		platform_log("decal stress: %d records, %ld vertex blocks, %ld without their partner; locked %ld (count %ld), permanent %ld (count %ld); %ld refused, pool full",
+			global_decal_data->actual_count, blocks, unmatched, locked, decal_globals->locked_count, permanent, decal_globals->permanent_count, decals_refused_pool_full);
 	}
 
 	return;
@@ -3259,6 +3298,7 @@ static long decal_insert(
 	"decals" 0x400); a full one makes no decal (0x17cfa0) */
 	if (decals_h2_rules && global_decal_data->actual_count >= H2_MAXIMUM_DECALS)
 	{
+		decals_refused_pool_full++;
 		if (decals_h2_log)
 			platform_log("h2 decals: refused, %d records live (Halo 2's pool of %d)", global_decal_data->actual_count, H2_MAXIMUM_DECALS);
 		return NONE;
