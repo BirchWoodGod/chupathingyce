@@ -5451,6 +5451,12 @@ static void main_test_commands_update(
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
 		else if (!strcmp(commands[index].command, "@autoplay"))
 			main_test_autoplay();
+		else if (!strcmp(commands[index].command, "@actors"))
+		{
+			extern void h2_ai_test_actors(void);
+
+			h2_ai_test_actors();
+		}
 		else if (!strncmp(commands[index].command, "@tvs ", 5))
 			main_test_trigger_volume(commands[index].command + 5, TRUE);
 		/* "@goto x y z" puts every player's unit there, "@pos" logs where
@@ -8070,7 +8076,11 @@ static void main_test_autoplay(
 			volumes - wait on places all over the level: not followed) */
 			if (!object_scripts[n] || strstr(object_scripts[n], "breadcrumb") || strstr(object_scripts[n], "kill") ||
 				strstr(object_scripts[n], "music") || main_test_ends_with(object_scripts[n], "_amb") || strstr(object_scripts[n], "flavor") ||
-				strstr(object_scripts[n], "reminder"))
+				strstr(object_scripts[n], "reminder") ||
+				/* (01a's training_done_tram reads the tram's position to time the
+				doors: the mission starts the tram itself, after both are aboard -
+				this step drove it from under Johnson and the player) */
+				strstr(object_scripts[n], "done_tram"))
 			{
 				continue;
 			}
