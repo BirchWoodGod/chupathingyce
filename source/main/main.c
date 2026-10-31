@@ -4929,10 +4929,13 @@ static void main_test_commands_update(
 					object->object.position.z);
 				/* (a device: its position and power, the Halo 2 machines' tests) */
 				if (TEST_FLAG(_object_mask_device, object->object.type))
-					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d", (unsigned long)iterator.index,
+					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d, type %d, groups %d/%d, bounds %.2f %.2f %.2f r %.2f", (unsigned long)iterator.index,
 						device_get_position(iterator.index), device_get_power(iterator.index),
 						TEST_FLAG(object_header_get(iterator.index)->flags, _object_header_active_bit) ? "active" : "inactive",
-						(int)object_header_get(iterator.index)->cluster_index);
+						(int)object_header_get(iterator.index)->cluster_index, (int)object->object.type,
+						(int)((struct device_datum *)object)->device.position_group_index, (int)((struct device_datum *)object)->device.power_group_index,
+						object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z,
+						object->object.bounding_sphere_radius);
 			}
 		}
 		/* (@census: how many objects of each type there are, and how many
@@ -5719,6 +5722,28 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vorbit distance yaw pitch": the debug camera on the vehicle @vspawn
+		made last, as @orbit on a unit (yaw from the way it faces, 0 in front):
+		an empty vehicle's look (Halo 2's vehicles' lights' tests) */
+		else if (!strncmp(commands[index].command, "@vorbit ", 8))
+		{
+			float distance, yaw, pitch;
+			struct object_datum *object = main_test_vehicle != NONE ? object_try_and_get(main_test_vehicle) : NULL;
+
+			if (object && sscanf(commands[index].command + 8, "%f %f %f", &distance, &yaw, &pitch) == 3)
+			{
+				real_point3d center = object->object.bounding_sphere_center;
+				real facing = (real)atan2(object->object.forward.j, object->object.forward.i) + DEGREES_TO_RADIANS(yaw);
+				real up = DEGREES_TO_RADIANS(pitch);
+				char text[160];
+
+				snprintf(text, sizeof(text), "%f %f %f %f %f",
+					center.x + distance * cosine(facing) * cosine(up), center.y + distance * sine(facing) * cosine(up),
+					center.z + distance * sine(up), RADIANS_TO_DEGREES(facing) + 180.0f, -pitch);
+				platform_log("vorbit: vehicle at %.2f %.2f %.2f: camera %s", center.x, center.y, center.z, text);
+				main_test_camera(text);
+			}
+		}
 		/* "@ridecam P distance yaw pitch [height]": from then on the debug
 		camera follows player P's unit's vehicle (its unit when on foot) each
 		frame, distance away at yaw degrees from the way the vehicle faces (0
@@ -5851,6 +5876,36 @@ static void main_test_commands_update(
 			}
 			main_test_vehicle = made;
 			platform_log("test command: vspawn %s: %08lx", name, (unsigned long)made);
+		}
+		/* "@vspawnat name x y z yaw": the same at a place of the level, facing yaw degrees */
+		else if (!strncmp(commands[index].command, "@vspawnat ", 10))
+		{
+			char name[64], path[96];
+			float x, y, z, yaw;
+			long definition, made = NONE;
+
+			if (sscanf(commands[index].command + 10, "%63s %f %f %f %f", name, &x, &y, &z, &yaw) == 5)
+			{
+				snprintf(path, sizeof(path), "h2\\vehicles\\%s", name);
+				definition = tag_loaded('vehi', path);
+				if (definition != NONE)
+				{
+					struct object_placement_data placement;
+
+					object_placement_data_new(&placement, definition, NONE);
+					placement.position.x = x;
+					placement.position.y = y;
+					placement.position.z = z;
+					placement.forward.i = (real)cos(DEGREES_TO_RADIANS(yaw));
+					placement.forward.j = (real)sin(DEGREES_TO_RADIANS(yaw));
+					placement.forward.k = 0.0f;
+					placement.up.i = placement.up.j = 0.0f;
+					placement.up.k = 1.0f;
+					made = object_new(&placement);
+				}
+			}
+			main_test_vehicle = made;
+			platform_log("test command: vspawnat %s: %08lx", name, (unsigned long)made);
 		}
 		/* "@allyfront distance": the nearest friendly AI biped on foot stood
 		that far in front of the first local player's unit, facing it, and

@@ -501,10 +501,11 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 		wd.type = text ? H2_HUD_WIDGET_TEXT : H2_HUD_WIDGET_BITMAP;
 		memcpy(wd.inputs, c + 4, 4);
 		memcpy(wd.draw_flags, c + 8, sizeof(wd.draw_flags));
-		/* (the widgets of what this build has not: binoculars, the weak-spot and friendly reticles - not drawn, their
-		bitmaps not carried) */
+		/* (the widgets of what this build has not: binoculars, the weak-spot and friendly reticles, the emblems
+		(feat/h2-emblems), voice and text chat - not drawn, their bitmaps not carried; the bomb's arming meter
+		and the Territories bars are carried: h2_hud.c draws the territories' bars and a territory's taking) */
 		if (strstr(wd.name, "binocular") ||
-			strstr(wd.name, "emblem") || strstr(wd.name, "bomb") || strstr(wd.name, "territory") ||
+			strstr(wd.name, "emblem") ||
 			strstr(wd.name, "talking") || strstr(wd.name, "text_chat") ||
 			strstr(wd.name, "weakspot") || strstr(wd.name, "headshot") || strstr(wd.name, "friend") ||
 			strstr(wd.name, "plasma_tracking"))

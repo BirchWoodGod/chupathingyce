@@ -812,7 +812,22 @@ static void h2vd_definition_fire(long slot, struct object_datum *object, struct 
 	struct h2vd_definition_response const *response = &d->sections[section].responses[response_index];
 	long k;
 
-	/* (a Ghost's delay is h2_vehicle_wrecks.c's warm-up, already waited) */
+	/* (a Ghost's delay is h2_vehicle_wrecks.c's warm-up: the hull section
+	destroyed - by a grenade's blow at once, or by the body's end - starts
+	it, and the warm-up's end fires the death's responses, this one among
+	them (hull_destroyed_damage). Before: a Ghost whose hull a grenade
+	destroyed fired this at once and died - no whine, no second explosion) */
+	if (response->delay > 0.0f && strstr(d->vehicle, "ghost"))
+	{
+		extern boolean h2_vehicle_warmup_begin(long vehicle_index, real damage);
+		boolean held = h2_vehicle_warmup_begin(h2vd.vehicles[slot].vehicle, 0.0f);
+
+		if (getenv("HALO_H2_WRECK_TRACE"))
+			platform_log("h2 vehicle damage: %08lx ghost response %d of section %d (delay %.1f s): warm-up %s",
+				(unsigned long)h2vd.vehicles[slot].vehicle, (int)response_index, (int)section, (double)response->delay, held ? "started" : "refused");
+		if (held)
+			return;
+	}
 	if (response->delay > 0.0f && !strstr(d->vehicle, "ghost"))
 	{
 		for (k = 0; k < H2VD_MAXIMUM_PENDING && h2vd.pending[k].vehicle != NONE && object_try_and_get(h2vd.pending[k].vehicle); k++)
