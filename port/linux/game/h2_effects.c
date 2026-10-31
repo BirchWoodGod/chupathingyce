@@ -2829,7 +2829,7 @@ H2_ALIGN static short h2fx_contrail_for(struct build *build, long tag)
 effect of one additive sprite (its first reflection's bitmap, radius,
 brightness and tint) at its marker, made again every tick (a vehicle's
 running lights - "the little shine" on the Ghost); NONE if it cannot be */
-H2_ALIGN static short h2fx_glint_for(struct build *build, long lens, char const *marker)
+H2_ALIGN static short h2fx_glint_for(struct build *build, long lens, char const *marker, boolean boost)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag t;
@@ -2893,9 +2893,10 @@ H2_ALIGN static short h2fx_glint_for(struct build *build, long lens, char const 
 	m->repeat = 1;
 	m->attached = TRUE;
 	m->spins = TRUE;   /* (turned any way, as it was) */
-	/* (a flare's radius is its width, as this engine's particle's is half
-	it: the Banshee's wing lights twice the tag test's) */
-	m->radius[0] = m->radius[1] = 0.5f * radius * h2_particle_style_size_scale();
+	/* (a running light's flare's radius is its width, as this engine's
+	particle's is half it: the Banshee's wing lights twice the tag test's. A
+	boost's whole: MCC's vents' halo, owner session 01:45 and 13:24, no kit frame) */
+	m->radius[0] = m->radius[1] = (boost ? 1.0f : 0.5f) * radius * h2_particle_style_size_scale();
 	m->tint[0][0] = m->tint[1][0] = brightness > 0.0f ? (brightness > 1.0f ? 1.0f : brightness) : 1.0f;
 	for (k = 0; k < 3; k++)
 		m->tint[0][1 + k] = m->tint[1][1 + k] = tint[k];
@@ -3040,7 +3041,7 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 		if (a.group_tag == 'effe')
 			effect = h2fx_effect_for(build, type, NONE);
 		else if (a.group_tag == 'lens' && group == 'vehi')
-			effect = h2fx_glint_for(build, type, marker);
+			effect = h2fx_glint_for(build, type, marker, strstr(scale, "boost") != NULL);
 		else if (a.group_tag == 'lens')
 		{
 			/* (a lens flare on a projectile or a level object - the Ghost's

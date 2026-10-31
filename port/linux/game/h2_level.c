@@ -8629,6 +8629,14 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 			environment_palette_count = palette_count;
 		}
 	}
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		long key_count = 0;
+		unsigned long keys = 0;
+
+		if (h2_cache_block(cache, build->sbsp + 0x20C, 0x20, &key_count, &keys))
+			fprintf(stderr, "h2 level: breakable surface keys %ld\n", key_count);
+	}
 	field = region_block(r, root + 0x134, build->cluster_count, 104);
 	cluster_field = field;
 	/* (the fog planes some cluster is in - a designator with its top bit: a
