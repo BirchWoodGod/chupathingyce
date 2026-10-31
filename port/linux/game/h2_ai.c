@@ -208,6 +208,7 @@ struct variant
 {
 	short character;
 	long weapon;          /* Halo 2's weapon tag (NONE) */
+	short major;          /* the variant of its character's major character (NONE) */
 };
 
 struct squad
@@ -221,6 +222,7 @@ struct squad
 	long weapon;
 	short initial_order;
 	short variant;
+	short major_upgrade;  /* Halo 2's (normal, few, many, none, all: as this engine's) */
 	long location_count;
 	unsigned long locations;
 	/* the orders it may be given (Halo 2's indices), each a letter */
@@ -634,6 +636,7 @@ static short variant_for(struct h2_ai *ai, short character, long weapon)
 	}
 	ai->variants[ai->variant_count].character = character;
 	ai->variants[ai->variant_count].weapon = weapon;
+	ai->variants[ai->variant_count].major = NONE;
 	return ai->variant_count++;
 }
 
@@ -873,6 +876,7 @@ H2_ALIGN struct h2_ai *h2_ai_gather(
 		memcpy(s->name, squad, 31);
 		s->team = get16(squad + 0x24);
 		s->parent = get16(squad + 0x26);
+		s->major_upgrade = get16(squad + 0x30);
 		s->normal_count = get16(squad + 0x2C);
 		s->insane_count = get16(squad + 0x2E);
 		palette_index = get16(squad + 0x36);
@@ -925,6 +929,27 @@ H2_ALIGN struct h2_ai *h2_ai_gather(
 
 			if (character != s->character || weapon_palette != NONE)
 				variant_for(ai, character, weapon_palette != NONE ? weapon_of_palette(ai, weapon_palette) : s->weapon);
+		}
+	}
+	/* each variant's rank above it: its character's major character (0x24,
+	halo2-upstream-work function_1e0850 walks the chain as a squad places an
+	actor, by the chances of its major upgrade), with the same weapon. The
+	variants so added are walked in their turn: Grunt, major, ultra */
+	for (i = 0; i < ai->variant_count; i++)
+	{
+		struct h2_cache_tag t;
+
+		if (h2_cache_tag_get(cache, ai->characters[ai->variants[i].character].tag, &t))
+		{
+			long major = h2_cache_reference(cache, t.address + 0x24);
+
+			if (major != NONE && major != ai->characters[ai->variants[i].character].tag)
+			{
+				short c = character_gather(ai, major);
+
+				if (c != NONE && c != ai->variants[i].character)
+					ai->variants[i].major = variant_for(ai, c, ai->variants[i].weapon);
+			}
 		}
 	}
 	/* the actors: one a character a variant uses */
@@ -1136,7 +1161,9 @@ H2_ALIGN static void actor_write(struct h2_ai const *ai, struct character const 
 		a->panic.cower_time_lower_bound = readf_or(cache, r ? r + 0x14 : 0, 2.0f);
 		a->panic.cower_time_upper_bound = readf_or(cache, r ? r + 0x18 : 0, 4.0f);
 		a->panic.panic_chance_friend_killed = readf_or(cache, r ? r + 0x30 : 0, 0.0f);
-		a->panic.panic_leader_type = c->ce_type == _actor_grunt || c->ce_type == _actor_jackal ? _actor_elite : _actor_none;
+		/* (the actor types' leaders, retail's table at 0x471088 - unknown_25d690.cpp -:
+		a Grunt's is the Elite, a Brute's the Prophet, no one else's) */
+		a->panic.panic_leader_type = c->ce_type == _actor_grunt ? _actor_elite : _actor_none;
 		a->panic.panic_chance_leader_type_killed = readf_or(cache, r ? r + 0x2C : 0, 0.0f);
 		a->panic.panic_damage_threshold = 0.0f;
 	}
@@ -1293,12 +1320,13 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 	r->moving_pattern = r->new_target_pattern;
 	r->berserk_pattern = r->new_target_pattern;
 	r->new_target_pattern_time = 1.0f;
-	r->melee_range = 1.0f;
-	r->melee_abort_range = 2.0f;
+	/* (Halo 2's charge properties: melee attack range, melee abort range) */
+	r->melee_range = readf_or(cache, c->charge ? c->charge + 0x0C : 0, 1.0f);
+	r->melee_abort_range = readf_or(cache, c->charge ? c->charge + 0x10 : 0, 2.0f);
 	r->berserk_firing_range_lower_bound = 0.0f;
 	r->berserk_firing_range_upper_bound = 4.0f;
-	r->berserk_melee_range = 1.0f;
-	r->berserk_melee_abort_range = 2.0f;
+	r->berserk_melee_range = r->melee_range;
+	r->berserk_melee_abort_range = r->melee_abort_range;
 	/* grenades (Halo 2's grenades properties; the velocity a tick's, as
 	the engine reads it) */
 	if (g)
@@ -1343,6 +1371,9 @@ same, actor_combat.c; 4 a second only with no firing pattern at all -
 		v->unit.maximum_body_vitality = 0.0f;
 	if (v->unit.maximum_shield_vitality < 0.0f)
 		v->unit.maximum_shield_vitality = 0.0f;
+	/* (its legendary body and shield: h2_ai_actor_vitality) */
+	((float *)v->unused2)[0] = readf_or(cache, c->vitality ? c->vitality + 0x0C : 0, 0.0f);
+	((float *)v->unused2)[1] = readf_or(cache, c->vitality ? c->vitality + 0x10 : 0, 0.0f);
 	v->unit.forced_shader_permutation_index = NONE;
 }
 
@@ -1469,7 +1500,8 @@ H2_ALIGN boolean h2_ai_write(
 		}
 		host->reference(c, root + offsetof(struct actor_variant_definition, unit_reference), 'bipd',
 			biped != NONE ? lookup->tag_id(lookup->context, biped) : 0xFFFFFFFFUL);
-		host->reference(c, root + offsetof(struct actor_variant_definition, major_upgrade_reference), 'actv', 0xFFFFFFFFUL);
+		host->reference(c, root + offsetof(struct actor_variant_definition, major_upgrade_reference), 'actv',
+			v->major != NONE ? host->tag_id(c, first_tag + ai->actor_tag_count + v->major) : 0xFFFFFFFFUL);
 		host->reference(c, root + offsetof(struct actor_variant_definition, ranged_combat.reference), 'weap',
 			weapon != NONE ? lookup->tag_id(lookup->context, weapon) : 0xFFFFFFFFUL);
 		host->reference(c, root + offsetof(struct actor_variant_definition, items.equipment_reference), 'eqip', 0xFFFFFFFFUL);
@@ -1677,7 +1709,8 @@ H2_ALIGN boolean h2_ai_write(
 				d->maneuver_squad_index = NONE;
 				d->min_count = s->normal_count > 0 ? s->normal_count : (short)MIN(location_count, 1);
 				d->max_count = s->insane_count >= d->min_count ? s->insane_count : d->min_count;
-				d->major_upgrade = _actor_major_upgrade_none;
+				d->major_upgrade = s->major_upgrade >= 0 && s->major_upgrade < NUMBER_OF_ACTOR_MAJOR_UPGRADES ?
+					s->major_upgrade : _actor_major_upgrade_normal;
 				for (k = 0; k < MAXIMUM_NUMBER_OF_FIRING_POSITION_GROUPS; k++)
 					d->firing_position_groups[k] = groups;
 				/* (Halo 2's squad index, for the runtime's table) */
@@ -5613,6 +5646,60 @@ H2_ALIGN void h2_ai_actor_orders(
 			actor->state.action);
 }
 
+/* (actors.c) the vitality an actor of a Halo 2 level is placed with, by
+difficulty (halo2-upstream-work function_1e04a0): easy and normal the
+character's normal values, legendary its legendary ones, heroic half way -
+each its normal values if it has no legendary ones */
+H2_ALIGN void h2_ai_actor_vitality(
+	struct actor_variant_definition const *variant,
+	real *body,
+	real *shield)
+{
+	real legendary_body = ((float const *)variant->unused2)[0], legendary_shield = ((float const *)variant->unused2)[1];
+	short difficulty = game_difficulty_level_get();
+
+	*body = variant->unit.maximum_body_vitality;
+	*shield = variant->unit.maximum_shield_vitality;
+	if (!rt.loaded || (legendary_body <= 0.0f && legendary_shield <= 0.0f))
+		return;
+	if (difficulty == _game_difficulty_level_impossible)
+		*body = legendary_body, *shield = legendary_shield;
+	else if (difficulty == _game_difficulty_level_hard)
+		*body = (*body + legendary_body) * 0.5f, *shield = (*shield + legendary_shield) * 0.5f;
+}
+
+/* (actor_stimulus.c) whether a friend's death counts as its leader's for an
+actor (function_1b52a0): a Brute is this engine's Elite but leads no Grunt,
+and with another of the leader's type near the actor stays */
+H2_ALIGN boolean h2_ai_leader_killed(
+	long actor_index,
+	long dead_unit_index)
+{
+	struct actor_datum *actor;
+	struct data_iterator iterator;
+	struct actor_datum *other;
+
+	if (!rt.loaded)
+		return TRUE;
+	if (dead_unit_index != NONE && object_try_and_get(dead_unit_index) &&
+		strstr(tag_get_name(object_get(dead_unit_index)->definition_index), "brute"))
+	{
+		return FALSE;
+	}
+	actor = actor_get(actor_index);
+	data_iterator_new(&iterator, actor_data);
+	while ((other = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (other->meta.encounter_index == actor->meta.encounter_index && other->meta.type == _actor_elite &&
+			other->meta.unit_index != NONE && other->meta.unit_index != dead_unit_index && object_try_and_get(other->meta.unit_index) &&
+			!TEST_FLAG(object_get(other->meta.unit_index)->object.damage_flags, _object_dead_bit))
+		{
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 /* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
 H2_ALIGN boolean h2_ai_running(
 	void)
@@ -5918,12 +6005,14 @@ void h2_ai_test_actors(void)
 
 		if (unit)
 			object_get_origin(actor->meta.unit_index, &origin);
-		platform_log("h2 ai: actor %lx %s at %.2f %.2f %.2f parent %lx action %d status %d target %d path %d moving %d script %d flags %lx point %.2f %.2f %.2f",
+		platform_log("h2 ai: actor %lx %s at %.2f %.2f %.2f parent %lx action %d status %d target %d path %d moving %d script %d flags %lx point %.2f %.2f %.2f variant %s vitality %.0f %.0f",
 			(unsigned long)iterator.datum_index, unit ? tag_get_name(unit->definition_index) : "(no unit)", origin.x, origin.y, origin.z,
 			unit ? (unsigned long)unit->object.parent_object_index : 0xffffffffUL, (int)actor->state.action,
 			(int)actor_combat_status(iterator.datum_index), (int)actor->target.target_type,
 			(int)actor->control.path.path.valid, (int)actor->control.moving, c ? c->script : -1, c ? c->flags : 0UL,
-			c ? c->move_point.x : 0.0f, c ? c->move_point.y : 0.0f, c ? c->move_point.z : 0.0f);
+			c ? c->move_point.x : 0.0f, c ? c->move_point.y : 0.0f, c ? c->move_point.z : 0.0f,
+			actor->meta.variant_definition_index != NONE ? tag_get_name(actor->meta.variant_definition_index) : "?",
+			unit ? unit->object.maximum_body_vitality : 0.0f, unit ? unit->object.maximum_shield_vitality : 0.0f);
 	}
 }
 

@@ -695,6 +695,10 @@ void actor_stimulus_damage(
 	return;
 }
 
+#ifdef HALO_LINUX
+extern boolean h2_ai_leader_killed(long actor_index, long dead_unit_index);
+#endif
+
 void actor_stimulus_prop_just_killed(
 	long actor_index,
 	long prop_index)
@@ -716,6 +720,9 @@ void actor_stimulus_prop_just_killed(
 			TRUE);
 
 		if (prop->type == definition->panic.panic_leader_type &&
+#ifdef HALO_LINUX
+			h2_ai_leader_killed(actor_index, prop->unit_index) &&
+#endif
 			actor->stimuli.panic_type < _actor_panic_friend_leader_type_killed &&
 			real_seed_random(get_global_random_seed_address()) <
 				definition->panic.panic_chance_leader_type_killed)
