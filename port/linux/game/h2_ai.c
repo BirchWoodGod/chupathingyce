@@ -5508,6 +5508,33 @@ H2_ALIGN void h2_ai_actor_output(
 			actor->orders.move.destination.destination_type, c ? c->move_surface : -2L, actor->control.path.path.valid, actor->control.moving);
 }
 
+/* (test command "@actors"): every living actor - its squad, unit, place, what
+carries it, its action and its command script: where a mission's waited-on
+character really is */
+void h2_ai_test_actors(void)
+{
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+
+	if (!rt.loaded)
+		return;
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct rt_command_script const *c = command_script_of_actor(iterator.datum_index);
+		struct object_datum *unit = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+		real_point3d origin = { 0.0f, 0.0f, 0.0f };
+
+		if (unit)
+			object_get_origin(actor->meta.unit_index, &origin);
+		platform_log("h2 ai: actor %lx %s at %.2f %.2f %.2f parent %lx action %d path %d moving %d script %d flags %x point %.2f %.2f %.2f",
+			(unsigned long)iterator.datum_index, unit ? tag_get_name(unit->definition_index) : "(no unit)", origin.x, origin.y, origin.z,
+			unit ? (unsigned long)unit->object.parent_object_index : 0xffffffffUL, (int)actor->state.action,
+			(int)actor->control.path.path.valid, (int)actor->control.moving, c ? c->script : -1, c ? c->flags : 0,
+			c ? c->move_point.x : 0.0f, c ? c->move_point.y : 0.0f, c ? c->move_point.z : 0.0f);
+	}
+}
+
 /* ---------- the runtime: the orders' endings */
 
 /* a condition's squads: its squad, its group's, else the squad's own */
