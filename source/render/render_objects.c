@@ -95,6 +95,10 @@ symbols in this file:
 #include "render/render_debug.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#ifdef HALO_LINUX
+void player_looks_draw(long object_index, long *model_index, real_matrix4x3 const **node_matrices, char const **region_permutations,
+	real_rgb_color const **change_colors);
+#endif
 #include "objects/object_lights.h"
 #include "objects/object_lights_rendering.h"
 #include "objects/widgets/widgets.h"
@@ -1219,18 +1223,32 @@ static void render_object_list(
 #ifdef HALO_LINUX
 					/* (the platform's visor colour: player_cosmetics.h) */
 					player_cosmetics_render_object_begin(object_index);
+					/* (what a player wears: player_looks.h) */
+					{
+						long drawn_model = definition->object.model.index;
+						real_matrix4x3 const *drawn_nodes = legs ? node_matrices : object_get_node_matrices(object_index);
+						char const *drawn_permutations = (char const *)object->object.region_permutations;
+						real_rgb_color const *drawn_colors = object->object.outgoing_change_colors;
+
+						player_looks_draw(object_index, &drawn_model, &drawn_nodes, &drawn_permutations, &drawn_colors);
 #endif
 					if (big_enough)
 					render_model(
+#ifdef HALO_LINUX
+						drawn_model,
+#else
 						definition->object.model.index,
+#endif
 						level_of_detail_pixels,
 #ifdef HALO_LINUX
-						legs ? node_matrices : object_get_node_matrices(object_index),
+						drawn_nodes,
+						drawn_permutations,
+						drawn_colors,
 #else
 						object_get_node_matrices(object_index),
-#endif
 						object->object.region_permutations,
 						object->object.outgoing_change_colors,
+#endif
 #ifdef HALO_LINUX
 						h2_vehicle_render_values(object_index, object->object.outgoing_function_values),
 #else
@@ -1249,6 +1267,7 @@ static void render_object_list(
 						object->object.forced_shader_permutation_index,
 						data->no_planar_fog ? FLAG(_render_model_no_planar_fog_bit) : 0);
 #ifdef HALO_LINUX
+					}
 					player_cosmetics_render_object_end();
 #endif
 					OBJECTS_PROFILE_ADD(_objects_profile_models, model_before);
@@ -1267,12 +1286,28 @@ static void render_object_list(
 				{
 					{
 					unsigned long long model_before = objects_profile_now();
+#ifdef HALO_LINUX
+					long drawn_model = definition->object.model.index;
+					real_matrix4x3 const *drawn_nodes = object_get_node_matrices(object_index);
+					char const *drawn_permutations = (char const *)object->object.region_permutations;
+					real_rgb_color const *drawn_colors = object->object.outgoing_change_colors;
+
+					player_looks_draw(object_index, &drawn_model, &drawn_nodes, &drawn_permutations, &drawn_colors);
+#endif
 					render_model(
+#ifdef HALO_LINUX
+						drawn_model,
+						level_of_detail_pixels * 0.3f,
+						drawn_nodes,
+						drawn_permutations,
+						drawn_colors,
+#else
 						definition->object.model.index,
 						level_of_detail_pixels * 0.3f,
 						object_get_node_matrices(object_index),
 						object->object.region_permutations,
 						object->object.outgoing_change_colors,
+#endif
 #ifdef HALO_LINUX
 						h2_vehicle_render_values(object_index, object->object.outgoing_function_values),
 #else

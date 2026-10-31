@@ -713,6 +713,27 @@ static struct setting settings[] = {
 	are off - 1.1.1's default, menus.player_models, HALO_PLAYER_MODELS) */
 	{ "Player model", "HALO_PLAYER_MODEL", 0, 1, { "0" }, { "Spartan" },
 		"Offline: you, or a Custom Edition map's player", 0, PAGE_APPEARANCE },
+	/* (port/linux/game/player_looks.h: what the first local player's profile
+	wears in multiplayer, as CUSTOMIZATION's rows choose it, kept with the
+	profile, never in settings.txt; filled when the panel opens: looks_choices) */
+	{ "Model", "HALO_LOOK_MODEL", 0, 1, { "0" }, { "Halo 1 Spartan" },
+		"Who you wear in multiplayer", 0, PAGE_APPEARANCE },
+	{ "Game", "HALO_LOOK_GAME", 0, 1, { "0" }, { "Halo CE" },
+		"Which game's look the rows below change", 0, PAGE_APPEARANCE },
+	{ "Helmet", "HALO_LOOK_HELMET", 0, 1, { "0" }, { "DEFAULT" },
+		"Halo 3 armor, from your own Halo 3 files", 0, PAGE_APPEARANCE },
+	{ "Left shoulder", "HALO_LOOK_LEFT_SHOULDER", 0, 1, { "0" }, { "DEFAULT" },
+		"Halo 3 armor, from your own Halo 3 files", 0, PAGE_APPEARANCE },
+	{ "Right shoulder", "HALO_LOOK_RIGHT_SHOULDER", 0, 1, { "0" }, { "DEFAULT" },
+		"Halo 3 armor, from your own Halo 3 files", 0, PAGE_APPEARANCE },
+	{ "Chest", "HALO_LOOK_CHEST", 0, 1, { "0" }, { "DEFAULT" },
+		"Halo 3 armor, from your own Halo 3 files", 0, PAGE_APPEARANCE },
+	{ "Arms", "HALO_LOOK_ARMS", 0, 1, { "0" }, { "DEFAULT" },
+		"Halo 3 armor, from your own Halo 3 files", 0, PAGE_APPEARANCE },
+	{ "Legs", "HALO_LOOK_LEGS", 0, 1, { "0" }, { "DEFAULT" },
+		"Halo 3 armor, from your own Halo 3 files", 0, PAGE_APPEARANCE },
+	{ "Body", "HALO_LOOK_BODY", 0, 1, { "0" }, { "DEFAULT" },
+		"Halo 3 armor, from your own Halo 3 files", 0, PAGE_APPEARANCE },
 	/* (port/linux/game/h2_player_models.c: on a Halo 2 level, Halo 2's
 	Spartan or Elite - its model, animations, camera, collision and HUD
 	colour; the next spawn) */
@@ -1526,8 +1547,24 @@ static char cosmetics_values[2][MAXIMUM_CHOICES][4];
 static int profile_row(const char *variable)
 {
 	return variable && (!strcmp(variable, "HALO_PLAYER_MODEL") || !strcmp(variable, "HALO_ARMOR_COLOR") ||
-		!strcmp(variable, "HALO_VISOR_COLOR") || !strncmp(variable, "HALO_H2_EMBLEM_", 15));
+		!strcmp(variable, "HALO_VISOR_COLOR") || !strncmp(variable, "HALO_H2_EMBLEM_", 15) || !strncmp(variable, "HALO_LOOK_", 10));
 }
+
+/* a player's look's rows (port/linux/game/player_looks.h), its rows' order */
+#define LOOK_ROWS 11
+#define LOOK_ROW_ALL_GAMES 1
+#define LOOK_ROW_VISOR 3
+static const char *const look_variables[LOOK_ROWS] = {
+	"HALO_LOOK_MODEL", NULL, "HALO_LOOK_GAME", NULL, "HALO_LOOK_HELMET", "HALO_LOOK_LEFT_SHOULDER", "HALO_LOOK_RIGHT_SHOULDER",
+	"HALO_LOOK_CHEST", "HALO_LOOK_ARMS", "HALO_LOOK_LEGS", "HALO_LOOK_BODY",
+};
+static char look_values[LOOK_ROWS][MAXIMUM_CHOICES][4];
+static void looks_choices(void);
+int player_looks_panel_offered(int row);
+int player_looks_panel_count(int row);
+const char *player_looks_panel_name(int row, int index);
+int player_looks_panel_chosen(int row);
+void player_looks_panel_choose(int row, int index);
 
 /* the Halo 2 emblem's rows (port/linux/game/h2_emblem.c), by h2_emblem.h's
 rows: this table's order H2_EMBLEM_ROW_* */
@@ -1885,13 +1922,28 @@ static int setting_shown(const struct setting *setting)
 	the owner, RC4: the row kept, not hidden) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_PLAYER_MODEL"))
 		return setting->count > 1 || !player_models_panel_enabled();
+	/* (a look's rows: what the model chosen has) */
+	if (setting->variable && !strncmp(setting->variable, "HALO_LOOK_", 10))
+	{
+		int row;
+
+		for (row = 0; row < LOOK_ROWS; row++)
+		{
+			if (look_variables[row] && !strcmp(setting->variable, look_variables[row]))
+				return player_looks_panel_offered(row);
+		}
+		return 0;
+	}
+	/* (the check mark: one model or a look for each game, with more than one to wear) */
+	if (setting->variable && !strcmp(setting->variable, "HALO_H2_EMBLEM_MODEL_FOR_ALL"))
+		return h2_emblem_panel_offered() || player_looks_panel_offered(LOOK_ROW_ALL_GAMES);
 	/* (Halo 2's emblem: on a machine that has Halo 2) */
 	if (setting->variable && !strncmp(setting->variable, "HALO_H2_EMBLEM_", 15))
 		return h2_emblem_panel_offered();
 	/* (Halo 2's species: while a Halo 2 level is loaded, or Elite is
 	chosen - h2_player_models.c) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES"))
-		return h2_player_models_species_offered() || h2_emblem_panel_offered() || choice_of("HALO_H2_PLAYER_SPECIES");
+		return !player_looks_panel_offered(0) && (h2_player_models_species_offered() || h2_emblem_panel_offered() || choice_of("HALO_H2_PLAYER_SPECIES"));
 	/* (the tester's flaming helmet: a listed tester's alone) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_FLAMING_HELMET"))
 		return p2p_flame_listed();
@@ -5841,7 +5893,24 @@ static void change(struct setting *setting, int step)
 	if (strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES") == 0)
 		h2_emblem_panel_choose(EMBLEM_ROW_MODEL, choice);
 	if (strcmp(setting->variable, "HALO_VISOR_COLOR") == 0)
+	{
 		player_cosmetics_panel_choose_visor(choice);
+		player_looks_panel_choose(LOOK_ROW_VISOR, choice);
+	}
+	if (strcmp(setting->variable, "HALO_H2_EMBLEM_MODEL_FOR_ALL") == 0)
+		player_looks_panel_choose(LOOK_ROW_ALL_GAMES, choice);
+	{
+		int look_row;
+
+		for (look_row = 0; look_row < LOOK_ROWS; look_row++)
+		{
+			if (look_variables[look_row] && strcmp(setting->variable, look_variables[look_row]) == 0)
+				player_looks_panel_choose(look_row, choice);
+		}
+		/* (what the rows show follows: another model's armour, another game's) */
+		if (!strncmp(setting->variable, "HALO_LOOK_", 10) || !strcmp(setting->variable, "HALO_H2_EMBLEM_MODEL_FOR_ALL"))
+			looks_choices();
+	}
 	{
 		int emblem_row;
 
@@ -7365,6 +7434,34 @@ static void cosmetics_choices(void)
 	}
 }
 
+/* a look's rows' choices and the profile's choice among them */
+static void looks_choices(void)
+{
+	int row;
+
+	for (row = 0; row < LOOK_ROWS; row++)
+	{
+		struct setting *setting = look_variables[row] ? setting_named(look_variables[row]) : NULL;
+		int index, count;
+
+		if (!setting || !player_looks_panel_offered(row))
+			continue;
+		count = player_looks_panel_count(row);
+		if (count > MAXIMUM_CHOICES)
+			count = MAXIMUM_CHOICES;
+		for (index = 0; index < count; index++)
+		{
+			snprintf(look_values[row][index], sizeof(look_values[row][index]), "%d", index);
+			setting->values[index] = look_values[row][index];
+			setting->names[index] = player_looks_panel_name(row, index);
+		}
+		setting->count = count;
+		setting->choice = player_looks_panel_chosen(row);
+		if (setting->choice < 0 || setting->choice >= count)
+			setting->choice = 0;
+	}
+}
+
 /* the Halo 2 emblem's rows' choices and the profile's choice among them */
 static void emblem_choices(void)
 {
@@ -7402,6 +7499,7 @@ static void emblem_choices(void)
 static void panel_begin(void)
 {
 	panel_open = 1;
+	looks_choices();
 	player_models_choices();
 	cosmetics_choices();
 	emblem_choices();

@@ -64,6 +64,7 @@ is left out: its maps have no tag cache to spare for a pack (Forge design,
 #include "player_models.h"
 #include "h2_player_models.h"
 #include "h2_emblem.h"
+#include "player_looks.h"
 #include "../src/posix.h"
 
 #include <stdio.h>
@@ -389,6 +390,12 @@ static boolean choices_write(void)
 
 /* ---------- public code */
 
+boolean player_models_listed(
+	void)
+{
+	return player_models_enabled();
+}
+
 boolean player_models_enabled(
 	void)
 {
@@ -420,9 +427,6 @@ void player_models_scan(
 
 	if (!player_models_enabled())
 	{
-		/* (off: no maps folder looked through, no model, no pack) */
-		player_models.scanned = TRUE;
-		player_models.count = 0;
 		return;
 	}
 	if (player_models.scanned && !again)
@@ -522,8 +526,8 @@ void player_models_scan(
 	}
 	if (names)
 		free(names);
-	player_models.count = count;
 	platform_log("player models: %d found in the maps folder's Custom Edition maps", count);
+	player_models.count = count;
 	panel_list_update();
 }
 
@@ -556,7 +560,7 @@ short player_models_profile_choice(
 	short index, model;
 
 	/* (off: a saved choice ignored, its file left as it is) */
-	if (!player_models_enabled() || !profile_key(profile_index, key, sizeof(key)))
+	if (!player_models_listed() || !profile_key(profile_index, key, sizeof(key)))
 		return NONE;
 	choices_read();
 	for (index = 0; index < player_models.choice_count; index++)
@@ -588,7 +592,7 @@ boolean player_models_profile_choose(
 	short index;
 
 	/* (off: nothing written) */
-	if (!player_models_enabled() || !profile_key(profile_index, key, sizeof(key)))
+	if (!player_models_listed() || !profile_key(profile_index, key, sizeof(key)))
 		return FALSE;
 	choices_read();
 	for (index = 0; index < player_models.choice_count && strcmp(player_models.choices[index].profile, key); index++)
@@ -639,8 +643,11 @@ void player_models_map_loaded(
 	char why[SCENE_PACK_WHY_SIZE];
 
 	player_models.unit_tag_index = NONE;
-	if (!player_models_enabled() || !scenario || scenario->type != SCENARIO_TYPE_MULTIPLAYER || game_connection() != _game_connection_local)
+	if (!scenario || scenario->type != SCENARIO_TYPE_MULTIPLAYER ||
+		!player_models_enabled() || game_connection() != _game_connection_local)
+	{
 		return;
+	}
 	/* (a Halo 2 level: Halo 2's Spartan or Elite, h2_player_models.c; a Custom
 	Edition biped has none of its animations or seats) */
 	if (!strncmp(tag_get_name(scenario_index), "h2\\", 3))
@@ -718,7 +725,7 @@ const char *player_models_panel_name(int index)
 
 int player_models_panel_enabled(void)
 {
-	return player_models_enabled() ? 1 : 0;
+	return player_models_listed() ? 1 : 0;
 }
 
 int player_models_panel_chosen(void)
@@ -773,6 +780,8 @@ boolean player_models_command(
 		return h2_player_models_command(arguments + 3);
 	if (sscanf(arguments, "%15s %d", word, &index) < 1)
 		return FALSE;
+	if (!strcmp(word, "looks"))
+		return player_looks_command(arguments + 5 + (arguments[5] == ' ' ? 1 : 0));
 	if (!player_models_enabled() && (!strcmp(word, "scan") || !strcmp(word, "list") || !strcmp(word, "choose")))
 	{
 		platform_log("player models: off (menus.player_models, HALO_PLAYER_MODELS=1)");

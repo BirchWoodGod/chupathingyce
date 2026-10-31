@@ -60,6 +60,7 @@ usage:
 /* ---------- scene_pack.h's, as the game's objects have them (-malign-double) */
 
 #define SCENE_PACK_LINK_BASE 0x5C000000UL
+#define NONE -1
 #define SCENE_PACK_FILE_BASE 0x70000000UL
 enum
 {
@@ -592,6 +593,72 @@ static unsigned long fuzz_odd_value(unsigned long tags_size)
 	if (pick == sizeof(values) / sizeof(values[0]) + 2)
 		return fuzz_random() ^ (fuzz_random() << 16);
 	return values[pick];
+}
+
+/* a model shader's Halo 2 bump map, its CRCs made right: only a bitmap of the
+pack is loaded (scene_pack.c: shader_bumps_valid) */
+static int bump_try(unsigned char const *original, long size, long soso_offset, unsigned long bump, char const *temporary)
+{
+	unsigned char *bytes = malloc(size);
+	struct scene_pack_info info;
+	char why[256] = "";
+	void *tags;
+	int loaded;
+
+	memcpy(bytes, original, size);
+	write_u32(bytes + soso_offset + 0x50, 'h2mo');
+	write_u32(bytes + soso_offset + 0x54, bump);
+	fuzz_fix_crcs(bytes, size);
+	file_write(temporary, bytes, size);
+	tags = pack_load(temporary, &info, 100, why, sizeof(why));
+	loaded = tags != NULL;
+	free(tags);
+	free(bytes);
+	if (!loaded)
+		printf("scene_pack_test: bump map %08lx refused: %s\n", bump, why);
+	return loaded;
+}
+
+static int command_bump(char const *path)
+{
+	long size, count, index, soso_offset = 0, bitmap = NONE, other = NONE;
+	unsigned char *original = file_read(path, &size);
+	unsigned long tags_offset, instances;
+	char temporary[512];
+	int failures = 0;
+
+	if (!original || size < 128)
+	{
+		printf("scene_pack_test: %s cannot be read\n", path);
+		return 1;
+	}
+	tags_offset = read_u32(original + 20);
+	instances = read_u32(original + tags_offset) - SCENE_PACK_LINK_BASE;
+	count = (long)read_u32(original + tags_offset + 12);
+	for (index = 0; index < count; index++)
+	{
+		unsigned char const *instance = original + tags_offset + instances + index * 32;
+
+		if (read_u32(instance) == 'soso' && !soso_offset)
+			soso_offset = (long)(tags_offset + read_u32(instance + 20) - SCENE_PACK_LINK_BASE);
+		else if (read_u32(instance) == 'bitm' && bitmap == NONE)
+			bitmap = index;
+		else if (read_u32(instance) != 'bitm' && other == NONE)
+			other = index;
+	}
+	if (!soso_offset || bitmap == NONE || other == NONE)
+	{
+		printf("scene_pack_test: %s has no model shader, bitmap or other tag\n", path);
+		return 1;
+	}
+	snprintf(temporary, sizeof(temporary), "%s/scene_pack_bump.%d.pack", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+	failures += !bump_try(original, size, soso_offset, (unsigned long)bitmap, temporary);
+	failures += bump_try(original, size, soso_offset, (unsigned long)other, temporary);
+	failures += bump_try(original, size, soso_offset, (unsigned long)count + 5, temporary);
+	remove(temporary);
+	free(original);
+	printf("scene_pack_test: bump maps: %s\n", failures ? "FAILED" : "a bitmap loaded, the others refused");
+	return failures ? 1 : 0;
 }
 
 static int command_fuzz(char const *path, long iterations, unsigned long seed)
@@ -1364,6 +1431,8 @@ int main(int argc, char **argv)
 	if (argc >= 3 && !strcmp(argv[1], "check"))
 		return command_check(argv[2], argc >= 4 && strcmp(argv[3], "-v") ? atol(argv[3]) : 5000,
 			argc >= 4 && !strcmp(argv[argc - 1], "-v"));
+	if (argc == 3 && !strcmp(argv[1], "bump"))
+		return command_bump(argv[2]);
 	if ((argc == 4 || argc == 5) && !strcmp(argv[1], "fuzz"))
 		return command_fuzz(argv[2], atol(argv[3]), argc == 5 ? strtoul(argv[4], NULL, 10) : 1);
 	if ((argc == 5 || argc == 6) && !strcmp(argv[1], "cefuzz"))

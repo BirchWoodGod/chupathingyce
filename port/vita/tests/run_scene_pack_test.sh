@@ -178,6 +178,7 @@ for c in $cases; do
 			fail "tool: menu_spartan was not built ($out/tool/build.log)"
 		grep -aE "^built|^loaded|groups" "$out/tool/build.log"
 		expect tool "menu_spartan loads with no correction" "pack tags .*passed.* 0 corrections" "$out/tool/build.log"
+		TMPDIR="$out/tool" "$tool" bump "$out/tool/menu_spartan.pack" || fail "tool: a shader's bump map"
 		TMPDIR="$out/tool" "$tool" fuzz "$out/tool/menu_spartan.pack" "${HALO_TEST_FUZZ:-2000}" 1 > "$out/tool/fuzz.log" 2>&1 ||
 			fail "tool: menu_spartan's fuzzing failed ($out/tool/fuzz.log)"
 		tail -11 "$out/tool/fuzz.log"

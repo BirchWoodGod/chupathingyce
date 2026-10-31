@@ -84,6 +84,9 @@ enum
 	colour over the multipurpose map's alpha - its change colour map's green;
 	this engine's model shaders tint the primary alone) */
 	_h2_model_material_secondary_bit = 0x04,
+	/* (a visor: its reflection tinted by the player's visor colour,
+	player_cosmetics.c) */
+	_h2_model_material_visor_bit = 0x08,
 };
 
 /* Halo 2's specular types (the shader's "specular type", the object light

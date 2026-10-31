@@ -41,8 +41,12 @@ anything but the source's tags and these tables.
 #include "objects/object_types.h"
 #include "physics/collision_bsp_definitions.h"
 #include "physics/collision_model_definitions.h"
+#include "units/biped_definitions.h"
 
 #include "scene_pack_blocks.h"
+#include "h3_cache.h"
+#include "h3_spartan.h"
+#include "h2_materials.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -219,6 +223,9 @@ struct scene_pack_blocks
 	struct made_part parts[SCENE_PACK_MAXIMUM_BLOCKS];
 	short part_count;
 	char material_names[NUMBER_OF_MATERIALS][256];
+	/* (Halo 3's Spartan) its pixels, in the pack's data */
+	unsigned char *data;
+	unsigned long data_size;
 };
 
 /* a bitmap chosen for a material: the source's tags (NONE: none) */
@@ -463,6 +470,35 @@ static long source_tag(
 	if (!instance || read_u32(instance + 12) != tag_index || read_u32(instance) != group_tag)
 		return NONE;
 	return index;
+}
+
+static boolean same_path(char const *a, char const *b)
+{
+	for (; *a && *b; a++, b++)
+	{
+		if (lower((unsigned char)*a) != lower((unsigned char)*b))
+			return FALSE;
+	}
+	return !*a && !*b;
+}
+
+/* the source tag of group and name, NONE */
+static long source_named(
+	struct scene_pack_blocks_source const *source,
+	unsigned long group_tag,
+	char const *path)
+{
+	long index;
+
+	for (index = 0; index < source->count; index++)
+	{
+		unsigned char const *instance = source_instance(source, index);
+		char const *name = source_name(source, index);
+
+		if (instance && name && read_u32(instance) == group_tag && same_path(name, path))
+			return index;
+	}
+	return NONE;
 }
 
 /* a bitmap the blocks can draw with: a group of 2D textures, its first of
@@ -1631,7 +1667,447 @@ static void made_shader(
 	made_reference(blocks, root + SHADER_MODEL_REFLECTION_CUBE_MAP, 'bitm', NONE, (unsigned long)NONE);
 }
 
+/* ---------- Halo 3's Spartan */
+
+struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size) = NULL;
+void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan) = NULL;
+boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton) = NULL;
+
+/* (a read of Halo 3's files is a source map's read: paced, given way to and
+counted as a build's, scene_pack_io_hook) */
+extern void (*scene_pack_io_hook)(unsigned long bytes, boolean source, boolean write);
+
+static void h3_read_progress(
+	unsigned long bytes)
+{
+	if (scene_pack_io_hook)
+		scene_pack_io_hook(bytes, TRUE, FALSE);
+}
+
+/* a made bitmap of one image */
+static void made_bitmap(
+	struct scene_pack_blocks *blocks,
+	long tag,
+	struct h3_spartan_bitmap const *bitmap,
+	unsigned long data_offset)
+{
+	char path[256];
+	unsigned long root, sequence, data;
+	unsigned char *at;
+
+	snprintf(path, sizeof(path), "%sbitmaps\\%s", SCENE_PACK_H3_SPARTAN_PATH_PREFIX, bitmap->name);
+	root = made_tag(blocks, tag, BITMAP_GROUP_TAG, NONE, path, sizeof(struct bitmap_group));
+	if (blocks->failed)
+		return;
+	write_u16(made_at(blocks, root) + offsetof(struct bitmap_group, format), bitmap->format == H3_SPARTAN_FORMAT_A8R8G8B8 ? 2 : 1);
+	write_u16(made_at(blocks, root) + offsetof(struct bitmap_group, mipmap_count), bitmap->mipmaps);
+	sequence = made_block(blocks, root + offsetof(struct bitmap_group, sequences), 1, sizeof(struct bitmap_group_sequence));
+	data = blocks->failed ? 0 : made_block(blocks, root + offsetof(struct bitmap_group, bitmaps), 1, sizeof(struct bitmap_data));
+	if (blocks->failed)
+		return;
+	write_u16(made_at(blocks, sequence) + offsetof(struct bitmap_group_sequence, bitmap_count), 1);
+	at = made_at(blocks, data);
+	write_u32(at + offsetof(struct bitmap_data, signature), 'bitm');
+	write_u16(at + offsetof(struct bitmap_data, width), bitmap->width);
+	write_u16(at + offsetof(struct bitmap_data, height), bitmap->height);
+	write_u16(at + offsetof(struct bitmap_data, depth), 1);
+	write_u16(at + offsetof(struct bitmap_data, format), bitmap->format);
+	/* (DXT: compressed; the others swizzled) */
+	write_u16(at + offsetof(struct bitmap_data, flags), bitmap->format == H3_SPARTAN_FORMAT_A8R8G8B8 ? 0x89 : 0x83);
+	write_u16(at + offsetof(struct bitmap_data, registration_point), bitmap->width / 2);
+	write_u16(at + offsetof(struct bitmap_data, registration_point) + 2, bitmap->height / 2);
+	write_u16(at + offsetof(struct bitmap_data, mipmap_count), bitmap->mipmaps);
+	write_u32(at + offsetof(struct bitmap_data, pixels_offset), data_offset);
+	write_u32(at + offsetof(struct bitmap_data, pixels_size), bitmap->size);
+	write_u32(at + offsetof(struct bitmap_data, tag_index), made_tag_index(blocks, tag));
+	write_u32(at + offsetof(struct bitmap_data, cache_block_index), (unsigned long)NONE);
+}
+
+/* a made model shader: its maps (made tags: the Spartan's bitmap's index plus
+first_bitmap), its reflection the source's cube (cube_tag, the map's tag id:
+NONE none), and what the base and the per-pixel passes of Halo 2's models
+need written in its extension (h2_materials.h: the bump map's tag a tag index
+the pack keeps as it does a reference, scene_pack.c) */
+static void made_h3_shader(
+	struct scene_pack_blocks *blocks,
+	long tag,
+	struct h3_spartan_material const *material,
+	long first_bitmap,
+	unsigned long cube_tag)
+{
+	char path[256];
+	unsigned long root;
+	unsigned char *at;
+	int c;
+
+	snprintf(path, sizeof(path), "%sshaders\\%s", SCENE_PACK_H3_SPARTAN_PATH_PREFIX, material->name);
+	root = made_tag(blocks, tag, 'soso', 'shdr', path, SHADER_MODEL_SIZE);
+	if (blocks->failed)
+		return;
+	at = made_at(blocks, root);
+	write_u16(at + SHADER_MATERIAL_TYPE, MATERIAL_THICK_METAL);
+	write_u16(at + SHADER_TYPE, SHADER_TYPE_MODEL);
+	write_u16(at + SHADER_MODEL_FLAGS, FLAG(SHADER_MODEL_NOT_ALPHA_TESTED_BIT));
+	write_real(at + SHADER_MODEL_SELF_ILLUMINATION_PERIOD, 1.0f);
+	write_real(at + SHADER_MODEL_MAP_U_SCALE, 1.0f);
+	write_real(at + SHADER_MODEL_MAP_V_SCALE, 1.0f);
+	write_real(at + SHADER_MODEL_DETAIL_MAP_SCALE, material->detail_scale[0]);
+	write_real(at + SHADER_MODEL_DETAIL_MAP_V_SCALE, material->detail_scale[0] > 0.0f ? material->detail_scale[1] / material->detail_scale[0] : 1.0f);
+	/* (colour change: the object's change colour C, as Halo 2's Spartan's -
+	h2_biped.c -, which players.c gives the player's colour) */
+	if (material->change_colour)
+		write_u16(at + 0x4C, 3);
+	/* (the glow: the multipurpose map's green, in its colour, steady) */
+	if (material->illuminated)
+	{
+		for (c = 0; c < 3; c++)
+		{
+			write_real(at + 0x78 + 4 * c, material->illum_color[c]);
+			write_real(at + 0x84 + 4 * c, material->illum_color[c]);
+		}
+	}
+	if (material->reflection > 0.0f && cube_tag != (unsigned long)NONE)
+	{
+		write_real(at + 0x144, material->reflection);
+		write_real(at + 0x154, material->reflection_glancing);
+		for (c = 0; c < 3; c++)
+		{
+			write_real(at + 0x148 + 4 * c, material->reflection_tint[c]);
+			write_real(at + 0x158 + 4 * c, material->reflection_tint[c]);
+		}
+	}
+	{
+		struct h2_model_material_extension extension;
+
+		memset(&extension, 0, sizeof(extension));
+		write_u32((unsigned char *)&extension.magic, H2_MODEL_MATERIAL_MAGIC);
+		write_u32((unsigned char *)&extension.bump_map, material->bump_bitmap != NONE ?
+			made_tag_index(blocks, first_bitmap + material->bump_bitmap) : (unsigned long)NONE);
+		write_real((unsigned char *)&extension.bump_scale[0], material->bump_scale[0]);
+		write_real((unsigned char *)&extension.bump_scale[1], material->bump_scale[1]);
+		write_u32((unsigned char *)&extension.specular_color, material->specular_color);
+		write_u32((unsigned char *)&extension.specular_glancing_color, material->specular_glancing_color);
+		extension.specular_type = material->specular_type;
+		extension.flags = (material->change_colour ? _h2_model_material_secondary_bit : 0) |
+			(material->visor ? _h2_model_material_visor_bit : 0);
+		extension.detail_alpha = (unsigned short)(material->specular_strength * 65535.0f);
+		memcpy(at + H2_MODEL_MATERIAL_EXTENSION_OFFSET, &extension, sizeof(extension));
+	}
+	made_reference(blocks, root + SHADER_MODEL_BASE_MAP, 'bitm', material->base_bitmap != NONE ? first_bitmap + material->base_bitmap : NONE,
+		(unsigned long)NONE);
+	made_reference(blocks, root + SHADER_MODEL_MULTIPURPOSE_MAP, 'bitm', material->multipurpose_bitmap != NONE ?
+		first_bitmap + material->multipurpose_bitmap : NONE, (unsigned long)NONE);
+	made_reference(blocks, root + SHADER_MODEL_DETAIL_MAP, 'bitm', material->detail_bitmap != NONE ?
+		first_bitmap + material->detail_bitmap : NONE, (unsigned long)NONE);
+	made_reference(blocks, root + SHADER_MODEL_REFLECTION_CUBE_MAP, 'bitm', NONE, material->reflection > 0.0f ? cube_tag : (unsigned long)NONE);
+}
+
+/* the part's vertices and strip */
+static boolean h3_part_make(
+	struct h3_spartan_part const *in,
+	real scale,
+	struct made_part *part,
+	long *strip_triangles)
+{
+	long indices = 0, index;
+	unsigned short *strip = malloc((size_t)in->triangle_count * 6 * sizeof(unsigned short) + 8);
+	unsigned char *out = malloc((size_t)in->vertex_count * COMPRESSED_MODEL_VERTEX_SIZE);
+
+	if (!strip || !out)
+	{
+		if (strip)
+			free(strip);
+		if (out)
+			free(out);
+		return FALSE;
+	}
+	part->vertices = out;
+	part->vertex_bytes = (unsigned long)in->vertex_count * COMPRESSED_MODEL_VERTEX_SIZE;
+	for (index = 0; index < in->vertex_count; index++)
+	{
+		struct h3_spartan_vertex const *v = &in->vertices[index];
+		real n[3], b[3], t[3];
+		int c;
+
+		memset(out, 0, COMPRESSED_MODEL_VERTEX_SIZE);
+		for (c = 0; c < 3; c++)
+		{
+			write_real(out + 4 * c, v->position[c]);
+			n[c] = v->normal[c];
+			b[c] = v->binormal[c];
+			t[c] = v->tangent[c];
+		}
+		write_u32(out + 12, compress_vector(n));
+		write_u32(out + 16, compress_vector(b));
+		write_u32(out + 20, compress_vector(t));
+		write_u16(out + 24, (unsigned short)compress_real(v->uv[0] / scale));
+		write_u16(out + 26, (unsigned short)compress_real(v->uv[1] / scale));
+		out[28] = (unsigned char)(3 * v->nodes[0]);
+		out[29] = (unsigned char)(3 * v->nodes[1]);
+		write_u16(out + 30, (unsigned short)compress_real(v->weight));
+		out += COMPRESSED_MODEL_VERTEX_SIZE;
+	}
+	for (index = 0; index < in->triangle_count; index++)
+	{
+		unsigned short const *t = in->triangles + 3 * index;
+
+		strip_triangle(strip, &indices, t[0], t[1], t[2]);
+	}
+	part->indices = (unsigned char *)strip;
+	part->index_bytes = (unsigned long)indices * sizeof(unsigned short);
+	for (index = 0; index < indices; index++)
+	{
+		unsigned short value = strip[index];
+
+		write_u16(part->indices + index * 2, value);
+	}
+	*strip_triangles = indices > 2 ? indices - 2 : 0;
+	return TRUE;
+}
+
+/* the source's model made again: the same nodes, markers and animations,
+Halo 3's geometry and shaders in one region's one permutation */
+static void made_h3_model(
+	struct scene_pack_blocks *blocks,
+	long tag,
+	struct h3_spartan const *spartan,
+	unsigned char const *source_root,
+	unsigned char const *source_region,
+	unsigned char const *source_permutation,
+	long first_shader,
+	struct h3_spartan_skeleton const *skeleton)
+{
+	unsigned long root = made_tag(blocks, tag, 'mode', NONE, SCENE_PACK_H3_SPARTAN_PATH_PREFIX "mp_spartan_model", sizeof(struct model));
+	unsigned long region, permutation, geometry, parts, shaders;
+	real largest = 0.0f, scale;
+	short index;
+	long v;
+
+	if (blocks->failed)
+		return;
+	memcpy(made_at(blocks, root), source_root, sizeof(struct model));
+	/* (another skeleton's bones: its nodes, no markers of the source's) */
+	if (skeleton->nodes)
+	{
+		unsigned long nodes = made_block(blocks, root + offsetof(struct model, nodes), skeleton->node_count, sizeof(struct model_node));
+
+		if (blocks->failed)
+			return;
+		memcpy(made_at(blocks, nodes), skeleton->nodes, (unsigned long)skeleton->node_count * sizeof(struct model_node));
+	}
+	for (index = 0; index < spartan->part_count; index++)
+	{
+		for (v = 0; v < spartan->parts[index].vertex_count; v++)
+		{
+			real u = (real)fabs(spartan->parts[index].vertices[v].uv[0]), w = (real)fabs(spartan->parts[index].vertices[v].uv[1]);
+
+			largest = u > largest ? u : largest;
+			largest = w > largest ? w : largest;
+		}
+	}
+	for (scale = 1.0f; scale < largest; scale *= 2.0f);
+	write_real(made_at(blocks, root) + offsetof(struct model, base_map_scale), scale);
+	write_real(made_at(blocks, root) + offsetof(struct model, base_map_scale) + 4, scale);
+
+	region = made_block(blocks, root + offsetof(struct model, regions), 1, sizeof(struct model_region));
+	if (blocks->failed)
+		return;
+	memcpy(made_at(blocks, region), source_region, sizeof(struct model_region));
+	permutation = made_block(blocks, region + offsetof(struct model_region, permutations), 1, sizeof(struct model_region_permutation));
+	if (blocks->failed)
+		return;
+	memcpy(made_at(blocks, permutation), source_permutation, sizeof(struct model_region_permutation));
+	for (index = 0; index < 5; index++)
+		write_u16(made_at(blocks, permutation) + offsetof(struct model_region_permutation, geometry_indices) + index * 2, 0);
+
+	geometry = made_block(blocks, root + offsetof(struct model, geometries), 1, MODEL_GEOMETRY_SIZE);
+	parts = blocks->failed ? 0 : made_block(blocks, geometry + MODEL_GEOMETRY_PARTS, spartan->part_count, MODEL_PART_SIZE);
+	shaders = blocks->failed ? 0 : made_block(blocks, root + offsetof(struct model, shaders), spartan->material_count, MODEL_SHADER_REFERENCE_SIZE);
+	if (blocks->failed)
+		return;
+	for (index = 0; index < spartan->material_count; index++)
+		made_reference(blocks, shaders + (unsigned long)index * MODEL_SHADER_REFERENCE_SIZE, 'soso', first_shader + index, 0);
+	for (index = 0; index < spartan->part_count && !blocks->failed; index++)
+	{
+		struct h3_spartan_part const *in = &spartan->parts[index];
+		struct made_part *made = &blocks->parts[blocks->part_count];
+		unsigned long part = parts + (unsigned long)index * MODEL_PART_SIZE;
+		long triangles = 0;
+
+		if (blocks->part_count >= SCENE_PACK_MAXIMUM_BLOCKS || !h3_part_make(in, scale, made, &triangles))
+		{
+			blocks->failed = TRUE;
+			return;
+		}
+		blocks->part_count++;
+		made->address = part;
+		write_u16(made_at(blocks, part) + MODEL_PART_SHADER_INDEX, (unsigned short)in->material);
+		made_at(blocks, part)[MODEL_PART_PREVIOUS] = 0xFF;
+		made_at(blocks, part)[MODEL_PART_NEXT] = 0xFF;
+		write_real(made_at(blocks, part) + MODEL_PART_CENTROID_PRIMARY_WEIGHT, 1.0f);
+		write_u16(made_at(blocks, part) + MODEL_PART_TRIANGLE_TYPE, TRIANGLE_BUFFER_STRIP);
+		write_u32(made_at(blocks, part) + MODEL_PART_TRIANGLE_COUNT, (unsigned long)triangles);
+		write_u16(made_at(blocks, part) + MODEL_PART_VERTEX_TYPE, VERTEX_TYPE_MODEL_COMPRESSED);
+		write_u32(made_at(blocks, part) + MODEL_PART_VERTEX_COUNT, (unsigned long)in->vertex_count);
+	}
+}
+
 /* ---------- public code */
+
+struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
+	struct scene_pack_blocks_source const *source,
+	char const *look,
+	int volatile const *cancel,
+	char *why,
+	long why_size)
+{
+	long biped_tag = source_named(source, 'bipd', "characters\\cyborg_mp\\cyborg_mp");
+	long model_tag = source_named(source, 'mode', "characters\\cyborg\\cyborg");
+	unsigned char const *biped, *model, *nodes, *region, *permutation;
+	struct h3_spartan_skeleton *skeleton = NULL;
+	struct h3_spartan *spartan = NULL;
+	struct scene_pack_blocks *blocks = NULL;
+	long node_count, first_bitmap, first_shader, tag_count, i;
+	unsigned long data_size = 0, cube_tag;
+
+	if (biped_tag == NONE || model_tag == NONE)
+	{
+		snprintf(why, (size_t)why_size, "the map has no stock cyborg");
+		return NULL;
+	}
+	biped = source_at(source, read_u32(source_instance(source, biped_tag) + 20), sizeof(struct biped_definition));
+	model = source_at(source, read_u32(source_instance(source, model_tag) + 20), sizeof(struct model));
+	if (!biped || !model)
+	{
+		snprintf(why, (size_t)why_size, "the map's stock cyborg is damaged");
+		return NULL;
+	}
+	node_count = (long)read_u32(model + offsetof(struct model, nodes));
+	nodes = node_count > 0 && node_count <= H3_SPARTAN_MAXIMUM_NODES ?
+		source_at(source, read_u32(model + offsetof(struct model, nodes) + 4), (unsigned long)node_count * sizeof(struct model_node)) : NULL;
+	region = (long)read_u32(model + offsetof(struct model, regions)) == 1 ?
+		source_at(source, read_u32(model + offsetof(struct model, regions) + 4), sizeof(struct model_region)) : NULL;
+	permutation = region ? source_at(source, read_u32(region + offsetof(struct model_region, permutations) + 4),
+		sizeof(struct model_region_permutation)) : NULL;
+	skeleton = malloc(sizeof(*skeleton));
+	if (!nodes || !permutation || !skeleton)
+	{
+		if (skeleton)
+			free(skeleton);
+		snprintf(why, (size_t)why_size, "the map's stock cyborg is not as expected");
+		return NULL;
+	}
+	memset(skeleton, 0, sizeof(*skeleton));
+	skeleton->node_count = (short)node_count;
+	for (i = 0; i < node_count; i++)
+	{
+		unsigned char const *node = nodes + (unsigned long)i * sizeof(struct model_node);
+
+		memcpy(skeleton->names[i], node, 31);
+		skeleton->parents[i] = read_s16(node + offsetof(struct model_node, parent_node_index));
+		memcpy(skeleton->inverse[i], node + offsetof(struct model_node, runtime_default_inverse_matrix), 13 * sizeof(float));
+	}
+	if (!scene_pack_h3_spartan_read || !scene_pack_h3_spartan_free)
+	{
+		free(skeleton);
+		snprintf(why, (size_t)why_size, "Halo 3's Spartan is not offered here");
+		return NULL;
+	}
+	/* (a look of a loaded biped's bones: its skeleton in place of the map's) */
+	if (scene_pack_h3_skeleton_of_look && scene_pack_h3_skeleton_of_look(look, skeleton))
+		;
+	{
+		struct h3_cache_read_control control;
+
+		control.cancel = cancel;
+		control.progress = h3_read_progress;
+		spartan = scene_pack_h3_spartan_read(skeleton, look, &control, why, why_size);
+	}
+	if (!spartan)
+	{
+		free(skeleton);
+		return NULL;
+	}
+	first_shader = 2;
+	first_bitmap = first_shader + spartan->material_count;
+	/* (the reflection: the stock visor's cube, the only one every map has) */
+	{
+		cube_tag = (unsigned long)NONE;
+		for (i = 0; i < source->count && cube_tag == (unsigned long)NONE; i++)
+		{
+			unsigned char const *instance = source_instance(source, i);
+			char const *name = source_name(source, i);
+
+			if (instance && name && read_u32(instance) == 'bitm' && strstr(name, "cyborg") && strstr(name, "mirror surface"))
+				cube_tag = read_u32(instance + 12);
+		}
+	}
+	tag_count = first_bitmap + spartan->bitmap_count;
+	blocks = malloc(sizeof(*blocks));
+	if (!blocks || source->count + tag_count > 0x7FFF)
+	{
+		if (blocks)
+			free(blocks);
+		scene_pack_h3_spartan_free(spartan);
+		free(skeleton);
+		snprintf(why, (size_t)why_size, "there is no memory for Halo 3's Spartan");
+		return NULL;
+	}
+	memset(blocks, 0, sizeof(*blocks));
+	blocks->source_count = source->count;
+	blocks->tag_count = tag_count;
+	blocks->instances = made_alloc(blocks, (unsigned long)tag_count * TAG_INSTANCE_SIZE);
+	/* the biped: the stock one's, this model */
+	{
+		unsigned long root = made_tag(blocks, 0, 'bipd', 'unit', SCENE_PACK_H3_SPARTAN_BIPED, sizeof(struct biped_definition));
+
+		if (!blocks->failed)
+		{
+			memcpy(made_at(blocks, root), biped, sizeof(struct biped_definition));
+			write_u32(made_at(blocks, 0 + blocks->instances) + 8, 'obje');
+			made_reference(blocks, root + offsetof(struct object_definition, object.model), 'mode', 1, 0);
+		}
+	}
+	made_h3_model(blocks, 1, spartan, model, region, permutation, first_shader, skeleton);
+	for (i = 0; i < spartan->bitmap_count; i++)
+		data_size += (spartan->bitmaps[i].size + 127) & ~127UL;
+	blocks->data = malloc(data_size + 1);
+	if (!blocks->data)
+		blocks->failed = TRUE;
+	else
+		memset(blocks->data, 0, data_size + 1);
+	for (i = 0; i < spartan->bitmap_count && !blocks->failed; i++)
+	{
+		made_bitmap(blocks, first_bitmap + i, &spartan->bitmaps[i], blocks->data_size);
+		memcpy(blocks->data + blocks->data_size, spartan->bitmaps[i].pixels, spartan->bitmaps[i].size);
+		blocks->data_size += (spartan->bitmaps[i].size + 127) & ~127UL;
+	}
+	for (i = 0; i < spartan->material_count && !blocks->failed; i++)
+	{
+		struct h3_spartan_material const *material = &spartan->materials[i];
+
+		made_h3_shader(blocks, first_shader + i, material, first_bitmap, cube_tag);
+	}
+	scene_pack_h3_spartan_free(spartan);
+	free(skeleton);
+	if (blocks->failed)
+	{
+		scene_pack_blocks_free(blocks);
+		snprintf(why, (size_t)why_size, "Halo 3's Spartan could not be made");
+		return NULL;
+	}
+	return blocks;
+}
+
+unsigned long scene_pack_blocks_data(
+	struct scene_pack_blocks const *blocks,
+	unsigned char const **data)
+{
+	if (data)
+		*data = blocks ? blocks->data : NULL;
+	return blocks ? blocks->data_size : 0;
+}
 
 struct scene_pack_blocks *scene_pack_blocks_make(
 	struct scene_pack_blocks_source const *source,
@@ -1721,6 +2197,8 @@ void scene_pack_blocks_free(
 	}
 	if (blocks->bytes)
 		free(blocks->bytes);
+	if (blocks->data)
+		free(blocks->data);
 	free(blocks);
 }
 

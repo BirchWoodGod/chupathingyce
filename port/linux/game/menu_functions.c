@@ -121,6 +121,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "dedicated_server.h"
 #include "network_connection.h"
 #include "player_models.h"
+#include "player_looks.h"
 #include "game/players.h"
 #include "game/game_engine.h"
 #include "game/game_engine_playlist.h"
@@ -4831,7 +4832,17 @@ enum
 	/* (port: the check mark "Use model for all games", and Halo 2's own model's
 	row while it is off: h2_emblem.h) */
 	_h3_custom_model_for_all,
-	_h3_custom_h2_model,
+	/* (the Game row: which game's look the rows edit, the check mark off) */
+	_h3_custom_game,
+	/* (port: Halo 3's armour, a Halo 3 model's alone: player_looks.h, in
+	PLAYER_LOOK_PART_* order) */
+	_h3_custom_helmet,
+	_h3_custom_left_shoulder,
+	_h3_custom_right_shoulder,
+	_h3_custom_chest,
+	_h3_custom_arms,
+	_h3_custom_legs,
+	_h3_custom_body,
 	NUMBER_OF_H3_CUSTOM_ROWS
 };
 
@@ -4839,7 +4850,7 @@ static char const *const h3_custom_rows[NUMBER_OF_H3_CUSTOM_ROWS] =
 {
 	"op_name", "op_color", "op_model", "op_stick", "op_buttons", "op_look", "op_invert", "op_flight", "op_autocenter",
 	"op_vibration", "op_flame", "op_visor", "op_emfg", "op_embg", "op_emtoggle", "op_emc2", "op_emc3", "op_emc1",
-	"op_modelall", "op_model2",
+	"op_modelall", "op_model2", "op_helmet", "op_lshoulder", "op_rshoulder", "op_chest", "op_arms", "op_legs", "op_body",
 };
 /* (the game's colours, in its order: player_profile.c profile_color_table) */
 static char const *const h3_color_names[H3_SWATCH_FRAMES] =
@@ -4944,9 +4955,18 @@ static struct
 	/* (port) the check mark "Use model for all games" off: each game its model */
 	boolean separate_models;
 	boolean separate_models_saved;
+	/* (port) the looks being edited (player_looks.h) and the game the Game row
+	is on; the preview's pack asked, and the frame's time the look last changed */
+	struct player_looks_profile looks;
+	struct player_looks_profile looks_saved;
+	short look_game;
+	unsigned long long look_changed_us;
+	boolean preview_backdrop;
 	/* (port) the Halo 3 editor's first row shown: h3_custom_rows_stack */
 	short rows_first;
 } h3_custom;
+
+static struct player_look_saved *h3_custom_look(void);
 
 /* (port) the editor's colour set: the profile's record takes its nearest of
 the eighteen (what every other build reads) */
@@ -5278,7 +5298,26 @@ static void h3_custom_begin(long profile_index, struct player_profile *profile, 
 	player_cosmetics_preview_visor(h3_custom.visor);
 	h2_emblem_profile_get(profile_index, &h3_custom.emblem);
 	h3_custom.emblem_saved = h3_custom.emblem;
-	h3_custom.separate_models = h3_custom.separate_models_saved = h2_emblem_models_separate(profile_index);
+	player_looks_packs_prune();
+	player_looks_profile_get(profile_index, &h3_custom.looks);
+	/* (a profile of before: Halo 2's own choice of species its look) */
+	if (!h3_custom.looks.looks[PLAYER_LOOK_SLOT_ALL].model && h3_custom.emblem.model)
+		h3_custom.looks.looks[PLAYER_LOOK_SLOT_ALL].model = PLAYER_LOOK_MODEL_H2_ELITE;
+	h3_custom.looks.separate = h3_custom.looks.separate || h2_emblem_models_separate(profile_index);
+	/* (a model whose files have gone: the first) */
+	{
+		short slot;
+
+		for (slot = 0; slot < PLAYER_LOOK_SLOTS; slot++)
+		{
+			if (!player_looks_model_offered(h3_custom.looks.looks[slot].model))
+				h3_custom.looks.looks[slot].model = PLAYER_LOOK_MODEL_H1_SPARTAN;
+		}
+	}
+	h3_custom.looks_saved = h3_custom.looks;
+	h3_custom.look_game = PLAYER_LOOK_SLOT_HALO1;
+	h3_custom.separate_models = h3_custom.separate_models_saved = h3_custom.looks.separate;
+	h3_custom.visor = h3_custom.visor_saved = h3_custom_look()->visor ? h3_custom_look()->visor : h3_custom.visor;
 	platform_log("menus: h3 customize: %d player models in the maps folder's Custom Edition maps; this profile's: %d",
 		player_models_count(), h3_custom.model);
 	platform_log("menus: h3 customize: editing %s: color %d, stick %d, buttons %d, look %d, invert %d, flight %d, "
@@ -5644,7 +5683,12 @@ static void h3_profiles_spartan(struct widget_instance *screen, struct player_pr
 		return;
 	}
 	color = profile->primary_color_index >= 0 ? profile->primary_color_index : 0;
-	pack = player_models_pack(player_models_profile_choice(profile_index));
+	{
+		struct player_looks_profile looks;
+
+		player_looks_profile_get(profile_index, &looks);
+		pack = player_looks_preview_pack(player_looks_profile_look(&looks, PLAYER_LOOK_SLOT_HALO1));
+	}
 	if (!h3_profiles.spartan_asked || strcmp(h3_profiles.spartan_pack, pack ? pack : ""))
 	{
 		menu_scene_spartan_model(pack);
@@ -5723,27 +5767,37 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 	case _h3_custom_model_for_all:
 		snprintf(text, size, "%s", T(h3_custom.separate_models ? "OFF" : "ON"));
 		break;
-	case _h3_custom_h2_model:
-		snprintf(text, size, "%s", T(h3_custom.emblem.model ? "ELITE" : "SPARTAN"));
+	case _h3_custom_game:
+		snprintf(text, size, "%s", T(h3_custom.look_game == PLAYER_LOOK_SLOT_HALO3 ? "HALO 3" :
+			h3_custom.look_game == PLAYER_LOOK_SLOT_HALO2 ? "HALO 2" : "HALO CE"));
 		break;
 	case _h3_custom_model:
 	{
 		struct player_model model;
-		boolean one_list = h2_emblem_available() && !h3_custom.separate_models;
 
-		/* (one list for every game, the check mark on: the Spartan, the Elite
-		where the player has Halo 2, then the Custom Edition models. Off, this
-		row is Halo CE's and _h3_custom_h2_model Halo 2's. Off in 1.1.1:
-		player_models_enabled, N/A with nothing else to choose) */
-		if (h3_custom.emblem.model && one_list)
-			snprintf(text, size, "%s", T("ELITE"));
-		else if (!player_models_enabled() && !one_list)
-			snprintf(text, size, "%s", T("N/A"));
-		else if (player_models_enabled() && player_models_get(h3_custom.model, &model))
+		if (player_models_listed() && player_models_get(h3_custom.model, &model))
 			snprintf(text, size, "%s", model.name);
+		else if (!player_models_listed() && player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) == PLAYER_LOOK_MODEL_H1_SPARTAN)
+			snprintf(text, size, "%s", T("N/A"));
 		else
-			snprintf(text, size, "%s", T("SPARTAN"));
+			snprintf(text, size, "%s", T(player_looks_model_name(h3_custom_look()->model)));
 		h3_capitals(text);
+		break;
+	}
+	case _h3_custom_helmet:
+	case _h3_custom_left_shoulder:
+	case _h3_custom_right_shoulder:
+	case _h3_custom_chest:
+	case _h3_custom_arms:
+	case _h3_custom_legs:
+	case _h3_custom_body:
+	{
+		struct player_look_saved const *look = h3_custom_look();
+		short part = (short)(row - _h3_custom_helmet);
+
+		player_looks_part_text(look->model, part, player_looks_part_choice(look->model, part, look->parts[part]), text, size);
+		if (!look->parts[part][0])
+			snprintf(text, size, "%s", T("DEFAULT"));
 		break;
 	}
 	case _h3_custom_stick:
@@ -5787,6 +5841,12 @@ static short h3_custom_row(struct widget_instance *widget)
 }
 
 /* a value stepped through (step 1 or -1, wrapping) */
+/* the look the rows edit */
+static struct player_look_saved *h3_custom_look(void)
+{
+	return &h3_custom.looks.looks[h3_custom.separate_models ? h3_custom.look_game : PLAYER_LOOK_SLOT_ALL];
+}
+
 static long h3_custom_step(long value, long count, int step)
 {
 	return ((value + step) % count + count) % count;
@@ -5842,36 +5902,68 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 		break;
 	case _h3_custom_model_for_all:
 		h3_custom.separate_models = !h3_custom.separate_models;
-		/* (back on: the MODEL row's Elite for every game, so Halo CE's Spartan) */
-		if (!h3_custom.separate_models && h3_custom.emblem.model)
-			h3_custom.model = NONE;
-		h3_custom.model_said[0] = 0;
+		h3_custom.looks.separate = h3_custom.separate_models;
+		h3_custom.visor = h3_custom_look()->visor;
+		h3_custom.look_changed_us = vita_host_time_us();
 		break;
-	case _h3_custom_h2_model:
-		h3_custom.emblem.model = (uint8_t)!h3_custom.emblem.model;
+	case _h3_custom_game:
+		h3_custom.look_game = (short)(PLAYER_LOOK_SLOT_HALO1 + h3_custom_step(h3_custom.look_game - PLAYER_LOOK_SLOT_HALO1,
+			PLAYER_LOOK_SLOTS - PLAYER_LOOK_SLOT_HALO1, step));
+		h3_custom.visor = h3_custom_look()->visor;
+		h3_custom.look_changed_us = vita_host_time_us();
 		break;
 	case _h3_custom_model:
-		/* (off in 1.1.1, nothing else to choose: N/A, not changed - the refusal's sound) */
-		if (!player_models_enabled() && (!h2_emblem_available() || h3_custom.separate_models))
 		{
-			ui_play_audio_feedback_sound(4);
-			platform_log("menus: h3 customize: MODEL N/A, not changed (player models off)");
-			return TRUE;
-		}
-		/* (the Spartan, then each model found: index + 1) */
-		{
-			/* (the list: 0 the Spartan, 1 the Elite if this row is every
-			game's, then each model found) */
-			short elite = h2_emblem_available() && !h3_custom.separate_models ? 1 : 0;
-			short models = player_models_enabled() ? (short)player_models_count() : 0;
-			short at = h3_custom.emblem.model && elite ? 1 : h3_custom.model != NONE ? (short)(h3_custom.model + 1 + elite) : 0;
+			/* (the models this machine has the files for, then - the feature
+			on, off by default - each Custom Edition model found) */
+			struct player_look_saved *look = h3_custom_look();
+			short offered[PLAYER_LOOK_MODELS], count = 0, model, at = 0;
+			short customs = player_models_listed() ? (short)player_models_count() : 0;
 
-			at = (short)h3_custom_step(at, 1 + elite + models, step);
-			if (elite)
-				h3_custom.emblem.model = at == 1;
-			h3_custom.model = at > elite ? (short)(at - elite - 1) : NONE;
+			for (model = 0; model < PLAYER_LOOK_MODELS; model++)
+			{
+				if (player_looks_model_offered(model))
+				{
+					if (model == look->model)
+						at = count;
+					offered[count++] = model;
+				}
+			}
+			/* (one model to choose from: N/A, not changed - the refusal's sound) */
+			if (count + customs <= 1)
+			{
+				ui_play_audio_feedback_sound(4);
+				platform_log("menus: h3 customize: MODEL N/A, not changed (player models off)");
+				return TRUE;
+			}
+			if (h3_custom.model != NONE)
+				at = (short)(count + h3_custom.model);
+			at = (short)h3_custom_step(at, count + customs, step);
+			h3_custom.model = at >= count ? (short)(at - count) : NONE;
+			look->model = (unsigned char)(at < count ? offered[at] : PLAYER_LOOK_MODEL_H1_SPARTAN);
+			h3_custom.model_said[0] = 0;
+			h3_custom.look_changed_us = vita_host_time_us();
 		}
-		h3_custom.model_said[0] = 0;
+		break;
+	case _h3_custom_helmet:
+	case _h3_custom_left_shoulder:
+	case _h3_custom_right_shoulder:
+	case _h3_custom_chest:
+	case _h3_custom_arms:
+	case _h3_custom_legs:
+	case _h3_custom_body:
+		{
+			struct player_look_saved *look = h3_custom_look();
+			short part = (short)(row - _h3_custom_helmet);
+			short count = player_looks_part_count(look->model, part);
+
+			if (count > 0)
+			{
+				snprintf(look->parts[part], PLAYER_LOOK_PART_NAME_SIZE, "%s", player_looks_part_permutation(look->model, part,
+					(short)h3_custom_step(player_looks_part_choice(look->model, part, look->parts[part]), count, step)));
+				h3_custom.look_changed_us = vita_host_time_us();
+			}
+		}
 		break;
 	case _h3_custom_stick:
 		settings->joystick_preset = (byte)h3_custom_step(PIN(settings->joystick_preset, 0, NUMBER_OF_JOYSTICK_PRESETS - 1),
@@ -5912,6 +6004,39 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 	return TRUE;
 }
 
+/* the armour's part of a row's name, NONE none */
+static short h3_custom_part_of_row(char const *name)
+{
+	short row;
+
+	for (row = _h3_custom_helmet; row <= _h3_custom_body; row++)
+	{
+		if (!strcmp(name, h3_custom_rows[row]))
+			return (short)(row - _h3_custom_helmet);
+	}
+	return NONE;
+}
+
+/* a row that comes and goes is shown: Halo 2's where the player has it, the
+check mark and the Game row where there is more than one model to wear, the
+armour's for a Halo 3 model that has that part */
+static boolean h3_custom_row_shown(char const *name)
+{
+	short part = h3_custom_part_of_row(name);
+
+	if (part != NONE)
+		return player_looks_part_count(h3_custom_look()->model, part) > 0;
+	if (!strcmp(name, "op_model2"))
+		return h3_custom.separate_models && player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) != PLAYER_LOOK_MODEL_H1_SPARTAN;
+	if (!strcmp(name, "op_modelall"))
+		return player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) != PLAYER_LOOK_MODEL_H1_SPARTAN;
+	if (!strncmp(name, "op_em", 5))
+		return h2_emblem_available();
+	if (!strcmp(name, "na_secondary"))
+		return !h2_emblem_available();
+	return TRUE;
+}
+
 /* the live Spartan in the profile's colour, in the editor panel's window:
 the scene packs' menu_spartan (menu_scene_objects.c) in front of the
 editor's own camera (its screen's scene=), placed where the window is, made
@@ -5949,12 +6074,23 @@ preview shows the model chosen; 1: the Elite; 2: Halo 2's model, its row
 focused (h3_custom_update says why under the preview) */
 static short h3_custom_preview_blocked(short focused)
 {
-	if (!h2_emblem_available())
+	(void)focused;
+	/* (a Halo 2 model's pack is made from a Halo 2 level this machine built) */
+	if (player_looks_preview_pack(h3_custom_look()))
 		return 0;
-	if (!h3_custom.separate_models)
-		return h3_custom.emblem.model ? 1 : 0;
-	return focused == _h3_custom_h2_model ? (h3_custom.emblem.model ? 1 : 2) : 0;
+	switch (h3_custom_look()->model)
+	{
+	case PLAYER_LOOK_MODEL_H2_ELITE:
+		return 1;
+	case PLAYER_LOOK_MODEL_H2_SPARTAN:
+		return 2;
+	}
+	return 0;
 }
+
+#define H3_CUSTOM_LOOK_REST_US 500000ULL
+/* (the help strings: MODEL's two, then the armour's, after the rows') */
+#define H3_CUSTOM_HELP_MODEL 21
 
 static void h3_custom_spartan_preview(struct widget_instance *screen, short color, short blocked)
 {
@@ -5964,6 +6100,14 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 	boolean shown;
 	struct widget_instance *found;
 
+	/* (the live backdrop come or gone: the camera has moved, the Spartan asked
+	for again where it now looks) */
+	if ((boolean)menu_backdrop_active() != h3_custom.preview_backdrop)
+	{
+		h3_custom.preview_backdrop = (boolean)menu_backdrop_active();
+		if (h3_custom.preview_asked)
+			h3_custom_spartan_hide();
+	}
 	/* (the model chosen: its pack, built the first time it is shown) */
 	if (blocked)
 	{
@@ -5971,13 +6115,19 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 			h3_custom_spartan_hide();
 	}
 	else
-		menu_scene_spartan_model(player_models_pack(h3_custom.model));
+	{
+		/* (a look's pack is a build of seconds: asked for once the rows have
+		stopped changing) */
+		if (vita_host_time_us() - h3_custom.look_changed_us > H3_CUSTOM_LOOK_REST_US)
+			menu_scene_spartan_model(h3_custom.model != NONE ? player_models_pack(h3_custom.model) : player_looks_preview_pack(h3_custom_look()));
+	}
 	if (blocked)
 		;
 	else if (!h3_custom.preview_asked)
 	{
 		if (h3_scenes_enabled() && (scene = h3_scene_of(screen, name, sizeof(name), NULL)) != NULL &&
-			menu_scene_spartan_show(scene, halo_menu_style_online() ? online_custom_spartan_placement() :
+			menu_scene_spartan_show(scene, getenv("HALO_TEST_PREVIEW_PLACEMENT") ? getenv("HALO_TEST_PREVIEW_PLACEMENT") :
+				halo_menu_style_online() ? online_custom_spartan_placement() :
 				h3_custom.flame_listed ? H3_CUSTOM_SPARTAN_FLAME_PLACEMENT : H3_CUSTOM_SPARTAN_PLACEMENT, shown_color))
 		{
 			h3_custom.preview_asked = TRUE;
@@ -6044,7 +6194,6 @@ Menu style Online's list has its own (online_custom_update). */
 static void h3_custom_rows_stack(struct widget_instance *list)
 {
 	struct widget_instance *child;
-	boolean halo2 = h2_emblem_available();
 	short count = 0, focused = 0, slot = 0;
 
 	if (named(list, "pr_1"))
@@ -6053,9 +6202,10 @@ static void h3_custom_rows_stack(struct widget_instance *list)
 	{
 		if (!child->name)
 			continue;
-		if (!strncmp(child->name, "op_em", 5) || !strcmp(child->name, "op_modelall") || !strcmp(child->name, "op_model2"))
+		if (!strncmp(child->name, "op_em", 5) || !strcmp(child->name, "op_modelall") || !strcmp(child->name, "op_model2") ||
+			h3_custom_part_of_row(child->name) != NONE)
 		{
-			boolean shown = halo2 && (strcmp(child->name, "op_model2") || h3_custom.separate_models);
+			boolean shown = strcmp(child->name, "op_model2") ? h3_custom_row_shown(child->name) : h3_custom.separate_models;
 
 			widget_instance_set_visibility_recursive(child, shown);
 			child->disabled = !shown;
@@ -6067,8 +6217,6 @@ static void h3_custom_rows_stack(struct widget_instance *list)
 			count++;
 		}
 	}
-	if (!halo2)
-		return;
 	if (focused < h3_custom.rows_first)
 		h3_custom.rows_first = focused;
 	if (focused >= h3_custom.rows_first + H3_CUSTOM_ROWS_SHOWN)
@@ -6094,6 +6242,7 @@ static void h3_custom_update(struct widget_instance *list)
 
 	if (!profile)
 		return;
+	h3_custom_look()->visor = (unsigned char)h3_custom.visor;
 	if (typing_done(_typing_profile_name, text, sizeof(text)))
 	{
 		struct player_profile original;
@@ -6113,7 +6262,7 @@ static void h3_custom_update(struct widget_instance *list)
 	shown as N/A and not changed - h3_custom_value, h3_custom_change; the
 	owner, RC4: the row kept, not hidden. Said once for each opening of the
 	list) */
-	if (!player_models_enabled() && !h2_emblem_available() && (found = named(list, h3_custom_rows[_h3_custom_model])) != NULL &&
+	if (!player_models_listed() && !h2_emblem_available() && (found = named(list, h3_custom_rows[_h3_custom_model])) != NULL &&
 		h3_custom.model_off_said != list)
 	{
 		h3_custom.model_off_said = list;
@@ -6165,12 +6314,6 @@ static void h3_custom_update(struct widget_instance *list)
 		/* (the check mark's box; the model row Halo CE's alone while it is off) */
 		if (row == _h3_custom_model_for_all && (found = named(item, "check")) != NULL)
 			found->animation.current_frame_index = h3_custom.separate_models ? 0 : 1;
-		if (row == _h3_custom_model && h2_emblem_available())
-		{
-			/* (the labels' strings: online/custom_labels, h3/custom_labels) */
-			string_show(named(item, "op_model_label"), h3_custom.separate_models ? 27 : 2);
-			string_show(named(item, "model_label"), h3_custom.separate_models ? 21 : 9);
-		}
 		if ((found = named(item, "arrow_left")) != NULL)
 			widget_instance_set_visibility_recursive(found, has_focus);
 		if ((found = named(item, "arrow_right")) != NULL)
@@ -6185,6 +6328,7 @@ static void h3_custom_update(struct widget_instance *list)
 		found->animation.current_frame_index = h3_swatch_frame(h3_custom_color_of(profile));
 	h3_custom_spartan_preview(screen, h3_custom_color_of(profile), h3_custom_preview_blocked(focused));
 	player_cosmetics_preview_visor(h3_custom.visor);
+	player_looks_preview_secondary(h3_custom.emblem.colors[1]);
 	/* (under the preview: the colour's name, or how the model's pack is
 	coming: built the first time, or why it cannot be) */
 	{
@@ -6197,8 +6341,10 @@ static void h3_custom_update(struct widget_instance *list)
 		corner says only how a model's pack is coming) */
 		snprintf(line, sizeof(line), "%s", halo_menu_style_online() ? "" :
 			T(player_cosmetics_color_name(h3_custom_color_of(profile))));
-		if (player_models_get(h3_custom.model, &model))
+		if (player_models_get(h3_custom.model, &model) || player_looks_preview_pack(h3_custom_look()))
 		{
+			if (h3_custom.model == NONE)
+				snprintf(model.name, sizeof(model.name), "%s", player_looks_model_name(h3_custom_look()->model));
 			if (state == _scene_pack_state_building)
 				snprintf(line, sizeof(line), T("Building the model... %ld%%"), progress);
 			else if (state == _scene_pack_state_failed)
@@ -6229,7 +6375,8 @@ static void h3_custom_update(struct widget_instance *list)
 	/* (KEYBOARD & MOUSE's help: the strings' after the rows') */
 	string_show(named(screen, "custom_help"), list->focused_child && list->focused_child->name &&
 		!strcmp(list->focused_child->name, "op_keys") ? _h3_custom_emblem_foreground :
-		focused == _h3_custom_model && h2_emblem_available() ? NUMBER_OF_H3_CUSTOM_ROWS + 1 + (h3_custom.separate_models ? 1 : 0) :
+		focused == _h3_custom_model ? H3_CUSTOM_HELP_MODEL + (h3_custom.separate_models ? 1 : 0) :
+		focused >= _h3_custom_helmet ? H3_CUSTOM_HELP_MODEL + 2 :
 		focused >= _h3_custom_emblem_foreground ? focused + 1 : focused);
 	/* (the settings panel's Invert look flips the stick again, on this
 	Vita: with both on, said) */
@@ -6271,8 +6418,8 @@ static void h3_custom_save(void)
 		return;
 	memcpy(&saved, edit, sizeof(saved));
 	h3_profile_name(name, sizeof(name), &saved);
-	/* (port: the player model, kept in the port's own file, not the
-	profile's: player_models.c) */
+	/* (port: a Custom Edition player model, the feature on, kept in the port's
+	own file: player_models.c) */
 	if (h3_custom.model != h3_custom.model_saved)
 	{
 		boolean kept = player_models_profile_choose(h3_custom.index, h3_custom.model);
@@ -6280,6 +6427,25 @@ static void h3_custom_save(void)
 		platform_log("menus: h3 customize: %s: model %d %s", name, h3_custom.model, kept ? "saved" : "could not be saved");
 		if (kept)
 			h3_custom.model_saved = h3_custom.model;
+	}
+	/* (port: the player's looks, kept in the port's own file: player_looks.h.
+	Halo 2's species is its look's: the biped its levels spawn) */
+	h3_custom_look()->visor = (unsigned char)h3_custom.visor;
+	h3_custom.looks.separate = h3_custom.separate_models;
+	{
+		short h2_model = player_looks_profile_look(&h3_custom.looks, PLAYER_LOOK_SLOT_HALO2)->model;
+
+		h3_custom.emblem.model = (uint8_t)(h2_model == PLAYER_LOOK_MODEL_H2_ELITE || h2_model == PLAYER_LOOK_MODEL_H3_ELITE);
+		/* (the campaign's and an older machine's visor: the look of Halo CE) */
+		h3_custom.visor = player_looks_profile_look(&h3_custom.looks, PLAYER_LOOK_SLOT_HALO1)->visor;
+	}
+	if (csmemcmp(&h3_custom.looks, &h3_custom.looks_saved, sizeof(h3_custom.looks)))
+	{
+		boolean kept = player_looks_profile_save(h3_custom.index, &h3_custom.looks);
+
+		platform_log("menus: h3 customize: %s: looks %s", name, kept ? "saved" : "could not be saved");
+		if (kept)
+			h3_custom.looks_saved = h3_custom.looks;
 	}
 	/* (port: the platform's colour and visor, in the profile file's
 	extension: player_cosmetics.h) */
@@ -6346,6 +6512,9 @@ list's top. */
 #define ONLINE_CUSTOM_ROW_HEIGHT 19
 /* (the rows above the rule under them) */
 #define ONLINE_CUSTOM_ROWS_FITTED 9
+/* (the most in a window, a tenth pushing what is under them a row lower) */
+#define ONLINE_CUSTOM_ROWS_SHOWN 10
+#define ONLINE_CUSTOM_ROWS_OFF_SCREEN 1000
 #define ONLINE_CUSTOM_TABS 4
 /* (the tabs: PROFILE, ARMORY - the one it opens on -, COLORS, CONTROLS) */
 enum
@@ -6373,6 +6542,7 @@ static struct
 	/* (PROFILE's delete question up: the editor it replaced keeps editing,
 	and comes back on PROFILE) */
 	boolean deleting;
+	short rows_first;
 	/* (COLORS: Cross on ARMOR PRIMARY or ARMOR VISOR) picking in its grid
 (_online_custom_grid_*): left and right a colour, up and down a row,
 Cross again done */
@@ -6408,14 +6578,17 @@ static struct
 	{ "op_name", 1, NULL, N_("PLAYER NAME") },
 	{ "na_tag", 1, N_("A service tag beside your name. Not in this version yet."), N_("SERVICE TAG") },
 	{ "op_model", 1, NULL, N_("MODEL") },
-	/* (where the player has Halo 2: the second game's model while the check
-	mark under it is off) */
-	{ "op_model2", 1, NULL, N_("HALO 2 MODEL") },
-	{ "op_modelall", 1, NULL, N_("USE MODEL FOR ALL GAMES") },
-	{ "na_helmet", 1, N_("Helmets need armor models Halo CE does not have.\nNot in this version yet."), N_("HELMET") },
-	{ "na_rshoulder", 1, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("RIGHT SHOULDER") },
-	{ "na_lshoulder", 1, N_("Shoulder pieces need armor models Halo CE does\nnot have. Not in this version yet."), N_("LEFT SHOULDER") },
-	{ "na_chest", 1, N_("Chest pieces need armor models Halo CE does not\nhave. Not in this version yet."), N_("CHEST") },
+	/* (the check mark off: which game's look the rows edit) */
+	{ "op_model2", 1, NULL, N_("GAME") },
+	{ "op_modelall", 1, NULL, N_("USE THIS MODEL FOR ALL GAMES") },
+	/* (a Halo 3 model's alone: player_looks.h) */
+	{ "op_helmet", 1, NULL, N_("HELMET") },
+	{ "op_rshoulder", 1, NULL, N_("RIGHT SHOULDER") },
+	{ "op_lshoulder", 1, NULL, N_("LEFT SHOULDER") },
+	{ "op_chest", 1, NULL, N_("CHEST") },
+	{ "op_arms", 1, NULL, N_("ARMS") },
+	{ "op_legs", 1, NULL, N_("LEGS") },
+	{ "op_body", 1, NULL, N_("BODY") },
 	{ "op_flame", 1, NULL, N_("FLAMING HELMET") },
 	{ "op_color", 2, NULL, N_("ARMOR PRIMARY") },
 	{ "na_secondary", 2, N_("Halo CE armor takes one colour: the primary.\nNot in this version yet."), N_("ARMOR SECONDARY") },
@@ -7102,16 +7275,13 @@ static void online_custom_update(struct widget_instance *list)
 			shown = shown && h3_custom.flame_listed;
 		if (row != NONE && !strcmp(child->name, "na_secondary"))
 			shown = shown && !h2_emblem_available();
-		/* (Halo 2's rows: on a machine that has it) */
-		if (row != NONE && (!strncmp(child->name, "op_em", 5) || !strcmp(child->name, "op_modelall")))
-		{
-			shown = shown && h2_emblem_available();
-		}
-		if (row != NONE && !strcmp(child->name, "op_model2"))
-			shown = shown && h2_emblem_available() && h3_custom.separate_models;
-		/* (MODEL: the player models', off in 1.1.1 (player_models_enabled):
-		shown as N/A, not changed - h3_custom_value, h3_custom_change) */
-		if (shown && !strcmp(child->name, "op_model") && !player_models_enabled() && !h2_emblem_available())
+		/* (Halo 2's rows, a Halo 3 model's, a game's) */
+		if (row != NONE)
+			shown = shown && h3_custom_row_shown(child->name);
+		/* (MODEL: nothing else to choose: shown as N/A, not changed -
+		h3_custom_value, h3_custom_change) */
+		if (shown && !strcmp(child->name, "op_model") && !player_models_listed() &&
+			player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) == PLAYER_LOOK_MODEL_H1_SPARTAN)
 		{
 			static struct widget_instance *said_list;
 
@@ -7154,11 +7324,34 @@ static void online_custom_update(struct widget_instance *list)
 			child->animation.current_frame_index = child == list->focused_child ? 1 : 0;
 		}
 	}
+	/* (more rows than fit - a Halo 3 model's armour -: a window of them that
+	follows the focus) */
+	if (slot > ONLINE_CUSTOM_ROWS_SHOWN)
+	{
+		short at = 0;
+
+		if (focused_slot != NONE && focused_slot < online_custom.rows_first)
+			online_custom.rows_first = focused_slot;
+		if (focused_slot != NONE && focused_slot >= online_custom.rows_first + ONLINE_CUSTOM_ROWS_SHOWN)
+			online_custom.rows_first = (short)(focused_slot - ONLINE_CUSTOM_ROWS_SHOWN + 1);
+		online_custom.rows_first = (short)PIN(online_custom.rows_first, 0, slot - ONLINE_CUSTOM_ROWS_SHOWN);
+		for (child = list->child; child; child = child->next)
+		{
+			if (online_custom_row_index(child->name) == NONE || child->disabled || !child->visible)
+				continue;
+			child->vertical_offset = (short)(at >= online_custom.rows_first && at < online_custom.rows_first + ONLINE_CUSTOM_ROWS_SHOWN ?
+				(at - online_custom.rows_first) * ONLINE_CUSTOM_ROW_HEIGHT : ONLINE_CUSTOM_ROWS_OFF_SCREEN);
+			at++;
+		}
+		slot = ONLINE_CUSTOM_ROWS_SHOWN;
+	}
+	else
+		online_custom.rows_first = 0;
 	/* (a tenth row, a tester's ARMORY with its model and Halo 2's: what is
 	under the rows a row lower. custom_help is already, for the same tester:
 	h3_custom_update) */
 	{
-		static char const *const under[] = { "rule", "colour_name", "na_help" };
+		static char const *const under[] = { "rule", "colour_name", "na_help", "custom_help" };
 
 		for (index = 0; index < (short)NUMBEROF(under); index++)
 		{

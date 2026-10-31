@@ -1455,6 +1455,22 @@ boolean network_game_server_handle_client_message(
 								message_buffer_size);
 							break;
 
+						/* port: what a machine's players wear (port/linux/game/
+						look_net.c), from a machine joined to the game (checked
+						above); never on the crossplay wire */
+						case _message_client_look:
+							if (network_wire_crossplay())
+							{
+								network_event("ignoring a look message on the crossplay wire");
+								break;
+							}
+							look_net_server_handle_message(
+								server,
+								machine,
+								message,
+								message_buffer_size);
+							break;
+
 						case _message_client_game_rules:
 							if (network_wire_crossplay())
 							{
