@@ -78,6 +78,11 @@ enum
 	H2S_SYNTAX = 0x238,
 	H2S_ORDERS = 0x240,
 	H2S_TRIGGERS = 0x248,
+	H2S_SCENES = 0x170,
+	H2_SCENE_SIZE = 0x18,
+	H2_SCENE_TRIGGER_SIZE = 0x0C,
+	H2_SCENE_CONDITION_SIZE = 8,
+	H2_SCENE_ROLE_SIZE = 0x10,
 	H2S_WEAPON_PALETTE = 0x98,
 
 	H2_SQUAD_GROUP_SIZE = 0x24,
@@ -1720,6 +1725,7 @@ H2_ALIGN boolean h2_ai_write(
 #include "ai/actors.h"
 #include "ai/encounters.h"
 #include "ai/ai_script.h"
+#include "ai/actions.h"
 #include "ai/props.h"
 #include "models/model_animation_definitions.h"
 #include "items/weapon_definitions.h"
@@ -1773,6 +1779,8 @@ enum
 	RT_MAXIMUM_FRAME_BSPS = 16,
 	RT_MAXIMUM_FRAMES = 256,
 	RT_MAXIMUM_COMMAND_SCRIPTS = 48,
+	RT_MAXIMUM_SCENE_ROLES = 10,
+	RT_APPROACH_PLAYER = -2,
 	RT_THREADS_KEPT_FREE = 6,
 	RT_MAXIMUM_ACTORS = 256,
 	RT_GO_TO_TIMEOUT = 30 * 30,
@@ -1788,6 +1796,11 @@ enum
 	CS_CROUCH = 64,
 	CS_ABORT_ON_DAMAGE = 128,
 	CS_MOVE_BY = 256,     /* (cs_fly_by, cs_go_by: the point passed, not stopped at) */
+	CS_NO_TARGETING = 512,        /* (cs_enable_targeting false) */
+	CS_NO_LOOKING = 1024,         /* (cs_enable_looking false) */
+	CS_NO_DIALOGUE = 2048,        /* (cs_enable_dialogue false, cs_suppress_dialogue_global true) */
+	CS_IGNORE_OBSTACLES = 4096,   /* (cs_ignore_obstacles true: a driver does not back off) */
+	CS_BOOST = 8192,              /* (cs_vehicle_boost true) */
 
 	RT_MAXIMUM_FLYERS = 16,
 };
@@ -1958,6 +1971,31 @@ struct rt_command_script
 	real body_vitality;
 	real speed;           /* (cs_vehicle_speed: its vehicle's top speed's fraction) */
 	short queued;         /* (cs_queue_command_script: the script run after it, NONE) */
+	short force_status;   /* (cs_force_combat_status: 0 none, 1 asleep, 2 idle, 3 alert, 4 active) */
+	short movement_mode;  /* (cs_movement_mode: Halo 2's, kept for the status; 0 default) */
+	long approach_object; /* (cs_start_approach: NONE; RT_APPROACH_PLAYER: the nearest player) */
+	real approach_distance, approach_maximum;
+	short scene;          /* (ai_scene: rt.scene_table's, its joint command script; NONE) */
+	short role_count;
+	long roles[RT_MAXIMUM_SCENE_ROLES]; /* (the actor of each of its roles) */
+};
+
+/* Halo 2's AI scenes (scenario 0x170, 0x18 each: name, flags, triggers 0x08,
+roles 0x10; a role 0x10: name, group 4 - which of ai_scene's ai it comes
+from): halo2-upstream-work unknown_290e20.cpp function_291b40 reads them, and
+MCC's maps have the same layout */
+struct rt_scene
+{
+	char name[48];
+	unsigned long flags;  /* (bit 0: may run again; else once a level) */
+	boolean fired;
+	short combine;        /* (its first trigger's: 0 any, else all) */
+	short condition_count;
+	short triggers[8];
+	boolean negated[8];
+	short role_count;
+	char role_names[RT_MAXIMUM_SCENE_ROLES][32];
+	short role_groups[RT_MAXIMUM_SCENE_ROLES];
 };
 
 static struct
@@ -1999,9 +2037,18 @@ static struct
 	script's point) */
 	short drive_pathless[RT_MAXIMUM_ACTORS];
 	struct rt_command_script command_scripts[RT_MAXIMUM_COMMAND_SCRIPTS];
+	struct rt_scene *scene_table;
+	short scene_table_count;
+	/* (ai_vehicle_reserve: the vehicles AI may not enter) */
+	long reserved_vehicles[64];
+	short reserved_vehicle_count;
+	/* (ai_suppress_combat: by actor) */
+	unsigned long combat_suppressed[RT_MAXIMUM_ACTORS / 32 + 1];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
 	boolean trigger_test_logged;
+	boolean dialogue_off, dialogue_switched_off;
+	long scene_switches;
 	long deaths, last_report_time;
 	/* (the log: who killed whom) each unit watched, its squad (Halo 2's;
 	NONE: a player's) */
@@ -2595,6 +2642,7 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 	free(rt.groups);
 	free(rt.orders);
 	free(rt.triggers);
+	free(rt.scene_table);
 	for (i = 0; i < rt.point_set_count; i++)
 	{
 		free(rt.point_sets[i].points);
@@ -3035,6 +3083,54 @@ H2_ALIGN void h2_ai_map_loaded(
 		}
 		if (!rt.triggers)
 			rt.trigger_count = 0;
+	}
+	if (h2_cache_block(cache, scenario.address + H2S_SCENES, H2_SCENE_SIZE, &count, &elements) && count > 0)
+	{
+		rt.scene_table_count = (short)MIN(count, 256);
+		rt.scene_table = calloc((size_t)rt.scene_table_count, sizeof(*rt.scene_table));
+		for (i = 0; rt.scene_table && i < rt.scene_table_count; i++)
+		{
+			struct rt_scene *o = &rt.scene_table[i];
+			unsigned long element = elements + H2_SCENE_SIZE * i, list;
+			unsigned char const *p = h2_cache_at(cache, element, H2_SCENE_SIZE);
+			long block_count, k;
+
+			if (!p)
+				continue;
+			h2_cache_string(cache, get32(p), o->name, sizeof(o->name));
+			o->flags = get32(p + 4);
+			if (h2_cache_block(cache, element + 8, H2_SCENE_TRIGGER_SIZE, &block_count, &list) && block_count > 0)
+			{
+				unsigned long conditions;
+				long condition_count;
+
+				o->combine = read16(cache, list);
+				if (h2_cache_block(cache, list + 4, H2_SCENE_CONDITION_SIZE, &condition_count, &conditions))
+				{
+					o->condition_count = (short)MIN(condition_count, 8);
+					for (k = 0; k < o->condition_count; k++)
+					{
+						o->negated[k] = (read16(cache, conditions + H2_SCENE_CONDITION_SIZE * k) & 1) != 0;
+						o->triggers[k] = read16(cache, conditions + H2_SCENE_CONDITION_SIZE * k + 4);
+					}
+				}
+			}
+			if (h2_cache_block(cache, element + 0x10, H2_SCENE_ROLE_SIZE, &block_count, &list))
+			{
+				o->role_count = (short)MIN(block_count, RT_MAXIMUM_SCENE_ROLES);
+				for (k = 0; k < o->role_count; k++)
+				{
+					unsigned char const *role = h2_cache_at(cache, list + H2_SCENE_ROLE_SIZE * k, H2_SCENE_ROLE_SIZE);
+
+					if (!role)
+						continue;
+					h2_cache_string(cache, get32(role), o->role_names[k], sizeof(o->role_names[k]));
+					o->role_groups[k] = get16(role + 4);
+				}
+			}
+		}
+		if (!rt.scene_table)
+			rt.scene_table_count = 0;
 	}
 	/* the scripts' point sets (scripting data 0x1D8: point sets at 0 - 0x30
 	each: name, points 0x20 - 0x3C each: name, position 0x20) */
@@ -4167,6 +4263,13 @@ H2_ALIGN static void ai_combat_status_evaluate(short function_index, long thread
 		else if (actor->state.action == _actor_action_alert || actor->state.action == _actor_action_search ||
 			actor->state.action == _actor_action_uncover)
 			level = 2;
+		/* (cs_force_combat_status: 1 asleep .. 4 active, this function's 0 .. 3) */
+		{
+			struct rt_command_script const *c = command_script_of_actor(actors[k]);
+
+			if (c && c->force_status > 0)
+				level = c->force_status - 1;
+		}
 		if (level > status)
 			status = level;
 	}
@@ -4317,6 +4420,8 @@ static boolean command_script_run(long actor_index, short script, long caller_th
 	c->abort_status = NONE;
 	c->speed = 1.0f;
 	c->queued = NONE;
+	c->approach_object = NONE;
+	c->scene = NONE;
 	c->body_vitality = object_get(actor_get(actor_index)->meta.unit_index)->object.body_vitality;
 	command_script_start(c);
 	if (getenv("HALO_H2_AI_DEBUG"))
@@ -4448,6 +4553,23 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	if (!a)
 		return;
 	c = command_script_of_thread(thread_index);
+	/* (cs_go_to_nearest <point set>: its point nearest the actor) */
+	if (c && count > 0 && !strcmp(name, "cs_go_to_nearest") && command_script_unit_origin(c, &origin))
+	{
+		short set = (short)((unsigned long)a[0] >> 16), k;
+		real best = 1.0e12f;
+
+		for (k = 0; set >= 0 && set < rt.point_set_count && k < rt.point_sets[set].count; k++)
+		{
+			real_point3d candidate;
+
+			if (point_get(((long)set << 16) | k, &candidate) && distance_squared(&origin, &candidate) < best)
+			{
+				best = distance_squared(&origin, &candidate);
+				a[0] = ((long)set << 16) | k;
+			}
+		}
+	}
 	if (!c || count < 1 || !point_get(a[0], &point) || !command_script_unit_origin(c, &origin))
 	{
 		if (getenv("HALO_H2_AI_DEBUG"))
@@ -5082,10 +5204,16 @@ H2_ALIGN void h2_ai_actor_orders(
 
 	if (!rt.loaded)
 		return;
+	actor = actor_get(actor_index);
+	/* (ai_suppress_combat) */
+	if (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) < RT_MAXIMUM_ACTORS &&
+		(rt.combat_suppressed[DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) / 32] >> (DATUM_INDEX_TO_ABSOLUTE_INDEX(actor_index) % 32)) & 1)
+	{
+		actor->orders.combat.shoot_at_target = FALSE;
+	}
 	c = command_script_of_actor(actor_index);
 	if (!c || c->thread_index == NONE)
 		return;
-	actor = actor_get(actor_index);
 	/* (through the engine's own moves: they also set the path's
 	destination and look for a path, which writing the orders alone, after
 	the action's moves this tick, did not - the actor stood still) */
@@ -5105,7 +5233,7 @@ H2_ALIGN void h2_ai_actor_orders(
 		actor->orders.look.primary_direction.type = _direction_specification_point;
 		actor->orders.look.primary_direction.point = c->look_point;
 	}
-	if (c->flags & CS_NO_SHOOT)
+	if (c->flags & (CS_NO_SHOOT | CS_NO_TARGETING))
 		actor->orders.combat.shoot_at_target = FALSE;
 	if (c->flags & CS_CROUCH)
 		actor->orders.move.stationary_crouch = TRUE;
@@ -5139,6 +5267,10 @@ H2_ALIGN void h2_ai_actor_output(
 	actor = actor_get(actor_index);
 	if (actor->meta.unit_index == NONE || !(unit = object_try_and_get(actor->meta.unit_index)) || unit->object.parent_object_index == NONE)
 		return;
+	/* (cs_vehicle_boost true: as a player holds its boost - h2_vehicle_boost.c) */
+	c = command_script_of_actor(actor_index);
+	if (c && (c->flags & CS_BOOST))
+		actor->output.control_flags |= FLAG(_unit_control_crouch_modifier_bit);
 	/* (a driver of a dropship's cargo: still until it is let go) */
 	if (rt.cargo_count)
 	{
@@ -5319,7 +5451,8 @@ H2_ALIGN void h2_ai_actor_output(
 		real_vector3d const *v = &vehicle->object.translational_velocity;
 		real speed = (real)sqrt(v->i * v->i + v->j * v->j);
 
-		if (absolute < RT_MAXIMUM_ACTORS)
+		/* (cs_ignore_obstacles: pressing on) */
+		if (absolute < RT_MAXIMUM_ACTORS && !(c && (c->flags & CS_IGNORE_OBSTACLES)))
 		{
 			if (rt.drive_reverse[absolute] > 0)
 			{
@@ -5867,42 +6000,143 @@ H2_ALIGN static void kills_update(void)
 	}
 }
 
-/* (ai_scene <name> <command script> <ai> [<ai>...]): Halo 2's scene - its
-roles' actors (each ai's first living actor not running a command script)
-each given the command script; TRUE when every role had one and it began */
+/* (ai_scene <name> <command script> <ai> [<ai>...]): Halo 2's scene
+(halo2-upstream-work unknown_290e20.cpp function_291b40, GPL-3.0-or-later):
+the scene named in the scenario, once a level unless its flag says again, when
+its trigger conditions hold; each role given a living actor of the ai its group
+names, none running a command script; one joint command script, led by the
+first role's actor, that cs_switch hands from role to role (function_2768d0).
+TRUE when it began. (Role scoring - function_291800's character variants - is
+not ported: the first free actor takes a role) */
 H2_ALIGN static void ai_scene_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	short count, k, n;
 	long *a = arguments(thread_index, 8, &count, initialize);
-	long chosen[6];
-	short roles = 0;
+	long chosen[RT_MAXIMUM_SCENE_ROLES];
+	short roles = 0, scene_index = NONE, wanted = 1;
+	struct rt_scene *scene = NULL;
 	boolean started = FALSE;
 
 	if (!a)
 		return;
-	for (k = 2; k < count && roles < (short)NUMBEROF(chosen); k++)
+	for (k = 0; count > 0 && (unsigned long)a[0] >= 0x10000UL && a[0] != NONE && k < rt.scene_table_count; k++)
 	{
-		long actors[RT_MAXIMUM_ACTORS];
-		short actor_count = actors_of(a[k], actors, RT_MAXIMUM_ACTORS);
-
-		chosen[roles] = NONE;
-		for (n = 0; n < actor_count && chosen[roles] == NONE; n++)
+		if (!strcmp(rt.scene_table[k].name, (char const *)a[0]))
 		{
-			if (actor_alive(actors[n]) && !command_script_of_actor(actors[n]))
-				chosen[roles] = actors[n];
+			scene_index = k;
+			scene = &rt.scene_table[k];
+			break;
 		}
-		if (chosen[roles] == NONE)
+	}
+	if (scene)
+	{
+		short squads[MAXIMUM_SQUADS], self;
+
+		if (!(scene->flags & 1) && scene->fired)
+		{
+			hs_return(thread_index, value_boolean(FALSE));
+			return;
+		}
+		self = count > 2 && squads_of(a[2], squads, MAXIMUM_SQUADS) > 0 ? squads[0] : NONE;
+		if (scene->condition_count > 0)
+		{
+			boolean any = FALSE, all = TRUE;
+
+			for (k = 0; k < scene->condition_count; k++)
+			{
+				boolean holds = trigger_test(scene->triggers[k], self);
+
+				if (scene->negated[k])
+					holds = !holds;
+				any |= holds;
+				all &= holds;
+			}
+			if (!(scene->combine == 0 ? any : all))
+			{
+				hs_return(thread_index, value_boolean(FALSE));
+				return;
+			}
+		}
+		wanted = scene->role_count;
+	}
+	for (k = 0; k < wanted && count > 2; k++)
+	{
+		short group = scene ? scene->role_groups[k] : 0;
+		long actors[RT_MAXIMUM_ACTORS];
+		short actor_count;
+
+		chosen[k] = NONE;
+		if (group < 0 || group + 2 >= count)
+			break;
+		actor_count = actors_of(a[group + 2], actors, RT_MAXIMUM_ACTORS);
+		for (n = 0; n < actor_count && chosen[k] == NONE; n++)
+		{
+			short r;
+			boolean taken = FALSE;
+
+			for (r = 0; r < k; r++)
+				taken |= chosen[r] == actors[n];
+			if (!taken && actor_alive(actors[n]) && !command_script_of_actor(actors[n]))
+				chosen[k] = actors[n];
+		}
+		if (chosen[k] == NONE)
 			break;
 		roles++;
 	}
-	if (count > 2 && roles == count - 2)
+	if (wanted > 0 && roles == wanted)
 	{
-		for (k = 0; k < roles; k++)
-			command_script_run(chosen[k], argument_short(a[1]), NONE);
+		command_script_run(chosen[0], argument_short(a[1]), NONE);
+		{
+			struct rt_command_script *c = command_script_of_actor(chosen[0]);
+
+			if (c && scene)
+			{
+				c->scene = scene_index;
+				c->role_count = roles;
+				memcpy(c->roles, chosen, sizeof(chosen[0]) * roles);
+				scene->fired = TRUE;
+			}
+		}
 		started = TRUE;
 		rt.scenes++;
 	}
 	hs_return(thread_index, value_boolean(started));
+	(void)function_index;
+}
+
+/* (cs_switch <role>): the joint command script's control goes to the role's
+actor (function_2768d0); what it overrode was the last actor's */
+H2_ALIGN static void cs_switch_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (c && c->scene != NONE && c->scene < rt.scene_table_count && count > 0 && (unsigned long)a[0] >= 0x10000UL && a[0] != NONE)
+	{
+		struct rt_scene const *scene = &rt.scene_table[c->scene];
+		short k;
+
+		for (k = 0; k < scene->role_count && k < c->role_count; k++)
+		{
+			if (!strcmp(scene->role_names[k], (char const *)a[0]) && c->roles[k] != c->actor_index && actor_alive(c->roles[k]) &&
+				!command_script_of_actor(c->roles[k]))
+			{
+				actor_guard_refresh(c->actor_index);
+				c->actor_index = c->roles[k];
+				c->flags = 0;
+				c->force_status = 0;
+				c->look_object = NONE;
+				c->body_vitality = object_get(actor_get(c->actor_index)->meta.unit_index)->object.body_vitality;
+				rt.scene_switches++;
+				break;
+			}
+		}
+	}
+	hs_return(thread_index, 0);
 	(void)function_index;
 }
 
@@ -5927,20 +6161,219 @@ H2_ALIGN static void object_get_ai_evaluate(short function_index, long thread_in
 	(void)function_index;
 }
 
-/* (cs_approach_player <distance> <maximum distance> <follow distance>): the
-actor goes to the nearest player until within the distance of it - the
-player's place followed each tick (a driver drives there) -, or given up
-when the player is beyond the maximum distance or after a while */
-H2_ALIGN static void cs_approach_player_evaluate(short function_index, long thread_index, boolean initialize)
+/* where an approach goes: the object's place, or the nearest player's */
+static boolean approach_point(long object_index, real_point3d const *origin, real_point3d *point)
+{
+	if (object_index == RT_APPROACH_PLAYER)
+	{
+		long players[16];
+		short player_count = player_units(players, 16), k;
+		real best = 1.0e12f;
+
+		for (k = 0; k < player_count; k++)
+		{
+			real_point3d p;
+
+			object_get_origin(players[k], &p);
+			if (distance_squared(origin, &p) < best)
+				best = distance_squared(origin, &p), *point = p;
+		}
+		return player_count > 0;
+	}
+	if (object_index == NONE || !object_try_and_get(object_index))
+		return FALSE;
+	object_get_origin(object_index, point);
+	return TRUE;
+}
+
+/* (cs_approach <object> <distance> <maximum distance> <follow distance>),
+(cs_approach_player <distance> <maximum distance> <follow distance>): the actor
+goes to the object or the nearest player until within the distance of it - its
+place followed each tick (a driver drives there) -, or given up when it is
+beyond the maximum distance or after a while. cs_start_approach and
+cs_start_approach_player: the same, not blocking, until cs_approach_stop
+(h2_ai_update keeps it going) */
+H2_ALIGN static void cs_approach_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	char const *name = function ? function->name : "";
+	boolean to_player = strstr(name, "_player") != NULL;
+	short count, first = to_player ? 0 : 1;
+	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
+	long *a;
+	struct rt_command_script *c;
+	real_point3d origin, point;
+	long object;
+	real distance;
+
+	if (!started)
+		return;
+	if (initialize)
+		*started = NONE;
+	a = arguments(thread_index, 4, &count, initialize);
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	object = to_player ? RT_APPROACH_PLAYER : count > 0 ? a[0] : NONE;
+	if (c && !strncmp(name, "cs_start_", 9))
+	{
+		c->approach_object = object;
+		c->approach_distance = count > first ? argument_real(a[first]) : 1.0f;
+		c->approach_maximum = count > first + 1 ? argument_real(a[first + 1]) : 0.0f;
+		hs_return(thread_index, 0);
+		return;
+	}
+	if (!c || !command_script_unit_origin(c, &origin) || !approach_point(object, &origin, &point))
+	{
+		if (c)
+			c->flags &= ~CS_MOVE;
+		hs_return(thread_index, 0);
+		return;
+	}
+	distance = (real)sqrt(distance_squared(&origin, &point));
+	if (*started == NONE)
+		*started = game_time_get();
+	if ((count > first && distance <= argument_real(a[first])) ||
+		(count > first + 1 && argument_real(a[first + 1]) > 0.0f && distance > argument_real(a[first + 1])) ||
+		game_time_get() - *started > RT_GO_TO_TIMEOUT)
+	{
+		c->flags &= ~CS_MOVE;
+		hs_return(thread_index, 0);
+		return;
+	}
+	c->flags |= CS_MOVE;
+	c->flags &= ~CS_MOVE_BY;
+	c->move_point = point;
+	/* (its floor, again each half second) */
+	if (game_time_get() % 15 == 0 || c->move_surface == NONE)
+	{
+		short cluster;
+
+		point_resolve(&c->move_point, &cluster, &c->move_surface);
+	}
+	hs_runtime_thread_sleep(thread_index, 1);
+}
+
+/* (cs_approach_stop) */
+H2_ALIGN static void cs_approach_stop_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 0, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (c)
+	{
+		c->approach_object = NONE;
+		c->flags &= ~CS_MOVE;
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* a command script's boolean (or short) overrides for the rest of it:
+cs_enable_targeting, cs_enable_looking, cs_enable_dialogue,
+cs_suppress_dialogue_global, cs_ignore_obstacles, cs_vehicle_boost,
+cs_force_combat_status, cs_movement_mode (hs_doc: 0 no override, 1 asleep, 2
+idle, 3 alert, 4 active; the setters of unknown_29f5b0.cpp) */
+H2_ALIGN static void cs_setting_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	char const *name = function ? function->name : "";
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (c && count > 0)
+	{
+		unsigned short bit = 0;
+		boolean on = FALSE;
+
+		if (!strcmp(name, "cs_force_combat_status"))
+			c->force_status = argument_short(a[0]);
+		else if (!strcmp(name, "cs_movement_mode"))
+			c->movement_mode = argument_short(a[0]);
+		else if (!strcmp(name, "cs_enable_targeting"))
+			bit = CS_NO_TARGETING, on = !argument_boolean(a[0]);
+		else if (!strcmp(name, "cs_enable_looking"))
+			bit = CS_NO_LOOKING, on = !argument_boolean(a[0]);
+		else if (!strcmp(name, "cs_enable_dialogue"))
+			bit = CS_NO_DIALOGUE, on = !argument_boolean(a[0]);
+		else if (!strcmp(name, "cs_suppress_dialogue_global"))
+			bit = CS_NO_DIALOGUE, on = argument_boolean(a[0]);
+		else if (!strcmp(name, "cs_ignore_obstacles"))
+			bit = CS_IGNORE_OBSTACLES, on = argument_boolean(a[0]);
+		else if (!strcmp(name, "cs_vehicle_boost"))
+			bit = CS_BOOST, on = argument_boolean(a[0]);
+		if (bit && on)
+			c->flags |= bit;
+		else if (bit)
+			c->flags &= ~bit;
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (cs_go_to_vehicle <vehicle>): the actor walks to the vehicle and gets in;
+the call waits until it is in (or a while has passed: then its seat is taken
+where it stands, Halo 2's pathfinding failsafe - a vehicle this engine's paths
+do not reach) */
+H2_ALIGN static void cs_go_to_vehicle_evaluate(short function_index, long thread_index, boolean initialize)
 {
 	short count;
 	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
 	long *a;
 	struct rt_command_script *c;
-	long players[16];
-	short player_count, k;
-	real_point3d origin, best_point;
-	real best = 1.0e18f, distance;
+	long unit, vehicle;
+
+	if (!started)
+		return;
+	if (initialize)
+		*started = NONE;
+	a = arguments(thread_index, 1, &count, initialize);
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	vehicle = count > 0 ? a[0] : NONE;
+	unit = c && actor_alive(c->actor_index) ? actor_get(c->actor_index)->meta.unit_index : NONE;
+	if (unit == NONE || vehicle == NONE || !object_try_and_get(vehicle) || object_get(unit)->object.parent_object_index == vehicle)
+	{
+		hs_return(thread_index, 0);
+		return;
+	}
+	if (*started == NONE)
+		*started = game_time_get();
+	if (actor_get(c->actor_index)->state.action != _actor_action_vehicle && game_time_get() % 30 == 0 &&
+		object_get(unit)->object.parent_object_index == NONE)
+	{
+		actor_action_try_to_enter_vehicle(c->actor_index, vehicle, "", NONE, 0, NULL);
+	}
+	if (game_time_get() - *started > 10 * 30)
+	{
+		static char const *const any[] = { "", NULL };
+
+		seat_take(unit, vehicle, any);
+		hs_return(thread_index, 0);
+		return;
+	}
+	hs_runtime_thread_sleep(thread_index, 1);
+	(void)function_index;
+}
+
+/* (cs_move_in_direction <angle> <distance> <facing>): the actor goes that
+far at that angle (degrees) from where it faces; waits until it is there */
+H2_ALIGN static void cs_move_in_direction_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long) + sizeof(real_point3d));
+	long *a;
+	struct rt_command_script *c;
+	real_point3d origin;
+	real_point3d *point = (real_point3d *)(started + 1);
 
 	if (!started)
 		return;
@@ -5950,45 +6383,243 @@ H2_ALIGN static void cs_approach_player_evaluate(short function_index, long thre
 	if (!a)
 		return;
 	c = command_script_of_thread(thread_index);
-	player_count = player_units(players, 16);
-	if (!c || !command_script_unit_origin(c, &origin) || !player_count)
+	if (!c || count < 2 || !command_script_unit_origin(c, &origin))
 	{
-		if (c)
-			c->flags &= ~CS_MOVE;
 		hs_return(thread_index, 0);
 		return;
 	}
-	for (k = 0; k < player_count; k++)
-	{
-		real_point3d p;
-		real d;
-
-		object_get_origin(players[k], &p);
-		d = distance_squared(&origin, &p);
-		if (d < best)
-			best = d, best_point = p;
-	}
-	distance = (real)sqrt(best);
 	if (*started == NONE)
+	{
+		struct actor_datum *actor = actor_get(c->actor_index);
+		long parent = object_get(actor->meta.unit_index)->object.parent_object_index;
+		real_vector3d const *forward = &object_get(parent != NONE ? parent : actor->meta.unit_index)->object.forward;
+		real yaw = (real)atan2(forward->j, forward->i) + argument_real(a[0]) * (real)M_PI / 180.0f;
+		short cluster;
+
 		*started = game_time_get();
-	if ((count > 0 && distance <= argument_real(a[0])) || (count > 1 && argument_real(a[1]) > 0.0f && distance > argument_real(a[1])) ||
-		game_time_get() - *started > RT_GO_TO_TIMEOUT)
+		point->x = origin.x + argument_real(a[1]) * (real)cos(yaw);
+		point->y = origin.y + argument_real(a[1]) * (real)sin(yaw);
+		point->z = origin.z;
+		c->flags |= CS_MOVE;
+		c->flags &= ~CS_MOVE_BY;
+		c->move_point = *point;
+		point_resolve(point, &cluster, &c->move_surface);
+	}
+	if ((origin.x - point->x) * (origin.x - point->x) + (origin.y - point->y) * (origin.y - point->y) < 0.25f ||
+		game_time_get() - *started > 10 * 30)
 	{
 		c->flags &= ~CS_MOVE;
 		hs_return(thread_index, 0);
 		return;
 	}
-	c->flags |= CS_MOVE;
-	c->flags &= ~CS_MOVE_BY;
-	c->move_point = best_point;
-	/* (the player's floor, again each half second) */
-	if (game_time_get() % 15 == 0 || c->move_surface == NONE)
-	{
-		short cluster;
+	hs_runtime_thread_sleep(thread_index, 1);
+	(void)function_index;
+}
 
-		point_resolve(&c->move_point, &cluster, &c->move_surface);
+/* (cs_jump <angle> <velocity>), (cs_jump_to_point <horizontal> <vertical>):
+the actor's unit leaves the ground that way (world units a second) */
+H2_ALIGN static void cs_jump_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	struct hs_function_definition const *function = h2_scripts_function_get(function_index);
+	short count;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (c && count > 1 && actor_alive(c->actor_index))
+	{
+		struct object_datum *unit = object_get(actor_get(c->actor_index)->meta.unit_index);
+		real along, up;
+
+		if (function && !strcmp(function->name, "cs_jump"))
+		{
+			real angle = argument_real(a[0]) * (real)M_PI / 180.0f;
+
+			along = argument_real(a[1]) * (real)cos(angle);
+			up = argument_real(a[1]) * (real)sin(angle);
+		}
+		else
+			along = argument_real(a[0]), up = argument_real(a[1]);
+		unit->object.translational_velocity.i = unit->object.forward.i * along / 30.0f;
+		unit->object.translational_velocity.j = unit->object.forward.j * along / 30.0f;
+		unit->object.translational_velocity.k = up / 30.0f;
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (cs_custom_animation <graph> <animation> <speed> <interpolate>): the
+animation on the actor's unit; waits until it has played */
+H2_ALIGN static void cs_custom_animation_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
+	long *a;
+	struct rt_command_script *c;
+	long unit;
+
+	if (!started)
+		return;
+	if (initialize)
+		*started = NONE;
+	a = arguments(thread_index, 4, &count, initialize);
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	unit = c && actor_alive(c->actor_index) ? actor_get(c->actor_index)->meta.unit_index : NONE;
+	if (unit == NONE || count < 2)
+	{
+		hs_return(thread_index, 0);
+		return;
+	}
+	if (*started == NONE)
+	{
+		*started = game_time_get();
+		if (!h2_cinematics_object_animation(unit, a[0], a[1] ? (char const *)a[1] : "", NONE, NONE, FALSE))
+		{
+			hs_return(thread_index, 0);
+			return;
+		}
+	}
+	{
+		long ticks = h2_cinematics_object_time(unit);
+
+		if (ticks == NONE || ticks <= 0 || game_time_get() - *started > 60 * 30)
+		{
+			hs_return(thread_index, 0);
+			return;
+		}
 	}
 	hs_runtime_thread_sleep(thread_index, 1);
+	(void)function_index;
+}
+
+/* (cs_command_script_queued <ai> <script>) */
+H2_ALIGN static void cs_command_script_queued_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, actor_count, k;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	long actors[RT_MAXIMUM_ACTORS];
+	boolean queued = FALSE;
+
+	if (!a)
+		return;
+	actor_count = count > 1 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
+	for (k = 0; k < actor_count && !queued; k++)
+	{
+		struct rt_command_script const *c = command_script_of_actor(actors[k]);
+
+		queued = c && c->queued == argument_short(a[1]);
+	}
+	hs_return(thread_index, value_boolean(queued));
+	(void)function_index;
+}
+
+/* (ai_dialogue_enable <boolean>): this engine's combat dialogue switch; a
+command script may hold it off too (h2_ai_update) */
+H2_ALIGN static void ai_dialogue_enable_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 0)
+		rt.dialogue_off = !argument_boolean(a[0]);
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (ai_suppress_combat <ai> <boolean>): its actors do not fire */
+H2_ALIGN static void ai_suppress_combat_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, actor_count, k;
+	long *a = arguments(thread_index, 2, &count, initialize);
+	long actors[RT_MAXIMUM_ACTORS];
+
+	if (!a)
+		return;
+	actor_count = count > 1 ? actors_of(a[0], actors, RT_MAXIMUM_ACTORS) : 0;
+	for (k = 0; k < actor_count; k++)
+	{
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(actors[k]);
+
+		if (absolute >= RT_MAXIMUM_ACTORS)
+			continue;
+		if (argument_boolean(a[1]))
+			rt.combat_suppressed[absolute / 32] |= 1UL << (absolute % 32);
+		else
+			rt.combat_suppressed[absolute / 32] &= ~(1UL << (absolute % 32));
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (actions.c) a vehicle ai_vehicle_reserve keeps AI out of */
+H2_ALIGN boolean h2_ai_vehicle_reserved(
+	long vehicle_index)
+{
+	short k;
+
+	if (!rt.loaded)
+		return FALSE;
+	for (k = 0; k < rt.reserved_vehicle_count; k++)
+	{
+		if (rt.reserved_vehicles[k] == vehicle_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* (ai_vehicle_reserve <vehicle> <boolean>): AI may not enter it.
+(ai_vehicle_reserve_seat <vehicle> <seat> <boolean>) is accepted; this keeps
+no seat of a vehicle apart */
+H2_ALIGN static void ai_vehicle_reserve_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, k;
+	long *a = arguments(thread_index, 2, &count, initialize);
+
+	if (!a)
+		return;
+	if (count == 2 && a[0] != NONE)
+	{
+		for (k = 0; k < rt.reserved_vehicle_count && rt.reserved_vehicles[k] != a[0]; k++)
+			;
+		if (argument_boolean(a[1]) && k == rt.reserved_vehicle_count && k < (short)NUMBEROF(rt.reserved_vehicles))
+			rt.reserved_vehicles[rt.reserved_vehicle_count++] = a[0];
+		else if (!argument_boolean(a[1]) && k < rt.reserved_vehicle_count)
+			rt.reserved_vehicles[k] = rt.reserved_vehicles[--rt.reserved_vehicle_count];
+	}
+	hs_return(thread_index, value_boolean(TRUE));
+	(void)function_index;
+}
+
+/* (ai_enter_squad_vehicles <ai>): its squads' actors to their own vehicles
+(those their starting locations placed); how many vehicles */
+H2_ALIGN static void ai_enter_squad_vehicles_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, squads[MAXIMUM_SQUADS], squad_count, i, q, entered = 0;
+	long *a = arguments(thread_index, 1, &count, initialize);
+
+	if (!a)
+		return;
+	squad_count = count > 0 ? squads_of(a[0], squads, MAXIMUM_SQUADS) : 0;
+	for (i = 0; i < squad_count; i++)
+	{
+		struct rt_squad *s = &rt.squads[squads[i]];
+		long reference = squad_reference(squads[i]);
+
+		for (q = 0; q < s->location_count && reference != NONE; q++)
+		{
+			if (s->location_objects[q] != NONE && object_try_and_get(s->location_objects[q]))
+			{
+				ai_scripting_go_to_vehicle(reference, s->location_objects[q], "");
+				entered++;
+			}
+		}
+	}
+	hs_return(thread_index, value_short(entered));
 	(void)function_index;
 }
 
@@ -6001,7 +6632,36 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "ai_trigger_test", _hs_type_boolean, ai_trigger_test_evaluate, NONE, { 0 } },
 	{ "ai_scene", _hs_type_boolean, ai_scene_evaluate, NONE, { 0 } },
 	{ "object_get_ai", _hs_type_ai, object_get_ai_evaluate, NONE, { 0 } },
-	{ "cs_approach_player", _hs_type_void, cs_approach_player_evaluate, NONE, { 0 } },
+	{ "cs_approach_player", _hs_type_void, cs_approach_evaluate, NONE, { 0 } },
+	{ "cs_approach", _hs_type_void, cs_approach_evaluate, NONE, { 0 } },
+	{ "cs_start_approach", _hs_type_void, cs_approach_evaluate, NONE, { 0 } },
+	{ "cs_start_approach_player", _hs_type_void, cs_approach_evaluate, NONE, { 0 } },
+	{ "cs_approach_stop", _hs_type_void, cs_approach_stop_evaluate, NONE, { 0 } },
+	{ "cs_switch", _hs_type_void, cs_switch_evaluate, NONE, { 0 } },
+	{ "cs_force_combat_status", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_movement_mode", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_enable_targeting", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_enable_looking", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_enable_dialogue", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_suppress_dialogue_global", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_ignore_obstacles", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_vehicle_boost", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
+	{ "cs_go_to_nearest", _hs_type_void, cs_go_to_evaluate, NONE, { 0 } },
+	{ "cs_go_to_vehicle", _hs_type_void, cs_go_to_vehicle_evaluate, NONE, { 0 } },
+	{ "cs_move_in_direction", _hs_type_void, cs_move_in_direction_evaluate, NONE, { 0 } },
+	{ "cs_jump", _hs_type_void, cs_jump_evaluate, NONE, { 0 } },
+	{ "cs_jump_to_point", _hs_type_void, cs_jump_evaluate, NONE, { 0 } },
+	{ "cs_custom_animation", _hs_type_void, cs_custom_animation_evaluate, NONE, { 0 } },
+	{ "cs_command_script_queued", _hs_type_boolean, cs_command_script_queued_evaluate, NONE, { 0 } },
+	{ "cs_deploy_turret", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "cs_grenade", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "cs_set_behavior", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "ai_attach_units", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "ai_dialogue_enable", _hs_type_void, ai_dialogue_enable_evaluate, NONE, { 0 } },
+	{ "ai_suppress_combat", _hs_type_void, ai_suppress_combat_evaluate, NONE, { 0 } },
+	{ "ai_vehicle_reserve", _hs_type_boolean, ai_vehicle_reserve_evaluate, NONE, { 0 } },
+	{ "ai_vehicle_reserve_seat", _hs_type_boolean, ai_vehicle_reserve_evaluate, NONE, { 0 } },
+	{ "ai_enter_squad_vehicles", _hs_type_short_integer, ai_enter_squad_vehicles_evaluate, NONE, { 0 } },
 	{ "ai_nonswarm_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
 	{ "ai_swarm_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
 	{ "ai_spawn_count", _hs_type_short_integer, ai_count_evaluate, NONE, { 0 } },
@@ -7183,6 +7843,8 @@ H2_ALIGN void h2_ai_game_state_reverted(
 	if (!rt.loaded)
 		return;
 	rt.reverts++;
+	for (i = 0; i < rt.scene_table_count; i++)
+		rt.scene_table[i].fired = FALSE;
 	for (i = 0; i < rt.squad_count; i++)
 	{
 		rt.squads[i].living_seen = 0;
@@ -7212,6 +7874,7 @@ H2_ALIGN void h2_ai_update(
 	void)
 {
 	short i;
+	boolean dialogue_held = FALSE;
 
 	bsp_pending_update();
 	if (!rt.loaded || !table_build())
@@ -7731,10 +8394,50 @@ H2_ALIGN void h2_ai_update(
 
 		if (c->actor_index == NONE)
 			continue;
+		if (c->flags & CS_NO_DIALOGUE)
+			dialogue_held = TRUE;
 		if (!actor_alive(c->actor_index))
 		{
+			/* (a joint command script goes on with a role left alive) */
+			short role;
+
+			for (role = 0; role < c->role_count && (!actor_alive(c->roles[role]) || command_script_of_actor(c->roles[role])); role++)
+				;
+			if (role < c->role_count)
+			{
+				c->actor_index = c->roles[role];
+				c->flags = 0;
+				c->look_object = NONE;
+				c->body_vitality = object_get(actor_get(c->actor_index)->meta.unit_index)->object.body_vitality;
+				continue;
+			}
 			command_script_end(c);
 			continue;
+		}
+		/* (cs_start_approach: followed until cs_approach_stop) */
+		if (c->approach_object != NONE)
+		{
+			real_point3d origin, point;
+
+			if (command_script_unit_origin(c, &origin) && approach_point(c->approach_object, &origin, &point))
+			{
+				real distance = (real)sqrt(distance_squared(&origin, &point));
+
+				if (distance <= c->approach_distance || (c->approach_maximum > 0.0f && distance > c->approach_maximum))
+					c->flags &= ~CS_MOVE;
+				else
+				{
+					c->flags |= CS_MOVE;
+					c->flags &= ~CS_MOVE_BY;
+					c->move_point = point;
+					if (game_time_get() % 15 == 0 || c->move_surface == NONE)
+					{
+						short cluster;
+
+						point_resolve(&c->move_point, &cluster, &c->move_surface);
+					}
+				}
+			}
 		}
 		if (c->thread_index != NONE && !hs_runtime_thread_alive(c->thread_index))
 		{
@@ -7770,6 +8473,12 @@ H2_ALIGN void h2_ai_update(
 		}
 		if (c->thread_index == NONE)
 			command_script_start(c);
+	}
+	/* (ai_dialogue_enable, and cs_suppress_dialogue_global's scripts) */
+	if ((rt.dialogue_off || dialogue_held) != rt.dialogue_switched_off)
+	{
+		rt.dialogue_switched_off = rt.dialogue_off || dialogue_held;
+		ai_globals_dialogue_triggers_enabled(!rt.dialogue_switched_off);
 	}
 	flyers_update();
 	ground_cargo_update();

@@ -66,6 +66,8 @@ is used for. No Bungie text is kept here.
 #include "sound/game_sound.h"
 #include "sound/sound_manager.h"
 #include "devices/devices.h"
+#include "devices/device_machines.h"
+#include "physics/physics.h"
 #include "interface/interface.h"
 #include "interface/hud_definitions.h"
 #include "game/players.h"
@@ -864,6 +866,7 @@ static struct
 	/* object_hide's hidden objects; the enabled kill volumes */
 	long hidden[256];
 	long hidden_count;
+	real standard_gravity;    /* (physics_set_gravity: this engine's before; 0 not changed) */
 	/* (cinematic lighting: the objects lit by it, and its lights - Halo 2's
 	primary and secondary (pitch, yaw degrees; colour) and ambient) */
 	long cinematic_lit[64];
@@ -2136,6 +2139,79 @@ H2_ALIGN static void effect_new_evaluate(short function_index, long thread_index
 	hs_return(thread_index, 0);
 }
 
+/* (player_disable_movement <boolean>): the look stick works, nothing else
+(01a's training holds the player until each step) */
+H2_ALIGN static void player_disable_movement_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	player_control_set_movement_disabled(argument_boolean(a, 0));
+	hs_return(thread_index, 0);
+}
+
+/* player_action_test_melee, _vision_trigger (the Arbiter's stealth), _cancel
+(Halo 2's back button): since the last player_action_test_reset */
+H2_ALIGN static void player_action_test_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	boolean tested;
+
+	if (!a || !function)
+		return;
+	tested = strstr(function->name, "melee") ? player_control_action_test_melee() :
+		strstr(function->name, "vision") ? player_control_action_test_vision_trigger() : player_control_action_test_back();
+	hs_return(thread_index, return_boolean(tested));
+}
+
+/* (player_flashlight_on): any player's */
+H2_ALIGN static void player_flashlight_on_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	short i;
+	boolean on = FALSE;
+
+	if (!a)
+		return;
+	for (i = 0; i < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS && !on; i++)
+	{
+		long player_index = local_player_get_player_index(i);
+
+		if (player_index != NONE && player_get(player_index)->unit_index != NONE)
+			on = unit_get_current_flashlight_state(player_get(player_index)->unit_index);
+	}
+	hs_return(thread_index, return_boolean(on));
+}
+
+/* (physics_set_gravity <real>): relative to Halo's standard gravity - 01b's
+and 04b's airless and reversed gravity scenes */
+H2_ALIGN static void physics_set_gravity_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (h2_scripts_globals.standard_gravity == 0.0f)
+		h2_scripts_globals.standard_gravity = global_gravity;
+	global_gravity = h2_scripts_globals.standard_gravity * argument_real(a, 0);
+	hs_return(thread_index, 0);
+}
+
+/* (device_closes_automatically_set <device> <boolean>): FALSE, a door stays
+open once opened (06b's, 07a's council exit, ...) */
+H2_ALIGN static void device_closes_automatically_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE && machine_try_and_get(a[0]))
+		SET_FLAG(machine_get(a[0])->machine.flags, _machine_does_not_close_automatically_bit, !argument_boolean(a, 1));
+	hs_return(thread_index, 0);
+}
+
 /* ---- cinematics (h2_cinematics.c) */
 
 /* camera_control (on): this engine's scripted camera; off stops the
@@ -2802,6 +2878,18 @@ static struct native_function const native_functions[] =
 	{ "player_action_test_lookstick_forward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
 	{ "player_action_test_lookstick_backward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
 	{ "player_action_test_look_up_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
+	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
+	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
+	{ "player_action_test_vision_trigger", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
+	{ "player_action_test_cancel", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
+	{ "player_flashlight_on", _hs_type_boolean, player_flashlight_on_evaluate, 0, { 0 } },
+	{ "physics_set_gravity", _hs_type_void, physics_set_gravity_evaluate, 1, { _hs_type_real } },
+	{ "device_closes_automatically_set", _hs_type_void, device_closes_automatically_evaluate, 2, { _hs_type_device, _hs_type_boolean } },
+	/* (Halo 2's phantom power latch, a look; no-ops here) */
+	{ "object_set_phantom_power", _hs_type_void, nothing_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "physics_disable_character_ground_adhesion_forces", _hs_type_void, nothing_evaluate, 1, { _hs_type_real } },
+	{ "set_global_sound_environment", _hs_type_void, nothing_evaluate, 6,
+		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_long_integer, _hs_type_real } },
 	{ "player_action_test_look_down_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
 	{ "player_action_test_look_pitch_end", _hs_type_void, nothing_evaluate, 0, { 0 } },
 };
@@ -3897,6 +3985,11 @@ void h2_scripts_update(void)
 
 void h2_scripts_dispose_from_old_map(void)
 {
+	/* (what a level's scripts set outside the game state ends with it) */
+	if (h2_scripts_globals.standard_gravity != 0.0f)
+		global_gravity = h2_scripts_globals.standard_gravity;
+	h2_scripts_globals.standard_gravity = 0.0f;
+	player_control_set_movement_disabled(FALSE);
 	h2_ai_dispose_from_old_map();
 	memset(h2_device_animations, 0, sizeof(h2_device_animations));
 	report("map left");

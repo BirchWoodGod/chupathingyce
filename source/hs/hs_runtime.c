@@ -1212,6 +1212,14 @@ static void hs_runtime_collect_volumes(
 	}
 	if (!strcmp(name, "not"))
 		negated = !negated;
+	/* (a wait written as a choice - 01a's elevator: (sleep_until (if (volume_
+	test_objects_all tv (players)) (begin true) (if (> timer 0) ...))) -: the
+	first if's condition, the sleep_until's own only) */
+	if (depth == 0 && !strcmp(name, "if") && child != NONE)
+	{
+		hs_runtime_collect_volumes(child, negated, volumes, count, maximum, depth + 1);
+		return;
+	}
 	/* (a polling loop's body - (begin (if ...) false), orders by where the
 	players are - is no wait for them to be anywhere) */
 	if (!strcmp(name, "if") || !strcmp(name, "cond") || !strcmp(name, "begin") || !strcmp(name, "begin_random") ||

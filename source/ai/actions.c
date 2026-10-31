@@ -3998,6 +3998,13 @@ boolean actor_action_try_to_enter_vehicle(
 	short local_seat_indices[16];
 	short seat_count;
 
+	/* port: Halo 2's ai_vehicle_reserve (h2_ai.c; FALSE on a Halo CE level) */
+	{
+		extern boolean h2_ai_vehicle_reserved(long vehicle_index);
+
+		if (h2_ai_vehicle_reserved(vehicle_index))
+			return FALSE;
+	}
 	if (!precomputed_seat_indices)
 	{
 		precomputed_seat_indices = local_seat_indices;
