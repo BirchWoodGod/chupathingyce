@@ -3489,7 +3489,9 @@ void lights_prepare_for_object_static(
 				}
 			}
 			lighting->shadow_vector = lighting->distant_lights[0].direction;
-			lighting->shadow_color.red = lighting->shadow_color.green = lighting->shadow_color.blue = 1.0f;
+			lighting->shadow_color.red = lighting->shadow_color.green = 1.0f;
+			/* (the mark of a cinematic's lights: h2_material_model_pass_program) */
+			lighting->shadow_color.blue = 1.0009765625f;
 			lighting->reflection_tint_color.alpha = 1.0f;
 			lighting->reflection_tint_color.red = lighting->reflection_tint_color.green = lighting->reflection_tint_color.blue = 1.0f;
 			return;
