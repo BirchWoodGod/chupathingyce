@@ -19,6 +19,7 @@ every machine shows the host's numbers, and nothing a client counts itself.
 #include "input/input.h"
 #include "player_cosmetics.h"
 #include "carnage_report.h"
+#include "h2_medals.h"
 #include "../src/lang.h"
 
 #include <stdio.h>
@@ -146,6 +147,15 @@ static void carnage_player_row(struct carnage_report_row *row, long player_index
 	row->assists = player->statistics.assists[0];
 	row->suicides = player->statistics.suicides;
 	row->betrayals = player->statistics.friendly_fire_kills;
+	/* (a Halo 2 level's medals and counts: the host's, h2_medals.c) */
+	if (h2_medals_active())
+	{
+		int medal;
+
+		row->h2_known = h2_medals_record(player_index, &row->h2);
+		for (medal = 0; medal < H2_MEDAL_COUNT; medal++)
+			row->h2_medal_total += row->h2.counts[medal];
+	}
 	switch (type)
 	{
 	case game_engine_ctf:
@@ -224,6 +234,7 @@ static boolean carnage_report_read_ranked(struct carnage_report *report, boolean
 		return FALSE;
 	report->type = game_engine->type;
 	report->teams = game_engine_has_teams();
+	report->h2 = h2_medals_active();
 	count = in_game ? game_engine_in_game_ranking(player_indices, places, tied, HALO_PORT_MAXIMUM_NETWORK_PLAYERS) :
 		game_engine_postgame_ranking(player_indices, places, tied, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
 	for (index = 0; index < count; index++)
@@ -291,6 +302,17 @@ static boolean carnage_report_read_ranked(struct carnage_report *report, boolean
 				entry->objective[0] += players[index].objective[0] > 0 ? players[index].objective[0] : 0;
 				entry->objective[1] += players[index].objective[1] > 0 ? players[index].objective[1] : 0;
 				entry->local |= players[index].local;
+				if (report->h2 && players[index].h2_known)
+				{
+					int medal;
+
+					entry->h2_known = TRUE;
+					for (medal = 0; medal < H2_MEDAL_COUNT; medal++)
+						entry->h2.counts[medal] = (uint8_t)MIN(255, entry->h2.counts[medal] + players[index].h2.counts[medal]);
+					entry->h2_medal_total += players[index].h2_medal_total;
+					entry->h2.best_spree = MAX(entry->h2.best_spree, players[index].h2.best_spree);
+					entry->h2.life_ticks += players[index].h2.life_ticks;
+				}
 			}
 			if (!present)
 				continue;
@@ -401,6 +423,20 @@ void carnage_report_log(struct carnage_report const *report, char const *why)
 			row->kills, row->deaths, row->assists, row->suicides, row->betrayals, row->objective[0], row->objective[1],
 			row->local ? " [this machine]" : "", row->quit ? " [quit]" : "");
 		platform_log("%s", line);
+		if (report->h2 && row->h2_known)
+		{
+			int medal, length = 0;
+
+			length = snprintf(line, sizeof(line), "carnage: row %ld medals %ld, best spree %d, alive %lu ticks:", index + 1,
+				row->h2_medal_total, (int)row->h2.best_spree, (unsigned long)row->h2.life_ticks);
+			for (medal = 0; medal < H2_MEDAL_COUNT && length < (int)sizeof(line) - 1; medal++)
+			{
+				if (row->h2.counts[medal])
+					length += snprintf(line + length, sizeof(line) - (size_t)length, " %s x%d", h2_medal_string_id(medal),
+						(int)row->h2.counts[medal]);
+			}
+			platform_log("%s", line);
+		}
 	}
 }
 

@@ -3177,7 +3177,17 @@ static void build_distant_lights(
 			/* (Halo 2's secondary light from the side away from the primary:
 			its direction the primary's turned back) */
 			if (h2_lighting_object_halo2())
+			{
 				lighting->distant_lights[1].direction = *radiosity_normal;
+				/* (Halo 2's reflection: its "object env brightness" doubled by
+				its pass, whatever the light - lightmap_env's D0a= 2 R1b T0a,
+				R1= $lightmap_object_env_brightness; the map, the shader's tints
+				and the fresnel alone colour it) */
+				lighting->reflection_tint_color.alpha = 2.0f * h2_lighting_object_env();
+				lighting->reflection_tint_color.red = 1.0f;
+				lighting->reflection_tint_color.green = 1.0f;
+				lighting->reflection_tint_color.blue = 1.0f;
+			}
 		}
 	}
 #endif

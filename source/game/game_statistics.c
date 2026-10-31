@@ -43,6 +43,15 @@ void game_statistics_start(
 	void)
 {
 	game_statistics_active = TRUE;
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's medals and post-game counts begin with the
+	game (port/linux/game/h2_medals.c) */
+	{
+		extern void h2_medals_game_start(void);
+
+		h2_medals_game_start();
+	}
+#endif
 
 	return;
 }

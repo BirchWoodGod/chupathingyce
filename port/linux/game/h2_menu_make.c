@@ -404,21 +404,29 @@ H2_ALIGN static long h2m_font_decode(unsigned char const *source, long size, uns
 	return count;
 }
 
-/* a glyph slot's character: 32..127, then the button icons U+E100.. */
+/* a glyph slot's character: 32..127, then the button icons U+E100.., then
+Halo 2's medals */
 static long h2m_glyph_character(long slot)
 {
-	return slot < 96 ? H2_MENU_FIRST_GLYPH + slot : 0xE100 + (slot - 96);
+	return slot < 96 ? H2_MENU_FIRST_GLYPH + slot : slot < H2_MENU_GLYPHS ? 0xE100 + (slot - 96) :
+		H2_MENU_FIRST_MEDAL_CHARACTER + (slot - H2_MENU_GLYPHS);
 }
 
-/* a font's glyphs (characters 32..127, the button icons) made a page (a bitmap tag of the
-level) and kept in font: FALSE if not */
+static struct h2_menu_file_glyph *h2m_glyph_slot(struct h2_menu_file_font *font, long slot)
+{
+	return slot < H2_MENU_GLYPHS ? &font->glyphs[slot] : &font->medals[slot - H2_MENU_GLYPHS];
+}
+
+/* a font's glyphs (characters 32..127, the button icons; the report's font,
+conduit-13, Halo 2's medals) made a page (a bitmap tag of the level) and
+kept in font: FALSE if not */
 H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory, short custom_font,
 	struct h2_menu_file_font *font)
 {
 	char name[64], path[1200];
 	FILE *file;
 	unsigned char *data = NULL;
-	long size = 0, c, x = 1, y = 1, row = 0, page_height;
+	long size = 0, c, x = 1, y = 1, row = 0, page_height, slots;
 	unsigned char *page, *out;
 
 	memset(font, 0, sizeof(*font));
@@ -442,28 +450,30 @@ H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory
 	font->ascent = read16(data + H2M_FONT_HEADER + 4);
 	font->descent = read16(data + H2M_FONT_HEADER + 6);
 	font->leading = read16(data + H2M_FONT_HEADER + 8);
+	slots = H2_MENU_GLYPHS + (strcmp(name, "conduit-13") ? 0 : H2_MENU_MEDAL_GLYPHS);
 	/* (placed on the page in rows: where each goes, then the page's height) */
-	for (c = 0; c < H2_MENU_GLYPHS; c++)
+	for (c = 0; c < slots; c++)
 	{
+		struct h2_menu_file_glyph *glyph = h2m_glyph_slot(font, c);
 		unsigned long index = read32(data + H2M_FONT_INDEX + 4 * h2m_glyph_character(c));
 		unsigned char const *g = index < (unsigned long)(size - H2M_FONT_GLYPHS) / 16 ? data + H2M_FONT_GLYPHS + 16 * index : NULL;
 		long w = g ? read16(g + 4) : 0, h = g ? read16(g + 6) : 0;
 
 		if (!g || w < 0 || h < 0 || w > 256 || h > 256)
 			continue;
-		font->glyphs[c].advance = read16(g);
-		font->glyphs[c].origin_x = (short)read16(g + 8);
-		font->glyphs[c].origin_y = (short)read16(g + 10);
-		font->glyphs[c].width = (unsigned short)w;
-		font->glyphs[c].height = (unsigned short)h;
+		glyph->advance = read16(g);
+		glyph->origin_x = (short)read16(g + 8);
+		glyph->origin_y = (short)read16(g + 10);
+		glyph->width = (unsigned short)w;
+		glyph->height = (unsigned short)h;
 		if (x + w + 1 > H2M_FONT_PAGE_WIDTH)
 		{
 			x = 1;
 			y += row + 1;
 			row = 0;
 		}
-		font->glyphs[c].x = (unsigned short)x;
-		font->glyphs[c].y = (unsigned short)y;
+		glyph->x = (unsigned short)x;
+		glyph->y = (unsigned short)y;
 		x += w + 1;
 		row = h > row ? h : row;
 	}
@@ -478,9 +488,9 @@ H2_ALIGN static boolean h2m_font_make(struct build *build, char const *directory
 		free(data);
 		return FALSE;
 	}
-	for (c = 0; c < H2_MENU_GLYPHS; c++)
+	for (c = 0; c < slots; c++)
 	{
-		struct h2_menu_file_glyph const *glyph = &font->glyphs[c];
+		struct h2_menu_file_glyph const *glyph = h2m_glyph_slot(font, c);
 		unsigned long index = read32(data + H2M_FONT_INDEX + 4 * h2m_glyph_character(c));
 		unsigned char const *g;
 		unsigned long pixels_size, offset;

@@ -14869,7 +14869,13 @@ enum
 {
 	_h3_carnage_summary,
 	_h3_carnage_details,
-	NUMBER_OF_H3_CARNAGE_PAGES
+	/* (a Halo 2 level's game: its medals and its kills' kinds, as Halo 2's
+	postgame carnage report counts them - carnage_report.h's h2 rows,
+	h2_medals.c) */
+	_h3_carnage_medals,
+	_h3_carnage_kill_kinds,
+	NUMBER_OF_H3_CARNAGE_PAGES,
+	NUMBER_OF_H3_CARNAGE_PLAIN_PAGES = _h3_carnage_medals
 };
 
 /* a page's column */
@@ -14885,6 +14891,17 @@ enum
 	_h3_carnage_objective_0,
 	_h3_carnage_objective_1,
 	_h3_carnage_ratio,
+	/* (a Halo 2 level's) */
+	_h3_carnage_h2_medals,
+	_h3_carnage_h2_multi,
+	_h3_carnage_h2_sprees,
+	_h3_carnage_h2_best_spree,
+	_h3_carnage_h2_average_life,
+	_h3_carnage_h2_sticks,
+	_h3_carnage_h2_snipes,
+	_h3_carnage_h2_splatters,
+	_h3_carnage_h2_melees,
+	_h3_carnage_h2_behind,
 	_h3_carnage_none,
 };
 
@@ -14929,6 +14946,10 @@ static boolean h3_carnage_wanted(void)
 	/* (its variable, live; else config.toml's) */
 	char const *report;
 
+	/* (a Halo 2 level's game end in the Halo 2 menu's game: Halo 2's own
+	report, drawn by the game - h2_menu.c h2_menu_postgame_draw) */
+	if (h2_menu_postgame_wanted())
+		return FALSE;
 	/* (Menu style Halo CE: the game's own unless menus.classic_carnage_report -
 	HALO_CLASSIC_CARNAGE_REPORT - is "halo3") */
 	/* (Menu style Classic: the game's own, always - the owner, insider.25) */
@@ -14978,12 +14999,48 @@ static void h3_carnage_place(long place, char *text, int size)
 
 /* the page's columns, in order (a game without teams has no betrayals; the
 game type's own where it has them) */
+/* the pages a report has: a Halo 2 level's game two more */
+static short h3_carnage_page_count(struct carnage_report const *report)
+{
+	return report->h2 ? NUMBER_OF_H3_CARNAGE_PAGES : NUMBER_OF_H3_CARNAGE_PLAIN_PAGES;
+}
+
+static char const *h3_carnage_page_name(short page)
+{
+	switch (page)
+	{
+	case _h3_carnage_summary: return T("SUMMARY");
+	case _h3_carnage_details: return T("DETAILS");
+	case _h3_carnage_medals: return T("MEDALS");
+	case _h3_carnage_kill_kinds: return T("KILL TYPES");
+	}
+	return "";
+}
+
 static int h3_carnage_columns(struct carnage_report const *report, short page, int columns[H3_CARNAGE_COLUMNS])
 {
 	int count = 0, index;
 
 	for (index = 0; index < H3_CARNAGE_COLUMNS; index++)
 		columns[index] = _h3_carnage_none;
+	if (page == _h3_carnage_medals)
+	{
+		columns[count++] = _h3_carnage_h2_medals;
+		columns[count++] = _h3_carnage_h2_multi;
+		columns[count++] = _h3_carnage_h2_sprees;
+		columns[count++] = _h3_carnage_h2_best_spree;
+		columns[count++] = _h3_carnage_h2_average_life;
+		return count;
+	}
+	if (page == _h3_carnage_kill_kinds)
+	{
+		columns[count++] = _h3_carnage_h2_sticks;
+		columns[count++] = _h3_carnage_h2_snipes;
+		columns[count++] = _h3_carnage_h2_splatters;
+		columns[count++] = _h3_carnage_h2_melees;
+		columns[count++] = _h3_carnage_h2_behind;
+		return count;
+	}
 	if (page == _h3_carnage_summary)
 	{
 		columns[count++] = _h3_carnage_score;
@@ -15039,8 +15096,41 @@ static char const *h3_carnage_column_name(struct carnage_report const *report, i
 		return T(carnage_report_objective_name(report->type, 1));
 	case _h3_carnage_ratio:
 		return "K/D";
+	/* (a Halo 2 level's: Halo 2's own words from the player's map where
+	the HUD file has them - h2_medals_word -, else ours) */
+	case _h3_carnage_h2_medals:
+		return T("MEDALS");
+	case _h3_carnage_h2_multi:
+		return T("MULTI");
+	case _h3_carnage_h2_sprees:
+		return T("SPREES");
+	case _h3_carnage_h2_best_spree:
+		return T("TOP SPREE");
+	case _h3_carnage_h2_average_life:
+		return T("AVG LIFE");
+	case _h3_carnage_h2_sticks:
+		return T("STICKS");
+	case _h3_carnage_h2_snipes:
+		return T("SNIPES");
+	case _h3_carnage_h2_splatters:
+		return T("SPLATTERS");
+	case _h3_carnage_h2_melees:
+		return T("MELEES");
+	case _h3_carnage_h2_behind:
+		return T("BEHIND");
 	}
 	return "";
+}
+
+/* a Halo 2 row's medals of a run of kinds summed */
+static long h3_carnage_h2_sum(struct carnage_report_row const *row, int first, int last)
+{
+	long sum = 0;
+	int medal;
+
+	for (medal = first; medal <= last; medal++)
+		sum += row->h2.counts[medal];
+	return sum;
 }
 
 static void h3_carnage_value(struct carnage_report const *report, struct carnage_report_row const *row, int column,
@@ -15076,6 +15166,45 @@ static void h3_carnage_value(struct carnage_report const *report, struct carnage
 	case _h3_carnage_ratio:
 		/* (kills for each death; a player never killed: their kills) */
 		snprintf(text, (size_t)size, "%.2f", row->deaths ? (double)row->kills / (double)row->deaths : (double)row->kills);
+		break;
+	case _h3_carnage_h2_medals:
+		snprintf(text, (size_t)size, "%ld", row->h2_known ? row->h2_medal_total : 0L);
+		break;
+	case _h3_carnage_h2_multi:
+		snprintf(text, (size_t)size, "%ld", h3_carnage_h2_sum(row, H2_MEDAL_MULTIPLE_KILL_2, H2_MEDAL_MULTIPLE_KILL_7));
+		break;
+	case _h3_carnage_h2_sprees:
+		snprintf(text, (size_t)size, "%ld", h3_carnage_h2_sum(row, H2_MEDAL_5_KILLS_IN_A_ROW, H2_MEDAL_25_KILLS_IN_A_ROW));
+		break;
+	case _h3_carnage_h2_best_spree:
+		snprintf(text, (size_t)size, "%d", (int)row->h2.best_spree);
+		break;
+	case _h3_carnage_h2_average_life:
+		/* (Halo 2's: the seconds alive over the deaths and one, m:ss; a
+		team's row its players' together) */
+		if (row->team_row)
+			snprintf(text, (size_t)size, "-");
+		else
+		{
+			long seconds = (long)(row->h2.life_ticks / TICKS_PER_SECOND) / (row->deaths + 1);
+
+			snprintf(text, (size_t)size, "%ld:%02ld", seconds / 60, seconds % 60);
+		}
+		break;
+	case _h3_carnage_h2_sticks:
+		snprintf(text, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_PLASMA_STICK]);
+		break;
+	case _h3_carnage_h2_snipes:
+		snprintf(text, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_SNIPER_KILL]);
+		break;
+	case _h3_carnage_h2_splatters:
+		snprintf(text, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_COLLISION_KILL]);
+		break;
+	case _h3_carnage_h2_melees:
+		snprintf(text, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_BASH_KILL]);
+		break;
+	case _h3_carnage_h2_behind:
+		snprintf(text, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_STEALTH_KILL]);
 		break;
 	default:
 		snprintf(text, (size_t)size, " ");
@@ -15156,11 +15285,28 @@ static void h3_carnage_update(struct widget_instance *lines)
 			place, report->player_count);
 	}
 	text_show(named(screen, "result_sub"), text);
-	/* the pages, the one shown lit */
-	if ((found = named(screen, "tab_summary")) != NULL)
-		found->animation.current_frame_index = h3_carnage.page == _h3_carnage_summary ? 1 : 0;
-	if ((found = named(screen, "tab_details")) != NULL)
-		found->animation.current_frame_index = h3_carnage.page == _h3_carnage_details ? 1 : 0;
+	/* the pages, the one shown lit (a Halo 2 level's four: the two tabs
+	show the page and the next, L and R going round) */
+	if (h3_carnage.page >= h3_carnage_page_count(report))
+		h3_carnage.page = 0;
+	if (report->h2)
+	{
+		text_show(named(screen, "tab_summary"), h3_carnage_page_name(h3_carnage.page));
+		text_show(named(screen, "tab_details"), h3_carnage_page_name((short)((h3_carnage.page + 1) % h3_carnage_page_count(report))));
+		if ((found = named(screen, "tab_summary")) != NULL)
+			found->animation.current_frame_index = 1;
+		if ((found = named(screen, "tab_details")) != NULL)
+			found->animation.current_frame_index = 0;
+	}
+	else
+	{
+		text_show(named(screen, "tab_summary"), h3_carnage_page_name(_h3_carnage_summary));
+		text_show(named(screen, "tab_details"), h3_carnage_page_name(_h3_carnage_details));
+		if ((found = named(screen, "tab_summary")) != NULL)
+			found->animation.current_frame_index = h3_carnage.page == _h3_carnage_summary ? 1 : 0;
+		if ((found = named(screen, "tab_details")) != NULL)
+			found->animation.current_frame_index = h3_carnage.page == _h3_carnage_details ? 1 : 0;
+	}
 	h3_carnage_columns(report, h3_carnage.page, columns);
 	for (index = 0; index < H3_CARNAGE_COLUMNS; index++)
 	{
@@ -20468,7 +20614,7 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: the PLAYERS screen opened (the carnage report)");
 		return TRUE;
 	case _function_h3_carnage_page:
-		h3_carnage.page = (short)((h3_carnage.page + 1) % NUMBER_OF_H3_CARNAGE_PAGES);
+		h3_carnage.page = (short)((h3_carnage.page + 1) % h3_carnage_page_count(&h3_carnage.report));
 		return TRUE;
 	case _function_h3_carnage_up:
 		h3_carnage.offset--;
