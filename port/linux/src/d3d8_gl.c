@@ -1449,6 +1449,7 @@ static int test_taps(int menus_active, struct halo_ui_pointer *pointer)
 	/* (a drag's end; drags[] nonzero for a drag) */
 	static short x2s[32], y2s[32];
 	static unsigned char drags[32];
+	static char modes[32];
 	static struct timespec start;
 	struct timespec now;
 	long elapsed;
@@ -1469,6 +1470,10 @@ static int test_taps(int menus_active, struct halo_ui_pointer *pointer)
 			xs[count] = (short)x;
 			ys[count] = (short)y;
 			text += used;
+			/* (a letter after: H the pointer there alone, R a right click, U
+			and D a wheel notch) */
+			if (*text == 'H' || *text == 'R' || *text == 'U' || *text == 'D')
+				modes[count] = *text++;
 			{
 				int x2, y2, more = 0;
 
@@ -1515,7 +1520,9 @@ static int test_taps(int menus_active, struct halo_ui_pointer *pointer)
 		pointer->x = pointer->click_x = xs[next];
 		pointer->y = pointer->click_y = ys[next];
 		pointer->moved = 1;
-		pointer->left_clicks = 1;
+		pointer->left_clicks = modes[next] ? 0 : 1;
+		pointer->right_clicks = modes[next] == 'R';
+		pointer->wheel_steps = modes[next] == 'U' ? 1 : modes[next] == 'D' ? -1 : 0;
 		platform_log("test tap: %d,%d", (int)xs[next], (int)ys[next]);
 		next++;
 	}

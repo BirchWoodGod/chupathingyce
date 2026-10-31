@@ -6536,8 +6536,26 @@ static void ui_widgets_process_mouse(
 	struct halo_ui_pointer pointer;
 	struct ui_mouse_target *target;
 	short controller_index = 0;
-	boolean present = halo_ui_pointer_update(ui_mouse_menus_active(), &pointer);
+	/* (port: Halo 2's menus, drawn by the game, have the pointer while they
+	are up: port/linux/game/h2_menu.c) */
+	extern boolean h2_menu_pointer_wanted(void);
+	extern short h2_menu_pointer_update(struct halo_ui_pointer const *pointer);
+	boolean halo2 = h2_menu_pointer_wanted();
+	boolean present = halo_ui_pointer_update(ui_mouse_menus_active() || halo2, &pointer);
 
+	if (halo2)
+	{
+		short button = present ? h2_menu_pointer_update(&pointer) : NONE;
+
+		ui_widget_port_pointer_state.present = FALSE;
+		ui_mouse_press_count = 0;
+		ui_mouse_hover_pending = FALSE;
+		ui_mouse_click_pending = FALSE;
+		ui_mouse_target_count = 0;
+		if (button != NONE)
+			event_manager_post_button(controller_index, button);
+		return;
+	}
 	ui_widget_port_pointer_state.present = present;
 	ui_widget_port_pointer_state.held = present && pointer.held;
 	if (present)

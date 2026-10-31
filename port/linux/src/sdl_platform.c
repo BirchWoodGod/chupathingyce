@@ -14,6 +14,7 @@ and the debug keyboard that the game's console reads.
 #include "sdl_platform.h"
 #include "gl.h"
 #include "port_config.h"
+#include "lang.h"
 #include "p2p.h"
 #include "xiso.h"
 #include "ce_installer.h"
@@ -627,6 +628,8 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	(void)version;
 	platform_event_thread = SDL_GetCurrentThreadID();
 	platform_log("OpenGL %s on %s", (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER));
+	/* (the PC's own words for the lobbies' lines written for the PS Vita) */
+	lang_use_pc_words(!config_adhoc_offered());
 #ifndef HALO_NOT_DESKTOP
 	platform_mouse_capture(TRUE);
 #endif

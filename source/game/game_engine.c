@@ -4760,9 +4760,23 @@ void game_engine_update_non_deterministic(
 			one: carnage_report.c */
 			{
 				boolean carnage_report_holds_buttons(void);
+				boolean h2_menu_postgame_up(void);
+				int h2_menu_postgame_take(void);
 
 				if (carnage_report_holds_buttons())
 					break;
+				/* (Halo 2's report: its A and its B, which asks first,
+				h2_menu.c) */
+				if (h2_menu_postgame_up())
+				{
+					int action = h2_menu_postgame_take();
+
+					if (action == 1 && global_network_game_server_get())
+						network_game_server_reset_to_pregame(global_network_game_server_get());
+					else if (action == 2)
+						network_game_abort();
+					break;
+				}
 			}
 #endif
 			if (test_any_gamepad_button(0) || test_any_gamepad_button(12))

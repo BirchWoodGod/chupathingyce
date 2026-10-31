@@ -410,11 +410,83 @@ static void note_missing(const char *english)
 		snprintf(missing + used, sizeof(missing) - used, "%s\n", english);
 }
 
+#ifndef HALO_VITA
+/* the PC build's words for lines written for the PS Vita (the lobbies'; the
+English key and, through it, each language's own entry) */
+static const struct
+{
+	const char *vita, *pc;
+} lang_pc_words[] =
+{
+	{ "On this PS Vita only",
+		N_("On this PC only") },
+	{ "This party is local to this PS Vita.",
+		N_("This party is local to this PC.") },
+	{ "Play with the PS Vitas on your Wi-Fi network.",
+		N_("Play with the PCs on your network.") },
+	{ "Play with the PS Vitas on your Wi-Fi\nnetwork, as the Xbox's System Link (the\nsettings panel's Connection: Same\nWi-Fi).",
+		N_("Play with the PCs on your network, as\nthe Xbox's System Link (the settings\npanel's Connection: Same Wi-Fi).") },
+	{ "Play on this PS Vita alone: split screen,\nwith several controllers.",
+		N_("Play on this PC alone: split screen,\nwith several controllers.") },
+	{ "Forge on this PS Vita alone: no one else\njoins; START FORGE builds right away.",
+		N_("Forge on this PC alone: no one else\njoins; START FORGE builds right away.") },
+	{ "Co-op with the PS Vitas on your Wi-Fi.",
+		N_("Co-op with the PCs on your network.") },
+	{ "Play the campaign alone on this PS Vita.",
+		N_("Play the campaign alone on this PC.") },
+	{ "Host co-op for the PS Vitas on your\nWi-Fi network (the settings panel's\nConnection: Same Wi-Fi). They join from\nMULTIPLAYER, BROWSE GAMES.",
+		N_("Host co-op for the PCs on your network\n(the settings panel's Connection: Same\nWi-Fi). They join from MULTIPLAYER,\nBROWSE GAMES.") },
+	{ "The PS Vitas on your Wi-Fi can join.\nSTART GAME plays with everyone here.",
+		N_("The PCs on your network can join.\nSTART GAME plays with everyone here.") },
+	{ "PS Vitas and PCs on your Wi-Fi can\njoin. START GAME plays with everyone.",
+		N_("PS Vitas and PCs on your network can\njoin. START GAME plays with everyone.") },
+	{ "Forge with the PS Vitas on your Wi-Fi.",
+		N_("Forge with the PCs on your network.") },
+	{ "The PS Vitas on your Wi-Fi can join.\nSTART FORGE takes everyone here.",
+		N_("The PCs on your network can join.\nSTART FORGE takes everyone here.") },
+	{ "You, on this PS Vita",
+		N_("You, on this PC") },
+	{ "This PS Vita",
+		N_("This PC") },
+	{ "A player of this PS Vita",
+		N_("A player of this PC") },
+	{ "MCC files, on this PS Vita alone. Sound effects only for now.",
+		N_("MCC files, on this PC alone. Sound effects only for now.") },
+	{ "Where your co-op is hosted: LOCAL plays on this PS Vita alone; the co-op networks switch\nthe connection, as the settings panel's Connection does.",
+		N_("Where your co-op is hosted: LOCAL plays on this PC alone; the co-op networks switch\nthe connection, as the settings panel's Connection does.") },
+	{ "Where your game is hosted: ONLINE on the Internet, SYSTEM LINK for the PS Vitas on your\nWi-Fi, AD HOC for those near you, OFFLINE on this PS Vita alone.",
+		N_("Where your game is hosted: ONLINE on the Internet, SYSTEM LINK for the PCs on your\nnetwork, OFFLINE on this PC alone.") },
+};
+static int lang_pc;
+
+void lang_use_pc_words(int on)
+{
+	lang_pc = on;
+}
+
+static const char *lang_platform_english(const char *english)
+{
+	size_t k;
+
+	if (!lang_pc || !english)
+		return english;
+	for (k = 0; k < sizeof(lang_pc_words) / sizeof(lang_pc_words[0]); k++)
+	{
+		if (english[0] == lang_pc_words[k].vita[0] && !strcmp(english, lang_pc_words[k].vita))
+			return lang_pc_words[k].pc;
+	}
+	return english;
+}
+#else
+#define lang_platform_english(english) (english)
+#endif
+
 const char *lang_text(const char *english)
 {
 	struct lang_table *table = __atomic_load_n(&current, __ATOMIC_ACQUIRE);
 	const struct lang_entry *entry;
 
+	english = lang_platform_english(english);
 	if (!table || !english || !*english)
 		return english;
 	entry = entry_of(table, english);
