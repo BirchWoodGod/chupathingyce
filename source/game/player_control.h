@@ -194,6 +194,12 @@ boolean player_control_action_test_look_relative_down(
 	void);
 boolean player_control_action_test_move_relative_all_directions(
 	void);
+boolean player_control_action_test_melee(
+	void);
+boolean player_control_action_test_vision_trigger(
+	void);
+void player_control_set_movement_disabled(
+	boolean disabled);
 boolean player_control_action_test_look_relative_all_directions(
 	void);
 

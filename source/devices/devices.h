@@ -30,6 +30,8 @@ enum
 	_machine_one_sided_bit,
 	_machine_never_appears_locked_bit,
 	_machine_opened_by_melee_attack_bit,
+	/* port: Halo 2's device_closes_automatically_set false */
+	_machine_does_not_close_automatically_bit,
 	NUMBER_OF_MACHINE_DATUM_FLAGS,
 };
 

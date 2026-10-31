@@ -621,7 +621,8 @@ boolean machine_update(
 		{
 			machine->machine.door_open_ticks++;
 			if (machine->machine.door_open_ticks > definition->machine.runtime_door_open_ticks &&
-				machine->device.position_group_index != NONE)
+				machine->device.position_group_index != NONE &&
+				!TEST_FLAG(machine->machine.flags, _machine_does_not_close_automatically_bit))
 			{
 				device_group_set_desired_value(machine->device.position_group_index, 0.0f);
 			}

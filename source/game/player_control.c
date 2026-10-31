@@ -316,6 +316,12 @@ static void player_control_modify_desired_angles(
 	short local_player_index,
 	real delta_yaw,
 	real delta_pitch);
+/* port: Halo 2's scripts: player_disable_movement, player_action_test_melee,
+player_action_test_vision_trigger */
+static boolean player_control_port_movement_disabled;
+static boolean player_control_port_melee_tested;
+static boolean player_control_port_vision_tested;
+
 static void player_action_clear(
 	struct input_blob *input);
 static void player_control_action_test_check_reset_input_blob(
@@ -1117,6 +1123,13 @@ static void handle_one_player_input(
 		}
 	}
 
+	/* port: Halo 2's player_disable_movement: the look stick works, nothing else */
+	if (player_control_port_movement_disabled)
+	{
+		input.unit_control_flags = 0;
+		input.throttle.i = input.throttle.j = 0.0f;
+		input.primary_trigger = 0.0f;
+	}
 	player->control_flags = input.unit_control_flags;
 	player->throttle = input.throttle;
 	player->primary_trigger = input.primary_trigger;
@@ -2155,7 +2168,27 @@ void player_control_action_test_reset(
 
 	globals->action_flags = 0;
 	globals->action_test_flags = 0;
+	player_control_port_melee_tested = FALSE;
+	player_control_port_vision_tested = FALSE;
 	return;
+}
+
+boolean player_control_action_test_melee(
+	void)
+{
+	return player_control_port_melee_tested;
+}
+
+boolean player_control_action_test_vision_trigger(
+	void)
+{
+	return player_control_port_vision_tested;
+}
+
+void player_control_set_movement_disabled(
+	boolean disabled)
+{
+	player_control_port_movement_disabled = disabled;
 }
 
 boolean player_control_action_test_accept(
@@ -2296,6 +2329,16 @@ void player_control_action_test_note(
 	if (TEST_FLAG(unit_control_flags, _unit_control_throw_grenade_bit))
 	{
 		globals->action_flags |= FLAG(_player_control_grenade_trigger_bit);
+	}
+	/* port: Halo 2's player_action_test_melee and _vision_trigger (the
+	Arbiter's camouflage is on the flashlight's button, 04a's script) */
+	if (TEST_FLAG(unit_control_flags, _unit_control_use_equipment_bit))
+	{
+		player_control_port_melee_tested = TRUE;
+	}
+	if (TEST_FLAG(unit_control_flags, _unit_control_integrated_light_bit))
+	{
+		player_control_port_vision_tested = TRUE;
 	}
 	if (primary_trigger > 0.f)
 	{
