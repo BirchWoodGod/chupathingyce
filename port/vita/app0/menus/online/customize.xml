@@ -589,6 +589,8 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 	<widget name="online/custom/custom_help" type="text" left="-70" top="296" width="300" height="60" font="online/font_small" color="#FFC4D2E2" text_x="7" string_list="h3/custom_help"/>
 	<widget name="online/custom/na_help" type="text" left="-70" top="296" width="300" height="60" font="online/font_small" color="#FFC4D2E2" text_x="7"/>
 	<widget name="online/custom/status" type="text" left="-70" top="362" width="300" height="34" font="online/font_small" color="#FFF0B070" text_x="7"/>
+	<!-- (the Elite or Halo 2's model chosen: the preview cannot show it, so this says so where it would stand) -->
+	<widget name="online/custom/preview_note" type="text" left="520" top="190" width="210" height="60" align="center" font="online/font_item" color="#FFC4D2E2" text_y="2"/>
 	<widget name="online/custom/preview_name" type="text" left="460" top="453" width="270" height="16" align="right" font="online/font_small" color="#FF9FB6CC"/>
 
 	<!-- COLORS: the hex of the chosen colour in its box, then the grid (RANDOM, then the game's
@@ -791,6 +793,7 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<child widget="online/custom/custom_help"/>
 		<child widget="online/custom/na_help"/>
 		<child widget="online/custom/status"/>
+		<child widget="online/custom/preview_note"/>
 		<child widget="online/custom/preview_name"/>
 		<child widget="online/custom/grid"/>
 		<child widget="online/custom/foot"/>

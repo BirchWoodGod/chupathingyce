@@ -5940,7 +5940,23 @@ static char const *online_custom_spartan_placement(void)
 	return placement && *placement ? placement : ONLINE_CUSTOM_SPARTAN_PLACEMENT;
 }
 
-static void h3_custom_spartan_preview(struct widget_instance *screen, short color)
+static void h3_custom_spartan_hide(void);
+
+/* the preview's Spartan is Halo CE's, from Halo CE's own maps: Halo 2's Elite
+(and Halo 2's model, with the models kept apart) is not in them, so what the
+player chose is not shown - the Spartan is not put in its place. 0: the
+preview shows the model chosen; 1: the Elite; 2: Halo 2's model, its row
+focused (h3_custom_update says why under the preview) */
+static short h3_custom_preview_blocked(short focused)
+{
+	if (!h2_emblem_available())
+		return 0;
+	if (!h3_custom.separate_models)
+		return h3_custom.emblem.model ? 1 : 0;
+	return focused == _h3_custom_h2_model ? (h3_custom.emblem.model ? 1 : 2) : 0;
+}
+
+static void h3_custom_spartan_preview(struct widget_instance *screen, short color, short blocked)
 {
 	char name[64];
 	char const *scene;
@@ -5949,8 +5965,16 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 	struct widget_instance *found;
 
 	/* (the model chosen: its pack, built the first time it is shown) */
-	menu_scene_spartan_model(player_models_pack(h3_custom.model));
-	if (!h3_custom.preview_asked)
+	if (blocked)
+	{
+		if (h3_custom.preview_asked)
+			h3_custom_spartan_hide();
+	}
+	else
+		menu_scene_spartan_model(player_models_pack(h3_custom.model));
+	if (blocked)
+		;
+	else if (!h3_custom.preview_asked)
 	{
 		if (h3_scenes_enabled() && (scene = h3_scene_of(screen, name, sizeof(name), NULL)) != NULL &&
 			menu_scene_spartan_show(scene, getenv("HALO_TEST_PREVIEW_PLACEMENT") ? getenv("HALO_TEST_PREVIEW_PLACEMENT") :
@@ -6160,13 +6184,13 @@ static void h3_custom_update(struct widget_instance *list)
 		found->animation.current_frame_index = h3_swatch_frame(h3_custom_color_of(profile));
 	if ((found = named(screen, "preview_swatch")) != NULL)
 		found->animation.current_frame_index = h3_swatch_frame(h3_custom_color_of(profile));
-	h3_custom_spartan_preview(screen, h3_custom_color_of(profile));
+	h3_custom_spartan_preview(screen, h3_custom_color_of(profile), h3_custom_preview_blocked(focused));
 	player_cosmetics_preview_visor(h3_custom.visor);
 	/* (under the preview: the colour's name, or how the model's pack is
 	coming: built the first time, or why it cannot be) */
 	{
 		struct player_model model;
-		char line[192], why[160];
+		char line[192], why[160], note[192];
 		long progress = 0;
 		short state = menu_scene_spartan_state(&progress, why, sizeof(why));
 
@@ -6189,6 +6213,18 @@ static void h3_custom_update(struct widget_instance *list)
 				platform_log("menus: h3 customize: model %s", why);
 			}
 		}
+		/* (the Elite or Halo 2's model chosen: not shown, and said so in plain words) */
+		note[0] = 0;
+		if (h3_custom_preview_blocked(focused))
+		{
+			/* (Menu style Online: in the preview's own place; the Halo 3 editor's: under its panel) */
+			snprintf(halo_menu_style_online() ? note : line, halo_menu_style_online() ? sizeof(note) : sizeof(line), "%s",
+				h3_custom_preview_blocked(focused) == 1 ? T("The Elite can't be\npreviewed here.\nIt plays in Halo 2.") :
+				T("Halo 2's model can't be\npreviewed here."));
+			if (halo_menu_style_online())
+				line[0] = 0;
+		}
+		text_show(named(screen, "preview_note"), note);
 		text_show(named(screen, "preview_name"), line);
 	}
 	/* (KEYBOARD & MOUSE's help: the strings' after the rows') */

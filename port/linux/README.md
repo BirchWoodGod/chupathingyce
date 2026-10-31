@@ -153,7 +153,9 @@ In play the keyboard and the mouse operate the player's actions
 (`src/key_bindings.c`, `include/halo_key_bindings.h`), each bound to keys,
 mouse buttons or the wheel in `config.toml`'s `[controls.keyboard]` (up to
 four each, names as SDL gives them: `"Left Ctrl"`, `"Mouse Right"`,
-`"Wheel Up"`). The defaults are Halo MCC's PC Halo: CE layout. An action
+`"Wheel Up"`). The defaults are Halo MCC's PC Halo: CE layout, except the grenade: the grenade is
+the left trigger, which fires the left gun when dual wielding, so it is on the right
+mouse button (G too) and zoom is on Z and the middle mouse button (which no longer switches grenades). An action
 that is one of the game's controls presses the controller button that the
 profile's button layout puts that control on, so a button layout never
 moves a key.
@@ -163,13 +165,13 @@ moves a key.
 | `move_forward`, `move_backward`, `strafe_left`, `strafe_right` | W, S, A, D | left stick |
 | (aim) | mouse | (direct aim) |
 | `fire` | left mouse button | right trigger |
-| `zoom` | right mouse button, Z | right stick click |
-| `throw_grenade` | G | left trigger |
+| `zoom` | Z, middle mouse button | right stick click |
+| `throw_grenade` | right mouse button, G | left trigger (the left gun when dual wielding) |
 | `melee` | F, mouse button 4 | B |
 | `action` | E | X (never reloads when there is nothing to act on) |
 | `reload` | R | (reload alone) |
 | `switch_weapon` | Tab, mouse wheel | Y |
-| `switch_grenade` | H, middle mouse button | black |
+| `switch_grenade` | H | black |
 | `flashlight` | Q | white |
 | `jump` | space | A |
 | `crouch` | left ctrl, C | left stick click (also while walking) |
@@ -190,7 +192,8 @@ a key that another action has is swapped with it, and the page says what
 the other action has now. X clears the chosen key, Y (or RESET TO MCC
 DEFAULTS) puts every key back. Each change is written to `config.toml` at
 once. A `config.toml` of an earlier version is migrated: an action at an
-earlier version's default (the fixed layout up to 1.1.1-insider.24) gets
+earlier version's default (the fixed layout up to 1.1.1-insider.24, or
+zoom on the right button, G for the grenade, the middle button switching grenades) gets
 the MCC default; an action you set yourself is kept, and a default gives
 up a key that you bound to another action.
 

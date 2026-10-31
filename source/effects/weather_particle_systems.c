@@ -574,6 +574,10 @@ static void weather_particle_system_update(
 	return;
 }
 
+#ifdef HALO_LINUX
+static long plate_log_counter;
+#endif
+
 static void weather_particle_system_render(
 	short local_player_index)
 {
@@ -604,23 +608,53 @@ static void weather_particle_system_render(
 			real distance = *(real const *)&type_definition->unused[1];
 			real const *speed = (real const *)&type_definition->unused[2];
 			real scale = *(real const *)&type_definition->unused[5];
-			real half = distance*1.6f;
+			real blend_near = *(real const *)&type_definition->unused[6];
+			real blend_far = *(real const *)&type_definition->unused[7];
+			real depth, half;
 			real_vector3d const *forward = &render.frustum.view_to_world.forward;
 			real_vector3d const *left = &render.frustum.view_to_world.left;
 			real_vector3d const *up = &render.frustum.view_to_world.up;
-			real_point3d corners[4];
-			real_point2d coordinates[4];
+			/* (the sheet as a grid of quads: the texture is laid on by the
+			view ray's azimuth and elevation, which a single quad's linear
+			interpolation would bend) */
+#define PLATE_GRID_X 6
+#define PLATE_GRID_Y 4
+			real_point3d grid_points[PLATE_GRID_Y + 1][PLATE_GRID_X + 1];
+			real_point2d grid_coordinates[PLATE_GRID_Y + 1][PLATE_GRID_X + 1];
 			struct build_sprite_data sprite_data;
-			real moved_left = system->time*(speed[0]*left->i + speed[1]*left->j + speed[2]*left->k);
-			real moved_up = system->time*(speed[0]*up->i + speed[1]*up->j + speed[2]*up->k);
-			short corner;
+			real fallen = system->time*speed[2];
+			real forward_azimuth = (real)atan2(forward->j, forward->i);
+			real repeats_around, azimuth_scale;
+			short ix, iy;
 
 			/* (HALO_H2_PLATE_TEST=distance: every plate that near - tests) */
 			if (getenv("HALO_H2_PLATE_TEST"))
 				distance = (real)atof(getenv("HALO_H2_PLATE_TEST"));
-			half = distance*1.6f;
 			if (distance <= 0.0f || !(scale > 0.0f))
 				continue;
+			/* Halo 2's weather_system background plates (the H2EK's field
+			names: plate positions, move speeds, texture scales, plate z
+			near/far, depth blend z near/far, opacities, tints): one sheet across
+			the view at the "depth blend" distance - the plate blends in over the
+			scene between its depth blend z near and far; this engine's depth
+			test at their middle hides it where the scene is nearer (a wall in
+			front of you, not the sky or the far structures) - while each
+			plate's texture is tiled in world units on ITS OWN plane (plate
+			position, between plate z near and far), so the three planes slide
+			at their own rates as the camera moves: Halo 2's weather_plate
+			vertex shader takes the three planes' coordinates per vertex and
+			its pixel shader composites the three textures in one draw. Only
+			the depth test stands in for the blend over the scene's depth.
+			(HALO_H2_PLATE_DEPTH=distance: that depth, tests) */
+			depth = blend_far > blend_near && blend_near > 0.0f ? 0.5f*(blend_near + blend_far) : distance;
+			if (getenv("HALO_H2_PLATE_DEPTH"))
+				depth = (real)atof(getenv("HALO_H2_PLATE_DEPTH"));
+			if (depth <= 0.0f)
+				continue;
+			half = depth*1.6f;
+			/* (HALO_H2_PLATE_HALF=factor: the sheet's half size as a factor of its depth - tests) */
+			if (getenv("HALO_H2_PLATE_HALF"))
+				half = depth*(real)atof(getenv("HALO_H2_PLATE_HALF"));
 			{
 				static int logged;
 				void platform_log(const char *format, ...);
@@ -628,35 +662,111 @@ static void weather_particle_system_render(
 				if (!logged && getenv("HALO_H2_DEBUG"))
 				{
 					logged = 1;
-					platform_log("weather: background plate %d at %.1f, scale %.3f, speed %.1f %.1f %.1f, opacity %.2f",
-						type_index, distance, scale, speed[0], speed[1], speed[2], type_definition->color_lower_bound.alpha);
+					platform_log("weather: background plate %d at %.1f drawn at %.1f (depth blend %.1f..%.1f), scale %.3f, speed %.1f %.1f %.1f, opacity %.2f",
+						type_index, distance, depth, blend_near, blend_far, scale, speed[0], speed[1], speed[2], type_definition->color_lower_bound.alpha);
 				}
 			}
-			for (corner = 0; corner < 4; corner++)
+			/* (the texture about the world, not the view: laid on the plate's
+			own plane by the view ray's azimuth and elevation times the plane's
+			distance - arc lengths in world units, so many repeats a world unit:
+			the texture scale -, less how far it has fallen (its move speed's
+			z, world units a second). A whole turn holds a whole number of
+			repeats so that the seam behind the camera never shows; the stretch
+			that costs is under a repeat in a turn) */
+			repeats_around = (real)floor(6.2831853f*distance*scale + 0.5f);
+			if (repeats_around < 1.0f)
+				repeats_around = 1.0f;
+			azimuth_scale = repeats_around/6.2831853f;
+			for (iy = 0; iy <= PLATE_GRID_Y; iy++)
 			{
-				real a = (corner == 1 || corner == 2) ? 1.0f : -1.0f;
-				real b = corner >= 2 ? 1.0f : -1.0f;
-				real_point3d *p = &corners[corner];
+				for (ix = 0; ix <= PLATE_GRID_X; ix++)
+				{
+					real a = (1.0f - 2.0f*(real)ix/(real)PLATE_GRID_X)*half;
+					real b = (1.0f - 2.0f*(real)iy/(real)PLATE_GRID_Y)*half;
+					real_point3d *p = &grid_points[iy][ix];
+					real_vector3d d;
+					real length, azimuth, elevation;
 
-				p->x = render.camera.position.x + forward->i*distance + left->i*a*half + up->i*b*half;
-				p->y = render.camera.position.y + forward->j*distance + left->j*a*half + up->j*b*half;
-				p->z = render.camera.position.z + forward->k*distance + left->k*a*half + up->k*b*half;
-				/* (about the world: its point along the view's left and up,
-				less how far it has moved) */
-				coordinates[corner].x = ((p->x*left->i + p->y*left->j + p->z*left->k) - moved_left)*scale;
-				coordinates[corner].y = -((p->x*up->i + p->y*up->j + p->z*up->k) - moved_up)*scale;
+					p->x = render.camera.position.x + forward->i*depth + left->i*a + up->i*b;
+					p->y = render.camera.position.y + forward->j*depth + left->j*a + up->j*b;
+					p->z = render.camera.position.z + forward->k*depth + left->k*a + up->k*b;
+					d.i = forward->i*depth + left->i*a + up->i*b;
+					d.j = forward->j*depth + left->j*a + up->j*b;
+					d.k = forward->k*depth + left->k*a + up->k*b;
+					length = (real)sqrt(d.i*d.i + d.j*d.j + d.k*d.k);
+					if (length > 0.0f)
+						d.i/= length, d.j/= length, d.k/= length;
+					azimuth = (real)atan2(d.j, d.i) - forward_azimuth;
+					while (azimuth > 3.1415927f)
+						azimuth-= 6.2831853f;
+					while (azimuth < -3.1415927f)
+						azimuth+= 6.2831853f;
+					azimuth+= forward_azimuth;
+					elevation = (real)asin(PIN(d.k, -1.0f, 1.0f));
+					grid_coordinates[iy][ix].x = -azimuth*azimuth_scale;
+					grid_coordinates[iy][ix].y = -(elevation*distance - fallen)*scale;
+					/* (HALO_H2_PLATE_UV0=1: the texture once over the sheet - tests) */
+					if (getenv("HALO_H2_PLATE_UV0"))
+					{
+						real repeats = (real)atof(getenv("HALO_H2_PLATE_UV0"));
+
+						if (!(repeats > 0.0f))
+							repeats = 1.0f;
+						grid_coordinates[iy][ix].x = repeats*(real)ix/(real)PLATE_GRID_X;
+						grid_coordinates[iy][ix].y = repeats*(real)iy/(real)PLATE_GRID_Y;
+					}
+				}
 			}
 			{
 				/* (as the scripts let the weather fall) */
 				real_argb_color color = type_definition->color_lower_bound;
 
 				color.alpha*= h2_scripts_weather_scale();
+				if (getenv("HALO_H2_PLATE_UV0"))
+					color.alpha = 1.0f;
 				if (!(color.alpha > 0.0f))
 					continue;
-				build_sprites_begin(&sprite_data, 1, type_definition->bitmap.index, &type_definition->shader, 0);
-				build_sprite_quad(&sprite_data, corners, coordinates, &color);
+				build_sprites_begin(&sprite_data, PLATE_GRID_X*PLATE_GRID_Y, type_definition->bitmap.index, &type_definition->shader, 0);
+				for (iy = 0; iy < PLATE_GRID_Y; iy++)
+				{
+					for (ix = 0; ix < PLATE_GRID_X; ix++)
+					{
+						real_point3d corners[4];
+						real_point2d coordinates[4];
+
+						corners[0] = grid_points[iy][ix];
+						corners[1] = grid_points[iy][ix + 1];
+						corners[2] = grid_points[iy + 1][ix + 1];
+						corners[3] = grid_points[iy + 1][ix];
+						coordinates[0] = grid_coordinates[iy][ix];
+						coordinates[1] = grid_coordinates[iy][ix + 1];
+						coordinates[2] = grid_coordinates[iy + 1][ix + 1];
+						coordinates[3] = grid_coordinates[iy + 1][ix];
+						/* (HALO_H2_PLATE_FLIP=1: the other winding - tests) */
+						if (getenv("HALO_H2_PLATE_FLIP"))
+						{
+							real_point3d t = corners[1]; real_point2d tc = coordinates[1];
+
+							corners[1] = corners[3]; coordinates[1] = coordinates[3];
+							corners[3] = t; coordinates[3] = tc;
+						}
+						if (getenv("HALO_H2_DEBUG") && ix == 0 && iy == 0 && (++plate_log_counter % 120) == 0)
+						{
+							void platform_log(const char *format, ...);
+							real_point3d v;
+
+							matrix4x3_transform_point(&render.frustum.world_to_view, &corners[0], &v);
+							platform_log("weather: plate %d corner 0 world %.1f %.1f %.1f view %.1f %.1f %.1f, camera %.1f %.1f %.1f forward %.2f %.2f %.2f",
+								type_index, corners[0].x, corners[0].y, corners[0].z, v.x, v.y, v.z, render.camera.position.x, render.camera.position.y,
+								render.camera.position.z, forward->i, forward->j, forward->k);
+						}
+						build_sprite_quad(&sprite_data, corners, coordinates, &color);
+					}
+				}
 				build_sprites_end(&sprite_data);
 			}
+#undef PLATE_GRID_X
+#undef PLATE_GRID_Y
 			continue;
 		}
 #endif
