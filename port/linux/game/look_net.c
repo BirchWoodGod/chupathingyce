@@ -46,6 +46,7 @@ boolean network_game_is_splitscreen_local(void);
 /* (network_client_manager.c's client states) */
 #define LOOK_NET_CLIENT_STATE_PREGAME 2
 #define LOOK_NET_CLIENT_STATE_INGAME 3
+#define LOOK_NET_CLIENT_STATE_POSTGAME 4
 /* a machine told at most this many of the table's changes a frame */
 #define LOOK_NET_SENDS_A_FRAME 8
 /* a hello said again this often, this many times, until the host answers */
@@ -63,7 +64,8 @@ static struct
 	boolean answered[PLAYER_LOOK_NET_MACHINES];
 	uint32_t sent[PLAYER_LOOK_NET_MACHINES];
 	struct emblem_net_rate rates[PLAYER_LOOK_NET_MACHINES];
-	/* (a joiner's) its host answered; its hellos */
+	/* (a joiner's) its host answered; its hellos; its host's rate */
+	struct player_look_net_host_rate host_rate;
 	boolean host_speaks;
 	short hellos;
 	unsigned long hello_ms;
@@ -86,13 +88,27 @@ static boolean look_net_decode_message(unsigned short *message, short message_si
 		packet_type == expected_type;
 }
 
+/* (the host's session: its lobby, its game, the scores after it. A joiner that
+forgot the table at the scores said hello again to a host that had answered: its
+next game had no looks at all) */
+static boolean look_net_client_state_playing(short state)
+{
+	return state == LOOK_NET_CLIENT_STATE_PREGAME || state == LOOK_NET_CLIENT_STATE_INGAME || state == LOOK_NET_CLIENT_STATE_POSTGAME;
+}
+
 void look_net_client_handle_message(struct network_game_client *client, unsigned short *message, short message_size)
 {
 	struct player_look_net_message decoded;
 	struct player_look look;
 	int machine, controller, present;
+	short state = client ? network_game_client_get_state(client, NULL) : NONE;
 
-	(void)client;
+	/* (only in a game's lobby or the game: a table from before that would
+	stay into the next host's session) */
+	if (!look_net_client_state_playing(state) || !player_look_net_host_rate_take(&look_net.host_rate, (uint32_t)system_milliseconds()))
+	{
+		return;
+	}
 	if (!look_net_decode_message(message, message_size, _message_server_look, LOOK_NET_CLASS_SERVER, &decoded) ||
 		!player_look_net_decode(&decoded, &machine, &controller, &present, &look))
 	{
@@ -244,8 +260,9 @@ static void look_net_host_update(struct network_game *game, int own_machine)
 		{
 			player_look_net_table_clear_machine(&look_net.table, machine);
 			look_net.sent[machine] = 0;
+			/* (its rate stays: a machine with no valid player is not gone,
+			and a new one's tokens come back with time) */
 			look_net.speaks[machine] = look_net.answered[machine] = FALSE;
-			csmemset(&look_net.rates[machine], 0, sizeof(look_net.rates[machine]));
 			continue;
 		}
 		if (machine == own_machine || !look_net.speaks[machine])
@@ -314,14 +331,16 @@ void look_net_update(void)
 	short state = client ? network_game_client_get_state(client, NULL) : NONE;
 	struct network_game *game = NULL;
 	boolean playing = !network_game_is_splitscreen_local() && !network_wire_crossplay() &&
-		(server != NULL || state == LOOK_NET_CLIENT_STATE_PREGAME || state == LOOK_NET_CLIENT_STATE_INGAME);
+		(server != NULL || look_net_client_state_playing(state));
 	int own_machine;
 
 	if (playing)
 		playing = (game = server ? network_game_server_get_game(server) : network_game_client_get_game(client)) != NULL;
 	if (!playing)
 	{
-		if (look_net.in_game)
+		/* (all of it, whatever came before the game: the next host's session
+		starts empty) */
+		if (look_net.in_game || look_net.host_speaks || look_net.table.serial)
 			csmemset(&look_net, 0, sizeof(look_net));
 		return;
 	}

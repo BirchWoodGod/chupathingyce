@@ -89,6 +89,20 @@ int player_look_net_decode(struct player_look_net_message const *message, int *m
 	return 1;
 }
 
+int player_look_net_host_rate_take(struct player_look_net_host_rate *rate, uint32_t now_ms)
+{
+	if (!rate->started || now_ms - rate->window_ms >= 1000)
+	{
+		rate->started = 1;
+		rate->window_ms = now_ms;
+		rate->count = 0;
+	}
+	if (rate->count >= PLAYER_LOOK_NET_HOST_MESSAGES)
+		return 0;
+	rate->count++;
+	return 1;
+}
+
 void player_look_net_table_reset(struct player_look_net_table *table)
 {
 	memset(table, 0, sizeof(*table));

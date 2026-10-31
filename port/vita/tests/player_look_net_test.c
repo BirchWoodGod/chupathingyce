@@ -15,6 +15,26 @@ static int failures;
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
+/* a host's messages at a joiner: a table's worth and more in a second, then none
+until the next */
+static void test_host_rate(void)
+{
+	struct player_look_net_host_rate rate;
+	int index;
+
+	memset(&rate, 0, sizeof(rate));
+	for (index = 0; index < PLAYER_LOOK_NET_HOST_MESSAGES; index++)
+		CHECK(player_look_net_host_rate_take(&rate, 5000u + (uint32_t)index % 900));
+	CHECK(!player_look_net_host_rate_take(&rate, 5900));
+	CHECK(player_look_net_host_rate_take(&rate, 6000));
+	/* (the clock wraps) */
+	memset(&rate, 0, sizeof(rate));
+	CHECK(player_look_net_host_rate_take(&rate, 0xFFFFFFF0u));
+	CHECK(rate.count == 1);
+	CHECK(player_look_net_host_rate_take(&rate, 2000));
+	CHECK(rate.count == 1);
+}
+
 int main(void)
 {
 	struct player_look look, out;
@@ -23,6 +43,7 @@ int main(void)
 	static uint8_t const counts[PLAYER_LOOK_PARTS] = { 10, 5, 5, 8, 4, 4, 2 };
 	int machine, controller, present, i;
 
+	test_host_rate();
 	player_look_default(&look);
 	CHECK(player_look_valid(&look));
 	look.model = PLAYER_LOOK_MODELS;

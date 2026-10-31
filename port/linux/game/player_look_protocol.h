@@ -50,6 +50,7 @@ enum
 	PLAYER_LOOK_SECONDARIES = H2_EMBLEM_COLORS,
 
 	PLAYER_LOOK_NET_VERSION = 1,
+	PLAYER_LOOK_NET_HOST_MESSAGES = 256,
 	PLAYER_LOOK_NET_MACHINES = EMBLEM_NET_MACHINES,
 	PLAYER_LOOK_NET_PLAYERS = EMBLEM_NET_PLAYERS,
 };
@@ -99,6 +100,15 @@ struct player_look_net_table
 	uint32_t serial;
 };
 
+/* a joiner's count of what its host sends: a window of a second, at most
+PLAYER_LOOK_NET_HOST_MESSAGES in it (a table's worth, twice over) */
+struct player_look_net_host_rate
+{
+	uint32_t started;
+	uint32_t window_ms;
+	uint32_t count;
+};
+
 /* the stock Spartan, nothing changed */
 void player_look_default(struct player_look *look);
 /* every field in its range, and no part given for a model without armour
@@ -113,6 +123,9 @@ player out of range, a present flag not 0 or 1, a look player_look_valid
 refuses, a reserved byte set, a removal or hello with anything else in it */
 int player_look_net_decode(struct player_look_net_message const *message, int *machine, int *controller, int *present,
 	struct player_look *look);
+
+/* FALSE: this message of the host's is one too many this second */
+int player_look_net_host_rate_take(struct player_look_net_host_rate *rate, uint32_t now_ms);
 
 void player_look_net_table_reset(struct player_look_net_table *table);
 /* FALSE when it is what the table has: a joiner resending costs no relay */
