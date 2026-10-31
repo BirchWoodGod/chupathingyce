@@ -3581,6 +3581,7 @@ static void h2_menu_lobby_update(void)
 		{
 			h2_menu_sound(_h2_menu_sound_forward);
 			platform_log("h2 lobby: start game (%s)", h2_menu.game_kind == 0 ? "split screen" : "the host");
+			h2_menu.lobby_again = FALSE;
 			network_game_client_request_immediate_start();
 		}
 		else if (h2_menu.lobby_tab == 1 && h2_menu_pressed(_h2_menu_accept, now))
@@ -4218,6 +4219,9 @@ int h2_menu_postgame_draw(void)
 			platform_log("h2 pcr: the question: %s", h2_pcr.choice ? "leave" : "stay");
 			h2_pcr.asking = FALSE;
 			h2_pcr.action = h2_pcr.choice ? 2 : 0;
+			/* (leaving is leaving: Halo 2's main menu, not the lobby again) */
+			if (h2_pcr.choice)
+				h2_menu.lobby_again = TRUE;
 		}
 		else if (h2_menu_pressed(_h2_menu_back, now))
 		{
@@ -4262,7 +4266,10 @@ int h2_menu_postgame_draw(void)
 		{
 			h2_menu_sound(_h2_menu_sound_forward);
 			platform_log("h2 pcr: A: on to the lobby");
-			h2_pcr.action = 1;
+			/* (a split screen game of this menu's: left, and its lobby asked
+			for again by h2_menu_main_menu_update - this engine's own way on
+			from a local game is its multiplayer lobby) */
+			h2_pcr.action = h2_menu.returning && h2_menu.game_kind == 0 ? 2 : 1;
 		}
 		else if (h2_menu_pressed(_h2_menu_back, now))
 		{
