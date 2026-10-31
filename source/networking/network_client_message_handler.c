@@ -206,6 +206,7 @@ symbols in this file:
 #include "network_game_record.h"
 #include "flame_net.h"
 #include "emblem_net.h"
+#include "look_net.h"
 #include "network_wire.h"
 #include "net_fuzz_twin.h"
 
@@ -781,6 +782,23 @@ boolean network_game_client_handle_message(
 						else
 						{
 							network_event("ignoring an emblem message from a system that is not the host");
+						}
+						break;
+
+					/* port: what each player wears (port/linux/game/look_net.c), the
+					host's alone, never on the crossplay wire */
+					case _message_server_look:
+						if (network_wire_crossplay())
+						{
+							network_event("ignoring a look message on the crossplay wire");
+						}
+						else if (network_game_client_address_matches_server(client, source_address))
+						{
+							look_net_client_handle_message(client, message, message_size);
+						}
+						else
+						{
+							network_event("ignoring a look message from a system that is not the host");
 						}
 						break;
 

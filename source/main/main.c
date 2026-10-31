@@ -8821,6 +8821,12 @@ void main_loop(
 			/* (the settings panel's armour and visor colours taken:
 			player_cosmetics.c) */
 			player_cosmetics_update();
+			{
+				void player_looks_update(void);
+
+				/* (what each player wears: player_looks.c) */
+				player_looks_update();
+			}
 			/* (Halo 2 emblems: each player's unit given its own, h2_emblem.c) */
 			h2_emblem_update();
 		}

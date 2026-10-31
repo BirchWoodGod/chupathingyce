@@ -41,6 +41,14 @@ header bounded, its sections in the file and their CRCs, then its tags
 moved with tag_relocate.c's walk (halo_tag_relocate_pack) and checked by
 tag_validate.c's (tag_validate_pack_tags), which must find nothing to
 correct.
+
+A pack is never to be shared between machines: this machine builds its own from
+its own files, and a network game shares what to build (a look, a recipe), never
+the pack. Its CRCs and hashes are copied as easily as they are made: integrity,
+not who made it, and a stamp beside it (scene_packs.c) skips its data's CRC. The
+checks here hold a pack to the tags' shapes; they have not been hardened against
+a hostile file. Should packs ever travel: sign them, drop the stamp, and fuzz this
+loader first.
 */
 
 /* ---------- headers */
@@ -106,6 +114,9 @@ enum
 
 	/* the pack's tags' salts before they are the game's (scene_pack_rebase) */
 	PACK_FIRST_SALT = 0x1000,
+
+	/* (h2_materials.h: H2_MODEL_MATERIAL_EXTENSION_OFFSET) */
+	SHADER_MODEL_EXTENSION = 0x50,
 
 	/* (a backdrop's) a structure bsp's header (cache_files.c's struct
 	cache_file_structure_bsp_header: its root, its vertex buffers, its
@@ -359,6 +370,9 @@ struct build_state
 	unsigned long source_address;
 	/* (a Custom Edition map's: scene_pack_ce.c) */
 	struct scene_pack_ce *custom_edition;
+	/* (a made bitmap's pixels offset fields, in the blob) */
+	unsigned long made_pixels[48];
+	long made_pixels_count;
 	/* (a recipe with "blocks": Forge's building blocks, made from the
 	source's tags as more of them, its tags counting on from source_count:
 	scene_pack_blocks.c) */
@@ -859,6 +873,16 @@ boolean scene_pack_recipe_parse(
 			map->file_size = (unsigned long)size;
 			map->checksum = (unsigned long)strtoul(checksum_text, &end, 16);
 		}
+		/* (Halo 3's model of a look: h3_spartan.h; the look a word, no spaces) */
+		else if (!strcmp(word, "h3spartan") && strlen(rest) < sizeof(recipe->h3_look) && !strpbrk(rest, " \t"))
+		{
+			recipe->h3_spartan = TRUE;
+			memcpy(recipe->h3_look, rest, strlen(rest) + 1);
+		}
+		else if (!strcmp(word, "h2levels") && !*rest)
+		{
+			recipe->h2_levels = TRUE;
+		}
 		else if (!strcmp(word, "blocks") && !*rest)
 		{
 			recipe->blocks = TRUE;
@@ -1078,6 +1102,13 @@ boolean scene_pack_recipe_parse(
 	}
 	/* (the blocks' generator's version: blocks made otherwise are a pack
 	made again) */
+	if (recipe->h3_spartan)
+	{
+		char version[16];
+
+		snprintf(version, sizeof(version), "h3-%d", SCENE_PACK_H3_SPARTAN_VERSION);
+		hash = fnv_bytes(hash, version, strlen(version) + 1);
+	}
 	if (recipe->blocks)
 	{
 		char blocks[16];
@@ -2081,6 +2112,43 @@ static unsigned char *build_resolve(void *context, unsigned long address, unsign
 	return source_at(context, address, size);
 }
 
+/* a model shader's bump map's tag index, in its extension (h2_materials.h:
+Halo 3's Spartan's), a reference no schema knows: NULL if the shader has none */
+static unsigned char *shader_bump_index(unsigned char *extension)
+{
+	if (!extension || read_u32(extension) != 'h2mo' || read_u32(extension + 4) == (unsigned long)NONE)
+		return NULL;
+	return extension + 4;
+}
+
+/* (a loaded pack, its tags moved and checked) every model shader's bump map a
+bitmap of the pack, or none: no tag schema covers the extension past the
+shader's own fields, and the renderer takes its index as a bitmap's
+(rasterizer_set_texture) */
+static boolean shader_bumps_valid(unsigned char *tags)
+{
+	long count, index;
+	unsigned char *instances = scene_pack_instances(tags, &count);
+
+	for (index = 0; index < count; index++)
+	{
+		unsigned char *instance = instances + index * TAG_INSTANCE_SIZE;
+		unsigned long base = read_u32(instance + 20);
+		unsigned char *bump;
+		long bitmap;
+
+		if (read_u32(instance) != 'soso' || !base)
+			continue;
+		bump = shader_bump_index((unsigned char *)base + SHADER_MODEL_EXTENSION);
+		if (!bump)
+			continue;
+		bitmap = (long)(short)read_u32(bump);
+		if (bitmap < 0 || bitmap >= count || read_u32(instances + bitmap * TAG_INSTANCE_SIZE) != BITMAP_GROUP_TAG)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* (the closure) a tag index's tag needed too */
 static void closure_visit(void *context, struct tag_schema_field const *field, unsigned long address)
 {
@@ -2914,6 +2982,19 @@ static void bitmap_fixups(struct build_state *state, struct build_tag const *tag
 			build_fail(state, "the source map has a bitmap the copy missed%s", NULL);
 			return;
 		}
+		/* (a made bitmap's - Halo 3's Spartan -: its pixels the data's first,
+		its offset from their start; made a file offset once the tags are
+		placed) */
+		if (tag->source_base >= SCENE_PACK_BLOCKS_ADDRESS)
+		{
+			if (state->made_pixels_count >= (long)NUMBEROF(state->made_pixels))
+			{
+				build_fail(state, "too many made bitmaps%s", NULL);
+				return;
+			}
+			state->made_pixels[state->made_pixels_count++] = (unsigned long)out + offsetof(struct bitmap_data, pixels_offset);
+			continue;
+		}
 		/* (a Custom Edition map's: the pixels laid out as the Xbox's as they
 		are written, scene_pack_ce.c) */
 		if (state->custom_edition)
@@ -3127,6 +3208,15 @@ static long source_find(struct build_state const *state, struct scene_pack_recip
 
 		if (instance && name && read_u32(instance) == tag->group_tag && names_match(name, tag->path))
 			return index;
+	}
+	/* (a made tag: Halo 3's Spartan's biped) */
+	for (index = 0; state->recipe->h3_spartan && index < scene_pack_blocks_tag_count(state->blocks); index++)
+	{
+		unsigned char *instance = source_instance(state, state->source_count + index);
+		char const *name = source_tag_name(state, state->source_count + index);
+
+		if (instance && name && read_u32(instance) == tag->group_tag && names_match(name, tag->path))
+			return state->source_count + index;
 	}
 	return NONE;
 }
@@ -3456,7 +3546,7 @@ static void build_tags(struct build_state *state, unsigned long file_length)
 		}
 	}
 	/* (the blocks' sceneries next: the pack's objects) */
-	for (index = 0; state->blocks && index < scene_pack_blocks_count() && !state->failed; index++)
+	for (index = 0; state->blocks && recipe->blocks && index < scene_pack_blocks_count() && !state->failed; index++)
 	{
 		if (pack_tag_add(state, state->source_count + scene_pack_blocks_scenery(state->blocks, (short)index)) == NONE)
 			build_fail(state, "a block's scenery cannot be taken%s", NULL);
@@ -3477,6 +3567,14 @@ static void build_tags(struct build_state *state, unsigned long file_length)
 		schema_walk_element(&walk, group->definition, tag->source_base, 0);
 		if (walk.failed)
 			build_fail(state, "the source map has a tag the schema cannot walk%s", NULL);
+		if (tag->group_tag == 'soso')
+		{
+			unsigned char *bump = shader_bump_index(source_at(state, tag->source_base + SHADER_MODEL_EXTENSION, 8));
+
+			if (bump)
+				pack_tag_add(state, source_tag(state, (long)read_u32(bump)));
+			tag = &state->pack_tags[index];
+		}
 	}
 	if (state->failed)
 		return;
@@ -3533,6 +3631,20 @@ static void build_tags(struct build_state *state, unsigned long file_length)
 			bitmap_fixups(state, tag, file_length);
 		else if (tag->group_tag == 'snd!')
 			sound_fixups(state, tag, index);
+		else if (tag->group_tag == 'soso')
+		{
+			unsigned char *bump = shader_bump_index(source_at(state, tag->source_base + SHADER_MODEL_EXTENSION, 8));
+
+			if (bump)
+			{
+				long out = extent_map(state, tag->source_base + SHADER_MODEL_EXTENSION + 4, 4);
+
+				if (out == NONE)
+					build_fail(state, "the source map has a tag field the copy missed%s", NULL);
+				else
+					write_u32(state->blob + out, pack_tag_index(state, read_u32(bump)));
+			}
+		}
 	}
 	if (state->failed)
 		return;
@@ -4227,6 +4339,23 @@ static boolean build_many_once(
 			build_fail(state, "there is no memory to build the pack%s", NULL);
 		else if (!source_table_read(state))
 			build_fail(state, "the map's tag header is damaged%s", NULL);
+		if (!state->failed && state->recipe->h3_spartan)
+		{
+			struct scene_pack_blocks_source source;
+			char why[SCENE_PACK_WHY_SIZE];
+
+			source.tags = state->tags;
+			source.tags_size = state->tags_size;
+			source.address = state->source_address;
+			source.instances = state->instances;
+			source.count = state->source_count;
+			source.map = map;
+			why[0] = 0;
+			state->blocks = scene_pack_blocks_make_h3_spartan(&source, state->recipe->h3_look[0] ? state->recipe->h3_look : getenv("HALO_H3_LOOK"),
+				cancel, why, sizeof(why));
+			if (!state->blocks)
+				build_fail(state, "%s", why);
+		}
 		if (!state->failed && state->recipe->blocks)
 		{
 			struct scene_pack_blocks_source source;
@@ -4293,14 +4422,19 @@ static boolean build_many_once(
 		if (!state->failed)
 		{
 			unsigned char placeholder[SCENE_PACK_HEADER_SIZE];
+			unsigned char const *made_data = NULL;
+			unsigned long made_size = scene_pack_blocks_data(state->blocks, &made_data);
 
 			for (index = 0; index < state->range_fixup_count; index++)
 			{
 				struct build_range_fixup const *fixup = &state->range_fixups[index];
 
 				write_u32(state->blob + fixup->location,
-					SCENE_PACK_FILE_BASE + state->ranges[fixup->range].offset + (unsigned long)fixup->delta);
+					SCENE_PACK_FILE_BASE + made_size + state->ranges[fixup->range].offset + (unsigned long)fixup->delta);
 			}
+			for (index = 0; index < state->made_pixels_count; index++)
+				write_u32(state->blob + state->made_pixels[index],
+					SCENE_PACK_FILE_BASE + read_u32(state->blob + state->made_pixels[index]));
 			job->tags_crc = crc_bytes(0, state->blob, state->blob_size);
 			snprintf(job->temporary, sizeof(job->temporary), "%s.tmp", pack_paths[job_index]);
 			job->file = fopen(job->temporary, "wb");
@@ -4309,6 +4443,14 @@ static boolean build_many_once(
 				!pack_write(job->file, state->blob, state->blob_size))
 			{
 				build_fail(state, "the pack cannot be written%s", NULL);
+			}
+			/* (the made pixels: the data's first bytes) */
+			if (!state->failed && made_size)
+			{
+				if (!pack_write(job->file, made_data, made_size))
+					build_fail(state, "the pack cannot be written%s", NULL);
+				job->data_crc = crc_bytes(job->data_crc, made_data, made_size);
+				job->data_size += made_size;
 			}
 		}
 		/* (its working memory let go before the next one's) */
@@ -4790,6 +4932,11 @@ boolean scene_pack_load_file_checked(
 				corrections);
 		return FALSE;
 	}
+	if (!shader_bumps_valid(destination))
+	{
+		why_set(why, why_size, "a shader's bump map is not one of its bitmaps%s", NULL);
+		return FALSE;
+	}
 	return TRUE;
 }
 
@@ -4926,6 +5073,14 @@ void scene_pack_rebase_again(
 			schema_walk_element(&walk, group->definition, base, 0);
 		if (base && halo_tag_layout_root(group_tag) < HALO_TAG_LAYOUT_UNKNOWN)
 			layout_rebase(&rebase, halo_tag_layout_root(group_tag), (unsigned char *)base, 0);
+		/* (a model shader's bump map) */
+		if (group_tag == 'soso' && base)
+		{
+			unsigned char *bump = shader_bump_index((unsigned char *)base + SHADER_MODEL_EXTENSION);
+
+			if (bump)
+				write_u32(bump, rebased(&rebase, read_u32(bump)));
+		}
 		/* (a bitmap's pixels at the pack's own file offsets) */
 		if (group_tag == BITMAP_GROUP_TAG && base)
 		{

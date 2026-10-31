@@ -224,9 +224,12 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<string text="FRONT ICON"/>
 		<string text="EMBLEM PRIMARY"/>
 		<string text="EMBLEM SECONDARY"/>
-		<string text="HALO 2 MODEL"/>
-		<string text="USE MODEL FOR ALL GAMES"/>
+		<string text="GAME"/>
+		<string text="USE THIS MODEL FOR ALL GAMES"/>
 		<string text="HALO CE MODEL"/>
+		<string text="ARMS"/>
+		<string text="LEGS"/>
+		<string text="BODY"/>
 	</strings>
 	<strings name="online/custom_text">
 		<string text="CUSTOMIZATION"/>
@@ -267,25 +270,69 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<child widget="online/custom/arrow_left"/>
 		<child widget="online/custom/arrow_right"/>
 	</widget>
-	<widget name="online/custom/na_helmet_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FF7E8EA4" text_x="7" text_y="2" string_list="online/custom_labels" string_index="3"/>
-	<widget name="online/custom/na_helmet" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/row_dim">
-		<child widget="online/custom/na_helmet_label"/>
-		<child widget="online/custom/na/value"/>
+	<!-- (a Halo 3 model's armour: menu_functions.c h3_custom_row_shown; the rows of a model without any are hidden) -->
+	<widget name="online/custom/op_helmet_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="3"/>
+	<widget name="online/custom/op_helmet" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_helmet_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
 	</widget>
-	<widget name="online/custom/na_rshoulder_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FF7E8EA4" text_x="7" text_y="2" string_list="online/custom_labels" string_index="4"/>
-	<widget name="online/custom/na_rshoulder" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/row_dim">
-		<child widget="online/custom/na_rshoulder_label"/>
-		<child widget="online/custom/na/value"/>
+	<widget name="online/custom/op_rshoulder_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="4"/>
+	<widget name="online/custom/op_rshoulder" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_rshoulder_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
 	</widget>
-	<widget name="online/custom/na_lshoulder_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FF7E8EA4" text_x="7" text_y="2" string_list="online/custom_labels" string_index="5"/>
-	<widget name="online/custom/na_lshoulder" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/row_dim">
-		<child widget="online/custom/na_lshoulder_label"/>
-		<child widget="online/custom/na/value"/>
+	<widget name="online/custom/op_lshoulder_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="5"/>
+	<widget name="online/custom/op_lshoulder" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_lshoulder_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
 	</widget>
-	<widget name="online/custom/na_chest_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FF7E8EA4" text_x="7" text_y="2" string_list="online/custom_labels" string_index="6"/>
-	<widget name="online/custom/na_chest" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/row_dim">
-		<child widget="online/custom/na_chest_label"/>
-		<child widget="online/custom/na/value"/>
+	<widget name="online/custom/op_chest_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="6"/>
+	<widget name="online/custom/op_chest" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_chest_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
+	</widget>
+	<widget name="online/custom/op_arms_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="28"/>
+	<widget name="online/custom/op_arms" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_arms_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
+	</widget>
+	<widget name="online/custom/op_legs_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="29"/>
+	<widget name="online/custom/op_legs" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_legs_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
+	</widget>
+	<widget name="online/custom/op_body_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="30"/>
+	<widget name="online/custom/op_body" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="online/custom/op_body_label"/>
+		<child widget="online/custom/value"/>
+		<child widget="online/custom/arrow_left"/>
+		<child widget="online/custom/arrow_right"/>
 	</widget>
 	<widget name="online/custom/op_flame_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="7"/>
 	<widget name="online/custom/op_flame" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
@@ -444,8 +491,8 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<child widget="online/custom/pr_label"/>
 		<child widget="online/custom/pr_value"/>
 	</widget>
-	<!-- (where the player has Halo 2: Halo 2's model, while the check mark under it is off, and the
-	check mark, one box in a row: menu_functions.c h3_custom_value, h2_emblem.h) -->
+	<!-- (the Game row, while the check mark is off, and the check mark, one box in a row:
+	menu_functions.c h3_custom_row_shown, player_looks.h) -->
 	<widget name="online/custom/op_model2_label" type="text" left="0" top="0" width="150" height="18" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/custom_labels" string_index="25"/>
 	<widget name="online/custom/op_model2" width="300" height="18" flags="pass_unhandled_to_focused_child" bitmap="online/item">
 		<on event="a right stick_right" run="port h3 custom next"/>
@@ -543,10 +590,13 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<child widget="online/custom/op_model" x="0" y="0"/>
 		<child widget="online/custom/op_model2" x="0" y="0"/>
 		<child widget="online/custom/op_modelall" x="0" y="0"/>
-		<child widget="online/custom/na_helmet" x="0" y="0"/>
-		<child widget="online/custom/na_rshoulder" x="0" y="0"/>
-		<child widget="online/custom/na_lshoulder" x="0" y="0"/>
-		<child widget="online/custom/na_chest" x="0" y="0"/>
+		<child widget="online/custom/op_helmet" x="0" y="0"/>
+		<child widget="online/custom/op_rshoulder" x="0" y="0"/>
+		<child widget="online/custom/op_lshoulder" x="0" y="0"/>
+		<child widget="online/custom/op_chest" x="0" y="0"/>
+		<child widget="online/custom/op_arms" x="0" y="0"/>
+		<child widget="online/custom/op_legs" x="0" y="0"/>
+		<child widget="online/custom/op_body" x="0" y="0"/>
 		<child widget="online/custom/op_flame" x="0" y="0"/>
 		<child widget="online/custom/op_color" x="0" y="0"/>
 		<child widget="online/custom/na_secondary" x="0" y="0"/>
