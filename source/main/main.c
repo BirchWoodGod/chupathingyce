@@ -8022,6 +8022,27 @@ static void main_test_autoplay(
 				}
 				continue;
 			}
+			/* (the players near a cutscene flag - 01a's zapper -: stood a
+			little short of it (the flag's position is at 0x24 of this
+			engine's 0x5C flag, as h2_scripts.c reads it)) */
+			if (kinds[n] == 4)
+			{
+				if (names[n] + 512 < (short)sizeof(object_tries) && object_tries[names[n] + 512]++ < 12 &&
+					local_player_get_player_index(0) != NONE &&
+					player_get(local_player_get_player_index(0))->unit_index != NONE)
+				{
+					real_point3d at;
+
+					memcpy(&at, (unsigned char const *)scenario->cutscene_flags.address + 0x5C * names[n] + 0x24, sizeof(at));
+					at.x += MAX(0.5f, MIN(values[n] * 0.5f, 2.f));
+					at.z += 0.2f;
+					main_test_move_player_unit(player_get(local_player_get_player_index(0))->unit_index, &at);
+					platform_log("autoplay: %s waits for the players within %.1f of cutscene flag %d: stood there",
+						object_scripts[n], (double)values[n], (int)names[n]);
+					return;
+				}
+				continue;
+			}
 			object_index = object_index_from_name_index(names[n]);
 			object = object_index != NONE ? object_try_and_get(object_index) : NULL;
 			object_name = TAG_BLOCK_GET_ELEMENT(&scenario->object_names, names[n], struct scenario_object_name)->name;
