@@ -1727,9 +1727,10 @@ for case in $cases; do
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ] || [ ! -r "$h3_shared" ]; then
 			echo "--- h3spartan"; echo "SKIP: no HALO_TEST_PROFILE, or no MCC Halo 3 maps"; continue
 		fi
-		spartan_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:3000"
+		spartan_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:6000"
 		spartan_pad="$spartan_pad down:150:600 down:150:600 down:150:600 right:150:500 wait:150:7000 b wait:150:3000 b wait:150:3000"
-		profile_from=$HALO_TEST_PROFILE run h3spartan "$menus_data" 45 "$spartan_pad" HALO_MENU_STYLE=halo3 HALO_H3_MODELS=1
+		profile_from=$HALO_TEST_PROFILE run h3spartan "$menus_data" 50 "$spartan_pad" HALO_MENU_STYLE=halo3 HALO_H3_MODELS=1 \
+			"HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
 		log=$out/h3spartan/run.log
 		grep -aq "menus: h3 customize: model HALO 3 SPARTAN" "$log" || fail h3spartan "MODEL did not step to Halo 3's Spartan"
 		grep -aq "scene packs: h3_spartan: built from" "$log" || fail h3spartan "its pack was not built"
@@ -1739,7 +1740,7 @@ for case in $cases; do
 		grep -q "^869079979327 h3_spartan 0 00000000$" "$out/h3spartan/save/t/player_models.txt" ||
 			fail h3spartan "t:\\player_models.txt does not hold the choice"
 		profile_from=$HALO_TEST_PROFILE run h3spartan_off "$menus_data" 22 "$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:3000 b wait:150:2000 b wait:150:2000" \
-			HALO_MENU_STYLE=halo3 HALO_H3_MODELS=0
+			HALO_MENU_STYLE=halo3 HALO_H3_MODELS=0 "HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
 		grep -aq "h3 spartan: offered" "$out/h3spartan_off/run.log" && fail h3spartan "HALO_H3_MODELS=0 still offers it"
 		echo "--- h3spartan"
 		;;
