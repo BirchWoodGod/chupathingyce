@@ -29,7 +29,7 @@ enum
 {
 	H2_MENU_FILE_SIGNATURE = 0x6E6D3268,   /* 'h2mn' */
 	H2_MENU_ART_SIGNATURE = 0x72613268,    /* 'h2ar' */
-	H2_MENU_FILE_VERSION = 14,
+	H2_MENU_FILE_VERSION = 15,
 	H2_MENU_MAXIMUM_BITMAPS = 512,
 	H2_MENU_MAXIMUM_TEXTS = 96,
 	H2_MENU_MAXIMUM_ITEMS = 32,
@@ -87,6 +87,20 @@ enum
 	/* (the attract screen before the main menu: Halo 2 Vista's "PRESS ANY
 	KEY TO CONTINUE", start_screen) */
 	H2_MENU_SCREEN_START,
+	/* (the settings' choice lists this menu reached in round 3 of the
+	120menu lane: the controller's vibration, thumbstick and button
+	layouts and its restore defaults, the video options' brightness, HUD
+	size and restore defaults, the audio options' restore defaults, and
+	the ABOUT dialog) */
+	H2_MENU_SCREEN_VIBRATION,
+	H2_MENU_SCREEN_THUMBSTICKS,
+	H2_MENU_SCREEN_BUTTONS,
+	H2_MENU_SCREEN_RESTORE_CONTROLLER,
+	H2_MENU_SCREEN_BRIGHTNESS,
+	H2_MENU_SCREEN_HUD_SIZE,
+	H2_MENU_SCREEN_RESTORE_VIDEO,
+	H2_MENU_SCREEN_RESTORE_AUDIO,
+	H2_MENU_SCREEN_ABOUT,
 	H2_MENU_SCREENS,
 	/* (the owner of the game shell's background - its frame and its
 	scrolling bands -, drawn under every screen but the main menu) */

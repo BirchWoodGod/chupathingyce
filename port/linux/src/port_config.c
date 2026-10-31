@@ -1948,6 +1948,15 @@ int config_write_boolean(const char *name, int value)
 	return config_write_value(name, _config_boolean, value ? "true" : "false", value ? "true" : "false");
 }
 
+/* an integer setting, likewise (Halo 2's menu: display.brightness) */
+int config_write_integer(const char *name, long value)
+{
+	char text[32];
+
+	snprintf(text, sizeof(text), "%ld", value);
+	return config_write_value(name, _config_integer, text, text);
+}
+
 /* a string setting, likewise: written as a TOML basic string, its quotes
 and backslashes escaped and anything below a space left out */
 int config_write_string(const char *name, const char *value)

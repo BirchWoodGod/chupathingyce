@@ -672,6 +672,17 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 
 			/* (none: left out - but the campaign pause's, its objectives'
 			place, kept empty) */
+			/* (the map select's variant tab - its text has no string id,
+			Halo 2's code fills it -: the list's "default map" header, the
+			tab's word for the game's own variant, the one this menu starts) */
+			if (!string_id && owner == H2_MENU_SCREEN_MAP_SELECT)
+			{
+				if (!h2m_words(cache, first, strings, 0, "mp_base_map_select_default_map_header", text->words, sizeof(text->words)))
+					continue;
+				text->font = h2m_font(build, menu, fonts, text->custom_font);
+				menu->text_count++;
+				continue;
+			}
 			if (!string_id && owner != H2_MENU_SCREEN_SP_PAUSE && owner != H2_MENU_SCREEN_KEYBOARD && owner != H2_MENU_SCREEN_ERROR)
 				continue;
 			name[0] = 0;
@@ -692,6 +703,12 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 				continue;
 		}
 		text->font = h2m_font(build, menu, fonts, text->custom_font);
+		if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 2)
+		{
+			platform_log("h2 menu: owner %d text %ld: flags %lx font %d/%d bounds %d %d %d %d animation %d %s\"%s\"", owner, k, text->flags,
+				text->custom_font, text->font, text->bounds[0], text->bounds[1], text->bounds[2], text->bounds[3], text->animation,
+				text->description ? "(description) " : "", text->words);
+		}
 		menu->text_count++;
 	}
 }
@@ -997,6 +1014,36 @@ static struct
 	{ H2_MENU_SCREEN_GAME_SELECT, "ctf", "mp_game_select_ctf_description" },
 	{ H2_MENU_SCREEN_GAME_SELECT, "assault", "mp_game_select_assault_description" },
 	{ H2_MENU_SCREEN_GAME_SELECT, "territories", "mp_game_select_territories_description" },
+	{ H2_MENU_SCREEN_VIBRATION, "on", NULL },
+	{ H2_MENU_SCREEN_VIBRATION, "off", NULL },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "default", "default_description" },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "southpaw", "southpaw_description" },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "legacy", "legacy_description" },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "legacy_southpaw", "legacy_southpaw_description" },
+	{ H2_MENU_SCREEN_BUTTONS, "default", "standard_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "south_paw", "southpaw_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "jumpy", "jumpy_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "boxer", "boxer_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "green_thumb", "greenthumb_help" },
+	{ H2_MENU_SCREEN_RESTORE_CONTROLLER, "use_default_controller_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_CONTROLLER, "use_current_controller_settings", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_1", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_2", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_3", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_4", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_5", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_6", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_7", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_8", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_9", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_10", NULL },
+	{ H2_MENU_SCREEN_HUD_SIZE, "resize_hud_large", NULL },
+	{ H2_MENU_SCREEN_HUD_SIZE, "resize_hud_medium", NULL },
+	{ H2_MENU_SCREEN_HUD_SIZE, "resize_hud_small", NULL },
+	{ H2_MENU_SCREEN_RESTORE_VIDEO, "use_default_video_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_VIDEO, "use_current_video_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_AUDIO, "use_default_audio_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_AUDIO, "use_current_audio_settings", NULL },
 };
 
 /* the screens' widget tags */
@@ -1026,6 +1073,15 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\misc\\error_dialog_ok",
 	"ui\\screens\\game_shell\\live_game_browser\\live_game_browser",
 	"ui\\screens\\game_shell\\start_screen\\start_screen",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\vibration",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\thumbstick_settings",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\button_settings",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\restore_default_controller_settings",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\brightness_level",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\resize_hud",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\restore_video_defaults",
+	"ui\\screens\\game_shell\\settings_screen\\audio_settings\\restore_audio_defaults",
+	"ui\\screens\\game_shell\\settings_screen\\about\\about_dialog",
 };
 
 /* the campaign's levels the maps folder has (the player's own maps, as MCC
@@ -1334,6 +1390,23 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 		return FALSE;
 	}
 	h2m_string_list(cache, h2_cache_reference(cache, t.address + H2M_WGIT_STRINGS), &first, &strings);
+	/* (HALO_H2_DEBUG=2: the screen's string list, id by id - what its items
+	may be named, for the item table above) */
+	if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 2)
+	{
+		for (k = 0; k < strings; k++)
+		{
+			unsigned long found = 0;
+			char words[H2_MENU_DESCRIPTION], name[96];
+
+			name[0] = 0;
+			if (h2_cache_localized_string(cache, 0, first + k, &found, words, sizeof(words)) &&
+				h2_cache_string(cache, found, name, sizeof(name)))
+			{
+				platform_log("h2 menu: %s: string %ld %s = \"%s\"", h2m_screen_names[index], k, name, words);
+			}
+		}
+	}
 	if ((p = h2_cache_at(cache, t.address + H2M_WGIT_TEXT_COLOR, 16)) != NULL)
 	{
 		for (k = 0; k < 4; k++)
@@ -1598,6 +1671,8 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_ERROR);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_BROWSER);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_START);
+	for (k = H2_MENU_SCREEN_VIBRATION; k <= H2_MENU_SCREEN_ABOUT; k++)
+		h2m_screen(build, menu, have_fonts ? fonts : NULL, (short)k);
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
 	{

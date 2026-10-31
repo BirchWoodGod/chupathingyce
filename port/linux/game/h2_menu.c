@@ -53,6 +53,7 @@ skin's words' height below the one before.
 #include "scenario/scenario_definitions.h"
 #include "interface/player_ui.h"
 #include "saved games/player_profile.h"
+#include "../../vita/include/vita_version.h"
 #include "rasterizer/rasterizer_cinematics.h"
 #include "networking/network_game_globals.h"
 #include "saved games/game_state.h"
@@ -156,6 +157,7 @@ static struct
 static struct
 {
 	char code[16];              /* the letters and digits typed (no dash), at most 8 */
+	boolean naming;             /* (Rename Player: a profile name typed instead, at most 11) */
 	char hint[96];              /* (our words under it: what to type, why DONE did not join) */
 	char error[256];            /* the error dialog's words */
 	boolean looking_up;         /* (a code joined from here: its lookup watched at this engine's menus) */
@@ -183,7 +185,7 @@ in the bottom one, H2_MENU_BAR_INSET from the screen's sides */
 /* (the game shell's screens: over its background, their header and
 button key in its bars - not the main menu, not a level's pause) */
 #define H2_MENU_SHELL_SCREEN(index) (((index) != H2_MENU_SCREEN_MAIN && (index) < H2_MENU_SCREEN_MP_PAUSE) || \
-	(index) == H2_MENU_SCREEN_SUBTITLES)
+	(index) == H2_MENU_SCREEN_SUBTITLES || ((index) >= H2_MENU_SCREEN_VIBRATION && (index) <= H2_MENU_SCREEN_ABOUT))
 #define H2_MENU_TOP_BAR_Y 426.0f
 #define H2_MENU_BOTTOM_BAR_Y (-405.0f)
 #define H2_MENU_BAR_INSET 150.0f
@@ -907,6 +909,11 @@ static char const *h2_menu_item_value(short screen, char const *id)
 		{ H2_MENU_SCREEN_AUDIO, "volume", H2_MENU_SCREEN_VOLUME },
 		{ H2_MENU_SCREEN_PLAYER, "subtitles_settings", H2_MENU_SCREEN_SUBTITLES },
 		{ H2_MENU_SCREEN_AUDIO, "subtitles_settings", H2_MENU_SCREEN_SUBTITLES },
+		{ H2_MENU_SCREEN_CONTROLLER, "vibration", H2_MENU_SCREEN_VIBRATION },
+		{ H2_MENU_SCREEN_CONTROLLER, "thumbstick_settings", H2_MENU_SCREEN_THUMBSTICKS },
+		{ H2_MENU_SCREEN_CONTROLLER, "button_settings", H2_MENU_SCREEN_BUTTONS },
+		{ H2_MENU_SCREEN_VIDEO, "brightness_level", H2_MENU_SCREEN_BRIGHTNESS },
+		{ H2_MENU_SCREEN_VIDEO, "resize_hud", H2_MENU_SCREEN_HUD_SIZE },
 	};
 	long k;
 
@@ -921,6 +928,44 @@ static char const *h2_menu_item_value(short screen, char const *id)
 		}
 	}
 	return NULL;
+}
+
+/* the rows this engine has nothing behind - Halo 2 Vista's variant and
+playlist editors, its network adapter, keyboard and appearance screens, the
+video options this engine sets elsewhere or not at all, Xbox Live's profile
+and clan, the Assault game -: drawn greyed, as Halo 2 greys an item it
+cannot offer, and A says so */
+static boolean h2_menu_item_unavailable(short screen, char const *id)
+{
+	static struct
+	{
+		short screen;
+		char const *id;
+	} const unavailable[] =
+	{
+		{ H2_MENU_SCREEN_SETTINGS, "settings_variant" },
+		{ H2_MENU_SCREEN_SETTINGS, "settings_playlist" },
+		{ H2_MENU_SCREEN_SETTINGS, "settings_network" },
+		{ H2_MENU_SCREEN_PLAYER, "keyboard_menu_settings" },
+		{ H2_MENU_SCREEN_PLAYER, "appearance_settings" },
+		{ H2_MENU_SCREEN_VIDEO, "resolution" },
+		{ H2_MENU_SCREEN_VIDEO, "aspect_ratio" },
+		{ H2_MENU_SCREEN_VIDEO, "gamma_setting" },
+		{ H2_MENU_SCREEN_VIDEO, "anti_aliasing" },
+		{ H2_MENU_SCREEN_VIDEO, "level_of_detail" },
+		{ H2_MENU_SCREEN_AUDIO, "speaker_config" },
+		{ H2_MENU_SCREEN_LIVE, "view_live_profile" },
+		{ H2_MENU_SCREEN_LIVE, "clan" },
+		{ H2_MENU_SCREEN_GAME_SELECT, "assault" },
+	};
+	long k;
+
+	for (k = 0; k < (long)NUMBEROF(unavailable); k++)
+	{
+		if (unavailable[k].screen == screen && !strcmp(unavailable[k].id, id))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* a screen: its bitmaps, its texts (a description slot the focused item's
@@ -1339,6 +1384,8 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 			shown.color[0] = 1.0f;
 			if (index == H2_MENU_SCREEN_ERROR)
 				snprintf(text, sizeof(text), "%s", h2_menu_keyboard.error);
+			else if (first && h2_menu_keyboard.naming)
+				snprintf(text, sizeof(text), "%s_", h2_menu_keyboard.code);
 			else if (first)
 			{
 				long n = 0, c;
@@ -1365,6 +1412,23 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 			if (h2_script_text_objectives_list(objectives, sizeof(objectives)) > 0)
 				h2_menu_draw_text(frame, t, objectives, 0.0f, 0.0f, 1.0f);
 		}
+		else if (index == H2_MENU_SCREEN_ABOUT && strstr(t->words, "%s"))
+		{
+			/* (ABOUT's "Product ID: %s": this build's version in its place) */
+			char text[256];
+			char const *at = strstr(t->words, "%s");
+
+			snprintf(text, sizeof(text), "%.*s%s%s", (int)(at - t->words), t->words, HALO_VITA_VERSION_SHOWN, at + 2);
+			h2_menu_draw_text(frame, t, text, 0.0f, 0.0f, 1.0f);
+		}
+		else if (index == H2_MENU_SCREEN_ABOUT)
+		{
+			/* (ABOUT's lines: their alpha Halo 2's code sets, 1 here) */
+			struct h2_menu_file_text shown = *t;
+
+			shown.color[0] = 1.0f;
+			h2_menu_draw_text(frame, &shown, t->words, 0.0f, 0.0f, 1.0f);
+		}
 		else
 			h2_menu_draw_text(frame, t, t->words, 0.0f, 0.0f, 1.0f);
 		h2_menu_fade = kept;
@@ -1372,9 +1436,22 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 	/* (its header: the list's skin's font, above the list) */
 	if (screen->header[0] && skin && !h2_menu_motion_out)
 	{
+		unsigned char header_owner = skin_owner;
+
+		/* (a skin with no text - ABOUT's, a list Halo 2's code fills -:
+		the first skin that has one, its font the header's) */
+		for (k = 0; k < f->text_count && f->texts[k].owner != header_owner; k++)
+			;
+		if (k >= f->text_count)
+		{
+			for (k = 0; k < f->text_count && !(f->texts[k].owner & H2_MENU_OWNER_SKIN); k++)
+				;
+			if (k < f->text_count)
+				header_owner = f->texts[k].owner;
+		}
 		for (k = 0; k < f->text_count; k++)
 		{
-			if (f->texts[k].owner == skin_owner)
+			if (f->texts[k].owner == header_owner)
 			{
 				struct h2_menu_file_text header = f->texts[k];
 				struct h2_menu_frame const *header_frame = H2_MENU_SHELL_SCREEN(index) ? bars : frame;
@@ -1417,7 +1494,22 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 						}
 					}
 				}
-				h2_menu_draw_text(header_frame, &header, screen->header, 0.0f, 0.0f, 1.0f);
+				/* (EDIT PLAYER: the profile's name after it, as Halo 2 shows it) */
+				if (index == H2_MENU_SCREEN_PLAYER)
+				{
+					struct player_profile profile;
+					char named[H2_MENU_WORDS + MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
+					long c, n;
+
+					player_ui_get_active_player_profile(0, &profile);
+					n = snprintf(named, sizeof(named), "%s", screen->header);
+					for (c = 0; c < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH && profile.player_name[c] && n < (long)sizeof(named) - 1; c++)
+						named[n++] = profile.player_name[c] < 0x80 ? (char)profile.player_name[c] : '?';
+					named[n] = 0;
+					h2_menu_draw_text(header_frame, &header, named, 0.0f, 0.0f, 1.0f);
+				}
+				else
+					h2_menu_draw_text(header_frame, &header, screen->header, 0.0f, 0.0f, 1.0f);
 				break;
 			}
 		}
@@ -1476,6 +1568,10 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 		boolean focused = item == focus;
 		real alpha = h2_menu_item_alpha(skin, focused, now);
 		struct h2_menu_frame const *frame = &list_frame;
+
+		/* (a row with nothing behind it: greyed) */
+		if (h2_menu_item_unavailable(index, screen->item_ids[item]))
+			alpha *= 0.4f;
 
 		h2_menu_fade = list_fade;
 		real x = (real)screen->list_x, y = (real)screen->list_y - (real)i * height;
@@ -1748,6 +1844,38 @@ static long h2_menu_current_choice(short screen)
 		}
 		case H2_MENU_SCREEN_DIFFICULTY:
 			return h2_menu.difficulty;
+		case H2_MENU_SCREEN_VIBRATION:
+		case H2_MENU_SCREEN_THUMBSTICKS:
+		case H2_MENU_SCREEN_BUTTONS:
+		{
+			struct player_profile profile;
+
+			player_ui_get_active_player_profile(0, &profile);
+			if (screen == H2_MENU_SCREEN_VIBRATION)
+				return profile.controller_settings.vibration_disabled ? 1 : 0;
+			if (screen == H2_MENU_SCREEN_THUMBSTICKS)
+				return MIN(3, profile.controller_settings.joystick_preset);
+			return MIN(4, profile.controller_settings.button_preset);
+		}
+		case H2_MENU_SCREEN_BRIGHTNESS:
+		{
+			/* (Halo 2's 1 to 10; this engine's 0 to 10, 5 the picture as drawn) */
+			long value = config_integer("display.brightness");
+
+			return value < 1 ? 0 : value > 10 ? 9 : value - 1;
+		}
+		case H2_MENU_SCREEN_HUD_SIZE:
+		{
+			/* (Large, Medium, Small: 1.2, 1 - Halo 2's own -, 0.8) */
+			real scale = (real)config_real("display.hud_scale");
+
+			return scale > 1.1f ? 0 : scale < 0.9f ? 2 : 1;
+		}
+		/* (the restore dialogs: Use current settings first, the safe one) */
+		case H2_MENU_SCREEN_RESTORE_CONTROLLER:
+		case H2_MENU_SCREEN_RESTORE_VIDEO:
+		case H2_MENU_SCREEN_RESTORE_AUDIO:
+			return 1;
 	}
 	return 0;
 }
@@ -1766,6 +1894,15 @@ static void h2_menu_set(char const *name, char const *value)
 /* the first player's profile's controller settings changed and saved, as
 this engine's controller settings screen saves them: the active profile
 (or the first there is, made active) */
+static void h2_menu_profile_set(short look_sensitivity, short invert_look);
+
+/* (the same, for the rest of the controller settings: -1 unchanged) */
+static struct
+{
+	short vibration_disabled, joystick_preset, button_preset;
+	boolean name;               /* (the profile's name: h2_menu_keyboard.code) */
+} h2_menu_profile_more = { -1, -1, -1 };
+
 static void h2_menu_profile_set(short look_sensitivity, short invert_look)
 {
 	long index = player_ui_get_active_player_profile_index(0);
@@ -1789,12 +1926,29 @@ static void h2_menu_profile_set(short look_sensitivity, short invert_look)
 		profile.controller_settings.look_sensitivity = (byte)look_sensitivity;
 	if (invert_look >= 0)
 		profile.controller_settings.invert_look = invert_look != 0;
+	if (h2_menu_profile_more.vibration_disabled >= 0)
+		profile.controller_settings.vibration_disabled = h2_menu_profile_more.vibration_disabled != 0;
+	if (h2_menu_profile_more.joystick_preset >= 0)
+		profile.controller_settings.joystick_preset = (byte)h2_menu_profile_more.joystick_preset;
+	if (h2_menu_profile_more.button_preset >= 0)
+		profile.controller_settings.button_preset = (byte)h2_menu_profile_more.button_preset;
+	if (h2_menu_profile_more.name)
+	{
+		long c;
+
+		for (c = 0; c < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH - 1 && h2_menu_keyboard.code[c]; c++)
+			profile.player_name[c] = (wchar_t)(unsigned char)h2_menu_keyboard.code[c];
+		profile.player_name[c] = 0;
+	}
+	h2_menu_profile_more.vibration_disabled = h2_menu_profile_more.joystick_preset = h2_menu_profile_more.button_preset = -1;
+	h2_menu_profile_more.name = FALSE;
 	if (index != NONE)
 		player_profile_save(index, &profile);
 	player_ui_set_active_player_profile(0, index, &profile);
-	platform_log("h2 menu: profile %ld: look sensitivity %d, invert look %d (%s)", index,
+	platform_log("h2 menu: profile %ld: look sensitivity %d, invert look %d, vibration %s, thumbsticks %d, buttons %d (%s)", index,
 		profile.controller_settings.look_sensitivity, profile.controller_settings.invert_look,
-		index != NONE ? "saved" : "no profile saved: this run");
+		profile.controller_settings.vibration_disabled ? "off" : "on", profile.controller_settings.joystick_preset,
+		profile.controller_settings.button_preset, index != NONE ? "saved" : "no profile saved: this run");
 }
 
 /* a screen opened over the one open */
@@ -1802,7 +1956,7 @@ static void h2_menu_open(short screen)
 {
 	if (h2_menu.depth < H2_MENU_STACK && (h2_menu.file->screens[screen].item_count > 0 ||
 		(screen == H2_MENU_SCREEN_KEYBOARD && h2_menu.file->key_count > 0) || screen == H2_MENU_SCREEN_ERROR ||
-		screen == H2_MENU_SCREEN_BROWSER))
+		screen == H2_MENU_SCREEN_BROWSER || (screen == H2_MENU_SCREEN_ABOUT && h2_menu.file->screens[screen].name[0])))
 	{
 		long current = h2_menu_current_choice(screen);
 
@@ -1854,6 +2008,15 @@ static struct
 	{ H2_MENU_SCREEN_PLAYER, "subtitles_settings", H2_MENU_SCREEN_SUBTITLES },
 	{ H2_MENU_SCREEN_AUDIO, "subtitles_settings", H2_MENU_SCREEN_SUBTITLES },
 	{ H2_MENU_SCREEN_LIVE, "custom_game", H2_MENU_SCREEN_GAME_SELECT },
+	{ H2_MENU_SCREEN_CONTROLLER, "vibration", H2_MENU_SCREEN_VIBRATION },
+	{ H2_MENU_SCREEN_CONTROLLER, "thumbstick_settings", H2_MENU_SCREEN_THUMBSTICKS },
+	{ H2_MENU_SCREEN_CONTROLLER, "button_settings", H2_MENU_SCREEN_BUTTONS },
+	{ H2_MENU_SCREEN_CONTROLLER, "restore_controller_defaults", H2_MENU_SCREEN_RESTORE_CONTROLLER },
+	{ H2_MENU_SCREEN_VIDEO, "brightness_level", H2_MENU_SCREEN_BRIGHTNESS },
+	{ H2_MENU_SCREEN_VIDEO, "resize_hud", H2_MENU_SCREEN_HUD_SIZE },
+	{ H2_MENU_SCREEN_VIDEO, "restore_video_defaults", H2_MENU_SCREEN_RESTORE_VIDEO },
+	{ H2_MENU_SCREEN_AUDIO, "restore_audio_defaults", H2_MENU_SCREEN_RESTORE_AUDIO },
+	{ H2_MENU_SCREEN_SETTINGS, "settings_about", H2_MENU_SCREEN_ABOUT },
 };
 
 /* Halo 2's game types as this engine's variants (game_engine_get_variant_by_name,
@@ -1988,6 +2151,7 @@ static void h2_menu_pause_choose(short screen, char const *id)
 
 static void h2_menu_browser_open(void);
 static void h2_menu_browser_choose(long item);
+static void h2_menu_keyboard_open(void);
 
 static void h2_menu_choose(short screen, long item)
 {
@@ -1997,6 +2161,27 @@ static void h2_menu_choose(short screen, long item)
 	long k;
 
 	platform_log("h2 menu: %s chosen (\"%s\")", id, s->items[item]);
+	if (h2_menu_item_unavailable(screen, id))
+	{
+		platform_log("h2 menu: %s is not available here (greyed)", id);
+		h2_menu_sound(_h2_menu_sound_error);
+		return;
+	}
+	/* (QUIT: Halo 2 left - for the game hub, Project Ark's, as its main
+	menu's B does) */
+	if (screen == H2_MENU_SCREEN_MAIN && !strcmp(id, "quit"))
+	{
+		h2_menu_leave_for_hub("quit");
+		return;
+	}
+	/* (Rename Player: the profile's name typed on the virtual keyboard) */
+	if (screen == H2_MENU_SCREEN_PLAYER && !strcmp(id, "rename_profile"))
+	{
+		h2_menu_keyboard_open();
+		h2_menu_keyboard.naming = TRUE;
+		snprintf(h2_menu_keyboard.hint, sizeof(h2_menu_keyboard.hint), "%s", "Type your name, then DONE");
+		return;
+	}
 	for (k = 0; k < (long)NUMBEROF(h2_menu_opens); k++)
 	{
 		if (h2_menu_opens[k].screen == screen && !strcmp(h2_menu_opens[k].id, id))
@@ -2100,6 +2285,72 @@ static void h2_menu_choose(short screen, long item)
 		case H2_MENU_SCREEN_VOLUME:
 			snprintf(value, sizeof(value), "%.1f", item / 10.0);
 			h2_menu_set("audio.volume", value);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_VIBRATION:
+			h2_menu_profile_more.vibration_disabled = (short)(item == 1);
+			h2_menu_profile_set(0, -1);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_THUMBSTICKS:
+			/* (Halo 2's Default, Southpaw, Legacy, Legacy Southpaw: this
+			engine's joystick presets, in that order) */
+			h2_menu_profile_more.joystick_preset = (short)MIN(3, item);
+			h2_menu_profile_set(0, -1);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_BUTTONS:
+			/* (Default, Southpaw, Jumpy, Boxer, Green Thumb: this engine's
+			button presets - standard, swap triggers, swap A and left
+			trigger, swap B and left trigger, swap B and right thumb) */
+			h2_menu_profile_more.button_preset = (short)MIN(4, item);
+			h2_menu_profile_set(0, -1);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_RESTORE_CONTROLLER:
+			if (item == 0)
+			{
+				h2_menu_profile_more.vibration_disabled = 0;
+				h2_menu_profile_more.joystick_preset = 0;
+				h2_menu_profile_more.button_preset = 0;
+				h2_menu_profile_set(3, 0);
+				h2_menu_set("input.mouse_sensitivity", "1.0");
+				platform_log("h2 menu: input.invert_mouse = false (%s)",
+					config_write_boolean("input.invert_mouse", 0) ? "written" : "not written");
+				__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+			}
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_BRIGHTNESS:
+			platform_log("h2 menu: display.brightness = %ld (%s)", item + 1,
+				config_write_integer("display.brightness", item + 1) ? "written" : "not written");
+			__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_HUD_SIZE:
+			platform_log("h2 menu: display.hud_scale = %s (%s)", item == 0 ? "1.2" : item == 2 ? "0.8" : "1.0",
+				config_write_real("display.hud_scale", item == 0 ? 1.2 : item == 2 ? 0.8 : 1.0) ? "written" : "not written");
+			__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_RESTORE_VIDEO:
+			if (item == 0)
+			{
+				platform_log("h2 menu: video defaults: brightness 5, HUD size 1 (%s, %s)",
+					config_write_integer("display.brightness", 5) ? "written" : "not written",
+					config_write_real("display.hud_scale", 1.0) ? "written" : "not written");
+				__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+			}
+			h2_menu_back();
+			return;
+		case H2_MENU_SCREEN_RESTORE_AUDIO:
+			if (item == 0)
+			{
+				h2_menu_set("audio.volume", "1.0");
+				platform_log("h2 menu: game.h2_subtitles = auto (%s)",
+					config_write_string("game.h2_subtitles", "auto") ? "written" : "not written");
+				__atomic_add_fetch(&halo_settings_generation, 1, __ATOMIC_RELEASE);
+			}
 			h2_menu_back();
 			return;
 		case H2_MENU_SCREEN_LIVE:
@@ -2236,6 +2487,18 @@ static void h2_menu_keyboard_type(char c)
 {
 	size_t length = strlen(h2_menu_keyboard.code);
 
+	if (h2_menu_keyboard.naming)
+	{
+		if (length >= MAXIMUM_PLAYER_PROFILE_NAME_LENGTH - 1)
+		{
+			h2_menu_sound(_h2_menu_sound_error);
+			return;
+		}
+		h2_menu_keyboard.code[length] = c;
+		h2_menu_keyboard.code[length + 1] = 0;
+		h2_menu_keyboard.hint[0] = 0;
+		return;
+	}
 	c = h2_menu_code_character(c);
 	if (!c)
 	{
@@ -2258,6 +2521,7 @@ static void h2_menu_keyboard_open(void)
 	long k;
 
 	memset(h2_menu_keyboard.code, 0, sizeof(h2_menu_keyboard.code));
+	h2_menu_keyboard.naming = FALSE;
 	snprintf(h2_menu_keyboard.hint, sizeof(h2_menu_keyboard.hint), "%s", "Type the host's code, then DONE");
 	h2_menu_open(H2_MENU_SCREEN_KEYBOARD);
 	/* (the focus on its first letter) */
@@ -2286,6 +2550,21 @@ static void h2_menu_keyboard_done(void)
 {
 	char code[16];
 
+	if (h2_menu_keyboard.naming)
+	{
+		if (!h2_menu_keyboard.code[0])
+		{
+			snprintf(h2_menu_keyboard.hint, sizeof(h2_menu_keyboard.hint), "%s", "A name has a letter at least");
+			h2_menu_sound(_h2_menu_sound_error);
+			return;
+		}
+		platform_log("h2 menu: the profile renamed %s", h2_menu_keyboard.code);
+		h2_menu_sound(_h2_menu_sound_forward);
+		h2_menu_profile_more.name = TRUE;
+		h2_menu_profile_set(0, -1);
+		h2_menu_back();
+		return;
+	}
 	if (strlen(h2_menu_keyboard.code) != 8)
 	{
 		snprintf(h2_menu_keyboard.hint, sizeof(h2_menu_keyboard.hint), "%s", "A code has 8 letters and digits");
