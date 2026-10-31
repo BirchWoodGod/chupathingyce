@@ -92,7 +92,7 @@ enum
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
 	H2_EFFECTS_BUILDER_VERSION = 47,   /* (47 (fix/h2-vehicle-fx): boost flares, glass by name, every shader's material; 46: glints, a looped emitter's chance, the Banshee's wingtip contrails; 45 (fix/h2-sky-weather): the weather's plates on, their planes' fields; 44: decals merged; 43 (fix/h2-sky-weather): lens flares' sun flag, corona rotation function and reflection flags, up to 12 reflections, the skies' sun flares; 42 (fix/h2-mapfx-11): particle_plasma models, shader flag 12; 41 (fix/h2-mapfx-11): each sprite 2 x its size along its longer side, inputs A and B at 1; 40 (h2bugs): lights black at no intensity, vehicles' attachments off where flashlights_allowed is; 39: 38 (fix/h2-weapons-11): light volumes' x-buffer spacing and iterations kept, their radius world units with no view floor; 38 (h2glow): a vehicle attachment scaled by no function of its vehicle left out, the Warthog's "jump" tail lights; 37 (fix/h2-weapons-11): light volumes in world units with Halo 2's radius floor (1/32 of the view); 36 (fix/h2-weapons-11): vehicle guns' firing effects Halo 2's own; 35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
-	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
+	H2FX_MAXIMUM_EFFECTS = 420,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 2400,   /* (each a particle tag; Containment makes 1305. The Vita's capped tier stops at 1200) */
 	H2FX_MAXIMUM_EMITTERS_CAPPED = 1200,
 	H2FX_MAXIMUM_SHEETS = 128,
@@ -104,7 +104,7 @@ enum
 	H2FX_MAXIMUM_REPEATS = 8,           /* entries an emitter writes (this engine counts 255 at most an entry) */
 	H2FX_ENTRY_COUNT = 250,
 	H2FX_MAXIMUM_SOURCES = 2,           /* Halo 2 effects merged into one (an impact and its sweetener) */
-	H2FX_MAXIMUM_TARGETS = 768,         /* (512 was full once grenades' bounces were made: Zanzibar 512+) */
+	H2FX_MAXIMUM_TARGETS = 1200,        /* (512 was full once grenades' bounces were made: Zanzibar 512+) */
 	H2FX_FUNCTION_FLOATS = 40,
 
 	/* this engine's effect (effects.c's layouts) */
@@ -3265,7 +3265,7 @@ H2_ALIGN static void h2fx_projectile_purposes(struct build *build, long tag, cha
 	effect theirs) */
 	for (m = 0; m < (long)(sizeof(h2fx_materials) / sizeof(h2fx_materials[0])); m++)
 	{
-		static short const events[] = { 15, 18, 19 };
+		static short const events[] = { 15, 18, 19, 17 };   /* (17: as it passes through - a grenade's bounce_water, Halo 2's water "bounce") */
 		long e;
 
 		for (e = 0; e < (airborne != NONE || ground != NONE ? (long)NUMBEROF(events) : 1); e++)
@@ -3622,6 +3622,15 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\warthog\\looping_engine_smoke"), NONE));
 	h2fx_target_add(_h2fx_target_named, 0, "", 0,
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\objects\\vehicles\\warthog\\looping_universal_smoke"), NONE));
+	/* (a foot or a vehicle on water, by name: h2_vehicle_wrecks.c's h2_water_contact) */
+	{
+		static char const *const contacts[] = { "effects\\contact\\walk\\footsteps_water", "effects\\contact\\run\\footsteps_water",
+			"effects\\contact\\jump_land\\water_land", "effects\\contact\\rolling\\vehicle_water" };
+		long n;
+
+		for (n = 0; n < (long)NUMBEROF(contacts); n++)
+			h2fx_target_add(_h2fx_target_named, 0, "", 0, h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', contacts[n]), NONE));
+	}
 	/* (a pane's break, by name too: h2_vehicle_wrecks.c's h2_breakable_broke) */
 	h2fx_target_add(_h2fx_target_named, 0, "", 0,
 		h2fx_effect_for(build, h2_cache_tag_find(cache, 'effe', "effects\\impact\\impact_bullet_large\\brittle_glass"), NONE));
@@ -5064,8 +5073,11 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 					/* (the stand-in's response the way it goes: Halo 2's event
 					of it - a bounce's 19, sticking's 18, the rest's 15; a
 					timed one's detonation on it, 15) */
-					if (t->kind == _h2fx_target_projectile_material && h2fx_response_event(type) == t->event)
+					if (t->kind == _h2fx_target_projectile_material && (h2fx_response_event(type) == t->event ||
+						(t->event == 17 && type == _projectile_material_response_overpenetrate)))
+					{
 						fields[field_count++] = response + offsetof(struct projectile_material_response_definition, default_effect);
+					}
 					else if (t->kind == _h2fx_target_projectile_detonation &&
 						(type == _projectile_material_response_reflect || type == _projectile_material_response_attach))
 					{

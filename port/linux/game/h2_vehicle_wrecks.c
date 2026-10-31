@@ -838,3 +838,47 @@ void h2_breakable_broke(real_point3d const *centre, real radius)
 	}
 }
 
+/* a material effect (a footstep, a landing, a vehicle's rolling) on water, a
+Halo 2 level's: Halo 2's own - the biped's material effects' liquid entries
+(masterchief's in the map's tag table: effects\\contact, the chief's footstep
+sounds; deep "liquid", shallow liquid_thin_water_shallow, event by event); TRUE
+if played. The stand-in's tag has none in the shallow slot */
+boolean h2_water_contact(short event, boolean shallow, real_point3d const *point, real_vector3d const *normal, real scale)
+{
+	static char const *const effects[] = { "walk\\footsteps_water", "run\\footsteps_water", "run\\footsteps_water", "run\\footsteps_water",
+		"run\\footsteps_water", "jump_land\\water_land" };
+	static char const *const sounds[] = { "run", "run", "run", "shuffle", "jump", "land" };
+	char name[128];
+	char const *locations[1] = { "" };
+	long definition;
+
+	if (event == 9 || event == 10)
+		snprintf(name, sizeof(name), "h2\\effects\\contact\\rolling\\vehicle_water");
+	else if (event >= 0 && event < (short)NUMBEROF(effects))
+		snprintf(name, sizeof(name), "h2\\effects\\contact\\%s", effects[event]);
+	else
+		return FALSE;
+	definition = tag_loaded('effe', name);
+	if (definition == NONE)
+		return FALSE;
+	effect_new_unattached_from_markers(definition, NONE, NULL, 1, locations, point, normal, scale, 0.0f, NULL, NULL, FALSE);
+	if (event < (short)NUMBEROF(sounds))
+	{
+		char sound[128];
+		boolean played;
+
+		snprintf(sound, sizeof(sound), "characters\\footsteps\\chief\\%s\\%s", shallow ? "water_knee_deep" : "water_shallow", sounds[event]);
+		played = h2_sound_play_at(sound, point);
+		if (getenv("HALO_H2_HIT_LOG"))
+		{
+			extern boolean h2_sound_exists(char const *h2_name);
+
+			platform_log("water contact: event %d %s, sound %s exists %d played %d", (int)event, shallow ? "shallow" : "deep", sound,
+				(int)h2_sound_exists(sound), (int)played);
+		}
+	}
+	else if (getenv("HALO_H2_HIT_LOG"))
+		platform_log("water contact: event %d, effect %s", (int)event, name);
+	return TRUE;
+}
+
