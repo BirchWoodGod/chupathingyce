@@ -1705,6 +1705,8 @@ static void h3_missions_why(struct widget_instance *list)
 	}
 }
 
+static int text_show_two_lines(struct widget_instance *widget, char const *text);
+
 static void h3_campaign_update(struct widget_instance *widget)
 {
 	struct widget_instance *screen = screen_of(widget);
@@ -1772,7 +1774,8 @@ static void h3_campaign_update(struct widget_instance *widget)
 		else if (h3_mcc_level(h3_campaign.level) && h3_campaign.network != _h3_campaign_local)
 			snprintf(text, sizeof(text), "%s", T("MCC missions play on this machine alone: LOCAL."));
 	}
-	text_show(named(screen, "ready_sub"), text);
+	/* (a line wider than the box goes on two: the box is two lines tall) */
+	text_show_two_lines(named(screen, "ready_sub"), text);
 	if (h3_campaign_h2())
 		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), h3_campaign_h2_name());
 	else
