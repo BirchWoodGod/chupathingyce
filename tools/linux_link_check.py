@@ -40,6 +40,9 @@ RUNTIME_WEAK_REFERENCES = {
     "vita_host_wake_delete",
     "vita_host_wake_signal",
     "vita_host_wake_wait",
+    # Jolt's step in the timing report, weak on purpose: frame_timing.c calls
+    # it only when a --jolt build defines it (physics_jolt.cpp)
+    "halo_jolt_timing_report",
 }
 
 
