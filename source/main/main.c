@@ -5456,6 +5456,12 @@ static void main_test_commands_update(
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
 		else if (!strcmp(commands[index].command, "@autoplay"))
 			main_test_autoplay();
+		else if (!strncmp(commands[index].command, "@aitest ", 8))
+		{
+			extern void h2_ai_test_command(char const *text);
+
+			h2_ai_test_command(commands[index].command + 8);
+		}
 		else if (!strcmp(commands[index].command, "@actors"))
 		{
 			extern void h2_ai_test_actors(void);

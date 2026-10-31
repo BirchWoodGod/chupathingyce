@@ -1649,6 +1649,29 @@ long hs_runtime_waits_for_text(
 	return count;
 }
 
+void hs_runtime_thread_end(long thread_index);
+
+/* (test command "@aitest stop NAME"): a script's threads ended */
+void hs_runtime_end_script(
+	char const *name)
+{
+	long thread_index, next;
+
+	for (thread_index = data_next_index(hs_thread_data, NONE);
+		hs_runtime_globals.initialized && thread_index != NONE;
+		thread_index = next)
+	{
+		struct hs_thread_datum *thread = hs_thread_get(thread_index);
+
+		next = data_next_index(hs_thread_data, thread_index);
+		if (thread->script_index >= 0 && thread->script_index < global_scenario_get()->hs_scripts.count &&
+			!strcmp(TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->hs_scripts, thread->script_index, struct hs_script)->name, name))
+		{
+			hs_runtime_thread_end(thread_index);
+		}
+	}
+}
+
 void hs_runtime_log_threads(
 	void)
 {
