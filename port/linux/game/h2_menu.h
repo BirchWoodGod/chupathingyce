@@ -298,6 +298,15 @@ Halo 2 level, when its file has one: TRUE then (HALO_H2_PAUSE=0: never -
 this engine's pause screen) */
 boolean h2_menu_pause_open(void);
 
+/* (game_engine.c game_engine_post_rasterize_post_game) Halo 2's own
+postgame carnage report drawn over a Halo 2 level's game end, when this
+menu is the game's (HALO_H2_MENU or the hub's Halo 2; HALO_H2_PCR=1 alone,
+0 never): TRUE then - the game's own report is not drawn, nor the Halo 3
+one (menu_functions.c h3_carnage_wanted) */
+int h2_menu_postgame_draw(void);
+boolean h2_menu_postgame_wanted(void);
+boolean h2_menu_postgame_up(void);
+
 /* (player_control.c) whether Halo 2's pause has the local player's
 controller */
 boolean h2_menu_pause_has_controller(short local_player_index);

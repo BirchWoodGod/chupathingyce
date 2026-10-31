@@ -20,6 +20,7 @@ menu_functions.c ("port h3 carnage ...").
 #define __CARNAGE_REPORT_H
 
 #include "halo_port_limits.h"
+#include "h2_medals_protocol.h"
 
 /* the most rows: every player, and a row for each team over its players */
 #define CARNAGE_REPORT_MAXIMUM_TEAMS 8
@@ -60,6 +61,12 @@ struct carnage_report_row
 	long player_index;
 	short machine;
 	short local_player_index;
+	/* a Halo 2 level's (report->h2): the player's medals, their total, the
+	longest spree, the ticks alive and the kills of each of the first
+	sixteen players (h2_medals.h); a team's row sums its players' */
+	boolean h2_known;
+	struct h2_medal_record h2;
+	long h2_medal_total;
 };
 
 struct carnage_report
@@ -67,6 +74,8 @@ struct carnage_report
 	/* the game type (enum game_engine_type) and whether it had teams */
 	long type;
 	boolean teams;
+	/* a Halo 2 level's game: the rows' Halo 2 counts are filled */
+	boolean h2;
 	long player_count;
 	long team_count;
 	long row_count;
