@@ -1351,6 +1351,35 @@ static void ctf_show_untouched_return(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* port: (test commands) "@ctf" logs the flags' places, "@ctf away T" has team
+T's flag count as away from home, the capture failure's condition */
+void ctf_test_command(char const *arguments)
+{
+	long team;
+
+	if (!strncmp(arguments, "away ", 5))
+	{
+		team = atol(arguments + 5);
+		if (team >= 0 && team < 2 && ctf_globals.weapon_indices[team] != NONE)
+			SET_FLAG(weapon_get(ctf_globals.weapon_indices[team])->weapon.flags, _ctf_weapon_handled_bit, TRUE);
+	}
+	for (team = 0; team < 2; team++)
+	{
+		if (ctf_globals.weapon_indices[team] != NONE)
+		{
+			struct weapon_datum *weapon = weapon_get(ctf_globals.weapon_indices[team]);
+
+			platform_log("test command: ctf team %ld's flag at %.2f %.2f %.2f, handled %d, flag at home to score %d, single flag time %ld", team,
+				weapon->object.position.x, weapon->object.position.y, weapon->object.position.z,
+				TEST_FLAG(weapon->weapon.flags, _ctf_weapon_handled_bit) ? 1 : 0,
+				(int)game_engine_get_variant()->game_engine_variant.ctf.flag_at_home_to_score,
+				(long)game_engine_get_variant()->game_engine_variant.ctf.single_flag_time);
+		}
+	}
+}
+
+#endif
 static void ctf_flag_failure_sound(
 	long player_index)
 {

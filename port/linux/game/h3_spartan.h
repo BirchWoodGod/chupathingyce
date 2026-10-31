@@ -25,6 +25,7 @@ PC only for now (h3_spartan_offered): the read inflates shared.map's page of
 #define __H3_SPARTAN_H
 
 #include "cseries.h"
+#include "h2_animation.h"
 
 struct h3_cache_read_control;
 
@@ -33,12 +34,16 @@ struct h3_cache_read_control;
 enum
 {
 	H3_SPARTAN_MAXIMUM_NODES = 64,
-	H3_SPARTAN_MAXIMUM_MATERIALS = 16,
-	H3_SPARTAN_MAXIMUM_PARTS = 32,
+	H3_SPARTAN_MAXIMUM_MATERIALS = 64,
+	H3_SPARTAN_MAXIMUM_PARTS = 256,
 	/* (this engine's parts' strips: 65535 indices, six a triangle at worst) */
 	H3_SPARTAN_MAXIMUM_PART_TRIANGLES = 13000,
-	H3_SPARTAN_MAXIMUM_BITMAPS = 72,
+	H3_SPARTAN_MAXIMUM_BITMAPS = 160,
+	/* an armoury's (below) slots: an object's regions */
+	H3_SPARTAN_MAXIMUM_SLOTS = 8,
 	H3_SPARTAN_NAME_SIZE = 64,
+	/* this engine's model node's bytes (a skeleton's nodes) */
+	H3_SPARTAN_MODEL_NODE_SIZE = 0x9C,
 	H3_SPARTAN_WHY_SIZE = 160,
 
 	/* this engine's bitmap formats of the maps made here: A8R8G8B8, swizzled,
@@ -80,6 +85,9 @@ struct h3_spartan_vertex
 struct h3_spartan_part
 {
 	short material;
+	/* (an armoury's) which slot and which of its choices it is drawn for */
+	short slot;
+	short choice;
 	long vertex_count;
 	struct h3_spartan_vertex *vertices;
 	long triangle_count;
@@ -139,17 +147,32 @@ struct h3_spartan
 	long triangles;
 	long vertices;
 	unsigned long source_bytes;  /* what was read of shared.map, inflated */
+	/* the slots and each one's choices: one and one but for an armoury */
+	short slot_count;
+	short slot_choices[H3_SPARTAN_MAXIMUM_SLOTS];
+	/* its own idle (combat:rifle:idle) on the skeleton it was given, a frame's
+	nodes after another's (NULL: no idle was read), this engine's rotations; which
+	nodes it moves */
+	short idle_frames;
+	struct h2_animation_pose *idle_poses;
+	boolean idle_node_set[H3_SPARTAN_MAXIMUM_NODES];
+	/* the preview's weapon's hand: NONE none */
+	short hand_node;
+	float hand_translation[3];
+	float hand_rotation[4];
 };
 
 /* the armour a model offers (h3_spartan_catalog): each region's permutations
-that have a mesh, in the model's order, and an identity of them all: the same
-list on every machine with the same files. Left out, each for a reason read
-from the file itself (30 of the Spartan's 309, 22 of the Elite's 113): "empty"
-(nothing, on purpose), "legacy" (the old body whose mesh holds the arms, chest
-and legs too), MCC's techsuit colours (13 names with no mesh, their shaders
-in no mesh's parts: a material swap the game's code does and no tag says) and
-7 helmets whose visor shaders are in the map but which have no geometry in
-any of its 27 multiplayer maps */
+that have a mesh and are classic Halo 3 armour (h3_spartan.c's list, and where
+it came from), in the model's order, and an identity of them all: the same list
+on every machine with the same files. A region with none has no row.
+
+An armoury is a model's whole catalog in one pack, a look's armour a choice of
+what to draw of it, so that a change of armour builds nothing: the look text
+"model=spartan,armoury=1". Its regions are its slots: slot 0 all that has no
+choice, then a slot for each region of the catalog with choices, in its order,
+choice 0 of a slot the model's own and each other its catalog's, in order
+(player_looks.c's look_slots) */
 enum
 {
 	H3_MODEL_SPARTAN = 0,
@@ -191,6 +214,17 @@ boolean h3_model_catalog_read(
 	short model,
 	struct h3_model_catalog *catalog);
 
+/* (a look with own=1: Halo 3's Elite in the menus' preview, whose bones are no
+other model's) the model's own skeleton, its nodes made as a model tag holds them;
+FALSE if it cannot be read */
+boolean h3_spartan_own_skeleton(
+	char const *look,
+	struct h3_spartan_skeleton *skeleton);
+
+/* (its nodes: this file's allocator) */
+void h3_spartan_nodes_free(
+	unsigned char *nodes);
+
 /* the Spartan read and rebound to skeleton; look: the model (no "model=": the
 Spartan; "model=elite") and the permutations wanted,
 "model=elite,head=mp_scythe,chest=mp_blades" (NULL or a region not named:
@@ -206,8 +240,7 @@ struct h3_spartan *h3_spartan_read(
 void h3_spartan_free(
 	struct h3_spartan *spartan);
 
-/* every region's permutations, written to the log: the list a helmet and
-armour customization would offer (h3_spartan_command) */
+/* every region's permutations, written to the log (h3_spartan_command) */
 void h3_spartan_log_permutations(
 	void);
 

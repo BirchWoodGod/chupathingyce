@@ -5319,6 +5319,7 @@ static void h3_custom_begin(long profile_index, struct player_profile *profile, 
 	h2_emblem_profile_get(profile_index, &h3_custom.emblem);
 	h3_custom.emblem_saved = h3_custom.emblem;
 	player_looks_packs_prune();
+	player_looks_prebuild();
 	player_looks_profile_get(profile_index, &h3_custom.looks);
 	/* (a profile of before: Halo 2's own choice of species its look) */
 	if (!h3_custom.looks.looks[PLAYER_LOOK_SLOT_ALL].model && h3_custom.emblem.model)
@@ -6108,7 +6109,6 @@ static short h3_custom_preview_blocked(short focused)
 	return 0;
 }
 
-#define H3_CUSTOM_LOOK_REST_US 500000ULL
 /* (the help strings: MODEL's two, then the armour's, after the rows') */
 #define H3_CUSTOM_HELP_MODEL 21
 
@@ -6136,10 +6136,9 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 	}
 	else
 	{
-		/* (a look's pack is a build of seconds: asked for once the rows have
-		stopped changing) */
-		if (vita_host_time_us() - h3_custom.look_changed_us > H3_CUSTOM_LOOK_REST_US)
-			menu_scene_spartan_model(h3_custom.model != NONE ? player_models_pack(h3_custom.model) : player_looks_preview_pack(h3_custom_look()));
+		/* (a model's pack, one for all its armour: menu_scene_objects.c rests a
+		stepped-through one) */
+		menu_scene_spartan_model(h3_custom.model != NONE ? player_models_pack(h3_custom.model) : player_looks_preview_pack(h3_custom_look()));
 	}
 	if (blocked)
 		;
@@ -6349,6 +6348,8 @@ static void h3_custom_update(struct widget_instance *list)
 	h3_custom_spartan_preview(screen, h3_custom_color_of(profile), h3_custom_preview_blocked(focused));
 	player_cosmetics_preview_visor(h3_custom.visor);
 	player_looks_preview_secondary(h3_custom.emblem.colors[1]);
+	/* (the first time, the models' builds wanted now: the player is waiting) */
+	scene_packs_prebuilds_wanted_now();
 	/* (under the preview: the colour's name, or how the model's pack is
 	coming: built the first time, or why it cannot be) */
 	{

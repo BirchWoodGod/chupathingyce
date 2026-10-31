@@ -8677,6 +8677,11 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 
 			if (plane >= 0 && !(build->fog_planes_inhabited & (1UL << (plane & 31))) && !getenv("HALO_H2_FOG_EVERY_CLUSTER"))
 				plane = -1;
+			/* (only a designated cluster's surfaces take the plane: the tag test's
+			Headlong road, 2 wu under its harbour's plane, seen from 35 clusters that
+			have it in view, is clear. HALO_H2_FOG_SEEN=1 as before) */
+			if (designator == -1 && !getenv("HALO_H2_FOG_SEEN") && !getenv("HALO_H2_FOG_EVERY_CLUSTER"))
+				plane = -1;
 			short written = plane >= 0 && plane < H2_MAXIMUM_PLANAR_FOGS ? plane_map[plane] : -1;
 
 			if (getenv("HALO_H2_DEBUG") && h2 && (designator != -1 || visible != -1))

@@ -53,7 +53,7 @@ symbols in this file:
 #endif
 #define TAG_CACHE_BASE_ADDRESS 0x803A6000
 #define TEXTURE_CACHE_SIZE TEXTURE_CACHE_BYTES
-#define SOUND_CACHE_SIZE 0x400000
+#define SOUND_CACHE_SIZE SOUND_CACHE_BYTES
 
 /* ---------- macros */
 

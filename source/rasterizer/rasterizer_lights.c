@@ -1239,7 +1239,14 @@ void rasterizer_lens_flares_draw(
 									0.0f)*
 								light_brightness;
 
-							if (reflection_index == 0)
+							/* (port: Halo 2's rings keep their own brightness, its
+							first reflection does not scale the rest: sun_earthcity's
+							corona is 0.35; the H2EK tag test at Zanzibar's sun) */
+							if (reflection_index == 0
+#ifdef HALO_LINUX
+								&& !(global_scenario_index != NONE && !strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+#endif
+								)
 							{
 								light_brightness = brightness;
 							}

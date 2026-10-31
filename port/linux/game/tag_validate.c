@@ -220,7 +220,7 @@ static struct
 } tag_validate_globals;
 
 /* (tag_validate_allow_tool_maximums) */
-static boolean tag_validate_tool_maximums_allowed;
+static __thread boolean tag_validate_tool_maximums_allowed;
 
 /* (port) a bit for each byte of what is being checked (the tags, or a
 structure bsp) that a tag's root, block or data holds, from claims_base on.

@@ -90,10 +90,11 @@ HALO_H2_EFFECTS_DEBUG=1 logs each one, and each emitter left out and why.
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 44,   /* (44: decals merged; 43 (fix/h2-sky-weather): lens flares' sun flag, corona rotation function and reflection flags, up to 12 reflections, the skies' sun flares; 42 (fix/h2-mapfx-11): particle_plasma models, shader flag 12; 41 (fix/h2-mapfx-11): each sprite 2 x its size along its longer side, inputs A and B at 1; 40 (h2bugs): lights black at no intensity, vehicles' attachments off where flashlights_allowed is; 39: 38 (fix/h2-weapons-11): light volumes' x-buffer spacing and iterations kept, their radius world units with no view floor; 38 (h2glow): a vehicle attachment scaled by no function of its vehicle left out, the Warthog's "jump" tail lights; 37 (fix/h2-weapons-11): light volumes in world units with Halo 2's radius floor (1/32 of the view); 36 (fix/h2-weapons-11): vehicle guns' firing effects Halo 2's own; 35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 45,   /* (45 (fix/h2-sky-weather): the weather's plates on, their planes' fields; 44: decals merged; 43 (fix/h2-sky-weather): lens flares' sun flag, corona rotation function and reflection flags, up to 12 reflections, the skies' sun flares; 42 (fix/h2-mapfx-11): particle_plasma models, shader flag 12; 41 (fix/h2-mapfx-11): each sprite 2 x its size along its longer side, inputs A and B at 1; 40 (h2bugs): lights black at no intensity, vehicles' attachments off where flashlights_allowed is; 39: 38 (fix/h2-weapons-11): light volumes' x-buffer spacing and iterations kept, their radius world units with no view floor; 38 (h2glow): a vehicle attachment scaled by no function of its vehicle left out, the Warthog's "jump" tail lights; 37 (fix/h2-weapons-11): light volumes in world units with Halo 2's radius floor (1/32 of the view); 36 (fix/h2-weapons-11): vehicle guns' firing effects Halo 2's own; 35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
-	H2FX_MAXIMUM_EMITTERS = 1200,
+	H2FX_MAXIMUM_EMITTERS = 2400,   /* (each a particle tag; Containment makes 1305. The Vita's capped tier stops at 1200) */
+	H2FX_MAXIMUM_EMITTERS_CAPPED = 1200,
 	H2FX_MAXIMUM_SHEETS = 128,
 	H2FX_MAXIMUM_SHEET_IMAGES = 8,
 	H2FX_MAXIMUM_SHEET_SEQUENCES = 96,
@@ -360,6 +361,8 @@ struct h2fx_weather
 	{
 		short sheet;
 		float z, speed[3], scale, opacity, tint[3];
+		float position, z_near, z_far, mass;   /* (0..1 of plate z near..far, Halo 2's) */
+		unsigned long flags;    /* (0 forward motion, 1 auto position planes, 2 auto scale planes) */
 		float blend[2];         /* (depth blend z near and far, 0x80 and 0x84: the sheet blends in over the scene between them) */
 	} plates[3];
 };
@@ -1403,6 +1406,8 @@ not drawn here */
 /* (an attached particle system's emitter being made: one deep) */
 static int h2fx_child_depth;
 
+static int h2fx_emitter_refused;
+
 H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effect *e, short effect_index, short event_index,
 	unsigned long system, unsigned long emitter, float event_duration, boolean looping)
 {
@@ -1419,8 +1424,9 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	float bounds[2];
 
 	if (prt3 == NONE || !h2_cache_tag_get(cache, prt3, &p) ||
-		!h2fx_room((void **)&h2fx.emitters, &h2fx.emitter_capacity, h2fx.emitter_count, 64, H2FX_MAXIMUM_EMITTERS, sizeof(*h2fx.emitters)))
-		return FALSE;
+		!h2fx_room((void **)&h2fx.emitters, &h2fx.emitter_capacity, h2fx.emitter_count, 64,
+			h2fx.tier == H2_PARTICLE_STYLE_TIER_CAPPED ? H2FX_MAXIMUM_EMITTERS_CAPPED : H2FX_MAXIMUM_EMITTERS, sizeof(*h2fx.emitters)))
+		return h2fx_emitter_refused = 1, FALSE;
 	m = &h2fx.emitters[h2fx.emitter_count];
 	memset(m, 0, sizeof(*m));
 	m->effect = effect_index;
@@ -1436,7 +1442,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	if (h2fx_name_listed(m->name, getenv("HALO_H2_SKIP_EMITTERS")) ||
 		(getenv("HALO_H2_ONLY_EMITTERS") && !h2fx_name_listed(m->name, getenv("HALO_H2_ONLY_EMITTERS"))))
 	{
-		return FALSE;
+		return h2fx_emitter_refused = 2, FALSE;
 	}
 	/* (a particle model - PRTM: chunks of concrete and Covenant metal, the
 	explosions' blast rings, the shields' recharge shell - its mesh drawn
@@ -1448,7 +1454,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 			!h2fx_mesh_model(build, m, prt3, &p))
 		{
 			h2fx.left_out_models++;
-			return FALSE;
+			return h2fx_emitter_refused = 3, FALSE;
 		}
 	}
 	else
@@ -1481,7 +1487,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		if (m->blend == NONE)
 		{
 			h2fx.left_out_distortion++;
-			return FALSE;
+			return h2fx_emitter_refused = 4, FALSE;
 		}
 		/* its bitmap: the shader's first bitmap parameter */
 		m->sheet = NONE;
@@ -1492,7 +1498,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		}
 	}
 	if (m->sheet == NONE)
-		return FALSE;
+		return h2fx_emitter_refused = 5, FALSE;
 	prt3_flags = m->mesh != NONE ? 0 : h2_cache_read32(cache, p.address);
 	/* (its collision effect 0x6C and death effect 0x74 - the dirt clumps'
 	shrapnel and puff as they die, the blood's splash as it lands -: the
@@ -1593,7 +1599,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 	}
 	(void)looping;
 	if (m->count[1] == 0)
-		return FALSE;
+		return h2fx_emitter_refused = 6, FALSE;
 
 	/* where and how fast */
 	h2fx_bounds(&radius, 0.0f, m->emission_radius);
@@ -1688,7 +1694,7 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 			m->radius[1] *= ps[1];
 		}
 		if (m->radius[1] <= 0.0f)
-			return FALSE;
+			return h2fx_emitter_refused = 7, FALSE;
 	}
 	/* its tint: the emitter's tint and alpha at birth (randoms); the
 	particle's colour when it is not of its age */
@@ -2654,8 +2660,8 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 
 								h2fx_function_read(cache, emitters + H2FX_H2_EMITTER_SIZE * (unsigned long)j + 0x08, &rate);
 								h2fx_bounds(&rate, 1.0f, rb);
-								fprintf(stderr, "h2 effects: left out emitter of %s event %ld: %s, rate input %d range %d present %d type %d bounds %.3f %.3f\n",
-									h2_cache_tag_name(cache, e->sources[0]), k, h2_cache_tag_name(cache, h2_cache_reference(cache, system)),
+								fprintf(stderr, "h2 effects: left out emitter (why %d) of %s event %ld: %s, rate input %d range %d present %d type %d bounds %.3f %.3f\n",
+									h2fx_emitter_refused, h2_cache_tag_name(cache, e->sources[0]), k, h2_cache_tag_name(cache, h2_cache_reference(cache, system)),
 									rate.input, rate.range, rate.present, rate.type, rb[0], rb[1]);
 							}
 							continue;
@@ -2843,7 +2849,8 @@ H2_ALIGN static short h2fx_glint_for(struct build *build, long lens, char const 
 	if (tint[0] + tint[1] + tint[2] <= 0.0f)
 		tint[0] = tint[1] = tint[2] = 1.0f;
 	if (!h2fx_room((void **)&h2fx.effects, &h2fx.effect_capacity, h2fx.effect_count, 16, H2FX_MAXIMUM_EFFECTS, sizeof(*h2fx.effects)) ||
-		!h2fx_room((void **)&h2fx.emitters, &h2fx.emitter_capacity, h2fx.emitter_count, 64, H2FX_MAXIMUM_EMITTERS, sizeof(*h2fx.emitters)))
+		!h2fx_room((void **)&h2fx.emitters, &h2fx.emitter_capacity, h2fx.emitter_count, 64,
+			h2fx.tier == H2_PARTICLE_STYLE_TIER_CAPPED ? H2FX_MAXIMUM_EMITTERS_CAPPED : H2FX_MAXIMUM_EMITTERS, sizeof(*h2fx.emitters)))
 	{
 		return NONE;
 	}
@@ -3815,15 +3822,13 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 		if (bitmap == NONE)
 			bitmap = h2_cache_tag_find(cache, 'bitm', "effects\\bitmaps\\lens_flares\\light_volume");
 		w->sheet = h2fx_sheet_for(build, bitmap);
-		/* (its background plates: the desktop's tier, opt-in for now -
-		HALO_H2_WEATHER_PLATES=1: drawn depth tested, they are cut by the sky's
-		depth (a seam across Lockout's sky) and want the owner's MCC frames
-		to size their tiling) */
+		/* (its background plates, Halo 2's three planes: the desktop's tier -
+		HALO_H2_NO_WEATHER_PLATES: none) */
 		{
 			long plate_count;
 			unsigned long plates;
 
-			if (h2fx.tier != H2_PARTICLE_STYLE_TIER_CAPPED && getenv("HALO_H2_WEATHER_PLATES") &&
+			if (h2fx.tier != H2_PARTICLE_STYLE_TIER_CAPPED && !getenv("HALO_H2_NO_WEATHER_PLATES") &&
 				h2_cache_block(cache, t.address + 8, 0xC8, &plate_count, &plates) && plate_count > 0)
 			{
 				float z_near = h2fx_read_real(cache, plates + 0x78), z_far = h2fx_read_real(cache, plates + 0x7C);
@@ -3883,7 +3888,12 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 							free(rgba);
 						}
 					}
-					pl->z = z_near + h2fx_clamp01(h2fx_read_real(cache, plates + 0x18 + 4 * (unsigned long)n)) * (z_far - z_near);
+					pl->position = h2fx_clamp01(h2fx_read_real(cache, plates + 0x18 + 4 * (unsigned long)n));
+					pl->z = z_near + pl->position * (z_far - z_near);
+					pl->z_near = z_near;
+					pl->z_far = z_far;
+					pl->flags = (unsigned long)h2_cache_read32(cache, plates + 0x94);
+					pl->mass = h2fx_read_real(cache, plates + 0xBC + 4 * (unsigned long)n);
 					for (c = 0; c < 3; c++)
 					{
 						pl->speed[c] = h2fx_read_real(cache, plates + 0x24 + 12 * (unsigned long)n + 4 * (unsigned long)c);
@@ -3987,12 +3997,16 @@ H2_ALIGN static void h2fx_weather_write(struct region *r, unsigned long root, st
 		o = region_at(r, plate);
 		snprintf((char *)o, 32, "h2 %s plate %d", w->rain ? "rain" : "snow", k);
 		write32(o + 0x20, 0x40000000UL);
-		writef(o + 0x48, pl->z);
+		writef(o + 0x48, pl->position);
 		for (c = 0; c < 3; c++)
 			writef(o + 0x4C + 4 * c, pl->speed[c]);
 		writef(o + 0x58, pl->scale);
 		writef(o + 0x5C, pl->blend[0]);
 		writef(o + 0x60, pl->blend[1]);
+		writef(o + 0x64, pl->z_near);
+		writef(o + 0x68, pl->z_far);
+		write32(o + 0x6C, pl->flags);
+		writef(o + 0x70, pl->mass);
 		writef(o + 0x2C, 1.0e6f);
 		writef(o + 0x30, 1.0e6f);
 		writef(o + 0x34, -10000.0f);

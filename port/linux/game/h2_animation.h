@@ -77,6 +77,21 @@ struct h2_graph_report
 
 /* ---------- prototypes/H2_ANIMATION.C */
 
+/* an animation's data in Halo 2's and Halo 3's form (the top of this file: static
+block, animated block, their flags) decoded over poses (frame_count frames of
+node_count nodes, given their defaults; the graph's own order) and which of them
+it set, in sets: FALSE if it is not as expected */
+boolean h2_animation_blocks_decode(
+	struct h2_animation_pose *poses,
+	unsigned char *sets,
+	short node_count,
+	short frame_count,
+	unsigned char const *data,
+	unsigned long static_size,
+	unsigned long animated_size,
+	unsigned long static_flags_size,
+	unsigned long animated_flags_size);
+
 /* the graph of a jmad tag (its index) made for a model of node_count
 nodes (their names, default places in this engine's convention and
 parents): NULL and why if it cannot be. The graph's nodes are the model's

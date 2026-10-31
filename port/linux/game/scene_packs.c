@@ -1201,7 +1201,10 @@ static void pack_stage(struct scene_pack_slot *slot, unsigned char *room, unsign
 	/* (the menus' backdrop's holds a structure bsp and a scenario's copy:
 	menu_backdrop.c) */
 	tag_validate_pack_allow_structure(slot->recipe->backdrop);
+	/* (a Halo 2 model's graph, of a level this machine made: as that level is) */
+	tag_validate_allow_tool_maximums(slot->recipe->h2_levels);
 	loaded = scene_pack_load_file_checked(file, &slot->info, room, data_checked, slot->why, sizeof(slot->why));
+	tag_validate_allow_tool_maximums(FALSE);
 	tag_validate_pack_allow_structure(FALSE);
 	if (!loaded)
 	{
@@ -1317,8 +1320,15 @@ for over 8 s - the watchdog. Each pause also counts as progress for the
 watchdog (halo_progress_heartbeat): a build moving */
 enum
 {
+	/* (a memory card's. A PC's disk serves everyone at once: 16 KB at a time, 2 ms
+	each, were 2 s of a look's 30 MB pack) */
+#ifdef HALO_VITA
 	GIVE_WAY_BYTES = 64 * 1024,
 	GIVE_WAY_WRITE_BYTES = 16 * 1024,
+#else
+	GIVE_WAY_BYTES = 4 * 1024 * 1024,
+	GIVE_WAY_WRITE_BYTES = 1024 * 1024,
+#endif
 	GIVE_WAY_PAUSE_MS = 2,
 	GIVE_WAY_WAIT_MS = 40
 };
@@ -2295,10 +2305,33 @@ reads; one without it has its pixels in place) */
 #define SCENE_PACK_BITMAP_BEGUN(data) \
 	(!TEST_FLAG((data)->flags, SCENE_PACK_BITMAP_CACHED_BIT) || (data)->cache_block_index != NONE)
 
+/* whether a pack's tag instance is a bitmap the step looks at (only: the tags
+named, NULL all of them) */
+static boolean textures_bitmap_named(
+	unsigned char const *instance,
+	long const *only,
+	short only_count)
+{
+	short index;
+
+	if (*(unsigned long const *)instance != BITMAP_GROUP_TAG)
+		return FALSE;
+	if (!only)
+		return TRUE;
+	for (index = 0; index < only_count; index++)
+	{
+		if (only[index] == *(long const *)(instance + 12))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* each of a loaded pack's bitmaps: in, its read under way, or begun now while
 SCENE_PACK_TEXTURE_READS_BYTES allow; the bytes in and in all */
 static boolean scene_packs_textures_step(
 	struct scene_pack_slot *slot,
+	long const *only,
+	short only_count,
 	long *in_bytes,
 	long *total_bytes)
 {
@@ -2314,7 +2347,7 @@ static boolean scene_packs_textures_step(
 	{
 		unsigned char const *instance = instances + index * TAG_INSTANCE_BYTES;
 
-		if (*(unsigned long const *)instance == BITMAP_GROUP_TAG)
+		if (textures_bitmap_named(instance, only, only_count))
 		{
 			struct bitmap_group *group = bitmap_group_get((long)*(unsigned long const *)(instance + 12));
 			long bitmap;
@@ -2349,7 +2382,7 @@ static boolean scene_packs_textures_step(
 	{
 		unsigned char const *instance = instances + index * TAG_INSTANCE_BYTES;
 
-		if (*(unsigned long const *)instance == BITMAP_GROUP_TAG)
+		if (textures_bitmap_named(instance, only, only_count))
 		{
 			struct bitmap_group *group = bitmap_group_get((long)*(unsigned long const *)(instance + 12));
 			long bitmap;
@@ -2382,7 +2415,20 @@ boolean scene_packs_textures_ready(
 
 	if (!slot || state_get(slot) != _scene_pack_state_loaded)
 		return FALSE;
-	return scene_packs_textures_step(slot, &in_bytes, &total_bytes);
+	return scene_packs_textures_step(slot, NULL, 0, &in_bytes, &total_bytes);
+}
+
+boolean scene_packs_textures_ready_of(
+	char const *name,
+	long const *bitmaps,
+	short bitmap_count)
+{
+	struct scene_pack_slot *slot = name ? slot_find(name) : NULL;
+	long in_bytes, total_bytes;
+
+	if (!slot || state_get(slot) != _scene_pack_state_loaded)
+		return FALSE;
+	return scene_packs_textures_step(slot, bitmaps, bitmap_count, &in_bytes, &total_bytes);
 }
 
 long scene_packs_textures_percent(

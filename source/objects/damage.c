@@ -157,6 +157,7 @@ void network_damage_aftermath(long object_index, struct damage_data const *damag
 	short region_index, short material_index, long victim_player_index);
 /* port/linux/game/h2_damage.c's: a Halo 2 level's damage rules */
 boolean h2_damage_rules(void);
+void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter);
 void h2_damage_body_damaged(long object_index, real damage);
 void h2_damage_body_update(long object_index);
 void h2_damage_log(long object_index, long definition_index, real shield_before, real body_before);
@@ -1123,6 +1124,22 @@ static void object_damage_aftermath(
 	/* port: (a client's replay of the host's nonlethal damage too) */
 	damage_data_validate_owner(damage);
 
+#ifdef HALO_LINUX
+	/* port: a Halo 2 level's kill is told below, ahead of unit_damage_aftermath:
+	the killing blow's kind (Halo 2's kill lines: stuck, assassinated, melee,
+	sniped; h2_hud.c) marked first, a dead unit keeping its killing blow's */
+	if (h2_damage_rules() && TEST_FLAG(_object_mask_unit, object->object.type) &&
+		(!TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+			TEST_FLAG(being_damaged_flags, _object_being_damaged_body_depleted_bit)))
+	{
+		unit_damage_mark(object_index, &damage_effect->damage, &damage->epicenter);
+		if (getenv("HALO_H2_EVENT_LOG"))
+			platform_log("h2 hud: blow on %08lx by %s (%08lx, upper %.0f, body %.1f): category %d flags %lx side effect %d -> marks %x, dead %d", (unsigned long)object_index,
+				tag_get_name(damage->definition_index), (unsigned long)damage->definition_index, (double)damage_effect->damage.damage_upper_bound, (double)object->object.body_vitality, (int)damage_effect->damage.category, (unsigned long)damage_effect->damage.flags,
+				(int)damage_effect->damage.side_effect, (unsigned)unit_get(object_index)->unit.last_damage_category,
+				TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? 1 : 0);
+	}
+#endif
 #ifdef HALO_LINUX
 	/* port: the blow, for the ragdoll of a death it brings or one it
 	strikes (port/linux/game/ragdolls.c; only the picture) */

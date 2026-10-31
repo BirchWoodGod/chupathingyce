@@ -483,6 +483,7 @@ vertices. */
 #else
 #define STREAM_BUFFER_SIZE (32 * 1024 * 1024)
 #define INDEX_BUFFER_SIZE (8 * 1024 * 1024)
+#define DESKTOP_STREAM_RING 3
 #endif
 #define VISIBILITY_TEST_SLOTS 4096
 #ifdef HALO_ANDROID
@@ -541,6 +542,12 @@ struct gl_device
 	GLuint stream_buffers[STREAM_BUFFER_RING];
 	GLuint index_buffers[STREAM_BUFFER_RING];
 	unsigned long buffer_ring;
+#else
+	GLuint stream_rings[DESKTOP_STREAM_RING];
+	GLuint index_rings[DESKTOP_STREAM_RING];
+	GLsync stream_fences[DESKTOP_STREAM_RING];
+	GLsync index_fences[DESKTOP_STREAM_RING];
+	unsigned long stream_ring, index_ring;
 #endif
 	unsigned long stream_offset;
 	GLuint index_buffer;
@@ -1163,12 +1170,21 @@ static void gl_initialize(void)
 	}
 #endif
 #ifndef HALO_ANDROID
-	glGenBuffers(1, &device.stream_buffer);
-	glBindBuffer(GL_ARRAY_BUFFER, device.stream_buffer);
-	glBufferData(GL_ARRAY_BUFFER, STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
-	glGenBuffers(1, &device.index_buffer);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, device.index_buffer);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+	{
+		int ring;
+
+		glGenBuffers(DESKTOP_STREAM_RING, device.stream_rings);
+		glGenBuffers(DESKTOP_STREAM_RING, device.index_rings);
+		for (ring = 0; ring < DESKTOP_STREAM_RING; ring++)
+		{
+			glBindBuffer(GL_ARRAY_BUFFER, device.stream_rings[ring]);
+			glBufferData(GL_ARRAY_BUFFER, STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, device.index_rings[ring]);
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+		}
+		device.stream_buffer = device.stream_rings[0];
+		device.index_buffer = device.index_rings[0];
+	}
 #endif
 	glGenSamplers(D3DTSS_MAXSTAGES, device.samplers);
 	glGenQueries(VISIBILITY_TEST_SLOTS, device.queries);
@@ -3462,6 +3478,28 @@ static void index_extent(const WORD *indices, unsigned long count, unsigned long
 
 /* ---------- vertex data */
 
+#ifndef HALO_ANDROID
+/* the next of a ring of stream buffers, once the GPU is done with it. Each
+used to be orphaned every frame: 40 MB of new storage a frame, the old held
+until the GPU let them go, and a full GPU's allocation died inside Mesa's
+glBufferData (segfault at 0x2c, from setup_streams: Tombstone, Zanzibar, the
+medals lane's runs, with the integrated GPU's 512 MB VRAM full). The ring
+allocates nothing after device_initialize */
+static void stream_ring_next(GLuint const *buffers, GLsync *fences, unsigned long *ring, GLuint *active)
+{
+	fences[*ring] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	*ring = (*ring + 1) % DESKTOP_STREAM_RING;
+	if (fences[*ring])
+	{
+		/* (a second at most: a lost context must not hang the game) */
+		glClientWaitSync(fences[*ring], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+		glDeleteSync(fences[*ring]);
+		fences[*ring] = 0;
+	}
+	*active = buffers[*ring];
+}
+#endif
+
 /* makes room for size bytes of uploads, orphaning the stream buffer if it
 is full. A draw reserves room for all of its streams at once: orphaning
 between two of them would leave the attributes already pointed at the
@@ -3471,8 +3509,12 @@ static void stream_reserve(unsigned long size)
 	if (device.stream_offset + size > STREAM_BUFFER_SIZE)
 	{
 		/* orphan the buffer and start again */
+#ifdef HALO_ANDROID
 		state_array_buffer(device.stream_buffer);
 		glBufferData(GL_ARRAY_BUFFER, STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+#else
+		stream_ring_next(device.stream_rings, device.stream_fences, &device.stream_ring, &device.stream_buffer);
+#endif
 		device.stream_offset = 0;
 	}
 }
@@ -3541,12 +3583,17 @@ static unsigned long index_upload(const void *data, unsigned long size)
 	unsigned long offset;
 
 	size = (size + 15) & ~15UL;
-	state_element_array_buffer(device.index_buffer);
 	if (device.index_offset + size > INDEX_BUFFER_SIZE)
 	{
+#ifdef HALO_ANDROID
+		state_element_array_buffer(device.index_buffer);
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+#else
+		stream_ring_next(device.index_rings, device.index_fences, &device.index_ring, &device.index_buffer);
+#endif
 		device.index_offset = 0;
 	}
+	state_element_array_buffer(device.index_buffer);
 	offset = device.index_offset;
 #ifdef HALO_ANDROID
 	host_gl_buffer_write(GL_ELEMENT_ARRAY_BUFFER, (unsigned int)offset, (unsigned int)size, data);
@@ -4642,10 +4689,199 @@ static void bloom_pass(float threshold, float brightness)
 	xgpu_gl_state_invalidate();
 }
 
+/* (a Halo 2 level's weather plates, h2_weather_plates.c: c_animated_background_plate's
+draw as the H2EK's tag test has it, its rule only, no text kept. A fullscreen
+pass, no depth test or write, cull none: three maps' ALPHA, each x its opacity,
+cov = 1 - product(1 - a o); that x the scene's depth blend (0 at depth blend z
+near, 1 at far), rgb x tint; dst x (1 - a) + the premultiplied colour. Maps wrap,
+linear, no mips. Halo 2 reads a linear depth target: this reads a copy of the depth
+buffer, as a texture can't be read and attached at once */
+#include "../game/h2_weather_plate.h"
+
+extern void (*halo_weather_plate_pass)(struct halo_weather_plate_parameters const *parameters);
+
+static struct
+{
+	GLuint program, vertex_array, maps_sampler, depth_sampler, depth_copy;
+	GLint map_offset, map_scale, opacity, tint, blend, depth_range, viewport, debug;
+	GLsizei width, height;
+	BOOL failed;
+} weather_plate_state;
+
+static BOOL weather_plate_ready(void)
+{
+	static const char *vertex =
+		"void main()\n"
+		"{\n"
+		"	vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+		"	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);\n"
+		"}\n";
+	static const char *fragment =
+		"uniform sampler2D map0, map1, map2, scene_depth;\n"
+		"uniform vec2 map_offset[3];\n"
+		"uniform vec4 map_scale, opacity, tint;\n"
+		"uniform vec2 blend, depth_range;\n"
+		"uniform vec4 viewport;\n"
+		"uniform int debug;\n"
+		"out vec4 color;\n"
+		"void main()\n"
+		"{\n"
+		"	vec2 corner = (gl_FragCoord.xy - viewport.xy) / viewport.zw;\n"
+		"	float a0 = texture(map0, map_offset[0] + corner * map_scale.x).a * opacity.x;\n"
+		"	float a1 = texture(map1, map_offset[1] + corner * map_scale.y).a * opacity.y;\n"
+		"	float a2 = texture(map2, map_offset[2] + corner * map_scale.z).a * opacity.z;\n"
+		"	float cover = 1.0 - (1.0 - a0) * (1.0 - a1) * (1.0 - a2);\n"
+		"	float d = texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r;\n"
+		"	float view_depth = depth_range.x * depth_range.y / (depth_range.y - d * (depth_range.y - depth_range.x));\n"
+		"	float fade = clamp((view_depth - blend.x) / max(blend.y - blend.x, 0.0001), 0.0, 1.0);\n"
+		"	if (debug == 1) { color = vec4(vec3(fade), 1.0); return; }\n"
+		"	cover *= fade;\n"
+		"	if (debug == 2) { color = vec4(vec3(cover), 1.0); return; }\n"
+		"	color = vec4(cover * tint.rgb, cover);\n"
+		"}\n";
+
+	if (weather_plate_state.failed)
+		return FALSE;
+	if (!weather_plate_state.program)
+	{
+		GLuint program = bloom_program_make(vertex, fragment, "weather plate");
+
+		if (!program)
+		{
+			weather_plate_state.failed = TRUE;
+			return FALSE;
+		}
+		weather_plate_state.program = program;
+		weather_plate_state.map_offset = glGetUniformLocation(program, "map_offset");
+		weather_plate_state.map_scale = glGetUniformLocation(program, "map_scale");
+		weather_plate_state.opacity = glGetUniformLocation(program, "opacity");
+		weather_plate_state.tint = glGetUniformLocation(program, "tint");
+		weather_plate_state.blend = glGetUniformLocation(program, "blend");
+		weather_plate_state.depth_range = glGetUniformLocation(program, "depth_range");
+		weather_plate_state.viewport = glGetUniformLocation(program, "viewport");
+		weather_plate_state.debug = glGetUniformLocation(program, "debug");
+		glUseProgram(program);
+		glUniform1i(glGetUniformLocation(program, "map0"), 0);
+		glUniform1i(glGetUniformLocation(program, "map1"), 1);
+		glUniform1i(glGetUniformLocation(program, "map2"), 2);
+		glUniform1i(glGetUniformLocation(program, "scene_depth"), 3);
+		glGenVertexArrays(1, &weather_plate_state.vertex_array);
+		glGenSamplers(1, &weather_plate_state.maps_sampler);
+		glSamplerParameteri(weather_plate_state.maps_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glSamplerParameteri(weather_plate_state.maps_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glSamplerParameteri(weather_plate_state.maps_sampler, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glSamplerParameteri(weather_plate_state.maps_sampler, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		glGenSamplers(1, &weather_plate_state.depth_sampler);
+		glSamplerParameteri(weather_plate_state.depth_sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glSamplerParameteri(weather_plate_state.depth_sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glGenTextures(1, &weather_plate_state.depth_copy);
+		xgpu_gl_state_invalidate();
+	}
+	return TRUE;
+}
+
+static void weather_plate_pass(struct halo_weather_plate_parameters const *parameters)
+{
+	struct render_target_entry *color, *depth;
+	GLsizei width, height;
+	GLuint maps[3];
+	float scale_x, scale_y;
+	int i;
+
+	if (!device.gl_ready || !device.render_target || !device.depth_stencil || !weather_plate_ready())
+		return;
+	color = render_target_get(device.render_target);
+	depth = render_target_get(device.depth_stencil);
+	if (!color || !depth)
+		return;
+	width = (GLsizei)depth->target.gl_width;
+	height = (GLsizei)depth->target.gl_height;
+	for (i = 0; i < 3; i++)
+	{
+		D3DBaseTexture *texture = device.textures[i];
+		struct xgpu_texture_description description;
+		GLenum target;
+
+		if (!texture || !texture->Data)
+			return;
+		maps[i] = xgpu_texture_get((const DWORD *)texture, NULL, &target, &description);
+		if (target != GL_TEXTURE_2D)
+			return;
+	}
+	if (weather_plate_state.width != width || weather_plate_state.height != height)
+	{
+		glBindTexture(GL_TEXTURE_2D, weather_plate_state.depth_copy);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, width, height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+		weather_plate_state.width = width;
+		weather_plate_state.height = height;
+	}
+	/* (the scene's depth as it stands: the blit, then the frame's target with no depth) */
+	glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(color->target.texture, depth->target.texture));
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_get(0, weather_plate_state.depth_copy));
+	glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(color->target.texture, 0));
+	scale_x = color->target.scale[0];
+	scale_y = color->target.scale[1];
+	glViewport((GLint)((float)parameters->viewport[0] * scale_x), (GLint)((float)parameters->viewport[1] * scale_y),
+		(GLsizei)((float)parameters->viewport[2] * scale_x), (GLsizei)((float)parameters->viewport[3] * scale_y));
+	glBindVertexArray(weather_plate_state.vertex_array);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_CULL_FACE);
+	glDepthMask(GL_FALSE);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+	glEnable(GL_BLEND);
+	glBlendEquation(GL_FUNC_ADD);
+	glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+	glUseProgram(weather_plate_state.program);
+	for (i = 0; i < 3; i++)
+	{
+		glActiveTexture(GL_TEXTURE0 + i);
+		glBindTexture(GL_TEXTURE_2D, maps[i]);
+		glBindSampler(i, weather_plate_state.maps_sampler);
+	}
+	glActiveTexture(GL_TEXTURE3);
+	glBindTexture(GL_TEXTURE_2D, weather_plate_state.depth_copy);
+	glBindSampler(3, weather_plate_state.depth_sampler);
+	for (i = 0; i < 3; i++)
+		glUniform2f(weather_plate_state.map_offset + i, parameters->map_offset[i][0], parameters->map_offset[i][1]);
+	{
+		float vectors[3][4] = {
+			{ parameters->map_scale[0], parameters->map_scale[1], parameters->map_scale[2], 0.0f },
+			{ parameters->opacity[0], parameters->opacity[1], parameters->opacity[2], 0.0f },
+			{ parameters->tint[0], parameters->tint[1], parameters->tint[2], 0.0f } };
+
+		glUniform4fv(weather_plate_state.map_scale, 1, vectors[0]);
+		glUniform4fv(weather_plate_state.opacity, 1, vectors[1]);
+		glUniform4fv(weather_plate_state.tint, 1, vectors[2]);
+	}
+	glUniform2f(weather_plate_state.blend, parameters->blend_near, parameters->blend_far);
+	glUniform2f(weather_plate_state.depth_range, parameters->z_near, parameters->z_far);
+	{
+		float bounds[4] = { (float)parameters->viewport[0] * scale_x, (float)parameters->viewport[1] * scale_y,
+			(float)parameters->viewport[2] * scale_x, (float)parameters->viewport[3] * scale_y };
+
+		glUniform4fv(weather_plate_state.viewport, 1, bounds);
+	}
+	glUniform1i(weather_plate_state.debug, parameters->debug);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glDisable(GL_BLEND);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glDepthMask(GL_TRUE);
+	glBindVertexArray(device.vertex_array);
+	for (i = 0; i < 4; i++)
+		glBindSampler(i, 0);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(color->target.texture, depth->target.texture));
+	xgpu_gl_state_invalidate();
+}
+
 static void halo_bloom_pass_install(void)
 {
 #ifndef HALO_ANDROID
 	halo_bloom_pass = bloom_pass;
+	halo_weather_plate_pass = weather_plate_pass;
 #endif
 }
 
@@ -5042,7 +5278,8 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		device.stream_offset = 0;
 		device.index_offset = 0;
 #else
-		device.stream_offset = STREAM_BUFFER_SIZE; /* orphan next frame */
+		/* (each frame the ring's next) */
+		device.stream_offset = STREAM_BUFFER_SIZE;
 		device.index_offset = INDEX_BUFFER_SIZE;
 #endif
 	}
