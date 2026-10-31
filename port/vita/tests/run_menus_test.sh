@@ -1727,9 +1727,10 @@ for case in $cases; do
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ] || [ ! -r "$h3_shared" ]; then
 			echo "--- h3spartan"; echo "SKIP: no HALO_TEST_PROFILE, or no MCC Halo 3 maps"; continue
 		fi
+		# (down nine: past the emblem's rows, the player's MCC having Halo 2 too; right twice: past the Elite)
 		spartan_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:6000"
-		spartan_pad="$spartan_pad down:150:600 down:150:600 down:150:600 wait:150:1500 right:150:500 wait:150:7000 b wait:150:3000 b wait:150:3000"
-		profile_from=$HALO_TEST_PROFILE run h3spartan "$menus_data" 50 "$spartan_pad" HALO_MENU_STYLE=halo3 HALO_H3_MODELS=1 \
+		spartan_pad="$spartan_pad down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 wait:150:1500 right:150:500 wait:150:1500 right:150:500 wait:150:7000 b wait:150:3000 b wait:150:3000"
+		profile_from=$HALO_TEST_PROFILE run h3spartan "$menus_data" 56 "$spartan_pad" HALO_MENU_STYLE=halo3 HALO_H3_MODELS=1 HALO_DEBUG_SCREEN_SIZE=1280x720 \
 			"HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
 		log=$out/h3spartan/run.log
 		grep -aq "menus: h3 customize: model HALO 3 SPARTAN" "$log" || fail h3spartan "MODEL did not step to Halo 3's Spartan"
