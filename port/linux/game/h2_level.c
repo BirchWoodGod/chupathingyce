@@ -232,6 +232,13 @@ struct shader
 	short sky_kind;
 	long sky_bitmap2;
 	float map_scale[2];         /* (a sky's) its moving map's u and v repeats; 0: 1 */
+	/* (schi, PC: plasma_pass_fill) Halo 2's plasma_alpha pass drawn as it
+	is: its noise_map_a, noise_map_b and alpha_map, its colours medium, wide
+	and sharp (r, g, b), each noise's seconds a repeat along u and v (0:
+	still), its fade_bias */
+	boolean plasma_pass;
+	long plasma_bitmap[3];
+	float plasma_colours[3][3], plasma_scroll[2][2], plasma_fade_bias;
 	/* (S7: a powerup's - h2_weapons.c h2w_shell_shaders) 'spla', Halo 2's
 	plasma_shield: its colours facing and glancing (r, g, b, a each), its
 	two noise maps' scales and their movement a second; 'sgla', Halo 2's
@@ -492,6 +499,7 @@ struct build
 	long water_ripple_bitmap, water_reflection_bitmap;
 	long water_fresnel_bitmap;  /* (the sea's Halo 2 fresnel map, + 1; 0 none: the cube path) */
 	boolean water_pass;         /* (the sea drawn by Halo 2's water_static pass - rasterizer_xbox_water.c) */
+	boolean water_sky_equirect; /* (its reflection the sky by azimuth and elevation, a 2D map: flag bit 6) */
 	boolean adding_plane;       /* (plane_add running: its parts are not the BSP's sea copies) */
 	boolean water_ce;           /* (the sea is this engine's water shader) */
 	boolean multiplayer;        /* (a multiplayer map: the scenario has netgame items) */
@@ -2411,6 +2419,119 @@ H2_ALIGN static unsigned char *image_decoded_alpha(struct build *build, long tag
 	return image_decoded_alpha_limit(build, tag, w, h, 256);
 }
 
+/* Halo 2's plasma_alpha pass read for drawing as it is (PC: the chicago
+shader plasma_shader_write makes, drawn by the program in
+rasterizer_xbox_transparent_geometry.c), TRUE; FALSE if the shader is not
+one of three 2D maps. The pass (H2EK shader_passes\plasma\plasma_alpha,
+its combiner text): its maps noise_map_a, noise_map_b, alpha_map in that
+order; its pixel constants color_medium, color_wide, fade_bias,
+color_sharp in that order (MCC energy_static: 101b4a 020409 0 8fa2ff); the
+noises slide as the shader's animation properties have them - a
+translation x (4) or y (5) of the first map's group, then the second's -
+by a ramp (type 4 or 0: a repeat each period) or a periodic slide (type 3,
+shape 6: its rate at the function's fifth real; energy_static's
+jackal_shield_noise 0.4 a second along u and v, its offset map a repeat a
+second along v). A group of references starts again when a component
+repeats (Zanzibar: 5 0 1 2 3 4 6 7 8 9 | 4 5 | 0 1 2 3 6 7 8 9) */
+H2_ALIGN static boolean plasma_pass_fill(struct build *build, long shader_tag, unsigned long shader_address, struct shader *s)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, bitmap_count, constant_count, property_count, reference_count, k, made[3];
+	unsigned long definitions, bitmaps, constants, properties, references, colours[4];
+	int group = 0, seen = 0, c;
+
+	if (getenv("HALO_H2_PLASMA_BAKED") ||
+		!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 3 ||
+		!h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) || constant_count < 4)
+	{
+		return FALSE;
+	}
+	for (k = 0; k < 3; k++)
+	{
+		long map = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
+
+		/* (a default map is a map too: energy_streak's noise_map_b is the
+		kit's clouds_256) */
+		if (map == NONE || (made[k] = bitmap_for(build, map)) == NONE || build->bitmaps[made[k]].type != 0)
+		{
+			return FALSE;
+		}
+	}
+	for (k = 0; k < 4; k++)
+		colours[k] = h2_cache_read32(cache, constants + 4 * k);
+	for (c = 0; c < 3; c++)
+	{
+		s->plasma_colours[0][c] = (float)((colours[0] >> (16 - 8 * c)) & 255) / 255.0f;
+		s->plasma_colours[1][c] = (float)((colours[1] >> (16 - 8 * c)) & 255) / 255.0f;
+		s->plasma_colours[2][c] = (float)((colours[3] >> (16 - 8 * c)) & 255) / 255.0f;
+	}
+	s->plasma_fade_bias = (float)(colours[2] >> 24) / 255.0f;
+	memset(s->plasma_scroll, 0, sizeof(s->plasma_scroll));
+	if (h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties) &&
+		h2_cache_block(cache, definitions + 0x44, 4, &reference_count, &references))
+	{
+		for (k = 0; k < reference_count; k++)
+		{
+			unsigned long reference = h2_cache_read32(cache, references + 4 * k);
+			long component = (long)(reference >> 16), index = (long)(reference & 0xFFFF);
+			unsigned char const *property = index < property_count ? h2_cache_at(cache, properties + 0x14 * index, 0x14) : NULL;
+			unsigned char const *data;
+			long data_size;
+			float period, seconds = 0.0f;
+
+			if (component < 0 || component > 15)
+				continue;
+			if (seen & (1 << component))
+			{
+				group++;
+				seen = 0;
+			}
+			seen |= 1 << component;
+			if (!property || group > 1 || (component != 4 && component != 5))
+				continue;
+			memcpy(&period, property + 8, 4);
+			data_size = read32(property + 0xC);
+			data = data_size >= 24 ? h2_cache_at(cache, read32(property + 0x10), data_size) : NULL;
+			if (!data || period <= 0.0f)
+				continue;
+			if (data[0] == 4 || data[0] == 0)
+			{
+				float low, high;
+
+				memcpy(&low, data + 4, 4);
+				memcpy(&high, data + 8, 4);
+				if (high != low)
+					seconds = period / fabsf(high - low);
+			}
+			else if (data[0] == 3 && data[2] == 6)
+			{
+				/* (a slide over its range - the teleporter's x range is 0..0:
+				no movement that way - at its rate) */
+				float rate, low, high;
+
+				memcpy(&low, data + 4, 4);
+				memcpy(&high, data + 8, 4);
+				memcpy(&rate, data + 20, 4);
+				if (rate > 0.0f && high != low)
+					seconds = period / (rate * fabsf(high - low));
+			}
+			if (seconds > 0.0f && s->plasma_scroll[group][component - 4] == 0.0f)
+				s->plasma_scroll[group][component - 4] = seconds;
+		}
+	}
+	for (k = 0; k < 3; k++)
+		s->plasma_bitmap[k] = made[k];
+	s->plasma_pass = TRUE;
+	platform_log("h2 level: plasma pass %s: medium %02x%02x%02x wide %02x%02x%02x sharp %02x%02x%02x fade %.2f, noise a a repeat each %.2f %.2f s, b %.2f %.2f s",
+		h2_cache_tag_name(cache, shader_tag), (int)(s->plasma_colours[0][0] * 255.0f), (int)(s->plasma_colours[0][1] * 255.0f),
+		(int)(s->plasma_colours[0][2] * 255.0f), (int)(s->plasma_colours[1][0] * 255.0f), (int)(s->plasma_colours[1][1] * 255.0f),
+		(int)(s->plasma_colours[1][2] * 255.0f), (int)(s->plasma_colours[2][0] * 255.0f), (int)(s->plasma_colours[2][1] * 255.0f),
+		(int)(s->plasma_colours[2][2] * 255.0f), s->plasma_fade_bias, s->plasma_scroll[0][0], s->plasma_scroll[0][1],
+		s->plasma_scroll[1][0], s->plasma_scroll[1][1]);
+	return TRUE;
+}
+
 H2_ALIGN static long plasma_glow_bitmap(struct build *build, long shader_tag, unsigned long shader_address)
 {
 	struct h2_cache *cache = build->cache;
@@ -2969,12 +3090,64 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 			}
 			swizzle_into(faces + 4UL * FACE * FACE * face, linear, FACE, FACE, 4);
 		}
+		/* (the pass reflects the sky as a map by azimuth and elevation
+		(256 x 64, the dome's colours as above): a cube's faces met in thin
+		seams at the horizon, columns in the sea; HALO_H2_WATER_SKY_CUBE=1
+		the cube) */
+		if (build->water_pass && !getenv("HALO_H2_WATER_SKY_CUBE"))
+		{
+			enum { AZ = 256, EL = 64 };
+			unsigned char *sky = malloc((unsigned long)AZ * EL * 4), *swizzled = malloc((unsigned long)AZ * EL * 4);
+			unsigned long ax, ey;
+
+			if (sky && swizzled)
+			{
+				for (ey = 0; ey < EL; ey++)
+				{
+					/* (the dome as a fisheye: its zenith its middle, its horizon its
+					rim - the hazy band there is what the sea reflects near the
+					horizon; the cube path's cloud band at 0.4 made columns) */
+					float elevation = 1.5707963f * (ey + 0.5f) / EL;
+					float r = 0.495f * (1.0f - elevation / 1.5707963f);
+
+					for (ax = 0; ax < AZ; ax++)
+					{
+						float angle = 6.2831853f * ((ax + 0.5f) / AZ - 0.5f);
+						float u = 0.5f + cosf(angle) * r, v = 0.5f + sinf(angle) * r;
+						unsigned char *out = sky + 4 * (ey * AZ + ax);
+						int k;
+
+						if (dome)
+						{
+							unsigned long px = (unsigned long)(u * (w - 1)), py = (unsigned long)(v * (h - 1));
+							unsigned char const *texel = dome + 4 * (py * w + px);
+
+							for (k = 0; k < 3; k++)
+								out[k] = texel[k];
+						}
+						else
+						{
+							out[0] = 200; out[1] = (unsigned char)(170.0f - 40.0f * (0.5f - r)); out[2] = (unsigned char)(150.0f - 60.0f * (0.5f - r));
+						}
+						out[3] = 255;
+					}
+				}
+				swizzle_into(swizzled, sky, AZ, EL, 4);
+				*reflection = bitmap_made(build, "h2\\bitmaps\\water sky", AZ, EL, 11, 0, 0, swizzled, (unsigned long)AZ * EL * 4);
+				swizzled = NULL;
+				build->water_sky_equirect = *reflection != NONE;
+			}
+			free(sky);
+			free(swizzled);
+		}
 		free(linear);
 		free(dome);
 		free(reflection_map);
-		if (faces)
+		if (faces && !build->water_sky_equirect)
 			*reflection = bitmap_made(build, "h2\\bitmaps\\water reflection", FACE, FACE, 11, 0, 2, faces,
 				6UL * FACE * FACE * 4);
+		else
+			free(faces);
 	}
 	build->water_ripple_bitmap = *ripple + 1;
 	build->water_reflection_bitmap = *reflection + 1;
@@ -3475,7 +3648,9 @@ H2_ALIGN static void shader_map_animation(struct build *build, unsigned long sha
 		memcpy(&low, data + 4, 4);
 		memcpy(&high, data + 8, 4);
 		memcpy(&value, data + 4, 4);
-		if ((type == 4 || type == 5) && data[0] == 0 && period > 0.0f && high != low)
+		/* (a ramp (0) or a periodic function (4: the shore foam's
+		waves_shorline, 0 to 1 each 20 s) slides a repeat each period) */
+		if ((type == 4 || type == 5) && (data[0] == 0 || data[0] == 4) && period > 0.0f && high != low)
 		{
 			float *scroll = type == 4 ? scroll_u : scroll_v;
 
@@ -4498,6 +4673,47 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 			}
 		}
+		/* (two_alpha_clouds off the sky - Zanzibar's shore foam, zanzibar_waves:
+		Halo 2's pass clouds_simple_transparent draws cloud_map x cloud_mask,
+		alpha their product, the cloud map (waves_shorline, the white swirls)
+		translated by its animation (a 20 s period); the mask (its alpha the
+		bands' shape) still. Drawn as the mask alone at 3/4 alpha the swirls
+		were faint bands next to MCC's (h2mapfx round 3)) */
+		if (foam && strstr(template_name, "two_alpha_clouds") && !getenv("HALO_H2_FOAM_OLD") && count > 0)
+		{
+			long definition_count, bitmap_count, k, cloud = NONE, mask = NONE;
+			unsigned long definitions, bitmaps;
+
+			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
+				h2_cache_block(build->cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
+			{
+				for (k = 0; k < bitmap_count && k < 2; k++)
+				{
+					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+					char const *name = b != NONE ? h2_cache_tag_name(build->cache, b) : "";
+
+					if (b == NONE || strstr(name, "\\color_") || strstr(name, "\\default_"))
+						continue;
+					if (k == 0)
+						cloud = bitmap_for(build, b);
+					else
+						mask = bitmap_for(build, b);
+				}
+			}
+			if (cloud != NONE && mask != NONE)
+			{
+				s->bitmap = cloud;
+				s->sky_bitmap2 = mask;
+				s->sky_kind = _sky_kind_alpha_clouds;
+				s->group = 'schi';
+				s->blend = 0 | 0x400;   /* (alpha blended; 0x400: alpha the maps' product - sky_shader_write) */
+				shader_map_animation(build, t.address, &s->scroll_u, &s->scroll_v, &s->map_scale[0], &s->map_scale[1]);
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 level: foam %s: cloud map %s x mask %s, scroll %.1f %.1f s", h2_cache_tag_name(build->cache, tag),
+						build->bitmaps[cloud].path, build->bitmaps[mask].path, s->scroll_u, s->scroll_v);
+				goto transparent_done;
+			}
+		}
 		/* (transparent\\waves - the waterfalls and water walls (Sanctuary,
 		Waterworks): its waves_mask's alpha its shape, its waves1 map falling
 		(bitmap translation y, sanc_waterfall's a repeat each 5 s), alpha
@@ -4692,8 +4908,20 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		in its colours, added, not its offset map) */
 		if (strstr(template_name, "\\transparent\\plasma"))
 		{
-			long glow = plasma_glow_bitmap(build, tag, t.address);
+			long glow;
 
+#ifndef HALO_VITA
+			/* (the PC draws the pass itself - plasma_pass_fill; the Vita's
+			shader set has no program for it: the glow below) */
+			if (strstr(template_name, "\\transparent\\plasma_alpha") && !strstr(template_name, "active_camo") &&
+				plasma_pass_fill(build, tag, t.address, s))
+			{
+				s->bitmap = s->plasma_bitmap[0];
+				s->blend = (short)(3 | (s->blend & 0x100));
+				goto plasma_done;
+			}
+#endif
+			glow = plasma_glow_bitmap(build, tag, t.address);
 			if (glow != NONE)
 			{
 				s->bitmap = glow;
@@ -4742,6 +4970,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					}
 				}
 			}
+plasma_done:;
 		}
 		/* (glass - a vehicle's windshield, two_alpha_env_multichannel: no
 		translucent map, its first map a reflection cube, which drawn flat and
@@ -7942,7 +8171,7 @@ over what is behind it as blend says (FramebufferBlendFunction) */
 b30's sea has them), the reflection cube, the view's tints - looking down
 mostly the sea's colour and what is under it, along it mostly the sky */
 H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, unsigned long ripple_id,
-	unsigned long reflection_id, boolean pool, unsigned long fresnel_id)
+	unsigned long reflection_id, boolean pool, unsigned long fresnel_id, boolean sky_equirect)
 {
 	unsigned long ripples;
 	unsigned char *o;
@@ -7965,7 +8194,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	boolean h2_rule = !pool && fresnel_id != 0xFFFFFFFFUL;
 
 	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) :
-		(h2_rule ? (1 << 5) : 0) | (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
+		(h2_rule ? (1 << 5) : 0) | (h2_rule && sky_equirect ? (1 << 6) : 0) | (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
 	region_reference(r, root + 0x4C, 'bitm', h2_rule ? fresnel_id : 0xFFFFFFFFUL);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
@@ -8138,7 +8367,7 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		if (kind == _sky_kind_alpha_clouds)
 		{
 			write16(o + 0x2C, 2);   /* colour: times the next map's */
-			write16(o + 0x2E, 1);   /* alpha: the next map's */
+			write16(o + 0x2E, (blend & 0x400) ? 2 : 1);   /* alpha: the next map's; 0x400 (the shore foam) times it */
 		}
 		else if (kind == _sky_kind_add_illum_detail)
 		{
@@ -8170,6 +8399,62 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 		if (scale && scale[1] > 0.0f)
 			writef(o + 0x58, scale[1]);
 	}
+}
+
+/* Halo 2's plasma_alpha pass (plasma_pass_fill): a transparent chicago
+shader of its three maps - noise_map_a and noise_map_b sliding as its
+animations have them, alpha_map -, added, two-sided as asked, flagged
+(extra flag 14) for the PC's program that draws the pass itself
+(rasterizer_xbox_transparent_geometry.c h2_plasma_fragment_source); its
+colours medium, wide and sharp kept in the maps' padding (bytes 4..16 of
+each map), fade_bias and the perpendicular brightness (1: the template's
+default) in the first's 16..24. Without the program the maps multiply:
+a dim glow */
+H2_ALIGN static void plasma_shader_write(struct region *r, unsigned long root, unsigned long const *ids, float const colours[3][3],
+	float const scroll[2][2], float fade_bias, boolean two_sided)
+{
+	unsigned long maps;
+	int k, c;
+
+	write16(region_at(r, root + 0x02), 2);
+	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
+	write16(region_at(r, root + 0x28), two_sided ? 1 << 2 : 0);
+	write16(region_at(r, root + 0x2C), 3);      /* add */
+	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
+	maps = region_block(r, root + 0x54, 3, 220);
+	if (r->b.failed)
+		return;
+	write16(region_at(r, root + 0x60), 1 << 14);
+	for (k = 0; k < 3; k++)
+	{
+		unsigned char *o = region_at(r, maps + 220 * k);
+
+		for (c = 0; c < 3; c++)
+			writef(o + 4 + 4 * c, colours[k][c]);
+		write16(o + 0x2C, 2);   /* colour: times the next map's */
+		write16(o + 0x2E, 2);
+		writef(o + 0x54, 1.0f);
+		writef(o + 0x58, 1.0f);
+		writef(o + 0xA8, 1.0f);
+		writef(o + 0xB0, 1.0f);
+		writef(o + 0xB8, 1.0f);
+		writef(o + 0xC0, 1.0f);
+		writef(o + 0xC8, 1.0f);
+		writef(o + 0xD0, 360.0f);
+		region_reference(r, maps + 220 * k + 0x6C, 'bitm', ids[k]);
+		if (k < 2 && scroll[k][0] > 0.0f)
+		{
+			write16(o + 0xA6, 6);
+			writef(o + 0xA8, scroll[k][0]);
+		}
+		if (k < 2 && scroll[k][1] > 0.0f)
+		{
+			write16(o + 0xB6, 6);
+			writef(o + 0xB8, scroll[k][1]);
+		}
+	}
+	writef(region_at(r, maps + 16), fade_bias);
+	writef(region_at(r, maps + 20), 1.0f);
 }
 
 /* a scope's screen (h2w_scope_camera_shader): a transparent chicago
@@ -10342,8 +10627,10 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 			/* (under this engine's water, which shows what is under it: a sea
 			floor everywhere, so the open sea is not black below) */
 			if (build->water_ce && floor_shader != NONE && !getenv("HALO_H2_NO_SEA_FLOOR"))
+				/* (as fine a grid as the water's: the vertex fog over two giant
+				triangles drew a hard band across the sea where they met) */
 				plane_add(build, cluster, x0, x1, y0, y1, height - (getenv("HALO_H2_SEA_FLOOR_DEPTH") ?
-					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f), floor_shader, 8.0f, 1);
+					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f), floor_shader, 8.0f, grid);
 		}
 	}
 }
@@ -16102,12 +16389,23 @@ H2_ALIGN static boolean h2_level_build_made(
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
 					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
 					build->water_pass && build->water_fresnel_bitmap && build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ?
-						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL);
+						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
 			{
 				scope_camera_shader_write(&tags, root, bitmap, tag_id(bitmap_first + build->shaders[i].scope_overlay_bitmap));
+				continue;
+			}
+			if (build->shaders[i].group == 'schi' && build->shaders[i].plasma_pass)
+			{
+				unsigned long ids[3];
+				int k;
+
+				for (k = 0; k < 3; k++)
+					ids[k] = tag_id(bitmap_first + build->shaders[i].plasma_bitmap[k]);
+				plasma_shader_write(&tags, root, ids, build->shaders[i].plasma_colours, build->shaders[i].plasma_scroll,
+					build->shaders[i].plasma_fade_bias, (build->shaders[i].blend & 0x100) != 0);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].sky_kind != _sky_kind_none &&
