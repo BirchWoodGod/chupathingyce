@@ -5265,9 +5265,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		{
 			water_maps(build, t.address, &s->ripple_bitmap, &s->reflection_bitmap);
 			/* (the sea on the PC's pass: its bump flipbook sheet as its
-			ripple map; a pool too (water_pool_cube's bump_map is the same
-			flipbook), HALO_H2_POOL_OLD the first frame's ripple) */
-			if (build->water_atlas_bitmap && (!strstr(template_name, "water_pool") || !getenv("HALO_H2_POOL_OLD")))
+			ripple map; a pool keeps the first frame's ripple) */
+			if (build->water_atlas_bitmap && !strstr(template_name, "water_pool"))
 				s->ripple_bitmap = build->water_atlas_bitmap - 1;
 			s->bitmap = s->ripple_bitmap;
 			s->group = 'swat';
@@ -6724,8 +6723,6 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 		if (build->shaders[shader].sea_definition && !build->adding_plane && !getenv("HALO_H2_WATER_BSP_COPY"))
 			continue;
 		build->shaders[shader].in_bsp = TRUE;
-		if (build->shaders[shader].water_pool && getenv("HALO_H2_DEBUG") && count >= 3 && first >= 0 && s->indices[first] < s->vertex_count)
-			fprintf(stderr, "h2 level: a pool's surface at %.1f %.1f %.1f\n", s->positions[3 * s->indices[first]], s->positions[3 * s->indices[first] + 1], s->positions[3 * s->indices[first] + 2]);
 		if (first < 0 || count < 3 || first > s->index_count || count > s->index_count - first)
 		{
 			if (getenv("HALO_H2_DEBUG"))
@@ -8992,7 +8989,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	/* (the sea by Halo 2's pass - water_maps: flag bit 5, its fresnel map
 	in the base map slot, its 2D reflection map; rasterizer_xbox_water.c
 	draws it from the scene copied, the cube path where it cannot) */
-	boolean h2_rule = (!pool || !getenv("HALO_H2_POOL_OLD")) && fresnel_id != 0xFFFFFFFFUL;
+	boolean h2_rule = !pool && fresnel_id != 0xFFFFFFFFUL;
 
 	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) :
 		(h2_rule ? (1 << 5) : 0) | (h2_rule && sky_equirect ? (1 << 6) : 0) | (h2_rule && atlas_frames > 0 ? (1 << 7) : 0) |
@@ -9022,7 +9019,7 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 		turned Beaver Creek's stream a pale blue-white sheet at eye level); its
 		env_tint_color (0.77, 0.81, 0.99) between. Its tint_color as the
 		reflection's tint (round 1) cast the beds purple) */
-		if (pool && !h2_rule)
+		if (pool)
 		{
 			float down = getenv("HALO_H2_POOL_PERPENDICULAR") ? (float)atof(getenv("HALO_H2_POOL_PERPENDICULAR")) : 0.08f;
 			float along = getenv("HALO_H2_POOL_PARALLEL") ? (float)atof(getenv("HALO_H2_POOL_PARALLEL")) : 0.25f;
@@ -17298,11 +17295,8 @@ H2_ALIGN static boolean h2_level_build_made(
 			{
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
 					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
-					/* (a pool on the pass too - H2EK water_pool_cube: fresnel.a x its own
-					cube + (1 - fresnel.a) x the scene behind -, the level's fresnel map
-					(scenarios\\bitmaps\\water\\fresnel, both's), the cube variant) */
-					build->water_pass && build->water_fresnel_bitmap && (build->shaders[i].water_pool || build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1) ?
-						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect && !build->shaders[i].water_pool,
+					build->water_pass && build->water_fresnel_bitmap && build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ?
+						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect,
 					build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0);
 				continue;
 			}
