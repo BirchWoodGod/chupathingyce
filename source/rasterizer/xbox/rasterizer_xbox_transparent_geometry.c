@@ -176,6 +176,74 @@ an explosion's shock wave. h2u[0] the viewport in the target's pixels
 the copy is upside down */
 extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
 
+/* (port) Halo 2's plasma_alpha pass (H2EK shader_passes\plasma\plasma_alpha,
+its combiner text, stage by stage; the Xbox's register rules: outputs
+clamped to -1..1, SIGNED as it is, HALF_BIAS less a half, EXPAND twice
+less one, INVERT one less, a mux by R0's alpha against a half):
+  R0 = T1 - HALF_BIAS(T2); R0a = T2b - HALF_BIAS(T1b)     (noise a, noise b)
+  R0a = 4 (SIGNED(R0a)^2 mux SIGNED(R0b)^2)                 basic plasma
+  T1 = R0a; R0a = 0 mux EXPAND(R0a)^2                       sharpened
+  R1 = R0a color_medium + INVERT(R0a) color_wide; R0a = 0 mux EXPAND(R0a)^2
+  R0a = 0 mux EXPAND(R0a)^2; D1 = ((1 - D0a)^2)^2
+(a mux takes its first term where R0's alpha is under a half, else its
+second: "0 mux x" is 0 below a half - each sharpening cuts the plasma under
+a half away, so the sharp colour is left on thin cores at the noises'
+crossings, the wide colour over the soft bolts, medium between)
+  D0a = D0a (1 - fade_bias) + (1 - D1b) fade_bias
+  R0 = R1 T1 + R0a color_sharp; T1a = D0a T3a                (the alpha map's alpha)
+  SRCCOLOR = T1a R0, SRCALPHA = 0, added.
+D0a is the vertex shader's (transparent_generic_reflection): one facing,
+perpendicular_brightness glancing - the template's default 1, no fade.
+The chicago's maps are in the pass's order (tex0 noise a, tex1 noise b,
+tex2 the alpha map), their texcoords moved by the shader's animations;
+h2u[1..3] the colours medium, wide, sharp, h2u[4] fade_bias, the
+perpendicular brightness, a debug view */
+static char const h2_plasma_fragment_source[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform sampler2D tex2;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 h2u[5];\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 t1 = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"	vec4 t2 = texture(tex1, xT1.xy * texture_scale[1].xy);\n"
+	"	vec4 t3 = texture(tex2, xT2.xy * texture_scale[2].xy);\n"
+	"	float r0a = clamp(t2.b - (t1.b - 0.5), -1.0, 1.0);\n"
+	"	float r0b = clamp(t1.b - (t2.b - 0.5), -1.0, 1.0);\n"
+	"	float basic = clamp(4.0 * (r0a < 0.5 ? r0a * r0a : r0b * r0b), -1.0, 1.0);\n"
+	"	float e = 2.0 * clamp(basic, 0.0, 1.0) - 1.0;\n"
+	"	float s1 = basic < 0.5 ? 0.0 : e * e;\n"
+	"	vec3 r1 = clamp(s1 * h2u[1].rgb + (1.0 - s1) * h2u[2].rgb, -1.0, 1.0);\n"
+	"	e = 2.0 * s1 - 1.0;\n"
+	"	float s2 = s1 < 0.5 ? 0.0 : e * e;\n"
+	"	e = 2.0 * s2 - 1.0;\n"
+	"	float s3 = s2 < 0.5 ? 0.0 : e * e;\n"
+	"	float d0a = h2u[4].y;\n"
+	"	float d1 = (1.0 - d0a) * (1.0 - d0a);\n"
+	"	d1 *= d1;\n"
+	"	d0a = d0a * (1.0 - h2u[4].x) + (1.0 - d1) * h2u[4].x;\n"
+	"	vec3 c = clamp(r1 * basic + s3 * h2u[3].rgb, 0.0, 1.0);\n"
+	"	float a = clamp(d0a * t3.a, 0.0, 1.0);\n"
+	"	if (h2u[4].z > 3.5) { fragment_color = vec4(t3.aaa, 1.0); return; }\n"
+	"	if (h2u[4].z > 2.5) { fragment_color = vec4(vec3(s3), 1.0); return; }\n"
+	"	if (h2u[4].z > 1.5) { fragment_color = vec4(vec3(basic), 1.0); return; }\n"
+	"	if (h2u[4].z > 0.5) { fragment_color = vec4(t1.bbb, 1.0); return; }\n"
+	"	fragment_color = vec4(c * a, 0.0);\n"
+	"}\n";
+
+/* (the program is set for one chicago draw: cleared after it) */
+static boolean h2_plasma_program_set;
+
 static char const distortion_fragment_source[] =
 	"#version 450 core\n"
 	"in vec4 xD0;\n"
@@ -394,6 +462,10 @@ enum
 {
 	_shader_transparent_chicago_extra_flag_dont_fade_active_camouflage_bit = 0,
 	_shader_transparent_chicago_extra_flag_numeric_countdown_timer_bit,
+	/* (port) a Halo 2 plasma_alpha pass's (h2_level.c plasma_shader_write):
+	its three maps noise a, noise b and the alpha map, drawn by
+	h2_plasma_fragment_source where the device has it */
+	_shader_transparent_chicago_extra_flag_h2_plasma_bit = 14,
 };
 
 enum
@@ -3052,6 +3124,33 @@ void rasterizer_transparent_geometry_group_draw(
 									}
 								}
 							}
+#ifdef HALO_LINUX
+							/* (port) Halo 2's plasma_alpha pass: its program over
+							the chicago's maps and texcoords (h2_plasma_fragment_source);
+							elsewhere the chicago's own combiner (the maps multiplied) */
+							if (TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_bit) &&
+								halo_custom_fragment_program && shader_transparent_chicago->chicago.maps.count >= 3 &&
+								!getenv("HALO_H2_PLASMA_PASS_OFF"))
+							{
+								float plasma_uniforms[4][4];
+								short k;
+
+								for (k = 0; k < 3; k++)
+								{
+									struct shader_transparent_chicago_map const *map = TAG_BLOCK_GET_ELEMENT(
+										&shader_transparent_chicago->chicago.maps, k, struct shader_transparent_chicago_map);
+
+									csmemcpy(&plasma_uniforms[k][0], (byte const *)map + 4, 3 * sizeof(float));
+									plasma_uniforms[k][3] = 0.0f;
+									if (!k)
+										csmemcpy(&plasma_uniforms[3][0], (byte const *)map + 16, 2 * sizeof(float));
+								}
+								plasma_uniforms[3][2] = getenv("HALO_H2_PLASMA_DEBUG") ? (float)atoi(getenv("HALO_H2_PLASMA_DEBUG")) : 0.0f;
+								plasma_uniforms[3][3] = 0.0f;
+								halo_custom_fragment_program(h2_plasma_fragment_source, &plasma_uniforms[0][0], 4);
+								h2_plasma_program_set = TRUE;
+							}
+#endif
 							break;
 						}
 
@@ -3823,8 +3922,11 @@ void rasterizer_transparent_geometry_group_draw(
 					rasterizer_set_pixel_shader(&pixel_shader);
 					rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
 #ifdef HALO_LINUX
-					if (distortion > 0)
+					if (distortion > 0 || h2_plasma_program_set)
+					{
 						halo_custom_fragment_program(NULL, NULL, 0);
+						h2_plasma_program_set = FALSE;
+					}
 #endif
 				}
 
