@@ -233,7 +233,7 @@ void breakable_surface_damage(
 						damage_fraction /= material->breakable_surface.maximum_vitality;
 
 						surface->vitality -= damage_fraction;
-
+					
 						if (surface->vitality <= 0.0f)
 						{
 							BIT_VECTOR_SET_FLAG((long *)breakable_surface_flags_get(), breakable_surface_index, FALSE);
@@ -379,6 +379,23 @@ static void breakable_surface_effect(
 	
 	struct structure_bsp *structure_bsp = global_structure_bsp_get();
 	struct collision_bsp *collision_bsp = global_collision_bsp_get();
+
+#ifdef HALO_LINUX
+	/* port: a Halo 2 pane's sound and shards (h2_vehicle_wrecks.c; no tag
+	of them on a Halo CE level) */
+	{
+		extern void h2_breakable_broke(real_point3d const *centre, real radius);
+		struct structure_bsp *h2_structure_bsp = global_structure_bsp_get();
+
+		if (breakable_surface_index < h2_structure_bsp->breakable_surfaces.count)
+		{
+			struct structure_breakable_surface *pane = TAG_BLOCK_GET_ELEMENT(&h2_structure_bsp->breakable_surfaces,
+				breakable_surface_index, struct structure_breakable_surface);
+
+			h2_breakable_broke(&pane->centroid, pane->bounding_radius);
+		}
+	}
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\breakable_surfaces.c", 251, damage_data);
 

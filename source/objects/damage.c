@@ -143,6 +143,10 @@ symbols in this file:
 #include "units/bipeds.h"
 #include "units/units.h"
 #include "units/vehicles.h"
+#ifdef HALO_LINUX
+#include "../port/linux/game/h2_skulls.h"
+real h2_skulls_vitality_scale(long object_index);
+#endif
 
 #ifdef HALO_LINUX
 /* network_game_globals.c's */
@@ -487,6 +491,9 @@ real object_get_maximum_body_vitality(
 
 	if (!ignore_difficulty)
 		result *= game_difficulty_get_team_value(1, object->object.owner_team_index);
+#ifdef HALO_LINUX
+	result *= h2_skulls_vitality_scale(object_index);
+#endif
 
 	return result;
 }
@@ -500,6 +507,9 @@ real object_get_maximum_shield_vitality(
 
 	if (!ignore_difficulty)
 		result *= game_difficulty_get_team_value(2, object->object.owner_team_index);
+#ifdef HALO_LINUX
+	result *= h2_skulls_vitality_scale(object_index);
+#endif
 
 	return result;
 }
@@ -1221,6 +1231,11 @@ static void object_damage_aftermath(
 			damage_effect->damage.instantaneous_acceleration *
 			object_definition->object.acceleration_scale *
 			0.033333335f;
+#ifdef HALO_LINUX
+		/* port: Halo 2's Sputnik skull, a blow's acceleration times 3 (h2_skulls.c) */
+		if (h2_skull_on(_h2_skull_sputnik))
+			acceleration_scale *= 3.f;
+#endif
 		scale_vector3d(&direction, acceleration_scale, &acceleration);
 
 		switch (object->object.type)
@@ -1451,6 +1466,14 @@ static void object_damage_body(
 				{
 					object->object.body_vitality = 0.f;
 					SET_FLAG(*being_damaged_flags, _object_being_damaged_killed_instantly_bit, TRUE);
+#ifdef HALO_LINUX
+					/* port: a head shot's body goes limp at once (ragdolls.c) */
+					{
+						extern void ragdolls_note_head_shot(long object_index);
+
+						ragdolls_note_head_shot(object_index);
+					}
+#endif
 					if (game_engine_running())
 						SET_FLAG(*being_damaged_flags, _object_being_damaged_force_hard_ping_bit, TRUE);
 				}
@@ -1694,6 +1717,16 @@ void object_cause_damage(
 	/* (a Halo 2 level's hit on a vehicle's Halo 2 child object - its
 	turret -: the child's alone, h2_vehicle_physics.c) */
 	boolean h2_child_hit = FALSE;
+#endif
+
+#ifdef HALO_LINUX
+	/* (unit_only_takes_damage_from_players_team: h2_scripts.c) */
+	{
+		extern boolean h2_scripts_damage_passes_by(long object_index, short owner_team_index);
+
+		if (h2_scripts_damage_passes_by(object_index, damage->owner_team_index))
+			return;
+	}
 #endif
 
 #ifdef HALO_LINUX

@@ -52,6 +52,7 @@ is used for. No Bungie text is kept here.
 #include "h2_campaign.h"
 #include "h2_ai.h"
 #include "h2_menu.h"
+#include "h2_skulls.h"
 #include "cache/cache_files.h"
 #include "game/game.h"
 #include "game/game_engine.h"
@@ -62,6 +63,9 @@ is used for. No Bungie text is kept here.
 #include "memory/data.h"
 #include "objects/objects.h"
 #include "objects/damage.h"
+#include "cache/cache_files.h"
+#include "items/weapons.h"
+#include "scenario/scenario.h"
 #include "objects/object_types.h"
 #include "game/player_control.h"
 #include "sound/game_sound.h"
@@ -1013,6 +1017,18 @@ H2_ALIGN static void sleep_forever_evaluate(short function_index, long thread_in
 }
 
 /* the arguments of a call of a function of fixed parameters */
+/* (a function of any argument types - parameter count NONE: native_call_fits -
+the scripts' weapon, damage and object names as they are, evaluated) */
+static long *arguments_any(short function_index, long thread_index, short maximum, boolean initialize)
+{
+	short count;
+	long *a = hs_runtime_arguments_evaluate_all(thread_index, maximum, &count, initialize);
+
+	if (a)
+		function_called(function_index, thread_index);
+	return a;
+}
+
 static long *arguments_get(short function_index, long thread_index, boolean initialize)
 {
 	static long none[1];
@@ -2167,14 +2183,14 @@ absorbers (60), breaks them; 07a's flyby is a shake, no damage, not played
 here. Not 1:1: no damage amount against the object's vitality */
 H2_ALIGN static void damage_object_evaluate(short function_index, long thread_index, boolean initialize)
 {
-	long *a = arguments_get(function_index, thread_index, initialize);
+	long *a = arguments_any(function_index, thread_index, 2, initialize);
 	struct h2_cache *cache = h2_scripts_cache();
 	struct h2_cache_tag tag;
 
 	if (!a)
 		return;
 	if (a[0] != NONE && a[1] != NONE && object_try_and_get(a[1]) && cache &&
-		h2_cache_tag_get(cache, a[0] & 0xFFFF, &tag))
+		h2_cache_tag_get(cache, h2_cache_tag_from_handle(cache, (unsigned long)a[0]), &tag))
 	{
 		unsigned long bits = h2_cache_read32(cache, tag.address + 0x24);
 		real damage;
@@ -2187,6 +2203,235 @@ H2_ALIGN static void damage_object_evaluate(short function_index, long thread_in
 		}
 	}
 	hs_return(thread_index, 0);
+}
+
+/* (weapon_hold_trigger <weapon> <long trigger> <boolean>): a placed weapon's
+trigger held by the script, hs_doc "turns the trigger for a weapon on/off":
+03a's and 07a's scripted gunfire (43 sites, trigger 0 all). Held until
+released or the weapon goes */
+enum { H2_HELD_TRIGGERS = 16 };
+static long held_triggers[H2_HELD_TRIGGERS];
+static short held_trigger_count;
+
+H2_ALIGN static void weapon_hold_trigger_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_any(function_index, thread_index, 3, initialize);
+	short k;
+
+	if (!a)
+		return;
+	for (k = 0; k < held_trigger_count && held_triggers[k] != a[0]; k++)
+		;
+	if (((union value *)&a[2])->b && a[0] != NONE && k == held_trigger_count && held_trigger_count < H2_HELD_TRIGGERS)
+		held_triggers[held_trigger_count++] = a[0];
+	else if (!((union value *)&a[2])->b && k < held_trigger_count)
+		held_triggers[k] = held_triggers[--held_trigger_count];
+	hs_return(thread_index, 0);
+}
+
+static void held_triggers_update(void)
+{
+	void weapon_owner_update(long weapon_index, word control_flags, real primary_trigger);
+	short k;
+
+	for (k = 0; k < held_trigger_count; k++)
+	{
+		struct object_datum *weapon = object_try_and_get(held_triggers[k]);
+
+		if (!weapon || weapon->object.type != _object_type_weapon)
+			held_triggers[k--] = held_triggers[--held_trigger_count];
+		else
+			weapon_owner_update(held_triggers[k], FLAG(_weapon_control_primary_trigger_bit), 1.0f);
+	}
+}
+
+/* the loaded damage effect of a Halo 2 damage tag's leaf name (NONE): this engine
+holds one by its weapon's chain, not by the tag */
+static long damage_tag_loaded(long handle)
+{
+	struct h2_cache *cache = h2_scripts_cache();
+	long tag = cache && handle != NONE ? h2_cache_tag_from_handle(cache, (unsigned long)handle) : NONE;
+	char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
+	char const *leaf;
+	size_t length;
+	struct tag_iterator iterator;
+	long tag_index;
+
+	if (!name)
+		return NONE;
+	leaf = strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
+	length = strcspn(leaf, ".");
+	tag_iterator_new(&iterator, 'jpt!');
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		char const *candidate = tag_get_name(tag_index);
+		char const *candidate_leaf = strrchr(candidate, '\\') ? strrchr(candidate, '\\') + 1 : candidate;
+
+		if (!strncmp(candidate_leaf, leaf, length) && !candidate_leaf[length])
+			return tag_index;
+	}
+	platform_log("h2 scripts: no loaded damage effect %s", name);
+	return NONE;
+}
+
+/* (damage_new <damage> <cutscene_flag>): hs_doc "causes the specified damage at
+the specified flag" (01b's grenade blasts); none loaded, nothing hurt */
+H2_ALIGN static void damage_new_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_any(function_index, thread_index, 2, initialize);
+	long found;
+
+	if (!a)
+		return;
+	found = damage_tag_loaded(a[0]);
+	if (found != NONE && argument_short(a, 1) >= 0 && argument_short(a, 1) < global_scenario_get()->cutscene_flags.count)
+	{
+		unsigned char const *flag = (unsigned char const *)global_scenario_get()->cutscene_flags.address +
+			CE_CUTSCENE_FLAG_SIZE * argument_short(a, 1);
+		struct damage_data damage;
+
+		damage_data_new(&damage, found);
+		memcpy(&damage.origin, flag + 0x24, sizeof(damage.origin));
+		damage.epicenter = damage.origin;
+		scenario_location_from_point(&damage.location, &damage.origin);
+		area_of_effect_cause_damage(&damage, NONE);
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (damage_players <damage>): hs_doc "damages all players with the given damage
+effect" (01b's flybys, shakes); none loaded, nothing */
+H2_ALIGN static void damage_players_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_any(function_index, thread_index, 1, initialize);
+	long found, player_index;
+
+	if (!a)
+		return;
+	found = damage_tag_loaded(a[0]);
+	for (player_index = found != NONE ? data_next_index(player_data, NONE) : NONE; player_index != NONE;
+		player_index = data_next_index(player_data, player_index))
+	{
+		long unit_index = player_get(player_index)->unit_index;
+
+		if (unit_index != NONE && object_try_and_get(unit_index))
+		{
+			struct damage_data damage;
+
+			damage_data_new(&damage, found);
+			object_get_origin(unit_index, &damage.origin);
+			damage.epicenter = damage.origin;
+			object_cause_damage(&damage, unit_index, NONE, NONE, NONE, NULL);
+		}
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (ice_cream_flavor_stock <long>), (ice_cream_flavor_available <long>): a skull
+found; whether one is on (h2_skulls.c) */
+H2_ALIGN static void ice_cream_flavor_stock_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_skull_found((short)a[0]);
+	hs_return(thread_index, 0);
+}
+
+H2_ALIGN static void ice_cream_flavor_available_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, h2_skull_available((short)a[0]));
+}
+
+/* (h2_skulls.c) the globals' "ice cream" sound, when the level holds it */
+void h2_scripts_skull_sound(void)
+{
+	long tag_index = tag_loaded('snd!', "sound\\visual_effects\\ice_cream_flavor\\ice_cream_flavor2");
+
+	if (tag_index != NONE)
+		scripted_sound_new(tag_index, NONE, 1.0f);
+	else
+		platform_log("h2 skulls: the ice cream sound is not in this level's tags");
+}
+
+/* (biped_ragdoll <unit>): hs_doc "given a dead biped, turns on ragdoll" */
+H2_ALIGN static void biped_ragdoll_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	void ragdolls_unit_died(long unit_index);
+	long *a = arguments_any(function_index, thread_index, 1, initialize);
+	struct object_datum *object;
+
+	if (!a)
+		return;
+	object = a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	if (object && object->object.type == _object_type_biped && TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+		ragdolls_unit_died(a[0]);
+	hs_return(thread_index, 0);
+}
+
+/* (object_dynamic_simulation_disable <object> <boolean>): hs_doc "makes it
+fixed". A device is fixed already (46 sites, gondolas and plugs); anything else
+stopped where it is */
+H2_ALIGN static void object_dynamic_simulation_disable_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_any(function_index, thread_index, 2, initialize);
+	struct object_datum *object;
+
+	if (!a)
+		return;
+	object = a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	if (object && ((union value *)&a[1])->b && !TEST_FLAG(_object_mask_device, object->object.type))
+	{
+		memset(&object->object.translational_velocity, 0, sizeof(object->object.translational_velocity));
+		memset(&object->object.angular_velocity, 0, sizeof(object->object.angular_velocity));
+		SET_FLAG(object->object.flags, _object_at_rest_bit, TRUE);
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (unit_only_takes_damage_from_players_team <unit> <boolean>): hs_doc "used for
+the tartarus boss fight", 08b: damage from anyone but the players' team passes
+him by */
+enum { H2_PLAYER_TEAM_ONLY_UNITS = 4 };
+static long player_team_only_units[H2_PLAYER_TEAM_ONLY_UNITS];
+static short player_team_only_count;
+
+H2_ALIGN static void unit_only_takes_damage_from_players_team_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_any(function_index, thread_index, 2, initialize);
+	short k;
+
+	if (!a)
+		return;
+	for (k = 0; k < player_team_only_count && player_team_only_units[k] != a[0]; k++)
+		;
+	if (((union value *)&a[1])->b && a[0] != NONE && k == player_team_only_count && k < H2_PLAYER_TEAM_ONLY_UNITS)
+		player_team_only_units[player_team_only_count++] = a[0];
+	else if (!((union value *)&a[1])->b && k < player_team_only_count)
+		player_team_only_units[k] = player_team_only_units[--player_team_only_count];
+	hs_return(thread_index, 0);
+}
+
+/* (damage.c) the blow does not reach this unit */
+boolean h2_scripts_damage_passes_by(long object_index, short owner_team_index)
+{
+	short k;
+
+	for (k = 0; k < player_team_only_count; k++)
+	{
+		if (player_team_only_units[k] == object_index)
+		{
+			long player_index = local_player_get_player_index(0);
+
+			return player_index != NONE && (long)owner_team_index != (long)player_get(player_index)->team_index;
+		}
+	}
+	return FALSE;
 }
 
 /* (map_reset): starts the map from the beginning */
@@ -3006,8 +3251,18 @@ static struct native_function const native_functions[] =
 	{ "player_action_test_look_up_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
 	{ "cinematic_clone_players_weapon", _hs_type_void, cinematic_clone_players_weapon_evaluate, 3,
 		{ _hs_type_object, _hs_type_string, _hs_type_string } },
-	{ "damage_object", _hs_type_void, damage_object_evaluate, 2, { _hs_type_long_integer, _hs_type_object } },
+	{ "damage_object", _hs_type_void, damage_object_evaluate, NONE, { 0 } },
 	{ "map_reset", _hs_type_void, map_reset_evaluate, 0, { 0 } },
+	{ "weapon_hold_trigger", _hs_type_void, weapon_hold_trigger_evaluate, NONE, { 0 } },
+	{ "damage_new", _hs_type_void, damage_new_evaluate, NONE, { 0 } },
+	{ "damage_players", _hs_type_void, damage_players_evaluate, NONE, { 0 } },
+	{ "biped_ragdoll", _hs_type_void, biped_ragdoll_evaluate, NONE, { 0 } },
+	{ "ice_cream_flavor_stock", _hs_type_void, ice_cream_flavor_stock_evaluate, 1, { _hs_type_long_integer } },
+	{ "ice_cream_flavor_available", _hs_type_boolean, ice_cream_flavor_available_evaluate, 1, { _hs_type_long_integer } },
+	{ "object_dynamic_simulation_disable", _hs_type_void, object_dynamic_simulation_disable_evaluate, NONE, { 0 } },
+	{ "unit_only_takes_damage_from_players_team", _hs_type_void, unit_only_takes_damage_from_players_team_evaluate, NONE, { 0 } },
+	/* (a local frame of motion for physics that respects it, 04b's plummet: nothing here respects one) */
+	{ "physics_set_velocity_frame", _hs_type_void, nothing_evaluate, 3, { _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "object_at_marker", _hs_type_object, object_at_marker_evaluate, 2, { _hs_type_object, _hs_type_string } },
 	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
 	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
@@ -3068,7 +3323,7 @@ static char const *const no_op_prefixes[] =
 	"data_mine_", "texture_cache_flush", "geometry_cache_flush", "cache_block_for_one_frame", "object_type_predict",
 	"objects_predict", "camera_predict_", "rasterizer_bloom_", "cinematic_lightmap_shadow_", "render_lights_enable_cinematic_shadow",
 	"pvs_", "garbage_collect_unsafe", "sound_suppress_ambience_update_on_revert", "cinematic_screen_effect_set_",
-	"object_cinematic_visibility", "ice_cream_flavor_", "enable_render_light_suppressor", "disable_render_light_suppressor",
+	"object_cinematic_visibility", "enable_render_light_suppressor", "disable_render_light_suppressor",
 	"loading_screen_fade_to_white", "texture_camera_", "cinematic_enable_ambience_details", "object_type_predict_high",
 	/* (debug: Halo 2's release builds draw no time code) */
 	"time_code_",
@@ -4094,6 +4349,8 @@ void h2_scripts_update(void)
 		network_coop_names_log("local");
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
+	held_triggers_update();
+	h2_skulls_update();
 	h2_cinematics_update();
 	if (h2_scripts_globals.variable_count)
 		object_variables_update();

@@ -805,3 +805,36 @@ boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 	object->object.body_vitality = 0.0f;
 	return TRUE;
 }
+
+/* a Halo 2 pane broken (breakable_surfaces.c), at its centre: globals\\glass's
+break - its sound, and shards at the pane's middle and about it. Halo 2's
+breakable surface emits its glass_death particles over the pane; these are the
+level's glass effects, by name (h2_effects.c) */
+void h2_breakable_broke(real_point3d const *centre, real radius)
+{
+	static char const *const names[] = { "h2\\effects\\impact\\impact_bullet_large\\brittle_glass", "h2\\effects\\generic\\solids\\glass_break_death" };
+	char const *locations[1] = { "" };
+	int n, k;
+
+	h2_sound_play_at("materials\\brittle\\glass\\glass_break_large", centre);
+	for (n = 0; n < 2; n++)
+	{
+		long definition = tag_loaded('effe', names[n]);
+
+
+		for (k = 0; definition != NONE && k < 5; k++)
+		{
+			real_point3d point = *centre;
+			real_vector3d down = { 0.0f, 0.0f, -1.0f };
+
+			if (k)
+			{
+				point.x += real_random_range(-0.5f, 0.5f) * radius;
+				point.y += real_random_range(-0.5f, 0.5f) * radius;
+				point.z += real_random_range(-0.5f, 0.5f) * radius;
+			}
+			effect_new_unattached_from_markers(definition, NONE, NULL, 1, locations, &point, &down, 1.0f, 1.0f, NULL, NULL, FALSE);
+		}
+	}
+}
+

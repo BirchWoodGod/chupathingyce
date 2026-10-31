@@ -522,6 +522,31 @@ static boolean decorator_subcluster_too_far(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (port) a Halo 2 level at the PC tier: what the camera's cluster's PVS
+holds, against the frustum, not the portals traversed. Halo 2's clusters are
+many and small; walking a line through Ivory Tower, clusters left the traversal
+for a frame or more and came back - 7 of 12 for a frame at one step, 256 surfaces
+for 3992 at another - the map popping in and out on the owner's recording. By the
+PVS the same walk has no such step, and the frame's surfaces stay inside the
+budget. The Vita keeps the traversal, its fill is the budget, with near portals
+seen through (portal_hull_from_points). HALO_H2_PORTALS=1: the traversal here too */
+static short structure_visibility_traversed_clusters;
+static boolean structure_visibility_budget_hit;
+
+static boolean structure_visibility_by_pvs(
+	void)
+{
+#ifdef HALO_VITA
+	return FALSE;
+#else
+	extern boolean h2_player_physics_level(void);
+
+	return h2_player_physics_level() && !getenv("HALO_H2_PORTALS") && render.cluster_index != NONE;
+#endif
+}
+#endif
+
 static void structure_visibility_traverse_subclusters(
 	struct structure_bsp *structure)
 {
@@ -550,7 +575,19 @@ static void structure_visibility_traverse_subclusters(
 			&structure->clusters,
 			rendered_cluster->cluster_index,
 			struct structure_visibility_cluster);
+#ifdef HALO_LINUX
+		/* (the whole view - a portal's narrowed frustum still changes with a
+		step: Ivory Tower's 4247 and 9253 surfaces a step apart - until a frame
+		fills the surface budget on this map: then, for the rest of it, those
+		the traversal reached keep their portals' frustum and only the PVS's
+		additions the whole view, last. Street Sweeper's far buildings left the
+		frame otherwise) */
+		frustum = structures_use_pvs_for_vs || render.cluster_index == NONE ||
+			(structure_visibility_by_pvs() && (!structure_visibility_budget_hit ||
+				rendered_cluster_index >= structure_visibility_traversed_clusters))
+#else
 		frustum = structures_use_pvs_for_vs || render.cluster_index == NONE
+#endif
 			? &render.frustum
 			: &rendered_cluster->frustum;
 
@@ -1091,6 +1128,23 @@ static short portal_hull_from_points(
 		winding = -winding;
 	}
 
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level: a camera a little off a portal - one wu, either
+	side - sees through it whole. Its clusters are many and small, the camera's
+	leaf does not always agree with the portal's plane, and a hull that close
+	came out behind the camera or cut to nothing: clusters left the frame and
+	came back as the player walked, Ivory Tower's wall by the lifts, the map
+	popping in and out. HALO_H2_PORTAL_NEAR: another distance */
+	{
+		extern boolean h2_player_physics_level(void);
+		static real near_distance = -1.f;
+
+		if (near_distance < 0.f)
+			near_distance = getenv("HALO_H2_PORTAL_NEAR") ? (real)atof(getenv("HALO_H2_PORTAL_NEAR")) : 1.f;
+		if (fabs(facing) < near_distance && h2_player_physics_level() && !camera->mirrored)
+			return _portal_hull_from_portal_degenerate;
+	}
+#endif
 	if (fabs(facing) < 0.1f)
 	{
 		hull_result = _portal_hull_from_portal_degenerate;
@@ -2267,6 +2321,31 @@ void structure_visibility_compute(
 	}
 #endif
 
+#ifdef HALO_LINUX
+	/* (the traversal's clusters first, the nearest: a frame past the
+	surface budget loses the far ones the PVS added) */
+	if (!structures_use_pvs_for_vs && structure_visibility_by_pvs())
+	{
+		unsigned long const *pvs = structure_bsp_get_cluster_pvs(structure, (short)render.cluster_index);
+		short cluster_index;
+
+		structure_visibility_traversed_clusters = render.rendered_cluster_count;
+		for (cluster_index = 0; cluster_index < structure->clusters.count; cluster_index++)
+		{
+			if (BIT_VECTOR_TEST_FLAG(pvs, cluster_index) && !BIT_VECTOR_TEST_FLAG(render.visible_cluster_flags, cluster_index) &&
+				render.rendered_cluster_count < MAXIMUM_RENDERED_CLUSTERS)
+			{
+				struct rendered_cluster *rendered_cluster;
+
+				BIT_VECTOR_SET_FLAG(render.visible_cluster_flags, cluster_index, TRUE);
+				structure_visibility_globals.rendered_cluster_indices[cluster_index] = render.rendered_cluster_count++;
+				rendered_cluster = rendered_cluster_get(structure_visibility_globals.rendered_cluster_indices[cluster_index]);
+				rendered_cluster->cluster_index = cluster_index;
+				render_frustum_get_projection_bounds(&render.frustum, &rendered_cluster->clip_bounds);
+			}
+		}
+	}
+#endif
 	if (structures_use_pvs_for_vs)
 	{
 		short cluster_index;
@@ -2337,6 +2416,27 @@ void structure_visibility_compute(
 
 		structure_visibility_traverse_surface_lists(structure);
 	}
+#ifdef HALO_LINUX
+	{
+		extern unsigned long halo_map_generation;
+		static unsigned long generation;
+
+		if (generation != halo_map_generation)
+		{
+			generation = halo_map_generation;
+			structure_visibility_budget_hit = FALSE;
+		}
+		if (render.environment_surface_count >= MAXIMUM_RENDERED_ENVIRONMENT_SURFACES)
+			structure_visibility_budget_hit = TRUE;
+	}
+	if (getenv("HALO_DEBUG_VISIBILITY"))
+	{
+		void platform_log(const char *format, ...);
+
+		platform_log("VIS %.3f %.3f %.3f c %ld n %d s %ld", render.camera.position.x, render.camera.position.y, render.camera.position.z,
+			(long)render.cluster_index, (int)render.rendered_cluster_count, (long)render.environment_surface_count);
+	}
+#endif
 
 	return;
 }
