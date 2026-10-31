@@ -46,6 +46,8 @@ kill). HALO_H2_MACHINE_DAMAGE=0 turns it off.
 #include "devices/devices.h"
 #include "devices/device_definitions.h"
 #include "game/game.h"
+#include "game/cheats.h"
+#include "units/units.h"
 #include "h2_machine_riders.h"
 #include "h2_shadows.h"
 
@@ -271,6 +273,13 @@ static void machine_collision_damage(
 
 		if (unit->object.parent_object_index != NONE || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
 			continue;
+		/* (cheat_deathless_player holds against a machine too: object_cause_damage's
+		instant kill does not ask, and 06a's closing pistons killed the test player) */
+		if (cheat.deathless_player && TEST_FLAG(_object_mask_unit, unit->object.type) &&
+			((struct unit_datum *)unit)->unit.player_index != NONE)
+		{
+			continue;
+		}
 		vector_from_points3d(&machine->object.bounding_sphere_center, &unit->object.bounding_sphere_center, &d);
 		if (magnitude3d(&d) > machine->object.bounding_sphere_radius + unit->object.bounding_sphere_radius)
 			continue;

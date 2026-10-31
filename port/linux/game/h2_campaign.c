@@ -465,6 +465,40 @@ static char const *const h2_campaign_levels[] =
 	"08a_deltacliffs", "07b_forerunnership", "08b_deltacontrol",
 };
 
+long h2_campaign_level_count(
+	void)
+{
+	return (long)NUMBEROF(h2_campaign_levels);
+}
+
+char const *h2_campaign_level_name(
+	long index)
+{
+	return index >= 0 && index < (long)NUMBEROF(h2_campaign_levels) ? h2_campaign_levels[index] : NULL;
+}
+
+long h2_campaign_level_index(
+	char const *map_name)
+{
+	char const *last;
+	size_t length;
+	short k;
+
+	if (!map_name)
+		return NONE;
+	/* (a scenario's path, a tag's name - "h2\\03a_oldmombasa" -, or the level's name) */
+	last = strrchr(map_name, '\\');
+	last = last ? last + 1 : map_name;
+	length = strlen(last);
+	for (k = 0; k < (short)NUMBEROF(h2_campaign_levels); k++)
+	{
+		if (strlen(h2_campaign_levels[k]) == length && !strncasecmp(last, h2_campaign_levels[k], length))
+			return k;
+	}
+
+	return NONE;
+}
+
 char const *h2_campaign_next_level(
 	char const *map_name)
 {

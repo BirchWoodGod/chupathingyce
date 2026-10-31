@@ -208,7 +208,8 @@ struct persistent_check_file
 };
 
 /* the save's and its check's paths, and the save's size and time */
-static boolean persistent_check_paths(
+static boolean persistent_check_paths_named(
+	char const *name,
 	char *save_path,
 	char *check_path,
 	unsigned long *file_size,
@@ -219,13 +220,22 @@ static boolean persistent_check_paths(
 
 	if (!game_state_get_persistent_storage_path(directory) || strlen(directory) > 200)
 		return FALSE;
-	sprintf(save_path, "%s%s.bin", directory, game_state_persistent_storage_name());
-	sprintf(check_path, "%s%s.chk", directory, game_state_persistent_storage_name());
+	sprintf(save_path, "%s%s.bin", directory, name);
+	sprintf(check_path, "%s%s.chk", directory, name);
 	if (!GetFileAttributesExA(save_path, GetFileExInfoStandard, &attributes))
 		return FALSE;
 	*file_size = attributes.nFileSizeLow;
 	*modification_time = attributes.ftLastWriteTime;
 	return TRUE;
+}
+
+static boolean persistent_check_paths(
+	char *save_path,
+	char *check_path,
+	unsigned long *file_size,
+	FILETIME *modification_time)
+{
+	return persistent_check_paths_named(game_state_persistent_storage_name(), save_path, check_path, file_size, modification_time);
 }
 
 /* the kept answer for the save whose header (as stored) is given */
@@ -267,7 +277,8 @@ static boolean persistent_check_read(
 	return found;
 }
 
-static void persistent_check_write(
+static void persistent_check_write_named(
+	char const *name,
 	void const *stored_header,
 	long header_size,
 	long buffer_size,
@@ -281,7 +292,7 @@ static void persistent_check_write(
 
 	memset(&check, 0, sizeof(check));
 	if (header_size > PERSISTENT_CHECK_HEADER_MAXIMUM ||
-		!persistent_check_paths(save_path, check_path, &check.file_size, &check.modification_time))
+		!persistent_check_paths_named(name, save_path, check_path, &check.file_size, &check.modification_time))
 	{
 		return;
 	}
@@ -296,6 +307,16 @@ static void persistent_check_write(
 		return;
 	WriteFile(file, &check, sizeof(check), &bytes_written, NULL);
 	CloseHandle(file);
+}
+
+static void persistent_check_write(
+	void const *stored_header,
+	long header_size,
+	long buffer_size,
+	boolean result,
+	boolean corrupted)
+{
+	persistent_check_write_named(game_state_persistent_storage_name(), stored_header, header_size, buffer_size, result, corrupted);
 }
 #endif
 
@@ -335,6 +356,15 @@ void platform_log(const char *format, ...);
 
 #define GAME_STATE_WRITE_PIECE (256 * 1024)
 
+/* (port) whether the next checkpoint is also the profile's campaign save
+(game_state_save: a Halo 2 campaign level, one player) */
+static boolean game_state_persist_next;
+void game_state_port_persist_next_checkpoint(
+	boolean persist)
+{
+	game_state_persist_next = persist;
+}
+
 static struct
 {
 	void *snapshot;
@@ -342,6 +372,10 @@ static struct
 	boolean unavailable;
 	boolean write_pending;
 	boolean writing;
+	/* (a Halo 2 campaign checkpoint, also the profile's save: its path, the
+	file written in place of the checkpoint file) */
+	boolean persist;
+	char persist_path[256];
 	pthread_mutex_t lock;
 	halo_cond_t changed;
 	pthread_t thread;
@@ -356,6 +390,74 @@ static double game_state_writer_ms(
 	QueryPerformanceCounter(&now);
 	QueryPerformanceFrequency(&frequency);
 	return frequency.QuadPart ? (double)(now.QuadPart - from->QuadPart) * 1000.0 / (double)frequency.QuadPart : 0.0;
+}
+
+
+/* (port) a checkpoint of a Halo 2 campaign level is the profile's save too,
+as Halo 2's are (Resume: "Load your most recent saved checkpoint"): the copy
+written to the profile's savegame_h2.bin in the format Save and Quit writes
+(game_state_write_to_persistent_storage: the header's checksum is the CRC
+of the whole game state with the checksum field zero; the body first and
+the header last), instead of the checkpoint file, which nothing reads back
+while the copy is valid. Returns whether the file was written. */
+static boolean game_state_persist_snapshot(
+	byte *snapshot,
+	long size,
+	char const *path)
+{
+	struct game_state_header *header = (struct game_state_header *)snapshot;
+	long header_size = sizeof(struct game_state_header), offset;
+	unsigned long checksum, bytes_written = 0;
+	byte saved_header[2048];
+	boolean written = TRUE;
+	HANDLE file;
+
+	if (header_size > (long)sizeof(saved_header) || size != GAME_STATE_FILE_SIZE)
+		return FALSE;
+	header->checksum = 0;
+	crc_new(&checksum);
+	crc_checksum_buffer(&checksum, snapshot, size);
+	header->checksum = checksum;
+	memcpy(saved_header, snapshot, header_size);
+	file = CreateFileA(path, GENERIC_READ|GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	/* (an old save's header goes first: a torn write leaves no header to match the body) */
+	{
+		byte zeroes[2048];
+		OVERLAPPED overlapped;
+
+		memset(zeroes, 0, sizeof(zeroes));
+		memset(&overlapped, 0, sizeof(overlapped));
+		written = WriteFile(file, zeroes, header_size, &bytes_written, &overlapped) && bytes_written == (unsigned long)header_size;
+	}
+	for (offset = header_size; written && offset < size; offset += GAME_STATE_WRITE_PIECE)
+	{
+		OVERLAPPED overlapped;
+		long piece = size - offset;
+
+		if (piece > GAME_STATE_WRITE_PIECE)
+			piece = GAME_STATE_WRITE_PIECE;
+		memset(&overlapped, 0, sizeof(overlapped));
+		overlapped.Offset = (unsigned long)offset;
+		bytes_written = 0;
+		written = WriteFile(file, snapshot + offset, piece, &bytes_written, &overlapped) && bytes_written == (unsigned long)piece;
+		Sleep(1);
+	}
+	if (written)
+	{
+		OVERLAPPED overlapped;
+
+		memset(&overlapped, 0, sizeof(overlapped));
+		written = WriteFile(file, saved_header, header_size, &bytes_written, &overlapped) && bytes_written == (unsigned long)header_size;
+	}
+	if (written && GetFileSize(file, NULL) != (unsigned long)GAME_STATE_FILE_SIZE)
+		written = FALSE;
+	CloseHandle(file);
+	game_state_persistent_storage_generation++;
+	if (written)
+		persistent_check_write_named("savegame_h2", saved_header, header_size, size, TRUE, FALSE);
+	return written;
 }
 
 static void *game_state_writer_thread(
@@ -388,6 +490,22 @@ static void *game_state_writer_thread(
 		textures and sounds, the log - waited behind it) */
 		QueryPerformanceCounter(&started);
 		written = TRUE;
+		if (game_state_writer.persist)
+		{
+			/* (the profile's save in place of the checkpoint file; the lock
+			held by no one: the copy is read by nobody until this is done) */
+			if (game_state_persist_snapshot((byte *)game_state_writer.snapshot,
+				xbox_game_state_globals.buffer_size, game_state_writer.persist_path))
+			{
+				if (game_state_writer.writes++ < 4)
+					platform_log("game state: checkpoint written to the profile's campaign save in %.1f ms (in the background)",
+						game_state_writer_ms(&started));
+			}
+			else
+				platform_log("game state: couldn't write the checkpoint to the profile's campaign save (#%d)", (int)GetLastError());
+			written = TRUE;
+		}
+		else
 		{
 			long offset;
 
@@ -638,6 +756,17 @@ boolean game_state_write_to_file(
 		game_state_writer.snapshot_valid = TRUE;
 		xbox_game_state_globals.file_valid_for_read = TRUE;
 		pthread_mutex_lock(&game_state_writer.lock);
+		game_state_writer.persist = FALSE;
+		if (game_state_persist_next)
+		{
+			char directory[256];
+
+			if (game_state_get_persistent_storage_path(directory) && strlen(directory) < 200)
+			{
+				sprintf(game_state_writer.persist_path, "%ssavegame_h2.bin", directory);
+				game_state_writer.persist = TRUE;
+			}
+		}
 		game_state_writer.write_pending = TRUE;
 		halo_cond_broadcast(&game_state_writer.changed);
 		pthread_mutex_unlock(&game_state_writer.lock);
@@ -852,6 +981,32 @@ boolean game_state_persistent_storage_exists(
 	strcat(path, game_state_persistent_storage_name());
 	strcat(path, ".bin");
 	return GetFileAttributesA(path) != (unsigned long)-1;
+}
+
+/* (port) the profile's directory (ends in the separator), for the Halo 2
+campaign's progress file (h2_progress.c); FALSE with no profile chosen */
+boolean game_state_port_profile_directory(
+	char *path)
+{
+	return game_state_get_persistent_storage_path(path) && strlen(path) < 200;
+}
+
+/* (port) the Halo 2 campaign save deleted (New Campaign and Select Level
+start a level over: Halo 2 warns the saved progress is lost; the game's
+end) */
+void game_state_port_discard_h2_save(
+	void)
+{
+	char directory[256], path[300];
+
+	if (!game_state_port_profile_directory(directory))
+		return;
+	game_state_writer_wait();
+	game_state_persistent_storage_generation++;
+	sprintf(path, "%ssavegame_h2.bin", directory);
+	DeleteFileA(path);
+	sprintf(path, "%ssavegame_h2.chk", directory);
+	DeleteFileA(path);
 }
 #endif
 

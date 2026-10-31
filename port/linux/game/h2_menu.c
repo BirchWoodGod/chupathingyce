@@ -55,6 +55,8 @@ skin's words' height below the one before.
 #include "saved games/player_profile.h"
 #include "../../vita/include/vita_version.h"
 #include "h2_map_picture.h"
+#include "h2_campaign.h"
+#include "h2_progress.h"
 #include "rasterizer/rasterizer_cinematics.h"
 #include "networking/network_game_globals.h"
 #include "saved games/game_state.h"
@@ -302,6 +304,8 @@ static short h2_menu_screen(void)
 	return h2_menu.stack[h2_menu.depth - 1];
 }
 
+static boolean h2_menu_campaign_master_valid;
+boolean game_state_port_profile_directory(char *path);
 static void h2_menu_leave_for_hub(char const *why);
 /* (the settings panel's Open the game hub: system_link_shortcut.h) */
 extern volatile int halo_hub_request;
@@ -431,7 +435,7 @@ static void h2_menu_load(void)
 	h2_menu.stack[0] = H2_MENU_SCREEN_MAIN;
 	h2_menu.pause = FALSE;
 	memset(h2_menu.focus, 0, sizeof(h2_menu.focus));
-	h2_menu.difficulty = 1;
+	h2_menu.difficulty = h2_progress_difficulty();
 	h2_menu.start_time = h2_menu.focus_time = system_milliseconds();
 	h2_menu.leaving = FALSE;
 	memset(h2_menu.held, 0, sizeof(h2_menu.held));
@@ -489,6 +493,7 @@ static void h2_menu_load(void)
 			}
 		}
 		h2_menu.loaded = TRUE;
+		h2_menu_campaign_master_valid = FALSE;
 		/* (asked again from the lobby: its game select open over the main menu) */
 		if (!h2_menu.lobby_loading && h2_menu.reopen != NONE && h2_menu.reopen > 0 && h2_menu.reopen < H2_MENU_SCREENS)
 		{
@@ -2081,6 +2086,9 @@ static long h2_menu_current_choice(short screen)
 		}
 		case H2_MENU_SCREEN_DIFFICULTY:
 			return h2_menu.difficulty;
+		case H2_MENU_SCREEN_LEVELS:
+			/* (the level select opens on the next level to play) */
+			return h2_menu.file->screens[H2_MENU_SCREEN_LEVELS].item_count - 1;
 		case H2_MENU_SCREEN_VIBRATION:
 		case H2_MENU_SCREEN_THUMBSTICKS:
 		case H2_MENU_SCREEN_BUTTONS:
@@ -2188,9 +2196,77 @@ static void h2_menu_profile_set(short look_sensitivity, short invert_look)
 		profile.controller_settings.button_preset, index != NONE ? "saved" : "no profile saved: this run");
 }
 
+/* ---- the campaign's screens, as Halo 2's lists make them
+(c_campaign_options_list, c_campaign_level_handles_list)
+
+CAMPAIGN OPTIONS: Resume - only when the profile has a saved game - then, for
+a profile, Select Level (restart_solo_campaign) and Cooperative; with no
+profile, New Campaign (solo) and Cooperative. The level select lists the
+levels up to the first one not yet won (its last item the next to play). The
+file keeps all of them: this keeps each screen's items as they were made
+(h2_menu_master) and shows those that apply. */
+static struct h2_menu_file_screen h2_menu_master[2];
+
+static void h2_menu_campaign_refresh(short screen)
+{
+	struct h2_menu_file_screen *shown = &h2_menu.file->screens[screen], *master;
+	char path[256], directory[256];
+	short difficulty;
+	long k, count = 0;
+	boolean profile;
+
+	if (screen != H2_MENU_SCREEN_CAMPAIGN_OPTIONS && screen != H2_MENU_SCREEN_LEVELS)
+		return;
+	if (!h2_menu_campaign_master_valid)
+	{
+		h2_menu_master[0] = h2_menu.file->screens[H2_MENU_SCREEN_CAMPAIGN_OPTIONS];
+		h2_menu_master[1] = h2_menu.file->screens[H2_MENU_SCREEN_LEVELS];
+		h2_menu_campaign_master_valid = TRUE;
+	}
+	master = &h2_menu_master[screen == H2_MENU_SCREEN_LEVELS];
+	profile = game_state_port_profile_directory(directory);
+	if (screen == H2_MENU_SCREEN_LEVELS)
+	{
+		long unlocked = h2_progress_unlocked();
+
+		*shown = *master;
+		/* (the items are in the campaign's order: a prefix; a level whose map is
+		not in the folder has no item) */
+		for (k = 0; k < shown->item_count && h2_campaign_level_index(shown->item_ids[k]) < unlocked; k++)
+			;
+		shown->item_count = k;
+		platform_log("h2 menu: the level select lists %ld of %ld levels (the next to play the last)", (long)shown->item_count,
+			(long)master->item_count);
+		return;
+	}
+	*shown = *master;
+	shown->item_count = 0;
+	for (k = 0; k < master->item_count; k++)
+	{
+		char const *id = master->item_ids[k];
+		boolean show = TRUE;
+
+		if (!strcmp(id, "resume_solo_campaign"))
+			show = profile && h2_progress_saved_game(path, sizeof(path), &difficulty, NULL, 0);
+		else if (!strcmp(id, "solo"))
+			show = !profile;
+		else if (!strcmp(id, "restart_solo_campaign"))
+			show = profile;
+		if (!show)
+			continue;
+		memcpy(shown->items[count], master->items[k], sizeof(shown->items[0]));
+		memcpy(shown->item_ids[count], master->item_ids[k], sizeof(shown->item_ids[0]));
+		memcpy(shown->descriptions[count], master->descriptions[k], sizeof(shown->descriptions[0]));
+		count++;
+	}
+	shown->item_count = count;
+	platform_log("h2 menu: campaign options: %ld items (profile %s)", count, profile ? "there" : "none");
+}
+
 /* a screen opened over the one open */
 static void h2_menu_open(short screen)
 {
+	h2_menu_campaign_refresh(screen);
 	if (h2_menu.depth < H2_MENU_STACK && (h2_menu.file->screens[screen].item_count > 0 ||
 		(screen == H2_MENU_SCREEN_KEYBOARD && h2_menu.file->key_count > 0) || screen == H2_MENU_SCREEN_ERROR ||
 		screen == H2_MENU_SCREEN_BROWSER || (screen == H2_MENU_SCREEN_ABOUT && h2_menu.file->screens[screen].name[0])))
@@ -2466,6 +2542,26 @@ static void h2_menu_choose(short screen, long item)
 				platform_log("h2 menu: cooperative: two players, split screen");
 				h2_menu_open(H2_MENU_SCREEN_LEVELS);
 			}
+			else if (!strcmp(id, "resume_solo_campaign"))
+			{
+				/* (Resume: the latest checkpoint's level on its difficulty;
+				the level's start loads the profile's save, game_state.c) */
+				char scenario[160];
+				short difficulty = 1;
+
+				if (!h2_progress_saved_game(scenario, sizeof(scenario), &difficulty, NULL, 0))
+				{
+					platform_log("h2 menu: resume: no saved game to load");
+					h2_menu_sound(_h2_menu_sound_error);
+					return;
+				}
+				platform_log("h2 menu: resume: %s on difficulty %d", scenario, (int)difficulty);
+				h2_menu.leaving = TRUE;
+				h2_menu.returning = TRUE;
+				h2_menu.away = FALSE;
+				main_set_difficulty(difficulty);
+				main_set_map_name(scenario);
+			}
 			else
 			{
 				platform_log("h2 menu: %s is not this menu's yet", id);
@@ -2483,6 +2579,10 @@ static void h2_menu_choose(short screen, long item)
 			if (!h2_menu.level[0])
 				return;
 			platform_log("h2 menu: starting %s at difficulty %d", h2_menu.level, h2_menu.difficulty);
+			/* (one player: a level begun over - New Campaign, Select Level - lets the
+			saved game go, and keeps the difficulty chosen) */
+			if (player_spawn_count == 1)
+				h2_progress_level_begun(h2_menu.level, h2_menu.difficulty);
 			h2_menu.leaving = TRUE;
 			h2_menu.returning = TRUE;
 			h2_menu.away = FALSE;

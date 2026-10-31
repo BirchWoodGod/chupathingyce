@@ -59,6 +59,20 @@ void ragdolls_props_network_host_tick(void);
 word ragdolls_props_network_entry_size(void);
 void ragdolls_props_network_handle_states(void const *entries, short count);
 
+/* (HALO_PHYSICS_ENGINE=jolt, a HALO_JOLT build) the props' Jolt world - the
+level's mesh, the props, the vehicles -, which the ragdolls share: TRUE it
+exists; stepped once a tick, by the props' tick (the machine that runs the
+game) or else by the ragdolls' */
+boolean ragdolls_props_jolt_world(void);
+void ragdolls_props_jolt_step(void);
+/* (h2_jolt_hull.c, a build with Jolt) the world with the level in it, made if
+need be whatever engine the props are on; a tick's step, once; a body's
+rotation from its forward and up, and back */
+boolean ragdolls_props_hull_world(void);
+void ragdolls_props_hull_step(void);
+void ragdolls_props_jolt_quaternion(real_vector3d const *forward, real_vector3d const *up, float q[4]);
+void ragdolls_props_jolt_axes(float const q[4], real_vector3d *forward, real_vector3d *up);
+
 /* (main.c's "@props ...") tests */
 void ragdolls_props_test_command(char const *arguments);
 

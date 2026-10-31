@@ -80,6 +80,11 @@ void physics_update_with_forces(
 	real hull_friction,
 	real_vector3d const *force,
 	real_vector3d const *torque);
+void physics_hull_move(long object_index, real_point3d const *to, real_vector3d const *to_forward, real_vector3d const *to_up,
+	real_vector3d *velocity, real_vector3d *angular_velocity);
+void physics_hull_state(long object_index, struct mass_point_datum *mass_points, unsigned long passive_mass_points,
+	unsigned long touching_mass_points, real_vector3d const *last_velocity, real_vector3d const *last_angular_velocity,
+	real_vector3d *force, real_vector3d *torque);
 #endif
 
 

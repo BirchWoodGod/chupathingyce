@@ -1395,6 +1395,14 @@ void h2_cinematics_update(void)
 				}
 				normalize3d(&place.up);
 			}
+			/* (a vehicle's velocity its animation's motion: its gravity's, run
+			up under a script holding it, went to what it let go - the
+			Pelican's Scorpion left at 10 wu/s, objects_detach) */
+			if (object->object.parent_object_index == NONE && object->object.type == _object_type_vehicle)
+			{
+				vector_from_points3d(&object->object.position, &place.position, &object->object.translational_velocity);
+				set_real_vector3d(&object->object.angular_velocity, 0.0f, 0.0f, 0.0f);
+			}
 			object_set_position(a->object_index, &place.position, &place.forward, &place.up);
 			/* (its scale the animation's: Halo 2's cinematic sets are models
 			shrunk by their animations - x01's ships and matte paintings;

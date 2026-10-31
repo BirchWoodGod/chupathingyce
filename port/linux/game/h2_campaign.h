@@ -48,6 +48,18 @@ as switch_bsp does); FALSE if the scenario has none so named */
 boolean h2_campaign_switch_bsp_by_name(
 	char const *name);
 
+/* Halo 2's campaign levels in the order they are played (00a, 01a, 01b, 03a,
+03b, 04a, 04b, 05a, 05b, 06a, 06b, 07a, 08a, 07b, 08b: Uprising comes before
+High Charity, as the levels' scripts lead on): their count, their names
+("03a_oldmombasa"), and the place of a level named by its scenario's path,
+its tag's name or its name (NONE: not a campaign level) */
+long h2_campaign_level_count(
+	void);
+char const *h2_campaign_level_name(
+	long index);
+long h2_campaign_level_index(
+	char const *map_name);
+
 /* (h2_scripts.c) the campaign's functions of Halo 2's scripts played here:
 unit_add_equipment (the level's starting profiles, Halo 2's), the nav
 points (activate_team_nav_point_*, breadcrumbs_*: Halo 2's waypoint

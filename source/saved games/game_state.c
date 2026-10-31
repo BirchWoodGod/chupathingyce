@@ -440,7 +440,11 @@ void game_state_save(
 #ifdef HALO_LINUX
 	{
 		unsigned long long started = halo_load_profile_now();
+		void game_state_port_persist_next_checkpoint(boolean persist);
+		boolean main_port_h2_checkpoints_are_saves(void);
 
+		/* port: a Halo 2 campaign level's checkpoint is the profile's save too */
+		game_state_port_persist_next_checkpoint(main_port_h2_checkpoints_are_saves());
 		game_state_globals.saved_game_valid = (game_state_write_to_file()!=FALSE);
 		game_state_h2_reverted_since_save = FALSE;
 		game_state_checkpoint_tick = game_state_globals.saved_game_valid ? (long)game_time_get() : NONE;

@@ -1327,6 +1327,16 @@ static boolean physics_compute_vehicle_collision(
 	set_real_vector3d(&torque0, 0.0f, 0.0f, 0.0f);
 	set_real_vector3d(&torque1, 0.0f, 0.0f, 0.0f);
 
+#ifdef HALO_LINUX
+	/* port: two rigid hulls meet in their solver (h2_jolt_hull.c) */
+	{
+		extern boolean h2_jolt_hull_of(long object_index);
+
+		if (h2_jolt_hull_of(instance0->object_index) && h2_jolt_hull_of(instance1->object_index))
+			return FALSE;
+	}
+#endif
+
 	/* port: (physics_mass_point_count) */
 	mass_point0_count = physics_mass_point_count(instance0->physics);
 	mass_point1_count = physics_mass_point_count(instance1->physics);
@@ -2582,6 +2592,164 @@ void physics_update_with_forces(
 	if (torque)
 		add_vectors3d(&total_torque, torque, &total_torque);
 	physics_update_new(&instance, NULL, mass_points, &total_force, &total_torque);
+	physics_compute_unit_collisions(object_index);
+	HALO_OBJECTS_PHASE_POP();
+}
+
+/* port: a Halo 2 vehicle whose hull is a rigid body (h2_jolt_hull.c): it
+moves to where its solver put it, its mass points swept there against what the
+solver's world does not hold - the machines, the scenery objects outside the
+level's mesh - as physics_update_new sweeps them, a hit stopping it short and
+taking its velocity into the surface (h2_jolt_hull.c gives the result back to
+the body) */
+void physics_hull_move(
+	long object_index,
+	real_point3d const *to,
+	real_vector3d const *to_forward,
+	real_vector3d const *to_up,
+	real_vector3d *velocity,
+	real_vector3d *angular_velocity)
+{
+	extern boolean ragdolls_props_hull_ignores(long object_index);
+	struct object_datum *object = object_get(object_index);
+	struct physics_instance instance;
+	real_point3d position = *to;
+	real_vector3d forward = *to_forward, up = *to_up;
+	short mass_point_count, passes = 4;
+
+	physics_instance_new(&instance, object_index);
+	mass_point_count = physics_mass_point_count(instance.physics);
+	while (passes-- > 0)
+	{
+		boolean found = FALSE;
+		real worst_t = 2.0f;
+		real_vector3d worst_delta;
+		struct collision_result worst;
+		real_matrix4x3 world_matrix;
+		real_point3d origin;
+		short index;
+
+		matrix4x3_from_point_and_vectors(&world_matrix, &position, &forward, &up);
+		set_real_point3d(&origin, -instance.physics->center_of_mass.x, -instance.physics->center_of_mass.y, -instance.physics->center_of_mass.z);
+		matrix4x3_transform_point(&world_matrix, &origin, &origin);
+		world_matrix.position = origin;
+		for (index = 0; index < mass_point_count; index++)
+		{
+			struct mass_point_definition const *mass_point = TAG_BLOCK_GET_ELEMENT(&instance.physics->mass_points, index, struct mass_point_definition);
+			real_point3d from, swept;
+			real_vector3d delta;
+			struct collision_result collision;
+
+			matrix4x3_transform_point(&instance.world_matrix, &mass_point->position, &from);
+			matrix4x3_transform_point(&world_matrix, &mass_point->position, &swept);
+			vector_from_points3d(&from, &swept, &delta);
+			if (collision_test_vector(
+					FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_objects_bit) |
+						FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit),
+					&from, &delta, object_index, &collision) &&
+				!ragdolls_props_hull_ignores(collision.object_index) && collision.t < worst_t)
+			{
+				found = TRUE;
+				worst_t = collision.t;
+				worst_delta = delta;
+				worst = collision;
+			}
+		}
+		if (!found)
+			break;
+		{
+			real normal_dot_delta = dot_product3d(&worst_delta, &worst.plane.n);
+			real epsilon = (real)(normal_dot_delta != 0.0f ? 0.0078125 / fabs(normal_dot_delta) : 0.03125);
+			real t = MAX(worst_t - epsilon, 0.0f);
+			real normal_dot_velocity = dot_product3d(&worst.plane.n, velocity);
+
+			if (normal_dot_velocity < 0.0f)
+			{
+				h2_collision_damage_sweep(object_index, worst.object_index, (t - 1.0f) * normal_dot_velocity);
+				PHYSICS_POINT_FROM_LINE3D(velocity, &worst.plane.n, (t - 1.0f) * normal_dot_velocity, velocity);
+			}
+			position.x = object->object.position.x + (position.x - object->object.position.x) * t;
+			position.y = object->object.position.y + (position.y - object->object.position.y) * t;
+			position.z = object->object.position.z + (position.z - object->object.position.z) * t;
+			scale_vector3d(angular_velocity, t, angular_velocity);
+			if (t <= 0.0f)
+			{
+				forward = object->object.forward;
+				up = object->object.up;
+			}
+		}
+	}
+	object_set_position(object_index, &position, &forward, &up);
+}
+
+/* port: the same vehicle's mass points' state (physics_compute_new's, its
+hull's and wheels' effects read them), the flags physics_update_new gives it,
+the bipeds it runs into; the water's and other vehicles' pushes on it left in
+*force and *torque (as this engine's: mass, world units a tick squared, about
+its position) for its solver's body */
+void physics_hull_state(
+	long object_index,
+	struct mass_point_datum *mass_points,
+	unsigned long passive_mass_points,
+	unsigned long touching_mass_points,
+	real_vector3d const *last_velocity,
+	real_vector3d const *last_angular_velocity,
+	real_vector3d *force,
+	real_vector3d *torque)
+{
+	HALO_OBJECTS_PHASE_PUSH(_objects_phase_physics);
+	struct vehicle_datum *vehicle = vehicle_datum_get(object_index);
+	struct physics_instance instance;
+	real_vector3d total_force, total_torque, change;
+	short mass_point_index, mass_point_count;
+	short at_rest_count = 0, on_ground_count = 0, in_water_count = 0;
+	boolean at_rest;
+
+	physics_instance_new(&instance, object_index);
+	mass_point_count = physics_mass_point_count(instance.physics);
+	physics_compute_new(&instance, NULL, mass_points, &total_force, &total_torque);
+	set_real_vector3d(force, 0.0f, 0.0f, 0.0f);
+	set_real_vector3d(torque, 0.0f, 0.0f, 0.0f);
+	for (mass_point_index = 0; mass_point_index < mass_point_count && mass_point_index < 32; mass_point_index++)
+	{
+		struct mass_point_datum *mass_point = mass_points + mass_point_index;
+
+		if (TEST_FLAG(passive_mass_points, mass_point_index))
+		{
+			real_vector3d water, moment;
+
+			add_vectors3d(&mass_point->water_friction.friction, &mass_point->water_pressure, &water);
+			add_vectors3d(force, &water, force);
+			cross_product3d(&mass_point->radius, &water, &moment);
+			add_vectors3d(torque, &moment, torque);
+		}
+		else
+		{
+			SET_FLAG(mass_point->flags, _point_on_ground_bit, TEST_FLAG(touching_mass_points, mass_point_index));
+			SET_FLAG(mass_point->flags, _point_on_volatile_surface_bit, FALSE);
+			SET_FLAG(mass_point->flags, _point_in_water_bit, FALSE);
+		}
+		at_rest_count += TEST_FLAG(mass_point->flags, _point_at_rest_bit);
+		on_ground_count += TEST_FLAG(mass_point->flags, _point_on_ground_bit);
+		in_water_count += TEST_FLAG(mass_point->flags, _point_in_water_bit);
+	}
+	add_vectors3d(force, &vehicle->vehicle.collision_force, force);
+	add_vectors3d(torque, &vehicle->vehicle.collision_torque, torque);
+	set_real_vector3d(&vehicle->vehicle.collision_force, 0.0f, 0.0f, 0.0f);
+	set_real_vector3d(&vehicle->vehicle.collision_torque, 0.0f, 0.0f, 0.0f);
+	at_rest = at_rest_count == mass_point_count && on_ground_count >= 3 &&
+		magnitude_squared3d(&vehicle->object.translational_velocity) <= 0.0011111111f &&
+		magnitude_squared3d(&vehicle->object.angular_velocity) <= 0.0027415568f;
+	subtract_vectors3d(&vehicle->object.translational_velocity, last_velocity, &change);
+	at_rest = at_rest && magnitude_squared3d(&change) <= 0.00000030864197f;
+	subtract_vectors3d(&vehicle->object.angular_velocity, last_angular_velocity, &change);
+	at_rest = at_rest && magnitude_squared3d(&change) <= 0.0000030461742f;
+	SET_FLAG(vehicle->object.flags, _object_at_rest_bit, at_rest);
+	SET_FLAG(vehicle->object.flags, _object_on_ground_bit, on_ground_count > 0);
+	SET_FLAG(vehicle->object.flags, _object_on_media_bit, in_water_count > 0);
+	SET_FLAG(vehicle->object.flags, _object_partially_under_media_bit, in_water_count > 0);
+	SET_FLAG(vehicle->object.flags, _object_wholly_under_media_bit, in_water_count == mass_point_count);
+	vehicle->vehicle.stuck_mass_point_flags = 0;
 	physics_compute_unit_collisions(object_index);
 	HALO_OBJECTS_PHASE_POP();
 }

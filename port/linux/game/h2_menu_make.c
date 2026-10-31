@@ -940,6 +940,7 @@ static struct
 	{ H2_MENU_SCREEN_LOBBY, "button_key_peon_teams_disabled", NULL },
 	{ H2_MENU_SCREEN_LOBBY, "button_key_countdown_in_progress", NULL },
 	{ H2_MENU_SCREEN_LOBBY, "button_key_countdown_in_progress_cancel", NULL },
+	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "resume_solo_campaign", "resume_solo_help" },
 	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "solo", "solo_help" },
 	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "restart_solo_campaign", "restart_solo_help" },
 	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "coop", "coop_help" },
@@ -1811,6 +1812,57 @@ char const *h2_level_title(char const *maps_directory, char const *name)
 	}
 	h2_cache_close(level);
 	return kept[i].title[0] ? kept[i].title : NULL;
+}
+
+/* a Halo 2 campaign level's own description (its scenarios\descriptions
+string list's "description"), the first line or two of the story it tells:
+TRUE with the text in `out`; the last few kept */
+boolean h2_level_description(char const *maps_directory, char const *name, char *out, long out_size)
+{
+	static struct
+	{
+		char directory[256], name[64], text[H2_MENU_DESCRIPTION];
+	} kept[24];
+	static int next;
+	char why[H2_CACHE_WHY_SIZE];
+	struct h2_cache *level;
+	int i;
+	long k;
+
+	if (out_size > 0)
+		out[0] = 0;
+	if (!maps_directory || !maps_directory[0] || !name || !name[0] || out_size <= 0)
+		return FALSE;
+	for (i = 0; i < (int)NUMBEROF(kept); i++)
+	{
+		if (kept[i].name[0] && !strcmp(kept[i].directory, maps_directory) && !strcmp(kept[i].name, name))
+		{
+			snprintf(out, (size_t)out_size, "%s", kept[i].text);
+			return kept[i].text[0] != 0;
+		}
+	}
+	i = next++ % (int)NUMBEROF(kept);
+	snprintf(kept[i].directory, sizeof(kept[i].directory), "%s", maps_directory);
+	snprintf(kept[i].name, sizeof(kept[i].name), "%s", name);
+	kept[i].text[0] = 0;
+	if (h2_level_is_halo2_map(maps_directory, name) && (level = h2_cache_open(maps_directory, name, why, sizeof(why))) != NULL)
+	{
+		for (k = 0; k < h2_cache_tag_count(level) && !kept[i].text[0]; k++)
+		{
+			struct h2_cache_tag t;
+			long first, count;
+
+			if (h2_cache_tag_get(level, k, &t) && t.group_tag == 'unic' &&
+				!strncmp(h2_cache_tag_name(level, k), "scenarios\\descriptions\\", 23))
+			{
+				h2m_string_list(level, k, &first, &count);
+				h2m_words(level, first, count, 0, "description", kept[i].text, sizeof(kept[i].text));
+			}
+		}
+		h2_cache_close(level);
+	}
+	snprintf(out, (size_t)out_size, "%s", kept[i].text);
+	return kept[i].text[0] != 0;
 }
 
 /* ---- a map's picture for the other menus (h2_map_picture.c) */
