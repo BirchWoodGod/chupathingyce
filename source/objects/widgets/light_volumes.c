@@ -310,7 +310,19 @@ void light_volume_render(
 
 						length_pixels = (real)sqrt(dx * dx + dy * dy);
 					}
-					slices = (long)(length_pixels / (real)definition->port_xbuffer_spacing + 0.5f);
+					/* (the slices' overlap at the volume's middle; slices never
+					further apart than a sprite is wide, so the volume stays
+					one streak - the Ghost bolt's four 10-pixel sprites 40
+					pixels apart were a dotted line, runs/dbg2 gh-f3) */
+					mid_radius = 0.5f * (frame->radius_hither + frame->radius_yon);
+					point_from_line3d(&marker.matrix.position, &marker.matrix.forward, frame->offset_from_marker + 0.5f * frame->length, &hither);
+					diameter = render_frustum_sphere_diameter_in_pixels(&render.frustum, &hither, mid_radius);
+					if (diameter < 1.0f)
+						diameter = 1.0f;
+					slice_spacing = (real)definition->port_xbuffer_spacing;
+					if (slice_spacing > diameter)
+						slice_spacing = diameter;
+					slices = (long)(length_pixels / slice_spacing + 0.5f);
 					if (slices < definition->port_xbuffer_min_iterations)
 						slices = definition->port_xbuffer_min_iterations;
 					if (slices > definition->port_xbuffer_max_iterations)
@@ -320,12 +332,6 @@ void light_volume_render(
 					if (slices > 64)
 						slices = 64;
 					count = (short)slices;
-					/* (the slices' overlap at the volume's middle) */
-					mid_radius = 0.5f * (frame->radius_hither + frame->radius_yon);
-					point_from_line3d(&marker.matrix.position, &marker.matrix.forward, frame->offset_from_marker + 0.5f * frame->length, &hither);
-					diameter = render_frustum_sphere_diameter_in_pixels(&render.frustum, &hither, mid_radius);
-					if (diameter < 1.0f)
-						diameter = 1.0f;
 					slice_spacing = length_pixels / (real)(slices - 1);
 					if (slice_spacing < 0.01f)
 						slice_spacing = 0.01f;
