@@ -47,7 +47,7 @@ enum
 #define SCENE_PACK_H3_SPARTAN_PATH_PREFIX "h3\\characters\\spartan\\"
 /* (in the hash of a recipe with h3spartan: the maker changed is a pack made
 again) */
-#define SCENE_PACK_H3_SPARTAN_VERSION 3
+#define SCENE_PACK_H3_SPARTAN_VERSION 8
 
 /* ---------- structures */
 
@@ -146,6 +146,8 @@ struct h3_spartan_skeleton;
 extern struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look, char *why,
 	long why_size);
 extern void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan);
+/* (player_looks.c) the skeleton a look names, a loaded biped's: FALSE, the map's */
+extern boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton);
 
 /* Halo 3's multiplayer Spartan (a recipe's h3spartan line, h3_spartan.c):
 the source's biped made again with a model of Halo 3's geometry on the

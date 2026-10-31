@@ -78,6 +78,12 @@ enum
 	BUMP_SIDE = 1024,
 	MAXIMUM_BASE_SIDE = 1024,
 
+	/* the colour masks' growth: texels, a mask counted as none under this, a base
+	map counted as bright above this */
+	MASK_GROWTH = 4,
+	MASK_EMPTY = 24,
+	BRIGHT_BASE = 120,
+
 	/* Halo 3's bitmap formats of its bump maps: two channels, BC5 and signed
 	bytes (their sizes checked against the top levels' pages) */
 	H3_FORMAT_V8U8 = 22,
@@ -610,34 +616,45 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 	image->level = (short)level;
 	w = image->width;
 	h = image->height;
-	/* (the top level in the optional page, when it has one) */
-	if (level == 0 && r->page[1] != NONE && opt_size >= mip_bytes(image->format, w, h) && mip_bytes(image->format, w, h) <= r->size[1])
+	/* (the optional page holds the top levels, as many as its size says: one
+	for most maps, two for a 2048 - the Elite's -; the required page the rest) */
 	{
-		image->top_size = mip_bytes(image->format, w, h);
-		image->top = malloc(image->top_size);
-		if (!image->top)
-			return FALSE;
-		requests[*request_count].page = r->page[1];
-		requests[*request_count].offset = r->offset[1];
-		requests[*request_count].size = image->top_size;
-		requests[*request_count].out = image->top;
-		(*request_count)++;
+		long optional_levels = 0;
+		unsigned long optional_bytes = 0, before = 0;
+
+		if (r->page[1] != NONE)
+		{
+			while (optional_bytes < opt_size && optional_levels < image->levels)
+			{
+				optional_bytes += mip_bytes(image->format, w >> optional_levels, h >> optional_levels);
+				optional_levels++;
+			}
+			if (optional_bytes != opt_size || optional_bytes > r->size[1])
+				optional_levels = 0;
+		}
+		for (m = 0; m < level && m < optional_levels; m++)
+			before += mip_bytes(image->format, w >> m, h >> m);
+		if (level < optional_levels)
+		{
+			image->top_size = optional_bytes - before;
+			image->top = malloc(image->top_size);
+			if (!image->top)
+				return FALSE;
+			requests[*request_count].page = r->page[1];
+			requests[*request_count].offset = r->offset[1] + before;
+			requests[*request_count].size = image->top_size;
+			requests[*request_count].out = image->top;
+			(*request_count)++;
+		}
+		else
+		{
+			for (m = optional_levels; m < level; m++)
+				skip += mip_bytes(image->format, w >> m, h >> m);
+		}
+		/* (the chain, down to 4 a side) */
+		for (m = level > optional_levels ? level : optional_levels; m < image->levels && (w >> m) >= 4 && (h >> m) >= 4; m++)
+			chain += mip_bytes(image->format, w >> m, h >> m);
 	}
-	else if (r->page[1] != NONE && opt_size > 0)
-	{
-		skip = 0;   /* (the required page starts at level 1) */
-		level = level > 1 ? level : 1;
-		for (m = 1; m < level; m++)
-			skip += mip_bytes(image->format, w >> m, h >> m);
-	}
-	else
-	{
-		for (m = 0; m < level; m++)
-			skip += mip_bytes(image->format, w >> m, h >> m);
-	}
-	/* (the chain, down to 4 a side) */
-	for (m = image->top ? 1 : level; m < image->levels && (w >> m) >= 4 && (h >> m) >= 4; m++)
-		chain += mip_bytes(image->format, w >> m, h >> m);
 	if (!image->top && chain == 0)
 		chain = mip_bytes(image->format, w >> level, h >> level);
 	if (r->page[0] == NONE || skip + chain > req_size || skip + chain > r->size[0])
@@ -737,7 +754,7 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 {
 	unsigned long bw, bh, cw = 0, ch = 0, iw = 0, ih = 0, x, y, side = MULTIPURPOSE_SIDE;
 	unsigned char *b = image_rgba(base, &bw, &bh), *c = cc ? image_rgba(cc, &cw, &ch) : NULL;
-	unsigned char *g = illum ? image_rgba(illum, &iw, &ih) : NULL, *out = malloc(side * side * 4);
+	unsigned char *g = illum ? image_rgba(illum, &iw, &ih) : NULL, *out = malloc(side * side * 4), *grown;
 
 	if (!b || !out || (cc && !c))
 	{
@@ -757,6 +774,48 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 			o[1] = g ? g[4 * ((y * ih / side) * iw + x * iw / side)] : 0;
 			o[2] = c ? c[4 * ((y * ch / side) * cw + x * cw / side)] : 0;
 			o[3] = c ? c[4 * ((y * ch / side) * cw + x * cw / side) + 1] : 0;
+		}
+	}
+	/* (the colour masks grown a few texels over the painted armour beside them:
+	the base map is near white under a mask, and an island's edge that the
+	smaller change colour map misses by a texel or two drew a white line round
+	each plate - the EVA shoulder's outlines. The suit under the plates is dark,
+	and stays unmasked) */
+	if (c)
+	{
+		int pass;
+
+		for (pass = 0; pass < MASK_GROWTH && (grown = malloc(side * side * 2)) != NULL; pass++)
+		{
+			for (y = 0; y < side; y++)
+			{
+				for (x = 0; x < side; x++)
+				{
+					unsigned char const *o = out + 4 * (y * side + x);
+					unsigned char const *t = b + 4 * ((y * bh / side) * bw + x * bw / side);
+					int k;
+
+					grown[2 * (y * side + x)] = o[2];
+					grown[2 * (y * side + x) + 1] = o[3];
+					if (o[2] >= MASK_EMPTY || o[3] >= MASK_EMPTY || t[0] + t[1] + t[2] < 3 * BRIGHT_BASE)
+						continue;
+					for (k = 0; k < 2; k++)
+					{
+						unsigned char left = out[4 * (y * side + (x + side - 1) % side) + 2 + k], right = out[4 * (y * side + (x + 1) % side) + 2 + k];
+						unsigned char up = out[4 * (((y + side - 1) % side) * side + x) + 2 + k], down = out[4 * (((y + 1) % side) * side + x) + 2 + k];
+						unsigned char most = left > right ? left : right;
+
+						most = up > most ? up : most;
+						grown[2 * (y * side + x) + (unsigned long)k] = down > most ? down : most;
+					}
+				}
+			}
+			for (y = 0; y < side * side; y++)
+			{
+				out[4 * y + 2] = grown[2 * y];
+				out[4 * y + 3] = grown[2 * y + 1];
+			}
+			free(grown);
 		}
 	}
 	free(b);
@@ -841,6 +900,31 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 
 	if (spartan->bitmap_count >= H3_SPARTAN_MAXIMUM_BITMAPS || !size)
 		return NONE;
+	/* (a side not a power of two - the Elite's 768 -: this engine's textures
+	are, so resampled, whole) */
+	{
+		unsigned long w = (unsigned long)image->width >> image->level, h = (unsigned long)image->height >> image->level;
+
+		if ((w & (w - 1)) || (h & (h - 1)))
+		{
+			unsigned long iw, ih, side = 1024, x, y;
+			unsigned char *from = image_rgba(image, &iw, &ih), *to = malloc(side * side * 4);
+
+			if (!from || !to)
+			{
+				free(from);
+				free(to);
+				return NONE;
+			}
+			for (y = 0; y < side; y++)
+			{
+				for (x = 0; x < side; x++)
+					memcpy(to + 4 * (y * side + x), from + 4 * ((y * ih / side) * iw + x * iw / side), 4);
+			}
+			free(from);
+			return argb_bitmap_make(spartan, name, "base", to, side);
+		}
+	}
 	bitmap = &spartan->bitmaps[spartan->bitmap_count];
 	bitmap->pixels = malloc(size);
 	if (!bitmap->pixels)
@@ -1083,12 +1167,12 @@ H3_ALIGN static boolean mesh_add(struct h3_spartan *spartan, struct buffer_wante
 			continue;
 		for (q = 0, part = NULL; q < spartan->part_count; q++)
 		{
-			if (spartan->parts[q].material == material)
+			if (spartan->parts[q].material == material && spartan->parts[q].triangle_count + count <= H3_SPARTAN_MAXIMUM_PART_TRIANGLES)
 				part = &spartan->parts[q];
 		}
 		if (!part)
 		{
-			if (spartan->part_count >= H3_SPARTAN_MAXIMUM_MATERIALS)
+			if (spartan->part_count >= H3_SPARTAN_MAXIMUM_PARTS || count > H3_SPARTAN_MAXIMUM_PART_TRIANGLES)
 				continue;
 			part = &spartan->parts[spartan->part_count++];
 			memset(part, 0, sizeof(*part));
@@ -1227,6 +1311,8 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	boolean ok = FALSE;
 	char log_look[256] = "";
 	int log_length = 0;
+	char statue_text[8];
+	boolean statue = look_value(look, "statue", statue_text, sizeof(statue_text));
 
 	memset(&geometry, 0, sizeof(geometry));
 	memset(buffers, 0, sizeof(buffers));
@@ -1329,6 +1415,13 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 				platform_log("h3 spartan: node %s: %s", h3_cache_string(cache, read32(own)), skeleton->names[target]);
 		}
 		node_map_make(inverse, skeleton->inverse[target], target, &maps[i]);
+		/* (a statue - an Elite on the menus' Spartan's bones, which are not an
+		Elite's -: it keeps its own default pose, whole, on the first node) */
+		if (statue)
+		{
+			memset(&maps[i], 0, sizeof(maps[i]));
+			maps[i].rotation[0] = maps[i].rotation[4] = maps[i].rotation[8] = 1.0f;
+		}
 	}
 	/* the meshes of the look */
 	for (i = 0; i < region_count; i++)
@@ -1342,8 +1435,8 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 
 		if (!h3_cache_block(cache, region + 4, MODE_PERMUTATION_SIZE, &permutation_count, &permutations))
 			continue;
-		/* (what the look names; else "base"; else the first to wear - the
-		Elite's chest has no base) */
+		/* (what the look names, else "base" - which has no mesh where a shared
+		region draws it: the Elite's chest) */
 		for (j = 0; j < permutation_count; j++)
 		{
 			unsigned char const *p = h3_cache_at(cache, permutations + MODE_PERMUTATION_SIZE * (unsigned long)j, MODE_PERMUTATION_SIZE);
@@ -1358,8 +1451,6 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 				break;
 			}
 			if (!strcmp(text, "base"))
-				chosen = j;
-			else if (chosen == NONE)
 				chosen = j;
 		}
 		if (chosen == NONE)
@@ -1455,6 +1546,9 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 					}
 				}
 			}
+			/* (no base map to be had, a tag's one-texel default: not drawn) */
+			if (part_materials[i][j] != NONE && material_images[part_materials[i][j]][_material_base] == NONE)
+				part_materials[i][j] = NONE;
 		}
 	}
 	if (!h3_cache_pages_read(cache, requests, request_count, why, why_size))

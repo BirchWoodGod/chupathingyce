@@ -1671,6 +1671,7 @@ static void made_shader(
 struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look, char *why,
 	long why_size) = NULL;
 void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan) = NULL;
+boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton) = NULL;
 
 /* a made bitmap of one image */
 static void made_bitmap(
@@ -1781,7 +1782,8 @@ static void made_h3_shader(
 		extension.detail_alpha = (unsigned short)(material->specular_strength * 65535.0f);
 		memcpy(at + H2_MODEL_MATERIAL_EXTENSION_OFFSET, &extension, sizeof(extension));
 	}
-	made_reference(blocks, root + SHADER_MODEL_BASE_MAP, 'bitm', first_bitmap + material->base_bitmap, (unsigned long)NONE);
+	made_reference(blocks, root + SHADER_MODEL_BASE_MAP, 'bitm', material->base_bitmap != NONE ? first_bitmap + material->base_bitmap : NONE,
+		(unsigned long)NONE);
 	made_reference(blocks, root + SHADER_MODEL_MULTIPURPOSE_MAP, 'bitm', material->multipurpose_bitmap != NONE ?
 		first_bitmap + material->multipurpose_bitmap : NONE, (unsigned long)NONE);
 	made_reference(blocks, root + SHADER_MODEL_DETAIL_MAP, 'bitm', material->detail_bitmap != NONE ?
@@ -1861,7 +1863,8 @@ static void made_h3_model(
 	unsigned char const *source_root,
 	unsigned char const *source_region,
 	unsigned char const *source_permutation,
-	long first_shader)
+	long first_shader,
+	struct h3_spartan_skeleton const *skeleton)
 {
 	unsigned long root = made_tag(blocks, tag, 'mode', NONE, SCENE_PACK_H3_SPARTAN_PATH_PREFIX "mp_spartan_model", sizeof(struct model));
 	unsigned long region, permutation, geometry, parts, shaders;
@@ -1872,6 +1875,15 @@ static void made_h3_model(
 	if (blocks->failed)
 		return;
 	memcpy(made_at(blocks, root), source_root, sizeof(struct model));
+	/* (another skeleton's bones: its nodes, no markers of the source's) */
+	if (skeleton->nodes)
+	{
+		unsigned long nodes = made_block(blocks, root + offsetof(struct model, nodes), skeleton->node_count, sizeof(struct model_node));
+
+		if (blocks->failed)
+			return;
+		memcpy(made_at(blocks, nodes), skeleton->nodes, (unsigned long)skeleton->node_count * sizeof(struct model_node));
+	}
 	for (index = 0; index < spartan->part_count; index++)
 	{
 		for (v = 0; v < spartan->parts[index].vertex_count; v++)
@@ -1989,10 +2001,15 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 		snprintf(why, (size_t)why_size, "Halo 3's Spartan is not offered here");
 		return NULL;
 	}
+	/* (a look of a loaded biped's bones: its skeleton in place of the map's) */
+	if (scene_pack_h3_skeleton_of_look && scene_pack_h3_skeleton_of_look(look, skeleton))
+		;
 	spartan = scene_pack_h3_spartan_read(skeleton, look, why, why_size);
-	free(skeleton);
 	if (!spartan)
+	{
+		free(skeleton);
 		return NULL;
+	}
 	first_shader = 2;
 	first_bitmap = first_shader + spartan->material_count;
 	/* (the reflection: the stock visor's cube, the only one every map has) */
@@ -2014,6 +2031,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 		if (blocks)
 			free(blocks);
 		scene_pack_h3_spartan_free(spartan);
+		free(skeleton);
 		snprintf(why, (size_t)why_size, "there is no memory for Halo 3's Spartan");
 		return NULL;
 	}
@@ -2032,7 +2050,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 			made_reference(blocks, root + offsetof(struct object_definition, object.model), 'mode', 1, 0);
 		}
 	}
-	made_h3_model(blocks, 1, spartan, model, region, permutation, first_shader);
+	made_h3_model(blocks, 1, spartan, model, region, permutation, first_shader, skeleton);
 	for (i = 0; i < spartan->bitmap_count; i++)
 		data_size += (spartan->bitmaps[i].size + 127) & ~127UL;
 	blocks->data = malloc(data_size + 1);
@@ -2053,6 +2071,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 		made_h3_shader(blocks, first_shader + i, material, first_bitmap, cube_tag);
 	}
 	scene_pack_h3_spartan_free(spartan);
+	free(skeleton);
 	if (blocks->failed)
 	{
 		scene_pack_blocks_free(blocks);

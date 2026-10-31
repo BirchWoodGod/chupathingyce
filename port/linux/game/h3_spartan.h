@@ -32,6 +32,9 @@ enum
 {
 	H3_SPARTAN_MAXIMUM_NODES = 64,
 	H3_SPARTAN_MAXIMUM_MATERIALS = 16,
+	H3_SPARTAN_MAXIMUM_PARTS = 32,
+	/* (this engine's parts' strips: 65535 indices, six a triangle at worst) */
+	H3_SPARTAN_MAXIMUM_PART_TRIANGLES = 13000,
 	H3_SPARTAN_MAXIMUM_BITMAPS = 72,
 	H3_SPARTAN_NAME_SIZE = 64,
 	H3_SPARTAN_WHY_SIZE = 160,
@@ -55,6 +58,10 @@ struct h3_spartan_skeleton
 	char names[H3_SPARTAN_MAXIMUM_NODES][32];
 	short parents[H3_SPARTAN_MAXIMUM_NODES];
 	float inverse[H3_SPARTAN_MAXIMUM_NODES][13];
+	/* (a skeleton of a loaded level's biped, not the source map's: its nodes as
+	a model tag holds them, node_size bytes each, for the model made) */
+	unsigned long node_size;
+	unsigned char *nodes;
 };
 
 struct h3_spartan_vertex
@@ -121,7 +128,7 @@ struct h3_spartan_material
 struct h3_spartan
 {
 	short part_count;
-	struct h3_spartan_part parts[H3_SPARTAN_MAXIMUM_MATERIALS];
+	struct h3_spartan_part parts[H3_SPARTAN_MAXIMUM_PARTS];
 	short material_count;
 	struct h3_spartan_material materials[H3_SPARTAN_MAXIMUM_MATERIALS];
 	short bitmap_count;
