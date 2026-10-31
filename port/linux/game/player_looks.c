@@ -609,7 +609,7 @@ static void look_text(struct player_look const *look, char *text, long size)
 
 	text[0] = 0;
 	if (catalog_get(model))
-		snprintf(text, (size_t)size, "model=%s,armoury=1", model == PLAYER_LOOK_MODEL_H3_ELITE ? "elite" : "spartan");
+		snprintf(text, (size_t)size, "model=%s,armoury=1,hands=2", model == PLAYER_LOOK_MODEL_H3_ELITE ? "elite" : "spartan");
 }
 
 /* what of a Halo 3 model's armoury a look draws: each of its slots' choice

@@ -200,12 +200,11 @@ H3_ALIGN static void matrix_columns(float const *inverse, float r[9], float p[3]
 
 /* the way from a node of Halo 3's default pose to one of the skeleton's:
 v' = Rc^T (Rh v + ph - pc) */
-H3_ALIGN static void node_map_make(float const *h3_inverse, float const *target_inverse, short target, struct node_map *map)
+H3_ALIGN static void node_map_make_from(float const *rh, float const *ph, float const *target_inverse, short target, struct node_map *map)
 {
-	float rh[9], rc[9], ph[3], pc[3];
+	float rc[9], pc[3];
 	int i, j, k;
 
-	matrix_columns(h3_inverse, rh, ph);
 	matrix_columns(target_inverse, rc, pc);
 	for (i = 0; i < 3; i++)
 	{
@@ -220,6 +219,14 @@ H3_ALIGN static void node_map_make(float const *h3_inverse, float const *target_
 		map->offset[i] = rc[0 + i] * (ph[0] - pc[0]) + rc[3 + i] * (ph[1] - pc[1]) + rc[6 + i] * (ph[2] - pc[2]);
 	}
 	map->target = target;
+}
+
+H3_ALIGN static void node_map_make(float const *h3_inverse, float const *target_inverse, short target, struct node_map *map)
+{
+	float rh[9], ph[3];
+
+	matrix_columns(h3_inverse, rh, ph);
+	node_map_make_from(rh, ph, target_inverse, target, map);
 }
 
 H3_ALIGN static void rotate(float const *r, float const *v, float *out)
@@ -1017,8 +1024,6 @@ H3_ALIGN static short material_for(struct h3_cache *cache, struct h3_spartan *sp
 	path = h3_cache_tag_name(cache, method);
 	name = strrchr(path, '\\');
 	name = name ? name + 1 : path;
-	if (strstr(name, "_fp"))
-		return NONE;
 	i = spartan->material_count;
 	m = &spartan->materials[i];
 	memset(m, 0, sizeof(*m));
@@ -1437,6 +1442,141 @@ H3_ALIGN static void quaternion_rotate(float const *q, float const *v, float *ou
 	out[0] = x, out[1] = y, out[2] = z;
 }
 
+/* a graph node's rest: the model's own node of that name; its key */
+H3_ALIGN static boolean idle_node_rest(struct h3_cache *cache, struct idle_wanted const *idle, long n, unsigned long model_nodes, long model_node_count,
+	struct h2_animation_pose *rest, char *key, unsigned long key_size)
+{
+	long i;
+
+	memset(rest, 0, sizeof(*rest));
+	rest->rotation[3] = 1.0f;
+	rest->scale = 1.0f;
+	node_key(h3_cache_string(cache, h3_cache_read32(cache, idle->nodes + JMAD_NODE_SIZE * (unsigned long)n)), key, key_size);
+	for (i = 0; i < model_node_count; i++)
+	{
+		unsigned char const *node = h3_cache_at(cache, model_nodes + MODE_NODE_SIZE * (unsigned long)i, MODE_NODE_SIZE);
+		char other[40];
+
+		if (!node)
+			return FALSE;
+		node_key(h3_cache_string(cache, read32(node)), other, sizeof(other));
+		if (!strcmp(key, other))
+		{
+			int c;
+
+			for (c = 0; c < 3; c++)
+				rest->translation[c] = readf(node + 0xC + 4 * c);
+			for (c = 0; c < 4; c++)
+				rest->rotation[c] = readf(node + 0x18 + 4 * c);
+		}
+	}
+	return TRUE;
+}
+
+/* the model's nodes the skeleton has no such node of - fingers, on Halo CE's or
+Halo 2's bones - held as the idle's first frame holds them: each is drawn on the
+ancestor the skeleton has (the map's target), at the place the idle gives it from
+there: a hand closed on a weapon, not Halo 3's default open hand.
+x(hand) = Q (Ri v + pi) + t, Q and t the idle's way from the ancestor to the node */
+H3_ALIGN static void fingers_held(struct h3_cache *cache, struct h3_spartan_skeleton const *skeleton, unsigned long model_nodes, long model_node_count,
+	struct idle_wanted const *idle, struct node_map *maps)
+{
+	long count = idle->jmad_nodes, n, i;
+	struct h2_animation_pose *poses = malloc((unsigned long)count * (unsigned long)idle->frames * sizeof(*poses));
+	unsigned char *sets = calloc((unsigned long)count + 1, 1);
+	struct h2_animation_pose world[H2_ANIMATION_MAXIMUM_NODES];
+	char keys[H2_ANIMATION_MAXIMUM_NODES][40];
+
+	if (!poses || !sets)
+		goto done;
+	for (n = 0; n < count; n++)
+	{
+		long f;
+
+		if (!idle_node_rest(cache, idle, n, model_nodes, model_node_count, &poses[n], keys[n], sizeof(keys[n])))
+			goto done;
+		for (f = 1; f < idle->frames; f++)
+			poses[f * count + n] = poses[n];
+	}
+	if (!h2_animation_blocks_decode(poses, sets, (short)count, (short)idle->frames, idle->data, idle->static_size, idle->animated_size,
+		idle->static_flags, idle->animated_flags))
+	{
+		goto done;
+	}
+	for (n = 0; n < count; n++)
+	{
+		unsigned char const *node = h3_cache_at(cache, idle->nodes + JMAD_NODE_SIZE * (unsigned long)n, JMAD_NODE_SIZE);
+		short parent = node ? read16(node + 8) : NONE;
+		int c;
+
+		/* (this engine's convention: idle_make's) */
+		for (c = 0; c < 3; c++)
+			poses[n].rotation[c] = -poses[n].rotation[c];
+		world[n] = poses[n];
+		if (parent >= 0 && parent < n)
+		{
+			float moved[3];
+
+			quaternion_multiply(world[parent].rotation, poses[n].rotation, world[n].rotation);
+			quaternion_rotate(world[parent].rotation, poses[n].translation, moved);
+			for (c = 0; c < 3; c++)
+				world[n].translation[c] = world[parent].translation[c] + moved[c];
+		}
+	}
+	for (i = 0; i < model_node_count; i++)
+	{
+		unsigned char const *node = h3_cache_at(cache, model_nodes + MODE_NODE_SIZE * (unsigned long)i, MODE_NODE_SIZE);
+		char key[40], other[40];
+		long own = NONE, carrier = NONE;
+		float inverse[13];
+
+		if (!node)
+			break;
+		node_key(h3_cache_string(cache, read32(node)), key, sizeof(key));
+		node_key(skeleton->names[maps[i].target], other, sizeof(other));
+		if (!strcmp(key, other))
+			continue;
+		for (n = 0; n < count; n++)
+		{
+			if (!strcmp(keys[n], key))
+				own = n;
+			if (!strcmp(keys[n], other))
+				carrier = n;
+		}
+		if (own == NONE || carrier == NONE)
+			continue;
+		for (n = 0; n < 13; n++)
+			inverse[n] = readf(node + 0x28 + 4 * n);
+		{
+			float conjugate[4] = { -world[carrier].rotation[0], -world[carrier].rotation[1], -world[carrier].rotation[2], world[carrier].rotation[3] };
+			float q[4], t[3], offset[3], rh[9], ph[3], ri[9], pi[3];
+			int c, k;
+
+			quaternion_multiply(conjugate, world[own].rotation, q);
+			for (c = 0; c < 3; c++)
+				offset[c] = world[own].translation[c] - world[carrier].translation[c];
+			quaternion_rotate(conjugate, offset, t);
+			matrix_columns(inverse, ri, pi);
+			quaternion_rotate(q, pi, ph);
+			for (c = 0; c < 3; c++)
+				ph[c] += t[c];
+			/* (Q Ri: Q on each column) */
+			for (c = 0; c < 3; c++)
+			{
+				float column[3] = { ri[c], ri[3 + c], ri[6 + c] }, turned[3];
+
+				quaternion_rotate(q, column, turned);
+				for (k = 0; k < 3; k++)
+					rh[3 * k + c] = turned[k];
+			}
+			node_map_make_from(rh, ph, skeleton->inverse[maps[i].target], maps[i].target, &maps[i]);
+		}
+	}
+done:
+	free(poses);
+	free(sets);
+}
+
 /* the idle read made poses of the skeleton's nodes: by name, each of them; a node
 it has no such place for stays out (idle_node_set) */
 H3_ALIGN static void idle_make(struct h3_cache *cache, struct h3_spartan *spartan, struct h3_spartan_skeleton const *skeleton, boolean own,
@@ -1455,30 +1595,10 @@ H3_ALIGN static void idle_make(struct h3_cache *cache, struct h3_spartan *sparta
 	{
 		char key[40], other[40];
 		struct h2_animation_pose rest;
-		long i;
 		short s;
 
-		memset(&rest, 0, sizeof(rest));
-		rest.rotation[3] = 1.0f;
-		rest.scale = 1.0f;
-		node_key(h3_cache_string(cache, h3_cache_read32(cache, idle->nodes + JMAD_NODE_SIZE * (unsigned long)n)), key, sizeof(key));
-		for (i = 0; i < model_node_count; i++)
-		{
-			unsigned char const *node = h3_cache_at(cache, model_nodes + MODE_NODE_SIZE * (unsigned long)i, MODE_NODE_SIZE);
-
-			if (!node)
-				goto done;
-			node_key(h3_cache_string(cache, read32(node)), other, sizeof(other));
-			if (!strcmp(key, other))
-			{
-				int c;
-
-				for (c = 0; c < 3; c++)
-					rest.translation[c] = readf(node + 0xC + 4 * c);
-				for (c = 0; c < 4; c++)
-					rest.rotation[c] = readf(node + 0x18 + 4 * c);
-			}
-		}
+		if (!idle_node_rest(cache, idle, n, model_nodes, model_node_count, &rest, key, sizeof(key)))
+			goto done;
 		for (f = 0; f < frames; f++)
 			poses[f * count + n] = rest;
 		target[n] = NONE;
@@ -2056,12 +2176,11 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 				part_materials[i][j] = NONE;
 		}
 	}
-	/* (a pack on a level's bones is only drawn: only the preview's has an idle) */
+	/* (a pack on a level's bones is only drawn: only the preview's has an idle; each
+reads it, for its fingers: fingers_held) */
+	idle_plan(cache, look_model(look), "combat:rifle:idle", &idle, requests, &request_count);
 	if (!skeleton->nodes || own)
-	{
-		idle_plan(cache, look_model(look), "combat:rifle:idle", &idle, requests, &request_count);
 		idle_plan(cache, look_model(look), "combat:rifle:aim_still_up", &aim, requests, &request_count);
-	}
 	times[0] = vita_host_time_us();
 	if (read_stopped(control, why, why_size) || !h3_cache_pages_read(cache, requests, request_count, why, why_size, control))
 		goto done;
@@ -2069,8 +2188,10 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	for (i = 0; i < request_count; i++)
 		spartan->source_bytes += requests[i].size;
 	spartan->hand_node = NONE;
-	if (idle.data)
+	if (idle.data && (!skeleton->nodes || own))
 		idle_make(cache, spartan, skeleton, own, nodes, node_count, &idle, &aim);
+	if (idle.data && !own)
+		fingers_held(cache, skeleton, nodes, node_count, &idle, maps);
 	/* (its own idle's hands: where the weapon goes in them) */
 	if (!skeleton->nodes || own)
 		hand_read(cache, spartan, mode.address, own, maps, node_count);
