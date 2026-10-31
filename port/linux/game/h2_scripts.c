@@ -73,6 +73,7 @@ is used for. No Bungie text is kept here.
 #include "interface/hud_definitions.h"
 #include "game/players.h"
 #include "units/units.h"
+#include "units/vehicle_scripting.h"
 #include "sound/sound_definitions.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
@@ -1740,6 +1741,26 @@ H2_ALIGN static void vehicle_load_magic_evaluate(short function_index, long thre
 		count = h2_ai_vehicle_load_cargo(a[0], (char const *)a[1], a[2]);
 		if (!count && !object_try_and_get(a[2]))
 			count = vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]);
+		/* (one unit passed as itself - 04b's player into the falling Banshee,
+		whose banshee_killer kills a player not in banshee_d; the Scarab's
+		gunners -: the seat named, else its first free one) */
+		else if (!count && object_try_and_get_and_verify_type(a[2], _object_mask_biped))
+		{
+			short seats[16], seat_count, k;
+
+			if (object_get(a[2])->object.parent_object_index != NONE)
+				object_detach(a[2]);
+			seat_count = vehicle_scripting_find_available_seats(a[0], (char const *)a[1], NONE, seats, NUMBEROF(seats));
+			if (seat_count <= 0)
+				seat_count = vehicle_scripting_find_available_seats(a[0], "", NONE, seats, NUMBEROF(seats));
+			for (k = 0; k < seat_count && !count; k++)
+			{
+				if (unit_enter_seat(a[2], a[0], seats[k]))
+					count = 1;
+			}
+			platform_log("h2 scripts: vehicle_load_magic: %s into %s seat '%s': %s (%d free)", tag_get_name(object_get(a[2])->definition_index),
+				tag_get_name(object_get(a[0])->definition_index), a[1] ? (char const *)a[1] : "", count ? "seated" : "not seated", (int)seat_count);
+		}
 	}
 	hs_return(thread_index, return_short(count));
 }
