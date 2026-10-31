@@ -9483,8 +9483,11 @@ H2_ALIGN static boolean sky_atmospheric_fog(struct build *build, short which, fl
 	return TRUE;
 }
 
-/* (a sky tag's BLOOM OVERRIDE into the built sky's padding: amount 0x60,
-threshold 0x64, brightness 0x68 - h2_bloom.c) */
+/* (a sky tag's BLOOM OVERRIDE into the built sky's padding: amount 0x68,
+threshold 0x6C, brightness 0x70, gamma 0x74 - after the fog blocks at 0x48,
+0x50, 0x58 and 0x60; the lights block follows at 0x78 - h2_bloom.c. Backwash's
+swamp sky: 1.0 / 0.3 / 0.5, Warlock's: 0.6 / 0.4 / 0.2; read at 0x60 before,
+which is a block's count and address - no override was ever applied) */
 H2_ALIGN static void sky_bloom_override(struct build *build, short which, unsigned char *out)
 {
 	struct h2_cache *cache = build->cache;
@@ -9504,7 +9507,7 @@ H2_ALIGN static void sky_bloom_override(struct build *build, short which, unsign
 			;
 	}
 	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)i), &sky) ||
-		(p = h2_cache_at(cache, sky.address + 0x60, 16)) == NULL)
+		(p = h2_cache_at(cache, sky.address + 0x68, 16)) == NULL)
 	{
 		return;
 	}
