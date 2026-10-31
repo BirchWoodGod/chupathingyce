@@ -5613,6 +5613,13 @@ H2_ALIGN void h2_ai_actor_orders(
 			actor->state.action);
 }
 
+/* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
+H2_ALIGN boolean h2_ai_running(
+	void)
+{
+	return rt.loaded;
+}
+
 /* (actors.c) whether an actor may speak its own combat lines: a command
 script's actor only if cs_enable_dialogue says so (unknown_20fe20.cpp reads the
 flag for an actor with a script) */
