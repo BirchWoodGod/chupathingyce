@@ -238,6 +238,7 @@ enum
 #ifdef HALO_LINUX
 boolean h2_damage_rules(void);
 void h2_vehicle_network_body(long vehicle_index, real body);
+void h2_vehicle_network_death(long vehicle_index);
 #endif
 
 /* struct distributed_object_change and struct distributed_object_state
@@ -2644,6 +2645,10 @@ static void distributed_client_dead_vehicle(
 
 	if (!vehicle || TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit))
 		return;
+#ifdef HALO_LINUX
+	if (h2_damage_rules())
+		h2_vehicle_network_death(object_index);
+#endif
 	unit_kill_no_statistics(object_index);
 	object_damage_update(object_index);
 }
