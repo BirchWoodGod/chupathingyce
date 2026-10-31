@@ -2622,6 +2622,14 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 			{
 				shaders[i] = h2w_shell_shader(build, shader, h2_cache_tag_name(cache, template_tag));
 			}
+			/* (the PC draws Halo 2's plasma passes themselves - the sword's
+			blade, the needler's core, the plasma rifle's and pistol's currents:
+			h2_level.c plasma_pass_fill / plasma_mask_offset_fill set the
+			shader up; the stand-ins below are the Vita's) */
+			else if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\plasma") &&
+				shaders[i] != NONE && build->shaders[shaders[i]].plasma_pass)
+			{
+			}
 			else if (template_tag != NONE && strstr(h2_cache_tag_name(cache, template_tag), "\\transparent\\plasma"))
 			{
 				/* (its mask's glow, else the flat one) */

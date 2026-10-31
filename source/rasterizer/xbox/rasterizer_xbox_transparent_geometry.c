@@ -241,8 +241,119 @@ static char const h2_plasma_fragment_source[] =
 	"	fragment_color = vec4(c * a, 0.0);\n"
 	"}\n";
 
+/* (port) Halo 2's plasma_mask_offset pass (H2EK
+shader_passes\transparent\plasma_mask_offset, its combiner text; the
+energy sword's blade, the Jackal shield, the Spectre's window shield), the
+Xbox's register rules as above, its reads unsigned (clamped to 0..1):
+  C0 = {0, 0, factor2}, C0a = factor1
+  R0 = INVERT(C0a) T2a + C0a T0a; R0a = INVERT(C0b) 1/2 + C0b T1a   (the offset map's alpha mixed with noise 1, noise 2 with a half)
+  R0 = T3a 1/2 + INVERT(T3a) R0; R0a = T3a 1/2 + INVERT(T3a) R0a   (a half - no plasma - where the mask's alpha is)
+  R0 = R0 - HALF_BIAS(R0a); R0a = R0a - HALF_BIAS(R0b)
+  R0a = 4 (R0a^2 mux R0b^2)                                        basic plasma
+  R0a = 0 mux EXPAND(R0a)^2                                        sharpened
+  T3 = T3 tint; R0 = INVERT(T3a) glow; R0a = R0a + R0a INVERT(R0a)   dulled, the mask's colour tinted
+  R0 = R0a T3 + R0
+  SRCCOLOR = R0 brightness, SRCALPHA = 0, added.
+tex0 noise 1, tex1 noise 2, tex2 the offset map, tex3 the mask; h2u[1] the
+tint, h2u[2] the glow (live: the shader's colour functions), h2u[3]
+factor1, factor2, the brightness, a debug view */
+static char const h2_plasma_mask_offset_fragment_source[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler2D tex0;\n"
+	"uniform sampler2D tex1;\n"
+	"uniform sampler2D tex2;\n"
+	"uniform sampler2D tex3;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 h2u[4];\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 t0 = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"	vec4 t1 = texture(tex1, xT1.xy * texture_scale[1].xy);\n"
+	"	vec4 t2 = texture(tex2, xT2.xy * texture_scale[2].xy);\n"
+	"	vec4 t3 = texture(tex3, xT3.xy * texture_scale[3].xy);\n"
+	"	float f1 = h2u[3].x, f2 = h2u[3].y;\n"
+	"	vec3 r0 = vec3((1.0 - f1) * t2.a + f1 * t0.a);\n"
+	"	float r0a = (1.0 - f2) * 0.5 + f2 * t1.a;\n"
+	"	r0 = vec3(t3.a * 0.5) + (1.0 - t3.a) * r0;\n"
+	"	r0a = t3.a * 0.5 + (1.0 - t3.a) * r0a;\n"
+	"	vec3 n0 = clamp(r0 - (r0a - 0.5), -1.0, 1.0);\n"
+	"	float n0a = clamp(r0a - (r0.b - 0.5), -1.0, 1.0);\n"
+	"	float ua = clamp(n0a, 0.0, 1.0), ub = clamp(n0.b, 0.0, 1.0);\n"
+	"	float basic = clamp(4.0 * (ua < 0.5 ? ua * ua : ub * ub), -1.0, 1.0);\n"
+	"	float e = 2.0 * clamp(basic, 0.0, 1.0) - 1.0;\n"
+	"	float s1 = basic < 0.5 ? 0.0 : e * e;\n"
+	"	vec3 tinted = t3.rgb * h2u[1].rgb;\n"
+	"	vec3 glow = (1.0 - t3.a) * h2u[2].rgb;\n"
+	"	float dull = clamp(s1 + s1 * (1.0 - s1), 0.0, 1.0);\n"
+	"	vec3 c = clamp(dull * tinted + glow, 0.0, 1.0) * h2u[3].z;\n"
+	"	if (h2u[3].w > 4.5) { fragment_color = vec4(t3.rgb, 1.0); return; }\n"
+	"	if (h2u[3].w > 3.5) { fragment_color = vec4(t3.aaa, 1.0); return; }\n"
+	"	if (h2u[3].w > 2.5) { fragment_color = vec4(t2.aaa, 1.0); return; }\n"
+	"	if (h2u[3].w > 1.5) { fragment_color = vec4(vec3(basic), 1.0); return; }\n"
+	"	if (h2u[3].w > 0.5) { fragment_color = vec4(t0.aaa, 1.0); return; }\n"
+	"	fragment_color = vec4(c, 0.0);\n"
+	"}\n";
+
 /* (the program is set for one chicago draw: cleared after it) */
 static boolean h2_plasma_program_set;
+
+/* (port) a Halo 2 plasma shader's live colour (h2_level.c
+plasma_shader_write's layout in a chicago map's padding: the colour at 4,
+the one its function ends at 16, the one it passes through 28, the
+function's shape 40, its colour count 42, period 0x30, rate 0x34): the
+periodic function of time x rate / period between them; HALO_H2_PLASMA_STILL
+holds every function at its start */
+static void h2_plasma_live_colour(byte const *map, real time, float out[3])
+{
+	short shape, colours;
+	float period, rate, v, a[3], b[3], c[3];
+	int k;
+
+	csmemcpy(out, map + 4, 3 * sizeof(float));
+	csmemcpy(&shape, map + 40, sizeof(short));
+	csmemcpy(&colours, map + 42, sizeof(short));
+	csmemcpy(&period, map + 0x30, sizeof(float));
+	csmemcpy(&rate, map + 0x34, sizeof(float));
+	if (shape <= 0 || shape > 11 || period <= 0.0f || rate <= 0.0f || getenv("HALO_H2_PLASMA_STILL"))
+		return;
+	/* (a variable-period shape - 3, 5, 7 - runs by an input the shader
+	has none of: at its start. The sword's tint and glow are diagonal
+	waves of variable period at 0.01 s: MCC's blade stays cyan) */
+	v = (shape & 1) && shape >= 3 && shape <= 7 ? 0.0f : periodic_function_evaluate(shape, time * rate / period);
+	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+	csmemcpy(a, map + 4, sizeof(a));
+	csmemcpy(b, map + 16, sizeof(b));
+	csmemcpy(c, map + 28, sizeof(c));
+	for (k = 0; k < 3; k++)
+	{
+		if (colours == 3)
+			out[k] = v < 0.5f ? a[k] + (c[k] - a[k]) * 2.0f * v : c[k] + (b[k] - c[k]) * (2.0f * v - 1.0f);
+		else
+			out[k] = a[k] + (b[k] - a[k]) * v;
+	}
+}
+
+/* (port) a live value: low to high by the periodic function of time */
+static float h2_plasma_live_value(float low, float high, float shape, float period, float rate, real time)
+{
+	float v;
+
+	short type = (short)(shape + 0.5f);
+
+	if (type <= 0 || type > 11 || period <= 0.0f || rate <= 0.0f || getenv("HALO_H2_PLASMA_STILL"))
+		return low;
+	v = (type & 1) && type >= 3 && type <= 7 ? 0.0f : periodic_function_evaluate(type, time * rate / period);
+	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+	return low + (high - low) * v;
+}
 
 static char const distortion_fragment_source[] =
 	"#version 450 core\n"
@@ -466,6 +577,9 @@ enum
 	its three maps noise a, noise b and the alpha map, drawn by
 	h2_plasma_fragment_source where the device has it */
 	_shader_transparent_chicago_extra_flag_h2_plasma_bit = 14,
+	/* (port) a Halo 2 plasma_mask_offset pass's (four maps:
+	h2_plasma_mask_offset_fragment_source) */
+	_shader_transparent_chicago_extra_flag_h2_plasma_mask_offset_bit = 15,
 };
 
 enum
@@ -3125,29 +3239,57 @@ void rasterizer_transparent_geometry_group_draw(
 								}
 							}
 #ifdef HALO_LINUX
-							/* (port) Halo 2's plasma_alpha pass: its program over
-							the chicago's maps and texcoords (h2_plasma_fragment_source);
-							elsewhere the chicago's own combiner (the maps multiplied) */
-							if (TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_bit) &&
-								halo_custom_fragment_program && shader_transparent_chicago->chicago.maps.count >= 3 &&
-								!getenv("HALO_H2_PLASMA_PASS_OFF"))
+							/* (port) Halo 2's plasma passes: their programs over the
+							chicago's maps and texcoords (h2_plasma_fragment_source, three
+							maps; h2_plasma_mask_offset_fragment_source, four), the
+							shader's colour and value functions evaluated now
+							(h2_level.c plasma_shader_write's layout); elsewhere the
+							chicago's own combiner (the maps multiplied) */
+							if (halo_custom_fragment_program && !getenv("HALO_H2_PLASMA_PASS_OFF") &&
+								((TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_bit) &&
+									shader_transparent_chicago->chicago.maps.count >= 3) ||
+								(TEST_FLAG(shader_transparent_chicago->chicago.extra_flags, _shader_transparent_chicago_extra_flag_h2_plasma_mask_offset_bit) &&
+									shader_transparent_chicago->chicago.maps.count >= 4)))
 							{
+								boolean mask_offset = TEST_FLAG(shader_transparent_chicago->chicago.extra_flags,
+									_shader_transparent_chicago_extra_flag_h2_plasma_mask_offset_bit);
+								real time = global_frame_parameters.game_time_sec;
 								float plasma_uniforms[4][4];
+								byte const *map0 = (byte const *)TAG_BLOCK_GET_ELEMENT(&shader_transparent_chicago->chicago.maps, 0, struct shader_transparent_chicago_map);
+								byte const *map1 = (byte const *)TAG_BLOCK_GET_ELEMENT(&shader_transparent_chicago->chicago.maps, 1, struct shader_transparent_chicago_map);
+								float debug = getenv("HALO_H2_PLASMA_DEBUG") ? (float)atoi(getenv("HALO_H2_PLASMA_DEBUG")) : 0.0f;
 								short k;
 
-								for (k = 0; k < 3; k++)
+								csmemset(plasma_uniforms, 0, sizeof(plasma_uniforms));
+								if (mask_offset)
 								{
-									struct shader_transparent_chicago_map const *map = TAG_BLOCK_GET_ELEMENT(
-										&shader_transparent_chicago->chicago.maps, k, struct shader_transparent_chicago_map);
+									float factor[2][5], brightness;
 
-									csmemcpy(&plasma_uniforms[k][0], (byte const *)map + 4, 3 * sizeof(float));
-									plasma_uniforms[k][3] = 0.0f;
-									if (!k)
-										csmemcpy(&plasma_uniforms[3][0], (byte const *)map + 16, 2 * sizeof(float));
+									csmemcpy(&factor[0][0], map0 + 0x44, 4 * sizeof(float));
+									csmemcpy(&factor[0][4], map1 + 0x38, sizeof(float));
+									csmemcpy(&factor[1][0], map1 + 0x3C, 5 * sizeof(float));
+									csmemcpy(&brightness, map1 + 0x50, sizeof(float));
+									h2_plasma_live_colour((byte const *)TAG_BLOCK_GET_ELEMENT(&shader_transparent_chicago->chicago.maps, 2,
+										struct shader_transparent_chicago_map), time, &plasma_uniforms[0][0]);
+									h2_plasma_live_colour((byte const *)TAG_BLOCK_GET_ELEMENT(&shader_transparent_chicago->chicago.maps, 3,
+										struct shader_transparent_chicago_map), time, &plasma_uniforms[1][0]);
+									plasma_uniforms[2][0] = h2_plasma_live_value(factor[0][0], factor[0][1], factor[0][2], factor[0][3], factor[0][4], time);
+									plasma_uniforms[2][1] = h2_plasma_live_value(factor[1][0], factor[1][1], factor[1][2], factor[1][3], factor[1][4], time);
+									plasma_uniforms[2][2] = brightness;
+									plasma_uniforms[2][3] = debug;
+									halo_custom_fragment_program(h2_plasma_mask_offset_fragment_source, &plasma_uniforms[0][0], 3);
 								}
-								plasma_uniforms[3][2] = getenv("HALO_H2_PLASMA_DEBUG") ? (float)atoi(getenv("HALO_H2_PLASMA_DEBUG")) : 0.0f;
-								plasma_uniforms[3][3] = 0.0f;
-								halo_custom_fragment_program(h2_plasma_fragment_source, &plasma_uniforms[0][0], 4);
+								else
+								{
+									for (k = 0; k < 3; k++)
+									{
+										h2_plasma_live_colour((byte const *)TAG_BLOCK_GET_ELEMENT(&shader_transparent_chicago->chicago.maps, k,
+											struct shader_transparent_chicago_map), time, &plasma_uniforms[k][0]);
+									}
+									csmemcpy(&plasma_uniforms[3][0], map0 + 0x38, 2 * sizeof(float));
+									plasma_uniforms[3][2] = debug;
+									halo_custom_fragment_program(h2_plasma_fragment_source, &plasma_uniforms[0][0], 4);
+								}
 								h2_plasma_program_set = TRUE;
 							}
 #endif
