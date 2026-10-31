@@ -86,9 +86,9 @@ static void test_defaults(void)
 	{
 		{ HALO_BIND_MOVE_FORWARD, "W" }, { HALO_BIND_MOVE_BACKWARD, "S" }, { HALO_BIND_STRAFE_LEFT, "A" },
 		{ HALO_BIND_STRAFE_RIGHT, "D" }, { HALO_BIND_JUMP, "Space" }, { HALO_BIND_CROUCH, "Left Ctrl, C" },
-		{ HALO_BIND_FIRE, "Mouse Left" }, { HALO_BIND_ZOOM, "Mouse Right, Z" },
-		{ HALO_BIND_THROW_GRENADE, "G" }, { HALO_BIND_MELEE, "F, Mouse 4" }, { HALO_BIND_RELOAD, "R" },
-		{ HALO_BIND_SWITCH_WEAPON, "Tab, Wheel" }, { HALO_BIND_SWITCH_GRENADE, "H, Mouse Middle" },
+		{ HALO_BIND_FIRE, "Mouse Left" }, { HALO_BIND_ZOOM, "Z, Mouse Middle" },
+		{ HALO_BIND_THROW_GRENADE, "Mouse Right, G" }, { HALO_BIND_MELEE, "F, Mouse 4" }, { HALO_BIND_RELOAD, "R" },
+		{ HALO_BIND_SWITCH_WEAPON, "Tab, Wheel" }, { HALO_BIND_SWITCH_GRENADE, "H" },
 		{ HALO_BIND_ACTION, "E" }, { HALO_BIND_FLASHLIGHT, "Q" }, { HALO_BIND_SCOREBOARD, "Backspace" },
 	};
 	struct halo_bindings bindings;
@@ -154,7 +154,7 @@ static void test_assign(void)
 	/* G onto melee's first slot: G was the grenade's, which takes F */
 	check(halo_bind_assign(&bindings, HALO_BIND_MELEE, 0, 10, &displaced) && displaced == HALO_BIND_THROW_GRENADE,
 		"assign: a taken key says whose it was");
-	check(text_is(HALO_BIND_MELEE, &bindings, "G, Mouse 4") && text_is(HALO_BIND_THROW_GRENADE, &bindings, "F"),
+	check(text_is(HALO_BIND_MELEE, &bindings, "G, Mouse 4") && text_is(HALO_BIND_THROW_GRENADE, &bindings, "Mouse Right, F"),
 		"assign: swapped, nothing left unbound");
 	check(halo_bind_first_conflict(&bindings, &first, &second) < 0, "assign: still no conflict");
 	/* a free key into an empty slot */
@@ -166,10 +166,10 @@ static void test_assign(void)
 	/* a key whose action has the old key already: its slot empties */
 	halo_bind_defaults(&bindings);
 	halo_bind_assign(&bindings, HALO_BIND_ZOOM, 1, 10, &displaced);
-	check(text_is(HALO_BIND_ZOOM, &bindings, "Mouse Right, G") && text_is(HALO_BIND_THROW_GRENADE, &bindings, "Z"),
-		"assign: the grenade takes zoom's Z");
-	halo_bind_assign(&bindings, HALO_BIND_THROW_GRENADE, 1, 29, &displaced);
-	check(text_is(HALO_BIND_THROW_GRENADE, &bindings, "Z"), "assign: the same key again changes nothing");
+	check(text_is(HALO_BIND_ZOOM, &bindings, "Z, G") && text_is(HALO_BIND_THROW_GRENADE, &bindings, "Mouse Right, Mouse Middle"),
+		"assign: the grenade takes zoom's middle button");
+	halo_bind_assign(&bindings, HALO_BIND_THROW_GRENADE, 1, HALO_BIND_MOUSE + 2, &displaced);
+	check(text_is(HALO_BIND_THROW_GRENADE, &bindings, "Mouse Right, Mouse Middle"), "assign: the same key again changes nothing");
 	check(!halo_bind_assign(&bindings, HALO_BIND_FIRE, 0, HALO_BIND_NONE, &displaced) &&
 		!halo_bind_assign(&bindings, HALO_BIND_FIRE, 0, 9999, &displaced) &&
 		!halo_bind_assign(&bindings, HALO_BIND_ACTION_COUNT, 0, 10, &displaced),
@@ -197,8 +197,8 @@ static void test_migrate(void)
 	memset(texts, 0, sizeof(texts));
 	changed = halo_bind_migrate(texts, present);
 	check(changed == (1UL << HALO_BIND_ACTION_COUNT) - 1, "migrate: none there, every action written");
-	check(!strcmp(texts[HALO_BIND_ZOOM], "Mouse Right, Z") && !strcmp(texts[HALO_BIND_THROW_GRENADE], "G"),
-		"migrate: none there, the MCC defaults");
+	check(!strcmp(texts[HALO_BIND_ZOOM], "Z, Mouse Middle") && !strcmp(texts[HALO_BIND_THROW_GRENADE], "Mouse Right, G"),
+		"migrate: none there, the defaults (the grenade on the right button)");
 
 	/* the old fixed layout written out: all of it is defaults, so the MCC
 	ones replace it */
@@ -221,9 +221,9 @@ static void test_migrate(void)
 	snprintf(texts[HALO_BIND_FLASHLIGHT], HALO_BIND_TEXT_SIZE, "Q");
 	snprintf(texts[HALO_BIND_SCOREBOARD], HALO_BIND_TEXT_SIZE, "F1");
 	changed = halo_bind_migrate(texts, present);
-	check(!strcmp(texts[HALO_BIND_ZOOM], "Mouse Right, Z") && !strcmp(texts[HALO_BIND_THROW_GRENADE], "G") &&
+	check(!strcmp(texts[HALO_BIND_ZOOM], "Z, Mouse Middle") && !strcmp(texts[HALO_BIND_THROW_GRENADE], "Mouse Right, G") &&
 		!strcmp(texts[HALO_BIND_MELEE], "F, Mouse 4") && !strcmp(texts[HALO_BIND_RELOAD], "R") &&
-		!strcmp(texts[HALO_BIND_ACTION], "E") && !strcmp(texts[HALO_BIND_SWITCH_GRENADE], "H, Mouse Middle") &&
+		!strcmp(texts[HALO_BIND_ACTION], "E") && !strcmp(texts[HALO_BIND_SWITCH_GRENADE], "H") &&
 		!strcmp(texts[HALO_BIND_SCOREBOARD], "Backspace") && !strcmp(texts[HALO_BIND_JUMP], "Space"),
 		"migrate: the old layout's defaults become MCC's");
 	check(!(changed & (1UL << HALO_BIND_MOVE_FORWARD)) && !(changed & (1UL << HALO_BIND_FIRE)) &&
@@ -237,12 +237,36 @@ static void test_migrate(void)
 	present[HALO_BIND_THROW_GRENADE] = 0;
 	changed = halo_bind_migrate(texts, present);
 	check(!strcmp(texts[HALO_BIND_FLASHLIGHT], "G, Mouse Middle"), "migrate: the player's own binding kept");
-	check(!strcmp(texts[HALO_BIND_THROW_GRENADE], ""), "migrate: the new default gives up a key the player bound");
-	check(!strcmp(texts[HALO_BIND_SWITCH_GRENADE], "H"), "migrate: a default gives up only the key taken");
-	check(!strcmp(texts[HALO_BIND_ZOOM], "Mouse Right, Z"),
-		"migrate: an earlier default (Z, Mouse Middle) is a default, not a choice");
-	check((changed & (1UL << HALO_BIND_THROW_GRENADE)) && (changed & (1UL << HALO_BIND_SWITCH_GRENADE)) &&
+	check(!strcmp(texts[HALO_BIND_THROW_GRENADE], "Mouse Right"), "migrate: the new default gives up a key the player bound");
+	check(!strcmp(texts[HALO_BIND_ZOOM], "Z"), "migrate: a default gives up only the key taken");
+	check((changed & (1UL << HALO_BIND_THROW_GRENADE)) && (changed & (1UL << HALO_BIND_ZOOM)) &&
 		!(changed & (1UL << HALO_BIND_FLASHLIGHT)), "migrate: the changed actions said");
+
+	/* the defaults of 1.1.1-insider.25 to the first 1.2.0 builds (zoom on
+	the right button, G the grenade) move to the new ones; what the player
+	changed stays */
+	for (action = 0; action < HALO_BIND_ACTION_COUNT; action++)
+		snprintf(texts[action], HALO_BIND_TEXT_SIZE, "%s", halo_bind_action_default(action));
+	snprintf(texts[HALO_BIND_ZOOM], HALO_BIND_TEXT_SIZE, "Mouse Right, Z");
+	snprintf(texts[HALO_BIND_THROW_GRENADE], HALO_BIND_TEXT_SIZE, "G");
+	snprintf(texts[HALO_BIND_SWITCH_GRENADE], HALO_BIND_TEXT_SIZE, "H, Mouse Middle");
+	for (action = 0; action < HALO_BIND_ACTION_COUNT; action++)
+		present[action] = 1;
+	changed = halo_bind_migrate(texts, present);
+	check(!strcmp(texts[HALO_BIND_ZOOM], "Z, Mouse Middle") && !strcmp(texts[HALO_BIND_THROW_GRENADE], "Mouse Right, G") &&
+		!strcmp(texts[HALO_BIND_SWITCH_GRENADE], "H") &&
+		changed == ((1UL << HALO_BIND_ZOOM) | (1UL << HALO_BIND_THROW_GRENADE) | (1UL << HALO_BIND_SWITCH_GRENADE)),
+		"migrate: the previous defaults (zoom on the right button, G, H + middle) become the new ones, nothing else written");
+	snprintf(texts[HALO_BIND_ZOOM], HALO_BIND_TEXT_SIZE, "Mouse Right");
+	snprintf(texts[HALO_BIND_THROW_GRENADE], HALO_BIND_TEXT_SIZE, "G");
+	changed = halo_bind_migrate(texts, present);
+	check(!strcmp(texts[HALO_BIND_ZOOM], "Mouse Right") && !strcmp(texts[HALO_BIND_THROW_GRENADE], "G"),
+		"migrate: a player's own zoom on the right button, and G, are kept");
+	snprintf(texts[HALO_BIND_ZOOM], HALO_BIND_TEXT_SIZE, "Mouse Right, Z");
+	snprintf(texts[HALO_BIND_THROW_GRENADE], HALO_BIND_TEXT_SIZE, "T");
+	changed = halo_bind_migrate(texts, present);
+	check(!strcmp(texts[HALO_BIND_THROW_GRENADE], "T") && !strcmp(texts[HALO_BIND_ZOOM], "Z, Mouse Middle"),
+		"migrate: a grenade the player moved stays; the old zoom default still moves");
 
 	/* nothing to do the second time */
 	changed = halo_bind_migrate(texts, present);

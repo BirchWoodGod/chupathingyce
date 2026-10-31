@@ -98,7 +98,7 @@ pictures and Custom Edition maps (README.md, "Halo PC files").
 
 Controls: keyboard and mouse, or any gamepad.
   W A S D / mouse            move / aim
-  left click / right click   fire / grenade (G too)
+  left click / right click   fire / grenade (G too; zoom: Z)
   Space or Enter             jump, accept
   F, Backspace, mouse 4      melee, back
   E or R                     action, reload

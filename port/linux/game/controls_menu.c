@@ -17,7 +17,7 @@ them (the leaf of the name):
 	                        ACTIONS, MOUSE); its value and arrows
 	op_row1 ... op_row7     a row each: label, key1, key2 (the mouse's
 	                        rows: their value in key1)
-	op_reset                RESET TO MCC DEFAULTS
+	op_reset                RESET TO DEFAULTS
 	keys_help, keys_status  the focused row's help, and what was done or
 	                        what is asked for
 The entries to it (the Halo 3 CUSTOMIZATION's row, the Halo CE profile's
