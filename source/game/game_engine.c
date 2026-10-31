@@ -2703,6 +2703,14 @@ static boolean h2_game_type_message(
 		default: return FALSE;
 		}
 	}
+	else if (engine == game_engine_king && message >= 0x1E && message <= 0x20)
+	{
+		/* (King's standing lines - "1st place: 12 seconds", "X is on the
+		hill" - are this engine's: Halo 2 has no such line in its pack, its
+		king events are told as the hill changes hands, game_engine_king.c) */
+		buffer[0] = 0;
+		return TRUE;
+	}
 	else if (engine == game_engine_oddball)
 	{
 		switch (message)

@@ -777,6 +777,30 @@ static boolean king_engine_goal_matches_player(
 	return matches;
 }
 
+/* port: a Halo 2 level's King lines and announcer are Halo 2's own
+(port/linux/game/h2_hud.c: the multiplayer globals' king events from the
+player's map - 4 "Hill moved" to everyone, 1 and 5 "You control the hill" /
+"#cause_player controls the hill" to the controller and his team, 2 and 6
+the contesting of it, each with its announcer line), told in place of this
+engine's sound; another level's keeps its sound */
+static void king_h2_event(
+	int event,
+	long cause_player_index,
+	long sound_index)
+{
+#ifdef HALO_LINUX
+	extern boolean h2_rules_level(void);
+	extern void h2_hud_mp_event(int kind, int event, long cause_player_index, long effect_player_index);
+
+	if (h2_rules_level())
+	{
+		h2_hud_mp_event(5, event, cause_player_index, NONE);
+		return;
+	}
+#endif
+	game_engine_play_multiplayer_sound(sound_index);
+}
+
 static void king_engine_update(
 	void)
 {
@@ -791,7 +815,7 @@ static void king_engine_update(
 		king_globals.hill_timer = HILL_MOVE_TIME;
 		king_globals.hill_id = find_next_hill(king_globals.hill_id);
 		find_hill();
-		game_engine_play_multiplayer_sound(_multiplayer_sound_hill_move);
+		king_h2_event(4, NONE, _multiplayer_sound_hill_move);
 		/* port: and no more tries than there are hills: a map whose hills
 		have no area (two flags, or flags in a line) has none to find, and
 		the next hill of one hill is itself */
@@ -1002,6 +1026,12 @@ static void king_calculate_hill_state(
 {
 	struct player_datum *player;
 
+	/* port: (a Halo 2 level's lines) the first player on the hill of each
+	side - the controller the line names, or the one contesting it */
+	long controller = NONE;
+	long red_first = NONE;
+	long blue_first = NONE;
+
 	if (game_engine_has_teams())
 	{
 		struct data_iterator player_iterator;
@@ -1015,9 +1045,17 @@ static void king_calculate_hill_state(
 			if (king_globals.on_the_hill[DATUM_INDEX_TO_ABSOLUTE_INDEX(player_iterator.datum_index)])
 			{
 				if (player->team_index)
+				{
 					blue_count++;
+					if (blue_first == NONE)
+						blue_first = player_iterator.datum_index;
+				}
 				else
+				{
 					red_count++;
+					if (red_first == NONE)
+						red_first = player_iterator.datum_index;
+				}
 			}
 			player = (struct player_datum *)data_iterator_next(&player_iterator);
 		}
@@ -1026,9 +1064,12 @@ static void king_calculate_hill_state(
 		{
 			if (red_count)
 			{
+				/* (the side that did not control it contests it) */
+				long contester = king_globals.hill_state == king_hill_controlled_blue ? red_first : blue_first;
+
 				king_globals.hill_state = king_hill_contested;
 				if (king_globals.hill_controlled_count > HILL_CONTROL_TIME)
-					game_engine_play_multiplayer_sound(_multiplayer_sound_hill_contested);
+					king_h2_event(6, contester, _multiplayer_sound_hill_contested);
 				king_globals.hill_controlled_count = 0;
 			}
 			else
@@ -1038,6 +1079,7 @@ static void king_calculate_hill_state(
 				else
 					king_globals.hill_controlled_count = 0;
 				king_globals.hill_state = king_hill_controlled_blue;
+				controller = blue_first;
 			}
 		}
 		else if (!red_count)
@@ -1052,13 +1094,16 @@ static void king_calculate_hill_state(
 			else
 				king_globals.hill_controlled_count = 0;
 			king_globals.hill_state = king_hill_controlled_red;
+			controller = red_first;
 		}
 	}
 	else
 	{
 		struct data_iterator player_iterator;
 		long player_count = 0;
-		long controller;
+		/* port: (a Halo 2 level's line) a player on the hill who was not
+		controlling it */
+		long contester = NONE;
 
 		data_iterator_new(&player_iterator, player_data);
 		player = (struct player_datum *)data_iterator_next(&player_iterator);
@@ -1067,6 +1112,8 @@ static void king_calculate_hill_state(
 			if (king_globals.on_the_hill[DATUM_INDEX_TO_ABSOLUTE_INDEX(player_iterator.datum_index)])
 			{
 				controller = player_iterator.datum_index;
+				if (contester == NONE && player_iterator.datum_index != king_globals.hill_previous_controller)
+					contester = player_iterator.datum_index;
 				player_count++;
 			}
 			player = (struct player_datum *)data_iterator_next(&player_iterator);
@@ -1076,7 +1123,7 @@ static void king_calculate_hill_state(
 		{
 			king_globals.hill_state = king_hill_contested;
 			if (king_globals.hill_controlled_count > HILL_CONTROL_TIME)
-				game_engine_play_multiplayer_sound(_multiplayer_sound_hill_contested);
+				king_h2_event(2, contester, _multiplayer_sound_hill_contested);
 			king_globals.hill_controlled_count = 0;
 			king_globals.hill_previous_controller = NONE;
 		}
@@ -1103,7 +1150,7 @@ static void king_calculate_hill_state(
 	}
 
 	if (king_globals.hill_controlled_count == HILL_CONTROL_TIME)
-		game_engine_play_multiplayer_sound(_multiplayer_sound_hill_controlled);
+		king_h2_event(game_engine_has_teams() ? 5 : 1, controller, _multiplayer_sound_hill_controlled);
 
 	return;
 }
@@ -1263,7 +1310,7 @@ boolean game_engine_king_read_network_state(
 		king_globals.hill_id = state.hill_id;
 		find_hill();
 		if (!first)
-			game_engine_play_multiplayer_sound(_multiplayer_sound_hill_move);
+			king_h2_event(4, NONE, _multiplayer_sound_hill_move);
 	}
 	return TRUE;
 }

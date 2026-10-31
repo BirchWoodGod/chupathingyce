@@ -1343,6 +1343,18 @@ static void ctf_flag_failure_sound(
 		if (player_index != NONE &&
 			player_get(player_index)->local_player_index != NONE)
 		{
+#ifdef HALO_LINUX
+			/* port: a Halo 2 level's capture failure is Halo 2's ctf event
+			13 (port/linux/game/h2_hud.c, the multiplayer globals' from the
+			player's map): "Flag must be home to score" to the player,
+			"Recover your Flag to score" to his team, its announcer line */
+			extern boolean h2_rules_level(void);
+			extern void h2_hud_mp_event(int kind, int event, long cause_player_index, long effect_player_index);
+
+			if (h2_rules_level())
+				h2_hud_mp_event(3, 13, player_index, NONE);
+			else
+#endif
 			game_engine_play_multiplayer_sound(_multiplayer_sound_flag_failure);
 			ctf_globals.next_flag_failure_time =
 				game_time_get() + CTF_FLAG_FAILURE_SOUND_INTERVAL;
