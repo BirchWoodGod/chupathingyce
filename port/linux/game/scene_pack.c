@@ -3868,6 +3868,76 @@ static boolean tune_flyable_pelican(
 	return TRUE;
 }
 
+/* (after build_tags) a model whose nodes are not a tree from node 0 - a Halo 2 weapon's, which a made
+level carries with a second root: the SMG's node 27 - is laid as the tag check lays it, which a pack must
+pass with no correction (tag_schema_models.c node_tree_check): the root has no sibling, each node is
+reached once from it with its parent named, and a node it does not reach is made the root's last child.
+The made level's own load corrects these in place; a pack kept on the disk cannot be corrected on each
+load */
+static void build_model_nodes_fix(struct build_state *state)
+{
+	long tag_index;
+
+	for (tag_index = 0; tag_index < state->pack_tag_count; tag_index++)
+	{
+		struct build_tag const *tag = &state->pack_tags[tag_index];
+		unsigned char *nodes;
+		long count, node, read_index = 0, write_index = 0;
+		short queue[MAXIMUM_NODES_PER_MODEL];
+		boolean reached[MAXIMUM_NODES_PER_MODEL];
+		short *tail = NULL;
+		long const sibling = offsetof(struct model_node, next_sibling_node_index);
+		long const child = offsetof(struct model_node, first_child_node_index);
+		long const parent = offsetof(struct model_node, parent_node_index);
+#define NODE_LINK(index, offset) ((short *)(nodes + (index) * sizeof(struct model_node) + (offset)))
+
+		if (tag->group_tag != 'mode' || tag->root_size < sizeof(struct model))
+			continue;
+		nodes = blob_block(state, state->blob + tag->base_offset + offsetof(struct model, nodes), sizeof(struct model_node), &count);
+		if (!nodes || count <= 0 || count > MAXIMUM_NODES_PER_MODEL)
+			continue;
+		memset(reached, 0, sizeof(reached));
+		*NODE_LINK(0, sibling) = NONE;
+		reached[0] = TRUE;
+		queue[write_index++] = 0;
+		for (;;)
+		{
+			while (read_index < write_index)
+			{
+				short parent_index = queue[read_index++];
+				short *link = NODE_LINK(parent_index, child);
+
+				while (*link != NONE)
+				{
+					short node_index = *link;
+
+					if (node_index < 0 || node_index >= count || reached[node_index])
+					{
+						*link = NONE;
+						break;
+					}
+					reached[node_index] = TRUE;
+					queue[write_index++] = node_index;
+					*NODE_LINK(node_index, parent) = parent_index;
+					link = NODE_LINK(node_index, sibling);
+				}
+				if (parent_index == 0)
+					tail = link;
+			}
+			for (node = 1; node < count && reached[node]; node++);
+			if (node >= count)
+				break;
+			*NODE_LINK(node, sibling) = NONE;
+			*NODE_LINK(node, parent) = 0;
+			*tail = (short)node;
+			tail = NODE_LINK(node, sibling);
+			reached[node] = TRUE;
+			queue[write_index++] = (short)node;
+		}
+#undef NODE_LINK
+	}
+}
+
 /* (after build_tags) the recipe's tunings, each on its tag (the recipe's
 tags are the pack's first, in order) */
 static void build_tunes(struct build_state *state)
@@ -4413,6 +4483,8 @@ static boolean build_many_once(
 			for (index = 0; index < 0x8000; index++)
 				state->pack_index[index] = NONE;
 			build_tags(state, reader.file_length);
+			if (!state->failed)
+				build_model_nodes_fix(state);
 		}
 		build_job_progress(results, count, job_index, 2);
 		if (!state->failed)

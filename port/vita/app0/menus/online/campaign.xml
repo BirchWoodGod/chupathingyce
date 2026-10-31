@@ -42,9 +42,9 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<on event="left" run="port h3 campaign mission previous"/>
 		<on event="right" run="port h3 campaign mission next"/>
 	</widget>
-	<widget name="online/campaign/skull_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
-		<on event="a" run="port h3 campaign skull toggle"/>
-		<on event="left right" run="port h3 campaign skull step"/>
+	<!-- (EXTRAS replaces the Skulls row: Cross opens online/extras/screen, its text set by menu_functions.c) -->
+	<widget name="online/campaign/extras_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
+		<on event="a" open="online/extras/screen"/>
 	</widget>
 	<widget name="online/campaign/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="created" run="port h3 campaign focus"/>
@@ -58,7 +58,7 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/campaign/game_switch" x="0" y="40"/>
 		<child widget="online/campaign/mission_row" x="0" y="60"/>
 		<child widget="h3/campaign/difficulty_row" x="0" y="80"/>
-		<child widget="online/campaign/skull_row" x="0" y="100"/>
+		<child widget="online/campaign/extras_row" x="0" y="100"/>
 		<child widget="h3/campaign/start_row" x="0" y="120"/>
 		<child widget="h3/campaign/start_coop" x="0" y="120"/>
 		<child widget="h3/campaign/start_adhoc" x="0" y="120"/>
@@ -148,9 +148,6 @@ the Online style (menu_tags.c: online/ for h3/). -->
 	<widget name="online/hmission/item_11" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
 		<on event="a" run="port h3 h2 mission set" back="true"/>
 	</widget>
-	<widget name="online/hmission/item_12" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
-		<on event="a" run="port h3 h2 mission set" back="true"/>
-	</widget>
 	<widget name="online/hmission/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="left_trigger" run="port h3 h2 mission page up"/>
 		<on event="right_trigger" run="port h3 h2 mission page down"/>
@@ -167,7 +164,6 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/hmission/item_9" y="162"/>
 		<child widget="online/hmission/item_10" y="180"/>
 		<child widget="online/hmission/item_11" y="198"/>
-		<child widget="online/hmission/item_12" y="216"/>
 	</widget>
 	<widget name="online/hmission/title" type="text" left="2" top="36" width="630" height="34" font="online/font_header" color="#FFF2F6FA" text_y="1"/>
 	<widget name="online/hmission/mission_picture" left="226" top="88" width="140" height="114" bitmap="h3/sp_levels"/>
@@ -186,6 +182,135 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/pick/b_butn"/>
 		<child widget="online/pick/back"/>
 		<child widget="online/hmission/list" x="6" y="86"/>
+	</widget>
+	<!-- (EXTRAS: a plain list in SELECT MISSION's style, the lobby's row opens it; each entry opens
+	online/xlist/screen with its own rows, a name, its line and on or off. menu_functions.c
+	h3_extras_entries: a new entry is one line there) -->
+	<widget name="online/extras/item_0" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/item_1" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/item_2" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/item_3" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/item_4" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/item_5" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/item_6" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/item_7" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 extras pick" open="online/xlist/screen"/>
+	</widget>
+	<widget name="online/extras/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<data input="port h3 extras"/>
+		<child widget="online/extras/item_0" y="0"/>
+		<child widget="online/extras/item_1" y="18"/>
+		<child widget="online/extras/item_2" y="36"/>
+		<child widget="online/extras/item_3" y="54"/>
+		<child widget="online/extras/item_4" y="72"/>
+		<child widget="online/extras/item_5" y="90"/>
+		<child widget="online/extras/item_6" y="108"/>
+		<child widget="online/extras/item_7" y="126"/>
+	</widget>
+	<widget name="online/extras/title" type="text" left="2" top="36" width="630" height="34" font="online/font_header" color="#FFF2F6FA" text_y="1"/>
+	<widget name="online/extras/extras_text" type="text" left="226" top="88" width="272" height="110" font="online/font_small" color="#FFCFD9E3"/>
+	<widget name="online/extras/screen" flags="pass_unhandled_to_focused_child">
+		<on event="b back" back="true"/>
+		<child widget="online/pick/dim"/>
+		<child widget="online/pick/header"/>
+		<child widget="online/pick/card"/>
+		<child widget="online/pick/foot"/>
+		<child widget="online/extras/title"/>
+		<child widget="online/extras/extras_text"/>
+		<child widget="online/pick/a_butn"/>
+		<child widget="online/pick/select"/>
+		<child widget="online/pick/b_butn"/>
+		<child widget="online/pick/back"/>
+		<child widget="online/extras/list" x="6" y="86"/>
+	</widget>
+	<!-- (an entry's rows, scrolled as SELECT MISSION's are: thirteen at a time, the triggers a page) -->
+	<widget name="online/xlist/item_0" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_1" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_2" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_3" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_4" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_5" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_6" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_7" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_8" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_9" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_10" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/item_11" type="text" width="200" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a left right" run="port h3 xlist toggle"/>
+	</widget>
+	<widget name="online/xlist/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<on event="created" run="port h3 xlist focus"/>
+		<on event="left_trigger" run="port h3 xlist page up"/>
+		<on event="right_trigger" run="port h3 xlist page down"/>
+		<data input="port h3 xlist"/>
+		<child widget="online/xlist/item_0" y="0"/>
+		<child widget="online/xlist/item_1" y="18"/>
+		<child widget="online/xlist/item_2" y="36"/>
+		<child widget="online/xlist/item_3" y="54"/>
+		<child widget="online/xlist/item_4" y="72"/>
+		<child widget="online/xlist/item_5" y="90"/>
+		<child widget="online/xlist/item_6" y="108"/>
+		<child widget="online/xlist/item_7" y="126"/>
+		<child widget="online/xlist/item_8" y="144"/>
+		<child widget="online/xlist/item_9" y="162"/>
+		<child widget="online/xlist/item_10" y="180"/>
+		<child widget="online/xlist/item_11" y="198"/>
+	</widget>
+	<widget name="online/xlist/title" type="text" left="2" top="36" width="630" height="34" font="online/font_header" color="#FFF2F6FA" text_y="1"/>
+	<widget name="online/xlist/xlist_name" type="text" left="226" top="88" width="272" height="22" font="online/font_item" color="#FFF2F6FA"/>
+	<widget name="online/xlist/xlist_text" type="text" left="226" top="116" width="272" height="80" font="online/font_small" color="#FFCFD9E3"/>
+	<widget name="online/xlist/xlist_state" type="text" left="226" top="204" width="272" height="22" font="online/font_item" color="#FFF0B070"/>
+	<widget name="online/xlist/screen" flags="pass_unhandled_to_focused_child">
+		<on event="b back" back="true"/>
+		<child widget="online/pick/dim"/>
+		<child widget="online/pick/header"/>
+		<child widget="online/pick/card"/>
+		<child widget="online/pick/foot"/>
+		<child widget="online/xlist/title"/>
+		<child widget="online/xlist/xlist_name"/>
+		<child widget="online/xlist/xlist_text"/>
+		<child widget="online/xlist/xlist_state"/>
+		<child widget="online/pick/a_butn"/>
+		<child widget="online/pick/select"/>
+		<child widget="online/pick/b_butn"/>
+		<child widget="online/pick/back"/>
+		<child widget="online/xlist/list" x="6" y="86"/>
 	</widget>
 	<!-- (HOST SETTINGS' NETWORK: the co-op networks, halo3/campaign.xml's SELECT NETWORK laid out as
 	this folder's pickers, multiplayer.xml's online/network/screen; it stands for h3/campnet/screen) -->

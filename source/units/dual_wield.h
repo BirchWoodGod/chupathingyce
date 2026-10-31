@@ -32,6 +32,11 @@ boolean dual_wield_can_pick_up(long unit_index, long weapon_index);
 /* the weapon (on the ground) taken in the unit's left hand: TRUE if it was */
 boolean dual_wield_pick_up(long unit_index, long weapon_index);
 
+/* (the menus' preview: a character that holds a pair) the weapon, made by
+the caller for the unit, put in its left hand with none of the pick-up's
+rules: TRUE if it was */
+boolean dual_wield_give_left(long unit_index, long weapon_index);
+
 /* the unit's left weapon dropped (thrown down as a dropped weapon) */
 void dual_wield_drop_left(long unit_index);
 

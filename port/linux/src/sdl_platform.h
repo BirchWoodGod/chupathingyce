@@ -60,6 +60,8 @@ struct platform_ui_pointer
 	BOOL moved;
 	int left_clicks, right_clicks;
 	int wheel_steps;
+	/* the left button is down (a drag across the menus, as a finger's) */
+	BOOL left_down;
 };
 void platform_ui_pointer_set_active(BOOL active);
 BOOL platform_ui_pointer_read(struct platform_ui_pointer *pointer);

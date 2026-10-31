@@ -779,6 +779,8 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 	<widget name="online/custom/delete" type="text" left="220" top="451" width="60" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/custom_text" string_index="8"/>
 	<widget name="online/custom/y_butn" left="282" top="452" width="16" height="16" bitmap="h3/glyph_triangle"/>
 	<widget name="online/custom/new" type="text" left="302" top="451" width="110" height="18" font="online/font_item" color="#FFF0F4F8" text_y="1" string_list="online/custom_text" string_index="9"/>
+	<!-- (the preview turned: its prompt, set while the character stands there - menu_functions.c h3_custom_spin_input) -->
+	<widget name="online/custom/rotate_hint" type="text" left="420" top="451" width="230" height="18" font="online/font_small" color="#FFC4D2E2" text_y="2"/>
 
 	<!-- the profiles first (the Halo 3 SELECT PROFILE's widgets, profiles.xml), under the header
 	band: CUSTOMIZATION, the line saying to choose one -->
@@ -858,6 +860,7 @@ editor's. The art is this folder's own (tools/online_menu_art.py) and the Halo 3
 		<child widget="online/custom/delete"/>
 		<child widget="online/custom/y_butn"/>
 		<child widget="online/custom/new"/>
+		<child widget="online/custom/rotate_hint"/>
 		<child widget="online/custom/list" x="-70" y="92"/>
 	</widget>
 </menus>

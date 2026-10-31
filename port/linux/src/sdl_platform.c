@@ -1855,6 +1855,8 @@ void platform_pump_events(void)
 			that resumes the game does not also fire */
 			if (input_state.ui_pointer)
 			{
+				if (event.button.button == SDL_BUTTON_LEFT)
+					ui_pointer.left_down = event.button.down;
 				if (event.button.down && event.button.button == SDL_BUTTON_LEFT)
 				{
 					ui_pointer.left_clicks++;
