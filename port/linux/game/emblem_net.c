@@ -54,6 +54,7 @@ static struct
 	boolean told[EMBLEM_NET_PLAYERS];
 	struct h2_emblem own[EMBLEM_NET_PLAYERS];
 	boolean in_game;
+	boolean said_sent, said_relayed;
 } emblem_net;
 
 static boolean emblem_net_decode_message(unsigned short *message, short message_size, short expected_type,
@@ -158,6 +159,12 @@ static void emblem_net_own_players(struct network_game_client *client, struct ne
 
 			emblem_net_encode(&outgoing, 0, controller, TRUE, &emblem);
 			encoded = create_network_game_message(_message_client_emblem, &outgoing, sizeof(outgoing));
+			if (!emblem_net.said_sent)
+			{
+				/* (the crossplay test's: never in a crossplay wire's log) */
+				emblem_net.said_sent = TRUE;
+				platform_log("emblem net: this machine's emblem sent to its host");
+			}
 			if (!encoded || !network_game_client_send_to_server(client, encoded))
 			{
 				network_event("emblem net: a player's emblem could not be sent to the host");
@@ -226,6 +233,11 @@ static void emblem_net_host_update(struct network_game *game, int own_machine)
 			}
 			emblem_net_encode(&outgoing, next_from, next_controller, next->known, &next->emblem);
 			encoded = create_network_game_message(_message_server_emblem, &outgoing, sizeof(outgoing));
+			if (!emblem_net.said_relayed)
+			{
+				emblem_net.said_relayed = TRUE;
+				platform_log("emblem net: an emblem relayed to a joiner");
+			}
 			if (!encoded || !network_game_server_port_send_to_machine(machine, encoded))
 			{
 				network_event("emblem net: an emblem to machine #%d could not be sent", machine);
