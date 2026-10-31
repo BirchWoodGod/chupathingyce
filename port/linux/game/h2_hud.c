@@ -15,6 +15,7 @@ the screen in four mirrored quarters, dim, red).
 
 #include "cseries.h"
 #include "h2_hud.h"
+#include "h2_emblem.h"
 #include "h2_player_models.h"
 #include "h2_level.h"
 #include "game/game.h"
@@ -281,7 +282,7 @@ struct h2_hud_state
 	in its owner's colour - a free for all's player colour, a team game's
 	team colour -, the number in the HUD's) */
 	boolean leading;
-	long rival_player_index;
+	long player_index, rival_player_index;
 	real self_rgb[3], rival_rgb[3];
 	/* (King's, Oddball's and Territories' scores are times: Halo 2 writes
 	them m:ss, ":05" under a minute - game_engine_format_time, modes 3, 4, 8) */
@@ -601,6 +602,46 @@ static void h2_hud_draw_rounds(struct bitmap_data *bitmap, struct h2_hud_file_wi
 		sx0 = (real)floor(point->x + x0 * scale + 0.5f), sx1 = (real)floor(point->x + x1 * scale + 0.5f);
 		sy0 = (real)floor(point->y + y0 * scale + 0.5f), sy1 = (real)floor(point->y + y1 * scale + 0.5f);
 		h2_hud_quad_blend(bitmap, sx0, sy0, sx1, sy1, u0, v0, u1, v1, (real)cell->threshold <= lit ? color : dim, 0);
+	}
+}
+
+/* a scoreboard row's emblem, left of its meter (Halo 2's scoreboard: the
+top row -68, the second -32 - what the widgets' offsets and their effects come
+to with hud_input2);
+a free for all's the emblem (waypoint_emblem), a team game's a plain square
+of the player's team's colour */
+static void h2_hud_draw_emblem(short local_player_index, struct h2_hud_file_widget const *f, struct h2_hud_state const *state)
+{
+	long player_index = f->special == 2 ? state->rival_player_index : state->player_index;
+	struct player_datum *player = player_index != NONE ? player_try_and_get(player_index) : NULL;
+	struct h2_hud_file_widget at = *f;
+	point2d point;
+	real scale, size;
+
+	if (!player)
+		return;
+	/* (the rows swap with the lead, as the score bars' rows: the leader's on
+	top, the player's while it leads or ties) */
+	at.offset[1] = (f->special == 2) == state->leading ? -32 : -68;
+	h2_hud_point(local_player_index, &at, &point, &scale);
+	size = (real)f->width * scale;
+	if (f->justification)
+	{
+		long white = tag_loaded('bitm', "h2\\hud\\white");
+		struct bitmap_data *bitmap = white != NONE ? bitmap_group_get_bitmap_from_sequence(white, 0, 0) : NULL;
+
+		if (bitmap)
+			h2_hud_quad(bitmap, (real)point.x, (real)point.y, (real)point.x + size, (real)point.y + size, 0.0f, 0.0f, 0.0f, 0.0f,
+				0xFF000000UL | h2_emblem_team_rgb((short)player->team_index));
+	}
+	else
+	{
+		struct h2_emblem emblem;
+		struct bitmap_data *bitmap;
+
+		h2_emblem_player(player_index, &emblem);
+		if ((bitmap = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+			h2_hud_quad(bitmap, (real)point.x, (real)point.y, (real)point.x + size, (real)point.y + size, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFUL);
 	}
 }
 
@@ -2713,6 +2754,8 @@ hud_list:
 					widget->file.inputs[2], widget->file.inputs[3], (long)widget->file.special);
 			if (widget->file.type == H2_HUD_WIDGET_TEXT)
 				h2_hud_draw_text(local_player_index, widget, state);
+			else if (widget->file.type == H2_HUD_WIDGET_EMBLEM)
+				h2_hud_draw_emblem(local_player_index, &widget->file, state);
 			else
 			{
 				h2_hud_draw_bitmap(local_player_index, widget, state);
@@ -2769,6 +2812,14 @@ long h2_hud_nav_point_tint_get(void)
 	return h2_hud_nav_tint;
 }
 
+/* (h2_hud_ally_nav_points) the ally whose emblem the next nav point is */
+static long h2_hud_nav_emblem_player = NONE;
+
+long h2_hud_nav_emblem_player_get(void)
+{
+	return h2_hud_nav_emblem_player;
+}
+
 int h2_hud_nav_point_draw(short local_player_index, short nav_index, short screen_type, real x, real y, real theta,
 	real distance)
 {
@@ -2787,6 +2838,18 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 	h2_hud_load();
 	if (!h2_hud.loaded || !h2_hud.waypoint_count)
 		return FALSE;
+	/* (an ally: Halo 2's HUD globals' "ally" waypoint, waypoint_emblem over
+	emblem_dummy: its emblem, on screen or hidden) */
+	if (h2_hud_nav_emblem_player != NONE)
+	{
+		struct h2_emblem emblem;
+		real half = 0.5f * H2_HUD_ALLY_EMBLEM_SIZE * h2_hud_view_scale(height);
+
+		h2_emblem_player(h2_hud_nav_emblem_player, &emblem);
+		if ((bitmap = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+			h2_hud_quad(bitmap, x - half, y - half, x + half, y + half, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFUL);
+		return TRUE;
+	}
 	/* (a navpoint not of the file's: its first, "default") */
 	if (nav_index < 0 || nav_index >= h2_hud.waypoint_count)
 		nav_index = 0;
@@ -2837,6 +2900,52 @@ int h2_hud_nav_point_draw(short local_player_index, short nav_index, short scree
 		platform_log("h2 hud: nav point '%s' %s at %.0f %.0f turned %.2f, %.1f away", waypoint->name,
 			image == 0 ? "on screen" : image == 1 ? "off screen" : "occluded", x, y, theta, distance);
 	return TRUE;
+}
+
+/* (hud_render_nav_points) a team game's living allies' emblems over their
+heads (Halo 2's HUD globals: "ally", shown on screen and occluded, never off
+it); FALSE-free: nothing on another level */
+void h2_hud_ally_nav_points(short local_player_index)
+{
+	long player_index = local_player_get_player_index(local_player_index), unit_index;
+	struct data_iterator iterator;
+	struct player_datum *player, *own;
+	real_point3d head;
+
+	h2_hud_load();
+	if (!h2_hud.loaded || !game_engine_running() || !game_engine_has_teams() || player_index == NONE ||
+		!(own = player_try_and_get(player_index)))
+	{
+		return;
+	}
+	unit_index = *(volatile long *)&own->unit_index;
+	if (unit_index == NONE || !object_try_and_get_and_verify_type(unit_index, _object_mask_unit))
+		return;
+	unit_get_head_position(unit_index, &head);
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		long ally_unit = *(volatile long *)&player->unit_index;
+		real_point3d position;
+
+		if (iterator.datum_index == player_index || player->team_index != own->team_index || ally_unit == NONE ||
+			!object_try_and_get_and_verify_type(ally_unit, _object_mask_unit))
+		{
+			continue;
+		}
+		unit_get_head_position(ally_unit, &position);
+		position.z += 0.2f;
+		{
+			static int said;
+
+			if (!said++)
+				platform_log("h2 hud: ally emblems drawn");
+		}
+		h2_hud_nav_emblem_player = iterator.datum_index;
+		custom_render_nav_point(local_player_index, &position, 0,
+			hud_get_nav_point_render_type(local_player_index, &head, &position, NONE));
+		h2_hud_nav_emblem_player = NONE;
+	}
 }
 
 int h2_hud_draw(
@@ -2902,6 +3011,7 @@ int h2_hud_draw(
 
 		state.score_limit = global_variant.universal_variant.score_to_win;
 		state.other_score = 0;
+		state.player_index = player_index;
 		state.rival_player_index = NONE;
 		state.leading = TRUE;
 		h2_hud_mp_load();   /* (the team colours) */

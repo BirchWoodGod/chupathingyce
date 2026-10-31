@@ -30,6 +30,12 @@ enum
 	SYSTEM_LINK_REQUEST_FORGE,
 };
 
+/* halo_hub_request: the settings panel's Open the game hub (Menus page)
+sets it to 1; the game answers it each frame (menu_functions.c
+hub_menus_update: the hub opened over its main menu, Halo 2's menu left
+for it, or - in play - a message) and sets it back to 0 */
+extern volatile int halo_hub_request;
+
 /* (SYSTEM_LINK_REQUEST_FORGE, halo_forge_request_network) a network Forge
 game: hosted on the connection the game runs, its lobby (the game's) next */
 /* (the settings panel) nonzero while this machine hosts a network Forge

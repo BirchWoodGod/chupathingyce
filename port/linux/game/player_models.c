@@ -63,6 +63,7 @@ is left out: its maps have no tag cache to spare for a pack (Forge design,
 #include "scene_packs.h"
 #include "player_models.h"
 #include "h2_player_models.h"
+#include "h2_emblem.h"
 #include "../src/posix.h"
 
 #include <stdio.h>
@@ -262,7 +263,7 @@ static void panel_list_update(void)
 /* the first local player's profile: the one in use, else the one player 1
 used last (the Halo 3 main menu's nameplate's: a game started from a lobby,
 or from the settings panel, before any profile was chosen for it) */
-static long first_player_profile(void)
+long player_models_first_profile(void)
 {
 	long profile_index = player_ui_get_active_player_profile_index(0);
 
@@ -624,7 +625,7 @@ boolean player_models_profile_choose(
 	}
 	platform_log("player models: %s chose %s", key, model_index >= 0 && model_index < player_models.count ?
 		player_models.models[model_index].name : "the Spartan");
-	if (profile_index == first_player_profile())
+	if (profile_index == player_models_first_profile())
 		player_models.panel_chosen = model_index >= 0 && model_index < player_models.count ? model_index + 1 : 0;
 	return TRUE;
 }
@@ -640,13 +641,17 @@ void player_models_map_loaded(
 	player_models.unit_tag_index = NONE;
 	if (!player_models_enabled() || !scenario || scenario->type != SCENARIO_TYPE_MULTIPLAYER || game_connection() != _game_connection_local)
 		return;
+	/* (a Halo 2 level: Halo 2's Spartan or Elite, h2_player_models.c; a Custom
+	Edition biped has none of its animations or seats) */
+	if (!strncmp(tag_get_name(scenario_index), "h2\\", 3))
+		return;
 	player_models_scan(FALSE);
-	model_index = player_models_profile_choice(first_player_profile());
+	model_index = player_models_profile_choice(player_models_first_profile());
 	pack = player_models_pack(model_index);
 	if (!pack)
 	{
 		platform_log("player models: the first local player's profile (%08lx) plays as the Spartan",
-			(unsigned long)first_player_profile());
+			(unsigned long)player_models_first_profile());
 		return;
 	}
 	if (!scene_packs_recipe_available(pack, why, sizeof(why)))
@@ -742,12 +747,15 @@ void player_models_update(
 	if (!player_models.scanned)
 	{
 		player_models_scan(FALSE);
-		player_models.panel_chosen = player_models_profile_choice(first_player_profile()) + 1;
+		player_models.panel_chosen = player_models_profile_choice(player_models_first_profile()) + 1;
 	}
 	if (request != -2)
 	{
 		player_models.panel_request = -2;
-		player_models_profile_choose(first_player_profile(), (short)(request - 1));
+		player_models_profile_choose(player_models_first_profile(), (short)(request - 1));
+		/* (the check mark "Use model for all games": h2_emblem.h) */
+		if (request > 0)
+			h2_emblem_ce_model_chosen(player_models_first_profile());
 	}
 }
 
@@ -778,7 +786,7 @@ boolean player_models_command(
 	if (!strcmp(word, "list"))
 	{
 		short model;
-		long profile_index = first_player_profile();
+		long profile_index = player_models_first_profile();
 
 		for (model = 0; model < player_models.count; model++)
 			platform_log("player models: %d: %s (%s, %s.map)", model, player_models.models[model].name,
@@ -787,12 +795,25 @@ boolean player_models_command(
 			player_models_profile_choice(profile_index));
 		return TRUE;
 	}
+	/* "models panel <index>" and "models panel <H2_EMBLEM_ROW_*> <index>": what
+	the settings panel's Player model row and emblem rows do (the panel is the
+	Vita's; the tests' way to them) */
+	if (!strcmp(word, "panel"))
+	{
+		int row = 0, chosen = 0;
+
+		if (sscanf(arguments, "%*s %d %d", &row, &chosen) == 2)
+			h2_emblem_panel_choose(row, chosen);
+		else
+			player_models_panel_choose(index);
+		return TRUE;
+	}
 	/* "models choose <index>": the first local player's profile's choice
 	(-1: the Spartan) */
 	if (!strcmp(word, "choose"))
 	{
 		platform_log("player models: choose %d: %s", index,
-			player_models_profile_choose(first_player_profile(), (short)index) ? "kept" : "not kept");
+			player_models_profile_choose(player_models_first_profile(), (short)index) ? "kept" : "not kept");
 		return TRUE;
 	}
 	return FALSE;

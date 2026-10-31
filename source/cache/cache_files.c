@@ -662,8 +662,12 @@ void scenario_tags_unload(
 	the bitmaps it has loaded as it closes */
 	{
 		extern void menu_tags_unloaded(void);
+		extern void h2_emblem_map_unloaded(void);
 
 		menu_tags_unloaded();
+		/* (Halo 2 emblems' textures go with the map's texture memory:
+		port/linux/game/h2_emblem.c) */
+		h2_emblem_map_unloaded();
 	}
 #endif
 	cache_file_close();
@@ -1371,6 +1375,15 @@ void cache_files_precache_failure_forget(
 	cache_files_precache_failed_map[0] = 0;
 
 	return;
+}
+
+/* whether `map_name`'s precache failed and is not being tried (the local
+game's start waits for nothing then: menu_functions.c h3_mp_local_update) */
+boolean cache_files_precache_map_failed(
+	char const *map_name)
+{
+	return map_name && map_name[0] && cache_files_precache_failed_map[0] &&
+		!csstrcasecmp(cache_files_precache_failed_map, map_name) && !cache_files_precache_in_progress();
 }
 
 /* (map_share.c's: a joiner leaves its game, told why) */

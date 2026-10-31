@@ -1989,7 +1989,7 @@ static void rasterizer_model_h2_pass(
 {
 	struct h2_model_material_extension const *extension = h2_material_model_extension_get(shader_model);
 	struct render_lighting const *lighting = &local_parameters->lighting;
-	static float uniforms[2][H2_MODEL_PASS_UNIFORMS][4];
+	static float uniforms[3][H2_MODEL_PASS_UNIFORMS][4];
 	float directions[2][3], colors[2][3], ambient[3], camera[3];
 	short light_count = lighting->distant_light_count > 2 ? 2 : lighting->distant_light_count;
 	short light_index;
@@ -2038,6 +2038,30 @@ static void rasterizer_model_h2_pass(
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 1);
 	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_COLORWRITEENABLE,
 		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+	/* (a multiplayer player's armour: Halo 2's secondary colour, the object's
+	change colour D, over the map's green mask; ambient in its place: the
+	pass's colour) */
+	if ((extension->flags & _h2_model_material_secondary_bit) && shader_model->model.multipurpose_map.index != NONE)
+	{
+		float secondary[3];
+
+		secondary[0] = local_parameters->animation.colors[3].red;
+		secondary[1] = local_parameters->animation.colors[3].green;
+		secondary[2] = local_parameters->animation.colors[3].blue;
+		rasterizer_set_texture(0, 0, 1, shader_model->model.multipurpose_map.index, shader_permutation_index);
+		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_DESTCOLOR);
+		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);
+		h2_material_model_pass_program(extension, (float const (*)[3])directions, (float const (*)[3])colors,
+			light_count, secondary, camera, _h2_model_pass_secondary, uniforms[2]);
+		rasterizer_draw(
+			triangle_buffer,
+			dynamic_triangle_buffer_index,
+			0,
+			triangle_count,
+			vertex_buffer,
+			dynamic_vertex_buffer_index);
+		rasterizer_set_texture(0, 0, 1, shader_model->model.base_map.index, shader_permutation_index);
+	}
 	for (pass = _h2_model_pass_relief; pass <= _h2_model_pass_specular; pass++)
 	{
 		/* (no specular: a shader whose specular type is none, or a black

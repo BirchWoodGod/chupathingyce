@@ -285,7 +285,7 @@ int network_wire_crossplay(void);
 #define SETTINGS_END "HALO_SETTINGS_END"
 /* where the system writes its crash dumps (psp2core-*.psp2dmp) */
 #define DUMP_DIRECTORY "ux0:data"
-#define MAXIMUM_CHOICES 48
+#define MAXIMUM_CHOICES 64
 /* the language files (lang.c): in the game's package */
 #define LANG_DIRECTORY "app0:lang"
 /* a code's characters as typed (p2p.h shows them ABCD-EFGH) */
@@ -449,6 +449,10 @@ enum
 	(its add_bot and drop_bot: network_server_manager.c) */
 	ACTION_ADD_BOT,
 	ACTION_DROP_BOT,
+	/* (the Menus page) Project Ark's game hub asked for over the menus
+	(halo_hub_request: menu_functions.c hub_menus_update answers it at
+	this engine's main menu, h2_menu.c at Halo 2's) */
+	ACTION_HUB,
 };
 
 struct setting
@@ -654,6 +658,20 @@ static struct setting settings[] = {
 		"A multiplayer game's end: the original, or ElDewrito's report", 0, PAGE_MENUS },
 	{ "Scoreboard", "HALO_CLASSIC_SCOREBOARD", 0, 2, { "classic", "halo3" }, { "Original", "ElDewrito" },
 		"Scores in a game: the original, or ElDewrito's with player options", 0, PAGE_MENUS },
+	/* (Project Ark's game hub, menus/online/hub.xml, menu_functions.c hub:
+	the first screen, where the game is picked - Halo CE's own menu or
+	Halo 2's -, or the last game's menu straight away; the game picked is
+	kept here as Last game, the row the hub opens on. The page's last rows,
+	in every Menu style - the Classic styles draw nothing of the hub on
+	their menus, so Open the game hub is their way to switch games without
+	a restart: the game answers it over its main menu, or leaves Halo 2's
+	menu for it (halo_hub_request, as Host a game asks). Live) */
+	{ "Start in", "HALO_HUB_START", 0, 2, { "hub", "last" }, { "Game hub", "Last game" },
+		"Game hub: pick the game at start. Last game: its menu straight away", 0, PAGE_MENUS },
+	{ "Last game", "HALO_HUB_LAST", 0, 2, { "halo1", "halo2" }, { "Halo CE", "Halo 2" },
+		"The game the hub opens on, set as you pick one", 0, PAGE_MENUS },
+	{ "Open the game hub", NULL, 0, 0, { NULL }, { NULL }, "Switch between Halo CE and Halo 2 from the main menu", 0,
+		PAGE_MENUS, KIND_ACTION, ACTION_HUB },
 	/* (Forge and File Share for the original menus - the owner: everything
 	in the overlay -: the Forge page, under Menus (Interface; it was Game's
 	last row, under Updates, insider.21), shown with Menu style Halo CE; the
@@ -700,6 +718,10 @@ static struct setting settings[] = {
 	colour; the next spawn) */
 	{ "Halo 2 species", "HALO_H2_PLAYER_SPECIES", 0, 2, { "spartan", "elite" }, { "Spartan", "Elite" },
 		"Halo 2 levels: play as a Spartan or an Elite (next spawn)", 0, PAGE_APPEARANCE },
+	/* (port/linux/game/h2_emblem.h: CUSTOMIZATION's check mark, kept in the
+	profile, shown when this machine has Halo 2) */
+	{ "Use model for all games", "HALO_H2_EMBLEM_MODEL_FOR_ALL", 0, 1, { "0" }, { "On" },
+		"On: one model in every game. Off: each game keeps its own", 0, PAGE_APPEARANCE },
 	/* (port/linux/game/player_cosmetics.c: the first local player's
 	profile's armour colour - the game's eighteen and the platform's own -
 	and visor colour, as CUSTOMIZATION's COLORS chooses them; kept in the
@@ -709,6 +731,22 @@ static struct setting settings[] = {
 		"Players on older versions see the closest standard color", 0, PAGE_APPEARANCE },
 	{ "Visor color", "HALO_VISOR_COLOR", 0, 1, { "0" }, { "GOLD" },
 		"Players on older versions see the standard gold", 0, PAGE_APPEARANCE },
+	/* (port/linux/game/h2_emblem.c: the first local player's profile's Halo 2
+	emblem and four colours, as Halo 2's Appearance list and CUSTOMIZATION's
+	EMBLEM choose them; kept in the profile; shown when this machine has
+	Halo 2; the choices filled as the panel opens: emblem_choices) */
+	{ "Emblem foreground", "HALO_H2_EMBLEM_FOREGROUND", 0, 1, { "0" }, { "0" },
+		"Your Halo 2 emblem's icon", 0, PAGE_APPEARANCE },
+	{ "Emblem background", "HALO_H2_EMBLEM_BACKGROUND", 0, 1, { "0" }, { "0" },
+		"The shape behind the icon", 0, PAGE_APPEARANCE },
+	{ "Emblem color 1", "HALO_H2_EMBLEM_COLOR_C", 0, 1, { "0" }, { "0" },
+		"The color of the icon's top layer", 0, PAGE_APPEARANCE },
+	{ "Emblem color 2", "HALO_H2_EMBLEM_COLOR_D", 0, 1, { "0" }, { "0" },
+		"The color of the layer under the icon's top one", 0, PAGE_APPEARANCE },
+	{ "Emblem icon", "HALO_H2_EMBLEM_TOGGLE", 0, 1, { "0" }, { "On" },
+		"The icon's top layer on or off, as X on Halo 2's emblem screen", 0, PAGE_APPEARANCE },
+	{ "Armor color 2", "HALO_H2_EMBLEM_COLOR_B", 0, 1, { "0" }, { "0" },
+		"Your armor's second color and the emblem background's", 0, PAGE_APPEARANCE },
 	/* (port/linux/src/p2p_flame.inc: the tester's blue flaming helmet,
 	shown only while this Vita's friend identity is on the owner's signed
 	tester list, p2p_flame_listed; CUSTOMIZATION has it too. The next game
@@ -1488,8 +1526,25 @@ static char cosmetics_values[2][MAXIMUM_CHOICES][4];
 static int profile_row(const char *variable)
 {
 	return variable && (!strcmp(variable, "HALO_PLAYER_MODEL") || !strcmp(variable, "HALO_ARMOR_COLOR") ||
-		!strcmp(variable, "HALO_VISOR_COLOR"));
+		!strcmp(variable, "HALO_VISOR_COLOR") || !strncmp(variable, "HALO_H2_EMBLEM_", 15));
 }
+
+/* the Halo 2 emblem's rows (port/linux/game/h2_emblem.c), by h2_emblem.h's
+rows: this table's order H2_EMBLEM_ROW_* */
+#define EMBLEM_ROWS 9
+#define EMBLEM_ROW_MODEL 7
+#define EMBLEM_ROW_MODEL_FOR_ALL 8
+static const char *const emblem_variables[EMBLEM_ROWS] = {
+	NULL, "HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D",
+	"HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_TOGGLE",
+	NULL, "HALO_H2_EMBLEM_MODEL_FOR_ALL",
+};
+static char emblem_values[EMBLEM_ROWS][MAXIMUM_CHOICES][4];
+int h2_emblem_panel_offered(void);
+int h2_emblem_panel_count(int row);
+const char *h2_emblem_panel_name(int row, int index);
+int h2_emblem_panel_chosen(int row);
+void h2_emblem_panel_choose(int row, int index);
 
 /* ---------- Forge and File Share (the Forge page) */
 
@@ -1830,10 +1885,13 @@ static int setting_shown(const struct setting *setting)
 	the owner, RC4: the row kept, not hidden) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_PLAYER_MODEL"))
 		return setting->count > 1 || !player_models_panel_enabled();
+	/* (Halo 2's emblem: on a machine that has Halo 2) */
+	if (setting->variable && !strncmp(setting->variable, "HALO_H2_EMBLEM_", 15))
+		return h2_emblem_panel_offered();
 	/* (Halo 2's species: while a Halo 2 level is loaded, or Elite is
 	chosen - h2_player_models.c) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES"))
-		return h2_player_models_species_offered() || choice_of("HALO_H2_PLAYER_SPECIES");
+		return h2_player_models_species_offered() || h2_emblem_panel_offered() || choice_of("HALO_H2_PLAYER_SPECIES");
 	/* (the tester's flaming helmet: a listed tester's alone) */
 	if (setting->variable && !strcmp(setting->variable, "HALO_FLAMING_HELMET"))
 		return p2p_flame_listed();
@@ -5779,8 +5837,31 @@ static void change(struct setting *setting, int step)
 		player_models_panel_choose(choice);
 	if (strcmp(setting->variable, "HALO_ARMOR_COLOR") == 0)
 		player_cosmetics_panel_choose_color(choice);
+	/* (the profile's Halo 2 model too: Halo 2's Player Model row, h2_emblem.c) */
+	if (strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES") == 0)
+		h2_emblem_panel_choose(EMBLEM_ROW_MODEL, choice);
 	if (strcmp(setting->variable, "HALO_VISOR_COLOR") == 0)
 		player_cosmetics_panel_choose_visor(choice);
+	{
+		int emblem_row;
+
+		for (emblem_row = 0; emblem_row < EMBLEM_ROWS; emblem_row++)
+		{
+			if (emblem_variables[emblem_row] && strcmp(setting->variable, emblem_variables[emblem_row]) == 0)
+				h2_emblem_panel_choose(emblem_row, choice);
+		}
+	}
+	/* (the check mark on: one model, so the other game's row follows as the
+	game saves it - h2_emblem.c, player_models.c) */
+	if (!choice_of("HALO_H2_EMBLEM_MODEL_FOR_ALL"))
+	{
+		struct setting *species = setting_named("HALO_H2_PLAYER_SPECIES"), *model = setting_named("HALO_PLAYER_MODEL");
+
+		if (species && model && strcmp(setting->variable, "HALO_PLAYER_MODEL") == 0 && choice > 0)
+			species->choice = 0;
+		else if (species && model && species->choice > 0)
+			model->choice = 0;
+	}
 	/* (a row that applies after a restart says so on its help line from
 	now on, and every line does for a few seconds) */
 	if (setting->restart)
@@ -6312,6 +6393,14 @@ static void act(const struct setting *setting)
 		code_for_join = 0;
 		screen = SCREEN_GUIDE;
 		break;
+	/* (the game hub over the menus: the game answers it at its main menu
+	- the hub opened over whatever menu style is up -, leaves Halo 2's menu
+	for it, or says it is in play; the panel closes for it) */
+	case ACTION_HUB:
+		__atomic_store_n(&halo_hub_request, 1, __ATOMIC_RELEASE);
+		vita_host_log("settings: open the game hub: asked the game");
+		close_panel();
+		return;
 	/* (the Campaign screen at once: Y on its difficulty hosts co-op; with
 	Ad hoc, the room's group joined first, guide_input's way) */
 	case ACTION_CAMPAIGN:
@@ -7276,11 +7365,46 @@ static void cosmetics_choices(void)
 	}
 }
 
+/* the Halo 2 emblem's rows' choices and the profile's choice among them */
+static void emblem_choices(void)
+{
+	int row;
+
+	for (row = 0; row < EMBLEM_ROWS && h2_emblem_panel_offered(); row++)
+	{
+		struct setting *setting = emblem_variables[row] ? setting_named(emblem_variables[row]) : NULL;
+		int index, count = h2_emblem_panel_count(row);
+
+		if (!setting)
+			continue;
+		if (count > MAXIMUM_CHOICES)
+			count = MAXIMUM_CHOICES;
+		for (index = 0; index < count; index++)
+		{
+			snprintf(emblem_values[row][index], sizeof(emblem_values[row][index]), "%d", index);
+			setting->values[index] = emblem_values[row][index];
+			setting->names[index] = h2_emblem_panel_name(row, index);
+		}
+		setting->count = count;
+		setting->choice = h2_emblem_panel_chosen(row);
+		if (setting->choice < 0 || setting->choice >= count)
+			setting->choice = 0;
+	}
+	if (h2_emblem_panel_offered())
+	{
+		struct setting *setting = setting_named("HALO_H2_PLAYER_SPECIES");
+
+		if (setting)
+			setting->choice = h2_emblem_panel_chosen(EMBLEM_ROW_MODEL) ? 1 : 0;
+	}
+}
+
 static void panel_begin(void)
 {
 	panel_open = 1;
 	player_models_choices();
 	cosmetics_choices();
+	emblem_choices();
 	/* (Dev hidden since: the first tab) */
 	if (!tab_shown(tab))
 		tab = page = TAB_GAME;

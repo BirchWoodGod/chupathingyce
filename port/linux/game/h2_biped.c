@@ -41,6 +41,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "h2_animation.h"
 #include "h2_cache.h"
 #include "h2_damage.h"
+#include "h2_emblem.h"
 #include "h2_materials.h"
 #include "tag_relocate.h"
 
@@ -172,7 +173,8 @@ struct made_shader
 	boolean illum_shield;
 	boolean illum_full;         /* (an illum template - the inset lights: the whole of its base map glowing) */       /* (its glow by the shields: Halo 2's shield_vitality input - colour A, darkened by them) */
 	boolean alpha_tested;       /* (lit alpha blended hair - Tartarus' mane: cut out by its base map's alpha) */
-	boolean skipped;            /* (an emblem: not drawn - stand_ins.md) */
+	boolean skipped;            /* (not drawn) */
+	boolean emblem;             /* (an emblem's overlay: its map clamped, the pass's border address) */
 	/* (Halo 2's transparent and hologram templates - a Jackal's and a
 	Sentinel's shield, Cortana, the holograms, eyes' glow -: an added
 	transparent chicago shader of its first map, two-sided) */
@@ -812,6 +814,23 @@ H2_ALIGN static long tinted_make(struct h2_biped_host const *host, char const *o
 	return made;
 }
 
+/* (this level's: h2_bipeds_gather begins it again) */
+static long emblem_stand_in_bitmap = NONE;
+
+/* the emblem shaders' stand-in map (h2_emblem.h): nothing to see, one tag of
+the level however many shaders name it */
+H2_ALIGN static long emblem_stand_in(struct h2_biped_host const *host)
+{
+	unsigned char *pixels;
+
+	if (emblem_stand_in_bitmap != NONE)
+		return emblem_stand_in_bitmap;
+	if (!(pixels = calloc(1, 4 * 4 * 2)))
+		return NONE;
+	emblem_stand_in_bitmap = host->bitmap_made(host->context, H2_EMBLEM_STAND_IN, 4, 4, 9, 0, pixels, 4 * 4 * 2);
+	return emblem_stand_in_bitmap;
+}
+
 /* Cortana's two passes baked (shader_make): the map's colour times the
 alpha blend colour, plus the traces' sharp colour by the map's brightness
 (her glowing lines), its alpha the map's times the opacity - 128 square,
@@ -1413,12 +1432,24 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 	snprintf(s->name, sizeof(s->name), "%s", short_name(h2_cache_tag_name(cache, h2_shader)));
 	template_tag = h2_cache_reference(cache, t.address);
 	template_name = template_tag != NONE ? h2_cache_tag_name(cache, template_tag) : "";
-	/* (an emblem: drawn by Halo 2 from the player's emblem; none here) */
+	/* (an emblem - opaque\\emblem_overlay_simple, mc_emblem and elite_emblem:
+	on a multiplayer level an alpha blended overlay of a stand-in that shows
+	nothing, the player's own emblem bound as it draws (h2_emblem.h); Halo 2
+	draws none in a campaign - function_bc970's emblem_active -: not made) */
 	/* (lit alpha blended hair - transparent\lit\transparent_lit_alpha_blend_*,
 	Tartarus' white mane: drawn here, its alpha_blend_map the base map cut
 	out by its alpha, its change colour map's mask tinting it) */
 	s->alpha_tested = strstr(template_name, "\\transparent\\lit\\") && strstr(template_name, "alpha_blend") &&
 		!getenv("HALO_H2_NO_LIT_HAIR");
+	if (strstr(template_name, "emblem") && !strstr(h2_cache_scenario_path(cache), "\\solo\\") && !getenv("HALO_H2_NO_EMBLEMS"))
+	{
+		s->transparent = TRUE;
+		s->alpha_blended = TRUE;
+		s->emblem = TRUE;
+		s->base_bitmap = emblem_stand_in(host);
+		s->skipped = s->base_bitmap == NONE;
+		return (short)biped->shader_count++;
+	}
 	if (strstr(template_name, "emblem") || (strstr(template_name, "\\transparent\\") && !s->alpha_tested &&
 		getenv("HALO_H2_BIPED_NO_TRANSPARENT")))
 	{
@@ -2457,6 +2488,9 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 			if (host->failed(c))
 				return;
 			o = host->at(c, maps);
+			/* (u and v clamped: _shader_transparent_chicago_map_flag_*_clamped_bit) */
+			if (s->emblem)
+				write16(o, (1 << 2) | (1 << 3));
 			writef(o + 0x54, 1.0f);
 			writef(o + 0x58, 1.0f);
 			writef(o + 0xA8, 1.0f);
@@ -2529,6 +2563,10 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 		{
 			h2_material_model_shader_write(host->at(c, root), &s->material,
 				s->bump_bitmap != NONE ? host->bitmap_tag_id(c, s->bump_bitmap) : 0xFFFFFFFFUL);
+			/* (a multiplayer armour's secondary colour: h2_materials.h) */
+			if (s->change_colour && s->multipurpose_bitmap != NONE && !strstr(h2_cache_scenario_path(host->cache), "\\solo\\"))
+				host->at(c, root)[H2_MODEL_MATERIAL_EXTENSION_OFFSET + offsetof(struct h2_model_material_extension, flags)] |=
+					_h2_model_material_secondary_bit;
 			if (host->mean_alpha && s->material.detail_tag != NONE && !getenv("HALO_H2_NO_DETAIL_MASK"))
 			{
 				float alpha = host->mean_alpha(host->context, s->material.detail_tag);
@@ -3559,6 +3597,8 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		long hlmt_tag;
 		char why[160];
 
+		if (b == 0)
+			emblem_stand_in_bitmap = NONE;
 		snprintf(biped->name, sizeof(biped->name), "%s", biped_sources[b].name);
 		snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", biped_sources[b].biped);
 		biped->shares = NONE;

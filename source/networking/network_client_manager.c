@@ -3444,6 +3444,25 @@ static void network_game_client_update_precache_status(
 #endif
 		client->last_precache_time = now;
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+		/* (tests, test builds) HALO_TEST_PRECACHE_HOLD_SECONDS: a map's copy
+		to the cache as slow as a Vita's memory card: this machine says it
+		has the map that long after first asked (run_menus_test.sh's
+		h3offline_slowcopy) */
+		if (getenv("HALO_TEST_PRECACHE_HOLD_SECONDS"))
+		{
+			static unsigned long held_since;
+			static char held_map[256];
+
+			if (strcmp(held_map, map_name))
+			{
+				snprintf(held_map, sizeof(held_map), "%s", map_name);
+				held_since = now;
+			}
+			if (now - held_since < (unsigned long)atol(getenv("HALO_TEST_PRECACHE_HOLD_SECONDS")) * 1000UL)
+				return;
+		}
+#endif
 		if (cache_files_give_time_to_precache(map_name))
 		{
 			struct message_client_map_is_precached_pregame map_is_precached = {0};

@@ -50,6 +50,23 @@ found; the maps are looked for the first time this is asked. */
 short custom_edition_maps_display_index(
 	char const *level_name);
 
+/* (port) What game, or what kind of file, level `level_index` of the
+latest level list is: the SELECT MAP folders of the ElDewrito-style lobby
+(menu_functions.c h3_mp_maps). Halo CE's own maps are the Xbox levels and
+MCC's copies of them; Halo 2's are the player's own Halo 2 multiplayer
+maps; custom maps are Custom Edition maps and Xbox caches; mods are the
+mod manager's. */
+enum custom_edition_maps_kind
+{
+	_custom_edition_maps_kind_halo1 = 0,
+	_custom_edition_maps_kind_halo2,
+	_custom_edition_maps_kind_custom,
+	_custom_edition_maps_kind_mod,
+	NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS
+};
+short custom_edition_maps_level_kind(
+	short level_index);
+
 /* Whether the map file named `name` (no path) is one of the level list's
 multiplayer maps that are not the Xbox's own (a Custom Edition or Xbox
 cache, turned on): the offline bots' playlist's custom lines

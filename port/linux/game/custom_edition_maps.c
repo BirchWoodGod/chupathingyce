@@ -1358,6 +1358,35 @@ short custom_edition_maps_level_display_index(
 	return map_index >= 0 && map_index < globals->multiplayer_count ? FIRST_DISPLAY_INDEX + map_index : level_index;
 }
 
+short custom_edition_maps_level_kind(
+	short level_index)
+{
+	struct custom_edition_maps_globals *globals = &custom_edition_maps_globals;
+	short map_index = level_index - globals->xbox_level_count;
+	struct custom_edition_map const *map;
+
+	if (map_index < 0 || map_index >= globals->multiplayer_count)
+	{
+		return _custom_edition_maps_kind_halo1;
+	}
+	map = &globals->maps[map_index];
+	if (map->halo2)
+	{
+		return _custom_edition_maps_kind_halo2;
+	}
+	if (map->mod)
+	{
+		return _custom_edition_maps_kind_mod;
+	}
+	/* (MCC's own copies of the stock maps: Halo CE's) */
+	if (map->mcc)
+	{
+		return _custom_edition_maps_kind_halo1;
+	}
+
+	return _custom_edition_maps_kind_custom;
+}
+
 short custom_edition_maps_display_index(
 	char const *level_name)
 {
