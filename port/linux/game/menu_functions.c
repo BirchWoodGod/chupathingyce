@@ -1065,9 +1065,8 @@ static void h3_nameplate_update(struct widget_instance *widget)
 		h2_emblem_widget_set(emblem, emblem->name, h3_plate.has_emblem ? &h3_plate.emblem : NULL);
 		widget_instance_set_visibility_recursive(emblem, h3_plate.has_emblem);
 	}
-	snprintf(said, sizeof(said), "%s, colour %d (frame %d)%s%s", name, h3_plate.color, frame,
-		h3_plate.shown == NONE ? ", no profile" : h3_plate.shown == h3_plate.active ? ", the active profile" : "",
-		h3_plate.has_emblem ? ", emblem" : "");
+	snprintf(said, sizeof(said), "%s, colour %d (frame %d)%s", name, h3_plate.color, frame,
+		h3_plate.shown == NONE ? ", no profile" : h3_plate.shown == h3_plate.active ? ", the active profile" : "");
 	if (strcmp(said, h3_plate.said))
 	{
 		snprintf(h3_plate.said, sizeof(h3_plate.said), "%s", said);
