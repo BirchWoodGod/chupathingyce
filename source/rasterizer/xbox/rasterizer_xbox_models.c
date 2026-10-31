@@ -3261,27 +3261,7 @@ void _rasterizer_model_draw(
 						vertex_buffer,
 						dynamic_vertex_buffer_index);
 				}
-				/* (port: a Halo 2 material's per-pixel pass - h2_materials.h.
-				HALO_H2_MODEL_WHY: each shader's answer, once) */
-				if (getenv("HALO_H2_MODEL_WHY"))
-				{
-					static long seen[512];
-					static long seen_count;
-					long i;
-
-					for (i = 0; i < seen_count && seen[i] != (long)shader_model; i++)
-						;
-					if (i == seen_count && seen_count < 512)
-					{
-						struct h2_model_material_extension const *e = h2_material_model_extension_get(shader_model);
-						void platform_log(char const *format, ...);
-
-						seen[seen_count++] = (long)shader_model;
-						platform_log("model why: base %ld: extension %d bump %lx compressed %d not alpha tested %d decal %d", (long)shader_model->model.base_map.index,
-							e != NULL, e ? (unsigned long)e->bump_map : 0, (int)((vertex_buffer ? vertex_buffer->type : rasterizer_dynamic_vertices_get_type(dynamic_vertex_buffer_index)) ==
-							_rasterizer_vertex_type_model_compressed), (int)TEST_FLAG(shader_model->model.flags, _shader_model_not_alpha_tested_bit), (int)alpha_blended_decal);
-					}
-				}
+				/* (port: a Halo 2 material's per-pixel pass - h2_materials.h) */
 				if (h2_material_model_pass_wanted(
 					h2_material_model_extension_get(shader_model),
 					(vertex_buffer ? vertex_buffer->type : rasterizer_dynamic_vertices_get_type(dynamic_vertex_buffer_index)) ==

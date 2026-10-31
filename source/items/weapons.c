@@ -3003,15 +3003,6 @@ static void weapon_trigger_fire(
 		damage_effect_index= firing_effect->damage_effects[effect_type].index;
 	}
 
-#ifdef HALO_LINUX
-	if (getenv("HALO_H2_WEAPON_FIRE_LOG"))
-	{
-		void platform_log(char const *format, ...);
-
-		platform_log("weapon fire: %s trigger %d fired %d misfired %d owner %08lx projectile %ld", tag_get_name(weapon->definition_index), (int)trigger_index,
-			(int)fired, (int)misfired, (unsigned long)owner_object_index, (long)trigger_definition->projectile.index);
-	}
-#endif
 	if (fired)
 	{
 		if (TEST_FLAG(weapon->item.flags, _item_belongs_to_player_bit) && game_engine_running())
@@ -3469,16 +3460,6 @@ boolean weapon_update(
 		weapon->weapon.state_timer--;
 	}
 
-#ifdef HALO_LINUX
-	if (getenv("HALO_H2_WEAPON_FIRE_LOG") && TEST_FLAG(weapon->weapon.control_flags, _weapon_control_primary_trigger_bit) && !unit_try_and_get(weapon->object.parent_object_index))
-	{
-		void platform_log(char const *format, ...);
-
-		platform_log("weapon update: %s control %x state %d timer %d trigger state %d triggers %ld magazines %ld", tag_get_name(weapon->definition_index),
-			(unsigned)weapon->weapon.control_flags, (int)weapon->weapon.state, (int)weapon->weapon.state_timer, (int)weapon->weapon.triggers[0].state,
-			(long)weapon_definition->weapon.triggers.count, (long)weapon_definition->weapon.magazines.count);
-	}
-#endif
 	if (!TEST_FLAG(weapon->weapon.control_flags, _weapon_control_user_busy_bit) && weapon->weapon.state_timer<=0)
 	{
 		triggers_down[0]= TEST_FLAG(weapon->weapon.control_flags, _weapon_control_primary_trigger_bit);
