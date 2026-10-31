@@ -1028,6 +1028,17 @@ void _rasterizer_model_begin(
 			skinning_work =
 				rasterizer_frame_statistics.skinning_work - skinning_work;
 			lighting_work = rasterizer_frame_statistics.lighting_work;
+#ifdef HALO_LINUX
+			/* (port) a shrunk model's normals are as short as its nodes:
+			its lights long enough for that - a Halo 2 cinematic's ships,
+			models shrunk by their animations, were black */
+			{
+				extern real rasterizer_model_normal_scale;
+
+				rasterizer_model_normal_scale = parameters->skinning.node_matrix_count > 0 && parameters->skinning.node_matrices ?
+					((real_matrix4x3 const *)parameters->skinning.node_matrices)[0].scale : 1.0f;
+			}
+#endif
 			rasterizer_set_model_lighting(&parameters->lighting);
 			rasterizer_frame_statistics.skinning_work_accumulated +=
 				skinning_work;
