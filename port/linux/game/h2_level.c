@@ -8890,7 +8890,11 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 				continue;
 			o = region_at(r, planes + 0x20UL * (unsigned long)n);
 			write16(o, n);
-			write16(o + 2, -1);
+			/* (its runtime material: water, for a water fog's - a line that
+			crosses the plane hits it, collisions.c, and a bullet, grenade or
+			wading foot gets the liquid material's effects. NONE, shots passed
+			through the sea without a splash) */
+			write16(o + 2, build->planar_fogs[fog].water ? 28 : -1);
 			memcpy(o + 4, p + 4, 16);
 			o = region_at(r, regions + 0x28UL * (unsigned long)n);
 			write16(o + 0x24, n);
