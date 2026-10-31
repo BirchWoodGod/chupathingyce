@@ -804,6 +804,14 @@ static void render_window(
 		if (RENDER_EFFECTS_AT_LEAST(1))
 			rasterizer_lens_flares_draw();
 		RENDER_PHASE_END(30, "flares");
+#ifdef HALO_LINUX
+		/* (port) Halo 2's bloom, between its frame and its interface */
+		{
+			extern void h2_bloom_render(void);
+
+			h2_bloom_render();
+		}
+#endif
 		RENDER_PHASE_BEGIN_ID(20, "interface");
 		/* (the HUD at the display's resolution from its screen effect on:
 		interface.c calls rasterizer_interface_begin) */

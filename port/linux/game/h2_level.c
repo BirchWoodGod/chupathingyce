@@ -45,6 +45,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cseries.h"
 #include "cseries_windows.h"
 #include "h2_level.h"
+#include "h2_bloom.h"
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
@@ -276,6 +277,16 @@ struct shader
 	one_alpha_env glass: its reflection's colours facing and glancing (r,
 	g, b, a), its cube map cube_bitmap, its alpha blend map bitmap */
 	float shell_colors[2][4];
+	/* (one_alpha_env on Halo 2's pass: default_transparent_one_sided's
+	environment colour, alpha blend colour, opacity, brightness facing and
+	glancing, and its specular map - h2w_glass_fill, h2_weapons.c) */
+	/* (tex_bump_plasma_one_channel_illum on Halo 2's pass) its multichannel
+	map, NONE: not, channels a, b and c's colours, X8R8G8B8 */
+	long plasma_illum_bitmap;
+	unsigned long plasma_illum_colours[3];
+	boolean glass_pass;
+	float glass_environment[3], glass_alpha_blend[3], glass_opacity, glass_brightness[2];
+	short glass_specular_bitmap;
 	float noise_scale[2], noise_velocity[2][3];
 	/* ('spla') Halo 2's plasma_shield pass itself (h2_plasma_shield.h), for
 	the desktop's program */
@@ -5074,6 +5085,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
 	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
 	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
+	s->plasma_illum_bitmap = NONE;
 	s->specular_multipurpose = NONE;
 	s->sky_bitmap2 = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
@@ -5350,13 +5362,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 
 		/* (glass - one_alpha_env: windows, canopies, the Covenant's glassy
 		domes: this engine's glass (sgla, the kit's camouflage shell's copy):
-		its cube's reflection tinted facing and glancing, added, over its
-		alpha blend map blended; drawn as one map it was a flat multiply.
-		Opt-in, HALO_H2_GLASS: Zanzibar's window panes came out pale and
-		opaque, its dark smoked panel solid - this engine's glass draws its
-		diffuse map not as Halo 2's alpha blend does; not yet matched) */
+		h2w_glass_fill reads Halo 2's pass for it (the renderer's
+		h2_glass_fragment_source). HALO_H2_GLASS_OFF: a flat multiply as before) */
 		if (strstr(template_name, "\\transparent\\one_alpha_env") && !strstr(template_name, "one_alpha_env_") &&
-			getenv("HALO_H2_GLASS") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
+			!getenv("HALO_H2_GLASS_OFF") && glass_cube_own(build, t.address) && h2w_glass_fill(build, tag, s))
 		{
 			if (getenv("HALO_H2_DEBUG"))
 				platform_log("h2 level: glass %s: reflection %.2f %.2f %.2f to %.2f %.2f %.2f, cube %ld, alpha blend map %ld",
@@ -6056,6 +6065,15 @@ plasma_done:;
 						only one end of - h2_materials.c's table) */
 						h2_material_glow_colour(h2_cache_tag_name(build->cache, tag), s->illum_color);
 						s->multipurpose_bitmap = multipurpose_from_glow(build, b);
+						/* (plasma_one_channel_self_illumination: the raw map for the
+						renderer's pass, the fusion coils' channel colours whole -
+						h2_materials_render.c) */
+						if (strstr(template_name, "plasma_one_channel") && !getenv("HALO_H2_PLASMA_ILLUM_OFF") &&
+							h2_material_plasma_illum_colours(h2_cache_tag_name(build->cache, tag), s->plasma_illum_colours))
+						{
+							s->plasma_illum_bitmap = made;
+							s->multipurpose_bitmap = NONE;
+						}
 					}
 				}
 			}
@@ -9460,6 +9478,39 @@ H2_ALIGN static boolean sky_atmospheric_fog(struct build *build, short which, fl
 	if (!(fog[4] >= 0.0f && fog[5] > fog[4] && fog[5] < 100000.0f))
 		return FALSE;
 	return TRUE;
+}
+
+/* (a sky tag's BLOOM OVERRIDE into the built sky's padding: amount 0x60,
+threshold 0x64, brightness 0x68 - h2_bloom.c) */
+H2_ALIGN static void sky_bloom_override(struct build *build, short which, unsigned char *out)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario, sky;
+	long count, i = which;
+	unsigned long skies;
+	unsigned char const *p;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which || which < 0)
+	{
+		return;
+	}
+	if (which == 0)
+	{
+		for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+			;
+	}
+	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)i), &sky) ||
+		(p = h2_cache_at(cache, sky.address + 0x60, 16)) == NULL)
+	{
+		return;
+	}
+	memcpy(out, "H2BL", 4);
+	writef(out + 4, readf(p));
+	writef(out + 8, readf(p + 4));
+	writef(out + 12, readf(p + 8));
+	platform_log("h2 level: sky %d: its bloom override: amount %.2f threshold %.2f brightness %.2f gamma %.2f",
+		which, readf(p), readf(p + 4), readf(p + 8), readf(p + 12));
 }
 
 H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds, short which)
@@ -16118,6 +16169,10 @@ H2_ALIGN static boolean h2_level_build_made(
 					float fog[6], ambient[3];
 					short which = build->sky_count >= 1 ? build->sky_h2_index[base_sky >= 0 && base_sky < build->sky_count ? base_sky : 0] : 0;
 
+					/* (its bloom override, for h2_bloom.c) */
+					if (base_sky >= 0)
+						sky_bloom_override(build, which, o + H2_BLOOM_SKY_OFFSET);
+
 					/* (its outdoor ambient: this engine's sky's outdoor ambient
 					radiosity colour (0x48, its power 0x54 one), which only
 					the objects' light of a Halo 2 level reads - object_lights.c,
@@ -16594,6 +16649,17 @@ H2_ALIGN static boolean h2_level_build_made(
 				/* (an explosive's: times its change colour A) */
 				if (sh->glow_by_object)
 					write16(o + 0x70, 1);
+			}
+			/* (Halo 2's plasma self-illumination: h2_materials_render.c) */
+			if (sh->plasma_illum_bitmap != NONE)
+			{
+				int c;
+
+				region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->plasma_illum_bitmap));
+				o = region_at(&tags, root);
+				memcpy(o + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2PI", 4);
+				for (c = 0; c < 3; c++)
+					write32(o + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET + 4 * c, sh->plasma_illum_colours[c]);
 			}
 			write16(o + 0x22, 7);
 			write16(o + 0x24, 4);
