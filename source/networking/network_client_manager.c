@@ -1556,6 +1556,11 @@ static short network_game_client_map_check(
 	/* 1. the build */
 	if (!cache_files_map_plays_multiplayer(map->name, build))
 		return _network_game_client_map_build_unsupported;
+	/* (port: the host's own machine plays the map it chose, and compares no copy of it with
+	itself: a map file of its own cut short has no identity, which made it "missing" -
+	"isn't in your maps folder" - where the host's precache says why it cannot be loaded) */
+	if (global_network_game_server_get())
+		return _network_game_client_map_playable;
 	/* 2. a custom map: the host's copy (port/linux/game/custom_edition_maps.c) */
 	if (!custom_edition_maps_host_copy_matches(map->name, (unsigned long)map->version, &missing))
 		return missing ? _network_game_client_map_custom_missing : _network_game_client_map_custom_different;

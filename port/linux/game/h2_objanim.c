@@ -904,7 +904,7 @@ H2_ALIGN static boolean action_text(struct h2_cache *cache, unsigned long id, un
 	unsigned long count, bytes, index_reference, data_reference, i;
 	unsigned char *index = NULL, *data = NULL;
 	long used = 0;
-	boolean found = FALSE;
+	boolean found = FALSE, hold = FALSE;
 
 	out[0] = 0;
 	if (matg == NONE || !h2_cache_tag_get(cache, matg, &t) || !(g = h2_cache_at(cache, t.address + GLOBALS_ENGLISH_LOCALE, 16)))
@@ -932,7 +932,7 @@ H2_ALIGN static boolean action_text(struct h2_cache *cache, unsigned long id, un
 			continue;
 		found = TRUE;
 		/* (UTF-8 to UTF-16, the Basic Multilingual Plane's) */
-		for (c = data + offset; *c && used < size - 1; )
+		for (c = data + offset; *c && used < size - 2; )
 		{
 			unsigned long code;
 
@@ -948,7 +948,13 @@ H2_ALIGN static boolean action_text(struct h2_cache *cache, unsigned long id, un
 				continue;
 			}
 			if (code >= 0xE000 && code <= 0xF8FF)
+			{
+				/* (U+E47C and U+E47D: Halo 2's hold verb before the button, "Hold [E] to open
+				the gate" in MCC's frames and its swap prompts; kept as a first character) */
+				if (code == 0xE47C || code == 0xE47D)
+					hold = TRUE;
 				continue;
+			}
 			if (code == ' ' && used == 0)
 				continue;
 			out[used++] = (unsigned short)code;
@@ -958,6 +964,12 @@ H2_ALIGN static boolean action_text(struct h2_cache *cache, unsigned long id, un
 	/* ("to open the gate": this engine's message says "to") */
 	if (used > 3 && out[0] == 't' && out[1] == 'o' && out[2] == ' ')
 		memmove(out, out + 3, (size_t)(used - 2) * sizeof(*out));
+	/* (a hold: its verb's mark first, which the HUD takes off and says "Hold") */
+	if (hold && used > 0)
+	{
+		memmove(out + 1, out, (size_t)(used + 1) * sizeof(*out));
+		out[0] = 0xE47C;
+	}
 	free(index);
 	free(data);
 	return found && out[0] != 0;
