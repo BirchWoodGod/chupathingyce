@@ -42,6 +42,7 @@ take tag room, and a game of many looks keeps the first few.
 #include "memory/data.h"
 #include "models/model_definitions.h"
 #include "models/models.h"
+#include "models/model_animation_definitions.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
 #include "units/units.h"
@@ -82,6 +83,7 @@ unsigned long long vita_host_time_us(void);
 #define PLAYER_LOOKS_FILE "t:\\player_looks.txt"
 #define PLAYER_LOOKS_TEMPORARY "t:\\player_looks.tmp"
 #define CE_SPARTAN_PACK "ce_spartan"
+#define H2_GRIP_ANIMATION "combat:rifle:idle"
 
 enum
 {
@@ -119,8 +121,8 @@ static char const *const part_regions[2][PLAYER_LOOK_PARTS] =
 
 /* a pack's model drawn on a biped's model's nodes: each of the pack model's the
 biped's. A node the biped has none of (a Halo 2 Spartan's toes and fingers on
-Halo CE's) is carried, as its model's default pose has it, by the nearest
-ancestor the biped has: fixed[], its way from that node (node_map_make) */
+Halo CE's) is carried by the nearest ancestor the biped has: fixed[], its way from
+that node, as its own game's held pose has it (node_map_make) */
 struct worn_node_map
 {
 	long biped_model;
@@ -141,6 +143,10 @@ struct worn_look
 	Elite: each its map, not one made again on every draw. The renderer's) */
 	struct worn_node_map maps[MAXIMUM_WORN_BIPEDS];
 	short next_map;
+	/* (written before model_tag) the model's own game's hold of a rifle, each node
+	from its parent: what its fingers do where the biped has none (grip_read) */
+	boolean grip_read;
+	real_orientation grip[MAXIMUM_DRAWN_NODES];
 };
 
 /* ---------- globals */
@@ -1317,6 +1323,27 @@ static void lobby_update(void)
 
 static void panel_update(void);
 
+#ifndef HALO_VITA
+/* a pack's Halo 2 model's hold of a rifle: its graph's idle's first frame */
+static void grip_read(struct worn_look *worn, struct object_definition const *definition)
+{
+	real_orientation orientations[MAXIMUM_NODES_PER_ANIMATION];
+	struct model const *model = model_definition_get(definition->object.model.index);
+	long graph_index = definition->object.animation_graph.index;
+	short animation_index = graph_index != NONE ? animation_graph_get_animation_by_name(graph_index, H2_GRIP_ANIMATION) : (short)NONE;
+	struct animation const *animation;
+
+	if (animation_index == NONE || model->nodes.count > MAXIMUM_DRAWN_NODES)
+		return;
+	animation = TAG_BLOCK_GET_ELEMENT(&animation_graph_definition_get(graph_index)->animations, animation_index, struct animation);
+	if (animation->node_count != model->nodes.count)
+		return;
+	animation_get_node_orientations(model, animation, 0, orientations);
+	memcpy(worn->grip, orientations, (unsigned long)model->nodes.count * sizeof(worn->grip[0]));
+	worn->grip_read = TRUE;
+}
+#endif
+
 void player_looks_update(void)
 {
 	short index, pass, local_players = 0;
@@ -1394,6 +1421,7 @@ void player_looks_update(void)
 			{
 				struct object_definition const *definition = (struct object_definition const *)tag_get('bipd', roots[0]);
 
+				grip_read(worn, definition);
 				__atomic_store_n(&worn->model_tag, definition->object.model.index, __ATOMIC_RELEASE);
 				platform_log("player looks: %s loaded: model %08lx", worn->pack, (unsigned long)definition->object.model.index);
 			}
@@ -1433,7 +1461,9 @@ own game's default pose has them about that node, whatever the other game's is.
 Not so for a node drawn on an ancestor: the ancestor's matrix with the node's
 own inverse would turn it by the angle between the two, a toe by 90 degrees,
 a finger by 120, and move it to the ancestor's joint. It has to be drawn as the
-ancestor itself: matrix = ancestor's * ancestor's inverse * the node's default */
+ancestor, at the place it keeps from the ancestor: matrix = ancestor's * the way
+from it. That way is the model's held pose (grip_read), a hand closed on a weapon,
+or with no such pose its default pose, ancestor's inverse * the node's default */
 static boolean node_map_make(struct worn_look const *worn, struct worn_node_map *map, long biped_model)
 {
 	struct model const *from = model_definition_get(worn->model_tag), *to = model_definition_get(biped_model);
@@ -1471,10 +1501,27 @@ static boolean node_map_make(struct worn_look const *worn, struct worn_node_map 
 		map->carried[i] = up != i && up != NONE;
 		if (map->carried[i])
 		{
-			real_matrix4x3 bind;
+			if (worn->grip_read)
+			{
+				short walk;
 
-			matrix4x3_inverse(&from_nodes[i].runtime_default_inverse_matrix, &bind);
-			matrix4x3_multiply(&from_nodes[up].runtime_default_inverse_matrix, &bind, &map->fixed[i]);
+				matrix4x3_from_orientation(&map->fixed[i], &worn->grip[i]);
+				for (walk = from_nodes[i].parent_node_index; walk != up; walk = from_nodes[walk].parent_node_index)
+				{
+					real_matrix4x3 local, way;
+
+					matrix4x3_from_orientation(&local, &worn->grip[walk]);
+					matrix4x3_multiply(&local, &map->fixed[i], &way);
+					map->fixed[i] = way;
+				}
+			}
+			else
+			{
+				real_matrix4x3 bind;
+
+				matrix4x3_inverse(&from_nodes[i].runtime_default_inverse_matrix, &bind);
+				matrix4x3_multiply(&from_nodes[up].runtime_default_inverse_matrix, &bind, &map->fixed[i]);
+			}
 		}
 		if (found != i || map->carried[i])
 			map->identity = FALSE;
