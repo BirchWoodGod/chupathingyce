@@ -84,6 +84,7 @@ symbols in this file:
 #include "cseries/errors.h"
 #include "game/game_globals.h"
 #include "game/game_engine_king.h"
+#include <stdlib.h>
 #include "game/game_engine_place.h"
 #include "game/players.h"
 #include "main/console.h"
@@ -794,6 +795,8 @@ static void king_h2_event(
 
 	if (h2_rules_level())
 	{
+		if (getenv("HALO_H2_EVENT_LOG"))
+			platform_log("king: Halo 2's king event %d, cause player %ld, at tick %ld", event, cause_player_index == NONE ? -1L : (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(cause_player_index), (long)game_time_get());
 		h2_hud_mp_event(5, event, cause_player_index, NONE);
 		return;
 	}

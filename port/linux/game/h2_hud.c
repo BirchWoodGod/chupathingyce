@@ -2400,6 +2400,16 @@ int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition,
 		count == 1 ? H2_HUD_PROMPT_AMMO_SINGULAR : H2_HUD_PROMPT_AMMO_PLURAL)) != NULL)
 	{
 		h2_hud_prompt_plain(pack, count, out, out_count);
+		if (getenv("HALO_H2_EVENT_LOG"))
+		{
+			char text[128];
+			long i;
+
+			for (i = 0; i < 127 && out[i]; i++)
+				text[i] = out[i] < 0x80 ? (char)out[i] : '?';
+			text[i] = 0;
+			platform_log("h2 hud: pickup line from the map's pack: \"%s\"", text);
+		}
 		return TRUE;
 	}
 	h2_hud_localization_read();
