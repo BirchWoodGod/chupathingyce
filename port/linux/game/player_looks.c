@@ -472,27 +472,34 @@ static void h2_recipe_make(char *recipe, long size, char const *pack, char const
 		"strip weap\nstrip antr\n", pack, level, elite ? "elite_mp" : "spartan_mp", elite ? "elite_mp" : "spartan_mp");
 }
 
-/* a pack name of a look, its recipe registered with the packs: NULL, the level's
-own is drawn */
-static char const *pack_of_look(struct player_look const *look, boolean halo2_level, boolean preview, char *name, long name_size)
+/* a look's pack, worked out: nothing registered, nothing wanted */
+struct look_pack
 {
-	char recipe[2048];
+	char name[PACK_NAME_SIZE];
+	/* its look's text ("": the stock cyborg's, recipe_make's NULL) */
+	char text[LOOK_TEXT_SIZE];
+	/* (a Halo 2 model's) the level it is read from */
+	char const *level;
+	boolean elite;
+};
+
+/* a look's pack: FALSE, the level's own is drawn. Cheap but for a recipe's bytes:
+nothing is held until look_pack_register */
+static boolean look_pack_of(struct player_look const *look, boolean halo2_level, boolean preview, struct look_pack *pack)
+{
 	char text[LOOK_TEXT_SIZE];
 
-	scene_pack_h3_spartan_read = h3_spartan_read;
-	scene_pack_h3_spartan_free = h3_spartan_free;
-	scene_pack_h3_skeleton_of_look = skeleton_of_look;
+	memset(pack, 0, sizeof(*pack));
 #ifdef HALO_VITA
-	(void)look, (void)halo2_level, (void)preview, (void)name, (void)name_size, (void)recipe, (void)text;
-	return NULL;
+	(void)look, (void)halo2_level, (void)preview, (void)text;
+	return FALSE;
 #else
 	if (look->model == PLAYER_LOOK_MODEL_H1_SPARTAN)
 	{
 		if (!halo2_level)
-			return NULL;
-		recipe_make(recipe, sizeof(recipe), CE_SPARTAN_PACK, NULL);
-		snprintf(name, (size_t)name_size, "%s", CE_SPARTAN_PACK);
-		return scene_packs_recipe_register(name, recipe) ? name : NULL;
+			return FALSE;
+		snprintf(pack->name, sizeof(pack->name), "%s", CE_SPARTAN_PACK);
+		return TRUE;
 	}
 	/* (Halo 2's: the level's own on its levels; on Halo CE's, and in the menus,
 	from a Halo 2 level this machine has built - an Elite's bones are not a
@@ -503,17 +510,18 @@ static char const *pack_of_look(struct player_look const *look, boolean halo2_le
 		char const *level = built_halo2_level();
 
 		if (halo2_level || !level || (elite && !preview))
-			return NULL;
-		snprintf(name, (size_t)name_size, "%s", elite ? "h2_elite_look" : "h2_spartan_look");
-		h2_recipe_make(recipe, sizeof(recipe), name, level, elite);
-		return scene_packs_recipe_register(name, recipe) ? name : NULL;
+			return FALSE;
+		snprintf(pack->name, sizeof(pack->name), "%s", elite ? "h2_elite_look" : "h2_spartan_look");
+		pack->level = level;
+		pack->elite = elite;
+		return TRUE;
 	}
 	/* (an Elite's bones are not a Spartan's: on Halo CE's levels, the level's own) */
 	if (look->model == PLAYER_LOOK_MODEL_H3_ELITE && !halo2_level && !preview)
-		return NULL;
+		return FALSE;
 	look_text(look, text, sizeof(text));
 	if (!text[0])
-		return NULL;
+		return FALSE;
 	if (preview)
 	{
 		/* (the menus' Elite: a statue, the cyborg's bones not being its own) */
@@ -525,13 +533,28 @@ static char const *pack_of_look(struct player_look const *look, boolean halo2_le
 		unsigned long bones = level_skeleton(look->model == PLAYER_LOOK_MODEL_H3_ELITE ? H2_PLAYER_MODEL_ELITE : H2_PLAYER_MODEL_SPARTAN);
 
 		if (!bones)
-			return NULL;
+			return FALSE;
 		snprintf(text + strlen(text), sizeof(text) - strlen(text), ",bones=%08lx", bones);
 	}
-	snprintf(name, (size_t)name_size, "h3_%08lx", fnv32(2166136261UL, text, (unsigned long)strlen(text)));
-	recipe_make(recipe, sizeof(recipe), name, text);
-	return scene_packs_recipe_register(name, recipe) ? name : NULL;
+	snprintf(pack->name, sizeof(pack->name), "h3_%08lx", fnv32(2166136261UL, text, (unsigned long)strlen(text)));
+	snprintf(pack->text, sizeof(pack->text), "%s", text);
+	return TRUE;
 #endif
+}
+
+/* a look's pack's recipe given to the packs, for it to be wanted now */
+static boolean look_pack_register(struct look_pack const *pack)
+{
+	char recipe[2048];
+
+	scene_pack_h3_spartan_read = h3_spartan_read;
+	scene_pack_h3_spartan_free = h3_spartan_free;
+	scene_pack_h3_skeleton_of_look = skeleton_of_look;
+	if (pack->level)
+		h2_recipe_make(recipe, sizeof(recipe), pack->name, pack->level, pack->elite);
+	else
+		recipe_make(recipe, sizeof(recipe), pack->name, pack->text[0] ? pack->text : NULL);
+	return scene_packs_recipe_register(pack->name, recipe);
 }
 
 /* ---------- a Halo 2 level's bones
@@ -875,21 +898,22 @@ void player_looks_map_unloaded(void)
 	player_looks.remembered_next = 0;
 }
 
-/* the worn look of this pack: added and asked for */
-static short worn_of_pack(char const *pack)
+/* the worn look of this pack: granted first, its recipe registered only then
+(another machine's look costs nothing it is not granted), and asked for */
+static short worn_of_pack(struct look_pack const *pack)
 {
 	short index;
 
 	for (index = 0; index < player_looks.worn_count; index++)
 	{
-		if (!strcmp(player_looks.worn[index].pack, pack))
+		if (!strcmp(player_looks.worn[index].pack, pack->name))
 			return index;
 	}
-	if (player_looks.worn_count >= MAXIMUM_WORN)
+	if (player_looks.worn_count >= MAXIMUM_WORN || !look_pack_register(pack))
 		return NONE;
 	index = player_looks.worn_count;
 	memset(&player_looks.worn[index], 0, sizeof(player_looks.worn[index]));
-	snprintf(player_looks.worn[index].pack, PACK_NAME_SIZE, "%s", pack);
+	snprintf(player_looks.worn[index].pack, PACK_NAME_SIZE, "%s", pack->name);
 	player_looks.worn[index].model_tag = NONE;
 	player_looks.worn[index].maps[0].biped_model = NONE;
 	player_looks.worn[index].maps[1].biped_model = NONE;
@@ -914,9 +938,8 @@ void player_looks_update(void)
 	while ((player = data_iterator_next(&iterator)) != NULL)
 	{
 		struct player_look look;
-		char name[PACK_NAME_SIZE];
-		char const *pack;
 		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+		struct look_pack pack;
 
 		if (absolute >= MAXIMUM_LOOK_PLAYERS || !player_looks_of_player(iterator.datum_index, &look))
 			continue;
@@ -927,8 +950,8 @@ void player_looks_update(void)
 			player_looks.seen[absolute].valid = TRUE;
 			player_looks.seen[absolute].look = look;
 			player_looks.seen[absolute].worn = NONE;
-			if ((pack = pack_of_look(&look, level_halo2(), FALSE, name, sizeof(name))) != NULL)
-				player_looks.seen[absolute].worn = worn_of_pack(pack);
+			if (look_pack_of(&look, level_halo2(), FALSE, &pack))
+				player_looks.seen[absolute].worn = worn_of_pack(&pack);
 		}
 		player_looks.players[absolute].worn = player_looks.seen[absolute].worn;
 		player_looks.players[absolute].secondary = look.secondary;
@@ -1211,11 +1234,13 @@ char const *player_looks_preview_pack(struct player_look_saved const *saved)
 {
 	static char name[PACK_NAME_SIZE];
 	struct player_look look;
+	struct look_pack pack;
 
 	saved_to_look(saved, 0, &look);
-	if (look.model == PLAYER_LOOK_MODEL_H1_SPARTAN)
+	if (look.model == PLAYER_LOOK_MODEL_H1_SPARTAN || !look_pack_of(&look, FALSE, TRUE, &pack) || !look_pack_register(&pack))
 		return NULL;
-	return pack_of_look(&look, FALSE, TRUE, name, sizeof(name));
+	snprintf(name, sizeof(name), "%s", pack.name);
+	return name;
 }
 
 void player_looks_preview_secondary(short color)

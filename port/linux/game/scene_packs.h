@@ -158,7 +158,9 @@ short scene_packs_roots(
 
 /* a recipe the game made (player_models.c: a Custom Edition map's player
 biped), wanted by its name as one of app0:packs (which it takes the place
-of while it is registered): FALSE if it cannot be kept */
+of while it is registered): FALSE if it cannot be kept. A look's (h3_...) is
+always kept, and may be recycled by the next ones: named just before it is wanted
+(scene_pack_recipes.h) */
 boolean scene_packs_recipe_register(
 	char const *name,
 	char const *text);

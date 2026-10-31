@@ -109,6 +109,7 @@ slow memory card's rate on the thread that makes them.
 #include "scene_pack.h"
 #include "scene_packs.h"
 #include "scene_pack_room.h"
+#include "scene_pack_recipes.h"
 #include "tag_schema.h"
 
 #include <math.h>
@@ -297,19 +298,11 @@ static __thread boolean scene_packs_on_worker = FALSE;
 is gone with it, menu_scene_objects.c) */
 static unsigned long scene_packs_epoch = 1;
 
-/* recipes made by the game rather than read from app0:packs (the player
-models found in Custom Edition maps: player_models.c), by name */
-enum
-{
-	MAXIMUM_MADE_RECIPES = 32,
-};
+/* recipes made by the game rather than read from app0:packs, by name
+(scene_pack_recipes.h) */
+typedef char scene_pack_recipes_name_size_assert[SCENE_PACK_RECIPES_NAME_SIZE == SCENE_PACK_NAME_SIZE ? 1 : -1];
 
-static struct
-{
-	char name[SCENE_PACK_NAME_SIZE];
-	char *text;
-	unsigned long size;
-} scene_packs_made_recipes[MAXIMUM_MADE_RECIPES];
+static struct scene_pack_recipes scene_packs_made_recipes;
 static int volatile scene_packs_made_recipes_lock;
 
 static void made_recipes_take(void)
@@ -328,26 +321,25 @@ lets it go with halo_menus_file_free... or free: *made says which) */
 static unsigned char *recipe_text(char const *name, unsigned long *size, boolean *made)
 {
 	char file_name[SCENE_PACK_NAME_SIZE + 8];
-	short index;
+	unsigned long text_size = 0;
+	char const *text;
 
 	*made = FALSE;
 	made_recipes_take();
-	for (index = 0; index < MAXIMUM_MADE_RECIPES; index++)
+	text = scene_pack_recipes_find(&scene_packs_made_recipes, name, &text_size);
+	if (text)
 	{
-		if (scene_packs_made_recipes[index].text && !strcmp(scene_packs_made_recipes[index].name, name))
-		{
-			unsigned char *copy = malloc(scene_packs_made_recipes[index].size + 1);
+		unsigned char *copy = malloc(text_size + 1);
 
-			if (copy)
-			{
-				memcpy(copy, scene_packs_made_recipes[index].text, scene_packs_made_recipes[index].size);
-				copy[scene_packs_made_recipes[index].size] = 0;
-				*size = scene_packs_made_recipes[index].size;
-				*made = TRUE;
-			}
-			made_recipes_give();
-			return copy;
+		if (copy)
+		{
+			memcpy(copy, text, text_size);
+			copy[text_size] = 0;
+			*size = text_size;
+			*made = TRUE;
 		}
+		made_recipes_give();
+		return copy;
 	}
 	made_recipes_give();
 	snprintf(file_name, sizeof(file_name), "%s.txt", name);
@@ -369,8 +361,8 @@ boolean scene_packs_recipe_register(
 	char const *text)
 {
 	unsigned long size = text ? (unsigned long)strlen(text) : 0;
-	short index, free_index = NONE;
 	char *copy;
+	boolean kept;
 
 	if (!name || !*name || strlen(name) >= SCENE_PACK_NAME_SIZE || !size || size > SCENE_PACK_MAXIMUM_RECIPE_BYTES)
 		return FALSE;
@@ -379,28 +371,11 @@ boolean scene_packs_recipe_register(
 		return FALSE;
 	memcpy(copy, text, size + 1);
 	made_recipes_take();
-	for (index = 0; index < MAXIMUM_MADE_RECIPES; index++)
-	{
-		if (scene_packs_made_recipes[index].text && !strcmp(scene_packs_made_recipes[index].name, name))
-		{
-			free(scene_packs_made_recipes[index].text);
-			free_index = index;
-			break;
-		}
-		if (!scene_packs_made_recipes[index].text && free_index == NONE)
-			free_index = index;
-	}
-	if (free_index == NONE)
-	{
-		made_recipes_give();
-		free(copy);
-		return FALSE;
-	}
-	snprintf(scene_packs_made_recipes[free_index].name, SCENE_PACK_NAME_SIZE, "%s", name);
-	scene_packs_made_recipes[free_index].text = copy;
-	scene_packs_made_recipes[free_index].size = size;
+	kept = scene_pack_recipes_put(&scene_packs_made_recipes, name, copy, size) != 0;
 	made_recipes_give();
-	return TRUE;
+	if (!kept)
+		free(copy);
+	return kept;
 }
 
 /* ---------- private code */
