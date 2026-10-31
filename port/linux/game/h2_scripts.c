@@ -2179,6 +2179,41 @@ H2_ALIGN static void map_reset_evaluate(short function_index, long thread_index,
 	hs_return(thread_index, 0);
 }
 
+/* (object_at_marker <object> <marker>): the object attached at that marker of
+the parent (hs_doc): nothing here records which marker a child took, so the
+child nearest the marker, within 1.5 wu - 03b's and 08b's Scarab turrets, for
+vehicle_load_magic */
+H2_ALIGN static void object_at_marker_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long result = NONE;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get(a[0]) && a[1])
+	{
+		struct object_marker marker;
+
+		if (object_get_marker_by_name(a[0], script_string(a[1]), &marker, 1) > 0)
+		{
+			long child = object_get(a[0])->object.first_child_object_index;
+			real best = 1.5f * 1.5f;
+
+			for (; child != NONE; child = object_get(child)->object.next_object_index)
+			{
+				real_point3d origin;
+				real d;
+
+				object_get_origin(child, &origin);
+				d = distance_squared3d(&origin, &marker.matrix.position);
+				if (d < best)
+					best = d, result = child;
+			}
+		}
+	}
+	hs_return(thread_index, result);
+}
+
 /* (player_disable_movement <boolean>): the look stick works, nothing else
 (01a's training holds the player until each step) */
 H2_ALIGN static void player_disable_movement_evaluate(short function_index, long thread_index, boolean initialize)
@@ -2952,6 +2987,7 @@ static struct native_function const native_functions[] =
 		{ _hs_type_object, _hs_type_string, _hs_type_string } },
 	{ "damage_object", _hs_type_void, damage_object_evaluate, 2, { _hs_type_long_integer, _hs_type_object } },
 	{ "map_reset", _hs_type_void, map_reset_evaluate, 0, { 0 } },
+	{ "object_at_marker", _hs_type_object, object_at_marker_evaluate, 2, { _hs_type_object, _hs_type_string } },
 	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
 	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
 	{ "player_action_test_vision_trigger", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
