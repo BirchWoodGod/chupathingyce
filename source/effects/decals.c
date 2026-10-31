@@ -3088,7 +3088,9 @@ same cluster lists all the time: the decals' share of the grenade crash
 HALO_STRESS_DECALS_ANY=1 uses every decal definition of the level, however long
 it lasts, so the records fill up (chains placed as any decal's are);
 HALO_STRESS_DECALS_SPREAD=n scatters them n world units around the player (4
-by default) from high up. HALO_STRESS_DECALS_ANY also logs the table every 5 s
+by default) from high up; HALO_STRESS_DECALS_ANY=2 only the small ones that last,
+bullet holes, which fill the records before the vertex cache evicts any.
+HALO_STRESS_DECALS_ANY also logs the table every 5 s
 and checks that each vertex block has its decal and each decal its block. */
 void decals_stress_update(
 	void)
@@ -3109,7 +3111,7 @@ void decals_stress_update(
 		const char *setting = getenv("HALO_STRESS_DECALS");
 
 		wanted = setting ? atoi(setting) : 0;
-		every_definition = getenv("HALO_STRESS_DECALS_ANY") != NULL;
+		every_definition = getenv("HALO_STRESS_DECALS_ANY") ? atoi(getenv("HALO_STRESS_DECALS_ANY")) : 0;
 		if (getenv("HALO_STRESS_DECALS_SPREAD"))
 			spread = atoi(getenv("HALO_STRESS_DECALS_SPREAD"));
 		if (spread < 1)
@@ -3130,7 +3132,8 @@ void decals_stress_update(
 			struct decal_definition *definition = decal_definition_get(tag_index);
 
 			/* (seconds) */
-			if (every_definition || (definition->lifetime_upper_bound > 0.0f && definition->lifetime_upper_bound < 10.0f))
+			if (every_definition == 2 ? (definition->radius_upper_bound < 0.15f && definition->lifetime_upper_bound >= 20.0f) :
+				every_definition || (definition->lifetime_upper_bound > 0.0f && definition->lifetime_upper_bound < 10.0f))
 				definitions[definition_count++] = tag_index;
 		}
 		platform_log("HALO_STRESS_DECALS: %d decals a frame from %d short-lived decal definitions", wanted, definition_count);
@@ -3295,7 +3298,11 @@ static long decal_insert(
 	long decal_index;
 #ifdef HALO_LINUX
 	/* (port) Halo 2's record pool holds 1024 decals (0x17d220: data_new
-	"decals" 0x400); a full one makes no decal (0x17cfa0) */
+	"decals" 0x400); a full one makes no decal (0x17cfa0). The vertices are
+	taken first, as Halo 2 takes them, since taking them may evict an old
+	decal and make the room. NONE means no record exists at cache_index: the
+	block's delete then has no decal to purge
+	(rasterizer_decal_vertices_purge_proc). */
 	if (decals_h2_rules && global_decal_data->actual_count >= H2_MAXIMUM_DECALS)
 	{
 		decals_refused_pool_full++;
@@ -3362,6 +3369,13 @@ static long decal_insert(
 							error(
 								_error_silent,
 								"### ERROR decals: failed to unlock decals during insert -- tell Bernie!!");
+#ifdef HALO_LINUX
+							/* (as 0x17cfa0: the record, not yet linked into a
+							cluster, released) */
+							if (TEST_FLAG(new_decal->flags, _decal_locked_bit))
+								decal_globals->locked_count--;
+							datum_delete(global_decal_data, decal_index);
+#endif
 							return NONE;
 						}
 					}

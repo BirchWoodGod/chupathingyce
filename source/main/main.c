@@ -9099,6 +9099,12 @@ void main_loop(
 					{
 						halo_frame_timing(_frame_timing_tick_start, 0);
 						halo_view_points_capture();
+						/* (HALO_STRESS_DECALS, as tick_thread.c does it there) */
+						{
+							void decals_stress_update(void);
+
+							decals_stress_update();
+						}
 						game_time_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
 						halo_frame_timing(_frame_timing_tick_end, 0);
 						main_interpolation_pacing.update_ticks = game_time_get_elapsed();
