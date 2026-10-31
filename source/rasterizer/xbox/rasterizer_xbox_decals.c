@@ -627,7 +627,7 @@ void _rasterizer_decals_begin(
 	IDirect3DDevice8_SetRenderState(
 		global_d3d_device,
 		D3DRS_CULLMODE,
-		D3DCULL_CCW);
+		decal_zalways_diagnostic() >= 2 ? D3DCULL_NONE : D3DCULL_CCW);
 	IDirect3DDevice8_SetRenderState(
 		global_d3d_device,
 		D3DRS_ALPHABLENDENABLE,
@@ -643,7 +643,7 @@ void _rasterizer_decals_begin(
 	IDirect3DDevice8_SetRenderState(
 		global_d3d_device,
 		D3DRS_ZFUNC,
-		D3DCMP_LESSEQUAL);
+		(decal_zalways_diagnostic() == 1 || decal_zalways_diagnostic() == 2) ? D3DCMP_ALWAYS : D3DCMP_LESSEQUAL);
 	IDirect3DDevice8_SetRenderState(
 		global_d3d_device,
 		D3DRS_ZBIAS,
@@ -973,6 +973,26 @@ static long decal_stack_cap(long count)
 	return kept;
 }
 
+/* (fix/h2-decals, diagnostic) HALO_H2_DECAL_ZALWAYS=1: decals drawn with no
+depth test; HALO_H2_DECAL_DRAWLOG=1: each decal drawn logged now and then */
+static int decal_zalways_diagnostic(void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+		setting = getenv("HALO_H2_DECAL_ZALWAYS") ? atoi(getenv("HALO_H2_DECAL_ZALWAYS")) : 0;
+	return setting;
+}
+
+static int decal_drawlog_diagnostic(void)
+{
+	static int setting = -1;
+
+	if (setting < 0)
+		setting = getenv("HALO_H2_DECAL_DRAWLOG") ? atoi(getenv("HALO_H2_DECAL_DRAWLOG")) : 0;
+	return setting;
+}
+
 static long decal_sort_cluster(long decal_index)
 {
 	static int enabled = -1;
@@ -1275,6 +1295,21 @@ void _rasterizer_decals_draw(
 			if ((decal_batch_quads + decal->quad_count) * 4 > DECAL_BATCH_VERTICES)
 				decal_batch_flush();
 			memcpy(decal_batch_vertices + decal_batch_quads * 4, source, decal->quad_count * 4 * sizeof(struct decal_vertex));
+			if (decal_drawlog_diagnostic() && decal_stats_frames % 100 == 50 && decal->quad_count >= 3 && local_layer == 1)
+			{
+				long q;
+
+				for (q = 0; q < 2; q++)
+					platform_log("h2 decals:   quad %ld: %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f", q,
+						source[q * 4].position.x, source[q * 4].position.y, source[q * 4].position.z,
+						source[q * 4 + 1].position.x, source[q * 4 + 1].position.y, source[q * 4 + 1].position.z,
+						source[q * 4 + 2].position.x, source[q * 4 + 2].position.y, source[q * 4 + 2].position.z,
+						source[q * 4 + 3].position.x, source[q * 4 + 3].position.y, source[q * 4 + 3].position.z);
+			}
+			if (decal_drawlog_diagnostic() && decal_stats_frames % 100 == 50)
+				platform_log("h2 decals: drawn #%lx cluster %d layer %d quads %d blend %d bitmap %d first %.2f %.2f %.2f colour %08lx intensity %lu",
+					(unsigned long)decal_index, cluster_index, local_layer, decal->quad_count, (int)(framebuffer_blend_function & 0xFF), (int)(char)decal->bitmap_index,
+					source[0].position.x, source[0].position.y, source[0].position.z, (unsigned long)color, (unsigned long)intensity);
 			if (decal_color_stream_enabled())
 			{
 				long vertex;
