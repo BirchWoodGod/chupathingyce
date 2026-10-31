@@ -6053,9 +6053,32 @@ plasma_done:;
 
 						unsigned long channels[3];
 
-						made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
-							three_channel_colours(colours, colour_count, illum_templates[illum_entry].channels, channels) ?
-								three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
+						{
+							boolean has_channels = illum_templates[illum_entry].three &&
+								three_channel_colours(colours, colour_count, illum_templates[illum_entry].channels, channels);
+
+							/* (the vehicles' blown open metal: MCC's constants are
+							its colours at full, which an animated brightness holds
+							at 0, 0.3 and 0.15 (the tag test's shaders, its damaged
+							Ghost's tears dark). Drawn at full a hull's tears glowed
+							solid gold) */
+							if (has_channels && strstr(name, "blown_open_self_illum"))
+							{
+								static float const brightness[3] = { 0.0f, 0.3f, 0.15f };
+								int q, w;
+
+								for (q = 0; q < 3; q++)
+								{
+									unsigned long dimmed = 0;
+
+									for (w = 0; w < 3; w++)
+										dimmed |= (unsigned long)((float)((channels[q] >> (8 * w)) & 255) * brightness[q]) << (8 * w);
+									channels[q] = dimmed;
+								}
+							}
+							made = !illum_templates[illum_entry].three ? bitmap_for(build, b) :
+								has_channels ? three_channel_colours_bitmap(build, b, channels) : three_channel_glow_bitmap(build, b, colour);
+						}
 						if (made != NONE && build->bitmaps[made].type == 0)
 						{
 							s->illum_bitmap = made;
