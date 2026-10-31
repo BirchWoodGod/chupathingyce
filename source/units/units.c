@@ -4102,7 +4102,9 @@ void unit_detach_from_parent(
 		real_point3d unit_origin;
 		real_vector3d velocity;
 
-		unit_get(unit->object.parent_object_index);
+		/* port: the parent need not be a unit: Halo 2's objects_attach puts
+		units on machines (03b's e23), and one dying there halted in this
+		function's type check, whose value went unused */
 		object_get_origin(
 			unit->object.parent_object_index,
 			&parent_origin);

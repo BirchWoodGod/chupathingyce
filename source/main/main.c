@@ -8191,9 +8191,10 @@ static void main_test_autoplay(
 			continue;
 		/* (encounters' threads first; the mission thread's own wait - often
 		the level's end volume, waited for from the start (07b's tv_e12_end)
-		- last, so the encounters are played on the way) */
+		- last of all, after every encounter's volume has had its 12 visits:
+		so the encounters are played on the way) */
 		score = visits[volumes[k]] * 10 - ((strstr(script, "_main") || strstr(script, "start")) ? 5 : 0) +
-			(!strncmp(script, "mission", 7) ? 15 : 0);
+			(!strncmp(script, "mission", 7) ? 150 : 0);
 		/* (one outside the loaded BSP last: going there switches BSPs, often
 		back to an earlier encounter's) */
 		{
