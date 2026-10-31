@@ -1850,7 +1850,7 @@ static boolean h3_part_make(
 
 		write_u16(part->indices + index * 2, value);
 	}
-	*strip_triangles = indices - 2;
+	*strip_triangles = indices > 2 ? indices - 2 : 0;
 	return TRUE;
 }
 

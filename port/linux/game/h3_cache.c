@@ -538,10 +538,15 @@ H3_ALIGN struct h3_cache *h3_cache_open(char const *maps_directory, char const *
 				continue;
 			memcpy(text, p, 0x100);
 			text[0x100] = 0;
+			/* (the last of either separator: a name alone, never a way out of
+			the folder - the file's own text) */
 			base = strrchr(text, '\\');
-			if (!base)
+			if (strrchr(text, '/') > base)
 				base = strrchr(text, '/');
-			snprintf(cache->shared_names[i], sizeof(cache->shared_names[i]), "%s", base ? base + 1 : text);
+			base = base ? base + 1 : text;
+			if (strstr(base, ".."))
+				base = "";
+			snprintf(cache->shared_names[i], sizeof(cache->shared_names[i]), "%s", base);
 		}
 	}
 	free(group_tags);

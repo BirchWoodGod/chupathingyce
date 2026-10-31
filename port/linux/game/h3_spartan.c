@@ -90,6 +90,8 @@ enum
 	bytes (their sizes checked against the top levels' pages) */
 	H3_FORMAT_V8U8 = 22,
 	H3_FORMAT_DXN = 33,
+	/* (4096 a side, down to one texel) */
+	MAXIMUM_IMAGE_LEVELS = 13,
 };
 
 /* a material's textures wanted */
@@ -338,8 +340,12 @@ H3_ALIGN static unsigned char *dxt_rgba(unsigned char const *data, unsigned long
 	unsigned long bw = (w + 3) / 4, bh = (h + 3) / 4, block = format == 14 ? 8 : 16, x, y;
 	unsigned char *out;
 
-	if (mip_bytes(format, w, h) == 0 || mip_bytes(format, w, h) > size || !(out = malloc(w * h * 4)))
+	/* (block formats alone: mip_bytes sizes V8U8 by the texel, this reads blocks) */
+	if ((format != 14 && format != 15 && format != 16 && format != H3_FORMAT_DXN) ||
+		mip_bytes(format, w, h) == 0 || mip_bytes(format, w, h) > size || !(out = malloc(w * h * 4)))
+	{
 		return NULL;
+	}
 	for (y = 0; y < bh; y++)
 	{
 		for (x = 0; x < bw; x++)
@@ -589,9 +595,8 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 	unsigned long images, resource_list, opt_size, req_size, skip = 0, chain = 0, w, h;
 	unsigned char data[0x30];
 	struct h3_resource *r;
-	long m;
+	long m, first_request = *request_count;
 
-	(void)maximum;
 	memset(image, 0, sizeof(*image));
 	image->tag = tag;
 	if (!h3_cache_tag_get(cache, tag, &t) || t.group_tag != 'bitm' ||
@@ -605,7 +610,14 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 	image->height = (unsigned short)read16(data + 6);
 	image->format = (unsigned short)read16(data + 0xC);
 	image->levels = (unsigned short)(1 + data[0x14]);
-	if (!mip_bytes(image->format, 4, 4) || image->width < 1 || image->height < 1 || image->width > 4096 || image->height > 4096)
+	if (!mip_bytes(image->format, 4, 4) || image->width < 1 || image->height < 1 || image->width > 4096 || image->height > 4096 ||
+		image->levels > MAXIMUM_IMAGE_LEVELS)
+	{
+		return FALSE;
+	}
+	/* (a resource kept even when the plan then fails: the images' count is not
+	the resources') */
+	if (*resource_kept >= maximum)
 		return FALSE;
 	r = &resources[*resource_kept];
 	if (!h3_cache_resource_get(cache, (long)(h3_cache_read32(cache, resource_list) & 0xFFFF), r))
@@ -615,6 +627,9 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 	opt_size = h3_resource_read32(r, 0x14);
 	while (level + 1 < image->levels && ((unsigned long)image->width >> level > limit || (unsigned long)image->height >> level > limit))
 		level++;
+	/* (a side the levels shift to nothing: nothing to keep) */
+	if (!((unsigned long)image->width >> level) || !((unsigned long)image->height >> level))
+		return FALSE;
 	image->level = (short)level;
 	w = image->width;
 	h = image->height;
@@ -641,7 +656,7 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 			image->top_size = optional_bytes - before;
 			image->top = malloc(image->top_size);
 			if (!image->top)
-				return FALSE;
+				goto failed;
 			requests[*request_count].page = r->page[1];
 			requests[*request_count].offset = r->offset[1] + before;
 			requests[*request_count].size = image->top_size;
@@ -666,14 +681,23 @@ H3_ALIGN static boolean image_plan(struct h3_cache *cache, long tag, unsigned lo
 		image->chain_size = chain;
 		image->chain = malloc(chain);
 		if (!image->chain)
-			return FALSE;
+			goto failed;
 		requests[*request_count].page = r->page[0];
 		requests[*request_count].offset = r->offset[0] + skip;
 		requests[*request_count].size = chain;
 		requests[*request_count].out = image->chain;
 		(*request_count)++;
 	}
-	return image->top || image->chain;
+	if (image->top || image->chain)
+		return TRUE;
+
+failed:
+	/* (nothing of it left behind: its buffers, and the requests that name them) */
+	free(image->top);
+	free(image->chain);
+	image->top = image->chain = NULL;
+	*request_count = first_request;
+	return FALSE;
 }
 
 H3_ALIGN static void image_free(struct image_wanted *image)
@@ -836,7 +860,10 @@ H3_ALIGN static short bump_make(struct h3_spartan *spartan, char const *name, st
 	unsigned long size = image->top ? image->top_size : image->chain_size;
 	unsigned char *xy = malloc(w * h * 2), *out = malloc(side * side * 4);
 
-	if (!xy || !out || !data || mip_bytes(image->format, w, h) == 0 || mip_bytes(image->format, w, h) > size)
+	/* (the two channel formats alone: the other block formats are a smaller size
+	than the sixteen bytes a block this reads) */
+	if (!xy || !out || !data || (image->format != H3_FORMAT_V8U8 && image->format != H3_FORMAT_DXN) ||
+		mip_bytes(image->format, w, h) == 0 || mip_bytes(image->format, w, h) > size)
 	{
 		free(xy);
 		free(out);
@@ -944,7 +971,7 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 	{
 		unsigned long used = mip_bytes(image->format, bitmap->width, bitmap->height);
 
-		for (m = 1; used < size; m++)
+		for (m = 1; used < size && m < MAXIMUM_IMAGE_LEVELS; m++)
 		{
 			used += mip_bytes(image->format, (unsigned long)bitmap->width >> m, (unsigned long)bitmap->height >> m);
 			bitmap->mipmaps = (unsigned short)m;
@@ -1233,6 +1260,43 @@ H3_ALIGN static boolean mesh_add(struct h3_spartan *spartan, struct buffer_wante
 	free(converted);
 	free(remap);
 	return TRUE;
+}
+
+/* the parts left with no triangle dropped (a part's strips all degenerate): a
+strip of none has no triangle count to write */
+H3_ALIGN static void empty_parts_drop(struct h3_spartan *spartan)
+{
+	short from, to = 0;
+
+	for (from = 0; from < spartan->part_count; from++)
+	{
+		if (spartan->parts[from].triangle_count < 1 || spartan->parts[from].vertex_count < 1)
+		{
+			free(spartan->parts[from].vertices);
+			free(spartan->parts[from].triangles);
+			continue;
+		}
+		if (to != from)
+			spartan->parts[to] = spartan->parts[from];
+		to++;
+	}
+	spartan->part_count = to;
+}
+
+/* a catalog's name: a region's or a permutation's. It goes into a pack's recipe,
+a line of text, and into a look's "a=b,c=d", so only what those can carry */
+H3_ALIGN static boolean catalog_name_valid(char const *name)
+{
+	unsigned long i;
+
+	for (i = 0; name[i]; i++)
+	{
+		char c = name[i];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+			return FALSE;
+	}
+	return i > 0;
 }
 
 /* ---------- public code */
@@ -1571,6 +1635,12 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			goto done;
 		}
 	}
+	empty_parts_drop(spartan);
+	if (!spartan->part_count)
+	{
+		why_set(why, why_size, "the look has no triangles%s", NULL);
+		goto done;
+	}
 	/* the bitmaps */
 	{
 		short made_base[H3_SPARTAN_MAXIMUM_BITMAPS], made_bump[H3_SPARTAN_MAXIMUM_BITMAPS];
@@ -1698,8 +1768,11 @@ H3_ALIGN boolean h3_model_catalog_read(short model, struct h3_model_catalog *cat
 			char const *text = h3_cache_string(cache, h3_cache_read32(cache, region));
 			unsigned long k;
 
-			if (!h3_cache_block(cache, region + 4, MODE_PERMUTATION_SIZE, &count, &permutations))
+			if (!catalog_name_valid(text) || strlen(text) >= H3_CATALOG_NAME_SIZE ||
+				!h3_cache_block(cache, region + 4, MODE_PERMUTATION_SIZE, &count, &permutations))
+			{
 				continue;
+			}
 			snprintf(catalog->regions[out].name, H3_CATALOG_NAME_SIZE, "%s", text);
 			for (j = 0; j < count && catalog->regions[out].permutation_count < H3_CATALOG_MAXIMUM_PERMUTATIONS; j++)
 			{
@@ -1709,8 +1782,11 @@ H3_ALIGN boolean h3_model_catalog_read(short model, struct h3_model_catalog *cat
 					continue;
 				text = h3_cache_string(cache, read32(p));
 				/* (the model's own is the rows' DEFAULT) */
-				if (!permutation_real(text, read16(p + 4)) || !strcmp(text, "base") || strlen(text) >= H3_CATALOG_NAME_SIZE)
+				if (!permutation_real(text, read16(p + 4)) || !strcmp(text, "base") || strlen(text) >= H3_CATALOG_NAME_SIZE ||
+					!catalog_name_valid(text))
+				{
 					continue;
+				}
 				snprintf(catalog->regions[out].permutations[catalog->regions[out].permutation_count++], H3_CATALOG_NAME_SIZE, "%s", text);
 				for (k = 0; text[k]; k++)
 					hash = ((hash ^ (unsigned char)text[k]) * 16777619UL) & 0xFFFFFFFFUL;
