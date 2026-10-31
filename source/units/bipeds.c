@@ -1455,8 +1455,12 @@ static long biped_lunge_find_target(
 		nearest.z = feet.z + body.k * along;
 		vector_from_points3d(&eye, &nearest, &to_target);
 		distance = magnitude3d(&to_target);
-		if (distance<0.001f || distance>weapon_definition->weapon.port_lunge_range ||
-			dot_product3d(&to_target, &biped->unit.aiming_vector)<distance*cosf(weapon_definition->weapon.port_lunge_angle))
+		/* (the autoaim level is full inside half its range and half its angle,
+		aim_assist.c compute_attenuation; Halo 2's lunge asks for level >= 1,
+		unknown_14b560.cpp, unit +0x1e4. The tag test's real engine, range 6:
+		dash to 3.00 wu, none at 3.08) */
+		if (distance<0.001f || distance>weapon_definition->weapon.port_lunge_range*0.5f ||
+			dot_product3d(&to_target, &biped->unit.aiming_vector)<distance*cosf(weapon_definition->weapon.port_lunge_angle*0.5f))
 		{
 			continue;
 		}

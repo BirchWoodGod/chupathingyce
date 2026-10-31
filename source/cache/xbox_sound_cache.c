@@ -133,7 +133,7 @@ static boolean sound_load_delayed(
 /* port: the cache's pages (sound_cache_new), named for the size check */
 enum
 {
-	SOUND_CACHE_PAGE_COUNT = 1024,
+	SOUND_CACHE_PAGE_COUNT = SOUND_CACHE_BYTES >> 12,
 	SOUND_CACHE_PAGE_SIZE_BITS = 12,
 };
 

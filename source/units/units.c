@@ -888,6 +888,7 @@ void unit_flame_to_death(
 boolean unit_unsuspecting(
 	long unit_index,
 	real_point3d const *point);
+void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter);
 void unit_impact_melee_damage(
 	long unit_index,
 	long target_object_index,
@@ -7904,14 +7905,7 @@ void unit_damage_aftermath(
 			damage's type and modifier) */
 			if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) || !unit->unit.last_damage_category)
 			{
-				unit->unit.last_damage_category = damage_definition->category;
-				if (TEST_FLAG(damage_definition->flags, 20))
-					unit->unit.last_damage_category |= 0x100;
-				if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
-					unit_unsuspecting(unit_index, &damage_data->epicenter))
-				{
-					unit->unit.last_damage_category |= 0x200;
-				}
+				unit_damage_mark(unit_index, damage_definition, &damage_data->epicenter);
 			}
 			unit->unit.delayed_damage_timer = 45;
 			if (vitality < unit->unit.delayed_damage_peak)
@@ -13998,6 +13992,24 @@ static void unit_running_blind(
 	return;
 }
 
+/* port: the damage's kind on the unit (see unit_damage_aftermath) */
+void unit_damage_mark(
+	long unit_index,
+	struct damage_definition const *damage_definition,
+	real_point3d const *epicenter)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+
+	unit->unit.last_damage_category = damage_definition->category;
+	if (TEST_FLAG(damage_definition->flags, 20))
+		unit->unit.last_damage_category |= 0x100;
+	if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
+		unit_unsuspecting(unit_index, epicenter))
+	{
+		unit->unit.last_damage_category |= 0x200;
+	}
+}
+
 boolean unit_unsuspecting(
 	long unit_index,
 	real_point3d const *point)
@@ -14014,6 +14026,17 @@ boolean unit_unsuspecting(
 			real_vector3d direction;
 
 			vector_from_points3d(point, &unit->object.bounding_sphere_center, &direction);
+
+#ifdef HALO_LINUX
+			if (getenv("HALO_LOG_LUNGES"))
+			{
+				void platform_log(char const *format, ...);
+
+				platform_log("unsuspecting: unit %08lx looks %.2f %.2f %.2f, from %.2f %.2f %.2f, dot %.3f, seat label '%s'", (unsigned long)unit_index,
+					unit->unit.looking_vector.i, unit->unit.looking_vector.j, unit->unit.looking_vector.k, direction.i, direction.j, direction.k,
+					dot_product3d(&direction, &unit->unit.looking_vector), unit_get_seat_label(unit_index));
+			}
+#endif
 
 			if (dot_product3d(&direction, &unit->unit.looking_vector)>0.f)
 			{
