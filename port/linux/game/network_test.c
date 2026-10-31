@@ -2131,8 +2131,9 @@ void network_test_update(
 	}
 
 	/* debug.network_test_end: the host ends the game, as a time limit does */
-	if (network_test.mode == _network_test_host && network_test.started && network_test.end_seconds > 0.0f &&
-		game_engine_running() && !main_menu_loaded && game_engine_can_score() &&
+	/* (a game Halo 2's lobby started is not this test's own: start_delay, network_test_request) */
+	if (network_test.mode == _network_test_host && (network_test.started || network_test.start_delay > 1.0e8f) &&
+		network_test.end_seconds > 0.0f && game_engine_running() && !main_menu_loaded && game_engine_can_score() &&
 		game_time_get() >= (long)(network_test.end_seconds * TICKS_PER_SECOND))
 	{
 		platform_log("network test: the game ended at %.0f s (debug.network_test_end)", network_test.end_seconds);

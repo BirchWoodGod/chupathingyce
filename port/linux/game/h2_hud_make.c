@@ -740,6 +740,92 @@ H2_ALIGN static long h2h_waypoints(struct build *build, FILE *file)
 
 /* the HUDs made: the unit's, the made weapons' and vehicles', their file
 written (its bitmaps made now: before the build's bitmaps are written) */
+/* the postgame carnage report's strings (ui\\screens\\game_shell\\
+postgame_statistics\\werds, a game shell string list: the main menu map's,
+mainmenu.map beside the level's; the level's own looked in first): the
+medals' names, the pages' titles and columns, the teams' names, written
+after the cells as h2_hud_file_word each; the count written */
+static char const *const h2h_word_ids[] =
+{
+	"postgame_header", "team", "place", "score", "player", "avg_life", "best_spree", "juggs_killed", "kills_as_jugg",
+	"flag_saves", "flag_assists", "bomb_kills", "terrs_taken", "terrs_lost", "kills", "assists", "deaths", "suicides",
+	"killed_most", "died_most", "total_medals", "best_medal", "team_stats", "player_stats", "kill_stats", "pvp_stats",
+	"medal_stats", "damage_stats", "time_format", "multiple_kill_2", "multiple_kill_3", "multiple_kill_4",
+	"multiple_kill_5", "multiple_kill_6", "multiple_kill_7", "5_kills_in_a_row", "10_kills_in_a_row",
+	"15_kills_in_a_row", "20_kills_in_a_row", "25_kills_in_a_row", "sniper_kill", "collision_kill", "bash_kill",
+	"stealth_kill", "killed_vehicle", "boarded_vehicle", "plasma_stick", "plase_stick", "flag_grab", "flag_carrier_kill",
+	"flag_return", "bomb_plant", "bomb_carrier_kill", "bomb_diffused", "team0", "team1", "team2", "team3", "team4",
+	"team5", "team6", "team7", "percentage_format", "shots_hit", "shots_fired", "hit_percentage", "head_shots",
+	"kills_on_ball", "kills_on_hill", "bomb_grabs", "kills_from_ball", "kills_from_hill", "bomb_grab",
+	"ball_carrier_kill", "flag_scored", "medals", "medals_earned", "pvp_killed", "pvp_killed_by", "b_done",
+	"b_leave_party", "a_select_player_b_done",
+};
+
+H2_ALIGN static long h2h_words_from(struct h2_cache *cache, struct h2_hud_file_word *words, long count)
+{
+	long unic = h2_cache_tag_find(cache, 'unic', "ui\\screens\\game_shell\\postgame_statistics\\werds");
+	struct h2_cache_tag list;
+	unsigned char const *p;
+	long first, strings, k, found = 0;
+
+	if (unic == NONE || !h2_cache_tag_get(cache, unic, &list) || list.group_tag != 'unic' ||
+		(p = h2_cache_at(cache, list.address + 0x10, 4)) == NULL)
+	{
+		return 0;
+	}
+	/* (the list's first string of the globals' language pack and its count:
+	h2_menu_make.c's H2M_UNIC_LANGUAGES, the English language's) */
+	first = (unsigned short)read16(p);
+	strings = (unsigned short)read16(p + 2);
+	for (k = 0; k < strings; k++)
+	{
+		unsigned long id = 0;
+		char text[256], name[64];
+		long w;
+
+		if (!h2_cache_localized_string(cache, 0, first + k, &id, text, sizeof(text)) ||
+			!h2_cache_string(cache, id, name, sizeof(name)))
+		{
+			continue;
+		}
+		for (w = 0; w < (long)NUMBEROF(h2h_word_ids) && count < H2_HUD_MAXIMUM_WORDS; w++)
+		{
+			if (strcmp(name, h2h_word_ids[w]))
+				continue;
+			memset(&words[count], 0, sizeof(words[count]));
+			snprintf(words[count].id, sizeof(words[count].id), "%s", name);
+			snprintf(words[count].text, sizeof(words[count].text), "%s", text);
+			count++;
+			found++;
+			break;
+		}
+	}
+	return found;
+}
+
+H2_ALIGN static long h2h_words(struct build *build, FILE *file)
+{
+	static struct h2_hud_file_word words[H2_HUD_MAXIMUM_WORDS];
+	long count = h2h_words_from(build->cache, words, 0);
+
+	if (!count && h2_level_maps_directory()[0])
+	{
+		char why[160];
+		struct h2_cache *menu = h2_cache_open(h2_level_maps_directory(), "mainmenu", why, sizeof(why));
+
+		if (menu)
+		{
+			count = h2h_words_from(menu, words, 0);
+			h2_cache_close(menu);
+		}
+		else
+			platform_log("h2 hud: no postgame words: mainmenu.map: %s", why);
+	}
+	if (count && file)
+		fwrite(words, sizeof(words[0]), (size_t)count, file);
+	return count;
+}
+
 H2_ALIGN static void h2_hud_make(struct build *build)
 {
 	struct h2_cache *cache = build->cache;
@@ -882,10 +968,12 @@ H2_ALIGN static void h2_hud_make(struct build *build)
 	h2h_waypoints(build, file);
 	header.cell_count = h2h.cell_count;
 	fwrite(h2h.cells, sizeof(h2h.cells[0]), (size_t)h2h.cell_count, file);
+	header.word_count = h2h_words(build, file);
 	fseek(file, 0, SEEK_SET);
 	fwrite(&header, sizeof(header), 1, file);
 	fclose(file);
-	platform_log("h2 hud: %ld HUDs, %ld bitmaps made, %ld meter rounds (%s)", h2h.hud_count, h2h.count, h2h.cell_count, path);
+	platform_log("h2 hud: %ld HUDs, %ld bitmaps made, %ld meter rounds, %ld postgame words (%s)", h2h.hud_count, h2h.count,
+		h2h.cell_count, header.word_count, path);
 }
 
 #else
