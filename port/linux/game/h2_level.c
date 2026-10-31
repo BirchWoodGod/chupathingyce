@@ -497,6 +497,8 @@ struct build
 	unsigned long long skies_shown;
 	float haze_color[3];
 	long water_ripple_bitmap, water_reflection_bitmap;
+	long water_atlas_bitmap;    /* (PC) the sea's bump flipbook on one sheet (water_maps) + 1, 0 none */
+	short water_atlas_frames;
 	long water_fresnel_bitmap;  /* (the sea's Halo 2 fresnel map, + 1; 0 none: the cube path) */
 	boolean water_pass;         /* (the sea drawn by Halo 2's water_static pass - rasterizer_xbox_water.c) */
 	boolean water_sky_equirect; /* (its reflection the sky by azimuth and elevation, a 2D map: flag bit 6) */
@@ -2841,6 +2843,105 @@ H2_ALIGN static void water_maps(struct build *build, unsigned long shader_addres
 				free(p);
 			}
 		}
+#ifndef HALO_VITA
+		/* (the PC's pass: Halo 2's bump map is a flipbook - water_mip's 17
+		v8u8 frames, its "bitmap index" animation 0..17 each 0.5 s (the
+		H2EK's water_static bump_map; MCC's overlay 0, period 0.5) - so the
+		ripples move as frames, not as a scrolling layer. Every frame on
+		one sheet, 4 cells across, each cell the frame as a normal map, 4
+		levels (a level's 2x2 average stays inside its cell): the pass
+		reads the frame of the moment (rasterizer_xbox_water.c, flag bit
+		7); the Vita and the pools keep the first frame's ripple above) */
+		if (ripple_tag != NONE && !build->water_atlas_bitmap && !getenv("HALO_H2_WATER_NO_FLIPBOOK"))
+		{
+			struct h2_cache_tag rt;
+			long frame_count;
+			unsigned long images;
+
+			if (h2_cache_tag_get(build->cache, ripple_tag, &rt) &&
+				h2_cache_block(build->cache, rt.address + 0x44, IMAGE_SIZE(build), &frame_count, &images) && frame_count > 1)
+			{
+				enum { COLS = 4, ROWS = 8 };
+				long frames = frame_count > COLS * ROWS ? COLS * ROWS : frame_count, k;
+				unsigned char const *image0 = h2_cache_at(build->cache, images, IMAGE_SIZE(build));
+				unsigned short cw = image0 ? (unsigned short)read16(image0 + 4) : 0;
+				unsigned long aw = (unsigned long)cw * COLS, ah = (unsigned long)cw * ROWS, total = 0, lw, lh, level, at = 0, x, y;
+				unsigned char *linear = cw && !(cw & (cw - 1)) && cw >= 16 ? calloc(aw * ah, 4) : NULL, *out = NULL;
+				short mips = 0;
+
+				for (lw = aw, lh = ah; lw >= 4 * 8 && mips < 4; lw /= 2, lh /= 2, mips++)
+					total += lw * lh * 4;
+				if (linear)
+					out = malloc(total);
+				for (k = 0; out && k < frames; k++)
+				{
+					unsigned char const *image = h2_cache_at(build->cache, images + IMAGE_SIZE(build) * k, IMAGE_SIZE(build));
+					unsigned short fw = image ? (unsigned short)read16(image + 4) : 0, fh = image ? (unsigned short)read16(image + 6) : 0;
+					unsigned short format = image ? (unsigned short)read16(image + 0xC) : 0;
+					unsigned long size = 0;
+					unsigned char *p = image && fw == cw && fh == cw && format == 22 ?
+						h2_cache_texture_read(build->cache, read32(image + IMAGE_REFERENCE(build)), read32(image + IMAGE_BYTES(build)), &size) : NULL;
+
+					if (p && size >= (unsigned long)cw * cw * 2)
+					{
+						unsigned long cx = (unsigned long)(k % COLS) * cw, cy = (unsigned long)(k / COLS) * cw;
+
+						for (y = 0; y < cw; y++)
+						{
+							for (x = 0; x < cw; x++)
+							{
+								unsigned long i = y * cw + x;
+								float nx = (float)(signed char)p[2 * i] / 127.0f, ny = (float)(signed char)p[2 * i + 1] / 127.0f;
+								float nz = 1.0f - nx * nx - ny * ny;
+								unsigned char *q = linear + 4 * ((cy + y) * aw + cx + x);
+
+								nz = nz > 0.0f ? sqrtf(nz) : 0.0f;
+								q[0] = (unsigned char)((nz * 0.5f + 0.5f) * 255.0f);
+								q[1] = (unsigned char)((ny * 0.5f + 0.5f) * 255.0f);
+								q[2] = (unsigned char)((nx * 0.5f + 0.5f) * 255.0f);
+								q[3] = 255;
+							}
+						}
+					}
+					free(p);
+				}
+				if (out)
+				{
+					for (level = 0, lw = aw, lh = ah; level < (unsigned long)mips; level++, lw /= 2, lh /= 2)
+					{
+						swizzle_into(out + at, linear, lw, lh, 4);
+						at += lw * lh * 4;
+						for (y = 0; y < lh / 2; y++)
+						{
+							for (x = 0; x < lw / 2; x++)
+							{
+								int c;
+
+								for (c = 0; c < 4; c++)
+									linear[4 * (y * (lw / 2) + x) + c] = (unsigned char)((linear[4 * (2 * y * lw + 2 * x) + c] +
+										linear[4 * (2 * y * lw + 2 * x + 1) + c] + linear[4 * ((2 * y + 1) * lw + 2 * x) + c] +
+										linear[4 * ((2 * y + 1) * lw + 2 * x + 1) + c] + 2) / 4);
+							}
+						}
+					}
+					{
+						long atlas = bitmap_made(build, "h2\\bitmaps\\water ripple frames", (unsigned short)aw, (unsigned short)ah, 11,
+							(unsigned short)(mips - 1), 0, out, total);
+
+						if (atlas != NONE)
+						{
+							build->water_atlas_bitmap = atlas + 1;
+							build->water_atlas_frames = (short)frames;
+						}
+						if (getenv("HALO_H2_DEBUG"))
+							fprintf(stderr, "h2 level: water: %ld bump frames of %u on a %lux%lu sheet (%d levels), bitmap %ld\n",
+								frames, cw, aw, ah, mips, atlas);
+					}
+				}
+				free(linear);
+			}
+		}
+#endif
 	}
 	/* the reflection */
 	{
@@ -4341,6 +4442,10 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		else
 		{
 			water_maps(build, t.address, &s->ripple_bitmap, &s->reflection_bitmap);
+			/* (the sea on the PC's pass: its bump flipbook sheet as its
+			ripple map; a pool keeps the first frame's ripple) */
+			if (build->water_atlas_bitmap && !strstr(template_name, "water_pool"))
+				s->ripple_bitmap = build->water_atlas_bitmap - 1;
 			s->bitmap = s->ripple_bitmap;
 			s->group = 'swat';
 			build->water_ce = TRUE;
@@ -8063,7 +8168,7 @@ over what is behind it as blend says (FramebufferBlendFunction) */
 b30's sea has them), the reflection cube, the view's tints - looking down
 mostly the sea's colour and what is under it, along it mostly the sky */
 H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, unsigned long ripple_id,
-	unsigned long reflection_id, boolean pool, unsigned long fresnel_id, boolean sky_equirect)
+	unsigned long reflection_id, boolean pool, unsigned long fresnel_id, boolean sky_equirect, short atlas_frames)
 {
 	unsigned long ripples;
 	unsigned char *o;
@@ -8086,7 +8191,8 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	boolean h2_rule = !pool && fresnel_id != 0xFFFFFFFFUL;
 
 	write16(region_at(r, root + 0x28), getenv("HALO_H2_WATER_FLAGS") ? atoi(getenv("HALO_H2_WATER_FLAGS")) :
-		(h2_rule ? (1 << 5) : 0) | (h2_rule && sky_equirect ? (1 << 6) : 0) | (1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written - rasterizer_xbox_water.c) */
+		(h2_rule ? (1 << 5) : 0) | (h2_rule && sky_equirect ? (1 << 6) : 0) | (h2_rule && atlas_frames > 0 ? (1 << 7) : 0) |
+		(1 << 2) | (1 << 4));   /* (atmospheric fog; no depth written; bit 7: the ripple map a flipbook sheet, its frame count in ripple_scale - rasterizer_xbox_water.c) */
 	region_reference(r, root + 0x4C, 'bitm', h2_rule ? fresnel_id : 0xFFFFFFFFUL);
 	region_reference(r, root + 0x9C, 'bitm', reflection_id);
 	region_reference(r, root + 0xC8, 'bitm', ripple_id);
@@ -8125,7 +8231,8 @@ H2_ALIGN static void water_shader_write(struct region *r, unsigned long root, un
 	}
 	writef(o + 0xBC, 4.712389f);   /* ripple animation angle */
 	writef(o + 0xC0, 0.03f);       /* its velocity */
-	writef(o + 0xC4, getenv("HALO_H2_WATER_RIPPLE_SCALE") ? (float)atof(getenv("HALO_H2_WATER_RIPPLE_SCALE")) : 48.0f);
+	writef(o + 0xC4, h2_rule && atlas_frames > 0 ? (float)atlas_frames :
+		getenv("HALO_H2_WATER_RIPPLE_SCALE") ? (float)atof(getenv("HALO_H2_WATER_RIPPLE_SCALE")) : 48.0f);
 	write16(o + 0xD8, 4);          /* ripple mipmap levels */
 	writef(o + 0xDC, 0.9f);
 	writef(o + 0xE0, 0.6f);
@@ -10515,10 +10622,30 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 			/* (under this engine's water, which shows what is under it: a sea
 			floor everywhere, so the open sea is not black below) */
 			if (build->water_ce && floor_shader != NONE && !getenv("HALO_H2_NO_SEA_FLOOR"))
-				/* (as fine a grid as the water's: the vertex fog over two giant
-				triangles drew a hard band across the sea where they met) */
-				plane_add(build, cluster, x0, x1, y0, y1, height - (getenv("HALO_H2_SEA_FLOOR_DEPTH") ?
-					(float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f), floor_shader, 8.0f, grid);
+			{
+				/* (the vertex fog over giant triangles drew a hard band across
+				the sea where they met - its Gouraud crease showed through the
+				pass's refraction as a hard diagonal (the camera's quad, 80 wu a
+				side at 16 by 16). Over the level, where the camera is, a fine
+				grid (24 by 24 of the bounds and 20 wu about them); the sea
+				beyond in four coarse strips about it, no two overlapping) */
+				float depth = height - (getenv("HALO_H2_SEA_FLOOR_DEPTH") ? (float)atof(getenv("HALO_H2_SEA_FLOOR_DEPTH")) : 4.0f);
+				float ix0 = bounds[0] - 20.0f, ix1 = bounds[1] + 20.0f, iy0 = bounds[2] - 20.0f, iy1 = bounds[3] + 20.0f;
+				long fine = getenv("HALO_H2_SEA_FLOOR_GRID") ? atol(getenv("HALO_H2_SEA_FLOOR_GRID")) : 24;
+
+				plane_add(build, cluster, ix0, ix1, iy0, iy1, depth, floor_shader, 8.0f, fine);
+				/* (beyond: no floor - Halo 2's BSP has none; the open sea refracts
+				the fog's colour there, as MCC's grey far sea does. Coarse strips
+				there drew the crease again: their fog steps by the vertex -
+				HALO_H2_SEA_FLOOR_FAR=1 draws them) */
+				if (getenv("HALO_H2_SEA_FLOOR_FAR"))
+				{
+					plane_add(build, cluster, x0, ix0, y0, y1, depth, floor_shader, 8.0f, 6);
+					plane_add(build, cluster, ix1, x1, y0, y1, depth, floor_shader, 8.0f, 6);
+					plane_add(build, cluster, ix0, ix1, y0, iy0, depth, floor_shader, 8.0f, 6);
+					plane_add(build, cluster, ix0, ix1, iy1, y1, depth, floor_shader, 8.0f, 6);
+				}
+			}
 		}
 	}
 }
@@ -16271,7 +16398,8 @@ H2_ALIGN static boolean h2_level_build_made(
 				water_shader_write(&tags, root, bitmap, build->shaders[i].reflection_bitmap != NONE ?
 					tag_id(bitmap_first + build->shaders[i].reflection_bitmap) : 0xFFFFFFFFUL, build->shaders[i].water_pool,
 					build->water_pass && build->water_fresnel_bitmap && build->shaders[i].reflection_bitmap == build->water_reflection_bitmap - 1 ?
-						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect);
+						tag_id(bitmap_first + build->water_fresnel_bitmap - 1) : 0xFFFFFFFFUL, build->water_sky_equirect,
+					build->water_atlas_bitmap && build->shaders[i].ripple_bitmap == build->water_atlas_bitmap - 1 ? build->water_atlas_frames : 0);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].scope_camera)
