@@ -1205,6 +1205,9 @@ H2_ALIGN static short h2w_shell_shader(struct build *build, long shader_tag, cha
 			for (c = 0; c < 3; c++)
 				sh->noise_velocity[n][c] = velocity[n][c];
 		}
+		/* (the pass itself for the desktop's program: its three colours,
+		color and glancing_color - the orbs' are constants - h2_plasma_shield.h) */
+		sh->shield_pass_read = h2_plasma_shield_read(cache, shader_tag, template_name, &sh->shield_pass);
 		platform_log("h2 weapons: %s: plasma, colour %.2f %.2f %.2f to %.2f %.2f %.2f, noise x%.0f moving %.3f %.3f %.3f, x%.0f moving %.3f %.3f %.3f",
 			sh->path, sh->shell_colors[0][0], sh->shell_colors[0][1], sh->shell_colors[0][2], sh->shell_colors[1][0], sh->shell_colors[1][1],
 			sh->shell_colors[1][2], sh->noise_scale[0], sh->noise_velocity[0][0], sh->noise_velocity[0][1], sh->noise_velocity[0][2],
@@ -1274,6 +1277,10 @@ H2_ALIGN static boolean h2w_shell_shader_write(struct region *r, unsigned long i
 				writef(region_at(r, at + 4 + 4 * c), sh->noise_velocity[n][c]);
 			writef(region_at(r, at + 0x10), sh->noise_scale[n]);
 		}
+		/* (Halo 2's pass beside the CE fields, h2_plasma_shield.h: the
+		desktop's program; no input - the orbs' functions run by time) */
+		if (sh->shield_pass_read && !getenv("HALO_H2_PLASMA_SHIELD_OLD"))
+			h2_plasma_shield_write(region_at(r, root), &sh->shield_pass, 0);
 		if (!from)
 			platform_log("h2 weapons: %s: the kit has no plasma (no noise volume): not drawn", sh->path);
 		return TRUE;
