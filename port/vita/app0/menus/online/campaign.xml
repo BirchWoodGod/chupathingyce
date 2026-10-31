@@ -41,6 +41,10 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<on event="a" run="port h3 campaign mission step" open="h3/mission/screen"/>
 		<on event="left right" run="port h3 campaign mission step"/>
 	</widget>
+	<widget name="online/campaign/skull_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
+		<on event="a" run="port h3 campaign skull toggle"/>
+		<on event="left right" run="port h3 campaign skull step"/>
+	</widget>
 	<widget name="online/campaign/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="created" run="port h3 campaign focus"/>
 		<on event="y" open="h3/friends/screen"/>
@@ -53,9 +57,10 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/campaign/game_switch" x="0" y="40"/>
 		<child widget="online/campaign/mission_row" x="0" y="60"/>
 		<child widget="h3/campaign/difficulty_row" x="0" y="80"/>
-		<child widget="h3/campaign/start_row" x="0" y="100"/>
-		<child widget="h3/campaign/start_coop" x="0" y="100"/>
-		<child widget="h3/campaign/start_adhoc" x="0" y="100"/>
+		<child widget="online/campaign/skull_row" x="0" y="100"/>
+		<child widget="h3/campaign/start_row" x="0" y="120"/>
+		<child widget="h3/campaign/start_coop" x="0" y="120"/>
+		<child widget="h3/campaign/start_adhoc" x="0" y="120"/>
 	</widget>
 	<widget name="online/campaign/rule2" left="8" top="186" width="250" height="2" bitmap="h3/rule"/>
 	<widget name="online/campaign/ready" type="text" left="16" top="191" width="240" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1" string_list="h3/campaign_text" string_index="3"/>

@@ -364,6 +364,14 @@ static pixel32 h2_hud_tinted(pixel32 color, int tint)
 
 static boolean h2_hud_shown(struct h2_hud_file_widget const *widget, struct h2_hud_state const *state)
 {
+	/* (Halo 2's Blind skull, h2_skulls.c: no HUD) */
+	{
+		extern boolean h2_skull_on(short skull);
+
+		if (h2_skull_on(6))
+			return FALSE;
+	}
+
 	unsigned char const *f = widget->draw_flags;
 	unsigned short do_unit = (unsigned short)(f[0] | (f[1] << 8));
 	unsigned short do_extra = (unsigned short)(f[2] | (f[3] << 8));

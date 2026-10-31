@@ -2066,6 +2066,15 @@ static boolean weapon_trigger_can_fire_again(
 		: trigger->rate_of_fire;
 	rate_of_fire = (trigger_definition->final_rate_of_fire - trigger_definition->initial_rate_of_fire) *
 		fraction + trigger_definition->initial_rate_of_fire;
+#ifdef HALO_LINUX
+	/* port: Halo 2's Anger skull (h2_skulls.c): a hostile's weapon fires twice as fast */
+	{
+		extern boolean h2_skulls_anger_weapon(long weapon_index);
+
+		if (h2_skulls_anger_weapon(weapon_index))
+			rate_of_fire *= 2.f;
+	}
+#endif
 	required_ticks = rate_of_fire > 0.0001f ? TICKS_PER_SECOND / rate_of_fire : 0.0f;
 #ifdef HALO_LINUX
 	/* port: a Halo 2 weapon's shots at Halo 2's own whole ticks, MCC's 60 a

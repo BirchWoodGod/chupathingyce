@@ -143,6 +143,10 @@ symbols in this file:
 #include "units/bipeds.h"
 #include "units/units.h"
 #include "units/vehicles.h"
+#ifdef HALO_LINUX
+#include "../port/linux/game/h2_skulls.h"
+real h2_skulls_vitality_scale(long object_index);
+#endif
 
 #ifdef HALO_LINUX
 /* network_game_globals.c's */
@@ -487,6 +491,9 @@ real object_get_maximum_body_vitality(
 
 	if (!ignore_difficulty)
 		result *= game_difficulty_get_team_value(1, object->object.owner_team_index);
+#ifdef HALO_LINUX
+	result *= h2_skulls_vitality_scale(object_index);
+#endif
 
 	return result;
 }
@@ -500,6 +507,9 @@ real object_get_maximum_shield_vitality(
 
 	if (!ignore_difficulty)
 		result *= game_difficulty_get_team_value(2, object->object.owner_team_index);
+#ifdef HALO_LINUX
+	result *= h2_skulls_vitality_scale(object_index);
+#endif
 
 	return result;
 }
@@ -1221,6 +1231,11 @@ static void object_damage_aftermath(
 			damage_effect->damage.instantaneous_acceleration *
 			object_definition->object.acceleration_scale *
 			0.033333335f;
+#ifdef HALO_LINUX
+		/* port: Halo 2's Sputnik skull, a blow's acceleration times 3 (h2_skulls.c) */
+		if (h2_skull_on(_h2_skull_sputnik))
+			acceleration_scale *= 3.f;
+#endif
 		scale_vector3d(&direction, acceleration_scale, &acceleration);
 
 		switch (object->object.type)

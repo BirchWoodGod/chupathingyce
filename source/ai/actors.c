@@ -3481,6 +3481,15 @@ void actor_died(
 						weapon_ammo_lower_bound,
 						weapon_ammo_upper_bound);
 				}
+#ifdef HALO_LINUX
+				/* port: Halo 2's Famine skull (h2_skulls.c): a dropped weapon's rounds halved */
+				{
+					extern boolean h2_skull_on(short skull);
+
+					if (h2_skull_on(4))
+						rounds[0] /= 2;
+				}
+#endif
 				weapon_set_total_rounds(weapon_index, rounds);
 			}
 		}

@@ -52,6 +52,7 @@ is used for. No Bungie text is kept here.
 #include "h2_campaign.h"
 #include "h2_ai.h"
 #include "h2_menu.h"
+#include "h2_skulls.h"
 #include "cache/cache_files.h"
 #include "game/game.h"
 #include "game/game_engine.h"
@@ -2280,6 +2281,38 @@ H2_ALIGN static void damage_new_evaluate(short function_index, long thread_index
 	hs_return(thread_index, 0);
 }
 
+/* (ice_cream_flavor_stock <long>), (ice_cream_flavor_available <long>): a skull
+found; whether one is on (h2_skulls.c) */
+H2_ALIGN static void ice_cream_flavor_stock_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	h2_skull_found((short)a[0]);
+	hs_return(thread_index, 0);
+}
+
+H2_ALIGN static void ice_cream_flavor_available_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	hs_return(thread_index, h2_skull_available((short)a[0]));
+}
+
+/* (h2_skulls.c) the globals' "ice cream" sound, when the level holds it */
+void h2_scripts_skull_sound(void)
+{
+	long tag_index = tag_loaded('snd!', "sound\\visual_effects\\ice_cream_flavor\\ice_cream_flavor2");
+
+	if (tag_index != NONE)
+		scripted_sound_new(tag_index, NONE, 1.0f);
+	else
+		platform_log("h2 skulls: the ice cream sound is not in this level's tags");
+}
+
 /* (biped_ragdoll <unit>): hs_doc "given a dead biped, turns on ragdoll" */
 H2_ALIGN static void biped_ragdoll_evaluate(short function_index, long thread_index, boolean initialize)
 {
@@ -3177,6 +3210,8 @@ static struct native_function const native_functions[] =
 	{ "weapon_hold_trigger", _hs_type_void, weapon_hold_trigger_evaluate, 3, { _hs_type_object, _hs_type_long_integer, _hs_type_boolean } },
 	{ "damage_new", _hs_type_void, damage_new_evaluate, 2, { _hs_type_long_integer, _hs_type_cutscene_flag } },
 	{ "biped_ragdoll", _hs_type_void, biped_ragdoll_evaluate, 1, { _hs_type_unit } },
+	{ "ice_cream_flavor_stock", _hs_type_void, ice_cream_flavor_stock_evaluate, 1, { _hs_type_long_integer } },
+	{ "ice_cream_flavor_available", _hs_type_boolean, ice_cream_flavor_available_evaluate, 1, { _hs_type_long_integer } },
 	{ "object_dynamic_simulation_disable", _hs_type_void, object_dynamic_simulation_disable_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
 	{ "unit_only_takes_damage_from_players_team", _hs_type_void, unit_only_takes_damage_from_players_team_evaluate, 2, { _hs_type_unit, _hs_type_boolean } },
 	/* (a local frame of motion for physics that respects it, 04b's plummet: nothing here respects one) */
@@ -3241,7 +3276,7 @@ static char const *const no_op_prefixes[] =
 	"data_mine_", "texture_cache_flush", "geometry_cache_flush", "cache_block_for_one_frame", "object_type_predict",
 	"objects_predict", "camera_predict_", "rasterizer_bloom_", "cinematic_lightmap_shadow_", "render_lights_enable_cinematic_shadow",
 	"pvs_", "garbage_collect_unsafe", "sound_suppress_ambience_update_on_revert", "cinematic_screen_effect_set_",
-	"object_cinematic_visibility", "ice_cream_flavor_", "enable_render_light_suppressor", "disable_render_light_suppressor",
+	"object_cinematic_visibility", "enable_render_light_suppressor", "disable_render_light_suppressor",
 	"loading_screen_fade_to_white", "texture_camera_", "cinematic_enable_ambience_details", "object_type_predict_high",
 	/* (debug: Halo 2's release builds draw no time code) */
 	"time_code_",
@@ -4268,6 +4303,7 @@ void h2_scripts_update(void)
 	if (h2_scripts_globals.kill_volume_count)
 		kill_volumes_update();
 	held_triggers_update();
+	h2_skulls_update();
 	h2_cinematics_update();
 	if (h2_scripts_globals.variable_count)
 		object_variables_update();
