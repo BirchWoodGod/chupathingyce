@@ -2869,6 +2869,14 @@ H2_ALIGN static short h2fx_glint_for(struct build *build, long lens, char const 
 	memset(m, 0, sizeof(*m));
 	m->effect = (short)h2fx.effect_count;
 	m->prt3 = NONE;
+	/* (none of them, as every emitter (h2fx_emitter_for): left 0, the glint
+	drew particle model 0 - a hard white card the size of its flare at each
+	of the Banshee's wing lights - with emitter 0 its child and effect 0 at
+	its death; particle models came after the glints) */
+	m->mesh = NONE;
+	m->plasma_sheet = NONE;
+	m->death_h2 = m->collision_h2 = m->death_target = m->collision_target = NONE;
+	m->child = NONE;
 	snprintf(m->name, sizeof(m->name), "glint %s", tag_short_name(h2_cache_tag_name(cache, lens)));
 	m->sheet = sheet;
 	m->blend = 3;
