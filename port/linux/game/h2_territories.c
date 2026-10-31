@@ -69,6 +69,7 @@ HALO_TERRITORIES_LOG=1 logs each player's progress once a second.
 /* ---------- the platform's and the game's */
 
 void platform_log(char const *format, ...);
+void h2_medals_territory_changed(long previous_player_index, long holder_player_index);
 boolean network_game_distributed_client(void);
 byte distributed_player_to_byte(long player_index);
 long distributed_player_from_byte(byte player_index);
@@ -568,6 +569,8 @@ static void h2t_set_holder(long territory, long holder, char const *why)
 	platform_log("territories: territory %ld %s (%s) at tick %ld", territory,
 		holder == NONE ? "neutral" : "taken", holder == NONE ? why : name, (long)game_time_get());
 	h2t_holder_changed(territory, previous, holder);
+	/* (the report's taken and lost: territory_set_holder's 0x2b, 0x2c) */
+	h2_medals_territory_changed(previous, holder);
 }
 
 /* the host: each living player's territory, and his time falling out of

@@ -5656,6 +5656,9 @@ static void main_test_commands_update(
 							facing.j = sine(DEGREES_TO_RADIANS(yaw));
 							facing.k = 0.0f;
 							object_set_position(player->unit_index, &position, &facing, NULL);
+							/* (a parked bot looks the way it is put: from behind or in
+							front is then what its facing shows, unit_unsuspecting) */
+							unit_get(player->unit_index)->unit.looking_vector = facing;
 							if (player->local_player_index != NONE)
 								player_control_set_facing(player->local_player_index, &facing);
 						}
@@ -6603,6 +6606,37 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vkill name P": the first driven vehicle whose tag's name has
+		`name` in it killed by player P, as a kill in the game */
+		else if (!strncmp(commands[index].command, "@vkill ", 7))
+		{
+			char name[64];
+			long killer_absolute_index = NONE, killer_datum_index = NONE;
+			struct data_iterator iterator;
+			struct player_datum *player;
+			struct object_iterator objects;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 7, "%63s %ld", name, &killer_absolute_index) == 2)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == killer_absolute_index)
+						killer_datum_index = iterator.datum_index;
+				}
+				object_iterator_new(&objects, FLAG(_object_type_vehicle), 0);
+				while ((object = (struct object_datum *)object_iterator_next(&objects)) != NULL)
+				{
+					if (strstr(tag_get_name(object->definition_index), name) && unit_get(objects.index)->unit.driver_object_index != NONE)
+					{
+						platform_log("test command: vehicle %s killed", tag_get_name(object->definition_index));
+						damage_kill_object_for_player(objects.index, killer_datum_index);
+						break;
+					}
+				}
+			}
+		}
 		/* "@weapon P name": player P's weapons all taken (deleted), and a
 		new one of the first weapon tag whose name has `name` in it given
 		instead, in its hands (the
@@ -6628,7 +6662,19 @@ static void main_test_commands_update(
 				}
 			}
 		}
-		else if (!strncmp(commands[index].command, "@weapon ", 8))
+		/* ("@timelimit M": this game's time limit, minutes: the HUD's time left) */
+		else if (!strncmp(commands[index].command, "@timelimit ", 11))
+			((struct game_variant_options *)game_variant_options_get())->time_limit = (short)atoi(commands[index].command + 11);
+		/* ("@ctf [away T]": game_engine_ctf.c's) */
+		else if (!strncmp(commands[index].command, "@ctf", 4))
+		{
+			void ctf_test_command(char const *arguments);
+
+			ctf_test_command(commands[index].command[4] ? commands[index].command + 5 : "");
+		}
+		/* "@give P name": as "@weapon", but the weapons P holds stay: the new one
+		in its hands, the one it held on its back or hip (the third-person tests) */
+		else if (!strncmp(commands[index].command, "@weapon ", 8) || !strncmp(commands[index].command, "@give ", 6))
 		{
 			long player_absolute_index = NONE;
 			char name[64];
@@ -6638,8 +6684,10 @@ static void main_test_commands_update(
 			struct data_iterator iterator;
 			struct player_datum *player;
 
+			boolean keep = commands[index].command[1] == 'g';
+
 			name[0] = '\0';
-			if (sscanf(commands[index].command + 8, "%ld %63[^;]", &player_absolute_index, name) == 2)
+			if (sscanf(commands[index].command + (keep ? 6 : 8), "%ld %63[^;]", &player_absolute_index, name) == 2)
 			{
 				char *slash;
 
@@ -6685,7 +6733,7 @@ static void main_test_commands_update(
 
 					/* (every weapon, the one in its hands too, which
 					unit_delete_all_weapons leaves) */
-					for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+					for (slot = 0; !keep && slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
 					{
 						if (unit->unit.weapon_object_indices[slot] != NONE)
 						{
@@ -6693,15 +6741,18 @@ static void main_test_commands_update(
 							unit->unit.weapon_object_indices[slot] = NONE;
 						}
 					}
-					unit->unit.current_weapon_index = NONE;
-					unit->unit.desired_weapon_index = NONE;
+					if (!keep)
+					{
+						unit->unit.current_weapon_index = NONE;
+						unit->unit.desired_weapon_index = NONE;
+					}
 					object_placement_data_new(&placement, definition_index, NONE);
 					placement.position = object_get(player->unit_index)->object.position;
 					weapon_index = object_new(&placement);
 					platform_log("test command: player %ld (machine %ld) given %s: %s", player_absolute_index,
 						(long)player->network_player_data.machine_index, tag_get_name(definition_index),
 						weapon_index != NONE && unit_add_weapon_to_inventory(player->unit_index, weapon_index,
-							_unit_add_weapon_replace) ? "held" : "not taken");
+							keep ? _unit_add_weapon_normal : _unit_add_weapon_replace) ? "held" : "not taken");
 					/* (why not: the unit, its seat's label and the weapon's) */
 					if (weapon_index != NONE && object_get(weapon_index)->object.parent_object_index != player->unit_index)
 						platform_log("test command: unit %s (parent %lx), weapon label '%s', connected %d, usable %d",
@@ -8814,6 +8865,12 @@ void main_loop(
 			/* (the settings panel's armour and visor colours taken:
 			player_cosmetics.c) */
 			player_cosmetics_update();
+			{
+				void player_looks_update(void);
+
+				/* (what each player wears: player_looks.c) */
+				player_looks_update();
+			}
 			/* (Halo 2 emblems: each player's unit given its own, h2_emblem.c) */
 			h2_emblem_update();
 		}

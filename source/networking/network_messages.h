@@ -95,6 +95,13 @@ enum network_game_message_type
 	crossplay wire or to a build without Halo 2 */
 	_message_client_emblem,
 	_message_server_emblem,
+	/* port: what each player wears (port/linux/game/look_net.h): a joiner's
+	hello, then its players' looks, to a host that answered; the host's checked
+	and sent on to every machine that said hello. A released build, which says
+	no hello, is sent none, and drops a hello as an unknown packet type. Never
+	on the crossplay wire */
+	_message_client_look,
+	_message_server_look,
 	NUMBER_OF_NETWORK_GAME_MESSAGE_TYPES,
 };
 

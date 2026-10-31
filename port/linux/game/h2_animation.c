@@ -570,6 +570,28 @@ H2_ALIGN static boolean codec_decode(struct decoded *out, unsigned char const *d
 	return FALSE;
 }
 
+H2_ALIGN boolean h2_animation_blocks_decode(struct h2_animation_pose *poses, unsigned char *sets, short node_count, short frame_count,
+	unsigned char const *data, unsigned long static_size, unsigned long animated_size, unsigned long static_flags_size,
+	unsigned long animated_flags_size)
+{
+	struct decoded out;
+	short map[H2_ANIMATION_MAXIMUM_NODES];
+	short i;
+	unsigned char const *flags = data + static_size + animated_size;
+
+	if (node_count < 1 || node_count > H2_ANIMATION_MAXIMUM_NODES || !animated_flags_size || (animated_flags_size % 3) || (static_flags_size % 3))
+		return FALSE;
+	memset(&out, 0, sizeof(out));
+	out.poses = poses;
+	out.sets = sets;
+	out.node_count = node_count;
+	out.frame_count = frame_count;
+	for (i = 0; i < node_count; i++)
+		map[i] = i;
+	return (!static_size || codec_decode(&out, data, static_size, flags, static_flags_size ? static_flags_size / 3 : animated_flags_size / 3, node_count, map, NULL)) &&
+		codec_decode(&out, data + static_size, animated_size, flags + static_flags_size, animated_flags_size / 3, node_count, map, NULL);
+}
+
 /* an animation of a graph (graph's index into the graph's list) decoded,
 its nodes the model's, the nodes it does not set at defaults (NULL: rest) */
 H2_ALIGN static boolean decode(struct h2_graph *graph, short graph_index, long index, struct decoded *out)

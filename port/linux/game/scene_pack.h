@@ -154,6 +154,8 @@ struct scene_pack_recipe_tune
 	                             scenario (scnr: a copy of it with its skies,
 	                             scenery and their palette, its detail
 	                             objects' palette and nothing else)
+	h3spartan [<look>]           Halo 3's Spartan or Elite, made by the game
+	                             (scene_pack_blocks_make_h3_spartan)
 	blocks                       Forge's building blocks, made by the
 	                             game (scene_pack_blocks.c: their
 	                             scenery, models, collision models and
@@ -209,6 +211,15 @@ struct scene_pack_recipe
 	/* (a backdrop line: the menus' backdrop, menu_backdrop.c) a structure
 	bsp and a scenario's copy may be its tags */
 	boolean backdrop;
+	/* (an h3spartan line: Halo 3's Spartan on the source's cyborg's skeleton,
+	from the player's MCC files, h3_spartan.c, its biped a root of the recipe
+	as SCENE_PACK_H3_SPARTAN_BIPED; a Vita or a machine without them: the
+	build fails, nothing else changes) */
+	boolean h3_spartan;
+	char h3_look[200];
+	/* (an h2levels line: its maps are Halo 2 levels this machine built, in
+	t:\h2: the look of a Halo 2 model on a Halo CE level, player_looks.c) */
+	boolean h2_levels;
 };
 
 /* what a pack file's header says, once checked (scene_pack_open) */

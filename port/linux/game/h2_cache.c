@@ -119,7 +119,9 @@ struct h2_cache
 	unsigned long *chunk_sizes, *chunk_offsets;
 	struct mcc_segment { unsigned long start, size; unsigned char *data; } *segments;
 	unsigned long index_offset;
-	long segment_count, segment_capacity;
+	long segment_count, segment_capacity, segment_last;
+	long globals_index;
+	boolean globals_found;
 	unsigned char *compressed;  /* a chunk's compressed bytes, read */
 	/* (h2_cache_segment_memory) where the segments come from: NULL the C heap */
 	void *(*segment_alloc)(unsigned long size);
@@ -369,11 +371,24 @@ H2_ALIGN static unsigned char *mcc_bytes(struct h2_cache *cache, unsigned long o
 
 	if (offset > cache->whole_size || size > cache->whole_size - offset)
 		return NULL;
-	for (i = cache->segment_count - 1; i >= 0; i--)
+	/* (the piece the last read found first: a walk over the tags reads the
+	same piece thousands of times, each past every piece read since - 0.8 s
+	of each game's start in the HUD's events, on the game thread) */
+	i = cache->segment_last;
+	if (i >= 0 && i < cache->segment_count)
 	{
 		segment = &cache->segments[i];
 		if (offset >= segment->start && offset + size <= segment->start + segment->size)
 			return segment->data + (offset - segment->start);
+	}
+	for (i = cache->segment_count - 1; i >= 0; i--)
+	{
+		segment = &cache->segments[i];
+		if (offset >= segment->start && offset + size <= segment->start + segment->size)
+		{
+			cache->segment_last = i;
+			return segment->data + (offset - segment->start);
+		}
 	}
 	/* (whole chunks: the header its own piece before them) */
 	start = offset < H2_MCC_HEADER_SIZE ? 0 :
@@ -1573,11 +1588,15 @@ H2_ALIGN boolean h2_cache_localized_string(
 	out[0] = 0;
 	if (!cache->mcc || language < 0 || language >= 9 || index < 0)
 		return FALSE;
-	for (i = 0; i < cache->tag_count; i++)
+	/* (the scan's answer kept: a walk over the strings asks each time) */
+	i = cache->globals_found ? cache->globals_index : 0;
+	for (; i < cache->tag_count; i++)
 	{
 		if (h2_cache_tag_get(cache, i, &globals) && globals.group_tag == 'matg')
 			break;
 	}
+	cache->globals_index = i;
+	cache->globals_found = TRUE;
 	if (i == cache->tag_count || globals.size < 0x190 + 0x1C * 9UL ||
 		!(pack = h2_cache_at(cache, globals.address + 0x190 + 0x1C * (unsigned long)language, 16)))
 	{

@@ -17,7 +17,9 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 9,
+	H2_HUD_FILE_VERSION = 10,
+	/* (the postgame strings carried with the file, h2_hud_file_word) */
+	H2_HUD_MAXIMUM_WORDS = 96,
 	/* (the most marks - a magazine's rounds - a meter's image has, h2_hud_file_cell) */
 	H2_HUD_MAXIMUM_CELLS = 2048,
 	/* (the waypoints' images: on screen, off screen, occluded) */
@@ -92,6 +94,19 @@ struct h2_hud_file_header
 	long waypoint_count;
 	/* (the meters' marks, after the waypoints: h2_hud_file_cell each) */
 	long cell_count;
+	/* (the postgame carnage report's strings, after the cells:
+	h2_hud_file_word each - Halo 2's postgame string list, read from the
+	player's own main menu map; h2_medals.c, h2_menu.c, carnage_report.c) */
+	long word_count;
+};
+
+/* a string of Halo 2's postgame string list
+(ui\screens\game_shell\postgame_statistics\werds): its string id's name
+and its English words, UTF-8 */
+struct h2_hud_file_word
+{
+	char id[32];
+	char text[64];
 };
 
 /* a mark of a meter's image (a round of a magazine's ammunition meter): its
@@ -167,6 +182,17 @@ struct h2_hud_file_widget
 	cell_first; 0 a meter filled from the left) */
 	unsigned char cell_count;
 	short cell_first;
+};
+
+/* (damage.c's damage categories - Halo 2's jpt! category enum is this
+engine's, h2_weapons.c; h2_hud.c's kill lines and h2_medals.c's medals
+read them off a dead unit's last damage category) */
+enum
+{
+	H2_HUD_DAMAGE_FALLING = 1,
+	H2_HUD_DAMAGE_SNIPER = 5,
+	H2_HUD_DAMAGE_MELEE = 6,
+	H2_HUD_DAMAGE_VEHICLE = 9,
 };
 
 /* ---------- prototypes/H2_HUD.C */
