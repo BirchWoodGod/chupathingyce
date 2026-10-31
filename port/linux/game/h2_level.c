@@ -45,6 +45,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cseries.h"
 #include "cseries_windows.h"
 #include "h2_level.h"
+#include "h2_bloom.h"
 #include "h2_scripts.h"
 #include "h2_cache.h"
 #include "h2_biped.h"
@@ -9465,6 +9466,39 @@ H2_ALIGN static boolean sky_atmospheric_fog(struct build *build, short which, fl
 	return TRUE;
 }
 
+/* (a sky tag's BLOOM OVERRIDE into the built sky's padding: amount 0x60,
+threshold 0x64, brightness 0x68 - h2_bloom.c) */
+H2_ALIGN static void sky_bloom_override(struct build *build, short which, unsigned char *out)
+{
+	struct h2_cache *cache = build->cache;
+	struct h2_cache_tag scenario, sky;
+	long count, i = which;
+	unsigned long skies;
+	unsigned char const *p;
+
+	if (!h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario) ||
+		!h2_cache_block(cache, scenario.address + H2_SCENARIO_SKIES, 8, &count, &skies) || count <= which || which < 0)
+	{
+		return;
+	}
+	if (which == 0)
+	{
+		for (i = 0; i + 1 < count && h2_cache_reference(cache, skies + 8 * i) == NONE; i++)
+			;
+	}
+	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)i), &sky) ||
+		(p = h2_cache_at(cache, sky.address + 0x60, 16)) == NULL)
+	{
+		return;
+	}
+	memcpy(out, "H2BL", 4);
+	writef(out + 4, readf(p));
+	writef(out + 8, readf(p + 4));
+	writef(out + 12, readf(p + 8));
+	platform_log("h2 level: sky %d: its bloom override: amount %.2f threshold %.2f brightness %.2f gamma %.2f",
+		which, readf(p), readf(p + 4), readf(p + 8), readf(p + 12));
+}
+
 H2_ALIGN static void sky_add(struct build *build, short cluster, float const *bounds, short which)
 {
 	struct h2_cache *cache = build->cache;
@@ -16120,6 +16154,10 @@ H2_ALIGN static boolean h2_level_build_made(
 				{
 					float fog[6], ambient[3];
 					short which = build->sky_count >= 1 ? build->sky_h2_index[base_sky >= 0 && base_sky < build->sky_count ? base_sky : 0] : 0;
+
+					/* (its bloom override, for h2_bloom.c) */
+					if (base_sky >= 0)
+						sky_bloom_override(build, which, o + H2_BLOOM_SKY_OFFSET);
 
 					/* (its outdoor ambient: this engine's sky's outdoor ambient
 					radiosity colour (0x48, its power 0x54 one), which only

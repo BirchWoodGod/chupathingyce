@@ -3310,6 +3310,10 @@ void rasterizer_transparent_geometry_group_draw(
 									plasma_uniforms[2][2] = brightness;
 									plasma_uniforms[2][3] = debug;
 									halo_custom_fragment_program(h2_plasma_mask_offset_fragment_source, &plasma_uniforms[0][0], 3);
+									/* (the pass's cull state: none - the sword's shell adds both
+									of its sides) */
+									if (!getenv("HALO_H2_PLASMA_CULL_OLD"))
+										SetRenderStateSmart(D3DRS_CULLMODE, D3DCULL_NONE);
 								}
 								else
 								{
