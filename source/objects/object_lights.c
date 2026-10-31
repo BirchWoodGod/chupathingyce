@@ -1621,8 +1621,12 @@ void lights_preprocess_scene(
 						lens_flare_parameters.position = markers[marker_index].matrix.position;
 						/* (port) a Halo 2 cinematic's shrunk ship: its flares
 						as small as it (world size, drawn about the camera) */
-						rasterizer_lens_flare_radius_scale = markers[marker_index].matrix.scale > 0.0f &&
-							markers[marker_index].matrix.scale < 1.0f ? markers[marker_index].matrix.scale : 1.0f;
+						{
+							extern boolean h2_scripts_level(void);
+
+							rasterizer_lens_flare_radius_scale = h2_scripts_level() && markers[marker_index].matrix.scale > 0.0f &&
+								markers[marker_index].matrix.scale < 1.0f ? markers[marker_index].matrix.scale : 1.0f;
+						}
 						lens_flare_parameters.compressed_direction =
 							compress_real_vector3d_to_int32_clamp(
 								&markers[marker_index].matrix.forward);

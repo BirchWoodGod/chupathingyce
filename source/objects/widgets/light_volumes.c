@@ -249,7 +249,9 @@ void light_volume_render(
 			/* (port) on a shrunk object - a Halo 2 cinematic's ships are
 			models shrunk by their animations, about the camera - the volume
 			is as small as its marker */
-			if (marker.matrix.scale > 0.f && marker.matrix.scale < 0.999f)
+			extern boolean h2_scripts_level(void);
+
+			if (h2_scripts_level() && marker.matrix.scale > 0.f && marker.matrix.scale < 0.999f)
 			{
 				light_volume_globals.frame_storage = *frame;
 				light_volume_globals.frame_storage.offset_from_marker *= marker.matrix.scale;

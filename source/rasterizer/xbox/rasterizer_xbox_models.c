@@ -1034,9 +1034,10 @@ void _rasterizer_model_begin(
 			models shrunk by their animations, were black */
 			{
 				extern real rasterizer_model_normal_scale;
+				extern boolean h2_scripts_level(void);
 
-				rasterizer_model_normal_scale = parameters->skinning.node_matrix_count > 0 && parameters->skinning.node_matrices ?
-					((real_matrix4x3 const *)parameters->skinning.node_matrices)[0].scale : 1.0f;
+				rasterizer_model_normal_scale = h2_scripts_level() && parameters->skinning.node_matrix_count > 0 &&
+					parameters->skinning.node_matrices ? ((real_matrix4x3 const *)parameters->skinning.node_matrices)[0].scale : 1.0f;
 			}
 #endif
 			rasterizer_set_model_lighting(&parameters->lighting);
