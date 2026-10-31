@@ -712,8 +712,14 @@ static char const h2_water_fragment_source[] =
 	"	if (h2u[1].y > 0.5) { suv.y = 1.0 - suv.y; off.y = -off.y; }\n"
 	"	vec3 scene = texture(tex2, clamp(suv + off, vec2(0.002), vec2(0.998))).rgb;\n"
 	"	vec3 refl;\n"
+	"	vec3 r;\n"
+	"	if (h2u[8].y > 0.5) r = reflect(d, n);\n"
+	"	else {\n"
+	"		vec2 ndc2 = ndc + 2.0 * n.xy * h2u[1].x * vec2(1.0, h2u[1].y > 0.5 ? -1.0 : 1.0);\n"
+	"		r = normalize(h2u[4].xyz + h2u[5].xyz * (ndc2.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc2.y * h2u[4].w));\n"
+	"		r.z = -r.z;\n"
+	"	}\n"
 	"	if (h2u[1].w > 0.5) {\n"
-	"		vec3 r = reflect(d, n);\n"
 	"		float el = asin(clamp(r.z, 0.02, 1.0)) / 1.5707963;\n"
 	"		float az = atan(r.y, r.x) / 6.2831853 + 0.5;\n"
 	"		refl = texture(tex3, vec2(az, el)).rgb;\n"
@@ -787,7 +793,13 @@ static char const h2_water_fragment_source_cube[] =
 	"	vec2 suv = uv;\n"
 	"	if (h2u[1].y > 0.5) { suv.y = 1.0 - suv.y; off.y = -off.y; }\n"
 	"	vec3 scene = texture(tex2, clamp(suv + off, vec2(0.002), vec2(0.998))).rgb;\n"
-	"	vec3 r = reflect(d, n);\n"
+	"	vec3 r;\n"
+	"	if (h2u[8].y > 0.5) r = reflect(d, n);\n"
+	"	else {\n"
+	"		vec2 ndc2 = ndc + 2.0 * n.xy * h2u[1].x * vec2(1.0, h2u[1].y > 0.5 ? -1.0 : 1.0);\n"
+	"		r = normalize(h2u[4].xyz + h2u[5].xyz * (ndc2.x * h2u[4].w * h2u[5].w) + h2u[6].xyz * (ndc2.y * h2u[4].w));\n"
+	"		r.z = -r.z;\n"
+	"	}\n"
 	"	if (r.z < 0.02) r.z = 0.02;\n"
 	"	vec3 refl = texture(tex3, r).rgb;\n"
 	"	vec4 f = texture(tex1, vec2(0.5 + 0.5 * min(length(e.xy), 1.0), 0.5));\n"
@@ -868,7 +880,11 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 		rasterizer_set_pixel_shader(&pixel_shader);
 	}
 	h2_shadows_sun_get(&sun);
-	uniforms[0][0] = h2_water_env("HALO_H2_WATER_BUMP", 0.03f);
+	/* (the texbem offset: Halo 2's is a pass constant the H2EK does not
+	list; 0.02 of the screen a unit of normal reads as MCC's soft wobble
+	(owner3 065529's near water), 0.03 as a cell texture over the softened
+	sky map - runs/r6f vs r6g) */
+	uniforms[0][0] = h2_water_env("HALO_H2_WATER_BUMP", 0.02f);
 	uniforms[0][1] = h2_water_env("HALO_H2_DISTORTION_FLIP", 1.0f);
 	/* (the bump map at the world's x y times its scale: Halo 2's 0.2 - one
 	repeat each 5 units; the ripple target repeats as the ripple map does) */
@@ -946,7 +962,17 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	texbem matrix (pass constants the H2EK does not list); 1 reads the
 	map as it is) */
 	uniforms[8][0] = h2_water_env("HALO_H2_WATER_BUMP_GAIN", 1.0f);   /* (the bump map as it is: MCC's soft wobble; 3 read as high-contrast blotches) */
-	uniforms[8][1] = uniforms[8][2] = uniforms[8][3] = 0.0f;
+	/* (the reflection looked up as Halo 2's pass looks it up: at the
+	screen's coordinates moved by the bump's texbem offset - the same offset
+	as the refraction's (oT1 = oT2) -, which here is the sky in the flat
+	water's mirror of the ray through the moved pixel: a wobble of a degree
+	or two, soft. Before, the ray reflected off the tilted normal itself:
+	each ripple swung twice its tilt across the sky map, from the horizon's
+	cream to the zenith's blue cloud, a high-contrast cell texture that no
+	bump gain softened (round 4's cellophane, round 5's camouflage);
+	HALO_H2_WATER_REFLECT_PHYSICAL=1 as before) */
+	uniforms[8][1] = h2_water_env("HALO_H2_WATER_REFLECT_PHYSICAL", 0.0f);
+	uniforms[8][2] = uniforms[8][3] = 0.0f;
 	halo_custom_fragment_program(cube ? h2_water_fragment_source_cube : h2_water_fragment_source, &uniforms[0][0], 9);
 	rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
 	halo_custom_fragment_program(NULL, NULL, 0);
