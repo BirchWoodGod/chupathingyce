@@ -4954,6 +4954,10 @@ static void main_test_commands_update(
 				platform_log("where %lx %s at %.2f %.2f %.2f", (unsigned long)iterator.index,
 					tag_get_name(object->definition_index), object->object.position.x, object->object.position.y,
 					object->object.position.z);
+				platform_log("where %lx frame %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.4f", (unsigned long)iterator.index,
+					object->object.position.x, object->object.position.y, object->object.position.z,
+					object->object.forward.i, object->object.forward.j, object->object.forward.k,
+					object->object.up.i, object->object.up.j, object->object.up.k, object->object.scale);
 				/* (a device: its position and power, the Halo 2 machines' tests) */
 				if (TEST_FLAG(_object_mask_device, object->object.type))
 					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d, type %d, groups %d/%d, bounds %.2f %.2f %.2f r %.2f", (unsigned long)iterator.index,
