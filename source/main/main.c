@@ -8404,6 +8404,14 @@ static void main_test_autoplay(
 			struct scenario_trigger_volume);
 
 		visits[volumes[best]]++;
+		/* (a music thread's volume in another BSP: not worth leaving the fight the
+		mission waits on - 06a's last wave stayed unkilled in BSP 2 while the player
+		went back for tv_ins_slide_bottom) */
+		if (strstr(scripts[best], "music") && visits[volumes[best]] > 0)
+		{
+			platform_log("autoplay: %s stays (only %s waits on %s)", "the player", scripts[best], volume->name);
+			return;
+		}
 		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
 			(int)visits[volumes[best]]);
 		/* (who is in it as the step begins: a script's wait on an actor there -
