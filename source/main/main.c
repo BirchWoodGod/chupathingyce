@@ -7879,7 +7879,7 @@ static boolean main_test_autoplay_boss(
 			{
 				char const *weapon = tag_get_name(object_get(unit->unit.weapon_object_indices[slot])->definition_index);
 
-				if (!strstr(weapon, "sword") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
+				if (!strstr(weapon, "sword") && !strstr(weapon, "blade") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
 					ranged = TRUE;
 			}
 		}

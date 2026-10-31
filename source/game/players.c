@@ -850,6 +850,11 @@ void player_died(
 	struct data_iterator iterator;
 
 	player = player_get(player_index);
+#ifdef HALO_LINUX
+	if (getenv("HALO_PLAYER_DEATH_LOG"))
+		platform_log("player_died: unit %08lx at tick %ld, called from %p %p", (unsigned long)player->unit_index, (long)game_time_get(),
+			__builtin_return_address(0), __builtin_return_address(1));
+#endif
 	player->dead_unit_index = player->unit_index;
 	player->unit_index = NONE;
 	if (player->local_player_index != NONE)
