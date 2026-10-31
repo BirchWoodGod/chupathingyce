@@ -376,7 +376,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\h_turret_ap\\h_turret_ap", { 0.0f, 0.0f, 0.0f } },
 		},
 		"objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap", FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE,
-		h2v_ap_turret_seats,
+		h2v_ap_turret_seats, TRUE,
 	},
 	{
 		"ghost", "vehicles\\ghost\\ghost_mp", h2v_ghost_skeleton, 5, h2v_ghost_names,
@@ -1735,6 +1735,51 @@ points at +0x3C, friction points at +0x44, 0x4C each, each at its marker),
 its engine and gears (0x260..0x26C, 0x44 each), its driving, its physics
 model's mass (its hlmt's 0x20, the phmo's 4), a rider's mass and its
 driver's seat's turnover time */
+/* a standing turret's aim limits: Halo 2's unit takes them from the aim screen
+of the animation it aims with (bounds_112070, halo2-decomp src/unknown_10f1e0.cpp:
+yaw -right frames x right yaw a frame .. left frames x left yaw a frame, pitch
+the same way) - a turret's "combat:fixed:aim_still_up" in its model's (hlmt at
+obje 0x34) animation graph (0x10): blend screens at 0x24, 0x1C each, their
+bounds at 4; animations at 0x2C, 0x60 each, the name's string id at 0, the
+screen's index at 0x12. Not its seat's yaw minimum and maximum, an actor's. */
+H2_ALIGN static boolean h2v_turret_aim_limits(struct h2_cache *cache, unsigned long vehicle, struct h2vp_definition *p)
+{
+	struct h2_cache_tag model, graph;
+	long hlmt = h2_cache_reference(cache, vehicle + 0x34), jmad, screen_count, animation_count, i;
+	unsigned long screens, animations;
+
+	if (hlmt == NONE || !h2_cache_tag_get(cache, hlmt, &model) || (jmad = h2_cache_reference(cache, model.address + 0x10)) == NONE ||
+		!h2_cache_tag_get(cache, jmad, &graph) || !h2_cache_block(cache, graph.address + 0x24, 0x1C, &screen_count, &screens) ||
+		!h2_cache_block(cache, graph.address + 0x2C, 0x60, &animation_count, &animations))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < animation_count; i++)
+	{
+		unsigned char const *e = h2_cache_at(cache, animations + 0x60 * (unsigned long)i, 0x60);
+		unsigned char const *b;
+		char name[48];
+		int screen;
+
+		if (!e)
+			continue;
+		h2_cache_string(cache, read32(e), name, sizeof(name));
+		screen = (signed char)e[0x12];
+		if (strcmp(name, "combat:fixed:aim_still_up") || screen < 0 || screen >= screen_count ||
+			!(b = h2_cache_at(cache, screens + 0x1C * (unsigned long)screen + 4, 0x18)))
+		{
+			continue;
+		}
+		p->yaw_limits[0] = -(float)read16(b + 8) * readf(b);
+		p->yaw_limits[1] = (float)read16(b + 10) * readf(b + 4);
+		p->pitch_limits[0] = -(float)read16(b + 20) * readf(b + 12);
+		p->pitch_limits[1] = (float)read16(b + 22) * readf(b + 16);
+		p->has_yaw_limits = 1;
+		return TRUE;
+	}
+	return FALSE;
+}
+
 H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle *v, unsigned long vehicle)
 {
 	struct h2vp_definition *p = &v->physics;
@@ -1899,12 +1944,17 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 			p->friction_count++;
 		}
 	}
+	/* (a standing turret's aim: its aim screen's bounds) */
+	if (strstr(h2v_kinds[v->kind].collection, "turret") && !getenv("HALO_H2_NO_TURRET_AIM_LIMITS") && h2v_turret_aim_limits(cache, vehicle, p))
+	{
+		platform_log("h2 vehicles: %s: its aim turns yaw %.1f..%.1f, pitch %.1f..%.1f degrees", v->name, p->yaw_limits[0] * 57.29578f,
+			p->yaw_limits[1] * 57.29578f, p->pitch_limits[0] * 57.29578f, p->pitch_limits[1] * 57.29578f);
+	}
 	/* (its first seat's yaw limits - the seat's yaw minimum and maximum
-	after its enter string: a turret's sweep) */
-	/* (only the new vehicles': the anti-personnel turret's tag says -5..5,
-	which Halo 2's swivelling turret does not keep - its meaning unsure
-	there) */
-	if (h2v_kinds[v->kind].own_graph && h2_cache_block(cache, vehicle + 0x1C8, 0xB0, &count, &block) && count > 0)
+	after its enter string: Halo 2 gives its actors these, not its aim -
+	0x2973f0's cone, the anti-personnel turret's -5..5 -; kept for the
+	vehicles with no aim screen of their own here) */
+	else if (h2v_kinds[v->kind].own_graph && h2_cache_block(cache, vehicle + 0x1C8, 0xB0, &count, &block) && count > 0)
 	{
 		float minimum = h2w_read_real(cache, block + 0x88), maximum = h2w_read_real(cache, block + 0x8C);
 
@@ -1912,6 +1962,8 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 		{
 			p->yaw_limits[0] = minimum;
 			p->yaw_limits[1] = maximum;
+			p->pitch_limits[0] = -1.5707964f;
+			p->pitch_limits[1] = 1.5707964f;
 			p->has_yaw_limits = 1;
 			platform_log("h2 vehicles: %s: its seat yaws %.1f..%.1f degrees", v->name, minimum * 57.29578f, maximum * 57.29578f);
 		}

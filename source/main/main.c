@@ -4985,6 +4985,10 @@ static void main_test_commands_update(
 				platform_log("where %lx %s at %.2f %.2f %.2f", (unsigned long)iterator.index,
 					tag_get_name(object->definition_index), object->object.position.x, object->object.position.y,
 					object->object.position.z);
+				platform_log("where %lx frame %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.4f", (unsigned long)iterator.index,
+					object->object.position.x, object->object.position.y, object->object.position.z,
+					object->object.forward.i, object->object.forward.j, object->object.forward.k,
+					object->object.up.i, object->object.up.j, object->object.up.k, object->object.scale);
 				/* (a device: its position and power, the Halo 2 machines' tests) */
 				if (TEST_FLAG(_object_mask_device, object->object.type))
 					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d, type %d, groups %d/%d, bounds %.2f %.2f %.2f r %.2f", (unsigned long)iterator.index,
@@ -5087,6 +5091,20 @@ static void main_test_commands_update(
 					(double)RADIANS_TO_DEGREES(acos(PIN(object->object.up.k, -1.0f, 1.0f))), (double)object->object.body_vitality,
 					(double)object->object.maximum_body_vitality,
 					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+				/* (its aim from its forward, degrees: the turrets' limits) */
+				{
+					struct unit_datum *unit = (struct unit_datum *)object;
+					real_vector3d left;
+					real_vector3d const *aim = &unit->unit.aiming_vector, *look = &unit->unit.looking_vector;
+					real_vector3d const *forward = &object->object.forward, *up = &object->object.up;
+
+					cross_product3d(up, forward, &left);
+					platform_log("vstat %lx aim yaw %.1f pitch %.1f, look yaw %.1f pitch %.1f", (unsigned long)iterator.index,
+						(double)RADIANS_TO_DEGREES(atan2(dot_product3d(aim, &left), dot_product3d(aim, forward))),
+						(double)RADIANS_TO_DEGREES(asin(PIN(dot_product3d(aim, up), -1.0f, 1.0f))),
+						(double)RADIANS_TO_DEGREES(atan2(dot_product3d(look, &left), dot_product3d(look, forward))),
+						(double)RADIANS_TO_DEGREES(asin(PIN(dot_product3d(look, up), -1.0f, 1.0f))));
+				}
 				platform_log("vstat %lx functions out %.2f %.2f %.2f %.2f", (unsigned long)iterator.index,
 					(double)object->object.outgoing_function_values[0], (double)object->object.outgoing_function_values[1],
 					(double)object->object.outgoing_function_values[2], (double)object->object.outgoing_function_values[3]);

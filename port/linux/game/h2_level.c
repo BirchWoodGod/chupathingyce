@@ -628,6 +628,7 @@ struct build
 	collision model's and scenery's index among them, NONE: none) */
 	long instance_count;
 	struct instance { short definition; float matrix[13]; } *instances;
+	unsigned char *definition_dumped;   /* (HALO_H2_ALIGN_DUMP) */
 	long definition_count;
 	unsigned long definitions;
 	short *definition_scenery;
@@ -8050,6 +8051,35 @@ H2_ALIGN static void collision_translate(struct region *r, unsigned long field, 
 	free(visited);
 }
 
+/* the yaw, pitch and roll a scenario object's placement holds for forward,
+left and up: the inverse of the matrix this engine's
+vectors3d_from_euler_angles3d builds (matrix4x3_rotation_from_angles), the
+same as Halo 2's (0x141ce0, halo2-decomp src/unknown_141590.cpp; its
+vectors' row order forward, left, up). There forward's z is not the sine of
+pitch but up's -x is: reading forward as (cos yaw cos pitch, sin yaw cos
+pitch, sin pitch) turned every instance both yawed and tilted to another
+place than the structure drew it (Gemini's and Sweeper's by up to 250 world
+units at their far corners; the rocks of Zanzibar and Coagulation by 25) */
+H2_ALIGN static void angles_from_vectors(float const forward[3], float const left[3], float const up[3], float angles[3])
+{
+	/* (an arctangent, not an arcsine: a slab stood on end, pitch 90 degrees -
+	Zanzibar's wall tops -, in floats comes out of an arcsine 0.02 degrees
+	short, its yaw and roll then the noise of two near-zero numbers) */
+	float cosine_pitch = sqrtf(forward[0] * forward[0] + left[0] * left[0]);
+
+	angles[1] = atan2f(-up[0], cosine_pitch);
+	if (cosine_pitch > 0.001f)
+	{
+		angles[0] = atan2f(-left[0], forward[0]);
+		angles[2] = atan2f(-up[1], up[2]);
+	}
+	else
+	{
+		angles[0] = atan2f(forward[1], left[1]);
+		angles[2] = 0.0f;
+	}
+}
+
 /* a scenario object's collision model (r at root, 664 bytes) from Halo 2's
 (regions 0x1C, 0xC each; permutations at 4, 0x14; BSPs at 4, 0x44: node
 at 0, the BSP at 4): one node, region and permutation holding the first
@@ -11353,19 +11383,13 @@ H2_ALIGN static void objects_gather(struct build *build)
 					float cy = cosf(grown->rotation[0]), sy = sinf(grown->rotation[0]);
 					float cp = cosf(grown->rotation[1]), sp = sinf(grown->rotation[1]);
 					float cr = cosf(grown->rotation[2]), sr = sinf(grown->rotation[2]);
-					float f[3], l0[3], u0[3], l[3], u[3];
+					float f[3], l[3], u[3];
 					int a;
 
-					f[0] = cy * cp; f[1] = sy * cp; f[2] = sp;
-					l0[0] = -sy; l0[1] = cy; l0[2] = 0.0f;
-					u0[0] = f[1] * l0[2] - f[2] * l0[1];
-					u0[1] = f[2] * l0[0] - f[0] * l0[2];
-					u0[2] = f[0] * l0[1] - f[1] * l0[0];
-					for (a = 0; a < 3; a++)
-						l[a] = cr * l0[a] + sr * u0[a];
-					u[0] = f[1] * l[2] - f[2] * l[1];
-					u[1] = f[2] * l[0] - f[0] * l[2];
-					u[2] = f[0] * l[1] - f[1] * l[0];
+					/* (as matrix4x3_rotation_from_angles, and Halo 2's 0x141ce0) */
+					f[0] = cy * cp; f[1] = sy * cr - cy * sp * sr; f[2] = cy * sp * cr + sy * sr;
+					l[0] = -sy * cp; l[1] = sy * sp * sr + cy * cr; l[2] = cy * sr - sy * sp * cr;
+					u[0] = -sp; u[1] = -cp * sr; u[2] = cp * cr;
 					for (a = 0; a < 3; a++)
 						grown->position[a] += c[0] * f[a] + c[1] * l[a] + c[2] * u[a];
 				}
@@ -12582,7 +12606,35 @@ H2_ALIGN static boolean level_gather(struct build *build)
 			instance_out->definition = definition;
 			memcpy(instance_out->matrix, matrix, sizeof(matrix));
 		}
+		/* (HALO_H2_ALIGN_DUMP: each instance's matrix and its
+		definition's drawn vertices, tools/h2/collision_align.py's) */
+		if (getenv("HALO_H2_ALIGN_DUMP"))
+		{
+			FILE *dump = fopen(H2_LEVEL_FOLDER "\\align.txt", "a");
+
+			if (dump)
+			{
+				long v;
+
+				fprintf(dump, "I %ld %d", i, (int)definition);
+				for (k = 0; k < 13; k++)
+					fprintf(dump, " %.6f", matrix[k]);
+				fprintf(dump, "\n");
+				if (!build->definition_dumped)
+					build->definition_dumped = calloc(definition_count + 1, 1);
+				if (build->definition_dumped && !build->definition_dumped[definition])
+				{
+					build->definition_dumped[definition] = 1;
+					fprintf(dump, "D %d %ld\n", (int)definition, s->vertex_count);
+					for (v = 0; v < s->vertex_count; v++)
+						fprintf(dump, "%.5f %.5f %.5f\n", s->positions[3 * v], s->positions[3 * v + 1], s->positions[3 * v + 2]);
+				}
+				fclose(dump);
+			}
+		}
 	}
+	free(build->definition_dumped);
+	build->definition_dumped = NULL;
 	for (i = 0; i < definition_count && definition_sections; i++)
 		section_free(&definition_sections[i]);
 	free(definition_sections);
@@ -17037,7 +17089,7 @@ H2_ALIGN static boolean h2_level_build_made(
 				struct instance const *instance = &build->instances[i];
 				float const *f = instance->matrix, *l = instance->matrix + 3;
 				unsigned char *o;
-				float yaw, pitch, roll, left0[3], up0[3];
+				float angles[3];
 				short n, machine;
 
 				if (instance->definition < 0 || instance->definition >= build->definition_count ||
@@ -17055,16 +17107,10 @@ H2_ALIGN static boolean h2_level_build_made(
 				writef(o + 12, instance->matrix[10]);
 				writef(o + 16, instance->matrix[11]);
 				/* its forward, left, up as yaw, pitch, roll */
-				yaw = atan2f(f[1], f[0]);
-				pitch = asinf(f[2] > 1.0f ? 1.0f : f[2] < -1.0f ? -1.0f : f[2]);
-				left0[0] = -sinf(yaw); left0[1] = cosf(yaw); left0[2] = 0.0f;
-				up0[0] = f[1] * left0[2] - f[2] * left0[1];
-				up0[1] = f[2] * left0[0] - f[0] * left0[2];
-				up0[2] = f[0] * left0[1] - f[1] * left0[0];
-				roll = atan2f(l[0] * up0[0] + l[1] * up0[1] + l[2] * up0[2], l[0] * left0[0] + l[1] * left0[1] + l[2] * left0[2]);
-				writef(o + 0x14, yaw);
-				writef(o + 0x18, pitch);
-				writef(o + 0x1C, roll);
+				angles_from_vectors(f, l, instance->matrix + 6, angles);
+				writef(o + 0x14, angles[0]);
+				writef(o + 0x18, angles[1]);
+				writef(o + 0x1C, angles[2]);
 				if (machine)
 				{
 					/* (a machine: no power or position group) */

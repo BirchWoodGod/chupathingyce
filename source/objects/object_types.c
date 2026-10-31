@@ -1357,6 +1357,19 @@ void object_types_place_objects(
 								transformed_bounding_offset = scenario_object->position;
 								transformed_bounding_offset.z += object_definition->object.bounding_radius;
 							}
+							/* port: Halo 2's instance collision is part of its structure,
+							it has no rule that an instance's origin be in the open: a
+							carrier is placed wherever it is (a plank laid into a wall,
+							a beam across a ceiling, 104 of the 25 maps' instances were
+							left out, with no collision at all: objects.c,
+							object_carrier_location finds it a cluster) */
+							if (h2_rules_level() &&
+								object_definition->object.model.index==NONE &&
+								object_definition->object.collision_model.index!=NONE)
+							{
+								scenario_object->on_bsp_flags |= FLAG(global_structure_bsp_index);
+							}
+							else
 #endif
 							if (scenario_leaf_index_from_point(&scenario_object->position)==NONE &&
 								scenario_leaf_index_from_point(&transformed_bounding_offset)==NONE)

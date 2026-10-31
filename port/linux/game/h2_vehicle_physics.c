@@ -2007,10 +2007,11 @@ boolean h2_vehicle_physics_rider_ejected(
 	return s->upside_down_ticks > 0 && s->upside_down_ticks > delay;
 }
 
-/* (units.c, each unit's update) a vehicle whose seat yaws only so far
-(Halo 2's seat yaw minimum and maximum: the plasma cannon's -60..60
-degrees) aims no further round from its forward: its desired and actual
-aiming turned back within them, their pitch kept */
+/* (units.c, each unit's update) a vehicle whose aim turns only so far aims no
+further from its forward, whoever sits in it, a player or an actor: its
+desired and actual aiming turned back within its yaw and pitch limits, as
+Halo 2's unit clamps its aim to its aim screen (0xcba50, 0xc7840,
+halo2-decomp src/unit_object_type.cpp); the looking vector stays free */
 void h2_vehicle_seat_aim_limits(
 	long unit_index)
 {
@@ -2031,20 +2032,69 @@ void h2_vehicle_seat_aim_limits(
 	{
 		real_vector3d *a = vectors[k];
 		real x = h2vp_dot(a, &vehicle->object.forward), y = h2vp_dot(a, &left), z = h2vp_dot(a, &vehicle->object.up);
-		real flat = (real)sqrt(x * x + y * y), yaw;
+		real length = (real)sqrt(x * x + y * y + z * z), yaw, pitch;
 
-		if (flat < 0.0001f)
+		if (length < 0.0001f)
 			continue;
 		yaw = (real)atan2(y, x);
-		if (yaw >= d->yaw_limits[0] && yaw <= d->yaw_limits[1])
+		pitch = (real)atan2(z, (real)sqrt(x * x + y * y));
+		if (yaw >= d->yaw_limits[0] && yaw <= d->yaw_limits[1] && pitch >= d->pitch_limits[0] && pitch <= d->pitch_limits[1])
 			continue;
 		yaw = PIN(yaw, d->yaw_limits[0], d->yaw_limits[1]);
-		x = flat * (real)cos(yaw);
-		y = flat * (real)sin(yaw);
+		pitch = PIN(pitch, d->pitch_limits[0], d->pitch_limits[1]);
+		x = length * (real)cos(yaw) * (real)cos(pitch);
+		y = length * (real)sin(yaw) * (real)cos(pitch);
+		z = length * (real)sin(pitch);
 		a->i = vehicle->object.forward.i * x + left.i * y + vehicle->object.up.i * z;
 		a->j = vehicle->object.forward.j * x + left.j * y + vehicle->object.up.j * z;
 		a->k = vehicle->object.forward.k * x + left.k * y + vehicle->object.up.k * z;
 	}
+}
+
+/* (player_control.c, as a player's view turns) the rider of a vehicle whose aim
+turns only so far looks no further: Halo 2's turret stops his view at its
+limits, the tag test on the anti-personnel turret stops it at 90 degrees either
+side and at 50 up and down, the mouse moving on. */
+void h2_vehicle_seat_view_limits(
+	long unit_index,
+	real_euler_angles2d *angles)
+{
+	struct unit_datum *unit = (struct unit_datum *)object_try_and_get(unit_index);
+	struct vehicle_datum *vehicle;
+	struct h2vp_definition const *d;
+	real_vector3d left, view;
+	real x, y, z, yaw, pitch, cosine;
+
+	if (!unit || unit->object.parent_object_index == NONE ||
+		(vehicle = (struct vehicle_datum *)object_try_and_get(unit->object.parent_object_index)) == NULL ||
+		vehicle->object.type != _object_type_vehicle || (d = h2vp_definition_of(vehicle->definition_index)) == NULL || !d->has_yaw_limits)
+	{
+		return;
+	}
+	h2vp_cross(&vehicle->object.up, &vehicle->object.forward, &left);
+	cosine = (real)cos(angles->pitch);
+	view.i = (real)cos(angles->yaw) * cosine;
+	view.j = (real)sin(angles->yaw) * cosine;
+	view.k = (real)sin(angles->pitch);
+	x = h2vp_dot(&view, &vehicle->object.forward);
+	y = h2vp_dot(&view, &left);
+	z = h2vp_dot(&view, &vehicle->object.up);
+	yaw = (real)atan2(y, x);
+	pitch = (real)atan2(z, (real)sqrt(x * x + y * y));
+	if (yaw >= d->yaw_limits[0] && yaw <= d->yaw_limits[1] && pitch >= d->pitch_limits[0] && pitch <= d->pitch_limits[1])
+		return;
+	yaw = PIN(yaw, d->yaw_limits[0], d->yaw_limits[1]);
+	pitch = PIN(pitch, d->pitch_limits[0], d->pitch_limits[1]);
+	x = (real)cos(yaw) * (real)cos(pitch);
+	y = (real)sin(yaw) * (real)cos(pitch);
+	z = (real)sin(pitch);
+	view.i = vehicle->object.forward.i * x + left.i * y + vehicle->object.up.i * z;
+	view.j = vehicle->object.forward.j * x + left.j * y + vehicle->object.up.j * z;
+	view.k = vehicle->object.forward.k * x + left.k * y + vehicle->object.up.k * z;
+	angles->yaw = (real)atan2(view.j, view.i);
+	if (angles->yaw < 0.0f)
+		angles->yaw += 6.2831855f;
+	angles->pitch = (real)asin(PIN(view.k, -1.0f, 1.0f));
 }
 
 /* (h2_vehicle_wrecks.c, as a vehicle dies, on the machine that runs the
