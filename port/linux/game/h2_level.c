@@ -6858,7 +6858,8 @@ H2_ALIGN static boolean collision_surface_breaks(struct build *build, long surfa
 		tag = h2_cache_reference(cache, materials + H2_COLLISION_MATERIAL_SIZE * (unsigned long)i);
 	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !h2_cache_string(cache, h2_cache_read32(cache, t.address + 8), name, sizeof(name)))
 		return TRUE;
-	return strstr(name, "unbreakable") == NULL;
+	/* (HALO_H2_BREAK_ALL: a test of the shatter on the maps' keyed panes) */
+	return strstr(name, "unbreakable") == NULL || getenv("HALO_H2_BREAK_ALL") != NULL;
 }
 
 /* the BSP's breakable panes (its breakable surface key table, 0x20C, 0x20
