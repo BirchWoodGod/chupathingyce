@@ -25,6 +25,7 @@ PC only for now (h3_spartan_offered): the read inflates shared.map's page of
 #define __H3_SPARTAN_H
 
 #include "cseries.h"
+#include "h2_animation.h"
 
 struct h3_cache_read_control;
 
@@ -41,6 +42,8 @@ enum
 	/* an armoury's (below) slots: an object's regions */
 	H3_SPARTAN_MAXIMUM_SLOTS = 8,
 	H3_SPARTAN_NAME_SIZE = 64,
+	/* this engine's model node's bytes (a skeleton's nodes) */
+	H3_SPARTAN_MODEL_NODE_SIZE = 0x9C,
 	H3_SPARTAN_WHY_SIZE = 160,
 
 	/* this engine's bitmap formats of the maps made here: A8R8G8B8, swizzled,
@@ -147,6 +150,16 @@ struct h3_spartan
 	/* the slots and each one's choices: one and one but for an armoury */
 	short slot_count;
 	short slot_choices[H3_SPARTAN_MAXIMUM_SLOTS];
+	/* its own idle (combat:rifle:idle) on the skeleton it was given, a frame's
+	nodes after another's (NULL: no idle was read), this engine's rotations; which
+	nodes it moves */
+	short idle_frames;
+	struct h2_animation_pose *idle_poses;
+	boolean idle_node_set[H3_SPARTAN_MAXIMUM_NODES];
+	/* the preview's weapon's hand: NONE none */
+	short hand_node;
+	float hand_translation[3];
+	float hand_rotation[4];
 };
 
 /* the armour a model offers (h3_spartan_catalog): each region's permutations
@@ -200,6 +213,17 @@ boolean h3_spartan_maps_directory(
 boolean h3_model_catalog_read(
 	short model,
 	struct h3_model_catalog *catalog);
+
+/* (a look with own=1: Halo 3's Elite in the menus' preview, whose bones are no
+other model's) the model's own skeleton, its nodes made as a model tag holds them;
+FALSE if it cannot be read */
+boolean h3_spartan_own_skeleton(
+	char const *look,
+	struct h3_spartan_skeleton *skeleton);
+
+/* (its nodes: this file's allocator) */
+void h3_spartan_nodes_free(
+	unsigned char *nodes);
 
 /* the Spartan read and rebound to skeleton; look: the model (no "model=": the
 Spartan; "model=elite") and the permutations wanted,

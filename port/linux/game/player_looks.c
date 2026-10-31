@@ -589,8 +589,7 @@ static void recipe_make(char *recipe, long size, char const *pack, char const *l
 		"keep characters\\cyborg\\cyborg|stand rifle ready\n"
 		"keep characters\\cyborg\\cyborg|stand look\n", pack, look ? "h3spartan " : "", look ? look : "", look ? "\n" : "",
 		look ? SCENE_PACK_H3_SPARTAN_BIPED : "characters\\cyborg_mp\\cyborg_mp",
-		/* (a statue holds nothing) */
-		look && strstr(look, "statue=") ? "" : "tag weap weapons\\assault rifle\\assault rifle\n");
+		"tag weap weapons\\assault rifle\\assault rifle\n");
 }
 
 /* an armoury's text, as a recipe has it: "" for a look of no Halo 3 model */
@@ -740,9 +739,10 @@ static boolean look_pack_of(struct player_look const *look, boolean halo2_level,
 		return FALSE;
 	if (preview)
 	{
-		/* (the menus' Elite: a statue, the cyborg's bones not being its own) */
+		/* (the menus' Elite: on its own bones, the cyborg's not being them, to play
+		its own idle) */
 		if (look->model == PLAYER_LOOK_MODEL_H3_ELITE)
-			snprintf(text + strlen(text), sizeof(text) - strlen(text), ",statue=1");
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), ",own=1");
 	}
 	else if (halo2_level)
 	{
@@ -766,6 +766,7 @@ static boolean look_pack_register(struct look_pack const *pack)
 	scene_pack_h3_spartan_read = h3_spartan_read;
 	scene_pack_h3_spartan_free = h3_spartan_free;
 	scene_pack_h3_skeleton_of_look = skeleton_of_look;
+	scene_pack_h3_skeleton_free = h3_spartan_nodes_free;
 	scene_packs_build_gate = look_build_gate;
 	if (pack->level)
 		h2_recipe_make(recipe, sizeof(recipe), pack->name, pack->level, pack->elite);
@@ -888,6 +889,8 @@ static boolean skeleton_of_look(char const *look, struct h3_spartan_skeleton *sk
 	char const *at = strstr(look, "bones=");
 	short index;
 
+	if (strstr(look, "own="))
+		return h3_spartan_own_skeleton(look, skeleton);
 	if (!at)
 		return FALSE;
 	for (index = 0; index < (short)NUMBEROF(level_skeletons); index++)

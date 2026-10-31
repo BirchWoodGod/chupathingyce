@@ -174,6 +174,7 @@ menu_scene_objects_flag_wind) */
 #define MENU_SCENE_FLAG_BREEZE 2.5f
 /* (a model chosen rests this long before its pack is wanted) */
 #define MENU_SCENE_MODEL_REST_US 120000ull
+#define MENU_SCENE_H2_ELITE_SCALE 1.5f
 /* (a scene whose packs are loaded waits for their textures, on the cache
 file thread, at most this long before it is shown: none of them drawn as
 a stand-in, no frame waiting for one) */
@@ -1147,6 +1148,9 @@ static boolean object_make(struct menu_scene_object *object, short slot)
 		0.62 up, further away, its head in the picture too) */
 		object->scale = slot == MENU_SCENE_PREVIEW && definition->biped.standing_camera_height > 0.62f &&
 			definition->biped.standing_camera_height < 3.f ? definition->biped.standing_camera_height / 0.62f : 1.f;
+		/* (Halo 2's Elite, wider than its height says: all of it in the picture) */
+		if (slot == MENU_SCENE_PREVIEW && !strcmp(object->pack, "h2_elite_look"))
+			object->scale *= MENU_SCENE_H2_ELITE_SCALE;
 	}
 	object_placement_data_new(&placement, definition_index, NONE);
 	SET_FLAG(placement.flags, _new_object_never_automatically_delete_bit, TRUE);
