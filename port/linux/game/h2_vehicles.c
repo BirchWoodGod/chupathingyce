@@ -4066,6 +4066,11 @@ H2_ALIGN static void h2_vehicles_write(struct build *build, struct region *r, un
 		/* (what locks on it: h2_projectiles.c) */
 		if (v->lock.tag)
 			memcpy(region_at(r, root + offsetof(struct unit_definition, object.unused2) + 4 * H2_OBJECT_PORT_WORD), &v->lock, sizeof(v->lock));
+		/* (the stand-in's own hover dust, a Halo CE effect made at the ground
+		under each thruster (vehicles.c, create_ghost_effect): a grey haze round
+		every driven Ghost, none in MCC's frames. Halo 2's glow under it is
+		its own attachment, antigravity_particles1 by driver_seat_power) */
+		region_reference(r, root + 0x3E0, 'effe', 0xFFFFFFFFUL);
 		/* the Ghost's glow panels (its plasma vent shader) follow its boost: Halo 2
 		lights them only while it boosts. The vehicle's third function input (C) is
 		the boost power (vehicles.c: mode 13, the one the enum leaves free), a third function

@@ -4011,10 +4011,9 @@ H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const 
 
 /* whether a shader lit by self_illum_color has no light: Halo 2's
 two_add_env_illum adds its map times that colour, and a colour read from a
-function no vehicle has stays at its first value, black - the Warthog's lights
-("tailights", drawn always a white block on every Warthog's tail lamps, plain
-red lenses in MCC's frames), the Wraith's mortar charge between shots (its
-weapon's illumination, which this engine's turret has not) */
+function no vehicle has stays at its first value, black - the Wraith's mortar
+charge between shots (its weapon's illumination, which this engine's turret
+has not) */
 H2_ALIGN static boolean shader_vehicle_unlit(struct build *build, struct h2_cache_tag const *t, long tag, char const *template_name)
 {
 	struct h2_cache *cache = build->cache;
@@ -4875,9 +4874,15 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				snprintf(path, sizeof(path), "h2\\bitmaps\\%s glass", tag_short_name(h2_cache_tag_name(build->cache, tag)));
 				s->bitmap = bitmap_made(build, path, 4, 4, 9, 0, 0, pixels, 4 * 4 * 2);
 				s->blend = 0;
-				/* (a lit one - the headlights' and tail lights' glass,
-				two_add_env_illum: its colour added, a glow) */
-				if (strstr(template_name, "_add"))
+				/* (a lit one's: two_add_env_illum adds its self_illum_map
+				times self_illum_color, and a shader whose first map is its
+				cube has no such map - the Warthog's lamp lenses, plain under
+				this pass in MCC's frames; its first constant, specular white,
+				added was a white block on every lamp. Not drawn: its faint
+				reflection (env_brightness) left out) */
+				if (strstr(template_name, "\\transparent\\two_add_env_illum"))
+					s->bitmap = NONE;
+				else if (strstr(template_name, "_add"))
 					s->blend = 3;
 				if (getenv("HALO_H2_DEBUG"))
 					platform_log("h2 level: %s: glass tint %06lx, bitmap %ld", h2_cache_tag_name(build->cache, tag), colour, (long)s->bitmap);
