@@ -45,6 +45,19 @@ long physical_memory_tag_cache_size(void);
 Vita, Android and the servers; the desktop's PC quality tier 6144 (96 MB),
 room for Halo 2 levels' full-size textures (h2_texture_sidecar.h). Nothing
 of the cache is in a save or on the network */
+/* port: the sound cache's bytes, pages of 4 KB. Halo 2 holds its sounds as
+small chunks (3 MB of 16 KB pages, unknown_218850.cpp), this engine a
+permutation as one block, and a Halo 2 level's looping ambience runs 80 to
+95 pages each. The owner's Zanzibar dump (stabbed.txt, Oct 31): 15 blocks
+locked, 482 of 1024 pages, the largest unlocked run 76, an 88-page ocean loop
+refused ("SOUND CACHE BLOWN"). The desktop has the memory: 8 MB; the Xbox's 4
+on the Vita, Android and the servers */
+#if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_ANDROID) && !defined(HALO_DEDICATED_SERVER) && \
+	!defined(HALO_GXM_NULL)
+#define SOUND_CACHE_BYTES 0x800000
+#else
+#define SOUND_CACHE_BYTES 0x400000
+#endif
 #if defined(HALO_LINUX) && !defined(HALO_VITA) && !defined(HALO_ANDROID) && !defined(HALO_DEDICATED_SERVER) && \
 	!defined(HALO_GXM_NULL)
 #define TEXTURE_CACHE_PAGES 0x1800
