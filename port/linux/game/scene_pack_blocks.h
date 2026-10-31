@@ -47,7 +47,7 @@ enum
 #define SCENE_PACK_H3_SPARTAN_PATH_PREFIX "h3\\characters\\spartan\\"
 /* (in the hash of a recipe with h3spartan: the maker changed is a pack made
 again) */
-#define SCENE_PACK_H3_SPARTAN_VERSION 9
+#define SCENE_PACK_H3_SPARTAN_VERSION 10
 
 /* ---------- structures */
 

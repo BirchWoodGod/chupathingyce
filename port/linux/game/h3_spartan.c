@@ -74,13 +74,13 @@ enum
 	MAXIMUM_REQUESTS = 2 * MAXIMUM_MESHES + 2 * H3_SPARTAN_MAXIMUM_BITMAPS,
 
 	/* a multipurpose map's and a bump map's side, and the largest base map kept */
-	MULTIPURPOSE_SIDE = 1024,
+	MULTIPURPOSE_SIDE = 512,
 	BUMP_SIDE = 1024,
 	MAXIMUM_BASE_SIDE = 1024,
 
 	/* the colour masks' growth: texels, a mask counted as none under this, a base
 	map counted as bright above this */
-	MASK_GROWTH = 4,
+	MASK_GROWTH = 2,
 	MASK_EMPTY = 24,
 	BRIGHT_BASE = 120,
 
