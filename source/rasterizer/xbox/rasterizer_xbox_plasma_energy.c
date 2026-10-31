@@ -32,6 +32,10 @@ symbols in this file:
 #include "rasterizer/xbox/rasterizer_xbox_plasma_energy.h"
 #include "shaders/shader_definitions.h"
 #include <stddef.h>
+#ifdef HALO_LINUX
+#include "math/periodic_functions.h"
+#include <stdlib.h>
+#endif
 
 /* The January translation unit retains the XDK's out-of-line D3D wrappers.
  * Keep the stock D3DINLINE definition: the real calls below make VC7 emit
@@ -168,6 +172,86 @@ extern struct rasterizer_debug_options_plasma rasterizer_debug_options;
 extern struct rasterizer_frame_begin_parameters global_frame_parameters;
 extern struct pixel_shader_definition pixel_shader;
 
+#ifdef HALO_LINUX
+/* (port) Halo 2's plasma_shield pass (port/linux/game/h2_plasma_shield.h:
+the level builder writes it in a plasma shader's padding, 'H2PS' at 0x40)
+run over the CE noise volumes as the H2EK pass's combiner text has it
+(shader_passes\plasma\plasma_shield, plasma_shield_change_color), the
+colour in D1 and the noise in the maps' blue, as the CE plasma vertex
+program and the kit's noise volumes have them (the CE combiner below reads
+D1 and tex.b):
+  R0a = T0a - HALF_BIAS(T1a); R0 = T1a - HALF_BIAS(T0a)
+  R0a = 4 (R0a^2 mux R0b^2)                 basic plasma (1 where the noises meet)
+  R1a = 0 mux EXPAND(R0a)^2                 sharpened (the cores)
+  R0 = (R0a color_wide + R1a color_sharp) D0; R1 = R1a^2 center_line
+  SRCCOLOR = R1 D0 + R0, SRCALPHA = 1, added
+(a mux takes its first term where R0's alpha is under a half). D0 is the
+vertex program's: color facing the camera to glancing_color at the rim.
+tex0, tex1 the noise volumes at the vertex program's coordinates (scale and
+translation); h2u[1..3] color_wide, color_sharp, center_line (the
+change-colour pass: the object's primary colour twice, white), h2u[4] a
+debug view, a brightness, which channel the noise is in (1 blue, 0 alpha:
+HALO_H2_PLASMA_SHIELD_ALPHA) */
+extern void (*halo_custom_fragment_program)(const char *source, const float *uniforms, int vec4_count);
+
+static char const h2_plasma_shield_fragment_source[] =
+	"#version 450 core\n"
+	"in vec4 xD0;\n"
+	"in vec4 xD1;\n"
+	"in vec4 xT0;\n"
+	"in vec4 xT1;\n"
+	"in vec4 xT2;\n"
+	"in vec4 xT3;\n"
+	"in float xFog;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"uniform sampler3D tex0;\n"
+	"uniform sampler3D tex1;\n"
+	"uniform vec4 h2u[5];\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 s0 = texture(tex0, xT0.xyz);\n"
+	"	vec4 s1 = texture(tex1, xT1.xyz);\n"
+	"	float n0 = h2u[4].z > 0.5 ? s0.b : s0.a;\n"
+	"	float n1 = h2u[4].z > 0.5 ? s1.b : s1.a;\n"
+	"	float r0a = clamp(n0 - (n1 - 0.5), 0.0, 1.0);\n"
+	"	float r0b = clamp(n1 - (n0 - 0.5), 0.0, 1.0);\n"
+	"	float basic = clamp(4.0 * (r0a < 0.5 ? r0a * r0a : r0b * r0b), 0.0, 1.0);\n"
+	"	float e = 2.0 * basic - 1.0;\n"
+	"	float sharp = basic < 0.5 ? 0.0 : e * e;\n"
+	"	vec3 d0 = clamp(xD1.rgb, 0.0, 1.0);\n"
+	"	vec3 r0 = clamp(basic * h2u[1].rgb + sharp * h2u[2].rgb, 0.0, 1.0);\n"
+	"	vec3 r1 = clamp(sharp * sharp * h2u[3].rgb, 0.0, 1.0);\n"
+	"	vec3 c = clamp((r0 + r1) * d0 * h2u[4].y, 0.0, 1.0);\n"
+	"	if (h2u[4].x > 4.5) { fragment_color = vec4(clamp(xD0.rgb, 0.0, 1.0), 1.0); return; }\n"
+	"	if (h2u[4].x > 3.5) { fragment_color = vec4(d0, 1.0); return; }\n"
+	"	if (h2u[4].x > 2.5) { fragment_color = vec4(vec3(sharp), 1.0); return; }\n"
+	"	if (h2u[4].x > 1.5) { fragment_color = vec4(vec3(basic), 1.0); return; }\n"
+	"	if (h2u[4].x > 0.5) { fragment_color = vec4(s0.rgb, s0.a); return; }\n"
+	"	fragment_color = vec4(c, 1.0);\n"
+	"}\n";
+
+/* a pass colour (ARGB at the input's 0 and 1, by the input or not) at the
+input's value v */
+static void h2_plasma_shield_colour(byte const *tag, int which, real v, float out[3])
+{
+	unsigned long low, high;
+	int c;
+
+	csmemcpy(&low, tag + 0x84 + 4 * which, sizeof(low));
+	csmemcpy(&high, tag + 0x98 + 4 * which, sizeof(high));
+	if (!tag[0x46 + which])
+		low = high;
+	else if (tag[0x58 + which] > 0 && tag[0x58 + which] < NUMBER_OF_TRANSITION_FUNCTIONS)
+		v = transition_function_evaluate((short)tag[0x58 + which], v);
+	for (c = 0; c < 3; c++)
+	{
+		float a = (float)((low >> (16 - 8 * c)) & 255) / 255.0f, b = (float)((high >> (16 - 8 * c)) & 255) / 255.0f;
+
+		out[c] = a + (b - a) * v;
+	}
+}
+#endif
+
 /* ---------- public code */
 
 /* January uses three-axis texture wrapping and additive plasma blending.
@@ -187,6 +271,9 @@ void rasterizer_plasma_energy_draw(
 	real vertex_constants[6][4];
 	real color_constants[3][4];
 	short source;
+#ifdef HALO_LINUX
+	boolean h2_plasma_shield_program_set = FALSE;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_plasma_energy.c",
@@ -312,6 +399,89 @@ void rasterizer_plasma_energy_draw(
 		color_constants[2][2] = plasma->parallel_color.blue * tint->blue;
 		color_constants[2][3] = intensity * plasma->parallel_alpha;
 
+#ifdef HALO_LINUX
+		/* (port) Halo 2's plasma_shield pass: D0 its color (facing) to
+		glancing_color, each at the shield_hit input's value (the CE
+		intensity source's function, raw; 1 where there is none: the
+		powerups), the noise translations by the input where Halo 2's are,
+		the pass's program over the noises */
+		{
+			byte const *tag = (byte const *)plasma - 0x28;
+			unsigned long magic;
+
+			csmemcpy(&magic, tag + 0x40, sizeof(magic));
+			if (magic == 0x48325053UL && halo_custom_fragment_program && !getenv("HALO_H2_PLASMA_SHIELD_OFF"))
+			{
+				float uniforms[4][4];
+				float color[3], glancing[3];
+				real v = 1.0f;
+				int mode = tag[0x44], n, c;
+
+				source = plasma->intensity_exponent_source;
+				if (runtime && runtime->exponents && source >= 1 && source <= 4)
+					v = runtime->exponents[source - 1];
+				v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+				csmemset(uniforms, 0, sizeof(uniforms));
+				h2_plasma_shield_colour(tag, 0, v, &uniforms[0][0]);
+				h2_plasma_shield_colour(tag, 1, v, &uniforms[1][0]);
+				h2_plasma_shield_colour(tag, 2, v, &uniforms[2][0]);
+				h2_plasma_shield_colour(tag, 3, v, color);
+				h2_plasma_shield_colour(tag, 4, v, glancing);
+				if (mode == 1)
+				{
+					/* (change_color: the object's primary colour - the CE
+					colour source's tint - for wide and sharp, white centre) */
+					for (c = 0; c < 3; c++)
+					{
+						uniforms[0][c] = uniforms[1][c] = ((real const *)tint)[c];
+						uniforms[2][c] = 1.0f;
+					}
+				}
+				/* (the CE plasma vertex program: D1 = c[-83] + (N.V) c[-82] -
+				the glancing colour at the rim, the facing colour straight on) */
+				for (c = 0; c < 3; c++)
+				{
+					color_constants[1][c] = glancing[c];
+					color_constants[2][c] = color[c] - glancing[c];
+				}
+				color_constants[1][3] = 1.0f;
+				color_constants[2][3] = 0.0f;
+				for (n = 0; n < 2; n++)
+				{
+					for (c = 0; c < 3; c++)
+					{
+						if (tag[0x4B + 3 * n + c])
+						{
+							float high;
+
+							csmemcpy(&high, tag + 0xE4 + 4 * (3 * n + c), sizeof(high));
+							vertex_constants[3 * n + c][3] = v * high;
+						}
+					}
+				}
+				uniforms[3][0] = getenv("HALO_H2_PLASMA_SHIELD_DEBUG") ? (float)atoi(getenv("HALO_H2_PLASMA_SHIELD_DEBUG")) : 0.0f;
+				uniforms[3][1] = 1.0f;
+				uniforms[3][2] = getenv("HALO_H2_PLASMA_SHIELD_ALPHA") ? 0.0f : 1.0f;
+				if (getenv("HALO_H2_PLASMA_SHIELD_LOG"))
+				{
+					static long logged = 0;
+
+					if ((logged++ % 20) == 0)
+					{
+						extern void platform_log(const char *format, ...);
+
+						platform_log("h2 plasma shield: mode %d source %d v %.3f (runtime %p exponents %p) wide %.2f %.2f %.2f sharp %.2f %.2f %.2f centre %.2f %.2f %.2f "
+							"color %.2f %.2f %.2f glancing %.2f %.2f %.2f offset %.3f", mode, (int)source, v, (void const *)runtime,
+							runtime ? (void const *)runtime->exponents : NULL, uniforms[0][0], uniforms[0][1], uniforms[0][2], uniforms[1][0], uniforms[1][1],
+							uniforms[1][2], uniforms[2][0], uniforms[2][1], uniforms[2][2], color[0], color[1], color[2], glancing[0], glancing[1], glancing[2], offset);
+					}
+				}
+				halo_custom_fragment_program(h2_plasma_shield_fragment_source, &uniforms[0][0], 4);
+				h2_plasma_shield_program_set = TRUE;
+			}
+		}
+#endif
+
 		IDirect3DDevice8_SetVertexShaderConstant(global_d3d_device, -81, vertex_constants, 6);
 		IDirect3DDevice8_SetVertexShaderConstant(global_d3d_device, -84, color_constants, 3);
 
@@ -340,6 +510,13 @@ void rasterizer_plasma_energy_draw(
 		rasterizer_transparent_geometry_group_draw__internal(
 			(struct transparent_geometry_group const *)group,
 			FALSE);
+#ifdef HALO_LINUX
+		if (h2_plasma_shield_program_set)
+		{
+			halo_custom_fragment_program(NULL, NULL, 0);
+			h2_plasma_shield_program_set = FALSE;
+		}
+#endif
 	}
 	return;
 }

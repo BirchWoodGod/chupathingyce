@@ -61,6 +61,7 @@ lightmap scale below (HALO_H2_LIGHTMAP_SCALE, 4: lightmaps_begin).
 #include "cache/physical_memory_map.h"
 #include <zlib.h>
 #include "h2_materials.h"
+#include "h2_plasma_shield.h"
 #include "h2_shadows.h"
 #include "h2_campaign.h"
 
@@ -276,6 +277,10 @@ struct shader
 	g, b, a), its cube map cube_bitmap, its alpha blend map bitmap */
 	float shell_colors[2][4];
 	float noise_scale[2], noise_velocity[2][3];
+	/* ('spla') Halo 2's plasma_shield pass itself (h2_plasma_shield.h), for
+	the desktop's program */
+	boolean shield_pass_read;
+	struct h2_plasma_shield_pass shield_pass;
 	/* ('smet': a Halo 2 weapon's meter - h2_weapons.c h2w_meter_shader) its
 	on colour and the weapon's value it shows (weapon_export_function_mode:
 	heat, primary ammunition, charge) */

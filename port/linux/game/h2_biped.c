@@ -43,6 +43,7 @@ the owner's shared.map; Assembly's Halo 2 plugins as a guide):
 #include "h2_damage.h"
 #include "h2_emblem.h"
 #include "h2_materials.h"
+#include "h2_plasma_shield.h"
 #include "tag_relocate.h"
 
 #include "game/game_globals.h"
@@ -185,6 +186,10 @@ struct made_shader
 	kit's plasma, the cyborg's shield hit, its colour Halo 2's tint) */
 	boolean plasma;
 	float plasma_colour[3];
+	/* (Halo 2's plasma_shield pass itself, h2_plasma_shield.h: written in
+	the plasma shader's padding for the desktop's program) */
+	boolean shield_pass_read;
+	struct h2_plasma_shield_pass shield_pass;
 	/* (Halo 2's overshield - the model's damage info's overshield shader:
 	a plasma over the whole biped while its shields are overcharged, its
 	colour by the overshield's amount, drawn as the object's modifier shader
@@ -226,6 +231,7 @@ struct made_biped
 	char name[H2_BIPED_NAME_SIZE];
 	char h2_biped[128];
 	short overshield_shader;    /* (its overshield's shader, NONE) */
+	short shield_hit_shader;    /* (its shield's hit shader - Halo 2's shield damaged shader -, the object's modifier shader, NONE) */
 	long h2_biped_tag;
 	long h2_model_tag;
 	long h2_coll_tag;
@@ -1527,6 +1533,27 @@ H2_ALIGN static short shader_make(struct h2_biped_host const *host, struct made_
 			s->plasma = TRUE;
 			memcpy(s->plasma_colour, tint, sizeof(tint));
 			diffuse = NONE;
+			/* (the pass itself for the desktop: its colours and the functions
+			of the shield_hit input that drive them) */
+			s->shield_pass_read = h2_plasma_shield_read(cache, h2_shader, template_name, &s->shield_pass);
+			if (s->shield_pass_read && getenv("HALO_H2_DEBUG"))
+			{
+				struct h2_plasma_shield_pass const *p = &s->shield_pass;
+
+				platform_log("h2 bipeds: %s: plasma_shield pass %s: mode %d, wide %06lx..%06lx%s sharp %06lx..%06lx%s center %06lx..%06lx%s "
+					"color %06lx..%06lx%s glancing %06lx..%06lx%s, scales %.0f %.0f, noise 0 x %s%.2f y %s%.2f z %s%.2f, noise 1 x %s%.2f y %s%.2f z %s%.2f, "
+					"offset %s%.3f, input '%s'", biped->name, s->name, (int)p->mode,
+					p->colour_low[0], p->colour_high[0], p->colour_by_input[0] ? "*" : "", p->colour_low[1], p->colour_high[1], p->colour_by_input[1] ? "*" : "",
+					p->colour_low[2], p->colour_high[2], p->colour_by_input[2] ? "*" : "", p->colour_low[3], p->colour_high[3], p->colour_by_input[3] ? "*" : "",
+					p->colour_low[4], p->colour_high[4], p->colour_by_input[4] ? "*" : "", p->scale[0], p->scale[1],
+					p->translation_by_input[0][0] ? "*" : "T", p->translation_by_input[0][0] ? p->translation_high[0][0] : p->translation_period[0][0],
+					p->translation_by_input[0][1] ? "*" : "T", p->translation_by_input[0][1] ? p->translation_high[0][1] : p->translation_period[0][1],
+					p->translation_by_input[0][2] ? "*" : "T", p->translation_by_input[0][2] ? p->translation_high[0][2] : p->translation_period[0][2],
+					p->translation_by_input[1][0] ? "*" : "T", p->translation_by_input[1][0] ? p->translation_high[1][0] : p->translation_period[1][0],
+					p->translation_by_input[1][1] ? "*" : "T", p->translation_by_input[1][1] ? p->translation_high[1][1] : p->translation_period[1][1],
+					p->translation_by_input[1][2] ? "*" : "T", p->translation_by_input[1][2] ? p->translation_high[1][2] : p->translation_period[1][2],
+					p->offset_by_input ? "*" : "", p->offset_high, p->input_name);
+			}
 		}
 		if (diffuse != NONE)
 			s->base_bitmap = tinted_make(host, biped->name, s->name, diffuse, tint);
@@ -2449,6 +2476,23 @@ H2_ALIGN static void shaders_write(struct h2_biped_host const *host, struct made
 				writef(o + 0x74 + 4 * k, s->plasma_colour[k]);
 			}
 			write16(o + 0x80, 0);
+			/* (Halo 2's pass beside the CE fields - h2_plasma_shield.h: the
+			desktop's program; the CE noises' scales Halo 2's; the Chief's
+			change-colour pass reads the object's primary colour: CE's colour
+			source A) */
+			if (s->shield_pass_read && !s->overshield && !getenv("HALO_H2_PLASMA_SHIELD_OLD"))
+			{
+				int n;
+
+				h2_plasma_shield_write(o, &s->shield_pass, (short)read16(o + 0x2C));
+				for (n = 0; n < 2; n++)
+					writef(o + (n ? 0x118 : 0xD0), s->shield_pass.scale[n]);
+				if (s->shield_pass.mode == _h2_plasma_shield_mode_change_color)
+					write16(o + 0x80, 1);
+				if (getenv("HALO_H2_DEBUG"))
+					platform_log("h2 bipeds: %s: %s: plasma_shield pass written (kit intensity source %d, exponent %.2f; offset source %d amount %.3f)",
+						biped->name, s->name, (int)read16(o + 0x2C), readf(o + 0x30), (int)read16(o + 0x34), readf(o + 0x38));
+			}
 			if (s->overshield)
 			{
 				/* (Halo 2's overshield pass: noise coloured facing by its
@@ -3221,6 +3265,11 @@ H2_ALIGN static boolean biped_write(struct h2_biped_host const *host, struct mad
 		overshield_count++;
 	}
 	host->reference(c, root + offsetof(struct biped_definition, object.model), 'mode', host->tag_id(c, model->first_tag + _tag_model));
+	/* (its shield when hit: Halo 2's shield damaged shader as the modifier
+	shader, in place of the kit cyborg's shield hit) */
+	if (model->shield_hit_shader != NONE)
+		host->reference(c, root + offsetof(struct biped_definition, object.modifier_shader), 'spla',
+			host->tag_id(c, model->first_tag + _tag_shaders + model->shield_hit_shader));
 	host->reference(c, root + offsetof(struct biped_definition, object.animation_graph), 'antr',
 		host->tag_id(c, graph_tag));
 	if (collision_made)
@@ -3603,6 +3652,7 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 		snprintf(biped->h2_biped, sizeof(biped->h2_biped), "%s", biped_sources[b].biped);
 		biped->shares = NONE;
 		biped->overshield_shader = NONE;
+		biped->shield_hit_shader = NONE;
 		biped->h2_group = biped_sources[b].group;
 		if (getenv("HALO_H2_BIPEDS") && !strstr(getenv("HALO_H2_BIPEDS"), biped->name))
 			continue;
@@ -3721,6 +3771,58 @@ H2_ALIGN struct h2_bipeds *h2_bipeds_gather(
 				s->h2_diffuse = NONE;
 				snprintf(s->name, sizeof(s->name), "overshield");
 				biped->overshield_shader = (short)biped->shader_count++;
+			}
+			/* (its shield when hit: the damage info's shield damaged shader at
+			0x84 (third person; 0x7C the first person's) - Halo 2's
+			plasma_shield over the whole model while the shield_hit function
+			is up: this engine's object modifier shader (biped_write), a plasma
+			of the kit's shield hit on the Vita, Halo 2's pass on the desktop
+			(h2_plasma_shield.h); before, the kit cyborg's own shield hit -
+			yellow-white lines on every character) */
+			if (h2_cache_block(host->cache, hlmt.address + 0x60, 0xF8, &info_count, &info) && info_count > 0 &&
+				biped->shader_count < MAXIMUM_MATERIALS && !getenv("HALO_H2_PLASMA_SHIELD_OLD"))
+			{
+				long shield = h2_cache_reference(host->cache, info + 0x84);
+				struct h2_cache_tag st;
+				long template_tag;
+				char const *template_name;
+
+				if (shield != NONE && h2_cache_tag_get(host->cache, shield, &st) &&
+					(template_tag = h2_cache_reference(host->cache, st.address)) != NONE &&
+					(template_name = h2_cache_tag_name(host->cache, template_tag)) != NULL && strstr(template_name, "\\plasma_shield"))
+				{
+					struct made_shader *s = &biped->shaders[biped->shader_count];
+
+					memset(s, 0, sizeof(*s));
+					s->h2_shader = shield;
+					s->plasma = TRUE;
+					s->base_bitmap = s->multipurpose_bitmap = s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
+					s->h2_diffuse = NONE;
+					shader_tint(host->cache, shield, s->plasma_colour);
+					s->shield_pass_read = h2_plasma_shield_read(host->cache, shield, template_name, &s->shield_pass);
+					snprintf(s->name, sizeof(s->name), "shield hit");
+					biped->shield_hit_shader = (short)biped->shader_count++;
+					if (getenv("HALO_H2_DEBUG"))
+					{
+						struct h2_plasma_shield_pass const *p = &s->shield_pass;
+
+						platform_log("h2 bipeds: %s: shield hit %s (%s): pass %s, mode %d, wide %06lx..%06lx%s sharp %06lx..%06lx%s center %06lx..%06lx%s "
+							"color %06lx..%06lx%s glancing %06lx..%06lx%s, shapes %d %d %d %d %d, scales %.0f %.0f, noise 0 x %s%.2f y %s%.2f z %s%.2f, "
+							"noise 1 x %s%.2f y %s%.2f z %s%.2f, offset %s%.3f, input '%s'", biped->name, h2_cache_tag_name(host->cache, shield),
+							template_name, s->shield_pass_read ? "read" : "NOT read", (int)p->mode,
+							p->colour_low[0], p->colour_high[0], p->colour_by_input[0] ? "*" : "", p->colour_low[1], p->colour_high[1], p->colour_by_input[1] ? "*" : "",
+							p->colour_low[2], p->colour_high[2], p->colour_by_input[2] ? "*" : "", p->colour_low[3], p->colour_high[3], p->colour_by_input[3] ? "*" : "",
+							p->colour_low[4], p->colour_high[4], p->colour_by_input[4] ? "*" : "", p->colour_shape[0], p->colour_shape[1], p->colour_shape[2],
+							p->colour_shape[3], p->colour_shape[4], p->scale[0], p->scale[1],
+							p->translation_by_input[0][0] ? "*" : "T", p->translation_by_input[0][0] ? p->translation_high[0][0] : p->translation_period[0][0],
+							p->translation_by_input[0][1] ? "*" : "T", p->translation_by_input[0][1] ? p->translation_high[0][1] : p->translation_period[0][1],
+							p->translation_by_input[0][2] ? "*" : "T", p->translation_by_input[0][2] ? p->translation_high[0][2] : p->translation_period[0][2],
+							p->translation_by_input[1][0] ? "*" : "T", p->translation_by_input[1][0] ? p->translation_high[1][0] : p->translation_period[1][0],
+							p->translation_by_input[1][1] ? "*" : "T", p->translation_by_input[1][1] ? p->translation_high[1][1] : p->translation_period[1][1],
+							p->translation_by_input[1][2] ? "*" : "T", p->translation_by_input[1][2] ? p->translation_high[1][2] : p->translation_period[1][2],
+							p->offset_by_input ? "*" : "", p->offset_high, p->input_name);
+					}
+				}
 			}
 		}
 		if (getenv("HALO_H2_DEBUG"))

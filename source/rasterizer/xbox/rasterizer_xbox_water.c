@@ -115,7 +115,10 @@ enum
 	world's x y times 0.2 plus 0.5 (water_static's bump_map constants),
 	its level by the pixel's footprint's short axis (as an anisotropic
 	filter keeps a sea's ripples at a grazing view; the long axis alone
-	averaged the near water flat) */
+	averaged the near water flat), its normal flattened by the footprint's
+	anisotropy past that level (an anisotropic filter's taps along the long
+	axis average a zero-mean noise by 1 / sqrt(taps); one tap read the far
+	sea's ripples as sharp beige flecks of the reflection map's horizon) */
 	_shader_transparent_water_h2_bump_sheet_bit
 };
 
@@ -699,9 +702,12 @@ static char const h2_water_fragment_source[] =
 	"		vec2 ftc = tc + 0.5;\n"
 	"		vec2 px = ftc * float(textureSize(tex0, 0).x) / h2u[8].y;\n"
 	"		vec2 ddx = dFdx(px), ddy = dFdy(px);\n"
-	"		float lod = clamp(0.5 * log2(max(min(dot(ddx, ddx), dot(ddy, ddy)), 1.0)), 0.0, 3.0);\n"
+	"		float lodshort = 0.5 * log2(max(min(dot(ddx, ddx), dot(ddy, ddy)), 1.0));\n"
+	"		float lodlong = 0.5 * log2(max(max(dot(ddx, ddx), dot(ddy, ddy)), 1.0));\n"
+	"		float lod = clamp(lodshort, 0.0, 3.0);\n"
 	"		float edge = 0.5 * h2u[8].y / float(textureSize(tex0, 0).x);\n"
 	"		b = textureLod(tex0, (cell + clamp(fract(ftc), edge, 1.0 - edge)) / sheet, lod);\n"
+	"		b.rgb = mix(vec3(128.0 / 255.0), b.rgb, exp2(-0.5 * h2u[8].z * max(lodlong - lod, 0.0)));\n"
 	"	} else b = textureLod(tex0, tc, min(textureQueryLod(tex0, tc).x, 2.0));\n"
 	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
 	"	bn.xy *= h2u[9].x;\n"
@@ -781,9 +787,12 @@ static char const h2_water_fragment_source_cube[] =
 	"		vec2 ftc = tc + 0.5;\n"
 	"		vec2 px = ftc * float(textureSize(tex0, 0).x) / h2u[8].y;\n"
 	"		vec2 ddx = dFdx(px), ddy = dFdy(px);\n"
-	"		float lod = clamp(0.5 * log2(max(min(dot(ddx, ddx), dot(ddy, ddy)), 1.0)), 0.0, 3.0);\n"
+	"		float lodshort = 0.5 * log2(max(min(dot(ddx, ddx), dot(ddy, ddy)), 1.0));\n"
+	"		float lodlong = 0.5 * log2(max(max(dot(ddx, ddx), dot(ddy, ddy)), 1.0));\n"
+	"		float lod = clamp(lodshort, 0.0, 3.0);\n"
 	"		float edge = 0.5 * h2u[8].y / float(textureSize(tex0, 0).x);\n"
 	"		b = textureLod(tex0, (cell + clamp(fract(ftc), edge, 1.0 - edge)) / sheet, lod);\n"
+	"		b.rgb = mix(vec3(128.0 / 255.0), b.rgb, exp2(-0.5 * h2u[8].z * max(lodlong - lod, 0.0)));\n"
 	"	} else b = textureLod(tex0, tc, min(textureQueryLod(tex0, tc).x, 2.0));\n"
 	"	vec3 bn = (b.rgb * 255.0 - 128.0) / 127.0;\n"
 	"	bn.xy *= h2u[9].x;\n"
@@ -972,7 +981,8 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	bump gain softened (round 4's cellophane, round 5's camouflage);
 	HALO_H2_WATER_REFLECT_PHYSICAL=1 as before) */
 	uniforms[8][1] = h2_water_env("HALO_H2_WATER_REFLECT_PHYSICAL", 0.0f);
-	uniforms[8][2] = uniforms[8][3] = 0.0f;
+	uniforms[8][2] = h2_water_env("HALO_H2_WATER_ANISO_FLATTEN", 1.0f);   /* (the far ripples flattened by the footprint's anisotropy, 1 = 1/sqrt(taps); 0 as before) */
+	uniforms[8][3] = 0.0f;
 	halo_custom_fragment_program(cube ? h2_water_fragment_source_cube : h2_water_fragment_source, &uniforms[0][0], 9);
 	rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
 	halo_custom_fragment_program(NULL, NULL, 0);
