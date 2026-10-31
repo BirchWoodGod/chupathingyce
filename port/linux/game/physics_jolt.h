@@ -20,6 +20,7 @@ enum
 	PHYSICS_JOLT_STATIC = 0,	/* the level: never moves */
 	PHYSICS_JOLT_DYNAMIC,		/* a prop */
 	PHYSICS_JOLT_KINEMATIC,		/* a unit: moved to where the game puts it */
+	PHYSICS_JOLT_PROXY,			/* a thing the ragdolls alone meet, moved where the game puts it */
 };
 
 struct physics_jolt_body_desc

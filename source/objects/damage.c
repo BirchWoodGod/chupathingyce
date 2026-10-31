@@ -1451,6 +1451,14 @@ static void object_damage_body(
 				{
 					object->object.body_vitality = 0.f;
 					SET_FLAG(*being_damaged_flags, _object_being_damaged_killed_instantly_bit, TRUE);
+#ifdef HALO_LINUX
+					/* port: a head shot's body goes limp at once (ragdolls.c) */
+					{
+						extern void ragdolls_note_head_shot(long object_index);
+
+						ragdolls_note_head_shot(object_index);
+					}
+#endif
 					if (game_engine_running())
 						SET_FLAG(*being_damaged_flags, _object_being_damaged_force_hard_ping_bit, TRUE);
 				}

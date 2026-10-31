@@ -149,7 +149,8 @@ namespace layers
 	const ObjectLayer MOVING = 1;
 	const ObjectLayer UNIT = 2;
 	const ObjectLayer RAGDOLL = 3;
-	const uint COUNT = 4;
+	const ObjectLayer PROXY = 4;
+	const uint COUNT = 5;
 }
 
 namespace broad
@@ -179,7 +180,7 @@ public:
 	{
 		if (layer == layers::MOVING || layer == layers::RAGDOLL)
 			return true;
-		if (layer == layers::UNIT)
+		if (layer == layers::UNIT || layer == layers::PROXY)
 			return broad_layer == broad::MOVING;
 		return broad_layer == broad::MOVING;
 	}
@@ -195,6 +196,8 @@ public:
 		have the flags "no collisions w/self" and "only collide w/env") */
 		if (a == layers::RAGDOLL && b == layers::RAGDOLL)
 			return false;
+		if (a == layers::PROXY || b == layers::PROXY)
+			return a == layers::RAGDOLL || b == layers::RAGDOLL;
 		return a == layers::MOVING || b == layers::MOVING || a == layers::RAGDOLL || b == layers::RAGDOLL;
 	}
 };
@@ -369,7 +372,7 @@ struct step_window
 	unsigned long long active_sum = 0;
 	int active_max = 0;
 	int ragdolls_max = 0;
-	unsigned long long active_layer[4] = { 0, 0, 0, 0 };
+	unsigned long long active_layer[5] = { 0, 0, 0, 0, 0 };
 } window;
 
 struct ragdoll_map
@@ -622,9 +625,9 @@ int physics_jolt_add_body(struct physics_jolt_body_desc const *desc)
 		return -1;
 	}
 	EMotionType motion = desc->motion == PHYSICS_JOLT_DYNAMIC ? EMotionType::Dynamic :
-		desc->motion == PHYSICS_JOLT_KINEMATIC ? EMotionType::Kinematic : EMotionType::Static;
+		desc->motion == PHYSICS_JOLT_KINEMATIC || desc->motion == PHYSICS_JOLT_PROXY ? EMotionType::Kinematic : EMotionType::Static;
 	ObjectLayer layer = desc->motion == PHYSICS_JOLT_DYNAMIC ? layers::MOVING :
-		desc->motion == PHYSICS_JOLT_KINEMATIC ? layers::UNIT : layers::STATIC;
+		desc->motion == PHYSICS_JOLT_KINEMATIC ? layers::UNIT : desc->motion == PHYSICS_JOLT_PROXY ? layers::PROXY : layers::STATIC;
 	BodyCreationSettings body(shape, RVec3(vec(desc->position)), quat(desc->rotation), motion, layer);
 	body.mFriction = desc->friction;
 	body.mRestitution = desc->restitution;
