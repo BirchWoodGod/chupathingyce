@@ -6397,6 +6397,23 @@ plasma_done:;
 	not drawn) */
 	if (getenv("HALO_H2_TEST_HIDE") && strstr(h2_cache_tag_name(build->cache, tag), getenv("HALO_H2_TEST_HIDE")))
 		s->rendered = FALSE;
+	/* (a glow over a black base - tex_bump_illum_bloom's Midship pillar
+	lights, Ivory Tower's rings: this engine's model shader glows by its base
+	map through the multipurpose mask, so a black base was a black hole. Its
+	base its glow map) */
+	if (s->group == 'senv' && s->bitmap != NONE && s->illum_bitmap != NONE && strstr(build->bitmaps[s->bitmap].path, "color_black") &&
+		!getenv("HALO_H2_BLACK_GLOW_OLD"))
+	{
+		unsigned long colour = 0;
+		long tinted;
+		int c;
+
+		for (c = 0; c < 3; c++)
+			colour |= (unsigned long)(s->illum_color[c] * 255.0f + 0.5f) << (16 - 8 * c);
+		tinted = build->bitmaps[s->illum_bitmap].h2_tag != NONE && colour != 0xFFFFFFUL ?
+			tinted_bitmap(build, build->bitmaps[s->illum_bitmap].h2_tag, colour) : NONE;
+		s->bitmap = tinted != NONE ? tinted : s->illum_bitmap;
+	}
 	if (getenv("HALO_H2_DEBUG") && s->group == 'senv' && s->bitmap != NONE)
 		fprintf(stderr, "h2 level: senv %s (%s): base %s detail %s x%.1f, %s x%.1f%s\n", h2_cache_tag_name(build->cache, tag),
 			template_name, build->bitmaps[s->bitmap].path,
