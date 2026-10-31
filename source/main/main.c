@@ -5874,6 +5874,36 @@ static void main_test_commands_update(
 			main_test_vehicle = made;
 			platform_log("test command: vspawn %s: %08lx", name, (unsigned long)made);
 		}
+		/* "@vspawnat name x y z yaw": the same at a place of the level, facing yaw degrees */
+		else if (!strncmp(commands[index].command, "@vspawnat ", 10))
+		{
+			char name[64], path[96];
+			float x, y, z, yaw;
+			long definition, made = NONE;
+
+			if (sscanf(commands[index].command + 10, "%63s %f %f %f %f", name, &x, &y, &z, &yaw) == 5)
+			{
+				snprintf(path, sizeof(path), "h2\\vehicles\\%s", name);
+				definition = tag_loaded('vehi', path);
+				if (definition != NONE)
+				{
+					struct object_placement_data placement;
+
+					object_placement_data_new(&placement, definition, NONE);
+					placement.position.x = x;
+					placement.position.y = y;
+					placement.position.z = z;
+					placement.forward.i = (real)cos(DEGREES_TO_RADIANS(yaw));
+					placement.forward.j = (real)sin(DEGREES_TO_RADIANS(yaw));
+					placement.forward.k = 0.0f;
+					placement.up.i = placement.up.j = 0.0f;
+					placement.up.k = 1.0f;
+					made = object_new(&placement);
+				}
+			}
+			main_test_vehicle = made;
+			platform_log("test command: vspawnat %s: %08lx", name, (unsigned long)made);
+		}
 		/* "@allyfront distance": the nearest friendly AI biped on foot stood
 		that far in front of the first local player's unit, facing it, and
 		what each holds logged (Halo 2's "take ally's weapon" tests) */

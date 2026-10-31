@@ -3959,11 +3959,15 @@ and a vehicle's functions (object 0x64, 0x20 each: import name at 4, export
 name at 8) pass those on under other names (the Spectre's and Shadow's "power",
 the Scorpion's "headlight", the Ghost's "boost_light"). So: followed through
 the level's vehicles to driver_seat_power, this engine's A out (the stand-ins'
-first function, h2_vehicles.c), or boost, its C out (vehicles.c's mode 13); 0
-any other */
-H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const *input)
+first function, h2_vehicles.c - the Scorpion stand-in's C, its A and B its
+treads), or boost, its C out (vehicles.c's mode 13); 0 any other. Only a
+vehicle's own shaders go past the name: "power" is a scenery object's input
+too (Containment's expelled core), h2_level's object functions' */
+H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const *input, long tag)
 {
 	struct h2_cache *cache = build->cache;
+	char const *tag_name = h2_cache_tag_name(cache, tag);
+	boolean vehicle = strstr(tag_name, "objects\\vehicles\\") != NULL;
 	char name[32];
 	long hop, i;
 
@@ -3973,9 +3977,11 @@ H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const 
 		boolean passed = FALSE;
 
 		if (!strcmp(name, "driver_seat_power"))
-			return 1;
+			return strstr(tag_name, "\\scorpion\\") ? 3 : 1;
 		if (!strcmp(name, "boost"))
 			return 3;
+		if (!vehicle)
+			break;
 		for (i = 0; i < h2_cache_tag_count(cache) && !passed; i++)
 		{
 			struct h2_cache_tag v;
@@ -4024,7 +4030,7 @@ H2_ALIGN static short shader_vehicle_fade_source(struct build *build, struct h2_
 		short source;
 
 		h2_cache_string(build->cache, h2_cache_read32(build->cache, animated + 0x14 * k), input, sizeof(input));
-		if (input[0] && (source = vehicle_input_fade_source(build, input)) != 0)
+		if (input[0] && (source = vehicle_input_fade_source(build, input, tag)) != 0)
 		{
 			if (getenv("HALO_H2_DEBUG"))
 				platform_log("h2 level: %s: faded by '%s': its vehicle's %c out", h2_cache_tag_name(build->cache, tag), input, 'A' + source - 1);
