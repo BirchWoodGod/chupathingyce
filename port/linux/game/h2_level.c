@@ -5989,6 +5989,17 @@ plasma_done:;
 				}
 				long illum_entry = illum_template_find(template_name);
 
+				if (getenv("HALO_H2_SHADER_LOG") && strstr(h2_cache_tag_name(build->cache, tag), getenv("HALO_H2_SHADER_LOG")))
+				{
+					platform_log("h2 shader %s (%s) colours %ld: %06lx %06lx %06lx %06lx %06lx %06lx %06lx %06lx", h2_cache_tag_name(build->cache, tag), template_name, colour_count,
+						colours[0], colours[1], colours[2], colours[3], colours[4], colours[5], colours[6], colours[7]);
+					for (k = 0; k < bitmap_count; k++)
+					{
+						long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
+
+						platform_log("  map %ld: %s", k, b != NONE ? h2_cache_tag_name(build->cache, b) : "");
+					}
+				}
 				for (k = 0; k < bitmap_count; k++)
 				{
 					long b = h2_cache_tag_from_handle(build->cache, h2_cache_read32(build->cache, bitmaps + 0xC * k));
@@ -6575,6 +6586,27 @@ H2_ALIGN static struct placed_page *page_place(struct build *build, long page, l
 		}
 		indices = bgra;
 		colors = NULL;
+		if (getenv("HALO_H2_PAGE_STATS"))
+		{
+			unsigned long hist[4] = { 0 }, sum[4] = { 0 }, n = (unsigned long)w * h, q;
+			unsigned char amin = 255, amax = 0;
+
+			for (q = 0; q < n; q++)
+			{
+				unsigned char const *c = bgra + 4 * q;
+				int b;
+
+				for (b = 0; b < 4; b++)
+					sum[b] += c[b];
+				if (c[3] < amin)
+					amin = c[3];
+				if (c[3] > amax)
+					amax = c[3];
+			}
+			platform_log("h2 level: page %ld %ldx%ld rgb mean %.3f %.3f %.3f alpha %.3f (%d..%d)", (long)page, (long)w, (long)h,
+				sum[2] / 255.0f / n, sum[1] / 255.0f / n, sum[0] / 255.0f / n, sum[3] / 255.0f / n, amin, amax);
+			(void)hist;
+		}
 	}
 	else
 	{
