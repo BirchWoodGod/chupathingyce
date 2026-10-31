@@ -8037,7 +8037,9 @@ static void main_test_autoplay(
 			engine's 0x5C flag, as h2_scripts.c reads it)) */
 			if (kinds[n] == 4)
 			{
-				if (names[n] + 512 < (short)sizeof(object_tries) && object_tries[names[n] + 512]++ < 12 &&
+				/* (housekeeping loops near flags - 04b's bottling_fx and
+				halls_up took every step: three tries each) */
+				if (names[n] + 512 < (short)sizeof(object_tries) && object_tries[names[n] + 512]++ < 3 &&
 					local_player_get_player_index(0) != NONE &&
 					player_get(local_player_get_player_index(0))->unit_index != NONE)
 				{

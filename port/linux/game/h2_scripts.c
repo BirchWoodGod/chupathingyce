@@ -61,6 +61,7 @@ is used for. No Bungie text is kept here.
 #include "math/real_math.h"
 #include "memory/data.h"
 #include "objects/objects.h"
+#include "objects/damage.h"
 #include "objects/object_types.h"
 #include "game/player_control.h"
 #include "sound/game_sound.h"
@@ -2139,6 +2140,34 @@ H2_ALIGN static void effect_new_evaluate(short function_index, long thread_index
 	hs_return(thread_index, 0);
 }
 
+/* (damage_object <damage> <object>): an effect with damage (upper bound 0x24:
+h2_damage.c) takes the object's shield and body - its only use, 06a's door
+absorbers (60), breaks them; 07a's flyby is a shake, no damage, not played
+here. Not 1:1: no damage amount against the object's vitality */
+H2_ALIGN static void damage_object_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_cache *cache = h2_scripts_cache();
+	struct h2_cache_tag tag;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && a[1] != NONE && object_try_and_get(a[1]) && cache &&
+		h2_cache_tag_get(cache, a[0] & 0xFFFF, &tag))
+	{
+		unsigned long bits = h2_cache_read32(cache, tag.address + 0x24);
+		real damage;
+
+		memcpy(&damage, &bits, sizeof(damage));
+		if (damage > 0.0f)
+		{
+			object_deplete_shield(a[1]);
+			object_deplete_body(a[1]);
+		}
+	}
+	hs_return(thread_index, 0);
+}
+
 /* (player_disable_movement <boolean>): the look stick works, nothing else
 (01a's training holds the player until each step) */
 H2_ALIGN static void player_disable_movement_evaluate(short function_index, long thread_index, boolean initialize)
@@ -2910,6 +2939,7 @@ static struct native_function const native_functions[] =
 	{ "player_action_test_look_up_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
 	{ "cinematic_clone_players_weapon", _hs_type_void, cinematic_clone_players_weapon_evaluate, 3,
 		{ _hs_type_object, _hs_type_string, _hs_type_string } },
+	{ "damage_object", _hs_type_void, damage_object_evaluate, 2, { _hs_type_long_integer, _hs_type_object } },
 	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
 	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
 	{ "player_action_test_vision_trigger", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
