@@ -428,6 +428,13 @@ static char const model_pass_fragment_source[] =
 	"layout(location = 0) out vec4 fragment_color;\n"
 	"void main()\n"
 	"{\n"
+	"	if (h2u[8].z > 3.5)\n"
+	"	{\n"
+	"		vec4 base = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"		float shade = dot(base.rgb, vec3(0.299, 0.587, 0.114));\n"
+	"		fragment_color = vec4(h2u[6].rgb * clamp(0.3 + 1.4 * shade, 0.0, 1.2), 1.0);\n"
+	"		return;\n"
+	"	}\n"
 	"	if (h2u[8].z > 2.5)\n"
 	"	{\n"
 	"		fragment_color = vec4(mix(vec3(1.0), h2u[6].rgb, texture(tex0, xT0.xy * texture_scale[0].xy).a), 1.0);\n"
@@ -706,7 +713,7 @@ void h2_material_model_pass_program(
 		}
 	}
 	/* (the secondary colour's pass: its colour for the specular's) */
-	if (mode == _h2_model_pass_secondary)
+	if (mode == _h2_model_pass_secondary || mode == _h2_model_pass_visor)
 	{
 		for (c = 0; c < 3; c++)
 			uniforms[6][c] = ambient_color[c];

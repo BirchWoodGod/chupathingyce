@@ -2163,6 +2163,76 @@ static void rasterizer_model_h2_pass(
 #endif
 }
 
+/* (port) a visor in the player's own colour (player_cosmetics.h): Halo 2's
+and Halo 3's visor materials show their base map's own gold and a reflection
+that is too faint to tint, so the colour is drawn over them - the base map's
+brightness in the colour - where Halo CE's visor takes it through its
+reflection (above). Equal depth, over what the part drew */
+static void rasterizer_model_visor_pass(
+	struct shader_model_definition const *shader_model,
+	short shader_permutation_index,
+	real_rgb_color const *tint,
+	struct triangle_buffer const *triangle_buffer,
+	long dynamic_triangle_buffer_index,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer,
+	long dynamic_vertex_buffer_index)
+{
+	struct h2_model_material_extension const *extension = h2_material_model_extension_get(shader_model);
+	static float uniforms[H2_MODEL_PASS_UNIFORMS][4];
+	float colour[3];
+
+	colour[0] = tint->red;
+	colour[1] = tint->green;
+	colour[2] = tint->blue;
+	rasterizer_set_texture(0, 0, 1, shader_model->model.base_map.index, shader_permutation_index);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+	rasterizer_set_texture(1, 0, 3, (long)extension->bump_map, shader_permutation_index);
+	csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+	pixel_shader.texture_modes = PS_TEXTUREMODES(PS_TEXTUREMODES_PROJECT2D, PS_TEXTUREMODES_PROJECT2D,
+		PS_TEXTUREMODES_NONE, PS_TEXTUREMODES_NONE);
+	pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
+	rasterizer_set_pixel_shader(&pixel_shader);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHATESTENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, TRUE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_BLENDOP, D3DBLENDOP_ADD);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_ONE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ZERO);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	/* (a bias of 8, as decals have: the menu's depth range is coarser than the game's, 1 loses to the part) */
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 8);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+	{
+		float none[2][3] = { { 0, 0, 0 }, { 0, 0, 0 } };
+		float camera[3] = { 0, 0, 0 };
+
+		h2_material_model_pass_program(extension, (float const (*)[3])none, (float const (*)[3])none, 0, colour, camera,
+			_h2_model_pass_visor, uniforms);
+	}
+	rasterizer_draw(
+		triangle_buffer,
+		dynamic_triangle_buffer_index,
+		0,
+		triangle_count,
+		vertex_buffer,
+		dynamic_vertex_buffer_index);
+	h2_material_model_pass_program(extension, NULL, NULL, 0, NULL, NULL, 0, NULL);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, TRUE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 0);
+	local_pixel_shader_dirty_flag = TRUE;
+#ifdef HALO_LINUX
+	local_part_state_valid = FALSE;
+	local_static_states_valid = FALSE;
+#endif
+}
+
 void _rasterizer_model_draw(
 	struct shader *shader,
 	short shader_permutation_index,
@@ -3259,6 +3329,30 @@ void _rasterizer_model_draw(
 						triangle_count,
 						vertex_buffer,
 						dynamic_vertex_buffer_index);
+				}
+				/* (port: a Halo 2 or 3 visor in the player's colour - above) */
+				{
+					struct h2_model_material_extension const *visor_extension = h2_material_model_extension_get(shader_model);
+					real_rgb_color visor_tint;
+
+
+					if (visor_extension &&
+						h2_material_plasma_illum_available() && h2_material_model_pass_wanted(visor_extension, TRUE) &&
+						(vertex_buffer ? vertex_buffer->type : rasterizer_dynamic_vertices_get_type(dynamic_vertex_buffer_index)) ==
+							_rasterizer_vertex_type_model_compressed &&
+						player_cosmetics_visor_tint(shader_model, shader_model->model.reflection_cube_map.index,
+							shader_model->model.base_map.index, shader_model->model.multipurpose_map.index, &visor_tint))
+					{
+						rasterizer_model_visor_pass(
+							shader_model,
+							shader_permutation_index,
+							&visor_tint,
+							triangle_buffer,
+							dynamic_triangle_buffer_index,
+							triangle_count,
+							vertex_buffer,
+							dynamic_vertex_buffer_index);
+					}
 				}
 			}
 

@@ -173,6 +173,10 @@ static struct
 	short remembered_next;
 	short preview_secondary;
 	boolean preview_secondary_set;
+	/* (the preview's primary colour, a game colour's index: the model's own
+	biped keeps the tag's colour in its place when the object is made) */
+	short preview_primary;
+	boolean preview_primary_set;
 	/* (the game's thread writes, the renderer reads) the preview's armour */
 	char preview_permutations[H3_SPARTAN_MAXIMUM_SLOTS];
 	/* (a session's lobby) what the table was when it was last gone through, the
@@ -987,6 +991,7 @@ static void saved_to_look(struct player_look_saved const *saved, short secondary
 "<model>,<part>=<permutation>,...", "2,0=mp_eva,1=mp_eva") */
 static boolean test_look(struct player_look *look)
 {
+	short test_secondary = 1;
 	struct player_look_saved saved;
 	char const *at;
 
@@ -1001,11 +1006,20 @@ static boolean test_look(struct player_look *look)
 		return FALSE;
 	memset(&saved, 0, sizeof(saved));
 	saved.model = (unsigned char)atoi(player_looks.test_look);
+	/* (",s=N": the look's secondary colour, an emblem colour's index) */
+	{
+		char const *secondary_at = strstr(player_looks.test_look, ",s=");
+
+		if (secondary_at)
+			test_secondary = (short)atoi(secondary_at + 3);
+	}
 	for (at = strchr(player_looks.test_look, ','); at; at = strchr(at + 1, ','))
 	{
 		int part = atoi(at + 1);
 		char const *equals = strchr(at, '=');
 
+		if (at[1] == 's' && equals)
+			continue;
 		if (at[1] == 'v' && equals)
 		{
 			saved.visor = (unsigned char)atoi(equals + 1);
@@ -1017,7 +1031,7 @@ static boolean test_look(struct player_look *look)
 	}
 	if (saved.model >= PLAYER_LOOK_MODELS)
 		return FALSE;
-	saved_to_look(&saved, 1, look);
+	saved_to_look(&saved, test_secondary, look);
 	return TRUE;
 }
 
@@ -1560,12 +1574,14 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 	/* (a corpse's remembered worn slot of a level gone cannot be: map_unloaded
 	clears them) */
 	unsigned long rgb;
+	boolean preview_primary = FALSE;
 
 #ifndef HALO_VITA
 	if (object_index != NONE && object_index == menu_scene_spartan_object())
 	{
 		if (player_looks.preview_secondary_set)
 			secondary = player_looks.preview_secondary;
+		preview_primary = player_looks.preview_primary_set;
 		/* (the preview's character is the armoury's own biped: only what it shows of
 		it, and only one that is: a stock Spartan has one permutation of each region) */
 		if (*model_index != NONE && scene_packs_owner(*model_index))
@@ -1660,6 +1676,16 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 	drawn_colors[3].red = ((rgb >> 16) & 0xFF) / 255.0f;
 	drawn_colors[3].green = ((rgb >> 8) & 0xFF) / 255.0f;
 	drawn_colors[3].blue = (rgb & 0xFF) / 255.0f;
+	/* (the preview's primary: the profile's colour, over the one the model's
+	own biped gave the object) */
+	if (preview_primary)
+	{
+		unsigned long primary = player_cosmetics_color_rgb(player_looks.preview_primary);
+
+		drawn_colors[2].red = ((primary >> 16) & 0xFF) / 255.0f;
+		drawn_colors[2].green = ((primary >> 8) & 0xFF) / 255.0f;
+		drawn_colors[2].blue = (primary & 0xFF) / 255.0f;
+	}
 	/* (Halo CE's armour takes change colour A, which a Halo 2 biped leaves: the
 	player's own, C) */
 	if (worn_index != NONE && !strcmp(player_looks.worn[worn_index].pack, CE_SPARTAN_PACK))
@@ -1762,6 +1788,12 @@ void player_looks_prebuild(void)
 	}
 }
 
+void player_looks_preview_primary(short color)
+{
+	player_looks.preview_primary = color;
+	player_looks.preview_primary_set = color != NONE;
+}
+
 void player_looks_preview_secondary(short color)
 {
 	player_looks.preview_secondary = color;
@@ -1814,6 +1846,23 @@ static short panel_part(int row)
 static boolean panel_several_models(void)
 {
 	return player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) != PLAYER_LOOK_MODEL_H1_SPARTAN;
+}
+
+boolean player_looks_secondary_locked(struct player_look_saved const *look)
+{
+	return look && look->model == PLAYER_LOOK_MODEL_H1_SPARTAN;
+}
+
+int player_looks_panel_secondary_locked(void)
+{
+	int locked;
+
+	if (!looks_panel.read)
+		return 0;
+	panel_take();
+	locked = player_looks_secondary_locked(panel_look());
+	panel_give();
+	return locked;
 }
 
 int player_looks_panel_offered(int row)

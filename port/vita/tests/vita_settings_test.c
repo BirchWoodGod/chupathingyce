@@ -188,6 +188,7 @@ static const char *const test_forge_maps[3][2] = {
 };
 /* (a look's rows: player_looks.h; none offered here, as with no other game's files) */
 int player_looks_panel_offered(int row) { (void)row; return 0; }
+int player_looks_panel_secondary_locked(void) { return 0; }
 int player_looks_panel_count(int row) { (void)row; return 1; }
 const char *player_looks_panel_name(int row, int index) { (void)row; (void)index; return ""; }
 int player_looks_panel_chosen(int row) { (void)row; return 0; }

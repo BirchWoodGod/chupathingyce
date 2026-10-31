@@ -321,6 +321,9 @@ enum
 	/* (the secondary colour: the armour multiplied by it where the
 	multipurpose map's alpha says, tex0 that map, before the others) */
 	_h2_model_pass_secondary,
+	/* (a visor in a colour of the player's own: its base map's brightness
+	in that colour, over what the material drew - see rasterizer_model_visor_pass) */
+	_h2_model_pass_visor,
 };
 
 /* the gain on a model shader's environment map's brightness (1 for none
