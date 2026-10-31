@@ -10510,6 +10510,12 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		for (k = 0; k < 12; k++)
 			matrix[k] = readf(instance + 4 + 4 * k);
 		matrix[12] = readf(instance);
+		/* (HALO_H2_DEBUG: each instance, its definition, scale and whether a
+		collision object of its definition's exists - the invisible walls'
+		census) */
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 level: instance %ld: definition %d scale %.3f at %.2f %.2f %.2f, collision object %s", i, (int)definition,
+				matrix[12], matrix[9], matrix[10], matrix[11], build->definition_scenery && build->definition_scenery[definition] != NONE ? "yes" : "none");
 		/* its centre, and the cluster around it */
 		{
 			float centre[3] = { 0, 0, 0 };
