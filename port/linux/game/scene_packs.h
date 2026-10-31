@@ -77,6 +77,10 @@ reads. Wanted afterwards (scene_packs_want), it is loaded as any */
 short scene_packs_prebuild(
 	char const *name);
 
+/* the packs that could still be loaded beside this map */
+short scene_packs_table_places(
+	void);
+
 /* a pack's state with this map, how far its build is (0 to 100), and why it
 failed (why may be NULL): _scene_pack_state_none if it was not wanted */
 short scene_packs_status(

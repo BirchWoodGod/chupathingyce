@@ -1964,6 +1964,12 @@ short scene_packs_prebuild(
 	return state_get(slot);
 }
 
+short scene_packs_table_places(
+	void)
+{
+	return (short)(MAXIMUM_LOADED_SCENE_PACKS - scene_packs.table_count);
+}
+
 short scene_packs_status(
 	char const *name,
 	long *progress,

@@ -44,6 +44,7 @@ room, and a game of many looks keeps the first few.
 #include "interface/player_ui.h"
 
 #include "player_looks.h"
+#include "player_look_limits.h"
 #include "player_models.h"
 #include "player_cosmetics.h"
 #include "scene_packs.h"
@@ -75,8 +76,8 @@ enum
 {
 	MAXIMUM_LOOK_PROFILES = 32,
 	LOOK_PROFILE_KEY_SIZE = 64,
-	/* the looks a game draws at once: each a pack (scene_packs.h keeps 8) */
-	MAXIMUM_WORN = 6,
+	/* the looks a game draws at once (player_look_limits.h) */
+	MAXIMUM_WORN = PLAYER_LOOK_WORN,
 	/* the Halo 2 species a level's bodies are */
 	MAXIMUM_WORN_BIPEDS = 2,
 	/* the bodies left behind that keep their look */
@@ -115,6 +116,8 @@ struct worn_look
 {
 	char pack[PACK_NAME_SIZE];
 	long model_tag;
+	/* (the game's thread's) whose slot it is: PLAYER_LOOK_OWNER_LOCAL or a machine */
+	short owner;
 	/* (two bodies can wear one pack on different bipeds, a Spartan and an
 	Elite: each its map, not one made again on every draw. The renderer's) */
 	struct worn_node_map maps[MAXIMUM_WORN_BIPEDS];
@@ -898,23 +901,31 @@ void player_looks_map_unloaded(void)
 	player_looks.remembered_next = 0;
 }
 
-/* the worn look of this pack: granted first, its recipe registered only then
-(another machine's look costs nothing it is not granted), and asked for */
-static short worn_of_pack(struct look_pack const *pack)
+/* the worn look of this pack: granted first (player_look_limits.h), its recipe
+registered only then (another machine's look costs nothing it is not granted),
+and asked for */
+static short worn_of_pack(struct look_pack const *pack, short owner, short local_players)
 {
-	short index;
+	short owners[MAXIMUM_WORN];
+	short index, pending = 0;
 
 	for (index = 0; index < player_looks.worn_count; index++)
 	{
 		if (!strcmp(player_looks.worn[index].pack, pack->name))
 			return index;
+		owners[index] = player_looks.worn[index].owner;
+		pending += player_looks.worn[index].model_tag == NONE;
 	}
-	if (player_looks.worn_count >= MAXIMUM_WORN || !look_pack_register(pack))
+	if (!player_look_worn_grant(owners, player_looks.worn_count, owner, local_players, scene_packs_table_places() - pending) ||
+		!look_pack_register(pack))
+	{
 		return NONE;
+	}
 	index = player_looks.worn_count;
 	memset(&player_looks.worn[index], 0, sizeof(player_looks.worn[index]));
 	snprintf(player_looks.worn[index].pack, PACK_NAME_SIZE, "%s", pack->name);
 	player_looks.worn[index].model_tag = NONE;
+	player_looks.worn[index].owner = owner;
 	player_looks.worn[index].maps[0].biped_model = NONE;
 	player_looks.worn[index].maps[1].biped_model = NONE;
 	__atomic_store_n(&player_looks.worn_count, (short)(index + 1), __ATOMIC_RELEASE);
@@ -925,7 +936,7 @@ static void panel_update(void);
 
 void player_looks_update(void)
 {
-	short index;
+	short index, pass, local_players = 0;
 	struct data_iterator iterator;
 	struct player_datum *player;
 
@@ -936,27 +947,38 @@ void player_looks_update(void)
 		return;
 	data_iterator_new(&iterator, player_data);
 	while ((player = data_iterator_next(&iterator)) != NULL)
+		local_players += player->local_player_index != NONE;
+	/* (this machine's players first: theirs are asked for before another's) */
+	for (pass = 0; pass < 2; pass++)
 	{
-		struct player_look look;
-		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
-		struct look_pack pack;
-
-		if (absolute >= MAXIMUM_LOOK_PLAYERS || !player_looks_of_player(iterator.datum_index, &look))
-			continue;
-		/* (the renderer reads this table; the looks are worked out here, on
-		the game's thread, and each pack once) */
-		if (!player_looks.seen[absolute].valid || memcmp(&player_looks.seen[absolute].look, &look, sizeof(look)))
+		data_iterator_new(&iterator, player_data);
+		while ((player = data_iterator_next(&iterator)) != NULL)
 		{
-			player_looks.seen[absolute].valid = TRUE;
-			player_looks.seen[absolute].look = look;
-			player_looks.seen[absolute].worn = NONE;
-			if (look_pack_of(&look, level_halo2(), FALSE, &pack))
-				player_looks.seen[absolute].worn = worn_of_pack(&pack);
+			struct player_look look;
+			long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
+			struct look_pack pack;
+			boolean local = player->local_player_index != NONE;
+
+			if ((pass == 0) != local || absolute >= MAXIMUM_LOOK_PLAYERS || !player_looks_of_player(iterator.datum_index, &look))
+				continue;
+			/* (the renderer reads this table; the looks are worked out here, on
+			the game's thread, and each pack once) */
+			if (!player_looks.seen[absolute].valid || memcmp(&player_looks.seen[absolute].look, &look, sizeof(look)))
+			{
+				player_looks.seen[absolute].valid = TRUE;
+				player_looks.seen[absolute].look = look;
+				player_looks.seen[absolute].worn = NONE;
+				if (look_pack_of(&look, level_halo2(), FALSE, &pack))
+				{
+					player_looks.seen[absolute].worn = worn_of_pack(&pack, local ? PLAYER_LOOK_OWNER_LOCAL :
+						(short)player->network_player_data.machine_index, local_players);
+				}
+			}
+			player_looks.players[absolute].worn = player_looks.seen[absolute].worn;
+			player_looks.players[absolute].secondary = look.secondary;
+			player_looks.players[absolute].visor = look.visor;
+			player_looks.players[absolute].known = TRUE;
 		}
-		player_looks.players[absolute].worn = player_looks.seen[absolute].worn;
-		player_looks.players[absolute].secondary = look.secondary;
-		player_looks.players[absolute].visor = look.visor;
-		player_looks.players[absolute].known = TRUE;
 	}
 #ifndef HALO_VITA
 	for (index = 0; index < player_looks.worn_count; index++)
