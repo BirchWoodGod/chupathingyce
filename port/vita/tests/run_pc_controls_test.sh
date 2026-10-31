@@ -54,7 +54,7 @@ checks=(
 	"Space|jump" "Left Ctrl|crouch" "C|crouch"
 	"Mouse Left|fire" "Mouse Middle|zoom" "Z|zoom"
 	"Mouse Right|throw_grenade" "G|throw_grenade" "F|melee" "Mouse 4|melee"
-	"R|reload" "E|action (nothing to act on: no reload)"
+	"R|reload" "E|action"
 	"Tab|switch_weapon" "Wheel Up|switch_weapon" "Wheel Down|switch_weapon"
 	"H|switch_grenade"
 	"Q|flashlight"
