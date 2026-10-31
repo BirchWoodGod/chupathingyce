@@ -1213,6 +1213,12 @@ boolean scenario_switch_structure_bsp(
 		halo_tick_wait_for_render();
 		{
 		unsigned long long switch_started = halo_load_profile_now();
+		/* (the log's: how long the switch took the game thread, and the objects and
+		actors it kept: no stall, nothing lost - Halo 2's campaign BSPs switch
+		inside a mission) */
+		unsigned long switch_started_ms = system_milliseconds();
+		short objects_before = object_header_data ? object_header_data->actual_count : 0;
+		short switch_from = global_structure_bsp_index;
 #endif
 		main_stop_time();
 		collision_log_enable(FALSE);
@@ -1327,6 +1333,9 @@ boolean scenario_switch_structure_bsp(
 		main_start_time();
 #ifdef HALO_LINUX
 		halo_load_profile_add(_halo_load_switch_bsp, switch_started, 0);
+		platform_log("bsp switch: %d to %d (%s) on the game thread %lu ms, objects %d to %d", (int)switch_from, (int)global_structure_bsp_index,
+			loaded ? "loaded" : "REFUSED", system_milliseconds() - switch_started_ms, (int)objects_before,
+			(int)(object_header_data ? object_header_data->actual_count : 0));
 		}
 #endif
 	}
