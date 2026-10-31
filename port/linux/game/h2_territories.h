@@ -27,6 +27,17 @@ struct game_variant *build_game_variant_territories(
 struct game_variant *build_game_variant_ffa_territories(
 	struct game_variant *variant);
 
+/* (h2_hud.c) the territories in play for the HUD's bars: each one's
+holder, the contender of a neutral one, its bar's fraction; the player's
+own capture progress (his charge): the count, 0 if not a Territories game */
+long h2_territories_hud(
+	long player_index,
+	long *holders,
+	long *contenders,
+	real *fractions,
+	long maximum,
+	real *charge);
+
 /* (h2_rules.c, a player's spawn) the middles of the territories the
 player's side holds; how many */
 long h2_territories_held(

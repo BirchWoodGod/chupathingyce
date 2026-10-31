@@ -953,6 +953,20 @@ static short game_engine_time_limit(
 	return game_variant_options_get()->time_limit;
 #endif
 }
+
+/* port: (port/linux/game/h2_hud.c, the score panel's time left) the seconds
+left of the game's time limit while it runs (0 once it is up); NONE where
+the game has none */
+long game_engine_time_left_seconds(
+	void)
+{
+	long left;
+
+	if (game_engine_time_limit() <= 0)
+		return NONE;
+	left = game_engine_time_limit() * 60L - game_time_get() / TICKS_PER_SECOND;
+	return MAX(left, 0);
+}
 struct game_engine *game_engine = NULL;
 
 extern struct game_engine_globals game_engine_globals;
@@ -2688,6 +2702,18 @@ static boolean h2_game_type_message(
 		case 0x25: buffer[0] = 0; return TRUE;                              /* enemy has the flag tick */
 		default: return FALSE;
 		}
+	}
+	else if ((engine == game_engine_king && message >= 0x1E && message <= 0x20) ||
+		(territories_active() && message >= 0x60 && message <= 0x62))
+	{
+		/* (King's standing lines - "1st place: 12 seconds", "X is on the
+		hill" - and Territories' - "Taking territory 3: 60%" - are this
+		engine's: Halo 2 has no such line in its pack; its king and
+		territories events are told as the hill or a territory changes
+		hands, game_engine_king.c and h2_territories.c, and the taking of a
+		territory is the HUD's capture meter) */
+		buffer[0] = 0;
+		return TRUE;
 	}
 	else if (engine == game_engine_oddball)
 	{

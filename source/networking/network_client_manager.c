@@ -1556,6 +1556,11 @@ static short network_game_client_map_check(
 	/* 1. the build */
 	if (!cache_files_map_plays_multiplayer(map->name, build))
 		return _network_game_client_map_build_unsupported;
+	/* (port: the host's own machine plays the map it chose, and compares no copy of it with
+	itself: a map file of its own cut short has no identity, which made it "missing" -
+	"isn't in your maps folder" - where the host's precache says why it cannot be loaded) */
+	if (global_network_game_server_get())
+		return _network_game_client_map_playable;
 	/* 2. a custom map: the host's copy (port/linux/game/custom_edition_maps.c) */
 	if (!custom_edition_maps_host_copy_matches(map->name, (unsigned long)map->version, &missing))
 		return missing ? _network_game_client_map_custom_missing : _network_game_client_map_custom_different;
@@ -3444,6 +3449,25 @@ static void network_game_client_update_precache_status(
 #endif
 		client->last_precache_time = now;
 
+#if defined(HALO_LINUX) && !defined(HALO_RELEASE)
+		/* (tests, test builds) HALO_TEST_PRECACHE_HOLD_SECONDS: a map's copy
+		to the cache as slow as a Vita's memory card: this machine says it
+		has the map that long after first asked (run_menus_test.sh's
+		h3offline_slowcopy) */
+		if (getenv("HALO_TEST_PRECACHE_HOLD_SECONDS"))
+		{
+			static unsigned long held_since;
+			static char held_map[256];
+
+			if (strcmp(held_map, map_name))
+			{
+				snprintf(held_map, sizeof(held_map), "%s", map_name);
+				held_since = now;
+			}
+			if (now - held_since < (unsigned long)atol(getenv("HALO_TEST_PRECACHE_HOLD_SECONDS")) * 1000UL)
+				return;
+		}
+#endif
 		if (cache_files_give_time_to_precache(map_name))
 		{
 			struct message_client_map_is_precached_pregame map_is_precached = {0};

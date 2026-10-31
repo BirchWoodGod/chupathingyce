@@ -43,6 +43,11 @@ enum
 	material modifiers past the material types (unused): this magic, then
 	the three */
 	H2_DAMAGE_RIDER_SLOT = 36,
+	/* (past this engine's material types, its table's multiplier on Halo 2's
+	metal: a held prop's section, ragdolls_props.c. Thick and thick_hum,
+	thin and thin_hum are the same in every damage effect of the table) */
+	H2_DAMAGE_THICK_METAL_SLOT = 33,
+	H2_DAMAGE_THIN_METAL_SLOT = 34,
 	/* a vehicle seat Halo 2's damage info has (its damage seats): unused3[0]
 	this, then its direct scale, fall-off radius, maximum and minimum
 	transfer scales (reals) */
@@ -103,6 +108,10 @@ its material modifiers
 (h2_damage_modifiers_write). FALSE: not (no damage effect) */
 boolean h2_damage_effect_write(struct h2_cache *cache, long damage_tag, void *definition,
 	void (*write_real)(void *at, float value));
+
+/* (the game) a damage effect's Halo 2 multiplier on a prop's thick or thin
+metal; 1: not made from a Halo 2 one */
+real h2_damage_metal_multiplier(long definition_index, boolean thin);
 
 /* the material type a converted vehicle's collision materials take (by its
 netgame name's beginning: "warthog", "ghost", "h_turret_ap"), its armor's

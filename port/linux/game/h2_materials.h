@@ -53,6 +53,10 @@ enum
 	H2_MODEL_MATERIAL_MAGIC = 0x68326D6F, /* 'h2mo' */
 	H2_MODEL_MATERIAL_EXTENSION_OFFSET = 0x50,
 	H2_MODEL_MATERIAL_EXTENSION_SIZE = 0x1C,
+	/* (an smod's padding: Halo 2's plasma self-illumination, 'H2PI', then
+	channels a, b and c's colours, X8R8G8B8) */
+	H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET = 0xB4,
+	H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET = 0x90,
 };
 
 /* the extension's flags */
@@ -76,6 +80,10 @@ enum
 	weapons' purple metal: Halo 2 adds its reflection whole, not within the
 	lit lightmap pass - the plasma rifle's prongs' violet sheen) */
 	_h2_model_material_env_pass_bit = 0x02,
+	/* (a multiplayer player's armour: a pass of Halo 2's secondary change
+	colour over the multipurpose map's alpha - its change colour map's green;
+	this engine's model shaders tint the primary alone) */
+	_h2_model_material_secondary_bit = 0x04,
 };
 
 /* Halo 2's specular types (the shader's "specular type", the object light
@@ -261,6 +269,19 @@ boolean h2_change_colours_read(
 boolean h2_material_glow_colour(
 	char const *shader_name,
 	float *colour);
+/* a tex_bump_plasma_one_channel_illum shader's channel colours whole, FALSE
+if this file has none for it (they run by object functions) */
+boolean h2_material_plasma_illum_colours(
+	char const *shader_name,
+	unsigned long *colours);
+/* the renderer's side: its pass's program over a model part (colours as the
+smod holds them), NULL to end */
+void h2_material_model_plasma_illum_program(
+	unsigned long const *colours,
+	float time);
+boolean h2_material_plasma_illum_available(
+	void);
+
 boolean h2_material_shell_hidden(
 	char const *shader_name);
 
@@ -294,6 +315,9 @@ enum
 	/* (the specular pass over first-person geometry: Halo 2's first-person
 	implementation of the light pass) */
 	_h2_model_pass_specular_first_person,
+	/* (the secondary colour: the armour multiplied by it where the
+	multipurpose map's alpha says, tex0 that map, before the others) */
+	_h2_model_pass_secondary,
 };
 
 /* the gain on a model shader's environment map's brightness (1 for none

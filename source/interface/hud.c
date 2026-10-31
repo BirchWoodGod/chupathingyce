@@ -729,11 +729,21 @@ static void hud_show_action_response(
 	default:
 	{
 		wchar_t state_message[1024];
+#ifdef HALO_LINUX
+		/* port: a Halo 2 level's standing line that Halo 2 has not (King's,
+		Territories': game_engine.c's h2_game_type_message writes none)
+		leaves no blank first line: the HUD's lines start at the top */
+		extern boolean h2_rules_level(void);
+#endif
 
 		if (game_engine_get_state_message(
 			player_index,
 			state_message,
-			1024))
+			1024)
+#ifdef HALO_LINUX
+			&& (state_message[0] || !h2_rules_level())
+#endif
+			)
 		{
 			hud_enable_custom_state_message(render.local_player_index, TRUE);
 			hud_set_state_text(render.local_player_index, state_message);

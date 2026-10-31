@@ -671,6 +671,22 @@ H2_ALIGN boolean h2_material_glow_colour(
 	return FALSE;
 }
 
+/* (channel_a, b and c_color at the coil's full health: the first stops of
+their health functions in fusion_coil_core, little endian as a pixel
+constant: c is the H panels' amber the owner's frames show, a and b the
+plasma's blue-white) */
+H2_ALIGN boolean h2_material_plasma_illum_colours(
+	char const *shader_name,
+	unsigned long *colours)
+{
+	if (!shader_name || (!strstr(shader_name, "\\fusion_coil_core") && !strstr(shader_name, "\\fusion_bolt")))
+		return FALSE;
+	colours[0] = 0xAEFBFFUL;
+	colours[1] = 0x2B8FFFUL;
+	colours[2] = 0xC67700UL;
+	return TRUE;
+}
+
 H2_ALIGN boolean h2_material_shell_hidden(
 	char const *shader_name)
 {

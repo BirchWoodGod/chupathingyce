@@ -724,6 +724,17 @@ void _rasterizer_environment_fog_begin(
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHAREF, 0);
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZENABLE, TRUE);
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZFUNC, D3DCMP_EQUAL);
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 level's environment is drawn by its materials'
+		own programs (h2_materials.c), whose depths do not equal this pass's
+		Xbox vertex shader's bit for bit: at equal depth the pass drew
+		nothing over them - Zanzibar's seabed showed unfogged across the
+		whole bay. The pass at less-or-equal depth there (the opaque
+		environment's own fragments pass, those behind it fail as before);
+		Halo CE's levels keep the equal test. HALO_H2_FOG_EQUAL=1: as before */
+		if (h2_rules_level() && !getenv("HALO_H2_FOG_EQUAL"))
+			IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+#endif
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, FALSE);
 		IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 0);
 

@@ -17,15 +17,22 @@ out (h2_hud_make.c says how).
 enum
 {
 	H2_HUD_FILE_SIGNATURE = 0x64683268,   /* 'h2hd' */
-	H2_HUD_FILE_VERSION = 8,
+	H2_HUD_FILE_VERSION = 9,
 	/* (the most marks - a magazine's rounds - a meter's image has, h2_hud_file_cell) */
 	H2_HUD_MAXIMUM_CELLS = 2048,
 	/* (the waypoints' images: on screen, off screen, occluded) */
 	H2_HUD_WAYPOINT_IMAGES = 3,
 	H2_HUD_MAXIMUM_WAYPOINTS = 16,
 
+	/* (an ally's emblem over its head: emblem_dummy, 64 units, by the scale
+	its scoreboard widgets give it) */
+	H2_HUD_ALLY_EMBLEM_SIZE = 32,
+
 	H2_HUD_WIDGET_BITMAP = 0,
 	H2_HUD_WIDGET_TEXT,
+	/* (a player's emblem on the scoreboard, h2_emblem.h: its special 1 this
+	player's, 2 the best other's; justification 1 a team's plain square) */
+	H2_HUD_WIDGET_EMBLEM,
 
 	H2_HUD_SHADER_NORMAL = 0,
 	H2_HUD_SHADER_DIM,
@@ -43,6 +50,19 @@ enum
 	H2_HUD_TEXT_OTHER_SCORE,
 	H2_HUD_TEXT_VARIANT_NAME,
 	H2_HUD_TEXT_TIME_LEFT,
+
+	/* a Halo 2 weapon's prompts, the weap tag's ten messages in their
+	order (h2_hud_weapon_message) */
+	H2_HUD_PROMPT_PICKUP = 0,
+	H2_HUD_PROMPT_SWAP,
+	H2_HUD_PROMPT_PICKUP_OR_DUAL,
+	H2_HUD_PROMPT_SWAP_OR_DUAL,
+	H2_HUD_PROMPT_DUAL,
+	H2_HUD_PROMPT_PICKED_UP,
+	H2_HUD_PROMPT_AMMO_SINGULAR,
+	H2_HUD_PROMPT_AMMO_PLURAL,
+	H2_HUD_PROMPT_SWITCH_TO,
+	H2_HUD_PROMPT_SWAP_AI,
 
 	/* Halo 2's anchors */
 	H2_HUD_ANCHOR_TOP_RIGHT = 0,
@@ -150,6 +170,15 @@ struct h2_hud_file_widget
 };
 
 /* ---------- prototypes/H2_HUD.C */
+
+/* (hud.c, hud_messaging.c) one of a Halo 2 weapon's prompts from the
+player's own map (H2_HUD_PROMPT_...), its glyphs kept: U+E47C/U+E47D the
+hold verb, U+E449/U+E46A the switch weapon button, U+E448, U+E45A, U+E45B,
+U+E461, U+E467 the action button, U+E1xx the weapon's picture, U+E422 a
+count, "\r\n" a new line; NULL none */
+wchar_t const *h2_hud_weapon_message(long definition_index, int which);
+/* (hud_messaging.c) a weapon object's definition (NONE: no such weapon) */
+long h2_hud_weapon_object_definition(long weapon_index);
 
 /* (hud.c) the local player's Halo 2 HUD drawn if the level is a Halo 2
 one with its HUD file: TRUE then (this engine's unit and weapon HUD are

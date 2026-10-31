@@ -804,6 +804,14 @@ static void render_window(
 		if (RENDER_EFFECTS_AT_LEAST(1))
 			rasterizer_lens_flares_draw();
 		RENDER_PHASE_END(30, "flares");
+#ifdef HALO_LINUX
+		/* (port) Halo 2's bloom, between its frame and its interface */
+		{
+			extern void h2_bloom_render(void);
+
+			h2_bloom_render();
+		}
+#endif
 		RENDER_PHASE_BEGIN_ID(20, "interface");
 		/* (the HUD at the display's resolution from its screen effect on:
 		interface.c calls rasterizer_interface_begin) */
@@ -889,6 +897,14 @@ static void render_player_frame(
 	render.camera.position = camera->position;
 #endif
 	structure_get_planar_fog((short)render.cluster_index, &render.fog);
+#ifdef HALO_LINUX
+	/* (port) HALO_H2_FOG_LOG: the camera's cluster's planar fog, a frame */
+	if (getenv("HALO_H2_FOG_LOG"))
+		platform_log("fog: cluster %ld planar mode %d density %.2f distance %.2f depth %.2f colour %.2f %.2f %.2f plane %.2f %.2f %.2f %.2f",
+			(long)render.cluster_index, (int)render.fog.planar_mode, render.fog.planar_maximum_density, render.fog.planar_maximum_distance,
+			render.fog.planar_maximum_depth, render.fog.planar_color.red, render.fog.planar_color.green, render.fog.planar_color.blue,
+			render.fog.plane.n.i, render.fog.plane.n.j, render.fog.plane.n.k, render.fog.plane.d);
+#endif
 
 	if (render.fog.atmospheric_maximum_distance != 0.0f &&
 		render.visible_sky_index == NONE &&

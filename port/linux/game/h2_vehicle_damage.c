@@ -1305,6 +1305,15 @@ void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const 
 	h2vd_level();
 	if (!h2vd.halo2 || !(model = h2vd_model(object)) || (slot = h2vd_slot(vehicle_index, object, model)) == NONE)
 		return;
+	/* (a client's Ghost warming up, the host's kill replayed here: its damage
+	is no blow - the host's Ghost took none at its warm-up's end, and its
+	death's explosion is the one) */
+	{
+		extern boolean h2_vehicle_warming_on_client(long vehicle_index);
+
+		if (h2_vehicle_warming_on_client(vehicle_index))
+			return;
+	}
 	if (h2vd.vehicles[slot].definition != NONE)
 	{
 		if (owner_player_index != NONE)
@@ -1363,6 +1372,54 @@ void h2_vehicle_damage_body(long vehicle_index, real damage, real_point3d const 
 		for (k = 0; k < (long)NUMBEROF(kind->death) && kind->death[k].region; k++)
 			h2vd_respond(vehicle_index, object, model, &kind->death[k]);
 	}
+}
+
+/* (network_objects.c, a client) the host's body of a vehicle, as a state brings
+it: a fall in it is damage here (its sections, their looks and effects; a Ghost
+at none starts its warm-up), which a client's replay of the hit has not already
+taken. The host alone decides its death */
+void h2_vehicle_network_body(long vehicle_index, real body)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+	extern boolean h2_vehicle_warmup_begin(long vehicle_index, real damage);
+	real before;
+
+	if (!object || object->object.type != _object_type_vehicle || TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+		return;
+	before = object->object.body_vitality;
+	if (body <= 0.f && before > 0.f)
+	{
+		h2_vehicle_damage_body(vehicle_index, before, &object->object.bounding_sphere_center, FALSE, NONE);
+		object_try_and_get(vehicle_index);
+		object->object.body_vitality = 0.f;
+		h2_vehicle_warmup_begin(vehicle_index, 0.f);
+	}
+	else if (before - body > 1.f / 254.f)
+	{
+		h2_vehicle_damage_body(vehicle_index, before - body, &object->object.bounding_sphere_center, FALSE, NONE);
+		object->object.body_vitality = body;
+	}
+	else if (body - before > 1.f / 254.f)
+		object->object.body_vitality = body;
+}
+
+/* (network_objects.c, a client) the host says a vehicle is dead: its death's
+responses first - its sections' looks, what they throw off -, as the host
+plays them before its body is depleted (h2_vehicle_wrecks.c's warm-up end).
+Its depleted effect finds the model's markers as the host's did: a Ghost's
+cockpit light and seat effect gone with its destroyed seat; made on a client
+before them it drew a second light and blob there, a yellow flash with it */
+void h2_vehicle_network_death(long vehicle_index)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+
+	if (!object || object->object.type != _object_type_vehicle || TEST_FLAG(object->object.damage_flags, _object_dead_bit) ||
+		object->object.body_vitality < 0.f)
+	{
+		return;
+	}
+	object->object.body_vitality = -0.01f;
+	h2_vehicle_damage_body(vehicle_index, 0.0f, &object->object.position, FALSE, NONE);
 }
 
 /* (main.c's @hit) the damage dealt the vehicle at a point of its model's

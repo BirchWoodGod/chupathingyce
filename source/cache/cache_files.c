@@ -662,8 +662,12 @@ void scenario_tags_unload(
 	the bitmaps it has loaded as it closes */
 	{
 		extern void menu_tags_unloaded(void);
+		extern void h2_emblem_map_unloaded(void);
 
 		menu_tags_unloaded();
+		/* (Halo 2 emblems' textures go with the map's texture memory:
+		port/linux/game/h2_emblem.c) */
+		h2_emblem_map_unloaded();
 	}
 #endif
 	cache_file_close();
@@ -1373,6 +1377,15 @@ void cache_files_precache_failure_forget(
 	return;
 }
 
+/* whether `map_name`'s precache failed and is not being tried (the local
+game's start waits for nothing then: menu_functions.c h3_mp_local_update) */
+boolean cache_files_precache_map_failed(
+	char const *map_name)
+{
+	return map_name && map_name[0] && cache_files_precache_failed_map[0] &&
+		!csstrcasecmp(cache_files_precache_failed_map, map_name) && !cache_files_precache_in_progress();
+}
+
 /* (map_share.c's: a joiner leaves its game, told why) */
 boolean map_share_client_precache_failed(char const *level_name, char const *why);
 
@@ -1434,7 +1447,21 @@ boolean cache_files_precache_failed(
 		{
 			void platform_show_message(char const *title, char const *message);
 			char message[480];
+			/* (port: said once: a host's own client asks for the same map again as it joins
+			its game, and failed the same way a moment after the host's own try, the dialog
+			twice; the same map within 20 s is the one already told) */
+			static char said_map[64];
+			static unsigned long said_at;
+			unsigned long now = system_milliseconds();
 
+			if (said_at && !csstrcasecmp(said_map, name) && (long)(now - said_at) < 20000)
+			{
+				platform_log("map: %s's failure was just told", name);
+				return TRUE;
+			}
+			csstrncpy(said_map, name, sizeof(said_map) - 1);
+			said_map[sizeof(said_map) - 1] = 0;
+			said_at = now ? now : 1;
 			snprintf(message, sizeof(message), T("Couldn't load %s: %s."), custom_edition_maps_level_title(map_name), why);
 			platform_show_message(T("Halo: map"), message);
 		}

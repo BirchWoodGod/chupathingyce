@@ -31,6 +31,7 @@ skin's words' height below the one before.
 
 #include "cseries.h"
 #include "h2_menu.h"
+#include "h2_emblem.h"
 #include "game/game.h"
 #include "input/input.h"
 #include "interface/ui_widget.h"
@@ -48,6 +49,7 @@ skin's words' height below the one before.
 #include "sound/sound_definitions.h"
 #include "sound/sound_manager.h"
 #include "cache/cache_files.h"
+#include "h2_cache.h"
 #include "scenario/scenario_definitions.h"
 #include "interface/player_ui.h"
 #include "saved games/player_profile.h"
@@ -143,6 +145,11 @@ static struct
 	char const *pause_fallback; /* (this engine's pause screen to open, between frames: Settings) */
 	boolean returning;          /* (a game started here: this menu again after it) */
 	boolean away;               /* (... and that game since begun) */
+	/* (Project Ark's game hub, menu_functions.c: HALO 2 picked there asks
+	for this menu as the dev switch does; its B then goes back to the hub) */
+	boolean hub;                /* (asked for by the hub, this run) */
+	boolean hub_now;            /* (... just now: the main menu's wait skipped) */
+	boolean hub_return;         /* (B on the main menu: the hub wanted again; taken by the hub) */
 } h2_menu = { NONE };
 
 /* (join by code: the virtual keyboard's - h2_menu_keyboard_update -) */
@@ -207,7 +214,74 @@ boolean h2_menu_wanted(void)
 
 		wanted = value && *value && strcmp(value, "0") != 0;
 	}
-	return wanted != 0;
+	return wanted != 0 || h2_menu.hub;
+}
+
+boolean h2_menu_dev_switch(void)
+{
+	char const *value = getenv("HALO_H2_MENU");
+
+	return value && *value && strcmp(value, "0") != 0;
+}
+
+/* (the hub) whether the player's files hold Halo 2's main menu: the maps
+folder's mainmenu.map and shared.map, Halo 2's (the Xbox's or MCC's cache
+header); looked at once, as the maps folder is set for the run */
+boolean h2_menu_available(void)
+{
+	static int available = -1;
+
+	if (available < 0)
+	{
+		char path[1024];
+		char const *directory = cache_files_map_directory();
+		boolean menu, shared;
+
+		snprintf(path, sizeof(path), "%smainmenu.map", directory);
+		menu = h2_cache_file_is_halo2(path);
+		snprintf(path, sizeof(path), "%sshared.map", directory);
+		shared = h2_cache_file_is_halo2(path);
+		available = menu && shared;
+		platform_log("h2 menu: Halo 2's main menu %s in %s (mainmenu.map %s, shared.map %s)",
+			available ? "found" : "not found", directory, menu ? "Halo 2's" : "none", shared ? "Halo 2's" : "none");
+	}
+	return available > 0;
+}
+
+void h2_menu_hub_request(void)
+{
+	if (!h2_menu_available())
+	{
+		platform_log("h2 menu: the hub asked for Halo 2's main menu, whose files are not there");
+		return;
+	}
+	h2_menu.hub = TRUE;
+	h2_menu.hub_now = TRUE;
+	h2_menu.hub_return = FALSE;
+	h2_menu.asked = FALSE;
+	h2_menu.returning = FALSE;
+	h2_menu.away = FALSE;
+	h2_menu.scenario_index = NONE;
+	platform_log("h2 menu: Halo 2's main menu asked for (the hub)");
+}
+
+void h2_menu_hub_release(void)
+{
+	if (h2_menu.hub)
+		platform_log("h2 menu: let go (the hub picked Halo CE)");
+	h2_menu.hub = FALSE;
+	h2_menu.hub_now = FALSE;
+	h2_menu.hub_return = FALSE;
+	h2_menu.returning = FALSE;
+	h2_menu.away = FALSE;
+}
+
+boolean h2_menu_hub_return_take(void)
+{
+	boolean result = h2_menu.hub_return;
+
+	h2_menu.hub_return = FALSE;
+	return result;
 }
 
 boolean h2_menu_scene(void)
@@ -221,6 +295,10 @@ static short h2_menu_screen(void)
 {
 	return h2_menu.stack[h2_menu.depth - 1];
 }
+
+static void h2_menu_leave_for_hub(char const *why);
+/* (the settings panel's Open the game hub: system_link_shortcut.h) */
+extern volatile int halo_hub_request;
 
 /* ---- the lobby's art (over this engine's lobby, on ui.map: the main
 menu level's bitmaps are not there - its art file's images made textures
@@ -913,6 +991,26 @@ static void h2_menu_lobby_bitmap(struct h2_menu_frame const *frame, char const *
 	}
 }
 
+/* a lobby row's emblem (Halo 2's player_skin_lobby: ui_small_emblem, its
+bounds top -1, left -13, bottom -62, right 48 about the row's point): this
+machine's player's, or what its machine told the host (h2_emblem.h) */
+static void h2_menu_lobby_emblem(struct h2_menu_frame const *frame, struct network_player const *player, real x, real y)
+{
+	struct h2_emblem emblem;
+	struct bitmap_data *bitmap;
+	real x0 = frame->x + (x - 13.0f) * frame->scale, y0 = frame->y - (y - 1.0f) * frame->scale, size = 61.0f * frame->scale;
+	struct network_game_client *client = global_network_game_client_get();
+	short own = client ? network_game_client_get_machine_index(client) : NONE;
+
+	if (player->machine_index == own)
+		h2_emblem_local(0, &emblem);
+	else if (!h2_emblem_network_player(player, &emblem))
+		return;
+	if (h2_emblem_ready() && (bitmap = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+		h2_menu_quad(bitmap, x0, y0, x0 + size, y0 + size, 0.0f, 0.0f, 1.0f, 1.0f, h2_menu_color(1.0f, 1.0f, 1.0f, 1.0f),
+			H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+}
+
 /* what the lobby shows, of this engine's lobby (menu_functions.c's "port h3
 pregame" reads the same): the tabs, what it waits for, the party's leader,
 the game - its kind, its game type on its map, its quick options -, the
@@ -1035,19 +1133,37 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 		h2_menu_lobby_text(frame, body, 1, -130, -580, -170, -150, 1.0f, 1.0f, 1.0f, text);
 	}
 	h2_menu_lobby_text(frame, body, 1, -195, -675, -235, -300, 1.0f, 1.0f, 1.0f, h2_menu_lobby_words("gametype_options_format"));
+	/* (Halo 2's Quick Options, the five lines of its pregame lobby's card -
+	Score to Win Round, Round Time Limit, Starting Weapon, Weapons on Map,
+	Motion Sensor (Halo 2 Vista's lobby, a LIVE custom game) -, from this
+	engine's variant: its score, its options' time limit, its weapon set -
+	the game's own weapons "Map Default", as Halo 2 says it -, and whether
+	the motion sensor draws; the starting weapon is the map's here) */
 	{
 		struct universal_variant const *rules = &game->variant.universal_variant;
+		struct game_variant_options const *options = game_variant_options_get();
+		/* (game_engine.c enum game_engine_weapons, in its order) */
+		static char const *const weapon_sets[] =
+		{
+			"Map Default", "Pistols", "Assault Rifles", "Plasma Weapons", "Snipers", "No Sniping", "Rockets", "Shotguns",
+			"Short Range", "Human", "No Grenades",
+		};
 		char lines[6][64];
 		long count = 0;
 
-		snprintf(lines[count++], 64, "Score to Win: %ld", (long)rules->score_to_win);
-		snprintf(lines[count++], 64, "Teams: %s", rules->teams ? "On" : "Off");
-		snprintf(lines[count++], 64, "Respawn Time: %ld s", (long)rules->respawn_time / 30);
-		if (rules->lives > 0)
-			snprintf(lines[count++], 64, "Lives: %ld", (long)rules->lives);
+		if (rules->score_to_win > 0)
+			snprintf(lines[count++], 64, "Score to Win Round: %ld", (long)rules->score_to_win);
 		else
-			snprintf(lines[count++], 64, "Lives: Unlimited");
-		snprintf(lines[count++], 64, "Suicide Penalty: %ld s", (long)rules->suicide_penalty / 30);
+			snprintf(lines[count++], 64, "Score to Win Round: None");
+		if (options && options->time_limit > 0)
+			snprintf(lines[count++], 64, "Round Time Limit: %d Minute%s", (int)options->time_limit, options->time_limit == 1 ? "" : "s");
+		else
+			snprintf(lines[count++], 64, "Round Time Limit: None");
+		snprintf(lines[count++], 64, "Starting Weapon: Map Default");
+		snprintf(lines[count++], 64, "Weapons on Map: %s", rules->weapon_set >= 0 && rules->weapon_set < (long)NUMBEROF(weapon_sets) ?
+			weapon_sets[rules->weapon_set] : "Map Default");
+		snprintf(lines[count++], 64, "Motion Sensor: %s", TEST_FLAG(rules->flags, _game_variant_draw_object_in_motion_sensor_bit) ?
+			"On" : "Off");
 		for (k = 0; k < count; k++)
 			h2_menu_lobby_text(frame, body, 1, (short)(-235 - 40 * k), -675, (short)(-275 - 40 * k), -50, light[0], light[1], light[2],
 				lines[k]);
@@ -1084,6 +1200,7 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 				real x = (real)lobby->player_x, y = (real)lobby->player_y + (real)lobby->player_step * (real)row;
 				long t;
 
+				h2_menu_lobby_emblem(frame, player, x, y);
 				h2_menu_draw_bitmaps(frame, owner, row == 0, x, y, 1.0f, (real)(system_milliseconds() - h2_menu.start_time) / 1000.0f);
 				for (t = 0; t < h2_menu.file->text_count; t++)
 				{
@@ -2673,12 +2790,42 @@ static void h2_menu_update(unsigned long now)
 		else if (h2_menu.pause)
 			h2_menu_pause_close("resumed");
 		else
-		{
-			platform_log("h2 menu: back: this engine's main menu");
-			h2_menu.leaving = TRUE;
-			main_goto_main_menu();
-		}
+			h2_menu_leave_for_hub("back");
 	}
+}
+
+/* this menu left (its main menu's B; the settings panel's Open the game
+hub): asked for by the hub, the hub again over this engine's main menu
+(menu_functions.c); by the dev switch, that menu */
+static void h2_menu_leave_for_hub(char const *why)
+{
+	if (h2_menu.leaving)
+		return;
+	platform_log("h2 menu: %s: %s", why, h2_menu.hub ? "the game hub" : "this engine's main menu");
+	h2_menu.leaving = TRUE;
+	if (h2_menu.hub)
+	{
+		h2_menu.hub_return = TRUE;
+		h2_menu.hub = FALSE;
+	}
+	main_goto_main_menu();
+}
+
+void h2_menu_hub_leave(void)
+{
+	if (!h2_menu_scene() || !h2_menu.loaded)
+		return;
+	/* (asked for from the dev switch's menu too: the hub wanted then) */
+	h2_menu.hub = TRUE;
+	/* (a game being started from here: left alone) */
+	if (h2_menu.leaving)
+		return;
+	/* (the screens over the main menu closed with it: the pause stays as
+	it is - a game's) */
+	if (h2_menu.pause)
+		return;
+	h2_menu_sound(_h2_menu_sound_back);
+	h2_menu_leave_for_hub("the settings panel's Open the game hub");
 }
 
 /* ---------- public code */
@@ -3088,6 +3235,13 @@ void h2_menu_main_menu_update(void)
 
 	h2_menu_lobby_update();
 	h2_menu_code_watch();
+	/* (the settings panel's Open the game hub while this menu is up: this
+	engine's menus are not running then, so it is answered here) */
+	if (h2_menu_scene() && h2_menu.loaded && __atomic_load_n(&halo_hub_request, __ATOMIC_ACQUIRE))
+	{
+		__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+		h2_menu_hub_leave();
+	}
 	if (h2_menu.pause_fallback)
 	{
 		char const *name = h2_menu.pause_fallback;
@@ -3131,9 +3285,9 @@ void h2_menu_main_menu_update(void)
 		main_menu_since = system_milliseconds() | 1;
 	/* (and a scripted pad's run, HALO_TEST_PAD: once its start - the main
 	menu up a second, xinput_sdl.c - is met) */
-	if (system_milliseconds() - main_menu_since < 2500)
+	if (system_milliseconds() - main_menu_since < 2500 && !h2_menu.hub_now)
 		return;
-	if (getenv("HALO_TEST_PAD") && getenv("HALO_TEST_PAD")[0])
+	if (getenv("HALO_TEST_PAD") && getenv("HALO_TEST_PAD")[0] && !h2_menu.hub_now)
 	{
 		int test_input_main_menu_ready(void);
 
@@ -3141,7 +3295,8 @@ void h2_menu_main_menu_update(void)
 			return;
 	}
 	h2_menu.asked = TRUE;
-	platform_log("h2 menu: Halo 2's main menu asked for (HALO_H2_MENU)");
+	h2_menu.hub_now = FALSE;
+	platform_log("h2 menu: Halo 2's main menu asked for (%s)", h2_menu.hub ? "the hub" : "HALO_H2_MENU");
 	main_set_map_name("scenarios\\ui\\mainmenu\\mainmenu");
 }
 
