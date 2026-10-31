@@ -44,6 +44,19 @@ enum
 	H2_HUD_TEXT_VARIANT_NAME,
 	H2_HUD_TEXT_TIME_LEFT,
 
+	/* a Halo 2 weapon's prompts, the weap tag's ten messages in their
+	order (h2_hud_weapon_message) */
+	H2_HUD_PROMPT_PICKUP = 0,
+	H2_HUD_PROMPT_SWAP,
+	H2_HUD_PROMPT_PICKUP_OR_DUAL,
+	H2_HUD_PROMPT_SWAP_OR_DUAL,
+	H2_HUD_PROMPT_DUAL,
+	H2_HUD_PROMPT_PICKED_UP,
+	H2_HUD_PROMPT_AMMO_SINGULAR,
+	H2_HUD_PROMPT_AMMO_PLURAL,
+	H2_HUD_PROMPT_SWITCH_TO,
+	H2_HUD_PROMPT_SWAP_AI,
+
 	/* Halo 2's anchors */
 	H2_HUD_ANCHOR_TOP_RIGHT = 0,
 	H2_HUD_ANCHOR_TOP_LEFT,
@@ -150,6 +163,15 @@ struct h2_hud_file_widget
 };
 
 /* ---------- prototypes/H2_HUD.C */
+
+/* (hud.c, hud_messaging.c) one of a Halo 2 weapon's prompts from the
+player's own map (H2_HUD_PROMPT_...), its glyphs kept: U+E47C/U+E47D the
+hold verb, U+E449/U+E46A the switch weapon button, U+E448, U+E45A, U+E45B,
+U+E461, U+E467 the action button, U+E1xx the weapon's picture, U+E422 a
+count, "\r\n" a new line; NULL none */
+wchar_t const *h2_hud_weapon_message(long definition_index, int which);
+/* (hud_messaging.c) a weapon object's definition (NONE: no such weapon) */
+long h2_hud_weapon_object_definition(long weapon_index);
 
 /* (hud.c) the local player's Halo 2 HUD drawn if the level is a Halo 2
 one with its HUD file: TRUE then (this engine's unit and weapon HUD are

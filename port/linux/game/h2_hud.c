@@ -1690,7 +1690,12 @@ enum
 	H2_HUD_MP_EVENTS = 192,
 	H2_HUD_MP_EVENT_TEXT = 96,
 	H2_HUD_MP_EVENT_SOUND = 96,
-	H2_HUD_MP_STRING_IDS = 256,
+	H2_HUD_MP_STRING_IDS = 640,
+	/* the weapons' prompts (a weap tag's ten message string ids, 0xCC on:
+	h2_hud_weapon_message's H2_HUD_PROMPT_...) */
+	H2_HUD_MP_WEAPONS = 40,
+	H2_HUD_MP_WEAPON_MESSAGES = 10,
+	H2_HUD_MP_PROMPT_TEXT = 96,
 
 	/* (damage.c's damage categories - Halo 2's jpt! category enum is this
 	engine's, h2_weapons.c) */
@@ -1701,6 +1706,7 @@ enum
 };
 
 static void h2_hud_wide_append(wchar_t *out, long out_count, wchar_t const *text);
+static void h2_hud_prompt_plain(wchar_t const *text, long count, wchar_t *out, long out_count);
 
 struct h2_hud_mp_event
 {
@@ -1726,6 +1732,19 @@ static struct
 	red, blue, yellow, green, purple, orange, brown, pink, grey) */
 	long team_color_count;
 	float team_colors[16][3];
+	/* the weapons' prompts: each weap tag of the map (its name's last part,
+	"battle_rifle") and the pack's texts of its ten message string ids
+	(0xCC: pickup, swap, pickup or dual, swap or dual, dual-only, picked
+	up, singular quantity, plural quantity, switch-to, switch-to from ai),
+	their glyphs kept (the private-use characters MCC's font draws as the
+	buttons and the weapons' pictures); "" none */
+	long weapon_count;
+	struct h2_hud_mp_weapon
+	{
+		char name[32];
+		unsigned long ids[H2_HUD_MP_WEAPON_MESSAGES];
+		wchar_t text[H2_HUD_MP_WEAPON_MESSAGES][H2_HUD_MP_PROMPT_TEXT];
+	} weapons[H2_HUD_MP_WEAPONS];
 } h2_hud_mp;
 
 /* (h2_hud_draw) a team's colour of Halo 2's multiplayer globals (FALSE: none read) */
@@ -1762,6 +1781,25 @@ static void h2_hud_mp_text(char const *words, wchar_t *out, long out_count)
 			continue;
 		if (c == ' ' && length == 0)
 			continue;
+		out[length++] = (wchar_t)c;
+	}
+	out[length] = 0;
+}
+
+/* a pack string as wide characters, its glyphs kept (a prompt's) */
+static void h2_hud_mp_text_glyphs(char const *words, wchar_t *out, long out_count)
+{
+	unsigned char const *in = (unsigned char const *)words;
+	long length = 0;
+
+	for (; *in && length < out_count - 1; in++)
+	{
+		unsigned long c = *in;
+
+		if (c >= 0xE0 && in[1] && in[2])
+			c = (c & 0x0F) << 12 | (in[1] & 0x3F) << 6 | (in[2] & 0x3F), in += 2;
+		else if (c >= 0xC0 && in[1])
+			c = (c & 0x1F) << 6 | (in[1] & 0x3F), in++;
 		out[length++] = (wchar_t)c;
 	}
 	out[length] = 0;
@@ -1860,6 +1898,37 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 			h2_hud_mp.count++;
 		}
 	}
+	/* the weapons' prompts' string ids (weap 0xCC: the ten messages after
+	the on-ground scales at 0xC4, 0xC8 - H2EK's item block, checked against
+	shared.map's battle rifle: br_pickup, br_swap, -, -, -, br_picked_up,
+	br_ammo_singular, br_ammo_plural, br_switch_to, br_swap_ai) */
+	h2_hud_mp.weapon_count = 0;
+	for (index = 0; index < h2_cache_tag_count(cache) && h2_hud_mp.weapon_count < H2_HUD_MP_WEAPONS; index++)
+	{
+		struct h2_cache_tag weap;
+		struct h2_hud_mp_weapon *w = &h2_hud_mp.weapons[h2_hud_mp.weapon_count];
+		char const *name, *slash;
+		unsigned char const *p;
+		long m;
+
+		if (!h2_cache_tag_get(cache, index, &weap) || weap.group_tag != 'weap' || !(p = h2_cache_at(cache, weap.address + 0xCC, 4 * H2_HUD_MP_WEAPON_MESSAGES)))
+			continue;
+		name = h2_cache_tag_name(cache, index);
+		slash = name ? strrchr(name, '\\') : NULL;
+		if (!slash)
+			continue;
+		memset(w, 0, sizeof(*w));
+		snprintf(w->name, sizeof(w->name), "%s", slash + 1);
+		for (m = 0; m < H2_HUD_MP_WEAPON_MESSAGES; m++)
+		{
+			w->ids[m] = (unsigned long)p[4 * m] | (unsigned long)p[4 * m + 1] << 8 | (unsigned long)p[4 * m + 2] << 16 | (unsigned long)p[4 * m + 3] << 24;
+			if (w->ids[m] && w->ids[m] != 0xFFFFFFFFUL && wanted_count < H2_HUD_MP_STRING_IDS)
+				wanted[wanted_count++] = w->ids[m];
+			else
+				w->ids[m] = 0;
+		}
+		h2_hud_mp.weapon_count++;
+	}
 	/* their texts (the pack's strings with their ids), and the teams' names */
 	h2_hud_mp.team_names[0][0] = h2_hud_mp.team_names[1][0] = 0;
 	left = wanted_count + 2;
@@ -1888,6 +1957,19 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 			{
 				h2_hud_mp_text(words, h2_hud_mp.events[k].text, H2_HUD_MP_EVENT_TEXT);
 				left--;
+			}
+		}
+		for (k = 0; k < h2_hud_mp.weapon_count; k++)
+		{
+			long m;
+
+			for (m = 0; m < H2_HUD_MP_WEAPON_MESSAGES; m++)
+			{
+				if (h2_hud_mp.weapons[k].ids[m] == id && !h2_hud_mp.weapons[k].text[m][0])
+				{
+					h2_hud_mp_text_glyphs(words, h2_hud_mp.weapons[k].text[m], H2_HUD_MP_PROMPT_TEXT);
+					left--;
+				}
 			}
 		}
 	}
@@ -1927,6 +2009,16 @@ static void h2_hud_mp_load(void)
 		with_sound += h2_hud_mp.events[k].sound[0] != 0;
 	}
 	platform_log("h2 hud: %s: %ld multiplayer events read (%ld with text, %ld with a sound); players show on the motion sensor from %.3f wu/s", h2_hud.level, h2_hud_mp.count, with_text, with_sound, 1.05f * h2_hud_mp.sneak_forward);
+	{
+		long w, m, with_prompt = 0;
+
+		for (w = 0; w < h2_hud_mp.weapon_count; w++)
+		{
+			for (m = 0; m < H2_HUD_MP_WEAPON_MESSAGES; m++)
+				with_prompt += h2_hud_mp.weapons[w].text[m][0] != 0;
+		}
+		platform_log("h2 hud: %s: %ld weapons' prompts read from the map's pack (%ld lines)", h2_hud.level, h2_hud_mp.weapon_count, with_prompt);
+	}
 	if (getenv("HALO_H2_EVENT_LOG"))
 	{
 		for (k = 0; k < h2_hud_mp.count; k++)
@@ -2298,9 +2390,18 @@ it is not one of Halo 2's */
 int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition, wchar_t *out, long out_count)
 {
 	long k = h2_hud_weapon_entry(definition_index);
+	wchar_t const *pack;
 
 	if (k == NONE || out_count < 2)
 		return FALSE;
+	/* (the map's own lines first: picked up, the singular and plural
+	quantity messages - "Picked up \ue422 rounds for Battle Rifle") */
+	if ((pack = h2_hud_weapon_message(definition_index, !ammunition ? H2_HUD_PROMPT_PICKED_UP :
+		count == 1 ? H2_HUD_PROMPT_AMMO_SINGULAR : H2_HUD_PROMPT_AMMO_PLURAL)) != NULL)
+	{
+		h2_hud_prompt_plain(pack, count, out, out_count);
+		return TRUE;
+	}
 	h2_hud_localization_read();
 	out[0] = 0;
 	if (!ammunition)
@@ -2326,6 +2427,60 @@ int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition,
 		}
 	}
 	return TRUE;
+}
+
+/* (hud.c, hud_messaging.c) one of a Halo 2 weapon's prompts as the player's
+own map has it (the weap tag's message string ids, the globals' language
+pack's texts: "\ue47c \ue45a to swap for \ue112" - MCC's font draws
+U+E47C as the hold verb, U+E448..U+E46A as the buttons, U+E1xx as the
+weapon's picture, U+E422 a count): which H2_HUD_PROMPT_...; NULL where the
+weapon is not Halo 2's or the map has no such line */
+wchar_t const *h2_hud_weapon_message(long definition_index, int which)
+{
+	long k = h2_hud_weapon_entry(definition_index), w;
+
+	if (k == NONE || which < 0 || which >= H2_HUD_MP_WEAPON_MESSAGES)
+		return NULL;
+	h2_hud_mp_load();
+	for (w = 0; w < h2_hud_mp.weapon_count; w++)
+	{
+		if (!strcmp(h2_hud_mp.weapons[w].name, h2_hud_weapon_words[k].tag))
+			return h2_hud_mp.weapons[w].text[which][0] ? h2_hud_mp.weapons[w].text[which] : NULL;
+	}
+	return NULL;
+}
+
+/* (hud_messaging.c) a weapon object's definition (NONE: no such weapon) */
+long h2_hud_weapon_object_definition(long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+
+	return weapon ? weapon->definition_index : NONE;
+}
+
+/* a prompt's text with a count put in for U+E422 and its other glyphs
+left out (the "Picked up ..." lines) */
+static void h2_hud_prompt_plain(wchar_t const *text, long count, wchar_t *out, long out_count)
+{
+	long length = 0;
+
+	for (; *text && length < out_count - 1; text++)
+	{
+		if (*text == 0xE422)
+		{
+			char number[16];
+			long i;
+
+			snprintf(number, sizeof(number), "%ld", count);
+			for (i = 0; number[i] && length < out_count - 1; i++)
+				out[length++] = (wchar_t)number[i];
+		}
+		else if (*text >= 0xE000 && *text <= 0xF8FF)
+			continue;
+		else
+			out[length++] = *text;
+	}
+	out[length] = 0;
 }
 
 #pragma pop_macro("fopen")
