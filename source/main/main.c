@@ -7866,6 +7866,33 @@ static boolean main_test_autoplay_boss(
 		return FALSE;
 	}
 	level = tag_get_name(global_scenario_index);
+	/* (06a's last waves: at the Covenant camp, in BSP 2, whatever a housekeeping
+	volume last asked for - the Flood of an unloaded BSP cannot be fought) */
+	if (strstr(level, "06a_sentinelwalls") && hs_runtime_waits_for_text("g_qz_cov_def_spawn"))
+	{
+		if (global_structure_bsp_index != 2)
+			hs_compile_and_evaluate("(begin (switch_bsp 2) (object_teleport (player0) cov_defense_a))");
+		else
+			hs_compile_and_evaluate("(ai_kill qz_cov_def_flood)");
+		return TRUE;
+	}
+	/* (04b's end: the Heretic Leader dead; @fight does not chase him) */
+	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("(= (ai_living_count"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, _object_mask_biped, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			if (strstr(tag_get_name(object->definition_index), "heretic_") && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			{
+				platform_log("autoplay: %s killed", tag_get_name(object->definition_index));
+				unit_kill(iterator.index);
+			}
+		}
+		return TRUE;
+	}
 	/* (same: past the cable room the volume is not one a player walks to) */
 	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("vol_hangar_cutscene_start"))
 		hs_compile_and_evaluate("(set in_cable_room false)");
@@ -7880,7 +7907,23 @@ static boolean main_test_autoplay_boss(
 			static short boss_steps;
 
 			if (++boss_steps > 16)
-				hs_compile_and_evaluate("(object_set_shield (list_get (ai_actors hl_boss_random) 0) 0)");
+			{
+				platform_log("autoplay: the Heretic Leader's shield put down");
+				{
+					struct object_iterator iterator;
+					struct object_datum *object;
+
+					object_iterator_new(&iterator, _object_mask_biped, 0);
+					while ((object = object_iterator_next(&iterator)) != NULL)
+					{
+						if (strstr(tag_get_name(object->definition_index), "heretic_") && !strstr(tag_get_name(object->definition_index), "grunt"))
+						{
+							object->object.shield_vitality = 0.f;
+							object->object.shield_stun_ticks = 300;
+						}
+					}
+				}
+			}
 		}
 		struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
 		short slot;
