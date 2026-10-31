@@ -19,6 +19,19 @@ without asking: **online and security** (lobbies, who may join a Halo 2 game,
 the netcode, fuzzing), **vehicles and weapons**, and **integration** (merging
 and testing every branch, yours included).
 
+## Where the lanes stand (Oct 31 2026)
+
+Live status is in the pinned tracker issue (#12). In short:
+
+- **1. Campaign and AI:** running. Cairo Station reaches its end; a sweep of every mission is under way, then scripts, cutscenes, AI and skulls.
+- **2. Visual parity:** plasma, bloom, sea, shields, suns, decals, glass and object lighting are in on PC. Weather plates and a few maps' skies are open.
+- **4. Jolt physics:** vehicle hulls running behind a switch.
+- **5. Multiplayer rules and feel:** map logic, player logic, vehicle damage and medals are in.
+- **6. Sound and music:** map ambience and the mix are in. PC reverb is open.
+- **7. Menus and HUD finish:** score panel, Territories, prompts and the post-game report are in; the Halo 2 menu's rows and mouse support are in testing.
+- **9. Collection hub:** in `1.2.0`; game switcher in the lobbies.
+- **12. Map picker:** one list by game, with map pictures in testing.
+
 ## Open lanes
 
 ### 1. Campaign and AI
