@@ -3929,3 +3929,20 @@ void weapons_debug_dump(void)
 	}
 }
 #endif
+
+#ifdef HALO_LINUX
+/* (port) Halo 2's weapon_hold_trigger <weapon> <trigger> <down>: the script's
+finger on a weapon no unit holds (03a's Scarab gun, 05a's turrets, 06b's SMGs) */
+void weapon_script_hold_trigger(
+	long weapon_index,
+	short trigger_index,
+	boolean down)
+{
+	struct weapon_datum *weapon= (struct weapon_datum *)object_try_and_get_and_verify_type(weapon_index, _object_mask_weapon);
+
+	if (weapon && trigger_index==0)
+	{
+		SET_FLAG(weapon->weapon.control_flags, _weapon_control_primary_trigger_bit, down);
+	}
+}
+#endif
