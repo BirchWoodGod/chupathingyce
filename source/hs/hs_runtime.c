@@ -1212,6 +1212,14 @@ static void hs_runtime_collect_volumes(
 	}
 	if (!strcmp(name, "not"))
 		negated = !negated;
+	/* (a wait written as a choice - 01a's elevator: (sleep_until (if (volume_
+	test_objects_all tv (players)) (begin true) (if (> timer 0) ...))) -: the
+	first if's condition, the sleep_until's own only) */
+	if (depth == 0 && !strcmp(name, "if") && child != NONE)
+	{
+		hs_runtime_collect_volumes(child, negated, volumes, count, maximum, depth + 1);
+		return;
+	}
 	/* (a polling loop's body - (begin (if ...) false), orders by where the
 	players are - is no wait for them to be anywhere) */
 	if (!strcmp(name, "if") || !strcmp(name, "cond") || !strcmp(name, "begin") || !strcmp(name, "begin_random") ||
@@ -1361,6 +1369,26 @@ static void hs_runtime_collect_object_values(
 		{
 			hs_runtime_collect_object_values(last, names, kinds, values, count, maximum, depth + 1);
 		}
+		/* (a begin of ifs - 01a's training waits (begin (if (< (objects_
+		distance_to_flag (players) zapper_flag) 2.5) true) (if ...)) -: the
+		first if's condition) */
+		else if (last != NONE)
+		{
+			for (child = hs_syntax_get(hs_syntax_get(expression_index)->data)->next_node_index; child != NONE;
+				child = hs_syntax_get(child)->next_node_index)
+			{
+				char const *child_name = hs_runtime_node_function_name(child);
+
+				if (child_name && !strcmp(child_name, "if"))
+				{
+					long condition = hs_syntax_get(hs_syntax_get(child)->data)->next_node_index;
+
+					if (condition != NONE)
+						hs_runtime_collect_object_values(condition, names, kinds, values, count, maximum, depth + 1);
+					break;
+				}
+			}
+		}
 		return;
 	}
 	if (!name || !strcmp(name, "not") || !strcmp(name, "if") || !strcmp(name, "cond") ||
@@ -1392,6 +1420,27 @@ static void hs_runtime_collect_object_values(
 			{
 				names[*count] = object->short_value;
 				kinds[*count] = 3;
+				values[*count] = constant->real_value;
+				(*count)++;
+			}
+			return;
+		}
+		/* (the players near a cutscene flag: (< (objects_distance_to_flag
+		(players) zapper_flag) 2.5), 01a's training; kind 4, the flag's index) */
+		if (what && !strcmp(what, "objects_distance_to_flag") && name[0] == '<' &&
+			TEST_FLAG(constant->flags, _hs_syntax_node_primitive_bit) && constant->type == _hs_type_real)
+		{
+			long list = hs_syntax_get(hs_syntax_get(child)->data)->next_node_index;
+			long argument = list != NONE ? hs_syntax_get(list)->next_node_index : NONE;
+			char const *list_name = list != NONE ? hs_runtime_node_function_name(list) : NULL;
+			struct hs_syntax_node *flag = argument != NONE ? hs_syntax_get(argument) : NULL;
+
+			if (list_name && (!strcmp(list_name, "players") || !strncmp(list_name, "player", 6)) && flag &&
+				TEST_FLAG(flag->flags, _hs_syntax_node_primitive_bit) && !TEST_FLAG(flag->flags, _hs_syntax_node_global_bit) &&
+				flag->short_value >= 0 && flag->short_value < global_scenario_get()->cutscene_flags.count)
+			{
+				names[*count] = flag->short_value;
+				kinds[*count] = 4;
 				values[*count] = constant->real_value;
 				(*count)++;
 			}

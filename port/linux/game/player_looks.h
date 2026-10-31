@@ -27,6 +27,11 @@ t:\player_looks.txt, a line a look of each profile (blam.sav has no room).
 #include "math/real_math.h"
 #include "player_look_protocol.h"
 
+/* the packs that bring Halo 2's models to a Halo CE level or the menus: their
+bipeds are only drawn, never the level's (h2_player_models_biped) */
+#define PLAYER_LOOK_PACK_H2_SPARTAN "h2_spartan_look"
+#define PLAYER_LOOK_PACK_H2_ELITE "h2_elite_look"
+
 enum
 {
 	/* the games a look is kept for; the first, every game (the check mark) */

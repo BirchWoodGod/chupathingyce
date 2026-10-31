@@ -61,15 +61,19 @@ is used for. No Bungie text is kept here.
 #include "math/real_math.h"
 #include "memory/data.h"
 #include "objects/objects.h"
+#include "objects/damage.h"
 #include "objects/object_types.h"
 #include "game/player_control.h"
 #include "sound/game_sound.h"
 #include "sound/sound_manager.h"
 #include "devices/devices.h"
+#include "devices/device_machines.h"
+#include "physics/physics.h"
 #include "interface/interface.h"
 #include "interface/hud_definitions.h"
 #include "game/players.h"
 #include "units/units.h"
+#include "units/vehicle_scripting.h"
 #include "sound/sound_definitions.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
@@ -864,6 +868,7 @@ static struct
 	/* object_hide's hidden objects; the enabled kill volumes */
 	long hidden[256];
 	long hidden_count;
+	real standard_gravity;    /* (physics_set_gravity: this engine's before; 0 not changed) */
 	/* (cinematic lighting: the objects lit by it, and its lights - Halo 2's
 	primary and secondary (pitch, yaw degrees; colour) and ambient) */
 	long cinematic_lit[64];
@@ -1736,6 +1741,26 @@ H2_ALIGN static void vehicle_load_magic_evaluate(short function_index, long thre
 		count = h2_ai_vehicle_load_cargo(a[0], (char const *)a[1], a[2]);
 		if (!count && !object_try_and_get(a[2]))
 			count = vehicle_scripting_load_magic(a[0], (char const *)a[1], a[2]);
+		/* (one unit passed as itself - 04b's player into the falling Banshee,
+		whose banshee_killer kills a player not in banshee_d; the Scarab's
+		gunners -: the seat named, else its first free one) */
+		else if (!count && object_try_and_get_and_verify_type(a[2], _object_mask_biped))
+		{
+			short seats[16], seat_count, k;
+
+			if (object_get(a[2])->object.parent_object_index != NONE)
+				object_detach(a[2]);
+			seat_count = vehicle_scripting_find_available_seats(a[0], (char const *)a[1], NONE, seats, NUMBEROF(seats));
+			if (seat_count <= 0)
+				seat_count = vehicle_scripting_find_available_seats(a[0], "", NONE, seats, NUMBEROF(seats));
+			for (k = 0; k < seat_count && !count; k++)
+			{
+				if (unit_enter_seat(a[2], a[0], seats[k]))
+					count = 1;
+			}
+			platform_log("h2 scripts: vehicle_load_magic: %s into %s seat '%s': %s (%d free)", tag_get_name(object_get(a[2])->definition_index),
+				tag_get_name(object_get(a[0])->definition_index), a[1] ? (char const *)a[1] : "", count ? "seated" : "not seated", (int)seat_count);
+		}
 	}
 	hs_return(thread_index, return_short(count));
 }
@@ -2132,6 +2157,183 @@ H2_ALIGN static void effect_new_evaluate(short function_index, long thread_index
 	{
 		hs_effect_new(effect, argument_short(a, 1));
 		h2_scripts_globals.effects_played++;
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (damage_object <damage> <object>): an effect with damage (upper bound 0x24:
+h2_damage.c) takes the object's shield and body - its only use, 06a's door
+absorbers (60), breaks them; 07a's flyby is a shake, no damage, not played
+here. Not 1:1: no damage amount against the object's vitality */
+H2_ALIGN static void damage_object_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_cache *cache = h2_scripts_cache();
+	struct h2_cache_tag tag;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && a[1] != NONE && object_try_and_get(a[1]) && cache &&
+		h2_cache_tag_get(cache, a[0] & 0xFFFF, &tag))
+	{
+		unsigned long bits = h2_cache_read32(cache, tag.address + 0x24);
+		real damage;
+
+		memcpy(&damage, &bits, sizeof(damage));
+		if (damage > 0.0f)
+		{
+			object_deplete_shield(a[1]);
+			object_deplete_body(a[1]);
+		}
+	}
+	hs_return(thread_index, 0);
+}
+
+/* (map_reset): starts the map from the beginning */
+H2_ALIGN static void map_reset_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	void main_reset_map(void);
+
+	if (!arguments_get(function_index, thread_index, initialize))
+		return;
+	main_reset_map();
+	hs_return(thread_index, 0);
+}
+
+/* (object_at_marker <object> <marker>): the object attached at that marker of
+the parent (hs_doc): nothing here records which marker a child took, so the
+child nearest the marker, within 1.5 wu - 03b's and 08b's Scarab turrets, for
+vehicle_load_magic */
+H2_ALIGN static void object_at_marker_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long result = NONE;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get(a[0]) && a[1])
+	{
+		struct object_marker marker;
+
+		if (object_get_marker_by_name(a[0], script_string(a[1]), &marker, 1) > 0)
+		{
+			long child = object_get(a[0])->object.first_child_object_index;
+			real best = 1.5f * 1.5f;
+
+			for (; child != NONE; child = object_get(child)->object.next_object_index)
+			{
+				real_point3d origin;
+				real d;
+
+				object_get_origin(child, &origin);
+				d = distance_squared3d(&origin, &marker.matrix.position);
+				if (d < best)
+					best = d, result = child;
+			}
+		}
+	}
+	hs_return(thread_index, result);
+}
+
+/* (player_disable_movement <boolean>): the look stick works, nothing else
+(01a's training holds the player until each step) */
+H2_ALIGN static void player_disable_movement_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	player_control_set_movement_disabled(argument_boolean(a, 0));
+	hs_return(thread_index, 0);
+}
+
+/* player_action_test_melee, _vision_trigger (the Arbiter's stealth), _cancel
+(Halo 2's back button): since the last player_action_test_reset */
+H2_ALIGN static void player_action_test_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+	boolean tested;
+
+	if (!a || !function)
+		return;
+	tested = strstr(function->name, "melee") ? player_control_action_test_melee() :
+		strstr(function->name, "vision") ? player_control_action_test_vision_trigger() : player_control_action_test_back();
+	hs_return(thread_index, return_boolean(tested));
+}
+
+/* (player_flashlight_on): any player's */
+H2_ALIGN static void player_flashlight_on_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	short i;
+	boolean on = FALSE;
+
+	if (!a)
+		return;
+	for (i = 0; i < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS && !on; i++)
+	{
+		long player_index = local_player_get_player_index(i);
+
+		if (player_index != NONE && player_get(player_index)->unit_index != NONE)
+			on = unit_get_current_flashlight_state(player_get(player_index)->unit_index);
+	}
+	hs_return(thread_index, return_boolean(on));
+}
+
+/* (physics_set_gravity <real>): relative to Halo's standard gravity - 01b's
+and 04b's airless and reversed gravity scenes */
+H2_ALIGN static void physics_set_gravity_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (h2_scripts_globals.standard_gravity == 0.0f)
+		h2_scripts_globals.standard_gravity = global_gravity;
+	global_gravity = h2_scripts_globals.standard_gravity * argument_real(a, 0);
+	hs_return(thread_index, 0);
+}
+
+/* (device_closes_automatically_set <device> <boolean>): FALSE, a door stays
+open once opened (06b's, 07a's council exit, ...) */
+H2_ALIGN static void device_closes_automatically_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE && machine_try_and_get(a[0]))
+		SET_FLAG(machine_get(a[0])->machine.flags, _machine_does_not_close_automatically_bit, !argument_boolean(a, 1));
+	hs_return(thread_index, 0);
+}
+
+/* (cinematic_clone_players_weapon <object> <marker> <marker>): the first
+player's weapon in hand, cloned and attached to the object's marker - the
+cutscene's Chief or Arbiter holds what the player held */
+H2_ALIGN static void cinematic_clone_players_weapon_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long player_index = local_player_get_player_index(0);
+	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get(a[0]) && unit_index != NONE && object_try_and_get(unit_index))
+	{
+		long weapon = unit_inventory_get_weapon(unit_index, unit_get(unit_index)->unit.current_weapon_index);
+
+		if (weapon != NONE && object_try_and_get(weapon))
+		{
+			struct object_placement_data placement;
+			long clone;
+
+			object_placement_data_new(&placement, object_get(weapon)->definition_index, NONE);
+			object_get_origin(a[0], &placement.position);
+			clone = object_new(&placement);
+			if (clone != NONE)
+				objects_scripting_attach(a[0], script_string(a[1]), clone, script_string(a[2]));
+		}
 	}
 	hs_return(thread_index, 0);
 }
@@ -2802,6 +3004,23 @@ static struct native_function const native_functions[] =
 	{ "player_action_test_lookstick_forward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
 	{ "player_action_test_lookstick_backward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
 	{ "player_action_test_look_up_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
+	{ "cinematic_clone_players_weapon", _hs_type_void, cinematic_clone_players_weapon_evaluate, 3,
+		{ _hs_type_object, _hs_type_string, _hs_type_string } },
+	{ "damage_object", _hs_type_void, damage_object_evaluate, 2, { _hs_type_long_integer, _hs_type_object } },
+	{ "map_reset", _hs_type_void, map_reset_evaluate, 0, { 0 } },
+	{ "object_at_marker", _hs_type_object, object_at_marker_evaluate, 2, { _hs_type_object, _hs_type_string } },
+	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
+	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
+	{ "player_action_test_vision_trigger", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
+	{ "player_action_test_cancel", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
+	{ "player_flashlight_on", _hs_type_boolean, player_flashlight_on_evaluate, 0, { 0 } },
+	{ "physics_set_gravity", _hs_type_void, physics_set_gravity_evaluate, 1, { _hs_type_real } },
+	{ "device_closes_automatically_set", _hs_type_void, device_closes_automatically_evaluate, 2, { _hs_type_device, _hs_type_boolean } },
+	/* (Halo 2's phantom power latch, a look; no-ops here) */
+	{ "object_set_phantom_power", _hs_type_void, nothing_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "physics_disable_character_ground_adhesion_forces", _hs_type_void, nothing_evaluate, 1, { _hs_type_real } },
+	{ "set_global_sound_environment", _hs_type_void, nothing_evaluate, 6,
+		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_long_integer, _hs_type_real } },
 	{ "player_action_test_look_down_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
 	{ "player_action_test_look_pitch_end", _hs_type_void, nothing_evaluate, 0, { 0 } },
 };
@@ -2838,7 +3057,7 @@ static char const *const engine_refused[] =
 	"time_code_show", "time_code_start", "time_code_reset",
 	"camera_control", "camera_set", "camera_time", "unit_get_custom_animation_time", "scenery_get_animation_time",
 	"unit_stop_custom_animation", "switch_bsp", "structure_bsp_index", "print",
-	"map_reset", "cinematic_set_title",
+	"cinematic_set_title",
 };
 
 /* nothing to do here (no stand-in logged): predicting, lighting and
@@ -3897,6 +4116,11 @@ void h2_scripts_update(void)
 
 void h2_scripts_dispose_from_old_map(void)
 {
+	/* (what a level's scripts set outside the game state ends with it) */
+	if (h2_scripts_globals.standard_gravity != 0.0f)
+		global_gravity = h2_scripts_globals.standard_gravity;
+	h2_scripts_globals.standard_gravity = 0.0f;
+	player_control_set_movement_disabled(FALSE);
 	h2_ai_dispose_from_old_map();
 	memset(h2_device_animations, 0, sizeof(h2_device_animations));
 	report("map left");
