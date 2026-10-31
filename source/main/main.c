@@ -7827,6 +7827,8 @@ a ranged weapon when he holds only a sword or a hammer. 08b: tv_boss_platform
 the e1 threads' volumes. 05b: Regret (temple_center_start waits on his deaths):
 his gravity throne's seat boarded as the player's action does, again every
 step, and the action pressed to board */
+static boolean main_test_boss_fight_seen;
+
 static boolean main_test_autoplay_boss(
 	void)
 {
@@ -7877,7 +7879,7 @@ static boolean main_test_autoplay_boss(
 		return TRUE;
 	}
 	/* (04b's end: the Heretic Leader dead; @fight does not chase him) */
-	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("(= (ai_living_count"))
+	if (strstr(level, "04b_floodlab") && main_test_boss_fight_seen && hs_runtime_waits_for_text("(= (ai_living_count"))
 	{
 		struct object_iterator iterator;
 		struct object_datum *object;
@@ -7908,6 +7910,7 @@ static boolean main_test_autoplay_boss(
 
 			if (++boss_steps > 16)
 			{
+				main_test_boss_fight_seen = TRUE;
 				platform_log("autoplay: the Heretic Leader's shield put down");
 				{
 					struct object_iterator iterator;
