@@ -62,12 +62,20 @@ struct light_volume_definition
 	char attachment_marker[32];
 	short type;
 	word flags;
-	/* port: (Halo 2's light volumes, port/linux/game/h2_effects.c) the
-	least radius of a sprite as a fraction of the view's width (Halo 2's
-	"radius frac min": a plasma bolt's glow never under 1/32 of the view),
-	0 none - every Halo CE tag's */
+	/* port: (Halo 2's light volumes, port/linux/game/h2_effects.c) Halo 2's
+	"radius frac min" as the tag has it (kept, not applied: see
+	light_volumes.c), 0 - every Halo CE tag's */
 	real port_radius_view_floor;
-	long unknown28[3];
+	/* port: Halo 2's "x-buffer spacing" (pixels between the slices drawn
+	along the volume on the screen), "x-buffer min iterations" and "x-buffer
+	max iterations" (how many slices at the least and most) - a Halo 2
+	volume's bounded overdraw; spacing 0 - a Halo CE tag's, every sprite
+	drawn as authored */
+	short port_xbuffer_spacing;
+	short port_xbuffer_min_iterations;
+	short port_xbuffer_max_iterations;
+	short pad2E;
+	long unknown30;
 	real near_fade_distance;
 	real far_fade_distance;
 	real perpendicular_brightness_scale;

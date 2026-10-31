@@ -44,6 +44,9 @@ symbols in this file:
 #include "rasterizer/rasterizer_widgets.h"
 #include "rasterizer/rasterizer.h"
 #include "render/render.h"
+#ifdef HALO_LINUX
+#include "render/render_cameras_internal.h"
+#endif
 #include "saved games/game_state.h"
 #include "shaders/shaders.h"
 
@@ -272,6 +275,69 @@ void light_volume_render(
 			{
 				short count;
 				short sprite_index;
+#ifdef HALO_LINUX
+				/* (port) a Halo 2 light volume (h2_effects.c sets its x-buffer
+				fields): Halo 2 draws it through its x-buffer - slices along
+				the volume "x-buffer spacing" pixels apart on the screen, at
+				least "min iterations" and at most "max iterations" of them -
+				so its brightness is bounded however it is seen. This engine
+				draws the same slices as sprites and divides each slice's
+				alpha by how many slices cover a point on the axis (its sprite
+				diameter over the slice spacing, at most the slice count), so
+				a volume seen end-on (a Ghost's bolt from the driver's seat, a
+				needle flying away) adds up to its authored alpha, not to
+				twenty sprites stacked white (owner playtest Oct 30 item 1).
+				Radii are world units (MCC frames: a plasma bolt in flight a
+				few pixels, not a disc); a slice under a pixel is drawn a
+				pixel wide, its alpha scaled down by the radius it lost */
+				real overlap_scale = 1.0f;
+				real pixels_per_unit = 0.0f;
+
+				count = definition->count;
+				if (definition->port_xbuffer_spacing > 0)
+				{
+					real_point3d hither, yon;
+					real_point2d screen_hither, screen_yon;
+					real length_pixels = 0.0f, slice_spacing, diameter, mid_radius;
+					long slices;
+
+					point_from_line3d(&marker.matrix.position, &marker.matrix.forward, frame->offset_from_marker, &hither);
+					point_from_line3d(&marker.matrix.position, &marker.matrix.forward, frame->offset_from_marker + frame->length, &yon);
+					if (render_camera_world_to_screen(&render.camera, &render.frustum, &hither, &screen_hither) &&
+						render_camera_world_to_screen(&render.camera, &render.frustum, &yon, &screen_yon))
+					{
+						real dx = screen_yon.x - screen_hither.x, dy = screen_yon.y - screen_hither.y;
+
+						length_pixels = (real)sqrt(dx * dx + dy * dy);
+					}
+					slices = (long)(length_pixels / (real)definition->port_xbuffer_spacing + 0.5f);
+					if (slices < definition->port_xbuffer_min_iterations)
+						slices = definition->port_xbuffer_min_iterations;
+					if (slices > definition->port_xbuffer_max_iterations)
+						slices = definition->port_xbuffer_max_iterations;
+					if (slices < 2)
+						slices = 2;
+					if (slices > 64)
+						slices = 64;
+					count = (short)slices;
+					/* (the slices' overlap at the volume's middle) */
+					mid_radius = 0.5f * (frame->radius_hither + frame->radius_yon);
+					point_from_line3d(&marker.matrix.position, &marker.matrix.forward, frame->offset_from_marker + 0.5f * frame->length, &hither);
+					diameter = render_frustum_sphere_diameter_in_pixels(&render.frustum, &hither, mid_radius);
+					if (diameter < 1.0f)
+						diameter = 1.0f;
+					slice_spacing = length_pixels / (real)(slices - 1);
+					if (slice_spacing < 0.01f)
+						slice_spacing = 0.01f;
+					overlap_scale = diameter / slice_spacing;
+					if (overlap_scale > (real)slices)
+						overlap_scale = (real)slices;
+					if (overlap_scale < 1.0f)
+						overlap_scale = 1.0f;
+					overlap_scale = 1.0f / overlap_scale;
+					pixels_per_unit = render.frustum.projection_world_to_screen.j;
+				}
+#endif
 
 				rasterizer_widget_begin(
 					_widget_type_internal_sprite,
@@ -280,7 +346,9 @@ void light_volume_render(
 					0,
 					definition->map.index,
 					definition->sequence_index);
+#ifndef HALO_LINUX
 				count = definition->count;
+#endif
 				for (sprite_index = 0; sprite_index < count; sprite_index++)
 				{
 					real offset_fraction = pow1((real)sprite_index / (real)(count - 1), frame->offset_exponent);
@@ -311,8 +379,8 @@ void light_volume_render(
 #ifdef HALO_LINUX
 					/* (port) a Halo 2 light volume's sprites (h2_effects.c sets
 					the flags' top bit): their radius a fraction of the view's
-					width where they are, as Halo 2 sizes them - a plasma bolt's
-					glow as large on the screen near or far */
+					width where they are (the Phantom's antigrav glow and the
+					like are not made so any more; kept for older caches) */
 					if (definition->flags & 0x8000)
 					{
 						real_vector3d eye_to_sprite;
@@ -322,20 +390,25 @@ void light_volume_render(
 						depth = dot_product3d(&render.camera.forward, &eye_to_sprite);
 						radius *= (depth > 0.1f ? depth : 0.1f) * 1.4f;
 					}
-					/* (port) Halo 2's "radius frac min": a world-unit radius
-					never under that fraction of the view's width where the
-					sprite is (h2_effects.c: a plasma bolt's glow 0.01-0.065 wu,
-					its floor 1/32) */
-					else if (definition->port_radius_view_floor > 0.0f)
+					else if (definition->port_xbuffer_spacing > 0)
 					{
+						/* (a Halo 2 volume: the slices' overlap bounded - above -
+						and a slice thinner than a pixel drawn a pixel wide,
+						dimmer by the radius it lost) */
 						real_vector3d eye_to_sprite;
-						real depth, floor_radius;
+						real depth, pixel_radius;
 
+						color.alpha *= overlap_scale;
 						vector_from_points3d(&render.camera.position, &position, &eye_to_sprite);
 						depth = dot_product3d(&render.camera.forward, &eye_to_sprite);
-						floor_radius = definition->port_radius_view_floor * (depth > 0.1f ? depth : 0.1f) * 1.4f;
-						if (radius < floor_radius)
-							radius = floor_radius;
+						if (depth < 0.1f)
+							depth = 0.1f;
+						pixel_radius = pixels_per_unit > 0.0f ? 0.5f * depth / pixels_per_unit : 0.0f;
+						if (radius < pixel_radius && pixel_radius > 0.0f)
+						{
+							color.alpha *= radius / pixel_radius;
+							radius = pixel_radius;
+						}
 					}
 #endif
 					rasterizer_widget_draw_sprite3d(
