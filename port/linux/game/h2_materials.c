@@ -318,6 +318,7 @@ H2_ALIGN boolean h2_material_read(
 	material->bump_scale[0] = material->bump_scale[1] = 1.0f;
 	material->detail_scale[0] = material->detail_scale[1] = 1.0f;
 	material->secondary_scale[0] = material->secondary_scale[1] = 1.0f;
+	material->base_scale[0] = material->base_scale[1] = 1.0f;
 	if (!t || !h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) ||
 		definition_count < 1 || !h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps))
 	{
@@ -400,6 +401,11 @@ H2_ALIGN boolean h2_material_read(
 	material_scale((float const (*)[4])scales, constant_count, t->scale_bump, material->bump_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_detail, material->detail_scale);
 	material_scale((float const (*)[4])scales, constant_count, t->scale_secondary, material->secondary_scale);
+	/* (the templates whose vertex constants are bump, base, detail - H2EK's
+	tex_bump* parameters in order: base_map then detail_map, each its own
+	scale; the alpha test ones keep another map there) */
+	if (t->scale_bump == 0 && t->scale_detail == 2 && !t->blended && !strstr(t->name, "alpha") && !strstr(t->name, "keep"))
+		material_scale((float const (*)[4])scales, constant_count, 1, material->base_scale);
 	material->specular_color = material_colour(colour_values, colour_count, (float const (*)[4])scales, constant_count,
 		t->specular, NULL);
 	material->specular_glancing_color = material_colour(colour_values, colour_count, (float const (*)[4])scales,

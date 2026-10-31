@@ -234,6 +234,10 @@ struct shader
 	long detail_bitmap[2], bump_bitmap;
 	short environment_type;     /* (senv) 0 normal, 1 blended: the base map's alpha blends the details */
 	float detail_scale[2], bump_scale;
+	/* (a tex_bump template's base map repeated: this engine's base map has
+	no scale, so its surfaces' coordinates carry it - geometry_add - and its
+	detail and bump scales are divided by it. 0: 1) */
+	float base_scale[2];
 	/* (senv) Halo 2's environment cube and its tints, its glow map and colour */
 	long cube_bitmap, illum_bitmap, multipurpose_bitmap;
 	short fade_source;          /* (schi) its framebuffer fade source: 3 the object's C out (the Ghost's boost glow) */
@@ -3978,6 +3982,15 @@ H2_ALIGN static void shader_material_apply(struct build *build, struct shader *s
 		s->detail_bitmap[1] = NONE;
 		m->blended = FALSE;
 	}
+	/* (its base map's own scale: Midship's rubber_mat_a 16, the floor's dots
+	drawn as big discs. HALO_H2_NO_BASE_SCALE: none) */
+	if ((fabsf(m->base_scale[0] - 1.0f) > 0.01f || fabsf(m->base_scale[1] - 1.0f) > 0.01f) && !getenv("HALO_H2_NO_BASE_SCALE"))
+	{
+		s->base_scale[0] = m->base_scale[0];
+		s->base_scale[1] = m->base_scale[1];
+		s->detail_scale[0] /= m->base_scale[0];
+		s->detail_scale[1] /= m->base_scale[0];
+	}
 	/* (an environment map's tints: Halo 2's, looking into the surface (this
 	engine's perpendicular) and along it (parallel), times their brightnesses) */
 	if (m->has_env && s->cube_bitmap != NONE)
@@ -4171,7 +4184,7 @@ H2_ALIGN static void shader_bumps_make(struct build *build)
 			continue;
 		}
 		s->bump_bitmap = d;
-		s->bump_scale = s->material.bump_scale[0];
+		s->bump_scale = s->material.bump_scale[0] / (s->base_scale[0] > 0.0f ? s->base_scale[0] : 1.0f);
 		made++;
 	}
 	platform_log("h2 level: bump maps: %ld shaders, %lu KB", made, build->bump_bytes / 1024);
@@ -6900,8 +6913,8 @@ H2_ALIGN static void geometry_add(struct build *build, struct section const *s, 
 				if (position[2] < m->lowest)
 					m->lowest = position[2];
 				}
-				writef(o + 24, s->coordinates[2 * n]);
-				writef(o + 28, s->coordinates[2 * n + 1]);
+				writef(o + 24, s->coordinates[2 * n] * (build->shaders[shader].base_scale[0] > 0.0f ? build->shaders[shader].base_scale[0] : 1.0f));
+				writef(o + 28, s->coordinates[2 * n + 1] * (build->shaders[shader].base_scale[1] > 0.0f ? build->shaders[shader].base_scale[1] : 1.0f));
 				/* the lightmap vertex: the normal, the atlas coordinates */
 				lu = s->lightmap_coordinates ? s->lightmap_coordinates[2 * n] : 0.5f;
 				lv = s->lightmap_coordinates ? s->lightmap_coordinates[2 * n + 1] : 0.5f;
