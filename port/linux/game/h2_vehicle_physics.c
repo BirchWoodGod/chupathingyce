@@ -108,7 +108,7 @@ enum
 
 /* (the fighter's tuning, vehicles.cpp 0x4678b8..0x4678d8: a trick's wait,
 its lengths, the lift's speeds, the trick's strafe, the drift's brake, the
-dive's climb) */
+fighter's throttle (ef4f0), the dive's climb) */
 #define H2VP_TRICK_WAIT 1.5f
 #define H2VP_TRICK_LOOP_SECONDS 1.5f
 #define H2VP_TRICK_ROLL_SECONDS 1.5f
@@ -116,6 +116,7 @@ dive's climb) */
 #define H2VP_LIFT_SPEED_NONE 0.5f
 #define H2VP_TRICK_STRAFE 7.5f
 #define H2VP_DRIFT_BRAKE 0.1f
+#define H2VP_FIGHTER_THROTTLE 0.4f
 #define H2VP_DIVE_CLIMB 0.4f
 
 #define H2VP_DT (1.0f / 30.0f)
@@ -1560,6 +1561,17 @@ boolean h2_vehicle_physics_update(
 
 	/* (the controls: the jump button the brake, as the stand-in's) */
 	brake_control = TEST_FLAG(vehicle->unit.control_flags, _unit_control_jump_bit) != 0;
+	/* (ef4f0: a fighter's throttle is at least the fighter throttle, 0.4
+	(0x4678d4): the stick let go or pulled back still flies the Banshee
+	forward at 0.4 of its maximum forward speed - it neither stops nor backs
+	up -, a push past it flies it faster, to its 4.5 wu/s, and its boost
+	(peak power 2.5) past that. The decompilation reads the clamp as a
+	ceiling too (anything outside 0..0.4 made 0.4); the tags say otherwise:
+	the Banshee's strafe is 3.5 wu/s and the Ghost flies 5.0, so a 1.8 wu/s
+	Banshee that strafes faster than it flies, and boosts to 4.5 while a
+	Ghost boosts to 8.25, is not Halo 2's - a floor of 0.4 is) */
+	if (d->type == H2VP_VEHICLE_TYPE_FIGHTER && vehicle->unit.throttle.i < H2VP_FIGHTER_THROTTLE)
+		vehicle->unit.throttle.i = H2VP_FIGHTER_THROTTLE;
 	throttle = vehicle->unit.throttle.i;
 	power = vehicle->unit.seat_power[0];
 
