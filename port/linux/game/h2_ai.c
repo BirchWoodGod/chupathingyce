@@ -1931,6 +1931,7 @@ enum
 	/* an order's flags (the H2EK's names) */
 	H2_ORDER_FOLLOW_CLOSEST_PLAYER = 0x10,
 	H2_ORDER_FOLLOW_SQUAD = 0x20,
+	H2_ORDER_INHIBIT_VEHICLE_USE = 0x100,
 	RT_MAXIMUM_ORDER_AREAS = 32,
 	RT_FOLLOW_TICKS = 60,         /* (function_203bf0's 2 seconds) */
 	RT_MAXIMUM_ACTIVE_AREAS = 10, /* (function_204450) */
@@ -2123,7 +2124,7 @@ static struct
 	unsigned long combat_suppressed[RT_MAXIMUM_ACTORS / 32 + 1];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
-	long turrets_deployed, script_grenades, units_attached, follow_updates;
+	long turrets_deployed, script_grenades, units_attached, follow_updates, player_vehicle_boardings;
 	boolean trigger_test_logged;
 	boolean dialogue_off, dialogue_switched_off;
 	long scene_switches;
@@ -2723,10 +2724,10 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
+			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached, %ld follow updates, %ld boarded the player's vehicle; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.follow_updates, rt.player_vehicle_boardings, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
@@ -5999,6 +6000,87 @@ H2_ALIGN boolean h2_ai_firing_position_allowed(
 	return (rt.squads[s].active_areas >> position->unresolved[1]) & 1;
 }
 
+boolean h2_ai_vehicle_reserved(long vehicle_index);
+
+/* the local player's vehicle: an actor goes to it (halo2-upstream-work
+unknown_1b8c80.cpp, function_1b9640, slot test 0x4d, "enter_friendly_vehicle"):
+an actor on foot with no command script, not an enemy of the player, boards the
+player's outermost vehicle if a seat is free for it and the vehicle is alive
+enough (function_1ba990: its health 0.5 at least), within 12 wu - twice that
+if it is the actor's own squad's - and not running away (speed^2 0.25 at most
+a tick). An order that inhibits vehicle use keeps its squad out */
+H2_ALIGN static void player_vehicle_boarding_update(void)
+{
+	long player = local_player_get_player_index(0), unit, vehicle, parent;
+	struct data_iterator iterator;
+	struct actor_datum *actor;
+	struct object_datum *object;
+	real_point3d at;
+	real_vector3d const *v;
+
+	if (player == NONE || (unit = player_get(player)->unit_index) == NONE || !object_try_and_get(unit))
+		return;
+	vehicle = object_get(unit)->object.parent_object_index;
+	if (vehicle == NONE)
+		return;
+	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+		platform_log("h2 ai: boarding pass: vehicle %lx vitality %.2f speed2 %.3f", (unsigned long)vehicle, object_get(vehicle)->object.body_vitality,
+			object_get(vehicle)->object.translational_velocity.i * object_get(vehicle)->object.translational_velocity.i);
+	while ((parent = object_get(vehicle)->object.parent_object_index) != NONE)
+		vehicle = parent;
+	object = object_get(vehicle);
+	if (object->object.type != _object_type_vehicle || object->object.body_vitality < 0.5f)
+		return;
+	v = &object->object.translational_velocity;
+	if (v->i * v->i + v->j * v->j + v->k * v->k > 0.25f)
+		return;
+	object_get_origin(vehicle, &at);
+	data_iterator_new(&iterator, actor_data);
+	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		short s;
+		real_point3d origin;
+		real radius = 12.0f;
+
+		if (actor->meta.unit_index == NONE || !object_try_and_get(actor->meta.unit_index) || actor->meta.swarm ||
+			object_get(actor->meta.unit_index)->object.parent_object_index != NONE ||
+			actor->state.action == _actor_action_vehicle || command_script_of_actor(iterator.datum_index) ||
+			game_team_is_enemy(object_get(actor->meta.unit_index)->object.owner_team_index, object_get(unit)->object.owner_team_index))
+		{
+			continue;
+		}
+		s = actor_h2_squad(iterator.datum_index);
+		if (s != NONE)
+		{
+			if (rt.squads[s].order >= 0 && rt.squads[s].order < rt.order_count &&
+				(rt.orders[rt.squads[s].order].flags & H2_ORDER_INHIBIT_VEHICLE_USE))
+			{
+				continue;
+			}
+			if (rt.squads[s].last_vehicle == vehicle)
+				radius = 24.0f;
+		}
+		object_get_origin(actor->meta.unit_index, &origin);
+		if (distance_squared(&origin, &at) >= radius * radius)
+			continue;
+		if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
+			platform_log("h2 ai: boarding pass: actor %lx in range, action %d", (unsigned long)iterator.datum_index, (int)actor->state.action);
+		if (actor_action_try_to_enter_vehicle(iterator.datum_index, vehicle, "", NONE, 0, NULL))
+			rt.player_vehicle_boardings++;
+		else if (getenv("HALO_H2_AI_DEBUG"))
+		{
+			short seats[16], n = vehicle_scripting_find_available_seats(vehicle, "", NONE, seats, 16), k;
+			extern boolean unit_has_animation_to_enter_seat(long unit_index, long vehicle_index, short seat_index);
+
+			for (k = 0; k < n; k++)
+				platform_log("h2 ai: boarding: actor %lx seat %d of %d: animation %d reserved %d", (unsigned long)iterator.datum_index, seats[k], n,
+					(int)unit_has_animation_to_enter_seat(actor->meta.unit_index, vehicle, seats[k]), (int)h2_ai_vehicle_reserved(vehicle));
+			if (!n)
+				platform_log("h2 ai: boarding: actor %lx no seats", (unsigned long)iterator.datum_index);
+		}
+	}
+}
+
 /* whether a Halo 2 campaign level's AI runs (source/ai's hooks) */
 H2_ALIGN boolean h2_ai_running(
 	void)
@@ -6292,8 +6374,8 @@ void h2_ai_test_actors(void)
 		real_point3d origin;
 
 		object_get_origin(player_get(local_player_get_player_index(0))->unit_index, &origin);
-		platform_log("h2 ai: player at %.2f %.2f %.2f shield %.2f body %.2f", origin.x, origin.y, origin.z,
-			player->object.shield_vitality, player->object.body_vitality);
+		platform_log("h2 ai: player at %.2f %.2f %.2f shield %.2f body %.2f parent %lx", origin.x, origin.y, origin.z,
+			player->object.shield_vitality, player->object.body_vitality, (unsigned long)player->object.parent_object_index);
 	}
 	data_iterator_new(&iterator, actor_data);
 	while ((actor = (struct actor_datum *)data_iterator_next(&iterator)) != NULL)
@@ -9390,6 +9472,8 @@ H2_ALIGN void h2_ai_update(
 		rt.dialogue_switched_off = rt.dialogue_off || dialogue_held;
 		ai_globals_dialogue_triggers_enabled(!rt.dialogue_switched_off);
 	}
+	if (game_time_get() % 15 == 0)
+		player_vehicle_boarding_update();
 	flyers_update();
 	ground_cargo_update();
 	flood_update();
