@@ -3035,11 +3035,6 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 		}
 		if (group == 'vehi' && scale[0] && !h2fx_vehicle_scale_known(cache, t.address, scale))
 			continue;
-		/* (the Banshee's wingtip contrails: Halo 2's by its "wingtips"
-		function - hard turns at speed -, which this port has not: left out,
-		not drawn always) */
-		if (a.group_tag == 'cont' && strstr(scale, "wingtip"))
-			continue;
 		if (a.group_tag == 'effe')
 			effect = h2fx_effect_for(build, type, NONE);
 		else if (a.group_tag == 'lens' && group == 'vehi')
@@ -4898,6 +4893,14 @@ H2_ALIGN static void h2fx_attachments_write(struct region *r, unsigned long root
 		{
 			/* (the Spectre's boost its B, h2_vehicles.c) */
 			write16(region_at(r, o + 0x30), strstr(name, "\\spectre") ? 2 : 3);
+			write16(region_at(r, o + 0x32), 0);
+			write16(region_at(r, o + 0x34), 0);
+		}
+		/* (the Banshee's wingtip contrails, by "wingtips": hard turns, the
+		fifth function object_get_function_value reads, h2_vehicle_wingtip_value) */
+		if (strstr(t->scale, "wingtip"))
+		{
+			write16(region_at(r, o + 0x30), 5);
 			write16(region_at(r, o + 0x32), 0);
 			write16(region_at(r, o + 0x34), 0);
 		}
