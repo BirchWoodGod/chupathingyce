@@ -3002,7 +3002,6 @@
 "Which game's look the rows below change" = "De qué juego son las filas de abajo"
 "Halo 3 armor, from your own Halo 3 files" = "Armadura de Halo 3, de tus propios archivos de Halo 3"
 "Model" = "Modelo"
-"Game" = "Juego"
 "Helmet" = "Casco"
 "Left shoulder" = "Hombro izquierdo"
 "Right shoulder" = "Hombro derecho"

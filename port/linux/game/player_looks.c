@@ -744,14 +744,26 @@ boolean player_looks_of_player(long player_index, struct player_look *look)
 
 	if (!player)
 		return FALSE;
-	if (test_look(look))
-		return TRUE;
 	if (player->local_player_index != NONE)
 	{
 		player_looks_local(player->local_player_index, look);
 		return TRUE;
 	}
-	return look_net_player(player_index, look);
+	if (!look_net_player(player_index, look))
+		return FALSE;
+	/* (what came from another machine, as this one can show it: its own
+	tables' indices, a stand-in for what it has no files for) */
+	{
+		uint8_t counts[PLAYER_LOOK_PARTS];
+		struct h3_model_catalog const *catalog = catalog_get(look->model);
+		short part;
+
+		for (part = 0; part < PLAYER_LOOK_PARTS; part++)
+			counts[part] = (uint8_t)(player_looks_part_count(look->model, part) > 0 ? player_looks_part_count(look->model, part) - 1 : 0);
+		player_look_sanitize(look, catalog ? (uint32_t)catalog->identity : 0, h2_emblem_available(),
+			player_looks_model_offered(PLAYER_LOOK_MODEL_H3_SPARTAN), player_looks_model_offered(PLAYER_LOOK_MODEL_H3_ELITE), catalog ? counts : NULL);
+	}
+	return TRUE;
 }
 
 short player_looks_game_visor(long player_index)
