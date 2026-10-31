@@ -5044,6 +5044,20 @@ static void main_test_commands_update(
 					(double)RADIANS_TO_DEGREES(acos(PIN(object->object.up.k, -1.0f, 1.0f))), (double)object->object.body_vitality,
 					(double)object->object.maximum_body_vitality,
 					TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? " (dead)" : "");
+				/* (its aim from its forward, degrees: the turrets' limits) */
+				{
+					struct unit_datum *unit = (struct unit_datum *)object;
+					real_vector3d left;
+					real_vector3d const *aim = &unit->unit.aiming_vector, *look = &unit->unit.looking_vector;
+					real_vector3d const *forward = &object->object.forward, *up = &object->object.up;
+
+					cross_product3d(up, forward, &left);
+					platform_log("vstat %lx aim yaw %.1f pitch %.1f, look yaw %.1f pitch %.1f", (unsigned long)iterator.index,
+						(double)RADIANS_TO_DEGREES(atan2(dot_product3d(aim, &left), dot_product3d(aim, forward))),
+						(double)RADIANS_TO_DEGREES(asin(PIN(dot_product3d(aim, up), -1.0f, 1.0f))),
+						(double)RADIANS_TO_DEGREES(atan2(dot_product3d(look, &left), dot_product3d(look, forward))),
+						(double)RADIANS_TO_DEGREES(asin(PIN(dot_product3d(look, up), -1.0f, 1.0f))));
+				}
 				platform_log("vstat %lx functions out %.2f %.2f %.2f %.2f", (unsigned long)iterator.index,
 					(double)object->object.outgoing_function_values[0], (double)object->object.outgoing_function_values[1],
 					(double)object->object.outgoing_function_values[2], (double)object->object.outgoing_function_values[3]);

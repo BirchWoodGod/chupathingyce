@@ -376,7 +376,7 @@ static struct h2v_kind
 			{ "objects\\vehicles\\h_turret_ap\\h_turret_ap", { 0.0f, 0.0f, 0.0f } },
 		},
 		"objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap", FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE,
-		h2v_ap_turret_seats,
+		h2v_ap_turret_seats, TRUE,
 	},
 	{
 		"ghost", "vehicles\\ghost\\ghost_mp", h2v_ghost_skeleton, 5, h2v_ghost_names,
