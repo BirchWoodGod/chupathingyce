@@ -332,7 +332,7 @@ void player_cosmetics_render_object_end(void)
 }
 
 boolean player_cosmetics_visor_tint(void const *shader_model, long reflection_cube_map_index, long base_map_index,
-	real_rgb_color *tint)
+	long multipurpose_map_index, real_rgb_color *tint)
 {
 	unsigned long rgb;
 	long index;
@@ -360,9 +360,13 @@ boolean player_cosmetics_visor_tint(void const *shader_model, long reflection_cu
 		{
 			struct h2_model_material_extension const *extension = h2_material_model_extension_get(shader_model);
 
+			char const *multipurpose = multipurpose_map_index != NONE ? tag_get_name(multipurpose_map_index) : NULL;
+
+			/* (Halo CE's; Halo 3's, marked; Halo 2's, by its map's name) */
 			visor_shader = (cube && base && strstr(cube, "cyborg") && strstr(cube, "mirror surface") &&
 				!strcmp(base, "characters\\cyborg\\bitmaps\\cyborg")) ||
-				(extension && (extension->flags & _h2_model_material_visor_bit));
+				(extension && (extension->flags & _h2_model_material_visor_bit)) ||
+				(multipurpose && strstr(multipurpose, "h2\\characters\\bitmaps\\masterchief_visor"));
 		}
 		/* (full: begun again - a new map's) */
 		if (player_cosmetics_render.shader_count == 64)

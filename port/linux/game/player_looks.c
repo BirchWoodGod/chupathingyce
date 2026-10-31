@@ -6,7 +6,10 @@ What a player wears in a multiplayer game (player_looks.h).
 Which pairs of model and level are drawn, and how (level, the model chosen):
 
 	Halo CE's level    Halo 1 Spartan: the level's own
-	                   Halo 2 Spartan: the level's own Spartan (see below)
+	                   Halo 2 Spartan: its model, from a pack of a Halo 2 level
+	                   this machine has built (low resolution: the level's
+	                   small copies of its maps), bone by bone by name; the
+	                   level's own until it has built one
 	                   Halo 3 Spartan: its pack, on the cyborg's bones
 	                   Elites: the level's own Spartan: Halo CE has no Elite's
 	                   animations, and an Elite's bones are not a Spartan's
@@ -79,6 +82,7 @@ enum
 	LOOK_TEXT_SIZE = 200,
 	PACK_NAME_SIZE = 32,
 	MAXIMUM_DRAWN_NODES = 64,
+	MAXIMUM_LOOK_PLAYERS = 128,
 	/* the looks' packs kept on the disk */
 	MAXIMUM_KEPT_PACKS = 24,
 	/* a multiplayer scenario (scenario_definitions.h) */
@@ -117,6 +121,9 @@ static struct
 	short profile_count;
 	char keys[MAXIMUM_LOOK_PROFILES][LOOK_PROFILE_KEY_SIZE];
 	struct player_looks_profile profiles[MAXIMUM_LOOK_PROFILES];
+	/* (the game's thread writes, the renderer reads) each player's, by its
+	datum's absolute index */
+	struct { boolean known; short worn; short secondary; short visor; } players[MAXIMUM_LOOK_PLAYERS];
 	/* the level's */
 	short worn_count;
 	struct worn_look worn[MAXIMUM_WORN];
@@ -595,11 +602,12 @@ static boolean level_halo2(void)
 
 static void saved_to_look(struct player_look_saved const *saved, short secondary, struct player_look *look)
 {
-	short part, model = saved->model;
+	/* (a look saved with files this machine has no more: the first model) */
+	short part, model = player_looks_model_offered(saved->model) ? saved->model : PLAYER_LOOK_MODEL_H1_SPARTAN;
 	struct h3_model_catalog const *catalog = catalog_get(model);
 
 	player_look_default(look);
-	look->model = saved->model;
+	look->model = (uint8_t)model;
 	look->visor = saved->visor;
 	look->secondary = (uint8_t)(secondary >= 0 && secondary < PLAYER_LOOK_SECONDARIES ? secondary : 0);
 	if (!catalog)
@@ -631,6 +639,12 @@ static boolean test_look(struct player_look *look)
 	{
 		int part = atoi(at + 1);
 		char const *equals = strchr(at, '=');
+
+		if (at[1] == 'v' && equals)
+		{
+			saved.visor = (unsigned char)atoi(equals + 1);
+			continue;
+		}
 
 		if (equals && part >= 0 && part < PLAYER_LOOK_PARTS)
 			sscanf(equals + 1, "%31[^,]", saved.parts[part]);
@@ -823,9 +837,10 @@ boolean player_looks_of_player(long player_index, struct player_look *look)
 
 short player_looks_game_visor(long player_index)
 {
-	struct player_look look;
+	long absolute = player_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) : NONE;
 
-	return level_multiplayer() && player_looks_of_player(player_index, &look) ? look.visor : (short)NONE;
+	return absolute != NONE && absolute < MAXIMUM_LOOK_PLAYERS && player_looks.players[absolute].known ? player_looks.players[absolute].visor :
+		(short)NONE;
 }
 
 void player_looks_map_unloaded(void)
@@ -860,12 +875,13 @@ static void panel_update(void);
 
 void player_looks_update(void)
 {
-	panel_update();
-#ifndef HALO_VITA
 	short index;
 	struct data_iterator iterator;
 	struct player_datum *player;
 
+	panel_update();
+	for (index = 0; index < MAXIMUM_LOOK_PLAYERS; index++)
+		player_looks.players[index].known = FALSE;
 	if (!player_data || !game_in_progress() || !level_multiplayer())
 		return;
 	data_iterator_new(&iterator, player_data);
@@ -874,10 +890,20 @@ void player_looks_update(void)
 		struct player_look look;
 		char name[PACK_NAME_SIZE];
 		char const *pack;
+		long absolute = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index);
 
-		if (player_looks_of_player(iterator.datum_index, &look) && (pack = pack_of_look(&look, level_halo2(), FALSE, name, sizeof(name))) != NULL)
-			worn_of_pack(pack);
+		if (absolute >= MAXIMUM_LOOK_PLAYERS || !player_looks_of_player(iterator.datum_index, &look))
+			continue;
+		/* (the renderer reads this table; the looks are worked out here, on
+		the game's thread, and each pack once) */
+		player_looks.players[absolute].worn = NONE;
+		player_looks.players[absolute].secondary = look.secondary;
+		player_looks.players[absolute].visor = look.visor;
+		if ((pack = pack_of_look(&look, level_halo2(), FALSE, name, sizeof(name))) != NULL)
+			player_looks.players[absolute].worn = worn_of_pack(pack);
+		player_looks.players[absolute].known = TRUE;
 	}
+#ifndef HALO_VITA
 	for (index = 0; index < player_looks.worn_count; index++)
 	{
 		struct worn_look *worn = &player_looks.worn[index];
@@ -973,7 +999,7 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 	real_rgb_color const **change_colors)
 {
 	struct unit_datum *unit;
-	struct player_look look;
+	long absolute;
 	short secondary = NONE, worn_index = NONE;
 	unsigned long rgb;
 
@@ -989,17 +1015,11 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 
 		if (!game_in_progress() || !level_multiplayer() || !(unit = unit_try_and_get(object_index)))
 			return;
-		if (unit->unit.player_index != NONE && player_looks_of_player(unit->unit.player_index, &look))
+		absolute = unit->unit.player_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(unit->unit.player_index) : NONE;
+		if (absolute != NONE && absolute < MAXIMUM_LOOK_PLAYERS && player_looks.players[absolute].known)
 		{
-			char name[PACK_NAME_SIZE];
-			char const *pack = pack_of_look(&look, level_halo2(), FALSE, name, sizeof(name));
-
-			secondary = look.secondary;
-			for (index = 0; pack && index < player_looks.worn_count; index++)
-			{
-				if (!strcmp(player_looks.worn[index].pack, pack))
-					worn_index = index;
-			}
+			worn_index = player_looks.players[absolute].worn;
+			secondary = player_looks.players[absolute].secondary;
 			/* (remembered: its body keeps it) */
 			if (worn_index != NONE)
 			{
@@ -1082,7 +1102,7 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 	}
 	*change_colors = drawn_colors;
 #else
-	(void)object_index, (void)model_index, (void)node_matrices, (void)region_permutations, (void)change_colors, (void)unit, (void)look,
+	(void)object_index, (void)model_index, (void)node_matrices, (void)region_permutations, (void)change_colors, (void)unit, (void)absolute,
 		(void)secondary, (void)worn_index, (void)rgb;
 #endif
 }

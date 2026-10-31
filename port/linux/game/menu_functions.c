@@ -5303,6 +5303,16 @@ static void h3_custom_begin(long profile_index, struct player_profile *profile, 
 	if (!h3_custom.looks.looks[PLAYER_LOOK_SLOT_ALL].model && h3_custom.emblem.model)
 		h3_custom.looks.looks[PLAYER_LOOK_SLOT_ALL].model = PLAYER_LOOK_MODEL_H2_ELITE;
 	h3_custom.looks.separate = h3_custom.looks.separate || h2_emblem_models_separate(profile_index);
+	/* (a model whose files have gone: the first) */
+	{
+		short slot;
+
+		for (slot = 0; slot < PLAYER_LOOK_SLOTS; slot++)
+		{
+			if (!player_looks_model_offered(h3_custom.looks.looks[slot].model))
+				h3_custom.looks.looks[slot].model = PLAYER_LOOK_MODEL_H1_SPARTAN;
+		}
+	}
 	h3_custom.looks_saved = h3_custom.looks;
 	h3_custom.look_game = PLAYER_LOOK_SLOT_HALO1;
 	h3_custom.separate_models = h3_custom.separate_models_saved = h3_custom.looks.separate;
