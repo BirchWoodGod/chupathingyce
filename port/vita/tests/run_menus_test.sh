@@ -387,6 +387,7 @@
 #            (a local game of it, HALO_NETWORK_TEST saved=: its rules logged, Ghosts alone), Menu
 #            style Halo CE's Xbox screens open it, and screenshots in Spanish and with the
 #            keyboard's icons (HALO_TEST_GAMETYPES_SHOTS: where the screenshots go)
+#   hub     Project Ark's hub (every other case starts past it): Classic+, its way back, ElDewrito
 #   h3offlineend  a local game over (the network test's, ended at 30 s): back in the Halo 3
 #            multiplayer lobby on OFFLINE, not split screen's postgame map list, the game let
 #            go; START GAME there starts a new local game (HALO_TEST_PROFILE; skipped without)
@@ -523,7 +524,8 @@ mkdir -p "$out"
 
 run() { # NAME DATA SECONDS PAD [VAR=value...]
 	# (Menu style Halo CE unless the case says otherwise: the classic cases' pads walk
-	# Halo CE's menus; Halo 3 has been the default since 1.1.1)
+	# Halo CE's menus; Halo 3 has been the default since 1.1.1. Past the hub - Start in: Last
+	# game -: the cases walk each style's own main menu)
 	local name=$1 folder=$2 seconds=$3 pad=$4
 	shift 4
 	rm -rf "$out/$name"
@@ -551,7 +553,7 @@ run() { # NAME DATA SECONDS PAD [VAR=value...]
 	(cd "$out/$name" && exec env SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=offscreen HALO_DATA_ROOT="$out/$name/data" \
 		HALO_SAVE_ROOT="$out/$name/save" HALO_NO_VSYNC=1 HALO_FRAME_CAP=30 HALO_EXIT_AFTER="$seconds" HALO_FULLSCREEN=0 \
 		HALO_HIDDEN_WINDOW=1 HALO_NO_AUDIO=1 HALO_TICK_THREAD=1 HALO_UPDATE_AUTO=false HALO_NET_ONLINE=false \
-		HALO_UI_LOG=1 HALO_MENU_STYLE=classic "HALO_TEST_PAD=$pad" "${shots[@]}" "$@" timeout -k 5 $((seconds + 90)) "$binary" > "$out/$name/run.log" 2>&1)
+		HALO_UI_LOG=1 HALO_HUB_START=last HALO_MENU_STYLE=classic "HALO_TEST_PAD=$pad" "${shots[@]}" "$@" timeout -k 5 $((seconds + 90)) "$binary" > "$out/$name/run.log" 2>&1)
 	echo $? > "$out/$name/exit"
 }
 
@@ -970,6 +972,19 @@ for case in $cases; do
 			grep -aq "menus: Server Setup: .*, public, $said; the profile" "$out/$name/run.log" ||
 				fail $name "WHO CAN JOIN was not $said"
 		done ;;
+	hub)
+		# (the hub at start: HALO CE CLASSIC+ opens Classic+'s main menu; its PROJECT ARK row, the
+		# eighth, the hub again, on Classic+; down to the last menu row, A: the ElDewrito main menu)
+		d="down:150:500"
+		run hub "$menus_data" 40 "wait:150:3000 a:150:5000 $d $d $d $d $d $d $d a:150:4000 $d a:150:5000" HALO_HUB_START=hub HALO_MENU_STYLE=online
+		log=$out/hub/run.log
+		echo "--- hub"
+		grep -aE "menus: hub|Menu style .* ->" "$log" | head -12
+		grep -aq "menus: hub: Halo CE Classic+: its main menu" "$log" || fail hub "the first row did not pick Classic+"
+		grep -aq "Menu style .* -> classic: the main menu again" "$log" || fail hub "Classic+'s main menu did not open"
+		[ "$(grep -ac 'ui: screen pc.online.hub.screen' "$log")" -ge 2 ] || fail hub "PROJECT ARK did not open the hub again"
+		grep -aq "menus: hub: the ElDewrito menu" "$log" || fail hub "the last row did not pick the ElDewrito menu"
+		grep -aq "Menu style classic -> online: the main menu again" "$log" || fail hub "the ElDewrito main menu did not open" ;;
 	h3hostonline)
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3hostonline"; echo "SKIP: no HALO_TEST_PROFILE"; continue
@@ -2327,10 +2342,10 @@ for case in $cases; do
 			grep -aq "ui: screen pc.h3.map.screen" "$out/$name/run.log" || fail $name "MAP did not open the lobby's map picker"
 		done
 		grep -aq "mod manager: mygulch turned off" "$out/h3modspicker/run.log" || fail h3modspicker "mygulch was not turned off"
-		grep -aq "menus: h3 mp: the map picker: 13 maps (0 custom)" "$out/h3modspicker/run.log" ||
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 0 custom" "$out/h3modspicker/run.log" ||
 			fail h3modspicker "the map picker offered mygulch, turned off"
 		grep -aq "mod manager: mygulch turned on" "$out/h3modspicker_on/run.log" || fail h3modspicker "mygulch was not turned on"
-		grep -aq "menus: h3 mp: the map picker: 14 maps (1 custom)" "$out/h3modspicker_on/run.log" ||
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 1 custom" "$out/h3modspicker_on/run.log" ||
 			fail h3modspicker "the map picker did not offer mygulch, turned on again" ;;
 	h3renamed)
 		renamed_data=$out/renamed-data
@@ -2347,10 +2362,8 @@ for case in $cases; do
 			ln -s "$(readlink -f "$ce_maps/extinction.map")" "$renamed_data/maps/extinction.map"
 			ln -s "$(readlink -f "$ce_maps/extinction.map")" "$renamed_data/maps/cursed-extinction.map"
 		fi
-		# (MULTIPLAYER, down two to MAP, A: the picker; down thirteen to the first custom row, A)
-		renamed_pad="$h3mppad down:150:500 down:150:500 a wait:150:2000"
-		for row in $(seq 1 13); do renamed_pad="$renamed_pad down:150:400"; done
-		renamed_pad="$renamed_pad a wait:150:3000"
+		# (MULTIPLAYER, down two to MAP, A: the picker; the left trigger to the CUSTOM folder, its first row, A)
+		renamed_pad="$h3mppad down:150:500 down:150:500 a wait:150:2000 lt:150:1000 a wait:150:3000"
 		run h3renamed "$renamed_data" 35 "$renamed_pad" HALO_MENU_STYLE=halo3 HALO_CUSTOM_EDITION=${renamed_ce:-0}
 		check_h3 h3renamed halo3
 		log=$out/h3renamed/run.log debug=$out/h3renamed/data/debug.txt
@@ -2395,13 +2408,12 @@ PY
 		grep -aq "starting precaching of map 'cursed-bloodgulch'" "$out/h3renamed_again/data/debug.txt" &&
 			fail h3renamed_again "the renamed copy's cache file was not found by its name (copied again)" ;;
 	h3mpcustom)
-		# (MULTIPLAYER: the lobby on SYSTEM LINK; down two to MAP, A: the picker; down thirteen: past the
-		# last row it scrolls to MYGULCH; A: chosen; down to START GAME, A: the profile, A to join, A
-		# the profile, A: the game hosted on mygulch, its lobby)
+		# (MULTIPLAYER: the lobby on SYSTEM LINK; down two to MAP, A: the picker on its HALO CE folder; the
+		# left trigger, round to the last folder with maps, CUSTOM: MYGULCH; A: chosen; down to START GAME,
+		# A: the profile, A to join, A the profile, A: the game hosted on mygulch, its lobby)
 		mods_data "$out/h3mods-data"
 		mpcustom_pad="$h3mppad down:150:500 down:150:500 a wait:150:2000 @00-picker:0:300"
-		for row in $(seq 1 13); do mpcustom_pad="$mpcustom_pad down:150:400"; done
-		mpcustom_pad="$mpcustom_pad @01-picker-custom:0:300 a wait:150:2000 @02-lobby-custom:0:300 down:150:500 a wait:150:3000"
+		mpcustom_pad="$mpcustom_pad lt:150:1000 @01-picker-custom:0:300 a wait:150:2000 @02-lobby-custom:0:300 down:150:500 a wait:150:3000"
 		mpcustom_pad="$mpcustom_pad a wait:150:3000 a wait:150:3000 a wait:150:3000 wait:150:4000 @03-pregame:0:300"
 		rm -rf "$out/h3mpcustom_shots"
 		mkdir -p "$out/h3mpcustom_shots"
@@ -2415,9 +2427,9 @@ PY
 		check_h3 h3mpcustom_off halo3
 		log=$out/h3mpcustom/run.log
 		grep -aE "menus: h3 mp|menus: h3 maps|join: the host's map" "$log" | tail -8
-		grep -aq "menus: h3 mp: the map picker: 14 maps (1 custom)" "$log" ||
-			fail h3mpcustom "the picker did not list the custom map after the thirteen"
-		grep -aq "menus: h3 maps: Mygulch (14 of 14)" "$log" || fail h3mpcustom "the rows did not scroll to MYGULCH"
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 1 custom" "$log" ||
+			fail h3mpcustom "the picker did not list the custom map in its folder"
+		grep -aq "menus: h3 maps: Mygulch (1 of 1 in CUSTOM" "$log" || fail h3mpcustom "the trigger did not open the CUSTOM folder on MYGULCH"
 		grep -aq "menus: h3 mp: map Mygulch (a custom map: levels.test.mygulch.mygulch)" "$log" ||
 			fail h3mpcustom "choosing MYGULCH did not set the lobby's map to it"
 		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: MYGULCH" "$log" ||
@@ -2435,7 +2447,7 @@ PY
 			fail h3mpcustom "mygulch off: the lobby did not leave it"
 		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: BATTLE CREEK" "$log" ||
 			fail h3mpcustom "mygulch off: the lobby is not on Battle Creek"
-		grep -aq "menus: h3 mp: the map picker: 13 maps (0 custom)" "$log" ||
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 0 custom" "$log" ||
 			fail h3mpcustom "mygulch off: the picker still listed it"
 		[ -n "${HALO_TEST_SHOTS:-}" ] && mkdir -p "$HALO_TEST_SHOTS/h3mpcustom" &&
 			cp "$out"/h3mpcustom_shots/*.bmp "$HALO_TEST_SHOTS/h3mpcustom/" 2>/dev/null ;;
@@ -3288,11 +3300,7 @@ PY
 		grep -aq "menus: the in-game screens: .* added to chillout.map" "$log" || fail h3offline "Chill Out did not load"
 		grep -aq "menus: h3 mp pause: Oddball on Chill Out, free for all, the host, 2 players" "$log" ||
 			fail h3offline "the game played was not Oddball on Chill Out with the player and the bot"
-		# (the main menu's hub - the game's pick: Halo CE's row, then the collection's shared lobby -
-		# opens first, then the Halo 3 set's screens)
-		grep -aq "menus: hub: THE COLLECTION: the shared multiplayer lobby" "$log" ||
-			fail h3offline "the hub did not open the shared multiplayer lobby"
-		grep -a "ui: screen" "$log" | grep -av "pc.h3\|pc.online.hub" && fail h3offline "a screen not of the Halo 3 set or the hub opened (above)"
+		grep -a "ui: screen" "$log" | grep -av "pc.h3" && fail h3offline "a screen not of the Halo 3 set opened (above)"
 		log=$out/h3offline_infection/run.log
 		grep -aq "menus: h3 gametypes: Infection copied as Vita Infect." "$out/h3offline_copy/run.log" ||
 			fail h3offline_infection "GAME TYPES did not copy Infection"

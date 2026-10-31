@@ -76,6 +76,7 @@ in lines of about 20 characters.
 #include "custom_edition_mods.h"
 #include "map_loaders.h"
 #include "mcc_content.h"
+#include "h2_map_picture.h"
 #include "text/unicode.h"
 #include "../src/lang.h"
 
@@ -1475,14 +1476,41 @@ struct bitmap_data *custom_edition_maps_picture(
 	campaign_pictures = !csstrcasecmp(tag_get_name(bitmap_tag_index), CAMPAIGN_LEVEL_PICTURES_TAG_NAME);
 	if (!campaign_pictures && csstrcasecmp(tag_get_name(bitmap_tag_index), LEVEL_PICTURES_TAG_NAME))
 	{
+		/* (port: a Halo 2 mission's frame on another bitmap - the
+		ElDewrito-style lobbies' own picture widgets -: its picture all the
+		same, the widget's first frame when it has none) */
+		if (*frame_index >= H2_MAP_PICTURE_FIRST_FRAME && *frame_index < H2_MAP_PICTURE_FIRST_FRAME + H2_MAP_PICTURE_SLOTS)
+		{
+			struct bitmap_data *picture = NULL;
+
+			h2_map_picture_for_frame(*frame_index, &picture);
+			*frame_index = 0;
+			return picture;
+		}
 		return NULL;
 	}
 
+	/* (port: a Halo 2 mission's frame, the campaign lobby's card: the
+	mission's own map shot, h2_map_picture.c) */
+	if (*frame_index >= H2_MAP_PICTURE_FIRST_FRAME && *frame_index < H2_MAP_PICTURE_FIRST_FRAME + H2_MAP_PICTURE_SLOTS)
+	{
+		struct bitmap_data *picture = NULL;
+
+		h2_map_picture_for_frame(*frame_index, &picture);
+		*frame_index = campaign_pictures ? UNKNOWN_CAMPAIGN_LEVEL_FRAME : UNKNOWN_LEVEL_FRAME;
+		return picture;
+	}
 	map = custom_edition_map_get(*frame_index);
 	*frame_index = campaign_pictures ? UNKNOWN_CAMPAIGN_LEVEL_FRAME : UNKNOWN_LEVEL_FRAME;
 	if (!map)
 	{
 		return NULL;
+	}
+	/* (port: a Halo 2 map's own picture, read from the player's map file
+	and kept - h2_map_picture.c; none: the unknown map's frame) */
+	if (map->halo2)
+	{
+		return h2_map_picture_get(map->name, map->campaign, NULL, NULL);
 	}
 	/* (port: MCC's own map: its stock level's frame of the pictures of its
 	own kind, when it has one) */

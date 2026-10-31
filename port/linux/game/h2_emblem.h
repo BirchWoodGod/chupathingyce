@@ -103,6 +103,8 @@ boolean h2_emblem_profile_save_separate(long profile_index, struct h2_emblem con
 /* (player_models.c) the profile chose a Custom Edition model in the settings
 panel: Halo 2 has none, so with the check mark on it wears the Spartan */
 void h2_emblem_ce_model_chosen(long profile_index);
+/* a profile's emblem as this machine shows it (the Halo 3 menus' nameplate) */
+void h2_emblem_profile_shown(long profile_index, struct h2_emblem *emblem);
 /* the emblem of a local player (its profile's), and of any player of the
 game; FALSE: this game has none for it (the default given) */
 void h2_emblem_local(short local_player_index, struct h2_emblem *emblem);

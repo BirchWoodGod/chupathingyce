@@ -780,16 +780,14 @@ boolean h2_emblem_profile_save_separate(long profile_index, struct h2_emblem con
 	return player_profile_emblem_set(profile_index, values);
 }
 
-void h2_emblem_local(short local_player_index, struct h2_emblem *emblem)
+/* a profile's emblem as this machine shows it */
+void h2_emblem_profile_shown(long profile_index, struct h2_emblem *emblem)
 {
 	/* (tests: HALO_H2_EMBLEM=foreground,background,flags,c0,c1,c2,c3) */
 	char const *test = getenv("HALO_H2_EMBLEM");
 	int v[7];
 
-	/* (the first player's as Halo CE's model finds it: no profile active yet,
-	one the card has) */
-	h2_emblem_profile_get(local_player_index == 0 ? player_models_first_profile() :
-		player_ui_get_active_player_profile_index(local_player_index), emblem);
+	h2_emblem_profile_get(profile_index, emblem);
 	if (test && sscanf(test, "%d,%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7)
 	{
 		struct h2_emblem wanted;
@@ -804,6 +802,14 @@ void h2_emblem_local(short local_player_index, struct h2_emblem *emblem)
 		if (h2_emblem_valid(&wanted))
 			*emblem = wanted;
 	}
+}
+
+void h2_emblem_local(short local_player_index, struct h2_emblem *emblem)
+{
+	/* (the first player's as Halo CE's model finds it: no profile active yet,
+	one the card has) */
+	h2_emblem_profile_shown(local_player_index == 0 ? player_models_first_profile() :
+		player_ui_get_active_player_profile_index(local_player_index), emblem);
 }
 
 static unsigned long h2_emblem_name_seed(wchar_t const *name, long length)

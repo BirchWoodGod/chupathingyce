@@ -35,7 +35,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts', 'SairaSemiCondensed-Medium.ttf')
 LANG = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'port', 'vita', 'app0', 'lang')
 # the main menu's rows (their files' names) and the heading, in English
-ROWS = (('forge', 'FORGE'), ('friends', 'FRIENDS'), ('fileshare', 'FILE SHARE'), ('mods', 'MOD MANAGER'))
+ROWS = (('forge', 'FORGE'), ('friends', 'FRIENDS'), ('fileshare', 'FILE SHARE'), ('mods', 'MOD MANAGER'), ('hub', 'PROJECT ARK'))
 HEADINGS = (('header_lobby_options', 'LOBBY OPTIONS'),
             # (Classic+'s screens for the port's features: classic/forge.xml, customize.xml)
             ('header_forge', 'FORGE'), ('header_extra_objects', 'EXTRA OBJECTS'),

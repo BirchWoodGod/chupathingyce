@@ -682,6 +682,17 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 
 			/* (none: left out - but the campaign pause's, its objectives'
 			place, kept empty) */
+			/* (the map select's variant tab - its text has no string id,
+			Halo 2's code fills it -: the list's "default map" header, the
+			tab's word for the game's own variant, the one this menu starts) */
+			if (!string_id && owner == H2_MENU_SCREEN_MAP_SELECT)
+			{
+				if (!h2m_words(cache, first, strings, 0, "mp_base_map_select_default_map_header", text->words, sizeof(text->words)))
+					continue;
+				text->font = h2m_font(build, menu, fonts, text->custom_font);
+				menu->text_count++;
+				continue;
+			}
 			if (!string_id && owner != H2_MENU_SCREEN_SP_PAUSE && owner != H2_MENU_SCREEN_KEYBOARD && owner != H2_MENU_SCREEN_ERROR)
 				continue;
 			name[0] = 0;
@@ -702,6 +713,12 @@ H2_ALIGN static void h2m_texts(struct build *build, struct h2_menu_file *menu, c
 				continue;
 		}
 		text->font = h2m_font(build, menu, fonts, text->custom_font);
+		if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 2)
+		{
+			platform_log("h2 menu: owner %d text %ld: flags %lx font %d/%d bounds %d %d %d %d animation %d %s\"%s\"", owner, k, text->flags,
+				text->custom_font, text->font, text->bounds[0], text->bounds[1], text->bounds[2], text->bounds[3], text->animation,
+				text->description ? "(description) " : "", text->words);
+		}
 		menu->text_count++;
 	}
 }
@@ -1007,6 +1024,36 @@ static struct
 	{ H2_MENU_SCREEN_GAME_SELECT, "ctf", "mp_game_select_ctf_description" },
 	{ H2_MENU_SCREEN_GAME_SELECT, "assault", "mp_game_select_assault_description" },
 	{ H2_MENU_SCREEN_GAME_SELECT, "territories", "mp_game_select_territories_description" },
+	{ H2_MENU_SCREEN_VIBRATION, "on", NULL },
+	{ H2_MENU_SCREEN_VIBRATION, "off", NULL },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "default", "default_description" },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "southpaw", "southpaw_description" },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "legacy", "legacy_description" },
+	{ H2_MENU_SCREEN_THUMBSTICKS, "legacy_southpaw", "legacy_southpaw_description" },
+	{ H2_MENU_SCREEN_BUTTONS, "default", "standard_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "south_paw", "southpaw_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "jumpy", "jumpy_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "boxer", "boxer_help" },
+	{ H2_MENU_SCREEN_BUTTONS, "green_thumb", "greenthumb_help" },
+	{ H2_MENU_SCREEN_RESTORE_CONTROLLER, "use_default_controller_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_CONTROLLER, "use_current_controller_settings", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_1", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_2", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_3", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_4", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_5", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_6", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_7", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_8", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_9", NULL },
+	{ H2_MENU_SCREEN_BRIGHTNESS, "brightness_level_10", NULL },
+	{ H2_MENU_SCREEN_HUD_SIZE, "resize_hud_large", NULL },
+	{ H2_MENU_SCREEN_HUD_SIZE, "resize_hud_medium", NULL },
+	{ H2_MENU_SCREEN_HUD_SIZE, "resize_hud_small", NULL },
+	{ H2_MENU_SCREEN_RESTORE_VIDEO, "use_default_video_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_VIDEO, "use_current_video_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_AUDIO, "use_default_audio_settings", NULL },
+	{ H2_MENU_SCREEN_RESTORE_AUDIO, "use_current_audio_settings", NULL },
 };
 
 /* the screens' widget tags */
@@ -1036,6 +1083,15 @@ static char const *const h2m_screen_names[H2_MENU_SCREENS] =
 	"ui\\screens\\misc\\error_dialog_ok",
 	"ui\\screens\\game_shell\\live_game_browser\\live_game_browser",
 	"ui\\screens\\game_shell\\start_screen\\start_screen",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\vibration",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\thumbstick_settings",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\button_settings",
+	"ui\\screens\\game_shell\\settings_screen\\player_profile\\restore_default_controller_settings",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\brightness_level",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\resize_hud",
+	"ui\\screens\\game_shell\\settings_screen\\video_settings\\restore_video_defaults",
+	"ui\\screens\\game_shell\\settings_screen\\audio_settings\\restore_audio_defaults",
+	"ui\\screens\\game_shell\\settings_screen\\about\\about_dialog",
 };
 
 /* the campaign's levels the maps folder has (the player's own maps, as MCC
@@ -1344,6 +1400,23 @@ H2_ALIGN static boolean h2m_screen(struct build *build, struct h2_menu_file *men
 		return FALSE;
 	}
 	h2m_string_list(cache, h2_cache_reference(cache, t.address + H2M_WGIT_STRINGS), &first, &strings);
+	/* (HALO_H2_DEBUG=2: the screen's string list, id by id - what its items
+	may be named, for the item table above) */
+	if (getenv("HALO_H2_DEBUG") && atoi(getenv("HALO_H2_DEBUG")) >= 2)
+	{
+		for (k = 0; k < strings; k++)
+		{
+			unsigned long found = 0;
+			char words[H2_MENU_DESCRIPTION], name[96];
+
+			name[0] = 0;
+			if (h2_cache_localized_string(cache, 0, first + k, &found, words, sizeof(words)) &&
+				h2_cache_string(cache, found, name, sizeof(name)))
+			{
+				platform_log("h2 menu: %s: string %ld %s = \"%s\"", h2m_screen_names[index], k, name, words);
+			}
+		}
+	}
 	if ((p = h2_cache_at(cache, t.address + H2M_WGIT_TEXT_COLOR, 16)) != NULL)
 	{
 		for (k = 0; k < 4; k++)
@@ -1608,6 +1681,8 @@ H2_ALIGN static void h2_menu_make(struct build *build)
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_ERROR);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_BROWSER);
 	h2m_screen(build, menu, have_fonts ? fonts : NULL, H2_MENU_SCREEN_START);
+	for (k = H2_MENU_SCREEN_VIBRATION; k <= H2_MENU_SCREEN_ABOUT; k++)
+		h2m_screen(build, menu, have_fonts ? fonts : NULL, (short)k);
 	/* (its music: the main menu's looping sound) */
 	for (k = 0; k < h2_cache_tag_count(cache); k++)
 	{
@@ -1738,9 +1813,78 @@ char const *h2_level_title(char const *maps_directory, char const *name)
 	return kept[i].title[0] ? kept[i].title : NULL;
 }
 
+/* ---- a map's picture for the other menus (h2_map_picture.c) */
+
+/* the picture of the maps folder's Halo 2 map `name` - a multiplayer map's
+own, its level data's bitmap; a campaign level's map shot -, decoded as
+h2m_image decodes the menu's images (formats 10 and 11, B8G8R8A8), the
+caller frees; NULL when the map, its picture or a decodable image is not
+there, `why` saying which */
+H2_ALIGN unsigned char *h2_level_map_picture_read(char const *maps_directory, char const *name, boolean campaign, long *width,
+	long *height, char *why, long why_size)
+{
+	char opened[H2_CACHE_WHY_SIZE];
+	struct h2_cache *level = h2_cache_open(maps_directory, name, opened, sizeof(opened));
+	struct h2_cache_tag t;
+	long picture = NONE, count;
+	unsigned long images, reference, size, got = 0, w, h, image_size, image_reference, image_bytes;
+	unsigned char const *header;
+	unsigned short format;
+	unsigned char *pixels;
+
+	*width = *height = 0;
+	if (!level)
+	{
+		snprintf(why, (size_t)why_size, "%s", opened);
+		return NULL;
+	}
+	if (campaign)
+		picture = h2m_campaign_level_picture(level);
+	else
+	{
+		char words[H2_MENU_WORDS], description[H2_MENU_DESCRIPTION];
+		long sort_order = 0;
+
+		h2m_multiplayer_level(level, words, sizeof(words), description, sizeof(description), &picture, &sort_order);
+	}
+	image_size = h2_cache_is_mcc(level) ? 0xA8 : 0x74;
+	image_reference = h2_cache_is_mcc(level) ? 0x38 : 0x1C;
+	image_bytes = h2_cache_is_mcc(level) ? 0x50 : 0x34;
+	if (picture == NONE || !h2_cache_tag_get(level, picture, &t) || !h2_cache_block(level, t.address + 0x44, image_size, &count, &images) ||
+		count < 1 || !(header = h2_cache_at(level, images, image_size)))
+	{
+		snprintf(why, (size_t)why_size, "no picture in the map");
+		h2_cache_close(level);
+		return NULL;
+	}
+	w = (unsigned short)read16(header + 4);
+	h = (unsigned short)read16(header + 6);
+	format = (unsigned short)read16(header + 0xC);
+	reference = read32(header + image_reference);
+	size = read32(header + image_bytes);
+	if (!w || !h || w > H2M_MAXIMUM_IMAGE || h > H2M_MAXIMUM_IMAGE || !(format == 10 || format == 11))
+	{
+		snprintf(why, (size_t)why_size, "%s: image %lux%lu format %d", h2_cache_tag_name(level, picture), w, h, format);
+		h2_cache_close(level);
+		return NULL;
+	}
+	pixels = h2_cache_texture_read(level, reference, size, &got);
+	h2_cache_close(level);
+	if (!pixels || got < w * h * 4)
+	{
+		free(pixels);
+		snprintf(why, (size_t)why_size, "the picture's pixels not read (%lu of %lu bytes)", got, w * h * 4);
+		return NULL;
+	}
+	*width = (long)w;
+	*height = (long)h;
+	why[0] = 0;
+	return pixels;
+}
+
 #else
 
 /* (built alone: nothing - h2_level.c compiles it) */
 typedef int h2_menu_make_compiled_in_h2_level;
 
-#endif
+#endif /* H2_LEVEL_INTERNAL */

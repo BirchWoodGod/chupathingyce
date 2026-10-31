@@ -98,6 +98,13 @@ char const *h2_level_title(char const *maps_directory, char const *name);
 /* the maps folder the last level was asked for from ("" before one) */
 char const *h2_level_maps_directory(void);
 
+/* (h2_map_picture.c) the picture of maps_directory/name.map - a Halo 2
+multiplayer map's own, or a campaign level's map shot -, B8G8R8A8 pixels
+width x height, the caller frees; NULL when there is none, `why` saying
+why */
+unsigned char *h2_level_map_picture_read(char const *maps_directory, char const *name, boolean campaign, long *width,
+	long *height, char *why, long why_size);
+
 /* made, whatever is there (tools and tests) */
 boolean h2_level_build(
 	char const *maps_directory,
