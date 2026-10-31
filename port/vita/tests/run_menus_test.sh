@@ -859,7 +859,7 @@ for case in $cases; do
 		log=$out/h3mp/run.log
 		grep -aq "menus: Halo 3 screen h3/mp/screen for ui.shell.main_menu.multiplayer_type_select.multiplayer_type_select_screen" "$log" ||
 			fail h3mp "the Halo 3 lobby did not stand for the Multiplayer screen"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: BATTLE CREEK" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: BATTLE CREEK" "$log" ||
 			fail h3mp "the lobby's rows were not SYSTEM LINK, SLAYER, BATTLE CREEK"
 		grep -aq "ui: screen pc.h3.network.screen" "$log" || fail h3mp "NETWORK did not open its picker"
 		grep -aq "network: switching from Same Wi-Fi to Online" "$log" && grep -aq "Internet play: network thread started" "$log" ||
@@ -985,7 +985,7 @@ for case in $cases; do
 		check_h3 h3hostonline halo3
 		log=$out/h3hostonline/run.log
 		grep -aE "ui: screen|menus: h3 mp: (host|hosting)|menus: h3 join: (on|the profile)" "$log" | head -20
-		grep -aq "menus: h3 mp lobby: NETWORK: ONLINE, GAME: SLAYER, MAP: BLOOD GULCH" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: ONLINE, GAME TYPE: SLAYER, MAP: BLOOD GULCH" "$log" ||
 			fail h3hostonline "the lobby was not ONLINE on Blood Gulch"
 		grep -aq "menus: h3 mp: host an online game" "$log" || fail h3hostonline "START GAME on ONLINE did not host at once"
 		grep -aq "menus: h3 mp: hosting Slayer on Blood Gulch (the lobby's GAME and MAP); the game's lobby" "$log" ||
@@ -2332,7 +2332,7 @@ for case in $cases; do
 		case "$list, " in *" bloodgulch, "*) fail h3renamed "Blood Gulch is listed twice" ;; esac
 		grep -aq "menus: h3 mp: map Cursed-bloodgulch (a custom map: levels.test.cursed-bloodgulch.cursed-bloodgulch)" "$log" ||
 			fail h3renamed "CURSED-BLOODGULCH was not the picker's first custom row, chosen"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: CURSED-BLOODGULCH" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: CURSED-BLOODGULCH" "$log" ||
 			fail h3renamed "the lobby did not say CURSED-BLOODGULCH"
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3renamed_play"; echo "SKIP: no HALO_TEST_PROFILE"; continue
@@ -2390,7 +2390,7 @@ PY
 		grep -aq "menus: h3 maps: Mygulch (14 of 14)" "$log" || fail h3mpcustom "the rows did not scroll to MYGULCH"
 		grep -aq "menus: h3 mp: map Mygulch (a custom map: levels.test.mygulch.mygulch)" "$log" ||
 			fail h3mpcustom "choosing MYGULCH did not set the lobby's map to it"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: MYGULCH" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: MYGULCH" "$log" ||
 			fail h3mpcustom "the lobby did not say MYGULCH"
 		grep -aq "join: the host's map is levels.test.mygulch.mygulch" "$log" ||
 			fail h3mpcustom "START GAME did not host the game on mygulch"
@@ -2403,7 +2403,7 @@ PY
 		log=$out/h3mpcustom_off/run.log
 		grep -aq "menus: h3 mp: the last map used, levels.test.mygulch.mygulch, is not in the map list (off or gone)" "$log" ||
 			fail h3mpcustom "mygulch off: the lobby did not leave it"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: BATTLE CREEK" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: BATTLE CREEK" "$log" ||
 			fail h3mpcustom "mygulch off: the lobby is not on Battle Creek"
 		grep -aq "menus: h3 mp: the map picker: 13 maps (0 custom)" "$log" ||
 			fail h3mpcustom "mygulch off: the picker still listed it"
@@ -3012,7 +3012,7 @@ PY
 			fail h3gametypes "SAVE did not save Vita Slayer with the changes"
 		grep -aq "menus: h3 gametypes: 28 game types: 1 of the player's (0 damaged), 27 of the game's" "$log" ||
 			fail h3gametypes "the list did not have the saved game type (its checksum good)"
-		grep -aq "menus: h3 mp lobby: .*GAME: VITA SLAYER" "$log" || fail h3gametypes "the lobby's GAME was not the saved game type"
+		grep -aq "menus: h3 mp lobby: .*GAME TYPE: VITA SLAYER" "$log" || fail h3gametypes "the lobby's GAME was not the saved game type"
 		grep -aq "menus: h3 live lobby: now Vita Slayer on Battle Creek, sent to its joiners" "$log" &&
 			grep -aq "menus: h3 mp: the game's rules: slayer, score 50, lives 0, respawn 300, growth 0, suicide 300, shields 0, .*vehicles 3" "$log" ||
 			fail h3gametypes "the live lobby's game was not hosted with the saved game type's rules"
@@ -3115,7 +3115,7 @@ PY
 			echo "--- h3gametypes_damaged"; grep -aE "h3 gametypes: |h3 gametype editor: |h3 mp: [0-9]+ game types|h3 mp lobby: .*GAME" "$log" | cut -c1-200 | head -12
 			grep -aqE "menus: h3 mp: 27 game types, 1 of the player's left out" "$log" ||
 				fail h3gametypes_damaged "the lobby's GAME did not leave the damaged game type out"
-			grep -aq "menus: h3 mp lobby: .*GAME: VITA SLAYER" "$log" &&
+			grep -aq "menus: h3 mp lobby: .*GAME TYPE: VITA SLAYER" "$log" &&
 				fail h3gametypes_damaged "the lobby's GAME was the damaged game type"
 			grep -aq "menus: h3 gametypes: 28 game types: 1 of the player's (1 damaged), 27 of the game's" "$log" ||
 				fail h3gametypes_damaged "GAME TYPES did not say the game type was damaged"
