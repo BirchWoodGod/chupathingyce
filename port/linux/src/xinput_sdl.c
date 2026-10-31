@@ -1135,8 +1135,10 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 		}
 		/* (and seen released by one poll, however long the frame: a stall of
 		seconds ran two presses together and the menu saw one, h3offline's
-		sixth down of the map list) */
-		if (elapsed < test_pad.steps[test_pad.index].hold_ms + test_pad.steps[test_pad.index].pause_ms || !test_pad.seen_up)
+		sixth down of the map list; a step with no pause runs on into the
+		next, a button held across them) */
+		if (elapsed < test_pad.steps[test_pad.index].hold_ms + test_pad.steps[test_pad.index].pause_ms ||
+			(test_pad.steps[test_pad.index].pause_ms && !test_pad.seen_up))
 		{
 			test_pad.seen_up = 1;
 			return;
