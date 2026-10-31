@@ -7949,6 +7949,9 @@ H2_ALIGN static void planar_fogs_gather(struct build *build)
 
 /* (h2_effects.c) the BSP's weather: palette, clusters' entries, polyhedra */
 H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r, unsigned long root, unsigned long clusters, long cluster_count);
+/* (h2_effects.c) a scenario sky's sun: its lens flare's index among the
+effects' tags, its direction (yaw, pitch); FALSE none */
+H2_ALIGN boolean h2_effects_sky_light(long scenario_sky, long *lens_tag_index, float direction[2]);
 
 /* (a cluster's base sky, as bsp_write writes it: its visible sky's (else
 its sky's) among the level's, NONE none) */
@@ -9480,8 +9483,11 @@ H2_ALIGN static boolean sky_atmospheric_fog(struct build *build, short which, fl
 	return TRUE;
 }
 
-/* (a sky tag's BLOOM OVERRIDE into the built sky's padding: amount 0x60,
-threshold 0x64, brightness 0x68 - h2_bloom.c) */
+/* (a sky tag's BLOOM OVERRIDE into the built sky's padding: amount 0x68,
+threshold 0x6C, brightness 0x70, gamma 0x74 - after the fog blocks at 0x48,
+0x50, 0x58 and 0x60; the lights block follows at 0x78 - h2_bloom.c. Backwash's
+swamp sky: 1.0 / 0.3 / 0.5, Warlock's: 0.6 / 0.4 / 0.2; read at 0x60 before,
+which is a block's count and address - no override was ever applied) */
 H2_ALIGN static void sky_bloom_override(struct build *build, short which, unsigned char *out)
 {
 	struct h2_cache *cache = build->cache;
@@ -9501,7 +9507,7 @@ H2_ALIGN static void sky_bloom_override(struct build *build, short which, unsign
 			;
 	}
 	if (!h2_cache_tag_get(cache, h2_cache_reference(cache, skies + 8UL * (unsigned long)i), &sky) ||
-		(p = h2_cache_at(cache, sky.address + 0x60, 16)) == NULL)
+		(p = h2_cache_at(cache, sky.address + 0x68, 16)) == NULL)
 	{
 		return;
 	}
@@ -14319,6 +14325,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	/* (the netgame items' collections: one a stand-in item used) */
 	long object_collision_first, object_collision_count = 0, object_collision[MAXIMUM_LEVEL_OBJECTS];
 	long haze_index = NONE, sky_tag_count = 1;
+	boolean sky_fog_only = FALSE;
 	long explosion_kit = NONE;   /* (the kit's frag grenade explosion: explosive objects') */
 	long itmc_first, itmc_count = 0, stand_in_itmc[64], stand_in_kit[64];
 	/* (each stand-in's Halo 2 collection, the first placed: its
@@ -14796,7 +14803,15 @@ H2_ALIGN static boolean h2_level_build_made(
 	}
 	/* (the planar fogs' tags: planar_fogs_gather) */
 	fog_index = build->planar_fog_count > 0 ? itmc_first + itmc_count : NONE;
-	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1) ? itmc_first + itmc_count + build->planar_fog_count : NONE;
+	/* (a sky with no dome drawn but an atmospheric fog of its own - Backwash's
+	swamp: a black dome, its murk the fog, colour 0.21 0.21 0.11 at density 1
+	from 5 to 20 - still gets its sky tag, so the clusters take the fog) */
+	{
+		float fog[6];
+
+		sky_fog_only = !build->has_haze && !build->sky_model_plus1 && sky_atmospheric_fog(build, 0, fog);
+	}
+	haze_index = build->own_sky && (build->has_haze || build->sky_model_plus1 || sky_fog_only) ? itmc_first + itmc_count + build->planar_fog_count : NONE;
 	sky_tag_count = (build->sky_count > 1 ? build->sky_count : 1) + build->fog_sky_count;
 	h2w_first = itmc_first + itmc_count + build->planar_fog_count + (haze_index != NONE ? sky_tag_count : 0);
 	biped_first = h2w_first + h2_weapons_tag_count();
@@ -16172,6 +16187,32 @@ H2_ALIGN static boolean h2_level_build_made(
 					/* (its bloom override, for h2_bloom.c) */
 					if (base_sky >= 0)
 						sky_bloom_override(build, which, o + H2_BLOOM_SKY_OFFSET);
+
+					/* (its sun: Halo 2's sky tag's light with a lens flare -
+					Coagulation's sun_earthcity at yaw 5 pitch 28 - as this
+					engine's sky light (0xC4, 0x74: its lens flare 0, its
+					direction 0x68), which render_sky.c puts 1023.875 along the
+					direction and draws with the frame's lens flares; the lens
+					flare tag is h2_effects.c's, among the effects' tags) */
+					if (base_sky >= 0)
+					{
+						long lens_index;
+						float direction[2];
+
+						if (h2_effects_sky_light(which, &lens_index, direction))
+						{
+							unsigned long lights = region_block(&tags, root + 0xC4, 1, 0x74);
+
+							if (tags.b.failed)
+								break;
+							region_reference(&tags, lights, 'lens', tag_id(fx_first + lens_index));
+							o = region_at(&tags, root);
+							writef(region_at(&tags, lights + 0x68), direction[0]);
+							writef(region_at(&tags, lights + 0x6C), direction[1]);
+							platform_log("h2 level: sky %ld (scenario sky %d): its sun's lens flare at yaw %.0f pitch %.0f", k4, which,
+								direction[0] * 57.29578f, direction[1] * 57.29578f);
+						}
+					}
 
 					/* (its outdoor ambient: this engine's sky's outdoor ambient
 					radiosity colour (0x48, its power 0x54 one), which only
