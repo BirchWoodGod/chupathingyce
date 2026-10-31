@@ -560,6 +560,19 @@ void player_control_aim_test_command(
 		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(direction.k, -0.98f, 0.98f));
 		platform_log("aim test: facing %.2f %.2f %.2f", (double)point.x, (double)point.y, (double)point.z);
 	}
+	else if (!strcmp(word, "look"))
+	{
+		/* ("look <yaw> <pitch>", degrees: the first local player turned there) */
+		float yaw = 0.f, pitch = 0.f;
+		real_euler_angles2d angles;
+		real_vector3d facing;
+
+		sscanf(arguments, " %*s %f %f", &yaw, &pitch);
+		angles.yaw = DEGREES_TO_RADIANS(yaw);
+		angles.pitch = DEGREES_TO_RADIANS(pitch);
+		vector3d_from_euler_angles2d(&facing, &angles);
+		player_control_set_facing(0, &facing);
+	}
 	else if (!strcmp(word, "face") || !strcmp(word, "near"))
 	{
 		long player_index = local_player_get_player_index(0);
