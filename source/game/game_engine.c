@@ -953,6 +953,20 @@ static short game_engine_time_limit(
 	return game_variant_options_get()->time_limit;
 #endif
 }
+
+/* port: (port/linux/game/h2_hud.c, the score panel's time left) the seconds
+left of the game's time limit while it runs (0 once it is up); NONE where
+the game has none */
+long game_engine_time_left_seconds(
+	void)
+{
+	long left;
+
+	if (game_engine_time_limit() <= 0)
+		return NONE;
+	left = game_engine_time_limit() * 60L - game_time_get() / TICKS_PER_SECOND;
+	return MAX(left, 0);
+}
 struct game_engine *game_engine = NULL;
 
 extern struct game_engine_globals game_engine_globals;

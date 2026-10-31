@@ -40,6 +40,7 @@ the screen in four mirrored quarters, dim, red).
 #include "memory/data.h"
 #include "render/render_cameras_internal.h"
 #include "h2_projectiles.h"
+#include "h2_territories.h"
 #include "h2_cache.h"
 #include "cutscene/cinematics.h"
 #include "interface/hud_messaging.h"
@@ -254,6 +255,9 @@ int h2_hud_motion_sensor(real *range, real *minimum_speed)
 	return TRUE;
 }
 
+/* (game_engine.c) the seconds left of the game's time limit, NONE where it has none */
+long game_engine_time_left_seconds(void);
+
 /* the player's state, as Halo 2's flags have it */
 struct h2_hud_state
 {
@@ -282,6 +286,19 @@ struct h2_hud_state
 	/* (King's, Oddball's and Territories' scores are times: Halo 2 writes
 	them m:ss, ":05" under a minute - game_engine_format_time, modes 3, 4, 8) */
 	boolean time_scores;
+	/* (Halo 2's s_player_score_display, unknown_157450.cpp function_15f3a0:)
+	the charge - the bomb's arming, or the player's taking of the territory
+	he stands in - the "player is arming bomb" flag's meter shows (its
+	fraction), and a Territories game's territories' bars: each one's colour
+	(its holder's or contender's side's) and fill */
+	boolean charge;
+	real charge_fraction;
+	long zone_count;
+	real zone_rgb[8][3];
+	real zone_fraction[8];
+	/* (the time left, seconds, where the game has a time limit: the "timed
+	game" flag's text; NONE untimed) */
+	long time_left;
 	/* (the flashes: the shield's - 1 damaged, 2 recharging -, the weapon's
 	panel when its clip is low) */
 	short shield_flash;
@@ -380,6 +397,9 @@ static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
 		case 0x39: return state->lock_fraction;
 		case 0x40: return state->score_limit > 0 ? PIN((real)state->score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
 		case 0x41: return state->score_limit > 0 ? PIN((real)state->other_score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
+		/* (the scoreboard's bomb_defusal meter's input, 67: the charge's
+		fraction - the bomb's arming, a territory's taking) */
+		case 0x43: return state->charge ? state->charge_fraction : 0.0f;
 		default: return 0.0f;
 	}
 }
@@ -685,6 +705,38 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		clip.x0 = u1, clip.x1 = 0.0f;
 	if (f->flags & 2)
 		clip.y0 = v1, clip.y1 = 0.0f;
+	/* Halo 2's Territories bars (the scoreboard's territory meter, special
+	type 7, at the crosshair anchor under the reticle): a bar a territory in
+	play, side by side about the widget's point, each the image dim and
+	filled from the left to its fraction in its holder's (or contender's)
+	side's colour - unknown_157450.cpp function_15f3a0's zone_colors and
+	zone_progress. (The bars' spacing is not in the decompilation: the
+	image's own width here) */
+	if (f->special == 7)
+	{
+		real w = (real)f->width * scale, h = (real)f->height * scale;
+		real x = (real)point.x - 0.5f * w * (real)state->zone_count, y = (real)point.y - f->registration[1] * h;
+		long z;
+
+		for (z = 0; z < state->zone_count; z++)
+		{
+			point2d at;
+			real_rectangle2d part = clip;
+			real fraction = PIN(state->zone_fraction[z], 0.0f, 1.0f);
+			real const *rgb = state->zone_rgb[z];
+			unsigned long r = (unsigned long)(rgb[0] * 255.0f + 0.5f), g = (unsigned long)(rgb[1] * 255.0f + 0.5f), b = (unsigned long)(rgb[2] * 255.0f + 0.5f);
+
+			at.x = (short)(x + (real)z * w + 0.5f);
+			at.y = (short)(y + 0.5f);
+			h2_hud_image(bitmap, f, &at, scale, &clip, h2_hud_tinted(0x60FFFFFFUL, 1));
+			if (fraction > 0.0f && (r | g | b))
+			{
+				part.x1 = part.x0 + (part.x1 - part.x0) * fraction;
+				h2_hud_image(bitmap, f, &at, scale, &part, 0xFF000000UL | (r << 16) | (g << 8) | b);
+			}
+		}
+		return;
+	}
 	/* a meter: filled by its input from the left - or, a meter of rounds
 (a magazine's), each round lit or dim by its input */
 	if (f->shader == H2_HUD_SHADER_METER || f->shader == H2_HUD_SHADER_SHIELD || f->special == 5)
@@ -981,8 +1033,18 @@ static void h2_hud_draw_string(short local_player_index, struct h2_hud_file_widg
 	real scale;
 	long i;
 
-	(void)state;
 	text[0] = 0;
+	/* (the time left of a timed game: Halo 2's game_engine_format_time,
+	unknown_1600f0.cpp - m:ss, under a minute " :ss") */
+	if (f->text_input == H2_HUD_TEXT_TIME_LEFT)
+	{
+		if (state->time_left == NONE)
+			return;
+		if (state->time_left >= 60)
+			snprintf(text, sizeof(text), "%ld:%02ld", state->time_left / 60, state->time_left % 60);
+		else
+			snprintf(text, sizeof(text), ":%02ld", state->time_left);
+	}
 	if (f->text_input == H2_HUD_TEXT_VARIANT_NAME)
 	{
 		for (i = 0; i < (long)NUMBEROF(global_variant.human_readable_game_description) && i < (long)sizeof(text) - 1 &&
@@ -2598,6 +2660,7 @@ int h2_hud_draw(
 		return FALSE;
 	/* the player's state */
 	csmemset(&state, 0, sizeof(state));
+	h2_hud_tint_for(unit_index);
 	state.unit = (1 << 0) | (1 << 4) | (1 << 11) | (1 << 12);
 	/* (Halo 2's unit flag 13, "dervish": the Arbiter's - his camouflage meter) */
 	if (h2_hud_elite)
@@ -2631,7 +2694,10 @@ int h2_hud_draw(
 	/* (Halo 2's engine flags: 0 the campaign alone, 1 the campaign in
 	co-op, 2 a free for all, 3 a team game) */
 	state.engine = game_engine_running() ? (game_engine_has_teams() ? 1 << 3 : 1 << 2) : game_is_cooperative() ? 1 << 1 : 1 << 0;
-	state.engine |= 1 << 7;
+	/* (6 a timed game - the scoreboard's time left -, 7 an untimed one:
+	Halo 2's display->timer, the engine options' time limit) */
+	state.time_left = game_engine_running() ? game_engine_time_left_seconds() : NONE;
+	state.engine |= state.time_left != NONE ? 1 << 6 : 1 << 7;
 	/* (the scoreboard's: the player's or its team's score, the best other
 	player's or team's) */
 	if (game_engine_running() && game_engine)
@@ -2705,6 +2771,37 @@ int h2_hud_draw(
 		state.leading = state.score >= state.other_score;
 		state.engine |= state.leading ? 1 << 4 : 1 << 5;
 		state.engine |= state.other_score_valid ? 1 << 8 : 1 << 9;
+		/* a Territories game's bars and the player's charge (Halo 2's
+		s_player_score_display, unknown_157450.cpp function_15f3a0: each
+		territory's bar in its holder's - or, neutral, its contender's - team
+		colour, function_7f720's; a free for all's one default colour,
+		g_468714's, not read: the HUD's own mark colour here; a player taking
+		a territory has a charge, and the "player is arming bomb" flag's meter
+		shows it - there is no Assault here to arm a bomb in) */
+		{
+			long holders[8], contenders[8], k;
+			real fractions[8], charge = 0.0f;
+
+			state.zone_count = h2_territories_hud(player_index, holders, contenders, fractions, 8, &charge);
+			for (k = 0; k < state.zone_count; k++)
+			{
+				long owner = holders[k] != NONE ? holders[k] : contenders[k];
+				struct player_datum *p = owner != NONE ? player_try_and_get(owner) : NULL;
+
+				state.zone_fraction[k] = fractions[k];
+				state.zone_rgb[k][0] = state.zone_rgb[k][1] = state.zone_rgb[k][2] = 0.0f;
+				if (!p)
+					continue;
+				if (!teams || !h2_hud_mp_team_rgb(p->team_index, state.zone_rgb[k]))
+					memcpy(state.zone_rgb[k], h2_hud_tint[1], sizeof(state.zone_rgb[k]));
+			}
+			if (charge > 0.0f)
+			{
+				state.charge = TRUE;
+				state.charge_fraction = charge;
+				state.engine |= 1 << 10;
+			}
+		}
 	}
 	if (unit->unit.current_weapon_index != NONE)
 		weapon_index = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
@@ -2714,7 +2811,6 @@ int h2_hud_draw(
 	if (left_weapon_index != NONE)
 		state.unit = (unsigned short)((state.unit & ~(1 << 4)) | (1 << 5));
 	/* the unit's HUD, then its weapons' */
-	h2_hud_tint_for(unit_index);
 	state.weapon_hud = FALSE;
 	h2_hud_draw_huds(local_player_index, &state, NONE, TRUE, NULL);
 	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE, NULL);

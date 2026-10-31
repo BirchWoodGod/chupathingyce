@@ -976,6 +976,67 @@ boolean territories_goal_color(
 	return TRUE;
 }
 
+/* (h2_hud.c: the HUD's Territories bars and the capture meter, Halo 2's
+s_player_score_display - unknown_157450.cpp function_15f3a0, mode 8) the
+territories in play, each one's holder (NONE: neutral), the contender of a
+neutral one (the player furthest into taking it; NONE none) and its bar's
+fraction - a held one's 1 less the furthest contest of it (1 - progress /
+63), a neutral one's the furthest take of it (progress / 63), 0 untouched -
+and the player's own progress in the territory he stands in (his charge, 0
+none; Halo 2 draws it where the bomb's arming meter goes): the count (0:
+not a Territories game) */
+long h2_territories_hud(
+	long player_index,
+	long *holders,
+	long *contenders,
+	real *fractions,
+	long maximum,
+	real *charge)
+{
+	long t, n = 0, index, absolute = h2t_absolute(player_index);
+
+	*charge = 0.0f;
+	if (!territories_active() || h2t.count <= 0)
+		return 0;
+	for (t = 0; t < h2t.count && n < maximum; t++)
+	{
+		long holder, best = NONE, progress = 0;
+
+		if (!h2t_in_play(t))
+			continue;
+		holder = h2t.holders[t];
+		for (index = 0; index < H2T_PLAYERS; index++)
+		{
+			struct h2_territory_player const *entry = &h2t.players[index];
+
+			if (entry->territory != t || entry->progress <= 0)
+				continue;
+			/* (Halo 2: a held territory's is the highest progress in it, ties
+			the later; a neutral one's the first highest) */
+			if (holder != NONE ? entry->progress >= progress : entry->progress > progress)
+				progress = entry->progress, best = index;
+		}
+		holders[n] = holder;
+		contenders[n] = NONE;
+		if (holder == NONE && best != NONE)
+		{
+			struct data_iterator iterator;
+
+			data_iterator_new(&iterator, player_data);
+			while (data_iterator_next(&iterator) != NULL)
+			{
+				if (h2t_absolute(iterator.datum_index) == best)
+					contenders[n] = iterator.datum_index;
+			}
+		}
+		fractions[n] = holder != NONE ? 1.0f - (real)progress / (real)H2T_PROGRESS_FULL : (real)progress / (real)H2T_PROGRESS_FULL;
+		n++;
+	}
+	if (absolute != NONE && h2t.players[absolute].territory != H2T_NONE && h2t.players[absolute].progress > 0)
+		*charge = (real)h2t.players[absolute].progress / (real)H2T_PROGRESS_FULL;
+	return n;
+}
+
 long territories_bot_goals(
 	long player_index,
 	real_point3d *positions,
