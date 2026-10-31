@@ -16,7 +16,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 11UL
+#define H2VP_VERSION 12UL
 #define H2VP_MAXIMUM_CHILD_NODES 16
 
 enum
@@ -190,9 +190,12 @@ struct h2vp_definition
 	physics' centre of mass Halo 2's, level with the stand-in's - weighs at
 	its body's centre, not at center_of_mass) */
 	long weight_at_body;
-	/* (its first seat's yaw limits, 0x88/0x8C: the plasma cannon's -60..60
-	degrees; has_yaw_limits 0 none) */
+	/* (how far its aim turns from its forward, radians: a standing turret's
+	its Halo 2 aim screen's, h2v_turret_aim_limits - the anti-personnel
+	turret's yaw -90..90, pitch -50..50; else its first seat's yaw limits,
+	0x88/0x8C, pitch free. has_yaw_limits 0 none) */
 	float yaw_limits[2];
+	float pitch_limits[2];
 	long has_yaw_limits;
 	/* (its gun's second trigger on the melee button - the Banshee's fuel
 	rod bomb, Halo 2's trigger input "melee attack") */

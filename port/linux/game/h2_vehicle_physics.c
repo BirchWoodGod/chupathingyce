@@ -2007,10 +2007,11 @@ boolean h2_vehicle_physics_rider_ejected(
 	return s->upside_down_ticks > 0 && s->upside_down_ticks > delay;
 }
 
-/* (units.c, each unit's update) a vehicle whose seat yaws only so far
-(Halo 2's seat yaw minimum and maximum: the plasma cannon's -60..60
-degrees) aims no further round from its forward: its desired and actual
-aiming turned back within them, their pitch kept */
+/* (units.c, each unit's update) a vehicle whose aim turns only so far aims no
+further from its forward, whoever sits in it, a player or an actor: its
+desired and actual aiming turned back within its yaw and pitch limits, as
+Halo 2's unit clamps its aim to its aim screen (0xcba50, 0xc7840,
+halo2-decomp src/unit_object_type.cpp); the looking vector stays free */
 void h2_vehicle_seat_aim_limits(
 	long unit_index)
 {
@@ -2031,16 +2032,19 @@ void h2_vehicle_seat_aim_limits(
 	{
 		real_vector3d *a = vectors[k];
 		real x = h2vp_dot(a, &vehicle->object.forward), y = h2vp_dot(a, &left), z = h2vp_dot(a, &vehicle->object.up);
-		real flat = (real)sqrt(x * x + y * y), yaw;
+		real length = (real)sqrt(x * x + y * y + z * z), yaw, pitch;
 
-		if (flat < 0.0001f)
+		if (length < 0.0001f)
 			continue;
 		yaw = (real)atan2(y, x);
-		if (yaw >= d->yaw_limits[0] && yaw <= d->yaw_limits[1])
+		pitch = (real)atan2(z, (real)sqrt(x * x + y * y));
+		if (yaw >= d->yaw_limits[0] && yaw <= d->yaw_limits[1] && pitch >= d->pitch_limits[0] && pitch <= d->pitch_limits[1])
 			continue;
 		yaw = PIN(yaw, d->yaw_limits[0], d->yaw_limits[1]);
-		x = flat * (real)cos(yaw);
-		y = flat * (real)sin(yaw);
+		pitch = PIN(pitch, d->pitch_limits[0], d->pitch_limits[1]);
+		x = length * (real)cos(yaw) * (real)cos(pitch);
+		y = length * (real)sin(yaw) * (real)cos(pitch);
+		z = length * (real)sin(pitch);
 		a->i = vehicle->object.forward.i * x + left.i * y + vehicle->object.up.i * z;
 		a->j = vehicle->object.forward.j * x + left.j * y + vehicle->object.up.j * z;
 		a->k = vehicle->object.forward.k * x + left.k * y + vehicle->object.up.k * z;
