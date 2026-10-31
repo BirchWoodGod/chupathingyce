@@ -2602,7 +2602,7 @@ static void bind_textures(struct nv2a_pixel_shader_key *key, float texture_scale
 	int stage;
 
 	if (debug_draw_id < 0)
-		debug_draw_id = getenv("HALO_DEBUG_DRAW_ID") != NULL;
+		debug_draw_id = getenv("HALO_DEBUG_DRAW_ID") ? atoi(getenv("HALO_DEBUG_DRAW_ID")) : 0;
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
 		D3DBaseTexture *texture = device.textures[stage];
@@ -2652,7 +2652,10 @@ static void bind_textures(struct nv2a_pixel_shader_key *key, float texture_scale
 			}
 			if (debug_draw_id > 0 && gl_target == GL_TEXTURE_2D)
 			{
-				gl_texture = debug_draw_texture(debug_draw_key ^ (device.textures[0] ? (unsigned long)device.textures[0]->Data : 0));
+				/* (2: by the texture alone, for a moving camera: a queued draw's
+				indices move from frame to frame) */
+				gl_texture = debug_draw_texture((debug_draw_id > 1 ? 0 : debug_draw_key) ^
+					(device.textures[0] ? (unsigned long)device.textures[0]->Data : 0));
 				description.levels = 1;
 			}
 			state_texture(stage, gl_target, gl_texture);

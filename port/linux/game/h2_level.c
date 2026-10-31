@@ -11373,7 +11373,7 @@ H2_ALIGN static void decorators_add(struct build *build)
 {
 	struct h2_cache *cache = build->cache;
 	struct h2_cache_tag scenario;
-	long grid_count, palette_count, g, placed = 0, triangles = 0;
+	long grid_count, palette_count, g, placed = 0, triangles = 0, quad_stride = 0;
 	unsigned long grids, palette;
 	struct decorator_set sets[MAXIMUM_DECORATOR_SETS];
 	boolean set_read[MAXIMUM_DECORATOR_SETS], set_good[MAXIMUM_DECORATOR_SETS];
@@ -11443,6 +11443,22 @@ H2_ALIGN static void decorators_add(struct build *build)
 			}
 			if (!set_good[(int)set_index])
 				continue;
+			/* (the quads thinned to about 2000 a level: eight surfaces each, and
+			the frame holds 32767 - Coagulation's 14000 blades pushed its ground
+			out of the frame) */
+			if (!quad_stride)
+			{
+				long total = 0, q;
+
+				for (q = 0; q < group_count; q++)
+				{
+					unsigned char const *other = h2_cache_at(cache, groups + 0x18 * q, 0x18);
+
+					if (other)
+						total += read16(other + 0xA);
+				}
+				quad_stride = total > 2000 ? (total + 1999) / 2000 : 1;
+			}
 			/* (each of the set's shaders its own part: a set's sprites have
 			their own, Sanctuary's dcr_ground) */
 			for (shader_pass = 0; shader_pass < set->shader_count; shader_pass++)
@@ -11493,6 +11509,8 @@ H2_ALIGN static void decorators_add(struct build *build)
 						continue;
 					if (type != 0)
 					{
+						if (n % quad_stride)
+							continue;
 						/* (two crossed quads) */
 						vertices += 8;
 						indices += 24;
@@ -11543,6 +11561,8 @@ H2_ALIGN static void decorators_add(struct build *build)
 					unsigned char *out;
 
 					if (!decorator_placement_get(cache, set, data, shader_pass, &type, &c, &pm, &model))
+						continue;
+					if (type != 0 && (n % quad_stride))
 						continue;
 					if (type == 0)
 					{
