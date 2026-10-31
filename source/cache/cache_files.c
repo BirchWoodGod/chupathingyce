@@ -1373,6 +1373,15 @@ void cache_files_precache_failure_forget(
 	return;
 }
 
+/* whether `map_name`'s precache failed and is not being tried (the local
+game's start waits for nothing then: menu_functions.c h3_mp_local_update) */
+boolean cache_files_precache_map_failed(
+	char const *map_name)
+{
+	return map_name && map_name[0] && cache_files_precache_failed_map[0] &&
+		!csstrcasecmp(cache_files_precache_failed_map, map_name) && !cache_files_precache_in_progress();
+}
+
 /* (map_share.c's: a joiner leaves its game, told why) */
 boolean map_share_client_precache_failed(char const *level_name, char const *why);
 

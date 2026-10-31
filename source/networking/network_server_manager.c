@@ -4031,6 +4031,15 @@ static long server_minimum_players(
 #if defined(HALO_LINUX) && !defined(HALO_PORT_VITA_NETWORK)
 	if (network_local_solo() && network_game_is_splitscreen_local())
 		return 1;
+	/* (port) a local game on a Halo 2 level starts with one player, here as
+	on the Vita; the Xbox's two stay Halo CE's on this build */
+	if (network_game_is_splitscreen_local())
+	{
+		boolean custom_edition_maps_h2_level(char const *level_name);
+
+		if (custom_edition_maps_h2_level(server->game.map.name))
+			return 1;
+	}
 #endif
 #ifdef HALO_PORT_VITA_NETWORK
 	/* (port) the Vita has one controller: a local game starts with one
@@ -4341,6 +4350,15 @@ boolean network_game_server_port_in_lobby(
 	struct network_game_server *server)
 {
 	return server && server->state == _network_game_server_state_pregame && !server->sent_start_game_message;
+}
+
+/* port: whether a start asked for is on its way: the countdown runs (it
+waits for as long as a machine's level takes to build and copy) or the game
+has gone on; FALSE: nothing is starting (menu_functions.c h3_mp_local_update) */
+boolean network_game_server_port_start_under_way(
+	struct network_game_server *server)
+{
+	return server && (!network_game_server_port_in_lobby(server) || server->countdown_state.active);
 }
 
 /* port: the Halo 3 live lobby's START GAME (menu_functions.c h3_live): the

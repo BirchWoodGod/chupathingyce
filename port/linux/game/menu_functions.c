@@ -158,6 +158,11 @@ int setenv(const char *name, const char *value, int overwrite);
 unsigned long system_milliseconds(void);
 unsigned long long vita_host_time_us(void);
 void platform_show_message(char const *title, char const *message);
+boolean custom_edition_maps_h2_level(char const *level_name);
+boolean cache_files_precache_map_loaded(char const *map_name);
+boolean cache_files_precache_map_failed(char const *map_name);
+boolean network_game_server_port_start_under_way(struct network_game_server *server);
+boolean pc_menu_functions_local_lobby_after_game(void);
 void platform_ask_question(char const *title, char const *text);
 int platform_question_answer(void);
 
@@ -785,11 +790,15 @@ static void h3_session_forget(void);
 SELECT PROFILE opened by it, its Cross starting the game; since: the game
 set up, waiting for its players (0: none waited for); players_in: since
 when they are in; added: the last ask to add them; started: its start asked
-for, the level about to load */
+for, the level about to load; building: the frames left before a Halo 2 level
+not in the cache yet is made, "Starting the game..." drawn first, and
+build_shown then: they have been */
 static struct
 {
 	boolean asked;
 	boolean started;
+	short building;
+	boolean build_shown;
 	unsigned long started_time;
 	unsigned long since;
 	unsigned long players_in;
@@ -16584,7 +16593,7 @@ static void h3_join_update(struct widget_instance *widget)
 	else if (ready < in)
 		snprintf(text, sizeof(text), "%s", h3_buttons(T("Choose your profile, then Cross.")));
 	else
-		snprintf(text, sizeof(text), "%s", h3_local.since || h3_local.started ? T("Starting the game...") :
+		snprintf(text, sizeof(text), "%s", h3_local.building || h3_local.since || h3_local.started ? T("Starting the game...") :
 			h3_join.split && h3_local.asked ? h3_buttons(T("Ready: Cross to start the game.")) :
 			h3_join.split ? h3_buttons(T("Ready: Cross for the map.")) : h3_buttons(T("Ready: Cross for the games.")));
 	text_show(named(screen, "next"), text);
@@ -16769,7 +16778,7 @@ static boolean h3_mp_local_start(void)
 	if (!h3_local.asked)
 		return FALSE;
 	/* (pressed again while it starts) */
-	if (h3_local.since || h3_local.started)
+	if (h3_local.building || h3_local.since || h3_local.started)
 		return TRUE;
 	if (!map || !map[0] || variant_index == NONE || !(variant_index & 0x80000000))
 	{
@@ -16786,6 +16795,15 @@ static boolean h3_mp_local_start(void)
 		platform_log("menus: h3 mp: the game type could not be read: split screen's map list");
 		return FALSE;
 	}
+	/* (a Halo 2 level not in the cache yet: making it holds this frame, a
+	minute and more on a Vita: the screen says the game is starting first,
+	h3_mp_local_update comes back) */
+	if (!h3_local.build_shown && custom_edition_maps_h2_level(map) && !cache_files_precache_map_loaded(map))
+	{
+		h3_local.building = 3;
+		return TRUE;
+	}
+	h3_local.build_shown = FALSE;
 	/* (a new local game, as split screen's map list makes it: its server,
 	taking no one from the network, and this machine's client of it) */
 	dispose_global_network_game_client();
@@ -16846,12 +16864,25 @@ static void h3_mp_local_lobby(void)
 	}
 }
 
+/* (the local game could not start, a reason said) the lobby it was asked
+from; its game let go (h3_mp_local_update) */
+static void h3_mp_local_failed(void)
+{
+	h3_local.started = FALSE;
+	h3_local.since = 0;
+	if (!pc_menu_functions_local_lobby_after_game())
+		h3_mp_local_lobby();
+}
+
 /* (each frame, the main loop) the local game h3_mp_local_start set up: the
 players SELECT PROFILE joined added to it (as split screen's lobby, "net
 splitscreen prejoin players", adds them), the settings' offline bots let in
 (the server adds them in its lobby: network_server_manager.c), and the game
-started at once (as the lobby's A with no countdown); not started in 15 s,
-split screen's own lobby, whose A starts it */
+started at once (as the lobby's A with no countdown); its players not in in
+15 s, split screen's own lobby, whose A starts it. Once its start is asked for
+it takes as long as the level takes to make and copy (the countdown waits for
+it, the Vita's memory card a minute and more): only a start nothing is doing
+goes back */
 static void h3_mp_local_update(boolean main_menu_loaded)
 {
 	struct network_game_client *client = global_network_game_client_get();
@@ -16865,6 +16896,23 @@ static void h3_mp_local_update(boolean main_menu_loaded)
 	{
 		h3_local.asked = FALSE;
 		h3_local.started = FALSE;
+		h3_local.building = 0;
+		h3_local.build_shown = FALSE;
+	}
+	/* (the screen has said the game is starting: the Halo 2 level made now) */
+	if (h3_local.building && --h3_local.building == 0)
+	{
+		h3_local.build_shown = TRUE;
+		if (!h3_mp_local_start())
+		{
+			h3_local.build_shown = FALSE;
+			if (h3_local.asked)
+			{
+				platform_log("menus: h3 mp: the local game could not be made: the lobby");
+				h3_mp_local_failed();
+			}
+		}
+		return;
 	}
 	/* (a local game over, back in the Halo 3 lobby: the game let go - the
 	next START GAME makes a new one, h3_mp_local_start - unless the lobby's
@@ -16880,14 +16928,37 @@ static void h3_mp_local_update(boolean main_menu_loaded)
 			platform_log("menus: h3 mp: the local game over: let go");
 		}
 	}
-	/* (asked to start, but the game not begun in 5 s - one player and no
-	bots, where a local game needs two: the desktop builds' - split screen's
-	own lobby, which says what it waits for) */
-	if (h3_local.started && now - h3_local.started_time > 5000)
+	if (h3_local.started)
 	{
-		h3_local.started = FALSE;
-		platform_log("menus: h3 mp: the local game did not start in 5 s: split screen's lobby");
-		h3_mp_local_lobby();
+		char const *level = main_get_multiplayer_map_name();
+
+		/* (its level could not be made or copied: said by
+		cache_files_precache_failed, and the countdown would wait for ever) */
+		if (cache_files_precache_map_failed(level))
+		{
+			platform_log("menus: h3 mp: the local game's level could not be loaded: the lobby");
+			h3_mp_local_failed();
+		}
+		/* (asked to start, but nothing starting 5 s on - one player and no
+		bots, where a Halo CE local game needs two: the desktop builds' - split
+		screen's own lobby, which says what it waits for; a Halo 2 level's goes
+		back to the lobby asked from, that lobby's Xbox rules not its) */
+		else if (!network_game_server_port_start_under_way(global_network_game_server_get()) &&
+			now - h3_local.started_time > 5000)
+		{
+			if (custom_edition_maps_h2_level(level))
+			{
+				platform_log("menus: h3 mp: the local game did not start: the lobby");
+				platform_show_message(T("START GAME"), T("The game couldn't start: it needs more players or teams."));
+				h3_mp_local_failed();
+			}
+			else
+			{
+				h3_local.started = FALSE;
+				platform_log("menus: h3 mp: the local game did not start in 5 s: split screen's lobby");
+				h3_mp_local_lobby();
+			}
+		}
 	}
 	if (!h3_local.since)
 		return;
@@ -18216,6 +18287,8 @@ boolean pc_menu_functions_local_lobby_after_game(void)
 	h3_local.asked = FALSE;
 	h3_local.since = 0;
 	h3_local.started = FALSE;
+	h3_local.building = 0;
+	h3_local.build_shown = FALSE;
 	h3_mp.network = _h3_network_offline;
 	if ((screen = ui_widget_load_by_name_or_tag(NULL, lobby_tag, NULL, 0, main_tag, NONE, NONE)) == NULL)
 	{
@@ -20152,6 +20225,8 @@ boolean pc_menu_event_function_invoke(
 		h3_local.asked = TRUE;
 		h3_local.started = FALSE;
 		h3_local.since = 0;
+		h3_local.building = 0;
+		h3_local.build_shown = FALSE;
 		platform_log("menus: h3 mp: START GAME on OFFLINE: split screen's SELECT PROFILE, then %s on %s",
 			h3_mp_gametype_name(), h3_mp_map_name());
 		return TRUE;
