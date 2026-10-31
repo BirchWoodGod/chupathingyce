@@ -6603,6 +6603,37 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* "@vkill name P": the first driven vehicle whose tag's name has
+		`name` in it killed by player P, as a kill in the game */
+		else if (!strncmp(commands[index].command, "@vkill ", 7))
+		{
+			char name[64];
+			long killer_absolute_index = NONE, killer_datum_index = NONE;
+			struct data_iterator iterator;
+			struct player_datum *player;
+			struct object_iterator objects;
+			struct object_datum *object;
+
+			if (sscanf(commands[index].command + 7, "%63s %ld", name, &killer_absolute_index) == 2)
+			{
+				data_iterator_new(&iterator, player_data);
+				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+				{
+					if (DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index) == killer_absolute_index)
+						killer_datum_index = iterator.datum_index;
+				}
+				object_iterator_new(&objects, FLAG(_object_type_vehicle), 0);
+				while ((object = (struct object_datum *)object_iterator_next(&objects)) != NULL)
+				{
+					if (strstr(tag_get_name(object->definition_index), name) && unit_get(objects.index)->unit.driver_object_index != NONE)
+					{
+						platform_log("test command: vehicle %s killed", tag_get_name(object->definition_index));
+						damage_kill_object_for_player(objects.index, killer_datum_index);
+						break;
+					}
+				}
+			}
+		}
 		/* "@weapon P name": player P's weapons all taken (deleted), and a
 		new one of the first weapon tag whose name has `name` in it given
 		instead, in its hands (the
