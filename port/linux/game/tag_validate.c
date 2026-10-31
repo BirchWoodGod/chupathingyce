@@ -1525,6 +1525,18 @@ void tag_validate_reserve_after_tags(
 	return;
 }
 
+/* (port) the same after the structure bsps: the tag cache's bytes before this
+offset are not free there (0: all of them after a bsp are; scene_packs.c) */
+static unsigned long tag_validate_reserved_after_bsps;
+
+void tag_validate_reserve_after_bsps(
+	unsigned long offset)
+{
+	tag_validate_reserved_after_bsps = offset;
+
+	return;
+}
+
 /* (port) the platform's clock (port/linux/src/posix_profile.c, the Vita's
 host), for the check's time in the log */
 unsigned long long vita_host_time_us(void);
@@ -1655,6 +1667,8 @@ static boolean tag_validate_structure_bsp_unlocked(
 		{
 			scratch = bsp + size;
 			scratch_end = cache_end;
+			if (scratch < tags + tag_validate_reserved_after_bsps)
+				scratch = tags + tag_validate_reserved_after_bsps;
 		}
 	}
 	if (!claims_acquire(bsp, size < 0 ? 0 : (unsigned long)size, scratch, scratch_end))

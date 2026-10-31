@@ -185,6 +185,12 @@ packs hold (a structure bsp loads past them) */
 unsigned long scene_packs_reserved_bytes(
 	void);
 
+/* (cache_files.c, a structure bsp's load) the tag cache's free room cleared: all
+after the map's tags but what the packs hold, after the tags and after the
+bsps, and a build's scratch */
+void scene_packs_free_room_clear(
+	void);
+
 /* (cache_files_windows.c) a read of a pack's pixels or samples (a file
 offset of the packs'): served from its file, at once. FALSE if the offset is
 not the packs' */

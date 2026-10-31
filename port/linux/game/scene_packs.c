@@ -43,10 +43,12 @@ buffers registered as the map's are, then the table (a copy with the pack's
 tags after it) put in place, the table first, then its count
 (cache_files_set_tag_instances) - no read, no check: "the game thread's part"
 it logs (0.01 ms on x86). A pack that fails its check is deleted and built
-once more, then given up. The bytes the packs hold after the map's tags are
-reserved: a structure bsp's load does not clear them, its check does not
-take them for scratch (cache_files.c, tag_validate.c), and a bsp whose place
-would overlap them is refused. The game thread's time in the packs' work
+once more, then given up. The bytes the packs hold are
+reserved, after the map's tags as after its structure bsps (a PC, a level with
+no room after its tags): a structure bsp's load does not clear them, nor a
+build's scratch (scene_packs_free_room_clear), its check does not take them
+for scratch (cache_files.c, tag_validate.c), and a bsp whose place would
+overlap the ones after the tags is refused. The game thread's time in the packs' work
 is logged once it reaches 16 ms ("scene packs: game thread: ...").
 
 Unloading (scenario_tags_unload, before the menus' tags and the map's go):
@@ -106,6 +108,7 @@ slow memory card's rate on the thread that makes them.
 #include "halo_menus.h"
 #include "scene_pack.h"
 #include "scene_packs.h"
+#include "scene_pack_room.h"
 #include "tag_schema.h"
 
 #include <math.h>
@@ -122,6 +125,7 @@ long cache_file_tag_data_size(void);
 void *cache_files_tag_instances(long *count);
 void cache_files_set_tag_instances(void *instances, long count);
 void tag_validate_reserve_after_tags(unsigned long bytes);
+void tag_validate_reserve_after_bsps(unsigned long offset);
 boolean sound_cache_sound_in_use(struct sound_permutation *sound);
 int halo_main_menu_idle(void);
 FILE *cache_files_cached_copy_open(char const *map, unsigned long *token);
@@ -269,8 +273,11 @@ static struct
 	int volatile pause_builds;
 	int volatile pause_prebuilds;
 	/* (a PC, a Halo 2 level: tag_cache_room) the packs are past the structure
-	bsps' place, not after the tags */
+	bsps' place, not after the tags: those of reserved loaded before that
+	(reserved_before_bsps of it) stay after the tags, the rest from after_bsps_first */
 	boolean after_bsps;
+	unsigned long reserved_before_bsps;
+	unsigned char *after_bsps_first;
 	/* (the game thread's) a map's copy under way that shares the memory
 	card with the builds wanted now (the Forge lobby's: their reads paced,
 	not paused), and until when they are wanted now
@@ -561,8 +568,13 @@ static unsigned char *tag_cache_room(unsigned char **room_end)
 	then not the packs', scene_packs_reserved_bytes) */
 	if (bsp_end && (scene_packs.after_bsps || (unsigned long)(end - start) < SCENE_PACK_LEAST_ROOM))
 	{
-		scene_packs.after_bsps = TRUE;
-		start = base + (((unsigned long)(bsp_end - base) + SCENE_PACK_ALIGNMENT - 1) & ~(SCENE_PACK_ALIGNMENT - 1)) + scene_packs.reserved;
+		if (!scene_packs.after_bsps)
+		{
+			scene_packs.after_bsps = TRUE;
+			scene_packs.reserved_before_bsps = scene_packs.reserved;
+			scene_packs.after_bsps_first = base + (((unsigned long)(bsp_end - base) + SCENE_PACK_ALIGNMENT - 1) & ~(SCENE_PACK_ALIGNMENT - 1));
+		}
+		start = scene_packs.after_bsps_first + (scene_packs.reserved - scene_packs.reserved_before_bsps);
 		end = base + TAG_CACHE_SIZE;
 	}
 #endif
@@ -609,6 +621,29 @@ static boolean pack_current_into(struct scene_pack_slot const *slot, struct scen
 		return FALSE;
 	}
 	return TRUE;
+}
+
+/* tag_validate.c told what is not its scratch: the packs' bytes after the tags,
+and (a PC) from where the room after the bsps is free; while a build runs its
+scratch is not free either */
+static void validate_room_tell(void)
+{
+	unsigned long before = scene_packs_reserved_bytes(), top = 0;
+#ifndef HALO_VITA
+	unsigned char *base = physical_memory_get_tag_cache_base_address();
+
+	if (scene_packs.after_bsps)
+		top = (unsigned long)(scene_packs.after_bsps_first - base) + (scene_packs.reserved - scene_packs.reserved_before_bsps);
+	if (scene_packs.thread_running && scene_packs.scratch && scene_packs.scratch_size)
+	{
+		if (scene_packs.after_bsps)
+			top = TAG_CACHE_SIZE;
+		else
+			before = (unsigned long)(scene_packs.scratch + scene_packs.scratch_size - base) - (unsigned long)cache_file_tag_data_size();
+	}
+#endif
+	tag_validate_reserve_after_tags(before);
+	tag_validate_reserve_after_bsps(top);
 }
 
 static boolean pack_current(struct scene_pack_slot *slot)
@@ -1398,6 +1433,7 @@ static void build_thread_join(boolean stop)
 	scene_packs.job.load = NONE;
 	scene_packs.job.done = FALSE;
 	scene_packs.job.preempted = FALSE;
+	validate_room_tell();
 }
 
 /* the game's table and file range as the next pack loaded finds them: its
@@ -1493,6 +1529,7 @@ static void build_thread_start(void)
 	if (pthread_create(&scene_packs.thread, &attributes, worker_thread, NULL) == 0)
 	{
 		scene_packs.thread_running = TRUE;
+		validate_room_tell();
 	}
 	else
 	{
@@ -1578,7 +1615,7 @@ static boolean pack_commit(struct scene_pack_slot *slot)
 	}
 	scene_packs.tables[scene_packs.table_count++] = table;
 	scene_packs.reserved += slot->bytes;
-	tag_validate_reserve_after_tags(scene_packs_reserved_bytes());
+	validate_room_tell();
 	state_set(slot, _scene_pack_state_loaded);
 	cache_files_set_tag_instances(table, existing_count + count);
 	platform_log("scene packs: %s: loaded from %s in %.2f ms (the game thread's part): %ld tags (%ld to %ld of the "
@@ -1810,8 +1847,10 @@ static void pack_unload(short slot_index)
 	slot->file = NULL;
 	__atomic_store_n(&scene_packs.read_lock, 0, __ATOMIC_RELEASE);
 	scene_packs.reserved -= slot->bytes;
+	if (scene_packs.reserved_before_bsps > scene_packs.reserved)
+		scene_packs.reserved_before_bsps = scene_packs.reserved;
 	scene_packs.file_used = slot->file_base;
-	tag_validate_reserve_after_tags(scene_packs_reserved_bytes());
+	validate_room_tell();
 	csmemset(slot->tags, 0xCD, slot->bytes);
 	platform_log("scene packs: %s: let go (%lu KB of the tag cache given back, %lu KB held by packs)", slot->name,
 		slot->bytes / 1024, scene_packs.reserved / 1024);
@@ -2529,6 +2568,8 @@ void scene_packs_unloaded(
 	scene_packs.pack_count = 0;
 	scene_packs.reserved = 0;
 	scene_packs.after_bsps = FALSE;
+	scene_packs.reserved_before_bsps = 0;
+	scene_packs.after_bsps_first = NULL;
 	scene_packs.file_used = 0;
 	scene_packs.original_instances = NULL;
 	scene_packs.original_count = 0;
@@ -2536,7 +2577,7 @@ void scene_packs_unloaded(
 	scene_packs.next_salt = 0;
 	scene_packs.job.load = NONE;
 	scene_packs.job.slot_count = 0;
-	tag_validate_reserve_after_tags(0);
+	validate_room_tell();
 }
 
 unsigned long scene_packs_map_epoch(
@@ -2548,9 +2589,32 @@ unsigned long scene_packs_map_epoch(
 unsigned long scene_packs_reserved_bytes(
 	void)
 {
+	return scene_packs.after_bsps ? scene_packs.reserved_before_bsps : scene_packs.reserved;
+}
+
+void scene_packs_free_room_clear(
+	void)
+{
+	unsigned char *base = physical_memory_get_tag_cache_base_address();
+	unsigned char *tags_end = base + cache_file_tag_data_size();
+	struct scene_pack_room_range kept[SCENE_PACK_ROOM_KEPT_RANGES];
+
+	memset(kept, 0, sizeof(kept));
+	kept[0].first = tags_end;
+	kept[0].end = tags_end + ((cache_file_tag_data_size() + SCENE_PACK_ALIGNMENT - 1) & ~(SCENE_PACK_ALIGNMENT - 1)) -
+		cache_file_tag_data_size() + scene_packs_reserved_bytes();
 	if (scene_packs.after_bsps)
-		return 0;
-	return scene_packs.reserved;
+	{
+		kept[1].first = scene_packs.after_bsps_first;
+		kept[1].end = scene_packs.after_bsps_first + (scene_packs.reserved - scene_packs.reserved_before_bsps);
+	}
+	/* (the worker's scratch: its build goes on through a switch) */
+	if (scene_packs.thread_running && scene_packs.scratch)
+	{
+		kept[2].first = scene_packs.scratch;
+		kept[2].end = scene_packs.scratch + scene_packs.scratch_size;
+	}
+	scene_pack_room_fill(tags_end, base + TAG_CACHE_SIZE, kept, SCENE_PACK_ROOM_KEPT_RANGES, 0xCD);
 }
 
 boolean scene_packs_offset(
@@ -2780,6 +2844,30 @@ boolean scene_packs_command(
 
 		platform_log("scene packs: %s %s%s%s", name, loaded ? "loaded" : "not loaded", loaded || !slot ? "" : ": ",
 			loaded || !slot ? "" : slot->why);
+		return TRUE;
+	}
+	/* (tests) "pack hash": each loaded pack's tags as they are now: a hash, and
+	how many of their bytes are a cleared tag cache's (a switch of structure
+	bsps must change neither) */
+	if (!strcmp(word, "hash"))
+	{
+		short index;
+
+		for (index = 0; index < scene_packs.pack_count; index++)
+		{
+			struct scene_pack_slot const *slot = &scene_packs.packs[index];
+			unsigned long hash = 2166136261UL, cleared = 0, at;
+
+			if (state_get(slot) != _scene_pack_state_loaded)
+				continue;
+			for (at = 0; at < slot->bytes; at++)
+			{
+				hash = ((hash ^ slot->tags[at]) * 16777619UL) & 0xFFFFFFFFUL;
+				cleared += slot->tags[at] == 0xCD;
+			}
+			platform_log("scene packs: %s: hash %08lx, %lu of %lu bytes cleared, at +%lu KB", slot->name, hash, cleared, slot->bytes,
+				(unsigned long)(slot->tags - (unsigned char *)physical_memory_get_tag_cache_base_address()) / 1024);
+		}
 		return TRUE;
 	}
 	/* (tests) "pack spawn <name> [<tag index of its recipe>] [ride]": that

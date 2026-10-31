@@ -372,6 +372,9 @@ boolean tag_validate_pack_tags(
 
 /* (port) the tag cache's bytes after the map's tags held by the scene packs
 (scene_packs.c), not taken for a structure bsp's check's scratch */
+void tag_validate_reserve_after_bsps(
+	unsigned long offset);
+
 void tag_validate_reserve_after_tags(
 	unsigned long bytes);
 

@@ -2040,18 +2040,11 @@ boolean scenario_structure_bsp_load(
 	}
 	if (!custom_edition_cache_tags_loaded())
 	{
-		/* (port: but the scene packs' bytes after the tags,
-		port/linux/game/scene_packs.c, where the bsp never loads:
-		cache_file_structure_bsp_reference_verify) */
-		unsigned long scene_packs_reserved_bytes(void);
-		long kept = cache_file_globals.header.tag_data_size + (long)scene_packs_reserved_bytes();
+		/* (port: but the scene packs' bytes, after the tags and after the
+		bsps, and a build's scratch: port/linux/game/scene_packs.c) */
+		void scene_packs_free_room_clear(void);
 
-		if (kept > TAG_CACHE_SIZE)
-			kept = TAG_CACHE_SIZE;
-		csmemset(
-			tag_cache_base_address + kept,
-			0xCD,
-			TAG_CACHE_SIZE - kept);
+		scene_packs_free_room_clear();
 	}
 #else
 	csmemset(
