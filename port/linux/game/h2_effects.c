@@ -3079,10 +3079,11 @@ H2_ALIGN static void h2fx_attachment_purposes(struct build *build, long tag, cha
 			the stand-in's firing effect's light kept) */
 			short light;
 
-			/* (one scaled by a function this engine's object has not - the
-			Ghost's boost_light, a Warthog's headlights -: left out, not on
-			always; a boost's by the vehicle's boost) */
-			if (scale[0] && strcmp(scale, "boost"))
+			/* (one scaled by a function this engine's object has not - a
+			Warthog's headlights -: left out, not on always; a boost's - the
+			Ghost's boost_light too, its boost through a function - by the
+			vehicle's boost) */
+			if (scale[0] && !strstr(scale, "boost"))
 				continue;
 			light = h2fx_light_for(build, type);
 			if (light != NONE && h2fx.lights[light].radius <= 0.0f && h2fx.lights[light].lens == NONE)
