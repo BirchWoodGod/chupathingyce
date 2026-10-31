@@ -189,6 +189,28 @@ struct section
 };
 
 /* a converted shader: the H2 shader tag, its CE path, its base bitmap */
+/* one of a Halo 2 shader's animated parameters (its postprocess
+definition's overlays): a value or a colour that runs by a periodic
+function of time - the function's shape (Halo 2's enum is this engine's
+periodic_function one: 2 cosine, 4 diagonal wave, 6 slide, 8 noise, 9
+jitter, 11 spark ...), its period in seconds and rate (the function runs
+over time x rate / period), a value's range low..high, a colour's two or
+three colours (2: colour[0] at 0 to colour[1] at 1; 3: through colour[2]
+at a half). shape 0: no function - the value or colour[0] as it is */
+struct plasma_function
+{
+	short shape;
+	short colours;
+	float period, rate, low, high;
+	float colour[3][3];
+};
+
+enum
+{
+	_plasma_kind_alpha = 0,     /* plasma_alpha, plasma_alpha_active_camo: noise a, noise b, alpha map */
+	_plasma_kind_mask_offset,   /* plasma_mask_offset: noise 1, noise 2, offset map, mask */
+};
+
 struct shader
 {
 	long h2_tag;
@@ -238,8 +260,15 @@ struct shader
 	and sharp (r, g, b), each noise's seconds a repeat along u and v (0:
 	still), its fade_bias */
 	boolean plasma_pass;
-	long plasma_bitmap[3];
+	short plasma_kind;          /* _plasma_kind_alpha (three maps) or _plasma_kind_mask_offset (four) */
+	long plasma_bitmap[4];
 	float plasma_colours[3][3], plasma_scroll[2][2], plasma_fade_bias;
+	/* (the shader's live functions, Halo 2's animation properties: the
+	colours' - plasma_alpha's medium, wide, sharp; plasma_mask_offset's
+	tint, glow - and plasma_mask_offset's two factors, evaluated a frame by
+	the renderer; each map's u and v animation (shape, period, scale)) */
+	struct plasma_function plasma_colour_function[4], plasma_factor[2];
+	struct plasma_function plasma_map_animation[4][2];
 	/* (S7: a powerup's - h2_weapons.c h2w_shell_shaders) 'spla', Halo 2's
 	plasma_shield: its colours facing and glancing (r, g, b, a each), its
 	two noise maps' scales and their movement a second; 'sgla', Halo 2's
@@ -2420,116 +2449,334 @@ H2_ALIGN static unsigned char *image_decoded_alpha(struct build *build, long tag
 	return image_decoded_alpha_limit(build, tag, w, h, 256);
 }
 
-/* Halo 2's plasma_alpha pass read for drawing as it is (PC: the chicago
-shader plasma_shader_write makes, drawn by the program in
-rasterizer_xbox_transparent_geometry.c), TRUE; FALSE if the shader is not
-one of three 2D maps. The pass (H2EK shader_passes\plasma\plasma_alpha,
-its combiner text): its maps noise_map_a, noise_map_b, alpha_map in that
-order; its pixel constants color_medium, color_wide, fade_bias,
-color_sharp in that order (MCC energy_static: 101b4a 020409 0 8fa2ff); the
-noises slide as the shader's animation properties have them - a
-translation x (4) or y (5) of the first map's group, then the second's -
-by a ramp (type 4 or 0: a repeat each period) or a periodic slide (type 3,
-shape 6: its rate at the function's fifth real; energy_static's
-jackal_shield_noise 0.4 a second along u and v, its offset map a repeat a
-second along v). A group of references starts again when a component
-repeats (Zanzibar: 5 0 1 2 3 4 6 7 8 9 | 4 5 | 0 1 2 3 6 7 8 9) */
-H2_ALIGN static boolean plasma_pass_fill(struct build *build, long shader_tag, unsigned long shader_address, struct shader *s)
+/* a Halo 2 shader's animation property (an overlay of its postprocess
+definition, 0x14 bytes: its period in seconds at 8, its function's data at
+0x10, size at 0xC) read as a plasma_function; FALSE if it is none or not
+one that runs with time. The function's data: type at 0 (1 a constant or
+an input's ramp - not time's; 3 periodic; 4 a ramp a period), flags at 1
+(0x20 a colour function, 0x10 three colours, 1 by an input), its periodic
+shape at 2, then for a value low and high at 4 and 8, for a colour four
+colours at 4..20 (ARGB: the first, a middle one, unused, the last), the
+rate at 20 */
+H2_ALIGN static boolean plasma_function_read(struct h2_cache *cache, unsigned long property, struct plasma_function *f)
+{
+	unsigned char const *p = h2_cache_at(cache, property, 0x14), *data;
+	long size;
+	float period;
+
+	memset(f, 0, sizeof(*f));
+	if (!p)
+		return FALSE;
+	memcpy(&period, p + 8, 4);
+	size = read32(p + 0xC);
+	data = size >= 24 ? h2_cache_at(cache, read32(p + 0x10), size) : NULL;
+	if (!data || period <= 0.0f || (data[0] != 3 && data[0] != 4) || (data[1] & 1))
+		return FALSE;
+	f->period = period;
+	memcpy(&f->rate, data + 20, 4);
+	if (f->rate <= 0.0f)
+		f->rate = 1.0f;
+	/* (a ramp: the slide shape) */
+	f->shape = data[0] == 4 ? 6 : data[2];
+	if (f->shape < 0 || f->shape > 11)
+		return FALSE;
+	if (data[1] & 0x20)
+	{
+		int slot[3] = { 0, 3, 1 }, k, c;
+
+		f->colours = (data[1] & 0x10) ? 3 : 2;
+		for (k = 0; k < 3; k++)
+		{
+			unsigned long argb = read32(data + 4 + 4 * slot[k]);
+
+			for (c = 0; c < 3; c++)
+				f->colour[k][c] = (float)((argb >> (16 - 8 * c)) & 255) / 255.0f;
+		}
+	}
+	else
+	{
+		memcpy(&f->low, data + 4, 4);
+		memcpy(&f->high, data + 8, 4);
+	}
+	return TRUE;
+}
+
+/* a Halo 2 shader's live parameters, read off its postprocess definition
+(definitions: the first, 0x7C bytes): the maps' translations by texture
+stage, the colour and value constants' functions by their register order.
+The definition's animated parameters (0x4C, 2 bytes each: the index of the
+first overlay of a group) and their references (0x54, 4 bytes: a register
+at 0, the animated parameter's index at 3) say what each group drives: a
+register 0xd0 + 2 s (and 0xf1 + 2 s, its second row) the texture
+coordinates of stage s - the group's overlays are its map's components
+(the overlay references at 0x44, component << 16 | index: 0..3 scales, 4
+translation x, 5 translation y, 6..9 the rest); a register 0x8x a colour
+constant, 0x6x a value constant - in the pass's order, ascending (Zanzibar's
+energy_static: 0x82 0x83 0x85 the medium, wide and sharp colours - 0x84
+the fade bias, which has no function). map_stage0: the stage of the
+shader's first map (1: plasma_alpha's pass reads T1..T3; 0:
+plasma_mask_offset's T0..T3) */
+struct plasma_overlays
+{
+	struct plasma_function map[4][2];
+	struct plasma_function colour[4], value[4];
+	int colour_count, value_count;
+};
+
+H2_ALIGN static void plasma_overlays_read(struct h2_cache *cache, unsigned long definitions, int map_stage0, struct plasma_overlays *o)
+{
+	long overlay_count, reference_count, animated_count, animated_reference_count, k, j;
+	unsigned long overlays, references, animated, animated_references;
+	unsigned short colour_register[4], value_register[4];
+	signed char component_of[64];
+
+	memset(o, 0, sizeof(*o));
+	if (!h2_cache_block(cache, definitions + 0x3C, 0x14, &overlay_count, &overlays) ||
+		!h2_cache_block(cache, definitions + 0x44, 4, &reference_count, &references) ||
+		!h2_cache_block(cache, definitions + 0x4C, 2, &animated_count, &animated) ||
+		!h2_cache_block(cache, definitions + 0x54, 4, &animated_reference_count, &animated_references))
+	{
+		return;
+	}
+	memset(component_of, -1, sizeof(component_of));
+	for (k = 0; k < reference_count; k++)
+	{
+		unsigned long reference = h2_cache_read32(cache, references + 4 * k);
+		long component = (long)(reference >> 16), index = (long)(reference & 0xFFFF);
+
+		if (index < 64 && component < 16)
+			component_of[index] = (signed char)component;
+	}
+	for (k = 0; k < animated_reference_count; k++)
+	{
+		unsigned char const *r = h2_cache_at(cache, animated_references + 4 * k, 4);
+		unsigned long reg;
+		long index, start, stage;
+
+		if (!r)
+			continue;
+		reg = (unsigned long)r[0] | ((unsigned long)r[1] << 8);
+		index = r[3];
+		if (index >= animated_count)
+			continue;
+		start = *(unsigned char const *)h2_cache_at(cache, animated + 2 * index, 2);
+		if (start >= overlay_count)
+			continue;
+		if ((reg & 0xFF) >= 0xD0 && (reg & 0xFF) < 0xF0)
+		{
+			stage = (long)((reg & 0xFF) - 0xD0) / 2 - map_stage0;
+			if (stage < 0 || stage > 3)
+				continue;
+			/* (the group's overlays: its map's components until one repeats) */
+			unsigned short seen = 0;
+
+			for (j = start; j < overlay_count && j < 64; j++)
+			{
+				int component = component_of[j];
+				struct plasma_function f;
+
+				if (component < 0 || component > 9 || (seen & (1 << component)))
+					break;
+				seen |= (unsigned short)(1 << component);
+				if ((component == 4 || component == 5) && plasma_function_read(cache, overlays + 0x14 * j, &f) && !f.colours)
+					o->map[stage][component - 4] = f;
+			}
+		}
+		else if ((reg & 0xF0) == 0x80 && o->colour_count < 4)
+		{
+			if (plasma_function_read(cache, overlays + 0x14 * start, &o->colour[o->colour_count]) && o->colour[o->colour_count].colours)
+				colour_register[o->colour_count++] = (unsigned short)reg;
+		}
+		else if ((reg & 0xF0) == 0x60 && o->value_count < 4)
+		{
+			if (plasma_function_read(cache, overlays + 0x14 * start, &o->value[o->value_count]) && !o->value[o->value_count].colours)
+				value_register[o->value_count++] = (unsigned short)reg;
+		}
+	}
+	/* (ascending by register: the pass's order) */
+	for (k = 1; k < o->colour_count; k++)
+	{
+		for (j = k; j > 0 && colour_register[j - 1] > colour_register[j]; j--)
+		{
+			struct plasma_function f = o->colour[j - 1];
+			unsigned short reg = colour_register[j - 1];
+
+			o->colour[j - 1] = o->colour[j];
+			o->colour[j] = f;
+			colour_register[j - 1] = colour_register[j];
+			colour_register[j] = reg;
+		}
+	}
+	for (k = 1; k < o->value_count; k++)
+	{
+		for (j = k; j > 0 && value_register[j - 1] > value_register[j]; j--)
+		{
+			struct plasma_function f = o->value[j - 1];
+			unsigned short reg = value_register[j - 1];
+
+			o->value[j - 1] = o->value[j];
+			o->value[j] = f;
+			value_register[j - 1] = value_register[j];
+			value_register[j] = reg;
+		}
+	}
+}
+
+H2_ALIGN static void plasma_colour_of(unsigned long argb, float out[3])
+{
+	int c;
+
+	for (c = 0; c < 3; c++)
+		out[c] = (float)((argb >> (16 - 8 * c)) & 255) / 255.0f;
+}
+
+/* (a plasma shader's maps and constants: the pass's, map_count of them
+and constant_count; TRUE with the maps made) */
+H2_ALIGN static boolean plasma_maps_read(struct build *build, unsigned long shader_address, int map_count, int constant_count,
+	unsigned long *definitions_out, long made[4], unsigned long colours[8])
 {
 	struct h2_cache *cache = build->cache;
-	long definition_count, bitmap_count, constant_count, property_count, reference_count, k, made[3];
-	unsigned long definitions, bitmaps, constants, properties, references, colours[4];
-	int group = 0, seen = 0, c;
+	long definition_count, bitmap_count, count, k;
+	unsigned long definitions, bitmaps, constants;
 
 	if (getenv("HALO_H2_PLASMA_BAKED") ||
 		!h2_cache_block(cache, shader_address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
-		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < 3 ||
-		!h2_cache_block(cache, definitions + 0xC, 4, &constant_count, &constants) || constant_count < 4)
+		!h2_cache_block(cache, definitions + 4, 0xC, &bitmap_count, &bitmaps) || bitmap_count < map_count ||
+		!h2_cache_block(cache, definitions + 0xC, 4, &count, &constants) || count < constant_count)
 	{
 		return FALSE;
 	}
-	for (k = 0; k < 3; k++)
+	for (k = 0; k < map_count; k++)
 	{
 		long map = h2_cache_tag_from_handle(cache, h2_cache_read32(cache, bitmaps + 0xC * k));
 
 		/* (a default map is a map too: energy_streak's noise_map_b is the
 		kit's clouds_256) */
 		if (map == NONE || (made[k] = bitmap_for(build, map)) == NONE || build->bitmaps[made[k]].type != 0)
-		{
 			return FALSE;
-		}
 	}
-	for (k = 0; k < 4; k++)
+	for (k = 0; k < constant_count && k < 8; k++)
 		colours[k] = h2_cache_read32(cache, constants + 4 * k);
-	for (c = 0; c < 3; c++)
-	{
-		s->plasma_colours[0][c] = (float)((colours[0] >> (16 - 8 * c)) & 255) / 255.0f;
-		s->plasma_colours[1][c] = (float)((colours[1] >> (16 - 8 * c)) & 255) / 255.0f;
-		s->plasma_colours[2][c] = (float)((colours[3] >> (16 - 8 * c)) & 255) / 255.0f;
-	}
+	*definitions_out = definitions;
+	return TRUE;
+}
+
+/* Halo 2's plasma_alpha pass read for drawing as it is (PC: the chicago
+shader plasma_shader_write makes, drawn by the program in
+rasterizer_xbox_transparent_geometry.c), TRUE; FALSE if the shader is not
+one of three 2D maps. The pass (H2EK shader_passes\plasma\plasma_alpha,
+its combiner text; plasma_alpha_active_camo the same with the object's
+active camouflage amount fading it - none here): its maps noise_map_a,
+noise_map_b, alpha_map at texture stages 1..3; its pixel constants
+color_medium, color_wide, fade_bias, color_sharp in that order (MCC
+energy_static: 101b4a 020409 0 8fa2ff - the values at build time: live,
+the colours run by the shader's functions, plasma_overlays_read; the
+flywheel room's static noise between 7171ff and 000d2d, 12203f and black,
+b9e4ff and 8897ff). The noises slide as the shader's animation properties
+have them - energy_static's jackal_shield_noise 0.4 a second along u and
+v, its offset map a repeat a second along v; the needler's clouds 0.5 a
+second; the plasma rifle's clouds a spark along u */
+H2_ALIGN static boolean plasma_pass_fill(struct build *build, long shader_tag, unsigned long shader_address, struct shader *s)
+{
+	struct h2_cache *cache = build->cache;
+	struct plasma_overlays o;
+	unsigned long definitions, colours[8];
+	long made[4];
+	int k, order[3] = { 0, 1, 3 };
+
+	if (!plasma_maps_read(build, shader_address, 3, 4, &definitions, made, colours))
+		return FALSE;
+	for (k = 0; k < 3; k++)
+		plasma_colour_of(colours[order[k]], s->plasma_colours[k]);
 	s->plasma_fade_bias = (float)(colours[2] >> 24) / 255.0f;
+	plasma_overlays_read(cache, definitions, 1, &o);
 	memset(s->plasma_scroll, 0, sizeof(s->plasma_scroll));
-	if (h2_cache_block(cache, definitions + 0x3C, 0x14, &property_count, &properties) &&
-		h2_cache_block(cache, definitions + 0x44, 4, &reference_count, &references))
+	memset(s->plasma_colour_function, 0, sizeof(s->plasma_colour_function));
+	memset(s->plasma_factor, 0, sizeof(s->plasma_factor));
+	memcpy(s->plasma_map_animation, o.map, sizeof(s->plasma_map_animation));
+	/* (the colour functions in the pass's order: medium, wide, sharp -
+	the registers 0x82, 0x83, 0x85, the fade bias's 0x84 between) */
+	if (o.colour_count == 3 && !getenv("HALO_H2_PLASMA_STILL_COLOURS"))
 	{
-		for (k = 0; k < reference_count; k++)
-		{
-			unsigned long reference = h2_cache_read32(cache, references + 4 * k);
-			long component = (long)(reference >> 16), index = (long)(reference & 0xFFFF);
-			unsigned char const *property = index < property_count ? h2_cache_at(cache, properties + 0x14 * index, 0x14) : NULL;
-			unsigned char const *data;
-			long data_size;
-			float period, seconds = 0.0f;
-
-			if (component < 0 || component > 15)
-				continue;
-			if (seen & (1 << component))
-			{
-				group++;
-				seen = 0;
-			}
-			seen |= 1 << component;
-			if (!property || group > 1 || (component != 4 && component != 5))
-				continue;
-			memcpy(&period, property + 8, 4);
-			data_size = read32(property + 0xC);
-			data = data_size >= 24 ? h2_cache_at(cache, read32(property + 0x10), data_size) : NULL;
-			if (!data || period <= 0.0f)
-				continue;
-			if (data[0] == 4 || data[0] == 0)
-			{
-				float low, high;
-
-				memcpy(&low, data + 4, 4);
-				memcpy(&high, data + 8, 4);
-				if (high != low)
-					seconds = period / fabsf(high - low);
-			}
-			else if (data[0] == 3 && data[2] == 6)
-			{
-				/* (a slide over its range - the teleporter's x range is 0..0:
-				no movement that way - at its rate) */
-				float rate, low, high;
-
-				memcpy(&low, data + 4, 4);
-				memcpy(&high, data + 8, 4);
-				memcpy(&rate, data + 20, 4);
-				if (rate > 0.0f && high != low)
-					seconds = period / (rate * fabsf(high - low));
-			}
-			if (seconds > 0.0f && s->plasma_scroll[group][component - 4] == 0.0f)
-				s->plasma_scroll[group][component - 4] = seconds;
-		}
+		for (k = 0; k < 3; k++)
+			s->plasma_colour_function[k] = o.colour[k];
 	}
 	for (k = 0; k < 3; k++)
 		s->plasma_bitmap[k] = made[k];
+	s->plasma_bitmap[3] = NONE;
+	s->plasma_kind = _plasma_kind_alpha;
 	s->plasma_pass = TRUE;
-	platform_log("h2 level: plasma pass %s: medium %02x%02x%02x wide %02x%02x%02x sharp %02x%02x%02x fade %.2f, noise a a repeat each %.2f %.2f s, b %.2f %.2f s",
+	platform_log("h2 level: plasma pass %s: medium %02x%02x%02x wide %02x%02x%02x sharp %02x%02x%02x fade %.2f, %d colour functions (%d %d %d), "
+		"noise a u %d/%.2f/%.2f v %d/%.2f/%.2f, b u %d/%.2f/%.2f v %d/%.2f/%.2f (shape/period/rate)",
 		h2_cache_tag_name(cache, shader_tag), (int)(s->plasma_colours[0][0] * 255.0f), (int)(s->plasma_colours[0][1] * 255.0f),
 		(int)(s->plasma_colours[0][2] * 255.0f), (int)(s->plasma_colours[1][0] * 255.0f), (int)(s->plasma_colours[1][1] * 255.0f),
 		(int)(s->plasma_colours[1][2] * 255.0f), (int)(s->plasma_colours[2][0] * 255.0f), (int)(s->plasma_colours[2][1] * 255.0f),
-		(int)(s->plasma_colours[2][2] * 255.0f), s->plasma_fade_bias, s->plasma_scroll[0][0], s->plasma_scroll[0][1],
-		s->plasma_scroll[1][0], s->plasma_scroll[1][1]);
+		(int)(s->plasma_colours[2][2] * 255.0f), s->plasma_fade_bias, o.colour_count, o.colour[0].shape, o.colour[1].shape, o.colour[2].shape,
+		o.map[0][0].shape, o.map[0][0].period, o.map[0][0].rate, o.map[0][1].shape, o.map[0][1].period, o.map[0][1].rate,
+		o.map[1][0].shape, o.map[1][0].period, o.map[1][0].rate, o.map[1][1].shape, o.map[1][1].period, o.map[1][1].rate);
+	return TRUE;
+}
+
+/* Halo 2's plasma_mask_offset pass (the energy sword's blade, the Jackal
+shield, the Spectre's window shield, the Covenant turret's field) read for
+drawing as it is, TRUE; FALSE if not one of four 2D maps. The pass (H2EK
+shader_passes\transparent\plasma_mask_offset, its combiner text): its maps
+noise_map1, noise_map2, plasma_offset_map (its alpha the offset),
+plasma_mask (its colour the plasma's colour mask, its alpha where the
+plasma is not) at stages 0..3; its constants plasma_factor2 (the first's
+blue), plasma_factor1 (the second's alpha), plasma_tint, glow,
+plasma_brightness (the sword's: 0.5, 0.5, 5bffff, 15061a, 0 - the
+brightness the weapon's turned_on, 1 held; the factor1 a cosine 0.35..0.5
+a second, the tint a diagonal wave 5bffff to cda4ff, the glow one 15061a to
+002533 - plasma_overlays_read, the value functions in register order
+factor1 then factor2). The sword's noise1 slides 5 repeats a second along
+v and jitters along u, its noise2 0.1 and 0.2 a second backwards */
+H2_ALIGN static boolean plasma_mask_offset_fill(struct build *build, long shader_tag, unsigned long shader_address, struct shader *s)
+{
+	struct h2_cache *cache = build->cache;
+	struct plasma_overlays o;
+	unsigned long definitions, colours[8];
+	long made[4];
+	int k;
+
+	if (!plasma_maps_read(build, shader_address, 4, 5, &definitions, made, colours))
+		return FALSE;
+	memset(s->plasma_colours, 0, sizeof(s->plasma_colours));
+	memset(s->plasma_scroll, 0, sizeof(s->plasma_scroll));
+	memset(s->plasma_colour_function, 0, sizeof(s->plasma_colour_function));
+	memset(s->plasma_factor, 0, sizeof(s->plasma_factor));
+	/* (the colours in the maps' slots 2 and 3: the tint, the glow; the
+	factors as values with no function, their constants' - factor2 the
+	first's blue, factor1 the second's alpha) */
+	plasma_colour_of(colours[2], s->plasma_colours[2]);
+	plasma_colour_of(colours[3], s->plasma_colour_function[3].colour[0]);
+	s->plasma_factor[0].low = s->plasma_factor[0].high = (float)(colours[1] >> 24) / 255.0f;
+	s->plasma_factor[1].low = s->plasma_factor[1].high = (float)(colours[0] & 255) / 255.0f;
+	s->plasma_fade_bias = 1.0f;     /* (the brightness: turned on) */
+	plasma_overlays_read(cache, definitions, 0, &o);
+	memcpy(s->plasma_map_animation, o.map, sizeof(s->plasma_map_animation));
+	if (!getenv("HALO_H2_PLASMA_STILL_COLOURS"))
+	{
+		if (o.colour_count >= 1)
+			s->plasma_colour_function[2] = o.colour[0];
+		if (o.colour_count >= 2)
+			s->plasma_colour_function[3] = o.colour[1];
+		for (k = 0; k < o.value_count && k < 2; k++)
+			s->plasma_factor[k] = o.value[k];
+	}
+	for (k = 0; k < 4; k++)
+		s->plasma_bitmap[k] = made[k];
+	s->plasma_kind = _plasma_kind_mask_offset;
+	s->plasma_pass = TRUE;
+	platform_log("h2 level: plasma mask offset pass %s: tint %02x%02x%02x glow %02x%02x%02x factors %.2f %.2f, %d colour functions, %d value functions "
+		"(%d %.2f..%.2f %.2fs; %d %.2f..%.2f %.2fs), noise1 u %d/%.2f/%.2f v %d/%.2f/%.2f, noise2 u %d/%.2f/%.2f v %d/%.2f/%.2f",
+		h2_cache_tag_name(cache, shader_tag), (int)(s->plasma_colours[2][0] * 255.0f), (int)(s->plasma_colours[2][1] * 255.0f),
+		(int)(s->plasma_colours[2][2] * 255.0f), (int)(s->plasma_colour_function[3].colour[0][0] * 255.0f),
+		(int)(s->plasma_colour_function[3].colour[0][1] * 255.0f), (int)(s->plasma_colour_function[3].colour[0][2] * 255.0f),
+		s->plasma_factor[0].low, s->plasma_factor[1].low, o.colour_count, o.value_count,
+		o.value[0].shape, o.value[0].low, o.value[0].high, o.value[0].period, o.value[1].shape, o.value[1].low, o.value[1].high, o.value[1].period,
+		o.map[0][0].shape, o.map[0][0].period, o.map[0][0].rate, o.map[0][1].shape, o.map[0][1].period, o.map[0][1].rate,
+		o.map[1][0].shape, o.map[1][0].period, o.map[1][0].rate, o.map[1][1].shape, o.map[1][1].period, o.map[1][1].rate);
 	return TRUE;
 }
 
@@ -4914,8 +5161,8 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 #ifndef HALO_VITA
 			/* (the PC draws the pass itself - plasma_pass_fill; the Vita's
 			shader set has no program for it: the glow below) */
-			if (strstr(template_name, "\\transparent\\plasma_alpha") && !strstr(template_name, "active_camo") &&
-				plasma_pass_fill(build, tag, t.address, s))
+			if ((strstr(template_name, "\\transparent\\plasma_alpha") && plasma_pass_fill(build, tag, t.address, s)) ||
+				(strstr(template_name, "\\transparent\\plasma_mask_offset") && plasma_mask_offset_fill(build, tag, t.address, s)))
 			{
 				s->bitmap = s->plasma_bitmap[0];
 				s->blend = (short)(3 | (s->blend & 0x100));
@@ -8402,36 +8649,60 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 	}
 }
 
-/* Halo 2's plasma_alpha pass (plasma_pass_fill): a transparent chicago
-shader of its three maps - noise_map_a and noise_map_b sliding as its
-animations have them, alpha_map -, added, two-sided as asked, flagged
-(extra flag 14) for the PC's program that draws the pass itself
-(rasterizer_xbox_transparent_geometry.c h2_plasma_fragment_source); its
-colours medium, wide and sharp kept in the maps' padding (bytes 4..16 of
-each map), fade_bias and the perpendicular brightness (1: the template's
-default) in the first's 16..24. Without the program the maps multiply:
-a dim glow */
-H2_ALIGN static void plasma_shader_write(struct region *r, unsigned long root, unsigned long const *ids, float const colours[3][3],
-	float const scroll[2][2], float fade_bias, boolean two_sided)
+/* Halo 2's plasma passes (plasma_pass_fill, plasma_mask_offset_fill): a
+transparent chicago shader of the pass's maps - plasma_alpha's noise_map_a,
+noise_map_b and alpha_map; plasma_mask_offset's noise_map1, noise_map2,
+plasma_offset_map and plasma_mask - each moved as the shader's animation
+has it (this engine's texture animation: the function Halo 2's shape, its
+period seconds over the rate, its scale the range), added, two-sided as
+asked, flagged for the PC's program that draws the pass itself
+(rasterizer_xbox_transparent_geometry.c h2_plasma_fragment_source, extra
+flag 14; h2_plasma_mask_offset_fragment_source, 15). The pass's constants
+and functions are kept in the maps' padding, each map k (220 bytes):
+  4..16 its colour (plasma_alpha: k medium, wide, sharp; mask_offset: 2
+  the tint, 3 the glow), 16..28 the colour its function ends at, 28..40 the
+  one it passes through (three colours), 40 the function's shape (short,
+  0 none), 42 its colour count (short), 0x30 its period, 0x34 its rate;
+  map 0: 0x38 fade_bias, 0x3C the perpendicular brightness (1: the
+  template's default), 0x40 the kind (0 alpha, 1 mask offset), 0x44..0x54
+  factor1's low, high, shape, period; map 1: 0x38 factor1's rate,
+  0x3C..0x50 factor2's low, high, shape, period, rate, 0x50 the brightness.
+Without the program the maps multiply: a dim glow */
+H2_ALIGN static void plasma_shader_write(struct region *r, unsigned long root, unsigned long const *ids, struct shader const *s, boolean two_sided)
 {
 	unsigned long maps;
-	int k, c;
+	int k, c, count = s->plasma_kind == _plasma_kind_mask_offset ? 4 : 3;
 
 	write16(region_at(r, root + 0x02), 2);
 	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
+	/* (plasma_mask_offset's pass culls nothing - the sword's blade adds up
+	from both faces; plasma_alpha's has no cull state of its own) */
+	if (s->plasma_kind == _plasma_kind_mask_offset)
+		two_sided = TRUE;
 	write16(region_at(r, root + 0x28), two_sided ? 1 << 2 : 0);
 	write16(region_at(r, root + 0x2C), 3);      /* add */
 	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
-	maps = region_block(r, root + 0x54, 3, 220);
+	maps = region_block(r, root + 0x54, count, 220);
 	if (r->b.failed)
 		return;
-	write16(region_at(r, root + 0x60), 1 << 14);
-	for (k = 0; k < 3; k++)
+	write16(region_at(r, root + 0x60), s->plasma_kind == _plasma_kind_mask_offset ? 1 << 15 : 1 << 14);
+	for (k = 0; k < count; k++)
 	{
 		unsigned char *o = region_at(r, maps + 220 * k);
+		struct plasma_function const *f = &s->plasma_colour_function[k];
+		float const *a = f->shape ? f->colour[0] : k < 3 ? s->plasma_colours[k] : f->colour[0];
+		int axis;
 
 		for (c = 0; c < 3; c++)
-			writef(o + 4 + 4 * c, colours[k][c]);
+		{
+			writef(o + 4 + 4 * c, a[c]);
+			writef(o + 16 + 4 * c, f->shape ? f->colour[1][c] : a[c]);
+			writef(o + 28 + 4 * c, f->shape ? f->colour[2][c] : a[c]);
+		}
+		write16(o + 40, f->shape);
+		write16(o + 42, f->colours);
+		writef(o + 0x30, f->period);
+		writef(o + 0x34, f->rate);
 		write16(o + 0x2C, 2);   /* colour: times the next map's */
 		write16(o + 0x2E, 2);
 		writef(o + 0x54, 1.0f);
@@ -8443,19 +8714,40 @@ H2_ALIGN static void plasma_shader_write(struct region *r, unsigned long root, u
 		writef(o + 0xC8, 1.0f);
 		writef(o + 0xD0, 360.0f);
 		region_reference(r, maps + 220 * k + 0x6C, 'bitm', ids[k]);
-		if (k < 2 && scroll[k][0] > 0.0f)
+		/* (the map's translation along u (4) and v (5): Halo 2's function
+		as this engine's - a slide of the range each period over the rate;
+		the sword's noise2 backwards: a negative scale) */
+		for (axis = 0; axis < 2; axis++)
 		{
-			write16(o + 0xA6, 6);
-			writef(o + 0xA8, scroll[k][0]);
-		}
-		if (k < 2 && scroll[k][1] > 0.0f)
-		{
-			write16(o + 0xB6, 6);
-			writef(o + 0xB8, scroll[k][1]);
+			struct plasma_function const *m = &s->plasma_map_animation[k][axis];
+
+			if (m->shape > 0 && m->period > 0.0f && m->rate > 0.0f && m->high != m->low)
+			{
+				write16(o + (axis ? 0xB6 : 0xA6), m->shape);
+				writef(o + (axis ? 0xB8 : 0xA8), m->period / m->rate);
+				writef(o + (axis ? 0xC0 : 0xB0), m->high - m->low);
+			}
 		}
 	}
-	writef(region_at(r, maps + 16), fade_bias);
-	writef(region_at(r, maps + 20), 1.0f);
+	{
+		unsigned char *o = region_at(r, maps);
+
+		writef(o + 0x38, s->plasma_kind == _plasma_kind_mask_offset ? 0.0f : s->plasma_fade_bias);
+		writef(o + 0x3C, 1.0f);
+		writef(o + 0x40, (float)s->plasma_kind);
+		writef(o + 0x44, s->plasma_factor[0].low);
+		writef(o + 0x48, s->plasma_factor[0].high);
+		writef(o + 0x4C, (float)s->plasma_factor[0].shape);
+		writef(o + 0x50, s->plasma_factor[0].period);
+		o = region_at(r, maps + 220);
+		writef(o + 0x38, s->plasma_factor[0].rate);
+		writef(o + 0x3C, s->plasma_factor[1].low);
+		writef(o + 0x40, s->plasma_factor[1].high);
+		writef(o + 0x44, (float)s->plasma_factor[1].shape);
+		writef(o + 0x48, s->plasma_factor[1].period);
+		writef(o + 0x4C, s->plasma_factor[1].rate);
+		writef(o + 0x50, s->plasma_kind == _plasma_kind_mask_offset ? s->plasma_fade_bias : 0.0f);
+	}
 }
 
 /* a scope's screen (h2w_scope_camera_shader): a transparent chicago
@@ -16400,13 +16692,12 @@ H2_ALIGN static boolean h2_level_build_made(
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].plasma_pass)
 			{
-				unsigned long ids[3];
+				unsigned long ids[4];
 				int k;
 
-				for (k = 0; k < 3; k++)
-					ids[k] = tag_id(bitmap_first + build->shaders[i].plasma_bitmap[k]);
-				plasma_shader_write(&tags, root, ids, build->shaders[i].plasma_colours, build->shaders[i].plasma_scroll,
-					build->shaders[i].plasma_fade_bias, (build->shaders[i].blend & 0x100) != 0);
+				for (k = 0; k < 4; k++)
+					ids[k] = build->shaders[i].plasma_bitmap[k] != NONE ? tag_id(bitmap_first + build->shaders[i].plasma_bitmap[k]) : 0xFFFFFFFFUL;
+				plasma_shader_write(&tags, root, ids, &build->shaders[i], (build->shaders[i].blend & 0x100) != 0);
 				continue;
 			}
 			if (build->shaders[i].group == 'schi' && build->shaders[i].sky_kind != _sky_kind_none &&
