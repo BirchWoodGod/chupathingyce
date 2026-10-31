@@ -495,6 +495,65 @@ static char const model_pass_fragment_source[] =
 	"	}\n"
 	"}\n";
 
+/* Halo 2's plasma_one_channel_self_illumination (H2EK pass text): the
+multichannel map's alpha a noise against a live time - R0 = T0a - HALF_BIAS(t),
+R0a = t - HALF_BIAS(T0a); basic = 4 (SIGNED(R0a)^2 mux SIGNED(R0b)^2); two
+sharpenings ("0 mux EXPAND^2"); colour = plasma x channel_a x T0r + T0g
+channel_b + T0b channel_c, added. h2u[0..2] the channels, h2u[3].x the time */
+static char const model_plasma_illum_fragment_source[] =
+	"#version 450 core\n"
+	"uniform sampler2D tex0;\n"
+	"uniform vec4 texture_scale[4];\n"
+	"uniform vec4 h2u[10];\n"
+	"in vec4 xT0;\n"
+	"layout(location = 0) out vec4 fragment_color;\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 t = texture(tex0, xT0.xy * texture_scale[0].xy);\n"
+	"	float time = h2u[3].x;\n"
+	"	float r0 = clamp(t.a - (time - 0.5), -1.0, 1.0);\n"
+	"	float r0a = clamp(time - (t.a - 0.5), -1.0, 1.0);\n"
+	"	float basic = clamp(4.0 * (r0a < 0.5 ? r0a * r0a : r0 * r0), -1.0, 1.0);\n"
+	"	float e = 2.0 * clamp(basic, 0.0, 1.0) - 1.0;\n"
+	"	float s1 = basic < 0.5 ? 0.0 : e * e;\n"
+	"	e = 2.0 * s1 - 1.0;\n"
+	"	float s2 = s1 < 0.5 ? 0.0 : e * e;\n"
+	"	vec3 c = s2 * h2u[0].rgb * t.r + t.g * h2u[1].rgb + t.b * h2u[2].rgb;\n"
+	"	fragment_color = vec4(clamp(c, 0.0, 1.0), 0.0);\n"
+	"}\n";
+
+boolean h2_material_plasma_illum_available(
+	void)
+{
+	return h2_materials_custom_program != NULL;
+}
+
+void h2_material_model_plasma_illum_program(
+	unsigned long const *colours,
+	float time)
+{
+	static float uniforms[H2_MODEL_PASS_UNIFORMS][4];
+	int k, c;
+
+	if (!h2_materials_custom_program)
+		return;
+	if (!colours)
+	{
+		h2_materials_custom_program(NULL, NULL, NULL, 0);
+		return;
+	}
+	for (k = 0; k < 3; k++)
+	{
+		for (c = 0; c < 3; c++)
+			uniforms[k][c] = ((colours[k] >> (16 - 8 * c)) & 255) / 255.0f;
+		uniforms[k][3] = 0.0f;
+	}
+	uniforms[3][0] = time;
+	uniforms[3][1] = uniforms[3][2] = uniforms[3][3] = 0.0f;
+	h2_materials_custom_program(model_pass_vertex_source, model_plasma_illum_fragment_source, &uniforms[0][0],
+		H2_MODEL_PASS_UNIFORMS);
+}
+
 struct h2_model_material_extension const *h2_material_model_extension_get(
 	void const *shader_model)
 {

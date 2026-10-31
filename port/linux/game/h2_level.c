@@ -280,6 +280,10 @@ struct shader
 	/* (one_alpha_env on Halo 2's pass: default_transparent_one_sided's
 	environment colour, alpha blend colour, opacity, brightness facing and
 	glancing, and its specular map - h2w_glass_fill, h2_weapons.c) */
+	/* (tex_bump_plasma_one_channel_illum on Halo 2's pass) its multichannel
+	map, NONE: not, channels a, b and c's colours, X8R8G8B8 */
+	long plasma_illum_bitmap;
+	unsigned long plasma_illum_colours[3];
 	boolean glass_pass;
 	float glass_environment[3], glass_alpha_blend[3], glass_opacity, glass_brightness[2];
 	short glass_specular_bitmap;
@@ -5081,6 +5085,7 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	s->ripple_bitmap = s->reflection_bitmap = NONE;
 	s->detail_bitmap[0] = s->detail_bitmap[1] = s->bump_bitmap = NONE;
 	s->cube_bitmap = s->illum_bitmap = s->multipurpose_bitmap = NONE;
+	s->plasma_illum_bitmap = NONE;
 	s->specular_multipurpose = NONE;
 	s->sky_bitmap2 = NONE;
 	template_tag = h2_cache_reference(build->cache, t.address);
@@ -6060,6 +6065,15 @@ plasma_done:;
 						only one end of - h2_materials.c's table) */
 						h2_material_glow_colour(h2_cache_tag_name(build->cache, tag), s->illum_color);
 						s->multipurpose_bitmap = multipurpose_from_glow(build, b);
+						/* (plasma_one_channel_self_illumination: the raw map for the
+						renderer's pass, the fusion coils' channel colours whole -
+						h2_materials_render.c) */
+						if (strstr(template_name, "plasma_one_channel") && !getenv("HALO_H2_PLASMA_ILLUM_OFF") &&
+							h2_material_plasma_illum_colours(h2_cache_tag_name(build->cache, tag), s->plasma_illum_colours))
+						{
+							s->plasma_illum_bitmap = made;
+							s->multipurpose_bitmap = NONE;
+						}
 					}
 				}
 			}
@@ -16635,6 +16649,17 @@ H2_ALIGN static boolean h2_level_build_made(
 				/* (an explosive's: times its change colour A) */
 				if (sh->glow_by_object)
 					write16(o + 0x70, 1);
+			}
+			/* (Halo 2's plasma self-illumination: h2_materials_render.c) */
+			if (sh->plasma_illum_bitmap != NONE)
+			{
+				int c;
+
+				region_reference(&tags, root + 0xBC, 'bitm', tag_id(bitmap_first + sh->plasma_illum_bitmap));
+				o = region_at(&tags, root);
+				memcpy(o + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2PI", 4);
+				for (c = 0; c < 3; c++)
+					write32(o + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET + 4 * c, sh->plasma_illum_colours[c]);
 			}
 			write16(o + 0x22, 7);
 			write16(o + 0x24, 4);

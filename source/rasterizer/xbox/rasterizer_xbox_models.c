@@ -1972,6 +1972,63 @@ void rasterizer_model_draw_environment_shader(
 	return;
 }
 
+/* (port) Halo 2's plasma self-illumination over a model part just drawn
+(the fusion coils: h2_materials_render.c). Its time is the object function
+random_time's (0.3 to 0.5 by a 1 s wave): no object's function reaches here,
+so every coil runs the same phase; their health colours are the whole ones */
+static void rasterizer_model_h2_plasma_illum(
+	struct shader_model_definition const *shader_model,
+	short shader_permutation_index,
+	struct triangle_buffer const *triangle_buffer,
+	long dynamic_triangle_buffer_index,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer,
+	long dynamic_vertex_buffer_index)
+{
+	unsigned long colours[3];
+	real wave = (real)sin(global_frame_parameters.game_time_sec * 6.2831853f);
+
+	csmemcpy(colours, (unsigned char const *)shader_model + H2_MODEL_PLASMA_ILLUM_COLOUR_OFFSET, sizeof(colours));
+	rasterizer_set_texture(0, 0, 1, shader_model->model.multipurpose_map.index, shader_permutation_index);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	IDirect3DDevice8_SetTextureStageState(global_d3d_device, 0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+	csmemset(&pixel_shader, 0, sizeof(pixel_shader));
+	pixel_shader.texture_modes = PS_TEXTUREMODES(PS_TEXTUREMODES_PROJECT2D, PS_TEXTUREMODES_NONE,
+		PS_TEXTUREMODES_NONE, PS_TEXTUREMODES_NONE);
+	pixel_shader.combiner_count = PS_COMBINERCOUNT(1, 0);
+	rasterizer_set_pixel_shader(&pixel_shader);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHATESTENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, TRUE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_BLENDOP, D3DBLENDOP_ADD);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_SRCBLEND, D3DBLEND_ONE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_DESTBLEND, D3DBLEND_ONE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 1);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+	h2_material_model_plasma_illum_program(colours, 0.4f + 0.1f * wave);
+	rasterizer_draw(
+		triangle_buffer,
+		dynamic_triangle_buffer_index,
+		0,
+		triangle_count,
+		vertex_buffer,
+		dynamic_vertex_buffer_index);
+	h2_material_model_plasma_illum_program(NULL, 0.0f);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ALPHABLENDENABLE, FALSE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZWRITEENABLE, TRUE);
+	IDirect3DDevice8_SetRenderState(global_d3d_device, D3DRS_ZBIAS, 0);
+	local_pixel_shader_dirty_flag = TRUE;
+#ifdef HALO_LINUX
+	local_part_state_valid = FALSE;
+	local_static_states_valid = FALSE;
+#endif
+}
+
 /* (port) a Halo 2 material's per-pixel pass over a model part just drawn
 (port/linux/game/h2_materials.h; the desktop's full tier): the bump map lit
 by the model's lights as a 2x modulate of what was drawn, then the main
@@ -3171,6 +3228,21 @@ void _rasterizer_model_draw(
 				}
 			part_drawn:;
 #endif
+				/* (port: Halo 2's plasma self-illumination - h2_materials.h) */
+				if (h2_material_plasma_illum_available() &&
+					!csmemcmp((unsigned char const *)shader_model + H2_MODEL_PLASMA_ILLUM_MAGIC_OFFSET, "H2PI", 4) &&
+					(vertex_buffer ? vertex_buffer->type : rasterizer_dynamic_vertices_get_type(dynamic_vertex_buffer_index)) ==
+						_rasterizer_vertex_type_model_compressed)
+				{
+					rasterizer_model_h2_plasma_illum(
+						shader_model,
+						shader_permutation_index,
+						triangle_buffer,
+						dynamic_triangle_buffer_index,
+						triangle_count,
+						vertex_buffer,
+						dynamic_vertex_buffer_index);
+				}
 				/* (port: a Halo 2 material's per-pixel pass - h2_materials.h) */
 				if (h2_material_model_pass_wanted(
 					h2_material_model_extension_get(shader_model),
