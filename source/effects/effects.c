@@ -2600,6 +2600,20 @@ static void effect_update(
 					particles->scale_b_flags,
 					_effect_particle_count_bit);
 
+#ifdef HALO_LINUX
+				/* (port) a Halo 2 emitter looped at under a particle a tick
+				(its entry marked by h2_effects.c): this tick's one a chance
+				of its rate */
+				if ((unsigned long)particles->unused078[0] == H2_EFFECT_SHAPE_MARK && particles->unused078[1] != 0)
+				{
+					real chance;
+
+					memcpy(&chance, &particles->unused078[1], sizeof(chance));
+					if (real_local_random_range(0.0f, 1.0f) >= chance)
+						count = 0;
+				}
+#endif
+
 				effect->particle_counts[particle_index] = count;
 
 				if (count > MAXIMUM_SPLIT_SCREEN_PARTICLE_COUNT)

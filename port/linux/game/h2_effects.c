@@ -453,6 +453,7 @@ struct h2fx_emitter
 	short shape;                /* Halo 2's emission shape (0 sprayer, 1 disc, 2 globe, 3 implode, 4 tube, 5 halo, 6 impact contour, 7 impact area, 8 debris, 9 line, 10 custom points): effects.c places the particle by it */
 	short count[2];
 	short repeat;               /* entries written of it (its count each) */
+	float chance;               /* (its rate under a particle a tick: that fraction, 0 none) */
 	short distribution;
 	float emission_radius[2];
 	float velocity[2];
@@ -1595,6 +1596,9 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 		}
 		if (m->count[1] == 0 && bounds[1] > 0.0f)
 			m->count[1] = 1;
+		/* (under a particle a tick: its fraction, h2fx_effect_write's chance
+		for a looped one) */
+		m->chance = n[1] < 1.0f ? 0.5f * (n[0] + n[1]) : 0.0f;
 		m->distribution = ticks > 1.5f ? 2 : 0;   /* constant over the event, else all at its start */
 	}
 	(void)looping;
@@ -4693,6 +4697,17 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 			write32(o + 0x78, H2_EFFECT_SHAPE_MARK);
 			write16(o + 0x6C, m->count[0]);
 			write16(o + 0x6E, m->count[1]);
+			/* (a looped effect's rate under a particle a tick - the Ghost's
+			antigravity plasma's 0.5, its sparks' 0.75, the damage smokes':
+			each tick's one a chance of that, effects.c. The count rounded up
+			drew them each tick, a lavender haze under a driven Ghost where
+			MCC has thin lines of sparks) */
+			if (m->chance > 0.0f && (h2fx_loop_all || e->loop_start != NONE))
+			{
+				write16(o + 0x6C, 1);
+				write16(o + 0x6E, 1);
+				writef(o + 0x7C, m->chance);
+			}
 			if (h2fx_scale_counts)
 				write32(o + 0xE0, 1UL << 5);   /* (count scaled by A: the attachment's scale) */
 			writef(o + 0x70, m->emission_radius[0]);
