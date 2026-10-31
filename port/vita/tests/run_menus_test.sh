@@ -3233,7 +3233,11 @@ PY
 		profile_from=$HALO_TEST_PROFILE run h3offline_alone "$menus_data" 60 \
 			"$off_lobby $off_d $off_d $off_start wait:150:12000 @05-after:0:300" \
 			HALO_MENU_STYLE=halo3 HALO_BOTS=0
-		for name in h3offline h3offline_infection h3offline_alone; do
+		# (the map's copy as slow as a memory card's: the start waits for it, however long)
+		profile_from=$HALO_TEST_PROFILE run h3offline_slowcopy "$menus_data" 110 \
+			"$off_lobby $off_d $off_d $off_start level:150:3000 @05-game:0:300" \
+			HALO_MENU_STYLE=halo3 HALO_BOTS=1 HALO_TEST_PRECACHE_HOLD_SECONDS=45
+		for name in h3offline h3offline_infection h3offline_alone h3offline_slowcopy; do
 			check_h3 $name halo3
 			log=$out/$name/run.log
 			grep -aE "menus: h3 mp: (START GAME|the local game|network)|menus: h3 mp lobby: NETWORK: OFFLINE|infection: the round|h3 mp pause: " "$log" |
@@ -3263,6 +3267,13 @@ PY
 		grep -aq "menus: h3 mp: the local game starts: Vita Infect on Blood Gulch, 1 player, 3 bots" "$log" ||
 			fail h3offline_infection "the local game of the saved game type was not started"
 		grep -aq "infection: the round begins" "$log" || fail h3offline_infection "the local game did not play Infection"
+		log=$out/h3offline_slowcopy/run.log
+		grep -aq "menus: h3 mp: the local game starts: Slayer on Battle Creek, 1 player, 1 bot" "$log" ||
+			fail h3offline_slowcopy "the local game was not started"
+		grep -aq "menus: h3 mp: the local game did not start" "$log" &&
+			fail h3offline_slowcopy "the start gave up on a map still copying"
+		grep -aq "menus: the in-game screens: .* added to beavercreek.map" "$log" ||
+			fail h3offline_slowcopy "the game did not load Battle Creek after the copy"
 		log=$out/h3offline_alone/run.log
 		grep -aq "menus: h3 mp: the local game starts: Slayer on Battle Creek, 1 player, 0 bots" "$log" ||
 			fail h3offline_alone "the local game was not started with the player alone"

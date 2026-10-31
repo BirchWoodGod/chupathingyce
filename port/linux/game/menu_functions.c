@@ -107,6 +107,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "mod_manager.h"
 #include "custom_edition_maps.h"
 #include "h2_level.h"
+#include "h2_menu.h"
 #include "map_checks.h"
 #include "../src/port_config.h"
 #include "../src/pc_text_entry.h"
@@ -158,6 +159,11 @@ int setenv(const char *name, const char *value, int overwrite);
 unsigned long system_milliseconds(void);
 unsigned long long vita_host_time_us(void);
 void platform_show_message(char const *title, char const *message);
+boolean custom_edition_maps_h2_level(char const *level_name);
+boolean cache_files_precache_map_loaded(char const *map_name);
+boolean cache_files_precache_map_failed(char const *map_name);
+boolean network_game_server_port_start_under_way(struct network_game_server *server);
+boolean pc_menu_functions_local_lobby_after_game(void);
 void platform_ask_question(char const *title, char const *text);
 int platform_question_answer(void);
 
@@ -452,6 +458,16 @@ enum
 	_function_online_host_edit,
 	/* (Menu style Online: CUSTOMIZATION's colour grid) */
 	_function_online_custom_grid,
+	/* (Project Ark's game hub, menus/online/hub.xml: the games' rows and
+	THE COLLECTION) */
+	_function_hub_halo1,
+	_function_hub_halo2,
+	_function_hub_collection,
+	/* (the multiplayer lobby's GAME row: the next game with maps) */
+	_function_h3_mp_game_switch,
+	/* (the campaign lobby's GAME row; its MISSION row with Halo 2's missions) */
+	_function_h3_campaign_game_switch,
+	_function_h3_campaign_mission_step,
 };
 
 /* in port_game_data_input_names' order */
@@ -527,6 +543,10 @@ enum
 	/* (Menu style Online: HOST SETTINGS' rows) */
 	_input_online_host,
 	_input_h3_content_notice,
+	/* (the game hub's list: its rows shown, the card at the right; its
+	version line) */
+	_input_hub,
+	_input_hub_version,
 };
 
 /* what a line of typing is for */
@@ -771,11 +791,15 @@ static void h3_session_forget(void);
 SELECT PROFILE opened by it, its Cross starting the game; since: the game
 set up, waiting for its players (0: none waited for); players_in: since
 when they are in; added: the last ask to add them; started: its start asked
-for, the level about to load */
+for, the level about to load; building: the frames left before a Halo 2 level
+not in the cache yet is made, "Starting the game..." drawn first, and
+build_shown then: they have been */
 static struct
 {
 	boolean asked;
 	boolean started;
+	short building;
+	boolean build_shown;
 	unsigned long started_time;
 	unsigned long since;
 	unsigned long players_in;
@@ -1374,7 +1398,107 @@ static struct
 	/* the profile the lobby was opened for: another one's starts again on
 	its last level */
 	long profile_index;
+	/* (1.2.0: the lobby's GAME row - the owner, Oct 30: a game switcher in
+	the campaign lobby) Halo 2's missions in the maps folder (h3_h2_levels'
+	indices), and whether the lobby is on Halo 2's: its mission */
+	boolean halo2;
+	short h2_count;
+	short h2_levels[16];
+	short h2_mission;
 } h3_campaign;
+
+/* Halo 2's campaign levels: the player's MCC files' names and their titles
+(the maps' scenarios\descriptions string lists, checked Oct 30), in the
+game's order */
+static struct
+{
+	char const *file;
+	char const *name;
+} const h3_h2_levels[] =
+{
+	{ "00a_introduction", "The Heretic" }, { "01a_tutorial", "Armory" }, { "01b_spacestation", "Cairo Station" },
+	{ "03a_oldmombasa", "Outskirts" }, { "03b_newmombasa", "Metropolis" }, { "04a_gasgiant", "The Arbiter" },
+	{ "04b_floodlab", "Oracle" }, { "05a_deltaapproach", "Delta Halo" }, { "05b_deltatowers", "Regret" },
+	{ "06a_sentinelwalls", "Sacred Icon" }, { "06b_floodzone", "Quarantine Zone" }, { "07a_highcharity", "Gravemind" },
+	{ "07b_forerunnership", "High Charity" }, { "08a_deltacliffs", "Uprising" }, { "08b_deltacontrol", "The Great Journey" },
+};
+
+/* which of Halo 2's missions the maps folder has (the files, as the lobby
+opens) */
+static void h3_campaign_h2_find(void)
+{
+	short level;
+
+	h3_campaign.h2_count = 0;
+	for (level = 0; level < (short)NUMBEROF(h3_h2_levels) && h3_campaign.h2_count < (short)NUMBEROF(h3_campaign.h2_levels); level++)
+	{
+		char path[512];
+		FILE *file;
+
+		/* (the maps folder as the level lists read it: h2_level_maps_directory
+		is known only once a Halo 2 level has loaded) */
+		snprintf(path, sizeof(path), "%s%s.map", cache_files_map_directory(), h3_h2_levels[level].file);
+		if ((file = fopen(path, "rb")) != NULL)
+		{
+			fclose(file);
+			h3_campaign.h2_levels[h3_campaign.h2_count++] = level;
+		}
+	}
+	if (h3_campaign.h2_count)
+		platform_log("menus: h3 campaign: %d Halo 2 missions in the maps folder", h3_campaign.h2_count);
+	if (!h3_campaign.h2_count)
+		h3_campaign.halo2 = FALSE;
+	h3_campaign.h2_mission = (short)PIN(h3_campaign.h2_mission, 0, MAX(h3_campaign.h2_count - 1, 0));
+}
+
+/* whether the lobby is on Halo 2's missions */
+static boolean h3_campaign_h2(void)
+{
+	return h3_campaign.halo2 && h3_campaign.h2_count > 0;
+}
+
+/* the Halo 2 mission the lobby is on: its title, its scenario's path */
+static char const *h3_campaign_h2_name(void)
+{
+	return h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].name;
+}
+
+static char const *h3_campaign_h2_path(void)
+{
+	static char path[128];
+	char const *file = h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file;
+
+	snprintf(path, sizeof(path), "scenarios\\solo\\%s\\%s", file, file);
+	return path;
+}
+
+/* (port h3 campaign game switch: the lobby's GAME row, Cross, left or
+right) the other game whose missions are in the maps folder; Halo 2's play
+on this machine alone, so its NETWORK is LOCAL */
+static boolean h3_campaign_game_switch(void)
+{
+	if (!h3_campaign.h2_count)
+	{
+		platform_log("menus: h3 campaign: game: Halo CE alone has missions here");
+		return TRUE;
+	}
+	h3_campaign.halo2 = !h3_campaign.halo2;
+	if (h3_campaign.halo2)
+		h3_campaign.network = _h3_campaign_local;
+	platform_log("menus: h3 campaign: game %s", h3_campaign.halo2 ? "Halo 2" : "Halo CE");
+	return TRUE;
+}
+
+/* (port h3 campaign mission step: the MISSION row) Halo CE's: the picker
+opens (TRUE); Halo 2's: the next mission here, the picker not opened */
+static boolean h3_campaign_mission_step(void)
+{
+	if (!h3_campaign_h2())
+		return TRUE;
+	h3_campaign.h2_mission = (short)((h3_campaign.h2_mission + 1) % h3_campaign.h2_count);
+	platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	return FALSE;
+}
 
 /* the first local player's active profile, FALSE with none */
 static boolean h3_profile(struct player_profile *profile)
@@ -1478,6 +1602,7 @@ static void h3_campaign_initialize(void)
 	short unlocked;
 
 	h3_mcc_levels_find();
+	h3_campaign_h2_find();
 	unlocked = h3_campaign_unlocked();
 
 	if (!h3_campaign.initialized || h3_campaign.profile_index != player_ui_get_active_player_profile_index(0))
@@ -1588,9 +1713,17 @@ static void h3_campaign_update(struct widget_instance *widget)
 
 	if (!h3_campaign.initialized)
 		h3_campaign_initialize();
+	/* (Halo 2's missions: on this machine alone) */
+	if (h3_campaign_h2())
+		h3_campaign.network = _h3_campaign_local;
 	/* (co-op follows the connection: the settings panel's change shows) */
 	if (h3_campaign.network != _h3_campaign_local)
 		h3_campaign.network = h3_campaign_network_of_connection();
+	/* (GAME: the game whose missions the rows are; shown as a row that
+	switches only when Halo 2's missions are there - else it says Halo CE) */
+	snprintf(text, sizeof(text), "%s: %s", T("GAME"), h3_campaign_h2() ? T("HALO 2") : T("HALO CE"));
+	h3_capitals(text);
+	text_show(named(screen, "game_switch"), text);
 	/* (Halo 3's rows are capitals: the letters a to z made capitals, the
 	others as they are) */
 	snprintf(text, sizeof(text), "%s: %s", T("NETWORK"), h3_campaign_network_name(h3_campaign.network));
@@ -1622,12 +1755,15 @@ static void h3_campaign_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas on your Wi-Fi."));
 	else if (h3_campaign.network == _h3_campaign_adhoc)
 		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas near you."));
+	else if (h3_campaign_h2())
+		snprintf(text, sizeof(text), "%s", T("Halo 2's missions, on this machine alone."));
 	else if (h3_mcc_level(h3_campaign.level))
 		snprintf(text, sizeof(text), "%s", T("MCC files, on this PS Vita alone. Sound effects only for now."));
 	else
 		snprintf(text, sizeof(text), "%s", T("This party is local to this PS Vita."));
 	/* (the mission's level cannot be played: why; START GAME then says it
 	again as the map fails to load, back at the main menu) */
+	if (!h3_campaign_h2())
 	{
 		char why[160];
 
@@ -1637,7 +1773,10 @@ static void h3_campaign_update(struct widget_instance *widget)
 			snprintf(text, sizeof(text), "%s", T("MCC missions play on this machine alone: LOCAL."));
 	}
 	text_show(named(screen, "ready_sub"), text);
-	snprintf(text, sizeof(text), "%s: %s", T("MISSION"), T(h3_level_names[h3_campaign.level]));
+	if (h3_campaign_h2())
+		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), h3_campaign_h2_name());
+	else
+		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), T(h3_level_names[h3_campaign.level]));
 	h3_capitals(text);
 	text_show(named(screen, "mission_row"), text);
 	snprintf(text, sizeof(text), "%s: %s", T("DIFFICULTY"), T(h3_difficulty_names[h3_campaign.difficulty]));
@@ -1649,13 +1788,14 @@ static void h3_campaign_update(struct widget_instance *widget)
 	{
 		/* (co-op starts the level at its start, the saved game left as it is) */
 		boolean coop = h3_campaign.network != _h3_campaign_local;
-		boolean same_level = !coop && h3_campaign.saved &&
+		/* (Halo 2's missions start at their start: no saved game of theirs here) */
+		boolean same_level = !coop && !h3_campaign_h2() && h3_campaign.saved &&
 			!_stricmp(h3_campaign.saved_map, h3_level_path(h3_campaign.level));
 		boolean resumes = same_level && h3_campaign.saved_difficulty == h3_campaign.difficulty;
 		struct widget_instance *warning = named(screen, "warning");
 
-		snprintf(text, sizeof(text), "%s %s %s\n%s", T(h3_level_names[h3_campaign.level]), T("on"),
-			T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
+		snprintf(text, sizeof(text), "%s %s %s\n%s", h3_campaign_h2() ? h3_campaign_h2_name() : T(h3_level_names[h3_campaign.level]),
+			T("on"), T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
 			resumes ? T("at Last Checkpoint") : T("at Mission Start"));
 		text_show(named(screen, "caption"), text);
 		/* (said when it changes: the tests read it) */
@@ -1684,8 +1824,12 @@ static void h3_campaign_update(struct widget_instance *widget)
 				T("This difficulty starts the mission over\nand replaces your saved game."));
 		}
 	}
+	/* (the level pictures are Halo CE's: none for Halo 2's missions) */
 	if ((found = named(screen, "picture")) != NULL)
+	{
 		found->animation.current_frame_index = h3_campaign.level;
+		widget_instance_set_visibility_recursive(found, !h3_campaign_h2());
+	}
 	if ((found = named(screen, "emblem")) != NULL)
 		found->animation.current_frame_index = h3_campaign.difficulty;
 }
@@ -3514,6 +3658,16 @@ static struct
 	struct browser_view map_view;
 	short map_cursor;
 	short map_page;
+	/* (1.2.0, lane 12) the picker's folders: each map's kind
+	(custom_edition_maps_level_kind), the folders that have maps (two or
+	more: folders_on, else the flat list as before), the folder open and
+	its maps' indices (map_cursor and map_view are rows of it) */
+	short map_kinds[H3_MAXIMUM_MAPS];
+	boolean folders_on;
+	short folder;
+	short folder_rows[H3_MAXIMUM_MAPS];
+	short folder_row_count;
+	short folder_counts[NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS];
 	char said[192];
 	char map_said[288];
 	/* the map's saved map variant played (forge_files.h: its file and
@@ -3535,6 +3689,9 @@ static struct
 /* (the map picker's variants: after the Forge lobby's, whose lists they
 share) */
 static boolean h3_mp_variants_offer(long index);
+/* (the lobby's GAME row: below, with the map picker's folders) */
+static char const *h3_mp_folder_name(short kind);
+static short h3_mp_game_kind(void);
 static void h3_mp_variants_update(struct widget_instance *list);
 static boolean h3_mp_variant_pick(struct widget_instance *widget);
 static void h3_mp_variant_check(void);
@@ -3800,7 +3957,12 @@ static void h3_mp_lobby_update(struct widget_instance *widget)
 	h3_capitals(text);
 	text_show(named(screen, "network_row"), text);
 	snprintf(said, sizeof(said), "%s", text);
-	snprintf(text, sizeof(text), "%s: %s", T("GAME"), h3_mp_gametype_name());
+	/* (GAME: the game whose map the lobby plays - the owner, Oct 30: a game
+	switcher in the lobby -, GAME TYPE its rules) */
+	snprintf(text, sizeof(text), "%s: %s", T("GAME"), h3_mp_folder_name(h3_mp_game_kind()));
+	h3_capitals(text);
+	text_show(named(screen, "game_switch"), text);
+	snprintf(text, sizeof(text), "%s: %s", T("GAME TYPE"), h3_mp_gametype_name());
 	h3_capitals(text);
 	text_show(named(screen, "game_row"), text);
 	snprintf(said + strlen(said), sizeof(said) - strlen(said), ", %s", text);
@@ -3934,6 +4096,85 @@ static void h3_mp_gametype_set(struct widget_instance *widget)
 	}
 }
 
+/* ---- the map picker's folders (1.2.0, lane 12: with Halo CE's maps,
+Halo 2's, custom maps and mods the flat list is too long for a pad): the
+one list filtered by game - HALO CE, HALO 2, CUSTOM MAPS, MODS -, a folder
+only when it has maps, and the filter only when two or more have them (one
+folder: the flat list as before). The picker opens on the folder of the
+lobby's map - the one used last -, the triggers (L and R) step to the
+next folder, named in the title; no screen more (the owner, Oct 30: the
+ElDewrito menus one simple flow for every game). The Classic styles keep
+the Xbox's list. */
+
+/* a folder's name, in the list's capitals */
+static char const *h3_mp_folder_name(short kind)
+{
+	switch (kind)
+	{
+	case _custom_edition_maps_kind_halo2:
+		return T("HALO 2");
+	case _custom_edition_maps_kind_custom:
+		return T("CUSTOM MAPS");
+	case _custom_edition_maps_kind_mod:
+		return T("MODS");
+	default:
+		return T("HALO CE");
+	}
+}
+
+/* the folder open's maps: their indices, in the list's order (every map
+with no folder level) */
+static void h3_mp_folder_rows_make(void)
+{
+	short index;
+
+	h3_mp.folder_row_count = 0;
+	for (index = 0; index < h3_mp.map_count; index++)
+	{
+		if (!h3_mp.folders_on || h3_mp.map_kinds[index] == h3_mp.folder)
+			h3_mp.folder_rows[h3_mp.folder_row_count++] = index;
+	}
+}
+
+/* the folder with maps after `kind` (step 1) or before it (-1), round */
+static short h3_mp_folder_step(short kind, short step)
+{
+	short k, next = kind;
+
+	for (k = 0; k < NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS; k++)
+	{
+		next = (short)((next + step + NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS) % NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS);
+		if (h3_mp.folder_counts[next] > 0)
+			return next;
+	}
+	return kind;
+}
+
+/* the folder `kind` opened: its rows, the cursor on the lobby's map when
+it is one of them, else its first */
+static void h3_mp_folder_open(short kind)
+{
+	short index;
+
+	h3_mp.folder = kind;
+	h3_mp_folder_rows_make();
+	h3_mp.map_cursor = 0;
+	for (index = 0; index < h3_mp.folder_row_count; index++)
+	{
+		short map = h3_mp.folder_rows[index];
+
+		if ((h3_mp.map_index != NONE && map == h3_mp.map_index) ||
+			(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[map], h3_mp.map_other)))
+		{
+			h3_mp.map_cursor = index;
+		}
+	}
+	browser_view_reset(&h3_mp.map_view);
+	h3_mp.pick_refocus = TRUE;
+	h3_mp.map_said[0] = 0;
+	platform_log("menus: h3 maps: folder %s: %d maps", h3_mp_folder_name(kind), h3_mp.folder_row_count);
+}
+
 /* (port h3 map focus: the map picker opened) its maps read as the Xbox's
 level list reads them: its thirteen, then the custom multiplayer maps in
 the maps folder that the mod manager has on (custom_edition_maps.c looks
@@ -3959,6 +4200,9 @@ static void h3_mp_maps_read(void)
 			continue;
 		snprintf(h3_mp.map_paths[slot], sizeof(h3_mp.map_paths[slot]), "%s", levels[index]);
 		h3_mp.map_displays[slot] = custom_edition_maps_level_display_index(index);
+		/* (its folder: Halo CE's own, Halo 2's, a custom map's, a mod's) */
+		h3_mp.map_kinds[slot] = index < H3_MAP_COUNT ? (short)_custom_edition_maps_kind_halo1 :
+			custom_edition_maps_level_kind(index);
 		h3_mp.map_names[slot][0] = 0;
 		if (index < H3_MAP_COUNT)
 			snprintf(h3_mp.map_names[slot], sizeof(h3_mp.map_names[slot]), "%s", T(h3_map_names[index]));
@@ -3972,14 +4216,39 @@ static void h3_mp_maps_read(void)
 		}
 		h3_mp.map_count++;
 	}
-	/* (the rows on the map chosen: the Xbox's, else a custom one by path) */
-	h3_mp.map_cursor = 0;
-	for (index = 0; index < h3_mp.map_count; index++)
+	/* (the map chosen: the Xbox's, else a custom one by path) */
 	{
-		if ((h3_mp.map_index != NONE && index == h3_mp.map_index) ||
-			(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[index], h3_mp.map_other)))
+		short chosen = 0;
+
+		for (index = 0; index < h3_mp.map_count; index++)
 		{
-			h3_mp.map_cursor = index;
+			if ((h3_mp.map_index != NONE && index == h3_mp.map_index) ||
+				(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[index], h3_mp.map_other)))
+			{
+				chosen = index;
+			}
+		}
+		/* (the folders: each map's kind, how many each folder has; two or
+		more folders with maps and the picker has a folder level, opened
+		inside the chosen map's folder - the one used last -, B up to the
+		folders; one folder, the flat list as before) */
+		{
+			short kind, folders = 0;
+
+			memset(h3_mp.folder_counts, 0, sizeof(h3_mp.folder_counts));
+			for (index = 0; index < h3_mp.map_count; index++)
+				h3_mp.folder_counts[h3_mp.map_kinds[index]]++;
+			for (kind = 0; kind < NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS; kind++)
+				folders += h3_mp.folder_counts[kind] > 0 ? 1 : 0;
+			h3_mp.folders_on = folders >= 2;
+			h3_mp.folder = h3_mp.map_kinds[chosen];
+		}
+		h3_mp_folder_rows_make();
+		h3_mp.map_cursor = 0;
+		for (index = 0; index < h3_mp.folder_row_count; index++)
+		{
+			if (h3_mp.folder_rows[index] == chosen)
+				h3_mp.map_cursor = index;
 		}
 	}
 	browser_view_reset(&h3_mp.map_view);
@@ -3987,8 +4256,10 @@ static void h3_mp_maps_read(void)
 	h3_mp.map_said[0] = 0;
 	h3_mp.picking_variant = FALSE;
 	h3_mp.pick_refocus = FALSE;
-	platform_log("menus: h3 mp: the map picker: %d maps (%d custom)", h3_mp.map_count,
-		MAX(h3_mp.map_count - H3_MAP_COUNT, 0));
+	platform_log("menus: h3 mp: the map picker: %d maps (%d custom): %s%d Halo CE, %d Halo 2, %d custom, %d mods",
+		h3_mp.map_count, MAX(h3_mp.map_count - H3_MAP_COUNT, 0), h3_mp.folders_on ? "folders, " : "one list, ",
+		h3_mp.folder_counts[_custom_edition_maps_kind_halo1], h3_mp.folder_counts[_custom_edition_maps_kind_halo2],
+		h3_mp.folder_counts[_custom_edition_maps_kind_custom], h3_mp.folder_counts[_custom_edition_maps_kind_mod]);
 }
 
 /* (port h3 maps) the map picker's rows (item_0 to item_12): the maps,
@@ -4008,6 +4279,24 @@ static void h3_mp_maps_update(struct widget_instance *list)
 		h3_mp_variants_update(list);
 		return;
 	}
+	/* (inside a folder: the triggers step to the next folder, not a page) */
+	if (h3_mp.folders_on && h3_mp.map_page)
+	{
+		h3_mp_folder_open(h3_mp_folder_step(h3_mp.folder, h3_mp.map_page));
+		h3_mp.map_page = 0;
+	}
+	if (h3_mp.folders_on)
+	{
+		char title[96];
+
+		/* ("SELECT MAP: HALO 2   L/R: HALO CE": the folder open, the one the
+		triggers step to) */
+		snprintf(title, sizeof(title), T("%s: %s   L/R: %s"), T("SELECT MAP"), h3_mp_folder_name(h3_mp.folder),
+			h3_mp_folder_name(h3_mp_folder_step(h3_mp.folder, 1)));
+		text_show(named(screen, "title"), title);
+	}
+	else
+		text_show(named(screen, "title"), T("SELECT MAP"));
 	for (index = 0, child = list->child; child; child = child->next, index++)
 	{
 		if (child == list->focused_child)
@@ -4019,24 +4308,25 @@ static void h3_mp_maps_update(struct widget_instance *list)
 		focused_row = NONE;
 		h3_mp.pick_refocus = FALSE;
 	}
-	target = browser_view_follow(&h3_mp.map_view, H3_MAP_ROWS, h3_mp.map_count, (int)focused_row, h3_mp.map_cursor,
+	target = browser_view_follow(&h3_mp.map_view, H3_MAP_ROWS, h3_mp.folder_row_count, (int)focused_row, h3_mp.map_cursor,
 		h3_mp.map_page);
 	h3_mp.map_page = 0;
 	h3_mp.map_cursor = (short)target;
 	for (index = 0, child = list->child; child; child = child->next, index++)
 	{
 		boolean shown = index < h3_mp.map_view.visible;
+		short map = shown ? h3_mp.folder_rows[h3_mp.map_view.offset + index] : 0;
 		char text[64];
 
 		widget_instance_set_visibility_recursive(child, shown);
 		child->disabled = !shown;
 		if (!shown)
 			continue;
-		snprintf(text, sizeof(text), "%s", h3_mp.map_names[h3_mp.map_view.offset + index]);
+		snprintf(text, sizeof(text), "%s", h3_mp.map_names[map]);
 		h3_capitals(text);
 		/* (one of the Xbox's maps whose file is not there, or cannot be
 		played: marked, not chosen, h3_mp_map_set) */
-		switch (map_check(h3_mp.map_paths[h3_mp.map_view.offset + index], NULL, 0))
+		switch (map_check(h3_mp.map_paths[map], NULL, 0))
 		{
 		case _map_check_missing:
 			snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s", T(" (MISSING)"));
@@ -4051,15 +4341,16 @@ static void h3_mp_maps_update(struct widget_instance *list)
 	}
 	if (focus && focus != list->focused_child)
 		ui_widget_port_give_focus(list, focus);
-	if (target >= 0 && target < h3_mp.map_count)
+	if (target >= 0 && target < h3_mp.folder_row_count)
 	{
+		short map = h3_mp.folder_rows[target];
 		char said[288];
 		char why[160];
-		boolean playable = map_check(h3_mp.map_paths[target], why, sizeof(why)) == _map_check_playable;
+		boolean playable = map_check(h3_mp.map_paths[map], why, sizeof(why)) == _map_check_playable;
 
 		if ((found = named(screen, "map_picture")) != NULL)
-			found->animation.current_frame_index = h3_mp.map_displays[target];
-		string_show(named(screen, "map_text"), h3_mp.map_displays[target]);
+			found->animation.current_frame_index = h3_mp.map_displays[map];
+		string_show(named(screen, "map_text"), h3_mp.map_displays[map]);
 		/* (why it cannot be played, in its description's place) */
 		if ((found = named(screen, "map_text")) != NULL)
 			widget_instance_set_visibility_recursive(found, playable);
@@ -4068,7 +4359,8 @@ static void h3_mp_maps_update(struct widget_instance *list)
 			widget_instance_set_visibility_recursive(found, !playable);
 			text_show(found, playable ? "" : why);
 		}
-		snprintf(said, sizeof(said), "%s (%ld of %d)%s%s", h3_mp.map_names[target], target + 1, h3_mp.map_count,
+		snprintf(said, sizeof(said), "%s (%ld of %d%s%s)%s%s", h3_mp.map_names[map], target + 1, h3_mp.folder_row_count,
+			h3_mp.folders_on ? " in " : "", h3_mp.folders_on ? h3_mp_folder_name(h3_mp.folder) : "",
 			playable ? "" : ": can't be played: ", playable ? "" : why);
 		if (strcmp(said, h3_mp.map_said))
 		{
@@ -4136,14 +4428,16 @@ static boolean h3_mp_map_choose(long index, char const *variant_file, char const
 
 static boolean h3_mp_map_set(struct widget_instance *widget)
 {
-	long index = h3_mp.map_view.offset + h3_child_index(widget);
+	long row = h3_mp.map_view.offset + h3_child_index(widget);
+	long index;
 	char why[160];
 
 	/* (a map's variants shown: the one chosen, or the map itself) */
 	if (h3_mp.picking_variant)
 		return h3_mp_variant_pick(widget);
-	if (index < 0 || index >= h3_mp.map_count)
+	if (row < 0 || row >= h3_mp.folder_row_count)
 		return TRUE;
+	index = h3_mp.folder_rows[row];
 	/* (a map that cannot be played: not chosen, the picker stays on it, its
 	reason shown) */
 	if (map_check(h3_mp.map_paths[index], why, sizeof(why)) != _map_check_playable)
@@ -4157,6 +4451,55 @@ static boolean h3_mp_map_set(struct widget_instance *widget)
 	if (h3_mp_variants_offer(index))
 		return FALSE;
 	return h3_mp_map_choose(index, NULL, NULL);
+}
+
+/* the game whose map the lobby plays: its kind (the maps read once for
+it) */
+static short h3_mp_game_kind(void)
+{
+	short index;
+
+	if (!h3_mp.map_count)
+		h3_mp_maps_read();
+	for (index = 0; index < h3_mp.map_count; index++)
+	{
+		if ((h3_mp.map_index != NONE && index == h3_mp.map_index) ||
+			(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[index], h3_mp.map_other)))
+		{
+			return h3_mp.map_kinds[index];
+		}
+	}
+	return _custom_edition_maps_kind_halo1;
+}
+
+/* (port h3 mp game switch: the lobby's GAME row, Cross, left or right -
+the owner, Oct 30: a game switcher in the multiplayer lobby) the next game
+with maps: its first map that can be played becomes the lobby's, and
+SELECT MAP opens on that game; one game's maps only: nothing to switch to */
+static boolean h3_mp_game_switch(void)
+{
+	short kind, next, index;
+
+	h3_mp_maps_read();
+	kind = h3_mp_game_kind();
+	next = h3_mp_folder_step(kind, 1);
+	if (!h3_mp.folders_on || next == kind)
+	{
+		platform_log("menus: h3 mp: game: %s alone has maps", h3_mp_folder_name(kind));
+		return TRUE;
+	}
+	for (index = 0; index < h3_mp.map_count; index++)
+	{
+		if (h3_mp.map_kinds[index] == next && map_check(h3_mp.map_paths[index], NULL, 0) == _map_check_playable)
+		{
+			h3_mp.folder = next;
+			h3_mp_map_choose(index, NULL, NULL);
+			platform_log("menus: h3 mp: game %s (%s)", h3_mp_folder_name(next), h3_mp.map_names[index]);
+			return TRUE;
+		}
+	}
+	platform_log("menus: h3 mp: game %s: none of its maps can be played", h3_mp_folder_name(next));
+	return TRUE;
 }
 
 /* (port h3 network status: the lobbies' line under NETWORK) the connection's
@@ -6069,8 +6412,220 @@ static void online_main_update(struct widget_instance *widget)
 #endif
 }
 
+/* ---- Project Ark's game hub (menus/online/hub.xml): the first screen,
+over this engine's main menu, where the game is picked. HALO: COMBAT
+EVOLVED closes it (this engine's main menu under it, whatever Menu style
+is); HALO 2 asks for Halo 2's own main menu (h2_menu.c), whose B wants the
+hub again; THE COLLECTION opens the shared multiplayer lobby (its SELECT
+MAP lists both games' maps). The rows under them are what every game
+shares. The hub opens at start (not with the dev switch HALO_H2_MENU=1,
+which asks for Halo 2's menu as before; not with Start in: Last game,
+HALO_HUB_START=last, which opens the last game's menu straight away), when
+Halo 2's menu is left by B, and from the Online main menu's SWITCH GAME.
+The last game picked is kept (HALO_HUB_LAST, the settings panel's Last
+game) and the hub opens on its row. A game's row shows only when its files
+are there (HALO_HUB_SHOW_HALO3=1: HALO 3's row shown for a look, as it
+will be). */
+static struct
+{
+	boolean start_done;         /* (the start's choice made this run) */
+	boolean pending;            /* (to open over the main menu at the frame's update) */
+	boolean shown;              /* (opened this run: the title screen stands down) */
+	boolean focus_pending;      /* (just opened: the focus to the last game's row) */
+	short said;                 /* (the row said: the tests read it) */
+} hub;
+
+static char const hub_screen_name[] = "pc\\online\\hub\\screen";
+
+/* (the settings panel's Open the game hub: system_link_shortcut.h) */
+volatile int halo_hub_request;
+
+/* (port hub version: the hub's version line) the collection's name and
+this build's version, "PROJECT ARK 1.2.0" - a PC build's with " (PC)" -;
+the games' own menus keep their own */
+static void hub_version_update(struct widget_instance *widget)
+{
+	text_show(widget, "PROJECT ARK " HALO_VITA_VERSION_SHOWN);
+}
+
+/* (each frame) the settings panel's Open the game hub answered: the hub
+over this engine's main menu (hub.pending), Halo 2's menu left for it (as
+its B does), or - in play, or at a menu that is not the main menu's -
+said and not opened */
+static void hub_request_update(boolean main_menu_up)
+{
+	if (!__atomic_load_n(&halo_hub_request, __ATOMIC_ACQUIRE))
+		return;
+	if (h2_menu_scene())
+	{
+		__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+		platform_log("menus: hub: the settings panel asked for it: Halo 2's menu left for it");
+		h2_menu_hub_leave();
+		return;
+	}
+	if (!main_menu_is_active())
+	{
+		__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+		platform_log("menus: hub: the settings panel asked for it in play: not opened");
+		platform_show_message(T("GAME HUB"), T("Leave the game first: the hub opens over the main menu."));
+		return;
+	}
+	/* (the main menu up, but a message box or the title over it: waited
+	for; a lobby or another screen: that screen stays, the hub opens over
+	it as it opens over the main menu) */
+	if (!main_menu_up)
+		return;
+	__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+	platform_log("menus: hub: the settings panel asked for it: opened");
+	hub.pending = TRUE;
+}
+
+/* the hub's rows, in the list's order; the first four have a badge (the
+card's heading, a frame each), the rest a plain heading */
+static char const *const hub_rows[] =
+{
+	"halo1", "halo2", "collection", "halo3", "friends", "fileshare", "mods", "customization"
+};
+/* (each game row's badge: the bitmap's frame) */
+static short const hub_badges[] = { 0, 1, 3, 2 };
+#define HUB_GAME_ROWS 4
+
+static boolean hub_row_shown(short index)
+{
+	char const *show_halo3 = getenv("HALO_HUB_SHOW_HALO3");
+
+	if (index == 1)
+		return h2_menu_available();
+	if (index == 3)
+		return show_halo3 && atoi(show_halo3);
+	return TRUE;
+}
+
+/* (port hub: the hub's list) the rows shown, the focus on the last game's
+row as it opens, the card at the right the focused row's */
+static void hub_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list), *child, *found, *focus = NULL;
+	short index, focused = NONE;
+	char const *last = setting_get("HALO_HUB_LAST", "halo1");
+
+	for (index = 0; index < (short)NUMBEROF(hub_rows); index++)
+	{
+		boolean shown = hub_row_shown(index);
+
+		if ((child = named(list, hub_rows[index])) == NULL)
+			continue;
+		widget_instance_set_visibility_recursive(child, shown);
+		child->disabled = !shown;
+		if (child == list->focused_child)
+			focused = index;
+		if (hub.focus_pending && shown && !strcmp(hub_rows[index], last))
+			focus = child;
+	}
+	if (hub.focus_pending)
+	{
+		hub.focus_pending = FALSE;
+		if (focus && focus != list->focused_child)
+		{
+			ui_widget_port_give_focus(list, focus);
+			focused = (short)(focus == named(list, "halo2") ? 1 : 0);
+		}
+	}
+	if (focused == NONE)
+		focused = 0;
+	/* (the card: the game's badge, or the shared row's heading) */
+	if ((found = named(screen, "badge")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, focused < HUB_GAME_ROWS);
+		found->animation.current_frame_index = hub_badges[MIN(focused, HUB_GAME_ROWS - 1)];
+	}
+	if ((found = named(screen, "heading")) != NULL)
+	{
+		widget_instance_set_visibility_recursive(found, focused >= HUB_GAME_ROWS);
+		string_show(found, focused);
+	}
+	string_show(named(screen, "text"), focused);
+	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 : focused == 0 ? 2 : 0);
+	if (focused != hub.said)
+	{
+		hub.said = focused;
+		platform_log("menus: hub: row %s", hub_rows[focused]);
+	}
+}
+
+/* (each frame, with the main menu's others) the hub opened over the main
+menu: at start, back from Halo 2's menu, as asked */
+static void hub_menus_update(void)
+{
+	struct widget_instance *active = NULL;
+	long index;
+
+	for (index = 0; index < 4 && !active; index++)
+		active = ui_widget_port_active_screen((short)index);
+	{
+		/* (this engine's main menu the screen up - not a message box or the
+		title -, or the hub itself) */
+		char const *name = active && active->definition_tag_index != NONE ? tag_get_name(active->definition_tag_index) : "";
+		boolean at_main = !strcmp(name, "ui\\shell\\main_menu\\main_menu") || !strcmp(name, "pc\\online\\main\\screen") ||
+			!strcmp(name, "pc\\h3\\main\\screen") || !strcmp(name, hub_screen_name);
+
+		hub_request_update(active && main_menu_is_active() && at_main);
+	}
+	if (!active || !main_menu_is_active())
+		return;
+	if (h2_menu_hub_return_take())
+		hub.pending = TRUE;
+	if (!hub.start_done)
+	{
+		char const *start = setting_get("HALO_HUB_START", "hub");
+		char const *last = setting_get("HALO_HUB_LAST", "halo1");
+		char const *name = active->definition_tag_index != NONE ? tag_get_name(active->definition_tag_index) : "";
+
+		/* (once this engine's main menu is the screen up: not a message box
+		or the title) */
+		if (strcmp(name, "ui\\shell\\main_menu\\main_menu") && strcmp(name, "pc\\online\\main\\screen") &&
+			strcmp(name, "pc\\h3\\main\\screen"))
+			return;
+		hub.start_done = TRUE;
+		if (h2_menu_dev_switch())
+			platform_log("menus: hub: not at start (HALO_H2_MENU asks for Halo 2's menu)");
+		else if (!strcmp(start, "last"))
+		{
+			platform_log("menus: hub: not at start (Start in: Last game, %s)", last);
+			if (!strcmp(last, "halo2"))
+				h2_menu_hub_request();
+		}
+		else
+			hub.pending = TRUE;
+	}
+	if (hub.pending)
+	{
+		long tag = tag_loaded(UI_WIDGET_DEFINITION_TAG, hub_screen_name);
+
+		if (tag == NONE)
+		{
+			platform_log("menus: hub: no screen (menus/online/hub.xml not read): this engine's main menu");
+			hub.pending = FALSE;
+			return;
+		}
+		if (active->definition_tag_index == tag)
+		{
+			hub.pending = FALSE;
+			return;
+		}
+		platform_log("menus: hub: open over %s", tag_get_name(active->definition_tag_index));
+		ui_widget_load_by_name_or_tag(NULL, tag, NULL, active->local_player_index, active->definition_tag_index, NONE, NONE);
+		hub.pending = FALSE;
+		hub.shown = TRUE;
+		hub.focus_pending = TRUE;
+		hub.said = NONE;
+		online_menus.title_pending = FALSE;
+	}
+}
+
 static void online_menus_update(void)
 {
+	hub_menus_update();
 	if (online_menus.switch_to)
 	{
 		long target = tag_loaded(UI_WIDGET_DEFINITION_TAG, online_menus.switch_to);
@@ -6098,7 +6653,7 @@ static void online_menus_update(void)
 		online_menus.title_pending = FALSE;
 		for (index = 0; index < 4 && !active; index++)
 			active = ui_widget_port_active_screen((short)index);
-		if (title != NONE && active && halo_menu_style_online())
+		if (title != NONE && active && halo_menu_style_online() && !hub.shown)
 		{
 			platform_log("menus: online title screen");
 			ui_widget_load_by_name_or_tag(NULL, title, NULL, active->local_player_index, active->definition_tag_index,
@@ -10947,13 +11502,23 @@ static boolean h3_mp_variant_pick(struct widget_instance *widget)
 the maps on that map (FALSE: the picker stays); from the maps, back */
 static boolean h3_mp_maps_back(void)
 {
-	if (!h3_mp.picking_variant)
-		return TRUE;
-	h3_mp.picking_variant = FALSE;
-	h3_mp.map_cursor = h3_mp.pick_index;
-	h3_mp.pick_refocus = TRUE;
-	h3_mp.map_said[0] = 0;
-	return FALSE;
+	short index;
+
+	if (h3_mp.picking_variant)
+	{
+		h3_mp.picking_variant = FALSE;
+		/* (on that map's row of its folder) */
+		h3_mp.map_cursor = 0;
+		for (index = 0; index < h3_mp.folder_row_count; index++)
+		{
+			if (h3_mp.folder_rows[index] == h3_mp.pick_index)
+				h3_mp.map_cursor = index;
+		}
+		h3_mp.pick_refocus = TRUE;
+		h3_mp.map_said[0] = 0;
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* the lobby's map variant still a file of its map (deleted in File Share:
@@ -16270,7 +16835,7 @@ static void h3_join_update(struct widget_instance *widget)
 	else if (ready < in)
 		snprintf(text, sizeof(text), "%s", h3_buttons(T("Choose your profile, then Cross.")));
 	else
-		snprintf(text, sizeof(text), "%s", h3_local.since || h3_local.started ? T("Starting the game...") :
+		snprintf(text, sizeof(text), "%s", h3_local.building || h3_local.since || h3_local.started ? T("Starting the game...") :
 			h3_join.split && h3_local.asked ? h3_buttons(T("Ready: Cross to start the game.")) :
 			h3_join.split ? h3_buttons(T("Ready: Cross for the map.")) : h3_buttons(T("Ready: Cross for the games.")));
 	text_show(named(screen, "next"), text);
@@ -16455,7 +17020,7 @@ static boolean h3_mp_local_start(void)
 	if (!h3_local.asked)
 		return FALSE;
 	/* (pressed again while it starts) */
-	if (h3_local.since || h3_local.started)
+	if (h3_local.building || h3_local.since || h3_local.started)
 		return TRUE;
 	if (!map || !map[0] || variant_index == NONE || !(variant_index & 0x80000000))
 	{
@@ -16472,6 +17037,15 @@ static boolean h3_mp_local_start(void)
 		platform_log("menus: h3 mp: the game type could not be read: split screen's map list");
 		return FALSE;
 	}
+	/* (a Halo 2 level not in the cache yet: making it holds this frame, a
+	minute and more on a Vita: the screen says the game is starting first,
+	h3_mp_local_update comes back) */
+	if (!h3_local.build_shown && custom_edition_maps_h2_level(map) && !cache_files_precache_map_loaded(map))
+	{
+		h3_local.building = 3;
+		return TRUE;
+	}
+	h3_local.build_shown = FALSE;
 	/* (a new local game, as split screen's map list makes it: its server,
 	taking no one from the network, and this machine's client of it) */
 	dispose_global_network_game_client();
@@ -16532,12 +17106,25 @@ static void h3_mp_local_lobby(void)
 	}
 }
 
+/* (the local game could not start, a reason said) the lobby it was asked
+from; its game let go (h3_mp_local_update) */
+static void h3_mp_local_failed(void)
+{
+	h3_local.started = FALSE;
+	h3_local.since = 0;
+	if (!pc_menu_functions_local_lobby_after_game())
+		h3_mp_local_lobby();
+}
+
 /* (each frame, the main loop) the local game h3_mp_local_start set up: the
 players SELECT PROFILE joined added to it (as split screen's lobby, "net
 splitscreen prejoin players", adds them), the settings' offline bots let in
 (the server adds them in its lobby: network_server_manager.c), and the game
-started at once (as the lobby's A with no countdown); not started in 15 s,
-split screen's own lobby, whose A starts it */
+started at once (as the lobby's A with no countdown); its players not in in
+15 s, split screen's own lobby, whose A starts it. Once its start is asked for
+it takes as long as the level takes to make and copy (the countdown waits for
+it, the Vita's memory card a minute and more): only a start nothing is doing
+goes back */
 static void h3_mp_local_update(boolean main_menu_loaded)
 {
 	struct network_game_client *client = global_network_game_client_get();
@@ -16551,6 +17138,23 @@ static void h3_mp_local_update(boolean main_menu_loaded)
 	{
 		h3_local.asked = FALSE;
 		h3_local.started = FALSE;
+		h3_local.building = 0;
+		h3_local.build_shown = FALSE;
+	}
+	/* (the screen has said the game is starting: the Halo 2 level made now) */
+	if (h3_local.building && --h3_local.building == 0)
+	{
+		h3_local.build_shown = TRUE;
+		if (!h3_mp_local_start())
+		{
+			h3_local.build_shown = FALSE;
+			if (h3_local.asked)
+			{
+				platform_log("menus: h3 mp: the local game could not be made: the lobby");
+				h3_mp_local_failed();
+			}
+		}
+		return;
 	}
 	/* (a local game over, back in the Halo 3 lobby: the game let go - the
 	next START GAME makes a new one, h3_mp_local_start - unless the lobby's
@@ -16566,14 +17170,37 @@ static void h3_mp_local_update(boolean main_menu_loaded)
 			platform_log("menus: h3 mp: the local game over: let go");
 		}
 	}
-	/* (asked to start, but the game not begun in 5 s - one player and no
-	bots, where a local game needs two: the desktop builds' - split screen's
-	own lobby, which says what it waits for) */
-	if (h3_local.started && now - h3_local.started_time > 5000)
+	if (h3_local.started)
 	{
-		h3_local.started = FALSE;
-		platform_log("menus: h3 mp: the local game did not start in 5 s: split screen's lobby");
-		h3_mp_local_lobby();
+		char const *level = main_get_multiplayer_map_name();
+
+		/* (its level could not be made or copied: said by
+		cache_files_precache_failed, and the countdown would wait for ever) */
+		if (cache_files_precache_map_failed(level))
+		{
+			platform_log("menus: h3 mp: the local game's level could not be loaded: the lobby");
+			h3_mp_local_failed();
+		}
+		/* (asked to start, but nothing starting 5 s on - one player and no
+		bots, where a Halo CE local game needs two: the desktop builds' - split
+		screen's own lobby, which says what it waits for; a Halo 2 level's goes
+		back to the lobby asked from, that lobby's Xbox rules not its) */
+		else if (!network_game_server_port_start_under_way(global_network_game_server_get()) &&
+			now - h3_local.started_time > 5000)
+		{
+			if (custom_edition_maps_h2_level(level))
+			{
+				platform_log("menus: h3 mp: the local game did not start: the lobby");
+				platform_show_message(T("START GAME"), T("The game couldn't start: it needs more players or teams."));
+				h3_mp_local_failed();
+			}
+			else
+			{
+				h3_local.started = FALSE;
+				platform_log("menus: h3 mp: the local game did not start in 5 s: split screen's lobby");
+				h3_mp_local_lobby();
+			}
+		}
 	}
 	if (!h3_local.since)
 		return;
@@ -17913,6 +18540,8 @@ boolean pc_menu_functions_local_lobby_after_game(void)
 	h3_local.asked = FALSE;
 	h3_local.since = 0;
 	h3_local.started = FALSE;
+	h3_local.building = 0;
+	h3_local.build_shown = FALSE;
 	h3_mp.network = _h3_network_offline;
 	if ((screen = ui_widget_load_by_name_or_tag(NULL, lobby_tag, NULL, 0, main_tag, NONE, NONE)) == NULL)
 	{
@@ -19576,12 +20205,17 @@ boolean pc_menu_event_function_invoke(
 		return TRUE;
 	case _function_h3_campaign_start:
 		/* (then the game's own "main menu switch to solo game", the next
-		handler, as the Xbox's difficulty list does after "set difficulty") */
-		main_set_map_name((char *)h3_level_path(h3_campaign.level));
+		handler, as the Xbox's difficulty list does after "set difficulty";
+		a Halo 2 mission's scenario as Halo 2's own menu starts it) */
+		main_set_map_name((char *)(h3_campaign_h2() ? h3_campaign_h2_path() : h3_level_path(h3_campaign.level)));
 		main_set_difficulty((word)h3_campaign.difficulty);
-		platform_log("menus: h3 campaign: start %s on %s", h3_level_path(h3_campaign.level),
+		platform_log("menus: h3 campaign: start %s on %s", h3_campaign_h2() ? h3_campaign_h2_path() : h3_level_path(h3_campaign.level),
 			h3_difficulty_names[h3_campaign.difficulty]);
 		return TRUE;
+	case _function_h3_campaign_game_switch:
+		return h3_campaign_game_switch();
+	case _function_h3_campaign_mission_step:
+		return h3_campaign_mission_step();
 	case _function_forge_lobby_init:
 		h3_forge_lobby_initialize();
 		/* (the first time this run, MAP focused, as before NETWORK came
@@ -19844,6 +20478,8 @@ boolean pc_menu_event_function_invoke(
 		h3_local.asked = TRUE;
 		h3_local.started = FALSE;
 		h3_local.since = 0;
+		h3_local.building = 0;
+		h3_local.build_shown = FALSE;
 		platform_log("menus: h3 mp: START GAME on OFFLINE: split screen's SELECT PROFILE, then %s on %s",
 			h3_mp_gametype_name(), h3_mp_map_name());
 		return TRUE;
@@ -20372,6 +21008,29 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: online EXIT: the game closes");
 		exit(EXIT_SUCCESS);
 		return TRUE;
+	/* (the game hub: HALO: COMBAT EVOLVED - the hub closes, back="true" -,
+	HALO 2 - Halo 2's own menu asked for -, THE COLLECTION - the shared
+	multiplayer lobby opens -; the game picked kept as the last) */
+	case _function_hub_halo1:
+		setting_set("HALO_HUB_LAST", "halo1");
+		h2_menu_hub_release();
+		platform_log("menus: hub: Halo CE: this engine's main menu");
+		return TRUE;
+	case _function_hub_halo2:
+		if (!h2_menu_available())
+		{
+			platform_log("menus: hub: Halo 2: its files are not there");
+			return TRUE;
+		}
+		setting_set("HALO_HUB_LAST", "halo2");
+		h2_menu_hub_request();
+		platform_log("menus: hub: Halo 2: its main menu");
+		return TRUE;
+	case _function_h3_mp_game_switch:
+		return h3_mp_game_switch();
+	case _function_hub_collection:
+		platform_log("menus: hub: THE COLLECTION: the shared multiplayer lobby");
+		return TRUE;
 	case _function_coop_campaign:
 	case _function_unwired:
 	default:
@@ -20552,6 +21211,13 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_online_version:
 		online_main_update(widget);
+		break;
+	case _input_hub:
+		if (widget->type == _ui_widget_type_column_list)
+			hub_update(widget);
+		break;
+	case _input_hub_version:
+		hub_version_update(widget);
 		break;
 	case _input_online_custom:
 		if (widget->type == _ui_widget_type_column_list)

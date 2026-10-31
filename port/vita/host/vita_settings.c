@@ -449,6 +449,10 @@ enum
 	(its add_bot and drop_bot: network_server_manager.c) */
 	ACTION_ADD_BOT,
 	ACTION_DROP_BOT,
+	/* (the Menus page) Project Ark's game hub asked for over the menus
+	(halo_hub_request: menu_functions.c hub_menus_update answers it at
+	this engine's main menu, h2_menu.c at Halo 2's) */
+	ACTION_HUB,
 };
 
 struct setting
@@ -654,6 +658,20 @@ static struct setting settings[] = {
 		"A multiplayer game's end: the original, or ElDewrito's report", 0, PAGE_MENUS },
 	{ "Scoreboard", "HALO_CLASSIC_SCOREBOARD", 0, 2, { "classic", "halo3" }, { "Original", "ElDewrito" },
 		"Scores in a game: the original, or ElDewrito's with player options", 0, PAGE_MENUS },
+	/* (Project Ark's game hub, menus/online/hub.xml, menu_functions.c hub:
+	the first screen, where the game is picked - Halo CE's own menu or
+	Halo 2's -, or the last game's menu straight away; the game picked is
+	kept here as Last game, the row the hub opens on. The page's last rows,
+	in every Menu style - the Classic styles draw nothing of the hub on
+	their menus, so Open the game hub is their way to switch games without
+	a restart: the game answers it over its main menu, or leaves Halo 2's
+	menu for it (halo_hub_request, as Host a game asks). Live) */
+	{ "Start in", "HALO_HUB_START", 0, 2, { "hub", "last" }, { "Game hub", "Last game" },
+		"Game hub: pick the game at start. Last game: its menu straight away", 0, PAGE_MENUS },
+	{ "Last game", "HALO_HUB_LAST", 0, 2, { "halo1", "halo2" }, { "Halo CE", "Halo 2" },
+		"The game the hub opens on, set as you pick one", 0, PAGE_MENUS },
+	{ "Open the game hub", NULL, 0, 0, { NULL }, { NULL }, "Switch between Halo CE and Halo 2 from the main menu", 0,
+		PAGE_MENUS, KIND_ACTION, ACTION_HUB },
 	/* (Forge and File Share for the original menus - the owner: everything
 	in the overlay -: the Forge page, under Menus (Interface; it was Game's
 	last row, under Updates, insider.21), shown with Menu style Halo CE; the
@@ -6375,6 +6393,14 @@ static void act(const struct setting *setting)
 		code_for_join = 0;
 		screen = SCREEN_GUIDE;
 		break;
+	/* (the game hub over the menus: the game answers it at its main menu
+	- the hub opened over whatever menu style is up -, leaves Halo 2's menu
+	for it, or says it is in play; the panel closes for it) */
+	case ACTION_HUB:
+		__atomic_store_n(&halo_hub_request, 1, __ATOMIC_RELEASE);
+		vita_host_log("settings: open the game hub: asked the game");
+		close_panel();
+		return;
 	/* (the Campaign screen at once: Y on its difficulty hosts co-op; with
 	Ad hoc, the room's group joined first, guide_input's way) */
 	case ACTION_CAMPAIGN:

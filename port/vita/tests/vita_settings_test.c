@@ -123,6 +123,8 @@ volatile unsigned long halo_settings_generation;
 /* (the game's side of Host a game and Join a game: system_link_shortcut.c) */
 volatile int halo_system_link_request;
 volatile int halo_system_link_answer;
+/* (Open the game hub: menu_functions.c hub) */
+volatile int halo_hub_request;
 volatile int halo_multiplayer_status[SYSTEM_LINK_STATUS_COUNT];
 volatile int halo_pc_menus_state;
 volatile int halo_text_input_state;
@@ -3451,6 +3453,11 @@ static void test_tab_layouts(void)
 		/* (shown with Menu style Halo CE: the original by default) */
 		{ PAGE_MENUS, "Carnage report", "HALO_CLASSIC_CARNAGE_REPORT", "classic|halo3", 0, "classic" },
 		{ PAGE_MENUS, "Scoreboard", "HALO_CLASSIC_SCOREBOARD", "classic|halo3", 0, "classic" },
+		/* (Project Ark's game hub, 1.2.0: the page's last rows in every
+		style; Open the game hub asks the game for it) */
+		{ PAGE_MENUS, "Start in", "HALO_HUB_START", "hub|last", 0, "hub" },
+		{ PAGE_MENUS, "Last game", "HALO_HUB_LAST", "halo1|halo2", 0, "halo1" },
+		{ PAGE_MENUS, "Open the game hub", NULL, NULL, 0, NULL, ACTION_HUB },
 		/* (Forge and File Share, shown with Menu style Halo CE: under Menus) */
 		{ TAB_GAME, "Forge and File Share", NULL, NULL, 0, NULL, ACTION_PAGE, PAGE_FORGE },
 		{ TAB_GAME, "Button icons", "HALO_BUTTON_ICONS", "xbox|playstation", 0,
@@ -3791,6 +3798,8 @@ static void test_variables_kept(void)
 		"HALO_CARNAGE_REPORT", "HALO_FLAMING_HELMET", "HALO_FIELD_OF_VIEW", "HALO_BRIGHTNESS", "HALO_CLOCK_GOVERNOR", "HALO_BATTERY_LOG",
 		"HALO_CHAT", "HALO_CHAT_FILTER", "HALO_BOTS_ONLINE", "HALO_SCOREBOARD", "HALO_MENU_BACKDROP", "HALO_MENU_MUSIC",
 		"HALO_CLASSIC_CARNAGE_REPORT", "HALO_CLASSIC_SCOREBOARD",
+		/* (1.2.0: Project Ark's game hub) */
+		"HALO_HUB_START", "HALO_HUB_LAST",
 	};
 	int index, all = 1, choices = 0;
 
@@ -4851,9 +4860,11 @@ static void test_carnage_report_row(void)
 	to_tab("Game");
 	check(open_page("Menus") && !strcmp(menu_line(2, line, sizeof(line)), "Menu style\x02< Halo 3 >") &&
 		!strcmp(menu_line(3, line, sizeof(line)), "Carnage report\x02< ElDewrito  ") &&
-		!strcmp(menu_line(4, line, sizeof(line)), "Scoreboard\x02< ElDewrito  ") && menu_rows() == 3 && menu_fits() &&
-		menu_height_fits() && !strstr(menu, "Armor color") && !strstr(menu, "Visor color"),
-		"Game > Menus: Menu style, then Carnage report and Scoreboard (Halo 3); the armor and visor colors on Appearance");
+		!strcmp(menu_line(4, line, sizeof(line)), "Scoreboard\x02< ElDewrito  ") && menu_rows() == 6 && menu_fits() &&
+		menu_height_fits() && !strstr(menu, "Armor color") && !strstr(menu, "Visor color") &&
+		strstr(menu, "\nStart in\x02  Game hub >\nLast game\x02  Halo CE >\nOpen the game hub\x02  >\n"),
+		"Game > Menus: Menu style, then Carnage report and Scoreboard (Halo 3), then the hub's three rows last; the armor and "
+		"visor colors on Appearance");
 	check(to_line("Carnage report") &&
 		strstr(menu, "\n\x05" "A multiplayer game's end: ElDewrito's report, or the original\n"), "Carnage report: its help");
 	press(VITA_BUTTON_LEFT);
@@ -4868,8 +4879,9 @@ static void test_carnage_report_row(void)
 	press(VITA_BUTTON_LEFT);
 	/* (Halo CE: its own two rows, the original by default; Halo 3's an option) */
 	check(strstr(menu, "\nCarnage report\x02  Original >") && strstr(menu, "\nScoreboard\x02  Original >") &&
-		menu_rows() == 3 && !strcmp(getenv("HALO_MENU_STYLE"), "classic") && menu_fits(),
-		"Menu style Halo CE: Carnage report and Scoreboard rows, the original (Classic, Halo CE) as shipped");
+		menu_rows() == 6 && !strcmp(getenv("HALO_MENU_STYLE"), "classic") && menu_fits() &&
+		strstr(menu, "\nStart in\x02  Game hub >\nLast game\x02  Halo CE >\nOpen the game hub\x02  >\n"),
+		"Menu style Halo CE: Carnage report and Scoreboard rows, the original (Classic, Halo CE) as shipped; the hub's rows too");
 	check(to_line("Carnage report") && strstr(menu, "\n\x05" "A multiplayer game's end: the original, or ElDewrito's report\n"),
 		"Halo CE's Carnage report: its help");
 	press(VITA_BUTTON_RIGHT);
@@ -4920,6 +4932,32 @@ static void test_scoreboard_row(void)
 	press(VITA_BUTTON_RIGHT);
 	check(!strcmp(getenv("HALO_SCOREBOARD"), "halo3") && strstr(file_text(SETTINGS_FILE), "HALO_SCOREBOARD=halo3\n"),
 		"Scoreboard back to Halo 3, saved");
+	/* (1.2.0: the game hub's rows last on the page; Start in and Last game
+	live, Open the game hub asking the game and closing the panel) */
+	check(to_line("Start in") && strstr(menu, "\n\x05" "Game hub: pick the game at start. Last game: its menu straight away\n"),
+		"Start in: Game hub as shipped, its help");
+	press(VITA_BUTTON_RIGHT);
+	check(getenv("HALO_HUB_START") && !strcmp(getenv("HALO_HUB_START"), "last") &&
+		strstr(file_text(SETTINGS_FILE), "HALO_HUB_START=last\n") && strstr(menu, "\nStart in\x02< Last game  ") && !restart_pending,
+		"Start in Last game: in the environment and settings.txt at once, no restart");
+	press(VITA_BUTTON_LEFT);
+	check(!strcmp(getenv("HALO_HUB_START"), "hub") && strstr(file_text(SETTINGS_FILE), "HALO_HUB_START=hub\n"),
+		"Start in back to Game hub, saved");
+	check(to_line("Last game") && strstr(menu, "\n\x05" "The game the hub opens on, set as you pick one\n"),
+		"Last game: Halo CE as shipped, its help");
+	press(VITA_BUTTON_RIGHT);
+	check(!strcmp(getenv("HALO_HUB_LAST"), "halo2") && strstr(file_text(SETTINGS_FILE), "HALO_HUB_LAST=halo2\n") &&
+		strstr(menu, "\nLast game\x02< Halo 2  "), "Last game Halo 2: in the environment and settings.txt at once");
+	press(VITA_BUTTON_LEFT);
+	check(to_line("Open the game hub") && strstr(menu, "\n\x05" "Switch between Halo CE and Halo 2 from the main menu\n"),
+		"Open the game hub: the Menus page's last row, its help");
+	halo_hub_request = 0;
+	press(VITA_BUTTON_CROSS);
+	check(halo_hub_request == 1 && !panel_open, "Open the game hub: the game asked for it (halo_hub_request), the panel closed");
+	halo_hub_request = 0;
+	open_panel();
+	to_tab("Game");
+	open_page("Menus");
 	press(VITA_BUTTON_CIRCLE);
 	press(VITA_BUTTON_CIRCLE);
 }
