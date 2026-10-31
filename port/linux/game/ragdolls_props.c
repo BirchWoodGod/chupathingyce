@@ -116,6 +116,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 
 #include "ragdolls_solver.h"
 #include "ragdolls_props.h"
+#include "h2_jolt_ragdoll.h"
 #ifdef HALO_JOLT
 #include "physics_jolt.h"
 #include "h2_jolt_hull.h"
@@ -1485,6 +1486,7 @@ void ragdolls_props_map_loaded(
 					}
 				}
 			}
+			h2_jolt_ragdoll_map_loaded(cache, shared);
 			h2_cache_close(shared);
 		}
 		platform_log("h2 physics: %d physics materials from shared.map's globals", (int)props_materials.count);
