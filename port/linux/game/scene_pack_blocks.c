@@ -37,6 +37,7 @@ anything but the source's tags and these tables.
 #include "tag_files/tag_groups.h"
 #include "bitmaps/bitmap_group.h"
 #include "models/model_definitions.h"
+#include "models/model_animation_definitions.h"
 #include "objects/object_definitions.h"
 #include "objects/object_types.h"
 #include "physics/collision_bsp_definitions.h"
@@ -1673,6 +1674,7 @@ struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton cons
 	struct h3_cache_read_control const *control, char *why, long why_size) = NULL;
 void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan) = NULL;
 boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton) = NULL;
+void (*scene_pack_h3_skeleton_free)(unsigned char *nodes) = NULL;
 
 /* (a read of Halo 3's files is a source map's read: paced, given way to and
 counted as a build's, scene_pack_io_hook) */
@@ -1879,9 +1881,9 @@ static void made_h3_model(
 	struct h3_spartan_skeleton const *skeleton)
 {
 	unsigned long root = made_tag(blocks, tag, 'mode', NONE, SCENE_PACK_H3_SPARTAN_PATH_PREFIX "mp_spartan_model", sizeof(struct model));
-	unsigned long region, permutation, geometry, parts, shaders;
+	unsigned long regions, region, permutations, permutation, geometries, geometry, parts, shaders;
 	real largest = 0.0f, scale;
-	short index;
+	short index, slot, geometry_next = 0, geometry_count = 0;
 	long v;
 
 	if (blocks->failed)
@@ -1895,6 +1897,29 @@ static void made_h3_model(
 		if (blocks->failed)
 			return;
 		memcpy(made_at(blocks, nodes), skeleton->nodes, (unsigned long)skeleton->node_count * sizeof(struct model_node));
+	}
+	/* (the preview's: its hand for the weapon, where its own idle holds it; a game
+	draws this model on the level's biped, whose markers are its own. The stock's
+	markers and node counts are not an own skeleton's) */
+	if (spartan->hand_node != NONE)
+	{
+		unsigned long marker, instance;
+
+		for (index = 0; index < 5; index++)
+			write_u16(made_at(blocks, root) + offsetof(struct model, node_counts) + index * 2, (unsigned short)skeleton->node_count);
+		marker = made_block(blocks, root + offsetof(struct model, markers), spartan->hand_node != NONE ? 1 : 0, sizeof(struct model_marker));
+		if (blocks->failed)
+			return;
+		if (spartan->hand_node != NONE)
+		{
+			instance = made_block(blocks, marker + offsetof(struct model_marker, instances), 1, sizeof(struct model_marker_instance));
+			if (blocks->failed)
+				return;
+			made_name(blocks, marker, "right hand");
+			made_at(blocks, instance)[2] = (unsigned char)spartan->hand_node;
+			memcpy(made_at(blocks, instance) + 4, spartan->hand_translation, 12);
+			memcpy(made_at(blocks, instance) + 16, spartan->hand_rotation, 16);
+		}
 	}
 	for (index = 0; index < spartan->part_count; index++)
 	{
@@ -1910,46 +1935,209 @@ static void made_h3_model(
 	write_real(made_at(blocks, root) + offsetof(struct model, base_map_scale), scale);
 	write_real(made_at(blocks, root) + offsetof(struct model, base_map_scale) + 4, scale);
 
-	region = made_block(blocks, root + offsetof(struct model, regions), 1, sizeof(struct model_region));
+	/* a region for each slot, a permutation for each of its choices, a geometry for
+	each of those (h3_spartan.h: one and one, but for an armoury) */
+	regions = made_block(blocks, root + offsetof(struct model, regions), spartan->slot_count, sizeof(struct model_region));
+	for (slot = 0; slot < spartan->slot_count; slot++)
+		geometry_count += spartan->slot_choices[slot];
 	if (blocks->failed)
 		return;
-	memcpy(made_at(blocks, region), source_region, sizeof(struct model_region));
-	permutation = made_block(blocks, region + offsetof(struct model_region, permutations), 1, sizeof(struct model_region_permutation));
-	if (blocks->failed)
-		return;
-	memcpy(made_at(blocks, permutation), source_permutation, sizeof(struct model_region_permutation));
-	for (index = 0; index < 5; index++)
-		write_u16(made_at(blocks, permutation) + offsetof(struct model_region_permutation, geometry_indices) + index * 2, 0);
+	for (slot = 0; slot < spartan->slot_count && !blocks->failed; slot++)
+	{
+		short choice;
 
-	geometry = made_block(blocks, root + offsetof(struct model, geometries), 1, MODEL_GEOMETRY_SIZE);
-	parts = blocks->failed ? 0 : made_block(blocks, geometry + MODEL_GEOMETRY_PARTS, spartan->part_count, MODEL_PART_SIZE);
+		region = regions + (unsigned long)slot * sizeof(struct model_region);
+		memcpy(made_at(blocks, region), source_region, sizeof(struct model_region));
+		permutations = made_block(blocks, region + offsetof(struct model_region, permutations), spartan->slot_choices[slot],
+			sizeof(struct model_region_permutation));
+		for (choice = 0; choice < spartan->slot_choices[slot] && !blocks->failed; choice++)
+		{
+			permutation = permutations + (unsigned long)choice * sizeof(struct model_region_permutation);
+			memcpy(made_at(blocks, permutation), source_permutation, sizeof(struct model_region_permutation));
+			for (index = 0; index < 5; index++)
+				write_u16(made_at(blocks, permutation) + offsetof(struct model_region_permutation, geometry_indices) + index * 2, (unsigned short)geometry_next);
+			geometry_next++;
+		}
+	}
+	geometries = blocks->failed ? 0 : made_block(blocks, root + offsetof(struct model, geometries), geometry_count, MODEL_GEOMETRY_SIZE);
 	shaders = blocks->failed ? 0 : made_block(blocks, root + offsetof(struct model, shaders), spartan->material_count, MODEL_SHADER_REFERENCE_SIZE);
 	if (blocks->failed)
 		return;
 	for (index = 0; index < spartan->material_count; index++)
 		made_reference(blocks, shaders + (unsigned long)index * MODEL_SHADER_REFERENCE_SIZE, 'soso', first_shader + index, 0);
-	for (index = 0; index < spartan->part_count && !blocks->failed; index++)
+	geometry_next = 0;
+	for (slot = 0; slot < spartan->slot_count; slot++)
 	{
-		struct h3_spartan_part const *in = &spartan->parts[index];
-		struct made_part *made = &blocks->parts[blocks->part_count];
-		unsigned long part = parts + (unsigned long)index * MODEL_PART_SIZE;
-		long triangles = 0;
+		short choice;
 
-		if (blocks->part_count >= SCENE_PACK_MAXIMUM_BLOCKS || !h3_part_make(in, scale, made, &triangles))
+		for (choice = 0; choice < spartan->slot_choices[slot]; choice++)
 		{
-			blocks->failed = TRUE;
-			return;
+			short count = 0, at = 0;
+
+			geometry = geometries + (unsigned long)(geometry_next++) * MODEL_GEOMETRY_SIZE;
+			for (index = 0; index < spartan->part_count; index++)
+				count += spartan->parts[index].slot == slot && spartan->parts[index].choice == choice;
+			/* (the Elite's chest's own: nothing, a shared region draws it) */
+			if (!count)
+				continue;
+			parts = made_block(blocks, geometry + MODEL_GEOMETRY_PARTS, count, MODEL_PART_SIZE);
+			if (blocks->failed)
+				return;
+			for (index = 0; index < spartan->part_count && !blocks->failed; index++)
+			{
+				struct h3_spartan_part const *in = &spartan->parts[index];
+				struct made_part *made = &blocks->parts[blocks->part_count];
+				unsigned long part = parts + (unsigned long)at * MODEL_PART_SIZE;
+				long triangles = 0;
+
+				if (in->slot != slot || in->choice != choice)
+					continue;
+				at++;
+				if (blocks->part_count >= SCENE_PACK_MAXIMUM_BLOCKS || !h3_part_make(in, scale, made, &triangles))
+				{
+					blocks->failed = TRUE;
+					return;
+				}
+				blocks->part_count++;
+				made->address = part;
+				write_u16(made_at(blocks, part) + MODEL_PART_SHADER_INDEX, (unsigned short)in->material);
+				made_at(blocks, part)[MODEL_PART_PREVIOUS] = 0xFF;
+				made_at(blocks, part)[MODEL_PART_NEXT] = 0xFF;
+				write_real(made_at(blocks, part) + MODEL_PART_CENTROID_PRIMARY_WEIGHT, 1.0f);
+				write_u16(made_at(blocks, part) + MODEL_PART_TRIANGLE_TYPE, TRIANGLE_BUFFER_STRIP);
+				write_u32(made_at(blocks, part) + MODEL_PART_TRIANGLE_COUNT, (unsigned long)triangles);
+				write_u16(made_at(blocks, part) + MODEL_PART_VERTEX_TYPE, VERTEX_TYPE_MODEL_COMPRESSED);
+				write_u32(made_at(blocks, part) + MODEL_PART_VERTEX_COUNT, (unsigned long)in->vertex_count);
+			}
 		}
-		blocks->part_count++;
-		made->address = part;
-		write_u16(made_at(blocks, part) + MODEL_PART_SHADER_INDEX, (unsigned short)in->material);
-		made_at(blocks, part)[MODEL_PART_PREVIOUS] = 0xFF;
-		made_at(blocks, part)[MODEL_PART_NEXT] = 0xFF;
-		write_real(made_at(blocks, part) + MODEL_PART_CENTROID_PRIMARY_WEIGHT, 1.0f);
-		write_u16(made_at(blocks, part) + MODEL_PART_TRIANGLE_TYPE, TRIANGLE_BUFFER_STRIP);
-		write_u32(made_at(blocks, part) + MODEL_PART_TRIANGLE_COUNT, (unsigned long)triangles);
-		write_u16(made_at(blocks, part) + MODEL_PART_VERTEX_TYPE, VERTEX_TYPE_MODEL_COMPRESSED);
-		write_u32(made_at(blocks, part) + MODEL_PART_VERTEX_COUNT, (unsigned long)in->vertex_count);
+	}
+}
+
+typedef char verify_h3_spartan_model_node[sizeof(struct model_node) == H3_SPARTAN_MODEL_NODE_SIZE ? 1 : -1];
+
+/* a tag's data at address: made, size bytes, returned */
+static unsigned char *made_data(
+	struct scene_pack_blocks *blocks,
+	unsigned long address,
+	unsigned long size)
+{
+	unsigned long data = made_alloc(blocks, size);
+
+	if (blocks->failed)
+		return NULL;
+	write_u32(made_at(blocks, address), size);
+	write_u32(made_at(blocks, address) + 12, data);
+	return made_at(blocks, data);
+}
+
+/* its own idle a graph, for the preview's biped alone (a game draws the model on
+the level's biped): one seat, one class, the idle; each of its frames' nodes whole,
+not compressed. A node the idle has no place for stands at the model's default */
+static void made_h3_graph(
+	struct scene_pack_blocks *blocks,
+	long tag,
+	struct h3_spartan const *spartan,
+	unsigned char const *nodes,
+	long node_count,
+	unsigned long checksum)
+{
+	unsigned long root = made_tag(blocks, tag, 'antr', NONE, SCENE_PACK_H3_SPARTAN_PATH_PREFIX "mp_spartan_idle", sizeof(struct animation_graph));
+	unsigned long block, seat, class, indices, types, animation;
+	long frames = spartan->idle_poses ? spartan->idle_frames : 1, frame_size = node_count * (8 + 12 + 4), f, n;
+	unsigned char *data;
+
+	if (blocks->failed)
+		return;
+	write_real(made_at(blocks, root) + offsetof(struct animation_graph, limp_body_node_collision_radius), 0.06f);
+	block = made_block(blocks, root + offsetof(struct animation_graph, nodes), node_count, 0x40);
+	for (n = 0; n < node_count && !blocks->failed; n++)
+	{
+		struct model_node const *node = (struct model_node const *)(nodes + (unsigned long)n * sizeof(struct model_node));
+		unsigned char *o = made_at(blocks, block + (unsigned long)n * 0x40);
+
+		memcpy(o, node->name, 31);
+		memcpy(o + 0x20, &node->next_sibling_node_index, 6);
+	}
+	seat = made_block(blocks, root + offsetof(struct animation_graph, unit_seats), 1, sizeof(struct animation_graph_unit_seat));
+	if (blocks->failed)
+		return;
+	made_name(blocks, seat, "stand");
+	class = made_block(blocks, seat + offsetof(struct animation_graph_unit_seat, weapon_classes), 1, sizeof(struct animation_graph_weapon_class));
+	if (blocks->failed)
+		return;
+	made_name(blocks, class, "rifle");
+	made_name(blocks, class + offsetof(struct animation_graph_weapon_class, hand_marker_name), "right hand");
+	indices = made_block(blocks, class + offsetof(struct animation_graph_weapon_class, animations), 1, 2);
+	if (blocks->failed)
+		return;
+	write_u16(made_at(blocks, indices), 0);
+	/* (the unit finds its class by its weapon's label among the types: none, and
+	the preview's rifle's) */
+	types = made_block(blocks, class + offsetof(struct animation_graph_weapon_class, weapon_types), 2, sizeof(struct animation_graph_weapon_type));
+	if (blocks->failed)
+		return;
+	made_name(blocks, types + sizeof(struct animation_graph_weapon_type), "ar");
+	animation = made_block(blocks, root + offsetof(struct animation_graph, animations), 1, sizeof(struct animation));
+	if (blocks->failed)
+		return;
+	{
+		struct animation made;
+
+		memset(&made, 0, sizeof(made));
+		snprintf(made.name, sizeof(made.name), "stand rifle idle");
+		made.type = _animation_base;
+		made.frame_count = (short)frames;
+		made.frame_size = (short)frame_size;
+		made.node_list_checksum = checksum;
+		made.node_count = (short)node_count;
+		made.weight = 1.0f;
+		made.private_key_frame_index = made.private_second_key_frame_index = NONE;
+		made.next_animation_index = NONE;
+		made.sound_index = made.private_sound_frame_index = NONE;
+		made.private_left_foot_frame_index = made.private_right_foot_frame_index = 0xFF;
+		made.runtime_normalized_weight = 1.0f;
+		for (n = 0; n < node_count; n++)
+		{
+			made.nodes_with_rotation_flags[n / 32] |= 1UL << (n % 32);
+			made.nodes_with_translation_flags[n / 32] |= 1UL << (n % 32);
+			made.nodes_with_scale_flags[n / 32] |= 1U << (n % 32);
+		}
+		memcpy(made_at(blocks, animation), &made, sizeof(made));
+	}
+	data = made_data(blocks, animation + offsetof(struct animation, data), (unsigned long)(frames * frame_size));
+	if (!data)
+		return;
+	for (f = 0; f < frames; f++)
+	{
+		for (n = 0; n < node_count; n++)
+		{
+			struct model_node const *node = (struct model_node const *)(nodes + (unsigned long)n * sizeof(struct model_node));
+			float rotation[4], translation[3], scale = 1.0f;
+			int c;
+
+			memcpy(rotation, &node->default_rotation, sizeof(rotation));
+			memcpy(translation, &node->default_translation, sizeof(translation));
+			if (spartan->idle_poses && spartan->idle_node_set[n])
+			{
+				struct h2_animation_pose const *pose = &spartan->idle_poses[f * node_count + n];
+
+				memcpy(rotation, pose->rotation, sizeof(rotation));
+				memcpy(translation, pose->translation, sizeof(translation));
+				scale = pose->scale;
+			}
+			for (c = 0; c < 4; c++)
+			{
+				float value = rotation[c] * 32767.0f;
+
+				write_u16(data + 2 * c, (unsigned short)(short)(value >= 0.0f ? value + 0.5f : value - 0.5f));
+			}
+			data += 8;
+			for (c = 0; c < 3; c++)
+				write_real(data + 4 * c, translation[c]);
+			data += 12;
+			write_real(data, scale);
+			data += 4;
+		}
 	}
 }
 
@@ -1970,6 +2158,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	struct scene_pack_blocks *blocks = NULL;
 	long node_count, first_bitmap, first_shader, tag_count, i;
 	unsigned long data_size = 0, cube_tag;
+	boolean own_nodes = FALSE;
 
 	if (biped_tag == NONE || model_tag == NONE)
 	{
@@ -2016,7 +2205,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	}
 	/* (a look of a loaded biped's bones: its skeleton in place of the map's) */
 	if (scene_pack_h3_skeleton_of_look && scene_pack_h3_skeleton_of_look(look, skeleton))
-		;
+		own_nodes = look && strstr(look, "own=") != NULL;
 	{
 		struct h3_cache_read_control control;
 
@@ -2026,10 +2215,12 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	}
 	if (!spartan)
 	{
+		if (own_nodes)
+			scene_pack_h3_skeleton_free(skeleton->nodes);
 		free(skeleton);
 		return NULL;
 	}
-	first_shader = 2;
+	first_shader = 3;
 	first_bitmap = first_shader + spartan->material_count;
 	/* (the reflection: the stock visor's cube, the only one every map has) */
 	{
@@ -2067,9 +2258,11 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 			memcpy(made_at(blocks, root), biped, sizeof(struct biped_definition));
 			write_u32(made_at(blocks, 0 + blocks->instances) + 8, 'obje');
 			made_reference(blocks, root + offsetof(struct object_definition, object.model), 'mode', 1, 0);
+			made_reference(blocks, root + offsetof(struct object_definition, object.animation_graph), 'antr', 2, 0);
 		}
 	}
 	made_h3_model(blocks, 1, spartan, model, region, permutation, first_shader, skeleton);
+	made_h3_graph(blocks, 2, spartan, skeleton->nodes ? skeleton->nodes : nodes, skeleton->node_count, read_u32(model + offsetof(struct model, node_list_checksum)));
 	for (i = 0; i < spartan->bitmap_count; i++)
 		data_size += (spartan->bitmaps[i].size + 127) & ~127UL;
 	blocks->data = malloc(data_size + 1);
@@ -2090,6 +2283,8 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 		made_h3_shader(blocks, first_shader + i, material, first_bitmap, cube_tag);
 	}
 	scene_pack_h3_spartan_free(spartan);
+	if (own_nodes)
+		scene_pack_h3_skeleton_free(skeleton->nodes);
 	free(skeleton);
 	if (blocks->failed)
 	{

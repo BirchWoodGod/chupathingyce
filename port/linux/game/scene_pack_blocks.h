@@ -35,7 +35,7 @@ enum
 	/* the generator's version (in the hash of a recipe with "blocks": a
 	generator changed is a pack made again) */
 	SCENE_PACK_BLOCKS_VERSION = 1,
-	SCENE_PACK_MAXIMUM_BLOCKS = 32,
+	SCENE_PACK_MAXIMUM_BLOCKS = 256,
 };
 
 /* where the made tags are (as source addresses: past any map's tag cache) */
@@ -149,6 +149,7 @@ extern struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skelet
 extern void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan);
 /* (player_looks.c) the skeleton a look names, a loaded biped's: FALSE, the map's */
 extern boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton);
+extern void (*scene_pack_h3_skeleton_free)(unsigned char *nodes);
 
 /* Halo 3's multiplayer Spartan (a recipe's h3spartan line, h3_spartan.c):
 the source's biped made again with a model of Halo 3's geometry on the

@@ -155,6 +155,12 @@ not the stand-ins (FALSE if it is not loaded) */
 boolean scene_packs_textures_ready(
 	char const *name);
 
+/* (the same, of those of its bitmaps alone: a pack with more than is shown) */
+boolean scene_packs_textures_ready_of(
+	char const *name,
+	long const *bitmaps,
+	short bitmap_count);
+
 /* (the same, its reads begun as scene_packs_textures_ready begins them) how
 much of a loaded pack's bitmaps' pixels are in, 0 to 100 (-1 if it is not
 loaded) */

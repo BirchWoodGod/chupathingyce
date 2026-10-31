@@ -62,6 +62,7 @@ loader first.
 #include "models/model_animation_definitions.h"
 
 #include "scene_pack.h"
+#include "h3_spartan.h"
 #include "scene_pack_ce.h"
 #include "scene_pack_blocks.h"
 #include "tag_schema.h"
@@ -371,7 +372,7 @@ struct build_state
 	/* (a Custom Edition map's: scene_pack_ce.c) */
 	struct scene_pack_ce *custom_edition;
 	/* (a made bitmap's pixels offset fields, in the blob) */
-	unsigned long made_pixels[48];
+	unsigned long made_pixels[H3_SPARTAN_MAXIMUM_BITMAPS];
 	long made_pixels_count;
 	/* (a recipe with "blocks": Forge's building blocks, made from the
 	source's tags as more of them, its tags counting on from source_count:

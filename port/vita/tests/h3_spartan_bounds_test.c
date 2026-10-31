@@ -20,6 +20,16 @@ typedef unsigned char boolean;
 #define NONE -1
 
 #include "h3_cache.h"
+#include "h2_animation.h"
+
+boolean h2_animation_blocks_decode(struct h2_animation_pose *poses, unsigned char *sets, short node_count, short frame_count, unsigned char const *data,
+	unsigned long static_size, unsigned long animated_size, unsigned long static_flags_size, unsigned long animated_flags_size)
+{
+	(void)poses, (void)sets, (void)node_count, (void)frame_count, (void)data, (void)static_size, (void)animated_size, (void)static_flags_size,
+		(void)animated_flags_size;
+	return 0;
+}
+
 
 static struct
 {
@@ -32,6 +42,7 @@ static struct
 	long resource_gets;
 } fake;
 
+unsigned long long vita_host_time_us(void) { return 0; }
 void platform_log(char const *format, ...)
 {
 	(void)format;
@@ -152,7 +163,7 @@ static void test_resources_held(void)
 	fake_reset();
 	/* (no page to read from: each plan fails after its resource is kept) */
 	fake.page[0] = NONE;
-	for (call = 0; call < 80; call++)
+	for (call = 0; call < H3_SPARTAN_MAXIMUM_BITMAPS + 8; call++)
 	{
 		struct image_wanted image;
 
