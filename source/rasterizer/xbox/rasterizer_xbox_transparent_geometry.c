@@ -3516,7 +3516,11 @@ void rasterizer_transparent_geometry_group_draw(
 								halo_custom_fragment_program(h2_glass_fragment_source, &glass_uniforms[0][0], 4);
 								rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
 								halo_custom_fragment_program(NULL, NULL, 0);
-								break;
+								/* (not break: below the switch the group is drawn again with the
+								file's pixel shader, the last group's - every Halo 2 window got
+								that second pass, and flashed white when the group before it was
+								a bright one: Midship's, Zanzibar's) */
+								continue;
 							}
 #endif
 							if (reflection_type ==

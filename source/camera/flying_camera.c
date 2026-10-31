@@ -95,6 +95,18 @@ void flying_camera_update(
 	}
 
 	result->timer = 0.3f;
+#ifdef HALO_LINUX
+	/* (harness: HALO_TEST_CAMERA_INSTANT=1, @camera taken at once, not sprung
+	to over 0.3 s: a camera slid a little each tick for finding flicker) */
+	{
+		static int instant = -1;
+
+		if (instant < 0)
+			instant = getenv("HALO_TEST_CAMERA_INSTANT") != NULL;
+		if (instant)
+			result->timer = 0.f;
+	}
+#endif
 	vector3d_from_euler_angles2d(&result->forward, &camera->facing);
 	observer_up_from_forward(&result->forward, &result->up);
 	rotate_vector_about_axis(

@@ -2566,10 +2566,43 @@ static GLuint mip_composite_get(const struct xgpu_texture_description *descripti
 	return composite->texture;
 }
 
+/* (debug, HALO_DEBUG_DRAW_ID=1) each draw's 2D textures a flat colour by its
+indices and first texture: no texture detail to mistake for flicker, so two
+surfaces fighting in the depth buffer, or a pass coming and going, show as
+pixels changing colour with the camera still or barely moving */
+static unsigned long debug_draw_key;
+static int debug_draw_id = -1;
+
+static GLuint debug_draw_texture(unsigned long key)
+{
+	static GLuint textures[64];
+	unsigned long hash = key * 2654435761UL;
+	unsigned long slot = (hash >> 20) % 64;
+
+	if (!textures[slot])
+	{
+		unsigned char pixel[4];
+
+		pixel[0] = (unsigned char)(64 + (slot & 3) * 60);
+		pixel[1] = (unsigned char)(64 + ((slot >> 2) & 3) * 60);
+		pixel[2] = (unsigned char)(64 + ((slot >> 4) & 3) * 60);
+		pixel[3] = 255;
+		glGenTextures(1, &textures[slot]);
+		gl_state.active_texture = GL_TEXTURE0 + 7;
+		glActiveTexture(GL_TEXTURE0 + 7);
+		glBindTexture(GL_TEXTURE_2D, textures[slot]);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+		glBindTexture(GL_TEXTURE_2D, 0);
+	}
+	return textures[slot];
+}
+
 static void bind_textures(struct nv2a_pixel_shader_key *key, float texture_scale[4][4])
 {
 	int stage;
 
+	if (debug_draw_id < 0)
+		debug_draw_id = getenv("HALO_DEBUG_DRAW_ID") ? atoi(getenv("HALO_DEBUG_DRAW_ID")) : 0;
 	for (stage = 0; stage < D3DTSS_MAXSTAGES; stage++)
 	{
 		D3DBaseTexture *texture = device.textures[stage];
@@ -2616,6 +2649,14 @@ static void bind_textures(struct nv2a_pixel_shader_key *key, float texture_scale
 					texture_scale[stage][0] = 1.0f / (float)description.width;
 					texture_scale[stage][1] = 1.0f / (float)description.height;
 				}
+			}
+			if (debug_draw_id > 0 && gl_target == GL_TEXTURE_2D)
+			{
+				/* (2: by the texture alone, for a moving camera: a queued draw's
+				indices move from frame to frame) */
+				gl_texture = debug_draw_texture((debug_draw_id > 1 ? 0 : debug_draw_key) ^
+					(device.textures[0] ? (unsigned long)device.textures[0]->Data : 0));
+				description.levels = 1;
 			}
 			state_texture(stage, gl_target, gl_texture);
 			state_sampler(stage, device.samplers[stage]);
@@ -4051,6 +4092,7 @@ void WINAPI D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE primitive_type, UINT 
 	GLuint index_buffer = 0;
 	BOOL mirrored;
 
+	debug_draw_key = (unsigned long)index_data;
 	if (!vertex_count || !index_data || !prepare_draw(FALSE))
 		return;
 	/* quads are drawn as triangles, from indices made for the draw */
@@ -4889,6 +4931,10 @@ static void halo_bloom_pass_install(void)
 
 /* (main.c, HALO_TEST_COMMANDS @shot) the next frame's screenshot name */
 extern char halo_screenshot_name[64];
+/* (main.c, @shots prefix count: that many frames in a row, prefix000.bmp and
+on - every frame presented, those between ticks too, for finding flicker) */
+extern char halo_screenshot_burst_prefix[48];
+extern volatile long halo_screenshot_burst_left, halo_screenshot_burst_index;
 
 /* ---------- the screenshot key (F10, desktop): the frame as a PNG */
 
@@ -5195,6 +5241,12 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		if (trace_frame())
 			platform_log("present back buffer %08lx texture %u", (unsigned long)device.back_buffer.Data,
 				back_buffer->target.texture);
+		if (halo_screenshot_burst_left > 0 && !halo_screenshot_name[0])
+		{
+			snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "%s%03ld", halo_screenshot_burst_prefix, halo_screenshot_burst_index);
+			halo_screenshot_burst_index++;
+			halo_screenshot_burst_left--;
+		}
 		if (vita_preview_enabled())
 		{
 			/* (the Vita's display, shown and saved) */
