@@ -2885,21 +2885,6 @@ H2_ALIGN static void screen_effect_evaluate(short function_index, long thread_in
 	hs_return(thread_index, 0);
 }
 
-/* weapon_hold_trigger (weapon trigger down) */
-H2_ALIGN static void weapon_hold_trigger_evaluate(short function_index, long thread_index, boolean initialize)
-{
-	void weapon_script_hold_trigger(long weapon_index, short trigger_index, boolean down);
-	long *a = arguments_get(function_index, thread_index, initialize);
-
-	if (!a)
-		return;
-	if (a[0] != NONE)
-		weapon_script_hold_trigger(a[0], (short)a[1], argument_boolean(a, 2));
-	if (getenv("HALO_H2_CINEMATIC_LOG"))
-		platform_log("h2 cine: tick %ld weapon_hold_trigger %08lx %d", (long)game_time_get(), (unsigned long)a[0], (int)argument_boolean(a, 2));
-	hs_return(thread_index, 0);
-}
-
 /* object_cinematic_lod (object on): the object at its highest detail for the
 level's cutscenes (hs_doc; this engine's own flag for it) */
 H2_ALIGN static void object_cinematic_lod_evaluate(short function_index, long thread_index, boolean initialize)
@@ -3317,7 +3302,6 @@ static struct native_function const native_functions[] =
 	{ "cinematic_screen_effect_set_crossfade", _hs_type_void, screen_effect_evaluate, 1, { _hs_type_real } },
 	{ "cinematic_screen_effect_set_crossfade2", _hs_type_void, screen_effect_evaluate, 2, { _hs_type_real, _hs_type_real } },
 	{ "object_cinematic_lod", _hs_type_void, object_cinematic_lod_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
-	{ "weapon_hold_trigger", _hs_type_void, weapon_hold_trigger_evaluate, 3, { _hs_type_weapon, _hs_type_long_integer, _hs_type_boolean } },
 	{ "rasterizer_bloom_override", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_reset", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_threshold", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },
