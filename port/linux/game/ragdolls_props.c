@@ -3399,6 +3399,8 @@ static struct
 	boolean built;
 	int level_body;
 	long level_triangles, level_scenery;
+	/* (the scenery objects in the level's mesh, by absolute index) */
+	unsigned char in_mesh[MAXIMUM_OBJECTS_PER_MAP / 8 + 1];
 	short level_structure;
 	unsigned long map_generation;
 	struct
@@ -3682,6 +3684,7 @@ static long props_jolt_level_mesh(
 	long scenery = 0;
 
 	memset(&mesh, 0, sizeof(mesh));
+	memset(props_jolt.in_mesh, 0, sizeof(props_jolt.in_mesh));
 	if (structure && structure->collision_bsp.count > 0)
 		props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL);
 	object_iterator_new(&iterator, _object_mask_scenery, 0);
@@ -3708,6 +3711,12 @@ static long props_jolt_level_mesh(
 			}
 		}
 		scenery++;
+		{
+			long absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.index);
+
+			if (absolute_index >= 0 && absolute_index < MAXIMUM_OBJECTS_PER_MAP)
+				props_jolt.in_mesh[absolute_index / 8] |= (unsigned char)(1 << (absolute_index & 7));
+		}
 	}
 	props_jolt.level_triangles = mesh.triangle_count;
 	props_jolt.level_scenery = scenery;
@@ -4156,22 +4165,29 @@ void ragdolls_props_jolt_step(
 }
 
 /* (physics.c, a rigid hull's sweep) whether an object it met is in Jolt's
-world already: a fixed scenery object, in the level's mesh */
+world already: a fixed scenery object in the level's mesh */
 boolean ragdolls_props_hull_ignores(
 	long object_index)
 {
-	struct object_datum *object = object_index != NONE ? object_try_and_get(object_index) : NULL;
+#ifdef HALO_JOLT
+	long absolute_index = object_index != NONE ? DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) : NONE;
 
-	return object && object->object.type == _object_type_scenery && props_kind_of_definition(object->definition_index) == NONE;
+	return absolute_index >= 0 && absolute_index < MAXIMUM_OBJECTS_PER_MAP && (props_jolt.in_mesh[absolute_index / 8] & (1 << (absolute_index & 7))) != 0;
+#else
+	return FALSE;
+#endif
 }
 
 #ifdef HALO_JOLT
 boolean ragdolls_props_hull_world(
 	void)
 {
-	unsigned long long started = vita_host_time_us();
+	unsigned long long started;
 	boolean made = !props_jolt.built || props_jolt.map_generation != halo_map_generation;
 
+	if (!made && props_jolt.level_structure == global_structure_bsp_index)
+		return physics_jolt_exists();
+	started = vita_host_time_us();
 	props_jolt_world_build();
 	if (!props_jolt.built || !physics_jolt_exists())
 		return FALSE;

@@ -113,6 +113,8 @@ static boolean h2jh_enabled(void)
 
 			for (i = 0; i < PHYSICS_JOLT_HULLS; i++)
 				h2jh.hulls[i].object = NONE;
+			physics_jolt_hull_material(getenv("HALO_H2_HULL_FRICTION") ? (float)atof(getenv("HALO_H2_HULL_FRICTION")) : 0.6f,
+				getenv("HALO_H2_HULL_RESTITUTION") ? (float)atof(getenv("HALO_H2_HULL_RESTITUTION")) : 0.0f);
 			platform_log("h2 vehicles: rigid hulls on Jolt");
 		}
 	}
