@@ -364,7 +364,12 @@ void rasterizer_first_person_projection(boolean first_person);
 #endif
 static struct lens_flare_occlusion_test_results local_lens_flare_occlusion_test_results[MAXIMUM_LIGHTS_PER_MAP] = {0};
 static byte local_lens_flare_occlusion_test_results2[MAXIMUM_LENS_FLARE_MARKERS_PER_STRUCTURE+MAXIMUM_QUEUED_LENS_FLARES][MAXIMUM_WINDOWS];
+/* (port) each flare's size: a Halo 2 cinematic's shrunk ship's its scale
+(lights_render, set around its submit), every other flare 1 */
+real rasterizer_lens_flare_radius_scale = 1.0f;
+static real local_lens_flare_radius_scales[MAXIMUM_LENS_FLARES_PER_FRAME];
 static struct rasterizer_lens_flare_submit_parameters local_lens_flare_parameters[MAXIMUM_LENS_FLARES_PER_FRAME] = {0};
+#define LENS_FLARE_RADIUS_SCALE(parameters) local_lens_flare_radius_scales[(parameters) - local_lens_flare_parameters]
 static long local_lens_flare_count = 0;
 extern struct rasterizer_window_begin_parameters global_window_parameters;
 extern short global_screenshot_count;
@@ -626,6 +631,7 @@ void rasterizer_lens_flare_submit(
 					lens_flare_parameters_get((short)local_lens_flare_count++);
 
 				memcpy(lens_flare_parameters, parameters, sizeof(*lens_flare_parameters));
+				LENS_FLARE_RADIUS_SCALE(lens_flare_parameters) = rasterizer_lens_flare_radius_scale;
 #ifdef HALO_LINUX
 				if (local_lens_flare_count > rasterizer_pools_peaks.lens_flares)
 					rasterizer_pools_peaks.lens_flares = local_lens_flare_count;
@@ -1034,7 +1040,7 @@ void rasterizer_lens_flares_submit_occlusion_tests(
 			if ((lens_flare_parameters->compressed_window_index & _lens_flare_window_index_mask) ==
 				global_window_parameters.window_index)
 			{
-				real occlusion_radius = definition->occlusion_radius;
+				real occlusion_radius = definition->occlusion_radius * LENS_FLARE_RADIUS_SCALE(lens_flare_parameters);
 				real_point3d occlusion_point;
 
 #ifdef HALO_LINUX
@@ -1051,7 +1057,7 @@ void rasterizer_lens_flares_submit_occlusion_tests(
 					point_from_line3d(
 						&lens_flare_parameters->position,
 						&global_window_parameters.camera.forward,
-						-definition->occlusion_radius,
+						-occlusion_radius,
 						&occlusion_point);
 					break;
 
@@ -1059,7 +1065,7 @@ void rasterizer_lens_flares_submit_occlusion_tests(
 					point_from_line3d(
 						&lens_flare_parameters->position,
 						&direction,
-						definition->occlusion_radius * 1.41421356f,
+						occlusion_radius * 1.41421356f,
 						&occlusion_point);
 					break;
 
@@ -1182,7 +1188,7 @@ void rasterizer_lens_flares_draw(
 					if (definition->far_fade_distance > 0.0f)
 					{
 						light_brightness = PIN(
-							(depth-definition->far_fade_distance)/
+							(depth/LENS_FLARE_RADIUS_SCALE(lens_flare_parameters)-definition->far_fade_distance)/
 								(definition->near_fade_distance-definition->far_fade_distance),
 							0.0f,
 							1.0f);
@@ -1357,6 +1363,10 @@ void rasterizer_lens_flares_draw(
 								if (TEST_FLAG(reflection->flags, _lens_flare_reflection_radius_not_scaled_by_distance_bit))
 								{
 									radius *= depth;
+								}
+								else
+								{
+									radius *= LENS_FLARE_RADIUS_SCALE(lens_flare_parameters);
 								}
 
 								{

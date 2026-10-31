@@ -168,7 +168,11 @@ void h2_cinematics_reset(void);
 void h2_scripts_game_state_reverted(void);
 long h2_cinematics_camera_animation(long graph_handle, char const *name, long unit_index, short flag_index);
 void h2_cinematics_camera_stop(void);
-void h2_cinematics_field_of_view(real degrees);
+void h2_cinematics_field_of_view(real degrees, short ticks);
+void h2_cinematics_depth_of_field_set(real separation, real near_lower, real near_upper, real near_time, real far_lower, real far_upper,
+	real far_time);
+void h2_cinematics_depth_of_field_clear(void);
+void h2_cinematics_crossfade_start(real seconds, real exponent);
 long h2_cinematics_camera_time(void);
 /* (anchor_flag: a relative animation whose anchor object is not there -
 the camera animation's anchor flag stands in) */

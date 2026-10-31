@@ -4919,11 +4919,237 @@ static void weather_plate_pass(struct halo_weather_plate_parameters const *param
 	xgpu_gl_state_invalidate();
 }
 
+/* (Halo 2's cinematic screen effects, h2_bloom.c, PC. Depth of field: what
+stands nearer than the separation blurred by the near amount, the rest by the
+far, as cinematic_screen_effect_set_depth_of_field gives them. A disc of
+twelve taps over the frame; Halo 2's own filter (rasterizer_dx11_porn_dof.cpp)
+is not read, this is its rule only. Crossfade: the last frame before the
+call kept, laid over the new scene fading out) */
+extern void (*halo_depth_of_field_pass)(float separation, float near_amount, float far_amount, float z_near, float z_far);
+extern void (*halo_crossfade_pass)(float opacity);
+
+static struct
+{
+	GLuint dof_program, fade_program, frame_copy, depth_copy, kept_frame, sampler;
+	GLint parameters, range, texel, opacity;
+	GLsizei width, height;
+	BOOL failed;
+} cinematic_pass_state;
+
+static BOOL cinematic_pass_ready(GLsizei width, GLsizei height)
+{
+	static const char *vertex =
+		"void main()\n"
+		"{\n"
+		"	vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+		"	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);\n"
+		"}\n";
+	static const char *dof =
+		"uniform sampler2D frame, scene_depth;\n"
+		"uniform vec4 parameters;\n"
+		"uniform vec2 range, texel;\n"
+		"out vec4 color;\n"
+		"const vec2 disc[12] = vec2[](vec2(1,0),vec2(.5,.87),vec2(-.5,.87),vec2(-1,0),vec2(-.5,-.87),vec2(.5,-.87),\n"
+		"	vec2(.5,0),vec2(.25,.43),vec2(-.25,.43),vec2(-.5,0),vec2(-.25,-.43),vec2(.25,-.43));\n"
+		"void main()\n"
+		"{\n"
+		"	ivec2 q = ivec2(gl_FragCoord.xy);\n"
+		"	float d = texelFetch(scene_depth, q, 0).r;\n"
+		"	float z = range.x * range.y / (range.y - d * (range.y - range.x));\n"
+		"	float r = (z < parameters.x ? parameters.y : parameters.z) * parameters.w;\n"
+		"	vec3 c = texelFetch(frame, q, 0).rgb;\n"
+		"	if (r > 0.25)\n"
+		"	{\n"
+		"		vec2 uv = gl_FragCoord.xy * texel;\n"
+		"		for (int i = 0; i < 12; i++)\n"
+		"			c += texture(frame, uv + disc[i] * r * texel).rgb;\n"
+		"		c /= 13.0;\n"
+		"	}\n"
+		"	color = vec4(c, 1.0);\n"
+		"}\n";
+	static const char *fade =
+		"uniform sampler2D frame;\n"
+		"uniform float opacity;\n"
+		"out vec4 color;\n"
+		"void main()\n"
+		"{\n"
+		"	color = vec4(texelFetch(frame, ivec2(gl_FragCoord.xy), 0).rgb, opacity);\n"
+		"}\n";
+
+	if (cinematic_pass_state.failed)
+		return FALSE;
+	if (!cinematic_pass_state.dof_program)
+	{
+		cinematic_pass_state.dof_program = bloom_program_make(vertex, dof, "depth of field");
+		cinematic_pass_state.fade_program = bloom_program_make(vertex, fade, "crossfade");
+		if (!cinematic_pass_state.dof_program || !cinematic_pass_state.fade_program)
+		{
+			cinematic_pass_state.failed = TRUE;
+			return FALSE;
+		}
+		cinematic_pass_state.parameters = glGetUniformLocation(cinematic_pass_state.dof_program, "parameters");
+		cinematic_pass_state.range = glGetUniformLocation(cinematic_pass_state.dof_program, "range");
+		cinematic_pass_state.texel = glGetUniformLocation(cinematic_pass_state.dof_program, "texel");
+		cinematic_pass_state.opacity = glGetUniformLocation(cinematic_pass_state.fade_program, "opacity");
+		glUseProgram(cinematic_pass_state.dof_program);
+		glUniform1i(glGetUniformLocation(cinematic_pass_state.dof_program, "frame"), 0);
+		glUniform1i(glGetUniformLocation(cinematic_pass_state.dof_program, "scene_depth"), 1);
+		glUseProgram(cinematic_pass_state.fade_program);
+		glUniform1i(glGetUniformLocation(cinematic_pass_state.fade_program, "frame"), 0);
+		glGenTextures(1, &cinematic_pass_state.frame_copy);
+		glGenTextures(1, &cinematic_pass_state.depth_copy);
+		glGenTextures(1, &cinematic_pass_state.kept_frame);
+		glGenSamplers(1, &cinematic_pass_state.sampler);
+		glSamplerParameteri(cinematic_pass_state.sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glSamplerParameteri(cinematic_pass_state.sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glSamplerParameteri(cinematic_pass_state.sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glSamplerParameteri(cinematic_pass_state.sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
+	if (cinematic_pass_state.width != width || cinematic_pass_state.height != height)
+	{
+		GLuint colors[2];
+		int i;
+
+		colors[0] = cinematic_pass_state.frame_copy, colors[1] = cinematic_pass_state.kept_frame;
+		for (i = 0; i < 2; i++)
+		{
+			glBindTexture(GL_TEXTURE_2D, colors[i]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		}
+		glBindTexture(GL_TEXTURE_2D, cinematic_pass_state.depth_copy);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, width, height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+		cinematic_pass_state.width = width;
+		cinematic_pass_state.height = height;
+	}
+	return TRUE;
+}
+
+static void depth_of_field_pass(float separation, float near_amount, float far_amount, float z_near, float z_far)
+{
+	struct render_target_entry *back_buffer, *depth;
+	GLsizei width, height;
+
+	if (!device.gl_ready || !device.render_target || !device.depth_stencil || device.render_target->Data != device.back_buffer.Data)
+		return;
+	back_buffer = render_target_get(&device.back_buffer);
+	depth = render_target_get(device.depth_stencil);
+	if (!back_buffer || !depth)
+		return;
+	width = (GLsizei)back_buffer->target.gl_width;
+	height = (GLsizei)back_buffer->target.gl_height;
+	if (width <= 0 || height <= 0 || width != (GLsizei)depth->target.gl_width || height != (GLsizei)depth->target.gl_height ||
+		!cinematic_pass_ready(width, height))
+	{
+		return;
+	}
+	glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, depth->target.texture));
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_get(cinematic_pass_state.frame_copy, cinematic_pass_state.depth_copy));
+	glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, 0));
+	glViewport(0, 0, width, height);
+	glBindVertexArray(bloom_pass_state.vertex_array);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_CULL_FACE);
+	glDisable(GL_BLEND);
+	glDepthMask(GL_FALSE);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+	glUseProgram(cinematic_pass_state.dof_program);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, cinematic_pass_state.frame_copy);
+	glBindSampler(0, cinematic_pass_state.sampler);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, cinematic_pass_state.depth_copy);
+	glBindSampler(1, 0);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+	/* (a blur amount of 1: two pixels of the 480 line frame) */
+	{
+		float parameters[4];
+
+		parameters[0] = separation, parameters[1] = near_amount, parameters[2] = far_amount;
+		parameters[3] = 2.0f * (float)height / 480.0f;
+		glUniform4fv(cinematic_pass_state.parameters, 1, parameters);
+	}
+	glUniform2f(cinematic_pass_state.range, z_near, z_far);
+	glUniform2f(cinematic_pass_state.texel, 1.0f / (float)width, 1.0f / (float)height);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glActiveTexture(GL_TEXTURE1);
+	glBindSampler(1, 0);
+	glActiveTexture(GL_TEXTURE0);
+	glBindSampler(0, 0);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glDepthMask(GL_TRUE);
+	glBindVertexArray(device.vertex_array);
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, depth->target.texture));
+	xgpu_gl_state_invalidate();
+}
+
+/* (opacity 0: the frame kept for a crossfade to come; else the kept frame laid
+over this one) */
+static void crossfade_pass(float opacity)
+{
+	struct render_target_entry *back_buffer, *depth;
+	GLsizei width, height;
+
+	if (!device.gl_ready || !device.render_target || !device.depth_stencil || device.render_target->Data != device.back_buffer.Data)
+		return;
+	back_buffer = render_target_get(&device.back_buffer);
+	depth = render_target_get(device.depth_stencil);
+	if (!back_buffer || !depth)
+		return;
+	width = (GLsizei)back_buffer->target.gl_width;
+	height = (GLsizei)back_buffer->target.gl_height;
+	if (width <= 0 || height <= 0 || !cinematic_pass_ready(width, height))
+		return;
+	glDisable(GL_SCISSOR_TEST);
+	if (opacity <= 0.0f)
+	{
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, 0));
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_get(cinematic_pass_state.kept_frame, 0));
+		glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
+	else
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, 0));
+		glViewport(0, 0, width, height);
+		glBindVertexArray(bloom_pass_state.vertex_array);
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_STENCIL_TEST);
+		glDisable(GL_CULL_FACE);
+		glDepthMask(GL_FALSE);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+		glEnable(GL_BLEND);
+		glBlendEquation(GL_FUNC_ADD);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glUseProgram(cinematic_pass_state.fade_program);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, cinematic_pass_state.kept_frame);
+		glBindSampler(0, cinematic_pass_state.sampler);
+		glUniform1f(cinematic_pass_state.opacity, opacity);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		glBindSampler(0, 0);
+		glDisable(GL_BLEND);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glDepthMask(GL_TRUE);
+		glBindVertexArray(device.vertex_array);
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer_get(back_buffer->target.texture, depth->target.texture));
+	xgpu_gl_state_invalidate();
+}
+
 static void halo_bloom_pass_install(void)
 {
 #ifndef HALO_ANDROID
 	halo_bloom_pass = bloom_pass;
 	halo_weather_plate_pass = weather_plate_pass;
+	halo_depth_of_field_pass = depth_of_field_pass;
+	halo_crossfade_pass = crossfade_pass;
 #endif
 }
 

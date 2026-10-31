@@ -118,7 +118,17 @@ static struct
 	struct track camera;
 	struct place camera_anchor;
 	long camera_start;
-	real field_of_view;
+	char camera_name[48];
+	struct
+	{
+		real separation, near_bounds[2], far_bounds[2], near_ticks, far_ticks;
+		long near_start, far_start;
+	} dof;
+	long crossfade_start;
+	real crossfade_ticks, crossfade_exponent;
+	real field_of_view, fov_from;
+	long fov_start;
+	short fov_ticks;
 	struct object_animation objects[MAXIMUM_OBJECT_ANIMATIONS];
 	long object_count;
 	long decoded, failed, objects_missing;
@@ -1070,6 +1080,7 @@ long h2_cinematics_camera_animation(long graph_handle, char const *name, long un
 	}
 	h2_cine.camera_start = game_time_get();
 	h2_cine.camera_active = TRUE;
+	snprintf(h2_cine.camera_name, sizeof(h2_cine.camera_name), "%s", name);
 	if (getenv("HALO_H2_CINEMATIC_LOG"))
 		platform_log("h2 cinematics: camera %s: anchor %.2f %.2f %.2f fwd %.2f %.2f %.2f, first frame %.2f %.2f %.2f fwd %.2f %.2f %.2f",
 			name, h2_cine.camera_anchor.position.x, h2_cine.camera_anchor.position.y, h2_cine.camera_anchor.position.z,
@@ -1084,10 +1095,106 @@ void h2_cinematics_camera_stop(void)
 	h2_cine.camera_active = FALSE;
 }
 
-/* camera_set_field_of_view (degrees, ticks) */
-void h2_cinematics_field_of_view(real degrees)
+/* the field of view now, in degrees: along its change */
+static real field_of_view_now(void)
 {
+	long elapsed = game_time_get() - h2_cine.fov_start;
+
+	if (h2_cine.fov_ticks <= 0 || elapsed >= h2_cine.fov_ticks || elapsed < 0)
+		return h2_cine.field_of_view;
+	return h2_cine.fov_from + (h2_cine.field_of_view - h2_cine.fov_from) * (real)elapsed / (real)h2_cine.fov_ticks;
+}
+
+/* camera_set_field_of_view (degrees, ticks): reached over the ticks (03a's
+36 to 60 over 14, hs_doc's <short>) */
+void h2_cinematics_field_of_view(real degrees, short ticks)
+{
+	h2_cine.fov_from = field_of_view_now();
+	if (h2_cine.fov_from <= 1.0f)
+		h2_cine.fov_from = 60.0f;
 	h2_cine.field_of_view = degrees;
+	h2_cine.fov_ticks = ticks;
+	h2_cine.fov_start = game_time_get();
+}
+
+/* cinematic_screen_effect_set_depth_of_field (separation, near lower, upper,
+time, far lower, upper, time): each blur from its lower to its upper bound
+over its time; a time below 0 leaves it (MCC halo2.dll 0x180967f10, hs_doc) */
+void h2_cinematics_depth_of_field_set(real separation, real near_lower, real near_upper, real near_time, real far_lower, real far_upper,
+	real far_time)
+{
+	long now = game_time_get();
+
+	h2_cine.dof.separation = separation > 0.0f ? separation : 0.0f;
+	if (near_time >= 0.0f)
+	{
+		h2_cine.dof.near_bounds[0] = near_lower, h2_cine.dof.near_bounds[1] = near_upper;
+		h2_cine.dof.near_start = now, h2_cine.dof.near_ticks = near_time * 30.0f;
+	}
+	if (far_time >= 0.0f)
+	{
+		h2_cine.dof.far_bounds[0] = far_lower, h2_cine.dof.far_bounds[1] = far_upper;
+		h2_cine.dof.far_start = now, h2_cine.dof.far_ticks = far_time * 30.0f;
+	}
+}
+
+/* (cinematic_screen_effect_start true, _stop) no blur */
+void h2_cinematics_depth_of_field_clear(void)
+{
+	memset(&h2_cine.dof, 0, sizeof(h2_cine.dof));
+}
+
+static real dof_amount(real const bounds[2], long start, real ticks)
+{
+	real t = ticks > 0.0f ? (real)(game_time_get() - start) / ticks : 1.0f;
+
+	if (t < 0.0f)
+		t = 0.0f;
+	if (t > 1.0f)
+		t = 1.0f;
+	return bounds[0] + (bounds[1] - bounds[0]) * t;
+}
+
+/* (h2_bloom.c) the blur now; FALSE: none */
+boolean h2_cinematics_depth_of_field(float *separation, float *near_amount, float *far_amount)
+{
+	if (getenv("HALO_H2_NO_DOF"))
+		return FALSE;
+	*separation = h2_cine.dof.separation;
+	*near_amount = dof_amount(h2_cine.dof.near_bounds, h2_cine.dof.near_start, h2_cine.dof.near_ticks);
+	*far_amount = dof_amount(h2_cine.dof.far_bounds, h2_cine.dof.far_start, h2_cine.dof.far_ticks);
+	return *near_amount > 0.0f || *far_amount > 0.0f;
+}
+
+/* cinematic_screen_effect_set_crossfade (seconds), _crossfade2 (seconds,
+exponent): the last frame fades out over the seconds (MCC halo2.dll
+0x180967e70) */
+void h2_cinematics_crossfade_start(real seconds, real exponent)
+{
+	h2_cine.crossfade_start = game_time_get();
+	h2_cine.crossfade_ticks = seconds * 30.0f;
+	h2_cine.crossfade_exponent = exponent;
+}
+
+/* (h2_bloom.c) the old frame's opacity now; 0: keep this frame; below 0: nothing
+to do */
+float h2_cinematics_crossfade(void)
+{
+	if (h2_cine.crossfade_ticks > 0.0f)
+	{
+		real t = (real)(game_time_get() - h2_cine.crossfade_start) / h2_cine.crossfade_ticks;
+
+		if (t < 1.0f)
+		{
+			real opacity = 1.0f - (t > 0.0f ? t : 0.0f);
+
+			if (h2_cine.crossfade_exponent > 0.0f && h2_cine.crossfade_exponent != 1.0f)
+				opacity = powf(opacity, h2_cine.crossfade_exponent);
+			return opacity > 0.004f ? opacity : 0.004f;
+		}
+		h2_cine.crossfade_ticks = 0.0f;
+	}
+	return h2_cine.camera_active ? 0.0f : -1.0f;
 }
 
 /* camera_time: the ticks the camera's animation has left; NONE when none
@@ -1111,10 +1218,22 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 	*position = place.position;
 	*forward = place.forward;
 	*up = place.up;
-	degrees = h2_cine.field_of_view > 1.0f ? h2_cine.field_of_view : 60.0f;
+	degrees = field_of_view_now();
+	if (degrees <= 1.0f)
+		degrees = 60.0f;
 	if (degrees > 89.0f)
 		degrees = 89.0f;
+	/* (this engine's wide view adds side strips to 4:3's, Hor+; MCC's scene
+	keeps 4:3's width across the wide screen: its Chief and pilots 4/3 the
+	size of ours, footage mcc-h2-campaign-20261025 at 03a's scenes. So the
+	tangent 640/848 of the script's. HALO_H2_CINEMATIC_FOV_WIDE: ours) */
 	*field_of_view = degrees * 3.14159265f / 180.0f;
+	{
+		char const *display = getenv("HALO_DISPLAY_WIDTH");
+
+		if (!getenv("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
+			*field_of_view = 2.0f * atanf(tanf(*field_of_view * 0.5f) * (640.0f / 848.0f));
+	}
 	return valid_real_vector3d_axes2(forward, up) &&
 		fabsf(position->x) < 5000.0f && fabsf(position->y) < 5000.0f && fabsf(position->z) < 5000.0f;
 }
@@ -1288,6 +1407,20 @@ or gone let go */
 void h2_cinematics_update(void)
 {
 	long i;
+
+	/* (a test: HALO_H2_CINEMATIC_SHOTS=n, a shot each n frames of a cutscene's
+	camera, named for the animation and the frame) */
+	if (h2_cine.camera_active && h2_cine.camera.frame_count)
+	{
+		static int shots = -1;
+		extern char halo_screenshot_name[64];
+		long frame = game_time_get() - h2_cine.camera_start;
+
+		if (shots < 0)
+			shots = getenv("HALO_H2_CINEMATIC_SHOTS") ? atoi(getenv("HALO_H2_CINEMATIC_SHOTS")) : 0;
+		if (shots > 0 && frame % shots == 0 && frame < h2_cine.camera.frame_count)
+			snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "%s_%04ld", h2_cine.camera_name, frame);
+	}
 
 	/* (a test: HALO_H2_CINEMATIC_TEST="<graph tag>|<animation>" plays it,
 	looped, on the first player's unit where it stands) */

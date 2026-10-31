@@ -56,9 +56,13 @@ enum
 {
 	/* (part of the level cache's builder version: h2_level.c) */
 	/* (7: a machine's apply collision damage scale, in its first unused word) */
-	H2_OBJANIM_BUILDER_VERSION = 7,
+	/* (8: a campaign level's scenery of nodes keeps them, for its cutscenes) */
+	H2_OBJANIM_BUILDER_VERSION = 8,
 
-	H2_OBJANIM_MAXIMUM_NODES = 32,
+	/* (RASTERIZER_MAXIMUM_NODES_PER_MODEL) */
+	H2_OBJANIM_MAXIMUM_NODES = 44,
+	/* (a graph's node flags, 32 bits) */
+	H2_OBJANIM_MAXIMUM_ANIMATED_NODES = 32,
 	H2_OBJANIM_NAME_SIZE = 32,
 	H2_OBJANIM_ACTION_TEXT_SIZE = 64,
 
@@ -151,6 +155,8 @@ struct h2_objanim_report
 /* a Halo 2 machine's or control's definition (its tag) made: NULL (and
 why) if it is neither or cannot be (its model's nodes, its graph's
 position animation, its collision model, its device fields) */
+extern boolean h2_objanim_scenery_nodes;
+
 struct h2_objanim *h2_objanim_make(
 	struct h2_cache *cache,
 	long object_tag,

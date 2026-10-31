@@ -1254,6 +1254,10 @@ void rasterizer_set_model_lighting_point_light(
 	return;
 }
 
+#ifdef HALO_LINUX
+real rasterizer_model_normal_scale = 1.0f;
+#endif
+
 void rasterizer_set_model_lighting_distant_light(
 	struct render_distant_light const *light,
 	short light_index,
@@ -1278,6 +1282,13 @@ void rasterizer_set_model_lighting_distant_light(
 		The Xbox's stack held something harmless. */
 		lighting_constants->distant_lights[light_index].pad0C = 0.0f;
 		lighting_constants->distant_lights[light_index].pad1C = 0.0f;
+		/* (the model's normals as short as its nodes: rasterizer_xbox_models.c) */
+		if (rasterizer_model_normal_scale > 0.0f && rasterizer_model_normal_scale < 0.999f)
+		{
+			lighting_constants->distant_lights[light_index].direction.i /= rasterizer_model_normal_scale;
+			lighting_constants->distant_lights[light_index].direction.j /= rasterizer_model_normal_scale;
+			lighting_constants->distant_lights[light_index].direction.k /= rasterizer_model_normal_scale;
+		}
 #endif
 	}
 	else

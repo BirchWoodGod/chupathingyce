@@ -31,7 +31,41 @@ HALO_H2_BLOOM=0: off; 2: the bloom target alone, over black (a debug view).
 
 #include "h2_bloom.h"
 
+boolean h2_cinematics_depth_of_field(float *separation, float *near_amount, float *far_amount);
+float h2_cinematics_crossfade(void);
+
 void (*halo_bloom_pass)(float threshold, float brightness);
+void (*halo_depth_of_field_pass)(float separation, float near_amount, float far_amount, float z_near, float z_far);
+void (*halo_crossfade_pass)(float opacity);
+
+/* the scripts' override (rasterizer_bloom_override*): -1 unset; each value
+set replaces the frame's, after the sky's and the curve (MCC halo2.dll
+0x18096fbf0) */
+static struct
+{
+	boolean on;
+	float threshold, brightness;
+} h2_bloom_override = { FALSE, -1.0f, -1.0f };
+
+void h2_bloom_override_enable(boolean on)
+{
+	h2_bloom_override.on = on;
+}
+
+void h2_bloom_override_reset(void)
+{
+	h2_bloom_override.threshold = h2_bloom_override.brightness = -1.0f;
+}
+
+void h2_bloom_override_threshold(float value)
+{
+	h2_bloom_override.threshold = value;
+}
+
+void h2_bloom_override_brightness(float value)
+{
+	h2_bloom_override.brightness = value;
+}
 
 static float h2_bloom_saturate(float value)
 {
@@ -63,6 +97,13 @@ void h2_bloom_render(void)
 	/* (one window into the frame: not a mirror, nor split screens yet) */
 	if (!rasterizer_distortion_available() || main_get_window_count() > 1)
 		return;
+	/* (a cinematic's depth of field, first: h2_cinematics.c) */
+	{
+		float separation, near_amount, far_amount;
+
+		if (halo_depth_of_field_pass && h2_cinematics_depth_of_field(&separation, &near_amount, &far_amount))
+			halo_depth_of_field_pass(separation, near_amount, far_amount, render.camera.z_near, render.camera.z_far);
+	}
 	/* (Halo 2's curve, at its only stop) */
 	brightness = h2_bloom_saturate(0.5f * amount * (brightness + 1.0f));
 	/* (the sky's override, in the built sky's padding: h2_level.c) */
@@ -78,8 +119,24 @@ void h2_bloom_render(void)
 			brightness += (values[2] - brightness) * values[0];
 		}
 	}
+	if (h2_bloom_override.on)
+	{
+		if (h2_bloom_override.threshold != -1.0f)
+			threshold = h2_bloom_override.threshold;
+		if (h2_bloom_override.brightness != -1.0f)
+			brightness = h2_bloom_override.brightness;
+	}
 	threshold = h2_bloom_saturate(threshold);
 	brightness = h2_bloom_saturate(brightness);
 	if (brightness > 0.0f)
 		halo_bloom_pass(threshold, setting && atoi(setting) == 2 ? -brightness : brightness);
+	/* (a cinematic's crossfade, last: the frame before it kept until it is
+	asked for) */
+	if (halo_crossfade_pass)
+	{
+		float opacity = h2_cinematics_crossfade();
+
+		if (opacity >= 0.0f)
+			halo_crossfade_pass(opacity);
+	}
 }

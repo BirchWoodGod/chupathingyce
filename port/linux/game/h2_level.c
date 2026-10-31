@@ -181,6 +181,7 @@ struct section
 	float *incident;             /* (MCC 0x2F) 3 each: toward the light, or NULL (h2_lighting.h) */
 	float *prt;                  /* (a PRT model's) 4 each: its transfer's first four SH coefficients, or NULL (prt_read) */
 	unsigned char *nodes;        /* each one's model node (h2_objanim.c's models), or NULL */
+	boolean two_nodes;           /* (skinned: see section_read) */
 	long index_count;
 	unsigned short *indices;
 	long part_count;
@@ -425,6 +426,7 @@ struct model_part_made
 	unsigned long strip_bytes;
 	float centroid[3];
 	unsigned char *nodes;   /* each vertex's model node (h2_objanim.c's models), or NULL */
+	boolean two_nodes;      /* (a skinned part's: nodes also holds each vertex's second node and first's weight) */
 	/* (a model of regions, model_made's regions) its region and
 	permutation; MODEL_PERMUTATION_ALL: every permutation of its region */
 	unsigned char region, permutation;
@@ -1502,6 +1504,49 @@ H2_ALIGN static boolean section_read(struct build *build, unsigned long geometry
 				{
 					for (k = 0; k < n; k++)
 						s->nodes[k] = node_map && b[16 * k + 12] < node_map_size ? node_map[b[16 * k + 12]] : b[16 * k + 12];
+				}
+			}
+		}
+		else if ((type == 0x04 || type == 0x06) && !s->positions)
+		{
+			/* (skinned, 20 bytes: its position, four node bytes, four weight
+			bytes - a scenery's tentacles and chutes. Each vertex on its
+			heaviest node: this builder's parts are rigid) */
+			long k;
+
+			n = (long)(bs / 20);
+			if (!s->vertex_count)
+				s->vertex_count = n;
+			if (n == s->vertex_count && (s->positions = malloc((unsigned long)n * 12)) != NULL)
+			{
+				for (k = 0; k < n; k++)
+					memcpy(s->positions + 3 * k, b + 20 * k, 12);
+				buffer_sizes[0] = (unsigned long)n * 12;
+				/* (its two heaviest nodes: the first at k, the second at n + k,
+				the first's weight of the two at 2n + k) */
+				if ((s->nodes = malloc(3 * (unsigned long)n + 1)) != NULL)
+				{
+					s->two_nodes = TRUE;
+					for (k = 0; k < n; k++)
+					{
+						unsigned char const *v = b + 20 * k;
+						int heaviest = 0, second = NONE, w;
+
+						for (w = 1; w < 4; w++)
+						{
+							if (v[16 + w] > v[16 + heaviest])
+								heaviest = w;
+						}
+						for (w = 0; w < 4; w++)
+						{
+							if (w != heaviest && v[16 + w] && (second == NONE || v[16 + w] > v[16 + second]))
+								second = w;
+						}
+						s->nodes[k] = node_map && v[12 + heaviest] < node_map_size ? node_map[v[12 + heaviest]] : v[12 + heaviest];
+						s->nodes[n + k] = second == NONE ? s->nodes[k] :
+							node_map && v[12 + second] < node_map_size ? node_map[v[12 + second]] : v[12 + second];
+						s->nodes[2 * n + k] = second == NONE ? 255 : (unsigned char)(255 * v[16 + heaviest] / (v[16 + heaviest] + v[16 + second]));
+					}
 				}
 			}
 		}
@@ -10577,7 +10622,8 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 		part = &model->parts[model->part_count];
 		memset(part, 0, sizeof(*part));
 		part->shader = shader;
-		part->nodes = s->nodes ? malloc((unsigned long)used + 1) : NULL;
+		part->nodes = s->nodes ? malloc((s->two_nodes ? 3UL : 1UL) * (unsigned long)used + 1) : NULL;
+		part->two_nodes = s->nodes && s->two_nodes;
 		part->vertices = malloc((unsigned long)used * 32);
 		strip = malloc((unsigned long)count * 2 * sizeof(unsigned short) + 8);
 		if (!part->vertices || !strip)
@@ -10597,7 +10643,14 @@ H2_ALIGN static void model_add_section(struct build *build, struct section const
 				continue;
 			out = part->vertices + 32 * remap[n];
 			if (part->nodes)
+			{
 				part->nodes[remap[n]] = s->nodes[n];
+				if (s->two_nodes)
+				{
+					part->nodes[used + remap[n]] = s->nodes[s->vertex_count + n];
+					part->nodes[2 * used + remap[n]] = s->nodes[2 * s->vertex_count + n];
+				}
+			}
 			for (k = 0; k < 3; k++)
 			{
 				float v = s->positions[3 * n + k];
@@ -10986,6 +11039,17 @@ H2_ALIGN static short object_for(struct build *build, long tag, boolean machine)
 					unsigned char node = m->parts[p].nodes && m->parts[p].nodes[n] < node_count ? m->parts[p].nodes[n] : 0;
 
 					v[28] = v[29] = (unsigned char)(3 * node);
+					/* (a skinned section's second node and the first's weight) */
+					if (m->parts[p].nodes && m->parts[p].two_nodes)
+					{
+						unsigned char second = m->parts[p].nodes[m->parts[p].vertex_count + n];
+
+						if (second < node_count)
+						{
+							v[29] = (unsigned char)(3 * second);
+							write16(v + 30, compress_model_real((float)m->parts[p].nodes[2 * m->parts[p].vertex_count + n] / 255.0f));
+						}
+					}
 				}
 			}
 		}
@@ -15008,6 +15072,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	build->scenery_limit = campaign ? CAMPAIGN_MAXIMUM_INSTANCE_SCENERIES : 200;
 	build->scenery_split = campaign ? build->scenery_limit : 100;
 	build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
+	h2_objanim_scenery_nodes = campaign;
 	if (campaign)
 		skies_wanted(build);
 	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))

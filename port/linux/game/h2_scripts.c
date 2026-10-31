@@ -47,6 +47,7 @@ is used for. No Bungie text is kept here.
 #include "game/cheats.h"
 #include "units/bipeds.h"
 #include "devices/device_definitions.h"
+#include "h2_bloom.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
 #include "h2_campaign.h"
@@ -875,7 +876,7 @@ static struct
 	real standard_gravity;    /* (physics_set_gravity: this engine's before; 0 not changed) */
 	/* (cinematic lighting: the objects lit by it, and its lights - Halo 2's
 	primary and secondary (pitch, yaw degrees; colour) and ambient) */
-	long cinematic_lit[64];
+	long cinematic_lit[256];
 	long cinematic_lit_count;
 	float cinematic_primary[5], cinematic_secondary[5], cinematic_ambient[3];
 	short kill_volumes[64];
@@ -1424,6 +1425,17 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	if (!a)
 		return;
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
+	if (getenv("HALO_H2_CINEMATIC_LOG") && a[0] != NONE)
+	{
+		long i;
+
+		for (i = 0; i < h2_scripts_globals.sound_count; i++)
+		{
+			if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+				platform_log("h2 cine sound: tick %ld %s on %08lx scale %.2f: %s %.2f s", (long)game_time_get(), h2_scripts_globals.sounds[i].name,
+					(unsigned long)a[1], argument_real(a, 2), tag_index != NONE ? "played" : "NOT CARRIED", seconds);
+		}
+	}
 	if (tag_index != NONE)
 	{
 		script_sound_play(tag_index, a[1], argument_real(a, 2));
@@ -2630,7 +2642,7 @@ H2_ALIGN static void camera_field_of_view_evaluate(short function_index, long th
 
 	if (!a)
 		return;
-	h2_cinematics_field_of_view(argument_real(a, 0));
+	h2_cinematics_field_of_view(argument_real(a, 0), argument_short(a, 1));
 	hs_return(thread_index, 0);
 }
 
@@ -2839,12 +2851,99 @@ H2_ALIGN static void unit_set_active_camo_evaluate(short function_index, long th
 	hs_return(thread_index, 0);
 }
 
+void rasterizer_screen_effect_start(boolean clear);
+void rasterizer_screen_effect_stop(void);
+
+/* cinematic_screen_effect_start (clear), _stop: the engine's, and Halo 2's
+depth of field ended; _set_depth_of_field, _set_crossfade, _set_crossfade2:
+h2_cinematics.c, drawn on the PC (h2_bloom.c) */
+H2_ALIGN static void screen_effect_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!a || !function)
+		return;
+	if (!strcmp(function->name, "cinematic_screen_effect_start"))
+	{
+		rasterizer_screen_effect_start(argument_boolean(a, 0));
+		if (argument_boolean(a, 0))
+			h2_cinematics_depth_of_field_clear();
+	}
+	else if (!strcmp(function->name, "cinematic_screen_effect_stop"))
+	{
+		rasterizer_screen_effect_stop();
+		h2_cinematics_depth_of_field_clear();
+	}
+	else if (!strcmp(function->name, "cinematic_screen_effect_set_depth_of_field"))
+		h2_cinematics_depth_of_field_set(argument_real(a, 0), argument_real(a, 1), argument_real(a, 2), argument_real(a, 3), argument_real(a, 4),
+			argument_real(a, 5), argument_real(a, 6));
+	else if (!strcmp(function->name, "cinematic_screen_effect_set_crossfade"))
+		h2_cinematics_crossfade_start(argument_real(a, 0), 1.0f);
+	else
+		h2_cinematics_crossfade_start(argument_real(a, 0), argument_real(a, 1));
+	hs_return(thread_index, 0);
+}
+
+/* weapon_hold_trigger (weapon trigger down) */
+H2_ALIGN static void weapon_hold_trigger_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	void weapon_script_hold_trigger(long weapon_index, short trigger_index, boolean down);
+	long *a = arguments_get(function_index, thread_index, initialize);
+
+	if (!a)
+		return;
+	if (a[0] != NONE)
+		weapon_script_hold_trigger(a[0], (short)a[1], argument_boolean(a, 2));
+	if (getenv("HALO_H2_CINEMATIC_LOG"))
+		platform_log("h2 cine: tick %ld weapon_hold_trigger %08lx %d", (long)game_time_get(), (unsigned long)a[0], (int)argument_boolean(a, 2));
+	hs_return(thread_index, 0);
+}
+
+/* object_cinematic_lod (object on): the object at its highest detail for the
+level's cutscenes (hs_doc; this engine's own flag for it) */
+H2_ALIGN static void object_cinematic_lod_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct object_datum *object;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && (object = object_try_and_get(a[0])) != NULL)
+		SET_FLAG(object->object.flags, _object_movie_star_bit, argument_boolean(a, 1));
+	hs_return(thread_index, 0);
+}
+
+/* rasterizer_bloom_override (on), _reset (on), _threshold, _brightness
+(value), the rest logged: h2_bloom.c's override of the frame's bloom (MCC
+halo2.dll 0x18096fbf0: each value set replaces the frame's, after the sky's
+and its curve, unset -1). 01b's, 00a's and most scenes' lights rest on it */
+H2_ALIGN static void bloom_override_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!a || !function)
+		return;
+	if (!strcmp(function->name, "rasterizer_bloom_override"))
+		h2_bloom_override_enable(argument_boolean(a, 0));
+	else if (!strcmp(function->name, "rasterizer_bloom_override_reset"))
+	{
+		if (argument_boolean(a, 0))
+			h2_bloom_override_reset();
+	}
+	else if (!strcmp(function->name, "rasterizer_bloom_override_threshold"))
+		h2_bloom_override_threshold(argument_real(a, 0));
+	else if (!strcmp(function->name, "rasterizer_bloom_override_brightness"))
+		h2_bloom_override_brightness(argument_real(a, 0));
+	hs_return(thread_index, 0);
+}
+
 /* interpolator_start (name value seconds): Halo 2's scenario interpolators
 drive its screen effects - 03a's, 04a's and 07a's "blurry_vision", their
 effects\screen_effects\blur (a convolution of 8 at half resolution): this
 engine's cinematic screen effect's blur, from where it is to the value over
 the seconds. HALO_H2_NO_SCREEN_BLUR: none (as before) */
-void rasterizer_screen_effect_start(boolean clear);
 void rasterizer_screen_effect_set_convolution(short convolution_extra_passes, short convolution_type, real convolution_radius_lower_bound,
 	real convolution_radius_upper_bound, real convolution_time);
 
@@ -3211,6 +3310,18 @@ static struct native_function const native_functions[] =
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
 	{ "object_uses_cinematic_lighting", _hs_type_void, cinematic_lighting_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "cinematic_screen_effect_start", _hs_type_void, screen_effect_evaluate, 1, { _hs_type_boolean } },
+	{ "cinematic_screen_effect_stop", _hs_type_void, screen_effect_evaluate, 0, { 0 } },
+	{ "cinematic_screen_effect_set_depth_of_field", _hs_type_void, screen_effect_evaluate, 7,
+		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
+	{ "cinematic_screen_effect_set_crossfade", _hs_type_void, screen_effect_evaluate, 1, { _hs_type_real } },
+	{ "cinematic_screen_effect_set_crossfade2", _hs_type_void, screen_effect_evaluate, 2, { _hs_type_real, _hs_type_real } },
+	{ "object_cinematic_lod", _hs_type_void, object_cinematic_lod_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "weapon_hold_trigger", _hs_type_void, weapon_hold_trigger_evaluate, 3, { _hs_type_weapon, _hs_type_long_integer, _hs_type_boolean } },
+	{ "rasterizer_bloom_override", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
+	{ "rasterizer_bloom_override_reset", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
+	{ "rasterizer_bloom_override_threshold", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },
+	{ "rasterizer_bloom_override_brightness", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },
 	{ "cinematic_lighting_set_primary_light", _hs_type_void, cinematic_lighting_evaluate, 5,
 		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "cinematic_lighting_set_secondary_light", _hs_type_void, cinematic_lighting_evaluate, 5,
@@ -4256,6 +4367,28 @@ static void kill_volumes_update(void)
 	}
 }
 
+/* whether the object is lit by the cinematic's lights (or sits on one that is) */
+boolean h2_scripts_object_cinematic_lit(long object_index)
+{
+	long i, depth;
+
+	if (!h2_scripts_globals.cinematic_lit_count)
+		return FALSE;
+	for (depth = 0; depth < 4 && object_index != NONE; depth++)
+	{
+		struct object_datum *object;
+
+		for (i = 0; i < h2_scripts_globals.cinematic_lit_count; i++)
+		{
+			if (h2_scripts_globals.cinematic_lit[i] == object_index)
+				return TRUE;
+		}
+		object = object_try_and_get(object_index);
+		object_index = object ? object->object.parent_object_index : NONE;
+	}
+	return FALSE;
+}
+
 boolean h2_scripts_cinematic_lighting(
 	long object_index,
 	float ambient[3],
@@ -4286,7 +4419,8 @@ boolean h2_scripts_cinematic_lighting(
 					float pitch = light[0] * 0.017453293f, yaw = light[1] * 0.017453293f;
 
 					/* (the light's travel: from its pitch and yaw towards
-					the object) */
+					the object - 03a's sun 43 up at yaw 122, its warm primary -:
+					MCC halo2.dll 0x1808d0950 negates the vector too) */
 					direction[0] = -cosf(pitch) * cosf(yaw);
 					direction[1] = -cosf(pitch) * sinf(yaw);
 					direction[2] = -sinf(pitch);
@@ -4378,6 +4512,8 @@ void h2_scripts_dispose_from_old_map(void)
 		global_gravity = h2_scripts_globals.standard_gravity;
 	h2_scripts_globals.standard_gravity = 0.0f;
 	player_control_set_movement_disabled(FALSE);
+	h2_bloom_override_enable(FALSE);
+	h2_bloom_override_reset();
 	h2_ai_dispose_from_old_map();
 	memset(h2_device_animations, 0, sizeof(h2_device_animations));
 	report("map left");
@@ -4504,6 +4640,8 @@ void h2_scripts_game_state_reverted(void)
 	h2_scripts_globals.variable_count = 0;
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.cinematic_lit_count = 0;
+	h2_bloom_override_enable(FALSE);
+	h2_bloom_override_reset();
 	kill_volumes_forget();
 	h2_cinematics_reset();
 	/* (the AI's command scripts and orders: h2_ai.c) */
