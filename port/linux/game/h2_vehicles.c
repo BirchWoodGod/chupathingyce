@@ -520,6 +520,7 @@ struct h2v_vehicle
 	long tag;                   /* its tags' first (from the vehicles' first), 1 or 1 + H2V_GUN_TAGS of them */
 	/* (a Gauss Warthog's) Halo 2's gun's fields */
 	float gun_rounds_per_second;
+	float gun_illumination_recovery;   /* (its barrel's @A0: seconds its light fades over after a round) */
 	float gun_rounds_per_second_maximum;
 	float gun_rate_times[2];    /* (its barrel's spin up and down, seconds) */
 	float gun_error[2];         /* (its barrel's error angles, radians) */
@@ -2663,6 +2664,7 @@ H2_ALIGN static struct h2v_vehicle *h2v_vehicle_make(struct build *build, long k
 			if (v->gun_sound == NONE && k->gun_bolt)
 				v->gun_sound = h2w_sound(cache, h2v_tag_named(cache, 'snd!', "sound\\weapons\\gauss_rifle\\fire"));
 			v->gun_rounds_per_second = h2w_read_real(cache, block + 4);
+			v->gun_illumination_recovery = h2w_read_real(cache, block + 0xA0);
 			/* (a chaingun's spin: its rate from the minimum to the
 			maximum over its acceleration time, back over its deceleration
 			time; its error angles) */
@@ -4587,6 +4589,14 @@ Halo 2's is) */
 					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, initial_rate_of_fire)), v->gun_rounds_per_second);
 					writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, final_rate_of_fire)), maximum);
 					write16(region_at(r, triggers + offsetof(struct weapon_trigger_definition, projectiles_per_shot)), 1);
+					/* (what lights the Wraith's mortar charge: the illumination, weapons.c) */
+					if (v->gun_illumination_recovery > 0.0f)
+					{
+						writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, illumination_recovery_time)),
+							v->gun_illumination_recovery);
+						writef(region_at(r, triggers + offsetof(struct weapon_trigger_definition, runtime_illumination_recovery_time)),
+							1.0f / (v->gun_illumination_recovery * TICKS_PER_SECOND));
+					}
 					/* (the spin: a tick's share of it, as the tags' postprocess
 					makes it - none, at once) */
 					for (q = 0; q < 2 && !h2v_kinds[v->kind].gun_bolt; q++)

@@ -430,6 +430,43 @@ boolean h2_vehicle_secondary_on_melee(long unit_index)
 }
 
 /* (effects, sounds) the vehicle's boost: 0 none .. 1 full */
+/* (render_objects.c) the function values a vehicle's model is drawn with: its
+own, but for a vehicle with a shader lit by its turret's illumination (the
+Wraith's mortar_charge_illum, h2_level.c's fade source 2) B is the
+illumination of the gun in it. The stand-in's B out is its engine's, read by
+its sound: so a copy for the drawing, kept until transparent geometry is
+drawn at the end of the frame */
+real const *h2_vehicle_render_values(long object_index, real const *values)
+{
+	struct object_datum *object = object_get(object_index);
+	static long wraith = NONE, scenario = NONE;
+	static real copies[32][NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS];
+	static unsigned long next;
+	struct unit_datum *unit;
+	long weapon_index;
+	real *copy;
+	extern real weapon_illumination_get(long weapon_index);
+
+	if (object->object.type != _object_type_vehicle)
+		return values;
+	h2vb_level();
+	if (!h2vb.halo2)
+		return values;
+	if (scenario != global_scenario_index)
+	{
+		scenario = global_scenario_index;
+		wraith = tag_loaded('vehi', "h2\\vehicles\\wraith");
+	}
+	if (object->definition_index != wraith)
+		return values;
+	unit = (struct unit_datum *)object;
+	weapon_index = unit->unit.current_weapon_index != NONE ? unit->unit.weapon_object_indices[unit->unit.current_weapon_index] : NONE;
+	copy = copies[next++ % 32];
+	memcpy(copy, values, sizeof(copies[0]));
+	copy[1] = weapon_index != NONE ? weapon_illumination_get(weapon_index) : 0.f;
+	return copy;
+}
+
 real h2_vehicle_boost_value(long vehicle_index)
 {
 	long slot;

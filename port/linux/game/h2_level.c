@@ -3980,6 +3980,12 @@ H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const 
 			return strstr(tag_name, "\\scorpion\\") ? 3 : 1;
 		if (!strcmp(name, "boost"))
 			return 3;
+		/* (the turret's illumination: full as a round fires, then gone over its
+		barrel's recovery time. Halo 2's turret is a child object with its own
+		function; this engine's Wraith has the gun's light in B for the
+		render alone, h2_vehicle_render_values) */
+		if (!strcmp(name, "weapon_illumination") && vehicle)
+			return 2;
 		if (!vehicle)
 			break;
 		for (i = 0; i < h2_cache_tag_count(cache) && !passed; i++)
