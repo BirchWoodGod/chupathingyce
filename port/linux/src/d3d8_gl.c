@@ -397,6 +397,44 @@ static struct
 	int uniform_count;
 } custom_fragment;
 
+/* the custom sources compiled so far, by source (the callers' sources are
+constants, several in a frame - a plasma pass, glass, water, the shields -,
+set in turn): each compiled once. Before this, a change of source compiled
+the shader again, and program_get made a new program for the new shader
+id every time, so a Halo 2 level with a few plasma shaders compiled ~200
+shaders a second and the GL driver's memory grew to the 32-bit limit
+within minutes (a crash in the lens flares' occlusion query, the first
+driver allocation to fail) */
+#define CUSTOM_SHADERS 64
+static struct
+{
+	const char *source;
+	GLenum type;
+	GLuint shader;
+} custom_shaders[CUSTOM_SHADERS];
+static int custom_shader_count;
+
+static GLuint compile_shader(GLenum type, const char *source, const char *what);
+
+static GLuint custom_shader_get(GLenum type, const char *source, const char *what)
+{
+	int i;
+
+	for (i = 0; i < custom_shader_count; i++)
+	{
+		if (custom_shaders[i].source == source && custom_shaders[i].type == type)
+			return custom_shaders[i].shader;
+	}
+	if (custom_shader_count < CUSTOM_SHADERS)
+	{
+		custom_shaders[custom_shader_count].source = source;
+		custom_shaders[custom_shader_count].type = type;
+		custom_shaders[custom_shader_count].shader = compile_shader(type, source, what);
+		return custom_shaders[custom_shader_count++].shader;
+	}
+	return compile_shader(type, source, what);
+}
+
 /* ---------- render targets */
 
 struct render_target_entry
@@ -2886,12 +2924,12 @@ static struct program_entry *prepare_draw(BOOL immediate)
 		if (custom_program.compiled_vertex_source != custom_program.vertex_source)
 		{
 			custom_program.compiled_vertex_source = custom_program.vertex_source;
-			custom_program.vertex = compile_shader(GL_VERTEX_SHADER, custom_program.vertex_source, "custom vertex");
+			custom_program.vertex = custom_shader_get(GL_VERTEX_SHADER, custom_program.vertex_source, "custom vertex");
 		}
 		if (custom_program.compiled_fragment_source != custom_program.fragment_source)
 		{
 			custom_program.compiled_fragment_source = custom_program.fragment_source;
-			custom_program.fragment = compile_shader(GL_FRAGMENT_SHADER, custom_program.fragment_source, "custom pixel");
+			custom_program.fragment = custom_shader_get(GL_FRAGMENT_SHADER, custom_program.fragment_source, "custom pixel");
 		}
 		entry = program_get(custom_program.vertex, custom_program.fragment);
 	}
@@ -2900,7 +2938,7 @@ static struct program_entry *prepare_draw(BOOL immediate)
 		if (custom_fragment.compiled_source != custom_fragment.source)
 		{
 			custom_fragment.compiled_source = custom_fragment.source;
-			custom_fragment.fragment = compile_shader(GL_FRAGMENT_SHADER, custom_fragment.source, "custom fragment");
+			custom_fragment.fragment = custom_shader_get(GL_FRAGMENT_SHADER, custom_fragment.source, "custom fragment");
 		}
 		entry = program_get(vertex_shader_get(program, immediate), custom_fragment.fragment);
 	}
