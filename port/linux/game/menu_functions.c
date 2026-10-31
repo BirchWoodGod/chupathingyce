@@ -108,6 +108,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "custom_edition_maps.h"
 #include "h2_level.h"
 #include "h2_menu.h"
+#include "h2_map_picture.h"
 #include "map_checks.h"
 #include "../src/port_config.h"
 #include "../src/pc_text_entry.h"
@@ -1827,11 +1828,13 @@ static void h3_campaign_update(struct widget_instance *widget)
 				T("This difficulty starts the mission over\nand replaces your saved game."));
 		}
 	}
-	/* (the level pictures are Halo CE's: none for Halo 2's missions) */
+	/* (the level pictures are Halo CE's; a Halo 2 mission's is its own map
+	shot, read from the player's map - h2_map_picture.c) */
 	if ((found = named(screen, "picture")) != NULL)
 	{
-		found->animation.current_frame_index = h3_campaign.level;
-		widget_instance_set_visibility_recursive(found, !h3_campaign_h2());
+		found->animation.current_frame_index = h3_campaign_h2() ?
+			h2_map_picture_frame(h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file, TRUE) : h3_campaign.level;
+		widget_instance_set_visibility_recursive(found, TRUE);
 	}
 	if ((found = named(screen, "emblem")) != NULL)
 		found->animation.current_frame_index = h3_campaign.difficulty;
@@ -18739,8 +18742,22 @@ static void h3_pregame_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s\n%s", level_name, difficulty);
 		if ((found = named(screen, "mission_picture")) != NULL)
 		{
-			widget_instance_set_visibility_recursive(found, level != NONE);
-			found->animation.current_frame_index = level != NONE ? level : 0;
+			/* (a Halo 2 mission's: its own map shot, h2_map_picture.c) */
+			short h2_frame = NONE;
+
+			if (level == NONE)
+			{
+				char const *file = strrchr(game->map.name, '\\');
+				long k;
+
+				file = file ? file + 1 : game->map.name;
+				for (k = 0; k < (long)NUMBEROF(h3_h2_levels) && _stricmp(file, h3_h2_levels[k].file); k++)
+					;
+				if (k < (long)NUMBEROF(h3_h2_levels))
+					h2_frame = h2_map_picture_frame(h3_h2_levels[k].file, TRUE);
+			}
+			widget_instance_set_visibility_recursive(found, level != NONE || h2_frame != NONE);
+			found->animation.current_frame_index = level != NONE ? level : h2_frame != NONE ? h2_frame : 0;
 		}
 		if ((found = named(screen, "emblem")) != NULL)
 		{

@@ -1803,9 +1803,78 @@ char const *h2_level_title(char const *maps_directory, char const *name)
 	return kept[i].title[0] ? kept[i].title : NULL;
 }
 
+/* ---- a map's picture for the other menus (h2_map_picture.c) */
+
+/* the picture of the maps folder's Halo 2 map `name` - a multiplayer map's
+own, its level data's bitmap; a campaign level's map shot -, decoded as
+h2m_image decodes the menu's images (formats 10 and 11, B8G8R8A8), the
+caller frees; NULL when the map, its picture or a decodable image is not
+there, `why` saying which */
+H2_ALIGN unsigned char *h2_level_map_picture_read(char const *maps_directory, char const *name, boolean campaign, long *width,
+	long *height, char *why, long why_size)
+{
+	char opened[H2_CACHE_WHY_SIZE];
+	struct h2_cache *level = h2_cache_open(maps_directory, name, opened, sizeof(opened));
+	struct h2_cache_tag t;
+	long picture = NONE, count;
+	unsigned long images, reference, size, got = 0, w, h, image_size, image_reference, image_bytes;
+	unsigned char const *header;
+	unsigned short format;
+	unsigned char *pixels;
+
+	*width = *height = 0;
+	if (!level)
+	{
+		snprintf(why, (size_t)why_size, "%s", opened);
+		return NULL;
+	}
+	if (campaign)
+		picture = h2m_campaign_level_picture(level);
+	else
+	{
+		char words[H2_MENU_WORDS], description[H2_MENU_DESCRIPTION];
+		long sort_order = 0;
+
+		h2m_multiplayer_level(level, words, sizeof(words), description, sizeof(description), &picture, &sort_order);
+	}
+	image_size = h2_cache_is_mcc(level) ? 0xA8 : 0x74;
+	image_reference = h2_cache_is_mcc(level) ? 0x38 : 0x1C;
+	image_bytes = h2_cache_is_mcc(level) ? 0x50 : 0x34;
+	if (picture == NONE || !h2_cache_tag_get(level, picture, &t) || !h2_cache_block(level, t.address + 0x44, image_size, &count, &images) ||
+		count < 1 || !(header = h2_cache_at(level, images, image_size)))
+	{
+		snprintf(why, (size_t)why_size, "no picture in the map");
+		h2_cache_close(level);
+		return NULL;
+	}
+	w = (unsigned short)read16(header + 4);
+	h = (unsigned short)read16(header + 6);
+	format = (unsigned short)read16(header + 0xC);
+	reference = read32(header + image_reference);
+	size = read32(header + image_bytes);
+	if (!w || !h || w > H2M_MAXIMUM_IMAGE || h > H2M_MAXIMUM_IMAGE || !(format == 10 || format == 11))
+	{
+		snprintf(why, (size_t)why_size, "%s: image %lux%lu format %d", h2_cache_tag_name(level, picture), w, h, format);
+		h2_cache_close(level);
+		return NULL;
+	}
+	pixels = h2_cache_texture_read(level, reference, size, &got);
+	h2_cache_close(level);
+	if (!pixels || got < w * h * 4)
+	{
+		free(pixels);
+		snprintf(why, (size_t)why_size, "the picture's pixels not read (%lu of %lu bytes)", got, w * h * 4);
+		return NULL;
+	}
+	*width = (long)w;
+	*height = (long)h;
+	why[0] = 0;
+	return pixels;
+}
+
 #else
 
 /* (built alone: nothing - h2_level.c compiles it) */
 typedef int h2_menu_make_compiled_in_h2_level;
 
-#endif
+#endif /* H2_LEVEL_INTERNAL */

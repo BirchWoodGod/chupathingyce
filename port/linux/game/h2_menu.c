@@ -54,6 +54,7 @@ skin's words' height below the one before.
 #include "interface/player_ui.h"
 #include "saved games/player_profile.h"
 #include "../../vita/include/vita_version.h"
+#include "h2_map_picture.h"
 #include "rasterizer/rasterizer_cinematics.h"
 #include "networking/network_game_globals.h"
 #include "saved games/game_state.h"
@@ -151,6 +152,8 @@ static struct
 	boolean hub;                /* (asked for by the hub, this run) */
 	boolean hub_now;            /* (... just now: the main menu's wait skipped) */
 	boolean hub_return;         /* (B on the main menu: the hub wanted again; taken by the hub) */
+	char map[96];               /* (the multiplayer map chosen last: a split screen game's lobby again after it) */
+	boolean lobby_again;        /* (... asked for once after the game) */
 } h2_menu = { NONE };
 
 /* (join by code: the virtual keyboard's - h2_menu_keyboard_update -) */
@@ -868,6 +871,25 @@ static void h2_menu_draw_bitmaps(struct h2_menu_frame const *frame, unsigned cha
 			downloads -: drawn by its rows, h2_menu_lobby_contents) */
 			if (owner == H2_MENU_SCREEN_LOBBY && (strstr(b->tag, "speaker") || strstr(b->tag, "download") || strstr(b->tag, "favorites")))
 				continue;
+			/* (the lobby's card: the game's map's own picture in the unknown
+			map's place, read from the player's map - h2_map_picture.c) */
+			if (owner == H2_MENU_SCREEN_LOBBY && strstr(b->tag, "unknown_map"))
+			{
+				struct network_game *game = network_game_get_game();
+				char const *name = game ? strrchr(game->map.name, '\\') : NULL;
+				real u1 = 1.0f, v1 = 1.0f;
+				struct bitmap_data *picture = game ? h2_map_picture_get(name ? name + 1 : game->map.name, FALSE, &u1, &v1) : NULL;
+
+				if (picture)
+				{
+					real x0 = frame->x + (real)b->x * frame->scale, y0 = frame->y - (real)b->y * frame->scale;
+					real sx = b->scale[0] > 0.0f ? b->scale[0] : 1.0f, sy = b->scale[1] > 0.0f ? b->scale[1] : 1.0f;
+
+					h2_menu_quad(picture, x0, y0, x0 + (real)b->width * sx * frame->scale, y0 + (real)b->height * sy * frame->scale,
+						0.0f, 0.0f, u1, v1, h2_menu_color(alpha, 1.0f, 1.0f, 1.0f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+					continue;
+				}
+			}
 			if (owner & H2_MENU_OWNER_SKIN)
 			{
 				real tall = (real)b->height * (b->scale[1] > 0.0f ? b->scale[1] : 1.0f);
@@ -2392,6 +2414,8 @@ static void h2_menu_choose(short screen, long item)
 			link game hosted - this engine's start, from its main menu) */
 			platform_log("h2 menu: starting %s on %s (%s)", h2_menu.variant, id,
 				h2_menu.game_kind == 0 ? "split screen" : "hosted");
+			snprintf(h2_menu.map, sizeof(h2_menu.map), "%s", id);
+			h2_menu.lobby_again = FALSE;
 			network_test_request(id, h2_menu.variant, h2_menu.game_kind == 0);
 			h2_menu.leaving = TRUE;
 			h2_menu.returning = TRUE;
@@ -3544,6 +3568,16 @@ void h2_menu_main_menu_update(void)
 			is up; a split screen game's too) */
 			h2_menu.away = FALSE;
 			platform_log("h2 menu: the game over: back to Halo 2's lobby");
+		}
+		else if (main_menu_is_active() && h2_menu.away && h2_menu.game_kind == 0 && h2_menu.map[0] && !h2_menu.lobby_again)
+		{
+			/* (a split screen game's end: its pregame lobby again, as Halo
+			2's - the local game asked for once more, its map and game type
+			the same; once: a lobby left is not asked for again) */
+			h2_menu.away = FALSE;
+			h2_menu.lobby_again = TRUE;
+			platform_log("h2 menu: the game over: back to Halo 2's split screen lobby (%s on %s)", h2_menu.variant, h2_menu.map);
+			network_test_request(h2_menu.map, h2_menu.variant, TRUE);
 		}
 		else if (main_menu_is_active() && h2_menu.away)
 		{

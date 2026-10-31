@@ -6800,8 +6800,10 @@ static void widget_instance_render_recursive(
 			extern boolean menu_tags_bitmap_fits_widget(long bitmap_tag_index);
 			/* (a menus folder picture drawn whole into the widget, scaled:
 			menu_tags.c, <bitmap fit="widget">) */
-			boolean fit = h2_emblem_picture || (!custom_edition_picture &&
-				menu_tags_bitmap_fits_widget(definition->background_bitmap.index));
+			/* (port: a map's own picture - a Custom Edition map's, a Halo 2
+			map's (h2_map_picture.c) - drawn whole into the widget, scaled) */
+			boolean fit = h2_emblem_picture || custom_edition_picture ||
+				menu_tags_bitmap_fits_widget(definition->background_bitmap.index);
 
 			if (margin > 0 && bounds.x0 <= 0 && bounds.x1 >= 640)
 			{
