@@ -1273,6 +1273,36 @@ static void object_damage_aftermath(
 				damage->owner_player_index,
 				damage->owner_object_index,
 				damage->owner_team_index);
+#ifdef HALO_LINUX
+			/* port: (a Halo 2 level) the riders of a vehicle a player destroyed
+			are that player's kills: Halo 2 passes a vehicle's damage on to its
+			riders with its owner (function_db210, src/damage.cpp), this
+			engine's act of god (object_deplete_body) credits nobody */
+			if (object->object.type == _object_type_vehicle && damage->owner_player_index != NONE)
+			{
+				boolean h2_rules_level(void);
+				void damage_kill_object_for_player(long object_index, long player_index);
+
+				if (h2_rules_level())
+				{
+					long rider_index = object->object.first_child_object_index;
+
+					while (rider_index != NONE)
+					{
+						struct unit_datum *rider = (struct unit_datum *)object_get(rider_index);
+						long next_index = rider->object.next_object_index;
+
+						if (rider->object.type == _object_type_biped && rider->unit.player_index != NONE &&
+							rider->unit.parent_seat_index != NONE && rider_index != damage->owner_object_index &&
+							!TEST_FLAG(rider->object.damage_flags, _object_dead_bit))
+						{
+							damage_kill_object_for_player(rider_index, damage->owner_player_index);
+						}
+						rider_index = next_index;
+					}
+				}
+			}
+#endif
 		}
 	}
 	else if (game_engine_can_score())

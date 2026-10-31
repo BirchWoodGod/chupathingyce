@@ -1941,6 +1941,11 @@ long scenario_tags_load(
 				extern void h2_rules_map_loaded(char const *map_name);
 
 				h2_rules_map_loaded(stripped_scenario_name);
+				{
+					extern void h2_hud_mp_preload(void);
+
+					h2_hud_mp_preload();
+				}
 			}
 #endif
 		}

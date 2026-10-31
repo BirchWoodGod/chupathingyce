@@ -796,6 +796,14 @@ static boolean ctf_weapon_pickup(
 					game_engine_can_score())
 				{
 					player->statistics.multiplayer_statistics.ctf_statistics.flag_returns++;
+#ifdef HALO_LINUX
+					/* port: a Halo 2 level's flag return medal (h2_medals.c) */
+					{
+						extern void h2_medals_flag_returned(long player_index);
+
+						h2_medals_flag_returned(player_index);
+					}
+#endif
 					ctf_show_touch_return(player_index);
 					if (VALID_INDEX(weapon->object.owner_team_index, NUMBER_OF_CTF_TEAMS))
 					{
@@ -817,6 +825,14 @@ static boolean ctf_weapon_pickup(
 				game_engine_can_score())
 			{
 				player->statistics.multiplayer_statistics.ctf_statistics.flag_grabs++;
+#ifdef HALO_LINUX
+				/* port: a Halo 2 level's flag taken medal (h2_medals.c) */
+				{
+					extern void h2_medals_flag_grabbed(long player_index);
+
+					h2_medals_flag_grabbed(player_index);
+				}
+#endif
 				if (!game_engine_get_variant()->game_engine_variant.ctf.assault)
 				{
 					ctf_set_flag_warning(weapon->object.owner_team_index, TRUE);

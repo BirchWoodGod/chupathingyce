@@ -76,6 +76,7 @@ machine (their datum identifiers need not be).
 #include "physics/collisions.h"
 #include "network_coop.h"
 #include "ragdolls_props.h"
+#include "h2_medals.h"
 #include "network_distributed.h"
 #include "network_anticheat.h"
 #include "network_wire.h"
@@ -4250,6 +4251,8 @@ void network_distributed_tick(
 		if (distributed_statistics_due || game_time_get() % STATISTICS_INTERVAL_TICKS == 0)
 			distributed_send_statistics(game_time_get() % STATISTICS_REFRESH_TICKS == 0);
 		distributed_statistics_due = FALSE;
+		/* (a Halo 2 level's medals, the same way: h2_medals.c) */
+		h2_medals_network_send(game_time_get() % STATISTICS_REFRESH_TICKS == 0);
 		/* (before the players, so clients load a new BSP before they hear
 		where the host moved everyone into it) */
 		if (network_coop_active() && (global_structure_bsp_index_get() != distributed_sent_structure_bsp_index ||
@@ -4396,6 +4399,7 @@ static boolean distributed_message_stale(
 	case _distributed_message_coop_device_states:
 	case _distributed_message_props_states:
 	case _distributed_message_map_weather:
+	case _distributed_message_h2_medals:
 		break;
 	default:
 		return FALSE;
@@ -5280,6 +5284,7 @@ void network_distributed_handle_message(
 	case _distributed_message_coop_device_states: entry_size = network_coop_device_state_entry_size(); break;
 	case _distributed_message_props_states: entry_size = ragdolls_props_network_entry_size(); break;
 	case _distributed_message_map_weather: entry_size = network_coop_map_weather_entry_size(); break;
+	case _distributed_message_h2_medals: entry_size = h2_medals_network_entry_size(); break;
 	case _distributed_message_pickups: entry_size = sizeof(struct distributed_pickup); break;
 	case _distributed_message_player_inputs: entry_size = sizeof(struct distributed_player_input); break;
 	case _distributed_message_relayed_actions: entry_size = DISTRIBUTED_RELAYED_ACTION_MINIMUM_SIZE; break;
@@ -5444,6 +5449,9 @@ void network_distributed_handle_message(
 	case _distributed_message_map_weather:
 		network_coop_handle_map_weather(entries);
 		break;
+	case _distributed_message_h2_medals:
+		h2_medals_network_handle(entries, header.count, machine_index);
+		break;
 	case _distributed_message_forge_requests:
 		forge_net_handle_requests(machine_index, entries, header.count);
 		break;
@@ -5534,6 +5542,7 @@ void network_distributed_handle_message(
 		if (loaded)
 		{
 			distributed_send_all_statistics(machine_index);
+			h2_medals_network_send_all(machine_index);
 			distributed_send_game_state(machine_index);
 		}
 		/* (OpenCE 32: the aim assist policy, at each ready) */

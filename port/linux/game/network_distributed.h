@@ -83,6 +83,11 @@ enum
 	changes and every second (network_coop.c, h2_scripts.c); after the
 	props' number: a build without it drops it as a kind it does not know */
 	_distributed_message_map_weather,
+	/* a Halo 2 level's medals and post-game counts, the host's, to its
+	joiners as they change and once a second (h2_medals.c, unreliable);
+	after the weather's number, only on this project's wire (never a
+	crossplay game's): a build without it drops it as a kind it does not know */
+	_distributed_message_h2_medals,
 	/* the host's actors' units: their control and state (network_actors.c).
 	A number of its own, clear of the kinds upstream adds: a build without
 	it drops the message as a kind it does not know, so the network version
