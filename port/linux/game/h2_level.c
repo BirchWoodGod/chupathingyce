@@ -4233,14 +4233,23 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 			map's alpha times the detail map's - the tyres' rubber matte) */
 			if (s->group == 'senv' && s->material.known && !s->in_bsp && s->detail_alpha == 0.0f)
 				s->detail_alpha = s->material.detail_tag != NONE ? image_mean_alpha(build, s->material.detail_tag) : -1.0f;
-			if (s->group != 'senv' || !s->material.known || !s->material.has_env || s->cube_bitmap == NONE ||
-				s->multipurpose_bitmap != NONE || s->specular_multipurpose != NONE || s->material.base_tag == NONE)
+			if (s->group == 'senv' && s->material.change_colour_tag != NONE && getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 materials: %s: change colour tag, known %d env %d cube %ld in_bsp %d multipurpose %ld/%ld base %ld\n", h2_cache_tag_name(build->cache, s->h2_tag),
+					(int)s->material.known, (int)s->material.has_env, (long)s->cube_bitmap, (int)s->in_bsp, (long)s->multipurpose_bitmap, (long)s->specular_multipurpose, (long)s->material.base_tag);
+			/* (a change colour template with no reflection too - tex_bump_one_change_color,
+			Elongation's crates, their blue and red from the object's change colours:
+			the map holds its masks alone) */
+			if (s->group != 'senv' || !s->material.known || s->multipurpose_bitmap != NONE ||
+				s->specular_multipurpose != NONE || s->material.base_tag == NONE ||
+				((!s->material.has_env || s->cube_bitmap == NONE) && (s->in_bsp || s->material.change_colour_tag == NONE)))
 			{
 				continue;
 			}
 			pixels = image_pixels(build, s->material.base_tag, &w, &h, &format, &size);
 			mask = h2_material_alpha_mask(pixels, size, w, h, format, side);
 			free(pixels);
+			if (!mask && s->material.change_colour_tag != NONE)
+				mask = calloc(side, side);
 			if (!mask)
 				continue;
 			linear = malloc(side * side * 2);
@@ -4265,6 +4274,8 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 				unsigned short cw, ch, cformat;
 				unsigned long csize;
 				unsigned char *cc = image_pixels(build, s->material.change_colour_tag, &cw, &ch, &cformat, &csize);
+				if (getenv("HALO_H2_DEBUG"))
+					fprintf(stderr, "h2 materials: %s: mask %p %dx%d format %d size %lu\n", h2_cache_tag_name(build->cache, s->h2_tag), cc, cw, ch, cformat, csize);
 				/* (DXT1, or DXT3/5's colour halves - the Chief's helmet's mask
 				is DXT3) */
 				boolean colour_halves = cc && (cformat == 15 || cformat == 16) && csize >= (unsigned long)cw * ch;
@@ -4278,11 +4289,32 @@ H2_ALIGN static void shader_model_maps_make(struct build *build)
 					for (n = 0; n < blocks; n++)
 						memmove(cc + 8 * n, cc + 16 * n + 8, 8);
 				}
+				/* (or 32 bits - Elongation's crates' mask -, in the Xbox's swizzle
+				as a lightmap page is) */
+				if (!argb && cc && cformat == 11 && csize >= (unsigned long)cw * ch * 4 && cw && ch)
+				{
+					argb = malloc((unsigned long)cw * ch * 4);
+					if (argb)
+					{
+						unsigned long u, v, m = cw < ch ? cw : ch;
+
+						for (v = 0; v < ch; v++)
+						{
+							for (u = 0; u < cw; u++)
+							{
+								unsigned long index = (u / m + (v / m) * (cw / m)) * m * m + morton(u % m, v % m);
+
+								memcpy(argb + 4 * (v * cw + u), cc + 4 * index, 4);
+							}
+						}
+					}
+				}
 				if (argb)
 				{
 					unsigned long x, y;
 
-					dxt1_decode(cc, cw, ch, argb);
+					if (cformat != 11)
+						dxt1_decode(cc, cw, ch, argb);
 					for (y = 0; y < side; y++)
 					{
 						for (x = 0; x < side; x++)
