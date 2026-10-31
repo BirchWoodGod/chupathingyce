@@ -5297,6 +5297,7 @@ static void h3_custom_begin(long profile_index, struct player_profile *profile, 
 	player_cosmetics_preview_visor(h3_custom.visor);
 	h2_emblem_profile_get(profile_index, &h3_custom.emblem);
 	h3_custom.emblem_saved = h3_custom.emblem;
+	player_looks_packs_prune();
 	player_looks_profile_get(profile_index, &h3_custom.looks);
 	/* (a profile of before: Halo 2's own choice of species its look) */
 	if (!h3_custom.looks.looks[PLAYER_LOOK_SLOT_ALL].model && h3_custom.emblem.model)
@@ -5760,9 +5761,18 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 			h3_custom.look_game == PLAYER_LOOK_SLOT_HALO2 ? "HALO 2" : "HALO CE"));
 		break;
 	case _h3_custom_model:
-		snprintf(text, size, "%s", T(player_looks_model_name(h3_custom_look()->model)));
+	{
+		struct player_model model;
+
+		if (player_models_listed() && player_models_get(h3_custom.model, &model))
+			snprintf(text, size, "%s", model.name);
+		else if (!player_models_listed() && player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) == PLAYER_LOOK_MODEL_H1_SPARTAN)
+			snprintf(text, size, "%s", T("N/A"));
+		else
+			snprintf(text, size, "%s", T(player_looks_model_name(h3_custom_look()->model)));
 		h3_capitals(text);
 		break;
+	}
 	case _h3_custom_helmet:
 	case _h3_custom_left_shoulder:
 	case _h3_custom_right_shoulder:
@@ -5893,19 +5903,35 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 		break;
 	case _h3_custom_model:
 		{
+			/* (the models this machine has the files for, then - the feature
+			on, off by default - each Custom Edition model found) */
 			struct player_look_saved *look = h3_custom_look();
-			short model = player_looks_model_step(look->model, (short)step);
+			short offered[PLAYER_LOOK_MODELS], count = 0, model, at = 0;
+			short customs = player_models_listed() ? (short)player_models_count() : 0;
 
-			/* (one model to choose from: the refusal's sound) */
-			if (model == look->model)
+			for (model = 0; model < PLAYER_LOOK_MODELS; model++)
+			{
+				if (player_looks_model_offered(model))
+				{
+					if (model == look->model)
+						at = count;
+					offered[count++] = model;
+				}
+			}
+			/* (one model to choose from: N/A, not changed - the refusal's sound) */
+			if (count + customs <= 1)
 			{
 				ui_play_audio_feedback_sound(4);
-				platform_log("menus: h3 customize: MODEL has one choice here");
+				platform_log("menus: h3 customize: MODEL N/A, not changed (player models off)");
 				return TRUE;
 			}
-			look->model = (unsigned char)model;
+			if (h3_custom.model != NONE)
+				at = (short)(count + h3_custom.model);
+			at = (short)h3_custom_step(at, count + customs, step);
+			h3_custom.model = at >= count ? (short)(at - count) : NONE;
+			look->model = (unsigned char)(at < count ? offered[at] : PLAYER_LOOK_MODEL_H1_SPARTAN);
+			h3_custom.model_said[0] = 0;
 			h3_custom.look_changed_us = vita_host_time_us();
-			platform_log("menus: h3 customize: model %s", player_looks_model_name(model));
 		}
 		break;
 	case _h3_custom_helmet:
@@ -6071,7 +6097,7 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 		/* (a look's pack is a build of seconds: asked for once the rows have
 		stopped changing) */
 		if (vita_host_time_us() - h3_custom.look_changed_us > H3_CUSTOM_LOOK_REST_US)
-			menu_scene_spartan_model(player_looks_preview_pack(h3_custom_look()));
+			menu_scene_spartan_model(h3_custom.model != NONE ? player_models_pack(h3_custom.model) : player_looks_preview_pack(h3_custom_look()));
 	}
 	if (blocked)
 		;
@@ -6280,6 +6306,7 @@ static void h3_custom_update(struct widget_instance *list)
 		found->animation.current_frame_index = h3_swatch_frame(h3_custom_color_of(profile));
 	h3_custom_spartan_preview(screen, h3_custom_color_of(profile), h3_custom_preview_blocked(focused));
 	player_cosmetics_preview_visor(h3_custom.visor);
+	player_looks_preview_secondary(h3_custom.emblem.colors[1]);
 	/* (under the preview: the colour's name, or how the model's pack is
 	coming: built the first time, or why it cannot be) */
 	{
@@ -6292,9 +6319,10 @@ static void h3_custom_update(struct widget_instance *list)
 		corner says only how a model's pack is coming) */
 		snprintf(line, sizeof(line), "%s", halo_menu_style_online() ? "" :
 			T(player_cosmetics_color_name(h3_custom_color_of(profile))));
-		if (player_looks_preview_pack(h3_custom_look()))
+		if (player_models_get(h3_custom.model, &model) || player_looks_preview_pack(h3_custom_look()))
 		{
-			snprintf(model.name, sizeof(model.name), "%s", player_looks_model_name(h3_custom_look()->model));
+			if (h3_custom.model == NONE)
+				snprintf(model.name, sizeof(model.name), "%s", player_looks_model_name(h3_custom_look()->model));
 			if (state == _scene_pack_state_building)
 				snprintf(line, sizeof(line), T("Building the model... %ld%%"), progress);
 			else if (state == _scene_pack_state_failed)
@@ -6368,6 +6396,16 @@ static void h3_custom_save(void)
 		return;
 	memcpy(&saved, edit, sizeof(saved));
 	h3_profile_name(name, sizeof(name), &saved);
+	/* (port: a Custom Edition player model, the feature on, kept in the port's
+	own file: player_models.c) */
+	if (h3_custom.model != h3_custom.model_saved)
+	{
+		boolean kept = player_models_profile_choose(h3_custom.index, h3_custom.model);
+
+		platform_log("menus: h3 customize: %s: model %d %s", name, h3_custom.model, kept ? "saved" : "could not be saved");
+		if (kept)
+			h3_custom.model_saved = h3_custom.model;
+	}
 	/* (port: the player's looks, kept in the port's own file: player_looks.h.
 	Halo 2's species is its look's: the biped its levels spawn) */
 	h3_custom_look()->visor = (unsigned char)h3_custom.visor;

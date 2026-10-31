@@ -109,6 +109,8 @@ void player_looks_draw(
 stock Spartan's, Halo 2's are not in a pack yet), the second colour shown */
 char const *player_looks_preview_pack(struct player_look_saved const *look);
 void player_looks_preview_secondary(short color);
+/* (CUSTOMIZATION's opening) the looks' packs on the disk held to a few */
+void player_looks_packs_prune(void);
 
 /* a console command that starts with "looks" (tests): "show" */
 boolean player_looks_command(char const *arguments);

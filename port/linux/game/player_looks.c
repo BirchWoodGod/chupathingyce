@@ -50,12 +50,14 @@ room, and a game of many looks keeps the first few.
 #include "h3_spartan.h"
 #include "h2_player_models.h"
 #include "look_net.h"
+#include "../src/posix.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 void platform_log(char const *format, ...);
+void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
 long menu_scene_spartan_object(void);
 boolean custom_edition_maps_h2_level(char const *level_name);
 
@@ -77,6 +79,8 @@ enum
 	LOOK_TEXT_SIZE = 200,
 	PACK_NAME_SIZE = 32,
 	MAXIMUM_DRAWN_NODES = 64,
+	/* the looks' packs kept on the disk */
+	MAXIMUM_KEPT_PACKS = 24,
 	/* a multiplayer scenario (scenario_definitions.h) */
 	SCENARIO_TYPE_MULTIPLAYER = 1,
 };
@@ -1029,6 +1033,52 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 #else
 	(void)object_index, (void)model_index, (void)node_matrices, (void)region_permutations, (void)change_colors, (void)unit, (void)look,
 		(void)secondary, (void)worn_index, (void)rgb;
+#endif
+}
+
+void player_looks_packs_prune(void)
+{
+#ifndef HALO_VITA
+	/* (each look is a pack of tens of MB in t:\packs: only the latest kept) */
+	char directory[1024], entry[256];
+	struct { char name[48]; unsigned long seconds; } packs[MAXIMUM_KEPT_PACKS + 1];
+	short count = 0;
+	void *listing;
+
+	platform_translate_path("t:\\packs", directory, sizeof(directory));
+	listing = posix_directory_open(directory);
+	while (listing && posix_directory_next(listing, entry, sizeof(entry)))
+	{
+		char path[1300];
+		struct posix_file_information information;
+		long length = (long)strlen(entry);
+		short index, oldest = 0;
+
+		if (strncmp(entry, "h3_", 3) || length < 6 || length >= 48 || strcmp(entry + length - 5, ".pack"))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", directory, entry);
+		if (posix_stat(path, &information) != 0)
+			continue;
+		snprintf(packs[count].name, sizeof(packs[count].name), "%s", entry);
+		packs[count].seconds = information.modification_seconds;
+		count++;
+		if (count <= MAXIMUM_KEPT_PACKS)
+			continue;
+		/* (one too many: the oldest goes, its mark too) */
+		for (index = 1; index < count; index++)
+		{
+			if (packs[index].seconds < packs[oldest].seconds)
+				oldest = index;
+		}
+		snprintf(path, sizeof(path), "%s/%s", directory, packs[oldest].name);
+		remove(path);
+		snprintf(path, sizeof(path), "%s/%s.ok", directory, packs[oldest].name);
+		remove(path);
+		platform_log("player looks: %s removed, the oldest of the looks kept", packs[oldest].name);
+		packs[oldest] = packs[--count];
+	}
+	if (listing)
+		posix_directory_close(listing);
 #endif
 }
 

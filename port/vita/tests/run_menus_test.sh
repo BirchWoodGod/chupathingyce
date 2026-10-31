@@ -1727,19 +1727,19 @@ for case in $cases; do
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ] || [ ! -r "$h3_shared" ]; then
 			echo "--- h3spartan"; echo "SKIP: no HALO_TEST_PROFILE, or no MCC Halo 3 maps"; continue
 		fi
-		# (down nine: past the emblem's rows, the player's MCC having Halo 2 too; right twice: past the Elite)
+		# (down nine: past the emblem's rows, the player's MCC having Halo 2 too; right: the next model offered)
 		spartan_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:6000"
 		spartan_pad="$spartan_pad down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 wait:150:1500 right:150:500 wait:150:1500 right:150:500 wait:150:7000 b wait:150:3000 b wait:150:3000"
 		profile_from=$HALO_TEST_PROFILE run h3spartan "$menus_data" 56 "$spartan_pad" HALO_MENU_STYLE=halo3 HALO_H3_MODELS=1 HALO_DEBUG_SCREEN_SIZE=1280x720 \
 			"HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
 		log=$out/h3spartan/run.log
 		grep -aq "menus: h3 customize: model HALO 3 SPARTAN" "$log" || fail h3spartan "MODEL did not step to Halo 3's Spartan"
-		grep -aq "scene packs: h3_spartan: built from" "$log" || fail h3spartan "its pack was not built"
-		grep -aq "menus: h3 scene object 6: h3.characters.spartan.mp_spartan (h3_spartan) at .* made" "$log" ||
+		grep -aq "scene packs: h3_[0-9a-f]*: built from" "$log" || fail h3spartan "its pack was not built"
+		grep -aq "menus: h3 scene object 6: h3.characters.spartan.mp_spartan (h3_[0-9a-f]*) at .* made" "$log" ||
 			fail h3spartan "the preview did not show it"
-		grep -aq "player models: 869079979327 chose Halo 3 Spartan" "$log" || fail h3spartan "Circle did not keep the choice"
-		grep -q "^869079979327 h3_spartan 0 00000000$" "$out/h3spartan/save/t/player_models.txt" ||
-			fail h3spartan "t:\\player_models.txt does not hold the choice"
+		grep -aq "player looks: 869079979327: one look for all games, Halo 3 Spartan" "$log" || fail h3spartan "Circle did not keep the choice"
+		grep -q "^869079979327 look 0 2 0 " "$out/h3spartan/save/t/player_looks.txt" ||
+			fail h3spartan "t:\\player_looks.txt does not hold the choice"
 		profile_from=$HALO_TEST_PROFILE run h3spartan_off "$menus_data" 22 "$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:3000 b wait:150:2000 b wait:150:2000" \
 			HALO_MENU_STYLE=halo3 HALO_H3_MODELS=0 "HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
 		grep -aq "h3 spartan: offered" "$out/h3spartan_off/run.log" && fail h3spartan "HALO_H3_MODELS=0 still offers it"
