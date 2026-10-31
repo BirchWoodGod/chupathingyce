@@ -11025,7 +11025,7 @@ H2_ALIGN static void water_add(struct build *build, short cluster, float const *
 			plane_add(build, cluster, x0, x1, y0, y1, height, shader, unit, grid);
 			/* (under this engine's water, which shows what is under it: a sea
 			floor everywhere, so the open sea is not black below) */
-			if (build->water_ce && floor_shader != NONE && !getenv("HALO_H2_NO_SEA_FLOOR"))
+			if (build->water_ce && floor_shader != NONE && getenv("HALO_H2_SEA_FLOOR"))
 			{
 				/* (the vertex fog over giant triangles drew a hard band across
 				the sea where they met - its Gouraud crease showed through the
@@ -15551,12 +15551,17 @@ H2_ALIGN static boolean h2_level_build_made(
 				o = region_at(&tags, root);
 				if (build->planar_fogs[kf].water)
 				{
-					/* (the water's: is water, opaque at its depth - this engine's
-					distances, Halo 2's underwater fog's colour) */
+					/* (the water's: is water, Halo 2's underwater fog tag's
+					density, opaque distance and depth - Zanzibar's 1.0, 1.0, 0.5:
+					the seabed sand shows through the shallows only, the deeper
+					bay its grey-green (owner 065529) - and colour. Before: this
+					engine's 25 and 0.7, the sand showing across the whole bay) */
 					write16(o, 1);
-					writef(o + 0x58, 1.0f);
-					writef(o + 0x60, getenv("HALO_H2_WATER_FOG_DISTANCE") ? (float)atof(getenv("HALO_H2_WATER_FOG_DISTANCE")) : 25.0f);
-					writef(o + 0x68, getenv("HALO_H2_WATER_FOG_DEPTH") ? (float)atof(getenv("HALO_H2_WATER_FOG_DEPTH")) : 0.7f);
+					writef(o + 0x58, build->planar_fogs[kf].density > 0.0f && build->planar_fogs[kf].density <= 1.0f ? build->planar_fogs[kf].density : 1.0f);
+					writef(o + 0x60, getenv("HALO_H2_WATER_FOG_DISTANCE") ? (float)atof(getenv("HALO_H2_WATER_FOG_DISTANCE")) :
+						build->planar_fogs[kf].distance > 0.0f ? build->planar_fogs[kf].distance : 25.0f);
+					writef(o + 0x68, getenv("HALO_H2_WATER_FOG_DEPTH") ? (float)atof(getenv("HALO_H2_WATER_FOG_DEPTH")) :
+						build->planar_fogs[kf].depth > 0.0f ? build->planar_fogs[kf].depth : 0.7f);
 					for (c = 0; c < 3; c++)
 						writef(o + 0x78 + 4 * c, getenv("HALO_H2_WATER_FOG_RED") ? (c == 0 ? 1.0f : 0.0f) : build->planar_fogs[kf].color[c]);
 				}

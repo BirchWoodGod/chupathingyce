@@ -945,7 +945,7 @@ static boolean h2_water_pass_draw(struct transparent_geometry_group *group,
 	/* (the bump's tilt times a gain: Halo 2's pass scales its bump by the
 	texbem matrix (pass constants the H2EK does not list); 1 reads the
 	map as it is) */
-	uniforms[8][0] = h2_water_env("HALO_H2_WATER_BUMP_GAIN", 3.0f);
+	uniforms[8][0] = h2_water_env("HALO_H2_WATER_BUMP_GAIN", 1.0f);   /* (the bump map as it is: MCC's soft wobble; 3 read as high-contrast blotches) */
 	uniforms[8][1] = uniforms[8][2] = uniforms[8][3] = 0.0f;
 	halo_custom_fragment_program(cube ? h2_water_fragment_source_cube : h2_water_fragment_source, &uniforms[0][0], 9);
 	rasterizer_transparent_geometry_group_draw__internal(group, FALSE);
