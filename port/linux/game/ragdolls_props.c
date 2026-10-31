@@ -320,6 +320,8 @@ struct props_kind
 	boolean holds;
 	real hold_vitality;
 	real hold_threshold;
+	boolean hold_thin;          /* (its section's material thin metal, not thick: the damage table) */
+	boolean hold_marker;        /* (a target of that section: a blast in its radius counts again) */
 	char hold_region[32];
 	char hold_effect[128];
 	real mass;
@@ -1127,6 +1129,38 @@ of the pin's section, loosened when the pin is shot away) */
 							h2_cache_string(cache, h2_cache_read32(cache, response + 0x1C), kind->hold_region,
 								sizeof(kind->hold_region));
 							snprintf(kind->hold_effect, sizeof(kind->hold_effect), "%s", effect_name ? effect_name : "");
+							/* (a target of this section: hlmt targets 0x68, 0x1C each, section at 0xC) */
+							{
+								long target_count = 0, m;
+								unsigned long targets;
+
+								if (h2_cache_block(cache, model.address + 0x68, 0x1C, &target_count, &targets))
+								{
+									for (m = 0; m < target_count; m++)
+									{
+										if (props_read_short(cache, targets + 0x1C * m + 0xC) == sc)
+											kind->hold_marker = TRUE;
+									}
+								}
+							}
+							/* (the metal of the material this section is struck on) */
+							{
+								long material_count = 0, m;
+								unsigned long materials;
+								char metal[64];
+
+								if (h2_cache_block(cache, model.address + 0x58, 0x14, &material_count, &materials))
+								{
+									for (m = 0; m < material_count; m++)
+									{
+										if (props_read_short(cache, materials + 0x14 * m + 6) == sc &&
+											h2_cache_string(cache, h2_cache_read32(cache, materials + 0x14 * m + 0xC), metal, sizeof(metal)))
+										{
+											kind->hold_thin = strstr(metal, "metal_thin") != NULL;
+										}
+									}
+								}
+							}
 						}
 					}
 				}
@@ -3665,7 +3699,8 @@ struct props_swing
 	short rest_ticks;
 	/* (its kind's holding section: the damage it has taken, and where it is
 	struck - its region's node's collision, a sphere in the world at rest) */
-	real hold_damage;
+	real hold_damage;           /* (for the log) */
+	long hold_level;            /* Halo 2's section's fill, 0..255 */
 	boolean released;
 	short hold_node;            /* (NONE: none of its region's name) */
 	real_point3d hold_centre;
@@ -3693,6 +3728,8 @@ static struct
 #define PROPS_SWING_SLEEP_TICKS 30
 /* what a stop gives back of the motion into it */
 #define PROPS_SWING_RESTITUTION 0.25f
+/* (a swing part's half width, for a blast's distance to it) */
+#define PROPS_SWING_HALF_WIDTH 0.6f
 /* the fastest a blow turns a part (radians a tick) */
 #define PROPS_SWING_MOST 0.25f
 
@@ -4364,6 +4401,10 @@ static void props_swings_tick(
 
 /* the holding section's transition effect (h2_effects.c made Halo 2's
 effects this level's tags, h2\<its name>), where it was */
+/* (object_cause_damage's node, for the blow noted next) */
+static long props_struck_object = NONE;
+static short props_struck_node = NONE;
+
 static void props_swing_hold_effect(
 	struct props_swing const *swing)
 {
@@ -4378,6 +4419,146 @@ static void props_swing_hold_effect(
 		return;
 	effect_new_unattached_from_markers(effect, swing->object_index, global_zero_vector3d, 1, names, &swing->hold_centre,
 		global_up3d, 1.0f, 1.0f, NULL, NULL, FALSE);
+}
+
+/* damage taken by a swing's holding section. Halo 2's damage.cpp
+function_daaa0: the section's level is a byte, raised by each hit's share of
+the span to the response's threshold (the sum truncated, each hit), and the
+response fires when it is full. Its damage is the object's maximum vitality's
+share. function_da110, the response: Zanzibar's crane its pin gone, the group
+"iluvcock" (hinge01) loosened */
+static void props_swing_hold_strike(
+	struct props_swing *swing,
+	real amount)
+{
+	struct props_kind const *kind = &props.kinds[swing->kind];
+	real fraction = amount / MAX(kind->hold_vitality, 1e-3f) / MAX(1.f - kind->hold_threshold, 1.f / 255.f);
+	short j;
+
+	if (!(fraction > 0.f))
+		return;
+	swing->hold_damage += amount;
+	swing->hold_level = PIN((long)(fraction * 255.f + (real)swing->hold_level), 0, 255);
+	if (props_log_level())
+	{
+		platform_log("h2 physics: swing %08lx %s: its '%s' struck for %.2f, total %.2f, level %ld of 255", (unsigned long)swing->object_index,
+			kind->name, kind->hold_region, (double)amount, (double)swing->hold_damage, swing->hold_level);
+	}
+	if (swing->hold_level < 255)
+		return;
+	swing->released = TRUE;
+	for (j = 0; j < swing->joint_count; j++)
+		swing->joints[j].held = FALSE;
+	swing->awake = TRUE;
+	swing->still_ticks = 0;
+	props_swing_pose(swing);
+	props_swing_hold_effect(swing);
+	platform_log("h2 physics: swing %08lx %s: its '%s' destroyed, let go", (unsigned long)swing->object_index,
+		kind->name, kind->hold_region);
+}
+
+void ragdolls_props_note_struck_node(
+	long object_index,
+	short node_index)
+{
+	props_struck_object = object_index;
+	props_struck_node = node_index;
+}
+
+/* a point's distance to a segment */
+static real props_segment_distance(
+	real_point3d const *point,
+	real_point3d const *a,
+	real_point3d const *b)
+{
+	real_vector3d along, to;
+	real length2, t;
+	real_point3d nearest;
+
+	props_between(a, b, &along);
+	props_between(a, point, &to);
+	length2 = props_dot(&along, &along);
+	t = length2 > 1e-6f ? PIN(props_dot(&to, &along) / length2, 0.f, 1.f) : 0.f;
+	nearest = *a;
+	props_move(&nearest, &along, t);
+	return props_distance(point, &nearest);
+}
+
+/* an explosion and a swing held by a section. Halo 2's damage.cpp: the
+blast's falloff is from the object's nearest point (function_d74e0), not a
+centre - our sphere, about the crane's raised arm, is 2.7 wu over its pin -;
+its damage is the object's indirect section's, from anywhere on it, the
+pin's (function_d8cb0, the default region), on its indirect material; and a
+target marker in the blast's radius takes it again (function_d82e0): the
+pin's "spooge", size 0.25 */
+void ragdolls_props_note_area_damage(
+	long object_index,
+	struct damage_data const *damage)
+{
+	struct props_swing *swing = props_swing_of_object(object_index);
+	struct props_kind const *kind;
+	struct damage_effect_definition const *effect;
+	struct collision_result collision;
+	real_vector3d to;
+	real nearest, to_section, amount, scale, range;
+	boolean blocked;
+	short j;
+
+	if (!swing || !damage || damage->definition_index == NONE || props_tier() == _props_tier_off || !props_authority() ||
+		!props.kinds[swing->kind].holds || swing->released || !(effect = damage_effect_definition_get(damage->definition_index)))
+	{
+		return;
+	}
+	kind = &props.kinds[swing->kind];
+	to_section = MAX(0.f, props_distance(&damage->epicenter, &swing->hold_centre) - swing->hold_radius);
+	nearest = to_section;
+	for (j = 0; j < swing->joint_count; j++)
+	{
+		real_point3d centre, tip, pivot = swing->joints[j].pivot;
+		real_vector3d along;
+		real distance;
+
+		props_swing_centre(swing, j, &centre);
+		if (j == 0)
+		{
+			/* (the arm: from its pivot through its centre of mass, as far again) */
+			props_between(&pivot, &centre, &along);
+			tip = pivot;
+			props_move(&tip, &along, 2.f);
+			distance = props_segment_distance(&damage->epicenter, &pivot, &tip);
+		}
+		else
+		{
+			distance = props_distance(&damage->epicenter, &centre);
+		}
+		nearest = MIN(nearest, MAX(0.f, distance - PROPS_SWING_HALF_WIDTH));
+	}
+	if (nearest > effect->cutoff_radius)
+		return;
+	/* (the world between the blast and the crate: a wall stops it) */
+	props_between(&damage->epicenter, &swing->hold_centre, &to);
+	blocked = collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+		&damage->epicenter, &to, object_index, &collision);
+	if (blocked)
+	{
+		props_between(&damage->epicenter, &swing->joints[0].pivot, &to);
+		blocked = collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+			&damage->epicenter, &to, object_index, &collision);
+	}
+	if (blocked)
+		return;
+	range = effect->cutoff_radius - effect->falloff_radius;
+	scale = range > 0.f ? PIN(1.f - (nearest - effect->falloff_radius) / range, 0.f, 1.f) : 1.f;
+	amount = ((1.f - scale) * effect->damage.damage_minimum + scale * effect->damage.damage_upper_bound) *
+		h2_damage_metal_multiplier(damage->definition_index, kind->hold_thin);
+	if (props_log_level())
+	{
+		platform_log("h2 physics: swing %08lx: a blast %.2f wu off its part, %.2f off its '%s', scale %.2f, damage %.2f", (unsigned long)object_index,
+			(double)nearest, (double)to_section, kind->hold_region, (double)scale, (double)amount);
+	}
+	props_swing_hold_strike(swing, amount);
+	if (!swing->released && to_section - 0.25f <= effect->cutoff_radius && kind->hold_marker)
+		props_swing_hold_strike(swing, amount);
 }
 
 /* (ragdolls_props_note_damage) a blow to a swing: the host's alone */
@@ -4432,37 +4613,21 @@ static void props_swing_note_damage(
 		speed = melee ? PROPS_MELEE_SPEED : MAX(PROPS_SHOT_SPEED,
 			MAX(0.f, effect->damage.instantaneous_acceleration) / TICKS_PER_SECOND);
 	}
-	/* (its holding section struck - a shot at it, a blast that reaches it -:
-	its damage, Halo 2's; past its response's threshold the section is
-	destroyed and what it held let go: the main crane's arm falls) */
-	if (props.kinds[swing->kind].holds && !swing->released)
+	/* (a direct blow to its holding section's part: shots on its region's
+	node alone - Halo 2's section of the collision material struck; the arm
+	and link are other sections' -, with the damage table on its metal; a
+	blast counts through ragdolls_props_note_area_damage) */
+	if (props.kinds[swing->kind].holds && !swing->released && !explosion)
 	{
 		struct props_kind const *kind = &props.kinds[swing->kind];
-		real reach = explosion ? effect->cutoff_radius : 0.3f;
-		real_point3d struck = explosion ? damage->epicenter : damage->origin;
+		boolean on_it = props_struck_object == object_index && props_struck_node != NONE ?
+			props_struck_node == swing->hold_node :
+			props_distance(&damage->origin, &swing->hold_centre) <= swing->hold_radius + 0.3f;
 
-		if (props_distance(&struck, &swing->hold_centre) <= swing->hold_radius + reach)
+		if (on_it)
 		{
-			swing->hold_damage += MAX(0.f, effect->damage.damage_upper_bound) * (explosion ? PIN(damage->scale, 0.f, 1.f) : 1.f);
-			if (props_log_level())
-			{
-				platform_log("h2 physics: swing %08lx %s: its '%s' struck, %.1f of %.1f", (unsigned long)swing->object_index,
-					kind->name, kind->hold_region, (double)swing->hold_damage, (double)kind->hold_vitality);
-			}
-			if (swing->hold_damage >= kind->hold_vitality * (1.f - kind->hold_threshold))
-			{
-				short j;
-
-				swing->released = TRUE;
-				for (j = 0; j < swing->joint_count; j++)
-					swing->joints[j].held = FALSE;
-				swing->awake = TRUE;
-				swing->still_ticks = 0;
-				props_swing_pose(swing);
-				props_swing_hold_effect(swing);
-				platform_log("h2 physics: swing %08lx %s: its '%s' destroyed, let go", (unsigned long)swing->object_index,
-					kind->name, kind->hold_region);
-			}
+			props_swing_hold_strike(swing, MAX(0.f, effect->damage.damage_upper_bound) *
+				h2_damage_metal_multiplier(damage->definition_index, kind->hold_thin));
 		}
 	}
 	props_swing_push(swing, &at, &direction, speed);
@@ -4771,8 +4936,14 @@ void ragdolls_props_test_command(
 	if (!strcmp(word, "pin"))
 	{
 		struct props_swing *swing = NULL;
-		short s, shots = (short)MAX(1, nth);
+		short s, shots;
 		long effect;
+		int count = 1;
+		char want[96] = "battle_rifle_bullet";
+
+		/* (pin n [effect's name's end]) */
+		sscanf(arguments, " %31s %d %95s", word, &count, want);
+		shots = (short)MAX(1, count);
 
 		for (s = 0; s < props_swings.count; s++)
 		{
@@ -4783,7 +4954,7 @@ void ragdolls_props_test_command(
 				break;
 			}
 		}
-		effect = props_test_effect("battle rifle\\bullet", FALSE);
+		effect = props_test_effect(want, FALSE);
 		if (!swing || effect == NONE)
 		{
 			platform_log("props test: no held swing or no effect");
@@ -4799,9 +4970,9 @@ void ragdolls_props_test_command(
 			damage.direction = *global_forward3d;
 			scenario_location_from_point(&damage.location, &damage.origin);
 			damage.scale = 1.f;
-			object_cause_damage(&damage, swing->object_index, NONE, NONE, NONE, NULL);
+			object_cause_damage(&damage, swing->object_index, swing->hold_node, NONE, NONE, NULL);
 		}
-		platform_log("props test: %d shots at the pin of %s", (int)shots, props.kinds[swing->kind].name);
+		platform_log("props test: %d of %s at the pin of %s", (int)shots, tag_get_name(effect), props.kinds[swing->kind].name);
 		return;
 	}
 	/* (swing n speed [dx dy dz]: swinging prop n struck at its part's centre
