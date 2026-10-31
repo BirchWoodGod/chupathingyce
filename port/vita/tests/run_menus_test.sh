@@ -687,7 +687,8 @@ friends_seed() { # FOLDER
 		{ fail friends "the friends could not be made (friends_seed.log)"; cat "$out/friends_seed.log"; }
 }
 # (the main menu: down to MULTIPLAYER, A: the lobby, its NETWORK row focused)
-h3mppad="wait:150:3000 down:150:700 a wait:150:3000"
+# (the hub: down to ELDEWRITO MENU, A; then the main menu: down to MULTIPLAYER, A)
+h3mppad="wait:150:3000 down:150:700 a wait:150:3000 down:150:700 a wait:150:3000"
 
 # the mod manager's content, made at test time in FOLDER (never in the
 # repository): FOLDER/maps, links to the menus data's maps folder's files, a
@@ -3257,8 +3258,8 @@ PY
 			fail h3offline "the game played was not Oddball on Chill Out with the player and the bot"
 		# (the main menu's hub - the game's pick: Halo CE's row, then the collection's shared lobby -
 		# opens first, then the Halo 3 set's screens)
-		grep -aq "menus: hub: THE COLLECTION: the shared multiplayer lobby" "$log" ||
-			fail h3offline "the hub did not open the shared multiplayer lobby"
+		grep -aq "menus: hub: the ElDewrito menu" "$log" ||
+			fail h3offline "the hub did not open the ElDewrito menu"
 		grep -a "ui: screen" "$log" | grep -av "pc.h3\|pc.online.hub" && fail h3offline "a screen not of the Halo 3 set or the hub opened (above)"
 		log=$out/h3offline_infection/run.log
 		grep -aq "menus: h3 gametypes: Infection copied as Vita Infect." "$out/h3offline_copy/run.log" ||

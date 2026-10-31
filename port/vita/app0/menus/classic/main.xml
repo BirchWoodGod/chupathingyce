@@ -23,6 +23,13 @@
 		<frame png="classic/{lang}/main_mods_0.png" width="256" height="64"/>
 		<frame png="classic/{lang}/main_mods_1.png" width="256" height="64"/>
 	</bitmap>
+	<bitmap name="ce/main/hub_art">
+		<frame png="classic/{lang}/main_hub_0.png" width="256" height="64"/>
+		<frame png="classic/{lang}/main_hub_1.png" width="256" height="64"/>
+	</bitmap>
+	<widget name="ce/main/hub" extends="ui\shell\main_menu\main_menu_item_settings" bitmap="ce/main/hub_art">
+		<on event="a start" open="online/hub/screen"/>
+	</widget>
 	<widget name="ce/main/forge" extends="ui\shell\main_menu\main_menu_item_settings" bitmap="ce/main/forge_art">
 		<on event="a start" open="h3/forge/lobby"/>
 	</widget>
@@ -37,12 +44,13 @@
 	</widget>
 	<widget name="ce/main/list" extends="ui\shell\main_menu\main_menu_select_list" classic_patch="true" drop="children">
 		<on event="start" run="port settings panel"/>
-		<child widget="ui\shell\main_menu\main_menu_item_load_camp" x="194" y="247"/>
-		<child widget="ui\shell\main_menu\main_menu_item_multiplayer" x="192" y="279"/>
-		<child widget="ui\shell\main_menu\main_menu_item_settings" x="192" y="311"/>
-		<child widget="ce/main/forge" x="192" y="343"/>
-		<child widget="ce/main/friends" x="192" y="375"/>
-		<child widget="ce/main/fileshare" x="192" y="407"/>
-		<child widget="ce/main/mods" x="192" y="439"/>
+		<child widget="ui\shell\main_menu\main_menu_item_load_camp" x="194" y="235"/>
+		<child widget="ui\shell\main_menu\main_menu_item_multiplayer" x="192" y="264"/>
+		<child widget="ui\shell\main_menu\main_menu_item_settings" x="192" y="293"/>
+		<child widget="ce/main/forge" x="192" y="322"/>
+		<child widget="ce/main/friends" x="192" y="351"/>
+		<child widget="ce/main/fileshare" x="192" y="380"/>
+		<child widget="ce/main/mods" x="192" y="409"/>
+		<child widget="ce/main/hub" x="192" y="438"/>
 	</widget>
 </menus>

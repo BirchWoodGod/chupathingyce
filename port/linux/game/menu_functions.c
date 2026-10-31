@@ -6592,9 +6592,28 @@ static char const *const hub_rows[] =
 {
 	"halo1", "halo2", "collection", "halo3", "friends", "fileshare", "mods", "customization"
 };
+/* (HALO_HUB_LAST's word for each menu's row: "halo1" a save from before the
+three menus) */
+static char const *hub_row_of(char const *last)
+{
+	if (!strcmp(last, "classic"))
+		return "halo1";
+	if (!strcmp(last, "eldewrito"))
+		return "collection";
+	return last;
+}
+
 /* (each game row's badge: the bitmap's frame) */
 static short const hub_badges[] = { 0, 1, 3, 2 };
-#define HUB_GAME_ROWS 4
+/* (no row has one now: a plain heading each) */
+#define HUB_GAME_ROWS 0
+
+static boolean hub_style_is(char const *style)
+{
+	char const *value = getenv("HALO_MENU_STYLE");
+
+	return value && !strcmp(value, style);
+}
 
 static boolean hub_row_shown(short index)
 {
@@ -6625,7 +6644,7 @@ static void hub_update(struct widget_instance *list)
 		child->disabled = !shown;
 		if (child == list->focused_child)
 			focused = index;
-		if (hub.focus_pending && shown && !strcmp(hub_rows[index], last))
+		if (hub.focus_pending && shown && !strcmp(hub_rows[index], hub_row_of(last)))
 			focus = child;
 	}
 	if (hub.focus_pending)
@@ -6634,7 +6653,7 @@ static void hub_update(struct widget_instance *list)
 		if (focus && focus != list->focused_child)
 		{
 			ui_widget_port_give_focus(list, focus);
-			focused = (short)(focus == named(list, "halo2") ? 1 : 0);
+			focused = (short)(focus == named(list, "halo2") ? 1 : focus == named(list, "collection") ? 2 : 0);
 		}
 	}
 	if (focused == NONE)
@@ -6651,7 +6670,7 @@ static void hub_update(struct widget_instance *list)
 		string_show(found, focused);
 	}
 	string_show(named(screen, "text"), focused);
-	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 : focused == 0 ? 2 : 0);
+	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 : focused < 3 ? 2 : 0);
 	if (focused != hub.said)
 	{
 		hub.said = focused;
@@ -21274,13 +21293,17 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: online EXIT: the game closes");
 		exit(EXIT_SUCCESS);
 		return TRUE;
-	/* (the game hub: HALO: COMBAT EVOLVED - the hub closes, back="true" -,
-	HALO 2 - Halo 2's own menu asked for -, THE COLLECTION - the shared
-	multiplayer lobby opens -; the game picked kept as the last) */
+	/* (the hub: HALO CE CLASSIC+ and ELDEWRITO MENU - their Menu style, the
+	hub closes, back="true" -, HALO 2+ - Halo 2's own menu asked for -; the
+	menu picked kept as the last) */
 	case _function_hub_halo1:
-		setting_set("HALO_HUB_LAST", "halo1");
+		setting_set("HALO_HUB_LAST", "classic");
 		h2_menu_hub_release();
-		platform_log("menus: hub: Halo CE: this engine's main menu");
+		/* (Classic, the settings panel's, stays: Classic+ is its rows on it;
+		the hidden Halo 3 set too) */
+		if (!halo_menu_style_original() && !hub_style_is("halo3"))
+			setting_set("HALO_MENU_STYLE", "classic");
+		platform_log("menus: hub: Halo CE Classic+: its main menu");
 		return TRUE;
 	case _function_hub_halo2:
 		if (!h2_menu_available())
@@ -21295,7 +21318,11 @@ boolean pc_menu_event_function_invoke(
 	case _function_h3_mp_game_switch:
 		return h3_mp_game_switch();
 	case _function_hub_collection:
-		platform_log("menus: hub: THE COLLECTION: the shared multiplayer lobby");
+		setting_set("HALO_HUB_LAST", "eldewrito");
+		h2_menu_hub_release();
+		if (!hub_style_is("halo3"))
+			setting_set("HALO_MENU_STYLE", "online");
+		platform_log("menus: hub: the ElDewrito menu");
 		return TRUE;
 	case _function_coop_campaign:
 	case _function_unwired:

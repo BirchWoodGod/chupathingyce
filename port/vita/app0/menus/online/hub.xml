@@ -1,19 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Project Ark's game hub (1.2.0): the first screen, over this engine's main menu, where the
-player picks the game: HALO: COMBAT EVOLVED opens this engine's own main menu (whatever Menu style
-is: the hub closes), HALO 2 opens Halo 2's own main menu (h2_menu.c, the player's mainmenu.map),
-HALO 3 shows once its files can be played; THE COLLECTION opens the shared multiplayer lobby, whose
-SELECT MAP lists Halo CE's and Halo 2's maps together. Under them the things every game shares:
-FRIENDS (with PARTY), FILE SHARE, MOD MANAGER, CUSTOMIZATION; Start the settings panel. The card
-at the right shows the focused row's name, what it is and what was found of the player's files
-(menu_functions.c hub_update: "port hub"). A game's row shows only when its files are there. The
-art is this folder's own (tools/hub_menu_art.py, Saira Semi Condensed, SIL OFL: the wordmark and
-the badges are our own lettering, no logo of any game's) and the Online set's. Everything is laid
-out within the 640 columns (nothing in the wide screen's margins), as the Classic styles draw the
-Xbox's 4:3 frame and clip what is outside it; the nameplates keep the margin. The last game
-picked is kept (HALO_HUB_LAST) and the hub opens on it; Start in: Last game (HALO_HUB_START=last)
-skips the hub for that game's menu. Opened at start by menu_functions.c online_menus_update, by
-Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
+<!-- Project Ark's hub (1.2.0): the first screen, over this engine's main menu, where the player
+picks a menu: HALO CE CLASSIC+ the Xbox's menus with the port's rows (Menu style Classic+, the hub
+closes), HALO 2+ Halo 2's own main menu (h2_menu.c, the player's mainmenu.map; shown when its files
+are there), ELDEWRITO MENU the Online set's main menu (Menu style ElDewrito). Under them what every
+menu shares: FRIENDS (with PARTY), FILE SHARE, MOD MANAGER, CUSTOMIZATION; Start the settings panel.
+The card at the right says what the focused row is (menu_functions.c hub_update: "port hub"). The
+art is this folder's own and the Online set's. Everything is laid out within the 640 columns. The
+last menu picked is kept (HALO_HUB_LAST) and the hub opens on it; Start in: Last game
+(HALO_HUB_START=last) skips the hub for it. Every menu comes back here: the ElDewrito main menu's
+SWITCH MENU, Classic+'s PROJECT ARK, Halo 2's QUIT and B. -->
 <menus>
 	<bitmap name="online/ark_title" fit="widget">
 		<frame png="online/ark_title.png" width="1024" height="256"/>
@@ -33,32 +28,32 @@ Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
 		<frame png="online/badge_collection.png" width="512" height="128"/>
 	</bitmap>
 	<strings name="online/hub_items">
-		<string text="HALO: COMBAT EVOLVED"/>
-		<string text="HALO 2"/>
-		<string text="THE COLLECTION"/>
+		<string text="HALO CE CLASSIC+"/>
+		<string text="HALO 2+"/>
+		<string text="ELDEWRITO MENU"/>
 		<string text="HALO 3"/>
 		<string text="FRIENDS"/>
 		<string text="FILE SHARE"/>
 		<string text="MOD MANAGER"/>
 		<string text="CUSTOMIZATION"/>
 		<string text="Settings"/>
-		<string text="Choose a game"/>
+		<string text="Choose a menu"/>
 	</strings>
 	<!-- (the card's words, a line a row, as the rows are ordered) -->
 	<strings name="online/hub_text">
-		<string text="The original game, as it shipped, on its own menu:\nthe campaign, multiplayer, Forge, the server browser\nand everything this port added.\n\nThe menu style is yours to choose in the settings."/>
-		<string text="Halo 2 on this engine, read from your own MCC files:\nits campaign and its multiplayer maps, on Halo 2's own\nmain menu. Circle on that menu brings you back here."/>
-		<string text="Halo CE and Halo 2 in one multiplayer lobby: SELECT MAP\nlists both games' maps, Halo CE's rules on all of them.\nHalo 2's weapons and vehicles in Halo CE games, mixed\nplaylists and the seamless saga come after."/>
+		<string text="Halo CE's own menus as they shipped, with this\nproject's rows added in the same look: Forge, Friends,\nFile Share and the Mod Manager."/>
+		<string text="Halo 2's own menus, read from your MCC files: its\ncampaign, its multiplayer maps and its lobby. QUIT on\nthat menu brings you back here."/>
+		<string text="The Halo Online style menu: one lobby for Halo CE and\nHalo 2, the server browser, Forge and Customization."/>
 		<string text="Halo 3 is not in this version yet."/>
-		<string text="Your friends and your party, the same in every game:\nsee who is on, invite them, and play together."/>
-		<string text="Your game types, Forge maps and shared files, the same\nin every game."/>
-		<string text="Your custom maps and MCC mods, for every game that can\nplay them."/>
-		<string text="Your profile, your Spartan and the controls, the same\nin every game."/>
+		<string text="Your friends and your party, the same in every menu:\nsee who is on, invite them, and play together."/>
+		<string text="Your game types, Forge maps and shared files, the same\nin every menu."/>
+		<string text="Your custom maps and MCC mods, for every menu that can\nplay them."/>
+		<string text="Your profile, your Spartan and the controls, the same\nin every menu."/>
 	</strings>
 	<strings name="online/hub_status">
 		<string text="Press Cross to open it"/>
 		<string text="Its files were not found: Halo 2 shows here once they are"/>
-		<string text="Cross: Halo CE's menu   Circle on a game's menu: back here"/>
+		<string text="Every menu has a way back here."/>
 		<string text="Fan-made port. Not endorsed by or affiliated with Microsoft, Bungie or 343."/>
 	</strings>
 
@@ -73,7 +68,7 @@ Halo 2's menu's B, and by the Online main menu's SWITCH GAME. -->
 		<on event="a start" run="NULL"/>
 	</widget>
 	<widget name="online/hub/collection" type="text" width="226" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_items" string_index="2">
-		<on event="a start" run="port hub collection" open="ui\shell\main_menu\multiplayer_type_select\multiplayer_type_select_screen" label="multiplayer"/>
+		<on event="a start" run="port hub collection" back="true"/>
 	</widget>
 	<widget name="online/hub/friends" type="text" width="226" height="18" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="7" text_y="2" string_list="online/hub_items" string_index="4">
 		<on event="a start" open="h3/friends/screen"/>

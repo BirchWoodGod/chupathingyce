@@ -51,7 +51,7 @@ the fonts). The left of the list sits in the wide screen's margin (x below 0 of 
 		<string text="MOD MANAGER"/>
 		<string text="Settings"/>
 		<string text="EXIT"/>
-		<string text="SWITCH GAME"/>
+		<string text="SWITCH MENU"/>
 	</strings>
 
 	<!-- the items: each opens what the Halo 3 main menu's does (main.xml), SERVER BROWSER what the
