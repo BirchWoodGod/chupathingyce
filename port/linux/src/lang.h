@@ -45,6 +45,12 @@ int lang_count(void);
 const char *lang_code(int index);
 const char *lang_name(int index);
 
+/* (not on the Vita) the PC build's own words for the lobbies' lines written
+for the PS Vita, in lang_text */
+#ifndef HALO_VITA
+void lang_use_pc_words(int on);
+#endif
+
 /* the text in the language chosen, or `english` itself */
 const char *lang_text(const char *english);
 

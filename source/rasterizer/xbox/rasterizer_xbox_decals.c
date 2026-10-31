@@ -1433,6 +1433,12 @@ void _rasterizer_decals_flush(
 static void rasterizer_decal_vertices_purge_proc(
 	long decal_index)
 {
+#ifdef HALO_LINUX
+	/* (port) Halo 2's pool of 1024 records (decals.c) can refuse a decal after
+	its vertices' block was made: the block freed has no decal to purge */
+	if (!datum_try_and_get(global_decal_data, decal_index))
+		return;
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\rasterizer\\xbox\\rasterizer_xbox_decals.c",
 		29,

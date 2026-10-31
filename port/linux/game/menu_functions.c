@@ -108,6 +108,7 @@ for a gamepad); a test build's HALO_TEST_TEXT_INPUT answers in its place,
 #include "custom_edition_maps.h"
 #include "h2_level.h"
 #include "h2_menu.h"
+#include "h2_map_picture.h"
 #include "map_checks.h"
 #include "../src/port_config.h"
 #include "../src/pc_text_entry.h"
@@ -921,8 +922,12 @@ static struct
 	unsigned long read_at;
 	char name[64];
 	short color;
-	char said[96];
-} h3_plate = { NONE, FALSE, FALSE, NONE, NONE, 0, "", NONE, "" };
+	/* its Halo 2 emblem (the player's own, on this machine's profile); FALSE:
+	no emblems here, the plate's plain square */
+	boolean has_emblem;
+	struct h2_emblem emblem;
+	char said[128];
+} h3_plate = { NONE, FALSE, FALSE, NONE, NONE, 0, "", NONE };
 
 /* a profile's name as UTF-8 */
 static void h3_profile_utf8(char *name, int size, struct player_profile const *profile)
@@ -982,6 +987,7 @@ static void h3_nameplate_read(void)
 	h3_plate.shown = NONE;
 	h3_plate.name[0] = 0;
 	h3_plate.color = NONE;
+	h3_plate.has_emblem = FALSE;
 	candidates[0] = active;
 	candidates[1] = h3_plate.chosen;
 	candidates[2] = active == NONE && h3_plate.chosen == NONE ? player_ui_get_player1_last_used_profile_index() : NONE;
@@ -1007,6 +1013,11 @@ static void h3_nameplate_read(void)
 		h3_plate.shown = candidates[index];
 		/* (the armour's own colour: one of the platform's too) */
 		h3_plate.color = player_cosmetics_profile_color(candidates[index], profile.primary_color_index);
+		/* (the emblems' file made here the first time, as Customization's rows
+		do: the plate is the first place a player sees one) */
+		h3_plate.has_emblem = h2_emblem_available();
+		if (h3_plate.has_emblem)
+			h2_emblem_profile_shown(candidates[index], &h3_plate.emblem);
 		break;
 	}
 }
@@ -1038,8 +1049,9 @@ static short h3_swatch_frame(short color);
 static void h3_nameplate_update(struct widget_instance *widget)
 {
 	char name[64];
-	char said[96];
+	char said[128];
 	short frame;
+	struct widget_instance *emblem;
 
 	h3_player_name(name, sizeof(name));
 	/* (the bar's frame: 0 Halo 3's green for none, then the colours in
@@ -1048,6 +1060,12 @@ static void h3_nameplate_update(struct widget_instance *widget)
 	text_show(widget, name);
 	if (widget)
 		widget->animation.current_frame_index = frame;
+	/* (the player's emblem in the plate's light square; none: the plain square) */
+	if ((emblem = named(widget, "plate_emblem")) != NULL)
+	{
+		h2_emblem_widget_set(emblem, emblem->name, h3_plate.has_emblem ? &h3_plate.emblem : NULL);
+		widget_instance_set_visibility_recursive(emblem, h3_plate.has_emblem);
+	}
 	snprintf(said, sizeof(said), "%s, colour %d (frame %d)%s", name, h3_plate.color, frame,
 		h3_plate.shown == NONE ? ", no profile" : h3_plate.shown == h3_plate.active ? ", the active profile" : "");
 	if (strcmp(said, h3_plate.said))
@@ -1828,11 +1846,13 @@ static void h3_campaign_update(struct widget_instance *widget)
 				T("This difficulty starts the mission over\nand replaces your saved game."));
 		}
 	}
-	/* (the level pictures are Halo CE's: none for Halo 2's missions) */
+	/* (the level pictures are Halo CE's; a Halo 2 mission's is its own map
+	shot, read from the player's map - h2_map_picture.c) */
 	if ((found = named(screen, "picture")) != NULL)
 	{
-		found->animation.current_frame_index = h3_campaign.level;
-		widget_instance_set_visibility_recursive(found, !h3_campaign_h2());
+		found->animation.current_frame_index = h3_campaign_h2() ?
+			h2_map_picture_frame(h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file, TRUE) : h3_campaign.level;
+		widget_instance_set_visibility_recursive(found, TRUE);
 	}
 	if ((found = named(screen, "emblem")) != NULL)
 		found->animation.current_frame_index = h3_campaign.difficulty;
@@ -6746,9 +6766,28 @@ static char const *const hub_rows[] =
 {
 	"halo1", "halo2", "collection", "halo3", "friends", "fileshare", "mods", "customization"
 };
+/* (HALO_HUB_LAST's word for each menu's row: "halo1" a save from before the
+three menus) */
+static char const *hub_row_of(char const *last)
+{
+	if (!strcmp(last, "classic"))
+		return "halo1";
+	if (!strcmp(last, "eldewrito"))
+		return "collection";
+	return last;
+}
+
 /* (each game row's badge: the bitmap's frame) */
 static short const hub_badges[] = { 0, 1, 3, 2 };
-#define HUB_GAME_ROWS 4
+/* (no row has one now: a plain heading each) */
+#define HUB_GAME_ROWS 0
+
+static boolean hub_style_is(char const *style)
+{
+	char const *value = getenv("HALO_MENU_STYLE");
+
+	return value && !strcmp(value, style);
+}
 
 static boolean hub_row_shown(short index)
 {
@@ -6779,7 +6818,7 @@ static void hub_update(struct widget_instance *list)
 		child->disabled = !shown;
 		if (child == list->focused_child)
 			focused = index;
-		if (hub.focus_pending && shown && !strcmp(hub_rows[index], last))
+		if (hub.focus_pending && shown && !strcmp(hub_rows[index], hub_row_of(last)))
 			focus = child;
 	}
 	if (hub.focus_pending)
@@ -6788,7 +6827,7 @@ static void hub_update(struct widget_instance *list)
 		if (focus && focus != list->focused_child)
 		{
 			ui_widget_port_give_focus(list, focus);
-			focused = (short)(focus == named(list, "halo2") ? 1 : 0);
+			focused = (short)(focus == named(list, "halo2") ? 1 : focus == named(list, "collection") ? 2 : 0);
 		}
 	}
 	if (focused == NONE)
@@ -6805,7 +6844,7 @@ static void hub_update(struct widget_instance *list)
 		string_show(found, focused);
 	}
 	string_show(named(screen, "text"), focused);
-	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 : focused == 0 ? 2 : 0);
+	string_show(named(screen, "status"), focused == 1 && !h2_menu_available() ? 1 : focused < 3 ? 2 : 0);
 	if (focused != hub.said)
 	{
 		hub.said = focused;
@@ -19115,8 +19154,22 @@ static void h3_pregame_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s\n%s", level_name, difficulty);
 		if ((found = named(screen, "mission_picture")) != NULL)
 		{
-			widget_instance_set_visibility_recursive(found, level != NONE);
-			found->animation.current_frame_index = level != NONE ? level : 0;
+			/* (a Halo 2 mission's: its own map shot, h2_map_picture.c) */
+			short h2_frame = NONE;
+
+			if (level == NONE)
+			{
+				char const *file = strrchr(game->map.name, '\\');
+				long k;
+
+				file = file ? file + 1 : game->map.name;
+				for (k = 0; k < (long)NUMBEROF(h3_h2_levels) && _stricmp(file, h3_h2_levels[k].file); k++)
+					;
+				if (k < (long)NUMBEROF(h3_h2_levels))
+					h2_frame = h2_map_picture_frame(h3_h2_levels[k].file, TRUE);
+			}
+			widget_instance_set_visibility_recursive(found, level != NONE || h2_frame != NONE);
+			found->animation.current_frame_index = level != NONE ? level : h2_frame != NONE ? h2_frame : 0;
 		}
 		if ((found = named(screen, "emblem")) != NULL)
 		{
@@ -21434,13 +21487,17 @@ boolean pc_menu_event_function_invoke(
 		platform_log("menus: online EXIT: the game closes");
 		exit(EXIT_SUCCESS);
 		return TRUE;
-	/* (the game hub: HALO: COMBAT EVOLVED - the hub closes, back="true" -,
-	HALO 2 - Halo 2's own menu asked for -, THE COLLECTION - the shared
-	multiplayer lobby opens -; the game picked kept as the last) */
+	/* (the hub: HALO CE CLASSIC+ and ELDEWRITO MENU - their Menu style, the
+	hub closes, back="true" -, HALO 2+ - Halo 2's own menu asked for -; the
+	menu picked kept as the last) */
 	case _function_hub_halo1:
-		setting_set("HALO_HUB_LAST", "halo1");
+		setting_set("HALO_HUB_LAST", "classic");
 		h2_menu_hub_release();
-		platform_log("menus: hub: Halo CE: this engine's main menu");
+		/* (Classic, the settings panel's, stays: Classic+ is its rows on it;
+		the hidden Halo 3 set too) */
+		if (!halo_menu_style_original() && !hub_style_is("halo3"))
+			setting_set("HALO_MENU_STYLE", "classic");
+		platform_log("menus: hub: Halo CE Classic+: its main menu");
 		return TRUE;
 	case _function_hub_halo2:
 		if (!h2_menu_available())
@@ -21455,7 +21512,11 @@ boolean pc_menu_event_function_invoke(
 	case _function_h3_mp_game_switch:
 		return h3_mp_game_switch();
 	case _function_hub_collection:
-		platform_log("menus: hub: THE COLLECTION: the shared multiplayer lobby");
+		setting_set("HALO_HUB_LAST", "eldewrito");
+		h2_menu_hub_release();
+		if (!hub_style_is("halo3"))
+			setting_set("HALO_MENU_STYLE", "online");
+		platform_log("menus: hub: the ElDewrito menu");
 		return TRUE;
 	case _function_coop_campaign:
 	case _function_unwired:

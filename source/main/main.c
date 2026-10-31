@@ -6279,6 +6279,11 @@ static void main_test_commands_update(
 
 			if (sscanf(commands[index].command + 6, "%ld %63s %d", &player_absolute_index, name, &frame) >= 2)
 			{
+				char *plus;
+
+				/* (Halo CE's names have spaces: "stand+rifle+idle") */
+				for (plus = strchr(name, '+'); plus; plus = strchr(plus, '+'))
+					*plus = ' ';
 				data_iterator_new(&iterator, player_data);
 				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
 				{
@@ -8088,6 +8093,29 @@ static void main_test_autoplay(
 				}
 				continue;
 			}
+			/* (the players near a cutscene flag - 01a's zapper -: stood a
+			little short of it (the flag's position is at 0x24 of this
+			engine's 0x5C flag, as h2_scripts.c reads it)) */
+			if (kinds[n] == 4)
+			{
+				/* (housekeeping loops near flags - 04b's bottling_fx and
+				halls_up took every step: three tries each) */
+				if (names[n] + 512 < (short)sizeof(object_tries) && object_tries[names[n] + 512]++ < 3 &&
+					local_player_get_player_index(0) != NONE &&
+					player_get(local_player_get_player_index(0))->unit_index != NONE)
+				{
+					real_point3d at;
+
+					memcpy(&at, (unsigned char const *)scenario->cutscene_flags.address + 0x5C * names[n] + 0x24, sizeof(at));
+					at.x += MAX(0.5f, MIN(values[n] * 0.5f, 2.f));
+					at.z += 0.2f;
+					main_test_move_player_unit(player_get(local_player_get_player_index(0))->unit_index, &at);
+					platform_log("autoplay: %s waits for the players within %.1f of cutscene flag %d: stood there",
+						object_scripts[n], (double)values[n], (int)names[n]);
+					return;
+				}
+				continue;
+			}
 			object_index = object_index_from_name_index(names[n]);
 			object = object_index != NONE ? object_try_and_get(object_index) : NULL;
 			object_name = TAG_BLOCK_GET_ELEMENT(&scenario->object_names, names[n], struct scenario_object_name)->name;
@@ -8226,9 +8254,13 @@ static void main_test_autoplay(
 			continue;
 		/* (encounters' threads first; the mission thread's own wait - often
 		the level's end volume, waited for from the start (07b's tv_e12_end)
-		- last, so the encounters are played on the way) */
+		- last of all, after every encounter's volume has had its 12 visits:
+		so the encounters are played on the way) */
 		score = visits[volumes[k]] * 10 - ((strstr(script, "_main") || strstr(script, "start")) ? 5 : 0) +
-			(!strncmp(script, "mission", 7) ? 15 : 0);
+			(!strncmp(script, "mission", 7) ? 150 : 0) +
+			/* (housekeeping threads - 06a's music and breadcrumbs took every
+			step, the mission's tv_hall_a none - after even that) */
+			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") ? 300 : 0);
 		/* (one outside the loaded BSP last: going there switches BSPs, often
 		back to an earlier encounter's) */
 		{
@@ -8360,6 +8392,25 @@ static void main_test_autoplay(
 		visits[volumes[best]]++;
 		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
 			(int)visits[volumes[best]]);
+		/* (who is in it as the step begins: a script's wait on an actor there -
+		01a's Johnson in tv_tram - read from the log) */
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, _object_mask_biped, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				if (!TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+				{
+					platform_log("autoplay:   %s %s at %.2f %.2f %.2f, centre %.2f %.2f %.2f", tag_get_name(object->definition_index),
+						scenario_trigger_volume_test_object(volumes[best], iterator.index) ? "IN it" : "outside",
+						(double)object->object.position.x, (double)object->object.position.y, (double)object->object.position.z,
+						(double)object->object.bounding_sphere_center.x, (double)object->object.bounding_sphere_center.y,
+						(double)object->object.bounding_sphere_center.z);
+				}
+			}
+		}
 		/* (outside the loaded BSP: a switch trigger pulled instead - stood
 		there, the player falls out of the world and dies, reverting the level
 		(06a, 07a); the next step stands in it once its BSP is loaded) */

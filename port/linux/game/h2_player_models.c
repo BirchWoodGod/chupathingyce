@@ -23,6 +23,8 @@ object's: network_objects.c).
 
 #include "h2_player_models.h"
 #include "h2_emblem.h"
+#include "player_looks.h"
+#include "scene_packs.h"
 
 int bots_player_is_bot(long player_index);
 
@@ -162,9 +164,19 @@ short h2_player_models_from_identity(
 long h2_player_models_biped(
 	short model)
 {
+	long biped;
+	char const *owner;
+
 	if (model < 0 || model >= NUMBER_OF_H2_PLAYER_MODELS)
 		return NONE;
-	return tag_loaded('bipd', h2_player_model_table[model].biped);
+	biped = tag_loaded('bipd', h2_player_model_table[model].biped);
+	/* (a look's pack brings this biped to a Halo CE level, only to be drawn
+	(player_looks.h): it is not the level's. Taken for it, the next player to
+	spawn would play it, on a graph cut down to a preview's idle) */
+	owner = biped != NONE ? scene_packs_owner(biped) : NULL;
+	if (owner && (!strcmp(owner, PLAYER_LOOK_PACK_H2_SPARTAN) || !strcmp(owner, PLAYER_LOOK_PACK_H2_ELITE)))
+		return NONE;
+	return biped;
 }
 
 short h2_player_models_regions(

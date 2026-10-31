@@ -716,6 +716,14 @@ static void upload(GLuint texture, GLenum target, const struct xgpu_texture_desc
 	decode_compressed = description->compressed && !xgpu_capabilities.s3tc;
 #endif
 	converted = description->compressed && !decode_compressed ? NULL : malloc(largest * sizeof(unsigned long));
+	/* (a 32-bit process out of address space: this texture left as it was,
+	not a write through NULL) */
+	if (!converted && !(description->compressed && !decode_compressed))
+	{
+		platform_log("textures: no memory for %lu texels, %lux%lu not uploaded", largest, (unsigned long)description->width,
+			(unsigned long)description->height);
+		return;
+	}
 	glBindTexture(target, texture);
 	xgpu_gl_state_invalidate();
 	/* the channel of the texture each channel is sampled from, set on every
