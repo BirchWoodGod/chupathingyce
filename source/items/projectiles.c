@@ -1873,6 +1873,19 @@ static void projectile_collision(
 		effect_definition_index = material_response->default_effect.index;
 	}
 
+#ifdef HALO_LINUX
+	/* (port) HALO_H2_HIT_LOG: each hit's material, response and effect */
+	{
+		static int hit_log = -1;
+
+		if (hit_log < 0)
+			hit_log = getenv("HALO_H2_HIT_LOG") != NULL;
+		if (hit_log)
+			platform_log("hit: %s type %d material %d response %d at %.2f %.2f %.2f effect %s", tag_get_name(projectile->definition_index),
+				(int)collision->type, (int)material_type, (int)response, collision->point.x, collision->point.y, collision->point.z,
+				effect_definition_index != NONE ? tag_get_name(effect_definition_index) : "none");
+	}
+#endif
 	if (projectile_grenade_log > 0 && definition->projectile.timer_upper_bound > 0.0f)
 		platform_log("grenade: hit, projectile %ld type %d object %ld material %d response %d (potential %d)", projectile_index,
 			(int)collision->type, (long)(collision->type == _collision_result_object ? collision->object_index : NONE),
@@ -2045,6 +2058,13 @@ static void projectile_collision(
 		}
 #endif
 
+#ifdef HALO_LINUX
+		/* port: a shot that went in through a water surface makes no second
+		splash on the bed (Halo 2's bed is liquid material; the tag test shows
+		one spray) */
+		if (material_type == 18 && TEST_FLAG(projectile->object.flags, _object_wholly_under_media_bit))
+			effect_definition_index = NONE;
+#endif
 		if (impact_velocity > 1.0f / 120.0f)
 		{
 			projectile_effect_new(

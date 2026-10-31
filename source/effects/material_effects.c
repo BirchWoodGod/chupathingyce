@@ -95,6 +95,17 @@ void material_effect_new(
 {
 	struct material_effects_definition *definition;
 
+#ifdef HALO_LINUX
+	/* port: on water, a Halo 2 level's own contact effects and sounds (none on
+	Halo CE's: no such tag) */
+	if (material_index == 28 || material_index == 18)
+	{
+		extern boolean h2_water_contact(short event, boolean shallow, real_point3d const *point, real_vector3d const *normal, real scale);
+
+		if (h2_water_contact(effect_index, material_index == 18, position, normal, scale))
+			return;
+	}
+#endif
 	definition = material_effects_definition_get(definition_index);
 	if (effect_index < definition->effects.count)
 	{
@@ -182,6 +193,11 @@ void material_effect_new_from_point(
 			material_type = scenario_location_underwater(&collision.location, &collision.point, NULL)
 				? _material_effect_underwater_material_type
 				: *(long *)&collision.material_type;
+#ifdef HALO_LINUX
+			/* port: Halo 2's shallow water keeps its own (its bed's material) */
+			if ((short)collision.material_type == 18)
+				material_type = 18;
+#endif
 			material_effect_new(
 				definition_index,
 				effect_index,

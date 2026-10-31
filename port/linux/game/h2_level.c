@@ -6933,7 +6933,8 @@ H2_ALIGN static boolean collision_surface_breaks(struct build *build, long surfa
 		tag = h2_cache_reference(cache, materials + H2_COLLISION_MATERIAL_SIZE * (unsigned long)i);
 	if (tag == NONE || !h2_cache_tag_get(cache, tag, &t) || !h2_cache_string(cache, h2_cache_read32(cache, t.address + 8), name, sizeof(name)))
 		return TRUE;
-	return strstr(name, "unbreakable") == NULL;
+	/* (HALO_H2_BREAK_ALL: a test of the shatter on the maps' keyed panes) */
+	return strstr(name, "unbreakable") == NULL || getenv("HALO_H2_BREAK_ALL") != NULL;
 }
 
 /* the BSP's breakable panes (its breakable surface key table, 0x20C, 0x20
@@ -8538,6 +8539,15 @@ H2_ALIGN static boolean bsp_write(struct build *build, struct region *r, struct 
 		{
 			short type = collision_material_type(build, shader_tag);
 
+			if (getenv("HALO_H2_DEBUG"))
+			{
+				struct h2_cache_tag st;
+				char material_name[64] = "";
+
+				if (shader_tag != NONE && h2_cache_tag_get(cache, shader_tag, &st))
+					h2_cache_string(cache, h2_cache_read32(cache, st.address + 8), material_name, sizeof(material_name));
+				fprintf(stderr, "h2 level: collision material '%s' type %d shader %s\n", material_name, (int)type, shader_tag != NONE ? h2_cache_tag_name(cache, shader_tag) : "none");
+			}
 			if (type != NONE)
 				write16(region_at(r, field + 20 * i + STRUCTURE_COLLISION_MATERIAL_TYPE), type);
 		}

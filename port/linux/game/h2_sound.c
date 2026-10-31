@@ -3717,6 +3717,12 @@ void h2_sounds_update(
 	}
 }
 
+/* whether the level has this Halo 2 sound (tests) */
+boolean h2_sound_exists(char const *h2_name)
+{
+	return h2_sound_vessel(h2_name) != NONE;
+}
+
 boolean h2_sound_play_at(
 	char const *h2_name,
 	real_point3d const *position)
