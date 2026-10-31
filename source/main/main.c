@@ -7866,8 +7866,14 @@ static boolean main_test_autoplay_boss(
 		return FALSE;
 	}
 	level = tag_get_name(global_scenario_index);
+	/* (same: past the cable room the volume is not one a player walks to) */
+	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("vol_hangar_cutscene_start"))
+		hs_compile_and_evaluate("(set in_cable_room false)");
 	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("(object_get_shield (list_get"))
 	{
+		/* (a player who left the cable room by a teleport never set this: its suck
+		killer goes on destroying what is in a volume over the hangar - the player) */
+		hs_compile_and_evaluate("(set in_cable_room false)");
 		struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
 		short slot;
 		boolean ranged = FALSE;
