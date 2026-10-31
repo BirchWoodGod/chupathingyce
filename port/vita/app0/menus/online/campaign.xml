@@ -62,9 +62,9 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="h3/campaign/start_coop" x="0" y="120"/>
 		<child widget="h3/campaign/start_adhoc" x="0" y="120"/>
 	</widget>
-	<widget name="online/campaign/rule2" left="8" top="186" width="250" height="2" bitmap="h3/rule"/>
-	<widget name="online/campaign/ready" type="text" left="16" top="191" width="240" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1" string_list="h3/campaign_text" string_index="3"/>
-	<widget name="online/campaign/ready_sub" type="text" left="16" top="207" width="240" height="30" font="h3/font_small" color="#FF9FB6CC" text_y="1"/>
+	<widget name="online/campaign/rule2" left="8" top="191" width="250" height="2" bitmap="h3/rule"/>
+	<widget name="online/campaign/ready" type="text" left="16" top="194" width="240" height="18" font="h3/font_item" color="#FFE6ECF2" text_y="1" string_list="h3/campaign_text" string_index="3"/>
+	<widget name="online/campaign/ready_sub" type="text" left="16" top="210" width="240" height="30" font="h3/font_small" color="#FF9FB6CC" text_y="1"/>
 	<widget name="online/campaign/picture" left="16" top="244" width="140" height="114" bitmap="h3/sp_levels"/>
 	<widget name="online/campaign/emblem" left="22" top="250" width="44" height="48" bitmap="h3/difficulty"/>
 	<widget name="online/campaign/caption" type="text" left="16" top="364" width="240" height="40" font="h3/font_item" color="#FFEEF2F6" text_y="1"/>
