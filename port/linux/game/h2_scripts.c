@@ -2212,6 +2212,36 @@ H2_ALIGN static void device_closes_automatically_evaluate(short function_index, 
 	hs_return(thread_index, 0);
 }
 
+/* (cinematic_clone_players_weapon <object> <marker> <marker>): the first
+player's weapon in hand, cloned and attached to the object's marker - the
+cutscene's Chief or Arbiter holds what the player held */
+H2_ALIGN static void cinematic_clone_players_weapon_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	long player_index = local_player_get_player_index(0);
+	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+
+	if (!a)
+		return;
+	if (a[0] != NONE && object_try_and_get(a[0]) && unit_index != NONE && object_try_and_get(unit_index))
+	{
+		long weapon = unit_inventory_get_weapon(unit_index, unit_get(unit_index)->unit.current_weapon_index);
+
+		if (weapon != NONE && object_try_and_get(weapon))
+		{
+			struct object_placement_data placement;
+			long clone;
+
+			object_placement_data_new(&placement, object_get(weapon)->definition_index, NONE);
+			object_get_origin(a[0], &placement.position);
+			clone = object_new(&placement);
+			if (clone != NONE)
+				objects_scripting_attach(a[0], script_string(a[1]), clone, script_string(a[2]));
+		}
+	}
+	hs_return(thread_index, 0);
+}
+
 /* ---- cinematics (h2_cinematics.c) */
 
 /* camera_control (on): this engine's scripted camera; off stops the
@@ -2878,6 +2908,8 @@ static struct native_function const native_functions[] =
 	{ "player_action_test_lookstick_forward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
 	{ "player_action_test_lookstick_backward", _hs_type_boolean, lookstick_evaluate, 0, { 0 } },
 	{ "player_action_test_look_up_begin", _hs_type_void, nothing_evaluate, 0, { 0 } },
+	{ "cinematic_clone_players_weapon", _hs_type_void, cinematic_clone_players_weapon_evaluate, 3,
+		{ _hs_type_object, _hs_type_string, _hs_type_string } },
 	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
 	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
 	{ "player_action_test_vision_trigger", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
