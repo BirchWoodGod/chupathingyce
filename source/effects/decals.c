@@ -571,6 +571,8 @@ struct decal_recent
 
 static struct decal_recent decal_recent[H2_DECAL_RECENT_COUNT];
 static long decals_refused_pool_full = 0;                      /* (the stress's report) */
+static long decals_placed = 0;
+extern long rasterizer_decals_evicted;
 
 static boolean decal_h2_overlap_allows(
 	long definition_index,
@@ -649,6 +651,7 @@ void decals_initialize_for_new_map(
 		decal_object_bsp = NULL;
 		decal_object_matrix = NULL;
 		decal_object_cluster = NONE;
+		rasterizer_decals_set_cache_size(decals_h2_rules);
 	}
 #endif
 
@@ -2448,6 +2451,9 @@ void decal_new_from_collision(
 #else
 							decal->position = collision->point;
 #endif
+#ifdef HALO_LINUX
+							decals_placed++;
+#endif
 							decal->creation_time = game_time_get();
 							decal->sequence_index = (byte)sequence_index;
 							decal->sprite_index = 0;
@@ -3091,16 +3097,63 @@ HALO_STRESS_DECALS_SPREAD=n scatters them n world units around the player (4
 by default) from high up; HALO_STRESS_DECALS_ANY=2 only the small ones that last,
 bullet holes, which fill the records before the vertex cache evicts any.
 HALO_STRESS_DECALS_ANY also logs the table every 5 s
-and checks that each vertex block has its decal and each decal its block. */
+and checks that each vertex block has its decal and each decal its block.
+"@decals burst F N": N a frame for F frames, the others off (HALO_STRESS_DECALS=0
+and HALO_STRESS_DECALS_ANY set). "@decals aim N S": N now from the camera's point
+along the view, scattered S world units across it: a wall's bullet holes. */
+static long decals_stress_burst_frames = 0;
+static int decals_stress_burst_count = 0;
+static long decals_stress_definitions[256];
+static short decals_stress_definition_count = 0;
+
+void decals_stress_burst(
+	long frames,
+	int count)
+{
+	decals_stress_burst_frames = frames;
+	decals_stress_burst_count = count;
+}
+
+void decals_stress_aim(
+	int count,
+	real spread,
+	real_point3d const *point,
+	real_vector3d const *forward)
+{
+	real_vector3d left, up;
+	real_vector3d world_up = { 0.0f, 0.0f, 1.0f };
+	int index;
+
+	if (!decals_stress_definition_count)
+		return;
+	cross_product3d(&world_up, forward, &left);
+	normalize3d(&left);
+	cross_product3d(forward, &left, &up);
+	for (index = 0; index < count; index++)
+	{
+		real_point3d origin = *point;
+		real_vector3d ray = *forward;
+		real across = spread * ((real)(rand() % 2001 - 1000) / 1000.0f);
+		real along = spread * ((real)(rand() % 2001 - 1000) / 1000.0f) * 0.6f;
+
+		origin.x += left.i * across + up.i * along;
+		origin.y += left.j * across + up.j * along;
+		origin.z += left.k * across + up.k * along;
+		scale_vector3d(&ray, 40.0f, &ray);
+		decal_new(decals_stress_definitions[rand() % decals_stress_definition_count], &origin, &ray, 1.0f, FALSE, NONE, NULL);
+	}
+}
+
 void decals_stress_update(
 	void)
 {
 	static int wanted = -1;
 	static int every_definition = -1;
 	static int spread = 4;
-	static long definitions[256];
-	static short definition_count;
+#define definitions decals_stress_definitions
+#define definition_count decals_stress_definition_count
 	static unsigned long generation;
+	int this_frame;
 	static long frames;
 	long player_index;
 	long unit_index;
@@ -3117,7 +3170,10 @@ void decals_stress_update(
 		if (spread < 1)
 			spread = 1;
 	}
-	if (wanted <= 0 || !global_decal_data || !global_decal_data->valid)
+	this_frame = decals_stress_burst_frames > 0 ? decals_stress_burst_count : wanted;
+	if (decals_stress_burst_frames > 0)
+		decals_stress_burst_frames--;
+	if ((wanted <= 0 && !every_definition) || !global_decal_data || !global_decal_data->valid)
 		return;
 	if (generation != halo_map_generation)
 	{
@@ -3144,7 +3200,7 @@ void decals_stress_update(
 	unit_index = player_get(player_index)->unit_index;
 	if (unit_index == NONE || !object_try_and_get(unit_index))
 		return;
-	for (index = 0; index < wanted; index++)
+	for (index = 0; index < this_frame; index++)
 	{
 		real_point3d origin = object_get(unit_index)->object.position;
 		real_vector3d ray = { 0.0f, 0.0f, -4.0f };
@@ -3168,17 +3224,25 @@ void decals_stress_update(
 		long permanent = 0;
 		long blocks = 0;
 		long unmatched = 0;
+		long pages = 0;
+		long cache_pages = 0;
+		long oldest = 0;
 
 		data_iterator_new(&iterator, global_decal_data);
 		while ((decal = (struct decal_datum *)data_iterator_next(&iterator)) != NULL)
 		{
 			locked += TEST_FLAG(decal->flags, _decal_locked_bit) ? 1 : 0;
 			permanent += TEST_FLAG(decal->flags, _decal_permanent_bit) ? 1 : 0;
+			if (!TEST_FLAG(decal->flags, _decal_permanent_bit) && game_time_get() - decal->creation_time > oldest)
+				oldest = game_time_get() - decal->creation_time;
 		}
-		rasterizer_decals_stress_check(&blocks, &unmatched);
-		platform_log("decal stress: %d records, %ld vertex blocks, %ld without their partner; locked %ld (count %ld), permanent %ld (count %ld); %ld refused, pool full",
-			global_decal_data->actual_count, blocks, unmatched, locked, decal_globals->locked_count, permanent, decal_globals->permanent_count, decals_refused_pool_full);
+		rasterizer_decals_stress_check(&blocks, &unmatched, &pages, &cache_pages);
+		platform_log("decal stress: %d records, %ld vertex blocks, %ld without their partner; locked %ld (count %ld), permanent %ld (count %ld); %ld refused, pool full; %ld placed, %ld evicted, %ld of %ld pages, oldest %.1f s",
+			global_decal_data->actual_count, blocks, unmatched, locked, decal_globals->locked_count, permanent, decal_globals->permanent_count, decals_refused_pool_full,
+			decals_placed, rasterizer_decals_evicted, pages, cache_pages, oldest * seconds_per_tick);
 	}
+#undef definitions
+#undef definition_count
 
 	return;
 }
