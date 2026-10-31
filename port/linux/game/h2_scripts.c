@@ -1408,6 +1408,17 @@ H2_ALIGN static void sound_impulse_start_evaluate(short function_index, long thr
 	if (!a)
 		return;
 	tag_index = a[0] != NONE ? sound_carried((unsigned long)a[0], &seconds) : NONE;
+	if (getenv("HALO_H2_CINEMATIC_LOG") && a[0] != NONE)
+	{
+		long i;
+
+		for (i = 0; i < h2_scripts_globals.sound_count; i++)
+		{
+			if (h2_scripts_globals.sounds[i].handle == (unsigned long)a[0])
+				platform_log("h2 cine sound: tick %ld %s on %08lx scale %.2f: %s %.2f s", (long)game_time_get(), h2_scripts_globals.sounds[i].name,
+					(unsigned long)a[1], argument_real(a, 2), tag_index != NONE ? "played" : "NOT CARRIED", seconds);
+		}
+	}
 	if (tag_index != NONE)
 	{
 		script_sound_play(tag_index, a[1], argument_real(a, 2));

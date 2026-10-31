@@ -118,6 +118,7 @@ static struct
 	struct track camera;
 	struct place camera_anchor;
 	long camera_start;
+	char camera_name[48];
 	real field_of_view;
 	struct object_animation objects[MAXIMUM_OBJECT_ANIMATIONS];
 	long object_count;
@@ -1070,6 +1071,7 @@ long h2_cinematics_camera_animation(long graph_handle, char const *name, long un
 	}
 	h2_cine.camera_start = game_time_get();
 	h2_cine.camera_active = TRUE;
+	snprintf(h2_cine.camera_name, sizeof(h2_cine.camera_name), "%s", name);
 	if (getenv("HALO_H2_CINEMATIC_LOG"))
 		platform_log("h2 cinematics: camera %s: anchor %.2f %.2f %.2f fwd %.2f %.2f %.2f, first frame %.2f %.2f %.2f fwd %.2f %.2f %.2f",
 			name, h2_cine.camera_anchor.position.x, h2_cine.camera_anchor.position.y, h2_cine.camera_anchor.position.z,
@@ -1288,6 +1290,20 @@ or gone let go */
 void h2_cinematics_update(void)
 {
 	long i;
+
+	/* (a test: HALO_H2_CINEMATIC_SHOTS=n, a shot each n frames of a cutscene's
+	camera, named for the animation and the frame) */
+	if (h2_cine.camera_active && h2_cine.camera.frame_count)
+	{
+		static int shots = -1;
+		extern char halo_screenshot_name[64];
+		long frame = game_time_get() - h2_cine.camera_start;
+
+		if (shots < 0)
+			shots = getenv("HALO_H2_CINEMATIC_SHOTS") ? atoi(getenv("HALO_H2_CINEMATIC_SHOTS")) : 0;
+		if (shots > 0 && frame % shots == 0 && frame < h2_cine.camera.frame_count)
+			snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "%s_%04ld", h2_cine.camera_name, frame);
+	}
 
 	/* (a test: HALO_H2_CINEMATIC_TEST="<graph tag>|<animation>" plays it,
 	looped, on the first player's unit where it stands) */
