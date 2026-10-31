@@ -16,13 +16,15 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 10UL
+#define H2VP_VERSION 11UL
 #define H2VP_MAXIMUM_CHILD_NODES 16
 
 enum
 {
 	H2VP_MAXIMUM_POINTS = 16,
 	H2VP_MAXIMUM_GEARS = 8,
+	H2VP_MAXIMUM_HULL_SHAPES = 6,
+	H2VP_MAXIMUM_HULL_VERTICES = 96,
 };
 
 /* a friction point's flags (Halo 2's, its +4) */
@@ -80,6 +82,17 @@ struct h2vp_gear
 	float ratio;
 	float minimum_downshift_time;
 	float downshift_scale;
+};
+
+/* a convex shape of its rigid hull (Halo 2's physics model polyhedron or
+box): its vertices in hull_vertices, its contact friction and restitution
+(the shape's +0xC, +0x10) */
+struct h2vp_hull_shape
+{
+	long first_vertex;
+	long vertex_count;
+	float friction;
+	float restitution;
 };
 
 struct h2vp_definition
@@ -158,6 +171,19 @@ struct h2vp_definition
 	model's) and whether it was read */
 	float center_of_mass[3];
 	long has_center_of_mass;
+	/* its rigid hull, for a solver's rigid body (h2_jolt_hull.c): the
+	physics model's shapes of its living rigid bodies - the regions' "base"
+	permutations, not "destroyed" -, in the model's space, world units; their
+	mass (the physics model's +4 counts the destroyed permutation's too: the
+	Scorpion's 52011 is 24774 + 27238), centre of mass, and inertia about it
+	(mass x world units squared, the model's axes: rigid body 0x60..0x80);
+	hull_shape_count 0: not read */
+	float hull_mass;
+	float hull_center[3];
+	float hull_inertia[9];
+	long hull_shape_count;
+	struct h2vp_hull_shape hull_shapes[H2VP_MAXIMUM_HULL_SHAPES];
+	float hull_vertices[H2VP_MAXIMUM_HULL_VERTICES][3];
 	/* (a vehicle whose body is its own - h2_vehicles.c's own_body: its
 	physics' centre of mass Halo 2's, level with the stand-in's - weighs at
 	its body's centre, not at center_of_mass) */

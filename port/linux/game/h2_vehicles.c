@@ -1374,6 +1374,258 @@ H2_ALIGN static struct h2w_graph *h2v_graph_make(struct build *build, struct h2v
 	return graph;
 }
 
+/* (h2v_physics_read) a rigid body's place (its node's space, or the model's
+for node -1) in the model's space: its node's default, as its inverse - the
+render model's node's 0x2C - gives it */
+static void h2v_body_place(struct h2_cache *cache, unsigned long nodes, long node_count, long node, float const *local, float *place)
+{
+	int c;
+
+	if (node >= 0 && node < node_count)
+	{
+		float inv[12], d[3];
+		int q;
+
+		for (q = 0; q < 12; q++)
+			inv[q] = h2w_read_real(cache, nodes + 0x60 * (unsigned long)node + 0x2C + 4 * (unsigned long)q);
+		for (c = 0; c < 3; c++)
+			d[c] = local[c] - inv[9 + c];
+		for (c = 0; c < 3; c++)
+			place[c] = inv[3 * c] * d[0] + inv[3 * c + 1] * d[1] + inv[3 * c + 2] * d[2];
+	}
+	else
+	{
+		for (c = 0; c < 3; c++)
+			place[c] = local[c];
+	}
+}
+
+/* (h2v_hull_read) one shape of a rigid body into the hull: type 2 a box
+(0xB0 each at 0x60: half extents +0x40, rotation +0x70.., translation +0xA0),
+4 a polyhedron (0x120 each at 0x70: its vertices - count +0x100 - in rows of
+four x, y, z, 0x30 a row, +0x68 rows; up to three rows inside the shape at
++0x70, more in the block at 0x78, each polyhedron's after the last's) */
+static void h2v_hull_shape_read(struct h2_cache *cache, struct h2vp_definition *p, unsigned long phmo, short type, short index,
+	unsigned long nodes, long node_count, long node)
+{
+	struct h2vp_hull_shape *shape;
+	float (*out)[3] = p->hull_vertices;
+	long used = 0, s, count = 0;
+	unsigned long block = 0, at;
+
+	for (s = 0; s < p->hull_shape_count; s++)
+		used += p->hull_shapes[s].vertex_count;
+	if (p->hull_shape_count >= H2VP_MAXIMUM_HULL_SHAPES)
+		return;
+	shape = &p->hull_shapes[p->hull_shape_count];
+	if (type == 2)
+	{
+		float half[3], axes[9], move[3];
+		int c, corner;
+
+		if (!h2_cache_block(cache, phmo + 0x60, 0xB0, &count, &block) || index < 0 || index >= count || used + 8 > H2VP_MAXIMUM_HULL_VERTICES)
+			return;
+		at = block + 0xB0 * (unsigned long)index;
+		for (c = 0; c < 3; c++)
+		{
+			half[c] = h2w_read_real(cache, at + 0x40 + 4 * (unsigned long)c);
+			move[c] = h2w_read_real(cache, at + 0xA0 + 4 * (unsigned long)c);
+			axes[c] = h2w_read_real(cache, at + 0x70 + 4 * (unsigned long)c);
+			axes[3 + c] = h2w_read_real(cache, at + 0x80 + 4 * (unsigned long)c);
+			axes[6 + c] = h2w_read_real(cache, at + 0x90 + 4 * (unsigned long)c);
+		}
+		for (corner = 0; corner < 8; corner++)
+		{
+			float local[3], x = corner & 1 ? half[0] : -half[0], y = corner & 2 ? half[1] : -half[1], z = corner & 4 ? half[2] : -half[2];
+
+			for (c = 0; c < 3; c++)
+				local[c] = axes[c] * x + axes[3 + c] * y + axes[6 + c] * z + move[c];
+			h2v_body_place(cache, nodes, node_count, node, local, out[used + corner]);
+		}
+		shape->vertex_count = 8;
+	}
+	else if (type == 4)
+	{
+		unsigned long rows, external = 0;
+		long external_count = 0, first_row = 0, q, row_count, vertices, v;
+
+		if (!h2_cache_block(cache, phmo + 0x70, 0x120, &count, &block) || index < 0 || index >= count)
+			return;
+		h2_cache_block(cache, phmo + 0x78, 0x30, &external_count, &external);
+		for (q = 0; q < index; q++)
+		{
+			long size = (long)h2_cache_read32(cache, block + 0x120 * (unsigned long)q + 0x68);
+
+			if (size > 3)
+				first_row += size;
+		}
+		at = block + 0x120 * (unsigned long)index;
+		row_count = (long)h2_cache_read32(cache, at + 0x68);
+		vertices = (long)h2_cache_read32(cache, at + 0x100);
+		if (row_count <= 0 || vertices < 4 || vertices > row_count * 4 || used + vertices > H2VP_MAXIMUM_HULL_VERTICES ||
+			(row_count > 3 && first_row + row_count > external_count))
+		{
+			platform_log("h2 vehicles: physics model polyhedron %d: %ld rows, %ld vertices (block row %ld of %ld): left out", (int)index, row_count,
+				vertices, first_row, external_count);
+			return;
+		}
+		rows = row_count > 3 ? external + 0x30 * (unsigned long)first_row : at + 0x70;
+		for (v = 0; v < vertices; v++)
+		{
+			float local[3];
+			int c;
+
+			for (c = 0; c < 3; c++)
+				local[c] = h2w_read_real(cache, rows + 0x30 * (unsigned long)(v / 4) + 0x10 * (unsigned long)c + 4 * (unsigned long)(v % 4));
+			h2v_body_place(cache, nodes, node_count, node, local, out[used + v]);
+		}
+		shape->vertex_count = vertices;
+	}
+	else
+	{
+		platform_log("h2 vehicles: physics model shape of type %d: left out of the hull", (int)type);
+		return;
+	}
+	shape->first_vertex = used;
+	shape->friction = h2w_read_real(cache, at + 0xC);
+	shape->restitution = h2w_read_real(cache, at + 0x10);
+	p->hull_shape_count++;
+}
+
+/* whether a rigid body's permutation is its region's living one: "base"
+(the Scorpion's physics model has a whole second hull as "destroyed"), or
+the region's only one: regions 0xC0 (0xC each: name, permutations) */
+static boolean h2v_body_living(struct h2_cache *cache, unsigned long phmo, short region, short permutation)
+{
+	long regions = 0, permutations = 0;
+	unsigned long regions_at = 0, permutations_at = 0;
+	char name[64];
+
+	if (!h2_cache_block(cache, phmo + 0xC0, 0xC, &regions, &regions_at) || region < 0 || region >= regions ||
+		!h2_cache_block(cache, regions_at + 0xC * (unsigned long)region + 4, 0xC, &permutations, &permutations_at))
+	{
+		return TRUE;
+	}
+	if (permutations <= 1 || permutation < 0 || permutation >= permutations)
+		return TRUE;
+	return !h2_cache_string(cache, h2_cache_read32(cache, permutations_at + 0xC * (unsigned long)permutation), name, sizeof(name)) ||
+		!strcmp(name, "base");
+}
+
+/* its rigid hull (h2vp_definition's hull_*), from the physics model's
+rigid bodies (0x38, 0xA0 each: node +0, region +2, permutation +4, shape type
++0x38 and index +0x3A - 14 a list, 0x68 each at 0x90: its count +0x20, its
+children's type and index 0x10 apart from +0x28 -, mass +0x40, centre of mass
++0x50, inertia +0x60, +0x70, +0x80, each row 0x10) */
+static void h2v_hull_read(struct h2_cache *cache, struct h2v_vehicle *v, struct h2vp_definition *p, unsigned long phmo, unsigned long nodes,
+	long node_count)
+{
+	long bodies = 0, b;
+	unsigned long body = 0;
+	float mass_total = 0.0f, sum[3] = { 0.0f, 0.0f, 0.0f }, inertia[9];
+	int c, r;
+
+	p->hull_shape_count = 0;
+	p->hull_mass = 0.0f;
+	memset(inertia, 0, sizeof(inertia));
+	if (!h2_cache_block(cache, phmo + 0x38, 0xA0, &bodies, &body))
+		return;
+	for (b = 0; b < bodies; b++)
+	{
+		unsigned long at = body + 0xA0 * (unsigned long)b;
+		unsigned long first = h2_cache_read32(cache, at), second = h2_cache_read32(cache, at + 4);
+		short node = (short)(first & 0xFFFF), region = (short)(first >> 16), permutation = (short)(second & 0xFFFF);
+		float mass = h2w_read_real(cache, at + 0x40), local[3], place[3];
+
+		if (mass <= 0.0f || !h2v_body_living(cache, phmo, region, permutation))
+			continue;
+		for (c = 0; c < 3; c++)
+			local[c] = h2w_read_real(cache, at + 0x50 + 4 * (unsigned long)c);
+		h2v_body_place(cache, nodes, node_count, node, local, place);
+		for (c = 0; c < 3; c++)
+			sum[c] += place[c] * mass;
+		mass_total += mass;
+	}
+	if (mass_total <= 0.0f)
+		return;
+	for (c = 0; c < 3; c++)
+		p->hull_center[c] = sum[c] / mass_total;
+	p->hull_mass = mass_total;
+	for (b = 0; b < bodies; b++)
+	{
+		unsigned long at = body + 0xA0 * (unsigned long)b;
+		unsigned long first = h2_cache_read32(cache, at), second = h2_cache_read32(cache, at + 4), shape_word = h2_cache_read32(cache, at + 0x38);
+		short node = (short)(first & 0xFFFF), region = (short)(first >> 16), permutation = (short)(second & 0xFFFF);
+		short type = (short)(shape_word & 0xFFFF), index = (short)(shape_word >> 16);
+		float mass = h2w_read_real(cache, at + 0x40), local[3], place[3], d[3], squared;
+
+		if (mass <= 0.0f || !h2v_body_living(cache, phmo, region, permutation))
+			continue;
+		/* (its inertia, and its mass's about the hull's centre) */
+		for (c = 0; c < 3; c++)
+			local[c] = h2w_read_real(cache, at + 0x50 + 4 * (unsigned long)c);
+		h2v_body_place(cache, nodes, node_count, node, local, place);
+		for (c = 0; c < 3; c++)
+			d[c] = place[c] - p->hull_center[c];
+		squared = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+		for (r = 0; r < 3; r++)
+		{
+			for (c = 0; c < 3; c++)
+			{
+				inertia[3 * r + c] += h2w_read_real(cache, at + 0x60 + 0x10 * (unsigned long)r + 4 * (unsigned long)c) +
+					mass * ((r == c ? squared : 0.0f) - d[r] * d[c]);
+			}
+		}
+		if (type == 14)
+		{
+			long lists = 0, l, count;
+			unsigned long list_block = 0, list;
+
+			if (!h2_cache_block(cache, phmo + 0x90, 0x68, &lists, &list_block) || index < 0 || index >= lists)
+				continue;
+			list = list_block + 0x68 * (unsigned long)index;
+			count = (long)h2_cache_read32(cache, list + 0x20);
+			if (count > 4)
+				platform_log("h2 vehicles: %s: a physics model list of %ld shapes: the first 4 of it", v->name, count);
+			for (l = 0; l < count && l < 4; l++)
+			{
+				unsigned long child = h2_cache_read32(cache, list + 0x28 + 0x10 * (unsigned long)l);
+
+				h2v_hull_shape_read(cache, p, phmo, (short)(child & 0xFFFF), (short)(child >> 16), nodes, node_count, node);
+			}
+		}
+		else
+			h2v_hull_shape_read(cache, p, phmo, type, index, nodes, node_count, node);
+	}
+	memcpy(p->hull_inertia, inertia, sizeof(inertia));
+	platform_log("h2 vehicles: %s: rigid hull: mass %.1f (the model's %.1f), centre %.3f %.3f %.3f, inertia %.1f %.1f %.1f, %ld shapes",
+		v->name, p->hull_mass, p->mass, p->hull_center[0], p->hull_center[1], p->hull_center[2], inertia[0], inertia[4], inertia[8], p->hull_shape_count);
+	if (getenv("HALO_H2_DEBUG"))
+	{
+		long s;
+
+		for (s = 0; s < p->hull_shape_count; s++)
+		{
+			struct h2vp_hull_shape const *shape = &p->hull_shapes[s];
+			float low[3] = { 1e9f, 1e9f, 1e9f }, high[3] = { -1e9f, -1e9f, -1e9f };
+			long i;
+
+			for (i = 0; i < shape->vertex_count; i++)
+			{
+				for (c = 0; c < 3; c++)
+				{
+					float value = p->hull_vertices[shape->first_vertex + i][c];
+
+					low[c] = value < low[c] ? value : low[c];
+					high[c] = value > high[c] ? value : high[c];
+				}
+			}
+			platform_log("h2 vehicles: %s: hull shape %ld: %ld vertices, %.3f %.3f %.3f .. %.3f %.3f %.3f, friction %.2f restitution %.2f", v->name, s,
+				shape->vertex_count, low[0], low[1], low[2], high[0], high[1], high[2], shape->friction, shape->restitution);
+		}
+	}
+}
+
 /* (h2v_physics_read) its death's push: its hlmt's damage info (0x60,
 0xF8 each) damage sections (0xBC, 0x38 each: name, flags, vitality, instant
 responses at 0xC, 0x50 each: new state 0x20 - 4 destroyed -, transition
@@ -1804,6 +2056,7 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 							p->center_of_mass[c] = sum[c] / total;
 						p->has_center_of_mass = 1;
 					}
+					h2v_hull_read(cache, v, p, t.address, nodes, node_count);
 					for (b = 0; b < bodies; b++)
 					{
 						float mass = h2w_read_real(cache, body + 0xA0 * (unsigned long)b + 0x40);
