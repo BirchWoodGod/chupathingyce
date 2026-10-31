@@ -4961,6 +4961,7 @@ static struct
 	struct player_looks_profile looks_saved;
 	short look_game;
 	unsigned long long look_changed_us;
+	boolean preview_backdrop;
 	/* (port) the Halo 3 editor's first row shown: h3_custom_rows_stack */
 	short rows_first;
 } h3_custom;
@@ -6099,6 +6100,14 @@ static void h3_custom_spartan_preview(struct widget_instance *screen, short colo
 	boolean shown;
 	struct widget_instance *found;
 
+	/* (the live backdrop come or gone: the camera has moved, the Spartan asked
+	for again where it now looks) */
+	if ((boolean)menu_backdrop_active() != h3_custom.preview_backdrop)
+	{
+		h3_custom.preview_backdrop = (boolean)menu_backdrop_active();
+		if (h3_custom.preview_asked)
+			h3_custom_spartan_hide();
+	}
 	/* (the model chosen: its pack, built the first time it is shown) */
 	if (blocked)
 	{
@@ -7269,6 +7278,19 @@ static void online_custom_update(struct widget_instance *list)
 		/* (Halo 2's rows, a Halo 3 model's, a game's) */
 		if (row != NONE)
 			shown = shown && h3_custom_row_shown(child->name);
+		/* (MODEL: nothing else to choose: shown as N/A, not changed -
+		h3_custom_value, h3_custom_change) */
+		if (shown && !strcmp(child->name, "op_model") && !player_models_listed() &&
+			player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) == PLAYER_LOOK_MODEL_H1_SPARTAN)
+		{
+			static struct widget_instance *said_list;
+
+			if (said_list != list)
+			{
+				said_list = list;
+				platform_log("menus: online customize: MODEL row N/A (player models off)");
+			}
+		}
 		/* (KEYBOARD & MOUSE: a PC's, controls_menu.c) */
 		if (row != NONE && !strcmp(child->name, "op_keys"))
 			shown = shown && controls_menu_available();
@@ -7329,7 +7351,7 @@ static void online_custom_update(struct widget_instance *list)
 	under the rows a row lower. custom_help is already, for the same tester:
 	h3_custom_update) */
 	{
-		static char const *const under[] = { "rule", "colour_name", "na_help" };
+		static char const *const under[] = { "rule", "colour_name", "na_help", "custom_help" };
 
 		for (index = 0; index < (short)NUMBEROF(under); index++)
 		{
