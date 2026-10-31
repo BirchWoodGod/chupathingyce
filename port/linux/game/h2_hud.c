@@ -272,6 +272,16 @@ struct h2_hud_state
 	game's score to win */
 	long score, other_score, score_limit;
 	boolean other_score_valid;
+	/* (the score panel's rows, Halo 2's: the leader's - this player while
+	he leads or ties - on top, the other below; each row's bar and emblem
+	in its owner's colour - a free for all's player colour, a team game's
+	team colour -, the number in the HUD's) */
+	boolean leading;
+	long rival_player_index;
+	real self_rgb[3], rival_rgb[3];
+	/* (King's, Oddball's and Territories' scores are times: Halo 2 writes
+	them m:ss, ":05" under a minute - game_engine_format_time, modes 3, 4, 8) */
+	boolean time_scores;
 	/* (the flashes: the shield's - 1 damaged, 2 recharging -, the weapon's
 	panel when its clip is low) */
 	short shield_flash;
@@ -690,14 +700,49 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 			rounds = TRUE;
 			rounds_fraction = fraction;
 		}
-		/* (the scoreboard's: its empty part dim) */
+		/* the score panel's bars (Halo 2's scoreboard: player_score the top
+		row, other_player_score the one under it; the MCC Vista footage at
+		0-0, 6-0, 1-0: the leader's row on top - this player's while he
+		leads or ties -, each bar outlined in its owner's colour over a dark
+		translucent inside, filled from the left in that colour to the
+		owner's score over the score to win - or the higher score where
+		there is none to win, unknown_157450.cpp -; the number in the HUD's
+		own colour) */
 		if (f->inputs[0] == 0x40 || f->inputs[0] == 0x41)
 		{
 			point2d at = point;
+			boolean top = f->inputs[0] == 0x40;
+			boolean self_row = top == state->leading;
+			real const *rgb = self_row ? state->self_rgb : state->rival_rgb;
+			long owner_score = self_row ? state->score : state->other_score;
+			long limit = state->score_limit;
+			unsigned long r = (unsigned long)(rgb[0] * 255.0f + 0.5f), g = (unsigned long)(rgb[1] * 255.0f + 0.5f), b = (unsigned long)(rgb[2] * 255.0f + 0.5f);
 
+			if (limit <= 0)
+				limit = MAX(MAX(state->score, state->other_score), 1);
+			fraction = PIN((real)owner_score / (real)limit, 0.0f, 1.0f);
 			at.x = (short)(at.x - f->registration[0] * f->width * scale);
 			at.y = (short)(at.y - f->registration[1] * f->height * scale);
-			h2_hud_image(bitmap, f, &at, scale, &clip, 0x80A0A8A8UL);
+			/* (the outline and the inside: the owner's colour, darkened and
+			translucent - one image here, not Halo 2's outline over a dark
+			inside) */
+			h2_hud_image(bitmap, f, &at, scale, &clip, 0x90000000UL | ((r * 5 / 8) << 16) | ((g * 5 / 8) << 8) | (b * 5 / 8));
+			/* (the fill: flat, the owner's colour, inside the outline - the
+			footage's; the image's gradient is Halo 2's threshold, not a shade) */
+			if (fraction > 0.0f)
+			{
+				long white_tag = tag_loaded('bitm', "h2\\hud\\white");
+				struct bitmap_data *white = white_tag != NONE ? bitmap_group_get_bitmap_from_sequence(white_tag, 0, 0) : NULL;
+				real inset = 2.0f * scale;
+				real x0 = (real)at.x + inset, y0 = (real)at.y + inset;
+				real x1 = (real)at.x + ((real)f->width * scale - inset) * fraction + (fraction < 1.0f ? inset * fraction : 0.0f);
+				real y1 = (real)at.y + (real)f->height * scale - inset;
+
+				if (white && x1 > x0 + 1.0f)
+					h2_hud_quad_blend(white, x0, y0, (real)floor(x1 + 0.5f), (real)floor(y1 + 0.5f), 0.0f, 0.0f, 1.0f, 1.0f,
+						0xD0000000UL | (r << 16) | (g << 8) | b, 0);
+			}
+			return;
 		}
 		if (!rounds)
 		{
@@ -987,11 +1032,24 @@ static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget cons
 		h2_hud_draw_string(local_player_index, f, state);
 		return;
 	}
-	value = f->text_input == H2_HUD_TEXT_PLAYER_SCORE ? state->score :
-		f->text_input == H2_HUD_TEXT_OTHER_SCORE ? state->other_score :
+	/* (the score panel's numbers: the top row's the leader's - Halo 2's
+	rows, h2_hud_draw_bitmap -, the second row 36 units under the first: its
+	bar's) */
+	value = f->text_input == H2_HUD_TEXT_PLAYER_SCORE ? (state->leading ? state->score : state->other_score) :
+		f->text_input == H2_HUD_TEXT_OTHER_SCORE ? (state->leading ? state->other_score : state->score) :
 		(long)h2_hud_input(f->inputs[f->text_input - 1], state);
 	if (value < 0)
 		value = 0;
+	if (state->time_scores && (f->text_input == H2_HUD_TEXT_PLAYER_SCORE || f->text_input == H2_HUD_TEXT_OTHER_SCORE))
+	{
+		/* (Halo 2's time: ":05", "1:05" - the walkthroughs' Oddball ":00",
+		the Vista footage's ":05") */
+		if (value >= 60)
+			snprintf(text, sizeof(text), "%ld:%02ld", value / 60, value % 60);
+		else
+			snprintf(text, sizeof(text), ":%02ld", value);
+	}
+	else
 	snprintf(text, sizeof(text), "%ld", value);
 	h2_hud_point(local_player_index, f, &point, &scale);
 	/* (the stroke font, h2_hud_font.inc: a counter's digits 21.8 units tall,
@@ -1001,8 +1059,10 @@ static void h2_hud_draw_text(short local_player_index, struct h2_hud_widget cons
 		boolean score = f->text_input == H2_HUD_TEXT_PLAYER_SCORE || f->text_input == H2_HUD_TEXT_OTHER_SCORE;
 		pixel32 color = h2_hud_tinted(f->shader == H2_HUD_SHADER_DIM ? 0x73FFFFFFUL : 0xFFFFFFFFUL, 1);
 
+		real row = f->text_input == H2_HUD_TEXT_OTHER_SCORE ? 36.0f : 0.0f;
+
 		h2_hud_font_draw(text, (real)point.x - (score && f->justification == 2 ? 8.0f * scale : 0.0f),
-			(real)point.y + (score ? 11.6f : 10.2f) * scale, (score ? 20.0f : 22.4f) * scale, f->justification, color, 0.0f);
+			(real)point.y + ((score ? 11.6f : 10.2f) + row) * scale, (score ? 20.0f : 22.4f) * scale, f->justification, color, 0.0f);
 	}
 }
 
@@ -1600,7 +1660,22 @@ static struct
 	second; 0 none read): a player's unit shows on the motion sensor moving
 	1.05 times it or faster */
 	float sneak_forward;
+	/* the multiplayer globals' team colours (the universal block's, 0x10:
+	red, blue, yellow, green, purple, orange, brown, pink, grey) */
+	long team_color_count;
+	float team_colors[16][3];
 } h2_hud_mp;
+
+/* (h2_hud_draw) a team's colour of Halo 2's multiplayer globals (FALSE: none read) */
+static boolean h2_hud_mp_team_rgb(long team, real rgb[3])
+{
+	if (team < 0 || team >= h2_hud_mp.team_color_count)
+		return FALSE;
+	rgb[0] = h2_hud_mp.team_colors[team][0];
+	rgb[1] = h2_hud_mp.team_colors[team][1];
+	rgb[2] = h2_hud_mp.team_colors[team][2];
+	return TRUE;
+}
 
 char const *cache_files_map_directory(void);
 void game_engine_play_h2_announcement(char const *h2_name);
@@ -1648,6 +1723,26 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 		return FALSE;
 	}
 	h2_hud_mp.count = 0;
+	/* the team colours */
+	h2_hud_mp.team_color_count = 0;
+	{
+		unsigned long universal, colors;
+		long count2, k;
+
+		if (h2_cache_block(cache, mulg.address, 0x1C, &count2, &universal) && count2 > 0 &&
+			h2_cache_block(cache, universal + 0x10, 12, &count2, &colors) && count2 > 0)
+		{
+			for (k = 0; k < count2 && k < 16; k++)
+			{
+				unsigned char const *p = h2_cache_at(cache, colors + 12 * (unsigned long)k, 12);
+
+				if (!p)
+					break;
+				memcpy(h2_hud_mp.team_colors[k], p, 12);
+				h2_hud_mp.team_color_count = k + 1;
+			}
+		}
+	}
 	/* (the globals' player information, matg 0x130: sneak forward at 0x3C
 	- the player's crouched walk, 0.9 - after walking 0x24, run forward
 	0x2C, run backward, run sideways, run acceleration) */
@@ -2549,6 +2644,9 @@ int h2_hud_draw(
 
 		state.score_limit = global_variant.universal_variant.score_to_win;
 		state.other_score = 0;
+		state.rival_player_index = NONE;
+		state.leading = TRUE;
+		h2_hud_mp_load();   /* (the team colours) */
 		if (player)
 		{
 			state.score = teams ? game_engine_get_team_score(player->team_index) :
@@ -2563,19 +2661,49 @@ int h2_hud_draw(
 				other_score = teams ? game_engine_get_team_score(other->team_index) :
 					game_engine->get_player_score(iterator.datum_index, _get_score_individual);
 				if (!state.other_score_valid || other_score > state.other_score)
+				{
 					state.other_score = other_score;
+					state.rival_player_index = iterator.datum_index;
+				}
 				state.other_score_valid = TRUE;
+			}
+		}
+		/* the rows' colours: a free for all's the players' own (the armour's
+		primary, unknown_07f720.cpp function_7f790's colours[0]), a team
+		game's the multiplayer globals' team colours (function_7f720) */
+		{
+			extern union real_rgb_color *game_engine_player_get_change_color(union real_rgb_color *change_color, long player_index);
+			real_rgb_color rgb;
+			long k;
+
+			for (k = 0; k < 2; k++)
+			{
+				long index = k == 0 ? player_index : state.rival_player_index;
+				real *out = k == 0 ? state.self_rgb : state.rival_rgb;
+				struct player_datum *p = index != NONE ? player_try_and_get(index) : NULL;
+
+				out[0] = out[1] = out[2] = 0.6f;
+				if (!p)
+					continue;
+				if (teams && h2_hud_mp_team_rgb(p->team_index, out))
+					continue;
+				game_engine_player_get_change_color(&rgb, index);
+				out[0] = rgb.red, out[1] = rgb.green, out[2] = rgb.blue;
 			}
 		}
 		/* (King's and Territories' scores are ticks and their score to win
 		minutes: both in seconds, as Halo 2 counts them) */
-		if (global_variant.game_engine_index == game_engine_king)
+		if (global_variant.game_engine_index == game_engine_king || global_variant.game_engine_index == game_engine_oddball)
 		{
 			state.score /= TICKS_PER_SECOND;
 			state.other_score /= TICKS_PER_SECOND;
 			state.score_limit *= 60;
+			state.time_scores = TRUE;
 		}
-		state.engine |= state.score >= state.other_score ? 1 << 4 : 1 << 5;
+		/* (leading while no one has more: function_159460's; a tie keeps
+		this player's row on top) */
+		state.leading = state.score >= state.other_score;
+		state.engine |= state.leading ? 1 << 4 : 1 << 5;
 		state.engine |= state.other_score_valid ? 1 << 8 : 1 << 9;
 	}
 	if (unit->unit.current_weapon_index != NONE)

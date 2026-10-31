@@ -322,6 +322,21 @@ void light_volume_render(
 						depth = dot_product3d(&render.camera.forward, &eye_to_sprite);
 						radius *= (depth > 0.1f ? depth : 0.1f) * 1.4f;
 					}
+					/* (port) Halo 2's "radius frac min": a world-unit radius
+					never under that fraction of the view's width where the
+					sprite is (h2_effects.c: a plasma bolt's glow 0.01-0.065 wu,
+					its floor 1/32) */
+					else if (definition->port_radius_view_floor > 0.0f)
+					{
+						real_vector3d eye_to_sprite;
+						real depth, floor_radius;
+
+						vector_from_points3d(&render.camera.position, &position, &eye_to_sprite);
+						depth = dot_product3d(&render.camera.forward, &eye_to_sprite);
+						floor_radius = definition->port_radius_view_floor * (depth > 0.1f ? depth : 0.1f) * 1.4f;
+						if (radius < floor_radius)
+							radius = floor_radius;
+					}
 #endif
 					rasterizer_widget_draw_sprite3d(
 						&position,
