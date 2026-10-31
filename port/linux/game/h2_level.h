@@ -95,6 +95,10 @@ boolean h2_level_name_plain(char const *name);
 if maps_directory/name.map is not a Halo 2 map (h2_menu_make.c) */
 char const *h2_level_title(char const *maps_directory, char const *name);
 
+/* a Halo 2 campaign level's own description (the map's strings, English):
+TRUE with it in out, FALSE with none there */
+boolean h2_level_description(char const *maps_directory, char const *name, char *out, long out_size);
+
 /* the maps folder the last level was asked for from ("" before one) */
 char const *h2_level_maps_directory(void);
 

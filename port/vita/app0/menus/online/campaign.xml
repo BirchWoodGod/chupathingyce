@@ -38,8 +38,9 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<on event="a left right" run="port h3 campaign game switch"/>
 	</widget>
 	<widget name="online/campaign/mission_row" type="text" width="250" height="20" bitmap="h3/item" font="h3/font_item" color="#FFC5D0DD" text_x="8" text_y="3">
-		<on event="a" run="port h3 campaign mission step" open="h3/mission/screen"/>
-		<on event="left right" run="port h3 campaign mission step"/>
+		<on event="a" run="port h3 campaign mission step" open="h3/mission/screen" otherwise="online/hmission/screen"/>
+		<on event="left" run="port h3 campaign mission previous"/>
+		<on event="right" run="port h3 campaign mission next"/>
 	</widget>
 	<widget name="online/campaign/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<on event="created" run="port h3 campaign focus"/>
@@ -102,6 +103,84 @@ the Online style (menu_tags.c: online/ for h3/). -->
 		<child widget="online/campaign/switch_panel"/>
 		<child widget="online/campaign/switch_text"/>
 		<child widget="online/campaign/list" x="8" y="50"/>
+	</widget>
+	<!-- (SELECT MISSION: Halo 2's missions in the story's order, the screen SELECT MAP is -
+	online/map/screen's rows, card, picture and description, the same keys: up and down, the triggers a page,
+	Cross chooses and goes back, Circle goes back unchanged; menu_functions.c h3_h2_missions_update) -->
+	<widget name="online/hmission/item_0" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_1" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_2" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_3" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_4" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_5" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_6" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_7" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_8" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_9" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_10" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_11" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/item_12" type="text" width="150" height="17" bitmap="online/item" font="online/font_item" color="#FFF0F4F8" text_x="8" text_y="1">
+		<on event="a" run="port h3 h2 mission set" back="true"/>
+	</widget>
+	<widget name="online/hmission/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<on event="left_trigger" run="port h3 h2 mission page up"/>
+		<on event="right_trigger" run="port h3 h2 mission page down"/>
+		<data input="port h3 h2 missions"/>
+		<child widget="online/hmission/item_0" y="0"/>
+		<child widget="online/hmission/item_1" y="18"/>
+		<child widget="online/hmission/item_2" y="36"/>
+		<child widget="online/hmission/item_3" y="54"/>
+		<child widget="online/hmission/item_4" y="72"/>
+		<child widget="online/hmission/item_5" y="90"/>
+		<child widget="online/hmission/item_6" y="108"/>
+		<child widget="online/hmission/item_7" y="126"/>
+		<child widget="online/hmission/item_8" y="144"/>
+		<child widget="online/hmission/item_9" y="162"/>
+		<child widget="online/hmission/item_10" y="180"/>
+		<child widget="online/hmission/item_11" y="198"/>
+		<child widget="online/hmission/item_12" y="216"/>
+	</widget>
+	<widget name="online/hmission/title" type="text" left="2" top="36" width="630" height="34" font="online/font_header" color="#FFF2F6FA" text_y="1"/>
+	<widget name="online/hmission/mission_picture" left="226" top="88" width="140" height="114" bitmap="h3/sp_levels"/>
+	<widget name="online/hmission/mission_text" type="text" left="226" top="208" width="272" height="110" font="online/font_small" color="#FFCFD9E3"/>
+	<widget name="online/hmission/screen" flags="pass_unhandled_to_focused_child">
+		<on event="b back" back="true"/>
+		<child widget="online/pick/dim"/>
+		<child widget="online/pick/header"/>
+		<child widget="online/pick/card"/>
+		<child widget="online/pick/foot"/>
+		<child widget="online/hmission/title"/>
+		<child widget="online/hmission/mission_picture"/>
+		<child widget="online/hmission/mission_text"/>
+		<child widget="online/pick/a_butn"/>
+		<child widget="online/pick/select"/>
+		<child widget="online/pick/b_butn"/>
+		<child widget="online/pick/back"/>
+		<child widget="online/hmission/list" x="6" y="86"/>
 	</widget>
 	<!-- (HOST SETTINGS' NETWORK: the co-op networks, halo3/campaign.xml's SELECT NETWORK laid out as
 	this folder's pickers, multiplayer.xml's online/network/screen; it stands for h3/campnet/screen) -->

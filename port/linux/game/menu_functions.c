@@ -470,6 +470,12 @@ enum
 	/* (the campaign lobby's GAME row; its MISSION row with Halo 2's missions) */
 	_function_h3_campaign_game_switch,
 	_function_h3_campaign_mission_step,
+	/* (SELECT MISSION, Halo 2's missions: the row's left and right, a row chosen, the triggers) */
+	_function_h3_campaign_mission_next,
+	_function_h3_campaign_mission_previous,
+	_function_h3_h2_mission_set,
+	_function_h3_h2_mission_page_up,
+	_function_h3_h2_mission_page_down,
 };
 
 /* in port_game_data_input_names' order */
@@ -549,6 +555,7 @@ enum
 	version line) */
 	_input_hub,
 	_input_hub_version,
+	_input_h3_h2_missions,
 };
 
 /* what a line of typing is for */
@@ -1428,7 +1435,8 @@ static struct
 
 /* Halo 2's campaign levels: the player's MCC files' names and their titles
 (the maps' scenarios\descriptions string lists, checked Oct 30), in the
-game's order */
+game's order: the story's, 07a and 08a before 07b and 08b (the campaign
+audit's real mission order) */
 static struct
 {
 	char const *file;
@@ -1439,7 +1447,7 @@ static struct
 	{ "03a_oldmombasa", "Outskirts" }, { "03b_newmombasa", "Metropolis" }, { "04a_gasgiant", "The Arbiter" },
 	{ "04b_floodlab", "Oracle" }, { "05a_deltaapproach", "Delta Halo" }, { "05b_deltatowers", "Regret" },
 	{ "06a_sentinelwalls", "Sacred Icon" }, { "06b_floodzone", "Quarantine Zone" }, { "07a_highcharity", "Gravemind" },
-	{ "07b_forerunnership", "High Charity" }, { "08a_deltacliffs", "Uprising" }, { "08b_deltacontrol", "The Great Journey" },
+	{ "08a_deltacliffs", "Uprising" }, { "07b_forerunnership", "High Charity" }, { "08b_deltacontrol", "The Great Journey" },
 };
 
 /* which of Halo 2's missions the maps folder has (the files, as the lobby
@@ -1508,15 +1516,29 @@ static boolean h3_campaign_game_switch(void)
 	return TRUE;
 }
 
-/* (port h3 campaign mission step: the MISSION row) Halo CE's: the picker
-opens (TRUE); Halo 2's: the next mission here, the picker not opened */
+static boolean h3_h2_mission_open(void);
+
+/* (port h3 campaign mission step: the MISSION row's Cross) Halo CE's: the
+picker opens (TRUE); Halo 2's: FALSE, and the row's "otherwise" opens
+SELECT MISSION, the list of Halo 2's missions */
 static boolean h3_campaign_mission_step(void)
 {
 	if (!h3_campaign_h2())
 		return TRUE;
-	h3_campaign.h2_mission = (short)((h3_campaign.h2_mission + 1) % h3_campaign.h2_count);
-	platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	h3_h2_mission_open();
 	return FALSE;
+}
+
+/* (port h3 campaign mission next: the MISSION row's left and right) Halo 2's
+next or previous mission on the row itself; Halo CE's: nothing here */
+static boolean h3_campaign_mission_next(boolean previous)
+{
+	if (!h3_campaign_h2())
+		return TRUE;
+	h3_campaign.h2_mission = (short)((h3_campaign.h2_mission + (previous ? h3_campaign.h2_count - 1 : 1)) %
+		h3_campaign.h2_count);
+	platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	return TRUE;
 }
 
 /* the first local player's active profile, FALSE with none */
@@ -1681,6 +1703,113 @@ static void h3_focus_child(struct widget_instance *list, long index)
 		child = child->next;
 	if (child)
 		ui_widget_port_give_focus(list, child);
+}
+
+/* ---- SELECT MISSION: Halo 2's missions as a list, the screen SELECT MAP is
+(menus/online/campaign.xml online/hmission/screen): every mission of the
+maps folder in the story's order, thirteen rows that scroll as the map
+picker's do (browser_view_follow: a step past the first or last row, the
+triggers a page), the focused one's picture (its map shot, read from the
+player's map: h2_map_picture.c) and its description (the map's own
+strings, h2_level_description). Cross chooses it and goes back, Circle goes
+back with the lobby's mission unchanged. */
+#define H3_H2_MISSION_ROWS 13
+
+static struct
+{
+	short cursor;
+	short page;
+	boolean refocus;
+	struct browser_view view;
+	char said[160];
+} h3_h2m;
+
+/* (port h3 h2 mission focus: the picker opened) on the lobby's mission */
+static boolean h3_h2_mission_open(void)
+{
+	h3_h2m.cursor = h3_campaign.h2_mission;
+	h3_h2m.page = 0;
+	h3_h2m.refocus = TRUE;
+	h3_h2m.said[0] = 0;
+	browser_view_reset(&h3_h2m.view);
+	platform_log("menus: h3 h2 missions: the picker: %d missions", h3_campaign.h2_count);
+	return TRUE;
+}
+
+/* (port h3 h2 missions) the rows, the picture and the description */
+static void h3_h2_missions_update(struct widget_instance *list)
+{
+	struct widget_instance *screen = screen_of(list);
+	struct widget_instance *child, *focus = NULL, *found;
+	long index, focused_row = NONE, target;
+	char const *directory = cache_files_map_directory();
+
+	text_show(named(screen, "title"), T("SELECT MISSION"));
+	if (list->type != _ui_widget_type_column_list || h3_campaign.h2_count <= 0)
+		return;
+	for (index = 0, child = list->child; child; child = child->next, index++)
+	{
+		if (child == list->focused_child)
+			focused_row = index;
+	}
+	if (h3_h2m.refocus)
+	{
+		focused_row = NONE;
+		h3_h2m.refocus = FALSE;
+	}
+	target = browser_view_follow(&h3_h2m.view, H3_H2_MISSION_ROWS, h3_campaign.h2_count, (int)focused_row, h3_h2m.cursor,
+		h3_h2m.page);
+	h3_h2m.page = 0;
+	h3_h2m.cursor = (short)target;
+	for (index = 0, child = list->child; child; child = child->next, index++)
+	{
+		boolean shown = index < h3_h2m.view.visible;
+		char text[64];
+
+		widget_instance_set_visibility_recursive(child, shown);
+		child->disabled = !shown;
+		if (!shown)
+			continue;
+		snprintf(text, sizeof(text), "%s", h3_h2_levels[h3_campaign.h2_levels[h3_h2m.view.offset + index]].name);
+		h3_capitals(text);
+		text_show(child, text);
+		if (index == h3_h2m.view.row)
+			focus = child;
+	}
+	if (focus && focus != list->focused_child)
+		ui_widget_port_give_focus(list, focus);
+	if (target >= 0 && target < h3_campaign.h2_count)
+	{
+		char const *file = h3_h2_levels[h3_campaign.h2_levels[target]].file;
+		char description[260];
+		char said[200];
+
+		if ((found = named(screen, "mission_picture")) != NULL)
+			found->animation.current_frame_index = h2_map_picture_frame(file, TRUE);
+		if (!h2_level_description(directory, file, description, sizeof(description)))
+			snprintf(description, sizeof(description), "%s", T("Halo 2's mission, from your own files."));
+		if ((found = named(screen, "mission_text")) != NULL)
+			h3_dialog_text_wrapped(found, description);
+		snprintf(said, sizeof(said), "%s (%ld of %d)", h3_h2_levels[h3_campaign.h2_levels[target]].name, target + 1,
+			h3_campaign.h2_count);
+		if (strcmp(said, h3_h2m.said))
+		{
+			snprintf(h3_h2m.said, sizeof(h3_h2m.said), "%s", said);
+			platform_log("menus: h3 h2 missions: %s: %s", said, description);
+		}
+	}
+}
+
+/* (port h3 h2 mission set) a row's A: the lobby's mission */
+static boolean h3_h2_mission_set(struct widget_instance *widget)
+{
+	long row = h3_h2m.view.offset + h3_child_index(widget);
+
+	if (row < 0 || row >= h3_campaign.h2_count)
+		return TRUE;
+	h3_campaign.h2_mission = (short)row;
+	platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	return TRUE;
 }
 
 /* the lobby's rows (mission_row, difficulty_row), its picture (picture: the
@@ -20695,6 +20824,16 @@ boolean pc_menu_event_function_invoke(
 		return h3_campaign_game_switch();
 	case _function_h3_campaign_mission_step:
 		return h3_campaign_mission_step();
+	case _function_h3_campaign_mission_next:
+		return h3_campaign_mission_next(FALSE);
+	case _function_h3_campaign_mission_previous:
+		return h3_campaign_mission_next(TRUE);
+	case _function_h3_h2_mission_set:
+		return h3_h2_mission_set(widget);
+	case _function_h3_h2_mission_page_up:
+	case _function_h3_h2_mission_page_down:
+		h3_h2m.page = function_index == _function_h3_h2_mission_page_up ? -1 : 1;
+		return TRUE;
 	case _function_forge_lobby_init:
 		h3_forge_lobby_initialize();
 		/* (the first time this run, MAP focused, as before NETWORK came
@@ -21567,6 +21706,9 @@ void pc_menu_game_data_function_invoke(
 		break;
 	case _input_h3_difficulties:
 		h3_pick_update(widget, 4, NONE, "difficulty_emblem", "difficulty_text");
+		break;
+	case _input_h3_h2_missions:
+		h3_h2_missions_update(widget);
 		break;
 	case _input_h3_mission_title:
 		h3_mission_title_update(widget);
