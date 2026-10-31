@@ -1697,6 +1697,16 @@ void object_cause_damage(
 #endif
 
 #ifdef HALO_LINUX
+	/* (unit_only_takes_damage_from_players_team: h2_scripts.c) */
+	{
+		extern boolean h2_scripts_damage_passes_by(long object_index, short owner_team_index);
+
+		if (h2_scripts_damage_passes_by(object_index, damage->owner_team_index))
+			return;
+	}
+#endif
+
+#ifdef HALO_LINUX
 	/* (a Halo 2 prop's section: the node this blow is on, ragdolls_props.c) */
 	{
 		void ragdolls_props_note_struck_node(long object_index, short node_index);

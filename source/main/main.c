@@ -7888,7 +7888,10 @@ static boolean main_test_autoplay_boss(
 			platform_log("autoplay: the Heretic Leader's shield is waited for and the player holds only melee: a plasma rifle");
 			main_test_inject("@weapon 0 plasma_rifle", 1);
 		}
-		return FALSE;
+		/* (the player stays in the fight: a step to a volume elsewhere switched the
+		BSP from under it - s8's run lost the player's unit there, and the fight
+		never ended) */
+		return TRUE;
 	}
 	/* (04a: the mission waits for the player in a seat of a squad's starting-location
 	vehicle - the ledge Banshees; the nearest empty Banshee, its pilot's seat) */
