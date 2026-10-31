@@ -6038,13 +6038,13 @@ static void main_test_commands_update(
 		else if (!strncmp(commands[index].command, "@biped ", 7))
 		{
 			char name[48], tag_name[128];
-			float distance = 3.0f, side = 0.0f, height = 0.0f;
+			float distance = 3.0f, side = 0.0f, height = 0.0f, bearing = 1000.0f;
 			long definition, viewer_unit = NONE;
 			struct data_iterator iterator;
 			struct player_datum *player;
 
 			name[0] = '\0';
-			sscanf(commands[index].command + 7, "%47s %f %f %f", name, &distance, &side, &height);
+			sscanf(commands[index].command + 7, "%47s %f %f %f %f", name, &distance, &side, &height, &bearing);
 			snprintf(tag_name, sizeof(tag_name), "h2\\characters\\%s_mp\\%s_mp", name, name);
 			definition = tag_loaded('bipd', tag_name);
 			data_iterator_new(&iterator, player_data);
@@ -6064,7 +6064,8 @@ static void main_test_commands_update(
 				whose place is in the map: not in a wall) */
 				for (turn = 0; turn < 8; turn++)
 				{
-					real angle = (real)atan2(viewer->object.forward.j, viewer->object.forward.i) + (real)turn * 0.785398f;
+					real angle = bearing != 1000.0f ? DEGREES_TO_RADIANS(bearing) :
+						(real)atan2(viewer->object.forward.j, viewer->object.forward.i) + (real)turn * 0.785398f;
 
 					forward.i = cosine(angle);
 					forward.j = sine(angle);

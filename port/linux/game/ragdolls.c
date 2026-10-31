@@ -3843,6 +3843,8 @@ void ragdolls_tick(
 			ragdoll->awake_ticks = 0;
 			ragdoll->woken = ++ragdoll_sequence;
 			ragdoll_stats.woken++;
+			if (ragdolls_log_level())
+				platform_log("ragdolls: %08lx woken by something moving", (unsigned long)ragdoll->object_index);
 		}
 #endif
 		if (ragdoll->state != _ragdoll_awake)
