@@ -118,6 +118,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "ragdolls_props.h"
 #ifdef HALO_JOLT
 #include "physics_jolt.h"
+#include "h2_jolt_hull.h"
 #endif
 #include "ragdolls.h"
 #include "h2_cache.h"
@@ -3397,7 +3398,9 @@ static struct
 {
 	boolean built;
 	int level_body;
-	long level_triangles;
+	long level_triangles, level_scenery;
+	short level_structure;
+	unsigned long map_generation;
 	struct
 	{
 		long object_index;
@@ -3409,7 +3412,7 @@ static struct
 } props_jolt;
 
 /* object frame (forward, left, up) <-> quaternion x y z w */
-static void props_jolt_quaternion(real_vector3d const *forward, real_vector3d const *up, float q[4])
+void ragdolls_props_jolt_quaternion(real_vector3d const *forward, real_vector3d const *up, float q[4])
 {
 	real_vector3d axes[3];
 	real m00, m11, m22, trace;
@@ -3458,7 +3461,7 @@ static void props_jolt_quaternion(real_vector3d const *forward, real_vector3d co
 #undef M
 }
 
-static void props_jolt_axes(float const q[4], real_vector3d *forward, real_vector3d *up)
+void ragdolls_props_jolt_axes(float const q[4], real_vector3d *forward, real_vector3d *up)
 {
 	real x = q[0], y = q[1], z = q[2], w = q[3];
 
@@ -3668,28 +3671,16 @@ static void props_jolt_material(struct props_kind const *kind, float *friction, 
 		*restitution = 0.05f;
 }
 
-static void props_jolt_build(
+/* the level's mesh: the structure's collision, the fixed scenery's */
+static long props_jolt_level_mesh(
 	void)
 {
-	unsigned long long started = vita_host_time_us();
 	struct structure_bsp *structure = global_structure_bsp_get();
 	struct props_jolt_mesh mesh;
 	struct object_iterator iterator;
 	struct object_datum *object;
-	struct physics_jolt_stats stats;
-	float gravity[3];
-	static float points[3 * PROPS_JOLT_HULL_POINTS];
-	short index;
 	long scenery = 0;
 
-	props_jolt_release();
-	gravity[0] = gravity[1] = 0.f;
-	gravity[2] = -global_gravity * PROPS_JOLT_METRES * TICKS_PER_SECOND * TICKS_PER_SECOND;
-	/* (the props, the vehicles, the ragdolls' parts: twelve of some 25) */
-	if (!physics_jolt_create(PROPS_MAXIMUM + PROPS_JOLT_VEHICLES + 12 * 32 + 8, gravity))
-		return;
-	props_jolt.built = TRUE;
-	/* (the level: the structure's collision, the fixed scenery's) */
 	memset(&mesh, 0, sizeof(mesh));
 	if (structure && structure->collision_bsp.count > 0)
 		props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp), NULL);
@@ -3719,10 +3710,45 @@ static void props_jolt_build(
 		scenery++;
 	}
 	props_jolt.level_triangles = mesh.triangle_count;
+	props_jolt.level_scenery = scenery;
 	props_jolt.level_body = physics_jolt_add_mesh(mesh.vertices, (int)mesh.vertex_count, mesh.triangles,
 		(int)mesh.triangle_count);
+	props_jolt.level_structure = global_structure_bsp_index;
 	free(mesh.vertices);
 	free(mesh.triangles);
+	return scenery;
+}
+
+/* the world with the level in it, if this map's has not been made */
+static void props_jolt_world_build(
+	void)
+{
+	float gravity[3];
+
+	if (props_jolt.built && props_jolt.map_generation == halo_map_generation)
+		return;
+	props_jolt_release();
+	gravity[0] = gravity[1] = 0.f;
+	gravity[2] = -global_gravity * PROPS_JOLT_METRES * TICKS_PER_SECOND * TICKS_PER_SECOND;
+	/* (the props, the vehicles, the ragdolls' parts: twelve of some 25) */
+	if (!physics_jolt_create(PROPS_MAXIMUM + PROPS_JOLT_VEHICLES + 12 * 32 + 8, gravity))
+		return;
+	props_jolt.built = TRUE;
+	props_jolt.map_generation = halo_map_generation;
+	props_jolt_level_mesh();
+}
+
+static void props_jolt_build(
+	void)
+{
+	unsigned long long started = vita_host_time_us();
+	struct physics_jolt_stats stats;
+	static float points[3 * PROPS_JOLT_HULL_POINTS];
+	short index;
+
+	props_jolt_world_build();
+	if (!props_jolt.built)
+		return;
 	/* (the props, asleep where they stand) */
 	for (index = 0; index < props.count; index++)
 	{
@@ -3778,7 +3804,7 @@ static void props_jolt_build(
 			}
 		}
 		props_jolt_metres(&prop_object->object.position, desc.position);
-		props_jolt_quaternion(&prop_object->object.forward, &prop_object->object.up, desc.rotation);
+		ragdolls_props_jolt_quaternion(&prop_object->object.forward, &prop_object->object.up, desc.rotation);
 		desc.mass = MAX(1.f, kind->mass);
 		props_jolt_material(kind, &desc.friction, &desc.restitution);
 		desc.linear_damping = MAX(0.02f, kind->linear_damping);
@@ -3798,7 +3824,7 @@ static void props_jolt_build(
 	props_jolt.build_us = vita_host_time_us() - started;
 	physics_jolt_get_stats(&stats);
 	platform_log("h2 physics: jolt: level %ld triangles (structure and %ld scenery), %d bodies, built in %.1f ms, "
-		"heap %.2f MB now, %.2f MB peak", props_jolt.level_triangles, scenery, stats.bodies,
+		"heap %.2f MB now, %.2f MB peak", props_jolt.level_triangles, props_jolt.level_scenery, stats.bodies,
 		(double)props_jolt.build_us / 1000.0, (double)stats.bytes_now / 1048576.0, (double)stats.bytes_peak / 1048576.0);
 }
 
@@ -3930,7 +3956,7 @@ static void props_jolt_vehicles(
 		short slot = NONE, free_slot = NONE;
 		float position[3], rotation[4];
 
-		if (object->object.parent_object_index != NONE)
+		if (object->object.parent_object_index != NONE || h2_jolt_hull_of(iterator.index))
 			continue;
 		for (index = 0; index < PROPS_JOLT_VEHICLES; index++)
 		{
@@ -3940,7 +3966,7 @@ static void props_jolt_vehicles(
 				free_slot = index;
 		}
 		props_jolt_metres(&object->object.position, position);
-		props_jolt_quaternion(&object->object.forward, &object->object.up, rotation);
+		ragdolls_props_jolt_quaternion(&object->object.forward, &object->object.up, rotation);
 		if (slot == NONE)
 		{
 			struct physics_jolt_body_desc desc;
@@ -4030,13 +4056,15 @@ static void props_jolt_tick(
 			float position[3], rotation[4], zero[3] = { 0.f, 0.f, 0.f };
 
 			props_jolt_metres(&object->object.position, position);
-			props_jolt_quaternion(&object->object.forward, &object->object.up, rotation);
+			ragdolls_props_jolt_quaternion(&object->object.forward, &object->object.up, rotation);
 			physics_jolt_set_transform(prop->jolt_body, position, rotation, prop->state == _prop_awake);
 			physics_jolt_set_velocity(prop->jolt_body, zero, zero);
 		}
 	}
 	props_jolt_vehicles();
+	h2_jolt_hulls_before_step();
 	physics_jolt_step(1.f / TICKS_PER_SECOND, 0);
+	h2_jolt_hulls_after_step();
 	props_jolt.stepped_tick = props.ticks;
 	for (index = 0; index < props.count; index++)
 	{
@@ -4069,7 +4097,7 @@ static void props_jolt_tick(
 		at.x = position[0] / PROPS_JOLT_METRES;
 		at.y = position[1] / PROPS_JOLT_METRES;
 		at.z = position[2] / PROPS_JOLT_METRES;
-		props_jolt_axes(rotation, &forward, &up);
+		ragdolls_props_jolt_axes(rotation, &forward, &up);
 		if (!props_finite(&at) || props_distance(&at, &prop->placed) > PROPS_LOST_DISTANCE || at.z < prop->placed.z - 30.f)
 		{
 			props_stats.lost++;
@@ -4121,9 +4149,62 @@ void ragdolls_props_jolt_step(
 	if (!ragdolls_props_jolt_world() || props_jolt.stepped_tick == props.ticks)
 		return;
 	props_jolt.stepped_tick = props.ticks;
+	h2_jolt_hulls_before_step();
 	physics_jolt_step(1.f / TICKS_PER_SECOND, 0);
+	h2_jolt_hulls_after_step();
 #endif
 }
+
+/* (physics.c, a rigid hull's sweep) whether an object it met is in Jolt's
+world already: a fixed scenery object, in the level's mesh */
+boolean ragdolls_props_hull_ignores(
+	long object_index)
+{
+	struct object_datum *object = object_index != NONE ? object_try_and_get(object_index) : NULL;
+
+	return object && object->object.type == _object_type_scenery && props_kind_of_definition(object->definition_index) == NONE;
+}
+
+#ifdef HALO_JOLT
+boolean ragdolls_props_hull_world(
+	void)
+{
+	unsigned long long started = vita_host_time_us();
+	boolean made = !props_jolt.built || props_jolt.map_generation != halo_map_generation;
+
+	props_jolt_world_build();
+	if (!props_jolt.built || !physics_jolt_exists())
+		return FALSE;
+	/* (a campaign level's other structure BSP: its collision in the mesh's
+	place) */
+	if (props_jolt.level_structure != global_structure_bsp_index)
+	{
+		if (props_jolt.level_body != NONE)
+			physics_jolt_remove_body(props_jolt.level_body);
+		props_jolt_level_mesh();
+		made = TRUE;
+	}
+	if (made)
+	{
+		physics_jolt_optimize();
+		platform_log("h2 vehicles: the hulls' world: level %ld triangles (structure %d and %ld scenery), built in %.1f ms",
+			props_jolt.level_triangles, (int)props_jolt.level_structure, props_jolt.level_scenery,
+			(double)(vita_host_time_us() - started) / 1000.0);
+	}
+	return TRUE;
+}
+
+void ragdolls_props_hull_step(
+	void)
+{
+	if (!props_jolt.built || !physics_jolt_exists() || props_jolt.stepped_tick == props.ticks)
+		return;
+	props_jolt.stepped_tick = props.ticks;
+	h2_jolt_hulls_before_step();
+	physics_jolt_step(1.f / TICKS_PER_SECOND, 0);
+	h2_jolt_hulls_after_step();
+}
+#endif
 
 static void props_swings_tick(void);
 static void props_swings_reset(void);

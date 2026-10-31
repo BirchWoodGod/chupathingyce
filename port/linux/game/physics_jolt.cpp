@@ -23,6 +23,7 @@ the caller's thread.
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/GroupFilterTable.h>
@@ -191,8 +192,58 @@ public:
 
 /* a ragdoll (only the picture) meets the props as though they were fixed:
 it never moves them, so it never changes the game's state */
+/* (the hulls' contact notes, one step's; a hull body's user data is its slot
++ 1) */
+struct hull_notes
+{
+	physics_jolt_contact contacts[256];
+	int count;
+	unsigned int touching[2];
+	float level_friction = 0.6f, level_restitution = 0.f;
+} hull;
+
 class contacts final : public ContactListener
 {
+	static void hull_contact(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings, bool added)
+	{
+		int slot_a = (int)a.GetUserData() - 1, slot_b = (int)b.GetUserData() - 1;
+		bool hull_a = a.GetObjectLayer() == layers::MOVING && slot_a >= 0, hull_b = b.GetObjectLayer() == layers::MOVING && slot_b >= 0;
+
+		if (!hull_a && !hull_b)
+			return;
+		/* (hull against level: Halo 2's shape's friction and restitution
+		with the level's, the square root of the product) */
+		if (hull_a != hull_b)
+		{
+			const Body &one = hull_a ? a : b;
+
+			settings.mCombinedFriction = sqrtf(one.GetFriction() * hull.level_friction);
+			settings.mCombinedRestitution = sqrtf(one.GetRestitution() * hull.level_restitution);
+		}
+		if (hull_a)
+			__atomic_fetch_or(&hull.touching[slot_a >> 5], 1u << (slot_a & 31), __ATOMIC_RELAXED);
+		if (hull_b)
+			__atomic_fetch_or(&hull.touching[slot_b >> 5], 1u << (slot_b & 31), __ATOMIC_RELAXED);
+		if (added)
+		{
+			RVec3 at = manifold.GetWorldSpaceContactPointOn1(0);
+			float closing = (a.GetPointVelocity(at) - b.GetPointVelocity(at)).Dot(manifold.mWorldSpaceNormal);
+
+			for (int side = 0; side < 2; side++)
+			{
+				if (!(side ? hull_b : hull_a) || closing <= 0.f)
+					continue;
+				int index = __atomic_fetch_add(&hull.count, 1, __ATOMIC_RELAXED);
+
+				if (index < (int)(sizeof(hull.contacts) / sizeof(hull.contacts[0])))
+				{
+					hull.contacts[index].slot = side ? slot_b : slot_a;
+					hull.contacts[index].other = (side ? hull_a : hull_b) ? (side ? slot_a : slot_b) : -1;
+					hull.contacts[index].speed = closing;
+				}
+			}
+		}
+	}
 	static void one_way(const Body &a, const Body &b, ContactSettings &settings)
 	{
 		if (a.GetObjectLayer() == layers::RAGDOLL && b.GetObjectLayer() == layers::MOVING)
@@ -207,13 +258,15 @@ class contacts final : public ContactListener
 		}
 	}
 public:
-	void OnContactAdded(const Body &a, const Body &b, const ContactManifold &, ContactSettings &settings) override
+	void OnContactAdded(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings) override
 	{
 		one_way(a, b, settings);
+		hull_contact(a, b, manifold, settings, true);
 	}
-	void OnContactPersisted(const Body &a, const Body &b, const ContactManifold &, ContactSettings &settings) override
+	void OnContactPersisted(const Body &a, const Body &b, const ContactManifold &manifold, ContactSettings &settings) override
 	{
 		one_way(a, b, settings);
+		hull_contact(a, b, manifold, settings, false);
 	}
 };
 
@@ -562,6 +615,99 @@ int physics_jolt_add_body(struct physics_jolt_body_desc const *desc)
 	return keep(id, true);
 }
 
+int physics_jolt_add_hull(struct physics_jolt_hull_desc const *desc)
+{
+	if (!the_world || desc->shape_count < 1 || desc->shape_count > PHYSICS_JOLT_HULL_SHAPES)
+		return -1;
+	StaticCompoundShapeSettings compound;
+	for (int shape = 0; shape < desc->shape_count; shape++)
+	{
+		Array<Vec3> points;
+		for (int index = 0; index < desc->count[shape]; index++)
+			points.push_back(vec(desc->vertices + 3 * (desc->first[shape] + index)));
+		ConvexHullShapeSettings settings(points, desc->convex_radius);
+		Shape::ShapeResult result = settings.Create();
+		if (result.HasError())
+		{
+			trace("hull shape %d: %s", shape, result.GetError().c_str());
+			return -1;
+		}
+		compound.AddShape(Vec3::sZero(), Quat::sIdentity(), result.Get());
+	}
+	Shape::ShapeResult whole = compound.Create();
+	if (whole.HasError())
+	{
+		trace("hull: %s", whole.GetError().c_str());
+		return -1;
+	}
+	/* (Halo 2's centre of mass: the shapes' own moved to it, the body's
+	origin - the object's position - where it was) */
+	OffsetCenterOfMassShapeSettings offset(vec(desc->centre) - whole.Get()->GetCenterOfMass(), whole.Get());
+	Shape::ShapeResult shape = offset.Create();
+	if (shape.HasError())
+	{
+		trace("hull centre: %s", shape.GetError().c_str());
+		return -1;
+	}
+	BodyCreationSettings body(shape.Get(), RVec3(vec(desc->position)), quat(desc->rotation), EMotionType::Dynamic, layers::MOVING);
+	body.mFriction = desc->friction;
+	body.mRestitution = desc->restitution;
+	body.mLinearDamping = desc->linear_damping;
+	body.mAngularDamping = desc->angular_damping;
+	body.mGravityFactor = desc->gravity_factor;
+	body.mMotionQuality = EMotionQuality::LinearCast;
+	body.mAllowSleeping = false;
+	body.mEnhancedInternalEdgeRemoval = true;
+	body.mUserData = (uint64)(desc->slot + 1);
+	body.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+	body.mMassPropertiesOverride.mMass = desc->mass;
+	{
+		float const *i = desc->inertia;
+		Mat44 inertia = Mat44::sIdentity();
+
+		inertia.SetColumn3(0, Vec3(i[0], i[3], i[6]));
+		inertia.SetColumn3(1, Vec3(i[1], i[4], i[7]));
+		inertia.SetColumn3(2, Vec3(i[2], i[5], i[8]));
+		body.mMassPropertiesOverride.mInertia = inertia;
+	}
+	BodyID id = the_world->system.GetBodyInterfaceNoLock().CreateAndAddBody(body, EActivation::Activate);
+	if (id.IsInvalid())
+	{
+		trace("no hull body (%d of at most %d)", (int)the_world->system.GetNumBodies(), (int)the_world->system.GetMaxBodies());
+		return -1;
+	}
+	return keep(id, true);
+}
+
+void physics_jolt_hull_material(float friction, float restitution)
+{
+	hull.level_friction = friction;
+	hull.level_restitution = restitution;
+}
+
+void physics_jolt_add_angular_impulse(int body, float const impulse[3])
+{
+	BodyID id = body_id(body);
+	if (!id.IsInvalid())
+		the_world->system.GetBodyInterfaceNoLock().AddAngularImpulse(id, vec(impulse));
+}
+
+int physics_jolt_take_contacts(struct physics_jolt_contact *contacts, int most)
+{
+	int count = hull.count < (int)(sizeof(hull.contacts) / sizeof(hull.contacts[0])) ? hull.count :
+		(int)(sizeof(hull.contacts) / sizeof(hull.contacts[0]));
+
+	if (count > most)
+		count = most;
+	memcpy(contacts, hull.contacts, sizeof(contacts[0]) * (size_t)count);
+	return count;
+}
+
+int physics_jolt_hull_touching(int slot)
+{
+	return slot >= 0 && slot < PHYSICS_JOLT_HULLS && (hull.touching[slot >> 5] >> (slot & 31)) & 1;
+}
+
 void physics_jolt_remove_body(int body)
 {
 	BodyID id = body_id(body);
@@ -710,6 +856,8 @@ void physics_jolt_step(float dt, int collision_steps)
 		return;
 	if (collision_steps <= 0)
 		collision_steps = knob.collision_steps;
+	hull.count = 0;
+	hull.touching[0] = hull.touching[1] = 0;
 	int active = (int)the_world->system.GetNumActiveBodies(EBodyType::RigidBody);
 	{
 		/* (the awake bodies by layer: the props, the units, the ragdolls) */

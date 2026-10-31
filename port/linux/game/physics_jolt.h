@@ -80,6 +80,54 @@ int physics_jolt_active(int body);
 /* the body's collision on or off (a kinematic unit out of play) */
 void physics_jolt_set_enabled(int body, int enabled);
 
+/* ---------- a vehicle's rigid hull (h2_jolt_hull.c)
+
+A compound of convex hulls about the body's origin (the object's position,
+metres), with the mass, centre of mass and inertia given (Halo 2's: kg m^2
+about the centre, the body's axes), its contacts' friction and restitution
+combined with the level's by physics_jolt_hull_material. slot (0..63) names it
+in the contact notes. */
+enum
+{
+	PHYSICS_JOLT_HULLS = 64,
+	PHYSICS_JOLT_HULL_SHAPES = 8,
+};
+
+struct physics_jolt_hull_desc
+{
+	float const *vertices;
+	int first[PHYSICS_JOLT_HULL_SHAPES], count[PHYSICS_JOLT_HULL_SHAPES];
+	int shape_count;
+	float convex_radius;
+	float friction, restitution;
+	float centre[3];
+	float mass;
+	float inertia[9];
+	float position[3];
+	float rotation[4];
+	float linear_damping, angular_damping, gravity_factor;
+	int slot;
+};
+
+/* a new contact of a hull, as the step found it: the speed its point closes
+at along the contact's normal (metres a second, > 0 toward each other),
+other the other hull's slot, else -1 (the level, a prop) */
+struct physics_jolt_contact
+{
+	int slot, other;
+	float speed;
+};
+
+int physics_jolt_add_hull(struct physics_jolt_hull_desc const *desc);
+/* (the level's material as the hulls see it, and the hulls' contact tuning) */
+void physics_jolt_hull_material(float friction, float restitution);
+/* a torque's impulse (kg m^2 / s) */
+void physics_jolt_add_angular_impulse(int body, float const impulse[3]);
+/* the last step's new contacts (they are forgotten); how many */
+int physics_jolt_take_contacts(struct physics_jolt_contact *contacts, int most);
+/* whether the hull of a slot touched anything in the last step */
+int physics_jolt_hull_touching(int slot);
+
 /* ---------- ragdolls (only the picture: they meet the props as fixed)
 
 A part per bone, parents first: its body's origin the joint at its top (the

@@ -179,6 +179,8 @@ struct h2vp_definition
 	(mass x world units squared, the model's axes: rigid body 0x60..0x80);
 	hull_shape_count 0: not read */
 	float hull_mass;
+	float hull_linear_damping;
+	float hull_angular_damping;
 	float hull_center[3];
 	float hull_inertia[9];
 	long hull_shape_count;

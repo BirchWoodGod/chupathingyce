@@ -649,6 +649,13 @@ void game_time_update(
 
 							ragdolls_props_tick();
 						}
+						/* port: the Halo 2 vehicles' rigid hulls a step on
+						(port/linux/game/h2_jolt_hull.c) */
+						{
+							void h2_jolt_hulls_tick(void);
+
+							h2_jolt_hulls_tick();
+						}
 						/* port: a Halo 2 level's phantoms (gravity lifts)
 						push what is in them (port/linux/game/h2_phantoms.c) */
 						{

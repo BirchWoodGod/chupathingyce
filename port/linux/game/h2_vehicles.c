@@ -1561,6 +1561,15 @@ static void h2v_hull_read(struct h2_cache *cache, struct h2v_vehicle *v, struct 
 
 		if (mass <= 0.0f || !h2v_body_living(cache, phmo, region, permutation))
 			continue;
+		/* (its damping, the heaviest's, +0x24 and +0x28: the kit's field
+		order - inertia scale, linear, angular damping, centre of mass
+		offset (+0x2C): 0.18 0 -0.16 on the Warthog -, not the +0x28, +0x2C
+		h2v_physics_read takes) */
+		if (mass >= mass_total * 0.5f)
+		{
+			p->hull_linear_damping = h2w_read_real(cache, at + 0x24);
+			p->hull_angular_damping = h2w_read_real(cache, at + 0x28);
+		}
 		/* (its inertia, and its mass's about the hull's centre) */
 		for (c = 0; c < 3; c++)
 			local[c] = h2w_read_real(cache, at + 0x50 + 4 * (unsigned long)c);
