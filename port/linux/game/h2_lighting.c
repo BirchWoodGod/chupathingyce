@@ -436,6 +436,7 @@ void h2_lighting_prt_environment(struct h2_cache *cache, unsigned long lightmap_
 }
 
 static short h2_lighting_type;
+static float h2_lighting_env_brightness = 1.0f;
 
 void h2_lighting_object_type(short type)
 {
@@ -452,6 +453,11 @@ boolean h2_lighting_object_reject(float const light[3])
 		light[0] * 0.299f + light[1] * 0.587f + light[2] * 0.114f < dark;
 }
 
+float h2_lighting_object_env(void)
+{
+	return h2_lighting_env_brightness;
+}
+
 boolean h2_lighting_object_halo2(void)
 {
 	static int halo2 = -1;
@@ -461,44 +467,216 @@ boolean h2_lighting_object_halo2(void)
 	return halo2 && h2_lighting_overbright();
 }
 
-/* Halo 2's object light (its lighting record, built from the lightmap under
-the object - a ray down - the light's colour C, its incident direction's
-length L (its directionality) and the ground's albedo A, 0.25..0.75):
-primary C (0.4 + 0.05 L) along the incident direction; secondary - from
-the other side - C towards 2 C A by L squared, times (0.4 - 0.05 L);
-ambient C (0.4 - 0.1 L) times ((k - 0.7) luma(C) + 0.7), k 1.18 for
-bipeds, vehicles and weapons, 0.75 for the rest - its scenery darker in
-shade; each clamped to 1. No sky term: Halo 2 lights an object from the
-sky only when its ray finds no ground. C is the light here times
-HALO_H2_OBJECT_LIGHT_GAIN (the light's scale against Halo 2's: chosen
-against the Xbox's and MCC's frames) */
-static void h2_lighting_halo2_terms(float const light[3], float a, float const diffuse[3], float ambient[3], float direct[3],
+/* Halo 2's object light (its lighting record, function_d37f0 of the
+decompilation, GPL-3.0-or-later; the fallback function_d4080 when the tag has
+no entry for the type): built from the lightmap under the object - a ray
+down - its light L (the texel, 0..1), its incident direction's length s (its
+directionality) and the ground's albedo A, with the parameters of the
+scenario's global lighting tag (scenario 0x338 "global lighting"; none: the
+globals' default - globals\global_lighting_default in shared.map, Zanzibar's
+global_lighting_multiplayer - the tag's entry whose "object affected" flags
+hold the type):
+  primary   pin(L + bias) * scale1(s)
+  secondary (2 A' L' s^2 + primary's colour (1 - s^2)) * scale2(s)
+  ambient   pin(L + bias, Min lightmap sample..) * scale0(luma) * (0.4 - 0.1 s) * 1.4
+  env       value1c(2 luma): its "object env brightness", the same in sun and
+            shade (a metal keeps its reflection in the dark)
+Its passes (H2EK shaders\shader_passes\lightmap\lightmap_tex_detail's
+LIGHTMAP DYNAMIC, read for the rule) draw 2 (primary N.L + secondary N.L' +
+ambient Nz) * 2 T T' - 2 T T' the base map with its detail - and this engine's
+model pass has no 2X: the colours here are the record's times 2
+(HALO_H2_OBJECT_LIGHT_GAIN). */
+enum { H2_GLOBAL_LIGHTING_ENTRIES = 4, H2_LIGHTING_FUNCTION_REALS = 42 };
+
+struct h2_lighting_function
+{
+	unsigned char type, flags;
+	float lower, upper;
+	float parameters[H2_LIGHTING_FUNCTION_REALS];
+};
+
+struct h2_lighting_entry
+{
+	unsigned long flags;
+	float bias, lower1[3], upper1[3];
+	float lower2[3], upper2[3], lower_base[3], upper_base[3];
+	float lower0[3], upper0[3];
+	struct h2_lighting_function scale1, scale2, scale0, env;
+};
+
+static struct
+{
+	long count;
+	struct h2_lighting_entry entries[H2_GLOBAL_LIGHTING_ENTRIES];
+} h2_global_lighting;
+
+static float pin(float value, float lower, float upper)
+{
+	return value < lower ? lower : value > upper ? upper : value;
+}
+
+/* a tag function's value (function_13b390, then its output bounds): the
+types the global lighting tags use, the linear (4) and the linear key (5) */
+static float h2_lighting_function_value(struct h2_lighting_function const *f, float input)
+{
+	float const *p = f->parameters;
+	float value = 0.0f;
+
+	switch (f->type)
+	{
+	case 0:
+		value = input;
+		break;
+	case 4:
+		value = p[4] * input + p[5];
+		break;
+	case 5:
+		value = p[19] * pin((input - p[11]) * p[15], 0.0f, 1.0f) + p[18] * pin((input - p[10]) * p[14], 0.0f, 1.0f) +
+			p[17] * pin((input - p[9]) * p[13], 0.0f, 1.0f) + p[16];
+		break;
+	default:
+		break;
+	}
+	value = pin(value, 0.0f, 1.0f);
+	return (f->flags & 0xF0) ? value : (f->upper - f->lower) * value + f->lower;
+}
+
+static boolean h2_lighting_function_read(struct h2_cache *cache, unsigned long address, struct h2_lighting_function *f)
+{
+	unsigned long size = h2_cache_read32(cache, address);
+	unsigned long data = h2_cache_read32(cache, address + 4);
+	unsigned char const *bytes = size >= 12 ? h2_cache_at(cache, data, size) : NULL;
+	long reals;
+
+	memset(f, 0, sizeof(*f));
+	if (!bytes || (bytes[0] != 0 && bytes[0] != 4 && bytes[0] != 5))
+		return FALSE;
+	f->type = bytes[0];
+	f->flags = bytes[1];
+	memcpy(&f->lower, bytes + 4, 4);
+	memcpy(&f->upper, bytes + 8, 4);
+	reals = (long)((size - 12) / 4);
+	memcpy(f->parameters, bytes + 12, 4 * (unsigned long)(reals > H2_LIGHTING_FUNCTION_REALS ? H2_LIGHTING_FUNCTION_REALS : reals));
+	return TRUE;
+}
+
+void h2_lighting_global_lighting_read(struct h2_cache *cache)
+{
+	struct h2_cache_tag scenario, tag;
+	long index = NONE, count = 0, i;
+	unsigned long entries = 0;
+
+	h2_global_lighting.count = 0;
+	if (getenv("HALO_H2_GLOBAL_LIGHTING_OFF"))
+		return;
+	if (h2_cache_tag_get(cache, h2_cache_scenario_tag(cache), &scenario))
+		index = h2_cache_reference(cache, scenario.address + 0x338);
+	if (index == NONE)
+		index = h2_cache_tag_find(cache, 'gldf', "globals\\global_lighting_default");
+	if (index == NONE || !h2_cache_tag_get(cache, index, &tag) ||
+		!h2_cache_block(cache, tag.address, 0x90, &count, &entries))
+	{
+		platform_log("h2 lighting: no global lighting tag: objects take Halo 2's fallback");
+		return;
+	}
+	for (i = 0; i < count && h2_global_lighting.count < H2_GLOBAL_LIGHTING_ENTRIES; i++)
+	{
+		unsigned char const *e = h2_cache_at(cache, entries + 0x90 * (unsigned long)i, 0x90);
+		struct h2_lighting_entry *out = &h2_global_lighting.entries[h2_global_lighting.count];
+
+		if (!e)
+			continue;
+		out->flags = le32(e);
+		memcpy(&out->bias, e + 0x04, 4);
+		memcpy(out->lower1, e + 0x08, 12);
+		memcpy(out->upper1, e + 0x14, 12);
+		memcpy(out->lower2, e + 0x2C, 12);
+		memcpy(out->upper2, e + 0x38, 12);
+		memcpy(out->lower_base, e + 0x44, 12);
+		memcpy(out->upper_base, e + 0x50, 12);
+		memcpy(out->lower0, e + 0x68, 12);
+		memcpy(out->upper0, e + 0x74, 12);
+		if (h2_lighting_function_read(cache, entries + 0x90 * (unsigned long)i + 0x24, &out->scale1) &&
+			h2_lighting_function_read(cache, entries + 0x90 * (unsigned long)i + 0x60, &out->scale2) &&
+			h2_lighting_function_read(cache, entries + 0x90 * (unsigned long)i + 0x80, &out->scale0) &&
+			h2_lighting_function_read(cache, entries + 0x90 * (unsigned long)i + 0x88, &out->env))
+		{
+			h2_global_lighting.count++;
+		}
+	}
+	platform_log("h2 lighting: global lighting %s: %ld of %ld entries; min sample %.2f and %.2f",
+		h2_cache_tag_name(cache, index), h2_global_lighting.count, count,
+		h2_global_lighting.count > 0 ? h2_global_lighting.entries[0].lower0[0] : 0.0f,
+		h2_global_lighting.count > 1 ? h2_global_lighting.entries[1].lower0[0] : 0.0f);
+}
+
+static void h2_lighting_halo2_terms(float const light[3], float s, float const diffuse[3], float ambient[3], float direct[3],
 	float bounce[3])
 {
 	static float gain = -1.0f;
-	float c[3], luma, k = h2_lighting_type >= 0 && h2_lighting_type <= 2 ? 1.18f : 0.75f;
+	struct h2_lighting_entry const *entry = NULL;
+	float l[3], luma_raw = 0.0f, luma = 0.0f, square = s * s;
 	int i;
 
 	if (gain < 0.0f)
 		gain = getenv("HALO_H2_OBJECT_LIGHT_GAIN") ? (float)atof(getenv("HALO_H2_OBJECT_LIGHT_GAIN")) : 2.0f;
-	/* (globals\\global_lighting_default's "Min lightmap sample", 0.06,
-	every object type's) */
+	/* (the record's lightmap sample: twice the page's texel, this light;
+	the rule's own unit is the sample's, the factor measured: with the texel
+	itself every object drew half as bright as MCC's on Zanzibar and
+	Coagulation) */
 	for (i = 0; i < 3; i++)
-		c[i] = light[i] * gain < 0.06f ? 0.06f : light[i] * gain;
-	luma = c[0] * 0.299f + c[1] * 0.587f + c[2] * 0.114f;
+		l[i] = pin(light[i], 0.0f, 1.0f);
+	for (i = 0; i < h2_global_lighting.count; i++)
+	{
+		if (h2_global_lighting.entries[i].flags & (1UL << (h2_lighting_type + 1) | 1UL))
+			entry = &h2_global_lighting.entries[i];
+	}
+	if (entry)
+	{
+		float adjusted[3], scale0, scale1, scale2;
+
+		for (i = 0; i < 3; i++)
+			adjusted[i] = l[i] + entry->bias;
+		luma_raw = 2.0f * (0.11f * l[2] + 0.59f * l[1] + 0.3f * l[0]);
+		luma = 0.114f * adjusted[2] + 0.587f * adjusted[1] + 0.299f * adjusted[0];
+		h2_lighting_env_brightness = h2_lighting_function_value(&entry->env, pin(luma_raw, 0.0f, 1.0f));
+		scale1 = h2_lighting_function_value(&entry->scale1, s);
+		scale2 = h2_lighting_function_value(&entry->scale2, s);
+		scale0 = h2_lighting_function_value(&entry->scale0, luma) * (1.0f - (0.1f * s + 0.6f)) * 1.4f;
+		for (i = 0; i < 3; i++)
+		{
+			float primary = pin(adjusted[i], entry->lower1[i], entry->upper1[i]);
+			float base = pin(diffuse[i], entry->lower_base[i], entry->upper_base[i]);
+			float second = pin(adjusted[i], entry->lower2[i], entry->upper2[i]);
+
+			second = base * second * square * 2.0f + primary * (1.0f - square);
+			ambient[i] = pin(adjusted[i], entry->lower0[i], entry->upper0[i]) * scale0;
+			direct[i] = primary * scale1;
+			bounce[i] = second * scale2;
+		}
+	}
+	else
+	{
+		float k = h2_lighting_type >= 0 && h2_lighting_type <= 2 ? 1.18f : 0.75f;
+
+		h2_lighting_env_brightness = 1.0f;
+		luma = 0.114f * l[2] + 0.587f * l[1] + 0.299f * l[0];
+		for (i = 0; i < 3; i++)
+		{
+			float albedo = pin(diffuse[i], 0.25f, 0.75f);
+			float second = pin(2.0f * l[i] * albedo, 0.0f, 1.0f);
+
+			second = (l[i] + (second - l[i]) * square) * (0.4f - 0.05f * s);
+			direct[i] = l[i] * (0.4f + 0.05f * s);
+			bounce[i] = second;
+			ambient[i] = l[i] * (0.4f - 0.1f * s) * ((k - 0.7f) * luma + 0.7f);
+		}
+	}
 	for (i = 0; i < 3; i++)
 	{
-		float albedo = diffuse[i] < 0.25f ? 0.25f : diffuse[i] > 0.75f ? 0.75f : diffuse[i];
-		float tinted = 2.0f * c[i] * albedo, second;
-
-		tinted = tinted > 1.0f ? 1.0f : tinted;
-		second = (c[i] + (tinted - c[i]) * a * a) * (0.4f - 0.05f * a);
-		direct[i] = c[i] * (0.4f + 0.05f * a);
-		bounce[i] = second;
-		ambient[i] = c[i] * (0.4f - 0.1f * a) * ((k - 0.7f) * luma + 0.7f);
-		direct[i] = direct[i] > 1.0f ? 1.0f : direct[i];
-		bounce[i] = bounce[i] > 1.0f ? 1.0f : bounce[i];
-		ambient[i] = ambient[i] > 1.0f ? 1.0f : ambient[i];
+		ambient[i] = pin(ambient[i], 0.0f, 1.0f) * gain;
+		direct[i] = pin(direct[i], 0.0f, 1.0f) * gain;
+		bounce[i] = pin(bounce[i], 0.0f, 1.0f) * gain;
 	}
 }
 

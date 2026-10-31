@@ -18061,6 +18061,18 @@ H2_ALIGN boolean h2_level_cache_path(
 	}
 	/* (the level's lighting tier, for the renderer: h2_lighting.h) */
 	h2_lighting_level_resolved(name, h2_lighting_build_key());
+	/* (its objects' light rules: Halo 2's global lighting tag) */
+	if (h2_lighting_tier() == _h2_lighting_tier_h2)
+	{
+		char why[128];
+		struct h2_cache *lighting_cache = h2_cache_open(maps_directory, name, why, sizeof(why));
+
+		if (lighting_cache)
+		{
+			h2_lighting_global_lighting_read(lighting_cache);
+			h2_cache_close(lighting_cache);
+		}
+	}
 	/* (the PC tier: its sidecar beside it, made with it, or both made again) */
 	if (current && h2_texture_sidecar_enabled() && source_is_mcc(source) && !h2_texture_sidecar_matches(path))
 	{
