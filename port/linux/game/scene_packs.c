@@ -570,6 +570,13 @@ static unsigned char *tag_cache_room(unsigned char **room_end)
 	return start;
 }
 
+/* the folder a recipe's maps are in (h2levels: the Halo 2 levels this machine
+built, not the maps folder) */
+static char const *recipe_directory(struct scene_pack_recipe const *recipe)
+{
+	return recipe->h2_levels ? "t:\\h2\\" : cache_files_map_directory();
+}
+
 /* the slot's pack file checked against its recipe and source map now (its
 header, scene_pack_open; its source map, the one it was built from, still
 one of the recipe's and of the same identity): TRUE if it may be loaded */
@@ -589,9 +596,9 @@ static boolean pack_current_into(struct scene_pack_slot const *slot, struct scen
 	/* (an Xbox map's: any of the recipe's maps it was built from, as it was;
 	a Custom Edition map's: the first there of the identity it gives) */
 	if (slot->recipe->custom_edition_map_count ?
-		(!scene_pack_source_check(slot->recipe, cache_files_map_directory(), map, sizeof(map), &source_hash, NULL, 0) ||
+		(!scene_pack_source_check(slot->recipe, recipe_directory(slot->recipe), map, sizeof(map), &source_hash, NULL, 0) ||
 			strcmp(map, info->source_map)) :
-		!scene_pack_source_identity(slot->recipe, cache_files_map_directory(), info->source_map, &source_hash))
+		!scene_pack_source_identity(slot->recipe, recipe_directory(slot->recipe), info->source_map, &source_hash))
 	{
 		snprintf(why, (size_t)why_size, "its source map changed");
 		return FALSE;
@@ -682,7 +689,7 @@ static boolean build_map_choose(struct scene_pack_slot *const *slots, short coun
 	long map_size)
 {
 	struct scene_pack_recipe const *recipe = slots[lead]->recipe;
-	char const *directory = cache_files_map_directory();
+	char const *directory = recipe_directory(recipe);
 	long best_score = -1;
 	short index, other;
 
@@ -882,7 +889,7 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 			scene_pack_scratch_free = pack_window_free;
 			pack_window_held = pack_window_held_most = 0;
 			pack_window_free_least = platform_contiguous_largest_free();
-			built = scene_pack_build(slot->recipe, cache_files_map_directory(), slot->path, scratch, scratch_size,
+			built = scene_pack_build(slot->recipe, recipe_directory(slot->recipe), slot->path, scratch, scratch_size,
 				&scene_packs.cancel, &scene_packs_build_results[0]);
 			if (pack_window_held_most)
 			{
@@ -919,7 +926,7 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 			if (need[index] && !need[index]->recipe->custom_edition_map_count &&
 				!(recipe_map_index(need[index]->recipe, map) < 32 &&
 					(need[index]->maps_lacking & (1UL << recipe_map_index(need[index]->recipe, map)))) &&
-				scene_pack_source_identity(need[index]->recipe, cache_files_map_directory(), map, &hash))
+				scene_pack_source_identity(need[index]->recipe, recipe_directory(need[index]->recipe), map, &hash))
 			{
 				group[group_count] = need[index];
 				group_slot_index[group_count] = index;
@@ -928,7 +935,7 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 				need[index]->progress = &scene_packs_build_results[group_count].progress;
 				scene_packs_build_results[group_count].progress = 0;
 				platform_log("scene packs: %s: building it (%s) from %s%s", need[index]->name, need[index]->why, map,
-					scene_pack_source_seekable(cache_files_map_directory(), map) ? ", read in place" : "");
+					scene_pack_source_seekable(recipe_directory(need[index]->recipe), map) ? ", read in place" : "");
 				group_count++;
 				need[index] = NULL;
 			}
@@ -952,7 +959,7 @@ the memory window, not the C heap) */
 		scene_pack_scratch_free = pack_window_free;
 		pack_window_held = pack_window_held_most = 0;
 		pack_window_free_least = platform_contiguous_largest_free();
-		built = scene_pack_build_many(recipes, group_count, map, cache_files_map_directory(), paths, scratch, scratch_size,
+		built = scene_pack_build_many(recipes, group_count, map, recipe_directory(recipes[0]), paths, scratch, scratch_size,
 			&scene_packs.cancel, scene_packs_build_results);
 		if (pack_window_held_most)
 		{
@@ -2088,7 +2095,7 @@ boolean scene_packs_recipe_available(
 	if (why && why_size > 0)
 		why[0] = 0;
 	if (recipe && recipe_read(name, recipe))
-		available = scene_pack_source_check(recipe, cache_files_map_directory(), NULL, 0, NULL, why, why_size) &&
+		available = scene_pack_source_check(recipe, recipe_directory(recipe), NULL, 0, NULL, why, why_size) &&
 			!recipe_turned_off(recipe, why, why_size);
 	else if (why && why_size > 0)
 		snprintf(why, (size_t)why_size, "its recipe cannot be read");

@@ -217,6 +217,9 @@ struct scene_pack_recipe
 	build fails, nothing else changes) */
 	boolean h3_spartan;
 	char h3_look[200];
+	/* (an h2levels line: its maps are Halo 2 levels this machine built, in
+	t:\h2: the look of a Halo 2 model on a Halo CE level, player_looks.c) */
+	boolean h2_levels;
 };
 
 /* what a pack file's header says, once checked (scene_pack_open) */

@@ -6064,6 +6064,9 @@ focused (h3_custom_update says why under the preview) */
 static short h3_custom_preview_blocked(short focused)
 {
 	(void)focused;
+	/* (a Halo 2 model's pack is made from a Halo 2 level this machine built) */
+	if (player_looks_preview_pack(h3_custom_look()))
+		return 0;
 	switch (h3_custom_look()->model)
 	{
 	case PLAYER_LOOK_MODEL_H2_ELITE:

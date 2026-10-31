@@ -404,6 +404,45 @@ static void look_text(struct player_look const *look, char *text, long size)
 static boolean skeleton_of_look(char const *look, struct h3_spartan_skeleton *skeleton);
 static unsigned long level_skeleton(short species);
 
+/* a Halo 2 multiplayer level this machine has built (t:\\h2\\<name>.map: its
+model tags are this engine's), looked for once a map; NULL none */
+static char const *built_halo2_level(void)
+{
+	static char const *const levels[] = { "zanzibar", "coagulation", "ascension", "lockout", "midship", "headlong", "beavercreek", "burial_mounds",
+		"colossus", "cyclotron", "deltatap", "dune", "elongation", "foundation", "gemini", "highplains", "triplicate", "turf", "warlock", "waterworks",
+		"containment", "backwash" };
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(levels); index++)
+	{
+		char xbox_path[64], path[1100];
+		FILE *file;
+
+		snprintf(xbox_path, sizeof(xbox_path), "t:\\h2\\%s.map", levels[index]);
+		file = fopen(xbox_path, "rb");
+		(void)path;
+		if (file)
+		{
+			fclose(file);
+			return levels[index];
+		}
+	}
+	return NULL;
+}
+
+/* the recipe of a Halo 2 model's pack, from a level this machine built */
+static void h2_recipe_make(char *recipe, long size, char const *pack, char const *level, boolean elite)
+{
+	snprintf(recipe, (size_t)size,
+		"pack %s\n"
+		"map %s\n"
+		"h2levels\n"
+		"tag bipd h2\\characters\\%s\\%s\n"
+		"strip snd!\nstrip lsnd\nstrip effe\nstrip part\nstrip pctl\nstrip cont\nstrip deca\nstrip jpt!\nstrip ligh\nstrip lens\n"
+		"strip glw!\nstrip udlg\nstrip foot\nstrip wphi\nstrip unhi\nstrip hud#\nstrip trak\nstrip mgs2\nstrip spla\nstrip proj\nstrip eqip\n"
+		"strip weap\nstrip antr\n", pack, level, elite ? "elite_mp" : "spartan_mp", elite ? "elite_mp" : "spartan_mp");
+}
+
 /* a pack name of a look, its recipe registered with the packs: NULL, the level's
 own is drawn */
 static char const *pack_of_look(struct player_look const *look, boolean halo2_level, boolean preview, char *name, long name_size)
@@ -426,8 +465,20 @@ static char const *pack_of_look(struct player_look const *look, boolean halo2_le
 		snprintf(name, (size_t)name_size, "%s", CE_SPARTAN_PACK);
 		return scene_packs_recipe_register(name, recipe) ? name : NULL;
 	}
+	/* (Halo 2's: the level's own on its levels; on Halo CE's, and in the menus,
+	from a Halo 2 level this machine has built - an Elite's bones are not a
+	Spartan's: the menus' alone) */
 	if (look->model == PLAYER_LOOK_MODEL_H2_SPARTAN || look->model == PLAYER_LOOK_MODEL_H2_ELITE)
-		return NULL;
+	{
+		boolean elite = look->model == PLAYER_LOOK_MODEL_H2_ELITE;
+		char const *level = built_halo2_level();
+
+		if (halo2_level || !level || (elite && !preview))
+			return NULL;
+		snprintf(name, (size_t)name_size, "%s", elite ? "h2_elite_look" : "h2_spartan_look");
+		h2_recipe_make(recipe, sizeof(recipe), name, level, elite);
+		return scene_packs_recipe_register(name, recipe) ? name : NULL;
+	}
 	/* (an Elite's bones are not a Spartan's: on Halo CE's levels, the level's own) */
 	if (look->model == PLAYER_LOOK_MODEL_H3_ELITE && !halo2_level && !preview)
 		return NULL;
@@ -1088,7 +1139,7 @@ char const *player_looks_preview_pack(struct player_look_saved const *saved)
 	struct player_look look;
 
 	saved_to_look(saved, 0, &look);
-	if (look.model != PLAYER_LOOK_MODEL_H3_SPARTAN && look.model != PLAYER_LOOK_MODEL_H3_ELITE)
+	if (look.model == PLAYER_LOOK_MODEL_H1_SPARTAN)
 		return NULL;
 	return pack_of_look(&look, FALSE, TRUE, name, sizeof(name));
 }

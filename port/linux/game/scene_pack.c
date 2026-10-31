@@ -871,6 +871,10 @@ boolean scene_pack_recipe_parse(
 			recipe->h3_spartan = TRUE;
 			memcpy(recipe->h3_look, rest, strlen(rest) + 1);
 		}
+		else if (!strcmp(word, "h2levels") && !*rest)
+		{
+			recipe->h2_levels = TRUE;
+		}
 		else if (!strcmp(word, "blocks") && !*rest)
 		{
 			recipe->blocks = TRUE;
