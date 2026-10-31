@@ -1509,6 +1509,24 @@ boolean main_current_level_is_h2_campaign(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (port, game_state.c) whether the checkpoint being taken is also the
+profile's save: a Halo 2 campaign level played alone (Halo 2 saves every
+checkpoint, Resume loads the latest), not inside a cinematic (its skip save
+is the cinematic's own) */
+boolean main_port_h2_checkpoints_are_saves(
+	void)
+{
+	boolean cinematic_in_progress(void);
+	long h2_campaign_level_index(char const *map_name);
+
+	/* (a campaign level's, not the main menu's or a multiplayer map's) */
+	return main_globals.allow_persistent_storage && main_current_level_is_h2_campaign() && player_spawn_count == 1 &&
+		global_scenario_index != NONE && h2_campaign_level_index(tag_get_name(global_scenario_index)) != NONE &&
+		!cinematic_in_progress();
+}
+#endif
+
 char const *main_get_solo_level_name(
 	short level)
 {
@@ -2733,6 +2751,15 @@ static void main_won_map_private(
 		ruby_a30 ...: custom_edition_maps_campaign_next_level) goes on to
 		its next map */
 		char const *next_level_name = custom_edition_maps_campaign_next_level(main_globals.soloplayer_map_name);
+
+		/* port: a Halo 2 campaign level won is the profile's progress: the
+		next level unlocked, the difficulty kept (h2_progress.c) */
+		if (!next_level_name && main_current_level_is_h2_campaign())
+		{
+			long h2_progress_level_won(char const *map_name);
+
+			h2_progress_level_won(main_globals.soloplayer_map_name);
+		}
 
 		/* port: a Halo 2 campaign level goes on to Halo 2's next
 		(h2_campaign.c) */
@@ -5456,6 +5483,12 @@ static void main_test_commands_update(
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
 		else if (!strcmp(commands[index].command, "@autoplay"))
 			main_test_autoplay();
+		else if (!strcmp(commands[index].command, "@actors"))
+		{
+			extern void h2_ai_test_actors(void);
+
+			h2_ai_test_actors();
+		}
 		else if (!strncmp(commands[index].command, "@tvs ", 5))
 			main_test_trigger_volume(commands[index].command + 5, TRUE);
 		/* "@goto x y z" puts every player's unit there, "@pos" logs where
@@ -8075,7 +8108,11 @@ static void main_test_autoplay(
 			volumes - wait on places all over the level: not followed) */
 			if (!object_scripts[n] || strstr(object_scripts[n], "breadcrumb") || strstr(object_scripts[n], "kill") ||
 				strstr(object_scripts[n], "music") || main_test_ends_with(object_scripts[n], "_amb") || strstr(object_scripts[n], "flavor") ||
-				strstr(object_scripts[n], "reminder"))
+				strstr(object_scripts[n], "reminder") ||
+				/* (01a's training_done_tram reads the tram's position to time the
+				doors: the mission starts the tram itself, after both are aboard -
+				this step drove it from under Johnson and the player) */
+				strstr(object_scripts[n], "done_tram"))
 			{
 				continue;
 			}

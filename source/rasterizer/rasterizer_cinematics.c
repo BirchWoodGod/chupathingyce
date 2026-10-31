@@ -361,6 +361,20 @@ struct rasterizer_cinematic_screen_effect_parameters *rasterizer_screen_effect_g
 		}
 		else
 		{
+#ifdef HALO_LINUX
+			/* port: Halo 2's campaign played split screen (co-op) leaves a
+			scripted blur on - 03a's blurry_vision interpolator, started in
+			the cutscene's aftermath - with two windows, where the retail engine
+			halts: split screen draws no convolution here */
+			if (main_get_window_count() > 1)
+			{
+				parameters = &cinematic_screen_effect_globals->parameters;
+				parameters->convolution_radius = 0.0f;
+				parameters->convolution_type = 0;
+				parameters->convolution_extra_passes = 0;
+			}
+			else
+#endif
 			if (main_get_window_count() > 1)
 			{
 				display_assert(

@@ -940,6 +940,7 @@ static struct
 	{ H2_MENU_SCREEN_LOBBY, "button_key_peon_teams_disabled", NULL },
 	{ H2_MENU_SCREEN_LOBBY, "button_key_countdown_in_progress", NULL },
 	{ H2_MENU_SCREEN_LOBBY, "button_key_countdown_in_progress_cancel", NULL },
+	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "resume_solo_campaign", "resume_solo_help" },
 	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "solo", "solo_help" },
 	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "restart_solo_campaign", "restart_solo_help" },
 	{ H2_MENU_SCREEN_CAMPAIGN_OPTIONS, "coop", "coop_help" },
