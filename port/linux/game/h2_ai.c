@@ -5627,8 +5627,11 @@ void h2_ai_test_actors(void)
 
 		if (unit)
 			object_get_origin(actor->meta.unit_index, &origin);
-		platform_log("h2 ai: actor %lx %s at %.2f %.2f %.2f parent %lx action %d path %d moving %d script %d flags %x point %.2f %.2f %.2f",
-			(unsigned long)iterator.datum_index, unit ? tag_get_name(unit->definition_index) : "(no unit)", origin.x, origin.y, origin.z,
+		platform_log("h2 ai: actor %lx %s swarm %d dead %d squad %s %s at %.2f %.2f %.2f parent %lx action %d path %d moving %d script %d flags %x point %.2f %.2f %.2f",
+			(unsigned long)iterator.datum_index, actor_alive(iterator.datum_index) ? "alive" : "gone", (int)actor->meta.swarm,
+			unit ? TEST_FLAG(unit->object.damage_flags, _object_dead_bit) != 0 : -1,
+			actor_h2_squad(iterator.datum_index) != NONE ? rt.squads[actor_h2_squad(iterator.datum_index)].name : "-",
+			unit ? tag_get_name(unit->definition_index) : "(no unit)", origin.x, origin.y, origin.z,
 			unit ? (unsigned long)unit->object.parent_object_index : 0xffffffffUL, (int)actor->state.action,
 			(int)actor->control.path.path.valid, (int)actor->control.moving, c ? c->script : -1, c ? c->flags : 0,
 			c ? c->move_point.x : 0.0f, c ? c->move_point.y : 0.0f, c ? c->move_point.z : 0.0f);

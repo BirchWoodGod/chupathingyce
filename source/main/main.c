@@ -7874,6 +7874,14 @@ static boolean main_test_autoplay_boss(
 		/* (a player who left the cable room by a teleport never set this: its suck
 		killer goes on destroying what is in a volume over the hangar - the player) */
 		hs_compile_and_evaluate("(set in_cable_room false)");
+		/* (the fight's harness: @fight shoots what is nearest, not the one hl_respawner
+		reads - after a while, as for a health waited on, put at no shield) */
+		{
+			static short boss_steps;
+
+			if (++boss_steps > 16)
+				hs_compile_and_evaluate("(object_set_shield (list_get (ai_actors hl_boss_random) 0) 0)");
+		}
 		struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
 		short slot;
 		boolean ranged = FALSE;
@@ -7888,6 +7896,14 @@ static boolean main_test_autoplay_boss(
 				if (!strstr(weapon, "sword") && !strstr(weapon, "blade") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
 					ranged = TRUE;
 			}
+		}
+		/* (the weapon in hand decides: an empty rifle in the other slot is no help) */
+		if (unit->unit.current_weapon_index >= 0 && unit->unit.weapon_object_indices[unit->unit.current_weapon_index] != NONE &&
+			object_try_and_get(unit->unit.weapon_object_indices[unit->unit.current_weapon_index]))
+		{
+			char const *held = tag_get_name(object_get(unit->unit.weapon_object_indices[unit->unit.current_weapon_index])->definition_index);
+
+			ranged = !strstr(held, "sword") && !strstr(held, "blade") && !strstr(held, "hammer");
 		}
 		if (!ranged && unit->object.parent_object_index == NONE)
 		{
