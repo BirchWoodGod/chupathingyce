@@ -7148,6 +7148,17 @@ H2_ALIGN static void model_markers_write(struct build *build, struct region *r, 
 		}
 		if (count > 16)
 			count = 16;
+		/* (spaced: this engine's marker names, the effects' locations' -
+		object_get_marker_by_name turns a script's underscores to spaces) */
+		{
+			char *c;
+
+			for (c = name; *c; c++)
+			{
+				if (*c == '_')
+					*c = ' ';
+			}
+		}
 		snprintf((char *)region_at(r, markers + 0x40UL * (unsigned long)written), 32, "%s", name);
 		instances = region_block(r, markers + 0x40UL * (unsigned long)written + 0x34, count, 0x20);
 		written++;
