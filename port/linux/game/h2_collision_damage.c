@@ -234,6 +234,23 @@ void h2_collision_damage_sweep(long object_index, long other_object_index, real 
 		h2cd_note_fixed(body, delta_v * (real)TICKS_PER_SECOND);
 }
 
+void h2_collision_damage_contact(long object_index, long other_object_index, real impulse)
+{
+	struct h2cd_body *body;
+
+	if (impulse <= 0.0f || !h2cd_noted(object_index))
+		return;
+	body = h2cd_body_get(object_index, TRUE);
+	if (!body)
+		return;
+	if (h2cd_log() >= 2)
+		platform_log("h2 damage: %08lx's hull meets %08lx at %.2f wu/s", (unsigned long)object_index, (unsigned long)other_object_index, (double)impulse);
+	if (other_object_index != NONE && object_try_and_get(other_object_index))
+		h2cd_note_moving(body, other_object_index, impulse);
+	else
+		h2cd_note_fixed(body, impulse);
+}
+
 /* whether the pair met before this tick (and remembers it met now) */
 static boolean h2cd_pair_continuing(struct h2cd_body *body, long other)
 {

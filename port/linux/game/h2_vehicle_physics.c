@@ -77,6 +77,7 @@ HALO_H2_VEHICLE_LOG: each driven vehicle's state every 5 ticks.
 #include "units/vehicle_datum.h"
 #include "h2_vehicle_physics.h"
 #include "h2_collision_damage.h"
+#include "h2_jolt_hull.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -156,6 +157,8 @@ struct h2vp_vehicle
 	unsigned char airborne_ticks;
 	unsigned char contact_ticks;
 	unsigned char upside_down_ticks;
+	/* (a rigid hull's: ticks by the game's at-rest rule) */
+	unsigned char rest_ticks;
 	/* (the Ghost's ground, f3010) */
 	real ground;
 	/* (the e-brake held, this tick) */
@@ -1472,11 +1475,11 @@ boolean h2_vehicle_physics_update(
 	struct physics_definition *physics;
 	struct h2vp_vehicle *s;
 	struct h2vp_step step;
-	boolean brake_control, braking, grips = FALSE;
+	boolean brake_control, braking, grips = FALSE, rigid_hull;
 	real throttle, power, brake = 0.0f, wheel_speed = 0.0f;
 	unsigned long passive = 0, touching_mask = 0;
 	long driver = vehicle->unit.driver_object_index, i;
-	real_vector3d force, torque;
+	real_vector3d force, torque, last_angular_velocity;
 
 	if (!d)
 		return FALSE;
@@ -1576,6 +1579,10 @@ boolean h2_vehicle_physics_update(
 	throttle = vehicle->unit.throttle.i;
 	power = vehicle->unit.seat_power[0];
 
+	/* (a rigid hull, h2_jolt_hull.c: the last step's result on the object) */
+	last_angular_velocity = vehicle->object.angular_velocity;
+	rigid_hull = h2_jolt_hull_begin(vehicle_index, d, physics);
+
 	/* (the log's: what changed its velocity since the last tick's end) */
 	vector_from_points3d((real_point3d *)&s->last_velocity, (real_point3d *)&vehicle->object.translational_velocity, &s->outside_change);
 
@@ -1594,6 +1601,19 @@ boolean h2_vehicle_physics_update(
 	step.angular_velocity.i *= TICKS_PER_SECOND;
 	step.angular_velocity.j *= TICKS_PER_SECOND;
 	step.angular_velocity.k *= TICKS_PER_SECOND;
+	/* (a rigid body turns about its own centre of mass, Halo 2's: the
+	state's centre and velocity its, not the object's position's) */
+	if (rigid_hull)
+	{
+		real_vector3d arm, swing;
+
+		h2_jolt_hull_center(vehicle_index, &step.center);
+		vector_from_points3d(&vehicle->object.position, &step.center, &arm);
+		h2vp_cross(&step.angular_velocity, &arm, &swing);
+		step.velocity.i += swing.i;
+		step.velocity.j += swing.j;
+		step.velocity.k += swing.k;
+	}
 
 	if (d->type == H2VP_VEHICLE_TYPE_JEEP)
 	{
@@ -1633,8 +1653,8 @@ boolean h2_vehicle_physics_update(
 		stand-in's hull, no Havok solver between its ticks - its top gear's
 		wheels (1.2 x the engine's 7.75) ran it to 9. A cap of this port's,
 		not Bungie's code: the powered wheels roll no faster than the
-		maximum speed; HALO_H2_NO_SPEED_CAP none) */
-		if (!getenv("HALO_H2_NO_SPEED_CAP"))
+		maximum speed; HALO_H2_NO_SPEED_CAP none; a rigid hull none) */
+		if (!rigid_hull && !getenv("HALO_H2_NO_SPEED_CAP"))
 		{
 			if (d->speed[0] > 0.5f && wheel_speed > d->speed[0])
 				wheel_speed = d->speed[0];
@@ -1734,6 +1754,11 @@ boolean h2_vehicle_physics_update(
 		}
 	}
 	s->touching = step.touching_friction > 0 || step.touching_antigrav > 0;
+	if (rigid_hull)
+	{
+		/* (the force on the mass of the rigid body; its weight, the world's) */
+		h2_jolt_hull_push(vehicle_index, &step.force, &step.torque);
+	}
 	for (i = 0; i < physics->mass_points.count; i++)
 	{
 		struct mass_point_definition *m = TAG_BLOCK_GET_ELEMENT(&physics->mass_points, i, struct mass_point_definition);
@@ -1747,6 +1772,28 @@ boolean h2_vehicle_physics_update(
 		else if (s->touching)
 			touching_mask |= 1UL << i;
 	}
+	if (rigid_hull)
+	{
+		real_vector3d extra_force, extra_torque;
+		real per_mass = (real)(TICKS_PER_SECOND * TICKS_PER_SECOND) / physics->mass;
+
+		physics_hull_state(vehicle_index, mass_points, passive, touching_mask, &s->last_velocity, &last_angular_velocity, &extra_force, &extra_torque);
+		/* (at rest by the game's rule for a whole second, the wheels' spring
+		and the solver settled: a hull perched for a tick is not) */
+		if (TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))
+		{
+			s->rest_ticks = (unsigned char)MIN(s->rest_ticks + 1, 0xFF);
+			if (s->rest_ticks < TICKS_PER_SECOND)
+				vehicle->object.flags &= ~FLAG(_object_at_rest_bit);
+		}
+		else
+			s->rest_ticks = 0;
+		h2vp_scale(&extra_force, per_mass);
+		h2vp_scale(&extra_torque, per_mass);
+		h2_jolt_hull_push(vehicle_index, &extra_force, &extra_torque);
+		h2_collision_damage_tick(vehicle_index, d->has_collision ? d->collision : NULL);
+	}
+	else
 	{
 		real_vector3d before = vehicle->object.translational_velocity;
 
@@ -1758,7 +1805,8 @@ boolean h2_vehicle_physics_update(
 	}
 
 	/* (the body's damping, its heaviest rigid body's: a second's fraction
-	off its velocities) */
+	off its velocities; a rigid hull's is its solver's) */
+	if (!rigid_hull)
 	{
 		real linear = (real)exp(-d->linear_damping * H2VP_DT), angular = (real)exp(-d->angular_damping * H2VP_DT);
 
@@ -1809,10 +1857,12 @@ boolean h2_vehicle_physics_update(
 		twelve powered points' reaction, a tick's, swung its engine between
 		its limits each tick at this engine's one step a tick - Havok's
 		solver steps finer -: eased, a quarter of the new each tick) */
+		real body_mass = rigid_hull ? d->hull_mass : d->mass;
+
 		if (d->type == H2VP_VEHICLE_TYPE_TANK)
-			s->drive_reaction += (step.reaction * d->mass - s->drive_reaction) * 0.25f;
+			s->drive_reaction += (step.reaction * body_mass - s->drive_reaction) * 0.25f;
 		else
-			s->drive_reaction = step.reaction * d->mass;
+			s->drive_reaction = step.reaction * body_mass;
 		if (!step.touching_friction)
 			s->upshift_ticks = 0;
 		/* (f5ee0: the idle ticks) */
@@ -1859,6 +1909,11 @@ boolean h2_vehicle_physics_update(
 				s->hull_points++;
 				s->hull_mask |= 1UL << i;
 			}
+		}
+		if (rigid_hull)
+		{
+			hull = h2_jolt_hull_touching(vehicle_index);
+			s->hull_points = hull;
 		}
 		if (s->airborne_ticks < 0xFF)
 			s->airborne_ticks++;

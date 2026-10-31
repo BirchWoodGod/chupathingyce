@@ -25,6 +25,9 @@ void h2_collision_damage_sweep(long object_index, long other_object_index, real 
 /* (physics.c) two vehicles' mass points overlap, closing at closing_speed (a
 tick's, positive toward each other) along their line; masses theirs */
 void h2_collision_damage_pair(long object_index, real mass, long other_object_index, real other_mass, real closing_speed);
+/* (h2_jolt_hull.c) a rigid hull's contact: the velocity it lost to a new
+contact (world units a second), other_object_index NONE for the world */
+void h2_collision_damage_contact(long object_index, long other_object_index, real impulse);
 /* (h2_vehicle_physics.c) at the end of the vehicle's physics tick: Halo 2's
 rule over what was noted this tick; collision the vehicle's obje 0x6C..0x8C
 (h2vp_definition.collision) */

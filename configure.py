@@ -146,6 +146,13 @@ parser.add_argument(
     "(HALO_TEST_FUZZ_HOST, HALO_TEST_FUZZ_JOINER)",
 )
 parser.add_argument(
+    "--jolt",
+    action="store_true",
+    help="EVALUATION (eval/jolt): build Jolt Physics (port/third_party/jolt, MIT) and the physics props' second "
+    "engine (port/linux/game/physics_jolt.cpp, HALO_JOLT) into the Linux and Vita builds; chosen at run time with "
+    "HALO_PHYSICS_ENGINE=jolt (default: the ragdolls' solver)",
+)
+parser.add_argument(
     "--vita-aligned",
     choices=["hot", "none"],
     default="none",
@@ -271,6 +278,7 @@ sln.port_portable = args.portable
 sln.port_pgo = args.pgo
 sln.port_pgo_profile = args.pgo_profile
 sln.vita_aligned = args.vita_aligned
+sln.jolt = args.jolt
 sln.vita_update_test_sources = args.vita_update_test_sources
 sln.vita_update_key = args.vita_update_key
 sln.vita_version = args.vita_version

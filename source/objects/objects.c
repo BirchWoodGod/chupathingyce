@@ -4743,6 +4743,30 @@ void objects_scripting_attach(
 		network_coop_note_attach(parent_object_index, parent_marker_name, child_object_index, child_marker_name);
 		object_attach_to_marker(parent_object_index, parent_marker_name, child_object_index, child_marker_name);
 #ifdef HALO_LINUX
+		/* port: a Halo 2 level's vehicle on another object: its position is
+		its centre of mass's, its nodes drawn back from it, and the marker's
+		place is its model's - the Pelican's Scorpion hung and was let go half
+		a world unit low, through the road at Metropolis */
+		{
+			boolean h2_scripts_level(void);
+			struct object_datum *child = object_get(child_object_index);
+
+			if (h2_scripts_level() && child->object.type == _object_type_vehicle && child->object.parent_object_index == parent_object_index)
+			{
+				struct object_definition *definition = object_definition_get(child->definition_index);
+
+				if (definition->object.physics.index != NONE)
+				{
+					real_point3d const *com = &physics_definition_get(definition->object.physics.index)->center_of_mass;
+					real_vector3d left;
+
+					cross_product3d(&child->object.up, &child->object.forward, &left);
+					child->object.position.x += child->object.forward.i * com->x + left.i * com->y + child->object.up.i * com->z;
+					child->object.position.y += child->object.forward.j * com->x + left.j * com->y + child->object.up.j * com->z;
+					child->object.position.z += child->object.forward.k * com->x + left.k * com->y + child->object.up.k * com->z;
+				}
+			}
+		}
 		/* port: a Halo 2 level's weapon or equipment put on a rack or
 		another non-unit (01b's weapon racks) is left where the marker put
 		it, free and at rest, rather than attached: an attached item can
