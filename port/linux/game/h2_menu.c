@@ -1165,7 +1165,7 @@ highest); FALSE: it has neither */
 static boolean h2_menu_owner_rect(unsigned char owner, real x, real y, real *left, real *top, real *right, real *bottom)
 {
 	struct h2_menu_file const *f = h2_menu.file;
-	boolean any = FALSE;
+	boolean any = FALSE, words;
 	long k;
 
 	for (k = 0; k < f->bitmap_count; k++)
@@ -1175,14 +1175,16 @@ static boolean h2_menu_owner_rect(unsigned char owner, real x, real y, real *lef
 
 		if (b->owner != owner || h2_menu.bitmap_tags[k] == NONE || !b->width)
 			continue;
-		l = x + (real)b->x, t = y + (real)b->y;
+		/* (a list's bitmap: (x, y) its bottom left, as h2_menu_draw_bitmaps draws it) */
+		l = x + (real)b->x, d = y + (real)b->y;
 		r = l + (real)b->width * (b->scale[0] > 0.0f ? b->scale[0] : 1.0f);
-		d = t - (real)b->height * (b->scale[1] > 0.0f ? b->scale[1] : 1.0f);
+		t = d + (real)b->height * (b->scale[1] > 0.0f ? b->scale[1] : 1.0f);
 		*left = any ? MIN(*left, l) : l, *right = any ? MAX(*right, r) : r;
 		*top = any ? MAX(*top, t) : t, *bottom = any ? MIN(*bottom, d) : d;
 		any = TRUE;
 	}
-	for (k = 0; k < f->text_count; k++)
+	/* (its bitmaps are the row; a skin of words alone: its words) */
+	for (k = 0, words = !any; words && k < f->text_count; k++)
 	{
 		struct h2_menu_file_text const *t = &f->texts[k];
 		real l, c, r, d;
@@ -1208,11 +1210,30 @@ static void h2_menu_lobby_emblem(struct h2_menu_frame const *frame, unsigned cha
 {
 	struct h2_emblem emblem;
 	struct bitmap_data *bitmap;
-	real left = x - 13.0f, top = y - 1.0f, right = 0.0f, bottom = 0.0f, x0, y0, size = row_height * frame->scale;
+	real left = x - 13.0f, top = y - 1.0f, x0, y0, size = (row_height < 0.0f ? -row_height : row_height) * frame->scale;
 	struct network_game_client *client = global_network_game_client_get();
 	short own = client ? network_game_client_get_machine_index(client) : NONE;
 
-	(void)h2_menu_owner_rect(owner, x, y, &left, &top, &right, &bottom);
+	{
+		/* (its bars, the row's item backgrounds: their left end, their top) */
+		struct h2_menu_file const *f = h2_menu.file;
+		boolean any = FALSE;
+		long k;
+
+		for (k = 0; k < f->bitmap_count; k++)
+		{
+			struct h2_menu_file_bitmap const *b = &f->bitmaps[k];
+			real l, t;
+
+			if (b->owner != owner || !strstr(b->tag, "item_background"))
+				continue;
+			l = x + (real)b->x;
+			t = y + (real)b->y + (real)b->height * (b->scale[1] > 0.0f ? b->scale[1] : 1.0f);
+			left = any ? MIN(left, l) : l;
+			top = any ? MAX(top, t) : t;
+			any = TRUE;
+		}
+	}
 	x0 = frame->x + left * frame->scale;
 	y0 = frame->y - top * frame->scale;
 	if (player->machine_index == own)
