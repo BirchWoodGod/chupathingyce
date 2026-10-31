@@ -513,10 +513,13 @@ H2_ALIGN static boolean nodes_read(struct h2_objanim *anim, struct h2_cache *cac
 	unsigned long nodes;
 
 	if (!h2_cache_tag_get(cache, render_model, &t) || !h2_cache_block(cache, t.address + MODE_NODES, MODE_NODE_SIZE, &count, &nodes) ||
-		count < 1 || count > H2_OBJANIM_MAXIMUM_NODES)
+		count < 1)
 	{
 		return FALSE;
 	}
+	/* (past the renderer's nodes: left off, their vertices on the root) */
+	if (count > H2_OBJANIM_MAXIMUM_NODES)
+		count = H2_OBJANIM_MAXIMUM_NODES;
 	anim->node_count = (short)count;
 	for (i = 0; i < count; i++)
 	{
@@ -530,8 +533,11 @@ H2_ALIGN static boolean nodes_read(struct h2_objanim *anim, struct h2_cache *cac
 		o->parent = read16(n + 4);
 		o->first_child = read16(n + 6);
 		o->next_sibling = read16(n + 8);
-		if (o->parent < -1 || o->parent >= count || o->first_child < -1 || o->first_child >= count ||
-			o->next_sibling < -1 || o->next_sibling >= count)
+		if (o->first_child >= count)
+			o->first_child = -1;
+		if (o->next_sibling >= count)
+			o->next_sibling = -1;
+		if (o->parent < -1 || o->parent >= count || o->first_child < -1 || o->next_sibling < -1)
 		{
 			return FALSE;
 		}
@@ -1092,7 +1098,7 @@ H2_ALIGN static struct h2_objanim *objanim_make_idle(
 		strrchr(h2_cache_tag_name(cache, object_tag), '\\') + 1 : h2_cache_tag_name(cache, object_tag));
 	for (k = 0; k < NUMBER_OF_H2_OBJANIM_SOUNDS; k++)
 		anim->sounds[k] = NONE;
-	if (!nodes_read(anim, cache, render_model) || anim->node_count < 2)
+	if (!nodes_read(anim, cache, render_model) || anim->node_count < 2 || anim->node_count > H2_OBJANIM_MAXIMUM_ANIMATED_NODES)
 	{
 		snprintf(why, (size_t)why_size, "a scenery of one node (nothing to turn)");
 		h2_objanim_free(anim);
@@ -1117,6 +1123,44 @@ H2_ALIGN static struct h2_objanim *objanim_make_idle(
 	return anim;
 }
 
+/* (h2_level.c: a campaign level's build) */
+boolean h2_objanim_scenery_nodes;
+
+/* a scenery of nodes on a campaign level (hev, Scarab, tentacles, ships'
+parts): no device, its nodes alone, for a cutscene's animation to pose
+(h2_cinematics.c: 03a's Scarab walks by its 36 nodes). NULL if it has no
+nodes to pose */
+H2_ALIGN static struct h2_objanim *objanim_make_nodes(
+	struct h2_cache *cache,
+	long object_tag,
+	char *why,
+	long why_size)
+{
+	struct h2_cache_tag t, model;
+	struct h2_objanim *anim;
+	long render_model;
+
+	if (!h2_cache_tag_get(cache, object_tag, &t) || !h2_cache_tag_get(cache, h2_cache_reference(cache, t.address + OBJECT_MODEL), &model) ||
+		h2_cache_reference(cache, model.address + HLMT_ANIMATION) == NONE ||
+		(render_model = h2_cache_reference(cache, model.address + HLMT_RENDER_MODEL)) == NONE)
+	{
+		return NULL;
+	}
+	anim = calloc(1, sizeof(*anim));
+	if (!anim)
+		return NULL;
+	anim->tag = object_tag;
+	anim->group = 'scen';
+	anim->elevator_node = -1;
+	if (!nodes_read(anim, cache, render_model) || anim->node_count < 2)
+	{
+		h2_objanim_free(anim);
+		return NULL;
+	}
+	why[0] = 0;
+	return anim;
+}
+
 H2_ALIGN struct h2_objanim *h2_objanim_make(
 	struct h2_cache *cache,
 	long object_tag,
@@ -1135,7 +1179,13 @@ H2_ALIGN struct h2_objanim *h2_objanim_make(
 		return objanim_make_swinging(cache, object_tag, why, why_size);
 	/* (a scenery: its looping animation, if it has one) */
 	if (h2_cache_tag_get(cache, object_tag, &t) && t.group_tag == 'scen')
-		return getenv("HALO_H2_NO_SCENERY_ANIM") ? NULL : objanim_make_idle(cache, object_tag, why, why_size);
+	{
+		struct h2_objanim *idle = getenv("HALO_H2_NO_SCENERY_ANIM") ? NULL : objanim_make_idle(cache, object_tag, why, why_size);
+
+		if (idle)
+			return idle;
+		return h2_objanim_scenery_nodes && !getenv("HALO_H2_NO_SCENERY_NODES") ? objanim_make_nodes(cache, object_tag, why, why_size) : NULL;
+	}
 	if (!h2_cache_tag_get(cache, object_tag, &t) || (t.group_tag != 'mach' && t.group_tag != 'ctrl'))
 	{
 		snprintf(why, (size_t)why_size, "not a machine or control");
@@ -1234,7 +1284,7 @@ H2_ALIGN void h2_objanim_free(
 H2_ALIGN short h2_objanim_object_type(
 	struct h2_objanim const *anim)
 {
-	return anim->group == 'ctrl' ? 8 : 7;
+	return anim->group == 'ctrl' ? 8 : anim->group == 'scen' ? 6 : 7;
 }
 
 H2_ALIGN unsigned long h2_objanim_group(

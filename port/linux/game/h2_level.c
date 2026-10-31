@@ -14482,6 +14482,7 @@ H2_ALIGN static boolean h2_level_build_made(
 	build->scenery_limit = campaign ? CAMPAIGN_MAXIMUM_INSTANCE_SCENERIES : 200;
 	build->scenery_split = campaign ? build->scenery_limit : 100;
 	build->object_limit = campaign ? MAXIMUM_LEVEL_OBJECTS : 99;
+	h2_objanim_scenery_nodes = campaign;
 	if (campaign)
 		skies_wanted(build);
 	if (!h2_cache_structure_load(build->cache, 0, &build->sbsp, &build->lightmap, why, sizeof(why)))
