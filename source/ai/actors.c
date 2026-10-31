@@ -2432,10 +2432,19 @@ void actor_customize_unit(
 	if (actor_variant_definition->unit.maximum_body_vitality > 0.f ||
 		actor_variant_definition->unit.maximum_shield_vitality > 0.f)
 	{
+#ifdef HALO_LINUX
+		/* port: a Halo 2 character's vitality by difficulty (h2_ai.c) */
+		extern void h2_ai_actor_vitality(struct actor_variant_definition const *variant, real *body, real *shield);
+		real body_vitality, shield_vitality;
+
+		h2_ai_actor_vitality(actor_variant_definition, &body_vitality, &shield_vitality);
+		object_initialize_vitality(unit_index, &body_vitality, &shield_vitality);
+#else
 		object_initialize_vitality(
 			unit_index,
 			&actor_variant_definition->unit.maximum_body_vitality,
 			&actor_variant_definition->unit.maximum_shield_vitality);
+#endif
 	}
 
 	if (actor_variant_definition->unit.forced_shader_permutation_index)
@@ -4471,7 +4480,17 @@ static void actor_update(
 			{
 				actor_clear_output(actor_index);
 				{ HALO_DETAIL_BEGIN(); actor_action_control(actor_index); HALO_DETAIL_END("ai:action_control"); }
+#ifdef HALO_LINUX
+				/* port: a Halo 2 command script keeps its actor quiet (h2_ai.c) */
+				{
+					extern boolean h2_ai_actor_may_speak(long actor_index);
+
+					if (h2_ai_actor_may_speak(actor_index))
+						actor_communication_update(actor_index);
+				}
+#else
 				actor_communication_update(actor_index);
+#endif
 				actor_conversation_control(actor_index);
 #ifdef HALO_LINUX
 				/* port: a Halo 2 level's command scripts (h2_ai.c) */

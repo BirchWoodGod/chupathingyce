@@ -3045,6 +3045,20 @@ H2_ALIGN static boolean h2v_placed_campaign(struct h2_cache *cache, char const *
 			(!strncmp(last + 1, collection, length) && !strcmp(last + 1 + length, "_no_flare"))))
 			return TRUE;
 	}
+	/* (the plasma cannon a heavy Grunt carries: c_turret_mp_item in the weapon
+	palette, 0x98, its tag's deployed vehicle: on 04a, 05a and 05b it is in no
+	vehicle palette, and cs_deploy_turret - h2_ai.c - unpacks it) */
+	if (!strcmp(collection, "c_turret_mp") && h2_cache_block(cache, scenario.address + 0x98, 0x28, &count, &palette))
+	{
+		for (i = 0; i < count; i++)
+		{
+			long tag = h2_cache_reference(cache, palette + 0x28 * (unsigned long)i);
+			char const *name = tag != NONE ? h2_cache_tag_name(cache, tag) : NULL;
+
+			if (name && strstr(name, "c_turret_mp_item"))
+				return TRUE;
+		}
+	}
 	return FALSE;
 }
 

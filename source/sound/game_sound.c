@@ -1102,6 +1102,25 @@ the previous result standing in meanwhile. Obstruction only sets how
 muffled a sound is; in the b30 fight the rays for ~40 voices took 3.7-4.2
 ms of the Vita's tick a frame. */
 #include <stdlib.h>
+
+#ifdef HALO_LINUX
+/* port: a sound's direction through a node's matrix, which a node of a scaled
+or badly made object leaves other than unit length: the mixer asserts on one */
+static void game_sound_forward_check(real_vector3d *forward, long object_index, real_vector3d const *local)
+{
+	void platform_log(char const *format, ...);
+	static long reported;
+
+	if (!valid_real_normal3d(forward))
+	{
+		if (reported++ < 8)
+			platform_log("game sound: forward %f %f %f (local %f %f %f) from object %lx %s", forward->i, forward->j, forward->k,
+				local->i, local->j, local->k, object_index, tag_get_name(object_get(object_index)->definition_index));
+		if (!normalize3d(forward))
+			*forward = *global_forward3d;
+	}
+}
+#endif
 #define SOURCE_OBSTRUCTION_SLOTS 256
 #define SOURCE_OBSTRUCTION_MOVE_SQUARED (0.25f*0.25f)
 
@@ -1515,6 +1534,9 @@ boolean track_object_impulse_sound(
 				node_matrix,
 				&attachment->forward,
 				&source->location.forward);
+#ifdef HALO_LINUX
+			game_sound_forward_check(&source->location.forward, object_index, &attachment->forward);
+#endif
 			object_get_velocities(
 				object_index,
 				&source->location.translational_velocity,
@@ -1569,6 +1591,9 @@ static void update_potentially_audible_looping_sound(
 				location);
 			matrix4x3_transform_point(node_matrix, &sound->position, &source.location.position);
 			matrix4x3_transform_normal(node_matrix, &sound->forward, &source.location.forward);
+#ifdef HALO_LINUX
+			game_sound_forward_check(&source.location.forward, sound->object_index, &sound->forward);
+#endif
 			object_get_velocities(
 				sound->object_index,
 				&source.location.translational_velocity,

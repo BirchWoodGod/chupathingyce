@@ -5530,6 +5530,15 @@ static void main_test_commands_update(
 			main_test_trigger_volume(commands[index].command + 4, FALSE);
 		else if (!strcmp(commands[index].command, "@autoplay"))
 			main_test_autoplay();
+		/* "@difficulty N" (0 easy .. 3 legendary): the next level's */
+		else if (!strncmp(commands[index].command, "@difficulty ", 12))
+			global_difficulty_level = (short)atoi(commands[index].command + 12);
+		else if (!strncmp(commands[index].command, "@aitest ", 8))
+		{
+			extern void h2_ai_test_command(char const *text);
+
+			h2_ai_test_command(commands[index].command + 8);
+		}
 		else if (!strcmp(commands[index].command, "@actors"))
 		{
 			extern void h2_ai_test_actors(void);
