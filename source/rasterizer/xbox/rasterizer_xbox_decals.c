@@ -563,6 +563,32 @@ void _rasterizer_decal_vertices_delete(
 	return;
 }
 
+#ifdef HALO_LINUX
+/* (port, debug: HALO_STRESS_DECALS_ANY) a vertex block's index and identifier
+are its decal's (decal_insert): the blocks, and how many have no decal. The
+decals with no block are the records less the blocks that have one. */
+void rasterizer_decals_stress_check(
+	long *block_count,
+	long *unmatched_count)
+{
+	struct data_iterator iterator;
+	long matched = 0;
+
+	*block_count = 0;
+	*unmatched_count = 0;
+	data_iterator_new(&iterator, local_vertex_cache->blocks);
+	while (data_iterator_next(&iterator))
+	{
+		*block_count += 1;
+		if (datum_try_and_get(global_decal_data, iterator.datum_index))
+			matched++;
+		else
+			*unmatched_count += 1;
+	}
+	*unmatched_count += global_decal_data->actual_count - matched;
+}
+#endif
+
 void _rasterizer_decals_begin(
 	short layer)
 {
