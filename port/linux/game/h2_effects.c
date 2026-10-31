@@ -84,7 +84,7 @@ HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
 enum
 {
 	/* (the made levels' files are made again when it changes: h2_effects_signature) */
-	H2_EFFECTS_BUILDER_VERSION = 36,   /* (36 (h2glow): a vehicle attachment scaled by no function of its vehicle left out, the Warthog's "jump" tail lights; 35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
+	H2_EFFECTS_BUILDER_VERSION = 38,   /* (38 (h2glow): a vehicle attachment scaled by no function of its vehicle left out, the Warthog's "jump" tail lights; 37 (fix/h2-weapons-11): light volumes in world units with Halo 2's radius floor (1/32 of the view); 36 (fix/h2-weapons-11): vehicle guns' firing effects Halo 2's own; 35 (h2animfx): emitters' emission shapes (line, disc, tube, halo) placed by effects.c, attached particle systems; 34 (h2fx2): impacts' "forward" this engine's negative incident (Halo 2's bullet holes made), particle systems' sort bias; 33 (h2fxparts): sprites that do not spin upright, vertically authored oriented ones along their height; 32 (h2fxparts): no tint from the ground's texture (HALO_H2_DIFFUSE_TINT); 31 (h2fxparts): prt3 flags read by their bits - lightmap lighting 7, deaths 9..12; 30 (h2fxparts): a projectile's material effects by its response - a bounce's, sticking's, a timed detonation's - and the stand-in's own impacts taken out; 29 (h2fx): the weather's background plates; 28 (h2fx): light volumes scaled by marker in world units; 27 (h2fx): distortion particles (the desktop's); 26 (h2fx): particle models' meshes; 25 (h2fx): bipeds' shield effects; 24 (h2fx): crates thrown by effects as debris objects; 23 (h2fx): weapons' ready flares, third-person-only flares; 22 (h2fx): the additive tint pass (flag 14), still oriented particles along their emission; 21: 20 (h2fx): weather; 19 (h2fx): vehicle guns' bolts, attached lens flares; 18 (h2fx): contrails' blend and fade at 0x66 and 0x68; 17 (h2fx): lens flares' corona scale; 16 (h2fx): light volumes as widgets, an impact's forward its incident; 15 (h2fx): Halo 2's lights, lens flares, light volumes and effects' decals made this engine's; 14 (r03a): a level object's attachments at its model's markers, the origin without; 13: r03a merged - 12 (r03a): level objects' attachments at their origin; 12: t6 - an object's attachments at most 8 (05b's gondola); 11: fix/h2-vehicle-damage - the effect limit 320, vehicles' death blasts; 10: S2 - the Banshee bomb's detonation; 9: S2 - the made vehicles' attachments; 7: S7, the Sentinel Beam's liquid beam as contrails; 7 (s1): the level objects' attachments, 224 effects; 8: both merged) */
 
 	H2FX_MAXIMUM_EFFECTS = 320,         /* (160 was full on Coagulation: its objects' attachments left out; 224 with the vehicles' damage effects) */
 	H2FX_MAXIMUM_EMITTERS = 1200,
@@ -296,6 +296,7 @@ struct h2fx_volume
 	long volume;                /* (Halo 2's volume index) */
 	char marker[32];            /* (its attachment's) */
 	boolean world;              /* (Halo 2's "scaled by marker", flag 5: its radius world units - the Phantom's antigrav glow) */
+	float view_floor;           /* (Halo 2's "radius frac min": a sprite's least radius as a fraction of the view's width) */
 	short sheet, sequence;
 	short count;
 	float near_fade, far_fade;
@@ -2073,6 +2074,18 @@ H2_ALIGN static short h2fx_volumes_for(struct build *build, long tag, char const
 		are a pixel or two). As fractions of the view the 03a intro's
 		Pelicans and Phantoms wore white discs filling the frame) */
 		o->world = ((h2fx_read_short(cache, v) & (1 << 5)) != 0 || marker[0]) && !getenv("HALO_H2_VOLUMES_ALL_VIEW");
+		/* (Halo 2's radius is world units for every volume, with the tag's
+		"radius frac min" as the least a sprite shows on the screen - 1/32
+		of the view's width in the kit's light volumes; MCC's copy of that
+		field was not located, the kit's value is taken. As a fraction of
+		the view the Ghost bolt's 20 sprites of 0.065 along its 1.5 wu tail
+		made a white dome over a firing Ghost - owner playtest Oct 30 item 1,
+		runs/ghC vs ghD) */
+		if (!o->world && !getenv("HALO_H2_VOLUMES_ALL_VIEW"))
+		{
+			o->world = TRUE;
+			o->view_floor = 1.0f / 32.0f;
+		}
 		/* (HALO_H2_SKIP_VOLUMES=name: those so named left out - tests) */
 		if (getenv("HALO_H2_SKIP_VOLUMES") && strstr(o->name, getenv("HALO_H2_SKIP_VOLUMES")))
 			continue;
@@ -3102,6 +3115,18 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, h2_cache_reference(cache, effects + 4), NONE));
 			}
 		}
+		/* (its ready effect, weap @140: the sword's blade_activate_fp, the
+		SMG's and needler's ready - h2_weapons.c's " ready" slot) */
+		{
+			struct h2_cache_tag wt;
+			long ready;
+
+			if (h2_cache_tag_get(cache, w->h2_tag, &wt) && (ready = h2_cache_reference(cache, wt.address + 0x140)) != NONE)
+			{
+				snprintf(name, sizeof(name), "h2\\weapons\\%s ready", w->name);
+				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, ready, NONE));
+			}
+		}
 		if (getenv("HALO_H2_DEBUG"))
 		{
 			long m;
@@ -3169,6 +3194,23 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			{
 				snprintf(name, sizeof(name), "h2\\vehicles\\%s gun bolt", v->name);
 				h2fx_projectile_purposes(build, h2_cache_reference(cache, barrels + 0x8C), name);
+				/* (its gun's firing effect Halo 2's own - the Ghost's
+				ghost_gun fire: its flash and bolt glow -, as the held weapons'
+				"fire" above; the made gun's effect, "<name> gun fire", was the
+				kit stand-in's whole effect with Halo 2's sound, whose CE
+				energy smoke heaped up into a white dome over a firing Ghost
+				(owner playtest Oct 30 item 1)) */
+				{
+					long effect_count;
+					unsigned long effects;
+
+					if (h2_cache_block(cache, barrels + 0xE4, 0x34, &effect_count, &effects) && effect_count > 0 &&
+						h2_cache_reference(cache, effects + 4) != NONE)
+					{
+						snprintf(name, sizeof(name), "h2\\vehicles\\%s gun fire", v->name);
+						h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, h2_cache_reference(cache, effects + 4), NONE));
+					}
+				}
 			}
 		}
 		/* (its second barrel's bomb: Halo 2's detonation - the Banshee's) */
@@ -4844,6 +4886,7 @@ H2_ALIGN static void h2fx_volume_write(struct region *r, unsigned long root, str
 	the Scarab's lights: at a fraction of the view, white discs filling the
 	03a intro) */
 	write16(o + 0x22, v->world ? 0 : 0x8000);
+	writef(o + 0x24, v->view_floor);
 	writef(o + 0x34, v->near_fade);
 	writef(o + 0x38, v->far_fade > v->near_fade ? v->far_fade : 0.0f);
 	writef(o + 0x3C, 1.0f);
