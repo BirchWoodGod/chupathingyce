@@ -707,6 +707,19 @@ machine that runs the game); a blow meanwhile does not hurry it (Halo 2's
 response has no threshold for that: see below). TRUE: held */
 boolean h2_vehicle_warmup_begin(long vehicle_index, real damage);
 
+/* (h2_vehicle_damage.c) a client's Ghost warming up by the host's body, and now dead */
+boolean h2_vehicle_warming_on_client(long vehicle_index)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+	long slot;
+
+	if (!object || !network_game_distributed_client() || !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+		return FALSE;
+	h2_wrecks_level();
+	slot = h2_wrecks.halo2 ? h2_wrecks_slot(h2_wrecks.wrecks, sizeof(struct h2_wreck), vehicle_index, FALSE) : NONE;
+	return slot != NONE && h2_wrecks.wrecks[slot].warming != NONE;
+}
+
 boolean h2_vehicle_warmup_hold(long vehicle_index, real damage)
 {
 	struct object_datum *object = object_try_and_get(vehicle_index);
@@ -730,6 +743,15 @@ boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 	struct object_datum *object = object_try_and_get(vehicle_index);
 	long slot, now = game_time_get();
 
+	/* (a client's Ghost, its warm-up shown and now dead by the host's word: the
+	explosion is that death's, as on the host, not this response's too) */
+	if (object && network_game_distributed_client() && TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+	{
+		h2_wrecks_level();
+		slot = h2_wrecks.halo2 ? h2_wrecks_slot(h2_wrecks.wrecks, sizeof(struct h2_wreck), vehicle_index, FALSE) : NONE;
+		if (slot != NONE && h2_wrecks.wrecks[slot].warming != NONE)
+			return TRUE;
+	}
 	if (!object || object->object.type != _object_type_vehicle ||
 		TEST_FLAG(object->object.damage_flags, _object_dead_bit) || h2_wrecks_warmup_ticks() <= 0)
 	{
@@ -739,7 +761,7 @@ boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 		return FALSE;
 	}
 	h2_wrecks_level();
-	if (!h2_wrecks.halo2 || !h2_wrecks_is_ghost(object->definition_index) || network_game_distributed_client())
+	if (!h2_wrecks.halo2 || !h2_wrecks_is_ghost(object->definition_index))
 		return FALSE;
 	if ((slot = h2_wrecks_slot(h2_wrecks.wrecks, sizeof(struct h2_wreck), vehicle_index, FALSE)) == NONE)
 	{
@@ -762,7 +784,8 @@ boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 			struct object_datum *child = object_get(rider);
 			long next = child->object.next_object_index;
 
-			if (child->object.type == _object_type_biped && ((struct unit_datum *)child)->unit.parent_seat_index != NONE)
+			if (child->object.type == _object_type_biped && ((struct unit_datum *)child)->unit.parent_seat_index != NONE &&
+				!network_game_distributed_client())
 				unit_try_and_exit_seat(rider);
 			rider = next;
 		}
