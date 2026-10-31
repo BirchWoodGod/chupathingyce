@@ -3072,3 +3072,6 @@
 "Who you wear in multiplayer. A Halo 3 model adds\nhelmet and armor rows. Other players need the same\ngame's files to see it; others see a stand-in." = "A quién llevas en multijugador. Un modelo de Halo 3\nañade filas de casco y armadura. Quien no tenga esos\narchivos verá un sustituto."
 "Who you wear in this game's multiplayer. A Halo 3\nmodel adds helmet and armor rows." = "A quién llevas en el multijugador de este juego. Un\nmodelo de Halo 3 añade filas de casco y armadura."
 "Halo 3's armor, from your own Halo 3 files. Players\nwith the same files see it; others see the model\nwithout it." = "Armadura de Halo 3, de tus propios archivos. Quien\ntenga los mismos archivos la verá; los demás verán\nel modelo sin ella."
+"Halo 2 skulls" = "Calaveras de Halo 2"
+"All Halo 2 skulls on, or pick them on the Campaign screen" = "Todas las calaveras de Halo 2, o elígelas en la pantalla de Campaña"
+"SKULLS" = "CALAVERAS"

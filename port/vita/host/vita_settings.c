@@ -672,6 +672,9 @@ static struct setting settings[] = {
 		"The game the hub opens on, set as you pick one", 0, PAGE_MENUS },
 	{ "Open the game hub", NULL, 0, 0, { NULL }, { NULL }, "Switch between Halo CE and Halo 2 from the main menu", 0,
 		PAGE_MENUS, KIND_ACTION, ACTION_HUB },
+	/* (Halo 2's skulls, h2_skulls.c: the Campaign screen's row chooses them one by one; on Menus: the Game tab is a screen high) */
+	{ "Halo 2 skulls", "HALO_H2_SKULLS", 0, 2, { "0", "32767" }, { "Off", "All" },
+		"All Halo 2 skulls on, or pick them on the Campaign screen", 0, PAGE_MENUS },
 	/* (Forge and File Share for the original menus - the owner: everything
 	in the overlay -: the Forge page, under Menus (Interface; it was Game's
 	last row, under Updates, insider.21), shown with Menu style Halo CE; the
@@ -697,9 +700,6 @@ static struct setting settings[] = {
 	foot. On by default and in every profile. Live) */
 	{ "First-person legs", "HALO_FIRST_PERSON_LEGS", 0, 2, { "0", "1" }, { "Off", "On" },
 		"Your legs when you look down, as others see them", 1, TAB_GAME },
-	/* (Halo 2's skulls, h2_skulls.c: the Campaign screen's row chooses them one by one) */
-	{ "Halo 2 skulls", "HALO_H2_SKULLS", 0, 2, { "0", "32767" }, { "Off", "All" },
-		"Every Halo 2 skull on, off the campaign's own row", 0, TAB_GAME },
 	{ "Smooth weapon motion", "HALO_INTERPOLATE_FIRST_PERSON", 0, 2, { "1", "0" }, { "On", "Off" },
 		"The weapon's animation blended between game ticks", 0, TAB_GAME },
 	/* (the player's look - model, armour and visor colours, the tester's

@@ -3465,6 +3465,7 @@ static void test_tab_layouts(void)
 		{ PAGE_MENUS, "Start in", "HALO_HUB_START", "hub|last", 0, "hub" },
 		{ PAGE_MENUS, "Last game", "HALO_HUB_LAST", "halo1|halo2", 0, "halo1" },
 		{ PAGE_MENUS, "Open the game hub", NULL, NULL, 0, NULL, ACTION_HUB },
+		{ PAGE_MENUS, "Halo 2 skulls", "HALO_H2_SKULLS", "0|32767", 0, "0" },
 		/* (Forge and File Share, shown with Menu style Halo CE: under Menus) */
 		{ TAB_GAME, "Forge and File Share", NULL, NULL, 0, NULL, ACTION_PAGE, PAGE_FORGE },
 		{ TAB_GAME, "Button icons", "HALO_BUTTON_ICONS", "xbox|playstation", 0,
@@ -3816,7 +3817,7 @@ static void test_variables_kept(void)
 		"HALO_CHAT", "HALO_CHAT_FILTER", "HALO_BOTS_ONLINE", "HALO_SCOREBOARD", "HALO_MENU_BACKDROP", "HALO_MENU_MUSIC",
 		"HALO_CLASSIC_CARNAGE_REPORT", "HALO_CLASSIC_SCOREBOARD",
 		/* (1.2.0: Project Ark's game hub) */
-		"HALO_HUB_START", "HALO_HUB_LAST",
+		"HALO_HUB_START", "HALO_HUB_LAST", "HALO_H2_SKULLS",
 	};
 	int index, all = 1, choices = 0;
 
@@ -4877,10 +4878,10 @@ static void test_carnage_report_row(void)
 	to_tab("Game");
 	check(open_page("Menus") && !strcmp(menu_line(2, line, sizeof(line)), "Menu style\x02< Halo 3 >") &&
 		!strcmp(menu_line(3, line, sizeof(line)), "Carnage report\x02< ElDewrito  ") &&
-		!strcmp(menu_line(4, line, sizeof(line)), "Scoreboard\x02< ElDewrito  ") && menu_rows() == 6 && menu_fits() &&
+		!strcmp(menu_line(4, line, sizeof(line)), "Scoreboard\x02< ElDewrito  ") && menu_rows() == 7 && menu_fits() &&
 		menu_height_fits() && !strstr(menu, "Armor color") && !strstr(menu, "Visor color") &&
 		strstr(menu, "\nStart in\x02  Game hub >\nLast game\x02  Halo CE >\nOpen the game hub\x02  >\n"),
-		"Game > Menus: Menu style, then Carnage report and Scoreboard (Halo 3), then the hub's three rows last; the armor and "
+		"Game > Menus: Menu style, then Carnage report and Scoreboard (Halo 3), then the hub's three rows and Halo 2 skulls; the armor and "
 		"visor colors on Appearance");
 	check(to_line("Carnage report") &&
 		strstr(menu, "\n\x05" "A multiplayer game's end: ElDewrito's report, or the original\n"), "Carnage report: its help");
@@ -4896,7 +4897,7 @@ static void test_carnage_report_row(void)
 	press(VITA_BUTTON_LEFT);
 	/* (Halo CE: its own two rows, the original by default; Halo 3's an option) */
 	check(strstr(menu, "\nCarnage report\x02  Original >") && strstr(menu, "\nScoreboard\x02  Original >") &&
-		menu_rows() == 6 && !strcmp(getenv("HALO_MENU_STYLE"), "classic") && menu_fits() &&
+		menu_rows() == 7 && !strcmp(getenv("HALO_MENU_STYLE"), "classic") && menu_fits() &&
 		strstr(menu, "\nStart in\x02  Game hub >\nLast game\x02  Halo CE >\nOpen the game hub\x02  >\n"),
 		"Menu style Halo CE: Carnage report and Scoreboard rows, the original (Classic, Halo CE) as shipped; the hub's rows too");
 	check(to_line("Carnage report") && strstr(menu, "\n\x05" "A multiplayer game's end: the original, or ElDewrito's report\n"),
