@@ -5233,6 +5233,11 @@ static void main_test_commands_update(
 			real_vector3d forward, up = { 0.0f, 0.0f, 1.0f };
 			float yaw = 0.0f;
 
+			/* (thrown out of it - a rollover test -: @vspawn's, put right so
+			that it can be got into again) */
+			if (vehicle_index == NONE && main_test_vehicle != NONE && object_try_and_get(main_test_vehicle))
+				vehicle_index = main_test_vehicle;
+
 			if (vehicle_index != NONE && sscanf(commands[index].command + 8, "%f %f %f %f", &position.x, &position.y, &position.z, &yaw) == 4)
 			{
 				struct object_datum *vehicle = object_get(vehicle_index);
