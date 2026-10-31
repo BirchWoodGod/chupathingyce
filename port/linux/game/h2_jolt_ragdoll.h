@@ -3,8 +3,10 @@ H2_JOLT_RAGDOLL.H
 
 port: a dead Halo 2 character's rigid ragdoll on Jolt (h2_jolt_ragdoll.c): its
 physics model's bodies, pills, boxes, masses, joints and limits, read from the
-player's map. ragdolls.c starts, steps and draws it. Only a build with --jolt
-has it; HALO_H2_JOLT_HULLS=1 turns it on with the rigid hulls.
+player's map. ragdolls.c starts, steps and draws it. On by default where the
+build has Jolt, the PC's; HALO_H2_JOLT_RAGDOLLS=0 turns it off (the engine's
+ragdolls), on a Vita built with --jolt =1 turns it on. The rigid hulls have
+their own switch.
 */
 
 #ifndef __H2_JOLT_RAGDOLL_H
@@ -46,8 +48,7 @@ struct h2_jolt_ragdoll_rig
 /* the rigs of every Halo 2 character the level's maps hold: shared is
 shared.map, cache the level's own */
 void h2_jolt_ragdoll_map_loaded(struct h2_cache *cache, struct h2_cache *shared);
-/* on: a Jolt build, a Halo 2 level, the hulls' switch (HALO_H2_JOLT_RAGDOLLS=0:
-not, a comparison with the engine's ragdolls) */
+/* on: a Jolt build, a Halo 2 level, HALO_H2_JOLT_RAGDOLLS (this file's header) */
 boolean h2_jolt_ragdolls_enabled(void);
 /* the rig of an object's tag (its name: h2\characters\<source>_mp\...), NULL none */
 struct h2_jolt_ragdoll_rig const *h2_jolt_ragdoll_rig_of(long definition_index);

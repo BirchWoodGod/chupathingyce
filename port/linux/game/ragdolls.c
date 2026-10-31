@@ -2909,8 +2909,8 @@ static short ragdoll_room(
 /* ---------- public code */
 
 /* ---------- the Jolt ragdolls (HALO_PHYSICS_ENGINE=jolt: an evaluation; a Halo 2
-character on its levels with HALO_H2_JOLT_HULLS=1 takes the rig below instead,
-built from its physics model: h2_jolt_ragdoll.c)
+character on its levels takes the rig below instead, built from its physics
+model: h2_jolt_ragdoll.c)
 
 The rig above made a Jolt Physics ragdoll (JPH::Ragdoll, in the props'
 Jolt world: the level's mesh, the props, the vehicles): a body a particle,
@@ -3705,6 +3705,22 @@ void ragdolls_tick(
 		ragdolls_release_all(_ragdoll_released_map);
 		ragdoll_map_generation = halo_map_generation;
 	}
+#ifdef HALO_JOLT
+	/* (the world with the level in it made now, not at the first death: a
+	level's mesh takes tens of milliseconds) */
+	{
+		static unsigned long world_generation;
+		static short world_structure = NONE;
+
+		if ((world_generation != halo_map_generation || world_structure != global_structure_bsp_index) &&
+			ragdoll_h2_rules() && h2_jolt_ragdolls_enabled())
+		{
+			world_generation = halo_map_generation;
+			world_structure = global_structure_bsp_index;
+			ragdolls_props_hull_world();
+		}
+	}
+#endif
 	/* (nothing to do: not even the clock read, a system call on the Vita) */
 	for (slot = 0; slot < RAGDOLL_SLOTS && ragdolls[slot].state == _ragdoll_free; slot++)
 		;
