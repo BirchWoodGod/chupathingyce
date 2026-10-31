@@ -888,6 +888,7 @@ void unit_flame_to_death(
 boolean unit_unsuspecting(
 	long unit_index,
 	real_point3d const *point);
+void unit_damage_mark(long unit_index, struct damage_definition const *damage_definition, real_point3d const *epicenter);
 void unit_impact_melee_damage(
 	long unit_index,
 	long target_object_index,
@@ -7904,14 +7905,7 @@ void unit_damage_aftermath(
 			damage's type and modifier) */
 			if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) || !unit->unit.last_damage_category)
 			{
-				unit->unit.last_damage_category = damage_definition->category;
-				if (TEST_FLAG(damage_definition->flags, 20))
-					unit->unit.last_damage_category |= 0x100;
-				if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
-					unit_unsuspecting(unit_index, &damage_data->epicenter))
-				{
-					unit->unit.last_damage_category |= 0x200;
-				}
+				unit_damage_mark(unit_index, damage_definition, &damage_data->epicenter);
 			}
 			unit->unit.delayed_damage_timer = 45;
 			if (vitality < unit->unit.delayed_damage_peak)
@@ -13996,6 +13990,24 @@ static void unit_running_blind(
 	match_assert_valid_real_normal3d("c:\\halo\\SOURCE\\units\\units.c", 9612, run_vector)
 
 	return;
+}
+
+/* port: the damage's kind on the unit (see unit_damage_aftermath) */
+void unit_damage_mark(
+	long unit_index,
+	struct damage_definition const *damage_definition,
+	real_point3d const *epicenter)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+
+	unit->unit.last_damage_category = damage_definition->category;
+	if (TEST_FLAG(damage_definition->flags, 20))
+		unit->unit.last_damage_category |= 0x100;
+	if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
+		unit_unsuspecting(unit_index, epicenter))
+	{
+		unit->unit.last_damage_category |= 0x200;
+	}
 }
 
 boolean unit_unsuspecting(

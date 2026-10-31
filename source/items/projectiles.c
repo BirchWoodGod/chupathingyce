@@ -1503,6 +1503,30 @@ static boolean projectile_collision_test_line(
 	}
 }
 
+/* the damage of a projectile detonating stuck to its parent */
+static void projectile_attached_detonation_damage(
+	long projectile_index,
+	struct projectile_definition *definition)
+{
+	struct projectile_datum *projectile = projectile_get(projectile_index);
+
+	if (projectile->object.parent_object_index != NONE &&
+		definition->projectile.attached_detonation_damage.index != NONE)
+	{
+		struct damage_data damage;
+
+		damage_data_new(&damage, definition->projectile.attached_detonation_damage.index);
+		SET_FLAG(damage.flags, _damage_from_weapon_bit, TRUE);
+		object_get_orientation(projectile_index, &damage.direction, NULL);
+		object_get_origin(projectile_index, &damage.origin);
+		damage.epicenter = damage.origin;
+		damage.owner_object_index = projectile->object.owner_object_index;
+		damage.owner_player_index = projectile->object.owner_player_index;
+		damage.owner_team_index = projectile->object.owner_team_index;
+		object_cause_damage(&damage, projectile->object.parent_object_index, NONE, NONE, NONE, NULL);
+	}
+}
+
 static void projectile_detonate(
 	long projectile_index,
 	boolean first_collision,
@@ -1515,6 +1539,9 @@ static void projectile_detonate(
 	real_vector3d marker_forwards[2];
 	real_vector3d up;
 	long effect_definition_index;
+#ifdef HALO_LINUX
+	boolean h2_attached_first;
+#endif
 
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
@@ -1636,6 +1663,19 @@ static void projectile_detonate(
 	object_get_orientation(projectile_index, &marker_forwards[0], &up);
 	marker_points[1] = marker_points[0];
 	marker_forwards[1] = *global_down3d;
+#ifdef HALO_LINUX
+	/* port: on a Halo 2 level the stuck detonation lands before the explosion's
+	blast: the tag test's real engine kills a stuck player with
+	plasma_grenade_attached_explosion, 400, and tells "You stuck X"; last, the
+	blast would have killed it and the kill would read a plain one */
+	{
+		extern boolean h2_damage_rules(void);
+
+		h2_attached_first = h2_damage_rules();
+	}
+	if (h2_attached_first)
+		projectile_attached_detonation_damage(projectile_index, definition);
+#endif
 	effect_new_unattached_from_markers(
 		effect_definition_index,
 		projectile->object.owner_object_index,
@@ -1650,21 +1690,10 @@ static void projectile_detonate(
 		NULL,
 		TRUE);
 
-	if (projectile->object.parent_object_index != NONE &&
-		definition->projectile.attached_detonation_damage.index != NONE)
-	{
-		struct damage_data damage;
-
-		damage_data_new(&damage, definition->projectile.attached_detonation_damage.index);
-		SET_FLAG(damage.flags, _damage_from_weapon_bit, TRUE);
-		object_get_orientation(projectile_index, &damage.direction, NULL);
-		object_get_origin(projectile_index, &damage.origin);
-		damage.epicenter = damage.origin;
-		damage.owner_object_index = projectile->object.owner_object_index;
-		damage.owner_player_index = projectile->object.owner_player_index;
-		damage.owner_team_index = projectile->object.owner_team_index;
-		object_cause_damage(&damage, projectile->object.parent_object_index, NONE, NONE, NONE, NULL);
-	}
+#ifdef HALO_LINUX
+	if (!h2_attached_first)
+#endif
+	projectile_attached_detonation_damage(projectile_index, definition);
 
 	if (projectile->projectile.hit_material_type != NONE)
 	{
