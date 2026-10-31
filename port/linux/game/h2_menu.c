@@ -1434,6 +1434,15 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 			if (h2_script_text_objectives_list(objectives, sizeof(objectives)) > 0)
 				h2_menu_draw_text(frame, t, objectives, 0.0f, 0.0f, 1.0f);
 		}
+		else if (index == H2_MENU_SCREEN_MAP_SELECT && t->words[0])
+		{
+			/* (the variant tab's word, DEFAULT - Halo 2's code fills and
+			shows it: its alpha 1 here) */
+			struct h2_menu_file_text shown = *t;
+
+			shown.color[0] = 1.0f;
+			h2_menu_draw_text(frame, &shown, t->words, 0.0f, 0.0f, 1.0f);
+		}
 		else if (index == H2_MENU_SCREEN_ABOUT && strstr(t->words, "%s"))
 		{
 			/* (ABOUT's "Product ID: %s": this build's version in its place) */
