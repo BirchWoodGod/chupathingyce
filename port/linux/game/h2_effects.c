@@ -741,6 +741,11 @@ sword's blade glow - leave their particles in the world where they are
 born, Halo 2's local ones too: the blade's glow stays behind it as it
 swings, its arc) */
 static boolean h2fx_world_particles;
+/* (h2fx_parts_read: Halo 2's sound parts kept as this engine's - the ready
+effects' alone: the sword's ignition, owner playtest Oct 30 item 3. The
+firing and impact effects get their sound from the stand-in's sound part,
+h2w_effect_sound, and would sound twice) */
+static boolean h2fx_sound_parts;
 
 /* the function's value (0..1 of its range) at x, the range input at r
 (an input of the emitter's age: the slice's) */
@@ -2244,6 +2249,12 @@ H2_ALIGN static void h2fx_parts_read(struct build *build, struct h2fx_effect *e,
 			index = h2fx_vehicle_damage_effect(e->sources[0]) ? NONE : h2fx_debris_for(build, reference);
 			group = 'garb';
 		}
+		else if (group == 'snd!' && h2fx_sound_parts)
+		{
+			index = h2w_sound(cache, reference);
+			if (getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 effects: %s: sound part %s: %d\n", e->name, h2_cache_tag_name(cache, reference), (int)index);
+		}
 		else
 			continue;
 		if (index == NONE ||
@@ -2307,6 +2318,8 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 		if (h2fx.effects[i].source_count == source_count && h2fx.effects[i].sources[0] == sources[0] &&
 			(source_count < 2 || h2fx.effects[i].sources[1] == sources[1]))
 		{
+			if (h2fx_sound_parts && getenv("HALO_H2_DEBUG"))
+				fprintf(stderr, "h2 effects: %s made already (its sound parts not read)\n", h2fx.effects[i].name);
 			return (short)i;
 		}
 	}
@@ -3085,6 +3098,22 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 		h2fx_world_particles = TRUE;
 		h2fx_attachment_purposes(build, w->h2_tag, name, 'weap');
 		h2fx_world_particles = FALSE;
+		/* (its ready effect, weap @140: the sword's blade_activate_fp, the
+		SMG's and needler's ready - h2_weapons.c's " ready" slot; before the
+		barrels: the sword has none, and was skipped with its ignition unmade -
+		owner playtest Oct 30 item 3) */
+		{
+			struct h2_cache_tag wt;
+			long ready;
+
+			if (h2_cache_tag_get(cache, w->h2_tag, &wt) && (ready = h2_cache_reference(cache, wt.address + 0x140)) != NONE)
+			{
+				snprintf(name, sizeof(name), "h2\\weapons\\%s ready", w->name);
+				h2fx_sound_parts = TRUE;
+				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, ready, NONE));
+				h2fx_sound_parts = FALSE;
+			}
+		}
 		/* (its trigger's barrel: the carbine's second, h2w_barrels_read) */
 		if (!barrels)
 			continue;
@@ -3101,18 +3130,6 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 			{
 				snprintf(name, sizeof(name), "h2\\weapons\\%s fire 2", w->name);
 				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, h2_cache_reference(cache, effects + 4), NONE));
-			}
-		}
-		/* (its ready effect, weap @140: the sword's blade_activate_fp, the
-		SMG's and needler's ready - h2_weapons.c's " ready" slot) */
-		{
-			struct h2_cache_tag wt;
-			long ready;
-
-			if (h2_cache_tag_get(cache, w->h2_tag, &wt) && (ready = h2_cache_reference(cache, wt.address + 0x140)) != NONE)
-			{
-				snprintf(name, sizeof(name), "h2\\weapons\\%s ready", w->name);
-				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, ready, NONE));
 			}
 		}
 		if (getenv("HALO_H2_DEBUG"))
@@ -4240,6 +4257,16 @@ H2_ALIGN static unsigned long h2fx_effect_write(struct region *r, short index, u
 				debris_tag = h2fx_tag_named(r, h2fx_write_instances, h2fx_write_tag_count, 'garb', debris_name);
 				region_reference(r, at + H2FX_PART_REFERENCE, 'garb', debris_tag != NONE ? tag_id(debris_tag) : 0xFFFFFFFFUL);
 			}
+			else if (q->group == 'snd!')
+			{
+				/* (one of Halo 2's sounds, h2_weapons.c's sound tags by name) */
+				char sound_name[160];
+				long sound_tag;
+
+				snprintf(sound_name, sizeof(sound_name), "sound\\h2\\%s", h2w.sounds[q->index]);
+				sound_tag = h2fx_tag_named(r, h2fx_write_instances, h2fx_write_tag_count, 'snd!', sound_name);
+				region_reference(r, at + H2FX_PART_REFERENCE, 'snd!', sound_tag != NONE ? tag_id(sound_tag) : 0xFFFFFFFFUL);
+			}
 			else
 				region_reference(r, at + H2FX_PART_REFERENCE, q->group,
 					tag_id(q->group == 'ligh' ? h2fx_light_first + q->index : h2fx_decal_first + q->index));
@@ -4756,6 +4783,12 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 		region_reference(r, fields[i], 'effe', tag_id(uses));
 	if (t->kind != _h2fx_target_named && field_count == 0 && getenv("HALO_H2_DEBUG"))
 		fprintf(stderr, "h2 effects: %s (kind %d) has no place in %s\n", h2fx.effects[t->effect].name, t->kind, t->name);
+	else if ((t->kind == _h2fx_target_projectile_material || t->kind == _h2fx_target_projectile_detonation) && getenv("HALO_H2_DEBUG") &&
+		atoi(getenv("HALO_H2_DEBUG")) >= 2)
+	{
+		fprintf(stderr, "h2 effects: %s (kind %d, material %d, event %d) in %s: %ld fields\n", h2fx.effects[t->effect].name, t->kind, t->material,
+			t->event, t->name, field_count);
+	}
 }
 
 /* a light's tag written (0x160: point_light_definition) */
