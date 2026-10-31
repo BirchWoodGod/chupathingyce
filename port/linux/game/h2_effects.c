@@ -65,12 +65,18 @@ object's lights and light volumes its attachments (the stand-in's then
 dropped). HALO_H2_NO_LIGHTS, HALO_H2_NO_LENS_FLARES,
 HALO_H2_NO_LIGHT_VOLUMES, HALO_H2_NO_EFFECT_DECALS: each left as before.
 
-Left out (logged): beams, distortion particles (no refraction here), the
+Left out (logged): beams, the
 particles' attached particle systems and collision/death effects, a
 weapon's lights (its illumination, which this engine's weapons have not:
 the stand-in's firing light kept), lights scaled by functions the made
 objects have not, sweeteners beyond the first.
 HALO_H2_NO_EFFECTS: none of it (the stand-ins as they were).
+
+Distortion particles (generic\distortion\*): made on the desktop tier for
+the effects that hold them - energy and shield impacts, the gauss fire, lifts,
+teleports. Halo 2's rocket and grenade detonations hold none (H2EK and
+the player's maps); their shockwave is additive.
+HALO_H2_EFFECTS_DEBUG=1 logs each one, and each emitter left out and why.
 */
 
 #ifdef H2_LEVEL_INTERNAL
@@ -1406,6 +1412,9 @@ H2_ALIGN static boolean h2fx_emitter_make(struct build *build, struct h2fx_effec
 				}
 			}
 			m->blend = 0;
+			if (getenv("HALO_H2_EFFECTS_DEBUG"))
+				fprintf(stderr, "h2 effects: distortion emitter %s of %s event %d, event duration %.2f scale %.2f\n", m->name,
+					h2_cache_tag_name(cache, e->sources[0]), (int)event_index, event_duration, m->distortion_scale);
 		}
 		if (m->blend == NONE)
 		{
@@ -2461,6 +2470,18 @@ H2_ALIGN static short h2fx_effect_for(struct build *build, long tag, long other)
 							emitters + H2FX_H2_EMITTER_SIZE * (unsigned long)j, o->duration[1], e->loop_start != NONE))
 						{
 							h2fx.left_out_emitters++;
+							/* (HALO_H2_EFFECTS_DEBUG: which) */
+							if (getenv("HALO_H2_EFFECTS_DEBUG"))
+							{
+								struct h2fx_function rate;
+								float rb[2];
+
+								h2fx_function_read(cache, emitters + H2FX_H2_EMITTER_SIZE * (unsigned long)j + 0x08, &rate);
+								h2fx_bounds(&rate, 1.0f, rb);
+								fprintf(stderr, "h2 effects: left out emitter of %s event %ld: %s, rate input %d range %d present %d type %d bounds %.3f %.3f\n",
+									h2_cache_tag_name(cache, e->sources[0]), k, h2_cache_tag_name(cache, h2_cache_reference(cache, system)),
+									rate.input, rate.range, rate.present, rate.type, rb[0], rb[1]);
+							}
 							continue;
 						}
 						/* (its location this effect's) */
