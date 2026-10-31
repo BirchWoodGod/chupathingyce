@@ -57,6 +57,8 @@ static struct
 	boolean said_sent, said_relayed;
 } emblem_net;
 
+boolean custom_edition_maps_h2_level(char const *level_name);
+
 static boolean emblem_net_decode_message(unsigned short *message, short message_size, short expected_type,
 	long packet_class, struct emblem_net_message *decoded)
 {
@@ -260,6 +262,11 @@ void emblem_net_update(void)
 
 	if (playing)
 		playing = (game = server ? network_game_server_get_game(server) : network_game_client_get_game(client)) != NULL;
+	/* (a Halo 2 level's game alone: only this project's builds with Halo 2 join
+	one, so a released 1.1.1 on the same wire - run_netns_online_test.sh code,
+	HALO_TEST_JOINER_BUILD - is never sent these) */
+	if (playing)
+		playing = custom_edition_maps_h2_level(game->map.name);
 	if (!playing)
 	{
 		if (emblem_net.in_game)
