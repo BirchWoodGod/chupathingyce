@@ -41,6 +41,14 @@ header bounded, its sections in the file and their CRCs, then its tags
 moved with tag_relocate.c's walk (halo_tag_relocate_pack) and checked by
 tag_validate.c's (tag_validate_pack_tags), which must find nothing to
 correct.
+
+A pack is never to be shared between machines: this machine builds its own from
+its own files, and a network game shares what to build (a look, a recipe), never
+the pack. Its CRCs and hashes are copied as easily as they are made: integrity,
+not who made it, and a stamp beside it (scene_packs.c) skips its data's CRC. The
+checks here hold a pack to the tags' shapes; they have not been hardened against
+a hostile file. Should packs ever travel: sign them, drop the stamp, and fuzz this
+loader first.
 */
 
 /* ---------- headers */
@@ -2111,6 +2119,34 @@ static unsigned char *shader_bump_index(unsigned char *extension)
 	if (!extension || read_u32(extension) != 'h2mo' || read_u32(extension + 4) == (unsigned long)NONE)
 		return NULL;
 	return extension + 4;
+}
+
+/* (a loaded pack, its tags moved and checked) every model shader's bump map a
+bitmap of the pack, or none: no tag schema covers the extension past the
+shader's own fields, and the renderer takes its index as a bitmap's
+(rasterizer_set_texture) */
+static boolean shader_bumps_valid(unsigned char *tags)
+{
+	long count, index;
+	unsigned char *instances = scene_pack_instances(tags, &count);
+
+	for (index = 0; index < count; index++)
+	{
+		unsigned char *instance = instances + index * TAG_INSTANCE_SIZE;
+		unsigned long base = read_u32(instance + 20);
+		unsigned char *bump;
+		long bitmap;
+
+		if (read_u32(instance) != 'soso' || !base)
+			continue;
+		bump = shader_bump_index((unsigned char *)base + SHADER_MODEL_EXTENSION);
+		if (!bump)
+			continue;
+		bitmap = (long)(short)read_u32(bump);
+		if (bitmap < 0 || bitmap >= count || read_u32(instances + bitmap * TAG_INSTANCE_SIZE) != BITMAP_GROUP_TAG)
+			return FALSE;
+	}
+	return TRUE;
 }
 
 /* (the closure) a tag index's tag needed too */
@@ -4894,6 +4930,11 @@ boolean scene_pack_load_file_checked(
 		if (why && why_size > 0)
 			snprintf(why, why_size, corrections ? "its tags needed %ld corrections" : "its tags failed the tag check",
 				corrections);
+		return FALSE;
+	}
+	if (!shader_bumps_valid(destination))
+	{
+		why_set(why, why_size, "a shader's bump map is not one of its bitmaps%s", NULL);
 		return FALSE;
 	}
 	return TRUE;
