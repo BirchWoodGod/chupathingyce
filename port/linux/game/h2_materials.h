@@ -76,6 +76,10 @@ enum
 	weapons' purple metal: Halo 2 adds its reflection whole, not within the
 	lit lightmap pass - the plasma rifle's prongs' violet sheen) */
 	_h2_model_material_env_pass_bit = 0x02,
+	/* (a multiplayer player's armour: a pass of Halo 2's secondary change
+	colour over the multipurpose map's alpha - its change colour map's green;
+	this engine's model shaders tint the primary alone) */
+	_h2_model_material_secondary_bit = 0x04,
 };
 
 /* Halo 2's specular types (the shader's "specular type", the object light
@@ -294,6 +298,9 @@ enum
 	/* (the specular pass over first-person geometry: Halo 2's first-person
 	implementation of the light pass) */
 	_h2_model_pass_specular_first_person,
+	/* (the secondary colour: the armour multiplied by it where the
+	multipurpose map's alpha says, tex0 that map, before the others) */
+	_h2_model_pass_secondary,
 };
 
 /* the gain on a model shader's environment map's brightness (1 for none

@@ -190,6 +190,12 @@ static int test_model_count = 1, test_model_chosen, test_model_choice = -2;
 static const char *const test_model_names[3] = { "Spartan", "Spartan (Extinction)", "Covenant V Marines Beta 5" };
 int player_models_panel_count(void) { return test_model_count; }
 int h2_player_models_species_offered(void) { return 0; }
+static int test_emblem_offered, test_emblem_row = -1, test_emblem_index = -1;
+int h2_emblem_panel_offered(void) { return test_emblem_offered; }
+int h2_emblem_panel_count(int row) { return row == 8 ? 2 : 1; }
+const char *h2_emblem_panel_name(int row, int index) { return row == 8 ? (index ? "Off" : "On") : ""; }
+int h2_emblem_panel_chosen(int row) { (void)row; return 0; }
+void h2_emblem_panel_choose(int row, int index) { test_emblem_row = row; test_emblem_index = index; }
 const char *player_models_panel_name(int index) { return index >= 0 && index < 3 ? test_model_names[index] : "Spartan"; }
 int player_models_panel_chosen(void) { return test_model_chosen; }
 void player_models_panel_choose(int index) { test_model_choice = test_model_chosen = index; }
@@ -3116,6 +3122,42 @@ static void test_player_model_row(void)
 	test_model_chosen = 0;
 }
 
+/* CUSTOMIZATION's check mark in the panel (h2_emblem.h): the row where the
+machine has Halo 2, the profile's, and while it is on the other game's model
+row follows the one chosen */
+static void test_model_for_all_row(void)
+{
+	if (menu_visible)
+		open_panel();
+	test_emblem_offered = 1;
+	test_model_count = 3;
+	test_model_chosen = 2;
+	open_panel();
+	check(to_tab("Game") && open_page("Appearance") && strstr(menu, "\nUse model for all games\x02  On >\n"),
+		"Halo 2 here: Use model for all games, on");
+	check(to_line("Halo 2 species"), "the Halo 2 species row is chosen");
+	press(VITA_BUTTON_RIGHT);
+	check(test_emblem_row == 7 && test_emblem_index == 1 && strstr(menu, "\nHalo 2 species\x02< Elite  \n") &&
+		strstr(menu, "\nPlayer model\x02  Spartan >\n"), "on: the Elite for every game, Player model back to the Spartan");
+	check(to_line("Player model"), "the Player model row is chosen");
+	press(VITA_BUTTON_RIGHT);
+	check(strstr(menu, "\nHalo 2 species\x02  Spartan >\n") != NULL, "on: a Custom Edition model, Halo 2's row back to the Spartan");
+	check(to_line("Use model for all games"), "the check mark's row is chosen");
+	press(VITA_BUTTON_RIGHT);
+	check(test_emblem_row == 8 && test_emblem_index == 1 && strstr(menu, "\nUse model for all games\x02< Off  \n"),
+		"off: told to the game for the profile");
+	check(to_line("Halo 2 species"), "the Halo 2 species row is chosen again");
+	press(VITA_BUTTON_RIGHT);
+	check(strstr(menu, "\nHalo 2 species\x02< Elite  \n") && !strstr(menu, "\nPlayer model\x02  Spartan >\n"),
+		"off: each game keeps its own");
+	open_panel();
+	check(!strstr(file_text(SETTINGS_FILE), "HALO_H2_EMBLEM_MODEL_FOR_ALL"), "the check mark is the profile's: never in settings.txt");
+	test_emblem_offered = 0;
+	test_model_count = 1;
+	test_model_chosen = 0;
+	setenv("HALO_H2_PLAYER_SPECIES", "spartan", 1);
+}
+
 /* Game > Appearance (RC2, the owner: "Why is the armor color and visor
 color there?" of the two rows on Game's Menus page): the profile's armour
 and visor colours (player_cosmetics.c) on a page of their own, the player's
@@ -3426,8 +3468,16 @@ static void test_tab_layouts(void)
 		{ PAGE_APPEARANCE, "Player model", "HALO_PLAYER_MODEL", "0", 0, "0" },
 		/* (shown while a Halo 2 level is loaded) */
 		{ PAGE_APPEARANCE, "Halo 2 species", "HALO_H2_PLAYER_SPECIES", "spartan|elite", 0, "spartan" },
+		{ PAGE_APPEARANCE, "Use model for all games", "HALO_H2_EMBLEM_MODEL_FOR_ALL", "0", 0, "0" },
 		{ PAGE_APPEARANCE, "Armor color", "HALO_ARMOR_COLOR", "0", 0, "0" },
 		{ PAGE_APPEARANCE, "Visor color", "HALO_VISOR_COLOR", "0", 0, "0" },
+		/* (shown when this machine has Halo 2: h2_emblem.c) */
+		{ PAGE_APPEARANCE, "Emblem foreground", "HALO_H2_EMBLEM_FOREGROUND", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem background", "HALO_H2_EMBLEM_BACKGROUND", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem color 1", "HALO_H2_EMBLEM_COLOR_C", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem color 2", "HALO_H2_EMBLEM_COLOR_D", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Emblem icon", "HALO_H2_EMBLEM_TOGGLE", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Armor color 2", "HALO_H2_EMBLEM_COLOR_B", "0", 0, "0" },
 		{ PAGE_APPEARANCE, "Flaming helmet", "HALO_FLAMING_HELMET", "false|true", 0, "true" },
 		{ TAB_GAME, "Check for updates", NULL, NULL, 0, NULL, ACTION_UPDATE_CHECK },
 		{ TAB_GAME, "Update channel", "HALO_UPDATE_CHANNEL", "experimental|stable", 0, channel },
@@ -3732,7 +3782,9 @@ static void test_variables_kept(void)
 		"HALO_BOT_VEHICLES", "HALO_BOT_ROUTES", "HALO_BOT_PLAYLIST", "HALO_NET_COOP_PLAYERS", "HALO_NET_REMOTE_LOD",
 		"HALO_LANGUAGE", "HALO_UPDATE_CHANNEL", "HALO_PARTICLE_BUDGET", "HALO_FIRST_PERSON_LEGS", "HALO_RAGDOLLS", "HALO_H2_PHYSICS", "HALO_HUD_SCALE",
 		"HALO_MCC_MODS", "HALO_CONTENT_ROOT", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_H2_PLAYER_SPECIES",
-		"HALO_ARMOR_COLOR", "HALO_VISOR_COLOR", "HALO_FRIENDS_APPEAR_OFFLINE",
+		"HALO_ARMOR_COLOR", "HALO_VISOR_COLOR", "HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_MODEL_FOR_ALL",
+		"HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D", "HALO_H2_EMBLEM_TOGGLE",
+		"HALO_FRIENDS_APPEAR_OFFLINE",
 		"HALO_FRIENDS_JOIN", "HALO_NET_BLOCK_MOUSE_AIM_ASSIST", "HALO_NET_ANTICHEAT",
 		"HALO_INFECTION_ZOMBIES", "HALO_INFECTION_SPEED", "HALO_INFECTION_TIME", "HALO_INFECTION_RESPAWN",
 		"HALO_INFECTION_SHIELDS", "HALO_INFECTION_TOUGH",
@@ -5721,6 +5773,7 @@ int main(void)
 
 	test_forge_page();
 	test_player_model_row();
+	test_model_for_all_row();
 	test_appearance_page();
 
 	/* ---------- Multiplayer's Modded maps page */

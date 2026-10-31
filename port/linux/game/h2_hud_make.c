@@ -501,9 +501,25 @@ H2_ALIGN static void h2h_write_hud(struct build *build, FILE *file, long nhdt, c
 		wd.type = text ? H2_HUD_WIDGET_TEXT : H2_HUD_WIDGET_BITMAP;
 		memcpy(wd.inputs, c + 4, 4);
 		memcpy(wd.draw_flags, c + 8, sizeof(wd.draw_flags));
-		/* (the widgets of what this build has not: binoculars, the weak-spot and friendly reticles, the emblems
-		(feat/h2-emblems), voice and text chat - not drawn, their bitmaps not carried; the bomb's arming meter
-		and the Territories bars are carried: h2_hud.c draws the territories' bars and a territory's taking) */
+		/* (the widgets of what this build has not: binoculars, the weak-spot and friendly reticles, voice and
+		text chat - not drawn, their bitmaps not carried; the bomb's arming meter and the Territories bars are
+		carried: h2_hud.c draws the territories' bars and a territory's taking) */
+		/* (the scoreboard's emblems, h2_emblem.h: the shader's waypoint_emblem
+		over emblem_dummy, half its 64 units a side by the widget's effect;
+		the team's rows widget_simple_custom, the dummy plain white) */
+		if (!text && strstr(wd.name, "player_emblem"))
+		{
+			wd.type = H2_HUD_WIDGET_EMBLEM;
+			wd.anchor = (unsigned char)read16(c + 0x1C);
+			wd.flags = (unsigned char)read16(c + 0x1E);
+			wd.offset[0] = read16(c + 0x34);
+			wd.offset[1] = read16(c + 0x36);
+			wd.special = (long)read32(c + 0x60);
+			wd.width = wd.height = 32;
+			wd.justification = strstr(wd.name, "_teams") != NULL;
+			fwrite(&wd, sizeof(wd), 1, file);
+			continue;
+		}
 		if (strstr(wd.name, "binocular") ||
 			strstr(wd.name, "emblem") ||
 			strstr(wd.name, "talking") || strstr(wd.name, "text_chat") ||

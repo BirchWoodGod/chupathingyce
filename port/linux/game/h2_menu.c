@@ -31,6 +31,7 @@ skin's words' height below the one before.
 
 #include "cseries.h"
 #include "h2_menu.h"
+#include "h2_emblem.h"
 #include "game/game.h"
 #include "input/input.h"
 #include "interface/ui_widget.h"
@@ -913,6 +914,26 @@ static void h2_menu_lobby_bitmap(struct h2_menu_frame const *frame, char const *
 	}
 }
 
+/* a lobby row's emblem (Halo 2's player_skin_lobby: ui_small_emblem, its
+bounds top -1, left -13, bottom -62, right 48 about the row's point): this
+machine's player's, or what its machine told the host (h2_emblem.h) */
+static void h2_menu_lobby_emblem(struct h2_menu_frame const *frame, struct network_player const *player, real x, real y)
+{
+	struct h2_emblem emblem;
+	struct bitmap_data *bitmap;
+	real x0 = frame->x + (x - 13.0f) * frame->scale, y0 = frame->y - (y - 1.0f) * frame->scale, size = 61.0f * frame->scale;
+	struct network_game_client *client = global_network_game_client_get();
+	short own = client ? network_game_client_get_machine_index(client) : NONE;
+
+	if (player->machine_index == own)
+		h2_emblem_local(0, &emblem);
+	else if (!h2_emblem_network_player(player, &emblem))
+		return;
+	if (h2_emblem_ready() && (bitmap = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+		h2_menu_quad(bitmap, x0, y0, x0 + size, y0 + size, 0.0f, 0.0f, 1.0f, 1.0f, h2_menu_color(1.0f, 1.0f, 1.0f, 1.0f),
+			H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+}
+
 /* what the lobby shows, of this engine's lobby (menu_functions.c's "port h3
 pregame" reads the same): the tabs, what it waits for, the party's leader,
 the game - its kind, its game type on its map, its quick options -, the
@@ -1084,6 +1105,7 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 				real x = (real)lobby->player_x, y = (real)lobby->player_y + (real)lobby->player_step * (real)row;
 				long t;
 
+				h2_menu_lobby_emblem(frame, player, x, y);
 				h2_menu_draw_bitmaps(frame, owner, row == 0, x, y, 1.0f, (real)(system_milliseconds() - h2_menu.start_time) / 1000.0f);
 				for (t = 0; t < h2_menu.file->text_count; t++)
 				{

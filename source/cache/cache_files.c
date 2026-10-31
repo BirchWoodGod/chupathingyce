@@ -662,8 +662,12 @@ void scenario_tags_unload(
 	the bitmaps it has loaded as it closes */
 	{
 		extern void menu_tags_unloaded(void);
+		extern void h2_emblem_map_unloaded(void);
 
 		menu_tags_unloaded();
+		/* (Halo 2 emblems' textures go with the map's texture memory:
+		port/linux/game/h2_emblem.c) */
+		h2_emblem_map_unloaded();
 	}
 #endif
 	cache_file_close();
