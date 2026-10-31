@@ -4316,7 +4316,7 @@ static boolean build_many_once(
 			source.map = map;
 			why[0] = 0;
 			state->blocks = scene_pack_blocks_make_h3_spartan(&source, state->recipe->h3_look[0] ? state->recipe->h3_look : getenv("HALO_H3_LOOK"),
-				why, sizeof(why));
+				cancel, why, sizeof(why));
 			if (!state->blocks)
 				build_fail(state, "%s", why);
 		}

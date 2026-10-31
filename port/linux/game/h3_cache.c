@@ -861,13 +861,34 @@ H3_ALIGN unsigned long h3_cache_page_size(struct h3_cache *cache, long page)
 	return page_get(cache, page, &file, &offset, &compressed, &size) ? size : 0;
 }
 
+/* (read_watch: the bytes between control's progress calls) */
+#define H3_PROGRESS_BYTES (1024UL * 1024UL)
+
+/* a window's bytes counted for control: FALSE if the read is to stop */
+H3_ALIGN static boolean read_watch(struct h3_cache_read_control const *control, unsigned long bytes, unsigned long *since)
+{
+	if (!control)
+		return TRUE;
+	if (control->cancel && *control->cancel)
+		return FALSE;
+	*since += bytes;
+	if (*since >= H3_PROGRESS_BYTES)
+	{
+		if (control->progress)
+			control->progress(*since);
+		*since = 0;
+	}
+	return TRUE;
+}
+
 H3_ALIGN boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_request *requests, long count, char *why,
-	long why_size)
+	long why_size, struct h3_cache_read_control const *control)
 {
 	struct h3_page_request **sorted = malloc((count + 1) * sizeof(*sorted));
 	unsigned char *in = malloc(H3_WINDOW), *out = malloc(H3_WINDOW);
 	long i, first;
-	boolean ok = TRUE;
+	boolean ok = TRUE, stopped = FALSE;
+	unsigned long since_progress = 0;
 
 	if (!sorted || !in || !out)
 	{
@@ -918,7 +939,9 @@ H3_ALIGN boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_requ
 			/* stored: each read where it is */
 			for (i = first; i < last && ok; i++)
 			{
-				if (!file_read_at(file->file, offset + sorted[i]->offset, sorted[i]->out, sorted[i]->size))
+				if (!read_watch(control, sorted[i]->size, &since_progress))
+					ok = FALSE, stopped = TRUE;
+				else if (!file_read_at(file->file, offset + sorted[i]->offset, sorted[i]->out, sorted[i]->size))
 					ok = FALSE;
 				else
 				{
@@ -944,6 +967,12 @@ H3_ALIGN boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_requ
 				{
 					unsigned long n = compressed - read < H3_WINDOW ? compressed - read : H3_WINDOW;
 
+					if (!read_watch(control, n, &since_progress))
+					{
+						ok = FALSE;
+						stopped = TRUE;
+						break;
+					}
 					if (!n || fread(in, 1, n, file->file) != n)
 					{
 						ok = FALSE;
@@ -971,7 +1000,7 @@ H3_ALIGN boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_requ
 			if (ok && at < end)
 				ok = FALSE;
 			if (!ok)
-				why_set(why, why_size, "a resource page cannot be inflated");
+				why_set(why, why_size, stopped ? "it was stopped" : "a resource page cannot be inflated");
 		}
 		first = last;
 	}

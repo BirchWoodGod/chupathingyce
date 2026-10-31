@@ -1351,7 +1351,17 @@ H3_ALIGN boolean h3_spartan_offered(void)
 #endif
 }
 
-H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *skeleton, char const *look, char *why, long why_size)
+/* whether a read is to stop (said in why) */
+H3_ALIGN static boolean read_stopped(struct h3_cache_read_control const *control, char *why, long why_size)
+{
+	if (!control || !control->cancel || !*control->cancel)
+		return FALSE;
+	why_set(why, why_size, "it was stopped%s", NULL);
+	return TRUE;
+}
+
+H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *skeleton, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size)
 {
 	char directory[1100];
 	char const *mode_tag = look_model(look) == H3_MODEL_ELITE ? ELITE_MODE_TAG : SPARTAN_MODE_TAG;
@@ -1617,7 +1627,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 				part_materials[i][j] = NONE;
 		}
 	}
-	if (!h3_cache_pages_read(cache, requests, request_count, why, why_size))
+	if (read_stopped(control, why, why_size) || !h3_cache_pages_read(cache, requests, request_count, why, why_size, control))
 		goto done;
 	for (i = 0; i < request_count; i++)
 		spartan->source_bytes += requests[i].size;
@@ -1627,6 +1637,8 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 		unsigned long parts;
 		unsigned char mesh[MODE_MESH_SIZE];
 
+		if (read_stopped(control, why, why_size))
+			goto done;
 		if (!h3_cache_read(cache, mesh_addresses[i], MODE_MESH_SIZE, mesh) ||
 			!h3_cache_block(cache, mesh_addresses[i], MODE_PART_SIZE, &part_count, &parts) ||
 			!mesh_add(spartan, &buffers[i], bounds, (short)(signed char)mesh[0x2D], maps, (short)node_count, cache, parts, part_count, part_materials[i]))
@@ -1656,6 +1668,8 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			struct image_wanted const *illum = wanted_images[_material_illum] != NONE ? &images[wanted_images[_material_illum]] : NULL;
 			short image;
 
+			if (read_stopped(control, why, why_size))
+				goto done;
 			if (!base)
 				continue;
 			image = wanted_images[_material_base];

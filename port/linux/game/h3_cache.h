@@ -76,6 +76,14 @@ struct h3_page_request
 	boolean got;
 };
 
+/* a long read watched: a word that stops it (non-zero, the read fails at once;
+NULL none) and a call for each few megabytes read from the file (NULL none) */
+struct h3_cache_read_control
+{
+	int volatile const *cancel;
+	void (*progress)(unsigned long bytes);
+};
+
 /* ---------- prototypes/H3_CACHE.C */
 
 /* whether the file at path is an MCC Halo 3 map */
@@ -183,12 +191,14 @@ unsigned long h3_cache_page_size(
 
 /* the requests read, one pass over each page they name (its deflate
 stream inflated once, a window at a time); FALSE (and why) if a page cannot
-be read - the requests got before it are done */
+be read - the requests got before it are done - or control's word stopped
+it. control may be NULL */
 boolean h3_cache_pages_read(
 	struct h3_cache *cache,
 	struct h3_page_request *requests,
 	long count,
 	char *why,
-	long why_size);
+	long why_size,
+	struct h3_cache_read_control const *control);
 
 #endif

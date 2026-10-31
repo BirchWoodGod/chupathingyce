@@ -122,9 +122,10 @@ boolean h3_resource_pointer(struct h3_resource const *resource, unsigned long of
 	(void)resource, (void)offset, (void)kind, (void)at;
 	return FALSE;
 }
-boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_request *requests, long count, char *why, long why_size)
+boolean h3_cache_pages_read(struct h3_cache *cache, struct h3_page_request *requests, long count, char *why, long why_size,
+	struct h3_cache_read_control const *control)
 {
-	(void)cache, (void)requests, (void)count, (void)why, (void)why_size;
+	(void)cache, (void)requests, (void)count, (void)why, (void)why_size, (void)control;
 	return FALSE;
 }
 

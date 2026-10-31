@@ -2494,8 +2494,13 @@ void scene_packs_unloaded(
 	void)
 {
 	short index;
+	unsigned long long started = vita_host_time_us();
+	boolean stopped = scene_packs.thread_running;
 
 	build_thread_join(TRUE);
+	/* (what a look's build, or any, held the map's end for) */
+	if (stopped)
+		platform_log("scene packs: the worker stopped for the map's end in %.1f ms", (double)(vita_host_time_us() - started) / 1000.0);
 	scene_packs_epoch++;
 	for (index = 0; index < scene_packs.pack_count; index++)
 	{

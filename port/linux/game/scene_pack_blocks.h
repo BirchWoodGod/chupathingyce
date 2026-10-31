@@ -141,10 +141,11 @@ boolean scene_pack_blocks_part_buffers(
 
 struct h3_spartan;
 struct h3_spartan_skeleton;
+struct h3_cache_read_control;
 
 /* (player_models.c, the game's: h3_spartan.c's; NULL in the tools) */
-extern struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look, char *why,
-	long why_size);
+extern struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size);
 extern void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan);
 /* (player_looks.c) the skeleton a look names, a loaded biped's: FALSE, the map's */
 extern boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton);
@@ -154,10 +155,11 @@ the source's biped made again with a model of Halo 3's geometry on the
 source's own skeleton and its animations, its shaders and bitmaps made from
 the player's MCC files. Its biped is the made tag 0, named
 SCENE_PACK_H3_SPARTAN_BIPED; the pixels are the pack's data's first bytes
-(scene_pack_blocks_data). NULL, and why, if it cannot be */
+(scene_pack_blocks_data). NULL, and why, if it cannot be or cancel stopped it */
 struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	struct scene_pack_blocks_source const *source,
 	char const *look,
+	int volatile const *cancel,
 	char *why,
 	long why_size);
 

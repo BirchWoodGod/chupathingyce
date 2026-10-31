@@ -26,6 +26,8 @@ PC only for now (h3_spartan_offered): the read inflates shared.map's page of
 
 #include "cseries.h"
 
+struct h3_cache_read_control;
+
 /* ---------- constants */
 
 enum
@@ -192,10 +194,12 @@ boolean h3_model_catalog_read(
 /* the Spartan read and rebound to skeleton; look: the model (no "model=": the
 Spartan; "model=elite") and the permutations wanted,
 "model=elite,head=mp_scythe,chest=mp_blades" (NULL or a region not named:
-base, or its first with a mesh); NULL, and why, if it cannot be */
+base, or its first with a mesh); NULL, and why, if it cannot be, or control's
+word stopped it (control may be NULL: h3_cache.h) */
 struct h3_spartan *h3_spartan_read(
 	struct h3_spartan_skeleton const *skeleton,
 	char const *look,
+	struct h3_cache_read_control const *control,
 	char *why,
 	long why_size);
 

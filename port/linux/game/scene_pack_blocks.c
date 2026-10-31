@@ -44,6 +44,7 @@ anything but the source's tags and these tables.
 #include "units/biped_definitions.h"
 
 #include "scene_pack_blocks.h"
+#include "h3_cache.h"
 #include "h3_spartan.h"
 #include "h2_materials.h"
 
@@ -1668,10 +1669,21 @@ static void made_shader(
 
 /* ---------- Halo 3's Spartan */
 
-struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look, char *why,
-	long why_size) = NULL;
+struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size) = NULL;
 void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan) = NULL;
 boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton) = NULL;
+
+/* (a read of Halo 3's files is a source map's read: paced, given way to and
+counted as a build's, scene_pack_io_hook) */
+extern void (*scene_pack_io_hook)(unsigned long bytes, boolean source, boolean write);
+
+static void h3_read_progress(
+	unsigned long bytes)
+{
+	if (scene_pack_io_hook)
+		scene_pack_io_hook(bytes, TRUE, FALSE);
+}
 
 /* a made bitmap of one image */
 static void made_bitmap(
@@ -1946,6 +1958,7 @@ static void made_h3_model(
 struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	struct scene_pack_blocks_source const *source,
 	char const *look,
+	int volatile const *cancel,
 	char *why,
 	long why_size)
 {
@@ -2004,7 +2017,13 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	/* (a look of a loaded biped's bones: its skeleton in place of the map's) */
 	if (scene_pack_h3_skeleton_of_look && scene_pack_h3_skeleton_of_look(look, skeleton))
 		;
-	spartan = scene_pack_h3_spartan_read(skeleton, look, why, why_size);
+	{
+		struct h3_cache_read_control control;
+
+		control.cancel = cancel;
+		control.progress = h3_read_progress;
+		spartan = scene_pack_h3_spartan_read(skeleton, look, &control, why, why_size);
+	}
 	if (!spartan)
 	{
 		free(skeleton);
