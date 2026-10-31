@@ -457,6 +457,11 @@ enum
 	_function_hub_halo1,
 	_function_hub_halo2,
 	_function_hub_collection,
+	/* (the multiplayer lobby's GAME row: the next game with maps) */
+	_function_h3_mp_game_switch,
+	/* (the campaign lobby's GAME row; its MISSION row with Halo 2's missions) */
+	_function_h3_campaign_game_switch,
+	_function_h3_campaign_mission_step,
 };
 
 /* in port_game_data_input_names' order */
@@ -1383,7 +1388,107 @@ static struct
 	/* the profile the lobby was opened for: another one's starts again on
 	its last level */
 	long profile_index;
+	/* (1.2.0: the lobby's GAME row - the owner, Oct 30: a game switcher in
+	the campaign lobby) Halo 2's missions in the maps folder (h3_h2_levels'
+	indices), and whether the lobby is on Halo 2's: its mission */
+	boolean halo2;
+	short h2_count;
+	short h2_levels[16];
+	short h2_mission;
 } h3_campaign;
+
+/* Halo 2's campaign levels: the player's MCC files' names and their titles
+(the maps' scenarios\descriptions string lists, checked Oct 30), in the
+game's order */
+static struct
+{
+	char const *file;
+	char const *name;
+} const h3_h2_levels[] =
+{
+	{ "00a_introduction", "The Heretic" }, { "01a_tutorial", "Armory" }, { "01b_spacestation", "Cairo Station" },
+	{ "03a_oldmombasa", "Outskirts" }, { "03b_newmombasa", "Metropolis" }, { "04a_gasgiant", "The Arbiter" },
+	{ "04b_floodlab", "Oracle" }, { "05a_deltaapproach", "Delta Halo" }, { "05b_deltatowers", "Regret" },
+	{ "06a_sentinelwalls", "Sacred Icon" }, { "06b_floodzone", "Quarantine Zone" }, { "07a_highcharity", "Gravemind" },
+	{ "07b_forerunnership", "High Charity" }, { "08a_deltacliffs", "Uprising" }, { "08b_deltacontrol", "The Great Journey" },
+};
+
+/* which of Halo 2's missions the maps folder has (the files, as the lobby
+opens) */
+static void h3_campaign_h2_find(void)
+{
+	short level;
+
+	h3_campaign.h2_count = 0;
+	for (level = 0; level < (short)NUMBEROF(h3_h2_levels) && h3_campaign.h2_count < (short)NUMBEROF(h3_campaign.h2_levels); level++)
+	{
+		char path[512];
+		FILE *file;
+
+		/* (the maps folder as the level lists read it: h2_level_maps_directory
+		is known only once a Halo 2 level has loaded) */
+		snprintf(path, sizeof(path), "%s%s.map", cache_files_map_directory(), h3_h2_levels[level].file);
+		if ((file = fopen(path, "rb")) != NULL)
+		{
+			fclose(file);
+			h3_campaign.h2_levels[h3_campaign.h2_count++] = level;
+		}
+	}
+	if (h3_campaign.h2_count)
+		platform_log("menus: h3 campaign: %d Halo 2 missions in the maps folder", h3_campaign.h2_count);
+	if (!h3_campaign.h2_count)
+		h3_campaign.halo2 = FALSE;
+	h3_campaign.h2_mission = (short)PIN(h3_campaign.h2_mission, 0, MAX(h3_campaign.h2_count - 1, 0));
+}
+
+/* whether the lobby is on Halo 2's missions */
+static boolean h3_campaign_h2(void)
+{
+	return h3_campaign.halo2 && h3_campaign.h2_count > 0;
+}
+
+/* the Halo 2 mission the lobby is on: its title, its scenario's path */
+static char const *h3_campaign_h2_name(void)
+{
+	return h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].name;
+}
+
+static char const *h3_campaign_h2_path(void)
+{
+	static char path[128];
+	char const *file = h3_h2_levels[h3_campaign.h2_levels[h3_campaign.h2_mission]].file;
+
+	snprintf(path, sizeof(path), "scenarios\\solo\\%s\\%s", file, file);
+	return path;
+}
+
+/* (port h3 campaign game switch: the lobby's GAME row, Cross, left or
+right) the other game whose missions are in the maps folder; Halo 2's play
+on this machine alone, so its NETWORK is LOCAL */
+static boolean h3_campaign_game_switch(void)
+{
+	if (!h3_campaign.h2_count)
+	{
+		platform_log("menus: h3 campaign: game: Halo CE alone has missions here");
+		return TRUE;
+	}
+	h3_campaign.halo2 = !h3_campaign.halo2;
+	if (h3_campaign.halo2)
+		h3_campaign.network = _h3_campaign_local;
+	platform_log("menus: h3 campaign: game %s", h3_campaign.halo2 ? "Halo 2" : "Halo CE");
+	return TRUE;
+}
+
+/* (port h3 campaign mission step: the MISSION row) Halo CE's: the picker
+opens (TRUE); Halo 2's: the next mission here, the picker not opened */
+static boolean h3_campaign_mission_step(void)
+{
+	if (!h3_campaign_h2())
+		return TRUE;
+	h3_campaign.h2_mission = (short)((h3_campaign.h2_mission + 1) % h3_campaign.h2_count);
+	platform_log("menus: h3 campaign: Halo 2 mission %s", h3_campaign_h2_name());
+	return FALSE;
+}
 
 /* the first local player's active profile, FALSE with none */
 static boolean h3_profile(struct player_profile *profile)
@@ -1487,6 +1592,7 @@ static void h3_campaign_initialize(void)
 	short unlocked;
 
 	h3_mcc_levels_find();
+	h3_campaign_h2_find();
 	unlocked = h3_campaign_unlocked();
 
 	if (!h3_campaign.initialized || h3_campaign.profile_index != player_ui_get_active_player_profile_index(0))
@@ -1597,9 +1703,17 @@ static void h3_campaign_update(struct widget_instance *widget)
 
 	if (!h3_campaign.initialized)
 		h3_campaign_initialize();
+	/* (Halo 2's missions: on this machine alone) */
+	if (h3_campaign_h2())
+		h3_campaign.network = _h3_campaign_local;
 	/* (co-op follows the connection: the settings panel's change shows) */
 	if (h3_campaign.network != _h3_campaign_local)
 		h3_campaign.network = h3_campaign_network_of_connection();
+	/* (GAME: the game whose missions the rows are; shown as a row that
+	switches only when Halo 2's missions are there - else it says Halo CE) */
+	snprintf(text, sizeof(text), "%s: %s", T("GAME"), h3_campaign_h2() ? T("HALO 2") : T("HALO CE"));
+	h3_capitals(text);
+	text_show(named(screen, "game_switch"), text);
 	/* (Halo 3's rows are capitals: the letters a to z made capitals, the
 	others as they are) */
 	snprintf(text, sizeof(text), "%s: %s", T("NETWORK"), h3_campaign_network_name(h3_campaign.network));
@@ -1631,12 +1745,15 @@ static void h3_campaign_update(struct widget_instance *widget)
 		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas on your Wi-Fi."));
 	else if (h3_campaign.network == _h3_campaign_adhoc)
 		snprintf(text, sizeof(text), "%s", T("Co-op with the PS Vitas near you."));
+	else if (h3_campaign_h2())
+		snprintf(text, sizeof(text), "%s", T("Halo 2's missions, on this machine alone."));
 	else if (h3_mcc_level(h3_campaign.level))
 		snprintf(text, sizeof(text), "%s", T("MCC files, on this PS Vita alone. Sound effects only for now."));
 	else
 		snprintf(text, sizeof(text), "%s", T("This party is local to this PS Vita."));
 	/* (the mission's level cannot be played: why; START GAME then says it
 	again as the map fails to load, back at the main menu) */
+	if (!h3_campaign_h2())
 	{
 		char why[160];
 
@@ -1646,7 +1763,10 @@ static void h3_campaign_update(struct widget_instance *widget)
 			snprintf(text, sizeof(text), "%s", T("MCC missions play on this machine alone: LOCAL."));
 	}
 	text_show(named(screen, "ready_sub"), text);
-	snprintf(text, sizeof(text), "%s: %s", T("MISSION"), T(h3_level_names[h3_campaign.level]));
+	if (h3_campaign_h2())
+		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), h3_campaign_h2_name());
+	else
+		snprintf(text, sizeof(text), "%s: %s", T("MISSION"), T(h3_level_names[h3_campaign.level]));
 	h3_capitals(text);
 	text_show(named(screen, "mission_row"), text);
 	snprintf(text, sizeof(text), "%s: %s", T("DIFFICULTY"), T(h3_difficulty_names[h3_campaign.difficulty]));
@@ -1658,13 +1778,14 @@ static void h3_campaign_update(struct widget_instance *widget)
 	{
 		/* (co-op starts the level at its start, the saved game left as it is) */
 		boolean coop = h3_campaign.network != _h3_campaign_local;
-		boolean same_level = !coop && h3_campaign.saved &&
+		/* (Halo 2's missions start at their start: no saved game of theirs here) */
+		boolean same_level = !coop && !h3_campaign_h2() && h3_campaign.saved &&
 			!_stricmp(h3_campaign.saved_map, h3_level_path(h3_campaign.level));
 		boolean resumes = same_level && h3_campaign.saved_difficulty == h3_campaign.difficulty;
 		struct widget_instance *warning = named(screen, "warning");
 
-		snprintf(text, sizeof(text), "%s %s %s\n%s", T(h3_level_names[h3_campaign.level]), T("on"),
-			T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
+		snprintf(text, sizeof(text), "%s %s %s\n%s", h3_campaign_h2() ? h3_campaign_h2_name() : T(h3_level_names[h3_campaign.level]),
+			T("on"), T(h3_difficulty_names[h3_campaign.difficulty]), coop ? T("Co-op at Mission Start") :
 			resumes ? T("at Last Checkpoint") : T("at Mission Start"));
 		text_show(named(screen, "caption"), text);
 		/* (said when it changes: the tests read it) */
@@ -1693,8 +1814,12 @@ static void h3_campaign_update(struct widget_instance *widget)
 				T("This difficulty starts the mission over\nand replaces your saved game."));
 		}
 	}
+	/* (the level pictures are Halo CE's: none for Halo 2's missions) */
 	if ((found = named(screen, "picture")) != NULL)
+	{
 		found->animation.current_frame_index = h3_campaign.level;
+		widget_instance_set_visibility_recursive(found, !h3_campaign_h2());
+	}
 	if ((found = named(screen, "emblem")) != NULL)
 		found->animation.current_frame_index = h3_campaign.difficulty;
 }
@@ -3554,6 +3679,9 @@ static struct
 /* (the map picker's variants: after the Forge lobby's, whose lists they
 share) */
 static boolean h3_mp_variants_offer(long index);
+/* (the lobby's GAME row: below, with the map picker's folders) */
+static char const *h3_mp_folder_name(short kind);
+static short h3_mp_game_kind(void);
 static void h3_mp_variants_update(struct widget_instance *list);
 static boolean h3_mp_variant_pick(struct widget_instance *widget);
 static void h3_mp_variant_check(void);
@@ -3819,7 +3947,12 @@ static void h3_mp_lobby_update(struct widget_instance *widget)
 	h3_capitals(text);
 	text_show(named(screen, "network_row"), text);
 	snprintf(said, sizeof(said), "%s", text);
-	snprintf(text, sizeof(text), "%s: %s", T("GAME"), h3_mp_gametype_name());
+	/* (GAME: the game whose map the lobby plays - the owner, Oct 30: a game
+	switcher in the lobby -, GAME TYPE its rules) */
+	snprintf(text, sizeof(text), "%s: %s", T("GAME"), h3_mp_folder_name(h3_mp_game_kind()));
+	h3_capitals(text);
+	text_show(named(screen, "game_switch"), text);
+	snprintf(text, sizeof(text), "%s: %s", T("GAME TYPE"), h3_mp_gametype_name());
 	h3_capitals(text);
 	text_show(named(screen, "game_row"), text);
 	snprintf(said + strlen(said), sizeof(said) - strlen(said), ", %s", text);
@@ -4308,6 +4441,55 @@ static boolean h3_mp_map_set(struct widget_instance *widget)
 	if (h3_mp_variants_offer(index))
 		return FALSE;
 	return h3_mp_map_choose(index, NULL, NULL);
+}
+
+/* the game whose map the lobby plays: its kind (the maps read once for
+it) */
+static short h3_mp_game_kind(void)
+{
+	short index;
+
+	if (!h3_mp.map_count)
+		h3_mp_maps_read();
+	for (index = 0; index < h3_mp.map_count; index++)
+	{
+		if ((h3_mp.map_index != NONE && index == h3_mp.map_index) ||
+			(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[index], h3_mp.map_other)))
+		{
+			return h3_mp.map_kinds[index];
+		}
+	}
+	return _custom_edition_maps_kind_halo1;
+}
+
+/* (port h3 mp game switch: the lobby's GAME row, Cross, left or right -
+the owner, Oct 30: a game switcher in the multiplayer lobby) the next game
+with maps: its first map that can be played becomes the lobby's, and
+SELECT MAP opens on that game; one game's maps only: nothing to switch to */
+static boolean h3_mp_game_switch(void)
+{
+	short kind, next, index;
+
+	h3_mp_maps_read();
+	kind = h3_mp_game_kind();
+	next = h3_mp_folder_step(kind, 1);
+	if (!h3_mp.folders_on || next == kind)
+	{
+		platform_log("menus: h3 mp: game: %s alone has maps", h3_mp_folder_name(kind));
+		return TRUE;
+	}
+	for (index = 0; index < h3_mp.map_count; index++)
+	{
+		if (h3_mp.map_kinds[index] == next && map_check(h3_mp.map_paths[index], NULL, 0) == _map_check_playable)
+		{
+			h3_mp.folder = next;
+			h3_mp_map_choose(index, NULL, NULL);
+			platform_log("menus: h3 mp: game %s (%s)", h3_mp_folder_name(next), h3_mp.map_names[index]);
+			return TRUE;
+		}
+	}
+	platform_log("menus: h3 mp: game %s: none of its maps can be played", h3_mp_folder_name(next));
+	return TRUE;
 }
 
 /* (port h3 network status: the lobbies' line under NETWORK) the connection's
@@ -19697,12 +19879,17 @@ boolean pc_menu_event_function_invoke(
 		return TRUE;
 	case _function_h3_campaign_start:
 		/* (then the game's own "main menu switch to solo game", the next
-		handler, as the Xbox's difficulty list does after "set difficulty") */
-		main_set_map_name((char *)h3_level_path(h3_campaign.level));
+		handler, as the Xbox's difficulty list does after "set difficulty";
+		a Halo 2 mission's scenario as Halo 2's own menu starts it) */
+		main_set_map_name((char *)(h3_campaign_h2() ? h3_campaign_h2_path() : h3_level_path(h3_campaign.level)));
 		main_set_difficulty((word)h3_campaign.difficulty);
-		platform_log("menus: h3 campaign: start %s on %s", h3_level_path(h3_campaign.level),
+		platform_log("menus: h3 campaign: start %s on %s", h3_campaign_h2() ? h3_campaign_h2_path() : h3_level_path(h3_campaign.level),
 			h3_difficulty_names[h3_campaign.difficulty]);
 		return TRUE;
+	case _function_h3_campaign_game_switch:
+		return h3_campaign_game_switch();
+	case _function_h3_campaign_mission_step:
+		return h3_campaign_mission_step();
 	case _function_forge_lobby_init:
 		h3_forge_lobby_initialize();
 		/* (the first time this run, MAP focused, as before NETWORK came
@@ -20511,6 +20698,8 @@ boolean pc_menu_event_function_invoke(
 		h2_menu_hub_request();
 		platform_log("menus: hub: Halo 2: its main menu");
 		return TRUE;
+	case _function_h3_mp_game_switch:
+		return h3_mp_game_switch();
 	case _function_hub_collection:
 		platform_log("menus: hub: THE COLLECTION: the shared multiplayer lobby");
 		return TRUE;

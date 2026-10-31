@@ -2940,6 +2940,7 @@
 "This is a Halo 2 game: it needs Halo 2's maps from your own copy of Halo: The Master Chief Collection (the Halo content folder). They are never downloaded." = "Es una partida de Halo 2: necesita los mapas de Halo 2 de tu propia copia de Halo: The Master Chief Collection (la carpeta de contenido de Halo). Nunca se descargan."
 "Switch between Halo CE and Halo 2 from the main menu" = "Cambia entre Halo CE y Halo 2 desde el menú principal"
 "GAME HUB" = "CENTRO DE JUEGOS"
+"Halo 2's missions, on this machine alone." = "Las misiones de Halo 2, solo en esta máquina."
 # (the ElDewrito lobby's SELECT MAP folders, menu_functions.c h3_mp_folders)
 "HALO CE" = "HALO CE"
 "CUSTOM MAPS" = "MAPAS PERSONALIZADOS"

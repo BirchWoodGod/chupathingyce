@@ -443,6 +443,7 @@ static char const *const port_function_names[] =
 	"port host edit",
 	"port online custom grid",
 	"port hub halo1", "port hub halo2", "port hub collection",
+	"port h3 mp game switch", "port h3 campaign game switch", "port h3 campaign mission step",
 };
 
 /* the port's game data functions (menu_functions.c), from
