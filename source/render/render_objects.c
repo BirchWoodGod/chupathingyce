@@ -1678,6 +1678,15 @@ static void object_render_state_refresh(
 #endif
 	boolean refresh = FALSE;
 #ifdef HALO_LINUX
+	/* (port) an object a Halo 2 cinematic lights: its lights are the script's,
+	which change at once, a stationary or a far away object's too (03a's
+	Pelicans stayed black for a scene, lit by the scene before's) */
+	{
+		extern boolean h2_scripts_object_cinematic_lit(long object_index);
+
+		if (h2_scripts_object_cinematic_lit(object_index))
+			rebuild = TRUE;
+	}
 	/* (port) HALO_LIGHTING_REFRESH_DIVISOR=n (a handheld quality setting):
 	an object's lighting is refreshed every n-th time it would have been -
 	the static (lightmap) part at n times the intervals, the dynamic point

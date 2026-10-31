@@ -4081,6 +4081,28 @@ static void kill_volumes_update(void)
 	}
 }
 
+/* whether the object is lit by the cinematic's lights (or sits on one that is) */
+boolean h2_scripts_object_cinematic_lit(long object_index)
+{
+	long i, depth;
+
+	if (!h2_scripts_globals.cinematic_lit_count)
+		return FALSE;
+	for (depth = 0; depth < 4 && object_index != NONE; depth++)
+	{
+		struct object_datum *object;
+
+		for (i = 0; i < h2_scripts_globals.cinematic_lit_count; i++)
+		{
+			if (h2_scripts_globals.cinematic_lit[i] == object_index)
+				return TRUE;
+		}
+		object = object_try_and_get(object_index);
+		object_index = object ? object->object.parent_object_index : NONE;
+	}
+	return FALSE;
+}
+
 boolean h2_scripts_cinematic_lighting(
 	long object_index,
 	float ambient[3],
