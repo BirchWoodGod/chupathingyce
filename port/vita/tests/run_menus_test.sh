@@ -387,6 +387,7 @@
 #            (a local game of it, HALO_NETWORK_TEST saved=: its rules logged, Ghosts alone), Menu
 #            style Halo CE's Xbox screens open it, and screenshots in Spanish and with the
 #            keyboard's icons (HALO_TEST_GAMETYPES_SHOTS: where the screenshots go)
+#   hub     Project Ark's hub (every other case starts past it): Classic+, its way back, ElDewrito
 #   h3offlineend  a local game over (the network test's, ended at 30 s): back in the Halo 3
 #            multiplayer lobby on OFFLINE, not split screen's postgame map list, the game let
 #            go; START GAME there starts a new local game (HALO_TEST_PROFILE; skipped without)
@@ -971,6 +972,19 @@ for case in $cases; do
 			grep -aq "menus: Server Setup: .*, public, $said; the profile" "$out/$name/run.log" ||
 				fail $name "WHO CAN JOIN was not $said"
 		done ;;
+	hub)
+		# (the hub at start: HALO CE CLASSIC+ opens Classic+'s main menu; its PROJECT ARK row, the
+		# eighth, the hub again, on Classic+; down to the last menu row, A: the ElDewrito main menu)
+		d="down:150:500"
+		run hub "$menus_data" 40 "wait:150:3000 a:150:5000 $d $d $d $d $d $d $d a:150:4000 $d a:150:5000" HALO_HUB_START=hub HALO_MENU_STYLE=online
+		log=$out/hub/run.log
+		echo "--- hub"
+		grep -aE "menus: hub|Menu style .* ->" "$log" | head -12
+		grep -aq "menus: hub: Halo CE Classic+: its main menu" "$log" || fail hub "the first row did not pick Classic+"
+		grep -aq "Menu style .* -> classic: the main menu again" "$log" || fail hub "Classic+'s main menu did not open"
+		[ "$(grep -ac 'ui: screen pc.online.hub.screen' "$log")" -ge 2 ] || fail hub "PROJECT ARK did not open the hub again"
+		grep -aq "menus: hub: the ElDewrito menu" "$log" || fail hub "the last row did not pick the ElDewrito menu"
+		grep -aq "Menu style classic -> online: the main menu again" "$log" || fail hub "the ElDewrito main menu did not open" ;;
 	h3hostonline)
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3hostonline"; echo "SKIP: no HALO_TEST_PROFILE"; continue
