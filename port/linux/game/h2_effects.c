@@ -349,11 +349,18 @@ struct h2fx_weather
 	particles: Halo 2's first plate block's three textured planes, 0x18
 	positions, 0x24 move speeds, 0x48 texture scales, 0x78 z near and far,
 	0x88 opacities, 0x98 tints) */
+	/* (its primary wind: the weat tag's direction vector at 0x14 - cos/sin of
+	the kit's "wind primary heading/pitch" - and strength at 0x28; Lockout 15
+	along +x, Backwash and Warlock 5 at heading 0.7. Its units are not known
+	(the tag's gravity constant is 9.8, metric; the flakes' max velocity 1.0),
+	so it is written only with HALO_H2_WEATHER_WIND=1, as metres a second) */
+	float wind[3], wind_strength;
 	short plate_count;
 	struct h2fx_plate
 	{
 		short sheet;
 		float z, speed[3], scale, opacity, tint[3];
+		float blend[2];         /* (depth blend z near and far, 0x80 and 0x84: the sheet blends in over the scene between them) */
 	} plates[3];
 };
 
@@ -3766,6 +3773,12 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 			continue;
 		}
 		w->rain = h2fx_read_short(cache, systems + 0x6C) == 2;
+		w->wind[0] = h2fx_read_real(cache, t.address + 0x14);
+		w->wind[1] = h2fx_read_real(cache, t.address + 0x18);
+		w->wind[2] = h2fx_read_real(cache, t.address + 0x1C);
+		w->wind_strength = h2fx_read_real(cache, t.address + 0x28);
+		if (!(w->wind_strength >= 0.0f && w->wind_strength < 1000.0f) || !(fabsf(w->wind[0]) <= 1.0f && fabsf(w->wind[1]) <= 1.0f && fabsf(w->wind[2]) <= 1.0f))
+			w->wind_strength = 0.0f;
 		w->box = h2fx_read_real(cache, systems + 8);
 		w->velocity = h2fx_read_real(cache, systems + 0x18);
 		w->size[0] = h2fx_read_real(cache, systems + 0x24);
@@ -3799,10 +3812,13 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 				h2_cache_block(cache, t.address + 8, 0xC8, &plate_count, &plates) && plate_count > 0)
 			{
 				float z_near = h2fx_read_real(cache, plates + 0x78), z_far = h2fx_read_real(cache, plates + 0x7C);
+				float blend_near = h2fx_read_real(cache, plates + 0x80), blend_far = h2fx_read_real(cache, plates + 0x84);
 				long n, c;
 
 				if (!(z_far > z_near))
 					z_near = 10.0f, z_far = 80.0f;
+				if (!(blend_far > blend_near && blend_near >= 0.0f))
+					blend_near = blend_far = 0.0f;
 				for (n = 0; n < 3; n++)
 				{
 					struct h2fx_plate *pl = &w->plates[w->plate_count];
@@ -3814,6 +3830,44 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 					pl->opacity = h2fx_clamp01(h2fx_read_real(cache, plates + 0x88 + 4 * (unsigned long)n));
 					if (pl->sheet == NONE || pl->opacity <= 0.0f)
 						continue;
+					/* (HALO_H2_PLATE_ONLY=n: that plate alone - tests) */
+					if (getenv("HALO_H2_PLATE_ONLY") && atoi(getenv("HALO_H2_PLATE_ONLY")) != n)
+						continue;
+					/* (HALO_H2_DUMP_BITMAPS: the plate's texture decoded, RGBA, into
+					the level folder's dump - tests) */
+					if (getenv("HALO_H2_DUMP_BITMAPS"))
+					{
+						unsigned short dw, dh;
+						unsigned char *rgba = image_decoded(build, texture, &dw, &dh);
+
+						if (rgba)
+						{
+							char dump[512];
+							FILE *file;
+
+							CreateDirectoryA(H2_LEVEL_FOLDER "\\dump", NULL);
+							snprintf(dump, sizeof(dump), "%s\\dump\\plate_%d_%d_%s.raw", H2_LEVEL_FOLDER, dw, dh, tag_short_name(h2_cache_tag_name(cache, texture)));
+							if ((file = fopen(dump, "wb")) != NULL)
+							{
+								fwrite(rgba, 1, (size_t)dw * dh * 4, file);
+								fclose(file);
+							}
+							free(rgba);
+						}
+						if ((rgba = image_alpha(build, texture, &dw, &dh)) != NULL)
+						{
+							char dump[512];
+							FILE *file;
+
+							snprintf(dump, sizeof(dump), "%s\\dump\\plate_%d_%d_%s_alpha.raw", H2_LEVEL_FOLDER, dw, dh, tag_short_name(h2_cache_tag_name(cache, texture)));
+							if ((file = fopen(dump, "wb")) != NULL)
+							{
+								fwrite(rgba, 1, (size_t)dw * dh, file);
+								fclose(file);
+							}
+							free(rgba);
+						}
+					}
 					pl->z = z_near + h2fx_clamp01(h2fx_read_real(cache, plates + 0x18 + 4 * (unsigned long)n)) * (z_far - z_near);
 					for (c = 0; c < 3; c++)
 					{
@@ -3823,6 +3877,12 @@ H2_ALIGN static void h2fx_weather_gather(struct build *build)
 					pl->scale = h2fx_read_real(cache, plates + 0x48 + 4 * (unsigned long)n);
 					if (!(pl->scale > 0.0f))
 						pl->scale = 0.1f;
+					pl->blend[0] = blend_near;
+					pl->blend[1] = blend_far;
+					platform_log("h2 effects: weather %ld plate %ld: %s (%dx%d format %d) at %.1f (z %.0f..%.0f, depth blend %.0f..%.0f), scale %.3f, speed %.1f %.1f %.1f, opacity %.2f, tint %.2f %.2f %.2f",
+						k, n, h2_cache_tag_name(cache, texture), build->bitmaps[h2fx.sheets[pl->sheet].images[0]].width,
+						build->bitmaps[h2fx.sheets[pl->sheet].images[0]].height, build->bitmaps[h2fx.sheets[pl->sheet].images[0]].format, pl->z, z_near,
+						z_far, blend_near, blend_far, pl->scale, pl->speed[0], pl->speed[1], pl->speed[2], pl->opacity, pl->tint[0], pl->tint[1], pl->tint[2]);
 					w->plate_count++;
 				}
 			}
@@ -3916,6 +3976,8 @@ H2_ALIGN static void h2fx_weather_write(struct region *r, unsigned long root, st
 		for (c = 0; c < 3; c++)
 			writef(o + 0x4C + 4 * c, pl->speed[c]);
 		writef(o + 0x58, pl->scale);
+		writef(o + 0x5C, pl->blend[0]);
+		writef(o + 0x60, pl->blend[1]);
 		writef(o + 0x2C, 1.0e6f);
 		writef(o + 0x30, 1.0e6f);
 		writef(o + 0x34, -10000.0f);
@@ -3990,6 +4052,20 @@ H2_ALIGN void h2_effects_weather_bsp_write(struct build *build, struct region *r
 			region_reference(r, palette + 0xF0 * (unsigned long)k + 0x20, 'rain',
 				h2fx_weather_tags[k] != NONE ? tag_id(h2fx_weather_tags[k]) : 0xFFFFFFFFUL);
 			region_reference(r, palette + 0xF0 * (unsigned long)k + 0x80, 'wind', 0xFFFFFFFFUL);
+			/* (HALO_H2_WEATHER_WIND=1: Halo 2's primary wind as this entry's
+			wind direction and magnitude (0x90, 0x9C - point_physics.c blows
+			the particles along it), the strength taken as metres a second) */
+			if (getenv("HALO_H2_WEATHER_WIND") && k < h2fx.weather_count && h2fx.weathers[k].wind_strength > 0.0f)
+			{
+				unsigned char *e = region_at(r, palette + 0xF0 * (unsigned long)k);
+				int c;
+
+				for (c = 0; c < 3; c++)
+					writef(e + 0x90 + 4 * c, h2fx.weathers[k].wind[c]);
+				writef(e + 0x9C, h2fx.weathers[k].wind_strength / 3.048f);
+				platform_log("h2 effects: weather %ld: wind %.2f %.2f %.2f at %.1f (%.2f world units a second)", k, h2fx.weathers[k].wind[0],
+					h2fx.weathers[k].wind[1], h2fx.weathers[k].wind[2], h2fx.weathers[k].wind_strength, h2fx.weathers[k].wind_strength / 3.048f);
+			}
 		}
 	}
 	for (k = 0; k < cluster_count && !r->b.failed; k++)
