@@ -96,6 +96,8 @@ symbols in this file:
 #include "sound/sound_definitions.h"
 #ifdef HALO_LINUX
 #include "particle_budget.h"
+#include <stdlib.h>
+#include <string.h>
 #include "h2_particle_styles.h"
 #include "point_leaf_cache.h"
 #endif
@@ -1098,6 +1100,26 @@ void particle_new(
 		return;
 
 	definition = particle_definition_get(data->definition_index);
+#ifdef HALO_LINUX
+	/* (port, tests) HALO_H2_DISTORTION_LOG=1: every distortion particle
+	asked for logged, and why one is not made (Halo 2's distortion_ripple:
+	h2_effects.c; none was seen live in the rocket and plasma tests) */
+	{
+		static int log_distortion = -1;
+
+		if (log_distortion < 0)
+			log_distortion = getenv("HALO_H2_DISTORTION_LOG") != NULL;
+		if (log_distortion && strstr(tag_get_name(data->definition_index), "distortion"))
+		{
+			extern void platform_log(const char *format, ...);
+
+			platform_log("distortion particle asked: %s at %.2f %.2f %.2f radius x%.2f object %08lx node %d%s, definition radius %.3f..%.3f lifespan %.2f..%.2f",
+				tag_get_name(data->definition_index), data->position.x, data->position.y, data->position.z, data->radius,
+				(unsigned long)data->object_index, (int)data->node_index, data->attached_to_local_player ? " (first person)" : "",
+				definition->radius_lower_bound, definition->radius_upper_bound, definition->life_span_lower_bound, definition->life_span_upper_bound);
+		}
+	}
+#endif
 
 	if (data->object_index != NONE)
 	{
@@ -1139,6 +1161,10 @@ void particle_new(
 		!new_particle_is_visible(definition, &location, &position, data->radius))
 #endif
 	{
+#ifdef HALO_LINUX
+		if (getenv("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
+			platform_log("distortion particle not made: %s - %s", tag_get_name(data->definition_index), location.leaf_index == NONE ? "no leaf" : "not visible");
+#endif
 		return;
 	}
 #ifdef HALO_LINUX
@@ -1151,6 +1177,8 @@ void particle_new(
 			MAX(definition->radius_lower_bound, definition->radius_upper_bound) * data->radius,
 			definition->lod_cutoff))
 	{
+		if (getenv("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
+			platform_log("distortion particle not made: %s - the budget", tag_get_name(data->definition_index));
 		return;
 	}
 #endif
@@ -1158,7 +1186,13 @@ void particle_new(
 	particle_index = datum_new(particle_data);
 
 	if (particle_index == NONE)
+	{
+#ifdef HALO_LINUX
+		if (getenv("HALO_H2_DISTORTION_LOG") && strstr(tag_get_name(data->definition_index), "distortion"))
+			platform_log("distortion particle not made: %s - no datum", tag_get_name(data->definition_index));
+#endif
 		return;
+	}
 #ifdef HALO_LINUX
 	point_leaf_cache_seed_store(POINT_LEAF_KEY(_point_leaf_particle, particle_index), &seed);
 #endif
