@@ -35,7 +35,7 @@ enum
 	/* the generator's version (in the hash of a recipe with "blocks": a
 	generator changed is a pack made again) */
 	SCENE_PACK_BLOCKS_VERSION = 1,
-	SCENE_PACK_MAXIMUM_BLOCKS = 32,
+	SCENE_PACK_MAXIMUM_BLOCKS = 256,
 };
 
 /* where the made tags are (as source addresses: past any map's tag cache) */

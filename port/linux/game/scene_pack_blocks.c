@@ -1879,9 +1879,9 @@ static void made_h3_model(
 	struct h3_spartan_skeleton const *skeleton)
 {
 	unsigned long root = made_tag(blocks, tag, 'mode', NONE, SCENE_PACK_H3_SPARTAN_PATH_PREFIX "mp_spartan_model", sizeof(struct model));
-	unsigned long region, permutation, geometry, parts, shaders;
+	unsigned long regions, region, permutations, permutation, geometries, geometry, parts, shaders;
 	real largest = 0.0f, scale;
-	short index;
+	short index, slot, geometry_next = 0, geometry_count = 0;
 	long v;
 
 	if (blocks->failed)
@@ -1910,46 +1910,81 @@ static void made_h3_model(
 	write_real(made_at(blocks, root) + offsetof(struct model, base_map_scale), scale);
 	write_real(made_at(blocks, root) + offsetof(struct model, base_map_scale) + 4, scale);
 
-	region = made_block(blocks, root + offsetof(struct model, regions), 1, sizeof(struct model_region));
+	/* a region for each slot, a permutation for each of its choices, a geometry for
+	each of those (h3_spartan.h: one and one, but for an armoury) */
+	regions = made_block(blocks, root + offsetof(struct model, regions), spartan->slot_count, sizeof(struct model_region));
+	for (slot = 0; slot < spartan->slot_count; slot++)
+		geometry_count += spartan->slot_choices[slot];
 	if (blocks->failed)
 		return;
-	memcpy(made_at(blocks, region), source_region, sizeof(struct model_region));
-	permutation = made_block(blocks, region + offsetof(struct model_region, permutations), 1, sizeof(struct model_region_permutation));
-	if (blocks->failed)
-		return;
-	memcpy(made_at(blocks, permutation), source_permutation, sizeof(struct model_region_permutation));
-	for (index = 0; index < 5; index++)
-		write_u16(made_at(blocks, permutation) + offsetof(struct model_region_permutation, geometry_indices) + index * 2, 0);
+	for (slot = 0; slot < spartan->slot_count && !blocks->failed; slot++)
+	{
+		short choice;
 
-	geometry = made_block(blocks, root + offsetof(struct model, geometries), 1, MODEL_GEOMETRY_SIZE);
-	parts = blocks->failed ? 0 : made_block(blocks, geometry + MODEL_GEOMETRY_PARTS, spartan->part_count, MODEL_PART_SIZE);
+		region = regions + (unsigned long)slot * sizeof(struct model_region);
+		memcpy(made_at(blocks, region), source_region, sizeof(struct model_region));
+		permutations = made_block(blocks, region + offsetof(struct model_region, permutations), spartan->slot_choices[slot],
+			sizeof(struct model_region_permutation));
+		for (choice = 0; choice < spartan->slot_choices[slot] && !blocks->failed; choice++)
+		{
+			permutation = permutations + (unsigned long)choice * sizeof(struct model_region_permutation);
+			memcpy(made_at(blocks, permutation), source_permutation, sizeof(struct model_region_permutation));
+			for (index = 0; index < 5; index++)
+				write_u16(made_at(blocks, permutation) + offsetof(struct model_region_permutation, geometry_indices) + index * 2, (unsigned short)geometry_next);
+			geometry_next++;
+		}
+	}
+	geometries = blocks->failed ? 0 : made_block(blocks, root + offsetof(struct model, geometries), geometry_count, MODEL_GEOMETRY_SIZE);
 	shaders = blocks->failed ? 0 : made_block(blocks, root + offsetof(struct model, shaders), spartan->material_count, MODEL_SHADER_REFERENCE_SIZE);
 	if (blocks->failed)
 		return;
 	for (index = 0; index < spartan->material_count; index++)
 		made_reference(blocks, shaders + (unsigned long)index * MODEL_SHADER_REFERENCE_SIZE, 'soso', first_shader + index, 0);
-	for (index = 0; index < spartan->part_count && !blocks->failed; index++)
+	geometry_next = 0;
+	for (slot = 0; slot < spartan->slot_count; slot++)
 	{
-		struct h3_spartan_part const *in = &spartan->parts[index];
-		struct made_part *made = &blocks->parts[blocks->part_count];
-		unsigned long part = parts + (unsigned long)index * MODEL_PART_SIZE;
-		long triangles = 0;
+		short choice;
 
-		if (blocks->part_count >= SCENE_PACK_MAXIMUM_BLOCKS || !h3_part_make(in, scale, made, &triangles))
+		for (choice = 0; choice < spartan->slot_choices[slot]; choice++)
 		{
-			blocks->failed = TRUE;
-			return;
+			short count = 0, at = 0;
+
+			geometry = geometries + (unsigned long)(geometry_next++) * MODEL_GEOMETRY_SIZE;
+			for (index = 0; index < spartan->part_count; index++)
+				count += spartan->parts[index].slot == slot && spartan->parts[index].choice == choice;
+			/* (the Elite's chest's own: nothing, a shared region draws it) */
+			if (!count)
+				continue;
+			parts = made_block(blocks, geometry + MODEL_GEOMETRY_PARTS, count, MODEL_PART_SIZE);
+			if (blocks->failed)
+				return;
+			for (index = 0; index < spartan->part_count && !blocks->failed; index++)
+			{
+				struct h3_spartan_part const *in = &spartan->parts[index];
+				struct made_part *made = &blocks->parts[blocks->part_count];
+				unsigned long part = parts + (unsigned long)at * MODEL_PART_SIZE;
+				long triangles = 0;
+
+				if (in->slot != slot || in->choice != choice)
+					continue;
+				at++;
+				if (blocks->part_count >= SCENE_PACK_MAXIMUM_BLOCKS || !h3_part_make(in, scale, made, &triangles))
+				{
+					blocks->failed = TRUE;
+					return;
+				}
+				blocks->part_count++;
+				made->address = part;
+				write_u16(made_at(blocks, part) + MODEL_PART_SHADER_INDEX, (unsigned short)in->material);
+				made_at(blocks, part)[MODEL_PART_PREVIOUS] = 0xFF;
+				made_at(blocks, part)[MODEL_PART_NEXT] = 0xFF;
+				write_real(made_at(blocks, part) + MODEL_PART_CENTROID_PRIMARY_WEIGHT, 1.0f);
+				write_u16(made_at(blocks, part) + MODEL_PART_TRIANGLE_TYPE, TRIANGLE_BUFFER_STRIP);
+				write_u32(made_at(blocks, part) + MODEL_PART_TRIANGLE_COUNT, (unsigned long)triangles);
+				write_u16(made_at(blocks, part) + MODEL_PART_VERTEX_TYPE, VERTEX_TYPE_MODEL_COMPRESSED);
+				write_u32(made_at(blocks, part) + MODEL_PART_VERTEX_COUNT, (unsigned long)in->vertex_count);
+			}
 		}
-		blocks->part_count++;
-		made->address = part;
-		write_u16(made_at(blocks, part) + MODEL_PART_SHADER_INDEX, (unsigned short)in->material);
-		made_at(blocks, part)[MODEL_PART_PREVIOUS] = 0xFF;
-		made_at(blocks, part)[MODEL_PART_NEXT] = 0xFF;
-		write_real(made_at(blocks, part) + MODEL_PART_CENTROID_PRIMARY_WEIGHT, 1.0f);
-		write_u16(made_at(blocks, part) + MODEL_PART_TRIANGLE_TYPE, TRIANGLE_BUFFER_STRIP);
-		write_u32(made_at(blocks, part) + MODEL_PART_TRIANGLE_COUNT, (unsigned long)triangles);
-		write_u16(made_at(blocks, part) + MODEL_PART_VERTEX_TYPE, VERTEX_TYPE_MODEL_COMPRESSED);
-		write_u32(made_at(blocks, part) + MODEL_PART_VERTEX_COUNT, (unsigned long)in->vertex_count);
 	}
 }
 

@@ -33,11 +33,13 @@ struct h3_cache_read_control;
 enum
 {
 	H3_SPARTAN_MAXIMUM_NODES = 64,
-	H3_SPARTAN_MAXIMUM_MATERIALS = 16,
-	H3_SPARTAN_MAXIMUM_PARTS = 32,
+	H3_SPARTAN_MAXIMUM_MATERIALS = 64,
+	H3_SPARTAN_MAXIMUM_PARTS = 256,
 	/* (this engine's parts' strips: 65535 indices, six a triangle at worst) */
 	H3_SPARTAN_MAXIMUM_PART_TRIANGLES = 13000,
-	H3_SPARTAN_MAXIMUM_BITMAPS = 72,
+	H3_SPARTAN_MAXIMUM_BITMAPS = 160,
+	/* an armoury's (below) slots: an object's regions */
+	H3_SPARTAN_MAXIMUM_SLOTS = 8,
 	H3_SPARTAN_NAME_SIZE = 64,
 	H3_SPARTAN_WHY_SIZE = 160,
 
@@ -80,6 +82,9 @@ struct h3_spartan_vertex
 struct h3_spartan_part
 {
 	short material;
+	/* (an armoury's) which slot and which of its choices it is drawn for */
+	short slot;
+	short choice;
 	long vertex_count;
 	struct h3_spartan_vertex *vertices;
 	long triangle_count;
@@ -139,17 +144,22 @@ struct h3_spartan
 	long triangles;
 	long vertices;
 	unsigned long source_bytes;  /* what was read of shared.map, inflated */
+	/* the slots and each one's choices: one and one but for an armoury */
+	short slot_count;
+	short slot_choices[H3_SPARTAN_MAXIMUM_SLOTS];
 };
 
 /* the armour a model offers (h3_spartan_catalog): each region's permutations
-that have a mesh, in the model's order, and an identity of them all: the same
-list on every machine with the same files. Left out, each for a reason read
-from the file itself (30 of the Spartan's 309, 22 of the Elite's 113): "empty"
-(nothing, on purpose), "legacy" (the old body whose mesh holds the arms, chest
-and legs too), MCC's techsuit colours (13 names with no mesh, their shaders
-in no mesh's parts: a material swap the game's code does and no tag says) and
-7 helmets whose visor shaders are in the map but which have no geometry in
-any of its 27 multiplayer maps */
+that have a mesh and are classic Halo 3 armour (h3_spartan.c's list, and where
+it came from), in the model's order, and an identity of them all: the same list
+on every machine with the same files. A region with none has no row.
+
+An armoury is a model's whole catalog in one pack, a look's armour a choice of
+what to draw of it, so that a change of armour builds nothing: the look text
+"model=spartan,armoury=1". Its regions are its slots: slot 0 all that has no
+choice, then a slot for each region of the catalog with choices, in its order,
+choice 0 of a slot the model's own and each other its catalog's, in order
+(player_looks.c's look_slots) */
 enum
 {
 	H3_MODEL_SPARTAN = 0,
@@ -206,8 +216,7 @@ struct h3_spartan *h3_spartan_read(
 void h3_spartan_free(
 	struct h3_spartan *spartan);
 
-/* every region's permutations, written to the log: the list a helmet and
-armour customization would offer (h3_spartan_command) */
+/* every region's permutations, written to the log (h3_spartan_command) */
 void h3_spartan_log_permutations(
 	void);
 

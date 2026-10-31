@@ -46,6 +46,7 @@ Every count and offset is checked: the file is anyone's.
 #define H3_ALIGN __attribute__((force_align_arg_pointer))
 
 void platform_log(char const *format, ...);
+unsigned long long vita_host_time_us(void);
 int platform_mcc_root(char *out, unsigned long out_size);
 
 /* ---------- constants */
@@ -70,7 +71,7 @@ enum
 	MODE_RESOURCE = 0xE0,
 
 	MAXIMUM_H3_NODES = 64,
-	MAXIMUM_MESHES = 16,
+	MAXIMUM_MESHES = 64,
 	MAXIMUM_REQUESTS = 2 * MAXIMUM_MESHES + 2 * H3_SPARTAN_MAXIMUM_BITMAPS,
 
 	/* a multipurpose map's and a bump map's side, and the largest base map kept */
@@ -778,10 +779,15 @@ colour), alpha its green (the secondary) */
 H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const *name, struct image_wanted const *base,
 	struct image_wanted const *cc, struct image_wanted const *illum, short *made)
 {
-	unsigned long bw, bh, cw = 0, ch = 0, iw = 0, ih = 0, x, y, side = MULTIPURPOSE_SIDE;
+	unsigned long bw, bh, cw = 0, ch = 0, iw = 0, ih = 0, x, y, side = 4;
 	unsigned char *b = image_rgba(base, &bw, &bh), *c = cc ? image_rgba(cc, &cw, &ch) : NULL;
-	unsigned char *g = illum ? image_rgba(illum, &iw, &ih) : NULL, *out = malloc(side * side * 4), *grown;
+	unsigned char *g = illum ? image_rgba(illum, &iw, &ih) : NULL, *out, *grown;
 
+	/* (no larger than what it is made from: an armour's maps are 512s, and an
+	armoury holds some twenty of them) */
+	while (b && side < MULTIPURPOSE_SIDE && (side < bw || side < bh || side < cw || side < ch || side < iw || side < ih))
+		side *= 2;
+	out = malloc(side * side * 4);
 	if (!b || !out || (cc && !c))
 	{
 		free(b);
@@ -855,10 +861,16 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 H3_ALIGN static short bump_make(struct h3_spartan *spartan, char const *name, struct image_wanted const *image)
 {
 	unsigned long w = (unsigned long)image->width >> image->level, h = (unsigned long)image->height >> image->level, x, y;
-	unsigned long side = BUMP_SIDE, bw = (w + 3) / 4, bh = (h + 3) / 4;
+	unsigned long side = 4, bw = (w + 3) / 4, bh = (h + 3) / 4;
 	unsigned char const *data = image->top ? image->top : image->chain;
 	unsigned long size = image->top ? image->top_size : image->chain_size;
-	unsigned char *xy = malloc(w * h * 2), *out = malloc(side * side * 4);
+	unsigned char *xy, *out;
+
+	/* (no larger than what it is made from: multipurpose_make's) */
+	while (side < BUMP_SIDE && (side < w || side < h))
+		side *= 2;
+	xy = malloc(w * h * 2);
+	out = malloc(side * side * 4);
 
 	/* (the two channel formats alone: the other block formats are a smaller size
 	than the sixteen bytes a block this reads) */
@@ -1070,7 +1082,7 @@ H3_ALIGN static short material_for(struct h3_cache *cache, struct h3_spartan *sp
 /* a mesh's triangles added to the Spartan's parts by material */
 H3_ALIGN static boolean mesh_add(struct h3_spartan *spartan, struct buffer_wanted const *b, float const *bounds, short rigid,
 	struct node_map const *maps, short map_count, struct h3_cache *cache, unsigned long parts, long part_count,
-	short const *material_of)
+	short const *material_of, short slot, short choice)
 {
 	struct h3_spartan_vertex *converted = malloc((unsigned long)b->vertex_count * sizeof(*converted));
 	long *remap = malloc((unsigned long)b->vertex_count * sizeof(long));
@@ -1196,8 +1208,11 @@ H3_ALIGN static boolean mesh_add(struct h3_spartan *spartan, struct buffer_wante
 			continue;
 		for (q = 0, part = NULL; q < spartan->part_count; q++)
 		{
-			if (spartan->parts[q].material == material && spartan->parts[q].triangle_count + count <= H3_SPARTAN_MAXIMUM_PART_TRIANGLES)
+			if (spartan->parts[q].material == material && spartan->parts[q].slot == slot && spartan->parts[q].choice == choice &&
+				spartan->parts[q].triangle_count + count <= H3_SPARTAN_MAXIMUM_PART_TRIANGLES)
+			{
 				part = &spartan->parts[q];
+			}
 		}
 		if (!part)
 		{
@@ -1206,6 +1221,8 @@ H3_ALIGN static boolean mesh_add(struct h3_spartan *spartan, struct buffer_wante
 			part = &spartan->parts[spartan->part_count++];
 			memset(part, 0, sizeof(*part));
 			part->material = material;
+			part->slot = slot;
+			part->choice = choice;
 		}
 		triangles = realloc(part->triangles, ((unsigned long)part->triangle_count + (unsigned long)count) * 3 * sizeof(unsigned short));
 		vertices = realloc(part->vertices, ((unsigned long)part->vertex_count + (unsigned long)b->vertex_count) * sizeof(*vertices));
@@ -1299,6 +1316,37 @@ H3_ALIGN static boolean catalog_name_valid(char const *name)
 	return i > 0;
 }
 
+/* classic Halo 3's multiplayer armour, by permutation name; each model's own
+"base" is the rows' DEFAULT. From the mp_ selections of the customized characters
+of Halo 3's multiplayer_globals tag (H3EK): helmets CQB to Security, shoulders,
+chests with Katana and Bungie; the Elite's four sets. MCC's additions in the same
+models - legacy_ (the same armour cut for the old one-piece body), el_, belos_,
+blackguard_, drengr_, raven_, spi, xbox - are left out. That tag's mp_chest_security
+has no mesh in the model, so no row */
+H3_ALIGN static boolean classic_permutation(char const *name)
+{
+	static char const *const classic[] =
+	{
+		"mp_cqb", "mp_eod", "mp_eva", "mp_hayabusa", "mp_mark_v", "mp_odst", "mp_recon", "mp_rogue", "mp_scout", "mp_security",
+		"mp_katana", "mp_bungie",
+		"mp_blades", "mp_predator", "mp_raptor", "mp_scythe",
+	};
+	unsigned long i;
+
+	for (i = 0; i < sizeof(classic) / sizeof(classic[0]); i++)
+	{
+		if (!strcmp(classic[i], name))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* whether a permutation is a choice of the catalog's */
+H3_ALIGN static boolean catalog_offers(char const *name, short first_mesh)
+{
+	return permutation_real(name, first_mesh) && strlen(name) < H3_CATALOG_NAME_SIZE && catalog_name_valid(name) && classic_permutation(name);
+}
+
 /* ---------- public code */
 
 H3_ALIGN boolean h3_spartan_maps_directory(char *out, unsigned long out_size)
@@ -1373,6 +1421,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	struct h3_cache_tag mode;
 	struct node_map maps[MAXIMUM_H3_NODES];
 	struct buffer_wanted buffers[MAXIMUM_MESHES];
+	short mesh_slots[MAXIMUM_MESHES], mesh_choices[MAXIMUM_MESHES];
 	unsigned long mesh_addresses[MAXIMUM_MESHES], meshes = 0, nodes = 0, regions = 0, materials = 0, compression = 0;
 	long mesh_count = 0, node_count = 0, region_count = 0, material_count = 0, compression_count = 0;
 	struct h3_page_request *requests = NULL;
@@ -1389,6 +1438,9 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	int log_length = 0;
 	char statue_text[8];
 	boolean statue = look_value(look, "statue", statue_text, sizeof(statue_text));
+	boolean armoury = look_value(look, "armoury", statue_text, sizeof(statue_text));
+	short slot_count = 1, slot_choices[H3_SPARTAN_MAXIMUM_SLOTS];
+	unsigned long long started = vita_host_time_us(), times[3] = { 0, 0, 0 };
 
 	memset(&geometry, 0, sizeof(geometry));
 	memset(buffers, 0, sizeof(buffers));
@@ -1503,14 +1555,50 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	for (i = 0; i < region_count; i++)
 	{
 		unsigned long region = regions + MODE_REGION_SIZE * (unsigned long)i, permutations;
-		long permutation_count, chosen = NONE;
+		long permutation_count, chosen = NONE, k;
+		short count, first;
 		char name[48], wanted_name[48];
 
 		snprintf(name, sizeof(name), "%s", h3_cache_string(cache, h3_cache_read32(cache, region)));
 		boolean named = look_value(look, name, wanted_name, sizeof(wanted_name));
 
+		short slot = 0, choice = 0;
+
 		if (!h3_cache_block(cache, region + 4, MODE_PERMUTATION_SIZE, &permutation_count, &permutations))
 			continue;
+		/* (an armoury's region with choices: a slot of its own, each of them there
+		beside the model's own) */
+		if (armoury && catalog_name_valid(name) && strlen(name) < H3_CATALOG_NAME_SIZE)
+		{
+			for (j = 0; j < permutation_count; j++)
+			{
+				unsigned char const *p = h3_cache_at(cache, permutations + MODE_PERMUTATION_SIZE * (unsigned long)j, MODE_PERMUTATION_SIZE);
+
+				if (!p || !catalog_offers(h3_cache_string(cache, read32(p)), read16(p + 4)))
+					continue;
+				if (!slot)
+				{
+					if (slot_count >= H3_SPARTAN_MAXIMUM_SLOTS)
+					{
+						why_set(why, why_size, "Halo 3's model has more regions of armour than an object%s", NULL);
+						goto done;
+					}
+					slot = slot_count++;
+				}
+				choice++;
+				for (count = read16(p + 6), first = read16(p + 4), k = 0; first >= 0 && k < count && wanted < MAXIMUM_MESHES; k++)
+				{
+					if (first + k < mesh_count)
+					{
+						mesh_slots[wanted] = slot;
+						mesh_choices[wanted] = choice;
+						mesh_addresses[wanted++] = meshes + MODE_MESH_SIZE * (unsigned long)(first + k);
+					}
+				}
+			}
+			if (slot)
+				slot_choices[slot] = (short)(choice + 1);
+		}
 		/* (what the look names, else "base" - which has no mesh where a shared
 		region draws it: the Elite's chest) */
 		for (j = 0; j < permutation_count; j++)
@@ -1543,7 +1631,11 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			for (j = 0; first >= 0 && j < count && wanted < MAXIMUM_MESHES; j++)
 			{
 				if (first + j < mesh_count)
+				{
+					mesh_slots[wanted] = slot;
+					mesh_choices[wanted] = 0;
 					mesh_addresses[wanted++] = meshes + MODE_MESH_SIZE * (unsigned long)(first + j);
+				}
 			}
 		}
 	}
@@ -1627,8 +1719,10 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 				part_materials[i][j] = NONE;
 		}
 	}
+	times[0] = vita_host_time_us();
 	if (read_stopped(control, why, why_size) || !h3_cache_pages_read(cache, requests, request_count, why, why_size, control))
 		goto done;
+	times[1] = vita_host_time_us();
 	for (i = 0; i < request_count; i++)
 		spartan->source_bytes += requests[i].size;
 	for (i = 0; i < wanted; i++)
@@ -1641,18 +1735,23 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			goto done;
 		if (!h3_cache_read(cache, mesh_addresses[i], MODE_MESH_SIZE, mesh) ||
 			!h3_cache_block(cache, mesh_addresses[i], MODE_PART_SIZE, &part_count, &parts) ||
-			!mesh_add(spartan, &buffers[i], bounds, (short)(signed char)mesh[0x2D], maps, (short)node_count, cache, parts, part_count, part_materials[i]))
+			!mesh_add(spartan, &buffers[i], bounds, (short)(signed char)mesh[0x2D], maps, (short)node_count, cache, parts, part_count, part_materials[i],
+				mesh_slots[i], mesh_choices[i]))
 		{
 			why_set(why, why_size, "a mesh of the Spartan cannot be made%s", NULL);
 			goto done;
 		}
 	}
 	empty_parts_drop(spartan);
+	spartan->slot_count = slot_count;
+	slot_choices[0] = 1;
+	memcpy(spartan->slot_choices, slot_choices, sizeof(short) * (unsigned long)slot_count);
 	if (!spartan->part_count)
 	{
 		why_set(why, why_size, "the look has no triangles%s", NULL);
 		goto done;
 	}
+	times[2] = vita_host_time_us();
 	/* the bitmaps */
 	{
 		short made_base[H3_SPARTAN_MAXIMUM_BITMAPS], made_bump[H3_SPARTAN_MAXIMUM_BITMAPS];
@@ -1682,7 +1781,24 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			}
 			m->base_bitmap = made_base[image];
 			if (cc || illum || m->specular_strength > 0.0f)
-				multipurpose_make(spartan, m->name, base, cc, illum, &m->multipurpose_bitmap);
+			{
+				/* (one made from the same maps is the same map: a visor's and its
+				helmet's) */
+				long other;
+
+				for (other = 0; other < i; other++)
+				{
+					if (spartan->materials[other].multipurpose_bitmap != NONE && material_images[other][_material_base] == wanted_images[_material_base] &&
+						material_images[other][_material_change_colour] == wanted_images[_material_change_colour] &&
+						material_images[other][_material_illum] == wanted_images[_material_illum])
+					{
+						m->multipurpose_bitmap = spartan->materials[other].multipurpose_bitmap;
+						break;
+					}
+				}
+				if (other == i)
+					multipurpose_make(spartan, m->name, base, cc, illum, &m->multipurpose_bitmap);
+			}
 			m->change_colour = cc && m->multipurpose_bitmap != NONE;
 			m->illuminated = illum && m->multipurpose_bitmap != NONE;
 			image = wanted_images[_material_detail];
@@ -1715,8 +1831,10 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 		}
 	}
 	ok = TRUE;
-	platform_log("h3 spartan: %ld triangles, %ld vertices, %d materials, %d bitmaps, %lu KB read", spartan->triangles,
-		spartan->vertices, spartan->material_count, spartan->bitmap_count, spartan->source_bytes / 1024);
+	platform_log("h3 spartan: %ld triangles, %ld vertices, %d materials, %d bitmaps, %lu KB read; ms: plan %.0f, pages %.0f, meshes %.0f, bitmaps %.0f",
+		spartan->triangles, spartan->vertices, spartan->material_count, spartan->bitmap_count, spartan->source_bytes / 1024,
+		(double)(times[0] - started) / 1000.0, (double)(times[1] - times[0]) / 1000.0, (double)(times[2] - times[1]) / 1000.0,
+		(double)(vita_host_time_us() - times[2]) / 1000.0);
 
 done:
 	if (!ok && why && why_size > 0 && !why[0])
@@ -1795,12 +1913,8 @@ H3_ALIGN boolean h3_model_catalog_read(short model, struct h3_model_catalog *cat
 				if (!p)
 					continue;
 				text = h3_cache_string(cache, read32(p));
-				/* (the model's own is the rows' DEFAULT) */
-				if (!permutation_real(text, read16(p + 4)) || !strcmp(text, "base") || strlen(text) >= H3_CATALOG_NAME_SIZE ||
-					!catalog_name_valid(text))
-				{
+				if (!catalog_offers(text, read16(p + 4)))
 					continue;
-				}
 				snprintf(catalog->regions[out].permutations[catalog->regions[out].permutation_count++], H3_CATALOG_NAME_SIZE, "%s", text);
 				for (k = 0; text[k]; k++)
 					hash = ((hash ^ (unsigned char)text[k]) * 16777619UL) & 0xFFFFFFFFUL;

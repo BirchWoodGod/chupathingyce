@@ -127,6 +127,7 @@ left, a cool rim from behind, a soft ambient.
 
 #include "halo_menus.h"
 #include "scene_packs.h"
+#include "player_looks.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -172,7 +173,7 @@ enum
 menu_scene_objects_flag_wind) */
 #define MENU_SCENE_FLAG_BREEZE 2.5f
 /* (a model chosen rests this long before its pack is wanted) */
-#define MENU_SCENE_MODEL_REST_US 300000ull
+#define MENU_SCENE_MODEL_REST_US 120000ull
 /* (a scene whose packs are loaded waits for their textures, on the cache
 file thread, at most this long before it is shown: none of them drawn as
 a stand-in, no frame waiting for one) */
@@ -1444,7 +1445,20 @@ static boolean packs_textures_wait(unsigned long long *since, boolean preview)
 
 		if (!object->wanted || !object->pack[0])
 			continue;
-		if (!scene_packs_textures_ready(object_pack_shown(object)))
+		/* (the preview's model holds every armour: what it shows, the rest as it is
+		chosen) */
+		if (preview)
+		{
+			long bitmaps[64];
+			short count = player_looks_preview_bitmaps(object_pack_shown(object), bitmaps, NUMBEROF(bitmaps));
+
+			if (count != NONE ? !scene_packs_textures_ready_of(object_pack_shown(object), bitmaps, count) :
+				!scene_packs_textures_ready(object_pack_shown(object)))
+			{
+				ready = FALSE;
+			}
+		}
+		else if (!scene_packs_textures_ready(object_pack_shown(object)))
 			ready = FALSE;
 		if (object->weapon_pack[0] && !scene_packs_textures_ready(object->weapon_pack))
 			ready = FALSE;
@@ -1654,6 +1668,11 @@ static void preview_pack_release(char const *pack)
 
 	if (!pack || !*pack || !strcmp(pack, MENU_SCENE_PREVIEW_PACK))
 		return;
+	/* (a PC: kept while the table has room, a model picked again is there at once) */
+#ifndef HALO_VITA
+	if (scene_packs_table_places() > 1)
+		return;
+#endif
 	for (index = 0; index < MAXIMUM_MENU_SCENE_OBJECTS; index++)
 	{
 		struct menu_scene_object const *object = &menu_scene_objects.slots[index];
@@ -1674,8 +1693,11 @@ static void preview_model_take(boolean at_once)
 
 	if (!strcmp(menu_scene_objects.preview_pack, wanted) && !strcmp(object->pack, wanted))
 		return;
-	if (!at_once && vita_host_time_us() - menu_scene_objects.pending_since < MENU_SCENE_MODEL_REST_US)
+	if (!at_once && !scene_packs_file_present(wanted) && scene_packs_status(wanted, NULL, NULL, 0) != _scene_pack_state_loaded &&
+		vita_host_time_us() - menu_scene_objects.pending_since < MENU_SCENE_MODEL_REST_US)
+	{
 		return;
+	}
 	snprintf(menu_scene_objects.preview_pack, sizeof(menu_scene_objects.preview_pack), "%s", wanted);
 	if (strcmp(object->pack, wanted))
 	{

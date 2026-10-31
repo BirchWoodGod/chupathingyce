@@ -106,9 +106,16 @@ void player_looks_draw(
 	real_rgb_color const **change_colors);
 
 /* the menus' preview: a look's pack, built the first time it is shown (NULL: the
-stock Spartan's, Halo 2's are not in a pack yet), the second colour shown */
+stock Spartan's, Halo 2's are not in a pack yet), and its armour shown; the second
+colour shown */
 char const *player_looks_preview_pack(struct player_look_saved const *look);
 void player_looks_preview_secondary(short color);
+/* a Halo 3 pack's bitmaps that its armour shown draws, the preview's wait: how many
+(NONE: not such a pack) */
+short player_looks_preview_bitmaps(char const *pack, long *bitmaps, short most);
+/* (CUSTOMIZATION's opening) every model's pack not built yet built behind the menus,
+each of them the once: a pick is then only a load */
+void player_looks_prebuild(void);
 /* (CUSTOMIZATION's opening) the looks' packs on the disk held to a few */
 void player_looks_packs_prune(void);
 

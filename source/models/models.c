@@ -1878,3 +1878,45 @@ boolean model_data_report_once(
 
 	return TRUE;
 }
+
+/* (port: the menus' preview, which waits for what it shows) the shaders a model
+draws with these permutations, its most detailed geometry: how many, up to most */
+short model_shaders_drawn(
+	long model_index,
+	char const *region_permutation_indices,
+	long *shader_indices,
+	short most)
+{
+	struct model *model = model_definition_get(model_index);
+	short region_index, count = 0;
+
+	for (region_index = 0; region_index<MIN(model->regions.count, MAXIMUM_REGIONS_PER_OBJECT); region_index++)
+	{
+		struct model_region *region = TAG_BLOCK_GET_ELEMENT(&model->regions, region_index, struct model_region);
+		short permutation_index = region_permutation_indices[region_index];
+		struct model_region_permutation *permutation;
+		struct model_geometry *geometry;
+		short part_index;
+
+		if (!VALID_INDEX(permutation_index, region->permutations.count))
+			continue;
+		permutation = TAG_BLOCK_GET_ELEMENT(&region->permutations, permutation_index, struct model_region_permutation);
+		if (!VALID_INDEX(permutation->geometry_indices[0], model->geometries.count))
+			continue;
+		geometry = TAG_BLOCK_GET_ELEMENT(&model->geometries, permutation->geometry_indices[0], struct model_geometry);
+		for (part_index = 0; part_index<geometry->parts.count; part_index++)
+		{
+			struct model_geometry_part *part = TAG_BLOCK_GET_ELEMENT(&geometry->parts, part_index, struct model_geometry_part);
+			long shader_index;
+			short index;
+
+			if (!VALID_INDEX(part->shader_index, model->shaders.count))
+				continue;
+			shader_index = TAG_BLOCK_GET_ELEMENT(&model->shaders, part->shader_index, struct model_shader_reference)->shader.index;
+			for (index = 0; index<count && shader_indices[index]!=shader_index; index++);
+			if (index==count && count<most)
+				shader_indices[count++] = shader_index;
+		}
+	}
+	return count;
+}
