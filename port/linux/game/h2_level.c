@@ -12785,6 +12785,7 @@ static struct
 	/* (Halo 2's Sentinel Beam: made from the kit's plasma rifle, its
 	heat, battery and beam Halo 2's - h2_weapons.c) */
 	{ "sentinel_beam", 'weap', "weapons\\plasma rifle\\plasma rifle" },
+	{ "scarab_main_gun", 'weap', "weapons\\plasma rifle\\plasma rifle" },
 	/* (the campaign's: its Pelicans - their guns and pods none - and the
 	Prophets' thrones, made by h2_vehicles.c where a level has one) */
 	{ "pelican_", 'vehi', "h2\\not made" },
@@ -13097,6 +13098,7 @@ static long netgame_item_stand_in(char const *name)
 		{ "active_camouflage", "invisibility" },
 		{ "over_shield", "overshield" },
 		{ "sentinel_aggressor_beam", "sentinel_beam" },
+		{ "scarab_main_gun_handheld", "scarab_main_gun" },
 	};
 	long i;
 

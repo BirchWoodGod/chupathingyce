@@ -2253,7 +2253,25 @@ static void held_triggers_update(void)
 		if (!weapon || weapon->object.type != _object_type_weapon)
 			held_triggers[k--] = held_triggers[--held_trigger_count];
 		else
+		{
+			if (getenv("HALO_H2_CINEMATIC_LOG") && game_time_get() % 30 == 0)
+				platform_log("h2 cine: tick %ld weapon held %08lx %s at %.1f %.1f %.1f parent %08lx", (long)game_time_get(), (unsigned long)held_triggers[k],
+					tag_get_name(weapon->definition_index), weapon->object.position.x, weapon->object.position.y, weapon->object.position.z,
+					(unsigned long)weapon->object.parent_object_index);
+			/* (a weapon at rest is not updated: its trigger would never fire) */
+			if (weapon->object.parent_object_index == NONE)
+				object_activate(held_triggers[k]);
 			weapon_owner_update(held_triggers[k], FLAG(_weapon_control_primary_trigger_bit), 1.0f);
+			/* (on a scenery - the Scarab, which is not updated, nor are its
+			children -: its update here) */
+			if (weapon->object.parent_object_index != NONE &&
+				!object_try_and_get_and_verify_type(weapon->object.parent_object_index, _object_mask_unit))
+			{
+				boolean weapon_update(long weapon_index);
+
+				weapon_update(held_triggers[k]);
+			}
+		}
 	}
 }
 
