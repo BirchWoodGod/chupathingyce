@@ -6662,6 +6662,13 @@ static void main_test_commands_update(
 				}
 			}
 		}
+		/* ("@ctf [away T]": game_engine_ctf.c's) */
+		else if (!strncmp(commands[index].command, "@ctf", 4))
+		{
+			void ctf_test_command(char const *arguments);
+
+			ctf_test_command(commands[index].command[4] ? commands[index].command + 5 : "");
+		}
 		/* "@give P name": as "@weapon", but the weapons P holds stay: the new one
 		in its hands, the one it held on its back or hip (the third-person tests) */
 		else if (!strncmp(commands[index].command, "@weapon ", 8) || !strncmp(commands[index].command, "@give ", 6))
