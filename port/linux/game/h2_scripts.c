@@ -2606,6 +2606,40 @@ H2_ALIGN static void unit_set_active_camo_evaluate(short function_index, long th
 	hs_return(thread_index, 0);
 }
 
+void rasterizer_screen_effect_start(boolean clear);
+void rasterizer_screen_effect_stop(void);
+
+/* cinematic_screen_effect_start (clear), _stop: the engine's, and Halo 2's
+depth of field ended; _set_depth_of_field, _set_crossfade, _set_crossfade2:
+h2_cinematics.c, drawn on the PC (h2_bloom.c) */
+H2_ALIGN static void screen_effect_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!a || !function)
+		return;
+	if (!strcmp(function->name, "cinematic_screen_effect_start"))
+	{
+		rasterizer_screen_effect_start(argument_boolean(a, 0));
+		if (argument_boolean(a, 0))
+			h2_cinematics_depth_of_field_clear();
+	}
+	else if (!strcmp(function->name, "cinematic_screen_effect_stop"))
+	{
+		rasterizer_screen_effect_stop();
+		h2_cinematics_depth_of_field_clear();
+	}
+	else if (!strcmp(function->name, "cinematic_screen_effect_set_depth_of_field"))
+		h2_cinematics_depth_of_field_set(argument_real(a, 0), argument_real(a, 1), argument_real(a, 2), argument_real(a, 3), argument_real(a, 4),
+			argument_real(a, 5), argument_real(a, 6));
+	else if (!strcmp(function->name, "cinematic_screen_effect_set_crossfade"))
+		h2_cinematics_crossfade_start(argument_real(a, 0), 1.0f);
+	else
+		h2_cinematics_crossfade_start(argument_real(a, 0), argument_real(a, 1));
+	hs_return(thread_index, 0);
+}
+
 /* rasterizer_bloom_override (on), _reset (on), _threshold, _brightness
 (value), the rest logged: h2_bloom.c's override of the frame's bloom (MCC
 halo2.dll 0x18096fbf0: each value set replaces the frame's, after the sky's
@@ -2636,7 +2670,6 @@ drive its screen effects - 03a's, 04a's and 07a's "blurry_vision", their
 effects\screen_effects\blur (a convolution of 8 at half resolution): this
 engine's cinematic screen effect's blur, from where it is to the value over
 the seconds. HALO_H2_NO_SCREEN_BLUR: none (as before) */
-void rasterizer_screen_effect_start(boolean clear);
 void rasterizer_screen_effect_set_convolution(short convolution_extra_passes, short convolution_type, real convolution_radius_lower_bound,
 	real convolution_radius_upper_bound, real convolution_time);
 
@@ -3003,6 +3036,12 @@ static struct native_function const native_functions[] =
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
 	{ "object_uses_cinematic_lighting", _hs_type_void, cinematic_lighting_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "cinematic_screen_effect_start", _hs_type_void, screen_effect_evaluate, 1, { _hs_type_boolean } },
+	{ "cinematic_screen_effect_stop", _hs_type_void, screen_effect_evaluate, 0, { 0 } },
+	{ "cinematic_screen_effect_set_depth_of_field", _hs_type_void, screen_effect_evaluate, 7,
+		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
+	{ "cinematic_screen_effect_set_crossfade", _hs_type_void, screen_effect_evaluate, 1, { _hs_type_real } },
+	{ "cinematic_screen_effect_set_crossfade2", _hs_type_void, screen_effect_evaluate, 2, { _hs_type_real, _hs_type_real } },
 	{ "rasterizer_bloom_override", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_reset", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
 	{ "rasterizer_bloom_override_threshold", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },

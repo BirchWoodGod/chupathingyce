@@ -119,6 +119,13 @@ static struct
 	struct place camera_anchor;
 	long camera_start;
 	char camera_name[48];
+	struct
+	{
+		real separation, near_bounds[2], far_bounds[2], near_ticks, far_ticks;
+		long near_start, far_start;
+	} dof;
+	long crossfade_start;
+	real crossfade_ticks, crossfade_exponent;
 	real field_of_view, fov_from;
 	long fov_start;
 	short fov_ticks;
@@ -1108,6 +1115,86 @@ void h2_cinematics_field_of_view(real degrees, short ticks)
 	h2_cine.field_of_view = degrees;
 	h2_cine.fov_ticks = ticks;
 	h2_cine.fov_start = game_time_get();
+}
+
+/* cinematic_screen_effect_set_depth_of_field (separation, near lower, upper,
+time, far lower, upper, time): each blur from its lower to its upper bound
+over its time; a time below 0 leaves it (MCC halo2.dll 0x180967f10, hs_doc) */
+void h2_cinematics_depth_of_field_set(real separation, real near_lower, real near_upper, real near_time, real far_lower, real far_upper,
+	real far_time)
+{
+	long now = game_time_get();
+
+	h2_cine.dof.separation = separation > 0.0f ? separation : 0.0f;
+	if (near_time >= 0.0f)
+	{
+		h2_cine.dof.near_bounds[0] = near_lower, h2_cine.dof.near_bounds[1] = near_upper;
+		h2_cine.dof.near_start = now, h2_cine.dof.near_ticks = near_time * 30.0f;
+	}
+	if (far_time >= 0.0f)
+	{
+		h2_cine.dof.far_bounds[0] = far_lower, h2_cine.dof.far_bounds[1] = far_upper;
+		h2_cine.dof.far_start = now, h2_cine.dof.far_ticks = far_time * 30.0f;
+	}
+}
+
+/* (cinematic_screen_effect_start true, _stop) no blur */
+void h2_cinematics_depth_of_field_clear(void)
+{
+	memset(&h2_cine.dof, 0, sizeof(h2_cine.dof));
+}
+
+static real dof_amount(real const bounds[2], long start, real ticks)
+{
+	real t = ticks > 0.0f ? (real)(game_time_get() - start) / ticks : 1.0f;
+
+	if (t < 0.0f)
+		t = 0.0f;
+	if (t > 1.0f)
+		t = 1.0f;
+	return bounds[0] + (bounds[1] - bounds[0]) * t;
+}
+
+/* (h2_bloom.c) the blur now; FALSE: none */
+boolean h2_cinematics_depth_of_field(float *separation, float *near_amount, float *far_amount)
+{
+	if (getenv("HALO_H2_NO_DOF"))
+		return FALSE;
+	*separation = h2_cine.dof.separation;
+	*near_amount = dof_amount(h2_cine.dof.near_bounds, h2_cine.dof.near_start, h2_cine.dof.near_ticks);
+	*far_amount = dof_amount(h2_cine.dof.far_bounds, h2_cine.dof.far_start, h2_cine.dof.far_ticks);
+	return *near_amount > 0.0f || *far_amount > 0.0f;
+}
+
+/* cinematic_screen_effect_set_crossfade (seconds), _crossfade2 (seconds,
+exponent): the last frame fades out over the seconds (MCC halo2.dll
+0x180967e70) */
+void h2_cinematics_crossfade_start(real seconds, real exponent)
+{
+	h2_cine.crossfade_start = game_time_get();
+	h2_cine.crossfade_ticks = seconds * 30.0f;
+	h2_cine.crossfade_exponent = exponent;
+}
+
+/* (h2_bloom.c) the old frame's opacity now; 0: keep this frame; below 0: nothing
+to do */
+float h2_cinematics_crossfade(void)
+{
+	if (h2_cine.crossfade_ticks > 0.0f)
+	{
+		real t = (real)(game_time_get() - h2_cine.crossfade_start) / h2_cine.crossfade_ticks;
+
+		if (t < 1.0f)
+		{
+			real opacity = 1.0f - (t > 0.0f ? t : 0.0f);
+
+			if (h2_cine.crossfade_exponent > 0.0f && h2_cine.crossfade_exponent != 1.0f)
+				opacity = powf(opacity, h2_cine.crossfade_exponent);
+			return opacity > 0.004f ? opacity : 0.004f;
+		}
+		h2_cine.crossfade_ticks = 0.0f;
+	}
+	return h2_cine.camera_active ? 0.0f : -1.0f;
 }
 
 /* camera_time: the ticks the camera's animation has left; NONE when none
