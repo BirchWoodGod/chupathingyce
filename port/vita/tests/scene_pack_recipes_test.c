@@ -24,11 +24,12 @@ static char *text_of(int value)
 
 static int put(char const *name, int value)
 {
-	char *text = text_of(value);
-	int kept = scene_pack_recipes_put(&recipes, name, text, strlen(text));
+	char *text = text_of(value), *replaced = NULL;
+	int kept = scene_pack_recipes_put(&recipes, name, text, strlen(text), &replaced);
 
 	if (!kept)
 		free(text);
+	free(replaced);
 	return kept;
 }
 

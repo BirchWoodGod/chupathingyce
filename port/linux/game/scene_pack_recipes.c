@@ -6,7 +6,6 @@ SCENE_PACK_RECIPES.C
 
 #include "scene_pack_recipes.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 int scene_pack_recipes_is_look(
@@ -53,7 +52,8 @@ int scene_pack_recipes_put(
 	struct scene_pack_recipes *recipes,
 	char const *name,
 	char *text,
-	unsigned long size)
+	unsigned long size,
+	char **replaced)
 {
 	int look = scene_pack_recipes_is_look(name);
 	struct scene_pack_recipe_entry *entries = look ? recipes->looks : recipes->made;
@@ -64,7 +64,7 @@ int scene_pack_recipes_put(
 		entry = entry_new(entries, count, look);
 	if (!entry)
 		return 0;
-	free(entry->text);
+	*replaced = entry->text;
 	strncpy(entry->name, name, sizeof(entry->name) - 1);
 	entry->name[sizeof(entry->name) - 1] = 0;
 	entry->text = text;

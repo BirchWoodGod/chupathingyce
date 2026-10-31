@@ -22,5 +22,12 @@ sent on */
 void look_net_update(void);
 /* a game player's look as this machine can show it: FALSE none known */
 int look_net_player(long player_index, struct player_look *look);
+/* (a session's lobby: this machine at the main menu in a host's session) the
+level chosen, NULL if it is not in one */
+char const *look_net_lobby_map(void);
+/* the table's changes so far: it stands still while this does */
+unsigned long look_net_table_serial(void);
+/* the table's look of a machine's player: 0 none known; *own: this machine's */
+int look_net_table_look(int machine, int controller, struct player_look *look, int *own);
 
 #endif

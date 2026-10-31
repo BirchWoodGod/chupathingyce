@@ -22,13 +22,17 @@ Which pairs of model and level are drawn, and how (level, the model chosen):
 A pack is made once for each look (h3_spartan.c: 1.5 s of reading and inflating
 shared.map, on the packs' worker), kept in t:\packs, and put beside the level
 when it is ready: until then, and for a machine without the player's Halo 3
-files, the level's own. At most MAXIMUM_WORN looks in a game: packs take tag
-room, and a game of many looks keeps the first few.
+files, the level's own. Another machine's look is only built in a session's
+lobby, the player's own there or as a game starts; in a game a remote look's pack
+comes from the disk or is not worn (player_look_limits.h, which holds the limits
+on all this: slots, builds, the disk). At most MAXIMUM_WORN looks in a game: packs
+take tag room, and a game of many looks keeps the first few.
 */
 
 /* ---------- headers */
 
 #include "cseries.h"
+#include "cseries_windows.h"
 #include "tag_files/tag_groups.h"
 #include "cache/cache_files.h"
 #include "memory/data.h"
@@ -65,6 +69,7 @@ void platform_translate_path(const char *xbox_path, char *host_path, unsigned lo
 long menu_scene_spartan_object(void);
 boolean custom_edition_maps_h2_level(char const *level_name);
 unsigned long scene_packs_map_epoch(void);
+unsigned long long vita_host_time_us(void);
 
 /* ---------- constants */
 
@@ -87,8 +92,12 @@ enum
 	PACK_NAME_SIZE = 32,
 	MAXIMUM_DRAWN_NODES = 64,
 	MAXIMUM_LOOK_PLAYERS = 128,
-	/* the looks' packs kept on the disk */
-	MAXIMUM_KEPT_PACKS = 24,
+	/* a directory's looks' packs looked at, at most */
+	MAXIMUM_LISTED_PACKS = 128,
+	/* the looks' packs that never go: the player's own, last chosen first, and
+	those of this map or lobby */
+	MAXIMUM_OWN_PACKS = 8,
+	MAXIMUM_MAP_PACKS = 16,
 	/* a multiplayer scenario (scenario_definitions.h) */
 	SCENARIO_TYPE_MULTIPLAYER = 1,
 };
@@ -148,10 +157,27 @@ static struct
 	short remembered_next;
 	short preview_secondary;
 	boolean preview_secondary_set;
+	/* (a session's lobby) what the table was when it was last gone through, the
+	remote builds taken, what it built */
+	unsigned long lobby_serial;
+	boolean lobby_halo2;
+	boolean lobby_builds;
+	unsigned long skeletons_epoch;
+	struct player_look_build_budget budget;
 	/* what a test wears, every player (HALO_TEST_LOOK) */
 	boolean test_read;
 	char test_look[LOOK_TEXT_SIZE];
 } player_looks;
+
+/* (the game's thread writes, the worker reads: the disk's limits) */
+static struct
+{
+	int volatile lock;
+	char own[MAXIMUM_OWN_PACKS][PACK_NAME_SIZE];
+	short own_next;
+	char map[MAXIMUM_MAP_PACKS][PACK_NAME_SIZE];
+	short map_count;
+} kept_packs;
 
 static real_matrix4x3 drawn_nodes[MAXIMUM_DRAWN_NODES];
 static real_rgb_color drawn_colors[NUMBER_OF_OBJECT_CHANGE_COLORS];
@@ -172,10 +198,12 @@ static struct h3_model_catalog const *catalog_get(short model)
 		return NULL;
 	if (!player_looks.catalogs_tried[which])
 	{
+		unsigned long long started = vita_host_time_us();
+
 		player_looks.catalogs_tried[which] = TRUE;
 		h3_model_catalog_read(which, &player_looks.catalogs[which]);
-		platform_log("player looks: %s: %d regions, catalog %08lx", which == H3_MODEL_ELITE ? "Halo 3 Elite" : "Halo 3 Spartan",
-			player_looks.catalogs[which].region_count, player_looks.catalogs[which].identity);
+		platform_log("player looks: %s: %d regions, catalog %08lx, read in %.1f ms", which == H3_MODEL_ELITE ? "Halo 3 Elite" : "Halo 3 Spartan",
+			player_looks.catalogs[which].region_count, player_looks.catalogs[which].identity, (double)(vita_host_time_us() - started) / 1000.0);
 	}
 	return player_looks.catalogs[which].read ? &player_looks.catalogs[which] : NULL;
 }
@@ -374,6 +402,160 @@ static boolean file_write(void)
 
 /* ---------- the packs */
 
+static void kept_packs_take(void)
+{
+	while (__atomic_exchange_n(&kept_packs.lock, 1, __ATOMIC_ACQUIRE))
+		;
+}
+
+static void kept_packs_give(void)
+{
+	__atomic_store_n(&kept_packs.lock, 0, __ATOMIC_RELEASE);
+}
+
+/* a look's pack that stays on the disk: the player's own, or this map's */
+static void kept_pack_note(char const *name, boolean own)
+{
+	char (*names)[PACK_NAME_SIZE] = own ? kept_packs.own : kept_packs.map;
+	short count = own ? MAXIMUM_OWN_PACKS : kept_packs.map_count, index;
+
+	kept_packs_take();
+	for (index = 0; index < count && strcmp(names[index], name); index++)
+		;
+	if (index == count)
+	{
+		if (own)
+		{
+			snprintf(names[kept_packs.own_next], PACK_NAME_SIZE, "%s", name);
+			kept_packs.own_next = (short)((kept_packs.own_next + 1) % MAXIMUM_OWN_PACKS);
+		}
+		else if (kept_packs.map_count < MAXIMUM_MAP_PACKS)
+		{
+			snprintf(names[kept_packs.map_count++], PACK_NAME_SIZE, "%s", name);
+		}
+	}
+	kept_packs_give();
+}
+
+static boolean kept_pack_wanted(char const *name)
+{
+	boolean wanted = FALSE;
+	short index;
+
+	kept_packs_take();
+	for (index = 0; index < MAXIMUM_OWN_PACKS && !wanted; index++)
+		wanted = !strcmp(kept_packs.own[index], name);
+	for (index = 0; index < kept_packs.map_count && !wanted; index++)
+		wanted = !strcmp(kept_packs.map[index], name);
+	kept_packs_give();
+	return wanted;
+}
+
+/* a directory entry's look: "h3_" and eight digits, then .pack, a pack's name's
+length if it is one (0 if not), and .pack.tmp a build left */
+static long look_file(char const *entry, boolean *temporary)
+{
+	short index;
+
+	*temporary = FALSE;
+	if (strncmp(entry, "h3_", 3))
+		return 0;
+	for (index = 3; index < 11; index++)
+	{
+		if (!((entry[index] >= '0' && entry[index] <= '9') || (entry[index] >= 'a' && entry[index] <= 'f')))
+			return 0;
+	}
+	if (!strcmp(entry + 11, ".pack.tmp"))
+		*temporary = TRUE;
+	return !strcmp(entry + 11, ".pack") || *temporary ? 11 : 0;
+}
+
+/* the disk's limits kept (player_look_limits.h), with files_new more of bytes_new
+bytes coming: the oldest used go; FALSE if there is no room even so. temporaries
+gone too when no build can be writing one (the worker's, before it builds) */
+static boolean packs_room_make(int files_new, unsigned long long bytes_new, boolean temporaries)
+{
+#ifdef HALO_VITA
+	(void)files_new, (void)bytes_new, (void)temporaries;
+	return TRUE;
+#else
+	char directory[1024], entry[256], path[1300];
+	struct player_look_kept_pack *packs = malloc(MAXIMUM_LISTED_PACKS * sizeof(*packs));
+	short count = 0, index;
+	void *listing;
+	boolean room;
+
+	if (!packs)
+		return FALSE;
+	platform_translate_path("t:\\packs", directory, sizeof(directory));
+	listing = posix_directory_open(directory);
+	while (listing && posix_directory_next(listing, entry, sizeof(entry)))
+	{
+		struct posix_file_information information;
+		boolean temporary;
+		long length = look_file(entry, &temporary);
+
+		if (!length)
+			continue;
+		/* (remove takes the game's path: a host's is refused, the old prune's never
+		removed a file) */
+		if (temporary)
+		{
+			if (temporaries)
+			{
+				snprintf(path, sizeof(path), "t:\\packs\\%s", entry);
+				remove(path);
+			}
+			continue;
+		}
+		snprintf(path, sizeof(path), "%s/%s", directory, entry);
+		if (count >= MAXIMUM_LISTED_PACKS || posix_stat(path, &information) != 0)
+			continue;
+		snprintf(packs[count].name, sizeof(packs[count].name), "%.*s", (int)length, entry);
+		packs[count].seconds = information.modification_seconds;
+		packs[count].bytes = ((unsigned long long)information.size_high << 32) | information.size_low;
+		packs[count].wanted = kept_pack_wanted(packs[count].name);
+		/* (its stamp's time is its last use: scene_packs.c) */
+		snprintf(path, sizeof(path), "%s/%s.ok", directory, entry);
+		if (posix_stat(path, &information) == 0 && information.modification_seconds > packs[count].seconds)
+			packs[count].seconds = information.modification_seconds;
+		count++;
+	}
+	if (listing)
+		posix_directory_close(listing);
+	room = player_look_packs_room(packs, count, files_new, bytes_new) != 0;
+	for (index = 0; index < count; index++)
+	{
+		if (!packs[index].evicted)
+			continue;
+		snprintf(path, sizeof(path), "t:\\packs\\%s.pack.ok", packs[index].name);
+		remove(path);
+		snprintf(path, sizeof(path), "t:\\packs\\%s.pack", packs[index].name);
+		if (remove(path) != 0)
+			room = FALSE;
+		platform_log("player looks: %s removed, the oldest used of the looks kept", packs[index].name);
+	}
+	free(packs);
+	return room;
+#endif
+}
+
+/* (scene_packs_build_gate, on the worker) a look's pack is built only with room
+for it */
+static boolean look_build_gate(char const *name, char *why, long why_size)
+{
+	boolean temporary;
+	char entry[32];
+
+	snprintf(entry, sizeof(entry), "%s.pack", name);
+	if (!look_file(entry, &temporary))
+		return TRUE;
+	if (packs_room_make(1, PLAYER_LOOK_PACK_ESTIMATE_BYTES, TRUE))
+		return TRUE;
+	snprintf(why, (size_t)why_size, "the looks' packs on the disk are at their limit, none of them to go");
+	return FALSE;
+}
+
 /* the recipe of a model's pack, the stock Spartan's tags with the model made from
 the player's files (h3 look text given) or kept (NULL) */
 static void recipe_make(char *recipe, long size, char const *pack, char const *look)
@@ -553,6 +735,7 @@ static boolean look_pack_register(struct look_pack const *pack)
 	scene_pack_h3_spartan_read = h3_spartan_read;
 	scene_pack_h3_spartan_free = h3_spartan_free;
 	scene_pack_h3_skeleton_of_look = skeleton_of_look;
+	scene_packs_build_gate = look_build_gate;
 	if (pack->level)
 		h2_recipe_make(recipe, sizeof(recipe), pack->name, pack->level, pack->elite);
 	else
@@ -573,6 +756,101 @@ static struct
 	struct h3_spartan_skeleton skeleton;
 	unsigned char nodes[H3_SPARTAN_MAXIMUM_NODES * sizeof(struct model_node)];
 } level_skeletons[2];
+
+#define LEVEL_SKELETON_FILE_MAGIC 0x53454F42UL
+
+/* a species' skeleton made from a model's nodes */
+static void level_skeleton_set(short species, struct model_node const *nodes, short count, unsigned long hash)
+{
+	struct h3_spartan_skeleton *skeleton = &level_skeletons[species].skeleton;
+	short index;
+
+	memset(skeleton, 0, sizeof(*skeleton));
+	skeleton->node_count = count;
+	skeleton->node_size = sizeof(struct model_node);
+	skeleton->nodes = level_skeletons[species].nodes;
+	memcpy(level_skeletons[species].nodes, nodes, (unsigned long)count * sizeof(struct model_node));
+	for (index = 0; index < count; index++)
+	{
+		memcpy(skeleton->names[index], nodes[index].name, 31);
+		skeleton->parents[index] = nodes[index].parent_node_index;
+		memcpy(skeleton->inverse[index], &nodes[index].runtime_default_inverse_matrix, 13 * sizeof(float));
+	}
+	__atomic_store_n(&level_skeletons[species].hash, hash, __ATOMIC_RELEASE);
+}
+
+static unsigned long nodes_hash(struct model_node const *nodes, short count)
+{
+	unsigned long hash = 2166136261UL;
+	short index;
+
+	for (index = 0; index < count; index++)
+		hash = fnv32(hash, nodes[index].name, (unsigned long)strnlen(nodes[index].name, sizeof(nodes[index].name)));
+	return hash;
+}
+
+/* a skeleton kept between runs: a lobby's look of a Halo 2 level is rebound to it
+with no such level loaded (t:\\packs\\bones_<species>.bin: a level's biped's
+nodes; anyone's file: checked as a model's are) */
+static void skeleton_file_path(short species, char *path, long size)
+{
+	snprintf(path, (size_t)size, "t:\\packs\\bones_%d.bin", species);
+}
+
+static void level_skeleton_save(short species, struct model_node const *nodes, short count)
+{
+	char path[64];
+	unsigned long header[2];
+	FILE *file;
+
+	skeleton_file_path(species, path, sizeof(path));
+	CreateDirectoryA("t:\\packs", NULL);
+	file = fopen(path, "wb");
+	if (!file)
+		return;
+	header[0] = LEVEL_SKELETON_FILE_MAGIC;
+	header[1] = (unsigned long)count;
+	fwrite(header, sizeof(header), 1, file);
+	fwrite(nodes, sizeof(struct model_node), (size_t)count, file);
+	fclose(file);
+}
+
+/* the file's skeleton of a species: its hash, 0 none */
+static unsigned long level_skeleton_load(short species)
+{
+	static unsigned char nodes[H3_SPARTAN_MAXIMUM_NODES * sizeof(struct model_node)];
+	char path[64];
+	unsigned long header[2];
+	struct model_node const *read = (struct model_node const *)nodes;
+	unsigned long hash;
+	FILE *file;
+	short index, count;
+
+	skeleton_file_path(species, path, sizeof(path));
+	file = fopen(path, "rb");
+	if (!file)
+		return 0;
+	if (fread(header, sizeof(header), 1, file) != 1 || header[0] != LEVEL_SKELETON_FILE_MAGIC ||
+		header[1] < 1 || header[1] > H3_SPARTAN_MAXIMUM_NODES ||
+		fread(nodes, sizeof(struct model_node), (size_t)header[1], file) != (size_t)header[1])
+	{
+		fclose(file);
+		return 0;
+	}
+	fclose(file);
+	count = (short)header[1];
+	for (index = 0; index < count; index++)
+	{
+		if (!memchr(read[index].name, 0, sizeof(read[index].name)) || read[index].parent_node_index < NONE ||
+			read[index].parent_node_index >= count)
+		{
+			return 0;
+		}
+	}
+	hash = nodes_hash(read, count);
+	level_skeleton_set(species, read, count, hash);
+	return hash;
+}
 
 static boolean skeleton_of_look(char const *look, struct h3_spartan_skeleton *skeleton)
 {
@@ -603,12 +881,11 @@ static unsigned long level_skeleton(short species)
 	struct object_definition const *definition;
 	struct model const *model;
 	struct model_node const *nodes;
-	struct h3_spartan_skeleton *skeleton = &level_skeletons[species].skeleton;
-	unsigned long hash = 2166136261UL;
-	short index;
+	unsigned long hash;
 
+	/* (no such biped loaded, a lobby's: the last one seen, of this run or kept) */
 	if (biped == NONE)
-		return 0;
+		return level_skeletons[species].hash ? level_skeletons[species].hash : level_skeleton_load(species);
 	definition = (struct object_definition const *)tag_get('bipd', biped);
 	if (definition->object.model.index == NONE)
 		return 0;
@@ -616,22 +893,14 @@ static unsigned long level_skeleton(short species)
 	if (model->nodes.count < 1 || model->nodes.count > H3_SPARTAN_MAXIMUM_NODES)
 		return 0;
 	nodes = (struct model_node const *)model->nodes.address;
-	for (index = 0; index < model->nodes.count; index++)
-		hash = fnv32(hash, nodes[index].name, (unsigned long)strlen(nodes[index].name));
+	hash = nodes_hash(nodes, (short)model->nodes.count);
 	if (level_skeletons[species].hash == hash)
 		return hash;
-	memset(skeleton, 0, sizeof(*skeleton));
-	skeleton->node_count = (short)model->nodes.count;
-	skeleton->node_size = sizeof(struct model_node);
-	skeleton->nodes = level_skeletons[species].nodes;
-	memcpy(level_skeletons[species].nodes, nodes, (unsigned long)model->nodes.count * sizeof(struct model_node));
-	for (index = 0; index < model->nodes.count; index++)
-	{
-		memcpy(skeleton->names[index], nodes[index].name, 31);
-		skeleton->parents[index] = nodes[index].parent_node_index;
-		memcpy(skeleton->inverse[index], &nodes[index].runtime_default_inverse_matrix, 13 * sizeof(float));
-	}
-	__atomic_store_n(&level_skeletons[species].hash, hash, __ATOMIC_RELEASE);
+	/* (the file's, a machine's first since it was kept) */
+	if (level_skeleton_load(species) == hash)
+		return hash;
+	level_skeleton_set(species, nodes, (short)model->nodes.count, hash);
+	level_skeleton_save(species, nodes, (short)model->nodes.count);
 	return hash;
 #endif
 }
@@ -645,6 +914,11 @@ static boolean level_multiplayer(void)
 
 static boolean level_halo2(void)
 {
+	/* (a session's lobby: the level its game will be on) */
+	char const *lobby_map = look_net_lobby_map();
+
+	if (lobby_map)
+		return custom_edition_maps_h2_level(lobby_map);
 	return global_scenario_index != NONE && custom_edition_maps_h2_level(tag_get_name(global_scenario_index));
 }
 
@@ -855,6 +1129,8 @@ void player_looks_local(short local_player_index, struct player_look *look)
 		emblem.colors[1], look);
 }
 
+static void look_sanitized(struct player_look *look);
+
 boolean player_looks_of_player(long player_index, struct player_look *look)
 {
 	struct player_datum *player = player_index != NONE && player_data ? player_try_and_get(player_index) : NULL;
@@ -870,16 +1146,7 @@ boolean player_looks_of_player(long player_index, struct player_look *look)
 		return FALSE;
 	/* (what came from another machine, as this one can show it: its own
 	tables' indices, a stand-in for what it has no files for) */
-	{
-		uint8_t counts[PLAYER_LOOK_PARTS];
-		struct h3_model_catalog const *catalog = catalog_get(look->model);
-		short part;
-
-		for (part = 0; part < PLAYER_LOOK_PARTS; part++)
-			counts[part] = (uint8_t)(player_looks_part_count(look->model, part) > 0 ? player_looks_part_count(look->model, part) - 1 : 0);
-		player_look_sanitize(look, catalog ? (uint32_t)catalog->identity : 0, h2_emblem_available(),
-			player_looks_model_offered(PLAYER_LOOK_MODEL_H3_SPARTAN), player_looks_model_offered(PLAYER_LOOK_MODEL_H3_ELITE), catalog ? counts : NULL);
-	}
+	look_sanitized(look);
 	return TRUE;
 }
 
@@ -899,6 +1166,13 @@ void player_looks_map_unloaded(void)
 	player_looks.worn_count = 0;
 	memset(player_looks.remembered, 0, sizeof(player_looks.remembered));
 	player_looks.remembered_next = 0;
+	/* (a map's end is a lobby's too: what it builds begins again) */
+	player_look_build_budget_lobby(&player_looks.budget);
+	player_looks.lobby_serial = 0;
+	player_looks.lobby_builds = FALSE;
+	kept_packs_take();
+	kept_packs.map_count = 0;
+	kept_packs_give();
 }
 
 /* the worn look of this pack: granted first (player_look_limits.h), its recipe
@@ -916,11 +1190,15 @@ static short worn_of_pack(struct look_pack const *pack, short owner, short local
 		owners[index] = player_looks.worn[index].owner;
 		pending += player_looks.worn[index].model_tag == NONE;
 	}
-	if (!player_look_worn_grant(owners, player_looks.worn_count, owner, local_players, scene_packs_table_places() - pending) ||
+	/* (another machine's in a game: its pack from the disk, or the level's own - a
+	build is the lobby's) */
+	if ((owner != PLAYER_LOOK_OWNER_LOCAL && !scene_packs_file_present(pack->name)) ||
+		!player_look_worn_grant(owners, player_looks.worn_count, owner, local_players, scene_packs_table_places() - pending) ||
 		!look_pack_register(pack))
 	{
 		return NONE;
 	}
+	kept_pack_note(pack->name, owner == PLAYER_LOOK_OWNER_LOCAL);
 	index = player_looks.worn_count;
 	memset(&player_looks.worn[index], 0, sizeof(player_looks.worn[index]));
 	snprintf(player_looks.worn[index].pack, PACK_NAME_SIZE, "%s", pack->name);
@@ -930,6 +1208,73 @@ static short worn_of_pack(struct look_pack const *pack, short owner, short local
 	player_looks.worn[index].maps[1].biped_model = NONE;
 	__atomic_store_n(&player_looks.worn_count, (short)(index + 1), __ATOMIC_RELEASE);
 	return index;
+}
+
+/* (a look this machine would have no files for: a stand-in, player_looks_of_player's) */
+static void look_sanitized(struct player_look *look)
+{
+	uint8_t counts[PLAYER_LOOK_PARTS];
+	struct h3_model_catalog const *catalog = catalog_get(look->model);
+	short part;
+
+	for (part = 0; part < PLAYER_LOOK_PARTS; part++)
+		counts[part] = (uint8_t)(player_looks_part_count(look->model, part) > 0 ? player_looks_part_count(look->model, part) - 1 : 0);
+	player_look_sanitize(look, catalog ? (uint32_t)catalog->identity : 0, h2_emblem_available(),
+		player_looks_model_offered(PLAYER_LOOK_MODEL_H3_SPARTAN), player_looks_model_offered(PLAYER_LOOK_MODEL_H3_ELITE), catalog ? counts : NULL);
+}
+
+/* (a session's lobby, each frame) the packs of everyone's looks for its game built
+before it: the only place another machine's look makes a build
+(player_look_limits.h). Gone through when the table or the level changes */
+static void lobby_update(void)
+{
+#ifndef HALO_VITA
+	char const *map = look_net_lobby_map();
+	unsigned long serial = look_net_table_serial();
+	boolean halo2;
+	int machine, controller;
+
+	if (!map)
+		return;
+	/* (the builds are the player's wait: never held for a map's copy) */
+	if (player_looks.lobby_builds)
+		scene_packs_prebuilds_wanted_now();
+	halo2 = custom_edition_maps_h2_level(map);
+	if (serial == player_looks.lobby_serial && halo2 == player_looks.lobby_halo2)
+		return;
+	player_looks.lobby_serial = serial;
+	player_looks.lobby_halo2 = halo2;
+	for (machine = 0; machine < PLAYER_LOOK_NET_MACHINES; machine++)
+	{
+		for (controller = 0; controller < PLAYER_LOOK_NET_PLAYERS; controller++)
+		{
+			struct player_look look;
+			struct look_pack pack;
+			int own = 0;
+
+			if (!look_net_table_look(machine, controller, &look, &own))
+				continue;
+			if (!own)
+				look_sanitized(&look);
+			if (!look_pack_of(&look, halo2, FALSE, &pack))
+				continue;
+			kept_pack_note(pack.name, own);
+			/* (each pack once: asked for already, this lobby) */
+			if (scene_packs_status(pack.name, NULL, NULL, 0) != _scene_pack_state_none)
+				continue;
+			if (!own && !scene_packs_file_present(pack.name) && !player_look_build_budget_take(&player_looks.budget, machine, halo2 ? 1 : 0))
+			{
+				platform_log("player looks: machine %d's look %s not built: the lobby's builds are taken", machine, pack.name);
+				continue;
+			}
+			if (look_pack_register(&pack) && scene_packs_prebuild(pack.name) != _scene_pack_state_none)
+			{
+				platform_log("player looks: machine %d's look %s for the lobby's game", machine, pack.name);
+				player_looks.lobby_builds = TRUE;
+			}
+		}
+	}
+#endif
 }
 
 static void panel_update(void);
@@ -944,7 +1289,19 @@ void player_looks_update(void)
 	for (index = 0; index < MAXIMUM_LOOK_PLAYERS; index++)
 		player_looks.players[index].known = FALSE;
 	if (!player_data || !game_in_progress() || !level_multiplayer())
+	{
+		lobby_update();
 		return;
+	}
+#ifndef HALO_VITA
+	/* (a Halo 2 level's bipeds' skeletons, for the next lobby's builds) */
+	if (level_halo2() && player_looks.skeletons_epoch != scene_packs_map_epoch())
+	{
+		player_looks.skeletons_epoch = scene_packs_map_epoch();
+		level_skeleton(H2_PLAYER_MODEL_SPARTAN);
+		level_skeleton(H2_PLAYER_MODEL_ELITE);
+	}
+#endif
 	data_iterator_new(&iterator, player_data);
 	while ((player = data_iterator_next(&iterator)) != NULL)
 		local_players += player->local_player_index != NONE;
@@ -988,7 +1345,7 @@ void player_looks_update(void)
 
 		if (worn->model_tag != NONE)
 			continue;
-		state = scene_packs_want(worn->pack);
+		state = worn->owner == PLAYER_LOOK_OWNER_LOCAL ? scene_packs_want(worn->pack) : scene_packs_want_built(worn->pack);
 		if (state == _scene_pack_state_loaded)
 		{
 			long roots[1];
@@ -1208,48 +1565,8 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 
 void player_looks_packs_prune(void)
 {
-#ifndef HALO_VITA
-	/* (each look is a pack of tens of MB in t:\packs: only the latest kept) */
-	char directory[1024], entry[256];
-	struct { char name[48]; unsigned long seconds; } packs[MAXIMUM_KEPT_PACKS + 1];
-	short count = 0;
-	void *listing;
-
-	platform_translate_path("t:\\packs", directory, sizeof(directory));
-	listing = posix_directory_open(directory);
-	while (listing && posix_directory_next(listing, entry, sizeof(entry)))
-	{
-		char path[1300];
-		struct posix_file_information information;
-		long length = (long)strlen(entry);
-		short index, oldest = 0;
-
-		if (strncmp(entry, "h3_", 3) || length < 6 || length >= 48 || strcmp(entry + length - 5, ".pack"))
-			continue;
-		snprintf(path, sizeof(path), "%s/%s", directory, entry);
-		if (posix_stat(path, &information) != 0)
-			continue;
-		snprintf(packs[count].name, sizeof(packs[count].name), "%s", entry);
-		packs[count].seconds = information.modification_seconds;
-		count++;
-		if (count <= MAXIMUM_KEPT_PACKS)
-			continue;
-		/* (one too many: the oldest goes, its mark too) */
-		for (index = 1; index < count; index++)
-		{
-			if (packs[index].seconds < packs[oldest].seconds)
-				oldest = index;
-		}
-		snprintf(path, sizeof(path), "%s/%s", directory, packs[oldest].name);
-		remove(path);
-		snprintf(path, sizeof(path), "%s/%s.ok", directory, packs[oldest].name);
-		remove(path);
-		platform_log("player looks: %s removed, the oldest of the looks kept", packs[oldest].name);
-		packs[oldest] = packs[--count];
-	}
-	if (listing)
-		posix_directory_close(listing);
-#endif
+	/* (each look is a pack of tens of MB in t:\\packs; a build may be writing one) */
+	packs_room_make(0, 0, FALSE);
 }
 
 char const *player_looks_preview_pack(struct player_look_saved const *saved)
@@ -1261,6 +1578,7 @@ char const *player_looks_preview_pack(struct player_look_saved const *saved)
 	saved_to_look(saved, 0, &look);
 	if (look.model == PLAYER_LOOK_MODEL_H1_SPARTAN || !look_pack_of(&look, FALSE, TRUE, &pack) || !look_pack_register(&pack))
 		return NULL;
+	kept_pack_note(pack.name, TRUE);
 	snprintf(name, sizeof(name), "%s", pack.name);
 	return name;
 }

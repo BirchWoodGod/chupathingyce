@@ -194,6 +194,8 @@ struct scene_pack_slot
 	char why[SCENE_PACK_WHY_SIZE];
 	/* (Forge's lobby: scene_packs_prebuild) built, not loaded */
 	boolean build_only;
+	/* (scene_packs_want_built) loaded if it is built, never built for this */
+	boolean load_only;
 	/* (scene_packs_release) to be let go, loaded, once it is the last
 	loaded and nothing uses it; a load that waits for room (said once) */
 	boolean release_wanted;
@@ -361,7 +363,7 @@ boolean scene_packs_recipe_register(
 	char const *text)
 {
 	unsigned long size = text ? (unsigned long)strlen(text) : 0;
-	char *copy;
+	char *copy, *replaced = NULL;
 	boolean kept;
 
 	if (!name || !*name || strlen(name) >= SCENE_PACK_NAME_SIZE || !size || size > SCENE_PACK_MAXIMUM_RECIPE_BYTES)
@@ -371,10 +373,12 @@ boolean scene_packs_recipe_register(
 		return FALSE;
 	memcpy(copy, text, size + 1);
 	made_recipes_take();
-	kept = scene_pack_recipes_put(&scene_packs_made_recipes, name, copy, size) != 0;
+	kept = scene_pack_recipes_put(&scene_packs_made_recipes, name, copy, size, &replaced) != 0;
 	made_recipes_give();
 	if (!kept)
 		free(copy);
+	if (replaced)
+		free(replaced);
 	return kept;
 }
 
@@ -841,6 +845,8 @@ static void pack_window_free(void *data, unsigned long size)
 		free(data);
 }
 
+boolean (*scene_packs_build_gate)(char const *name, char *why, long why_size) = NULL;
+
 static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned char *scratch, unsigned long scratch_size,
 	boolean only_first, boolean shared, short *left)
 {
@@ -857,6 +863,19 @@ static void packs_prepare(struct scene_pack_slot **slots, short count, unsigned 
 		if (pack_current(slots[index]))
 		{
 			state_set(slots[index], _scene_pack_state_ready);
+			continue;
+		}
+		/* (a look of another machine's in a game: built in a lobby alone) */
+		if (slots[index]->load_only)
+		{
+			platform_log("scene packs: %s: not built here: %s", slots[index]->name, slots[index]->why);
+			state_set(slots[index], _scene_pack_state_failed);
+			continue;
+		}
+		if (scene_packs_build_gate && !scene_packs_build_gate(slots[index]->name, slots[index]->why, sizeof(slots[index]->why)))
+		{
+			platform_log("scene packs: %s: not built: %s", slots[index]->name, slots[index]->why);
+			state_set(slots[index], _scene_pack_state_failed);
 			continue;
 		}
 		need[index] = slots[index];
@@ -1191,7 +1210,9 @@ static void pack_stage(struct scene_pack_slot *slot, unsigned char *room, unsign
 		slot->refused = TRUE;
 		return;
 	}
-	if (!data_checked)
+	/* (a look's: the stamp's time is the pack's last use, its own the identity the
+	stamp records: player_looks.c's oldest go first) */
+	if (!data_checked || !strncmp(slot->name, "h3_", 3))
 		stamp_write(slot);
 	scene_pack_instances(room, &count);
 	if (count <= 0 || scene_packs.job.first_index < 0 || scene_packs.job.first_index > 0x7FFF - count)
@@ -1862,8 +1883,9 @@ static void packs_release(void)
 
 /* ---------- public code */
 
-short scene_packs_want(
-	char const *name)
+static short pack_want(
+	char const *name,
+	boolean load_only)
 {
 	struct scene_pack_slot *slot;
 	long count;
@@ -1879,6 +1901,7 @@ short scene_packs_want(
 		slot = slot_new(name);
 		if (!slot)
 			return _scene_pack_state_failed;
+		slot->load_only = load_only;
 		build_thread_start();
 	}
 	/* (one whose build had no memory, let go and wanted again: built
@@ -1923,6 +1946,31 @@ short scene_packs_want(
 	slot->build_only = FALSE;
 	slot->release_wanted = FALSE;
 	return state_get(slot);
+}
+
+short scene_packs_want(
+	char const *name)
+{
+	return pack_want(name, FALSE);
+}
+
+short scene_packs_want_built(
+	char const *name)
+{
+	return pack_want(name, TRUE);
+}
+
+boolean scene_packs_file_present(
+	char const *name)
+{
+	char path[96];
+	FILE *file;
+
+	snprintf(path, sizeof(path), "%s\\%s.pack", SCENE_PACKS_FOLDER, name);
+	file = fopen(path, "rb");
+	if (file)
+		fclose(file);
+	return file != NULL;
 }
 
 void scene_packs_release(
@@ -2484,8 +2532,9 @@ static void pauses_set(void)
 	__atomic_store_n(&scene_packs.card_shared, shared, __ATOMIC_RELEASE);
 	if (wanted_now)
 		copying = FALSE;
-	/* (a PC's disk has room for a build beside a network game: a player's look
-	seen in a game is made there: player_looks.c) */
+	/* (a PC's disk has room for a build beside a network game: the player's own
+	look, chosen too late for the lobby. Another machine's is built in the lobby
+	alone: player_looks.c) */
 #ifdef HALO_VITA
 	__atomic_store_n(&scene_packs.pause_builds, copying || network, __ATOMIC_RELEASE);
 #else

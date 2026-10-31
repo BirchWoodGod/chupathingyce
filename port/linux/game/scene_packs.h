@@ -59,6 +59,20 @@ with a Custom Edition one): its state now */
 short scene_packs_want(
 	char const *name);
 
+/* the same, but only if it is built already: never built for this (a look from
+another machine in a game: its pack is built in a lobby): failed if there is no
+current pack */
+short scene_packs_want_built(
+	char const *name);
+
+/* whether t:\\packs holds a file for that recipe (current or not) */
+boolean scene_packs_file_present(
+	char const *name);
+
+/* (player_looks.c) asked on the thread building it, before a pack is built:
+FALSE, and why, if it is not to be (NULL: all are) */
+extern boolean (*scene_packs_build_gate)(char const *name, char *why, long why_size);
+
 /* (the menus' preview) the pack of that recipe let go: once it is the last
 loaded and nothing uses it (its objects deleted, its sounds silent), at the
 top of a frame, its tag cache room, file range and slot given back. Wanted

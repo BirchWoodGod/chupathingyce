@@ -44,13 +44,15 @@ struct scene_pack_recipes
 int scene_pack_recipes_is_look(
 	char const *name);
 
-/* text (malloc's, size bytes, taken) kept as name's: 0 if the pool is full, text
-not taken. name must fit */
+/* text (the caller's allocation, size bytes, taken) kept as name's, *replaced what
+it takes the place of (NULL none: the caller's to free, by the same allocator): 0
+if the pool is full, text not taken. name must fit */
 int scene_pack_recipes_put(
 	struct scene_pack_recipes *recipes,
 	char const *name,
 	char *text,
-	unsigned long size);
+	unsigned long size,
+	char **replaced);
 
 /* name's text and size, NULL if it has none */
 char const *scene_pack_recipes_find(

@@ -39,6 +39,7 @@ boolean network_game_client_send_to_server(struct network_game_client *client, v
 void platform_log(char const *format, ...);
 unsigned long system_milliseconds(void);
 boolean network_game_is_splitscreen_local(void);
+int halo_main_menu_loaded(void);
 
 /* (network_messages.c's packet table: the classes of the messages) */
 #define LOOK_NET_CLASS_CLIENT 3
@@ -166,6 +167,37 @@ int look_net_player(long player_index, struct player_look *look)
 	if (!known)
 		return 0;
 	*look = *known;
+	return 1;
+}
+
+char const *look_net_lobby_map(void)
+{
+	struct network_game_client *client;
+	struct network_game_server *server;
+	struct network_game *game;
+
+	if (!look_net.in_game || !halo_main_menu_loaded())
+		return NULL;
+	client = global_network_game_client_get();
+	server = global_network_game_server_get();
+	game = server ? network_game_server_get_game(server) : client ? network_game_client_get_game(client) : NULL;
+	return game ? game->map.name : NULL;
+}
+
+unsigned long look_net_table_serial(void)
+{
+	return look_net.table.serial;
+}
+
+int look_net_table_look(int machine, int controller, struct player_look *look, int *own)
+{
+	struct network_game_client *client = global_network_game_client_get();
+	struct player_look const *known = player_look_net_table_get(&look_net.table, machine, controller);
+
+	if (!known)
+		return 0;
+	*look = *known;
+	*own = client && network_game_client_get_machine_index(client) == machine;
 	return 1;
 }
 
