@@ -11,6 +11,10 @@ the bottom, over the game, paused. The art is this folder's own
 	<font name="h3/font_title" file="halo3/font_title.bin"/>
 	<font name="h3/font_item" file="halo3/font_item.bin"/>
 	<font name="h3/font_small" file="halo3/font_small.bin"/>
+	<!-- (under the plate's emblem: this file is read for a level's tags too, where the profile screens' h3/swatch is not) -->
+	<bitmap name="h3/pause_plate_emblem">
+		<frame png="online/plate_emblem_none.png" width="16" height="16"/>
+	</bitmap>
 	<bitmap name="h3/haze">
 		<frame png="halo3/haze.png" width="64" height="64"/>
 	</bitmap>
@@ -124,7 +128,7 @@ the bottom, over the game, paused. The art is this folder's own
 	</widget>
 	<widget name="h3/pause/column" left="48" top="112" width="236" height="112" bitmap="h3/column"/>
 	<widget name="h3/pause/players" type="text" left="380" top="92" width="200" height="16" font="h3/font_small" color="#FFEEF2F6" string_list="h3/pause_items" string_index="7"/>
-	<widget name="h3/pause/plate_emblem" left="383" top="110" width="16" height="16" bitmap="h3/swatch"/>
+	<widget name="h3/pause/plate_emblem" left="383" top="110" width="16" height="16" bitmap="h3/pause_plate_emblem"/>
 	<widget name="h3/pause/nameplate" type="text" left="380" top="110" width="256" height="16" bitmap="h3/nameplate" font="h3/font_small" color="#FF10220A" text_x="22">
 		<data input="port h3 nameplate"/>
 		<child widget="h3/pause/plate_emblem"/>

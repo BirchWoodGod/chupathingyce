@@ -1002,8 +1002,8 @@ for case in $cases; do
 		sed -n '/ui: screen pc.h3.pregame.screen/,$p' "$log" | grep -a "ui: screen" | sed -n 2p | grep -q "pc.h3.mp.screen" ||
 			fail h3hostonline "B on the game's lobby did not go back to the multiplayer lobby"
 		grep -aq "ui: screen pc.h3.setup.screen" "$log" && fail h3hostonline "START GAME opened Create Game on the way"
-		grep -a "ui: screen" "$log" | grep -av "pc.h3" &&
-			fail h3hostonline "a screen not of the Halo 3 set opened (above)"
+		grep -a "ui: screen" "$log" | grep -av "pc.h3\|pc.online.hub" &&
+			fail h3hostonline "a screen not of the Halo 3 set or the hub opened (above)"
 		grep -aq "ui: screen pc.setup.screen" "$out/h3hostonline_classic/run.log" ||
 			fail h3hostonline "Menu style Halo CE's CREATE GAME INTERNET did not open OpenCE's Server Setup"
 		[ -n "${HALO_TEST_SHOTS:-}" ] && mkdir -p "$HALO_TEST_SHOTS/h3hostonline" &&
@@ -2297,10 +2297,10 @@ for case in $cases; do
 			grep -aq "ui: screen pc.h3.map.screen" "$out/$name/run.log" || fail $name "MAP did not open the lobby's map picker"
 		done
 		grep -aq "mod manager: mygulch turned off" "$out/h3modspicker/run.log" || fail h3modspicker "mygulch was not turned off"
-		grep -aq "menus: h3 mp: the map picker: 13 maps (0 custom)" "$out/h3modspicker/run.log" ||
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 0 custom" "$out/h3modspicker/run.log" ||
 			fail h3modspicker "the map picker offered mygulch, turned off"
 		grep -aq "mod manager: mygulch turned on" "$out/h3modspicker_on/run.log" || fail h3modspicker "mygulch was not turned on"
-		grep -aq "menus: h3 mp: the map picker: 14 maps (1 custom)" "$out/h3modspicker_on/run.log" ||
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 1 custom" "$out/h3modspicker_on/run.log" ||
 			fail h3modspicker "the map picker did not offer mygulch, turned on again" ;;
 	h3renamed)
 		renamed_data=$out/renamed-data
@@ -2317,10 +2317,8 @@ for case in $cases; do
 			ln -s "$(readlink -f "$ce_maps/extinction.map")" "$renamed_data/maps/extinction.map"
 			ln -s "$(readlink -f "$ce_maps/extinction.map")" "$renamed_data/maps/cursed-extinction.map"
 		fi
-		# (MULTIPLAYER, down two to MAP, A: the picker; down thirteen to the first custom row, A)
-		renamed_pad="$h3mppad down:150:500 down:150:500 a wait:150:2000"
-		for row in $(seq 1 13); do renamed_pad="$renamed_pad down:150:400"; done
-		renamed_pad="$renamed_pad a wait:150:3000"
+		# (MULTIPLAYER, down two to MAP, A: the picker; the left trigger to the CUSTOM folder, its first row, A)
+		renamed_pad="$h3mppad down:150:500 down:150:500 a wait:150:2000 lt:150:1000 a wait:150:3000"
 		run h3renamed "$renamed_data" 35 "$renamed_pad" HALO_MENU_STYLE=halo3 HALO_CUSTOM_EDITION=${renamed_ce:-0}
 		check_h3 h3renamed halo3
 		log=$out/h3renamed/run.log debug=$out/h3renamed/data/debug.txt
@@ -2365,13 +2363,12 @@ PY
 		grep -aq "starting precaching of map 'cursed-bloodgulch'" "$out/h3renamed_again/data/debug.txt" &&
 			fail h3renamed_again "the renamed copy's cache file was not found by its name (copied again)" ;;
 	h3mpcustom)
-		# (MULTIPLAYER: the lobby on SYSTEM LINK; down two to MAP, A: the picker; down thirteen: past the
-		# last row it scrolls to MYGULCH; A: chosen; down to START GAME, A: the profile, A to join, A
-		# the profile, A: the game hosted on mygulch, its lobby)
+		# (MULTIPLAYER: the lobby on SYSTEM LINK; down two to MAP, A: the picker on its HALO CE folder; the
+		# left trigger, round to the last folder with maps, CUSTOM: MYGULCH; A: chosen; down to START GAME,
+		# A: the profile, A to join, A the profile, A: the game hosted on mygulch, its lobby)
 		mods_data "$out/h3mods-data"
 		mpcustom_pad="$h3mppad down:150:500 down:150:500 a wait:150:2000 @00-picker:0:300"
-		for row in $(seq 1 13); do mpcustom_pad="$mpcustom_pad down:150:400"; done
-		mpcustom_pad="$mpcustom_pad @01-picker-custom:0:300 a wait:150:2000 @02-lobby-custom:0:300 down:150:500 a wait:150:3000"
+		mpcustom_pad="$mpcustom_pad lt:150:1000 @01-picker-custom:0:300 a wait:150:2000 @02-lobby-custom:0:300 down:150:500 a wait:150:3000"
 		mpcustom_pad="$mpcustom_pad a wait:150:3000 a wait:150:3000 a wait:150:3000 wait:150:4000 @03-pregame:0:300"
 		rm -rf "$out/h3mpcustom_shots"
 		mkdir -p "$out/h3mpcustom_shots"
@@ -2385,9 +2382,9 @@ PY
 		check_h3 h3mpcustom_off halo3
 		log=$out/h3mpcustom/run.log
 		grep -aE "menus: h3 mp|menus: h3 maps|join: the host's map" "$log" | tail -8
-		grep -aq "menus: h3 mp: the map picker: 14 maps (1 custom)" "$log" ||
-			fail h3mpcustom "the picker did not list the custom map after the thirteen"
-		grep -aq "menus: h3 maps: Mygulch (14 of 14)" "$log" || fail h3mpcustom "the rows did not scroll to MYGULCH"
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 1 custom" "$log" ||
+			fail h3mpcustom "the picker did not list the custom map in its folder"
+		grep -aq "menus: h3 maps: Mygulch (1 of 1 in CUSTOM" "$log" || fail h3mpcustom "the trigger did not open the CUSTOM folder on MYGULCH"
 		grep -aq "menus: h3 mp: map Mygulch (a custom map: levels.test.mygulch.mygulch)" "$log" ||
 			fail h3mpcustom "choosing MYGULCH did not set the lobby's map to it"
 		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: MYGULCH" "$log" ||
@@ -2405,7 +2402,7 @@ PY
 			fail h3mpcustom "mygulch off: the lobby did not leave it"
 		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: BATTLE CREEK" "$log" ||
 			fail h3mpcustom "mygulch off: the lobby is not on Battle Creek"
-		grep -aq "menus: h3 mp: the map picker: 13 maps (0 custom)" "$log" ||
+		grep -aqE "menus: h3 mp: the map picker: .*: folders, 13 Halo CE, [0-9]+ Halo 2, 0 custom" "$log" ||
 			fail h3mpcustom "mygulch off: the picker still listed it"
 		[ -n "${HALO_TEST_SHOTS:-}" ] && mkdir -p "$HALO_TEST_SHOTS/h3mpcustom" &&
 			cp "$out"/h3mpcustom_shots/*.bmp "$HALO_TEST_SHOTS/h3mpcustom/" 2>/dev/null ;;

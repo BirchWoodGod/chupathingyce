@@ -882,6 +882,7 @@ static struct
 	int until_index;
 	/* (the step's press given to a poll) */
 	int seen_down;
+	int seen_up;
 	struct
 	{
 		char name[48];
@@ -1132,11 +1133,18 @@ static void test_pad_gamepad(XINPUT_GAMEPAD *pad)
 			}
 			return;
 		}
-		if (elapsed < test_pad.steps[test_pad.index].hold_ms + test_pad.steps[test_pad.index].pause_ms)
+		/* (and seen released by one poll, however long the frame: a stall of
+		seconds ran two presses together and the menu saw one, h3offline's
+		sixth down of the map list) */
+		if (elapsed < test_pad.steps[test_pad.index].hold_ms + test_pad.steps[test_pad.index].pause_ms || !test_pad.seen_up)
+		{
+			test_pad.seen_up = 1;
 			return;
+		}
 		test_pad.started += test_pad.steps[test_pad.index].hold_ms + test_pad.steps[test_pad.index].pause_ms;
 		test_pad.index++;
 		test_pad.seen_down = 0;
+		test_pad.seen_up = 0;
 		if (test_pad.index < test_pad.count)
 			test_pad_step_begin();
 		else
