@@ -4443,6 +4443,14 @@ static void player_examine_nearby_device(
 	unit = unit_get(player->unit_index);
 	device = device_get(device_index);
 	unit_get_camera_position(player->unit_index, &camera_position);
+#ifdef HALO_LINUX
+	/* port, debug: HALO_H2_DEVICE_LOG=2 logs each test of a control looked at (the Halo 2 levels' switches) */
+	if (getenv("HALO_H2_DEVICE_LOG") && atoi(getenv("HALO_H2_DEVICE_LOG")) >= 2)
+		platform_log("device examine: %08lx aimed %d front %d changeable %d (camera %.2f %.2f %.2f aim %.2f %.2f %.2f)", (unsigned long)device_index,
+			(int)fast_vector_intersects_sphere(&camera_position, &unit->unit.aiming_vector, &device->object.bounding_sphere_center, device->object.bounding_sphere_radius),
+			(int)device_frontfacing(device_index, &camera_position, &unit->unit.aiming_vector), (int)device_can_change_position(device_index),
+			camera_position.x, camera_position.y, camera_position.z, unit->unit.aiming_vector.i, unit->unit.aiming_vector.j, unit->unit.aiming_vector.k);
+#endif
 	if (fast_vector_intersects_sphere(
 		&camera_position,
 		&unit->unit.aiming_vector,

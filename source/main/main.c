@@ -4929,10 +4929,13 @@ static void main_test_commands_update(
 					object->object.position.z);
 				/* (a device: its position and power, the Halo 2 machines' tests) */
 				if (TEST_FLAG(_object_mask_device, object->object.type))
-					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d", (unsigned long)iterator.index,
+					platform_log("where %lx device position %.3f power %.3f, %s, cluster %d, type %d, groups %d/%d, bounds %.2f %.2f %.2f r %.2f", (unsigned long)iterator.index,
 						device_get_position(iterator.index), device_get_power(iterator.index),
 						TEST_FLAG(object_header_get(iterator.index)->flags, _object_header_active_bit) ? "active" : "inactive",
-						(int)object_header_get(iterator.index)->cluster_index);
+						(int)object_header_get(iterator.index)->cluster_index, (int)object->object.type,
+						(int)((struct device_datum *)object)->device.position_group_index, (int)((struct device_datum *)object)->device.power_group_index,
+						object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z,
+						object->object.bounding_sphere_radius);
 			}
 		}
 		/* (@census: how many objects of each type there are, and how many

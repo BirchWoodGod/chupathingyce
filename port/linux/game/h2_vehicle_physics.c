@@ -76,6 +76,7 @@ HALO_H2_VEHICLE_LOG: each driven vehicle's state every 5 ticks.
 #include "units/units.h"
 #include "units/vehicle_datum.h"
 #include "h2_vehicle_physics.h"
+#include "h2_collision_damage.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1749,8 +1750,11 @@ boolean h2_vehicle_physics_update(
 	{
 		real_vector3d before = vehicle->object.translational_velocity;
 
+		h2_collision_damage_hull(vehicle_index, passive);
 		physics_update_with_forces(vehicle_index, mass_points, passive, touching_mask, H2VP_HULL_FRICTION, &force, &torque);
 		vector_from_points3d((real_point3d *)&before, (real_point3d *)&vehicle->object.translational_velocity, &s->physics_change);
+		/* (Halo 2's collision damage over this tick's contacts: h2_collision_damage.c) */
+		h2_collision_damage_tick(vehicle_index, d->has_collision ? d->collision : NULL);
 	}
 
 	/* (the body's damping, its heaviest rigid body's: a second's fraction
