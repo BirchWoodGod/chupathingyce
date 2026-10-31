@@ -296,6 +296,8 @@ static short h2_menu_screen(void)
 }
 
 static void h2_menu_leave_for_hub(char const *why);
+/* (the settings panel's Open the game hub: system_link_shortcut.h) */
+extern volatile int halo_hub_request;
 
 /* ---- the lobby's art (over this engine's lobby, on ui.map: the main
 menu level's bitmaps are not there - its art file's images made textures
@@ -1110,19 +1112,37 @@ static void h2_menu_lobby_contents(struct h2_menu_frame const *bars, struct h2_m
 		h2_menu_lobby_text(frame, body, 1, -130, -580, -170, -150, 1.0f, 1.0f, 1.0f, text);
 	}
 	h2_menu_lobby_text(frame, body, 1, -195, -675, -235, -300, 1.0f, 1.0f, 1.0f, h2_menu_lobby_words("gametype_options_format"));
+	/* (Halo 2's Quick Options, the five lines of its pregame lobby's card -
+	Score to Win Round, Round Time Limit, Starting Weapon, Weapons on Map,
+	Motion Sensor (Halo 2 Vista's lobby, a LIVE custom game) -, from this
+	engine's variant: its score, its options' time limit, its weapon set -
+	the game's own weapons "Map Default", as Halo 2 says it -, and whether
+	the motion sensor draws; the starting weapon is the map's here) */
 	{
 		struct universal_variant const *rules = &game->variant.universal_variant;
+		struct game_variant_options const *options = game_variant_options_get();
+		/* (game_engine.c enum game_engine_weapons, in its order) */
+		static char const *const weapon_sets[] =
+		{
+			"Map Default", "Pistols", "Assault Rifles", "Plasma Weapons", "Snipers", "No Sniping", "Rockets", "Shotguns",
+			"Short Range", "Human", "No Grenades",
+		};
 		char lines[6][64];
 		long count = 0;
 
-		snprintf(lines[count++], 64, "Score to Win: %ld", (long)rules->score_to_win);
-		snprintf(lines[count++], 64, "Teams: %s", rules->teams ? "On" : "Off");
-		snprintf(lines[count++], 64, "Respawn Time: %ld s", (long)rules->respawn_time / 30);
-		if (rules->lives > 0)
-			snprintf(lines[count++], 64, "Lives: %ld", (long)rules->lives);
+		if (rules->score_to_win > 0)
+			snprintf(lines[count++], 64, "Score to Win Round: %ld", (long)rules->score_to_win);
 		else
-			snprintf(lines[count++], 64, "Lives: Unlimited");
-		snprintf(lines[count++], 64, "Suicide Penalty: %ld s", (long)rules->suicide_penalty / 30);
+			snprintf(lines[count++], 64, "Score to Win Round: None");
+		if (options && options->time_limit > 0)
+			snprintf(lines[count++], 64, "Round Time Limit: %d Minute%s", (int)options->time_limit, options->time_limit == 1 ? "" : "s");
+		else
+			snprintf(lines[count++], 64, "Round Time Limit: None");
+		snprintf(lines[count++], 64, "Starting Weapon: Map Default");
+		snprintf(lines[count++], 64, "Weapons on Map: %s", rules->weapon_set >= 0 && rules->weapon_set < (long)NUMBEROF(weapon_sets) ?
+			weapon_sets[rules->weapon_set] : "Map Default");
+		snprintf(lines[count++], 64, "Motion Sensor: %s", TEST_FLAG(rules->flags, _game_variant_draw_object_in_motion_sensor_bit) ?
+			"On" : "Off");
 		for (k = 0; k < count; k++)
 			h2_menu_lobby_text(frame, body, 1, (short)(-235 - 40 * k), -675, (short)(-275 - 40 * k), -50, light[0], light[1], light[2],
 				lines[k]);
@@ -3193,6 +3213,13 @@ void h2_menu_main_menu_update(void)
 
 	h2_menu_lobby_update();
 	h2_menu_code_watch();
+	/* (the settings panel's Open the game hub while this menu is up: this
+	engine's menus are not running then, so it is answered here) */
+	if (h2_menu_scene() && h2_menu.loaded && __atomic_load_n(&halo_hub_request, __ATOMIC_ACQUIRE))
+	{
+		__atomic_store_n(&halo_hub_request, 0, __ATOMIC_RELEASE);
+		h2_menu_hub_leave();
+	}
 	if (h2_menu.pause_fallback)
 	{
 		char const *name = h2_menu.pause_fallback;

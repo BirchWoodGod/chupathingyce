@@ -238,20 +238,21 @@ static void system_link_shortcut_test(
 		done = TRUE;
 		return;
 	}
-	/* ("hub": 3 s into Halo 2's main menu too, which is a level) */
-	if (!main_menu_loaded && !(!strcmp(test, "hub") && h2_menu_scene()))
+	/* ("hub" or "hub:<ms>": into Halo 2's main menu too, which is a level,
+	after that long rather than 3 s) */
+	if (!main_menu_loaded && !(!strncmp(test, "hub", 3) && h2_menu_scene()))
 	{
 		since = 0;
 		return;
 	}
 	if (!since)
 		since = system_milliseconds() | 1;
-	if (system_milliseconds() - since < 3000)
+	if (system_milliseconds() - since < (!strncmp(test, "hub:", 4) ? (unsigned long)atol(test + 4) : 3000))
 		return;
 	done = TRUE;
 	platform_log("system link: HALO_SYSTEM_LINK_TEST=%s", test);
 	/* ("hub": the panel's Open the game hub, menu_functions.c hub) */
-	if (!strcmp(test, "hub"))
+	if (!strncmp(test, "hub", 3))
 	{
 		__atomic_store_n(&halo_hub_request, 1, __ATOMIC_RELEASE);
 		return;

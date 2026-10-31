@@ -3523,6 +3523,16 @@ static struct
 	struct browser_view map_view;
 	short map_cursor;
 	short map_page;
+	/* (1.2.0, lane 12) the picker's folders: each map's kind
+	(custom_edition_maps_level_kind), the folders that have maps (two or
+	more: folders_on, else the flat list as before), the folder open and
+	its maps' indices (map_cursor and map_view are rows of it) */
+	short map_kinds[H3_MAXIMUM_MAPS];
+	boolean folders_on;
+	short folder;
+	short folder_rows[H3_MAXIMUM_MAPS];
+	short folder_row_count;
+	short folder_counts[NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS];
 	char said[192];
 	char map_said[288];
 	/* the map's saved map variant played (forge_files.h: its file and
@@ -3943,6 +3953,85 @@ static void h3_mp_gametype_set(struct widget_instance *widget)
 	}
 }
 
+/* ---- the map picker's folders (1.2.0, lane 12: with Halo CE's maps,
+Halo 2's, custom maps and mods the flat list is too long for a pad): the
+one list filtered by game - HALO CE, HALO 2, CUSTOM MAPS, MODS -, a folder
+only when it has maps, and the filter only when two or more have them (one
+folder: the flat list as before). The picker opens on the folder of the
+lobby's map - the one used last -, the triggers (L and R) step to the
+next folder, named in the title; no screen more (the owner, Oct 30: the
+ElDewrito menus one simple flow for every game). The Classic styles keep
+the Xbox's list. */
+
+/* a folder's name, in the list's capitals */
+static char const *h3_mp_folder_name(short kind)
+{
+	switch (kind)
+	{
+	case _custom_edition_maps_kind_halo2:
+		return T("HALO 2");
+	case _custom_edition_maps_kind_custom:
+		return T("CUSTOM MAPS");
+	case _custom_edition_maps_kind_mod:
+		return T("MODS");
+	default:
+		return T("HALO CE");
+	}
+}
+
+/* the folder open's maps: their indices, in the list's order (every map
+with no folder level) */
+static void h3_mp_folder_rows_make(void)
+{
+	short index;
+
+	h3_mp.folder_row_count = 0;
+	for (index = 0; index < h3_mp.map_count; index++)
+	{
+		if (!h3_mp.folders_on || h3_mp.map_kinds[index] == h3_mp.folder)
+			h3_mp.folder_rows[h3_mp.folder_row_count++] = index;
+	}
+}
+
+/* the folder with maps after `kind` (step 1) or before it (-1), round */
+static short h3_mp_folder_step(short kind, short step)
+{
+	short k, next = kind;
+
+	for (k = 0; k < NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS; k++)
+	{
+		next = (short)((next + step + NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS) % NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS);
+		if (h3_mp.folder_counts[next] > 0)
+			return next;
+	}
+	return kind;
+}
+
+/* the folder `kind` opened: its rows, the cursor on the lobby's map when
+it is one of them, else its first */
+static void h3_mp_folder_open(short kind)
+{
+	short index;
+
+	h3_mp.folder = kind;
+	h3_mp_folder_rows_make();
+	h3_mp.map_cursor = 0;
+	for (index = 0; index < h3_mp.folder_row_count; index++)
+	{
+		short map = h3_mp.folder_rows[index];
+
+		if ((h3_mp.map_index != NONE && map == h3_mp.map_index) ||
+			(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[map], h3_mp.map_other)))
+		{
+			h3_mp.map_cursor = index;
+		}
+	}
+	browser_view_reset(&h3_mp.map_view);
+	h3_mp.pick_refocus = TRUE;
+	h3_mp.map_said[0] = 0;
+	platform_log("menus: h3 maps: folder %s: %d maps", h3_mp_folder_name(kind), h3_mp.folder_row_count);
+}
+
 /* (port h3 map focus: the map picker opened) its maps read as the Xbox's
 level list reads them: its thirteen, then the custom multiplayer maps in
 the maps folder that the mod manager has on (custom_edition_maps.c looks
@@ -3968,6 +4057,9 @@ static void h3_mp_maps_read(void)
 			continue;
 		snprintf(h3_mp.map_paths[slot], sizeof(h3_mp.map_paths[slot]), "%s", levels[index]);
 		h3_mp.map_displays[slot] = custom_edition_maps_level_display_index(index);
+		/* (its folder: Halo CE's own, Halo 2's, a custom map's, a mod's) */
+		h3_mp.map_kinds[slot] = index < H3_MAP_COUNT ? (short)_custom_edition_maps_kind_halo1 :
+			custom_edition_maps_level_kind(index);
 		h3_mp.map_names[slot][0] = 0;
 		if (index < H3_MAP_COUNT)
 			snprintf(h3_mp.map_names[slot], sizeof(h3_mp.map_names[slot]), "%s", T(h3_map_names[index]));
@@ -3981,14 +4073,39 @@ static void h3_mp_maps_read(void)
 		}
 		h3_mp.map_count++;
 	}
-	/* (the rows on the map chosen: the Xbox's, else a custom one by path) */
-	h3_mp.map_cursor = 0;
-	for (index = 0; index < h3_mp.map_count; index++)
+	/* (the map chosen: the Xbox's, else a custom one by path) */
 	{
-		if ((h3_mp.map_index != NONE && index == h3_mp.map_index) ||
-			(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[index], h3_mp.map_other)))
+		short chosen = 0;
+
+		for (index = 0; index < h3_mp.map_count; index++)
 		{
-			h3_mp.map_cursor = index;
+			if ((h3_mp.map_index != NONE && index == h3_mp.map_index) ||
+				(h3_mp.map_index == NONE && h3_mp.map_other[0] && !_stricmp(h3_mp.map_paths[index], h3_mp.map_other)))
+			{
+				chosen = index;
+			}
+		}
+		/* (the folders: each map's kind, how many each folder has; two or
+		more folders with maps and the picker has a folder level, opened
+		inside the chosen map's folder - the one used last -, B up to the
+		folders; one folder, the flat list as before) */
+		{
+			short kind, folders = 0;
+
+			memset(h3_mp.folder_counts, 0, sizeof(h3_mp.folder_counts));
+			for (index = 0; index < h3_mp.map_count; index++)
+				h3_mp.folder_counts[h3_mp.map_kinds[index]]++;
+			for (kind = 0; kind < NUMBER_OF_CUSTOM_EDITION_MAPS_KINDS; kind++)
+				folders += h3_mp.folder_counts[kind] > 0 ? 1 : 0;
+			h3_mp.folders_on = folders >= 2;
+			h3_mp.folder = h3_mp.map_kinds[chosen];
+		}
+		h3_mp_folder_rows_make();
+		h3_mp.map_cursor = 0;
+		for (index = 0; index < h3_mp.folder_row_count; index++)
+		{
+			if (h3_mp.folder_rows[index] == chosen)
+				h3_mp.map_cursor = index;
 		}
 	}
 	browser_view_reset(&h3_mp.map_view);
@@ -3996,8 +4113,10 @@ static void h3_mp_maps_read(void)
 	h3_mp.map_said[0] = 0;
 	h3_mp.picking_variant = FALSE;
 	h3_mp.pick_refocus = FALSE;
-	platform_log("menus: h3 mp: the map picker: %d maps (%d custom)", h3_mp.map_count,
-		MAX(h3_mp.map_count - H3_MAP_COUNT, 0));
+	platform_log("menus: h3 mp: the map picker: %d maps (%d custom): %s%d Halo CE, %d Halo 2, %d custom, %d mods",
+		h3_mp.map_count, MAX(h3_mp.map_count - H3_MAP_COUNT, 0), h3_mp.folders_on ? "folders, " : "one list, ",
+		h3_mp.folder_counts[_custom_edition_maps_kind_halo1], h3_mp.folder_counts[_custom_edition_maps_kind_halo2],
+		h3_mp.folder_counts[_custom_edition_maps_kind_custom], h3_mp.folder_counts[_custom_edition_maps_kind_mod]);
 }
 
 /* (port h3 maps) the map picker's rows (item_0 to item_12): the maps,
@@ -4017,6 +4136,24 @@ static void h3_mp_maps_update(struct widget_instance *list)
 		h3_mp_variants_update(list);
 		return;
 	}
+	/* (inside a folder: the triggers step to the next folder, not a page) */
+	if (h3_mp.folders_on && h3_mp.map_page)
+	{
+		h3_mp_folder_open(h3_mp_folder_step(h3_mp.folder, h3_mp.map_page));
+		h3_mp.map_page = 0;
+	}
+	if (h3_mp.folders_on)
+	{
+		char title[96];
+
+		/* ("SELECT MAP: HALO 2   L/R: HALO CE": the folder open, the one the
+		triggers step to) */
+		snprintf(title, sizeof(title), T("%s: %s   L/R: %s"), T("SELECT MAP"), h3_mp_folder_name(h3_mp.folder),
+			h3_mp_folder_name(h3_mp_folder_step(h3_mp.folder, 1)));
+		text_show(named(screen, "title"), title);
+	}
+	else
+		text_show(named(screen, "title"), T("SELECT MAP"));
 	for (index = 0, child = list->child; child; child = child->next, index++)
 	{
 		if (child == list->focused_child)
@@ -4028,24 +4165,25 @@ static void h3_mp_maps_update(struct widget_instance *list)
 		focused_row = NONE;
 		h3_mp.pick_refocus = FALSE;
 	}
-	target = browser_view_follow(&h3_mp.map_view, H3_MAP_ROWS, h3_mp.map_count, (int)focused_row, h3_mp.map_cursor,
+	target = browser_view_follow(&h3_mp.map_view, H3_MAP_ROWS, h3_mp.folder_row_count, (int)focused_row, h3_mp.map_cursor,
 		h3_mp.map_page);
 	h3_mp.map_page = 0;
 	h3_mp.map_cursor = (short)target;
 	for (index = 0, child = list->child; child; child = child->next, index++)
 	{
 		boolean shown = index < h3_mp.map_view.visible;
+		short map = shown ? h3_mp.folder_rows[h3_mp.map_view.offset + index] : 0;
 		char text[64];
 
 		widget_instance_set_visibility_recursive(child, shown);
 		child->disabled = !shown;
 		if (!shown)
 			continue;
-		snprintf(text, sizeof(text), "%s", h3_mp.map_names[h3_mp.map_view.offset + index]);
+		snprintf(text, sizeof(text), "%s", h3_mp.map_names[map]);
 		h3_capitals(text);
 		/* (one of the Xbox's maps whose file is not there, or cannot be
 		played: marked, not chosen, h3_mp_map_set) */
-		switch (map_check(h3_mp.map_paths[h3_mp.map_view.offset + index], NULL, 0))
+		switch (map_check(h3_mp.map_paths[map], NULL, 0))
 		{
 		case _map_check_missing:
 			snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s", T(" (MISSING)"));
@@ -4060,15 +4198,16 @@ static void h3_mp_maps_update(struct widget_instance *list)
 	}
 	if (focus && focus != list->focused_child)
 		ui_widget_port_give_focus(list, focus);
-	if (target >= 0 && target < h3_mp.map_count)
+	if (target >= 0 && target < h3_mp.folder_row_count)
 	{
+		short map = h3_mp.folder_rows[target];
 		char said[288];
 		char why[160];
-		boolean playable = map_check(h3_mp.map_paths[target], why, sizeof(why)) == _map_check_playable;
+		boolean playable = map_check(h3_mp.map_paths[map], why, sizeof(why)) == _map_check_playable;
 
 		if ((found = named(screen, "map_picture")) != NULL)
-			found->animation.current_frame_index = h3_mp.map_displays[target];
-		string_show(named(screen, "map_text"), h3_mp.map_displays[target]);
+			found->animation.current_frame_index = h3_mp.map_displays[map];
+		string_show(named(screen, "map_text"), h3_mp.map_displays[map]);
 		/* (why it cannot be played, in its description's place) */
 		if ((found = named(screen, "map_text")) != NULL)
 			widget_instance_set_visibility_recursive(found, playable);
@@ -4077,7 +4216,8 @@ static void h3_mp_maps_update(struct widget_instance *list)
 			widget_instance_set_visibility_recursive(found, !playable);
 			text_show(found, playable ? "" : why);
 		}
-		snprintf(said, sizeof(said), "%s (%ld of %d)%s%s", h3_mp.map_names[target], target + 1, h3_mp.map_count,
+		snprintf(said, sizeof(said), "%s (%ld of %d%s%s)%s%s", h3_mp.map_names[map], target + 1, h3_mp.folder_row_count,
+			h3_mp.folders_on ? " in " : "", h3_mp.folders_on ? h3_mp_folder_name(h3_mp.folder) : "",
 			playable ? "" : ": can't be played: ", playable ? "" : why);
 		if (strcmp(said, h3_mp.map_said))
 		{
@@ -4145,14 +4285,16 @@ static boolean h3_mp_map_choose(long index, char const *variant_file, char const
 
 static boolean h3_mp_map_set(struct widget_instance *widget)
 {
-	long index = h3_mp.map_view.offset + h3_child_index(widget);
+	long row = h3_mp.map_view.offset + h3_child_index(widget);
+	long index;
 	char why[160];
 
 	/* (a map's variants shown: the one chosen, or the map itself) */
 	if (h3_mp.picking_variant)
 		return h3_mp_variant_pick(widget);
-	if (index < 0 || index >= h3_mp.map_count)
+	if (row < 0 || row >= h3_mp.folder_row_count)
 		return TRUE;
+	index = h3_mp.folder_rows[row];
 	/* (a map that cannot be played: not chosen, the picker stays on it, its
 	reason shown) */
 	if (map_check(h3_mp.map_paths[index], why, sizeof(why)) != _map_check_playable)
@@ -10940,13 +11082,23 @@ static boolean h3_mp_variant_pick(struct widget_instance *widget)
 the maps on that map (FALSE: the picker stays); from the maps, back */
 static boolean h3_mp_maps_back(void)
 {
-	if (!h3_mp.picking_variant)
-		return TRUE;
-	h3_mp.picking_variant = FALSE;
-	h3_mp.map_cursor = h3_mp.pick_index;
-	h3_mp.pick_refocus = TRUE;
-	h3_mp.map_said[0] = 0;
-	return FALSE;
+	short index;
+
+	if (h3_mp.picking_variant)
+	{
+		h3_mp.picking_variant = FALSE;
+		/* (on that map's row of its folder) */
+		h3_mp.map_cursor = 0;
+		for (index = 0; index < h3_mp.folder_row_count; index++)
+		{
+			if (h3_mp.folder_rows[index] == h3_mp.pick_index)
+				h3_mp.map_cursor = index;
+		}
+		h3_mp.pick_refocus = TRUE;
+		h3_mp.map_said[0] = 0;
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* the lobby's map variant still a file of its map (deleted in File Share:
