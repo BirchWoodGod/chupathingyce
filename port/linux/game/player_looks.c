@@ -845,6 +845,8 @@ short player_looks_game_visor(long player_index)
 
 void player_looks_map_unloaded(void)
 {
+	/* (the renderer's table first: nothing of the packs drawn from here) */
+	memset(player_looks.players, 0, sizeof(player_looks.players));
 	player_looks.worn_count = 0;
 	memset(player_looks.remembered, 0, sizeof(player_looks.remembered));
 	player_looks.remembered_next = 0;
@@ -1001,6 +1003,8 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 	struct unit_datum *unit;
 	long absolute;
 	short secondary = NONE, worn_index = NONE;
+	/* (a corpse's remembered worn slot of a level gone cannot be: map_unloaded
+	clears them) */
 	unsigned long rgb;
 
 #ifndef HALO_VITA

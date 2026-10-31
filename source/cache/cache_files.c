@@ -668,6 +668,12 @@ void scenario_tags_unload(
 		/* (Halo 2 emblems' textures go with the map's texture memory:
 		port/linux/game/h2_emblem.c) */
 		h2_emblem_map_unloaded();
+		/* (what the players wear: its packs go with the map: player_looks.c) */
+		{
+			extern void player_looks_map_unloaded(void);
+
+			player_looks_map_unloaded();
+		}
 	}
 #endif
 	cache_file_close();
