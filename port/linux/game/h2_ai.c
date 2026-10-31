@@ -1829,6 +1829,9 @@ struct rt_squad
 	gunner, 3 driver, 6 no driver, 7 no vehicle) and facing) */
 	long location_vehicles[MAXIMUM_CE_STARTING_LOCATIONS];
 	signed char location_seats[MAXIMUM_CE_STARTING_LOCATIONS];
+	/* (a location with no character, its own or its squad's: no one is placed
+	there, whatever its seat type) */
+	boolean location_nobody[MAXIMUM_CE_STARTING_LOCATIONS];
 	real location_yaws[MAXIMUM_CE_STARTING_LOCATIONS];
 	long last_vehicle;    /* the vehicle its last placement made (gunners and passengers ride it) */
 	/* (a location of a vehicle and no one - seat type 6, "no driver": 06b's
@@ -2965,6 +2968,7 @@ H2_ALIGN void h2_ai_map_loaded(
 					memcpy(&s->locations[k], l + 4, 12);
 					memcpy(&s->location_yaws[k], l + 0x14, 4);
 					s->location_seats[k] = (signed char)get16(l + 0x2A);
+					s->location_nobody[k] = get16(l + 0x20) == NONE && get16(squad + 0x36) == NONE;
 					if (vehicle == NONE)
 						vehicle = get16(squad + 0x34);
 					s->location_vehicles[k] = s->location_seats[k] != 7 ? vehicle_tag_of(cache, &scenario, vehicle) : NONE;
@@ -3693,8 +3697,9 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 		}
 	}
 	/* (its locations of a vehicle and no one: the vehicle alone, empty -
-	Halo 2's "no driver" seat type with no character; at most its count's
-	when one is given) */
+	Halo 2's "no driver" seat type, or a location with no character at all
+	(04a's and 04b's ledge Banshees, seat type driver; 05a's free Ghosts); at
+	most its count's when one is given) */
 	{
 		short k, made = 0, first = location != NONE ? location : 0, end = location != NONE ? location + 1 : s->location_count;
 
@@ -3705,7 +3710,7 @@ H2_ALIGN static void squad_place(short h2_squad, short count, short location)
 			long vehicle;
 
 			/* (an actor placed there: its vehicle squad_vehicle_board's) */
-			if (s->location_seats[k] != 6 || s->location_vehicles[k] == NONE || location_taken[k] ||
+			if ((s->location_seats[k] != 6 && !s->location_nobody[k]) || s->location_vehicles[k] == NONE || location_taken[k] ||
 				(count >= 0 && location == NONE && made >= count))
 			{
 				continue;
