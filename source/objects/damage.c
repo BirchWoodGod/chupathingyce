@@ -2070,6 +2070,16 @@ void object_cause_damage(
 						_object_cannot_take_damage_bit))
 				{
 					force_kill = TRUE;
+#ifdef HALO_LINUX
+					/* port: the kill is told as the body goes, ahead of unit_damage's
+					mark: Halo 2's assassination (kill (st. melee), h2_hud.c; units.c
+					bit 9) */
+					if (h2_damage_rules() && damage_definition->category == 6 &&
+						!TEST_FLAG(current_object->object.damage_flags, _object_dead_bit))
+					{
+						unit_get(current_object_index)->unit.last_damage_category = 6 | 0x200;
+					}
+#endif
 				}
 
 				if (force_kill &&

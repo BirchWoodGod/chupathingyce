@@ -14015,6 +14015,17 @@ boolean unit_unsuspecting(
 
 			vector_from_points3d(point, &unit->object.bounding_sphere_center, &direction);
 
+#ifdef HALO_LINUX
+			if (getenv("HALO_LOG_LUNGES"))
+			{
+				void platform_log(char const *format, ...);
+
+				platform_log("unsuspecting: unit %08lx looks %.2f %.2f %.2f, from %.2f %.2f %.2f, dot %.3f, seat label '%s'", (unsigned long)unit_index,
+					unit->unit.looking_vector.i, unit->unit.looking_vector.j, unit->unit.looking_vector.k, direction.i, direction.j, direction.k,
+					dot_product3d(&direction, &unit->unit.looking_vector), unit_get_seat_label(unit_index));
+			}
+#endif
+
 			if (dot_product3d(&direction, &unit->unit.looking_vector)>0.f)
 			{
 				return TRUE;

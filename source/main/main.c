@@ -5656,6 +5656,9 @@ static void main_test_commands_update(
 							facing.j = sine(DEGREES_TO_RADIANS(yaw));
 							facing.k = 0.0f;
 							object_set_position(player->unit_index, &position, &facing, NULL);
+							/* (a parked bot looks the way it is put: from behind or in
+							front is then what its facing shows, unit_unsuspecting) */
+							unit_get(player->unit_index)->unit.looking_vector = facing;
 							if (player->local_player_index != NONE)
 								player_control_set_facing(player->local_player_index, &facing);
 						}
