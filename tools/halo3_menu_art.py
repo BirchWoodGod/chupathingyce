@@ -1072,6 +1072,23 @@ for _index, _colour in enumerate(PLAYER_COLOURS):
     ART['nameplate_%02d.png' % _index] = (lambda colour: lambda: nameplate_colour(colour))(_colour)
     ART['scoreboard_emblem_%02d.png' % _index] = (lambda colour: lambda: scoreboard_emblem(((colour >> 16) & 0xFF, (colour >> 8) & 0xFF, colour & 0xFF)))(_colour)
 
+def check_mark(on):
+    # a row's check mark (Customization's USE MODEL FOR ALL GAMES): a box, ticked
+    scale = 8
+    canvas = 16 * scale
+    image = Image.new('RGBA', (canvas, canvas), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([1.5 * scale, 1.5 * scale, 14.5 * scale, 14.5 * scale], fill=(8, 14, 22, alpha(.7)),
+                   outline=(175, 196, 222, 255), width=scale)
+    if on:
+        draw.line([(4 * scale, 8.5 * scale), (7 * scale, 11.5 * scale), (12.5 * scale, 4.5 * scale)],
+                  fill=(240, 244, 248, 255), width=2 * scale, joint='curve')
+    return image.resize((16, 16), Image.LANCZOS)
+
+
+ART['check_off.png'] = lambda: check_mark(False)
+ART['check_on.png'] = lambda: check_mark(True)
+
 # the platform's own armour colours after the game's eighteen (frames 19 on:
 # a profile's colour 18 and up, port/linux/game/player_cosmetics.c's table and
 # tools/online_menu_art.py's EXTENDED_COLOURS - keep them alike): the

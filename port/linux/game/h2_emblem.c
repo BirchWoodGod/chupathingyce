@@ -27,6 +27,7 @@ the decompilation (halo2-decomp, GPL-3.0-or-later):
 #include "h2_cache.h"
 #include "h2_level.h"
 #include "player_cosmetics.h"
+#include "player_models.h"
 #include "bitmaps/bitmaps.h"
 #include "bitmaps/bitmaps_internal.h"
 #include "bitmaps/bitmap_group.h"
@@ -62,6 +63,9 @@ boolean player_profile_emblem_set(long player_profile_index, byte const *values)
 /* ---------- constants */
 
 #define H2_EMBLEM_FILE "t:\\h2\\emblems.h2emblem"
+/* (the profile's extension's flags byte: "Use model for all games" off,
+h2_emblem_models_separate; never in an emblem's flags) */
+#define H2_EMBLEM_PROFILE_SEPARATE_MODELS 0x80
 
 enum
 {
@@ -728,7 +732,7 @@ void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem)
 		memcpy(saved.colors, values, H2_EMBLEM_CHANGE_COLORS);
 		saved.foreground = values[4];
 		saved.background = values[5];
-		saved.flags = values[6];
+		saved.flags = (uint8_t)(values[6] & ~H2_EMBLEM_PROFILE_SEPARATE_MODELS);
 		saved.model = values[7];
 		if (h2_emblem_valid(&saved))
 			*emblem = saved;
@@ -749,7 +753,20 @@ void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem)
 	}
 }
 
+boolean h2_emblem_models_separate(long profile_index)
+{
+	byte values[8];
+
+	return profile_index != NONE && player_profile_emblem_get(profile_index, values) &&
+		(values[6] & H2_EMBLEM_PROFILE_SEPARATE_MODELS) != 0;
+}
+
 boolean h2_emblem_profile_save(long profile_index, struct h2_emblem const *emblem)
+{
+	return h2_emblem_profile_save_separate(profile_index, emblem, h2_emblem_models_separate(profile_index));
+}
+
+boolean h2_emblem_profile_save_separate(long profile_index, struct h2_emblem const *emblem, boolean separate)
 {
 	byte values[8];
 
@@ -758,7 +775,7 @@ boolean h2_emblem_profile_save(long profile_index, struct h2_emblem const *emble
 	memcpy(values, emblem->colors, H2_EMBLEM_CHANGE_COLORS);
 	values[4] = emblem->foreground;
 	values[5] = emblem->background;
-	values[6] = (byte)(emblem->flags & H2_EMBLEM_FLAGS_KEPT);
+	values[6] = (byte)((emblem->flags & H2_EMBLEM_FLAGS_KEPT) | (separate ? H2_EMBLEM_PROFILE_SEPARATE_MODELS : 0));
 	values[7] = emblem->model;
 	return player_profile_emblem_set(profile_index, values);
 }
@@ -769,7 +786,10 @@ void h2_emblem_local(short local_player_index, struct h2_emblem *emblem)
 	char const *test = getenv("HALO_H2_EMBLEM");
 	int v[7];
 
-	h2_emblem_profile_get(player_ui_get_active_player_profile_index(local_player_index), emblem);
+	/* (the first player's as Halo CE's model finds it: no profile active yet,
+	one the card has) */
+	h2_emblem_profile_get(local_player_index == 0 ? player_models_first_profile() :
+		player_ui_get_active_player_profile_index(local_player_index), emblem);
 	if (test && sscanf(test, "%d,%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7)
 	{
 		struct h2_emblem wanted;
@@ -974,7 +994,7 @@ void h2_emblem_update(void)
 	if (h2_emblem_panel_row != NONE)
 	{
 		int row = h2_emblem_panel_row, index = h2_emblem_panel_index;
-		long profile = player_ui_get_active_player_profile_index(0);
+		long profile = player_models_first_profile();
 		struct h2_emblem emblem;
 
 		h2_emblem_panel_row = NONE;
@@ -989,7 +1009,15 @@ void h2_emblem_update(void)
 			emblem.model = (uint8_t)index;
 		else if (row == H2_EMBLEM_ROW_TOGGLE)
 			emblem.flags = (uint8_t)((emblem.flags & ~H2_EMBLEM_FLAG_FOREGROUND_A_OFF) | (index ? H2_EMBLEM_FLAG_FOREGROUND_A_OFF : 0));
-		h2_emblem_profile_save(profile, &emblem);
+		{
+			boolean separate = row == H2_EMBLEM_ROW_MODEL_FOR_ALL ? index != 0 : h2_emblem_models_separate(profile);
+
+			/* (the check mark on: the Elite is Halo 2's alone, so Halo CE's
+			model goes back to the Spartan) */
+			if ((row == H2_EMBLEM_ROW_MODEL || row == H2_EMBLEM_ROW_MODEL_FOR_ALL) && !separate && emblem.model)
+				player_models_profile_choose(profile, NONE);
+			h2_emblem_profile_save_separate(profile, &emblem, separate);
+		}
 	}
 	if (!scenario || strncmp(scenario, "h2\\", 3))
 		return;
@@ -1024,6 +1052,18 @@ void h2_emblem_update(void)
 
 /* ---------- the settings panel */
 
+void h2_emblem_ce_model_chosen(long profile_index)
+{
+	struct h2_emblem emblem;
+
+	h2_emblem_profile_get(profile_index, &emblem);
+	if (emblem.model && !h2_emblem_models_separate(profile_index))
+	{
+		emblem.model = 0;
+		h2_emblem_profile_save(profile_index, &emblem);
+	}
+}
+
 int h2_emblem_panel_offered(void)
 {
 	return h2_emblem.loaded;
@@ -1032,12 +1072,12 @@ int h2_emblem_panel_offered(void)
 int h2_emblem_panel_count(int row)
 {
 	return row == H2_EMBLEM_ROW_FOREGROUND ? H2_EMBLEM_FOREGROUNDS : row == H2_EMBLEM_ROW_BACKGROUND ? H2_EMBLEM_BACKGROUNDS :
-		row == H2_EMBLEM_ROW_TOGGLE ? 2 : row == H2_EMBLEM_ROW_MODEL ? H2_EMBLEM_MODELS : H2_EMBLEM_COLORS;
+		row == H2_EMBLEM_ROW_TOGGLE || row == H2_EMBLEM_ROW_MODEL_FOR_ALL ? 2 : row == H2_EMBLEM_ROW_MODEL ? H2_EMBLEM_MODELS : H2_EMBLEM_COLORS;
 }
 
 char const *h2_emblem_panel_name(int row, int index)
 {
-	if (row == H2_EMBLEM_ROW_TOGGLE)
+	if (row == H2_EMBLEM_ROW_TOGGLE || row == H2_EMBLEM_ROW_MODEL_FOR_ALL)
 		return index ? "Off" : "On";
 	if (row == H2_EMBLEM_ROW_MODEL)
 		return index ? "Elite" : "Spartan";
@@ -1049,7 +1089,9 @@ int h2_emblem_panel_chosen(int row)
 {
 	struct h2_emblem emblem;
 
-	h2_emblem_profile_get(player_ui_get_active_player_profile_index(0), &emblem);
+	if (row == H2_EMBLEM_ROW_MODEL_FOR_ALL)
+		return h2_emblem_models_separate(player_models_first_profile());
+	h2_emblem_profile_get(player_models_first_profile(), &emblem);
 	if (row >= H2_EMBLEM_ROW_PRIMARY && row <= H2_EMBLEM_ROW_EMBLEM_SECONDARY)
 		return emblem.colors[row - H2_EMBLEM_ROW_PRIMARY];
 	if (row == H2_EMBLEM_ROW_MODEL)

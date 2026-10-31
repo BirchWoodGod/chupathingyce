@@ -57,6 +57,8 @@ enum
 	H2_EMBLEM_ROW_TOGGLE,
 	/* (Halo 2's first row; the settings panel's "Halo 2 species") */
 	H2_EMBLEM_ROW_MODEL,
+	/* (the check mark, "Use model for all games": index 0 on, 1 off) */
+	H2_EMBLEM_ROW_MODEL_FOR_ALL,
 	H2_EMBLEM_ROWS,
 };
 
@@ -89,6 +91,18 @@ short h2_emblem_nearest_color(unsigned long rgb);
 none), saved */
 void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem);
 boolean h2_emblem_profile_save(long profile_index, struct h2_emblem const *emblem);
+/* "Use model for all games", the check mark of Customization's ARMORY and the
+settings panel. On, the default: one MODEL list, what is chosen is the
+profile's model in every game. Off: Halo CE and Halo 2 each keep a model of
+their own. A game only ever reads its own: Halo 2 the appearance's model,
+Halo CE player_models.c's choice; this says how the choosers fill them. It is
+the profile's alone (a bit beside the emblem's flags in the profile's
+extension), not a part of struct h2_emblem, so no message can carry it */
+boolean h2_emblem_models_separate(long profile_index);
+boolean h2_emblem_profile_save_separate(long profile_index, struct h2_emblem const *emblem, boolean separate);
+/* (player_models.c) the profile chose a Custom Edition model in the settings
+panel: Halo 2 has none, so with the check mark on it wears the Spartan */
+void h2_emblem_ce_model_chosen(long profile_index);
 /* the emblem of a local player (its profile's), and of any player of the
 game; FALSE: this game has none for it (the default given) */
 void h2_emblem_local(short local_player_index, struct h2_emblem *emblem);

@@ -700,6 +700,10 @@ static struct setting settings[] = {
 	colour; the next spawn) */
 	{ "Halo 2 species", "HALO_H2_PLAYER_SPECIES", 0, 2, { "spartan", "elite" }, { "Spartan", "Elite" },
 		"Halo 2 levels: play as a Spartan or an Elite (next spawn)", 0, PAGE_APPEARANCE },
+	/* (port/linux/game/h2_emblem.h: CUSTOMIZATION's check mark, kept in the
+	profile, shown when this machine has Halo 2) */
+	{ "Use model for all games", "HALO_H2_EMBLEM_MODEL_FOR_ALL", 0, 1, { "0" }, { "On" },
+		"On: one model in every game. Off: each game keeps its own", 0, PAGE_APPEARANCE },
 	/* (port/linux/game/player_cosmetics.c: the first local player's
 	profile's armour colour - the game's eighteen and the platform's own -
 	and visor colour, as CUSTOMIZATION's COLORS chooses them; kept in the
@@ -1509,11 +1513,15 @@ static int profile_row(const char *variable)
 
 /* the Halo 2 emblem's rows (port/linux/game/h2_emblem.c), by h2_emblem.h's
 rows: this table's order H2_EMBLEM_ROW_* */
-static const char *const emblem_variables[7] = {
+#define EMBLEM_ROWS 9
+#define EMBLEM_ROW_MODEL 7
+#define EMBLEM_ROW_MODEL_FOR_ALL 8
+static const char *const emblem_variables[EMBLEM_ROWS] = {
 	NULL, "HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D",
 	"HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_TOGGLE",
+	NULL, "HALO_H2_EMBLEM_MODEL_FOR_ALL",
 };
-static char emblem_values[7][MAXIMUM_CHOICES][4];
+static char emblem_values[EMBLEM_ROWS][MAXIMUM_CHOICES][4];
 int h2_emblem_panel_offered(void);
 int h2_emblem_panel_count(int row);
 const char *h2_emblem_panel_name(int row, int index);
@@ -5813,17 +5821,28 @@ static void change(struct setting *setting, int step)
 		player_cosmetics_panel_choose_color(choice);
 	/* (the profile's Halo 2 model too: Halo 2's Player Model row, h2_emblem.c) */
 	if (strcmp(setting->variable, "HALO_H2_PLAYER_SPECIES") == 0)
-		h2_emblem_panel_choose(7, choice);
+		h2_emblem_panel_choose(EMBLEM_ROW_MODEL, choice);
 	if (strcmp(setting->variable, "HALO_VISOR_COLOR") == 0)
 		player_cosmetics_panel_choose_visor(choice);
 	{
 		int emblem_row;
 
-		for (emblem_row = 0; emblem_row < 7; emblem_row++)
+		for (emblem_row = 0; emblem_row < EMBLEM_ROWS; emblem_row++)
 		{
 			if (emblem_variables[emblem_row] && strcmp(setting->variable, emblem_variables[emblem_row]) == 0)
 				h2_emblem_panel_choose(emblem_row, choice);
 		}
+	}
+	/* (the check mark on: one model, so the other game's row follows as the
+	game saves it - h2_emblem.c, player_models.c) */
+	if (!choice_of("HALO_H2_EMBLEM_MODEL_FOR_ALL"))
+	{
+		struct setting *species = setting_named("HALO_H2_PLAYER_SPECIES"), *model = setting_named("HALO_PLAYER_MODEL");
+
+		if (species && model && strcmp(setting->variable, "HALO_PLAYER_MODEL") == 0 && choice > 0)
+			species->choice = 0;
+		else if (species && model && species->choice > 0)
+			model->choice = 0;
 	}
 	/* (a row that applies after a restart says so on its help line from
 	now on, and every line does for a few seconds) */
@@ -7325,7 +7344,7 @@ static void emblem_choices(void)
 {
 	int row;
 
-	for (row = 0; row < 7 && h2_emblem_panel_offered(); row++)
+	for (row = 0; row < EMBLEM_ROWS && h2_emblem_panel_offered(); row++)
 	{
 		struct setting *setting = emblem_variables[row] ? setting_named(emblem_variables[row]) : NULL;
 		int index, count = h2_emblem_panel_count(row);
@@ -7350,7 +7369,7 @@ static void emblem_choices(void)
 		struct setting *setting = setting_named("HALO_H2_PLAYER_SPECIES");
 
 		if (setting)
-			setting->choice = h2_emblem_panel_chosen(7) ? 1 : 0;
+			setting->choice = h2_emblem_panel_chosen(EMBLEM_ROW_MODEL) ? 1 : 0;
 	}
 }
 

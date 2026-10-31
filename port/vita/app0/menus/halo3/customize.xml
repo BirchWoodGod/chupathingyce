@@ -15,6 +15,11 @@ folder's own (tools/halo3_menu_art.py). -->
 	<bitmap name="h3/custom_panel">
 		<frame png="halo3/custom_panel.png" width="256" height="256"/>
 	</bitmap>
+	<!-- (a row's check mark: tools/halo3_menu_art.py) -->
+	<bitmap name="h3/check">
+		<frame png="halo3/check_off.png" width="16" height="16"/>
+		<frame png="halo3/check_on.png" width="16" height="16"/>
+	</bitmap>
 	<strings name="h3/custom_labels">
 		<string text="PLAYER NAME"/>
 		<string text="COLOR"/>
@@ -29,6 +34,15 @@ folder's own (tools/halo3_menu_art.py). -->
 		<string text="FLAMING HELMET"/>
 		<string text="KEYBOARD &amp; MOUSE"/>
 		<string text="VISOR"/>
+		<string text="HALO 2 MODEL"/>
+		<string text="USE MODEL FOR ALL GAMES"/>
+		<string text="SECONDARY COLOR"/>
+		<string text="EMBLEM FRONT"/>
+		<string text="FRONT ICON"/>
+		<string text="EMBLEM BACK"/>
+		<string text="EMBLEM PRIMARY"/>
+		<string text="EMBLEM SECONDARY"/>
+		<string text="HALO CE MODEL"/>
 	</strings>
 	<!-- (the rows' help, in their order: menu_functions.c h3_custom_update) -->
 	<strings name="h3/custom_help">
@@ -53,6 +67,11 @@ folder's own (tools/halo3_menu_art.py). -->
 		<string text="The color of the icon's top layer."/>
 		<string text="The color of the layer under the icon's top one."/>
 		<string text="Your armor's second color, and your emblem\nbackground's."/>
+		<!-- (the check mark's, Halo 2's model's, then MODEL's where the player has Halo 2: on, off) -->
+		<string text="Checked: one model in every game; a model only\none game has is the Spartan in the other.\nUnchecked: Halo CE and Halo 2 each keep their own."/>
+		<string text="Who you play as on Halo 2 levels: the Spartan or\nthe Elite."/>
+		<string text="Who you play as in every game. The Elite is Halo 2's:\nthe Spartan in Halo CE. A Custom Edition model is\noffline Halo CE's: the Spartan in Halo 2."/>
+		<string text="Who you play as in Halo CE offline (multiplayer,\nbots, Forge): the Spartan, or a player model from\none of your Halo Custom Edition maps."/>
 	</strings>
 
 	<!-- the profiles first: SELECT PROFILE's screen, titled CUSTOMIZATION; a profile's Cross opens
@@ -222,12 +241,93 @@ folder's own (tools/halo3_menu_art.py). -->
 		<on event="a start" open="h3/keys/screen"/>
 		<child widget="h3/custom/keys_label"/>
 	</widget>
+	<!-- (where the player has Halo 2, in this one list: Halo 2's model while the check mark is off,
+	the check mark, the armour's second colour and the emblem's rows. menu_functions.c
+	h3_custom_rows_stack shows them and stacks the list) -->
+	<widget name="h3/custom/op_modelall_label" type="text" left="0" top="0" width="300" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="14"/>
+	<widget name="h3/custom/check" left="312" top="1" width="16" height="16" bitmap="h3/check"/>
+	<widget name="h3/custom/op_modelall" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a left right stick_left stick_right" run="port h3 custom next"/>
+		<child widget="h3/custom/op_modelall_label"/>
+		<child widget="h3/custom/check"/>
+	</widget>
+	<widget name="h3/custom/op_model2_label" type="text" left="0" top="0" width="160" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="13"/>
+	<widget name="h3/custom/op_model2" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="h3/custom/op_model2_label"/>
+		<child widget="h3/custom/value"/>
+		<child widget="h3/custom/arrow_left"/>
+		<child widget="h3/custom/arrow_right"/>
+	</widget>
+	<widget name="h3/custom/op_emc1_label" type="text" left="0" top="0" width="160" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="15"/>
+	<widget name="h3/custom/op_emc1" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="h3/custom/op_emc1_label"/>
+		<child widget="h3/custom/value"/>
+		<child widget="h3/custom/arrow_left"/>
+		<child widget="h3/custom/arrow_right"/>
+	</widget>
+	<widget name="h3/custom/op_emfg_label" type="text" left="0" top="0" width="160" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="16"/>
+	<widget name="h3/custom/op_emfg" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="h3/custom/op_emfg_label"/>
+		<child widget="h3/custom/value"/>
+		<child widget="h3/custom/arrow_left"/>
+		<child widget="h3/custom/arrow_right"/>
+	</widget>
+	<widget name="h3/custom/op_emtoggle_label" type="text" left="0" top="0" width="160" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="17"/>
+	<widget name="h3/custom/op_emtoggle" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="h3/custom/op_emtoggle_label"/>
+		<child widget="h3/custom/value"/>
+		<child widget="h3/custom/arrow_left"/>
+		<child widget="h3/custom/arrow_right"/>
+	</widget>
+	<widget name="h3/custom/op_embg_label" type="text" left="0" top="0" width="160" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="18"/>
+	<widget name="h3/custom/op_embg" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="h3/custom/op_embg_label"/>
+		<child widget="h3/custom/value"/>
+		<child widget="h3/custom/arrow_left"/>
+		<child widget="h3/custom/arrow_right"/>
+	</widget>
+	<widget name="h3/custom/op_emc2_label" type="text" left="0" top="0" width="160" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="19"/>
+	<widget name="h3/custom/op_emc2" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="h3/custom/op_emc2_label"/>
+		<child widget="h3/custom/value"/>
+		<child widget="h3/custom/arrow_left"/>
+		<child widget="h3/custom/arrow_right"/>
+	</widget>
+	<widget name="h3/custom/op_emc3_label" type="text" left="0" top="0" width="160" height="20" font="h3/font_item" color="#FFE6ECF2" text_x="10" text_y="2" string_list="h3/custom_labels" string_index="20"/>
+	<widget name="h3/custom/op_emc3" width="336" height="18" flags="pass_unhandled_to_focused_child" bitmap="h3/row">
+		<on event="a right stick_right" run="port h3 custom next"/>
+		<on event="left stick_left" run="port h3 custom previous"/>
+		<child widget="h3/custom/op_emc3_label"/>
+		<child widget="h3/custom/value"/>
+		<child widget="h3/custom/arrow_left"/>
+		<child widget="h3/custom/arrow_right"/>
+	</widget>
 	<widget name="h3/custom/list" type="column_list" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<data input="port h3 custom"/>
 		<child widget="h3/custom/op_name" x="52" y="102"/>
 		<child widget="h3/custom/op_color" x="52" y="120"/>
+		<child widget="h3/custom/op_emc1" x="52" y="120"/>
 		<child widget="h3/custom/op_visor" x="52" y="138"/>
+		<child widget="h3/custom/op_emfg" x="52" y="138"/>
+		<child widget="h3/custom/op_emtoggle" x="52" y="138"/>
+		<child widget="h3/custom/op_embg" x="52" y="138"/>
+		<child widget="h3/custom/op_emc2" x="52" y="138"/>
+		<child widget="h3/custom/op_emc3" x="52" y="138"/>
 		<child widget="h3/custom/op_model" x="52" y="156"/>
+		<child widget="h3/custom/op_model2" x="52" y="156"/>
+		<child widget="h3/custom/op_modelall" x="52" y="156"/>
 		<child widget="h3/custom/op_stick" x="52" y="174"/>
 		<child widget="h3/custom/op_buttons" x="52" y="192"/>
 		<child widget="h3/custom/op_look" x="52" y="210"/>

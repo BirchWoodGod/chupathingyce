@@ -60,6 +60,9 @@ the choice made for it, kept in t:\player_models.txt (blam.sav has no room
 for it); a profile index the game's (saved_game_files.c) */
 short player_models_profile_choice(
 	long profile_index);
+/* the profile the first local player's model is read from: the active one,
+else the last used, else the card's only one */
+long player_models_first_profile(void);
 boolean player_models_profile_choose(
 	long profile_index,
 	short model_index);
