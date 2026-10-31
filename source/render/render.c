@@ -944,7 +944,13 @@ static void render_player_frame(
 	}
 
 	if (render.fog.atmospheric_maximum_density == 1.0f &&
-		render.fog.atmospheric_maximum_distance != 0.0f)
+		render.fog.atmospheric_maximum_distance != 0.0f
+#ifdef HALO_LINUX
+		/* (port: Halo 2 keeps its far plane past the fog's opaque distance: the
+		sky is drawn over the fog's colour, Headlong's clouds; the tag test) */
+		&& !(global_scenario_index != NONE && !strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+#endif
+		)
 	{
 		window->render_camera.z_far = MIN(
 			window->render_camera.z_far,
