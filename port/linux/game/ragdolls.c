@@ -2907,7 +2907,9 @@ static short ragdoll_room(
 
 /* ---------- public code */
 
-/* ---------- the Jolt ragdolls (HALO_PHYSICS_ENGINE=jolt: an evaluation)
+/* ---------- the Jolt ragdolls (HALO_PHYSICS_ENGINE=jolt: an evaluation; a Halo 2
+character on its levels with HALO_H2_JOLT_HULLS=1 takes the rig below instead,
+built from its physics model: h2_jolt_ragdoll.c)
 
 The rig above made a Jolt Physics ragdoll (JPH::Ragdoll, in the props'
 Jolt world: the level's mesh, the props, the vehicles): a body a particle,
