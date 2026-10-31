@@ -103,6 +103,10 @@ symbols in this file:
 #include "text/unicode.h"
 #include "units/units.h"
 
+#ifdef HALO_LINUX
+void platform_log(char const *format, ...);
+#endif
+
 /* ---------- constants */
 
 enum
