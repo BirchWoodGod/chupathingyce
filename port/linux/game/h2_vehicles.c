@@ -291,6 +291,10 @@ static struct h2v_seat_name const h2v_wraith_seats[] = { { "G-driver", "wraith_d
 static struct h2v_seat_name const h2v_plasma_cannon_seats[] = { { "W-gunner", "c_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
 /* (the campaign's mounted machine gun - Outskirts' -, objects\weapons\fixed\h_turret_mp) */
 static struct h2v_seat_name const h2v_machine_gun_seats[] = { { "W-gunner", "h_turret_mp_d", "gunner" }, { NULL, NULL, NULL } };
+/* (the multiplayer human turret, objects\vehicles\h_turret_ap: its gunner
+Halo 2's h_turret_ap_d seat - its own 13 animations in the Spartan's graph,
+not the Warthog gunner's -, at its "gunner" marker) */
+static struct h2v_seat_name const h2v_ap_turret_seats[] = { { "W-gunner", "h_turret_ap_d", "gunner" }, { NULL, NULL, NULL } };
 /* (the campaign's Covenant turret, objects\vehicles\c_turret_ap, and the
 Covenant gun tower's mortar turret) */
 static struct h2v_seat_name const h2v_covenant_turret_seats[] = { { "W-gunner", "c_turret_ap_d", "gunner" }, { NULL, NULL, NULL } };
@@ -371,7 +375,8 @@ static struct h2v_kind
 		{
 			{ "objects\\vehicles\\h_turret_ap\\h_turret_ap", { 0.0f, 0.0f, 0.0f } },
 		},
-		"objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap", FALSE, TRUE, TRUE,
+		"objects\\vehicles\\h_turret_ap\\weapon\\h_turret_ap", FALSE, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE,
+		h2v_ap_turret_seats,
 	},
 	{
 		"ghost", "vehicles\\ghost\\ghost_mp", h2v_ghost_skeleton, 5, h2v_ghost_names,
