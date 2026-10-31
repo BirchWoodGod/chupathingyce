@@ -182,6 +182,14 @@ static void build_sprite_compute_basis(
 	real_vector3d const *transformed_direction,
 	real_matrix4x3 *basis);
 
+#ifdef HALO_LINUX
+/* (port) a Halo 2 particle's corner, in the bitmap's widths: its sprite's
+longer side is 2 x size whatever the sprite (Halo 2's particle draw, decomp
+function_224550: the corners -1..1 x size, the shorter side by its aspect,
+about the pivot) */
+static void sprite_true_aspect(struct bitmap_group_sprite const *sprite, struct bitmap_data const *bitmap, real *x, real *y);
+#endif
+
 /* ---------- globals */
 
 extern boolean debug_sprites;
@@ -921,7 +929,7 @@ void build_sprite(
 
 #ifdef HALO_LINUX
 						if (TEST_FLAG(flags, _build_sprite_true_aspect_bit) && bitmap->width > 0)
-							offset_y *= (real)bitmap->height / (real)bitmap->width;
+							sprite_true_aspect(sprite, bitmap, &offset_x, &offset_y);
 #endif
 						x = offset_x*rotation_cosine - offset_y*rotation_sine;
 						y = offset_y*rotation_cosine + offset_x*rotation_sine;
@@ -1078,7 +1086,7 @@ void build_sprite(
 
 #ifdef HALO_LINUX
 										if (TEST_FLAG(flags, _build_sprite_true_aspect_bit) && bitmap->width > 0)
-											offset_y *= (real)bitmap->height / (real)bitmap->width;
+											sprite_true_aspect(sprite, bitmap, &offset_x, &offset_y);
 #endif
 										x = offset_x*rotation_cosine - offset_y*rotation_sine;
 										y = offset_y*rotation_cosine + offset_x*rotation_sine;
@@ -1350,6 +1358,23 @@ static void build_sprite_transform_origin_and_direction(
 	}
 	return;
 }
+
+#ifdef HALO_LINUX
+static void sprite_true_aspect(struct bitmap_group_sprite const *sprite, struct bitmap_data const *bitmap, real *x, real *y)
+{
+	real aspect = (real)bitmap->height/(real)bitmap->width;
+	real across = sprite->bounds.x1 - sprite->bounds.x0;
+	real down = (sprite->bounds.y1 - sprite->bounds.y0)*aspect;
+	real longest = across > down ? across : down;
+
+	*y *= aspect;
+	if (longest > 0.f)
+	{
+		*x /= longest;
+		*y /= longest;
+	}
+}
+#endif
 
 static void build_sprite_compute_scale(
 	struct build_sprite_data const *data,
