@@ -1498,6 +1498,14 @@ H2_ALIGN static void h2v_physics_read(struct h2_cache *cache, struct h2v_vehicle
 	p->engine_maximum_angular_velocity = h2w_read_real(cache, vehicle + 0x264);
 	p->flying_torque_scale = h2w_read_real(cache, vehicle + 0x270);
 	p->seat_entrance_scale = h2w_read_real(cache, vehicle + 0x274);
+	/* (its collision damage: obje 0x6C..0x8C, h2_collision_damage.c) */
+	for (q = 0; q < 9; q++)
+		p->collision[q] = h2w_read_real(cache, vehicle + 0x6C + 4 * q);
+	p->has_collision = 1;
+	if (getenv("HALO_H2_DEBUG"))
+		platform_log("h2 vehicles: %s: collision damage: transfer %.2f, game acc %.2f..%.2f scale %.2f..%.2f, abs acc %.2f..%.2f scale %.2f..%.2f",
+			v->name, p->collision[0], p->collision[1], p->collision[2], p->collision[3], p->collision[4],
+			p->collision[5], p->collision[6], p->collision[7], p->collision[8]);
 	p->seat_exit_scale = h2w_read_real(cache, vehicle + 0x278);
 	p->boost_peak_power = h2w_read_real(cache, vehicle + 0x1D0);
 	p->boost_rise_power = h2w_read_real(cache, vehicle + 0x1D4);

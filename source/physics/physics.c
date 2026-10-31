@@ -206,6 +206,9 @@ struct powered_mass_point_definition
 #ifdef HALO_LINUX
 /* (HALO_TICK_PROFILE=2) objects_update's phases: objects_phases.h */
 #include "objects_phases.h"
+#ifdef HALO_LINUX
+#include "h2_collision_damage.h" /* port: Halo 2's collision damage of a vehicle */
+#endif
 #else
 #define HALO_OBJECTS_PHASE_PUSH(phase) ((void)0)
 #define HALO_OBJECTS_PHASE_POP() ((void)0)
@@ -902,6 +905,10 @@ void physics_compute_new(
 				ground_damp_fraction *= material->physics_ground_damp_fraction_scale;
 
 			normal_velocity = dot_product3d(&mass_point->velocity, &mass_point->ground_plane.n);
+#ifdef HALO_LINUX
+			/* port: (a Halo 2 vehicle's collision damage: its speed into the ground as it lands) */
+			h2_collision_damage_ground(instance->object_index, mass_point_index, normal_velocity);
+#endif
 			mass_point->normal_force_magnitude = physics->mass*
 				(global_gravity/ground_depth*mass_point->ground_depth - normal_velocity*ground_damp_fraction);
 #ifdef HALO_LINUX
@@ -1311,6 +1318,9 @@ static boolean physics_compute_vehicle_collision(
 	short mass_point0_index;
 	short mass_point0_count;
 	short mass_point1_count;
+#ifdef HALO_LINUX
+	real h2_closing = 0.0f;
+#endif
 
 	set_real_vector3d(&force0, 0.0f, 0.0f, 0.0f);
 	set_real_vector3d(&force1, 0.0f, 0.0f, 0.0f);
@@ -1353,6 +1363,18 @@ static boolean physics_compute_vehicle_collision(
 			if (distance < radius && distance > 0.0f)
 			{
 				real penetration = (radius - distance) * 0.5f;
+#ifdef HALO_LINUX
+				/* port: (Halo 2's collision damage: the two bodies' closing speed along the points' line) */
+				{
+					real_vector3d relative;
+					real closing;
+
+					subtract_vectors3d(&object0->object.translational_velocity, &object1->object.translational_velocity, &relative);
+					closing = dot_product3d(&relative, &direction);
+					if (closing > h2_closing)
+						h2_closing = closing;
+				}
+#endif
 				real force_magnitude = 2.0f * mass_scale * global_gravity /
 					global_physics_collision_depth * penetration;
 				real_vector3d collision_force0;
@@ -1381,6 +1403,13 @@ static boolean physics_compute_vehicle_collision(
 
 	if (collision)
 	{
+#ifdef HALO_LINUX
+		if (h2_closing > 0.0f)
+		{
+			h2_collision_damage_pair(instance0->object_index, instance0->physics->mass, instance1->object_index, instance1->physics->mass, h2_closing);
+			h2_collision_damage_pair(instance1->object_index, instance1->physics->mass, instance0->object_index, instance0->physics->mass, h2_closing);
+		}
+#endif
 		add_vectors3d(&object0->vehicle.collision_force, &force0, &object0->vehicle.collision_force);
 		add_vectors3d(&object0->vehicle.collision_torque, &torque0, &object0->vehicle.collision_torque);
 		SET_FLAG(object0->object.flags, _object_at_rest_bit, FALSE);
@@ -1698,6 +1727,10 @@ void physics_update_new(
 
 				if (normal_dot_velocity < 0.0f)
 				{
+#ifdef HALO_LINUX
+					/* port: (a Halo 2 vehicle's collision damage: the velocity it loses into the surface) */
+					h2_collision_damage_sweep(instance->object_index, worst_collision.object_index, (t - 1.0f)*normal_dot_velocity);
+#endif
 					PHYSICS_POINT_FROM_LINE3D(
 						&linear_velocity,
 						&worst_collision.plane.n,
