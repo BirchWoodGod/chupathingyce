@@ -175,6 +175,22 @@ static struct player_datum *h2_item_test_player(
 	return NULL;
 }
 
+/* (the same player's index, NONE none) */
+static long h2_item_test_player_index(
+	void)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		if (player->unit_index != NONE)
+			return iterator.datum_index;
+	}
+	return NONE;
+}
+
 static void h2_item_trace_start(
 	long object_index)
 {
@@ -322,6 +338,11 @@ void h2_item_physics_test_command(
 		}
 		placement.forward = forward;
 		placement.up = up;
+		/* (the player's own, as a throw of his: a projectile's kill is his -
+		the HUD's kill lines' tests) */
+		placement.owner_player_index = h2_item_test_player_index();
+		placement.owner_object_index = player->unit_index;
+		placement.owner_team_index = player->team_index;
 		object_index = object_new(&placement);
 		if (object_index == NONE)
 		{

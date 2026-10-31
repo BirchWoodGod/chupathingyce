@@ -74,6 +74,9 @@ byte distributed_player_to_byte(long player_index);
 long distributed_player_from_byte(byte player_index);
 boolean h2_rules_level(void);
 void game_engine_play_h2_announcement(char const *h2_name);
+/* h2_hud.c's: Halo 2's multiplayer events, the count read for the level */
+void h2_hud_mp_event_named(int kind, int event, long cause_player_index, long effect_player_index, wchar_t const *name);
+long h2_hud_mp_event_count(void);
 long h2_sound_vessel(char const *h2_name);
 
 /* ---------- constants */
@@ -485,6 +488,28 @@ static void h2t_holder_changed(long territory, long previous, long holder)
 	wchar_t text[96];
 	wchar_t side[48];
 
+	/* Halo 2's own lines (h2_hud.c: the multiplayer globals' territories
+	events from the player's map, each to its audience with its announcer
+	line): the side that held it "You lost #territory_name" (2 a free for
+	all's effect player, 5 a team's effect team), then the taker's "You
+	control #territory_name" / "#cause_player took #territory_name" /
+	"#cause_team controls #territory_name" (1, 4) - or, holding every one,
+	"#cause_player controls all territories!" (3, 6). The territory's name
+	is not in the map's flags (no name on Halo 2's netgame flags): its
+	number, "Territory N", stands in */
+	if (h2_rules_level() && h2_hud_mp_event_count() > 0)
+	{
+		boolean teams = game_engine_has_teams();
+		wchar_t name[32];
+
+		usnprintf(name, NUMBEROF(name), L"Territory %d", (int)territory + 1);
+		name[NUMBEROF(name) - 1] = 0;
+		if (previous != NONE && !h2t_same_side(previous, holder))
+			h2_hud_mp_event_named(7, teams ? 5 : 2, NONE, previous, name);
+		if (holder != NONE)
+			h2_hud_mp_event_named(7, h2t_side_holds_all(holder) ? (teams ? 6 : 3) : (teams ? 4 : 1), holder, NONE, name);
+		return;
+	}
 	data_iterator_new(&iterator, player_data);
 	while (data_iterator_next(&iterator))
 	{
@@ -974,6 +999,67 @@ boolean territories_goal_color(
 	else
 		*rgb = holder == player_index ? 0x2896FFUL : 0xFF552BUL;
 	return TRUE;
+}
+
+/* (h2_hud.c: the HUD's Territories bars and the capture meter, Halo 2's
+s_player_score_display - unknown_157450.cpp function_15f3a0, mode 8) the
+territories in play, each one's holder (NONE: neutral), the contender of a
+neutral one (the player furthest into taking it; NONE none) and its bar's
+fraction - a held one's 1 less the furthest contest of it (1 - progress /
+63), a neutral one's the furthest take of it (progress / 63), 0 untouched -
+and the player's own progress in the territory he stands in (his charge, 0
+none; Halo 2 draws it where the bomb's arming meter goes): the count (0:
+not a Territories game) */
+long h2_territories_hud(
+	long player_index,
+	long *holders,
+	long *contenders,
+	real *fractions,
+	long maximum,
+	real *charge)
+{
+	long t, n = 0, index, absolute = h2t_absolute(player_index);
+
+	*charge = 0.0f;
+	if (!territories_active() || h2t.count <= 0)
+		return 0;
+	for (t = 0; t < h2t.count && n < maximum; t++)
+	{
+		long holder, best = NONE, progress = 0;
+
+		if (!h2t_in_play(t))
+			continue;
+		holder = h2t.holders[t];
+		for (index = 0; index < H2T_PLAYERS; index++)
+		{
+			struct h2_territory_player const *entry = &h2t.players[index];
+
+			if (entry->territory != t || entry->progress <= 0)
+				continue;
+			/* (Halo 2: a held territory's is the highest progress in it, ties
+			the later; a neutral one's the first highest) */
+			if (holder != NONE ? entry->progress >= progress : entry->progress > progress)
+				progress = entry->progress, best = index;
+		}
+		holders[n] = holder;
+		contenders[n] = NONE;
+		if (holder == NONE && best != NONE)
+		{
+			struct data_iterator iterator;
+
+			data_iterator_new(&iterator, player_data);
+			while (data_iterator_next(&iterator) != NULL)
+			{
+				if (h2t_absolute(iterator.datum_index) == best)
+					contenders[n] = iterator.datum_index;
+			}
+		}
+		fractions[n] = holder != NONE ? 1.0f - (real)progress / (real)H2T_PROGRESS_FULL : (real)progress / (real)H2T_PROGRESS_FULL;
+		n++;
+	}
+	if (absolute != NONE && h2t.players[absolute].territory != H2T_NONE && h2t.players[absolute].progress > 0)
+		*charge = (real)h2t.players[absolute].progress / (real)H2T_PROGRESS_FULL;
+	return n;
 }
 
 long territories_bot_goals(

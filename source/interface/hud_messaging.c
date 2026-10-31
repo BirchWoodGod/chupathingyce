@@ -145,6 +145,7 @@ symbols in this file:
 #include "text/text_group.h"
 #include "text/unicode.h"
 #include "units/dual_wield.h" /* port: Halo 2's dual wielding */
+#include "h2_hud.h" /* port: port/linux/game/h2_hud.c, a Halo 2 weapon's prompts */
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #ifdef HALO_LINUX
 #include "custom_edition_cache.h" /* port: port/linux/game/custom_edition_cache.c */
@@ -1548,6 +1549,157 @@ static long compare_messages(
 	return difference;
 }
 
+/* port: a Halo 2 weapon's prompt as the player's own map writes it
+(port/linux/game/h2_hud.c h2_hud_weapon_message: the weap tag's message
+string of the globals' language pack, "\ue47c \ue45a to swap for \ue112"),
+drawn as this engine draws its own prompts - its glyphs the hold verb
+(U+E47C, U+E47D: "Hold"), the player's own button for the action (U+E448,
+U+E45A, U+E45B, U+E461, U+E467) or the weapon switch (U+E449, U+E46A) - the
+HUD globals' button icons of his controls, the Vita's glyphs -, the weapon's
+picture (U+E1xx: its HUD panel's), a second line after "\r\n" (the dual
+wield line of a pickup-or-dual prompt). *two_lines: a second line was
+drawn */
+extern boolean hud_h2_ally_swap[MAXIMUM_LOCAL_PLAYERS];
+
+static void hud_messaging_draw_h2_prompt_text(
+	short local_player_index,
+	long font_index,
+	rectangle2d *line_bounds,
+	rectangle2d *line_cursor,
+	pixel32 pixel_color,
+	struct game_input_preferences const *preferences,
+	wchar_t const *template_text,
+	long weapon_definition_index,
+	short line_height,
+	boolean *two_lines)
+{
+	wchar_t run[128];
+	long length = 0;
+	short left = line_bounds->x0, top = line_bounds->y0;
+
+	(void)font_index;
+	for (;; template_text++)
+	{
+		wchar_t c = *template_text;
+		boolean glyph = c == 0 || c == L'\r' || c == L'\n' || (c >= 0xE000 && c <= 0xF8FF);
+
+		if (!glyph)
+		{
+			if (length < (long)NUMBEROF(run) - 1)
+				run[length++] = c;
+			continue;
+		}
+		if (length)
+		{
+			run[length] = 0;
+			render_state_text(line_bounds, line_cursor, run, FALSE);
+			length = 0;
+		}
+		if (c == 0)
+			break;
+		if (c == L'\r')
+			continue;
+		if (c == L'\n')
+		{
+			*two_lines = TRUE;
+			line_bounds->x0 = left;
+			line_bounds->y0 = (short)(top + hud_msg_def->spacing * line_height);
+			line_bounds->y1 = (short)(line_bounds->y0 + 5 * line_height);
+			*line_cursor = *line_bounds;
+			continue;
+		}
+		if (c == 0xE47C || c == 0xE47D)
+		{
+			render_state_text(line_bounds, line_cursor, L"Hold", FALSE);
+			continue;
+		}
+		if (c >= 0xE100 && c < 0xE200)
+		{
+			struct icon_hud_element_definition const *icon = (struct icon_hud_element_definition const *)hud_h2_weapon_prompt_icon(weapon_definition_index);
+
+			if (icon)
+				render_state_bitmap(line_bounds, line_cursor, pixel_color, icon);
+			continue;
+		}
+		if (c >= 0xE440 && c < 0xE470)
+		{
+			short control = c == 0xE449 || c == 0xE46A ? _icon_rotate_weapons : _icon_action;
+			short icon_index = preferences->game_control_to_xbox_buttons[button_mappings[control - _icon_action]];
+
+			if (icon_index >= 0 && icon_index < hud_globals->messaging.button_icons.count)
+			{
+				struct icon_hud_element_definition const *icon;
+
+				icon_index = remap_sticks_for_local_player(icon_index, local_player_index);
+				icon = TAG_BLOCK_GET_ELEMENT(&hud_globals->messaging.button_icons, icon_index, struct icon_hud_element_definition);
+				if (TEST_FLAG(icon->flags, _hud_icon_use_text_bit)
+#ifdef HALO_BUTTON_GLYPHS
+					&& !hud_vita_button_glyph(icon_index)
+#endif
+					)
+				{
+					render_state_text(line_bounds, line_cursor,
+						unicode_string_list_get_string(hud_globals->messaging.alternate_icon_text.index, icon->text_index), FALSE);
+				}
+				else
+					render_state_bitmap(line_bounds, line_cursor, pixel_color, icon);
+			}
+			continue;
+		}
+		/* (a count, U+E422, and any other glyph: nothing) */
+	}
+}
+
+/* the pickup or swap prompt of a Halo 2 weapon (the state message's icon
+its picture, hud.c) drawn from the player's own map's line: the weapon's
+pickup, swap (take ally's) or, with a weapon the left hand could take, its
+pickup-or-dual / swap-or-dual message; FALSE where it is not Halo 2's
+weapon or the map has no such line (this engine's prompt stands) */
+static boolean hud_messaging_draw_h2_prompt(
+	short local_player_index,
+	long font_index,
+	rectangle2d *line_bounds,
+	rectangle2d *line_cursor,
+	pixel32 pixel_color,
+	struct game_input_preferences const *preferences,
+	struct hud_messaging_datum_definition const *datum,
+	struct hud_state_message_definition const *message,
+	struct hud_message_text_definition const *hud_messages,
+	short line_height,
+	boolean dual_candidate,
+	boolean *two_lines)
+{
+	/* (hud.c's hud_state_message_type: pickup 0, swap weapon 4) */
+	enum { h2_message_pickup = 0, h2_message_swap_weapon = 4 };
+	long message_index = message - TAG_BLOCK_GET_ELEMENT(&hud_messages->messages, 0, struct hud_state_message_definition);
+	long definition_index;
+	int which, with_dual;
+	wchar_t const *template_text = NULL;
+	boolean ally = hud_h2_ally_swap[local_player_index];
+
+	*two_lines = FALSE;
+	if (datum->state_message.is_text_flags & 1)
+		return FALSE;
+	definition_index = hud_h2_weapon_icon_definition(datum->state_message.info[0].icon);
+	if (definition_index == NONE)
+		return FALSE;
+	if (message_index == h2_message_pickup)
+		which = H2_HUD_PROMPT_PICKUP, with_dual = H2_HUD_PROMPT_PICKUP_OR_DUAL;
+	else if (message_index == h2_message_swap_weapon)
+		which = ally ? H2_HUD_PROMPT_SWAP_AI : H2_HUD_PROMPT_SWAP, with_dual = H2_HUD_PROMPT_SWAP_OR_DUAL;
+	else
+		return FALSE;
+	if (dual_candidate && !ally)
+		template_text = h2_hud_weapon_message(definition_index, with_dual);
+	if (!template_text)
+		template_text = h2_hud_weapon_message(definition_index, which);
+	if (!template_text)
+		return FALSE;
+	hud_messaging_draw_h2_prompt_text(local_player_index, font_index, line_bounds, line_cursor, pixel_color, preferences,
+		template_text, definition_index, line_height, two_lines);
+	return TRUE;
+}
+
 /* port: Halo 2's dual wield prompt (units/dual_wield.h): "Hold [switch
 weapon's button] to dual-wield", the line under the swap or pickup prompt
 (alone on the first, a weapon's icon after it, when there is no prompt
@@ -1586,6 +1738,23 @@ static void hud_messaging_draw_dual_wield_prompt(
 		_text_justification_left,
 		0,
 		&state_color);
+	/* (the map's own dual-only line, "\ue47c \ue46a to dual-wield \ue122",
+	where the weapon has one and the line stands alone) */
+	if (with_weapon_icon)
+	{
+		long definition_index = h2_hud_weapon_object_definition(weapon_index);
+		wchar_t const *template_text = definition_index != NONE ? h2_hud_weapon_message(definition_index, H2_HUD_PROMPT_DUAL) : NULL;
+
+		if (template_text)
+		{
+			boolean two_lines;
+
+			hud_messaging_draw_h2_prompt_text(local_player_index, font_index, &line_bounds, &line_cursor, pixel_color, &preferences,
+				template_text, definition_index, line_height, &two_lines);
+			draw_string_set_indents(0, 0);
+			return;
+		}
+	}
 	render_state_text(&line_bounds, &line_cursor, L"Hold ", FALSE);
 	icon_index = preferences.game_control_to_xbox_buttons[
 		button_mappings[_icon_rotate_weapons - _icon_action]];
@@ -1688,6 +1857,9 @@ void hud_messaging_update(
 		short message_index;
 		long dual_weapon_index = NONE;
 		short reserved_lines = 0;
+		/* port: the state message drawn as a Halo 2 weapon's prompt, and
+		with its dual wield line (its second) */
+		boolean h2_prompt_drawn = FALSE, h2_prompt_two_lines = FALSE;
 
 		hud_calculate_point(
 			local_player_index,
@@ -1856,8 +2028,17 @@ void hud_messaging_update(
 				}
 
 				text_position = message->text_start_index;
+#ifdef HALO_LINUX
+				/* port: a Halo 2 weapon's prompt from the player's own map */
+				if (state_active && !objective_active && !help_active &&
+					hud_messaging_draw_h2_prompt(local_player_index, font_index, &line_bounds, &line_cursor, pixel_color, &preferences,
+						datum, message, hud_messages, line_height, dual_weapon_index != NONE, &h2_prompt_two_lines))
+				{
+					h2_prompt_drawn = TRUE;
+				}
+#endif
 				for (element_index = 0;
-					element_index < message->element_count;
+					!h2_prompt_drawn && element_index < message->element_count;
 					element_index++)
 				{
 					struct hud_state_message_element *element = TAG_BLOCK_GET_ELEMENT(
@@ -2168,7 +2349,9 @@ void hud_messaging_update(
 		}
 		/* port: Halo 2's dual wield prompt, under the swap or pickup prompt's
 		line (the first when there is none) */
-		if (dual_weapon_index != NONE)
+		if (dual_weapon_index != NONE && h2_prompt_two_lines)
+			reserved_lines++;
+		else if (dual_weapon_index != NONE)
 		{
 			hud_messaging_draw_dual_wield_prompt(
 				local_player_index,

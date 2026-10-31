@@ -40,6 +40,7 @@ the screen in four mirrored quarters, dim, red).
 #include "memory/data.h"
 #include "render/render_cameras_internal.h"
 #include "h2_projectiles.h"
+#include "h2_territories.h"
 #include "h2_cache.h"
 #include "cutscene/cinematics.h"
 #include "interface/hud_messaging.h"
@@ -254,6 +255,9 @@ int h2_hud_motion_sensor(real *range, real *minimum_speed)
 	return TRUE;
 }
 
+/* (game_engine.c) the seconds left of the game's time limit, NONE where it has none */
+long game_engine_time_left_seconds(void);
+
 /* the player's state, as Halo 2's flags have it */
 struct h2_hud_state
 {
@@ -282,6 +286,19 @@ struct h2_hud_state
 	/* (King's, Oddball's and Territories' scores are times: Halo 2 writes
 	them m:ss, ":05" under a minute - game_engine_format_time, modes 3, 4, 8) */
 	boolean time_scores;
+	/* (Halo 2's s_player_score_display, unknown_157450.cpp function_15f3a0:)
+	the charge - the bomb's arming, or the player's taking of the territory
+	he stands in - the "player is arming bomb" flag's meter shows (its
+	fraction), and a Territories game's territories' bars: each one's colour
+	(its holder's or contender's side's) and fill */
+	boolean charge;
+	real charge_fraction;
+	long zone_count;
+	real zone_rgb[8][3];
+	real zone_fraction[8];
+	/* (the time left, seconds, where the game has a time limit: the "timed
+	game" flag's text; NONE untimed) */
+	long time_left;
 	/* (the flashes: the shield's - 1 damaged, 2 recharging -, the weapon's
 	panel when its clip is low) */
 	short shield_flash;
@@ -380,6 +397,9 @@ static real h2_hud_input(unsigned char input, struct h2_hud_state const *state)
 		case 0x39: return state->lock_fraction;
 		case 0x40: return state->score_limit > 0 ? PIN((real)state->score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
 		case 0x41: return state->score_limit > 0 ? PIN((real)state->other_score / (real)state->score_limit, 0.0f, 1.0f) : 0.0f;
+		/* (the scoreboard's bomb_defusal meter's input, 67: the charge's
+		fraction - the bomb's arming, a territory's taking) */
+		case 0x43: return state->charge ? state->charge_fraction : 0.0f;
 		default: return 0.0f;
 	}
 }
@@ -685,6 +705,38 @@ static void h2_hud_draw_bitmap(short local_player_index, struct h2_hud_widget co
 		clip.x0 = u1, clip.x1 = 0.0f;
 	if (f->flags & 2)
 		clip.y0 = v1, clip.y1 = 0.0f;
+	/* Halo 2's Territories bars (the scoreboard's territory meter, special
+	type 7, at the crosshair anchor under the reticle): a bar a territory in
+	play, side by side about the widget's point, each the image dim and
+	filled from the left to its fraction in its holder's (or contender's)
+	side's colour - unknown_157450.cpp function_15f3a0's zone_colors and
+	zone_progress. (The bars' spacing is not in the decompilation: the
+	image's own width here) */
+	if (f->special == 7)
+	{
+		real w = (real)f->width * scale, h = (real)f->height * scale;
+		real x = (real)point.x - 0.5f * w * (real)state->zone_count, y = (real)point.y - f->registration[1] * h;
+		long z;
+
+		for (z = 0; z < state->zone_count; z++)
+		{
+			point2d at;
+			real_rectangle2d part = clip;
+			real fraction = PIN(state->zone_fraction[z], 0.0f, 1.0f);
+			real const *rgb = state->zone_rgb[z];
+			unsigned long r = (unsigned long)(rgb[0] * 255.0f + 0.5f), g = (unsigned long)(rgb[1] * 255.0f + 0.5f), b = (unsigned long)(rgb[2] * 255.0f + 0.5f);
+
+			at.x = (short)(x + (real)z * w + 0.5f);
+			at.y = (short)(y + 0.5f);
+			h2_hud_image(bitmap, f, &at, scale, &clip, h2_hud_tinted(0x60FFFFFFUL, 1));
+			if (fraction > 0.0f && (r | g | b))
+			{
+				part.x1 = part.x0 + (part.x1 - part.x0) * fraction;
+				h2_hud_image(bitmap, f, &at, scale, &part, 0xFF000000UL | (r << 16) | (g << 8) | b);
+			}
+		}
+		return;
+	}
 	/* a meter: filled by its input from the left - or, a meter of rounds
 (a magazine's), each round lit or dim by its input */
 	if (f->shader == H2_HUD_SHADER_METER || f->shader == H2_HUD_SHADER_SHIELD || f->special == 5)
@@ -981,8 +1033,18 @@ static void h2_hud_draw_string(short local_player_index, struct h2_hud_file_widg
 	real scale;
 	long i;
 
-	(void)state;
 	text[0] = 0;
+	/* (the time left of a timed game: Halo 2's game_engine_format_time,
+	unknown_1600f0.cpp - m:ss, under a minute " :ss") */
+	if (f->text_input == H2_HUD_TEXT_TIME_LEFT)
+	{
+		if (state->time_left == NONE)
+			return;
+		if (state->time_left >= 60)
+			snprintf(text, sizeof(text), "%ld:%02ld", state->time_left / 60, state->time_left % 60);
+		else
+			snprintf(text, sizeof(text), ":%02ld", state->time_left);
+	}
 	if (f->text_input == H2_HUD_TEXT_VARIANT_NAME)
 	{
 		for (i = 0; i < (long)NUMBEROF(global_variant.human_readable_game_description) && i < (long)sizeof(text) - 1 &&
@@ -1628,7 +1690,12 @@ enum
 	H2_HUD_MP_EVENTS = 192,
 	H2_HUD_MP_EVENT_TEXT = 96,
 	H2_HUD_MP_EVENT_SOUND = 96,
-	H2_HUD_MP_STRING_IDS = 256,
+	H2_HUD_MP_STRING_IDS = 640,
+	/* the weapons' prompts (a weap tag's ten message string ids, 0xCC on:
+	h2_hud_weapon_message's H2_HUD_PROMPT_...) */
+	H2_HUD_MP_WEAPONS = 40,
+	H2_HUD_MP_WEAPON_MESSAGES = 10,
+	H2_HUD_MP_PROMPT_TEXT = 96,
 
 	/* (damage.c's damage categories - Halo 2's jpt! category enum is this
 	engine's, h2_weapons.c) */
@@ -1639,6 +1706,7 @@ enum
 };
 
 static void h2_hud_wide_append(wchar_t *out, long out_count, wchar_t const *text);
+static void h2_hud_prompt_plain(wchar_t const *text, long count, wchar_t *out, long out_count);
 
 struct h2_hud_mp_event
 {
@@ -1664,6 +1732,19 @@ static struct
 	red, blue, yellow, green, purple, orange, brown, pink, grey) */
 	long team_color_count;
 	float team_colors[16][3];
+	/* the weapons' prompts: each weap tag of the map (its name's last part,
+	"battle_rifle") and the pack's texts of its ten message string ids
+	(0xCC: pickup, swap, pickup or dual, swap or dual, dual-only, picked
+	up, singular quantity, plural quantity, switch-to, switch-to from ai),
+	their glyphs kept (the private-use characters MCC's font draws as the
+	buttons and the weapons' pictures); "" none */
+	long weapon_count;
+	struct h2_hud_mp_weapon
+	{
+		char name[32];
+		unsigned long ids[H2_HUD_MP_WEAPON_MESSAGES];
+		wchar_t text[H2_HUD_MP_WEAPON_MESSAGES][H2_HUD_MP_PROMPT_TEXT];
+	} weapons[H2_HUD_MP_WEAPONS];
 } h2_hud_mp;
 
 /* (h2_hud_draw) a team's colour of Halo 2's multiplayer globals (FALSE: none read) */
@@ -1700,6 +1781,25 @@ static void h2_hud_mp_text(char const *words, wchar_t *out, long out_count)
 			continue;
 		if (c == ' ' && length == 0)
 			continue;
+		out[length++] = (wchar_t)c;
+	}
+	out[length] = 0;
+}
+
+/* a pack string as wide characters, its glyphs kept (a prompt's) */
+static void h2_hud_mp_text_glyphs(char const *words, wchar_t *out, long out_count)
+{
+	unsigned char const *in = (unsigned char const *)words;
+	long length = 0;
+
+	for (; *in && length < out_count - 1; in++)
+	{
+		unsigned long c = *in;
+
+		if (c >= 0xE0 && in[1] && in[2])
+			c = (c & 0x0F) << 12 | (in[1] & 0x3F) << 6 | (in[2] & 0x3F), in += 2;
+		else if (c >= 0xC0 && in[1])
+			c = (c & 0x1F) << 6 | (in[1] & 0x3F), in++;
 		out[length++] = (wchar_t)c;
 	}
 	out[length] = 0;
@@ -1798,6 +1898,37 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 			h2_hud_mp.count++;
 		}
 	}
+	/* the weapons' prompts' string ids (weap 0xCC: the ten messages after
+	the on-ground scales at 0xC4, 0xC8 - H2EK's item block, checked against
+	shared.map's battle rifle: br_pickup, br_swap, -, -, -, br_picked_up,
+	br_ammo_singular, br_ammo_plural, br_switch_to, br_swap_ai) */
+	h2_hud_mp.weapon_count = 0;
+	for (index = 0; index < h2_cache_tag_count(cache) && h2_hud_mp.weapon_count < H2_HUD_MP_WEAPONS; index++)
+	{
+		struct h2_cache_tag weap;
+		struct h2_hud_mp_weapon *w = &h2_hud_mp.weapons[h2_hud_mp.weapon_count];
+		char const *name, *slash;
+		unsigned char const *p;
+		long m;
+
+		if (!h2_cache_tag_get(cache, index, &weap) || weap.group_tag != 'weap' || !(p = h2_cache_at(cache, weap.address + 0xCC, 4 * H2_HUD_MP_WEAPON_MESSAGES)))
+			continue;
+		name = h2_cache_tag_name(cache, index);
+		slash = name ? strrchr(name, '\\') : NULL;
+		if (!slash)
+			continue;
+		memset(w, 0, sizeof(*w));
+		snprintf(w->name, sizeof(w->name), "%s", slash + 1);
+		for (m = 0; m < H2_HUD_MP_WEAPON_MESSAGES; m++)
+		{
+			w->ids[m] = (unsigned long)p[4 * m] | (unsigned long)p[4 * m + 1] << 8 | (unsigned long)p[4 * m + 2] << 16 | (unsigned long)p[4 * m + 3] << 24;
+			if (w->ids[m] && w->ids[m] != 0xFFFFFFFFUL && wanted_count < H2_HUD_MP_STRING_IDS)
+				wanted[wanted_count++] = w->ids[m];
+			else
+				w->ids[m] = 0;
+		}
+		h2_hud_mp.weapon_count++;
+	}
 	/* their texts (the pack's strings with their ids), and the teams' names */
 	h2_hud_mp.team_names[0][0] = h2_hud_mp.team_names[1][0] = 0;
 	left = wanted_count + 2;
@@ -1826,6 +1957,19 @@ static boolean h2_hud_mp_read(struct h2_cache *cache)
 			{
 				h2_hud_mp_text(words, h2_hud_mp.events[k].text, H2_HUD_MP_EVENT_TEXT);
 				left--;
+			}
+		}
+		for (k = 0; k < h2_hud_mp.weapon_count; k++)
+		{
+			long m;
+
+			for (m = 0; m < H2_HUD_MP_WEAPON_MESSAGES; m++)
+			{
+				if (h2_hud_mp.weapons[k].ids[m] == id && !h2_hud_mp.weapons[k].text[m][0])
+				{
+					h2_hud_mp_text_glyphs(words, h2_hud_mp.weapons[k].text[m], H2_HUD_MP_PROMPT_TEXT);
+					left--;
+				}
 			}
 		}
 	}
@@ -1865,6 +2009,16 @@ static void h2_hud_mp_load(void)
 		with_sound += h2_hud_mp.events[k].sound[0] != 0;
 	}
 	platform_log("h2 hud: %s: %ld multiplayer events read (%ld with text, %ld with a sound); players show on the motion sensor from %.3f wu/s", h2_hud.level, h2_hud_mp.count, with_text, with_sound, 1.05f * h2_hud_mp.sneak_forward);
+	{
+		long w, m, with_prompt = 0;
+
+		for (w = 0; w < h2_hud_mp.weapon_count; w++)
+		{
+			for (m = 0; m < H2_HUD_MP_WEAPON_MESSAGES; m++)
+				with_prompt += h2_hud_mp.weapons[w].text[m][0] != 0;
+		}
+		platform_log("h2 hud: %s: %ld weapons' prompts read from the map's pack (%ld lines)", h2_hud.level, h2_hud_mp.weapon_count, with_prompt);
+	}
 	if (getenv("HALO_H2_EVENT_LOG"))
 	{
 		for (k = 0; k < h2_hud_mp.count; k++)
@@ -1889,6 +2043,10 @@ static void h2_hud_mp_append(wchar_t *out, long out_count, wchar_t const *text)
 
 /* an event's line with its names put in */
 /* (effect_team: the team #effect_team names - a flag's -; NONE the effect player's) */
+/* (h2_hud_mp_event_named) the name an event's "#territory_name" stands for
+while it is told ("" none) */
+static wchar_t h2_hud_mp_extra_name[32];
+
 static void h2_hud_mp_line(struct h2_hud_mp_event const *event, long cause_player_index, long effect_player_index, long effect_team, wchar_t *out, long out_count)
 {
 	wchar_t const *text = event->text;
@@ -1913,6 +2071,8 @@ static void h2_hud_mp_line(struct h2_hud_mp_event const *event, long cause_playe
 			name = cause && cause->team_index >= 0 && cause->team_index < 2 ? h2_hud_mp.team_names[cause->team_index] : L"", skip = 11;
 		else if (!wcsncmp(text, L"#effect_team", 12))
 			name = effect_team >= 0 && effect_team < 2 ? h2_hud_mp.team_names[effect_team] : L"", skip = 12;
+		else if (!wcsncmp(text, L"#territory_name", 15))
+			name = h2_hud_mp_extra_name, skip = 15;
 		if (name)
 		{
 			out[length] = 0;
@@ -2070,6 +2230,27 @@ void h2_hud_mp_event(int kind, int event, long cause_player_index, long effect_p
 	}
 }
 
+/* (h2_territories.c) the number of Halo 2's multiplayer events read for
+the level (0: none - not a Halo 2 level, or no multiplayer globals) */
+long h2_hud_mp_event_count(void)
+{
+	h2_hud_mp_load();
+	return h2_hud_mp.count;
+}
+
+/* (h2_territories.c) a Halo 2 multiplayer event told as above, its
+"#territory_name" the name given (the territories' events) */
+void h2_hud_mp_event_named(int kind, int event, long cause_player_index, long effect_player_index, wchar_t const *name)
+{
+	long i;
+
+	for (i = 0; name && name[i] && i < (long)NUMBEROF(h2_hud_mp_extra_name) - 1; i++)
+		h2_hud_mp_extra_name[i] = name[i];
+	h2_hud_mp_extra_name[i] = 0;
+	h2_hud_mp_event(kind, event, cause_player_index, effect_player_index);
+	h2_hud_mp_extra_name[0] = 0;
+}
+
 /* (game_engine.c) a Halo 2 level's kill told as Halo 2 tells it: the kill
 event of its damage - a melee's, a vehicle's (a splatter), the sniper
 rifle's or beam rifle's, a fall's, no one's -, a suicide's or a teammate's;
@@ -2209,9 +2390,28 @@ it is not one of Halo 2's */
 int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition, wchar_t *out, long out_count)
 {
 	long k = h2_hud_weapon_entry(definition_index);
+	wchar_t const *pack;
 
 	if (k == NONE || out_count < 2)
 		return FALSE;
+	/* (the map's own lines first: picked up, the singular and plural
+	quantity messages - "Picked up \ue422 rounds for Battle Rifle") */
+	if ((pack = h2_hud_weapon_message(definition_index, !ammunition ? H2_HUD_PROMPT_PICKED_UP :
+		count == 1 ? H2_HUD_PROMPT_AMMO_SINGULAR : H2_HUD_PROMPT_AMMO_PLURAL)) != NULL)
+	{
+		h2_hud_prompt_plain(pack, count, out, out_count);
+		if (getenv("HALO_H2_EVENT_LOG"))
+		{
+			char text[128];
+			long i;
+
+			for (i = 0; i < 127 && out[i]; i++)
+				text[i] = out[i] < 0x80 ? (char)out[i] : '?';
+			text[i] = 0;
+			platform_log("h2 hud: pickup line from the map's pack: \"%s\"", text);
+		}
+		return TRUE;
+	}
 	h2_hud_localization_read();
 	out[0] = 0;
 	if (!ammunition)
@@ -2237,6 +2437,60 @@ int h2_hud_weapon_pickup_text(long definition_index, long count, int ammunition,
 		}
 	}
 	return TRUE;
+}
+
+/* (hud.c, hud_messaging.c) one of a Halo 2 weapon's prompts as the player's
+own map has it (the weap tag's message string ids, the globals' language
+pack's texts: "\ue47c \ue45a to swap for \ue112" - MCC's font draws
+U+E47C as the hold verb, U+E448..U+E46A as the buttons, U+E1xx as the
+weapon's picture, U+E422 a count): which H2_HUD_PROMPT_...; NULL where the
+weapon is not Halo 2's or the map has no such line */
+wchar_t const *h2_hud_weapon_message(long definition_index, int which)
+{
+	long k = h2_hud_weapon_entry(definition_index), w;
+
+	if (k == NONE || which < 0 || which >= H2_HUD_MP_WEAPON_MESSAGES)
+		return NULL;
+	h2_hud_mp_load();
+	for (w = 0; w < h2_hud_mp.weapon_count; w++)
+	{
+		if (!strcmp(h2_hud_mp.weapons[w].name, h2_hud_weapon_words[k].tag))
+			return h2_hud_mp.weapons[w].text[which][0] ? h2_hud_mp.weapons[w].text[which] : NULL;
+	}
+	return NULL;
+}
+
+/* (hud_messaging.c) a weapon object's definition (NONE: no such weapon) */
+long h2_hud_weapon_object_definition(long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_index != NONE ? weapon_try_and_get(weapon_index) : NULL;
+
+	return weapon ? weapon->definition_index : NONE;
+}
+
+/* a prompt's text with a count put in for U+E422 and its other glyphs
+left out (the "Picked up ..." lines) */
+static void h2_hud_prompt_plain(wchar_t const *text, long count, wchar_t *out, long out_count)
+{
+	long length = 0;
+
+	for (; *text && length < out_count - 1; text++)
+	{
+		if (*text == 0xE422)
+		{
+			char number[16];
+			long i;
+
+			snprintf(number, sizeof(number), "%ld", count);
+			for (i = 0; number[i] && length < out_count - 1; i++)
+				out[length++] = (wchar_t)number[i];
+		}
+		else if (*text >= 0xE000 && *text <= 0xF8FF)
+			continue;
+		else
+			out[length++] = *text;
+	}
+	out[length] = 0;
 }
 
 #pragma pop_macro("fopen")
@@ -2598,6 +2852,7 @@ int h2_hud_draw(
 		return FALSE;
 	/* the player's state */
 	csmemset(&state, 0, sizeof(state));
+	h2_hud_tint_for(unit_index);
 	state.unit = (1 << 0) | (1 << 4) | (1 << 11) | (1 << 12);
 	/* (Halo 2's unit flag 13, "dervish": the Arbiter's - his camouflage meter) */
 	if (h2_hud_elite)
@@ -2631,7 +2886,10 @@ int h2_hud_draw(
 	/* (Halo 2's engine flags: 0 the campaign alone, 1 the campaign in
 	co-op, 2 a free for all, 3 a team game) */
 	state.engine = game_engine_running() ? (game_engine_has_teams() ? 1 << 3 : 1 << 2) : game_is_cooperative() ? 1 << 1 : 1 << 0;
-	state.engine |= 1 << 7;
+	/* (6 a timed game - the scoreboard's time left -, 7 an untimed one:
+	Halo 2's display->timer, the engine options' time limit) */
+	state.time_left = game_engine_running() ? game_engine_time_left_seconds() : NONE;
+	state.engine |= state.time_left != NONE ? 1 << 6 : 1 << 7;
 	/* (the scoreboard's: the player's or its team's score, the best other
 	player's or team's) */
 	if (game_engine_running() && game_engine)
@@ -2705,6 +2963,37 @@ int h2_hud_draw(
 		state.leading = state.score >= state.other_score;
 		state.engine |= state.leading ? 1 << 4 : 1 << 5;
 		state.engine |= state.other_score_valid ? 1 << 8 : 1 << 9;
+		/* a Territories game's bars and the player's charge (Halo 2's
+		s_player_score_display, unknown_157450.cpp function_15f3a0: each
+		territory's bar in its holder's - or, neutral, its contender's - team
+		colour, function_7f720's; a free for all's one default colour,
+		g_468714's, not read: the HUD's own mark colour here; a player taking
+		a territory has a charge, and the "player is arming bomb" flag's meter
+		shows it - there is no Assault here to arm a bomb in) */
+		{
+			long holders[8], contenders[8], k;
+			real fractions[8], charge = 0.0f;
+
+			state.zone_count = h2_territories_hud(player_index, holders, contenders, fractions, 8, &charge);
+			for (k = 0; k < state.zone_count; k++)
+			{
+				long owner = holders[k] != NONE ? holders[k] : contenders[k];
+				struct player_datum *p = owner != NONE ? player_try_and_get(owner) : NULL;
+
+				state.zone_fraction[k] = fractions[k];
+				state.zone_rgb[k][0] = state.zone_rgb[k][1] = state.zone_rgb[k][2] = 0.0f;
+				if (!p)
+					continue;
+				if (!teams || !h2_hud_mp_team_rgb(p->team_index, state.zone_rgb[k]))
+					memcpy(state.zone_rgb[k], h2_hud_tint[1], sizeof(state.zone_rgb[k]));
+			}
+			if (charge > 0.0f)
+			{
+				state.charge = TRUE;
+				state.charge_fraction = charge;
+				state.engine |= 1 << 10;
+			}
+		}
 	}
 	if (unit->unit.current_weapon_index != NONE)
 		weapon_index = unit->unit.weapon_object_indices[unit->unit.current_weapon_index];
@@ -2714,7 +3003,6 @@ int h2_hud_draw(
 	if (left_weapon_index != NONE)
 		state.unit = (unsigned short)((state.unit & ~(1 << 4)) | (1 << 5));
 	/* the unit's HUD, then its weapons' */
-	h2_hud_tint_for(unit_index);
 	state.weapon_hud = FALSE;
 	h2_hud_draw_huds(local_player_index, &state, NONE, TRUE, NULL);
 	h2_hud_draw_huds(local_player_index, &state, weapon_index, FALSE, NULL);
