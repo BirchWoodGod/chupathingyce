@@ -3450,6 +3450,15 @@ void actor_died(
 			actor->meta.unit_index,
 			unit_get(actor->meta.unit_index)->unit.current_weapon_index);
 
+#ifdef HALO_LINUX
+		/* port: Halo 2's Catch skull (h2_skulls.c): grenades always dropped */
+		{
+			extern boolean h2_skull_on(short skull);
+
+			if (h2_skull_on(9))
+				grenade_roll = 1.f;
+		}
+#endif
 		if (!ai_globals->grenades_enabled ||
 			grenade_roll < actor_variant_definition->items.dont_drop_grenades_chance)
 		{
@@ -3469,6 +3478,15 @@ void actor_died(
 					get_global_random_seed_address(),
 					weapon_loaded_lower_bound,
 					weapon_loaded_upper_bound);
+#ifdef HALO_LINUX
+				/* port: Halo 2's Famine skull (h2_skulls.c): x 0.5 */
+				{
+					extern boolean h2_skull_on(short skull);
+
+					if (h2_skull_on(4))
+						amount *= 0.5f;
+				}
+#endif
 
 				weapon_set_current_amount(weapon_index, amount);
 			}
@@ -3490,6 +3508,15 @@ void actor_died(
 						weapon_ammo_lower_bound,
 						weapon_ammo_upper_bound);
 				}
+#ifdef HALO_LINUX
+				/* port: Halo 2's Famine skull (h2_skulls.c): a dropped weapon's rounds halved */
+				{
+					extern boolean h2_skull_on(short skull);
+
+					if (h2_skull_on(4))
+						rounds[0] /= 2;
+				}
+#endif
 				weapon_set_total_rounds(weapon_index, rounds);
 			}
 		}

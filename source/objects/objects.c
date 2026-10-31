@@ -1809,6 +1809,17 @@ boolean object_get_function_value(
 		*value_reference = 1.f;
 		result = TRUE;
 	}
+#ifdef HALO_LINUX
+	/* port: a Halo 2 Banshee's "wingtips", past its four functions (its
+	canopy has its fourth): h2_vehicle_boost.c */
+	else if (function_index==4)
+	{
+		extern real h2_vehicle_wingtip_value(long vehicle_index);
+
+		*value_reference = h2_vehicle_wingtip_value(object_index);
+		result = TRUE;
+	}
+#endif
 	else
 	{
 		match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 1654, function_index>=0 && function_index<NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS);

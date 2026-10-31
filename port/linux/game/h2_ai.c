@@ -5059,6 +5059,70 @@ H2_ALIGN static void object_damage_damage_section_evaluate(short function_index,
 	(void)function_index;
 }
 
+/* (ai_berserk <ai> <boolean>): this engine's berserking, actor by actor */
+H2_ALIGN static void ai_berserk_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	void actor_berserk(long actor_index, boolean berserk);
+	short count;
+	long *a = arguments(thread_index, 2, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 1)
+	{
+		long actors[RT_MAXIMUM_ACTORS];
+		short n = actors_of(a[0], actors, RT_MAXIMUM_ACTORS), k;
+
+		for (k = 0; k < n; k++)
+			actor_berserk(actors[k], argument_boolean(a[1]));
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (ai_teleport_to_starting_location_if_outside_bsp <ai>): hs_doc; an actor out
+of the world - a BSP switch left it behind - at its starting location */
+H2_ALIGN static void ai_teleport_outside_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 0)
+	{
+		long actors[RT_MAXIMUM_ACTORS];
+		short n = actors_of(a[0], actors, RT_MAXIMUM_ACTORS), k;
+
+		for (k = 0; k < n; k++)
+		{
+			struct actor_datum *actor = actor_get(actors[k]);
+			struct object_datum *unit = actor->meta.unit_index != NONE ? object_try_and_get(actor->meta.unit_index) : NULL;
+			short squad = actor_alive(actors[k]) ? actor_h2_squad(actors[k]) : NONE;
+
+			if (unit && unit->object.location.cluster_index == NONE && squad != NONE && rt.squads[squad].location_count > 0)
+				object_set_position(actor->meta.unit_index, &rt.squads[squad].locations[k % rt.squads[squad].location_count], NULL, NULL);
+		}
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (cs_stop_custom_animation): the running actor's custom animation ended */
+H2_ALIGN static void cs_stop_custom_animation_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 0, &count, initialize);
+	struct rt_command_script *c = a ? command_script_of_thread(thread_index) : NULL;
+
+	if (!a)
+		return;
+	if (c && actor_alive(c->actor_index) && actor_get(c->actor_index)->meta.unit_index != NONE)
+		h2_cinematics_object_stop(actor_get(c->actor_index)->meta.unit_index);
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
 /* (object_set_permutation <object> <string_id region> <string_id
 permutation>): its region shows that permutation (Halo 2's empty one:
 "none", the region hidden) */
@@ -5081,6 +5145,42 @@ H2_ALIGN static void object_set_permutation_evaluate(short function_index, long 
 
 		if (permutation != NONE)
 			object->object.region_permutations[region] = (byte)permutation;
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
+/* (object_set_region_state <object> <string_id region> <model_state>): the
+region shows its permutation of that state, hs_doc; 01b's two ODSTs' helmets.
+Model states: 0 default, 1 minor damage, 2 medium, 3 major, 4 destroyed. This
+engine's regions keep permutations by name */
+H2_ALIGN static void object_set_region_state_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	static char const *const states[] = { "default", "minor damage", "medium damage", "major damage", "destroyed" };
+	short count;
+	long *a = arguments(thread_index, 3, &count, initialize);
+	struct object_datum *object;
+
+	if (!a)
+		return;
+	object = count > 2 && a[0] != NONE ? object_try_and_get(a[0]) : NULL;
+	if (object && a[1] && (short)a[2] >= 0 && (short)a[2] < (short)NUMBEROF(states))
+	{
+		struct object_definition *definition = object_definition_get(object->definition_index);
+		struct model *model = definition->object.model.index != NONE ? model_definition_get(definition->object.model.index) : NULL;
+		short region = model ? model_region_find(model, (char const *)a[1]) : NONE;
+
+		if (region != NONE)
+		{
+			struct model_region *r = TAG_BLOCK_GET_ELEMENT(&model->regions, region, struct model_region);
+			short permutation = model_permutation_find(r, states[(short)a[2]]);
+
+			/* (destroyed with no such permutation: hidden) */
+			if (permutation == NONE && (short)a[2] == 4)
+				permutation = model_permutation_find(r, "none");
+			if (permutation != NONE)
+				object->object.region_permutations[region] = (byte)permutation;
+		}
 	}
 	hs_return(thread_index, 0);
 	(void)function_index;
@@ -6188,8 +6288,11 @@ void h2_ai_test_actors(void)
 
 		if (unit)
 			object_get_origin(actor->meta.unit_index, &origin);
-		platform_log("h2 ai: actor %lx %s at %.2f %.2f %.2f parent %lx action %d status %d target %d path %d moving %d script %d flags %lx point %.2f %.2f %.2f variant %s vitality %.0f %.0f",
-			(unsigned long)iterator.datum_index, unit ? tag_get_name(unit->definition_index) : "(no unit)", origin.x, origin.y, origin.z,
+		platform_log("h2 ai: actor %lx %s swarm %d dead %d squad %s %s at %.2f %.2f %.2f parent %lx action %d status %d target %d path %d moving %d script %d flags %lx point %.2f %.2f %.2f variant %s vitality %.0f %.0f",
+			(unsigned long)iterator.datum_index, actor_alive(iterator.datum_index) ? "alive" : "gone", (int)actor->meta.swarm,
+			unit ? TEST_FLAG(unit->object.damage_flags, _object_dead_bit) != 0 : -1,
+			actor_h2_squad(iterator.datum_index) != NONE ? rt.squads[actor_h2_squad(iterator.datum_index)].name : "-",
+			unit ? tag_get_name(unit->definition_index) : "(no unit)", origin.x, origin.y, origin.z,
 			unit ? (unsigned long)unit->object.parent_object_index : 0xffffffffUL, (int)actor->state.action,
 			(int)actor_combat_status(iterator.datum_index), (int)actor->target.target_type,
 			(int)actor->control.path.path.valid, (int)actor->control.moving, c ? c->script : -1, c ? c->flags : 0UL,
@@ -7440,6 +7543,12 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_jump_to_point", _hs_type_void, cs_jump_evaluate, NONE, { 0 } },
 	{ "cs_custom_animation", _hs_type_void, cs_custom_animation_evaluate, NONE, { 0 } },
 	{ "cs_command_script_queued", _hs_type_boolean, cs_command_script_queued_evaluate, NONE, { 0 } },
+	{ "ai_berserk", _hs_type_void, ai_berserk_evaluate, NONE, { 0 } },
+	{ "ai_teleport_to_starting_location_if_outside_bsp", _hs_type_void, ai_teleport_outside_evaluate, NONE, { 0 } },
+	{ "cs_stop_custom_animation", _hs_type_void, cs_stop_custom_animation_evaluate, NONE, { 0 } },
+	/* (bug 3926's: this engine's drivers have no oversteer to cancel; a sharpness of a nondirectional flyer's turn: flyers turn at their own) */
+	{ "ai_overcomes_oversteer", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "cs_turn_sharpness", _hs_type_void, accepted_evaluate, NONE, { 0 } },
 	{ "cs_deploy_turret", _hs_type_void, cs_deploy_turret_evaluate, NONE, { 0 } },
 	{ "cs_grenade", _hs_type_void, cs_grenade_evaluate, NONE, { 0 } },
 	{ "cs_set_behavior", _hs_type_void, cs_set_behavior_evaluate, NONE, { 0 } },
@@ -7511,6 +7620,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "object_damage_damage_section", _hs_type_void, object_damage_damage_section_evaluate, NONE, { 0 } },
 	{ "cs_pause", _hs_type_void, cs_pause_evaluate, NONE, { 0 } },
 	{ "object_set_permutation", _hs_type_void, object_set_permutation_evaluate, NONE, { 0 } },
+	{ "object_set_region_state", _hs_type_void, object_set_region_state_evaluate, NONE, { 0 } },
 	{ "object_set_variant", _hs_type_void, object_set_variant_evaluate, NONE, { 0 } },
 	{ "unit_set_emotional_state", _hs_type_void, unit_set_emotional_state_evaluate, NONE, { 0 } },
 	{ "ai_play_line", _hs_type_short_integer, play_line_evaluate, NONE, { 0 } },

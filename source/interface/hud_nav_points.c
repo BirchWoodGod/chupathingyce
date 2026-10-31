@@ -1056,9 +1056,18 @@ void custom_render_nav_point(
 	return;
 }
 
+#ifdef HALO_LINUX
+extern boolean h2_skull_on(short skull);
+#endif
+
 void hud_render_nav_points(
 	short local_player_index)
 {
+#ifdef HALO_LINUX
+	/* port: Halo 2's Blind skull (h2_skulls.c) */
+	if (h2_skull_on(6))
+		return;
+#endif
 	if (local_player_index!=NONE &&
 		(local_player_get_player_index(local_player_index)==NONE ?
 			NONE :

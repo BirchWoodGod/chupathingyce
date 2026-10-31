@@ -3644,7 +3644,14 @@ boolean actor_action_consider_grenade(
 		real chance;
 		long current_time = game_time_get();
 		{
-			if (actor->control.grenade_last_check_time == NONE ||
+#ifdef HALO_LINUX
+			/* port: Halo 2's Catch skull (h2_skulls.c): no delay, chance 1 */
+			extern boolean h2_skull_on(short skull);
+			boolean catch_skull = h2_skull_on(9);
+#else
+			boolean catch_skull = FALSE;
+#endif
+			if (catch_skull || actor->control.grenade_last_check_time == NONE ||
 				(real)current_time >=
 					(real)actor->control.grenade_last_check_time +
 					variant_definition->grenade_combat.throw_grenade_delay *
@@ -3655,6 +3662,8 @@ boolean actor_action_consider_grenade(
 				chance *= game_difficulty_get_team_value(
 					_game_difficulty_value_grenade_chance_scale,
 					(word)actor->meta.team_index);
+				if (catch_skull)
+					chance = 1.f;
 
 				actor->control.grenade_last_check_time = current_time;
 

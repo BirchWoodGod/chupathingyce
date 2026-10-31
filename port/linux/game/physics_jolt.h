@@ -20,6 +20,7 @@ enum
 	PHYSICS_JOLT_STATIC = 0,	/* the level: never moves */
 	PHYSICS_JOLT_DYNAMIC,		/* a prop */
 	PHYSICS_JOLT_KINEMATIC,		/* a unit: moved to where the game puts it */
+	PHYSICS_JOLT_PROXY,			/* a thing the ragdolls alone meet, moved where the game puts it */
 };
 
 struct physics_jolt_body_desc
@@ -179,6 +180,48 @@ void physics_jolt_ragdoll_set_active(int ragdoll, int active);
 world is no longer its) */
 unsigned long physics_jolt_generation(void);
 
+/* ---------- a character's rigid ragdoll (h2_jolt_ragdoll.c): Halo 2's physics
+model's bodies and joints as they are
+
+A body a node, parents first: its origin and rotation the node's (metres,
+quaternion x y z w, the world), its shape in its own frame - a pill from bottom
+to top of radius, else a box of half extents at box_centre turned by
+box_rotation -, its mass and inertia the tag's (kg m^2 about its centre of
+mass, its own axes). Its joint to its parent is at the body's origin:
+- limits[0..1] a hinge: axis + reference on the parent, axis + direction on
+  this one, positive turning direction from reference about axis;
+- limits[0..5] a ragdoll joint: twist about forward, swing about left, swing
+  about up (toward left positive), radians, frame_parent and frame_child each
+  forward, left.
+friction a torque, N m. */
+enum
+{
+	PHYSICS_JOLT_RIG_JOINT_NONE = 0,
+	PHYSICS_JOLT_RIG_JOINT_HINGE,
+	PHYSICS_JOLT_RIG_JOINT_RAGDOLL,
+};
+
+struct physics_jolt_rig_body
+{
+	int parent;
+	int joint;
+	float position[3], rotation[4], velocity[3];
+	int box;
+	float radius, bottom[3], top[3];
+	float half[3], box_centre[3], box_rotation[4];
+	float mass, inertia[9];
+	float friction, restitution, linear_damping, angular_damping;
+	/* (each a body's own axes; a hinge's: axis, reference on the parent, axis,
+	direction on the body) */
+	float parent_axes[6], axes[6];
+	float limits[6], joint_friction;
+	/* (continuous collision) */
+	int linear_cast;
+};
+
+int physics_jolt_rig_create(struct physics_jolt_rig_body const *bodies, int count);
+/* each joint's limits and friction times scale (Halo 2's settle schedule) */
+void physics_jolt_rig_settle(int ragdoll, float scale);
 /* (collision_steps <= 0: HALO_JOLT_STEPS, else the default) */
 void physics_jolt_step(float dt, int collision_steps);
 /* (frame_timing.c: a "jolt-timing:" line, the steps since the last) */

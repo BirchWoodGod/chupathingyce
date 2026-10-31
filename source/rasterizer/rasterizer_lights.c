@@ -444,10 +444,13 @@ static byte *lens_flare_occlusion_test_results_get(
 		[lens_flare_parameters->compressed_window_index & _lens_flare_window_index_mask];
 }
 
-#ifdef HALO_VITA
+#if defined(HALO_VITA) || defined(HALO_LINUX)
 /* (port) the visibility test's index for a flare: on the Vita a test's
 result is read from the newest frame the GPU has finished, one to three
-frames old (port/vita/platform/d3d8_gxm.c), and a flare's place in the
+frames old (port/vita/platform/d3d8_gxm.c), and on the desktop the latest
+count the GPU has written to the test's slot (d3d8_gl.c: Midship's flares
+lit its windows white for a frame or two, each time the list of flares
+changed); and a flare's place in the
 frame's list (the index the game passed) changes from frame to frame as
 lights come into and leave view - while turning, a flare was given another
 flare's visibility: flares went out when the player moved and showed

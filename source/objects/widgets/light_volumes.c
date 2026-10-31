@@ -320,8 +320,11 @@ void light_volume_render(
 					if (diameter < 1.0f)
 						diameter = 1.0f;
 					slice_spacing = (real)definition->port_xbuffer_spacing;
-					if (slice_spacing > diameter)
-						slice_spacing = diameter;
+					/* (a third of a sprite: soft sprites a diameter apart were
+					a string of beads, side on, against the tag test's solid
+					bolts; their sum stays, overlap_scale) */
+					if (slice_spacing > diameter / 3.0f)
+						slice_spacing = diameter / 3.0f;
 					slices = (long)(length_pixels / slice_spacing + 0.5f);
 					if (slices < definition->port_xbuffer_min_iterations)
 						slices = definition->port_xbuffer_min_iterations;

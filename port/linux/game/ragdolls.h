@@ -23,6 +23,9 @@ void ragdolls_unit_died(long unit_index);
 /* damage.c's object_damage_aftermath: the blow, for the impulse of a death
 that follows it, or to wake a ragdoll it strikes */
 void ragdolls_note_damage(long object_index, struct damage_data const *damage);
+/* damage.c: the blow was a head shot that kills (a Halo 2 body goes limp at
+once, and takes its push) */
+void ragdolls_note_head_shot(long object_index);
 /* game_time.c, after each game tick: the ragdolls simulated a tick */
 void ragdolls_tick(void);
 /* objects_initialize_for_new_map: none left (a new map's objects are not

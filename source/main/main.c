@@ -1509,6 +1509,24 @@ boolean main_current_level_is_h2_campaign(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (port, game_state.c) whether the checkpoint being taken is also the
+profile's save: a Halo 2 campaign level played alone (Halo 2 saves every
+checkpoint, Resume loads the latest), not inside a cinematic (its skip save
+is the cinematic's own) */
+boolean main_port_h2_checkpoints_are_saves(
+	void)
+{
+	boolean cinematic_in_progress(void);
+	long h2_campaign_level_index(char const *map_name);
+
+	/* (a campaign level's, not the main menu's or a multiplayer map's) */
+	return main_globals.allow_persistent_storage && main_current_level_is_h2_campaign() && player_spawn_count == 1 &&
+		global_scenario_index != NONE && h2_campaign_level_index(tag_get_name(global_scenario_index)) != NONE &&
+		!cinematic_in_progress();
+}
+#endif
+
 char const *main_get_solo_level_name(
 	short level)
 {
@@ -2733,6 +2751,15 @@ static void main_won_map_private(
 		ruby_a30 ...: custom_edition_maps_campaign_next_level) goes on to
 		its next map */
 		char const *next_level_name = custom_edition_maps_campaign_next_level(main_globals.soloplayer_map_name);
+
+		/* port: a Halo 2 campaign level won is the profile's progress: the
+		next level unlocked, the difficulty kept (h2_progress.c) */
+		if (!next_level_name && main_current_level_is_h2_campaign())
+		{
+			long h2_progress_level_won(char const *map_name);
+
+			h2_progress_level_won(main_globals.soloplayer_map_name);
+		}
 
 		/* port: a Halo 2 campaign level goes on to Halo 2's next
 		(h2_campaign.c) */
@@ -4655,6 +4682,9 @@ extern volatile unsigned long halo_settings_generation;
 void platform_log(const char *format, ...);
 /* (@shot: the name of the next frame's screenshot, read by the present) */
 char halo_screenshot_name[64];
+/* (@shots prefix count: the next count frames presented, one file each) */
+char halo_screenshot_burst_prefix[48];
+volatile long halo_screenshot_burst_left, halo_screenshot_burst_index;
 
 static void main_test_camera(char const *arguments);
 /* (@biped's last biped made, @bipedcam's) */
@@ -4895,6 +4925,16 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@shot ", 6))
 			csstrncpy(halo_screenshot_name, commands[index].command + 6, sizeof(halo_screenshot_name) - 1);
+		else if (!strncmp(commands[index].command, "@shots ", 7))
+		{
+			long burst_count = 0;
+
+			if (sscanf(commands[index].command + 7, "%47s %ld", halo_screenshot_burst_prefix, &burst_count) == 2)
+			{
+				halo_screenshot_burst_index = 0;
+				halo_screenshot_burst_left = burst_count;
+			}
+		}
 		else if (!strncmp(commands[index].command, "@pan ", 5))
 		{
 			pan_active = sscanf(commands[index].command + 5, "%f %f %f %f %f %f %f", &pan[0], &pan[1], &pan[2], &pan[3],
@@ -4936,6 +4976,22 @@ static void main_test_commands_update(
 						(int)((struct device_datum *)object)->device.position_group_index, (int)((struct device_datum *)object)->device.power_group_index,
 						object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z,
 						object->object.bounding_sphere_radius);
+			}
+		}
+		/* (@spawns: the scenario's player starting points, in the log, for
+		choosing fixed @camera spots map by map) */
+		else if (!strcmp(commands[index].command, "@spawns"))
+		{
+			struct scenario *spawn_scenario = global_scenario_get();
+			long spawn_index;
+
+			for (spawn_index = 0; spawn_index < spawn_scenario->players.count; spawn_index++)
+			{
+				struct player_starting_location const *spawn = TAG_BLOCK_GET_ELEMENT(
+					&spawn_scenario->players, spawn_index, struct player_starting_location);
+
+				platform_log("spawn %ld at %.2f %.2f %.2f facing %.1f", spawn_index, spawn->position.x, spawn->position.y,
+					spawn->position.z, RADIANS_TO_DEGREES(spawn->facing));
 			}
 		}
 		/* (@census: how many objects of each type there are, and how many
@@ -6053,13 +6109,13 @@ static void main_test_commands_update(
 		else if (!strncmp(commands[index].command, "@biped ", 7))
 		{
 			char name[48], tag_name[128];
-			float distance = 3.0f, side = 0.0f, height = 0.0f;
+			float distance = 3.0f, side = 0.0f, height = 0.0f, bearing = 1000.0f;
 			long definition, viewer_unit = NONE;
 			struct data_iterator iterator;
 			struct player_datum *player;
 
 			name[0] = '\0';
-			sscanf(commands[index].command + 7, "%47s %f %f %f", name, &distance, &side, &height);
+			sscanf(commands[index].command + 7, "%47s %f %f %f %f", name, &distance, &side, &height, &bearing);
 			snprintf(tag_name, sizeof(tag_name), "h2\\characters\\%s_mp\\%s_mp", name, name);
 			definition = tag_loaded('bipd', tag_name);
 			data_iterator_new(&iterator, player_data);
@@ -6079,7 +6135,8 @@ static void main_test_commands_update(
 				whose place is in the map: not in a wall) */
 				for (turn = 0; turn < 8; turn++)
 				{
-					real angle = (real)atan2(viewer->object.forward.j, viewer->object.forward.i) + (real)turn * 0.785398f;
+					real angle = bearing != 1000.0f ? DEGREES_TO_RADIANS(bearing) :
+						(real)atan2(viewer->object.forward.j, viewer->object.forward.i) + (real)turn * 0.785398f;
 
 					forward.i = cosine(angle);
 					forward.j = sine(angle);
@@ -7841,6 +7898,8 @@ a ranged weapon when he holds only a sword or a hammer. 08b: tv_boss_platform
 the e1 threads' volumes. 05b: Regret (temple_center_start waits on his deaths):
 his gravity throne's seat boarded as the player's action does, again every
 step, and the action pressed to board */
+static boolean main_test_boss_fight_seen;
+
 static boolean main_test_autoplay_boss(
 	void)
 {
@@ -7880,8 +7939,66 @@ static boolean main_test_autoplay_boss(
 		return FALSE;
 	}
 	level = tag_get_name(global_scenario_index);
+	/* (06a's last waves: at the Covenant camp, in BSP 2, whatever a housekeeping
+	volume last asked for - the Flood of an unloaded BSP cannot be fought) */
+	if (strstr(level, "06a_sentinelwalls") && hs_runtime_waits_for_text("g_qz_cov_def_spawn"))
+	{
+		if (global_structure_bsp_index != 2)
+			hs_compile_and_evaluate("(begin (switch_bsp 2) (object_teleport (player0) cov_defense_a))");
+		else
+			hs_compile_and_evaluate("(ai_kill qz_cov_def_flood)");
+		return TRUE;
+	}
+	/* (04b's end: the Heretic Leader dead; @fight does not chase him) */
+	if (strstr(level, "04b_floodlab") && main_test_boss_fight_seen && hs_runtime_waits_for_text("(= (ai_living_count"))
+	{
+		struct object_iterator iterator;
+		struct object_datum *object;
+
+		object_iterator_new(&iterator, _object_mask_biped, 0);
+		while ((object = object_iterator_next(&iterator)) != NULL)
+		{
+			if (strstr(tag_get_name(object->definition_index), "heretic_") && !TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+			{
+				platform_log("autoplay: %s killed", tag_get_name(object->definition_index));
+				unit_kill(iterator.index);
+			}
+		}
+		return TRUE;
+	}
+	/* (same: past the cable room the volume is not one a player walks to) */
+	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("vol_hangar_cutscene_start"))
+		hs_compile_and_evaluate("(set in_cable_room false)");
 	if (strstr(level, "04b_floodlab") && hs_runtime_waits_for_text("(object_get_shield (list_get"))
 	{
+		/* (a player who left the cable room by a teleport never set this: its suck
+		killer goes on destroying what is in a volume over the hangar - the player) */
+		hs_compile_and_evaluate("(set in_cable_room false)");
+		/* (the fight's harness: @fight shoots what is nearest, not the one hl_respawner
+		reads - after a while, as for a health waited on, put at no shield) */
+		{
+			static short boss_steps;
+
+			if (++boss_steps > 16)
+			{
+				main_test_boss_fight_seen = TRUE;
+				platform_log("autoplay: the Heretic Leader's shield put down");
+				{
+					struct object_iterator iterator;
+					struct object_datum *object;
+
+					object_iterator_new(&iterator, _object_mask_biped, 0);
+					while ((object = object_iterator_next(&iterator)) != NULL)
+					{
+						if (strstr(tag_get_name(object->definition_index), "heretic_") && !strstr(tag_get_name(object->definition_index), "grunt"))
+						{
+							object->object.shield_vitality = 0.f;
+							object->object.shield_stun_ticks = 300;
+						}
+					}
+				}
+			}
+		}
 		struct unit_datum *unit = unit_get(player_get(player_index)->unit_index);
 		short slot;
 		boolean ranged = FALSE;
@@ -7893,16 +8010,27 @@ static boolean main_test_autoplay_boss(
 			{
 				char const *weapon = tag_get_name(object_get(unit->unit.weapon_object_indices[slot])->definition_index);
 
-				if (!strstr(weapon, "sword") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
+				if (!strstr(weapon, "sword") && !strstr(weapon, "blade") && !strstr(weapon, "hammer") && !strstr(weapon, "melee"))
 					ranged = TRUE;
 			}
+		}
+		/* (the weapon in hand decides: an empty rifle in the other slot is no help) */
+		if (unit->unit.current_weapon_index >= 0 && unit->unit.weapon_object_indices[unit->unit.current_weapon_index] != NONE &&
+			object_try_and_get(unit->unit.weapon_object_indices[unit->unit.current_weapon_index]))
+		{
+			char const *held = tag_get_name(object_get(unit->unit.weapon_object_indices[unit->unit.current_weapon_index])->definition_index);
+
+			ranged = !strstr(held, "sword") && !strstr(held, "blade") && !strstr(held, "hammer");
 		}
 		if (!ranged && unit->object.parent_object_index == NONE)
 		{
 			platform_log("autoplay: the Heretic Leader's shield is waited for and the player holds only melee: a plasma rifle");
 			main_test_inject("@weapon 0 plasma_rifle", 1);
 		}
-		return FALSE;
+		/* (the player stays in the fight: a step to a volume elsewhere switched the
+		BSP from under it - s8's run lost the player's unit there, and the fight
+		never ended) */
+		return TRUE;
 	}
 	/* (04a: the mission waits for the player in a seat of a squad's starting-location
 	vehicle - the ledge Banshees; the nearest empty Banshee, its pilot's seat) */
@@ -8409,6 +8537,14 @@ static void main_test_autoplay(
 			struct scenario_trigger_volume);
 
 		visits[volumes[best]]++;
+		/* (a music thread's volume in another BSP: not worth leaving the fight the
+		mission waits on - 06a's last wave stayed unkilled in BSP 2 while the player
+		went back for tv_ins_slide_bottom) */
+		if (strstr(scripts[best], "music") && visits[volumes[best]] > 0)
+		{
+			platform_log("autoplay: %s stays (only %s waits on %s)", "the player", scripts[best], volume->name);
+			return;
+		}
 		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
 			(int)visits[volumes[best]]);
 		/* (who is in it as the step begins: a script's wait on an actor there -
@@ -9174,6 +9310,12 @@ void main_loop(
 					{
 						halo_frame_timing(_frame_timing_tick_start, 0);
 						halo_view_points_capture();
+						/* (HALO_STRESS_DECALS, as tick_thread.c does it there) */
+						{
+							void decals_stress_update(void);
+
+							decals_stress_update();
+						}
 						game_time_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
 						halo_frame_timing(_frame_timing_tick_end, 0);
 						main_interpolation_pacing.update_ticks = game_time_get_elapsed();

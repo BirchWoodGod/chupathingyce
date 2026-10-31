@@ -697,6 +697,9 @@ static struct setting settings[] = {
 	foot. On by default and in every profile. Live) */
 	{ "First-person legs", "HALO_FIRST_PERSON_LEGS", 0, 2, { "0", "1" }, { "Off", "On" },
 		"Your legs when you look down, as others see them", 1, TAB_GAME },
+	/* (Halo 2's skulls, h2_skulls.c: the Campaign screen's row chooses them one by one) */
+	{ "Halo 2 skulls", "HALO_H2_SKULLS", 0, 2, { "0", "32767" }, { "Off", "All" },
+		"Every Halo 2 skull on, off the campaign's own row", 0, TAB_GAME },
 	{ "Smooth weapon motion", "HALO_INTERPOLATE_FIRST_PERSON", 0, 2, { "1", "0" }, { "On", "Off" },
 		"The weapon's animation blended between game ticks", 0, TAB_GAME },
 	/* (the player's look - model, armour and visor colours, the tester's

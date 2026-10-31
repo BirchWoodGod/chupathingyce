@@ -2991,6 +2991,7 @@
 "Switch between Halo CE and Halo 2 from the main menu" = "Cambia entre Halo CE y Halo 2 desde el menú principal"
 "GAME HUB" = "CENTRO DE JUEGOS"
 "Halo 2's missions, on this machine alone." = "Las misiones de Halo 2, solo en esta máquina."
+"Halo 2's mission, from your own files." = "Una misión de Halo 2, de tus propios archivos."
 # (the ElDewrito lobby's SELECT MAP folders, menu_functions.c h3_mp_folders)
 "HALO CE" = "HALO CE"
 "CUSTOM MAPS" = "MAPAS PERSONALIZADOS"
