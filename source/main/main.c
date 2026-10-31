@@ -4943,6 +4943,24 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@camera ", 8))
 			main_test_camera(commands[index].command + 8);
+		/* (@decals burst F N, @decals aim N S: decals.c's stress) */
+		else if (!strncmp(commands[index].command, "@decals ", 8))
+		{
+			void decals_stress_burst(long frames, int count);
+			void decals_stress_aim(int count, real spread, real_point3d const *point, real_vector3d const *forward);
+			long frames = 0;
+			int count = 0;
+			float spread = 0.0f;
+
+			if (sscanf(commands[index].command + 8, "burst %ld %d", &frames, &count) == 2)
+				decals_stress_burst(frames, count);
+			else if (sscanf(commands[index].command + 8, "aim %d %f", &count, &spread) == 2)
+			{
+				struct observer_result const *camera = observer_get_camera(0);
+
+				decals_stress_aim(count, spread, &camera->position, &camera->forward);
+			}
+		}
 		else if (!strncmp(commands[index].command, "@flamecam", 9))
 		{
 			/* (@flamecam [distance] [angle]: from then on the camera looks at

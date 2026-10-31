@@ -396,9 +396,13 @@ long rasterizer_decal_vertices_new(
 void rasterizer_decal_vertices_delete(
 	long decal_vertex_buffer_index);
 #ifdef HALO_LINUX
+void rasterizer_decals_set_cache_size(
+	boolean halo2);
 void rasterizer_decals_stress_check(
 	long *block_count,
-	long *unmatched_count);
+	long *unmatched_count,
+	long *page_count,
+	long *cache_page_count);
 #endif
 
 void rasterizer_decals_initialize(

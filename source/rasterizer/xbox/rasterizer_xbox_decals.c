@@ -201,6 +201,12 @@ enum
 	DECAL_VERTEX_CACHE_PAGE_SIZE_BITS = 6,
 	DECAL_VERTEX_CACHE_PAGE_COUNT = 2560,
 	DECAL_VERTEX_CACHE_SIZE = DECAL_VERTEX_CACHE_PAGE_COUNT << DECAL_VERTEX_CACHE_PAGE_SIZE_BITS
+#ifdef HALO_LINUX
+	/* (port) Halo 2's cache is 0x500 pages of 64 bytes, one quad to a page
+	as here (0x43890, 0x180d80): full, it evicts old decals, so its 1024
+	records seldom run out; a level gets it by the map (decals.c) */
+	,H2_DECAL_VERTEX_CACHE_PAGE_COUNT = 0x500
+#endif
 };
 
 /* ---------- macros */
@@ -340,6 +346,11 @@ extern struct rasterizer_window_begin_parameters global_window_parameters;
 extern struct pixel_shader_definition pixel_shader;
 
 long last_decal_index_queried_by_lruv_cache = NONE;
+#ifdef HALO_LINUX
+/* (the stress's report: decals the cache evicted for a new one's room) */
+static boolean rasterizer_decals_evicting = FALSE;
+long rasterizer_decals_evicted = 0;
+#endif
 
 /* ---------- public code */
 
@@ -543,8 +554,17 @@ long _rasterizer_decal_vertices_new(
 			lruv_set_search_window(local_vertex_cache, window);
 		}
 	}
-#endif
+	{
+		long cache_index;
+
+		rasterizer_decals_evicting = TRUE;
+		cache_index = lruv_block_new(local_vertex_cache, cache_size);
+		rasterizer_decals_evicting = FALSE;
+		return cache_index;
+	}
+#else
 	return lruv_block_new(local_vertex_cache, cache_size);
+#endif
 }
 
 void _rasterizer_decal_vertices_delete(
@@ -564,22 +584,37 @@ void _rasterizer_decal_vertices_delete(
 }
 
 #ifdef HALO_LINUX
+/* (port) the map's rules choose the cache's size: Halo 2's on its levels, the
+whole buffer on Halo CE's. Called with the cache empty (flushed with the old
+map), so no block lies past the end. */
+void rasterizer_decals_set_cache_size(
+	boolean halo2)
+{
+	lruv_resize(local_vertex_cache, halo2 ? H2_DECAL_VERTEX_CACHE_PAGE_COUNT : DECAL_VERTEX_CACHE_PAGE_COUNT);
+}
+
 /* (port, debug: HALO_STRESS_DECALS_ANY) a vertex block's index and identifier
 are its decal's (decal_insert): the blocks, and how many have no decal. The
 decals with no block are the records less the blocks that have one. */
 void rasterizer_decals_stress_check(
 	long *block_count,
-	long *unmatched_count)
+	long *unmatched_count,
+	long *page_count,
+	long *cache_page_count)
 {
 	struct data_iterator iterator;
+	struct lruv_cache_block *block;
 	long matched = 0;
 
 	*block_count = 0;
 	*unmatched_count = 0;
+	*page_count = 0;
+	*cache_page_count = local_vertex_cache->page_count;
 	data_iterator_new(&iterator, local_vertex_cache->blocks);
-	while (data_iterator_next(&iterator))
+	while ((block = data_iterator_next(&iterator)) != NULL)
 	{
 		*block_count += 1;
+		*page_count += block->page_count;
 		if (datum_try_and_get(global_decal_data, iterator.datum_index))
 			matched++;
 		else
@@ -1460,6 +1495,8 @@ static void rasterizer_decal_vertices_purge_proc(
 	long decal_index)
 {
 #ifdef HALO_LINUX
+	if (rasterizer_decals_evicting)
+		rasterizer_decals_evicted++;
 	/* (port) Halo 2's pool of 1024 records (decals.c) can refuse a decal after
 	its vertices' block was made: the block freed has no decal to purge */
 	if (!datum_try_and_get(global_decal_data, decal_index))
