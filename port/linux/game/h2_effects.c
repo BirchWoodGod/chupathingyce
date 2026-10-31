@@ -197,7 +197,7 @@ static struct h2fx_material
 	{ 0, { "tough_terrain_dirt", "tough_terrain", "soft_terrain" } },        /* dirt */
 	{ 1, { "tough_terrain_sand", "tough_terrain", "soft_terrain" } },        /* sand */
 	{ 2, { "hard_terrain_stone", "hard_terrain_concrete", "hard_terrain" } },/* stone */
-	{ 3, { "soft_terrain_snow", "hard_terrain_ice", NULL } },                /* snow */
+	{ 3, { "soft_terrain_snow", "soft_terrain", "hard_terrain_ice" } },      /* snow */
 	{ 4, { "tough_organic_wood", "soft_organic_plant", NULL } },             /* wood */
 	{ 5, { "hard_metal_thin", "hard_metal_thick", NULL } },                  /* metal hollow */
 	{ 6, { "hard_metal_thin", "hard_metal_thick", NULL } },                  /* metal thin */
@@ -212,7 +212,12 @@ static struct h2fx_material
 	{ 25, { "hard_metal_solid", "hard_metal_thick", NULL } },                /* sentinel (Halo 2's Scorpion's armor, h2_damage.c) */
 	{ 26, { "hard_metal_solid", "hard_metal_thick", NULL } },                /* monitor (the Wraith's) */
 	{ 27, { "tough_inorganic_plastic", "tough_inorganic", NULL } },          /* plastic */
-	{ 28, { "liquid", NULL, NULL } },                                        /* water */
+	{ 28, { "liquid_thin_water", "liquid_thin", "liquid" } },                /* water (Halo 2's materials' parents, in turn) */
+	/* (slots no Halo 2 surface used, for its families with effects of their
+	own: h2fx_surface_material) */
+	{ 18, { "liquid_thin_water_shallow", "liquid_thin", "liquid" } },        /* shallow water, a puddle */
+	{ 17, { "brittle_elec", "brittle", NULL } },                             /* electronics */
+	{ 13, { "soft_organic_cloth", "soft_organic", NULL } },                  /* cloth */
 	{ 29, { "soft_organic_plant_leafy", "soft_organic_plant", NULL } },      /* leaves */
 	{ 30, { "energy_shield_thin_cov", "energy_shield_thin", NULL } },        /* elite energy shield */
 	{ 31, { "hard_terrain_ice", "hard_terrain", NULL } },                    /* ice */
@@ -5036,6 +5041,7 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 			{
 				long count = (long)read32(region_at(r, root + offsetof(struct projectile_definition, projectile.material_responses)));
 				unsigned long responses = read32(region_at(r, root + offsetof(struct projectile_definition, projectile.material_responses) + 4));
+				static unsigned long shallow_root;
 
 				for (i = 0; i < count && responses && field_count < 64; i++)
 				{
@@ -5044,6 +5050,17 @@ H2_ALIGN static void h2fx_target_write(struct region *r, unsigned long instances
 
 					if (i != t->material)
 						continue;
+					/* (the shallow water slot: its response water's, once a
+					projectile - the stand-in's there is an engineer's force
+					field's, a bullet stopped at the surface. Halo 2's liquid_thin
+					overpenetrates, the tag test's data) */
+					if (i == 18 && i < count && shallow_root != root)
+					{
+						shallow_root = root;
+						memcpy(region_at(r, response), region_at(r, response + sizeof(struct projectile_material_response_definition) * 10),
+							sizeof(struct projectile_material_response_definition));
+						type = (short)read16(region_at(r, response + offsetof(struct projectile_material_response_definition, default_response)));
+					}
 					/* (the stand-in's response the way it goes: Halo 2's event
 					of it - a bounce's 19, sticking's 18, the rest's 15; a
 					timed one's detonation on it, 15) */
@@ -5640,8 +5657,9 @@ H2_ALIGN static short h2fx_surface_material(char const *name)
 {
 	static struct { char const *h2; short ce; } const names[] =
 	{
-		{ "sand", 1 }, { "snow", 3 }, { "ice", 31 }, { "dirt", 0 }, { "mud", 0 }, { "gravel", 0 }, { "grass", 0 },
-		{ "stone", 2 }, { "concrete", 2 }, { "terrain", 2 }, { "wood", 4 }, { "leafy", 29 }, { "plant", 29 },
+		{ "shallow", 18 }, { "puddle", 18 }, { "brittle_elec", 17 }, { "cloth", 13 }, { "wood", 4 }, { "underbrush", 29 },
+		{ "sand", 1 }, { "snow", 3 }, { "_ice", 31 }, { "dirt", 0 }, { "mud", 0 }, { "gravel", 0 }, { "grass", 0 },
+		{ "stone", 2 }, { "concrete", 2 }, { "hard_terrain", 2 }, { "tough_terrain", 0 }, { "soft_terrain", 0 }, { "leafy", 29 }, { "plant", 29 },
 		{ "glass", 9 }, { "liquid", 28 }, { "water", 28 }, { "rubber", 8 }, { "plastic", 27 },
 		{ "metal_thin", 6 }, { "grating", 6 }, { "metal", 7 }, { "energy", 10 },
 	};
