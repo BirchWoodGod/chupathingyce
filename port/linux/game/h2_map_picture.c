@@ -209,7 +209,8 @@ struct bitmap_data *h2_map_picture_get(char const *name, boolean campaign, real 
 		*u1 = 1.0f;
 	if (v1)
 		*v1 = 1.0f;
-	if (!slot)
+	/* (debug: HALO_H2_MAP_PICTURES=0 shows none - the plain unknown-map frame) */
+	if (!slot || (getenv("HALO_H2_MAP_PICTURES") && !strcmp(getenv("HALO_H2_MAP_PICTURES"), "0")))
 		return NULL;
 	slot->used = ++h2_map_picture.clock;
 	if (!slot->tried)
