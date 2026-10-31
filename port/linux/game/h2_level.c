@@ -4009,6 +4009,53 @@ H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const 
 	return 0;
 }
 
+/* whether a shader lit by self_illum_color has no light: Halo 2's
+two_add_env_illum adds its map times that colour, and a colour read from a
+function no vehicle has stays at its first value, black - the Warthog's lights
+("tailights", drawn always a white block on every Warthog's tail lamps, plain
+red lenses in MCC's frames), the Wraith's mortar charge between shots (its
+weapon's illumination, which this engine's turret has not) */
+H2_ALIGN static boolean shader_vehicle_unlit(struct build *build, struct h2_cache_tag const *t, long tag, char const *template_name)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, animated_count, k, i;
+	unsigned long definitions, animated;
+
+	if (getenv("HALO_H2_DASH_ALWAYS") || !strstr(template_name, "\\transparent\\two_add_env_illum") ||
+		!strstr(h2_cache_tag_name(cache, tag), "objects\\vehicles\\") ||
+		!h2_cache_block(cache, t->address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x3C, 0x14, &animated_count, &animated) || animated_count < 1)
+	{
+		return FALSE;
+	}
+	for (k = 0; k < animated_count; k++)
+	{
+		unsigned long input = h2_cache_read32(cache, animated + 0x14 * k);
+		char name[32] = "";
+
+		h2_cache_string(cache, input, name, sizeof(name));
+		if (!name[0])
+			continue;
+		if (vehicle_input_fade_source(build, name, tag))
+			return FALSE;
+		for (i = 0; i < h2_cache_tag_count(cache); i++)
+		{
+			struct h2_cache_tag v;
+			long count, q;
+			unsigned long functions;
+
+			if (!h2_cache_tag_get(cache, i, &v) || v.group_tag != 'vehi' || !h2_cache_block(cache, v.address + 0x64, 0x20, &count, &functions))
+				continue;
+			for (q = 0; q < count; q++)
+			{
+				if (h2_cache_read32(cache, functions + 0x20 * q + 8) == input)
+					return FALSE;
+			}
+		}
+	}
+	return TRUE;
+}
+
 /* a transparent shader's framebuffer fade source: the first of its animated
 parameters' inputs a vehicle gives (vehicle_input_fade_source), 0 for one
 drawn always. Drawn always a Ghost's plasma vents and dash glowed on every
@@ -4847,6 +4894,12 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 	transparent_done:
 		/* (a vehicle's lit parts and glows, by the function its parameters read) */
 		s->fade_source = shader_vehicle_fade_source(build, &t, tag);
+		if (!s->fade_source && shader_vehicle_unlit(build, &t, tag, template_name))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 level: %s: no vehicle's function lights it: not drawn", h2_cache_tag_name(build->cache, tag));
+			s->bitmap = NONE;
+		}
 	}
 	else if (diffuse != NONE)
 	{
