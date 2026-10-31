@@ -2168,6 +2168,17 @@ H2_ALIGN static void damage_object_evaluate(short function_index, long thread_in
 	hs_return(thread_index, 0);
 }
 
+/* (map_reset): starts the map from the beginning */
+H2_ALIGN static void map_reset_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	void main_reset_map(void);
+
+	if (!arguments_get(function_index, thread_index, initialize))
+		return;
+	main_reset_map();
+	hs_return(thread_index, 0);
+}
+
 /* (player_disable_movement <boolean>): the look stick works, nothing else
 (01a's training holds the player until each step) */
 H2_ALIGN static void player_disable_movement_evaluate(short function_index, long thread_index, boolean initialize)
@@ -2940,6 +2951,7 @@ static struct native_function const native_functions[] =
 	{ "cinematic_clone_players_weapon", _hs_type_void, cinematic_clone_players_weapon_evaluate, 3,
 		{ _hs_type_object, _hs_type_string, _hs_type_string } },
 	{ "damage_object", _hs_type_void, damage_object_evaluate, 2, { _hs_type_long_integer, _hs_type_object } },
+	{ "map_reset", _hs_type_void, map_reset_evaluate, 0, { 0 } },
 	{ "player_disable_movement", _hs_type_void, player_disable_movement_evaluate, 1, { _hs_type_boolean } },
 	{ "player_action_test_melee", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
 	{ "player_action_test_vision_trigger", _hs_type_boolean, player_action_test_evaluate, 0, { 0 } },
@@ -2988,7 +3000,7 @@ static char const *const engine_refused[] =
 	"time_code_show", "time_code_start", "time_code_reset",
 	"camera_control", "camera_set", "camera_time", "unit_get_custom_animation_time", "scenery_get_animation_time",
 	"unit_stop_custom_animation", "switch_bsp", "structure_bsp_index", "print",
-	"map_reset", "cinematic_set_title",
+	"cinematic_set_title",
 };
 
 /* nothing to do here (no stand-in logged): predicting, lighting and
