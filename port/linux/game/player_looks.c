@@ -63,6 +63,7 @@ void platform_log(char const *format, ...);
 void platform_translate_path(const char *xbox_path, char *host_path, unsigned long host_path_size);
 long menu_scene_spartan_object(void);
 boolean custom_edition_maps_h2_level(char const *level_name);
+unsigned long scene_packs_map_epoch(void);
 
 /* ---------- constants */
 
@@ -76,6 +77,8 @@ enum
 	LOOK_PROFILE_KEY_SIZE = 64,
 	/* the looks a game draws at once: each a pack (scene_packs.h keeps 8) */
 	MAXIMUM_WORN = 6,
+	/* the Halo 2 species a level's bodies are */
+	MAXIMUM_WORN_BIPEDS = 2,
 	/* the bodies left behind that keep their look */
 	MAXIMUM_REMEMBERED = 32,
 	/* a pack's look text */
@@ -98,16 +101,24 @@ static char const *const part_regions[2][PLAYER_LOOK_PARTS] =
 
 /* ---------- structures */
 
+/* a pack's model drawn on a biped's model's nodes: each of the pack model's the
+biped's */
+struct worn_node_map
+{
+	long biped_model;
+	short nodes[MAXIMUM_DRAWN_NODES];
+	short node_count;
+	boolean identity;
+};
+
 struct worn_look
 {
 	char pack[PACK_NAME_SIZE];
 	long model_tag;
-	/* drawn on this biped's model's nodes: each of the pack model's the
-	biped's */
-	long map_model;
-	short node_map[MAXIMUM_DRAWN_NODES];
-	short node_count;
-	boolean identity;
+	/* (two bodies can wear one pack on different bipeds, a Spartan and an
+	Elite: each its map, not one made again on every draw. The renderer's) */
+	struct worn_node_map maps[MAXIMUM_WORN_BIPEDS];
+	short next_map;
 };
 
 /* ---------- globals */
@@ -124,6 +135,9 @@ static struct
 	/* (the game's thread writes, the renderer reads) each player's, by its
 	datum's absolute index */
 	struct { boolean known; short worn; short secondary; short visor; } players[MAXIMUM_LOOK_PLAYERS];
+	/* (the game's thread's) what each player's look was worked out to: a look
+	unchanged costs no pack's name, recipe or table scan a frame */
+	struct { boolean valid; struct player_look look; short worn; } seen[MAXIMUM_LOOK_PLAYERS];
 	/* the level's */
 	short worn_count;
 	struct worn_look worn[MAXIMUM_WORN];
@@ -415,26 +429,34 @@ static unsigned long level_skeleton(short species);
 model tags are this engine's), looked for once a map; NULL none */
 static char const *built_halo2_level(void)
 {
+	static unsigned long looked_at_epoch;
+	static char const *level;
+
 	static char const *const levels[] = { "zanzibar", "coagulation", "ascension", "lockout", "midship", "headlong", "beavercreek", "burial_mounds",
 		"colossus", "cyclotron", "deltatap", "dune", "elongation", "foundation", "gemini", "highplains", "triplicate", "turf", "warlock", "waterworks",
 		"containment", "backwash" };
 	short index;
 
+	if (looked_at_epoch == scene_packs_map_epoch())
+		return level;
+	looked_at_epoch = scene_packs_map_epoch();
+	level = NULL;
 	for (index = 0; index < (short)NUMBEROF(levels); index++)
 	{
-		char xbox_path[64], path[1100];
+		char xbox_path[64];
 		FILE *file;
 
 		snprintf(xbox_path, sizeof(xbox_path), "t:\\h2\\%s.map", levels[index]);
 		file = fopen(xbox_path, "rb");
-		(void)path;
 		if (file)
 		{
 			fclose(file);
-			return levels[index];
+			level = levels[index];
+			break;
 		}
 	}
-	return NULL;
+	platform_log("player looks: a Halo 2 level built here: %s", level ? level : "none");
+	return level;
 }
 
 /* the recipe of a Halo 2 model's pack, from a level this machine built */
@@ -847,6 +869,7 @@ void player_looks_map_unloaded(void)
 {
 	/* (the renderer's table first: nothing of the packs drawn from here) */
 	memset(player_looks.players, 0, sizeof(player_looks.players));
+	memset(player_looks.seen, 0, sizeof(player_looks.seen));
 	player_looks.worn_count = 0;
 	memset(player_looks.remembered, 0, sizeof(player_looks.remembered));
 	player_looks.remembered_next = 0;
@@ -868,7 +891,8 @@ static short worn_of_pack(char const *pack)
 	memset(&player_looks.worn[index], 0, sizeof(player_looks.worn[index]));
 	snprintf(player_looks.worn[index].pack, PACK_NAME_SIZE, "%s", pack);
 	player_looks.worn[index].model_tag = NONE;
-	player_looks.worn[index].map_model = NONE;
+	player_looks.worn[index].maps[0].biped_model = NONE;
+	player_looks.worn[index].maps[1].biped_model = NONE;
 	__atomic_store_n(&player_looks.worn_count, (short)(index + 1), __ATOMIC_RELEASE);
 	return index;
 }
@@ -898,11 +922,17 @@ void player_looks_update(void)
 			continue;
 		/* (the renderer reads this table; the looks are worked out here, on
 		the game's thread, and each pack once) */
-		player_looks.players[absolute].worn = NONE;
+		if (!player_looks.seen[absolute].valid || memcmp(&player_looks.seen[absolute].look, &look, sizeof(look)))
+		{
+			player_looks.seen[absolute].valid = TRUE;
+			player_looks.seen[absolute].look = look;
+			player_looks.seen[absolute].worn = NONE;
+			if ((pack = pack_of_look(&look, level_halo2(), FALSE, name, sizeof(name))) != NULL)
+				player_looks.seen[absolute].worn = worn_of_pack(pack);
+		}
+		player_looks.players[absolute].worn = player_looks.seen[absolute].worn;
 		player_looks.players[absolute].secondary = look.secondary;
 		player_looks.players[absolute].visor = look.visor;
-		if ((pack = pack_of_look(&look, level_halo2(), FALSE, name, sizeof(name))) != NULL)
-			player_looks.players[absolute].worn = worn_of_pack(pack);
 		player_looks.players[absolute].known = TRUE;
 	}
 #ifndef HALO_VITA
@@ -954,7 +984,7 @@ static void node_key(char const *name, char *key, long size)
 
 /* each of the worn model's nodes the same name's of the biped's model, else its
 nearest ancestor's that has one */
-static boolean node_map_make(struct worn_look *worn, long biped_model)
+static boolean node_map_make(struct worn_look const *worn, struct worn_node_map *map, long biped_model)
 {
 	struct model const *from = model_definition_get(worn->model_tag), *to = model_definition_get(biped_model);
 	struct model_node const *from_nodes = (struct model_node const *)from->nodes.address;
@@ -963,7 +993,7 @@ static boolean node_map_make(struct worn_look *worn, long biped_model)
 
 	if (from->nodes.count > MAXIMUM_DRAWN_NODES)
 		return FALSE;
-	worn->identity = from->nodes.count == to->nodes.count;
+	map->identity = from->nodes.count == to->nodes.count;
 	for (i = 0; i < from->nodes.count; i++)
 	{
 		short up = i, found = 0;
@@ -987,13 +1017,31 @@ static boolean node_map_make(struct worn_look *worn, long biped_model)
 				break;
 			up = from_nodes[up].parent_node_index;
 		}
-		worn->node_map[i] = found;
+		map->nodes[i] = found;
 		if (found != i)
-			worn->identity = FALSE;
+			map->identity = FALSE;
 	}
-	worn->node_count = from->nodes.count;
-	worn->map_model = biped_model;
+	map->node_count = from->nodes.count;
+	map->biped_model = biped_model;
 	return TRUE;
+}
+
+/* a worn pack's map to a biped's model, made once: NULL if it cannot be */
+static struct worn_node_map const *node_map_of(struct worn_look *worn, long biped_model)
+{
+	struct worn_node_map *map;
+	short index;
+
+	for (index = 0; index < MAXIMUM_WORN_BIPEDS; index++)
+	{
+		if (worn->maps[index].biped_model == biped_model)
+			return &worn->maps[index];
+	}
+	map = &worn->maps[worn->next_map];
+	if (!node_map_make(worn, map, biped_model))
+		return NULL;
+	worn->next_map = (short)((worn->next_map + 1) % MAXIMUM_WORN_BIPEDS);
+	return map;
 }
 #endif
 
@@ -1063,14 +1111,16 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 
 		if (model_tag != NONE && model_tag != 0 && *model_index != NONE)
 		{
-			if (worn->map_model != *model_index && !node_map_make(worn, *model_index))
+			struct worn_node_map const *map = node_map_of(worn, *model_index);
+
+			if (!map)
 				return;
-			if (!worn->identity)
+			if (!map->identity)
 			{
 				short index;
 
-				for (index = 0; index < worn->node_count; index++)
-					drawn_nodes[index] = (*node_matrices)[worn->node_map[index]];
+				for (index = 0; index < map->node_count; index++)
+					drawn_nodes[index] = (*node_matrices)[map->nodes[index]];
 				*node_matrices = drawn_nodes;
 			}
 			*model_index = model_tag;
