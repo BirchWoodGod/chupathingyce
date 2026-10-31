@@ -3317,3 +3317,575 @@ long h2_menu_sound_names(char const **names, long maximum)
 		names[k] = h2_menu_sounds[k];
 	return k;
 }
+
+/* ---------- Halo 2's postgame carnage report (the "pcr") */
+
+/*
+Halo 2's own report over a Halo 2 level's game end, when this menu is the
+game's (HALO_H2_MENU, the hub's Halo 2; HALO_H2_PCR=1 asks for it alone,
+0 never): the decompilation's c_postgame_statistics_screen
+(src/unknown_232d43.cpp) - a tab bar over the pages, each a list of the
+players, every page with the player's name and emblem, a player who left in
+grey, A=SELECT B=BACK -, the pages and columns its tabs' (their string ids
+in v18 of each tab, by Halo 2's postgame string list, werds):
+  team stats    Team, Place, Score (a team game's; the first tab shown when
+                there are teams - v18 of the screen)
+  player stats  Player, Place, the game type's two (Slayer: avg_life as
+                m:ss - the seconds alive over the deaths and one -, and
+                best_spree; CTF: flag_saves - its carrier's kills -,
+                flag_assists - its grabs -; Oddball: kills_on_ball,
+                kills_from_ball; King: kills_on_hill, kills_from_hill;
+                Territories: terrs_taken, terrs_lost), Score
+  kill stats    Player, Kills, Assists, Deaths, Suicides
+  pvp stats     Player, pvp_killed, pvp_killed_by - against the focused row's
+                player (fill_row of list 4595c0)
+  medal stats   Player, total_medals, best_medal - up to eight medals' names
+                from the highest kind down, the chains' and the sprees'
+                highest alone (fill_row of list 459500)
+Halo 2's sixth tab (damage stats: shots hit, fired, the percentage, head
+shots) is not here: this engine keeps no shots. The words are the player's
+own map's (the level's HUD file carries Halo 2's postgame strings,
+h2_hud_make.c), the look this menu's fonts (handel_gothic, conduit) and
+colours; the team rows' colour Halo 2's team colour at its saturation
+0.208 and value 0.792 (fill_row of list 459750). The numbers are the game's
+record (carnage_report.c: a joiner's the host's, the medals h2_medals.c's).
+The buttons are the game's own report's: A the host's lobby, B leaves; left
+and right change the page, up and down the rows (the pvp page's focus).
+*/
+
+#include "carnage_report.h"
+#include "h2_medals.h"
+#include "h2_rules.h"
+
+/* (the bars within a 16:9 view's 960 units: the game's view, not the
+shell's wider frame) */
+#define H2_PCR_TOP_BAR_Y 400.0f
+#define H2_PCR_BOTTOM_BAR_Y (-400.0f)
+
+enum
+{
+	H2_PCR_TAB_TEAM,
+	H2_PCR_TAB_PLAYER,
+	H2_PCR_TAB_KILLS,
+	H2_PCR_TAB_PVP,
+	H2_PCR_TAB_MEDALS,
+	NUMBER_OF_H2_PCR_TABS,
+	H2_PCR_ROWS = 10,
+	H2_PCR_READ_MILLISECONDS = 250,
+};
+
+static struct
+{
+	boolean up;
+	short tab;
+	long offset;        /* the first row shown */
+	long focus;         /* the row focused (the pvp page's player) */
+	unsigned long opened, read_time;
+	char said[128];
+	struct carnage_report report;
+} h2_pcr;
+
+boolean h2_menu_postgame_wanted(void)
+{
+	char const *setting = getenv("HALO_H2_PCR");
+
+	/* (from the moment the game's end holds the screen - as the Halo 3 report
+	opens then, before the scores' own drawing begins -, so that one stands
+	down for the other) */
+	if (!game_engine || !game_engine_running() || !game_engine_force_single_screen() || !h2_rules_level() || h2_menu_scene())
+		return FALSE;
+	if (setting && !strcmp(setting, "0"))
+		return FALSE;
+	if (!(setting && *setting) && !h2_menu_wanted())
+		return FALSE;
+	h2_menu_load();
+	return h2_menu.loaded;
+}
+
+boolean h2_menu_postgame_up(void)
+{
+	return h2_pcr.up;
+}
+
+static void h2_pcr_place_text(long place, boolean tied, char *text, long size)
+{
+	long number = place + 1;
+	char const *suffix = "th";
+
+	if (number % 100 < 11 || number % 100 > 13)
+		suffix = number % 10 == 1 ? "st" : number % 10 == 2 ? "nd" : number % 10 == 3 ? "rd" : "th";
+	snprintf(text, (size_t)size, "%s%ld%s", tied ? "T" : "", number, suffix);
+}
+
+/* the game type's two columns of the player page (the engine's type: this
+engine's game types, Halo 2's Territories on King's) */
+static void h2_pcr_type_columns(struct carnage_report const *report, char const **first, char const **second)
+{
+	switch (report->type)
+	{
+	case game_engine_ctf:
+		*first = h2_medals_word("flag_saves", "Flag Saves");
+		*second = h2_medals_word("flag_assists", "Flag Grabs");
+		break;
+	case game_engine_oddball:
+		*first = h2_medals_word("kills_on_ball", "Kills on Ball");
+		*second = h2_medals_word("kills_from_ball", "Kills from Ball");
+		break;
+	case game_engine_king:
+		if (territories_active())
+		{
+			*first = h2_medals_word("terrs_taken", "Territories Taken");
+			*second = h2_medals_word("terrs_lost", "Territories Lost");
+		}
+		else
+		{
+			*first = h2_medals_word("kills_on_hill", "Kills on Hill");
+			*second = h2_medals_word("kills_from_hill", "Kills from Hill");
+		}
+		break;
+	default:
+		*first = h2_medals_word("avg_life", "Avg Life");
+		*second = h2_medals_word("best_spree", "Best Spree");
+		break;
+	}
+}
+
+static void h2_pcr_type_values(struct carnage_report const *report, struct carnage_report_row const *row, char *first,
+	char *second, long size)
+{
+	switch (report->type)
+	{
+	case game_engine_ctf:
+		snprintf(first, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_FLAG_CARRIER_KILL]);
+		snprintf(second, (size_t)size, "%d", (int)row->h2.counts[H2_MEDAL_FLAG_GRAB]);
+		break;
+	case game_engine_oddball:
+		/* (kills_on_ball, statistic 26, the carrier killed; kills_from_ball,
+		25, a kill with the ball: unknown_2bc1b0.cpp's 0x1a and 0x19) */
+		snprintf(first, (size_t)size, "%ld", row->objective[1]);
+		snprintf(second, (size_t)size, "%ld", row->objective[0]);
+		break;
+	case game_engine_king:
+		/* (h2_medals.c: King's kills on the hill and from it, Territories'
+		taken and lost) */
+		snprintf(first, (size_t)size, "%d", (int)row->h2.type_counts[0]);
+		snprintf(second, (size_t)size, "%d", (int)row->h2.type_counts[1]);
+		break;
+	default:
+	{
+		long seconds = row->team_row ? 0 : (long)(row->h2.life_ticks / TICKS_PER_SECOND) / (row->deaths + 1);
+
+		if (row->team_row)
+			snprintf(first, (size_t)size, "-");
+		else
+			snprintf(first, (size_t)size, "%ld:%02ld", seconds / 60, seconds % 60);
+		snprintf(second, (size_t)size, "%d", (int)row->h2.best_spree);
+		break;
+	}
+	}
+}
+
+/* the medal page's medals: from the highest kind down, the chains' and the
+sprees' highest alone, at most eight (fill_row of list 459500). Each of
+Halo 2's medal strings is one character of the player's fonts, its picture
+(U+E065..U+E091: MCC's h2_fonts; the menu file's report font keeps them);
+a player's map or font without them shows the name in words */
+static void h2_pcr_medal_row(struct h2_menu_frame const *frame, unsigned char font, struct carnage_report_row const *row, real left,
+	real top, real red, real green, real blue)
+{
+	struct h2_menu_file_font const *file_font = &h2_menu.file->fonts[font];
+	struct bitmap_data *page = h2_menu_bitmap(h2_menu.font_tags[font]);
+	boolean chain = FALSE, spree = FALSE;
+	int medal, shown = 0;
+	real pen = left;
+
+	for (medal = H2_MEDAL_COUNT - 1; medal >= 0 && shown < 8; medal--)
+	{
+		if (!row->h2.counts[medal])
+			continue;
+		if (medal >= H2_MEDAL_5_KILLS_IN_A_ROW && medal <= H2_MEDAL_25_KILLS_IN_A_ROW)
+		{
+			if (spree)
+				continue;
+			spree = TRUE;
+		}
+		else if (medal <= H2_MEDAL_MULTIPLE_KILL_7)
+		{
+			if (chain)
+				continue;
+			chain = TRUE;
+		}
+		{
+			unsigned char const *words = (unsigned char const *)h2_medals_words(medal);
+			long character = (words[0] & 0xF0) == 0xE0 && words[1] && words[2] ?
+				((long)(words[0] & 0x0F) << 12) | ((long)(words[1] & 0x3F) << 6) | (long)(words[2] & 0x3F) : NONE;
+			long slot = character - H2_MENU_FIRST_MEDAL_CHARACTER;
+			struct h2_menu_file_glyph const *g = slot >= 0 && slot < H2_MENU_MEDAL_GLYPHS ? &file_font->medals[slot] : NULL;
+
+			if (g && g->width && page)
+			{
+				real x0 = frame->x + pen * frame->scale, y0 = frame->y - top * frame->scale;
+
+				h2_menu_quad(page, x0, y0, x0 + (real)g->width * frame->scale, y0 + (real)g->height * frame->scale,
+					(real)g->x / (real)file_font->page_width, (real)g->y / (real)file_font->page_height,
+					(real)(g->x + g->width) / (real)file_font->page_width, (real)(g->y + g->height) / (real)file_font->page_height,
+					h2_menu_color(1.0f, 1.0f, 1.0f, 1.0f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+				pen += (real)g->width + 8.0f;
+			}
+			else
+			{
+				char const *fallback = h2_medal_fallback_words(medal);
+
+				h2_menu_lobby_text(frame, font, 1, (short)top, (short)pen, (short)(top - 40.0f), (short)(pen + 170.0f), red, green, blue, fallback);
+				pen += 170.0f;
+			}
+		}
+		shown++;
+	}
+}
+
+/* Halo 2's team colour at the report's saturation and value (fill_row of
+list 459750: the HSV's s 0.20833333, v 0.79166669) */
+static void h2_pcr_team_text_color(short team, real *red, real *green, real *blue)
+{
+	unsigned long rgb = h2_emblem_team_rgb(team);
+	real r = (real)((rgb >> 16) & 0xFF) / 255.0f, g = (real)((rgb >> 8) & 0xFF) / 255.0f, b = (real)(rgb & 0xFF) / 255.0f;
+	real maximum = MAX(r, MAX(g, b)), minimum = MIN(r, MIN(g, b)), delta = maximum - minimum, hue = 0.0f;
+	real s = 0.20833333f, v = 0.79166669f, c, x, m;
+	int sector;
+
+	if (delta > 0.0001f)
+	{
+		if (maximum == r)
+			hue = fmodf((g - b) / delta, 6.0f);
+		else if (maximum == g)
+			hue = (b - r) / delta + 2.0f;
+		else
+			hue = (r - g) / delta + 4.0f;
+		if (hue < 0.0f)
+			hue += 6.0f;
+	}
+	c = v * s;
+	x = c * (1.0f - fabsf(fmodf(hue, 2.0f) - 1.0f));
+	m = v - c;
+	sector = (int)hue;
+	switch (sector)
+	{
+	case 0: r = c, g = x, b = 0.0f; break;
+	case 1: r = x, g = c, b = 0.0f; break;
+	case 2: r = 0.0f, g = c, b = x; break;
+	case 3: r = 0.0f, g = x, b = c; break;
+	case 4: r = x, g = 0.0f, b = c; break;
+	default: r = c, g = 0.0f, b = x; break;
+	}
+	*red = r + m, *green = g + m, *blue = b + m;
+}
+
+static boolean h2_pcr_tab_shown(struct carnage_report const *report, short tab)
+{
+	return tab != H2_PCR_TAB_TEAM || report->teams;
+}
+
+static char const *h2_pcr_tab_name(short tab)
+{
+	switch (tab)
+	{
+	case H2_PCR_TAB_TEAM: return h2_medals_word("team_stats", "Team Stats");
+	case H2_PCR_TAB_PLAYER: return h2_medals_word("player_stats", "Player Stats");
+	case H2_PCR_TAB_KILLS: return h2_medals_word("kill_stats", "Kill Stats");
+	case H2_PCR_TAB_PVP: return h2_medals_word("pvp_stats", "Player vs Player");
+	case H2_PCR_TAB_MEDALS: return h2_medals_word("medal_stats", "Medal Stats");
+	}
+	return "";
+}
+
+/* the rows a tab lists: the team page the teams' rows, the others the players' */
+static long h2_pcr_rows(struct carnage_report const *report, short tab, short *rows, long maximum)
+{
+	long index, count = 0;
+
+	for (index = 0; index < report->row_count && count < maximum; index++)
+	{
+		if (report->rows[index].team_row == (tab == H2_PCR_TAB_TEAM))
+			rows[count++] = (short)index;
+	}
+	return count;
+}
+
+static void h2_pcr_step_tab(int step)
+{
+	short tab = h2_pcr.tab;
+	int tries;
+
+	for (tries = 0; tries < NUMBER_OF_H2_PCR_TABS; tries++)
+	{
+		tab = (short)((tab + step + NUMBER_OF_H2_PCR_TABS) % NUMBER_OF_H2_PCR_TABS);
+		if (h2_pcr_tab_shown(&h2_pcr.report, tab))
+			break;
+	}
+	if (tab != h2_pcr.tab)
+	{
+		h2_pcr.tab = tab;
+		h2_pcr.offset = 0;
+		h2_menu_sound(_h2_menu_sound_cursor);
+	}
+}
+
+int h2_menu_postgame_draw(void)
+{
+	struct h2_menu_frame frame;
+	unsigned long now = system_milliseconds();
+	struct carnage_report *report = &h2_pcr.report;
+	unsigned char title, body;
+	real const light[3] = { 0.388f, 0.58f, 0.757f };
+	real half, x, tab_x, step;
+	short rows[CARNAGE_REPORT_MAXIMUM_ROWS];
+	long count, index, k, local_row = NONE;
+	char text[256], first[32], second[32];
+	char const *column_1 = "", *column_2 = "";
+	long white;
+	struct bitmap_data *bitmap;
+
+	if (!h2_menu_postgame_wanted())
+	{
+		if (h2_pcr.up)
+		{
+			platform_log("h2 pcr: closed with the game");
+			memset(&h2_pcr, 0, sizeof(h2_pcr) - sizeof(h2_pcr.report));
+		}
+		return FALSE;
+	}
+	if (!h2_pcr.up || now - h2_pcr.read_time >= H2_PCR_READ_MILLISECONDS)
+	{
+		h2_pcr.read_time = now;
+		if (!carnage_report_read(report))
+			report->row_count = 0;
+		carnage_report_log(report, global_network_game_server_get() ? "Halo 2's report, the host's" : "Halo 2's report (the host's numbers)");
+	}
+	count = h2_pcr_rows(report, H2_PCR_TAB_PLAYER, rows, (long)NUMBEROF(rows));
+	for (index = 0; index < count; index++)
+		if (report->rows[rows[index]].local && local_row == NONE)
+			local_row = index;
+	if (!h2_pcr.up)
+	{
+		h2_pcr.up = TRUE;
+		h2_pcr.opened = now;
+		h2_pcr.tab = report->teams ? H2_PCR_TAB_TEAM : H2_PCR_TAB_PLAYER;
+		h2_pcr.offset = 0;
+		h2_pcr.focus = local_row != NONE ? local_row : 0;
+		h2_pcr.said[0] = 0;
+		for (k = 0; k < NUMBER_OF_H2_MENU_INPUTS; k++)
+			h2_menu.held[k] = TRUE;
+		platform_log("h2 pcr: Halo 2's postgame carnage report opened (%s, %ld rows, %s)", report->teams ? "teams" : "free for all",
+			report->row_count, global_network_game_server_get() ? "the host" : "joined");
+	}
+	/* the controller: left and right the pages, up and down the rows */
+	if (h2_menu_pressed(_h2_menu_left, now))
+		h2_pcr_step_tab(-1);
+	if (h2_menu_pressed(_h2_menu_right, now))
+		h2_pcr_step_tab(1);
+	count = h2_pcr_rows(report, h2_pcr.tab, rows, (long)NUMBEROF(rows));
+	if (h2_menu_pressed(_h2_menu_up, now))
+	{
+		if (h2_pcr.tab == H2_PCR_TAB_PVP)
+			h2_pcr.focus--;
+		else
+			h2_pcr.offset--;
+	}
+	if (h2_menu_pressed(_h2_menu_down, now))
+	{
+		if (h2_pcr.tab == H2_PCR_TAB_PVP)
+			h2_pcr.focus++;
+		else
+			h2_pcr.offset++;
+	}
+	h2_pcr.focus = PIN(h2_pcr.focus, 0, MAX(0, count - 1));
+	if (h2_pcr.tab == H2_PCR_TAB_PVP)
+	{
+		if (h2_pcr.focus < h2_pcr.offset)
+			h2_pcr.offset = h2_pcr.focus;
+		if (h2_pcr.focus >= h2_pcr.offset + H2_PCR_ROWS)
+			h2_pcr.offset = h2_pcr.focus - H2_PCR_ROWS + 1;
+	}
+	h2_pcr.offset = PIN(h2_pcr.offset, 0, MAX(0, count - H2_PCR_ROWS));
+	(void)h2_menu_pressed(_h2_menu_accept, now);
+	(void)h2_menu_pressed(_h2_menu_back, now);
+
+	h2_menu_frame_get(&frame);
+	half = h2_menu_half_width(&frame);
+	title = h2_menu_font_named("handel_gothic");
+	body = h2_menu_font_named("conduit");
+	/* (the game's last view darkened under it, as Halo 2's fades it) */
+	if ((white = tag_loaded('bitm', "h2\\hud\\white")) != NONE && (bitmap = bitmap_group_get_bitmap_from_sequence(white, 0, 0)) != NULL)
+	{
+		real fade = now - h2_pcr.opened >= 1000 ? 1.0f : (real)(now - h2_pcr.opened) / 1000.0f;
+		real top = frame.y - 480.0f * frame.scale, bottom = frame.y + 480.0f * frame.scale;
+
+		h2_menu_quad(bitmap, frame.x - half * frame.scale, top, frame.x + half * frame.scale, bottom, 0.0f, 0.0f, 1.0f, 1.0f,
+			h2_menu_color(0.72f * fade, 0.0f, 0.0f, 0.0f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+		/* (the bars' bands: the header's and the buttons') */
+		h2_menu_quad(bitmap, frame.x - half * frame.scale, frame.y - (H2_PCR_TOP_BAR_Y + 34.0f) * frame.scale,
+			frame.x + half * frame.scale, frame.y - (H2_PCR_TOP_BAR_Y - 34.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f,
+			h2_menu_color(0.55f * fade, 0.04f, 0.09f, 0.16f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+		h2_menu_quad(bitmap, frame.x - half * frame.scale, frame.y - (H2_PCR_BOTTOM_BAR_Y + 34.0f) * frame.scale,
+			frame.x + half * frame.scale, frame.y - (H2_PCR_BOTTOM_BAR_Y - 34.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f,
+			h2_menu_color(0.55f * fade, 0.04f, 0.09f, 0.16f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+	}
+	/* the header, the buttons */
+	h2_menu_lobby_text(&frame, title, 1, (short)(H2_PCR_TOP_BAR_Y + 26), (short)(-half + H2_MENU_BAR_INSET), (short)(H2_PCR_TOP_BAR_Y - 26),
+		(short)(-half + H2_MENU_BAR_INSET + 900), 1.0f, 1.0f, 1.0f, h2_medals_word("postgame_header", "Postgame Carnage Report"));
+	h2_menu_lobby_text(&frame, body, 2, (short)(H2_PCR_BOTTOM_BAR_Y + 22), (short)(half - H2_MENU_BAR_INSET - 900),
+		(short)(H2_PCR_BOTTOM_BAR_Y - 22), (short)(half - H2_MENU_BAR_INSET), 1.0f, 1.0f, 1.0f,
+		global_network_game_server_get() ? h2_medals_word("b_done", "A Continue  B Done") : h2_medals_word("b_leave_party", "B Leave Party"));
+	/* the tabs across, the page shown white */
+	x = -600.0f;
+	for (k = 0; k < NUMBER_OF_H2_PCR_TABS; k++)
+	{
+		boolean focused = k == h2_pcr.tab;
+
+		if (!h2_pcr_tab_shown(report, (short)k))
+			continue;
+		h2_menu_lobby_text(&frame, body, 1, 340, (short)x, 300, (short)(x + 300.0f), focused ? 1.0f : light[0], focused ? 1.0f : light[1],
+			focused ? 1.0f : light[2], h2_pcr_tab_name((short)k));
+		x += 250.0f;
+	}
+	/* the columns' names */
+	tab_x = -150.0f;
+	step = 150.0f;
+	h2_menu_lobby_text(&frame, body, 1, 285, -540, 245, -160, light[0], light[1], light[2],
+		h2_pcr.tab == H2_PCR_TAB_TEAM ? h2_medals_word("team", "Team") : h2_medals_word("player", "Player"));
+	switch (h2_pcr.tab)
+	{
+	case H2_PCR_TAB_TEAM:
+		h2_menu_lobby_text(&frame, body, 2, 285, 150, 245, 375, light[0], light[1], light[2], h2_medals_word("place", "Place"));
+		h2_menu_lobby_text(&frame, body, 2, 285, 375, 245, 600, light[0], light[1], light[2], h2_medals_word("score", "Score"));
+		break;
+	case H2_PCR_TAB_PLAYER:
+		h2_pcr_type_columns(report, &column_1, &column_2);
+		h2_menu_lobby_text(&frame, body, 2, 285, -150, 245, 0, light[0], light[1], light[2], h2_medals_word("place", "Place"));
+		h2_menu_lobby_text(&frame, body, 2, 285, 0, 245, 200, light[0], light[1], light[2], column_1);
+		h2_menu_lobby_text(&frame, body, 2, 285, 200, 245, 400, light[0], light[1], light[2], column_2);
+		h2_menu_lobby_text(&frame, body, 2, 285, 400, 245, 600, light[0], light[1], light[2], h2_medals_word("score", "Score"));
+		break;
+	case H2_PCR_TAB_KILLS:
+		h2_menu_lobby_text(&frame, body, 2, 285, -150, 245, 0, light[0], light[1], light[2], h2_medals_word("kills", "Kills"));
+		h2_menu_lobby_text(&frame, body, 2, 285, 0, 245, 200, light[0], light[1], light[2], h2_medals_word("assists", "Assists"));
+		h2_menu_lobby_text(&frame, body, 2, 285, 200, 245, 400, light[0], light[1], light[2], h2_medals_word("deaths", "Deaths"));
+		h2_menu_lobby_text(&frame, body, 2, 285, 400, 245, 600, light[0], light[1], light[2], h2_medals_word("suicides", "Suicides"));
+		break;
+	case H2_PCR_TAB_PVP:
+		h2_menu_lobby_text(&frame, body, 2, 285, 150, 245, 375, light[0], light[1], light[2], h2_medals_word("pvp_killed", "Killed"));
+		h2_menu_lobby_text(&frame, body, 2, 285, 375, 245, 600, light[0], light[1], light[2], h2_medals_word("pvp_killed_by", "Killed by"));
+		break;
+	case H2_PCR_TAB_MEDALS:
+		h2_menu_lobby_text(&frame, body, 2, 285, -200, 245, -60, light[0], light[1], light[2], h2_medals_word("total_medals", "Medals"));
+		h2_menu_lobby_text(&frame, body, 1, 285, -30, 245, 600, light[0], light[1], light[2], h2_medals_word("best_medal", "Best Medal"));
+		break;
+	}
+	(void)tab_x;
+	(void)step;
+	/* the rows */
+	for (index = 0; index < H2_PCR_ROWS && h2_pcr.offset + index < count; index++)
+	{
+		struct carnage_report_row const *row = &report->rows[rows[h2_pcr.offset + index]];
+		real top = 230.0f - 40.0f * (real)index;
+		real red = 1.0f, green = 1.0f, blue = 1.0f;
+		boolean focused = h2_pcr.tab == H2_PCR_TAB_PVP && h2_pcr.offset + index == h2_pcr.focus;
+
+		if (report->teams && row->team != NONE)
+			h2_pcr_team_text_color(row->team, &red, &green, &blue);
+		if (row->quit)
+			red = green = blue = 0.3f;
+		/* (the row's band: this machine's players' and the pvp focus brighter) */
+		if (bitmap)
+		{
+			h2_menu_quad(bitmap, frame.x - 620.0f * frame.scale, frame.y - (top + 2.0f) * frame.scale, frame.x + 610.0f * frame.scale,
+				frame.y - (top - 36.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f,
+				h2_menu_color(focused || row->local ? 0.45f : 0.25f, 0.1f, 0.16f, 0.24f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+		}
+		/* the emblem (a team's row its colour's square) */
+		if (row->team_row)
+		{
+			unsigned long rgb = h2_emblem_team_rgb(row->team);
+
+			if (bitmap)
+				h2_menu_quad(bitmap, frame.x - 606.0f * frame.scale, frame.y - (top - 2.0f) * frame.scale, frame.x - 576.0f * frame.scale,
+					frame.y - (top - 32.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f, 0xFF000000UL | rgb, H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+		}
+		else if (row->player_index != NONE && h2_emblem_ready())
+		{
+			struct h2_emblem emblem;
+			struct bitmap_data *picture;
+
+			if (h2_emblem_player(row->player_index, &emblem) && (picture = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+			{
+				h2_menu_quad(picture, frame.x - 610.0f * frame.scale, frame.y - (top + 1.0f) * frame.scale, frame.x - 572.0f * frame.scale,
+					frame.y - (top - 37.0f) * frame.scale, 0.0f, 0.0f, 1.0f, 1.0f, h2_menu_color(1.0f, 1.0f, 1.0f, 1.0f),
+					H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
+			}
+		}
+		snprintf(text, sizeof(text), "%s", row->name);
+		h2_menu_lobby_text(&frame, body, 1, (short)top, -560, (short)(top - 40.0f), h2_pcr.tab == H2_PCR_TAB_MEDALS ? -210 : -160, red, green,
+			blue, text);
+		switch (h2_pcr.tab)
+		{
+		case H2_PCR_TAB_TEAM:
+			h2_pcr_place_text(row->place, row->tied, text, sizeof(text));
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 150, (short)(top - 40.0f), 375, red, green, blue, text);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 375, (short)(top - 40.0f), 600, red, green, blue, row->score[0] ? row->score : "0");
+			break;
+		case H2_PCR_TAB_PLAYER:
+			/* (the player's own standing, a team game's too: texte0 of the
+			player rows, unknown_232d43.cpp) */
+			h2_pcr_place_text(row->place, row->tied, text, sizeof(text));
+			h2_pcr_type_values(report, row, first, second, sizeof(first));
+			h2_menu_lobby_text(&frame, body, 2, (short)top, -150, (short)(top - 40.0f), 0, red, green, blue, text);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 0, (short)(top - 40.0f), 200, red, green, blue, first);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 200, (short)(top - 40.0f), 400, red, green, blue, second);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 400, (short)(top - 40.0f), 600, red, green, blue, row->score[0] ? row->score : "0");
+			break;
+		case H2_PCR_TAB_KILLS:
+			snprintf(text, sizeof(text), "%ld", row->kills);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, -150, (short)(top - 40.0f), 0, red, green, blue, text);
+			snprintf(text, sizeof(text), "%ld", row->assists);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 0, (short)(top - 40.0f), 200, red, green, blue, text);
+			snprintf(text, sizeof(text), "%ld", row->deaths);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 200, (short)(top - 40.0f), 400, red, green, blue, text);
+			snprintf(text, sizeof(text), "%ld", row->suicides);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 400, (short)(top - 40.0f), 600, red, green, blue, text);
+			break;
+		case H2_PCR_TAB_PVP:
+		{
+			struct carnage_report_row const *focus = h2_pcr.focus < count ? &report->rows[rows[h2_pcr.focus]] : row;
+			long own = row->player_index != NONE ? (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(row->player_index) : NONE;
+			long other = focus->player_index != NONE ? (long)DATUM_INDEX_TO_ABSOLUTE_INDEX(focus->player_index) : NONE;
+			long killed = own >= 0 && own < H2_MEDALS_VERSUS ? focus->h2.kills_of[own] : 0;
+			long killed_by = other >= 0 && other < H2_MEDALS_VERSUS ? row->h2.kills_of[other] : 0;
+
+			snprintf(text, sizeof(text), "%ld", killed);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 150, (short)(top - 40.0f), 375, red, green, blue, text);
+			snprintf(text, sizeof(text), "%ld", killed_by);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, 375, (short)(top - 40.0f), 600, red, green, blue, text);
+			break;
+		}
+		case H2_PCR_TAB_MEDALS:
+			snprintf(text, sizeof(text), "%ld", row->h2_known ? row->h2_medal_total : 0L);
+			h2_menu_lobby_text(&frame, body, 2, (short)top, -200, (short)(top - 40.0f), -60, red, green, blue, text);
+			h2_pcr_medal_row(&frame, h2_menu_font_named("conduit-13"), row, -30.0f, top, red, green, blue);
+			break;
+		}
+	}
+	if (count > H2_PCR_ROWS)
+	{
+		snprintf(text, sizeof(text), "%ld-%ld of %ld", h2_pcr.offset + 1, MIN(h2_pcr.offset + H2_PCR_ROWS, count), count);
+		h2_menu_lobby_text(&frame, body, 2, -185, 300, -225, 600, light[0], light[1], light[2], text);
+	}
+	snprintf(text, sizeof(text), "tab %d (%s), rows %ld-%ld of %ld, focus %ld", (int)h2_pcr.tab, h2_pcr_tab_name(h2_pcr.tab), h2_pcr.offset + 1,
+		MIN(h2_pcr.offset + H2_PCR_ROWS, count), count, h2_pcr.focus);
+	if (strcmp(text, h2_pcr.said))
+	{
+		snprintf(h2_pcr.said, sizeof(h2_pcr.said), "%s", text);
+		platform_log("h2 pcr: %s", text);
+	}
+	return TRUE;
+}

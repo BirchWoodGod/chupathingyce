@@ -668,6 +668,12 @@ void scenario_tags_unload(
 		/* (Halo 2 emblems' textures go with the map's texture memory:
 		port/linux/game/h2_emblem.c) */
 		h2_emblem_map_unloaded();
+		/* (what the players wear: its packs go with the map: player_looks.c) */
+		{
+			extern void player_looks_map_unloaded(void);
+
+			player_looks_map_unloaded();
+		}
 	}
 #endif
 	cache_file_close();
@@ -1935,6 +1941,11 @@ long scenario_tags_load(
 				extern void h2_rules_map_loaded(char const *map_name);
 
 				h2_rules_map_loaded(stripped_scenario_name);
+				{
+					extern void h2_hud_mp_preload(void);
+
+					h2_hud_mp_preload();
+				}
 			}
 #endif
 		}
@@ -2029,18 +2040,11 @@ boolean scenario_structure_bsp_load(
 	}
 	if (!custom_edition_cache_tags_loaded())
 	{
-		/* (port: but the scene packs' bytes after the tags,
-		port/linux/game/scene_packs.c, where the bsp never loads:
-		cache_file_structure_bsp_reference_verify) */
-		unsigned long scene_packs_reserved_bytes(void);
-		long kept = cache_file_globals.header.tag_data_size + (long)scene_packs_reserved_bytes();
+		/* (port: but the scene packs' bytes, after the tags and after the
+		bsps, and a build's scratch: port/linux/game/scene_packs.c) */
+		void scene_packs_free_room_clear(void);
 
-		if (kept > TAG_CACHE_SIZE)
-			kept = TAG_CACHE_SIZE;
-		csmemset(
-			tag_cache_base_address + kept,
-			0xCD,
-			TAG_CACHE_SIZE - kept);
+		scene_packs_free_room_clear();
 	}
 #else
 	csmemset(

@@ -186,6 +186,13 @@ char halo_chat_mute_request_name[HALO_CHAT_PLAYER_NAME_SIZE];
 static const char *const test_forge_maps[3][2] = {
 	{ "Battle Creek", "beavercreek" }, { "Blood Gulch", "bloodgulch" }, { "Chill Out", "chillout" },
 };
+/* (a look's rows: player_looks.h; none offered here, as with no other game's files) */
+int player_looks_panel_offered(int row) { (void)row; return 0; }
+int player_looks_panel_count(int row) { (void)row; return 1; }
+const char *player_looks_panel_name(int row, int index) { (void)row; (void)index; return ""; }
+int player_looks_panel_chosen(int row) { (void)row; return 0; }
+void player_looks_panel_choose(int row, int index) { (void)row; (void)index; }
+
 /* (the Player model row's: player_models.c's models - none found unless a
 test says so - and the profile's choice, as the game keeps it) */
 static int test_model_count = 1, test_model_chosen, test_model_choice = -2;
@@ -3473,6 +3480,15 @@ static void test_tab_layouts(void)
 		p2p_flame_listed) */
 		{ TAB_GAME, "Appearance", NULL, NULL, 0, NULL, ACTION_PAGE, PAGE_APPEARANCE },
 		{ PAGE_APPEARANCE, "Player model", "HALO_PLAYER_MODEL", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Model", "HALO_LOOK_MODEL", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Game", "HALO_LOOK_GAME", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Helmet", "HALO_LOOK_HELMET", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Left shoulder", "HALO_LOOK_LEFT_SHOULDER", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Right shoulder", "HALO_LOOK_RIGHT_SHOULDER", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Chest", "HALO_LOOK_CHEST", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Arms", "HALO_LOOK_ARMS", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Legs", "HALO_LOOK_LEGS", "0", 0, "0" },
+		{ PAGE_APPEARANCE, "Body", "HALO_LOOK_BODY", "0", 0, "0" },
 		/* (shown while a Halo 2 level is loaded) */
 		{ PAGE_APPEARANCE, "Halo 2 species", "HALO_H2_PLAYER_SPECIES", "spartan|elite", 0, "spartan" },
 		{ PAGE_APPEARANCE, "Use model for all games", "HALO_H2_EMBLEM_MODEL_FOR_ALL", "0", 0, "0" },
@@ -3789,7 +3805,8 @@ static void test_variables_kept(void)
 		"HALO_BOT_VEHICLES", "HALO_BOT_ROUTES", "HALO_BOT_PLAYLIST", "HALO_NET_COOP_PLAYERS", "HALO_NET_REMOTE_LOD",
 		"HALO_LANGUAGE", "HALO_UPDATE_CHANNEL", "HALO_PARTICLE_BUDGET", "HALO_FIRST_PERSON_LEGS", "HALO_RAGDOLLS", "HALO_H2_PHYSICS", "HALO_HUD_SCALE",
 		"HALO_MCC_MODS", "HALO_CONTENT_ROOT", "HALO_PC_MAP_VEHICLES", "HALO_SHARP_UI", "HALO_PLAYER_MODEL", "HALO_H2_PLAYER_SPECIES",
-		"HALO_ARMOR_COLOR", "HALO_VISOR_COLOR", "HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_MODEL_FOR_ALL",
+		"HALO_LOOK_MODEL", "HALO_LOOK_GAME", "HALO_LOOK_HELMET", "HALO_LOOK_LEFT_SHOULDER", "HALO_LOOK_RIGHT_SHOULDER", "HALO_LOOK_CHEST",
+		"HALO_LOOK_ARMS", "HALO_LOOK_LEGS", "HALO_LOOK_BODY", "HALO_ARMOR_COLOR", "HALO_VISOR_COLOR", "HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_MODEL_FOR_ALL",
 		"HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D", "HALO_H2_EMBLEM_TOGGLE",
 		"HALO_FRIENDS_APPEAR_OFFLINE",
 		"HALO_FRIENDS_JOIN", "HALO_NET_BLOCK_MOUSE_AIM_ASSIST", "HALO_NET_ANTICHEAT",

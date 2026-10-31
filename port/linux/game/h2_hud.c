@@ -114,6 +114,9 @@ static struct
 	/* the meters' rounds (h2_hud_file_cell) */
 	long cell_count;
 	struct h2_hud_file_cell cells[H2_HUD_MAXIMUM_CELLS];
+	/* the postgame strings (h2_hud_file_word) */
+	long word_count;
+	struct h2_hud_file_word words[H2_HUD_MAXIMUM_WORDS];
 } h2_hud;
 
 void platform_log(char const *format, ...);
@@ -145,6 +148,7 @@ static void h2_hud_load(void)
 	h2_hud.motion_range = h2_hud.motion_minimum_speed = 0.0f;
 	h2_hud.waypoint_count = 0;
 	h2_hud.cell_count = 0;
+	h2_hud.word_count = 0;
 	snprintf(path, sizeof(path), "t:\\h2\\%s.h2hud", h2_hud.level);
 	file = fopen(path, "rb");
 	if (!file)
@@ -219,6 +223,17 @@ static void h2_hud_load(void)
 			fread(h2_hud.cells, sizeof(h2_hud.cells[0]), (size_t)header.cell_count, file) == (size_t)header.cell_count)
 		{
 			h2_hud.cell_count = header.cell_count;
+		}
+		/* the postgame strings (after the cells) */
+		if (h2_hud.cell_count == header.cell_count && header.word_count > 0 && header.word_count <= H2_HUD_MAXIMUM_WORDS &&
+			fread(h2_hud.words, sizeof(h2_hud.words[0]), (size_t)header.word_count, file) == (size_t)header.word_count)
+		{
+			h2_hud.word_count = header.word_count;
+			for (h = 0; h < h2_hud.word_count; h++)
+			{
+				h2_hud.words[h].id[sizeof(h2_hud.words[h].id) - 1] = 0;
+				h2_hud.words[h].text[sizeof(h2_hud.words[h].text) - 1] = 0;
+			}
 		}
 	}
 	/* (a widget's rounds within the file's) */
@@ -929,7 +944,7 @@ void rasterizer_draw_unicode_string(rectangle2d const *bounds, rectangle2d const
 /* (hud_messaging.c's) */
 long hud_get_font_index(void);
 extern struct game_variant global_variant;
-enum { H2_HUD_JUSTIFY_LEFT = 0, H2_HUD_JUSTIFY_RIGHT = 1 };
+enum { H2_HUD_JUSTIFY_LEFT = 0, H2_HUD_JUSTIFY_RIGHT = 1, H2_HUD_JUSTIFY_CENTER = 2 };
 
 #include "h2_hud_font.inc"
 
@@ -1738,12 +1753,6 @@ enum
 	H2_HUD_MP_WEAPON_MESSAGES = 10,
 	H2_HUD_MP_PROMPT_TEXT = 96,
 
-	/* (damage.c's damage categories - Halo 2's jpt! category enum is this
-	engine's, h2_weapons.c) */
-	H2_HUD_DAMAGE_FALLING = 1,
-	H2_HUD_DAMAGE_SNIPER = 5,
-	H2_HUD_DAMAGE_MELEE = 6,
-	H2_HUD_DAMAGE_VEHICLE = 9,
 };
 
 static void h2_hud_wide_append(wchar_t *out, long out_count, wchar_t const *text);
@@ -2075,6 +2084,13 @@ static void h2_hud_mp_load(void)
 				event->sound[0] ? event->sound : "-");
 		}
 	}
+}
+
+/* (a level's load) the events read now: at the game's first event they cost
+the game thread a second at the start of every game */
+void h2_hud_mp_preload(void)
+{
+	h2_hud_mp_load();
 }
 
 static void h2_hud_mp_append(wchar_t *out, long out_count, wchar_t const *text)
@@ -3176,8 +3192,15 @@ colour, at Halo 2's place (the owner's MCC frames: its left 0.48 of the
 view's height left of the middle, 0.8 of it wide); TRUE if drawn */
 int h2_hud_draw_scores(long player_index, real alpha)
 {
-	struct { long player; long score; } rows[16];
-	long count = 0, i, k, white, limit;
+	struct { long player; long score; long place; } rows[16];
+	long ranked[16], ranked_places[16];
+	boolean ranked_tied[16];
+	long count = 0, ranked_count, i, k, white, limit;
+	/* (the columns, of the view's height: the place, the emblem, the name,
+	the score - the owner's MCC frame: a place column 0.05 wide, the emblem
+	beside the name, the score's column 0.11 wide after a rule) */
+	real place_width, emblem_size, score_width;
+	long game_engine_in_game_ranking(long *player_indices, long *places, boolean *tied, long maximum);
 	struct data_iterator iterator;
 	struct player_datum *player;
 	rectangle2d window = render.camera.window_bounds;
@@ -3207,22 +3230,32 @@ int h2_hud_draw_scores(long player_index, real alpha)
 		rows[count].player = iterator.datum_index;
 		rows[count].score = teams ? game_engine_get_team_score(player->team_index) :
 			game_engine->get_player_score(iterator.datum_index, _get_score_individual);
+		rows[count].place = NONE;
 		count++;
 	}
+	/* (each row's place: the game's own in-game ranking, a tie sharing it) */
+	ranked_count = game_engine_in_game_ranking(ranked, ranked_places, ranked_tied, 16);
+	for (i = 0; i < count; i++)
+		for (k = 0; k < ranked_count; k++)
+			if (ranked[k] == rows[i].player)
+				rows[i].place = ranked_places[k];
 	/* (highest first) */
 	for (i = 1; i < count; i++)
 	{
 		for (k = i; k > 0 && rows[k].score > rows[k - 1].score; k--)
 		{
-			long p = rows[k].player, sc = rows[k].score;
+			long p = rows[k].player, sc = rows[k].score, pl = rows[k].place;
 
-			rows[k].player = rows[k - 1].player, rows[k].score = rows[k - 1].score;
-			rows[k - 1].player = p, rows[k - 1].score = sc;
+			rows[k].player = rows[k - 1].player, rows[k].score = rows[k - 1].score, rows[k].place = rows[k - 1].place;
+			rows[k - 1].player = p, rows[k - 1].score = sc, rows[k - 1].place = pl;
 		}
 	}
 	x0 = cx - 0.48f * height;
 	x1 = cx + 0.32f * height;
 	row = 0.036f * height;
+	place_width = 0.05f * height;
+	emblem_size = row - 4.0f;
+	score_width = 0.11f * height;
 	y = top + 0.05f * height;
 	limit = global_variant.universal_variant.score_to_win;
 	if (count > 0)
@@ -3250,14 +3283,19 @@ int h2_hud_draw_scores(long player_index, real alpha)
 		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, wide);
 	}
 	y += row;
-	/* the header: a bar, Name and Score */
+	/* the header: a bar, the place's column, Name, a rule, Score */
 	h2_hud_quad(bitmap, x0, y, x1, y + row, 0.0f, 0.0f, 0.0f, 0.0f, ((unsigned long)(alpha * 0xD0) << 24) | 0x080808UL);
+	h2_hud_quad(bitmap, x0 + place_width - 1.0f, y, x0 + place_width + 1.0f, y + row, 0.0f, 0.0f, 0.0f, 0.0f,
+		((unsigned long)(alpha * 0xA0) << 24) | 0x303030UL);
+	h2_hud_quad(bitmap, x1 - score_width - 1.0f, y, x1 - score_width + 1.0f, y + row, 0.0f, 0.0f, 0.0f, 0.0f,
+		((unsigned long)(alpha * 0xA0) << 24) | 0x303030UL);
 	color.alpha = alpha;
 	color.red = color.green = color.blue = 0.85f;
-	bounds.x0 = (short)(x0 + 0.02f * height), bounds.x1 = (short)(x1 - 0.02f * height), bounds.y0 = (short)(y - 2.0f), bounds.y1 = (short)(y + row + 24.0f);
+	bounds.x0 = (short)(x0 + place_width + 0.01f * height), bounds.x1 = (short)(x1 - score_width - 0.01f * height), bounds.y0 = (short)(y - 2.0f), bounds.y1 = (short)(y + row + 24.0f);
 	draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_LEFT, 0, &color);
 	rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, L"Name");
-	draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_RIGHT, 0, &color);
+	bounds.x0 = (short)(x1 - score_width), bounds.x1 = (short)x1;
+	draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_CENTER, 0, &color);
 	rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, L"Score");
 	y += row;
 	for (i = 0; i < count && i < 8; i++)
@@ -3277,13 +3315,54 @@ int h2_hud_draw_scores(long player_index, real alpha)
 		}
 		else
 			color.red = color.green = color.blue = self ? 1.0f : 0.8f;
-		bounds.x0 = (short)(x0 + 0.02f * height), bounds.x1 = (short)(x1 - 0.02f * height), bounds.y0 = (short)(y - 2.0f), bounds.y1 = (short)(y + row + 24.0f);
+		/* the place (the ranking's: a team game's is its team's) */
+		bounds.x0 = (short)x0, bounds.x1 = (short)(x0 + place_width), bounds.y0 = (short)(y - 2.0f), bounds.y1 = (short)(y + row + 24.0f);
+		if (rows[i].place != NONE)
+		{
+			usnprintf(score, NUMBEROF(score), L"%ld", rows[i].place + 1);
+			draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_CENTER, 0, &color);
+			rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, score);
+		}
+		/* the emblem beside the name (h2_emblem.c: the player's, a joiner's
+		as the host told it) */
+		if (h2_emblem_ready())
+		{
+			struct h2_emblem emblem;
+			struct bitmap_data *picture;
+
+			if (h2_emblem_player(rows[i].player, &emblem) && (picture = h2_emblem_bitmap(&emblem, H2_EMBLEM_WHOLE)) != NULL)
+			{
+				real ex = x0 + place_width + 0.01f * height, ey = y + 1.0f;
+
+				h2_hud_quad(picture, ex, ey, ex + emblem_size, ey + emblem_size, 0.0f, 0.0f, 1.0f, 1.0f, ((unsigned long)(alpha * 0xFF) << 24) | 0xFFFFFFUL);
+			}
+		}
+		bounds.x0 = (short)(x0 + place_width + 0.02f * height + emblem_size), bounds.x1 = (short)(x1 - score_width - 0.01f * height);
 		draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_LEFT, 0, &color);
 		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, p->name);
 		usnprintf(score, NUMBEROF(score), L"%ld", rows[i].score);
-		draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_RIGHT, 0, &color);
+		bounds.x0 = (short)(x1 - score_width), bounds.x1 = (short)x1;
+		draw_string_set_draw_mode(hud_get_font_index(), NONE, H2_HUD_JUSTIFY_CENTER, 0, &color);
 		rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, score);
 		y += row;
 	}
 	return TRUE;
+}
+
+/* (h2_medals.c, h2_menu.c, carnage_report.c) a string of Halo 2's postgame
+string list by its string id's name, from the level's HUD file (the
+player's own main menu map's words); NULL when the level has none */
+char const *h2_hud_word(char const *id)
+{
+	long k;
+
+	h2_hud_load();
+	if (!id || !h2_hud.loaded)
+		return NULL;
+	for (k = 0; k < h2_hud.word_count; k++)
+	{
+		if (!strcmp(h2_hud.words[k].id, id))
+			return h2_hud.words[k].text;
+	}
+	return NULL;
 }

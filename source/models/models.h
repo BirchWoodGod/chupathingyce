@@ -16,6 +16,12 @@ header included in hcex build.
 
 struct model;
 struct model_geometry_part;
+
+short model_shaders_drawn(
+	long model_index,
+	char const *region_permutation_indices,
+	long *shader_indices,
+	short most);
 struct object_marker;
 struct real_matrix4x3;
 struct real_orientation;

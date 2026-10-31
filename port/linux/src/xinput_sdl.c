@@ -8,10 +8,11 @@ first SDL gamepad when one is present. Further SDL gamepads take ports 1-3.
 
 Keyboard and mouse (port 0): in play the player's actions, bound to keys,
 mouse buttons and the wheel (port/linux/include/halo_key_bindings.h,
-config.toml's [controls.keyboard]; Halo MCC's PC defaults: W A S D move, the
-mouse aims, left button fire, right button and Z zoom, G grenade, F and
-Mouse 4 melee, E action, R reload, Tab and the wheel switch weapons, H and
-the middle button switch grenades, Q flashlight, Space jump, Ctrl and C
+config.toml's [controls.keyboard]; Halo MCC's PC defaults, but for the grenade: W A S D move, the
+mouse aims, left button fire, right button and G grenade (the left trigger:
+the left gun when dual wielding, so on a mouse button), Z and the middle button zoom, F and
+Mouse 4 melee, E action, R reload, Tab and the wheel switch weapons, H
+switches grenades, Q flashlight, Space jump, Ctrl and C
 crouch, Backspace the scores); Escape
 pauses, F1 is Back and the arrows the D-pad. In the menus a fixed layout
 (keyboard_menus, below). F10 saves a screenshot (PNG, <save root>/screenshots),
@@ -483,7 +484,7 @@ int halo_key_bindings_reset(void)
 	struct halo_bindings defaults;
 
 	halo_bind_defaults(&defaults);
-	platform_log("controls: every key back at the MCC defaults");
+	platform_log("controls: every key back at the defaults");
 	return halo_key_bindings_write(&defaults);
 }
 

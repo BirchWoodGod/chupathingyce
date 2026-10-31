@@ -187,6 +187,7 @@ symbols in this file:
 #include "flame_net.h"
 #include "party_net.h"
 #include "h2_emblem_protocol.h"
+#include "player_look_protocol.h"
 
 /* cseries_windows.c's */
 unsigned long system_milliseconds(void);
@@ -298,6 +299,10 @@ struct network_game_message_packet_definitions
 	struct data_packet_definition client_emblem;
 	struct data_packet_field server_emblem_fields[3];
 	struct data_packet_definition server_emblem;
+	struct data_packet_field client_look_fields[3];
+	struct data_packet_definition client_look;
+	struct data_packet_field server_look_fields[3];
+	struct data_packet_definition server_look;
 	struct data_packet_entry packets[NUMBER_OF_NETWORK_GAME_MESSAGE_TYPES];
 	struct data_packet_group_definition group;
 };
@@ -374,6 +379,10 @@ DEFINE_NETWORK_GAME_MESSAGE(message_client_party, sizeof(struct party_net_messag
 emblem_net_message, both ways) */
 DEFINE_NETWORK_GAME_MESSAGE(message_client_emblem, sizeof(struct emblem_net_message));
 DEFINE_NETWORK_GAME_MESSAGE(message_server_emblem, sizeof(struct emblem_net_message));
+/* (port) what each player wears (port/linux/game/player_look_protocol.h: struct
+player_look_net_message, both ways) */
+DEFINE_NETWORK_GAME_MESSAGE(message_client_look, sizeof(struct player_look_net_message));
+DEFINE_NETWORK_GAME_MESSAGE(message_server_look, sizeof(struct player_look_net_message));
 
 #undef DEFINE_NETWORK_GAME_MESSAGE
 
@@ -680,6 +689,18 @@ static struct network_game_message_packet_definitions data_0030aa68 =
 	},
 	NETWORK_GAME_MESSAGE_DEFINITION(server_emblem, "message_server_emblem_packet", message_server_emblem),
 	{
+		DATA_PACKET_FIELD(_data_packet_field_shorts, 1),
+		DATA_PACKET_FIELD(_data_packet_field_bytes, 18),
+		DATA_PACKET_FIELD_END,
+	},
+	NETWORK_GAME_MESSAGE_DEFINITION(client_look, "message_client_look_packet", message_client_look),
+	{
+		DATA_PACKET_FIELD(_data_packet_field_shorts, 1),
+		DATA_PACKET_FIELD(_data_packet_field_bytes, 18),
+		DATA_PACKET_FIELD_END,
+	},
+	NETWORK_GAME_MESSAGE_DEFINITION(server_look, "message_server_look_packet", message_server_look),
+	{
 		{ 0, 0, &data_0030aa68.client_broadcast_game_search },
 		{ 0, 0, &data_0030aa68.client_ping },
 		{ 1, 0, &data_0030aa68.server_game_advertise },
@@ -727,6 +748,8 @@ static struct network_game_message_packet_definitions data_0030aa68 =
 		{ 3, 0, &data_0030aa68.client_party },
 		{ 3, 0, &data_0030aa68.client_emblem },
 		{ 2, 0, &data_0030aa68.server_emblem },
+		{ 3, 0, &data_0030aa68.client_look },
+		{ 2, 0, &data_0030aa68.server_look },
 	},
 	{
 		"network_game_messages_group",
@@ -770,6 +793,7 @@ static short const network_game_message_structure_sizes[NUMBER_OF_NETWORK_GAME_M
 	sizeof(message_client_game_rules), sizeof(message_server_game_rules),
 	sizeof(message_client_flame), sizeof(message_server_flame), sizeof(message_client_party),
 	sizeof(message_client_emblem), sizeof(message_server_emblem),
+	sizeof(message_client_look), sizeof(message_server_look),
 };
 
 /* port: whether a type's packet definition holds more than its structure
@@ -1058,6 +1082,12 @@ void *create_network_game_message(
 		break;
 	case _message_server_emblem:
 		match_assert(__FILE__, __LINE__, message_struct_size==sizeof(message_server_emblem));
+		break;
+	case _message_client_look:
+		match_assert(__FILE__, __LINE__, message_struct_size==sizeof(message_client_look));
+		break;
+	case _message_server_look:
+		match_assert(__FILE__, __LINE__, message_struct_size==sizeof(message_server_look));
 		break;
 	default:
 #line 213 "c:\\halo\\SOURCE\\networking\\network_messages.c"

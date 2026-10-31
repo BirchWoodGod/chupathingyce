@@ -8,6 +8,9 @@
 #   CE_MAPS=...       a folder of Halo CE maps (ui.map, bloodgulch.map, bitmaps.map, ...)
 #   SDL3_LIB=...      folder of the 32-bit libSDL3.so.0, if the system has none
 #   ENVX="A=1 B=2"    extra environment for the game (e.g. HALO_H2_MENU=1)
+#                     (a machine with two GPUs: SDL's offscreen driver renders on EGL device 0 - the
+#                     owner's PC's 512 MB integrated GPU, which several headless games at once run out of,
+#                     crashing in the driver -; ENVX="SDL_HINT_EGL_DEVICE=1" picks the second, the RX 7900)
 # COMMANDS are test commands, "L<tick>:@shot name;L<tick>:@orbit 0 3 180 -12;..." (the "@" commands are listed in source/main/main.c; plain ones are Halo console commands).
 name=${1:?name} seconds=${2:?seconds} commands=${3:-}
 root=$(cd "$(dirname "$0")/../.." && pwd)

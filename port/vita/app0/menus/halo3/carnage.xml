@@ -47,10 +47,10 @@ joined machine's the host's (port/linux/game/carnage_report.c); menu_functions.c
 	<widget name="h3/carnage/game" type="text" left="290" top="31" width="326" height="18" align="right" font="h3/font_small" color="#FF9FB6CC" text_y="1"/>
 	<widget name="h3/carnage/result" type="text" left="28" top="64" width="330" height="26" font="h3/font_title" color="#FFF0B070" text_y="1"/>
 	<widget name="h3/carnage/result_sub" type="text" left="28" top="92" width="590" height="18" font="h3/font_small" color="#FFCFD9E3" text_y="1"/>
-	<!-- (the pages: L and R, the page shown lit) -->
+	<!-- (the pages: L and R, the page shown lit; their words set by the C: a Halo 2 level's game has four pages, the two tabs showing the page and the next) -->
 	<widget name="h3/carnage/l_butn" left="372" top="68" width="16" height="16" bitmap="h3/glyph_l"/>
-	<widget name="h3/carnage/tab_summary" type="text" left="392" top="66" width="104" height="20" bitmap="h3/item" font="h3/font_item" color="#FFE6ECF2" text_x="8" text_y="2" string_list="h3/carnage_text" string_index="1"/>
-	<widget name="h3/carnage/tab_details" type="text" left="500" top="66" width="104" height="20" bitmap="h3/item" font="h3/font_item" color="#FFE6ECF2" text_x="8" text_y="2" string_list="h3/carnage_text" string_index="2"/>
+	<widget name="h3/carnage/tab_summary" type="text" left="392" top="66" width="104" height="20" bitmap="h3/item" font="h3/font_item" color="#FFE6ECF2" text_x="8" text_y="2"/>
+	<widget name="h3/carnage/tab_details" type="text" left="500" top="66" width="104" height="20" bitmap="h3/item" font="h3/font_item" color="#FFE6ECF2" text_x="8" text_y="2"/>
 	<widget name="h3/carnage/r_butn" left="608" top="68" width="16" height="16" bitmap="h3/glyph_r"/>
 	<widget name="h3/carnage/panel" left="16" top="114" width="608" height="300" bitmap="h3/panel"/>
 	<!-- (the columns' names: the page's, set by the C) -->

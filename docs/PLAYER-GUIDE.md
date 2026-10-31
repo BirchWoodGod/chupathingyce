@@ -327,8 +327,8 @@ out, with thanks):
 | --- | --- |
 | Move / aim | W A S D / mouse |
 | Fire | Left click |
-| Zoom | Right click, Z |
-| Throw grenade | G |
+| Zoom | Z, middle click |
+| Throw grenade (the left gun when dual wielding) | Right click, G |
 | Melee | F, mouse button 4 |
 | Action (get in, pick up; hold: swap weapons) | E |
 | Reload | R |

@@ -249,6 +249,11 @@ symbols in this file:
 #include "cache/cache_files.h"
 #include "game/players.h"
 #include "view_distance.h"
+/* (port) a Halo 2 level's decals on its instances: decal_h2_new */
+#include "physics/collision_models.h"
+#include "physics/collision_model_definitions.h"
+#include "tag_files/tag_files.h"
+#include <string.h>
 void platform_log(const char *format, ...);
 void platform_log(const char *format, ...);
 #endif
@@ -267,7 +272,8 @@ enum
 enum
 {
 	_decal_locked_bit,
-	_decal_permanent_bit
+	_decal_permanent_bit,
+	_decal_h2_instance_bit      /* (port) on a Halo 2 instance: drawn with no culling (rasterizer_xbox_decals.c) */
 };
 
 enum
@@ -312,7 +318,13 @@ struct decal_definition
 	struct tag_reference next_decal_in_chain;   /* 0x008 */
 	real radius_lower_bound;                    /* 0x018 */
 	real radius_upper_bound;                    /* 0x01C */
-	long unused020[3];
+	/* (port) a converted Halo 2 level's decal: Halo 2's "max overlapping
+	count" (its tag's 0x06) and "radius overlap rejection" (0x18), written
+	by h2_level.c into words a Halo CE decal leaves unused (0: no rule) */
+	short h2_overlap_limit;                     /* 0x020 */
+	word h2_pad022;
+	real h2_overlap_scale;                      /* 0x024 */
+	long unused028;
 	real intensity_lower_bound;                 /* 0x02C */
 	real intensity_upper_bound;                 /* 0x030 */
 	real_rgb_color color_lower_bound;           /* 0x034 */
@@ -509,6 +521,70 @@ static real const seconds_per_tick = 1.0f / TICKS_PER_SECOND;
 /* (port) the light the permanent decal being made is drawn in (its colour
 times it), NULL its own colour: structure_runtime_decals.c */
 real_rgb_color const *decal_permanent_light = NULL;
+
+/* (port) a converted Halo 2 level ("h2\" scenarios): Halo 2's decal rules,
+from halo2-decomp unknown_17d9a0.cpp (0x17e670 placement, 0x17ef10
+preparation) and unknown_17d2a0.cpp (0x17cfa0 records):
+- a decal lands on the structure (its collision type 1) or on a piece of
+  instanced geometry (type 3), never on an object (type 4: the ray is cast
+  again without objects, so it passes a vehicle or crate and lands on what
+  is behind). This engine makes Halo 2's instances sceneries and machines
+  (h2_level.c: "h2\instances\N"), so a decal that meets one is clipped
+  against that object's collision BSP in its node's space and its vertices
+  carried to the world (decal_object_*). Instances never move or die.
+- a decal of radius over 0.1 (maximum radius x 2 > 0.2) that lands on the
+  structure is also tried on the instances within radius x maximum x 0.25
+  of it (a ray from its centre to each instance's centre, 2 x that long);
+  one that lands on an instance tries six world-axis rays for the structure,
+  the first that lands ends it.
+- "max overlapping count" (tag 0x06) and "radius overlap rejection" (0x18):
+  24 recent placements are kept; a decal of the same definition within
+  maximum radius x rejection + the recorded radius of `count` unexpired ones
+  is refused (the rest of its chain with it).
+- 1024 decal records (0x400; Halo CE 2048); a tenth of the first-in-chain
+  decals "locked", trimmed to 128 past 256 (Halo CE 256 past 512).
+Lifetime and fade (0x17ccd0: alpha = remaining / fade time) are Halo CE's
+own rule already. HALO_H2_STOCK_DECALS=1: Halo CE's rules on Halo 2 levels;
+HALO_H2_DECAL_LOG=1: each placement and refusal logged. */
+static boolean decals_h2_rules = FALSE;
+static boolean decals_h2_log = FALSE;
+static struct collision_bsp const *decal_object_bsp = NULL;    /* the collision BSP clipped against in place of the structure's */
+static real_matrix4x3 const *decal_object_matrix = NULL;       /* its node's matrix: its space to the world */
+static short decal_object_cluster = NONE;                      /* the cluster the decal is listed in */
+static real_point3d decal_object_world_point;                  /* where the decal is, in the world */
+static real decal_object_lift = 0.0f;                          /* (experiment, HALO_H2_DECAL_LIFT) wu along the hit's normal */
+static boolean decal_object_mirrored = FALSE;                  /* this polygon's quads are to be reversed */
+static real_plane3d decal_object_world_plane;                  /* the hit's plane in the world */
+static boolean decal_object_winding_flip = FALSE;              /* (experiment, HALO_H2_DECAL_WIND=1) the other sense */
+static boolean decal_last_placed = FALSE;                      /* a decal_new_from_collision made a decal */
+
+enum { H2_DECAL_RECENT_COUNT = 24, H2_MAXIMUM_DECALS = 1024 };
+
+struct decal_recent
+{
+	long definition_index;      /* NONE empty */
+	real_point3d position;
+	real radius;                /* maximum radius x rejection */
+	real expires;               /* seconds; 0 never */
+	unsigned long frame;        /* the tick it was recorded */
+};
+
+static struct decal_recent decal_recent[H2_DECAL_RECENT_COUNT];
+
+static boolean decal_h2_overlap_allows(
+	long definition_index,
+	struct decal_definition const *definition,
+	real_point3d const *position);
+static char const *decal_h2_short_name(
+	long definition_index);
+
+static struct collision_bsp *decal_bsp_get(
+	void)
+{
+	return decal_object_bsp ? (struct collision_bsp *)decal_object_bsp : global_collision_bsp_get();
+}
+#else
+#define decal_bsp_get() global_collision_bsp_get()
 #endif
 
 /* ---------- public code */
@@ -556,6 +632,24 @@ void decals_initialize_for_new_map(
 
 	decal_geometry.decal_vertex_count = 0;
 	decal_geometry.decal_surface_count = 0;
+
+#ifdef HALO_LINUX
+	/* (port) a Halo 2 level's decals by Halo 2's rules */
+	{
+		char const *scenario_name = global_scenario_index != NONE ? tag_get_name(global_scenario_index) : NULL;
+		short i;
+
+		decals_h2_rules = scenario_name && !strncmp(scenario_name, "h2\\", 3) && !getenv("HALO_H2_STOCK_DECALS");
+		decals_h2_log = decals_h2_rules && getenv("HALO_H2_DECAL_LOG") != NULL;
+		decal_object_lift = getenv("HALO_H2_DECAL_LIFT") ? (real)atof(getenv("HALO_H2_DECAL_LIFT")) : 0.0f;
+		decal_object_winding_flip = getenv("HALO_H2_DECAL_WIND") && atoi(getenv("HALO_H2_DECAL_WIND")) != 0;
+		for (i = 0; i < H2_DECAL_RECENT_COUNT; i++)
+			decal_recent[i].definition_index = NONE;
+		decal_object_bsp = NULL;
+		decal_object_matrix = NULL;
+		decal_object_cluster = NONE;
+	}
+#endif
 
 	return;
 }
@@ -1168,11 +1262,11 @@ static void decal_clip_to_surface(
 	/* port: and a surface that is the bsp's (a neighbor across an edge, a
 	map's index) */
 	if (surface_index!=NONE &&
-		collision_bsp_valid_surface_index(global_collision_bsp_get(), surface_index))
+		collision_bsp_valid_surface_index(decal_bsp_get(), surface_index))
 	{
 		short working_surface_queue_write_index;
 		short working_deviant_surface_count;
-		struct collision_bsp *collision_bsp = global_collision_bsp_get();
+		struct collision_bsp *collision_bsp = decal_bsp_get();
 		struct collision_surface *surface = TAG_BLOCK_GET_ELEMENT(
 			&collision_bsp->surfaces,
 			surface_index,
@@ -1635,7 +1729,7 @@ void decal_new_from_collision(
 	short forced_sequence_index,
 	struct decal_editor_geometry *editor_geometry)
 {
-	struct collision_bsp *collision_bsp = global_collision_bsp_get();
+	struct collision_bsp *collision_bsp = decal_bsp_get();
 	boolean reuse_previous_geometry = FALSE;
 	real_matrix4x3 basis;
 	real_rectangle2d extent;
@@ -1678,6 +1772,17 @@ void decal_new_from_collision(
 		{
 			return;
 		}
+
+#ifdef HALO_LINUX
+		/* (port) Halo 2's overlap rule, each decal of the chain (a refusal
+		ends the chain, as 0x17ee20 does on 0x17ef10's false) */
+		if (decals_h2_rules && !permanent &&
+			!decal_h2_overlap_allows(decal_definition_index, definition,
+				decal_object_matrix ? &decal_object_world_point : &collision->point))
+		{
+			return;
+		}
+#endif
 
 		if (!reuse_previous_geometry)
 		{
@@ -2171,6 +2276,20 @@ void decal_new_from_collision(
 
 			if (decal_geometry.decal_surface_count<=0 || decal_geometry.decal_vertex_count<=0)
 			{
+#ifdef HALO_LINUX
+				if (decals_h2_log)
+				{
+					struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&collision_bsp->surfaces, collision->surface_index, struct collision_surface);
+					real_plane3d surface_plane;
+
+					bsp3d_get_plane_from_designator(&collision_bsp->bsp3d, surface->plane_designator, &surface_plane);
+					platform_log("h2 decals: %s clipped to nothing on surface %ld (flags %x, %ld surfaces): its plane %.2f %.2f %.2f vs the hit's %.2f %.2f %.2f (%.0f deg), hit %.2f %.2f %.2f",
+						decal_h2_short_name(decal_definition_index), collision->surface_index, surface->flags, collision_bsp->surfaces.count,
+						surface_plane.n.i, surface_plane.n.j, surface_plane.n.k, collision->plane.n.i, collision->plane.n.j, collision->plane.n.k,
+						RADIANS_TO_DEGREES(angle_between_normals3d(&surface_plane.n, &collision->plane.n)),
+						collision->point.x, collision->point.y, collision->point.z);
+				}
+#endif
 				return;
 			}
 
@@ -2208,7 +2327,11 @@ void decal_new_from_collision(
 				{
 					long decal_index = decal_insert(
 						cache_index,
+#ifdef HALO_LINUX
+						decal_object_matrix ? decal_object_cluster : collision->location.cluster_index,
+#else
 						collision->location.cluster_index,
+#endif
 						definition->layer,
 						NONE,
 						permanent);
@@ -2244,12 +2367,86 @@ void decal_new_from_collision(
 
 								render_vertices[decal_vertex_index].texcoord[0] = (short)u;
 								render_vertices[decal_vertex_index].texcoord[1] = (short)v;
+#ifdef HALO_LINUX
+								/* (port) an instance's decal: clipped in its node's
+								space, drawn in the world's */
+								if (decal_object_matrix)
+								{
+									real_point3d world, lifted = decal_vertex->position;
+
+									if (decal_object_lift != 0.0f)
+									{
+										lifted.x += collision->plane.n.i * decal_object_lift;
+										lifted.y += collision->plane.n.j * decal_object_lift;
+										lifted.z += collision->plane.n.k * decal_object_lift;
+									}
+									matrix4x3_transform_point(decal_object_matrix, &lifted, &world);
+									render_vertices[decal_vertex_index].position.x = offset.i + world.x;
+									render_vertices[decal_vertex_index].position.y = offset.j + world.y;
+									render_vertices[decal_vertex_index].position.z = offset.k + world.z;
+									continue;
+								}
+#endif
 								render_vertices[decal_vertex_index].position.x = offset.i + decal_vertex->position.x;
 								render_vertices[decal_vertex_index].position.y = offset.j + decal_vertex->position.y;
 								render_vertices[decal_vertex_index].position.z = offset.k + decal_vertex->position.z;
 							}
 
+#ifdef HALO_LINUX
+							decal->position = decal_object_matrix ? decal_object_world_point : collision->point;
+							if (decal_object_matrix)
+								SET_FLAG(decal->flags, _decal_h2_instance_bit, TRUE);
+							decal_last_placed = TRUE;
+							if (decals_h2_log && decal_object_matrix)
+							{
+								real farthest = 0.0f;
+
+								for (decal_vertex_index = 0; decal_vertex_index < decal_geometry.decal_vertex_count; decal_vertex_index++)
+								{
+									real d = distance_squared3d(&render_vertices[decal_vertex_index].position, &decal_object_world_point);
+
+									if (d > farthest)
+										farthest = d;
+								}
+								platform_log("h2 decals: %s on the instance: %d vertices, %d quads, the farthest %.2f from the hit; first %.2f %.2f %.2f; node at %.2f %.2f %.2f scale %.2f",
+									decal_h2_short_name(decal_definition_index), decal_geometry.decal_vertex_count, decal_quad_count, (double)sqrt(farthest),
+									render_vertices[0].position.x, render_vertices[0].position.y, render_vertices[0].position.z,
+									decal_object_matrix->position.x, decal_object_matrix->position.y, decal_object_matrix->position.z, decal_object_matrix->scale);
+							}
+							if (decals_h2_log && decal_geometry.decal_vertex_count >= 4)
+							{
+								/* (the polygons' area, against the extent's: a ring walked
+								out of order gives slivers) */
+								real area = 0.0f;
+								short base = 0, s, k;
+
+								for (s = 0; s < decal_geometry.decal_surface_count; s++)
+								{
+									short count = decal_geometry.decal_surface_vertex_counts[s];
+									real_vector3d sum = { 0.0f, 0.0f, 0.0f };
+
+									for (k = 1; k + 1 < count; k++)
+									{
+										real_vector3d a, b, c;
+
+										vector_from_points3d(&render_vertices[base].position, &render_vertices[base + k].position, &a);
+										vector_from_points3d(&render_vertices[base].position, &render_vertices[base + k + 1].position, &b);
+										cross_product3d(&a, &b, &c);
+										add_vectors3d(&sum, &c, &sum);
+									}
+									area += 0.5f * magnitude3d(&sum);
+									base += count;
+								}
+								platform_log("h2 decals: %s %s texcoords %d,%d %d,%d %d,%d %d,%d sprite %.2f..%.2f %.2f..%.2f extent %.2f..%.2f %.2f..%.2f, %d surfaces of area %.3f (the extent's %.3f)",
+									decal_h2_short_name(decal_definition_index), decal_object_matrix ? "instance" : "structure",
+									render_vertices[0].texcoord[0], render_vertices[0].texcoord[1], render_vertices[1].texcoord[0], render_vertices[1].texcoord[1],
+									render_vertices[2].texcoord[0], render_vertices[2].texcoord[1], render_vertices[3].texcoord[0], render_vertices[3].texcoord[1],
+									sprite_bounds.x0, sprite_bounds.x1, sprite_bounds.y0, sprite_bounds.y1, extent.x0, extent.x1, extent.y0, extent.y1,
+									decal_geometry.decal_surface_count, area, (extent.x1 - extent.x0) * (extent.y1 - extent.y0));
+							}
+#else
 							decal->position = collision->point;
+#endif
 							decal->creation_time = game_time_get();
 							decal->sequence_index = (byte)sequence_index;
 							decal->sprite_index = 0;
@@ -2306,6 +2503,32 @@ void decal_new_from_collision(
 									match_assert("c:\\halo\\SOURCE\\effects\\decals.c", 2744,
 										decal_surface_vertex_count>=NUMBER_OF_VERTICES_PER_TRIANGLE);
 
+#ifdef HALO_LINUX
+									/* (port) an instance's decal: its polygon wound the
+									way the structure's are (the collision edge rings of
+									h2_level.c's instance collision models may run the
+									other way, and a mirroring node turns them inside out):
+									the polygon's normal from its world vertices against the
+									hit's world normal; opposite, the quads are reversed */
+									decal_object_mirrored = FALSE;
+									if (decal_object_matrix || (decals_h2_log && decal_surface_index == 0))
+									{
+										struct decal_render_vertex const *v = &render_vertices[decal_surface_vertex_base];
+										real_vector3d a, b, n;
+										real sign;
+
+										vector_from_points3d(&v[0].position, &v[1].position, &a);
+										vector_from_points3d(&v[0].position, &v[2].position, &b);
+										cross_product3d(&a, &b, &n);
+										sign = dot_product3d(&n, decal_object_matrix ? &decal_object_world_plane.n : &collision->plane.n);
+										if (decal_object_matrix)
+											decal_object_mirrored = decal_object_winding_flip ? sign > 0.0f : sign < 0.0f;
+										if (decals_h2_log && decal_surface_index == 0)
+											platform_log("h2 decals: %s %s polygon winding %s its normal%s", decal_h2_short_name(decal_definition_index),
+												decal_object_matrix ? "instance" : "structure", sign < 0.0f ? "against" : "with",
+												decal_object_mirrored ? " (reversed)" : "");
+									}
+#endif
 									for (decal_surface_vertex_index = 1;
 										decal_surface_vertex_index + 1<decal_surface_vertex_count;
 										decal_surface_vertex_index += 2)
@@ -2319,6 +2542,18 @@ void decal_new_from_collision(
 										quad->vertices[3] = render_vertices[(decal_surface_vertex_index + 2>=decal_surface_vertex_count)
 											? decal_surface_vertex_base
 											: decal_surface_vertex_base + decal_surface_vertex_index + 2];
+#ifdef HALO_LINUX
+										/* (port) an instance placed mirrored (its matrix of a
+										negative determinant) turns the quads inside out: wound
+										back, or the rasterizer's culling drops them */
+										if (decal_object_matrix && decal_object_mirrored)
+										{
+											struct decal_render_vertex swapped = quad->vertices[1];
+
+											quad->vertices[1] = quad->vertices[3];
+											quad->vertices[3] = swapped;
+										}
+#endif
 										quad++;
 										quad_index++;
 									}
@@ -2444,6 +2679,315 @@ static boolean decal_too_small_to_see(
 }
 #endif
 
+#ifdef HALO_LINUX
+/* (port) a decal tag's name without its folders, for the log */
+static char const *decal_h2_short_name(
+	long definition_index)
+{
+	char const *name = definition_index != NONE ? tag_get_name(definition_index) : NULL;
+	char const *slash = name ? strrchr(name, '\\') : NULL;
+
+	return slash ? slash + 1 : name ? name : "?";
+}
+
+/* Halo 2's overlap rule (halo2-decomp unknown_17d9a0.cpp, 0x17ef10): of the
+24 recent placements, those of this definition, unexpired, within maximum
+radius x rejection + their recorded radius; `limit` of them refuse this one.
+Otherwise it is recorded in an empty or expired slot, or the oldest. FALSE
+refuses the decal. */
+static boolean decal_h2_overlap_allows(
+	long definition_index,
+	struct decal_definition const *definition,
+	real_point3d const *position)
+{
+	real scale = definition->h2_overlap_scale;
+	real now, radius;
+	long count = 0, chosen = NONE;
+	unsigned long oldest = 0;
+	short i;
+
+	if (definition->h2_overlap_limit <= 0)
+		return TRUE;
+	if (scale == 0.0f)
+		scale = 1.0f;
+	now = game_time_get() * seconds_per_tick;
+	radius = definition->radius_upper_bound * scale;
+	for (i = 0; i < H2_DECAL_RECENT_COUNT; i++)
+	{
+		struct decal_recent const *e = &decal_recent[i];
+		real distance;
+
+		if (e->definition_index != definition_index || e->radius <= 0.0f || (e->expires != 0.0f && e->expires <= now))
+			continue;
+		distance = radius + e->radius;
+		if (distance * distance >= distance_squared3d(position, &e->position) && ++count >= definition->h2_overlap_limit)
+		{
+			if (decals_h2_log)
+				platform_log("h2 decals: %s refused at %.2f %.2f %.2f: %ld of its kind within %.2f (limit %d)",
+					decal_h2_short_name(definition_index), position->x, position->y, position->z, count, distance, definition->h2_overlap_limit);
+			return FALSE;
+		}
+	}
+	for (i = 0; i < H2_DECAL_RECENT_COUNT; i++)
+	{
+		struct decal_recent const *e = &decal_recent[i];
+
+		if (e->definition_index == NONE || (e->expires > 0.0f && now > e->expires))
+		{
+			chosen = i;
+			break;
+		}
+		if (e->frame <= oldest || !oldest)
+		{
+			chosen = i;
+			oldest = e->frame;
+		}
+	}
+	if (chosen != NONE)
+	{
+		struct decal_recent *e = &decal_recent[chosen];
+
+		e->definition_index = definition_index;
+		e->position = *position;
+		e->radius = radius;
+		e->expires = definition->lifetime_upper_bound != 0.0f ? definition->lifetime_upper_bound + now : 0.0f;
+		e->frame = (unsigned long)game_time_get();
+	}
+	return TRUE;
+}
+
+/* whether an object is one of a Halo 2 level's instanced geometry pieces
+(h2_level.c: sceneries and machines named "h2\instances\N") */
+static boolean decal_h2_object_is_instance(
+	long object_index)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+	char const *name;
+
+	if (!object || (object->object.type != _object_type_scenery && object->object.type != _object_type_machine))
+		return FALSE;
+	name = object->definition_index != NONE ? tag_get_name(object->definition_index) : NULL;
+	return name && !strncmp(name, "h2\\instances\\", 13);
+}
+
+/* a decal on an instance (Halo 2's type 3 placement): the collision carried
+into the node's space, the decal clipped against that node's collision BSP
+there, its vertices carried back to the world */
+static void decal_h2_new_on_instance(
+	long definition_index,
+	struct collision_result const *collision,
+	real_vector3d const *velocity,
+	real radius_modifier,
+	short forced_sequence_index,
+	char const *how)
+{
+	struct collision_model_instance instance;
+	struct collision_node const *node;
+	struct collision_bsp const *bsp;
+	real_matrix4x3 const *matrix;
+	struct collision_result local;
+	real_vector3d local_velocity;
+	short cluster = collision->location.cluster_index;
+
+	if (!collision_model_instance_new(&instance, collision->object_index) || !instance.model || !instance.matrices ||
+		!VALID_INDEX(collision->node_index, instance.node_count) || !VALID_INDEX(collision->node_index, instance.model->nodes.count))
+	{
+		return;
+	}
+	node = TAG_BLOCK_GET_ELEMENT(&instance.model->nodes, collision->node_index, struct collision_node);
+	if (!VALID_INDEX(collision->bsp_index, node->bsps.count))
+		return;
+	bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, collision->bsp_index, struct collision_bsp);
+	if (!collision_bsp_valid_surface_index((struct collision_bsp *)bsp, collision->surface_index))
+		return;
+	if (cluster == NONE)
+	{
+		struct location location;
+
+		scenario_location_from_point(&location, &collision->point);
+		cluster = location.cluster_index;
+	}
+	if (!VALID_INDEX(cluster, MAXIMUM_CLUSTERS_PER_STRUCTURE))
+		return;
+	matrix = &instance.matrices[collision->node_index];
+	{
+		real_vector3d cross;
+
+		cross_product3d(&matrix->forward, &matrix->left, &cross);
+		decal_object_mirrored = dot_product3d(&cross, &matrix->up) * matrix->scale < 0.0f;
+	}
+	local = *collision;
+	matrix4x3_inverse_transform_point(matrix, &collision->point, &local.point);
+	matrix4x3_inverse_transform_plane(matrix, &collision->plane, &local.plane);
+	matrix4x3_inverse_transform_vector(matrix, velocity, &local_velocity);
+	decal_object_bsp = bsp;
+	decal_object_matrix = matrix;
+	decal_object_cluster = cluster;
+	decal_object_world_point = collision->point;
+	decal_object_world_plane = collision->plane;
+	decal_last_placed = FALSE;
+	decal_new_from_collision(definition_index, &local, &local_velocity, radius_modifier, FALSE, forced_sequence_index, NULL);
+	decal_object_bsp = NULL;
+	decal_object_matrix = NULL;
+	decal_object_cluster = NONE;
+	if (decals_h2_log)
+		platform_log("h2 decals: %s %s %s (%s%s) at %.2f %.2f %.2f, node %d bsp %d surface %ld, cluster %d",
+			decal_h2_short_name(definition_index), decal_last_placed ? "on" : "NOT on", how,
+			tag_get_name(object_get(collision->object_index)->definition_index), decal_object_mirrored ? ", mirrored" : "",
+			collision->point.x, collision->point.y, collision->point.z, collision->node_index, collision->bsp_index,
+			collision->surface_index, cluster);
+}
+
+/* a Halo 2 level's decal (halo2-decomp unknown_17d9a0.cpp 0x17e670, the
+rules at decals_h2_rules): on the structure, or on an instance in its own
+space; through objects; a large one on the instances near its landing, or on
+the structure about an instance landing */
+static void decal_h2_new(
+	long definition_index,
+	real_point3d const *origin,
+	real_vector3d const *velocity,
+	real radius_modifier,
+	short forced_sequence_index)
+{
+	struct decal_definition *definition = decal_definition_get(definition_index);
+	unsigned long const flags = FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_media_bit) | FLAG(_collision_test_try_to_keep_location_valid_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) | FLAG(_collision_test_objects_machines_bit);
+	struct collision_result collision;
+	real_point3d start = *origin, center;
+	real_vector3d ray = *velocity;
+	long ignore_object_index = NONE;
+	boolean placed = FALSE, on_world = FALSE;
+	short pass;
+
+	for (pass = 0; pass < 4; pass++)
+	{
+		if (!collision_test_vector(flags, &start, &ray, ignore_object_index, &collision))
+		{
+			if (decals_h2_log)
+				platform_log("h2 decals: %s met nothing from %.2f %.2f %.2f", decal_h2_short_name(definition_index), origin->x, origin->y, origin->z);
+			return;
+		}
+		if (collision.type == _collision_result_object)
+		{
+			if (decal_h2_object_is_instance(collision.object_index))
+			{
+				decal_h2_new_on_instance(definition_index, &collision, velocity, radius_modifier, forced_sequence_index, "instance");
+				placed = decal_last_placed;
+				center = collision.point;
+				break;
+			}
+			/* an object (type 4): Halo 2 casts its ray again without
+			objects - it goes on past this one */
+			{
+				real_point3d end;
+				real_vector3d direction = ray;
+
+				if (decals_h2_log)
+					platform_log("h2 decals: %s through %s", decal_h2_short_name(definition_index),
+						tag_get_name(object_get(collision.object_index)->definition_index));
+				add_vectors3d((real_vector3d const *)&start, &ray, (real_vector3d *)&end);
+				normalize3d(&direction);
+				start.x = collision.point.x + direction.i * 0.01f;
+				start.y = collision.point.y + direction.j * 0.01f;
+				start.z = collision.point.z + direction.k * 0.01f;
+				vector_from_points3d(&start, &end, &ray);
+				ignore_object_index = collision.object_index;
+				if (magnitude_squared3d(&ray) < 1e-8f)
+					return;
+				continue;
+			}
+		}
+		if (collision.type == _collision_result_structure && !TEST_FLAG(definition->flags, _decal_definition_water_effect_bit))
+		{
+			decal_last_placed = FALSE;
+			decal_new_from_collision(definition_index, &collision, velocity, radius_modifier, FALSE, forced_sequence_index, NULL);
+			placed = decal_last_placed;
+			on_world = TRUE;
+			center = collision.point;
+			if (decals_h2_log)
+				platform_log("h2 decals: %s %s the structure at %.2f %.2f %.2f, surface %ld, cluster %d",
+					decal_h2_short_name(definition_index), placed ? "on" : "NOT on",
+					collision.point.x, collision.point.y, collision.point.z, collision.surface_index, collision.location.cluster_index);
+		}
+		/* (media: Halo CE's decal_new_from_media_collision makes nothing) */
+		break;
+	}
+
+	/* the large decals' second landings */
+	if (!placed || !(definition->radius_upper_bound * 2.0f > 0.2f))
+		return;
+	{
+		real search_radius = radius_modifier * definition->radius_upper_bound * 0.25f;
+		real length = search_radius * 2.0f;
+
+		if (on_world)
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, _object_mask_scenery | _object_mask_machine, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				real_vector3d direction;
+				real_point3d adjacent_origin;
+				struct collision_result adjacent;
+				real distance;
+
+				if (!decal_h2_object_is_instance(iterator.index))
+					continue;
+				vector_from_points3d(&center, &object->object.bounding_sphere_center, &direction);
+				distance = normalize3d(&direction);
+				if (distance < 0.0001f || distance > search_radius + object->object.bounding_sphere_radius)
+					continue;
+				adjacent_origin.x = center.x + direction.i * 0.01f;
+				adjacent_origin.y = center.y + direction.j * 0.01f;
+				adjacent_origin.z = center.z + direction.k * 0.01f;
+				scale_vector3d(&direction, length, &direction);
+				if (collision_test_vector(flags & ~FLAG(_collision_test_media_bit), &adjacent_origin, &direction, NONE, &adjacent) &&
+					adjacent.type == _collision_result_object && adjacent.object_index == iterator.index)
+				{
+					decal_h2_new_on_instance(definition_index, &adjacent, &direction, radius_modifier, forced_sequence_index, "near instance");
+				}
+			}
+		}
+		else
+		{
+			static real_vector3d const axes[6] =
+			{
+				{ 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },
+				{ 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f }
+			};
+			short axis;
+
+			for (axis = 0; axis < 6; axis++)
+			{
+				real_point3d axis_origin;
+				real_vector3d axis_ray;
+				struct collision_result world;
+
+				axis_origin.x = center.x + axes[axis].i * 0.01f;
+				axis_origin.y = center.y + axes[axis].j * 0.01f;
+				axis_origin.z = center.z + axes[axis].k * 0.01f;
+				scale_vector3d(&axes[axis], length, &axis_ray);
+				if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+						FLAG(_collision_test_try_to_keep_location_valid_bit), &axis_origin, &axis_ray, NONE, &world) &&
+					world.type == _collision_result_structure && world.location.cluster_index != NONE)
+				{
+					decal_last_placed = FALSE;
+					decal_new_from_collision(definition_index, &world, &axis_ray, radius_modifier, FALSE, forced_sequence_index, NULL);
+					if (decals_h2_log)
+						platform_log("h2 decals: %s %s the structure about the instance, axis %d, at %.2f %.2f %.2f",
+							decal_h2_short_name(definition_index), decal_last_placed ? "on" : "NOT on", axis, world.point.x, world.point.y, world.point.z);
+					if (decal_last_placed)
+						break;
+				}
+			}
+		}
+	}
+}
+#endif
+
 void decal_new(
 	long decal_definition_index,
 	real_point3d const *origin,
@@ -2483,6 +3027,15 @@ void decal_new(
 		if (!halo_epoch_threaded) global_current_collision_users[global_current_collision_user_depth++] =
 			_collision_user_decals;
 
+#ifdef HALO_LINUX
+		/* (port) a Halo 2 level's: Halo 2's placement (the level's own
+		permanent decals as Halo CE places them) */
+		if (decals_h2_rules && !permanent && !editor_geometry)
+		{
+			decal_h2_new(decal_definition_index, origin, velocity, radius_modifier, forced_sequence_index);
+		}
+		else
+#endif
 		if (collision_test_vector(
 			FLAG(_collision_test_front_facing_surfaces_bit) |
 				FLAG(_collision_test_structure_bit) |
@@ -2700,7 +3253,18 @@ static long decal_insert(
 	boolean permanent)
 {
 	struct data_iterator iterator;
-	long decal_index = datum_new_at_index(global_decal_data, cache_index);
+	long decal_index;
+#ifdef HALO_LINUX
+	/* (port) Halo 2's record pool holds 1024 decals (0x17d220: data_new
+	"decals" 0x400); a full one makes no decal (0x17cfa0) */
+	if (decals_h2_rules && global_decal_data->actual_count >= H2_MAXIMUM_DECALS)
+	{
+		if (decals_h2_log)
+			platform_log("h2 decals: refused, %d records live (Halo 2's pool of %d)", global_decal_data->actual_count, H2_MAXIMUM_DECALS);
+		return NONE;
+	}
+#endif
+	decal_index = datum_new_at_index(global_decal_data, cache_index);
 
 	match_assert("c:\\halo\\SOURCE\\effects\\decals.c", 479,
 		cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
@@ -2721,12 +3285,22 @@ static long decal_insert(
 			new_decal->flags = FLAG(_decal_locked_bit);
 			decal_globals->locked_count++;
 
+#ifdef HALO_LINUX
+			/* (port) Halo 2 trims its locked decals to 128 past 256
+			(0x17cfa0: 0x100, 0x17ce60: 0x80), the same 41% chance */
+			if (decal_globals->locked_count > (decals_h2_rules ? 256 : 512))
+#else
 			if (decal_globals->locked_count > 512)
+#endif
 			{
 				short restart_count = 0;
 
 				data_iterator_new(&iterator, global_decal_data);
+#ifdef HALO_LINUX
+				while (decal_globals->locked_count > (decals_h2_rules ? 128 : 256))
+#else
 				while (decal_globals->locked_count > 256)
+#endif
 				{
 					struct decal_datum *decal = data_iterator_next(&iterator);
 

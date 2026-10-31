@@ -113,6 +113,11 @@
 #            its own camera): shown in the profile's colour, made again in
 #            RED as COLOR changes, never the swatch meanwhile, let go with the
 #            editor; with HALO_SCENE_PACKS=0 the swatch alone
+#   h3spartan  Halo 3's Spartan in CUSTOMIZATION's MODEL list (h3_spartan.c), with
+#            HALO_TEST_PROFILE's profile and the player's MCC Halo 3 maps (the
+#            content folder; skipped without; every other case runs without it:
+#            HALO_H3_MODELS=0): the model's pack built from them, shown in the
+#            preview, Circle keeps the choice; with HALO_H3_MODELS=0 no such row
 #   h3nameplate  the Halo 3 nameplate (the main menu's, the lobbies' and the
 #            pause screen's, port h3 nameplate) with HALO_TEST_PROFILE's profile
 #            and no profile chosen yet (a start): the profile's name and its
@@ -480,7 +485,9 @@ menus_data=${HALO_TEST_DATA_MENUS:-$root/../triage/menus/data}
 out=${HALO_TEST_OUT:-${TMPDIR:-/tmp}/halo_menus_test.$$}
 . "$here/test_out.sh"
 test_out_begin "$out"
-all_cases="fresh level xbox pause h3renamed pausesave h3probe h3classic h3xbox h3broken h3style h3online h3touch h3campaign h3resume h3pause h3mp h3browser h3create h3mptouch h3coop h3coopguide h3scenes h3profiles h3proftouch h3customize h3customrows onlinegridnav h3models h3modelswitch h3nameplate h3damaged h3mods h3modspicker h3modstouch h3mpcustom h3lan h3adhoc h3adhoccoop h3oddrows h3lobbyscenes h3modelsmany h3friends h3friendsbackup h3friendspanel h3partyplates h3party h3partyonline browserprofile h3players browserrows profilepaths h3mppause h3friendsfit h3hostonline h3hostbots h3livelobby h3groups browserreopen h3nonet h3livebrowse profileio h3vitapc h3createwho h3carnage h3gametypes h3offline h3offlineend msgboxes ceplusmain ceplusmp ceplusprofile cepluspregame cepluspause ceplusforge h3scoreboard"
+all_cases="h3spartan fresh level xbox pause h3renamed pausesave h3probe h3classic h3xbox h3broken h3style h3online h3touch h3campaign h3resume h3pause h3mp h3browser h3create h3mptouch h3coop h3coopguide h3scenes h3profiles h3proftouch h3customize h3customrows onlinegridnav h3models h3modelswitch h3nameplate h3damaged h3mods h3modspicker h3modstouch h3mpcustom h3lan h3adhoc h3adhoccoop h3oddrows h3lobbyscenes h3modelsmany h3friends h3friendsbackup h3friendspanel h3partyplates h3party h3partyonline browserprofile h3players browserrows profilepaths h3mppause h3friendsfit h3hostonline h3hostbots h3livelobby h3groups browserreopen h3nonet h3livebrowse profileio h3vitapc h3createwho h3carnage h3gametypes h3offline h3offlineend msgboxes ceplusmain ceplusmp ceplusprofile cepluspregame cepluspause ceplusforge h3scoreboard"
+# (Halo 3's Spartan is the h3spartan case's: the models' counts below are the maps folder's)
+export HALO_H3_MODELS=0
 # (the PC build's own, asked for by name: not in the default list)
 pc_cases="pctext pcclassic pcnoadhoc"
 cases=${*:-$all_cases}
@@ -859,7 +866,7 @@ for case in $cases; do
 		log=$out/h3mp/run.log
 		grep -aq "menus: Halo 3 screen h3/mp/screen for ui.shell.main_menu.multiplayer_type_select.multiplayer_type_select_screen" "$log" ||
 			fail h3mp "the Halo 3 lobby did not stand for the Multiplayer screen"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: BATTLE CREEK" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: BATTLE CREEK" "$log" ||
 			fail h3mp "the lobby's rows were not SYSTEM LINK, SLAYER, BATTLE CREEK"
 		grep -aq "ui: screen pc.h3.network.screen" "$log" || fail h3mp "NETWORK did not open its picker"
 		grep -aq "network: switching from Same Wi-Fi to Online" "$log" && grep -aq "Internet play: network thread started" "$log" ||
@@ -985,7 +992,7 @@ for case in $cases; do
 		check_h3 h3hostonline halo3
 		log=$out/h3hostonline/run.log
 		grep -aE "ui: screen|menus: h3 mp: (host|hosting)|menus: h3 join: (on|the profile)" "$log" | head -20
-		grep -aq "menus: h3 mp lobby: NETWORK: ONLINE, GAME: SLAYER, MAP: BLOOD GULCH" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: ONLINE, GAME TYPE: SLAYER, MAP: BLOOD GULCH" "$log" ||
 			fail h3hostonline "the lobby was not ONLINE on Blood Gulch"
 		grep -aq "menus: h3 mp: host an online game" "$log" || fail h3hostonline "START GAME on ONLINE did not host at once"
 		grep -aq "menus: h3 mp: hosting Slayer on Blood Gulch (the lobby's GAME and MAP); the game's lobby" "$log" ||
@@ -1715,6 +1722,29 @@ for case in $cases; do
 					fail $name "the menu Spartan was not made in the failed models' place"
 			fi
 		done ;;
+	h3spartan)
+		h3_shared="$HOME/.local/share/Steam/steamapps/common/Halo The Master Chief Collection/halo3/maps/shared.map"
+		if [ ! -r "${HALO_TEST_PROFILE:-}" ] || [ ! -r "$h3_shared" ]; then
+			echo "--- h3spartan"; echo "SKIP: no HALO_TEST_PROFILE, or no MCC Halo 3 maps"; continue
+		fi
+		# (down nine: past the emblem's rows, the player's MCC having Halo 2 too; right: the next model offered)
+		spartan_pad="$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:6000"
+		spartan_pad="$spartan_pad down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 down:150:600 wait:150:1500 right:150:500 wait:150:1500 right:150:500 wait:150:7000 b wait:150:3000 b wait:150:3000"
+		profile_from=$HALO_TEST_PROFILE run h3spartan "$menus_data" 56 "$spartan_pad" HALO_MENU_STYLE=halo3 HALO_H3_MODELS=1 HALO_DEBUG_SCREEN_SIZE=1280x720 \
+			"HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
+		log=$out/h3spartan/run.log
+		grep -aq "menus: h3 customize: model HALO 3 SPARTAN" "$log" || fail h3spartan "MODEL did not step to Halo 3's Spartan"
+		grep -aq "scene packs: h3_[0-9a-f]*: built from" "$log" || fail h3spartan "its pack was not built"
+		grep -aq "menus: h3 scene object 6: h3.characters.spartan.mp_spartan (h3_[0-9a-f]*) at .* made" "$log" ||
+			fail h3spartan "the preview did not show it"
+		grep -aq "player looks: 869079979327: one look for all games, Halo 3 Spartan" "$log" || fail h3spartan "Circle did not keep the choice"
+		grep -q "^869079979327 look 0 2 0 " "$out/h3spartan/save/t/player_looks.txt" ||
+			fail h3spartan "t:\\player_looks.txt does not hold the choice"
+		profile_from=$HALO_TEST_PROFILE run h3spartan_off "$menus_data" 22 "$h3pad down:150:500 down:150:500 down:150:500 down:150:500 down:150:500 a wait:150:3000 a wait:150:3000 b wait:150:2000 b wait:150:2000" \
+			HALO_MENU_STYLE=halo3 HALO_H3_MODELS=0 "HALO_CONTENT_ROOT=${h3_shared%/halo3/maps/shared.map}"
+		grep -aq "h3 spartan: offered" "$out/h3spartan_off/run.log" && fail h3spartan "HALO_H3_MODELS=0 still offers it"
+		echo "--- h3spartan"
+		;;
 	h3models)
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ] || [ ! -r "$ce_maps/extinction.map" ] || [ ! -r "$menus_data/maps/sounds.map" ]; then
 			echo "--- h3models"; echo "SKIP: no HALO_TEST_PROFILE, extinction.map (HALO_TEST_CE_MAPS) or sounds.map"; continue
@@ -2332,7 +2362,7 @@ for case in $cases; do
 		case "$list, " in *" bloodgulch, "*) fail h3renamed "Blood Gulch is listed twice" ;; esac
 		grep -aq "menus: h3 mp: map Cursed-bloodgulch (a custom map: levels.test.cursed-bloodgulch.cursed-bloodgulch)" "$log" ||
 			fail h3renamed "CURSED-BLOODGULCH was not the picker's first custom row, chosen"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: CURSED-BLOODGULCH" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: CURSED-BLOODGULCH" "$log" ||
 			fail h3renamed "the lobby did not say CURSED-BLOODGULCH"
 		if [ ! -r "${HALO_TEST_PROFILE:-}" ]; then
 			echo "--- h3renamed_play"; echo "SKIP: no HALO_TEST_PROFILE"; continue
@@ -2390,7 +2420,7 @@ PY
 		grep -aq "menus: h3 maps: Mygulch (14 of 14)" "$log" || fail h3mpcustom "the rows did not scroll to MYGULCH"
 		grep -aq "menus: h3 mp: map Mygulch (a custom map: levels.test.mygulch.mygulch)" "$log" ||
 			fail h3mpcustom "choosing MYGULCH did not set the lobby's map to it"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: MYGULCH" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: MYGULCH" "$log" ||
 			fail h3mpcustom "the lobby did not say MYGULCH"
 		grep -aq "join: the host's map is levels.test.mygulch.mygulch" "$log" ||
 			fail h3mpcustom "START GAME did not host the game on mygulch"
@@ -2403,7 +2433,7 @@ PY
 		log=$out/h3mpcustom_off/run.log
 		grep -aq "menus: h3 mp: the last map used, levels.test.mygulch.mygulch, is not in the map list (off or gone)" "$log" ||
 			fail h3mpcustom "mygulch off: the lobby did not leave it"
-		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME: SLAYER, MAP: BATTLE CREEK" "$log" ||
+		grep -aq "menus: h3 mp lobby: NETWORK: SYSTEM LINK, GAME TYPE: SLAYER, MAP: BATTLE CREEK" "$log" ||
 			fail h3mpcustom "mygulch off: the lobby is not on Battle Creek"
 		grep -aq "menus: h3 mp: the map picker: 13 maps (0 custom)" "$log" ||
 			fail h3mpcustom "mygulch off: the picker still listed it"
@@ -3012,7 +3042,7 @@ PY
 			fail h3gametypes "SAVE did not save Vita Slayer with the changes"
 		grep -aq "menus: h3 gametypes: 28 game types: 1 of the player's (0 damaged), 27 of the game's" "$log" ||
 			fail h3gametypes "the list did not have the saved game type (its checksum good)"
-		grep -aq "menus: h3 mp lobby: .*GAME: VITA SLAYER" "$log" || fail h3gametypes "the lobby's GAME was not the saved game type"
+		grep -aq "menus: h3 mp lobby: .*GAME TYPE: VITA SLAYER" "$log" || fail h3gametypes "the lobby's GAME was not the saved game type"
 		grep -aq "menus: h3 live lobby: now Vita Slayer on Battle Creek, sent to its joiners" "$log" &&
 			grep -aq "menus: h3 mp: the game's rules: slayer, score 50, lives 0, respawn 300, growth 0, suicide 300, shields 0, .*vehicles 3" "$log" ||
 			fail h3gametypes "the live lobby's game was not hosted with the saved game type's rules"
@@ -3115,7 +3145,7 @@ PY
 			echo "--- h3gametypes_damaged"; grep -aE "h3 gametypes: |h3 gametype editor: |h3 mp: [0-9]+ game types|h3 mp lobby: .*GAME" "$log" | cut -c1-200 | head -12
 			grep -aqE "menus: h3 mp: 27 game types, 1 of the player's left out" "$log" ||
 				fail h3gametypes_damaged "the lobby's GAME did not leave the damaged game type out"
-			grep -aq "menus: h3 mp lobby: .*GAME: VITA SLAYER" "$log" &&
+			grep -aq "menus: h3 mp lobby: .*GAME TYPE: VITA SLAYER" "$log" &&
 				fail h3gametypes_damaged "the lobby's GAME was the damaged game type"
 			grep -aq "menus: h3 gametypes: 28 game types: 1 of the player's (1 damaged), 27 of the game's" "$log" ||
 				fail h3gametypes_damaged "GAME TYPES did not say the game type was damaged"

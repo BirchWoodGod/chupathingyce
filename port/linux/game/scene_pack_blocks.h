@@ -35,13 +35,19 @@ enum
 	/* the generator's version (in the hash of a recipe with "blocks": a
 	generator changed is a pack made again) */
 	SCENE_PACK_BLOCKS_VERSION = 1,
-	SCENE_PACK_MAXIMUM_BLOCKS = 32,
+	SCENE_PACK_MAXIMUM_BLOCKS = 256,
 };
 
 /* where the made tags are (as source addresses: past any map's tag cache) */
 #define SCENE_PACK_BLOCKS_ADDRESS 0x90000000UL
 /* the blocks' tags' paths begin so */
 #define SCENE_PACK_BLOCKS_PATH_PREFIX "forge\\blocks\\"
+
+#define SCENE_PACK_H3_SPARTAN_BIPED "h3\\characters\\spartan\\mp_spartan"
+#define SCENE_PACK_H3_SPARTAN_PATH_PREFIX "h3\\characters\\spartan\\"
+/* (in the hash of a recipe with h3spartan: the maker changed is a pack made
+again) */
+#define SCENE_PACK_H3_SPARTAN_VERSION 10
 
 /* ---------- structures */
 
@@ -132,6 +138,37 @@ boolean scene_pack_blocks_part_buffers(
 	unsigned long *vertex_bytes,
 	unsigned char **indices,
 	unsigned long *index_bytes);
+
+struct h3_spartan;
+struct h3_spartan_skeleton;
+struct h3_cache_read_control;
+
+/* (player_models.c, the game's: h3_spartan.c's; NULL in the tools) */
+extern struct h3_spartan *(*scene_pack_h3_spartan_read)(struct h3_spartan_skeleton const *skeleton, char const *look,
+	struct h3_cache_read_control const *control, char *why, long why_size);
+extern void (*scene_pack_h3_spartan_free)(struct h3_spartan *spartan);
+/* (player_looks.c) the skeleton a look names, a loaded biped's: FALSE, the map's */
+extern boolean (*scene_pack_h3_skeleton_of_look)(char const *look, struct h3_spartan_skeleton *skeleton);
+extern void (*scene_pack_h3_skeleton_free)(unsigned char *nodes);
+
+/* Halo 3's multiplayer Spartan (a recipe's h3spartan line, h3_spartan.c):
+the source's biped made again with a model of Halo 3's geometry on the
+source's own skeleton and its animations, its shaders and bitmaps made from
+the player's MCC files. Its biped is the made tag 0, named
+SCENE_PACK_H3_SPARTAN_BIPED; the pixels are the pack's data's first bytes
+(scene_pack_blocks_data). NULL, and why, if it cannot be or cancel stopped it */
+struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
+	struct scene_pack_blocks_source const *source,
+	char const *look,
+	int volatile const *cancel,
+	char *why,
+	long why_size);
+
+/* the made pixels, all of them, one after another (0: none); the made
+bitmaps' pixels offsets count from their start */
+unsigned long scene_pack_blocks_data(
+	struct scene_pack_blocks const *blocks,
+	unsigned char const **data);
 
 /* the bitmaps it chose (their source tag names, for the log): the walls'
 and the floors' */

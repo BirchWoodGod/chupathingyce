@@ -148,6 +148,11 @@ machines, controls...) over a texel all but black (HALO_H2_OBJECT_DARK, the
 luminance under which) */
 boolean h2_lighting_object_reject(float const light[3]);
 struct h2_cache;
+/* the level's global lighting tag read (as its level is resolved) */
+void h2_lighting_global_lighting_read(struct h2_cache *cache);
+/* (after h2_lighting_object_terms) the object's "object env brightness":
+Halo 2's reflections take it, not the light under the object */
+float h2_lighting_object_env(void);
 /* a lightmap group's lighting environment (Halo 2's PRT objects' light: its
 samples at 0x38, 0xDC each - position, then 9 spherical harmonic
 coefficients of red, green and blue - averaged) as this engine's default

@@ -2842,7 +2842,7 @@ void _rasterizer_model_draw(
 					real_rgb_color visor;
 
 					if (player_cosmetics_visor_tint(shader_model, shader_model->model.reflection_cube_map.index,
-						shader_model->model.base_map.index, &visor))
+						shader_model->model.base_map.index, shader_model->model.multipurpose_map.index, &visor))
 					{
 						perpendicular.red = visor.red * local_parameters->lighting.reflection_tint_color.red;
 						perpendicular.green = visor.green * local_parameters->lighting.reflection_tint_color.green;

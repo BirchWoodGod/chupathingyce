@@ -59,6 +59,20 @@ with a Custom Edition one): its state now */
 short scene_packs_want(
 	char const *name);
 
+/* the same, but only if it is built already: never built for this (a look from
+another machine in a game: its pack is built in a lobby): failed if there is no
+current pack */
+short scene_packs_want_built(
+	char const *name);
+
+/* whether t:\\packs holds a file for that recipe (current or not) */
+boolean scene_packs_file_present(
+	char const *name);
+
+/* (player_looks.c) asked on the thread building it, before a pack is built:
+FALSE, and why, if it is not to be (NULL: all are) */
+extern boolean (*scene_packs_build_gate)(char const *name, char *why, long why_size);
+
 /* (the menus' preview) the pack of that recipe let go: once it is the last
 loaded and nothing uses it (its objects deleted, its sounds silent), at the
 top of a frame, its tag cache room, file range and slot given back. Wanted
@@ -76,6 +90,10 @@ pack wanted now; the prebuilds asked for in one frame share their maps'
 reads. Wanted afterwards (scene_packs_want), it is loaded as any */
 short scene_packs_prebuild(
 	char const *name);
+
+/* the packs that could still be loaded beside this map */
+short scene_packs_table_places(
+	void);
 
 /* a pack's state with this map, how far its build is (0 to 100), and why it
 failed (why may be NULL): _scene_pack_state_none if it was not wanted */
@@ -137,6 +155,12 @@ not the stand-ins (FALSE if it is not loaded) */
 boolean scene_packs_textures_ready(
 	char const *name);
 
+/* (the same, of those of its bitmaps alone: a pack with more than is shown) */
+boolean scene_packs_textures_ready_of(
+	char const *name,
+	long const *bitmaps,
+	short bitmap_count);
+
 /* (the same, its reads begun as scene_packs_textures_ready begins them) how
 much of a loaded pack's bitmaps' pixels are in, 0 to 100 (-1 if it is not
 loaded) */
@@ -158,7 +182,9 @@ short scene_packs_roots(
 
 /* a recipe the game made (player_models.c: a Custom Edition map's player
 biped), wanted by its name as one of app0:packs (which it takes the place
-of while it is registered): FALSE if it cannot be kept */
+of while it is registered): FALSE if it cannot be kept. A look's (h3_...) is
+always kept, and may be recycled by the next ones: named just before it is wanted
+(scene_pack_recipes.h) */
 boolean scene_packs_recipe_register(
 	char const *name,
 	char const *text);
@@ -183,6 +209,12 @@ void scene_packs_unloaded(
 /* (cache_files.c) the tag cache's bytes after the map's tags that the
 packs hold (a structure bsp loads past them) */
 unsigned long scene_packs_reserved_bytes(
+	void);
+
+/* (cache_files.c, a structure bsp's load) the tag cache's free room cleared: all
+after the map's tags but what the packs hold, after the tags and after the
+bsps, and a build's scratch */
+void scene_packs_free_room_clear(
 	void);
 
 /* (cache_files_windows.c) a read of a pack's pixels or samples (a file

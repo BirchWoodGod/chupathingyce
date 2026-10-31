@@ -2012,8 +2012,13 @@ void game_engine_post_rasterize_post_game(
 	port/linux/game/carnage_report.c), drawn by the menus over the game */
 	{
 		boolean carnage_report_replaces_postgame(void);
+		int h2_menu_postgame_draw(void);
 
 		if (carnage_report_replaces_postgame())
+			return;
+		/* (port: Halo 2's own report over a Halo 2 level's game end, in
+		the Halo 2 menu's game: port/linux/game/h2_menu.c) */
+		if (h2_menu_postgame_draw())
 			return;
 	}
 #endif
@@ -3939,8 +3944,21 @@ void game_engine_nonplayer_post_rasterize(
 			{
 				rectangle2d window_bounds;
 				long local_player_index;
+#ifdef HALO_LINUX
+				/* port: Halo 2's report fills the display: not the 640
+				columns this window is centred in on a wide screen
+				(render.c's halo_screen_ui_offset) */
+				boolean h2_menu_postgame_wanted(void);
+				boolean h2_report = h2_menu_postgame_wanted();
 
+				if (h2_report)
+					halo_screen_ui_offset(FALSE);
 				game_engine_post_rasterize_post_game();
+				if (h2_report)
+					halo_screen_ui_offset(TRUE);
+#else
+				game_engine_post_rasterize_post_game();
+#endif
 				window_bounds.x0 = 0;
 				window_bounds.x1 = 640;
 				window_bounds.y0 = 0;
@@ -4274,7 +4292,12 @@ void game_engine_update(
 			/* (port: a Halo 2 level's teleporters by Halo 2's rules, all at
 			once - h2_rules.c - in place of this engine's player by player) */
 			extern boolean h2_rules_update_teleporters(void);
+			extern void h2_medals_update(void);
 			boolean h2_teleporters = h2_rules_update_teleporters();
+
+			/* (port: a Halo 2 level's time alive and flag carriers, for its
+			medals and post-game counts - h2_medals.c) */
+			h2_medals_update();
 #endif
 
 			data_iterator_new(&player_iterator, player_data);
@@ -4589,6 +4612,18 @@ void game_engine_player_killed(
 		h2_hud_player_killed(killing_player_index, killing_object_index, dead_player_index, friendly_fire,
 			killing_player ? killing_player->statistics.multiple_kills : 0, killing_player ? killing_player->statistics.kills_in_a_row : 0,
 			game_statistics_victim_kills_in_a_row);
+		/* port: and its medals, by Halo 2's rules (port/linux/game/h2_medals.c):
+		the kill's kind read off the dead unit's last damage category as the
+		kill lines read it */
+		{
+			extern void h2_medals_player_killed(long killing_player_index, long dead_player_index, boolean friendly_fire,
+				short multiple_kills, short kills_in_a_row, short marks);
+			struct unit_datum *dead_unit = dead_player->unit_index != NONE ? unit_try_and_get(dead_player->unit_index) : NULL;
+
+			h2_medals_player_killed(killing_player_index, dead_player_index, friendly_fire,
+				killing_player ? killing_player->statistics.multiple_kills : 0, killing_player ? killing_player->statistics.kills_in_a_row : 0,
+				dead_unit ? dead_unit->unit.last_damage_category : 0);
+		}
 	}
 	else if (!dead_player->quit_out_of_game)
 	{

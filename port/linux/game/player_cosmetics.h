@@ -69,7 +69,7 @@ void player_cosmetics_render_object_end(void);
 /* (rasterizer_xbox_models.c) the stock cyborg's visor shader drawn now:
 its tint, else FALSE */
 boolean player_cosmetics_visor_tint(void const *shader_model, long reflection_cube_map_index,
-	long base_map_index, real_rgb_color *tint);
+	long base_map_index, long multipurpose_map_index, real_rgb_color *tint);
 
 /* (menu_functions.c) the Customization preview's visor, NONE for the
 profile's */

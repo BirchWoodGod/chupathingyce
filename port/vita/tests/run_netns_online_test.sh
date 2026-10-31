@@ -831,6 +831,7 @@
 #   HALO_TEST_JOINER_SAVE  the same for the joiner (a Halo 2 emblems file in
 #                    t/h2: this machine sends its emblem, emblem_net.c)
 #   HALO_TEST_JOINER_BUILD  a build for the joiner alone (a released one)
+#   HALO_TEST_HOST_BUILD  the same for the host alone
 #   HALO_TEST_SECONDS  how long the copies run (default 180)
 #   HALO_TEST_REJOIN   seconds into its game the joiner leaves (code; 0 never)
 #   HALO_TEST_OUT    where the logs go (deleted after a pass when the test made it; HALO_TEST_KEEP=1 keeps them)
@@ -1088,6 +1089,7 @@ run_copy() { # run_copy NAME NETNS_PID BINARY CPUS [ENV...]
 	# (HALO_TEST_JOINER_BUILD: the joiner another build, a released one: the
 	# emblem messages' test against 1.1.1)
 	[ "$name" = joiner ] && [ -n "${HALO_TEST_JOINER_BUILD:-}" ] && binary=$HALO_TEST_JOINER_BUILD
+	[ "$name" = host ] && [ -n "${HALO_TEST_HOST_BUILD:-}" ] && binary=$HALO_TEST_HOST_BUILD
 	shift 4
 	mkdir -p "$out/$name/data" "$out/$name/save"
 	[ "$name" = host ] && [ -n "${HALO_TEST_HOST_SAVE:-}" ] && cp -r "$HALO_TEST_HOST_SAVE"/. "$out/$name/save/"

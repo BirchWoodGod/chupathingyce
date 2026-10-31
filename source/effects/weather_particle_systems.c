@@ -574,6 +574,188 @@ static void weather_particle_system_update(
 	return;
 }
 
+#ifdef HALO_LINUX
+#endif
+
+#ifdef HALO_LINUX
+#include "h2_weather_plate.h"
+
+void (*halo_weather_plate_pass)(struct halo_weather_plate_parameters const *parameters);
+
+/* (port) Halo 2's weather plates, c_animated_background_plate as the H2EK's tag
+test has it (render_weather.cpp: the rule only). Each plate type (the flags' bit 30,
+h2_effects.c) is one of a set of three planes in front of the camera, between
+plate z near and far. No geometry: the planes slide a map's coordinates as a
+point of the plane falls past the camera at the plate's speed, in world units
+in the view's plane; weather_plates_draw then draws the three at once over the
+frame. unused: [1] plate position 0..1, [2..4] speed, [5] texture scale, [6]
+[7] depth blend z near, far, [8] [9] plate z near, far, [10] flags (0 forward
+motion, 1 auto position planes, 2 auto scale planes), [11] mass */
+#define WEATHER_PLATE_WINDOWS 4
+
+static struct weather_plate_window
+{
+	void const *definition;
+	real_point3d previous_camera;
+	real phase;
+	struct weather_plate
+	{
+		real_point3d previous_center;
+		real_vector3d velocity;
+		real offset[2];
+		real map_scale;
+		real fade;
+	} plates[3];
+	long bitmaps[3];
+	real tint[3];
+	real blend[2];
+	real scale[3];
+	short plate_count;
+	boolean draw;
+} weather_plate_windows[WEATHER_PLATE_WINDOWS];
+
+static void weather_plate_update(
+	struct weather_particle_system *system,
+	struct weather_particle_system_definition const *definition,
+	short type_index,
+	struct weather_particle_type_definition const *type_definition)
+{
+	struct weather_plate_window *w = &weather_plate_windows[render.window_index & (WEATHER_PLATE_WINDOWS - 1)];
+	real const *fields = (real const *)type_definition->unused;
+	real position = fields[1], scale = fields[5], z_near = fields[8], z_far = fields[9], range = z_far - z_near;
+	unsigned long flags = (unsigned long)type_definition->unused[10];
+	real dt = system->time_delta_sec;
+	real_vector3d const *right = &render.frustum.view_to_world.forward;   /* (view x, y: render_cameras.c) */
+	real_vector3d const *view_up = &render.frustum.view_to_world.left;
+	real_vector3d const *forward = &render.camera.forward;
+	real_point3d const *camera = &render.camera.position;
+	short plate;
+	struct weather_plate *p;
+	real z, fade, height;
+	real_point3d center, moved;
+	real_vector3d d;
+	boolean fresh;
+
+	/* (the first plate of a system starts the frame's set) */
+	if (w->definition != definition)
+	{
+		memset(w, 0, sizeof(*w));
+		w->definition = definition;
+		w->previous_camera = *camera;
+	}
+	plate = 0;
+	{
+		short k;
+
+		for (k = 0; k < type_index; k++)
+		{
+			if (TAG_BLOCK_GET_ELEMENT(&definition->particle_types, k, struct weather_particle_type_definition)->flags & 0x40000000UL)
+				plate++;
+		}
+	}
+	if (plate >= 3)
+		return;
+	p = &w->plates[plate];
+	fresh = (p->map_scale == 0.0f);
+	if (plate == 0)
+	{
+		if (TEST_FLAG(flags, 0))
+		{
+			d.i = camera->x - w->previous_camera.x;
+			d.j = camera->y - w->previous_camera.y;
+			d.k = camera->z - w->previous_camera.z;
+			w->phase += dot_product3d(&d, forward)/range;
+			w->phase -= (real)(long)w->phase;
+			if (w->phase < 0.0f)
+				w->phase += 1.0f;
+		}
+		w->previous_camera = *camera;
+		w->plate_count = 0;
+		w->tint[0] = type_definition->color_lower_bound.red;
+		w->tint[1] = type_definition->color_lower_bound.green;
+		w->tint[2] = type_definition->color_lower_bound.blue;
+		w->blend[0] = fields[6];
+		w->blend[1] = fields[7];
+	}
+	/* (auto position planes: a quarter, a half, three quarters) */
+	if (TEST_FLAG(flags, 1))
+		position = 0.25f*(real)(plate + 1);
+	if (TEST_FLAG(flags, 0))
+	{
+		real t;
+
+		if (w->phase > position)
+			position += 1.0f;
+		position -= w->phase;
+		t = 2.0f*position - 1.0f;
+		fade = (1.0f - t*t)*type_definition->color_lower_bound.alpha;
+	}
+	else
+		fade = type_definition->color_lower_bound.alpha;
+	z = position*range + z_near;
+	p->fade = fade;
+	height = 2.0f*z*(real)tan(0.5f*render.camera.vertical_field_of_view);
+	center.x = camera->x + forward->i*z;
+	center.y = camera->y + forward->j*z;
+	center.z = camera->z + forward->k*z;
+	if (fresh)
+	{
+		p->previous_center = center;
+		p->velocity.i = fields[2];
+		p->velocity.j = fields[3];
+		p->velocity.k = fields[4];
+	}
+	/* (where last frame's point of the plane has gone by now, as the view sees it) */
+	moved.x = p->previous_center.x + p->velocity.i*dt - center.x;
+	moved.y = p->previous_center.y + p->velocity.j*dt - center.y;
+	moved.z = p->previous_center.z + p->velocity.k*dt - center.z;
+	p->offset[0] -= moved.x*right->i + moved.y*right->j + moved.z*right->k;
+	p->offset[1] += moved.x*view_up->i + moved.y*view_up->j + moved.z*view_up->k;
+	p->previous_center = center;
+	w->scale[plate] = scale;
+	p->offset[0] -= (real)floor(p->offset[0]*scale)/scale;
+	p->offset[1] -= (real)floor(p->offset[1]*scale)/scale;
+	p->map_scale = TEST_FLAG(flags, 2) ? scale*height : scale;
+	w->bitmaps[plate] = type_definition->bitmap.index;
+	w->plate_count = plate + 1;
+	w->draw = TRUE;
+}
+
+/* render.c: after the frame's transparents */
+void weather_plates_draw(void)
+{
+	struct weather_plate_window *w = &weather_plate_windows[render.window_index & (WEATHER_PLATE_WINDOWS - 1)];
+	struct halo_weather_plate_parameters parameters;
+	real intensity = h2_scripts_weather_scale();
+	short plate;
+
+	if (!w->draw || !halo_weather_plate_pass)
+		return;
+	w->draw = FALSE;
+	for (plate = 0; plate < 3; plate++)
+	{
+		short from = plate < w->plate_count ? plate : (short)(w->plate_count - 1);
+
+		rasterizer_set_texture(plate, 0, 0, w->bitmaps[from], 0);
+		parameters.map_offset[plate][0] = plate < w->plate_count ? w->plates[plate].offset[0]*w->scale[plate] : 0.0f;
+		parameters.map_offset[plate][1] = plate < w->plate_count ? w->plates[plate].offset[1]*w->scale[plate] : 0.0f;
+		parameters.map_scale[plate] = plate < w->plate_count ? w->plates[plate].map_scale : 1.0f;
+		parameters.opacity[plate] = plate < w->plate_count ? PIN(w->plates[plate].fade*intensity, 0.0f, 1.0f) : 0.0f;
+		parameters.tint[plate] = PIN(w->tint[plate], 0.0f, 1.0f);
+	}
+	parameters.blend_near = w->blend[0];
+	parameters.blend_far = w->blend[1];
+	parameters.z_near = render.camera.z_near;
+	parameters.z_far = render.camera.z_far;
+	parameters.viewport[0] = render.camera.viewport_bounds.x0;
+	parameters.viewport[1] = render.camera.viewport_bounds.y0;
+	parameters.viewport[2] = render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0;
+	parameters.viewport[3] = render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0;
+	parameters.debug = getenv("HALO_H2_PLATE_DEBUG") ? atoi(getenv("HALO_H2_PLATE_DEBUG")) : 0;
+	halo_weather_plate_pass(&parameters);
+}
+#endif
+
 static void weather_particle_system_render(
 	short local_player_index)
 {
@@ -593,70 +775,10 @@ static void weather_particle_system_render(
 			struct weather_particle_type_definition);
 
 #ifdef HALO_LINUX
-		/* (port) a Halo 2 background plate (the flags' bit 30, h2_effects.c):
-		a plane across the view at its distance (unused[1]), its texture
-		tiled by its scale (unused[5]) about the world and moving at its
-		speed (unused[2..4], world units a second) - the far rain or snow
-		beyond the near particles; the depth test leaves it behind what is
-		nearer */
+		/* (port) a Halo 2 background plate: drawn after the transparents, weather_plates_draw */
 		if (type_definition->flags & 0x40000000UL)
 		{
-			real distance = *(real const *)&type_definition->unused[1];
-			real const *speed = (real const *)&type_definition->unused[2];
-			real scale = *(real const *)&type_definition->unused[5];
-			real half = distance*1.6f;
-			real_vector3d const *forward = &render.frustum.view_to_world.forward;
-			real_vector3d const *left = &render.frustum.view_to_world.left;
-			real_vector3d const *up = &render.frustum.view_to_world.up;
-			real_point3d corners[4];
-			real_point2d coordinates[4];
-			struct build_sprite_data sprite_data;
-			real moved_left = system->time*(speed[0]*left->i + speed[1]*left->j + speed[2]*left->k);
-			real moved_up = system->time*(speed[0]*up->i + speed[1]*up->j + speed[2]*up->k);
-			short corner;
-
-			/* (HALO_H2_PLATE_TEST=distance: every plate that near - tests) */
-			if (getenv("HALO_H2_PLATE_TEST"))
-				distance = (real)atof(getenv("HALO_H2_PLATE_TEST"));
-			half = distance*1.6f;
-			if (distance <= 0.0f || !(scale > 0.0f))
-				continue;
-			{
-				static int logged;
-				void platform_log(const char *format, ...);
-
-				if (!logged && getenv("HALO_H2_DEBUG"))
-				{
-					logged = 1;
-					platform_log("weather: background plate %d at %.1f, scale %.3f, speed %.1f %.1f %.1f, opacity %.2f",
-						type_index, distance, scale, speed[0], speed[1], speed[2], type_definition->color_lower_bound.alpha);
-				}
-			}
-			for (corner = 0; corner < 4; corner++)
-			{
-				real a = (corner == 1 || corner == 2) ? 1.0f : -1.0f;
-				real b = corner >= 2 ? 1.0f : -1.0f;
-				real_point3d *p = &corners[corner];
-
-				p->x = render.camera.position.x + forward->i*distance + left->i*a*half + up->i*b*half;
-				p->y = render.camera.position.y + forward->j*distance + left->j*a*half + up->j*b*half;
-				p->z = render.camera.position.z + forward->k*distance + left->k*a*half + up->k*b*half;
-				/* (about the world: its point along the view's left and up,
-				less how far it has moved) */
-				coordinates[corner].x = ((p->x*left->i + p->y*left->j + p->z*left->k) - moved_left)*scale;
-				coordinates[corner].y = -((p->x*up->i + p->y*up->j + p->z*up->k) - moved_up)*scale;
-			}
-			{
-				/* (as the scripts let the weather fall) */
-				real_argb_color color = type_definition->color_lower_bound;
-
-				color.alpha*= h2_scripts_weather_scale();
-				if (!(color.alpha > 0.0f))
-					continue;
-				build_sprites_begin(&sprite_data, 1, type_definition->bitmap.index, &type_definition->shader, 0);
-				build_sprite_quad(&sprite_data, corners, coordinates, &color);
-				build_sprites_end(&sprite_data);
-			}
+			weather_plate_update(system, definition, type_index, type_definition);
 			continue;
 		}
 #endif

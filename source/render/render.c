@@ -796,7 +796,37 @@ static void render_window(
 		RENDER_PHASE_BEGIN_ID(35, "transparent_rest");
 		rasterizer_transparent_geometry_draw(FALSE);
 		rasterizer_transparent_geometry_stop();
+#ifdef HALO_LINUX
+		{
+			/* (a Halo 2 level's weather plates, over the frame) */
+			extern void weather_plates_draw(void);
+
+			weather_plates_draw();
+		}
+#endif
 		RENDER_PHASE_END(35, "transparent_rest");
+#ifdef HALO_LINUX
+		/* (fix/h2-decals, diagnostic) HALO_H2_DECAL_LATE=1: the primary and
+		secondary decal layers drawn again after everything */
+		{
+			static int decal_late = -1;
+
+			if (decal_late < 0)
+				decal_late = getenv("HALO_H2_DECAL_LATE") ? atoi(getenv("HALO_H2_DECAL_LATE")) : 0;
+			if (decal_late)
+			{
+				short layer;
+
+				for (layer = _decal_layer_primary; layer <= _decal_layer_secondary; layer++)
+				{
+					rasterizer_decals_begin(layer);
+					for (rendered_cluster_index = 0; rendered_cluster_index < render.rendered_cluster_count; rendered_cluster_index++)
+						rasterizer_decals_draw(rendered_cluster_get(rendered_cluster_index)->cluster_index);
+					rasterizer_decals_end();
+				}
+			}
+		}
+#endif
 		RENDER_PHASE_BEGIN_ID(29, "fog_screen");
 		structure_render_fog_screen();
 		RENDER_PHASE_END(29, "fog_screen");
@@ -914,7 +944,13 @@ static void render_player_frame(
 	}
 
 	if (render.fog.atmospheric_maximum_density == 1.0f &&
-		render.fog.atmospheric_maximum_distance != 0.0f)
+		render.fog.atmospheric_maximum_distance != 0.0f
+#ifdef HALO_LINUX
+		/* (port: Halo 2 keeps its far plane past the fog's opaque distance: the
+		sky is drawn over the fog's colour, Headlong's clouds; the tag test) */
+		&& !(global_scenario_index != NONE && !strncmp(tag_get_name(global_scenario_index), "h2\\", 3))
+#endif
+		)
 	{
 		window->render_camera.z_far = MIN(
 			window->render_camera.z_far,

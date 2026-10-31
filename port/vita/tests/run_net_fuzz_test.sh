@@ -30,9 +30,15 @@
 #              found and the slur filter's mask (port/linux/game/
 #              game_chat_protocol.c, port/linux/src/chat_filter.c, its words
 #              port/vita/app0/chat/filter.txt), mutes and rates
+#   player_look  multiplayer looks' messages as the host and a joiner take them
+#              (port/linux/game/player_look_protocol.c): range checks, the
+#              stand-ins a machine without the files shows
 #   emblem     Halo 2 emblems' messages as the host and a joiner take them
 #              (port/linux/game/h2_emblem_protocol.c): range checks, the
 #              tables, the host's rate
+#   h2_medals  a Halo 2 level's medal records as a joiner takes the host's
+#              entries (port/linux/game/h2_medals_protocol.c): the version
+#              and player checks, the table, the rate
 #   actor_table  a client's table of the host's AI units, which a PC co-op
 #              host's actor states fill on the crossplay wire (its unit
 #              indices any 32-bit values; port/linux/game/network_actor_table.c),
@@ -47,7 +53,7 @@
 #                        (clang's i386 runtime, its COMDAT groups taken out
 #                        when it does not link as it is); what it finds goes
 #                        to NET_FUZZ_OUT (default a folder under TMPDIR)
-#   NET_FUZZ_TARGETS     the targets (default all eleven)
+#   NET_FUZZ_TARGETS     the targets (default all twelve)
 #   NET_FUZZ_DEDICATED=1 builds them as the dedicated server's code
 #                        (HALO_DEDICATED_SERVER, HALO_NET_AS_VITA: its limits
 #                        on a peer's packets and an address's peers, its
@@ -63,7 +69,7 @@ out=${TMPDIR:-/tmp}/net_fuzz_test.$$
 test_out_begin "$out"
 clang=${CLANG:-$(sed -n 's/^linux_cc = //p' "$root/build.ninja" | head -1)}
 [ -n "$clang" ] || clang=clang
-targets=${NET_FUZZ_TARGETS:-"p2p signal messages map_share variant_options crossplay_maps lobby actor_table forge chat emblem"}
+targets=${NET_FUZZ_TARGETS:-"p2p signal messages map_share variant_options crossplay_maps lobby actor_table forge chat emblem h2_medals player_look"}
 seconds=${NET_FUZZ_SECONDS:-0}
 mkdir -p "$out"
 cd "$root"
@@ -135,6 +141,8 @@ for target in $targets; do
 	forge) flags=$platform_flags; sources="port/vita/tests/net_fuzz_forge.c" ;;
 	chat) flags=$platform_flags; sources="port/vita/tests/net_fuzz_chat.c" ;;
 	emblem) flags=$platform_flags; sources="port/vita/tests/net_fuzz_emblem.c" ;;
+	h2_medals) flags=$platform_flags; sources="port/vita/tests/net_fuzz_h2_medals.c" ;;
+	player_look) flags=$platform_flags; sources="port/vita/tests/net_fuzz_player_look.c" ;;
 	lobby) flags=$lobby_flags; sources="port/vita/tests/p2p_lobby_fuzz.c port/linux/src/p2p_crypto.c port/linux/src/crossplay_guard.c
 		port/linux/src/lang.c
 		$monocypher" ;;
