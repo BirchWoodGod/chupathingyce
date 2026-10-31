@@ -253,6 +253,9 @@ typedef char render_object_globals_size_assert[
 #endif
 
 /* ---------- prototypes */
+#ifdef HALO_LINUX
+real const *h2_vehicle_render_values(long object_index, real const *values);
+#endif
 
 static boolean object_is_first_person_camera(
 	long object_index);
@@ -1228,7 +1231,11 @@ static void render_object_list(
 #endif
 						object->object.region_permutations,
 						object->object.outgoing_change_colors,
+#ifdef HALO_LINUX
+						h2_vehicle_render_values(object_index, object->object.outgoing_function_values),
+#else
 						object->object.outgoing_function_values,
+#endif
 						data->lighting,
 #ifdef HALO_LINUX
 						&drawn_center,
@@ -1266,7 +1273,11 @@ static void render_object_list(
 						object_get_node_matrices(object_index),
 						object->object.region_permutations,
 						object->object.outgoing_change_colors,
+#ifdef HALO_LINUX
+						h2_vehicle_render_values(object_index, object->object.outgoing_function_values),
+#else
 						object->object.outgoing_function_values,
+#endif
 						data->lighting,
 #ifdef HALO_LINUX
 						&drawn_center,

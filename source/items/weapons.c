@@ -412,6 +412,9 @@ static real weapon_trigger_get_charged_fraction(
 
 static boolean weapon_busy(
 	long weapon_index);
+#ifdef HALO_LINUX
+real weapon_illumination_get(long weapon_index);
+#endif
 static boolean weapon_magazine_state_change_ok(
 	long weapon_index);
 static long weapon_get_effect_object_index(
@@ -537,6 +540,29 @@ struct weapons_globals data_00307140 =
 };
 
 /* ---------- public code */
+
+#ifdef HALO_LINUX
+/* port: how lit a weapon is by its last round, its triggers' most (the
+Wraith's mortar charge, h2_vehicle_boost.c) */
+real weapon_illumination_get(
+	long weapon_index)
+{
+	struct weapon_datum *weapon = weapon_get(weapon_index);
+	struct weapon_definition *definition = weapon_definition_get(weapon->definition_index);
+	real value = 0.f;
+	short trigger_index;
+
+	for (trigger_index = 0; trigger_index < weapon_trigger_count(definition); ++trigger_index)
+	{
+		struct weapon_trigger *trigger = weapon_trigger_get(weapon, trigger_index);
+
+		if (trigger)
+			value = MAX(value, trigger->illumination);
+	}
+	return value;
+}
+#endif
+
 
 void weapons_initialize(
 	void)

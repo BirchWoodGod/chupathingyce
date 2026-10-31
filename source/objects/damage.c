@@ -1650,6 +1650,15 @@ void object_cause_damage(
 #endif
 
 #ifdef HALO_LINUX
+	/* (a Halo 2 prop's section: the node this blow is on, ragdolls_props.c) */
+	{
+		void ragdolls_props_note_struck_node(long object_index, short node_index);
+
+		ragdolls_props_note_struck_node(object_index, node_index);
+	}
+#endif
+
+#ifdef HALO_LINUX
 	/* the distributed netcode (port/linux/NETCODE.md): the host deals
 	damage; a client reports its own players' hits instead, and the host
 	deals those (port/linux/game/network_damage.c) */
@@ -2941,6 +2950,16 @@ static void area_of_effect_cause_damage_to_object(
 		object_get(object->object.parent_object_index)->object.type == _object_type_vehicle && h2_damage_rules())
 	{
 		can_damage = FALSE;
+	}
+#endif
+#ifdef HALO_LINUX
+	/* port: a Halo 2 prop held by a section (Zanzibar's crane): its indirect
+	damage measured from its parts, not its bounding centre, with no regard
+	to the sphere's LOS (ragdolls_props.c) */
+	{
+		void ragdolls_props_note_area_damage(long object_index, struct damage_data const *damage);
+
+		ragdolls_props_note_area_damage(object_index, damage);
 	}
 #endif
 	SET_FLAG(damage->flags, _damage_area_of_effect_bit, TRUE);

@@ -4403,6 +4403,12 @@ H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const 
 			return strstr(tag_name, "\\scorpion\\") ? 3 : 1;
 		if (!strcmp(name, "boost"))
 			return 3;
+		/* (the turret's illumination: full as a round fires, then gone over its
+		barrel's recovery time. Halo 2's turret is a child object with its own
+		function; this engine's Wraith has the gun's light in B for the
+		render alone, h2_vehicle_render_values) */
+		if (!strcmp(name, "weapon_illumination") && vehicle)
+			return 2;
 		if (!vehicle)
 			break;
 		for (i = 0; i < h2_cache_tag_count(cache) && !passed; i++)
@@ -4430,6 +4436,51 @@ H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const 
 			break;
 	}
 	return 0;
+}
+
+/* whether a function of Halo 2's vehicles is scaled by flashlights_allowed,
+off on a multiplayer level: the Warthog's headlights, the Scorpion's headlight,
+the Ghost's and Wraith's antigrav light and boost light. That input
+(unknown_0bb760.cpp, 0x130006bb) is unknown_0bffa0.cpp's function_c18e0, a
+second's fade to g_5107e8's flag, false from every level's start: no code of
+the decompilation sets it, and units turn their flashlights off while it is
+clear (unit_object_type.cpp). MCC's driven Warthog on Zanzibar has no pool
+of light ahead of it (owner2/20261023065129). A campaign level keeps them: its
+flashlight works, by a setter not found.
+HALO_H2_FLASHLIGHTS_ALLOWED keeps them everywhere */
+H2_ALIGN boolean h2_vehicle_function_flashlight_scaled(struct build *build, char const *function_name)
+{
+	struct h2_cache *cache = build->cache;
+	long i;
+
+	if (!build->multiplayer || !function_name[0] || getenv("HALO_H2_FLASHLIGHTS_ALLOWED"))
+		return FALSE;
+	for (i = 0; i < h2_cache_tag_count(cache); i++)
+	{
+		struct h2_cache_tag v;
+		long count, q;
+		unsigned long functions;
+
+		if (!h2_cache_tag_get(cache, i, &v) || v.group_tag != 'vehi' || !h2_cache_block(cache, v.address + 0x64, 0x20, &count, &functions))
+			continue;
+		for (q = 0; q < count; q++)
+		{
+			char export_name[32] = "", scale[32] = "";
+			int c;
+
+			h2_cache_string(cache, h2_cache_read32(cache, functions + 0x20 * q + 8), export_name, sizeof(export_name));
+			h2_cache_string(cache, h2_cache_read32(cache, functions + 0x20 * q + 0x1C), scale, sizeof(scale));
+			if (strcmp(scale, "flashlights_allowed"))
+				continue;
+			/* (an attachment's name has spaces for its underscores) */
+			for (c = 0; export_name[c] && (export_name[c] == function_name[c] ||
+				(export_name[c] == '_' && function_name[c] == ' ')); c++)
+				;
+			if (!export_name[c] && !function_name[c])
+				return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 /* whether a shader lit by self_illum_color has no light: Halo 2's
@@ -4476,6 +4527,29 @@ H2_ALIGN static boolean shader_vehicle_unlit(struct build *build, struct h2_cach
 		}
 	}
 	return TRUE;
+}
+
+/* whether a vehicle's shader reads a function off on this level */
+H2_ALIGN static boolean shader_vehicle_flashlight_scaled(struct build *build, struct h2_cache_tag const *t, long tag)
+{
+	long definition_count, animated_count, k;
+	unsigned long definitions, animated;
+
+	if (!strstr(h2_cache_tag_name(build->cache, tag), "objects\\vehicles\\") ||
+		!h2_cache_block(build->cache, t->address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(build->cache, definitions + 0x3C, 0x14, &animated_count, &animated))
+	{
+		return FALSE;
+	}
+	for (k = 0; k < animated_count; k++)
+	{
+		char input[32] = "";
+
+		h2_cache_string(build->cache, h2_cache_read32(build->cache, animated + 0x14 * k), input, sizeof(input));
+		if (h2_vehicle_function_flashlight_scaled(build, input))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* a transparent shader's framebuffer fade source: the first of its animated
@@ -5376,6 +5450,12 @@ plasma_done:;
 	transparent_done:
 		/* (a vehicle's lit parts and glows, by the function its parameters read) */
 		s->fade_source = shader_vehicle_fade_source(build, &t, tag);
+		if (shader_vehicle_flashlight_scaled(build, &t, tag))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 level: %s: scaled by flashlights_allowed, off here: not drawn", h2_cache_tag_name(build->cache, tag));
+			s->bitmap = NONE;
+		}
 		if (!s->fade_source && shader_vehicle_unlit(build, &t, tag, template_name))
 		{
 			if (getenv("HALO_H2_DEBUG"))

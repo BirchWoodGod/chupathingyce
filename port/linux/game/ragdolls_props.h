@@ -37,6 +37,11 @@ made): a prop from the next tick if it is a loose crate */
 void ragdolls_props_note_made_by_name(long object_index);
 /* (ragdolls_note_damage) a blow to an object */
 void ragdolls_props_note_damage(long object_index, struct damage_data const *damage);
+/* (object_cause_damage) the node about to take a direct blow; NONE: none */
+void ragdolls_props_note_struck_node(long object_index, short node_index);
+/* (area_of_effect_cause_damage_to_object) an explosion near a prop whose
+section holds it: Halo 2's indirect damage, measured from its parts */
+void ragdolls_props_note_area_damage(long object_index, struct damage_data const *damage);
 
 /* the render's: the object is a prop that moves now (its poses copied each
 tick, ragdolls_object_has_pose) */

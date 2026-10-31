@@ -531,6 +531,29 @@ void player_control_aim_test_command(
 			platform_log("aim test: facing %s", name);
 		}
 	}
+	else if (!strcmp(word, "point"))
+	{
+		/* ("point x y z": the player turned to a point of the world) */
+		long player_index = local_player_get_player_index(0);
+		struct player_datum *player = player_index != NONE ? player_get(player_index) : NULL;
+		real_point3d point, eye;
+		real_vector3d direction;
+
+		if (sscanf(arguments, " %*s %f %f %f", &point.x, &point.y, &point.z) != 3 || !player || player->unit_index == NONE)
+			return;
+		object_get_origin(player->unit_index, &eye);
+		eye.z += 0.6f;
+		vector_from_points3d(&eye, &point, &direction);
+		if (normalize3d(&direction) <= 0.f || !valid_real_normal3d(&direction))
+			return;
+		player_control_get(0)->desired_angles.yaw = (real)atan2(direction.j, direction.i);
+		if (player_control_get(0)->desired_angles.yaw < 0.f)
+			player_control_get(0)->desired_angles.yaw += 2.f * _pi;
+		if (!(player_control_get(0)->desired_angles.yaw >= 0.f && player_control_get(0)->desired_angles.yaw < 2.f * _pi))
+			player_control_get(0)->desired_angles.yaw = 0.f;
+		player_control_get(0)->desired_angles.pitch = (real)asin(PIN(direction.k, -0.98f, 0.98f));
+		platform_log("aim test: facing %.2f %.2f %.2f", (double)point.x, (double)point.y, (double)point.z);
+	}
 	else if (!strcmp(word, "face") || !strcmp(word, "near"))
 	{
 		long player_index = local_player_get_player_index(0);

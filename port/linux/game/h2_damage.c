@@ -297,6 +297,25 @@ short h2_damage_vehicle_material_type(char const *name)
 	return NONE;
 }
 
+/* a global material's string id by its name; 0: none */
+H2_ALIGN static unsigned long h2d_material_named(struct h2_cache *cache, char const *name)
+{
+	unsigned long globals = h2d_globals(cache), elements;
+	long count, i;
+	char text[64];
+
+	if (!globals || !h2_cache_block(cache, globals + H2D_GLOBALS_MATERIALS, H2D_GLOBAL_MATERIAL_SIZE, &count, &elements))
+		return 0;
+	for (i = 0; i < count; i++)
+	{
+		unsigned long id = h2_cache_read32(cache, elements + H2D_GLOBAL_MATERIAL_SIZE * i);
+
+		if (h2_cache_string(cache, id, text, sizeof(text)) && !strcmp(text, name))
+			return id;
+	}
+	return 0;
+}
+
 H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_tag, void *modifiers,
 	void (*write_real)(void *at, float value))
 {
@@ -315,6 +334,11 @@ H2_ALIGN boolean h2_damage_modifiers_write(struct h2_cache *cache, long damage_t
 		write_real((char *)modifiers + sizeof(float) * (H2_DAMAGE_RIDER_SLOT + 2), h2d_real(cache, d.address + 0x48));
 		write_real((char *)modifiers + sizeof(float) * (H2_DAMAGE_RIDER_SLOT + 3), h2d_real(cache, d.address + 0x4C));
 	}
+	/* (held props' metal: Zanzibar's crane pin, its awnings' supports) */
+	write_real((char *)modifiers + sizeof(float) * H2_DAMAGE_THICK_METAL_SLOT,
+		h2_damage_multiplier(cache, damage_tag, h2d_material_named(cache, "hard_metal_thick")));
+	write_real((char *)modifiers + sizeof(float) * H2_DAMAGE_THIN_METAL_SLOT,
+		h2_damage_multiplier(cache, damage_tag, h2d_material_named(cache, "hard_metal_thin")));
 	/* (the vehicles' armor; a type two vehicles share has the first's) */
 	for (v = 0; v < (long)NUMBEROF(h2d_vehicles); v++)
 	{
@@ -606,6 +630,15 @@ static boolean h2d_effect_rider_scales(long definition_index, real scales[3])
 	for (k = 0; k < 3; k++)
 		scales[k] = effect->damage.material_modifiers[H2_DAMAGE_RIDER_SLOT + 1 + k];
 	return TRUE;
+}
+
+real h2_damage_metal_multiplier(long definition_index, boolean thin)
+{
+	struct damage_effect_definition const *effect = definition_index != NONE ? damage_effect_definition_get(definition_index) : NULL;
+
+	if (!effect || effect->damage.material_modifiers[H2_DAMAGE_RIDER_SLOT] != H2_DAMAGE_RIDER_MAGIC)
+		return 1.f;
+	return effect->damage.material_modifiers[thin ? H2_DAMAGE_THIN_METAL_SLOT : H2_DAMAGE_THICK_METAL_SLOT];
 }
 
 real h2_damage_rider_direct_scale(long definition_index, long rider_index)

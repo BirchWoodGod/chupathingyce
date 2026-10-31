@@ -235,6 +235,11 @@ enum
 	_object_change_delete,
 };
 
+#ifdef HALO_LINUX
+boolean h2_damage_rules(void);
+void h2_vehicle_network_body(long vehicle_index, real body);
+#endif
+
 /* struct distributed_object_change and struct distributed_object_state
 flags */
 enum
@@ -900,6 +905,13 @@ static void distributed_state_from_object(
 		SET_FLAG(state->flags, _distributed_object_light_on_bit,
 			TEST_FLAG(unit_get(object_index)->unit.flags, _unit_integrated_light_on_bit));
 	}
+#ifdef HALO_LINUX
+	/* (a Halo 2 level's vehicle: its body, 1 none .. 255 full, in the pad, 0
+	in builds before it and elsewhere. Without it a client saw no hull
+	damage, no warm-up of a Ghost - only its last explosion) */
+	if (object->object.type == _object_type_vehicle && h2_damage_rules())
+		state->pad = (byte)(1 + (int)(PIN(object->object.body_vitality, 0.f, 1.f) * 254.f + 0.5f));
+#endif
 	state->position = object->object.position;
 	distributed_vector_pack(&object->object.forward, DISTRIBUTED_UNIT_SCALE, &state->forward);
 	distributed_vector_pack(&object->object.up, DISTRIBUTED_UNIT_SCALE, &state->up);
@@ -2673,6 +2685,10 @@ void network_objects_handle_states(
 			SET_FLAG(unit_get(state->object_index)->unit.flags, _unit_integrated_light_on_bit,
 				TEST_FLAG(state->flags, _distributed_object_light_on_bit));
 		}
+#ifdef HALO_LINUX
+		if (state->pad && h2_damage_rules() && object->object.type == _object_type_vehicle && !TEST_FLAG(state->flags, _distributed_object_dead_bit))
+			h2_vehicle_network_body(state->object_index, (real)(state->pad - 1) / 254.f);
+#endif
 		if (TEST_FLAG(state->flags, _distributed_object_dead_bit))
 		{
 			distributed_client_dead_biped(state->object_index);
