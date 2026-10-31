@@ -2134,6 +2134,10 @@ static boolean player_handle_action(
 }
 
 /* Matching status is tracked in the Players object log. */
+#ifdef HALO_LINUX
+extern boolean h2_scripts_level(void);
+#endif
+
 static boolean player_teleport_internal(
 	long player_index,
 	long source_unit_index,
@@ -2340,6 +2344,18 @@ static boolean player_teleport_internal(
 			}
 		}
 	}
+#ifdef HALO_LINUX
+	/* port: Halo 2's object_teleport does not look for a valid spot: its cutscene
+	flags hide a player out of the BSP's walkable space, 04b's player0_hide2 before
+	c04_outro1. This engine's player_pseudo_kill there took the player's unit for
+	good, and the Heretic Leader's fight could not be played */
+	else if (h2_scripts_level())
+	{
+		biped->object.translational_velocity = *global_zero_vector3d;
+		object_set_position(player->unit_index, position, NULL, NULL);
+		result = TRUE;
+	}
+#endif
 	else
 	{
 		error(2, "couldn't teleport player into a valid location");
