@@ -94,6 +94,7 @@ def main() -> int:
     # XisoExtractor.java) follow extract-xiso, whose license asks binaries
     # to carry its notice
     shutil.copy2(ROOT / "port/third_party/extract-xiso/LICENSE.TXT", dist / "extract-xiso-LICENSE.txt")
+    shutil.copy2(ROOT / "port/third_party/jolt/LICENSE", dist / "Jolt-LICENSE.txt")
     if args.platform == "linux":
         # the self-updater's TLS (port/third_party/mbedtls), whose Apache
         # license asks the same
