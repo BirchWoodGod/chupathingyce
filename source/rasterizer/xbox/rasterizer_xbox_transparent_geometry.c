@@ -326,8 +326,15 @@ static void h2_plasma_live_colour(byte const *map, real time, float out[3])
 		return;
 	/* (a variable-period shape - 3, 5, 7 - runs by an input the shader
 	has none of: at its start. The sword's tint and glow are diagonal
-	waves of variable period at 0.01 s: MCC's blade stays cyan) */
-	v = (shape & 1) && shape >= 3 && shape <= 7 ? 0.0f : periodic_function_evaluate(shape, time * rate / period);
+	waves of variable period at 0.01 s: cyan 5bffff to a lavender cda4ff
+	(MCC shared.map energy_blade_top's 22nd animated parameter), 15061a to
+	332500. HALO_H2_PLASMA_FAST_MEAN=1 shows a wave shorter than a frame
+	at its time average instead (its middle): tried for MCC's brighter,
+	whiter blade (owner4 214104) - the blade went pink-lavender over the
+	mask's own violet (runs/sw6), not MCC's cyan-white, so the start stays) */
+	v = (shape & 1) && shape >= 3 && shape <= 7 ?
+		(period < 1.0f / 30.0f && getenv("HALO_H2_PLASMA_FAST_MEAN") ? 0.5f : 0.0f) :
+		periodic_function_evaluate(shape, time * rate / period);
 	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 	csmemcpy(a, map + 4, sizeof(a));
 	csmemcpy(b, map + 16, sizeof(b));
@@ -350,7 +357,9 @@ static float h2_plasma_live_value(float low, float high, float shape, float peri
 
 	if (type <= 0 || type > 11 || period <= 0.0f || rate <= 0.0f || getenv("HALO_H2_PLASMA_STILL"))
 		return low;
-	v = (type & 1) && type >= 3 && type <= 7 ? 0.0f : periodic_function_evaluate(type, time * rate / period);
+	v = (type & 1) && type >= 3 && type <= 7 ?
+		(period < 1.0f / 30.0f && getenv("HALO_H2_PLASMA_FAST_MEAN") ? 0.5f : 0.0f) :
+		periodic_function_evaluate(type, time * rate / period);
 	v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
 	return low + (high - low) * v;
 }
