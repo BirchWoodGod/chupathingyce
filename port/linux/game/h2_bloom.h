@@ -12,4 +12,10 @@ amount, threshold and brightness) */
 /* (a window's 3D done, its interface not begun: render.c) */
 void h2_bloom_render(void);
 
+/* (the scripts' rasterizer_bloom_override*) */
+void h2_bloom_override_enable(boolean on);
+void h2_bloom_override_reset(void);
+void h2_bloom_override_threshold(float value);
+void h2_bloom_override_brightness(float value);
+
 #endif /* __H2_BLOOM_H */

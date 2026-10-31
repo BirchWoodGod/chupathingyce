@@ -386,6 +386,9 @@ struct light_datum
 	real intensity_scale;
 };
 
+/* (port: rasterizer_lights.c) the next flare's size, its shrunk object's */
+extern real rasterizer_lens_flare_radius_scale;
+
 struct rasterizer_lens_flare_submit_parameters
 {
 	struct lens_flare_definition *definition;
@@ -1616,6 +1619,10 @@ void lights_preprocess_scene(
 						marker_index++)
 					{
 						lens_flare_parameters.position = markers[marker_index].matrix.position;
+						/* (port) a Halo 2 cinematic's shrunk ship: its flares
+						as small as it (world size, drawn about the camera) */
+						rasterizer_lens_flare_radius_scale = markers[marker_index].matrix.scale > 0.0f &&
+							markers[marker_index].matrix.scale < 1.0f ? markers[marker_index].matrix.scale : 1.0f;
 						lens_flare_parameters.compressed_direction =
 							compress_real_vector3d_to_int32_clamp(
 								&markers[marker_index].matrix.forward);
@@ -1624,6 +1631,7 @@ void lights_preprocess_scene(
 								&markers[marker_index].matrix.up);
 						lens_flare_parameters.lens_flare_index = marker_index;
 						rasterizer_lens_flare_submit(&lens_flare_parameters);
+						rasterizer_lens_flare_radius_scale = 1.0f;
 					}
 				}
 				else

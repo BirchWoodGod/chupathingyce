@@ -33,6 +33,35 @@ HALO_H2_BLOOM=0: off; 2: the bloom target alone, over black (a debug view).
 
 void (*halo_bloom_pass)(float threshold, float brightness);
 
+/* the scripts' override (rasterizer_bloom_override*): -1 unset; each value
+set replaces the frame's, after the sky's and the curve (MCC halo2.dll
+0x18096fbf0) */
+static struct
+{
+	boolean on;
+	float threshold, brightness;
+} h2_bloom_override = { FALSE, -1.0f, -1.0f };
+
+void h2_bloom_override_enable(boolean on)
+{
+	h2_bloom_override.on = on;
+}
+
+void h2_bloom_override_reset(void)
+{
+	h2_bloom_override.threshold = h2_bloom_override.brightness = -1.0f;
+}
+
+void h2_bloom_override_threshold(float value)
+{
+	h2_bloom_override.threshold = value;
+}
+
+void h2_bloom_override_brightness(float value)
+{
+	h2_bloom_override.brightness = value;
+}
+
 static float h2_bloom_saturate(float value)
 {
 	return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
@@ -77,6 +106,13 @@ void h2_bloom_render(void)
 			threshold += (values[1] - threshold) * values[0];
 			brightness += (values[2] - brightness) * values[0];
 		}
+	}
+	if (h2_bloom_override.on)
+	{
+		if (h2_bloom_override.threshold != -1.0f)
+			threshold = h2_bloom_override.threshold;
+		if (h2_bloom_override.brightness != -1.0f)
+			brightness = h2_bloom_override.brightness;
 	}
 	threshold = h2_bloom_saturate(threshold);
 	brightness = h2_bloom_saturate(brightness);

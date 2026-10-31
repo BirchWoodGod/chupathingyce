@@ -47,6 +47,7 @@ is used for. No Bungie text is kept here.
 #include "game/cheats.h"
 #include "units/bipeds.h"
 #include "devices/device_definitions.h"
+#include "h2_bloom.h"
 #include "h2_cache.h"
 #include "h2_objanim.h"
 #include "h2_campaign.h"
@@ -871,7 +872,7 @@ static struct
 	real standard_gravity;    /* (physics_set_gravity: this engine's before; 0 not changed) */
 	/* (cinematic lighting: the objects lit by it, and its lights - Halo 2's
 	primary and secondary (pitch, yaw degrees; colour) and ambient) */
-	long cinematic_lit[64];
+	long cinematic_lit[256];
 	long cinematic_lit_count;
 	float cinematic_primary[5], cinematic_secondary[5], cinematic_ambient[3];
 	short kill_volumes[64];
@@ -2605,6 +2606,31 @@ H2_ALIGN static void unit_set_active_camo_evaluate(short function_index, long th
 	hs_return(thread_index, 0);
 }
 
+/* rasterizer_bloom_override (on), _reset (on), _threshold, _brightness
+(value), the rest logged: h2_bloom.c's override of the frame's bloom (MCC
+halo2.dll 0x18096fbf0: each value set replaces the frame's, after the sky's
+and its curve, unset -1). 01b's, 00a's and most scenes' lights rest on it */
+H2_ALIGN static void bloom_override_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	long *a = arguments_get(function_index, thread_index, initialize);
+	struct h2_function *function = function_from_index(function_index);
+
+	if (!a || !function)
+		return;
+	if (!strcmp(function->name, "rasterizer_bloom_override"))
+		h2_bloom_override_enable(argument_boolean(a, 0));
+	else if (!strcmp(function->name, "rasterizer_bloom_override_reset"))
+	{
+		if (argument_boolean(a, 0))
+			h2_bloom_override_reset();
+	}
+	else if (!strcmp(function->name, "rasterizer_bloom_override_threshold"))
+		h2_bloom_override_threshold(argument_real(a, 0));
+	else if (!strcmp(function->name, "rasterizer_bloom_override_brightness"))
+		h2_bloom_override_brightness(argument_real(a, 0));
+	hs_return(thread_index, 0);
+}
+
 /* interpolator_start (name value seconds): Halo 2's scenario interpolators
 drive its screen effects - 03a's, 04a's and 07a's "blurry_vision", their
 effects\screen_effects\blur (a convolution of 8 at half resolution): this
@@ -2977,6 +3003,10 @@ static struct native_function const native_functions[] =
 	{ "unit_exit_vehicle", _hs_type_void, unit_exit_vehicle_evaluate, 2, { _hs_type_unit, _hs_type_short_integer } },
 	{ "object_hide", _hs_type_void, object_hide_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
 	{ "object_uses_cinematic_lighting", _hs_type_void, cinematic_lighting_evaluate, 2, { _hs_type_object, _hs_type_boolean } },
+	{ "rasterizer_bloom_override", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
+	{ "rasterizer_bloom_override_reset", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_boolean } },
+	{ "rasterizer_bloom_override_threshold", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },
+	{ "rasterizer_bloom_override_brightness", _hs_type_void, bloom_override_evaluate, 1, { _hs_type_real } },
 	{ "cinematic_lighting_set_primary_light", _hs_type_void, cinematic_lighting_evaluate, 5,
 		{ _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real, _hs_type_real } },
 	{ "cinematic_lighting_set_secondary_light", _hs_type_void, cinematic_lighting_evaluate, 5,
@@ -4132,6 +4162,8 @@ void h2_scripts_dispose_from_old_map(void)
 		global_gravity = h2_scripts_globals.standard_gravity;
 	h2_scripts_globals.standard_gravity = 0.0f;
 	player_control_set_movement_disabled(FALSE);
+	h2_bloom_override_enable(FALSE);
+	h2_bloom_override_reset();
 	h2_ai_dispose_from_old_map();
 	memset(h2_device_animations, 0, sizeof(h2_device_animations));
 	report("map left");
@@ -4258,6 +4290,8 @@ void h2_scripts_game_state_reverted(void)
 	h2_scripts_globals.variable_count = 0;
 	h2_scripts_globals.hidden_count = 0;
 	h2_scripts_globals.cinematic_lit_count = 0;
+	h2_bloom_override_enable(FALSE);
+	h2_bloom_override_reset();
 	kill_volumes_forget();
 	h2_cinematics_reset();
 	/* (the AI's command scripts and orders: h2_ai.c) */
