@@ -8382,6 +8382,25 @@ static void main_test_autoplay(
 		visits[volumes[best]]++;
 		platform_log("autoplay: %s (waited for by %s, %ld candidates, visit %d)", volume->name, scripts[best], count,
 			(int)visits[volumes[best]]);
+		/* (who is in it as the step begins: a script's wait on an actor there -
+		01a's Johnson in tv_tram - read from the log) */
+		{
+			struct object_iterator iterator;
+			struct object_datum *object;
+
+			object_iterator_new(&iterator, _object_mask_biped, 0);
+			while ((object = object_iterator_next(&iterator)) != NULL)
+			{
+				if (!TEST_FLAG(object->object.damage_flags, _object_dead_bit))
+				{
+					platform_log("autoplay:   %s %s at %.2f %.2f %.2f, centre %.2f %.2f %.2f", tag_get_name(object->definition_index),
+						scenario_trigger_volume_test_object(volumes[best], iterator.index) ? "IN it" : "outside",
+						(double)object->object.position.x, (double)object->object.position.y, (double)object->object.position.z,
+						(double)object->object.bounding_sphere_center.x, (double)object->object.bounding_sphere_center.y,
+						(double)object->object.bounding_sphere_center.z);
+				}
+			}
+		}
 		/* (outside the loaded BSP: a switch trigger pulled instead - stood
 		there, the player falls out of the world and dies, reverting the level
 		(06a, 07a); the next step stands in it once its BSP is loaded) */
