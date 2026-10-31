@@ -8247,7 +8247,10 @@ static void main_test_autoplay(
 		- last of all, after every encounter's volume has had its 12 visits:
 		so the encounters are played on the way) */
 		score = visits[volumes[k]] * 10 - ((strstr(script, "_main") || strstr(script, "start")) ? 5 : 0) +
-			(!strncmp(script, "mission", 7) ? 150 : 0);
+			(!strncmp(script, "mission", 7) ? 150 : 0) +
+			/* (housekeeping threads - 06a's music and breadcrumbs took every
+			step, the mission's tv_hall_a none - after even that) */
+			(strstr(script, "music") || strstr(script, "breadcrumb") || strstr(script, "flavor") ? 300 : 0);
 		/* (one outside the loaded BSP last: going there switches BSPs, often
 		back to an earlier encounter's) */
 		{
