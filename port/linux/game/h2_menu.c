@@ -1797,7 +1797,8 @@ static void h2_menu_draw_screen(struct h2_menu_frame const *bars, short index, u
 			real left = x, top = y, right = x + 600.0f, bottom = y - height;
 
 			(void)h2_menu_owner_rect(skin_owner, x, y, &left, &top, &right, &bottom);
-			if (!h2_menu_motion_out)
+			/* (the screen on top alone: one under a dialog takes no pointer) */
+			if (!h2_menu_motion_out && index == h2_menu_screen())
 				h2_menu_target_units(frame, H2_MENU_TARGET_ITEM, item, left, top, right, top - height);
 		}
 		h2_menu_draw_bitmaps(frame, skin_owner, focused, x, y, alpha, seconds);
