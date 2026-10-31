@@ -4655,6 +4655,9 @@ extern volatile unsigned long halo_settings_generation;
 void platform_log(const char *format, ...);
 /* (@shot: the name of the next frame's screenshot, read by the present) */
 char halo_screenshot_name[64];
+/* (@shots prefix count: the next count frames presented, one file each) */
+char halo_screenshot_burst_prefix[48];
+volatile long halo_screenshot_burst_left, halo_screenshot_burst_index;
 
 static void main_test_camera(char const *arguments);
 /* (@biped's last biped made, @bipedcam's) */
@@ -4895,6 +4898,16 @@ static void main_test_commands_update(
 		}
 		else if (!strncmp(commands[index].command, "@shot ", 6))
 			csstrncpy(halo_screenshot_name, commands[index].command + 6, sizeof(halo_screenshot_name) - 1);
+		else if (!strncmp(commands[index].command, "@shots ", 7))
+		{
+			long burst_count = 0;
+
+			if (sscanf(commands[index].command + 7, "%47s %ld", halo_screenshot_burst_prefix, &burst_count) == 2)
+			{
+				halo_screenshot_burst_index = 0;
+				halo_screenshot_burst_left = burst_count;
+			}
+		}
 		else if (!strncmp(commands[index].command, "@pan ", 5))
 		{
 			pan_active = sscanf(commands[index].command + 5, "%f %f %f %f %f %f %f", &pan[0], &pan[1], &pan[2], &pan[3],
@@ -4936,6 +4949,22 @@ static void main_test_commands_update(
 						(int)((struct device_datum *)object)->device.position_group_index, (int)((struct device_datum *)object)->device.power_group_index,
 						object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y, object->object.bounding_sphere_center.z,
 						object->object.bounding_sphere_radius);
+			}
+		}
+		/* (@spawns: the scenario's player starting points, in the log, for
+		choosing fixed @camera spots map by map) */
+		else if (!strcmp(commands[index].command, "@spawns"))
+		{
+			struct scenario *spawn_scenario = global_scenario_get();
+			long spawn_index;
+
+			for (spawn_index = 0; spawn_index < spawn_scenario->players.count; spawn_index++)
+			{
+				struct player_starting_location const *spawn = TAG_BLOCK_GET_ELEMENT(
+					&spawn_scenario->players, spawn_index, struct player_starting_location);
+
+				platform_log("spawn %ld at %.2f %.2f %.2f facing %.1f", spawn_index, spawn->position.x, spawn->position.y,
+					spawn->position.z, RADIANS_TO_DEGREES(spawn->facing));
 			}
 		}
 		/* (@census: how many objects of each type there are, and how many

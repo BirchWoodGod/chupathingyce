@@ -4889,6 +4889,10 @@ static void halo_bloom_pass_install(void)
 
 /* (main.c, HALO_TEST_COMMANDS @shot) the next frame's screenshot name */
 extern char halo_screenshot_name[64];
+/* (main.c, @shots prefix count: that many frames in a row, prefix000.bmp and
+on - every frame presented, those between ticks too, for finding flicker) */
+extern char halo_screenshot_burst_prefix[48];
+extern volatile long halo_screenshot_burst_left, halo_screenshot_burst_index;
 
 /* ---------- the screenshot key (F10, desktop): the frame as a PNG */
 
@@ -5195,6 +5199,12 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		if (trace_frame())
 			platform_log("present back buffer %08lx texture %u", (unsigned long)device.back_buffer.Data,
 				back_buffer->target.texture);
+		if (halo_screenshot_burst_left > 0 && !halo_screenshot_name[0])
+		{
+			snprintf(halo_screenshot_name, sizeof(halo_screenshot_name), "%s%03ld", halo_screenshot_burst_prefix, halo_screenshot_burst_index);
+			halo_screenshot_burst_index++;
+			halo_screenshot_burst_left--;
+		}
 		if (vita_preview_enabled())
 		{
 			/* (the Vita's display, shown and saved) */
