@@ -2426,7 +2426,7 @@ H2_ALIGN static boolean h3_spartan_wear(struct h2_biped_host const *host, struct
 		s->base_bitmap = h3->materials[n].base_bitmap != NONE ? made[h3->materials[n].base_bitmap] : NONE;
 		s->multipurpose_bitmap = h3->materials[n].multipurpose_bitmap != NONE ? made[h3->materials[n].multipurpose_bitmap] : NONE;
 		s->detail_bitmap = s->cube_bitmap = s->bump_bitmap = NONE;
-		s->change_colour = s->multipurpose_bitmap != NONE;
+		s->change_colour = h3->materials[n].change_colour;
 		snprintf(s->name, sizeof(s->name), "%s", h3->materials[n].name);
 	}
 	biped->shader_count = h3->material_count;

@@ -1,0 +1,951 @@
+/*
+PLAYER_LOOKS.C
+
+What a player wears in a multiplayer game (player_looks.h).
+
+Which pairs of model and level are drawn, and how (level, the model chosen):
+
+	Halo CE's level    Halo 1 Spartan: the level's own
+	                   Halo 2 Spartan: the level's own Spartan (see below)
+	                   Halo 3 Spartan: its pack, on the cyborg's bones
+	                   Elites: the level's own Spartan: Halo CE has no Elite's
+	                   animations, and an Elite's bones are not a Spartan's
+	Halo 2's level     Halo 1 Spartan: Halo CE's model, from a pack of a Halo CE
+	                   map, bone by bone by name on Halo 2's Spartan
+	                   Halo 2 Spartan, Halo 2 Elite: the level's own
+	                   Halo 3 Spartan: its pack, bone by bone on Halo 2's
+	                   Halo 3 Elite: its pack, on Halo 2's Elite (emblem.model)
+
+A pack is made once for each look (h3_spartan.c: 1.5 s of reading and inflating
+shared.map, on the packs' worker), kept in t:\packs, and put beside the level
+when it is ready: until then, and for a machine without the player's Halo 3
+files, the level's own. At most MAXIMUM_WORN looks in a game: packs take tag
+room, and a game of many looks keeps the first few.
+*/
+
+/* ---------- headers */
+
+#include "cseries.h"
+#include "tag_files/tag_groups.h"
+#include "cache/cache_files.h"
+#include "memory/data.h"
+#include "models/model_definitions.h"
+#include "objects/objects.h"
+#include "objects/object_definitions.h"
+#include "units/units.h"
+#include "game/game.h"
+#include "game/players.h"
+#include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h"
+#include "saved games/saved_game_files.h"
+#include "interface/player_ui.h"
+
+#include "player_looks.h"
+#include "player_models.h"
+#include "player_cosmetics.h"
+#include "scene_packs.h"
+#include "scene_pack.h"
+#include "scene_pack_blocks.h"
+#include "h2_emblem.h"
+#include "h3_spartan.h"
+#include "look_net.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void platform_log(char const *format, ...);
+long menu_scene_spartan_object(void);
+boolean custom_edition_maps_h2_level(char const *level_name);
+
+/* ---------- constants */
+
+#define PLAYER_LOOKS_FILE "t:\\player_looks.txt"
+#define PLAYER_LOOKS_TEMPORARY "t:\\player_looks.tmp"
+#define CE_SPARTAN_PACK "ce_spartan"
+
+enum
+{
+	MAXIMUM_LOOK_PROFILES = 32,
+	LOOK_PROFILE_KEY_SIZE = 64,
+	/* the looks a game draws at once: each a pack (scene_packs.h keeps 8) */
+	MAXIMUM_WORN = 6,
+	/* the bodies left behind that keep their look */
+	MAXIMUM_REMEMBERED = 32,
+	/* a pack's look text */
+	LOOK_TEXT_SIZE = 200,
+	PACK_NAME_SIZE = 32,
+	MAXIMUM_DRAWN_NODES = 64,
+	/* a multiplayer scenario (scenario_definitions.h) */
+	SCENARIO_TYPE_MULTIPLAYER = 1,
+};
+
+/* each part's region (Halo 3's names) by model */
+static char const *const part_regions[2][PLAYER_LOOK_PARTS] =
+{
+	{ "helmet", "leftshoulder", "rightshoulder", "chest", "arms", "legs", "body" },
+	{ "head", "leftshoulder", "rightshoulder", "chest", "arms", "legs", "body" },
+};
+
+/* ---------- structures */
+
+struct worn_look
+{
+	char pack[PACK_NAME_SIZE];
+	long model_tag;
+	/* drawn on this biped's model's nodes: each of the pack model's the
+	biped's */
+	long map_model;
+	short node_map[MAXIMUM_DRAWN_NODES];
+	short node_count;
+	boolean identity;
+};
+
+/* ---------- globals */
+
+static struct
+{
+	boolean catalogs_tried[NUMBER_OF_H3_MODELS];
+	struct h3_model_catalog catalogs[NUMBER_OF_H3_MODELS];
+	/* the file */
+	boolean read;
+	short profile_count;
+	char keys[MAXIMUM_LOOK_PROFILES][LOOK_PROFILE_KEY_SIZE];
+	struct player_looks_profile profiles[MAXIMUM_LOOK_PROFILES];
+	/* the level's */
+	short worn_count;
+	struct worn_look worn[MAXIMUM_WORN];
+	struct { long object_index; short worn; short secondary; } remembered[MAXIMUM_REMEMBERED];
+	short remembered_next;
+	short preview_secondary;
+	boolean preview_secondary_set;
+	/* what a test wears, every player (HALO_TEST_LOOK) */
+	boolean test_read;
+	char test_look[LOOK_TEXT_SIZE];
+} player_looks;
+
+static real_matrix4x3 drawn_nodes[MAXIMUM_DRAWN_NODES];
+static real_rgb_color drawn_colors[NUMBER_OF_OBJECT_CHANGE_COLORS];
+static char const drawn_permutations[MAXIMUM_REGIONS_PER_OBJECT] = { 0 };
+
+/* ---------- private code */
+
+static short catalog_of_model(short model)
+{
+	return model == PLAYER_LOOK_MODEL_H3_ELITE ? H3_MODEL_ELITE : model == PLAYER_LOOK_MODEL_H3_SPARTAN ? H3_MODEL_SPARTAN : NONE;
+}
+
+static struct h3_model_catalog const *catalog_get(short model)
+{
+	short which = catalog_of_model(model);
+
+	if (which == NONE || !h3_spartan_offered())
+		return NULL;
+	if (!player_looks.catalogs_tried[which])
+	{
+		player_looks.catalogs_tried[which] = TRUE;
+		h3_model_catalog_read(which, &player_looks.catalogs[which]);
+		platform_log("player looks: %s: %d regions, catalog %08lx", which == H3_MODEL_ELITE ? "Halo 3 Elite" : "Halo 3 Spartan",
+			player_looks.catalogs[which].region_count, player_looks.catalogs[which].identity);
+	}
+	return player_looks.catalogs[which].read ? &player_looks.catalogs[which] : NULL;
+}
+
+/* a part's region's list, NULL if the model has no such row: a region with one
+choice has nothing to choose */
+static boolean part_region(struct h3_model_catalog const *catalog, short model, short part, short *region)
+{
+	short index;
+
+	for (index = 0; catalog && index < catalog->region_count; index++)
+	{
+		if (!strcmp(catalog->regions[index].name, part_regions[model == PLAYER_LOOK_MODEL_H3_ELITE ? 1 : 0][part]))
+		{
+			*region = index;
+			return catalog->regions[index].permutation_count > 1;
+		}
+	}
+	return FALSE;
+}
+
+static unsigned long fnv32(unsigned long hash, void const *data, unsigned long size)
+{
+	unsigned char const *bytes = data;
+	unsigned long index;
+
+	for (index = 0; index < size; index++)
+		hash = ((hash ^ bytes[index]) * 16777619UL) & 0xFFFFFFFFUL;
+	return hash;
+}
+
+/* a profile's key: its folder's name (player_models.c's) */
+static boolean profile_key(long profile_index, char *key, int size)
+{
+	char path[256];
+	char *end, *start;
+
+	key[0] = 0;
+	if (profile_index == NONE || !saved_game_file_get_path_to_enclosing_directory(profile_index, path))
+		return FALSE;
+	end = path + strlen(path);
+	while (end > path && (end[-1] == '\\' || end[-1] == '/'))
+		*--end = 0;
+	start = end;
+	while (start > path && start[-1] != '\\' && start[-1] != '/')
+		start--;
+	if (!*start || strlen(start) >= (size_t)size)
+		return FALSE;
+	snprintf(key, (size_t)size, "%s", start);
+	return TRUE;
+}
+
+static boolean word_valid(char const *text, int size)
+{
+	int length = 0;
+
+	for (; text[length]; length++)
+	{
+		if (length >= size - 1 || (unsigned char)text[length] <= 0x20 || (unsigned char)text[length] >= 0x7F)
+			return FALSE;
+	}
+	return length > 0;
+}
+
+static short profile_slot(char const *key, boolean add)
+{
+	short index;
+
+	for (index = 0; index < player_looks.profile_count; index++)
+	{
+		if (!strcmp(player_looks.keys[index], key))
+			return index;
+	}
+	if (!add || player_looks.profile_count >= MAXIMUM_LOOK_PROFILES)
+		return NONE;
+	index = player_looks.profile_count++;
+	snprintf(player_looks.keys[index], LOOK_PROFILE_KEY_SIZE, "%s", key);
+	memset(&player_looks.profiles[index], 0, sizeof(player_looks.profiles[index]));
+	return index;
+}
+
+/* the file read, once (anyone's file: each line checked, a bad one left out):
+"<profile> mode <one|separate>" and
+"<profile> look <slot> <model> <visor> <part>=<permutation>,..." */
+static void file_read(void)
+{
+	FILE *file;
+	char line[512];
+
+	if (player_looks.read)
+		return;
+	player_looks.read = TRUE;
+	file = fopen(PLAYER_LOOKS_FILE, "rb");
+	if (!file)
+		return;
+	while (fgets(line, sizeof(line), file))
+	{
+		char key[LOOK_PROFILE_KEY_SIZE + 1], word[16], parts[300], extra[2];
+		int slot, model, visor, count;
+		short index;
+
+		if (line[0] == '#' || sscanf(line, "%64s %15s", key, word) != 2 || !word_valid(key, LOOK_PROFILE_KEY_SIZE))
+			continue;
+		if (!strcmp(word, "mode"))
+		{
+			char mode[16];
+
+			if (sscanf(line, "%*s %*s %15s %1s", mode, extra) == 1 && (index = profile_slot(key, TRUE)) != NONE)
+				player_looks.profiles[index].separate = !strcmp(mode, "separate");
+			continue;
+		}
+		if (strcmp(word, "look"))
+			continue;
+		parts[0] = 0;
+		count = sscanf(line, "%*s %*s %d %d %d %299s %1s", &slot, &model, &visor, parts, extra);
+		if ((count != 3 && count != 4) || slot < 0 || slot >= PLAYER_LOOK_SLOTS || model < 0 || model >= PLAYER_LOOK_MODELS ||
+			visor < 0 || visor >= PLAYER_LOOK_VISORS || (index = profile_slot(key, TRUE)) == NONE)
+		{
+			continue;
+		}
+		{
+			struct player_look_saved *look = &player_looks.profiles[index].looks[slot];
+			char *at = parts;
+
+			memset(look, 0, sizeof(*look));
+			look->model = (unsigned char)model;
+			look->visor = (unsigned char)visor;
+			while (at && *at)
+			{
+				char *comma = strchr(at, ',');
+				char *equals = strchr(at, '=');
+				int part;
+
+				if (comma)
+					*comma = 0;
+				part = equals ? atoi(at) : -1;
+				if (equals && part >= 0 && part < PLAYER_LOOK_PARTS && strlen(equals + 1) < PLAYER_LOOK_PART_NAME_SIZE &&
+					word_valid(equals + 1, PLAYER_LOOK_PART_NAME_SIZE))
+				{
+					snprintf(look->parts[part], PLAYER_LOOK_PART_NAME_SIZE, "%s", equals + 1);
+				}
+				at = comma ? comma + 1 : NULL;
+			}
+		}
+	}
+	fclose(file);
+}
+
+static boolean file_write(void)
+{
+	FILE *file = fopen(PLAYER_LOOKS_TEMPORARY, "wb");
+	boolean written;
+	short index, slot, part;
+
+	if (!file)
+		return FALSE;
+	written = fprintf(file, "# each profile's multiplayer look (CUSTOMIZATION): the check mark, then a look for every game\n"
+		"# and for each game: model, visor, armour\n") > 0;
+	for (index = 0; index < player_looks.profile_count && written; index++)
+	{
+		struct player_looks_profile const *profile = &player_looks.profiles[index];
+
+		written = fprintf(file, "%s mode %s\n", player_looks.keys[index], profile->separate ? "separate" : "one") > 0;
+		for (slot = 0; slot < PLAYER_LOOK_SLOTS && written; slot++)
+		{
+			struct player_look_saved const *look = &profile->looks[slot];
+			boolean first = TRUE;
+
+			written = fprintf(file, "%s look %d %d %d ", player_looks.keys[index], slot, look->model, look->visor) > 0;
+			for (part = 0; part < PLAYER_LOOK_PARTS && written; part++)
+			{
+				if (look->parts[part][0])
+				{
+					written = fprintf(file, "%s%d=%s", first ? "" : ",", part, look->parts[part]) > 0;
+					first = FALSE;
+				}
+			}
+			written = written && fprintf(file, "\n") > 0;
+		}
+	}
+	if (fclose(file))
+		written = FALSE;
+	if (!written)
+	{
+		remove(PLAYER_LOOKS_TEMPORARY);
+		return FALSE;
+	}
+	remove(PLAYER_LOOKS_FILE);
+	if (rename(PLAYER_LOOKS_TEMPORARY, PLAYER_LOOKS_FILE))
+	{
+		remove(PLAYER_LOOKS_TEMPORARY);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* ---------- the packs */
+
+/* the recipe of a model's pack, the stock Spartan's tags with the model made from
+the player's files (h3 look text given) or kept (NULL) */
+static void recipe_make(char *recipe, long size, char const *pack, char const *look)
+{
+	snprintf(recipe, (size_t)size,
+		"pack %s\n"
+		"map bloodgulch chillout boardingaction sidewinder damnation hangemhigh ratrace prisoner putput longest carousel wizard beavercreek\n"
+		"%s%s%s"
+		"tag bipd %s\n"
+		"tag weap weapons\\assault rifle\\assault rifle\n"
+		"strip snd!\nstrip lsnd\nstrip effe\nstrip part\nstrip pctl\nstrip cont\nstrip deca\nstrip jpt!\nstrip ligh\nstrip lens\n"
+		"strip glw!\nstrip udlg\nstrip foot\nstrip wphi\nstrip unhi\nstrip hud#\nstrip trak\nstrip mgs2\nstrip spla\nstrip proj\nstrip eqip\n"
+		"strip mode weapons\\assault rifle\\fp\\fp\n"
+		"strip antr weapons\\assault rifle\\fp\\fp\n"
+		"strip weap weapons\\pistol\\pistol\n"
+		"keep characters\\cyborg\\cyborg|stand rifle idle\n"
+		"keep characters\\cyborg\\cyborg|stand rifle aim-still\n"
+		"keep characters\\cyborg\\cyborg|stand rifle aim-move\n"
+		"keep characters\\cyborg\\cyborg|stand rifle turn-left\n"
+		"keep characters\\cyborg\\cyborg|stand rifle turn-right\n"
+		"keep characters\\cyborg\\cyborg|stand rifle ready\n"
+		"keep characters\\cyborg\\cyborg|stand look\n", pack, look ? "h3spartan " : "", look ? look : "", look ? "\n" : "",
+		look ? SCENE_PACK_H3_SPARTAN_BIPED : "characters\\cyborg_mp\\cyborg_mp");
+}
+
+/* a look's text, as a recipe has it: "" for a look of no Halo 3 model */
+static void look_text(struct player_look const *look, char *text, long size)
+{
+	short model = look->model, part;
+	struct h3_model_catalog const *catalog = catalog_get(model);
+	long length;
+
+	text[0] = 0;
+	if (!catalog)
+		return;
+	length = snprintf(text, (size_t)size, "model=%s", model == PLAYER_LOOK_MODEL_H3_ELITE ? "elite" : "spartan");
+	for (part = 0; part < PLAYER_LOOK_PARTS && look->catalog == catalog->identity; part++)
+	{
+		short region;
+
+		if (look->parts[part] && part_region(catalog, model, part, &region) &&
+			look->parts[part] <= catalog->regions[region].permutation_count && length < size - 1)
+		{
+			length += snprintf(text + length, (size_t)(size - length), ",%s=%s", catalog->regions[region].name,
+				catalog->regions[region].permutations[look->parts[part] - 1]);
+		}
+	}
+}
+
+/* a pack name of a look, its recipe registered with the packs: NULL, the level's
+own is drawn */
+static char const *pack_of_look(struct player_look const *look, boolean halo2_level, char *name, long name_size)
+{
+	char recipe[2048];
+	char text[LOOK_TEXT_SIZE];
+
+	scene_pack_h3_spartan_read = h3_spartan_read;
+	scene_pack_h3_spartan_free = h3_spartan_free;
+#ifdef HALO_VITA
+	(void)look, (void)halo2_level, (void)name, (void)name_size, (void)recipe, (void)text;
+	return NULL;
+#else
+	if (look->model == PLAYER_LOOK_MODEL_H1_SPARTAN)
+	{
+		if (!halo2_level)
+			return NULL;
+		recipe_make(recipe, sizeof(recipe), CE_SPARTAN_PACK, NULL);
+		snprintf(name, (size_t)name_size, "%s", CE_SPARTAN_PACK);
+		return scene_packs_recipe_register(name, recipe) ? name : NULL;
+	}
+	if (look->model == PLAYER_LOOK_MODEL_H2_SPARTAN || look->model == PLAYER_LOOK_MODEL_H2_ELITE)
+		return NULL;
+	/* (an Elite's bones are not a Spartan's: on Halo CE's levels, the level's own) */
+	if (look->model == PLAYER_LOOK_MODEL_H3_ELITE && !halo2_level)
+		return NULL;
+	look_text(look, text, sizeof(text));
+	if (!text[0])
+		return NULL;
+	snprintf(name, (size_t)name_size, "h3_%08lx", fnv32(2166136261UL, text, (unsigned long)strlen(text)));
+	recipe_make(recipe, sizeof(recipe), name, text);
+	return scene_packs_recipe_register(name, recipe) ? name : NULL;
+#endif
+}
+
+static boolean level_multiplayer(void)
+{
+	struct scenario *scenario = global_scenario_get();
+
+	return scenario && scenario->type == SCENARIO_TYPE_MULTIPLAYER;
+}
+
+static boolean level_halo2(void)
+{
+	return global_scenario_index != NONE && custom_edition_maps_h2_level(tag_get_name(global_scenario_index));
+}
+
+static void saved_to_look(struct player_look_saved const *saved, short secondary, struct player_look *look)
+{
+	short part, model = saved->model;
+	struct h3_model_catalog const *catalog = catalog_get(model);
+
+	player_look_default(look);
+	look->model = saved->model;
+	look->visor = saved->visor;
+	look->secondary = (uint8_t)(secondary >= 0 && secondary < PLAYER_LOOK_SECONDARIES ? secondary : 0);
+	if (!catalog)
+		return;
+	look->catalog = (uint32_t)catalog->identity;
+	for (part = 0; part < PLAYER_LOOK_PARTS; part++)
+		look->parts[part] = (uint8_t)player_looks_part_choice(model, part, saved->parts[part]);
+}
+
+/* the look a test gives every player (HALO_TEST_LOOK: "<model>" or
+"<model>,<part>=<permutation>,...", "2,0=mp_eva,1=mp_eva") */
+static boolean test_look(struct player_look *look)
+{
+	struct player_look_saved saved;
+	char const *at;
+
+	if (!player_looks.test_read)
+	{
+		char const *setting = getenv("HALO_TEST_LOOK");
+
+		player_looks.test_read = TRUE;
+		snprintf(player_looks.test_look, sizeof(player_looks.test_look), "%s", setting ? setting : "");
+	}
+	if (!player_looks.test_look[0])
+		return FALSE;
+	memset(&saved, 0, sizeof(saved));
+	saved.model = (unsigned char)atoi(player_looks.test_look);
+	for (at = strchr(player_looks.test_look, ','); at; at = strchr(at + 1, ','))
+	{
+		int part = atoi(at + 1);
+		char const *equals = strchr(at, '=');
+
+		if (equals && part >= 0 && part < PLAYER_LOOK_PARTS)
+			sscanf(equals + 1, "%31[^,]", saved.parts[part]);
+	}
+	if (saved.model >= PLAYER_LOOK_MODELS)
+		return FALSE;
+	saved_to_look(&saved, 1, look);
+	return TRUE;
+}
+
+/* ---------- public code: the choices offered */
+
+boolean player_looks_model_offered(short model)
+{
+	switch (model)
+	{
+	case PLAYER_LOOK_MODEL_H1_SPARTAN:
+		return TRUE;
+	case PLAYER_LOOK_MODEL_H2_SPARTAN:
+	case PLAYER_LOOK_MODEL_H2_ELITE:
+		return h2_emblem_available();
+	case PLAYER_LOOK_MODEL_H3_SPARTAN:
+	case PLAYER_LOOK_MODEL_H3_ELITE:
+		return catalog_get(model) != NULL;
+	}
+	return FALSE;
+}
+
+char const *player_looks_model_name(short model)
+{
+	static char const *const names[PLAYER_LOOK_MODELS] = { "Halo 1 Spartan", "Halo 2 Spartan", "Halo 3 Spartan", "Halo 2 Elite", "Halo 3 Elite" };
+
+	return model >= 0 && model < PLAYER_LOOK_MODELS ? names[model] : names[0];
+}
+
+short player_looks_model_step(short model, short step)
+{
+	short index;
+
+	for (index = 0; index < PLAYER_LOOK_MODELS; index++)
+	{
+		model = (short)((model + step + PLAYER_LOOK_MODELS) % PLAYER_LOOK_MODELS);
+		if (player_looks_model_offered(model))
+			return model;
+	}
+	return PLAYER_LOOK_MODEL_H1_SPARTAN;
+}
+
+boolean player_looks_model_has_armour(short model)
+{
+	return catalog_get(model) != NULL;
+}
+
+short player_looks_part_count(short model, short part)
+{
+	struct h3_model_catalog const *catalog = catalog_get(model);
+	short region;
+
+	if (part < 0 || part >= PLAYER_LOOK_PARTS || !part_region(catalog, model, part, &region))
+		return 0;
+	return (short)(catalog->regions[region].permutation_count + 1);
+}
+
+char const *player_looks_part_permutation(short model, short part, short choice)
+{
+	struct h3_model_catalog const *catalog = catalog_get(model);
+	short region;
+
+	if (choice <= 0 || !part_region(catalog, model, part, &region) || choice > catalog->regions[region].permutation_count)
+		return "";
+	return catalog->regions[region].permutations[choice - 1];
+}
+
+short player_looks_part_choice(short model, short part, char const *permutation)
+{
+	struct h3_model_catalog const *catalog = catalog_get(model);
+	short region, index;
+
+	if (!permutation[0] || !part_region(catalog, model, part, &region))
+		return 0;
+	for (index = 0; index < catalog->regions[region].permutation_count; index++)
+	{
+		if (!strcmp(catalog->regions[region].permutations[index], permutation))
+			return (short)(index + 1);
+	}
+	return 0;
+}
+
+void player_looks_part_text(short model, short part, short choice, char *text, long text_size)
+{
+	char const *name = player_looks_part_permutation(model, part, choice);
+	long length = 0;
+
+	if (!name[0])
+	{
+		snprintf(text, (size_t)text_size, "DEFAULT");
+		return;
+	}
+	/* ("mp_eva": "EVA", "el_air_assault": "AIR ASSAULT") */
+	if (!strncmp(name, "mp_", 3) || !strncmp(name, "el_", 3))
+		name += 3;
+	for (; *name && length < text_size - 1; name++)
+		text[length++] = *name == '_' ? ' ' : *name >= 'a' && *name <= 'z' ? (char)(*name - 'a' + 'A') : *name;
+	text[length] = 0;
+}
+
+/* ---------- public code: a profile's */
+
+void player_looks_profile_get(long profile_index, struct player_looks_profile *profile)
+{
+	char key[LOOK_PROFILE_KEY_SIZE];
+	short index;
+
+	memset(profile, 0, sizeof(*profile));
+	file_read();
+	if (!profile_key(profile_index, key, sizeof(key)) || (index = profile_slot(key, FALSE)) == NONE)
+		return;
+	*profile = player_looks.profiles[index];
+}
+
+boolean player_looks_profile_save(long profile_index, struct player_looks_profile const *profile)
+{
+	char key[LOOK_PROFILE_KEY_SIZE];
+	short index;
+
+	file_read();
+	if (!profile_key(profile_index, key, sizeof(key)) || (index = profile_slot(key, TRUE)) == NONE)
+		return FALSE;
+	player_looks.profiles[index] = *profile;
+	if (!file_write())
+	{
+		platform_log("player looks: the choice of %s cannot be written", key);
+		return FALSE;
+	}
+	platform_log("player looks: %s: %s, %s", key, profile->separate ? "a look for each game" : "one look for all games",
+		player_looks_model_name(profile->looks[profile->separate ? PLAYER_LOOK_SLOT_HALO1 : PLAYER_LOOK_SLOT_ALL].model));
+	return TRUE;
+}
+
+struct player_look_saved const *player_looks_profile_look(struct player_looks_profile const *profile, short slot)
+{
+	return &profile->looks[profile->separate ? slot : PLAYER_LOOK_SLOT_ALL];
+}
+
+/* ---------- public code: the game */
+
+void player_looks_local(short local_player_index, struct player_look *look)
+{
+	struct player_looks_profile profile;
+	struct h2_emblem emblem;
+	long profile_index = local_player_index == 0 ? player_models_first_profile() :
+		player_ui_get_active_player_profile_index(local_player_index);
+
+	player_look_default(look);
+	if (test_look(look))
+		return;
+	player_looks_profile_get(profile_index, &profile);
+	h2_emblem_profile_get(profile_index, &emblem);
+	saved_to_look(player_looks_profile_look(&profile, level_halo2() ? PLAYER_LOOK_SLOT_HALO2 : PLAYER_LOOK_SLOT_HALO1),
+		emblem.colors[1], look);
+}
+
+boolean player_looks_of_player(long player_index, struct player_look *look)
+{
+	struct player_datum *player = player_index != NONE && player_data ? player_try_and_get(player_index) : NULL;
+
+	if (!player)
+		return FALSE;
+	if (test_look(look))
+		return TRUE;
+	if (player->local_player_index != NONE)
+	{
+		player_looks_local(player->local_player_index, look);
+		return TRUE;
+	}
+	return look_net_player(player_index, look);
+}
+
+short player_looks_game_visor(long player_index)
+{
+	struct player_look look;
+
+	return level_multiplayer() && player_looks_of_player(player_index, &look) ? look.visor : (short)NONE;
+}
+
+void player_looks_map_unloaded(void)
+{
+	player_looks.worn_count = 0;
+	memset(player_looks.remembered, 0, sizeof(player_looks.remembered));
+	player_looks.remembered_next = 0;
+}
+
+/* the worn look of this pack: added and asked for */
+static short worn_of_pack(char const *pack)
+{
+	short index;
+
+	for (index = 0; index < player_looks.worn_count; index++)
+	{
+		if (!strcmp(player_looks.worn[index].pack, pack))
+			return index;
+	}
+	if (player_looks.worn_count >= MAXIMUM_WORN)
+		return NONE;
+	index = player_looks.worn_count;
+	memset(&player_looks.worn[index], 0, sizeof(player_looks.worn[index]));
+	snprintf(player_looks.worn[index].pack, PACK_NAME_SIZE, "%s", pack);
+	player_looks.worn[index].model_tag = NONE;
+	player_looks.worn[index].map_model = NONE;
+	__atomic_store_n(&player_looks.worn_count, (short)(index + 1), __ATOMIC_RELEASE);
+	return index;
+}
+
+void player_looks_update(void)
+{
+#ifndef HALO_VITA
+	short index;
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	if (!player_data || !game_in_progress() || !level_multiplayer())
+		return;
+	data_iterator_new(&iterator, player_data);
+	while ((player = data_iterator_next(&iterator)) != NULL)
+	{
+		struct player_look look;
+		char name[PACK_NAME_SIZE];
+		char const *pack;
+
+		if (player_looks_of_player(iterator.datum_index, &look) && (pack = pack_of_look(&look, level_halo2(), name, sizeof(name))) != NULL)
+			worn_of_pack(pack);
+	}
+	for (index = 0; index < player_looks.worn_count; index++)
+	{
+		struct worn_look *worn = &player_looks.worn[index];
+		short state;
+
+		if (worn->model_tag != NONE)
+			continue;
+		state = scene_packs_want(worn->pack);
+		if (state == _scene_pack_state_loaded)
+		{
+			long roots[1];
+
+			if (scene_packs_roots(worn->pack, roots, 1) == 1 && roots[0] != NONE && tag_get_group_tag(roots[0]) == 'bipd')
+			{
+				struct object_definition const *definition = (struct object_definition const *)tag_get('bipd', roots[0]);
+
+				__atomic_store_n(&worn->model_tag, definition->object.model.index, __ATOMIC_RELEASE);
+				platform_log("player looks: %s loaded: model %08lx", worn->pack, (unsigned long)definition->object.model.index);
+			}
+		}
+		else if (state == _scene_pack_state_failed)
+		{
+			char why[SCENE_PACK_WHY_SIZE];
+
+			scene_packs_status(worn->pack, NULL, why, sizeof(why));
+			platform_log("player looks: %s not worn: %s", worn->pack, why);
+			worn->model_tag = 0;
+		}
+	}
+#endif
+}
+
+#ifndef HALO_VITA
+/* a node's name without "bip01 ", spaces and capitals: Halo CE's "bip01 l
+thigh", Halo 2's "l thigh" and Halo 3's "l_thigh" alike */
+static void node_key(char const *name, char *key, long size)
+{
+	long i = 0;
+
+	if (!strncmp(name, "bip01 ", 6))
+		name += 6;
+	for (; name[i] && i + 1 < size; i++)
+		key[i] = name[i] == ' ' ? '_' : (name[i] >= 'A' && name[i] <= 'Z' ? (char)(name[i] + 32) : name[i]);
+	key[i] = 0;
+}
+
+/* each of the worn model's nodes the same name's of the biped's model, else its
+nearest ancestor's that has one */
+static boolean node_map_make(struct worn_look *worn, long biped_model)
+{
+	struct model const *from = model_definition_get(worn->model_tag), *to = model_definition_get(biped_model);
+	struct model_node const *from_nodes = (struct model_node const *)from->nodes.address;
+	struct model_node const *to_nodes = (struct model_node const *)to->nodes.address;
+	short i, j;
+
+	if (from->nodes.count > MAXIMUM_DRAWN_NODES)
+		return FALSE;
+	worn->identity = from->nodes.count == to->nodes.count;
+	for (i = 0; i < from->nodes.count; i++)
+	{
+		short up = i, found = 0;
+
+		while (up != NONE)
+		{
+			char key[40], other[40];
+			boolean matched = FALSE;
+
+			node_key(from_nodes[up].name, key, sizeof(key));
+			for (j = 0; j < to->nodes.count && !matched; j++)
+			{
+				node_key(to_nodes[j].name, other, sizeof(other));
+				if (!strcmp(key, other))
+				{
+					found = j;
+					matched = TRUE;
+				}
+			}
+			if (matched)
+				break;
+			up = from_nodes[up].parent_node_index;
+		}
+		worn->node_map[i] = found;
+		if (found != i)
+			worn->identity = FALSE;
+	}
+	worn->node_count = from->nodes.count;
+	worn->map_model = biped_model;
+	return TRUE;
+}
+#endif
+
+void player_looks_draw(long object_index, long *model_index, real_matrix4x3 const **node_matrices, char const **region_permutations,
+	real_rgb_color const **change_colors)
+{
+	struct unit_datum *unit;
+	struct player_look look;
+	short secondary = NONE, worn_index = NONE;
+	unsigned long rgb;
+
+#ifndef HALO_VITA
+	if (object_index != NONE && object_index == menu_scene_spartan_object())
+	{
+		if (player_looks.preview_secondary_set)
+			secondary = player_looks.preview_secondary;
+	}
+	else
+	{
+		short index;
+
+		if (!game_in_progress() || !level_multiplayer() || !(unit = unit_try_and_get(object_index)))
+			return;
+		if (unit->unit.player_index != NONE && player_looks_of_player(unit->unit.player_index, &look))
+		{
+			char name[PACK_NAME_SIZE];
+			char const *pack = pack_of_look(&look, level_halo2(), name, sizeof(name));
+
+			secondary = look.secondary;
+			for (index = 0; pack && index < player_looks.worn_count; index++)
+			{
+				if (!strcmp(player_looks.worn[index].pack, pack))
+					worn_index = index;
+			}
+			/* (remembered: its body keeps it) */
+			if (worn_index != NONE)
+			{
+				for (index = 0; index < MAXIMUM_REMEMBERED; index++)
+				{
+					if (player_looks.remembered[index].object_index == object_index)
+						break;
+				}
+				if (index == MAXIMUM_REMEMBERED)
+				{
+					index = player_looks.remembered_next;
+					player_looks.remembered_next = (short)((index + 1) % MAXIMUM_REMEMBERED);
+					player_looks.remembered[index].object_index = object_index;
+				}
+				player_looks.remembered[index].worn = worn_index;
+				player_looks.remembered[index].secondary = secondary;
+			}
+		}
+		else
+		{
+			for (index = 0; index < MAXIMUM_REMEMBERED; index++)
+			{
+				if (player_looks.remembered[index].object_index == object_index && object_index != 0)
+				{
+					worn_index = player_looks.remembered[index].worn;
+					secondary = player_looks.remembered[index].secondary;
+				}
+			}
+		}
+		if (secondary == NONE)
+			return;
+	}
+	if (worn_index != NONE)
+	{
+		struct worn_look *worn = &player_looks.worn[worn_index];
+		long model_tag = __atomic_load_n(&worn->model_tag, __ATOMIC_ACQUIRE);
+
+		if (model_tag != NONE && model_tag != 0 && *model_index != NONE)
+		{
+			if (worn->map_model != *model_index && !node_map_make(worn, *model_index))
+				return;
+			if (!worn->identity)
+			{
+				short index;
+
+				for (index = 0; index < worn->node_count; index++)
+					drawn_nodes[index] = (*node_matrices)[worn->node_map[index]];
+				*node_matrices = drawn_nodes;
+			}
+			*model_index = model_tag;
+			*region_permutations = drawn_permutations;
+		}
+	}
+	/* the second colour: this engine's objects have it only where a level gave
+	it. A look's is the emblem's, one of Halo 2's eighteen; without Halo 2's
+	files, of Halo CE's eighteen */
+	rgb = h2_emblem_available() ? h2_emblem_color_rgb(secondary) : player_cosmetics_color_rgb(secondary);
+	memcpy(drawn_colors, *change_colors, sizeof(drawn_colors));
+	drawn_colors[3].red = ((rgb >> 16) & 0xFF) / 255.0f;
+	drawn_colors[3].green = ((rgb >> 8) & 0xFF) / 255.0f;
+	drawn_colors[3].blue = (rgb & 0xFF) / 255.0f;
+	/* (a test's colours: HALO_TEST_LOOK_COLORS="RRGGBB RRGGBB") */
+	{
+		char const *setting = getenv("HALO_TEST_LOOK_COLORS");
+		unsigned long first, second;
+
+		if (setting && sscanf(setting, "%lx %lx", &first, &second) == 2)
+		{
+			drawn_colors[2].red = ((first >> 16) & 0xFF) / 255.0f;
+			drawn_colors[2].green = ((first >> 8) & 0xFF) / 255.0f;
+			drawn_colors[2].blue = (first & 0xFF) / 255.0f;
+			drawn_colors[3].red = ((second >> 16) & 0xFF) / 255.0f;
+			drawn_colors[3].green = ((second >> 8) & 0xFF) / 255.0f;
+			drawn_colors[3].blue = (second & 0xFF) / 255.0f;
+		}
+	}
+	*change_colors = drawn_colors;
+#else
+	(void)object_index, (void)model_index, (void)node_matrices, (void)region_permutations, (void)change_colors, (void)unit, (void)look,
+		(void)secondary, (void)worn_index, (void)rgb;
+#endif
+}
+
+char const *player_looks_preview_pack(struct player_look_saved const *saved)
+{
+	static char name[PACK_NAME_SIZE];
+	struct player_look look;
+
+	saved_to_look(saved, 0, &look);
+	if (look.model != PLAYER_LOOK_MODEL_H3_SPARTAN && look.model != PLAYER_LOOK_MODEL_H3_ELITE)
+		return NULL;
+	return pack_of_look(&look, TRUE, name, sizeof(name));
+}
+
+void player_looks_preview_secondary(short color)
+{
+	player_looks.preview_secondary = color;
+	player_looks.preview_secondary_set = color != NONE;
+}
+
+boolean player_looks_command(char const *arguments)
+{
+	short model, part;
+
+	(void)arguments;
+	for (model = 0; model < PLAYER_LOOK_MODELS; model++)
+	{
+		platform_log("player looks: %s: %s", player_looks_model_name(model), player_looks_model_offered(model) ? "offered" : "hidden");
+		for (part = 0; part < PLAYER_LOOK_PARTS; part++)
+		{
+			if (player_looks_part_count(model, part))
+				platform_log("player looks:   part %d: %d choices", part, player_looks_part_count(model, part));
+		}
+	}
+	return TRUE;
+}

@@ -51,6 +51,7 @@ int platform_mcc_root(char *out, unsigned long out_size);
 /* ---------- constants */
 
 #define SPARTAN_MODE_TAG "objects\\characters\\masterchief\\mp_masterchief\\mp_masterchief"
+#define ELITE_MODE_TAG "objects\\characters\\elite\\mp_elite\\mp_elite"
 
 enum
 {
@@ -72,9 +73,26 @@ enum
 	MAXIMUM_MESHES = 16,
 	MAXIMUM_REQUESTS = 2 * MAXIMUM_MESHES + 2 * H3_SPARTAN_MAXIMUM_BITMAPS,
 
-	/* a multipurpose map's side, and the largest base map kept */
-	MULTIPURPOSE_SIDE = 512,
+	/* a multipurpose map's and a bump map's side, and the largest base map kept */
+	MULTIPURPOSE_SIDE = 1024,
+	BUMP_SIDE = 1024,
 	MAXIMUM_BASE_SIDE = 1024,
+
+	/* Halo 3's bitmap formats of its bump maps: two channels, BC5 and signed
+	bytes (their sizes checked against the top levels' pages) */
+	H3_FORMAT_V8U8 = 22,
+	H3_FORMAT_DXN = 33,
+};
+
+/* a material's textures wanted */
+enum
+{
+	_material_base = 0,
+	_material_change_colour,
+	_material_detail,
+	_material_bump,
+	_material_illum,
+	MATERIAL_TEXTURES
 };
 
 /* ---------- structures */
@@ -214,8 +232,10 @@ H3_ALIGN static unsigned long mip_bytes(unsigned short format, unsigned long w, 
 	h = h ? h : 1;
 	if (format == 14)
 		return ((w + 3) / 4) * ((h + 3) / 4) * 8;
-	if (format == 15 || format == 16)
+	if (format == 15 || format == 16 || format == H3_FORMAT_DXN)
 		return ((w + 3) / 4) * ((h + 3) / 4) * 16;
+	if (format == H3_FORMAT_V8U8)
+		return w * h * 2;
 	return 0;
 }
 
@@ -276,6 +296,31 @@ H3_ALIGN static void dxt_alpha(unsigned char const *b, unsigned char out[16][4])
 	}
 	for (i = 0; i < 16; i++)
 		out[i][3] = (unsigned char)a[(bits >> (3 * i)) & 7];
+}
+
+/* a signed BC5 channel's block, made unsigned (0x80 zero) in out's alpha */
+H3_ALIGN static void dxn_channel(unsigned char const *b, unsigned char out[16][4])
+{
+	unsigned long long bits = 0;
+	long a[8];
+	int i;
+
+	for (i = 0; i < 6; i++)
+		bits |= (unsigned long long)b[2 + i] << (8 * i);
+	a[0] = (signed char)b[0], a[1] = (signed char)b[1];
+	if (a[0] > a[1])
+	{
+		for (i = 2; i < 8; i++)
+			a[i] = ((8 - i) * a[0] + (i - 1) * a[1]) / 7;
+	}
+	else
+	{
+		for (i = 2; i < 6; i++)
+			a[i] = ((6 - i) * a[0] + (i - 1) * a[1]) / 5;
+		a[6] = -127, a[7] = 127;
+	}
+	for (i = 0; i < 16; i++)
+		out[i][3] = (unsigned char)(a[(bits >> (3 * i)) & 7] + 128 > 255 ? 255 : a[(bits >> (3 * i)) & 7] + 128);
 }
 
 /* a DXT level as RGBA (malloc's; NULL if the format is another) */
@@ -351,28 +396,123 @@ H3_ALIGN static long method_texture(struct h3_cache *cache, long method_tag, cha
 	return NONE;
 }
 
-/* the permutation of a region a look names, else "base" */
-H3_ALIGN static void look_permutation(char const *look, char const *region, char *out, unsigned long size)
+/* a render method's value of name (four numbers; a colour's three, its alpha
+fourth): FALSE if its template has none */
+H3_ALIGN static boolean method_argument(struct h3_cache *cache, long method_tag, char const *name, float *out)
+{
+	struct h3_cache_tag method, template_info;
+	long count, name_count, value_count, i;
+	unsigned long postprocess, names, values;
+
+	if (!h3_cache_tag_get(cache, method_tag, &method) ||
+		!h3_cache_block(cache, method.address + 0x28, 0x8C, &count, &postprocess) || count < 1 ||
+		!h3_cache_tag_get(cache, h3_cache_reference(cache, postprocess), &template_info) ||
+		!h3_cache_block(cache, template_info.address + 0x48, 4, &name_count, &names) ||
+		!h3_cache_block(cache, postprocess + 0x1C, 0x10, &value_count, &values))
+	{
+		return FALSE;
+	}
+	for (i = 0; i < name_count && i < value_count; i++)
+	{
+		if (!strcmp(h3_cache_string(cache, h3_cache_read32(cache, names + 4 * i)), name))
+		{
+			unsigned char const *value = h3_cache_at(cache, values + 0x10 * (unsigned long)i, 0x10);
+			int c;
+
+			if (!value)
+				return FALSE;
+			for (c = 0; c < 4; c++)
+				out[c] = readf(value + 4 * c);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* a render method's template's option of a category (the digits of its name,
+_3_2_0_1_1_2_7_0_0_1_0_0_0: albedo, bump, alpha test, specular mask, material
+model, environment map, self-illumination, blend mode...): -1 if none */
+H3_ALIGN static int method_option(struct h3_cache *cache, long method_tag, int category)
+{
+	struct h3_cache_tag method;
+	long count;
+	unsigned long postprocess;
+	char const *path, *at;
+	int i;
+
+	if (!h3_cache_tag_get(cache, method_tag, &method) ||
+		!h3_cache_block(cache, method.address + 0x28, 0x8C, &count, &postprocess) || count < 1)
+	{
+		return -1;
+	}
+	path = h3_cache_tag_name(cache, h3_cache_reference(cache, postprocess));
+	at = strrchr(path, '\\');
+	at = at ? at + 1 : path;
+	for (i = 0; i <= category; i++)
+	{
+		if (*at != '_' || at[1] < '0' || at[1] > '9')
+			return -1;
+		if (i == category)
+			return atoi(at + 1);
+		at = strchr(at + 1, '_');
+		if (!at)
+			return -1;
+	}
+	return -1;
+}
+
+H3_ALIGN static unsigned long colour_packed(float const *c, float scale)
+{
+	unsigned long out = 0;
+	int k;
+
+	for (k = 0; k < 3; k++)
+	{
+		float v = c[k] * scale;
+
+		out = (out << 8) | (unsigned long)(v <= 0.0f ? 0 : v >= 1.0f ? 255 : (long)(v * 255.0f + 0.5f));
+	}
+	return out;
+}
+
+/* a look's value of a name: FALSE if it names none */
+H3_ALIGN static boolean look_value(char const *look, char const *key, char *out, unsigned long size)
 {
 	char const *at = look;
-	unsigned long length = (unsigned long)strlen(region);
+	unsigned long length = (unsigned long)strlen(key);
+	boolean found = FALSE;
 
-	snprintf(out, size, "base");
 	while (at && *at)
 	{
 		char const *comma = strchr(at, ',');
 		unsigned long item = comma ? (unsigned long)(comma - at) : (unsigned long)strlen(at);
 
-		if (item > length + 1 && at[length] == '=' && !strncmp(at, region, length) && item - length - 1 < size)
+		if (item > length + 1 && at[length] == '=' && !strncmp(at, key, length) && item - length - 1 < size)
 		{
 			memcpy(out, at + length + 1, item - length - 1);
 			out[item - length - 1] = 0;
+			found = TRUE;
 		}
 		at = comma ? comma + 1 : NULL;
 	}
+	return found;
 }
 
-H3_ALIGN static struct h3_cache *spartan_cache(char *why, long why_size, char *directory, unsigned long directory_size)
+/* a permutation is one to wear: it has a mesh, and it is not the old body's
+(whose name says "legacy"; its mesh holds the arms and legs too) */
+H3_ALIGN static boolean permutation_real(char const *name, short first_mesh)
+{
+	return first_mesh >= 0 && strcmp(name, "empty") && strncmp(name, "legacy", 6);
+}
+
+H3_ALIGN static short look_model(char const *look)
+{
+	char model[16];
+
+	return look_value(look, "model", model, sizeof(model)) && !strcmp(model, "elite") ? H3_MODEL_ELITE : H3_MODEL_SPARTAN;
+}
+
+H3_ALIGN static struct h3_cache *spartan_cache(char *why, long why_size, char *directory, unsigned long directory_size, char const *mode_tag)
 {
 	static char const *const maps[] = H3_SPARTAN_MAPS;
 	unsigned long i;
@@ -386,7 +526,7 @@ H3_ALIGN static struct h3_cache *spartan_cache(char *why, long why_size, char *d
 	{
 		struct h3_cache *cache = h3_cache_open(directory, maps[i], why, why_size);
 
-		if (cache && h3_cache_find_tag(cache, 'mode', SPARTAN_MODE_TAG) != NONE)
+		if (cache && h3_cache_find_tag(cache, 'mode', mode_tag) != NONE)
 			return cache;
 		if (cache)
 			h3_cache_close(cache);
@@ -533,20 +673,77 @@ H3_ALIGN static unsigned char *image_rgba(struct image_wanted const *image, unsi
 		image->chain ? dxt_rgba(image->chain, image->chain_size, *w, *h, image->format) : NULL;
 }
 
-/* its multipurpose map: red specular (the base map's alpha), green self
-illumination (none), blue the primary colour's mask, alpha the secondary's:
-A4R4G4B4, swizzled */
-H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const *name, struct image_wanted const *base,
-	struct image_wanted const *cc, short *made)
+/* a square map of side's RGBA as A8R8G8B8 with its mip levels, swizzled, a
+bitmap of the Spartan's (rgba taken): its index */
+H3_ALIGN static short argb_bitmap_make(struct h3_spartan *spartan, char const *name, char const *suffix, unsigned char *rgba,
+	unsigned long side)
 {
-	unsigned long bw, bh, cw, ch, x, y, side = MULTIPURPOSE_SIDE;
-	unsigned char *b = image_rgba(base, &bw, &bh), *c = image_rgba(cc, &cw, &ch), *out = malloc(side * side * 2);
 	struct h3_spartan_bitmap *bitmap;
+	unsigned long size = 0, s, x, y, at = 0;
+	unsigned short levels = 0;
+	unsigned char *out;
 
-	if (!b || !c || !out || spartan->bitmap_count >= H3_SPARTAN_MAXIMUM_BITMAPS)
+	for (s = side; s >= 4; s /= 2)
+		size += s * s * 4, levels++;
+	if (spartan->bitmap_count >= H3_SPARTAN_MAXIMUM_BITMAPS || !(out = malloc(size)))
+	{
+		free(rgba);
+		return NONE;
+	}
+	for (s = side; s >= 4; s /= 2)
+	{
+		for (y = 0; y < s; y++)
+		{
+			for (x = 0; x < s; x++)
+			{
+				unsigned char const *t = rgba + 4 * (y * s + x);
+				unsigned char *o = out + at + 4 * morton(x, y);
+
+				o[0] = t[2], o[1] = t[1], o[2] = t[0], o[3] = t[3];
+			}
+		}
+		at += s * s * 4;
+		/* (the next level: each four texels' mean, in place) */
+		for (y = 0; y < s / 2; y++)
+		{
+			for (x = 0; x < s / 2; x++)
+			{
+				int c;
+
+				for (c = 0; c < 4; c++)
+				{
+					rgba[4 * (y * (s / 2) + x) + c] = (unsigned char)((rgba[4 * (2 * y * s + 2 * x) + c] + rgba[4 * (2 * y * s + 2 * x + 1) + c] +
+						rgba[4 * ((2 * y + 1) * s + 2 * x) + c] + rgba[4 * ((2 * y + 1) * s + 2 * x + 1) + c] + 2) / 4);
+				}
+			}
+		}
+	}
+	free(rgba);
+	bitmap = &spartan->bitmaps[spartan->bitmap_count];
+	snprintf(bitmap->name, sizeof(bitmap->name), "%.48s %s", name, suffix);
+	bitmap->width = bitmap->height = (unsigned short)side;
+	bitmap->format = H3_SPARTAN_FORMAT_A8R8G8B8;
+	bitmap->mipmaps = (unsigned short)(levels - 1);
+	bitmap->pixels = out;
+	bitmap->size = size;
+	return spartan->bitmap_count++;
+}
+
+/* its multipurpose map: red the specular mask (the base map's alpha), green
+the self-illumination map's red, blue the change colour map's red (the primary
+colour), alpha its green (the secondary) */
+H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const *name, struct image_wanted const *base,
+	struct image_wanted const *cc, struct image_wanted const *illum, short *made)
+{
+	unsigned long bw, bh, cw = 0, ch = 0, iw = 0, ih = 0, x, y, side = MULTIPURPOSE_SIDE;
+	unsigned char *b = image_rgba(base, &bw, &bh), *c = cc ? image_rgba(cc, &cw, &ch) : NULL;
+	unsigned char *g = illum ? image_rgba(illum, &iw, &ih) : NULL, *out = malloc(side * side * 4);
+
+	if (!b || !out || (cc && !c))
 	{
 		free(b);
 		free(c);
+		free(g);
 		free(out);
 		return FALSE;
 	}
@@ -554,30 +751,85 @@ H3_ALIGN static boolean multipurpose_make(struct h3_spartan *spartan, char const
 	{
 		for (x = 0; x < side; x++)
 		{
-			unsigned char const *t = c + 4 * ((y * ch / side) * cw + x * cw / side);
-			unsigned long specular = b[4 * ((y * bh / side) * bw + x * bw / side) + 3] >> 4;
-			/* (blue the colour change, the secondary colour's mask with the
-			primary's: a profile has the one colour here - the shoulders and
-			stripes in it too, not left white) */
-			unsigned long red = t[0] >> 4, green = t[1] >> 4;
-			unsigned long pixel = (green << 12) | (specular << 8) | (red > green ? red : green);
-			unsigned long at = 2 * morton(x, y);
+			unsigned char *o = out + 4 * (y * side + x);
 
-			out[at] = (unsigned char)pixel;
-			out[at + 1] = (unsigned char)(pixel >> 8);
+			o[0] = b[4 * ((y * bh / side) * bw + x * bw / side) + 3];
+			o[1] = g ? g[4 * ((y * ih / side) * iw + x * iw / side)] : 0;
+			o[2] = c ? c[4 * ((y * ch / side) * cw + x * cw / side)] : 0;
+			o[3] = c ? c[4 * ((y * ch / side) * cw + x * cw / side) + 1] : 0;
 		}
 	}
 	free(b);
 	free(c);
-	bitmap = &spartan->bitmaps[spartan->bitmap_count];
-	snprintf(bitmap->name, sizeof(bitmap->name), "%s multipurpose", name);
-	bitmap->width = bitmap->height = (unsigned short)side;
-	bitmap->format = H3_SPARTAN_FORMAT_A4R4G4B4;
-	bitmap->mipmaps = 0;
-	bitmap->pixels = out;
-	bitmap->size = side * side * 2;
-	*made = spartan->bitmap_count++;
-	return TRUE;
+	free(g);
+	*made = argb_bitmap_make(spartan, name, "multipurpose", out, side);
+	return *made != NONE;
+}
+
+/* its bump map as this engine's: each texel a normal in red, green and blue */
+H3_ALIGN static short bump_make(struct h3_spartan *spartan, char const *name, struct image_wanted const *image)
+{
+	unsigned long w = (unsigned long)image->width >> image->level, h = (unsigned long)image->height >> image->level, x, y;
+	unsigned long side = BUMP_SIDE, bw = (w + 3) / 4, bh = (h + 3) / 4;
+	unsigned char const *data = image->top ? image->top : image->chain;
+	unsigned long size = image->top ? image->top_size : image->chain_size;
+	unsigned char *xy = malloc(w * h * 2), *out = malloc(side * side * 4);
+
+	if (!xy || !out || !data || mip_bytes(image->format, w, h) == 0 || mip_bytes(image->format, w, h) > size)
+	{
+		free(xy);
+		free(out);
+		return NONE;
+	}
+	if (image->format == H3_FORMAT_V8U8)
+	{
+		/* (signed: made unsigned) */
+		for (y = 0; y < w * h * 2; y++)
+			xy[y] = (unsigned char)(data[y] ^ 0x80);
+	}
+	else
+	{
+		for (y = 0; y < bh; y++)
+		{
+			for (x = 0; x < bw; x++)
+			{
+				unsigned char const *b = data + 16 * (y * bw + x);
+				unsigned char red[16][4], green[16][4];
+				unsigned long i;
+
+				dxn_channel(b, red);
+				dxn_channel(b + 8, green);
+				for (i = 0; i < 16; i++)
+				{
+					unsigned long px = x * 4 + (i & 3), py = y * 4 + (i >> 2);
+
+					if (px < w && py < h)
+					{
+						xy[2 * (py * w + px)] = red[i][3];
+						xy[2 * (py * w + px) + 1] = green[i][3];
+					}
+				}
+			}
+		}
+	}
+	for (y = 0; y < side; y++)
+	{
+		for (x = 0; x < side; x++)
+		{
+			unsigned char const *t = xy + 2 * ((y * h / side) * w + x * w / side);
+			unsigned char *o = out + 4 * (y * side + x);
+			float u = (float)t[0] / 127.5f - 1.0f, v = (float)t[1] / 127.5f - 1.0f;
+			float z = 1.0f - u * u - v * v;
+
+			z = z > 0.0f ? sqrtf(z) : 0.0f;
+			o[0] = t[0];
+			o[1] = t[1];
+			o[2] = (unsigned char)(127.5f + 127.5f * z);
+			o[3] = 255;
+		}
+	}
+	free(xy);
+	return argb_bitmap_make(spartan, name, "bump", out, side);
 }
 
 /* the kept levels one after another, a bitmap of the Spartan: its index */
@@ -618,11 +870,14 @@ H3_ALIGN static short base_bitmap_make(struct h3_spartan *spartan, struct image_
 /* a material of the Spartan's by its render method; NONE: not drawn (a decal,
 the first person arms' suit) */
 H3_ALIGN static short material_for(struct h3_cache *cache, struct h3_spartan *spartan, long method, long *methods,
-	long *base_tags, long *cc_tags)
+	long (*texture_tags)[MATERIAL_TEXTURES])
 {
 	struct h3_cache_tag t;
+	struct h3_spartan_material *m;
 	char const *path;
 	char const *name;
+	float value[4], coefficient = 0.0f, tint[4] = { 1, 1, 1, 1 };
+	int option;
 	short i;
 
 	for (i = 0; i < spartan->material_count; i++)
@@ -637,17 +892,64 @@ H3_ALIGN static short material_for(struct h3_cache *cache, struct h3_spartan *sp
 	name = name ? name + 1 : path;
 	if (strstr(name, "_fp"))
 		return NONE;
-	i = spartan->material_count++;
+	i = spartan->material_count;
+	m = &spartan->materials[i];
+	memset(m, 0, sizeof(*m));
 	methods[i] = method;
-	snprintf(spartan->materials[i].name, sizeof(spartan->materials[i].name), "%s", name);
-	spartan->materials[i].base_bitmap = spartan->materials[i].multipurpose_bitmap = NONE;
-	base_tags[i] = method_texture(cache, method, "base_map");
-	cc_tags[i] = method_texture(cache, method, "change_color_map");
-	spartan->materials[i].change_colour = cc_tags[i] != NONE;
-	if (base_tags[i] == NONE)
-	{
-		spartan->material_count--;
+	snprintf(m->name, sizeof(m->name), "%s", name);
+	m->base_bitmap = m->multipurpose_bitmap = m->detail_bitmap = m->bump_bitmap = NONE;
+	texture_tags[i][_material_base] = method_texture(cache, method, "base_map");
+	texture_tags[i][_material_change_colour] = method_texture(cache, method, "change_color_map");
+	texture_tags[i][_material_detail] = method_texture(cache, method, "detail_map");
+	texture_tags[i][_material_bump] = method_texture(cache, method, "bump_map");
+	texture_tags[i][_material_illum] = method_texture(cache, method, "self_illum_map");
+	if (texture_tags[i][_material_base] == NONE)
 		return NONE;
+	spartan->material_count++;
+	m->change_colour = texture_tags[i][_material_change_colour] != NONE;
+	m->visor = strstr(name, "visor") != NULL;
+	m->additive = method_option(cache, method, 7) == 1;
+	m->detail_scale[0] = m->detail_scale[1] = 1.0f;
+	m->bump_scale[0] = m->bump_scale[1] = 1.0f;
+	if (method_argument(cache, method, "detail_map", value))
+		m->detail_scale[0] = value[0], m->detail_scale[1] = value[1];
+	if (method_argument(cache, method, "bump_map", value))
+		m->bump_scale[0] = value[0], m->bump_scale[1] = value[1];
+	/* (the highlight: Halo 3's cook-torrance lobe in Halo 2's pass, its tint
+	by the coefficient, its curve by the roughness) */
+	option = method_option(cache, method, 4);
+	if (option > 0 && method_option(cache, method, 3) > 0)
+	{
+		float roughness = 0.3f;
+
+		method_argument(cache, method, "specular_coefficient", &coefficient);
+		if (method_argument(cache, method, "specular_tint", value))
+			memcpy(tint, value, sizeof(tint));
+		m->specular_color = colour_packed(tint, 1.0f);
+		m->specular_glancing_color = method_argument(cache, method, "fresnel_color", value) ? colour_packed(value, 1.0f) : m->specular_color;
+		if (method_argument(cache, method, "roughness", value))
+			roughness = value[0];
+		m->specular_type = roughness < 0.22f ? 3 : roughness < 0.33f ? 1 : 2;
+		m->specular_strength = coefficient > 1.0f ? 1.0f : coefficient;
+		/* (the reflection: Halo 3's environment map's share, tinted) */
+		if (method_option(cache, method, 5) > 0)
+		{
+			float contribution = 0.0f;
+
+			method_argument(cache, method, "environment_map_specular_contribution", &contribution);
+			m->reflection = contribution * coefficient;
+			m->reflection_glancing = contribution > 0.0f ? 1.0f : 0.0f;
+			m->reflection_tint[0] = m->reflection_tint[1] = m->reflection_tint[2] = 1.0f;
+			if (method_argument(cache, method, "env_tint_color", value))
+				memcpy(m->reflection_tint, value, sizeof(m->reflection_tint));
+		}
+	}
+	m->illum_color[0] = m->illum_color[1] = m->illum_color[2] = 1.0f;
+	if (texture_tags[i][_material_illum] != NONE)
+	{
+		m->illuminated = TRUE;
+		if (method_argument(cache, method, "self_illum_color", value))
+			memcpy(m->illum_color, value, sizeof(m->illum_color));
 	}
 	return i;
 }
@@ -902,7 +1204,8 @@ H3_ALIGN boolean h3_spartan_offered(void)
 H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *skeleton, char const *look, char *why, long why_size)
 {
 	char directory[1100];
-	struct h3_cache *cache = spartan_cache(why, why_size, directory, sizeof(directory));
+	char const *mode_tag = look_model(look) == H3_MODEL_ELITE ? ELITE_MODE_TAG : SPARTAN_MODE_TAG;
+	struct h3_cache *cache = spartan_cache(why, why_size, directory, sizeof(directory), mode_tag);
 	struct h3_spartan *spartan = NULL;
 	struct h3_resource geometry;
 	struct h3_resource *image_resources = NULL;
@@ -915,8 +1218,8 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	struct h3_page_request *requests = NULL;
 	long request_count = 0;
 	struct image_wanted *images = NULL;
-	long methods[H3_SPARTAN_MAXIMUM_MATERIALS], base_tags[H3_SPARTAN_MAXIMUM_MATERIALS], cc_tags[H3_SPARTAN_MAXIMUM_MATERIALS];
-	short base_image[H3_SPARTAN_MAXIMUM_MATERIALS], cc_image[H3_SPARTAN_MAXIMUM_MATERIALS];
+	long methods[H3_SPARTAN_MAXIMUM_MATERIALS], texture_tags[H3_SPARTAN_MAXIMUM_MATERIALS][MATERIAL_TEXTURES];
+	short material_images[H3_SPARTAN_MAXIMUM_MATERIALS][MATERIAL_TEXTURES];
 	short *part_materials[MAXIMUM_MESHES];
 	long image_count = 0;
 	float bounds[10];
@@ -930,7 +1233,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	memset(part_materials, 0, sizeof(part_materials));
 	if (!cache)
 		return NULL;
-	tag = h3_cache_find_tag(cache, 'mode', SPARTAN_MODE_TAG);
+	tag = h3_cache_find_tag(cache, 'mode', mode_tag);
 	if (tag == NONE || !h3_cache_tag_get(cache, tag, &mode) ||
 		!h3_cache_block(cache, mode.address + MODE_NODES, MODE_NODE_SIZE, &node_count, &nodes) || node_count < 1 || node_count > MAXIMUM_H3_NODES ||
 		!h3_cache_block(cache, mode.address + MODE_REGIONS, MODE_REGION_SIZE, &region_count, &regions) || region_count < 1 ||
@@ -942,6 +1245,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 		why_set(why, why_size, "Halo 3's Spartan's model is not as expected%s", NULL);
 		goto done;
 	}
+	memset(material_images, 0xFF, sizeof(material_images));
 	spartan = malloc(sizeof(*spartan));
 	requests = malloc(MAXIMUM_REQUESTS * sizeof(*requests));
 	images = malloc(H3_SPARTAN_MAXIMUM_BITMAPS * sizeof(*images));
@@ -1034,19 +1338,34 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 		char name[48], wanted_name[48];
 
 		snprintf(name, sizeof(name), "%s", h3_cache_string(cache, h3_cache_read32(cache, region)));
-		look_permutation(look, name, wanted_name, sizeof(wanted_name));
+		boolean named = look_value(look, name, wanted_name, sizeof(wanted_name));
+
 		if (!h3_cache_block(cache, region + 4, MODE_PERMUTATION_SIZE, &permutation_count, &permutations))
 			continue;
+		/* (what the look names; else "base"; else the first to wear - the
+		Elite's chest has no base) */
 		for (j = 0; j < permutation_count; j++)
 		{
-			if (!strcmp(h3_cache_string(cache, h3_cache_read32(cache, permutations + MODE_PERMUTATION_SIZE * (unsigned long)j)), wanted_name))
+			unsigned char const *p = h3_cache_at(cache, permutations + MODE_PERMUTATION_SIZE * (unsigned long)j, MODE_PERMUTATION_SIZE);
+			char const *text = p ? h3_cache_string(cache, read32(p)) : "";
+			short first = p ? read16(p + 4) : NONE;
+
+			if (!permutation_real(text, first))
+				continue;
+			if (named && !strcmp(text, wanted_name))
+			{
+				chosen = j;
+				break;
+			}
+			if (!strcmp(text, "base"))
+				chosen = j;
+			else if (chosen == NONE)
 				chosen = j;
 		}
 		if (chosen == NONE)
-		{
-			platform_log("h3 spartan: region %s has no permutation %s", name, wanted_name);
 			continue;
-		}
+		snprintf(wanted_name, sizeof(wanted_name), "%s", h3_cache_string(cache,
+			h3_cache_read32(cache, permutations + MODE_PERMUTATION_SIZE * (unsigned long)chosen)));
 		{
 			unsigned char const *p = h3_cache_at(cache, permutations + MODE_PERMUTATION_SIZE * (unsigned long)chosen, MODE_PERMUTATION_SIZE);
 			short first = p ? read16(p + 4) : NONE, count = p ? read16(p + 6) : 0;
@@ -1110,34 +1429,29 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 
 			if (material >= 0 && material < material_count)
 				method = h3_cache_reference(cache, materials + MODE_MATERIAL_SIZE * (unsigned long)material);
-			part_materials[i][j] = method != NONE ? material_for(cache, spartan, method, methods, base_tags, cc_tags) : NONE;
+			part_materials[i][j] = method != NONE ? material_for(cache, spartan, method, methods, texture_tags) : NONE;
 			if (spartan->material_count > before)
 			{
 				short m = before;
-				long k;
+				int texture;
 
-				base_image[m] = cc_image[m] = NONE;
-				for (k = 0; k < image_count; k++)
+				for (texture = 0; texture < MATERIAL_TEXTURES; texture++)
 				{
-					if (images[k].tag == base_tags[m])
-						base_image[m] = (short)k;
-					if (cc_tags[m] != NONE && images[k].tag == cc_tags[m])
-						cc_image[m] = (short)k;
-				}
-				if (base_image[m] == NONE)
-				{
-					if (image_plan(cache, base_tags[m], MAXIMUM_BASE_SIDE, &images[image_count], requests, &request_count,
-						&image_resource_count, image_resources, H3_SPARTAN_MAXIMUM_BITMAPS))
+					long wanted_tag = texture_tags[m][texture], k;
+
+					material_images[m][texture] = NONE;
+					if (wanted_tag == NONE)
+						continue;
+					for (k = 0; k < image_count; k++)
 					{
-						base_image[m] = (short)image_count++;
+						if (images[k].tag == wanted_tag)
+							material_images[m][texture] = (short)k;
 					}
-				}
-				if (cc_tags[m] != NONE && cc_image[m] == NONE)
-				{
-					if (image_plan(cache, cc_tags[m], MAXIMUM_BASE_SIDE, &images[image_count], requests, &request_count,
-						&image_resource_count, image_resources, H3_SPARTAN_MAXIMUM_BITMAPS))
+					if (material_images[m][texture] == NONE && image_count < H3_SPARTAN_MAXIMUM_BITMAPS &&
+						request_count + 2 <= MAXIMUM_REQUESTS && image_plan(cache, wanted_tag, MAXIMUM_BASE_SIDE, &images[image_count],
+							requests, &request_count, &image_resource_count, image_resources, H3_SPARTAN_MAXIMUM_BITMAPS))
 					{
-						cc_image[m] = (short)image_count++;
+						material_images[m][texture] = (short)image_count++;
 					}
 				}
 			}
@@ -1163,28 +1477,61 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 	}
 	/* the bitmaps */
 	{
-		short made_base[H3_SPARTAN_MAXIMUM_BITMAPS];
+		short made_base[H3_SPARTAN_MAXIMUM_BITMAPS], made_bump[H3_SPARTAN_MAXIMUM_BITMAPS];
 
 		for (i = 0; i < image_count; i++)
-			made_base[i] = NONE;
+			made_base[i] = made_bump[i] = NONE;
 		for (i = 0; i < spartan->material_count; i++)
 		{
 			struct h3_spartan_material *m = &spartan->materials[i];
+			short const *wanted_images = material_images[i];
+			struct image_wanted const *base = wanted_images[_material_base] != NONE ? &images[wanted_images[_material_base]] : NULL;
+			struct image_wanted const *cc = wanted_images[_material_change_colour] != NONE ? &images[wanted_images[_material_change_colour]] : NULL;
+			struct image_wanted const *illum = wanted_images[_material_illum] != NONE ? &images[wanted_images[_material_illum]] : NULL;
+			short image;
 
-			if (base_image[i] == NONE)
+			if (!base)
 				continue;
-			if (made_base[base_image[i]] == NONE)
+			image = wanted_images[_material_base];
+			if (made_base[image] == NONE)
 			{
-				char const *path = h3_cache_tag_name(cache, images[base_image[i]].tag);
+				char const *path = h3_cache_tag_name(cache, base->tag);
 				char const *name = strrchr(path, '\\');
 
-				made_base[base_image[i]] = base_bitmap_make(spartan, &images[base_image[i]], name ? name + 1 : path);
+				made_base[image] = base_bitmap_make(spartan, base, name ? name + 1 : path);
 			}
-			m->base_bitmap = made_base[base_image[i]];
-			if (cc_image[i] != NONE)
-				multipurpose_make(spartan, m->name, &images[base_image[i]], &images[cc_image[i]], &m->multipurpose_bitmap);
-			m->change_colour = m->multipurpose_bitmap != NONE;
-			platform_log("h3 spartan: material %s: base %d multipurpose %d", m->name, m->base_bitmap, m->multipurpose_bitmap);
+			m->base_bitmap = made_base[image];
+			if (cc || illum || m->specular_strength > 0.0f)
+				multipurpose_make(spartan, m->name, base, cc, illum, &m->multipurpose_bitmap);
+			m->change_colour = cc && m->multipurpose_bitmap != NONE;
+			m->illuminated = illum && m->multipurpose_bitmap != NONE;
+			image = wanted_images[_material_detail];
+			if (image != NONE)
+			{
+				if (made_base[image] == NONE)
+				{
+					char const *path = h3_cache_tag_name(cache, images[image].tag);
+					char const *name = strrchr(path, '\\');
+
+					made_base[image] = base_bitmap_make(spartan, &images[image], name ? name + 1 : path);
+				}
+				m->detail_bitmap = made_base[image];
+			}
+			image = wanted_images[_material_bump];
+			if (image != NONE)
+			{
+				if (made_bump[image] == NONE)
+				{
+					char const *path = h3_cache_tag_name(cache, images[image].tag);
+					char const *name = strrchr(path, '\\');
+
+					made_bump[image] = bump_make(spartan, name ? name + 1 : path, &images[image]);
+				}
+				m->bump_bitmap = made_bump[image];
+			}
+			platform_log("h3 spartan: material %s: base %d multipurpose %d detail %d bump %d specular %.2f type %d reflection %.2f%s%s", m->name,
+				m->base_bitmap, m->multipurpose_bitmap, m->detail_bitmap, m->bump_bitmap, m->specular_strength, m->specular_type, m->reflection,
+				m->visor ? " visor" : "", m->additive ? " additive" : "");
 		}
 	}
 	ok = TRUE;
@@ -1233,10 +1580,58 @@ H3_ALIGN void h3_spartan_free(struct h3_spartan *spartan)
 	free(spartan);
 }
 
+H3_ALIGN boolean h3_model_catalog_read(short model, struct h3_model_catalog *catalog)
+{
+	char directory[1100], why[H3_SPARTAN_WHY_SIZE];
+	char const *mode_tag = model == H3_MODEL_ELITE ? ELITE_MODE_TAG : SPARTAN_MODE_TAG;
+	struct h3_cache *cache = spartan_cache(why, sizeof(why), directory, sizeof(directory), mode_tag);
+	struct h3_cache_tag mode;
+	long region_count = 0, i, j, count;
+	unsigned long regions, permutations, hash = 2166136261UL;
+
+	memset(catalog, 0, sizeof(*catalog));
+	if (!cache)
+		return FALSE;
+	if (h3_cache_tag_get(cache, h3_cache_find_tag(cache, 'mode', mode_tag), &mode) &&
+		h3_cache_block(cache, mode.address + MODE_REGIONS, MODE_REGION_SIZE, &region_count, &regions))
+	{
+		for (i = 0; i < region_count && catalog->region_count < H3_CATALOG_MAXIMUM_REGIONS; i++)
+		{
+			unsigned long region = regions + MODE_REGION_SIZE * (unsigned long)i;
+			short out = catalog->region_count;
+			char const *text = h3_cache_string(cache, h3_cache_read32(cache, region));
+			unsigned long k;
+
+			if (!h3_cache_block(cache, region + 4, MODE_PERMUTATION_SIZE, &count, &permutations))
+				continue;
+			snprintf(catalog->regions[out].name, H3_CATALOG_NAME_SIZE, "%s", text);
+			for (j = 0; j < count && catalog->regions[out].permutation_count < H3_CATALOG_MAXIMUM_PERMUTATIONS; j++)
+			{
+				unsigned char const *p = h3_cache_at(cache, permutations + MODE_PERMUTATION_SIZE * (unsigned long)j, MODE_PERMUTATION_SIZE);
+
+				if (!p)
+					continue;
+				text = h3_cache_string(cache, read32(p));
+				if (!permutation_real(text, read16(p + 4)) || strlen(text) >= H3_CATALOG_NAME_SIZE)
+					continue;
+				snprintf(catalog->regions[out].permutations[catalog->regions[out].permutation_count++], H3_CATALOG_NAME_SIZE, "%s", text);
+				for (k = 0; text[k]; k++)
+					hash = ((hash ^ (unsigned char)text[k]) * 16777619UL) & 0xFFFFFFFFUL;
+				hash = ((hash ^ '/') * 16777619UL) & 0xFFFFFFFFUL;
+			}
+			catalog->region_count++;
+		}
+	}
+	catalog->identity = hash;
+	catalog->read = catalog->region_count > 0;
+	h3_cache_close(cache);
+	return catalog->read;
+}
+
 H3_ALIGN void h3_spartan_log_permutations(void)
 {
 	char directory[1100], why[H3_SPARTAN_WHY_SIZE];
-	struct h3_cache *cache = spartan_cache(why, sizeof(why), directory, sizeof(directory));
+	struct h3_cache *cache = spartan_cache(why, sizeof(why), directory, sizeof(directory), SPARTAN_MODE_TAG);
 	struct h3_cache_tag mode;
 	long region_count, i, j, count;
 	unsigned long regions, permutations;

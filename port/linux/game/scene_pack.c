@@ -107,6 +107,9 @@ enum
 	/* the pack's tags' salts before they are the game's (scene_pack_rebase) */
 	PACK_FIRST_SALT = 0x1000,
 
+	/* (h2_materials.h: H2_MODEL_MATERIAL_EXTENSION_OFFSET) */
+	SHADER_MODEL_EXTENSION = 0x50,
+
 	/* (a backdrop's) a structure bsp's header (cache_files.c's struct
 	cache_file_structure_bsp_header: its root, its vertex buffers, its
 	lightmaps' vertex buffers, a signature), a material's (structure_material:
@@ -862,9 +865,11 @@ boolean scene_pack_recipe_parse(
 			map->file_size = (unsigned long)size;
 			map->checksum = (unsigned long)strtoul(checksum_text, &end, 16);
 		}
-		else if (!strcmp(word, "h3spartan") && !*rest)
+		/* (Halo 3's model of a look: h3_spartan.h; the look a word, no spaces) */
+		else if (!strcmp(word, "h3spartan") && strlen(rest) < sizeof(recipe->h3_look) && !strpbrk(rest, " \t"))
 		{
 			recipe->h3_spartan = TRUE;
+			memcpy(recipe->h3_look, rest, strlen(rest) + 1);
 		}
 		else if (!strcmp(word, "blocks") && !*rest)
 		{
@@ -2093,6 +2098,15 @@ static void schema_walk_element(struct schema_walk *walk, struct tag_schema_defi
 static unsigned char *build_resolve(void *context, unsigned long address, unsigned long size)
 {
 	return source_at(context, address, size);
+}
+
+/* a model shader's bump map's tag index, in its extension (h2_materials.h:
+Halo 3's Spartan's), a reference no schema knows: NULL if the shader has none */
+static unsigned char *shader_bump_index(unsigned char *extension)
+{
+	if (!extension || read_u32(extension) != 'h2mo' || read_u32(extension + 4) == (unsigned long)NONE)
+		return NULL;
+	return extension + 4;
 }
 
 /* (the closure) a tag index's tag needed too */
@@ -3513,6 +3527,14 @@ static void build_tags(struct build_state *state, unsigned long file_length)
 		schema_walk_element(&walk, group->definition, tag->source_base, 0);
 		if (walk.failed)
 			build_fail(state, "the source map has a tag the schema cannot walk%s", NULL);
+		if (tag->group_tag == 'soso')
+		{
+			unsigned char *bump = shader_bump_index(source_at(state, tag->source_base + SHADER_MODEL_EXTENSION, 8));
+
+			if (bump)
+				pack_tag_add(state, source_tag(state, (long)read_u32(bump)));
+			tag = &state->pack_tags[index];
+		}
 	}
 	if (state->failed)
 		return;
@@ -3569,6 +3591,20 @@ static void build_tags(struct build_state *state, unsigned long file_length)
 			bitmap_fixups(state, tag, file_length);
 		else if (tag->group_tag == 'snd!')
 			sound_fixups(state, tag, index);
+		else if (tag->group_tag == 'soso')
+		{
+			unsigned char *bump = shader_bump_index(source_at(state, tag->source_base + SHADER_MODEL_EXTENSION, 8));
+
+			if (bump)
+			{
+				long out = extent_map(state, tag->source_base + SHADER_MODEL_EXTENSION + 4, 4);
+
+				if (out == NONE)
+					build_fail(state, "the source map has a tag field the copy missed%s", NULL);
+				else
+					write_u32(state->blob + out, pack_tag_index(state, read_u32(bump)));
+			}
+		}
 	}
 	if (state->failed)
 		return;
@@ -4275,7 +4311,8 @@ static boolean build_many_once(
 			source.count = state->source_count;
 			source.map = map;
 			why[0] = 0;
-			state->blocks = scene_pack_blocks_make_h3_spartan(&source, getenv("HALO_H3_LOOK"), why, sizeof(why));
+			state->blocks = scene_pack_blocks_make_h3_spartan(&source, state->recipe->h3_look[0] ? state->recipe->h3_look : getenv("HALO_H3_LOOK"),
+				why, sizeof(why));
 			if (!state->blocks)
 				build_fail(state, "%s", why);
 		}
@@ -4991,6 +5028,14 @@ void scene_pack_rebase_again(
 			schema_walk_element(&walk, group->definition, base, 0);
 		if (base && halo_tag_layout_root(group_tag) < HALO_TAG_LAYOUT_UNKNOWN)
 			layout_rebase(&rebase, halo_tag_layout_root(group_tag), (unsigned char *)base, 0);
+		/* (a model shader's bump map) */
+		if (group_tag == 'soso' && base)
+		{
+			unsigned char *bump = shader_bump_index((unsigned char *)base + SHADER_MODEL_EXTENSION);
+
+			if (bump)
+				write_u32(bump, rebased(&rebase, read_u32(bump)));
+		}
 		/* (a bitmap's pixels at the pack's own file offsets) */
 		if (group_tag == BITMAP_GROUP_TAG && base)
 		{

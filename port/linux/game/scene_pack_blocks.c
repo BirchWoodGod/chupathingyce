@@ -45,6 +45,7 @@ anything but the source's tags and these tables.
 
 #include "scene_pack_blocks.h"
 #include "h3_spartan.h"
+#include "h2_materials.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1686,7 +1687,7 @@ static void made_bitmap(
 	root = made_tag(blocks, tag, BITMAP_GROUP_TAG, NONE, path, sizeof(struct bitmap_group));
 	if (blocks->failed)
 		return;
-	write_u16(made_at(blocks, root) + offsetof(struct bitmap_group, format), bitmap->format == H3_SPARTAN_FORMAT_A4R4G4B4 ? 2 : 1);
+	write_u16(made_at(blocks, root) + offsetof(struct bitmap_group, format), bitmap->format == H3_SPARTAN_FORMAT_A8R8G8B8 ? 2 : 1);
 	write_u16(made_at(blocks, root) + offsetof(struct bitmap_group, mipmap_count), bitmap->mipmaps);
 	sequence = made_block(blocks, root + offsetof(struct bitmap_group, sequences), 1, sizeof(struct bitmap_group_sequence));
 	data = blocks->failed ? 0 : made_block(blocks, root + offsetof(struct bitmap_group, bitmaps), 1, sizeof(struct bitmap_data));
@@ -1700,7 +1701,7 @@ static void made_bitmap(
 	write_u16(at + offsetof(struct bitmap_data, depth), 1);
 	write_u16(at + offsetof(struct bitmap_data, format), bitmap->format);
 	/* (DXT: compressed; the others swizzled) */
-	write_u16(at + offsetof(struct bitmap_data, flags), bitmap->format == H3_SPARTAN_FORMAT_A4R4G4B4 ? 0x89 : 0x83);
+	write_u16(at + offsetof(struct bitmap_data, flags), bitmap->format == H3_SPARTAN_FORMAT_A8R8G8B8 ? 0x89 : 0x83);
 	write_u16(at + offsetof(struct bitmap_data, registration_point), bitmap->width / 2);
 	write_u16(at + offsetof(struct bitmap_data, registration_point) + 2, bitmap->height / 2);
 	write_u16(at + offsetof(struct bitmap_data, mipmap_count), bitmap->mipmaps);
@@ -1710,17 +1711,22 @@ static void made_bitmap(
 	write_u32(at + offsetof(struct bitmap_data, cache_block_index), (unsigned long)NONE);
 }
 
-/* a made model shader: its base map and colour change map (made tags) */
+/* a made model shader: its maps (made tags: the Spartan's bitmap's index plus
+first_bitmap), its reflection the source's cube (cube_tag, the map's tag id:
+NONE none), and what the base and the per-pixel passes of Halo 2's models
+need written in its extension (h2_materials.h: the bump map's tag a tag index
+the pack keeps as it does a reference, scene_pack.c) */
 static void made_h3_shader(
 	struct scene_pack_blocks *blocks,
 	long tag,
 	struct h3_spartan_material const *material,
-	long base_tag,
-	long multipurpose_tag)
+	long first_bitmap,
+	unsigned long cube_tag)
 {
 	char path[256];
 	unsigned long root;
 	unsigned char *at;
+	int c;
 
 	snprintf(path, sizeof(path), "%sshaders\\%s", SCENE_PACK_H3_SPARTAN_PATH_PREFIX, material->name);
 	root = made_tag(blocks, tag, 'soso', 'shdr', path, SHADER_MODEL_SIZE);
@@ -1733,16 +1739,54 @@ static void made_h3_shader(
 	write_real(at + SHADER_MODEL_SELF_ILLUMINATION_PERIOD, 1.0f);
 	write_real(at + SHADER_MODEL_MAP_U_SCALE, 1.0f);
 	write_real(at + SHADER_MODEL_MAP_V_SCALE, 1.0f);
-	write_real(at + SHADER_MODEL_DETAIL_MAP_SCALE, 1.0f);
-	write_real(at + SHADER_MODEL_DETAIL_MAP_V_SCALE, 1.0f);
+	write_real(at + SHADER_MODEL_DETAIL_MAP_SCALE, material->detail_scale[0]);
+	write_real(at + SHADER_MODEL_DETAIL_MAP_V_SCALE, material->detail_scale[0] > 0.0f ? material->detail_scale[1] / material->detail_scale[0] : 1.0f);
 	/* (colour change: the object's change colour C, as Halo 2's Spartan's -
 	h2_biped.c -, which players.c gives the player's colour) */
 	if (material->change_colour)
 		write_u16(at + 0x4C, 3);
-	made_reference(blocks, root + SHADER_MODEL_BASE_MAP, 'bitm', base_tag, (unsigned long)NONE);
-	made_reference(blocks, root + SHADER_MODEL_MULTIPURPOSE_MAP, 'bitm', multipurpose_tag, (unsigned long)NONE);
-	made_reference(blocks, root + SHADER_MODEL_DETAIL_MAP, 'bitm', NONE, (unsigned long)NONE);
-	made_reference(blocks, root + SHADER_MODEL_REFLECTION_CUBE_MAP, 'bitm', NONE, (unsigned long)NONE);
+	/* (the glow: the multipurpose map's green, in its colour, steady) */
+	if (material->illuminated)
+	{
+		for (c = 0; c < 3; c++)
+		{
+			write_real(at + 0x78 + 4 * c, material->illum_color[c]);
+			write_real(at + 0x84 + 4 * c, material->illum_color[c]);
+		}
+	}
+	if (material->reflection > 0.0f && cube_tag != (unsigned long)NONE)
+	{
+		write_real(at + 0x144, material->reflection);
+		write_real(at + 0x154, material->reflection_glancing);
+		for (c = 0; c < 3; c++)
+		{
+			write_real(at + 0x148 + 4 * c, material->reflection_tint[c]);
+			write_real(at + 0x158 + 4 * c, material->reflection_tint[c]);
+		}
+	}
+	{
+		struct h2_model_material_extension extension;
+
+		memset(&extension, 0, sizeof(extension));
+		write_u32((unsigned char *)&extension.magic, H2_MODEL_MATERIAL_MAGIC);
+		write_u32((unsigned char *)&extension.bump_map, material->bump_bitmap != NONE ?
+			made_tag_index(blocks, first_bitmap + material->bump_bitmap) : (unsigned long)NONE);
+		write_real((unsigned char *)&extension.bump_scale[0], material->bump_scale[0]);
+		write_real((unsigned char *)&extension.bump_scale[1], material->bump_scale[1]);
+		write_u32((unsigned char *)&extension.specular_color, material->specular_color);
+		write_u32((unsigned char *)&extension.specular_glancing_color, material->specular_glancing_color);
+		extension.specular_type = material->specular_type;
+		extension.flags = (material->change_colour ? _h2_model_material_secondary_bit : 0) |
+			(material->visor ? _h2_model_material_visor_bit : 0);
+		extension.detail_alpha = (unsigned short)(material->specular_strength * 65535.0f);
+		memcpy(at + H2_MODEL_MATERIAL_EXTENSION_OFFSET, &extension, sizeof(extension));
+	}
+	made_reference(blocks, root + SHADER_MODEL_BASE_MAP, 'bitm', first_bitmap + material->base_bitmap, (unsigned long)NONE);
+	made_reference(blocks, root + SHADER_MODEL_MULTIPURPOSE_MAP, 'bitm', material->multipurpose_bitmap != NONE ?
+		first_bitmap + material->multipurpose_bitmap : NONE, (unsigned long)NONE);
+	made_reference(blocks, root + SHADER_MODEL_DETAIL_MAP, 'bitm', material->detail_bitmap != NONE ?
+		first_bitmap + material->detail_bitmap : NONE, (unsigned long)NONE);
+	made_reference(blocks, root + SHADER_MODEL_REFLECTION_CUBE_MAP, 'bitm', NONE, material->reflection > 0.0f ? cube_tag : (unsigned long)NONE);
 }
 
 /* the part's vertices and strip */
@@ -1900,7 +1944,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	struct h3_spartan *spartan = NULL;
 	struct scene_pack_blocks *blocks = NULL;
 	long node_count, first_bitmap, first_shader, tag_count, i;
-	unsigned long data_size = 0;
+	unsigned long data_size = 0, cube_tag;
 
 	if (biped_tag == NONE || model_tag == NONE)
 	{
@@ -1951,6 +1995,18 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 		return NULL;
 	first_shader = 2;
 	first_bitmap = first_shader + spartan->material_count;
+	/* (the reflection: the stock visor's cube, the only one every map has) */
+	{
+		cube_tag = (unsigned long)NONE;
+		for (i = 0; i < source->count && cube_tag == (unsigned long)NONE; i++)
+		{
+			unsigned char const *instance = source_instance(source, i);
+			char const *name = source_name(source, i);
+
+			if (instance && name && read_u32(instance) == 'bitm' && strstr(name, "cyborg") && strstr(name, "mirror surface"))
+				cube_tag = read_u32(instance + 12);
+		}
+	}
 	tag_count = first_bitmap + spartan->bitmap_count;
 	blocks = malloc(sizeof(*blocks));
 	if (!blocks || source->count + tag_count > 0x7FFF)
@@ -1994,8 +2050,7 @@ struct scene_pack_blocks *scene_pack_blocks_make_h3_spartan(
 	{
 		struct h3_spartan_material const *material = &spartan->materials[i];
 
-		made_h3_shader(blocks, first_shader + i, material, first_bitmap + material->base_bitmap,
-			material->multipurpose_bitmap != NONE ? first_bitmap + material->multipurpose_bitmap : NONE);
+		made_h3_shader(blocks, first_shader + i, material, first_bitmap, cube_tag);
 	}
 	scene_pack_h3_spartan_free(spartan);
 	if (blocks->failed)

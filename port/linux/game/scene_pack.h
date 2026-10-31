@@ -154,7 +154,7 @@ struct scene_pack_recipe_tune
 	                             scenario (scnr: a copy of it with its skies,
 	                             scenery and their palette, its detail
 	                             objects' palette and nothing else)
-	h3spartan                    Halo 3's Spartan, made by the game
+	h3spartan [<look>]           Halo 3's Spartan or Elite, made by the game
 	                             (scene_pack_blocks_make_h3_spartan)
 	blocks                       Forge's building blocks, made by the
 	                             game (scene_pack_blocks.c: their
@@ -216,6 +216,7 @@ struct scene_pack_recipe
 	as SCENE_PACK_H3_SPARTAN_BIPED; a Vita or a machine without them: the
 	build fails, nothing else changes) */
 	boolean h3_spartan;
+	char h3_look[200];
 };
 
 /* what a pack file's header says, once checked (scene_pack_open) */

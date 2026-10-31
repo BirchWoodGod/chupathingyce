@@ -31,13 +31,14 @@ PC only for now (h3_spartan_offered): the read inflates shared.map's page of
 enum
 {
 	H3_SPARTAN_MAXIMUM_NODES = 64,
-	H3_SPARTAN_MAXIMUM_MATERIALS = 12,
-	H3_SPARTAN_MAXIMUM_BITMAPS = 24,
+	H3_SPARTAN_MAXIMUM_MATERIALS = 16,
+	H3_SPARTAN_MAXIMUM_BITMAPS = 72,
 	H3_SPARTAN_NAME_SIZE = 64,
 	H3_SPARTAN_WHY_SIZE = 160,
 
-	/* this engine's bitmap format of a made multipurpose map (A4R4G4B4) */
-	H3_SPARTAN_FORMAT_A4R4G4B4 = 9,
+	/* this engine's bitmap formats of the maps made here: A8R8G8B8, swizzled,
+	with its mip levels (a multipurpose map, a bump map's normals) */
+	H3_SPARTAN_FORMAT_A8R8G8B8 = 11,
 };
 
 /* the map files tried for its tags, the first found (any multiplayer map) */
@@ -89,12 +90,32 @@ struct h3_spartan_bitmap
 	unsigned long size;
 };
 
+/* a material as this engine's model shaders and Halo 2's per-pixel model pass
+(h2_materials.h) draw it: base map, detail map, bump map, multipurpose map
+(red the specular mask, green the self-illumination, blue the primary colour's
+mask, alpha the secondary's) */
 struct h3_spartan_material
 {
 	char name[H3_SPARTAN_NAME_SIZE];
 	short base_bitmap;
 	short multipurpose_bitmap;   /* NONE: none */
+	short detail_bitmap;         /* NONE: none */
+	short bump_bitmap;           /* NONE: none */
 	boolean change_colour;
+	boolean visor;               /* the player's visor colour tints its reflection */
+	boolean illuminated;         /* green of the multipurpose map glows */
+	boolean additive;            /* Halo 3 adds it: lights, drawn only by their glow */
+	float detail_scale[2];
+	float bump_scale[2];
+	/* the highlight: its colour facing and glancing (0xRRGGBB), its curve
+	(Halo 2's _h2_specular_type_*), its strength 0..1 */
+	unsigned long specular_color, specular_glancing_color;
+	unsigned char specular_type;
+	float specular_strength;
+	/* the reflection: its strength and colour facing and glancing */
+	float reflection, reflection_glancing;
+	float reflection_tint[3];
+	float illum_color[3];
 };
 
 struct h3_spartan
@@ -111,6 +132,39 @@ struct h3_spartan
 	unsigned long source_bytes;  /* what was read of shared.map, inflated */
 };
 
+/* the armour a model offers (h3_spartan_catalog): each region's permutations
+that have a mesh, in the model's order, and an identity of them all: the same
+list on every machine with the same files. Left out, each for a reason read
+from the file itself (30 of the Spartan's 309, 22 of the Elite's 113): "empty"
+(nothing, on purpose), "legacy" (the old body whose mesh holds the arms, chest
+and legs too), MCC's techsuit colours (13 names with no mesh, their shaders
+in no mesh's parts: a material swap the game's code does and no tag says) and
+7 helmets whose visor shaders are in the map but which have no geometry in
+any of its 27 multiplayer maps */
+enum
+{
+	H3_MODEL_SPARTAN = 0,
+	H3_MODEL_ELITE,
+	NUMBER_OF_H3_MODELS,
+
+	H3_CATALOG_MAXIMUM_REGIONS = 16,
+	H3_CATALOG_MAXIMUM_PERMUTATIONS = 80,
+	H3_CATALOG_NAME_SIZE = 32,
+};
+
+struct h3_model_catalog
+{
+	boolean read;
+	short region_count;
+	struct
+	{
+		char name[H3_CATALOG_NAME_SIZE];
+		short permutation_count;
+		char permutations[H3_CATALOG_MAXIMUM_PERMUTATIONS][H3_CATALOG_NAME_SIZE];
+	} regions[H3_CATALOG_MAXIMUM_REGIONS];
+	unsigned long identity;
+};
+
 /* ---------- prototypes/H3_SPARTAN.C */
 
 /* whether the row is offered: not on the Vita, not with HALO_H3_MODELS=0, and
@@ -123,9 +177,15 @@ boolean h3_spartan_maps_directory(
 	char *out,
 	unsigned long out_size);
 
-/* the Spartan read and rebound to skeleton; look: the permutations wanted,
-"helmet=mp_eod,chest=mp_cqb" (NULL or a region not named: base); NULL, and
-why, if it cannot be */
+/* a model's catalog read from the player's files: FALSE if it cannot be */
+boolean h3_model_catalog_read(
+	short model,
+	struct h3_model_catalog *catalog);
+
+/* the Spartan read and rebound to skeleton; look: the model (no "model=": the
+Spartan; "model=elite") and the permutations wanted,
+"model=elite,head=mp_scythe,chest=mp_blades" (NULL or a region not named:
+base, or its first with a mesh); NULL, and why, if it cannot be */
 struct h3_spartan *h3_spartan_read(
 	struct h3_spartan_skeleton const *skeleton,
 	char const *look,

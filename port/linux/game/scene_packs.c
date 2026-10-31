@@ -2435,7 +2435,13 @@ static void pauses_set(void)
 	__atomic_store_n(&scene_packs.card_shared, shared, __ATOMIC_RELEASE);
 	if (wanted_now)
 		copying = FALSE;
+	/* (a PC's disk has room for a build beside a network game: a player's look
+	seen in a game is made there: player_looks.c) */
+#ifdef HALO_VITA
 	__atomic_store_n(&scene_packs.pause_builds, copying || network, __ATOMIC_RELEASE);
+#else
+	__atomic_store_n(&scene_packs.pause_builds, copying, __ATOMIC_RELEASE);
+#endif
 	__atomic_store_n(&scene_packs.pause_prebuilds, copying || network || !halo_main_menu_loaded(), __ATOMIC_RELEASE);
 }
 
