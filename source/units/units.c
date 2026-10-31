@@ -7883,18 +7883,25 @@ void unit_damage_aftermath(
 
 		if (vitality > 0.f)
 		{
-			unit->unit.last_damage_category = damage_definition->category;
 			/* port: Halo 2's kill kinds (port/linux/game/h2_hud.c): bit 8 a
 			stuck grenade's detonation (h2_weapons.c flags the attached
 			detonation's damage, bit 20), bit 9 a melee on the unsuspecting
 			- from behind (Halo 2's assassination; this engine's test of a
-			lethal-to-the-unsuspecting melee) */
-			if (TEST_FLAG(damage_definition->flags, 20))
-				unit->unit.last_damage_category |= 0x100;
-			if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
-				unit_unsuspecting(unit_index, &damage_data->epicenter))
+			lethal-to-the-unsuspecting melee). A dead unit keeps the category
+			of the damage that killed it: a stuck grenade's blast reaches the
+			unit its attached detonation just killed, in the same tick, and
+			the kill is still the stick's (unknown_157450.cpp: the killing
+			damage's type and modifier) */
+			if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) || !unit->unit.last_damage_category)
 			{
-				unit->unit.last_damage_category |= 0x200;
+				unit->unit.last_damage_category = damage_definition->category;
+				if (TEST_FLAG(damage_definition->flags, 20))
+					unit->unit.last_damage_category |= 0x100;
+				if (damage_definition->side_effect == 2 && damage_definition->category == 6 &&
+					unit_unsuspecting(unit_index, &damage_data->epicenter))
+				{
+					unit->unit.last_damage_category |= 0x200;
+				}
 			}
 			unit->unit.delayed_damage_timer = 45;
 			if (vitality < unit->unit.delayed_damage_peak)
