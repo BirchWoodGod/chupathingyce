@@ -117,6 +117,7 @@ dz], shoot NAME [n], push NAME n vx vy vz, hash, stats.
 #include "ragdolls_props.h"
 #include "ragdolls.h"
 #include "h2_cache.h"
+#include "h2_damage.h"
 #include "h2_level.h"
 
 #include <math.h>
@@ -759,6 +760,94 @@ static void props_read_vector(struct h2_cache const *cache, unsigned long addres
 	v[2] = props_read_real(cache, address + 8);
 }
 
+/* a held prop's model's damage data, logged */
+static void props_kind_log_damage(
+	struct h2_cache *cache,
+	struct h2_cache_tag const *model,
+	struct props_kind const *kind)
+{
+	long material_count = 0, info_count = 0, section_count = 0, i, r;
+	unsigned long materials, info, sections;
+	char a[64], b[64];
+	unsigned long global_materials[8];
+
+	memset(global_materials, 0, sizeof(global_materials));
+	if (h2_cache_block(cache, model->address + 0x58, 0x14, &material_count, &materials))
+	{
+		for (i = 0; i < material_count; i++)
+		{
+			unsigned long at = materials + 0x14 * i;
+
+			a[0] = b[0] = 0;
+			h2_cache_string(cache, h2_cache_read32(cache, at), a, sizeof(a));
+			h2_cache_string(cache, h2_cache_read32(cache, at + 0xC), b, sizeof(b));
+			if (i < 8)
+				global_materials[i] = h2_cache_read32(cache, at + 0xC);
+			platform_log("h2 physics: %s material %ld '%s': section %d, global '%s' (index %d)", kind->name, i, a,
+				(int)props_read_short(cache, at + 6), b, (int)props_read_short(cache, at + 0x10));
+		}
+	}
+	if (!h2_cache_block(cache, model->address + 0x60, 0xF8, &info_count, &info) || info_count < 1 ||
+		!h2_cache_block(cache, info + 0xBC, 0x38, &section_count, &sections))
+	{
+		return;
+	}
+	a[0] = 0;
+	h2_cache_string(cache, h2_cache_read32(cache, info + 4), a, sizeof(a));
+	platform_log("h2 physics: %s damage info: flags %lx, indirect material '%s', indirect section %d, vitality %.2f, shield %.2f, "
+		"stun %.2f recharge %.2f", kind->name, h2_cache_read32(cache, info), a, (int)props_read_short(cache, info + 8),
+		(double)props_read_real(cache, info + 0x28), (double)props_read_real(cache, info + 0x8C),
+		(double)props_read_real(cache, info + 0x30), (double)props_read_real(cache, info + 0x34));
+	for (i = 0; i < section_count; i++)
+	{
+		unsigned long section = sections + 0x38 * i;
+		long response_count = 0;
+		unsigned long responses;
+
+		a[0] = 0;
+		h2_cache_string(cache, h2_cache_read32(cache, section), a, sizeof(a));
+		h2_cache_block(cache, section + 0xC, 0x50, &response_count, &responses);
+		platform_log("h2 physics: %s section %ld '%s': flags %lx, vitality share %.3f, stun %.2f recharge %.2f, %ld responses", kind->name,
+			i, a, h2_cache_read32(cache, section + 4), (double)props_read_real(cache, section + 8),
+			(double)props_read_real(cache, section + 0x14), (double)props_read_real(cache, section + 0x18), response_count);
+		for (r = 0; r < response_count; r++)
+		{
+			unsigned long response = responses + 0x50 * r;
+			long effect = h2_cache_reference(cache, response + 0xC);
+
+			a[0] = b[0] = 0;
+			h2_cache_string(cache, h2_cache_read32(cache, response + 0x1C), a, sizeof(a));
+			h2_cache_string(cache, h2_cache_read32(cache, response + 0x3C), b, sizeof(b));
+			platform_log("h2 physics: %s  response %ld: type %d, constraint %d, flags %lx, threshold %.3f, region '%s', state %d, "
+				"delay %.2f, group '%s', total %.3f, effect %s", kind->name, r, (int)props_read_short(cache, response),
+				(int)props_read_short(cache, response + 2), h2_cache_read32(cache, response + 4),
+				(double)props_read_real(cache, response + 8), a, (int)props_read_short(cache, response + 0x20),
+				(double)props_read_real(cache, response + 0x2C), b, (double)props_read_real(cache, response + 0x4C),
+				effect != NONE ? h2_cache_tag_name(cache, effect) : "(none)");
+		}
+	}
+	/* (every damage effect by the materials') */
+	if (props_log_level() >= 2)
+	{
+		long tags = h2_cache_tag_count(cache);
+
+		for (i = 0; i < tags; i++)
+		{
+			struct h2_cache_tag t;
+
+			if (h2_cache_tag_get(cache, i, &t) && t.group_tag == 'jpt!')
+			{
+				platform_log("h2 physics: jpt %s: lower %.1f upper %.1f..%.1f radius %.2f..%.2f, multipliers %.3f %.3f %.3f",
+					h2_cache_tag_name(cache, i), (double)props_read_real(cache, t.address + 0x1C),
+					(double)props_read_real(cache, t.address + 0x20), (double)props_read_real(cache, t.address + 0x24),
+					(double)props_read_real(cache, t.address), (double)props_read_real(cache, t.address + 4),
+					(double)h2_damage_multiplier(cache, i, global_materials[0]), (double)h2_damage_multiplier(cache, i, global_materials[1]),
+					(double)h2_damage_multiplier(cache, i, global_materials[2]));
+			}
+		}
+	}
+}
+
 /* the rigid body of a phmo node (NONE: none) */
 static long props_body_of_node(struct h2_cache const *cache, unsigned long bodies, long body_count, short node)
 {
@@ -1044,6 +1133,11 @@ of the pin's section, loosened when the pin is shot away) */
 			}
 		}
 	}
+	/* (HALO_H2_PHYSICS_LOG: what a held prop's model says - its materials,
+	sections and responses -, and what every damage effect of the level
+	does to its materials: the data the holding rule rests on) */
+	if (props_log_level() && kind->holds)
+		props_kind_log_damage(cache, &model, kind);
 	/* (a loose crate: one moving body, no joints) */
 	kind->dynamic = body_count == 1 && kind->joint_count == 0 && kind->motion_type != 4 && kind->motion_type != 5 &&
 		kind->mass > 0.f;
