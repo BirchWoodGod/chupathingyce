@@ -146,6 +146,8 @@ kills them outright, "stats" and "check" log what the ragdolls are and cost,
 #include "units/bipeds.h"
 #include "units/biped_definitions.h"
 #include "physics/collisions.h"
+#include "physics/collision_model_definitions.h"
+#include "objects/damage_resistances.h"
 #include "scenario/scenario.h"
 #include "game/players.h"
 #include "tag_files/tag_files.h"
@@ -3718,6 +3720,7 @@ void ragdolls_tick(
 			world_generation = halo_map_generation;
 			world_structure = global_structure_bsp_index;
 			ragdolls_props_hull_world();
+			ragdolls_props_rigid_ragdolls_tick();
 		}
 	}
 #endif
@@ -4168,6 +4171,52 @@ static void ragdoll_test_check(
 		(int)outside, (int)not_a_number, (double)farthest, (int)wrong, (int)hinges);
 }
 
+/* (a test) the object's collision model's material with the head's flag */
+static short ragdoll_test_head_material(
+	struct object_datum const *object)
+{
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+	struct collision_model const *model;
+	short index;
+
+	if (definition->object.collision_model.index == NONE)
+		return NONE;
+	model = collision_model_definition_get(definition->object.collision_model.index);
+	for (index = 0; index < model->resistance.materials.count; index++)
+	{
+		if (TEST_FLAG(TAG_BLOCK_GET_ELEMENT(&model->resistance.materials, index, struct damage_resistance_material)->flags, 0))
+			return index;
+	}
+	return NONE;
+}
+
+/* (a test) the death animation whose name holds text put on the object from its
+first frame */
+static void ragdoll_test_death_animation(
+	struct object_datum *object,
+	char const *text)
+{
+	struct object_definition *definition = object_definition_get(object->definition_index);
+	struct animation_graph const *graph;
+	short index;
+
+	if (definition->object.animation_graph.index == NONE)
+		return;
+	graph = animation_graph_definition_get(definition->object.animation_graph.index);
+	for (index = 0; index < graph->animations.count; index++)
+	{
+		if (strstr(TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name, text))
+		{
+			object->object.animation.state.index = index;
+			object->object.animation.state.frame_index = 0;
+			platform_log("ragdolls test: death animation %d '%s'", (int)index,
+				TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation)->name);
+			return;
+		}
+	}
+	platform_log("ragdolls test: no animation '%s'", text);
+}
+
 void ragdolls_test_command(
 	char const *arguments)
 {
@@ -4176,25 +4225,70 @@ void ragdolls_test_command(
 	float range = 10.f;
 	/* ("shoot"/"headshot": the bullet's damage tag's name holds this) */
 	char bullet[48] = "";
-	boolean headshot;
+	/* ("soft": a kill by the bullet alone on a body nearly gone, a soft kill as
+	a real one is; a 5th word: the death animation so named played, the tag
+	build's pick) */
+	char death[48] = "";
+	boolean headshot, soft;
 
 	if (!arguments)
 		return;
-	sscanf(arguments, " %15s %d %f %47s", word, &count, &range, bullet);
-	/* (a tag's name has spaces: _ for them) */
+	sscanf(arguments, " %15s %d %f %47s %47s", word, &count, &range, bullet, death);
+	/* (a tag's name has spaces: + for them) */
 	{
 		char *space;
 
-		while ((space = strchr(bullet, '_')) != NULL)
+		while ((space = strchr(bullet, '+')) != NULL)
 			*space = ' ';
 	}
 	headshot = !strcmp(word, "headshot");
-	if (headshot)
+	soft = !strcmp(word, "soft");
+	if (headshot || soft)
 		strcpy(word, "shoot");
 	/* ("@ragdoll props ...": the physics props', ragdolls_props.c) */
 	if (!strcmp(word, "props"))
 	{
 		ragdolls_props_test_command(strstr(arguments, "props") + 5);
+		return;
+	}
+	/* ("slopes [ ] range": where the ground near the first local player slopes
+	40-65 degrees, a body's test) */
+	if (!strcmp(word, "slopes"))
+	{
+		long player_index = local_player_get_player_index(0);
+		struct object_datum *unit = player_index != NONE ? object_try_and_get(player_get(player_index)->unit_index) : NULL;
+		float x, y;
+
+		if (!unit)
+			return;
+		for (x = -range; x <= range; x += 0.5f)
+		{
+			for (y = -range; y <= range; y += 0.5f)
+			{
+				real_point3d at = unit->object.position;
+				real_vector3d down = { 0.f, 0.f, -60.f };
+				struct collision_result collision;
+
+				at.x += x;
+				at.y += y;
+				at.z += 30.f;
+				if (collision_test_vector(RAGDOLL_COLLISION_FLAGS, &at, &down, NONE, &collision) &&
+					collision.plane.n.k < 0.77f && collision.plane.n.k > 0.42f)
+				{
+					platform_log("ragdolls slope: %.2f %.2f %.2f: %.0f degrees", (double)collision.point.x, (double)collision.point.y,
+						(double)collision.point.z, (double)(acosf(collision.plane.n.k) * 57.29578f));
+				}
+			}
+		}
+		return;
+	}
+	/* ("self": the first local player's unit killed, to see its look's body) */
+	if (!strcmp(word, "self"))
+	{
+		long player_index = local_player_get_player_index(0);
+
+		if (player_index != NONE && player_get(player_index)->unit_index != NONE)
+			unit_kill(player_get(player_index)->unit_index);
 		return;
 	}
 	if (!strcmp(word, "stats"))
@@ -4322,7 +4416,7 @@ void ragdolls_test_command(
 
 				if (bullet[0])
 				{
-					if (strstr(name, bullet) && (ragdoll_h2_rules() || (definition->damage.category != RAGDOLL_DAMAGE_CATEGORY_MELEE &&
+					if (strstr(name, bullet) && (!(soft || headshot) || strstr(name, "bullet")) && (ragdoll_h2_rules() || (definition->damage.category != RAGDOLL_DAMAGE_CATEGORY_MELEE &&
 						definition->cutoff_radius <= 0.f)))
 					{
 						effect = tag_index;
@@ -4410,12 +4504,21 @@ void ragdolls_test_command(
 				scenario_location_from_point(&damage.location, &damage.origin);
 				damage.scale = 1.f;
 				damage.multiplier = 100.f;
+				/* (the path a real shot takes: shields gone, a bullet's own
+				damage, the head's material when it is on the head) */
+				if (soft || headshot)
+				{
+					target->object.shield_vitality = 0.f;
+					damage.multiplier = 1.f;
+				}
+				if (soft)
+					target->object.body_vitality = 0.02f;
 				platform_log("ragdolls test: %s %s %08lx (%s)", tag_get_name(effect),
 					!strcmp(word, "punch") ? "punches" : "shoots", (unsigned long)targets[index],
 					ragdoll_object_name(targets[index]));
-				if (headshot)
-					ragdolls_note_head_shot(targets[index]);
-				object_cause_damage(&damage, targets[index], NONE, NONE, NONE, NULL);
+				object_cause_damage(&damage, targets[index], NONE, NONE, headshot ? ragdoll_test_head_material(target) : NONE, NULL);
+				if (death[0])
+					ragdoll_test_death_animation(target, death);
 			}
 			else if (effect != NONE)
 			{

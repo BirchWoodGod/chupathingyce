@@ -578,6 +578,39 @@ int physics_jolt_add_mesh(float const *vertices, int vertex_count, int const *tr
 	return keep(id, true);
 }
 
+int physics_jolt_add_proxy_mesh(float const *vertices, int vertex_count, int const *triangles, int triangle_count,
+	float const position[3], float const rotation[4])
+{
+	if (!the_world || triangle_count <= 0)
+		return -1;
+	VertexList points;
+	IndexedTriangleList list;
+
+	points.reserve(vertex_count);
+	for (int index = 0; index < vertex_count; index++)
+		points.push_back(Float3(vertices[3 * index], vertices[3 * index + 1], vertices[3 * index + 2]));
+	list.reserve(triangle_count);
+	for (int index = 0; index < triangle_count; index++)
+		list.push_back(IndexedTriangle(triangles[3 * index], triangles[3 * index + 1], triangles[3 * index + 2], 0));
+	MeshShapeSettings settings(std::move(points), std::move(list));
+	Shape::ShapeResult shape = settings.Create();
+	if (shape.HasError())
+	{
+		trace("proxy mesh: %s", shape.GetError().c_str());
+		return -1;
+	}
+	BodyCreationSettings body(shape.Get(), RVec3(vec(position)), quat(rotation), EMotionType::Kinematic, layers::PROXY);
+	/* (a mesh has no mass of its own) */
+	body.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
+	body.mMassPropertiesOverride.mMass = 1.f;
+	body.mMassPropertiesOverride.mInertia = Mat44::sIdentity();
+	body.mCollideKinematicVsNonDynamic = false;
+	BodyID id = the_world->system.GetBodyInterfaceNoLock().CreateAndAddBody(body, EActivation::DontActivate);
+	if (id.IsInvalid())
+		return -1;
+	return keep(id, true);
+}
+
 int physics_jolt_add_body(struct physics_jolt_body_desc const *desc)
 {
 	if (!the_world)

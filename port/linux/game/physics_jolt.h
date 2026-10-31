@@ -62,6 +62,10 @@ int physics_jolt_exists(void);
 clockwise seen from the front); the body's id, -1 failed */
 int physics_jolt_add_mesh(float const *vertices, int vertex_count, int const *triangles, int triangle_count);
 int physics_jolt_add_body(struct physics_jolt_body_desc const *desc);
+/* a triangle mesh about its origin at position, turned by rotation, that only
+the ragdolls meet, moved with physics_jolt_move_kinematic: a machine's part */
+int physics_jolt_add_proxy_mesh(float const *vertices, int vertex_count, int const *triangles, int triangle_count,
+	float const position[3], float const rotation[4]);
 void physics_jolt_remove_body(int body);
 
 /* after adding the level */
