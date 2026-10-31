@@ -84,6 +84,8 @@ enum
 	MASK_EMPTY = 24,
 	BRIGHT_BASE = 120,
 
+	/* (an Elite's height against the menus' Spartan's window: tenths) */
+#define STATUE_SCALE 0.72f
 	/* Halo 3's bitmap formats of its bump maps: two channels, BC5 and signed
 	bytes (their sizes checked against the top levels' pages) */
 	H3_FORMAT_V8U8 = 22,
@@ -1420,7 +1422,7 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 		if (statue)
 		{
 			memset(&maps[i], 0, sizeof(maps[i]));
-			maps[i].rotation[0] = maps[i].rotation[4] = maps[i].rotation[8] = 1.0f;
+			maps[i].rotation[0] = maps[i].rotation[4] = maps[i].rotation[8] = STATUE_SCALE;
 		}
 	}
 	/* the meshes of the look */
@@ -1706,7 +1708,8 @@ H3_ALIGN boolean h3_model_catalog_read(short model, struct h3_model_catalog *cat
 				if (!p)
 					continue;
 				text = h3_cache_string(cache, read32(p));
-				if (!permutation_real(text, read16(p + 4)) || strlen(text) >= H3_CATALOG_NAME_SIZE)
+				/* (the model's own is the rows' DEFAULT) */
+				if (!permutation_real(text, read16(p + 4)) || !strcmp(text, "base") || strlen(text) >= H3_CATALOG_NAME_SIZE)
 					continue;
 				snprintf(catalog->regions[out].permutations[catalog->regions[out].permutation_count++], H3_CATALOG_NAME_SIZE, "%s", text);
 				for (k = 0; text[k]; k++)

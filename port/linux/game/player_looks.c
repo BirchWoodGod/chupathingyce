@@ -163,7 +163,7 @@ static boolean part_region(struct h3_model_catalog const *catalog, short model, 
 		if (!strcmp(catalog->regions[index].name, part_regions[model == PLAYER_LOOK_MODEL_H3_ELITE ? 1 : 0][part]))
 		{
 			*region = index;
-			return catalog->regions[index].permutation_count > 1;
+			return catalog->regions[index].permutation_count > 0;
 		}
 	}
 	return FALSE;
@@ -355,7 +355,7 @@ static void recipe_make(char *recipe, long size, char const *pack, char const *l
 		"map bloodgulch chillout boardingaction sidewinder damnation hangemhigh ratrace prisoner putput longest carousel wizard beavercreek\n"
 		"%s%s%s"
 		"tag bipd %s\n"
-		"tag weap weapons\\assault rifle\\assault rifle\n"
+		"%s"
 		"strip snd!\nstrip lsnd\nstrip effe\nstrip part\nstrip pctl\nstrip cont\nstrip deca\nstrip jpt!\nstrip ligh\nstrip lens\n"
 		"strip glw!\nstrip udlg\nstrip foot\nstrip wphi\nstrip unhi\nstrip hud#\nstrip trak\nstrip mgs2\nstrip spla\nstrip proj\nstrip eqip\n"
 		"strip mode weapons\\assault rifle\\fp\\fp\n"
@@ -368,7 +368,9 @@ static void recipe_make(char *recipe, long size, char const *pack, char const *l
 		"keep characters\\cyborg\\cyborg|stand rifle turn-right\n"
 		"keep characters\\cyborg\\cyborg|stand rifle ready\n"
 		"keep characters\\cyborg\\cyborg|stand look\n", pack, look ? "h3spartan " : "", look ? look : "", look ? "\n" : "",
-		look ? SCENE_PACK_H3_SPARTAN_BIPED : "characters\\cyborg_mp\\cyborg_mp");
+		look ? SCENE_PACK_H3_SPARTAN_BIPED : "characters\\cyborg_mp\\cyborg_mp",
+		/* (a statue holds nothing) */
+		look && strstr(look, "statue=") ? "" : "tag weap weapons\\assault rifle\\assault rifle\n");
 }
 
 /* a look's text, as a recipe has it: "" for a look of no Halo 3 model */
@@ -787,8 +789,11 @@ static short worn_of_pack(char const *pack)
 	return index;
 }
 
+static void panel_update(void);
+
 void player_looks_update(void)
 {
+	panel_update();
 #ifndef HALO_VITA
 	short index;
 	struct data_iterator iterator;
@@ -1032,11 +1037,235 @@ void player_looks_preview_secondary(short color)
 	player_looks.preview_secondary_set = color != NONE;
 }
 
+/* ---------- the settings panel (its own thread)
+
+The first local player's profile's looks, a copy the panel reads and changes;
+each change queued, the game saves it at the top of a frame */
+
+enum
+{
+	PANEL_REQUESTS = 16,
+	PANEL_NAME_SIZE = 28,
+};
+
+static struct
+{
+	int volatile lock;
+	boolean read;
+	struct player_looks_profile profile;
+	short game;
+	struct { short row; short index; } requests[PANEL_REQUESTS];
+	int volatile request_read, request_written;
+	char names[H3_CATALOG_MAXIMUM_PERMUTATIONS + 1][PANEL_NAME_SIZE];
+} looks_panel;
+
+static void panel_take(void)
+{
+	while (__atomic_exchange_n(&looks_panel.lock, 1, __ATOMIC_ACQUIRE))
+		;
+}
+
+static void panel_give(void)
+{
+	__atomic_store_n(&looks_panel.lock, 0, __ATOMIC_RELEASE);
+}
+
+static struct player_look_saved *panel_look(void)
+{
+	return &looks_panel.profile.looks[looks_panel.profile.separate ? looks_panel.game : PLAYER_LOOK_SLOT_ALL];
+}
+
+static short panel_part(int row)
+{
+	return (short)(row - PLAYER_LOOKS_PANEL_HELMET);
+}
+
+static boolean panel_several_models(void)
+{
+	return player_looks_model_step(PLAYER_LOOK_MODEL_H1_SPARTAN, 1) != PLAYER_LOOK_MODEL_H1_SPARTAN;
+}
+
+int player_looks_panel_offered(int row)
+{
+	if (!looks_panel.read || !panel_several_models())
+		return 0;
+	switch (row)
+	{
+	case PLAYER_LOOKS_PANEL_MODEL:
+	case PLAYER_LOOKS_PANEL_ALL_GAMES:
+	case PLAYER_LOOKS_PANEL_VISOR:
+		return 1;
+	case PLAYER_LOOKS_PANEL_GAME:
+		return looks_panel.profile.separate;
+	}
+	return row >= PLAYER_LOOKS_PANEL_HELMET && row < PLAYER_LOOKS_PANEL_ROWS && player_looks_part_count(panel_look()->model, panel_part(row)) > 0;
+}
+
+int player_looks_panel_count(int row)
+{
+	switch (row)
+	{
+	case PLAYER_LOOKS_PANEL_MODEL:
+	{
+		short model;
+		int count = 0;
+
+		for (model = 0; model < PLAYER_LOOK_MODELS; model++)
+			count += player_looks_model_offered(model) ? 1 : 0;
+		return count;
+	}
+	case PLAYER_LOOKS_PANEL_ALL_GAMES:
+		return 2;
+	case PLAYER_LOOKS_PANEL_GAME:
+		return PLAYER_LOOK_SLOTS - PLAYER_LOOK_SLOT_HALO1;
+	case PLAYER_LOOKS_PANEL_VISOR:
+		return PLAYER_LOOK_VISORS;
+	}
+	return player_looks_part_count(panel_look()->model, panel_part(row));
+}
+
+/* the index-th model offered */
+static short panel_model(int index)
+{
+	short model;
+
+	for (model = 0; model < PLAYER_LOOK_MODELS; model++)
+	{
+		if (player_looks_model_offered(model) && index-- == 0)
+			return model;
+	}
+	return PLAYER_LOOK_MODEL_H1_SPARTAN;
+}
+
+char const *player_looks_panel_name(int row, int index)
+{
+	static char const *const games[] = { "Halo CE", "Halo 2", "Halo 3" };
+
+	switch (row)
+	{
+	case PLAYER_LOOKS_PANEL_MODEL:
+		return player_looks_model_name(panel_model(index));
+	case PLAYER_LOOKS_PANEL_ALL_GAMES:
+		return index ? "Off" : "On";
+	case PLAYER_LOOKS_PANEL_GAME:
+		return games[index >= 0 && index < 3 ? index : 0];
+	case PLAYER_LOOKS_PANEL_VISOR:
+		return player_cosmetics_visor_name((short)index);
+	}
+	if (index < 0 || index > H3_CATALOG_MAXIMUM_PERMUTATIONS)
+		return "";
+	player_looks_part_text(panel_look()->model, panel_part(row), (short)index, looks_panel.names[index], PANEL_NAME_SIZE);
+	return looks_panel.names[index];
+}
+
+int player_looks_panel_chosen(int row)
+{
+	struct player_look_saved const *look = panel_look();
+
+	switch (row)
+	{
+	case PLAYER_LOOKS_PANEL_MODEL:
+	{
+		int index, count = player_looks_panel_count(row);
+
+		for (index = 0; index < count; index++)
+		{
+			if (panel_model(index) == look->model)
+				return index;
+		}
+		return 0;
+	}
+	case PLAYER_LOOKS_PANEL_ALL_GAMES:
+		return looks_panel.profile.separate ? 1 : 0;
+	case PLAYER_LOOKS_PANEL_GAME:
+		return looks_panel.game - PLAYER_LOOK_SLOT_HALO1;
+	case PLAYER_LOOKS_PANEL_VISOR:
+		return look->visor;
+	}
+	return player_looks_part_choice(look->model, panel_part(row), look->parts[panel_part(row)]);
+}
+
+void player_looks_panel_choose(int row, int index)
+{
+	struct player_look_saved *look;
+
+	panel_take();
+	look = panel_look();
+	switch (row)
+	{
+	case PLAYER_LOOKS_PANEL_MODEL:
+		look->model = (unsigned char)panel_model(index);
+		break;
+	case PLAYER_LOOKS_PANEL_ALL_GAMES:
+		looks_panel.profile.separate = index != 0;
+		break;
+	case PLAYER_LOOKS_PANEL_GAME:
+		looks_panel.game = (short)(PLAYER_LOOK_SLOT_HALO1 + (index >= 0 && index < 3 ? index : 0));
+		break;
+	case PLAYER_LOOKS_PANEL_VISOR:
+		look->visor = (unsigned char)(index >= 0 && index < PLAYER_LOOK_VISORS ? index : 0);
+		break;
+	default:
+		if (row >= PLAYER_LOOKS_PANEL_HELMET && row < PLAYER_LOOKS_PANEL_ROWS)
+			snprintf(look->parts[panel_part(row)], PLAYER_LOOK_PART_NAME_SIZE, "%s",
+				player_looks_part_permutation(look->model, panel_part(row), (short)index));
+		break;
+	}
+	__atomic_store_n(&looks_panel.request_written, 1, __ATOMIC_RELEASE);
+	panel_give();
+}
+
+/* the panel's copy read, and a change saved (the game's thread) */
+static void panel_update(void)
+{
+	long profile_index = player_models_first_profile();
+
+	if (profile_index == NONE)
+		return;
+	if (!looks_panel.read)
+	{
+		struct player_looks_profile profile;
+
+		player_looks_model_offered(PLAYER_LOOK_MODEL_H3_SPARTAN);
+		player_looks_model_offered(PLAYER_LOOK_MODEL_H3_ELITE);
+		player_looks_profile_get(profile_index, &profile);
+		panel_take();
+		looks_panel.profile = profile;
+		looks_panel.game = PLAYER_LOOK_SLOT_HALO1;
+		looks_panel.read = TRUE;
+		panel_give();
+	}
+	if (__atomic_load_n(&looks_panel.request_written, __ATOMIC_ACQUIRE))
+	{
+		struct player_looks_profile profile;
+		struct h2_emblem emblem;
+		short h2_model;
+
+		panel_take();
+		profile = looks_panel.profile;
+		looks_panel.request_written = 0;
+		panel_give();
+		player_looks_profile_save(profile_index, &profile);
+		/* (Halo 2's species is its look's) */
+		h2_model = player_looks_profile_look(&profile, PLAYER_LOOK_SLOT_HALO2)->model;
+		h2_emblem_profile_get(profile_index, &emblem);
+		emblem.model = (uint8_t)(h2_model == PLAYER_LOOK_MODEL_H2_ELITE || h2_model == PLAYER_LOOK_MODEL_H3_ELITE);
+		h2_emblem_profile_save_separate(profile_index, &emblem, profile.separate);
+	}
+}
+
 boolean player_looks_command(char const *arguments)
 {
 	short model, part;
+	int row = 0, index = 0;
 
-	(void)arguments;
+	/* ("looks panel <row> <index>": what the settings panel's rows do, the
+	tests' way to them) */
+	if (sscanf(arguments, "panel %d %d", &row, &index) == 2)
+	{
+		player_looks_panel_choose(row, index);
+		return TRUE;
+	}
 	for (model = 0; model < PLAYER_LOOK_MODELS; model++)
 	{
 		platform_log("player looks: %s: %s", player_looks_model_name(model), player_looks_model_offered(model) ? "offered" : "hidden");

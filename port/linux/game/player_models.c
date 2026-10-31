@@ -64,8 +64,7 @@ is left out: its maps have no tag cache to spare for a pack (Forge design,
 #include "player_models.h"
 #include "h2_player_models.h"
 #include "h2_emblem.h"
-#include "h3_spartan.h"
-#include "scene_pack_blocks.h"
+#include "player_looks.h"
 #include "../src/posix.h"
 
 #include <stdio.h>
@@ -95,12 +94,6 @@ enum
 	/* a multiplayer scenario (scenario_definitions.h) */
 	SCENARIO_TYPE_MULTIPLAYER = 1,
 };
-
-/* (Halo 3's Spartan, listed last: h3_spartan.c, its pack made from the player's
-MCC files; shown in CUSTOMIZATION, not played yet: a level keeps its own game's
-model, as the Elite does on Halo CE's) */
-#define H3_SPARTAN_PACK "h3_spartan"
-#define H3_SPARTAN_MODEL_NAME "Halo 3 Spartan"
 
 /* ---------- structures */
 
@@ -290,51 +283,6 @@ long player_models_first_profile(void)
 	return profile_index;
 }
 
-/* whether model (of the list) is Halo 3's Spartan */
-static boolean model_is_h3_spartan(struct player_model const *model)
-{
-	return !strcmp(model->pack, H3_SPARTAN_PACK);
-}
-
-/* Halo 3's Spartan added to the list, its recipe registered: the menu Spartan's
-tags with the model made from the player's files */
-static short h3_spartan_list(short count)
-{
-	static char const recipe[] =
-		"pack " H3_SPARTAN_PACK "\n"
-		"map bloodgulch chillout boardingaction sidewinder damnation hangemhigh ratrace prisoner putput longest carousel wizard beavercreek\n"
-		"h3spartan\n"
-		"tag bipd h3\\characters\\spartan\\mp_spartan\n"
-		"tag weap weapons\\assault rifle\\assault rifle\n"
-		"strip snd!\nstrip lsnd\nstrip effe\nstrip part\nstrip pctl\nstrip cont\nstrip deca\nstrip jpt!\nstrip ligh\nstrip lens\n"
-		"strip glw!\nstrip udlg\nstrip foot\nstrip wphi\nstrip unhi\nstrip hud#\nstrip trak\nstrip mgs2\nstrip spla\nstrip proj\nstrip eqip\n"
-		"strip mode weapons\\assault rifle\\fp\\fp\n"
-		"strip antr weapons\\assault rifle\\fp\\fp\n"
-		"strip weap weapons\\pistol\\pistol\n"
-		"keep characters\\cyborg\\cyborg|stand rifle idle\n"
-		"keep characters\\cyborg\\cyborg|stand rifle aim-still\n"
-		"keep characters\\cyborg\\cyborg|stand rifle aim-move\n"
-		"keep characters\\cyborg\\cyborg|stand rifle turn-left\n"
-		"keep characters\\cyborg\\cyborg|stand rifle turn-right\n"
-		"keep characters\\cyborg\\cyborg|stand rifle ready\n"
-		"keep characters\\cyborg\\cyborg|stand look\n";
-
-	scene_pack_h3_spartan_read = h3_spartan_read;
-	scene_pack_h3_spartan_free = h3_spartan_free;
-	if (count < MAXIMUM_PLAYER_MODELS && h3_spartan_offered() && scene_packs_recipe_register(H3_SPARTAN_PACK, recipe))
-	{
-		struct player_model *model = &player_models.models[count];
-
-		memset(model, 0, sizeof(*model));
-		snprintf(model->pack, sizeof(model->pack), "%s", H3_SPARTAN_PACK);
-		snprintf(model->map, sizeof(model->map), "%s", H3_SPARTAN_PACK);
-		snprintf(model->biped, sizeof(model->biped), "h3\\characters\\spartan\\mp_spartan");
-		snprintf(model->name, sizeof(model->name), "%s", H3_SPARTAN_MODEL_NAME);
-		count++;
-	}
-	return count;
-}
-
 /* ---------- the choices file */
 
 /* a profile's key: its folder's name */
@@ -445,7 +393,7 @@ static boolean choices_write(void)
 boolean player_models_listed(
 	void)
 {
-	return player_models_enabled() || h3_spartan_offered();
+	return player_models_enabled();
 }
 
 boolean player_models_enabled(
@@ -479,13 +427,6 @@ void player_models_scan(
 
 	if (!player_models_enabled())
 	{
-		/* (off: no maps folder looked through, no model, no pack: Halo 3's
-		Spartan alone, read from the player's MCC files, not a map's) */
-		if (player_models.scanned && !again)
-			return;
-		player_models.scanned = TRUE;
-		player_models.count = h3_spartan_list(0);
-		panel_list_update();
 		return;
 	}
 	if (player_models.scanned && !again)
@@ -586,7 +527,7 @@ void player_models_scan(
 	if (names)
 		free(names);
 	platform_log("player models: %d found in the maps folder's Custom Edition maps", count);
-	player_models.count = h3_spartan_list(count);
+	player_models.count = count;
 	panel_list_update();
 }
 
@@ -618,8 +559,7 @@ short player_models_profile_choice(
 	char key[PROFILE_KEY_SIZE];
 	short index, model;
 
-	/* (off: a saved choice ignored, its file left as it is - but Halo 3's
-	Spartan, listed without them) */
+	/* (off: a saved choice ignored, its file left as it is) */
 	if (!player_models_listed() || !profile_key(profile_index, key, sizeof(key)))
 		return NONE;
 	choices_read();
@@ -704,7 +644,7 @@ void player_models_map_loaded(
 
 	player_models.unit_tag_index = NONE;
 	if (!scenario || scenario->type != SCENARIO_TYPE_MULTIPLAYER ||
-		(!getenv("HALO_H3_PLAY") && (!player_models_enabled() || game_connection() != _game_connection_local)))
+		!player_models_enabled() || game_connection() != _game_connection_local)
 	{
 		return;
 	}
@@ -715,15 +655,6 @@ void player_models_map_loaded(
 	player_models_scan(FALSE);
 	model_index = player_models_profile_choice(player_models_first_profile());
 	pack = player_models_pack(model_index);
-	/* (HALO_H3_PLAY, a test's: Halo 3's Spartan whatever the profile chose) */
-	if (getenv("HALO_H3_PLAY") && h3_spartan_offered())
-	{
-		for (model_index = 0; model_index < player_models.count && !model_is_h3_spartan(&player_models.models[model_index]); model_index++);
-		pack = player_models_pack(model_index);
-	}
-	/* (Halo 3's Spartan is shown, not played yet: each level its own game's) */
-	else if (pack && model_is_h3_spartan(&player_models.models[model_index]))
-		pack = NULL;
 	if (!pack)
 	{
 		platform_log("player models: the first local player's profile (%08lx) plays as the Spartan",
@@ -761,12 +692,6 @@ long player_models_unit(
 
 	/* (a Halo 2 level's: Halo 2's Spartan or Elite - h2_player_models.c) */
 	unit_definition_index = h2_player_models_unit(player_index, unit_definition_index);
-	/* (HALO_H3_PLAY=all, a test's: every player, the bots a camera can see) */
-	if (getenv("HALO_H3_PLAY") && !strcmp(getenv("HALO_H3_PLAY"), "all") && player && player_models.unit_tag_index != NONE &&
-		scene_packs_owner(player_models.unit_tag_index))
-	{
-		return player_models.unit_tag_index;
-	}
 	if (!player_models_enabled() || player_models.unit_tag_index == NONE || !player || player->local_player_index != 0 ||
 		game_connection() != _game_connection_local || !scene_packs_owner(player_models.unit_tag_index))
 	{
@@ -855,6 +780,8 @@ boolean player_models_command(
 		return h2_player_models_command(arguments + 3);
 	if (sscanf(arguments, "%15s %d", word, &index) < 1)
 		return FALSE;
+	if (!strcmp(word, "looks"))
+		return player_looks_command(arguments + 5 + (arguments[5] == ' ' ? 1 : 0));
 	if (!player_models_enabled() && (!strcmp(word, "scan") || !strcmp(word, "list") || !strcmp(word, "choose")))
 	{
 		platform_log("player models: off (menus.player_models, HALO_PLAYER_MODELS=1)");
