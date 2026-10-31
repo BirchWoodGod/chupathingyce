@@ -3176,6 +3176,16 @@ H2_ALIGN static void h2fx_purposes_gather(struct build *build)
 				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, ready, NONE));
 				h2fx_sound_parts = FALSE;
 			}
+			/* (its overheated effect, weap @16C: the plasma rifle's
+			effects\objects\weapons\rifle\plasma_rifle\overheated - h2_weapons.c's
+			" overheated" slot; its sound stays the weapon's overheated loop) */
+			if (h2_cache_tag_get(cache, w->h2_tag, &wt) && (ready = h2_cache_reference(cache, wt.address + 0x16C)) != NONE)
+			{
+				snprintf(name, sizeof(name), "h2\\weapons\\%s overheated", w->name);
+				h2fx_target_add(_h2fx_target_effect, 0, name, 'effe', h2fx_effect_for(build, ready, NONE));
+				if (getenv("HALO_H2_EFFECTS_DEBUG"))
+					fprintf(stderr, "h2 effects: %s overheated effect %s\n", w->name, h2_cache_tag_name(cache, ready));
+			}
 		}
 		/* (its trigger's barrel: the carbine's second, h2w_barrels_read) */
 		if (!barrels)
