@@ -2230,8 +2230,11 @@ static void h2_menu_campaign_refresh(short screen)
 		long unlocked = h2_progress_unlocked();
 
 		*shown = *master;
-		if (unlocked < shown->item_count)
-			shown->item_count = unlocked;
+		/* (the items are in the campaign's order: a prefix; a level whose map is
+		not in the folder has no item) */
+		for (k = 0; k < shown->item_count && h2_campaign_level_index(shown->item_ids[k]) < unlocked; k++)
+			;
+		shown->item_count = k;
 		platform_log("h2 menu: the level select lists %ld of %ld levels (the next to play the last)", (long)shown->item_count,
 			(long)master->item_count);
 		return;
