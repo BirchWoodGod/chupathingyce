@@ -2397,7 +2397,7 @@ H2_ALIGN static void camera_field_of_view_evaluate(short function_index, long th
 
 	if (!a)
 		return;
-	h2_cinematics_field_of_view(argument_real(a, 0));
+	h2_cinematics_field_of_view(argument_real(a, 0), argument_short(a, 1));
 	hs_return(thread_index, 0);
 }
 
@@ -4072,7 +4072,8 @@ boolean h2_scripts_cinematic_lighting(
 					float pitch = light[0] * 0.017453293f, yaw = light[1] * 0.017453293f;
 
 					/* (the light's travel: from its pitch and yaw towards
-					the object) */
+					the object - 03a's sun 43 up at yaw 122, its warm primary -:
+					MCC halo2.dll 0x1808d0950 negates the vector too) */
 					direction[0] = -cosf(pitch) * cosf(yaw);
 					direction[1] = -cosf(pitch) * sinf(yaw);
 					direction[2] = -sinf(pitch);

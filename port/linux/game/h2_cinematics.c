@@ -119,7 +119,9 @@ static struct
 	struct place camera_anchor;
 	long camera_start;
 	char camera_name[48];
-	real field_of_view;
+	real field_of_view, fov_from;
+	long fov_start;
+	short fov_ticks;
 	struct object_animation objects[MAXIMUM_OBJECT_ANIMATIONS];
 	long object_count;
 	long decoded, failed, objects_missing;
@@ -1086,10 +1088,26 @@ void h2_cinematics_camera_stop(void)
 	h2_cine.camera_active = FALSE;
 }
 
-/* camera_set_field_of_view (degrees, ticks) */
-void h2_cinematics_field_of_view(real degrees)
+/* the field of view now, in degrees: along its change */
+static real field_of_view_now(void)
 {
+	long elapsed = game_time_get() - h2_cine.fov_start;
+
+	if (h2_cine.fov_ticks <= 0 || elapsed >= h2_cine.fov_ticks || elapsed < 0)
+		return h2_cine.field_of_view;
+	return h2_cine.fov_from + (h2_cine.field_of_view - h2_cine.fov_from) * (real)elapsed / (real)h2_cine.fov_ticks;
+}
+
+/* camera_set_field_of_view (degrees, ticks): reached over the ticks (03a's
+36 to 60 over 14, hs_doc's <short>) */
+void h2_cinematics_field_of_view(real degrees, short ticks)
+{
+	h2_cine.fov_from = field_of_view_now();
+	if (h2_cine.fov_from <= 1.0f)
+		h2_cine.fov_from = 60.0f;
 	h2_cine.field_of_view = degrees;
+	h2_cine.fov_ticks = ticks;
+	h2_cine.fov_start = game_time_get();
 }
 
 /* camera_time: the ticks the camera's animation has left; NONE when none
@@ -1113,10 +1131,22 @@ boolean h2_cinematics_camera_frame(real_point3d *position, real_vector3d *forwar
 	*position = place.position;
 	*forward = place.forward;
 	*up = place.up;
-	degrees = h2_cine.field_of_view > 1.0f ? h2_cine.field_of_view : 60.0f;
+	degrees = field_of_view_now();
+	if (degrees <= 1.0f)
+		degrees = 60.0f;
 	if (degrees > 89.0f)
 		degrees = 89.0f;
+	/* (this engine's wide view adds side strips to 4:3's, Hor+; MCC's scene
+	keeps 4:3's width across the wide screen: its Chief and pilots 4/3 the
+	size of ours, footage mcc-h2-campaign-20261025 at 03a's scenes. So the
+	tangent 640/848 of the script's. HALO_H2_CINEMATIC_FOV_WIDE: ours) */
 	*field_of_view = degrees * 3.14159265f / 180.0f;
+	{
+		char const *display = getenv("HALO_DISPLAY_WIDTH");
+
+		if (!getenv("HALO_H2_CINEMATIC_FOV_WIDE") && !(display && atol(display) == 640))
+			*field_of_view = 2.0f * atanf(tanf(*field_of_view * 0.5f) * (640.0f / 848.0f));
+	}
 	return valid_real_vector3d_axes2(forward, up) &&
 		fabsf(position->x) < 5000.0f && fabsf(position->y) < 5000.0f && fabsf(position->z) < 5000.0f;
 }

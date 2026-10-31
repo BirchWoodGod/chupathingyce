@@ -168,7 +168,7 @@ void h2_cinematics_reset(void);
 void h2_scripts_game_state_reverted(void);
 long h2_cinematics_camera_animation(long graph_handle, char const *name, long unit_index, short flag_index);
 void h2_cinematics_camera_stop(void);
-void h2_cinematics_field_of_view(real degrees);
+void h2_cinematics_field_of_view(real degrees, short ticks);
 long h2_cinematics_camera_time(void);
 /* (anchor_flag: a relative animation whose anchor object is not there -
 the camera animation's anchor flag stands in) */
