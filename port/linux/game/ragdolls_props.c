@@ -3645,8 +3645,13 @@ static int props_jolt_model_points(long object_index, float *points, int most)
 	for (node_index = 0; node_index < model->nodes.count; node_index++)
 	{
 		struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
-		real_matrix4x3 const *matrix = object_get_node_matrix(object_index, node_index);
+		real_matrix4x3 const *matrix;
 
+		/* (the collision model can have more nodes than the object:
+		Outskirts' insertion pod halted here) */
+		if (!object_has_node(object_index, node_index))
+			continue;
+		matrix = object_get_node_matrix(object_index, node_index);
 		for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
 		{
 			struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp);
@@ -3855,6 +3860,8 @@ static long props_jolt_level_mesh(
 		{
 			struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_index, struct collision_node);
 
+			if (!object_has_node(iterator.index, node_index))
+				continue;
 			for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
 			{
 				props_jolt_mesh_add_bsp(&mesh, TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp),
@@ -4399,7 +4406,7 @@ static void props_jolt_machines(
 			short slot = NONE;
 			float position[3], rotation[4];
 
-			if (!node->bsps.count)
+			if (!node->bsps.count || !object_has_node(iterator.index, node_index))
 				continue;
 			for (index = 0; index < props_jolt.machine_part_count && slot == NONE; index++)
 			{
