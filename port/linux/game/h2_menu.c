@@ -3357,6 +3357,11 @@ and right change the page, up and down the rows (the pvp page's focus).
 #include "h2_medals.h"
 #include "h2_rules.h"
 
+/* (the bars within a 16:9 view's 960 units: the game's view, not the
+shell's wider frame) */
+#define H2_PCR_TOP_BAR_Y 400.0f
+#define H2_PCR_BOTTOM_BAR_Y (-400.0f)
+
 enum
 {
 	H2_PCR_TAB_TEAM,
@@ -3384,7 +3389,10 @@ boolean h2_menu_postgame_wanted(void)
 {
 	char const *setting = getenv("HALO_H2_PCR");
 
-	if (!game_engine || !game_engine_showing_postgame() || !h2_rules_level() || h2_menu_scene())
+	/* (from the moment the game's end holds the screen - as the Halo 3 report
+	opens then, before the scores' own drawing begins -, so that one stands
+	down for the other) */
+	if (!game_engine || !game_engine_running() || !game_engine_force_single_screen() || !h2_rules_level() || h2_menu_scene())
 		return FALSE;
 	if (setting && !strcmp(setting, "0"))
 		return FALSE;
@@ -3691,10 +3699,10 @@ int h2_menu_postgame_draw(void)
 			h2_menu_color(0.55f * fade, 0.04f, 0.09f, 0.16f), H2_MENU_FRAMEBUFFER_ALPHA_BLEND);
 	}
 	/* the header, the buttons */
-	h2_menu_lobby_text(&frame, title, 1, (short)(H2_MENU_TOP_BAR_Y + 24), (short)(-half + H2_MENU_BAR_INSET), (short)(H2_MENU_TOP_BAR_Y - 24),
+	h2_menu_lobby_text(&frame, title, 1, (short)(H2_PCR_TOP_BAR_Y + 26), (short)(-half + H2_MENU_BAR_INSET), (short)(H2_PCR_TOP_BAR_Y - 26),
 		(short)(-half + H2_MENU_BAR_INSET + 900), 1.0f, 1.0f, 1.0f, h2_medals_word("postgame_header", "Postgame Carnage Report"));
-	h2_menu_lobby_text(&frame, body, 2, (short)(H2_MENU_BOTTOM_BAR_Y + 24), (short)(half - H2_MENU_BAR_INSET - 900),
-		(short)(H2_MENU_BOTTOM_BAR_Y - 24), (short)(half - H2_MENU_BAR_INSET), 1.0f, 1.0f, 1.0f,
+	h2_menu_lobby_text(&frame, body, 2, (short)(H2_PCR_BOTTOM_BAR_Y + 22), (short)(half - H2_MENU_BAR_INSET - 900),
+		(short)(H2_PCR_BOTTOM_BAR_Y - 22), (short)(half - H2_MENU_BAR_INSET), 1.0f, 1.0f, 1.0f,
 		global_network_game_server_get() ? h2_medals_word("b_done", "A Continue  B Done") : h2_medals_word("b_leave_party", "B Leave Party"));
 	/* the tabs across, the page shown white */
 	x = -600.0f;
