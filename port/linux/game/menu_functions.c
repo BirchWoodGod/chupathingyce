@@ -5737,9 +5737,9 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 		player_models_enabled, N/A with nothing else to choose) */
 		if (h3_custom.emblem.model && one_list)
 			snprintf(text, size, "%s", T("ELITE"));
-		else if (!player_models_enabled() && !one_list)
+		else if (!player_models_listed() && !one_list)
 			snprintf(text, size, "%s", T("N/A"));
-		else if (player_models_enabled() && player_models_get(h3_custom.model, &model))
+		else if (player_models_listed() && player_models_get(h3_custom.model, &model))
 			snprintf(text, size, "%s", model.name);
 		else
 			snprintf(text, size, "%s", T("SPARTAN"));
@@ -5852,7 +5852,7 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 		break;
 	case _h3_custom_model:
 		/* (off in 1.1.1, nothing else to choose: N/A, not changed - the refusal's sound) */
-		if (!player_models_enabled() && (!h2_emblem_available() || h3_custom.separate_models))
+		if (!player_models_listed() && (!h2_emblem_available() || h3_custom.separate_models))
 		{
 			ui_play_audio_feedback_sound(4);
 			platform_log("menus: h3 customize: MODEL N/A, not changed (player models off)");
@@ -5863,7 +5863,7 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 			/* (the list: 0 the Spartan, 1 the Elite if this row is every
 			game's, then each model found) */
 			short elite = h2_emblem_available() && !h3_custom.separate_models ? 1 : 0;
-			short models = player_models_enabled() ? (short)player_models_count() : 0;
+			short models = player_models_listed() ? (short)player_models_count() : 0;
 			short at = h3_custom.emblem.model && elite ? 1 : h3_custom.model != NONE ? (short)(h3_custom.model + 1 + elite) : 0;
 
 			at = (short)h3_custom_step(at, 1 + elite + models, step);
@@ -6089,7 +6089,7 @@ static void h3_custom_update(struct widget_instance *list)
 	shown as N/A and not changed - h3_custom_value, h3_custom_change; the
 	owner, RC4: the row kept, not hidden. Said once for each opening of the
 	list) */
-	if (!player_models_enabled() && !h2_emblem_available() && (found = named(list, h3_custom_rows[_h3_custom_model])) != NULL &&
+	if (!player_models_listed() && !h2_emblem_available() && (found = named(list, h3_custom_rows[_h3_custom_model])) != NULL &&
 		h3_custom.model_off_said != list)
 	{
 		h3_custom.model_off_said = list;
@@ -7075,7 +7075,7 @@ static void online_custom_update(struct widget_instance *list)
 			shown = shown && h2_emblem_available() && h3_custom.separate_models;
 		/* (MODEL: the player models', off in 1.1.1 (player_models_enabled):
 		shown as N/A, not changed - h3_custom_value, h3_custom_change) */
-		if (shown && !strcmp(child->name, "op_model") && !player_models_enabled() && !h2_emblem_available())
+		if (shown && !strcmp(child->name, "op_model") && !player_models_listed() && !h2_emblem_available())
 		{
 			static struct widget_instance *said_list;
 

@@ -43,6 +43,11 @@ kept) and every player the stock Spartan */
 boolean player_models_enabled(
 	void);
 
+/* whether the list has anything to offer: the feature on, or Halo 3's Spartan
+offered without it (h3_spartan_offered: the MODEL row's and the choice's) */
+boolean player_models_listed(
+	void);
+
 /* the maps folder looked through (again, if again; else once a session):
 the game's thread's, at the top of a frame or in the menus */
 void player_models_scan(

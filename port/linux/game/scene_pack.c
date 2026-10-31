@@ -359,6 +359,9 @@ struct build_state
 	unsigned long source_address;
 	/* (a Custom Edition map's: scene_pack_ce.c) */
 	struct scene_pack_ce *custom_edition;
+	/* (a made bitmap's pixels offset fields, in the blob) */
+	unsigned long made_pixels[48];
+	long made_pixels_count;
 	/* (a recipe with "blocks": Forge's building blocks, made from the
 	source's tags as more of them, its tags counting on from source_count:
 	scene_pack_blocks.c) */
@@ -859,6 +862,10 @@ boolean scene_pack_recipe_parse(
 			map->file_size = (unsigned long)size;
 			map->checksum = (unsigned long)strtoul(checksum_text, &end, 16);
 		}
+		else if (!strcmp(word, "h3spartan") && !*rest)
+		{
+			recipe->h3_spartan = TRUE;
+		}
 		else if (!strcmp(word, "blocks") && !*rest)
 		{
 			recipe->blocks = TRUE;
@@ -1078,6 +1085,13 @@ boolean scene_pack_recipe_parse(
 	}
 	/* (the blocks' generator's version: blocks made otherwise are a pack
 	made again) */
+	if (recipe->h3_spartan)
+	{
+		char version[16];
+
+		snprintf(version, sizeof(version), "h3-%d", SCENE_PACK_H3_SPARTAN_VERSION);
+		hash = fnv_bytes(hash, version, strlen(version) + 1);
+	}
 	if (recipe->blocks)
 	{
 		char blocks[16];
@@ -2914,6 +2928,19 @@ static void bitmap_fixups(struct build_state *state, struct build_tag const *tag
 			build_fail(state, "the source map has a bitmap the copy missed%s", NULL);
 			return;
 		}
+		/* (a made bitmap's - Halo 3's Spartan -: its pixels the data's first,
+		its offset from their start; made a file offset once the tags are
+		placed) */
+		if (tag->source_base >= SCENE_PACK_BLOCKS_ADDRESS)
+		{
+			if (state->made_pixels_count >= (long)NUMBEROF(state->made_pixels))
+			{
+				build_fail(state, "too many made bitmaps%s", NULL);
+				return;
+			}
+			state->made_pixels[state->made_pixels_count++] = (unsigned long)out + offsetof(struct bitmap_data, pixels_offset);
+			continue;
+		}
 		/* (a Custom Edition map's: the pixels laid out as the Xbox's as they
 		are written, scene_pack_ce.c) */
 		if (state->custom_edition)
@@ -3127,6 +3154,15 @@ static long source_find(struct build_state const *state, struct scene_pack_recip
 
 		if (instance && name && read_u32(instance) == tag->group_tag && names_match(name, tag->path))
 			return index;
+	}
+	/* (a made tag: Halo 3's Spartan's biped) */
+	for (index = 0; state->recipe->h3_spartan && index < scene_pack_blocks_tag_count(state->blocks); index++)
+	{
+		unsigned char *instance = source_instance(state, state->source_count + index);
+		char const *name = source_tag_name(state, state->source_count + index);
+
+		if (instance && name && read_u32(instance) == tag->group_tag && names_match(name, tag->path))
+			return state->source_count + index;
 	}
 	return NONE;
 }
@@ -3456,7 +3492,7 @@ static void build_tags(struct build_state *state, unsigned long file_length)
 		}
 	}
 	/* (the blocks' sceneries next: the pack's objects) */
-	for (index = 0; state->blocks && index < scene_pack_blocks_count() && !state->failed; index++)
+	for (index = 0; state->blocks && recipe->blocks && index < scene_pack_blocks_count() && !state->failed; index++)
 	{
 		if (pack_tag_add(state, state->source_count + scene_pack_blocks_scenery(state->blocks, (short)index)) == NONE)
 			build_fail(state, "a block's scenery cannot be taken%s", NULL);
@@ -4227,6 +4263,22 @@ static boolean build_many_once(
 			build_fail(state, "there is no memory to build the pack%s", NULL);
 		else if (!source_table_read(state))
 			build_fail(state, "the map's tag header is damaged%s", NULL);
+		if (!state->failed && state->recipe->h3_spartan)
+		{
+			struct scene_pack_blocks_source source;
+			char why[SCENE_PACK_WHY_SIZE];
+
+			source.tags = state->tags;
+			source.tags_size = state->tags_size;
+			source.address = state->source_address;
+			source.instances = state->instances;
+			source.count = state->source_count;
+			source.map = map;
+			why[0] = 0;
+			state->blocks = scene_pack_blocks_make_h3_spartan(&source, getenv("HALO_H3_LOOK"), why, sizeof(why));
+			if (!state->blocks)
+				build_fail(state, "%s", why);
+		}
 		if (!state->failed && state->recipe->blocks)
 		{
 			struct scene_pack_blocks_source source;
@@ -4293,14 +4345,19 @@ static boolean build_many_once(
 		if (!state->failed)
 		{
 			unsigned char placeholder[SCENE_PACK_HEADER_SIZE];
+			unsigned char const *made_data = NULL;
+			unsigned long made_size = scene_pack_blocks_data(state->blocks, &made_data);
 
 			for (index = 0; index < state->range_fixup_count; index++)
 			{
 				struct build_range_fixup const *fixup = &state->range_fixups[index];
 
 				write_u32(state->blob + fixup->location,
-					SCENE_PACK_FILE_BASE + state->ranges[fixup->range].offset + (unsigned long)fixup->delta);
+					SCENE_PACK_FILE_BASE + made_size + state->ranges[fixup->range].offset + (unsigned long)fixup->delta);
 			}
+			for (index = 0; index < state->made_pixels_count; index++)
+				write_u32(state->blob + state->made_pixels[index],
+					SCENE_PACK_FILE_BASE + read_u32(state->blob + state->made_pixels[index]));
 			job->tags_crc = crc_bytes(0, state->blob, state->blob_size);
 			snprintf(job->temporary, sizeof(job->temporary), "%s.tmp", pack_paths[job_index]);
 			job->file = fopen(job->temporary, "wb");
@@ -4309,6 +4366,14 @@ static boolean build_many_once(
 				!pack_write(job->file, state->blob, state->blob_size))
 			{
 				build_fail(state, "the pack cannot be written%s", NULL);
+			}
+			/* (the made pixels: the data's first bytes) */
+			if (!state->failed && made_size)
+			{
+				if (!pack_write(job->file, made_data, made_size))
+					build_fail(state, "the pack cannot be written%s", NULL);
+				job->data_crc = crc_bytes(job->data_crc, made_data, made_size);
+				job->data_size += made_size;
 			}
 		}
 		/* (its working memory let go before the next one's) */
