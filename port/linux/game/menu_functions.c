@@ -921,8 +921,12 @@ static struct
 	unsigned long read_at;
 	char name[64];
 	short color;
-	char said[96];
-} h3_plate = { NONE, FALSE, FALSE, NONE, NONE, 0, "", NONE, "" };
+	/* its Halo 2 emblem (the player's own, on this machine's profile); FALSE:
+	no emblems here, the plate's plain square */
+	boolean has_emblem;
+	struct h2_emblem emblem;
+	char said[128];
+} h3_plate = { NONE, FALSE, FALSE, NONE, NONE, 0, "", NONE };
 
 /* a profile's name as UTF-8 */
 static void h3_profile_utf8(char *name, int size, struct player_profile const *profile)
@@ -982,6 +986,7 @@ static void h3_nameplate_read(void)
 	h3_plate.shown = NONE;
 	h3_plate.name[0] = 0;
 	h3_plate.color = NONE;
+	h3_plate.has_emblem = FALSE;
 	candidates[0] = active;
 	candidates[1] = h3_plate.chosen;
 	candidates[2] = active == NONE && h3_plate.chosen == NONE ? player_ui_get_player1_last_used_profile_index() : NONE;
@@ -1007,6 +1012,11 @@ static void h3_nameplate_read(void)
 		h3_plate.shown = candidates[index];
 		/* (the armour's own colour: one of the platform's too) */
 		h3_plate.color = player_cosmetics_profile_color(candidates[index], profile.primary_color_index);
+		/* (the emblems' file made here the first time, as Customization's rows
+		do: the plate is the first place a player sees one) */
+		h3_plate.has_emblem = h2_emblem_available();
+		if (h3_plate.has_emblem)
+			h2_emblem_profile_shown(candidates[index], &h3_plate.emblem);
 		break;
 	}
 }
@@ -1038,8 +1048,9 @@ static short h3_swatch_frame(short color);
 static void h3_nameplate_update(struct widget_instance *widget)
 {
 	char name[64];
-	char said[96];
+	char said[128];
 	short frame;
+	struct widget_instance *emblem;
 
 	h3_player_name(name, sizeof(name));
 	/* (the bar's frame: 0 Halo 3's green for none, then the colours in
@@ -1048,8 +1059,15 @@ static void h3_nameplate_update(struct widget_instance *widget)
 	text_show(widget, name);
 	if (widget)
 		widget->animation.current_frame_index = frame;
-	snprintf(said, sizeof(said), "%s, colour %d (frame %d)%s", name, h3_plate.color, frame,
-		h3_plate.shown == NONE ? ", no profile" : h3_plate.shown == h3_plate.active ? ", the active profile" : "");
+	/* (the player's emblem in the plate's light square; none: the plain square) */
+	if ((emblem = named(widget, "plate_emblem")) != NULL)
+	{
+		h2_emblem_widget_set(emblem, emblem->name, h3_plate.has_emblem ? &h3_plate.emblem : NULL);
+		widget_instance_set_visibility_recursive(emblem, h3_plate.has_emblem);
+	}
+	snprintf(said, sizeof(said), "%s, colour %d (frame %d)%s%s", name, h3_plate.color, frame,
+		h3_plate.shown == NONE ? ", no profile" : h3_plate.shown == h3_plate.active ? ", the active profile" : "",
+		h3_plate.has_emblem ? ", emblem" : "");
 	if (strcmp(said, h3_plate.said))
 	{
 		snprintf(h3_plate.said, sizeof(h3_plate.said), "%s", said);

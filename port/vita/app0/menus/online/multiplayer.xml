@@ -25,6 +25,9 @@ and the map's picture and description in a card at the right. The art is this fo
 	<bitmap name="online/dropdown">
 		<frame png="online/dropdown.png" width="4" height="256" />
 	</bitmap>
+	<bitmap name="online/plate_emblem_none">
+		<frame png="online/plate_emblem_none.png" width="16" height="16" />
+	</bitmap>
 	<bitmap name="online/plate">
 		<frame png="online/plate.png" width="4" height="32" />
 		<frame png="online/plate_00.png" width="4" height="32" />
@@ -189,8 +192,14 @@ and the map's picture and description in a card at the right. The art is this fo
 	<widget name="online/mp/players" type="text" left="462" top="16" width="270" height="16" font="online/font_item" color="#FFEEF2F6" />
 	<widget name="online/mp/l_butn" left="596" top="427" width="16" height="16" bitmap="h3/glyph_l" />
 	<widget name="online/mp/invite" type="text" left="615" top="426" width="120" height="18" font="online/font_small" color="#FFEEF2F6" text_y="2" string_list="h3/mp_text" string_index="29" />
-	<widget name="online/lobby/main/nameplate" type="text" left="486" top="38" width="256" height="18" bitmap="online/plate" font="online/font_item" color="#FFF4F6F8" text_x="10" text_y="1">
+	<!-- (the player's Halo 2 emblem left of the name, over a plain square - what a player with none
+	shows: menu_functions.c h3_nameplate_update) -->
+	<widget name="online/lobby/main/plate_slot" left="3" top="1" width="16" height="16" bitmap="online/plate_emblem_none" />
+	<widget name="online/lobby/main/plate_emblem" left="3" top="1" width="16" height="16" bitmap="h3/swatch" />
+	<widget name="online/lobby/main/nameplate" type="text" left="486" top="38" width="256" height="18" bitmap="online/plate" font="online/font_item" color="#FFF4F6F8" text_x="24" text_y="1">
 		<data input="port h3 nameplate" />
+		<child widget="online/lobby/main/plate_slot" />
+		<child widget="online/lobby/main/plate_emblem" />
 	</widget>
 	<widget name="online/lobby/main/party_plates">
 		<data input="port h3 party plates" />
