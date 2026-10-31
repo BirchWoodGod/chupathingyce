@@ -198,6 +198,9 @@ this list to generate the guest's entry points */
 	X(glBufferData) \
 	X(glBufferSubData) \
 	X(glBufferStorage) \
+	X(glFenceSync) \
+	X(glClientWaitSync) \
+	X(glDeleteSync) \
 	X(glMapBufferRange) \
 	X(glBindBufferBase) \
 	X(glGenVertexArrays) \
@@ -412,6 +415,9 @@ pointers, sees the declarations without these aliases */
 #define glBufferData halo_glBufferData
 #define glBufferSubData halo_glBufferSubData
 #define glBufferStorage halo_glBufferStorage
+#define glFenceSync halo_glFenceSync
+#define glClientWaitSync halo_glClientWaitSync
+#define glDeleteSync halo_glDeleteSync
 #define glMapBufferRange halo_glMapBufferRange
 #define glBindBufferBase halo_glBindBufferBase
 #define glGenVertexArrays halo_glGenVertexArrays

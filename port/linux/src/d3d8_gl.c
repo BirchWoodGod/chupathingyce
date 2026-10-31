@@ -483,6 +483,7 @@ vertices. */
 #else
 #define STREAM_BUFFER_SIZE (32 * 1024 * 1024)
 #define INDEX_BUFFER_SIZE (8 * 1024 * 1024)
+#define DESKTOP_STREAM_RING 3
 #endif
 #define VISIBILITY_TEST_SLOTS 4096
 #ifdef HALO_ANDROID
@@ -541,6 +542,12 @@ struct gl_device
 	GLuint stream_buffers[STREAM_BUFFER_RING];
 	GLuint index_buffers[STREAM_BUFFER_RING];
 	unsigned long buffer_ring;
+#else
+	GLuint stream_rings[DESKTOP_STREAM_RING];
+	GLuint index_rings[DESKTOP_STREAM_RING];
+	GLsync stream_fences[DESKTOP_STREAM_RING];
+	GLsync index_fences[DESKTOP_STREAM_RING];
+	unsigned long stream_ring, index_ring;
 #endif
 	unsigned long stream_offset;
 	GLuint index_buffer;
@@ -1163,12 +1170,21 @@ static void gl_initialize(void)
 	}
 #endif
 #ifndef HALO_ANDROID
-	glGenBuffers(1, &device.stream_buffer);
-	glBindBuffer(GL_ARRAY_BUFFER, device.stream_buffer);
-	glBufferData(GL_ARRAY_BUFFER, STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
-	glGenBuffers(1, &device.index_buffer);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, device.index_buffer);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+	{
+		int ring;
+
+		glGenBuffers(DESKTOP_STREAM_RING, device.stream_rings);
+		glGenBuffers(DESKTOP_STREAM_RING, device.index_rings);
+		for (ring = 0; ring < DESKTOP_STREAM_RING; ring++)
+		{
+			glBindBuffer(GL_ARRAY_BUFFER, device.stream_rings[ring]);
+			glBufferData(GL_ARRAY_BUFFER, STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, device.index_rings[ring]);
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+		}
+		device.stream_buffer = device.stream_rings[0];
+		device.index_buffer = device.index_rings[0];
+	}
 #endif
 	glGenSamplers(D3DTSS_MAXSTAGES, device.samplers);
 	glGenQueries(VISIBILITY_TEST_SLOTS, device.queries);
@@ -3455,6 +3471,28 @@ static void index_extent(const WORD *indices, unsigned long count, unsigned long
 
 /* ---------- vertex data */
 
+#ifndef HALO_ANDROID
+/* the next of a ring of stream buffers, once the GPU is done with it. Each
+used to be orphaned every frame: 40 MB of new storage a frame, the old held
+until the GPU let them go, and a full GPU's allocation died inside Mesa's
+glBufferData (segfault at 0x2c, from setup_streams: Tombstone, Zanzibar, the
+medals lane's runs, with the integrated GPU's 512 MB VRAM full). The ring
+allocates nothing after device_initialize */
+static void stream_ring_next(GLuint const *buffers, GLsync *fences, unsigned long *ring, GLuint *active)
+{
+	fences[*ring] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	*ring = (*ring + 1) % DESKTOP_STREAM_RING;
+	if (fences[*ring])
+	{
+		/* (a second at most: a lost context must not hang the game) */
+		glClientWaitSync(fences[*ring], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+		glDeleteSync(fences[*ring]);
+		fences[*ring] = 0;
+	}
+	*active = buffers[*ring];
+}
+#endif
+
 /* makes room for size bytes of uploads, orphaning the stream buffer if it
 is full. A draw reserves room for all of its streams at once: orphaning
 between two of them would leave the attributes already pointed at the
@@ -3464,8 +3502,12 @@ static void stream_reserve(unsigned long size)
 	if (device.stream_offset + size > STREAM_BUFFER_SIZE)
 	{
 		/* orphan the buffer and start again */
+#ifdef HALO_ANDROID
 		state_array_buffer(device.stream_buffer);
 		glBufferData(GL_ARRAY_BUFFER, STREAM_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+#else
+		stream_ring_next(device.stream_rings, device.stream_fences, &device.stream_ring, &device.stream_buffer);
+#endif
 		device.stream_offset = 0;
 	}
 }
@@ -3534,12 +3576,17 @@ static unsigned long index_upload(const void *data, unsigned long size)
 	unsigned long offset;
 
 	size = (size + 15) & ~15UL;
-	state_element_array_buffer(device.index_buffer);
 	if (device.index_offset + size > INDEX_BUFFER_SIZE)
 	{
+#ifdef HALO_ANDROID
+		state_element_array_buffer(device.index_buffer);
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+#else
+		stream_ring_next(device.index_rings, device.index_fences, &device.index_ring, &device.index_buffer);
+#endif
 		device.index_offset = 0;
 	}
+	state_element_array_buffer(device.index_buffer);
 	offset = device.index_offset;
 #ifdef HALO_ANDROID
 	host_gl_buffer_write(GL_ELEMENT_ARRAY_BUFFER, (unsigned int)offset, (unsigned int)size, data);
@@ -5035,7 +5082,8 @@ void WINAPI D3DDevice_Present(CONST RECT *source_rectangle, CONST RECT *destinat
 		device.stream_offset = 0;
 		device.index_offset = 0;
 #else
-		device.stream_offset = STREAM_BUFFER_SIZE; /* orphan next frame */
+		/* (each frame the ring's next) */
+		device.stream_offset = STREAM_BUFFER_SIZE;
 		device.index_offset = INDEX_BUFFER_SIZE;
 #endif
 	}
