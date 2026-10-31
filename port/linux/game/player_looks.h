@@ -67,6 +67,12 @@ boolean player_looks_model_offered(short model);
 char const *player_looks_model_name(short model);
 /* a list's next model offered from model, step 1 or -1, wrapping */
 short player_looks_model_step(short model, short step);
+/* whether a look has the second armour colour to choose: Halo CE's Spartan has
+one change colour, so a look in it has none (the saved choice is left alone: it
+is worn again with a Halo 2 or Halo 3 model) */
+boolean player_looks_secondary_locked(struct player_look_saved const *look);
+/* the same for the look the settings panel is editing (its own thread) */
+int player_looks_panel_secondary_locked(void);
 /* whether a model has armour rows */
 boolean player_looks_model_has_armour(short model);
 /* a part's choices (the model's own is the first: 0 means no such row); its
@@ -114,6 +120,7 @@ void player_looks_draw(
 stock Spartan's, Halo 2's are not in a pack yet), and its armour shown; the second
 colour shown */
 char const *player_looks_preview_pack(struct player_look_saved const *look);
+void player_looks_preview_primary(short color);
 void player_looks_preview_secondary(short color);
 /* a Halo 3 pack's bitmaps that its armour shown draws, the preview's wait: how many
 (NONE: not such a pack) */

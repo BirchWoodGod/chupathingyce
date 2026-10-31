@@ -1564,6 +1564,7 @@ static const char *const look_variables[LOOK_ROWS] = {
 static char look_values[LOOK_ROWS][MAXIMUM_CHOICES][4];
 static void looks_choices(void);
 int player_looks_panel_offered(int row);
+int player_looks_panel_secondary_locked(void);
 int player_looks_panel_count(int row);
 const char *player_looks_panel_name(int row, int index);
 int player_looks_panel_chosen(int row);
@@ -4089,6 +4090,15 @@ static int page_lines(struct line *lines)
 					lines[count].type = LINE_HEADING;
 					snprintf(lines[count++].text, sizeof(lines[0].text), "%s", T(headings[heading].name));
 				}
+			/* (Armor color 2 locked for a Halo CE model: one change colour. A line that
+			says so, out of reach; the colour chosen stays saved) */
+			if (settings[index].variable && !strcmp(settings[index].variable, "HALO_H2_EMBLEM_COLOR_B") &&
+				player_looks_panel_secondary_locked())
+			{
+				lines[count].type = LINE_INFO;
+				snprintf(lines[count++].text, sizeof(lines[0].text), "%s", T("Armor color 2: Halo CE has one color"));
+				continue;
+			}
 			lines[count].type = LINE_SETTING;
 			lines[count++].index = index;
 			/* (Game: the version and the update check's answer right

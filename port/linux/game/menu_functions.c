@@ -5135,6 +5135,7 @@ static struct
 } h3_custom;
 
 static struct player_look_saved *h3_custom_look(void);
+static boolean h3_custom_secondary_locked(void);
 
 /* (port) the editor's colour set: the profile's record takes its nearest of
 the eighteen (what every other build reads) */
@@ -5931,7 +5932,10 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 		snprintf(text, size, "%s", h2_emblem_color_name(h3_custom.emblem.colors[3]));
 		break;
 	case _h3_custom_h2_secondary:
-		snprintf(text, size, "%s", h2_emblem_color_name(h3_custom.emblem.colors[1]));
+		if (h3_custom_secondary_locked())
+			snprintf(text, size, "%s", T("HALO CE: ONE COLOR"));
+		else
+			snprintf(text, size, "%s", h2_emblem_color_name(h3_custom.emblem.colors[1]));
 		break;
 	case _h3_custom_model_for_all:
 		snprintf(text, size, "%s", T(h3_custom.separate_models ? "OFF" : "ON"));
@@ -6067,7 +6071,9 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 		h3_custom.emblem.colors[3] = (uint8_t)h3_custom_step(h3_custom.emblem.colors[3], H2_EMBLEM_COLORS, step);
 		break;
 	case _h3_custom_h2_secondary:
-		h3_custom.emblem.colors[1] = (uint8_t)h3_custom_step(h3_custom.emblem.colors[1], H2_EMBLEM_COLORS, step);
+		/* (locked for a Halo CE model: the row is out of reach; and the saved colour is not touched) */
+		if (!h3_custom_secondary_locked())
+			h3_custom.emblem.colors[1] = (uint8_t)h3_custom_step(h3_custom.emblem.colors[1], H2_EMBLEM_COLORS, step);
 		break;
 	case _h3_custom_model_for_all:
 		h3_custom.separate_models = !h3_custom.separate_models;
@@ -6184,6 +6190,14 @@ static short h3_custom_part_of_row(char const *name)
 			return (short)(row - _h3_custom_helmet);
 	}
 	return NONE;
+}
+
+/* the second armour colour locked: Halo CE's Spartan has one change colour. The
+row stays, greyed and out of reach (the screens' loops skip a disabled row), its
+value saying why; what was chosen stays saved for a Halo 2 or Halo 3 model */
+static boolean h3_custom_secondary_locked(void)
+{
+	return h2_emblem_available() && player_looks_secondary_locked(h3_custom_look());
 }
 
 /* a row that comes and goes is shown: Halo 2's where the player has it, the
@@ -6377,7 +6391,10 @@ static void h3_custom_rows_stack(struct widget_instance *list)
 			widget_instance_set_visibility_recursive(child, shown);
 			child->disabled = !shown;
 		}
-		if (child->visible && !child->disabled)
+		/* (the locked secondary row: placed, greyed, out of reach) */
+		if (!strcmp(child->name, "op_emc1") && h3_custom_secondary_locked())
+			child->disabled = TRUE;
+		if (child->visible && (!child->disabled || (!strcmp(child->name, "op_emc1") && h3_custom_secondary_locked())))
 		{
 			if (child == list->focused_child)
 				focused = count;
@@ -6391,7 +6408,7 @@ static void h3_custom_rows_stack(struct widget_instance *list)
 	h3_custom.rows_first = (short)PIN(h3_custom.rows_first, 0, MAX(count - H3_CUSTOM_ROWS_SHOWN, 0));
 	for (child = list->child; child; child = child->next)
 	{
-		if (!child->visible || child->disabled)
+		if (!child->visible || (child->disabled && !(child->name && !strcmp(child->name, "op_emc1") && h3_custom_secondary_locked())))
 			continue;
 		child->vertical_offset = (short)(slot >= h3_custom.rows_first && slot < h3_custom.rows_first + H3_CUSTOM_ROWS_SHOWN ?
 			H3_CUSTOM_ROWS_TOP + (slot - h3_custom.rows_first) * H3_CUSTOM_ROW_HEIGHT : H3_CUSTOM_ROWS_OFF_SCREEN);
@@ -6495,6 +6512,7 @@ static void h3_custom_update(struct widget_instance *list)
 		found->animation.current_frame_index = h3_swatch_frame(h3_custom_color_of(profile));
 	h3_custom_spartan_preview(screen, h3_custom_color_of(profile), h3_custom_preview_blocked(focused));
 	player_cosmetics_preview_visor(h3_custom.visor);
+	player_looks_preview_primary((short)(h3_custom_color_of(profile) >= 0 ? h3_custom_color_of(profile) : 0));
 	player_looks_preview_secondary(h3_custom.emblem.colors[1]);
 	/* (the first time, the models' builds wanted now: the player is waiting) */
 	scene_packs_prebuilds_wanted_now();
@@ -7433,7 +7451,7 @@ static void online_custom_update(struct widget_instance *list)
 	struct player_profile *profile = player_ui_get_edit_player_profile();
 	struct widget_instance *child, *first = NULL, *found;
 	short slot = 0, focused_row = NONE, index, grid_slot = NONE, focused_slot = NONE;
-	boolean emblem_row;
+	boolean emblem_row, locked_row = FALSE;
 	char text[64];
 
 	if (list != online_custom.list)
@@ -7466,6 +7484,16 @@ static void online_custom_update(struct widget_instance *list)
 		/* (Halo 2's rows, a Halo 3 model's, a game's) */
 		if (row != NONE)
 			shown = shown && h3_custom_row_shown(child->name);
+		/* (Halo CE's Spartan has one colour: ARMOR SECONDARY stays, greyed and out of
+		reach, its value saying so; the colour chosen stays saved for another model) */
+		locked_row = FALSE;
+		if (row != NONE && online_custom_rows[row].tab == online_custom.tab && h3_custom_secondary_locked())
+		{
+			if (!strcmp(child->name, "na_secondary"))
+				shown = locked_row = TRUE;
+			else if (!strcmp(child->name, "op_emc1"))
+				shown = FALSE;
+		}
 		/* (MODEL: nothing else to choose: shown as N/A, not changed -
 		h3_custom_value, h3_custom_change) */
 		if (shown && !strcmp(child->name, "op_model") && !player_models_listed() &&
@@ -7485,7 +7513,7 @@ static void online_custom_update(struct widget_instance *list)
 		if (shown && !strncmp(child->name, "pr_", 3))
 			shown = online_profile_row_show(child);
 		widget_instance_set_visibility_recursive(child, shown);
-		child->disabled = !shown;
+		child->disabled = !shown || locked_row;
 		if (!shown)
 			continue;
 		if (online_custom.grid && !strcmp(child->name, online_custom.grid == _online_custom_grid_visors ?
@@ -7502,13 +7530,13 @@ static void online_custom_update(struct widget_instance *list)
 			widget_instance_set_visibility_recursive(found, child == list->focused_child);
 		if ((found = named(child, "arrow_right")) != NULL)
 			widget_instance_set_visibility_recursive(found, child == list->focused_child);
-		if (!first)
+		if (!first && !locked_row)
 			first = child;
 		if (child == list->focused_child)
 			focused_row = row;
 		if (online_custom_rows[row].not_yet)
 		{
-			text_show(named(child, "value"), T("N/A"));
+			text_show(named(child, "value"), T(locked_row ? "HALO CE: ONE COLOR" : "N/A"));
 			child->animation.current_frame_index = child == list->focused_child ? 1 : 0;
 		}
 	}
@@ -7525,7 +7553,7 @@ static void online_custom_update(struct widget_instance *list)
 		online_custom.rows_first = (short)PIN(online_custom.rows_first, 0, slot - ONLINE_CUSTOM_ROWS_SHOWN);
 		for (child = list->child; child; child = child->next)
 		{
-			if (online_custom_row_index(child->name) == NONE || child->disabled || !child->visible)
+			if (online_custom_row_index(child->name) == NONE || !child->visible)
 				continue;
 			child->vertical_offset = (short)(at >= online_custom.rows_first && at < online_custom.rows_first + ONLINE_CUSTOM_ROWS_SHOWN ?
 				(at - online_custom.rows_first) * ONLINE_CUSTOM_ROW_HEIGHT : ONLINE_CUSTOM_ROWS_OFF_SCREEN);
