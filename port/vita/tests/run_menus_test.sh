@@ -523,7 +523,8 @@ mkdir -p "$out"
 
 run() { # NAME DATA SECONDS PAD [VAR=value...]
 	# (Menu style Halo CE unless the case says otherwise: the classic cases' pads walk
-	# Halo CE's menus; Halo 3 has been the default since 1.1.1)
+	# Halo CE's menus; Halo 3 has been the default since 1.1.1. Past the hub - Start in: Last
+	# game -: the cases walk each style's own main menu)
 	local name=$1 folder=$2 seconds=$3 pad=$4
 	shift 4
 	rm -rf "$out/$name"
@@ -551,7 +552,7 @@ run() { # NAME DATA SECONDS PAD [VAR=value...]
 	(cd "$out/$name" && exec env SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=offscreen HALO_DATA_ROOT="$out/$name/data" \
 		HALO_SAVE_ROOT="$out/$name/save" HALO_NO_VSYNC=1 HALO_FRAME_CAP=30 HALO_EXIT_AFTER="$seconds" HALO_FULLSCREEN=0 \
 		HALO_HIDDEN_WINDOW=1 HALO_NO_AUDIO=1 HALO_TICK_THREAD=1 HALO_UPDATE_AUTO=false HALO_NET_ONLINE=false \
-		HALO_UI_LOG=1 HALO_MENU_STYLE=classic "HALO_TEST_PAD=$pad" "${shots[@]}" "$@" timeout -k 5 $((seconds + 90)) "$binary" > "$out/$name/run.log" 2>&1)
+		HALO_UI_LOG=1 HALO_HUB_START=last HALO_MENU_STYLE=classic "HALO_TEST_PAD=$pad" "${shots[@]}" "$@" timeout -k 5 $((seconds + 90)) "$binary" > "$out/$name/run.log" 2>&1)
 	echo $? > "$out/$name/exit"
 }
 
@@ -694,8 +695,7 @@ friends_seed() { # FOLDER
 		{ fail friends "the friends could not be made (friends_seed.log)"; cat "$out/friends_seed.log"; }
 }
 # (the main menu: down to MULTIPLAYER, A: the lobby, its NETWORK row focused)
-# (the hub: down to ELDEWRITO MENU, A; then the main menu: down to MULTIPLAYER, A)
-h3mppad="wait:150:3000 down:150:700 a wait:150:3000 down:150:700 a wait:150:3000"
+h3mppad="wait:150:3000 down:150:700 a wait:150:3000"
 
 # the mod manager's content, made at test time in FOLDER (never in the
 # repository): FOLDER/maps, links to the menus data's maps folder's files, a
@@ -1010,8 +1010,8 @@ for case in $cases; do
 		sed -n '/ui: screen pc.h3.pregame.screen/,$p' "$log" | grep -a "ui: screen" | sed -n 2p | grep -q "pc.h3.mp.screen" ||
 			fail h3hostonline "B on the game's lobby did not go back to the multiplayer lobby"
 		grep -aq "ui: screen pc.h3.setup.screen" "$log" && fail h3hostonline "START GAME opened Create Game on the way"
-		grep -a "ui: screen" "$log" | grep -av "pc.h3\|pc.online.hub" &&
-			fail h3hostonline "a screen not of the Halo 3 set or the hub opened (above)"
+		grep -a "ui: screen" "$log" | grep -av "pc.h3" &&
+			fail h3hostonline "a screen not of the Halo 3 set opened (above)"
 		grep -aq "ui: screen pc.setup.screen" "$out/h3hostonline_classic/run.log" ||
 			fail h3hostonline "Menu style Halo CE's CREATE GAME INTERNET did not open OpenCE's Server Setup"
 		[ -n "${HALO_TEST_SHOTS:-}" ] && mkdir -p "$HALO_TEST_SHOTS/h3hostonline" &&
@@ -3286,11 +3286,7 @@ PY
 		grep -aq "menus: the in-game screens: .* added to chillout.map" "$log" || fail h3offline "Chill Out did not load"
 		grep -aq "menus: h3 mp pause: Oddball on Chill Out, free for all, the host, 2 players" "$log" ||
 			fail h3offline "the game played was not Oddball on Chill Out with the player and the bot"
-		# (the main menu's hub - the game's pick: Halo CE's row, then the collection's shared lobby -
-		# opens first, then the Halo 3 set's screens)
-		grep -aq "menus: hub: the ElDewrito menu" "$log" ||
-			fail h3offline "the hub did not open the ElDewrito menu"
-		grep -a "ui: screen" "$log" | grep -av "pc.h3\|pc.online.hub" && fail h3offline "a screen not of the Halo 3 set or the hub opened (above)"
+		grep -a "ui: screen" "$log" | grep -av "pc.h3" && fail h3offline "a screen not of the Halo 3 set opened (above)"
 		log=$out/h3offline_infection/run.log
 		grep -aq "menus: h3 gametypes: Infection copied as Vita Infect." "$out/h3offline_copy/run.log" ||
 			fail h3offline_infection "GAME TYPES did not copy Infection"
