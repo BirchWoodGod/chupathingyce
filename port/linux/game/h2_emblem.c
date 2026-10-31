@@ -689,6 +689,28 @@ struct bitmap_data *h2_emblem_bitmap(struct h2_emblem const *emblem, short kind)
 
 /* ---------- players */
 
+short h2_emblem_nearest_color(unsigned long wanted)
+{
+	long best = 0x7FFFFFFF;
+	short k, found = 0;
+
+	for (k = 0; k < H2_EMBLEM_COLORS && h2_emblem_load(); k++)
+	{
+		unsigned long rgb = h2_emblem.header.colors[k];
+		long dr = (long)((rgb >> 16) & 255) - (long)((wanted >> 16) & 255);
+		long dg = (long)((rgb >> 8) & 255) - (long)((wanted >> 8) & 255);
+		long db = (long)(rgb & 255) - (long)(wanted & 255);
+		long distance = dr * dr + dg * dg + db * db;
+
+		if (distance < best)
+		{
+			best = distance;
+			found = k;
+		}
+	}
+	return found;
+}
+
 void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem)
 {
 	byte values[8];
@@ -697,38 +719,9 @@ void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem)
 	/* (a profile that has chosen none: the settings panel's species) */
 	if (getenv("HALO_H2_PLAYER_SPECIES") && !strcmp(getenv("HALO_H2_PLAYER_SPECIES"), "elite"))
 		emblem->model = 1;
-	/* (a profile that has chosen none: the Halo 2 colour nearest its armour's) */
-	if (profile_index != NONE && !player_profile_emblem_get(profile_index, values) && h2_emblem_load())
-	{
-		struct player_profile profile;
-
-		if (player_profile_get(profile_index, &profile))
-		{
-			unsigned long wanted = player_cosmetics_color_rgb(player_cosmetics_profile_color(profile_index, profile.primary_color_index));
-			long best = 0x7FFFFFFF;
-			short k;
-
-			if (player_cosmetics_profile_color(profile_index, profile.primary_color_index) != NONE)
-			{
-				for (k = 0; k < H2_EMBLEM_COLORS; k++)
-				{
-					unsigned long rgb = h2_emblem.header.colors[k];
-					long dr = (long)((rgb >> 16) & 255) - (long)((wanted >> 16) & 255);
-					long dg = (long)((rgb >> 8) & 255) - (long)((wanted >> 8) & 255);
-					long db = (long)(rgb & 255) - (long)(wanted & 255);
-					long distance = dr * dr + dg * dg + db * db;
-
-					if (distance < best)
-					{
-						best = distance;
-						emblem->colors[0] = (uint8_t)k;
-					}
-				}
-			}
-		}
-	}
-	if (profile_index == NONE || !player_profile_emblem_get(profile_index, values))
+	if (profile_index == NONE)
 		return;
+	if (player_profile_emblem_get(profile_index, values))
 	{
 		struct h2_emblem saved;
 
@@ -739,6 +732,20 @@ void h2_emblem_profile_get(long profile_index, struct h2_emblem *emblem)
 		saved.model = values[7];
 		if (h2_emblem_valid(&saved))
 			*emblem = saved;
+	}
+	/* (one armour colour: the profile's, whichever game; Halo 2 wears the
+	nearest of its eighteen) */
+	if (h2_emblem_load())
+	{
+		struct player_profile profile;
+
+		if (player_profile_get(profile_index, &profile))
+		{
+			short color = player_cosmetics_profile_color(profile_index, profile.primary_color_index);
+
+			if (color != NONE)
+				emblem->colors[0] = (uint8_t)h2_emblem_nearest_color(player_cosmetics_color_rgb(color));
+		}
 	}
 }
 

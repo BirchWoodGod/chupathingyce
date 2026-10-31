@@ -52,9 +52,7 @@ folder's own (tools/halo3_menu_art.py). -->
 		<string text="The icon's top layer. OFF shows only the layer\nunder it, as X on Halo 2's Choose Emblem screen."/>
 		<string text="The color of the icon's top layer."/>
 		<string text="The color of the layer under the icon's top one."/>
-		<string text="Your armor in Halo 2 levels, and the emblem\nbackground's first color. In team games your\narmor takes your team's color."/>
-		<string text="The emblem background's second color, and your\narmor's second color in Halo 2 levels."/>
-		<string text="Who you play as in Halo 2 multiplayer. Halo CE\nlevels and the campaign are not changed."/>
+		<string text="Your armor's second color, and your emblem\nbackground's."/>
 	</strings>
 
 	<!-- the profiles first: SELECT PROFILE's screen, titled CUSTOMIZATION; a profile's Cross opens

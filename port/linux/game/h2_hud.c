@@ -575,8 +575,8 @@ static void h2_hud_draw_rounds(struct bitmap_data *bitmap, struct h2_hud_file_wi
 }
 
 /* a scoreboard row's emblem, left of its meter (Halo 2's scoreboard: the
-player's row, the file's -68, the other's -32 - what the widgets' offsets and
-their effects come to with hud_input2 at 1, where this file's meters stand);
+top row -68, the second -32 - what the widgets' offsets and their effects come
+to with hud_input2);
 a free for all's the emblem (waypoint_emblem), a team game's a plain square
 of the player's team's colour */
 static void h2_hud_draw_emblem(short local_player_index, struct h2_hud_file_widget const *f, struct h2_hud_state const *state)
@@ -589,7 +589,9 @@ static void h2_hud_draw_emblem(short local_player_index, struct h2_hud_file_widg
 
 	if (!player)
 		return;
-	at.offset[1] = f->special == 2 ? -32 : -68;
+	/* (the rows swap with the lead: the top the leader, the player while it
+	leads or ties - Halo 2's effect, hud_input2 -, as its score bars) */
+	at.offset[1] = (f->special == 2) == ((state->engine & (1 << 4)) != 0) ? -32 : -68;
 	h2_hud_point(local_player_index, &at, &point, &scale);
 	size = (real)f->width * scale;
 	if (f->justification)

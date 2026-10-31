@@ -4434,16 +4434,14 @@ enum
 	_h3_custom_emblem_toggle,
 	_h3_custom_emblem_primary,
 	_h3_custom_emblem_secondary,
-	_h3_custom_h2_primary,
 	_h3_custom_h2_secondary,
-	_h3_custom_h2_model,
 	NUMBER_OF_H3_CUSTOM_ROWS
 };
 
 static char const *const h3_custom_rows[NUMBER_OF_H3_CUSTOM_ROWS] =
 {
 	"op_name", "op_color", "op_model", "op_stick", "op_buttons", "op_look", "op_invert", "op_flight", "op_autocenter",
-	"op_vibration", "op_flame", "op_visor", "op_emfg", "op_embg", "op_emtoggle", "op_emc2", "op_emc3", "op_emc0", "op_emc1", "op_emmodel",
+	"op_vibration", "op_flame", "op_visor", "op_emfg", "op_embg", "op_emtoggle", "op_emc2", "op_emc3", "op_emc1",
 };
 /* (the game's colours, in its order: player_profile.c profile_color_table) */
 static char const *const h3_color_names[H3_SWATCH_FRAMES] =
@@ -5315,23 +5313,21 @@ static void h3_custom_value(short row, struct player_profile const *profile, cha
 	case _h3_custom_emblem_secondary:
 		snprintf(text, size, "%s", h2_emblem_color_name(h3_custom.emblem.colors[3]));
 		break;
-	case _h3_custom_h2_primary:
-		snprintf(text, size, "%s", h2_emblem_color_name(h3_custom.emblem.colors[0]));
-		break;
 	case _h3_custom_h2_secondary:
 		snprintf(text, size, "%s", h2_emblem_color_name(h3_custom.emblem.colors[1]));
-		break;
-	case _h3_custom_h2_model:
-		snprintf(text, size, "%s", T(h3_custom.emblem.model ? "Covenant Elite" : "Spartan"));
 		break;
 	case _h3_custom_model:
 	{
 		struct player_model model;
 
-		/* (off in 1.1.1: player_models_enabled) */
-		if (!player_models_enabled())
+		/* (one list: the Spartan, the Elite where the player has Halo 2 -
+		elsewhere the Spartan -, then the Custom Edition models; off in 1.1.1:
+		player_models_enabled, N/A with nothing else to choose) */
+		if (h3_custom.emblem.model && h2_emblem_available())
+			snprintf(text, size, "%s", T("ELITE"));
+		else if (!player_models_enabled() && !h2_emblem_available())
 			snprintf(text, size, "%s", T("N/A"));
-		else if (player_models_get(h3_custom.model, &model))
+		else if (player_models_enabled() && player_models_get(h3_custom.model, &model))
 			snprintf(text, size, "%s", model.name);
 		else
 			snprintf(text, size, "%s", T("SPARTAN"));
@@ -5429,25 +5425,29 @@ static boolean h3_custom_change(struct widget_instance *widget, int step)
 	case _h3_custom_emblem_secondary:
 		h3_custom.emblem.colors[3] = (uint8_t)h3_custom_step(h3_custom.emblem.colors[3], H2_EMBLEM_COLORS, step);
 		break;
-	case _h3_custom_h2_primary:
-		h3_custom.emblem.colors[0] = (uint8_t)h3_custom_step(h3_custom.emblem.colors[0], H2_EMBLEM_COLORS, step);
-		break;
 	case _h3_custom_h2_secondary:
 		h3_custom.emblem.colors[1] = (uint8_t)h3_custom_step(h3_custom.emblem.colors[1], H2_EMBLEM_COLORS, step);
 		break;
-	case _h3_custom_h2_model:
-		h3_custom.emblem.model = (uint8_t)h3_custom_step(h3_custom.emblem.model, H2_EMBLEM_MODELS, step);
-		break;
 	case _h3_custom_model:
-		/* (off in 1.1.1: N/A, not changed - the refusal's sound) */
-		if (!player_models_enabled())
+		/* (off in 1.1.1, no Halo 2: N/A, not changed - the refusal's sound) */
+		if (!player_models_enabled() && !h2_emblem_available())
 		{
 			ui_play_audio_feedback_sound(4);
 			platform_log("menus: h3 customize: MODEL N/A, not changed (player models off)");
 			return TRUE;
 		}
 		/* (the Spartan, then each model found: index + 1) */
-		h3_custom.model = (short)(h3_custom_step(h3_custom.model + 1, player_models_count() + 1, step) - 1);
+		{
+			/* (the list: 0 the Spartan, 1 the Elite if there is Halo 2, then
+			each model found) */
+			short elite = h2_emblem_available() ? 1 : 0;
+			short models = player_models_enabled() ? (short)player_models_count() : 0;
+			short at = h3_custom.emblem.model && elite ? 1 : h3_custom.model != NONE ? (short)(h3_custom.model + 1 + elite) : 0;
+
+			at = (short)h3_custom_step(at, 1 + elite + models, step);
+			h3_custom.emblem.model = elite && at == 1;
+			h3_custom.model = at > elite ? (short)(at - elite - 1) : NONE;
+		}
 		h3_custom.model_said[0] = 0;
 		break;
 	case _h3_custom_stick:
@@ -5613,7 +5613,7 @@ static void h3_custom_update(struct widget_instance *list)
 	shown as N/A and not changed - h3_custom_value, h3_custom_change; the
 	owner, RC4: the row kept, not hidden. Said once for each opening of the
 	list) */
-	if (!player_models_enabled() && (found = named(list, h3_custom_rows[_h3_custom_model])) != NULL &&
+	if (!player_models_enabled() && !h2_emblem_available() && (found = named(list, h3_custom_rows[_h3_custom_model])) != NULL &&
 		h3_custom.model_off_said != list)
 	{
 		h3_custom.model_off_said = list;
@@ -5887,6 +5887,8 @@ static struct
 	{ "op_flame", 1, NULL, N_("FLAMING HELMET") },
 	{ "op_color", 2, NULL, N_("ARMOR PRIMARY") },
 	{ "na_secondary", 2, N_("Halo CE armor takes one colour: the primary.\nNot in this version yet."), N_("ARMOR SECONDARY") },
+	/* (the row in its place where the player has Halo 2) */
+	{ "op_emc1", 2, NULL, N_("ARMOR SECONDARY") },
 	{ "op_visor", 2, NULL, N_("ARMOR VISOR") },
 	{ "na_lights", 2, N_("The armor's lights. Not in this version yet."), N_("ARMOR LIGHTS") },
 	{ "op_stick", 3, NULL, N_("STICK LAYOUT") },
@@ -5899,16 +5901,13 @@ static struct
 	/* (a PC's: the keyboard and mouse's page, controls_menu.c; none on the
 	Vita) */
 	{ "op_keys", 3, NULL, N_("KEYBOARD & MOUSE") },
-	/* (Halo 2's Appearance list, its words and order; X on Choose Emblem a
-	row here) */
-	{ "op_emmodel", 4, NULL, N_("PLAYER MODEL") },
-	{ "op_emc0", 4, NULL, N_("PRIMARY PLAYER COLOR") },
-	{ "op_emc1", 4, NULL, N_("SECONDARY PLAYER COLOR") },
-	{ "op_emc2", 4, NULL, N_("PRIMARY EMBLEM COLOR") },
-	{ "op_emc3", 4, NULL, N_("SECONDARY EMBLEM COLOR") },
+	/* (the emblem: Halo 2's Appearance list's rows of it; X on Choose Emblem
+	a row here) */
 	{ "op_emfg", 4, NULL, N_("EMBLEM FOREGROUND") },
 	{ "op_emtoggle", 4, NULL, N_("FOREGROUND ICON") },
 	{ "op_embg", 4, NULL, N_("EMBLEM BACKGROUND") },
+	{ "op_emc2", 4, NULL, N_("EMBLEM PRIMARY") },
+	{ "op_emc3", 4, NULL, N_("EMBLEM SECONDARY") },
 };
 
 /* (the game's colours, profile_color_table's, as tools/halo3_menu_art.py
@@ -6358,9 +6357,13 @@ static void online_custom_update(struct widget_instance *list)
 
 		if (row != NONE && !strcmp(child->name, "op_flame"))
 			shown = shown && h3_custom.flame_listed;
+		if (row != NONE && !strcmp(child->name, "na_secondary"))
+			shown = shown && !h2_emblem_available();
+		if (row != NONE && !strcmp(child->name, "op_emc1"))
+			shown = shown && h2_emblem_available();
 		/* (MODEL: the player models', off in 1.1.1 (player_models_enabled):
 		shown as N/A, not changed - h3_custom_value, h3_custom_change) */
-		if (shown && !strcmp(child->name, "op_model") && !player_models_enabled())
+		if (shown && !strcmp(child->name, "op_model") && !player_models_enabled() && !h2_emblem_available())
 		{
 			static struct widget_instance *said_list;
 
@@ -6496,7 +6499,14 @@ under or above; the focus back on the grid's row) */
 		if ((found = named(screen, "emblem_preview")) != NULL)
 		{
 			widget_instance_set_visibility_recursive(found, online_custom.tab == _online_custom_tab_emblem);
-			h2_emblem_widget_set(found, found->name, &h3_custom.emblem);
+			/* (its background's first colour the armour's) */
+			{
+				struct h2_emblem shown_emblem = h3_custom.emblem;
+
+				if (profile && h3_custom_color_of(profile) != NONE)
+					shown_emblem.colors[0] = (uint8_t)h2_emblem_nearest_color(player_cosmetics_color_rgb(h3_custom_color_of(profile)));
+				h2_emblem_widget_set(found, found->name, &shown_emblem);
+			}
 		}
 	}
 	/* (COLORS: the grids, their chosen colour and visor framed, and the

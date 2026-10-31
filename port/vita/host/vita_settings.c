@@ -723,9 +723,7 @@ static struct setting settings[] = {
 		"The color of the layer under the icon's top one", 0, PAGE_APPEARANCE },
 	{ "Emblem icon", "HALO_H2_EMBLEM_TOGGLE", 0, 1, { "0" }, { "On" },
 		"The icon's top layer on or off, as X on Halo 2's emblem screen", 0, PAGE_APPEARANCE },
-	{ "Halo 2 color 1", "HALO_H2_EMBLEM_COLOR_A", 0, 1, { "0" }, { "0" },
-		"Your armor in Halo 2 levels and the emblem background's first color", 0, PAGE_APPEARANCE },
-	{ "Halo 2 color 2", "HALO_H2_EMBLEM_COLOR_B", 0, 1, { "0" }, { "0" },
+	{ "Armor color 2", "HALO_H2_EMBLEM_COLOR_B", 0, 1, { "0" }, { "0" },
 		"Your armor's second color and the emblem background's", 0, PAGE_APPEARANCE },
 	/* (port/linux/src/p2p_flame.inc: the tester's blue flaming helmet,
 	shown only while this Vita's friend identity is on the owner's signed
@@ -1512,7 +1510,7 @@ static int profile_row(const char *variable)
 /* the Halo 2 emblem's rows (port/linux/game/h2_emblem.c), by h2_emblem.h's
 rows: this table's order H2_EMBLEM_ROW_* */
 static const char *const emblem_variables[7] = {
-	"HALO_H2_EMBLEM_COLOR_A", "HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D",
+	NULL, "HALO_H2_EMBLEM_COLOR_B", "HALO_H2_EMBLEM_COLOR_C", "HALO_H2_EMBLEM_COLOR_D",
 	"HALO_H2_EMBLEM_FOREGROUND", "HALO_H2_EMBLEM_BACKGROUND", "HALO_H2_EMBLEM_TOGGLE",
 };
 static char emblem_values[7][MAXIMUM_CHOICES][4];
@@ -5823,7 +5821,7 @@ static void change(struct setting *setting, int step)
 
 		for (emblem_row = 0; emblem_row < 7; emblem_row++)
 		{
-			if (strcmp(setting->variable, emblem_variables[emblem_row]) == 0)
+			if (emblem_variables[emblem_row] && strcmp(setting->variable, emblem_variables[emblem_row]) == 0)
 				h2_emblem_panel_choose(emblem_row, choice);
 		}
 	}
@@ -7329,7 +7327,7 @@ static void emblem_choices(void)
 
 	for (row = 0; row < 7 && h2_emblem_panel_offered(); row++)
 	{
-		struct setting *setting = setting_named(emblem_variables[row]);
+		struct setting *setting = emblem_variables[row] ? setting_named(emblem_variables[row]) : NULL;
 		int index, count = h2_emblem_panel_count(row);
 
 		if (!setting)
