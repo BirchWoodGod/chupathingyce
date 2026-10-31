@@ -1765,6 +1765,8 @@ short ai_scripting_nonswarm_count(long ai_reference);
 real ai_scripting_strength(long ai_reference);
 void ai_scripting_migrate(long source_ai_reference, long target_ai_reference);
 void ai_scripting_magically_see_unit(long ai_reference, long unit_index);
+void ai_scripting_migrate_by_unit(long unit_index, long ai_reference);
+void ai_scripting_attach_unit(long unit_index, long ai_reference);
 void ai_scripting_set_blind(long ai_reference, boolean blind);
 void ai_scripting_set_deaf(long ai_reference, boolean deaf);
 void ai_scripting_exit_vehicle(long ai_reference);
@@ -1807,6 +1809,7 @@ enum
 	CS_SHOOT = 32768,             /* (cs_shoot true) */
 	CS_SHOOT_POINT = 65536,       /* (cs_shoot true <object>, cs_shoot_point true: at the look point) */
 	CS_DIALOGUE_SUPPRESSED = 131072, /* (cs_suppress_dialogue_global true) */
+	CS_BEHAVIOR = 262144,         /* (cs_set_behavior: its own moves, the script waiting) */
 
 	RT_MAXIMUM_FLYERS = 16,
 };
@@ -1973,6 +1976,7 @@ struct rt_command_script
 	short script;
 	unsigned long flags;
 	long atom_time;       /* the tick a blocking cs_ function last waited */
+	boolean grenade_due, grenade_now; /* (cs_grenade) */
 	real_point3d move_point;
 	long move_surface;
 	real_point3d look_point;
@@ -2056,6 +2060,7 @@ static struct
 	unsigned long combat_suppressed[RT_MAXIMUM_ACTORS / 32 + 1];
 	long placed, killed_seen, command_scripts_run, command_scripts_waiting_max, orders_set, orders_unknown;
 	long go_to_arrived, go_to_timed_out, go_to_glides;
+	long turrets_deployed, script_grenades, units_attached;
 	boolean trigger_test_logged;
 	boolean dialogue_off, dialogue_switched_off;
 	long scene_switches;
@@ -2639,10 +2644,10 @@ H2_ALIGN void h2_ai_dispose_from_old_map(
 
 	if (rt.loaded)
 		platform_log("h2 ai: %s left: %ld squads placed, %ld died (%ld by players, %ld by the AI), players killed %ld, %ld command scripts run, %ld orders given (%ld unknown), %ld orders ended, "
-			"cs_go_to %ld arrived %ld timed out; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
+			"cs_go_to %ld arrived %ld timed out; %ld turrets deployed, %ld script grenades, %ld units attached; %ld vehicles made, %ld riders seated; %ld variants shown; dialogue lines %ld played, %ld not heard",
 			rt.map_name, rt.placed, rt.deaths, rt.kills_by_player, rt.kills_by_ai, rt.player_deaths,
 			rt.command_scripts_run, rt.orders_set, rt.orders_unknown,
-			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
+			rt.orders_ended, rt.go_to_arrived, rt.go_to_timed_out, rt.turrets_deployed, rt.script_grenades, rt.units_attached, rt.vehicles_made, rt.vehicles_boarded, rt_variants_applied,
 			rt_dialogue.played, rt_dialogue.not_played);
 	if (rt.loaded || rt.map_name[0])
 		h2_scripts_set_bsp_switcher(NULL, NULL);
@@ -5230,6 +5235,190 @@ H2_ALIGN static void accepted_evaluate(short function_index, long thread_index, 
 	(void)function_index;
 }
 
+/* (cs_deploy_turret <point>): Halo 2's behaviour 0x82 (halo2-upstream-work
+unknown_1c10a0.cpp): a unit carrying a deployable weapon - its tag's "deployed
+vehicle": the heavy Grunts' c_turret_mp_item, the plasma cannon - turns to the
+point, unpacks it there and takes its gunner's seat (function_1c1160, the
+vehicle seat flagged bit 3). The scripts walk it to a go_p half a world unit
+behind each point first; the H2EK's tag build, 05a, w_path_turret_0: seated.
+Waits for all of that. The deploy animation (unit request 0x35) is not played */
+H2_ALIGN static void cs_deploy_turret_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
+	long *a;
+	struct rt_command_script *c;
+	real_point3d origin, point;
+
+	if (!started)
+		return;
+	if (initialize)
+		*started = NONE;
+	a = arguments(thread_index, 1, &count, initialize);
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (!c || count < 1 || !point_get(a[0], &point) || !command_script_unit_origin(c, &origin))
+	{
+		hs_return(thread_index, 0);
+		return;
+	}
+	if (*started == NONE)
+	{
+		short cluster;
+
+		*started = game_time_get();
+		c->flags |= CS_MOVE;
+		c->flags &= ~CS_MOVE_BY;
+		c->move_point = point;
+		point_resolve(&c->move_point, &cluster, &c->move_surface);
+	}
+	if ((origin.x - point.x) * (origin.x - point.x) + (origin.y - point.y) * (origin.y - point.y) < 1.0f ||
+		game_time_get() - *started > 20 * 30)
+	{
+		long unit = actor_get(c->actor_index)->meta.unit_index;
+		long definition = tag_loaded('vehi', "h2\\vehicles\\c_turret_mp");
+
+		c->flags &= ~CS_MOVE;
+		if (definition != NONE && object_get(unit)->object.parent_object_index == NONE)
+		{
+			struct object_placement_data placement;
+			static char const *const any[] = { "", NULL };
+			long vehicle;
+
+			object_placement_data_new(&placement, definition, NONE);
+			placement.position = point;
+			placement.position.z += 0.1f;
+			placement.forward.i = point.x - origin.x;
+			placement.forward.j = point.y - origin.y;
+			placement.forward.k = 0.0f;
+			{
+				real length = (real)sqrt(placement.forward.i * placement.forward.i + placement.forward.j * placement.forward.j);
+
+				if (length > 0.01f)
+					placement.forward.i /= length, placement.forward.j /= length;
+				else
+					placement.forward = object_get(unit)->object.forward;
+			}
+			placement.up.i = placement.up.j = 0.0f;
+			placement.up.k = 1.0f;
+			vehicle = object_new(&placement);
+			if (vehicle != NONE && seat_take(unit, vehicle, any))
+				rt.turrets_deployed++;
+		}
+		hs_return(thread_index, 0);
+		return;
+	}
+	command_script_atom_wait(thread_index);
+	(void)function_index;
+}
+
+/* (cs_grenade <point> <short>): function_258cf0's and function_259430's case 5:
+the actor is given a grenade of its character's type, turns and throws it at
+the point (0 toss, 1 lob, 2 bounce: this engine's throw is the character's
+own), waits for it; 2 seconds at most */
+H2_ALIGN static void cs_grenade_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *started = hs_runtime_stack_allocate(thread_index, sizeof(long));
+	long *a;
+	struct rt_command_script *c;
+
+	if (!started)
+		return;
+	if (initialize)
+		*started = NONE;
+	a = arguments(thread_index, 2, &count, initialize);
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (!c || count < 1 || !point_get(a[0], &c->look_point))
+	{
+		hs_return(thread_index, 0);
+		return;
+	}
+	if (*started == NONE)
+	{
+		*started = game_time_get();
+		c->look_object = NONE;
+		c->flags |= CS_AIM;
+		c->grenade_due = TRUE;
+	}
+	if (game_time_get() - *started >= 2 * 30)
+	{
+		c->flags &= ~CS_AIM;
+		c->grenade_due = FALSE;
+		hs_return(thread_index, 0);
+		return;
+	}
+	/* (a third of a second to turn to it, then the throw) */
+	if (game_time_get() - *started == 10 && c->grenade_due)
+	{
+		c->grenade_due = FALSE;
+		c->grenade_now = TRUE;
+		rt.script_grenades++;
+	}
+	command_script_atom_wait(thread_index);
+	(void)function_index;
+}
+
+/* (cs_set_behavior <ai_behavior>): function_259430's case 14 starts the
+behaviour under the script's and waits for it to end. The scripts' only one
+is guard (28 calls, each followed by sleep_forever): the H2EK's tag build, 05a,
+stay_shooting: Elites walk to their post and stop, the LZ's turret gunners
+stay and fire, as cs_shoot true tells them */
+H2_ALIGN static void cs_set_behavior_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count;
+	long *a = arguments(thread_index, 1, &count, initialize);
+	struct rt_command_script *c;
+
+	if (!a)
+		return;
+	c = command_script_of_thread(thread_index);
+	if (!c)
+	{
+		hs_return(thread_index, 0);
+		return;
+	}
+	c->flags |= CS_BEHAVIOR;
+	command_script_atom_wait(thread_index);
+	(void)function_index;
+}
+
+/* (ai_attach_units <object_list> <ai>): the units go to the squad; a unit
+with no actor is given one (the two calls move a Marine to the squad of the
+vehicle he joins) */
+H2_ALIGN static void ai_attach_units_evaluate(short function_index, long thread_index, boolean initialize)
+{
+	short count, targets[1];
+	long *a = arguments(thread_index, 2, &count, initialize);
+
+	if (!a)
+		return;
+	if (count > 1 && squads_of(a[1], targets, 1) > 0 && squad_reference(targets[0]) != NONE)
+	{
+		long reference, object, target = squad_reference(targets[0]);
+
+		if (object_try_and_get_and_verify_type(a[0], _object_mask_unit))
+			object = a[0], reference = NONE;
+		else
+			object = object_list_get_first(a[0], &reference);
+		for (; object != NONE; object = reference != NONE ? object_list_get_next(a[0], &reference) : NONE)
+		{
+			long actor = object_try_and_get_and_verify_type(object, _object_mask_unit) ? unit_get(object)->unit.actor_index : NONE;
+
+			if (actor != NONE)
+				ai_scripting_migrate_by_unit(object, target);
+			else if (object_try_and_get_and_verify_type(object, _object_mask_unit))
+				ai_scripting_attach_unit(object, target);
+		}
+		rt.units_attached++;
+	}
+	hs_return(thread_index, 0);
+	(void)function_index;
+}
+
 /* (ai_play_line <ai> <line>), (ai_play_line_at_player <ai> <line>),
 (ai_play_line_on_object <object> <line>), (cs_play_line <line>): the
 mission dialogue's line spoken by the first living actor's unit (the
@@ -5343,7 +5532,7 @@ H2_ALIGN void h2_ai_actor_orders(
 	the action's moves this tick, did not - the actor stood still) */
 	if (c->flags & CS_MOVE)
 		actor_move_to_point(actor_index, &c->move_point, c->move_surface, NONE);
-	else if ((atom || !(c->flags & CS_MOVING)) && actor->state.action != _actor_action_vehicle &&
+	else if ((atom || !(c->flags & CS_MOVING)) && !(c->flags & CS_BEHAVIOR) && actor->state.action != _actor_action_vehicle &&
 		actor->control.path.destination_orders.destination_type != _destination_halt)
 	{
 		/* (function_25a380: no moving of its own unless enabled, and none at
@@ -5411,12 +5600,31 @@ H2_ALIGN void h2_ai_actor_orders(
 		actor->orders.combat.throw_grenade = FALSE;
 		actor->orders.combat.bombard_target = FALSE;
 	}
+	if (c->grenade_now)
+	{
+		actor->orders.combat.throw_grenade = TRUE;
+		c->grenade_now = FALSE;
+	}
 	if (c->flags & CS_CROUCH)
 		actor->orders.move.stationary_crouch = TRUE;
 	if (getenv("HALO_H2_AI_DEBUG") && game_time_get() % 150 == 0)
 		platform_log("h2 ai: orders of actor %lx: command script %d flags %x, destination %d, path surface %ld, action %d", actor_index,
 			c->script, c->flags, actor->orders.move.destination.destination_type, actor->input.pathfinding_surface_index,
 			actor->state.action);
+}
+
+/* (actors.c) whether an actor may speak its own combat lines: a command
+script's actor only if cs_enable_dialogue says so (unknown_20fe20.cpp reads the
+flag for an actor with a script) */
+H2_ALIGN boolean h2_ai_actor_may_speak(
+	long actor_index)
+{
+	struct rt_command_script const *c;
+
+	if (!rt.loaded)
+		return TRUE;
+	c = command_script_of_actor(actor_index);
+	return !c || (c->flags & CS_DIALOGUE) != 0;
 }
 
 /* (actors.c, after the actor's own moves) a driver of a ground vehicle this
@@ -6945,10 +7153,10 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "cs_jump_to_point", _hs_type_void, cs_jump_evaluate, NONE, { 0 } },
 	{ "cs_custom_animation", _hs_type_void, cs_custom_animation_evaluate, NONE, { 0 } },
 	{ "cs_command_script_queued", _hs_type_boolean, cs_command_script_queued_evaluate, NONE, { 0 } },
-	{ "cs_deploy_turret", _hs_type_void, accepted_evaluate, NONE, { 0 } },
-	{ "cs_grenade", _hs_type_void, accepted_evaluate, NONE, { 0 } },
-	{ "cs_set_behavior", _hs_type_void, accepted_evaluate, NONE, { 0 } },
-	{ "ai_attach_units", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "cs_deploy_turret", _hs_type_void, cs_deploy_turret_evaluate, NONE, { 0 } },
+	{ "cs_grenade", _hs_type_void, cs_grenade_evaluate, NONE, { 0 } },
+	{ "cs_set_behavior", _hs_type_void, cs_set_behavior_evaluate, NONE, { 0 } },
+	{ "ai_attach_units", _hs_type_void, ai_attach_units_evaluate, NONE, { 0 } },
 	{ "ai_dialogue_enable", _hs_type_void, ai_dialogue_enable_evaluate, NONE, { 0 } },
 	{ "ai_suppress_combat", _hs_type_void, ai_suppress_combat_evaluate, NONE, { 0 } },
 	{ "ai_vehicle_reserve", _hs_type_boolean, ai_vehicle_reserve_evaluate, NONE, { 0 } },

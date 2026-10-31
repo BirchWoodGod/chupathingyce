@@ -4444,7 +4444,17 @@ static void actor_update(
 			{
 				actor_clear_output(actor_index);
 				{ HALO_DETAIL_BEGIN(); actor_action_control(actor_index); HALO_DETAIL_END("ai:action_control"); }
+#ifdef HALO_LINUX
+				/* port: a Halo 2 command script keeps its actor quiet (h2_ai.c) */
+				{
+					extern boolean h2_ai_actor_may_speak(long actor_index);
+
+					if (h2_ai_actor_may_speak(actor_index))
+						actor_communication_update(actor_index);
+				}
+#else
 				actor_communication_update(actor_index);
+#endif
 				actor_conversation_control(actor_index);
 #ifdef HALO_LINUX
 				/* port: a Halo 2 level's command scripts (h2_ai.c) */
