@@ -2596,6 +2596,24 @@ H2_ALIGN static boolean h2w_model_add_renamed(struct build *build, struct h2w_mo
 
 				if (!c || node < 0 || node >= node_count || node_map[(int)node] == NONE)
 					continue;
+				/* (a marker of a permutation other than its region's first - a
+				damaged piece's copy - where the first has one: Halo 2's model
+				has only the current permutation's. Both, the Banshee's tips had
+				two contrails and two lights each) */
+				if ((signed char)c[1] > 0)
+				{
+					long other;
+					boolean covered = FALSE;
+
+					for (other = 0; other < marker_count && !covered; other++)
+					{
+						unsigned char const *q = h2_cache_at(cache, markers + 0x24 * other, 0x24);
+
+						covered = q && q[0] == c[0] && (signed char)q[1] <= 0;
+					}
+					if (covered)
+						continue;
+				}
 				snprintf(o->name, sizeof(o->name), "%s", name);
 				o->node = node_map[(int)node];
 				memcpy(o->translation, c + 4, 12);
@@ -6175,7 +6193,13 @@ H2_ALIGN static void h2w_grenades_write(struct build *build, struct region *r, u
 				struct h2_cache_tag jd;
 
 				if (g->explosion.tag != NONE && h2_cache_tag_get(build->cache, g->explosion.tag, &jd))
+				{
 					h2w_damage_camera(build->cache, jd.address, r, damage_root, g->explosion.tag);
+					/* (its flashes Halo 2's: the kit grenade's full yellow, 0.7
+					for a second, lit the whole screen from any blast in reach,
+					the owner's playtest) */
+					h2w_damage_screen_flashes(build->cache, jd.address, r, damage_root);
+				}
 			}
 			/* (what a stuck one's tag has: the explosion's, its radii and damage Halo 2's attached) */
 			if (g->attached.valid)
