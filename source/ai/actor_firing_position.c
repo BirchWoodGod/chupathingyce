@@ -313,6 +313,10 @@ typedef char actor_firing_position_last_discard_point_offset_assert[
 
 /* ---------- prototypes */
 
+#ifdef HALO_LINUX
+extern boolean h2_ai_firing_position_allowed(long actor_index, struct firing_position_definition const *position);
+#endif
+
 static void firing_position_store_evaluation_debug(
 	struct firing_position_evaluation_context *evaluation_context,
 	struct firing_position *firing_position,
@@ -2282,7 +2286,12 @@ short actor_select_firing_position(
 				{
 					ai_debug.actor_record[index].valid= FALSE;
 				}
-				if (TEST_FLAG(evaluation_context->allowed_position_mask, firing_position_definition->group_index))
+				if (TEST_FLAG(evaluation_context->allowed_position_mask, firing_position_definition->group_index)
+#ifdef HALO_LINUX
+					/* port: a Halo 2 follow order keeps to the areas near what it follows (h2_ai.c) */
+					&& h2_ai_firing_position_allowed(actor_index, firing_position_definition)
+#endif
+					)
 				{
 					if (actor->meta.encounter_index==ai_debug.selected_squad_index)
 					{
