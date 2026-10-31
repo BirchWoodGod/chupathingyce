@@ -118,13 +118,17 @@ static char const *const part_regions[2][PLAYER_LOOK_PARTS] =
 /* ---------- structures */
 
 /* a pack's model drawn on a biped's model's nodes: each of the pack model's the
-biped's */
+biped's. A node the biped has none of (a Halo 2 Spartan's toes and fingers on
+Halo CE's) is carried, as its model's default pose has it, by the nearest
+ancestor the biped has: fixed[], its way from that node (node_map_make) */
 struct worn_node_map
 {
 	long biped_model;
 	short nodes[MAXIMUM_DRAWN_NODES];
 	short node_count;
 	boolean identity;
+	boolean carried[MAXIMUM_DRAWN_NODES];
+	real_matrix4x3 fixed[MAXIMUM_DRAWN_NODES];
 };
 
 struct worn_look
@@ -726,7 +730,7 @@ static boolean look_pack_of(struct player_look const *look, boolean halo2_level,
 
 		if (halo2_level || !level || (elite && !preview))
 			return FALSE;
-		snprintf(pack->name, sizeof(pack->name), "%s", elite ? "h2_elite_look" : "h2_spartan_look");
+		snprintf(pack->name, sizeof(pack->name), "%s", elite ? PLAYER_LOOK_PACK_H2_ELITE : PLAYER_LOOK_PACK_H2_SPARTAN);
 		pack->level = level;
 		pack->elite = elite;
 		return TRUE;
@@ -1421,7 +1425,15 @@ static void node_key(char const *name, char *key, long size)
 }
 
 /* each of the worn model's nodes the same name's of the biped's model, else its
-nearest ancestor's that has one */
+nearest ancestor's that has one. The games' skeletons keep one convention (a
+bone along its node's forward axis, knees and elbows about up: only their default
+poses differ), so that a node of the same name needs nothing: the renderer's
+node matrix times the node's own default inverse puts its vertices where its
+own game's default pose has them about that node, whatever the other game's is.
+Not so for a node drawn on an ancestor: the ancestor's matrix with the node's
+own inverse would turn it by the angle between the two, a toe by 90 degrees,
+a finger by 120, and move it to the ancestor's joint. It has to be drawn as the
+ancestor itself: matrix = ancestor's * ancestor's inverse * the node's default */
 static boolean node_map_make(struct worn_look const *worn, struct worn_node_map *map, long biped_model)
 {
 	struct model const *from = model_definition_get(worn->model_tag), *to = model_definition_get(biped_model);
@@ -1456,7 +1468,15 @@ static boolean node_map_make(struct worn_look const *worn, struct worn_node_map 
 			up = from_nodes[up].parent_node_index;
 		}
 		map->nodes[i] = found;
-		if (found != i)
+		map->carried[i] = up != i && up != NONE;
+		if (map->carried[i])
+		{
+			real_matrix4x3 bind;
+
+			matrix4x3_inverse(&from_nodes[i].runtime_default_inverse_matrix, &bind);
+			matrix4x3_multiply(&from_nodes[up].runtime_default_inverse_matrix, &bind, &map->fixed[i]);
+		}
+		if (found != i || map->carried[i])
 			map->identity = FALSE;
 	}
 	map->node_count = from->nodes.count;
@@ -1569,7 +1589,12 @@ void player_looks_draw(long object_index, long *model_index, real_matrix4x3 cons
 				short index;
 
 				for (index = 0; index < map->node_count; index++)
-					drawn_nodes[index] = (*node_matrices)[map->nodes[index]];
+				{
+					if (map->carried[index])
+						matrix4x3_multiply(&(*node_matrices)[map->nodes[index]], &map->fixed[index], &drawn_nodes[index]);
+					else
+						drawn_nodes[index] = (*node_matrices)[map->nodes[index]];
+				}
 				*node_matrices = drawn_nodes;
 			}
 			*model_index = model_tag;
