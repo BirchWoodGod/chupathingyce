@@ -1563,7 +1563,8 @@ H3_ALIGN static void idle_make(struct h3_cache *cache, struct h3_spartan *sparta
 		memset(have, 0, sizeof(have));
 		for (n = 0; n < count; n++)
 		{
-			short parent = read16((unsigned char const *)h3_cache_at(cache, idle->nodes + JMAD_NODE_SIZE * (unsigned long)n, JMAD_NODE_SIZE) + 8);
+			unsigned char const *node = h3_cache_at(cache, idle->nodes + JMAD_NODE_SIZE * (unsigned long)n, JMAD_NODE_SIZE);
+			short parent = node ? read16(node + 8) : NONE;
 
 			world[n] = frame[n];
 			if (parent >= 0 && parent < n)
@@ -1883,8 +1884,8 @@ H3_ALIGN struct h3_spartan *h3_spartan_read(struct h3_spartan_skeleton const *sk
 			maps[i].rotation[0] = maps[i].rotation[4] = maps[i].rotation[8] = OWN_SCALE;
 			/* (a finger past what the renderer skins, rasterizer.h's 44: on the
 			ancestor it can) */
-			for (up = i; up >= OWN_SKINNED_NODES && skeleton->parents[up] >= 0; up = skeleton->parents[up]);
-			maps[i].target = (short)up;
+			for (up = i, walked = 0; up >= OWN_SKINNED_NODES && skeleton->parents[up] >= 0 && walked < 32; up = skeleton->parents[up], walked++);
+			maps[i].target = (short)(up < OWN_SKINNED_NODES ? up : 0);
 		}
 	}
 	/* the meshes of the look */
