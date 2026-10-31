@@ -1801,6 +1801,7 @@ enum
 	CS_NO_DIALOGUE = 2048,        /* (cs_enable_dialogue false, cs_suppress_dialogue_global true) */
 	CS_IGNORE_OBSTACLES = 4096,   /* (cs_ignore_obstacles true: a driver does not back off) */
 	CS_BOOST = 8192,              /* (cs_vehicle_boost true) */
+	CS_FAILSAFE = 16384,          /* (cs_enable_pathfinding_failsafe true: blocks until its path succeeds) */
 
 	RT_MAXIMUM_FLYERS = 16,
 };
@@ -4635,8 +4636,12 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 	{
 		struct actor_datum *actor = actor_get(c->actor_index);
 
+		/* (cs_enable_pathfinding_failsafe: hs_doc, "blocks until pathfinding
+		calls succeed" - any distance, after ten seconds with no path: what the
+		scripts wait on must arrive) */
 		if (!actor->control.path.path.valid && !actor->control.moving && actor->meta.unit_index != NONE &&
-			distance_squared(&origin, &point) < 10.0f * 10.0f)
+			(distance_squared(&origin, &point) < 10.0f * 10.0f ||
+			((c->flags & CS_FAILSAFE) && game_time_get() - *started > 10 * 30)))
 		{
 			real_vector3d step = { point.x - origin.x, point.y - origin.y, point.z - origin.z };
 			real length = (real)sqrt(step.i * step.i + step.j * step.j + step.k * step.k);
@@ -4663,7 +4668,7 @@ H2_ALIGN static void cs_go_to_evaluate(short function_index, long thread_index, 
 			}
 		}
 	}
-	if (game_time_get() - *started > RT_GO_TO_TIMEOUT)
+	if (game_time_get() - *started > ((c->flags & CS_FAILSAFE) ? 4 * RT_GO_TO_TIMEOUT : RT_GO_TO_TIMEOUT))
 	{
 		rt.go_to_timed_out++;
 		c->flags &= ~CS_MOVE;
@@ -6310,6 +6315,8 @@ H2_ALIGN static void cs_setting_evaluate(short function_index, long thread_index
 			bit = CS_IGNORE_OBSTACLES, on = argument_boolean(a[0]);
 		else if (!strcmp(name, "cs_vehicle_boost"))
 			bit = CS_BOOST, on = argument_boolean(a[0]);
+		else if (!strcmp(name, "cs_enable_pathfinding_failsafe"))
+			bit = CS_FAILSAFE, on = argument_boolean(a[0]);
 		if (bit && on)
 			c->flags |= bit;
 		else if (bit)
@@ -6736,7 +6743,7 @@ static struct h2_scripts_native const ai_natives[] =
 	{ "ai_set_active_camo", _hs_type_void, ai_set_active_camo_evaluate, NONE, { 0 } },
 	{ "ai_place_in_vehicle", _hs_type_void, ai_place_in_vehicle_evaluate, NONE, { 0 } },
 	{ "ai_disposable", _hs_type_void, accepted_evaluate, NONE, { 0 } },
-	{ "cs_enable_pathfinding_failsafe", _hs_type_void, accepted_evaluate, NONE, { 0 } },
+	{ "cs_enable_pathfinding_failsafe", _hs_type_void, cs_setting_evaluate, NONE, { 0 } },
 };
 
 H2_ALIGN struct h2_scripts_native const *h2_ai_natives(
