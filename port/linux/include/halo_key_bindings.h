@@ -137,7 +137,7 @@ int halo_bind_is_old_default(int action, const char *text);
 written: config_written_generation) */
 const struct halo_bindings *halo_key_bindings(void);
 /* an action's bindings written to config.toml and in force at once; every
-action back at its default (the page's RESET TO MCC DEFAULTS) */
+action back at its default (the page's RESET TO DEFAULTS) */
 int halo_key_bindings_write(const struct halo_bindings *bindings);
 int halo_key_bindings_reset(void);
 /* the menus' asking for a key (controls_menu.c): begun, then polled each
