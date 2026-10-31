@@ -3951,6 +3951,141 @@ H2_ALIGN static long multichannel_glass_bitmap(struct build *build, long shader_
 	return bitmap_made(build, path, (unsigned short)ow, (unsigned short)oh, 11, 0, 0, pixels, ow * oh * 4);
 }
 
+/* the engine's object output a vehicle's input name comes down to: Halo 2's
+vehicles' lit parts are not on by themselves, each shader's animated parameters
+(its postprocess definition's 0x3C, 0x14 each, the input's name first) read a
+function - self_illum_color by driver_seat_power, framebuffer_fade by boost -
+and a vehicle's functions (object 0x64, 0x20 each: import name at 4, export
+name at 8) pass those on under other names (the Spectre's and Shadow's "power",
+the Scorpion's "headlight", the Ghost's "boost_light"). So: followed through
+the level's vehicles to driver_seat_power, this engine's A out (the stand-ins'
+first function, h2_vehicles.c - the Scorpion stand-in's C, its A and B its
+treads), or boost, its C out (vehicles.c's mode 13); 0 any other. Only a
+vehicle's own shaders go past the name: "power" is a scenery object's input
+too (Containment's expelled core), h2_level's object functions' */
+H2_ALIGN static short vehicle_input_fade_source(struct build *build, char const *input, long tag)
+{
+	struct h2_cache *cache = build->cache;
+	char const *tag_name = h2_cache_tag_name(cache, tag);
+	boolean vehicle = strstr(tag_name, "objects\\vehicles\\") != NULL;
+	char name[32];
+	long hop, i;
+
+	snprintf(name, sizeof(name), "%s", input);
+	for (hop = 0; hop < 4; hop++)
+	{
+		boolean passed = FALSE;
+
+		if (!strcmp(name, "driver_seat_power"))
+			return strstr(tag_name, "\\scorpion\\") ? 3 : 1;
+		if (!strcmp(name, "boost"))
+			return 3;
+		if (!vehicle)
+			break;
+		for (i = 0; i < h2_cache_tag_count(cache) && !passed; i++)
+		{
+			struct h2_cache_tag v;
+			long count, q;
+			unsigned long functions;
+
+			if (!h2_cache_tag_get(cache, i, &v) || v.group_tag != 'vehi' || !h2_cache_block(cache, v.address + 0x64, 0x20, &count, &functions))
+				continue;
+			for (q = 0; q < count && !passed; q++)
+			{
+				char export_name[32] = "", import[32] = "";
+
+				h2_cache_string(cache, h2_cache_read32(cache, functions + 0x20 * q + 8), export_name, sizeof(export_name));
+				h2_cache_string(cache, h2_cache_read32(cache, functions + 0x20 * q + 4), import, sizeof(import));
+				if (import[0] && !strcmp(export_name, name))
+				{
+					snprintf(name, sizeof(name), "%s", import);
+					passed = TRUE;
+				}
+			}
+		}
+		if (!passed)
+			break;
+	}
+	return 0;
+}
+
+/* whether a shader lit by self_illum_color has no light: Halo 2's
+two_add_env_illum adds its map times that colour, and a colour read from a
+function no vehicle has stays at its first value, black - the Wraith's mortar
+charge between shots (its weapon's illumination, which this engine's turret
+has not) */
+H2_ALIGN static boolean shader_vehicle_unlit(struct build *build, struct h2_cache_tag const *t, long tag, char const *template_name)
+{
+	struct h2_cache *cache = build->cache;
+	long definition_count, animated_count, k, i;
+	unsigned long definitions, animated;
+
+	if (getenv("HALO_H2_DASH_ALWAYS") || !strstr(template_name, "\\transparent\\two_add_env_illum") ||
+		!strstr(h2_cache_tag_name(cache, tag), "objects\\vehicles\\") ||
+		!h2_cache_block(cache, t->address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(cache, definitions + 0x3C, 0x14, &animated_count, &animated) || animated_count < 1)
+	{
+		return FALSE;
+	}
+	for (k = 0; k < animated_count; k++)
+	{
+		unsigned long input = h2_cache_read32(cache, animated + 0x14 * k);
+		char name[32] = "";
+
+		h2_cache_string(cache, input, name, sizeof(name));
+		if (!name[0])
+			continue;
+		if (vehicle_input_fade_source(build, name, tag))
+			return FALSE;
+		for (i = 0; i < h2_cache_tag_count(cache); i++)
+		{
+			struct h2_cache_tag v;
+			long count, q;
+			unsigned long functions;
+
+			if (!h2_cache_tag_get(cache, i, &v) || v.group_tag != 'vehi' || !h2_cache_block(cache, v.address + 0x64, 0x20, &count, &functions))
+				continue;
+			for (q = 0; q < count; q++)
+			{
+				if (h2_cache_read32(cache, functions + 0x20 * q + 8) == input)
+					return FALSE;
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* a transparent shader's framebuffer fade source: the first of its animated
+parameters' inputs a vehicle gives (vehicle_input_fade_source), 0 for one
+drawn always. Drawn always a Ghost's plasma vents and dash glowed on every
+empty Ghost */
+H2_ALIGN static short shader_vehicle_fade_source(struct build *build, struct h2_cache_tag const *t, long tag)
+{
+	long definition_count, animated_count, k;
+	unsigned long definitions, animated;
+
+	if (getenv("HALO_H2_DASH_ALWAYS") || getenv("HALO_H2_GHOST_GLOW_ALWAYS") ||
+		!h2_cache_block(build->cache, t->address + 0x20, 0x7C, &definition_count, &definitions) || definition_count < 1 ||
+		!h2_cache_block(build->cache, definitions + 0x3C, 0x14, &animated_count, &animated))
+	{
+		return 0;
+	}
+	for (k = 0; k < animated_count; k++)
+	{
+		char input[32] = "";
+		short source;
+
+		h2_cache_string(build->cache, h2_cache_read32(build->cache, animated + 0x14 * k), input, sizeof(input));
+		if (input[0] && (source = vehicle_input_fade_source(build, input, tag)) != 0)
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 level: %s: faded by '%s': its vehicle's %c out", h2_cache_tag_name(build->cache, tag), input, 'A' + source - 1);
+			return source;
+		}
+	}
+	return 0;
+}
+
 H2_ALIGN static short shader_index(struct build *build, long tag)
 {
 	struct h2_cache_tag t;
@@ -4429,9 +4564,6 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 					s->group = 'schi';
 					s->blend = 3;
 					shader_map_animation(build, t.address, &s->scroll_u, &s->scroll_v, &s->map_scale[0], &s->map_scale[1]);
-					/* (the Ghost's vents - by its boost, as below) */
-					if (strstr(h2_cache_tag_name(build->cache, tag), "\\ghost\\shaders\\plasma_vent") && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
-						s->fade_source = 3;
 					goto transparent_done;
 				}
 			}
@@ -4611,10 +4743,6 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				}
 			}
 		}
-		/* (the Ghost's plasma vents - its blue glow panels - lit only as it boosts:
-		faded by the vehicle's C out, h2_vehicles.c) */
-		if (strstr(h2_cache_tag_name(build->cache, tag), "\\ghost\\shaders\\plasma_vent") && !getenv("HALO_H2_GHOST_GLOW_ALWAYS"))
-			s->fade_source = 3;
 		/* (glass - a vehicle's windshield, two_alpha_env_multichannel: no
 		translucent map, its first map a reflection cube, which drawn flat and
 		added was a saturated blue-violet slab: a sheet of its tint, Halo 2's
@@ -4651,39 +4779,6 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 
 					if (tinted != NONE)
 						s->bitmap = tinted;
-				}
-			}
-		}
-		/* (a vehicle's lit dash - the Ghost's, Wraith's and Spectre's dashes,
-		the Wraith's glow, a headlight: its self_illum_color animated by
-		driver_seat_power, black empty, white driven (one of its postprocess
-		definition's animated parameters - 0x3C, 0x14 each, the input's name
-		first): lit only while it is driven - faded by the vehicle's A out,
-		which the stand-ins' first function passes their driver's seat power
-		to (h2_vehicles.c); drawn always it glowed on every empty vehicle) */
-		if (s->bitmap != NONE && strstr(template_name, "\\transparent\\") && !s->fade_source && !getenv("HALO_H2_DASH_ALWAYS"))
-		{
-			long definition_count, animated_count, k3;
-			unsigned long definitions, animated;
-
-			if (h2_cache_block(build->cache, t.address + 0x20, 0x7C, &definition_count, &definitions) && definition_count > 0 &&
-				h2_cache_block(build->cache, definitions + 0x3C, 0x14, &animated_count, &animated))
-			{
-				for (k3 = 0; k3 < animated_count; k3++)
-				{
-					char input[32] = "";
-
-					h2_cache_string(build->cache, h2_cache_read32(build->cache, animated + 0x14 * k3), input, sizeof(input));
-					/* ("power" - the Spectre's lights: its vehicle's function
-					passing driver_seat_power on as power) */
-					if (!strcmp(input, "driver_seat_power") ||
-						(!strcmp(input, "power") && strstr(h2_cache_tag_name(build->cache, tag), "objects\\vehicles\\")))
-					{
-						s->fade_source = 1;
-						if (getenv("HALO_H2_DEBUG"))
-							platform_log("h2 level: %s: lit by its vehicle's driver (A out)", h2_cache_tag_name(build->cache, tag));
-						break;
-					}
 				}
 			}
 		}
@@ -4779,9 +4874,15 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 				snprintf(path, sizeof(path), "h2\\bitmaps\\%s glass", tag_short_name(h2_cache_tag_name(build->cache, tag)));
 				s->bitmap = bitmap_made(build, path, 4, 4, 9, 0, 0, pixels, 4 * 4 * 2);
 				s->blend = 0;
-				/* (a lit one - the headlights' and tail lights' glass,
-				two_add_env_illum: its colour added, a glow) */
-				if (strstr(template_name, "_add"))
+				/* (a lit one's: two_add_env_illum adds its self_illum_map
+				times self_illum_color, and a shader whose first map is its
+				cube has no such map - the Warthog's lamp lenses, plain under
+				this pass in MCC's frames; its first constant, specular white,
+				added was a white block on every lamp. Not drawn: its faint
+				reflection (env_brightness) left out) */
+				if (strstr(template_name, "\\transparent\\two_add_env_illum"))
+					s->bitmap = NONE;
+				else if (strstr(template_name, "_add"))
 					s->blend = 3;
 				if (getenv("HALO_H2_DEBUG"))
 					platform_log("h2 level: %s: glass tint %06lx, bitmap %ld", h2_cache_tag_name(build->cache, tag), colour, (long)s->bitmap);
@@ -4796,7 +4897,14 @@ H2_ALIGN static short shader_index(struct build *build, long tag)
 		else if (foam && s->bitmap != NONE && build->bitmaps[s->bitmap].format == 16)
 			build->bitmaps[s->bitmap].alpha_scale = getenv("HALO_H2_FOAM_ALPHA") ? (float)atof(getenv("HALO_H2_FOAM_ALPHA")) : 0.75f;
 	transparent_done:
-		;
+		/* (a vehicle's lit parts and glows, by the function its parameters read) */
+		s->fade_source = shader_vehicle_fade_source(build, &t, tag);
+		if (!s->fade_source && shader_vehicle_unlit(build, &t, tag, template_name))
+		{
+			if (getenv("HALO_H2_DEBUG"))
+				platform_log("h2 level: %s: no vehicle's function lights it: not drawn", h2_cache_tag_name(build->cache, tag));
+			s->bitmap = NONE;
+		}
 	}
 	else if (diffuse != NONE)
 	{
@@ -7993,7 +8101,7 @@ replicate), added; add_two: the two multiplied, added; alpha_clouds: the
 cloud map's colour times the mask's, the mask's alpha, alpha blended. The
 first map drifts along u a repeat each scroll_u seconds */
 H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, short kind, unsigned long first_id,
-	unsigned long second_id, short blend, float scroll_u, float scroll_v, float const *scale)
+	unsigned long second_id, short blend, float scroll_u, float scroll_v, float const *scale, short fade_source)
 {
 	unsigned long maps;
 	int k;
@@ -8002,6 +8110,10 @@ H2_ALIGN static void sky_shader_write(struct region *r, unsigned long root, shor
 	write16(region_at(r, root + 0x24), 6);      /* shader type: transparent chicago */
 	write16(region_at(r, root + 0x28), 1 << 2); /* two-sided */
 	write16(region_at(r, root + 0x2C), blend & 0xFF);
+	/* (faded by an object function's output, as transparent_shader_write's:
+	the Ghost's plasma vents are two_add_clouds, this writer's) */
+	if (fade_source)
+		write16(region_at(r, root + 0x30), fade_source);
 	region_reference(r, root + 0x38, 'lens', 0xFFFFFFFFUL);
 	maps = region_block(r, root + 0x54, 2, 220);
 	if (r->b.failed)
@@ -10510,6 +10622,12 @@ H2_ALIGN static boolean level_gather(struct build *build)
 		for (k = 0; k < 12; k++)
 			matrix[k] = readf(instance + 4 + 4 * k);
 		matrix[12] = readf(instance);
+		/* (HALO_H2_DEBUG: each instance, its definition, scale and whether a
+		collision object of its definition's exists - the invisible walls'
+		census) */
+		if (getenv("HALO_H2_DEBUG"))
+			platform_log("h2 level: instance %ld: definition %d scale %.3f at %.2f %.2f %.2f, collision object %s", i, (int)definition,
+				matrix[12], matrix[9], matrix[10], matrix[11], build->definition_scenery && build->definition_scenery[definition] != NONE ? "yes" : "none");
 		/* its centre, and the cluster around it */
 		{
 			float centre[3] = { 0, 0, 0 };
@@ -15997,7 +16115,7 @@ H2_ALIGN static boolean h2_level_build_made(
 			{
 				sky_shader_write(&tags, root, build->shaders[i].sky_kind, bitmap,
 					tag_id(bitmap_first + build->shaders[i].sky_bitmap2), build->shaders[i].blend, build->shaders[i].scroll_u,
-					build->shaders[i].scroll_v, build->shaders[i].map_scale);
+					build->shaders[i].scroll_v, build->shaders[i].map_scale, build->shaders[i].fade_source);
 				continue;
 			}
 			if (build->shaders[i].group == 'smet')

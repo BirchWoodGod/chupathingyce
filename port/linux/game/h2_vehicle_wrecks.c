@@ -703,17 +703,39 @@ more of the ghost logic on when it does its warm-up explosion", the owner.
 Here a Ghost whose body would go below none is held at none, alive (this
 engine's death is a body below none), its riders put out, and its time
 counted (h2_vehicle_wreck_update, which blows it up when it is over, on the
-machine that runs the game); a heavy blow meanwhile - half its body or more
-at once, a grenade's or a rocket's - blows it up at once, as Halo 2's
-undelayed response would. TRUE: held */
+machine that runs the game); a blow meanwhile does not hurry it (Halo 2's
+response has no threshold for that: see below). TRUE: held */
+boolean h2_vehicle_warmup_begin(long vehicle_index, real damage);
+
 boolean h2_vehicle_warmup_hold(long vehicle_index, real damage)
+{
+	struct object_datum *object = object_try_and_get(vehicle_index);
+
+	if (object && getenv("HALO_H2_WRECK_TRACE") && h2_wrecks_is_ghost(object->definition_index))
+		platform_log("h2 wrecks: %08lx hold asked: body %.3f damage %.3f dead %d", (unsigned long)vehicle_index, object->object.body_vitality,
+			damage, (int)TEST_FLAG(object->object.damage_flags, _object_dead_bit));
+	if (!object || object->object.body_vitality >= 0.0f)
+		return FALSE;
+	return h2_vehicle_warmup_begin(vehicle_index, damage);
+}
+
+/* (h2_vehicle_damage.c, the Ghost's hull section's destroyed response - its
+8 s "response delay" - firing; damage.c through h2_vehicle_warmup_hold) the
+Ghost starts warming up, its body held at none whatever it was: Halo 2's
+delayed response is the section's, fired when the section is destroyed
+(a grenade's blow destroys it at once) - the body's own death is not needed
+first. TRUE: warming up (held) */
+boolean h2_vehicle_warmup_begin(long vehicle_index, real damage)
 {
 	struct object_datum *object = object_try_and_get(vehicle_index);
 	long slot, now = game_time_get();
 
-	if (!object || object->object.type != _object_type_vehicle || object->object.body_vitality >= 0.0f ||
+	if (!object || object->object.type != _object_type_vehicle ||
 		TEST_FLAG(object->object.damage_flags, _object_dead_bit) || h2_wrecks_warmup_ticks() <= 0)
 	{
+		if (object && getenv("HALO_H2_WRECK_TRACE"))
+			platform_log("h2 wrecks: %08lx no warm-up: %s", (unsigned long)vehicle_index,
+				TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? "dead already" : "no vehicle or no warm-up time");
 		return FALSE;
 	}
 	h2_wrecks_level();
@@ -722,7 +744,11 @@ boolean h2_vehicle_warmup_hold(long vehicle_index, real damage)
 	if ((slot = h2_wrecks_slot(h2_wrecks.wrecks, sizeof(struct h2_wreck), vehicle_index, FALSE)) == NONE)
 	{
 		if ((slot = h2_wrecks_slot(h2_wrecks.wrecks, sizeof(struct h2_wreck), vehicle_index, TRUE)) == NONE)
+		{
+			if (getenv("HALO_H2_WRECK_TRACE"))
+				platform_log("h2 wrecks: %08lx no warm-up: no wreck slot", (unsigned long)vehicle_index);
 			return FALSE;
+		}
 		h2_wrecks_wreck_new(slot, now);
 	}
 	if (h2_wrecks.wrecks[slot].warming == NONE)
@@ -743,12 +769,16 @@ boolean h2_vehicle_warmup_hold(long vehicle_index, real damage)
 		if (getenv("HALO_H2_WRECK_TRACE"))
 			platform_log("h2 wrecks: %08lx critical: warming up %ld ticks", (unsigned long)vehicle_index, h2_wrecks_warmup_ticks());
 	}
-	else if (damage >= 0.5f)
-	{
-		if (getenv("HALO_H2_WRECK_TRACE"))
-			platform_log("h2 wrecks: %08lx struck warming up (%.2f): it blows up now", (unsigned long)vehicle_index, damage);
-		return FALSE;
-	}
+	/* (a blow while it warms up - a grenade's, a rocket's, half its body at
+	once - does not hurry it: Halo 2's response has no such rule - the
+	Ghost's hull destroyed response (hlmt new damage info, its "response
+	delay" 8 s, "delay effect" hull_destroyed_initial_damage) carries damage
+	threshold 0, skip fraction 0, total damage threshold 0 and the one flag
+	"only NOT on special death"; a Ghost stuck with a plasma grenade whines
+	its 8 s and then explodes. This port blew it up at once on a blow of half
+	its body: the owner's "the Ghost doesn't do its second explosion when
+	blown up" - most Ghosts die of a grenade or a heavy gun) */
+	(void)damage;
 	object->object.body_vitality = 0.0f;
 	return TRUE;
 }

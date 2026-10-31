@@ -16,7 +16,7 @@ list tag named "h2\vehicles\<name> physics"; the game finds it by that name.
 /* ---------- constants */
 
 #define H2VP_MAGIC 0x50563248UL     /* 'H2VP' */
-#define H2VP_VERSION 9UL
+#define H2VP_VERSION 10UL
 #define H2VP_MAXIMUM_CHILD_NODES 16
 
 enum
@@ -174,6 +174,15 @@ struct h2vp_definition
 	gets in or out, h2_vehicle_hatch_value; has_hatch 0 none) */
 	float hatch_seconds[2];
 	long has_hatch;
+	/* (its collision damage, obje 0x6C..0x8C: "apply collision damage
+	scale" - what it passes to what it hits -, then the limits of what it
+	takes: from another body's blow (unknown_1da550.cpp function_1da6d0)
+	minimum and maximum game acceleration and damage scale, and from its own
+	speed against anything (function_1da9e0) minimum and maximum absolute
+	acceleration and damage scale; world units a second: Havok's contact
+	impulse per mass. h2_collision_damage.c; has_collision 0 not read) */
+	float collision[9];
+	long has_collision;
 	long gear_count;
 	long friction_count;
 	long antigrav_count;
